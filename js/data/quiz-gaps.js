@@ -488,7 +488,7 @@ em.flush();   // TestEntityManager: ép chạy SQL để constraint được ki�
   q: 'Test {{@WebMvcTest(OrderController.class)}} lỗi khi khởi động context: {{NoSuchBeanDefinitionException: OrderService}}. Controller nhận OrderService qua constructor. Cách sửa đúng là gì (Spring Boot 3.4+)?',
   options: [
     'Đổi sang @SpringBootTest để nạp đủ mọi bean',
-    'Khai báo field @MockitoBean OrderService orderService; trong test (bản Boot cũ hơn dùng @MockBean, nay đã deprecated)',
+    'Khai báo field @MockitoBean OrderService orderService; trong test (bản Boot cũ hơn dùng @MockBean, hai tên tương đương)',
     'Thêm @ComponentScan("com.shop") vào lớp test',
     'Dùng @Mock OrderService của Mockito thuần với @ExtendWith(MockitoExtension.class)'
   ],
@@ -515,7 +515,7 @@ class OrderControllerTest {
 - **@ComponentScan**: kéo service thật cùng dependency của nó vào, phá slice, thường lỗi tiếp vì thiếu repository.
 - **@Mock thuần**: tạo mock nhưng **không** đưa vào Spring context, nên context vẫn lỗi.
 
-> Senior tip: Spring Framework 6.2 / Boot 3.4 đưa ra {{@MockitoBean}} và {{@MockitoSpyBean}} thay cho {{@MockBean}}/{{@SpyBean}}. Code mới nên dùng tên mới để không phải sửa khi nâng cấp.`
+> Senior tip: Spring Framework 6.1 / Boot 3.2 đưa ra {{@MockitoBean}} và {{@MockitoSpyBean}} thay cho {{@MockBean}}/{{@SpyBean}}. Code mới nên dùng tên mới để không phải sửa khi nâng cấp.`
 },
 {
   id: 'qz-testing-013',
@@ -7536,6 +7536,486 @@ Hai loại hợp đồng phân bổ rủi ro khác nhau. **Khoán trọn gói** 
 > Senior tip: khi khách khăng khăng muốn một con số cố định cho việc chưa rõ, hãy đề xuất trần chi phí cho giai đoạn tìm hiểu và mốc thời gian để hai bên cùng xem lại báo giá; con số trần cụ thể thường thỏa mãn nhu cầu kiểm soát ngân sách của khách hơn một con số trọn gói đoán mò, sự chắc chắn giả của nó sẽ sụp đổ ngay ở lần thay đổi đầu tiên.`
 }
 ,
+{
+  id: 'qz-remote-021',
+  topic: 'remote', level: 'mid',
+  q: `Bạn cập nhật tiến độ hàng ngày vào công cụ quản lý việc (Jira, Linear, GitHub Projects...) để đồng nghiệp ở múi giờ khác đọc sáng hôm sau. Cách viết cập nhật nào giúp người đọc nắm tình hình nhanh nhất mà không phải hỏi lại?`,
+  options: [
+    'Viết một đoạn văn ngắn mô tả cảm xúc: "Hôm nay làm khá mệt, debug mãi một lỗi lạ, hy vọng mai xong"',
+    'Liệt kê từng task: task A - đang làm, task B - chờ review, task C - xong. Không ghi chi tiết vì người đọc vào xem ticket là biết',
+    'Mỗi task ghi ba dòng: (1) trạng thái ngắn (đang làm/chờ review/xong/bị chặn), (2) kết quả cụ thể hôm nay (ví dụ: PR #412 đã merge, test integration pass), (3) kế hoạch ngày mai và điều cần người khác hỗ trợ (ví dụ: cần reviewer cho PR #413 trước 10h sáng)',
+    'Chỉ ghi link commit và số giờ làm, vì dữ liệu thô khách quan nhất và không bị chủ quan'
+  ],
+  answer: 2,
+explain: `**Đáp án đúng: mỗi task ghi trạng thái, kết quả cụ thể hôm nay, kế hoạch ngày mai và yêu cầu hỗ trợ.**
+
+### Vì sao đúng
+Cập nhật async (bất đồng bộ) thay thế buổi daily standup trực tiếp. Người đọc ở múi giờ khác chỉ có 2–3 phút buổi sáng để nắm toàn bộ nhóm. Cấu trúc ba dòng trên trả lời đủ ba câu hỏi cốt lõi: việc nào đang ở đâu (trạng thái), hôm nay đã tạo ra giá trị gì (kết quả có kiểm chứng như PR number, test pass), và ngày mai cần gì từ người khác (unblocker). Ví dụ thực tế: "Auth service: (1) đang làm; (2) PR #412 merge, integration test 42/42 pass; (3) mai làm refresh token, cần reviewer PR #413 trước 10h sáng UTC+7". Người đọc biết ngay không phải hỏi "PR nào?" hay "Test pass chưa?".
+
+### Vì sao các phương án khác sai
+- **Mô tả cảm xúc**: không chứa thông tin hành động được; "mệt" không giúp ai quyết định việc tiếp theo.
+- **Chỉ liệt kê task không chi tiết**: "đang làm" có thể là vừa bắt đầu hoặc sắp xong; không có PR number thì reviewer không biết vào đâu; "chờ review" không nói chờ ai và hạn khi nào.
+- **Chỉ link commit và giờ**: commit hash không nói được nghiệp vụ; giờ làm không tương quan với kết quả. Quản lý cần biết *đã xong gì*, không phải *đã gõ bao nhiêu phím*.
+
+> Senior tip: đặt mẫu (template) cập nhật ngày vào công cụ quản lý việc; mọi người điền theo mẫu thì đọc chéo nhau nhanh gấp nhiều lần so với tự do sáng tác.`
+}
+,
+{
+  id: 'qz-remote-022',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Một RFC (đề xuất xin ý kiến) về chọn kiến trúc event-driven hay request-response cho tính năng mới nhận được hai ý kiến kỹ thuật đối lập mạnh từ hai senior ở hai múi giờ. Mỗi bên đưa ra trade-off hợp lý và không ai nhường. Cách xử lý nào giúp chốt quyết định đúng quy trình async? (Chọn 2)`,
+  options: [
+    'Mời cả hai vào một cuộc họp đồng bộ (sync) lúc giờ trùng (overlap) để tranh luận trực tiếp cho nhanh, không cần ghi lại vì đã nói chuyện',
+    'Tóm tắt trade-off của hai phía vào bảng so sánh ở đầu RFC, chỉ định một người chịu trách nhiệm quyết định (DRI: directly responsible individual), đặt hạn chốt tính theo múi giờ của cả hai, và ghi quyết định kèm lý do loại phương án kia ngay trong RFC',
+    'Chủ trì RFC tự chọn phương án mình thích vì là tác giả, rồi thông báo cho hai bên biết kết quả',
+    'Yêu cầu hai senior tìm thêm bằng chứng (benchmark, proof-of-concept nhỏ) trong một khoảng thời gian cố định (timebox), rồi cập nhật vào RFC; DRI chốt dựa trên bằng chứng mới',
+    'Bỏ qua hai ý kiến đối lập, chọn phương án an toàn nhất (conservative) để không ai phàn nàn'
+  ],
+  answer: [1, 3],
+explain: `**Đáp án đúng: tóm tắt trade-off vào bảng so sánh, chỉ định DRI đặt hạn chốt theo múi giờ, và yêu cầu bằng chứng bổ sung trong timebox trước khi DRI chốt.**
+
+### Vì sao đúng
+Giao tiếp async chỉ hiệu quả khi có quy trình chốt quyết định rõ ràng. Bốn bước tháo tắc nghẽn: (1) **Tóm tắt trade-off**: gộp các bình luận rải rác thành một bảng so sánh ở đầu RFC (phương án A: ưu/nhược, phương án B: ưu/nhược) giúp người mới đọc trong 5 phút hiểu toàn bộ tranh luận. (2) **Chỉ định DRI**: một người cụ thể chịu trách nhiệm chốt, không phải "đồng thuận tuyệt đối". (3) **Hạn chốt theo múi giờ**: ví dụ "chốt thứ sáu 17:00 UTC" thay vì "chốt thứ sáu" mơ hồ; cả hai bên biết đúng lúc nào phải phản hồi cuối. (4) **Timebox bằng chứng**: nếu trade-off vẫn cân xứng, yêu cầu một bên (hoặc cả hai) làm PoC nhỏ, benchmark trong 2–3 ngày; dữ kiện thực tế thắng lý thuyết. Sau timebox, DRI chốt dựa trên bằng chứng và ghi lý do loại phương án kia ngay trong RFC — người vắng mặt vẫn tra được quyết định.
+
+### Vì sao các phương án khác sai
+- **Họp sync không ghi lại**: biến quyết định thành "lời nói bay", người vắng mặt không tra được lý do; sau này đổi người thì tranh luận lại từ đầu.
+- **Tác giả tự chọn**: bỏ qua ownership của DRI và bằng chứng; dễ bị coi là độc đoán.
+- **Chọn phương án an toàn nhất**: conservative bias làm bỏ lỡ cơ hội cải tiến; "không ai phàn nàn" không đồng nghĩa "quyết định đúng".
+
+> Senior tip: RFC nên có mục "Decision Log" ghi: ngày, DRI, phương án được chọn, lý do chính, phương án bị loại và lý do. Sau này ai đọc RFC hiểu ngay ngữ cảnh quyết định mà không phải mò luồng bình luận.`
+}
+,
+{
+  id: 'qz-remote-023',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm 5 người trải 3 múi giờ cần quyết định có nên tách một microservice mới hay không. Không có giờ trùng (overlap) đủ cho cả nhóm họp. Cách quyết định async nào hiệu quả nhất?`,
+  options: [
+    'Tạo cuộc khảo sát (poll) đơn giản: "Tách service? Có / Không", chọn theo đa số',
+    'Viết một tài liệu quyết định (ADR: Architecture Decision Record) ngắn: bối cảnh, các phương án, trade-off, giả định, rồi yêu cầu mỗi thành viên ghi nhận "Đồng ý / Có điều kiện / Phản đối" kèm lý do trong 3 ngày làm việc; DRI chốt sau hạn',
+    'Gửi tin nhắn nhóm hỏi "Ai có ý kiến gì không?" và chờ mọi người trả lời',
+    'Để lead kỹ thuật quyết định một mình và thông báo sau, vì nhóm quá phân tán để đạt đồng thuận'
+  ],
+  answer: 1,
+explain: `**Đáp án đúng: viết ADR ngắn, yêu cầu ghi nhận ĐỒNG Ý / CÓ ĐIỀU KIỆN / PHẢN ĐỐI kèm lý do trong 3 ngày, DRI chốt sau hạn.**
+
+### Vì sao đúng
+Quyết định kiến trúc cần **trao đổi có cấu trúc**, không phải bỏ phiếu đơn giản hay hỏi thoáng qua. ADR (Architecture Decision Record) cung cấp khung: bối cảnh (tại sao cần quyết định bây giờ), phương án (tách service vs giữ monolith, có thể có phương án trung gian như modular monolith), trade-off (độ phức tạp vận hành, latency, team autonomy, deployment), giả định (team size, domain stability, deployment maturity). Yêu cầu ba mức độ phản hồi buộc người đọc suy nghĩ: "Có điều kiện" nghĩa là đồng ý nếu đáp ứng được điều kiện cụ thể (ví dụ: "đồng ý tách nếu có CI/CD tự động cho service mới trong 2 tuần"), giúp DRI thấy rõ rào rào cản thực tế. DRI (người chịu trách nhiệm quyết định) chốt sau hạn 3 ngày, ghi quyết định và lý do vào ADR. Cách này vừa tôn trọng múi giờ (ai cũng có 3 ngày đọc và phản hồi), vừa tạo được bằng chứng quyết định để tra cứu sau này.
+
+### Vì sao các phương án khác sai
+- **Khảo sát Có/Không**: bỏ qua trade-off phức tạp; quyết định kiến trúc không phải vấn đề đa số.
+- **Hỏi thoáng qua tin nhắn**: tin nhắn trôi, không ai chịu trách nhiệm tổng hợp, và người bận việc dễ bỏ lỡ.
+- **Lead quyết định một mình**: bỏ qua expertise của senior khác; khi sự cố xảy ra, team không có ownership chung.
+
+> Senior tip: ADR không cần dài; một trang A4 đủ. Quan trọng là có mục "Consequences" (hậu quả): nếu quyết định sai, dấu hiệu gì sẽ xuất hiện và khi nào phải xem xét lại.`
+}
+,
+{
+  id: 'qz-remote-024',
+  topic: 'remote', level: 'lead',
+  q: `Runbook (cẩm nang xử lý sự cố) cho dịch vụ thanh toán đã 1 năm không cập nhật. Một sự cố P1 xảy ra lúc 3 giờ sáng, người trực làm theo runbook nhưng bước kiểm tra kết nối database trỏ tới endpoint cũ đã bị xoá, làm mất 20 phút. Sau sự cố, hành động nào quan trọng nhất để không lặp lại?`,
+  options: [
+    'Phạt người trực vì không biết endpoint đã đổi; yêu cầu mọi người trực học thuộc runbook mới trước ca',
+    'Cập nhật runbook sửa endpoint, và thêm một bước tự động: script kiểm tra runbook so với infrastructure thực tế (drift detection) chạy trong CI hàng ngày, báo lỗi nếu lệch',
+    'Viết một runbook mới hoàn toàn từ đầu, bỏ qua runbook cũ vì đã lỗi thời',
+    'Yêu cầu người trực đọc toàn bộ tài liệu infrastructure trước mỗi ca trực để tự đối chiếu'
+  ],
+  answer: 1,
+explain: `**Đáp án đúng: cập nhật runbook và thêm drift detection tự động trong CI hàng ngày.**
+
+### Vì sao đúng
+Runbook chỉ hữu ích khi **khớp với thực tế**. Infrastructure thay đổi liên tục (endpoint đổi, port đổi, secret rotate, scaling policy đổi), runbook viết tay nhanh chóng lỗi thời. Giải pháp bền vững là **automation kiểm tra drift**: một script nhỏ chạy trong CI hàng ngày (hoặc sau mỗi deploy) đối chiếu các thông tin quan trọng trong runbook (endpoint, port, tên cluster, alarm name) với infrastructure thực tế (qua API cloud provider, Kubernetes, Consul...). Nếu lệch, CI fail và team sửa runbook ngay — không đợi sự cố mới phát hiện. Việc cập nhật endpoint thủ công chỉ khắc phục sự cố vừa rồi; drift detection ngăn sự cố tương tự lặp lại mãi.
+
+### Vì sao các phương án khác sai
+- **Phạt người trực**: runbook sai là lỗi hệ thống (không có cơ chế cập nhật), không phải lỗi cá nhân. Phạt làm người trực sợ báo lỗi runbook, runbook càng lỗi thời.
+- **Viết runbook mới từ đầu**: tốn công lớn, và nếu không có drift detection thì runbook mới cũng sẽ lỗi thời sau vài tháng.
+- **Đọc tài liệu infrastructure trước ca**: không thực tế; tài liệu infrastructure cũng hay lỗi thời, và người trực lúc 3 giờ sáng không có năng lực đối chiếu chéo hàng chục trang.
+
+> Senior tip: bắt đầu drift detection từ 3–5 thông tin quan trọng nhất (endpoint chính, alarm P1, runbook version). Mở rộng dần. Runbook nên có field "last_verified_at" tự động cập nhật khi drift detection pass.`
+}
+,
+{
+  id: 'qz-remote-025',
+  topic: 'remote', level: 'senior',
+  q: `Bạn ước lượng một tích hợp API đối tác mới sẽ mất 10 ngày. Lịch sử team cho thấy: 3 tích hợp gần đây ước lượng trung bình 8 ngày nhưng thực tế mất trung bình 14 ngày (sai số +75%). Nguyên nhân chung là chờ đối tác cấp quyền truy cập môi trường thử (sandbox) và tài liệu không khớp thực tế. Cách ước lượng nào sửa được xu hướng lạc quan này?`,
+  options: [
+    'Nhân con số ước lượng với 1.75 (hệ số sai số lịch sử) và báo 17.5 ngày làm việc',
+    'Tách ước lượng thành: phần làm việc thuần (4 ngày) + thời gian chờ bên ngoài (trung bình 6 ngày dựa trên lịch sử) + đệm rủi ro (3 ngày), trình bày rõ ba thành phần này cho quản lý',
+    'Ước lượng 10 ngày như bình thường nhưng thêm ghi chú "có thể trễ do đối tác"',
+    'Không ước lượng, chỉ nói "xong khi xong" vì không kiểm soát được đối tác'
+  ],
+  answer: 1,
+explain: `**Đáp án đúng: tách ước lượng thành phần làm việc thuần, thời gian chờ bên ngoài, và đệm rủi ro, trình bày rõ ba thành phần.**
+
+### Vì sao đúng
+Sai số ước lượng thường không phải do code chậm, mà do **phụ thuộc bên ngoài** (chờ sandbox, chờ duyệt bảo mật, chờ legal review...) bị gộp chung vào một con số. Tách ba thành phần làm cho rủi ro nhìn thấy được: (1) **Phần làm việc thuần** (effort): code, test, deploy — do team kiểm soát, ví dụ 4 ngày. (2) **Thời gian chờ bên ngoài** (wait time): dựa trên dữ liệu lịch sử, trung bình 6 ngày chờ sandbox + tài liệu. (3) **Đệm rủi ro** (buffer): cho những biến số chưa biết, ví dụ 3 ngày. Trình bày: "Effort 4 ngày, chờ đối tác ~6 ngày (theo 3 lần trước), buffer 3 ngày. Tổng 13 ngày nếu mọi thứ thuận lợi, có thể đến 16 ngày nếu đối tác chậm hơn trung bình." Quản lý thấy ngay phần nào không do team kiểm soát, và có cơ sở để ép đối tác hoặc cắt phạm vi.
+
+### Vì sao các phương án khác sai
+- **Nhân hệ số 1.75**: che mất cấu trúc rủi ro; quản lý không biết phần nào là effort, phần nào là wait time, nên không thể hành động (nhờ đối tác nhanh hơn hay cắt feature).
+- **Ghi chú "có thể trễ"**: mơ hồ, không có số liệu, quản lý không định lượng được rủi ro.
+- **Không ước lượng**: từ chối trách nhiệm dự báo; stakeholder cần con số để lập kế hoạch kinh doanh.
+
+> Senior tip: theo dõi metric "estimation accuracy" theo từng loại việc (tích hợp đối tác, feature CRUD, refactor...). Loại việc nào sai số cao thì tách wait time ra riêng; loại nào chính xác thì giữ nguyên.`
+}
+,
+{
+  id: 'qz-remote-026',
+  topic: 'remote', level: 'mid',
+  multi: true,
+  q: `Một khách hàng nước ngoài đề xuất hợp đồng hỗn lai (hybrid): giai đoạn khám phá (discovery) và thiết kế tính tiền theo giờ có trần (capped T&M: time and materials with cap), giai đoạn triển khai (implementation) khoán trọn gói theo cột mốc (fixed-price per milestone). Hợp đồng này phù hợp khi nào? (Chọn 2)`,
+  options: [
+    'Khi phạm vi giai đoạn triển khai đã được định nghĩa rõ ràng nhờ giai đoạn khám phá, nhưng giai đoạn khám phá bản thân vẫn có nhiều điều chưa biết',
+    'Khi cả hai giai đoạn đều hoàn toàn rõ ràng từ đầu, để khách có giá cố định toàn bộ',
+    'Khi khách muốn chuyển toàn bộ rủi ro vượt chi phí sang phía contractor cho cả hai giai đoạn',
+    'Khi contractor muốn bảo vệ mình khỏi scope creep ở giai đoạn triển khai, đồng thời được trả công bằng cho công sức khám phá ban đầu',
+    'Khi không muốn viết tiêu chí nghiệm thu (acceptance criteria) cho giai đoạn triển khai vì "sau sẽ thương lượng"'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: khi phạm vi triển khai đã rõ nhờ khám phá, nhưng khám phá vẫn còn nhiều điều chưa biết; và khi contractor muốn bảo vệ khỏi scope creep ở triển khai nhưng vẫn được trả công bằng cho khám phá.**
+ 
+### Vì sao đúng
+ Hợp đồng hybrid kết hợp ưu điểm của hai mô hình cho đúng giai đoạn: (1) **Giai đoạn khám phá (discovery)**: phạm vi mờ, chưa biết đủ yêu cầu, dữ liệu bẩn, tích hợp chưa rõ → **capped T&M** (theo giờ có trần) bảo vệ cả hai: khách biết tối đa bao nhiêu tiền, contractor được trả công bằng cho công sức điều tra, không phải đoán mò báo giá trọn gói. (2) **Giai đoạn triển khai (implementation)**: sau khám phá, yêu cầu đã rõ, tiêu chí nghiệm thu đã có → **fixed-price per milestone** bảo vệ contractor khỏi scope creep (khách không thể yêu cầu thêm việc miễn phí), và khách có sự chắc chắn ngân sách. Đây là mô hình phổ biến cho dự án enterprise: discovery 2–3 tuần capped T&M, sau đó implementation 2–3 tháng fixed-price.
+ 
+### Vì sao các phương án khác sai
+ - **Cả hai rõ ràng từ đầu**: không cần hybrid, trực tiếp fixed-price toàn bộ đơn giản hơn.
+ - **Chuyển toàn bộ rủi ro sang contractor**: capped T&M ở khám phá *không* chuyển rủi ro vượt chi phí sang contractor (có trần); fixed-price ở triển khai *có* chuyển rủi ro. Hybrid cân bằng, không chuyển một chiều.
+ - **Không viết tiêu chí nghiệm thu**: fixed-price *bắt buộc* có tiêu chí nghiệm thu kiểm chứng được; không có thì không thể nghiệm thu cột mốc, dẫn đến tranh cãi.
+ 
+ > Senior tip: trong hợp đồng hybrid, hãy định nghĩa rõ "định nghĩa xong" (Definition of Done) cho giai đoạn khám phá: thường là tài liệu yêu cầu + thiết kế + tiêu chí nghiệm thu giai đoạn triển khai + báo giá fixed-price. Khách duyệt gói này mới chuyển sang giai đoạn triển khai.`
+}
+,
+{
+  id: 'qz-remote-027',
+  topic: 'remote', level: 'senior',
+  q: `Team remote không có văn hóa ghi chép quyết định (decision log). Sau 6 tháng, một senior mới vào hỏi "Tại sao chọn Kafka chứ không phải RabbitMQ?" và không ai nhớ lý do chính xác. Team quyết định xây dựng thói quen ghi quyết định. Cách khởi động nào hiệu quả và bền vững nhất?`,
+  options: [
+    'Yêu cầu mọi quyết định từ nay phải viết ADR (Architecture Decision Record) đầy đủ theo mẫu 1 trang, và review ADR trong mọi pull request',
+    'Bắt đầu bằng một "Decision Log" đơn giản trong README hoặc Notion: mỗi dòng ghi ngày, quyết định gì, tại sao chọn, ai chốt. Chỉ áp dụng cho quyết định từ nay trở đi, không bắt viết lại quá khứ',
+    'Tuyên bố rằng từ nay mọi cuộc họp phải có biên bản, và ai không viết biên bản sẽ bị nhắc nhở',
+    'Thuê một technical writer chuyên viết tài liệu quyết định cho team'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: bắt đầu bằng Decision Log đơn giản trong README/Notion, chỉ áp dụng cho quyết định từ nay, không bắt viết lại quá khứ.**
+ 
+### Vì sao đúng
+ Xây dựng thói quen ghi chép cần **độ ma sát thấp (low friction)** ở đầu. Decision Log chỉ cần 4 cột: Ngày | Quyết định | Lý do chính | Người chốt. Ví dụ: "2026-01-15 | Chọn Kafka cho event bus | Throughput cao, ordering per partition, team đã biết vận hành | @lead". Ai cũng viết được trong 30 giây. Chỉ áp dụng cho quyết định *từ nay* tránh gánh nặng viết lại 6 tháng qua (thường không chính xác vì nhớ lầm). Khi thói quen đã ổn định (khoảng 2–3 tháng), mới nâng cấp sang ADR mẫu đầy đủ cho quyết định lớn. Pull request review chỉ check ADR cho thay đổi kiến trúc lớn, không phải mọi PR.
+ 
+### Vì sao các phương án khác sai
+ - **Bắt ADR đầy đủ ngay từ đầu**: mẫu 1 trang làm mọi người nể, quyết định nhỏ (đổi tên biến, cập nhật library) cũng phải viết ADR → bị bỏ qua hoặc viết ẩu.
+ - **Bắt biên bản mọi cuộc họp**: gánh nặng quá lớn; quyết định quan trọng chỉ chiếm 10–20% thời gian họp, phần còn lại là thảo luận, sync tiến độ. Biên bản toàn bộ làm người ta chán và bỏ qua.
+ - **Thuê technical writer**: người ngoài không hiểu ngữ cảnh kỹ thuật và trade-off; quyết định do team đưa ra, team phải tự ghi.
+ 
+ > Senior tip: ghim Decision Log vào kênh #architecture hoặc pinned message trong Slack/Discord; ai đưa ra quyết định kiến trúc cứ drop một dòng ngay đó. Không cần quy trình phê duyệt — transparency quan trọng hơn perfection.`
+}
+,
+{
+  id: 'qz-remote-028',
+  topic: 'remote', level: 'mid',
+  q: `Bạn review pull request của đồng nghiệp ở múi giờ lệch 12 giờ. PR có 800 dòng, thay đổi logic nghiệp vụ phức tạp. Bạn muốn review kỹ nhưng không muốn chặn tiến độ của họ quá lâu. Cách review async nào cân bằng được chất lượng và tốc độ?`,
+  options: [
+    'Đọc lướt qua, approve ngay để không chặn, sau đó tạo ticket riêng ghi nợ kỹ thuật để sửa sau',
+    'Chia review thành hai lượt: lượt 1 (trong 2 giờ): kiểm tra architecture, test coverage, security, naming — comment blocking nếu có. Lượt 2 (trước hết ca của bạn ngày mai): review logic chi tiết, gợi ý refactor non-blocking. Dùng label "blocking" / "non-blocking" trên từng comment',
+    'Yêu cầu tác giả chia PR thành 3 PR nhỏ hơn, mỗi PR 200–300 dòng, bạn review lần lượt',
+    'Chỉ review các file thay đổi logic nghiệp vụ, bỏ qua test file và config vì "ít khi gây bug"'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chia review hai lượt — lượt 1 blocking (architecture, test, security, naming), lượt 2 non-blocking (logic chi tiết, refactor gợi ý), gán label rõ ràng.**
+ 
+### Vì sao đúng
+ Review async lớn (800 dòng) có hai rủi ro: (1) reviewer đọc vội bỏ sót lỗi quan trọng, (2) tác giả chờ quá lâu mới có feedback. Chia hai lượt giải quyết cả hai: **Lượt 1 (blocking review)** tập trung vào những gì *phải đúng ngay*: architecture phù hợp không, test coverage đủ không, security issue (SQL injection, auth bypass), naming convention. Comment gắn label "blocking" = tác giả **phải sửa trước khi merge**. Reviewer cam kết xong lượt 1 trong 2–4 giờ (hoặc trước hết ca tác giả). **Lượt 2 (non-blocking review)** đọc logic chi tiết, gợi ý refactor, đặt câu hỏi "tại sao không dùng pattern X?" — comment gắn "non-blocking" = tác giả *có thể* sửa hoặc thảo luận sau, không chặn merge. Tác giả merge sau khi fix hết blocking, lượt 2 tiếp tục song song. Cách này vừa bảo vệ chất lượng (blocking issues không lọt), vừa không chặn tiến độ (non-blocking không cản merge).
+ 
+### Vì sao các phương án khác sai
+ - **Approve lướt rồi tạo ticket nợ**: nợ kỹ thuật hiếm khi được trả; bug lọt production tốn gấp 10x effort so với fix ở review.
+ - **Yêu cầu chia PR nhỏ**: đúng về nguyên tắc nhưng tác giả có thể đã cố gắng chia và 800 dòng là mức tối thiểu cho feature này; ép chia thêm làm vỡ tính liên tục của feature.
+ - **Bỏ qua test và config**: test thiếu là lỗ hổng bảo mật logic; config sai (ví dụ quên feature flag, sai timeout) gây incident production rất phổ biến.
+ 
+ > Senior tip: cấu hình GitHub/GitLab required review chỉ check "blocking" comments resolved; "non-blocking" không chặn merge. Tự tạo saved reply cho "blocking" / "non-blocking" để gán label nhanh.`
+}
+,
+{
+  id: 'qz-remote-029',
+  topic: 'remote', level: 'lead',
+  multi: true,
+  q: `Một senior engineer mới gia nhập team remote (chưa từng làm remote). 2 tuần đầu họ làm việc tốt nhưng ít giao tiếp, không hỏi khi bị chặn, và pull request để mở 3 ngày không ai review vì mô tả quá sơ sài. Những hành động onboarding nào giúp họ hòa nhập và hiệu quả nhanh nhất? (Chọn 2)`,
+  options: [
+    'Giao ngay một task lớn, phức tạp để "chứng minh trình độ", không pair programming vì "senior thì tự làm được"',
+    'Gán một "onboarding buddy" (người bạn đồng hành) ở múi giờ gần: pair programming 2 buổi/tuần đầu, review PR ưu tiên, giải thích văn hóa async (cách viết update, cách hỏi khi chặn, template PR), và check-in 1-1 hàng ngày 15 phút tuần đầu',
+    'Chỉ gửi link tài liệu onboarding 50 trang và yêu cầu tự đọc xong tuần đầu',
+    'Thiết lập kỳ vọng rõ ràng: "Mọi task bị chặn quá 4 tiếng phải đăng báo trong kênh #blockers; PR phải có mô tả theo template (context, cách test, risk, rollback); update ngày ghi trước 17h giờ team". Buddy nhắc nhẹ khi quên',
+    'Để họ tự mò 1 tháng, chỉ can thiệp khi có khiếu nại từ đồng nghiệp'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: gán onboarding buddy pair programming, review ưu tiên, giải thích văn hóa async, check-in hàng ngày; và thiết lập kỳ vọng rõ ràng về blocker, PR template, update ngày.**
+ 
+### Vì sao đúng
+ Onboarding remote senior khác hẳn onsite: họ không nghe được "tribal knowledge" (kiến thức chưa ghi chép) qua đi lại, không thấy ai bị chặn để chủ động giúp, và không biết "ngôn ngữ" async của team. Hai trụ cột: (1) **Buddy system có cấu trúc**: người ở múi giờ gần (chênh ≤ 3 giờ) pair 2 buổi/tuần để chuyển tribal knowledge (cách deploy, cách debug production, ai biết domain nào), review PR ưu tiên (không để PR mở 3 ngày), check-in 1-1 15 phút hàng ngày tuần đầu để bắt chặn sớm. (2) **Kỳ vọng văn hóa async viết rõ**: blocker > 4 tiếng → đăng #blockers (không ngại hỏi), PR template bắt buộc (context, cách test, risk, rollback), update ngày trước 17h. Buddy nhắc nhẹ khi quên ("hey, PR này thiếu phần rollback theo template nhé"). Cách này biến "senior không hỏi" thành "senior biết nơi hỏi và cách hỏi".
+ 
+### Vì sao các phương án khác sai
+ - **Giao task lớn không support**: senior mới thiếu context, dễ đi sai hướng, rồi ngại hỏi vì nghĩ "senior phải tự giải quyết".
+ - **Chỉ gửi tài liệu 50 trang**: tài liệu thường lỗi thời, thiếu tribal knowledge, và đọc xong không nhớ áp dụng.
+ - **Tự mò 1 tháng**: lãng phí 1 tháng productivity; khi can thiệp thì thói quen xấu đã hình thành.
+ 
+ > Senior tip: onboarding remote senior = give context, not teach skills. Mục tiêu: họ biết *ai biết gì*, *cách hỏi hiệu quả*, và *template team dùng* trong 2 tuần đầu.`
+}
+,
+{
+  id: 'qz-remote-030',
+  topic: 'remote', level: 'senior',
+  q: `Quản lý yêu cầu báo cáo hiệu suất team remote hàng tháng. Team hiện chỉ báo "số pull request merge" và "số ticket đóng". Chỉ số nào bổ sung giúp quản lý hiểu thực tế sức khỏe team và dự án mà không tạo gánh nặng đo lường?`,
+  options: [
+    'Số giờ làm việc của từng người (từ time tracker), để biết ai chăm chỉ',
+    'Cycle time trung bình (từ mở ticket đến merge PR), tỷ lệ PR merge không cần sửa lại sau review (first-time merge rate), và số sự cố production (P1/P2) theo tháng',
+    'Số dòng code viết được mỗi người, để so sánh năng suất',
+    'Số cuộc họp và tổng thời gian họp, để chứng minh team không lãng phí thời gian'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: cycle time trung bình, first-time merge rate, và số sự cố production theo tháng.**
+ 
+### Vì sao đúng
+ Ba chỉ số này phản ánh **outcome (kết quả)** chứ không phải **output (sản lượng)** hay **activity (hoạt động)**, và lấy được từ công cụ hiện có (Jira, GitHub, PagerDuty) không cần đo lường thêm: (1) **Cycle time** (lead time): từ lúc ticket "In Progress" đến lúc PR merge. Cycle time ngắn = luồng giá trị mượt, ít chờ đợi, ít blocker. Theo dõi trend (xu hướng) hơn là con số tuyệt đối. (2) **First-time merge rate**: % PR merge ngay lần review đầu không cần yêu cầu sửa (chỉ fix typo/formatting không tính). Tỷ lệ cao = code chất lượng tốt, review hiệu quả, yêu cầu rõ ràng. (3) **Số sự cố P1/P2**: phản ánh chất lượng giao hàng. Tăng đột ngột = technical debt tích lũy hoặc quy trình review/thử nghiệm yếu. Ba chỉ số này cùng nhau cho thấy: team có giao hàng nhanh không (cycle time), có giao hàng đúng không (first-time merge), có giao hàng an toàn không (incidents).
+ 
+### Vì sao các phương án khác sai
+ - **Số giờ làm việc**: đo activity, không đo outcome. Người làm 10 tiếng có thể tạo ra ít giá trị hơn người làm 6 tiếng tập trung. Còn xâm phạm privacy và phá vỡ niềm tin.
+ - **Số dòng code**: metric này khuyến khích viết code nhiều hơn thay vì giải quyết vấn đề đơn giản, refactor, xoá code thừa.
+ - **Số cuộc họp**: remote team *cần* họp chất lượng (sync quyết định, building trust). Đánh giá theo số lượng họp dẫn đến tránh họp cần thiết.
+ 
+ > Senior tip: báo cáo tháng chỉ cần 3 con số kèm trend 3 tháng (mũi tên lên/xuống/ngang). Nếu cycle time tăng, đào sâu: do chờ review, chờ dependency, hay yêu cầu không rõ? Không báo 20 chỉ số làm quản lý chán và không biết nhìn đâu.`
+},
+{
+  id: 'qz-remote-031',
+  topic: 'remote', level: 'mid',
+  q: `Nhóm remote của bạn gồm thành viên ở ba múi giờ khác nhau. Cuộc họp_sync_ (họp trực tiếp cùng lúc) hằng tuần kéo dài hai tiếng, nhưng phần lớn thời gian mỗi người chỉ đọc tiến độ của mình (đã làm gì, đang làm gì, bị chặn ở đâu), ít khi có cuộc thảo luận thực sự. Bạn đề xuất thay đổi nào hợp lý nhất?`,
+  options: [
+    'Giữ nguyên họp hai tiếng vì đó là lúc duy nhất cả nhóm gặp nhau, cần dùng để gắn kết nhóm',
+    'Thay phần đọc tiến độ bằng cập nhật viết async (không cần cùng online) gửi vào kênh nhóm trước họp, và giữ họp_sync_ chỉ để tranh luận và chốt quyết định những việc thực sự cần cùng online',
+    'Bỏ hẳn mọi họp_sync_, chuyển tất cả sang tin nhắn chat để mỗi người tự chủ lịch',
+    'Ghim tin nhắn tiến độ của mọi người vào kênh họp và đọc lại từng tin trong cuộc họp'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: đọc tiến độ bằng văn bản async trước họp, giữ họp_sync_ cho tranh luận và chốt quyết định.**
+
+### Vì sao đúng
+**Async** (bất đồng bộ: giao tiếp không cần cùng lúc online) phù hợp với thông tin chỉ cần đọc, không cần thảo luận sống động. Cập nhật tiến độ là thông tin đọc một lần, nên mỗi người viết ngắn gọn (trạng thái, kết quả hôm nay, cần ai hỗ trợ) và gửi vào kênh nhóm trước cuộc họp. Người ở múi giờ khác đọc được vào sáng của họ mà không phải bỏ giờ trùng quý giá. Họp_sync_ (đồng bộ: cùng lúc online) thì giữ lại cho những việc thật sự cần cùng thảo luận: tranh luận thiết kế, chốt quyết định, giải quyết việc bị chặn chung. Kết quả: họp ngắn hơn, còn thời gian thảo luận thực sự, và có bằng chứng viết để người vắng mặt tra cứu sau.
+
+### Vì sao các phương án khác sai
+- **Giữ nguyên hai tiếng đọc tiến độ**: lãng phí giờ trùng hiếm báu; việc đọc từng người có thể viết nhanh hơn và lưu lại bằng chứng.
+- **Bỏ hết họp_sync_**: các vấn đề cần hai bên cùng đạt ý (thiết kế, chốt quyết định) rất khó giải quyết bằng chat ngắn; nhóm mất kênh xây dựng quan hệ và dễ hiểu lầm.
+- **Đọc lại tin nhắn trong họp**: giống đọc tiến độ trong họp, vừa tốn giờ vừa không thêm giá trị; tin chat cũng dễ bỏ sót.
+
+> Senior tip: quy tắc đơn giản là "viết trước, họp sau khi cần chốt"; nếu chủ đề có thể viết xong trong ba câu thì không cần gọi họp.`,
+},
+{
+  id: 'qz-remote-032',
+  topic: 'remote', level: 'lead',
+  multi: true,
+  q: `Nhóm bạn phân tán ở ba châu lục, chỉ có một người trực ca on-call (người xử lý sự cố ngoài giờ làm việc) tại bất kỳ thời điểm nào, theo mô hình follow-the-sun (làm theo mặt trời: ca này kết thúc, ca khác ở nơi mặt trời lên tiếp quản). Những điều nào đúng về cách lập lịch và phân quyền trực? (Chọn 3)`,
+  options: [
+    'Luôn có người trực chính (primary) và người trực dự phòng (secondary) rõ ràng, mỗi người biết mình trực khi nào và ai là mục tiêu leo thang (escalate) nếu primary không liên lạc được',
+    'Chỉ trang bị điện thoại cá nhân cho người trực, không cần công cụ paging (gọi cảnh báo) vì mọi người đều kiểm tra email',
+    'Quy tắc rõ ràng sự cố nào được gọi trực ngoài giờ làm việc (P1/P2: dịch vụ ngừng hoạt động hoặc ảnh hưởng lớn người dùng) và sự cố nào đợi sáng hôm sau',
+    'Người trực trực tiếp fix mọi sự cố một mình, không cần ghi nhật ký vì ca sau sẽ tự xem hệ thống',
+    'Biểu mẫu leo thang viết rõ: nếu primary không xác nhận cảnh báo trong 15 phút, chuyển sang secondary, sau 30 phút chuyển sang quản lý',
+    'Thời gian trực chia đều theo khung giờ văn phòng của mỗi khu vực, và người trực phải gọi lại khách hàng ngay khi có sự cố'
+  ],
+  answer: [0, 2, 4],
+  explain: `**Đáp án đúng: primary + secondary rõ ràng · quy tắc gọi trực P1/P2 vs đợi sáng · biểu mẫu leo thang có thời hạn.**
+
+### Vì sao đúng
+On-call xuyên múi giờ chỉ bền vững khi có quy trình, không dựa vào can đảm cá nhân. (1) **Primary và secondary rõ ràng**: mỗi người biết khung trực của mình, và nếu primary không liên lạc được thì secondary biết mình phải nhảy vào — không bị hai người cùng chờ nhau. (2) **Quy tắc gọi trực**: chỉ gọi người ngoài giờ làm việc với sự cố thực sự nghiêm trọng (P1/P2: dịch vụ ngừng hoạt động, ảnh hưởng lớn người dùng); sự cố nhỏ đợi sáng hôm sau, tránh làm kiệt sức người trực. (3) **Biểu mẫu leo thang (escalation policy)**: viết rõ thời hạn, ví dụ primary không xác nhận cảnh báo trong 15 phút thì tự động chuyển sang secondary, sau 30 phút chuyển sang quản lý. Người trực không phải một mình gánh quyết định lớn nửa đêm.
+
+### Vì sao các phương án khác sai
+- **Chỉ dùng email, không có công cụ paging**: email không đảm bảo người trực thấy kịp sự cố khẩn cấp; công cụ paging (gọi cảnh báo qua điện thoại/dòng tin ưu tiên) mới đảm bảo thời gian phản hồi ngắn.
+- **Người trực fix mọi thứ một mình không ghi nhật ký**: ca sau không biết đã thử gì, dễ lặp lại sai lầm và mất ngữ cảnh khi viết bản phân tích sau sự cố (postmortem).
+- **Chia trực theo giờ văn phòng mỗi khu vực + gọi lại khách ngay**: giờ văn phòng của mỗi khu vực không bao giờ trực ngoài giờ, nghĩa là đêm và cuối tuần không ai trực; và gọi lại khách hàng không phải là trách nhiệm mặc định của người trực, đó là bước sau khi khống chế sự cố.`,
+},
+{
+  id: 'qz-remote-033',
+  topic: 'remote', level: 'senior',
+  q: `Sau sự cố P1 (sự cố mức cao nhất: dịch vụ ngừng hoạt động hoặc ảnh hưởng nghiêm trọng), nhóm viết postmortem (bản phân tích sau sự cố). Bạn là người có quyết định kỹ thuật đã đóng góp vào sự cố. Cách tham gia postmortem chuẩn mực nhất là gì?`,
+  options: [
+    'Im lặng và không nhắc đến quyết định của mình, tập trung vào các yếu tố khác như quy trình triển khai để tránh bị cáo buộc',
+    'Chấp nhận toàn bộ lỗi để thể hiện lòng trách nhiệm, sau đó không đề xuất cải tiến nào để tránh việc lặp lại',
+    'Chủ động nêu rõ quyết định của mình là một trong những nguyên nhân đóng góp, giải thích ngữ cảnh lúc đó, bài học đã rút ra và đề xuất việc khắc phục cụ thể',
+    'Biện minh rằng quyết định đúng lúc bấy giờ do ngữ cảnh khác, lỗi hoàn toàn do điều kiện mới không lường trước được, không liên quan đến bạn'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: chủ động nhận đóng góp của mình, nêu ngữ cảnh, bài học và phương án khắc phục cụ thể.**
+
+### Vì sao đúng
+Postmortem blameless (phiên bản phân tích không quy trách nhiệm cá nhân) có nghĩa không tên chỉ trỗi người, **không có nghĩa là không ai chịu trách nhiệm**. Senior thể hiện ownership bằng cách chủ động nhận: quyết định của mình đã đóng góp vào sự cố như thế nào, bỏ sót kịch bản gì, và đề xuất hành động cụ thể (ví dụ thêm cảnh báo, đổi chiến lược, kiểm tra lại trước khi triển khai). Như vậy nhóm sửa được lỗi hệ thống thay vì chỉ xử lý triệu chứng, và niềm tin vào bạn tăng, không giảm.
+
+### Vì sao các phương án khác sai
+- **Im lặng, tập trung yếu tố khác**: che giấu nguyên nhân thực sự → hành động cải thiện không chạm gốc rễ → sự cố tái diễn.
+- **Chấp nhận toàn bộ lỗi mà không đề xuất cải tiến**: nhận lỗi chỉ để hiển thị mà không có mục hành động cụ thể thì không ích lợi cho hệ thống.
+- **Biện minh ngữ cảnh khác**: phòng thủ, không học được; ngữ cảnh luôn thay đổi, quyết định tốt phải dự liệu thay đổi.
+
+> Senior tip: câu nói mạnh nhất trong postmortem là "Quyết định của tôi đã đóng góp vào sự cố, tôi đã học được X, và tôi đề xuất Y để khắc phục."`,
+},
+{
+  id: 'qz-remote-034',
+  topic: 'remote', level: 'mid',
+  q: `Khách hỏi bạn cam kết ngày giao hàng cho tính năng mới, nhưng yêu cầu vẫn còn mơ hồ và bạn chưa từng tích hợp với cổng thanh toán của đối tác này. Cách đưa ước lượng đáng tin nhất là gì?`,
+  options: [
+    'Đưa một khoảng (ví dụ 8 đến 13 ngày làm việc) kèm mức độ tin cậy và những điều chưa biết chính xác, rồi cam kết lại cập nhật sau khi spike (một đợt thử ngắn cố định thời gian để làm rõ điều chưa biết) xong',
+    'Đưa một ngày duy nhất nghe cam kết cao, rồi tự dự phòng thêm hai tuần riêng không cho khách biết',
+    'Không đưa ngày nào cho đến khi yêu cầu hoàn toàn rõ, dù khách cần ngày để lập kế hoạch kinh doanh',
+    'Đưa ngày sớm nhất có thể để khách vui, sau đó làm thêm giờ để đuổi kịp'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: đưa khoảng kèm mức tin cậy, nêu điều chưa biết, và cập nhật sau khi làm rõ.**
+
+### Vì sao đúng
+Ước lượng khi còn nhiều điều chưa biết là dự đoán có sai số cao, không phải lời hứa. Con số duy nhất ("giao ngày 15") tạo cảm giác chắc chắn giả và làm khách lập kế hoạch trên một con số dễ vỡ. Đúng hơn là đưa khoảng kèm mức tin cậy: ví dụ "8–13 ngày làm việc, mức tin cậy trung bình, giả định đối tác cấp quyền sandbox trong ba ngày", và cam kết cập nhật sau spike (một đợt thử ngắn cố định thời gian để làm rõ điều chưa biết, ví dụ kiểm thử luồng hoàn tiền trong môi trường thử). Như vậy khách có cơ sở kế hoạch, và cả hai bên biết điều kiện nào thay đổi thì ngày giao thay đổi theo.
+
+### Vì sao các phương án khác sai
+- **Một ngày duy nhất dự phòng riêng**: con số này không phản ánh rủi ro thực, khách không có cơ sở để quyết định, và dự phòng ẩn làm mất cơ hội thương lượng đúng thời điểm.
+- **Không đưa ngày cho đến khi hoàn toàn rõ**: khách cần con số để lập kế hoạch kinh doanh; chờ cho hoàn toàn rõ có thể kéo dài mãi vì yêu cầu doanh nghiệp thường thay đổi liên tục.
+- **Ngày sớm nhất + làm thêm giờ**: xác định ngày theo hy vọng chứ không theo dữ liệu, làm kiệt sức và vẫn có nguy cơ trễ; khách nhận tin xấu quá muộn.
+
+> Senior tip: khi yêu cầu vẫn mơ hồ, hãy nói "dưới giả định đối tác cấp quyền trong ba ngày, chúng tôi cần 8–13 ngày; nếu chậm hơn, ngày giao dời thêm một tuần." Khách chấp nhận khoảng kèm điều kiện rõ hơn nhiều so với một ngày duy nhất nhưng sau này sụp đổ.`,
+},
+{
+  id: 'qz-remote-035',
+  topic: 'remote', level: 'senior',
+  q: `Một khách hàng nước ngoài cần bạn hỗ trợ duy trì và phát triển một hệ thống đã có sẵn, với lượng công việc thay đổi theo tuần (một tuần có lỗi khẩn cấp, tuần sau lại yên lặng). Khách muốn biết hợp đồng dạng nào phù hợp: trọn gói cho mỗi tính năng hay retainer (đặt trước một số giờ mỗi tháng, dùng dần và thanh toán định kỳ)?`,
+  options: [
+    'Trọn gói cho từng tính năng luôn tốt hơn vì khách biết chính xác số tiền trước, dù việc duy trì hệ thống khó ước lượng trước',
+    'Chỉ nhận trọn gói, rồi làm thêm bất kỳ yêu cầu nhỏ nào miễn phí trong tháng đó để khách hài lòng',
+    'Retainer chỉ phù hợp dự án dài hạn trên năm, không dùng được cho hỗ trợ duy trì hệ thống',
+    'Retainer phù hợp khi lượng công việc biến động khó dự đoán: khách trả tiền đặt trước cho một khối giờ mỗi tháng, dùng cho lỗi khẩn cấp và các tác vụ nhỏ, giờ chưa dùng có thể chuyển sang tháng sau hoặc hết hạn tùy thỏa thuận'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: retainer phù hợp với công việc biến động, khó biết trước khối lượng từng tháng.**
+
+### Vì sao đúng
+**Retainer** (hợp đồng đặt giờ trước theo tháng) phù hợp với công việc biến động, khó biết trước: khách trả một khoản cố định mỗi tháng cho một khối giờ (ví dụ 20 giờ), bạn dùng cho khắc phục lỗi khẩn cấp và các tác vụ nhỏ phát sinh; giờ chưa dùng thường được quy định rõ là chuyển sang tháng sau hoặc hết hạn, hai bên thỏa thuận trước. Đây là cách phân chia rủi ro hợp lý: khách không phải trả lẻ mỗi lần có lỗi, còn bạn có nguồn thu ổn định và không bị các yêu cầu nhỏ lẻ liên tục làm gián đoạn công việc chính. Trọn gói từng tính năng thì khó vì bạn chưa biết trước phạm vi lỗi và yêu cầu nhỏ sẽ ra sao.
+
+### Vì sao các phương án khác sai
+- **Trọn gói từng tính năng luôn tốt hơn**: không đúng với việc duy trì hệ thống vì phạm vi lỗi và yêu cầu nhỏ khó biết trước; trọn gói buộc bạn phải đoán mò giá, dễ lỗ hoặc phải cắt xén chất lượng.
+- **Làm thêm miễn phí yêu cầu nhỏ**: dạy khách rằng mọi yêu cầu sau này đều miễn phí, làm suy giảm giá trị công việc của bạn và khó quản lý thời gian.
+- **Retainer chỉ dùng dự án trên năm**: retainer thường dùng cho hỗ trợ liên tục hàng tháng, không phụ thuộc tổng thời gian dự án.
+
+> Senior tip: trong hợp đồng retainer, hãy viết rõ "giờ không dùng trong tháng có chuyển sang tháng sau không" và "thời gian phản hồi lỗi khẩn cấp bao nhiêu giờ" để hai bên không tranh cãi sau.`,
+},
+{
+  id: 'qz-remote-036',
+  topic: 'remote', level: 'mid',
+  q: `Bạn ở Việt Nam làm việc với đồng nghiệp ở Mỹ (lệch khoảng 14 giờ). Bạn thường làm việc muộn tối và muốn gửi tin nhắn ngay khi ý tưởng hiện ra, nhưng không muốn đồng nghiệp cảm thấy phải trả lời ngay lúc nửa đêm của họ. Cách làm chuyên nghiệp nhất là gì?`,
+  options: [
+    'Gửi ngay tin nhắn mà không chú ý giờ, vì mọi người tự quản lý thông báo của mình',
+    'Gửi tin nhắn nhưng viết thêm "không cần trả lời ngay, mình chỉ ghi lại ý tưởng" và dùng tính năng lên lịch gửi (schedule send) để tin nhắn đi vào đầu giờ làm việc của họ',
+    'Giữ ý tưởng cho đến sáng hôm sau theo giờ Việt Nam mới gửi, cho chắc chắn không làm phiền',
+    'Gọi điện thoại trực tiếp để thảo luận ngay, nhanh hơn viết tin nhắn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: viết rõ "không cần trả lời ngay" và lên lịch gửi tin nhắn vào giờ làm việc của phía kia.**
+
+### Vì sao đúng
+Trong nhóm lệch múi giờ, **right to disconnect** (quy ngắt kết nối: quyền không bị liên hệ ngoài giờ làm việc) là điều cần tôn trọng. Gửi tin nhắn ngay lúc nửa đêm phía họ có thể gây áp lực trả lời ngay, ngay cả khi bạn không ý định vậy. Cách tốt là viết tin nhắn kèm ý định rõ ràng ("không cần trả lời ngay, chỉ ghi lại ý tưởng") và dùng tính năng lên lịch gửi để tin nhắn đến vào đầu giờ làm việc của họ. Đồng nghiệp đọc được vào sáng của họ, bạn không quên ý tưởng, và không ai cảm thấy bị bắt phải Online (trực tuyến) ngoài giờ.
+
+### Vì sao các phương án khác sai
+- **Gửi ngay không chú ý giờ**: tạo áp lực ngầm trả lời ngay, giống như kỳ vọng làm việc 24/7, dẫn đến kiệt sức.
+- **Giữ đến sáng Việt Nam mới gửi**: bạn có thể quên ý tưởng, và ý kiến đến muộn làm nhóm mất thời gian phản hồi.
+- **Gọi điện thoại trực tiếp**: cuộc gọi ngoài giờ làm việc xâm phạm thời gian nghỉ ngơi, và kết quả cuộc gọi không được lưu bằng chứng viết cho người vắng mặt.
+
+> Senior tip: đặt trạng thái "Đang nghỉ" ngoài giờ làm việc của mình và cập nhật lịch công khai để mọi người biết khi nào bạn có thể trả lời, khi nào không.`,
+},
+{
+  id: 'qz-remote-037',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Nhóm bạn thảo luận nhiều quyết định kỹ thuật: chọn thư viện logging, đổi tên biến trong module, cấu trúc thư mục mới, và chọn cơ sở dữ liệu cho dịch vụ mới. Không phải quyết định nào cũng cần viết RFC (Request for Comments: tài liệu đề xuất gửi cả nhóm ý kiến trước khi làm) đầy đủ. Những nhận định nào đúng về khi nào viết RFC và khi nào quyết định nhẹ hơn? (Chọn 2)`,
+  options: [
+    'Mọi quyết định kỹ thuật, kể cả đổi tên biến, đều phải viết RFC đầy đủ để trong nhóm team có bằng chứng viết',
+    'Quyết định nhỏ có thể reversible (có thể đảo ngược) và ảnh hưởng ít người, chẳng hạn đổi tên biến hay chọn thư viện logging nội bộ, có thể quyết định trực tiếp hoặc viết ghi chú ngắn (ADR-lite) thay vì RFC đầy đủ',
+    'Quyết định lớn ảnh hưởng kiến trúc, dữ liệu hoặc nhiều dịch vụ, chẳng hạn chọn cơ sở dữ liệu mới hoặc restructure (cấu trúc lại) thư mục dùng chung, nên viết RFC đầy đủ: bối cảnh, phương án, đánh đổi, ai quyết định và hạn chốt',
+    'RFC chỉ cần tác giả viết và tự duyệt, không cần ai khác ý kiến vì tác giả hiểu code nhất',
+    'Mọi quyết định đều phải chờ đồng thuận tuyệt đối của toàn bộ team trước khi thực hiện'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: quyết định nhỏ reversible hoặc ảnh hưởng ít người thì quyết định trực tiếp/ghi chú ngắn; quyết định lớn ảnh hưởng nhiều dịch vụ thì viết RFC đầy đủ.**
+
+### Vì sao đúng
+RFC tốn thời gian đọc và phản hồi của nhiều người, nên chỉ dùng cho quyết định lớn, khó đảo ngược và ảnh hưởng nhiều người: ví dụ chọn cơ sở dữ liệu mới, restructure thư mục dùng chung, đổi cách lưu trữ dữ liệu. RFC đầy đủ phải có bối cảnh, các phương án, đánh đổi (trade-off), người quyết định (DRI) và hạn chốt. Các quyết định nhỏ, dễ đảo ngược (reversible) và ảnh hưởng ít người — đổi tên biến, chọn thư viện logging nội bộ — có thể quyết định trực tiếp hoặc ghi chú ngắn (ADR-lite: bản ghi chép kiến trúc nhẹ) để không làm chậm team.
+
+### Vì sao các phương án khác sai
+- **Mọi quyết định phải viết RFC đầy đủ**: làm team nén (chồng chất), quyết định nhỏ cũng bị trì hoãn; RFC dành cho chuyện lớn.
+- **Tác giả tự duyệt RFC**: mất ý nghĩa của RFC (lấy ý kiến nhóm) và dẫn đến quyết định bị sai sót vì thiếu góc nhìn khác.
+- **Đồng thuận tuyệt đối mọi quyết định**: nhóm phân tán gần như không bao giờ đạt đồng thuận tuyệt đối; quyết định nhỏ kêu đồng thuận thì không bao giờ xong.
+
+> Senior tip: ghi mọi quyết định, dù nhỏ, vào một Decision Log (nhật ký quyết định) đơn giản: ngày, quyết định, lý do, người chốt. Sau này ai cũng tra được tại sao chọn cách này mà không mò luồng chat.`,
+},
+{
+  id: 'qz-remote-038',
+  topic: 'remote', level: 'mid',
+  q: `Bạn đang debug một lỗi (lỗi sai sót trong code) trên hệ thống production và ca làm việc của bạn sắp kết thúc, đồng nghiệp ở múi giờ khác sẽ tiếp nhận. Bạn chưa sửa được. Cách bàn giao nào giúp đồng nghiệp tiếp tục mà không phải bắt đầu lại từ đầu và không phải chờ bạn sáng hôm sau?`,
+  options: [
+    'Nhắn tin "tôi đang debug lỗi x, đang mò nguyên nhân" rồi ngủ, đồng nghiệp tự mò hôm sau',
+    'Gửi toàn bộ source code qua email cho đồng nghiệp để họ tự xem',
+    'Để hệ thống chạy tiếp và hy vọng lỗi tự biến mất trước khi đồng nghiệp làm việc',
+    'Ghi chú ngay trong ticket sự cố: mã lỗi, log liên quan, đã thử gì và kết quả, giả thuyết còn lại, bước tiếp theo đề xuất, liên kết số liệu giám sát'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: ghi chú bàn giao chi tiết trong ticket sự cố để đồng nghiệp tiếp nhận trong năm phút.**
+
+### Vì sao đúng
+Bàn giao đụng Việt Nam (hand-off: bàn giao ca làm việc) hiệu quả là để hàng việc "sẵn sàng lấy làm tiếp" cho múi giờ kế tiếp. Trong ticket sự cố, hãy ghi đầy đủ nhưng ngắn gọn: mã lỗi và thông báo lỗi chính xác, đoạn log liên quan (kèm timestamp), những gì đã thử và kết quả (tránh đồng nghiệp thử lại những điều đã thất bại), giả thuyết còn lại, bước tiếp theo bạn định làm, và liên kết bảng giám sát (dashboard) hoặc truy vấn log. Đồng nghiệp đọc trong năm phút là bắt đầu được ngay, chứ không phải mò lại từ đầu.
+
+### Vì sao các phương án khác sai
+- **Nhắn tin chung chung rồi ngủ**: đồng nghiệp không có đủ thông tin, mất một vòng chờ 12 giờ mới hỏi lại bạn.
+- **Gửi source code qua email**: code không phải là ngữ cảnh lỗi; đồng nghiệp vẫn không biết bạn đã thử gì, và email dễ bị mất trong hộp thư.
+- **Hy vọng lỗi tự biến mất**: lỗi production rất ít khi tự healing (khôi phục tự nhiên); việc để lỗi chạy tiếp ảnh hưởng người dùng.
+
+> Senior tip: một quy ước hay dùng là "[Handoff] trước khi ngủ: ticket có trạng thái, log, đã thử, giả thuyết, bước tiếp theo" — duy trì thói quen này giúp nhóm trải múi giờ hoạt động như một luồng liên tục.`,
+},
+{
+  id: 'qz-remote-039',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Khách hàng nước ngoài thường nhắn "chỉ sửa chút này nhỏ thôi" hoặc "thêm trường này vào form, mất mười phút" ngoài thỏa thuận ban đầu, và không muốn ký bản thay đổi (change order) cho mỗi lần. Những cách xử lý nào vừa bảo vệ quyền lợi bạn, vừa giữ quan hệ khách hàng? (Chọn 2)`,
+  options: [
+    'Làm ngay tất cả yêu cầu nhỏ miễn phí vì "mười phút" không ảnh hưởng nhiều, rồi hy vọng khách sẽ ghi công sau',
+    'Ghi nhận mọi yêu cầu nhỏ vào một danh sách pending (chờ xử lý), trình bày tác động cộng dồn (scope creep: phạm vi trượt dần — mỗi việc nhỏ cộng lại thành khối việc lớn), và đề xuất xử lý theo vòng hai tuần với báo giá riêng hoặc thêm vào hợp đồng bảo trì',
+    'Từ chối cứng mọi yêu cầu nhỏ không có change order, ngay cả khi thực sự chỉ mất mười phút, để lập quy luật khắt khe',
+    'Hẹn cuộc gọi với khách, giải thích rằng các yêu cầu nhỏ lẻ cộng dồn ảnh hưởng tiến độ tính năng chính, và đề xuất một ngân sách nhỏ hàng tháng cho các yêu cầu này thay vì change order từng cái',
+    'Làm việc nhỏ lẻ sau giờ làm việc mà không ghi lại, vì "không ai biết"'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: ghi nhận yêu cầu nhỏ vào danh sách chờ, trình bày tác động cộng dồn, gom xử lý theo vòng hoặc ngân sách nhỏ hàng tháng.**
+
+### Vì sao đúng
+Yêu cầu nhỏ lẻ cộng dồn là nguyên nhân kinh điển của scope creep (phạm vi trượt dần — mỗi việc nhỏ cộng lại thành khối việc lớn mà không ai ra quyết định rõ ràng). Cách đúng: (1) ghi tất cả vào danh sách pending và trình bày tác động cộng dồn cho khách thấy; (2) gom xử lý theo vòng (ví dụ hai tuần) với báo giá riêng hoặc chuyển sang hình thức giữ giờ hàng tháng (retainer-like: trả tiền trước cho một khối giờ dùng dần) thay vì change order từng cái tẻ nhạt. Cách này bảo vệ thời gian bạn, mà khách vẫn cảm thấy được hỗ trợ vì có kênh rõ ràng cho yêu cầu nhỏ.
+
+### Vì sao các phương án khác sai
+- **Làm miễn phí mọi yêu cầu nhỏ**: dạy khách rằng mọi thứ sau này đều miễn phí, và tiến độ tính năng chính sẽ bị ăn mòn âm thầm.
+- **Từ chối cứng mọi yêu cầu nhỏ**: cứng nhắc không cần thiết với việc thật sự nhỏ; khách cảm thấy bị cản trở và quan hệ suy giảm.
+- **Làm việc nhỏ lẻ sau giờ làm việc mà không ghi lại**: vi phạm minh bạch, dễ dẫn đến tranh cãi về giờ làm và công việc sau này không ai theo dõi được.
+
+> Senior tip: khi khách nói "chỉ nhỏ thôi", hãy trả lời "Chắc chắn làm được, mình ghi vào danh sách yêu cầu nhỏ tuần này và sẽ báo giờ cần thêm trước khi bắt đầu" — vừa chuyên nghiệp, vừa không làm khách cảm thấy bị chối trả thô lỗ.`,
+},
+{
+  id: 'qz-remote-040',
+  topic: 'remote', level: 'mid',
+  q: `Báo cáo tiến độ tuần cho quản lý ở Mỹ, bạn nhận ra tính năng sẽ trễ ba ngày vì đối tác cung cấp API chậm hơn hẹn. Cách báo trễ chuyên nghiệp nhất là gì?`,
+  options: [
+    'Báo ngay trong tuần này, kèm lý do cụ thể, bằng chứng (thời điểm đối tác thông báo, API đã thử, mã lỗi), và đưa ba lựa chọn cho quản lý: giảm phạm vi tính năng, thay đổi đối tác, hoặc chấp nhận giao trễ ba ngày kèm ngày mới',
+    'Không báo cho đến hẹn giao, rồi xin lỗi và nói đang khắc phục',
+    'Báo trễ nhưng không nói lý do, chỉ nói "do bên thứ ba", để quản lý tự giải quyết',
+    'Làm thêm giờ cuối tuần để bù ba ngày mà không báo ai, hy vọng không ai phát hiện'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: báo sớm kèm bằng chứng và đưa các lựa chọn rõ ràng cho quản lý.**
+
+### Vì sao đúng
+Tin xấu báo sớm kèm bằng chứng và lựa chọn là dấu hiệu chuyên nghiệp trong nhóm remote. Quản lý ở múi giờ khác đọc báo cáo của bạn vào sáng thứ hai của họ; nếu biết trễ ngay hôm nay, họ còn thời gian thương lượng với khách hàng hoặc sắp xếp nguồn lực khác. Báo cáo nên có: lý do cụ thể (đối tác cung cấp API chậm hơn hẹn bao nhiêu), bằng chứng (thời điểm thông báo, endpoint đã thử, mã lỗi), và các lựa chọn rõ ràng (giảm phạm vi, đổi đối tác, hoặc nhận giao trễ ba ngày với ngày mới). Quản lý chỉ cần chọn một lựa chọn thay vì phải hỏi lại bạn nhiều câu hỏi.
+
+### Vì sao các phương án khác sai
+- **Chờ đến hẹn giao mới báo**: quản lý mất cơ hội điều chỉnh kế hoạch, và tin trễ hạn bị tính là che giấu, không phải báo sớm chuyên nghiệp.
+- **Báo trễ không lý do**: "bên thứ ba chậm" là lý do mơ hồ, quản lý không biết phải can thiệp thế nào (liên hệ đối tác? đổi đối tác?).
+- **Làm thêm giờ không báo**: che mất vấn đề hệ thống, bạn kiệt sức, và nếu vẫn trễ thì quản lý bất ngờ vì không có tín hiệu cảnh báo nào trước đó.
+
+> Senior tip: quy tắc thực hành là báo rủi ro khi mới tiêu tốn khoảng một phần ba thời gian ước lượng, không phải khi trễ đã chắc chắn. Có bằng chứng và có lựa chọn thì tin xấu cũng được đánh giá cao.`,
+},
 {
   id: 'qz-behavioral-070',
   topic: 'behavioral', level: 'senior',
