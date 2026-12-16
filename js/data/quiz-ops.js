@@ -9437,4 +9437,290 @@ Với notBreaching, nếu tác nhân đo CPU trên instance chết thật hoặc
 
 > Senior tip: mọi alarm trên metric của resource có vòng đời co giãn (instance trong Auto Scaling group, task serverless) đều cần quyết định rõ ràng về dữ liệu thiếu ngay khi tạo, thay vì để mặc định. Ghi lựa chọn TreatMissingData kèm lý do vào mô tả alarm sẽ cứu đội khỏi buổi điều tra lúc nửa đêm khi alarm "tự nhiên im" sau một thay đổi không ai nhớ đã đặt.`,
 },
+{
+  id: 'qz-devops-236', topic: 'devops', level: 'mid',
+  q: 'Dockerfile multi-stage đóng gói Spring Boot (layered jar) nhưng mỗi lần build trên CI vẫn tải lại toàn bộ dependency Maven từ mạng. Tính năng BuildKit nào giúp cache dependency trong suốt thời gian build mà không làm béo image cuối?',
+  options: [
+    '{{RUN --mount=type=cache,target=/root/.m2/repository}} giữ dependency trong vùng cache tạm thời, không ghi vào layer image',
+    '{{COPY --from=build /root/.m2/repository}} đưa dependency vào image runtime',
+    'Docker tự động giữ {{~/.m2/repository}} giữa các lần build mà không cần cấu hình',
+    'Gắn {{-v ~/.m2:/root/.m2/repository}} trực tiếp trong Dockerfile'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Dùng {{RUN --mount=type=cache,target=/root/.m2/repository}} (BuildKit) để Maven lưu dependency vào một vùng cache chỉ tồn tại trong thời gian build; vùng này không nằm trong layer image nào, nên image cuối vẫn gọn và build lại nhanh khi chỉ source code thay đổi.
+
+### Cơ chế
+BuildKit là công cụ build hiện đại của Docker (bật bằng biến môi trường {{DOCKER_BUILDKIT=1}}). Cờ {{--mount=type=cache}} gắn một thư mục cache vào bước {{RUN}}; nội dung được giữ lại giữa các lần build cùng khóa cache, nhưng **không được gộp vào layer image**. Trong stage build, Maven ghi dependency vào {{/root/.m2/repository}}; lần sau Maven tìm thấy dependency đã có và không tải lại từ mạng.
+
+~~~dockerfile
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /app
+RUN --mount=type=cache,target=/root/.m2/repository mvn -B dependency:go-offline
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2/repository mvn -B package -DskipTests
+
+FROM eclipse-temurin:17-jre
+COPY --from=build /app/target/*.jar /app/app.jar
+ENTRYPOINT ["java","-jar","/app/app.jar"]
+~~~
+
+### Vì sao các phương án còn lại sai
+- **{{COPY --from=build}} đưa {{.m2}} vào image runtime**: image chứa hàng trăm MB dependency, béo và tăng bề mặt tấn công; dependency chỉ cần ở thời gian build.
+- **Docker tự động giữ {{~/.m2}}**: Docker không biết thư mục đó là cache; bước {{RUN}} không có mount cache sẽ được build lại từ đầu mỗi lần.
+- **{{-v}} trong Dockerfile**: Dockerfile không có lệnh gắn volume như khi chạy container; volume chỉ có tác dụng khi khởi động container, không ảnh hưởng quá trình build.
+
+> Senior tip: Kết hợp mount cache với layered jar của Spring Boot (trích xuất layer bằng {{jarmode=layertools}}) để dependency và lớp ứng dụng được cache riêng; sửa code chỉ rebuild layer ứng dụng nhỏ. Luật: chỉ dùng cache mount trong stage build, không mount vào stage runtime.`
+},
+{
+  id: 'qz-devops-237', topic: 'devops', level: 'senior',
+  q: 'Pipeline GitHub Actions dùng {{actions/cache}} với primary key sinh từ {{hashFiles("**/pom.xml")}} cho Maven. Khi file khóa thay đổi, cache miss. Mục đích của trường {{restore-keys}} là gì?',
+  options: [
+    'Phục hồi cache có khóa gần nhất khi khóa chính miss, giúp tái sử dụng phần dependency đã tải',
+    'Buộc phải restore cache từ bản build trước ngay cả khi khóa không khớp',
+    'Cache toàn bộ mã nguồn giữa các nhánh',
+    'Tắt kiểm tra checksum của dependency'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{restore-keys}} là danh sách các khóa dự phòng; khi {{key}} chính miss, GitHub Actions tìm khóa đầu tiên trong danh sách có tiền tố khớp và restore cache đó. Giúp tái sử dụng phần dependency đã tải thay vì bắt đầu từ không, nhưng không phải "buộc restore" và không cache source code.
+
+### Cơ chế
+- {{key}} chính thường được sinh từ hash nội dung file mô tả dependency (ví dụ {{pom.xml}}, {{package-lock.json}}). Khi dependency thay đổi, hash đổi, miss cache chính.
+- {{restore-keys}} được kiểm tra theo thứ tự; actions/cache chọn entry có khóa dài nhất bắt đầu bằng một trong các khóa dự phòng (prefix match).
+- Ví dụ: khóa chính {{m2-abc123}} miss, restore-keys có {{m2-}} → restore cache có khóa bắt đầu bằng {{m2-}} gần nhất (của nhánh/commit trước). Build sau đó chỉ tải dependency mới/thay đổi.
+
+~~~yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.m2/repository
+    key: m2-<hash của file khóa dependency>
+    restore-keys: |
+      m2-
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Buộc restore khi khóa không khớp**: restore-keys chỉ là gợi ý prefix; nếu không có entry khớp thì không restore gì, build vẫn chạy đầy.
+- **Cache toàn bộ source**: actions/cache chỉ cache thư mục bạn khai báo trong {{path}} (dependency), không phải mã nguồn repository.
+- **Tắt kiểm tra checksum**: làm giảm an toàn chuỗi cung ứng và có thể dùng artifact hỏng; checksum là cơ sở để khóa chính miss đúng lúc.
+
+> Senior tip: Đặt restore-keys từ cụ thể đến chung chung (ví dụ {{m2-}} rồi {{m-}}) để có nhiều mức fallback. Cache có phạm vi theo nhánh/ref, nên cache của nhánh feature không dùng cho nhánh main trừ khi cấu hình lại. Luôn kiểm tra cache hit rate trong log build.`
+},
+{
+  id: 'qz-devops-238', topic: 'devops', level: 'senior', multi: true,
+  q: 'Trong Helm, các hook (ví dụ pre-install, post-upgrade, pre-delete) được dùng để chạy công việc như migration database trước khi triển khai. Phát biểu nào đúng về Helm hook? (Chọn 2)',
+  options: [
+    'pre-install chạy trước khi các resource chính của release được tạo',
+    'Hook bị xóa tự động ngay sau khi chạy xong, không cần chú thích bổ sung',
+    'post-upgrade chạy sau khi các resource đã được nâng cấp thành công',
+    'Lỗi trong hook khiến Helm rollback tự động toàn bộ release về phiên bản trước'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Helm hook là resource Kubernetes có chú thích {{helm.sh/hook}} chạy ở một điểm xác định trong vòng đời release (trước/sau cài đặt, nâng cấp, xóa, rollback). Hook không bị xóa tự động và không gây rollback release nếu thất bại; điều khiển xóa bằng chú thích {{helm.sh/hook-delete-policy}}.
+
+### Cơ chế
+- Chú thích {{helm.sh/hook: pre-install}} cho biết Helm chạy hook này trước khi tạo resource chính của release. Tương tự {{post-install}}, {{pre-upgrade}}, {{post-upgrade}}, {{pre-delete}}, {{post-delete}}.
+- Chú thích {{helm.sh/hook-weight}} điều khiển thứ tự khi nhiều hook cùng loại: số nhỏ chạy trước.
+- Hook chạy trong cùng namespace của release; nếu hook thất bại (pod không về trạng thái thành công), Helm hiểu release thất bại tại điểm đó, nhưng **không tự động rollback** các resource đã tạo — cần can thiệp thủ công hoặc dùng Helm hook-delete-policy kèm logic riêng.
+- Mặc định, resource hook **không bị xóa** sau khi chạy. Muốn xóa, gán {{helm.sh/hook-delete-policy: hook-succeeded}} (hoặc {{hook-failed}}, {{before-hook-creation}}).
+
+~~~yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migration
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: hook-succeeded
+spec:
+  template:
+    spec:
+      containers:
+      - name: migrate
+        image: myapp:migrator
+      restartPolicy: OnFailure
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Hook bị xóa tự động sau khi chạy xong**: sai, mặc định Helm giữ lại resource hook; cần chú thích {{helm.sh/hook-delete-policy}} để tuỳ chọn xóa khi thành công/thất bại.
+- **Lỗi hook rollback toàn bộ release**: sai, Helm chỉ đánh dấu release thất bại tại điểm hook; rollback phải được thực hiện riêng (hoặc qua Helm rollback release).
+
+> Senior tip: Đừng đặt migration dữ liệu vào hook nếu migration không idempotent, vì hook có thể chạy lại nhiều lần khi Helm retry release. Ưu tiên migration chạy độc lập hoặc trong initContainer, và dùng hook chỉ cho công việc chuẩn hóa không thay đổi dữ liệu.`
+},
+{
+  id: 'qz-devops-239', topic: 'devops', level: 'senior', multi: true,
+  q: 'Trong Prometheus, cardinality (số lượng tổ hợp nhãn duy nhất) quá cao làm tăng tiêu thụ bộ nhớ của server. Phát biểu nào đúng về cardinality và recording rule? (Chọn 2)',
+  options: [
+    'Gán label có giá trị thay đổi theo từng user (ví dụ userId, orderId) vào metric làm tăng cardinality nhanh',
+    'Recording rule tính toán trước biểu thức phức tạp và lưu thành metric mới, giúp truy vấn dashboard nhanh hơn',
+    'Cardinality cao chỉ ảnh hưởng đến thời gian query, không ảnh hưởng đến bộ nhớ Prometheus',
+    'Histogram không cần quan tâm cardinality vì bucket đã được nhóm sẵn'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Cardinality là số lượng tổ hợp giá trị nhãn duy nhất của một metric. Mỗi tổ hợp nhãn mới tạo một time series riêng, chiếm bộ nhớ trên Prometheus. Recording rule tính toán biểu thức chéo lớn trước và lưu lại làm metric mới để truy vấn nhanh, giảm tải truy vấn trực tiếp.
+
+### Cơ chế
+- Prometheus lưu từng time series theo tên metric + bộ nhãn. Nếu bạn gán nhãn {{user_id}} hoặc {{order_id}} (giá trị nhiều, không giới hạn), mỗi user/order tạo một series mới → cardinality nổ (cardinality explosion), tiêu thụ RAM nhiều và query chậm.
+- Giữ nhãn chỉ cho giá trị ít thay đổi (ví dụ {{environment}}, {{instance}}, {{status_code}} nhóm). Dữ liệu giá trị cao nên để trong label của event log hoặc database, không phải nhãn Prometheus.
+- Recording rule (ví dụ {{job:http_requests:rate5m}}) chạy định kỳ, tính toán {{rate(http_requests_total[5m])}} và lưu thành metric mới. Dashboard truy vấn metric đã tính sẵn thay vì tính lại trên dữ liệu thô mỗi lần.
+
+~~~yaml
+groups:
+- name: http_rules
+  rules:
+  - record: job:http_requests:rate5m
+    expr: sum(rate(http_requests_total[5m])) by (job, handler)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Cardinality chỉ ảnh hưởng query, không bộ nhớ**: sai, mỗi time series mới tốn bộ nhớ cố định trên Prometheus; cardinality cao có thể khiến server hết RAM.
+- **Histogram không cần quan tâm cardinality**: sai, nếu histogram có nhiều nhãn (ví dụ {{handler}}, {{status}}, {{method}} kết hợp nhiều giá trị) thì số bucket × series cũng gây cardinality cao.
+
+> Senior tip: Theo dõi metric {{prometheus_tsdb_head_series}} (số series) và {{prometheus_tsdb_head_series_created_total}}; nếu số series tăng không ngừng, hãy kiểm tra nhãn có giá trị động. Giới hạn cardinality bằng {{max_series_per_metric}} hoặc {{series-limit}} trên Prometheus.`
+},
+{
+  id: 'qz-devops-240', topic: 'devops', level: 'senior',
+  q: 'Triển khai canary đưa phiên bản mới cho một phần nhỏ traffic, sau đó tăng dần nếu không thấy lỗi. Trong đó, feature flag đóng vai trò gì khác biệt so với việc chỉ route traffic bằng Ingress/Service Mesh?',
+  options: [
+    'Feature flag cho phép bật/tắt tính năng mới mà không cần rollback mã hay thay đổi routing traffic',
+    'Feature flag thay thế hoàn toàn canary, không cần quan sát metric nữa',
+    'Chỉ dùng feature flag cho frontend, backend không thể dùng',
+    'Feature flag buộc phải triển khai 100% traffic sang phiên bản mới mới có hiệu lực'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Canary release và feature flag là hai lớp khác nhau: canary kiểm soát **tỷ lệ traffic đến từng phiên bản mã** (triển khai), còn feature flag kiểm soát **tính năng nào đang được bật bên trong code** (phát hành tính năng). Dùng cả hai giúp tách việc đưa mã ra produzione khỏi việc bật tính năng cho người dùng.
+
+### Cơ chế
+- Canary: Ingress/Service Mesh route như 5% request về Pod phiên bản mới, 95% về Pod cũ. Theo dõi error rate, latency, metric nghiệp vụ; nếu ổn thì tăng tỷ lệ, nếu xấu thì giảm về 0 (rollback nhanh, mã vẫn còn trong cluster).
+- Feature flag: code phiên bản mới đã được triển khai nhưng tính năng mới bị đóng bằng cờ. Khi muốn bật, chỉ thay đổi cờ (qua cấu hình hoặc dịch vụ quản lý cờ) mà không rebuild/redeploy. Nếu thấy lỗi, tắt cờ ngay, người dùng không còn thấy tính năng, không cần rollback Deployment.
+- Hai lớp kết hợp: triển khai canary 10% Pod mới, trong Pod mới tính năng mới còn tắt (cờ tắt); sau khi traffic ổn, bật cờ cho 10% người dùng đầu tiên, quan sát, rồi mở rộng.
+
+### Vì sao các phương án còn lại sai
+- **Thay thế hoàn toàn canary, không quan sát metric**: sai, feature flag không giảm nhu cầu theo dõi error rate/latency; bạn vẫn cần biết tính năng mới có gây incident không.
+- **Chỉ cho frontend**: sai, backend Spring Boot hoàn toàn có thể đọc cờ từ cấu hình, biến môi trường, hoặc dịch vụ quản lý cờ (LaunchDarkly, Unleash, hoặc ConfigMap đơn giản).
+- **Buộc triển khai 100% trước khi có hiệu lực**: sai, feature flag có tác dụng ngay sau khi cờ thay đổi, độc lập với tỷ lệ traffic canary.
+
+> Senior tip: Luôn đặt thời gian hết hạn (expiration) cho feature flag và dọn cờ sau khi tính năng ổn định; nếu không, mã sẽ dính nhiều cờ chết, khó bảo trì. Kết hợp canary với SLO (error budget) để tự động tắt cờ hoặc rollback khi metric xấu.`
+},
+{
+  id: 'qz-devops-241', topic: 'devops', level: 'mid',
+  q: 'Worker Spring Boot đọc message từ Amazon SQS, nhưng HPA theo CPU không phù hợp vì worker chờ I/O nhiều, CPU thấp lâu, nên hàng chờ tăng. Dự án muốn scale số Pod theo độ dài hàng đợi và cho phép scale về 0 khi không có message. Công cụ nào phù hợp nhất?',
+  options: [
+    'KEDA với ScaledObject trigger từ Amazon SQS, thiết lập minReplica 0 và maxReplica',
+    'HPA với custom metric CPU utilization, đặt minReplica 0',
+    'Vertical Pod Autoscaler (VPA) tự động tăng CPU limit của worker',
+    'Cluster Autoscaler thêm node mới khi hàng đợi SQS dài'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** KEDA (Kubernetes-based Event Driven Autoscaling) mở rộng khả năng scale của Kubernetes bằng các trigger sự kiện (như độ dài hàng đợi SQS, lag Kafka, số message Kafka). KEDA cho phép scale Pod dựa trên metric nghiệp vụ và có thể scale về 0 replica khi không có sự kiện, rồi scale lên khi message xuất hiện.
+
+### Cơ chế
+- {{ScaledObject}} là custom resource của KEDA khai báo đối tượng cần scale (Deployment) và trigger (ví dụ {{aws-sqs-queue}} với tên hàng đợi và region).
+- KEDA đọc độ dài hàng đợi qua AWS API, tính số Pod mục tiêu (ví dụ 1 Pod mỗi 10 message), và cập nhật {{spec.replicas}} của Deployment.
+- {{minReplica: 0}} cho phép scale về 0 khi hàng đợi trống (không tốn tài nguyên Pod); {{maxReplica}} giới hạn số Pod tối đa.
+- Khi hàng đợi có message, KEDA scale từ 0 lên tối thiểu 1 Pod, worker bắt đầu xử lý.
+
+### Vì sao các phương án còn lại sai
+- **HPA theo CPU với minReplica 0**: HPA không thể scale về 0 (tối thiểu 1 replica) và CPU thấp không phản ánh được tình trạng hàng đợi dài.
+- **VPA tăng CPU limit**: VPA thay đổi resource request/limit của từng Pod, không thay đổi số lượng Pod, và không scale theo hàng đợi.
+- **Cluster Autoscaler thêm node**: điều khiển số node trong cluster dựa trên Pod chưa được xếp lịch, không trực tiếp scale Pod theo hàng đợi SQS.
+
+> Senior tip: KEDA cần cài đặt metrics-server và operator KEDA vào cluster; trigger SQS cần IAM quyền {{sqs:GetQueueAttributes}}. Cân nhắc idempotent của worker vì khi scale lên nhiều Pod cùng lấy message, cùng một message có thể được xử lý nhiều lần (at-least-once).`
+},
+{
+  id: 'qz-devops-242', topic: 'devops', level: 'senior',
+  q: 'Cluster Kubernetes cần cung cấp chứng chỉ TLS cho Ingress, tự gia hạn trước khi hết hạn và không quản lý chứng chỉ thủ công. Công cụ nào phù hợp nhất và cách hoạt động chính là gì?',
+  options: [
+    'cert-manager với ClusterIssuer (liên kết với một cơ quan cấp chứng chỉ công khai) tạo Certificate, cert-manager tự gia hạn trước khi hết hạn',
+    'Ingress controller tự sinh chứng chỉ tự ký và gia hạn vĩnh viễn',
+    'Kubernetes Secret lưu chứng chỉ thủ công, admin gia hạn bằng kubectl mỗi 90 ngày',
+    'Service Mesh (Istio) tự cấp chứng chỉ cho tất cả Ingress mà không cần cấu hình thêm'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** cert-manager là công cụ mở rộng Kubernetes quản lý vòng đời chứng chỉ TLS: tạo Certificate từ Issuer/ClusterIssuer (ví dụ Let's Encrypt), tự gia hạn trước khi hết hạn và lưu vào Secret dùng cho Ingress.
+
+### Cơ chế
+- {{ClusterIssuer}} xác định cung cấp chứng chỉ (ví dụ Let's Encrypt với thử thách HTTP-01 hoặc DNS-01). {{Certificate}} muốn cert-manager yêu cầu chứng chỉ cho một hoặc nhiều tên miền và lưu Secret kết quả.
+- cert-manager dùng giao thức {{ACME}} (của Let's Encrypt): tạo thử thách, xác minh quyền kiểm soát tên miền, nhận chứng chỉ, rồi gia hạn tự động vào khoảng 30 ngày trước hết hạn.
+- Ingress trỏ đến Secret chứng chỉ; Ingress controller (NGINX, Traefik…) đọc Secret để kết thúc TLS.
+
+### Vì sao các phương án còn lại sai
+- **Ingress controller tự ký và gia hạn vĩnh viễn**: Ingress controller không phải thẩm thử chứng chỉ; chứng chỉ tự ký không được trình duyệt tin cậy và không có cơ chế gia hạn tự động chuẩn.
+- **Secret thủ công qua kubectl**: quản lý thủ công dễ quên gia hạn, gây lỗi TLS khi chứng chỉ hết hạn; không tự động hóa.
+- **Service Mesh tự cấp cho mọi Ingress**: Service Mesh quản lý chứng chỉ bên trong mesh (mTLS giữa service), không phải cấp chứng chỉ công khai cho Ingress nhận traffic từ internet.
+
+> Senior tip: Với Let's Encrypt, hãy dùng thử thách DNS-01 nếu Ingress không trực tiếp tiếp nhận traffic internet (ví dụ sau WAF/load balancer), và theo dõi sự kiện {{Certificate}} để biết khi nào cert-manager gặp sự cố xác minh tên miền.`
+},
+{
+  id: 'qz-devops-243', topic: 'devops', level: 'lead',
+  q: 'Hệ thống microservice Spring Boot muốn theo dõi yêu cầu đi qua nhiều service (trace phân tán). Công nghệ nào và cơ chế chính giúp các service liên kết các span thành một trace duy nhất?',
+  options: [
+    'OpenTelemetry: mỗi span mang traceId và spanId, truyền qua header HTTP (ví dụ traceparent theo W3C) giữa service',
+    'Prometheus: lưu metric số liệu và tự liên kết request giữa service',
+    'Lưu ID yêu cầu vào log của mỗi service rồi gộp log theo thời gian',
+    'Dùng database duy nhất cho tất cả service để truy vấn join thấy luồng yêu cầu'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** OpenTelemetry là tiêu chuẩn mở cho telemetry (biểu số, vết, log). Trong trace phân tán, mỗi span mang {{traceId}} (cùng cho toàn bộ yêu cầu) và {{spanId}} (yêu duy nhất cho từng bước); service gọi service truyền các giá trị này qua header HTTP (tiêu chuẩn W3C {{traceparent}}/{{tracestate}}) để liên kết span thành một trace duy nhất.
+
+### Cơ chế
+- {{traceId}}: nhận diện toàn bộ luồng yêu cầu từ client đến các service backend; mọi span trong cùng yêu cầu dùng chung {{traceId}}.
+- {{spanId}}: nhận diện duy nhất một thao tác (ví dụ gọi DB, gọi service B) trong trace.
+- Khi service A gọi service B, A gửi header {{traceparent}} kèm theo; service B đọc header, tạo span con có cùng {{traceId}} và {{spanId}} mới, ghi nhận liên kết cha-con (parent span).
+- Các backend thu thập (Jaeger, Tempo, Zipkin) lưu span và truy vấn lại trace theo {{traceId}} để xem toàn bộ đường đi và thời gian mỗi bước.
+
+### Vì sao các phương án còn lại sai
+- **Prometheus**: lưu và truy vấn metric số liệu (CPU, latency), không lưu ngữ cảnh liên kết span giữa service.
+- **Gộp log theo thời gian**: thời gian không đáng tin cậy do đồng hồ máy khác trễ và yêu cầu có thể xen kẽ; không thể khắc nghịch đường đi chính xác.
+- **Database duy nhất**: vi phạm kiến trúc microservice (mỗi service sở hữu database riêng) và không giải quyết việc theo dõi yêu cầu chạy qua mạng.
+
+> Senior tip: Tuân thủ ngữ cảnh mở (W3C Context Propagation) thay vì header riêng (như X-B3) trừ khi hệ thống cũ bắt buộc. Giữ span ngắn và không ghi dữ liệu nhạy cảm (token, CCCD) vào span attribute để tránh rò rỉ qua hệ thống theo dõi.`
+},
+{
+  id: 'qz-devops-244', topic: 'devops', level: 'mid',
+  q: 'Argo Rollouts mở rộng khả năng triển khai canary của Kubernetes so với Deployment RollingUpdate thông thường ở điểm nào?',
+  options: [
+    'Tự động theo dõi metric (ví dụ error rate, latency) thông qua AnalysisTemplate và rollback/hủy canary nếu metric xấu, không cần canh bản tay',
+    'Chỉ có thể triển khai theo kiểu blue-green, không hỗ trợ canary',
+    'Thay thế hoàn toàn Ingress và Service Mesh để định tuyến traffic',
+    'Yêu cầu mỗi Pod mới phải chạy trên node riêng biệt'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Argo Rollouts là controller Kubernetes quản lý chiến lược triển khai dần dần (canary, blue-green). So với RollingUpdate của Deployment (chỉ dựa trên readiness probe), Argo Rollouts thêm khả năng theo dõi metric qua {{AnalysisTemplate}} và tự động chấm dứt/rollback canary khi chỉ số sức khỏe xấu.
+
+### Cơ chế
+- {{Rollout}} resource thay cho Deployment; khai báo chiến lược {{canary}} với các bước tăng tỷ lệ traffic (ví dụ 20%, 50%, 100%) và thời gian chờ giữa các bước.
+- {{AnalysisTemplate}} định nghĩa metric theo dõi (ví dụ tỷ lệ lỗi 5xx từ Prometheus) và tiêu chí thành công/thất bại; Argo Rollouts hỏi Prometheus và nếu metric vượt ngưỡng thì dừng rollout hoặc quay về bản cũ (rollback tự động).
+- Traffic có thể được điều hoà qua Ingress (NGINX), Service Mesh (Istio, Linkerd) hoặc Ingress được quản lý bởi Argo Rollouts.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hỗ trợ blue-green**: sai, Argo Rollouts hỗ trợ cả canary (tăng dần theo tỷ lệ) và blue-green (cutover có thể đảo ngược).
+- **Thay thế Ingress/Service Mesh**: sai, Argo Rollouts điều phối traffic qua các thành phần này, không thay thế chúng.
+- **Pod mới trên node riêng biệt**: không phải yêu cầu của Argo Rollouts; placement Pod do scheduler Kubernetes quyết định.
+
+> Senior tip: Canary chỉ an toàn khi có metric đáng tin cậy và SLO rõ ràng (error rate, latency p95, metric nghiệp vụ). Nếu chưa có monitoring tốt, hãy bắt đầu bằng blue-green hoặc rolling update thủ công thay vì dùng canary tự động.`
+},
+{
+  id: 'qz-devops-245', topic: 'devops', level: 'senior', multi: true,
+  q: 'Trong Kubernetes, các Pod mặc định có thể giao tiếp với nhau trong toàn cluster. NetworkPolicy dùng để cô lập traffic ở cấp Pod. Phát biểu nào đúng về NetworkPolicy? (Chọn 2)',
+  options: [
+    'Mặc định Pod không bị cách ly (cho phép mọi traffic) cho đến khi có NetworkPolicy chọn lọc vào Pod đó',
+    'NetworkPolicy quy tắc ingress/egress áp dụng cho cả traffic trong cùng namespace và giữa các namespace',
+    'Khi có ít nhất một NetworkPolicy chọn lọc vào một Pod, các kết nối không được phép bởi bất kỳ quy tắc nào đều bị từ chối',
+    'NetworkPolicy thay thế hoàn toàn Service và kube-proxy để định tuyến traffic trong cluster'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Mặc định, mọi Pod trong cluster có thể giao tiếp với mọi Pod khác (không có cách ly). NetworkPolicy là tường lửa cấp Pod: khi có ít nhất một NetworkPolicy chọn lọc (selector) vào một Pod, Pod đó bị cách ly và chỉ cho phép traffic khớp các quy tắc ingress/egress của các NetworkPolicy áp dụng cho nó.
+
+### Cơ chế
+- Mặc định (không có NetworkPolicy), Pod không bị cách ly: có thể nhận và gửi traffic tới tất cả Pod khác trong cluster.
+- Khi bạn tạo NetworkPolicy với {{podSelector}} chọn một Pod, Pod đó chuyển sang trạng thái cách ly: các kết nối không khớp quy tắc nào trong các NetworkPolicy áp dụng cho Pod sẽ bị từ chối.
+- Quy tắc {{ingress}} kiểm soát traffic vào Pod, {{egress}} kiểm soát traffic ra khỏi Pod; có thể lọc theo namespace, {{podSelector}}, hoặc CIDR block.
+- NetworkPolicy hoạt động ở cấp Pod (gần Pod), còn Service/kube-proxy vẫn điều phối traffic đến các Pod Ready; NetworkPolicy không thay thế Service.
+
+### Vì sao các phương án còn lại sai
+- **NetworkPolicy thay thế Service và kube-proxy**: sai, Service/kube-proxy vẫn cung cấp địa chỉ ổn định và cân bằng tải; NetworkPolicy chỉ lọc cho phép/từ chối kết nối.
+- **Mặc định Pod đã bị cách ly**: sai, mặc định Pod không bị cách ly cho đến khi có NetworkPolicy chọn lọc vào nó.
+
+> Senior tip: Bắt đầu bằng NetworkPolicy default deny ingress cho namespace quan trọng, rồi thêm từng quy tắc cho phép duyệt traffic cần thiết (ví dụ chỉ frontend gọi backend, backend gọi database) để không vô tình cắt kết nối hệ thống.`
+},
 );
