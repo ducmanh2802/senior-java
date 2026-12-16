@@ -27,6 +27,33 @@
       'mock.availQ': '{n} available', 'mock.availA': '{n} problems available', 'mock.codingOnly': 'Coding round only',
     },
   });
+  App.i18n.add({
+    vi: {
+      'mock.approach': 'Hướng tiếp cận + độ phức tạp',
+      'mock.approachPh': 'Ý tưởng, các bước xử lý và độ phức tạp Time/Space (ít nhất 2 dòng)…',
+      'mock.approachReq': 'Bắt buộc: viết ít nhất 2 dòng (ý tưởng + độ phức tạp) trước khi mở trình chỉnh sửa code.',
+      'mock.editorLock': 'Trình chỉnh sửa bị khóa. Viết hướng tiếp cận (≥ 2 dòng) để mở khóa.',
+      'mock.runTest': 'Chạy test',
+      'mock.running': 'Đang chạy test…',
+      'mock.testResult': 'Kết quả test',
+      'mock.testPassed': '{passed}/{total} case đạt',
+      'mock.hintsUsed': 'Đã dùng gợi ý: {n}',
+      'mock.scoreByTest': 'Gợi ý điểm theo test: {n}/5',
+    },
+    en: {
+      'mock.approach': 'Approach + complexity',
+      'mock.approachPh': 'Idea, steps and Time/Space complexity (at least 2 lines)…',
+      'mock.approachReq': 'Required: write at least 2 lines (idea + complexity) before opening the code editor.',
+      'mock.editorLock': 'Editor locked. Write the approach (≥ 2 lines) to unlock.',
+      'mock.runTest': 'Run tests',
+      'mock.running': 'Running tests…',
+      'mock.testResult': 'Test result',
+      'mock.testPassed': '{passed}/{total} cases passed',
+      'mock.hintsUsed': 'Hints used: {n}',
+      'mock.scoreByTest': 'Suggested score from tests: {n}/5',
+    },
+  });
+
 
   const PRESETS = [
     { id: 'java', icon: '☕', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
@@ -194,7 +221,8 @@
     idx: 0,
     notes: {},
     speech: {},      // id -> metrics {seconds, words, wpm, fillers}
-    aiState: {},    // id -> { result, error, busy, followups: [] }
+    aiState: {},    // id -> { result, error, busy, followups: [], hintsUsed, tests }
+    approach: {},   // id -> text của ô hướng tiếp cận (algo)
     results: [],
     sessionStart: 0,
     qStart: 0,
@@ -527,6 +555,7 @@
     const tp = isAlgo ? { id: 'algorithm', name: App.t('mock.codingName'), icon: '💻' } : App.topic(d.topic);
     const lvl = isAlgo ? d.difficulty : (App.LEVELS[d.level] || d.level);
     const noteVal = S.notes[d.id] || '';
+    const approachVal = S.approach[d.id] || '';
     const speechSupported = !!App.speech.supported;
 
     root.innerHTML =
@@ -553,12 +582,18 @@
 
           (isAlgo ? renderAlgoExtra(d, L) : '') +
 
+          (isAlgo ?
+            '<label class="field mock-approach-field"><span>' + App.esc(App.t('mock.approach')) + '</span>' +
+              '<textarea class="textarea mock-approach" id="mockApproach" rows="4" placeholder="' + App.esc(App.t('mock.approachPh')) + '">' + App.esc(approachVal) + '</textarea>' +
+              '<p class="mock-editor-lock muted small">' + App.esc(App.t('mock.editorLock')) + '</p>' +
+            '</label>' : '') +
+
           '<label class="field mock-notes"><span>' + App.esc(isAlgo ? App.t('mock.editor') : App.t('mock.notes')) + '</span>' +
             '<textarea class="textarea' + (isAlgo ? ' mock-editor' : '') + '" id="mockNote" rows="6" placeholder="">' + App.esc(noteVal) + '</textarea>' +
           '</label>' +
           (isAlgo ? '' : '<p class="mock-voice-hint muted small">🎯 ' + App.esc(App.t('mock.voiceHint')) + '</p>') +
           '<div class="row mock-tools">' +
-            (isAlgo ? '' : '<button type="button" class="btn" id="mockAnswer" aria-label="' + App.esc(App.t('mock.showAnswer')) + '">' + App.esc(App.t('mock.showAnswer')) + ' <span class="mock-keyhint" aria-hidden="true">' + App.t('mock.showKeyKbd') + '</span></button>') +
+            (isAlgo ? '<button type="button" class="btn sm" id="mockRunTest">' + App.esc(App.t('mock.runTest')) + '</button>' : '<button type="button" class="btn" id="mockAnswer" aria-label="' + App.esc(App.t('mock.showAnswer')) + '">' + App.esc(App.t('mock.showAnswer')) + ' <span class="mock-keyhint" aria-hidden="true">' + App.t('mock.showKeyKbd') + '</span></button>') +
             '<button type="button" class="btn mic-btn" id="mockMic"' + (speechSupported ? '' : ' hidden') + '>🎤 ' + App.esc(isAlgo ? App.t('mock.mic') : App.t('mock.voice')) + '</button>' +
             (isAlgo ? '' : '<button type="button" class="btn primary" id="mockAi" disabled>🤖 ' + App.esc(App.t('mock.gradeAI')) + '</button>') +
           '</div>' +
@@ -583,15 +618,29 @@
     if (!isAlgo) {
       const st = aiStateFor(d.id);
       if (st.result) suggestRate(root, st.result.score);
+    } else {
+      const st = aiStateFor(d.id);
+      if (st.tests) {
+        const suggested = st.tests.allPassed ? 4
+          : (st.tests.total ? Math.max(1, Math.round(st.tests.passed / st.tests.total * 5)) : 1);
+        suggestRate(root, suggested);
+      }
     }
     startTimer(root);
   }
 
   function renderAlgoExtra(d, L) {
+    const st = aiStateFor(d.id);
+    const testsHtml = st.tests ? '<div class="mock-test-result">' + App.t('mock.testResult') + ': ' +
+      '<span class="badge ' + (st.tests.allPassed ? 'ok' : 'bad') + '">' +
+      st.tests.passed + '/' + st.tests.total + '</span></div>' : '';
     let html = '<div class="mock-algo">' +
       '<div class="row mock-algo-row"><button type="button" class="btn sm" id="mockHint">' + App.esc(App.t('mock.hint')) + '</button>' +
-      '<button type="button" class="btn sm" id="mockSolution">' + App.esc(App.t('mock.solution')) + '</button></div>' +
-      '<div id="mockHints" class="mock-hints"></div><div id="mockSolutionBox" class="mock-solution" hidden></div></div>';
+      '<button type="button" class="btn sm" id="mockSolution">' + App.esc(App.t('mock.solution')) + '</button>' +
+      '<button type="button" class="btn sm" id="mockRunTest">' + App.esc(App.t('mock.runTest')) + '</button></div>' +
+      '<div id="mockHints" class="mock-hints"></div>' + testsHtml +
+      '<div id="mockTestResult" class="mock-test-result"></div>' +
+      '<div id="mockSolutionBox" class="mock-solution" hidden></div></div>';
     return html;
   }
 
@@ -625,6 +674,25 @@
         }
       });
     }
+
+    const approach = root.querySelector('#mockApproach');
+    if (approach) {
+      const setLock = () => {
+        const lines = (approach.value || '').split('\n').filter(l => l.trim()).length;
+        note.disabled = lines < 2;
+        const lock = root.querySelector('.mock-editor-lock');
+        if (lock) lock.style.display = lines < 2 ? 'block' : 'none';
+        updateAiButtons(root);
+      };
+      approach.addEventListener('input', () => {
+        S.approach[d.id] = approach.value;
+        setLock();
+      });
+      setLock();
+    }
+
+    const runBtn = root.querySelector('#mockRunTest');
+    if (runBtn) runBtn.addEventListener('click', () => runTests(root));
 
     const ans = root.querySelector('#mockAnswer');
     if (ans) ans.addEventListener('click', () => toggleAnswer(root));
@@ -714,6 +782,8 @@
     const d = current().data;
     const box = root.querySelector('#mockHints');
     if (!box || !d.hints) return;
+    const st = aiStateFor(d.id);
+    st.hintsUsed = (st.hintsUsed || 0) + 1;
     const shown = box.querySelectorAll('.mock-hint-item').length;
     if (shown >= d.hints.length) return;
     const item = document.createElement('div');
@@ -833,11 +903,18 @@
 
   function updateAiButtons(root) {
     const it = current();
-    if (!it || it.kind === 'algo') return;
+    if (!it) return;
     const d = it.data;
     const st = aiStateFor(d.id);
     const btn = root.querySelector('#mockAi');
-    if (btn) btn.disabled = st.busy || !((S.notes[d.id] || '').trim());
+    if (btn) btn.disabled = st.busy || it.kind === 'algo' || !((S.notes[d.id] || '').trim());
+    const runBtn = root.querySelector('#mockRunTest');
+    if (runBtn) {
+      const approach = (S.approach[d.id] || '').trim();
+      const lines = approach ? approach.split('\n').filter(l => l.trim()).length : 0;
+      const code = (S.notes[d.id] || '').trim();
+      runBtn.disabled = st.busy || lines < 2 || !code || !d.tests;
+    }
     st.followups.forEach((fu, i) => {
       const b = root.querySelector('[data-fu-grade="' + i + '"]');
       if (b) b.disabled = st.busy || !((fu.answer || '').trim());
@@ -861,7 +938,15 @@
     const L = t();
     const box = root.querySelector('.mock-rate-box');
     if (!box) return;
-    const n = Math.min(5, Math.max(1, Math.round(Number(score) || 0)));
+    let n = Math.min(5, Math.max(1, Math.round(Number(score) || 0)));
+    const it = current();
+    if (it && it.kind === 'algo') {
+      const st = aiStateFor(it.data.id);
+      // mỗi gợi ý dùng giảm gợi ý điểm; không pass hết test thì giới hạn ở 3
+      if ((st.hintsUsed || 0) > 0) n = Math.min(n, 4 - (st.hintsUsed || 0));
+      if (st.tests && !st.tests.allPassed) n = Math.min(n, 3);
+      n = Math.max(1, n);
+    }
     box.querySelectorAll('.mock-rate').forEach(b => b.classList.remove('suggested'));
     const btn = box.querySelector('.mock-rate[data-rate="' + n + '"]');
     if (btn) btn.classList.add('suggested');
@@ -897,6 +982,36 @@
     } catch (e) {
       st.result = null;
       st.error = e;
+      if (isCurrent(d.id) && box) box.innerHTML = App.ui.error(e);
+    } finally {
+      st.busy = false;
+      if (isCurrent(d.id)) updateAiButtons(root);
+    }
+  }
+
+  /** Chạy test cho bài coding: ghép code + harness, chạy qua App.ai.run, parse kết quả, gợi ý điểm. */
+  async function runTests(root) {
+    const it = current();
+    if (!it || it.kind !== 'algo') return;
+    const d = it.data;
+    const st = aiStateFor(d.id);
+    const box = root.querySelector('#mockTestResult');
+    st.busy = true;
+    updateAiButtons(root);
+    if (box) box.innerHTML = '<span class="ai-loading">' + App.esc(App.t('mock.running')) + '</span>';
+    try {
+      const code = (S.notes[d.id] || '').trim();
+      const source = App.code.assemble(code, d.tests || '');
+      const run = await App.ai.run(source);
+      const parsed = App.code.parse(run.stdout || '');
+      st.tests = { passed: parsed.passed, total: parsed.total, allPassed: parsed.allPassed };
+      if (isCurrent(d.id) && box) {
+        box.innerHTML = App.ui.runResult(run, parsed);
+        const suggested = st.tests.allPassed ? 4
+          : (parsed.total ? Math.max(1, Math.round(parsed.passed / parsed.total * 5)) : 1);
+        suggestRate(root, suggested);
+      }
+    } catch (e) {
       if (isCurrent(d.id) && box) box.innerHTML = App.ui.error(e);
     } finally {
       st.busy = false;
@@ -1013,7 +1128,7 @@
     stopRecording();
     const it = current();
     const spent = Math.round((Date.now() - S.qStart) / 1000);
-    const st = it.kind === 'algo' ? null : aiStateFor(it.data.id);
+    const st = aiStateFor(it.data.id);
     S.results.push({
       id: it.data.id,
       kind: it.kind,
@@ -1024,8 +1139,9 @@
       note: S.notes[it.data.id] || '',
       ai: st ? st.result : null,
       aiScore: st && st.result ? st.result.score : null,
+      tests: it.kind === 'algo' ? (st.tests || null) : null,
       speech: S.speech[it.data.id] || null,
-      followups: st ? st.followups.slice() : []
+      followups: it.kind === 'algo' ? [] : (st.followups.slice() || [])
     });
     if (score >= 4) App.store.setStatus(it.data.id, 'known');
     else if (score === 3) App.store.setStatus(it.data.id, 'review');
