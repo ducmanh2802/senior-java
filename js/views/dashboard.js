@@ -411,6 +411,21 @@
     return { total: qs.length, known, unseen, due };
   }
 
+  // ---------- auto-done cho "Hôm nay" (UX-10) ----------
+  // Mục coi như xong nếu người học đã thực hiện hoạt động thật hôm nay;
+  // checkbox tay vẫn giữ: done = auto || manual tick.
+  const todayStart = () => App.startOfDay(Date.now());
+  function gradedToday(id) {
+    if (!id) return false;
+    const p = App.store.data.progress[id];
+    return p && typeof p.t === 'number' && p.t >= todayStart();
+  }
+  function allGraded(ids) {
+    return Array.isArray(ids) && ids.length > 0 && ids.every(gradedToday);
+  }
+  function dailyCount(kind) { return (App.store.day() || {})[kind] || 0; }
+  function knownOrGraded(id) { return App.store.getStatus(id) === 'known' || gradedToday(id); }
+
   function buildPlan() {
     const items = [];
     const dueQ = dueItems().filter(x => String(x.id).indexOf('algo-') !== 0).slice(0, 10);
@@ -765,14 +780,18 @@
     const left = jobDaysLeft(j.deadline);
     const base = 'job:' + j.id + ':' + idx + ':';
     const rows = [];
-    const add = (k, icon, title, sub, href, minutes) => rows.push({ key: base + k, tick: 'plan', icon, title, sub, href, minutes, done: !!tp.done[base + k] });
-    if (mockDay) add('mock', '🎙️', tr('jobInterview'), tr('jobMockSub'), '#/interview', 30);
+    const dailyD = App.store.day() || {};
+    const autoMock = dailyD.mock > 0;
+    const autoQuiz = dailyD.quiz > 0;
+    const autoReview = dailyD.review > 0;
+    const add = (k, icon, title, sub, href, minutes, auto) => rows.push({ key: base + k, tick: 'plan', icon, title, sub, href, minutes, done: auto || !!tp.done[base + k] });
+    if (mockDay) add('mock', '🎙️', tr('jobInterview'), tr('jobMockSub'), '#/interview', 30, autoMock);
     else {
       add('plan', '📋', dayTopics.length ? tr('jobDayTask', { x: idx + 1, topics: dayTopics.map(topicName).join(', ') }) : tr('jobDayGeneric', { x: idx + 1 }),
-        tr('jobPlanSub'), '#/jobs/prep/' + encodeURIComponent(String(j.id)), 20);
+        tr('jobPlanSub'), '#/jobs/prep/' + encodeURIComponent(String(j.id)), 20, false);
       if (dayTopics[0]) {
-        add('flash', '🃏', tr('jobFlash', { t: topicName(dayTopics[0]) }), '', '#/flash/' + encodeURIComponent(dayTopics[0]), 15);
-        add('quiz', '✅', tr('jobQuiz', { t: topicName(dayTopics[0]) }), '', '#/quiz/' + encodeURIComponent(dayTopics[0]), 10);
+        add('flash', '🃏', tr('jobFlash', { t: topicName(dayTopics[0]) }), '', '#/flash/' + encodeURIComponent(dayTopics[0]), 15, autoReview);
+        add('quiz', '✅', tr('jobQuiz', { t: topicName(dayTopics[0]) }), '', '#/quiz/' + encodeURIComponent(dayTopics[0]), 10, autoQuiz);
       }
     }
     const due = dueItems().filter(x => String(x.id).indexOf('algo-') !== 0).length;
@@ -800,8 +819,17 @@
       const icon = lesson ? '📖' : it.k === 'questions' ? '📚' : it.k === 'review' ? '🃏' : '✅';
       const title = lesson ? (it.t || it.id) : it.k === 'questions' ? tr('asQuestions', { t: it.t || '', n: it.n || 0 })
         : it.k === 'review' ? tr('asReview', { t: it.t || '', n: it.n || 0 }) : tr('asQuiz', { t: it.t || '' });
+      let auto = false;
+      if (lesson) {
+        auto = knownOrGraded(it.id);
+      } else if (it.k === 'questions' || it.k === 'review') {
+        const tqs = App.lite('questions').filter(q => q.topic === it.id);
+        auto = tqs.length > 0 && tqs.some(q => gradedToday(q.id));
+      } else if (it.k === 'quiz') {
+        auto = dailyCount('quiz') > 0;
+      }
       return { key, tick: 'plan', icon, title, sub: lesson ? tr('asLessonSub') : '', href, minutes: Number(it.m) || 0,
-        done: !!tp.done[key] || (lesson && App.store.getStatus(it.id) === 'known') };
+        done: auto || !!tp.done[key] };
     });
     // today's slice: unfinished items in plan order (max 5); finished ones stay counted in the week progress
     const open = all.filter(r => !r.done);
@@ -836,8 +864,21 @@
     const tp = ensurePlan(false);
     const rows = (tp.items || []).map(it => ({ it, v: planItemView(it) })).filter(x => x.v).map(x => {
       const key = itemKey(x.it);
+      const it = x.it;
+      let auto = false;
+      if (it.kind === 'review' || it.kind === 'core') {
+        auto = allGraded(it.ids);
+      } else if (it.kind === 'lesson' || it.kind === 'algo' || it.kind === 'sd') {
+        auto = knownOrGraded(it.id);
+      } else if (it.kind === 'speak') {
+        auto = gradedToday(it.drill || it.q || '');
+      } else if (it.kind === 'mock') {
+        auto = dailyCount('mock') > 0;
+      } else if (it.kind === 'quiz') {
+        auto = dailyCount('quiz') > 0;
+      }
       return { key, tick: 'plan', icon: x.v.icon, title: x.v.title, sub: x.v.sub, lang: x.v.lang, href: x.v.href,
-        minutes: x.it.minutes || 0, done: !!(tp.done && tp.done[key]) };
+        minutes: x.it.minutes || 0, done: auto || !!(tp.done && tp.done[key]) };
     });
     return { rows, head: tr('hSrs'), chips: [], srs: true };
   }
