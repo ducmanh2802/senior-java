@@ -3926,6 +3926,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jpa-036","track":"jpa","order":36,"title":"Optimistic locking theo field: @OptimisticLocking(DIRTY) và @DynamicUpdate để giảm conflict","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jpa-037","track":"jpa","order":37,"title":"Persistence context chỉ đọc: readOnly bỏ snapshot và ngăn UPDATE âm thầm","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jpa-038","track":"jpa","order":38,"title":"Bẫy @Version dạng thời gian: hai update cùng một ô thời gian làm lọt xung đột lạc quan","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-jpa-039","track":"jpa","order":39,"title":"Flush modes: AUTO, COMMIT, MANUAL và kiểm soát flush thủ công","level":"senior","minutes":25,"ex":1},
+    {"id":"lesson-jpa-040","track":"jpa","order":40,"title":"Lock modes JPA: OPTIMISTIC, OPTIMISTIC_FORCE_INCREMENT, PESSIMISTIC_READ/WRITE","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-design-001","track":"design","order":1,"title":"Rate limiter: token bucket và sliding window log","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-002","track":"design","order":2,"title":"Cache eviction: LRU và LFU","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-003","track":"design","order":3,"title":"Consistent hashing và virtual nodes","level":"senior","minutes":30,"ex":1},

@@ -6193,5 +6193,305 @@ Lưu ý khi đọc test: kịch bản lọt lưới dùng mốc khởi tạo 100
   related: ['jpa-011', 'jpa-031', 'jpa-003'],
   tags: ['@Version', 'optimistic locking', 'timestamp version', 'lost update']
 },
+{
+  id:'lesson-jpa-039',track:'jpa',order:39,title:'Flush modes: AUTO, COMMIT, MANUAL và kiểm soát flush thủ công',level:'senior',minutes:25,
+  goals:['Phân biệt ba FlushModeType: AUTO, COMMIT, MANUAL và hệ quả với query/performance','Hiểu tại sao FlushMode.AUTO flush trước query có thể ảnh hưởng (để query thấy dữ liệu mới nhất)','Biết khi nào dùng MANUAL để gom nhiều thay đổi và flush một lần, và rủi ro của nó','Mô phỏng persistence context với flush mode và quan sát hành vi query'],
+  body:`### Hiểu nhanh: FlushMode kiểm soát lúc nào Hibernate gửi SQL xuống database
+FlushModeType (trong JPA) hoặc FlushMode (trong Hibernate native) quyết định **khi nào** persistence context tự động flush (gửi các câu INSERT/UPDATE/DELETE đang chờ xuống DB). Mặc định là **AUTO**. Có ba chế độ:
+1. **AUTO** (mặc định): flush trước commit, trước query JPQL/HQL/Criteria **có thể bị ảnh hưởng** bởi thay đổi đang chờ (để query thấy dữ liệu mới nhất), và khi gọi {{em.flush()}} thủ công.
+2. **COMMIT**: chỉ flush trước commit. Query **không** tự flush, nhanh hơn nhưng query có thể thấy dữ liệu cũ trong cùng transaction.
+3. **MANUAL**: chỉ flush khi bạn gọi {{em.flush()}} thủ công. Tự kiểm soát hoàn toàn, nhưng quên flush thì thay đổi không được ghi.
+
+Lưu ý: FlushMode chỉ kiểm soát **tự động**, bạn luôn có thể gọi {{em.flush()}} bất cứ lúc nào.
+
+### Cơ chế từng bước: AUTO so với COMMIT
+Khi bạn sửa entity managed rồi chạy một JPQL query, Hibernate với AUTO sẽ:
+1. Kiểm tra query có "có thể bị ảnh hưởng" không (ví dụ query bảng mà entity đang sửa).
+2. Nếu có → flush tự động trước khi chạy query.
+3. Query chạy, thấy dữ liệu đã flush (mới nhất).
+
+Với COMMIT: bỏ qua bước 1-2, query chạy luôn trên database → có thể **không thấy** thay đổi vừa sửa trong RAM. Điều này nhanh hơn (tránh flush dư thừa) nhưng nguy hiểm nếu logic phụ thuộc vào kết quả query.
+
+### Khi nào dùng MANUAL
+- Batch processing lớn: persist 1000 entity, flush 1 lần, clear, lặp lại. MANUAL tránh flush rác giữa chừng.
+- Tối ưu hiệu năng: gom nhiều thay đổi flush 1 lần thay vì nhiều lần (AUTO có thể flush trước nhiều query).
+- Rủi ro: quên flush → dữ liệu mất khi commit/rollback; transaction dài giữ lock DB lâu hơn.
+
+### Read-only transaction và flush
+{{@Transactional(readOnly = true)}} đặt FlushMode = MANUAL (Hibernate) hoặc COMMIT (tuỳ provider) và báo Hibernate **không giữ snapshot**, bỏ dirty checking cho entity đọc ra. Giúp tiết kiệm RAM/CPU. Vẫn SELECT được, nhưng ghi trong read-only transaction có thể gây lỗi hoặc bị bỏ qua.
+
+### Ví dụ đời thực: báo cáo chậm vì flush rác
+Endpoint báo cáo chạy 5 JPQL query trong một transaction read-write. Mỗi query gây flush AUTO (do entity vừa sửa trong transaction trước đó) → 5 flush dư thừa, mỗi flush quét 50.000 entity managed → response 2 giây. Sửa: đổi transaction sang read-only (FlushMode MANUAL, không snapshot) → 0 flush, response 80 ms. Hoặc tách: transaction ghi xong commit, transaction read-only riêng cho báo cáo.
+
+### Lỗi hay gặp
+- Dùng MANUAL mà quên flush → commit không thấy thay đổi (transaction rollback thì mất hẳn).
+- COMMIT mode mà logic query phụ thuộc vào thay đổi vừa làm → query trả dữ liệu cũ, bug âm thầm.
+- Read-write transaction dài giữ snapshot lớn → OOM hoặc flush chậm. Nên dùng read-only cho phần chỉ đọc.
+- Gọi {{em.flush()}} trong vòng lặp → flush từng entity, chậm. Gom rồi flush 1 lần.
+
+### Trả lời mẫu khi phỏng vấn
+"FlushMode.AUTO (mặc định) flush trước commit và trước query có thể bị ảnh hưởng, để query thấy dữ liệu mới. COMMIT chỉ flush trước commit, query nhanh hơn nhưng có thể thấy dữ liệu cũ. MANUAL chỉ flush khi gọi thủ công, dùng cho batch processing. Read-only transaction đặt flush mode MANUAL/COMMIT và bỏ snapshot/dirty checking, tiết kiệm tài nguyên. Bug thường gặp: COMMIT mode mà query đọc dữ liệu vừa sửa trong RAM → ra dữ liệu cũ; MANUAL quên flush → mất dữ liệu."
+
+### Liên hệ phỏng vấn
+1. **"FlushMode.AUTO khác COMMIT ở đâu?"** — AUTO flush trước query JPQL có thể bị ảnh hưởng (để query thấy dữ liệu mới); COMMIT chỉ flush trước commit.
+2. **"Khi nào dùng FlushMode.MANUAL?"** — Batch processing, import lớn, muốn gom flush một lần. Rủi ro: quên flush thì mất dữ liệu.
+3. **"@Transactional(readOnly = true) tác động gì đến flush mode?"** — Đặt flush mode MANUAL/COMMIT và bỏ snapshot/dirty checking cho entity đọc ra. Vẫn SELECT được, ghi có thể lỗi.
+4. **"Query JPQL trong transaction read-write trả dữ liệu cũ, tại sao?"** — Có thể flush mode là COMMIT, hoặc query không 'có thể bị ảnh hưởng' theo đánh giá của Hibernate (ví dụ query bảng khác). Fix: gọi em.flush() thủ công hoặc đổi flush mode.
+
+  `,exercises:[{title:'MiniContext với FlushMode AUTO/COMMIT/MANUAL',prompt:`Cài {{FlushModeContext}} mô phỏng persistence context có flush mode. Entity {{Item}} có {{id}}, {{name}}. Context giữ managed map, snapshot, và flushMode (AUTO/COMMIT/MANUAL).
+- {{load(id, name)}}: nếu managed có thì trả instance đó; nếu không thì tạo Item từ "DB" (map cứng), thêm managed, lưu snapshot.
+- {{setName(id, name)}}: đổi name trên managed instance (nếu có).
+- {{query()}}: mô phỏng JPQL query. Với AUTO: tự flush trước (gọi flushInternal) rồi trả "queried". Với COMMIT/MANUAL: **không** flush, trả "queried (stale)".
+- {{flush()}}: thủ công flush (luôn chạy). Với AUTO/COMMIT/MANUAL đều hoạt động.
+- {{commit()}}: tự flush (AUTO/COMMIT) hoặc không (MANUAL - tuỳ bạn), rồi clear context.
+- {{setFlushMode(mode)}}: đổi chế độ.
+flushInternal: duyệt managed, so name với snapshot, khác thì sinh SQL UPDATE, cập nhật snapshot. Trả danh sách SQL.`,starter:`class Item {long id;String name;Item(long i,String n){id=i;name=n;}}
+class FlushModeContext {
+    enum Mode { AUTO, COMMIT, MANUAL }
+    Mode mode = Mode.AUTO;
+    Map<Long,Item> managed=new LinkedHashMap<>();
+    Map<Long,String> snapshot=new HashMap<>();
+    Map<Long,String> db=new HashMap<>(); // mock DB
+    Item load(long id,String name){throw new UnsupportedOperationException("TODO");}
+    void setName(long id,String name){throw new UnsupportedOperationException("TODO");}
+    String query(){throw new UnsupportedOperationException("TODO");}
+    List<String> flush(){throw new UnsupportedOperationException("TODO");}
+    void commit(){throw new UnsupportedOperationException("TODO");}
+    void setFlushMode(Mode m){throw new UnsupportedOperationException("TODO");}
+    List<String> flushInternal(){throw new UnsupportedOperationException("TODO");}
+}`,tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        FlushModeContext ctx=new FlushModeContext();
+        ctx.db.put(1L,"A");
+        ctx.load(1,"A");
+        ctx.setName(1,"B");
+        String q1=ctx.query(); // AUTO mode: should auto-flush
+        check("AUTO query auto-flushes",q1.equals("queried") && ctx.db.get(1L).equals("B"),"query="+q1+", db="+ctx.db.get(1L));
+        ctx.setFlushMode(FlushModeContext.Mode.COMMIT);
+        ctx.setName(1,"C");
+        String q2=ctx.query(); // COMMIT mode: no auto-flush
+        check("COMMIT query no flush",q2.equals("queried (stale)") && ctx.db.get(1L).equals("B"),"query="+q2+", db="+ctx.db.get(1L));
+        List<String> sql=ctx.flush();
+        check("manual flush works",sql.size()==1 && sql.get(0).contains("name='C'"),"sql="+sql);
+        ctx.setFlushMode(FlushModeContext.Mode.MANUAL);
+        ctx.setName(1,"D");
+        ctx.commit(); // MANUAL commit không auto flush
+        check("MANUAL commit no auto flush",ctx.db.get(1L).equals("C"),"db="+ctx.db.get(1L));
+        ctx.load(1,"C"); // load lại entity sau commit (context đã clear)
+        ctx.setName(1,"E");
+        ctx.flush();
+        ctx.commit();
+        check("MANUAL flush then commit",ctx.db.get(1L).equals("E"),"db="+ctx.db.get(1L));
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,reference:`class Item {long id;String name;Item(long i,String n){id=i;name=n;}}
+class FlushModeContext {
+    enum Mode { AUTO, COMMIT, MANUAL }
+    Mode mode = Mode.AUTO;
+    Map<Long,Item> managed=new LinkedHashMap<>();
+    Map<Long,String> snapshot=new HashMap<>();
+    Map<Long,String> db=new HashMap<>();
+    Item load(long id,String name){
+        Item m=managed.get(id); if(m!=null)return m;
+        Item n=new Item(id,db.getOrDefault(id,name)); managed.put(id,n); snapshot.put(id,n.name); return n;
+    }
+    void setName(long id,String name){ Item m=managed.get(id); if(m!=null)m.name=name; }
+    String query(){
+        if(mode==Mode.AUTO){ flushInternal(); return "queried"; }
+        return "queried (stale)";
+    }
+    List<String> flush(){ return flushInternal(); }
+    void commit(){ if(mode!=Mode.MANUAL) flushInternal(); managed.clear(); snapshot.clear(); }
+    void setFlushMode(Mode m){ mode=m; }
+    List<String> flushInternal(){
+        List<String> sql=new ArrayList<>();
+        for(Item m:managed.values()){
+            String old=snapshot.get(m.id);
+            if(!Objects.equals(old,m.name)){
+                sql.add("UPDATE item SET name='"+m.name+"' WHERE id="+m.id);
+                db.put(m.id,m.name); snapshot.put(m.id,m.name);
+            }
+        }
+        return sql;
+    }
+}`,hints:['flushInternal: so name với snapshot, khác thì sinh UPDATE, cập nhật db+snapshot.','query: AUTO gọi flushInternal trước; COMMIT/MANUAL không.','commit: AUTO/COMMIT flush trước clear; MANUAL không auto flush (tuỳ implement).','DB là map để quan sát side-effect của flush.'],explain:`Bài tập tách bạch: AUTO flush trước query (để query thấy mới), COMMIT không (query thấy cũ/stale), MANUAL hoàn toàn thủ công. Lỗi hay gặp: COMMIT mode mà logic query phụ thuộc vào thay đổi vừa làm → bug dữ liệu cũ; MANUAL quên flush → commit không thấy thay đổi. Ở thực tế, read-only transaction dùng MANUAL/COMMIT + bỏ snapshot để nhanh.`},
+  ],check:[{q:'FlushMode.AUTO tự động flush khi nào?',options:['Chỉ trước commit','Trước commit, trước query JPQL có thể bị ảnh hưởng, và khi gọi em.flush()','Chỉ khi gọi em.flush()','Trước mọi câu SELECT bất kỳ'],answer:1,explain:'AUTO (mặc định) flush trước commit, trước query JPQL/HQL/Criteria có thể bị ảnh hưởng bởi thay đổi đang chờ (để query thấy dữ liệu mới), và khi gọi em.flush() thủ công.'},{q:'FlushMode.COMMIT khác AUTO ở điểm nào?',options:['COMMIT flush trước mọi query','COMMIT chỉ flush trước commit, query không tự flush','COMMIT không bao giờ flush','COMMIT flush nhanh hơn MANUAL'],answer:1,explain:'COMMIT mode chỉ flush trước commit. Query JPQL không tự flush, nên chạy nhanh hơn nhưng có thể thấy dữ liệu cũ (stale) trong cùng transaction.'},{q:'Khi nào nên dùng FlushMode.MANUAL?',options:['Mọi lúc để nhanh','Batch processing/import lớn muốn gom flush một lần','Chỉ khi dùng read-only transaction','Không bao giờ dùng'],answer:1,explain:'MANUAL dùng cho batch processing, import lớn: persist nhiều entity, flush 1 lần, clear, lặp. Tự kiểm soát hoàn toàn nhưng quên flush thì mất dữ liệu.'},{q:'@Transactional(readOnly = true) tác động gì đến flush mode và dirty checking?',options:['Không tác động gì','Đặt flush mode MANUAL/COMMIT và bỏ snapshot/dirty checking cho entity đọc','Tắt hoàn toàn flush','Bật @DynamicUpdate tự động'],answer:1,explain:'Read-only transaction đặt flush mode MANUAL (Hibernate) hoặc COMMIT, và báo Hibernate không giữ snapshot, bỏ dirty checking → tiết kiệm RAM/CPU. Vẫn SELECT được, ghi có thể lỗi.'}],related:['jpa-017','jpa-008','jpa-010'],tags:['flush mode','AUTO','COMMIT','MANUAL','dirty checking','read-only']
+},
+{
+  id:'lesson-jpa-040',track:'jpa',order:40,title:'Lock modes JPA: OPTIMISTIC, OPTIMISTIC_FORCE_INCREMENT, PESSIMISTIC_READ/WRITE',level:'senior',minutes:30,
+  goals:['Phân biệt các LockModeType JPA và khi nào dùng cái nào','Hiểu OPTIMISTIC kiểm tra version lúc flush, OPTIMISTIC_FORCE_INCREMENT ép tăng version dù không sửa','Hiểu PESSIMISTIC_READ/WRITE sinh SELECT ... FOR SHARE / FOR UPDATE và giữ lock DB','Mô phỏng lock modes và quan sát hành vi version/lock'],
+  body:`### Hiểu nhanh: LockModeType trong JPA
+JPA định nghĩa {{LockModeType}} để kiểm soát khóa đồng thời (concurrency) rõ ràng hơn chỉ dùng {{@Version}}. Có 6 chế độ chính (JPA 2.1+), Spring Data JPA hỗ trợ qua {{@Lock}} trên method repository hoặc {{em.lock(entity, mode)}}:
+
+| LockMode | SQL sinh ra | Dùng khi |
+|---|---|---|
+| {{OPTIMISTIC}} | Kiểm tra {{@Version}} lúc flush (WHERE version=?) | Đọc entity, muốn chắc chắn không ai sửa từ lúc đọc đến lúc flush |
+| {{OPTIMISTIC_FORCE_INCREMENT}} | Kiểm tra version + **tăng version dù không sửa field nào** | Đọc entity "chỉ để xem" nhưng muốn khóa logic: ai sửa sau sẽ bị conflict |
+| {{PESSIMISTIC_READ}} | {{SELECT ... FOR SHARE}} (PostgreSQL/MySQL) hoặc {{LOCK IN SHARE MODE}} | Đọc entity, muốn chặn người khác {{FOR UPDATE}} nhưng cho phép người khác {{FOR SHARE}} |
+| {{PESSIMISTIC_WRITE}} | {{SELECT ... FOR UPDATE}} | Sửa entity, muốn khóa hàng ngay lập tức (chặn đọc FOR SHARE và ghi) |
+| {{PESSIMISTIC_FORCE_INCREMENT}} | {{FOR UPDATE}} + tăng {{@Version}} | Giống WRITE nhưng còn ép tăng version |
+| {{NONE}} | Không lock | Mặc định |
+
+### Cơ chế từng bước
+
+#### OPTIMISTIC
+1. {{em.lock(entity, OPTIMISTIC)}}: nếu entity chưa có version trong snapshot, Hibernate đọc version từ DB (SELECT version WHERE id=?). 
+2. Lúc flush: Hibernate thêm {{WHERE version = ?}} vào UPDATE/DELETE của entity này. Nếu version đã đổi → OptimisticLockException.
+3. Không tăng version nếu entity không dirty. Chỉ **kiểm tra**.
+
+#### OPTIMISTIC_FORCE_INCREMENT
+1. Giống OPTIMISTIC nhưng **luôn tăng version** lúc flush (dù entity không dirty).
+2. Sinh UPDATE {{SET version = version + 1 WHERE id = ? AND version = ?}} ngay cả khi không field nào đổi.
+3. Dùng cho: "Tôi đọc hàng này, không sửa, nhưng không ai được sửa cho đến khi tôi xong" (ví dụ: đọc cấu hình để tính toán phức tạp, muốn ai sửa cấu hình sau đó phải retry).
+
+#### PESSIMISTIC_READ (FOR SHARE)
+1. {{em.lock(entity, PESSIMISTIC_READ)}} → ngay lập tức chạy {{SELECT ... FOR SHARE}} (hoặc {{LOCK IN SHARE MODE}}).
+2. Hàng bị khóa **shared**: transaction khác vẫn {{FOR SHARE}} được, nhưng {{FOR UPDATE}} sẽ chờ.
+3. Lock giữ đến hết transaction (commit/rollback). Không cần flush.
+
+#### PESSIMISTIC_WRITE (FOR UPDATE)
+1. {{em.lock(entity, PESSIMISTIC_WRITE)}} → ngay lập tức chạy {{SELECT ... FOR UPDATE}}.
+2. Hàng bị khóa **exclusive**: transaction khác {{FOR SHARE}} và {{FOR UPDATE}} đều chờ.
+3. Thường dùng khi bạn **sẽ sửa** entity này và muốn chắc chắn không ai đọc/sửa đồng thời.
+
+### Khi nào chọn cái nào
+| Tình huống | Chọn |
+|---|---|
+| Form web mở lâu, người dùng sửa rồi lưu | {{OPTIMISTIC}} (hoặc chỉ dùng {{@Version}} mặc định) |
+| Đọc cấu hình/hồ sơ để tính toán, không muốn ai sửa trong lúc tính | {{OPTIMISTIC_FORCE_INCREMENT}} |
+| Trừ tồn kho, đặt vé, bộ đếm nóng, đoạn xử lý ngắn | {{PESSIMISTIC_WRITE}} (SELECT FOR UPDATE) |
+| Đọc báo cáo, không muốn ai sửa khi đang đọc (nhưng cho người khác đọc) | {{PESSIMISTIC_READ}} |
+| Bulk update cần chặn mọi giao dịch khác | {{PESSIMISTIC_WRITE}} trên hàng chốt (hoặc advisory lock) |
+
+### Bẫy production
+- **PESSIMISTIC_WRITE trên hàng nóng**: nhiều request cùng {{FOR UPDATE}} → chờ, timeout, deadlock. Chỉ dùng cho đoạn xử lý **rất ngắn** (trừ tồn kho, insert outbox).
+- **OPTIMISTIC_FORCE_INCREMENT làm version tăng vọt**: đừng lạm dụng, version tăng nhanh làm cột version đạt giới hạn (int 2 tỷ) sớm hơn.
+- **FOR SHARE không phải mọi DB đều có**: PostgreSQL/MySQL có; Oracle dùng {{SELECT ... FOR UPDATE}} cho cả hai (không phân biệt READ/WRITE). Hibernate dịch theo dialect.
+- **Lock mode không tác động nếu entity đã bị xóa**: {{em.lock}} ném {{EntityNotFoundException}}.
+- **Kết hợp @Version + PESSIMISTIC**: version vẫn được kiểm tra lúc flush (double protection), nhưng pessimistic lock đã chặn conflict ở đọc.
+
+### Ví dụ đời thực: hệ thống giảm giá flash sale
+Sản phẩm flash sale tồn kho 100, 10.000 request/giây. Dùng {{@Version}} (optimistic) thì 9.900 request fail OptimisticLockException → retry storm, CPU 100%. Chuyển sang {{PESSIMISTIC_WRITE}}: {{SELECT ... FOR UPDATE SKIP LOCKED}} (PostgreSQL 9.5+) hoặc {{FOR UPDATE NOWAIT}} + catch lock timeout → chỉ 1 request nắm lock, 9.999 request fail nhanh (không retry) → hệ thống ổn định. Hoặc tốt hơn: UPDATE nguyên tử {{SET stock = stock - 1 WHERE stock > 0}} không lock hàng.
+
+### Trả lời mẫu khi phỏng vấn
+"JPA có 6 LockModeType. OPTIMISTIC kiểm tra @Version lúc flush (không tăng version nếu không dirty). OPTIMISTIC_FORCE_INCREMENT ép tăng version lúc flush dù không sửa — dùng khi đọc dữ liệu để tính toán và không muốn ai sửa song song. PESSIMISTIC_READ sinh FOR SHARE (khóa shared), PESSIMISTIC_WRITE sinh FOR UPDATE (khóa exclusive). Pessimistic lock giữ lock DB suốt transaction, phù hợp hàng nóng xử lý ngắn (trừ tồn kho), nhưng gây chờ/timeout/deadlock. Optimistic phù hợp đọc nhiều ghi ít, form mở lâu. Không lạm dụng FORCE_INCREMENT (version tăng nhanh)."
+
+### Liên hệ phỏng vấn
+1. **"OPTIMISTIC_FORCE_INCREMENT khác OPTIMISTIC ở đâu?"** — FORCE_INCREMENT luôn tăng version lúc flush (dù entity không dirty), OPTIMISTIC chỉ kiểm tra version.
+2. **"PESSIMISTIC_READ và PESSIMISTIC_WRITE sinh SQL gì?"** — READ: SELECT ... FOR SHARE (shared lock). WRITE: SELECT ... FOR UPDATE (exclusive lock).
+3. **"Khi nào dùng PESSIMISTIC_WRITE thay vì @Version?"** — Tranh chấp cao trên ít hàng nóng (bộ đếm, trừ tồn kho, đặt vé), đoạn xử lý ngắn. @Version phù hợp đọc nhiều ghi ít, form mở lâu.
+4. **"OPTIMISTIC lock có giữ lock DB không?"** — Không. Chỉ kiểm tra version lúc flush. Pessimistic lock mới giữ lock DB.
+
+  `,exercises:[{title:'Mô phỏng LockModeType hành vi version và lock',prompt:`Cài {{LockSimulator}} mô phỏng 4 lock mode trên hàng {{Record}} (id, value, version). DB là map id -> {value, version}.
+- {{read(id, mode)}}: mô phỏng em.lock(entity, mode) sau khi đọc.
+  - OPTIMISTIC: ghi nhớ version đọc được.
+  - OPTIMISTIC_FORCE_INCREMENT: ghi nhớ version, đánh dấu forceIncrement.
+  - PESSIMISTIC_READ: đánh dấu hàng bị SHARE lock (hàng đợi WRITE).
+  - PESSIMISTIC_WRITE: đánh dấu hàng bị EXCLUSIVE lock (hàng đợi READ/WRITE).
+- {{write(id, newValue, mode)}}: mô ph.flush() với lock mode đã đọc.
+  - OPTIMISTIC: nếu version DB != version đọc -> false (conflict); nếu khớp -> ghi value, version++.
+  - OPTIMISTIC_FORCE_INCREMENT: giống OPTIMISTIC nhưng **luôn version++** dù value không đổi.
+  - PESSIMISTIC_WRITE: nếu hàng đang bị SHARE/EXCLUSIVE lock bởi transaction khác -> false (wait/timeout); nếu không -> ghi value, version++, xóa lock.
+  - PESSIMISTIC_READ: không ghi (chỉ đọc), trả true.
+- {{commit()}}: xóa lock của transaction hiện tại.
+- {{getVersion(id)}}: trả version hiện tại.
+Test các kịch bản: optimistic conflict, force increment, pessimistic write chặn read/write.`,starter:`class Record {long id;long value;int version;Record(long i,long v,int ver){id=i;value=v;version=ver;}}
+class LockSimulator {
+    Map<Long,Record> db=new HashMap<>();
+    Map<Long,String> locks=new HashMap<>(); // id -> "SHARE"|"EXCLUSIVE"|""
+    Map<Long,Integer> readVersion=new HashMap<>();
+    Map<Long,Boolean> forceInc=new HashMap<>();
+    void init(long id,long value,int version){db.put(id,new Record(id,value,version));}
+    boolean read(long id,String mode){throw new UnsupportedOperationException("TODO");}
+    boolean write(long id,long newValue,String mode){throw new UnsupportedOperationException("TODO");}
+    void commit(){throw new UnsupportedOperationException("TODO");}
+    int getVersion(long id){throw new UnsupportedOperationException("TODO");}
+}`,tests:`public class Main {
+    static int passed=0,total=0;
+    static void check(String name,boolean ok,String detail){total++;if(ok){passed++;System.out.println("PASS "+name);}else System.out.println("FAIL "+name+": "+detail);}
+    public static void main(String[] args){
+        LockSimulator sim=new LockSimulator();
+        sim.init(1,100,1);
+        // OPTIMISTIC: đọc v1, ghi v1 -> ok v2; đọc v1, ghi v1 (stale) -> fail
+        check("OPTIMISTIC read v1",sim.read(1,"OPTIMISTIC"),"read failed");
+        check("OPTIMISTIC write v1->200 ok",sim.write(1,200,"OPTIMISTIC"),"write failed");
+        check("version bumped to 2",sim.getVersion(1)==2,"v="+sim.getVersion(1));
+        sim.read(1,"OPTIMISTIC"); // đọc v2
+        // mô phỏng stale: ghi với version cũ (simulator không cho truyền expected, dùng readVersion map)
+        // để test conflict, ta giả lập bằng cách reset readVersion về 1
+        sim.readVersion.put(1L,1);
+        check("OPTIMISTIC stale write fails",!sim.write(1,300,"OPTIMISTIC"),"should fail");
+        check("version unchanged after fail",sim.getVersion(1)==2,"v="+sim.getVersion(1));
+        
+        // OPTIMISTIC_FORCE_INCREMENT: ghi không đổi value nhưng version++
+        sim.read(1,"OPTIMISTIC_FORCE_INCREMENT"); // đọc v2
+        check("FORCE_INC write same value",sim.write(1,200,"OPTIMISTIC_FORCE_INCREMENT"),"write failed");
+        check("version bumped to 3",sim.getVersion(1)==3,"v="+sim.getVersion(1));
+        
+        // PESSIMISTIC_WRITE: khóa exclusive, chặn read/write khác
+        sim.init(2,50,1);
+        check("WRITE lock acquired",sim.read(2,"PESSIMISTIC_WRITE"),"lock failed");
+        check("WRITE write ok",sim.write(2,60,"PESSIMISTIC_WRITE"),"write failed");
+        // Test SHARE blocked by EXCLUSIVE using same simulator instance
+        sim.read(2,"PESSIMISTIC_WRITE"); // TX1 nắm EXCLUSIVE
+        boolean share=sim.read(2,"PESSIMISTIC_READ"); // TX2 (shared) -> wait/fail
+        check("SHARE blocked by EXCLUSIVE",!share,"share="+share);
+        sim.commit(); // TX1 release
+        check("SHARE ok after release",sim.read(2,"PESSIMISTIC_READ"),"share after release failed");
+        
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,reference:`class Record {long id;long value;int version;Record(long i,long v,int ver){id=i;value=v;version=ver;}}
+class LockSimulator {
+    Map<Long,Record> db=new HashMap<>();
+    Map<Long,String> locks=new HashMap<>(); // SHARE | EXCLUSIVE | ""
+    Map<Long,Integer> readVersion=new HashMap<>();
+    Map<Long,Boolean> forceInc=new HashMap<>();
+    void init(long id,long value,int version){db.put(id,new Record(id,value,version));locks.put(id,"");}
+    boolean read(long id,String mode){
+        if(!db.containsKey(id))return false;
+        Record r=db.get(id);
+        readVersion.put(id,r.version);
+        forceInc.put(id,"OPTIMISTIC_FORCE_INCREMENT".equals(mode));
+        if("PESSIMISTIC_READ".equals(mode)){
+            if("EXCLUSIVE".equals(locks.get(id)))return false; // wait
+            locks.put(id,"SHARE"); return true;
+        }
+        if("PESSIMISTIC_WRITE".equals(mode)){
+            if("SHARE".equals(locks.get(id))||"EXCLUSIVE".equals(locks.get(id)))return false; // wait
+            locks.put(id,"EXCLUSIVE"); return true;
+        }
+        return true; // OPTIMISTIC, OPTIMISTIC_FORCE_INCREMENT
+    }
+    boolean write(long id,long newValue,String mode){
+        Record r=db.get(id);
+        if(r==null)return false;
+        Integer rv=readVersion.get(id);
+        if("OPTIMISTIC".equals(mode)||"OPTIMISTIC_FORCE_INCREMENT".equals(mode)){
+            if(rv==null||r.version!=rv)return false; // conflict
+            r.value=newValue; r.version++; return true;
+        }
+        if("PESSIMISTIC_WRITE".equals(mode)){
+            String lock=locks.get(id);
+            if("SHARE".equals(lock))return false; // chờ SHARE lock của transaction khác
+            // EXCLUSIVE lock do chính transaction này nắm -> cho ghi
+            r.value=newValue; r.version++; locks.put(id,""); return true;
+        }
+        if("PESSIMISTIC_READ".equals(mode)){ return true; } // read only
+        return false;
+    }
+    void commit(){ locks.replaceAll((k,v)->""); readVersion.clear(); forceInc.clear(); }
+    int getVersion(long id){ return db.get(id).version; }
+}`,hints:['OPTIMISTIC: readVersion lưu version lúc read; write so khớp, version++ nếu khớp.','OPTIMISTIC_FORCE_INCREMENT: giống OPTIMISTIC nhưng forceInc=true -> write luôn version++ dù value không đổi.','PESSIMISTIC_READ: lock SHARE; PESSIMISTIC_WRITE: lock EXCLUSIVE. WRITE chặn cả SHARE và EXCLUSIVE.','commit xóa lock, clear readVersion/forceInc.'],explain:`Bài tập tách bạch 4 lock mode quan trọng:
+- OPTIMISTIC: chỉ kiểm tra version lúc ghi, không khóa DB, không tăng version nếu không dirty.
+- OPTIMISTIC_FORCE_INCREMENT: ép tăng version lúc ghi (dù không sửa field) -> "khóa logic" ai sửa sau sẽ conflict.
+- PESSIMISTIC_READ: FOR SHARE (shared lock), cho phép SHARE khác, chặn EXCLUSIVE.
+- PESSIMISTIC_WRITE: FOR UPDATE (exclusive lock), chặn cả SHARE và EXCLUSIVE.
+
+Lỗi hay gặp: PESSIMISTIC_WRITE trên hàng nóng gây chờ/timeout/deadlock; OPTIMISTIC_FORCE_INCREMENT lạm dụng làm version tăng nhanh; quên commit() giải phóng pessimistic lock. Thực tế PostgreSQL/MySQL hỗ trợ FOR SHARE/FOR UPDATE; Oracle chỉ có FOR UPDATE cho cả hai.`},
+  ],check:[{q:'OPTIMISTIC_FORCE_INCREMENT khác OPTIMISTIC ở đâu?',options:['Luôn tăng version lúc flush dù entity không dirty','Không kiểm tra version','Chỉ dùng cho PESSIMISTIC_WRITE','Sinh FOR SHARE'],answer:0,explain:'OPTIMISTIC_FORCE_INCREMENT ép tăng version lúc flush (dù entity không dirty), dùng khi đọc dữ liệu để tính toán và không muốn ai sửa song song. OPTIMISTIC chỉ kiểm tra version, chỉ tăng nếu entity dirty.'},{q:'PESSIMISTIC_WRITE sinh câu SQL gì?',options:['SELECT ... FOR SHARE','SELECT ... FOR UPDATE','UPDATE ... WHERE version=?','LOCK TABLE'],answer:1,explain:'PESSIMISTIC_WRITE sinh SELECT ... FOR UPDATE (exclusive lock). PESSIMISTIC_READ sinh SELECT ... FOR SHARE (shared lock).'},{q:'Khi nào nên dùng PESSIMISTIC_WRITE thay vì @Version?',options:['Xung đột cực hiếm','Tranh chấp cao trên ít hàng nóng, đoạn xử lý ngắn','Người dùng mở form sửa 10 phút','Muốn tránh deadlock hoàn toàn'],answer:1,explain:'Tranh chấp cao trên hàng nóng (trừ tồn kho, đặt vé, bộ đếm) + đoạn xử lý ngắn -> pessimistic lock hiệu quả. Form mở 10 phút thì optimistic hợp hơn. Pessimistic lock VÂN CÓ THỂ deadlock chứ không tránh được.'},{q:'OPTIMISTIC lock có giữ lock database không?',options:['Có, FOR SHARE','Có, FOR UPDATE','Không, chỉ kiểm tra @Version lúc flush','Có, advisory lock'],answer:2,explain:'OPTIMISTIC (và OPTIMISTIC_FORCE_INCREMENT) không giữ lock DB. Chỉ thêm điều kiện WHERE version=? vào UPDATE/DELETE lúc flush. Pessimistic lock mới giữ lock DB (FOR SHARE/FOR UPDATE).'}],related:['jpa-011','jpa-018','jpa-020'],tags:['lock mode','OPTIMISTIC','OPTIMISTIC_FORCE_INCREMENT','PESSIMISTIC_READ','PESSIMISTIC_WRITE','concurrency']
+},
 );
 
