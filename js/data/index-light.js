@@ -3780,6 +3780,10 @@ window.DATA_INDEX = {
     {"id":"algo-176","title":"Distributed Lock with Redis Pattern","difficulty":"hard","pattern":"Machine coding"},
     {"id":"algo-177","title":"In-Memory Event Bus with Pub/Sub","difficulty":"medium","pattern":"Machine coding"},
     {"id":"algo-178","title":"Cron-like Scheduled Task Executor","difficulty":"hard","pattern":"Machine coding"},
+    {"id":"algo-179","title":"LRU Cache","difficulty":"hard","pattern":"Machine coding"},
+    {"id":"algo-180","title":"Token Bucket Rate Limiter","difficulty":"hard","pattern":"Machine coding"},
+    {"id":"algo-181","title":"Load Balancer with Health Checks","difficulty":"hard","pattern":"Machine coding"},
+    {"id":"algo-182","title":"In-Memory KV Store with TTL","difficulty":"hard","pattern":"Machine coding"},
   ],
   lessons: [
     {"id":"lesson-collections-001","track":"collections","order":1,"title":"HashMap từ bên trong: hash, bucket, resize và hợp đồng equals/hashCode","level":"mid","minutes":25,"ex":2},
