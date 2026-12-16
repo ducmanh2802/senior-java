@@ -8582,7 +8582,567 @@ Vì sao cách này phá mọi chu kỳ: mọi transaction đều xin khoá theo 
   ],
   tags: ['postgresql', 'deadlock', 'lock-ordering', 'wait-for-graph', 'for-update', 'batch-job', 'wallet', 'retry'],
 },
+{
+  id: 'lab-sql-104',
+  category: 'sql',
+  title: 'Thống kê tươi nhưng planner vẫn ước lượng sai 10000x: thiếu extended statistics cho cột tương quan (country, city)',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **TravelFlow** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) lưu tìm kiếm khách sạn vào bảng {{hotel_search}}: **12.500.000 dòng** (~3,2 GB heap + 1,1 GB index). Mỗi hàng có {{country}} (quốc gia của khách sạn), {{city}} (thành phố của khách sạn), {{checkin}}, {{checkout}}, {{guests}}. Có index {{idx_hotel_search_country_city_checkin}} trên {{(country, city, checkin)}}. Mỗi sáng 06:00 job {{daily-analytics}} chạy **ANALYZE hotel_search** (tự động qua autovacuum, last_autoanalyze = hôm nay).
+**Triệu chứng (18/11/2026, 06:15).** Câu query lọc chéo trên dashboard BI "Tìm kiếm Việt Nam – Tokyo" (dashboard cho phép chọn country và city độc lập, analyst chọn tổ hợp {{country = 'VN'}} và {{city = 'Tokyo'}}):
+~~~sql
+SELECT count(*), avg(guests) FROM hotel_search
+WHERE country = 'VN' AND city = 'Tokyo';
+~~~
+chạy **28 giây** (Seq Scan 12,5M rows) thay vì vài ms (Index Scan cho số dòng thực tế). EXPLAIN ANALYZE cho thấy planner ước lượng **123.500 dòng** nhưng thực tế chỉ **12 dòng**. last_autoanalyze = **hôm nay 06:00**, statistics **đã tươi**. DBA thêm index, tăng work_mem, rewrite query — plan vẫn Seq Scan.
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE, pg_stats cho cột country/city, và pg_statistic_ext cho thấy **chưa có extended statistics**. Hãy chỉ ra vì sao thống kê tươi mà planner vẫn sai, và giải pháp.`,
+  artifacts: [
+    {
+      name: 'explain-tokyo-slow.txt',
+      lang: 'text',
+      content: `-- 2026-11-18 06:15:22 +07, RDS travelflow-primary (PostgreSQL 15.6)
+travel=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*), avg(guests) FROM hotel_search
+WHERE country = 'VN' AND city = 'Tokyo';
+                                                            QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------
+  Aggregate  (cost=312450.12..312450.14 rows=1 width=16) (actual time=28412.3..28412.4 rows=1 loops=1)
+    ->  Seq Scan on hotel_search  (cost=0.00..312450.10 rows=123500 width=16) (actual time=0.045..28210.1 rows=12 loops=1)
+          Filter: ((country = 'VN'::text) AND (city = 'Tokyo'::text))
+          Rows Removed by Filter: 12499988
+          Buffers: shared hit=388210 read=12450
+  Planning Time: 0.234 ms
+  Execution Time: 28412.6 ms
+-- rows uoc luong = 123500, thuc te = 12 (lech khoang 10.291 lan). Seq Scan 12.5M rows.`,
+    },
+    {
+      name: 'pg-stats-country-city.txt',
+      lang: 'text',
+      content: `-- 2026-11-18 06:16 +07, statistics hien tai
+travel=# SELECT attname, n_distinct, most_common_vals, most_common_freqs, histogram_bounds
+FROM pg_stats WHERE tablename = 'hotel_search' AND attname IN ('country','city');
+  attname | n_distinct |     most_common_vals     |     most_common_freqs     | histogram_bounds
+----------+------------+--------------------------+---------------------------+------------------
+  country |        195 | {VN,US,JP,SG,TH,KR}      | {0.38,0.15,0.08,0.06,0.05,0.04} | ...
+  city    |      12450 | {Hanoi,HCM,Osaka,Tokyo}  | {0.12,0.09,0.03,0.026}     | ...
+-- Planner tinh selectivity: sel(country='VN') = 0.38; sel(city='Tokyo') = 0.026
+-- Gia dinh doc lap: 0.38 * 0.026 = 0.00988 -> 12.5M * 0.00988 = 123.500 dong
+-- Nhung 'Tokyo' CHI xuat hien KHI country='JP': P(country='VN' | city='Tokyo') thuc te bang khoang 0.
+-- Selectivity thuc te cua cap (VN,Tokyo) khoang 12 / 12.500.000 = 0.000001.
+-- Planner khong biet quan he dieu kien nay vi THIEU extended statistics.`,
+    },
+    {
+      name: 'pg-statistic-ext.txt',
+      lang: 'text',
+      content: `-- 2026-11-18 06:17 +07, kiem tra extended statistics
+travel=# SELECT stxname, stxkeys, stxkind FROM pg_statistic_ext WHERE stxrelid = 'hotel_search'::regclass;
+  stxname | stxkeys | stxkind
+----------+---------+---------
+(0 rows)
+-- CHUA CO extended statistics nao. Planner CHI co the dung statistics don le (per-column)
+-- va GIA DINH doc lap giua cac cot.`,
+    },
+  ],
+  questions: [
+    'Vì sao last_autoanalyze = hôm nay (thống kê tươi) mà planner vẫn ước lượng sai khoảng 10.000 lần? Giải thích cơ chế giả định độc lập của planner khi không có extended statistics.',
+    'Từ artifact 2: Tokyo chỉ xuất hiện khi country="JP" (P(country="VN" | city="Tokyo") ≈ 0). Planner tính 0.38 × 0.026 = 0.00988 (123.500 dòng), thực tế chỉ 12 dòng. Chênh lệch này dẫn đến plan Seq Scan như thế nào?',
+    'Bạn sẽ tạo extended statistics như thế nào? So sánh CREATE STATISTICS ... DEPENDENCIES vs MULTIVARIATE (ndistinct) vs MULTIVARIATE (mcv). Khi nào cần ANALYZE lại sau khi tạo?',
+  ],
+  hints: [
+    'PostgreSQL planner mặc định giả định các cột độc lập nhau. Khi city=Tokyo, country gần như chắc chắn là JP chứ không phải VN, nên selectivity thực tế = P(country | city) × P(city) ≠ P(country) × P(city).',
+    'Extended statistics (CREATE STATISTICS) cho phép planner nắm bắt: (1) dependencies — country phụ thuộc vào city (Tokyo → JP); (2) ndistinct đa biến — số cặp distinct (country, city); (3) mcv đa biến — tần suất cặp giá trị phổ biến nhất, cặp (VN, Tokyo) cực hiếm.',
+    'Tạo: CREATE STATISTICS s_hotel_country_city (dependencies, ndistinct, mcv) ON country, city FROM hotel_search; ANALYZE hotel_search; Sau đó planner dùng MCV đa biến cho (country, city) và dependency để sửa selectivity.',
+  ],
+  answer: `**Tóm tắt:** Bảng hotel_search 12,5M dòng, thống kê **đã tươi** (last_autoanalyze hôm nay 06:00) nhưng planner ước lượng 123.500 dòng, thực tế chỉ 12 dòng — lệch khoảng **10.291 lần**, chọn Seq Scan 28 giây thay vì Index Scan vài ms. Nguyên nhân: planner **giả định country và city độc lập**, tính selectivity = 0.38 (VN) × 0.026 (Tokyo) = 0.00988. Thực tế "Tokyo" **chỉ xuất hiện khi country=JP** (P(country=VN | city=Tokyo) ≈ 0; chỉ 12 dòng dữ liệu lệch có tổ hợp VN+Tokyo), selectivity thật ≈ 12 / 12,5M ≈ 0,000001. Thiếu **extended statistics** (CREATE STATISTICS) nên planner không biết mối tương quan âm này. Sửa: CREATE STATISTICS s_hotel_country_city (dependencies, ndistinct, mcv) ON country, city FROM hotel_search; ANALYZE hotel_search; planner chuyển sang Index Scan, vài ms.
+### Kiến thức nền: Planner giả định độc lập và Extended Statistics
+PostgreSQL planner ước lượng selectivity của nhiều điều kiện AND bằng cách **nhân các selectivity đơn lẻ** — đây là giả định **độc lập thống kê**. Nếu P(A) = 0.38, P(B) = 0.026, planner ước lượng P(A AND B) = 0.00988. Nhưng nếu A và B **tương quan âm** (ví dụ: city=Tokyo thì country gần như chắc chắn là JP, không phải VN), P(A AND B) = P(A|B) × P(B) có thể nhỏ hơn rất nhiều so với P(A) × P(B).
+**Extended Statistics** (CREATE STATISTICS, PostgreSQL 10+) cho phép ghi nhận:
+- **dependencies**: country phụ thuộc vào city (Tokyo → JP là functional dependency: city xác định country) — planner dùng để sửa selectivity điều kiện: đã biết city=Tokyo thì country=VN gần như không xảy ra.
+- **ndistinct (multivariate)**: số cặp distinct (country, city) thực tế thay vì nhân n_distinct riêng lẻ (nhân riêng lẻ thổi phồng số cặp khả thi khi hai cột có tương quan).
+- **mcv (multivariate)**: Most Common Values của **cặp** (country, city) — planner thấy cặp (VN, Tokyo) vắng mặt trong nhóm phổ biến với tần suất cực thấp thay vì đoán từ MCV đơn lẻ.
+Ví dụ đời thường: Bạn dự đoán xác suất "mang ô VÀ trời nắng gắt". Nếu đoán độc lập: P(ô) × P(nắng) sẽ đánh giá quá cao, vì mang ô phụ thuộc trời mưa chứ không phụ thuộc trời nắng (tương quan âm). Extended statistics giống như cho planner biết quan hệ đó.
+### Nguyên nhân gốc, từng bước
+1. Bảng hotel_search 12,5M dòng. Autovacuum chạy ANALYZE mỗi ngày 06:00 → last_autoanalyze hôm nay, statistics **tươi**.
+2. Câu query WHERE country='VN' AND city='Tokyo'. Planner tra pg_stats: country='VN' MCV freq 0.38, city='Tokyo' MCV freq 0.026.
+3. Planner **giả định độc lập**: 0.38 × 0.026 ≈ 0.00988 → 123.500 rows. Không tra được MCV đa biến vì **chưa có extended statistics** (artifact 3: 0 rows trong pg_statistic_ext).
+4. Thực tế: "Tokyo" chỉ có ở JP → P(VN|Tokyo) ≈ 0. Selectivity thật của cặp ≈ 12 / 12,5M ≈ 0,000001 → chỉ 12 dòng khớp (dữ liệu lệch).
+5. Planner chọn Seq Scan vì ước lượng 123.500 rows: Index Scan với chừng đó heap fetch ngẫu nhiên được tính là đắt hơn quét tuần tự cả bảng. Thực tế quét 12,5M rows → 28 giây, trong khi Index Scan cho 12 dòng chỉ mất vài ms.
+### Dẫn chứng
+- Artifact 1: EXPLAIN Seq Scan rows=123500, actual rows=12, Execution Time 28412.6 ms, Rows Removed by Filter 12,499,988.
+- Artifact 2: MCV country VN 0.38, MCV city Tokyo 0.026. Planner nhân 0.38×0.026=0.00988 (123.500 dòng). Thực tế cặp (VN,Tokyo) chỉ 12 dòng lệch, selectivity ≈0,000001 (chênh khoảng 10.291 lần).
+- Artifact 3: pg_statistic_ext **0 rows** — chưa có extended statistics cho (country, city).
+### Cách sửa
+1. Tạo extended statistics bao gồm dependencies, ndistinct, mcv:
+~~~sql
+CREATE STATISTICS s_hotel_country_city (dependencies, ndistinct, mcv)
+ON country, city FROM hotel_search;
+ANALYZE hotel_search;
+~~~
+2. Sau ANALYZE, planner có MCV đa biến và dependency Tokyo → JP: cặp (VN,Tokyo) tần suất cực thấp, P(VN|Tokyo) bị sửa về gần 0. Selectivity ước lượng ≈ 12 dòng — gần thực tế.
+3. Kiểm tra lại EXPLAIN: kỳ vọng Index Scan using idx_hotel_search_country_city_checkin, rows≈12, Execution Time vài ms.
+4. Theo dõi: alert khi có query estimated rows / actual rows > 100 (hoặc < 0.01) trên bảng lớn.
+### Phòng ngừa và monitoring
+- Quy tắc: mọi cặp cột thường xuất hiện cùng trong WHERE (country+city, user_id+status, product_id+category) **bắt buộc** có CREATE STATISTICS khi có tương quan.
+- Tự động hóa: script quét pg_stats tìm cột có n_distinct nhỏ nhưng thường filter cùng nhau, đề xuất CREATE STATISTICS.
+- Alert: estimated_rows vs actual_rows lệch > 100x trong auto_explain log.
+- Lưu ý: CREATE STATISTICS chỉ có tác dụng sau ANALYZE. Khi thêm partition mới hoặc bulk load, phải ANALYZE lại.
+### Lỗi hay gặp
+- Tưởng "ANALYZE xong là xong" — thiếu extended statistics cho cột tương quan.
+- Chỉ tạo ndistinct mà thiếu mcv → planner biết số distinct cặp nhưng không biết tần suất cặp phổ biến.
+- Tạo extended statistics nhưng quên ANALYZE sau khi tạo → không có hiệu lực.
+- Dùng extended statistics trên cột không tương quan → overhead ANALYZE tăng mà không ích gì.
+### Trả lời mẫu khi phỏng vấn
+"Query WHERE country='VN' AND city='Tokyo' chạy 28 giây Seq Scan, planner ước lượng 123.500 dòng thực tế chỉ 12. Statistics đã tươi (ANALYZE hôm nay 06:00) nhưng planner giả định country và city độc lập, nhân 0.38 × 0.026 = 0.00988. Thực tế Tokyo chỉ có ở JP (P(VN|Tokyo)≈0), selectivity thật ~0,000001. pg_statistic_ext rỗng -> thiếu extended statistics. Tôi tạo CREATE STATISTICS s_hotel_country_city (dependencies, ndistinct, mcv) ON country, city FROM hotel_search; ANALYZE; planner biết cặp (VN,Tokyo) cực hiếm qua MCV đa biến và dependency Tokyo→JP, đổi sang Index Scan vài ms. Dài hạn: cặp cột filter cùng nhau có tương quan bắt buộc có extended statistics, alert estimated/actual lệch > 100x."
+> Senior tip: **Thống kê tươi ≠ Planner đúng.** ANALYZE chỉ cập nhật statistics đơn lẻ (per-column). Nếu các cột trong WHERE có tương quan mạnh (country-city, user_id-status, product-category), planner **vẫn đoán sai** vì nó mặc định nhân xác suất độc lập. Extended statistics (CREATE STATISTICS) là "cái kính" cho planner nhìn thấy mối quan hệ giữa các cột. Chi phí: ANALYZE chậm hơn một chút (tính MCV đa biến, dependency), nhưng đổi lại plan đúng cho hàng nghìn query. Luôn nhớ: ANALYZE sau khi CREATE STATISTICS, và monitor estimated vs actual rows.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: thống kê đơn lẻ tươi nhưng planner giả định độc lập giữa country và city, nhân selectivity 0.38×0.026=0.00988 (123.500 dòng) thay vì P(VN|Tokyo)≈0; thiếu extended statistics (pg_statistic_ext rỗng)',
+    'Dẫn chứng đúng: EXPLAIN rows=123500 actual=12 (lech khoang 10.291 lan), MCV country VN 0.38 city Tokyo 0.026, pg_statistic_ext 0 rows, Execution Time 28412 ms, Rows Removed by Filter 12.499.988',
+    'Giải thích đúng cơ chế: planner nhân selectivity đơn lẻ khi AND nhiều cột; extended statistics (dependencies, ndistinct, mcv) cung cấp MCV đa biến và dependency để sửa selectivity',
+    'Đề xuất sửa đúng: CREATE STATISTICS (dependencies, ndistinct, mcv) ON country, city + ANALYZE; planner chuyển Index Scan cho ~12 dòng trong vài ms; có alert estimated/actual lệch > 100x',
+    'Có phòng ngừa: quy tắc bắt buộc extended statistics cho cặp cột filter chung có tương quan, script tự động đề xuất, lưu ý ANALYZE sau CREATE STATISTICS',
+  ],
+  tags: ['postgresql','statistics','extended-statistics','create-statistics','dependencies','ndistinct','mcv','planner','correlation','analyze'],
+},
+{
+  id: 'lab-sql-105',
+  category: 'sql',
+  title: 'Replica bloat và query bị huỷ do primary có transaction mở lâu + hot_standby_feedback=off',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **FinFlow** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS Multi-AZ, primary db.r6g.xlarge 4 vCPU / 32 GB RAM, **1 read replica** db.r6g.large 2 vCPU / 16 GB RAM). Cấu hình replica: {{hot_standby_feedback = off}} (team chủ động tắt để primary không phải chờ replica khi vacuum — đánh đổi của lựa chọn này sẽ thấy ở phần phân tích). Bảng {{ledger}} lưu sổ cái: **8.200.000 dòng** (~2,1 GB heap + 800 MB index). Giờ cao điểm 09:00–11:00 có **500 giao dịch/giây** ghi vào ledger.
+**Triệu chứng (22/11/2026, 10:30).** Báo cáo tài chính trên **read replica** (câu query lớn quét ledger theo tháng) bị huỷ liên tục:
+~~~sql
+ERROR: canceling statement due to conflict with recovery
+DETAIL: User query might have needed to see row versions that must be removed.
+~~~
+Cùng lúc đó, replica heap ledger phình từ 2,1 GB lên **6,8 GB** trong 2 tiếng. Primary không báo lỗi, p95 ghi bình thường 8 ms. pg_stat_activity trên primary cho thấy một session {{batch-reconcile}} (pid 18421) state **idle in transaction** từ **08:15** (đã 2 giờ 15 phút), gọi external API chậm. Replica pg_stat_database.conflicts tăng mạnh: {{confl_tablespace=0, confl_lock=0, confl_snapshot=1847, confl_bufferpin=0, confl_deadlock=0}}.
+**Điều đã thử, không ăn.** Restart replica (hết cancel tạm thời vì chưa có query dài nào đang chạy khi replay bù; khoảng 1 tiếng sau query báo cáo chạy lại thì cancel tiếp và heap lại phình vì transaction trên primary vẫn chưa chết), tăng max_standby_streaming_delay (giảm cancel nhưng replica lag tăng), bật thử hot_standby_feedback=on trên replica (hết cancel nhưng primary vacuum bị trì hoãn theo snapshot của replica nên lag và bloat nặng hơn — team tắt lại).
+**Việc bạn có.** Ba artifact: pg_stat_activity primary, pg_stat_database replica, log replica conflict. Hãy giải thích cơ chế gồm hai nửa — transaction mở lâu trên primary và hot_standby_feedback=off — và đề xuất cách sửa.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-primary.txt',
+      lang: 'text',
+      content: `-- 2026-11-22 10:30:15 +07, RDS finflow-primary (PostgreSQL 15.6)
+finflow=# SELECT pid, state, now() - xact_start AS xact_age, wait_event_type, wait_event, left(query, 80) AS query
+FROM pg_stat_activity WHERE pid = 18421;
+   pid   |       state        |   xact_age   | wait_event_type | wait_event |                              query
+---------+--------------------+--------------+-----------------+------------+--------------------------------------------------------------
+  18421 | idle in transaction | 02:15:12.441 | Client          | ClientRead | BEGIN; SELECT * FROM ledger WHERE batch_id = 20261122 FOR UPDATE
+-- Transaction batch-reconcile mo tu 08:15, giu xmin horizon cua PRIMARY 2 gio
+-- -> primary khong vacuum duoc dead tuple phat sinh sau moc 08:15.
+-- hot_standby_feedback tren replica dang OFF -> primary vacuum theo horizon cua chinh no
+-- ma khong cho doi snapshot cua cac query dang chay tren replica.`,
+    },
+    {
+      name: 'pg-stat-database-replica.txt',
+      lang: 'text',
+      content: `-- 2026-11-22 10:30:20 +07, RDS finflow-replica
+finflow=# SELECT datname, confl_tablespace, confl_lock, confl_snapshot, confl_bufferpin, confl_deadlock
+FROM pg_stat_database WHERE datname = 'finflow';
+  datname | confl_tablespace | confl_lock | confl_snapshot | confl_bufferpin | confl_deadlock
+----------+------------------+------------+----------------+-----------------+----------------
+  finflow |                0 |          0 |           1847 |               0 |              0
+-- confl_snapshot = 1847: 1847 lan query bi cancel vi xung dot voi recovery (snapshot conflict).
+-- Day la conflict xay ra KHI hot_standby_feedback = off: primary vacuum cac dead tuple cu hon
+-- horizon cua no, WAL vacuum replay tren replica xoa version ma query dang chay tren replica
+-- con can nhin thay -> query bi huy.
+-- Hai hieu ung dong thoi: dead tuple sau 08:15 bi khoa boi transaction tren primary -> replica
+-- khong nhan duoc WAL vacuum cho phan do -> bloat; dead tuple truoc 08:15 vacuum duoc o primary
+-- -> replay gay cancel tren replica.`,
+    },
+    {
+      name: 'replica-conflict-log.txt',
+      lang: 'text',
+      content: `2026-11-22 10:28:11.441 +07 [31208] ERROR:  canceling statement due to conflict with recovery
+2026-11-22 10:28:11.441 +07 [31208] DETAIL:  User query might have needed to see row versions that must be removed.
+2026-11-22 10:28:11.441 +07 [31208] HINT:  In a moment you should be able to run the command again.
+2026-11-22 10:28:11.441 +07 [31208] STATEMENT:  SELECT sum(amount) FROM ledger WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01'
+2026-11-22 10:28:45.112 +07 [31209] ERROR:  canceling statement due to conflict with recovery
+2026-11-22 10:28:45.112 +07 [31209] STATEMENT:  SELECT count(*) FROM ledger WHERE account_id = 88213 AND status = 'POSTED'
+-- Query bao cao tren replica bi cancel lien tuc (confl_snapshot tang 1847 lan trong 2 gio)
+-- vi vacuum replay xoa version ma snapshot tren replica con can (feedback=off).
+-- Primary transaction mo 2 gio -> dead tuple sau 08:15 tich luy TREN CA HAI PRIMARY VA REPLICA
+-- (khong co WAL vacuum cho phan nay).
+-- Replica heap ledger: 2.1 GB -> 6.8 GB (bloat vi khong vacuum duoc dead tuple sau 08:15).`,
+    },
+  ],
+  questions: [
+    'Giải thích cơ chế gồm hai nửa: (a) transaction idle in transaction 2 giờ trên primary gây bloat ở cả primary và replica thế nào? (b) hot_standby_feedback=off gây cancel query trên replica (confl_snapshot) thế nào? Dẫn chứng từ artifact.',
+    'Vì sao restart replica chỉ hết tạm thời? Vì sao bật thử hot_standby_feedback=on thì hết cancel nhưng lag/bloat lại nặng hơn? Tăng max_standby_streaming_delay đánh đổi điều gì?',
+    'Bạn sửa thế nào (ngắn hạn: xử lý transaction trên primary; dài hạn: code + cấu hình) để không còn replica bloat và cancel query? So sánh trade-off hot_standby_feedback on vs off.',
+  ],
+  hints: [
+    'Transaction mở lâu trên primary giữ xmin horizon của chính primary: dead tuple phát sinh sau mốc đó không thu hồi được và không sinh WAL vacuum → replica cũng bloat. Nửa cơ chế này không cần đến feedback.',
+    'hot_standby_feedback=off nghĩa là primary không chờ snapshot trên replica khi vacuum. Dead tuple cũ hơn được vacuum ở primary; khi WAL đó replay trên replica, nó xóa version mà query báo cáo còn cần → query bị hủy, ghi vào confl_snapshot.',
+    'Restart replica: lúc replay bù chưa có query dài đang chạy nên không ai bị hủy; query báo cáo chạy lại với snapshot dần cũ sẽ lại đụng vacuum replay. Transaction trên primary chưa chết nên bloat vẫn tích lũy.',
+    'Bật feedback=on: primary trì hoãn vacuum đến khi snapshot trên replica tiến lên → hết cancel, nhưng query báo cáo dài trên replica sẽ chặn vacuum thêm → bloat/lag nặng hơn. Tăng max_standby_streaming_delay: replica chịu chờ lâu hơn trước khi replay WAL xung đột (giảm cancel, tăng lag), quá delay query vẫn bị hủy.',
+  ],
+  answer: `**Tóm tắt:** Primary có transaction {{batch-reconcile}} (pid 18421) **idle in transaction 2 giờ 15 phút** từ 08:15, giữ **xmin horizon của chính primary**. Primary không vacuum được dead tuple phát sinh sau 08:15 → dead tuple tích lũy trên **cả primary và replica** (replica không nhận WAL vacuum cho phần đó) → heap ledger replica phình 2,1 GB → **6,8 GB**. Replica lại đặt {{hot_standby_feedback = off}} → primary vacuum dead tuple cũ hơn mà **không chờ snapshot trên replica**; WAL vacuum replay trên replica xóa version query báo cáo còn cần → **conflict with recovery** → cancel ({{confl_snapshot}} = 1847). Hai triệu chứng đến từ hai nửa cơ chế khác nhau. Sửa ngắn hạn: kill transaction primary; dài hạn: không gọi external API trong transaction, {{idle_in_transaction_session_timeout}}, và chọn trade-off feedback cho replica báo cáo: bật {{on}} (hết cancel, chấp nhận vacuum bị trì hoãn) hoặc giữ {{off}} + tăng {{max_standby_streaming_delay}} (chấp nhận lag), tốt nhất tách replica chuyên dụng.
+### Kiến thức nền: hot_standby_feedback, xmin horizon và vacuum
+**hot_standby_feedback = on**: standby định kỳ gửi **xmin horizon** của các query đang chạy trên standby về primary. Primary **trì hoãn vacuum** các tuple version mà standby query có thể còn cần nhìn thấy cho tới khi horizon đó tiến lên. Mục đích chính là **tránh cancel query trên standby do conflict with recovery**. Đổi lại, query dài trên standby sẽ chặn vacuum trên primary.
+**hot_standby_feedback = off** (mặc định của PostgreSQL): primary vacuum theo horizon của chính nó, không chờ standby. Vacuum thông thoáng, nhưng khi WAL vacuum replay trên standby xóa version mà query đang chạy còn cần → query bị hủy (ERROR: canceling statement due to conflict with recovery), đếm trong {{pg_stat_database.confl_snapshot}}.
+**Transaction mở lâu trên primary** là cơ chế riêng, không liên quan feedback: primary cũng có horizon riêng neo ở transaction sống cũ nhất. Transaction đó giữ horizon đóng băng → dead tuple mới hơn mốc đó không thu hồi được trên primary, và vì không có WAL vacuum cho phần đó, replica cũng tích lũy dead tuple.
+Ví dụ đời thường: Primary là kho chính, replica là kho phụ. Feedback on giống kho phụ nhắn "tôi đang xem phiên bản cũ, đừng vứt" và kho chính giữ lại rác (khách kho phụ không bị đuổi ra, đổi lại kho chất rác). Feedback off: kho chính tự dọn theo lịch của mình, khách kho phụ đang xem bản cũ bị mời ra ngoài (cancel). Còn transaction treo trên kho chính là đơn hàng treo khiến kho chính không dọn được rác mới phát sinh ở cả hai kho.
+### Nguyên nhân gốc, từng bước
+1. **08:15**: Transaction {{batch-reconcile}} (pid 18421) trên primary {{BEGIN; SELECT ... FOR UPDATE}}, rồi gọi external API chậm → **idle in transaction 2 giờ 15 phút**. Giữ xmin horizon của primary đóng băng từ 08:15.
+2. Dead tuple phát sinh sau 08:15 (500 giao dịch/giây lúc cao điểm): vacuum trên primary **không thu hồi được** vì chúng chết sau mốc horizon → tích lũy trên primary.
+3. Không có record WAL vacuum cho phần sau 08:15 → replica replay các UPDATE/DELETE tạo dead tuple nhưng không nhận lệnh thu hồi → heap ledger replica: 2,1 GB → **6,8 GB** (bloat). Nửa này không liên quan feedback.
+4. Replica đặt {{hot_standby_feedback = off}} → primary không chờ snapshot trên replica khi vacuum dead tuple **cũ hơn** (trước 08:15, vacuum được ở primary).
+5. Query báo cáo trên replica có snapshot cũ: WAL vacuum replay tới xóa version mà snapshot đó cần nhìn thấy → **conflict with recovery** → cancel. {{pg_stat_database.confl_snapshot}} = 1847, các confl khác = 0.
+6. Restart replica: replay bù lúc chưa có query dài đang chạy nên tạm thời không cancel; nhưng transaction trên primary vẫn mở → bloat tiếp tục, và query báo cáo dài chạy lại sẽ lại bị cancel khi vacuum replay đuổi kịp snapshot của nó.
+7. Bật thử feedback=on: primary trì hoãn vacuum chờ snapshot replica → hết cancel; nhưng query báo cáo dài giữ horizon của replica cũ → vacuum trên primary bị chặn thêm → lag và bloat nặng hơn, team tắt lại. Tăng {{max_standby_streaming_delay}} cũng giảm cancel bằng cách cho replica chờ lâu hơn trước khi áp WAL xung đột, đổi lại lag tăng; chờ quá delay query vẫn bị hủy.
+### Dẫn chứng
+- Artifact 1 (primary): pid 18421, state **idle in transaction**, xact_age **02:15:12**, query {{BEGIN; SELECT ... FOR UPDATE}}. Giữ xmin horizon của primary từ 08:15.
+- Artifact 2 (replica): {{confl_snapshot = 1847}}, các confl khác = 0. Đây là dấu hiệu **snapshot conflict do feedback=off** (primary vacuum không chờ replica) — không phải do feedback=on.
+- Artifact 3: Log replica **ERROR: canceling statement due to conflict with recovery**, heap ledger 2,1 GB → 6,8 GB trong 2 giờ.
+### Cách sửa ngắn hạn (trong giờ)
+1. **Kill transaction primary**: {{SELECT pg_terminate_backend(18421);}} → transaction rollback, xmin horizon của primary tiến lên. Primary vacuum được dead tuple tích lũy → WAL vacuum → replica replay → bloat giảm dần ở cả hai phía.
+2. **Chạy VACUUM (ANALYZE) ledger** trên primary để thu hồi dead tuple tích lũy ngay. Heap file có thể không nhỏ lại ngay (vacuum chỉ đánh dấu không gian trống để tái dùng); theo dõi replica replay hết WAL vacuum thay vì kỳ vọng file co lại tức thì.
+3. Trong lúc chờ replay, cân nhắc tạm dừng query báo cáo dài nhất trên replica cho tới khi vacuum replay xong, để không phí tài nguyên vào các query chắc chắn bị hủy.
+### Cách sửa dài hạn (code + config)
+1. **Không gọi external API trong transaction** (gốc rễ): tách phase — transaction ngắn lock/mark, commit, gọi API, transaction ngắn update kết quả.
+2. **idle_in_transaction_session_timeout**: {{ALTER ROLE app_user SET idle_in_transaction_session_timeout = '5min';}} — tự kill transaction mở lâu (cả ở primary lẫn các session), cắt đứt cả hai nửa cơ chế.
+3. **statement_timeout** cho batch job: tránh query treo vô thời hạn.
+4. **Chọn cấu hình feedback cho replica báo cáo** chạy query lớn và dài (đặt bằng RDS parameter group của replica, không dùng ALTER SYSTEM trên RDS):
+~~~sql
+-- Dat trong parameter group cua replica roi apply/reload theo quy trinh RDS:
+hot_standby_feedback = on
+-- kem max_standby_streaming_delay / max_standby_archive_delay phu hop (vi du 30s)
+~~~
+   Trade-off đúng chiều: **on** → primary trì hoãn vacuum chờ snapshot replica → query không bị cancel, đổi lại vacuum chậm, bloat/lag tăng nếu query dài bất tận. **off + max_standby_streaming_delay lớn** → vacuum thông thoáng, replica trì hoãn replay WAL xung đột tối đa chừng đó giây để query kịp xong (lag tăng), quá delay query vẫn bị hủy (confl_snapshot tăng).
+5. **Tách replica**: 1 replica OLTP (query ngắn, feedback=off, vacuum thông thoáng, cancel hiếm vì query kết thúc nhanh), 1 replica báo cáo (query dài, feedback=on kèm delay có đặt trước, chấp nhận vacuum bị trì hoãn theo nhịp báo cáo).
+6. **Monitoring**: alert khi pg_stat_activity state='idle in transaction' > 5 phút; alert pg_stat_database.confl_snapshot tăng; alert heap size tăng > 50% baseline.
+### Phòng ngừa
+- Quy tắc review: **không bao giờ** gọi external I/O (HTTP, gRPC, message queue) bên trong @Transactional.
+- Test chaos: ép transaction mở 10 phút trên primary đồng thời chạy query dài trên replica với feedback=off, quan sát bloat và confl_snapshot.
+- Đặt {{idle_in_transaction_session_timeout}} ở cấp role/user, không chỉ session.
+- Theo dõi {{pg_stat_replication}} trên primary: write_lag, flush_lag, replay_lag; alert replay_lag > 30s.
+### Lỗi hay gặp
+- Hiểu ngược feedback: tưởng on gây cancel — thực tế on **ngăn** cancel bằng cách trì hoãn vacuum; off mới gây snapshot conflict khi vacuum replay.
+- Gộp bloat và cancel thành một lần vacuum: bloat đến từ dead tuple sau horizon của transaction trên primary (không vacuum được), cancel đến từ dead tuple cũ hơn được vacuum và replay đụng snapshot replica.
+- Restart replica mà không kill transaction trên primary → hết cancel tạm thời rồi quay lại, bloat vẫn tích lũy.
+- Bật feedback on cho replica có query dài vô hạn mà không đặt timeout/governance cho query trên replica → primary vacuum bị chặn bởi chính replica.
+- Tăng max_standby_streaming_delay mà không theo dõi lag → lag phình âm thầm.
+### Trả lời mẫu khi phỏng vấn
+"Primary có transaction batch-reconcile idle in transaction 2 tiếng từ 08:15, giữ xmin horizon của primary nên không vacuum được dead tuple phát sinh sau mốc đó. Không có WAL vacuum cho phần này nên replica cũng bloat, heap ledger 2.1 GB lên 6.8 GB. Nửa thứ hai: replica đặt hot_standby_feedback=off nên primary vacuum dead tuple cũ mà không chờ snapshot trên replica; WAL đó replay trên replica xóa version query báo cáo còn cần nên query bị cancel 'conflict with recovery', confl_snapshot=1847. Restart replica chỉ hết tạm vì chưa có query dài lúc replay bù và transaction primary vẫn mở. Bật feedback on thì hết cancel nhưng primary phải trì hoãn vacuum theo replica nên lag và bloat nặng hơn; tăng max_standby_streaming_delay cũng giảm cancel bằng cách tăng lag. Sửa: kill transaction primary, VACUUM, idle_in_transaction_session_timeout=5min, không gọi external API trong transaction, và với replica báo cáo thì bật feedback on hoặc tách replica chuyên dụng kèm delay có đặt trước. Monitoring: alert idle in transaction > 5p, confl_snapshot tăng, heap size tăng > 50%."
+> Senior tip: **hot_standby_feedback là con dao hai lưỡi, và phải nhớ đúng chiều của nó**. Off: vacuum tự do nhưng query trên replica bị cancel khi vacuum replay đụng snapshot (confl_snapshot). On: hết cancel vì primary trì hoãn vacuum chờ replica, đổi lại query dài trên replica chặn vacuum gây bloat. Tách bạch với cả hai là transaction mở lâu trên primary: nó đóng băng horizon của chính primary và gây bloat ở cả hai phía bất kể feedback on hay off. Gốc rễ chung: không để transaction/query nào giữ horizon quá lâu ở bất kỳ phía nào — đặt idle_in_transaction_session_timeout và governance cho query báo cáo dài, rồi mới chọn feedback theo loại replica.`,
+  rubric: [
+    'Giải thích đúng cơ chế hai nửa: transaction idle in transaction 2h trên primary giữ horizon của primary -> không vacuum dead tuple sau 08:15 -> bloat ca hai phia (khong co WAL vacuum); feedback=off -> primary vacuum dead tuple cu hon khong cho replica -> replay xoa version snapshot replica can -> confl_snapshot cancel query',
+    'Dẫn chứng đúng: primary pid 18421 idle in transaction 02:15:12; replica confl_snapshot=1847 (chi co snapshot conflict — dau hieu feedback=off); heap ledger 2.1 GB -> 6.8 GB; log cancel "conflict with recovery"',
+    'Giải thích đúng restart replica chi tam thoi (chua co query dai luc replay bu, transaction primary van mo), bat feedback=on het cancel nhung chan vacuum gay lag/bloat nang hon, tang max_standby_streaming_delay giam cancel doi lai lag',
+    'Đề xuất sửa đúng: kill transaction primary, VACUUM, idle_in_transaction_session_timeout, khong goi external API trong transaction; dai han chon feedback dung chieu cho replica bao cao (on, hoac off kem delay lon) hoac tach replica, neu ro trade-off lag/bloat vs cancel',
+    'Có phòng ngừa: quy tắc review khong goi I/O trong transaction, chaos test, idle_in_transaction_session_timeout o cap role, monitoring confl_snapshot va heap size',
+  ],
+  tags: ['postgresql','hot-standby-feedback','replica','bloat','idle-in-transaction','conflict-with-recovery','confl-snapshot','vacuum','read-replica'],
+},
+{
+  id: 'lab-sql-106',
+  category: 'sql',
+  title: 'Merchant lớn mới onboarding làm lệch phân bố: thống kê 3 ngày tuổi vẫn sai, planner ước 54 dòng thực tế 61.236',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Sàn thương mại điện tử **MallHub** chạy {{reporting-service}} (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{merchant_order}} lưu đơn hàng theo thương nhân (merchant): **9.200.000 dòng** sau 18 tháng (09/2024–02/2026, ~2,4 GB heap), cột {{merchant_id}} có 4.859 giá trị khác nhau. Bảng {{sales_region}} chỉ có **18 dòng** (18 khu vực bán hàng). Báo cáo "Doanh thu theo khu vực của một merchant" (lọc {{merchant_id}} và tháng 02/2026) chạy mỗi sáng 08:00.
 
+**Điểm đặc biệt.** Đêm 09/03/2026, merchant **7731** (một chuỗi siêu thị lớn) chính thức lên sàn: job onboarding {{backfill}} 61.236 đơn tháng 02/2026 của merchant này vào {{merchant_order}}, kèm 637.176 dòng sửa dữ liệu cũ của các merchant khác — tổng cộng **698.412 dòng** thay đổi trong đêm đó. DBA kiểm tra và thấy {{last_autoanalyze}} của bảng là 08/03 — thống kê chỉ mới 3 ngày tuổi, "chắc chắn không phải lỗi thống kê cũ".
+
+**Triệu chứng (14/03/2026, 08:00).** Báo cáo mất **61 giây** thay vì ~2 giây như các merchant khác. EXPLAIN ANALYZE cho thấy planner ước lượng kết quả join chỉ **54 dòng** nhưng thực tế **61.236 dòng**, và chọn Nested Loop. CPU RDS chạm 70% trong lúc báo cáo chạy.
+
+**Điều đã thử, không ăn.** Thêm index trên {{(merchant_id, created_at)}} (đã có sẵn {{idx_merchant_order_merchant_created}}), tăng {{work_mem}} lên 512 MB, chạy lại báo cáo lúc 09:00 — plan vẫn Nested Loop, vẫn 60 giây.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE lúc 08:00, {{pg_stats}} của cột {{merchant_id}}, và {{pg_stat_user_tables}} kèm cấu hình autovacuum_analyze. Hãy giải thích vì sao thống kê "tươi" 3 ngày vẫn khiến planner đoán sai nặng như vậy, và đề xuất cách sửa.`,
+  artifacts: [
+    {
+      name: 'explain-merchant-report.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:00:42 +07, RDS mallhub-reporting-primary (PostgreSQL 15.6)
+mall=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT r.name, count(*) AS orders, sum(o.amount) AS revenue
+FROM sales_region r
+JOIN merchant_order o ON o.region_id = r.id
+WHERE o.merchant_id = 7731
+  AND o.created_at >= '2026-02-01' AND o.created_at < '2026-03-01'
+GROUP BY r.name;
+                                                              QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=312.55..312.64 rows=18 width=40) (actual time=61248.2..61248.9 rows=18 loops=1)
+   Group Key: r.name
+   ->  Nested Loop  (cost=0.43..198.71 rows=54 width=48) (actual time=0.104..59881.6 rows=61236 loops=1)
+         ->  Seq Scan on sales_region r  (cost=0.00..1.15 rows=18 width=32) (actual time=0.009..0.021 rows=18 loops=1)
+         ->  Index Scan using idx_merchant_order_merchant_created on merchant_order o  (cost=0.43..0.92 rows=3 width=16) (actual time=0.045..3324.4 rows=3402 loops=18)
+               Index Cond: ((merchant_id = 7731) AND (created_at >= '2026-02-01'::timestamp without time zone) AND (created_at < '2026-03-01'::timestamp without time zone) AND (region_id = r.id))
+               Buffers: shared hit=1482116 read=18442
+ Planning Time: 0.318 ms
+ Execution Time: 61248.9 ms
+(10 rows)
+
+Time: 61249.5 ms
+`,
+    },
+    {
+      name: 'pg-stats-merchant.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:06 +07, RDS mallhub-reporting-primary (PostgreSQL 15.6)
+mall=# SELECT attname, n_distinct, most_common_vals, most_common_freqs, null_frac
+FROM pg_stats WHERE tablename = 'merchant_order' AND attname = 'merchant_id';
+   attname   | n_distinct | most_common_vals                     | most_common_freqs
+-------------+------------+--------------------------------------+-------------------
+ merchant_id |       4859 | {1042,2210,3355,778,9012,4471,...}    | {0.381,0.173,0.064,0.008,0.002,0.001,...}
+(1 row)
+-- 100 giá trị MCV (most common values) đầu tiên cộng lại chiếm khoảng 0.630 tần suất.
+-- Merchant 7731 KHÔNG nằm trong MCV: trước đêm 09/03, merchant này có đúng 0 dòng trong bảng.
+-- Với giá trị ngoài MCV, planner dùng tần suất mặc định đồng đều:
+--   (1 - 0.630) / (4859 - 100) = 0.0000777
+-- Ước lượng số dòng của merchant 7731 trên toàn bảng: 0.0000777 x 9.200.000 = 715 dòng.
+-- Nhân tiếp tỉ lệ tháng 02/2026 từ histogram của created_at (khoảng 0.0556): 715 x 0.0556 = 40 dòng.
+-- Chia cho 18 khu vực ở bước join: khoảng 2,2 -> planner làm tròn thành rows=3 mỗi vòng lặp, tổng rows=54.
+-- Thực tế: merchant 7731 có 61.236 dòng trong tháng 02/2026, tức 3.402 dòng mỗi khu vực (61.236 / 18).
+`,
+    },
+    {
+      name: 'pg-stat-tables-autovacuum.txt',
+      lang: 'text',
+      content: `-- 2026-03-14 08:10 +07, RDS mallhub-reporting-primary (PostgreSQL 15.6)
+mall=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname IN ('merchant_order','sales_region');
+   relname      | n_live_tup | n_dead_tup |      last_vacuum       |      last_analyze      | last_autoanalyze
+----------------+------------+------------+------------------------+------------------------+------------------------
+ merchant_order |    9200000 |      41208 | 2026-03-14 03:05:11+07 |                        | 2026-03-08 02:10:44+07
+ sales_region   |           18 |          0 | 2026-03-14 03:05:09+07 |                        | 2026-03-14 07:58:02+07
+(2 rows)
+
+mall=# SHOW autovacuum_analyze_scale_factor;
+ autovacuum_analyze_scale_factor
+---------------------------------
+ 0.1
+mall=# SHOW autovacuum_analyze_threshold;
+ autovacuum_analyze_threshold
+------------------------------
+ 50
+-- Ngưỡng autoanalyze mặc định = 50 + 0.1 x 9.200.000 = 920.050 dòng thay đổi (tính trên TOÀN BẢNG).
+-- Đêm 09/03 job onboarding thay đổi 698.412 dòng = 7,6% bảng -> CHƯA chạm ngưỡng -> không có autoanalyze.
+-- Vì vậy last_autoanalyze dừng ở 08/03, trước khi merchant 7731 xuất hiện.
+`,
+    },
+  ],
+  questions: [
+    'Vì sao thống kê chỉ 3 ngày tuổi (last_autoanalyze 08/03) vẫn khiến planner ước lượng 54 dòng trong khi thực tế 61.236 dòng? Dẫn chứng từ artifact.',
+    'Vì sao autoanalyze đã không tự chạy sau đêm backfill 698.412 dòng? Ngưỡng được tính theo cái gì?',
+    'Bạn sẽ sửa thế nào (ngắn hạn và dài hạn) để plan đúng và không tái diễn khi có merchant lớn tiếp theo onboarding?',
+  ],
+  hints: [
+    'Nhìn pg_stats: merchant 7731 vắng mặt trong danh sách MCV; với giá trị ngoài MCV, planner lấy tần suất mặc định (1 - tổng tần suất MCV) / (n_distinct - số MCV) rồi nhân với số dòng.',
+    'Ngưỡng autoanalyze = autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples, tính theo tổng số dòng INSERT/UPDATE/DELETE trên toàn bảng — không tính theo từng giá trị trong cột.',
+    'Sửa ngắn hạn: ANALYZE merchant_order ngay rồi kiểm tra lại EXPLAIN. Sửa dài hạn: giảm scale factor riêng cho bảng này, tăng statistics target cho cột merchant_id, và đưa ANALYZE vào runbook onboarding/backfill.',
+  ],
+  answer: `**Tóm tắt:** Thống kê của {{merchant_order}} được cập nhật ngày 08/03, nhưng merchant 7731 chỉ xuất hiện trong đêm backfill 09/03 — sau lần ANALYZE đó. Đêm backfill thay đổi 698.412 dòng (7,6% bảng), chưa chạm ngưỡng autoanalyze mặc định 920.050 dòng (50 + 0,1 × 9.200.000), nên thống kê không được làm mới. Trong thống kê cũ, merchant 7731 không có dòng nào nên vắng mặt trong danh sách MCV; planner gán cho nó tần suất mặc định đồng đều 0,0000777, ước lượng toàn bộ merchant chỉ 715 dòng (thực tế tháng 02 đã 61.236 dòng) và chọn Nested Loop với 18 vòng Index Scan nặng (3.402 dòng/vòng) → 61 giây. Sửa ngay bằng ANALYZE; sửa gốc bằng scale factor riêng cho bảng, statistics target cao hơn cho cột {{merchant_id}}, và ANALYZE bắt buộc sau mỗi đợt backfill/onboarding.
+
+### Kiến thức nền: planner "đoán" số dòng bằng thống kê thế nào
+PostgreSQL không đếm thật trước khi chạy; nó **ước lượng** số dòng thỏa điều kiện WHERE bằng thống kê lưu trong {{pg_statistic}} (được ANALYZE/autovacuum cập nhật). Với cột {{merchant_id}}, thống kê gồm: {{n_distinct}} (số giá trị khác nhau), danh sách **MCV — most common values** (các giá trị phổ biến nhất kèm tần suất), và histogram. Ví dụ đời thường: MCV giống sổ "điểm danh các khách quen" — planner biết khách quen chiếm bao nhiêu phần trăm; khách lạ không có trong sổ thì bị coi là "chắc cũng như bao người khác".
+
+Ba bước planner tính cho merchant 7731 (artifact 2): (1) giá trị nằm ngoài MCV → tần suất mặc định = (1 − 0,630) / (4859 − 100) ≈ 0,0000777; (2) nhân tổng số dòng 9.200.000 → ước lượng 715 dòng cho merchant trên toàn bảng; (3) nhân tỉ lệ tháng 02 từ histogram (0,0556) → khoảng 40 dòng, chia 18 khu vực → {{rows=3}} mỗi vòng Nested Loop, tổng {{rows=54}}. Ước lượng sai nhỏ ở đầu bị khuếch đại qua phép join: thực tế mỗi vòng Index Scan trả 3.402 dòng (lệch hơn 1.100 lần), tổng thời gian 61.248,9 ms.
+
+### Nguyên nhân gốc, từng bước
+1. **Phân bố dữ liệu bị lệch đột ngột**: trước 09/03 merchant 7731 có 0 dòng; sau backfill, riêng tháng 02 đã 61.236 dòng — chiếm 12% số dòng tháng 02 (61.236 / khoảng 511.000). Đây không phải tăng trưởng đều, mà là một giá trị mới cực lớn xuất hiện sau một đêm.
+2. **Autoanalyze không kích hoạt vì ngưỡng tính theo toàn bảng**: ngưỡng = 50 + 0,1 × 9.200.000 = 920.050 dòng thay đổi. Đêm backfill thay đổi 698.412 dòng = 7,6% — dưới ngưỡng 10% nên không có đợt autoanalyze nào chạy ({{last_autoanalyze}} dừng ở 08/03). Lưu ý quan trọng: ngưỡng đếm **tổng** INSERT/UPDATE/DELETE, không hề biết rằng 61.236 dòng trong số đó đều thuộc về **một giá trị duy nhất** vừa xuất hiện.
+3. **Giá trị ngoài MCV bị ước lượng mặc định**: trong thống kê ngày 08/03, merchant 7731 chưa tồn tại nên không có trong MCV. Planner buộc phải dùng tần suất mặc định cho "giá trị lạ", thấp hơn thực tế hơn 85 lần ở tầng merchant (715 dòng ước lượng cho toàn bộ merchant, so với 61.236 dòng thực tế của riêng tháng 02) → chọn Nested Loop (hợp lý nếu inner chỉ vài dòng) → thảm hoạ khi inner trả 3.402 dòng × 18 vòng.
+
+### Dẫn chứng
+- Artifact 1: Nested Loop {{rows=54}} nhưng {{actual rows=61236}}; Index Scan inner {{rows=3}} mỗi vòng nhưng thực tế 3.402 dòng × 18 vòng; Execution Time 61248.9 ms; Buffers shared hit=1482116.
+- Artifact 2: {{n_distinct = 4859}}, MCV đầu là 1042 (0.381), 2210 (0.173), 3355 (0.064); merchant 7731 vắng mặt; phép tính tần suất mặc định 0,0000777 → 715 dòng → 40 dòng/tháng → rows=3 khớp đúng plan.
+- Artifact 3: {{last_autoanalyze = 2026-03-08}} (trước đêm backfill 09/03), ngưỡng autoanalyze 920.050 dòng trong khi backfill chỉ 698.412 dòng (7,6%).
+
+### Cách sửa ngắn hạn
+- Chạy ngay {{ANALYZE merchant_order;}} — thống kê sẽ ghi nhận merchant 7731 (vào nhóm MCV vì tần suất lớn), planner ước lượng lại khoảng 61 nghìn dòng và chuyển sang Hash Join + HashAggregate, báo cáo về khoảng 2 giây. Kiểm tra bằng EXPLAIN ANALYZE lại cùng câu lệnh trước khi tuyên bố xong.
+- Không dùng {{SET enable_nestloop = off}} làm cách sửa chính: đó chỉ ép planner bỏ qua một thuật toán join cho một phiên, không sửa thống kê và sẽ âm thầm phá các query khác vốn hợp với Nested Loop.
+
+### Cách sửa dài hạn
+- Giảm ngưỡng riêng cho bảng lớn hay biến động phân bố: {{ALTER TABLE merchant_order SET (autovacuum_analyze_scale_factor = 0.02, autovacuum_analyze_threshold = 50000);}} → ngưỡng ≈ 50.000 + 0,02 × 9.200.000 = 234.000 dòng (2,5%), đợt backfill 698 nghìn dòng chắc chắn kích hoạt autoanalyze.
+- Tăng độ phân giải thống kê cho cột khóa phân tích: {{ALTER TABLE merchant_order ALTER COLUMN merchant_id SET STATISTICS 1000;}} rồi ANALYZE — ANALYZE lấy mẫu 300 × 1000 = 300.000 dòng thay vì 30.000 (mặc định 300 × 100), danh sách MCV phình lên 1.000 giá trị nên các merchant hạng trung cũng được ước lượng riêng thay vì dùng tần suất mặc định.
+- Đưa ANALYZE thành bước bắt buộc trong runbook onboarding/backfill (ngay sau khi nạp dữ liệu xong, trước khi mở traffic báo cáo cho merchant mới).
+- Giám sát: lấy mẫu EXPLAIN (ANALYZE) của các báo cáo trọng yếu bằng auto_explain, cảnh báo khi tỉ lệ ước lượng/thực tế lệch quá 20 lần — dấu hiệu thống kê không theo kịp phân bố mới.
+
+### Phòng ngừa
+- Mọi đợt nạp dữ liệu lớn (backfill, onboarding merchant lớn, migration đổi giá trị hàng loạt) phải kèm ANALYZE tường minh; đừng tin chắc chắn vào autoanalyze tự chạy.
+- Bảng trên 1 triệu dòng: đặt scale factor riêng (0,02–0,05) thay vì mặc định 0,1.
+- Cột dùng để lọc báo cáo mà có giá trị mới xuất hiện với tần suất lớn: kiểm tra MCV sau mỗi đợt nạp lớn.
+- Quy tắc review: thay đổi dữ liệu hàng loạt phải nêu rõ "đã ANALYZE chưa, plan đã kiểm tra bằng dữ liệu production chưa".
+
+### Lỗi hay gặp
+- Thấy thống kê "mới 3 ngày" nên kết luận không phải lỗi thống kê — vấn đề không nằm ở tuổi của thống kê mà ở việc **phân bố thay đổi sau lần ANALYZE đó**.
+- Thêm index hoặc tăng work_mem: index đã có và được dùng; lỗi nằm ở ước lượng số dòng, không phải ở khả năng tra cứu.
+- Nghĩ rằng ngưỡng autoanalyze sẽ tự kích hoạt vì "đã nạp gần 700 nghìn dòng" — với bảng 9,2 triệu dòng, 7,6% vẫn dưới ngưỡng mặc định 10%.
+- Chỉ chạy ANALYZE một lần rồi xong: merchant tiếp theo onboarding sẽ tái diễn nếu không sửa ngưỡng và runbook.
+
+### Trả lời mẫu khi phỏng vấn
+"Báo cáo merchant 7731 tháng 2 chạy 61 giây thay vì 2 giây. EXPLAIN ANALYZE cho thấy planner ước lượng join 54 dòng nhưng thực tế 61.236 dòng, nên chọn Nested Loop với 18 vòng Index Scan, mỗi vòng 3.402 dòng. Tôi kiểm tra pg_stats: thống kê mới 3 ngày, last_autoanalyze ngày 8/3, nhưng merchant 7731 chỉ lên sàn đêm 9/3 với 61.236 đơn tháng 2 được backfill. Đêm đó thay đổi 698 nghìn dòng, tức 7,6 phần trăm bảng, trong khi ngưỡng autoanalyze mặc định là 50 cộng 0,1 nhân 9,2 triệu bằng 920 nghìn dòng, nên autoanalyze không chạy. Trong thống kê cũ merchant này chưa tồn tại, không có trong danh sách MCV, planner gán tần suất mặc định đồng đều 0,0000777 nên ước lượng chỉ 715 dòng cho toàn merchant. Sửa ngay bằng ANALYZE merchant_order, plan chuyển Hash Join và báo cáo về khoảng 2 giây. Dài hạn tôi đặt scale factor riêng 0,02 tức ngưỡng 234 nghìn dòng, tăng statistics target của merchant_id lên 1000 để MCV chứa 1000 giá trị, và đưa ANALYZE vào runbook onboarding sau mỗi đợt backfill. Tôi cũng đặt cảnh báo khi tỉ lệ rows ước lượng và thực tế lệch quá 20 lần."
+
+> Senior tip: **Tuổi của thống kê không nói lên độ đúng của nó — phân bố mới so với lần ANALYZE gần nhất mới là chuyện đáng lo.** Autoanalyze chỉ nhìn tổng số dòng thay đổi trên cả bảng, hoàn toàn mù với việc một giá trị duy nhất vừa phình từ 0 lên 12% lưu lượng tháng. Với bảng lớn, scale factor mặc định 0,1 là quá trơ: hãy đặt 0,02 riêng cho bảng nóng, tăng statistics target cho các cột hay lọc báo cáo, và tập thói quen ANALYZE ngay sau mọi đợt backfill. Một câu ANALYZE tốn vài giây nhưng cứu được 60 giây báo cáo mỗi sáng — và cứu cả niềm tin của người dùng vào hệ thống báo cáo.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: merchant 7731 xuất hiện sau lần ANALYZE 08/03 (0 dòng trước đó, 61.236 dòng sau backfill), vắng mặt trong MCV nên planner dùng tần suất mặc định 0,0000777 ước lượng 715 dòng thay vì 61.236, chọn Nested Loop',
+    'Dẫn chứng đúng: Nested Loop rows=54 actual 61236, Index Scan rows=3 actual 3402 loops=18, Execution Time 61248.9 ms, last_autoanalyze 2026-03-08, ngưỡng autoanalyze 920.050 dòng so với backfill 698.412 dòng (7,6%)',
+    'Giải thích đúng cơ chế: ngưỡng autoanalyze tính theo tổng dòng thay đổi trên toàn bảng (threshold + scale_factor × n_live_tup), không theo từng giá trị; giá trị ngoài MCV dùng tần suất mặc định (1 − tổng MCV)/(n_distinct − số MCV)',
+    'Đề xuất sửa đúng: ANALYZE merchant_order ngay (plan về Hash Join ~2 giây); dài hạn đặt autovacuum_analyze_scale_factor riêng 0.02/threshold 50000, SET STATISTICS 1000 cho merchant_id + ANALYZE, ANALYZE bắt buộc trong runbook onboarding/backfill',
+    'Có phòng ngừa: giám sát tỉ lệ estimated/actual rows lệch > 20 lần bằng auto_explain, thói quen ANALYZE sau nạp hàng loạt, không lạm dụng enable_nestloop=off làm cách sửa gốc',
+  ],
+  tags: ['postgresql', 'statistics', 'analyze', 'autovacuum', 'mcv', 'planner', 'nested-loop', 'skew', 'backfill'],
+},
+{
+  id: 'lab-sql-107',
+  category: 'sql',
+  title: 'Job JDBC thủ công nuốt exception làm rò connection và transaction chưa đóng: pool cạn dần, bảng invoice phình 9 ngày',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống hoá đơn điện tử **BillViet** chạy {{order-service}} (Spring Boot 3.3, Java 17, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{invoice}} có **6.400.000 dòng sống** (~1,6 GB), cột {{status}} cập nhật liên tục (ISSUED → SENT → PAID) nên mỗi ngày sinh khoảng 1.900.000 dead tuple — tức dòng cũ đã bị thay thế (dead tuple: bản ghi cũ không còn ai dùng, chờ VACUUM thu hồi). Job {{InvoiceReconcileJob}} (@Scheduled, chạy 02:00 hằng đêm) đối soát 80.000 hoá đơn trong **một transaction JDBC thủ công dài** (mượn connection từ HikariCP — pool kết nối dùng lại, tối đa 32 connection).
+
+**Triệu chứng (16/12/2026).** Ba dấu hiệu cùng xuất hiện: (1) heap của {{invoice}} phình từ 1,6 GB lên **5,9 GB** trong 9 ngày, {{n_dead_tup}} leo lên 17,1 triệu, câu lọc theo {{status}} chậm dần; VACUUM vẫn chạy mỗi đêm nhưng log ghi "0 removable" cho phần lớn số dòng chết. (2) Từ 07/12, log HikariCP ghi "Apparent connection leak detected" mỗi đêm nhưng team tưởng pool hơi nhỏ. (3) Sáng 16/12 giờ cao điểm, API bắt đầu lỗi {{Connection is not available, request timed out}} dù traffic không tăng và CPU RDS chỉ 18%.
+
+**Việc bạn có.** Ba artifact: {{pg_stat_activity}} lúc 11:40 ngày 16/12, log ứng dụng từ đêm 07/12 và sáng 16/12, đoạn code rút gọn của job. Hãy chỉ ra một cơ chế chung giải thích cả ba triệu chứng và đề xuất cách sửa.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity.txt',
+      lang: 'text',
+      content: `-- 2026-12-16 11:40:05 +07, RDS billviet-primary (PostgreSQL 15.6)
+bill=# SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
+ count
+-------
+    14
+(1 row)
+
+bill=# SELECT pid, backend_start, xact_start, state, wait_event_type, wait_event, left(query, 66) AS last_query
+FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' ORDER BY xact_start LIMIT 6;
+   pid   |     backend_start      |       xact_start       |       state        | wait_event_type | wait_event  | last_query
+---------+------------------------+------------------------+--------------------+------------+-------------+--------------------------------------------------------------
+   41208 | 2026-12-06 09:15:02+07 | 2026-12-07 02:00:11+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412031
+   41215 | 2026-12-06 09:15:02+07 | 2026-12-08 02:00:09+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412044
+   41222 | 2026-12-06 09:15:02+07 | 2026-12-09 02:00:13+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412057
+   41231 | 2026-12-06 09:15:02+07 | 2026-12-11 02:00:08+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412083
+   41244 | 2026-12-06 09:15:02+07 | 2026-12-13 02:00:10+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412096
+   41257 | 2026-12-06 09:15:02+07 | 2026-12-15 02:00:12+07 | idle in transaction (aborted) | Client      | ClientRead  | UPDATE invoice SET status = 'PAID' WHERE id = 88412118
+(6 rows)
+-- 14 phiên idle in transaction, xact_start rải đều vào 02:00 các đêm 07/12 -> 15/12 (giờ job chạy).
+-- backend_start đều là 06/12 09:15 (pool khởi tạo lúc deploy) -> các connection này thuộc pool của order-service.
+-- Phiên cũ nhất giữ transaction từ 07/12 02:00: xmin horizon bị đóng băng 9 ngày.
+`,
+    },
+    {
+      name: 'app-log.txt',
+      lang: 'text',
+      content: `2026-12-07 02:00:07.214 INFO  [scheduling-1] c.b.i.InvoiceReconcileJob : bắt đầu đối soát 80.000 hoá đơn
+2026-12-07 05:41:52.903 ERROR [scheduling-1] c.b.i.InvoiceReconcileJob : đối soát lỗi: ERROR: deadlock detected
+2026-12-07 05:41:52.904 ERROR [scheduling-1] c.b.i.InvoiceReconcileJob : ghi log và bỏ qua lỗi, job kết thúc
+2026-12-07 05:42:53.101 WARN  [scheduling-1] com.zaxxer.hikari.pool.HikariPool : order-service - Apparent connection leak detected:
+2026-12-07 05:42:53.101 WARN  [scheduling-1] com.zaxxer.hikari.pool.HikariPool :     at c.b.i.InvoiceReconcileJob.reconcile(InvoiceReconcileJob.java:112)
+... (cùng cảnh báo này lặp lại mỗi đêm từ 07/12 tới 15/12) ...
+2026-12-16 09:03:18.442 ERROR [http-nio-8080-exec-31] c.b.i.InvoiceController : Connection is not available, request timed out after 30000ms
+2026-12-16 09:03:18.445 WARN  [http-nio-8080-exec-31] com.zaxxer.hikari.pool.HikariPool : order-service - Connection leak detection triggered (active=29, idle=0, waiting=41)
+`,
+    },
+    {
+      name: 'job-code.txt',
+      lang: 'text',
+      content: `// InvoiceReconcileJob.java — trích đoạn cốt lõi (giữ nguyên cấu trúc lỗi)
+Connection conn = dataSource.getConnection();   // mượn connection từ HikariCP pool
+conn.setAutoCommit(false);                       // bắt đầu transaction thủ công
+try {
+    List<Long> ids = queryPendingInvoices(conn, 80000);
+    for (Long id : ids) {
+        updatePaid(conn, id);                    // UPDATE invoice SET status='PAID' WHERE id=?
+    }
+    conn.commit();
+    conn.close();                                // LỖI 1: close() chỉ nằm trong try,
+} catch (SQLException e) {                       //        sau commit — exception thì không tới được
+    log.error("đối soát lỗi: bỏ qua, job kết thúc", e);
+    // LỖI 2: không rollback -> transaction (đã aborted vì deadlock) vẫn mở trên connection;
+    // LỖI 3: không close() -> connection không bao giờ được trả lại pool.
+}
+// Không có finally nào cả.
+`,
+    },
+  ],
+  questions: [
+    'Một cơ chế duy nhất nào giải thích cả ba triệu chứng (invoice phình 5,9 GB dù VACUUM chạy mỗi đêm, cảnh báo leak từ 07/12, pool cạn sáng 16/12)? Dẫn chứng từ artifact.',
+    'Vì sao VACUUM ghi "0 removable" cho phần lớn dead tuple trong khi vẫn chạy mỗi đêm? Liên hệ cơ chế MVCC và xmin horizon.',
+    'Bạn sẽ sửa thế nào: ngắn hạn trong giờ (gồm cả việc khôi phục pool), dài hạn ở code và cấu hình (kể cả vai trò của idle_in_transaction_session_timeout)?',
+  ],
+  hints: [
+    'Nhìn pg_stat_activity: 14 phiên idle in transaction có xact_start đúng 02:00 các đêm — thời điểm job chạy — và câu lệnh cuối đều là UPDATE invoice của job.',
+    'Đọc job-code.txt theo từng đường exception: khi deadlock xảy ra, catch chỉ ghi log rồi thoát — không rollback, không close, không finally.',
+    'PostgreSQL MVCC chỉ cho VACUUM thu hồi dead tuple mà không còn transaction sống nào cần nhìn thấy (xmin horizon); phiên cũ nhất từ 07/12 giữ horizon đóng băng 9 ngày.',
+    'HikariCP coi connection bị rò là "đang dùng" mãi mãi; giết backend ở phía PostgreSQL không tự khôi phục số lượng connection trong pool của ứng dụng.',
+  ],
+  answer: `**Tóm tắt:** Job đối soát dùng transaction JDBC thủ công nhưng đặt {{close()}} sau {{commit()}} trong khối {{try}}, còn nhánh {{catch}} chỉ ghi log rồi bỏ qua — không rollback, không đóng connection. Mỗi đêm (từ 07/12) gặp deadlock, job thoát ra với một connection bị rò: transaction đã aborted vẫn mở ở phía PostgreSQL (14 phiên {{idle in transaction (aborted)}}, cũ nhất từ 07/12) và HikariCP không bao giờ thu hồi connection đó. Hệ quả kép: (1) transaction mở 9 ngày giữ {{xmin horizon}} đóng băng nên VACUUM không thu hồi được phần lớn 17,1 triệu dead tuple, heap {{invoice}} phình 1,6 GB → 5,9 GB; (2) pool mất dần connection (32 → còn khoảng 18 dùng được), sáng 16/12 cạn connection và API timeout dù traffic bình thường. Sửa ngay: kết thúc 14 backend rò, khởi động lại service để dựng lại pool, VACUUM invoice. Sửa gốc: rollback trong catch, đóng connection trong finally (hoặc chuyển sang @Transactional), bật cảnh báo leak-detection và {{idle_in_transaction_session_timeout}} làm dây an toàn.
+
+### Kiến thức nền: ba khái niệm cần hiểu trước
+**HikariCP pool**: kho chứa sẵn các connection tới PostgreSQL để dùng lại; mượn phải trả. HikariCP đánh dấu connection "đang mượn" cho tới khi {{close()}} được gọi (lúc đó mới trả về kho). Nếu code không đóng, connection bị tính là đang dùng vĩnh viễn — pool thực chất nhỏ dần dù {{maximumPoolSize}} vẫn là 32.
+**Transaction thủ công trong JDBC**: khi đặt {{setAutoCommit(false)}}, mọi lệnh chạy tới khi {{commit()}}/{{rollback()}} tường minh. Nếu một lệnh lỗi (như deadlock detected), PostgreSQL đưa transaction vào trạng thái aborted: nó vẫn "mở" và giữ snapshot cho tới khi được rollback tường minh.
+**MVCC và xmin horizon**: PostgreSQL dùng MVCC (multi-version concurrency control — mỗi UPDATE tạo phiên bản dòng mới, phiên bản cũ thành dead tuple). VACUUM chỉ thu hồi dead tuple khi không còn transaction sống nào có thể cần nhìn thấy nó; mốc thời gian đó gọi là xmin horizon, neo ở transaction sống cũ nhất. Ví dụ đời thường: thư viện chỉ vứt cuốn sách cũ khi chắc chắn không độc giả nào đang giữ phiếu mượn phiên bản đó — một độc giả giữ phiếu 9 ngày thì kho sách cũ chất đầy mà không vứt được cuốn nào mới hơn mốc của người đó.
+
+### Nguyên nhân gốc, từng bước
+1. **Đêm 07/12 02:00**, job bắt đầu transaction thủ công trên một connection mượn từ pool, cập nhật 80.000 hoá đơn.
+2. **05:41**, một UPDATE gây deadlock (khóa hai invoice theo thứ tự khác với giao dịch khác) → PostgreSQL abort transaction này. Đây là chuyện bình thường, xử lý đúng là rollback rồi chạy lại.
+3. **Code sai ở cả ba tầng** (artifact 3): {{conn.close()}} đặt sau {{commit()}} trong {{try}} nên nhánh exception không bao giờ tới được; nhánh {{catch}} chỉ ghi log, không {{rollback()}}; không có {{finally}} nào đóng connection.
+4. **Hậu quả phía PostgreSQL**: backend của connection rò vẫn sống, transaction aborted vẫn mở — {{pg_stat_activity}} ghi {{idle in transaction (aborted)}} với {{xact_start}} = 02:00 đêm đó, {{wait_event = ClientRead}} (đang chờ client gửi lệnh tiếp theo — nhưng client đã "chết" trong job). Lặp lại mỗi đêm 1–2 lần: tới 16/12 có 14 phiên như vậy.
+5. **Hậu quả với VACUUM**: phiên cũ nhất (07/12) giữ xmin horizon đóng băng 9 ngày. VACUUM chỉ thu hồi được dead tuple đã chết trước mốc horizon; khoảng 1.900.000 dead tuple/ngày phát sinh sau mốc đó không thu hồi được → {{n_dead_tup}} tích lũy 17,1 triệu, heap phình 1,6 GB → 5,9 GB, log VACUUM ghi "0 removable" cho phần đó. Query lọc theo {{status}} phải quét qua cả đống dòng chết → chậm dần.
+6. **Hậu quả với pool**: HikariCP tính 14 connection rò là "active" vĩnh viễn; pool 32 chỉ còn ~18 connection thật. Sáng 16/12, các request đồng thời vượt quá số còn lại → hàng chờ chờ mượn connection quá 30 giây → {{Connection is not available}}. CPU thấp, traffic bình thường — nên mới trông "lạ".
+
+### Dẫn chứng
+- Artifact 1: 14 phiên {{idle in transaction (aborted)}}; {{xact_start}} rải đúng 02:00 các đêm 07/12→15/12; câu cuối đều là {{UPDATE invoice SET status = 'PAID'}} của job; {{backend_start}} cùng mốc 06/12 09:15 (pool khởi tạo lúc deploy) → khớp một pool bị rò dần theo đêm.
+- Artifact 2: đêm 07/12 deadlock lúc 05:41:52, ngay sau đó log "bỏ qua lỗi, job kết thúc" rồi cảnh báo {{Apparent connection leak detected}} tại {{InvoiceReconcileJob.java:112}} — lặp lại mỗi đêm; sáng 16/12 {{active=29, idle=0, waiting=41}}: pool đã cạn thật.
+- Artifact 3: {{close()}} nằm sau {{commit()}} trong {{try}}; {{catch}} không rollback; không có {{finally}}. Ba lỗi này là toàn bộ cơ chế.
+- Số liệu scenario: heap 1,6 GB → 5,9 GB trong đúng 9 ngày (07/12→16/12) trùng với tuổi của phiên cũ nhất; {{n_dead_tup}} = 17,1 triệu trong khi VACUUM vẫn chạy mỗi đêm ("0 removable").
+
+### Cách sửa ngắn hạn
+1. **Kết thúc 14 backend rò ở phía PostgreSQL**: {{SELECT pg_terminate_backend(pid) ...}} cho các pid trong artifact 1. Transaction aborted được rollback, xmin horizon được giải phóng — nhưng lưu ý HikariCP ở phía ứng dụng vẫn tin các connection đó đang "active": pool không tự đầy lại.
+2. **Khởi động lại order-service (rolling restart) ngay sau đó** để dựng pool mới sạch (32/32) — giết backend một mình không khôi phục sổ sách của pool.
+3. **Chạy VACUUM (ANALYZE) invoice** sau khi horizon được giải phóng để thu hồi 17,1 triệu dead tuple; heap sẽ không tự nhỏ lại (PostgreSQL chỉ đánh dấu trống để dùng lại) nên nếu cần lấy dung lượng lại ngay thì lập kế hoạch {{pg_repack}} ngoài giờ.
+4. Tắt tạm job đối soát ban đêm cho tới khi code được sửa (chạy thủ công với giám sát nếu nghiệp vụ cần).
+
+### Cách sửa dài hạn (code)
+- Mọi đường đi phải rollback khi lỗi và đóng connection khi kết thúc — chuẩn là try-with-resources cộng rollback tường minh trong catch:
+~~~java
+try (Connection conn = dataSource.getConnection()) {
+    conn.setAutoCommit(false);
+    try {
+        // ... cập nhật các invoice ...
+        conn.commit();
+    } catch (SQLException e) {
+        conn.rollback();            // bắt buộc: đóng transaction aborted
+        conn.setAutoCommit(true);
+        throw e;                    // ném lại để lần chạy sau retry có chủ đích
+    }
+} // close() trong try-with-resources luôn ném connection về pool
+~~~
+- Tốt hơn nữa: **bỏ transaction thủ công**, dùng {{@Transactional}} của Spring cho job này — proxy của Spring tự commit khi method kết thúc bình thường và tự rollback khi exception lan truyền ra ngoài, đúng với lỗi deadlock ở đây; connection chỉ được trả pool sau khi transaction đã đóng. (Lưu ý: nếu bắt được exception và nuốt luôn trong method @Transactional thì vẫn phải đánh dấu rollback-only — nhưng ở đây cách làm đúng là để exception lan truyền.)
+- Chia job thành từng lô nhỏ (ví dụ 5.000 hoá đơn/lô, commit mỗi lô) thay vì một transaction 80.000 dòng trong 3,5 giờ: giảm thời gian giữ snapshot, giảm thiệt hại khi deadlock, và job chạy lại được từ lô lỗi thay vì từ đầu.
+
+### Cách sửa dài hạn (cấu hình và giám sát)
+- Đặt {{idle_in_transaction_session_timeout = '5min'}} cho role của ứng dụng ({{ALTER ROLE ... SET ...}}): backend nào giữ transaction idle quá 5 phút sẽ bị PostgreSQL tự kết thúc — dây an toàn chặn đứng bloat kiểu này kể cả khi code còn sót lỗi. Lưu ý nó cứu phía PostgreSQL chứ không cứu sổ sách pool của HikariCP; vẫn cần sửa code.
+- Giữ {{spring.datasource.hikari.leak-detection-threshold = 60000}} và **đặt cảnh báo** lên dòng log "Apparent connection leak detected" kèm tên job — cảnh báo này đã kêu từ 07/12 nhưng bị bỏ qua 9 ngày.
+- Cảnh báo khi số phiên {{idle in transaction}} trong {{pg_stat_activity}} vượt 2, và khi tỉ lệ dead tuple của bảng nóng vượt 20%.
+
+### Phòng ngừa
+- Quy tắc review: mọi đoạn JDBC thủ công phải có rollback trong catch và đóng resource trong finally/try-with-resources; kiểm tra cả đường exception, không chỉ đường thành công.
+- Test đường lỗi: giả lập deadlock trong job, khẳng định connection được trả pool và transaction đã đóng (đếm backend trong pg_stat_activity trước/sau).
+- HikariCP metrics (active/idle/waiting) phải lên dashboard cùng ngưỡng cảnh báo "active tăng đơn điệu theo ngày".
+- Đặt timeout cho transaction của job (statement_timeout + idle timeout) ngay từ đầu cho mọi batch job.
+
+### Lỗi hay gặp
+- Tưởng "có cảnh báo leak" nghĩa là HikariCP sẽ tự thu hồi connection: không — cảnh báo chỉ chỉ đích danh dòng code giữ connection; thu hồi là việc của code.
+- Chỉ giết backend rò mà không restart service: pool vẫn hụt 14 connection trong sổ sách của HikariCP, cao điểm vẫn timeout.
+- Tăng pool size để "chữa cháy": chỉ mua thêm ~9 đêm nữa rồi cạn tiếp, đồng thời che mất tín hiệu rò rỉ thật.
+- Chạy VACUUM FULL để chữa phình: khóa bảng lúc cao điểm và bloat quay lại ngay đêm job rò tiếp theo vì gốc rễ chưa sửa.
+- Đổ lỗi cho autovacuum "yếu": autovacuum chạy đúng; nó bị một transaction 9 ngày tuổi cấm thu hồi phần lớn dead tuple.
+
+### Trả lời mẫu khi phỏng vấn
+"Sáng 16/12 API timeout vì cạn connection, cùng lúc bảng invoice phình từ 1,6 lên 5,9 GB dù VACUUM chạy mỗi đêm. Tôi xem pg_stat_activity và thấy 14 phiên idle in transaction có xact_start đúng 2 giờ sáng các đêm từ 7/12, câu cuối đều là UPDATE invoice của job InvoiceReconcileJob. Đọc code thì thấy job dùng JDBC thủ công: close nằm sau commit trong khối try, còn catch chỉ ghi log rồi bỏ qua, không rollback không đóng connection. Đêm 7/12 job dính deadlock, transaction bị aborted nhưng không ai rollback, connection không được trả về pool. HikariCP báo leak detection ngay từ đêm đó nhưng bị bỏ qua. Hậu quả kép: phía PostgreSQL, transaction mở 9 ngày giữ xmin horizon nên VACUUM không thu hồi được phần lớn 17,1 triệu dead tuple; phía ứng dụng, pool 32 mất dần connection tới lúc active bằng 29, idle bằng 0. Sửa ngay tôi terminate 14 backend, restart service để dựng lại pool rồi VACUUM bảng. Sửa gốc tôi dùng try-with-resources kèm rollback tường minh trong catch, tốt nhất là chuyển sang @Transactional để Spring tự rollback khi exception lan truyền, chia job thành lô 5.000 và đặt idle_in_transaction_session_timeout 5 phút làm dây an toàn, thêm cảnh báo trên leak detection và số phiên idle in transaction lớn hơn 2."
+
+> Senior tip: **Đừng bao giờ tin rằng "chỉ ghi log rồi bỏ qua" là xử lý lỗi an toàn trong code chạm tới transaction.** Tâm điểm của sự cố pool không nằm ở câu SQL nào cả, mà ở một dấu đóng ngoặc đặt sai khối: close() sau commit() trong try. Hai thói quen rẻ tiền cứu cả hệ thống: (1) mọi catch chạm vào connection/transaction phải rollback tường minh và ném lỗi lại có chủ đích, đóng resource trong finally; (2) biến leak-detection của HikariCP thành cảnh báo có người trực — nó đã chỉ đích danh file:dòng từ đêm đầu tiên. Và nhớ phân biệt hai phía của sự cố: giết backend chữa phía PostgreSQL, restart service mới chữa được sổ sách pool; sửa một nửa thì nửa còn lại âm thầm quay lại.`,
+  rubric: [
+    'Chỉ đúng cơ chế chung: job JDBC thủ công đặt close() sau commit() trong try, catch chỉ log mà không rollback/đóng connection; mỗi exception (deadlock) rò một connection kèm transaction aborted chưa đóng (14 phiên idle in transaction từ 07/12)',
+    'Dẫn chứng đúng: xact_start đúng 02:00 các đêm 07/12→15/12, câu cuối UPDATE invoice của job, backend_start cùng mốc deploy 06/12, leak detection tại InvoiceReconcileJob.java:112 từ 07/12, sáng 16/12 active=29 idle=0 waiting=41, heap 1,6→5,9 GB và n_dead_tup 17,1 triệu',
+    'Giải thích đúng MVCC/xmin horizon: phiên cũ nhất (9 ngày) cấm VACUUM thu hồi dead tuple phát sinh sau mốc của nó nên VACUUM chạy vẫn báo "0 removable" cho phần lớn; đồng thời HikariCP tính connection rò là active mãi mãi gây cạn pool',
+    'Đề xuất sửa đúng ngắn hạn: terminate 14 backend rò + restart order-service dựng lại pool (giết backend một mình không khôi phục sổ sách pool) + VACUUM invoice; dài hạn: rollback trong catch và close trong finally/try-with-resources hoặc chuyển @Transactional, chia lô nhỏ',
+    'Có phòng ngừa: idle_in_transaction_session_timeout làm dây an toàn phía PostgreSQL, cảnh báo trên leak-detection và số phiên idle in transaction, test đường exception, quy tắc review mọi catch phải đóng transaction/resource',
+  ],
+  tags: ['postgresql', 'connection-leak', 'hikaricp', 'jdbc', 'transaction', 'idle-in-transaction', 'mvcc', 'vacuum', 'bloat'],
+},
 );
+
 
 
