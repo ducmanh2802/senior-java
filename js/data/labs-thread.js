@@ -13191,5 +13191,336 @@ Các event khác id có thể kiểm tra trùng song song, chỉ cùng id mới 
     'Nêu phòng ngừa: lock không bao quanh I/O/DB, critical section hẹp nhất, alert thread BLOCKED kéo dài.'
   ],
   tags: ['synchronized', 'single-monitor', 'blocked-convoy', 'hikaricp', 'transaction', 'repository', 'critical-section', 'striped-lock', 'per-key-lock']
+},
+{
+  id: 'lab-thread-071',
+  category: 'thread',
+  title: 'Batch job treo mãi vì CyclicBarrier: một worker lỗi không đến barrier, hai worker khác chờ await() vĩnh viễn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Batch** (Java 21, Spring Boot 3.4, 4 pod) chạy tổng hợp báo cáo cuối ngày. Job nộp 3 task vào ExecutorService cố định 8 thread: worker-1 tính doanh thu, worker-2 tính phí, worker-3 tính thuế. Mỗi phase dùng {{CyclicBarrier(3)}} để đồng bộ: cả ba worker phải gọi {{barrier.await()}} trước khi sang phase tiếp theo. Sau phase 1, worker-2 bị timeout DB và ném exception **trước khi gọi await()**, không đến barrier. Worker-1 và worker-3 gọi {{await()}} và treo vĩnh viễn vì barrier cần 3 parties mới được mở.
+
+**Triệu chứng:** Từ 17:05, job hàng đêm không kết thúc. Thread dump thấy 2 thread {{WAITING (parking)}} tại {{java.util.concurrent.CyclicBarrier.await}}; thread worker-2 đã kết thúc task lỗi và quay về chờ việc trong pool ({{WAITING (parking)}} tại {{LinkedBlockingQueue.take}}), không còn ở trong {{PhaseWorker}} — tức là nó sẽ không bao giờ đến barrier của phase này nữa. Không có deadlock (Found 0 deadlock) vì không có vòng chờ monitor — chỉ là 2 thread chờ 1 thread không bao giờ đến.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 17:05:30, log batch, code {{PhaseWorker}}.`,
+  artifacts: [
+    {
+      name: 'jstack-batch-barrier.txt',
+      lang: 'text',
+      content: `2026-12-05 17:05:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"batch-worker-1" #31 prio=5 os_prio=0 cpu=120.45ms elapsed=3600.50s tid=0x00007f8b9a123000 nid=0x5a11 waiting on condition  [0x00007f8b3affc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode.block(java.base@21.0.4/AbstractQueuedSynchronizer.java:519)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.4/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.4/ForkJoinPool.java:3725)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@21.0.4/AbstractQueuedSynchronizer.java:1707)
+        at java.util.concurrent.CyclicBarrier.dowait(CyclicBarrier.java:236)
+        at java.util.concurrent.CyclicBarrier.await(CyclicBarrier.java:364)
+        at vn.pay.batch.PhaseWorker.run(PhaseWorker.java:58)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:840)
+
+"batch-worker-2" #32 prio=5 os_prio=0 cpu=95.20ms elapsed=3600.49s tid=0x00007f8b9a134000 nid=0x5a12 waiting on condition  [0x00007f8b367fc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode.block(java.base@21.0.4/AbstractQueuedSynchronizer.java:519)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.4/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.4/ForkJoinPool.java:3725)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@21.0.4/AbstractQueuedSynchronizer.java:1707)
+        at java.util.concurrent.LinkedBlockingQueue.take(java.base@21.0.4/LinkedBlockingQueue.java:435)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1070)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:840)
+
+"batch-worker-3" #33 prio=5 os_prio=0 cpu=118.32ms elapsed=3600.48s tid=0x00007f8b9a156000 nid=0x5a13 waiting on condition  [0x00007f8b372fc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode.block(java.base@21.0.4/AbstractQueuedSynchronizer.java:519)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.4/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.4/ForkJoinPool.java:3725)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@21.0.4/AbstractQueuedSynchronizer.java:1707)
+        at java.util.concurrent.CyclicBarrier.dowait(CyclicBarrier.java:236)
+        at java.util.concurrent.CyclicBarrier.await(CyclicBarrier.java:364)
+        at vn.pay.batch.PhaseWorker.run(PhaseWorker.java:58)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:840)
+
+Found 0 deadlock.`,
+    },
+    {
+      name: 'batch-phase.log',
+      lang: 'text',
+      content: `2026-12-05 17:05:05.102  INFO 1 --- [batch-worker-1] vn.pay.batch.PhaseWorker    : phase=1 done revenue=1000000 waiting barrier
+2026-12-05 17:05:05.105  INFO 1 --- [batch-worker-3] vn.pay.batch.PhaseWorker    : phase=1 done tax=450000 waiting barrier
+2026-12-05 17:05:05.108 ERROR 1 --- [batch-worker-2] vn.pay.batch.PhaseWorker    : phase=1 fee DB timeout after 30000ms
+2026-12-05 17:05:05.110 WARN  1 --- [batch-worker-2] vn.pay.batch.PhaseWorker    : exception before barrier.await(), barrier never reached for phase 1
+2026-12-05 17:05:30.000  WARN 1 --- [batch-scheduler] vn.pay.batch.BatchJob        : job still running after 25s, expected 5s`
+    }
+  ],
+  questions: [
+    'Vì sao worker-1 và worker-3 treo vĩnh viễn tại {{CyclicBarrier.await()}}?',
+    'Tại sao {{Found 0 deadlock}} dù 2 thread WAITING mãi? Phân biệt deadlock (vòng chờ) và barrier-wait (chờ party chưa đến).',
+    'Sửa thế nào để job không treo khi một worker lỗi: timeout trên await(), try/finally reset barrier, hay thay CyclicBarrier bằng CompletableFuture?'
+  ],
+  hints: [
+    'CyclicBarrier(n) cần đủ n parties gọi await() mới mở cổng. Worker-2 lỗi trước khi gọi await → chỉ có 2 party, barrier không bao giờ mở.',
+    'Không có vòng chờ monitor (không có thread A chờ B chờ A) nên HotSpot báo Found 0 deadlock — đây là chờ barrier thiếu party, không phải deadlock cổ điển.',
+    'Dùng {{barrier.await(timeout, unit)}} để không chờ vĩnh viễn; bắt {{BrokenBarrierException}} / {{TimeoutException}} và, khi hủy phase, gọi {{barrier.reset()}} để giải phóng các party đang chờ (họ nhận {{BrokenBarrierException}}). Lưu ý {{CompletableFuture.allOf}} cũng chỉ hoàn thành khi tất cả future đã xong — phải đặt timeout cho từng task hoặc cho chính allOf, nếu không vẫn treo khi một task không bao giờ xong.'
+  ],
+  answer: `**Tóm tắt:** {{CyclicBarrier(3)}} yêu cầu đủ 3 parties gọi {{await()}} trước khi cổng mở. Worker-2 ném exception DB timeout **trước khi gọi await()**, nên chỉ còn 2 party (worker-1, worker-3) chờ mãi. Job treo vì barrier không bao giờ mở, không phải deadlock (không có vòng chờ), do đó HotSpot in {{Found 0 deadlock}}.
+
+### Nguyên nhân gốc
+
+~~~java
+public void run() {
+    for (int phase = 0; phase < 3; phase++) {
+        compute(phase);                 // worker-2 lỗi ở phase 1, ném exception
+        barrier.await();                // worker-1, worker-3 chờ mãi: chỉ 2/3 party
+    }
+}
+~~~
+
+- {{CyclicBarrier}} đếm số party đã gọi {{await()}}. Khi đủ parties (3), cổng mở và tất cả được released.
+- Nếu một party **không bao giờ gọi await()** (lỗi, treo, thread chết), các party còn lại chờ vĩnh viễn tại {{await()}}.
+- Không có deadlock vì không có thread giữ tài nguyên chờ thread khác — chỉ là 2 thread chờ 1 thread không đến. HotSpot deadlock detector tìm **chu trình chờ**, không tìm "chờ thiếu party", nên báo {{Found 0 deadlock}}.
+
+### Dẫn chứng
+
+- {{batch-worker-1}} và {{batch-worker-3}} {{WAITING (parking)}} tại {{java.util.concurrent.CyclicBarrier.await}} (dòng 58) — chờ worker-2 đến barrier.
+- {{batch-worker-2}} {{WAITING (parking)}} tại {{LinkedBlockingQueue.take}} ← {{ThreadPoolExecutor.getTask}}: task của worker-2 đã ném exception và kết thúc, thread đã quay về pool chờ việc — nó không còn chạy {{PhaseWorker}} nữa nên không bao giờ gọi {{await()}} cho phase 1.
+- {{batch-phase.log}}: worker-1 và worker-3 ghi waiting barrier, worker-2 ghi exception before barrier.await().
+- {{Found 0 deadlock}}: xác nhận không có chu trình chờ monitor, chỉ là barrier chờ party thứ 3.
+
+### Cách sửa
+
+**1. Dùng timeout trên await() (khuyên dùng):**
+
+~~~java
+try {
+    barrier.await(30, TimeUnit.SECONDS);
+} catch (TimeoutException | BrokenBarrierException e) {
+    // một party không đến kịp (hoặc bị interrupt/reset): barrier bị broken,
+    // các party đang chờ cũng nhận BrokenBarrierException — log, hủy phase, không treo vĩnh viễn
+    log.error("barrier timeout phase={}", phase, e);
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt();
+    log.error("barrier await bị interrupt phase={}", phase, e);
+}
+~~~
+
+**2. Worker lỗi thì reset barrier để giải phóng các party đang chờ:**
+
+Worker lỗi **không tự mình** gọi {{await()}} được nữa; nếu chỉ {{catch}} rồi bỏ qua, các party khác vẫn treo. Khi hủy toàn bộ phase/job, gọi {{barrier.reset()}}: các thread đang chờ tại barrier sẽ được giải phóng với {{BrokenBarrierException}} và phải coi đó là "phase bị hủy", không được đi tiếp sang phase sau.
+
+~~~java
+boolean completed = false;
+try {
+    compute(phase);
+    completed = true;
+} catch (Exception e) {
+    log.error("worker lỗi phase={}", phase, e);
+    barrier.reset(); // giải phóng party đang chờ: họ nhận BrokenBarrierException
+}
+if (completed) {
+    barrier.await(30, TimeUnit.SECONDS); // vẫn đặt timeout như cách 1
+}
+~~~
+
+**3. Thay CyclicBarrier bằng CompletableFuture.allOf (khuyên dùng cho async):**
+
+~~~java
+CompletableFuture[] futures = workers.stream()
+    .map(w -> CompletableFuture.runAsync(w::compute, executor))
+    .toArray(CompletableFuture[]::new);
+CompletableFuture.allOf(futures).orTimeout(30, TimeUnit.SECONDS).join();
+~~~
+
+Lưu ý quan trọng: {{allOf}} **chỉ hoàn thành (dù thành công hay lỗi) khi tất cả future đã xong**. Một future lỗi nhanh không làm {{allOf}} xong sớm và không hủy các future còn lại — nếu một task treo mãi, {{allOf().join()}} vẫn treo mãi. Vì vậy phải kèm timeout: đặt {{orTimeout}} cho từng task (hoặc cho chính {{allOf}} như trên), và khi một task lỗi thì hủy các task còn lại thay vì chờ chúng.
+
+### Phòng ngừa
+
+- Luôn đặt timeout cho {{CyclicBarrier.await()}}; không gọi await() không thời hạn trong job production.
+- Code review: mọi chỗ dùng {{CyclicBarrier}} / {{CountDownLatch}} phải xử lý trường hợp một party không đến (timeout, exception, reset).
+- Giám sát metric: số thread WAITING tại CyclicBarrier kéo dài > threshold → alert.
+- Ưu tiên {{CompletableFuture.allOf}} / {{ExecutorService.invokeAll}} với timeout thay vì barrier phù hợp khi cần chờ nhiều task.
+
+> Senior tip: CyclicBarrier và CountDownLatch là công cụ đồng bộ mạnh nhưng nguy hiểm khi một party thất bại — các party còn lại treo vĩnh viễn. Luôn hỏi "nếu một worker chết/lỗi, những worker còn có treo không?". Nếu có, hãy dùng timeout hoặc CompletableFuture. Found 0 deadlock không có nghĩa là hệ thống khỏe — có thể là 2 thread chờ mãi 1 thread không đến, và deadlock detector không tìm được vì không có vòng chờ.`,
+  rubric: [
+    'Chỉ ra đúng: CyclicBarrier(3) cần 3 parties, worker-2 lỗi trước khi gọi await() → chỉ 2 party chờ mãi, không phải deadlock (Found 0 deadlock).',
+    'Phân biệt deadlock (vòng chờ monitor) và barrier-wait (chờ party chưa đến); giải thích tại sao HotSpot báo Found 0 deadlock.',
+    'Đề xuất sửa: await(timeout) + bắt TimeoutException/BrokenBarrierException/InterruptedException, reset barrier khi hủy phase để giải phóng party đang chờ, hoặc thay bằng CompletableFuture.allOf kèm timeout (allOf một mình không tự xong sớm khi một future lỗi).',
+    'Nêu phòng ngừa: timeout luôn đặt cho await(), code review barrier/latch, giám sát thread WAITING, ưu tiên CompletableFuture khi phù hợp.'
+  ],
+  tags: ['cyclicbarrier', 'barrier', 'thread-synchronization', 'batch', 'timeout', 'broken-barrier', 'completablefuture']
+},
+{
+  id: 'lab-thread-072',
+  category: 'thread',
+  title: 'ThreadPoolExecutor CallerRunsPolicy: pool đầy, Tomcat thread tự chạy task chặn, health check treo',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notify** (Spring Boot 3.4, Java 21, Tomcat 200 thread) gửi thông báo đẩy qua nhà cung cấp ngoài. Dùng {{ThreadPoolExecutor}} với core=16, max=16, linked blocking queue capacity=100, rejection policy là {{CallerRunsPolicy}}. Khi overload (1000 req/s), queue đầy (100 task), pool đầy (16 thread). Các Tomcat thread gọi {{execute()}} nhưng pool và queue đều đầy → {{CallerRunsPolicy}} chạy task trực tiếp trên **caller thread** (Tomcat http-nio). Nếu task chặn chờ phản hồi nhà cung cấp ngoài (một số call treo tới timeout 30s), Tomcat thread bị chiếm, health check fail.
+
+**Triệu chứng:** Lúc 14:10, tải tăng, p99 {{POST /notify}} từ 200ms lên **32 giây**, health check {{GET /actuator/health}} timeout. Thread dump thấy nhiều Tomcat thread {{RUNNABLE}} tại socket read (gọi nhà cung cấp ngoài) thay vì chờ trong hàng đợi hoặc xử lý request mới. CPU pod ~15%, nhà cung cấp ngoài khỏe (p99 < 260ms).
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 14:10:15, metric executor (active, queue, rejected), code notify service.`,
+  artifacts: [
+    {
+      name: 'jstack-notify-caller-runs.txt',
+      lang: 'text',
+      content: `2026-12-05 14:10:15
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-12" #48 daemon prio=5 os_prio=0 cpu=120.44ms elapsed=412.10s tid=0x00007f1a90200000 nid=0x2001 runnable  [0x00007f1a7b0f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at vn.pay.notify.ExternalProviderClient.send(ExternalProviderClient.java:41)
+        at vn.pay.notify.NotifyTask.run(NotifyTask.java:28)
+        at java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy.rejectedExecution(ThreadPoolExecutor.java:2053)
+        at java.util.concurrent.ThreadPoolExecutor.reject(ThreadPoolExecutor.java:841)
+        at java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1376)
+        at vn.pay.notify.NotifyController.notify(NotifyController.java:33)
+
+"http-nio-8080-exec-31" #67 daemon prio=5 os_prio=0 cpu=98.20ms elapsed=410.88s tid=0x00007f1a90210000 nid=0x2002 runnable  [0x00007f1a7c0f7000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.notify.NotifyTask.run(NotifyTask.java:28)
+        at java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy.rejectedExecution(ThreadPoolExecutor.java:2053)
+        at java.util.concurrent.ThreadPoolExecutor.reject(ThreadPoolExecutor.java:841)
+        at java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1376)
+        ...
+
+"notify-pool-1" #22 daemon prio=5 os_prio=0 cpu=8120.44ms elapsed=18320.44s tid=0x00007f1a901f4800 nid=0x5e runnable  [0x00007f1a74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.notify.NotifyTask.run(NotifyTask.java:28)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+
+Found 0 deadlock.
+# notify-pool-1..notify-pool-16: TẤT CẢ RUNNABLE tại Net.poll (gọi nhà cung cấp ngoài)
+# http-nio-8080-exec-12, exec-31, ...: RUNNABLE tại Net.poll (do CallerRunsPolicy chạy trên caller thread)
+# tổng: 16 pool thread + 41 Tomcat thread đều RUNNABLE tại gọi nhà cung cấp ngoài`,
+    },
+    {
+      name: 'notify-metric.txt',
+      lang: 'text',
+      content: `# 14:00-14:05 baseline (~80 req/s)
+  executor active=3/16 idle=13 queue=5/100 rejected=0
+  /notify p99=210ms CPU=18%
+
+# 14:10-14:12 peak (~1000 req/s)
+  executor active=16/16 idle=0 queue=100/100 rejected=0
+  /notify p50=4200ms p95=18000ms p99=32000ms
+  CPU=15% ; loadavg=0.8
+  health check: FAIL (Tomcat thread pool exhausted)
+
+# CallerRunsPolicy đang chạy: rejected=0 vì policy chạy task trên caller thay vì ném exception
+# 41 Tomcat thread RUNNABLE tại Net.poll (gọi nhà cung cấp ngoài thay vì xử lý request mới)`,
+    }
+  ],
+  questions: [
+    'Vì sao {{CallerRunsPolicy}} khiến Tomcat thread tự chạy task chặn thay vì từ chối task mới?',
+    'Trong artifact, Tomcat thread (http-nio-8080-exec-*) tại Net.poll có ý nghĩa gì? Chúng đang làm gì thay vì xử lý request HTTP?',
+    'Sửa thế nào: thay rejection policy, resize pool/queue, hay set timeout cho task? Nêu trade-off.'
+  ],
+  hints: [
+    '{{CallerRunsPolicy.rejectedExecution}} chạy task trên **thread gọi execute()** (Tomcat thread) thay vì ném RejectedExecutionException. Task chặn trên Tomcat thread → Tomcat threadpool cạn.',
+    'Tomcat thread tại {{Net.poll}} nghĩa là nó đang gọi nhà cung cấp ngoài (task notify) thay vì đọc request HTTP mới. Health check fail vì không còn Tomcat thread rảnh.',
+    'Dùng {{AbortPolicy}} ném exception ngay khi đầy (fail fast), hoặc {{CallerRunsPolicy}} chỉ khi task nhẹ; tốt nhất là resize pool + queue + timeout cho task, không để caller thread chạy task nặng.'
+  ],
+  answer: `**Tóm tắt:** {{ThreadPoolExecutor}} với {{CallerRunsPolicy}}: khi pool (16) và queue (100) đều đầy, thay vì từ chối task mới, policy chạy task trực tiếp trên **caller thread** (Tomcat http-nio). Nếu task gọi nhà cung cấp ngoài và bị chặn chờ phản hồi lâu (tới timeout 30s với call treo), Tomcat thread bị chiếm, health check timeout, hệ thống không nhận request mới. Không phải deadlock (Found 0 deadlock) — chỉ là caller thread bị chiếm bởi task nặng.
+
+### Nguyên nhân gốc
+
+{{CallerRunsPolicy}} là một trong bốn rejection policy mặc định của {{ThreadPoolExecutor}}:
+- {{AbortPolicy}} (mặc định): ném {{RejectedExecutionException}} (fail fast).
+- {{CallerRunsPolicy}}: chạy task trên **thread gọi execute()** (chỉ khi executor chưa shutdown).
+- {{DiscardPolicy}}: âm thầm bỏ task mới, không ném lỗi.
+- {{DiscardOldestPolicy}}: bỏ task cũ nhất đang chờ trong queue rồi thử nộp lại task mới.
+
+Khi pool đầy và queue đầy, {{execute()}} gọi {{CallerRunsPolicy.rejectedExecution()}} → task chạy trên Tomcat thread. Nếu task chặn chờ phản hồi nhà cung cấp ngoài (tới timeout 30s với những call treo), Tomcat thread không quay lại xử lý request HTTP. 41 Tomcat thread chạy task notify → pool Tomcat cạn → health check fail.
+
+### Dẫn chứng
+
+- {{http-nio-8080-exec-12}} {{RUNNABLE}} tại {{Net.poll}} ← {{ExternalProviderClient.send}} ← {{NotifyTask.run}} ← {{CallerRunsPolicy.rejectedExecution}}: Tomcat thread đang chạy task notify thay vì đọc request HTTP.
+- {{notify-pool-1..16}} đều {{RUNNABLE}} tại {{Net.poll}}: pool worker cũng đầy, đều chặn gọi nhà cung cấp ngoài.
+- Metric: {{executor active=16/16 idle=0 queue=100/100 rejected=0}} — rejected=0 vì CallerRunsPolicy không ném exception, nó chạy task trên caller.
+- {{Found 0 deadlock}}: không có vòng chờ, chỉ là caller thread bị chiếm bởi task nặng.
+
+### Cách sửa
+
+**1. Thay rejection policy (fail fast, khuyên dùng):**
+
+~~~java
+new ThreadPoolExecutor(
+    16, 16, 60, TimeUnit.SECONDS,
+    new LinkedBlockingQueue<>(100),
+    new ThreadFactoryBuilder().setNameFormat("notify-pool-%d").build(),
+    new ThreadPoolExecutor.AbortPolicy() // ném RejectedExecutionException khi đầy
+)
+~~~
+
+Controller bắt {{RejectedExecutionException}} → trả 503 ngay, không để Tomcat thread bị chiếm.
+
+**2. Resize pool + queue + timeout task:**
+
+~~~java
+// pool lớn hơn cho task I/O, queue hữu hạn, task có timeout.
+// Lưu ý: với ThreadPoolExecutor và queue hữu hạn, thread vượt quá core chỉ được tạo
+// khi queue đã đầy — max=64 không có nghĩa là lúc nào cũng có 64 thread chạy.
+new ThreadPoolExecutor(
+    32, 64, 60, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(200),
+    threadFactory,
+    new ThreadPoolExecutor.AbortPolicy() // fail fast khi thật sự quá tải, không đẩy task lên Tomcat thread
+);
+// task có timeout
+executor.submit(() -> {
+    try {
+        return providerClient.send(req, 5, TimeUnit.SECONDS);
+    } catch (TimeoutException e) {
+        return Result.failed();
+    }
+})
+~~~
+
+**3. Không để CallerRunsPolicy chạy task nặng trên caller thread:**
+
+CallerRunsPolicy phù hợp khi task **nhẹ, non-blocking** (ví dụ tăng metric, log). Với task gọi mạng/DB, không dùng CallerRunsPolicy vì caller thread (Tomcat) sẽ bị chiếm.
+
+| Cách | Fail fast? | Caller thread bị chiếm? | Khi nào |
+|---|---|---|---|
+| AbortPolicy + trả 503 | Có | Không | Overload, muốn bảo vệ Tomcat |
+| CallerRunsPolicy + task nhẹ | Không | Không (task nhẹ) | Task non-blocking, ngắn |
+| CallerRunsPolicy + task nặng | Không | **Có (nguy hiểm)** | Tránh dùng |
+| Resize pool + timeout task | Một phần | Không (task có timeout) | Task I/O cần xử lý hết |
+
+### Phòng ngừa
+
+- Quy tắc review: **không dùng {{CallerRunsPolicy}} cho task gọi mạng/DB**; chỉ dùng cho task nhẹ non-blocking.
+- Giám sát metric: {{executor queue size}} gần capacity, {{executor rejected count}} tăng, Tomcat thread active → alert.
+- Test tải: simulate downstream chậm, verify Tomcat thread không bị chiếm, health check vẫn OK.
+- Ưu tiên {{CompletableFuture}} với timeout hoặc {{WebClient}} reactive thay vì thread pool chặn cho I/O.
+
+> Senior tip: CallerRunsPolicy nghe có vẻ "thông minh" (không mất task) nhưng là bẫy cho task I/O: nó đẩy task nặng lên caller thread (Tomcat), caller thread bị chiếm → toàn bộ web server treo. Luôn hỏi "nếu task chạy 30s trên caller thread, caller thread đó làm gì?" — với Tomcat, câu trả lời là "không xử lý request mới, health check fail". Dùng AbortPolicy + trả 503 là an toàn hơn khi overload.`,
+  rubric: [
+    'Chỉ ra đúng: pool (16) + queue (100) đầy → CallerRunsPolicy chạy task trên Tomcat caller thread, Tomcat thread bị chiếm bởi gọi nhà cung cấp ngoài.',
+    'Trích artifact: http-nio-8080-exec-* RUNNABLE tại Net.poll ← ExternalProviderClient.send ← NotifyTask.run ← CallerRunsPolicy.rejectedExecution; rejected=0 vì policy chạy task thay vì ném exception.',
+    'Đề xuất sửa: AbortPolicy (fail fast, trả 503) hoặc resize pool/queue + timeout task; giải thích CallerRunsPolicy chỉ phù hợp task nhẹ non-blocking.',
+    'Nêu phòng ngừa: quy tắc không CallerRunsPolicy cho task I/O, giám sát queue/rejected/Tomcat active, test tải downstream chậm.'
+  ],
+  tags: ['threadpoolexecutor', 'callerrunspolicy', 'rejection-policy', 'tomcat', 'caller-thread', 'backpressure', 'abortpolicy']
 }
 );

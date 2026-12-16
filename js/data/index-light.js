@@ -4434,6 +4434,8 @@ window.DATA_INDEX = {
     ["lab-thread-068","thread","Cache miss convoy: synchronized trên key object khi load DB làm 200 thread BLOCKED","senior"],
     ["lab-thread-069","thread","CompletableFuture trong parallelStream dùng chung commonPool: worker chết chờ task của chính nó","senior"],
     ["lab-thread-070","thread","synchronized(this) bao quanh repository.save() làm 200 thread BLOCKED trên 1 monitor","senior"],
+    ["lab-thread-071","thread","Batch job treo mãi vì CyclicBarrier: một worker lỗi không đến barrier, hai worker khác chờ await() vĩnh viễn","senior"],
+    ["lab-thread-072","thread","ThreadPoolExecutor CallerRunsPolicy: pool đầy, Tomcat thread tự chạy task chặn, health check treo","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
