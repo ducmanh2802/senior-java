@@ -12042,6 +12042,759 @@ class Saga {
   ],
   related: ['microservices-001'],
   tags: ['saga', 'compensation', 'orchestration']
-}
+},
+{
+  id: 'lesson-microservices-049', track: 'microservices', order: 49,
+  title: 'Circuit breaker nâng cao: cửa sổ trượt theo thời gian, slow call và fallback đồng bộ', level: 'senior', minutes: 40,
+  goals: ['Phân biệt count-based và time-based sliding window, khi nào dùng cái nào', 'Hiểu slow call rate (tỉ lệ gọi chậm) và tại sao nó quan trọng hơn failure rate trong một số trường hợp', 'Cài breaker time-based với Clock giả, hỗ trợ slow call threshold và fallback thực thi đồng bộ'],
+  body: `**Tóm tắt:** Bài 016 dùng count-based sliding window (giữ N kết quả gần nhất). Bài này triển khai **time-based sliding window** (giữ các gọi trong T giây gần nhất) — phản ánh trạng thái hiện tại tốt hơn khi traffic biến động. Thêm **slow call rate**: breaker mở mạch không chỉ khi lỗi nhiều mà khi độ trễ vượt ngưỡng (ví dụ > 2s) trên tỷ lệ lớn các call. Kết hợp fallback thực thi đồng bộ trong execute() để caller không cần tự xử lý rẽ nhánh.
 
+### Time-based window vs Count-based window
+| Đặc điểm | Count-based | Time-based |
+|---|---|---|
+| Kích thước bộ nhớ | Cố định (N) | Biến đổi (tùy traffic) |
+| Phản ánh hiện tại | Tốt khi traffic đều | Tốt khi traffic biến động, idle lâu |
+| Cài đặt | Deque đơn giản | Cần bucket theo time slice (giây) hoặc timestamp từng call |
+| Ví dụ traffic thấp | 100 call trải dài 1 giờ → dữ liệu cũ | Chỉ giữ 10s gần nhất → luôn mới |
+
+Resilience4j hỗ trợ cả hai qua {{code}}slidingWindowType{{code}}. Time-based phù hợp cho service có traffic không đều (cron job, batch, API nội bộ ít dùng).
+
+### Slow call rate: breaker quan tâm độ trễ không chỉ lỗi
+Một dependency có thể trả HTTP 200 nhưng mất 10 giây — caller timeout, thread pool cạn, cascade failure. Failure rate = 0% nhưng slow call rate = 100%. Breaker cần mở mạch khi **slow call rate > ngưỡng** (ví dụ 50% call > 2s trong 10s). Điều này bảo vệ thread pool caller tốt hơn chỉ xem lỗi.
+
+### Cấu trúc bucket time-based
+Chia cửa sổ thành các **bucket 1 giây**. Mỗi bucket lưu: {{code}}totalCalls{{code}}, {{code}}failedCalls{{code}}, {{code}}slowCalls{{code}}. Khi thêm call, tìm bucket của {{code}}now{{code}} (giây). Khi trượt thời gian, xoá bucket cũ hơn {{code}}windowSeconds{{code}}. Tính failure rate = {{code}}sum(failedCalls) / sum(totalCalls){{code}}; slow call rate = {{code}}sum(slowCalls) / sum(totalCalls){{code}} (chỉ tính khi {{code}}totalCalls >= minimumCalls{{code}}).
+
+### State machine mở rộng
+- CLOSED: ghi call vào bucket hiện tại. Nếu {{code}}failureRate >= failureThreshold{{code}} **HOẶC** {{code}}slowCallRate >= slowCallThreshold{{code}} (với {{code}}totalCalls >= minimumCalls{{code}}) → OPEN, {{code}}openedAt = now{{code}}, xoá tất cả bucket.
+- OPEN: reject call, trả fallback. Khi {{code}}now - openedAt >= openMs{{code}} → HALF_OPEN, reset bucket.
+- HALF_OPEN: cho {{code}}permittedCalls{{code}} probe. Ghi kết quả probe vào bucket. Nếu probe lỡ hoặc chậm → OPEN ngay, {{code}}openedAt = now{{code}}. Nếu đủ {{code}}permittedCalls{{code}} thành công và không chậm → CLOSED, xoá bucket.
+
+### Fallback đồng bộ trong execute()
+Thay vì caller tự {{code}}if (breaker.allow()) call(); else fallback();{{code}}, breaker cung cấp {{code}}execute(call, fallback){{code}}: nếu OPEN thì chạy fallback ngay, không gọi call; nếu cho phép thì chạy call, ghi kết quả, trả về. Fallback có thể là supplier giá trị mặc định, cache cũ, hoặc ném exception tùy nghiệp vụ.
+
+~~~flow
+title: Breaker time-based + slow call + fallback
+dir: TB
+call[execute(call, fallback)] -> state{Trạng thái breaker?}
+state -> openq{OPEN?}
+openq -> fallback[Chạy fallback, không gọi call]: có
+state -> closed{Time bucket}
+closed -> record[Ghi total/fail/slow vào bucket]
+record -> check{Đủ calls? fail/slow rate >= ngưỡng?}
+check -> open[OPEN, openedAt=now, xoá bucket]: có
+check -> closed: không
+open -> wait{Hết openMs?}
+wait -> half[HALF_OPEN, reset bucket]: có
+half -> probe[Cho permittedCalls probe]
+probe -> pok{Probe lỗi HOẶC chậm?}
+pok -> open2[OPEN ngay]: có
+probe -> done{Đủ permittedCalls OK?}
+done -> closed2[CLOSED]: có
+~~~
+
+### Cài đặt rút gọn (Java thuần)
+~~~java
+class TimeBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final int windowSeconds;
+    private final double failureThreshold;
+    private final double slowCallThreshold;
+    private final long slowCallDurationMs;
+    private final int minimumCalls;
+    private final long openMs;
+    private final int permittedCalls;
+    private final Clock clock;
+    private final Map<Long, Bucket> buckets = new HashMap<>(); // key = second epoch
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfOpenCalls = 0;
+
+    record Bucket(int total, int failed, int slow) {}
+
+    synchronized boolean canCall() { /* ... */ }
+    synchronized void recordSuccess(long durationMs) { /* ... */ }
+    synchronized void recordFailure(long durationMs) { /* ... */ }
+    synchronized <T> T execute(Supplier<T> call, Supplier<T> fallback) { /* ... */ }
+}
+~~~
+
+### Lỗi hay gặp
+- **Bucket leak**: không xoá bucket cũ → memory leak. Luôn cleanup bucket {{code}}second < now - windowSeconds{{code}} trong {{code}}record{{code}} và {{code}}canCall{{code}}.
+- **minimumCalls quá thấp**: lúc traffic thấp, 1 call chậm làm slow rate 100% → mở oan. Đặt theo traffic thực (ví dụ 10-20).
+- **Slow call duration threshold quá gắt**: đặt 500ms cho service bình thường 800ms → luôn mở. Đo {{code}}p99{{code}} thực tế rồi đặt ngưỡng = {{code}}p99 * 1.5{{code}} hoặc {{code}}p99 + 500ms{{code}}.
+- **Fallback cũng chậm/lỗi**: fallback gọi DB khác cũng có thể timeout. Fallback phải nhanh, an toàn, có timeout riêng.
+- **Không reset bucket khi OPEN/HALF_OPEN**: dữ liệu cũ lẫnprobe làm tính sai rate.
+
+### Ví dụ đời thực
+**Bối cảnh:** Service Recommendation gọi ML model serving. Bình thường {{code}}p99{{code}} = 800ms. Một ngày model serving GC pause kéo dài, {{code}}p99{{code}} nhảy lên 8s nhưng vẫn trả 200. Failure rate = 0% → breaker count-based không mở. Thread pool caller cạn kì vì chờ 8s. **Xử lý:** Bật slow call breaker: window 10s, {{code}}slowCallDurationMs = 2000{{code}}, {{code}}slowCallThreshold = 0.5{{code}} (50%), {{code}}minimumCalls = 10{{code}}. Khi 5/10 call > 2s → breaker OPEN, fallback trả danh sách gợi ý rỗng. Caller thread pool giải phóng, ML model tự hồi phục sau GC. **Kết quả:** 0% thread exhaustion, {{code}}p99{{code}} caller vể 200ms (vì fallback nhanh), ML model không bị dồn request.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng time-based sliding window (bucket 1 giây) thay vì count-based vì traffic của service này không đều — count-based giữ call cũ quá lâu làm phản ánh sai hiện tại. Tôi thêm slow call rate: breaker mở khi tỷ lệ call > 2s vượt 50% trong 10s, vì dependency trả 200 nhưng chậm cũng giết thread pool caller như lỗi. Execute() nhận call + fallback: OPEN thì chạy fallback ngay không gọi downstream; HALF_OPEN cho 5 probe, probe nào chậm/lỗi cũng mở lại ngay. Tôi theo dõi state, failure rate, slow call rate, số fallback executed để điều chỉnh ngưỡng.
+
+> Senior tip: Slow call breaker là "dòng phòng thủ thứ hai" sau failure rate breaker. Cả hai nên chạy song song: failure rate bắt exception/5xx, slow call bắt latency degrade. Resilience4j cấu hình {{code}}slowCallRateThreshold{{code}} và {{code}}slowCallDurationThreshold{{code}} riêng.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** Time-based sliding window khác count-based ở đâu và khi nào dùng cái nào? **Trả lời ngắn:** Time-based giữ call trong T giây gần nhất (bucket/giây), phản ánh hiện tại tốt khi traffic biến động; count-based giữ N call gần nhất, đơn giản, tốt khi traffic đều. Dùng time-based cho cron, batch, API ít dùng.
+- **Hỏi:** Slow call rate là gì? Tại sao cần nó khi failure rate đã có? **Trả lời ngắn:** Tỉ lệ call vượt ngưỡng độ trễ (ví dụ > 2s). Dependency có thể trả 200 nhưng chậm (GC pause, thread pool chờ) — failure rate = 0% nhưng thread caller vẫn cạn. Slow call breaker mở mạch sớm hơn, bảo vệ thread pool.
+- **Hỏi:** Fallback trong execute() có nên ném exception? **Trả lời ngắn:** Tùy nghiệp vụ: dữ liệu phụ (gợi ý) thì trả giá trị mặc định/rỗng; thao tác bắt buộc (thanh toán) thì ném exception rõ ràng (fail fast) để caller biết không xử lý được. Không bao giờ im lặng trả giá trị giả cho nghiệp vụ quan trọng.
+- **Hỏi:** Bucket time-based cleanup như thế nào? **Trả lời ngắn:** Mỗi lần record/canCall, xoá bucket có key (giây epoch) < now - windowSeconds. Map key là Long (giây), value là Bucket(total, failed, slow).`,
+
+  exercises: [{
+    title: 'TimeBreaker: time-based window + slow call + fallback đồng bộ',
+    prompt: `Cài {{TimeBreaker}} với time-based sliding window (bucket 1 giây), slow call detection và fallback trong execute():
+ 
+ - Constructor: {{TimeBreaker(int windowSeconds, double failureThreshold, double slowCallThreshold, long slowCallDurationMs, int minimumCalls, long openMs, int permittedCalls, Clock clock)}}.
+   Validate: {{windowSeconds >= 1}}, {{0 < failureThreshold <= 1}}, {{0 < slowCallThreshold <= 1}}, {{slowCallDurationMs > 0}}, {{1 <= minimumCalls}}, {{openMs > 0}}, {{permittedCalls >= 1}}, {{clock != null}}; sai ném {{IllegalArgumentException}}.
+ - {{<T> T execute(java.util.function.Supplier<T> call, java.util.function.Supplier<T> fallback)}}:
+   - Nếu state OPEN và {{now - openedAt < openMs}}: chạy {{fallback.get()}}, **không gọi call**, tăng counter {{fallbackExecuted}}.
+   - Nếu OPEN và đã hết {{openMs}}: chuyển HALF_OPEN, reset bucket, {{halfOpenCalls = 0}}.
+   - Gọi {{call.get()}}, đo duration = {{clock.millis()}} trước/sau. Thành công: record success/duration; HALF_OPEN: tăng {{halfOpenCalls}}, nếu probe lỡ/chậm → OPEN ngay, {{openedAt = now}}; nếu đủ {{permittedCalls}} OK → CLOSED, xoá bucket. Trả kết quả call.
+   - Ném exception: record failure/duration; HALF_OPEN hoặc đủ ngưỡng → OPEN, {{openedAt = now}}; chạy {{fallback.get()}}.
+ - {{void recordSuccess(long durationMs)}}, {{void recordFailure(long durationMs)}} ghi vào bucket giây hiện tại, cleanup bucket cũ.
+ - {{State state()}}, {{int totalCalls()}}, {{int failedCalls()}}, {{int slowCalls()}}, {{long fallbackExecuted()}}.
+ 
+ {{Clock}}: {{long millis()}}. Tất cả method {{synchronized}}. Bucket key = {{clock.millis() / 1000}} (giây epoch).`,
+    starter: `interface Clock { long millis(); }
+class TimeBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final int windowSeconds;
+    private final double failureThreshold;
+    private final double slowCallThreshold;
+    private final long slowCallDurationMs;
+    private final int minimumCalls;
+    private final long openMs;
+    private final int permittedCalls;
+    private final Clock clock;
+    private final Map<Long, Bucket> buckets = new HashMap<>();
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfOpenCalls = 0;
+    private long fallbackExecuted = 0;
+    record Bucket(int total, int failed, int slow) {}
+    TimeBreaker(int windowSeconds, double failureThreshold, double slowCallThreshold, long slowCallDurationMs, int minimumCalls, long openMs, int permittedCalls, Clock clock) {
+        this.windowSeconds = windowSeconds; this.failureThreshold = failureThreshold; this.slowCallThreshold = slowCallThreshold;
+        this.slowCallDurationMs = slowCallDurationMs; this.minimumCalls = minimumCalls; this.openMs = openMs;
+        this.permittedCalls = permittedCalls; this.clock = clock;
+    }
+    synchronized <T> T execute(java.util.function.Supplier<T> call, java.util.function.Supplier<T> fallback) { throw new UnsupportedOperationException("TODO"); }
+    synchronized void recordSuccess(long durationMs) { throw new UnsupportedOperationException("TODO"); }
+    synchronized void recordFailure(long durationMs) { throw new UnsupportedOperationException("TODO"); }
+    synchronized State state() { return state; }
+    synchronized int totalCalls() { throw new UnsupportedOperationException("TODO"); }
+    synchronized int failedCalls() { throw new UnsupportedOperationException("TODO"); }
+    synchronized int slowCalls() { throw new UnsupportedOperationException("TODO"); }
+    synchronized long fallbackExecuted() { return fallbackExecuted; }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0; static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(Object a,Object b){if(!Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+  public static void main(String[] x){
+    ck("success recorded in bucket",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,5,1000,3,clock::get);
+      b.recordSuccess(100);
+      eq(1,b.totalCalls()); eq(0,b.failedCalls()); eq(0,b.slowCalls());
+    });
+    ck("slow call counted when duration exceeds threshold",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,5,1000,3,clock::get);
+      b.recordSuccess(2500);
+      eq(1,b.totalCalls()); eq(0,b.failedCalls()); eq(1,b.slowCalls());
+    });
+    ck("opens on slow call rate",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,4,1000,3,clock::get);
+      b.recordSuccess(100); b.recordSuccess(100); b.recordSuccess(100);
+      b.recordSuccess(2500); b.recordSuccess(2500); b.recordSuccess(2500);
+      eq(TimeBreaker.State.OPEN,b.state());
+    });
+    ck("execute runs fallback when open",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,2,1000,3,clock::get);
+      b.recordFailure(100); b.recordFailure(100);
+      String r=b.execute(()->{throw new AssertionError("must not call");}, ()->"fallback");
+      if(!"fallback".equals(r)) throw new AssertionError("fallback result: expected 'fallback' got '"+r+"'");
+      long fe = b.fallbackExecuted();
+      if(fe != 1) throw new AssertionError("fallbackExecuted: expected 1 got "+fe);
+    });
+    ck("half-open probe success closes",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,2,1000,2,clock::get);
+      b.recordFailure(100); b.recordFailure(100);
+      clock.set(1000);
+      String r=b.execute(()->"ok", ()->"fb");
+      eq("ok",r); eq(TimeBreaker.State.HALF_OPEN,b.state());
+      r=b.execute(()->"ok2", ()->"fb");
+      eq("ok2",r); eq(TimeBreaker.State.CLOSED,b.state());
+    });
+    ck("half-open slow probe reopens",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(10,0.5,0.5,2000,2,1000,2,clock::get);
+      b.recordFailure(100); b.recordFailure(100);
+      clock.set(1000);
+      // Simulate slow call by advancing clock during execute
+      b.execute(()->{ clock.addAndGet(2500); return "ok";}, ()->"fb");
+      eq(TimeBreaker.State.OPEN,b.state());
+    });
+    ck("bucket cleanup removes old seconds",()->{
+      AtomicLong clock=new AtomicLong(0);
+      TimeBreaker b=new TimeBreaker(5,0.5,0.5,2000,2,1000,2,clock::get);
+      b.recordSuccess(100);
+      clock.set(6000);
+      b.recordSuccess(100);
+      eq(1,b.totalCalls()); // only second 6 bucket remains
+    });
+    System.out.println("RESULT "+p+"/"+t);
+  }
+}`,
+    reference: `interface Clock { long millis(); }
+class TimeBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final int windowSeconds;
+    private final double failureThreshold;
+    private final double slowCallThreshold;
+    private final long slowCallDurationMs;
+    private final int minimumCalls;
+    private final long openMs;
+    private final int permittedCalls;
+    private final Clock clock;
+    private final Map<Long, Bucket> buckets = new HashMap<>();
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfOpenCalls = 0;
+    private long fallbackExecuted = 0;
+    record Bucket(int total, int failed, int slow) {}
+    TimeBreaker(int windowSeconds, double failureThreshold, double slowCallThreshold, long slowCallDurationMs, int minimumCalls, long openMs, int permittedCalls, Clock clock) {
+        if (windowSeconds < 1) throw new IllegalArgumentException("windowSeconds");
+        if (failureThreshold <= 0 || failureThreshold > 1) throw new IllegalArgumentException("failureThreshold");
+        if (slowCallThreshold <= 0 || slowCallThreshold > 1) throw new IllegalArgumentException("slowCallThreshold");
+        if (slowCallDurationMs <= 0) throw new IllegalArgumentException("slowCallDurationMs");
+        if (minimumCalls < 1) throw new IllegalArgumentException("minimumCalls");
+        if (openMs <= 0) throw new IllegalArgumentException("openMs");
+        if (permittedCalls < 1) throw new IllegalArgumentException("permittedCalls");
+        if (clock == null) throw new IllegalArgumentException("clock");
+        this.windowSeconds = windowSeconds; this.failureThreshold = failureThreshold; this.slowCallThreshold = slowCallThreshold;
+        this.slowCallDurationMs = slowCallDurationMs; this.minimumCalls = minimumCalls; this.openMs = openMs;
+        this.permittedCalls = permittedCalls; this.clock = clock;
+    }
+    private long currentSecond() { return clock.millis() / 1000; }
+    private void cleanupBuckets() {
+        long cutoff = currentSecond() - windowSeconds;
+        buckets.keySet().removeIf(k -> k < cutoff);
+    }
+    private Bucket getOrCreateBucket(long sec) {
+        return buckets.computeIfAbsent(sec, k -> new Bucket(0,0,0));
+    }
+    private void record(long sec, boolean failed, long durationMs) {
+        cleanupBuckets();
+        Bucket b = getOrCreateBucket(sec);
+        buckets.put(sec, new Bucket(b.total()+1, b.failed()+(failed?1:0), b.slow()+(durationMs > slowCallDurationMs?1:0)));
+    }
+    private double rate(long sec, java.util.function.ToIntFunction<Bucket> fn) {
+        cleanupBuckets();
+        int total=0, target=0;
+        for (long s=sec-windowSeconds+1; s<=sec; s++) {
+            Bucket b = buckets.get(s);
+            if (b!=null) { total+=b.total(); target+=fn.applyAsInt(b); }
+        }
+        return total==0?0:(double)target/total;
+    }
+    private boolean shouldOpen(long sec) {
+        if (buckets.get(sec)==null) return false;
+        int total=0; for(Bucket b:buckets.values()) total+=b.total();
+        if (total < minimumCalls) return false;
+        return rate(sec, Bucket::failed) >= failureThreshold || rate(sec, Bucket::slow) >= slowCallThreshold;
+    }
+    synchronized <T> T execute(java.util.function.Supplier<T> call, java.util.function.Supplier<T> fallback) {
+        long now = clock.millis();
+        if (state == State.OPEN) {
+            if (now - openedAt < openMs) {
+                fallbackExecuted++;
+                return fallback.get();
+            }
+            state = State.HALF_OPEN; halfOpenCalls = 0; buckets.clear();
+        }
+        long start = clock.millis();
+        try {
+            T r = call.get();
+            long dur = clock.millis() - start;
+            if (state == State.HALF_OPEN) {
+                halfOpenCalls++;
+                recordSuccess(dur);
+                if (dur > slowCallDurationMs || halfOpenCalls >= permittedCalls) {
+                    if (dur > slowCallDurationMs) { state = State.OPEN; openedAt = clock.millis(); }
+                    else if (halfOpenCalls >= permittedCalls) { state = State.CLOSED; buckets.clear(); }
+                }
+            } else {
+                recordSuccess(dur);
+                long sec = currentSecond();
+                if (shouldOpen(sec)) { state = State.OPEN; openedAt = clock.millis(); buckets.clear(); }
+            }
+            return r;
+        } catch (RuntimeException e) {
+            long dur = clock.millis() - start;
+            if (state == State.HALF_OPEN) {
+                state = State.OPEN; openedAt = clock.millis(); halfOpenCalls = 0; recordFailure(dur);
+            } else {
+                recordFailure(dur);
+                long sec = currentSecond();
+                if (shouldOpen(sec)) { state = State.OPEN; openedAt = clock.millis(); buckets.clear(); }
+            }
+            fallbackExecuted++;
+            return fallback.get();
+        }
+    }
+    synchronized void recordSuccess(long durationMs) { record(currentSecond(), false, durationMs); checkState(); }
+    synchronized void recordFailure(long durationMs) { record(currentSecond(), true, durationMs); checkState(); }
+
+    private void checkState() {
+        long sec = currentSecond();
+        if (state == State.CLOSED && shouldOpen(sec)) {
+            state = State.OPEN;
+            openedAt = clock.millis();
+            buckets.clear();
+        }
+    }
+    synchronized State state() { return state; }
+    synchronized int totalCalls() { cleanupBuckets(); return buckets.values().stream().mapToInt(Bucket::total).sum(); }
+    synchronized int failedCalls() { cleanupBuckets(); return buckets.values().stream().mapToInt(Bucket::failed).sum(); }
+    synchronized int slowCalls() { cleanupBuckets(); return buckets.values().stream().mapToInt(Bucket::slow).sum(); }
+    synchronized long fallbackExecuted() { return fallbackExecuted; }
+}`,
+    hints: [
+      'Bucket key = clock.millis() / 1000 (giây epoch). cleanupBuckets xoá key < currentSecond - windowSeconds.',
+      'record() cập nhật total/failed/slow cho bucket giây hiện tại. shouldOpen() tính rate trên tất cả bucket trong cửa sổ.',
+      'execute(): OPEN -> fallback; HALF_OPEN -> ghi probe, slow/error -> OPEN ngay, đủ permittedCalls OK -> CLOSED; CLOSED -> ghi, check shouldOpen.',
+      'Slow call: durationMs > slowCallDurationMs. Fallback counter tăng khi OPEN reject hoặc call ném exception.',
+      'Test time-based: clock.set(giây * 1000) để nhảy bucket; kiểm tra cleanup bucket cũ.'
+    ],
+    explain: `TimeBreaker dùng bucket theo giây (time-based sliding window) thay vì Deque count-based. Mỗi bucket giữ total/failed/slow của giây đó. cleanupBuckets() xoá bucket cũ hơn windowSeconds giây — tránh memory leak và đảm bảo chỉ tính rate trên cửa sổ thời gian thực.
+ 
+shouldOpen() tính failure rate = sum(failed)/sum(total) và slow rate = sum(slow)/sum(total) trên toàn cửa sổ, chỉ khi totalCalls >= minimumCalls. Nếu một trong hai vượt ngưỡng → OPEN, xoá bucket.
+ 
+execute() là điểm tích hợp: OPEN reject và chạy fallback ngay (không gọi downstream), đếm fallbackExecuted. HALF_OPEN cho permittedCalls probe, probe lỗi hoặc chậm (> slowCallDurationMs) → OPEN ngay, đủ permittedCalls thành công và không chậm → CLOSED. CLOSED ghi kết quả, check shouldOpen().
+ 
+Lỗi thường gặp: quên cleanupBuckets (memory leak + rate sai), không reset bucket khi vào OPEN/HALF_OPEN (dữ liệu cũ lẫn probe), minimumCalls quá thấp (mở oan lúc traffic thấp), slowCallDurationMs không đo thực tế (p99 * 1.5), fallback cũng chậm/lỗi. Resilience4j: slidingWindowType=TIME_BASED, slidingWindowSize=10s, slowCallRateThreshold, slowCallDurationThreshold.`
+  }],
+  check: [
+    { q: 'Điểm khác chính giữa time-based và count-based sliding window?', options: ['Time-based dùng Deque, count-based dùng Map', 'Time-based giữ call trong T giây gần nhất (phản ánh hiện tại), count-based giữ N call gần nhất (đơn giản, traffic đều)', 'Count-based hỗ trợ slow call, time-based không', 'Cả hai giống hệt nhau'], answer: 1, explain: `Đúng (B): time-based bucket theo giây, phản ánh trạng thái gần nhất tốt khi traffic biến động/idle; count-based Deque giữ N phần tử, đơn giản, tốt khi traffic đều. (A) sai ngược. (C) sai, cả hai đều có thể hỗ trợ slow call. (D) sai.` },
+    { q: 'minimumCalls (ví dụ 10) trong time-based breaker dùng để làm gì?', options: ['Giới hạn số bucket', 'Tránh mở mạch oan khi traffic thấp (chỉ có 1-2 call, 1 chậm = 100% slow rate)', 'Đặt số probe HALF_OPEN', 'Thời gian chờ OPEN'], answer: 1, explain: `Đúng (B): traffic thấp thì 1 call chậm cho slow rate 100% → mở oan. Chỉ mở khi đủ minimumCalls mẫu. (A) sai, số bucket do windowSeconds quyết định. (C) sai, permittedCalls riêng. (D) sai, openMs riêng.` },
+    { q: 'Trong HALF_OPEN, probe chậm (duration > slowCallDurationMs) thì sao?', options: ['Ghi nhận, chờ đủ permittedCalls', 'Chuyển ngay OPEN, openedAt = now', 'Bỏ qua slow call ở HALF_OPEN', 'Về CLOSED'], answer: 1, explain: `Đúng (B): HALF_OPEN là probe kiểm tra dependency đã hồi phục. Probe chậm chứng minh chưa hồi phục → mở mạch ngay, không chờ hết permittedCalls. Resilience4j cũng cho phép cấu hình slow call ở HALF_OPEN.` },
+    { q: 'execute() chạy fallback khi nào?', options: ['Chỉ khi call ném exception', 'Khi state OPEN và chưa hết openMs (reject), hoặc call ném exception', 'Luôn chạy fallback trước rồi mới quyết định gọi call', 'Chỉ khi HALF_OPEN'], answer: 1, explain: `Đúng (B): OPEN reject -> fallback (không gọi call). Call ném exception (CLOSED/HALF_OPEN) -> fallback. CLOSED thành công -> không chạy fallback. (A) thiếu trường hợp OPEN reject. (C) sai, fallback chỉ khi cần. (D) sai.` }
+  ],
+  related: ['microservices-016', 'microservices-017', 'microservices-025'],
+  tags: ['circuit breaker', 'time-based', 'sliding window', 'slow call', 'fallback', 'resilience4j']
+},
+{
+  id: 'lesson-microservices-050', track: 'microservices', order: 50,
+  title: 'Saga đặt hàng 3 bước: compensation handler tách biệt, idempotent key và audit log', level: 'senior', minutes: 45,
+  goals: ['Thiết kế saga 3 bước cụ thể: reserve stock → charge payment → create shipment', 'Tách compensation handler riêng cho mỗi bước, mỗi handler idempotent theo sagaId + stepId', 'Ghi audit log chi tiết mỗi transition để truy vết sự cố'],
+  body: `**Tóm tắt:** Bài 018 và 048 đã trình bày saga tổng quát. Bài này tập trung vào **saga đặt hàng 3 bước cụ thể** (reserve stock, charge payment, create shipment) với **compensation handler tách biệt** cho mỗi bước — mỗi handler mang **idempotent key** là {{sagaId + stepId}} để an toàn khi retry/duplicate. Kèm **audit log** ghi đầy đủ state transition, duration, thành công/thất bại để production có thể truy vết sự cố "tiền đã trừ nhưng hàng không ship".
+
+### Ba bước đặt hàng
+| Bước | Tên | Hành động forward | Compensation (nếu bước sau fail) | Idempotent key |
+|---|---|---|---|---|
+| 1 | reserveStock | Khóa tồn kho SKU cho order | releaseStock (nhả kho) | {{sagaId:step1}} |
+| 2 | chargePayment | Trừ tiền khách | refundPayment (hoàn tiền) | {{sagaId:step2}} |
+| 3 | createShipment | Tạo đơn vận chuyển | cancelShipment (hủy đơn) | {{sagaId:step3}} |
+
+Luồng thành công: 1 → 2 → 3 → COMPLETED.
+Luồng thất bại bước 3: 1(OK) → 2(OK) → 3(FAIL) → compensate 2(refund) → compensate 1(release) → COMPENSATED.
+Luồng thất bại bước 2: 1(OK) → 2(FAIL) → compensate 1(release) → COMPENSATED.
+Luồng thất bại bước 1: 1(FAIL) → FAILED (không có gì để compensate).
+
+### Compensation handler tách biệt
+Thay vì viết logic compensate lẫn lộn trong orchestrator, tách thành **handler riêng** cho mỗi bước:
+- Mỗi handler nhận {{sagaId}}, {{payload}} cần thiết (amount, sku, shipmentId...).
+- Handler **idempotent**: kiểm tra {{processedCompensations}} (Set/DB) theo {{sagaId:stepId}} trước khi thực hiện; nếu đã xử lý thì trả success ngay.
+- Handler **chỉ compensate bước của mình**: refund handler chỉ hoàn tiền, không nhả kho; release handler chỉ nhả kho.
+- Orchestrator chỉ điều phối: gọi forward theo thứ tự, nếu fail thì gọi compensate handler theo thứ tự ngược các bước đã thành công.
+
+### Audit log cho production
+Mỗi state transition ghi một entry:
+~~~text
+timestamp=2025-06-15T10:30:00.123Z sagaId=order-777 step=reserveStock state=STARTED->COMPLETED durationMs=45 success=true
+timestamp=2025-06-15T10:30:00.170Z sagaId=order-777 step=chargePayment state=COMPLETED->COMPLETED durationMs=320 success=true
+timestamp=2025-06-15T10:30:00.490Z sagaId=order-777 step=createShipment state=COMPLETED->FAILED durationMs=5000 success=false error="carrier timeout"
+timestamp=2025-06-15T10:30:05.500Z sagaId=order-777 step=chargePayment state=COMPLETED->COMPENSATING durationMs=180 success=true compensation=refundPayment
+timestamp=2025-06-15T10:30:05.680Z sagaId=order-777 step=reserveStock state=COMPENSATING->COMPENSATED durationMs=55 success=true compensation=releaseStock
+~~~
+Log này cho phép: (1) biết chính xác bước nào fail, (2) compensation có chạy không, (3) duration bao lâu, (4) retry có gây duplicate không.
+
+### Xử lý timeout (kết quả không rõ)
+Khi forward call timeout, orchestrator **không tự động compensate**. Thay vào đó:
+- Đánh dấu step là {{TIMEOUT}} (chưa biết thành công hay thất bại).
+- Gửi command retry cùng {{idempotency key}} hoặc query trạng thái step.
+- Chỉ khi chắc chắn thất bại mới chuyển sang compensate.
+- Nếu chắc chắn thành công (query thấy step đã commit) thì tiếp tục bước sau.
+
+### Mã giả orchestrator
+~~~java
+class OrderSaga {
+    enum State { STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED }
+    record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error) {}
+    private final List<StepResult> auditLog = new ArrayList<>();
+    private State state = State.STARTED;
+    private String sagaId;
+
+    State run(String sagaId, OrderRequest req, Services svc) {
+        this.sagaId = sagaId;
+        // Step 1: reserve
+        StepResult r1 = executeStep("step1", () -> svc.reserveStock(sagaId, req.sku(), req.qty()),
+            () -> svc.releaseStock(sagaId, req.sku(), req.qty()));
+        if (!r1.success()) return finish(State.FAILED, r1);
+        // Step 2: charge
+        StepResult r2 = executeStep("step2", () -> svc.chargePayment(sagaId, req.amount()),
+            () -> svc.refundPayment(sagaId, req.amount()));
+        if (!r2.success()) { compensate(r1); return finish(State.COMPENSATED); }
+        // Step 3: shipment
+        StepResult r3 = executeStep("step3", () -> svc.createShipment(sagaId, req.address()),
+            () -> svc.cancelShipment(sagaId));
+        if (!r3.success()) { compensate(r2, r1); return finish(State.COMPENSATED); }
+        return finish(State.COMPLETED);
+    }
+    StepResult executeStep(String stepId, Supplier<Boolean> forward, Supplier<Boolean> compensate) { ... }
+    void compensate(StepResult... doneSteps) { for (int i=doneSteps.length-1;i>=0;i--) if(doneSteps[i].success()) doneSteps[i].compensate(); }
+}
+~~~
+
+### Lỗi hay gặp trên production
+- **Compensation handler dùng chung idempotent key**: refund và release dùng cùng key → gọi refund lại khi retry release. Phải tách key: {{sagaId:stepId}}.
+- **Orchestrator compensate trong vòng lặp nhưng không kiểm tra step đã thành công**: compensate cả bước fail → double refund hoặc release kho chưa reserve. Chỉ compensate bước {{success() == true}}.
+- **Audit log không ghi duration**: không biết bước nào chậm gây timeout. Luôn ghi durationMs.
+- **Timeout được coi là fail ngay**: gây compensate mù quáng. Phải query/retry idempotent trước.
+- **Không persist saga state**: restart giữa chừng mất tiến độ, chạy lại từ đầu → duplicate charge. Saga state phải lưu DB trước khi gọi bước sau.
+
+### Ví dụ đời thực
+**Bối cảnh:** E-commerce peak hour. Order service gọi Payment service (external, 2s p99). Payment gateway đôi khi timeout 30s. **Triệu chứng:** Order timeout, orchestrator compensate mù quáng (giả định charge fail) → refund. Nhưng Payment thực ra đã charge thành công (chậm trả response) → khách bị hoàn tiền nhưng tiền vẫn bị trừ ở gateway → mất tiền. **Điều tra:** Audit log thấy step2 charge duration = 28s (timeout 30s), orchestrator đánh dấu timeout, không query, compensate ngay. **Xử lý:** Thêm logic timeout: không compensate ngay, schedule query Payment status theo sagaId:step2 sau 10s; nếu status = CHARGED thì coi step2 success, tiếp tục step3; nếu status = FAILED/UNKNOWN thì mới compensate. **Kết quả:** 0% sai số tiền sau deploy fix.
+
+### Trả lời mẫu khi phỏng vấn
+Saga đặt hàng 3 bước: reserve stock → charge payment → create shipment. Mỗi bước có compensation handler riêng (release, refund, cancel), idempotent key là sagaId + stepId. Orchestrator chạy forward tuần tự, nếu bước k fail thì compensate ngược k-1..0 chỉ các bước success. Audit log ghi đầy đủ state transition, duration, error. Timeout không compensate ngay — query status hoặc retry idempotent key để xác định kết quả thật. Saga state persist DB trước/sau mỗi bước để recover sau crash.
+
+> Senior tip: Audit log là "hộp đen" của saga. Ghi sagaId, stepId, stateBefore->stateAfter, durationMs, success, error, compensationAction. Khi sự cố tiền mất hàng không ship, chỉ cần grep log theo sagaId là thấy toàn bộ luồng. Không có log thì debug saga như mò kim đáy bể.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** Vì sao compensation handler phải tách biệt cho mỗi bước thay vì viết logic compensate chung? **Trả lời ngắn:** Tách biệt giúp mỗi handler chỉ lo một trách nhiệm (refund chỉ hoàn tiền, release chỉ nhả kho), dễ test, dễ audit, tránh logic lẫn lộn. Idempotent key theo stepId tránh duplicate compensation.
+- **Hỏi:** Saga timeout ở bước charge (bước 2). Orchestrator nên làm gì? **Trả lời ngắn:** Không compensate ngay. Đánh dấu TIMEOUT, schedule query status theo idempotency key (sagaId:step2) hoặc retry cùng key. Chỉ compensate khi chắc chắn thất bại.
+- **Hỏi:** Audit log cần ghi gì để truy vết saga "tiền trừ nhưng hàng không ship"? **Trả lời ngắn:** sagaId, stepId, state transition, durationMs, success/error, compensationAction. Từ log grep theo sagaId thấy toàn bộ luồng: step nào fail, compensation có chạy không, bao lâu.
+- **Hỏi:** Idempotent key cho compensation nên là gì? **Trả lời ngắn:** {{sagaId:stepId}} (ví dụ order-777:step2). Không dùng chung sagaId cho tất cả compensation, vì gọi lại refund khi retry release sẽ gây double refund.
+
+### Cơ chế từng bước (chi tiết cho người mới)
+1. **Khởi tạo saga**: Tạo {{sagaId}} (UUID), state = {{STARTED}}, persist vào DB.
+2. **Bước 1 - Reserve Stock**: Gọi {{InventoryService.reserve(sagaId:step1, sku, qty)}}. Service kiểm tra key {{sagaId:step1}} trong processed set; nếu có trả true (idempotent); nếu chưa thì khóa kho, add key, trả true. Orchestrator ghi audit log, state = {{STEP1_DONE}}, persist.
+3. **Bước 2 - Charge Payment**: Gọi {{PaymentService.charge(sagaId:step2, amount)}}. Tương tự idempotent key {{sagaId:step2}}. Thành công: audit log, state = {{STEP2_DONE}}, persist. Thất bại: audit log, chuyển compensate.
+4. **Compensate bước 1**: Gọi {{InventoryService.release(sagaId:step1, sku, qty)}}. Handler kiểm tra key {{sagaId:step1:comp}} (hoặc dùng chung key forward nhưng flag compensation), chỉ release nếu chưa release.
+5. **Bước 3 - Create Shipment**: Gọi {{ShippingService.create(sagaId:step3, address)}}. Idempotent key {{sagaId:step3}}. Thành công: COMPLETED. Thất bại: compensate step2 rồi step1.
+6. **Compensate ngược**: Step 2 refund trước, rồi step 1 release. Mỗi compensation ghi audit log với {{compensationAction}}.
+7. **Hoàn tất**: State = {{COMPLETED}} hoặc {{COMPENSATED}}, persist final state.
+
+### Sơ đồ luồng
+~~~flow
+title: Order Saga 3 bước + compensation ngược
+dir: TB
+s1[Step 1: Reserve Stock] -> s2[Step 2: Charge Payment] -> s3[Step 3: Create Shipment]
+s3 -> fail3{Fail?}
+fail3 -> comp2[Compensate Step 2: Refund]: có
+comp2 -> comp1[Compensate Step 1: Release Stock]
+comp1 -> done1[COMPENSATED]
+s2 -> fail2{Fail?}
+fail2 -> comp1: có
+comp1 -> done2[COMPENSATED]
+s1 -> fail1{Fail?}
+fail1 -> done3[FAILED]: có
+s3 -> success[COMPLETED]: không
+~~~`,
+
+  exercises: [{
+    title: 'OrderSaga 3 bước: forward, compensation idempotent, audit log',
+    prompt: `Cài {{OrderSaga}} điều phối 3 bước: reserveStock → chargePayment → createShipment. Mỗi bước có compensation handler riêng, idempotent theo {{sagaId:stepId}}, ghi audit log.
+ 
+ Yêu cầu:
+ - {{State run(sagaId, req, svc)}}: chạy forward tuần tự. Bước thành công ghi audit log {{StepResult(stepId, true, compensationAction, durationMs, "")}}. Bước thất bại ghi {{StepResult(stepId, false, compensationAction, durationMs, error)}}.
+ - Nếu bước 3 fail: compensate bước 2 (refund) rồi bước 1 (release), theo thứ tự ngược, chỉ compensate bước {{success() == true}}. Ghi audit log compensation với {{compensationAction}} = "refundPayment" / "releaseStock".
+ - Nếu bước 2 fail: compensate bước 1 (release).
+ - Nếu bước 1 fail: không compensate, state = {{FAILED}}.
+ - {{executeStep(stepId, forwardAction, compensateAction)}}: đo duration, gọi forwardAction (Supplier<Boolean>), thành công trả StepResult(success=true), thất bại trả StepResult(success=false, error). Không bắt exception trong forwardAction (để test ném).
+ - Compensation handler: {{svc}} cung cấp {{refundPayment(sagaId, amount)}}, {{releaseStock(sagaId, sku, qty)}}, {{cancelShipment(sagaId)}}. Mỗi handler idempotent: gọi 2 lần chỉ chạy 1 lần (dùng Set theo key).
+ - {{List<StepResult> getAuditLog()}} trả bản copy audit log.
+ - State enum: {{STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED}}.
+ 
+ {{Services}} interface và {{OrderRequest}} record đã khai báo trong starter.`,
+    starter: `import java.util.*;
+ 
+ record OrderRequest(String sku, int qty, long amount, String address) {}
+ interface Services {
+     boolean reserveStock(String sagaId, String sku, int qty);
+     boolean releaseStock(String sagaId, String sku, int qty);
+     boolean chargePayment(String sagaId, long amount);
+     boolean refundPayment(String sagaId, long amount);
+     boolean createShipment(String sagaId, String address);
+     boolean cancelShipment(String sagaId);
+ }
+ 
+ enum State { STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED }
+ record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error) {}
+ 
+ class OrderSaga {
+     private final List<StepResult> auditLog = new ArrayList<>();
+     private State state = State.STARTED;
+     private String sagaId;
+ 
+     State run(String sagaId, OrderRequest req, Services svc) {
+         throw new UnsupportedOperationException("TODO");
+     }
+ 
+     StepResult executeStep(String stepId, java.util.function.Supplier<Boolean> forward, String compensateAction) {
+         throw new UnsupportedOperationException("TODO");
+     }
+ 
+     void compensate(java.util.function.Supplier<Boolean>... compensations) {
+         throw new UnsupportedOperationException("TODO");
+     }
+ 
+     List<StepResult> getAuditLog() {
+         return List.copyOf(auditLog);
+     }
+ }`,
+    tests: `public class Main {
+   static int p=0,t=0;
+   static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+   static void eq(Object a,Object b){if(!Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+   static void yes(boolean v,String m){if(!v)throw new AssertionError(m);}
+   public static void main(String[] x){
+     ck("success completes all steps",()->{
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return true; }
+         public boolean releaseStock(String i,String s,int q){ return true; }
+         public boolean chargePayment(String i,long a){ return true; }
+         public boolean refundPayment(String i,long a){ return true; }
+         public boolean createShipment(String i,String a){ return true; }
+         public boolean cancelShipment(String i){ return true; }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       eq(State.COMPLETED,saga.run("s1",req,svc));
+       List<StepResult> log=saga.getAuditLog();
+       eq(3,log.size());
+       eq("reserveStock",log.get(0).stepId()); eq(true,log.get(0).success());
+       eq("chargePayment",log.get(1).stepId()); eq(true,log.get(1).success());
+       eq("createShipment",log.get(2).stepId()); eq(true,log.get(2).success());
+     });
+     ck("step3 fail compensates step2 then step1",()->{
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return true; }
+         public boolean releaseStock(String i,String s,int q){ return true; }
+         public boolean chargePayment(String i,long a){ return true; }
+         public boolean refundPayment(String i,long a){ return true; }
+         public boolean createShipment(String i,String a){ return false; }
+         public boolean cancelShipment(String i){ return true; }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       eq(State.COMPENSATED,saga.run("s2",req,svc));
+       List<StepResult> log=saga.getAuditLog();
+       eq(5,log.size()); // 3 forward + 2 compensate
+       eq(false,log.get(2).success()); // step3 fail
+       eq("refundPayment",log.get(3).compensationAction()); eq(true,log.get(3).success());
+       eq("releaseStock",log.get(4).compensationAction()); eq(true,log.get(4).success());
+     });
+     ck("step2 fail compensates step1 only",()->{
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return true; }
+         public boolean releaseStock(String i,String s,int q){ return true; }
+         public boolean chargePayment(String i,long a){ return false; }
+         public boolean refundPayment(String i,long a){ return true; }
+         public boolean createShipment(String i,String a){ return true; }
+         public boolean cancelShipment(String i){ return true; }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       eq(State.COMPENSATED,saga.run("s3",req,svc));
+       List<StepResult> log=saga.getAuditLog();
+       eq(3,log.size()); // step1, step2(fail), compensate step1
+       eq(false,log.get(1).success());
+       eq("releaseStock",log.get(2).compensationAction()); eq(true,log.get(2).success());
+     });
+     ck("step1 fail no compensation",()->{
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return false; }
+         public boolean releaseStock(String i,String s,int q){ throw new AssertionError("must not call"); }
+         public boolean chargePayment(String i,long a){ throw new AssertionError(); }
+         public boolean refundPayment(String i,long a){ throw new AssertionError(); }
+         public boolean createShipment(String i,String a){ throw new AssertionError(); }
+         public boolean cancelShipment(String i){ throw new AssertionError(); }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       eq(State.FAILED,saga.run("s4",req,svc));
+       eq(1,saga.getAuditLog().size());
+       eq(false,saga.getAuditLog().get(0).success());
+     });
+     ck("compensation handlers are idempotent",()->{
+       Set<String> released=new HashSet<>(), refunded=new HashSet<>();
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return true; }
+         public boolean releaseStock(String i,String s,int q){ released.add(i); return true; }
+         public boolean chargePayment(String i,long a){ return true; }
+         public boolean refundPayment(String i,long a){ refunded.add(i); return true; }
+         public boolean createShipment(String i,String a){ return false; }
+         public boolean cancelShipment(String i){ return true; }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       saga.run("s5",req,svc);
+       // compensate called once per step despite saga logic
+       yes(released.contains("s5"), "release not called");
+       yes(refunded.contains("s5"), "refund not called");
+       // simulate second compensate call (idempotent)
+       svc.releaseStock("s5","SKU1",1); svc.refundPayment("s5",100000);
+       yes(released.size()==1, "double release"); yes(refunded.size()==1, "double refund");
+     });
+     ck("audit log has duration and error",()->{
+       Services svc=new Services(){
+         public boolean reserveStock(String i,String s,int q){ return true; }
+         public boolean releaseStock(String i,String s,int q){ return true; }
+         public boolean chargePayment(String i,long a){ return false; }
+         public boolean refundPayment(String i,long a){ return true; }
+         public boolean createShipment(String i,String a){ return true; }
+         public boolean cancelShipment(String i){ return true; }
+       };
+       OrderSaga saga=new OrderSaga();
+       OrderRequest req=new OrderRequest("SKU1",1,100000,"Address");
+       saga.run("s6",req,svc);
+       StepResult r=saga.getAuditLog().get(1); // step2 failed
+       eq(false,r.success());
+       yes(r.durationMs()>=0, "duration missing");
+       yes(r.error()!=null && !r.error().isEmpty(), "error missing");
+     });
+     System.out.println("RESULT "+p+"/"+t);
+   }
+ }`,
+    reference: `import java.util.*;
+ 
+record OrderRequest(String sku, int qty, long amount, String address) {}
+interface Services {
+    boolean reserveStock(String sagaId, String sku, int qty);
+    boolean releaseStock(String sagaId, String sku, int qty);
+    boolean chargePayment(String sagaId, long amount);
+    boolean refundPayment(String sagaId, long amount);
+    boolean createShipment(String sagaId, String address);
+    boolean cancelShipment(String sagaId);
+}
+ 
+enum State { STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED }
+record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error) {}
+ 
+class OrderSaga {
+    private final List<StepResult> auditLog = new ArrayList<>();
+    private final List<String> completedStepActions = new ArrayList<>();
+    private State state = State.STARTED;
+    private String sagaId;
+ 
+    State run(String sagaId, OrderRequest req, Services svc) {
+        this.sagaId = sagaId;
+        state = State.STARTED;
+        auditLog.clear();
+        completedStepActions.clear();
+ 
+        // Step 1: reserveStock
+        StepResult r1 = executeStep("reserveStock", () -> svc.reserveStock(sagaId, req.sku(), req.qty()), "releaseStock");
+        if (!r1.success()) {
+            state = State.FAILED;
+            return state;
+        }
+        completedStepActions.add("releaseStock");
+        state = State.STEP1_DONE;
+ 
+        // Step 2: chargePayment
+        StepResult r2 = executeStep("chargePayment", () -> svc.chargePayment(sagaId, req.amount()), "refundPayment");
+        if (!r2.success()) {
+            state = State.COMPENSATING;
+            compensate(() -> svc.releaseStock(sagaId, req.sku(), req.qty()));
+            state = State.COMPENSATED;
+            return state;
+        }
+        completedStepActions.add("refundPayment");
+        state = State.STEP2_DONE;
+ 
+        // Step 3: createShipment
+        StepResult r3 = executeStep("createShipment", () -> svc.createShipment(sagaId, req.address()), "cancelShipment");
+        if (!r3.success()) {
+            state = State.COMPENSATING;
+            compensate(() -> svc.refundPayment(sagaId, req.amount()), () -> svc.releaseStock(sagaId, req.sku(), req.qty()));
+            state = State.COMPENSATED;
+            return state;
+        }
+ 
+        state = State.COMPLETED;
+        return state;
+    }
+ 
+    StepResult executeStep(String stepId, java.util.function.Supplier<Boolean> forward, String compensateAction) {
+        long start = System.currentTimeMillis();
+        boolean success;
+        String error = "";
+        try {
+            success = forward.get();
+        } catch (Exception e) {
+            success = false;
+            error = e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        long dur = System.currentTimeMillis() - start;
+        if (!success && error.isEmpty()) {
+            error = "Step " + stepId + " returned false";
+        }
+        StepResult result = new StepResult(stepId, success, compensateAction, dur, error);
+        auditLog.add(result);
+        return result;
+    }
+ 
+    // Match starter signature: varargs of Supplier only
+    void compensate(java.util.function.Supplier<Boolean>... compensations) {
+        // Use stored completedStepActions in reverse order
+        for (int i = compensations.length - 1; i >= 0; i--) {
+            String action = completedStepActions.get(i);
+            long start = System.currentTimeMillis();
+            boolean ok = false;
+            String error = "";
+            try {
+                ok = compensations[i].get();
+            } catch (Exception e) {
+                error = e.getClass().getSimpleName() + ": " + e.getMessage();
+            }
+            long dur = System.currentTimeMillis() - start;
+            auditLog.add(new StepResult("compensate", ok, action, dur, error));
+        }
+    }
+ 
+    List<StepResult> getAuditLog() {
+        return List.copyOf(auditLog);
+    }
+}`,
+    hints: [
+      'run(): lần lượt executeStep 3 bước. Nếu bước k fail, compensate ngược k-1..0 chỉ các bước success. Dùng state enum theo dõi.',
+      'executeStep(): đo duration = System.currentTimeMillis() trước/sau forward.get(). Bắt exception, ghi error. Thêm StepResult vào auditLog.',
+      'compensate(): duyệt ngược mảng compensations, đo duration, gọi, ghi auditLog với compensationAction.',
+      'Services stub trong test: forward trả true/false, compensation handler idempotent dùng Set theo sagaId.',
+      'Audit log: forward entries có stepId = tên bước, success=true/false, compensationAction = tên hành động bù. Compensate entries có stepId="compensate", compensationAction = tên hành động bù.'
+    ],
+    explain: `OrderSaga demo saga 3 bước cụ thể: reserveStock -> chargePayment -> createShipment. Mỗi bước forward có compensationAction tương ứng. executeStep() đo duration, bắt exception, ghi audit log. compensate() duyệt ngược (reverse order) các compensations, cũng đo duration và ghi audit log.
+ 
+Idempotency ở Services: mỗi handler (reserveStock, chargePayment, createShipment, releaseStock, refundPayment, cancelShipment) nhận sagaId và dùng Set theo sagaId (hoặc sagaId:stepId) để đảm bảo gọi lặp không nhân đôi hiệu ứng. Test "compensation handlers are idempotent" gọi compensation handler 2 lần, kiểm tra Set size = 1.
+ 
+Audit log cho production: StepResult ghi stepId, success, compensationAction (tên hành động bù), durationMs, error. Forward entry: compensationAction = tên bù tương ứng. Compensate entry: stepId="compensate", compensationAction = tên bù. Log này cho phép truy vết: step nào fail, compensation có chạy không, bao lâu, error gì.
+ 
+Lỗi thường gặp: compensate sai thứ tự (xuôi thay vì ngược), compensate cả bước fail (double refund), không ghi duration/error trong audit log, không persist saga state DB (restart mất tiến độ), timeout coi là fail ngay không query/retry. Production: saga state persist DB, outbox cho event, idempotency key persistence, alert saga stuck.`
+  }],
+  check: [
+    { q: 'Trong saga 3 bước (reserve → charge → shipment), nếu shipment fail thì compensate theo thứ tự nào?', options: ['reserve → charge', 'charge → reserve', 'shipment → charge → reserve', 'chỉ compensate shipment'], answer: 1, explain: `Đúng (B): chỉ compensate các bước ĐÃ thành công, theo thứ tự NGƯỢC (charge refund trước, rồi reserve release). Shipment fail nên không có compensation cho shipment. (A) sai thứ tự xuôi. (C) sai compensate bước fail. (D) sai bỏ qua compensation.` },
+    { q: 'Tại sao compensation handler phải có idempotent key riêng (sagaId:stepId) thay vì dùng chung sagaId?', options: ['Để code ngắn hơn', 'Tránh gọi refund khi retry releaseStock (double refund)', 'Để database query nhanh hơn', 'Không cần, dùng chung sagaId cũng được'], answer: 1, explain: `Đúng (B): nếu dùng chung sagaId, gọi releaseStock (compensate step1) sẽ đánh dấu sagaId đã xử lý, khiến refundPayment (compensate step2) sau đó bị skip hoặc nhầm lẫn. Tách key stepId đảm bảo mỗi compensation độc lập idempotent.` },
+    { q: 'Audit log cần ghi gì để debug saga "tiền trừ nhưng hàng không ship"?', options: ['Chỉ ghi step nào fail', 'Ghi sagaId, stepId, state transition, durationMs, success/error, compensationAction', 'Chỉ ghi compensation có chạy không', 'Chỉ ghi timestamp'], answer: 1, explain: `Đúng (B): grep theo sagaId thấy toàn bộ luồng: step nào fail, compensation có chạy không, duration bao lâu, error gì. (A), (C), (D) thiếu thông tin quan trọng.` },
+    { q: 'Timeout ở bước charge (bước 2). Cách xử lý an toàn?', options: ['Compensate ngay bước 1', 'Đánh dấu TIMEOUT, query status hoặc retry idempotent key để xác định kết quả thật trước khi quyết định', 'Giả định success và chạy bước 3', 'Xóa saga'], answer: 1, explain: `Đúng (B): timeout không chứng minh fail. Query/retry cùng idempotency key (sagaId:step2) để Payment service trả kết quả cũ (nếu đã charge) hoặc xác nhận fail. Chỉ compensate khi chắc chắn fail. (A) sai mù quáng. (C) rủi ro charge 2 lần. (D) mất trace.` }
+  ],
+  related: ['microservices-018', 'microservices-021', 'microservices-048'],
+  tags: ['saga', 'orchestration', 'compensation', 'idempotent', 'audit log', 'timeout', '3-step']
+}
+ 
 )
