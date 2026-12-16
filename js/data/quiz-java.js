@@ -15922,5 +15922,834 @@ JMM có quy tắc đặc biệt cho {{final}} field:
 - **D) một luồng thì không resize**: sai — resize phụ thuộc số phần tử so với sức chứa, không liên quan số luồng; vòng lặp một luồng vẫn kích hoạt đủ các đợt copy.
 
 > Senior tip: biết trước số dòng sẽ nạp thì khai báo sức chứa ngay từ đầu — {{new ArrayList<>(1_000_000)}} — để không phải trả chi phí copy lặp lại và không giữ hai bản mảng song song trong đợt resize cuối. Đây là cùng nguyên tắc với pre-size HashMap, chỉ khác là ở ArrayList bạn nhìn thấy pause trực tiếp trong GC log.`
+},
+{
+  id: 'qz-concurrency-126', topic: 'concurrency', level: 'senior',
+  q: `Service chạy trên máy 4 vCPU. Mỗi request tốn 20 ms tính CPU rồi gọi API ngoài làm block thread 200 ms. Bạn dùng ExecutorService cố định và muốn CPU luôn được tận dụng mà không tạo quá nhiều thread chờ I/O. Theo công thức dimensioning pool (số core nhân với 1 cộng tỷ lệ thời gian chờ I/O trên thời gian tính), số thread nên đặt khoảng bao nhiêu?`,
+  options: [
+    `4 threads (bằng số core, bỏ qua thời gian chờ I/O)`,
+    `44 threads (4 x (1 + 200/20))`,
+    `200 threads (mỗi request một thread)`,
+    `1 thread (chạy tuần tự, an toàn nhất)`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 44 threads (4 x (1 + 200/20)).**
+
+### Vì sao đúng
+Công thức dimensioning pool từ Java Concurrency in Practice: số thread = số core × (1 + W/C), với W/C là tỷ lệ thời gian chờ I/O trên thời gian tính. Ở đây W/C = 200/20 = 10, nên số thread = 4 × (1 + 10) = 44. Ý tưởng: mỗi core cần đủ thread để khi một thread block chờ I/O thì thread khác vẫn giữ core bận tính toán, tránh để CPU idle vì thiếu thread sẵn sàng.
+
+### Vì sao mỗi phương án sai
+- **4 threads (bằng số core)**: chỉ đúng nếu toàn bộ công việc là CPU-bound không block. Với I/O 200 ms, 4 thread sẽ block sớm, CPU thường idle chờ thread mới.
+- **200 threads (mỗi request một thread)**: tạo quá nhiều thread so với 4 core, chi phí context switch và bộ nhớ stack cao, không tăng throughput mà còn làm hệ thống nặng hơn.
+- **1 thread**: toàn bộ request chạy tuần tự, throughput cực thấp, chả tận dụng được 4 core.
+
+> Senior tip: công thức này chỉ là điểm khởi đầu. Trong production hãy theo dõi số thread active, độ dài queue, latency và task bị từ chối qua Micrometer/JMX, rồi điều chỉnh. Nếu workload chủ yếu I/O và có rất nhiều request cùng lúc, hãy cân nhắc giải pháp khác thay vì dimension pool platform thread quá lớn.`
+},
+{
+  id: 'qz-concurrency-127', topic: 'concurrency', level: 'senior',
+  q: `Bạn xử lý lỗi của CompletableFuture với ba toán tử: exceptionally, handle, whenComplete. Phát biểu nào đúng về sự khác biệt?`,
+  options: [
+    `exceptionally chỉ được gọi khi stage trước lỗi và biến lỗi thành giá trị trả về; handle nhận cả giá trị thành công lẫn exception; whenComplete nhận cả hai nhưng không thể thay đổi kết quả (kiểu CompletableFuture<Void>)`,
+    `exceptionally được gọi cả khi stage trước thành công lẫn lỗi`,
+    `handle chỉ được gọi khi stage trước ném exception`,
+    `whenComplete có thể trả về giá trị khác để thay đổi kết quả cuối cùng`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: exceptionally chỉ khi lỗi, handle cả hai, whenComplete không thay đổi kết quả.**
+
+### Vì sao đúng
+- {{exceptionally(Function<Throwable, ?>)}}: chỉ chạy khi stage trước **thất bại**, nhận exception, trả về giá trị thay thế, chuỗi tiếp theo hoàn thành bình thường.
+- {{handle(BiFunction<T, Throwable, ?>)}}: chạy cả khi thành công (exception = null) và khi lỗi (result = null), có thể biến đổi kết quả.
+- {{whenComplete(BiConsumer<T, Throwable>)}}: chạy cả hai trường hợp nhưng **không thể thay đổi** kết quả, kiểu trả về là CompletableFuture<Void>, dùng cho side effect như ghi log.
+
+### Vì sao mỗi phương án sai
+- **exceptionally chạy cả khi thành công lẫn lỗi**: sai, nó chỉ kích hoạt khi stage trước lỗi; nếu thành công thì bị bỏ qua.
+- **handle chỉ khi lỗi**: sai, handle chạy cả hai nhánh, khác biệt là exceptionally chỉ chạy khi lỗi.
+- **whenComplete thay đổi kết quả**: sai, whenComplete không có giá trị trả về ảnh hưởng đến future, dùng để thực hiện hành động phụ.
+
+> Senior tip: dùng {{exceptionally}} khi cần giá trị thay thế khi lỗi, {{handle}} khi muốn biến đổi dựa trên kết quả hay lỗi, {{whenComplete}} khi chỉ cần side effect (log, đo lường). Không gọi {{get()}}/{{join()}} chặn thread trong các toán tử này.`
+},
+{
+  id: 'qz-concurrency-128', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Theo Java Memory Model, những hành động nào thiết lập quan hệ happens-before (do đó hành động sau chắc chắn thấy ghi trước đó) không cần volatile thêm? (Chọn 3)`,
+  options: [
+    `Ghi vào biến volatile happens-before mọi đọc biến đó sau đó, và các ghi trước đó trong cùng thread ghi cũng hiển thị với thread đọc`,
+    `thread.start() happens-before mọi hành động trong thread mới được khởi động`,
+    `Mọi hành động trong thread t happens-before việc thread.join() trả về`,
+    `ThreadLocal thiết ở thread A thì thread B đọc thấy ngay`,
+    `Ghi vào ArrayList không đồng bộ thì thread khác chắc chắn thấy giá trị mới`,
+    `volatile đảm bảo atomicity cho count++ nên không cần synchronized`
+  ],
+  answer: [0, 1, 2],
+  explain: `**Đáp án đúng: ghi volatile, thread.start, thread.join.**
+
+### Vì sao đúng
+Java Memory Model định nghĩa các cạnh happens-before cố định:
+- Ghi volatile biến X happens-before mọi đọc X sau đó; do đó mọi ghi trước đó trong thread ghi (dù không volatile) cũng hiển thị với thread đọc sau khi nó thấy giá trị volatile mới.
+- {{thread.start()}} happens-before mọi hành động trong thread mới: thread mới thấy mọi thứ thread gốc đã làm trước khi start.
+- Mọi hành động trong thread t happens-before khi {{thread.join()}} trả về: thread gọi join chắc chắn thấy kết quả của t.
+
+### Vì sao mỗi phương án sai
+- **ThreadLocal thiết ở thread A thì thread B đọc thấy ngay**: sai. ThreadLocal là lưu trữ riêng từng thread, thread B không nhìn thấy bản của thread A.
+- **Ghi ArrayList không đồng bộ thì thread khác chắc thấy**: sai. ArrayList không đồng bộ hóa, không có happens-before giữa các thread, thấy hay không thấy tuỳ JVM/CPU.
+- **volatile đảm bảo atomicity cho {{count++}}**: sai. volatile chỉ đảm bảo visibility, {{count++}} vẫn là đọc-cộng-ghi không nguyên tử, bị lost update khi nhiều thread cùng tăng.
+
+> Senior tip: các cạnh happens-before hay dùng khác: unlock qua lock cùng monitor, task hoàn tất qua Future.get() trả về, CountDownLatch.countDown() đạt 0 qua await() trả về, put vào BlockingQueue qua take() trả về. Code dùng các công cụ này không cần thêm volatile cho dữ liệu đi kèm.`
+},
+{
+  id: 'qz-concurrency-129', topic: 'concurrency', level: 'mid',
+  q: `Thread A ghi data = 42 rồi ghi ready = true (biến volatile). Thread B đọc ready, nếu thấy true thì in data. Bạn có chắc B in 42 không?`,
+  options: [
+    `Có, chắc chắn in 42: ghi biến volatile ready=true tạo happens-before với đọc ready thấy true, bao gồm mọi ghi trước đó (data=42) trong thread A`,
+    `Có thể in 0 vì data không phải biến volatile`,
+    `Chắc chắn chỉ nếu thêm synchronized xung quanh data`,
+    `Phụ thuộc kiến trúc x86 hay ARM, không chắc trên máy nào`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: có, chắc chắn in 42.**
+
+### Vì sao đúng
+Ghi biến volatile ready = true trong thread A happens-before mọi đọc ready sau đó trong thread B. Khi B thấy ready == true, JMM bảo đảm mọi giá trị được ghi trong A trước lệnh ghi volatile (bao gồm data = 42) đều hiển thị với B. Đây là pattern volatile flag chuẩn để publish an toàn dữ liệu không volatile đi kèm.
+
+### Vì sao mỗi phương án sai
+- **Có thể in 0 vì data không phải biến volatile**: sai. Việc data không volatile không quan trọng; quan trọng là có happens-before qua biến volatile ready, nó "kéo theo" mọi ghi trước đó trong thread A.
+- **Chắc chắn chỉ nếu thêm synchronized**: sai. biến volatile flag đã đủ cho pattern publish này; synchronized là phương án khác, không bắt buộc.
+- **Phụ thuộc kiến trúc x86 hay ARM**: sai. JMM là đặc tả độc lập phần cứng; JVM chèn memory barrier phù hợp để giữ đúng đảm bảo trên mọi kiến trúc (x86, ARM, RISC-V).
+
+> Senior tip: pattern này chỉ an toàn khi biến flag là biến volatile và mọi ghi dữ liệu đi kèm xảy ra trước ghi flag. Nếu có nhiều flag hoặc dữ liệu được ghi sau flag, hãy dùng AtomicReference hoặc biến volatile tham chiếu tới đối tượng immutable (copy-on-write) thay vì nhiều biến volatile riêng lẻ.`
+},
+{
+  id: 'qz-concurrency-130', topic: 'concurrency', level: 'mid', multi: true,
+  q: `ScheduledExecutorService.scheduleAtFixedRate và scheduleWithFixedDelay, task chạy 1200 ms, period 1000 ms. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `scheduleAtFixedRate lên lịch lần sau cách 1000 ms từ thời điểm bắt đầu lần trước`,
+    `scheduleWithFixedDelay lên lịch lần sau cách 1000 ms từ thời điểm kết thúc lần trước`,
+    `scheduleAtFixedRate tự bỏ qua lần chạy nếu task chưa kịp xong đến lúc đến giờ`,
+    `scheduleWithFixedDelay có thể gây các lần chạy dicht nhau (bunching) khi task dài`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: fixedRate tính từ thời điểm bắt đầu; fixedDelay tính từ thời điểm kết thúc.**
+
+### Vì sao đúng
+- {{scheduleAtFixedRate(task, initialDelay, period, unit)}}: lần kế tiếp được lên lịch period sau khi lần trước bắt đầu. Nếu task chạy 1200 ms lớn hơn period 1000 ms, lần 2 được lên lịch t=1000 nhưng task 1 vẫn chạy đến t=1200, nên lần 2 bị đẩy đến t=1200 (bunching), các lần chạy sau có thể sát nhau.
+- {{scheduleWithFixedDelay(task, initialDelay, delay, unit)}}: lần kế tiếp được lên lịch delay sau khi lần trước kết thúc (trả về). Với task 1200 ms, lần 2 bắt đầu sớm nhất t=2200, không bao giờ bunching.
+
+### Vì sao mỗi phương án sai
+- **scheduleAtFixedRate tự bỏ qua lần chạy**: sai, nó không bỏ qua; khi task vẫn chạy thì lần sau bị hoãn (bunching) thay vì bỏ qua.
+- **scheduleWithFixedDelay gây bunching**: sai, fixedDelay luôn chờ task xong rồi mới đếm delay, nên không bao giờ bunching.
+
+> Senior tip: dùng fixedRate khi cần thực hiện đúng theo lịch (ví dụ gửi heartbeat mỗi giây) và chấp nhận rủi ro bunching; dùng fixedDelay khi cần khoảng cách cố định giữa hai lần chạy (ví dụ poll queue) để tránh nhiều lần chạy sát nhau sau một task chậm. Nếu task chạy dài hơn period liên tục, hãy xem xét giảm tần suất hoặc tăng tài nguyên.`
+},
+{
+  id: 'qz-concurrency-131', topic: 'concurrency', level: 'senior',
+  q: `Batch job có N worker, số worker có thể thay đổi giữa các pha (mới tham gia hoặc rời đi). Bạn cần cho tất cả worker đạt điểm hẹn rồi mới bắt đầu pha tiếp theo, và công cụ phải tái sử dụng được cho nhiều pha. Công cụ nào phù hợp nhất?`,
+  options: [
+    `CountDownLatch`,
+    `CyclicBarrier`,
+    `Phaser`,
+    `Exchanger`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Phaser.**
+
+### Vì sao đúng
+Phaser là công cụ đồng bộ hóa mức cao, có thể tái sử dụng, cho phép số parties thay đổi động qua register() và arriveAndDeregister(). Mỗi pha: worker gọi arriveAndAdvance() (điểm hẹn), khi đủ parties hiện tại thì pha mới bắt đầu và phaser tự reset. Phù hợp batch job có số worker linh hoạt.
+
+### Vì sao mỗi phương án sai
+- **CountDownLatch**: dùng một lần, count về 0 không reset được; cần lượt mới phải tạo latch mới.
+- **CyclicBarrier**: số parties cố định khi tạo, không thích hợp khi worker tham gia thay đổi giữa các pha.
+- **Exchanger**: chỉ được để hoán đổi dữ liệu giữa hai thread, không phù hợp cho nhiều thread đạt điểm hẹn.
+
+> Senior tip: luôn dùng phiên bản có thể bị interrupt hoặc có timeout trong production; một worker chết làm toàn bộ pha treo mãi (phaser chuyển về terminated nếu có exception). Tương tự CyclicBarrier, tránh gọi I/O chặn trong điểm hẹn.`
+},
+{
+  id: 'qz-concurrency-132', topic: 'concurrency', level: 'mid',
+  q: `Thread pool dùng ThreadLocal để lưu ngữ cảnh user của mỗi request. Task A đặt ThreadLocal, task B sử dụng lại cùng thread pool thread mà không xóa. Điều gì có thể xảy ra?`,
+  options: [
+    `ThreadLocal tự xóa khi task kết thúc, task B không thấy gì`,
+    `Task B đọc được giá trị cũ (stale) của task A trên cùng thread, gây lộ ngữ cảnh giữa các request`,
+    `ThreadLocal chỉ hoạt động với virtual thread`,
+    `Dùng ThreadLocal luôn nhanh hơn synchronized nên không cần lo`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: task B đọc được giá trị cũ (stale) của task A.**
+
+### Vì sao đúng
+ThreadLocal lưu giá trị riêng cho mỗi thread, không phải cho mỗi task. Thread pool thread được sử dụng lại cho nhiều task. Nếu task A đặt giá trị vào ThreadLocal nhưng không xóa, task B chạy tiếp trên cùng thread sẽ đọc được giá trị cũ (stale) của task A => ngữ cảnh request trộn lẫn, có nguy cơ rò rỉ dữ liệu giữa các người dùng.
+
+### Vì sao mỗi phương án sai
+- **ThreadLocal tự xóa khi task kết thúc**: sai. ThreadLocal không liên quan đến vòng đời task, chỉ liên quan đến vòng đời thread. Giá trị tồn tại cho đến khi thread kết thúc hoặc gọi remove().
+- **ThreadLocal chỉ hoạt động với virtual thread**: sai. ThreadLocal hoạt động với cả platform thread và virtual thread.
+- **Luôn nhanh hơn synchronized**: sai. ThreadLocal không liên quan đến việc đồng bộ dữ liệu dùng chung; nó chỉ tránh chia sẻ trạng thái. Nếu dữ liệu thực sự dùng chung thì vẫn cần đồng bộ.
+
+> Senior tip: luôn gọi ThreadLocal.remove() trong khối finally sau khi sử dụng xong (hoặc dùng wrapper try-with-resources), đặc biệt với thread pool. ThreadLocal giữ tham chiếu tới đối tượng lớn sẽ gây memory leak vì thread pool thread sống lâu.`
+},
+{
+  id: 'qz-concurrency-133', topic: 'concurrency', level: 'mid',
+  q: `CompletableFuture.thenApplyAsync(fn, executor) callback chạy trên thread nào?`,
+  options: [
+    `Thread gọi thenApplyAsync`,
+    `ForkJoinPool.commonPool()`,
+    `Thread thuộc executor được truyền vào`,
+    `Luôn là main thread`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: chạy trên thread của executor được truyền vào.**
+
+### Vì sao đúng
+{{thenApplyAsync(Function, Executor)}} nhận executor rõ ràng, hàm biến đổi được gửi tới executor và chạy trên một thread của executor. Nó khác {{thenApply(fn)}} (chạy trên thread hoàn thành giai đoạn trước) và {{thenApplyAsync(fn)}} (không có executor => dùng commonPool).
+
+### Vì sao mỗi phương án sai
+- **Thread gọi thenApplyAsync**: sai, thread gọi chỉ việc giao task cho executor, không phải chạy callback.
+- **commonPool**: sai, commonPool chỉ dùng khi {{thenApplyAsync(fn)}} không truyền executor. Truyền executor rõ ràng sẽ dùng executor đó.
+- **Luôn là main thread**: sai, executor có thể dùng worker thread bất kỳ, không nhất là main.
+
+> Senior tip: nếu callback gọi I/O hoặc xử lý nặng, hãy truyền executor riêng để không block commonPool (cùng nguyên nhân gây sụt toàn bộ ứng dụng như parallelStream trên commonPool). Giữ executor này cũng nên được dimension và shutdown khi không dùng nữa.`
+},
+{
+  id: 'qz-concurrency-134', topic: 'concurrency', level: 'senior',
+  q: `CompletableFuture.cancel(true) (mayInterruptIfRunning = true). Phát biểu nào đúng?`,
+  options: [
+    `Luôn dừng ngay lập tức cả task đang chạy`,
+    `Không bao giờ dừng task đã bắt đầu`,
+    `Chỉ đánh dấu cờ interrupt; task đang chạy dừng nếu nó phản hồi interrupt, nếu bỏ qua thì chạy hết`,
+    `Hủy task và xóa kết quả đã tính xong`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: cancel(true) chỉ đánh dấu cờ interrupt; task chạy tiếp nếu nó bỏ qua interrupt.**
+
+### Vì sao đúng
+{{cancel(true)}} gửi interrupt đến thread đang chạy task (nếu đã bắt đầu) hoặc đánh dấu future hủy (nếu chưa bắt đầu). Nhưng interrupt trong Java không cưỡng chế dừng thread: nó chỉ đặt cờ interrupt hoặc ngắt các method block như {{sleep()}}, {{take()}}, {{wait()}}. Task nếu không kiểm tra cờ interrupt hoặc swallow InterruptedException thì sẽ chạy hết bất kể cancel.
+
+### Vì sao mỗi phương án sai
+- **Luôn dừng ngay lập tức cả task đang chạy**: sai, Java không có cách cưỡng chế dừng thread an toàn ({{Thread.stop()}} đã bị từ chối).
+- **Không bao giờ dừng task đã bắt đầu**: sai, nếu task phản hồi interrupt (ví dụ kiểm tra {{Thread.interrupted()}} hoặc gọi {{sleep()}}) thì nó sẽ dừng.
+- **Hủy task và xóa kết quả đã tính xong**: sai, cancel không xóa kết quả đã có; nó chỉ chặn future hoàn thành bằng giá trị mới (nếu chưa hoàn thành).
+
+> Senior tip: để cancel thực sự có tác dụng, task phải lặp kiểm tra {{Thread.currentThread().isInterrupted()}} hoặc chap nhan InterruptedException, và thoát sớm. Không bao giờ swallow InterruptedException mà không khôi phục cờ ({{Thread.currentThread().interrupt()}}).`
+},
+{
+  id: 'qz-concurrency-135', topic: 'concurrency', level: 'mid', multi: true,
+  q: `Bạn cần triển khai (1) cờ dừng thread, (2) bộ đếm request tăng bởi nhiều thread, (3) critical section phức tạp gọi DB. Công cụ nào phù hợp? (Chọn 2)`,
+  options: [
+    `volatile boolean đủ cho cờ dừng (ghi-volatile HB đọc-volatile), nhưng không đủ cho bộ đếm tăng (đọc-cộng-ghi không nguyên tử)`,
+    `AtomicInteger.incrementAndGet() nguyên tử cho bộ đếm đơn, nhẹ hơn synchronized khi ít tranh chấp`,
+    `synchronized là cách duy nhất cho bộ đếm vì AtomicInteger không có visibility`,
+    `volatile int count; count++ là nguyên tử nên dùng cho bộ đếm`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: volatile boolean cho cờ dừng, AtomicInteger cho bộ đếm.**
+
+### Vì sao đúng
+- {{volatile boolean}} flag: ghi volatile happens-before đọc volatile, nên thread khác chắc chắn thấy cờ dừng. Rất nhẹ, thích hợp cho flag.
+- {{AtomicInteger.incrementAndGet()}}: dùng vòng CAS, tăng nguyên tử không khoá monitor, thích hợp cho bộ đếm đơn, ít tranh chấp hơn synchronized.
+
+### Vì sao mỗi phương án sai
+- **synchronized là cách duy nhất cho bộ đếm vì AtomicInteger không có visibility**: sai. AtomicInteger cùng bảo đảm visibility (ghi volatile bên trong) và atomicity cho thao tác đơn.
+- **volatile int count; {{count++}} là nguyên tử**: sai. {{count++}} là đọc-cộng-ghi ba bước, volatile chỉ bảo đảm visibility mỗi bước, không làm chuỗi nguyên tử => lost update khi nhiều thread cùng tăng.
+
+> Senior tip: dùng volatile cho flag/cờ xuất hiện một lần, Atomic* cho bộ đếm đơn, synchronized/ReentrantLock khi cần bảo vệ nhiều thao tác liên tiếp hoặc critical section phức tạp (gọi DB, cập nhật nhiều biến). Không bao giờ dùng {{volatile int++}} làm bộ đếm chia sẻ.`
+},
+{
+  id: 'qz-concurrency-136', topic: 'concurrency', level: 'mid',
+  q: `ThreadPoolExecutor(2, 8, 60, SECONDS, hangDoiCoHanGioiHan). Một vụ burst tạo đủ 8 thread chạy, sau đó không còn task mới. Sau 1 phút im lặng, pool còn bao nhiêu thread sống và tại sao?`,
+  options: [
+    `Còn 8 thread vĩnh viễn vì maximumPoolSize = 8 là trần cố định`,
+    `Còn 2 thread: thread vượt corePoolSize bị dừng sau keepAliveTime nếu không làm việc, còn core thread được giữ lại`,
+    `Còn 0 thread vì pool tự dừng hết khi hàng đợi rỗng`,
+    `Còn 8 thread vì keepAliveTime chỉ áp cho thread đang idle, không dừng thread`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: còn 2 thread.**
+
+### Vì sao đúng
+- {{corePoolSize = 2}} là số thread được giữ lại trong khi pool sống (mặc định core thread **không** bị dừng do idle, trừ khi bật {{allowCoreThreadTimeOut(true)}}).
+- Thread từ {{core+1}} đến {{maximumPoolSize}} chỉ được tạo khi hàng đợi đầy, và được **dừng lại sau {{keepAliveTime}}** nếu trong khoảng đó không có task nào.
+- Kinh tế: 8 thread chạy burst → sau 1 phút không task → 6 thread vượt core bị dừng → pool lại còn 2 core thread.
+
+### Vì sao mỗi phương án sai
+- **Còn 8 thread vĩnh viễn**: sai. {{maximumPoolSize}} là trần **trên cùng**, không phải số thread được giữ vĩnh viễn.
+- **Còn 0 thread**: sai. Mặc định core thread được giữ lại cho dù idle mãi; pool không tự tắt hết.
+- **Còn 8 thread vì keepAliveTime chỉ áp cho thread idle, không dừng thread**: hiểu ngược. {{keepAliveTime}} chính là thời gian chờ idle trước khi non-core thread bị dừng.
+
+> Senior tip: bật {{allowCoreThreadTimeOut(true)}} nếu muốn cả core thread dừng khi idle lâu. Trên production hãy theo dõi {{activeCount}} so với {{poolSize}} để biết core thread nào thật sự được dùng, và size pool theo loại tác vụ (CPU-bound ≈ số lõi, I/O-bound nhiều hơn theo Little's Law).`
+},
+{
+  id: 'qz-concurrency-137', topic: 'concurrency', level: 'mid',
+  q: `Main thread tạo {{CountDownLatch(3)}}, chạy 3 worker; mỗi worker ghi dữ liệu vào biến dùng chung rồi gọi {{countDown()}}. Main gọi {{await()}}. Sau khi {{await()}} trả về, theo Java Memory Model main chắc chắn thấy điều gì?`,
+  options: [
+    `Chỉ thấy ghi vào biến {{volatile}}; các biến thường có thể vẫn cũ`,
+    `Mọi ghi của mỗi worker **trước** khi gọi {{countDown()}} đều hiển thị với main sau khi {{await()}} trả về (quan hệ happens-before)`,
+    `Main thấy ghi của worker nào kết thúc trước, không chắc chắn về ghi của worker khác`,
+    `Phải khai báo biến dùng chung là {{volatile}} mới thấy, {{await()}} không tạo happens-before`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: mọi ghi trước countDown đều thấy được sau await.**
+
+### Vì sao đúng
+Java Memory Model định nghĩa cạnh happens-before: {{countDown()}} happens-before việc {{await()}} trả về. Đồng thời, mọi ghi thông thường của worker xảy ra **trước** lệnh {{countDown()}} của chính worker đó cũng được kéo theo, nên main sau {{await()}} chắc chắn thấy tất cả dữ liệu mà từng worker đã ghi trước khi đếm ngược. Không cần {{volatile}} cho dữ liệu đi kèm.
+
+### Ví dụ số liệu
+- Worker 1 ghi {{soDon = 100}}, rồi {{countDown()}}.
+- Worker 2 ghi {{tongTien = 5_000_000}}, rồi {{countDown()}}.
+- Worker 3 ghi {{danhSach.luu()}}, rồi {{countDown()}}.
+- Main {{await()}} → đọc {{soDon}}, {{tongTien}}, {{danhSach}} chắc chắn thấy giá trị mới.
+
+### Vì sao mỗi phương án sai
+- **Chỉ thấy biến volatile**: sai, happens-before từ {{countDown/await}} kéo theo mọi ghi trước đó, không giới hạn ở volatile.
+- **Thấy ghi của worker kết thúc trước**: sai, main chờ **tất cả** 3 countDown về 0, nên thấy ghi của cả ba.
+- **Phải volatile**: sai; {{await()}} tạo happens-before, đủ để thấy dữ liệu đi kèm mà không cần volatile.
+
+> Senior tip: cùng cạnh happens-before này có với {{CyclicBarrier.await()}}, {{Future.get()}} sau khi task xong, {{BlockingQueue.put()}} sau đó {{take()}}, và ghi trước khi nhấn nút vào {{CompletableFuture.complete()}}. Lỗi thực tế: main đọc dữ liệu **trước** khi gọi {{await()}} → là data race, không có gì bảo đảm.`
+},
+{
+  id: 'qz-concurrency-138', topic: 'concurrency', level: 'mid',
+  q: `Gọi API A ({{CompletableFuture<DonHang>}}) và API B ({{CompletableFuture<KhachHang>}}) **độc lập**, muốn khi CẢ HAI xong thì kết hợp thành một đối tượng. Cách viết nào đúng?`,
+  options: [
+    `a.thenApply(dh -> b.thenApply(kh -> new KetQua(dh, kh)))— kết quả lồng thành {{CompletableFuture<CompletableFuture<KetQua>>}}`,
+    `a.thenCombine(b, (dh, kh) -> new KetQua(dh, kh))— hai cuộc gọi chạy song song, kết hợp khi cả hai xong, phẳng thành một {{CompletableFuture<KetQua>>}`,
+    `a.thenAccept(b, (dh, kh) -> ...)— {{thenAccept}} không nhận hai future và không trả kết quả (kiểu {{Void}})`,
+    `Phải gọi {{a.join()}} rồi {{b.join()}} tuần tự mới kết hợp— block tuần tự, không tận dụng việc hai cuộc gọi đã chạy song song`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: {{thenCombine}}.**
+
+### Vì sao đúng
+- {{thenCombine(other, fn)}} nhận hai {{CompletableFuture}} và hàm kết hợp; hàm chỉ được gọi khi **cả hai** đã hoàn tất, kết quả là một {{CompletableFuture}} duy nhất (phẳng), không lồng lớp.
+- Hai cuộc gọi đã nộp trước đó nên chạy song song trên các executor của riêng chúng; {{thenCombine}} chỉ chờ điểm hẹn, không block thread gọi.
+
+### Ví dụ
+~~~java
+CompletableFuture<KetQua> kq = donHang.thenCombine(khachHang, (dh, kh) -> new KetQua(dh, kh));
+~~~
+
+### Vì sao mỗi phương án sai
+- **{{thenApply}} trả future khác**: nếu hàm trong {{thenApply}} tự trả về {{CompletableFuture}}, kết quả bị lồng lớp {{CompletableFuture<CompletableFuture<...>>}}; bạn phải gọi {{join}} thêm lần nữa.
+- **{{thenAccept}}**: chỉ tiêu dùng (side-effect), kiểu trả về là {{CompletableFuture<Void>}}, không mang {{KetQua}} về.
+- **Gọi {{join}} tuần tự**: đúng về kết quả nhưng thất purpose — hai cuộc gọi đã chạy song song từ đầu, không cần chờ xong A mới bắt đầu B.
+
+> Senior tip: quy nhớ — bước sau **phụ thuộc kết quả** của bước trước và trả về future khác → {{thenCompose}} (flatMap); hai bước **độc lập** muốn kết hợp khi cả hai xong → {{thenCombine}}. Nếu một bước thất bại, {{thenCombine}} hoàn thành excepcional trừ khi bạn dùng {{handle}}/{{exceptionally}}.`
+},
+{
+  id: 'qz-concurrency-139', topic: 'concurrency', level: 'senior',
+  q: `Gọi cache (nhanh) và cơ sở dữ liệu (chậm) cùng lúc, lấy kết quả nào về đầu tiên: {{CompletableFuture.anyOf(cache, db)}}. Phát biểu nào đúng?`,
+  options: [
+    `{{anyOf}} hoàn thành khi CẢ HAI xong, kết quả là danh sách hai giá trị — đó là {{allOf}}`,
+    `{{anyOf}} hoàn thành khi MỘT trong hai xong; nếu cuộc gọi xong đầu tiên là lỗi thì {{anyOf}} hoàn thành excepcional và lỗi đó lan đến caller`,
+    `{{anyOf}} luôn trả về giá trị của cache vì cache nhanh hơn — sai, tùy cuộc gọi nào xong đầu tiên`,
+    `Sau {{anyOf}} phải gọi {{join()}} trên từng future như {{allOf}} mới lấy được giá trị — sai, {{anyOf}} trả về đối tượng kết quả (kiểu {{Object}}) của cuộc gọi xong đầu tiên`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: {{anyOf}} hoàn thành khi một trong hai xong, kể cả khi đó là lỗi.**
+
+### Vì sao đúng
+- {{anyOf(f1, f2)}} hoàn thành ngay khi **một** trong các source future hoàn thành; kết quả là giá trị của future đó (kiểu {{Object}}, cần ép kiểu).
+- Nếu cuộc gọi xong đầu tiên kết thúc bằng lỗi, {{anyOf}} hoàn thành excepcional với lỗi đó, và lỗi lan tới người gọi (khi {{join}}/{{get}}).
+
+### Ví dụ
+~~~java
+Object ketQua = CompletableFuture.anyOf(callCache(), callDb()).join();
+// cần instanceof/ép kiểu để dùng kết quả
+~~~
+
+### Vì sao mỗi phương án sai
+- **{{anyOf}} như {{allOf}}**: sai. {{allOf}} chờ **cả hai** và trả về {{CompletableFuture<Void>}}.
+- **Luôn trả giá trị cache**: sai; {{anyOf}} không biết trước cái nào nhanh, chỉ lấy cái xong đầu tiên.
+- **Phải {{join}} từng future như {{allOf}}**: sai, {{anyOf}} đã mang kết quả, không cần join lại từng cái (và join lại sau khi xong là redundant).
+
+> Senior tip: {{anyOf}} dùng cho mô hình "chờ nhanh nhất" (fallback race). Nếu muốn giá trị mặc định khi cả hai quá chậm, hãy kết hợp với {{orTimeout}}/{{completeOnTimeout}}; lưu ý kiểu kết quả là {{Object}} nên code xử lý hơi phức tạp, đôi khi {{acceptEither}} gọn hơn nếu chỉ cần side-effect.`
+},
+{
+  id: 'qz-concurrency-140', topic: 'concurrency', level: 'mid',
+  q: `Gọi {{map.merge("ma-giam-gia", 1, Integer::sum)}} trên một {{ConcurrentHashMap}}. Key chưa có vs key đã có, điều gì xảy ra?`,
+  options: [
+    `Key chưa có → put giá trị 1; key đã có → tổng giá trị cũ và 1 (cộng dồn); toàn bộ nguyên tử trên mỗi key`,
+    `{{merge}} khoá toàn bộ map trong thời gian tính, nên các thread khác không đọc được key khác`,
+    `Nếu hàm tổng trả về {{null}} thì entry bị lưu với value null`,
+    `Phải bọc {{merge}} trong {{synchronized}} mới đảm bảo an toàn trên cùng một key`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: chưa có thì put 1, đã có thì cộng dồn, nguyên tử trên mỗi key.**
+
+### Vì sao đúng
+- {{ConcurrentHashMap.merge(key, value, remappingFn)}}: nếu key **chưa có** → lưu {{value}}; nếu key **đã có** → gọi {{remappingFn(cu, value)}} để tính giá trị mới.
+- Nếu hàm trả về {{null}} → entry bị **xoá** (quy ước đặc biệt, giống {{compute}}).
+- Toàn bộ thao tác đọc-cũ-tính-mới-ghi trên cùng một key giữ khóa bin trong suốt lúc hàm chạy → nguyên tử, không bị lost update. Các thread thao tác key khác (bin khác) vẫn chạy song song; {{merge}} **không** khoá toàn bộ map.
+
+### Ví dụ
+~~~java
+// khách hàng A và B cùng gọi cho mã "GIAM50":
+map.merge("GIAM50", 1, Integer::sum); // lần đầu: 1, lần sau: 2, 3... chắc chắn không bị lost update
+~~~
+
+### Vì sao mỗi phương án sai
+- **Khoá toàn bộ map**: sai, {{ConcurrentHashMap}} chỉ khoá bin chứa key; đọc/ghi key khác không bị chặn.
+- **Trả null thì lưu value null**: sai, {{ConcurrentHashMap}} cấm value null; trả null có nghĩa là **xoá entry**.
+- **Phải {{synchronized}} thêm**: thừa, {{merge}} đã nguyên tử trên mỗi key; thêm {{synchronized}} chỉ làm chậm. Chỉ cần khóa ngoài khi phải cập nhật **nhiều key cùng lúc** làm một đơn vị.
+
+> Senior tip: dùng {{merge}}/{{compute}} thay cho mẫu {{get}} rồi {{put}} (không atomic, dễ lost update) khi cập nhật giá trị phụ thuộc giá trị cũ. Hàm truyền vào phải ngắn, không gọi I/O chậm, và **không được gọi các method khác của cùng map** bên trong (tránh IllegalStateException "Recursive update").`
+},
+{
+  id: 'qz-concurrency-141', topic: 'concurrency', level: 'lead', multi: true,
+  q: `Hai thread cùng cần khoá A và khoá B. Mỗi thread dùng {{tryLock}}: nếu không khoá được cả hai, nó giải phóng khoá đã có, ngủ ngẫu nhiên, rồi thử lại. Thỉnh thoảng hai thread liên tục "vừo nhau", giao khoá lẫn nhau; không ai bị block vĩnh viễn nhưng hệ thống không tiến bộ. Đây là gì và phòng ngừa thế nào? (Chọn 2)`,
+  options: [
+    `Đây là deadlock vì mỗi thread giữ một khoá và chờ khoá của đối phương`,
+    `Đây là livelock: không thread bị block, nhưng trạng thái thay đổi lặp lại vô hạn và không tiến bộ`,
+    `Phòng ngừa: luôn khoá nhiều khoá theo thứ tự cố định toàn cục (ví dụ id tăng dần) để phá vỡ chờ tròn`,
+    `Dùng {{synchronized}} thay {{tryLock}} sẽ tự động hết livelock`,
+    `Tăng thời gian ngủ ngẫu nhiên là đủ để triệt để livelock`
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: livelock, phòng ngừa bằng thứ tự khoá cố định.**
+
+### Vì sao đúng
+- **Deadlock** cần các thread **block vĩnh viễn** (chờ tròn: A giữ A chờ B, B giữ B chờ A). Ở đây không ai block vĩnh viễn nên không phải deadlock.
+- **Livelock**: các thread vẫn chạy (không block), nhưng mỗi lần thấy xung đột thì thả khoá, ngủ, thử lại — và cứ "vừo nhau" vô hạn, không tiến bộ công việc. Đây là dạng liveness lỗi khác, khó phát hiện hơn deadlock vì CPU vẫn hoạt động.
+- **Phòng ngừa triệt để**: lấy nhiều khoá theo **thứ tự cố định toàn cục** (ví dụ luôn khoá id nhỏ trước) → không thể tạo chuỗi chờ tròn. Có thể kết hợp {{tryLock}} với timeout + backoff **không đối xứng** để giảm va chạm.
+
+### Vì sao mỗi phương án sai
+- **Đây là deadlock**: sai, deadlock đòi hỏi block vĩnh viễn; trường hợp mô tả là livelock.
+- **{{synchronized}} hết livelock**: sai, {{synchronized}} không giúp; livelock là vấn đề logic thử lại, không phải kiểu khoá.
+- **Ngủ ngẫu nhiên đủ triệt để**: sai, chỉ làm giảm xác suất va chạm, không loại bỏ hoàn toàn; luồng có thể vẫn vừa nhau mãi theo một chu kỳ.
+
+> Senior tip: thread dump ({{jstack}}) **không** báo livelock (chỉ báo deadlock monitor/{{ReentrantLock}}). Phát hiện livelock qua metric: throughput rơi xuống gần không trong khi CPU vẫn cao, hay đếm số lần {{tryLock}} thất bại liên tiếp.`
+},
+{
+  id: 'qz-concurrency-142', topic: 'concurrency', level: 'mid', multi: true,
+  q: `{{Future<Integer> f = pool.submit(() -> ...)}} và chờ tối đa 5 giây bằng {{f.get(5, TimeUnit.SECONDS)}}. Nhận định nào đúng? (Chọn 2)`,
+  options: [
+    `{{f.isDone()}} trả về true khi task hoàn thành, bị huỷ, hoặc thất bại — "done" nghĩa là kết thúc dưới bất kỳ hình thức nào`,
+    `{{f.get(5, SECONDS)}} ném {{TimeoutException}} nếu task chưa xong khi hết 5 giây`,
+    `{{f.isDone()}} true có nghĩa là task thành công, gọi {{f.get()}} an toàn không ném exception`,
+    `{{get(timeout)}} không bao giờ ném {{InterruptedException}}`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: isDone() bất kể thành công hay thất bại; get(timeout) ném TimeoutException khi hết hạn.**
+
+### Vì sao đúng
+- {{isDone()}} trả về true khi task **kết thúc dưới bất kỳ hình thức nào**: hoàn thành bình thường, ném exception, hoặc bị huỷ. Nó **không** phân biệt thành công/thất bại.
+- {{get(long, TimeUnit)}} chờ tối đa khoảng thời gian đó; nếu chưa xong thì ném {{TimeoutException}}. Ngoài ra còn ném {{InterruptedException}} nếu thread chờ bị interrupt, và {{ExecutionException}}/{{CancellationException}} nếu task thất bại/bị huỷ.
+
+### Ví dụ số liệu
+- Task tính toán 8 giây, gọi {{get(5, SECONDS)}} → sau 5 giây ném {{TimeoutException}}; task có thể **vẫn đang chạy** trong pool, get ném timeout không tự dừng task.
+
+### Vì sao mỗi phương án sai
+- **isDone() true = thành công**: sai, task có thể thất bại hoặc bị huỷ; gọi {{get()}} thì có thể ném {{ExecutionException}} (lỗi task bọc) hoặc {{CancellationException}}.
+- **get(timeout) không ném InterruptedException**: sai, method khai báo ném {{InterruptedException}} khi thread chờ bị interrupt.
+
+> Senior tip: sau {{get(timeout)}} ném {{TimeoutException}}, nếu muốn dừng thật sự task thì gọi {{f.cancel(true)}} và đảm bảo task phản hồi interrupt (kiểm tra {{Thread.interrupted()}} hoặc chap nhan {{InterruptedException}}). Get ném timeout chỉ nghĩa là "chưa kịp", không phải task đã dừng.`
+},
+{
+  id: 'qz-concurrency-143', topic: 'concurrency', level: 'mid',
+  q: `Trên Java 21, một virtual thread chạy tác vụ tính toán CPU-bound (mã hoá băm) 200 ms, không chặn I/O. Điều gì xảy ra với luồng carrier?`,
+  options: [
+    `Virtual thread unmount khỏi carrier khi tính toán, carrier chạy virtual thread khác`,
+    `Virtual thread giữ carrier trong suốt 200 ms tính toán; số tác vụ CPU chạy song song thực tế bị giới hạn bởi số carrier (gần bằng số lõi)`,
+    `Virtual thread tự động tách ra platform thread riêng khi nhận biết tác vụ CPU-bound`,
+    `Virtual thread làm tăng số lõi CPU, nên tính toán CPU song song không bị giới hạn`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: virtual thread giữ carrier trong suốt thời gian tính toán CPU-bound.**
+
+### Vì sao đúng
+- Virtual thread chỉ **unmount** (bảo carrier cho virtual thread khác) khi gặp thao tác chặn thân thiện với JVM: đọc/ghi socket, {{Thread.sleep}}, chờ khóa của {{java.util.concurrent}}, hoặc bị **pin** khi giữ {{synchronized}} và trong native frame.
+- Tính toán CPU thuần không chặn → virtual thread **không unmount**, giữ carrier trong suốt 200 ms. Mặc định số carrier gần bằng số lõi CPU, nên trên 8 lõi chỉ có khoảng 8 tác vụ CPU chạy song song cùng lúc, bất kể bạn tạo bao nhiêu virtual thread.
+- Virtual thread thực sự mạnh ở I/O-bound (nhiều luồng chờ DB/HTTP), không phải CPU-bound.
+
+### Vì sao mỗi phương án sai
+- **Unmount khi tính toán**: sai, unmount chỉ khi chặn I/O/thân thiện; tính toán CPU giữ carrier.
+- **Tự tách ra platform thread**: sai, JVM không tự chuyển virtual thread sang platform thread.
+- **Làm tăng lõi CPU**: sai, virtual thread không tạo lõi CPU mới; chỉ giúp quản lý số lượng lớn luồng chờ I/O.
+
+> Senior tip: phân loại tác vụ — CPU-bound dùng platform thread pool sized theo số lõi; I/O-bound dùng virtual thread mỗi task. Nếu trộn chung, tác vụ CPU sẽ chiếm carrier và làm đói các tác vụ I/O. Đo bằng JFR và Little's Law (song song = throughput × thời gian chiếm giữ).`
+},
+{
+  id: 'qz-concurrency-144', topic: 'concurrency', level: 'mid',
+  q: `Dùng {{list.parallelStream().forEach(...)}} để in 1 triệu phần tử. Thứ tự in ra có đảm bảo bằng thứ tự trong danh sách không?`,
+  options: [
+    `Đảm bảo thứ tự vì {{forEach}} duyệt theo thứ tự danh sách`,
+    `Không đảm bảo thứ tự; danh sách được tách thành các phần xử lý song song, thứ tự in ra phụ thuộc thread nào hoàn thành trước`,
+    `{{forEach trên parallelStream ép chạy tuần tự trên thread main}}`,
+    `Chỉ không đảm bảo thứ tự nếu danh sách lớn hơn 10.000 phần tử`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không đảm bảo thứ tự.**
+
+### Vì sao đúng
+- {{parallelStream()}} chia danh sách thành các phần (spliterator) và gửi các phần đó cho {{ForkJoinPool.commonPool()}} xử lý song song. Các phần hoàn thành theo thứ tự không cố định, nên hành động in của {{forEach}} cũng không cố định theo thứ tự danh sách.
+- Nếu cần thứ tự, dùng {{forEachOrdered()}}: vẫn chạy song song nội bộ nhưng hành động cuối cùng được thực hiện đúng thứ tự encounter (chi phí độ trễ cao hơn một chút).
+
+### Ví dụ
+~~~java
+list.parallelStream().forEach(System.out::println);      // thứ tự không cố định
+list.parallelStream().forEachOrdered(System.out::println); // giữ thứ tự danh sách
+~~~
+
+### Vì sao mỗi phương án sai
+- **Đảm bảo thứ tự**: sai, đó là hành vi của stream tuần tự.
+- **forEach ép chạy tuần tự trên main**: sai, {{forEach}} trên parallel stream chạy trên các worker thread của commonPool.
+- **Ngưỡng 10.000 phần tử**: sai, không đảm bảo thứ tự bất kể kích thước; kích thước lớn chỉ làm rõ ràng hiện tượng hơn.
+
+> Senior tip: thao tác không có side effect ({{map}}, {{filter}}, {{collect}}) an toàn chạy song song. {{forEach}} có side effect (ghi vào danh sách dùng chung, in log) dễ gây race condition; hãy dùng stream tuần tự hoặc đồng bộ hóa. {{forEachOrdered}} chỉ bảo đảm thứ tự, **không** biến side effect thành an toàn.`
+},
+{
+  id: 'qz-concurrency-145', topic: 'concurrency', level: 'senior',
+  q: `Thread B đang trong khối {{synchronized}} gọi DB chậm 5 giây. Thread A gọi {{synchronized}} trên cùng đối tượng và bị chặn. Gọi {{A.interrupt()}} hoặc {{pool.shutdownNow()}} có làm A dừng ngay không?`,
+  options: [
+    `Có, {{interrupt()}} ngừng ngay thread đang chờ vào {{synchronized}}`,
+    `Không, chờ vào monitor của {{synchronized}} không phản hồi interrupt; A chỉ dừng khi B nhả khóa. Cần {{ReentrantLock.lockInterruptibly()}} hoặc tránh gọi I/O chặn bên trong khóa`,
+    `{{pool.shutdownNow()}} tự động hủy thread đang chờ {{synchronized}}`,
+    `A ném {{InterruptedException}} ngay khi gọi {{interrupt()}}`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không, chờ vào monitor {{synchronized}} không thể bị interrupt.**
+
+### Vì sao đúng
+- Việc **nhập monitor** (đi vào khối {{synchronized}}) là thao tác chặn **không phản hồi interrupt**. Gọi {{interrupt()}} chỉ đặt cờ interrupt, không làm A dừng; A dừng chỉ khi B nhả khóa.
+- {{ReentrantLock.lockInterruptibly()}} là phương án phản hồi interrupt (ném {{InterruptedException}} nếu bị ngắt khi đang chờ).
+- Giữ {{synchronized}} xuyên cuộc gọi DB/HTTP là lỗi production: worker thread bị kẹt, {{shutdownNow()}} không cứu được, toàn bộ pool có thể cạn kiệt.
+
+### Ví dụ
+~~~java
+// Sai: giữ synchronized khi gọi DB chậm
+synchronized (khoa) { db.query(); } // A chặn ở đây không bị interrupt
+
+// Đúng: dùng ReentrantLock có thể hủy khi chờ
+khoa.lockInterruptibly(); // ném InterruptedException nếu A bị interrupt khi chờ
+~~~
+
+### Vì sao mỗi phương án sai
+- **{{interrupt()}} ngừng ngay**: sai, chỉ đặt cờ; acquisition của monitor không kiểm tra cờ.
+- **{{shutdownNow()}} hủy thread chờ {{synchronized}}**: sai, {{shutdownNow()}} gọi {{interrupt()}} nhưng thread chờ monitor không phản hồi.
+- **A ném {{InterruptedException}} ngay**: sai, {{interrupt()}} không ném exception ngay lập tức; chỉ các method chặn thân thiện ({{sleep}}, {{wait}}, {{lockInterruptibly}}) mới ném.
+
+> Senior tip: phân biệt — {{wait()}} đã ở trong monitor thì **có** phản hồi interrupt (ném {{InterruptedException}}), nhưng **vào** monitor thì **không**. Luôn giữ critical section nhỏ, chỉ thao tác bộ nhớ, không gọi ra ngoài (RPC/DB) khi giữ {{synchronized}}.`
+},
+{
+  id: 'qz-concurrency-146', topic: 'concurrency', level: 'senior',
+  q: `Một thread tính toán ghi vào object kết quả các trường thường (không {{final}}, không {{volatile}}), rồi gọi {{future.complete(ketQua)}}. Thread xử lý request gọi {{future.join()}} rồi đọc trực tiếp các trường thường đó. Thread request có chắc chắn thấy giá trị đã ghi trước {{complete()}} không?`,
+  options: [
+    `Không chắc chắn; phải khai báo {{volatile}} cho mọi trường hoặc bọc bằng {{synchronized}} thì luồng đọc mới thấy`,
+    `Chắc chắn thấy: mọi ghi của thread hoàn thành trước {{complete()}} xảy ra-trước (happens-before) mọi hành động sau {{join()}}/{{get()}} thành công`,
+    `Chỉ chắc chắn nếu mọi trường là {{final}}; trường thường có thể bị đọc stale dù đã {{join()}}`,
+    `Không, {{join()}} chỉ đảm bảo thấy giá trị trả về, không liên quan tới các ghi trước lúc hoàn thành`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chắc chắn thấy nhờ happens-before của {{complete()}} → {{join()}}/(get()).**
+
+### Vì sao đúng
+- {{CompletableFuture}} có bảo đảm bộ nhớ: hành động của một thread **trước** khi hoàn thành future xảy ra-trước (happens-before) hành động của thread khác **sau** khi {{join()}} hoặc {{get()}} thành công trên future đó. Đây là cặp phát-hành/nhận (release/acquire) giống ghi/đọc biến {{volatile}}: mọi ghi plain trước điểm phát đều được "kéo theo" sang bên nhận.
+- Vậy các trường thường được gán **trước** {{complete(...)}} được nhìn thấy chắc chắn sau {{join()}} mà không cần {{volatile}} hay {{synchronized}} trên từng trường.
+
+### Ví dụ
+~~~java
+class KetQua { int hopSo; String ma; } // trường thường, không final
+// Thread worker:
+ketQua.hopSo = 42;
+ketQua.ma = "HD-1";
+future.complete(ketQua); // release: mọi ghi trên đều HB phía dưới
+// Thread request:
+KetQua k = future.join(); // acquire
+System.out.println(k.hopSo); // chắc chắn 42 theo JMM
+~~~
+
+### Vì sao mỗi phương án sai
+- **Phải volatile/synchronized mọi trường**: thừa; cạnh happens-before của {{complete}}/{{join}} đã đủ cho các ghi **trước** điểm hoàn thành.
+- **Chỉ khi trường final**: sai; {{final}} có bảo đảm riêng, nhưng ở đây bảo đảm đến từ {{complete}}/{{join}}, áp dụng cả cho trường thường.
+- **Join chỉ thấy giá trị trả về**: sai, giá trị trả về và các ghi trước khi hoàn thành cùng được bảo đảm hiển thị.
+
+> Senior tip: bảo đảm này chỉ phủ ghi **trước** {{complete()}}. Nếu worker tiếp tục sửa object sau khi đã {{complete()}}, các sửa sau đó không có happens-before tới luồng đọc — hãy coi object là bất biến sau khi hoàn thành.`
+},
+{
+  id: 'qz-concurrency-147', topic: 'concurrency', level: 'senior',
+  q: `Một {{supplyAsync}} gọi cơ sở dữ liệu có thể chặn 10 giây vì chờ khóa dòng, rồi nối thêm {{orTimeout(1, SECONDS)}}. Sau 1 giây luồng chờ nhận {{TimeoutException}} và gửi yêu cầu mới (retry). Đội vận hành tưởng tác vụ gốc đã bị dừng và kết nối đã được trả lại pool. Điều gì thực tế xảy ra?`,
+  options: [
+    `{{orTimeout}} gửi interrupt vào thread đang chạy supplier nên tác vụ dừng trong khoảng 1 giây`,
+    `Tác vụ gốc tự hủy khi không còn ai gọi {{join()}} trên future đã timeout`,
+    `Future đích hoàn thành exceptionally sau 1 giây, nhưng supplier gốc vẫn chạy tiếp tới 10 giây trên pool, giữ kết nối và thread; timeout chỉ bỏ chờ ở phía đích, không hủy phía nguồn`,
+    `{{orTimeout}} ép câu truy vấn cơ sở dữ liệu dừng bằng timeout phía máy chủ cơ sở dữ liệu`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: timeout chỉ hoàn thành future đích; tác vụ gốc vẫn chạy tiếp.**
+
+### Vì sao đúng
+- {{orTimeout}} (và {{completeOnTimeout}}) là một **đồng hồ** gắn vào future đích: hết hạn thì future đích hoàn thành exceptionally bằng {{TimeoutException}}. Nó không sở hữu supplier, không gửi interrupt, không hủy được câu truy vấn đang chạy.
+- Supplier trên {{ioPool}} vẫn chiếm thread và kết nối cơ sở dữ liệu cho tới khi truy vấn tự kết thúc (10 giây). Request retry tạo thêm tác vụ mới, có thể khuếch đại tải lên cơ sở dữ liệu đang nghẽn (retry storm).
+
+### Ví dụ
+~~~java
+CompletableFuture<String> f = CompletableFuture
+    .supplyAsync(() -> queryDbGiuConnection10Giay(), ioPool)
+    .orTimeout(1, TimeUnit.SECONDS); // 1s sau f lỗi, query gốc vẫn chạy
+try { f.join(); }
+catch (CompletionException e) { /* TimeoutException nằm trong getCause() */ }
+// connection vẫn bị giữ tới giây thứ 10 dù caller đã bỏ cuộc
+~~~
+
+### Vì sao mỗi phương án sai
+- **Gửi interrupt trong 1 giây**: sai, {{orTimeout}} không can thiệp thread của supplier; muốn ngắt phải tự hủy/interrupt hợp tác, mà lệnh chặn cơ sở dữ liệu thường không phản hồi interrupt.
+- **Tự hủy khi không ai join**: sai, không có cơ chế hủy khi thiếu người chờ; tác vụ đã nộp vào pool cứ chạy tới hết.
+- **Ép máy chủ dừng truy vấn**: sai, timeout ở phía client không truyền xuống máy chủ; cần đặt timeout ở tầng kết nối/câu lệnh (ví dụ thời hạn chờ kết nối và hạn của câu truy vấn) nếu muốn chặn nguồn.
+
+> Senior tip: tính tài nguyên theo thời gian giữ thật: pool 50 kết nối, mỗi câu giữ 10 giây thì trần chỉ còn khoảng 5 câu/giây dù client timeout 1 giây. Timeout mà không dừng được công việc ở nguồn sẽ biến nghẽn thành xếp hàng âm thầm.`
+},
+{
+  id: 'qz-concurrency-148', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Hai future độc lập: {{f1}} thất bại sau 100 ms, {{f2}} thành công sau 8 giây. Code dùng {{CompletableFuture.allOf(f1, f2).exceptionally(...)}} để phục hồi. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `{{exceptionally}} chỉ chạy sau khi future chậm nhất hoàn thành (khoảng 8 giây), chứ không fail-fast ngay khi {{f1}} lỗi ở 100 ms`,
+    `{{allOf}} hủy {{f2}} ngay khi {{f1}} lỗi để giải phóng tài nguyên`,
+    `{{allOf}} trả về danh sách kết quả của cả hai future nên {{thenApply}} nhận được cả kết quả lẫn lỗi trong một lần`,
+    `Dù {{allOf}} thất bại vì {{f1}}, kết quả của {{f2}} vẫn lấy được bằng {{f2.join()}} sau khi {{f2}} hoàn thành`,
+    `{{exceptionally}} trên {{allOf}} chạy ngay ở 100 ms rồi chờ {{f2}} ở nền, nên tổng thời gian phục hồi vẫn khoảng 100 ms`
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: {{allOf}} chờ tất cả (không fail-fast) và không hủy anh em; kết quả từng future con vẫn lấy riêng được.**
+
+### Vì sao đúng
+- {{allOf(f1, f2)}} hoàn thành khi **mọi** future con đã hoàn thành, kể cả khi một future đã lỗi sớm. Lỗi ở 100 ms bị giữ lại trong trạng thái cuối nhưng bước phục hồi {{exceptionally}} chỉ kích hoạt khi {{allOf}} hoàn thành, tức sau khoảng 8 giây.
+- {{allOf}} chỉ là rào chờ (barrier) kiểu {{Void}}; nó không can thiệp vào {{f2}}. Sau 8 giây, gọi riêng {{f2.join()}} vẫn trả về kết quả thành công của nó, dù future {{allOf}} đã lỗi vì {{f1}}.
+
+### Ví dụ
+~~~java
+CompletableFuture.allOf(f1, f2) // f1 lỗi ở 100ms, f2 xong ở 8s
+    .exceptionally(ex -> "gia-tri-phuc-hoi")
+    .join(); // chỉ tới được đây sau ~8s
+System.out.println(f2.join()); // vẫn in được kết quả thành công của f2
+~~~
+
+### Vì sao mỗi phương án sai
+- **Hủy {{f2}} khi {{f1}} lỗi**: sai, {{allOf}} không hủy/không ngắt các future con; chúng chạy tới hoàn thành tự nhiên.
+- **Trả danh sách kết quả**: sai, {{allOf}} trả {{CompletableFuture<Void>}}, không mang kết quả của các future con.
+- **Phục hồi ở 100 ms**: sai, đó là hành vi của cơ chế "lấy kết quả đầu tiên" chứ không phải "chờ tất cả" như {{allOf}}.
+
+> Senior tip: nếu cần fail-fast thật, hãy tự giám sát từng future con (ví dụ mỗi future một timeout riêng và xử lý khi bất kỳ future nào lỗi), và tự quyết định hủy future con bằng {{cancel(...)}}, hiểu rằng hủy chỉ có tác dụng nếu tác vụ hợp tác dừng.`
+},
+{
+  id: 'qz-concurrency-149', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Một tiến trình nền duyệt {{ConcurrentHashMap}} bằng iterator trong khi nhiều thread khác vẫn {{put}}/{{remove}} liên tục, rồi ghi log số phần tử bằng {{map.size()}} để cảnh báo khi vượt ngưỡng. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `Iterator là weakly consistent: không ném {{ConcurrentModificationException}}, nhưng có thể thấy hoặc không thấy phần tử được thêm/xóa trong lúc duyệt`,
+    `Nếu một thread khác sửa map trong lúc duyệt, iterator luôn ném {{ConcurrentModificationException}} giống {{HashMap}}`,
+    `{{size()}} khi đang có cập nhật song song chỉ là ước lượng tại thời điểm đọc (nội bộ dùng các ô đếm cộng dồn), có thể lệch với số phần tử thật tức thời`,
+    `Iterator bảo đảm thấy mọi {{put}} xảy ra trước lần gọi {{next()}} tiếp theo`,
+    `{{size()}} khóa toàn bộ map nên luôn cho số chính xác tuyệt đối dù đang ghi song song`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: iterator weakly consistent không ném exception; {{size()}} dưới ghi song song là ước lượng.**
+
+### Vì sao đúng
+- Iterator của {{ConcurrentHashMap}} duyệt mà không khóa map, nên nó chấp nhận bức tranh thay đổi dần: phần tử có thể xuất hiện biến mất giữa các lần {{next()}}, nhưng cấu trúc không sập và không có {{ConcurrentModificationException}}.
+- {{size()}} cộng từ các ô đếm phân tán (cùng ý tưởng với {{LongAdder}}): lúc đang có nhiều {{put}}/{{remove}} chưa cộng xong, tổng đọc được chỉ là ước lượng quanh thời điểm đọc, không phải ảnh chụp nguyên tử. {{mappingCount()}} trả về số nguyên dài nhưng vẫn là ước lượng dưới cập nhật song song.
+
+### Ví dụ
+~~~java
+for (var e : map.entrySet()) { // không CME, nhưng có thể bỏ sót phần tử mới thêm
+    xuLy(e);
 }
+long uocLuong = map.mappingCount(); // khi đang ghi song song: chỉ là ước lượng
+~~~
+
+### Vì sao mỗi phương án sai
+- **Luôn ném {{ConcurrentModificationException}}**: đó là hành vi của {{HashMap}}; {{ConcurrentHashMap}} cố ý không ném để duyệt không khóa.
+- **Thấy mọi put trước {{next()}}**: sai, weakly consistent không hứa danh sách đầy đủ hay tức thời nhất.
+- **{{size()}} khóa toàn map và chính xác tuyệt đối**: sai, khóa toàn cục sẽ phá vỡ khả năng song song vốn là lý do tồn tại của lớp này.
+
+> Senior tip: cần con số hay danh sách chính xác để ra quyết định (cảnh báo, khóa tài khoản), hãy chụp ảnh từ một bản sao có kiểm soát (ví dụ dừng ghi trong cửa sổ ngắn, hoặc ghi ra danh sách mới trong một thao tác đồng bộ rồi xử lý trên bản chụp), thay vì tin {{size()}} lúc đang bão ghi.`
+},
+{
+  id: 'qz-concurrency-150', topic: 'concurrency', level: 'senior',
+  q: `Cache dùng {{computeIfAbsent}} để nạp giá trị, và hàm nạp lại gọi đệ quy {{computeIfAbsent}} trên **cùng key** của cùng map. Request đầu tiên chạm key chưa có sẽ xảy ra điều gì?
+~~~java
+String v = cache.computeIfAbsent("k", key -> cache.computeIfAbsent("k", k2 -> "x"));
+~~~`,
+  options: [
+    `In ra {{x}} vì lời gọi trong lồng nhau nạp xong rồi trả ngược ra ngoài`,
+    `Treo vĩnh viễn vì thread tự chờ chính khóa bin của mình`,
+    `Trả về {{null}} và không lưu gì, vì hàm nạp trong bị bỏ qua khi khóa đang bận`,
+    `Ném {{IllegalStateException}} với thông báo Recursive update`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: ném {{IllegalStateException}}: Recursive update.**
+
+### Vì sao đúng
+- {{computeIfAbsent}} giữ khóa của bin chứa key trong suốt thời gian hàm nạp chạy để bảo đảm hàm chỉ thực thi một lần cho mỗi key. Khi thân hàm gọi lại đúng {{computeIfAbsent}} cho cùng key đó trên cùng map, lớp thư viện phát hiện cập nhật đệ quy trên cùng bin đang bị giữ và ném {{IllegalStateException}} thay vì cho phép sửa cấu trúc trong lúc sửa.
+- Ngoại lệ lan ra caller của lần gọi ngoài, và mapping của key vẫn vắng mặt (hàm nạp chưa kịp trả giá trị nào).
+
+### Ví dụ
+~~~java
+ConcurrentHashMap<String, String> cache = new ConcurrentHashMap<>();
+try {
+    cache.computeIfAbsent("k", key -> cache.computeIfAbsent("k", k2 -> "x"));
+} catch (IllegalStateException e) {
+    // Recursive update
+}
+~~~
+
+### Vì sao mỗi phương án sai
+- **In {{x}}**: sai, lần gọi trong không bao giờ hoàn thành để trả giá trị ra ngoài.
+- **Treo vĩnh viễn**: sai đối với cùng key/bin, vì thư viện phát hiện đệ quy và ném lỗi ngay; treo có thể xảy ra ở các thiết kế khóa thô khác, nhưng không phải hành vi của {{ConcurrentHashMap}} tại đây.
+- **Trả {{null}} im lặng**: sai, đây là lỗi lập trình bị báo rõ bằng exception chứ không nuốt thành giá trị vắng.
+
+> Senior tip: hàm nạp của {{compute}}/{{computeIfAbsent}} phải ngắn, thuần túy và không sửa chính map đó. Cần nạp nhiều tầng (tra bản đồ phụ, tính giá trị suy ra), hãy tính trước ở ngoài rồi mới đưa một giá trị đã sẵn sàng vào hàm nạp.`
+},
+{
+  id: 'qz-concurrency-151', topic: 'concurrency', level: 'senior',
+  q: `Một {{ThreadPoolExecutor}} đặt {{corePoolSize = 5}}, {{maximumPoolSize = 50}}, hàng đợi {{ArrayBlockingQueue}}(1000), chính sách từ chối mặc định. Một đợt bùng nổ nộp 200 task dài hạn (mỗi task 2 giây). Đội vận hành kỳ vọng pool phình lên 50 thread vì {{maximumPoolSize}} đặt vậy, nhưng quan sát chỉ thấy 5 thread chạy và hàng đợi chứa khoảng 195 task. Vì sao?`,
+  options: [
+    `Pool bỏ qua hàng đợi khi 5 thread bận và tạo ngay thread thứ 6 tới thứ 50`,
+    `Sau khi đủ 5 thread lõi, task vào hàng đợi chừng nào hàng đợi còn chỗ; thread vượt lõi chỉ được tạo khi hàng đợi đầy, nên với hàng đợi 1000 chỗ thì 200 task chỉ dùng 5 thread`,
+    `{{maximumPoolSize}} bị bỏ qua khi hàng đợi có giới hạn; pool luôn giữ đúng {{corePoolSize}}`,
+    `Task thứ 6 trở đi bị từ chối ngay nên không bao giờ tạo thêm thread`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thứ tự core → queue → max khiến {{maximumPoolSize}} chỉ được dùng sau khi hàng đợi đầy.**
+
+### Vì sao đúng
+- Khi nộp task, pool xử lý theo thứ tự: chưa đủ thread lõi thì tạo thread lõi; đủ lõi thì **xếp vào hàng đợi**; hàng đợi đầy và chưa đủ {{maximumPoolSize}} mới tạo thêm thread; cuối cùng mới từ chối theo chính sách.
+- Với 200 task: 5 task chạy trên 5 thread lõi, 195 task nằm trong hàng đợi 1000 chỗ. Hàng đợi chưa đầy ở bất kỳ thời điểm nào nên điều kiện tạo thread vượt lõi không bao giờ đạt; 50 chỉ là trần tối đa trên giấy.
+
+### Ví dụ
+~~~text
+task 1-5:    chạy trên 5 thread lõi
+task 6-200:  nằm trong ArrayBlockingQueue(1000) — chưa đầy
+task 1001+:  hàng đợi đầy -> mới tạo thread 6..50
+~~~
+
+### Vì sao mỗi phương án sai
+- **Bỏ qua hàng đợi khi bận**: sai, hàng đợi còn chỗ thì task vào hàng đợi trước, đó là nguồn gốc của hiện tượng.
+- **{{maximumPoolSize}} luôn bị bỏ qua**: sai, nó được dùng khi hàng đợi đầy; vấn đề là ngưỡng đầy quá xa (1000) so với đợt bùng nổ 200.
+- **Task vượt lõi bị từ chối ngay**: sai, chúng được chấp nhận vào hàng đợi nên không bị từ chối và cũng không chạy ngay.
+
+> Senior tip: dung lượng hàng đợi là một quyết định độ trễ: hàng đợi càng lớn, {{maximumPoolSize}} càng ít ý nghĩa. Nếu muốn bùng nổ thì mở rộng thread, hàng đợi phải nhỏ (hoặc dùng {{SynchronousQueue}} để chuyển giao trực tiếp); nếu muốn chịu bùng nổ bằng xếp hàng, chấp nhận độ trễ tăng và theo dõi độ sâu hàng đợi như một chỉ số cảnh báo chính.`
+},
+{
+  id: 'qz-concurrency-152', topic: 'concurrency', level: 'lead', multi: true,
+  q: `Service chuyển tiền có lúc treo hàng loạt: hai thread cập nhật hai tài khoản theo chiều ngược nhau (A→B và B→A) bằng các câu {{UPDATE}} trên PostgreSQL. Chụp {{jstack}} không thấy dòng "Found one Java-level deadlock", các thread đều đang chờ đọc socket trả lời từ cơ sở dữ liệu. Những nhận định nào đúng? (Chọn 2)`,
+  options: [
+    `{{jstack}} không báo deadlock tức là không có deadlock; lỗi phải ở tầng mạng giữa app và cơ sở dữ liệu`,
+    `Vòng chờ nằm ở khóa dòng của PostgreSQL, nằm ngoài tầm nhìn của {{jstack}}; thread Java chỉ đang chặn chờ phản hồi, nên cần xem khóa và chuỗi bị chặn phía máy chủ cơ sở dữ liệu`,
+    `JVM sẽ tự hủy một thread Java để phá vòng chờ khi phát hiện hai thread chờ lẫn nhau`,
+    `Cách chẩn đoán phù hợp là kiểm tra các khóa đang giữ và chuỗi bị chặn ở phía PostgreSQL, đồng thời sửa thứ tự khóa tài khoản cho nhất quán (ví dụ luôn khóa tài khoản có id nhỏ hơn trước) và cân nhắc retry khi bị hủy giao dịch`,
+    `Tăng số thread của pool kết nối sẽ phá được vòng chờ khóa dòng`
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: deadlock nằm ở PostgreSQL chứ không phải khóa Java; chẩn đoán và sửa ở tầng khóa dòng.**
+
+### Vì sao đúng
+- {{jstack}} chỉ dựng đồ thị khóa của JVM (monitor của {{synchronized}} và các khóa sở hữu được của {{java.util.concurrent}}). Khóa dòng (row lock) của PostgreSQL không xuất hiện trong đồ thị đó: thread Java ở trạng thái chờ đọc socket, nhìn ngoài như đang chờ mạng, trong khi thực chất chờ một giao dịch khác nhả khóa dòng.
+- Chuyển tiền hai chiều khóa tài khoản theo thứ tự ngược nhau tạo vòng chờ tròn ở tầng cơ sở dữ liệu. PostgreSQL có bộ phát hiện deadlock riêng: sau ngưỡng chờ mặc định, nó hủy một giao dịch để phá vòng; nhật ký máy chủ sẽ ghi rõ sự kiện này kèm các câu lệnh liên quan.
+
+### Ví dụ
+~~~text
+Thread 1: UPDATE tai-khoan SET ... WHERE id = A; -- đã giữ khóa A
+Thread 1: UPDATE tai-khoan SET ... WHERE id = B; -- chờ khóa B
+Thread 2: UPDATE tai-khoan SET ... WHERE id = B; -- đã giữ khóa B
+Thread 2: UPDATE tai-khoan SET ... WHERE id = A; -- chờ khóa A  => vòng tròn
+~~~
+
+### Vì sao mỗi phương án sai
+- **Không báo tức là không có deadlock**: kết luận sai phạm vi; {{jstack}} chỉ phủ khóa Java, không phủ trạng thái khóa phía máy chủ cơ sở dữ liệu.
+- **JVM tự hủy thread phá vòng**: sai, JVM không tự hủy thread và cũng không thấy vòng chờ ở cơ sở dữ liệu; việc phá vòng do máy chủ cơ sở dữ liệu hủy giao dịch.
+- **Tăng pool kết nối phá vòng**: sai, thêm kết nối chỉ thêm người tham gia chờ khóa; vòng tròn không tự tan vì thừa thread.
+
+> Senior tip: khi {{jstack}} sạch mà hệ thống vẫn treo theo từng cặp giao dịch, chuyển ngay sang góc nhìn của cơ sở dữ liệu (khóa đang giữ, chuỗi bị chặn, nhật ký hủy giao dịch vì deadlock) thay vì đốt thời gian vào cấu hình mạng hay JVM.`
+},
+{
+  id: 'qz-concurrency-153', topic: 'concurrency', level: 'senior',
+  q: `Một service Java 21 dùng virtual thread cho mỗi request. Trong request chỉ có một khối {{synchronized}} rất ngắn quanh phép tăng bộ đếm trong bộ nhớ (khoảng micro giây, không gọi I/O bên trong, tranh chấp không đáng kể). Đội kỹ thuật khẳng định mọi {{synchronized}} đều làm sập throughput vì pinning nên phải viết lại toàn bộ sang {{ReentrantLock}} ngay. Đánh giá nào đúng nhất?`,
+  options: [
+    `Đúng hoàn toàn: chỉ cần chạm vào {{synchronized}} là carrier bị chiếm lâu như gọi cơ sở dữ liệu 200 ms`,
+    `Pinning chỉ xảy ra khi có tranh chấp khóa, còn khối ngắn không tranh chấp thì không bị pin bao giờ`,
+    `Pinning về kỹ thuật có xảy ra trong {{synchronized}} ở Java 21 (kể cả không tranh chấp), nhưng thời lượng pin tỉ lệ với thời gian giữ monitor; khối khoảng micro giây thì ảnh hưởng không đáng kể, ưu tiên đo và xử lý các khối giữ khóa lâu hoặc chứa I/O trước`,
+    `{{synchronized}} không bao giờ gây pinning cho virtual thread trên Java 21`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: pinning có thật nhưng chi phí tỉ lệ với thời gian giữ monitor; khối cực ngắn thì không đáng kể.**
+
+### Vì sao đúng
+- Ở Java 21–23, virtual thread đang ở trong khối {{synchronized}} không unmount khỏi carrier (luồng platform thật mang nó chạy) được: carrier đi cùng nó suốt thời gian trong monitor. Khác biệt nằm ở **thời lượng**: tăng bộ đếm trong bộ nhớ khoảng micro giây thì carrier bị giữ đúng khoảng đó rồi được trả lại cho virtual thread khác.
+- Đối chiếu với khối {{synchronized}} bọc lệnh gọi cơ sở dữ liệu 200 ms: mỗi lần giữ khóa chiếm carrier gấp hàng chục nghìn lần lâu hơn, đó mới là nguyên nhân sụt throughput khi số carrier ít (mặc định bằng số lõi).
+
+### Ví dụ
+~~~text
+synchronized (lock) { counter++; }       // ~1 micro giây: pinning không đáng kể
+synchronized (lock) { db.query(); }       // ~200 ms: carrier bị giữ 200 ms mỗi lần
+~~~
+
+### Vì sao mỗi phương án sai
+- **Bị chiếm lâu như gọi cơ sở dữ liệu**: sai, thời gian pin bằng thời gian giữ monitor, không phải hằng số cố định mỗi lần chạm {{synchronized}}.
+- **Chỉ pin khi tranh chấp**: sai ở Java 21; pinning gắn với việc đang giữ monitor, kể cả khi vào khóa không bị chặn. Cần phân biệt với trường hợp tranh chấp mạnh thì virtual thread chờ vào khóa cũng làm carrier đứng yên chờ, đó là tình huống khác cần tránh.
+- **Không bao giờ pinning trên Java 21**: sai, đó là hành vi từ Java 24 (JEP 491 gỡ pinning của {{synchronized}}); câu hỏi đang xét Java 21.
+
+> Senior tip: khi đo pinning trên production bằng sự kiện JFR {{jdk.VirtualThreadPinned}} kèm stack, hãy nhìn **thời lượng giữ** và stack bên trong khối khóa. Khối nào chứa I/O hoặc vòng lặp dài mới là mục tiêu refactor; refactor mù mọi {{synchronized}} ngắn chỉ tốn công mà không đo được lợi ích.`
+},
+{
+  id: 'qz-concurrency-154', topic: 'concurrency', level: 'mid',
+  q: `Đo độ trễ cao nhất (high-water mark) bằng {{AtomicInteger}} như sau, chạy dưới tranh chấp cao thì biến đếm số lần gọi hàm lại lớn hơn số lần gọi {{accumulateAndGet}} của chương trình. Vì sao?
+~~~java
+hi.accumulateAndGet(latency, (cur, x) -> {
+    demSoLanGoiHam.incrementAndGet(); // ghi log/đếm ngay trong hàm cập nhật
+    return Math.max(cur, x);
+});
+~~~`,
+  options: [
+    `Hàm cập nhật có thể chạy nhiều lần cho một lời gọi khi CAS thất bại và phải thử lại với giá trị hiện tại mới; hàm phải thuần túy, không đặt tác dụng phụ bên trong`,
+    `{{accumulateAndGet}} bảo đảm gọi hàm đúng một lần duy nhất nên sai lệch đến từ bộ đếm bị ghi đồng thời`,
+    `{{AtomicInteger}} tự tăng bộ đếm nội bộ mỗi khi CAS thất bại rồi cộng dồn vào kết quả`,
+    `Vòng lặp CAS chỉ chạy lại khi hàm ném ngoại lệ, còn thất bại CAS thông thường không chạy lại hàm`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: hàm cập nhật có thể được gọi lại nhiều lần khi CAS thất bại; không đặt tác dụng phụ trong đó.**
+
+### Vì sao đúng
+- {{accumulateAndGet}} hoạt động bằng vòng lặp: đọc giá trị hiện tại → gọi hàm tính giá trị mới → thử CAS đổi từ cũ sang mới. Nếu thread khác thắng cuộc đua ngay trước, CAS thất bại và vòng lặp đọc lại giá trị mới của người thắng rồi **gọi lại hàm** với giá trị đó.
+- Hàm chỉ được yêu cầu trả về kết quả cuối đúng; số lần nó thực thi thực tế có thể lớn hơn số lời gọi. Tác dụng phụ như tăng biến đếm hay ghi log đặt trong hàm sẽ bị nhân lên mỗi lần thử lại.
+
+### Ví dụ
+~~~text
+Lượt gọi accumulateAndGet (#1):
+  đọc cur=10 -> fn(10, 30) -> CAS(10->30) thất bại vì thread khác đã ghi 25
+  đọc cur=25 -> fn(25, 30) -> CAS(25->30) thành công
+  => fn chạy 2 lần cho 1 lời gọi, bộ đếm trong fn tăng 2 thay vì 1
+~~~
+
+### Vì sao mỗi phương án sai
+- **Đúng một lần duy nhất**: sai, bảo đảm nguyên tử nằm ở kết quả cuối, không nằm ở số lần thực thi hàm; tài liệu nói rõ hàm có thể được gọi nhiều lần và phải không có tác dụng phụ.
+- **Bộ đếm nội bộ tự tăng**: sai, {{AtomicInteger}} không có bộ đếm lần gọi hàm; số thừa đến từ thân hàm của chính người viết được chạy lại.
+- **Chỉ chạy lại khi ném ngoại lệ**: sai, chạy lại chủ yếu do CAS thất bại; nếu hàm ném ngoại lệ thì thao tác dừng và giá trị không đổi.
+
+> Senior tip: nếu cần đếm số lần gọi, tăng bộ đếm ở **ngoài** lời gọi {{accumulateAndGet}} (mỗi lời gọi đúng một lần trừ khi tự bạn gọi lặp), còn hàm trong CAS chỉ làm phép toán thuần như {{Math::max}}.`
+},
+{
+  id: 'qz-concurrency-155', topic: 'concurrency', level: 'lead',
+  q: `Ba thread phối hợp bằng hai cờ {{volatile}}: thread A ghi {{data = 42}} (biến thường) rồi ghi {{ready1 = true}}; thread B quay spin chờ {{ready1}} thành {{true}} rồi ghi {{ready2 = true}}; thread C quay spin chờ {{ready2}} thành {{true}} rồi in {{data}}. C có chắc chắn in 42 không?`,
+  options: [
+    `Không, {{data}} là biến thường nên dù chờ cờ nào thì C vẫn có thể đọc dữ liệu cũ`,
+    `Có: chuỗi happens-before bắc cầu A-ghi-data → A-ghi-ready1 → B-đọc-ready1 → B-ghi-ready2 (thứ tự chương trình) → C-đọc-ready2 → C-đọc-data, nên C chắc chắn thấy 42`,
+    `Chỉ khi thêm {{synchronized}} quanh {{data}}; volatile chỉ bảo đảm cho chính cờ của nó`,
+    `Có, nhưng chỉ vì cả ba thread cùng chạy trên một lõi CPU chia sẻ cache`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: có, nhờ tính bắc cầu của happens-before qua hai cờ volatile.**
+
+### Vì sao đúng
+- **Cạnh 1**: A ghi {{data}} trước khi ghi biến {{volatile}} {{ready1}} trong cùng thread (thứ tự chương trình), và B đọc {{ready1}} thấy {{true}}; ghi volatile xảy ra-trước đọc volatile tương ứng, nên mọi ghi trước đó của A (kể cả {{data}}) xảy ra-trước mọi hành động của B sau lần đọc này.
+- **Cạnh 2**: B ghi {{ready2}} sau khi đọc {{ready1}} (thứ tự chương trình trong B), C đọc {{ready2}} thấy {{true}}; tương tự, mọi ghi trước ghi {{ready2}} của B xảy ra-trước mọi hành động của C sau lần đọc.
+- **Bắc cầu**: {{data}} của A xảy ra-trước lần in của C qua hai cạnh trên, nên C không thể đọc giá trị cũ. Đây là cơ chế publish dữ liệu qua nhiều "trạm chuyển tiếp" bằng volatile.
+
+### Ví dụ
+~~~java
+// A:  data = 42; ready1 = true;
+// B:  while (!ready1) { } ready2 = true;
+// C:  while (!ready2) { } System.out.println(data); // 42, chắc chắn theo JMM
+~~~
+
+### Vì sao mỗi phương án sai
+- **Biến thường thì vẫn stale**: sai trong cấu hình này; biến thường được bảo đảm hiển thị nhờ chuỗi happens-before, dù bản thân nó không phải volatile.
+- **Phải thêm synchronized**: không cần; một volatile release/acquire trực tiếp cũng tạo cạnh happens-before như trường hợp này, khóa chỉ cần khi có bất biến phức hợp cần loại trừ lẫn nhau.
+- **Cùng lõi/cache**: sai cơ chế; bảo đảm là hợp đồng của mô hình bộ nhớ Java, đúng cả khi các thread ở khác lõi hay khác máy trong cùng JVM (cùng cache không phải điều kiện).
+
+> Senior tip: chuỗi cờ nhiều trạm rất dễ gãy khi ai đó sắp xếp lại thứ tự chương trình (ví dụ B ghi {{ready2}} trước khi đọc {{ready1}} cho "nhanh" thì chuỗi đứt ngay). Trên production, thường đơn giản và ít sai hơn là đóng gói toàn bộ dữ liệu vào một object bất biến rồi công bố qua **một** biến {{volatile}} duy nhất.`
+},
 )
