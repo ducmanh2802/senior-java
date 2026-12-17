@@ -75,6 +75,13 @@
       'career.levelLabel': 'Level', 'career.allThemes': 'All themes', 'career.allLevels': 'All levels', 'career.projectLabel': 'Project',
       'career.spokenViLabel': 'Vietnamese version', 'career.spokenEnLabel': 'English version', 'career.themeFilter': 'Theme', 'career.levelFilter': 'Level',
       'career.noTemplates': 'No matching templates.', 'career.templatesCount': '{n} templates', 'career.storyTitle': 'Story title',
+      'career.tabOffer': 'Offer Negotiation', 'career.offerSubtitle': 'Calculate gross↔net, compare offers and negotiation checklist.',
+      'career.offerCalcTitle': 'Gross ↔ Net Calculator', 'career.grossLabel': 'Monthly Gross', 'career.netLabel': 'Monthly Net (take-home)', 'career.monthsLabel': 'Months per year', 'career.month13Label': 'Has 13th month', 'career.bonusLabel': 'Annual Bonus (optional)', 'career.allowanceLabel': 'Monthly Allowance (optional)', 'career.esopLabel': 'ESOP/year (optional)', 'career.dependentsLabel': 'Dependents', 'career.regionLabel': 'Region', 'career.region1': 'Region 1 (HCMC, Hanoi...)', 'career.region2': 'Region 2', 'career.region3': 'Region 3', 'career.region4': 'Region 4',
+      'career.calcGrossToNet': 'Gross → Net', 'career.calcNetToGross': 'Net → Gross', 'career.resultGross': 'Monthly Gross', 'career.resultNet': 'Monthly Net', 'career.resultAnnual': 'Est. Annual Income', 'career.breakdownTitle': 'Deduction Breakdown', 'career.bhxh': 'Social Insurance (8%)', 'career.bhyt': 'Health Insurance (1.5%)', 'career.bhtn': 'Unemployment Insurance (1%)', 'career.giamTruBanThan': 'Personal Deduction', 'career.giamTruPhuThuoc': 'Dependent Deduction', 'career.tncn': 'PIT', 'career.netAfterTax': 'Net After Tax',
+      'career.compareTitle': 'Compare 2–3 Offers', 'career.addOffer': 'Add offer', 'career.offerName': 'Offer name', 'career.baseSalary': 'Base Salary', 'career.month13': '13th Month', 'career.annualBonus': 'Annual Bonus', 'career.monthlyAllowance': 'Monthly Allowance', 'career.esopLabel': 'ESOP/year (optional)', 'career.esopValue': 'ESOP/year', 'career.nonMonetary': 'Non-monetary (1–10)', 'career.nonMonetaryNote': 'WLB, growth, culture, training, location...', 'career.totalScore': 'Total Score', 'career.weightLabel': 'Weights', 'career.removeOffer': 'Remove', 'career.offerEmpty': 'No offers to compare yet. Enter details and press “Add offer”.', 'career.offerCalcNote': 'Tax/BHXH parameters follow current Vietnamese law (Decree 111/2013/NĐ-CP, as amended by 223/2025/NĐ-CP from 1/7/2025). Insurance is on gross up to a cap of 20× the regional minimum wage. PIT is progressive on adjusted income. Figures are illustrative, not formal tax advice.', 'career.offerEmpty': 'Chưa có offer nào để so sánh. Nhập thông tin và bấm “Thêm offer”.', 'career.offerCalcNote': 'Tham số thuế/ BHXH áp dụng theo luật VN hiện hành (Nghị định 111/2013/NĐ-CP, sửa đổi bởi 223/2025/NĐ-CP từ 1/7/2025). Bảo hiểm tính trên lương gộp có trần 20× lương tối thiểu vùng. Thuế TNCN luỹ tiến trên thu nhập điều chỉnh. Con số minh hoạ, không phải tư vấn thuế chính thức.',
+      'career.checklistTitle': 'Negotiation Checklist', 'career.checklistItem1': 'Know company budget (BATNA)', 'career.checklistItem2': 'Define floor (walkaway) and target', 'career.checklistItem3': 'Calculate total comp: base + 13th + bonus + allowance + ESOP', 'career.checklistItem4': 'Clarify bonus conditions (KPI, company, individual)', 'career.checklistItem5': 'Ask about salary review: cycle, typical %', 'career.checklistItem6': 'Negotiate sign-on if buying out notice period', 'career.checklistItem7': 'Negotiate PTO, remote, flexible hours', 'career.checklistItem8': 'Ensure title reflects responsibility', 'career.checklistItem9': 'Get written offer before declining others', 'career.checklistItem10': 'Don\'t name a number first (anchoring) – let HR go first',
+      'career.saveComparison': 'Save comparison to job application',
+      'career.offerPage': 'Career · Offer Negotiation',
     },
   });
 
@@ -93,16 +100,93 @@
   const visible = key => (App.store.data[key] || []).filter(x => !x.deleted);
   const saveStore = () => App.store.save();
 
+  /* --- Offer (IR-14a): tham số thuế TNCN / bảo hiểm (luỹ tiến 7 bậc), đặt ở IIFE cấp cao để test qua node --- */
+  const VN_TAX = {
+    effective: '2025-07-01',
+    brackets: [
+      { upTo: 5e6, rate: 0.05 },
+      { upTo: 10e6, rate: 0.10 },
+      { upTo: 18e6, rate: 0.15 },
+      { upTo: 32e6, rate: 0.20 },
+      { upTo: 52e6, rate: 0.25 },
+      { upTo: 80e6, rate: 0.30 },
+      { upTo: Infinity, rate: 0.35 },
+    ],
+    personalDeduction: 11e6,
+    dependentDeduction: 4.4e6,
+    insuranceRates: { bhxh: 0.08, bhyt: 0.015, bhtn: 0.01 },
+    insuranceTotal: 0.105,
+    /** Trị giá lương gộp của quỹ BHXH theo vùng (20× lương tối thiểu vùng). */
+    insuranceCaps: { 1: 93.6e6, 2: 83.2e6, 3: 72.8e6, 4: 65e6 },
+    minWage: { 1: 4.68e6, 2: 4.16e6, 3: 3.64e6, 4: 3.25e6 },
+  };
+
+  const REGIONS = [
+    { id: 1, label: 'Region 1 (HCM, Hà Nội, …)', cap: 93.6e6 },
+    { id: 2, label: 'Region 2', cap: 83.2e6 },
+    { id: 3, label: 'Region 3', cap: 72.8e6 },
+    { id: 4, label: 'Region 4', cap: 65e6 },
+  ];
+
+  /** Thuế TNCN luỹ tiến trên "điều chỉnh thu nhập" (thu nhập - trừ bản thân - trừ người phụ thuộc). */
+  function pitOnBase(base) {
+    if (base <= 0) return 0;
+    let tax = 0, prev = 0;
+    for (const b of VN_TAX.brackets) {
+      if (base > prev) {
+        const amt = Math.min(base, b.upTo) - prev;
+        tax += amt * b.rate;
+        prev = b.upTo;
+      }
+    }
+    return Math.round(tax);
+  }
+
+  /** Tính lương thử theo quy trình: gross -> bảo hiểm (có trần) -> giảm trừ -> TNCN -> net. */
+  function calcGrossToNet(gross, { dependents = 0, region = 1, months = 12, has13 = true, bonus = 0, allowance = 0 } = {}) {
+    const cap = VN_TAX.insuranceCaps[region] || VN_TAX.insuranceCaps[1];
+    const insured = Math.min(gross, cap);
+    const insurance = insured * VN_TAX.insuranceTotal;
+    const taxable = Math.max(0, gross - insurance - VN_TAX.personalDeduction - dependents * VN_TAX.dependentDeduction);
+    const pit = pitOnBase(taxable);
+    const net = Math.round(gross - insurance - pit);
+    const annual = net * months + (has13 ? net : 0) + bonus * 0.8; // bonus thường chịu 10% thuế
+    return { gross: Math.round(gross), insured, insurance: Math.round(insurance), taxable: Math.round(taxable), pit: Math.round(pit), net, annual: Math.round(annual) };
+  }
+
+  /** Nghịch đảo: tìm gross sao cho net mong đợi đạt được. */
+  function calcNetToGross(targetNet, opts) {
+    let lo = 0, hi = Math.max(1e6, targetNet * 3);
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2;
+      if (calcGrossToNet(mid, opts).net >= targetNet) hi = mid; else lo = mid;
+    }
+    return Math.round(hi);
+  }
+
+  function fmtMoney(v) { return (Number(v) || 0).toLocaleString('vi-VN') + ' đ'; }
+
+  /** Test hook: node scripts/browser-shim.js có thể gọi các hàm này để kiểm tra logic thuế/bảo hiểm mà không cần trình duyệt. */
+  App.careerOfferCalc = { VN_TAX, calcGrossToNet, calcNetToGross, pitOnBase, fmtMoney };
+
   App.registerView('career', {
     get title() { return App.t('career.title'); },
     render(root, params) {
-      const tab = ['cv', 'log'].includes(params && params[0]) ? params[0] : 'star';
+      const tab = ['star', 'cv', 'log', 'offer'].includes(params && params[0]) ? params[0] : 'star';
       let draftStar = null, speech = null, busy = false, tmpl = null, tmplFilter = { theme: '', level: '' };
+      let cmpOffers = [];
+
+      /** Offer (IR-14a): gross↔net, compare 2–3 offers, checklist. Logic in renderOffer(). */
+      let offer = null;
+      const startOffer = () => {
+        offer = renderOffer(root, cmpOffers, (next) => { cmpOffers = next; }, tabs);
+      };
 
       const tabs = `<nav class="cr-tabs" aria-label="${App.t('career.navAria')}">
         <a class="btn${tab === 'star' ? ' primary' : ''}" href="#/career/star">${App.t('career.tabStar')}</a>
         <a class="btn${tab === 'cv' ? ' primary' : ''}" href="#/career/cv">${App.t('career.tabCv')}</a>
         <a class="btn${tab === 'log' ? ' primary' : ''}" href="#/career/log">${App.t('career.tabLog')}</a>
+        <a class="btn${tab === 'offer' ? ' primary' : ''}" href="#/career/offer">${App.t('career.tabOffer')}</a>
       </nav>`;
 
       function templateCatalog(templates, filtered) {
@@ -208,8 +292,128 @@
           <div class="row"><button class="btn" data-act="export-missing">${App.t('career.exportBtn')}</button><span class="muted small">${App.t('career.exportNote')}</span></div>`;
       }
 
-      function render() { if (tab === 'cv') renderCv(); else if (tab === 'log') renderLog(); else renderStar(); }
-      render();
+
+
+function renderOffer(root, cmpOffers, setCmpOffers, tabs) {
+  const paint = () => {
+    const el = root.querySelector('#cr-breakdown');
+    if (!el) return;
+    const r = calcGrossToNet(Number(root.querySelector('#cr-gross')?.value || 0), {
+      dependents: Number(root.querySelector('#cr-dependents')?.value || 0),
+      region: Number(root.querySelector('#cr-region')?.value || 1),
+      months: Number(root.querySelector('#cr-months')?.value || 12),
+      has13: root.querySelector('#cr-has13')?.checked,
+      bonus: Number(root.querySelector('#cr-bonus')?.value || 0),
+      allowance: Number(root.querySelector('#cr-allowance')?.value || 0),
+    });
+    const rows = [
+      [App.t('career.resultGross'), fmtMoney(r.gross)],
+      [App.t('career.bhxh') + ' / ' + App.t('career.bhyt') + ' / ' + App.t('career.bhtn'), '− ' + fmtMoney(r.insurance) + ' (' + fmtMoney(r.insured) + ' × 10.5%)'],
+      [App.t('career.giamTruBanThan'), '− ' + fmtMoney(VN_TAX.personalDeduction)],
+      [App.t('career.giamTruPhuThuoc'), '− ' + fmtMoney(Number(root.querySelector('#cr-dependents')?.value || 0) * VN_TAX.dependentDeduction)],
+      [App.t('career.tncn'), '− ' + fmtMoney(r.pit)],
+      [App.t('career.resultNet'), '= ' + fmtMoney(r.net)],
+    ];
+    el.innerHTML = '<table><thead><tr><th>' + App.t('career.breakdownTitle') + '</th><th>Giá trị</th></tr></thead><tbody>' +
+      rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('') +
+      `</tbody><tfoot><tr><td>${App.t('career.resultAnnual')}</td><td>${esc(fmtMoney(r.annual))} / năm</td></tr></tfoot></table>
+      <p class="muted small">${App.t('career.offerCalcNote')}</p>`;
+  };
+
+  const renderCompare = () => {
+    const el = root.querySelector('#cr-compare-body');
+    if (!el) return;
+    if (!cmpOffers.length) { el.innerHTML = '<p class="muted">' + App.t('career.offerEmpty') + '</p>'; return; }
+    const rows = cmpOffers.map((o, i) => {
+      const r = calcGrossToNet(o.gross, { dependents: o.dependents, region: o.region, months: o.months, has13: o.has13, bonus: o.bonus, allowance: o.allowance });
+      return { i, name: o.name, gross: o.gross, net: r.net, annual: r.annual, score: o.score || 0 };
+    });
+    el.innerHTML = `<div class="cr-table-wrap"><table><thead><tr><th>${App.t('career.offerName')}</th><th>${App.t('career.resultGross')}</th><th>${App.t('career.resultNet')}</th><th>${App.t('career.resultAnnual')}</th><th>${App.t('career.totalScore')}</th><th></th></tr></thead><tbody>` +
+      rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(fmtMoney(r.gross))}</td><td>${esc(fmtMoney(r.net))}</td><td>${esc(fmtMoney(r.annual))}</td><td>${esc(String(r.score || ''))}</td><td><button class="btn sm bad" data-act="remove-offer" data-idx="${r.i}">${App.t('career.removeOffer')}</button></td></tr>`).join('') +
+      '</tbody></table></div>';
+  };
+
+  const addOffer = () => {
+    const name = root.querySelector('#cr-offer-name')?.value?.trim() || 'Offer ' + (cmpOffers.length + 1);
+    const gross = Number(root.querySelector('#cr-offer-gross')?.value || 0);
+    if (!gross) return;
+    cmpOffers.push({
+      name, gross,
+      dependents: Number(root.querySelector('#cr-offer-dep')?.value || 0),
+      region: Number(root.querySelector('#cr-offer-region')?.value || 1),
+      months: Number(root.querySelector('#cr-offer-months')?.value || 12),
+      has13: root.querySelector('#cr-offer-13')?.checked,
+      bonus: Number(root.querySelector('#cr-offer-bonus')?.value || 0),
+      allowance: Number(root.querySelector('#cr-offer-allow')?.value || 0),
+      score: Number(root.querySelector('#cr-offer-score')?.value || 0),
+    });
+    setCmpOffers([...cmpOffers]);
+    renderCompare();
+  };
+
+  root.innerHTML = `<div class="page-head"><h1>${App.t('career.offerPage')}</h1><p class="muted">${App.t('career.offerSubtitle')}</p></div>${tabs}
+    <div class="cr-offer">
+      <section class="card cr-calc">
+        <h2>${App.t('career.offerCalcTitle')}</h2>
+        <div class="cr-form-grid">
+          <div><label class="cr-label" for="cr-gross">${App.t('career.grossLabel')}</label><input class="input" id="cr-gross" type="number" min="0" step="100000" value="30000000"></div>
+          <div><label class="cr-label" for="cr-dependents">${App.t('career.dependentsLabel')}</label><input class="input" id="cr-dependents" type="number" min="0" step="1" value="0"></div>
+          <div><label class="cr-label" for="cr-region">${App.t('career.regionLabel')}</label><select class="select" id="cr-region">${REGIONS.map(r => `<option value="${r.id}"${r.id === 1 ? ' selected' : ''}>${r.label}</option>`).join('')}</select></div>
+          <div><label class="cr-label" for="cr-months">${App.t('career.monthsLabel')}</label><input class="input" id="cr-months" type="number" min="1" max="24" step="1" value="12"></div>
+        </div>
+        <div class="row"><label class="cr-check"><input type="checkbox" id="cr-has13" checked> ${App.t('career.month13Label')}</label>
+          <div><label class="cr-label" for="cr-bonus">${App.t('career.bonusLabel')}</label><input class="input" id="cr-bonus" type="number" min="0" step="100000" value="0"></div>
+          <div><label class="cr-label" for="cr-allowance">${App.t('career.allowanceLabel')}</label><input class="input" id="cr-allowance" type="number" min="0" step="100000" value="0"></div></div>
+        <div class="row"><button type="button" class="btn primary" data-act="calc-gn">${App.t('career.calcGrossToNet')}</button>
+          <button type="button" class="btn" data-act="calc-ng">${App.t('career.calcNetToGross')}</button></div>
+        <div class="cr-ai-status" aria-live="polite"></div>
+      </section>
+      <section class="card cr-breakdown" id="cr-breakdown">${App.t('career.breakdownTitle')}</section>
+    </div>
+    <section class="card cr-compare">
+      <h2>${App.t('career.compareTitle')}</h2>
+      <div class="cr-offer-form">
+        <div class="cr-form-grid">
+          <div><label class="cr-label" for="cr-offer-name">${App.t('career.offerName')}</label><input class="input" id="cr-offer-name" placeholder="Company A"></div>
+          <div><label class="cr-label" for="cr-offer-gross">${App.t('career.baseSalary')}</label><input class="input" id="cr-offer-gross" type="number" min="0" step="100000" value="30000000"></div>
+          <div><label class="cr-label" for="cr-offer-dep">${App.t('career.dependentsLabel')}</label><input class="input" id="cr-offer-dep" type="number" min="0" step="1" value="0"></div>
+          <div><label class="cr-label" for="cr-offer-region">${App.t('career.regionLabel')}</label><select class="select" id="cr-offer-region">${REGIONS.map(r => `<option value="${r.id}"${r.id === 1 ? ' selected' : ''}>${r.label}</option>`).join('')}</select></div>
+          <div><label class="cr-label" for="cr-offer-months">${App.t('career.monthsLabel')}</label><input class="input" id="cr-offer-months" type="number" min="1" max="24" step="1" value="12"></div>
+          <div><label class="cr-label" for="cr-offer-score">${App.t('career.totalScore')}</label><input class="input" id="cr-offer-score" type="number" min="0" step="1" placeholder="0"></div>
+        </div>
+        <div class="row"><label class="cr-check"><input type="checkbox" id="cr-offer-13" checked> ${App.t('career.month13')}</label>
+          <div style="flex:1;min-width:180px"><label class="cr-label" for="cr-offer-bonus">${App.t('career.annualBonus')}</label><input class="input" id="cr-offer-bonus" type="number" min="0" step="100000" value="0"></div>
+          <div style="flex:1;min-width:180px"><label class="cr-label" for="cr-offer-allow">${App.t('career.monthlyAllowance')}</label><input class="input" id="cr-offer-allow" type="number" min="0" step="100000" value="0"></div>
+        </div>
+        <div class="row"><button type="button" class="btn primary" data-act="add-offer">${App.t('career.addOffer')}</button></div>
+      </div>
+      <div id="cr-compare-body"></div>
+    </section>
+    <section class="card cr-checklist">
+      <h2>${App.t('career.checklistTitle')}</h2>
+      <ol class="cr-neg-checklist">${[1,2,3,4,5,6,7,8,9,10].map(n => `<li><label><input type="checkbox" data-act="checklist" data-n="${n}"> <span>${App.t('career.checklistItem' + n)}</span></label></li>`).join('')}</ol>
+      <p class="muted small">${App.t('career.saveComparison')}</p>
+    </section>`;
+  paint();
+  renderCompare();
+
+  const calcNetToGross = () => {
+    const target = Number(root.querySelector('#cr-gross')?.value);
+    if (!target) return;
+    const gross = calcNetToGross(target, {
+      dependents: Number(root.querySelector('#cr-dependents')?.value || 0),
+      region: Number(root.querySelector('#cr-region')?.value || 1),
+      months: Number(root.querySelector('#cr-months')?.value || 12),
+      has13: root.querySelector('#cr-has13')?.checked,
+      bonus: Number(root.querySelector('#cr-bonus')?.value || 0),
+      allowance: Number(root.querySelector('#cr-allowance')?.value || 0),
+    });
+    root.querySelector('#cr-gross').value = gross;
+    paint();
+  };
+
+  return { paint, renderCompare, addOffer, calcNetToGross };
+}
 
       async function generateStar(button) {
         const notes = root.querySelector('#cr-notes').value.trim();
@@ -245,6 +449,21 @@
 
       function onClick(e) {
         const act = e.target.closest('[data-act]'); if (!act) return;
+        if (tab === 'offer' && offer) {
+          switch (act.dataset.act) {
+            case 'calc-gn': offer.paint(); break;
+            case 'calc-ng': offer.calcNetToGross(); break;
+            case 'add-offer': offer.addOffer(); break;
+            case 'remove-offer': {
+              const i = Number(act.dataset.idx);
+              const next = cmpOffers.filter((_, j) => j !== i);
+              cmpOffers = next;
+              offer.renderCompare();
+              break;
+            }
+          }
+          return;
+        }
         switch (act.dataset.act) {
           case 'generate-star': generateStar(act); break;
           case 'save-star': {
@@ -310,7 +529,18 @@
         const entry = { id: uid(), updatedAt: Date.now(), company: String(f.get('company') || '').trim(), position: String(f.get('position') || '').trim(), date: String(f.get('date') || ''), round: String(f.get('round') || ''), result: String(f.get('result') || 'pending'), questions: String(f.get('questions') || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean), notes: String(f.get('notes') || '').trim() };
         (App.store.data.interviewLog = App.store.data.interviewLog || []).push(entry); saveStore(); renderLog();
       }
-      function onInput(e) { if (e.target.matches('#cr-cv')) writeLocal(CV_KEY, e.target.value); }
+      function onInput(e) {
+        if (e.target.matches('#cr-cv')) writeLocal(CV_KEY, e.target.value);
+        if (tab === 'offer' && e.target.matches('#cr-gross, #cr-dependents, #cr-region, #cr-months, #cr-has13, #cr-bonus, #cr-allowance') && offer) offer.paint();
+      }
+      /** Offer tab dispatcher (IR-14a): draws the calculator, compare table and checklist. */
+      function render() {
+        if (tab === 'cv') renderCv();
+        else if (tab === 'log') renderLog();
+        else if (tab === 'offer') startOffer();
+        else renderStar();
+      }
+      render();
       root.addEventListener('click', onClick); root.addEventListener('submit', onSubmit); root.addEventListener('input', onInput);
       return () => { if (speech) speech.stop(); root.removeEventListener('click', onClick); root.removeEventListener('submit', onSubmit); root.removeEventListener('input', onInput); };
     },

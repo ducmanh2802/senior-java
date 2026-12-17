@@ -39,6 +39,29 @@
 .view-career .cr-log-head p { margin: 5px 0 0; }
 .view-career .cr-log-card li { margin: 8px 0; overflow-wrap: anywhere; }
 .view-career .cr-match { display: inline-block; margin-left: 6px; }
+
+/* --- Offer negotiation tab (IR-14a) --- */
+.view-career .cr-offer { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, .85fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+.view-career .cr-offer > * { min-width: 0; }
+.view-career .cr-calc .cr-form-grid { margin-bottom: 12px; }
+.view-career .cr-check { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; margin: 14px 0 6px; cursor: pointer; }
+.view-career .cr-check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.view-career .cr-breakdown table { width: 100%; border-collapse: collapse; }
+.view-career .cr-breakdown th, .view-career .cr-breakdown td { padding: 8px 6px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.view-career .cr-breakdown th { font-size: .9em; }
+.view-career .cr-breakdown tfoot td { font-weight: 700; border-top: 2px solid var(--border); border-bottom: 0; }
+.view-career .cr-compare .cr-offer-form { margin: 10px 0 16px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.view-career .cr-compare .cr-offer-form .cr-form-grid { margin: 0 0 10px; }
+.view-career .cr-compare table { width: 100%; border-collapse: collapse; }
+.view-career .cr-compare th, .view-career .cr-compare td { padding: 9px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.view-career .cr-neg-checklist { margin: 10px 0 0; padding-left: 22px; }
+.view-career .cr-neg-checklist li { margin: 9px 0; }
+.view-career .cr-neg-checklist label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; overflow-wrap: anywhere; }
+.view-career .cr-neg-checklist input { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--accent); flex: none; }
+.view-career .cr-neg-checklist li:has(input:checked) span { text-decoration: line-through; opacity: .6; }
+@media (max-width: 700px) {
+  .view-career .cr-offer { grid-template-columns: 1fr; }
+}
 @media (max-width: 700px) {
   .view-career .cr-layout { grid-template-columns: 1fr; }
 }
