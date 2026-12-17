@@ -12201,5 +12201,206 @@ class MiniScheduler {
     ],
     related: ['spring-011', 'spring-010'],
     tags: ['@Scheduled', 'TaskScheduler', 'fixedRate', 'fixedDelay', 'cron', 'thread pool']
+  },
+  {
+    id: 'lesson-spring-037', track: 'spring', order: 37,
+    title: 'WebFlux/R2DBC vs MVC + virtual thread: khi nào chọn cái nào', level: 'senior', minutes: 45,
+    goals: [
+      'Phân biệt mô hình event-loop ít thread của WebFlux với mô hình một luồng cho mỗi request của Spring MVC',
+      'Giải thích virtual thread (Java 21) giúp MVC xử lý I/O blocking mà không tốn luồng hệ thống',
+      'Nêu khi nào chọn WebFlux/R2DBC (toàn đường đi non-blocking) và khi nào chọn MVC + virtual thread (I/O blocking, equipe chưa quen reactive)',
+      'Viết mô phỏng event-loop bị block bằng Java thuần, chạy xác định theo bộ đếm tick để kiểm tra tự động'
+    ],
+    body: `**Tóm tắt:** Spring WebFlux dùng một event loop nhỏ (một vài thread theo số nhân CPU) để phục vụ nhiều kết nối đồng thời, nhưng bất kỳ tác vụ blocking (JDBC, JPA, Thread.sleep, gọi REST sync) nào chạy trên event loop sẽ treo toàn bộ vòng lặp và làm các request khác phải chờ. Spring MVC đính kèm một luồng hệ thống cho mỗi request, nên blocking chỉ treo request đó; virtual thread (Java 21) làm chi phí tạo luồng gần bằng không, giúp MVC giữ sức chịu tải cao với code đơn giản hơn reactive.
+
+### Hai mô hình xử lý request
+Spring MVC (Servlet) mặc định gán một luồng hệ thống (platform thread) cho mỗi request từ container servlet (Tomcat). Request A chạy query JDBC 200 ms thì luồng A bị treo 200 ms, nhưng request B vẫn có luồng riêng nên không bị ảnh hưởng. Nhược điểm: luồng hệ thống tốn khoảng 1 MB RAM mỗi luồng và việc tạo/hủy luồng đắt, nên số request đồng thời bị giới hạn bởi số luồng.
+
+WebFlux dùng Netty với event loop (mặc định số thread bằng số nhân CPU). Một thread event loop xử lý lượt từng request: nhận request, tạo Mono/Flux, trả ngay event loop để xử lý request khác, khi I/O xong callback tiếp tục xử lý response. Một event loop thread có thể phục vụ ngàn kết nối đồng thời với RAM thấp. Nhưng nguyên lý "một thread xử lý lượt" có nghĩa: nếu code trên event loop gọi blocking (JDBC, JPA, Thread.sleep), toàn bộ event loop bị treo, mọi request khác trên event loop đó phải chờ.
+
+| Tiêu chí | Spring MVC (Servlet) | WebFlux (Netty event loop) |
+|---|---|---|
+| Luồng cho request | Một luồng hệ thống mỗi request | Một event loop thread phục vụ nhiều request |
+| I/O blocking (JDBC/JPA) | Chỉ treo request đó | Treo toàn bộ event loop, ảnh hưởng các request khác |
+| Số kết nối đồng thời | Giới hạn bởi số luồng hệ thống | Rất cao với ít thread |
+| RAM mỗi kết nối | Khoảng 1 MB mỗi luồng | Rất thấp |
+| Code | Dễ đọc, debug như blocking thuần | Phải viết reactive toàn đường đi |
+| Phù hợp | I/O blocking, equipe chưa quen reactive | Toàn đường đi non-blocking (R2DBC, Kafka, WebClient) |
+
+### Virtual thread (Java 21) thay đổi cân bằng
+Virtual thread là luồng nhẹ do JVM quản lý, không ánh xạ 1-1 với luồng hệ thống. Tạo hàng nghìn virtual thread tốn ít RAM và không đắt. Spring Boot 3.2+ hỗ trợ virtual thread qua {{spring.threads.virtual.enabled=true}} hoặc executor tùy chỉnh.
+
+Với virtual thread, Spring MVC có thể gán mỗi request một virtual thread. Khi request gọi JDBC blocking, virtual thread bị treo nhưng không chiếm luồng hệ thống; JVM đỡ virtual thread ra và dùng luồng hệ thống cho tác vụ khác. Khi I/O xong, virtual thread tiếp tục. Kết quả: MVC giữ code blocking đơn giản nhưng chịu tải gần bằng WebFlux, không phải viết reactive toàn đường đi.
+
+Lưu ý quan trọng: virtual thread giúp MVC chịu được blocking, nhưng không biến JDBC thành non-blocking. Database connection pool vẫn có kích thước cố định (HikariCP mặc định 10), nên quá nhiều request đồng thời vẫn xếp hàng chờ kết nối DB. Virtual thread giải quyết chi phí luồng, không giải quyết giới hạn kết nối DB.
+
+### Khi nào chọn cái nào
+- Chọn WebFlux + R2DBC/WebClient khi: toàn đường đi non-blocking (DB reactive, gọi service khác qua WebClient non-blocking), cần phục vụ nhiều kết nối đồng thời với ít tài nguyên, hoặc đã quen reactive.
+- Chọn Spring MVC + virtual thread khi: I/O blocking (JDBC, JPA, gọi REST sync), equipe chưa quen reactive, muốn code dễ debug và dùng thư viện blocking đã có.
+- Không chọn WebFlux nếu phía sau vẫn là JDBC/JPA blocking: WebFlux không làm request nhanh hơn, chỉ làm hệ thống sập chậm hơn khi event loop bị block.
+
+### Ví dụ đời thực
+Hệ thống đặt vé: 5000 request/giây, mỗi request gọi JDBC query 150 ms. Spring MVC Tomcat mặc định 200 luồng hệ thống → chỉ xử lý được 200 request đồng thời, các request khác xếp hàng, p99 nhảy lên 4 giây. Bật virtual thread → mỗi request chạy trên virtual thread, JDBC treo virtual thread không treo luồng hệ thống, hệ thống phục vụ 5000 request/giây với ít luồng hệ thống, p99 giảm xuống 200 ms. Nếu chuyển sang WebFlux nhưng giữ JPA blocking, event loop Netty (4 thread trên máy 4 nhân) bị JPA treo, p99 xấu hơn MVC. Điều này chứng minh: WebFlux chỉ tốt khi toàn đường đi non-blocking (R2DBC thay JPA).
+
+### Trả lời mẫu khi phỏng vấn
+"WebFlux dùng event loop ít thread để phục vụ nhiều kết nối, nhưng tác vụ blocking trên event loop treo toàn bộ vòng lặp, nên chỉ dùng khi toàn đường đi non-blocking (R2DBC, WebClient). Nếu hệ thống dùng JDBC/JPA blocking, Spring MVC với virtual thread Java 21 là lựa chọn thực tế hơn: mỗi request chạy trên virtual thread, blocking không chiếm luồng hệ thống, code dễ debug và chịu tải cao. Tôi chọn WebFlux khi cần non-blocking đầu-cuối, chọn MVC + virtual thread khi có I/O blocking và equipe chưa quen reactive."
+
+> Senior tip: Virtual thread không làm JDBC thành non-blocking; connection pool (HikariCP) vẫn giới hạn số kết nối DB đồng thời. Trước khi chuyển sang WebFlux hãy đo throughput thực tế, vì reactive không làm từng request nhanh hơn, chỉ giúp phục vụ nhiều kết nối hơn với ít thread khi toàn đường đi non-blocking.
+
+### Liên hệ phỏng vấn
+1. WebFlux khác MVC ở điểm nào? — MVC gán một luồng hệ thống cho mỗi request; WebFlux dùng một event loop thread phục vụ nhiều request qua I/O non-blocking và callback.
+2. Tại sao không dùng WebFlux với JPA/JDBC? — JPA/JDBC blocking chạy trên event loop treo toàn bộ vòng lặp, mọi request khác phải chờ. Nên dùng R2DBC hoặc MVC + virtual thread.
+3. Virtual thread giúp MVC thế nào? — Mỗi request chạy trên virtual thread rẻ, blocking treo virtual thread không treo luồng hệ thống, giúp MVC chịu tải cao và giữ code blocking đơn giản.`,
+    exercises: [{
+      title: 'Mô phỏng event loop bị block bởi tác vụ blocking',
+      prompt: `Viết {{EventLoop}} — một vòng lặp sự kiện đơn luồng (giải thuật, không thực tế) xử lý các tác vụ đăng ký theo thứ tự:
+- {{post(Runnable)}}: thêm tác vụ vào hàng đợi.
+- {{blockFor(int ticks)}}: giả lập tác vụ đang chạy chiếm event loop trong số tick cho trước (giả lập tác vụ I/O blocking chạy dài và chiếm luồng sự kiện). Trong khoảng này, {{tick()}} không lấy tác vụ mới để chạy.
+- {{boolean tick()}}: xử lý tối đa một tác vụ nếu vòng lặp không bị block. Tăng bộ đếm tick lên 1; nếu còn tick bị block, trả về false và không lấy tác vụ; ngược lại lấy tác vụ đầu hàng đợi và chạy, trả về true.
+- {{int pending()}}: số tác vụ đang chờ trong hàng đợi.
+Chạy đồng bộ, xác định theo bộ đếm tick (không dùng Thread.sleep hay thực tế).`,
+      starter: `import java.util.*;
+
+class EventLoop {
+    private final Queue<Runnable> queue = new ArrayDeque<>();
+    private int blockedUntilTick = -1;
+    private int currentTick = 0;
+
+    public void post(Runnable task) {
+        queue.add(task);
+    }
+
+    public void blockFor(int ticks) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public boolean tick() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public int pending() {
+        return queue.size();
+    }
+}`,
+      tests: `public class Main {
+    static int passed=0, total=0;
+    static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS "+n); } catch(Throwable t) { System.out.println("FAIL "+n+": "+t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected "+b+" got "+a); }
+    public static void main(String[] args) {
+        EventLoop loop = new EventLoop();
+        List<String> log = new ArrayList<>();
+        loop.post(() -> { log.add("A-bat-dau"); loop.blockFor(3); log.add("A-hoan-tat"); });
+        loop.post(() -> log.add("B-nhanh"));
+        loop.post(() -> log.add("C-nhanh"));
+        int ticks = 0;
+        while (loop.pending() > 0) { loop.tick(); ticks++; }
+        final int t1 = ticks;
+        check("tac nhanh bi treo sau tac block", () -> {
+            eq(List.of("A-bat-dau","A-hoan-tat","B-nhanh","C-nhanh"), log);
+            eq(true, t1 > 3);
+        });
+
+        EventLoop loop2 = new EventLoop();
+        List<String> log2 = new ArrayList<>();
+        loop2.post(() -> log2.add("X"));
+        loop2.post(() -> log2.add("Y"));
+        loop2.post(() -> log2.add("Z"));
+        int ticks2 = 0;
+        while (loop2.pending() > 0) { loop2.tick(); ticks2++; }
+        final int t2 = ticks2;
+        check("khong block chay FIFO va ticks bang so tac vu", () -> {
+            eq(List.of("X","Y","Z"), log2);
+            eq(3, t2);
+        });
+
+        EventLoop loop3 = new EventLoop();
+        List<String> log3 = new ArrayList<>();
+        loop3.post(() -> { log3.add("P"); loop3.blockFor(2); });
+        loop3.post(() -> log3.add("Q"));
+        loop3.post(() -> { log3.add("R"); loop3.blockFor(1); });
+        loop3.post(() -> log3.add("S"));
+        int ticks3 = 0;
+        while (loop3.pending() > 0) { loop3.tick(); ticks3++; }
+        final int t3 = ticks3;
+        check("nhieu block luuy tri hoan", () -> {
+            eq(List.of("P","Q","R","S"), log3);
+            eq(true, t3 > 4);
+        });
+
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class EventLoop {
+    private final Queue<Runnable> queue = new ArrayDeque<>();
+    private int blockedUntilTick = -1;
+    private int currentTick = 0;
+
+    public void post(Runnable task) {
+        queue.add(task);
+    }
+
+    public void blockFor(int ticks) {
+        blockedUntilTick = currentTick + ticks;
+    }
+
+    public boolean tick() {
+        currentTick++;
+        if (blockedUntilTick >= currentTick) {
+            return false;
+        }
+        Runnable task = queue.poll();
+        if (task == null) {
+            return false;
+        }
+        task.run();
+        return true;
+    }
+
+    public int pending() {
+        return queue.size();
+    }
+}`,
+      hints: ['Tăng biến đếm currentTick mỗi lần gọi tick(); khi còn tick bị block (blockedUntilTick >= currentTick) hãy trả về false không lấy tác vụ.', 'blockFor(l) lưu thời điểm có thể chạy tiếp = currentTick + l, để các tick trong khoảng đó bị bỏ qua.', 'Vòng lặp while (pending() > 0) tiếp tục gọi tick() cho đến khi hàng đợi rỗng.'],
+      explain: `EventLoop gồm một hàng đợi tác vụ và một cơ chế chặn vòng lặp bằng bộ đếm tick. Khi một tác vụ gọi blockFor(n), vòng lặp được đánh dấu chặn đến tick currentTick + n; các lần tick kế tiếp không lấy tác vụ mới, chính là mô phỏng tác vụ I/O blocking chặn event loop trong WebFlux. Khi hết thời gian chặn, tick() lấy tác vụ đầu hàng đợi và chạy, các tác vụ nhanh sau đó được xử lý theo thứ tự. Test 1 xác thực tác B và C bị treo sau tác A block 3 tick (ticks > số tác vụ). Test 2 xác thực không có block thì chạy FIFO và ticks bằng số tác vụ. Test 3 xác thực nhiều block luân phiên hoàn tất. Toàn bộ chạy đồng bộ, xác định theo bộ đếm tick, không dùng Thread.sleep nên kết quả lặp lại đúng tốt.`
+    }],
+    check: [
+      {
+        q: 'WebFlux dùng một event loop ít thread; tác vụ blocking (JDBC) chạy trên event loop gây ra gì?',
+        options: [
+          'Treo toàn bộ event loop, các request khác phải chờ',
+          'Tự động chuyển sang virtual thread',
+          'Tạo thêm luồng hệ thống cho mỗi request',
+          'Không ảnh hưởng, WebFlux xử lý blocking song song'
+        ],
+        answer: 0,
+        explain: 'Đúng: một event loop thread xử lý lượt, nên tác vụ blocking chặn vòng lặp, các request khác trên cùng event loop phải chờ. Ba phương án sai: WebFlux không tự động đổi sang virtual thread, không tạo luồng hệ thống mỗi request, và không xử lý blocking song song trên một event loop.'
+      },
+      {
+        q: 'Virtual thread Java 21 giúp Spring MVC thế nào?',
+        options: [
+          'Mỗi request chạy trên virtual thread rẻ, blocking treo virtual thread không treo luồng hệ thống',
+          'Đặt tất HikariCP connection pool',
+          'Biến JDBC thành non-blocking',
+          'Chỉ hoạt động với WebFlux'
+        ],
+        answer: 0,
+        explain: 'Đúng: virtual thread rẻ, mỗi request một virtual thread; khi gọi JDBC blocking virtual thread bị treo nhưng luồng hệ thống được giải phóng. Sai: virtual thread không tắt connection pool, không biến JDBC thành non-blocking, và hoạt động cả với MVC không chỉ WebFlux.'
+      },
+      {
+        q: 'Khi nào KHÔNG nên chọn WebFlux?',
+        options: [
+          'Phía sau vẫn là JDBC/JPA blocking',
+          'Toàn đường đi non-blocking (R2DBC, Web Client)',
+          'Cần phục vụ nhiều kết nối đồng thời với ít tài nguyên',
+          'Equipe đã quen reactive'
+        ],
+        answer: 0,
+        explain: 'Đúng: nếu phía sau vẫn blocking (JDBC/JPA), event loop WebFlux bị treo và p99 xấu hơn MVC. Ba phương án còn lại là trường hợp WebFlux phù hợp.'
+      }
+    ],
+    related: ['spring-010', 'spring-011'],
+    tags: ['WebFlux', 'R2DBC', 'MVC', 'virtual thread', 'event loop', 'blocking', 'Java 21']
   }
 )
