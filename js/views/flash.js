@@ -263,7 +263,9 @@ App.i18n.add({
         levelBadge(q) +
       '</div>' +
       '<div class="flash-q flash-q-back"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' + App.md(q.q) + '</div>' +
-      '<div class="flash-a md">' + App.md(q.a || 'Không tải được đáp án của câu hỏi này.') + '</div>' +
+      '<div class="flash-a"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' +
+        (App.ui.answer ? App.ui.answer(App.md(q.a || 'Không tải được đáp án của câu hỏi này.'), { toc: false }) : '<div class="md">' + App.md(q.a || 'Không tải được đáp án của câu hỏi này.') + '</div>') +
+      '</div>' +
       (follow ? '<div class="flash-follow"><h4>Câu hỏi đào sâu thường gặp</h4><ul>' + follow + '</ul></div>' : '') +
       '<div class="flash-grade">' +
         '<span class="small muted">' + App.t('flash.gradeTitle') + '</span>' +
