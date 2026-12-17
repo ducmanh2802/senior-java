@@ -17,8 +17,8 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 Reviewed nội dung mới của T3919 = `git diff HEAD -- js/data/q-system-design.js` (2 hunk, 4 dòng):
 
-- design-005-ish (DDD, câu sàn chứng khoán) — "Trả lời mẫu": bổ sung "Một transaction chỉ sửa một aggregate; giữa các aggregate chỉ tham chiếu bằng id và nhất quán cuối cùng qua event. DDD có chi phí cao, chỉ đầu tư khi nghiệp vụ phức tạp và thay đổi liên tục." + đổi "tách side-effect" thành "tách side-effect khỏi aggregate". **Đúng kỹ thuật** (ranh giới aggregate, ref bằng ID, eventual consistency qua event, chi phí DDD). Không lỗi.
-- architecture-006 (Spring AOP) — sửa `spring.aop.proxy-target-class` mặc định từ `true` thành `false`. **Đúng**: Spring Boot mặc định là `false` (JDK proxy khi bean có interface; `true` ép CGLIB). Sửa lỗi mặc định sai ở HEAD. Không lỗi còn lại.
+- architecture-005 (DDD, câu sàn chứng khoán) — "Trả lời mẫu": bổ sung "Một transaction chỉ sửa một aggregate; giữa các aggregate chỉ tham chiếu bằng id và nhất quán cuối cùng qua event. DDD có chi phí cao, chỉ đầu tư khi nghiệp vụ phức tạp và thay đổi liên tục." + đổi "tách side-effect" thành "tách side-effect khỏi aggregate". **Đúng kỹ thuật** (ranh giới aggregate, ref bằng ID, eventual consistency qua event, chi phí DDD). Không lỗi.
+- architecture-012 (Spring AOP) — sửa `spring.aop.proxy-target-class` mặc định từ `true` thành `false`. **Đúng**: Spring Boot mặc định là `false` (JDK proxy khi bean có interface; `true` ép CGLIB). Sửa lỗi mặc định sai ở HEAD. Không lỗi còn lại.
 
 Không có lỗi kiến thức, markup, hay chữ nước ngoài lẫn vào trong nội dung mới. Không chỉnh văn phong/dộ dài/bố cục, không thêm/xoá mục.
 node scripts/validate.js → OK.
