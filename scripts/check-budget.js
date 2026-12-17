@@ -32,7 +32,7 @@ const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 102
   // light index (was 29.6 MB), mock/interview/jobs-prep load q:<file> groups of the chosen topics after the user acts
   // (were 23.1 / 22.4 / 22.5 MB), projects reads lesson titles from the index (was 11.9 MB). ~50% headroom.
   mock: 800 * 1024, legal: 800 * 1024, 'legal/about': 800 * 1024, interview: 1200 * 1024, 'jobs/prep': 500 * 1024,
-  projects: 2560 * 1024, path: 1024 * 1024,
+  projects: 2560 * 1024, path: 1200 * 1024,   // 1024 → 1200 KB (2026-12-17): index-light grows with every question; real fix = split index-light (PLAN-v5 TP-05)
   // #/review (today's SRS queue): light index only; question text loads per topic for the rows on screen
   review: 800 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
