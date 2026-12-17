@@ -12126,6 +12126,7 @@ Một ngân hàng số có web SPA React và app mobile. Audit bảo mật phát
 ### Trả lời mẫu khi phỏng vấn
 Với web SPA ngân hàng, tôi không để token trong localStorage vì XSS đọc được. Tôi dùng mô hình BFF làm confidential client: trình duyệt chỉ giữ cookie HttpOnly, Secure, SameSite; access và refresh token nằm trong phiên server của BFF; BFF gọi backend bằng token rồi lọc dữ liệu trả về. Mobile thì dùng OAuth2 Authorization Code với PKCE vì app không giữ được client secret. Điểm chung là token backend không bao giờ chạm tới JavaScript bên thứ ba. Tôi luôn kèm SameSite và token CSRF cho request đổi trạng thái, xoay refresh token mỗi lần dùng để thu hồi nhanh khi rò rỉ. Trade-off là thêm một service BFF phải vận hành và vài mili-giây latency, nhưng đổi lại token không lộ qua XSS. Kinh nghiệm: BFF chỉ giữ phiên và lọc dữ liệu, không chứa logic nghiệp vụ, nếu không nó thành monolith thứ hai.
 
+Tôi cũng hạn chế scope của token (read, accounts) và đặt access token sống ngắn, refresh token xoay mỗi lần dùng; nghi ngờ rò rỉ thì thu hồi toàn bộ phiên của user trên mọi thiết bị.
   > Senior tip: Token trong localStorage là "mời XSS lấy tiền". Web ngân hàng nên để BFF giữ token (cookie HttpOnly + SameSite + CSRF), mobile dùng PKCE; nguyên tắc bất biến là token backend không bao giờ xuống nơi JavaScript bên thứ ba đọc được.`,
 
   follow: [
@@ -12311,6 +12312,7 @@ Hệ thống đếm số giao dịch theo tài khoản trong 5 phút. Input topi
 
 Kafka Streams phân biệt ba khái niệm: KStream là luồng sự kiện bất biến, KTable là bảng trạng thái hiện tại theo key dạng upsert, GlobalKTable là bảng đầy đủ nhân bản trên mọi instance dùng cho lookup nhỏ. State store mặc định RocksDB lưu trạng thái giữa các record; changelog topic compacted là backup để rebuild khi pod chết, nên stateful nhưng fault-tolerant. Join theo key bắt buộc co-partitioning: cùng số partition và cùng partitioner để cùng key về cùng task; nếu không sẽ sai hoặc lỗi. Nếu topic nguồn không co-partition, dùng GlobalKTable với chi phí RAM. Standby replica giúp khôi phục state nhanh khi restart. Production pitfall: rebuild state từ changelog lâu gây lag; theo dõi consumer lag và dung lượng RocksDB.
 
+Tôi luôn cấu hình num.standby.replicas=1 cho app quan trọng và giữ retention changelog đủ dài để rebuild không thất bại. Với join, tôi kiểm tra partitioner và số partition trước khi deploy để tránh lỗi co-partitioning tại runtime.
 > Senior tip: Luôn set num.standby.replicas=1 cho stateful app quan trọng; rebuild từ changelog có thể mất phút và gây lag lớn. Theo dõi RocksDB disk và consumer lag.
 `,
   follow: ['Co-partitioning là gì và cách kiểm tra?', 'State store recovery mất bao lâu?', 'Khi nào dùng GlobalKTable thay vì join?'],
@@ -12345,6 +12347,7 @@ Mặc định aggregate phát kết quả mỗi khi có record mới (intermedia
 
 Kafka Streams window theo event-time: tumbling không chồng lấp, hopping chồng lấp, session theo khoảng im lặng. Grace period cho phép event đến muộn vẫn tính vào window cũ; sau grace thì drop. suppress() chỉ phát kết quả cuối cùng khi window đóng, giảm tải downstream. Production pitfall: grace quá lớn gây state store phình to và delay kết quả; grace quá nhỏ làm mất event muộn. Chọn grace theo độ trễ thực tế của nguồn (ví dụ 2-5 phút).
 
+Tôi chọn tumbling window khi cần báo cáo cố định theo khoảng (ví dụ đếm giao dịch mỗi 5 phút), hopping khi muốn xu hướng chồng lấp, session khi dữ liệu đến bursts có khoảng im lặng giữa các burst. Grace tôi đặt theo SLA của nguồn, thường 2-5 phút, không quá dài để tránh state store phình to. suppress() dùng khi downstream không xử lý nhiều bản ghi trung gian, chỉ nhận kết quả cuối mỗi window; không dùng suppress khi cần theo dõi tiến độ real-time trong lúc window chưa đóng.
 > Senior tip: Luôn set grace() rõ ràng theo SLA nguồn dữ liệu; mặc định có thể không phù hợp. Dùng suppress() để tránh phát intermediate flood downstream.
 `,
   follow: ['Grace period ảnh hưởng state store thế nào?', 'Session window dùng khi nào?', 'suppress() vs không suppress trade-off?'],
@@ -12380,6 +12383,7 @@ Pipeline đếm giao dịch: output là count theo account. Dùng at_least_once 
 
 Exactly-once v2 dùng transaction producer để atomic commit offset + output + state changelog. Chi phí latency và throughput. Nhiều trường hợp at_least_once + sink idempotent (upsert theo key) đủ và rẻ hơn. Exactly-once cần khi downstream không idempotent (gửi email, charge). Production pitfall: bật exactly-once mà không cần thiết làm chậm pipeline; test kỹ transaction timeout để tránh abort.
 
+Tôi bắt đầu với at_least_once và làm sink idempotent (upsert theo key, deduplicate bằng message ID) vì rẻ và đủ cho hầu hết trường hợp. Chỉ bật exactly_once_v2 khi downstream không idempotent, ví dụ hệ thống gửi email, charge tiền. Chi phí exactly-once là latency cao hơn do commit transaction mỗi batch và throughput thấp hơn. Tôi luôn cấu hình transaction timeout phù hợp và theo dõi số transaction abort. Với pipeline đếm, duplicate chỉ overwrite cùng giá trị nên at_least_once đủ; với SMS cảnh báo, duplicate gây phiền khách nên dùng dedup ở downstream.
 > Senior tip: Mặc định at_least_once; chỉ bật exactly_once_v2 khi downstream không idempotent. Đo throughput trước/sau để justify.
 `,
   follow: ['Transaction timeout cấu hình thế nào?', 'Idempotent producer là gì?', 'Khi nào downstream không idempotent?'],
@@ -12419,6 +12423,7 @@ Fraud detection real-time: cần CEP (complex event processing) và state lớn 
 
 Với bài toán đếm/gian lận real-time, Kafka Streams phù hợp khi logic đơn giản, vận hành rẻ, scale theo partition, recovery qua changelog/standby. Flink phù hợp khi cần CEP, SQL, state lớn, checkpoint mạnh, nhưng vận hành cluster phức tạp. Consumer tự viết linh hoạt nhưng phải tự quản lý state/rebalance/recovery — thường không nên. Production pitfall: chọn Flink cho bài toán đơn giản gây overhead; chọn Kafka Streams cho CEP phức tạp gây code rối. Đánh giá theo complexity và team capacity.
 
+Tôi bắt đầu với Kafka Streams vì chạy trong app Java, không cần cluster riêng, recovery qua changelog hoặc standby replica. Chuyển sang Flink khi cần CEP (phát hiện mẫu phức tạp), Table API/SQL, hoặc state lớn vượt quá khả năng RocksDB local. Consumer tự viết chỉ khi yêu cầu đặc biệt và team có khả năng vận hành. Tôi luôn scale partition trước khi scale instance, vì số task không thể vượt quá số partition của input topic. Với fraud detection cần CEP và state lớn, tôi chọn Flink; với đếm giao dịch đơn giản, Kafka Streams đủ và vận hành rẻ hơn.
 > Senior tip: Bắt đầu với Kafka Streams; chuyển sang Flink khi cần CEP/SQL/state lớn. Luôn scale partition trước khi scale instance.
 `,
   follow: ['Standby replica cấu hình thế nào?', 'Flink checkpoint vs savepoint?', 'Khi nào consumer tự viết hợp lý?'],
@@ -12559,6 +12564,7 @@ Hệ thống 12 service, feature flag rollout qua Spring Cloud Bus: publish even
 ### Trả lời mẫu khi phỏng vấn
 Em tách config theo 12-factor: cùng image, khác môi trường qua env. Trên Kubernetes em dùng ConfigMap cho giá trị thường và Secret/External Secrets cho mật khẩu, có mã hóa và rotation. Với nhiều Spring service cần quản trị tập trung, Spring Cloud Config đọc từ git theo profile, có lịch sử và review. Refresh động em chỉ dùng cho bean nhẹ như timeout, feature flag qua {{@RefreshScope}} hoặc Spring Cloud Bus broadcast qua broker để nhiều pod refresh cùng lúc. Em rất cẩn thận không đặt {{@RefreshScope}} trên bean giữ connection như DataSource hay Kafka producer, vì refresh có thể destroy giữa transaction gây leak và mất in-flight. Với secret/connection quan trọng, em dùng rolling restart để trạng thái sạch. Config Server phải HA hoặc app cache cục bộ và fail-fast hợp lý để không chặn khởi động.
 
+Tôi cũng che nhạy cảm trong actuator /env và không log config thô để tránh lộ secret. Mọi thay đổi config đi qua PR và áp dần từng môi trường.
 > Senior tip: config sai cũng gây outage như code sai; mọi thay đổi config đi qua PR, áp dần từng môi trường, có rollback, và không log secret. Trước khi bật @RefreshScope, hãy phân loại bean: bean nhẹ thì refresh, bean giữ connection thì rolling restart.`,
   follow: [
     'Spring Cloud Bus broadcast refresh event qua broker nào và cách hoạt động?',
@@ -12645,6 +12651,7 @@ Hệ thống 6 service trên K8s, ban đầu dùng Eureka + OpenFeign. Triệu c
 ### Trả lời mẫu khi phỏng vấn
 Em không chạy Eureka trên Kubernetes vì DNS + Service đã đủ: pod đăng ký qua readiness probe, CoreDNS resolve tên service, pod chết bị gỡ khỏi endpoints ngay. Client-side load balancing em dùng Spring Cloud LoadBalancer khi cần logic chọn instance (sticky, weighted); với gRPC em lưu ý kube-proxy cân bằng theo connection nên dùng headless Service hoặc mesh. HTTP client, em ưu tiên HTTP interface {{@HttpExchange}} trên RestClient trong Boot 3: khai báo interface type-safe, không thêm Feign, dễ test. OpenFeign vẫn hợp lý khi cần tích hợp load balancer và circuit breaker tự động. Em luôn thêm timeout, retry với backoff + jitter và circuit breaker cho mọi HTTP client, vì mặc định không có bảo vệ, và chỉ retry ở một tầng để tránh khuếch đại sự cố.
 
+Tôi cũng đặt connect và read timeout rõ ràng cho mỗi client, đo metric latency và error rate, và dùng circuit breaker (Resilience4j) để nhanh fail khi downstream lỗi thay vì chờ timeout lần lượt.
 > Senior tip: đừng để client HTTP không có timeout; một downstream chậm sẽ làm kẹt thread pool và kéo cả hệ thống xuống. Trên Kubernetes, hãy dùng Service + DNS thay Eureka, và với gRPC nhớ cân bằng theo request bằng headless Service hoặc mesh.`,
   follow: [
     'Khi nào client-side load balancing tốt hơn server-side và ngược lại?',
