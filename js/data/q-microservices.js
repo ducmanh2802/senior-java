@@ -13759,6 +13759,340 @@ Khi trace bị gãy do service cũ không truyền traceparent, tôi dùng corre
     'Khi không có trace và không có correlation ID, bạn tìm giao dịch chậm bằng trường nào trong log (timestamp, service, message)?'
   ],
   tags: ['correlation-id', 'distributed-logging', 'mdc', 'json-log', 'elk', 'opentelemetry', 'trace-broken'],
+},
+{
+  id: 'microservices-166',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Một dịch vụ consume Kafka, xử lý, ghi DB PostgreSQL và gửi email xác nhận — toàn bộ bọc trong Kafka transaction (EOS). Lúc crash/rebalance, email vẫn bị trùng. Giải thích tại sao EOS không bảo vệ HTTP/DB/email, và thiết kế effectively-once end-to-end thế nào (outbox + idempotent consumer)?',
+  a: `**Tóm tắt:** Kafka Exactly-Once Semantics (EOS) chỉ đảm bảo nguyên tử **trong phạm vi Kafka**: ghi record ra topic output và commit offset input đi cùng nhau nhờ transaction coordinator + control marker. HTTP, JDBC, gửi email, gọi gRPC **nằm ngoài tầm kiểm soát** của Kafka coordinator — coordinator không thể rollback một HTTP đã gửi. Nếu worker crash sau khi gọi HTTP mà trước khi commit transaction, transaction abort, offset chưa commit, lần retry consume lại message và gọi HTTP lần thứ hai → side effect trùng. Giải pháp chuẩn là **effectively-once**: at-least-once (Kafka EOS) + idempotency ở biên (outbox pattern cho DB, idempotency key cho HTTP/email).
+
+### Cơ chế EOS và ranh giới bảo vệ
+Kafka EOS (từ 0.11, ổn định từ 2.5+, Spring Kafka 2.7+) dùng:
+- **Transaction coordinator** (broker) quản lý trạng thái transaction (ongoing/commit/abort) qua {{__transaction_state}} topic.
+- **Transactional producer** gắn {{transactional.id}}, {{producerId}} (PID), {{epoch}}. Mỗi {{initTransactions}} tăng epoch → **zombie fencing** (xem câu sau).
+- **Control marker** (COMMIT/ABORT) ghi vào partition output; consumer {{read_committed}} chỉ đọc đến LSO (Last Stable Offset), bỏ qua record của transaction abort.
+- **sendOffsetsToTransaction** commit offset input cùng output trong một transaction.
+
+**Những gì EOS KHÔNG bảo vệ**: mọi I/O không phải Kafka. Coordinator chỉ biết "commit/abort record Kafka". Một {{RestTemplate.postForEntity}}, {{jdbcTemplate.update}}, {{JavaMailSender.send}} đã thực thi trên network/OS trước khi {{commitTransaction}} → không thể undo.
+
+### So sánh ranh giới
+
+| Phạm vi | Bảo vệ bởi EOS | Cần thiết kế thêm |
+|---|---|---|
+| Ghi topic output + commit offset input | ✅ Nguyên tử | — |
+| Ghi DB (JDBC/JPA/Hibernate) | ❌ | Outbox pattern (cùng DB transaction) |
+| Gọi HTTP/gRPC (REST, webhook, email) | ❌ | Idempotency key ổn định + dedup ở đích |
+| Gửi email/SMS/push | ❌ | Idempotency key + provider hỗ trợ dedup |
+| Ghi file/S3/cloud SDK | ❌ | Outbox hoặc idempotent write |
+
+### Outbox pattern cho DB (cùng transaction nghiệp vụ)
+Thay vì ghi DB + gửi Kafka riêng biệt (race condition), ghi **outbox table** trong **cùng transaction DB** với nghiệp vụ:
+
+~~~sql
+CREATE TABLE outbox (
+  id UUID PRIMARY KEY,
+  aggregate_type VARCHAR(100),
+  aggregate_id VARCHAR(100),
+  event_type VARCHAR(100),
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  published_at TIMESTAMPTZ
+);
+CREATE INDEX idx_outbox_unpublished ON outbox (created_at) WHERE published_at IS NULL;
+~~~
+
+~~~java
+@Transactional
+public void placeOrder(Order order) {
+  orderRepo.save(order);                          // nghiệp vụ
+  OutboxEvent evt = new OutboxEvent(
+    UUID.randomUUID(), "Order", order.getId(),
+    "OrderPlaced", toJson(order), Instant.now()
+  );
+  outboxRepo.save(evt);                           // cùng transaction DB
+}
+// Relay riêng (Debezium CDC, Spring @Scheduled, Transactional Outbox) đọc outbox.unpublished → produce Kafka → cập nhật published_at
+~~~
+
+**Ưu điểm**: DB transaction ACID đảm bảo Order và Outbox cùng thành công/thất bại. Relay thất bại chỉ làm chậm publish, không mất event. **Chi phí**: thêm độ trễ (polling/CDC), thành phần relay riêng.
+
+### Idempotent consumer cho HTTP/email
+Khi không thể dùng outbox (đích là HTTP bên ngoài), bắt buộc **idempotency key ổn định** từ record Kafka:
+
+~~~java
+@KafkaListener(topics = "orders", containerFactory = "kafkaListenerContainerFactory")
+public void consume(ConsumerRecord<String, OrderEvent> record) {
+  String idempotencyKey = record.topic() + "-" + record.partition() + "-" + record.offset();
+  // HOẶC dùng eventId nghiệp vụ nếu bền vững hơn (không thay đổi khi compact/reset offset)
+  
+  if (dedupStore.alreadyProcessed(idempotencyKey)) {
+    log.info("Duplicate skipped: {}", idempotencyKey);
+    return;
+  }
+  try {
+    emailService.sendConfirmation(record.value()); // HTTP call
+    dedupStore.markProcessed(idempotencyKey, TTL_30_DAYS);
+  } catch (Exception e) {
+    throw e; // để Kafka retry (offset chưa commit do EOS)
+  }
+}
+~~~
+
+**Quan trọng**: Key **KHÔNG** được dùng {{UUID.randomUUID()}} mỗi lần retry (vô hiệu dedup). Phải lấy từ ({{topic, partition, offset}}) hoặc {{eventId}} nghiệp vụ. Dịch vụ đích (email API) phải lưu key duy nhất và no-op khi trùng.
+
+### Trade-off
+
+| Cách | Khi dùng | Chi phí |
+|---|---|---|
+| Kafka EOS thuần | Chỉ đọc/ghi Kafka | Không áp dụng khi có side effect ngoài |
+| Outbox + relay | Ghi DB + publish Kafka cần nguyên tử | Độ trễ publish, thêm CDC/relay |
+| Idempotency key ở consumer | HTTP/email/gRPC bên ngoài | Đích phải hỗ trợ dedup; key phải ổn định |
+| At-least-once + inbox (upsert) | Đích là DB bạn sở hữu | Cần unique constraint trên eventId |
+
+### Pitfall thực tế
+- **Dùng UUID random mỗi retry**: dedup không hoạt động, email trùng hàng nghìn.
+- **Tin EOS che hết side effect**: log ghi "transaction committed" nhưng email đã gửi 2 lần trước đó.
+- **Outbox không có relay monitoring**: outbox tích lũy thì publish chậm, SLA bị vi phạm.
+- **Idempotency key quá ngắn (TTL)**: retry sau TTL bị coi là mới → trùng.
+- **Không đối soát input vs output**: không biết trùng bao nhiêu cho đến khi khách phàn nàn.
+
+### Ví dụ đời thực
+Dịch vụ "order-notifier" consume topic "orders", transform và gọi HTTP gửi email xác nhận + ghi DB, bật Kafka EOS ({{spring.kafka.producer.transaction-id-prefix=notifier-}}). Lúc 14:30 deploy bản mới, worker crash ngay sau {{emailClient.send()}} nhưng trước {{commitTransaction}}. Transaction abort, offset chưa commit. Lần retry consume lại message và gọi email lần 2. Khách nhận 2 email cùng đơn. Log cho thấy dùng {{UUID.randomUUID()}} làm idempotency key mỗi lần retry → dedup thất bại.
+**Sửa**: (1) Dùng {{topic-partition-offset}} làm Idempotency-Key header gửi email API; (2) Email API lưu key duy nhất (Redis SETNX TTL 30 ngày) no-op khi trùng; (3) Thêm metric {{duplicate_detected_total}} và đối soát hàng ngày: {{count(distinct event_id) from email_log}} vs {{count(*) from orders_topic}}. Kết quả: sau fix, duplicate = 0, đối soát 1:1, không còn trùng sau crash/rebalance.
+
+### Trả lời mẫu khi phỏng vấn
+"Kafka EOS chỉ đảm bảo nguyên tử trong ranh giới Kafka: ghi topic output và commit offset input đi cùng nhau nhờ transaction coordinator và control marker. Coordinator không thể rollback {{http.*}}, {{jdbc.*}}, gửi email — những I/O ngoài Kafka. Nếu worker crash sau khi gọi HTTP mà trước khi commit, transaction abort, offset chưa commit, retry sẽ gọi lại HTTP → side effect trùng. Thiết kế đúng là **effectively-once**: at-least-once (Kafka EOS) cộng idempotency ở biên. Với DB, dùng outbox pattern ghi event vào bảng outbox cùng transaction nghiệp vụ, relay riêng publish Kafka. Với HTTP/email, mỗi record mang idempotency key ổn định ({{topic-partition-offset}} hoặc {{eventId}} nghiệp vụ), đích lưu key duy nhất no-op khi trùng. Không bao giờ dùng UUID random mỗi lần retry, và không bao giờ coi 'đã bật EOS' là bằng chứng không trùng với hệ ngoài."
+
+> Senior tip: **Kafka transaction chỉ bọc thứ Kafka kiểm soát**. Có bất kỳ {{http.*}}, {{jdbc.*}}, gửi mail, SDK cloud nào trong đường đi → coi toàn bộ là at-least-once và thiết kế idempotency end-to-end. Đừng để "đã bật EOS" che mắt. Metric bắt buộc: {{duplicate_detected_total}}, {{outbox_lag_seconds}}, {{email_dedup_hit_ratio}}.
+
+`,
+  follow: [
+    'Idempotency key nên lấy từ (topic,partition,offset) hay từ eventId nghiệp vụ? Ảnh hưởng khi topic bị compact hoặc consumer reset offset?',
+    'Nếu đích (third-party email API) không hỗ trợ idempotency key, bạn thiết kế lớp chống trùng ở phía bạn thế nào?',
+    'Khi nào bạn chọn bỏ Kafka transaction và chỉ dùng at-least-once + idempotent consumer? Đánh đổi vận hành/độ trễ?'
+  ],
+  tags: ['Kafka', 'EOS', 'transactions', 'exactly-once', 'effectively-once', 'outbox', 'idempotency', 'side-effects', 'core'],
+  refs: [
+    {"type": "doc", "title": "Kafka: Transactions and Exactly-Once Semantics", "url": "https://kafka.apache.org/documentation/#semantics"},
+    {"type": "article", "title": "Transactional Outbox Pattern", "url": "https://microservices.io/patterns/data/transactional-outbox.html"},
+    {"type": "doc", "title": "Spring Kafka: Transactions", "url": "https://docs.spring.io/spring-kafka/reference/kafka/transactions.html"}
+  ]
+},
+{
+  id: 'microservices-167',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Giải thích transactional.id, producer epoch và zombie fencing trong Kafka transaction. Khi một producer cũ (zombie) vẫn gửi record sau khi producer mới cùng transactional.id đã bắt đầu transaction mới, broker xử lý thế nào? Epoch bumping ảnh hưởng thế nào đến exactly-once?',
+  a: `**Tóm tắt:** **transactional.id** là định danh logic gán cho một producer transactional, cho phép Kafka nhận diện "cùng một producer logic" qua nhiều lần restart. **Producer epoch** là số nguyên tăng mỗi lần {{initTransactions}} thành công, dùng để **zombie fencing**: broker từ chối record từ producer cũ (epoch thấp hơn) để tránh ghi trùng/ghi sai khi có zombie producer. Khi producer mới cùng {{transactional.id}} khởi động và {{initTransactions}} thành công, broker tăng epoch và **fence off** (ngăn chặn) producer cũ — mọi {{produce}}/{{commitTransaction}}/{{abortTransaction}} từ producer cũ bị lỗi {{INVALID_PRODUCER_EPOCH}} hoặc {{INVALID_TXN_STATE}}. Đây là cơ chế cốt lõi bảo vệ exactly-once khi scale/restart pod.
+
+### Transactional ID và Producer ID (PID)
+- **transactional.id** (string): do ứng dụng cấu hình, ví dụ:
+~~~text
+order-service-\${spring.application.instance_id}
+~~~
+Mỗi instance KHÔNG được dùng chung {{transactional.id}} (trừ khi xác định chỉ có một instance active).
+- **Producer ID (PID)**: số 64-bit do broker cấp khi {{initTransactions}} đầu tiên. PID gắn liền với {{transactional.id}} trong metadata broker ({{__transaction_state}}).
+- **Epoch** (int): bắt đầu từ 0, tăng 1 mỗi lần {{initTransactions}} thành công (hoặc khi producer mới đăng ký cùng {{transactional.id}}).
+
+### Zombie fencing từng bước
+1. **Producer A** (pod cũ) chạy, {{initTransactions()}} → broker cấp PID=123, epoch=0. Producer A bắt đầu transaction, gửi record.
+2. **Producer A crash/restart** (network partition, GC pause dài, deploy rolling). Pod cũ vẫn sống nhưng bị isolate; hoặc pod mới (Producer B) cùng {{transactional.id}} khởi động.
+3. **Producer B** (pod mới) {{initTransactions()}} → broker thấy {{transactional.id}} đã tồn tại, **tăng epoch thành 1**, cấp lại PID=123 (cùng PID) nhưng epoch mới.
+4. Broker gửi **Fence** (qua response {{InitProducerId}} hoặc khi Producer A gửi request tiếp theo): Producer A bị báo {{INVALID_PRODUCER_EPOCH}} (epoch 0 < epoch hiện tại 1).
+5. Producer A nhận lỗi → **fatal error**, producer phải close, không thể gửi/commit/abort transaction đang dang dở. Transaction của A sẽ **abort tự động** bởi broker sau {{transaction.timeout.ms}} (mặc định 1 phút) nếu không có activity.
+6. Producer B tiếp tục với epoch=1, transaction mới an toàn.
+
+### Tại sao cần epoch bumping?
+Nếu không có epoch:
+- Producer A gửi record, chưa commit.
+- Producer B (cùng transactional.id) khởi động, bắt đầu transaction mới, ghi record khác lên cùng partition.
+- Broker không phân biệt được ai là ai → record của A và B xen kẽ, commit/abort lẫn nhau → **data corruption, duplicate, lost write**.
+
+Epoch đảm bảo **chỉ một producer active tại một thời điểm** cho một {{transactional.id}}.
+
+### Cấu hình quan trọng (Spring Kafka 2.8+, Kafka 3.0+)
+
+~~~yaml
+spring:
+  kafka:
+    producer:
+      transaction-id-prefix: "order-service-"  # + instance ID → unique per pod
+      properties:
+        transaction.timeout.ms: 60000          # transaction hết hạn sau 1 phút không hoạt động
+        delivery.timeout.ms: 120000            # bao gồm retry + timeout
+        enable.idempotence: true               # bắt buộc cho transactional producer
+        max.in.flight.requests.per.connection: 5
+        acks: all
+~~~
+
+**Lưu ý**: {{transactional.id}} **phải unique per producer instance**. Prefix phải khác nhau trên mỗi pod (ví dụ \${spring.application.instance_id} từ Kubernetes downward API); Spring Kafka **không** tự append instance ID hay random suffix. Nếu dùng {{transaction-id-prefix}}/{{transactionIdPrefix}} cố định cho nhiều instance → **epoch bump liên tục**, producer bị fence liên tục → transaction abort liên tục.
+
+### Interaction với consumer {{read_committed}}
+Consumer {{isolation.level=read_committed}} chỉ đọc đến **LSO (Last Stable Offset)** — offset của record mới nhất thuộc transaction đã COMMIT. Record của transaction abort hoặc đang ongoing (epoch cũ bị fence) **không hiển thị cho consumer**. Khi zombie producer A bị fence, transaction của A abort → record của A không bao giờ visible cho {{read_committed}} consumer.
+
+### Pitfall thực tế
+- **Dùng chung transactional.id cho nhiều pod** (HPA scale > 1 không config instance ID): epoch bump liên tục, transaction abort liên tục, throughput sụt 90%.
+- **transaction.timeout.ms quá ngắn** (ví dụ 10s) mà xử lý batch lâu: transaction abort giữa chừng, record đã gửi bị abort, consumer không thấy → data loss nếu không retry đúng cách.
+- **Không xử lý {{ProducerFencedException}}**: code bắt exception generic, retry ngay lập tức → loop fence-abort-retry. Phải close producer, backoff, re-init.
+- **Quên {{enable.idempotence: true}}**: transactional producer **bắt buộc** idempotence; thiếu sẽ báo lỗi init.
+
+### Ví dụ đời thực
+Hệ thống "order-service" 3 pod, {{transaction-id-prefix=order-service-}} (Spring Kafka 2.9 tự thêm instance ID). Lúc 09:15 rolling deploy: pod-1 shutdown, pod-4 khởi động cùng {{transactional.id=order-service-pod4}}. Pod-1 bị GC pause 45s (không chết, chỉ pause), pod-4 {{initTransactions}} thành công → epoch bump 2→3. Pod-1 hồi sinh, gửi {{produce}} → nhận {{INVALID_PRODUCER_EPOCH}}, close producer. Transaction pod-1 abort sau 60s timeout. Consumer {{read_committed}} không thấy record pod-1. Metric {{producer_fenced_total}} tăng, {{transaction_abort_total}} tăng. Không duplicate, không data loss.
+**Sửa**: Tăng {{transaction.timeout.ms}} lên 120s cho batch lớn, thêm alert {{producer_fenced_total > 0}} (bình thường khi rolling deploy, bất thường khi chạy ổn định). Đảm bảo {{spring.application.instance_id}} unique per pod (Kubernetes downward API).
+
+### Trả lời mẫu khi phỏng vấn
+"transactional.id là định danh logic cho producer transactional, gắn với một Producer ID (PID) do broker cấp. Mỗi lần {{initTransactions}} thành công, broker tăng **epoch**. Khi producer mới cùng transactional.id khởi động (ví dụ pod mới sau restart/scale), broker bump epoch và **fence off producer cũ** (zombie) bằng lỗi {{INVALID_PRODUCER_EPOCH}}. Producer cũ không thể gửi/commit/abort thêm; transaction của nó sẽ abort tự động sau {{transaction.timeout.ms}}. Cơ chế này đảm bảo chỉ có một producer active cho một transactional.id tại một thời điểm, ngăn chặn record xen kẽ, duplicate, lost write. Consumer {{read_committed}} chỉ đọc đến LSO, nên record của transaction abort không bao giờ visible. Lưu ý quan trọng: transactional.id **phải unique per instance** (người dùng tự đảm bảo, ví dụ qua \${spring.application.instance_id}), nếu dùng chung cho nhiều pod sẽ epoch bump liên tục, transaction abort liên tục. Xử lý {{ProducerFencedException}} phải close producer, backoff, re-init — không retry ngay."
+
+> Senior tip: **Epoch bump là bình thường khi rolling deploy/scale**, nhưng **không bình thường khi hệ thống ổn định**. Đặt alert {{rate(producer_fenced_total[5m]) > 0}} khi không deploy. {{transaction.timeout.ms}} phải > max processing time của transaction lớn nhất (batch), mặc định 60s thường quá ngắn cho batch phức tạp. Luôn bật {{enable.idempotence=true}} (bắt buộc cho transactional producer).
+
+`,
+  follow: [
+    'Nếu producer cũ bị network partition (không nhận fence) nhưng vẫn gửi record, broker xử lý record đó thế nào? Consumer read_committed thấy gì?',
+    'Khi dùng Spring Kafka @Transactional, epoch bump xảy ra ở đâu (container restart, listener restart, transaction boundary)?',
+    'transaction.timeout.ms và delivery.timeout.ms nên đặt ra sao cho batch xử lý 5 phút? Có trade-off gì?'
+  ],
+  tags: ['Kafka', 'transactions', 'transactional.id', 'epoch', 'zombie-fencing', 'producer-fencing', 'exactly-once', 'core'],
+  refs: [
+    {"type": "doc", "title": "Kafka: Transactional Producers and Exactly-Once Semantics", "url": "https://kafka.apache.org/documentation/#producerconfigs_transactional.id"},
+    {"type": "doc", "title": "KIP-98: Exactly Once Delivery and Transactional Messaging", "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-98+-+Exactly+Once+Delivery+and+Transactional+Messaging"},
+    {"type": "doc", "title": "Spring Kafka: Transactions", "url": "https://docs.spring.io/spring-kafka/reference/kafka/transactions.html"}
+  ]
+},
+{
+  id: 'microservices-168',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Một service dùng Spring @Transactional (JPA/Hibernate) ghi DB và cùng lúc produce Kafka event trong transaction đó. Giải thích sendOffsetsToTransaction, KafkaTransactionManager, và cách phối hợp 2-phase commit giữa DB transaction và Kafka transaction. Khi nào cần outbox thay vì KafkaTransactionManager?',
+  a: `**Tóm tắt:** **KafkaTransactionManager** (Spring Kafka 2.2+) cho phép gắn Kafka transaction vào Spring {{PlatformTransactionManager}} chain, dùng **ChainedTransactionManager** (hoặc {{DataSourceTransactionManager}} + {{KafkaTransactionManager}} trong {{ChainedKafkaTransactionManager}} (deprecated từ Spring Kafka 2.7)) để phối hợp **2-phase commit (2PC) gần đúng** giữa DB và Kafka. **sendOffsetsToTransaction** commit offset consumer cùng output trong Kafka transaction. Tuy nhiên đây **không phải 2PC chuẩn XA** (Kafka không hỗ trợ XA), nên có cửa sổ race: DB commit thành công nhưng Kafka commit thất bại → outbox pattern an toàn hơn cho production nghiêm ngặt.
+
+### KafkaTransactionManager cơ chế
+Spring Kafka cung cấp {{KafkaTransactionManager}} implement {{PlatformTransactionManager}}. Khi {{@Transactional}} bắt đầu:
+1. Spring mở DB transaction (Hibernate/JPA) → {{DataSourceTransactionManager}}.
+2. Cùng lúc, {{KafkaTransactionManager}} gọi {{producer.beginTransaction()}}.
+3. Code nghiệp vụ: {{orderRepo.save(order)}} + {{kafkaTemplate.send("orders", event)}}.
+4. {{@Transactional}} commit:
+   - **Phase 1 (Prepare)**: DB {{prepare}} (flush), Kafka {{sendOffsetsToTransaction}} (nếu consume-process-produce) + ghi record output.
+   - **Phase 2 (Commit)**: DB {{commit}}, Kafka {{commitTransaction()}}.
+5. Nếu bất kỳ phase nào fail → rollback cả hai (Kafka {{abortTransaction}}, DB {{rollback}}).
+
+### Cấu hình Spring Boot 3.x / Spring Kafka 3.0+
+
+~~~java
+@Configuration
+@EnableTransactionManagement
+public class KafkaTxConfig {
+
+  @Bean
+  public ProducerFactory<String, OrderEvent> producerFactory(KafkaProperties props) {
+    Map<String, Object> config = props.buildProducerProperties();
+    config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "order-service-" + instanceId);
+    config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+    return new DefaultKafkaProducerFactory<>(config);
+  }
+
+  @Bean
+  public KafkaTransactionManager<String, OrderEvent> kafkaTransactionManager(
+      ProducerFactory<String, OrderEvent> pf) {
+    return new KafkaTransactionManager<>(pf);
+  }
+
+  // ChainedTransactionManager (deprecated từ Spring Kafka 2.7) - ưu tiên commit Kafka trước rồi DB
+  @Bean
+  public PlatformTransactionManager chainedTxManager(
+      DataSourceTransactionManager dbTx,
+      KafkaTransactionManager<String, OrderEvent> kafkaTx) {
+    return new ChainedKafkaTransactionManager<>(kafkaTx, dbTx);
+    // Thứ tự: kafkaTx.commit() -> dbTx.commit(). Nếu kafka fail -> db rollback.
+    // Nếu db fail sau kafka commit -> data inconsistency (cửa sổ race).
+  }
+}
+~~~
+
+### sendOffsetsToTransaction
+Khi **consume-process-produce** trong cùng một transaction (read-process-write pattern):
+- Consumer đọc record từ topic input.
+- Xử lý, produce ra topic output.
+- **sendOffsetsToTransaction** gửi offset input vào transaction producer cùng topic output.
+
+~~~java
+@Transactional
+public void processOrder(ConsumerRecord<String, OrderEvent> record) {
+  OrderEvent evt = record.value();
+  Order order = transform(evt);
+  orderRepo.save(order);                                    // DB
+  kafkaTemplate.send("order-events", order.getId(), evt);   // Kafka output
+  
+  // Commit offset input CÙNG output trong Kafka transaction
+  Map<TopicPartition, OffsetAndMetadata> offsets = new HashMap<>();
+  offsets.put(new TopicPartition(record.topic(), record.partition()),
+              new OffsetAndMetadata(record.offset() + 1));
+  kafkaTemplate.sendOffsetsToTransaction(offsets, consumerGroupId);
+}
+~~~
+
+**Tác dụng**: Offset chỉ commit khi output commit → **exactly-once consume-transform-produce**. Nếu crash trước commit → offset không commit, record input bị consume lại (at-least-once input), nhưng output chưa commit nên không duplicate output.
+
+### 2PC gần đúng vs Outbox: so sánh quyết định
+
+| Tiêu chí | KafkaTransactionManager (Chained) | Outbox Pattern |
+|---|---|---|
+| **Độ tin cậy** | Cửa sổ race: Kafka commit OK, DB fail → inconsistency | ACID DB: Order + Outbox cùng commit/rollback |
+| **Độ trễ** | 1 round-trip DB + 1 round-trip Kafka (song song) | DB commit + async relay (CDC/polling) → thêm độ trễ publish |
+| **Phức tạp** | Cần config ChainedTransactionManager đúng thứ tự | Cần outbox table, relay (Debezium/@Scheduled), monitoring |
+| **Rollback** | Kafka abort + DB rollback tự động | Chỉ DB rollback; outbox không ghi → không publish |
+| **Consumer offset** | sendOffsetsToTransaction atomic với output | Offset commit riêng (Kafka consumer) → cần idempotent consumer |
+| **Khuyến nghị** | Side effect nhẹ, chấp nhận risk nhỏ, latency critical | Core banking, thanh toán, yêu cầu ACID chặt |
+
+### Cửa sổ race của ChainedTransactionManager
+Thứ tự commit mặc định {{ChainedKafkaTransactionManager(kafkaTx, dbTx)}}:
+1. {{kafkaTx.commit()}} → Kafka commit thành công.
+2. {{dbTx.commit()}} → **DB fail** (deadlock, constraint, disk full).
+→ **Kafka đã commit, DB rollback** → event đã publish nhưng Order không ghi → **inconsistency**.
+
+Giảm thiểu (không triệt tiêu):
+- Thứ tự ngược {{ChainedKafkaTransactionManager(dbTx, kafkaTx)}}: DB commit trước → Kafka fail → Order ghi nhưng event không publish → **missing event** (cũng inconsistency).
+- Dùng **outbox** để loại bỏ cửa sổ race hoàn toàn.
+
+### Khi nào chọn Outbox thay vì KafkaTransactionManager?
+- **Core transaction**: đặt đơn, thanh toán, trừ kho, chuyển tiền — **bắt buộc ACID**, không chấp nhận inconsistency.
+- **Audit/regulatory**: phải chứng minh Order và Event cùng thành công/thất bại.
+- **Team không muốn vận hành ChainedTransactionManager** (debug khó, race condition tinh vi).
+- **Polyglot**: service khác ngôn ngữ consume event → outbox CDC (Debezium) phát hành chuẩn.
+
+KafkaTransactionManager phù hợp khi:
+- Event là **notification/analytics** (cho phép missing/duplicate hiếm, có reconciliation).
+- Latency publish **phải < 10ms** (outbox relay thêm 100ms–1s).
+- Team am hiểu Spring transaction, có test chaos engineering xác thực race window.
+
+### Pitfall thực tế
+- **Quên {{@Transactional}} trên method consume**: Kafka transaction không bắt đầu, offset commit riêng, output gửi riêng → không exactly-once.
+- **Dùng {{kafkaTemplate.send}} ngoài {{@Transactional}}**: record gửi ngay (không trong transaction) → duplicate khi retry.
+- **ChainedTransactionManager thứ tự sai** cho nghiệp vụ: commit Kafka trước DB cho payment → tiền trừ nhưng event không publish.
+- **Không config {{isolation.level=read_committed}} cho consumer downstream**: consumer thấy record của transaction abort → xử lý sai.
+- **{{transaction.timeout.ms}} < DB transaction time**: Kafka abort giữa chừng, DB vẫn commit → inconsistency.
+
+### Ví dụ đời thực
+Service "payment-service" dùng {{ChainedKafkaTransactionManager(kafkaTx, dbTx)}} cho giao dịch trừ ví + publish "PaymentCompleted". Lúc 22:00 peak, DB deadlock trên bảng "wallet" (2 thread update cùng user). Thread A: Kafka commit OK, DB deadlock → rollback. Thread B: Kafka commit OK, DB commit OK. Kết quả: 1 event "PaymentCompleted" publish nhưng wallet không trừ tiền. Khách phàn nàn ví không trừ nhưng nhận thông báo thành công.
+**Sửa**: Chuyển sang **Outbox pattern** cho payment core. {{paymentRepo.save(payment)}} + {{outboxRepo.save(event)}} trong cùng {{@Transactional}}. Debezium CDC đọc outbox → publish Kafka. Metric {{outbox_lag_seconds}} < 5s. Sau fix: 0 inconsistency, p99 publish latency 200ms (chấp nhận được). Chi phí: thêm Debezium connector, monitor outbox lag.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring KafkaTransactionManager cho phép gắn Kafka transaction vào Spring {{@Transactional}} chain, dùng ChainedTransactionManager phối hợp 2PC gần đúng: {{producer.beginTransaction()}} cùng lúc mở DB transaction, commit phase Kafka {{commitTransaction()}} + {{sendOffsetsToTransaction}} (offset input + output atomic), rồi DB commit. {{sendOffsetsToTransaction}} commit offset consumer cùng output trong Kafka transaction → exactly-once consume-transform-produce. Nhưng Kafka không hỗ trợ XA, nên có cửa sổ race: Kafka commit OK, DB fail → event publish mà Order không ghi (hoặc ngược tùy thứ tự Chained). Outbox pattern loại bỏ race hoàn toàn: ghi Order + Outbox trong cùng DB transaction ACID, relay async publish Kafka. Chọn Outbox cho core transaction (payment, order, inventory) bắt buộc ACID; chọn KafkaTransactionManager cho notification/analytics chấp nhận risk nhỏ, cần latency thấp. Luôn config {{isolation.level=read_committed}} cho consumer downstream."
+
+> Senior tip: **KafkaTransactionManager không phải XA**. Chỉ dùng khi bạn chấp nhận race window và có reconciliation/bù trừ. Core transaction (tiền, đơn, kho) **bắt buộc Outbox**. Metric bắt buộc: {{kafka_tx_commit_duration_seconds}}, {{db_tx_commit_duration_seconds}}, {{outbox_lag_seconds}}, {{chained_tx_race_detected_total}} (nếu dùng Chained). Test chaos: kill -9 giữa kafka commit và db commit, xem inconsistency rate.
+
+`,
+  follow: [
+    'Nếu dùng ChainedKafkaTransactionManager(dbTx, kafkaTx) (DB commit trước), race window là gì? Làm sao giảm thiểu nếu bắt buộc dùng cách này?',
+    'Khi consumer downstream dùng read_uncommitted, record của transaction abort có thể bị consume → xử lý thế nào?',
+    'Outbox relay dùng Debezium CDC vs @Scheduled polling: trade-off latency, độ tin cậy, vận hành ra sao?'
+  ],
+  tags: ['Kafka', 'transactions', 'KafkaTransactionManager', 'sendOffsetsToTransaction', 'chained-transaction', 'outbox', '2PC', 'exactly-once', 'spring-kafka', 'core'],
+  refs: [
+    {"type": "doc", "title": "Spring Kafka: Transactions", "url": "https://docs.spring.io/spring-kafka/reference/kafka/transactions.html"},
+    {"type": "doc", "title": "Kafka: sendOffsetsToTransaction", "url": "https://kafka.apache.org/30/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html"},
+    {"type": "article", "title": "Transactional Outbox Pattern vs Chained Transaction Manager", "url": "https://www.confluent.io/blog/transactional-outbox-pattern-apache-kafka/"}
+  ]
 }
 );
 
