@@ -19453,6 +19453,373 @@ Sàn TMĐT 50 kho, 100k đơn/ngày. Hệ thống cũ: reserve bằng SELECT FOR
     'Cross-docking (chuyển hàng giữa các kho trung chuyển trước khi giao), inventory flow thiết kế ra sao?'
   ],
   related: ['design-044', 'ecommerce-001', 'logistics-001']
+},
+{
+  id: 'sd-122',
+  title: 'Hệ thống chấm công 20.000 công nhân nhà máy (nhiều ca, hoạt động offline)',
+  kind: 'manufacturing',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống chấm công cho một khu công nghiệp với 20.000 công nhân, nhiều cổng ra vào, 3 ca làm việc/ngày (bao gồm ca đêm đi qua nửa đêm). Công nhân chấm công vào/ra qua máy tại cổng (thẻ RFID, vân tay, face recognition, mã QR). Hệ thống phải xử lý peak khi ca bắt đầu/kết thúc (7h-8h, 17h-18h), hỗ trợ hoạt động offline khi mất mạng, tính giờ làm, giờ làm thêm, giờ thiếu, và xuất báo cáo hàng tuần/tháng cho bộ phận nhân sự. Latency dưới 2 giây, không mất sự kiện chấm công, lưu dữ liệu 2 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: chấm công vào/ra tại cổng (máy chấm công), hỗ trợ nhiều phương thức xác thực (RFID, vân tay, face, QR), quản lý ca làm việc (3 ca/ngày, ca đêm qua nửa đêm), tính giờ làm chuẩn/giờ làm thêm/giờ thiếu, duyệt nghỉ phép, xuất báo cáo chấm công cho nhân sự. Non-functional: latency dưới 2 giây mỗi sự kiện, không mất sự kiện (mất mạng thì buffer cục bộ rồi đồng bộ), availability cao cho cổng ra vào, lưu dữ liệu 2 năm. Hỏi: chấm công ngoài giờ có tính OT không, ca đêm tính thế nào, có hỗ trợ chụp ảnh khi chấm không, thiết bị mất thì xử lý ra sao. Out-of-scope: lương-thưởng, chấm công từ xa (work from home), hệ thống quản lý nhân sự toàn diện.` },
+    { name: 'Estimation', minutes: 5, guide: `20.000 công nhân x 2 sự kiện/ngày (vào + ra) = 40.000 sự kiện/ngày. Peak 30 phút khi ca bắt đầu/kết thúc: khoảng 20.000 sự kiện/30 phút = ~11 sự kiện/giây trung bình, spike có thể đến 50-100 sự kiện/giây tại một cổng. Mỗi sự kiện ~300 byte (employee_id, device_id, timestamp, method, location, image hash). Lưu 2 năm: 40.000 x 365 x 2 x 300 byte ~ 8,8 GB, dễ chịu. Kết luận: tải ghi không cao nhưng burst cao tại cổng, cần buffer cục bộ và xử lý burst. Lưu trữ 2 năm nhỏ, CSDL quan hệ phân vùng theo tháng ổn định.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /attendance/clock {employee_id, device_id, type: IN|OUT, event_time, method, location} ghi sự kiện chấm công; GET /attendance/{employee_id}/summary?from=&to= xem tổng hợp chấm công; POST /attendance/bulk-sync đồng bộ sự kiện offline từ thiết bị; GET /attendance/report/daily?date= báo cáo ngày. Bảng: employee (employee_id, code, name, department, shift_id, active), shift (shift_id, name, start_time, end_time, spans_midnight, ot_rules), attendance_record (id, employee_id, device_id, type, event_time, received_time, method, location, processed_flag), device (device_id, gate, location, status, last_sync), time_off (id, employee_id, from_date, to_date, type, status). Deduplication: cùng employee_id, cùng type, cách nhau dưới 5 phút -> bỏ qua lần sau.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Máy chấm công tại cổng -> edge device (buffer cục bộ nếu mất mạng) -> gateway -> Attendance Service (validate, deduplicate, enrich shift) -> Kafka -> Shift Engine (tính giờ làm, OT, thiếu) -> CSDL (PostgreSQL phân vùng theo tháng) -> Báo cáo nhân sự (CSV/PDF). Máy chấm công chạy độc lập: nếu mạng mất, lưu sự kiện vào SQLite cục bộ, đồng bộ khi kết nối lại. Shift Engine chạy batch mỗi đêm tính tổng giờ của ngày trước, lưu vào attendance_summary. Báo cáo truy xuất từ summary, không quét bảng ghi thô.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Offline-first: máy chấm công giữ hàng đợi cục bộ, đồng bộ khi kết nối lại, gán received_time là lúc server nhận để phân biệt event_time (thực tế chấm) và received_time (lúc hệ thống biết). (2) Deduplication: cùng employee_id, cùng type, cách nhau dưới 5 phút -> bỏ qua lần sau (công nhân quên chấm ra thì chấm lại). (3) Ca đêm qua nửa đêm: sự kiện vào ngày 1 22h, ra ngày 2 6h -> gán vào ca đêm, chia giờ làm đúng ngày cho công lương. (4) Tính giờ: giờ chuẩn = từ vào đến ra trừ giờ nghỉ trưa; giờ OT = ngoài khung ca hoặc hơn 8h/ngày; giờ thiếu = chấm muộn hơn 15 phút hoặc về sớm. (5) Sự kiện morsi: chấm vào không chấm ra -> đánh missing_out, nhân sự duyệt sau. (6) Bảo mật: ký điện tử sự kiện tại máy chấm công để không bị giả mạo timestamp.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu chấm công vào/ra, nhiều phương thức xác thực, quản lý ca (3 ca, ca đêm qua nửa đêm), tính giờ làm/OT/thiếu, báo cáo nhân sự',
+    'Ước lượng tải: 20.000 công nhân x 2 sự kiện/ngày, peak burst tại cổng, lưu 2 năm',
+    'Offline-first: máy chấm công buffer cục bộ khi mất mạng, đồng bộ khi kết nối lại, phân biệt event_time và received_time',
+    'Deduplication: cùng nhân viên, cùng loại, dưới 5 phút -> bỏ qua, tránh chấm trùng',
+    'Ca đêm qua nửa đêm: chia giờ làm đúng ngày, tính công lương chính xác',
+    'Tính giờ làm chuẩn, OT, giờ thiếu theo quy tắc (trừ giờ nghỉ, ngưỡng muộn/sớm 15 phút)',
+    'API và mô hình dữ liệu: employee, shift, attendance_record, device, time_off; deduplication chống trùng',
+    'Kiến trúc: edge device -> gateway -> Attendance Service -> Kafka -> Shift Engine -> CSDL phân vùng theo tháng',
+    'Bảo mật: ký điện tử sự kiện tại máy chấm công, không cho sửa timestamp sau khi ghi',
+    'Giám sát: sự kiện bị chặn, độ trễ đồng bộ offline, thiết bị offline, tỷ lệ missing_out'
+  ],
+  reference: `**Tóm tắt:** Hệ thống chấm công 20.000 công nhân nhà máy là bài toán **ghi sự kiện burst cao tại cổng, xử lý offline-first, tính giờ làm theo ca phức tạp (ca đêm qua nửa đêm)**. Ba trụ cột: (1) Máy chấm công tại cổng hoạt động độc lập, buffer cục bộ khi mất mạng; (2) Attendance Service validate, loại trùng, gán ca làm việc; (3) Shift Engine tính giờ chuẩn/OT/thiếu, xuất báo cáo nhân sự. Dữ liệu lưu 2 năm, phân vùng theo tháng, truy xuất từ bảng tổng hợp không quét bảng ghi thô.
+
+### 1. Yêu cầu và quy mô
+- Công nhân chấm công vào/ra tại cổng qua máy chấm công (thẻ RFID, vân tay, face recognition, mã QR).
+- 3 ca làm việc/ngày, bao gồm ca đêm đi qua nửa đêm (ví dụ 22h-6h ngày hôm sau).
+- Xử lý peak 50-100 sự kiện/giây tại một cổng khi ca bắt đầu/kết thúc.
+- Máy chấm công hoạt động offline khi mất mạng, lưu sự kiện cục bộ, đồng bộ khi kết nối lại.
+- Tính giờ làm chuẩn, giờ làm thêm (OT), giờ thiếu; xuất báo cáo hàng tuần/tháng cho nhân sự.
+- Lưu dữ liệu 2 năm, latency dưới 2 giây mỗi sự kiện, không mất sự kiện.
+
+### 2. Thuật ngữ lần đầu xuất hiện
+- RFID (Radio Frequency Identification): nhận diện bằng sóng vô tuyến, thẻ đọc không cần tiếp xúc, công nhân chạm thẻ trước máy để chấm.
+- Face recognition: nhận diện khuôn mặt, so sánh ảnh công nhân trong CSDL với ảnh chụp tại máy chấm công.
+- Offline-first: thiết bị hoạt động độc lập khi mất mạng, lưu cục bộ rồi đồng bộ sau.
+- Event time vs received time: event_time là lúc công nhân thực sự chấm (theo đồng hồ máy chấm), received_time là lúc server nhận sự kiện (có thể chậm hơn nếu mạng ngắt).
+- Deduplication: loại bỏ sự kiện trùng lặp (cùng nhân viên, cùng loại, trong khoảng ngắn).
+- Shift Engine: thành phần tính toán giờ làm dựa trên ca làm việc được gán cho nhân viên.
+- Timesheet (bảng chấm công): tổng hợp giờ làm của một nhân viên trong một khoảng thời gian.
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Công nhân | cho sẵn | 20.000 |
+| Sự kiện/ngày (vào + ra) | 20.000 x 2 | 40.000 |
+| Sự kiện vào/ra tất cả ca | 40.000 (vào và ra đã tính) | 40.000/ngày |
+| Peak burst/cổng | 20.000 sự kiện / 30 phút | ~11 sự kiện/giây trung bình, spike 50-100/giây |
+| Kích thước sự kiện | employee_id + device_id + thời gian + phương thức + vị trí | ~300 byte |
+| Dung lượng 2 năm | 40.000 x 365 x 2 x 300 byte | ~8,8 GB (dễ chịu) |
+
+Kết luận: tải ghi không cao nhưng burst cao tại cổng, cần buffer cục bộ. Lưu 2 năm dưới 10 GB, CSDL quan hệ phân vùng theo tháng ổn định.
+
+### 4. Mô hình dữ liệu
+~~~sql
+CREATE TABLE employee (
+  employee_id   BIGINT PRIMARY KEY,
+  employee_code VARCHAR(20) NOT NULL UNIQUE,
+  full_name     VARCHAR(100) NOT NULL,
+  department    VARCHAR(50),
+  shift_id      BIGINT NOT NULL,
+  active        BOOLEAN NOT NULL DEFAULT true,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE shift (
+  shift_id       BIGINT PRIMARY KEY,
+  name           VARCHAR(50) NOT NULL,
+  start_time     TIME NOT NULL,
+  end_time       TIME NOT NULL,
+  spans_midnight BOOLEAN NOT NULL DEFAULT false,
+  break_minutes  INT NOT NULL DEFAULT 60,
+  ot_rules       JSONB
+);
+CREATE TABLE attendance_record (
+  id            BIGSERIAL PRIMARY KEY,
+  employee_id   BIGINT NOT NULL,
+  device_id     VARCHAR(50) NOT NULL,
+  type          VARCHAR(10) NOT NULL,
+  event_time    TIMESTAMPTZ NOT NULL,
+  received_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+  method        VARCHAR(20) NOT NULL,
+  location      VARCHAR(100),
+  processed_flag BOOLEAN NOT NULL DEFAULT false,
+  signature     VARCHAR(128)
+);
+CREATE TABLE device (
+  device_id   VARCHAR(50) PRIMARY KEY,
+  gate        VARCHAR(20) NOT NULL,
+  location    VARCHAR(100),
+  status      VARCHAR(20) NOT NULL,
+  last_sync   TIMESTAMPTZ
+);
+CREATE TABLE time_off (
+  id          BIGSERIAL PRIMARY KEY,
+  employee_id BIGINT NOT NULL,
+  from_date   DATE NOT NULL,
+  to_date     DATE NOT NULL,
+  type        VARCHAR(20) NOT NULL,
+  status      VARCHAR(20) NOT NULL
+);
+CREATE TABLE attendance_summary (
+  employee_id  BIGINT NOT NULL,
+  work_date    DATE NOT NULL,
+  shift_id     BIGINT NOT NULL,
+  clock_in     TIMESTAMPTZ,
+  clock_out    TIMESTAMPTZ,
+  regular_min  INT NOT NULL DEFAULT 0,
+  ot_min       INT NOT NULL DEFAULT 0,
+  late_min     INT NOT NULL DEFAULT 0,
+  early_min    INT NOT NULL DEFAULT 0,
+  status       VARCHAR(20) NOT NULL,
+  PRIMARY KEY (employee_id, work_date)
+);
+~~~
+- attendance_record lưu sự kiện thô (vào/ra), attendance_summary lưu kết quả tính toán mỗi ngày.
+- Deduplication (cùng employee_id, cùng type, dưới 5 phút) được kiểm tra ở ứng dụng để chống chấm trùng.
+- signature là mã băm ký điện tử sự kiện tại máy chấm công, ngăn giả mạo timestamp.
+
+### 5. Kiến trúc và luồng chính
+~~~seq
+title: Luồng chấm công từ máy cổng đến báo cáo nhân sự
+actors: Công nhân | Máy chấm công | Attendance Service | Shift Engine | CSDL | Nhân sự
+Công nhân -> Máy chấm công: chấm vào/ra (thẻ/vân tay/face/QR)
+Máy chấm công -> Attendance service: đẩy sự kiện (buffer cục bộ nếu mất mạng, ký điện tử)
+Attendance service -> CSDL: validate, deduplicate, ghi attendance_record
+Attendance service -> Shift engine: gán ca, tính giờ
+Shift engine -> CSDL: ghi attendance_summary hàng ngày
+Nhân sự -> CSDL: xem báo cáo chấm công, xuất CSV/PDF
+~~~
+- Máy chấm công chạy độc lập: nếu mạng mất, lưu vào SQLite cục bộ, đồng bộ khi kết nối lại (gán received_time = lúc server nhận).
+- Attendance Service: validate employee tồn tại và active, kiểm tra deduplication (cùng employee_id, cùng type, dưới 5 phút -> bỏ qua), gán shift_id, ghi attendance_record.
+- Shift Engine chạy batch mỗi đêm: tính giờ chuẩn (trừ giờ nghỉ trưa), giờ OT (ngoài khung ca hoặc hơn 8h/ngày), giờ thiếu (muộn trên 15 phút hoặc về sớm), ghi attendance_summary.
+- Báo cáo nhân sự truy xuất từ attendance_summary, không quét attendance_record hàng triệu dòng.
+
+### 6. Xử lý ca làm việc và tính giờ
+- Ca bình thường: vào 8h, ra 17h, nghỉ trưa 1h -> giờ chuẩn 8h.
+- Ca đêm qua nửa đêm: vào ngày 1 22h, ra ngày 2 6h -> gán ca đêm, chia 8h làm vào ngày 1 (22h-24h) và ngày 2 (0h-6h) cho công lương, hoặc gán toàn bộ vào ngày bắt đầu ca tuỳ quy định công ty.
+- Giờ làm thêm: ngoài khung ca hoặc tổng hơn 8h/ngày, tính theo quy tắc công ty (1,5x ngày thường, 2x cuối tuần).
+- Giờ thiếu: chấm vào muộn hơn 15 phút so với giờ bắt đầu ca, hoặc chấm ra sớm hơn 15 phút so với giờ kết thúc ca.
+- Sự kiện morsi: chấm vào không chấm ra (hoặc ngược lại) -> đánh missing_out, nhân sự duyệt sau dựa trên yêu cầu làm thêm/nghỉ phép.
+
+### 7. Offline-first và đồng bộ
+- Máy chấm công giữ hàng đợi SQLite cục bộ, mỗi sự kiện có sequence_number và timestamp.
+- Khi mạng lại, đẩy sự kiện theo thứ tự sequence_number lên Attendance Service.
+- Server gán received_time = lúc nhận, không tin tuyệt đối event_time từ máy (máy có thể sai giờ), dùng signature để xác thực.
+- Nếu máy chấm công hỏng hoàn toàn, công nhân chấm vào sổ giấy tại bảo vệ, nhân sự nhập thủ công sau, đánh nguồn là manual.
+
+### 8. Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Mất mạng tại cổng | Không đẩy sự kiện lên server | Buffer SQLite cục bộ, đồng bộ khi mạng lại |
+| Đồng hồ máy chấm sai giờ | event_time sai | Dùng received_time làm tham chiếu, signature ký tại máy |
+| Chấm trùng (quên ra, chấm lại) | Hai sự kiện cùng loại | Deduplication dưới 5 phút, bỏ qua lần sau |
+| Máy chấm công hỏng | Không chấm công được | Sổ giấy tại bảo vệ, nhập thủ công sau |
+| Shift engine chạy trễ | Báo cáo chưa có hôm sáng | Chạy lại batch, cảnh báo nhân sự |
+| CSDL phân vùng bị lỗi | Truy xuất báo cáo chậm | Backup hàng ngày, restore từ partition khác |
+
+### 9. Giám sát
+- Số sự kiện chấm công/ngày, tỷ lệ sự kiện bị chặn/lỗi.
+- Độ trễ đồng bộ offline (từ event_time đến received_time).
+- Thiết bị offline (last_sync quá 30 phút).
+- Tỷ lệ missing_out (chấm vào không chấm ra).
+- Tỷ lệ deduplication (sự kiện bị bỏ qua do trùng).
+- Độ trễ Shift Engine (batch chạy xong vào lúc bao giờ).
+
+### Ví dụ thực tế
+Một công nhân làm ca đêm từ 22h ngày thứ Ba đến 6h ngày thứ Tư. Bạn chấm vào lúc 22h05, ra lúc 5h55. Máy chấm công tại cổng lưu sự kiện cục bộ. Mất mạng từ 22h đến 6h sáng, sự kiện được buffer trong SQLite. Khi mạng lại lúc 6h30, sự kiện được đẩy lên server. Attendance Service gán ca đêm, Shift Engine tính 7h50 làm (trừ giờ nghỉ trưa nếu có, nhưng ca đêm không nghỉ trưa). Báo cáo ngày thứ Tư cho công nhân này hiển thị 7h50 giờ chuẩn. Nếu công nhân quên chấm ra, attendance_record chỉ có sự kiện IN, đánh missing_out, nhân sự duyệt dựa trên yêu cầu làm thêm.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi thiết kế chấm công quanh ba thành phần: máy chấm công tại cổng hoạt động offline-first (buffer SQLite khi mất mạng, đồng bộ khi kết nối lại), Attendance Service validate và loại trùng sự kiện (cùng nhân viên, cùng loại, dưới 5 phút bỏ qua), và Shift Engine tính giờ chuẩn/OT/thiếu theo ca làm việc (bao gồm ca đêm qua nửa đêm). Dữ liệu lưu trong PostgreSQL phân vùng theo tháng, báo cáo truy xuất từ attendance_summary không quét bảng thô. Mã ký điện tử tại máy ngăn giả mạo timestamp. Metric quan trọng: độ trễ đồng bộ offline, thiết bị offline, tỷ lệ missing_out, tỷ lệ deduplication."
+
+> Senior tip: **đừng tin event_time từ máy chấm công một cách tuyệt đối** — đồng hồ máy có thể sai, công nhân có thể điều chỉnh. Hãy dùng received_time (lúc server nhận) làm tham chiếu chính, và dùng signature ký điện tử tại máy để xác thực sự kiện không bị giả mạo. Và luôn có quy trình nhập thủ công (sổ giấy tại bảo vệ) cho trường hợp máy hỏng, nếu không nhà máy sẽ đình máy vì công nhân không chấm công được.
+`,
+  followups: [
+    'Nếu công nhân làm nhiều công ty trong cùng khu công nghiệp, mỗi công ty có ca làm khác nhau, hệ thống xử lý ra sao?',
+    'Ca làm thay đổi theo tuần (lịch ca xoay vòng), bạn lưu và tính giờ ra sao?',
+    'Khu công nghiệp có 50 cổng ra vào, mỗi cổng một máy chấm công, bạn quản lý thiết bị và cập nhật firmware ra sao?',
+    'Công nhân khiếu nại chấm công sai giờ, bạn xử lý khiếu nại và sửa ghi chấm công ra sao?',
+    'Bạn kết nối hệ thống chấm công với hệ thống lương-thưởng (payroll) ra sao, và chu kỳ đối soát là thế nào?'
+  ],
+  related: ['hr-001', 'payroll-001', 'iot-001']
+},
+{
+  id: 'sd-123',
+  title: 'Hệ thống thanh toán QR merchant (VietQR interoperability)',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống thanh toán QR cho merchant sử dụng tiêu chuẩn VietQR: khách quét mã QR bằng ứng dụng ngân hàng hoặc ví điện tử, xác thực thanh toán, hệ thống thông báo merchant ngay lập tức. Hỗ trợ QR tĩnh (merchant in mã QR cố định, khách nhập số tiền) và QR động (hệ thống tạo mã QR cho từng đơn hàng có số tiền cố định). Quy mô: 5 triệu giao dịch/ngày, peak giờ trưa/tối, hỗ trợ nhiều ngân hàng qua NAPAS, đối soát hằng ngày với ngân hàng, hoàn tiền khi cần. Latency xác nhận dưới 2 giây, không bị chốt hai lần, lưu lịch sử 7 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: tạo QR tĩnh (mã QR cố định in ấn, khách nhập số tiền) và QR động (mã QR cho từng đơn, số tiền cố định), khách quét QR bằng app ngân hàng/ví, xác thực thanh toán (OTP/pin/biometrics), thông báo merchant realtime, lịch sử giao dịch, hoàn tiền, đối soát hằng ngày với ngân hàng. Non-functional: xác nhận dưới 2 giây, không chốt hai lần (idempotent), availability cao, bảo mật mã QR, lưu lịch sử 7 năm. Hỏi: hạn mức giao dịch mỗi ngày, phí giao dịch, hỗ trợ refund một phần không, merchant có được theo dõi đơn thực time không. Out-of-scope: ví điện tử nội bộ, thẻ tín dụng, vay người tiêu dùng.` },
+    { name: 'Estimation', minutes: 5, guide: `5 triệu giao dịch/ngày = 58 giao dịch/giây trung bình, peak giờ trưa/tối gấp 5-10 = ~300-500 giao dịch/giây. Mỗi giao dịch ~500 byte (transaction_id, merchant_id, amount, status, timestamp, bank_code). Lưu 7 năm: 5 triệu x 365 x 7 x 500 byte ~ 6,3 TB. Mã QR tĩnh: mỗi merchant 1 mã, 1 triệu merchant = 1 triệu mã QR. Kết luận: tải ghi trung bình, burst cao giờ cao điểm, lưu 7 năm đáng kể, cần phân vùng và archiving.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /qr/generate {merchant_id, amount?, order_id, expiry, type: static|dynamic} -> qr_code, qr_image_url; POST /payment/pay {qr_code, customer_bank, account_no, otp, device_id} -> transaction_id, status; GET /payment/status/{transaction_id} xem trạng thái; POST /payment/refund {transaction_id, amount, reason} hoàn tiền; GET /merchant/{merchant_id}/transactions xem lịch sử. Bảng: merchant (merchant_id, name, mcc, settlement_account, status), qr_code (qr_id, merchant_id, type, amount_fixed, qr_payload, active, expires_at), transaction (transaction_id, qr_id, merchant_id, customer_bank, amount, status, paid_at, refunded_amount), settlement (id, merchant_id, date, gross_amount, fee, net_amount, status), bank_response (transaction_id, bank_code, response_code, response_message, raw_response). UNIQUE (qr_code, order_id) chống chốt hai lần.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách app -> quét QR -> Payment Service -> NAPAS/ngân hàng nhận viên -> xác nhận thành công -> Payment Service cập nhật transaction -> thông báo merchant (WebSocket/push/webhook) và khách. QR Service tạo mã QR tĩnh/động, ký chữ ký số. Notification Service đẩy thông báo realtime. Settlement Job chạy mỗi ngày đối soát với ngân hàng, tính phí, xử lý net_amount. Hệ thống lưu audit log mọi thay đổi trạng thái giao dịch.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) QR tĩnh vs động: QR tĩnh chứa merchant_id và mã cố định, khách nhập số tiền; QR động chứa order_id và số tiền cố định, an toàn hơn. (2) Chốt hai lần: cùng order_id với cùng merchant chỉ thanh toán một lần, lưu trạng thái PENDING->SUCCESS/FAILED, chuyển đổi trạng thái có điều kiện. (3) NAPAS: chuyển tin nhắn ISO 8583 giữa ngân hàng, xử lý timeout và phản hồi trễ, reconciliation file hàng ngày. (4) Thông báo merchant: WebSocket cho app merchant, webhook cho hệ thống merchant, push notification. (5) Hoàn tiền: tạo transaction loại REFUND, liên kết với transaction gốc, cập nhật refunded_amount, không vượt quá số tiền gốc. (6) Bảo mật: ký chữ ký số mã QR, mã hóa dữ liệu nhạy cảm, không lưu OTP/pin, giới hạn số lần thử sai.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu QR tĩnh và QR động, quét QR thanh toán, xác thực, thông báo merchant realtime, lịch sử, hoàn tiền, đối soát ngân hàng',
+    'Ước lượng tải: 5 triệu giao dịch/ngày, peak gấp 5-10 giờ cao điểm, lưu 7 năm, mã QR tĩnh cho merchant',
+    'Mô hình dữ liệu: merchant, qr_code, transaction, settlement, bank_response; UNIQUE chống chốt hai lần',
+    'QR tĩnh (khách nhập tiền) vs QR động (số tiền cố định, an toàn hơn), ký chữ ký số mã QR',
+    'Không chốt hai lần: cùng order_id chỉ thanh toán một lần, chuyển đổi trạng thái có điều kiện',
+    'NAPAS/ISO 8583 giữa ngân hàng, xử lý timeout và phản hồi trễ, reconciliation file hàng ngày',
+    'Thông báo merchant: WebSocket, webhook, push notification realtime',
+    'Hoàn tiền: tạo transaction REFUND, liên kết với transaction gốc, không vượt quá số tiền gốc',
+    'Bảo mật: ký mã QR, mã hóa dữ liệu nhạy cảm, không lưu OTP/pin, giới hạn lần thử sai',
+    'Giám sát: tỷ lệ thành công, latency xác nhận, tỷ lệ chốt nhầm, chênh lệch đối soát'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thanh toán QR merchant (VietQR) là bài toán **chốt giao dịch thực time giữa khách, merchant và nhiều ngân hàng qua NAPAS, đảm bảo không chốt hai lần và thông báo realtime**. Ba trụ cột: (1) QR tĩnh và QR động, ký chữ ký số để an toàn; (2) Payment Service giao tiếp với NAPAS/ngân hàng, xử lý xác nhận và chốt trạng thái; (3) Thông báo merchant realtime và đối soát hàng ngày với ngân hàng. Lưu lịch sử 7 năm, phân vùng theo tháng, archiving dữ liệu cũ.
+
+### 1. Yêu cầu và quy mô
+- Khách quét mã QR bằng ứng dụng ngân hàng hoặc ví điện tử, xác thực thanh toán (OTP/pin/biometrics).
+- QR tĩnh: merchant in mã QR cố định, khách nhập số tiền khi thanh toán.
+- QR động: hệ thống tạo mã QR cho từng đơn hàng, số tiền cố định, an toàn hơn.
+- Xác nhận giao dịch dưới 2 giây, thông báo merchant ngay lập tức.
+- Hỗ trợ nhiều ngân hàng qua NAPAS (National Payment Switch of Vietnam).
+- Không bị chốt hai lần (mã đơn duy nhất, chuyển đổi trạng thái có điều kiện).
+- Hoàn tiền, đối soát hằng ngày với ngân hàng, lưu lịch sử 7 năm.
+
+### 2. Thuật ngữ lần đầu xuất hiện
+- VietQR: tiêu chuẩn mã QR thanh toán của Việt Nam, cho phép quét QR từ bất kỳ ứng dụng ngân hàng nào để thanh toán.
+- NAPAS: hệ thống chuyển thanh toán quốc gia của Việt Nam, kết nối các ngân hàng thành viên.
+- QR tĩnh: mã QR cố định (in ấn hoặc hiển thị trên màn hình), khách nhập số tiền khi thanh toán.
+- QR động: mã QR được tạo cho từng giao dịch, chứa số tiền cố định và mã đơn hàng.
+- ISO 8583: tiêu chuẩn định dạng tin nhắn chuyển thanh toán giữa các hệ thống ngân hàng.
+- Idempotent (khả năng-idempotent): thực hiện cùng thao tác nhiều lần chỉ có hiệu lực một lần, tránh chốt hai lần.
+- Settlement (đối soát/tính toán thanh toán): quy trình tính tiền netto merchant sau khi trừ phí, hằng ngày.
+- MCC (Mã loại doanh nghiệp): mã phân loại ngành nghề của merchant, dùng để tính phí và báo cáo.
+
+### 3. Ước lượng (có phép tính)
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Giao dịch/ngày | cho sẵn | 5 triệu |
+| Giao dịch/giây trung bình | 5 triệu / 86.400 | ~58 |
+| Peak giờ cao điểm | 58 x 5-10 | ~300-500 giao dịch/giây |
+| Kích thước giao dịch | transaction_id, merchant_id, amount, status, thời gian, mã ngân hàng | ~500 byte |
+| Dung lượng 7 năm | 5 triệu x 365 x 7 x 500 byte | ~6,3 TB |
+| Mã QR tĩnh | 1 triệu merchant x 1 mã | 1 triệu mã QR |
+
+Kết luận: tải ghi trung bình nhưng burst cao giờ cao điểm, cần xử lý hàng đợi. Lưu 7 năm khoảng 6 TB, cần phân vùng và archiving.
+
+### 4. Mô hình dữ liệu
+~~~sql
+CREATE TABLE merchant (
+  merchant_id     BIGINT PRIMARY KEY,
+  name            VARCHAR(200) NOT NULL,
+  mcc             VARCHAR(10) NOT NULL,
+  settlement_account VARCHAR(50) NOT NULL,
+  status          VARCHAR(20) NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE qr_code (
+  qr_id           BIGINT PRIMARY KEY,
+  merchant_id     BIGINT NOT NULL,
+  type            VARCHAR(10) NOT NULL,
+  amount_fixed    BIGINT,
+  qr_payload      TEXT NOT NULL,
+  active          BOOLEAN NOT NULL DEFAULT true,
+  expires_at      TIMESTAMPTZ
+);
+CREATE TABLE payment_transaction (
+  transaction_id  BIGINT PRIMARY KEY,
+  qr_id           BIGINT NOT NULL,
+  merchant_id     BIGINT NOT NULL,
+  customer_bank   VARCHAR(50) NOT NULL,
+  amount          BIGINT NOT NULL,
+  status          VARCHAR(20) NOT NULL,
+  paid_at         TIMESTAMPTZ,
+  refunded_amount BIGINT NOT NULL DEFAULT 0,
+  order_id        VARCHAR(100) NOT NULL
+);
+CREATE TABLE settlement (
+  id              BIGSERIAL PRIMARY KEY,
+  merchant_id     BIGINT NOT NULL,
+  settle_date     DATE NOT NULL,
+  gross_amount    BIGINT NOT NULL,
+  fee             BIGINT NOT NULL DEFAULT 0,
+  net_amount      BIGINT NOT NULL,
+  status          VARCHAR(20) NOT NULL
+);
+CREATE TABLE bank_response (
+  transaction_id  BIGINT PRIMARY KEY,
+  bank_code       VARCHAR(20) NOT NULL,
+  response_code   VARCHAR(10) NOT NULL,
+  response_message VARCHAR(200),
+  raw_response    JSONB,
+  received_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+- UNIQUE (order_id) trong transaction (hoặc UNIQUE (qr_id, order_id)) chống chốt hai lần.
+- amount và refunded_amount lưu bằng số nguyên (đơn vị nhỏ nhất, ví dụ đồng), không dùng số thực.
+- transaction.status: PENDING, SUCCESS, FAILED, REFUNDED, PARTIALLY_REFUNDED.
+
+### 5. Kiến trúc và luồng chính
+~~~seq
+title: Luồng thanh toán QR từ khách đến merchant
+actors: Khách | App ngân hàng | Payment Service | NAPAS | Ngân hàng merchant | Notification Service | Merchant app
+Khách -> App ngân hàng: quét QR, nhập số tiền (nếu QR tĩnh)
+App ngân hàng -> Payment Service: yêu cầu thanh toán (qr_code, amount, otp)
+Payment Service -> NAPAS: gửi yêu cầu chuyển tiền (ISO 8583)
+NAPAS -> Ngân hàng merchant: xác thực tài khoản khách
+Ngân hàng merchant --> NAPAS: phản hồi thành công/thất bại
+NAPAS --> Payment Service: phản hồi kết quả
+Payment Service -> Transaction: cập nhật trạng thái (PENDING -> SUCCESS/FAILED)
+Payment Service -> Notification Service: thông báo merchant và khách
+Notification Service -> Merchant app: push/WebSocket thông báo thanh toán
+~~~
+- Khách quét QR, app ngân hàng giải mã qr_code, lấy merchant_id và amount (nếu QR động) hoặc khách nhập amount (nếu QR tĩnh).
+- Payment Service gọi NAPAS qua ISO 8583, chờ phản hồi dưới 2 giây, cập nhật transaction.status.
+- Nếu thành công, Notification Service đẩy thông báo realtime đến merchant (WebSocket cho app merchant, webhook cho hệ thống merchant).
+- Nếu timeout hoặc thất bại, transaction.status = FAILED, khách có thể thử lại với QR mới.
+
+### 6. Không chốt hai lần và quản lý trạng thái
+- Mỗi giao dịch có order_id duy nhất (từ merchant hoặc hệ thống tạo).
+- Khi nhận yêu cầu thanh toán, kiểm tra order_id đã tồn tại chưa: nếu đã SUCCESS -> trả kết quả cũ, không chốt lại.
+- Chuyển đổi trạng thái có điều kiện: PENDING -> SUCCESS chỉ khi phản hồi từ ngân hàng thành công; PENDING -> FAILED khi timeout hoặc phản hồi thất bại.
+- Nếu ngân hàng phản hồi trễ (duy nhất), hệ thống đánh PENDING, sau khi nhận phản hồi cập nhật, nếu thành công thì thông báo merchant, nếu thất bại thì hoàn tiền tự động (nếu đã trừ).
+
+### 7. Hoàn tiền
+- Khách hoặc merchant yêu cầu hoàn tiền: tạo transaction loại REFUND, liên kết với transaction gốc qua order_id.
+- Kiểm tra refunded_amount + amount_hoàn <= amount gốc, không hoàn quá số tiền đã thanh toán.
+- Gọi NAPAS/ngân hàng để hoàn tiền ngược lại tài khoản khách.
+- Cập nhật transaction.refunded_amount, trạng thái thành PARTIALLY_REFUNDED hoặc REFUNDED.
+
+### 8. Đối soát hằng ngày với ngân hàng
+- Mỗi sáng, Settlement Job đọc file đối soát từ NAPAS/ngân hàng (giao dịch thành công, thất bại, hoàn tiền).
+- So với transaction trong CSDL: giao dịch trong hệ thống không có trong file -> điều tra (có thể ngân hàng chưa cập nhật); giao dịch trong file không có trong hệ thống -> cảnh báo (có thể giao dịch lẻn).
+- Tính phí merchant, net_amount = gross_amount - fee, ghi vào settlement.
+- Chênh lệch lớn hơn ngưỡng cho phép -> cảnh báo vận hành.
+
+### 9. Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| NAPAS/ngân hàng phản hồi chậm | Giao dịch treo PENDING | Timeout 2 giây, đánh PENDING, chờ phản hồi nền, cập nhật sau |
+| Khách quét QR nhưng không thanh toán | Mã QR chưa dùng | QR động hết hạn sau 15-30 phút, QR tĩnh không hết hạn |
+| Chốt hai lần (retry của khách) | Trừ tiền hai lần | UNIQUE order_id, trả kết quả cũ nếu đã SUCCESS |
+| Merchant không nhận thông báo | Merchant không biết có đơn | Webhook retry, merchant xem lịch sử trong app/dashboard |
+| Hoàn tiền sai số tiền | Über hoàn hoặc thiếu hoàn | Kiểm tra refunded_amount <= amount gốc, đối soát hàng ngày |
+| Mã QR bị sao chép/gia mạo | Thanh toán vào merchant sai | Ký chữ ký số mã QR, xác thực khi quét |
+
+### 10. Giám sát
+- Tỷ lệ giao dịch thành công vs thất bại.
+- Latency xác nhận p99 (phải dưới 2 giây).
+- Số giao dịch PENDING quá 5 phút (cần điều tra).
+- Tỷ lệ chốt nhầm (cùng order_id thanh toán hai lần).
+- Chênh lệch đối soát hằng ngày (phải gần 0).
+- Số lần hoàn tiền và số tiền hoàn tiền.
+
+### Ví dụ thực tế
+Khách đi ăn ở quán coffee, merchant in QR tĩnh trên bàn. Khách quét QR, nhập số tiền 45.000 đồng, xác thực bằng vân tay. App ngân hàng gửi yêu cầu lên Payment Service, Payment Service gọi NAPAS, ngân hàng khách xác nhận thành công dưới 1 giây. Payment Service cập nhật transaction thành SUCCESS, Notification Service đẩy thông báo đến app merchant (âm thanh và thông báo push). Merchant thấy đơn hàng ngay lập tức, bắt đầu làm món. Nếu khách nhấn thanh toán hai lần do mạng chậm, lần thứ hai thấy order_id đã SUCCESS, trả kết quả cũ, không trừ tiền thêm. Cuối ngày, Settlement Job đối soát với NAPAS, tính phí merchant và chuyển tiền netto vào tài khoản settlement.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+"Tôi thiết kế thanh toán QR quanh ba phần: tạo QR tĩnh (khách nhập tiền) và QR động (số tiền cố định, ký chữ ký số), Payment Service giao tiếp với NAPAS qua ISO 8583 để xác nhận dưới 2 giây, và Notification Service thông báo merchant realtime qua WebSocket/webhook. Để không chốt hai lần, mỗi giao dịch có order_id duy nhất, chuyển đổi trạng thái có điều kiện (PENDING -> SUCCESS/FAILED). Hoàn tiền tạo transaction REFUND liên kết với giao dịch gốc. Đối soát hằng ngày với NAPAS qua file, tính phí và settlement netto. Metric quan trọng: tỷ lệ thành công, latency xác nhận dưới 2 giây, chênh lệch đối soát gần 0."
+
+> Senior tip: **mã QR tĩnh là mục tiêu dễ bị tấn công** — kẻ xấu có thể in mã QR giả mạo với merchant_id của mình dán đè lên bàn quán. Hãy luôn ký chữ ký số mã QR và xác thực chữ ký khi quét, và khuyến khích merchant dùng QR động cho đơn hàng lớn. Và đừng quên: đối soát hàng ngày với ngân hàng là lớp bảo vệ cuối cùng, nếu không đối soát bạn sẽ không bao giờ biết có tiền bị mất hay chốt nhầm.
+`,
+  followups: [
+    'Nếu khách quét QR nhưng mạng bị ngắt giữa chenal, giao dịch có thành công không, merchant biết ra sao?',
+    'Bạn hỗ trợ refund một phần (khách hoàn lại một món trong đơn) ra sao?',
+    'Merchant muốn theo dõi doanh thu theo từng giờ, bạn thiết kế báo cáo ra sao?',
+    'Nếu NAPAS bị gián đoạn, bạn có fallback xử lý thanh toán offline không?',
+    'Bạn mở rộng hỗ trợ thanh toán QR giữa Việt Nam và các nước lân cận (cross-border) ra sao?'
+  ],
+  related: ['payment-001', 'fintech-001', 'bank-005']
 }
 ];
 
