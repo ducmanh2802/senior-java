@@ -28,7 +28,7 @@ App.i18n.add({
     'quiz.resultSubtitle': 'Bạn trả lời đúng {correct}/{total} câu trong {time}.',
     'quiz.resultScore': '{pct}%',
     'quiz.resultCorrect': '{correct}/{total} câu đúng · {time}',
-    'quiz.resultActionsRetry': 'Làm lại câu sai ({n})',
+    'quiz.resultActionsRetry': 'Làm lại các câu sai ({n})',
     'quiz.resultActionsNew': 'Bài mới',
     'quiz.resultActionsBank': 'Ngân hàng câu hỏi',
     'quiz.resultByTopic': 'Điểm theo chủ đề',
@@ -82,7 +82,7 @@ App.i18n.add({
     'quiz.resultSubtitle': 'You answered {correct}/{total} correctly in {time}.',
     'quiz.resultScore': '{pct}%',
     'quiz.resultCorrect': '{correct}/{total} correct · {time}',
-    'quiz.resultActionsRetry': 'Retry wrong ({n})',
+    'quiz.resultActionsRetry': 'Retry wrong answers ({n})',
     'quiz.resultActionsNew': 'New quiz',
     'quiz.resultActionsBank': 'Question bank',
     'quiz.resultByTopic': 'Score by topic',
@@ -439,15 +439,28 @@ App.i18n.add({
     const wrongHtml = wrong.map((a, i) => {
       const item = Q.list.filter(x => x.q.id === a.q.id)[0] || null;
       const ansText = item ? item.answers.map(i => item.options[i]).join(' · ') : '';
+      const topicId = item ? item.q.topic : a.q.topic;
+      const t = App.topic(topicId);
+      const topicLabel = t ? (t.icon ? t.icon + ' ' : '') + t.name : topicId;
+      // Lessons of the same track (or tags) from App.lite('lessons')
+      const lessonChips = (App.lite('lessons') || []).filter(l =>
+        l.track === topicId || (l.tags || []).indexOf(topicId) >= 0
+      ).map(l => '<a class="chip" href="#/learn/' + App.esc(l.id) + '">' +
+        '📘 Học: ' + App.esc(l.title) + '</a>');
+      const bankChip = '<a class="chip" href="#/bank/' + App.esc(topicId) + '">' +
+        '📚 ' + App.esc(topicLabel) + ' (câu hỏi)</a>';
       return '<details class="card quiz-wrong-item">' +
         '<summary><span class="quiz-wrong-q">' + (i + 1) + '. ' + App.esc(a.q.q) + '</span></summary>' +
-          '<div class="quiz-wrong-body">' +
-            '<p class="small"><strong>Đáp án đúng:</strong> ' + App.esc(ansText) + '</p>' +
-            '<div class="md">' + App.md(a.q.explain) + '</div>' +
-            '<div class="quiz-report"><a class="btn sm" target="_blank" rel="noopener noreferrer" href="' +
-            App.esc('https://github.com/ducmanh2802/senior-java/issues/new?title=' + encodeURIComponent('Sai nội dung: ' + a.q.id) + '&body=' + encodeURIComponent('ID: ' + a.q.id + '\nTrang: ' + location.href + '\n\nSai ở đâu / nên sửa thế nào:\n') + '&labels=content') +
-            '">🚩 Báo sai</a></div>' +
+        '<div class="quiz-wrong-body">' +
+          '<p class="small"><strong>Đáp án đúng:</strong> ' + App.esc(ansText) + '</p>' +
+          '<div class="md">' + App.md(a.q.explain) + '</div>' +
+          '<div class="quiz-wrong-links">' +
+            '<span class="chips">' + bankChip + lessonChips.join('') + '</span>' +
           '</div>' +
+          '<div class="quiz-report"><a class="btn sm" target="_blank" rel="noopener noreferrer" href="' +
+          App.esc('https://github.com/ducmanh2802/senior-java/issues/new?title=' + encodeURIComponent('Sai nội dung: ' + a.q.id) + '&body=' + encodeURIComponent('ID: ' + a.q.id + '\nTrang: ' + location.href + '\n\nSai ở đâu / nên sửa thế nào:\n') + '&labels=content') +
+          '">🚩 Báo sai</a></div>' +
+        '</div>' +
       '</details>';
     }).join('');
 
@@ -457,7 +470,8 @@ App.i18n.add({
         '<div class="quiz-result-score"><div class="num ' + (pct >= 70 ? 'ok' : pct >= 40 ? 'warn' : 'bad') + '">' + pct + '%</div>' +
         '<div class="lbl">' + Q.correct + '/' + total + ' câu đúng · ' + fmtTime(Q.seconds) + '</div></div>' +
         '<div class="quiz-result-actions">' +
-          '<button type="button" class="btn primary" id="quizRetryWrong"' + (wrong.length ? '' : ' disabled') + '>Làm lại câu sai (' + wrong.length + ')</button>' +
+          '<button type="button" class="btn primary" id="quizRetryWrong"' + (wrong.length ? '' : ' disabled') + '>' +
+            App.t('quiz.resultActionsRetry', { n: wrong.length }) + '</button>' +
           '<button type="button" class="btn" id="quizNew">Bài mới</button>' +
           '<a class="btn ghost" href="#/bank">Ngân hàng câu hỏi</a>' +
         '</div>' +
@@ -565,11 +579,13 @@ App.i18n.add({
   function finish() {
     stopTimer();
     Q.seconds = Math.floor((Date.now() - Q.startedAt) / 1000);
+    const wrongIds = Q.answers.filter(a => !a.correct).map(a => a.q.id);
     const topics = {};
     Q.answers.forEach(a => { topics[a.q.topic] = (topics[a.q.topic] || 0) + 1; });
     App.store.addQuizResult({
       total: Q.list.length,
       correct: Q.correct,
+      wrongIds: wrongIds,
       topics: topics,
       seconds: Q.seconds,
     });
