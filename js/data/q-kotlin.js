@@ -1080,7 +1080,7 @@ val required = requireNotNull(javaObj.name) // thất bại ngay với thông b�
 
 ### Ví dụ đời thực
 Một hệ thống đặt hàng (Spring Boot 3, Kotlin 1.9) gọi thư viện Java nội bộ {{LegacyCustomerClient.getCustomerCode(orderId)}} để lấy mã khách hàng. DTO Kotlin ban đầu khai báo {{val customerCode: String}} (non-null), nhưng thư viện Java không có chú thích nullability nên Kotlin thấy {{String!}} (platform type — kiểu nền tảng, compiler không biết null hay không).
-- **Triệu chứng:** sau 2 tuần chạy production, từ 14:05 đến 14:40 có 312 lỗi {{NullPointerException}} tại bước tính điểm tích lũy, tỷ lệ thất bại API {{POST /checkout}} tăng từ 0,1% lên 4,7% (khoảng 1.260 đơn/giờ bị ảnh hưởng trong khung cao điểm). Dashboard doanh thu theo giờ giảm khoảng 15% so với cùng khung giờ hôm trước.
+- **Triệu chứng:** sau 2 tuần chạy production, từ 14:05 đến 14:40 có 35 lỗi {{NullPointerException}} tại bước tính điểm tích lũy, tỷ lệ thất bại API {{POST /checkout}} tăng từ 0,1% lên 4,7% (khoảng 1.260 đơn/giờ bị ảnh hưởng trong khung cao điểm). Dashboard doanh thu theo giờ giảm khoảng 15% so với cùng khung giờ hôm trước.
 - **Điều tra:** tìm log theo {{requestId}} trong hệ thống log tập trung (ELK) thấy stack trace {{NullPointerException}} tại {{LoyaltyService.kt:58}} khi gọi {{customerCode.trim()}}. Kiểm tra metric http_server_requests_seconds_count với label status="500" (Micrometer/Prometheus) xác nhận đỉnh lỗi trùng thời điểm. Tái hiện với dữ liệu đơn "khách lẻ" (guest checkout) cho thấy {{LegacyCustomerClient.getCustomerCode}} trả {{null}} khi không có tài khoản.
 - **Nguyên nhân gốc:** mã Kotlin tin platform type là non-null và gọi phương thức trên {{customerCode}}; thư viện Java trả {{null}} cho trường hợp khách lẻ — compiler Kotlin không cảnh báo vì thiếu chú thích {{@Nullable}}/{{@NotNull}}.
 - **Cách xử lý:** (1) đổi DTO thành {{val customerCode: String?}}; (2) tại adapter biên giới, chuẩn hóa:
@@ -1091,7 +1091,7 @@ val code = legacy.getCustomerCode(orderId)?.trim()?.takeIf { it.isNotEmpty() }
 - **Kết quả đo được:** sau khi triển khai, lỗi NPE liên quan {{customerCode}} giảm về 0 trong 14 ngày theo dõi, tỷ lệ 500 của {{/checkout}} trở lại 0,1%, và không còn cảnh báo bất thường trên dashboard doanh thu theo giờ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Kiểu nền tảng là cách Kotlin xử lý kiểu Java không có thông tin nullability, ví dụ String!; compiler không biết null hay không-null nên không bắt buộc kiểm tra. Nếu Java trả null và Kotlin tham chiếu, NPE xảy ra tại runtime. Tôi xử lý bằng cách coi mọi giá trị từ Java là nullable ở ranh giới, thêm chú thích nullability vào mã Java, và dùng requireNotNull hoặc toán tử an toàn ?. để chuyển sang kiểu Kotlin rõ ràng. Tôi tránh !! trừ khi invariant đã được chứng minh và lỗi phải fail fast. Trong dự án thực tế, tôi từng gặp NPE do platform type từ thư viện SDK thanh toán Java không có annotation; sau khi bọc adapter và bật -Xjsr305=strict, lỗi biến mất hoàn toàn."
+"Kiểu nền tảng là cách Kotlin xử lý kiểu Java không có thông tin nullability, ví dụ String!; compiler không biết null hay không-null nên không bắt buộc kiểm tra. Nếu Java trả null và Kotlin tham chiếu, NPE xảy ra tại runtime. Tôi xử lý bằng cách coi mọi giá trị từ Java là nullable ở ranh giới, thêm chú thích nullability vào mã Java, và dùng requireNotNull hoặc toán tử an toàn ?. để chuyển sang kiểu Kotlin rõ ràng. Tôi tránh !! trừ khi invariant đã được chứng minh và lỗi phải fail fast. Trong dự án thực tế, tôi từng gặp NPE do platform type từ thư viện SDK thanh toán Java không có annotation; sau khi bọc adapter và bật -Xjsr305=strict, lỗi biến mất hoàn toàn. Tôi cũng viết integration test để kiểm tra trường hợp Java trả null và phần tử null trong collection ở ranh giới, và chỉ log requestId chứ không log dữ liệu nhạy cảm khi xử lý platform type."
 
 > Senior tip: coi mọi giá trị từ Java là nullable cho đến khi có chú thích; viết lớp adapter ở ranh giới để chuyển sang kiểu Kotlin rõ ràng, ghi log có định danh yêu cầu nhưng không ghi dữ liệu nhạy cảm.`,
   follow: ['JSR-305 annotation có bị Kotlin honour mặc định không?', 'Làm sao enforce nullability ở biên Java?', 'Map.get trong Java trả platform type, xử lý thế nào?'],
@@ -1207,12 +1207,12 @@ Một hệ thống thanh toán (Spring Boot 3, Kotlin) có module {{shared-kerne
 - **Cách xử lý:** đổi tên theo miền nghiệp vụ: {{toPaymentDto()}}, {{toRefundDto()}}; đặt trong file/gói riêng ({{com.acme.payment.ext.PaymentExt.kt}}); thêm {{@file:JvmName("PaymentDtoExt")}} để ổn định tên class cho Java; thêm quy tắc review/Detekt cấm extension public trên kiểu quá chung ({{String}}, {{Any}}, {{List<*>}}) ngoài module util được phê duyệt.
 - **Kết quả đo được:** sau hotfix 2.4.1, tỷ lệ giao dịch gán sai DTO về 0 trong 7 ngày đối soát, và không còn cảnh báo xung đột import liên quan {{toDto}} trong các PR tiếp theo (theo quy tắc Detekt mới).
 
-### 7. Lỗi hay gặp
+### 6. Lỗi hay gặp
 - Extension không override: gọi nhầm khi có subclass.
 - Extension property không có trường lưu trữ (backing field).
 
 ### Trả lời mẫu khi phỏng vấn
-"Extension function cho phép thêm phương thức vào class đã có mà không sửa class đó; compiler biên dịch thành hàm static nhận đối tượng làm tham số đầu. Tôi chỉ dùng extension cho hàm thuần, ngắn, tên rõ miền nghiệp vụ (domain), và tránh extension lên kiểu chung như {{Any}}. Nếu extension cần mock, gọi repository, hay lấy cấu hình, tôi chuyển thành bean rõ ràng thay vì để dependency ẩn. Với Java, extension xuất hiện dưới dạng static helper trong class phụ sinh, nên tôi giữ tên file và chữ ký ổn định. Trong dự án thực tế, tôi từng gặp xung đột tên extension {{toDto}} giữa module thanh toán và module hoàn tiền khiến 2,3% giao dịch bị gán sai DTO; sau khi đặt quy tắc naming theo domain và cấm extension trên kiểu chung, vấn đề được giải quyết triệt để."
+"Extension function cho phép thêm phương thức vào class đã có mà không sửa class đó; compiler biên dịch thành hàm static nhận đối tượng làm tham số đầu. Tôi chỉ dùng extension cho hàm thuần, ngắn, tên rõ miền nghiệp vụ (domain), và tránh extension lên kiểu chung như {{Any}}. Nếu extension cần mock, gọi repository, hay lấy cấu hình, tôi chuyển thành bean rõ ràng thay vì để dependency ẩn. Với Java, extension xuất hiện dưới dạng static helper trong class phụ sinh, nên tôi giữ tên file và chữ ký ổn định. Trong dự án thực tế, tôi từng gặp xung đột tên extension {{toDto}} giữa module thanh toán và module hoàn tiền khiến 2,3% giao dịch bị gán sai DTO; sau khi đặt quy tắc naming theo domain và cấm extension trên kiểu chung, vấn đề được giải quyết triệt để. Tôi đặt extension là internal theo mặc định, public chỉ khi thật sự là API dùng chung, và viết test cho nullable receiver cũng như trường hợp member trùng tên."
 
 > Senior tip: extension là công cụ tiện lợi, không phải cơ chế hướng đối tượng; nếu một extension cần mock, transaction hoặc cấu hình môi trường, nó không còn là extension — hãy biến nó thành bean.`,
   follow: ['Extension function và member function thứ tự ưu tiên?', 'Làm sao tổ chức extension trong multi-module?', 'Extension có thể truy cập private không?'],
@@ -1268,7 +1268,7 @@ Một service {{OrderService}} (Spring Boot 3, Kotlin, JPA + PostgreSQL) xử l�
 - **Kết quả đo được:** sau khi bật plugin và redeploy, test rollback pass; trong 48 giờ sau đó không ghi nhận đơn "nửa chừng" (đối soát {{orders}} vs thay đổi tồn kho khớp 100%), và lỗi {{LazyInitializationException}} ở endpoint đọc đơn giảm về 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"Kotlin class final theo mặc định, còn Spring cần subclass proxy cho @Transactional và JPA cần proxy cho lazy loading. Tôi dùng plugin kotlin-spring (all-open) để mở các class chú thích Spring, plugin kotlin-jpa (no-arg) để sinh constructor rỗng cho entity, và đăng ký jackson-module-kotlin để Jackson hiểu data class và nullability. Tôi cũng kiểm thử integration thực sự: rollback khi lỗi, lazy loading ngoài transaction và round-trip JSON. Trong một dự án, thiếu plugin kotlin-spring khiến 8% đơn hàng không rollback khi lỗi tồn kho, đồng thời LazyInitializationException xuất hiện khi đọc entity ngoài transaction; sau khi bật plugin và thêm integration test, cả hai vấn đề đều biến mất."
+"Kotlin class final theo mặc định, còn Spring cần subclass proxy cho @Transactional và JPA cần proxy cho lazy loading. Tôi dùng plugin kotlin-spring (all-open) để mở các class chú thích Spring, plugin kotlin-jpa (no-arg) để sinh constructor rỗng cho entity, và đăng ký jackson-module-kotlin để Jackson hiểu data class và nullability. Tôi cũng kiểm thử integration thực sự: rollback khi lỗi, lazy loading ngoài transaction và round-trip JSON. Trong một dự án, thiếu plugin kotlin-spring khiến 8% đơn hàng không rollback khi lỗi tồn kho, đồng thời LazyInitializationException xuất hiện khi đọc entity ngoài transaction; sau khi bật plugin và thêm integration test, cả hai vấn đề đều biến mất. Tôi khai báo all-open cho @Entity/@MappedSuperclass để Hibernate tạo proxy lazy, dùng kotlin-jpa để sinh constructor không tham số (nhưng nó không chạy initializer), và tránh đặt @Transactional trên method final hoặc gọi tự bean mình vì Spring sẽ bypass proxy."
 
 > Senior tip: có checklist trong CI: kiểm thử @Transactional rollback thực sự, kiểm thử entity load liên kết lazy, và kiểm thử JSON round-trip. Không tin vào đơn giản là mã biên dịch được.`,
   follow: ['proxyBeanMethods=false khi nào dùng?', 'lateinit vs constructor injection?', 'KSP thay kapt trong Spring có được không?'],
@@ -1287,7 +1287,7 @@ Một service {{OrderService}} (Spring Boot 3, Kotlin, JPA + PostgreSQL) xử l�
 - Mono/Flux: lạnh mặc định; nóng qua Sinks.
 
 ### 2. Backpressure
-- Flow: tự nhiên — collect là hàm chờ, khi người dùng chậm, phía tạo dữ liệu cũng bị chờ (với buffer). Dùng buffer, confluent, collectLatest để điều khiển.
+- Flow: tự nhiên — collect là hàm chờ, khi người dùng chậm, phía tạo dữ liệu cũng bị chờ (với buffer). Dùng buffer, conflate, collectLatest để điều khiển.
 - Reactor: rõ ràng — người dùng yêu cầu n phần tử; các toán tử như limitRate, flatMap có tham số cùng lúc cần đặt theo năng lực downstream.
 
 ### 3. Thành phần
@@ -1319,13 +1319,13 @@ Một API giá cổ phiếu real-time (Spring Boot WebFlux, Kotlin) dùng {{Flow
 - **Cách xử lý:** để controller trả {{Flow}} trực tiếp (Spring WebFlux chuyển sang {{Flux}}) hoặc dùng {{service.prices(id).asFlux()}} tại biên; đảm bảo hủy khi client ngắt (SSE cancellation). Với luồng nội bộ, dùng {{StateFlow}} nếu chỉ cần giá mới nhất (conflation — gộp/giữ giá trị mới), hoặc {{SharedFlow(replay=0, extraBufferCapacity=64, onBufferOverflow=BufferOverflow.DROP_OLDEST)}} và đo. Kiểm thử bằng load test (ví dụ k6) với consumer chậm.
 - **Kết quả đo được:** phiên SSE "im lặng" giảm về dưới 0,5%; heap ổn định quanh 1,3 GB trong 2 giờ cao điểm; p95 độ trễ nhận tick ~1,1 giây (chấp nhận cho chu kỳ 1 giây), không còn GC warning kéo dài.
 
-### 7. Lỗi hay gặp
+### 6. Lỗi hay gặp
 - Flow không có thu nhận thì không chạy (lạnh) — dễ quên collect.
 - Trộn luồng điều khiển (dispatcher) làm mất ngữ cảnh.
 - Dòng nóng không backpressure có thể gây thiếu bộ nhớ (OOM).
 
 ### Trả lời mẫu khi phỏng vấn
-"Flow là dòng dữ liệu lạnh Kotlin dựa trên coroutine, backpressure tự nhiên vì {{collect}} là hàm chờ. Reactor là thư viện reactive Java, backpressure rõ ràng qua {{request(n)}}. Trong Spring WebFlux, tôi giữ Reactor ở ranh giới web ({{Mono}}/{{Flux}} từ controller, {{WebClient}}, R2DBC), dùng {{Flow}} trong miền nghiệp vụ (domain) Kotlin, và chuyển bằng {{flow.asFlux()}} ở bộ điều khiển. Tôi không chuyển qua lại nhiều lần trên đường nóng và luôn kiểm thử backpressure bằng tải thực. Trong dự án thực tế, tôi từng gặp OOM do dùng SharedFlow buffer không giới hạn cho 5000 client SSE khi consumer chậm; chuyển sang StateFlow và giới hạn buffer giải quyết triệt để."
+"Flow là dòng dữ liệu lạnh Kotlin dựa trên coroutine, backpressure tự nhiên vì {{collect}} là hàm chờ. Reactor là thư viện reactive Java, backpressure rõ ràng qua {{request(n)}}. Trong Spring WebFlux, tôi giữ Reactor ở ranh giới web ({{Mono}}/{{Flux}} từ controller, {{WebClient}}, R2DBC), dùng {{Flow}} trong miền nghiệp vụ (domain) Kotlin, và chuyển bằng {{flow.asFlux()}} ở bộ điều khiển. Tôi không chuyển qua lại nhiều lần trên đường nóng và luôn kiểm thử backpressure bằng tải thực. Trong dự án thực tế, tôi từng gặp OOM do dùng SharedFlow buffer không giới hạn cho 5000 client SSE khi consumer chậm; chuyển sang StateFlow và giới hạn buffer giải quyết triệt để. Để điều khiển backpressure tôi dùng buffer/conflate/collectLatest trên Flow và limitRate/flatMap concurrency trên Reactor, không chuyển qua lại nhiều lần trên đường nóng, và kiểm thử bằng k6 với consumer chậm. Tôi cũng tránh dùng buffer vô hạn vì chỉ che triệu chứng chứ không giải quyết quá tải downstream."
 
 > Senior tip: ranh giới rõ — lớp web dùng Reactor, miền nghiệp vụ (domain) dùng {{Flow}}, chuyển ở bộ điều khiển. Đo bộ nhớ và chênh lệch người dùng (lag) bằng tải thực, không chỉ theo thời gian phản hồi một lần.`,
   follow: ['asFlux() có preserve context không?', 'SharedFlow vs Flux.share()?', 'Khi nào dùng StateFlow thay cache?'],
@@ -1379,13 +1379,13 @@ Một công ty logistics (Spring Boot, 12 service, team 18 người) cân nhắc
 - **Cách xử lý:** chuyển annotation processor sang {{KSP}} nơi hỗ trợ; bật {{kotlin-spring}}/{{kotlin-jpa}}, thêm {{jackson-module-kotlin}}; viết quy ước biên Java–Kotlin (DTO bất biến, nullability rõ, không leak extension qua API public); giữ {{order-orchestration}} Kotlin nhưng các module khác vẫn Java; đặt tiêu chí mở rộng (build, defect escape, p99) và khả năng rollback module.
 - **Kết quả đo được:** sau 3 tuần ổn định, build CI module còn 3 phút 40 giây; lỗi deserialize/rollback liên quan Kotlin về 0 trong 30 ngày; lead time PR giảm còn 1,1 ngày; defect escape rate của module pilot tương đương baseline (0,4 lỗi/1.000 dòng thay đổi). Dựa trên số liệu, team quyết định mở rộng sang 1 module mới, vẫn không "big bang".
 
-### 8. Lỗi hay gặp
+### 7. Lỗi hay gặp
 - Viết lại toàn bộ cùng lúc → sai lầm về hồi quy, morale té.
 - Viết Kotlin theo kiểu Java → không tận dụng lợi ích ngôn ngữ.
 - Quên xử lý annotation processing → lỗi chỉ xuất hiện khi chạy thực tế.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi không phê duyệt việc viết lại toàn bộ codebase. Tôi chọn một bounded context có API rõ, viết module mới bằng Kotlin cùng kiểm thử và quan sát, rồi so sánh số liệu với hệ thống Java hiện tại trước khi mở rộng. Ranh giới giữa Java và Kotlin phải rõ ràng, tránh đưa kiểu đặc thù Kotlin vào API công khai. Tôi ưu tiên KSP để build nhanh, giữ khả năng quay lại cho từng module, và không đo thành công bằng số dòng code. Cụ thể, tôi từng dẫn dắt migration cho team 18 người, 12 service: pilot 6 tuần trên module order-orchestration, đo build time, defect escape, lead time; sau khi ổn định mở rộng module thứ 2, còn 10 module cũ giữ Java vì sắp sunset hoặc ít thay đổi."
+"Tôi không phê duyệt việc viết lại toàn bộ codebase. Tôi chọn một bounded context có API rõ, viết module mới bằng Kotlin cùng kiểm thử và quan sát, rồi so sánh số liệu với hệ thống Java hiện tại trước khi mở rộng. Ranh giới giữa Java và Kotlin phải rõ ràng, tránh đưa kiểu đặc thù Kotlin vào API công khai. Tôi ưu tiên KSP để build nhanh, giữ khả năng quay lại cho từng module, và không đo thành công bằng số dòng code. Cụ thể, tôi từng dẫn dắt migration cho team 18 người, 12 service: pilot 6 tuần trên module order-orchestration, đo build time, defect escape, lead time; sau khi ổn định mở rộng module thứ 2, còn 10 module cũ giữ Java vì sắp sunset hoặc ít thay đổi. Tôi cũng đầu tư vào ktlint/detekt, lập trình đôi, tài liệu quy ước interop và kế hoạch rollback cho từng module, để migration có thể hoàn tác nếu giảm độ tin cậy."
 
 > Senior tip: chọn một bounded context có API rõ, chuyển cùng kiểm thử và quan sát, so sánh số liệu với baseline trước khi quy mô mở rộng. Đầu tư sớm vào công cụ build và quy ước ranh giới Java sẽ rẻ hơn nhiều so với sửa lỗi proxy hay deserialize rải rác sau này.`,
   follow: ['Bạn sẽ chọn module đầu tiên để migrate thế nào?', 'Làm sao đo ROI của migration?', 'Khi nào nên dừng migration?'],
@@ -1511,7 +1511,7 @@ Một service Kotlin có 400 test, chạy 7 phút. Nguyên nhân: test dùng {{r
 - Dùng {{Thread.sleep}} trong test coroutine.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với backend Kotlin tôi dùng MockK thay Mockito, vì class Kotlin mặc định final và suspend function có tham số Continuation ẩn, Mockito xử lý rất rườm rà. MockK có every và coEvery để stub, verify và coVerify để kiểm tra, slot để bắt đối số, và mock được cả object. Code coroutine tôi test bằng runTest của kotlinx-coroutines-test: nó chạy với thời gian ảo nên một delay vài giây trong logic retry xong ngay. Muốn vậy, code phải inject dispatcher và scope thay vì dùng Dispatchers.IO cứng hay GlobalScope, nếu không coroutine thoát khỏi thời gian ảo và test vừa chậm vừa flaky. Trong Spring, tôi dùng @MockkBean của springmockk với test slice, và Testcontainers cho repository như với Java. Ở một service trước, chuyển sang runTest và MockK đưa suite từ 7 phút xuống dưới 2 phút."
+"Với backend Kotlin tôi dùng MockK thay Mockito, vì class Kotlin mặc định final và suspend function có tham số Continuation ẩn, Mockito xử lý rất rườm rà. MockK có every và coEvery để stub, verify và coVerify để kiểm tra, slot để bắt đối số, và mock được cả object. Code coroutine tôi test bằng runTest của kotlinx-coroutines-test: nó chạy với thời gian ảo nên một delay vài giây trong logic retry xong ngay. Muốn vậy, code phải inject dispatcher và scope thay vì dùng Dispatchers.IO cứng hay GlobalScope, nếu không coroutine thoát khỏi thời gian ảo và test vừa chậm vừa flaky. Trong Spring, tôi dùng @MockkBean của springmockk với test slice, và Testcontainers cho repository như với Java. Ở một service trước, chuyển sang runTest và MockK đưa suite từ 7 phút xuống dưới 2 phút. Tôi tránh relaxed=true quá nhiều vì mock trả giá trị mặc định khiến test xanh dù code gọi sai, và luôn gọi unmockkAll() sau mỗi test để mock không rò rỉ giữa các case."
 
 > Senior tip: đặt quy ước "mọi class dùng coroutine nhận CoroutineDispatcher hoặc CoroutineScope qua constructor". Quy ước nhỏ này quyết định code coroutine có test được một cách xác định hay không.`,
   follow: [
