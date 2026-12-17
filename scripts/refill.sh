@@ -36,9 +36,9 @@ once() {
   # incremental question audit: keeps AUDIT_OPEN (3) audit tasks open, 10 never-audited ids each (mk-backlog.js --audit)
   local aout; aout=$(node scripts/mk-backlog.js --audit 2>&1 | tail -1)
   case "$aout" in *wrote*) log "$aout"; echo "${aout#*wrote }" | grep -o 'T[0-9]*' >> logs/only-extra ;; esac
-  # open = TODO worker tasks (review tasks *R belong to autopilot; translations run last and do not count)
+  # open = TODO worker tasks (review tasks *R belong to autopilot; translations run last and do not count) (standing audit tasks -audit-q- do not count either: they would keep the backlog from ever draining)
   # only tasks the workers actually take (listed in logs/only-extra): old legacy TODO files must not hide an empty queue
-  open=$(grep -l '^Status: TODO$' tasks/T*.md 2>/dev/null | grep -v 'R-review' | xargs -r grep -L 'js/i18n/' \
+  open=$(grep -l '^Status: TODO$' tasks/T*.md 2>/dev/null | grep -v -e 'R-review' -e '-audit-q-' | xargs -r grep -L 'js/i18n/' \
     | xargs -rn1 basename | cut -d- -f1 | grep -xF -f logs/only-extra 2>/dev/null | wc -l)
   [ "$open" -ge "$MIN" ] && return 0
   # only tasks whose After: dependency is already DONE in HEAD — moving a chained successor early makes autopilot
