@@ -556,7 +556,7 @@ Backend -> Backend: quét virus, kiểm tra hash, đánh dấu READY
 Hệ thống hồ sơ bảo hiểm cho đại lý tải lên video và hồ sơ scan tới 2GB. Bản đầu upload qua backend (Spring {{MultipartFile}}): mỗi file chiếm thread và đĩa tạm của pod trong 10–20 phút, mất mạng ở 95% là phải tải lại từ đầu; 4G yếu ở tỉnh khiến 30% lần tải thất bại. Chuyển sang luồng trên: trình duyệt tải trực tiếp lên S3 bằng presigned URL theo phần 10MB, phần lỗi được tải lại riêng, có thể tiếp tục sau khi tắt trình duyệt (lưu uploadId). Backend chỉ điều phối. Lifecycle rule tự huỷ multipart upload dang dở sau 3 ngày (tránh tính tiền phần rác). Tỉ lệ thất bại còn khoảng 2%, backend không còn bị chiếm thread.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với file lớn, tôi không cho dữ liệu đi qua backend. Backend chỉ điều phối: tạo multipart upload trên S3 và cấp presigned URL cho từng phần, ví dụ mỗi phần mười megabyte; trình duyệt tải trực tiếp các phần lên S3, song song vài phần, phần nào lỗi thì tải lại riêng phần đó, và lưu uploadId để tiếp tục sau khi mất mạng hay tắt trình duyệt. Khi đủ phần, client gửi danh sách ETag để backend hoàn tất upload. Sau đó file được xử lý bất đồng bộ: kiểm tra hash, quét virus, kiểm tra định dạng, rồi mới đánh dấu sẵn sàng. Tôi giới hạn kích thước và loại file, presigned URL có hạn ngắn và gắn với đúng object key, và đặt lifecycle rule để dọn các multipart upload dang dở."
+"Với file lớn, tôi không cho dữ liệu đi qua backend. Backend chỉ điều phối: tạo multipart upload trên S3 và cấp presigned URL cho từng phần, ví dụ mỗi phần mười megabyte; trình duyệt tải trực tiếp các phần lên S3, song song vài phần, phần nào lỗi thì tải lại riêng phần đó, và lưu uploadId để tiếp tục sau khi mất mạng hay tắt trình duyệt. Khi đủ phần, client gửi danh sách ETag để backend hoàn tất upload. Sau đó file được xử lý bất đồng bộ: kiểm tra hash, quét virus, kiểm tra định dạng, rồi mới đánh dấu sẵn sàng. Tôi giới hạn kích thước và loại file, presigned URL có hạn ngắn và gắn với đúng object key, và đặt lifecycle rule để dọn các multipart upload dang dở. Tôi chọn kích thước part dựa trên độ trễ mạng và băng thông: part nhỏ retry nhanh nhưng nhiều request, part lớn hiệu quả hơn nhưng mất nhiều hơn khi lỗi. Mỗi part có checksum phát hiện dữ liệu hỏng; khi mất mạng tôi dùng ListParts để biết phần nào đã xong và resume đúng chỗ."
 
 > Senior tip: khi chuyển sang upload thẳng S3, service chỉ còn cấp presigned URL và nhận callback, nên CPU/RAM/băng thông dành cho file lớn gần như biến mất khỏi service (đo trước/sau để có con số của chính hệ thống bạn). Chọn part size/concurrency bằng đo đạc trên client và mạng mục tiêu; giới hạn số part đồng thời để không làm cạn băng thông/connection của thiết bị. Retry từng part giúp tiếp tục upload mà không gửi lại toàn file.`,
   follow: [
@@ -605,7 +605,7 @@ public void run() { ... }
 Job tính lãi tiết kiệm hằng đêm chạy trên 3 pod với {{@Scheduled}}. Sau khi tăng replica từ 1 lên 3, một đêm **lãi được cộng 3 lần** cho khoảng 41.000 tài khoản (tổng chênh 1,9 tỷ đồng, phải đảo bút toán). Một đêm khác job crash ở 70% vì DB failover và chạy lại **từ đầu** — các tài khoản đã cộng lãi bị cộng lần nữa. Thiết kế lại: (1) chỉ một instance chạy nhờ **ShedLock** (khoá trong bảng DB, có {{lockAtMostFor}}); (2) job xử lý theo lô 1.000 tài khoản, mỗi lô một transaction, ghi **checkpoint** (id tài khoản cuối của lô) trong bảng {{job_progress}}; (3) mỗi bút toán lãi có **khoá idempotent** {{(account_id, interest_date)}} với unique constraint, nên chạy lại không bao giờ cộng hai lần; (4) cảnh báo nếu job không hoàn tất trước 05:00. Spring Batch cung cấp sẵn (2) qua JobRepository nếu muốn dùng framework.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hai vấn đề cần giải riêng. Chạy trùng: khi có nhiều instance, mỗi instance đều kích hoạt scheduler, nên tôi đảm bảo chỉ một nơi chạy, bằng distributed lock như ShedLock với bảng khoá trong DB và thời hạn khoá tối đa, hoặc chuyển job sang Kubernetes CronJob với concurrencyPolicy Forbid. Nhưng khoá có thể hết hạn hoặc lỗi, nên job vẫn phải idempotent: mỗi kết quả ghi ra có khoá nghiệp vụ duy nhất, như tài khoản cộng ngày tính lãi, với unique constraint để chạy lại không tạo trùng. Mất tiến độ: xử lý theo lô, mỗi lô một transaction, ghi checkpoint sau mỗi lô để restart tiếp từ chỗ dừng; Spring Batch có sẵn cơ chế này. Cuối cùng là giám sát: cảnh báo khi job không hoàn tất đúng hạn, và đối soát kết quả."
+"Hai vấn đề cần giải riêng. Chạy trùng: khi có nhiều instance, mỗi instance đều kích hoạt scheduler, nên tôi đảm bảo chỉ một nơi chạy, bằng distributed lock như ShedLock với bảng khoá trong DB và thời hạn khoá tối đa, hoặc chuyển job sang Kubernetes CronJob với concurrencyPolicy Forbid. Nhưng khoá có thể hết hạn hoặc lỗi, nên job vẫn phải idempotent: mỗi kết quả ghi ra có khoá nghiệp vụ duy nhất, như tài khoản cộng ngày tính lãi, với unique constraint để chạy lại không tạo trùng. Mất tiến độ: xử lý theo lô, mỗi lô một transaction, ghi checkpoint sau mỗi lô để restart tiếp từ chỗ dừng; Spring Batch có sẵn cơ chế này. Cuối cùng là giám sát: cảnh báo khi job không hoàn tất đúng hạn, và đối soát kết quả. Nếu job chạy trên nhiều môi trường, tôi cũng ghi run_id vào mỗi bản ghi để đối soát theo lần chạy thay vì chỉ theo ngày, và kiểm tra số dòng đầu vào/ra ở cuối mỗi job để phát hiện job chạy âm thầm."
 
 > Senior tip: hai lớp an toàn: khóa giải quyết chạy trùng, idempotency giải quyết chạy lại. Mọi job tôi viết đều có sẵn INSERT ON CONFLICT DO NOTHING với unique key nghiệp vụ — job restart lần thứ ba vẫn đúng như lần nhất, không double ghi.`,
   follow: [
@@ -696,7 +696,8 @@ Deploy phiên bản mới lúc 14:00, p99 từ 200ms lên 2 giây sau 10 phút, 
 
 > Senior tip: quy trình oncall của tôi: phút 1–5 rollback hoặc tắt feature flag; phút 5–30 điều tra flame graph trên bản rollback. Lần đầu tôi oncall đã chậm rollback 30 phút vì cố debug trực tiếp trên prod — từ đó tôi giữ nguyên tắc: khôi phục trước, tìm nguyên nhân sau.`,
   follow: [
-    'Nếu có canary deployment, quy trình dần dần roll out đảm bảo như nào để phát hiện regression trước?'
+    'Nếu có canary deployment, quy trình dần dần roll out đảm bảo như nào để phát hiện regression trước?',
+    'Làm sao rollback canary mà không ảnh hưởng phiên đã có của người dùng?'
   ],
   tags: ['p99', 'rollback', 'APM', 'GC', 'troubleshooting']
 ,
@@ -735,7 +736,7 @@ Deploy phiên bản mới lúc 14:00, p99 từ 200ms lên 2 giây sau 10 phút, 
 Pod Java bị restart vài giờ một lần với lý do **OOMKilled** (exit code 137), nhưng log ứng dụng **không có** {{OutOfMemoryError}} và heap chỉ dùng 60% của {{-Xmx}}. Phân biệt hai loại: OOMKilled là **kernel/cgroup giết** process vì tổng bộ nhớ container vượt limit; {{OutOfMemoryError}} là JVM hết heap. Ở đây limit 2GB, {{-Xmx1800m}} cố định → heap 1,8GB cộng metaspace, thread stack (300 thread × 1MB), code cache, direct buffer của Netty (khoảng 300MB) vượt 2GB. Bật Native Memory Tracking ({{-XX:NativeMemoryTracking=summary}} + {{jcmd VM.native_memory}}) xác nhận phần ngoài heap khoảng 650MB. Sửa: bỏ {{-Xmx}} cố định, dùng {{-XX:MaxRAMPercentage=70}}, giới hạn {{-XX:MaxDirectMemorySize}}, giảm số thread; thêm {{-XX:+HeapDumpOnOutOfMemoryError}} ghi vào volume để trường hợp OOM heap thật có bằng chứng. Không còn OOMKilled trong 2 tháng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Đầu tiên tôi phân biệt hai loại. OOMKilled, exit code 137, là container vượt memory limit và bị kernel giết, thường không để lại dấu vết gì trong log Java. OutOfMemoryError là JVM hết một vùng nhớ như heap hay metaspace, có stack trace và có thể lấy heap dump. Với OOMKilled, tôi nhớ rằng bộ nhớ của JVM không chỉ là heap: còn metaspace, stack của mỗi thread, code cache, direct buffer, bộ nhớ native của thư viện. Nếu Xmx đặt sát limit thì phần còn lại không có chỗ. Tôi dùng Native Memory Tracking để đo, chuyển sang MaxRAMPercentage khoảng 70 đến 75%, giới hạn direct memory. Với OutOfMemoryError heap, tôi bật HeapDumpOnOutOfMemoryError ghi vào volume bền, phân tích bằng MAT để tìm leak hoặc đối tượng chiếm nhiều nhất."
+"Đầu tiên tôi phân biệt hai loại. OOMKilled, exit code 137, là container vượt memory limit và bị kernel giết, thường không để lại dấu vết gì trong log Java. OutOfMemoryError là JVM hết một vùng nhớ như heap hay metaspace, có stack trace và có thể lấy heap dump. Với OOMKilled, tôi nhớ rằng bộ nhớ của JVM không chỉ là heap: còn metaspace, stack của mỗi thread, code cache, direct buffer, bộ nhớ native của thư viện. Nếu Xmx đặt sát limit thì phần còn lại không có chỗ. Tôi dùng Native Memory Tracking để đo, chuyển sang MaxRAMPercentage khoảng 70 đến 75%, giới hạn direct memory. Với OutOfMemoryError heap, tôi bật HeapDumpOnOutOfMemoryError ghi vào volume bền, phân tích bằng MAT để tìm leak hoặc đối tượng chiếm nhiều nhất. Tôi cũng so sánh metrics của pod trước và sau khi hạ limit để tách rò rỉ bộ nhớ ngoài heap khỏi trường hợp chỉ là heap quá lớn, và luôn đặt limit theo đỉnh thật của pod thay vì trung bình."
 
 > Senior tip: quy tắc khi tôi cấp JVM on K8s: memory limit = heap × 1.25 + vài trăm MB (metaspace + threads + Netty). Một pod Xmx 1g với limit 1g sẽ OOMKilled trong vài ngày giờ cao điểm GC. Bật NativeMemoryTracking trên staging trước prod để biết native cache của app riêng bao nhiêu MB.`,
   follow: [
@@ -773,7 +774,7 @@ Pod Java bị restart vài giờ một lần với lý do **OOMKilled** (exit co
 
 ### Trade-off & pitfall
 - Heap dump live trên JVM lớn gây stop-the-world dài — dump giờ thấp điểm hoặc dùng HeapDumpOnOutOfMemoryError (tự động).
-- Cache TTL dài mà key sinh ra vô hạn là menu với leak rất kín đáo, monitor eviction và size để catch early.
+- Cache TTL dài mà key sinh ra vô hạn là một leak rất kín đáo; monitor eviction và size để phát hiện sớm.
 - Leak rất chậm (10MB/ngày) khó tái hiện trong chu kỳ sprint ngắn — soak test ít nhất một tuần là bắt buộc trước release.
 
 ### Ví dụ đời thực
@@ -782,7 +783,7 @@ Service gợi ý tăng khoảng 200MB heap mỗi ngày, Old Gen sau mỗi Full G
 ### Trả lời mẫu khi phỏng vấn
 "Bộ nhớ tăng đều theo ngày gần như chắc chắn là có thứ được giữ lại mãi. Tôi xác nhận bằng GC log hoặc metric: heap sau mỗi lần GC lớn tăng dần chứ không chỉ heap đang dùng. Sau đó lấy hai heap dump cách nhau vài giờ, mở bằng Eclipse MAT, so sánh xem lớp nào tăng nhiều nhất, dùng dominator tree để thấy đối tượng nào giữ nhiều bộ nhớ nhất và đường tới GC root để biết ai đang giữ nó. Thủ phạm hay gặp: cache tự viết bằng map static không có giới hạn hay hết hạn, ThreadLocal không remove trong thread pool, listener hoặc callback đăng ký mà không gỡ, collection tích luỹ trong singleton. Cách sửa là dùng cache có giới hạn như Caffeine, luôn remove ThreadLocal trong finally, và thêm metric kích thước cho mọi cấu trúc tích luỹ."
 
-> Senior tip: Dominator Tree thường giúp lần theo object giữ retained heap lớn, nhưng native leak cần công cụ khác. Nếu buộc phải restart định kỳ để giảm tác động, coi đó là biện pháp tạm có cảnh báo và thời hạn; vẫn cần tìm nguyên nhân và theo dõi xu hướng bộ nhớ.`,
+> Senior tip: Dominator Tree thường giúp nhận diện object giữ retained heap lớn, nhưng native leak cần công cụ khác. Nếu buộc phải restart định kỳ để giảm tác động, coi đó là biện pháp tạm có cảnh báo và thời hạn; vẫn cần tìm nguyên nhân và theo dõi xu hướng bộ nhớ.`,
   follow: [
     'Phân biệt heap leak với native/off-heap leak thế nào để tránh đi nhầm hướng?',
     'Caffeine cache nên đặt ttl và max size sao cho vừa xài được mà không leak?'
@@ -909,7 +910,7 @@ Trang chủ thương mại điện tử cache danh sách "sản phẩm nổi b�
 - Liệt kê các cap bên ngoài: LB connection limits, K8s node pool, DB connection limits, API quota bên thứ ba, ESP/SMTP quota.
 
 ### Giải pháp
-- **Pre-scale:** HPA min replica tăng theo schedule trước giờ G; node pool preload; warm-up cache + connection pool; CDN cho static.
+- **Pre-scale:** tăng minReplicas của HPA theo lịch trước giờ G (bằng CronJob hoặc KEDA, không trông chờ HPA tự tăng); node pool preload; warm-up cache + connection pool; CDN cho static.
 - **Kiểm soát vào:** rate limit per-user (token bucket) + phân tầng API ưu tiên: (1) thanh toán/login, (2) tra cứu, (3) tính năng thứ yếu; queue các write không chặn (email/SMS receipt), trả lời ngay 'đã ghi nhận, SMS sẽ tới'.
 - **Waiting room:** khi gần saturation, hàng đợi ở lớp LB/CDN với số thứ tự cập nhật — giữ trải nghiệm không chết.
 - **Degrade mode có sẵn feature flag:** tắt theo thứ tự định trước (recommendation → export → history chi tiết), chỉ giữ luồng chính.
@@ -975,7 +976,7 @@ WHERE id = :pid AND status = 'PENDING';
 -- rowsAffected = 0 nghĩa là đã xử lý, không trừ thêm
 ~~~
 - HTTP client: mọi retry của cùng request đều gửi cùng key; đổi body phải đổi key; TTL key 24–48h đủ dài cho network flaps.
-- Gateway bên thứ 3 (Stripe/MoMo): truyền idempotency header của họ trên mỗi call, không tự sinh key trung gian.
+- Gateway bên thứ 3 (ví dụ Stripe hỗ trợ header Idempotency-Key; cổng khác có khoá request riêng theo tài liệu của họ): dùng khoá idempotency của gateway trên mỗi call, không tự sinh key trung gian.
 
 ### Trade-off & pitfall
 - Chỉ check ở tầng service là không đủ: hai node xử lý song song có thể cùng pass — unique constraint DB mới là nguồn xác thật (source of truth).
@@ -988,7 +989,7 @@ App bán vé: trên mạng 3G, request thanh toán mất 12 giây, app hiển th
 ### Trả lời mẫu khi phỏng vấn
 "Bấm hai lần và retry sau timeout là chuyện chắc chắn xảy ra, nên API thanh toán phải idempotent. Client sinh một idempotency key cho mỗi ý định thanh toán và gửi lại đúng key đó mỗi lần retry. Server lưu key cùng hash của nội dung request, trạng thái và response trong bảng có unique constraint, ghi cùng transaction với việc tạo giao dịch. Request đến với key đã hoàn tất thì trả lại đúng response cũ; key đang xử lý thì trả 409 hoặc 202 để client hỏi lại sau; cùng key mà nội dung khác thì báo lỗi. Tôi truyền key tiếp sang cổng thanh toán vì đa số cổng hỗ trợ, để không trừ hai lần ở phía họ. UI khoá nút chỉ là lớp phụ, không thay thế được idempotency phía server. Cuối cùng là đối soát hằng ngày với cổng thanh toán."
 
-> Senior tip: trả lời có cấu trúc 3 tầng luôn ghi điểm phỏng vấn: (1) idempotency key cho retry an toàn, (2) unique constraint DB chống race giữa các node, (3) state machine để chỉ một transition được chạy. Trường hợp thực tế tôi từng làm với MoMo gateway: mọi retry trong 24h bắt buộc trả cùng kết quả — kể cả khi tiền đã qua đối tác.`,
+> Senior tip: trả lời có cấu trúc 3 tầng luôn ghi điểm phỏng vấn: (1) idempotency key cho retry an toàn, (2) unique constraint DB chống race giữa các node, (3) state machine để chỉ một transition được chạy. Trường hợp thực tế tôi từng làm với một gateway thanh toán: mọi retry trong 24h bắt buộc trả cùng kết quả — kể cả khi tiền đã qua đối tác.`,
   follow: [
     'Nếu gateway trả timeout (chưa biết kết quả) sẽ xử lý thế nào kết hợp với idempotency?',
     'Request hash xử lý sao khi client gửi cùng intent nhưng đổi vài trường vô hại (header)?'
