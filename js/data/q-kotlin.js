@@ -2120,7 +2120,7 @@ Data class sinh {{equals}} so sánh tất cả thuộc tính primary constructor
 Entity Order data class có id: Long? (null trước persist). Service thêm Order mới vào HashSet để kiểm tra trùng. Sau save, id được gán → hashCode thay đổi → contains trả false → đơn hàng trùng được thêm lần nữa. Sửa: equals/hashCode theo mã đơn hàng (business key), toString chỉ in mã, test thêm vào HashSet, persist, flush, kiểm tra contains.
 
 ### Trả lời mẫu khi phỏng vấn
-"Data class sinh equals và hashCode trên tất cả thuộc tính primary constructor, nên dùng làm JPA entity thì identity thay đổi sau persist (id được gán) → hashCode thay đổi → đối tượng trong HashSet/HashMap không còn tìm thấy. Lazy association trong equals cũng kích hoạt query ngoài ý muốn. Tôi thiết kế identity theo business key bất biến (mã đơn hàng, email), equals/hashCode chỉ trên business key, không đưa collection lazy. Nếu không có business key, equals trả false trừ khi cùng instance khi id null, và dùng Persistable với isNew để Spring Data persist đúng."
+"Data class sinh equals và hashCode trên tất cả thuộc tính primary constructor, nên dùng làm JPA entity thì identity thay đổi sau khi persist (id được gán) → hashCode thay đổi → đối tượng đã trong HashSet/HashMap không còn tìm thấy. Lazy association trong equals cũng kích hoạt truy vấn DB ngoài ý muốn. Tôi thiết kế identity theo business key bất biến (ví dụ mã đơn hàng, email), equals/hashCode chỉ trên business key, không đưa collection lazy vào equals/hashCode/toString. Nếu không có business key, equals trả false trừ khi cùng instance khi id null, và dùng Persistable với isNew để Spring Data dùng persist thay vì merge khi id do ứng dụng gán. Tôi cũng không dùng copy() trên entity vì nó tạo object mới không được quản lý, mất dirty checking. Trước khi deploy, tôi viết test thêm entity vào HashSet, persist, flush, rồi kiểm tra contains vẫn đúng; nếu sai, identity đang phụ thuộc vào trạng thái thay đổi."
 
 > Senior tip: invariant identity phải ổn định trước và sau persist; test bằng cách thêm entity vào HashSet, persist, flush, rồi kiểm tra contains vẫn đúng.`,
   follow: ['Persistable với isNew giải quyết vấn đề gì?', 'equals theo id có vấn đề gì khi id null?', 'Làm sao tránh LazyInitializationException trong toString của entity?'],
@@ -2155,7 +2155,7 @@ Java method không annotation trả {{String!}}. Nếu tôi viết {{val name = 
 Service gọi Java SDK {{LegacyClient.getCustomer(id)}} trả platform type. Trước: NPE nổ trong BillingService sau 2 tầng, mất 2 giờ debug. Sau: adapter {{fun customer(id): Customer?}} gán vào {{Customer?}}, service xử lý null → trả 404 rõ ràng. Test mock SDK trả null → verify 404. Thời gian debug giảm từ giờ xuống phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Platform type không bắt kiểm tra null, nên NPE có thể đi sâu nhiều tầng. Tôi chuẩn hoá nullability ở biên: thêm annotation JSpecify hoặc bọc SDK bằng adapter Kotlin khai báo kiểu rõ ràng, gán ngay vào biến kiểu tường minh để compiler chèn check tại biên. Nếu SDK trả null ngoài contract, ném exception rõ context. Viết test contract cho trường hợp null. Cách này làm NPE nổ đúng chỗ ranh giới, dễ truy vết và không làm code Kotlin bị ô nhiễm bởi null không rõ nguồn."
+"Platform type không bắt kiểm tra null, nên NPE có thể đi sâu nhiều tầng và stack trace chỉ về code Kotlin, không chỉ ra Java SDK. Tôi chuẩn hoá nullability ở biên: thêm annotation JSpecify @NullMarked ở package hoặc @Nullable/@NonNull trên method; với SDK bên thứ ba không sửa được, bọc bằng adapter Kotlin khai báo kiểu rõ ràng. Gán ngay vào biến kiểu tường minh để compiler chèn check tại biên: nếu Java trả null, NPE nổ đúng chỗ ranh giới, không lọt sâu vào service. Nếu SDK trả null ngoài contract business, ném exception có message chứa id request để truy vết. Viết test contract gọi SDK với input gây null (mock) để xác nhận adapter xử lý đúng. Log context như request id và method, nhưng không log dữ liệu nhạy cảm. Cách này làm lỗi bịt ở ranh giới, dễ debug và test, đồng thời không làm code Kotlin bị ô nhiễm bởi null không rõ nguồn."
 
 > Senior tip: đặt rule review rằng platform type không được đi qua nhiều tầng; chuyển thành {{T?}} ở adapter, log context có định danh request nhưng không log dữ liệu nhạy cảm.`,
   follow: ['JSpecify @NullMarked khác JetBrains annotation thế nào?', 'Làm sao test contract cho SDK trả null?', 'Adapter pattern có overhead gì không?'],
@@ -2191,7 +2191,7 @@ Service gọi Java SDK {{LegacyClient.getCustomer(id)}} trả platform type. Tr�
 Service MVC + JPA, 200 req/s, latency p99 800ms do thread pool 200 saturated. Bật {{spring.threads.virtual.enabled=true}} → thread pool không còn giới hạn, p99 giảm xuống 250ms, code không đổi. Nếu dùng coroutine, phải rewrite controller sang suspend và repository sang reactive (R2DBC) → 3 sprint, rủi ro cao. Chọn virtual thread cho MVC.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với Spring Boot 3, tôi chọn theo stack: nếu đã MVC + JPA blocking, virtual thread ít rủi ro và không cần rewrite, chỉ bật property; nếu đã WebFlux/Flow và cần structured concurrency/backpressure, coroutine phù hợp. Không trộn hai cơ chế trong cùng request path. Coroutine với blocking JDBC phải dùng dispatcher dedicated; virtual thread phải kiểm tra ThreadLocal custom. Chi phí chuyển đổi: virtual thread gần như zero, coroutine lớn nếu phải chuyển sang reactive. Tôi đo p99 và throughput trước/sau để quyết định."
+"Với Spring Boot 3, tôi chọn theo stack hiện tại chứ không theo xu hướng. Nếu đã dùng Spring MVC + JPA blocking, virtual thread ít rủi ro và không cần rewrite code, chỉ bật thuộc tính cấu hình; coroutine thì phải viết lại controller thành suspend, chuyển repository sang R2DBC reactive, tốn nhiều sprint và rủi ro cao. Nếu codebase đã dùng WebFlux/Flow và cần structured concurrency, backpressure, hủy tác vụ có cấu trúc, coroutine phù hợp hơn. Không trộn hai cơ chế trong cùng request path vì ngữ cảnh khó theo dõi. Coroutine gọi blocking JDBC phải đẩy sang Dispatchers.IO hoặc dispatcher riêng để tránh nghẽn; virtual thread phải kiểm tra ThreadLocal tùy chỉnh (SecurityContext, MDC) vì có thể truyền sai giữa carrier thread. Chi phí chuyển đổi: virtual thread gần như không, coroutine lớn nếu phải chuyển sang reactive. Tôi đo p99, throughput và connection pool trước/sau để quyết định dựa trên số liệu thực."
 
 > Senior tip: virtual thread không phải silver bullet nếu bottleneck là DB connection pool; đo HikariCP active/idle và pool size trước khi đổi concurrency model.`,
   follow: ['Virtual thread có thay thế connection pool không?', 'Coroutine structured concurrency giải quyết gì mà virtual thread không?', 'Làm sao migrate từ MVC sang WebFlux?'],
@@ -2224,7 +2224,7 @@ Service MVC + JPA, 200 req/s, latency p99 800ms do thread pool 200 saturated. B�
 Entity Order data class có id: Long? null trước persist. Service thêm vào HashSet kiểm tra trùng. Sau save, id được gán → hashCode đổi → contains false → trùng đơn được thêm lần nữa. Sửa: equals/hashCode theo mã đơn hàng, toString chỉ in mã. Test: thêm vào HashSet, persist, flush, kiểm tra contains vẫn true.
 
 ### Trả lời mẫu khi phỏng vấn
-"Data class làm entity có ba cạm bẫy chính: equals/hashCode theo mọi thuộc tính làm identity thay đổi sau persist và phá Set; equals có thể kích hoạt lazy loading; class final ngăn Hibernate proxy. Plugin kotlin-jpa sinh no-arg constructor, kotlin-spring mở class, nhưng không giải quyết identity. Tôi thiết kế identity theo business key bất biến, equals/hashCode chỉ trên business key, không đưa collection lazy, constructor no-arg private, không dùng copy. Nếu không có business key, equals trả false trừ khi cùng instance khi id null và dùng Persistable với isNew."
+"Data class làm entity có ba cạm bẫy chính: equals/hashCode theo mọi thuộc tính làm identity thay đổi sau persist và phá Set/Map; equals có thể kích hoạt truy vấn lazy loading ngoài ý muốn; class final ngăn Hibernate tạo subclass proxy cho lazy loading. Plugin kotlin-jpa sinh constructor không tham số, kotlin-spring (all-open) mở class để proxy, nhưng hai plugin này không giải quyết vấn đề identity. Tôi thiết kế identity theo business key bất biến (mã đơn hàng, email), equals/hashCode chỉ trên business key, không đưa collection lazy vào equals/hashCode/toString, constructor no-arg để private và dùng factory method để tạo mới, không dùng copy() trên entity vì object mới không được quản lý, mất dirty checking. Nếu không có business key, equals trả false trừ khi cùng instance khi id null, và dùng Persistable với isNew. Trước khi deploy, tôi viết test thêm entity vào HashSet, persist, flush, rồi kiểm tra contains vẫn đúng."
 
 > Senior tip: test invariant identity bằng cách thêm entity vào HashSet, persist, flush, rồi kiểm tra contains; nếu fail, identity đang phụ thuộc mutable state.`,
   follow: ['Persistable với isNew giải quyết vấn đề gì?', 'Làm sao verify plugin mở class đúng?', 'copy() trên entity có rủi ro gì?'],
@@ -2234,14 +2234,14 @@ Entity Order data class có id: Long? null trước persist. Service thêm vào 
 {
   id: 'kotlin-045', topic: 'kotlin', level: 'senior',
   q: 'Spring Data JPA repository method trả về platform type từ custom @Query: bạn xử lý nullability của kết quả và tham số thế nào, và Optional<User> vs User? vs User trong signature Kotlin có khác nhau không?',
-  a: `**Tóm tắt:** Spring Data JPA repository method với custom {{@Query}} thường trả platform type vì bytecode không mang nullability metadata đầy đủ. {{Optional<User>}}, {{User?}} và {{User}} trong signature Kotlin có hành vi khác nhau khi Spring proxy gọi method: {{Optional}} ép non-null, {{User?}} cho phép null, {{User}} ép non-null nhưng NPE nổ tại proxy chứ không phải query. Hãy dùng annotation nullability tường minh (JSpecify {{@NullMarked}}, Spring {{@Nullable}}/{{@NonNull}}) và integration test với dữ liệu null thực tế.
+  a: `**Tóm tắt:** Spring Data JPA repository method có thể trả platform type khi Kotlin không đọc được metadata nullability (thiếu kotlin-reflect, hoặc generic/nested type); custom {{@Query}} không có convention riêng so với derived query. {{Optional<User>}}, {{User?}} và {{User}} trong signature Kotlin có hành vi khác nhau khi Spring proxy gọi method: {{Optional}} ép non-null, {{User?}} cho phép null, {{User}} ép non-null nhưng EmptyResultDataAccessException ném tại proxy chứ không phải query. Hãy dùng annotation nullability tường minh (JSpecify {{@NullMarked}}, Spring {{@Nullable}}/{{@NonNull}}) và integration test với dữ liệu null thực tế.
 
 ### Vì sao repository method thành platform type
-Spring Data JPA sinh proxy implementation cho interface repository lúc runtime. Kiểu trả về và tham số của method interface được proxy đọc từ bytecode; nếu method là default hoặc từ {{@Query}}, Kotlin compiler không sinh đủ annotation nullability cho generic type parameter hay nested type. Kết quả: {{User findByEmail(String email)}} nhìn Kotlin như {{User!}} (platform type), {{Optional<User> findByEmail(String email)}} như {{Optional<User!>!}}.
+Spring Data JPA sinh proxy implementation cho interface repository lúc runtime. Với Kotlin, nullability nằm trong metadata, không phải bytecode thuần; Spring Data cần kotlin-reflect để đọc. Cả derived query lẫn {{@Query}} đều dùng metadata của method; nếu thiếu kotlin-reflect/metadata, hoặc kiểu là generic/nested mà metadata không đủ, Kotlin coi kiểu là {{User!}} (platform type). Kết quả: {{User findByEmail(String email)}} nhìn Kotlin như {{User!}} (platform type), {{Optional<User> findByEmail(String email)}} như {{Optional<User!>!}}.
 
 ### Ba signature Kotlin và hành vi Spring
 ~~~kotlin
-// 1. User? — Spring trả entity hoặc null nếu không tìm thấy (findById, findOne semantics)
+// 1. User? — Spring trả entity hoặc null nếu không tìm thấy
 fun findByEmail(email: String): User?
 
 // 2. User — Spring ép non-null; nếu query trả rỗng, Spring ném EmptyResultDataAccessException tại proxy
@@ -2272,7 +2272,7 @@ Khi đó {{User findByEmail(String email)}} được Kotlin hiểu là {{User}} 
 - {{Optional<User>}} trả về nhưng Kotlin code dùng {{.get()}} tuỳ tiện → {{NoSuchElementException}} thay vì kiểm tra {{isPresent}}.
 - Custom {{@Query}} với {{LEFT JOIN FETCH}} trả duplicate entity; Spring Data {{distinct}} không luôn hoạt động với pagination → dùng {{Set}} trong query hoặc xử lý ở service.
 - Method {{existsBy...}} trả {{Boolean}} (non-null) nhưng platform type {{Boolean!}}; Kotlin {{if (repo.existsByEmail(e))}} an toàn vì Boolean primitive không null, nhưng {{Boolean?}} từ {{@Query}} có thể null.
-- Derived query method ({{findByEmail}}) Spring tự xử lý nullability; custom {{@Query}} thì không — phải tự annotation.
+- Cả derived query lẫn {{@Query}} đều đọc nullability từ metadata Kotlin (cần {{kotlin-reflect}}); {{@Query}} không có convention riêng. Nếu thiếu metadata/{{kotlin-reflect}} kiểu có thể thành platform type, nên vẫn annotation tường minh và integration test.
 
 ### Ví dụ đời thực
 Hệ thống đặt hàng (Spring Boot 3, Kotlin, Hibernate 6) có repository:
@@ -2297,9 +2297,9 @@ ngẫu nhiên trả 500 {{NullPointerException}} tại controller gọi {{order!
 giảm về 0; integration test bắt được regression khi dev vô tình đổi signature.
 
 ### Trả lời mẫu khi phỏng vấn
-"Spring Data JPA repository method với custom @Query thường trả platform type vì bytecode thiếu nullability metadata. Tôi phân biệt ba signature: User? cho phép null (findById semantics), User ép non-null (Spring ném EmptyResultDataAccessException khi rỗng), Optional<User> bọc kết quả. Với Kotlin tôi ưu tiên User? cho semantics rõ và tránh allocation Optional. Tôi thêm JSpecify @NullMarked trên package repository, annotation @NonNull/@Nullable trên tham số @Param, và viết integration test @DataJpaTest cho cả trường hợp tìm thấy và không tìm thấy. Trong một dự án, signature Order non-null khiến EmptyResultDataAccessException lọt thành NPE ở controller; đổi thành Order? và xử lý null tường minh đã giải quyết triệt để."
+"Spring Data JPA repository method có thể trả platform type khi Kotlin không đọc được metadata nullability (thiếu kotlin-reflect, hoặc generic/nested type), nên Kotlin coi kiểu trả về là T!; custom @Query không có convention riêng so với derived query. Tôi phân biệt ba signature Kotlin: User? cho phép null (trả null nếu không tìm thấy), User ép non-null (Spring ném EmptyResultDataAccessException khi query rỗng), Optional<User> bọc kết quả thành Optional.empty() hoặc Optional.of(entity). Với Kotlin tôi ưu tiên User? cho semantics rõ ràng và tránh allocation object Optional. Tôi thêm JSpecify @NullMarked trên package repository để compiler hiểu default non-null, gắn annotation @NonNull/@Nullable trên tham số @Param để Spring validate sớm, và viết integration test @DataJpaTest cho cả trường hợp tìm thấy và không tìm thấy. Trong một dự án, signature Order non-null khiến EmptyResultDataAccessException lọt thành NPE ở controller; đổi thành Order? và xử lý null tường minh đã giải quyết triệt để, endpoint 500 giảm về 0. Custom @Query không có convention nullability riêng như derived query method, nhưng cả hai đều dùng metadata Kotlin (cần kotlin-reflect); nếu metadata không đọc được kiểu thành platform type thì vẫn phải tự annotation và kiểm tra integration để tránh regression."
 
-> Senior tip: đừng tin vào derived query method semantics cho custom @Query; custom query không có convention Spring Data, hãy tự annotation nullability và test integration. Dùng @NullMarked package-wide để giảm annotation lặp.
+> Senior tip: đừng giả định derived query và custom @Query khác nhau về nullability — cả hai đọc metadata Kotlin (cần kotlin-reflect); hãy tự annotation tường minh và test integration. Dùng @NullMarked package-wide để giảm annotation lặp.
 
 ### Bảng hành vi Spring Data JPA theo signature Kotlin
 | Signature | Query tìm thấy | Query không tìm thấy | Khuyến nghị |
@@ -2341,7 +2341,7 @@ class OrderRepositoryTest(@Autowired val repo: OrderRepository) {
 {
   id: 'kotlin-046', topic: 'kotlin', level: 'lead',
   q: 'Coroutines và Virtual Threads trong Spring Boot 3: khác nhau ra sao về observability (JFR, thread dump, Micrometer), testing (runTest vs JUnit), và hybrid scenario khi thư viện Java dùng virtual thread gọi từ coroutine Kotlin?',
-  a: `**Tóm tắt:** Virtual thread là thread JVM thật, xuất hiện trong thread dump, JFR event ({{jdk.VirtualThreadStart}}/{{jdk.VirtualThreadPinned}}), và Micrometer {{jvm.threads.live}} đếm cả virtual thread. Coroutine không là thread: không xuất hiện trong thread dump truyền thống, cần {{-Dkotlinx.coroutines.debug}} để thấy continuation stack trace, Micrometer không đếm coroutine. Testing: coroutine dùng {{runTest}} (virtual time), virtual thread dùng JUnit thường với {{ExecutorService}}. Hybrid: gọi Java virtual thread code từ coroutine Kotlin cần bridge dispatcher, tránh blocking coroutine thread.
+  a: `**Tóm tắt:** Virtual thread là thread JVM thật, xuất hiện trong thread dump, JFR event ({{jdk.VirtualThreadStart}}/{{jdk.VirtualThreadPinned}}), nhưng Micrometer {{jvm.threads.live}} chỉ đếm platform thread và không tính virtual thread (muốn đếm VT cần thêm micrometer-java21 hoặc jdk.management VirtualThreadSchedulerMXBean). Coroutine không là thread: không xuất hiện trong thread dump truyền thống, cần {{-Dkotlinx.coroutines.debug}} để thấy continuation stack trace, Micrometer không đếm coroutine. Testing: coroutine dùng {{runTest}} (virtual time), virtual thread dùng JUnit thường với {{ExecutorService}}. Hybrid: gọi Java virtual thread code từ coroutine Kotlin cần bridge dispatcher, tránh blocking coroutine thread.
 
 ### Observability: JFR và Thread Dump
 | Đặc điểm | Virtual Thread | Coroutine |
@@ -2349,7 +2349,7 @@ class OrderRepositoryTest(@Autowired val repo: OrderRepository) {
 | Thread dump (jcmd/jstack) | Hiện {{VIRTUAL}} thread, stack trace đầy đủ | Chỉ hiện carrier thread, coroutine ẩn trong continuation |
 | JFR event | {{jdk.VirtualThreadStart}}, {{jdk.VirtualThreadEnd}}, {{jdk.VirtualThreadPinned}}, {{jdk.VirtualThreadSubmitFailed}} | Không có event JFR riêng; continuation opaque |
 | Profiling (async-profiler) | Flame graph thấy virtual thread stack | Cần {{-Dkotlinx.coroutines.debug}} hoặc tool Kotlin-specific |
-| Micrometer {{jvm.threads.live}} | Đếm virtual thread (có thể lên chục ngàn) | Chỉ đếm carrier/platform thread |
+| Micrometer {{jvm.threads.live}} | Chỉ đếm platform thread, không tính virtual thread (cần micrometer-java21 để đếm VT) | Chỉ đếm carrier/platform thread |
 | Spring Boot Actuator | {{/actuator/threaddump}} hiện virtual thread | Chỉ hiện platform thread |
 
 Virtual thread pinning ({{synchronized}} quanh I/O) phát hiện bằng JFR event {{jdk.VirtualThreadPinned}} hoặc log {{-Djdk.tracePinnedThreads=full}} (JDK 21+). Coroutine blocking trên {{Dispatchers.Default}} không có event JFR; phát hiện bằng thread dump thấy thread {{RUNNABLE}} trong coroutine code.
@@ -2418,7 +2418,7 @@ Quan trọng: {{Dispatchers.IO}} mặc định giới hạn 64 thread (hoặc s�
 
 ### Pitfall production
 - Coroutine production không bật {{-Dkotlinx.coroutines.debug}} → incident khó debug vì stack trace thiếu.
-- Micrometer alert trên {{jvm.threads.live}} báo động khi dùng virtual thread (số thread lên 10k+) nhưng thực tế carrier thread thấp; cần alert trên {{jvm.threads.daemon}} hoặc carrier thread count.
+- Micrometer alert trên {{jvm.threads.live}} không bắt được áp lực virtual thread (metric chỉ đếm platform thread, VT không tính vào); cần theo dõi {{jvm.threads.virtual.live}} (micrometer-java21) hoặc JFR pinned event, và alert trên carrier thread thay vì tổng thread.
 - Gọi library virtual thread từ coroutine trên {{Dispatchers.IO}} làm nghẽn IO pool, các coroutine khác (DB, HTTP) bị chờ.
 - {{runTest}} không thể test Spring context đầy đủ; integration test coroutine controller phải dùng real time, mất ưu điểm virtual time.
 
@@ -2436,9 +2436,9 @@ suspend fun download(@PathVariable id: Long): ByteArray =
 - **Kết quả đo được:** p99 API đọc dữ liệu về 220ms, PDF generation throughput tăng 3x (virtual thread không giới hạn 64), không còn nghẽn IO pool. JFR event {{jdk.VirtualThreadStart}}/{{End}} cho thấy PDF task chạy trên virtual thread độc lập.
 
 ### Trả lời mẫu khi phỏng vấn
-"Virtual thread là thread JVM thật, hiện trong thread dump, JFR event, Micrometer thread count; coroutine không phải thread, cần -Dkotlinx.coroutines.debug để debug, không đếm trong thread metric. Testing: coroutine có runTest với virtual time (delay 10s xong ngay), virtual thread dùng JUnit real time với ExecutorService. Hybrid: gọi Java virtual thread lib từ coroutine không nên dùng Dispatchers.IO (giới hạn 64 thread), hãy tạo dispatcher virtual thread riêng (Executors.newVirtualThreadPerTaskExecutor().asCoroutineDispatcher()) và giới hạn Semaphore cho CPU-bound. Spring @Async: virtual thread config bằng spring.task.execution.thread-factory=virtual; coroutine thì bridge qua CompletableFuture. Trong dự án thực tế, PDF generation blocking nhét vào Dispatchers.IO làm nghẽn cả WebClient call khác; tách dispatcher virtual thread riêng đã giải quyết triệt để."
+"Virtual thread là thread JVM thật, hiện trong thread dump, JFR event (jdk.VirtualThreadStart/End/Pinned), và Micrometer thread count có thể lên chục ngàn; coroutine không phải thread, không xuất hiện trong thread dump truyền thống, cần -Dkotlinx.coroutines.debug để thấy continuation stack trace, Micrometer không đếm coroutine nên alert trên carrier thread chứ không phải tổng số thread. Testing: coroutine có runTest với virtual time (delay 10 giây xong ngay, xác định cao), virtual thread dùng JUnit real time với ExecutorService và assertTimeout. Hybrid: gọi Java virtual thread library từ coroutine không nên dùng Dispatchers.IO (giới hạn 64 thread, chia sẻ với I/O khác), hãy tạo dispatcher virtual thread riêng bằng Executors.newVirtualThreadPerTaskExecutor().asCoroutineDispatcher() và giới hạn Semaphore cho task CPU-bound. Spring @Async: virtual thread cấu hình bằng spring.task.execution.thread-factory=virtual; coroutine bridge qua CompletableFuture. Trong dự án thực tế, PDF generation blocking nhét vào Dispatchers.IO làm nghẽn cả WebClient gọi service nội bộ; tách dispatcher virtual thread riêng và giới hạn Semaphore(10) đã giải quyết triệt để, p99 API đọc dữ liệu về 220ms."
 
-> Senior tip: observability virtual thread dùng JFR event (VirtualThreadPinned, VirtualThreadSubmitFailed); coroutine bật -Dkotlinx.coroutines.debug staging. Metric thread count khác hẳn: virtual thread count có thể 10k+ nhưng carrier thread chỉ vài chục — alert trên carrier thread, không phải total thread.
+> Senior tip: observability virtual thread dùng JFR event (VirtualThreadPinned, VirtualThreadSubmitFailed); coroutine bật -Dkotlinx.coroutines.debug staging. Metric thread count khác hẳn: nếu đếm được virtual thread thì có thể 10k+, nhưng carrier thread chỉ vài chục — alert trên carrier thread (hoặc metric virtual thread), không phải total thread.
 
 ### Bảng so sánh testing
 | Khía cạnh | Coroutine (runTest) | Virtual Thread (JUnit) |
@@ -2508,7 +2508,7 @@ open class OrderEntity(
 
 data class OrderId(val region: String, val sequence: Long) // data class immutable, cần no-arg constructor cho Hibernate
 ~~~
-Plugin {{kotlin-jpa}} sinh constructor rỗng cho entity, nhưng **không** sinh constructor rỗng cho {{@EmbeddedId}} class (nếu là data class). Hibernate cần no-arg constructor cho embedded id — phải tự khai báo hoặc dùng {{@EmbeddedId}} class thường với constructor rỗng.
+Plugin {{kotlin-jpa}} sinh constructor rỗng cho entity, {{@Embeddable}} và {{@MappedSuperclass}}, nhưng **không** sinh cho key class không được đánh dấu các annotation này (ví dụ key class {{@IdClass}} thuần). Hibernate cần no-arg constructor cho key class — phải tự khai báo hoặc dùng class thường có constructor rỗng.
 
 ### 2. Inheritance: SINGLE_TABLE, JOINED, TABLE_PER_CLASS
 Data class **không hỗ trợ inheritance** (data class không thể {{open}} hay {{abstract}}, không thể extends class khác). JPA inheritance strategies:
@@ -2528,7 +2528,7 @@ Giải pháp: base entity dùng class thường {{open}}, entity con dùng class
 ### 3. Optimistic Locking: @Version
 {{@Version}} field được Hibernate tăng tự động khi entity dirty. Data class {{copy()}} tạo instance mới copy tất cả field (kể cả version). Nếu code dùng {{entity.copy(total = newTotal)}} để cập nhật:
 - Instance mới có version cũ → Hibernate merge instance mới, version không khớp → {{OptimisticLockException}} hoặc ghi đè thay đổi của thread khác.
-- Data class không cho phép mutable property {{var}} trong primary constructor với {{copy()}} hành vi shallow copy cho collection.
+- {{copy()}} là shallow copy: các field collection/reference được copy cùng tham chiếu, nên thay đổi element bên trong instance mới vẫn ảnh hưởng instance gốc.
 
 ~~~kotlin
 // Sai: data class entity với @Version
@@ -2566,7 +2566,7 @@ Spring Data JPA hỗ trợ **projection interface** (closed projection) và **DT
 | Vấn đề | Plugin giải quyết? | Cần làm gì |
 |---|---|---|
 | No-arg constructor entity | Có (kotlin-jpa) | Kiểm tra bytecode |
-| No-arg constructor @EmbeddedId | **Không** | Tự khai báo constructor rỗng cho key class |
+| No-arg constructor key class không có @Embeddable/@MappedSuperclass | **Không** | Tự khai báo constructor rỗng cho key class |
 | Open class entity | Có (kotlin-spring + allOpen) | Kiểm tra bytecode class open |
 | Open class @MappedSuperclass | Có (allOpen config) | Cấu hình allOpen annotation |
 | equals/hashCode identity | **Không** | Tự override theo business key |
@@ -2577,16 +2577,16 @@ Spring Data JPA hỗ trợ **projection interface** (closed projection) và **DT
 ### Ví dụ đời thực
 Hệ thống ngân hàng (Spring Boot 3, Kotlin, Hibernate 6, PostgreSQL) thiết kế entity {{Transaction}} với composite key ({{branchCode}}, {{sequenceNo}}) và inheritance {{SINGLE_TABLE}} cho {{CreditTransaction}}, {{DebitTransaction}}.
 
-- **Triệu chứng:** (1) Entity {{Transaction}} data class không compile vì {{SINGLE_TABLE}} yêu cầu {{open}} class cha. (2) Key class {{TransactionId}} data class không có no-arg constructor → Hibernate ném {{InstantiationException}} khi load. (3) Service dùng {{transaction.copy(status = Status.COMPLETED)}} → @Version không tăng, lost update khi 2 thread duyệt cùng lúc.
+- **Triệu chứng:** (1) Entity {{Transaction}} data class không compile vì {{SINGLE_TABLE}} yêu cầu {{open}} class cha. (2) Key class {{TransactionId}} data class không được kotlin-jpa phủ (không phải @Entity/@Embeddable/@MappedSuperclass) nên không có no-arg constructor → Hibernate ném {{InstantiationException}} khi load. (3) Service dùng {{transaction.copy(status = Status.COMPLETED)}} → @Version không tăng, lost update khi 2 thread duyệt cùng lúc.
 
-- **Điều tra:** (1) Data class không thể {{open}} → không thể làm base entity inheritance. (2) {{@EmbeddedId}} class data class không có no-arg constructor (kotlin-jpa chỉ sinh cho entity, không cho embeddable id class). (3) {{copy()}} copy version field → optimistic locking bypass.
+- **Điều tra:** (1) Data class không thể {{open}} → không thể làm base entity inheritance. (2) Key class không được kotlin-jpa phủ (không phải @Entity/@Embeddable/@MappedSuperclass) nên không có no-arg constructor. (3) {{copy()}} copy version field → optimistic locking bypass.
 
 - **Cách xử lý:** (1) Base entity {{open class Transaction}} class thường, con {{CreditTransaction}}, {{DebitTransaction}} class thường. (2) Key class {{TransactionId}} đổi thành class thường với no-arg constructor {{private constructor()}} và factory method. (3) Entity dùng mutable property {{var}}, không dùng copy(), service gán field trực tiếp trong transaction. (4) Cấu hình {{allOpen}} cho {{jakarta.persistence.Entity}}, {{jakarta.persistence.MappedSuperclass}}, {{jakarta.persistence.Embeddable}}. (5) Thêm test integration: persist entity, load, verify version tăng sau update, verify inheritance discriminator column đúng.
 
 - **Kết quả đo được:** Compile thành công, Hibernate load entity composite key không lỗi, optimistic locking hoạt động ({{OptimisticLockException}} ném đúng khi concurrent update), inheritance discriminator column {{DTYPE}} populate đúng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Plugin kotlin-jpa và kotlin-spring chỉ lo khung xương: no-arg constructor cho entity, open class cho proxy. Chúng không giải quyết: composite key (@EmbeddedId/@IdClass) cần no-arg constructor cho key class riêng; inheritance (SINGLE_TABLE/JOINED) không dùng data class được vì data class không extend được; @Version optimistic locking bị bypass nếu dùng data class copy() vì version field bị copy y nguyên; Spring Data projection mapping phụ thuộc access type (field/property) mà data class val/var ảnh hưởng. Tôi thiết kế entity dùng class thường open, override equals/hashCode theo business key (composite key component), không dùng copy(), key class dùng class thường với no-arg constructor, cấu hình allOpen cho MappedSuperclass/Embeddable. Trong dự án ngân hàng, data class entity composite key + inheritance gây 3 lỗi compile/runtime; chuyển sang class thường đã giải quyết triệt để."
+"Plugin kotlin-jpa và kotlin-spring chỉ lo khung xương: no-arg constructor cho entity, open class cho proxy. Chúng không giải quyết: composite key (@EmbeddedId/@IdClass) cần no-arg constructor cho key class riêng (kotlin-jpa không sinh cho key class không có @Embeddable/@MappedSuperclass); inheritance (SINGLE_TABLE/JOINED/TABLE_PER_CLASS) không dùng data class được vì data class không thể mở hay extends; @Version optimistic locking bị bypass nếu dùng data class copy() vì version field bị copy y nguyên, dẫn lost update khi cập nhật đồng thời; Spring Data projection mapping phụ thuộc access type (field/property) mà data class val/var ảnh hưởng. Tôi thiết kế entity dùng class thường open, override equals/hashCode theo business key (composite key component), không dùng copy(), key class dùng class thường với no-arg constructor, cấu hình allOpen cho MappedSuperclass/Embeddable. Trong dự án ngân hàng, data class entity composite key + inheritance gây 3 lỗi compile/runtime; chuyển sang class thường đã giải quyết triệt để, không còn OptimisticLockException khi cập nhật đồng thời."
 
 > Senior tip: data class entity chỉ an toàn khi: không composite key, không inheritance, không @Version, không projection interface. Nếu có bất kỳ yếu tố nào, hãy dùng class thường — boilerplate vài dòng equals/hashCode rẻ hơn debug runtime.
 
@@ -2661,7 +2661,7 @@ Kotlin gọi Java API chưa có annotation nullability thì kiểu trả về l�
 Service thanh toán Kotlin gọi Java SDK legacy {{CustomerRepository.find(id)}} trả {{Customer!}}. Trước: code domain gọi {{repo.find(id).name}} và NPE khi customer chưa tồn tại, log chỉ thấy domain line. Sau: adapter trả {{Customer?}}, domain xử lý null → trả 404 rõ ràng; contract test mock null pass.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi Kotlin gọi Java API chưa annotate nullability, kiểu trả về là platform type, compiler không ép kiểm tra null, nên NPE có thể nổ sâu trong domain. Tôi thiết kế boundary: Java side thêm @Nullable/@NonNull hoặc @NullMarked; Kotlin side tạo adapter convert platform type sang Kotlin nullable/non-null ngay tại boundary và fail-fast với message rõ. Domain chỉ thấy Kotlin type. Tôi tránh !! rải rác và viết contract test cho adapter với cả null và non-null. Cách này giúp lỗi được phát hiện tại boundary, dễ debug và test, đồng thời giảm rủi ro refactor Java làm thay đổi nullability mà Kotlin không báo lỗi.
+"Khi Kotlin gọi Java API chưa annotate nullability, kiểu trả về là platform type, compiler không ép kiểm tra null, nên NPE có thể nổ sâu trong domain và stack trace chỉ về code Kotlin, không chỉ ra Java SDK. Tôi thiết kế boundary: Java side thêm @Nullable/@NonNull hoặc @NullMarked package-level; Kotlin side tạo adapter/wrapper gọi Java SDK, convert platform type sang Kotlin nullable/non-null ngay tại boundary và fail-fast với message rõ. Domain chỉ thấy Kotlin type rõ ràng. Tôi tránh !! rải rác vì nó biến lỗi thành khó truy vết, và viết contract test cho adapter với cả trường hợp Java trả null và non-null, assert mapping đúng. Cách này giúp lỗi được phát hiện tại boundary, dễ debug và test, đồng thời giảm rủi ro refactor Java làm thay đổi nullability mà Kotlin không báo lỗi compile. Test unit Kotlin alone không cover được vì giả lập Java thường trả non-null, nên cần integration test với SDK thật."
 
 > Senior tip: Platform type là "lỗ thủng" của null safety; boundary + annotation + contract test là cách production-grade để bịt lỗ thủng đó.`,
   follow: ['Bạn sẽ annotate nullability cho Java legacy module thế nào nếu không sửa được source?', 'Contract test adapter nên cover những case nào?', 'Khi Java trả collection nullable vs empty, Kotlin nên map thế nào?'],
@@ -2708,7 +2708,7 @@ Cả coroutine và virtual thread đều cho "code đồng bộ-looking" với c
 E-commerce API: pilot /products với virtual thread, p99 giảm 15%, nhưng /checkout dùng synchronized cache gây pinning → p99 tăng 40%. Quyết định: virtual thread cho endpoint không synchronized, coroutine cho pipeline phức tạp. Rollback flag giúp revert trong 5 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi sẽ không chọn dựa trên hype mà dựa trên dữ liệu và rủi ro. Baseline metrics hiện tại, pilot 1 endpoint với feature flag, đo p99/throughput/thread dump/cancellation trong 1-2 tuần. Tiêu chí: cancellation propagation, observability integration, pinning risk, team skill. Rollout gradual theo module, có rollback plan. Nếu codebase Java legacy blocking I/O nhiều, virtual thread ít thay đổi; nếu pipeline async phức tạp và team Kotlin mạnh, coroutine structured concurrency phù hợp. Quan trọng là định nghĩa cancel contract cho từng endpoint và test pinning/synchronization trước production.
+"Tôi sẽ không chọn dựa trên hype mà dựa trên dữ liệu và rủi ro. Đầu tiên thu thập baseline metrics hiện tại (thread pool, latency, throughput), rồi pilot 1 endpoint ít rủi ro với feature flag để rollback nhanh, đo p99/throughput/thread dump/cancellation trong 1-2 tuần. Tiêu chí quyết định: cancellation propagation (coroutine có structured concurrency tự hủy child, virtual thread cần interrupt thủ công), observability integration (thread dump, JFR, Micrometer), pinning risk (synchronized, native), team skill và tooling quen thuộc. Rollout gradual theo module, không big-bang, luôn có rollback plan. Nếu codebase Java legacy blocking I/O nhiều, virtual thread ít thay đổi code; nếu pipeline async phức tạp và team Kotlin mạnh, coroutine structured concurrency phù hợp. Quan trọng là định nghĩa cancel contract cho từng endpoint (timeout, client disconnect) và test pinning/synchronization trước production. Virtual thread không phải silver bullet nếu bottleneck là DB connection pool; đo HikariCP active/idle và pool size trước khi đổi mô hình concurrency."
 
 > Senior tip: Quyết định concurrency model là quyết định kiến trúc; dữ liệu pilot + rollback plan quan trọng hơn lý thuyết.`,
   follow: ['Bạn sẽ đo pinning thế nào trong production?', 'OpenTelemetry với coroutine/virtual thread khác nhau ra sao?', 'Rollback plan nên bao gồm những gì?'],
@@ -2745,7 +2745,7 @@ Tôi sẽ không chọn dựa trên hype mà dựa trên dữ liệu và rủi r
 Order entity data class với items Set. Khi thêm item, hashCode thay đổi → Set không tìm thấy entity cũ → duplicate insert. Fix: override equals/hashCode theo id, hoặc không override; tách OrderDto data class cho API.
 
 ### Trả lời mẫu khi phỏng vấn
-Data class sinh equals/hashCode theo tất cả thuộc tính, copy() và final class, nên làm entity dễ gây lỗi: hashCode thay đổi khi field thay đổi làm entity mất khỏi Set, proxy lazy loading fail, thiếu no-arg constructor. Tôi dùng plugin kotlin-jpa sinh no-arg constructor, kotlin-spring/all-open mở class cho proxy, và override equals/hashCode chỉ theo id hoặc không override. Đồng thời tách DTO data class cho API, entity dùng open class thường. Cách này giữ Hibernate dirty-checking và collection membership ổn định, tránh stale state và proxy lỗi.
+"Data class sinh equals/hashCode theo tất cả thuộc tính, copy() và là final class theo mặc định, nên làm entity dễ gây lỗi: hashCode thay đổi khi field thay đổi làm entity mất khỏi Set/Map, proxy lazy loading fail vì Hibernate không thể subclass class final, và thiếu no-arg constructor khiến Hibernate không khởi tạo được entity. Tôi dùng plugin kotlin-jpa sinh no-arg constructor cho class có @Entity/@Embeddable/@MappedSuperclass, kotlin-spring/all-open mở class có @Entity để Hibernate tạo proxy, và override equals/hashCode chỉ theo id (hoặc không override, dùng identity mặc định) thay vì theo tất cả field. Đồng thời tách DTO data class cho API, entity dùng open class thường. Cách này giữ Hibernate dirty-checking và collection membership ổn định, tránh stale state do copy() và lỗi proxy. Trước khi deploy, tôi viết test thêm entity vào HashSet, persist, flush, rồi kiểm tra contains vẫn đúng."
 
 > Senior tip: Entity nên là mutable identity object, không phải value object; data class sinh value semantics, nên tách entity và DTO.`,
   follow: ['Bạn sẽ override equals/hashCode cho entity với composite key thế nào?', 'kotlin-jpa plugin sinh constructor với visibility nào?', 'Khi nào nên dùng @ embeddable data class?'],
