@@ -5011,6 +5011,8 @@ window.DATA_INDEX = {
     {"id":"sd-123","title":"Hệ thống thanh toán QR merchant (VietQR interoperability)"},
     {"id":"sd-124","title":"Chấm điểm tín dụng khoản vay tiêu dùng: dữ liệu, quy tắc + model, giải thích, kiểm toán, phản hồi dưới 5 giây"},
     {"id":"sd-125","title":"Livestream bán hàng: giỏ hàng + mã giảm giá, 100.000 xem, đặt hàng đồng thời, chống oversell"},
+    {"id":"sd-126","title":"Dịch vụ gửi OTP qua SMS cho nhà mạng: rate limit, TTL, chống brute-force, retry provider, idempotency"},
+    {"id":"sd-127","title":"Theo dõi trạng thái vận đơn cho công ty logistics: event từ bưu cục, Kafka, cập nhật thứ tự, API tra cứu, cache"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

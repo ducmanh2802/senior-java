@@ -20077,6 +20077,349 @@ Tôi thiết kế livestream bán hàng quanh ba phần: CDN phân phối video 
     'Livestream có 1 triệu xem thay vì 100.000, bạn mở rộng WebSocket sharding và CDN ra sao?'
   ],
   related: ['ecommerce-001', 'design-044', 'livestream-001']
+},
+{
+  id: 'sd-126',
+  title: 'Dịch vụ gửi OTP qua SMS cho nhà mạng: rate limit, TTL, chống brute-force, retry provider, idempotency',
+  kind: 'telco',
+  level: 'mid',
+  prompt: `Bạn thiết kế dịch vụ gửi OTP qua SMS cho một nhà mạng hư cấu "VinaTel". Quy mô: 20 triệu thuê bao, peak 50.000 OTP/phút (khoảng 833 OTP/giây) vào giờ cao điểm (đăng ký mới, đổi SIM, xác thực ngân hàng). Yêu cầu: OTP phải đến tay khách trong dưới 10 giây p99, TTL 3 phút, rate limit theo số điện thoại (tối đa 5 OTP/15 phút, 20 OTP/giờ), chống brute-force (khóa 30 phút sau 5 lần sai liên tiếp), retry nhà cung cấp SMS (3 provider: VinaSMS, MobiSMS, ViettelSMS) với circuit breaker, idempotency key từ client để không gửi trùng khi client retry. Hệ thống phải có sẵn 99,95%, không mất OTP. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: sinh OTP, gửi đa provider, verify OTP, resend, rate limit, lockout, audit. Non-functional: throughput, latency p99 <10s, availability 99.95%, TTL 3 phút. Hỏi: OTP dùng cho trường hợp nào (đăng ký, đổi SIM, xác thực ngân hàng), độ dài OTP (6 số), provider SLA, có hỗ trợ voice call fallback không. Out-of-scope: OTP qua email/push/app, TOTP soft token.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 OTP/phút = 833/s. Mỗi OTP record ~200 byte, TTL 3 phút => 150.000 record đồng thời, rất nhỏ. SMS provider rate limit thường 1.000-10.000/s; chi phí SMS là bottleneck tài chính. Redis cho OTP state + rate limit + circuit breaker state. Kết luận: bottleneck là provider SMS rate limit và chi phí, không phải DB/CPU.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /otp/send {{phone, purpose, idempotency_key}} -> {{otp_id, expires_at}}, POST /otp/verify {{otp_id, code}} -> {{valid, remaining_attempts}}. Bảng otp ({{id}}, {{phone}}, {{purpose}}, {{code_hash}}, {{provider_id}}, {{attempts}}, {{status}}, {{expires_at}}, {{created_at}}). Redis key: {{otp:{id}}} ({{hash}}, {{attempts}}, {{status}}, TTL), {{rate:phone:{purpose}}} (counter, TTL 15m/1h), {{lockout:phone:{purpose}}} (timestamp). Unique ({{phone, purpose, idempotency_key}}) để chống trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API Gateway -> OTP Service -> Redis (OTP state, rate limit, circuit breaker) -> Provider Router (priority: primary, secondary, tertiary) -> SMS Provider. Verify path: OTP Service -> Redis (hash compare constant-time, atomic increment attempts). Tách OTP Service ra riêng để sự cố SMS không chặn các dịch vụ khác. Provider Router dùng circuit breaker: lỗi >50% trong 1 phút -> mở breaker 5 phút, chuyển provider tiếp theo.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: sinh OTP an toàn (SecureRandom), lưu hash (bcrypt/Argon2 hoặc HMAC-SHA256 với secret server), so sánh constant-time, rate limit sliding window (Redis sorted set theo timestamp), lockout exponential backoff, idempotency key xử lý client retry, provider failover với circuit breaker, audit log đầy đủ (không log OTP plaintext), failure modes.` }
+  ],
+  rubric: [
+    'Sinh OTP bằng SecureRandom/CSPRNG, không dùng Math.random',
+    'Lưu hash OTP (bcrypt/Argon2/HMAC-SHA256), không lưu plaintext; so sánh constant-time',
+    'Rate limit sliding window theo số điện thoại và purpose (5/15p, 20/h) dùng Redis sorted set',
+    'Lockout sau 5 lần sai liên tiếp, khóa 30 phút, exponential backoff cho lần sau',
+    'Idempotency key từ client: unique (phone, purpose, idempotency_key), trả lại otp_id cũ nếu trùng',
+    'Provider router 3 cấp với circuit breaker: primary -> secondary -> tertiary, breaker tự đóng sau 5 phút',
+    'TTL 3 phút tự động hết hạn trong Redis, không cần cron',
+    'Audit log: phone (masked), purpose, provider, result, latency; không log OTP plaintext',
+    'Tách OTP Service độc lập, stateless, scale ngang',
+    'Failure modes: provider down, Redis down, clock skew, brute force, replay'
+  ],
+  reference: `**Tóm tắt:** Dịch vụ OTP SMS là bài toán **độ tin cậy và chi phí**, không phải throughput đơn thuần. Ba trụ cột: sinh OTP an toàn + lưu hash, rate limit + lockout đa lớp, và provider failover có circuit breaker. OTP service phải tách biệt hoàn toàn khỏi dịch vụ nghiệp vụ (đăng ký, ngân hàng) để sự cố SMS không làm sập toàn bộ hệ thống.
+
+### Yêu cầu và quy mô
+- 20 triệu thuê bao, peak 50.000 OTP/phút (833/s), OTP đến tay trong p99 <10 giây.
+- TTL 3 phút, rate limit: 5 OTP/15 phút, 20 OTP/giờ theo (phone, purpose).
+- Chống brute-force: khóa 30 phút sau 5 lần sai liên tiếp.
+- 3 provider SMS: VinaSMS (primary), MobiSMS (secondary), ViettelSMS (tertiary), mỗi provider có rate limit và SLA riêng.
+- Idempotency key từ client để tránh gửi trùng khi client retry do timeout.
+
+### Ước lượng
+- 833 OTP/s, mỗi record ~200 byte, TTL 3 phút => ~150.000 record đồng thời, Redis vài chục MB.
+- Provider rate limit: VinaSMS 5.000/s, MobiSMS 3.000/s, ViettelSMS 2.000/s.
+- Chi phí: VinaSMS 300đ/SMS, MobiSMS 350đ, ViettelSMS 400đ -> tối ưu chi phí bằng cách ưu tiên provider rẻ.
+- Bottleneck: provider rate limit và chi phí, không phải CPU/DB.
+
+### Sinh OTP an toàn
+- Dùng **SecureRandom** (Java) / **CSPRNG**, không dùng Math.random().
+- OTP 6 chữ số = 1 triệu tổ hợp; với rate limit là đủ chống online brute-force.
+- **Lưu hash, không lưu plaintext**: bcrypt cost 10 (≈100ms) hoặc HMAC-SHA256 với secret server (nhanh hơn, phù hợp high throughput). So sánh bằng constant-time (MessageDigest.isEqual) để tránh timing attack.
+- OTP hash lưu trong Redis với TTL 3 phút (180 giây); DB chỉ lưu audit.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE otp_audit (
+  id           BIGSERIAL PRIMARY KEY,
+  phone        VARCHAR(20) NOT NULL,
+  purpose      VARCHAR(30) NOT NULL,
+  idempotency_key VARCHAR(64) NOT NULL,
+  provider_id  VARCHAR(20) NOT NULL,
+  status       VARCHAR(20) NOT NULL,  -- SENT, FAILED, VERIFIED, EXPIRED, LOCKED
+  attempts     INT NOT NULL DEFAULT 0,
+  latency_ms   INT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (phone, purpose, idempotency_key)
+);
+CREATE INDEX idx_otp_audit_phone_time ON otp_audit (phone, purpose, created_at);
+~~~
+- Redis key {{otp:{otp_id}}}: {{hash, attempts, status, provider_id, created_at}} TTL 180s.
+- Redis key {{rate:phone:{purpose}}}: sorted set (score=timestamp, member=request_id) cho sliding window 15 phút và 1 giờ.
+- Redis key {{lockout:phone:{purpose}}}: timestamp hết hạn lockout.
+
+### Kiến trúc
+~~~text
+Client -> API Gateway -> OTP Service (stateless, scale ngang)
+                              |
+                    +---------+---------+
+                    |     Redis         |
+                    | - {{otp:{id}}}        |
+                    | - {{rate:phone:pur}}  |
+                    | - {{lockout:phone}}   |
+                    | - {{cb:provider}}     |
+                    +---------+---------+
+                              |
+                    Provider Router (circuit breaker)
+                    /          |           \
+              VinaSMS      MobiSMS      ViettelSMS
+              (primary)    (secondary)  (tertiary)
+~~~
+
+~~~seq
+title: Gửi và xác minh OTP
+actors: Client | API Gateway | OTP Service | Redis | Provider Router | SMS Provider
+Client -> API Gateway: POST /otp/send {phone, purpose, idempotency_key}
+API Gateway -> OTP Service: chuyển request
+OTP Service -> Redis: kiểm tra rate limit (sliding window)
+OTP Service -> Redis: kiểm tra lockout
+OTP Service -> Redis: kiểm tra idempotency (GET {{otp:{idempotency_key}}})
+OTP Service -> Redis: SET {{otp:{id}}} {{hash, attempts=0, status=PENDING}} TTL 180s
+OTP Service -> Provider Router: chọn provider khỏe nhất
+Provider Router -> SMS Provider: gửi SMS
+SMS Provider --> Provider Router: kết quả (success/fail)
+Provider Router --> OTP Service: cập nhật status (SENT/FAILED)
+OTP Service -> Redis: cập nhật {{otp:{id}}} status
+OTP Service -> DB: ghi audit log
+OTP Service --> API Gateway: {otp_id, expires_at}
+Client -> API Gateway: POST /otp/verify {otp_id, code}
+API Gateway -> OTP Service: verify
+OTP Service -> Redis: Lua script so sánh hash constant-time + atomic increment attempts
+OTP Service --> API Gateway: {valid, remaining_attempts}
+~~~
+
+### Rate limit sliding window
+Dùng Redis sorted set cho từng cặp (phone, purpose):
+- Member = request_id (UUID), Score = timestamp (ms).
+- Khi request mới: {{ZREMRANGEBYSCORE key 0 (now - window_ms)}} xóa request cũ, {{ZCARD key}} đếm request trong cửa sổ.
+- Cửa sổ 15 phút (900.000 ms): limit 5. Cửa sổ 1 giờ (3.600.000 ms): limit 20.
+- Nếu vượt limit: trả 429 {{Too Many Requests}} kèm {{Retry-After}} (ms đến khi request cũ nhất hết hạn).
+
+### Lockout chống brute-force
+- Mỗi lần verify sai: {{INCR attempts}} trong {{otp:{id}}}. Nếu {{attempts >= 5}}: set {{lockout:phone:{purpose}} = now + 30 phút}.
+- Khi lockout active: mọi request send/verify cho (phone, purpose) trả 403 {{Locked}} kèm thời gian còn lại.
+- Lockout tự hết hạn nhờ Redis TTL; không cần cron.
+
+### Idempotency key
+- Client sinh {{idempotency_key}} (UUID) cho mỗi lần người dùng bấm "Gửi OTP".
+- Server lưu mapping {{idempotency:{phone}:{purpose}:{key} -> otp_id}} TTL 10 phút.
+- Request trùng key: trả lại {{otp_id}} cũ ngay, không sinh OTP mới, không gọi provider, không tính rate limit.
+
+### Provider Router & Circuit Breaker
+- State per provider trong Redis: {{cb:{provider}}} = {{failures, successes, last_failure, state}} (state: CLOSED/OPEN/HALF_OPEN).
+- Mỗi request: tăng failures/successes. Nếu failure rate > 50% trong 1 phút và failures >= 10 -> state = OPEN, TTL 5 phút.
+- OPEN: bỏ qua provider, chuyển provider tiếp theo.
+- HALF_OPEN (sau 5 phút): cho 1 request test; thành công -> CLOSED, thất bại -> OPEN lại 5 phút.
+- Priority mặc định: VinaSMS (rẻ nhất) -> MobiSMS -> ViettelSMS. Khi primary OPEN, tự động chuyển secondary.
+
+### Audit và tuân thủ
+- Log mọi request: phone (masked: 090x xxx xxx), purpose, provider, status, latency_ms, {{idempotency_key}}.
+- Không bao giờ log OTP plaintext hay hash.
+- Retention 2 năm theo quy định viễn thông.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Primary provider down | OTP không gửi được | Circuit breaker OPEN, chuyển secondary/tertiary, alert |
+| Tất cả provider down | 100% fail | Trả 503, client hiển thị "thử lại sau", queue retry nội bộ |
+| Redis down | Không verify/send được | Fail-open cho send (ghi DB trước, queue gửi), fail-closed cho verify (từ chối) |
+| Clock skew | TTL/rate limit sai | Dùng thời gian Redis (TIME), không dùng clock app |
+| Brute force phân tán | Vượt rate limit | Lockout theo phone+purpose, alert an ninh |
+| Client retry do timeout | Gửi trùng OTP | Idempotency key trả OTP cũ |
+
+### Giám sát
+- OTP sent rate, p99 delivery latency, verify success rate, provider success rate, circuit breaker state, lockout count, rate limit hit rate, cost per OTP.
+
+> Senior tip: tôi luôn tách OTP Service ra microservice riêng với SLA riêng. Khi provider SMS gặp sự cố (ví dụ VinaSMS down 2 tiếng), chỉ OTP Service bị ảnh hưởng; dịch vụ đăng ký thuê bao, dịch vụ ngân hàng vẫn hoạt động bình thường vì họ chỉ gọi API OTP và nhận timeout/503, không bị chặn luồng chính. Chi tiết: OTP Service có cache provider health 10 giây, không gọi provider health check mỗi request.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+"Dịch vụ OTP SMS cho 20 triệu thuê bao, peak 833 OTP/giây. Tôi thiết kế quanh ba trụ cột: an toàn OTP, kiểm soát gửi, và chuyển đổi provider. OTP sinh bằng SecureRandom, lưu HMAC-SHA256 hash trong Redis TTL 3 phút, verify bằng so sánh constant-time. Rate limit dùng Redis sorted set sliding window: 5/15 phút, 20/giờ theo cặp số điện thoại + mục đích. Sai 5 lần liên tiếp khóa 30 phút. Client gửi idempotency key, server trả OTP cũ nếu trùng. Ba provider SMS có circuit breaker: primary VinaSMS, failover MobiSMS/ViettelSMS tự động khi failure rate >50%. Audit log đầy đủ, không log OTP. Tách service độc lập để sự cố SMS không lan. Metric quan trọng: p99 delivery <10s, verify success rate, provider health, chi phí/OTP."
+
+### Ví dụ đời thực
+Ngày phát hành SIM mới, 100.000 người đăng ký cùng lúc, peak 2.000 OTP/giây. VinaSMS (primary) bị quá tải, latency lên 8 giây, failure rate 60%. Circuit breaker mở sau 1 phút, tự chuyển sang MobiSMS. 95% OTP gửi thành công qua MobiSMS, chi phí tăng 15% (350đ vs 300đ) nhưng SLA delivery <10s vẫn đảm bảo. Sau 2 giờ VinaSMS hồi phục, circuit breaker half-open test thành công, tự chuyển về primary. Kết quả: 0 khiếu nại về không nhận được OTP, chi phí tăng có kiểm soát.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+"Dịch vụ OTP SMS cho 20 triệu thuê bao, peak 833 OTP/giây. Tôi thiết kế quanh ba trụ cột: an toàn OTP, kiểm soát gửi, và chuyển đổi provider. OTP sinh bằng SecureRandom, lưu HMAC-SHA256 hash trong Redis TTL 3 phút, verify bằng so sánh constant-time. Rate limit dùng Redis sorted set sliding window: 5/15 phút, 20/giờ theo cặp số điện thoại + mục đích. Sai 5 lần liên tiếp khóa 30 phút. Client gửi idempotency key, server trả OTP cũ nếu trùng. Ba provider SMS có circuit breaker: primary VinaSMS, failover MobiSMS/ViettelSMS tự động khi failure rate >50%. Audit log đầy đủ, không log OTP. Tách service độc lập để sự cố SMS không lan. Metric quan trọng: p99 delivery <10s, verify success rate, provider health, chi phí/OTP."
+`,
+  followups: [
+    'Nếu một provider tăng giá gấp 3, bạn điều chỉnh routing và circuit breaker thế nào?',
+    'Làm sao phát hiện SIM swap attack trước khi gửi OTP (kiểm tra lần đổi SIM gần nhất, thiết bị mới)?',
+    'Thiết kế rate limit cho enterprise customer (ngân hàng) cần gửi 100 OTP/phút cho cùng một số điện thoại?',
+    'Nếu Redis cluster mất quorum, bạn giữ tính sẵn sàng cho OTP service ra sao?'
+  ],
+  related: ['security-001', 'telco-001']
+},
+{
+  id: 'sd-127',
+  title: 'Theo dõi trạng thái vận đơn cho công ty logistics: event từ bưu cục, Kafka, cập nhật thứ tự, API tra cứu, cache',
+  kind: 'logistics',
+  level: 'mid',
+  prompt: `Bạn thiết kế hệ thống theo dõi vận đơn cho công ty logistics hư cấu "FastShip". Quy mô: 5 triệu đơn/ngày, 200 triệu event tracking/ngày (scan tại bưu cục, chuyển kho, giao hàng, hoàn hàng). Event đến từ 3.000 bưu cục qua thiết bị cầm tay (có thể offline, đồng bộ batch 5 phút), và từ 50 trung tâm phân đơn tự động (real-time). Yêu cầu: cập nhật trạng thái đơn hàng **theo đúng thứ tự thời gian thực tế** (không bị đảo do network latency), API tra cứu trạng thái p99 <200ms, cache cho 10 triệu tra cứu/ngày, lịch sử đầy đủ cho khiếu nại, retention 2 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: nhận event từ thiết bị bưu cục (batch/offline) và trung tâm (real-time), cập nhật trạng thái theo thứ tự, API tra cứu trạng thái hiện tại + lịch sử, webhook cho merchant. Non-functional: 200M event/ngày, p99 tra cứu <200ms, độ trễ cập nhật trạng thái <30s (real-time) / <5p (batch), không mất event, thứ tự trạng thái đúng. Hỏi: trạng thái có bao nhiêu cấp (ví dụ: CREATED, PICKED_UP, AT_HUB, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED, RETURNED, EXCEPTION), có cần ETA không. Out-of-scope: định tuyến tối ưu, định giá, app shipper.` },
+    { name: 'Estimation', minutes: 5, guide: `5M đơn/ngày, trung bình 40 event/đơn = 200M event/ngày ≈ 2.300 event/s trung bình, peak 10.000/s (giờ cao điểm sáng sớm). Mỗi event ~500 byte = 100 GB/ngày dữ liệu thô. Trạng thái hiện tại: 5M đơn x 200 byte = 1 GB, cache Redis. Lịch sử: 200M event/ngày x 730 ngày = 146 tỷ event, cần partition và tiered storage. Kết luận: event streaming Kafka cho real-time, batch ingest cho offline, OLAP cho lịch sử, Redis cache cho tra cứu.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /shipments/{{tracking_id}} -> {{status, status_updated_at, history[], eta}}, GET /shipments/{{tracking_id}}/history. Event ingest: POST /events/batch {{device_id, events[{tracking_id, status, location, timestamp, scan_type}]}}. Kafka topic: shipment-events ({{partition theo tracking_id}}). Bảng shipment ({{tracking_id}} PK, {{current_status}}, {{status_seq}}, {{current_location}}, {{eta}}, {{updated_at}}). Bảng shipment_event ({{tracking_id}}, {{seq}}, {{status}}, {{location}}, {{scan_type}}, {{event_time}}, {{received_at}}, {{device_id}}) {{partition theo tháng}}. Redis cache: {{shipment:{tracking_id}}} -> JSON status+history (TTL 5 phút).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Thiết bị bưu cục -> Batch Ingest API -> Kafka ({{partition tracking_id}}) -> Event Processor -> DB (shipment + shipment_event) -> Redis cache invalidate. Trung tâm tự động -> Real-time Ingest -> Kafka -> cùng processor. API Gateway -> Shipment Service -> Redis cache (hit) / DB (miss). Webhook dispatcher từ outbox. Giải thích vì sao {{partition theo tracking_id}} để đảm bảo thứ tự per-shipment.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) thứ tự trạng thái: sequence number per tracking_id trong Kafka partition, processor xử lý tuần tự, bỏ qua event cũ ({{event_time < last_event_time}}). (2) Offline device: batch 5 phút, {{event_time}} là thời gian scan thực tế, không phải thời gian nhận. (3) Idempotency: unique ({{tracking_id, event_time, scan_type, device_id}}) hoặc hash event. (4) Cache: write-through hoặc write-invalidate, TTL 5 phút, cache stampede protection. (5) Lịch sử: tiered storage (hot 30 ngày SSD, cold object storage). (6) Failure modes.` }
+  ],
+  rubric: [
+    'Partition Kafka theo tracking_id để đảm bảo thứ tự event per shipment',
+    'Event processor đơn luồng per partition: đọc seq, so sánh event_time, cập nhật shipment chỉ khi event_time > last_event_time',
+    'Offline device: batch ingest giữ event_time gốc, không dùng received_at làm thứ tự',
+    'Idempotency: unique constraint trên (tracking_id, event_time, scan_type, device_id) hoặc content hash',
+    'Redis cache write-invalidate: processor cập nhật DB -> xóa cache key -> API đọc miss -> load DB -> set cache',
+    'Cache stampede: single-flight mutex per tracking_id khi cache miss',
+    'Tiered storage: hot 30 ngày Postgres partition, cold 2 năm Parquet trên S3 + Athena/ClickHouse',
+    'API tra cứu: p99 <200ms nhờ cache, cache hit rate >95%',
+    'Webhook merchant qua outbox pattern, retry exponential backoff',
+    'Giám sát: event lag, cache hit rate, p99 latency, event xử lý sai thứ tự (counter)'
+  ],
+  reference: `**Tóm tắt:** Hệ thống tracking vận đơn là bài toán **event ordering per entity** ở quy mô lớn. Chìa khóa: **partition Kafka theo tracking_id** để mọi event của một đơn vào cùng một partition, **event processor đơn luồng per partition** xử lý tuần tự, so sánh {{event_time}} (thời gian scan thực tế) với {{last_event_time}} đã lưu để bỏ qua event cũ/đảo thứ tự. Offline device gửi batch 5 phút nhưng {{event_time}} vẫn là lúc scan, không phải lúc nhận. Cache Redis write-invalidate cho tra cứu p99 <200ms.
+
+### Yêu cầu và quy mô
+- 5 triệu đơn/ngày, 200 triệu event tracking/ngày (trung bình 40 event/đơn).
+- Nguồn event: 3.000 bưu cục (thiết bị cầm tay, offline, batch 5 phút) + 50 trung tâm phân đơn (real-time).
+- Trạng thái: CREATED, PICKED_UP, AT_HUB, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED, RETURNED, EXCEPTION.
+- Yêu cầu: cập nhật theo đúng thứ tự thời gian thực tế, API tra cứu p99 <200ms, cache 10M tra cứu/ngày, lịch sử 2 năm.
+
+### Ước lượng
+- 200M event/ngày = 2.300 event/s trung bình, peak 10.000/s (6-9h sáng).
+- Event ~500 byte => 100 GB/ngày raw, 3 TB/tháng, ~36 TB/năm.
+- Shipment current state: 5M x 200 byte = 1 GB (Redis cache).
+- History query: 10M tra cứu/ngày = 115/s, peak 500/s.
+- Retention 2 năm: tiered storage bắt buộc.
+
+### Thứ tự trạng thái: Sequence number per tracking_id
+Mỗi event có {{event_time}} (timestamp scan thực tế, ISO8601, millisecond). Vì network latency, event có thể đến không theo thứ tự (event A scan 10:00:05 đến sau event B scan 10:00:10).
+Giải pháp:
+1. **Kafka partition theo tracking_id**: hash(tracking_id) % partitions. Mọi event của một đơn vào cùng partition -> thứ tự trong partition = thứ tự producer gửi. Nhưng producer ở bưu cục khác nhau có thể gửi không theo event_time.
+2. **Event processor per partition (single-threaded)**: consumer group với {{partition.assignment.strategy=cooperative-sticky}}, mỗi partition một consumer instance xử lý tuần tự.
+3. **State per shipment trong DB**: {{status_seq}} (số thứ tự logic), {{last_event_time}}, {{current_status}}.
+4. **Xử lý event**:
+   - Đọc {{last_event_time}} từ DB (hoặc cache local trong processor).
+   - Nếu {{event_time <= last_event_time}}: **bỏ qua** (event cũ hoặc trùng), ghi log {{out_of_order_count++}}.
+   - Nếu {{event_time > last_event_time}}: cập nhật {{current_status}}, {{last_event_time}}, {{status_seq++}}, ghi {{shipment_event}}.
+   - Idempotency: unique index {{(tracking_id, event_time, scan_type, device_id)}} hoặc hash nội dung event.
+
+~~~sql
+CREATE TABLE shipment (
+  tracking_id       VARCHAR(30) PRIMARY KEY,
+  current_status    VARCHAR(30) NOT NULL,
+  status_seq        BIGINT NOT NULL DEFAULT 0,
+  last_event_time   TIMESTAMPTZ NOT NULL,
+  current_location  VARCHAR(100),
+  eta               TIMESTAMPTZ,
+  updated_at        TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE shipment_event (
+  tracking_id       VARCHAR(30) NOT NULL,
+  seq               BIGINT NOT NULL,
+  status            VARCHAR(30) NOT NULL,
+  location          VARCHAR(100),
+  scan_type         VARCHAR(20) NOT NULL,  -- MANUAL, AUTO, BATCH
+  event_time        TIMESTAMPTZ NOT NULL,
+  received_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  device_id         VARCHAR(50),
+  event_hash        CHAR(64) NOT NULL,  -- SHA256 cho idempotency
+  PRIMARY KEY (tracking_id, seq)
+) PARTITION BY RANGE (event_time);  -- partition theo tháng
+CREATE UNIQUE INDEX uq_shipment_event_idem ON shipment_event (event_hash);
+~~~
+
+### Kiến trúc
+~~~text
+Bưu cục (offline)          Trung tâm (real-time)
+     |                           |
+     v                           v
+Batch Ingest API           Real-time Ingest API
+     |                           |
+     +------------+--------------+
+                  v
+         Kafka: shipment-events (partition by tracking_id, 100 partitions)
+                  |
+         +--------+--------+
+         | Event Processor |  (100 instances, mỗi instance 1 partition)
+         |  - single thread per partition
+         |  - state: last_event_time per tracking_id (cache local + DB)
+         +--------+--------+
+                  |
+         +--------+--------+
+         |                 |
+         v                 v
+    Postgres           Redis Cache
+(shipment +            (invalidate key)
+ shipment_event)            |
+                            v
+                    API Gateway -> Shipment Service -> Redis/DB
+                    Webhook Dispatcher (outbox)
+~~~
+
+~~~seq
+title: Xử lý event tracking theo thứ tự
+actors: Device | Batch/Realtime API | Kafka | Event Processor | Postgres | Redis
+Device -> Batch API: POST /events/batch (5 phút/lần, 100 event)
+Batch API -> Kafka: produce (partition=hash(tracking_id))
+Kafka --> Event Processor: consume partition 42
+Event Processor -> Event Processor: lấy last_event_time từ local cache/DB
+Event Processor -> Event Processor: so sánh event_time
+Event Processor -> Postgres: UPDATE shipment SET status=..., last_event_time=..., status_seq=status_seq+1 WHERE tracking_id=? AND last_event_time < ?
+Event Processor -> Postgres: INSERT shipment_event (..., event_hash)
+Event Processor -> Redis: DEL shipment:{tracking_id} (invalidate)
+Event Processor --> Kafka: commit offset
+~~~
+
+### Xử lý thiết bị offline (batch 5 phút)
+- Thiết bị bưu cục lưu event local (SQLite), mỗi 5 phút sync batch lên server khi có mạng.
+- Payload batch: {{device_id, events: [{tracking_id, status, location, event_time, scan_type}]}}.
+- **Quan trọng**: {{event_time}} là thời gian shipper bấm scan trên thiết bị (lấy từ GPS/time server đồng bộ hằng ngày), **không phải** thời gian server nhận.
+- Server ingest API validate: {{event_time}} không được trong tương lai > 5 phút, không được quá cũ > 7 ngày.
+- Batch ingest cũng push vào **cùng Kafka topic**, cùng partition logic -> processor xử lý chung, logic thứ tự y hệt real-time.
+
+### Idempotency
+- Mỗi event tính {{event_hash = SHA256(tracking_id + '|' + event_time_iso + '|' + scan_type + '|' + device_id)}}.
+- Unique index trên {{event_hash}} trong {{shipment_event}} -> event trùng (device gửi lại batch, network retry) bị bỏ qua ở DB.
+- Processor kiểm tra hash trước khi INSERT, tránh round-trip DB nếu đã có.
+
+### Cache tra cứu (p99 <200ms)
+- Redis key: {{shipment:{tracking_id}}} -> JSON {{status, status_seq, last_event_time, location, eta, history[10]}} TTL 5 phút (300s) + jitter ±30s.
+- **Write-invalidate**: Processor sau khi UPDATE shipment xong -> {{DEL shipment:{tracking_id}}}. Không write-through để tránh race condition cache vs DB.
+- **Read path**: API -> Redis GET. Hit: trả ngay. Miss: {{SELECT * FROM shipment WHERE tracking_id=?}} -> set Redis -> trả.
+- **Cache stampede protection**: Khi cache miss, dùng Redis SET NX mutex {{lock:shipment:{tracking_id}}} TTL 5s. Chỉ 1 request load DB, các request khác chờ 50ms rồi retry GET.
+
+### Tiered storage lịch sử 2 năm
+- **Hot (0-30 ngày)**: Postgres partition theo tháng, SSD, index đầy đủ.
+- **Warm (1-12 tháng)**: Postgres partition detach, move sang tablespace HDD, chỉ giữ index {{(tracking_id, event_time)}}.
+- **Cold (1-2 năm)**: Export Parquet lên S3 (partition theo tháng), query qua Athena/ClickHouse. API history >30 ngày redirect sang OLAP endpoint.
+
+### Webhook cho merchant
+- Outbox table trong cùng transaction UPDATE shipment: {{INSERT INTO outbox (aggregate_id, type, payload)}}.
+- Webhook Dispatcher đọc outbox, POST tới merchant với HMAC signature, retry exponential backoff (1m, 5m, 30m, 2h, 6h, 24h), DLQ sau 72h.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Event đến sai thứ tự (network) | Trạng thái đảo | Processor so sánh {{event_time}}, bỏ qua event cũ, counter {{out_of_order}} |
+| Thiết bị offline lâu, {{event_time}} cũ | Ghi đè trạng thái mới | {{event_time <= last_event_time}} -> bỏ qua, alert nếu quá nhiều |
+| Kafka consumer lag | Trạng thái chậm cập nhật | Scale consumer instances, monitor lag per partition |
+| Redis cache stampede | DB quá tải | Single-flight mutex per key |
+| Device clock skew | {{event_time}} sai | Đồng bộ NTP hàng ngày, reject {{event_time}} lệch >5 phút so với server time |
+| Batch ingest trùng event | Double count | {{event_hash}} unique index |
+
+### Giám sát
+- Event throughput (event/s), consumer lag per partition, out-of-order event count, cache hit rate, p99 API latency, DB write latency, webhook success rate, DLQ size.
+
+> Senior tip: điểm phân biệt mid/senior là nhận ra {{event_time != received_at}}. Nhiều ứng viên dùng {{received_at}} hoặc {{Kafka timestamp}} làm thứ tự, dẫn đến trạng thái đảo khi thiết bị offline sync batch. Luôn lưu {{event_time}} từ thiết bị, partition Kafka theo {{tracking_id}}, processor đơn luồng so sánh {{event_time}} với {{last_event_time}} trong DB. Thêm {{status_seq}} để API/client biết trạng thái đã tiến bao nhiêu bước.
+
+### Ví dụ đời thực
+Ngày 11.11, 10 triệu đơn, peak 50.000 event/s. Một bưu cục vùng sâu mất mạng 2 giờ, shipper scan 500 đơn. Khi có mạng, thiết bị gửi batch 500 event với {{event_time}} là lúc scan (2 giờ trước). Kafka partition đảm bảo 500 event vào đúng partition của từng đơn. Processor so sánh {{event_time}} với {{last_event_time}} (lúc đó đơn đang ở {{AT_HUB}}), thấy {{event_time}} cũ hơn -> bỏ qua đúng 500 event, không làm đảo trạng thái. Counter {{out_of_order}} tăng 500, alert thông báo "bưu cục X sync batch cũ". Kết quả: không có đơn nào bị báo "đã giao" rồi quay lại "đang vận chuyển".
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+"FastShip tracking 5M đơn/ngày, 200M event. Tôi partition Kafka theo tracking_id, processor đơn luồng per partition. Mỗi event có {{event_time}} từ thiết bị scan (không phải {{received_at}}). Processor đọc {{last_event_time}} từ DB, nếu {{event_time <= last_event_time}} thì bỏ qua (out-of-order), ngược lại cập nhật status, seq++, ghi event. Idempotency bằng {{event_hash}} unique index. Thiết bị offline batch 5 phút giữ {{event_time}} gốc. Cache Redis write-invalidate TTL 5 phút + mutex chống stampede, p99 tra cứu <200ms. Lịch sử 2 năm: hot 30 ngày Postgres, warm HDD, cold S3 Parquet. Webhook qua outbox. Metric quan trọng: consumer lag, out-of-order count, cache hit rate."
+`,
+  followups: [
+    'Nếu một đơn có 2 event cùng event_time (scan trùng lúc), bạn xử lý thứ tự như thế nào?',
+    'Merchant cần webhook real-time cho mỗi thay đổi trạng thái: bạn đảm bảo thứ tự webhook như event processing thế nào?',
+    'Làm sao hỗ trợ tra cứu "đơn hàng gần tôi" cho khách (geo query) mà không scan toàn bộ 5M đơn?',
+    'Nếu cần tính ETA real-time dựa trên vị trí xe và traffic, bạn tích hợp service nào và cache thế nào?'
+  ],
+  related: ['logistics-001', 'microservices-006']
 }
 ];
 
