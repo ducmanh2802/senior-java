@@ -14677,5 +14677,335 @@ Sự cố: hệ thống đặt vé chậm tới ba giây vì thiếu index (ch�
     'Bạn chia sẻ postmortem cho ai, và thường xuyên bao nhiêu?'
   ],
   tags: ['postmortem', 'blameless', 'leadership', 'incident', 'hr-screening', 'behavioral']
-}
+},
+{
+  id: 'behavioral-135',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Bạn vừa qua vòng gọi screening với recruiter (khoảng 30 phút) và họ mở phần "bạn có câu hỏi nào cho chúng tôi không?". Bạn nên hỏi gì để biết thật sự về công việc, team, quy trình và lương — và câu trả lời của họ nói gì về công ty?',
+  a: `**Tóm tắt:** Vòng HR screening là lần đầu để bạn và công ty biết nhau: recruiter lọc độ phù hợp, còn bạn lọc xem có muốn đi tiếp không. Hỏi 5 nhóm — công việc cụ thể, team và người quản lý, quy trình còn lại, lương/thưởng/OT/onsite, và phúc lợi — rồi hỏi lại bằng email nếu câu trả lời còn mơ hồ.
+### Năm nhóm câu hỏi nên hỏi
+- **Công việc:** sáu tháng đầu thành công là gì, nhiệm vụ chính là gì, sản phẩm hoặc dịch vụ phục vụ ai.
+- **Team:** bao nhiêu người, ai quản lý trực tiếp, họp và cập nhật tiến độ thế nào.
+- **Quy trình:** còn mấy vòng, ai tham gia, mỗi vòng mấy phút, khi nào có kết quả.
+- **Lương:** gross (lương trước thuế) và net (lương sau thuế TNCN — thuế thu nhập cá nhân — và bảo hiểm nếu thuộc đối tượng), thưởng, phụ cấp, OT (làm thêm giờ), onsite (làm tại văn phòng).
+- **Phúc lợi và văn hoá:** ngày phép, nghỉ ốm, remote/hybrid, học hỏi, cách xử lý xung đột.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Với vị trí này, điều gì khiến một người làm tốt trong sáu tháng đầu?
+- Anh: What does success look like in the first six months for this role?
+- Việt: Team hiện bao nhiêu người, ai là người quản lý trực tiếp của tôi, và họ gặp tôi bao nhiêu mỗi tuần?
+- Anh: How big is the team, who is my direct manager, and how often do we meet?
+- Việt: Điều gì khó nhất trong công việc này trong sáu tháng đầu, và người đã làm lâu đã học được gì từ nó?
+- Anh: What is the hardest part of this job in the first six months, and what did someone who has done it for a long time learn?
+- Việt: Quy trình tuyển dụng còn mấy vòng, mỗi vòng mấy phút, và ai sẽ tham gia?
+- Anh: How many interview rounds remain, how long is each, and who joins?
+- Việt: Công ty đang tăng trưởng ra sao, và vị trí này được tạo ra vì nhu cầu gì?
+- Anh: How is the company growing, and why is this role being created?
+- Việt: Về lương, thưởng, phụ cấp và OT/onsite: con số hiện tại, cách tính, và có điều chỉnh theo hiệu suất không?
+- Anh: What are the current salary, bonus, allowances, and overtime or on-site expectations, and how are they calculated?
+- Việt: Nếu tôi nhận, thời gian thử việc là bao lâu, điều kiện giữ lại offer và các mốc đánh giá thế nào?
+- Anh: If I join, what is the probation period, the conditions to keep the offer, and the review milestones?
+### Điều câu trả lời của họ tiết lộ
+- Về công việc: nếu họ nêu được mốc sáu tháng cụ thể thì vị trí đã được chuẩn bị; nếu chỉ "tùy bạn" thì bạn sẽ tự chịu định hướng, hãy hỏi lại bằng email.
+- Về team: có tên hoặc vai trò của người quản lý và tần suất gặp thì mức độ hỗ trợ rõ; "team đông" mà không ai chịu trách nhiệm cuối thì nguy cơ cô lập.
+- Về quy trình: số vòng và thời gian cho thấy công ty có chuyên nghiệp; quá nhiều vòng so với vị trí có thể là lọc máy, hãy hỏi lý do.
+- Về lương: đưa range ngay thì minh bạch; né ba lần thì có thể ngân sách thấp hoặc thưởng lớn; yêu cầu ghi rõ gross/net bằng email.
+- Về thử việc: điều kiện và mốc đánh giá rõ thì bạn biết chỗ có thể bị giữ lại không công; mơ hồ thì hỏi lại bằng văn bản trước khi nhận.
+- Về phúc lợi: ngày phép và nghỉ ốm rõ thì có quyền lợi cụ thể; "tùy hoàn cảnh" thì văn hoá kìm nén, hãy hỏi thêm ví dụ.
+### Cờ đỏ trong câu trả lời của họ
+- Chỉ nói "mọi việc sẽ rõ hơn sau khi vào".
+- Không ai nêu tên quản lý hoặc team, hoặc trả lời "tôi không biết" cho cả ba câu.
+- Lương luôn "theo hợp đồng" mà không nêu range, không nói gross/net.
+- Hỏi rất sâu ngay phút thứ mười đầu mà chưa giới thiệu công việc.
+- Kể team mất liên tục người nhưng không giải thích lý do; hoặc nói "tất cả đều quan trọng" cho mọi ưu tiên.
+### Cách mở lời và câu trả lời mẫu
+Nếu họ hỏi "Bạn có câu hỏi nào không?", đừng nói "không". Mở: "Có, tôi muốn hỏi ba câu để hiểu rõ hơn". Chọn ba câu liên quan nhất, ví dụ: "Với vị trí này, điều gì khiến một người làm tốt trong sáu tháng đầu?", "Team hiện bao nhiêu người và ai là người quản lý trực tiếp của tôi?", "Còn mấy vòng tuyển và mỗi vòng mấy phút?". Khi được hỏi lương hiện tại của bạn: nói rõ gross/net, kỳ vọng của bạn, và xin range của họ; nếu họ chưa nêu ngân sách, hãy hỏi "Anh/chị có thể chia sẻ khoảng lương cho vị trí này không?" thay vì đưa con số ngay.
+### Ví dụ đời thực
+Một bạn ứng viên Java bốn năm gọi screening với một ngân hàng. Recruiter trả lời ba câu đầu rất rõ nhưng về lương chỉ nói "theo hợp đồng". Bạn xin email tóm tắt: vị trí, team, mốc sáu tháng, range lương gross/net, điều kiện thử việc. Một tuần sau, email trả lời thiếu phần team và điều kiện thử việc. Bạn dùng hai thông tin đó để quyết định không cần thêm vòng kỹ thuật, và ghi lại lý do vào nhật ký ứng tuyển. Kết quả: tránh được một vòng có thể không đi đến đâu, và biết chỗ còn thiếu để hỏi ở vòng sau.
+> Senior tip: câu hỏi tốt là câu bạn có thể dùng câu trả lời để quyết định. Nếu bạn không hành động được theo câu trả lời, câu đó chỉ là nói chuyện. Hãy chọn ba câu mà bạn thực sự sẽ dùng để cân nhắc nhận việc.`,
+  follow: [
+    'Nếu recruiter né câu hỏi về lương ba lần, bạn hỏi lại thế nào mà không gây khó chịu?',
+    'Bạn phân biệt gross và net thế nào, và vì sao cần hỏi cả hai khi nhận việc ở Việt Nam?',
+    'Bạn chọn ba câu hỏi nào cho một vòng screening khi bạn chỉ có năm phút?'
+  ],
+  tags: ['hr-screening', 'questions-to-ask', 'recruiter', 'salary', 'behavioral']
+},
+{
+  id: 'behavioral-136',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Vòng với tech lead (người chịu trách nhiệm kỹ thuật của team) kéo dài 45 đến 60 phút. Cuối vòng họ mở phần "bạn có câu hỏi nào?". Bạn nên hỏi gì để hiểu công việc thật, cách ra quyết định và điều họ cần từ bạn — và câu trả lời của họ nói gì?',
+  a: `**Tóm tắt:** Vòng tech lead kiểm tra bạn có làm việc được với người quyết định kỹ thuật không. Hỏi về phạm vi công việc trong ba tháng đầu, cách ra quyết định, chuẩn mực code và test, vấn đề lớn nhất của team, on-call, và điều gì khiến họ không chọn bạn. Mỗi câu phải dẫn tới ví dụ cụ thể, không hỏi ý kiến chung.
+### Cần hỏi gì và vì sao
+- **Phạm vi:** bạn làm phần nào, ai phê duyệt thay đổi, gì là "xong" trong ba tháng đầu.
+- **Quyết định:** ai có quyền cuối, cách họ phản biện, có ai không đồng ý được không.
+- **Chất lượng:** code review, test bắt buộc, cách đo chất lượng.
+- **Vấn đề:** nợ kỹ thuật (việc làm nhanh để lại chi phí sửa về sau), tải, sự cố, ưu tiên sáu tháng.
+- **On-call:** trực cảnh báo ngoài giờ, lịch, bù công.
+- **Phù hợp:** điều gì khiến họ không chọn bạn, điều gì sẽ thay đổi trong sáu tháng.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Hiện nay hệ thống của team gồm những gì, tôi sẽ làm phần nào trong ba tháng đầu, và ai quyết định thứ tôi không biết?
+- Anh: What does the system look like today, which part will I own in the first three months, and who decides when I am unsure?
+- Việt: Cách team ra quyết định kỹ thuật: có ai làm chủ final, hay nhiều người cùng bàn? Lần quyết định gần nhất về kiến trúc là gì và vì sao?
+- Anh: How do technical decisions get made — one final owner or a group? What was the last architecture decision and why?
+- Việt: Thang đo chất lượng code: code review có quy định, test nào bắt buộc, và bạn đo chất lượng bằng gì?
+- Anh: What are your code review and testing standards, and how do you measure code quality?
+- Việt: Team hiện có vấn đề gì lớn nhất — tải, độ trễ, sự cố, hay nợ kỹ thuật — và sáu tháng tới ưu tiên gì?
+- Anh: What is the biggest problem the team has today — load, latency, incidents, or technical debt — and what is the six-month priority?
+- Việt: Vị trí này có on-call (trực cảnh báo ngoài giờ) hay sự cố nào cần xử lý ngoài giờ? Lịch và bù công thế nào?
+- Anh: Does this role include on-call or out-of-hours incident handling? What is the rotation and compensation?
+- Việt: Khi bạn cần quyết định nhanh mà không đủ thông tin, bạn dựa vào ai và tôi có quyền đề xuất không?
+- Anh: When a quick decision is needed without full information, who do you rely on, and can I propose my own decision?
+- Việt: Điều gì sẽ khiến bạn đổi vai trò này hoặc không tuyển tôi? Câu trả lời thật giúp tôi biết chỗ cần củng cố.
+- Anh: What would make you decide not to hire me for this role, or to change the role? Honest answers help me close gaps.
+### Điều câu trả lời của họ tiết lộ
+- Phạm vi ba tháng rõ thì vị trí được chuẩn bị; "tùy bạn" quá mức thì bạn có thể bị đặt vào việc không có định hướng.
+- Có một người chủ final và ít nhất một dữ kiện cụ thể thì team trưởng thành; "tất cả mọi người cùng bàn" thì dễ chậm khi phải quyết.
+- Quy chuẩn review và test cụ thể thì không phụ thuộc may rủi; "team tự biết" thì thiếu chuẩn.
+- Thừa nhận nợ kỹ thuật hoặc khiếm khuyết kèm kế hoạch thì môi trường lành; phủ nhận hoàn toàn thì có thể họ không nhìn thấy hoặc muốn bạn gánh.
+- On-call có lịch và bù công thì trung thực; "có khi nào cũng phải" thì cảnh báo sức khoẻ và tính bền.
+- Câu "điều gì khiến bạn không chọn tôi" trả lời cụ thể thì họ đang so sánh với tiêu chí; né tránh thì có thể họ chưa tự tin hoặc đang dè dặt.
+### Cờ đỏ trong câu trả lời của họ
+- Không nêu được hệ thống hoặc phạm vi cụ thể, chỉ nói "công việc đa dạng".
+- Không ai chịu trách nhiệm final về quyết định kỹ thuật.
+- On-call không có lịch, không có bù công, hoặc "không có on-call" cho hệ thống hoạt động hai mươi bốn giờ.
+- Khi bạn nêu vướng mắc, họ hứa "sẽ sửa" mà không nêu ai làm, khi nào, đo thế nào.
+- Họ hỏi nhiều câu của bạn nhưng không trả lời về công việc; hoặc yêu cầu bạn làm thêm bài test mà không nói mục đích.
+### Cách mở lời và câu trả lời mẫu
+Mở bằng "Tôi muốn hỏi ba câu để hiểu công việc thật". Ví dụ: "Trong ba tháng đầu, tôi sẽ phụ trách phần nào và ai phê duyệt thay đổi?", "Cách team ra quyết định kỹ thuật là gì, và lần gần nhất là quyết định gì?", "Vấn đề lớn nhất hiện nay và ưu tiên sáu tháng tới là gì?". Nếu họ trả lời chung, đáp lại: "Anh/chị có thể cho ví dụ gần nhất không?" để câu trả lời có dữ kiện. Khi họ hỏi lương, trả lời ngắn rồi chuyển về công việc; vòng này không nên tranh luận tiền.
+### Ví dụ đời thực
+Một bạn ứng viên bốn năm vào vòng với tech lead của một công ty sản phẩm. Tech lead vẽ nhanh sơ đồ năm thành phần, nói "team sáu người, tôi là người quyết". Khi bạn hỏi về nợ kỹ thuật, anh thừa nhận bảng tính lỗi thời và không có kế hoạch; nhưng khi hỏi ưu tiên sáu tháng, anh nêu rõ: làm lại phần nhập liệu và thêm test. Bạn kết luận việc "làm lại" có chủ đích dù chưa có ngân sách, và nhận lịch phỏng vấn tiếp. Câu trả lời không hoàn hảo nhưng có ví dụ và người quyết — đó là tín hiệu tốt hơn lời khen chung.
+> Senior tip: trong vòng kỹ thuật, một câu trả lời có tên, con số và người quyết có giá trị hơn ba câu trả lời hay. Nếu thiếu dữ kiện, hãy xin ví dụ cụ thể; đó cũng là cách thể hiện bạn làm việc dựa trên bằng chứng.`,
+  follow: [
+    'Nếu tech lead không nêu được con số hay người quyết, bạn hỏi tiếp gì để vẫn có thông tin dùng được?',
+    'Bạn chuẩn bị câu trả lời STAR cho phần kỹ thuật thế nào khi vòng này cũng kiểm tra giao tiếp?',
+    'Bạn xử lý thế nào nếu họ hỏi bạn "bạn có gì cần hỏi không" ngay khi mới bắt đầu vòng?'
+  ],
+  tags: ['tech-lead', 'questions-to-ask', 'technical-decision', 'on-call', 'behavioral']
+},
+{
+  id: 'behavioral-137',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Vòng với manager (quản lý trực tiếp) tập trung vào cách bạn làm việc cùng nhau, kỳ vọng, ưu tiên và cách họ phát triển người. Bạn nên hỏi gì, và câu trả lời của họ nói gì?',
+  a: `**Tóm tắt:** Vòng manager kiểm tra nhu cầu làm việc cùng nhau, không chỉ kỹ thuật. Hỏi về kỳ vọng ba, sáu, mười hai tháng, cách ưu tiên, cách phản hồi lỗi, cách phát triển, và lộ trình. Hỏi bằng ví dụ và hành vi, vì câu trả lời chung thường không dùng được.
+### Cần hỏi gì và vì sao
+- **Kỳ vọng:** thành công ba, sáu, mười hai tháng là gì, bằng hành vi hay con số.
+- **Ưu tiên:** nhiều việc cùng đến, ai quyết, bạn được ghi ý kiến ở đâu.
+- **Phản hồi:** cách báo lỗi hoặc không đạt, tần suất, có cơ hội sửa.
+- **Phát triển:** mentoring, lộ trình, ngân sách học, giao việc mới.
+- **Lộ trình:** lên cấp nào, điều kiện, ai quyết định.
+- **Hai chiều:** manager cũng cần biết bạn muốn gì và cách bạn nhận góp ý.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Ba mươi ngày đầu tôi nên tập trung vào việc gì để bạn thấy tôi sẵn sàng đảm nhận thêm?
+- Anh: What should I focus on in my first 30 days so you see me ready to take on more?
+- Việt: Kỳ vọng của vị trí này bằng con số hoặc bằng hành vi cụ thể: thành công trong ba, sáu và mười hai tháng là gì?
+- Anh: What are the expectations for this role in measurable or behavioral terms at 3, 6, and 12 months?
+- Việt: Khi nhiều việc cùng đến, bạn ưu tiên thế nào: ai quyết, và tôi được ghi ý kiến ở đâu?
+- Anh: When several tasks arrive at once, how do you prioritize — who decides, and where can I add my input?
+- Việt: Khi tôi mắc lỗi hoặc không đạt kỳ vọng, bạn phản hồi thế nào và tôi có cơ hội sửa không?
+- Anh: When I make a mistake or miss an expectation, how do you give feedback, and do I get a chance to correct it?
+- Việt: Bạn phát triển đội thế nào: mentoring, lộ trình, ngân sách học, hay giao việc mới? Tôi có thể nhờ giúp gì?
+- Anh: How do you develop people — mentoring, growth plans, learning budget, or stretch work — and what can I ask you for?
+- Việt: Vị trí này có lộ trình lên cấp nào không, điều kiện gì, và ai quyết định?
+- Anh: Is there a path to the next level, what are the conditions, and who decides?
+- Việt: Điều gì khiến bạn không phù hợp với vị trí này, và điều gì sẽ làm tôi sớm thấy không hài lòng?
+- Anh: What would make you feel this role is not a good fit, and what might make me unhappy early?
+### Điều câu trả lời của họ tiết lộ
+- Ba mươi ngày cụ thể thì có kế hoạch onboarding; "tùy bạn" thì bạn tự chịu nhiều, hãy hỏi lại.
+- Kỳ vọng bằng hành vi hoặc con số thì đã nghĩ về công việc; chỉ "cam kết" chung thì mơ hồ.
+- Có người quyết ưu tiên thì bạn không tự xếp hạng sai; "tất cả đều quan trọng" thì dễ xếp hạng sai.
+- Phản hồi lỗi có cơ hội sửa thì môi trường học; chỉ nhắc lỗi mà không có sửa thì rủi ro.
+- Phát triển có ngân sách hoặc lộ trình thật thì có hỗ trợ; "bạn phải tự học" không có hỗ trợ thì không phải mọi người giỏi.
+- Lộ trình có điều kiện và người quyết thì dễ theo; "không có tiêu chuẩn" thì khó biết.
+- Câu "không phù hợp" trả lời cụ thể thì họ đang cân nhắc; né tránh thì có thể họ chưa tự tin.
+### Cờ đỏ trong câu trả lời của họ
+- Trả lời mọi câu bằng "tùy hoàn cảnh" mà không ví dụ.
+- Không từng nêu một quyết định cụ thể của mình.
+- "Phát triển" chỉ là khẩu hiệu, không có ngân sách hay mốc.
+- Kỳ vọng ba tháng quá cao so với người mới mà không có hỗ trợ.
+- Vòng này không hỏi gì về bạn; đặc biệt với manager, nên hai chiều.
+- Hứa tăng lương hoặc lên cấp mà không nêu điều kiện hay thời điểm.
+### Cách mở lời và câu trả lời mẫu
+Mở: "Tôi muốn hiểu cách bạn làm việc với đội để hợp tác tốt hơn". Chọn ba câu: "Ba mươi ngày đầu tôi nên tập trung vào đâu?", "Khi nhiều việc cùng đến, ai quyết và tôi ghi ý kiến ở đâu?", "Khi tôi mắc lỗi, bạn phản hồi thế nào và tôi có cơ hội sửa không?". Nếu họ nói "tùy hoàn cảnh", xin một ví dụ gần đây; nếu họ không có ví dụ, hãy ghi nhận và hỏi ở vòng khác. Trả lời phần hỏi của họ bằng khung STAR (Situation – Task – Action – Result: bối cảnh – nhiệm vụ – hành động – kết quả) có số liệu, nhưng đừng kể lan.
+### Ví dụ đời thực
+Một bạn ứng viên bốn năm vào vòng manager. Manager nói "công việc ổn, bạn sẽ học nhanh". Bạn hỏi tiếp: "ba, sáu, mười hai tháng thành công là gì, bằng cách nào đo?" Manager đưa ra ba mốc: một tháng làm quen và sửa được lỗi nhỏ; sáu tháng tự trách một module; mười hai tháng phụ trách một phần thiết kế. Khi hỏi ưu tiên, manager nói "đừng quan tâm cái này, việc đó quan trọng hơn" mà không giải thích. Bạn hiểu rõ kỳ vọng nhưng cần hỏi lại thứ tự ưu tiên bằng văn bản sau vòng. Kết quả: nhận việc sau khi có mốc rõ, và không bị bất ngờ ở tháng thứ ba.
+> Senior tip: vòng manager là cả hai chiều. Nếu bạn chỉ bị hỏi và không được hỏi, bạn vẫn có thể hỏi; đó là quyền, và cũng là tín hiệu bạn tự quan tâm.`,
+  follow: [
+    'Nếu manager không có ví dụ cho kỳ vọng, bạn ghi nhận thế nào và hỏi tiếp điều gì?',
+    'Bạn dùng khung STAR để trả lời câu hỏi về lỗi của mình thế nào mà không đổ lỗi người khác?',
+    'Bạn chuẩn bị gì để chứng minh bạn sẵn sàng nhận lộ trình lên cấp ở vòng này?'
+  ],
+  tags: ['manager', 'questions-to-ask', 'expectations', 'feedback', 'behavioral']
+},
+{
+  id: 'behavioral-138',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Vòng cuối (final round) thường có nhiều người: owner, trưởng nhóm hoặc chuyên gia khác. Câu hỏi ở đây để kiểm tra sự phù hợp dài hạn và hiểu những gì các vòng trước chưa nói rõ. Bạn nên hỏi gì, và câu trả lời của họ nói gì?',
+  a: `**Tóm tắt:** Vòng cuối là lúc các bên khác nhau cùng đánh giá và bạn cùng họ hiểu bức tranh dài hạn. Hỏi về khía cạnh chưa kiểm tra, thành công mười hai tháng, khó khăn lớn nhất, người phụ trách cuối cùng, thời gian quyết định và khả năng thay đổi kế hoạch. Câu hỏi nên ngắn, có mục đích, và mỗi câu phải dùng được để so sánh với các vòng khác.
+### Cần hỏi gì và vì sao
+- **Khía cạnh chưa kiểm tra:** vòng này đánh giá gì khác.
+- **Thành công mười hai tháng:** tiêu chí và cách đo.
+- **Khó khăn:** vấn đề lớn nhất và vai trò của bạn.
+- **Trách nhiệm:** ai làm việc với bạn mỗi ngày, ai phê duyệt cuối.
+- **Thời gian:** mấy ngày, ai ký, nên chuẩn bị gì.
+- **Độ ổn định:** kế hoạch sáu tháng có thể thay đổi thế nào.
+- **Cửa sổ:** bạn còn gì muốn hỏi trước khi quyết.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Trong vòng này, anh/chị đánh giá tôi ở khía cạnh nào mà các vòng trước chưa kiểm tra?
+- Anh: In this round, what aspect of me are you evaluating that earlier rounds did not cover?
+- Việt: Điều gì làm cho một người ở vị trí này thành công sau mười hai tháng, và điều gì làm cho tôi không phù hợp?
+- Anh: What makes someone successful in this role after 12 months, and what would make me a poor fit?
+- Việt: Công ty đang gặp khó khăn gì lớn nhất, và vai trò này giúp giải quyết khó khăn nào?
+- Anh: What is the company's biggest difficulty right now, and how would this role help with it?
+- Việt: Nếu tôi nhận, tôi làm việc với ai mỗi ngày, và ai là người phụ trách cuối cùng?
+- Anh: If I join, who will I work with daily, and who is ultimately responsible for my work?
+- Việt: Quyết định tuyển dụng này mấy ngày, và ai sẽ phê duyệt? Tôi nên chuẩn bị gì trước ngày đó?
+- Anh: How many days until this hiring decision, and who approves it? What should I prepare before then?
+- Việt: Nếu công ty thay đổi kế hoạch trong sáu tháng, vai trò này có thể thay đổi thế nào?
+- Anh: If the company changes direction in six months, what could change about this role?
+- Việt: Bạn muốn tôi hỏi gì khác để hiểu rõ hơn về công việc hoặc công ty trước khi quyết?
+- Anh: Is there anything else you want me to ask to understand the role or company better before deciding?
+### Điều câu trả lời của họ tiết lộ
+- Nêu khía cạnh chưa kiểm tra thì vòng cuối có mục đích; lặp lại câu trước thì có thể chỉ để xác nhận.
+- Thành công mười hai tháng và điều gì làm bạn không phù hợp thì họ đang so sánh với tiêu chí, bạn có thể sửa chỗ cần.
+- Khó khăn lớn nhất và vai trò giải quyết thì vị trí có ý nghĩa; "không có khó khăn" thì không có vấn đề để giải hoặc không minh bạch.
+- Người phụ trách cuối cùng thì trách nhiệm rõ; "tất cả cùng chịu" thì dễ mơ hồ.
+- Thời gian và người phê duyệt cho biết tiến độ; không rõ thì có thể chờ đợi dài, hãy tính thời gian chờ.
+- Thay đổi sáu tháng cho thấy thái độ linh hoạt; "sẽ không bao giờ đổi" thì không thực tế.
+- Câu hỏi mở cuối cho thấy mức độ quan tâm; họ vội đóng thì có thể chưa muốn tuyển hoặc đang áp lực.
+### Cờ đỏ trong câu trả lời của họ
+- Chỉ nói lời khen chung, không nêu tiêu chí hay khó khăn.
+- Không ai trả lời câu "khó khăn gì lớn nhất".
+- Thời gian quyết định mơ hồ và không ai nói tên người phê duyệt.
+- Yêu cầu làm thêm bài test mà không giải thích mục đích.
+- Vòng cuối kéo dài nhiều tuần không cập nhật.
+- Hứa "chắc chắn nhận" mà không nêu điều kiện.
+### Cách mở lời và câu trả lời mẫu
+Mở: "Tôi có hai câu để hiểu dài hạn hơn". Chọn: "Trong vòng này, anh/chị đánh giá tôi ở khía cạnh nào chưa kiểm tra?" và "Điều gì làm cho một người thành công sau mười hai tháng?". Nếu họ trả lời chung, hỏi "Có thể cho ví dụ gần nhất không?". Trước khi kết thúc, chốt lại: "Tôi hiểu là ... và sẽ chuẩn bị gì". Đừng nâng đúp câu đã được hỏi ở vòng trước; nếu vẫn cần hỏi, giải thích vì sao.
+### Ví dụ đời thực
+Một bạn ứng viên năm năm vào vòng cuối với ba người: founder, trưởng nhóm, và chuyên gia quy trình. Founder nói công ty đang tăng trưởng nhưng đội nhỏ; trưởng nhóm nêu vấn đề phối hợp giữa hai nhóm; chuyên gia quy trình hỏi cách bạn xử lý khi yêu cầu thay đổi giữa chừng. Bạn hỏi: "Ai phê duyệt cuối và mấy ngày nữa có kết quả?" Họ trả lời rõ: một tuần, founder ký. Bạn nhận ra vòng cuối chủ yếu kiểm tra phối hợp và thái độ, không phải kỹ thuật mới. Kết quả: bạn chuẩn bị cho buổi họp với founder về mục tiêu sáu tháng thay vì lặp lại bài tập thuật toán.
+> Senior tip: vòng cuối thường là nơi các bên so sánh bạn với người khác trong cùng vai trò. Hỏi tiêu chí và khó khăn giúp bạn biết mình đang cạnh tranh gì, và giúp bạn nói đúng trọng tâm thay vì lan man.`,
+  follow: [
+    'Nếu vòng cuối có nhiều người, bạn chuẩn bị câu hỏi nào cho từng vai trò để không hỏi trùng?',
+    'Bạn xử lý thế nào nếu người cuối vòng nói "chúng tôi sẽ xem lại" mà không có mốc thời gian?',
+    'Bạn dùng câu trả lời vòng cuối để so sánh với công ty khác ra sao?'
+  ],
+  tags: ['final-round', 'questions-to-ask', 'decision-process', 'leadership', 'behavioral']
+},
+{
+  id: 'behavioral-139',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Vòng với công ty làm việc từ xa (remote hoặc hybrid): bạn cần biết thật về khung giờ, hợp đồng, công cụ, chi phí và cách họ xử lý sự cố. Bạn nên hỏi gì, và câu trả lời của họ nói gì?',
+  a: `**Tóm tắt:** Làm xa không chỉ là "ở nhà". Cần biết khung giờ và múi giờ, hợp đồng trực tiếp hay qua EOR (Employer of Record — công ty trung gian ký hợp đồng và trả lương hộ bạn), công cụ, nơi lưu việc, chi phí thiết bị, cách đánh giá hiệu suất, và nghỉ ốm. Hỏi bằng số liệu và quy trình, không hỏi "công ty có thân thiện không".
+### Cần hỏi gì và vì sao
+- **Khung giờ:** core hours (khung giờ bắt buộc online), múi giờ chuẩn, độ linh hoạt.
+- **Hợp đồng:** công ty trực tiếp hay EOR, lương, thuế, bảo hiểm.
+- **Công cụ và giao tiếp:** công cụ chính, quy tắc họp/chat/tài liệu, nơi lưu việc.
+- **Sự cố ngoài giờ:** quy trình, người duyệt, bù công.
+- **Chi phí:** thiết bị, internet, điện thoại, không gian làm.
+- **Đánh giá:** kết quả công việc, mục tiêu, hay thời gian online.
+- **Nghỉ:** ngày phép, nghỉ ốm, lễ, nghỉ dài.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Khung giờ làm việc là gì: có khung bắt buộc, tôi tự sắp phần còn lại, và múi giờ nào là chuẩn?
+- Anh: What are the working hours: is there a required core window, I schedule the rest, and which time zone is the reference?
+- Việt: Hợp đồng của tôi do công ty trực tiếp ký hay qua EOR, và lương/thuế/bảo hiểm xử lý thế nào?
+- Anh: Will my contract be with the company directly or through an employer of record (EOR), and how are salary, tax, and social insurance handled?
+- Việt: Công cụ chính thức là gì cho việc, và quy tắc giao tiếp: họp, chat, hay tài liệu? Tôi được viết nhiều nhất ở đâu?
+- Anh: What are the official tools for work, and what are the communication rules — meetings, chat, or documents? Where should most of my work live?
+- Việt: Nếu tôi cần sự cố hoặc cần giúp ngoài giờ, quy trình và người duyệt thế nào?
+- Anh: If I need help during an incident or outside hours, what is the process and who approves it?
+- Việt: Chi phí thiết bị, internet, điện thoại và không gian làm được công ty trả phần nào, và tôi có tự mua không?
+- Anh: What does the company cover for equipment, internet, phone, and a home workspace, and can I buy my own?
+- Việt: Cách đánh giá hiệu suất khi làm xa: kết quả công việc, thời gian online, hay mục tiêu? Có kỳ vọng họp online định kỳ không?
+- Anh: How is performance measured when working remotely — output, online time, or goals? Are there regular online meetings I am expected to attend?
+- Việt: Nếu tôi ốm hoặc cần nghỉ dài, quy trình và ngày phép thế nào? Nghỉ lễ hoặc ngày phép riêng không?
+- Anh: If I am sick or need extended leave, what is the process and how many days off are there? Are there public holidays or separate leave days?
+### Điều câu trả lời của họ tiết lộ
+- Khung giờ và múi giờ rõ thì có giao tiếp thật; "làm theo giờ địa phương" nhưng team ở múi giờ khác có thể phải online bốn giờ mỗi ngày.
+- Hợp đồng trực tiếp hay EOR quyết định quyền lợi, thuế và bảo hiểm; EOR thường có chi phí và thời gian chậm hơn nhưng vẫn hợp pháp. Không rõ thì rủi ro.
+- Công cụ và nơi lưu việc cho thấy văn hoá tài liệu trước hay chat trước; chat-only dễ mất thông tin.
+- Sự cố ngoài giờ có quy trình và người duyệt thì bạn không tự chịu rủi ro; không có thì bạn tự lo.
+- Chi phí thiết bị có định mức thì công ty trả phần nhất định; "tự lo" mà không có mức thì bạn trả.
+- Đánh giá bằng kết quả công việc hay mục tiêu thì công bằng với người xa; nếu chỉ đo thời gian online thì người xa bị thiệt.
+- Ngày phép và nghỉ ốm rõ thì có quyền lợi cụ thể; "phải xin nhiều" thì văn hoá kìm nén.
+### Cờ đỏ trong câu trả lời của họ
+- Không nêu múi giờ hoặc khung giờ bắt buộc.
+- Hợp đồng "sẽ làm sau" hoặc không nói rõ ai trả lương và đóng bảo hiểm.
+- Quá nhiều công cụ hoặc nhiều công cụ khác nhau cho cùng một việc.
+- Không có ai duyệt sự cố ngoài giờ, hoặc "ai cũng được tự quyết".
+- Chi phí "tùy nhu cầu" mà không có mức hoặc định mức.
+- Đánh giá hiệu suất bằng thời gian online.
+- Ngày phép kèm "nghỉ ốm phải xin" mà không có quy trình rõ.
+### Cách mở lời và câu trả lời mẫu
+Mở: "Tôi muốn hỏi ba câu để hiểu cách công ty làm việc xa". Chọn: "Khung giờ bắt buộc và múi giờ chuẩn là gì?", "Hợp đồng của tôi do công ty trực tiếp ký hay qua EOR?", "Công cụ chính và nơi lưu việc là gì?". Nếu họ nói "tùy hoàn cảnh", xin một ví dụ hoặc một biểu mẫu. Khi nói về chi phí, hỏi có định mức hay không; khi nói về nghỉ, hỏi ngày phép và nghỉ ốm riêng. Ghi lại câu trả lời vào email sau vòng để hai bên cùng nhớ.
+### Ví dụ đời thực
+Một bạn ứng viên bốn năm nhận việc làm xa cho một công ty sản phẩm. Công ty nói "làm từ xa, tự sắp xếp". Bạn hỏi thêm: khung giờ bắt buộc, múi giờ chuẩn, và chi phí internet. Họ trả lời có hai giờ core theo múi giờ UTC, chi phí internet có định mức, và hợp đồng do công ty trực tiếp ký. Bạn nhận việc sau khi biết mình phải online hai giờ mỗi ngày và chi phí được đền. Kết quả: không bất ngờ ở tháng đầu, và hiệu suất ổn định vì có khung giờ chung.
+> Senior tip: công việc xa chỉ bền nếu có quy trình, không chỉ ý định. Nếu câu trả lời về khung giờ, hợp đồng, chi phí hay nghỉ ốm mơ hồ, hãy hỏi bằng email trước khi nhận; đó là bảo vệ chính bạn, không phải việc khó tính.`,
+  follow: [
+    'Nếu công ty không có định mức chi phí, bạn đàm phán thế nào để có con số rõ?',
+    'Bạn kiểm tra gì để biết công ty làm việc xa thật sự, không chỉ quảng cáo "remote"?',
+    'Bạn chuẩn bị câu hỏi nào nếu vòng họp có cả quản lý và đồng nghiệp remote?'
+  ],
+  tags: ['remote', 'hybrid', 'questions-to-ask', 'contract', 'behavioral']
+},
+{
+  id: 'behavioral-140',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Vòng với ngân hàng hoặc fintech thường có bức tranh khác: quy định, đối soát, an toàn dữ liệu, hệ thống cũ và tốc độ ra quyết định. Bạn nên hỏi gì để hiểu công việc và điều kiện, và câu trả lời của họ nói gì?',
+  a: `**Tóm tắt:** Ngân hàng và fintech khác phần nào ở chỗ phải thừa nhận quy định, kiểm soát và số liệu chính xác. Hỏi về phạm vi và người phê duyệt, hệ thống đang dùng, kiểm soát nội bộ, đối soát, ca trực, dữ liệu và tài liệu, quy trình báo cáo an toàn, và lộ trình. Câu trả lời cho biết công ty vận hành có kỷ luật hay chỉ nói lời.
+### Cần hỏi gì và vì sao
+- **Phạm vi:** bạn làm phần nào, ai phê duyệt thay đổi, quy trình phát hành.
+- **Hệ thống:** ngân hàng lõi (core banking — hệ thống lõi quản lý tài khoản, sao kê, chuyển tiền), ứng dụng di động, cổng thanh toán.
+- **Kiểm soát:** an toàn dữ liệu, quyền truy cập, nhật ký (log), kiểm toán.
+- **Đối soát:** so sánh hai nguồn số liệu, ví dụ sao kê ngân hàng với sổ nội bộ, để tìm chỗ lệch.
+- **Khối lượng:** hạn chót, ca trực, tần suất.
+- **Dữ liệu và tài liệu:** có đủ để bắt đầu hay phải xây lại.
+- **An toàn:** phát hiện sai dữ liệu hoặc sai quyền truy cập thì báo cáo ra sao.
+- **Lộ trình:** cộng sự kỹ thuật, chứng chỉ, đào tạo quy định.
+### 14 câu hỏi mẫu (7 tiếng Việt, 7 tiếng Anh)
+- Việt: Với vị trí này, tôi sẽ phụ trách phần nào, ai phê duyệt thay đổi, và quy trình thay đổi sản phẩm thế nào?
+- Anh: What will I own in this role, who approves changes, and what is the release or change process?
+- Việt: Hệ thống chính đang dùng gì: ngân hàng lõi, ứng dụng di động, cổng thanh toán, và phần nào tôi làm trực tiếp?
+- Anh: Which systems are in play today — core banking, mobile app, payment gateway — and which part will I work on directly?
+- Việt: Quy định và kiểm soát nội bộ nào áp dụng cho vai trò này: an toàn dữ liệu, quyền truy cập, nhật ký, hay kiểm toán?
+- Anh: What internal controls and regulations apply to this role — data security, access, logging, or audit?
+- Việt: Công việc có tính chất đối soát, hạn chót, hay ca trực không? Tần suất và áp lực thế nào?
+- Anh: Does the work include reconciliation, deadlines, or shift or on-call coverage? What is the frequency and pressure?
+- Việt: Số liệu và hệ thống hiện tại: team có tài liệu, API, hay dữ liệu đủ để làm ngay, hay phải xây lại?
+- Anh: What do the data, APIs, and documentation look like — can I start with what exists, or must things be rebuilt?
+- Việt: Khi phát hiện vấn đề an toàn như dữ liệu sai hoặc truy cập sai, quy trình báo cáo và ai được quyết định là gì?
+- Anh: When I find a security issue, such as wrong data or wrong access, what is the reporting process, and who decides what to do?
+- Việt: Vị trí này có lộ trình và cộng sự kỹ thuật thế nào, và công ty hỗ trợ học chứng chỉ hoặc quy định ra sao?
+- Anh: What is the growth path and technical support around me, and does the company help with certifications or regulatory training?
+### Điều câu trả lời của họ tiết lộ
+- Phạm vi và người phê duyệt rõ thì quy trình thay đổi có kỷ luật; "tùy bạn" trong ngân hàng có thể nghĩa là chưa hiểu quy định, rủi ro cao.
+- Nêu được hệ thống và phần bạn làm trực tiếp thì bạn biết mình làm gì; không rõ ai phụ trách cổng thanh toán thì giao thông mơ hồ.
+- Kiểm soát, nhật ký và kiểm toán có câu trả lời cụ thể thì môi trường có kỷ luật; không nói gì thì có thể chưa chấp nhận được yêu cầu kiểm toán hoặc chưa hiểu.
+- Đối soát và ca trực có tần suất thì áp lực thật; "không ca trực" cho hệ thống hai mươi bốn giờ thì không nhất quán.
+- Dữ liệu, API và tài liệu đủ để bắt đầu thì bạn đi nhanh; phải xây lại thì kỳ vọng và thời gian khác.
+- Có quy trình báo cáo an toàn và người quyết định thì bạn không bị dồn; "bạn tự xử lý" thì thiếu quy trình.
+- Lộ trình và hỗ trợ chứng chỉ, đào tạo quy định thì có cam kết phát triển; "tự tìm" thì có thể vẫn ổn nhưng không có hỗ trợ.
+### Cờ đỏ trong câu trả lời của họ
+- Không nêu hệ thống hoặc ai phê duyệt thay đổi.
+- Không có quy trình báo cáo vấn đề an toàn.
+- Đối soát là ca đêm nhưng không nói tần suất hay bù công.
+- Yêu cầu bạn ký điều khoản mà không giải thích.
+- Nói "ngân hàng rất chậm" như lời hứa hẹn nhưng không có ví dụ.
+- Vòng lặp nhiều vòng mà không ai nêu tiêu chí tuyển.
+### Cách mở lời và câu trả lời mẫu
+Mở: "Tôi muốn hiểu quy trình và điều kiện của vị trí này". Chọn: "Tôi phụ trách phần nào và ai phê duyệt thay đổi?", "Hệ thống chính đang dùng và phần nào tôi làm trực tiếp?", "Khi phát hiện vấn đề an toàn, quy trình báo cáo và ai quyết định?". Nếu họ trả lời chung, hỏi "Anh/chị có thể cho ví dụ gần nhất không?". Khi hỏi về đối soát hoặc ca trực, hỏi tần suất và bù công; khi hỏi lộ trình, hỏi điều kiện và người quyết định. Ghi lại câu trả lời vào email sau vòng để đối chiếu.
+### Ví dụ đời thực
+Một bạn ứng viên bốn năm vào vòng với một ngân hàng nhỏ. Vị trí hỗ trợ vận hành và tích hợp. Người phỏng vấn nêu hệ thống lõi, ứng dụng di động và cổng thanh toán, nói bạn phụ trách tích hợp phần đọc số dư và báo cáo. Khi hỏi về kiểm soát, họ nói có quy trình truy cập và nhật ký; khi hỏi về đối soát, họ nói việc đó làm bằng ca ngày, không có ca đêm. Bạn hỏi thêm quy trình báo cáo khi phát hiện số liệu sai, và người trả lời chỉ định một đầu mối. Bạn nhận việc sau khi hiểu rõ phạm vi và ca trực, và biết phần an toàn không phải việc tự xoay xở.
+> Senior tip: ở ngân hàng, câu hỏi về quy trình không phải làm bạn khó tính mà là cách thể hiện bạn hiểu trách nhiệm. Hỏi về kiểm soát, đối soát và báo cáo an toàn sớm giúp bạn tránh việc làm đúng nhưng sai quy trình.`,
+  follow: [
+    'Nếu ngân hàng không nêu được ai phê duyệt thay đổi, bạn hỏi tiếp để có đầu mối rõ?',
+    'Bạn phân biệt đối soát nội bộ với kiểm toán bên ngoài thế nào, và hỏi câu nào cho đúng?',
+    'Bạn chuẩn bị gì để giải thích quy trình cho người chưa làm ngân hàng trong vòng này?'
+  ],
+  tags: ['banking', 'fintech', 'questions-to-ask', 'compliance', 'behavioral']
+},
 );
