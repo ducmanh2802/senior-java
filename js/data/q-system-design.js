@@ -280,7 +280,7 @@ Ngoài 429, nên trả thêm thời gian chờ và hướng dẫn. Client tốt 
   topic: 'design',
   level: 'lead',
   refs: [
-    { type: 'doc', title: 'Redis: Scripting with Lua', url: 'https://redis.io/docs/latest/develop/interact/programmability/eval-intro/' },
+    { type: 'doc', title: 'Redis: Scripting with Lua', url: 'https://redis.io/docs/latest/develop/programmability/eval-intro/' },
   ],
   q: 'Thiết kế hệ thống flash sale: 100.000 request trong 1 giây cho 1.000 sản phẩm, mỗi người chỉ mua 1, tuyệt đối không oversell. Trình bày cả luồng và cách xử lý sự cố.',
   a: `**Tóm tắt:** Flash sale là bài toán **tranh chấp tài nguyên hữu hạn dưới tải cực lớn**. Nguyên tắc: chặn và quyết định càng sớm càng tốt, trừ kho bằng thao tác **nguyên tử có điều kiện**, tạo đơn bất đồng bộ, và luôn có tầng DB làm chốt chặn cuối cùng chống oversell.
@@ -14834,6 +14834,8 @@ Bucket 10 PB, object trung bình 1MB. Metadata DB 10 tỷ row. EC 10+4 cho cold 
 ### Trả lời mẫu khi phỏng vấn
 S3-style: tách metadata và data service. Metadata DB phân tán, data node lưu blob immutable. Dữ liệu bền qua EC (cold) hoặc replication 3x (hot). Multipart upload cho object lớn với resume. Versioning với delete marker. GC định kỳ xóa orphan shard. Pitfall: metadata hot spot, EC rebuild I/O, versioning storage blowup, consistency (read-after-write). So sánh EC vs replication theo chi phí/độ bền/latency.
 
+Tôi sẽ bắt đầu bằng việc hiểu workload: hot data thì replication 3x vì đọc nhanh và chi phí chấp nhận được, cold data thì EC 10+4 để tiết kiệm khoảng 53% storage. Metadata dùng Cassandra hoặc DynamoDB với cache trước để tránh hot spot trên key phổ biến. Multipart upload chia object lớn thành part 5MB-5GB, upload song song, complete assemble atomic, abort xóa part tạm. Versioning tạo version id mỗi ghi, DELETE tạo delete marker, GET mặc định trả version mới nhất. GC chạy nightly scan metadata, xóa shard không còn reference, phải idempotent và không block read. Nếu scale hơn, thêm read replica cho metadata và shard theo bucket.
+
 > Senior tip: Immutable object + versioning đơn giản hóa consistency; EC tiết kiệm chi phí nhưng rebuild là hidden cost.
 `,
   follow: ['Read-after-write consistency trong S3 đạt được thế nào?', 'Làm sao xử lý hot key (một object đọc rất nhiều)?', 'EC rebuild khi node chết tốn bao nhiêu I/O?'],
@@ -14870,6 +14872,8 @@ Hệ thống 1000 service, 10M series. Prometheus scrape 15s interval, retention
 
 ### Trả lời mẫu khi phỏng vấn
 Metrics system: thu thập qua pull (Prometheus) hoặc push (OTLP). TSDB lưu time-series với nén delta-of-delta/XOR, downsampling và retention tier. Cardinality explosion tránh bằng không dùng high-cardinality label và đặt limit. Alerting: PromQL rule + for duration, Alertmanager group/dedup/inhibit/silence. Pitfall: cardinality blowup, alert fatigue, scrape timeout, clock skew. Trade-off pull vs push theo lifecycle và firewall.
+
+Tôi sẽ chọn pull Prometheus nếu target lâu đời và cần phát hiện mục tiêu chết qua scrape fail; push OTLP cho job ngắn sống và tường tường firewall. TSDB nén delta-of-delta cho timestamp và XOR cho giá trị, downsampling thô 15 ngày rồi aggregate 5m/1h/1d, retention tier chuyển data cũ sang object storage. Cardinality là mối nguy lớn nhất: không để user_id hay request_id thành label, đặt limit 100k series/metric và alert khi vượt. Alert dùng PromQL với for duration để tránh báo tiếng ồn, Alertmanager nhóm theo cluster/service, deduplicate cùng fingerprint, inhibit khi node cha down, silence trong bảo trì. Trade-off: pull dễ quản lý target nhưng cần service discovery, push phù hợp batch nhưng collector phải scale và mất metric nếu collector chết.
 
 > Senior tip: Cardinality là kẻ thù số 1 của Prometheus; một label user_id có thể làm OOM cluster trong vài phút.
 `,
@@ -15342,6 +15346,8 @@ Hệ thống 50 phòng khám, 200 reschedule/ngày. **Triệu chứng:** trướ
 ### Trả lời mẫu khi phỏng vấn
 Reschedule tôi thiết kế như transaction hai bước với hold mới trước: bệnh nhân chọn slot mới, server pessimistic lock row slot, insert slot_hold với expires_at 5 phút và idempotency key theo appointmentId+newSlotId. Nếu hold thành công thì update appointment sang slot mới và expire hold cũ; nếu fail thì giữ nguyên appointment cũ, trả lỗi. Idempotency key đảm bảo retry an toàn. Lock slot theo thứ tự id tăng dần tránh deadlock. Worker expiry quét hold hết hạn mỗi 30 giây để release slot, nhưng reschedule hold hết hạn không ảnh hưởng appointment gốc. Cách này đảm bảo không mất slot và không double booking; throughput đủ cho 200 reschedule/ngày với p99 120ms. Nếu scale lớn hơn, chuyển sang optimistic lock với retry client.
 
+Tôi sẽ bật expires_at ngắn (5 phút) để hold không bị lãng mãi, và có worker expiry chạy liên tục quét slot_hold hết hạn. Nếu worker down, slot bị khóa tạm nhưng appointment gốc vẫn an toàn vì reschedule không release slot cũ cho đến khi hold mới thành công. Với nhiều bệnh nhân cùng đụng một slot, pessimistic lock serialize nhưng contention cao; có thể đổi sang optimistic lock với version column và client retry để cải thiện throughput.
+
 > Senior tip: Luôn hold mới trước, release cũ sau. Đây là nguyên tắc compensation cơ bản: không bao giờ giải phóng tài nguyên cũ trước khi chắc chắn tài nguyên mới đã được giữ.
 `,
   follow: [
@@ -15382,6 +15388,8 @@ Import 500k bệnh nhân từ Excel của bảo hiểm. **Triệu chứng:** job
 
 ### Trả lời mẫu khi phỏng vấn
 Import 500k dòng tôi thiết kế với streaming parse và checkpoint. Dùng POI đọc streaming (SAX), không load workbook vào RAM. Chia thành chunk 1000 rows, mỗi chunk bulk insert vào staging table với PK (job_id, row_number) để idempotent. Sau mỗi chunk commit, update import_job.last_row. Nếu crash, restart từ checkpoint, skip rows đã xử lý. Validation per row ghi lỗi vào import_error nhưng không dừng job. Cách này resume nhanh, không duplicate, throughput ~1000 rows/giây trên DB bình thường. Pitfall: POI memory leak nếu không close workbook, và dependency giữa rows cần xử lý sau import. Tôi từng xử lý crash ở 320k row, restart 8 phút, 0 duplicate.
+
+Tôi sẽ chọn chunk 1000 rows làm điểm cân bằng: chunk quá lớn thì restart lâu, chunk quá nhỏ thì overhead DB cao. Với row có dependency (row N phụ thuộc row M), import phẳng rồi resolve FK sau thay vì chặn chunk boundary. Nếu crash giữa chunk, idempotency PK đảm bảo re-process chunk không tạo duplicate. Job status cuối cùng là PARTIAL_SUCCESS nếu có dòng lỗi, và trả báo lỗi kèm row_number để doanh nghiệp xử lý lại.
 
 > Senior tip: Checkpoint granularity là trade-off: chunk quá lớn → restart lâu; chunk quá nhỏ → overhead. 1000 rows là điểm cân bằng tối ưu cho hầu hết workload; đo thực tế để điều chỉnh.
 `,
@@ -15424,6 +15432,8 @@ Hệ thống e-commerce 10k đơn/ngày, xuất hoá đơn cho thuế. **Triệu
 
 ### Trả lời mẫu khi phỏng vấn
 Xuất hoá đơn điện tử tôi thiết kế outbox + saga. Tạo invoice PENDING trong cùng transaction với đơn hàng. Worker ký số async qua HSM, status SIGNED. Gửi thuế qua queue với retry exponential backoff + jitter; 4xx không retry, 5xx/timeout retry. Lưu correlation_id để detect duplicate và reconciliation. Reconciliation job mỗi 15 phút query thuế cho invoice stuck > 10 phút, so sánh status, alert mismatch. Pitfall: double submit khi retry, clock skew ký số, HSM bottleneck. Tôi từng gặp 0.5% invoice stuck do response timeout, reconciliation phát hiện và recover 48/50. Cách này đảm bảo không mất hoá đơn và đối soát tự động.
+
+Tôi sẽ dùng server time cho timestamp ký số, không phải client time, tránh thuế reject do đồng hồ lệch quá 5 phút. HSM là CPU-intensive nên tách worker signing riêng và pool kết nối. Nếu API thuế rate limit, thêm circuit breaker và throttling theo đối tác. 4xx (lỗi validation) không retry vì gửi lại cũng bị từ chối, chỉ retry 5xx/timeout với backoff hàm mũ cộng jitter. Correlation_id lưu cả request và response để detect double submit khi retry.
 
 > Senior tip: Outbox pattern là bắt buộc khi cần consistency giữa DB local và external system. Không bao giờ publish event trực tiếp trong transaction; luôn ghi outbox cùng transaction rồi worker xử lý async.
 `,
@@ -15625,7 +15635,9 @@ Gateway -> App: snapshot Redis rồi delta tiếp
 Một công ty chứng khoán 1 triệu user online giờ mở cửa. **Triệu chứng:** lúc 9:00 bảng giá đứng hình 5–10 giây, app báo "mất kết nối" hàng loạt. **Điều tra:** 10 mã VN30 chiếm khoảng 60% lượt xem nên tập trung vào vài gateway; hàng đợi theo connection không giới hạn khiến RAM gateway đội lên, GC (dọn bộ nhớ Java) dừng lâu làm gián đoạn mọi socket trên node. **Xử lý:** tách mã nóng theo cụm riêng có nhiều gateway hơn, bật conflation 250 ms, hàng đợi mỗi connection tối đa 200 frame kèm thay thế tick cũ, và chuyển payload sang format gọn. **Kết quả:** độ trễ bảng giá p99 về dưới 300 ms lúc mở cửa, không còn đợt rớt kết nối hàng loạt.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em chia hệ thống thành ba tầng tách bạch: thu tick vào Kafka theo partition mã, conflation cửa sổ 250 mili giây, và fan-out tại gateway. Điểm mấu chốt em tính là egress: 1 triệu user, mỗi người xem khoảng 15 mã, nếu phát mọi tick sẽ là hàng chục triệu bản tin mỗi giây, không thể chịu nổi; conflation giảm xuống khoảng 8 triệu bản tin mỗi giây ở đỉnh, tương đương gần 8 gigabit mỗi giây, cần khoảng 30 gateway giữ 50 nghìn kết nối mỗi cái. Gateway chỉ consumer partition của các mã được gán, registry mã tới connection nằm trong RAM, hàng đợi bị giới hạn và tick cũ được thay bằng tick mới cho client chậm. Reconnect thì client gửi lastSeq, server trả snapshot từ Redis rồi nối delta tiếp. Mã nóng VN30 em tách cụm riêng vì chúng chiếm phần lớn lượt xem."
+"Em chia hệ thống thành ba tầng tách bạch: thu tick vào Kafka theo partition mã, conflation cửa sổ 250 mili giây, và fan-out tại gateway. Điểm mấu chốt em tính là egress: 1 triệu user, mỗi người xem khoảng 15 mã, nếu phát mọi tick sẽ là hàng chục triệu bản tin mỗi giây, không thể chịu nổi; conflation giảm xuống khoảng 8 triệu bản tin mỗi giây ở đỉnh, tương đương gần 8 gigabit mỗi giây, cần khoảng 30 gateway giữ 50 nghìn kết nối mỗi cái. Gateway chỉ consumer partition của các mã được gán, registry mã tới connection nằm trong RAM, hàng đợi bị giới hạn và tick cũ được thay bằng tick mới cho client chậm. Reconnect thì client gửi lastSeq, server trả snapshot từ Redis rồi nối delta tiếp. Mã nóng VN30 em tách cụm riêng vì chúng chiếm phần lớn lượt xem.
+
+Tôi sẽ bật SSE cho bảng giá thuần vì đơn giản và qua HTTP dễ dàng, WebSocket chỉ khi cần subscribe động trên kết nối đó. Payload đổi sang protobuf cắt khoảng hai phần ba băng thông, giúp egress dưới ngưỡng mạng Gateway có thể chịu được."
 
 > Senior tip: Khi được hỏi "1 triệu user", đừng vội nói đến Kafka — hãy tính số bản tin đẩy xuống client trước. Con số đó quyết định phải conflation thế nào, payload nhỏ bao nhiêu và cần bao nhiêu gateway; Kafka thu tick thường là phần dễ nhất trong bài.`,
   follow: [
