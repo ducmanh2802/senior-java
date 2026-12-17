@@ -1,6 +1,6 @@
 # T3888R — Fact-check nội dung mới của T3888
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-soft.js`
 
@@ -19,3 +19,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - Không có lỗi markup (không backtick, không `${` trong template literal), không kỹ thuật Java/Spring sai (nội dung behaviorial về hỏi người phỏng vấn, không mấu API). validate.js → OK, check-owned: OK.
 
 Status: DONE
+- 2026-12-17T14:44 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
