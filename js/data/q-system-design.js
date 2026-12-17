@@ -1470,7 +1470,7 @@ public class OrderService {
 ~~~
 - Gọi {{this.sendEvent()}} bên trong cùng class là **self-invocation**: không qua proxy, nên {{REQUIRES_NEW}} không có tác dụng. Đây là bug production rất phổ biến.
 - Cách sửa: tách sang bean khác, hoặc inject chính proxy (self-injection), hoặc dùng {{TransactionTemplate}} tường minh.
-- Spring Boot mặc định dùng **CGLIB** (proxy bằng subclass) nên class/method không được {{final}}; nếu implement interface có thể dùng JDK dynamic proxy. Cả hai đều không proxy được method {{private}}.
+- Spring dùng **JDK dynamic proxy** mặc định khi bean implement interface (chỉ proxy method public của interface); dùng **CGLIB** (tạo subclass) khi bean không có interface hoặc đã bật {{proxy-target-class=true}}. CGLIB yêu cầu class/method không được {{final}}. Cả hai đều không proxy được method {{private}}.
 
 ### Template Method
 {{JdbcTemplate}} cố định toàn bộ quy trình: lấy connection, tạo statement, xử lý exception, đóng tài nguyên. Bạn chỉ cung cấp phần thay đổi qua callback:
@@ -16348,7 +16348,7 @@ Chuỗi 50 phòng khám, trung bình 10 bác sĩ mỗi phòng, mỗi bác sĩ kh
   topic: 'design',
   level: 'lead',
   q: 'Nhập file Excel 500.000 dòng (lịch khám / danh mục dịch vụ y tế) mà không làm treo ứng dụng: API không bị timeout, theo dõi tiến độ được, và lỗi từng dòng không làm fail toàn bộ file. Bạn thiết kế thế nào?',
-  a: `**Tóm tắt:** Không đọc toàn bộ file vào RAM (trình duyệt DOM của Excel như Apache POI XSSF với 500.000 dòng có thể bỏ hàng trăm megabyte RAM → hết bộ nhớ) và không xử lý trong một request HTTP (load balancer thường cắt sau 30–60 giây). Đúng: nhận file → lưu object storage → tạo ImportJob → trả jobId ngay → worker đọc file dòng demi dòng (streaming reader), validate từng dòng, ghi DB theo lô 500–1.000, lưu lỗi theo dòng, cập nhật tiến độ, và cho phép nhập lại cùng file mà không tạo dữ liệu trùng.
+  a: `**Tóm tắt:** Không đọc toàn bộ file vào RAM (trình duyệt DOM của Excel như Apache POI XSSF với 500.000 dòng có thể bỏ hàng trăm megabyte RAM → hết bộ nhớ) và không xử lý trong một request HTTP (load balancer thường cắt sau 30–60 giây). Đúng: nhận file → lưu object storage → tạo ImportJob → trả jobId ngay → worker đọc file từng dòng (streaming reader), validate từng dòng, ghi DB theo lô 500–1.000, lưu lỗi theo dòng, cập nhật tiến độ, và cho phép nhập lại cùng file mà không tạo dữ liệu trùng.
 
 ### Cái gì → vì sao cần
 - **Streaming reader (event-model / SAX reader):** chỉ giữ một dòng trong RAM mỗi thời điểm, dùng ít hơn 10 MB, thay vì đọc toàn bộ workbook thành cây đối tượng (DOM) tốn hàng trăm MB. Thư viện phổ biến: Apache POI event model (XSSFReader + SAX), hoặc fastexcel (StreamingReader).
