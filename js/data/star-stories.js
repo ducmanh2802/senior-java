@@ -586,5 +586,80 @@
       "Nếu integration test chập chờn khiến developer thường xuyên rerun, bạn xử lý thế nào?"
     ],
     tags: ['CI/CD', 'GitLab CI', 'Testcontainers', 'Maven', 'release']
+  },
+  {
+    id: 'star-024',
+    theme: 'Sự cố production',
+    level: 'mid',
+    title: 'Sửa lỗi connection pool cạn làm API treo khi traffic tăng',
+    project: 'Hệ thống đặt chỗ khách sạn Java 17, Spring Boot 3, PostgreSQL, team ba developer, khoảng 500 đặt chỗ mỗi giờ',
+    situation: "Vào giờ cao điểm buổi thứ Năm, API đặt chỗ bắt đầu trả lỗi timeout. Tỉ lệ lỗi tăng lên 22%, p99 latency từ 400 ms lên hơn 20 giây. Phòng dịch vụ nhận gần 30 phản ánh trong 10 phút từ khách hàng chưa đặt được chỗ.",
+    task: "Tôi là developer trực sau ca, cần khôi phục dịch vụ nhanh nhất có thể và tìm nguyên nhân gốc để sự cố không tái diễn.",
+    action: "Tôi kiểm tra dashboard monitoring: CPU và memory bình thường, nhưng HikariCP connection pool có pending connections tăng vọt và active connections bằng max (10). Lấy thread dump thấy khoảng 60 thread đang chờ getConnection. Tìm ngược hàm @Transactional gọi API thanh toán đối tác chậm 15 giây bên trong transaction, nên mỗi request giữ connection trong suốt thời gian chờ. Để cầm máu, tôi bật feature flag tắt kiểm tra thanh toán cho đơn dưới 1 triệu đồng (đã được khách hàng chấp nhận từ trước) và rolling restart server. Sửa code: gọi API đối tác ngoài transaction, thêm timeout 3 giây và circuit breaker. Viết postmortem, thêm alert khi pending connection > 3 trong 5 phút.",
+    result: "Dịch vụ phục hồi sau 28 phút kể từ alert đầu tiên. Sau bản sửa, p99 trở về 420 ms; trong 3 tháng tiếp theo không còn sự cố cạn pool. Quy tắc 'không gọi HTTP bên trong transaction' được đưa vào checklist code review của team.",
+    spoken: "Vào giờ cao điểm buổi thứ Năm, API đặt chỗ khách sạn bắt đầu timeout hàng loạt. Tỉ lệ lỗi khoảng 22 phần trăm, p99 latency từ 400 mili giây lên hơn 20 giây. Phòng dịch vụ nhận gần 30 phản ánh trong 10 phút từ khách hàng chưa đặt được chỗ. Tôi là developer trực sau ca. Tôi kiểm tra dashboard thì CPU, memory đều ổn, nhưng connection pool HikariCP pending connections tăng vọt và active connections bằng giới hạn 10 trên 10. Thread dump cho thấy khoảng 60 thread đang chờ lấy connection. Tìm ngược lại một hàm @Transactional gọi API thanh toán đối tác chậm 15 giây bên trong transaction. Mỗi request giữ connection trong suốt thời gian chờ. Để cầm máu, tôi bật feature flag tắt kiểm tra thanh toán cho đơn dưới 1 triệu đồng, việc này khách hàng đã chấp nhận từ trước, rồi restart server lượt lượt. Dịch vụ hồi phục sau 28 phút. Sau đó tôi gọi API đối tác ra ngoài transaction, thêm timeout 3 giây và circuit breaker, thêm alert khi pending connection > 3 trong 5 phút. p99 về lại 420 mili giay và 3 tháng sau không lặp lại. Bài học lớn nhất là transaction phải ngắn và không bao giờ chờ mạng bên trong nó.",
+    spoken_en: "On a hotel booking API, the service started timing out during Thursday dinner rush. About 22 percent of requests failed, and p99 latency jumped from 400 milliseconds to over 20 seconds. The support desk received nearly 30 complaints in 10 minutes from customers who could not book a room. I was the on-call developer. I checked the monitoring dashboard: CPU and memory were fine, but the HikariCP connection pool had a growing number of pending connections, and active connections equaled the maximum of 10. A thread dump showed about 60 threads waiting for a connection. Tracing back, I found a method with @Transactional that called a partner's payment API inside the transaction. The partner was taking 15 seconds, so every request held a database connection the whole time. To stop the damage, I turned off the fraud check feature flag for orders under 1 million dong, which the customer had approved before, and did rolling restarts. The service recovered in 28 minutes. Then I moved the partner call outside the transaction, added a 3-second timeout and a circuit breaker, and added an alert on pending connections. p99 went back to 420 milliseconds, and it has not happened again. My main lesson: keep transactions short and never wait on the network inside them.",
+    adapt: [
+      "Thay hệ thống, traffic và con số theo trải nghiệm thật; giữ quy mô (đặt chỗ/giờ, team) đúng sự thật",
+      "Thay nguyên nhân gốc bằng nguyên nhân thật của sự cố bạn từng gặp (slow query, deadlock, memory leak, retry storm…)",
+      "Ghi rõ vai trò của bạn: nếu bạn chỉ hỗ trợ trực thì nói rõ phần nào chính bạn làm",
+      "Các con số (22%, 28 phút, p99) phải là số bạn nhớ được hoặc ước lượng hợp lý; interviewer sẽ hỏi bạn đo bằng gì"
+    ],
+    follow: [
+      "Vì sao không tăng maximum-pool-size lên cho nhanh?",
+      "Nếu không có feature flag sẵn thì bạn cầm máu bằng cách nào?",
+      "Postmortem của bạn gồm những mục gì, và ai theo dõi các action item?"
+    ],
+    tags: ['HikariCP', 'transaction', 'on-call', 'circuit breaker']
+  },
+  {
+    id: 'star-025',
+    theme: 'Deadline gấp',
+    level: 'mid',
+    title: 'Cắt scope để kịp deadline khi yêu cầu thay đổi giữa sprint',
+    project: 'Hệ thống quản lý tồn kho Java 17, Spring Boot 3, PostgreSQL, team 4 developer, sprint 2 tuần/lần',
+    situation: "Trong sprint thứ 3, khách hàng yêu cầu thêm báo cáo xuất tồn kèm phân quyền theo đơn vị và biểu đồ doanh thu. Đề xuất ban đầu gồm nhập Excel, dashboard realtime, phân quyền chi tiết và tích hợp đối soát chưa thể hoàn thành cùng lúc. Nếu giữ toàn bộ scope, kiểm thử end-to-end chỉ còn 2 ngày và rủi ro sai trạng thái đơn cao.",
+    task: "Tôi là developer phụ trách API tồn kho trong nhóm 4 người. Tôi cần giúp quản lý dự án và nghiệp vụ chọn phần đủ an toàn để go-live, thay vì tự ý bỏ yêu cầu hoặc hứa một ngày không thực tế.",
+    action: "Tôi lập danh sách user story còn lại, ước lượng theo ngày công của từng người và ghi phụ thuộc, đặc biệt là phần đối tác chưa có sandbox ổn định. Tôi cùng QA phân loại theo mức ảnh hưởng: ghi nhận tồn là bắt buộc, dashboard realtime có thể thay bằng báo cáo cập nhật mỗi 30 phút, import Excel và đối soát tự động có thể làm ở đợt sau nếu quy trình thủ công được xác nhận. Tôi trình bày hai phương án với số liệu: giữ đủ scope cần khoảng 16 ngày công và chỉ còn 2 ngày regression, còn MVP an toàn cần 9 ngày công và giữ được 7 ngày kiểm thử. Nghiệp vụ rõ phần hoãn, người xử lý thủ công, hạn mức đơn và tiêu chí rollback. Tôi ghi quyết định vào ticket, bật release flag cho dashboard mới, hoàn tất API lõi, thêm kiểm thử hợp đồng với payload đối tác đã thống nhất và diễn tập rollback trên staging. Mỗi ngày tôi cập nhật tiến độ cùng blocker thay vì chỉ báo phần trăm hoàn thành.",
+    result: "Nhóm go-live đúng lịch với API lõi và báo cáo định kỳ, hoàn tất 7 ngày regression thay vì 2 ngày dự kiến ban đầu. Không có lỗi phân quyền nghiêm trọng trong tuần đầu; import Excel được phát hành sau sprint khi sandbox ổn định, còn các bước đối soát thủ công được đóng bằng quy trình có người chịu trách nhiệm.",
+    spoken: "Trong sprint thứ 3, khách hàng yêu cầu thêm báo cáo xuất tồn kèm phân quyền theo đơn vị và biểu đồ doanh thu. Đề xuất ban đầu gồm nhập Excel, dashboard realtime, phân quyền chi tiết và đối soát chưa thể hoàn thành cùng lúc. Nếu giữ toàn bộ scope, kiểm thử end-to-end chỉ còn 2 ngày và rủi ro sai trạng thái đơn cao. Tôi phụ trách API tồn kho và không muốn tự ý bỏ yêu cầu. Tôi cùng QA liệt kê phần còn lại, ước lượng ngày công và phụ thuộc. Ghi nhận tồn là phần bắt buộc. Dashboard có thể cập nhật mỗi 30 phút; import và đối soát tự động có thể để sau nếu nghiệp vụ chấp nhận xử lý thủ công. Tôi đưa ra hai phương án: giữ tất cả cần khoảng 16 ngày công, chỉ còn 2 ngày regression; làm MVP cần 9 ngày và giữ được bảy ngày kiểm thử. Nghiệp vụ đồng ý phạm vi hoãn, người phụ trách thao tác thủ công, giới hạn đơn và điều kiện rollback. Tôi ghi quyết định vào ticket, bật release flag cho dashboard mới, hoàn tất API lõi và diễn tập rollback trên staging. Chúng tôi go-live đúng lịch, đủ bảy ngày regression, không có lỗi phân quyền nghiêm trọng trong tuần đầu. Import được phát hành sau sprint khi sandbox ổn định.",
+    spoken_en: "During sprint three, the customer requested an inventory report with unit-level permissions and revenue charts. The original scope included Excel import, real-time dashboard, detailed permissions and automatic reconciliation. We could not finish everything. I owned the inventory API and did not want to remove work without agreement. With QA, I listed the remaining stories, effort and dependencies. Creating inventory was essential. The dashboard could update every 30 minutes. We could delay Excel import and automatic reconciliation if the business accepted a manual process. I presented two options. The full scope needed about 16 person-days and left only two days for regression testing. A safe MVP needed 9 days and left seven days for testing. The business agreed on what to delay, who would handle the manual work, order limits and rollback conditions. I recorded the decision, used a release flag for the new dashboard, finished the core API and practiced rollback in staging. We launched on time with seven days of regression tests. There was no serious permission issue in the first week. We released Excel import after the sprint, when the sandbox was stable.",
+    adapt: [
+      "Thay bối cảnh, vai trò và deadline bằng trải nghiệm thật; tách rõ phần bạn đề xuất, phần người có thẩm quyền quyết định.",
+      "Tính lại ngày công, thời gian regression và phụ thuộc từ dữ liệu dự án; interviewer có thể hỏi ai xác định ước lượng.",
+      "Thay các hạng mục hoãn bằng scope thực tế và nêu cách giảm rủi ro khi không có tính năng đó.",
+      "Chỉ kể release flag, rollback hay kiểm thử hợp đồng nếu nhóm bạn thực sự có và đã dùng; tránh biến quyết định của team thành thành tích riêng."
+    ],
+    follow: [
+      "Bạn đánh giá một yêu cầu nên hoãn bằng tiêu chí nào ngoài việc dễ hay khó?",
+      "Nếu stakeholder không đồng ý cắt scope nhưng thời hạn không đổi, bạn xử lý cuộc trao đổi thế nào?",
+      "Bạn chứng minh bản MVP an toàn bằng những kiểm thử và điều kiện rollback nào?"
+    ],
+    tags: ['MVP', 'scope', 'release planning', 'stakeholder', 'regression testing']
+  },
+  {
+    id: 'star-026',
+    theme: 'Chủ động',
+    level: 'mid',
+    title: 'Tự học Kafka để triển khai xử lý email bất đồng bộ',
+    project: 'Hệ thống gửi email Java 17, Spring Boot 3, team hai developer, không có kinh nghiệm Kafka sẵn',
+    situation: "Team cần gửi email xác nhận và email quên mật khẩu với latency dưới 200 ms, nhưng service gửi email đồng bộ khiến API phản hồi chậm 800 ms vào giờ cao điểm. Không có ai trong team từng vận hành Kafka trước và deadline chỉ 1 tuần.",
+    task: "Tôi cần thiết kế một pipeline gửi email không chặn API, giữ latency thấp và đảm bảo email vẫn gửi được kể cả khi serveremail tạm thời không khả dụng.",
+    action: "Tôi dành 2 ngày đọc tài liệu Kafka và ví dụ code đơn giản, rồi thiết kế topic 'email-events' với key là userId. Tôi viết producer gửiMailRequest vào topic thay vì gọi SMTP trực tiếp, cấu hình acks=1 và retry cơ bản. Tôi viết consumer Spring Kafka xử lý message, gọi SMTP gửi email, thêm circuit breaker và fallback lưu email vào database nếu gửi thất bại. Tôi đồng thời viết test chi tiết cho producer và consumer dùng Testcontainers Kafka. Sau 3 ngày, tôi deploy pipeline lên staging, verify hit rate và lỗi gửi. Team đồng ý giữ pipeline này vì latency API giảm xuống 180 ms và email gửi vẫn đạt 99.9% trong 1 tuần kiểm thử.",
+    result: "API latency giảm từ 800 ms xuống 180 ms vào giờ cao điểm. Email xác nhận và quên mật khẩu vẫn gửi được 99.9% trong 1 tuần kiểm thử. Team không còn phụ thuộc vào SMTP đồng bộ và có thể mở rộng consumer độc lập khi traffic tăng. Tôi ghi lại kinh nghiệm và checklist Kafka cơ bản cho member mới join team.",
+    spoken: "Team cần gửi email xác nhận và quên mật khẩu với latency dưới 200 ms, nhưng service gửi email đồng bộ khiến API phản hồi chậm 800 ms vào giờ cao điểm. Không ai trong team từng vận hành Kafka trước và deadline chỉ 1 tuần. Tôi dành 2 ngày đọc tài liệu Kafka và ví dụ code đơn giản, rồi thiết kế topic 'email-events' với key là userId. Tôi viết producer gửiMailRequest vào topic thay vì gọi SMTP trực tiếp, cấu hình acks=1 và retry cơ bản. Tôi viết consumer Spring Kafka xử lý message, gọi SMTP gửi email, thêm circuit breaker và fallback lưu email vào database nếu gửi thất bại. Tôi viết test chi tiết cho producer và consumer dùng Testcontainers Kafka. Sau 3 ngày, tôi deploy pipeline lên staging, verify hit rate và lỗi gửi. Team đồng ý giữ pipeline này vì latency API giảm xuống 180 ms và email gửi vẫn đạt 99.9% trong 1 tuần kiểm thử. Tôi ghi lại kinh nghiệm và checklist Kafka cơ bản cho member mới join team.",
+    spoken_en: "The team needed to send confirmation and password-reset emails with latency under 200 milliseconds, but the synchronous email service made the API respond in 800 milliseconds at peak time. No one on the team had ever operated Kafka before, and the deadline was one week. I spent two days reading Kafka documentation and simple code examples, then designed the 'email-events' topic with userId as the key. I moved the producer to sendMailRequest into the topic instead of calling SMTP directly, configured acks=1 and basic retry. I wrote a Spring Kafka consumer that processes the message, calls SMTP to send the email, adds a circuit breaker and falls back to saving the email to the database if sending fails. I wrote detailed tests for the producer and consumer using Testcontainers Kafka. After three days, I deployed the pipeline to staging and verified the hit rate and send errors. The team agreed to keep the pipeline because API latency dropped to 180 milliseconds and emails were still sent at 99.9 percent within one week of testing. I documented the experience and a basic Kafka checklist for new team members.",
+    adapt: [
+      "Thay hệ thống email, traffic và timeline bằng trải nghiệm thật; không nêu mình là Kafka expert nếu chưa.",
+      "Giải thích tại sao dùng Kafka cho trường hợp này: latency, decoupling, scalability.",
+      "Kiểm tra hit rate, p95 và tỷ lệ gửi email thành công ở cùng môi trường/test; interviewer có thể hỏi metric từ đâu.",
+      "Nêu đúng vai trò bạn làm và phần do team đồng ý; không khẳng định toàn team chuyển sang Kafka."
+    ],
+    follow: [
+      "Nếu Kafka broker tạm thời down, pipeline của bạn xử lý ra sao và email có thể bị trễ không?",
+      "Bạn chọn userId làm key thế nào và khi nào cần dùng key khác?",
+      "Circuit breaker và fallback lưu database có thể thay thếafka entirely cho từng trường hợp nào?"
+    ],
+    tags: ['Kafka', 'Spring Kafka', 'asynchronous', 'latency', 'decoupling']
   }
 );
