@@ -97,6 +97,41 @@ once() {
   log "  started autopilot (PID $!)"
 }
 
+# CI watch (2026-12-17): latest CI run on content failed → one fix task for kilo with the failed steps + log tail
+# (no Claude tokens). One run id is handled once (logs/ci-handled); no new task while a fix-ci task is still open.
+ci_check() {
+  command -v gh >/dev/null 2>&1 || return 0
+  local r; r=$(timeout 30 gh run list --branch content --workflow CI -L 1 \
+    --json databaseId,status,conclusion,headSha -q '.[0]|"\(.databaseId) \(.status) \(.conclusion) \(.headSha[0:8])"' 2>/dev/null) || return 0
+  set -- $r
+  [ "${2:-}" = completed ] && [ "${3:-}" = failure ] || return 0
+  grep -qx "$1" logs/ci-handled 2>/dev/null && return 0
+  echo "$1" >> logs/ci-handled
+  if ls tasks/T*-fix-ci-*.md 2>/dev/null | xargs -r grep -l '^Status: TODO$' | grep -q .; then
+    log "CI run $1 ($4) failed; a fix-ci task is already open"; return 0
+  fi
+  local steps tail_log id f
+  steps=$(timeout 30 gh run view "$1" --json jobs -q '.jobs[].steps[]|select(.conclusion=="failure")|.name' 2>/dev/null)
+  tail_log=$(timeout 60 gh run view "$1" --log-failed 2>/dev/null | cut -f3- | sed -E 's/^[0-9T:.-]+Z //' | grep -v '^[[:space:]]*$' | tail -40)
+  id=$(( $(ls tasks/T*.md tasks/backlog/T*.md 2>/dev/null | sed -E 's#.*/T([0-9]+).*#\1#' | sort -n | tail -1) + 1 ))
+  f=tasks/T$id-fix-ci-$1.md
+  {
+    echo "# T$id — Sửa CI fail (run $1, commit $4)"; echo
+    echo "Status: TODO"; echo "Agent: kilo"
+    echo "Owns: \`(sửa dòng này thành các file bạn thay đổi, trước khi ghi DONE)\`"; echo
+    echo "## Bước CI fail"; echo "$steps" | sed 's/^/- /'; echo
+    echo "## Log (40 dòng cuối)"; echo "~~~text"; echo "$tail_log"; echo "~~~"; echo
+    echo "## Việc cần làm"
+    echo "1. Chạy lại đúng lệnh của bước fail trên máy (xem .github/workflows/ci.yml), ví dụ node scripts/test-algos.js <id>, node scripts/check-budget.js, node scripts/validate.js."
+    echo "2. Tìm nguyên nhân gốc, sửa dữ liệu/test (không nới lỏng ngưỡng, không xoá test, không sửa scripts/ hay .github/)."
+    echo "3. Lệnh đó pass 3 lần liên tiếp; node scripts/validate.js → OK."
+    echo "4. Nếu lỗi nằm ở scripts/ hoặc .github/ (integrator sở hữu): không sửa, ghi phân tích vào Notes, Status: DONE."; echo
+    echo "## Notes"
+  } > "$f"
+  echo "T$id" >> logs/only-extra
+  log "CI run $1 ($4) failed [$(echo $steps | tr '\n' ' ')] → $f"
+}
+
 if [ "${1:-}" = --loop ]; then
   # one loop at a time (2026-12-12): the PID in logs/pipeline-watchdog.pid wins while it is alive
   p=$(cat logs/pipeline-watchdog.pid 2>/dev/null)
@@ -105,5 +140,5 @@ if [ "${1:-}" = --loop ]; then
   fi
   echo $$ > logs/pipeline-watchdog.pid
   log "started (check every ${EVERY}s, limit ${WATCH_MIN} min)"
-  while true; do self_reexec_check; once; sleep "$EVERY"; done
+  while true; do self_reexec_check; once; ci_check; sleep "$EVERY"; done
 else once; fi

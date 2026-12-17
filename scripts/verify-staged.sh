@@ -15,6 +15,7 @@ cd "$tmp" || exit 1
 node scripts/validate.js > validate.log 2>&1 || { tail -20 validate.log; echo "verify: validate FAILED"; exit 1; }
 node scripts/test-lessons.js > lessons.log 2>&1 || { tail -20 lessons.log; echo "verify: test-lessons FAILED"; exit 1; }
 node scripts/test-algos.js > algos.log 2>&1 || { tail -20 algos.log; echo "verify: test-algos FAILED"; exit 1; }
+node scripts/check-budget.js > budget.log 2>&1 || { tail -20 budget.log; echo "verify: check-budget FAILED"; exit 1; }
 # only the data files this commit changes (a full run is ~2.5 min of network calls)
 [ -z "$ui" ] && { echo "verify: OK (content-only, smoke skipped)"; exit 0; }
 out=$(timeout 300 node scripts/smoke.mjs 2>&1); code=$?

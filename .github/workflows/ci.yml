@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, content]
+    branches: [content]   # main always gets the same SHA pushed right after content: one run per push, not two (halves failure mails)
   pull_request:
 
 permissions:
