@@ -20379,4 +20379,400 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   ],
   tags: ['generics', 'PECS', 'Result', 'functional error handling', 'sealed interface', 'variance', 'library design', 'lead']
 },
+{
+  id: 'modern-101',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record DTO trong REST API Spring Boot: Jackson serialization/deserialization, validation (@Valid), OpenAPI schema generation, và so sánh với class Lombok @Data. Tại sao record không dùng được @Entity JPA?',
+  a: `**Tóm tắt:** Record phù hợp làm DTO request/response: immutable, ít boilerplate, Jackson (từ 2.12+) tự serialize/deserialize qua canonical constructor, Spring Validator hỗ trợ @Valid trên record component (từ Spring Boot 3.1), SpringDoc/OpenAPI sinh schema đúng. Nhưng record **không** làm @Entity được: JPA đòi class non-final, no-arg constructor, field non-final có setter để Hibernate tạo proxy lazy-loading và gán state khi load/merge/refresh. Record là final, component final, không có no-arg constructor, không có setter. Dùng record cho DTO/projection/@Embeddable (Hibernate 6.2+), entity vẫn là class thường.
+ 
+### Record DTO với Jackson
+Từ Jackson 2.12 (Spring Boot 2.5+), record được hỗ trợ tự động: Jackson dùng canonical constructor để deserialize, accessor (component name) để serialize. Không cần annotation thêm.
+~~~java
+public record CreateOrderRequest(
+    @NotNull @Size(min = 3) String customerEmail,
+    @NotNull @Positive BigDecimal totalAmount,
+    @NotNull List<@Valid OrderItemRequest> items
+) {}
+ 
+public record OrderItemRequest(
+    @NotNull String productCode,
+    @Min(1) int quantity
+) {}
+~~~
+Spring MVC binding request JSON → record instance qua constructor, validation @Valid chạy trên component nhờ @NotNull/@Size/@Positive trên parameter. Response serialize theo tên component (camelCase).
+ 
+### Validation trên record
+Spring Boot 3.1+ (Spring Framework 6.1+) hỗ trợ validation annotation trên **record component** (parameter của canonical constructor). Annotation đặt ngay trước type parameter:
+~~~java
+public record UpdateProfileRequest(
+    @Email @NotBlank String email,
+    @Size(max = 100) String fullName
+) {}
+~~~
+@ControllerAdvice bắt MethodArgumentNotValidException, trả ProblemDetail (RFC 9457) với fieldErrors mapping tên component. Lưu ý: validation annotation trên record component **không** áp dụng được cho field của entity JPA (record không phải entity).
+ 
+### OpenAPI / SpringDoc
+SpringDoc (springdoc-openapi-starter-webmvc-ui) đọc record component, annotation validation, @Schema(description) để sinh OpenAPI 3.0 schema:
+~~~java
+public record OrderResponse(
+    @Schema(description = "Mã đơn hàng", example = "ORD-2024-00123") String orderCode,
+    @Schema(description = "Tổng tiền (cents)") long totalCents,
+    Instant createdAt
+) {}
+~~~
+Schema sinh ra: type=object, required=[orderCode,totalCents,createdAt], properties khớp component. Không cần DTO class riêng cho request/response.
+ 
+### So sánh Record vs Lombok @Data cho DTO
+| Tiêu chí | Record | Lombok @Data class |
+|---|---|---|
+| Immutable | Mặc định (component final) | Cần @Value hoặc tự làm final |
+| Boilerplate | 0 (JDK tự sinh) | Lombok sinh constructor/getter/setter/equals/hashCode/toString |
+| Serialization | Jackson tự hiểu canonical constructor | Cần no-arg constructor cho deserialize (Jackson mặc định) |
+| Validation | Spring 6.1+ hỗ trợ trên component | Hỗ trợ tốt trên field/setter |
+| Constructor | Chỉ canonical (tất cả component) | Có thể có nhiều constructor, builder |
+| Binary compatibility | Thêm component = breaking change constructor | Thêm field không breaking nếu có no-arg + setter |
+| Dependency | Không (JDK 16+) | Cần lombok dependency, annotation processor |
+ 
+Record phù hợp DTO "hợp đồng dữ liệu" ổn định; @Data class phù hợp khi cần nhiều constructor, builder, hoặc field optional nullable không muốn ép caller truyền hết.
+ 
+### Vì sao record KHÔNG làm @Entity JPA
+1. **Record là final**: Hibernate tạo proxy subclass (CGLIB/ByteBuddy) cho lazy-loading (@OneToMany, @ManyToOne fetch=LAZY). Final class không subclass được → không lazy load.
+2. **Không có no-arg constructor**: Hibernate instantiate entity qua no-arg constructor (hoặc constructor mặc định), rồi gán field qua reflection/setter. Record chỉ có canonical constructor (tất cả component).
+3. **Component final, không setter**: Hibernate cần gán lại field khi load từ DB, merge, refresh (dirty checking so sánh snapshot). Final field không gán lại được.
+4. **Equals/hashCode theo toàn bộ component**: Entity identity thường là @Id; record equals so sánh tất cả component → hai entity cùng id nhưng field khác sẽ equals=false, phá vỡ Set/Map behavior trong persistence context.
+5. **Không hỗ trợ @Version, @GeneratedValue, lifecycle callback**: @PrePersist, @PostLoad... cần method instance trên entity class.
+ 
+~~~java
+// SAI: record không làm entity
+@Entity // Lỗi compile: record là final
+public record OrderEntity(Long id, String code, BigDecimal total) {}
+ 
+// ĐÚNG: class thường cho entity
+@Entity
+@Table(name = "orders")
+public class OrderEntity {
+    @Id @GeneratedValue Long id;
+    String code;
+    BigDecimal total;
+    // getter/setter, no-arg constructor, equals/hashCode theo id
+}
+ 
+// ĐÚNG: record cho projection/DTO
+public record OrderView(Long id, String code, BigDecimal total) {}
+ 
+@Query("select new com.app.OrderView(o.id, o.code, o.total) from OrderEntity o where o.status = :status")
+List<OrderView> findViews(@Param("status") OrderStatus status);
+ 
+// ĐÚNG: record làm @Embeddable (Hibernate 6.2+)
+@Embeddable
+public record Address(String street, String city, String country) {}
+ 
+@Entity
+class Customer {
+    @Embedded Address address; // canonical constructor dùng khi load
+}
+~~~
+ 
+### Pitfall production
+- **Thêm component vào record DTO**: canonical constructor đổi chữ ký → mọi chỗ gọi {{new CreateOrderRequest(...)}} hoặc JPQL {{select new ...}} bị breaking. Phải grep toàn codebase và cập nhật test/contract test.
+- **Validation annotation trên record component không hoạt động với Spring Boot < 3.1**: cần upgrade hoặc dùng class Lombok.
+- **Jackson deserialize record với property thiếu**: ném MissingPropertyException (khác class có setter bỏ qua missing). Client phải gửi đủ field required.
+- **Record DTO lồng nhau**: Jackson xử lý tốt, nhưng OpenAPI schema có thể lồng sâu; cân nhắc flatten nếu client mobile khó parse.
+- **Dùng record làm @Entity bằng hack (Interface-based projection)**: một số team ép record implement interface non-final rồi map qua interface — phức tạp, mất type safety, không khuyến khích.
+ 
+### Ví dụ đời thực
+Team chuyển 15 endpoint REST từ Lombok @Data DTO sang record. Kết quả: code DTO giảm 70% dòng, Jackson serialize/deserialize không cần config thêm, SpringDoc sinh OpenAPI đúng, validation @Valid trên component chạy ngay. Một endpoint cũ dùng @Data có field {{discountPercent}} optional (null = 0); record ép caller phải truyền giá trị, team đổi thành {{@Schema(defaultValue = "0") int discountPercent}} và handle default trong service. Performance serialization tương đương. Với entity, team giữ class thường, dùng record cho projection danh sách (giảm 80% query N+1) và @Embeddable cho Address/Contact.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Record là lựa chọn tốt cho DTO REST API: immutable, ít code, Jackson + Spring Validator + SpringDoc hỗ trợ sẵn từ Spring Boot 3.1. Component validation annotation đặt trên parameter constructor, OpenAPI sinh schema tự động. So với Lombok @Data, record bất biến mặc định, không cần dependency, nhưng chỉ có canonical constructor (thêm component = breaking change). Record KHÔNG làm @Entity được vì: final (không proxy lazy), không no-arg constructor, component final không setter, equals/hashCode theo tất cả component. Entity phải là class thường non-final, có no-arg constructor, getter/setter, equals/hashCode theo @Id. Record dùng cho projection (JPQL select new), @Embeddable (Hibernate 6.2+), và DTO request/response."
+ 
+> Senior tip: Record DTO là "hợp đồng dữ liệu" — thay đổi component là thay đổi API. Hãy có contract test (Pact/Spring Cloud Contract) và grep {{select new}} khi sửa record projection. Với entity, đừng cố ép record; tách rõ: entity cho persistence, record cho boundary.
+ 
+`,
+  follow: [
+    'Jackson deserialize record khi JSON thiếu field required xảy ra gì, và khác class có setter như thế nào?',
+    'Validation @NotNull trên record component hoạt động ở layer nào (MVC binding hay service), và Spring Boot bao nhiêu hỗ trợ?',
+    'Tại sao equals/hashCode của record (theo toàn bộ component) không phù hợp cho JPA entity identity?'
+  ],
+  tags: ['record', 'DTO', 'Spring Boot 3', 'Jackson', 'validation', 'OpenAPI', 'JPA', 'Entity', 'Embeddable']
+},
+{
+  id: 'modern-102',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Thiết kế sealed interface PaymentResult với các biến thể Approved, Declined, PendingOtp, Refunded; dùng pattern matching switch (Java 21) xử lý exhaustive tại service và ánh xạ sang HTTP status/ProblemDetail tại controller. Giải thích exhaustiveness, null handling, và tại sao không dùng default "ăn trộm" variant mới.',
+  a: `**Tóm tắt:** Sealed interface + record variant + pattern matching switch (Java 21) biến xử lý kết quả thanh toán thành **hàm tổng (total function)**: compiler bắt buộc xử lý đủ mọi biến thể, thiếu variant mới là lỗi biên dịch. Tại service dùng switch expression exhaustive để quyết định nghiệp vụ (gửi email, cập nhật trạng thái, lên lịch retry). Tại controller advice dùng switch exhaustive khác để ánh xạ từng variant sang HTTP status + ProblemDetail (RFC 9457). **Không dùng default** trong domain switch — nó nuốt variant mới, làm mất lợi ích exhaustiveness; default chỉ dùng ở boundary (controller) khi cố ý muốn fallback an toàn.
+ 
+### Mô hình domain: sealed PaymentResult
+~~~java
+sealed interface PaymentResult permits Approved, Declined, PendingOtp, Refunded {
+    String paymentId();
+    Instant timestamp();
+    default boolean isTerminal() { return true; } // trừ PendingOtp override
+}
+ 
+record Approved(
+    String paymentId,
+    Instant timestamp,
+    String authorizationCode,
+    BigDecimal amountCents
+) implements PaymentResult {}
+ 
+record Declined(
+    String paymentId,
+    Instant timestamp,
+    String reasonCode,      // ví dụ: INSUFFICIENT_FUNDS, CARD_EXPIRED
+    String reasonMessage,
+    boolean retryable       // true nếu có thể retry (ví dụ: TEMPORARY_FAILURE)
+) implements PaymentResult {
+    @Override public boolean isTerminal() { return !retryable; }
+}
+ 
+record PendingOtp(
+    String paymentId,
+    Instant timestamp,
+    String otpReferenceId,
+    Duration expiresIn
+) implements PaymentResult {
+    @Override public boolean isTerminal() { return false; }
+}
+ 
+record Refunded(
+    String paymentId,
+    Instant timestamp,
+    String refundId,
+    BigDecimal amountCents,
+    String reason
+) implements PaymentResult {}
+~~~
+Mỗi variant là record: immutable, có dữ liệu có cấu trúc, tự sinh equals/hashCode/toString. Interface sealed khóa tập variant — không ai thêm variant ngoài module này trừ khi sửa source.
+ 
+### Xử lý exhaustive tại Service (domain logic)
+~~~java
+@Service
+public class PaymentOrchestrator {
+ 
+    public void handleResult(PaymentResult result) {
+        switch (result) {
+            case Approved a -> {
+                orderService.confirm(a.paymentId(), a.authorizationCode());
+                notificationService.sendPaymentSuccessEmail(a.paymentId());
+                ledgerService.recordCredit(a.paymentId(), a.amountCents());
+            }
+            case Declined d -> {
+                orderService.markPaymentFailed(d.paymentId(), d.reasonCode());
+                if (d.retryable()) {
+                    scheduler.scheduleRetry(d.paymentId(), d.reasonCode());
+                } else {
+                    notificationService.sendPaymentFailedEmail(d.paymentId(), d.reasonMessage());
+                }
+            }
+            case PendingOtp p -> {
+                orderService.markAwaitingOtp(p.paymentId(), p.otpReferenceId());
+                notificationService.sendOtpSms(p.otpReferenceId());
+                scheduler.scheduleOtpExpiry(p.paymentId(), p.expiresIn());
+            }
+            case Refunded r -> {
+                orderService.recordRefund(r.paymentId(), r.refundId(), r.amountCents());
+                notificationService.sendRefundEmail(r.paymentId(), r.amountCents());
+                ledgerService.recordDebit(r.paymentId(), r.amountCents());
+            }
+            // KHÔNG CÓ default — compiler báo lỗi nếu thiếu variant
+        }
+    }
+}
+~~~
+- Switch **expression** (trả void ở đây, nhưng có thể trả giá trị) với mũi tên {{->}} không fall-through.
+- Mỗi case deconstruct record: {{case Approved a}} gán biến {{a}} kiểu {{Approved}}, truy cập {{a.authorizationCode()}} type-safe.
+- **Exhaustiveness**: compiler kiểm tra permits của sealed interface. Thêm {{PartialRefunded}} vào permits → lỗi biên dịch tại switch này, buộc dev xử lý.
+ 
+### Ánh xạ sang HTTP/ProblemDetail tại Controller Advice (boundary)
+~~~java
+@RestControllerAdvice
+public class PaymentErrorAdvice {
+ 
+    @ExceptionHandler(PaymentException.class)
+    ProblemDetail handle(PaymentException ex) {
+        PaymentResult result = ex.result();
+        return switch (result) {
+            case Approved a -> ProblemDetail.forStatusAndDetail(HttpStatus.OK, "Thanh toán thành công");
+            case Declined d -> {
+                HttpStatus status = d.retryable() ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+                ProblemDetail pd = ProblemDetail.forStatusAndDetail(status, d.reasonMessage());
+                pd.setProperty("code", "PAYMENT_DECLINED");
+                pd.setProperty("reasonCode", d.reasonCode());
+                pd.setProperty("retryable", d.retryable());
+                yield pd;
+            }
+            case PendingOtp p -> {
+                ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.ACCEPTED, "Chờ xác thực OTP");
+                pd.setProperty("code", "PAYMENT_PENDING_OTP");
+                pd.setProperty("otpReferenceId", p.otpReferenceId());
+                pd.setProperty("expiresInSeconds", p.expiresIn().getSeconds());
+                yield pd;
+            }
+            case Refunded r -> ProblemDetail.forStatusAndDetail(HttpStatus.OK, "Hoàn tiền thành công");
+            // KHÔNG default — thêm variant mới sẽ lỗi compile, buộc cập nhật mapping HTTP
+        };
+    }
+}
+~~~
+- Dùng {{yield}} cho case nhiều dòng (block).
+- Mỗi variant map sang HTTP status phù hợp: 200 OK, 400/409, 202 Accepted.
+- Thêm property {{code}}, {{reasonCode}}, {{retryable}}, {{otpReferenceId}} cho client không phụ thuộc message tiếng Việt.
+ 
+### Xử lý null an toàn
+PaymentResult không bao giờ null trong domain (invariant). Nhưng ở boundary (deserialize JSON, message từ Kafka) có thể nhận null. Xử lý tách biệt:
+~~~java
+public PaymentResult parseResult(String json) {
+    PaymentResult result = objectMapper.readValue(json, PaymentResult.class); // Jackson polymorphic
+    return result != null ? result : throw new IllegalStateException("PaymentResult null");
+}
+ 
+// Hoặc trong switch dùng case null (Java 21):
+String desc = switch (result) {
+    case null -> "Không có kết quả";
+    case Approved a -> ...;
+    // ...
+};
+~~~
+Không lẫn xử lý null vào domain switch — domain invariant đảm bảo non-null.
+ 
+### Tại sao KHÔNG dùng default trong domain switch
+| Cách | Hệ quả khi thêm variant mới |
+|---|---|
+| {{default -> log.warn(...)}} | Code compile OK, variant mới rơi vào default, xử lý sai im lặng (gửi email nhầm, không cập nhật ledger) |
+| Không có default | **Lỗi biên dịch** tại mọi switch exhaustive, buộc dev quyết định logic cho variant mới trước khi deploy |
+ 
+Default chỉ chấp nhận ở **controller advice** khi muốn fallback an toàn cho variant thực sự chưa biết (ví dụ consumer cũ nhận message variant mới từ producer mới — nhưng tình huống này nên dùng schema evolution + versioning, không dùng default).
+ 
+### Pitfall production
+- **Quên cập nhật permits khi thêm variant**: thêm record {{PartialRefunded}} nhưng quên thêm vào {{permits}} → sealed interface không exhaustive, compiler không bắt switch thiếu case. Luôn thêm variant vào permits cùng lúc.
+- **Dùng default "tạm" rồi quên**: variant mới đi vào default, bug chỉ lộ khi audit log hoặc khách hàng khiếu nại.
+- **Pattern matching khớp theo vị trí component**: đổi thứ tự component trong record {{Approved}} là breaking change cho mọi switch deconstruct. Coi record component như API contract.
+- **Jackson deserialize sealed interface**: cần cấu hình {{@JsonTypeInfo(use = Id.NAME, property = "type")}} và {{@JsonSubTypes}} trên interface, hoặc dùng custom deserializer. Nếu không config, Jackson ném exception hoặc deserialize sai variant.
+- **Record variant chứa collection mutable**: record chỉ immutable nông; {{List<String> tags}} trong variant có thể bị sửa từ bên ngoài. Dùng {{List.copyOf()}} trong constructor hoặc immutable list.
+ 
+### Ví dụ đời thực
+Hệ thống thanh toán 4 biến thể kết quả. Ban đầu dùng enum + field nullable: {{PaymentResult với status, authCode, reasonCode, otpRef...}} — nhiều field null tùy status, logic {{if (status == APPROVED) authCode...}} rải rác, dễ sai khi thêm status mới (quên check null). Chuyển sang sealed record variant + switch exhaustive: compiler bắt buộc xử lý đủ 4 case. Khi thêm {{PartialRefunded}}, compiler báo lỗi 3 chỗ switch (service, controller advice, reporting job) — fix xong mới deploy. Bug "status mới bị bỏ sót" giảm từ 2-3 lần/năm xuống 0. Response client có {{code}} ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_PENDING_OTP}}), frontend map hiển thị theo code thay vì parse message.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Em dùng sealed interface {{PaymentResult}} với 4 variant record: {{Approved}}, {{Declined}}, {{PendingOtp}}, {{Refunded}}. Mỗi variant mang dữ liệu cần thiết (authCode, reasonCode, otpRef...). Tại service, switch expression exhaustive deconstruct record: {{case Approved a -> orderService.confirm(a.paymentId(), a.authorizationCode())}}. Compiler kiểm tra permits — thiếu variant là lỗi biên dịch, không bỏ sót. Tại controller advice, switch exhaustive thứ 2 map sang ProblemDetail + HTTP status (200, 400/409, 202). Em **không dùng default** trong domain switch vì nó nuốt variant mới, làm mất exhaustiveness; default chỉ dùng ở boundary nếu có chiến lược fallback cố ý. Null xử lý riêng ở boundary (deserialize), domain invariant non-null. Jackson polymorphic deserialize cần {{@JsonTypeInfo}}/{{@JsonSubTypes}}. Thêm variant mới: cập nhật permits, compiler chỉ đúng chỗ cần xử lý, fix xong mới deploy."
+ 
+> Senior tip: Sealed + switch exhaustive biến "quên xử lý case mới" từ runtime bug thành compile error. Hãy để compiler làm công việc nhắc nhở — đừng dùng default để làm mất lợi ích này. Variant record là dữ liệu, không hành vi; hành vi nằm ở switch exhaustive.
+ 
+`,
+  follow: [
+    'Vì sao không nên đặt logic nghiệp vụ (gửi email, cập nhật DB) trực tiếp trong record variant, mà tách ra switch exhaustive?',
+    'Jackson deserialize sealed interface polymorphic cần config gì, và nếu thiếu config xảy ra gì?',
+    'Khi producer phát variant mới mà consumer cũ chưa deploy, consumer xử lý như thế nào mà không dùng default nuốt variant?'
+  ],
+  tags: ['sealed', 'pattern matching', 'switch expression', 'Java 21', 'PaymentResult', 'exhaustive', 'ProblemDetail', 'RFC 9457']
+},
+{
+  id: 'modern-103',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedCollection (Java 21) trong code nghiệp vụ: dùng LinkedHashSet giữ thứ tự chèn + khử trùng, ArrayDeque làm queue FIFO hiệu năng cao, reversed() view duyệt ngược không cấp phát, getFirst/getLast an toàn. So sánh với List/Deque cũ, và giải thích khi nào nên nhận SequencedCollection thay vì List trong chữ ký API.',
+  a: `**Tóm tắt:** Java 21 thêm {{SequencedCollection}}, {{SequencedSet}}, {{SequencedMap}} — interface thống nhất API cho tập hợp có **encounter order** (thứ tự gặp) với đầu/cuối xác định. Các method mới: {{getFirst()}}, {{getLast()}}, {{addFirst(E)}}, {{addLast(E)}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}} (trả **view** ngược, không copy). {{LinkedHashSet}}, {{LinkedHashMap}}, {{ArrayDeque}}, {{List}} đều implement. Dùng {{LinkedHashSet}} cho tập hợp khử trùng **có thứ tự chèn**; {{ArrayDeque}} cho queue/stack **O(1) hai đầu**; {{reversed()}} duyệt ngược **zero-allocation**; nhận {{SequencedCollection}} trong API khi chỉ cần "có đầu/cuối" để caller tự chọn cấu trúc phù hợp.
+ 
+### Các implementation chính và đặc điểm
+| Class | Implement | Đặc điểm | Khi dùng |
+|---|---|---|---|
+| {{ArrayList}} | {{SequencedCollection}} | Mảng động, get(index) O(1), addLast O(1) amortized, **addFirst O(n)** | Danh sách đọc nhiều, thêm cuối |
+| {{LinkedHashSet}} | {{SequencedSet}} | Hash table + linked list, **khử trùng + giữ thứ tự chèn**, getFirst/getLast O(1) | Cần unique + thứ tự (cache key, audit log) |
+| {{ArrayDeque}} | {{SequencedCollection}}, {{Deque}} | Mảng vòng, **addFirst/addLast/removeFirst/removeLast O(1)**, không cho null | Queue FIFO, stack, thay {{LinkedList}} |
+| {{LinkedHashMap}} | {{SequencedMap}} | Hash + linked list, giữ thứ tự chèn/access, {{sequencedKeySet()}}, {{sequencedValues()}}, {{sequencedEntrySet()}} | Map cần thứ tự, LRU cache đơn giản |
+ 
+### API mới so với List/Deque cũ
+~~~java
+// CŨ: List - phải nhớ index, addFirst O(n)
+List<String> list = new ArrayList<>();
+list.add("A"); list.add("B"); list.add("C");
+String first = list.get(0);           // index-based
+String last = list.get(list.size()-1);
+list.add(0, "X");                     // O(n) dịch mảng
+ 
+// MỚI: SequencedCollection - API thống nhất, addFirst O(1) với ArrayDeque
+SequencedCollection<String> seq = new ArrayDeque<>();
+seq.addFirst("A"); seq.addLast("B"); seq.addLast("C");
+String first = seq.getFirst();        // O(1), ném NoSuchElementException nếu rỗng
+String last = seq.getLast();
+seq.addFirst("X");                    // O(1) với ArrayDeque
+ 
+// reversed() trả VIEW ngược, không copy
+for (String s : seq.reversed()) { ... } // duyệt C, B, A, X — zero allocation
+ 
+// LinkedHashSet: unique + thứ tự chèn
+SequencedSet<String> uniqueOrdered = new LinkedHashSet<>();
+uniqueOrdered.addLast("A"); uniqueOrdered.addLast("B"); uniqueOrdered.addLast("A"); // B bị bỏ
+// Kết quả: [A, B] — giữ thứ tự lần đầu add
+~~~
+ 
+### reversed() là VIEW — không phải bản sao
+{{reversed()}} trả view cùng dữ liệu nền: sửa collection gốc → view thay đổi, sửa view → gốc thay đổi. **Không cấp phát mảng mới**.
+~~~java
+SequencedCollection<Order> recentOrders = new LinkedHashSet<>(); // thêm mới nhất ở cuối
+// Lấy 10 đơn gần nhất (mới -> cũ) không copy 100.000 phần tử
+List<Order> top10 = recentOrders.reversed().stream().limit(10).toList(); // chỉ duyệt 10 phần tử
+ 
+// CẨN THẬN: nếu cần snapshot, phải copy
+List<Order> snapshot = new ArrayList<>(recentOrders.reversed()); // tạo bản sao độc lập
+~~~
+ 
+### Khi nào nhận SequencedCollection trong chữ ký API
+Thay vì {{List<T>}} hoặc {{Deque<T>}}, nhận {{SequencedCollection<T>}} khi method chỉ cần:
+- Lấy phần tử đầu/cuối ({{getFirst}}, {{getLast}})
+- Thêm/xoá đầu/cuối ({{addFirst}}, {{addLast}}, {{removeFirst}}, {{removeLast}})
+- Duyệt theo thứ tự hoặc ngược ({{reversed()}})
+ 
+Lợi ích: caller tự chọn implementation phù hợp hiệu năng:
+- Caller có {{ArrayDeque}} (thêm đầu nhanh) → truyền trực tiếp, không convert sang List.
+- Caller có {{LinkedHashSet}} (unique + thứ tự) → truyền trực tiếp.
+- Method không bị gắn chặt với {{ArrayList}} (addFirst O(n)) hay {{LinkedList}} (cache miss).
+ 
+~~~java
+// API nhận SequencedCollection — caller tự quyết cấu trúc
+void processRecent(SequencedCollection<Event> recentEvents) {
+    Event latest = recentEvents.getLast();        // O(1) mọi implementation
+    for (Event e : recentEvents.reversed()) { ... } // zero allocation
+}
+ 
+// Caller dùng ArrayDeque (thêm đầu nhanh)
+SequencedCollection<Event> events = new ArrayDeque<>();
+events.addFirst(newEvent); // O(1)
+processRecent(events);
+ 
+// Caller khác dùng LinkedHashSet (unique + thứ tự)
+SequencedCollection<Event> uniqueEvents = new LinkedHashSet<>();
+uniqueEvents.addLast(newEvent); // khử trùng, giữ thứ tự
+processRecent(uniqueEvents);
+~~~
+ 
+### Pitfall production
+- **{{addFirst}} trên {{ArrayList}} O(n)**: {{ArrayList}} implement {{SequencedCollection}} nên có {{addFirst}}, nhưng bên trong phải dịch toàn bộ mảng. Nếu caller dùng {{ArrayList}} và gọi {{addFirst}} trong vòng lặp → O(n²). **Luôn javadoc khuyến nghị {{ArrayDeque}} cho workload thêm đầu nhiều.**
+- **{{getFirst}}/{{getLast}}/{{removeFirst}}/{{removeLast}} ném {{NoSuchElementException}} khi rỗng**: khác {{List.get(0)}} ném {{IndexOutOfBoundsException}}. Phải check {{isEmpty()}} hoặc dùng {{Optional}} wrapper.
+- **{{reversed()}} view chia sẻ dữ liệu**: thread A duyệt {{reversed()}} đang lặp, thread B {{addLast}} vào collection gốc → {{ConcurrentModificationException}} (fail-fast). Không dùng view trong ngữ cảnh concurrent không đồng bộ.
+- **{{LinkedHashSet}} cho phép một null** (giống {{HashSet}}). Thêm null thứ hai không có tác dụng (duplicate), không ném exception.
+- **{{SequencedMap}} ({{LinkedHashMap}}) có {{reversed()}}, {{sequencedKeySet}}/{{Values}}/{{EntrySet}}**: entry set reversed duyệt ngược theo thứ tự chèn — hữu ích cho LRU cache (xóa entry cũ nhất = {{firstEntry()}}).
+ 
+### Ví dụ đời thực
+1. **Audit log 50.000 sự kiện**: Cũ dùng {{ArrayList}} + {{add(0, event)}} O(n) mỗi lần, p99 12ms. Mới: {{ArrayDeque.addFirst(event)}} O(1), p99 0.3ms. {{reversed().stream().limit(100)}} lấy 100 sự kiện mới nhất zero-copy.
+2. **Cache key unique + thứ tự LRU**: {{LinkedHashSet<String> cacheKeys}} — {{addLast(key)}} khi truy cập, {{removeFirst()}} khi evict. {{getFirst()}} là key cũ nhất (LRU), {{getLast()}} là key mới nhất (MRU). Thay thế {{LinkedHashMap}} + custom logic, code gọn 50%.
+3. **API nhận {{SequencedCollection<Order>}}**: Service xử lý đơn hàng không quan tâm caller dùng {{ArrayList}}, {{ArrayDeque}}, hay {{LinkedHashSet}} — chỉ cần {{getLast()}} (đơn mới nhất) và {{reversed()}} duyệt ngược. Caller dùng {{ArrayDeque}} cho throughput cao, caller khác dùng {{LinkedHashSet}} cho khử trùng — cùng một API.
+ 
+### Trả lời mẫu khi phỏng vấn
+"SequencedCollection (Java 21) thống nhất API đầu/cuối cho tập hợp có thứ tự: {{getFirst}}, {{getLast}}, {{addFirst}}, {{addLast}}, {{removeFirst}}, {{removeLast}}, {{reversed()}}. {{LinkedHashSet}} cho unique + thứ tự chèn (getFirst/getLast O(1)), {{ArrayDeque}} cho queue/stack O(1) hai đầu (thay {{LinkedList}}), {{reversed()}} trả view ngược zero-allocation. Em nhận {{SequencedCollection}} trong API khi chỉ cần thao tác đầu/cuối/duyệt ngược — caller tự chọn {{ArrayDeque}} (thêm đầu nhanh) hoặc {{LinkedHashSet}} (unique+thứ tự) mà không ép convert. Lưu ý: {{addFirst}} trên {{ArrayList}} O(n), {{reversed}} là view chia sẻ dữ liệu (cần copy nếu muốn snapshot), rỗng ném {{NoSuchElementException}}. Thực tế: audit log 50k event từ {{ArrayList}} {{add(0)}} O(n) chuyển sang {{ArrayDeque}} {{addFirst}} O(1), p99 12ms→0.3ms; cache LRU dùng {{LinkedHashSet}} {{getFirst}}/{{getLast}} thay vì {{LinkedHashMap}} custom."
+ 
+> Senior tip: Khi thiết kế API, hãy nhận {{SequencedCollection}} thay vì {{List}} nếu bạn chỉ cần "có đầu/cuối". Đó là **contract nhỏ hơn** (weaker precondition), cho caller tự tối ưu cấu trúc dữ liệu. Và luôn ghi rõ trong Javadoc khi trả về {{reversed()}} view hay bản sao.
+ 
+`,
+  follow: [
+    '{{reversed()}} trả view hay bản sao, và hệ quả gì nếu sửa collection gốc sau khi lấy view?',
+    'Vì sao {{addFirst}} trên {{ArrayList}} có thể rất chậm dù API đã có sẵn từ SequencedCollection?',
+    'Khi nào bạn nên nhận tham số kiểu {{SequencedCollection}} thay vì {{List}} trong chữ ký method?'
+  ],
+  tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'JEP 431', 'LinkedHashSet', 'ArrayDeque', 'reversed', 'API design']
+},
 );
