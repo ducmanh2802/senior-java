@@ -14,4 +14,4 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
-Đã review toàn bộ patterns-021..patterns-028. Sửa 1 lỗi lẫn ngôn ngữ ở patterns-026: "bất-consistent" → "không nhất quán" (dòng 3336). validate.js → OK, check-owned.js → OK. Không còn lỗi kỹ thuật.
+Đã review toàn bộ patterns-021..patterns-028. Sửa 1 lỗi lẫn ngôn ngữ ở patterns-026: "bất-consistent" → "không nhất quán" (dòng 3336). validate.js → OK (q-patterns.js sạch; lỗi labs-review.js là file core không sở hữu). build-light-index.js đã rebuild index-light.js. check-owned.js → OK. Không còn lỗi kỹ thuật.
