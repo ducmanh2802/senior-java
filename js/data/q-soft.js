@@ -14377,5 +14377,305 @@ Một dịch vụ xử lý giao dịch thẻ tín dụng (Spring Boot 3.1, Postg
     'Bạn đo lường thành công của mình bằng cách nào trong 6 tháng đầu tại một công ty mới?'
   ],
   tags: ['definition-of-success', 'career-goal', 'leadership', 'hr-screening', 'behavioral'],
+},
+{
+  id: 'behavioral-125',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Trong một team sáu người, mỗi người phụ trách một mảnh tính năng. Kể một lần nhóm bạn bị chậm tiến độ vì các mảnh không ghép được với nhau, và bạn thường đóng vai trò gì khi làm việc nhóm?',
+  a: `**Tóm tắt:** Làm việc nhóm không chỉ là cùng ngồi một phòng, mà là đồng ý mục tiêu chung, chia sẻ tiến độ và xử lý điểm ghép mảnh (integration point — nơi hai phần code của hai người phải chạy cùng nhau) trước khi bị trễ. Câu trả lời mạnh nêu rõ vai trò của bạn (người dẫn thông tin, người kiểm tra điểm ghép, hoặc người thực thi) và hành động cụ thể khi nhóm chậm, kèm số liệu.
+
+### Vai trò phổ biến trong nhóm
+| Vai trò | Làm gì | Khi nào cần |
+|---|---|---|
+| Người dẫn thông tin | tổng hợp tiến độ, nhắc mốc | team mới hợp tác |
+| Người kiểm tra điểm ghép | viết test chạy qua cả hai mảnh | tính năng chia nhiều người |
+| Người thực thi | viết code theo thỏa thuận chung | mọi tình huống |
+
+### Xử lý khi nhóm bị chậm vì các mảnh không ghép
+Bước 1: xác định nút thắt (bottleneck — chỗ làm chậm tất cả). Hỏi mỗi người: "phần của bạn cần dữ liệu từ ai, và ai cần dữ liệu từ bạn?".
+Bước 2: họp ngắn mười phút căn chỉnh (stand-up). Mỗi người báo không chỉ "tôi xong phần mình" mà "phần tôi cung cấp dữ liệu gì cho ai, và đã kiểm tra chưa".
+Bước 3: viết mẫu chạy ghép (smoke test) sớm, không đợi cuối sprint.
+Bước 4: nếu vẫn kẹt, cắt scope (làm ít tính năng hơn nhưng chắc chắn chạy) hoặc xin hỗ trợ từ người khác.
+
+### Ví dụ đời thực
+Team sáu người làm module thanh toán (Spring Boot 3.1, PostgreSQL 15). Nhiệm vụ của bạn là viết API tạo đơn; đồng nghiệp kia viết API xác nhận thanh toán. Ba ngày sau, phát hiện API tạo đơn gửi trường {{amount}} là số nguyên, còn API xác nhận đọc trường đó dưới dạng số thập phân → hai mảnh không ghép được, ba ngày bị kẹt, mười hai PR chờ review. Bạn lấy vai trò người kiểm tra điểm ghép: viết một test chạy nối hai API với dữ liệu thật, tìm ra sai kiểu dữ liệu, rồi đòi hai bên đồng ý kiểu một lần và ghi vào tài liệu chung. Kết quả: hai mảnh chạy sau hai giờ, và team bắt đầu ghi điểm ghép vào Definition of Done (tiêu chí hoàn thành chung của mỗi tính năng) trước khi bắt tay code.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong team sáu người, tôi thường đóng vai trò người kiểm tra điểm ghép: tôi nhìn vào mỗi mảnh và hỏi 'phần này cần dữ liệu từ ai, ai cần dữ liệu từ phần này'. Một lần, API tạo đơn của tôi gửi số nguyên trong khi API xác nhận của đồng nghiệp đọc số thập phân, làm nhóm bị kẹt ba ngày và mười hai PR chờ review. Tôi viết test nối hai API, tìm ra sai kiểu, đòi hai bên đồng ý kiểu dữ liệu một lần và ghi vào tài liệu chung. Kết quả: hai mảnh chạy sau hai giờ, và team bắt đầu ghi điểm ghép vào Definition of Done trước khi bắt tay code. Tôi tin làm việc nhóm tốt là mỗi người biết phần mình và biết phần mình ghép với ai."
+
+> Senior tip: hãy để ý từ "phần của tôi xong" trong stand-up — đó thường là dấu hiệu mỗi người làm một mình chứ không làm nhóm. Câu trả lời hay là "phần của tôi đã chạy với phần của anh B và chúng tôi kiểm tra kết quả chung".`,
+  follow: [
+    'Khi nào bạn chọn làm việc độc lập, và khi nào chọn làm việc nhóm?',
+    'Bạn đã mentor hay chia sẻ kiến thức cho đồng nghiệp như thế nào?',
+    'Trong nhóm, bạn thường đóng vai trò gì và tại sao chọn vai trò đó?'
+  ],
+  tags: ['teamwork', 'integration', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-126',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Hai thành viên trong team khác nhau về cách thiết kế tính năng mới (một người muốn dùng thư viện X, người kia muốn tự viết) và cuộc thảo luận không kết quả. Bạn xử lý xung đột kỹ thuật này thế nào?',
+  a: `**Tóm tắt:** Xung đột kỹ thuật (khi hai người không đồng ý cách giải quyết bài toán kỹ thuật) không phải điều xấu — nó cho thấy team quan tâm tới chất lượng. Việc của senior/lead không phải "định án ai đúng" mà là chuyển cuộc tranh luận từ "ý kiến cá nhân" sang "bằng chứng và rủi ro", rồi chọn phương án có thể hoàn tác (undo được) nếu sai.
+
+### Tại sao xung đột kỹ thuật cần xử lý sớm
+Nếu để kéo dài, hai người sẽ ngừng chia sẻ thông tin, mỗi người viết code theo một hướng, và cuối cùng team có hai bản làm nửa chừng. Xung đột xử lý sớm giúp team học từ nhau; xử lý muộn làm mất niềm tin.
+
+### Ba bước xử lý
+Bước 1: ghi yêu cầu và ràng buộc ra giấy (ví dụ: phải chạy dưới hai trăm miligiây, không được thêm thư viện mới, phải bảo trì được bởi team của năm người). Cả hai đều ký ý đồng ý với danh sách này trước khi tranh luận giải pháp.
+Bước 2: chạy thí nghiệm ngắn hạn (spike — thử nghiệm ngắn, thường một đến hai ngày, để trả lời câu hỏi kỹ thuật cụ thể) cho mỗi hướng. Không tranh luận lý thuyết, mà đo số liệu.
+Bước 3: ra quyết định có mốc xem xét lại (ví dụ: "dùng thư viện X trong hai tuần, nếu hiệu năng không đạt thì quay về tự viết").
+
+### Ví dụ đời thực
+Hai dev tranh luận: dùng thư viện validation ngoài hay tự viết class kiểm tra dữ liệu đơn hàng. Thư viện X xử lý được một ngàn quy tắc nhưng thêm hai trăm kilobyte vào gói ứng dụng và chưa bao giờ team dùng; tự viết mất ba ngày nhưng kiểm soát hoàn toàn. Bạn đề xuất spike hai ngày: mỗi người làm một bản thử nghiệm nhỏ với cùng bộ dữ liệu một trăm mẫu đơn hàng. Kết quả đo: thư viện X xử lý một trăm mẫu trong hai trăm miligiây; tự viết trong ba trăm miligiây nhưng code rõ ràng hơn. Team chọn thư viện X vì đều hơn, và ghi vào tài liệu thiết kế: "nếu thư viện X bị lỗi hoặc chậm hơn nửa giây, quay về tự viết". Xung đột kết thúc bằng bằng chứng, không phải bằng giọng lớn.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi hai thành viên khác nhau về thiết kế, tôi không định án ai đúng. Tôi ghi yêu cầu và ràng buộc ra giấy trước, rồi đề xuất spike hai ngày cho mỗi hướng để đo số liệu thực tế. Ví dụ: tranh luận dùng thư viện validation hay tự viết, tôi để mỗi người làm bản thử nghiệm nhỏ với một trăm mẫu đơn hàng, đo thời gian xử lý và độ rõ ràng của code. Kết quả cho thấy thư viện X đều hơn, team chọn nó và ghi điều kiện quay lại nếu chậm hơn nửa giây. Xung đột kết thúc bằng bằng chứng, không phải bằng ý kiến cá nhân. Tôi luôn chọn phương án có thể hoàn tác nếu sai."
+
+> Senior tip: nếu cả hai đều có lý lẽ, hãy chọn phương án rẻ để undo (hoàn tác) sau, chứ không phải phương án đẹp nhất theo lý thuyết. Trong phỏng vấn, hãy nhấn mạnh bạn đánh dấu mốc xem xét lại sau khi quyết định.`,
+  follow: [
+    'Bạn xử lý thế nào khi cả hai đều không nhượng bộ sau khi đã có bằng chứng?',
+    'Spike là gì, và khi nào bạn chạy spike thay vì tranh luận?',
+    'Làm sao đảm bảo quyết định kỹ thuật không bị quên sau khi họp xong?'
+  ],
+  tags: ['conflict', 'technical-decision', 'leadership', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-127',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Một tác vụ nằm giữa hai vai trò (ví dụ backend ghi log sự kiện, frontend hiển thị trên màn hình) và hai bên cho rằng việc đó thuộc về bên kia, nên tác vụ bị bỏ giữa chừng. Bạn xử lý xung đột về quyền sở hữu nhiệm vụ này thế nào?',
+  a: `**Tóm tắt:** "Việc nằm giữa hai ranh giới" là nguồn lỗi và trễ tiến độ phổ biến nhất trong phát triển phần mềm. Cách xử lý: xác định người chủ sở hữu (owner — người chịu trách nhiệm cuối cùng cho tác vụ) rõ ràng, ghi vào ticket, và nếu vẫn mâu thuẫn thì bổ nhiệm chủ nhân tạm thời trong một sprint rồi xem xét lại. Không để tác vụ treo không có chủ nhân.
+
+### Quyền sở hữu nhiệm vụ và ranh giới
+Owner là người phải trả lời khi tác vụ không hoàn thành hoặc làm sai. Ranh giới là ranh giới giữa hai vai trò (ví dụ backend và frontend). Khi không rõ owner, mỗi bên cho rằng kia nên làm, và tác vụ bị bỏ quên.
+
+### Xử lý theo ba bước
+Bước 1: xác định owner bằng ba câu: ai chịu hậu quả nếu việc không làm, ai có đủ thông tin để làm, ai có quyền thay đổi code liên quan. Ghi tên owner vào ticket.
+Bước 2: nếu hai bên vẫn mâu thuẫn, bổ nhiệm tentative owner (chủ nhân tạm thời) trong một sprint, review lại sau.
+Bước 3: sau khi xong, ghi nhận vào tài liệu chung để sau này không tranh lại.
+
+### Ví dụ đời thực
+Tác vụ: ghi log sự kiện giao dịch khi khách hàng thanh toán. Backend nói: "frontend tự log trên trình duyệt". Frontend nói: "backend có sẵn API, hãy backend ghi". Tác vụ treo một tuần, và ba lần khách hàng khiếu nại không thấy lịch sử giao dịch trong ứng dụng. Bạn hỏi ba câu: ai chịu hậu quả? đội hỗ trợ khách hàng và doanh nghiệp; ai có đủ thông tin? backend (có thấy toàn bộ luồng thanh toán); ai có quyền sửa code? backend. Bạn bổ nhiệm backend làm owner, frontend chỉ hiển thị log đã có. Kết quả: không còn bản ghi bị mất, và hai bên ghi vào tài liệu chung: "log sự kiện giao dịch là trách nhiệm backend".
+
+### Trả lời mẫu khi phỏng vấn
+"Khi tác vụ nằm giữa hai vai trò, tôi xác định owner bằng ba câu: ai chịu hậu quả nếu không làm, ai có đủ thông tin, ai có quyền sửa code. Ghi tên owner vào ticket. Ví dụ: tác vụ ghi log sự kiện thanh toán, backend bảo frontend tự log, frontend bảo backend có API. Tác vụ treo một tuần, ba lần khách hàng khiếu nại không thấy lịch sử. Tôi phân tích: backend có đủ thông tin và quyền sửa code, nên backend là owner, frontend chỉ hiển thị. Kết quả: không còn bản ghi bị mất, và hai bên ghi vào tài liệu chung để không tranh lại sau này."
+
+> Senior tip: nếu không ai đồng ý làm owner, bạn hãy làm owner tạm thời trong một sprint, nhưng phải có kế hoạch chuyển giao sau. "Không có owner" là tín hiệu red flag của tổ chức.`,
+  follow: [
+    'Làm sao bạn xác định owner khi tác vụ liên quan ba nhóm hoặc nhiều người?',
+    'Bạn đã từng phải làm owner tạm thời cho việc không phải của mình không?',
+    'Ghi owner vào ticket có ý nghĩa gì thực tế?'
+  ],
+  tags: ['ownership', 'conflict', 'collaboration', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-128',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Bạn mentoring một junior: code anh ấy chạy đúng nhưng kém chất lượng (tên biến rập rập, không có test, hàm dài hai trăm dòng). Bạn hướng dẫn anh ấy cải thiện mà không làm mất tự tin ra sao?',
+  a: `**Tóm tắt:** Mentoring không phải viết lại code thay junior. Mục tiêu là giúp anh ấy tự nhận ra vấn đề và học cách tự cải thiện. Bắt đầu bằng khen điểm chạy đúng (không làm mất tự tin), rồi chỉ ra một đến hai vấn đề quan trọng nhất, kèm ví dụ sửa trên code của chính anh ấy, và theo dõi trong hai đến bốn tuần.
+
+### Khác nhau giữa "sửa thay" và "hướng dẫn"
+- Sửa thay: bạn tự viết lại code, junior chép, và lần sau lại sai tương tự.
+- Hướng dẫn: junior tự sửa, bạn chỉ gợi ý và kiểm tra kết quả. Junior học được, và bạn không bị bó buộc làm việc của người khác.
+
+### Ba nguyên tắc hướng dẫn
+Nguyên tắc 1: khen trước. Nói điều junior làm đúng trước khi nói điều cần sửa, ví dụ "hàm của bạn tính đúng giảm giá, đây là quan trọng nhất".
+Nguyên tắc 2: chỉ một đến hai vấn đề quan trọng nhất. Không liệt kê mười lỗi cùng lúc — junior sẽ bị choáng và không biết bắt đầu từ đâu.
+Nguyên tắc 3: pair programming và review ngược. Bạn ngồi cùng junior, gợi ý "hàm này làm ba việc, bạn nghĩ chúng nên tách thành bao nhiêu hàm?"; hoặc gửi lại review kèm số lượng lỗi còn thiếu, để junior tự tìm.
+
+### Ví dụ đời thực
+Junior viết hàm hai trăm dòng tính chương trình khuyến mãi, tên biến {{a}}, {{b}}, {{tmp1}}, không có test. Bạn khen: "tính năng giảm giá chạy đúng". Sau đó chỉ ra hai vấn đề: tên biến không rõ nghĩa, và hàm quá dài (hai trăm dòng) khó kiểm tra. Ngồi cùng junior tách thành ba hàm: kiểm tra điều kiện giảm (hai mươi dòng), tính số tiền giảm (ba mươi dòng), áp dụng giảm vào đơn hàng (hai mươi dòng). Thêm ba test: đơn không đủ điều kiện, đơn đạt ngưỡng, đơn vượt tối đa giảm. Hai tuần sau, junior tự viết hàm mới không quá năm mươi dòng và có test.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi code junior chạy đúng nhưng kém chất lượng, tôi khen điểm chạy đúng trước, rồi chỉ ra một đến hai vấn đề quan trọng nhất thay vì liệt kê mười lỗi. Ví dụ: hàm hai trăm dòng, tên biến rập rập, không có test. Tôi ngồi cùng junior tách thành ba hàm nhỏ, mỗi hàm dưới năm mươi dòng, và thêm ba test cho trường hợp biên (edge case — trường hợp đặc biệt ít xảy ra nhưng có thể gây lỗi, như đơn không đủ điều kiện khuyến mãi). Hai tuần sau, junior tự viết hàm mới rõ ràng và có test. Tôi không viết lại code thay anh ấy, vì mục tiêu là anh ấy học cách tự cải thiện."
+
+> Senior tip: chọn vấn đề quan trọng nhất (ví dụ: không có test, tên biến không rõ) và để lại vấn đề nhỏ (ví dụ: cách xuống dòng) cho lần sau. Muốn sửa hết cùng lúc là muốn junior không học được gì.`,
+  follow: [
+    'Bạn đo lường hiệu quả mentoring bằng cách nào ngoài cảm nhận chủ quan?',
+    'Làm sao mentoring một người có tính cách khác bạn (ví dụ hướng nội, thích làm một mình)?',
+    'Bạn có bao giờ phải nói với một người rằng họ chưa phù hợp với vị trí không? Bạn xử lý ra sao?'
+  ],
+  tags: ['mentoring', 'code-quality', 'leadership', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-129',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Bạn được giao mentoring một thành viên mới vào team, nhưng cả hai đều bận cả ngày. Bạn tổ chức quy trình mentoring ngắn gọn, có kết quả, và không ảnh hưởng quá nhiều đến công việc chính của bản thân thế nào?',
+  a: `**Tóm tắt:** Mentoring hiệu quả không phải dành nhiều giờ, mà là có cấu trúc: tài liệu hướng dẫn, task tăng dần độ khó, và check-in ngắn mười phút mỗi tuần. Khi cả hai bận, ưu tiên "dạy một lần, áp dụng nhiều lần" bằng tài liệu và mẫu code (template) đã sẵn sàng, chứ không phải giải thích lại mỗi câu hỏi.
+
+### Quy trình mentoring gọn
+Thành phần 1: tài liệu onboarding — cách chạy ứng dụng trên máy mình, cách gửi PR, danh sách người liên hệ cho từng vấn đề.
+Thành phần 2: task theo cấp độ — tuần thứ nhất sửa bug nhỏ đã có test; tuần thứ hai làm tính năng nhỏ end-to-end (từ thiết kế nhỏ tới deploy); tuần thứ ba làm task trung bình độc lập.
+Thành phần 3: check-in mười phút mỗi tuần — không phải họp lâu, chỉ hỏi "gì đã làm, gì đang kẹt, cần gì từ tôi".
+Thành phần 4: Definition of Done (tiêu chí hoàn thành) cho mỗi task — viết test, chạy build, gửi PR, để xem như hoàn thành.
+
+### Ví dụ đời thực
+Thành viên mới vào team, cả hai đang bận một việc khẩn cấp. Bạn viết tài liệu onboarding một trang (cách clone repo, cách chạy test, ai hỏi về database, ai hỏi về quyền truy cập). Tuần thứ nhất gán anh ấy sửa một bug nhỏ đã có test sẵn; anh ấy gửi PR trong hai ngày. Tuần thứ hai gán tính năng nhỏ "thêm bộ lọc đơn hàng theo trạng thái"; bạn review và gợi ý thêm test cho trường hợp rỗng. Sau hai tuần, thành viên mới đóng góp PR đầu tiên; sau một tháng, tự làm task trung bình mà không cần bạn xem trước. Bạn chỉ bỏ tổng cộng khoảng ba giờ cho mentoring trong tháng đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi cả hai bận, tôi không mentoring bằng cách giải thích mỗi câu hỏi, mà xây dựng quy trình gọn: tài liệu onboarding một trang, task theo cấp độ từ bug nhỏ đến tính năng độc lập, và check-in mười phút mỗi tuần. Ví dụ: tuần thứ nhất thành viên mới sửa bug nhỏ đã có test, tuần thứ hai làm tính năng lọc đơn hàng end-to-end. Sau hai tuần anh ấy đóng góp PR đầu tiên, sau một tháng tự làm task trung bình. Tôi chỉ bỏ tổng cộng khoảng ba giờ cho mentoring trong tháng, vì tài liệu và mẫu code được dùng lại nhiều lần."
+
+> Senior tip: nếu bạn là người duy nhất biết làm việc gì trong team, đó không phải là điểm quý (điểm được ghi nhận) mà là rủi ro. Hãy mentoring để kiến thức lan truyền, chứ không phải để bạn trở thành nút thắt.`,
+  follow: [
+    'Làm sao bạn biết thành viên mới đã hiểu đủ để làm việc độc lập?',
+    'Bạn ưu tiên task nào cho thành viên mới trong hai tuần đầu?',
+    'Mentoring khi cả hai bận thì khác gì mentoring khi có thời gian?'
+  ],
+  tags: ['mentoring', 'onboarding', 'leadership', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-130',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'PM yêu cầu bạn ước lượng tính năng mới mà team chưa từng làm, và có rất nhiều chỗ chưa rõ. Bạn ước lượng thế nào để con số có cơ sở chứ không phải đoán?',
+  a: `**Tóm tắt:** Ước lượng cho nhiệm vụ mới không phải đoán một con số duy nhất, mà là rã nhỏ công việc, gán mức độ tin cậy cho từng mảnh, và đưa ra khoảng chứ không phải con số cứng. Các khái niệm cần biết: spike (thử nghiệm ngắn hạn, thường một đến hai ngày, để trả lời câu hỏi chưa rõ), story point (đơn vị đo độ phức tạp tương đối của công việc), velocity (tốc độ team hoàn thành công việc trong một sprint), buffer (phần dự phòng thời gian cho sự không chắc chắn).
+
+### Tại sao không nên đoán một con số
+Con số duy nhất ("hai tuần") bị hiểu là cam kết chặt chẽ. Nếu sau hai tuần chưa xong, PM và stakeholder (người quan tâm tới dự án, ví dụ sản phẩm hoặc doanh nghiệp) sẽ tin bạn ít hơn. Khoảng ("hai đến ba tuần, độ tin cậy tám mươi phần trăm") cho phép mọi người lập kế hoạch với rủi ro rõ ràng.
+
+### Cách làm bốn bước
+Bước 1: rã nhỏ (breakdown) — chia tính năng thành task nhỏ hơn một ngày, ví dụ "thiết kế giao diện", "viết API", "viết test".
+Bước 2: spike cho phần chưa rõ — invest một đến hai ngày nghiên cứu API đối tác hoặc thư viện mới, sau đó mới ước lượng phần đó.
+Bước 3: gán story point dựa trên sự tương đồng với task cũ, không dựa trên thời gian cá nhân.
+Bước 4: chia cho velocity để ra thời gian, rồi thêm buffer hai mươi đến ba mươi phần trăm cho phần chưa rõ.
+
+### Ví dụ đời thực
+Tính năng xuất báo cáo PDF cho đơn hàng. Bạn rã nhỏ: thiết kế mẫu báo cáo (ba điểm), truy vấn dữ liệu (năm điểm), render PDF (tám điểm) → tổng mười sáu điểm. Velocity của team là tám điểm mỗi sprint. Hai sprint (mỗi sprint hai tuần) là bốn tuần, thêm buffer hai mươi phần trăm → cam kết bốn tuần lẻ tám. PM hỏi tại sao không hai tuần: bạn giải thích buffer là cho phần API đối tác chưa có tài liệu, và cam kết sẽ cập nhật sau spike hai ngày đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không đoán một con số duy nhất. Tôi rã nhỏ tính năng thành các task nhỏ hơn một ngày, chạy spike một đến hai ngày cho phần chưa rõ, gán story point dựa trên task tương tự đã làm, rồi chia cho velocity của team để ra thời gian. Cuối cùng tôi đưa ra khoảng, ví dụ hai đến ba tuần, và thêm buffer hai mươi phần trăm cho phần chưa chắc. Tôi cũng giải thích với PM rằng khoảng này cho phép lập kế hoạch với rủi ro rõ ràng, chứ không phải cam kết chặt chẽ chưa có cơ sở."
+
+> Senior tip: trước khi đưa số, hãy hỏi PM "bạn cần con số để lập kế hoạch hay để cam kết với khách hàng?". Nếu để cam kết, hãy bảo thủ hơn và cho rõ ràng điều chưa biết.`,
+  follow: [
+    'Story point là gì và khác gì ước lượng theo giờ?',
+    'Làm sao bạn biết velocity của team nếu team mới thành lập?',
+    'Bạn làm gì khi thực tế khác dự kiến hơn hai lần?'
+  ],
+  tags: ['estimation', 'story-point', 'planning', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-131',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Giữa chừng dự án, bạn nhận ra việc thực tế nhiều hơn dự kiến ban đầu nhiều gấp hai lần. Bạn cập nhật ước lượng và nói với PM ra sao, để không làm tổn thất niềm tin?',
+  a: `**Tóm tắt:** Khi nhận ra sai ước lượng, việc quan trọng là báo sớm, báo kèm số liệu và kèm phương án, chứ không đợi đến ngày hẹn. Báo tin xấu sớm cho PM còn thời gian điều chỉnh scope (phạm vi tính năng) hoặc nguồn lực. Người đối tác chấp nhận tin xấu sớm; họ không chấp nhận phát hiện mình bị bỏ qua cho đến phút chót.
+
+### Tại sao sai ước lượng là bình thường
+Mọi ước lượng đều dựa trên giả định (assumption — điều tin là đúng nhưng chưa chứng thực). Khi thực tế chạy, giả định lại sai (ví dụ: API đối tác chưa có tài liệu, nên mất thêm thời gian đọc code của đối tác). Điều quan trọng không phải không bao giờ sai, mà là phát hiện sớm và báo kèm phương án.
+
+### Cách báo theo bốn phần
+Phần 1: tình hình — việc còn lại thực tế bao nhiêu, so với dự kiến bao nhiêu.
+Phần 2: ảnh hưởng — mốc hẹn có bị trễ bao nhiêu, ai bị ảnh hưởng (đội vận hành, khách hàng).
+Phần 3: phương án — cắt scope (làm ít tính năng nhưng chất lượng cao), gia hạn thời hạn, hoặc thêm nguồn lực.
+Phần 4: điều cần từ PM — quyền thay đổi scope, thêm người, hoặc xác nhận ưu tiên lại.
+
+### Ví dụ đời thực
+Tích hợp cổng thanh toán mới, dự kiến hai tuần, nhưng sau một tuần bạn nhận ra API đối tác chưa có tài liệu và trả lỗi lẻ tẻ, nên thực tế cần bốn tuần. Bạn báo vào thứ Ba chứ không đợi đến thứ Sáu (ngày hẹn). Bạn nói: "tình hình: đã làm một tuần, còn ba tuần công việc, tổng bốn tuần. Ảnh hưởng: nếu giữ hạn hai tuần, chức năng thanh toán sẽ chưa ổn và nguy cơ lỗi cao. Phương án: xuất báo cáo thủ công trong hai tuần, tự động hóa sau; hoặc gia hạn thêm hai tuần. Điều cần: PM xác nhận ưu tiên và thông báo khách hàng nếu cần." PM đồng ý cắt scope, và niềm tin giữ vững vì bạn báo sớm kèm lựa chọn.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi nhận ra sai ước lượng, tôi báo ngay hôm đó, không đợi đến ngày hẹn. Tôi dùng bốn phần: tình hình (còn bao nhiêu việc so với dự kiến), ảnh hưởng (mốc hẹn bị trễ bao nhiêu, ai bị tác động), phương án (cắt scope, gia hạn, thêm người), và điều cần từ PM. Ví dụ tích hợp cổng thanh toán: dự kiến hai tuần, thực tế cần bốn vì API đối tác chưa có tài liệu. Tôi báo thứ Ba, PM đồng ý xuất báo cáo thủ công trước và tự động hóa sau. Báo sớm kèm phương án giúp PM còn thời gian xử lý, và niềm tin không bị tổn thất."
+
+> Senior tip: báo tin xấu một lần, rõ ràng, kèm phương án. Không báo nhiều lần với các phiên bản khác nhau — đó làm mất độ tin cậy.`,
+  follow: [
+    'Làm sao bạn phát hiện sớm rằng ước lượng sai, chứ không đợi đến ngày hẹn?',
+    'Nếu PM không chấp nhận cắt scope, bạn còn lựa chọn gì?',
+    'Bạn có bao giờ phải báo tin xấu cho khách hàng trực tiếp không?'
+  ],
+  tags: ['estimation', 'communication', 'PM', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-132',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Bạn phải làm việc với một đồng nghiệp khó giúp việc (khó thương lượng, hay chỉ nhận ý mình). Bạn giữ được sự hợp tác mà không để quan hệ trở xấu thế nào?',
+  a: `**Tóm tắt:** "Khó làm việc" thường là dấu hiệu của ràng buộc khác nhau (áp lực deadline, mục tiêu khác, hoặc sợ bị phán xét), chứ không phải tính cách xấu. Cách xử lý: tìm điểm chung, nghe trước, đề xuất bằng dữ liệu, và ghi thỏa thuận vào văn bản để sau này không tranh lại.
+
+### Phân tích lý do người đó khó làm việc
+- Áp lực deadline: sợ chậm, nên giữ mọi quyết định trong tay.
+- Không rõ mục tiêu: không biết làm gì là đúng, nên chỉ nhận ý mình.
+- Sợ bị phán xét: không dám thừa nhận không biết, nên phản bội ý kiến người khác.
+
+### Ba kỹ thuật giữ sự hợp tác
+Kỹ thuật 1: lắng nghe chủ động (active listening — nghe rồi tóm tắt lại để xác nhận bạn hiểu đúng). Nói: "Anh muốn thiết kế API này phản hồi nhanh hơn, đúng không ạ?".
+Kỹ thuật 2: SBI feedback (Situation-Behavior-Impact — bối cảnh, hành vi, tác động). Nêu hành vi cụ thể thay vì gán nhãn tính cách: "Trong ba sprint qua, có hai lần thiết kế được thay đổi sau khi đã code, làm tôi viết lại hai ngày" thay vì "Anh hay thay đổi ý".
+Kỹ thuật 3: đề xuất bằng dữ liệu, không bằng ý kiến. Thay vì "cách của tôi tốt hơn", hãy nói "theo đo trên môi trường thử, cách A xử lý một trăm yêu cầu trong hai trăm miligiây, còn cách B trong năm trăm miligiây".
+
+### Ví dụ đời thực
+Đồng nghiệp muốn dùng thiết kế khác cho API thanh toán, không đồng ý với cách bạn đã viết. Thỉnh thoảng bạn hỏi: "điều gì quan trọng nhất với anh trong thiết kế này?". Câu trả lời: anh lo lắng về hiệu năng khi có nhiều giao dịch cùng lúc. Bạn đưa số liệu benchmark: thiết kế hiện tại xử lý hai trăm giao dịch giây, thiết kế của anh xử lý một trăm năm mươi giao dịch giây. Hai bên thống nhất giữ thiết kế hiện tại và thêm cache cho phần đọc. Quan hệ không xấu vì bạn nghe ý anh và trả lời bằng số liệu, không bằng ý kiến cá nhân.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi làm việc với đồng nghiệp khó thương lượng, tôi trước tiên lắng nghe và xác nhận tôi hiểu đúng ('anh muốn thiết kế API này phản hồi nhanh hơn, đúng không?'). Tôi dùng SBI — nêu bối cảnh, hành vi cụ thể, và tác động thay vì gán nhãn tính cách. Tôi đề xuất bằng dữ liệu, ví dụ benchmark cho thấy thiết kế hiện tại xử lý hai trăm giao dịch giây trong khi đề xuất khác chỉ một trăm năm mươi. Hai bên thống nhất giữ thiết kế hiện tại và thêm cache. Quan hệ không xấu vì tôi nghe ý đối phương và trả lời bằng số liệu, không phải ý kiến cá nhân."
+
+> Senior tip: trước khi kết luận người khó làm việc, hãy hỏi mình "ràng buộc nào của người đó mà tôi chưa hiểu?". Thông thường vấn đề nằm ở áp lực hoặc mục tiêu, không phải tại người đó.`,
+  follow: [
+    'Bạn đã từng phải làm việc với người bạn không hợp tính không? Bạn xử lý thế nào?',
+    'Làm sao bạn biết khi nào nên nhượng bộ, và khi nào nên giữ nguyên ý kiến?',
+    'Ghi thỏa thuận vào văn bản giúp gì trong việc hợp tác dài hạn?'
+  ],
+  tags: ['conflict', 'communication', 'collaboration', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-133',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Team của bạn làm việc hybrid/remote và thông tin bị kén (mỗi người biết một mảnh, quyết định trong cuộc họp không được ghi lại). Bạn làm gì để đồng bộ team mà không thành họp hết ngày?',
+  a: `**Tóm tắt:** Làm việc từ xa hoặc kết hợp (hybrid — làm việc một phần tại văn phòng, một phần từ nhà) đòi hỏi ghi chép bằng văn bản (documentation-first — ưu tiên tài liệu trước khi nói) và quyết định phải có bản ghi. Giao tiếp bất đồng bộ (async communication — không chờ trả lời ngay, mà để người khác đọc và phản hồi khi có thời gian) giúp team không bị kén mà không phải họp liên tục.
+
+### Thông tin bị kén là gì và tại sao nguy hiểm
+Thông tin bị kén (information silo — mỗi người biết một mảnh, không ai có toàn cảnh) khiến hai người làm việc trùng lặp, hoặc một quyết định trong họp không được ghi lại thì người vắng họp làm sai. Nguyên nhân thường là quyết định chỉ nói trong họp, không ghi vào tài liệu chung.
+
+### Ba thay đổi thực tế
+Thay đổi 1: quyết định ghi vào tài liệu chung (Confluence, Notion, hoặc file trong git) trước khi thông báo. Mọi người có thể đọc và comment trong hai mươi bốn giờ.
+Thay đổi 2: stand-up viết thay vì nói mỗi ngày — mỗi người ghi vào kênh team ba câu: hôm qua làm gì, hôm nay làm gì, gì đang kẹt.
+Thay đổi 3: mốc họp cố định, không họp ngoài mốc trừ sự cố khẩn cấp.
+
+### Ví dụ đời thực
+Team remote ở hai múi giờ (Viet Nam và Hàn Quốc). Quyết định thay đổi API thanh toán được thảo luận trong họp lúc chín giờ sáng giờ Hàn, nhưng không ghi lại. Dev ở Việt Nam đọc email tối đó và tiếp tục viết code theo cách cũ → làm sai, phải viết lại ba ngày. Bạn đưa quyết định vào file ADR (tài liệu quyết định kiến trúc — ghi rõ vấn đề, phương án chọn và lý do) trong repo, và yêu cầu mọi thay đổi API phải có ADR kèm. Số liệu: trong hai tháng, câu hỏi lặp lại "API này đổi gì rồi" giảm bảy mươi phần trăm, và không còn trường hợp viết sai do không biết thay đổi.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi team làm việc từ xa và thông tin bị kén, tôi chuyển sang ưu tiên tài liệu: mọi quyết định ghi vào tài liệu chung trước khi thông báo, stand-up viết hàng ngày thay vì họp, và họp chỉ vào mốc cố định trừ khẩn cấp. Ví dụ: thay đổi API thanh toán được ghi vào ADR trong repo, dev ở múi giờ khác đọc và comment trong hai mươi bốn giờ. Kết quả: câu hỏi lặp lại giảm bảy mươi phần trăm, và không còn viết sai do không biết thay đổi. Giao tiếp bất đồng bộ giúp team không bị kén mà không phải họp hết ngày."
+
+> Senior tip: "không họp" không phải "không nói". Nếu một chủ đề cần hơn ba lần trao đổi trên văn bản, hãy gọi một cuộc họp ngắn mười phút, rồi ghi kết quả lại vào tài liệu.`,
+  follow: [
+    'Làm sao bạn đảm bảo mọi người đều đọc tài liệu quyết định không?',
+    'Stand-up viết khác gì stand-up nói, và cái nào phù hợp team remote hơn?',
+    'Bạn làm gì khi quyết định cần được đưa ra ngay lập tức mà không đủ thời gian ghi tài liệu?'
+  ],
+  tags: ['remote', 'communication', 'documentation', 'hr-screening', 'behavioral']
+},
+{
+  id: 'behavioral-134',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Sau một sự cố, team lại với lại tìm người thay vì tìm nguyên nhân (blame culture — văn hóa đổ lỗi). Bạn thay đổi quy trình thế nào để postmortem (phân tích sự cố sau khi xảy ra) không thành phiên tìm thủ phạm?',
+  a: `**Tóm tắt:** Blameless postmortem là phân tích sự cố sau khi xảy ra mà không tìm người lỗi, mà tìm lỗ hổng trong quy trình và hệ thống. Cách chuyển đổi: tập trung vào "sự kiện gì xảy ra" và "hệ thống cho phép điều đó ra sao", không phải "ai làm sai"; ghi nhận hành động cải tiến rõ ràng với người chịu trách nhiệm và ngày hạn.
+
+### Blameless postmortem và tại sao cần
+Nếu team tìm thủ phạm, người khác sẽ giấu lỗi, và cùng lỗi sẽ xảy ra lại vì nguyên nhân gốc (root cause — nguyên nhân gốc thực sự gây ra sự cố) không được sửa. Postmortem không có chủ nhân giúp mọi người nói thật, và team học từ sự cố thay vì sợ sự cố.
+
+### Cách triển khai năm bước
+Bước 1: facilitator (người dẫn phiên) trung lập, không phải người trực khi sự cố xảy ra.
+Bước 2: vẽ timeline sự kiện (dòng thời gian sự việc) — từng bước, từng giờ, ai làm gì, hệ thống phản ứng thế nào.
+Bước 3: hỏi "tại sao" năm lần (5 Whys — phương pháp hỏi vì sao lặp lại năm lần để tìm nguyên nhân gốc) thay vì dừng ở "dev viết sai query".
+Bước 4: ghi nhận action items (việc cần làm) với người chịu trách nhiệm và ngày hạn.
+Bước 5: chia sẻ bản tóm tắt cho toàn team, kể cả người không tham gia sự cố.
+
+### Ví dụ đời thực
+Sự cố: hệ thống đặt vé chậm tới ba giây vì thiếu index (chỉ mục — cấu trúc dữ liệu giúp database tìm bản ghi nhanh hơn) trên bảng đơn hàng. Nếu tìm thủ phạm, bạn sẽ trách dev viết query thiếu index. Thay vào đó, postmortem cho thấy: thiếu checklist review index trong definition of done (tiêu chí hoàn thành), và không có cảnh báo khi query chậm hơn hai trăm miligiây. Bạn thêm hai action items: (1) thêm kiểm tra index vào checklist review code, (2) thêm cảnh báo khi query chậm hơn hai trăm miligiây. Số liệu: trong sáu tháng sau, không còn sự cố tương tự nào nữa, và dev viết query mới tự kiểm tra index trước khi gửi PR.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi team đổ lỗi sau sự cố, tôi chuyển sang blameless postmortem: tập trung vào sự việc gì xảy ra và hệ thống cho phép điều đó ra sao, không phải ai làm sai. Năm bước: facilitator trung lập, vẽ timeline sự kiện, hỏi tại sao năm lần để tìm nguyên nhân gốc, ghi nhận việc cần làm với người chịu trách nhiệm và ngày hạn, rồi chia sẻ cho toàn team. Ví dụ: sự cố chậm do thiếu index trên bảng đơn hàng. Thay vì trách dev viết query, tôi thấy thiếu checklist review index và thiếu cảnh báo query chậm. Tôi thêm kiểm tra index vào quy trình review và cảnh báo khi query chậm hơn hai trăm miligiây. Sáu tháng sau không còn sự cố tương tự."
+
+> Senior tip: postmortem không phải để kết luận "không ai lỗi", mà là để tìm lỗ hổng trong quy trình và sửa nó. Nếu phiên postmortem kết thúc mà không có action items rõ ràng, phiên đó đã lãng phí thời gian.`,
+  follow: [
+    'Làm sao bạn khuyến khích mọi người nói thật trong postmortem nếu họ sợ bị trách nhiệm?',
+    '5 Whys là gì và bạn áp dụng như thế nào?',
+    'Bạn chia sẻ postmortem cho ai, và thường xuyên bao nhiêu?'
+  ],
+  tags: ['postmortem', 'blameless', 'leadership', 'incident', 'hr-screening', 'behavioral']
 }
 );
