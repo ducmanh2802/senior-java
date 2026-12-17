@@ -5832,6 +5832,7 @@ window.DATA_INDEX = {
     {"id":"garena","name":"Garena","focus":["core","api","english","behavioral"]},
     {"id":"one-mount-group","name":"One Mount Group","focus":["concurrency","core","db","scenario","design","microservices"]},
     {"id":"viettel-tech-center","name":"Viettel (Trung tâm công nghệ)","focus":["db","sql","architecture","scenario","english","behavioral"]},
+    {"id":"viettel-software","name":"Tập đoàn Viettel (khối phần mềm)","focus":["core","concurrency","jvm","spring","microservices","db","osnet","design","english","behavioral"]},
     {"id":"kms-healthcare","name":"KMS Healthcare","focus":["devops","aws","architecture","english","behavioral"]},
     {"id":"aspire","name":"Aspire","focus":["core","algorithm","english"]},
     {"id":"tma-vietnam","name":"TMA Solutions","focus":["core","english","behavioral"]},

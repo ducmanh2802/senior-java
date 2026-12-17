@@ -1180,6 +1180,52 @@ process: [
     ],
     confidence: 'low'
   },
+  {
+    id: 'viettel-software',
+    name: 'Tập đoàn Viettel (khối phần mềm)',
+    type: 'bigtech',
+    icon: '📶',
+    summary: 'Khối phần mềm của Tập đoàn Viettel (Viettel Solutions, Viettel Cyber Security, Viettel AI, VHT...) tuyển Backend Java cho các hệ thống telecom, banking, government, defense quy mô lớn. Có review phỏng vị trí Software Engineer trên Glassdoor và Voz: quy trình dài 2–4 tháng, có bài test IQ + TOEIC 100 câu + lập trình cơ bản, sau đó phỏng vấn kỹ thuật hỏi OS, mạng, Java core, Spring Boot, vòng cuối gặp CTO/leadership. Stack tổng hợp từ JD và review công khai, có thể khác theo team/con ty con.',
+    stack: ['Java', 'Spring Boot', 'Microservices', 'Oracle', 'PostgreSQL', 'Kafka', 'Redis', 'Kubernetes', 'Docker', 'Linux', 'Network Programming'],
+    process: [
+      { round: 'Vòng 1 — Sàng lọc CV (review Glassdoor)', detail: 'HR xem CV, ưu tiên ứng viên có kinh nghiệm telecom, banking, government, defense hoặc hệ thống quy mô lớn (Glassdoor Viettel Software Engineer).' },
+      { round: 'Vòng 2 — Bài test IQ + TOEIC + Lập trình cơ bản (review Glassdoor, Voz)', detail: 'Test 3 phần: (1) IQ/logic toán (theo Voz test IQ Viettel), (2) TOEIC 100 câu (theo Glassdoor Viettel), (3) Lập trình cơ bản (Java core, SQL, algorithm easy). Thời lượng và nền tảng cần hỏi recruiter xác nhận (Glassdoor Viettel Software Engineer, Glassdoor Viettel, Voz test IQ Viettel).' },
+      { round: 'Vòng 3 — Phỏng vấn kỹ thuật (review Glassdoor)', detail: 'Hỏi hệ điều hành (process/thread, memory, scheduling), mạng máy tính (TCP/IP, HTTP, socket), Java core (collection, concurrency, JVM, GC), Spring Boot (DI, transaction, security), microservices, database (Oracle/PostgreSQL, index, lock), system design quy mô telecom/banking (Glassdoor Viettel Software Engineer, Glassdoor Viettel).' },
+      { round: 'Vòng 4 — Phỏng vấn Leadership/CTO (review Glassdoor)', detail: 'Vòng cuối với CTO hoặc lãnh đạo cấp cao: behavioral, leadership, định hướng kỹ thuật, xử lý tình huống phức tạp, culture fit (Glassdoor Viettel).' },
+      { round: 'Hình thức test (tham khảo Glassdoor Viettel 2024–2025)', detail: 'Glassdoor cho thấy Viettel thường có bài test IQ, TOEIC, lập trình cơ bản 60–120 phút trước vòng technical. Vị trí Backend Java thường hỏi: Java core, Spring Boot, OS, Networking, Oracle/PostgreSQL, Kubernetes, system design telecom/banking scale. Thời gian tuyển dụng 2–4 tháng. Hỏi recruiter rõ team/công ty con (Viettel Solutions, Viettel Cyber Security, Viettel AI, VHT...) vì stack và quy trình khác nhau.' }
+    ],
+    focus: ['core', 'concurrency', 'jvm', 'spring', 'microservices', 'db', 'osnet', 'design', 'english', 'behavioral'],
+    algoWeight: 0.25,
+    englishRequired: true,
+    questions: [
+      'core-001',
+      'core-015',
+      'concurrency-001',
+      'concurrency-008',
+      'jvm-001',
+      'spring-001',
+      'spring-005',
+      'db-001',
+      'db-003',
+      'osnet-001',
+      'osnet-005'
+    ],
+    tips: [
+      'Ôn CHẮC TOEIC (đặc biệt phần listening/reading) và bài test IQ/logic toán — đây là "cổng" bắt buộc tại Viettel theo nhiều review (Glassdoor, Voz). Đừng chủ quan vì TOEIC 100 câu full trong vòng test.',
+      'Chuẩn bị sâu OS (process/thread, context switch, memory layout, scheduling) và Networking (TCP 3-way handshake, HTTP/HTTPS, socket, DNS) — được hỏi rất kỹ ở vòng technical (Glassdoor).',
+      'Kể dự án theo STAR có số liệu: quy mô hệ thống, throughput, latency, cách xử lý concurrency, incident production. Viettel hỏi RẤT SÂU theo CV (Glassdoor).',
+      'Thời gian tuyển dụng DÀI (2–4 tháng), có thể nhiều vòng chờ; kiên nhẫn theo dõi và không ngừng ôn trong lúc chờ (review Glassdoor).',
+      'Xác nhận rõ team/công ty con (Viettel Solutions, Viettel Cyber Security, Viettel AI, VHT...) với recruiter vì stack, domain và mức lương khác nhau đáng kể.',
+      'Ôn system design cho telecom/banking: high availability, fault tolerance, handling millions of connections, data consistency across regions.'
+    ],
+    pay: [],
+    sources: [
+      { title: 'Glassdoor — Viettel Software Engineer Interview Questions', url: 'https://www.glassdoor.co.in/Interview/Viettel-Software-Engineer-Interview-Questions-EI_IE298086.0,7_KO8,25.htm' },
+      { title: 'Glassdoor — Viettel Interview Questions', url: 'https://www.glassdoor.ca/Interview/Viettel-Interview-Questions-E6576023.htm' },
+      { title: 'Voz.vn — Test IQ Viettel', url: 'https://voz.vn/t/test-iq-viettel.250534/' }
+    ],
+    confidence: 'medium'
+  },
 
   {
     id: 'kms-healthcare',
