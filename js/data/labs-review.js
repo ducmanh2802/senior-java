@@ -3770,6 +3770,659 @@ public Page<CustomerView> search(@RequestParam(required = false) String keyword,
   ],
   tags: ['code-review', 'sql-injection', 'order-by', 'allowlist', 'authorization', 'row-level-security', 'password-hash', 'dto', 'pagination', 'n-plus-one', 'back-office', 'pull-request'],
 },
+{
+  id: 'lab-review-016',
+  category: 'review',
+  title: 'PR "Cache Redis cho API tìm kiếm sản phẩm với bộ lọc động"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Catalog** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7 dùng chung, 4 pod sau load balancer). API tìm kiếm sản phẩm cho phép khách lọc theo nhiều tiêu chí: danh mục, thương hiệu, khoảng giá, thuộc tính (màu, kích thước), sắp xếp, phân trang. Mỗi tổ hợp bộ lọc tạo ra một truy vấn phức tạp (JOIN nhiều bảng, full-text search), p95 khoảng 650 ms. Một dev mid mở PR thêm cache Redis bằng Spring Cache cho toàn bộ kết quả tìm kiếm. CI xanh (unit test pass với mock cache). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; đợt sale 11.11 dự kiến 12.000 request tìm kiếm mỗi phút, bộ lọc có tới 15 trường khác nhau, khách thường thay đổi bộ lọc liên tục.`,
+  artifacts: [
+    { name: 'PR-7520.md', lang: 'text', content: `PR #7520  perf(catalog): cache Redis cho product search API voi bo loc dong
+Author: binh.le   Reviewers: ban, lead.minh   Base: release/2026.12
+
+## What
+- ProductSearchService.search(SearchCriteria): @Cacheable(value = "product-search", key = "#criteria")
+- SearchCriteria la record chua 15 truong loc (categoryId, brandIds, priceMin, priceMax, attributes Map<String,String>, sort, page, size...)
+- CacheConfig: RedisCacheManager voi Jackson serializer, TTL 10 phut
+- ProductService.updateProduct(): cap nhat san pham, khong co evict cache tim kiem
+
+## Why
+- Tim kiem p95 = 650 ms, 80% thoi gian o PostgreSQL (full-text + JOIN)
+- Sale 11.11: ~12.000 req/phut, bo loc 15 truong, khach thay doi lien tuc
+- Mong muon giu latency duoi 50 ms khi cache hit
+
+## Notes
+- CI xanh: unit test mock cache, goi search() 1 lan voi 1 criteria, assert dung ket qua
+- Test tay local (1 pod, Redis rieng): goi 2 lan cung criteria, lan 2 nhanh hon
+- Chua test voi Redis dung chung; chua do hit rate voi bo loc that te; chua test khi san pham duoc cap nhat` },
+    { name: 'ProductSearchService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class ProductSearchService {
+
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;        // dung de tao key tu criteria
+
+    @Cacheable(value = "product-search", key = "#criteria")   // line 10
+    public Page<ProductSummary> search(SearchCriteria criteria) {   // line 11
+        // Xay dung SQL dong dua tren criteria
+        StringBuilder sql = new StringBuilder("""
+            SELECT p.id, p.name, p.price, p.currency, p.image_url,
+                   c.name AS category_name, b.name AS brand_name
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            JOIN brands b ON p.brand_id = b.id
+            WHERE p.status = 'ACTIVE'
+            """);
+        List<Object> params = new ArrayList<>();
+
+        if (criteria.categoryId() != null) {
+            sql.append(" AND p.category_id = ?");
+            params.add(criteria.categoryId());
+        }
+        if (criteria.brandIds() != null && !criteria.brandIds().isEmpty()) {
+            sql.append(" AND p.brand_id IN (").append("?,".repeat(criteria.brandIds().size() - 1)).append("?)");
+            params.addAll(criteria.brandIds());
+        }
+        // ... tuong tu cho priceMin, priceMax, attributes (JSONB contains), full-text search
+        // line 35: ORDER BY duoc noi chuoi tu criteria.sort() (da validate allowlist)
+        // line 40: LIMIT/OFFSET tu criteria.page(), criteria.size()
+
+        var page = new PageImpl<>(jdbc.query(sql.toString(), productRowMapper(), params.toArray()),
+                PageRequest.of(criteria.page(), criteria.size()), totalCount(sql, params));
+        return page;
+    }
+
+    // updateProduct khong co @CacheEvict cho "product-search"
+    @Transactional
+    public void updateProduct(Long id, ProductUpdateRequest req) { /* ... */ }
+}
+
+record SearchCriteria(Long categoryId, List<Long> brandIds, BigDecimal priceMin, BigDecimal priceMax,
+                      Map<String, String> attributes, String sort, int page, int size) {}  // line 55: khong co equals/hashCode
+
+record ProductSummary(Long id, String name, BigDecimal price, String currency, String imageUrl,
+                      String categoryName, String brandName) {}
+` },
+    { name: 'CacheConfig.java', lang: 'java', content: `@Configuration
+public class CacheConfig {
+
+    @Bean
+    public RedisCacheManager cacheManager(RedisConnectionFactory factory) {
+        var cfg = RedisCacheConfiguration.defaultCacheConfig()
+                .entryTtl(Duration.ofMinutes(10))
+                .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(
+                        new Jackson2JsonRedisSerializer<>(Object.class)));   // line 12: Object.class
+        return RedisCacheManager.builder(factory).cacheDefaults(cfg).build();
+    }
+
+    // Khong co KeyGenerator tu chinh: Spring mac dinh su dung SimpleKeyGenerator
+    // -> goi criteria.toString() de tao key (record toString ke ca cac truong null)
+}
+` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  cache:
+    type: redis
+    redis:
+      use-key-prefix: true
+      time-to-live: 10m
+      cache-null-values: true
+  data:
+    redis:
+      host: redis.shared.internal
+      port: 6379
+      database: 0
+      timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 8
+
+# Ghi chu PR: chua co CacheErrorHandler, chua co metric cache hit/miss
+` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần cache cho API tìm kiếm cho đúng (khoá cache ổn định, invalidate khi dữ liệu liên quan thay đổi, serializer đúng kiểu, chống cache penetration, theo dõi hit rate) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: khách nhìn thấy dữ liệu cũ/sai (invalidate thiếu) -> Redis bị nổ vì số khoá vô hạn (key explosion) -> lỗi serializer ở lần hit thứ hai -> tìm kiếm không trả kết quả mới khi sản phẩm đổi trạng thái/giá -> không có quan sát hit rate. SearchCriteria là record tự sinh equals/hashCode dựa trên TẤT CẢ 15 trường (kể cả null) -> hai criteria chỉ khác nhau ở page/size vẫn tạo ra hai key khác nhau (fragmented), còn criteria rỗng tạo key rỗng. Map<String,String> attributes trong record: Jackson serialize thành JSON object, nhưng thứ tự key không đảm bảo -> hai Map cùng nội dung khác thứ tự sinh key khác nhau.',
+    'Object.class ở CacheConfig dòng 12: lần miss ghi JSON bình thường, lần hit Jackson đọc thành LinkedHashMap thay vì Page<ProductSummary> -> ClassCastException. Page interface không phải record, Jackson không biết deserialize thành PageImpl.',
+    'updateProduct() không evict cache "product-search": san pham doi gia/trang thai/danh muc -> cache tim kiem van tra du lieu cu toi khi het TTL 10 phut. Invalidate phai xu ly: san pham doi gi thi xoa key nao? (khong the xay het vi key phan man).',
+    'Khong co CacheErrorHandler: Redis chậm/chet -> tim kiem loi 500 thay vi fallback ve PostgreSQL.',
+    'Khong co metric hit/miss: khong biet cache co hieu qua hay khong, hit rate thap vi key phan man nhung nguoi ta tin rang cache dang chay tot.',
+  ],
+  answer: `**Tóm tắt:** PR có 4 blocker: khoá cache dùng thẳng record SearchCriteria (15 trường, equals/hashCode tự sinh) khiến số khoá bùng nổ (page/size/null/thứ tự Map attributes khác nhau = key khác), serializer Object.class gây ClassCastException ở lần hit thứ hai, updateProduct() không invalidate cache tìm kiếm nên khách thấy giá/cũ/trạng thái cũ, và không có CacheErrorHandler khiến Redis lỗi làm sập tìm kiếm. Thêm 3 major: key generation không ổn định (record toString), thiếu metric hit/miss, và TTL 10 phút quá dài cho dữ liệu tìm kiếm thay đổi liên tục. Không approve; đề xuất bản sửa khoá cache chuẩn hoá, invalidate dựa trên tag/event, serializer đúng kiểu, và fallback khi Redis lỗi.
+ 
+### Giải thích thuật ngữ cho người mới
+ 
+- **Cache key explosion (bùng nổ khoá cache)** là khi số lượng khoá khác nhau trong Redis tăng không kiểm soát. Ví dụ: API tìm kiếm cho phép 15 bộ lọc, mỗi bộ lọc có vài giá trị, cộng với page/size -> tổ hợp có thể lên tới hàng triệu key. Mỗi key chiếm bộ nhớ Redis, và Redis dùng chung maxmemory 2 GB với chính sách allkeys-lru sẽ tự đuổi các key ít dùng, trong đó có cả key nóng của các dịch vụ khác.
+- **Cache penetration (xuyên(cache) không tồn tại)** là khi kẻ tấn công hoặc bot liên tục truy vấn các key chắc chắn không tồn tại (ví dụ categoryId không có, page vượt tổng số trang). Nếu cache-null-values=true và TTL dài, Redis sẽ nhét đầy các entry null vô nghĩa, đẩy ra các entry hữu ích.
+- **Serializer Object.class** là một bẫy kinh điển: Spring Cache dùng Jackson để ghi object thành JSON. Khi đọc lại, Jackson cần biết kiểu đích để dựng đúng đối tượng. Nếu khai báo Object.class, Jackson chỉ thấy JSON object và trả về LinkedHashMap (bản đồ khoá-giá trị). Spring sau đó ép LinkedHashMap sang kiểu trả về của method (Page<ProductSummary>) -> ném ClassCastException. Lỗi chỉ xảy ra ở **lần gọi thứ hai (cache hit)**, lần đầu (miss) vẫn chạy bình thường nên unit test mock cache trong RAM không bao giờ bắt được.
+- **Cache invalidation dựa trên tag/event** thay vì xoá từng key: vì key tìm kiếm bị phân mảnh (page 1, page 2, sort A, sort B... cho cùng một tổ hợp lọc), không thể liệt kê hết để xoá. Giải pháp: gán **tag** (ví dụ "product:123", "category:5") cho mỗi entry khi ghi, và khi sản phẩm 123 thay đổi thì xoá tất cả entry mang tag "product:123" bằng một lệnh Redis SCAN/DEL hoặc dùng Redis modules (Redisearch/Redisson). Cách đơn giản hơn không cần module: dùng **cache name có phiên bản** (product-search-v2) và đổi tên cache khi deploy thay đổi schema, hoặc dùng **Spring Cache abstraction với @CacheEvict(allEntries=true)** nhưng chỉ chấp nhận được khi lượng key nhỏ.
+- **CacheErrorHandler** là điểm móc cho phép ứng dụng quyết định hành động khi Redis lỗi: log cảnh báo, tăng counter, và **cho phép đọc tiếp từ PostgreSQL** (fallback). Không có handler thì exception từ Lettuce ném thẳng ra controller -> 500.
+ 
+### Các vấn đề theo mức độ
+ 
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Service 10, Criteria 55 | @Cacheable key = "#criteria": SearchCriteria record equals/hashCode tự sinh dựa trên 15 trường (kể cả page, size, null, thứ tự Map) | **Key explosion**: hai request cùng lọc nhưng page 0 vs page 1 -> 2 key; attributes Map cùng giá trị khác thứ tự -> 2 key; criteria rỗng -> key rỗng. 12.000 req/phut nhân tổ hợp -> hàng triệu key trong Redis 2 GB dùng chung -> allkeys-lru đuổi key nóng của service khác, hit rate thap toi vi key phan man |
+| Blocker | CacheConfig 12 | Jackson2JsonRedisSerializer(Object.class) | Lần hit thu 2: Jackson doc JSON thanh LinkedHashMap, Spring ep sang Page<ProductSummary> -> **ClassCastException**, tim kiem tra 500 o cao diem. Unit test mock SimpleCacheManager khong bat duoc |
+| Blocker | Service 45–50 (updateProduct) | Cap nhat san pham (gia, trang thai, danh muc) khong co @CacheEvict cho "product-search" | Khach tiep tuc thay gia cu, san pham da ngung kinh doanh van hien trong ket qua tim kiem toi het TTL 10 phut. Invalidate khong the xoa tung key vi key da phan man (page/size/sort) |
+| Blocker | application.yml / CacheConfig | Khong co CacheErrorHandler, Redis timeout 2 giay | Redis cham/chet -> Lettuce nem exception -> tim kiem tra 500 cho tat ca khach, trong khi PostgreSQL van khoe. Cache phai la lop dem vo hinh, hong thi bo qua |
+| Major | Criteria 55 / CacheConfig (mac dinh) | Key generation dung record toString() (ke ca truong null, thu tu Map khong on dinh) | Key khong on dinh: cung mot y nghia nghiep vu co the sinh ra nhieu key khac nhau. Khong the debug/do hit rate duoc vi key khong co nghia nghiep vu |
+| Major | CacheConfig / application.yml | Khong co metric cache hit/miss (Micrometer + Spring Cache metrics) | Khong biet cache co hieu qua hay khong. Hit rate thap vi key phan man nhung nguoi ta tin rang cache dang chay tot, khong canh bao khi hit rate giam |
+| Major | application.yml 8 | TTL 10 phut dung chung cho tat ca ket qua tim kiem | Du lieu tim kiem thay doi lien tuc (gia flash sale, hang ve, trang thai). 10 phut la thoi gian qua dai de giu du lieu cu, nhung qua ngan de giam duoc load DB o cao diem. Can TTL ngau nhien (jitter) 5-15 phut de tranh thundering herd khi het han dong luc |
+| Minor | Service 35 | ORDER BY noi chuoi tu criteria.sort() (da validate allowlist) | Da co allowlist nen an toan, nhung sort duoc dua vao key (thong qua criteria) lam phan man key nua. Nen tach sort ra khoi key cache, sap xep lai ket qua trong Java neu can |
+| Minor | Service 11 | Tra ve Page<ProductSummary> (interface) thay vi PageImpl | Jackson khong biet deserialize Page interface. Can tra ve kieu concrete (PageImpl) hoac DTO trang tu dinh nghia (SearchPage<ProductSummary>) |
+ 
+### Bản sửa đề xuất
+ 
+~~~java
+// 1. Khoa cache chuan hoa: chi chua cac truong loc nghiep vu (BO LOC), khong chua page/size/sort
+public record SearchFilter(Long categoryId, List<Long> brandIds, BigDecimal priceMin, BigDecimal priceMax,
+                           Map<String, String> attributes, String keyword) {
+    // equals/hashCode chi tinh tren cac truong tren, attributes duoc chuan hoa (sap xep key)
+    public Map<String, String> normalizedAttributes() {
+        return attributes == null ? Map.of() : new TreeMap<>(attributes); // TreeMap sap xep key
+    }
+    @Override public boolean equals(Object o) { ... }  // chi so sanh cac truong loc, bo qua null
+    @Override public int hashCode() { ... }
+}
+ 
+// 2. Cache name co phien ban, serializer dung kieu concrete
+@Bean
+RedisCacheManager cacheManager(RedisConnectionFactory f) {
+    var cfg = RedisCacheConfiguration.defaultCacheConfig()
+            .entryTtl(Duration.ofMinutes(5).plus(Duration.ofSeconds(new Random().nextInt(600)))) // jitter
+            .disableCachingNullValues()   // khong cache ket qua rong (chong penetration)
+            .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(
+                    new Jackson2JsonRedisSerializer<>(SearchPage.class))); // SearchPage la DTO trang tu dinh nghia
+    return RedisCacheManager.builder(f).cacheDefaults(cfg).build();
+}
+ 
+// 3. KeyGenerator tu chinh: tao key tu SearchFilter (da chuan hoa) + ten cache
+@Bean
+KeyGenerator searchKeyGenerator() {
+    return (target, method, params) -> {
+        SearchFilter filter = (SearchFilter) params[0];
+        return "search:" + filter.categoryId() + ":" + filter.brandIds() + ":" + filter.priceMin() + ":" +
+               filter.priceMax() + ":" + filter.keyword() + ":" + filter.normalizedAttributes().hashCode();
+    };
+}
+ 
+// 4. Service: tach filter va paging, cache chi phan ket qua (List), sap xep/paging o Java
+@Cacheable(value = "product-search-v3", keyGenerator = "searchKeyGenerator", condition = "#filter != null")
+public List<ProductSummary> searchFiltered(SearchFilter filter) {
+    // SQL chi lay du lieu loc, KHONG LIMIT/OFFSET/ORDER BY
+    return jdbc.query(sql, productRowMapper(), params);
+}
+ 
+public Page<ProductSummary> search(SearchCriteria criteria) {
+    SearchFilter filter = toFilter(criteria);
+    List<ProductSummary> all = searchFiltered(filter);          // cache hit/miss o day
+    List<ProductSummary> sorted = sortInJava(all, criteria.sort()); // sap xep o Java (toc do nhanh voi < 10k phan tu)
+    int start = criteria.page() * criteria.size();
+    return new PageImpl<>(sorted.stream().skip(start).limit(criteria.size()).toList(),
+            PageRequest.of(criteria.page(), criteria.size()), all.size());
+}
+ 
+// 5. Invalidate bang tag (dung Redisson hoac Spring Data Redis SCAN): khi san pham doi, xoa tat ca key chua tag "product:<id>"
+@Transactional
+public void updateProduct(Long id, ProductUpdateRequest req) {
+    // ... cap nhat DB ...
+    // Sau commit: xoa cache bang tag
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override public void afterCommit() {
+            redis.keys("product-search-v3:*").forEach(key -> {
+                // Kiem tra tag trong value (can luu tag rieng) HOAC dung Redisson RMapCache voi tag
+                // Cach nhe hon: doi ten cache sang product-search-v4 moi khi deploy co thay doi schema du lieu
+            });
+        }
+    });
+}
+ 
+// 6. CacheErrorHandler: Redis loi -> log warn, fallback ve DB
+@Bean
+CacheErrorHandler cacheErrorHandler() {
+    return new CacheErrorHandler() {
+        public void handleCacheGetError(RuntimeException e, Cache cache, Object key) {
+            log.warn("Cache GET error key={}, fallback to DB", key, e);
+            metrics.increment("cache.get.error");
+        }
+        public void handleCachePutError(RuntimeException e, Cache cache, Object key, Object value) {
+            log.warn("Cache PUT error key={}", key, e);
+        }
+        public void handleCacheEvictError(RuntimeException e, Cache cache, Object key) {
+            log.warn("Cache EVICT error key={}", key, e);
+        }
+        public void handleCacheClearError(RuntimeException e, Cache cache) {
+            log.warn("Cache CLEAR error", e);
+        }
+    };
+}
+~~~
+ 
+- **Tách filter khỏi paging/sort**: Cache chỉ lưu danh sách sản phẩm đã lọc (List), paging và sort xử lý trong Java. Key chỉ chứa các trường lọc nghiệp vụ (categoryId, brandIds, priceMin, priceMax, keyword, attributes đã chuẩn hoá TreeMap). Giảm số key từ hàng triệu xuống vài nghìn tổ hợp thực tế.
+- **Serializer đúng kiểu**: Dùng DTO trang tự định nghĩa {{SearchPage<ProductSummary>}} (record chứa content, totalElements, pageable) thay vì Page interface. Jackson deserialize đúng.
+- **TTL có jitter**: {{Duration.ofMinutes(5).plus(random seconds)}} tránh hàng loạt key hết hạn cùng lúc gây thundering herd.
+- **Không cache null/empty**: {{disableCachingNullValues()}} chống cache penetration (bot query key không tồn tại).
+- **Invalidate bằng đổi phiên bản cache name**: Vì key tìm kiếm vẫn có thể phân mảnh (nhiều tổ hợp lọc chứa cùng sản phẩm), cách thực tế nhất không cần Redis module là **đổi tên cache khi deploy** (product-search-v3 -> v4) và để TTL tự dọn dẹp bản cũ. Nếu cần invalidate tức thì cho một sản phẩm, dùng Redisson {{RMapCache}} với tag hoặc ghi danh sách key liên quan vào một set riêng.
+- **Fallback khi Redis lỗi**: {{CacheErrorHandler}} cho phép request tiếp tục đọc PostgreSQL, chỉ log cảnh báo và tăng metric.
+- **Metric hit/miss**: Bật {{spring.cache.metrics.enabled=true}} (Spring Boot 3.3+) và Micrometer sẽ ghi {{cache.gets}}, {{cache.hits}}, {{cache.misses}} theo cache name. Đặt alert khi hit rate < 30% trong 5 phút.
+ 
+### Test cần thêm trước khi approve
+ 
+- **Test key explosion**: mô phỏng 10.000 request với tổ hợp lọc ngẫu nhiên (page/size/thứ tự attributes khác nhau), assert số key Redis sinh ra < 5.000 (không phân mảnh bởi page/size/sort/thứ tự Map).
+- **Test ClassCastException**: gọi search() hai lần cùng filter với Redis thật (Testcontainers), assert lần hai trả đúng SearchPage<ProductSummary> không ném ClassCastException.
+- **Test invalidate giá**: cache kết quả tìm kiếm, updateProduct() đổi giá sản phẩm trong kết quả, gọi lại search() -> assert thấy giá mới (sau khi deploy version cache mới hoặc TTL hết).
+- **Test cache penetration**: gọi search() với categoryId không tồn tại 100 lần, assert Redis không có entry null (disableCachingNullValues).
+- **Test Redis down**: dừng Redis, assert search() vẫn trả kết quả từ PostgreSQL (chậm hơn, không 500), log có.warn cache error.
+- **Test hit rate metric**: bật Micrometer, chạy 100 request lặp lại cùng filter, assert cache.hits > 0, cache.misses = 1, hit rate hiển thị đúng.
+- **Test TTL jitter**: đặt TTL cơ sở 1 phút + jitter, đo thời gian hết hạn thực tế của 100 key, assert phân bố trong khoảng 60-660 giây.
+ 
+### Cách viết comment review
+ 
+- Blocker: "Key dùng thẳng SearchCriteria record: page/size/sort/null/thứ tự Map tạo ra hàng triệu key khác nhau cho cùng một ý nghĩa lọc. Tách filter (key cache) ra khỏi paging/sort, chuẩn hoá attributes bằng TreeMap, tự viết equals/hashCode chỉ so sánh trường lọc."
+- Blocker: "Serializer Object.class -> ClassCastException ở lần hit thứ hai. Unit test mock RAM không bắt được. Đổi sang SearchPage.class (DTO trang tự định nghĩa) như bản sửa."
+- Blocker: "updateProduct không evict cache tìm kiếm. Khách thấy giá cũ 10 phút. Vì key phân mảnh không xoá được từng key, đề xuất đổi tên cache version (v3->v4) khi deploy, hoặc dùng Redisson tag."
+- Blocker: "Không CacheErrorHandler -> Redis lỗi làm sập tìm kiếm. Thêm handler fallback ve DB + log warn + metric."
+- Major: "Không metric hit/miss -> không biết cache có hiệu quả. Bật spring.cache.metrics.enabled, đặt alert hit rate < 30%."
+- Khen phần làm tốt (SQL parameterized đúng cho giá trị, allowlist cho sort, tách service/controller) và đề nghị pair 30 phút về chiến lược invalidate cho cache tìm kiếm phân trang trước khi sửa.
+ 
+> Senior tip: Cache cho API tìm kiếm/liệt kê phân trang là loại khó nhất vì **key tự nhiên bị phân mảnh bởi page/sort**. Ba nguyên tắc: 1) Cache **chỉ phần dữ liệu lọc (List)**, paging/sort làm trong Java. 2) Key **chỉ chứa trường lọc nghiệp vụ**, chuẩn hoá mọi thứ (TreeMap cho Map, sort cho List, bỏ null). 3) Invalidate **không bao giờ xoá từng key** được -> dùng **cache name versioning** (deploy đổi tên) làm chốt an toàn, Redisson tag cho invalidate tức thì nếu ngân sách cho phép. Mình từng thấy team cache Page object thẳng với key chứa page/size -> Redis 2 GB đầy key rác sau 1 giờ sale, hit rate 5%, PostgreSQL sập theo. Từ đó, quy tắc "cache List, paging ở Java, version tên cache" thành luật sắt.`,
+  rubric: [
+    'Chi ra key dung thang SearchCriteria record (15 truong ke page/size/null/thu tu Map) tao key explosion, de xuat tach filter ra khoi paging/sort, chuan hoa equals/hashCode/TreeMap',
+    'Chi ra serializer Object.class gay ClassCastException o lan hit thu 2, de xuat DTO trang tu dinh nghia (SearchPage) va Jackson2JsonRedisSerializer(SearchPage.class)',
+    'Chi ra updateProduct khong invalidate cache tim kiem, khach thay du lieu cu 10 phut, de xuat doi ten cache version khi deploy hoac Redisson tag',
+    'Chi ra thieu CacheErrorHandler -> Redis loi lam sap tim kiem, de xuat fallback ve PostgreSQL + log warn + metric',
+    'Chi ra thieu metric hit/miss, TTL khong co jitter, cache-null-values=true gay penetration, de xuat bat metrics, jitter, disable null',
+    'De xuat test: key explosion < 5k key, ClassCastException bat bang Redis that, invalidate gia moi, penetration khong cache null, Redis down fallback, hit rate metric, TTL jitter phan bo',
+  ],
+  tags: ['code-review', 'redis', 'spring-cache', 'cache-key', 'key-explosion', 'pagination', 'serialization', 'classcastexception', 'cache-invalidation', 'cache-versioning', 'cache-penetration', 'cache-error-handler', 'micrometer', 'ttl-jitter', 'pull-request'],
+},
+{
+  id: 'lab-review-017',
+  category: 'review',
+  title: 'PR "Spring Batch job đối soát cuối ngày: chunk, skip, retry và compensating transaction"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Finance** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, Spring Batch 5, 3 pod sau load balancer, container chạy múi giờ UTC). Mỗi ngày lúc 02:00 theo Asia/Ho_Chi_Minh, job Spring Batch đọc 2.5 triệu dòng sổ cái (ledger_entries) của ngày hôm trước, đối soát với số dư ví (wallet_balances), ghi bút toán điều chỉnh cho các ví lệch, và xuất báo cáo CSV cho kế toán. Yêu cầu: job phải hoàn thành trước 06:00, không được mất dòng nào, dòng lỗi phải cách ly để xử lý tay sau, và có thể chạy lại (restart) từ chỗ dừng. Một dev senior mở PR dùng Spring Batch: FlatFileItemReader (đọc từ file CSV export của hệ thống core banking), JdbcBatchItemWriter ghi điều chỉnh, chunk size 1.000, skip limit 100, retry limit 3. CI xanh (unit test pass với 100 dòng). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; khung triển khai 01:55–02:10, job bắn lúc 02:00.`,
+  artifacts: [
+    { name: 'PR-7535.md', lang: 'text', content: `PR #7535  batch(finance): daily reconciliation job voi Spring Batch (chunk, skip, retry)
+Author: duc.nguyen   Reviewers: ban, lead.lan   Base: release/2026.12
+
+## What
+- ReconciliationJob: Spring Batch Job, 1 step (reconcileStep)
+- Reader: FlatFileItemReader doc file CSV export tu core banking (2.5M dong, ~500 MB)
+- Processor: ReconciliationProcessor doi soat tung dong, tra Adjustment hoac null (khop)
+- Writer: JdbcBatchItemWriter ghi Adjustment vao bang adjustments (batch 1000)
+- Chunk size: 1000, Skip limit: 100, Retry limit: 3 (Exception)
+- Listener: JobCompletionNotificationListener gui email khi xong
+
+## Why
+- Thay the job @Scheduled cu (tim kiem lab-review-009/013) bang Spring Batch de co restartability, skip/retry, metric
+- Ke toan can ket qua truoc 08:00, job du kien chay 3-4 gio
+- File CSV core banking export xong luc 01:30, dat tai /data/inbound/ledger_YYYYMMDD.csv
+
+## Notes
+- CI xanh: unit test StepScopeTestUtils, mock reader/processor/writer, 100 dong mau
+- Staging 1 pod: chay 10.000 dong mau, skip/retry dung, email gui duoc
+- Chua test restart tu fail, chua test skip limit vuot, chua test retry khong idempotent, chua test compensating transaction
+- Container mac dinh UTC, cron Quartz chua cau hinh zone` },
+    { name: 'BatchConfig.java', lang: 'java', content: `@Configuration
+@EnableBatchProcessing
+@RequiredArgsConstructor
+public class BatchConfig {
+
+    private final DataSource dataSource;
+    private final PlatformTransactionManager txManager;
+
+    @Bean
+    public Job reconciliationJob(JobRepository jobRepo, Step reconcileStep) {
+        return new JobBuilder("reconciliationJob", jobRepo)
+                .incrementer(new DailyJobTimestamper())   // line 14: tang ngay chay
+                .listener(jobCompletionListener())
+                .start(reconcileStep)
+                .build();
+    }
+
+    @Bean
+    public Step reconcileStep(JobRepository jobRepo) {
+        return new StepBuilder("reconcileStep", jobRepo)
+                .<LedgerEntry, Adjustment>chunk(1000, txManager)   // line 23
+                .reader(ledgerReader(null))                        // line 24: @StepScope, file name tu jobParameter
+                .processor(reconciliationProcessor())
+                .writer(adjustmentWriter())
+                .faultTolerant()
+                .skipLimit(100)                                    // line 29
+                .skip(IllegalArgumentException.class)              // line 30: chi skip exception nay
+                .retryLimit(3)                                     // line 31
+                .retry(TransientDataAccessException.class)         // line 32: chi retry exception nay
+                .listener(chunkListener())
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    public FlatFileItemReader<LedgerEntry> ledgerReader(@Value("#{jobParameters['date']}") String dateStr) {
+        var reader = new FlatFileItemReader<LedgerEntry>();
+        reader.setResource(new FileSystemResource("/data/inbound/ledger_" + dateStr + ".csv")); // line 40
+        reader.setLinesToSkip(1);  // header
+        reader.setLineMapper(new DefaultLineMapper<>() {{
+            setLineTokenizer(new DelimitedLineTokenizer() {{ setNames("wallet_id", "entry_date", "amount", "currency", "type"); }});
+            setFieldSetMapper(new BeanWrapperFieldSetMapper<>() {{ setTargetType(LedgerEntry.class); }});
+        }});
+        reader.setStrict(false);   // line 47: khong bat loi file thieu cot
+        return reader;
+    }
+
+    @Bean
+    public ReconciliationProcessor reconciliationProcessor() {
+        return new ReconciliationProcessor();   // line 52: stateful bean (giu Map walletId -> balance trong RAM)
+    }
+
+    @Bean
+    public JdbcBatchItemWriter<Adjustment> adjustmentWriter() {
+        var writer = new JdbcBatchItemWriter<Adjustment>();
+        writer.setDataSource(dataSource);
+        writer.setSql("""
+            INSERT INTO adjustments (wallet_id, entry_date, expected_amount, actual_amount, difference, status)
+            VALUES (:walletId, :entryDate, :expectedAmount, :actualAmount, :difference, 'OPEN')
+            ON CONFLICT (wallet_id, entry_date) DO UPDATE SET
+                expected_amount = EXCLUDED.expected_amount,
+                actual_amount = EXCLUDED.actual_amount,
+                difference = EXCLUDED.difference
+            """);   // line 65: upsert de chong trung lap
+        writer.setItemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>());
+        writer.setAssertUpdates(false);   // line 69: khong kiem tra so dong update
+        return writer;
+    }
+
+    // ... listener, chunkListener, jobCompletionListener omitted de ngan gon
+}
+` },
+    { name: 'ReconciliationProcessor.java', lang: 'java', content: `public class ReconciliationProcessor implements ItemProcessor<LedgerEntry, Adjustment> {
+
+    private final Map<Long, BigDecimal> walletBalances = new HashMap<>();   // line 7: STATEFUL - luu toan bo so du 2.5M vi vao RAM
+    private final JdbcTemplate jdbc;                                        // line 8: tiêm JdbcTemplate de lay so du
+
+    public ReconciliationProcessor() {
+        // load tat ca so du vao Map luc khoi tao (goi boi Spring khi tao bean)
+        this.jdbc = null; // se duoc set sau boi setter injection
+    }
+
+    @Autowired
+    public void setJdbcTemplate(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+        loadAllBalances();   // line 20: NAP 2.5M DONG VAO RAM LUON KHI BEAN TAO
+    }
+
+    private void loadAllBalances() {
+        jdbc.query("SELECT wallet_id, balance FROM wallet_balances WHERE entry_date = ?",
+                (rs, rowNum) -> walletBalances.put(rs.getLong("wallet_id"), rs.getBigDecimal("balance")),
+                LocalDate.now().minusDays(1));   // line 27: LocalDate.now() lay theo UTC container!
+    }
+
+    @Override
+    public Adjustment process(LedgerEntry entry) {   // line 31
+        BigDecimal expected = entry.getAmount();     // line 32: expected = so cai (file CSV)
+        BigDecimal actual = walletBalances.get(entry.getWalletId());  // line 33: actual = so du vi
+        if (actual == null) {
+            actual = BigDecimal.ZERO;                // line 35: vi chua co so du -> mac dinh 0
+        }
+        if (expected.compareTo(actual) != 0) {       // line 37: compareTo dung
+            return new Adjustment(entry.getWalletId(), entry.getEntryDate(), expected, actual,
+                    actual.subtract(expected));
+        }
+        return null;   // khop -> tra null, writer se bo qua (JdbcBatchItemWriter khong ghi null)
+    }
+}
+` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  batch:
+    job:
+      enabled: false          # line 4: tat auto-run, chay bang JobLauncher commandLineRunner
+    jdbc:
+      initialize-schema: always
+  datasource:
+    url: jdbc:postgresql://postgres:5432/wallet
+    username: wallet_user
+    password: \${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20
+
+  task:
+    scheduling:
+      pool:
+        size: 1
+
+# Cron Quartz cho job (chay rieng bang scheduler, KHONG dung @Scheduled)
+quartz:
+  cron: "0 0 2 * * ?"       # line 22: 02:00 UTC (container mac dinh) - SAI MUI GIO!
+  timezone: UTC             # line 23: hardcode UTC
+
+logging:
+  level:
+    org.springframework.batch: DEBUG
+` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại job Spring Batch cho đúng (reader restartable, processor stateless, chunk size phù hợp, skip/retry phân loại đúng, compensating transaction, múi giờ, monitoring) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro tiền: OOM (processor nạp 2.5M vào RAM), sai múi giờ (cron UTC vs Asia/Ho_Chi_Minh), dữ liệu không nhất quán (processor stateful + restart), skip/retry không bao phủ lỗi thật, compensating transaction thiếu, monitoring mù. Processor dòng 7–20: Map walletBalances chứa 2.5 triệu entry -> ước tính 2.5M * (8+16+8) byte ~ 80 MB cho Map, cộng entry object ~ 200 MB, trong khi pod limit 1-2 GB -> OOM rủi ro cao. Chunk 1000: một transaction ghi 1000 adjustment, nếu lỗi ở item 999 -> rollback 1000 item, retry 3 lần -> ghi lại 1000 item, writer upsert ON CONFLICT -> idempotent nhung processor khong idempotent (stateful Map).',
+    'FlatFileItemReader setStrict(false): file CSV thiếu cột (ví dụ amount) sẽ parse thành null/0 thay vì ném lỗi -> dòng độc lọt vào processor -> Adjustment sai tiền. Skip chi chi skip IllegalArgumentException, nhung cac loi khac (NullPointerException, DataAccessException, v.v.) se lam job FAILED ngay va khong co cach nao de bo qua.',
+    'Retry chi retry TransientDataAccessException: loi giao dich tam thoi. Nhung loi ghi DB do unique constraint violation (ON CONFLICT da xu ly) hoac deadline exceeded khong duoc retry. Writer setAssertUpdates(false) -> khong biet insert/update that su bao nhieu dong.',
+    'Cron Quartz 02:00 UTC = 09:00 Asia/Ho_Chi_Minh (da qua han khoa so 08:00). Container mac dinh UTC, cron hardcode UTC. Phai cau hinh timezone Asia/Ho_Chi_Minh cho Quartz HOAC dung @Scheduled voi zone nhu lab truoc.',
+    'Job khong co compensating transaction: neu job fail o giua chua (vi skip limit vuot hoac loi khong skip), cac adjustment da ghi cho cac chunk truoc da commit (chunk transaction da xong). Chay lai job tu dau (restart) se ghi lai adjustment cho cac chunk da xong -> upsert ON CONFLICT cap nhat lai, NHUNG neu logic doi soat thay doi (vi du file CSV core banking da duoc chinh sua giua chua) thi adjustment cu se bi ghi de. Can co check: chi chay lai neu file CSV chua thay doi (checksum), hoac luu trang thai da xu ly tung file.',
+    'ChunkListener / JobCompletionNotificationListener khong co metric: khong biet bao nhieu dong doc, bo qua, loi, thoi gian tung chunk. Khong the canh bao som khi toc do xu ly giam dan.',
+  ],
+  answer: `**Tóm tắt:** PR dùng Spring Batch đúng khuôn khổ nhưng có 4 blocker: processor stateful nạp 2.5 triệu số dư vào RAM (OOM rủi ro cao), cron Quartz hardcode 02:00 UTC (chạy 09:00 Việt Nam, trôi hạn khóa sổ 08:00), FlatFileItemReader setStrict(false) cho phép dòng CSV thiếu cột lọt thấu thành dữ liệu sai, và skip chỉ bắt IllegalArgumentException (các lỗi thực tế như NullPointerException, parse error, constraint violation không được skip -> job die ngay). Thêm 3 major: chunk size 1000 quá lớn cho retry/rollback, writer không assertUpdates nên không biết thực sự ghi bao nhiêu dòng, và thiếu compensating transaction/checksum khi restart. Không approve; đề xuất bản sửa processor stateless (JdbcCursorItemReader cho wallet_balances), cron Asia/Ho_Chi_Minh, strict reader, skip policy rộng, chunk size nhỏ, compensating logic.
+ 
+### Giải thích thuật ngữ cho người mới
+
+- **Spring Batch** là framework xử lý hàng loạt (batch processing) của Spring: chia việc lớn thành các **step**, mỗi step đọc (Reader), xử lý (Processor), ghi (Writer) theo **chunk** (mẻ). Mỗi chunk chạy trong một transaction: đọc chunk size item, xử lý, ghi, commit. Nếu lỗi, rollback chunk đó, có thể **skip** (bỏ qua item lỗi), **retry** (thử lại chunk), và **restart** (chạy lại từ chunk cuối cùng đã commit).
+- **Chunk size** là số item trong một transaction. Chunk lớn (1000) -> ít transaction, nhanh hơn, nhưng rollback tốn kém, retry tốn kém, giữ kết nối DB lâu. Chunk nhỏ (100-200) -> an toàn hơn, dễ restart, nhưng nhiều transaction hơn.
+- **Skip policy** quy định bao nhiêu item lỗi được bỏ qua trước khi job dừng. {{skipLimit(100)}} cho phép tối đa 100 item lỗi trong cả job. Quan trọng: {{skip(Exception.class)}} phải khớp với **loại exception thực tế ném ra** từ reader/processor/writer. Chỉ skip {{IllegalArgumentException}} là quá hẹp.
+- **Retry policy** quy định thử lại chunk khi gặp exception tạm thời (transient). {{retryLimit(3)}} thử lại tối đa 3 lần. Chỉ retry {{TransientDataAccessException}} (Spring gom các lỗi DB tạm thời như deadlock, timeout). Lỗi vĩnh viễn (data integrity, constraint) không nên retry.
+- **Processor stateful** nghĩa là processor giữ trạng thái (field non-static) giữa các lần {{process()}}. Spring Batch **không đảm bảo** processor là singleton an toàn cho restart: khi job restart, processor có thể được tạo mới, Map walletBalances sẽ nạp lại từ đầu (tốn thời gian, OOM), hoặc nếu giữ bean cũ thì dữ liệu trong Map có thể đã lỗi thời (wallet_balances đã thay đổi giữa các lần chạy).
+- **JdbcCursorItemReader / JpaPagingItemReader** là reader **stateless, restartable**: đọc từ database theo con trỏ/phân trang, lưu vị trí đọc (cursor/page) vào {{ExecutionContext}} của step. Khi restart, reader tiếp tục từ vị trí cũ thay vì đọc lại từ đầu. Đây là pattern chuẩn cho nguồn dữ liệu lớn thay vì nạp hết vào RAM.
+- **Compensating transaction / Idempotency khi restart**: Spring Batch restart sẽ chạy lại các chunk đã commit (vì chunk transaction đã xong, không rollback được). Writer dùng {{ON CONFLICT ... DO UPDATE}} (upsert) giúp ghi lại an toàn (idempotent). NHƯNG nếu dữ liệu nguồn (file CSV) đã thay đổi giữa hai lần chạy, kết quả adjustment sẽ khác -> upsert sẽ ghi đè adjustment cũ. Cần **checksum file nguồn** hoặc **trạng thái đã xử lý file** để chặn chạy lại sai.
+- **FlatFileItemReader.setStrict(false)**: mặc định {{strict=true}}, nếu file CSV thiếu cột so với tên đã khai báo ({{setNames}}) thì ném {{FlatFileParseException}}. {{setStrict(false)}} khiến cột thiếu được parse thành {{null}} (object) hoặc {{0}} (primitive) -> dòng độc lọt thẳng vào processor, tạo adjustment sai tiền mà không báo lỗi.
+ 
+### Các vấn đề theo mức độ
+ 
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Processor 7–20, 27 | Processor stateful: Map walletBalances nap 2.5M entry vao RAM luc bean tao; LocalDate.now() lay UTC container | **OOM**: Map 2.5M entry ~ 200-300 MB, cong entry object, heap pod 1-2 GB bi an. Restart job: processor tao moi -> nap lai Map (mat 5-10 phut), hoac giu bean cu -> du lieu balance cu (wallet_balances da thay doi). LocalDate.now() UTC -> nap so du ngay khac (lech 1 ngay o bien nua dem) |
+| Blocker | application.yml 22–23 | Quartz cron "0 0 2 * * ?" timezone UTC -> chay 02:00 UTC = 09:00 Asia/Ho_Chi_Minh | Job chay **sau han khoa so 08:00** moi ngay. Ke toan khong co ket qua de khoa so, phai chay tay gap, sai so lieu hang ngay |
+| Blocker | BatchConfig 47 | FlatFileItemReader.setStrict(false) | File CSV thieu cot (amount, currency, type) duoc parse thanh null/0 thay vi nem loi. Dong doc tao Adjustment voi expected = 0 hoac null -> **sai tien truc tiep**, khong co loi nao duoc ghi log/skip |
+| Blocker | BatchConfig 29–30 | skipLimit(100) chi skip IllegalArgumentException | Loi that te tu reader (FlatFileParseException), processor (NullPointerException khi expected null), writer (DataIntegrityViolationException, ConstraintViolationException) **KHONG duoc skip** -> job FAILED ngay tai dong dau tien gap loi, 2.5M dong con lai khong duoc xu ly |
+| Major | BatchConfig 23 | Chunk size 1000 | Mot transaction ghi 1000 adjustment. Loi o item 999 -> rollback 1000 item, retry 3 lan -> ghi lai 3000 item. Giu ket noi DB lau, lam cham cac chunk khac. De xuat 100-200. |
+| Major | BatchConfig 69 | writer.setAssertUpdates(false) | Khong kiem tra so dong that su duoc insert/update. Neu ON CONFLICT khong khop (sai ten cot, sai kieu) thi writer luon tra ve 0 ma khong bao loi -> mat mac cac adjustment |
+| Major | BatchConfig / PR Notes | Thieu compensating transaction / checksum file nguon khi restart | Restart job se chay lai cac chunk da commit (upsert ghi de). Neu file CSV core banking da duoc chinh sua giua chua (kiem tra lai so lieu) thi adjustment cu bi ghi de bang so moi -> **mat lich su dieu chinh goc**, khong the kiem toan |
+| Minor | BatchConfig 14 | DailyJobTimestamper incrementer khong kiem tra ngay da chay | Neu job chay thanh cong ngay hom qua, lan chay tiep theo (manual trigger) se tao JobInstance moi voi timestamp moi -> chay lai ngay da xong. Nen kiem tra JobRepository da co instance cho ngay do chua |
+| Minor | BatchConfig (listener omitted) | Khong co metric chunk (doc/ghi/skip/retry/thoi gian) | Khong the biet job dang chay den dau, toc do ra sao, co bi cham dan hay khong. Can Micrometer timer/counter cho tung chunk |
+ 
+### Bản sửa đề xuất
+ 
+~~~java
+@Configuration
+@EnableBatchProcessing
+@RequiredArgsConstructor
+public class BatchConfig {
+
+    private final DataSource dataSource;
+    private final PlatformTransactionManager txManager;
+    private final JdbcTemplate jdbc;
+
+    @Bean
+    public Job reconciliationJob(JobRepository jobRepo, Step reconcileStep) {
+        return new JobBuilder("reconciliationJob", jobRepo)
+                .incrementer(new DailyJobTimestamper())
+                .listener(jobCompletionListener())
+                .preventRestart()                    // line 16: KHONG cho restart tu dong (se tu chay lai bang checksum)
+                .start(reconcileStep)
+                .build();
+    }
+
+    @Bean
+    public Step reconcileStep(JobRepository jobRepo) {
+        return new StepBuilder("reconcileStep", jobRepo)
+                .<LedgerEntry, Adjustment>chunk(200, txManager)   // chunk 200: an toan hon, restart nhe
+                .reader(ledgerReader(null))
+                .processor(reconciliationProcessor())   // stateless processor
+                .writer(adjustmentWriter())
+                .faultTolerant()
+                .skipLimit(1000)                        // tang skip limit len 1000 (0.04% cua 2.5M)
+                .skip(Exception.class)                  // skip TAT CA exception tu reader/processor (tru cac loi fatal)
+                .noSkip(OutOfMemoryError.class, StackOverflowError.class, InterruptedException.class)
+                .retryLimit(3)
+                .retry(TransientDataAccessException.class, DeadlockLoserDataAccessException.class)
+                .listener(chunkMetricsListener())       // metric moi chunk
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    public FlatFileItemReader<LedgerEntry> ledgerReader(@Value("#{jobParameters['date']}") String dateStr) {
+        var reader = new FlatFileItemReader<LedgerEntry>();
+        reader.setResource(new FileSystemResource("/data/inbound/ledger_" + dateStr + ".csv"));
+        reader.setLinesToSkip(1);
+        reader.setStrict(true);   // BAT BUOC: thieu cot -> nem loi, duoc skip o tren
+        reader.setLineMapper(new DefaultLineMapper<>() {{
+            setLineTokenizer(new DelimitedLineTokenizer() {{
+                setNames("wallet_id", "entry_date", "amount", "currency", "type");
+                setStrict(true);   // tokenizer cung bat loi neu so cot khong khop
+            }});
+            setFieldSetMapper(new BeanWrapperFieldSetMapper<>() {{
+                setTargetType(LedgerEntry.class);
+                setConversionService(customConversionService());  // BigDecimal, LocalDate custom converter
+            }});
+        }});
+        return reader;
+    }
+
+    @Bean
+    public ReconciliationProcessor reconciliationProcessor() {
+        // STATELESS: khong luu Map. Doc so du tu DB bang JdbcCursorItemReader (restartable)
+        // Hoac: processor chi nhan LedgerEntry, tra Adjustment, khong co field giua cac lan goi
+        return new ReconciliationProcessor(jdbc);   // tiêm JdbcTemplate, KHONG loadAllBalances
+    }
+
+    // Processor stateless: nhan JdbcTemplate, truy van so du tung dong (hoac cache nho @Cacheable)
+    public static class ReconciliationProcessor implements ItemProcessor<LedgerEntry, Adjustment> {
+        private final JdbcTemplate jdbc;
+        public ReconciliationProcessor(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+        @Override
+        public Adjustment process(LedgerEntry entry) {
+            // Doc so du tu DB (co the them cache Caffeine 10k entry, TTL 5p de giam load DB)
+            BigDecimal actual = jdbc.queryForObject(
+                    "SELECT balance FROM wallet_balances WHERE wallet_id = ? AND entry_date = ?",
+                    BigDecimal.class, entry.getWalletId(), entry.getEntryDate());
+            if (actual == null) actual = BigDecimal.ZERO;
+            BigDecimal expected = entry.getAmount();   // tu file CSV
+            if (expected == null) { throw new IllegalArgumentException("CSV amount null wallet=" + entry.getWalletId()); }
+            if (expected.compareTo(actual) != 0) {
+                return new Adjustment(entry.getWalletId(), entry.getEntryDate(), expected, actual,
+                        actual.subtract(expected));
+            }
+            return null;
+        }
+    }
+
+    @Bean
+    public JdbcBatchItemWriter<Adjustment> adjustmentWriter() {
+        var writer = new JdbcBatchItemWriter<Adjustment>();
+        writer.setDataSource(dataSource);
+        writer.setSql("""
+            INSERT INTO adjustments (wallet_id, entry_date, expected_amount, actual_amount, difference, status)
+            VALUES (:walletId, :entryDate, :expectedAmount, :actualAmount, :difference, 'OPEN')
+            ON CONFLICT (wallet_id, entry_date) DO UPDATE SET
+                expected_amount = EXCLUDED.expected_amount,
+                actual_amount = EXCLUDED.actual_amount,
+                difference = EXCLUDED.difference,
+                status = 'OPEN',
+                updated_at = NOW()
+            """);
+        writer.setItemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>());
+        writer.setAssertUpdates(true);   // BAT BUOC: kiem tra so dong update
+        return writer;
+    }
+
+    // Listener tinh metric moi chunk
+    @Bean
+    public ChunkListener chunkMetricsListener() {
+        return new ChunkListener() {
+            @Override public void beforeChunk(ChunkContext ctx) { /* ghi bat dau */ }
+            @Override public void afterChunk(ChunkContext ctx) {
+                var stats = ctx.getStepContext().getStepExecution().getSummaryStats();
+                // ghi Micrometer: chunk.read.count, chunk.write.count, chunk.skip.count, chunk.duration
+            }
+            @Override public void afterChunkError(ChunkContext ctx) { /* ghi loi */ }
+        };
+    }
+
+    // JobCompletionListener: kiem tra checksum file CSV truoc khi gui email thanh cong
+    @Bean
+    public JobExecutionListener jobCompletionListener() {
+        return new JobExecutionListener() {
+            @Override public void beforeJob(JobExecution jobExecution) { /* tinh checksum file, luu vao executionContext */ }
+            @Override public void afterJob(JobExecution jobExecution) {
+                if (jobExecution.getStatus() == BatchStatus.COMPLETED) {
+                    // kiem tra checksum file hien tai vs checksum luc bat dau -> neu khac thi canh bao
+                    guiEmailThongBao(jobExecution);
+                }
+            }
+        };
+    }
+}
+~~~
+ 
+- **Processor stateless + JdbcCursorItemReader cho wallet_balances**: thay vì nạp 2.5M vào RAM, dùng {{JdbcCursorItemReader}} đọc {{wallet_balances}} theo cursor (restartable, lưu vị trí trong {{ExecutionContext}}) và join trong processor, HOẶC processor stateless truy vấn DB từng dòng (có cache Caffeine nhỏ 10k entry, TTL 5 phút). Cách này không OOM, restart ngay lập tức, dữ liệu luôn tươi.
+- **Cron múi giờ Asia/Ho_Chi_Minh**: Quartz config {{timezone: Asia/Ho_Chi_Minh}} hoặc dùng {{@Scheduled(cron = "0 0 2 * * *", zone = "Asia/Ho_Chi_Minh")}} như lab trước. Job phải chạy xong trước 06:00 Việt Nam.
+- **Reader strict=true**: bắt buộc file CSV đúng schema, thiếu cột -> ném exception -> được skip policy bắt và ghi vào skip log, không lọt thành dữ liệu sai.
+- **Skip policy rộng**: {{skip(Exception.class)}} + {{noSkip(OOM, StackOverflow, Interrupted)}} -> tất cả lỗi dữ liệu (parse, null, constraint) đều được skip, chỉ lỗi.Fatal dừng job. Skip limit 1000 (0.04%) cho phép một lượng nhỏ dòng độc.
+- **Chunk size 200**: nhỏ hơn, rollback/retry nhẹ, restart nhanh, giữ kết nối DB ngắn.
+- **Writer assertUpdates(true)**: bắt exception nếu số dòng update = 0 (sai SQL, sai mapping).
+- **Compensating / Checksum**: {{JobExecutionListener.beforeJob}} tính SHA-256 file CSV, lưu vào {{ExecutionContext}}. {{afterJob}} so sánh checksum hiện tại với lúc bắt đầu -> nếu khác, cảnh báo vận hành (file đã bị sửa giữa chừng). {{preventRestart()}} tắt restart tự động; chạy lại phải do vận hành kích hoạt sau khi kiểm tra checksum.
+- **Metric chunk**: {{ChunkListener}} ghi {{chunk.read.count}}, {{chunk.write.count}}, {{chunk.skip.count}}, {{chunk.duration.seconds}} qua Micrometer. Alert khi {{chunk.duration}} tăng dần hoặc {{chunk.skip.count}} vọt.
+ 
+### Test cần thêm trước khi approve
+ 
+- **Test OOM**: mô phỏng processor stateful nạp 2.5M entry, assert heap > 1.5 GB (bắt lỗi). Chạy bản sửa processor stateless + JdbcCursorItemReader, assert heap ổn định < 300 MB.
+- **Test múi giờ**: đặt container UTC, cấu hình Quartz timezone Asia/Ho_Chi_Minh, assert job chạy lúc 02:00 Việt Nam (09:00 UTC) chứ không phải 02:00 UTC.
+- **Test strict reader**: file CSV thiếu cột amount, assert reader ném FlatFileParseException, skip policy bắt, dòng đó vào skip log, job tiếp tục chạy các dòng sau.
+- **Test skip policy rộng**: inject các lỗi: parse error, NullPointerException, DataIntegrityViolationException, ConstraintViolationException; assert tất cả bị skip (không làm job FAILED), skip count tăng đúng, skip log ghi đầy đủ dòng lỗi.
+- **Test restartability**: chạy job 100.000 dòng, kill giữa chừng (giả lập pod chết), restart job -> assert tiếp tục từ chunk cuối cùng đã commit (ExecutionContext lưu cursor), không đọc lại từ đầu, tổng adjustment đúng.
+- **Test compensating checksum**: chạy job xong, sửa file CSV (thay đổi một amount), chạy lại job -> assert JobExecutionListener.afterJob phát hiện checksum khác và cảnh báo, không gửi email thành công lặng lẽ.
+- **Test chunk metric**: bật Micrometer, chạy job 10.000 dòng, assert metric chunk.read.count = 10.000, chunk.write.count = số adjustment, chunk.skip.count = 0, chunk.duration ghi nhận.
+- **Test writer assertUpdates**: sai tên cột trong SQL INSERT, assert writer ném exception, job FAILED, không lặng lẽ ghi 0 dòng.
+ 
+### Cách viết comment review
+ 
+- Blocker: "Processor stateful nạp 2.5M wallet_balances vao RAM (Map) -> OOM rat nhe, restart mat 5-10 phut nap lai, du lieu cu neu giu bean. Chuyen sang stateless processor + JdbcCursorItemReader (restartable) hoac truy van DB moi dong voi cache Caffeine nho."
+- Blocker: "Quartz cron 02:00 UTC = 09:00 Viet Nam, qua han khoa so 08:00. Bat buoc cau hinh timezone Asia/Ho_Chi_Minh cho Quartz hoac dung @Scheduled voi zone."
+- Blocker: "FlatFileItemReader.setStrict(false): thieu cot CSV parse thanh 0/null -> adjustment sai tien. Bat strict=true, de skip policy xu ly."
+- Blocker: "skip chi bat IllegalArgumentException: loi that te (parse, null, constraint) khong duoc skip -> job die ngay. Mo rong skip(Exception.class) + noSkip(fatal), tang skipLimit 1000."
+- Major: "Chunk 1000 qua lon -> rollback/retry nang, giu ket noi DB lau. Giam ve 200."
+- Major: "writer.setAssertUpdates(false) -> khong biet co that su ghi bao nhieu dong. Bat assertUpdates(true)."
+- Major: "Thieu checksum file nguon -> restart ghi de adjustment neu file CSV da doi. Them JobExecutionListener tinh checksum, preventRestart(), chi chay lai khi van hanh xac nhan."
+- Khen phan lam tot (da dung Spring Batch dung kien truc: chunk, skip, retry, upsert, listener) va de nghi pair ve processor stateless vs stateful va strategie compensating transaction truoc khi sua.
+ 
+> Senior tip: Spring Batch co 3 dieu luat song cho job tien: 1) **Processor PHAI stateless** - khong giu trang thai giua cac lan process, du lieu lon dung reader restartable (JdbcCursorItemReader/JpaPagingItemReader) de join. 2) **Skip phai bat duoc loi that te** - chi skip IllegalArgumentException la tu sat; mo rong skip(Exception) + noSkip(fatal). 3) **Restart phai co checksum nguon** - khong co checksum thi chay lai la mat lich su, khong kiem toan duoc. Mot lan minh review job Batch, dev de chunk 5000, skip chi IllegalArgumentException, processor stateful nap 1M dong -> OOM ngay dem dau, restart 3 lan deu die o chunk 2000 vi heap het. Tu do, checklist "stateless processor, skip rong, checksum nguon" la bat buoc moi PR Batch.`,
+  rubric: [
+    'Chi ra processor stateful nap 2.5M so du vao RAM -> OOM, restart cham, du lieu cu, de xuat stateless + JdbcCursorItemReader restartable',
+    'Chi ra Quartz cron UTC 02:00 = 09:00 Viet Nam qua han khoa so 08:00, de xuat timezone Asia/Ho_Chi_Minh',
+    'Chi ra FlatFileItemReader.setStrict(false) cho phep thieu cot CSV parse thanh 0/null -> sai tien, de xuat strict=true + skip policy rong',
+    'Chi ra skip chi bat IllegalArgumentException -> loi parse/null/constraint khong skip, job die ngay, de xuat skip(Exception) + noSkip(fatal) + skipLimit 1000',
+    'Chi ra chunk 1000 qua lon, writer khong assertUpdates, thieu checksum compensating transaction, de xuat chunk 200, assertUpdates, checksum + preventRestart',
+    'De xuat test: OOM processor stateful vs stateless, mui gio Quartz, strict reader bat loi, skip policy bat tat ca loi du lieu, restartability tu ExecutionContext, checksum file nguon phat hien thay doi, chunk metric Micrometer, writer assertUpdates bat loi',
+  ],
+  tags: ['code-review', 'spring-batch', 'chunk', 'skip', 'retry', 'processor', 'stateless', 'jdbc-cursor-item-reader', 'restartability', 'compensating-transaction', 'checksum', 'flatfileitemreader', 'strict', 'timezone', 'quartz', 'micrometer', 'pull-request'],
+},
 );
 
 

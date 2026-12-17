@@ -4787,6 +4787,8 @@ window.DATA_INDEX = {
     ["lab-review-013","review","PR \"Job đối soát cuối ngày: chạy tay, bỏ sót ngày và dữ liệu đến muộn\"","senior"],
     ["lab-review-014","review","PR \"Consumer Kafka xử lý sự kiện thanh toán\": review trước khi merge","senior"],
     ["lab-review-015","review","PR \"API tìm kiếm khách hàng cho back-office\": review trước khi merge","senior"],
+    ["lab-review-016","review","PR \"Cache Redis cho API tìm kiếm sản phẩm với bộ lọc động\"","senior"],
+    ["lab-review-017","review","PR \"Spring Batch job đối soát cuối ngày: chunk, skip, retry và compensating transaction\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
