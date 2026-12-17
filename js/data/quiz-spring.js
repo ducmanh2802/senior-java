@@ -16786,6 +16786,443 @@ Ba chiến lược chính versioning API:
 Nhiều API lớn dùng **URL path versioning** cho major version (v1, v2), kết hợp **backward-compatible** cho minor change trong cùng version. Accept header dùng khi cần negotiation đa dạng (JSON, CSV, Protobuf...).
  
 > Senior tip: khi ra v2, **không xoá v1 ngay**. Chạy song song, theo dõi traffic v1, thông báo deprecation (header {{Sunset}}, {{Deprecation}}, tài liệu), mới xoá khi traffic v1 về 0.`
+},
+{
+  id: 'qz-spring-104',
+  topic: 'spring', level: 'mid',
+  q: `Bean {{AppConfig}} được khai báo {{@Scope("prototype")}} (mỗi lần lấy từ context là instance mới). Bean {{OrderService}} là singleton (mặc định) và nhận {{AppConfig}} qua constructor. Hàng ngàn request cùng gọi {{OrderService.place()}}; mỗi request gọi {{appConfig.setRequestId(id)}} để sau này ghi log. Kết quả mã yêu cầu trong log bị trộn lẫn giữa các request. Nguyên nhân và cách sửa chính xác?`,
+  options: [
+    'Spring tạo bản sao prototype mới cho mỗi request nên log không bị trộn; lỗi nằm ở field static của AppConfig',
+    'Spring chỉ tạo instance prototype một lần khi khởi động rồi inject chính bản sao đó vào singleton, nên mọi request dùng chung một object AppConfig và trạng thái requestId bị ghi đè chéo; sửa bằng {{ObjectProvider<AppConfig>}} để lấy instance mới mỗi lần sử dụng',
+    'Prototype inject vào singleton tự động chạy trong scope request nên mỗi request đã có AppConfig riêng, chỉ cần thêm {{@RequestScope}} vào AppConfig',
+    'Không thể inject prototype vào singleton, Spring ném {{NoSuchBeanDefinitionException}} khi khởi động'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: prototype chỉ được tạo một lần và inject vào singleton, nên mọi request chia sẻ một object AppConfig; phải lấy instance mới mỗi lần dùng bằng ObjectProvider.**
+
+### Tóm tắt
+**Scope prototype** nghĩa là mỗi lần bean được lấy từ context thì Spring tạo instance mới. **Scope singleton** (mặc định) nghĩa là toàn bộ ứng dụng chỉ có một instance, dùng chung cho mọi request. Khi bạn inject một bean prototype vào constructor của một bean singleton, Spring chỉ tạo instance prototype **một lần duy nhất** tại thời điểm khởi tạo singleton, rồi gắn instance đó vào singleton vĩnh viễn. Mọi request sau đó đều dùng đúng cái object AppConfig cũ, nên field requestId của request A bị request B ghi đè, và ngược lại.
+
+### Vì sao đúng
+- Constructor của singleton chỉ chạy một lần khi bean được khởi tạo. Lúc đó Spring new một AppConfig và truyền vào. Sau đó singleton giữ AppConfig đó mãi, không bao giờ lấy bản mới.
+- Hai request chạy song song trên hai thread, đều gọi method của cùng singleton, đều đọc/ghi field {{requestId}} của cùng một object AppConfig → race condition, log trộn lẫn.
+
+~~~java
+// Sai: AppConfig prototype chỉ nhận một lần, dùng chung sau này
+@Service
+public class OrderService {
+    private final AppConfig appConfig; // prototype, nhưng chỉ nhận 1 instance
+    public OrderService(AppConfig appConfig) { this.appConfig = appConfig; }
+    public void place(String requestId) {
+        appConfig.setRequestId(requestId);   // ghi đè chéo giữa các request
+        log.info("requestId={}", appConfig.getRequestId());
+    }
+}
+~~~
+
+### Cách sửa
+Dùng {{ObjectProvider<AppConfig>}}: Spring tiêm một đối tượng provider, mỗi lần gọi {{getObject()}} mới lấy một instance prototype mới.
+
+~~~java
+@Service
+public class OrderService {
+    private final ObjectProvider<AppConfig> configProvider;
+    public OrderService(ObjectProvider<AppConfig> configProvider) {
+        this.configProvider = configProvider;
+    }
+    public void place(String requestId) {
+        AppConfig config = configProvider.getObject(); // instance mới cho lần gọi này
+        config.setRequestId(requestId);
+        log.info("requestId={}", config.getRequestId());
+    }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tạo bản sao mới mỗi request**: sai, chỉ đúng nếu bạn chủ động lấy lại qua ObjectProvider; inject qua constructor chỉ nhận một lần.
+- **Tự động chạy trong scope request**: sai, prototype không tự gắn vào scope request; @RequestScope là một scope khác, không phải prototype.
+- **Không thể inject prototype**: sai, Spring cho phép inject prototype vào singleton; nó chỉ không tạo lại instance mỗi lần dùng.
+
+> Senior tip: inject prototype vào singleton qua constructor là antipattern phổ biến gây lỗi "trạng thái trộn lẫn dưới tải". Luôn tưởng tượng singleton sống lâu và prototype lấy dùng xong thôi; cần instance mới mỗi lần business method thì ObjectProvider là công cụ đúng.`
+},
+{
+  id: 'qz-spring-105',
+  topic: 'spring', level: 'senior',
+  q: `Trong cùng bean {{NotificationService}}, method public {{sendAll()}} gọi {{this.notifyUser()}}; {{notifyUser()}} là public và gắn {{@Async}}, ý định gửi thông báo không làm chậm request. Giao dịch kiểm chứng thấy {{notifyUser()}} vẫn chạy trên thread của request và làm chậm phản hồi. Nguyên nhân và cách sửa chính xác?`,
+  options: [
+    '@Async chỉ lấy hiệu lực khi lời gọi đi vào qua proxy; lời gọi this() trong cùng bean bỏ qua proxy nên notifyUser chạy đồng bộ trên thread của caller; sửa bằng cách tách notifyUser sang bean riêng và gọi qua bean đó',
+    '@Async luôn chạy trên thread riêng dù gọi bằng this(), chậm do executor mặc định có 8 thread bị đầy',
+    'Cần thêm @EnableAsync trên class configuration, nếu không @Async bị bỏ qua và chạy đồng bộ',
+    '@Async chỉ hoạt động với method private, public không được nên bị bỏ qua'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: this() bỏ qua proxy nên @Async không hoạt động; notifyUser chạy đồng bộ trên thread của caller, phải tách sang bean riêng để gọi qua proxy.**
+
+### Tóm tắt
+**@Async** đánh dấu method chạy trên một luồng background của executor, không làm chậm caller. Nhưng Spring thực hiện @Async bằng **proxy** bọc quanh bean: chỉ khi lời gọi đi từ bên ngoài vào qua proxy, interceptor mới nhận biết, ném việc sang executor và trả ngay cho caller. Lệnh {{this.notifyUser()}} là object gốc tự gọi mình, không qua lớp bọc, nên với Spring đó chỉ là gọi method Java bình thường — @Async bị bỏ qua hoàn toàn, method chạy trên luồng của caller.
+
+### Vì sao đúng
+- sendAll() và notifyUser() ở cùng bean, lời gọi this() không chạm proxy, interceptor @Async không đọc được annotation, không có executor nào được tạo.
+- Kết quả: caller phải đợi notifyUser() xong mới nhận phản hồi, đúng triệu chứng "làm chậm phản hồi".
+
+~~~java
+// Sai: this() bỏ qua proxy, @Async không hiệu lực
+@Service
+public class NotificationService {
+    public void sendAll() {
+        this.notifyUser(); // chạy đồng bộ, chặn caller
+    }
+    @Async
+    public void notifyUser() { ... }
+}
+~~~
+
+### Cách sửa
+Tách notifyUser() sang bean riêng (ví dụ {{NotificationAsyncService}}) rồi inject bean đó vào {{sendAll()}}. Lúc gọi qua bean khác, lời gọi đi vào proxy của bean kia, @Async phát huy tác dụng.
+
+~~~java
+@Service
+public class NotificationAsyncService {
+    @Async
+    public void notifyUser() { ... }
+}
+
+@Service
+public class NotificationService {
+    @Autowired private NotificationAsyncService asyncService;
+    public void sendAll() {
+        asyncService.notifyUser(); // qua proxy, chạy bất đồng bộ
+    }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Luôn chạy thread riêng dù this()**: sai, proxy là điều kiện bắt buộc; this() luôn bỏ qua mọi interceptor (transaction, async, cache...).
+- **Thiếu @EnableAsync**: Spring Boot tự bật @Async qua auto-configuration khi có TaskExecutor; không phải lý do ở đây.
+- **Chỉ private hoạt động**: ngược lại, @Async cần method public (hoặc không final) để proxy ghi đè được; private chắc chắn không hoạt động.
+
+> Senior tip: quy tắc vàng là mọi method gắn @Async, @Transactional, @Cacheable phải được gọi từ một bean khác (qua proxy), không bao giờ bằng this() trong cùng bean. Nếu không, annotation im lặng và ứng dụng vẫn chạy, chỉ mất tính năng bất đồng bộ.`
+},
+{
+  id: 'qz-spring-106',
+  topic: 'spring', level: 'senior', multi: true,
+  q: 'Bean {{EmailService}} có method {{@Async send()}} và ứng dụng tự cấu hình {{ThreadPoolTaskExecutor}}: hàng đợi 100 task, 10 luồng core, chính sách từ chối {{CallerRunsPolicy}}. Giờ cao điểm đến 1.000 email/giây, mỗi email gửi 200 ms. Khi hàng đợi đầy, gọi {{send()}} diễn ra thế nào, và lỗi xảy ra bên trong {{send()}} được xử lý như thế nào? (Chọn 2)',
+  options: [
+    'Khi queue đầy, Spring tự tạo thêm thread không giới hạn nên không bao giờ từ chối task',
+    'Khi queue đầy, theo {{CallerRunsPolicy}}, task được chạy ngay trên thread của caller (người gọi send()), tạo áp lực ngược và làm chậm caller',
+    'Lỗi ném bên trong send() được bắt bởi try/catch của caller vì chạy cùng luồng',
+    'Lỗi bên trong send() chạy trên luồng riêng nên không lan truyền về lại caller; cần cài {{AsyncUncaughtExceptionHandler}} để xử lý tập trung',
+    'CallerRunsPolicy gây từ chối task và caller nhận {{RejectedExecutionException}} ngay'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: queue đầy thì CallerRunsPolicy chạy task trên thread của caller (áp lực ngược); lỗi bên trong @Async không về lại caller, cần AsyncUncaughtExceptionHandler.**
+
+### Tóm tắt
+**ThreadPoolTaskExecutor** là bộ quản lý luồng của Spring cho @Async. Khi số task vượt quá luồng core, task xếp vào hàng đợi. Khi hàng đợi cũng đầy, chính sách từ chối (rejection policy) quyết định việc gì xảy ra. {{CallerRunsPolicy}} nghĩa là: thay vì ném exception, caller thực sự phải tự chạy task đó trên luồng của mình — tạo áp lực ngược (backpressure) tự nhiên. Vì @Async chạy task trên một luồng executor khác, exception ném ra bên trong task không lan truyền ngược lại caller; Spring chỉ gửi exception tới {{AsyncUncaughtExceptionHandler}}.
+
+### Vì sao đúng
+- Mỗi luồng xử lý 200 ms/email → 10 luồng = 50 email/giây, còn đến 1.000/giây. Hàng đợi 100 task dùng hết ngay, sau đó CallerRunsPolicy bật: caller gọi send() và đợi task chạy xong trên chính luồng caller. Người gửi email chậm lại, các request web cũng bị kèm theo chậm — chính là backpressure.
+- Lỗi trong send() nảy sinh trên luồng executor, caller đã nhận xong phản hồi (vì @Async trả ngay) và không có try/catch nào đang chờ. Spring gửi exception tới AsyncUncaughtExceptionHandler (mặc định in lỗi ra log).
+
+~~~java
+@Configuration
+public class AsyncConfig implements AsyncConfigurer {
+    @Override
+    public Executor getAsyncExecutor() {
+        ThreadPoolTaskExecutor ex = new ThreadPoolTaskExecutor();
+        ex.setCorePoolSize(10);
+        ex.setQueueCapacity(100);
+        ex.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        return ex;
+    }
+    @Override
+    public AsyncUncaughtExceptionHandler getAsyncUncaughtExceptionHandler() {
+        return (throwable, method, params) -> {
+            log.error("Lỗi async {}", method.getName(), throwable);
+        };
+    }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tự tạo thêm thread không giới hạn**: sai, maxPoolSize chỉ tạo thread mới khi hàng đợi đầy; ở đây queueCapacity 100 còn chỗ nên thread mới không tạo, và khi hết 100 thì áp dụng CallerRunsPolicy chứ không sinh thread vô hạn.
+- **try/catch của caller bắt lỗi**: sai, caller và send() chạy trên luồng khác, exception không nhảy ngược được.
+- **RejectedExecutionException ngay**: chỉ xảy ra nếu chính sách là AbortPolicy (mặc định của ThreadPoolExecutor). Ở đây chọn CallerRunsPolicy nên không ném exception này.
+
+> Senior tip: @Async không phải triệu chữ cho "chạy nền miễn phí". Task bị từ chối hoặc chạy trên caller thread đều ảnh hưởng trải nghiệm người dùng. Với email/thông báo khối lượng lớn, hãy đẩy vào hàng đợi tin nhắn (SQS, Kafka) rồi consumer xử lý dần, không để @Async choke toàn bộ web thread.`
+},
+{
+  id: 'qz-spring-107',
+  topic: 'spring', level: 'lead',
+  q: `Method {{placeOrder()}} của {{OrderService}} có {{@Transactional}} và gọi {{voucherService.cancelVoucher()}} (bean {{VoucherService}} được inject); {{cancelVoucher()}} có {{@Transactional(propagation = Propagation.NESTED)}} và ném {{RuntimeException}} sau khi đã giảm số lượng voucher. {{placeOrder()}} bắt exception đó, ghi log và tiếp tục lưu đơn hàng. Sau khi {{placeOrder()}} kết thúc, voucher đã giảm còn hay chưa?`,
+  options: [
+    'Voucher không giảm: NESTED tạo điểm lưu trữ (savepoint), exception khiến rollback về savepoint nên phần giảm voucher bị hủy, nhưng transaction ngoài vẫn tiếp tục và đơn hàng được lưu',
+    'Voucher giảm và đơn hàng lưu: NESTED giống REQUIRED, exception của cancelVoucher không ảnh hưởng transaction ngoài',
+    'Voucher không giảm và đơn hàng cũng không lưu: NESTED rollback toàn bộ transaction ngoài',
+    'Không compile được vì propagation NESTED không được đặt bên trong method đã @Transactional'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: voucher không giảm (rollback về savepoint), đơn hàng vẫn được lưu và commit.**
+
+### Tóm tắt
+**Propagation.NESTED** tạo một điểm lưu trữ (savepoint) trong transaction hiện tại. Nếu method có NESTED ném exception, Spring rollback về savepoint đó: những thay đổi bên trong method đó bị hủy, nhưng transaction ngoài **không** bị đánh dấu rollback-only và có thể tiếp tục, commit bình thường sau khi kết thúc. Dành cho trường hợp "phần này thất bại thì bỏ qua, phần còn lại vẫn lưu".
+
+### Vì sao đúng
+- Khi vào cancelVoucher() qua proxy của VoucherService, Spring tạo savepoint. Giảm voucher được ghi vào savepoint đó.
+- cancelVoucher() ném RuntimeException → Spring rollback về savepoint, việc giảm voucher bị hủy (voucher giữ nguyên giá trị cũ), nhưng transaction ngoài vẫn sạch.
+- placeOrder() bắt exception, tiếp tục lưu đơn hàng, commit tại cuối → đơn hàng được lưu, voucher không giảm.
+
+~~~java
+@Transactional
+public void placeOrder() {
+    try {
+        voucherService.cancelVoucher(); // NESTED qua proxy bean khác
+    } catch (RuntimeException e) {
+        log.warn("Giảm voucher bị hủy, tiếp tục đặt hàng");
+    }
+    orderRepo.save(order); // vẫn lưu, commit sau này
+}
+
+@Service
+public class VoucherService {
+    @Transactional(propagation = Propagation.NESTED)
+    public void cancelVoucher() {
+        voucher.reduceQuantity(); // sẽ bị rollback về savepoint nếu ném lỗi
+        throw new RuntimeException("hết voucher");
+    }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Giống REQUIRED**: sai, REQUIRED tham gia transaction ngoài, exception làm đánh dấu rollback-only → toàn bộ rollback. NESTED rollback về savepoint, ngoài vẫn sống.
+- **Rollback toàn bộ**: sai, đó là REQUIRED (hoặc NESTED khi không có transaction ngoài thì hành tự như REQUIRED). Ở đây có transaction ngoài nên NESTED chỉ rollback về savepoint.
+- **Không compile**: sai, NESTED hoàn toàn hợp lệ trong method đã @Transactional; yêu cầu JDBC driver hỗ trợ savepoint (PostgreSQL, MySQL InnoDB đều hỗ trợ).
+
+> Senior tip: NESTED hữu ích cho "phần phụ chọn lọc" (gửi thông báo, giảm voucher khuyến mãi) không nên làm đơn hàng chính thất bại. Nhưng savepoint có chi phí và không phải mọi database/JPA provider đều hỗ trợ tốt; nếu phần phụ thật sự độc lập, dùng REQUIRES_NEW sang bean khác thay cho NESTED.`
+},
+{
+  id: 'qz-spring-108',
+  topic: 'spring', level: 'mid',
+  q: `Starter tự viết {{payment-starter}} có auto-configuration {{PaymentAutoConfiguration}} gắn {{@ConditionalOnClass}} chỉ rõ lớp {{RazorpayClient.class}}. Ứng dụng dùng starter này nhưng không thêm thư viện Razorpay vào classpath. Khi khởi động, bean {{RazorpayClient}} từ auto-configuration được tạo không?`,
+  options: [
+    'Được tạo vì @ConditionalOnClass chỉ kiểm tra class của bean mà cấu hình, không quan tâm classpath thực tế',
+    'Không được tạo: @ConditionalOnClass kiểm tra xem lớp có trên classpath hay không; RazorpayClient vắng mặt nên toàn bộ auto-configuration bị bỏ qua, không bean nào được đăng ký',
+    'Được tạo nhưng trả null khi inject vì class không có trên classpath',
+    'Ứng dụng không khởi động được vì thiếu class Razorpay'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @ConditionalOnClass kiểm tra classpath; thiếu lớp RazorpayClient nên toàn bộ auto-configuration bị bỏ qua, không bean nào được tạo.**
+
+### Tóm tắt
+**Auto-configuration** là cấu hình tự động của Spring Boot: các class @Configuration gắn điều kiện như {{@ConditionalOnClass}} chỉ được áp dụng khi điều kiện đúng. {{@ConditionalOnClass}} chỉ rõ lớp {{RazorpayClient.class}} nghĩa là: "chỉ áp dụng auto-configuration này nếu lớp RazorpayClient tồn tại trên classpath", tức là thư viện Razorpay đã được thêm vào dự án.
+
+### Vì sao đúng
+- Spring quét classpath khi khởi động. Không thấy RazorpayClient → điều kiện sai → PaymentAutoConfiguration không được xử lý → các @Bean bên trong (bao gồm RazorpayClient) không được đăng ký.
+- Ứng dụng vẫn khởi động bình thường, chỉ đơn giản không có bean RazorpayClient để inject. Nếu code inject RazorpayClient thì sẽ bị NoSuchBeanDefinitionException, không phải do auto-configuration ném lỗi.
+
+~~~java
+@Configuration
+@ConditionalOnClass({RazorpayClient.class})
+public class PaymentAutoConfiguration {
+    @Bean
+    public RazorpayClient razorpayClient() { ... }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Chỉ kiểm tra class của bean, không quan tâm classpath**: sai, chính bản chất của @ConditionalOnClass là kiểm tra classpath.
+- **Tạo bean trả null**: sai, Spring không tạo bean nào khi điều kiện fails, không có bean để trả null.
+- **Không khởi động**: sai, thiếu class theo @ConditionalOnClass chỉ khiến auto-configuration bị bỏ qua, ứng dụng vẫn chạy (trừ khi code bắt buộc inject bean đó).
+
+> Senior tip: @ConditionalOnClass là cách một starter tự biết "thư viện này có trong dự án không" để tự cấu hình, tránh bắt người dùng thêm dependencies không dùng. Luôn paired với @ConditionalOnMissingBean để cho người dùng dễ dàng thay thế bean mặc định của starter.`
+},
+{
+  id: 'qz-spring-109',
+  topic: 'spring', level: 'mid',
+  q: `Auto-configuration khai báo bean {{@Bean @ConditionalOnProperty(name = "feature.new-payment", havingValue = "true") PaymentGateway newGateway()}}. Mặc định (khi không có property này trong application.yml) bean newGateway được tạo không?`,
+  options: [
+    'Được tạo vì havingValue = "true" là giá trị mặc định khi thiếu property',
+    'Không được tạo: khi property không có và matchIfMissing không được đặt true, điều kiện thất bại, bean không đăng ký',
+    'Được tạo nhưng inject vào chỗ nào cũng nhận null',
+    'Ứng dụng lỗi khởi động vì thiếu property bắt buộc'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: khi property vắng mặt và matchIfMissing không được bật, điều kiện thất bại, bean newGateway không được tạo.**
+
+### Tóm tắt
+**@ConditionalOnProperty** cho phép tạo bean tùy vào giá trị của một thuộc tính cấu hình. {{name}} là tên property, {{havingValue}} là giá trị phải khớp, {{matchIfMissing}} (mặc định false) quyết định điều kiện đúng hay sai khi property **không có** trong bất kỳ nguồn cấu hình nào.
+
+### Vì sao đúng
+- Không có {{feature.new-payment}} trong application.yml và matchIfMissing mặc định là false → điều kiện không đúng → bean newGateway không đăng ký.
+- Nếu muốn bean được tạo mặc định khi property bỏ trống, phải đặt {{matchIfMissing = true}}.
+
+~~~java
+@Bean
+@ConditionalOnProperty(name = "feature.new-payment", havingValue = "true", matchIfMissing = false)
+public PaymentGateway newGateway() { ... }
+~~~
+
+### Vì sao các phương án còn lại sai
+- **havingValue là mặc định khi thiếu**: sai, havingValue chỉ áp dụng khi property có mặt và bằng giá trị đó; thiếu property + matchIfMissing=false thì điều kiện sai.
+- **Tạo bean trả null**: sai, Spring không tạo bean nào, không có bean để inject.
+- **Lỗi khởi động vì thiếu property**: sai, @ConditionalOnProperty không bắt property phải có; thiếu chỉ khiến bean đó không tạo, ứng dụng vẫn chạy.
+
+> Senior tip: dùng @ConditionalOnProperty để bật/tắt tính năng mới qua cấu hình mà không rebuild code; kết hợp matchIfMissing=true khi muốn tính năng bật mặc định, tắt được bằng property. Luôn ghi rõ giá trị mặc định trong application.yml ví dụ để vận hành không bị nhầm lẫn.`
+},
+{
+  id: 'qz-spring-110',
+  topic: 'spring', level: 'senior', multi: true,
+  q: 'File application.yml khai báo {{spring.profiles.group.prod = [monitoring, mysql]}} và {{spring.profiles.active = prod}}. Bean A gắn {{@Profile("monitoring")}}, bean B gắn {{@Profile("mysql")}}, bean C gắn {{@Profile("dev")}}. Khi khởi động với active = prod, bean nào được tạo? (Chọn 2)',
+  options: [
+    'Bean A (monitoring) và bean B (mysql) được tạo vì group prod kéo theo cả hai nhãn thành viên',
+    'Chỉ bean A được tạo, bean B không vì mysql không được liệt kê trực tiếp trong active',
+    'Nếu đổi spring.profiles.active = dev, bean A và B sẽ không được tạo vì group prod chỉ áp dụng khi prod đang active',
+    'Group prod tự động kích hoạt profile prod bản thân nên bean gắn @Profile("prod") cũng được tạo'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: group "prod" cộng dồn các nhãn thành viên vào tập active; bean A và B được tạo khi prod active, và mất khi đổi sang dev.**
+
+### Tóm tắt
+**Profile group** (nhóm profile) là cách gói nhiều profile lại dưới một tên. Khi profile nhóm (ví dụ "prod") được active, mọi profile thành viên trong nhóm cũng được active theo. {{spring.profiles.group.prod = [monitoring, mysql]}} nghĩa là: active "prod" thì tự động active cả "monitoring" và "mysql". Bean gắn {{@Profile}} chỉ được tạo khi nhãn của nó nằm trong tập các profile đang active.
+
+### Vì sao đúng
+- active = prod → group prod kéo monitoring và mysql vào active set → bean A (@Profile monitoring) và bean B (@Profile mysql) đều được tạo.
+- active = dev → prod không active → group prod không áp dụng → monitoring và mysql không active → bean A và B không được tạo.
+
+~~~yaml
+spring:
+  profiles:
+    active: prod
+    group:
+      prod: [monitoring, mysql]
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Chỉ bean A, không bean B**: sai, group prod kéo theo cả hai thành viên monitoring và mysql, không chỉ một.
+- **Group prod kích hoạt chính mình**: sai, tên nhóm (prod) chẳng qua là nhãn để kích hoạt nhóm; profile "prod" bản thân có active hay không tùy spring.profiles.active khai báo, không tự động do group.
+
+> Senior tip: profile group rất hữu ích để "gói" nhiều profile dùng cùng lúc (ví dụ prod luôn kèm monitoring + mysql + security), giảm nguy cơ quên bật một profile khi deploy. Tên nhóm trùng với một profile thật (như "prod") có thể gây nhầm, nên đặt tên nhóm rõ ràng (ví dụ "prod-full").`
+},
+{
+  id: 'qz-spring-111',
+  topic: 'spring', level: 'senior',
+  q: `OPS muốn theo dõi dịch vụ "tồn kho" qua Actuator, nên viết class {{StockHealthIndicator}} implements {{HealthIndicator}} và trả {{Health.down()}} khi tồn kho dưới ngưỡng. Mặc định Spring Boot 3, endpoint {{/actuator/health}} hiển thị chi tiết sức khỏe (bao gồm StockHealthIndicator) như thế nào, và endpoint {{/actuator/heapdump}} có sẵn không?`,
+  options: [
+    'Health hiển thị chi tiết đầy đủ bao gồm StockHealthIndicator vì custom HealthIndicator được tự động expose; heapdump cũng sẵn sàng vì actuator đã thêm',
+    'Health chỉ hiển thị trạng thái tổng thể (UP/DOWN) không chi tiết vì mặc định show-details=never; heapdump KHÔNG được expose mặc định, phải khai báo management.endpoints.web.exposure.include',
+    'Health hiển thị chi tiết nhưng heapdump bị tắt phải bật management.endpoint.heapdump.enabled=true',
+    'Không hiển thị gì vì custom HealthIndicator phải đăng ký bằng @ComponentScan'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: health mặc định chỉ hiện trạng thái tổng thể (không chi tiết); heapdump không được expose mặc định, phải khai báo rõ trong exposure.include.**
+
+### Tóm tắt
+**Actuator** là bộ công cụ chẩn đoán của Spring Boot. Mỗi **HealthIndicator** kiểm tra một khía cạnh sức khỏe (tồn kho, database, disk...); Spring Boot tự gộp các HealthIndicator (kể cả custom như {{StockHealthIndicator}}) vào endpoint health. Tuy nhiên Boot tách **enabled** (tồn tại) và **exposed** (truy cập qua HTTP). Mặc định Boot 3 chỉ expose endpoint health qua HTTP, và health chỉ hiện trạng thái tổng thể (UP/DOWN) vì {{management.endpoint.health.show-details}} mặc định là {{never}}.
+
+### Vì sao đúng
+- StockHealthIndicator được tự động nhận dạng (là @Component) và gộp vào health, nhưng chi tiết (down/up, ngưỡng tồn kho) chỉ hiện khi bật show-details=always hoặc khi gọi bằng người có quyền.
+- Heapdump endpoint tồn tại nhưng không được expose qua HTTP mặc định (chỉ expose health). Muốn xem heapdump phải thêm {{heapdump}} vào {{management.endpoints.web.exposure.include}} — và nên bảo mật chặt chẽ vì heapdump chứa dữ liệu bộ nhớ.
+
+~~~yaml
+management:
+  endpoint:
+    health:
+      show-details: always
+  endpoints:
+    web:
+      exposure:
+        include: health,info,heapdump
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Health hiện chi tiết đầy đủ mặc định**: sai, chỉ hiện tổng thể trừ khi show-details=always.
+- **Heapdump bật bằng management.endpoint.heapdump.enabled=true**: không có thuộc tính này; kiểm soát là exposure.include (endpoint heapdump luôn enabled, chỉ chưa exposed).
+- **Phải @ComponentScan**: sai, @Component trên class HealthIndicator là đủ để Spring Boot tự đăng ký.
+
+> Senior tip: show-details=always nên chỉ bật trong môi trường nội bộ/an toàn vì health có thể lộ thông tin cấu hình (kết nối DB, phiên bản thư viện). Heapdump thì tuyệt đối không expose ra internet; nếu cần, đặt Actuator trên cổng quản trị riêng và bảo vệ bằng Spring Security.`
+},
+{
+  id: 'qz-spring-112',
+  topic: 'spring', level: 'lead', multi: true,
+  q: 'OPS muốn exposed các endpoint Actuator trên cổng riêng nhưng không để ai cũng thấy heapdump/env. Ứng dụng Spring Boot 3 đặt {{management.server.port = 9001}}, {{management.endpoints.web.exposure.include = health,info,metrics,heapdump}} và thêm Spring Security. Phát biểu nào đúng về cách bảo vệ? (Chọn 2)',
+  options: [
+    'Đổi sang cổng 9001 đã tự động yêu cầu đăng nhập cho mọi endpoint Actuator, không cần cấu hình Spring Security thêm',
+    'Phải viết SecurityFilterChain khớp đường dẫn {{/actuator/**}} (ví dụ theo mẫu management.server.path) và yêu cầu xác thực, vì đổi cổng không tự thêm đăng nhập',
+    'Endpoint heapdump có thể expose vì giờ đã có Spring Security bảo vệ, an toàn để mở ra internet',
+    'Có thể riêng biệt: endpoint health cho phép không xác thực (liveness/readiness của Kubernetes), còn heapdump, env, metrics yêu cầu xác thực vai trò ADMIN',
+    'management.endpoints.web.exposure.include là đủ để kiểm soát ai được gọi, không cần Spring Security'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: đổi cổng không tự thêm đăng nhập, phải cấu hình Spring Security cho /actuator/**; có thể cho health công khai nhưng bảo vệ heapdump/env/metrics bằng vai trò ADMIN.**
+
+### Tóm tắt
+{{management.server.port}} chỉ dời Actuator sang một cổng HTTP riêng (ví dụ 9001) để giảm bề mặt tiếp xúc từ internet công cộng; nó **không** tự thêm bất kỳ cơ chế đăng nhập nào. Vẫn phải viết {{SecurityFilterChain}} khớp đường dẫn actuator (mặc định {{/actuator/**}}) để xác thực và phân quyền. Có thể phân tratt: endpoint health để public (cho probe Kubernetes liveness/readiness), còn heapdump/env/metrics yêu cầu đăng nhập vai trò ADMIN vì chứa dữ liệu nhạy cảm.
+
+### Vì sao đúng
+- Đổi cổng không thêm đăng nhập: ai có thể đến cổng 9001 cũng gọi heapdump, env mà không bị chặn.
+- Spring Security cho phép điều khiển chi tiết: permitAll cho {{/actuator/health**}} (probe), authenticated + ROLE_ADMIN cho heapdump, env, metrics.
+
+~~~java
+@Bean
+SecurityFilterChain actuatorChain(HttpSecurity http) throws Exception {
+    http
+        .securityMatcher("/actuator/**")
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/actuator/health/**").permitAll()
+            .requestMatchers("/actuator/**").hasRole("ADMIN")
+        );
+    return http;
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Đổi cổng tự đăng nhập**: sai, đổi cổng chỉ thay đổi cổng lắng nghe, không thêm xác thực.
+- **Heapdump an toàn khi có Spring Security**: chỉ an toàn nếu bạn thực sự cấu hình Security chặn heapdump; có Security ở chỗ khác (cổng 8080) không nghĩa cổng 9001 được bảo vệ.
+- **exposure.include kiểm soát ai gọi**: chỉ kiểm soát endpoint nào **có thể** exposed, không kiểm soát ai được gọi; cần Spring Security cho xác thực.
+
+> Senior tip: heapdump chứa chuỗi ký tự, token, dữ liệu khách hàng đang nằm trong bộ nhớ JVM — tuyệt đối không expose ra internet, ngay cả sau đăng nhập, trừ khi thực sự cần và có kiểm soát chặt chẽ. Ưu tiên chỉ expose health+info trên cổng quản trị, heapdump chỉ khi đang investigates sự cố và sau đó tắt ngay.`
+},
+{
+  id: 'qz-spring-113',
+  topic: 'spring', level: 'senior',
+  q: `Method {{placeOrder()}} có {{@Transactional}}. Bên trong, code gọi repository lưu đơn hàng rồi cố gọi API thanh toán bên ngoài; nếu API ném lỗi, code bắt exception, ghi log và trả về false (không ném lỗi ra ngoài). Cuối cùng đơn hàng đã lưu trong database hay chưa?`,
+  options: [
+    'Đơn hàng được lưu và commit: interceptor chỉ rollback khi exception thoát ra khỏi method @Transactional; vì exception được bắt bên trong, interceptor không thấy lỗi nên commit bình thường',
+    'Đơn hàng không lưu: Spring tự động rollback khi có bất kỳ exception nào được bắt bên trong method @Transactional',
+    'Đơn hàng lưu nhưng transaction bị đánh dấu rollback-only, sau đó commit gây UnexpectedRollbackException',
+    'Lỗi API bên ngoài gây rollback ngay tại dòng gọi repository, đơn hàng không được lưu'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: đơn hàng được lưu và commit; interceptor chỉ rollback khi exception thoát ra khỏi method, exception bị bắt bên trong thì interceptor không thấy.**
+
+### Tóm tắt
+Interceptor transaction của Spring bao quanh toàn bộ method @Transactional và quyết định commit hay rollback dựa trên **exception thoát ra khỏi method** (tức là exception không bị bắt bên trong và đi tới caller). Nếu code bên trong method tự bắt exception (try/catch) và không ném lại, interceptor tưởng method thành công → commit bình thường. Đây khác hẳn trường hợp caller bắt exception của method bị gọi (gây rollback-only).
+
+### Vì sao đúng
+- placeOrder() lưu đơn hàng (repository), sau đó gọi API thanh toán ném lỗi.
+- Code bắt exception đó, ghi log, trả về false. Exception **không thoát ra** khỏi placeOrder().
+- Interceptor của placeOrder() không nhận exception nào → commit transaction → đơn hàng đã lưu giữ nguyên.
+
+~~~java
+@Transactional
+public boolean placeOrder() {
+    orderRepo.save(order);
+    try {
+        paymentApi.charge(order);   // có thể ném lỗi
+    } catch (Exception e) {
+        log.error("Thanh toán thất bại", e);
+        return false;               // exception không thoát ra, interceptor không biết
+    }
+    return true;                    // commit, đơn hàng đã lưu
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tự động rollback khi bắt exception bên trong**: sai, interceptor không nhìn vào nội dung method, chỉ nhìn exception thoát ra.
+- **Rollback-only rồi UnexpectedRollbackException**: đó là trường hợp caller bắt exception của callee (transaction callee đánh dấu rollback-only, sau đó caller commit), khác hoàn toàn với việc cùng method tự bắt lỗi.
+- **Rollback ngay tại dòng gọi repository**: repository chỉ ném exception khi lưu lỗi; ở đây API thanh toán ném lỗi sau khi đơn đã lưu, và lỗi bị bắt nên không ảnh hưởng transaction đơn hàng.
+
+> Senior tip: nếu nghiệp vụ yêu cầu "thanh toán thất bại thì không lưu đơn", hãy ném exception ra ngoài (hoặc gọi {{TransactionAspect.currentTransactionStatus().setRollbackOnly()}}) thay vì im lặng bắt lỗi và trả false. Không ném lỗi ra ngoài là cách chắc chapest để interceptor commit dữ liệu "nửa vời".`
 }
 );
 
