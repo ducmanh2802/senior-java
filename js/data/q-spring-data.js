@@ -4142,7 +4142,6 @@ SET idle_in_transaction_session_timeout = '60s';
 SET statement_timeout = '30s';
 SET lock_timeout = '5s';
 ~~~
-({{transaction_timeout}} xuất hiện từ PostgreSQL 17 để giới hạn cả thời gian toàn transaction.)
 
 ### Pitfall production
 - **Tắt autovacuum** để "tránh gián đoạn" là một sai lầm rất phổ biến: bảng sẽ phình to kinh khủng, và anti-wraparound vacuum cuối cùng vẫn sẽ chạy cưỡng bức vào lúc tệ nhất.
@@ -5915,7 +5914,7 @@ Với dữ liệu tài chính/critical: {{appendfsync always}} + replica + backu
 - **Replication lag**: master write nhanh, replica chậm -> failover mất dữ liệu. Dùng {{min-replicas-to-write}} + {{min-replicas-max-lag}} để master từ chối write nếu replica quá chậm – chỉ giới hạn cửa sổ mất dữ liệu, không loại bỏ hoàn toàn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Redis là cửa hàng dữ liệu trong bộ nhớ (RAM) có single-threaded event loop và I/O multiplexing, giúp nó xử lý hàng nghìn kết nối mà không cần context switch. Persistence có hai chế độ: snapshot (chụp ảnh nhanh) và nhật ký ghi (ghi từng thao tác). Mất dữ liệu xảy ra khi crash giữa các lần sao lưu hoặc replication chưa kịp cập nhật. Tôi chọn cấu hình bền vững dựa trên SLO: cache chấp nhận mất vài giây, còn billing thì phải có appendfsync always + replica."
+"Redis là cửa hàng dữ liệu trong bộ nhớ với single-threaded event loop và I/O multiplexing, giúp xử lý hàng nghìn kết nối đồng thời mà không cần context switch. Persistence có hai chế độ: RDB (snapshot nhanh, compact, nhưng có thể mất dữ liệu từ lần snapshot cuối) và AOF (ghi nối tiếp mọi lệnh, bền vững hơn nhưng file lớn và phục hồi chậm). Redis có thể mất dữ liệu tùy cấu hình: crash giữa hai snapshot với RDB, hoặc mất khoảng 1 giây với AOF everysec, nhiều hơn với appendfsync no. Tôi chọn cấu hình dựa trên SLO: cache chấp nhận mất vài giây, còn billing cần appendfsync always, replica và backup định kỳ. Kinh nghiệm: không coi Redis chỉ là cache mà quên persistence, và luôn quy ước rõ ràng dữ liệu nào chấp nhận mất, dữ liệu nào tuyệt đối không được mất. Điều quan trọng là nhớ kiểm tra persistence định kỳ bằng cách thử restore từ backup."
 
 ### Ví dụ đời thực
 Một trang thương mại điện tử dùng Redis làm cache danh sách sản phẩm (keyspace hits 95%). Sau lần restart máy chủ, toàn bộ cache biến mất: dashboard DB cho thấy query SELECT sản phẩm nhảy từ 200 lên 15.000 query/giây, CPU DB lên 80% trong 10 phút. Điều tra file {{redis.conf}} thấy {{save ""}} và {{appendonly no}} → Redis không persistence, restart = mất sạch. Nguyên nhân gốc: Redis được coi là pure cache mà không sao lưu. Xử lý: bật lại {{save 900 1}}, {{appendonly yes}}, {{appendfsync everysec}}, và thêm replica đọc cache. Sau đó restart lần sau chỉ mất dữ liệu mới ghi trong 1 giây (AOF everysec), replica giữ 90% hit rate ngay khi master restart. Kết quả: query DB về sản phẩm giảm từ 15.000 xuống 1.200 query/giây sau mỗi restart.
