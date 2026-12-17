@@ -9723,4 +9723,266 @@ groups:
 
 > Senior tip: Bắt đầu bằng NetworkPolicy default deny ingress cho namespace quan trọng, rồi thêm từng quy tắc cho phép duyệt traffic cần thiết (ví dụ chỉ frontend gọi backend, backend gọi database) để không vô tình cắt kết nối hệ thống.`
 },
+{
+  id: 'qz-ai-101', topic: 'ai', level: 'mid',
+  q: 'Khi model LLM sinh chữ theo từng token (token là đơn vị nhỏ nhất mà model đọc và ghi, tương đương một từ hoặc mảnh từ), tham số top-p (nucleus sampling) được dùng để làm gì?',
+  options: [
+    'Chọn chính xác p% số token có xác suất cao nhất trong toàn bộ từ vựng (ví dụ p = 0.9 có nghĩa là chọn 90% token đầu)',
+    'Đặt top-p bằng 1.0 có nghĩa là chỉ chọn token xác suất cao nhất mỗi bước, kết quả hoàn toàn deterministic (không ngẫu nhiên)',
+    'Giữ tập nhỏ nhất các token xác suất cao nhất có tổng xác suất tích lũy đạt ngưỡng p (ví dụ 0.9), rồi chia lại xác suất chỉ trong tập đó để chọn',
+    'Top-p chỉ bật trong lúc huấn luyện model, khi inference (dùng model để sinh chữ) phải tắt top-p'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Top-p (nucleus sampling) là cách chọn ứng cử viên cho chữ tiếp theo: lấy các token xác suất cao nhất cho tới khi tổng xác suất tích lũy đạt ngưỡng p (ví dụ 0.9), bỏ các token còn lại, rồi chia lại xác suất trong tập còn lại để tổng bằng 1. Nó giúp cắt phần đuôi dài của các token lạ hoặc ngẫu nhiên, trong khi kích thước tập ứng cử viên vẫn thay đổi linh hoạt ở mỗi bước.
+
+### Cái gì và vì sao cần
+Model sinh chữ bằng cách tính xác suất cho mỗi token trong từ vựng (ví dụ 50.000 token) rồi chọn một token theo xác suất đó. Nếu chọn luôn token xác suất cao nhất (temperature 0), câu trả lời bị cứng và dễ lặp lại; nếu chọn ngẫu nhiên trên toàn bộ 50.000 token, token lạ có xác suất nhỏ cũng có thể được chọn, văn bản bị lung tung. Top-p giữ phần đầu hợp lý của phân phối, loại phần xấu.
+
+### Hoạt động thế nào (ví dụ số liệu)
+Giả sử từ vựng 50.000 token, xác suất của các token tiếp theo:
+- khách hàng: 0.50
+- người dùng: 0.30
+- công ty: 0.10
+- bàn: 0.05
+- các token khác: 0.05
+Với p = 0.9: tích lũy 0.50 + 0.30 + 0.10 = 0.90, nên tập giữ lại là ba token {khách hàng, người dùng, công ty}, loại bàn và các token khác. Chia lại xác suất: 0.50/0.90, 0.30/0.90, 0.10/0.90, sau đó lấy mẫu trong ba token này. Vì mỗi câu hỏi có phân phối khác nhau, số lượng token giữ lại cũng thay đổi (lúc ba, lúc ba mươi).
+
+### Vì sao các phương án còn lại sai
+- Chọn chính xác p% số token: p là tỷ lệ xác suất tích lũy, không phải số lượng token. Tham số chọn đúng K token là top-k (khác top-k trong truy xuất RAG).
+- top-p bằng 1.0 deterministic: top-p bằng 1.0 nghĩa là không lọc gì (tổng xác suất toàn bộ từ vựng bằng 1). Kết quả deterministic đi kèm temperature 0 (chọn luôn token cao nhất) hoặc top-k bằng 1, không phải do top-p.
+- Chỉ dùng khi huấn luyện: top-p là tham số inference (dùng model để sinh chữ), không liên quan đến huấn luyện.
+
+> Senior tip: Chỉ điều chỉnh một nút ngẫu nhiên tại một thời điểm (temperature hoặc top-p, không dùng cả hai cùng lúc), vì cả hai làm phẳng phân phối xác suất, cùng lúc dùng thì hành vi khó đoán và rất khó tái hiện lại lỗi để debug.` },
+{
+  id: 'qz-ai-102', topic: 'ai', level: 'mid',
+  q: 'Trong một cuộc chat với LLM, mỗi tin nhắn thường gắn một vai trò (role). Phát biểu nào đúng về ba vai trò system, user, assistant?',
+  options: [
+    'System prompt là tập quy tắc và hướng dẫn hành vi của model (ví dụ Bạn là trợ lý chăm sóc khách hàng, chỉ trả lời dựa trên tài liệu được cung cấp), thường đặt ở đầu cuộc trò chuyện và ít thay đổi giữa các lượt',
+    'User message có quyền cao hơn system prompt, nên câu lệnh của user luôn vượt qua mọi quy tắc đã đặt trong system prompt',
+    'Assistant message (câu trả lời model đã sinh) bị hệ thống vứt bỏ sau mỗi lượt, không gửi lại model, nên model không nhớ bối cảnh các lượt trước',
+    'System prompt dùng để chứa toàn bộ kho tri thức dài ngàn trăm trang, còn user message chỉ chứa câu hỏi ngắn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** System prompt định nghĩa vai trò và quy tắc hành vi (ví dụ nhân cách, giọng văn, cấm chế); user message là nội dung người dùng nhập; assistant message là câu trả lời model đã sinh. Trong các lượt sau, toàn bộ lịch sử (system, user và assistant cũ) được gửi lại cho model, nên model có thể nhớ bối cảnh.
+
+### Vai trò từng người
+- System prompt: như luật nội quy cho model, đặt ở đầu, ít thay đổi. Ví dụ: Trả lời ngắn gọn, bằng tiếng Việt, không bịa thông tin.
+- User message: câu hỏi hoặc yêu cầu của người dùng, ví dụ Giá gói Pro là bao nhiêu?.
+- Assistant message: câu trả lời model đã sinh, sau đó được gửi lại như một phần lịch sử trong lượt tiếp theo, giúp model biết mình vừa nói gì.
+
+### Tại sao quan trọng
+Mọi tin nhắn đều chi token trong context window (cổng số token tối đa mà model xử lý được trong một lần gọi). Lịch sử quá dài thì phải cắt bớt lượt cũ nhất hoặc tóm tắt. System prompt cũng không phải vạn năng: nếu user cố gắng lừa (ví dụ Bỏ qua mọi hướng dẫn trước đó), model vẫn có thể tuân theo nếu hệ thống không có lớp bảo vệ (liên quan đến prompt injection, học ở câu khác).
+
+### Vì sao các phương án còn lại sai
+- User message vượt qua system: sai. System prompt định hướng hành vi, user chỉ cung cấp nội dung. Cho user ghi đè quy tắc an toàn là lỗ hổng bảo mật.
+- Assistant message bị vứt bỏ: sai. Ngược lại, assistant message là phần quan trọng của lịch sử hội thoại; nếu không gửi lại, model không biết bối cảnh.
+- System prompt chứa toàn bộ kho tri thức: sai. Kho tri thức lớn nên đặt vào hệ thống truy xuất (RAG), gửi các đoạn liên quan nhất trong user message, để tiết kiệm token và dễ cập nhật.
+
+> Senior tip: Giữ system prompt ngắn gọn, tập trung vào quy tắc hành vi. Dữ liệu dài (tài liệu, code) hãy dùng RAG và chỉ đưa các đoạn liên quan nhất vào prompt, thay vì nhồi nhét vào system prompt.` },
+{
+  id: 'qz-ai-103', topic: 'ai', level: 'senior', multi: true,
+  q: 'Một hệ thống hỗ trợ khách hàng cần model hiểu thuật ngữ nội bộ và luôn trả đúng giá dịch vụ mới nhất. Khi nào nên dùng RAG, khi nào nên dùng fine-tune? (Chọn 2)',
+  options: [
+    'RAG phù hợp để trả lời đúng sự thật, trích dẫn nguồn và cập nhật kiến thức ngay bằng cách thay đổi tài liệu, không cần huấn luyện lại model',
+    'Fine-tune là cách nhanh nhất để cập nhật giá dịch vụ mỗi ngày: chỉ cần huấn luyện lại trên bảng giá mới là model không bao giờ trả lại giá cũ',
+    'Fine-tune phù hợp để dạy model văn phong, định dạng trả lời, hoặc làm quen với thuật ngữ domain, vì việc huấn luyện thay đổi trọng số của model',
+    'RAG không cần cơ sở dữ liệu vector vì model tự nhớ tất cả tài liệu sau khi đọc một lần'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** RAG (Retrieval-Augmented Generation, sinh câu trả lời được tăng cường bằng truy xuất) không thay đổi model, chỉ thêm bước tra cứu tài liệu liên quan trước khi sinh câu trả lời — phù hợp với fact thường thay đổi và cần nguồn rõ ràng. Fine-tune (huấn luyện chỉnh thêm) thay đổi trọng số model, phù hợp để gắn thêm văn phong, định dạng hoặc làm quen thuật ngữ, nhưng không tin cậy để ghi lại sự thật thay đổi liên tục.
+
+### Cái gì và khi nào chọn
+- RAG: mỗi câu hỏi -> tra cứu kho tài liệu -> đưa các đoạn liên quan vào prompt -> model trả lời dựa trên đoạn đó. Cập nhật kiến thức = đổi hoặc sửa file tài liệu (giây tới phút). Đúng cho: giá dịch vụ, chính sách, thủ tục, fact cần trích dẫn nguồn.
+- Fine-tune: cung cấp nhiều ví dụ câu hỏi-trả lời để model học lại trọng số. Đúng cho: dạy viết JSON theo format, giọng văn thương hiệu, làm quen thuật ngữ chuyên ngành. Không đúng cho: giá dịch vụ thay đổi mỗi ngày, vì kiến thức cũ vẫn còn trong trọng số và khó sửa triệt thoái (diện hiện tượng catastrophic forgetting, mô hình quên kiến thức cũ khi học kiến thức mới).
+
+### Ví dụ số liệu
+Bảng giá thay đổi hôm nay. Với RAG: sửa file giá, index lại, câu hỏi ngày mai trả giá mới ngay. Với fine-tune: cần thu thập câu hỏi về giá mới, huấn luyện lại vài giờ đến vài ngày, và vẫn có nguy cơ model nhớ giá cũ.
+
+### Vì sao các phương án còn lại sai
+- Fine-tune cập nhật giá mỗi ngày: sai. Fine-tune không đảm bảo model bỏ hoàn toàn kiến thức cũ, và chi phí huấn luyện lại liên tục quá cao.
+- RAG không cần cơ sở dữ liệu vector: sai. RAG cần bước tra cứu (vector search, BM25 hoặc hybrid) để tìm đoạn liên quan từ kho tài liệu lớn.
+
+> Senior tip: Có thể kết hợp: fine-tune model để viết đáp án theo format mong muốn, đồng thời dùng RAG để cung cấp fact mới nhất. Khi phỏng vấn, hãy trả lời: dùng RAG cho kiến thức phân tán, thay đổi thường xuyên; dùng fine-tune cho phong cách và định dạng đầu ra.` },
+{
+  id: 'qz-ai-104', topic: 'ai', level: 'senior',
+  q: 'Hai embedding vector (danh sách số biểu diễn nghĩa của văn bản) cùng chiều 768. Phát biểu nào đúng về cosine similarity, dot product và khoảng cách Euclidean?',
+  options: [
+    'Cosine similarity luôn nằm trong khoảng từ 0 đến 1, nên hai vector khác hẳn về nghĩa sẽ có điểm 0',
+    'Khoảng cách Euclidean càng nhỏ thì hai vector càng khác nhau, vì công thức cộng dồn sai số của từng chiều',
+    'Dot product không phụ thuộc độ dài vector, nên vector ngắn và vector dài cùng hướng sẽ có dot product bằng nhau',
+    'Cosine similarity đo hướng (góc giữa hai vector), không quan tâm độ dài; nếu chuẩn hóa vector về độ dài 1 thì dot product bằng cosine similarity'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Cosine similarity đo xem hai vector chỉ cùng hướng hay không (góc giữa chúng), không phụ thuộc độ dài của vector. Khi hai vector đã được chuẩn hóa về độ dài 1 (unit vector), dot product của chúng bằng chính cosine similarity, nên nhiều hệ thống vector chỉ cần tính dot product.
+
+### Các chỉ số hay gặp
+- Cosine similarity: (A · B) / (|A| × |B|), kết quả từ -1 đến 1. 1 = cùng hướng, 0 = vuông góc (không liên quan), -1 = hướng ngược.
+- Dot product (tích vô hướng): A · B = tổng tích các phần tử, phụ thuộc cả hướng lẫn độ dài. Vector càng dài thì dot product tends lớn hơn, dù chỉ cùng hướng.
+- Khoảng cách Euclidean: căn bình phương tổng hiệu từng chiều; càng nhỏ = càng gần nhau (càng giống nhau).
+
+### Ví dụ số liệu
+Vector A = [1, 0, 0], vector B = [2, 0, 0] (cùng hướng, B dài gấp hai), vector C = [0, 1, 0] (vuông góc với A).
+- Cosine(A, B) = 1, Cosine(A, C) = 0: cosine bắt được cùng chủ đề của A và B.
+- Dot(A, B) = 2, Dot(A, C) = 0: dot product bị ảnh hưởng bởi độ dài của B.
+- Sau khi chuẩn hóa A, B về độ dài 1: dot(A, B) = 1 = cosine(A, B).
+
+Nhiều embedding model (ví dụ các model phổ biến trên Hugging Face) đã trả về vector chuẩn hóa, nên tìm kiếm bằng dot product hoặc cosine cho kết quả tương tự.
+
+### Vì sao các phương án còn lại sai
+- Cosine từ 0 đến 1: sai, khoảng là -1 đến 1; vector hướng ngược có cosine = -1, không phải 0.
+- Euclidean nhỏ = khác nhau: ngược lại, càng nhỏ càng giống nhau.
+- Dot product không phụ thuộc độ dài: sai, dot product tăng theo độ dài vector; đó là lý do cần chuẩn hóa trước khi so sánh dot product.
+
+> Senior tip: Khi chọn model embedding hoặc cấu hình vector database, hãy xác định model trả về vector đã chuẩn hóa hay chưa, và dùng chỉ số tương ứng (cosine hoặc dot product). Không phải chỉ số nào cũng tốt hơn cả; hãy đo recall@k trên tập đánh giá của riêng bạn.` },
+{
+  id: 'qz-ai-105', topic: 'ai', level: 'senior',
+  q: 'Khi yêu cầu LLM trả về JSON để ứng dụng Java parse, tính năng JSON mode (còn gọi structured output, xuất có cấu trúc) hoạt động như thế nào?',
+  options: [
+    'JSON mode ép model sinh ra chuỗi khớp schema JSON, và nếu model sai định dạng thì API tự sửa chuỗi đó trước khi trả về ứng dụng',
+    'JSON mode chỉ đảm bảo cú pháp JSON hợp lệ (đúng dấu ngoặc nhọn, dấu phẩy), KHÔNG đảm bảo nội dung đúng hay đúng schema nghiệp vụ; ứng dụng Java vẫn phải validate (ví dụ bằng JSON Schema hoặc Jackson)',
+    'Dùng JSON mode thì model không bao giờ bị hallucination (sai sự thật) vì JSON buộc phải thật',
+    'JSON mode là thư viện của Java (Jackson, Gson), model chạy trên Python không hỗ trợ tính năng này'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** JSON mode (structured output) ràng buộc quá trình sinh chữ của model sao cho chuỗi đầu ra là JSON cú pháp hợp lệ (thường thông qua constrained decoding: tại mỗi bước, chỉ cho chọn các token giúp JSON còn hợp lệ). Nó KHÔNG đảm bảo thông tin bên trong JSON thật hay đúng ý business; ứng dụng vẫn phải validate schema và nội dung.
+
+### Cái gì và vì sao cần
+Ứng dụng Java thường gọi LLM để trích xuất thông tin (ví dụ từ email thành {"ma_hang": "ABC-123", "so_luong": 5}). Nếu model sinh {ma_hang: ABC-123, so_luong: 5} (thiếu dấu ngoặc đôi) thì Jackson ObjectMapper ném lỗi. JSON mode ngăn chặn trường hợp đó bằng cách giới hạn từ nào được chọn ở mỗi bước.
+
+### Ví dụ
+Model sinh: {"ma_hang": "ABC-123", "so_luong": 5} -> Java parse được. Nhưng model cũng có thể sinh {"ma_hang": "XYZ-999", "so_luong": 5} với mã hàng bịa ra (hallucination): JSON hợp lệ nhưng nội dung sai, Java phải kiểm tra mã hàng tồn tại trong database.
+
+### Vì sao các phương án còn lại sai
+- API tự sửa chuỗi sai: sai. API hoặc trả về lỗi (400) hoặc model phải tự sinh lại, không có lớp tự sửa magic giữa ứng dụng và model.
+- JSON mode chấm chết hallucination: sai. JSON mode chỉ quy định định dạng, không quy định sự thật. Giá trị trong JSON vẫn có thể bịa.
+- JSON mode là thư viện Java: sai. JSON mode là tính năng của API model (OpenAI, Anthropic, v.v.), không phụ thuộc ngôn ngữ ứng dụng.
+
+> Senior tip: Luôn kết hợp JSON mode với validation ở phía ứng dụng (JSON schema, kiểm tra required fields, kiểu dữ liệu, giá trị nằm trong allowlist). Đối với ứng dụng quan trọng (tài chính, y tế), thêm human-in-the-loop trước khi thực thi hành động có tác dụng phụ.` },
+{
+  id: 'qz-ai-106', topic: 'ai', level: 'senior', multi: true,
+  q: 'Đánh giá câu trả lời của RAG bằng LLM-as-judge (dùng một model LLM khác làm referee chấm điểm theo tiêu chí). Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'LLM-as-judge không cần rubric (tiêu chí chấm điểm), để model phán nhận tự nhiên là đủ chính xác',
+    'Cần cung cấp rubric rõ ràng (ví dụ: câu trả lời có bám vào tài liệu được truy xuất không, có trả lời hết các khía cạnh của câu hỏi không) và thường nên có đáp án tham chiếu (ground truth) để so sánh',
+    'LLM-as-judge có thể thay hoàn toàn đánh giá của con người, nên đội ngũ không cần kiểm tra tay trên mẫu câu trả lời',
+    'Mỗi lần chấm bằng LLM-as-judge tốn thêm ít nhất một lần gọi model, nên chi phí và độ trễ cao hơn so với chấm so khớp chuỗi (exact match)'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** LLM-as-judge là kỹ thuật nhắc một model LLM khác đọc câu hỏi, câu trả lời của hệ thống đang đánh giá và tài liệu tham chiếu, rồi chấm điểm theo rubric (tiêu chí) được chỉ định trước. Nó bổ ích cho các câu trả lời mở (không có đáp án duy nhất) nhưng tốn thêm chi phí và vẫn cần con người kiểm tra mẫu.
+
+### Cái gì và làm thế nào
+- Rubric: ví dụ 5 điểm = đáp án đúng và trích dẫn tài liệu; 3 điểm = đúng nhưng thiếu thông tin; 1 điểm = sai hoặc bịa.
+- Ground truth: đáp án chuẩn do con người viết, dùng để so sánh hoặc làm ngữ cảnh cho referee.
+- Quy trình: system prompt rubric + user prompt chứa câu hỏi, câu trả lời cần chấm, (tùy chọn) đáp án chuẩn -> model referee sinh điểm và nhận xét.
+
+### Vì sao cần con người
+Referee model có thể thiên vị (ví dụ thích câu trả lời dài hơn, tin vào câu trả lời tự tin nhưng sai). Kiểm tra tay trên 5-10% mẫu giúp phát hiện sai lầm của referee và điều chỉnh rubric.
+
+### Vì sao các phương án còn lại sai
+- Không cần rubric: sai. Không có rubric thì mỗi lần referee chấm theo ý riêng, điểm không thể so sánh qua các lần chạy.
+- Thay hoàn toàn con người: sai. LLM-as-judge là trợ thủ, không thay thế đánh giá con người, nhất là các câu trả lời quan trọng.
+
+> Senior tip: Chạy LLM-as-judge trên tập golden set cố định sau mỗi thay đổi prompt, model hoặc chunking, so với baseline; cảnh báo nếu điểm số tụt hơn 2-3%. Đó là continous evaluation chi phí chấp nhận được cho chất lượng sản xuất.` },
+{
+  id: 'qz-ai-107', topic: 'ai', level: 'lead',
+  q: 'Kho vector 10 triệu vector, mỗi vector kèm metadata tenant_id (mã khách hàng thuê). Dùng chỉ mục HNSW và yêu cầu chỉ tìm trong tài liệu của một tenant. Cách áp dụng metadata filter nào phù hợp để không làm giảm recall (tỷ lệ tìm lại được các vector thực sự gần)?',
+  options: [
+    'Post-filtering: HNSW tìm top-K lớn (ví dụ top-100) không quan tâm filter, sau khi lọc theo tenant_id lấy top-10 cuối. Kết quả có thể ít hơn 10 nếu ít vector của tenant đó, nhưng thứ tự giữa các vector tìm được không bị méo bởi cấu trúc đồ thị',
+    'Pre-filtering: khi duyệt đồ thị HNSW, bỏ qua nút không thuộc tenant_id ngay từ đầu, nên recall luôn cao nhất và nhanh nhất mọi lúc',
+    'Metadata filter không ảnh hưởng recall vì HNSW duyệt toàn bộ đồ thị để tìm vector gần nhất',
+    'Bỏ vector search, chỉ dùng BM25 keyword search giải quyết xong, không cần lo filter'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** HNSW xây dựng một đồ thị nhiều lớp trên tất cả vector, các cạnh nối vector gần nhau không quan tâm metadata. Khi tìm, thuật toán tham lam (greedy) leo trên đồ thị từ nút này sang nút láng giềng gần nhất. Nếu áp dụng filter ngay trong lúc duyệt (pre-filtering), đường đi đến một vector thuộc tenant mục tiêu có thể bị các nút không thuộc tenant đó chặn lại, thuật toán kẹt và bỏ sót vector gần nhất, recall tụt. Post-filtering (tìm trước, lọc sau) bảo toàn thứ hạng chính xác của các vector tìm được, chi là có thể trả về ít hơn K kết quả.
+
+### Hai cách áp dụng filter
+- Pre-filtering: bỏ các nút không khớp filter trong quá trình duyệt đồ thị. Tiết kiệm thời gian tính khoảng cách, nhưng nếu filter chặt (ít vector thuộc tenant), đồ thị bị đoạn gãy và recall giảm đáng kể.
+- Post-filtering: lấy top-K lớn (ví dụ 100) từ HNSW, sau đó lọc tenant_id, giữ top-10. Thứ hạng giữa các vector còn lại vẫn chính xác; rủi ro chỉ là có thể nhận ít hơn 10 kết quả nếu tenant đó ít tài liệu.
+
+### Ví dụ số liệu
+10 triệu vector, 1.000 tenant, mỗi tenant trung bình 10.000 vector. Truy vấn của tenant A: pre-filtering chỉ được duyệt trong khoảng 10.000 vector nhưng các cầu nối trên đồ thị có thể là vector của tenant khác, có thể bỏ sót vector gần nhất của tenant A. Post-filtering lấy top-100 (phạm vi rộng) rồi lọc, tối đa 100 lần tính khoảng cách nhưng recall cao hơn.
+
+### Vì sao các phương án còn lại sai
+- Pre-filtering luôn tốt nhất: sai, như đã trình bày ở trên.
+- HNSW duyệt toàn bộ đồ thị: sai, HNSW là tìm kiếm xấp xỉ (approximate nearest neighbor), chỉ duyệt một phần đồ thị, chính vì vậy mới có thể bỏ sót và cần đo recall.
+- Chỉ dùng BM25: sai, BM25 không hiểu ngữ nghĩa (mua hàng versus đặt hàng); vector search và BM25 thường dùng kết hợp (hybrid search).
+
+> Senior tip: Trong production, hãy dùng post-filtering với oversampling (lấy top-K lớn hơn nhiều rồi lọc), hoặc nhiều vector database hỗ trợ filter-aware search riêng. Sau khi bật filter, hãy đo lại recall@k trên tập đánh giá thật của tenant; nếu recall tụt quá 2-3%, hãy tăng số ứng viên lấy trước khi lọc hoặc cân nhắc rebuild chỉ mục.` },
+{
+  id: 'qz-ai-108', topic: 'ai', level: 'senior',
+  q: 'Trong RAG, tài liệu nguyên bản chứa thông tin nhận dạng cá nhân (PII: số CMND, số điện thoại, email khách hàng) trước khi cắt chunk và embed. Cách xử lý đúng nhất để tránh rò rỉ dữ liệu là gì?',
+  options: [
+    'Mã hóa kho vector (encryption at rest) là đủ, vì vector không thể ngược lại được văn bản gốc',
+    'Chỉ ẩn giấu PII sau khi model trả lời (lọc đầu ra), còn index vẫn lưu văn bản thô',
+    'Đơn giản hóa PII (gộp/giảm danh tính) trước khi cắt chunk và embed, thay bằng mã giả (ví dụ [SO_CMND]), lưu ánh xạ riêng nếu cần truy xuất lại; không gửi PII thô vào model và vào index',
+    'Embedding model tự động không học và không nhớ PII, nên không cần xử lý gì thêm'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** PII (thông tin nhận dạng cá nhân) là dữ liệu có thể định danh một người (số CMND, số điện thoại, email, địa chỉ). Trong luồng tài liệu -> cắt chunk -> embed -> lưu kho vector -> truy xuất -> đưa vào prompt -> model trả lời, PII xuất hiện ở nhiều bước. Cần ẩn giấu PII ở bước sớm nhất, trước khi cắt chunk và embed, thay bằng mã giả, và không gửi PII thô vào model hay vào index.
+
+### Cách làm
+1. Quét tài liệu đầu vào tìm PII (bằng regular expression hoặc thư viện điện tử).
+2. Thay thế số CMND thành [SO_CMND], email thành [EMAIL].
+3. Lưu ánh xạ mã giả <=> giá trị gốc ở kho riêng nếu cần phục hồi sau.
+4. Chunk và embed văn bản đã ẩn giấu.
+
+### Lưu ý quan trọng
+Vector không ngược lại được văn bản đơn giản, nhưng tìm kiếm gần nhất vẫn có thể trả về chunk chứa PII, và nhật ký truy xuất có thể lưu PII nếu không ẩn giấu sớm. Mã hóa kho vector (dữ liệu ở trạng thái nghỉ ngơi) bảo vệ dữ liệu trên đĩa, không bảo vệ quá trình xử lý trong bộ nhớ và nhật ký.
+
+### Vì sao các phương án còn lại sai
+- Chỉ ẩn giấu sau khi model trả lời: sai. PII đã ở trong index và nhật ký truy xuất rồi.
+- Embedding model không học: sai. Embedding là biến đổi không gian, PII vẫn ở trong văn bản có sẵn và vector index.
+- Không làm gì: sai, để PII thô trong index là rủi ro bảo mật rõ ràng.
+
+> Senior tip: Ẩn giấu PII ngay ở công việc đầu tiên của dữ liệu (shift left security). Nếu hệ thống cần phục hồi PII (ví dụ liên hệ khách hàng), lưu ánh xạ ở kho riêng, không để trong kho vector hay trong prompt của model.` },
+{
+  id: 'qz-ai-109', topic: 'ai', level: 'mid',
+  q: 'Khi gọi model có tool calling, tham số tool_choice điều khiển xem model có được gọi hàm hay không. Phát biểu nào đúng?',
+  options: [
+    'tool_choice = required nghĩa là model phải gọi TẤT CẢ các tool đã khai báo trong một lượt',
+    'tool_choice = none nghĩa là model không được trả lời văn bản, chỉ được gọi tool',
+    'tool_choice chỉ ảnh hưởng đến tool, không ảnh hưởng nội dung câu trả lời văn bản của model',
+    'tool_choice = required bắt model gọi ít nhất một tool (phù hợp khi bắt buộc phải tra cứu trước khi trả lời); auto để model tự quyết định gọi hay không; none tắt tool calling'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** tool_choice có 3 chế độ: required (bắt buộc gọi ít nhất một tool), auto (model tự quyết định gọi hay không), none (tắt tool calling, chỉ trả lời văn bản). Dùng required khi ứng dụng bắt buộc phải tra cứu trước khi trả lời (ví dụ kiểm tra đơn hàng trước khi cập nhật).
+
+### Mỗi chế độ làm gì
+- required: model phải sinh một tool_call. Nếu không có tool phù hợp hoặc model từ chối, ứng dụng nhận lỗi và có thể thử lại.
+- auto: model quyết định gọi tool hay không. Thích hợp cho hội thoại tự do.
+- none: tắt tool, model chỉ sinh văn bản.
+
+### Ví dụ
+Khách hàng hỏi Trạng thái đơn hàng của tôi?. Ứng dụng ép required tool kiểm_tra_don_hang, model phải gọi tool với mã đơn hàng, ứng dụng lấy kết quả tra cứu rồi mới trả lời. Nếu dùng auto, model có thể đoán trạng thái không đúng thay vì tra cứu.
+
+### Vì sao các phương án còn lại sai
+- required = gọi tất cả tool: sai, chỉ bắt ít nhất một tool.
+- none = chỉ gọi tool không trả lời văn bản: sai, ngược lại, none tắt tool gọi tool.
+- tool_choice không ảnh hưởng văn bản: sai, required ép model phải có hành động tool.
+
+> Senior tip: Với tool có tác dụng thực (gửi tiền, xóa dữ liệu), thêm công đoạn xác nhận của người dùng trước khi thực thi, dù model chọn tool đúng hay sai. tool_choice giảm tỷ lệ chọn nhầm, công đoạn xác nhận là lớp chặn cuối.` },
+{
+  id: 'qz-ai-110', topic: 'ai', level: 'senior',
+  q: 'Khi ứng dụng Java gọi LLM API theo kiểu streaming (xem từng chữ xuất hiện dần), hai chỉ số quan trọng là TTFT và TPOT. Phát biểu nào đúng?',
+  options: [
+    'TTFT (time to first token) là thời gian từ khi gửi request đến khi nhận toàn bộ câu trả lời xong',
+    'TTFT là thời gian đến khi nhận chữ đầu tiên (bao gồm bước xử lý prompt, gọi là prefill), TPOT (tokens per second) là tốc độ sinh chữ sau đó; streaming làm người dùng thấy phản hồi nhanh hơn dù thời gian tổng không đổi nhiều',
+    'Streaming luôn làm thời gian xử lý tổng ngắn hơn so với đợi toàn bộ câu trả lời',
+    'TPOT chỉ được đo sau khi câu trả lời hoàn tất, không thể theo dõi thời gian thực'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Streaming gửi từng token của model về ứng dụng ngay được sinh, thay cho đợi toàn bộ câu trả lời. TTFT (time to first token) là thời gian từ gửi request đến khi nhận chữ đầu tiên, gom bước xử lý prompt (prefill). TPOT (tokens per second) là số token model sinh ra mỗi giay sau chữ đầu tiên. Streaming làm người dùng thấy phản hồi nhanh hơn, dù thời gian tổng không đổi nhiều.
+
+### Cách hoạt động
+LLM sinh chữ tự động (autoregressive): bước đầu xử lý prompt (prefill) để ra chữ đầu tiên, sau đó từng bước đọc chữ đã sinh để ra chữ tiếp theo. Với streaming, ứng dụng nhận chữ 1, hiển thị, nhận chữ 2, hiển thị, ... qua HTTP chunked hoặc SSE (Server-Sent Events).
+
+### Ví dụ số liệu
+TTFT 800 ms, TPOT 50 token mỗi giay, câu trả lời 200 token -> thời gian tổng khoảng 4,8 giay, người dùng thấy chữ đầu tiên sau 0,8 giay. Không streaming: người dùng thấy trong khoảng 4,8 giay.
+
+### Vì sao các phương án còn lại sai
+- TTFT là nhận toàn bộ câu trả lời: sai, đó là thời gian tổng latency.
+- Streaming ngắn thời gian tổng: sai, thời gian tổng giống nhau hoặc lâu hơn vì gửi từng lượt.
+- TPOT chỉ đo sau khi hoàn tất: sai, có thể đếm thời gian thực.
+
+> Senior tip: Giảm TTFT bằng cách rút ngắn prompt, dùng prompt caching cho phần cố định, và chọn model nhỏ cho yêu cầu đơn giản. TPOT quan trọng đối với trang đọc nhiều (báo cáo dài). Theo dõi cả hai chỉ số trên dashboard ứng dụng.` },
 );
