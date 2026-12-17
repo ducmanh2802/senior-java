@@ -2655,5 +2655,924 @@ Một nền tảng thanh toán có 2 cổng, khoảng 120.000 giao dịch/ngày;
       { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
       { type: 'doc', title: 'Spring Framework Reference', url: 'https://docs.spring.io/spring-framework/reference/' },
     ],
+  },
+  {
+    id: 'patterns-021',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'Hệ thống mới cần gọi API của hệ thống legacy cũ, nhưng API cũ dùng tên method và cấu trúc dữ liệu khác hoàn toàn. Bạn áp dụng Adapter pattern thế nào, và khi nào Adapter không đủ mà cần Facade?',
+    a: `**Tóm tắt:** Adapter (bộ chuyển đổi) là mẫu thiết kế cấu trúc cho phép hai giao diện không tương thích làm việc cùng nhau, bằng cách bọc một bên trong một class có giao diện mà bên kia hiểu. Giống như đầu cắm điện: pin máy tính dạng hình oval không vừa ổ tròn thì cần một đầu chuyển đổi ở giữa. Trong code, adapter implements giao diện mà code mới mong đợi, bên trong giữ đối tượng hệ thống cũ (legacy), và dịch mỗi lời gọi cũng như dữ liệu, mã lỗi ngược lại theo cách code mới hiểu.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Giao diện (interface):** hợp đồng liệt kê các method class cam kết cung cấp, không nói làm thế nào. Nhiều class khác nhau có thể implements cùng giao diện.
+- **Không tương thích (incompatible):** hai bên dùng tên method và định dạng dữ liệu khác nhau, nên không gọi trực tiếp được. Ví dụ hệ thống cũ trả về XML, hệ thống mới dùng JSON.
+- **Hệ thống legacy (legacy system):** hệ thống cũ đang chạy thật, ít tài liệu, người viết đầu tiên có thể đã nghỉ việc, và không ai dám sửa sâu vì sợ làm hỏng hệ thống đang chạy.
+- **Client code (mã phía gọi):** đoạn code gọi tới một dịch vụ, ví dụ service đặt đơn gọi tới cổng thanh toán.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Adapter là một class implements giao diện mà client muốn dùng. Bên trong adapter giữ một tham chiếu tới đối tượng legacy. Khi client gọi method trên adapter, adapter dịch tham số sang định dạng legacy, gọi method legacy, rồi dịch kết quả ngược lại cho client.
+
+**Tại sao cần:** Hai lý do. Thứ nhất, hệ thống legacy thường không được sửa (không có source code, hoặc sửa rủi ro làm hỏng hệ thống đang chạy). Thứ hai, client không muốn biết chi tiết legacy (tên method lạ, định dạng dữ liệu cũ); nếu sau này đổi hệ thống legacy, chỉ cần sửa adapter chứ không phải sửa mọi chỗ gọi.
+
+**Hoạt động thế nào:** (1) Code mới gọi {{charge()}} trên adapter. (2) Adapter chuyển yêu cầu mới thành định dạng legacy, gọi method legacy tương ứng. (3) Legacy trả mã lỗi và dữ liệu cũ, adapter chuyển thành mã lỗi và đối tượng mà code mới hiểu, trả về. Client hoàn toàn không biết legacy tồn tại.
+
+### Ví dụ code: tích hợp cổng thanh toán cũ
+
+~~~java
+// Hệ thống legacy: không được sửa, tên method và dữ liệu cũ
+class LegacyPaymentGateway {
+    LegacyResult chargeV1(String cardNo, long amountVnd, String currency) {
+        // gọi cổng thanh toán thật của ngân hàng cũ
+        return new LegacyResult("00", "Thành công");
+    }
+}
+
+class LegacyResult {
+    final String code;
+    final String message;
+    LegacyResult(String code, String message) { this.code = code; this.message = message; }
+}
+
+// Giao diện mà hệ thống mới mong đợi
+interface PaymentGateway {
+    ChargeResult charge(PaymentRequest request);
+}
+
+class PaymentRequest {
+    final String cardNo;
+    final long amountVnd;
+    PaymentRequest(String cardNo, long amountVnd) { this.cardNo = cardNo; this.amountVnd = amountVnd; }
+}
+
+class ChargeResult {
+    final boolean success;
+    final String message;
+    ChargeResult(boolean success, String message) { this.success = success; this.message = message; }
+}
+
+// Adapter: bọc legacy, implements giao diện mới
+class LegacyPaymentAdapter implements PaymentGateway {
+    private final LegacyPaymentGateway legacy; // giữ đối tượng legacy
+    LegacyPaymentAdapter(LegacyPaymentGateway legacy) { this.legacy = legacy; }
+
+    public ChargeResult charge(PaymentRequest request) {
+        LegacyResult result = legacy.chargeV1(request.cardNo, request.amountVnd, "VND"); // dịch lời gọi
+        return new ChargeResult("00".equals(result.code), result.message); // dịch kết quả ngược lại
+    }
+}
+
+// Client dùng adapter như một PaymentGateway bình thường
+PaymentGateway gateway = new LegacyPaymentAdapter(new LegacyPaymentGateway());
+ChargeResult result = gateway.charge(new PaymentRequest("1234...", 297_000L));
+~~~
+
+### Lỗi hay gặp khi áp dụng Adapter
+
+- Adapter vẫn để lộ đối tượng legacy ra client (trả đối tượng legacy trực tiếp): client lại phải biết legacy, mất nghĩa của adapter. Adapter phải hoàn toàn che legacy và chỉ trả đối tượng client hiểu.
+- Adapter làm quá nhiều việc (dịch dữ liệu, kiểm tra nghiệp vụ, lưu log) thì đã trộn lẫn với Facade hoặc các mối quan tâm khác; hãy tách riêng.
+- Không dịch mã lỗi legacy: legacy trả "99" có nghĩa thẻ hết hạn, adapter nhầm lấy là thành công vì không dịch mã lỗi.
+- Adapter là Spring bean singleton nhưng giữ đối tượng legacy không an toàn luồng trong field: hai request cùng lúc sẽ bị trộn dữ liệu. Adapter nên stateless, hoặc đối tượng legacy phải thread-safe.
+
+### Ví dụ đời thực
+
+Hệ thống đơn hàng mới của một công ty bán lẻ cần kết nối cổng thanh toán của ngân hàng cũ: ngân hàng cung cấp API SOAP/XML, yêu cầu mã thẻ và số tiền dưới dạng chuỗi có dấu phẩy, trả mã lỗi "RC-00", "RC-01"... Team viết adapter {{LegacyPaymentAdapter}} chuyển request JSON mới sang XML cũ, chuyển mã lỗi ngân hàng sang mã chung của hệ thống mới, và không sửa một dòng code của hệ thống legacy. Kết quả: tích hợp xong trong 3 ngày thay vì 2 tuần (không phải đợi đội ngân hàng sửa API cũ), và 6 tháng sau khi ngân hàng thay API, chỉ cần sửa adapter, không chạm vào service đặt đơn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi hệ thống mới cần gọi hệ thống legacy mà giao diện không khớp, tôi dùng Adapter: một class implements giao diện mà code mới mong đợi, bên trong giữ đối tượng legacy, và dịch mỗi lời gọi cũng như dữ liệu, mã lỗi ngược lại theo cách code mới hiểu. Ví dụ hệ thống mới dùng JSON và gọi interface {{charge(PaymentRequest)}}, còn hệ thống legacy dùng XML với method {{chargeV1}} — adapter chuyển JSON thành XML, gọi legacy, rồi chuyển mã lỗi của ngân hàng về mã chung. Tôi chọn Adapter khi không được sửa hệ thống legacy (không có source hoặc sửa quá rủi ro), và khi không muốn code mới phải biết chi tiết legacy; sau này đổi legacy thì chỉ sửa adapter chứ không phải sửa mọi chỗ gọi. Trong phỏng vấn tôi nhắc thêm hai điểm: adapter phải che hoàn toàn legacy, không trả đối tượng legacy ra client, và phải dịch mã lỗi thay vì để mã lạ làm hỏng code mới. Nếu chỉ cần chuyển định dạng dữ liệu mà không đổi method, đôi khi một hàm chuyển tắt là đủ, không cần class adapter."
+
+> Senior tip: Adapter bọc **một** đối tượng với mục đích biến giao diện; nếu bạn bọc **nhiều** subsystem để đơn giản hóa, đó đã là Facade. Adapter không đụng business logic legacy — chỉ dịch giao diện. Nếu adapter bắt đầu chứa logic kiểm tra nghiệp vụ, hãy tách phần đó ra service riêng.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói định nghĩa trừu tượng mà không ví dụ code và không nói được adapter che được gì, để lộ gì.
+- Nói "adapter giúp test được" mà không giải thích adapter giả (mock legacy) giúp test client mà không cần hệ thống legacy thật.
+- Quên nói về việc đổi mã lỗi và định dạng dữ liệu — đây là phần quan trọng nhất của adapter thực tế.
+
+`,
+  follow: [
+    'Nếu hệ thống legacy có nhiều method, bạn viết một adapter cho từng method hay một adapter cho toàn bộ legacy?',
+    'Adapter khác Facade ở điểm nào, và có thể dùng hai pattern cùng lúc không?',
+    'Adapter được Spring tiêm vào service như bình thường không? Có điều gì cần lưu ý về singleton không?',
+  ],
+  tags: ['Adapter', 'structural pattern', 'legacy integration', 'interface'],
+  refs: [
+    { type: 'article', title: 'Adapter Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/adapter' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-022',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'Hệ thống legacy gồm nhiều module (kho, thanh toán, gửi mail, tính thuế) mỗi module có mấy chục method. Code mới chỉ cần "đặt đơn hàng". Bạn áp dụng Facade pattern thế nào, và khác Adapter ở điểm nào?',
+    a: `**Tóm tắt:** Facade (phiên diện đơn giản) là mẫu cung cấp một giao diện đơn giản, một cửa, che đi hệ thống phức tạp phía sau. Giống như lễ tân khách sạn: khách không cần gọi trực tiếp phòng giữ xe, nhà hàng, phòng gym, mà nói với lễ tân một câu, lễ tân sẽ điều phối mọi thứ trong khi khách không cần biết bên trong hoạt động thế nào.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Subsystem (hệ thống con):** một phần của hệ thống lớn, tự trị về một chức năng, ví dụ module kho, module thanh toán, module gửi mail.
+- **Facade (phiên diện):** lớp đơn giản hóa đứng trước các subsystem, cung cấp method ít, dễ gọi, khách/client không cần gọi trực tiếp subsystem.
+- **Client code (mã phía gọi):** đoạn code dùng tính năng của hệ thống, ví dụ controller đặt đơn gọi facade.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Facade là class chứa một method đơn giản (ví dụ {{placeOrder()}}). Bên trong, facade gọi nhiều method của các subsystem theo đúng thứ tự: kiểm tra kho, thanh toán, lưu đơn, gửi mail xác nhận. Client chỉ gọi một method trên facade.
+
+**Tại sao cần:** Code mới chỉ cần "đặt đơn hàng", không muốn gọi 5-6 method của 4 module theo đúng thứ tự và không muốn xử lý lỗi của từng module. Facade giảm số chỗ client phải biết, và nếu subsystem đổi, chỉ sửa facade chứ không phải sửa mọi client.
+
+**Hoạt động thế nào:** (1) Client gọi {{placeOrder(request)}} trên facade. (2) Facade gọi {{inventory.check()}} kiểm tra kho, {{payment.charge()}} thanh toán, {{orderRepo.save()}} lưu đơn, {{email.send()}} gửi xác nhận. (3) Nếu một bước lỗi, facade rollback hoặc ném lỗi rõ ràng cho client. Client chỉ thấy kết quả cuối.
+
+### Ví dụ code: đặt đơn qua hệ thống legacy
+
+~~~java
+// Các subsystem legacy, mỗi module có nhiều method riêng
+class InventoryService {
+    boolean checkStock(String productId, int qty) { return true; }
+}
+class PaymentService {
+    boolean charge(String cardNo, long amount) { return true; }
+}
+class OrderRepository {
+    void save(Order order) { /* lưu đơn */ }
+}
+class EmailService {
+    void sendConfirmation(String email, long orderId) { /* gửi mail */ }
+}
+
+// Domain object đơn giản
+class Order {
+    final String id;
+    Order(String id) { this.id = id; }
+}
+
+// Facade: một cửa đơn giản cho việc đặt đơn
+class OrderFacade {
+    private final InventoryService inventory;
+    private final PaymentService payment;
+    private final OrderRepository orders;
+    private final EmailService email;
+
+    OrderFacade(InventoryService inventory, PaymentService payment,
+                OrderRepository orders, EmailService email) {
+        this.inventory = inventory;
+        this.payment = payment;
+        this.orders = orders;
+        this.email = email;
+    }
+
+    Order placeOrder(String productId, int qty, String cardNo, long amount, String email) {
+        if (!inventory.checkStock(productId, qty)) {
+            throw new IllegalArgumentException("Hết hàng");
+        }
+        if (!payment.charge(cardNo, amount)) {
+            throw new IllegalArgumentException("Thanh toán thất bại");
+        }
+        Order order = new Order("ORD-" + System.currentTimeMillis());
+        orders.save(order);
+        this.email.sendConfirmation(email, order.id.hashCode());
+        return order;
+    }
+}
+
+// Client chỉ cần gọi một method
+OrderFacade facade = new OrderFacade(new InventoryService(), new PaymentService(),
+        new OrderRepository(), new EmailService());
+Order order = facade.placeOrder("P001", 2, "4111...", 297_000L, "khach@example.com");
+~~~
+
+### Facade khác Adapter ở điểm nào
+
+| Điểm | Adapter | Facade |
+|---|---|---|
+| Mục đích | Đổi giao diện của một đối tượng để khớp với client | Đơn giản hóa nhiều subsystem thành một giao diện |
+| Số subsystem | Thường bọc một đối tượng | Gom nhiều subsystem |
+| Client | Gọi adapter như gọi đối tượng đích | Gọi facade thay vì gọi từng subsystem |
+| Ví dụ | XML legacy sang JSON mới | Đặt đơn qua kho, thanh toán, mail |
+
+Cùng lúc sử dụng: có thể viết adapter cho từng subsystem legacy, rồi facade gọi các adapter đó — adapter biến giao diện, facade đơn giản hóa luồng gọi.
+
+### Lỗi hay gặp khi áp dụng Facade
+
+- Facade biến thành "làm hết mọi thứ" (god object): thêm method cho mọi nghiệp vụ mới, facade phình to và khó test. Mỗi facade nên phục vụ một luồng nghiệp vụ nhất định.
+- Facade nuốt lỗi subsystem và trả về lỗi chung: client không biết lỗi do kho hay do thanh toán, không khắc phục được. Hãy để lỗi subsystem lan rõ ràng hoặc đóng gói với mã lỗi ý nghĩa.
+- Client bypass facade: một số client gọi trực tiếp subsystem, sau này đổi subsystem thì những client đó vỡ. Hãy tuỳ chọn: hoặc subsystem không công khai (package-private), hoặc mọi client đều qua facade.
+- Facade trả generic exception mất chi tiết: ghi lại lý do lỗi trong log với mã subsystem để điều tra sau.
+
+### Ví dụ đời thực
+
+Hệ thống đặt vé máy bay của một công ty travel combines năm subsystem: kiểm tra ghế, tính giá, thanh toán, xuất vé, gửi email. Trước đây code mới gọi từng subsystem theo thứ tự, thêm quy tắc mới (ví dụ kiểm tra visa) phải sửa mọi client. Team viết facade {{BookingFacade.placeBooking()}} gom năm subsystem, client chỉ gọi một method. Kết quả: thêm quy tắc mới chỉ sửa facade, không chạm client; thời gian hướng dẫn người mới từ 1 tuần xuống 2 ngày, và số lỗi gọi thiếu bước (ví dụ quên gửi email) giảm xuống không.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi hệ thống legacy gồm nhiều subsystem và code mới chỉ cần một luồng nghiệp vụ, tôi dùng Facade: class một cửa cung cấp method đơn giản, bên trong gọi nhiều subsystem theo đúng thứ tự, ví dụ {{placeOrder()}} kiểm tra kho, thanh toán, lưu đơn, gửi mail. Client chỉ gọi một method, không cần biết thứ tự hay lỗi của từng subsystem; nếu subsystem đổi, chỉ sửa facade. Facade khác Adapter ở chỗ Adapter đổi giao diện của một đối tượng (XML legacy sang JSON mới), còn Facade gom nhiều subsystem thành một giao diện đơn giản; có thể dùng adapter cho từng subsystem rồi facade gọi các adapter. Lỗi hay gặp là facade phình to thành làm hết mọi thứ, nuốt lỗi subsystem, hoặc client gọi trực tiếp subsystem để bypass facade."
+
+> Senior tip: Facade là bước vào hệ thống legacy; sau này, khi cần tách hệ thống ra thành các service riêng, facade có thể trở thành strangler fig — từng phần subsystem chuyển sang service mới, facade điều phối lần lượt, và client không hề biết gì.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nói Facade là "lớp wrapper chung chung" mà không ví dụ luồng gọi cụ thể và không nói được khi nào dùng.
+- Không phân biệt Facade và Adapter, hoặc cho rằng Facade chỉ dùng cho legacy (Facade dùng cho mọi hệ thống phức tạp, không chỉ legacy).
+- Quên nhắc rủi ro facade nuốt lỗi và client bypass facade.
+
+`,
+  follow: [
+    'Facade nên gọi trực tiếp subsystem hay qua adapter cho từng subsystem?',
+    'Khi nào Facade bắt đầu trở thành God Object, và bạn nhận diện bằng dấu hiệu nào?',
+    'Facade có thể giữ trạng thái của luồng gọi giữa các method không? Nên hay không?',
+  ],
+  tags: ['Facade', 'structural pattern', 'legacy integration', 'subsystem'],
+  refs: [
+    { type: 'article', title: 'Facade Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/facade' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-023',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Yêu cầu đặt đơn phải qua nhiều bước kiểm tra (đơn hợp lệ, kho đủ hàng, không gian lận), và có thể bỏ qua bước hoặc thêm bước mà không sửa code cũ. Bạn áp dụng Chain of Responsibility thế nào, ví dụ Spring Filter chain?',
+    a: `**Tóm tắt:** Chain of Responsibility (chuỗi trách nhiệm) là mẫu chuyển một yêu cầu dọc qua một chuỗi các bộ xử lý (handler); mỗi handler xử lý nếu biết cách, ngược lại truyền yêu cầu qua handler tiếp theo, cho đến khi xử lý xong hoặc hết chuỗi. Giống như màn xin phép trong công ty: nhân viên → trưởng phòng → giám đốc, mỗi người duyệt nếu nằm trong thẩm quyền, ngược lại truyền lên trên.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Handler (bộ xử lý):** class có phương thức xử lý yêu cầu và giữ tham chiếu tới handler tiếp theo trong chuỗi.
+- **Request (yêu cầu):** đối tượng mô tả việc cần làm, ví dụ yêu cầu đặt đơn kèm thông tin khách hàng và đơn hàng.
+- **Chain (chuỗi):** danh sách handler nối tiếp nhau, yêu cầu chạy dọc từ handler đầu đến handler cuối.
+- **Spring Filter chain:** chuỗi các filter trong servlet container (môi trường chạy ứng dụng web Java), mỗi filter xử lý request rồi gọi {{chain.doFilter()}} để chuyển qua filter tiếp theo; Spring Security có filter chain riêng cho bảo mật.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Mỗi handler implement một giao diện chung với method {{handle(request)}}. Handler kiểm tra yêu cầu: nếu xử lý được thì xử lý và có thể dừng, ngược lại gọi {{next.handle(request)}} để truyền qua handler tiếp theo.
+
+**Tại sao cần:** Thêm bước kiểm tra mới không sửa handler cũ (chỉ thêm handler và nối vào chuỗi); có thể bật/tắt bước bằng cấu hình; mỗi handler chỉ quan tâm một việc, dễ test riêng.
+
+**Hoạt động thế nào:** (1) Client gửi yêu cầu cho handler đầu. (2) Handler đầu xử lý phần mình, truyền sang handler thứ hai. (3) Lần lượt qua từng handler cho đến khi xử lý xong hoặc hết chuỗi. (4) Kết quả cuối trả về client.
+
+### Ví dụ code: chuỗi kiểm tra đơn hàng
+
+~~~java
+interface OrderHandler {
+    void setNext(OrderHandler next);
+    ValidationResult handle(Order order);
+}
+
+class ValidationResult {
+    final boolean ok;
+    final String message;
+    ValidationResult(boolean ok, String message) { this.ok = ok; this.message = message; }
+}
+
+class Order {
+    final String id;
+    final long customerId;
+    final boolean isNewCustomer;
+    Order(String id, long customerId, boolean isNewCustomer) {
+        this.id = id; this.customerId = customerId; this.isNewCustomer = isNewCustomer;
+    }
+}
+
+// Handler cơ bản: giữ handler tiếp theo
+abstract class BaseOrderHandler implements OrderHandler {
+    private OrderHandler next;
+    public void setNext(OrderHandler next) { this.next = next; }
+    protected ValidationResult pass(Order order) {
+        return next == null ? new ValidationResult(true, "OK") : next.handle(order);
+    }
+}
+
+// Bước kiểm tra đơn hợp lệ
+class NullCheckHandler extends BaseOrderHandler {
+    public ValidationResult handle(Order order) {
+        if (order == null) return new ValidationResult(false, "Đơn trống");
+        return pass(order);
+    }
+}
+
+// Bước kiểm tra khách mới cần xác thực thêm
+class NewCustomerCheckHandler extends BaseOrderHandler {
+    public ValidationResult handle(Order order) {
+        if (order.isNewCustomer) {
+            System.out.println("Xác thực khách mới: " + order.customerId);
+        }
+        return pass(order);
+    }
+}
+
+// Lắp chuỗi: null check -> kiểm tra khách mới -> hết chuỗi
+OrderHandler chain = new NullCheckHandler();
+OrderHandler step2 = new NewCustomerCheckHandler();
+chain.setNext(step2);
+
+ValidationResult result = chain.handle(new Order("ORD-1", 100L, true));
+// result.ok == true, thông điệp "OK"
+~~~
+
+### Ví dụ Spring Filter chain
+
+Trong Spring Boot, các filter servlet (ví dụ CORS, bảo mật, ghi log) được xếp thành chain. Mỗi filter nhận {{request}}, {{response}}, và {{FilterChain}}; filter xử lý phần mình rồi gọi {{chain.doFilter(request, response)}} để qua filter tiếp theo. Spring Security xây dựng một filter chain dài: filter mã hóa CORS → filter CSRF → filter xác thực JWT → filter phân quyền → servlet thật. Thêm filter mới là đăng ký một bean {{Filter}}, Spring thêm vào đúng vị trí trong chain, không cần sửa filter cũ.
+
+### Lỗi hay gặp khi áp dụng Chain of Responsibility
+
+- Handler quên gọi {{next.handle()}}: yêu cầu bị hứng ở giữa, các bước sau không chạy (ví dụ quên kiểm tra gian lận).
+- Thứ tự handler quan trọng: kiểm tra null phải trước khi truy cập trường của đơn; kiểm tra kho phải sau khi thanh toán hoặc trước, tùy quy tắc nghiệp vụ, sai thứ tự dẫn lỗi logic.
+- Mỗi handler bắt hết exception và trả lỗi mờ: client không biết bước nào lỗi, khó điều tra. Hãy để lỗi lan ra hoặc gắn mã lỗi rõ ràng.
+- Debug khó: lỗi xuất hiện ở handler cuối nhưng nguyên nhân có thể ở handler đầu; hãy log mã handler và yêu cầu ở mỗi bước.
+
+### Ví dụ đời thực
+
+Ứng dụng đặt vé của một hãng hàng không dùng chuỗi kiểm tra trước khi đặt vé: kiểm tra định dạng yêu cầu → kiểm tra khách hàng bị cấm → kiểm tra ghế còn trống → kiểm tra hạn mức thẻ → đặt vé. Khi mở wide-body máy bay mới, team thêm handler kiểm tra loại máy bay vào chuỗi mà không sửa các handler cũ. Kết quả: thêm quy tắc kiểm tra mới từ 1 ngày xuống 2 giờ, và trong 6 tháng không có trường hợp đặt vé trên máy bay hết ghế do bỏ sót bước kiểm tra.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi một yêu cầu cần qua nhiều bước kiểm tra và muốn thêm, bớt, sắp xếp bước mà không sửa code cũ, tôi dùng Chain of Responsibility: mỗi handler xử lý phần mình rồi gọi handler tiếp theo, ví dụ null check, kiểm tra khách mới, kiểm tra kho. Trong Spring, filter chain làm đúng điều này: mỗi filter xử lý request rồi gọi chain.doFilter() qua filter tiếp theo; Spring Security có chain bảo mật dài từ CORS đến phân quyền. Tôi chọn pattern này khi nhiều handler có thể xử lý cùng yêu cầu và thứ tự cố định; nếu chỉ một handler xử lý, if-else đơn giản hơn. Lỗi hay gặp là handler quên gọi next làm yêu cầu bị hứng, thứ tự handler sai gây lỗi logic, và mỗi handler nuốt exception khiến client không biết bước nào lỗi."
+
+> Senior tip: Chain of Responsibility phù hợp khi nhiều handler có thể xử lý cùng yêu cầu, thứ tự cố định, và muốn thêm/bớt bước linh hoạt. Nếu chỉ một handler xử lý yêu cầu, hoặc yêu cầu phải qua tất cả handler theo thứ tự nghiêm ngặt không thể bỏ qua, thì pipeline trực tiếp hoặc if-else rõ ràng hơn.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nêu định nghĩa mà không ví dụ code và không nói được thứ tự handler quan trọng thế nào.
+- Nhầm Chain of Responsibility và pipeline/decorator: CoR mỗi handler quyết định xử lý hay truyền tiếp, decorator bọc và thêm hành vi trước/sau, pipeline chạy tất cả bước theo thứ tự cố định.
+- Quên nhắc rủi ro handler quên gọi next và handler bắt exception làm mất thông tin lỗi.
+
+`,
+  follow: [
+    'Handler nào nên đứng đầu chuỗi kiểm tra đơn hàng và tại sao?',
+    'Có thể bỏ qua toàn bộ chuỗi (không handler nào xử lý) thì client nhận kết quả gì?',
+    'Spring Security filter chain khác chuỗi kiểm tra đơn hàng tùy viết ở điểm nào?',
+  ],
+  tags: ['Chain of Responsibility', 'behavioral pattern', 'filter chain', 'Spring Security'],
+  refs: [
+    { type: 'article', title: 'Chain of Responsibility Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/chain-of-responsibility' },
+    { type: 'doc', title: 'Spring Framework Reference', url: 'https://docs.spring.io/spring-framework/reference/' },
+  ],
+  },
+  {
+    id: 'patterns-024',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Proxy pattern là gì, và các loại proxy (tạo đối tượng tốn kém, gọi qua mạng, kiểm tra quyền, lưu đệm) khác nhau thế nào? Trong Spring, @Transactional tạo proxy như thế nào, và khác biệt Proxy, Decorator, Adapter, Facade nằm ở đâu?',
+    a: `**Tóm tắt:** Proxy (đại diện) là mẫu cung cấp một object đại diện thay cho object thật, giữ cùng giao diện, và kiểm soát quyền truy cập vào object thật trước khi gọi. Có nhiều loại: virtual proxy tạo đối tượng tốn kém chỉ khi thực sự cần, remote proxy gọi đối tượng trên máy khác qua mạng, protection proxy kiểm tra quyền trước khi cho gọi, caching proxy lưu kết quả để không gọi lại object thật. Trong Spring, bean có annotation {{@Transactional}} được Spring bọc bằng proxy: client gọi proxy, proxy mở transaction rồi gọi method thật (lời gọi {{this.method()}} trong cùng class bypass proxy — xem chi tiết tại câu patterns-005).
+
+### Giải thích thuật ngữ lần đầu
+
+- **Proxy (đại diện):** object đứng trước object thật, cùng giao diện, client gọi proxy chứ không gọi trực tiếp object thật.
+- **Real subject (object thật):** object chứa business logic thật, proxy kiểm soát quyền truy cập vào nó.
+- **Dynamic proxy (proxy động):** Java tạo proxy lúc chạy bằng {{java.lang.reflect.Proxy}}, không cần viết class proxy tay cho từng interface.
+- **CGLIB:** thư viện Spring dùng để tạo proxy khi class không implements interface (tạo subclass lúc chạy); tên class proxy thường có hậu tố {{$$SpringCGLIB$$}}.
+- **Client code (mã phía gọi):** đoạn code gọi dịch vụ, không cần biết mình đang gọi proxy hay object thật.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Proxy implements cùng giao diện với object thật, giữ tham chiếu tới object thật. Khi client gọi method trên proxy, proxy chạy thêm việc (ví dụ kiểm tra quyền, tạo đối tượng, gọi mạng, lưu đệm) trước/sau khi chuyển lời gọi cho object thật.
+
+**Tại sao cần:** Che chi tiết khởi tạo tốn kém, che chi tiết gọi qua mạng, kiểm tra quyền tập trung, hoặc tránh gọi object thật khi đã có kết quả trong đệm. Client không cần đổi code khi thêm proxy.
+
+**Hoạt động thế nào:** (1) Client gọi method trên proxy. (2) Proxy làm việc bổ sung (ví dụ kiểm tra quyền). (3) Nếu được phép, proxy chuyển lời gọi cho object thật. (4) Proxy nhận kết quả, có thể làm thêm việc (ví dụ lưu đệm), trả về client.
+
+### Các loại proxy chính
+
+| Loại proxy | Mục đích | Ví dụ |
+|---|---|---|
+| Virtual proxy | Tạo đối tượng tốn kém chỉ khi cần | Proxy đại diện cho báo cáo lớn, chỉ đọc file khi client hỏi dữ liệu |
+| Remote proxy | Gọi đối tượng trên máy khác qua mạng | Stub gọi dịch vụ thanh toán qua HTTP/gRPC |
+| Protection proxy | Kiểm tra quyền trước khi cho gọi | Proxy kiểm tra vai trò nhân viên trước khi gọi method xóa đơn |
+| Caching proxy | Lưu kết quả, không gọi lại object thật | Proxy tra cứu mã ngân hàng, lưu kết quả 5 phút |
+| Smart reference proxy | Công việc bổ sung khi tham chiếu object | Đếm số lần gọi, khóa object khi đang dùng |
+
+### Ví dụ code: protection proxy kiểm tra quyền
+
+~~~java
+interface OrderService {
+    void cancelOrder(String orderId, String staffRole);
+}
+
+class RealOrderService implements OrderService {
+    public void cancelOrder(String orderId, String staffRole) {
+        System.out.println("Hủy đơn thật: " + orderId);
+    }
+}
+
+// Protection proxy: chỉ cho phép role "MANAGER" hủy đơn
+class OrderServiceProxy implements OrderService {
+    private final OrderService real; // object thật
+    OrderServiceProxy(OrderService real) { this.real = real; }
+
+    public void cancelOrder(String orderId, String staffRole) {
+        if (!"MANAGER".equals(staffRole)) {
+            throw new SecurityException("Chỉ quản lý mới được hủy đơn");
+        }
+        real.cancelOrder(orderId, staffRole); // gọi object thật
+    }
+}
+
+// Client dùng proxy như OrderService bình thường
+OrderService service = new OrderServiceProxy(new RealOrderService());
+service.cancelOrder("ORD-1", "MANAGER"); // thành công
+service.cancelOrder("ORD-2", "STAFF");   // ném SecurityException
+~~~
+
+### Proxy trong Spring với @Transactional
+
+Spring khởi tạo bean có annotation AOP (ví dụ {{@Transactional}}, {{@Cacheable}}, {{@Async}}) bằng cách bọc bean bằng proxy. Nếu bean implements interface, Spring dùng JDK dynamic proxy; nếu không, Spring dùng CGLIB tạo subclass. Client nhận proxy từ Spring container, gọi method → proxy mở transaction → gọi method thật → commit hoặc rollback. Lưu ý quan trọng: gọi {{this.method()}} trong cùng class là đi thẳng vào object thật, không qua proxy, nên {{@Transactional}} trên method được gọi bị bỏ qua (xem chi tiết cách khắc phục tại câu patterns-005).
+
+### Bảng so sánh Proxy, Decorator, Adapter, Facade
+
+| Pattern | Mục đích chính | Giữ giao diện? | Số đối tượng |
+|---|---|---|---|
+| Proxy | Kiểm soát quyền truy cập vào object thật | Có | Một object thật |
+| Decorator | Thêm trách nhiệm mới cho object | Có | Nhiều lớp bọc |
+| Adapter | Đổi giao diện của một đối tượng | Không (đổi giao diện) | Một đối tượng |
+| Facade | Đơn giản hóa nhiều subsystem | Có (giao diện mới đơn giản) | Nhiều subsystem |
+
+### Lỗi hay gặp khi áp dụng Proxy
+
+- Proxy Spring chỉ hoạt động khi client gọi qua bean được tiêm từ container; gọi {{this.method()}} bypass proxy, annotation AOP không chạy.
+- Method {{private}} hoặc {{final}} không bị proxy (proxy không thể ghi đè), nên annotation AOP trên method đó không có hiệu lực.
+- Proxy thêm chi phí nhỏ (một lời gọi method thêm) và làm stack trace dài hơn khi lỗi; không nên đặt proxy ở những chỗ gọi hàng triệu lần mỗi giây nếu không cần.
+- Protection proxy kiểm tra quyền nhưng quên kiểm tra trên mọi method: attacker gọi method không có proxy.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán của một ngân hàng dùng protection proxy cho method {{transfer()}}: proxy kiểm tra vai trò nhân viên và giới hạn số tiền từng lần giao dịch trước khi gọi service thật. Kết quả: không nhân viên cấp dưới nào có thể chuyển quá 500 triệu đồng mỗi lần, và các vụ cố tình sai hệ thống giảm từ 4 vụ/tháng xuống không trong 6 tháng. Cùng hệ thống cũng dùng caching proxy cho tra cứu mã ngân hàng (không đổi thường), giảm khoảng 70% gọi truy vấn cơ sở dữ liệu cho bảng tra cứu này.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Proxy là object đại diện đứng trước object thật, cùng giao diện, kiểm soát quyền truy cập trước khi gọi: virtual proxy tạo đối tượng tốn kém khi cần, remote proxy gọi qua mạng, protection proxy kiểm tra quyền, caching proxy lưu kết quả, smart reference proxy đếm số lần tham chiếu. Trong Spring, bean có {{@Transactional}} được Spring bọc bằng proxy (JDK dynamic proxy nếu bean implements interface, CGLIB nếu không); client gọi proxy, proxy mở transaction rồi gọi method thật, nhưng gọi this.method() trong cùng class bypass proxy — xem chi tiết tại câu patterns-005. Proxy khác Decorator (thêm trách nhiệm), Adapter (đổi giao diện), Facade (đơn giản hóa nhiều subsystem). Lỗi hay gặp: gọi this bypass proxy, method private/final không bị proxy, và proxy làm stack trace dài hơn."
+
+> Senior tip: Khi thấy tên class bean chứa {{$$SpringCGLIB$$}} nghĩa là bean đang chạy qua proxy CGLIB. Nếu method là {{private}} hoặc {{final}}, annotation AOP như {{@Transactional}} hay {{@Cacheable}} không áp dụng vì proxy không thể ghi đè method đó; hãy đổi thành {{public}} không final hoặc tách method sang bean riêng.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói định nghĩa abstract mà không ví dụ từng loại proxy và không nói được Spring tạo proxy thế nào.
+- Nhầm Proxy với Decorator: cả hai bọc object, nhưng Proxy kiểm soát truy cập (có thể không gọi object thật), Decorator luôn gọi object thật và thêm hành vi.
+- Quên nhắc việc gọi this.method() trong Spring bypass proxy, gây @Transactional không chạy.
+
+`,
+  follow: [
+    'Khi nào chọn JDK dynamic proxy và khi nào chọn CGLIB trong Spring?',
+    'Proxy khác Decorator ở điểm nào, và có thể kết hợp hai pattern không?',
+    'Nếu protection proxy quên kiểm tra trên một method mới, attacker tấn công thế nào?',
+  ],
+  tags: ['Proxy', 'structural pattern', 'Spring AOP', 'dynamic proxy', 'CGLIB'],
+  refs: [
+    { type: 'article', title: 'Proxy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/proxy' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-025',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Đơn hàng có trạng thái NEW, PAID, SHIPPED, DELIVERED, CANCELLED, mỗi trạng thái cho phép hành động khác nhau (hủy đơn, giao hàng, xác nhận thanh toán). Bạn áp dụng State pattern thế nào để tránh switch lớn, và khác Strategy ở điểm nào?',
+    a: `**Tóm tắt:** State (trạng thái) là mẫu cho phép một object thay đổi hành vi khi trạng thái bên trong đổi, như thể object đổi class. Mỗi trạng thái là một class cùng giao diện, object chính (context) phân công việc cho state object hiện tại. Giống như máy bán tự động: ở trạng thái "hết hàng" thì nhấn nút không phát thức gì, ở trạng thái "có hàng" thì nhấn nút mới phát thức; máy không đổi class, chỉ trạng thái bên trong thay đổi.
+
+### Giải thích thuật ngữ lần đầu
+
+- **State (trạng thái):** tình trạng của object tại một thời điểm, ví dụ đơn hàng ở trạng thái NEW hay PAID.
+- **Context (bối ngữ):** object chính giữ trạng thái hiện tại và ủy quyền việc làm cho state object, ví dụ class Order.
+- **Transition (chuyển trạng thái):** chuyển từ trạng thái này sang trạng thái khác, ví dụ NEW → PAID khi khách thanh toán.
+- **Finite state machine (máy trạng thái hữu hạn):** mô hình có số trạng thái hữu hạn, chuyển theo quy tắc rõ ràng; đơn hàng với các trạng thái NEW, PAID, SHIPPED... là một finite state machine.
+- **Terminal state (trạng thái cuối cùng):** trạng thái không chuyển sang trạng thái nào khác nữa, ví dụ DELIVERED hoặc CANCELLED.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Thay vì viết switch trên trạng thái trong mọi method, mỗi trạng thái thành một class implements giao diện State với các method như {{pay()}}, {{ship()}}, {{cancel()}}. Order giữ tham chiếu tới state hiện tại; gọi {{order.pay()}} thực chất gọi {{state.pay(order)}} của state hiện tại, và state đó có thể chuyển Order sang state mới.
+
+**Tại sao cần:** Tránh switch lớn rải rác ở nhiều chỗ; khi thêm trạng thái mới chỉ thêm class state, không sửa các state cũ (giảm rủi ro làm vỡ trạng thái cũ); mỗi state test riêng dễ dàng.
+
+**Hoạt động thế nào:** (1) Order khởi tạo với state NEW. (2) Client gọi {{order.pay()}} → Order chuyển gọi cho {{NewState.pay(order)}} → NewState kiểm tra điều kiện, nếu hợp lệ chuyển Order thành state PAID. (3) Lần sau gọi {{order.ship()}} → PaidState xử lý, chuyển sang SHIPPED. Mỗi state chỉ cho phép các hành động hợp lý của chính nó.
+
+### Ví dụ code: trạng thái đơn hàng
+
+~~~java
+interface OrderState {
+    void pay(Order order);
+    void ship(Order order);
+    void cancel(Order order);
+}
+
+class Order {
+    private OrderState state;
+    private String id;
+    Order(String id) {
+        this.id = id;
+        this.state = new NewState(); // bắt đầu từ NEW
+    }
+    void setState(OrderState state) { this.state = state; }
+    void pay() { state.pay(this); }
+    void ship() { state.ship(this); }
+    void cancel() { state.cancel(this); }
+}
+
+class NewState implements OrderState {
+    public void pay(Order order) {
+        System.out.println("Thanh toán đơn " + order.id + ", chuyển sang PAID");
+        order.setState(new PaidState());
+    }
+    public void ship(Order order) {
+        throw new IllegalStateException("Chưa thanh toán, không thể giao hàng");
+    }
+    public void cancel(Order order) {
+        System.out.println("Hủy đơn " + order.id + ", chuyển sang CANCELLED");
+        order.setState(new CancelledState());
+    }
+}
+
+class PaidState implements OrderState {
+    public void pay(Order order) {
+        throw new IllegalStateException("Đã thanh toán rồi");
+    }
+    public void ship(Order order) {
+        System.out.println("Giao hàng đơn " + order.id + ", chuyển sang SHIPPED");
+        order.setState(new ShippedState());
+    }
+    public void cancel(Order order) {
+        throw new IllegalStateException("Đã thanh toán, cần quy trình hoàn trả");
+    }
+}
+
+class ShippedState implements OrderState {
+    public void pay(Order order) { throw new IllegalStateException("Đã giao, không thanh toán thêm"); }
+    public void ship(Order order) { throw new IllegalStateException("Đã giao rồi"); }
+    public void cancel(Order order) { throw new IllegalStateException("Đã giao, không hủy được"); }
+}
+
+class CancelledState implements OrderState {
+    public void pay(Order order) { throw new IllegalStateException("Đã hủy, không thanh toán được"); }
+    public void ship(Order order) { throw new IllegalStateException("Đã hủy, không giao được"); }
+    public void cancel(Order order) { throw new IllegalStateException("Đã hủy rồi"); }
+}
+
+// Dùng
+Order order = new Order("ORD-1");
+order.pay();   // NEW -> PAID
+order.ship();  // PAID -> SHIPPED
+order.cancel();// SHIPPED -> ném lỗi: đã giao, không hủy được
+~~~
+
+### State khác Strategy ở điểm nào
+
+| Điểm | State | Strategy |
+|---|---|---|
+| Ai chọn | Context tự chọn state tùy trạng thái bên trong | Client chọn strategy trực tiếp |
+| Đổi lúc chạy | State có thể tự chuyển context sang state mới | Strategy cố định trong lúc dùng, client đổi nếu muốn |
+| Mối quan hệ | State có transition giữa các trạng thái | Strategies độc lập nhau, không chuyển qua lại |
+| Ví dụ | Trạng thái đơn hàng NEW → PAID | Chọn phương thức thanh toán: tiền mặt hoặc thẻ |
+
+### Lỗi hay gặp khi áp dụng State
+
+- Logic chuyển trạng thái rải rác ở nhiều class state, khó nhìn toàn bộ quy tắc chuyển (NEW→PAID, PAID→SHIPPED...). Hãy để chuyển trạng thái tập trung ở một chỗ (ví dụ context kiểm tra bảng chuyển, hoặc state chỉ gọi method chuyển trên context).
+- State object giữ dữ liệu của đơn hàng thì không chia sẻ được giữa nhiều đơn. State nên stateless: chỉ chứa logic, dữ liệu đơn hàng nằm trong Order, truyền qua tham số method.
+- Hai luồng xử lý cùng một đơn hàng đồng thời gây race condition trên state; hãy khóa order hoặc đảm bảo một đơn chỉ xử lý một lúc.
+- Quên trạng thái terminal: DELIVERED hoặc CANCELLED không cho phép chuyển nữa, phải ném lỗi rõ ràng nếu client gọi lại.
+
+### Ví dụ đời thực
+
+Hệ thống đơn hàng của một siêu thị online có khoảng 50.000 đơn/giờ, trạng thái NEW, PAID, SHIPPED, DELIVERED, CANCELLED. Trước đây mỗi method (hủy, giao, xác nhận) đều có switch trên trạng thái, thêm trạng thái "HOAN_TRA" phải sửa 4 method và có lần quên một nhánh dẫn đến giao hàng cho đơn đã hủy. Team refactor sang State: mỗi trạng thái một class, thêm trạng thái mới chỉ thêm class. Kết quả: thêm trạng thái hoàn trả từ 1 ngày xuống 2 giờ, và trong 6 tháng không còn trường hợp thực hiện hành động trên đơn ở trạng thái không hợp lệ.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi một object hành vi khác nhau tùy trạng thái và muốn tránh switch lớn trên trạng thái, tôi dùng State: mỗi trạng thái là một class cùng giao diện, context phân công việc cho state hiện tại, ví dụ đơn hàng NEW chỉ cho phép thanh toán và hủy, PAID chỉ cho phép giao hàng. Khi gọi order.pay(), context chuyển gọi cho state hiện tại, state đó có thể chuyển context sang trạng thái mới. State khác Strategy ở chỗ context tự chọn state tùy trạng thái bên trong, còn Strategy là client chọn trực tiếp; state có chuyển qua lại giữa các trạng thái, strategies độc lập. State nên stateless để chia sẻ giữa nhiều đơn, dữ liệu đơn nằm trong context. Lỗi hay gặp là logic chuyển trạng thái rải rác, state lưu dữ liệu đơn gây race condition, và quên chặn hành động trên trạng thái terminal."
+
+> Senior tip: State object nên stateless (chỉ chứa logic, không dữ liệu đơn hàng) để có thể dùng chung như singleton cho mọi đơn; dữ liệu đơn hàng nằm trong Order và truyền vào qua tham số method. Nếu trạng thái phức tạp với nhiều quy tắc chuyển, hãy vẽ bảng chuyển trạng thái và thêm test cho mọi cặp trạng thái có thể chuyển, không chỉ đường chính.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nêu định nghĩa mà không ví dụ code và không nói được cách context chuyển state như thế nào.
+- Nhầm State với Strategy: cả hai dùng interface, nhưng State là context tự thay đổi state bên trong, Strategy là client chọn strategy.
+- Quên nhắc state nên stateless và rủi ro khi nhiều luồng xử lý cùng một đơn.
+
+`,
+  follow: [
+    'State object nên stateless hay có trạng thái? Vì sao?',
+    'Thêm trạng thái mới (ví dụ HOAN_TRA) cần sửa class nào trong thiết kế trên?',
+    'State pattern khác finite state machine trong lý thuyết đâu?',
+  ],
+  tags: ['State', 'behavioral pattern', 'state machine', 'finite state machine'],
+  refs: [
+    { type: 'article', title: 'State Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/state' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-026',
+    topic: 'patterns',
+    level: 'lead',
+    q: 'Một class làm hết mọi thứ (lưu DB, gửi mail, tính tiền, kiểm tra quyền) và mọi class khác phụ thuộc nó. Đây là God Object, và bạn giải quyết thế nào khi làm lead?',
+    a: `**Tóm tắt:** God Object (đối tượng thần) là anti-pattern: một class quá lớn, phụ trách quá nhiều việc không liên quan với nhau, khiến mọi thay đổi đều phải chạm vào nó và khó test. Giống như một nhân viên đồng thời là kế toán, giao hàng, chăm sóc khách hàng, và bảo vệ — mọi việc đều đổ về cùng một người, ai nghỉ hoặc làm sai thì cả hệ thống bị ảnh hưởng.
+
+### Giải thích thuật ngữ lần đầu
+
+- **God Object (đối tượng thần):** class quá lớn, làm quá nhiều việc không liên quan, các class khác đều phụ thuộc vào nó.
+- **SRP (Single Responsibility Principle - nguyên tắc trách nhiệm đơn lẻ):** một class nên có một, và chỉ một, lý do để thay đổi. Ví dụ class tính tiền chỉ thay đổi khi quy tắc tính tiền đổi, không thay đổi khi giao diện gửi mail đổi.
+- **Cohesion (tính gắn kết):** mức độ các method trong class phục vụ cùng một mục đích. Cohesion cao là tốt; class có cohesion thấp (làm nhiều chuyện khác nhau) là dấu hiệu God Object.
+- **Coupling (tính liên kết):** mức độ class này phụ thuộc vào class khác. Coupling cao với God Object nghĩa là sửa God Object làm vỡ nhiều class.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** God Object thường có vài trăm đến vài nghìn dòng, nhiều field, và method phục vụ nhiều lĩnh vực khác nhau (lưu DB, gửi mail, tính tiền, kiểm tra quyền...). Các class khác gọi God Object cho hầu hết mọi việc.
+
+**Tại sao cần:** Sửa một chỗ trong God Object dễ làm vỡ chỗ khác (regression/hoàn ngược); test phải khởi tạo nhiều thứ giả không cần thiết; người mới vào team cần nhiều tuần mới hiểu God Object; nhiều developer sửa cùng God Object gây xung đột merge.
+
+**Hoạt động thế nào:** (1) Nhận diện God Object: class trên 300-400 dòng, hơn 10-12 method, field nhiều, method phục vụ nhiều domain không liên quan. (2) Tách từng nhóm method liên quan thành class riêng, mỗi class một interface. (3) God Object trở thành facade gọi các class nhỏ, hoặc xóa hoàn toàn. (4) Tiêm các class nhỏ vào client qua constructor thay vì gọi God Object.
+
+### Ví dụ code: trước và sau tách God Object
+
+~~~java
+// TRƯỚC: God Object làm quá nhiều việc
+class OrderManager {
+    void saveOrder(Order order) { /* lưu DB */ }
+    void sendEmail(String email, String content) { /* gửi mail */ }
+    Money calculateFee(Order order) { /* tính tiền */ }
+    boolean checkPermission(String staff, String action) { /* kiểm tra quyền */ }
+    void exportExcel(List<Order> orders) { /* xuất file */ }
+    // ... hơn 20 method khác
+}
+
+// SAU: tách theo trách nhiệm, mỗi class một interface
+interface OrderRepository {
+    void save(Order order);
+}
+class OrderRepositoryImpl implements OrderRepository {
+    public void save(Order order) { /* lưu DB */ }
+}
+
+interface EmailService {
+    void send(String email, String content);
+}
+class EmailServiceImpl implements EmailService {
+    public void send(String email, String content) { /* gửi mail */ }
+}
+
+interface FeeCalculator {
+    Money calculate(Order order);
+}
+class FeeCalculatorImpl implements FeeCalculator {
+    public Money calculate(Order order) { /* tính tiền */ }
+}
+
+// Facade đơn giản cho client (tùy chọn)
+class OrderFacade {
+    private final OrderRepository orders;
+    private final EmailService email;
+    private final FeeCalculator fee;
+    OrderFacade(OrderRepository orders, EmailService email, FeeCalculator fee) {
+        this.orders = orders; this.email = email; this.fee = fee;
+    }
+    void placeOrder(Order order, String customerEmail) {
+        orders.save(order);
+        email.send(customerEmail, "Đơn hàng đã nhận");
+    }
+}
+~~~
+
+### Lỗi hay gặp khi giải quyết God Object
+
+- Tách theo class nhưng vẫn chèn logic chung vào mỗi class (tách hình thức, không giảm thật sự được phức tạp).
+- Tách quá nhiều tạo rất nhiều class nhỏ (over-engineering): class chỉ 2-3 method, khó đi theo hơn God Object.
+- Không có test khi tách: tách xong không biết hành vi có đổi không; hãy viết characterization test (test ghi lại hành vi hiện tại) trước khi tách (xem câu patterns-002).
+- Giữ God Object làm facade nhưng client vẫn gọi trực tiếp các class nhỏ một cách không nhất quán; hãy quyết định client qua facade hay gọi trực tiếp, và giữ nguyên một cách.
+
+### Ví dụ đời thực
+
+Hệ thống bán lẻ có class {{OrderService}} khoảng 1.200 dòng làm hết: lưu đơn, tính phí, gửi mail, kiểm tra kho, xuất báo cáo. Mỗi lần thêm loại phí mới phải sửa class này, và một lỗi trong hàm tính phí làm ảnh hưởng 12 service con gọi chung. Team tách thành 6 class theo trách nhiệm: {{OrderRepository}}, {{FeeCalculator}}, {{EmailService}}, {{InventoryService}}, {{OrderValidator}}, {{OrderFacade}}. Kết quả: thêm loại phí mới từ 5 ngày xuống 1 ngày, thời gian hướng dẫn người mới từ 2 tuần xuống 3 ngày, và lỗi tính phí lan truyền giảm khoảng 80%.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi gặp một class làm quá nhiều việc không liên quan và mọi class phụ thuộc vào nó, đó là God Object — anti-pattern vi phạm nguyên tắc trách nhiệm đơn lẻ. Tôi nhận diện bằng các dấu hiệu: class trên 300-400 dòng, hơn 10 method, method phục vụ nhiều domain khác nhau. Cách giải quyết: viết characterization test để khóa hành vi hiện tại, rồi tách từng nhóm method liên quan thành class riêng, mỗi class một interface, tiêm vào client qua constructor; God Object có thể trở thành facade đơn giản hoặc bị xóa hoàn toàn. Lỗi hay gặp là tách hình thức không giảm phức tạp, tách quá nhiều thành nhiều class nhỏ, và tách mà không có test bảo vệ. Trong kinh nghiệm, class OrderService 1.200 dòng tách thành 6 class giúp thêm loại phí mới từ 5 ngày xuống 1 ngày và giảm lỗi tính phí khoảng 80%."
+
+> Senior tip: Đo trước khi quyết định: số file phải sửa cho một thay đổi điển hình, số method của class, và thời gian người mới hiểu luồng. Class trên 300-400 dòng hoặc hơn 10-12 method là tín hiệu nên xem xét tách; nhưng đừng tách class 2 method chỉ vì "theo quy tắc" — phải có bằng chứng là class đang gây đau thật (sửa nhiều chỗ, test khó, bug lan truyền).
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói "God Object xấu, hãy tách ra" mà không ví dụ và không nói được cách tách, test, và khi nào dừng.
+- Không phân biệt SRP và "tách class để tách": tách class 2-3 method không cần thiết là over-engineering, khác tách God Object có bằng chứng đau thật.
+- Quên nhắc việc viết test trước khi tách (characterization test) để đảm bảo không đổi hành vi.
+
+`,
+  follow: [
+    'Class trên bao nhiêu dòng thì được coi là God Object? Số này có quy tắc cứng không?',
+    'Tách God Object xong, client gọi qua facade hay gọi trực tiếp từng class nhỏ?',
+    'Làm sao biết đã tách đủ, chưa over-engineering?',
+  ],
+  tags: ['God Object', 'anti-pattern', 'SRP', 'refactoring'],
+  refs: [
+    { type: 'article', title: 'God Object (Wiki C2)', url: 'https://wiki.c2.com/?GodObject' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-027',
+    topic: 'patterns',
+    level: 'lead',
+    q: 'Làm sao Spring bean mặc định singleton và nếu lưu trạng thái yêu cầu vào field của bean thì sao? Lạm dụng Singleton là gì, và khi nào singleton là ổn?',
+    a: `**Tóm tắt:** Singleton là mẫu đảm bảo chỉ có một instance của class trong toàn ứng dụng, và cung cấp điểm truy cập toàn cục tới instance đó. Lạm dụng Singleton là dùng Singleton để lưu trạng thái toàn cục (global state), đặc biệt là trạng thái theo từng yêu cầu, gây lỗi khi nhiều yêu cầu chạy đồng thời và khó test. Trong Spring, bean mặc định là singleton, nên service/controller không được lưu dữ liệu yêu cầu vào field.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Singleton (mẫu đơn thể):** đảm bảo chỉ có một instance của class, cung cấp phương thức truy cập toàn cục (ví dụ {{getInstance()}}).
+- **Instance (thể hiện):** một đối tượng được tạo từ class, có trạng thái riêng (trong Java, field của instance).
+- **Global state (trạng thái toàn cục):** dữ liệu được chia sẻ ở một chỗ mà mọi phần code đều truy cập được, ví dụ biến static; dễ gây lỗi vì mọi nơi đều có thể đọc/ghi.
+- **Stateless (không trạng thái):** object không lưu dữ liệu thay đổi theo từng lần gọi; mọi dữ liệu cần thiết truyền qua tham số method. Stateless object an toàn khi dùng chung giữa nhiều luồng.
+- **Thread safety (an toàn luồng):** nhiều luồng truy cập cùng dữ liệu mà không gây kết quả sai; singleton lưu trạng thái yêu cầu thường không thread-safe.
+- **Scope (phạm vi):** trong Spring, quy định instance bean được tạo bao nhiêu và tồn tại bao lâu (singleton = một instance, request = một instance cho mỗi yêu cầu HTTP).
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Classic Singleton có constructor private, field static giữ instance duy nhất, method static {{getInstance()}} trả instance đó. Mọi client dùng cùng một instance.
+
+**Tại sao cần:** Singleton thích hợp cho đối tượng chỉ cần một bản và không lưu trạng thái yêu cầu (kết nối database, HTTP client, cache cấu hình). Sai dùng singleton để lưu trạng thái yêu cầu (ví dụ đơn hàng hiện tại của nhân viên) thì hai yêu cầu cùng lúc ghi đè lẫn nhau — lỗi race condition rất khó tìm.
+
+**Hoạt động thế nào:** (1) Lần đầu gọi {{getInstance()}} tạo instance, lưu vào field static. (2) Các lần sau trả instance đã có. (3) Nếu instance lưu {{currentOrder}}, yêu cầu A ghi đơn A, yêu cầu B ghi đơn B vào cùng field → đơn A đọc được đơn B, dữ liệu bị trộn.
+
+### Ví dụ code: singleton ổn và singleton hỏng
+
+~~~java
+// SỬ DỤNG SINGLETON ĐÚNG: cache tỷ giá, chỉ đọc, không trạng thái theo yêu cầu
+class ExchangeRateCache {
+    private static final ExchangeRateCache INSTANCE = new ExchangeRateCache();
+    private ExchangeRateCache() {}
+    static ExchangeRateCache getInstance() { return INSTANCE; }
+    // chỉ đọc, hoặc có cơ chế đồng bộ khi ghi
+    double getRate(String from, String to) { return 24000.0; }
+}
+
+// SỬ DỤNG SINGLETON SAI: lưu trạng thái theo yêu cầu vào field
+class OrderContext {
+    private static final OrderContext INSTANCE = new OrderContext();
+    private OrderContext() {}
+    static OrderContext getInstance() { return INSTANCE; }
+    private Order currentOrder; // TRÁNH: trạng thái theo yêu cầu trong singleton
+    void setCurrentOrder(Order order) { this.currentOrder = order; }
+    Order getCurrentOrder() { return currentOrder; }
+}
+// Yêu cầu A: setCurrentOrder(orderA); yêu cầu B: setCurrentOrder(orderB);
+// Lúc A đọc getCurrentOrder() có thể nhận orderB -> dữ liệu bị trộn
+~~~
+
+### Trong Spring: bean singleton và scope
+
+Spring bean mặc định là singleton: một instance dùng chung cho toàn ứng dụng. Do đó:
+
+- Bean stateless (không lưu trạng thái yêu cầu) là ổn: service tính toán, repository, client gọi API ngoài.
+- Bean lưu dữ liệu yêu cầu vào field là hỏng: hai request cùng lúc sẽ trộn dữ liệu.
+- Giải pháp khi cần trạng thái theo yêu cầu: truyền dữ liệu qua tham số method, hoặc dùng bean có scope {{request}} (tạo instance cho mỗi yêu cầu HTTP), hoặc {{ThreadLocal}} (nhớ xóa trong {{finally}} để tránh rò rỉ bộ nhớ). Mỗi cách có chi phí: scope request tạo thêm proxy, {{ThreadLocal}} dễ quên xóa gây rò rỉ.
+
+### Lỗi hay gặp khi sử dụng Singleton
+
+- Singleton kết nối database/HTTP client là ổn (không trạng thái, thread-safe); singleton lưu {{List<Order>}} của người dùng hiện tại là hỏng.
+- Test dùng Singleton thì các test ảnh hưởng lẫn nhau (chia sẻ instance); hãy tiêm dependency thay vì gọi {{getInstance()}} trong test.
+- Singleton trong Spring là bean quản lý bởi container, không phải viết {{getInstance()}} tay; hãy tiêm qua constructor.
+- Quên xóa {{ThreadLocal}} sau dùng: dữ liệu yêu cầu cũ còn lưu, request sau đọc được dữ liệu của request trước.
+
+### Ví dụ đời thực
+
+Service tính phí vận chuyển của một hệ thống logistics lưu {{lastCalculatedFee}} vào field của singleton bean. Hai đơn hàng cùng lúc được tính: đơn A phí 30.000, đơn B phí 80.000; do hai đơn dùng cùng bean, fee của đơn A bị ghi bởi fee của đơn B, khoảng 1,2% đơn hàng bị tính sai phí trên 10.000 đơn/giờ. Team refactor: trả phí qua giá trị trả về của method thay vì lưu field, bean không trạng thái. Kết quả: không còn trường hợp tính sai phí do trộn dữ liệu, và hệ thống tiếp tục xử lý 10.000 đơn/giờ mà không cần thêm instance bean.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Singleton đảm bảo chỉ có một instance của class trong ứng dụng, dùng cho đối tượng chỉ cần một bản và không lưu trạng thái yêu cầu, ví dụ cache, kết nối database. Lạm dụng Singleton là lưu trạng thái toàn cục, đặc biệt trạng thái theo yêu cầu vào field singleton; vì Spring bean mặc định là singleton, hai request cùng lúc sẽ ghi đè dữ liệu lẫn nhau, gây race condition khó tìm. Ví dụ service tính phí lưu phí vào field singleton khiến 1,2% đơn bị tính sai. Cách sửa: trả kết quả qua tham số method, hoặc dùng bean scope request, hoặc ThreadLocal nhớ xóa sau dùng. Khi phỏng vấn, tôi nhấn mạnh singleton stateless là ổn, singleton stateful theo yêu cầu là hỏng; test dùng singleton thì các test ảnh hưởng lẫn nhau, nên tiêm dependency thay vì gọi getInstance()."
+
+> Senior tip: Khi cần trạng thái theo yêu cầu trong singleton bean Spring, đừng đóng vào field. Ba lựa chọn: truyền context object qua tham số method (sạch nhất), dùng bean @Scope("request") (tạo thêm proxy, phù hợp dữ liệu phức tạp), hoặc ThreadLocal (nhớ xóa trong finally, dễ gây rò rỉ nếu quên). Mỗi cách có chi phí, hãy chọn theo mức độ phức tạp của dữ liệu yêu cầu.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói "Singleton xấu" mà không phân biệt singleton stateless (ổn) và singleton stateful theo yêu cầu (hỏng).
+- Không nói rõ rủi ro race condition khi nhiều request cùng lúc ghi vào field singleton.
+- Quên nhắc việc test khó khi dùng Singleton, và các giải pháp thay thế (scope request, tham số method, ThreadLocal).
+
+`,
+  follow: [
+    'Bean stateless trong Spring có thể chia sẻ giữa nhiều request không? Vì sao?',
+    'ThreadLocal và bean scope request khác nhau thế nào, chọn cái nào khi nào?',
+    'Test unit service singleton cần mock dependency hay tạo bean mới mỗi test?',
+  ],
+  tags: ['Singleton', 'anti-pattern', 'global state', 'thread safety', 'Spring scope'],
+  refs: [
+    { type: 'article', title: 'Singleton Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/singleton' },
+    { type: 'doc', title: 'Java SE 21 API Documentation', url: 'https://docs.oracle.com/en/java/javase/21/' },
+  ],
+  },
+  {
+    id: 'patterns-028',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'Code cũ có switch lớn theo loại thông báo (email/SMS/push) trong một method, thêm kênh mới phải sửa method và test lại các kênh cũ. Bạn refactor thành pattern nào, bước nào, và đảm bảo không vỡ hành vi?',
+    a: `**Tóm tắt:** Refactor code bẩn sang pattern là việc thay đổi cấu trúc code mà không đổi hành vi bên ngoài, áp dụng mẫu thiết kế thích hợp để code dễ mở rộng và test hơn. Quy trình chuẩn: viết test bảo vệ (characterization test) trước khi động code → tách nhỏ từng bước (extract method) → áp dụng pattern (ví dụ Strategy cho switch theo loại) → chạy test lại sau mỗi bước. Không bao giờ refactor và thêm tính năng mới trong cùng một lần sửa.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Refactoring (tái cấu trúc):** đổi cấu trúc bên trong code để dễ đọc, dễ sửa, dễ test, nhưng không đổi hành vi bên ngoài. Ví dụ đời thường: xếp lại tủ quần áo cho gọn, quần áo vẫn dùng được như cũ.
+- **Characterization test (test đặc trưng):** test ghi lại hành vi hiện tại của code (đúng hay sai chưa xét), nhiệm vụ là phát hiện nếu sau refactor kết quả đổi. Giống như trước khi sửa đồng hồ cũ, ghi lại kim giờ đang lệch bao nhiêu.
+- **Switch lớn:** câu switch hoặc if-else dài theo loại đối tượng, mỗi nhánh làm một việc; thêm loại mới phải sửa switch và test lại các loại cũ.
+- **Strategy (chiến lược):** mẫu đóng gói mỗi cách làm thành một class cùng giao diện; client chọn class phù hợp, thêm cách làm mới không sửa class cũ.
+
+### Cái gì, tại sao cần, hoạt động thế nào
+
+**Cái gì:** Code cũ có switch trên loại thông báo trong một method gửi thông báo. Refactor thành Strategy: interface {{NotificationSender}} với method {{send()}}, mỗi kênh (email, SMS, push) là một class; service giữ danh sách sender và chọn theo loại qua Map.
+
+**Tại sao cần:** Thêm kênh mới không sửa method gửi cũ, không phải test lại các kênh cũ; mỗi kênh test riêng rất nhanh; code dễ đọc hơn vì mỗi class chỉ làm một việc.
+
+**Hoạt động thế nào:** (1) Viết test cho method gửi hiện tại (characterization test). (2) Tách switch thành method riêng, test lại. (3) Tạo interface và class cho từng kênh, chuyển code từng nhánh vào class. (4) Service dùng Map chọn sender theo loại, xóa switch. (5) Chạy test toàn bộ, đảm bảo kết quả không đổi.
+
+### Ví dụ code: refactor switch thành Strategy
+
+~~~java
+// TRƯỚC: switch lớn theo loại, thêm kênh phải sửa method này
+class NotificationService {
+    void send(String type, String to, String text) {
+        switch (type) {
+            case "EMAIL": sendEmail(to, text); break;
+            case "SMS": sendSms(to, text); break;
+            case "PUSH": sendPush(to, text); break;
+            default: throw new IllegalArgumentException("Kênh không hỗ trợ: " + type);
+        }
+    }
+    private void sendEmail(String to, String text) { /* gửi email */ }
+    private void sendSms(String to, String text) { /* gửi SMS */ }
+    private void sendPush(String to, String text) { /* gửi push */ }
+}
+
+// SAU: Strategy, mỗi kênh là một class
+interface NotificationSender {
+    String channel();
+    void send(String to, String text);
+}
+
+class EmailSender implements NotificationSender {
+    public String channel() { return "EMAIL"; }
+    public void send(String to, String text) { /* gửi email */ }
+}
+
+class SmsSender implements NotificationSender {
+    public String channel() { return "SMS"; }
+    public void send(String to, String text) { /* gửi SMS */ }
+}
+
+class PushSender implements NotificationSender {
+    public String channel() { return "PUSH"; }
+    public void send(String to, String text) { /* gửi push */ }
+}
+
+class NotificationServiceV2 {
+    private final java.util.Map<String, NotificationSender> byChannel;
+    NotificationServiceV2(java.util.List<NotificationSender> senders) {
+        this.byChannel = new java.util.HashMap<>();
+        for (NotificationSender s : senders) {
+            byChannel.put(s.channel(), s);
+        }
+    }
+    void send(String type, String to, String text) {
+        NotificationSender sender = byChannel.get(type);
+        if (sender == null) throw new IllegalArgumentException("Kênh không hỗ trợ: " + type);
+        sender.send(to, text);
+    }
+}
+~~~
+
+### Các bước refactor an toàn
+
+1. **Viết characterization test:** chạy method gửi hiện tại với các loại EMAIL, SMS, PUSH, ghi lại kết quả (có thể là log ra console hoặc file), khóa hành vi hiện tại.
+2. **Extract method:** tách switch thành method riêng, chạy test sau mỗi lần tách, đỏ thì chỉ sửa nhánh vừa tách.
+3. **Tạo Strategy:** tạo interface {{NotificationSender}}, chuyển từng nhánh switch vào class riêng.
+4. **Dùng Map chọn sender:** service tiêm danh sách sender, dựng Map theo kênh trong constructor, xóa switch.
+5. **Chạy test lại:** toàn bộ test phải xanh và kết quả giống trước khi refactor.
+
+### Lỗi hay gặp khi refactor sang pattern
+
+- Refactor mà không test: sau khi tách, không biết hành vi có đổi không; hãy có test bảo vệ trước khi động.
+- Refactor và đổi quy tắc nghiệp vụ cùng lúc: nếu sau refactor kết quả đổi, không biết lỗi do refactor hay do quy tắc mới; chỉ làm một việc mỗi lần.
+- Tách quá sớm: 2-3 kênh ít đổi thì if-else/switch ngắn là đủ, không cần Strategy; thêm pattern khi bắt đầu đau (thêm kênh phải sửa nhiều chỗ, test khó).
+- Quên xử lý loại không có trong Map: phải ném lỗi rõ ràng thay vì để {{null}} gây {{NullPointerException}}.
+
+### Ví dụ đời thực
+
+Hệ thống thông báo của một sàn thương mại điện tử có switch gửi email/SMS/push trong một method, thêm kênh ZALO phải sửa method và test lại cả ba kênh cũ. Team refactor sang Strategy như ví dụ trên. Kết quả: thêm kênh ZALO từ 1 ngày (sửa và test lại method lớn) xuống khoảng 30 phút (một class mới và một test riêng), và trong 6 tháng không có lỗi gửi thông báo kênh cũ bị ảnh hưởng khi thêm kênh mới.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi code cũ có switch lớn theo loại và thêm loại mới phải sửa method cũ, tôi refactor sang Strategy: viết characterization test để khóa hành vi hiện tại, tách switch thành method riêng, tạo interface và một class cho mỗi loại, rồi service dùng Map chọn class theo loại và xóa switch. Mỗi bước chạy test để đảm bảo không vỡ hành vi. Tôi chỉ refactor khi bắt đầu đau (thêm loại phải sửa nhiều chỗ, test khó), không refactor cho đẹp, và không refactor cùng lúc với đổi quy tắc nghiệp vụ. Trong kinh nghiệm, thêm kênh thông báo mới từ 1 ngày xuống 30 phút và không ảnh hưởng các kênh cũ."
+
+> Senior tip: Trước khi refactor, hãy có test; nếu không có test, hãy viết characterization test khóa hành vi hiện tại (đúng hay sai) trước khi động code — xem chi tiết tại câu patterns-002. Và nhớ: refactor để giảm đau thật, không phải để áp dụng pattern vì "pattern nghe hay".
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói tên pattern mà không ví dụ bước refactor và không nói cách đảm bảo không vỡ hành vi.
+- Không phân biệt refactor (đổi cấu trúc, không đổi hành vi) và thêm tính năng (đổi hành vi); trộn hai việc trong cùng một lần sửa khiến lỗi khó truy nguồn.
+- Quên nhắc khi nào KHÔNG refactor: switch ngắn, ít loại, ít đổi thì if-else đã đủ, thêm Strategy là over-engineering.
+
+`,
+  follow: [
+    'Thêm kênh mới sau refactor cần sửa class nào?',
+    'Switch ngắn (2-3 kênh) thì refactor sang Strategy có đáng không? Vì sao?',
+    'Characterization test ghi lại cái gì, và nó khác test thông thường ở điểm nào?',
+  ],
+  tags: ['refactoring', 'Strategy', 'switch', 'clean code'],
+  refs: [
+    { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
+    { type: 'article', title: 'Refactoring Catalog (Refactoring.Guru)', url: 'https://refactoring.guru/refactoring/catalog' },
+  ],
   }
 );
