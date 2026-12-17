@@ -1548,7 +1548,7 @@ union: string | number. Narrowing: typeof (primitive), discriminant property (in
 API response có thể {data} hoặc {error}: dùng union và narrowing để xử lý.
 
 ### Trả lời mẫu khi phỏng vấn
-TypeScript cho dev Java là bước tự nhiên vì kiểu tĩnh quen thuộc. type và interface đều mô tả shape; interface hợp nhất khai báo và extends rõ ràng, type linh hoạt với union/intersection. Generics tương tự Java với constraint. Union kết hợp nhiều kiểu và narrowing thu hẹp kiểu bằng typeof/instanceof/discriminant. any tắt kiểm tra kiểu nên tránh; unknown an toàn hơn vì bắt buộc kiểm tra trước khi dùng. Trong dự án tôi dùng interface cho model domain, type cho union và utility. Pitfall: any lan truyền làm mất lợi ích kiểu. Senior tip: bật strict mode và noImplicitAny.
+TypeScript thêm kiểu tĩnh cho JavaScript, nên với dev Java là bước chuyển tự nhiên. type và interface đều mô tả shape của object, nhưng interface hỗ trợ declaration merging và extends rõ ràng hơn, còn type linh hoạt hơn với union, intersection và tuple. Generics cũng giống Java: function f<T>(x: T): T, và dùng T extends Foo để ràng buộc. Union gộp nhiều kiểu như string | number, narrowing thu hẹp kiểu bằng typeof, instanceof hoặc thuộc tính discriminant. any tắt toàn bộ kiểm tra kiểu và lan truyền, nên tránh; unknown an toàn hơn vì buộc kiểm tra loại trước khi dùng. Với response API, dùng union {data} | {error} và narrowing thay vì any. Trong dự án tôi dùng interface cho model domain và type cho union, utility type. Pitfall thật là any lọt vào một chỗ rồi lan khắp project, mất hết lợi ích kiểu; vì vậy bật strict và noImplicitAny.
 
 > Senior tip: Bật strict: true và noUncheckedIndexedAccess; tránh any bằng unknown + narrowing.`,
   tags: ['typescript', 'generics', 'narrowing'],
@@ -1645,7 +1645,7 @@ Hệ thống quản lý kho 200 màn hình, 5000 người dùng đồng thời. 
 
 ### Trả lời mẫu khi phỏng vấn
 
-Vite build ra thư mục dist với file JS/CSS có tên hash (ví dụ index-B7fK9a.js), index.html tham chiếu đến chúng. Spring Boot phục vụ static từ classpath:/static hoặc cấu hình ResourceHandler trỏ thư mục dist. History mode cần fallback: route client như /users/123 không có file thật, server phải trả index.html để Vue Router tiếp quản. Tôi dùng PathResourceResolver ghi đè getResource: tìm file, không thấy thì trả index.html. Cache-busting nhờ tên file hash: assets cache 1 năm với immutable, index.html no-cache. Pitfall: quên fallback gây 404 khi F5, cache index.html lâu gây giao diện cũ. Senior tip: tách build frontend trong CI rồi copy vào resources/static; bật Brotli/Gzip; CSP cho phép self.
+Vite build ra thư mục dist với file JS/CSS có tên hash (ví dụ index-B7fK9a.js), index.html tham chiếu đến chúng. Spring Boot phục vụ static từ classpath:/static hoặc cấu hình ResourceHandler trỏ thư mục dist. History mode cần fallback: route client như /users/123 không có file thật, server phải trả index.html để Vue Router tiếp quản; tôi dùng PathResourceResolver ghi đè getResource, chỉ cho route không phải API để API vẫn trả 404 thay vì nhận HTML. Cache-busting nhờ tên file hash: assets cache 1 năm với immutable, index.html no-cache để mỗi deploy thấy giao diện mới mà không phải xóa cache. Pitfall: quên fallback gây 404 khi F5, cache index.html lâu gây giao diện cũ, và fallback nuốt lỗi 404 của API nếu không tách path /api; vì vậy tách build frontend trong CI rồi copy vào resources/static, bật Brotli/Gzip và CSP chỉ cho self, đồng thời đo FCP/LCP sau mỗi thay đổi.
 
 > Senior tip: Assets hash = immutable cache 1 năm; index.html = no-cache; fallback index.html CHỈ cho route không phải API (API để 404). Đo bằng Lighthouse: FCP < 1.8s, LCP < 2.5s. Nginx bật Brotli + gzip_static cho assets.`,
   tags: ['vite', 'deploy', 'spring-boot', 'spa'],
@@ -1788,7 +1788,7 @@ và assert {{wrapper.text().includes('Không có dữ liệu')}} → bug bị b�
 
 ### Trả lời mẫu khi phỏng vấn
 
-Vitest chạy test trên Vite, transform ESM trực tiếp nên nhanh, không cần babel. Vue Test Utils mount component ảo, cho phép tìm element, trigger sự kiện, kiểm tra emit. Mock API hai cách: {{vi.mock('axios')}} cho unit test nhanh, MSW intercept HTTP thật cho integration test sát thực tế. Coverage đo bằng v8/istanbul, ngưỡng CI 80% lines, nhưng mục tiêu là test behavior (người dùng thấy gì) không phải implementation details. Pitfall: quên await flushPromises, test implementation details, mock quá sâu. Senior tip: dùng data-testid cho selector ổn định, mock ở boundary (axios/store/router), luôn await flushPromises sau trigger async.
+Vitest chạy test trên Vite, transform ESM trực tiếp nên nhanh, không cần babel. Vue Test Utils mount component ảo, cho phép tìm element, trigger sự kiện, kiểm tra emit. Mock API hai cách: vi.mock('axios') cho unit test nhanh, MSW intercept HTTP thật cho integration test sát thực tế, giúp test interceptor, retry và lỗi mạng. Coverage đo bằng v8/istanbul, ngưỡng CI 80% lines, nhưng mục tiêu là test behavior (người dùng thấy gì) không phải implementation details, vì 100% coverage vẫn có thể bỏ sót bug. Pitfall: quên await flushPromises khiến test pass mà thực tế sai, test implementation details vỡ khi refactor, mock quá sâu không phản ánh thực tế, và không restore mock làm ảnh hưởng test sau. Selector nên dùng data-testid để ổn định, mock ở boundary (axios, store, router) thay vì hàm nội bộ, và luôn await flushPromises sau trigger async.
 
 > Senior tip: Test behavior (DOM, emit, props) chứ không test biến private. Selector dùng data-testid. Mock axios/store/router ở boundary. Coverage là chỉ số, không phải mục tiêu.`,
   tags: ['vitest', 'vue-test-utils', 'testing'],
@@ -1826,18 +1826,18 @@ export const useWizardStore = defineStore('wizard', () => {
   const rules = {
     1: {
       fullName: [(v) => v.length >= 2 || 'Họ tên ít nhất 2 ký tự'],
-      email: [(v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || 'Email không hợp lệ'],
-      phone: [(v) => /^\d{10,11}$/.test(v) || 'SĐT 10-11 số']
+      email: [(v) => /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(v) || 'Email không hợp lệ'],
+      phone: [(v) => /^\\d{10,11}$/.test(v) || 'SĐT 10-11 số']
     },
     2: {
       address: [(v) => v.length >= 5 || 'Địa chỉ quá ngắn'],
       city: [(v) => v.length > 0 || 'Chọn thành phố'],
-      zipCode: [(v) => /^\d{5,6}$/.test(v) || 'Mã bưu chính 5-6 số']
+      zipCode: [(v) => /^\\d{5,6}$/.test(v) || 'Mã bưu chính 5-6 số']
     },
     3: {
-      cardNumber: [(v) => /^\d{16}$/.test(v.replace(/\s/g, '')) || 'Số thẻ 16 số'],
+      cardNumber: [(v) => /^\\d{16}$/.test(v.replace(/\\s/g, '')) || 'Số thẻ 16 số'],
       expiry: [(v) => /^(0[1-9]|1[0-2])\/\d{2}$/.test(v) || 'MM/YY'],
-      cvv: [(v) => /^\d{3}$/.test(v) || 'CVV 3 số']
+      cvv: [(v) => /^\\d{3}$/.test(v) || 'CVV 3 số']
     }
   }
 
@@ -2267,7 +2267,7 @@ $t('checkout.errors.insufficientFunds', { amount: 50000 })
 
 ### Trả lời mẫu khi phỏng vấn
 
-vue-i18n quản lý bản dịch theo locale, dùng key-based message {{$t('key')}} với namespace theo feature tránh trùng. Pluralization theo quy tắc CLDR: tiếng Anh 2 form (one/other), tiếng Việt 1 form (other), tiếng Ả Rập 6 form. Message dùng pipe {{|}}: no items | one item | {count} items. Lazy load locale bằng dynamic import: chỉ nạp locale mặc định, load locale khác khi user chuyển ngôn ngữ, Vite tách chunk. Backend Spring Boot nên chỉ trả error code/i18nKey, frontend tự dịch cho UX tốt và API cacheable. Pitfall: hardcode text, key không namespace, thiếu fallbackLocale, plural sai, quên await lazy load. CI cần check key coverage.
+vue-i18n quản lý bản dịch theo locale, dùng key-based message {{$t('key')}} với namespace theo feature tránh trùng. Pluralization theo quy tắc CLDR: tiếng Anh 2 form (one/other), tiếng Việt 1 form (other), tiếng Ả Rập 6 form. Message dùng pipe {{|}}: no items | one item | {count} items. Lazy load locale bằng dynamic import: chỉ nạp locale mặc định, load locale khác khi user chuyển ngôn ngữ, Vite tách chunk. Backend Spring Boot nên chỉ trả error code/i18nKey, frontend tự dịch cho UX tốt và API cacheable. Pitfall: hardcode text, key không namespace, thiếu fallbackLocale, plural sai, quên await lazy load. CI cần check key coverage. Nếu locale chưa được load, hãy chờ loadLocale xong trước khi render; đồng thời đọc Accept-Language làm fallback và lưu lựa chọn ngôn ngữ để F5 không bị về mặc định.
 
 > Senior tip: Namespace key: {{feature.component.key}}. FallbackLocale luôn 'en'. Plural VI chỉ 1 form. Backend trả i18nKey, FE tự dịch. Lazy load locale chunk. CI check key coverage giữa source và JSON.`,
   tags: ['i18n', 'vue-i18n', 'localization'],
@@ -2420,7 +2420,7 @@ Hệ thống 40 màn hình dùng chung một store user. Khi đăng xuất, code
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi chọn theo phạm vi: ref cục bộ cho UI state, props/emit cho quan hệ cha–con 1–2 cấp, provide/inject khi phải truyền sâu trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Với dữ liệu từ server, tôi không nhân bản vào store mà dùng một lớp cache có invalidate sau mutation, vì bản sao trong store rất dễ lệch. Store là singleton nên tôi luôn có action reset và gọi nó khi đăng xuất hoặc đổi người dùng, tránh rò dữ liệu giữa các phiên, nhất là khi SSR dùng chung một instance cho mọi request.
+Tôi chọn theo phạm vi: ref cục bộ cho UI state, props/emit cho quan hệ cha–con 1–2 cấp, provide/inject khi phải truyền sâu trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Với dữ liệu từ server, tôi không nhân bản vào store mà dùng một lớp cache có invalidate sau mutation, vì bản sao trong store rất dễ lệch. Store là singleton nên tôi luôn có action reset và gọi nó khi đăng xuất hoặc đổi người dùng, tránh rò dữ liệu giữa các phiên, nhất là khi SSR dùng chung một instance cho mọi request. Nếu state chỉ dùng cho một feature thì provide/inject ở mức component còn Pinia cho toàn app; đừng đưa mọi thứ vào Pinia vì store dễ thành god store.
 
 > Senior tip: Trước khi tạo store, hỏi hai câu: state này có sống lâu hơn component không, và có ai ngoài cây component này cần nó không. Hai câu trả lời "không" thì đừng tạo store.`,
   tags: ['vue3', 'pinia', 'props', 'emit', 'provide-inject', 'state-management'],
