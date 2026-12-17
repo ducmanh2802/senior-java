@@ -4393,6 +4393,8 @@ window.DATA_INDEX = {
     {"id":"lesson-banking-044","track":"banking","order":44,"title":"Đối soát giao dịch thẻ (card reconciliation): authorization, clearing, settlement, chargeback — khớp ba giai đoạn, xử lý partial capture và refund","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-banking-045","track":"banking","order":45,"title":"Kiểm kê sổ cái cuối ngày: trial balance, rebuild số dư từ nhật ký và phát hiện cache số dư bị lệch","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-banking-046","track":"banking","order":46,"title":"Đối soát với cổng thanh toán: tách phí khỏi số tiền (gross/net), phân loại lệch phí và vì sao không nới tolerance để trốn lỗi","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-banking-047","track":"banking","order":47,"title":"Bút toán đảo ngược (reversing entry) trong sổ cái kép: sửa lỗi không xóa được, trả về số dư và ghi dấu vết kiểm toán","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-banking-048","track":"banking","order":48,"title":"Đối soát sổ nostro/vostro giữa hai ngân hàng: hai sổ phản ảnh, khớp theo mã tham chiếu, phân loại MATCHED / FEE_DIFF / AMOUNT_MISMATCH / MISSING_INTERNAL / MISSING_PARTNER","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-autotest-001","track":"autotest","order":1,"title":"Automation test là gì, kim tự tháp test và kỹ thuật thiết kế ca kiểm thử","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-autotest-002","track":"autotest","order":2,"title":"Locator: id, CSS, XPath, data-testid — và vì sao locator vỡ","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-autotest-003","track":"autotest","order":3,"title":"Wait: implicit, explicit, fluent và auto-wait của Playwright","level":"mid","minutes":35,"ex":1},

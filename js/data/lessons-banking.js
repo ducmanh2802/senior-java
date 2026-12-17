@@ -11703,5 +11703,488 @@ Trong production thật, expectedFee không phải một hằng số mà tra the
     ],
     related: ['banking-005', 'banking-024'],
     tags: ['reconciliation', 'payment-gateway', 'fee', 'gross-net', 'banking']
+  },
+  {
+    id: 'lesson-banking-047',
+    track: 'banking',
+    order: 47,
+    title: 'Bút toán đảo ngược (reversing entry) trong sổ cái kép: sửa lỗi không xóa được, trả về số dư và ghi dấu vết kiểm toán',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Giải thích vì sao sổ cái kế toán là append-only: không xóa, không sửa dòng đã ghi; lỗi phải sửa bằng bút toán đảo ngược',
+      'Phân biệt bút toán đảo ngược (reversing) và bút toán điều chỉnh (adjusting), khi nào dùng cái nào',
+      'Viết ReversingLedger: post cân bằng Nợ/Có, reverse(txId) tạo bút toán mirror, idempotent theo txId, verify cache vs nhật ký'
+    ],
+    body: `**Tóm tắt:** Sổ cái kế toán là **append-only** — mỗi dòng bút toán đã ghi thì không xóa, không sửa. Khi phát hiện ghi sai (sai tài khoản, sai số tiền, sai chiều Nợ/Có), cách duy nhất an toàn là ghi **bút toán đảo ngược (reversing entry)**: một bút toán mới có chiều Nợ/Có ngược lại với bút toán sai, số tiền bằng bút toán cũ, hiệu lực là "bôi đen" tác động của bút toán cũ trên số dư, nhưng vẫn giữ nguyên dòng cũ làm bằng chứng kiểm toán. Bài này viết {{ReversingLedger}} hỗ trợ post, reverse, balance, recompute và verify.
+
+### Vì sao không xóa được dòng đã ghi
+Kế toán kép tuân theo nguyên tắc **append-only** (chỉ thêm, không xóa, không sửa). Mỗi dòng bút toán là bằng chứng pháp lý của một sự biến động tiền. Nếu cho phép xóa hoặc sửa chữa dòng cũ, một nhân viên có thể "lột sạch" dấu vết gian lận, và kiểm toán viên sẽ không bao giờ tin vào báo cáo tài chính.
+
+Ví dụ: người ta ghi nhầm Nợ {{CA/lan}} 10 triệu thay vì Nợ {{CA/minh}} 10 triệu. Nếu xóa dòng cũ và ghi dòng mới, không ai biết có từng sai sót. Nếu ghi thêm bút toán đảo ngược (Có {{CA/lan}} 10 triệu, Nợ {{CA/minh}} 10 triệu), số dư Lan về đúng, số dư Minh về đúng, và dòng sai vẫn còn để kiểm toán viên xem toàn bộ lịch sử.
+
+### Bút toán đảo ngược vs bút toán điều chỉnh
+| Loại | Khi nào dùng | Tác động | Dấu vết |
+|---|---|---|---|
+| **Reversing entry** (đảo ngược) | Ghi sai hoàn toàn, muốn "bôi đen" bút toán cũ | Chiều Nợ/Có ngược lại, số tiền bằng bút toán cũ | Giữ nguyên dòng sai + thêm dòng đảo, kiểm toán viên thấy cả hai |
+| **Adjusting entry** (điều chỉnh) | Ghi đúng tài khoản nhưng thiếu/sai số, hoặc cần phân bổ chi phí | Chỉ ghi phần chênh lệch (ví dụ thêm 2 triệu vào tài khoản đã ghi thiếu 8 triệu) | Chỉ thêm dòng mới, không đụng dòng cũ |
+
+Quy tắc vàng: **đảo ngược toàn bộ bút toán sai**, không chỉ một dòng. Nếu bút toán sai có 3 dòng (Nợ A 100, Có B 60, Có C 40), thì bút toán đảo phải có 3 dòng ngược (Có A 100, Nợ B 60, Nợ C 40), tổng Nợ vẫn bằng tổng Có.
+
+### Cơ chế của ReversingLedger
+1. **post(txId, entries)**: kiểm tra txId đã ghi ⇒ no-op trả {{false}}. entries ≥ 2 dòng, amount > 0, tổng Nợ = tổng Có. Kiểm tra tài khoản khách ({{CA/}}) không bị âm **trước khi ghi**. Thất bại ném {{IllegalArgumentException}} (dữ liệu sai) hoặc {{IllegalStateException}} (tài khoản khách âm), không ghi gì, không đánh dấu txId.
+2. **reverse(originalTxId, reason)**: tìm bút toán gốc theo {{originalTxId}}; nếu không có ⇒ ném {{IllegalArgumentException}}. Tạo bút toán mới là **mirror** của gốc (hoán đổi Nợ/Có cho mỗi dòng), gán txId mới (ví dụ {{REV-originalTxId}}), gọi post với txId mới. Trả về txId của bút toán đảo. Không cho reverse hai lần cùng một txId gốc ⇒ ném {{IllegalStateException}}.
+3. **balance(account)**: số dư từ cache (có trừ Nợ theo quy ước bài này: debit giảm, credit tăng).
+4. **recompute(account)**: tái tính từ nhật ký (tổng credit trừ tổng debit của tài khoản).
+5. **verify()**: true khi cache bằng recompute cho mọi tài khoản **và** trial balance cân (tổng số dư dương bằng trị tuyệt đối tổng số dư âm).
+
+### Ví dụ: sửa sai tài khoản
+Giả sử đã ghi {{T1}}: Nợ {{CA/lan}} 10.000.000, Có {{CA/minh}} 10.000.000 (sai, đúng phải là Nợ {{CA/hung}} 10 triệu).
+
+Bước 1: Ghi bút toán đảo {{REV-T1}}: Có {{CA/lan}} 10.000.000, Nợ {{CA/minh}} 10.000.000. Kết quả: Lan về 0, Minh về 0 (như chưa có giao dịch).
+
+Trước bước 2, {{CA/hung}} đã có 10 triệu (bút toán mở dư: Nợ {{SYS/opening}} 10.000.000, Có {{CA/hung}} 10.000.000).
+
+Bước 2: Ghi bút toán mới {{T2}}: Nợ {{CA/hung}} 10.000.000, Có {{CA/minh}} 10.000.000. Kết quả: Hung -= 10 triệu (về 0), Minh += 10 triệu. Đúng nghiệp vụ.
+
+Sổ bây giờ có 4 dòng (mở dư Hung, T1, REV-T1, T2), không dòng nào bị xóa, kiểm toán viên replay toàn bộ vẫn được số dư đúng.
+
+### Lỗi hay gặp trên production
+1. **Xóa dòng đã ghi**: phá bằng chứng kiểm toán, không bao giờ làm.
+2. **Chỉ đảo một dòng trong bút toán nhiều dòng**: sổ lại mất cân bằng Nợ/Có. Phải đảo toàn bộ.
+3. **Reverse hai lần cùng txId gốc**: số dư bị đảo ngược hai lần → sai. Phải chặn.
+4. **Không đánh dấu txId của bút toán đảo**: gateway retry có thể tạo nhiều bút toán đảo cho cùng một lỗi.
+5. **Dùng double cho tiền**: sai số làm tròn lũy thành chênh lệch sổ. Dùng {{long}} đơn vị đồng.
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "Giao dịch kế toán ghi sai tài khoản, bạn xử lý thế nào mà không phá sổ cái?"
+**Cách trả lời:** Không bao giờ xóa hoặc sửa dòng bút toán đã ghi — sổ cái là append-only. Tôi ghi **bút toán đảo ngược (reversing entry)**: một bút toán mới có chiều Nợ/Có ngược hoàn toàn với bút toán sai, cùng số tiền, hiệu lực là neutralizing tác động trên số dư nhưng vẫn giữ nguyên dòng cũ làm bằng chứng kiểm toán. Nếu bút toán sai có nhiều dòng, tôi đảo toàn bộ (không chỉ một dòng) để giữ cân bằng Nợ bằng Có. Sau đó ghi bút toán mới đúng. Mỗi bút toán đảo nhận txId mới, không cho reverse hai lần cùng txId gốc, và verify() đảm bảo cache khớp nhật ký và trial balance cân.`,
+    exercises: [
+      {
+        title: 'ReversingLedger: post, reverse, balance, verify',
+        prompt: `Viết class {{ReversingLedger}} mô phỏng sổ cái kép hỗ trợ bút toán đảo ngược (Java thuần, JDK 17, không class public ngoài Main).
+
+{{Entry}} gồm {{account}} (mã tài khoản, {{CA/}} = khách không được âm, {{SYS/}} = nội bộ được âm), {{amount}} (long, luôn dương), {{debit}} ({{true}} = Nợ/tiền đi ra, {{false}} = Có/tiền vào).
+
+Quy tắc:
+1. {{post(String txId, List<Entry> entries)}} trả {{boolean}}. {{txId}} null/trắng ⇒ {{IllegalArgumentException}}. {{txId}} đã ghi ⇒ no-op trả {{false}}. entries null hoặc ít hơn 2 dòng ⇒ {{IllegalArgumentException}}. Mọi {{amount <= 0}} ⇒ {{IllegalArgumentException}}. Tổng Nợ khác tổng Có ⇒ {{IllegalArgumentException}} và không ghi gì. Gộp delta từng tài khoản; nếu tài khoản {{CA/}} nào về âm ⇒ {{IllegalStateException}} và nguyên tử không ghi gì. Thành công ⇒ ghi nhật ký, cập nhật cache, đánh dấu txId, trả {{true}}.
+2. {{reverse(String originalTxId, String reason)}}: tìm bút toán gốc theo {{originalTxId}}; không có ⇒ {{IllegalArgumentException}}. Đã reverse trước đó ⇒ {{IllegalStateException}}. Tạo bút toán mirror (hoán đổi debit cho mọi dòng) với txId mới là {{"REV-" + originalTxId}}, gọi post. Trả về txId mới.
+3. {{balance(account)}}: trả số dư cache (chưa có ⇒ 0).
+4. {{recompute(account)}}: tái tính từ nhật ký (tổng credit − tổng debit của tài khoản).
+5. {{verify()}}: true nếu cache = recompute cho mọi tài khoản và trial balance cân (tổng số dư dương = trị tuyệt đối tổng số dư âm).`,
+        starter: `import java.util.*;
+
+class Entry {
+    final String account;
+    final long amount;
+    final boolean debit;
+    Entry(String account, long amount, boolean debit) {
+        this.account = account; this.amount = amount; this.debit = debit;
+    }
+}
+
+class ReversingLedger {
+    private final Map<String, Long> balances = new HashMap<>();
+    private final List<Entry> journal = new ArrayList<>();
+    private final Set<String> postedTx = new HashSet<>();
+    private final Map<String, List<Entry>> txEntries = new HashMap<>();
+    private final Set<String> reversedTx = new HashSet<>();
+
+    boolean post(String txId, List<Entry> entries) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String reverse(String originalTxId, String reason) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String account) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long recompute(String account) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean verify() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static boolean expect(Class<? extends Exception> type, Runnable r) {
+        try { r.run(); return false; }
+        catch (Exception ex) { return type.isInstance(ex); }
+    }
+    static Entry en(String acc, long amt, boolean debit) { return new Entry(acc, amt, debit); }
+    static List<Entry> of(Entry... a) { return new ArrayList<>(Arrays.asList(a)); }
+
+    public static void main(String[] args) {
+        ReversingLedger l = new ReversingLedger();
+        check("post cap tien lan", l.post("T0", of(en("SYS/opening", 100000, true), en("CA/lan", 100000, false))), "");
+        check("lan du 100k", l.balance("CA/lan") == 100000, "lan=" + l.balance("CA/lan"));
+        check("post chuyen lan-minh", l.post("T1", of(en("CA/lan", 100000, true), en("CA/minh", 100000, false))), "");
+        check("lan con 0", l.balance("CA/lan") == 0, "lan=" + l.balance("CA/lan"));
+        check("minh du 100k", l.balance("CA/minh") == 100000, "minh=" + l.balance("CA/minh"));
+        check("txId trung no-op", !l.post("T1", of(en("CA/a", 10, true), en("CA/b", 10, false))), "");
+        check("lech No Co bi tu choi", expect(IllegalArgumentException.class, () -> l.post("T2", of(en("CA/a", 100, true), en("CA/b", 50, false)))), "");
+        check("lech khong ghi gi", l.balance("CA/a") == 0, "");
+        check("tai khoan khach am bi tu choi", expect(IllegalStateException.class, () -> l.post("T3", of(en("CA/lan", 999999, true), en("CA/minh", 999999, false)))), "");
+        check("khong ghi khi am", l.balance("CA/lan") == 0, "lan=" + l.balance("CA/lan"));
+
+        String rev = l.reverse("T1", "sai tai khoan");
+        check("reverse tra txId moi", rev.equals("REV-T1"), "rev=" + rev);
+        check("lan sau reverse tro ve 100k", l.balance("CA/lan") == 100000, "lan=" + l.balance("CA/lan"));
+        check("minh sau reverse ve 0", l.balance("CA/minh") == 0, "minh=" + l.balance("CA/minh"));
+        check("reverse hai lan bi tu choi", expect(IllegalStateException.class, () -> l.reverse("T1", "lai")), "");
+        check("reverse txId khong ton tai", expect(IllegalArgumentException.class, () -> l.reverse("T999", "x")), "");
+
+        check("post cap tien hung", l.post("T4", of(en("SYS/opening", 100000, true), en("CA/hung", 100000, false))), "");
+        check("post chuyen hung-minh", l.post("T2", of(en("CA/hung", 100000, true), en("CA/minh", 100000, false))), "");
+        check("hung con 0", l.balance("CA/hung") == 0, "");
+        check("minh du 100k sau T2", l.balance("CA/minh") == 100000, "");
+
+        check("verify true", l.verify(), "");
+        check("recompute khop cache", l.recompute("CA/lan") == l.balance("CA/lan") && l.recompute("CA/minh") == l.balance("CA/minh") && l.recompute("CA/hung") == l.balance("CA/hung"), "");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+
+class Entry {
+    final String account;
+    final long amount;
+    final boolean debit;
+    Entry(String account, long amount, boolean debit) {
+        this.account = account; this.amount = amount; this.debit = debit;
+    }
+}
+
+class ReversingLedger {
+    private final Map<String, Long> balances = new HashMap<>();
+    private final List<Entry> journal = new ArrayList<>();
+    private final Set<String> postedTx = new HashSet<>();
+    private final Map<String, List<Entry>> txEntries = new HashMap<>();
+    private final Set<String> reversedTx = new HashSet<>();
+
+    boolean post(String txId, List<Entry> entries) {
+        if (txId == null || txId.isBlank()) throw new IllegalArgumentException("txId trong");
+        if (postedTx.contains(txId)) return false;
+        if (entries == null || entries.size() < 2) throw new IllegalArgumentException("can it nhat 2 dong");
+        long totalDebit = 0, totalCredit = 0;
+        Map<String, Long> delta = new HashMap<>();
+        for (Entry e : entries) {
+            if (e.account == null || e.account.isBlank() || e.amount <= 0) {
+                throw new IllegalArgumentException("dong khong hop le");
+            }
+            if (e.debit) { totalDebit += e.amount; delta.merge(e.account, -e.amount, Long::sum); }
+            else { totalCredit += e.amount; delta.merge(e.account, e.amount, Long::sum); }
+        }
+        if (totalDebit != totalCredit) throw new IllegalArgumentException("lech No/Co");
+        for (Map.Entry<String, Long> en : delta.entrySet()) {
+            long next = balances.getOrDefault(en.getKey(), 0L) + en.getValue();
+            if (next < 0 && en.getKey().startsWith("CA/")) {
+                throw new IllegalStateException("tai khoan khach am: " + en.getKey());
+            }
+        }
+        journal.addAll(entries);
+        txEntries.put(txId, new ArrayList<>(entries));
+        for (Map.Entry<String, Long> en : delta.entrySet()) {
+            balances.merge(en.getKey(), en.getValue(), Long::sum);
+        }
+        postedTx.add(txId);
+        return true;
+    }
+
+    String reverse(String originalTxId, String reason) {
+        if (originalTxId == null || originalTxId.isBlank()) throw new IllegalArgumentException("txId goc trong");
+        List<Entry> orig = txEntries.get(originalTxId);
+        if (orig == null) throw new IllegalArgumentException("khong tim txId goc: " + originalTxId);
+        if (reversedTx.contains(originalTxId)) throw new IllegalStateException("da reverse: " + originalTxId);
+        String revTxId = "REV-" + originalTxId;
+        List<Entry> mirror = new ArrayList<>();
+        for (Entry e : orig) {
+            mirror.add(new Entry(e.account, e.amount, !e.debit));
+        }
+        post(revTxId, mirror);
+        reversedTx.add(originalTxId);
+        return revTxId;
+    }
+
+    long balance(String account) { return balances.getOrDefault(account, 0L); }
+
+    long recompute(String account) {
+        long sum = 0;
+        for (Entry e : journal) {
+            if (e.account.equals(account)) sum += e.debit ? -e.amount : e.amount;
+        }
+        return sum;
+    }
+
+    boolean verify() {
+        long positive = 0, negativeAbs = 0;
+        for (Map.Entry<String, Long> en : balances.entrySet()) {
+            if (en.getValue() != recompute(en.getKey())) return false;
+            if (en.getValue() > 0) positive += en.getValue(); else negativeAbs -= en.getValue();
+        }
+        return positive == negativeAbs;
+    }
+}`,
+        hints: [
+          'post: kiem tra txId, idempotency, entries >= 2, amount > 0, tong No = tong Co, kiem tra CA/ am truoc khi ghi.',
+          'reverse: tim txEntries[originalTxId], tao mirror boi viec hoan doi debit cua moi dong, goi post voi txId "REV-" + originalTxId, chuan reversedTx chua reverse hai lan cung txId goc.',
+          'verify: so cache vs recompute tung tai khoan, cong duong va tri tuyet do cua am de kiem tra trial balance.',
+        ],
+        explain: `Loi giai thuc hien ba buoc chinh: (1) post kiem tra toan bo dieu kiem truoc khi ghi, that bai la nguyen tu (khong nhat ky, khong cap nhat cache, khong danh dau txId); (2) reverse tim bút toan goc, tao mirror boi viec hoan doi debit cua moi dong, goi post voi txId moi, chua reverse hai lan cung txId goc; (3) verify so sanh cache voi recompute tu nhat ky va kiem tra trial balance (tong duong = tri tuyet do cua tong am).
+
+Diem de sai: chi dao mot dong trong bu toan nhieu dong (lam mat can bang No/Co), cho phep reverse hai lan (sai du bo), xoa dong cu (pha chung chung kiem toan), kiem tra tai khoan am sau khi da ghi (de so hỏng).`,
+      },
+    ],
+    check: [
+      { q: 'Vì sao sổ cái kế toán không được xóa hoặc sửa dòng bút toán đã ghi?', options: ['De chay nhanh hon', 'De luu bo nho', 'De giu bang chung kiem toan, khong ai xoa duot loi gian gian', 'De giam kich thuoc database'], answer: 2, explain: 'Dung (C): so cai append-only la by chung phap ly. Xoa hoac sua dong cu se xoa duot dau vat loi hoac gian gian. Sai (A)(B): khong lien quan toc do/bo nho. Sai (D): giam kich thuoc khong can xoa du lieu.' },
+      { q: 'Bút toán đảo ngược (reversing entry) khác bút toán điều chỉnh (adjusting entry) ở điểm nào?', options: ['Dao nguc lat doi toan bo bu toan sai; sua chi them phan chenh', 'Dao nguc chi sua mot dong; sua sua tat ca', 'Hai loai giong nhau', 'Dao nguc xoa dong cu, sua ghi de dong cu'], answer: 0, explain: 'Dung (A): reversing dao nguoc toan bo bu toan sai (chieu No/Co nguoc lai, so tien bang), adjust chi them phan chenh can thiet. Sai (B): dao nguc khong chi sua mot dong. Sai (C): khac nhau ro. Sai (D): ca hai khong xoa/ghi de.' },
+      { q: 'Khong duoc phep reverse hai lan cung mot txId goc. Tai sao?', options: ['Vi reverse lam cham he thong', 'De chan bo duoc dao nguoc hai lan, sao sai so du', 'Vi txId chi duoc su dung mot lan', 'De giam so luong bu toan'], answer: 1, explain: 'Dung (B): reverse hai lan co tac ung nhu dao nguoc hai lan => so du bi doi, sai. Can chua reversedTx de chuan. Sai (A): khong lien quan. Sai (C): txId cua bu toan dao la moi (REV-T1), khong trung txId goc. Sai (D): khong can giam so luong.' },
+      { q: 'Sau khi reverse T1 (No CA/lan 100k, Co CA/minh 100k) va ghi T2 dung (No CA/hung 100k, Co CA/minh 100k), so du Minh la bao nhiêu neu ban dau 0?', options: ['0', '100.000', '200.000', '-100.000'], answer: 1, explain: 'Dung (B): T1: minh +100k. REV-T1 mirror: minh -100k. T2: minh +100k. Tong = 100k - 100k + 100k = 100k. Sai (A): sai bo qua REV-T1 hoac T2. Sai (C): nhan T2 cong them 100k nhung quang tru T1. Sai (D): minh khong bao giou am o day.' }
+    ],
+    related: ['banking-001', 'banking-005'],
+    tags: ['ledger', 'double-entry', 'reversing-entry', 'audit-trail', 'banking']
+  },
+  {
+    id: 'lesson-banking-048',
+    track: 'banking',
+    order: 48,
+    title: 'Đối soát sổ nostro/vostro giữa hai ngân hàng: hai sổ phản ảnh, khớp theo mã tham chiếu, phân loại MATCHED / FEE_DIFF / AMOUNT_MISMATCH / MISSING_INTERNAL / MISSING_PARTNER',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu mô hình nostro/vostro: hai ngân hàng mỗi người giữ một sổ về cùng một tài khoản, số dư phải phản ảnh nhau (âm/dương ngược)',
+      'Viết thuật toán đối soát hai sổ theo mã tham chiếu, phân loại 5 nhóm: khớp, lệch phí, lệch số tiền, chỉ ở một bên, chỉ ở bên kia',
+      'Xử lý ref xuất hiện nhiều lần (đa tập) và đảm bảo kết quả xác định mỗi lần chạy'
+    ],
+    body: `**Tóm tắt:** Khi hai ngân hàng mở tài khoản cho nhau (nostro ở ngân hàng A, vostro ở ngân hàng B), mỗi bên duy trì một sổ riêng về cùng một tài khoản. Sổ của A (nostro) ghi số tiền B nộp/trừ tại A; sổ của B (vostro) ghi số tiền A nộp/trừ tại B. Hai sổ phải **phản ảnh nhau**: nếu A ghi Nợ 1 triệu (tiền B gửi đến), thì B ghi Có 1 triệu (tiền B gửi đi). Cuối ngày, hai bên đối soát theo mã tham chiếu (ref) để tìm chênh lệch: giao dịch thiếu một bên, sai số tiền, hoặc chênh lệch phí.
+
+### Mô hình nostro/vostro
+**Nostro** (tiền của chúng ta ở ngân hàng khác): ngân hàng A mở tài khoản tại ngân hàng B. Sổ của A gọi là sổ nostro — ghi số tiền A có tại B. Khi A gửi tiền cho khách của B, A **trừ** sổ nostro tại B (tiền đi ra khỏi tài khoản A tại B).
+**Vostro** (tiền của người khác ở ngân hàng chúng ta): ngân hàng B mở tài khoản tại ngân hàng A. Sổ của B (tại A) gọi là sổ vostro — ghi số tiền B có tại A. Khi B nhận tiền từ A, A **cộng** sổ vostro của B (tiền vào tài khoản B tại A).
+
+Quan trọng: nostro của A = vostro của B, nhưng **chiều ghi ngược nhau**. A ghi Nợ nostro khi tiền đi ra; B ghi Có vostro khi tiền vào. Nếu số dư nostro của A là +100 triệu (tiền A đang có tại B), thì số dư vostro của B tại A cũng phải là +100 triệu (tiền B đang nợ A, hay A nợ B?)...
+
+Thực ra, đơn giản hơn: mỗi giao dịch giữa hai ngân hàng có một ref chung. A ghi một dòng (Nợ/Có, số tiền), B ghi một dòng đối ứng (chiều ngược, số tiền bằng). Đối soát là so sánh hai sổ theo ref: dòng nào khớp, dòng nào lệch, dòng nào chỉ có một bên.
+
+### Năm nhóm phân loại
+| Nhóm | Nghĩa | Ví dụ |
+|---|---|---|
+| **MATCHED** | Cả hai bên có ref, số tiền khớp (theo chiều phản ảnh) | A ghi Nợ 1tr ref X, B ghi Có 1tr ref X |
+| **FEE_DIFF** | Cả hai bên có ref, số tiền khác đúng bằng phí kỳ vọng | A ghi Nợ 1tr, B ghi Có 990k (phi 10k) |
+| **AMOUNT_MISMATCH** | Cả hai bên có ref, số tiền khác không phải do phí | A ghi Nợ 1tr, B ghi Có 800k |
+| **MISSING_INTERNAL** | Ref chỉ có ở sổ B (vostro), thiếu ở sổ A (nostro) | B ghi Có 500k ref Y, A không có dòng Y |
+| **MISSING_PARTNER** | Ref chỉ có ở sổ A (nostro), thiếu ở sổ B (vostro) | A ghi Nợ 300k ref Z, B không có dòng Z |
+
+### Cơ chế đối soát
+1. Gom nhóm mỗi sổ theo ref thành {{Map<ref, List<amount>>}} (giữ cả amount trùng — một ref có thể xuất hiện nhiều lần do retry).
+2. Với mỗi ref trong tập hợp tất cả ref:
+   - Nếu chỉ có ở bên A ⇒ MISSING_PARTNER.
+   - Nếu chỉ có ở bên B ⇒ MISSING_INTERNAL.
+   - Nếu có cả hai: so sánh tổng amount. Nếu bằng ⇒ MATCHED. Nếu khác nhưng chênh lệch ≤ feeTolerance ⇒ FEE_DIFF. Nếu khác hơn tolerance ⇒ AMOUNT_MISMATCH.
+3. Trả về báo cáo: số lượng mỗi nhóm, tổng chênh lệch tuyệt đối, danh sách break sx theo ref.
+
+### Ví dụ số liệu
+Sổ nostra của ngân hàng A (tiền A tại B):
+| ref | chiều | số tiền |
+| R1 | Nợ | 1.000.000 |
+| R2 | Nợ | 500.000 |
+| R3 | Nợ | 200.000 |
+
+Sổ vostro của ngân hàng B (tiền B tại A, phản ảnh):
+| ref | chiều | số tiền |
+| R1 | Có | 1.000.000 |
+| R2 | Có | 490.000 |  (phi 10.000)
+| R4 | Có | 300.000 |  (chỉ có ở B)
+
+Kết quả:
+- R1: MATCHED (1tr = 1tr)
+- R2: FEE_DIFF (chênh 10k = phí)
+- R3: MISSING_PARTNER (chỉ có ở A)
+- R4: MISSING_INTERNAL (chỉ có ở B)
+Tổng chênh lệch tuyệt đối = 0 + 10.000 + 200.000 + 300.000 = 510.000.
+
+### Lỗi hay gặp trên production
+1. **Không hiểu chiều phản ảnh**: so thẳng số tiền mà không đảo chiều ⇒ mọi dòng đều báo AMOUNT_MISMATCH.
+2. **So thẳng gross với net**: một bên ghi số đã trừ phí, bên kia ghi số gốc ⇒ báo sai lệch. Phải tách phí (xem bài đối soát cổng thanh toán).
+3. **Ref trùng**: Map(ref → amount đơn) ghi đè mất dòng khi đối tác gửi lại file do retry. Phải dùng Map(ref → List<amount>).
+4. **Chỉ đối soát tổng số tiền**: lỗi bù trừ (thiếu ở R3, thừa ở R4) làm tổng bằng nhưng từng dòng sai.
+5. **Tự căn chỉnh số dư**: phá bằng chứng kiểm toán, che lỗi gốc. Mọi break phải vào khoản chờ (suspense).
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "Hai ngân hàng giữ sổ nostro/vostro cho nhau, cuối ngày đối soát thế nào?"
+**Cách trả lời:** Mỗi bên giữ một sổ về cùng một tài khoản đối phương, nhưng chiều ghi ngược nhau (A ghi Nợ nostro khi tiền đi ra, B ghi Có vostro khi tiền vào). Đối soát theo mã tham chiếu (ref): gom nhóm mỗi sổ theo ref, duyệt tập hợp tất cả ref, phân loại MATCHED (cả hai có và số tiền khớp), FEE_DIFF (khác bằng khoản phí), AMOUNT_MISMATCH (khác ngoài phí), MISSING_INTERNAL (chỉ có ở đối tác), MISSING_PARTNER (chỉ có ở mình). Dùng Map(ref → List<amount>) để không mất dòng khi ref trùng. Mọi break ghi vào khoản chờ suspense, nhân viên tra soát, không tự căn chỉnh số dư. Kết quả phải xác định (sắp xếp theo ref) mỗi lần chạy.`,
+    exercises: [
+      {
+        title: 'NostroVostroReconciler: đối soát hai sổ phản ảnh theo ref',
+        prompt: `Viết class {{NostroVostroReconciler}} đối soát hai sổ nostro/vostro giữa hai ngân hàng (Java thuần, JDK 17, không class public ngoài Main).
+
+{{Record}} gồm {{ref}} (String), {{amount}} (long, số tiền VND, luôn dương), {{side}} ("DR" = Nợ/tiền đi ra, "CR" = Có/tiền vào).
+
+{{Result}} gồm: {{matched}}, {{feeDiff}}, {{amountMismatch}}, {{missingInternal}}, {{missingPartner}} (tất cả là {{int}}), {{totalBreakAbs}} ({{long}}, tổng trị tuyệt đối mọi chênh lệch), {{breaks}} (List<String>, mỗi phần tử là "ref:TYPE" sx theo ref tăng dần).
+
+Method {{Result reconcile(List<Record> ourSide, List<Record> theirSide, long feeTolerance)}}:
+- Danh sách null coi như rỗng.
+- Gom nhóm mỗi bên theo ref thành Map<ref, List<Long>>.
+- Với mỗi ref trong TreeSet hợp của tất cả ref:
+  - Nếu ref chỉ có ở ourSide ⇒ missingPartner++, break "ref:MISSING_PARTNER", totalBreakAbs += tổng amount ourSide.
+  - Nếu ref chỉ có ở theirSide ⇒ missingInternal++, break "ref:MISSING_INTERNAL", totalBreakAbs += tổng amount theirSide.
+  - Nếu có cả hai: tính tổng ourAmount và tổng theirAmount. Nếu bằng ⇒ matched++, break "ref:MATCHED". Nếu Math.abs(ourAmount - theirAmount) <= feeTolerance ⇒ feeDiff++, break "ref:FEE_DIFF", totalBreakAbs += chênh lệch. Nếu không ⇒ amountMismatch++, break "ref:AMOUNT_MISMATCH", totalBreakAbs += chênh lệch.
+- Trả về Result.`,
+        starter: `import java.util.*;
+
+class Record {
+    final String ref;
+    final long amount;
+    final String side; // "DR" hoac "CR"
+    Record(String ref, long amount, String side) {
+        this.ref = ref; this.amount = amount; this.side = side;
+    }
+}
+
+class Result {
+    int matched, feeDiff, amountMismatch, missingInternal, missingPartner;
+    long totalBreakAbs;
+    List<String> breaks = new ArrayList<>();
+}
+
+class NostroVostroReconciler {
+    Result reconcile(List<Record> ourSide, List<Record> theirSide, long feeTolerance) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static Record rec(String ref, long amt, String side) { return new Record(ref, amt, side); }
+
+    public static void main(String[] args) {
+        NostroVostroReconciler r = new NostroVostroReconciler();
+
+        Result a = r.reconcile(
+            List.of(rec("R1", 1_000_000, "DR"), rec("R2", 500_000, "DR"), rec("R3", 200_000, "DR")),
+            List.of(rec("R1", 1_000_000, "CR"), rec("R2", 490_000, "CR"), rec("R4", 300_000, "CR")),
+            10_000);
+        check("T1 matched", a.matched == 1, "matched=" + a.matched);
+        check("T1 feeDiff", a.feeDiff == 1, "feeDiff=" + a.feeDiff);
+        check("T1 missingPartner", a.missingPartner == 1, "missingPartner=" + a.missingPartner);
+        check("T1 missingInternal", a.missingInternal == 1, "missingInternal=" + a.missingInternal);
+        check("T1 totalBreak", a.totalBreakAbs == 510_000, "total=" + a.totalBreakAbs);
+        check("T1 breaks sorted", a.breaks.equals(List.of("R1:MATCHED", "R2:FEE_DIFF", "R3:MISSING_PARTNER", "R4:MISSING_INTERNAL")), "breaks=" + a.breaks);
+
+        Result b = r.reconcile(
+            List.of(rec("X", 1_000_000, "DR")),
+            List.of(rec("X", 800_000, "CR")),
+            10_000);
+        check("T2 amount mismatch", b.amountMismatch == 1 && b.totalBreakAbs == 200_000, "");
+
+        Result c = r.reconcile(
+            List.of(rec("A", 100_000, "DR"), rec("A", 50_000, "DR")),
+            List.of(rec("A", 150_000, "CR")),
+            10_000);
+        check("T3 matched tong", c.matched == 1 && c.totalBreakAbs == 0, "matched=" + c.matched + " total=" + c.totalBreakAbs);
+
+        Result d = r.reconcile(List.of(), List.of(), 10_000);
+        check("T4 rong", d.matched == 0 && d.feeDiff == 0 && d.amountMismatch == 0 && d.missingInternal == 0 && d.missingPartner == 0 && d.breaks.isEmpty(), "");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+
+class Record {
+    final String ref;
+    final long amount;
+    final String side;
+    Record(String ref, long amount, String side) {
+        this.ref = ref; this.amount = amount; this.side = side;
+    }
+}
+
+class Result {
+    int matched, feeDiff, amountMismatch, missingInternal, missingPartner;
+    long totalBreakAbs;
+    List<String> breaks = new ArrayList<>();
+}
+
+class NostroVostroReconciler {
+    Result reconcile(List<Record> ourSide, List<Record> theirSide, long feeTolerance) {
+        Result res = new Result();
+        Map<String, List<Long>> our = group(ourSide);
+        Map<String, List<Long>> their = group(theirSide);
+        Set<String> allRefs = new TreeSet<>();
+        allRefs.addAll(our.keySet());
+        allRefs.addAll(their.keySet());
+        for (String ref : allRefs) {
+            List<Long> o = our.getOrDefault(ref, new ArrayList<>());
+            List<Long> t = their.getOrDefault(ref, new ArrayList<>());
+            long oSum = o.stream().mapToLong(Long::longValue).sum();
+            long tSum = t.stream().mapToLong(Long::longValue).sum();
+            if (our.containsKey(ref) && !their.containsKey(ref)) {
+                res.missingPartner++;
+                res.breaks.add(ref + ":MISSING_PARTNER");
+                res.totalBreakAbs += oSum;
+            } else if (their.containsKey(ref) && !our.containsKey(ref)) {
+                res.missingInternal++;
+                res.breaks.add(ref + ":MISSING_INTERNAL");
+                res.totalBreakAbs += tSum;
+            } else {
+                long diff = Math.abs(oSum - tSum);
+                if (oSum == tSum) {
+                    res.matched++;
+                    res.breaks.add(ref + ":MATCHED");
+                } else if (diff <= feeTolerance) {
+                    res.feeDiff++;
+                    res.breaks.add(ref + ":FEE_DIFF");
+                    res.totalBreakAbs += diff;
+                } else {
+                    res.amountMismatch++;
+                    res.breaks.add(ref + ":AMOUNT_MISMATCH");
+                    res.totalBreakAbs += diff;
+                }
+            }
+        }
+        return res;
+    }
+
+    private static Map<String, List<Long>> group(List<Record> list) {
+        Map<String, List<Long>> m = new HashMap<>();
+        if (list != null) for (Record r : list) m.computeIfAbsent(r.ref, k -> new ArrayList<>()).add(r.amount);
+        return m;
+    }
+}`,
+        hints: [
+          'Dung Map<ref, List<Long>> de gom nhom theo ref (giu ca amount trung).',
+          'Duyet TreeSet hop tat ca ref de breaks sap xep theo ref tang dan, ket qua xac dinh.',
+          'Thu tu kiem tra: chi co our -> MISSING_PARTNER, chi co their -> MISSING_INTERNAL, cung hai -> so sanh tong: bang nhau MATCHED, lech <= tolerance -> FEE_DIFF, con lai -> AMOUNT_MISMATCH.',
+        ],
+        explain: `Loi giai dung Map<ref, List<Long>> de luu danh sach amount theo ref cho moi ben, duyet TreeSet hop de lay tat ca ref theo thu tu tang dan. Voi moi ref: chi co o ben nay -> MISSING_PARTNER, chi co o ben kia -> MISSING_INTERNAL, cung hai -> tinh tong amount hai ben, so sanh: bang nhau MATCHED, lech <= feeTolerance -> FEE_DIFF, con lai -> AMOUNT_MISMATCH. Moi break duoc them vao danh sach va cong |lech| vao totalBreakAbs.
+
+Diem de sai: khong hieu chieu phan anh (so thang so tien khong dao chieu), su dung Map(ref -> amount don) mat dong khi ref trung, chi doi soat tong so tien bo qua loi bu tru, tu can chinh so du thay de ghi break vao khoan cho suspense.`,
+      },
+    ],
+    check: [
+      { q: 'Trong mo hinh nostro/vostro, hai so cua hai ngan hang ve cung mot tai khoan co moi quan he gi?', options: ['Giong nhau hoan toan', 'Phan anh nhau: chieu ghi nguoc lai, so du doi xung', 'Chi mot ben co so du', 'Hai so du luon lech nhau'], answer: 1, explain: 'Dung (B): nostro cua A = vostro cua B, nhung chieu ghi nguoc lai (A ghi No khi tien di ra, B ghi Co khi tien vao), phai doi soat theo ref de tim lech.' },
+      { q: 'Ca hai ben cung co ref nhung so tien khac bang khoan phi ky vong (trong tolerance), phan loai gi?', options: ['MATCHED', 'FEE_DIFF', 'AMOUNT_MISMATCH', 'MISSING_INTERNAL'], answer: 1, explain: 'Dung (B): FEE_DIFF la khi ca hai co ref, so tien khac nhung che lech trong khoang phi chap nhan duoc. Sai (A): MATCHED yeu cau so tien bang nhau. Sai (C): AMOUNT_MISMATCH la lech ngoai phi. Sai (D): MISSING_INTERNAL la chi co o ben doi tac.' },
+      { q: 'Vi sao phai dung Map(ref -> List<amount>) thay vi Map(ref -> amount don)?', options: ['De chay nhanh hon', 'De giu tat ca amount khi ref xuat hien nhieu lan (retry), khong bi ghi de mat dong', 'Vi amount phai la danh sach', 'De giam bo nho'], answer: 1, explain: 'Dung (B): Map(ref -> amount don) chi giot mot amount moi ref, khi ref trung (doi tac gui lai file) cac dong sau ghi de mat du lieu. Phai dung danh sach de khong mat dong nao.' },
+      { q: 'Khi phat hien break trong doi soat nostro/vostro, xu ly dung la gi?', options: ['Tu dong can chinh so du de hai so bang nhau', 'Ghi vao khoan cho (suspense), nhan vien tra sot va phe duyet dieu chinh', 'Bo qua neu lech duoi 10.000 VND', 'Xoa dong bi lech va gui lai'], answer: 1, explain: 'Dung (B): break ghi vao khoan cho suspense, nhan vien tra sot nguyen nhan (phi, timeout, ma sai...) va dieu chinh qua quy trinh phe duyet. Sai (A): tu can chinh la vi pham kiem toan, che loi goc. Sai (C): lech nho luuy ky thanh lech lon. Sai (D): xoa dong la mat bang chung.' }
+    ],
+    related: ['banking-002', 'banking-005'],
+    tags: ['reconciliation', 'nostro', 'vostro', 'correspondent-banking', 'banking']
   }
 );
+
