@@ -32,4 +32,4 @@ Fact-check nội dung mới T3994 (10 id `kotlin-041`..`kotlin-050`) trong `js/d
 
 Kiểm tra: `node --check js/data/q-kotlin.js` → OK; `node scripts/check-owned.js tasks/T3994R-review.md` → `check-owned: OK (js/data/q-kotlin.js)`.
 
-Lưu ý: `node scripts/validate.js` hiện dừng ở lỗi cú pháp ở `js/data/q-remote.js:5385` (`id: '},`) — file không thuộc task này (do agent khác đang sửa), nên không sửa. Không có lỗi validate nào của `q-kotlin.js`; cần agent sở hữu q-remote.js sửa xong thì validate mới in OK.
+Lưu ý: `node scripts/validate.js` hiện dừng ở lỗi cú pháp ở `js/data/q-remote.js:5385` (`id: '},`) — file không thuộc task này (edit chưa commit ở file đó, do agent khác), nên không sửa. Không có lỗi validate nào của `q-kotlin.js`; cần agent sở hữu q-remote.js sửa xong thì validate mới in OK.
