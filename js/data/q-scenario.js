@@ -17455,6 +17455,438 @@ Relay -> Outbox: Đánh dấu đã gửi
   ],
   tags: ['webhook', 'outbox', 'event-id', 'publisher', 'retry']
 },
+{
+  id: 'scenario-255',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Lúc 15:00 một thành viên vận hành chạy lệnh UPDATE orders đặt status thành canceled cho toàn bộ bảng, thiếu mệnh đề WHERE, làm hơn 50.000 đơn hàng bị đánh dấu hủy sai trên PostgreSQL production. Bảng còn tồn tại, dữ liệu sai nằm trong bảng. Bạn làm gì trong 30 phút đầu để khôi phục đúng các dòng bị ảnh hưởng mà không làm gián đoạn đơn hàng mới, và giao tiếp thế nào với khách hàng?',
+  a: `**Tóm tắt:** Không khôi phục toàn bảng như PITR sau DROP TABLE, mà xác định chính xác những dòng nào bị ảnh hưởng bằng nhật ký giao dịch, đưa các dòng đó về trạng thái trước khi sai lầm thông qua một bản sao bên cạnh, rồi áp dụng lại các thay đổi hợp lệ đã xảy ra sau sự cố. Giao tiếp theo nhịp cố định, phân biệt giữa dữ liệu bị sửa sai và dữ liệu mới phát sinh trong thời gian khôi phục.
+
+### Tại sao đây không phải bài toán DROP TABLE
+Lệnh DROP xóa cấu trúc bảng, khôi phục bằng PITR khôi phục toàn bảng tới một mốc thời gian. Lệnh UPDATE thiếu WHERE giữ bảng và cấu trúc, chỉ thay đổi giá trị cột của nhiều dòng. Nếu chạy PITR quay về trước 15:00, bạn sẽ mất mọi đơn hàng mới được tạo từ 15:00 đến thời điểm khôi phục — không chấp nhận được. Giải pháp phải là phẫu thuật: chỉ quay lại giá trị của đúng 50.000 dòng bị ảnh hưởng, giữ nguyên mọi dòng mới.
+
+### Bước 1: Xác định phạm vi và dừng thêm sai sót (phút 0-5)
+1. Xác nhận lệnh sai: xem pg_stat_statements (nếu bật) hoặc audit log để biết phiên đăng nhập, thời gian bắt đầu, và câu lệnh chính xác.
+2. Kiểm tra có dòng mới nào được ghi sau 15:00 không: SELECT count(*) FROM orders WHERE created_at sau mốc sự cố. Nếu có, không được khôi phục toàn bảng.
+3. Đóng băng deploy và các thao tác bulk trên bảng orders để không thêm dòng mới vào nhóm cần sửa.
+4. Tìm danh sách đơn bị ảnh hưởng: nếu có cột updated_at, lấy ID của 50.000 dòng có updated_at trong khoảng 15:00 đến 15:05 và status bằng canceled. Nếu không có log, dùng pg_waldump hoặc PITR sang bản sao bên cạnh để đối chiếu.
+
+### Bước 2: Khôi phục đúng các dòng bị ảnh hưởng (phút 5-25)
+Không khôi phục tại chỗ vì sẽ đè dữ liệu mới. Thay vào đó:
+- Khôi phục PostgreSQL sang một cụm phụ (side instance) tới mốc ngay trước 15:00 bằng PITR (bản sao nền cộng với WAL).
+- Trên cụm phụ, truy vấn lấy trạng thái cũ của 50.000 đơn: SELECT id, status, total, updated_at FROM orders WHERE id trong danh sách bị ảnh hưởng.
+- Trên production, cập nhật lại chỉ những cột cần thiết cho đúng 50.000 ID đó, trong một transaction:
+~~~sql
+BEGIN;
+UPDATE orders
+SET status = old.status, updated_at = now()
+FROM (VALUES (1, 'completed'), (2, 'completed'), ...) AS old(id, status)
+WHERE orders.id = old.id
+  AND orders.status = 'canceled'
+  AND orders.updated_at >= '2026-12-17 15:00:00';
+COMMIT;
+~~~
+Điều kiện orders.status = 'canceled' tránh ghi đè những đơn đã được nhân viên sửa lại theo cách khác sau sự cố.
+
+### Bước 3: Xác thực và mở lại ghi (phút 25-30)
+- Đếm số dòng status = 'canceled' trước và sau, phải giảm đúng 50.000 (hoặc ít hơn nếu một số đơn thật sự cần hủy).
+- Chọn ngẫu nhiên 10 đơn, gọi điện xác nhận với khách hàng hoặc kiểm tra đơn đối chiếu với hệ thống thanh toán.
+- Mở lại ghi trên bảng orders sau khi xác thực, rồi thông báo sự cố đã xử lý xong.
+
+### Trade-off và pitfall
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| PITR toàn bảng quay về trước 15:00 | Nhanh, đơn giản | Mất mọi đơn mới từ 15:00 đến giờ khôi phục |
+| Khôi phục side instance + UPDATE mổ opened | Giữ dữ liệu mới, chỉ sửa dòng sai | Phức tạp hơn, cần xác định danh sách ID chính xác |
+| Ghi lại lệnh SQL ngược (reverse SQL) | Không cần side instance | Khó viết đúng cho 50.000 dòng, dễ bỏ sót |
+
+- Pitfall: dùng lệnh UPDATE ... FROM mà không có điều kiện kiểm tra trạng thái hiện tại sẽ ghi đè những đơn đã được xử lý đúng sau sự cố.
+- Pitfall: khôi phục side instance lên cùng cổng hoặc cùng connection pool làm production bị gián đoạn. Chỉ đọc từ side instance, không ghi.
+
+### Ví dụ đời thực
+15:00 hệ thống bán flash sale có 120.000 đơn hàng, một vận hành chạy UPDATE orders SET status = 'canceled' thiếu WHERE. 15:03 xác nhận 48.200 đơn bị ảnh hưởng, có 3.200 đơn mới được tạo trong 5 phút đó. Khôi phục side instance tới 14:59:59, lấy 48.200 ID cũ, chạy UPDATE chỉ trên những ID đó trong 4 phút. Tổng gián đoạn ghi: 7 phút (chỉ khóa các dòng đang cập nhật trong transaction UPDATE, không khóa toàn cụm). Sau sự cố: truy cập truy vấn trực tiếp vào production yêu cầu phê duyệt hai người, thêm kiểm tra cho mọi câu lệnh UPDATE/DELETE không có WHERE, và cảnh báo khi số dòng bị ảnh hưởng của một câu lệnh vượt 1.000.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi một lệnh UPDATE thiếu WHERE làm sai hàng chục nghìn đơn nhưng bảng vẫn còn tồn tại, tôi sẽ không chạy PITR quay toàn bộ bảng về trước vì sẽ mất đơn hàng mới. Thay vào đó tôi xác định danh sách ID bị ảnh hưởng qua updated_at hoặc audit log, khôi phục một bản sao bên cạnh tới mốc trước sự cố bằng PITR, lấy trạng thái cũ của những dòng đó, rồi chạy UPDATE chỉ trên những ID bị ảnh hưởng trên production, kèm điều kiện kiểm tra trạng thái hiện tại để không ghi đè đơn đã được sửa sau sự cố. Giao tiếp theo nhịp cố định, phân biệt dữ liệu bị sai và dữ liệu mới, và sau sự cố bổ sung quy trình phê duyệt hai người cho câu lệnh thay đổi khối lượng lớn trên production."
+
+> Senior tip: khi dữ liệu bị sai do lệnh UPDATE thiếu WHERE, không bao giờ khôi phục toàn bảng về trước nếu đã có đơn mới ghi vào. Phẫu thuật chỉ đúng dòng bị ảnh hưởng, kèm điều kiện kiểm tra trạng thái hiện tại, là cách an toàn nhất. Sau sự cố, hãy bổ sung quy trình phê duyệt hai người cho mọi câu lệnh thay đổi khối lượng lớn trên production.`,
+  follow: [
+    'Nếu không có cột updated_at và không bật audit log, bạn làm sao biết chính xác 50.000 đơn nào bị ảnh hưởng?',
+    'Trong lúc chạy UPDATE khôi phục trên production, một đơn mới vừa được tạo và ngay lập tức bị hủy bởi khách hàng: lệnh UPDATE của bạn có thể ghi đè ý định của khách không, và làm sao ngăn chặn?',
+    'Sau sự cố, bạn thay đổi quy trình quyền truy cập production như thế nào để một lệnh UPDATE thiếu WHERE không thể chạy lại?'
+  ],
+  tags: ['PostgreSQL', 'UPDATE', 'PITR', 'incident', 'data-recovery', 'communication']
+},
+{
+  id: 'scenario-256',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy tính năng xác thực mã giảm giá, CPU mỗi pod nhảy từ 30% lên 92%, p99 tăng, traffic không đổi. Bạn chỉ có 12 phút trước khi SLO vi phạm và phải rollback. Dùng JFR và async-profiler trên production để xác định đúng thủ phạm, và lý do tại sao vấn đề chỉ xuất hiện sau deploy là gì?',
+  a: `**Tóm tắt:** Không rollback ngay mà bỏ lỡ bằng chứng: dành 2 phút xác nhận CPU tăng thật và không phải do traffic, 1 phút lấy thread dump mẫu, rồi ghi JFR trong 60 giây và vẽ flame graph bằng async-profiler ở chế độ cpu. Thủ phạm thường là biểu diễn chính quy suy suy (catastrophic backtracking, ReDoS) trong hàm xác thực mã giảm giá vừa deploy: đốt CPU liên tục trên một chuỗi đầu vào được đặc biệt chế tạo, flame graph cho khung matcher của biểu diễn chính quy chiếm phần lớn mẫu.
+
+### Tại sao vấn đề chỉ xuất hiện sau deploy
+Trước deploy, hàm xác thực mã giảm giá dùng so sánh đơn giản hoặc biểu diễn chính quy đã được biên dịch trước và kiểm thử. Sau deploy, một biểu diễn chính quy mới được đưa vào đường dẫn xử lý mỗi request, ví dụ để kiểm tra định dạng mã giảm giá phức tạp. Biểu diễn đó có vòng lặp lồng nhau hoặc dấu +/* trên nhóm ký tự có thể chồng chéo, khiến bộ máy biểu diễn chính quy của Java thử nhiều đường dẫn khớp hơn input tăng theo cấp số nhân. Một mã giảm giá dài 20 ký tự có thể khiến matcher chạy hàng triệu bước, đốt CPU trên luồng xử lý request.
+
+### Trình tự 12 phút
+**Phút 0-3, xác nhận CPU tăng là thật và thuộc về tiến trình Java:**
+- So sánh cùng giờ hôm qua: traffic (request/giây), số replica, CPU tính theo millicore chứ không chỉ phần trăm của giới hạn container. Pod bị bóp CPU do giới hạn container cũng biểu hiện như CPU cao nhưng tiến trình Java không hề đốt nhiều: kiểm tra số lần bị throttled trước khi đổ tội cho code.
+- Lấy thread dump mẫu hai lần cách nhau 10 giây. Nếu đa số luồng RUNNABLE đang ở trong hàm xác thực mã giảm giá, đây là đốt CPU thật, không phải chờ khóa hay I/O.
+
+**Phút 3-8, ghi JFR trong 60 giây:**
+~~~bash
+jcmd 1 JFR.start duration=60s filename=/tmp/cpu-60s.jfr settings=profile
+kubectl cp <pod>:/tmp/cpu-60s.jfr ./cpu-60s.jfr
+~~~
+Mở bằng JDK Mission Control, xem {{ExecutionSample}}. 60 giây cho khoảng 6.000 mẫu. Tìm khung của chính code ứng dụng: nếu khung tự thân lớn nhất là lớp xử lý biểu diễn chính quy (Pattern.matcher, Matcher.find) nằm ngay dưới hàm xác thực mã giảm giá, bạn đã tìm thấy thủ phạm.
+
+**Phút 8-10, xác nhận bằng async-profiler:**
+~~~bash
+./profiler.sh -d 30 -f /tmp/cpu-flame.html 1
+~~~
+Flame graph cpu sẽ cho một núi lửa cao ở khung Matcher.find hoặc Pattern.matches, nghĩa là biểu diễn chính quy chiếm phần lớn thời gian CPU. async-profiler chế độ alloc thường không phình (không có churn cấp phát bất thường), loại trừ GC là thủ phạm.
+
+**Phút 10-12, quyết định:** bằng chứng đủ rõ thì tắt feature flag của hàm xác thực mới hoặc quay lại biểu diễn chính quy cũ; nếu chưa rõ và SLO đang vi phạm thì rollback, bản ghi JFR 60 giây đã lưu để điều tra sau trên staging.
+
+### Sửa gốc: viết lại biểu diễn chính quy
+~~~java
+// Trước: nested quantifier (lặp trong lặp) dễ bị suy suy (ReDoS)
+Pattern promoPattern = Pattern.compile("^([A-Z0-9]+[-]?)+$");
+
+// Sau: không còn nhóm lồng nhau lặp lại, tránh backtracking; giới hạn độ dài đầu vào
+Pattern promoPattern = Pattern.compile("^[A-Z0-9][A-Z0-9-]{0,19}$");
+if (input.length() > 50) throw new IllegalArgumentException("Mã quá dài");
+// Không còn nhóm lồng nhau lặp lại → Matcher.find không suy suy
+~~~
+Nếu không thể viết lại được, thêm giới hạn độ dài đầu vào trước khi gọi matcher, và đặt thời gian chờ cho xử lý biểu diễn chính quy.
+
+### Trade-off và pitfall
+| Khía cạnh | JFR | async-profiler |
+|---|---|---|
+| Cài đặt | Có sẵn trong JDK 17/21 | Cần mang công cụ vào container |
+| Độ sâu | Chỉ ngăn xếp Java và sự kiện JVM | Thêm mã native, wall-clock |
+| Rủi ro | Thấp, cấu hình profile đã tối ưu | Thấp khi ghi ngắn, cần kiểm tra quyền |
+
+- Đừng chụp profiler bằng lệnh dài 5 phút trên pod quá tải: chính việc ghi và copy file có thể là giọt nước tràn ly. Ngắn và có giới hạn dung lượng là bắt buộc.
+- Flame graph đọc theo bề ngang là thời gian tích lũy bao gồm hàm con. Khung Matcher.find rộng có thể vì hàm gọi xuống matcher nhiều lần, không nhất thiết matcher đốt CPU. Xem khung tự thân (self) để biết lệnh nào thật sự đốt.
+- Trong container, JVM hiện đại tự đọc giới hạn CPU của cgroup, nhưng nếu giới hạn đổi sau khi JVM khởi động thì số liệu phần trăm sẽ gây hiểu lầm.
+
+### Ví dụ đời thực
+10:00 deploy tính năng xác thực mã giảm giá mới. CPU mỗi pod từ 30% lên 92% của giới hạn 2 core, p99 từ 210ms lên 1500ms, traffic giữ 1.200 request/giây. 2 phút đầu xác nhận không throttling và số request không đổi. Thread dump cho thấy toàn bộ luồng RUNNABLE trong hàm kiểm tra định dạng mã giảm giá. Ghi JFR 60 giây: khung tự thân lớn nhất là Matcher.find chiếm 61% mẫu, nằm ngay dưới hàm validatePromoCode. async-profiler xác nhận: flame graph cpu cho núi cao ở Matcher.find, alloc ở mức bình thường. Nguyên nhân: biểu diễn chính quy ^([A-Z0-9]+[-]?)+$ được dùng để kiểm tra mã, nhưng một mã như "AAAAAAAAAAAAA!" (13 chữ A và ký tự ! ở cuối) khiến matcher thử hàng triệu đường kết hợp trước khi từ chối. Xử lý: tắt feature flag trong 3 phút, CPU về 32%, p99 về 220ms. Bản sửa sau: viết lại biểu diễn thành ^[A-Z0-9]+(?:-[A-Z0-9]+)*$ không có nhóm sở hữu chồng chéo, thêm kiểm tra độ dài đầu vào tối đa 50 ký tự trước khi matcher.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi CPU tăng ngay sau deploy mà traffic không đổi, tôi coi bằng chứng là thứ mất đi nhanh nhất vì rollback sẽ xóa trạng thái lỗi. Tôi dành vài phút đầu để loại trừ các nguyên nhân không phải code: traffic có thật sự đứng yên không, pod có bị bóp bởi giới hạn CPU của container không. Sau đó tôi chụp JFR trong sáu mươi giây bằng jcmd với cấu hình profile, rồi mở bằng JDK Mission Control để tìm khung ngăn xếp chiếm phần lớn số mẫu. Nếu thấy khung Matcher.find hoặc Pattern.matches chiếm phần lớn, tôi kiểm tra biểu diễn chính quy vừa deploy để xem có nhóm lồng nhau dễ bị suy suy không. Tôi dùng async-profiler để xác nhận: nếu chỉ cpu phồng mà alloc bình thường, đây là đốt CPU từ biểu diễn chính quy chứ không phải GC. Quyết định cuối bám vào thời hạn: nếu bằng chứng rõ thì tắt tính năng hoặc viết lại biểu diễn, nếu chưa rõ mà mục tiêu dịch vụ đang vi phạm thì rollback và phân tích bản ghi đã chụp trên môi trường thử."
+
+> Senior tip: ba chữ ký trên flame graph giúp phân biệt nhanh: đốt CPU thật thì cpu và wall cùng phồng vào cùng một hàm, chờ khóa thì wall phồng mà cpu bình thường, cấp phát thừa thì alloc graph phồng trước khi GC log xấu đi. Phân biệt đúng ba chữ ký này giúp quyết định sửa trong vài phút thay vì rollback mù quáng rồi đoán lại từ đầu.`,
+  follow: [
+    'Biểu diễn chính quy không bị suy suy nhưng CPU vẫn cao: bạn kiểm tra điều gì tiếp theo để phân biệt vòng lặp nghiệp vụ với chờ khóa?',
+    'async-profiler không chạy được trong container vì thiếu quyền perf: bạn chuyển sang công cụ nào và đánh đổi điều gì?',
+    'Làm sao triển khai chụp JFR nền định kỳ để lần deploy sau có bản ghi trước-sau để so sánh?'
+  ],
+  tags: ['CPU', 'JFR', 'async-profiler', 'regex', 'ReDoS', 'troubleshooting']
+},
+{
+  id: 'scenario-257',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Đối tác báo nhận cùng một webhook thanh toán 3 lần cách nhau vài giây, tất cả đều nhận HTTP 200. Hệ thống gửi chỉ gọi một lần (mã sự kiện ổn định, không retry trong code), nhưng log phía đối tác thấy 3 bản ghi identic. Bạn điều tra và sửa từ phía bạn thế nào?',
+  a: `**Tóm tắt:** Ba bản ghi identic cùng mã sự kiện, cùng payload, cách nhau vài giây, tất cả nhận 200 phía đối tác, là dấu vết của trung gian (load balancer hoặc API gateway) thử lại HTTP POST sau khi hết thời gian chờ, mặc dù phía gửi chỉ gọi một lần. Điều tra từ log tải về cả hai bên, xác nhận phía gửi chỉ có một bản ghi gửi, rồi sửa bằng cách cấu hình trung gian không thử lại các yêu cầu POST không idempotent, đồng thời phía nhận trả 200 ngay sau khi đã lưu bền sự kiện và xử lý ngầm.
+
+### Giải thích thuật ngữ ngay tại chỗ
+- **Idempotent**: việc thực hiện nhiều lần cùng một yêu cầu có kết quả giống như thực hiện một lần. GET là idempotent, POST thường không.
+- **Load balancer / API gateway**: thành phần nằm trước các pod, nhận yêu cầu từ đối tác và chuyển tiếp. Nó có thể tự động thử lại yêu cầu nếu không nhận phản hồi trong khoảng thời gian chờ, ngay cả khi pod đã xử lý xong nhưng phản hồi bị mất trên đường về.
+- **At-least-once**: cách gửi bảo đảm gửi ít nhất một lần, chấp nhận có thể gửi trùng. Qua HTTP không tồn tại bảo đảm gửi đúng một lần vì tin nhắn xác nhận của đối tác có thể bị mất trên đường về.
+
+### Điều tra: xác nhận trung gian là nguồn gây ra trùng
+Bắt đầu từ log cả hai bên:
+1. Phía gửi: chỉ có một bản ghi gửi webhook lúc 15:00:05, mã sự kiện EVT-123, payload thanh toán đơn hàng #9999. Không có retry trong code gửi.
+2. Phía đối tác: có 3 bản ghi cùng mã sự kiện EVT-123, cùng payload, lúc 15:00:05, 15:00:07, 15:00:09, tất cả nhận 200.
+3. Log trung gian: thấy yêu cầu đầu tiên được chuyển tiếp đến pod, pod trả 200 nhưng phản hồi bị mất trên đường về do mạng gián đoạn, trung gian không nhận được phản hồi trong 3 giây (timeout mặc định) nên thử lại hai lần nữa, mỗi lần pod đều trả 200 và xử lý lại.
+
+Kết luận: mã sự kiện ổn định, phía gửi không retry, nhưng trung gian tạo ra 2 lần gửi dư vì phản hồi bị mất. Đối tác nhận 3 lần cùng mã sự kiện, nếu đối tác không lọc trùng theo mã sự kiện thì sẽ xử lý thanh toán 3 lần.
+
+### Sửa: cấu hình trung gian và phía nhận
+1. **Trung gian không thử lại POST**: tắt tính năng retry đối với yêu cầu POST trên route webhook, vì POST không idempotent. Chỉ cho phép retry GET hoặc các yêu cầu đã đánh dấu idempotent.
+2. **Phía nhận trả 200 ngay sau khi lưu bền**: controller webhook ghi sự kiện vào bảng đã xử lý (kèm mã sự kiện) và trả 200 ngay lập tức, sau đó xử lý nghiệp vụ ngầm. Như vậy nếu phản hồi bị mất, trung gian không retry (theo điểm 1) và đối tác không nhận bản ghi dư.
+3. **Đối tác lọc trùng theo mã sự kiện**: đối tác lưu các mã sự kiện đã xử lý, nếu nhận lại mã cũ thì trả 200 mà không xử lý. Đây là lớp phòng cuối cùng.
+
+~~~seq
+title: Trung gian thử lại webhook sau khi mất phản hồi
+actors: Partner | LB | Pod | DB
+Partner -> LB: Gửi webhook mã EVT-123
+LB -> Pod: Chuyển tiếp POST
+Pod -> DB: Lưu sự kiện EVT-123
+Pod --> LB: Phản hồi 200 (mất trên đường)
+LB -> Pod: Thử lại POST (timeout 3 giây)
+Pod -> DB: Phát hiện EVT-123 đã có, bỏ qua
+Pod --> LB: Phản hồi 200
+~~~
+
+### Trade-off và pitfall
+| Cách sửa | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Tắt retry POST trên LB | Ngăn gửi dư từ trung gian | Yêu cầu pod xử lý nhanh, không thể chờ xử lý nặng trước khi trả 200 |
+| Trả 200 ngay sau lưu bền, xử lý ngầm | Giảm thất bại do phản hồi chậm | Cần cơ chế xử lý lại nếu nghiệp vụ ngầm thất bại |
+| Đối tác lọc trùng theo mã sự kiện | Lớp phòng cuối cùng, hoạt động cả khi LB vẫn retry | Phụ thuộc đối tác triển khai đúng |
+
+- Pitfall: bật retry lại POST sau khi sửa để "đảm bảo gửi thành công" sẽ tạo lại vấn đề ban đầu. POST không idempotent, không nên retry tự động.
+- Pitfall: chỉ sửa phía gửi (thêm mã sự kiện ổn định) không đủ, vì vấn đề nằm ở trung gian không phải phía gửi.
+- Pitfall: để pod xử lý nghiệp vụ nặng trước khi trả 200 làm tăng thời gian phản hồi, tăng khả năng LB timeout và retry.
+
+### Ví dụ đời thực
+Đối tác ví điện tử báo trong 2 ngày có 2.140 webhook thanh toán bị ghi nhận 3 lần, mỗi lần cách nhau 2-3 giây, tất cả mã sự kiện ổn định. Log trung gian cho thấy 1.892 trong số đó có phản hồi đầu tiên bị mất do packet loss trên đường pod về LB, sau đó LB retry 2 lần. Tải trung gian tăng gấp 3, xử lý thanh toán bị trùng gây đối soát khó khăn. Sau khi tắt retry POST trên LB và cấu hình pod trả 200 ngay khi lưu sự kiện vào bảng đã xử lý, số lượng webhook trùng về 0 trong 7 ngày tiếp theo, tải trung gian giảm 62%, và đối tác không cần thay đổi bộ lọc trùng phía mình.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi đối tác báo nhận ba lần cùng một webhook thanh toán mà phía gửi chỉ gọi một lần với mã sự kiện ổn định, tôi thấy dấu vết của trung gian retry: load balancer hoặc API gateway thử lại POST sau khi hết thời gian chờ vì phản hồi bị mất trên đường về, mặc dù pod đã xử lý xong và trả 200. Cách sửa là ba lớp: thứ nhất, cấu hình trung gian không thử lại yêu cầu POST vì POST không idempotent; thứ hai, phía nhận trả 200 ngay sau khi đã lưu bền sự kiện vào bảng đã xử lý kèm mã sự kiện, xử lý nghiệp vụ ngầm sau đó; thứ ba, yêu cầu đối tác lọc trùng theo mã sự kiện làm lớp phòng cuối cùng. Tôi cũng kiểm tra log cả hai bên để xác nhận phía gửi chỉ có một bản ghi, loại trừ lỗi từ phía gửi trước khi kết luận là lỗi trung gian."
+
+> Senior tip: mã sự kiện ổn định chỉ giải quyết được nửa bài toán. Nửa kia là đảm bảo trung gian không tự ý retry các yêu cầu POST không idempotent, và phía nhận trả 200 ngay sau khi đã lưu bền thay vì chờ xử lý xong mới trả lời. Ba lớp này — mã ổn định, LB không retry POST, trả 200 sớm — là cách ngăn chặn webhook trùng từ gốc.`,
+  follow: [
+    'Nếu đối tác không thể thay đổi bộ lọc trùng phía mình, bạn làm gì để ngăn chặn xử lý trùng hoàn toàn từ phía gửi?',
+    'Pod xử lý webhook chậm (5 giây) trong khi LB timeout chỉ 3 giây: bạn làm gì để tránh LB retry trước khi pod kết thúc?',
+    'Sau khi tắt retry POST, số lượng webhook trùng giảm nhưng không về 0: nguyên nhân có thể là gì tiếp theo?'
+  ],
+  tags: ['webhook', 'load-balancer', 'retry', 'idempotent', 'incident']
+},
+{
+  id: 'scenario-258',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Bảng {{orders}} production 50 triệu dòng bị chạy nhầm lệnh {{DELETE FROM orders WHERE tenant_id = 123}} lúc 15:00, nhưng điều kiện {{WHERE}} bị bỏ qua do collation khác nhau giữa cột và tham số, xoá trắng toàn bảng. WAL archiving bật nhưng {{archive_command}} lỗi 2 giờ trước đó khiến WAL thiếu đoạn 13:00–15:00. Base backup cuối cùng lúc 02:00. Bạn khôi phục dữ liệu như thế nào và giao tiếp với các bên liên quan trong lúc khôi phục 4 tiếng?',
+  a: `**Tóm tắt:** Khi WAL thiếu đoạn (gap) do {{archive_command}} lỗi, PITR thuần túy không khôi phục được toàn bộ dữ liệu mất. Chiến lược: (1) Khôi phục base backup 02:00 + WAL có sẵn (02:00–13:00) lên instance mới {{recovery-target-time='2026-06-15 13:00:00'}}; (2) Dùng logical replication ({{pg_logical}} hoặc {{pglogical}}) từ read replica còn sống (chưa bị ảnh hưởng bởi DELETE) để replay các thay đổi 13:00–15:00 vào instance mới; (3) Kiểm tra tính toàn vẹn (count, checksum, khóa ngoại) rồi {{pg_basebackup}} instance mới lên primary; (4) Giao tiếp: mỗi 30 phút một bản cập nhật cho quản lý, trang trạng thái công khai cho khách hàng, ghi nhận RPO thực tế 2 tiếng, RTO 4 tiếng.
+
+### Tại sao PITR thuần túy thất bại
+PITR (Point-in-Time Recovery) cần chuỗi WAL liên tục từ base backup đến thời điểm mục tiêu. {{archive_command}} lỗi (thường do đường truyền S3 bị ngắt, quyền ghi, hoặc đĩa đầy) làm {{pg_wal}} không được đẩy lên kho lưu trữ. Khi khôi phục, PostgreSQL báo {{requested WAL segment ... has already been removed}} và dừng ở LSN cuối cùng có sẵn — ở đây là 13:00. Dữ liệu từ 13:00–15:00 (khoảng 2 tiếng, 1.2 triệu đơn hàng mới) sẽ mất nếu chỉ dùng PITR.
+
+### Chiến lược khôi phục lai (PITR + Logical Replication)
+1. **Tạo instance khôi phục**: {{pg_basebackup -h primary -D /var/lib/pgsql/recovery -P -R --wal-method=stream}} từ primary hiện tại (đã bị DELETE) — chỉ lấy data directory, không cần WAL vì sẽ tự replay.
+2. **Cấu hình recovery.signal**: {{recovery_target_time = '2026-06-15 13:00:00'}}, {{restore_command = 'cp /mnt/wal_archive/%f %p'}}, {{recovery_target_action = 'promote'}}. Khởi động PostgreSQL, nó sẽ replay WAL từ 02:00 đến 13:00 rồi promote thành primary độc lập.
+3. **Logical replication từ read replica**: Read replica (async replica) vẫn giữ toàn bộ dữ liệu đến 15:00 vì DELETE chỉ chạy trên primary và replica chưa kịp apply (hoặc replica bị delay cấu hình {{max_standby_streaming_delay}}). Trên instance khôi phục: {{CREATE SUBSCRIPTION ... CONNECTION 'host=replica ...' PUBLICATION all_tables;}}. Điều này kéo các thay đổi 13:00–15:00 từ replica vào instance khôi phục.
+4. **Đồng bộ và kiểm tra**: Chờ {{subscription}} catch up ({{pg_stat_subscription}}), so sánh {{pg_class.reltuples}} và {{pg_checksum}} với read replica. Chạy {{ANALYZE}}.
+5. **Failover ngược**: Dừng primary cũ, {{pg_basebackup}} instance khôi phục lên thư mục data của primary cũ, khởi động lại. Cập nhật DNS/haproxy.
+
+~~~bash
+# 1. Khôi phục base backup + WAL đến 13:00
+pg_basebackup -h primary -D /recovery -P -R --wal-method=stream
+cat > /recovery/recovery.signal <<'EOF'
+recovery_target_time = '2026-06-15 13:00:00'
+restore_command = 'cp /mnt/wal_archive/%f %p'
+recovery_target_action = 'promote'
+EOF
+# 2. Trên instance khôi phục sau khi promote:
+CREATE PUBLICATION all_tables FOR ALL TABLES;
+CREATE SUBSCRIPTION fill_gap CONNECTION 'host=replica port=5432 dbname=prod' PUBLICATION all_tables;
+# 3. Theo dõi
+watch -n 5 "psql -c \"SELECT pid, status, received_lsn, latest_end_lsn FROM pg_stat_subscription;\""
+~~~
+
+### Giao tiếp trong lúc khôi phục (Communication Plan)
+| Thời điểm | Đối tượng | Nội dung | Kênh |
+| 15:15 | Incident Commander, CTO | Xác nhận sự cố, RPO 2h, RTO ước tính 4h, chiến lược PITR + logical replication | Slack #incident, gọi điện |
+| 15:30 | Quản lý sản phẩm, CS | Trang trạng thái công khai: "Đang khôi phục dữ liệu đơn hàng 13:00–15:00, đơn hàng mới sau 15:00 vẫn được xử lý bình thường" | Statuspage.io, email |
+| 16:00 | Khách hàng lớn (key accounts) | Email chủ động: đơn hàng 13:00–15:00 đang được khôi phục, dự kiến xong 17:00, bồi thường nếu có SLA | Email, điện thoại |
+| 16:30 | Kiểm toán, tuân thủ | Ghi nhận sự cố, RPO thực tế, bằng chứng WAL gap do archive_command, kế hoạch ngăn tái diễn | Confluence, ticket Jira |
+| 17:00 | Toàn bộ | Thông báo hoàn tất, liên kết báo cáo sự cố, cam kết cải tiến | Slack, email, statuspage |
+
+### Trade-off và pitfall
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| PITR thuần túy | Đơn giản, chuẩn PostgreSQL | Thất bại khi WAL gap, mất dữ liệu 13:00–15:00 |
+| PITR + Logical replication từ replica | Khôi phục gần như đầy đủ, không cần dump/restore lớn | Cần replica còn sống và không bị DELETE; conflict nếu primary và replica cùng ghi (primary đang down nên an toàn) |
+| pg_dump/pg_restore song song | Kiểm soát được bảng nào, dễ lọc | Chậm trên 50M dòng, cần downtime dài |
+
+- Pitfall: logical replication không replicate {{TRUNCATE}}, {{DDL}}, sequence. Nếu có DDL trong 13:00–15:00 phải apply thủ công.
+- Pitfall: {{archive_command}} thất bại im lặng — phải có cảnh báo {{pg_stat_archiver.failed_count > 0}} và alert qua Prometheus.
+- Pitfall: read replica có {{hot_standby_feedback = on}} ngăn primary xóa WAL còn cần, nhưng nếu replica lag quá lớn thì primary vẫn xóa WAL -> gap. Cấu hình {{wal_keep_size}} đủ lớn (ví dụ 50GB).
+
+### Ví dụ đời thực
+Ngân hàng số: {{DELETE FROM orders WHERE tenant_id = 123}} lúc 15:00 xoá trắng 48 triệu đơn do collation {{utf8}} vs {{C}} gây {{WHERE}} không khớp. {{archive_command}} upload S3 lỗi từ 13:00 do IAM policy thay đổi, WAL gap 2 tiếng. Read replica lag 5 phút ({{max_standby_streaming_delay = 5min}}) nên chưa apply DELETE. Khôi phục: base backup 02:00 + WAL đến 13:00 (45 phút), logical replication từ replica kéo 1.2 triệu đơn 13:00–15:00 (35 phút), kiểm tra 20 phút, failover ngược 15 phút. Tổng RTO 3 tiếng 55 phút. Giao tiếp theo plan 30 phút/lần, khách hàng lớn được gọi trực tiếp. Sau sự cố: bật {{pgBackRest}} thay {{archive_command}} thủ công, alert {{archiver_failed_count}}, {{wal_keep_size = 100GB}}, test khôi phục hàng tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi DELETE xoá trắng bảng và WAL có gap do archive_command lỗi, PITR thuần túy không đủ. Tôi khôi phục base backup 02:00 cộng WAL có sẵn đến 13:00 lên instance mới, sau đó dùng logical replication từ read replica (vẫn còn dữ liệu 13:00–15:00 vì replica lag 5 phút) để lấp đầy khoảng trống. Tổng RTO 4 tiếng. Giao tiếp: mỗi 30 phút cập nhật cho quản lý và status page công khai, gọi trực tiếp khách hàng lớn, ghi nhận sự cố cho kiểm toán. Pitfall quan trọng: archive_command thất bại im lặng — phải alert archiver_failed_count và dùng pgBackRest thay script thủ công. Wal_keep_size phải đủ lớn để bảo vệ replica lag."
+
+> Senior tip: WAL gap là "kẻ giết người thầm lặng" của PITR. Tôi luôn đặt alert archiver_failed_count > 0, wal_keep_size đủ cho replica lag tối đa, và test khôi phục hàng tháng trên staging. Nếu không test, ngày sự cố bạn sẽ phát hiện WAL gap khi đã muộn.
+
+`,
+  follow: [
+    'Logical replication conflict xảy ra khi primary và replica cùng ghi: xử lý sao khi failover ngược?',
+    'Khi nào nên chọn pgBackRest thay archive_command thủ công, và cách migrate an toàn?',
+    'RPO 2 tiếng vượt SLA 1 tiếng: bạn trình bày với ban giám đốc và kế hoạch cải tiến như thế nào?'
+  ],
+  tags: ['PITR', 'WAL-gap', 'logical-replication', 'archive-command', 'disaster-recovery', 'communication']
+},
+{
+  id: 'scenario-259',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy 10:00, CPU mọi pod nhảy từ 30% lên 95%, p99 từ 180ms lên 1.8s, throughput giảm 40%. JFR recording cho thấy top hot method là {{ch.qos.logback.classic.pattern.MessageConverter.convert}} (45% CPU), async-profiler flame graph xác nhận stack: {{Logger.info -> MessageConverter.convert -> FormattingTuple.getMessage -> StringBuilder.append}} lặp lại. Tính năng mới log JSON payload lớn ở INFO level với pattern tùy biến. Bạn điều tra bằng JFR/async-profiler và sửa thế nào?',
+  a: `**Tóm tắt:** CPU spike sau deploy không phải do thuật toán hay query, mà do **log formatting quá tải** ở INFO level. Tính năng mới ghi log JSON payload lớn (trung bình 8 KB) với pattern tùy biến làm Logback phải parse và escape chuỗi JSON cho mỗi dòng log, StringBuilder.append lặp lại ngốn CPU. JFR ({{jcmd PID JFR.start}}) và async-profiler ({{./profiler.sh -d 60 -f flamegraph.html -e cpu}}) chỉ ra ngay hot path. Sửa: dùng structured logging (Logstash encoder) ghi JSON trực tiếp, không dùng pattern xử lý chuỗi; hoặc lazy logging {{if (logger.isInfoEnabled()) logger.info(json)}} để tránh format khi log level cao hơn INFO.
+
+### Khái niệm: JFR và async-profiler là gì
+- **JFR (Java Flight Recorder)**: công cụ profiling tích hợp trong JDK (từ JDK 11), ghi sự kiện CPU, allocation, lock, GC, class load... với overhead thấp (< 1%). Lệnh: {{jcmd <pid> JFR.start name=profiling settings=profile duration=60s filename=recording.jfr}}.
+- **async-profiler**: profiler sampling thấp overhead, dùng Linux perf_events, hỗ trợ CPU, allocation, lock, wall-clock. Tạo flame graph HTML: {{./profiler.sh -d 60 -f flamegraph.html -e cpu}}. Flame graph: chiều ngang = % CPU, chiều dọc = call stack. "Biến thể" (top of stack rộng) là nơi CPU bị tiêu thụ nhiều nhất.
+
+### Điều tra từng bước
+1. **Chụp JFR 60 giây**: {{jcmd 12345 JFR.start name=cpu_spike settings=profile duration=60s filename=/tmp/cpu.jfr}}. Mở bằng {{jfr print --events "jdk.CPUSample" /tmp/cpu.jfr | head -50}}. Top method: {{ch.qos.logback.classic.pattern.MessageConverter.convert}}.
+2. **Chụp async-profiler flame graph**: {{./profiler.sh -p 12345 -d 60 -f /tmp/flame.html -e cpu}}. Mở file HTML, tìm "MessageConverter" — thấy stack rộng: {{Logger.info -> MessageConverter.convert -> FormattingTuple.getMessage -> StringBuilder.append}} chiếm 45% chiều ngang.
+3. **Đọc code thay đổi**: commit mới thêm {{logback.xml}} pattern. Xem chi tiết pattern trong code block dưới. Tính năng mới log {{orderJson}} (8 KB) ở INFO. Mỗi lần log, Logback chạy regex replace trên 8 KB chuỗi, tạo hàng trăm ngàn object {{StringBuilder}}/{{String}} ngắn đời, GC young liên tục, CPU 95%.
+4. **Xác minh**: tạm thời đổi log level package tính năng mới thành WARN, redeploy canary 1 pod — CPU về 32%, p99 210ms.
+
+### Pattern gây ra vấn đề
+~~~xml
+<pattern>%d %replace(%msg){'\"', '\\\"'} %n</pattern>
+~~~
+Giải thích: pattern này dùng {%replace} để escape dấu ngoặc kép trong JSON payload. Với payload 8 KB, regex engine scan toàn bộ chuỗi, mỗi lần tìm thấy dấu ngoặc kép tạo chuỗi mới — rất tốn CPU và allocation.
+
+### Cơ chế: tại sao pattern logging tốn CPU
+~~~text
+Pattern {%replace(%msg){...}} đối với payload 8 KB:
+(1) {%msg} gọi {{toString()}} trên object, tạo chuỗi 8 KB
+(2) regex engine scan 8 KB tìm {{"}}, mỗi lần tìm thấy tạo chuỗi mới (escape)
+(3) kết quả trả về {{FormattingTuple}}, Logback append vào {{StringBuilder}} của {{OutputStreamAppender}}
+500 request/giây × 8 KB × 2 lần replace = 8 MB/giây allocation, young GC 3 lần/giây, CPU ngoài heap (regex) + GC = 95%
+~~~
+
+### Sửa: Structured Logging + Lazy Logging
+1. **Structured logging (Logstash encoder)**: ghi JSON trực tiếp, không pattern xử lý chuỗi.
+~~~xml
+<appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
+  <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+    <includeMdcKeyName>traceId</includeMdcKeyName>
+  </encoder>
+</appender>
+~~~
+Java: {{logger.info("Order created", kv("order", orderDto));}} — encoder serialize object thành JSON, không regex replace.
+
+2. **Lazy logging**: chỉ format khi log level cho phép.
+~~~java
+// Thay vì logger.info("Order: " + order.toJson()) -- luôn format
+logger.info(() -> "Order: " + order.toJson()); // Supplier: chỉ chạy khi INFO enabled
+~~~
+
+3. **Kết hợp**: dùng Logstash encoder cho JSON structured, lazy logging cho message phức tạp, đặt log level production = INFO (không DEBUG).
+
+### Trade-off
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Logstash encoder | JSON chuẩn, không regex, field-based search | Thêm dependency, serialization overhead nhỏ |
+| Lazy logging (Supplier) | Zero-cost khi log level cao hơn | Code hơi verbose, không hoạt động với pattern phức tạp |
+| Tắt pattern replace, log raw JSON | Nhanh nhất | Khó đọc trên console, không escape tự động |
+
+### Pitfall
+- {{logger.info("Order: " + order.toJson())}} **luôn** chạy {{toString()}} dù log level là WARN — đây là lỗi phổ biến nhất.
+- Structured logging với object lớn (object graph sâu) có thể gây StackOverflowError khi serialize — cần {{@JsonIgnore}} hoặc custom serializer.
+- JFR settings=profile ghi nhiều sự kiện, file lớn — dùng settings=default cho production liên tục, settings=profile chỉ khi điều tra.
+- async-profiler cần {{CAP_PERF}} hoặc {{--perf-event-paranoid=1}} — container thường thiếu, dùng {{--all-user}} fallback.
+
+### Ví dụ đời thực
+E-commerce: tính năng "đơn hàng lớn" log payload 8 KB ở INFO với pattern replace escape quote. Deploy 10:00, CPU 30%→95%, p99 180ms→1.8s, throughput -40%. JFR 60s: top {{MessageConverter.convert}} 45% CPU. async-profiler flame graph: stack rộng ở {{StringBuilder.append}} trong {{FormattingTuple.getMessage}}. Canary 1 pod đổi log level WARN: CPU 32%. Sửa: bỏ pattern replace, dùng Logstash encoder + lazy logging. CPU 31%, p99 190ms, throughput bình thường. Chi phí: thêm dependency {{logstash-logback-encoder}}, 2 giờ refactor logging.
+
+### Trả lời mẫu khi phỏng vấn
+"CPU spike sau deploy, tôi chụp JFR 60 giây và async-profiler flame graph. JFR cho thấy top hot method là Logback MessageConverter.convert, flame graph xác nhận stack Logger.info -> MessageConverter.convert -> StringBuilder.append chiếm 45% CPU. Nguyên nhân: tính năng mới log JSON 8 KB ở INFO với pattern replace escape quote, mỗi lần log tạo 80 MB allocation/giây và regex scan chuỗi lớn. Tôi canary 1 pod đổi log level WARN để xác minh CPU giảm, sau đó sửa bằng Logstash encoder (structured JSON) kết hợp lazy logging (Supplier) để tránh format khi không cần. CPU từ 95% về 31%, p99 từ 1.8s về 190ms. Bài học: không bao giờ dùng pattern phức tạp hoặc string concatenation trong logging production; luôn dùng structured logging và lazy evaluation."
+
+> Senior tip: tôi luôn đặt rule SonarQube/Checkstyle cấm string concatenation trong logger.info/warn/error, bắt buộc dùng Supplier hoặc structured logging. Một pattern log xấu một lần có thể tốn hàng trăm nghìn USD chi phí cloud và làm sập SLA.
+
+`,
+  follow: [
+    'JFR settings=profile vs settings=default: khác nhau ở đâu, khi nào dùng cái nào?',
+    'async-profiler không chạy được trong container distroless (không có perf): bạn dùng công cụ gì thay thế?',
+    'Logback async appender giúp gì cho CPU, và trade-off là gì nếu pod crash trước khi flush?'
+  ],
+  tags: ['CPU', 'JFR', 'async-profiler', 'Logback', 'structured-logging', 'lazy-logging', 'flame-graph']
+},
+{
+  id: 'scenario-260',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Đối tác báo nhận webhook thanh toán cùng một {{event_id}} 3 lần: 15:00:05, 15:00:07, 15:00:09. Log phía gửi chỉ có 1 lần publish lên Kafka topic {{payment-events}} lúc 15:00:05. Consumer group {{payment-webhook}} (3 instance, 12 partition) xử lý: xử lý mỗi message trung bình 8 giây (gọi scoring service), {{max.poll.interval.ms}} mặc định 5 phút, {{max.poll.records}} = 500. Consumer log cho thấy 2 lần rebalance lúc 15:00:06 và 15:00:08. Bạn tìm nguyên nhân gốc và sửa cấu hình consumer thế nào?',
+  a: `**Tóm tắt:** Webhook trùng 3 lần do **consumer rebalance** giữa chừng xử lý batch. {{max.poll.records}} = 500, mỗi record mất 8 giây → batch 500 record cần 4000 giây (66 phút) >> {{max.poll.interval.ms}} 5 phút. Consumer bị coi là dead, rời group, trigger rebalance. Partition bị gán cho instance khác, instance mới poll lại từ offset đã commit (chưa commit vì batch chưa xong) → xử lý lại toàn bộ batch. Cứ 2 phút rebalance một lần, webhook bị gửi lại. Sửa: giảm {{max.poll.records}} xuống 20, tăng {{max.poll.interval.ms}} lên 15 phút, bật {{CooperativeStickyAssignor}}, và quan trọng: **commit offset sau MỖI record** (không chờ hết batch) hoặc dùng {{AckMode.RECORD}}.
+
+### Cơ chế rebalance gây duplicate
+1. Consumer poll batch 500 record (offset 10000–10499).
+2. Xử lý record 10000: gọi scoring service 8 giây.
+3. ... xử lý đến record 10037 (5 phút trôi qua).
+4. Coordinator phát hiện consumer không {{poll()}} trong 5 phút → đánh dấu dead,.trigger rebalance.
+5. Partition revoked, gán cho instance khác.
+6. Consumer mới {{poll()}}, resume từ offset **đã commit cuối cùng** (offset 10000, vì batch chưa xong nên chưa commit).
+7. Xử lý lại record 10000–10499 → webhook trùng.
+8. Cứ 5 phút rebalance một lần → 3 lần gửi webhook trong 10 phút.
+
+### Điều tra: xác nhận rebalance là nguyên nhân
+1. **Consumer log**: tìm {{Revoking previously assigned partitions}}, {{Joining group}}, {{SyncGroup}} lúc 15:00:06 và 15:00:08 — khớp với thời điểm webhook trùng.
+2. **Metric**: {{consumer-rebalance-rate-per-hour}} tăng vọt, {{consumer-poll-latency-avg}} cao.
+3. **Tính toán**: {{max.poll.records}} 500 × 8 giây = 4000 giây >> 300 giây ({{max.poll.interval.ms}}). Không bao giờ kịp commit.
+4. **Offset commit behavior**: default {{enable.auto.commit=true}}, {{auto.commit.interval.ms=5000}}. Nhưng auto commit chỉ commit offset của record **đã được poll()**, không phải record đã xử lý. Với batch lớn, offset commit "chạy trước" xử lý.
+
+### Sửa cấu hình consumer
+| Tham số | Giá trị cũ | Giá trị mới | Lý do |
+|---|---|---|---|
+| {{max.poll.records}} | 500 | 20 | Batch nhỏ, xử lý xong trong {{max.poll.interval.ms}} |
+| {{max.poll.interval.ms}} | 300000 (5 phút) | 900000 (15 phút) | Cho phép xử lý batch 20 record × 8 giây = 160 giây < 15 phút |
+| {{partition.assignment.strategy}} | RangeAssignor | CooperativeStickyAssignor | Giảm rebalance impact, giữ partition ổn định |
+| {{enable.auto.commit}} | true | false | Tự commit offset SAU KHI xử lý xong từng record |
+| {{AckMode}} (Spring Kafka) | BATCH | RECORD | Commit offset từng record, không chờ hết batch |
+
+~~~java
+@Configuration
+public class KafkaConsumerConfig {
+  @Bean
+  public ConsumerFactory<String, PaymentEvent> consumerFactory() {
+    Map<String, Object> props = new HashMap<>();
+    props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 20);
+    props.put(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, 900000);
+    props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
+        List.of(CooperativeStickyAssignor.class.getName()));
+    props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+    return new DefaultKafkaConsumerFactory<>(props);
+  }
+
+  @Bean
+  public ConcurrentKafkaListenerContainerFactory<String, PaymentEvent> kafkaListenerContainerFactory(
+          ConsumerFactory<String, PaymentEvent> cf) {
+    var factory = new ConcurrentKafkaListenerContainerFactory<String, PaymentEvent>();
+    factory.setConsumerFactory(cf);
+    factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.RECORD);
+    factory.getContainerProperties().setAckOnError(false);
+    // Idempotent processing: kiểm tra event_id đã xử lý chưa
+    factory.getContainerProperties().setRecordInterceptor(record -> {
+      if (processedEventRepo.existsById(record.value().getEventId())) {
+        return null; // bỏ qua record trùng
+      }
+      return record;
+    });
+    return factory;
+  }
+}
+~~~
+
+### Idempotency: lớp phòng cuối cùng
+Dù cấu hình consumer đúng, vẫn **bắt buộc** idempotent processing ở tầng nghiệp vụ: lưu {{event_id}} vào bảng {{processed_events}} với unique constraint, {{INSERT ... ON CONFLICT DO NOTHING}}. Nếu insert thành công (row count = 1) → xử lý webhook; nếu conflict → bỏ qua, trả 200. Điều này bảo vệ khỏi mọi duplicate từ bất kỳ nguồn nào (rebalance, retry, partner LB, bug code).
+
+### Trade-off
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Giảm max.poll.records + tăng max.poll.interval.ms | Đơn giản, không đổi code nghiệp vụ | Throughput giảm nhẹ do poll nhiều hơn |
+| AckMode.RECORD + manual commit | Commit offset chính xác sau mỗi record | Overhead commit offset tăng, cần idempotent processing |
+| CooperativeStickyAssignor | Giảm rebalance, giữ partition ổn định | Yêu cầu Kafka 2.4+, consumer hỗ trợ |
+
+### Pitfall
+- Chỉ tăng {{max.poll.interval.ms}} mà không giảm {{max.poll.records}}: batch vẫn lớn, commit offset vẫn "chạy trước" xử lý, rebalance vẫn xảy ra.
+- {{enable.auto.commit=true}} với batch lớn: offset commit sau 5 giây nhưng xử lý 4000 giây → offset commit "tiến trước" xử lý, rebalance vẫn làm mất tiến độ.
+- Không có idempotent processing: sửa consumer config không đủ, duplicate vẫn xảy ra khi có lỗi mạng, partner retry, v.v.
+
+### Ví dụ đời thực
+Hệ thống thanh toán: consumer {{payment-webhook}} 3 instance, {{max.poll.records=500}}, xử lý scoring 8 giây/record. Deploy tính năng mới làm scoring chậm từ 2 giây lên 8 giây. 15:00 consumer poll batch 500, 5 phút sau rebalance, partition chuyển instance, xử lý lại batch → webhook trùng 3 lần. Điều tra: consumer log rebalance 15:00:06, 15:00:08; metric rebalance-rate 12/h (bình thường 0.5/h). Sửa: {{max.poll.records=20}}, {{max.poll.interval.ms=15m}}, {{CooperativeStickyAssignor}}, {{AckMode.RECORD}}, idempotent check {{event_id}}. Sau sửa: rebalance-rate 0.2/h, webhook trùng 0 trong 30 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Đối tác nhận webhook trùng 3 lần, log gửi chỉ có 1 lần. Tôi xem consumer log và thấy 2 lần rebalance lúc 15:00:06 và 15:00:08 — đúng khoảng cách 2 phút, khớp với webhook trùng. Tính toán: max.poll.records 500 × 8 giây scoring = 4000 giây, vượt max.poll.interval.ms 5 phút. Consumer bị coi là dead, rebalance, partition chuyển instance, instance mới poll lại từ offset đã commit (chưa xử lý xong batch) → duplicate. Sửa: giảm max.poll.records xuống 20, tăng max.poll.interval.ms lên 15 phút, bật CooperativeStickyAssignor, tắt auto commit, bật AckMode.RECORD commit offset sau mỗi record, và thêm idempotent check event_id ở tầng nghiệp vụ. Sau sửa rebalance-rate từ 12/h về 0.2/h, webhook trùng 0."
+
+> Senior tip: max.poll.records và max.poll.interval.ms là "cặp đôi" phải cân bằng: processing time per batch = max.poll.records × time per record phải NHỎ HƠN max.poll.interval.ms. Tôi luôn đặt alert consumer-rebalance-rate-per-hour > 1/h để bắt sớm cấu hình sai trước khi duplicate xảy ra.
+
+`,
+  follow: [
+    'CooperativeStickyAssignor khác RangeAssignor ở đâu, khi nào KHÔNG nên dùng?',
+    'AckMode.RECORD overhead commit offset như thế nào, khi nào nên batch commit thay vì per-record?',
+    'Nếu scoring service p99 30 giây (có spike), bạn tính max.poll.interval.ms và max.poll.records ra sao?'
+  ],
+  tags: ['Kafka', 'consumer-rebalance', 'max-poll-records', 'max-poll-interval-ms', 'CooperativeStickyAssignor', 'AckMode', 'idempotent', 'webhook']
+},
 );
-
-
