@@ -14096,6 +14096,393 @@ Nếu event chỉ là thông báo hoặc phân tích (chấp nhận missing/dupl
     {"type": "doc", "title": "Kafka: sendOffsetsToTransaction", "url": "https://kafka.apache.org/30/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html"},
     {"type": "article", "title": "Transactional Outbox Pattern vs Chained Transaction Manager", "url": "https://www.confluent.io/blog/transactional-outbox-pattern-apache-kafka/"}
   ]
+},
+{
+  id: 'microservices-169',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Khi nào nên dùng message queue (Kafka/RabbitMQ) thay vì gọi REST đồng bộ giữa các service? So sánh theo coupling về thời gian, availability và dữ liệu.',
+  a: `**Tóm tắt:** **Đồng bộ (REST/gRPC)** hợp cho **query cần kết quả ngay** (latency thấp, dễ debug, flow ngắn); **Bất đồng bộ (message queue)** hợp cho **sự kiện, tác vụ phụ, fan-out** và khi muốn **giảm availability coupling** (downstream chết không kéo sập upstream). Với 10+ service, tôi giữ đồng bộ cho đường đọc ngắn, dùng queue cho phần còn lại.
+**Tóm tắt:** đồng bộ (REST/gRPC) hợp cho **query cần kết quả ngay** (latency thấp, dễ debug); bất đồng bộ (messaging) hợp cho **sự kiện và tác vụ phải sống sót khi phía kia đang chết**. Câu hỏi thật không phải "REST hay Kafka" mà là "ai cần biết kết quả ngay, ai chấp nhận chờ?". Với 20 service, tôi giữ đồng bộ cho đường đọc ngắn và dùng event cho phần còn lại để giảm availability coupling.
+
+### Hiểu nhanh
+Gọi điện thoại là giao tiếp đồng bộ: bạn phải chờ người kia nhấc máy, nếu họ bận thì bạn cũng bị kẹt. Gửi tin nhắn là bất đồng bộ: bạn gửi xong làm việc khác, người kia đọc khi rảnh. Muốn hỏi "còn hàng không?" để trả lời khách ngay thì gọi điện. Muốn báo "đơn đã giao" cho kế toán, kho, CSKH thì nhắn vào nhóm chung. Nếu cái gì cũng gọi điện cho 20 người, chỉ cần một người không nghe máy là cả việc bị treo.
+
+### Thuật ngữ
+- **Temporal coupling**: hai bên phải cùng đang chạy tại cùng thời điểm thì giao tiếp mới thành công.
+- **Availability coupling**: service A lỗi khi service B lỗi.
+- **Eventual consistency**: dữ liệu giữa các service sẽ khớp sau một khoảng thời gian, không khớp ngay lập tức.
+- **gRPC**: framework RPC dùng HTTP/2 và Protocol Buffers (định dạng nhị phân có schema).
+- **Protobuf field number**: số định danh field trong file .proto; dữ liệu nhị phân lưu theo số này chứ không theo tên.
+- **Idempotency**: xử lý cùng một message nhiều lần vẫn cho kết quả như một lần.
+- **202 Accepted**: HTTP status nghĩa là "đã nhận yêu cầu, sẽ xử lý sau".
+
+### Ba loại coupling
+| | Đồng bộ (REST/gRPC) | Bất đồng bộ (queue/topic) |
+|---|---|---|
+| **Time** | caller phải chờ, hai tiến trình chạy cùng lúc | hai bên lệch thời gian, broker làm bộ đệm chống spike |
+| **Availability** | B chết thì A lỗi theo | B chết, message vẫn nằm ở broker, B xử lý khi hồi phục |
+| **Data/format** | trả đúng schema bạn yêu cầu, contract chặt | chỉ chia sẻ event đã public, mỗi bên tự diễn giải |
+
+1. **Availability coupling là thứ nguy hiểm nhất**. Chuỗi gọi đồng bộ A→B→C→D có xác suất thành công bằng **tích** xác suất từng mắt xích. Vì sao: chỉ cần một mắt xích lỗi là cả request lỗi.
+2. **Time coupling** quyết định khả năng chịu spike: đồng bộ thì mọi tải dồn ngay vào downstream; bất đồng bộ thì broker giữ lại, consumer xử lý theo sức.
+3. **Data coupling**: REST trả đúng field bạn cần nên hai bên phải đồng bộ contract; event chỉ nói "điều gì đã xảy ra", subscriber tự thêm logic của mình.
+
+~~~text
+Mỗi service sẵn sàng 99,9%:
+  chuỗi đồng bộ 1 hop  : 99,9%
+  chuỗi đồng bộ 5 hop  : 0,999^5  ≈ 99,5%   (~3,6 giờ lỗi/tháng)
+  chuỗi đồng bộ 10 hop : 0,999^10 ≈ 99,0%   (~7,2 giờ lỗi/tháng)
+~~~
+
+### REST hay gRPC cho call đồng bộ
+- **REST/JSON**: dễ đọc, dễ test bằng curl, là chuẩn HTTP, hợp edge/public API.
+- **gRPC**: protobuf nhị phân, HTTP/2 multiplexing, payload nhỏ hơn đáng kể, codegen typed từ file {{.proto}}, hỗ trợ streaming; hợp service-to-service nội bộ. Hạn chế: browser không gọi trực tiếp được (cần gRPC-Web qua proxy như Envoy), khó debug bằng mắt, và đổi schema phải theo luật backward compatible của protobuf (không tái sử dụng field number, không đổi kiểu field).
+- Với Spring Boot 3 có starter cộng đồng ({{net.devh}} grpc-spring-boot-starter) và dự án chính thức **Spring gRPC**; trên Kubernetes thường dùng Envoy/Istio để load balance gRPC theo request (vì HTTP/2 giữ kết nối lâu, load balancer L4 sẽ dồn tải vào một pod).
+
+### Khi nào chọn bất đồng bộ
+1. **Tác vụ phụ** (gửi mail, ghi audit, invalidate cache): caller không cần kết quả.
+2. **Nghiệp vụ kéo dài** (xử lý đơn mất 30 giây): trả 202 Accepted + id để client poll trạng thái hoặc nhận webhook.
+3. **Nhiều consumer cùng quan tâm một sự kiện**, hoặc cần giữ event để replay.
+
+~~~flow
+title: Chọn đồng bộ vs bất đồng bộ
+dir: TB
+client[Client] -> gw[API Gateway]
+gw -> sync[Đồng bộ: Order, Payment] : cần kết quả ngay
+gw -> async[Kafka/RabbitMQ] : tác vụ phụ, fan-out, long-running
+async -> email[Email Worker]
+async -> analytics[Analytics]
+async -> search[Search Indexer]
+~~~
+
+### Lỗi hay gặp
+1. **Dùng queue như RPC**. Triệu chứng: đẩy request vào queue rồi chờ reply topic, latency và độ phức tạp gấp đôi. Cách tránh: cần kết quả ngay thì gọi đồng bộ có timeout.
+2. **Chuỗi event dài không ai thấy toàn cảnh**. Triệu chứng: order.created → payment.started → … sự kiện vòng lại, không ai biết đơn đang kẹt ở đâu. Cách tránh: flow nhiều bước thì cân nhắc orchestration và tracing.
+3. **Quên eventual consistency ở UI**. Triệu chứng: người dùng bấm lưu rồi reload không thấy dữ liệu. Cách tránh: UI hiển thị "đang xử lý", không giả định ghi xong là đọc thấy ngay.
+4. **Gọi đồng bộ không có timeout**. Triệu chứng: một downstream treo làm cạn thread pool của caller. Cách tránh: timeout ngắn cho call nội bộ + circuit breaker.
+
+### Trả lời miệng 1 phút
+"Tôi đánh giá theo ba loại coupling. Thời gian: đồng bộ buộc hai bên cùng sống cùng lúc. Availability: chuỗi đồng bộ có xác suất thành công bằng tích từng mắt xích, nên 10 hop mỗi cái 99,9% chỉ còn khoảng 99%. Dữ liệu: REST buộc contract chặt, event chỉ chia sẻ điều đã xảy ra. Vì vậy tôi dùng REST hoặc gRPC cho query cần kết quả ngay, gRPC cho nội bộ hiệu năng cao, còn tác vụ phụ, nghiệp vụ dài và fan-out thì dùng event. Trade-off của async là eventual consistency và phải có idempotency. Kinh nghiệm của tôi: call đồng bộ nào cũng phải có timeout và circuit breaker, message nào cũng phải idempotent."
+
+### Ví dụ đời thực
+Hệ thống giao hàng 20 service: {{Client → API Gateway → Order Service → Payment Service → Shipping Service → Notification Service}}. Năm 2023, trong cao điểm trưa, Payment Service tăng latency từ 200ms lên 5s (do connection pool cạn). Triệu chứng: order request timeout, người dùng thấy "504 Gateway Timeout". Điều tra: {{kubectl top pods}} thấy payment-service CPU 95%, {{Jaeger trace}} thấy 3 hop đồng bộ (order → payment → shipping) mỗi hop thêm 1,5s; tính toán: 0,999^3 ≈ 99,7% success rate → khoảng 4,3 phút lỗi/ngày (hơn 2 giờ/tháng). Nguyên gốc: chuỗi đồng bộ 3 hop không chịu được spike, và availability coupling lan ra. Xử lý: (1) chuyển {{CreateShipment}} và {{SendInvoice}} từ đồng bộ sang Kafka event (bất đồng bộ, trả 202 Accepted ngay), (2) thêm circuit breaker với threshold 50% error, timeout 800ms, (3) payment-service scale từ 2 lên 6 pod. Kết quả: chuỗi đồng bộ còn 1 hop (order → payment), p99 giảm từ 5s xuống 600ms, và người dùng không còn thấy 504. Đây là minh chứng: availability coupling là thứ nguy hiểm nhất, và bất đồng bộ giải quyết được nó mà không làm mất tính tức thì của phần còn lại.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đánh giá theo ba loại coupling. Thời gian: đồng bộ buộc hai bên cùng sống cùng lúc. Availability: chuỗi đồng bộ có xác suất thành công bằng tích từng mắt xích, nên 10 hop mỗi cái 99,9% chỉ còn khoảng 99%. Dữ liệu: REST buộc contract chặt, event chỉ chia sẻ điều đã xảy ra. Vì vậy tôi dùng REST hoặc gRPC cho query cần kết quả ngay, gRPC cho nội bộ hiệu năng cao, còn tác vụ phụ, nghiệp vụ dài và fan-out thì dùng event. Trade-off của async là eventual consistency và phải có idempotency. Kinh nghiệm của tôi: call đồng bộ nào cũng phải có timeout và circuit breaker, message nào cũng phải idempotent. Đồng bộ luôn phải có timeout dưới 1 giây cho call nội bộ, bất đồng bộ luôn phải có idempotency + chiến lược thứ tự."
+> Senior tip: đồng bộ luôn phải có timeout (thường dưới 1 giây cho call nội bộ), bất đồng bộ luôn phải có idempotency + chiến lược thứ tự. Thiếu một trong hai là bạn chưa xong.
+`,
+  follow: [
+    'Nếu chọn gRPC, bạn xử lý chuyện versioning contract giữa client và server ra sao?',
+    'Khi nào một hệ thống bất đồng bộ vẫn cần trả response đồng bộ cho người dùng?',
+    'Bạn set timeout cho chuỗi A gọi B gọi C như thế nào để không nuốt hết thời gian?'
+  ],
+  tags: ['REST', 'gRPC', 'messaging', 'coupling', 'core']
+},
+{
+  id: 'microservices-170',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'So sánh Kafka và RabbitMQ: chọn cái nào khi nào? Giải thích log vs queue, consumer group, acknowledgement, và ordering.',
+  a: `**Tóm tắt:** **Kafka** là **log append-only** lưu event theo thời gian để **replay** và stream processing; **RabbitMQ** là **broker thông minh** với routing linh hoạt, ACK từng message, priority queue, TTL. Chọn Kafka khi: cần replay, event sourcing, CDC, throughput rất cao, nhiều consumer cùng đọc một event. Chọn RabbitMQ khi: job queue đơn giản, routing phức tạp (direct/topic/fanout/headers), priority, RPC pattern, cần AMQP/MQTT, chạy on-premise không dùng AWS.
+
+### Hiểu nhanh
+**Kafka** như **cuốn sổ nhật ký**: ai đọc cũng được, đọc xong trang vẫn còn đó, muốn đọc lại từ tuần trước cũng được. **RabbitMQ** như **bưu điện**: thư được phân loại theo địa chỉ, người nhận ký nhận (ACK) rồi thì thư rời bưu điện. Kafka giữ event theo retention (mặc định 7 ngày) bất kể consumer đã đọc; RabbitMQ xóa message ngay sau ACK.
+
+### Thuật ngữ
+- **Log / partition** (Kafka): topic chia thành các partition, mỗi partition là một log có thứ tự, consumer tự kéo theo offset.
+- **Exchange / binding** (RabbitMQ): exchange nhận message và định tuyến sang queue theo luật binding (direct, topic, fanout, headers).
+- **Consumer group** (Kafka): nhóm consumer chia nhau partition; mỗi partition chỉ một consumer trong group.
+- **Acknowledgement (ACK)**: xác nhận đã xử lý xong; RabbitMQ: manual/auto ack; Kafka: commit offset.
+- **Retention** (Kafka): thời gian/dung lượng giữ message, không phụ thuộc consumer.
+- **Visibility timeout** (RabbitMQ): message đang xử lý bị ẩn khỏi consumer khác (khái niệm gần SQS, RabbitMQ dùng consumer prefetch + manual ack).
+- **Dead Letter Exchange (DLX)**: nơi chuyển message lỗi/hết TTL/ bị reject không requeue.
+
+### Bảng so sánh cốt lõi
+| | Kafka | RabbitMQ |
+|---|---|---|
+| **Mô hình** | Log append-only, consumer pull theo offset | Exchange → queue, broker push + ACK |
+| **Giữ dữ liệu** | Theo retention (mặc định 7 ngày) | Đến khi ACK (hoặc TTL) |
+| **Replay** | **Có**: reset offset để đọc lại | Queue thường thì **không**; RabbitMQ Streams (3.9+) mới có |
+| **Thứ tự** | Theo partition/key | Theo queue, mất khi nhiều consumer/requeue |
+| **Throughput** | Rất cao (hàng trăm MB/s) | Trung bình–cao, routing từng message |
+| **Chi phí vận hành** | **Cao** (cluster, monitor, upgrade) | Trung bình |
+| **Routing** | Key → partition (đơn giản) | Exchange direct/topic/fanout/headers, binding pattern |
+| **Protocol** | TCP custom, client library | AMQP 0.9.1, MQTT, STOMP |
+
+~~~flow
+title: Kafka log vs RabbitMQ queue
+dir: LR
+kafka[Kafka Topic] --> p0[Partition 0]
+kafka --> p1[Partition 1]
+p0 --> cg1a[Consumer Group A: c1]
+p1 --> cg1b[Consumer Group A: c2]
+p0 --> cg2a[Consumer Group B: c1]
+p1 --> cg2b[Consumer Group B: c2]
+rabbit[RabbitMQ Exchange] --> q1[Queue A]
+rabbit --> q2[Queue B]
+q1 --> w1[Worker A]
+q2 --> w2[Worker B]
+~~~
+
+### Consumer group (Kafka) vs Competing consumers (RabbitMQ)
+- **Kafka**: topic 8 partition, consumer group 4 consumer → mỗi consumer 2 partition. Partition được **assign** cố định đến consumer cho tới khi rebalance. Thứ tự đảm bảo **trong partition**.
+- **RabbitMQ**: queue 1, 4 worker competing consume → message phân tán ngẫu nhiên (round-robin). **Không có partition**, nên ordering bảo vệ yếu hơn; nếu worker requeue (nack requeue=true) thì message về cuối queue, ordering có thể đảo.
+
+### Acknowledgement
+- **Kafka**: consumer xử lý xong → **commit offset** (auto hoặc manual). At-least-once mặc định: xử lý xong mới commit; crash giữa chừng → đọc lại → cần idempotent.
+- **RabbitMQ**: consumer nhận message → xử lý → **basicAck** (manual) hoặc auto-ack. Manual ack cho phép reject/requeue khi lỗi. Prefetch count giới hạn số message chưa ack mỗi consumer.
+
+### Khi nào chọn Kafka
+1. **Event streaming / replay**: CDC (Debezium), event sourcing, real-time analytics, audit log.
+2. **Fan-out nhiều consumer**: cùng event cần feed vào billing, search, analytics, notification → Kafka giữ event, mỗi consumer group đọc độc lập.
+3. **Throughput cực cao**: log aggregation, clickstream, IoT telemetry.
+4. **Cần ordering theo key**: orderId làm key → mọi event cùng đơn vào 1 partition.
+
+### Khi nào chọn RabbitMQ
+1. **Job queue / task queue**: worker poll, visibility timeout (prefetch + manual ack), retry/DLX, priority queue.
+2. **Routing phức tạp**: exchange topic/headers, binding pattern; subscriber không phải tự lọc.
+3. **Cần RPC pattern**: reply-to queue cho request-response.
+4. **Giao thức AMQP/MQTT**: IoT, legacy integration.
+5. **Quy mô vừa, on-premise**: không cần throughput cực lớn, không cần replay.
+
+### Lỗi hay gặp
+1. **Dùng Kafka chỉ làm job queue**. Triệu chứng: job chậm ở một partition làm kẹt các job phía sau, số worker bị giới hạn bởi số partition. Cách tránh: job queue dùng RabbitMQ/SQS; Kafka dành cho event stream.
+2. **RabbitMQ classic queue không nhân bản**. Triệu chứng: node chết mất message. Cách tránh: dùng **quorum queue** (Raft, an toàn khi node chết; classic mirrored queue đã bị loại bỏ ở RabbitMQ 4.0).
+3. **Không config DLX cho RabbitMQ**. Triệu chứng: message lỗi bị drop hoặc requeue vô tận. Cách tránh: config DLX + alert.
+
+### Trả lời miệng 1 phút
+"Kafka là log append-only giữ event theo retention, consumer tự quản offset nên replay được, throughput rất cao, phù hợp event streaming, CDC, fan-out nhiều consumer. RabbitMQ là broker push-based với exchange/queue, ACK từng message, mạnh về routing, priority, TTL, RPC, AMQP/MQTT. Tôi chọn Kafka khi cần replay, event sourcing, throughput lớn, nhiều consumer cùng đọc; chọn RabbitMQ cho job queue đơn giản, routing phức tạp, RPC, hoặc chạy on-premise không có AWS. Với team dùng AWS thì SQS/SNS thường thay thế RabbitMQ cho job queue."
+
+### Ví dụ đời thực
+Công ty logistics cần xử lý 500k shipment event/ngày để cập nhật tracking, gửi thông báo, cập nhật search index. Ban đầu dùng RabbitMQ: exchange topic route theo routing key "shipment.created", "shipment.delivered" sang các queue riêng. Năm 2023, team analytics muốn replay 6 tháng dữ liệu để train model dự đoán giao hàng. RabbitMQ không giữ event sau ACK, phải hỏi team producer xin dump file → phức tạp, mất tuần. Chuyển sang Kafka topic {{shipment.events}} (retention 30 ngày, 12 partition, key = shipmentId): team analytics dùng Kafka Streams đọc lại từ offset 0, team notification và search vẫn dùng consumer group riêng. Triệu chứng: replay analytics từ 1 tuần xuống 2 giờ; team notification thêm consumer group mới không ảnh hưởng team search; throughput tăng từ 50k msg/s lên 300k msg/s. Chi phí: thêm Kafka cluster (3 broker), monitor controller, log directory. Đây là minh chứng: Kafka thắng khi cần replay và fan-out; RabbitMQ đủ cho job queue thông thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Kafka là log append-only: event được ghi lần lượt, retention 7 ngày mặc định, consumer pull theo offset, có thể reset offset để replay. RabbitMQ là exchange→queue: producer gửi vào exchange, binding route sang queue, consumer nhận và ACK, message sau ACK bị xóa. Kafka consumer group chia partition (mỗi partition một consumer), ordering trong partition; RabbitMQ competing consumers chia message ngẫu nhiên, ordering yếu. ACK: Kafka commit offset, RabbitMQ basicAck. Chọn Kafka cho event streaming, replay, fan-out, CDC, throughput cao; chọn RabbitMQ cho job queue, routing phức tạp, priority, RPC, AMQP/MQTT. Team trên AWS thường dùng SQS/SNS thay RabbitMQ."
+`,
+  follow: [
+    'Kafka giữ message 7 ngày, nếu cần 90 ngày thì bạn làm gì?',
+    'RabbitMQ quorum queue khác gì classic queue, khi nào bắt buộc dùng?',
+    'Khi nào nên dùng Kafka Streams thay vì consumer group thuần?'
+  ],
+  tags: ['Kafka', 'RabbitMQ', 'log vs queue', 'consumer group', 'acknowledgement', 'core']
+},
+{
+  id: 'microservices-171',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Giải thích at-least-once delivery trong message queue và tại sao consumer bắt buộc phải idempotent. Ví dụ: đơn vận chuyển bị xử lý 2 lần do retry, hậu quả và cách phòng ngừa.',
+  a: `**Tóm tắt:** Broker (Kafka/RabbitMQ) chỉ đảm bảo **at-least-once**: message được xử lý **ít nhất 1 lần**, có thể **trùng lặp** khi crash giữa lúc xử lý xong và lúc ack/commit offset. **Exactly-once end-to-end qua mạng là bất khả thi** (bài toán Two Generals). Thứ ta làm được là **at-least-once + idempotent consumer = exactly-once effect**: message đến 2 lần nhưng hệ quả nghiệp vụ chỉ xảy ra 1 lần.
+
+### Hiểu nhanh
+Bạn chuyển khoản qua app, mạng chập chờn, app quay mãi rồi báo lỗi. Bạn không biết tiền đã đi hay chưa, nên bấm lại. Nếu ngân hàng xử lý "ngây thơ", bạn mất tiền hai lần. Ngân hàng tử tế gán cho mỗi lệnh một **mã phiếu** (idempotency key): lần bấm thứ hai mang cùng mã, ngân hàng tra sổ thấy "mã này đã làm rồi" và trả lại đúng biên lai cũ. Đó là exactly-once effect: gửi nhiều lần, tiền chỉ đi một lần.
+
+### Thuật ngữ
+- **At-most-once / at-least-once / exactly-once**: message được xử lý tối đa 1 lần / ít nhất 1 lần / đúng 1 lần.
+- **Idempotent**: thực hiện nhiều lần cho kết quả giống như một lần.
+- **Idempotency key**: mã duy nhất client sinh cho mỗi lệnh, gửi kèm để server nhận ra request trùng.
+- **Dedup table**: bảng lưu id message đã xử lý để bỏ qua bản trùng.
+- **Idempotent producer** ({{enable.idempotence}}): Kafka gán sequence number cho mỗi message để broker loại bản trùng do producer retry.
+- **Transactional producer**: producer Kafka ghi nhiều message + commit offset trong một transaction Kafka.
+- **read_committed**: chế độ consumer chỉ đọc message thuộc transaction đã commit.
+
+### Vì sao at-least-once là mặc định (từng bước)
+1. Consumer poll message offset 41, ghi DB thành công (trừ kho, tạo đơn vận chuyển).
+2. Consumer crash **trước khi** commit offset 42 (Kafka) hoặc ack (RabbitMQ).
+3. Rebalance / consumer restart, đọc lại từ offset đã commit cuối (41).
+4. Message 41 được xử lý lần hai → đơn vận chuyển bị tạo/trừ kho **lần 2**.
+Vì sao không tránh được: ghi DB và commit offset/ack là hai hệ thống khác nhau, giống dual write.
+
+~~~text
+poll(41) ─► DB commit ─► CRASH ─╳─ commitOffset(42)/ack
+                         rebalance ─► poll(41) lần 2 ─► cần dedup!
+~~~
+
+### Hậu quả thực tế: đơn vận chuyển xử lý 2 lần
+Hệ thống logistics: message {{shipment.created}} chứa {{shipmentId, orderId, items}}. Consumer {{ShippingService}} nhận message:
+1. Kiểm tra đơn đã có shipment chưa → chưa.
+2. Tạo shipment record trong DB (status=CREATED).
+3. Gọi carrier API tạo vận đơn, nhận tracking number.
+4. Cập nhật shipment record với tracking number.
+5. Commit offset / ack message.
+
+**Kịch bản crash**: bước 4 xong (DB đã có tracking number), bước 5 crash trước khi commit offset. Khi restart, consumer đọc lại message offset 41:
+- Bước 1: kiểm tra shipment → **đã có** (do lần trước tạo xong).
+- Nếu code **không idempotent**: có thể tạo shipment mới (duplicate), hoặc gọi carrier API lần 2 (tốn phí, carrier từ chối hoặc tạo 2 vận đơn cho 1 đơn hàng), hoặc update tracking number ghi đè (dữ liệu sai).
+- Hậu quả: khách nhận 2 mã vận đơn, kho đóng gói 2 lần, chi phí vận chuyển gấp đôi, reconciliation sai lệch.
+
+### 1) Idempotency key phía producer (nếu kiểm soát được producer)
+Client sinh UUID, gửi kèm header {{Idempotency-Key}}; server **insert key trước** với ràng buộc unique, rồi mới làm side effect và lưu response.
+
+~~~java
+@Transactional
+public Receipt createShipment(String key, ShipmentCmd cmd) {
+    Optional<IdemRecord> old = idemRepo.findByKey(key);
+    if (old.isPresent()) return old.get().response();   // trùng: trả kết quả cũ
+    idemRepo.insert(key, hash(cmd));   // UNIQUE(key): 2 request song song => 1 cái lỗi duplicate
+    Shipment s = shipmentRepo.save(Shipment.create(cmd));   // side effect
+    String tracking = carrierApi.create(s);   // gọi API bên thứ ba
+    s.setTracking(tracking);
+    idemRepo.saveResponse(key, s);      // cùng transaction
+    return s;
+}
+~~~
+
+### 2) Consumer idempotent (dedup theo message id) — bắt buộc luôn
+1. **Dedup table**: bảng {{processed_msg(msg_id PK, processed_at)}}, insert trước khi xử lý, conflict thì bỏ qua. Phải nằm **cùng transaction** với business write.
+2. **Natural key upsert**: nếu nghiệp vụ có khóa tự nhiên ({{shipmentId}} unique) thì không cần bảng dedup.
+
+~~~sql
+-- Cách A: Bảng dedup (an toàn nhất, dùng được mọi trường hợp)
+INSERT INTO processed_msg(msg_id, processed_at) VALUES (:msgId, NOW())
+ON CONFLICT (msg_id) DO NOTHING;
+-- Nếu INSERT thành công (0 conflict) -> xử lý tiếp; conflict -> bỏ qua
+
+-- Cách B: Natural key upsert (khi ghi là INSERT theo khóa unique)
+INSERT INTO shipment(shipment_id, order_id, status, tracking)
+VALUES (:sid, :oid, 'CREATED', :tracking)
+ON CONFLICT (shipment_id) DO UPDATE SET tracking = EXCLUDED.tracking;
+-- Cùng shipment_id chạy 2 lần -> lần 2 chỉ update tracking, không tạo dòng mới
+~~~
+
+3. **Commit offset / ack SAU KHI transaction DB commit** (Spring Kafka {{AckMode.RECORD}} mặc định commit sau listener return; RabbitMQ manual ack trong finally block sau transaction).
+
+### Lỗi hay gặp
+1. **Retry ở nhiều tầng cùng lúc** (client + framework + broker). Triệu chứng: số bản sao nhân lên, bảng dedup phình. Cách tránh: chọn một tầng chịu trách nhiệm retry chính.
+2. **Side effect ngoài DB** (gọi API carrier) mà dedup flag commit sau đó. Triệu chứng: crash giữa hai chỗ = gọi carrier 2 lần thật. Cách tránh: truyền idempotency key sang carrier API, hoặc ghi trạng thái PENDING trước rồi đối soát.
+3. **TTL dedup quá ngắn** so với độ trễ tối đa (retry, replay vài giờ). Triệu chứng: trùng lặp quay lại sau khi key hết hạn. Cách tránh: TTL lớn hơn retention/replay window.
+4. **Check-then-insert không có unique constraint**. Triệu chứng: hai request song song cùng thấy "chưa có" và cùng chạy. Cách tránh: dựa vào UNIQUE của DB, không dựa vào if.
+
+### Trả lời miệng 1 phút
+"Exactly-once end-to-end là không thể vì bên gửi không phân biệt được mất message với mất ack, nên mọi hệ thống thực tế đều là at-least-once. Tôi biến nó thành exactly-once effect bằng idempotency. Ở consumer, tôi dedup theo message id (bảng processed_msg) hoặc upsert theo natural key, **cùng transaction** với business write, rồi mới commit offset/ack. Kafka transactions chỉ cho exactly-once trong luồng topic sang topic. Kinh nghiệm của tôi là đo số bản trùng bị chặn: nó khác 0 là bình thường."
+
+### Ví dụ đời thực
+Hệ thống logistics dùng Kafka topic {{shipment.created}}, consumer {{ShippingService}}. Năm 2023, một lần network giữa consumer và Kafka chập chờn, consumer xử lý xong message offset 41 (tạo shipment, gọi carrier API, lưu tracking) nhưng crash trước khi commit offset. Kafka rebalance, consumer mới đọc lại offset 41. Code cũ không có dedup: consumer tạo shipment mới (duplicate PK error -> catch -> log -> vẫn gọi carrier API lần 2), carrier trả tracking khác, DB ghi đè tracking mới. Triệu chứng: 200 đơn/ngày bị double-ship, khách nhận 2 mã vận đơn, chi phí carrier tăng 15%. Điều tra: log consumer thấy cùng {{msg_id}} (topic-partition-offset) xử lý 2 lần trong 3 phút; carrier API log thấy 2 request cùng {{orderId}} khác {{idempotencyKey}} (client không gửi). Nguyên gốc: consumer không idempotent, và carrier API không nhận idempotency key. Xử lý: (1) thêm bảng {{processed_msg(msg_id PK)}}, consumer insert trước khi xử lý, conflict thì bỏ qua, (2) yêu cầu carrier API hỗ trợ idempotency key, consumer truyền {{shipmentId}} làm key, (3) TTL processed_msg 30 ngày > retention Kafka 7 ngày. Kết quả: double-ship giảm từ 200 xuống 0/ngày, chi phí carrier giảm 15%. Đây là minh chứng: at-least-once + idempotent consumer là bắt buộc, không phải tuỳ chọn.
+
+### Trả lời mẫu khi phỏng vấn
+"Broker chỉ đảm bảo at-least-once: message đến ít nhất 1 lần, có thể trùng khi crash giữa xử lý và ack. Tôi bắt buộc consumer idempotent: dùng bảng processed_msg (msg_id PK) insert cùng transaction với business write — trùng thì PK conflict, bỏ qua; hoặc natural key upsert nếu ghi là INSERT theo khóa unique. Commit offset/ack chỉ sau khi transaction DB commit. Nếu side effect là gọi API bên thứ ba, tôi truyền idempotency key sang bên đó hoặc ghi PENDING rồi đối soát. Exactly-once end-to-end là không thể, at-least-once + idempotent = exactly-once effect."
+> Senior tip: measure = số bản ghi trùng/"duplicate suppressed" mỗi phút. Con số này luôn khác 0 trong hệ thống healthy; bằng 0 nghĩa là bạn chưa bật retry, không phải là bạn đã exactly-once.
+`,
+  follow: [
+    'Idempotency key nên lưu trong Redis hay DB, vì sao?',
+    'Nếu side effect là gọi REST phía thứ ba không hỗ trợ idempotency, bạn làm gì?',
+    'Offset commit trước hay sau khi xử lý? Chọn từng lựa chọn thì đánh đổi gì?'
+  ],
+  tags: ['idempotency', 'at-least-once', 'delivery semantics', 'retry', 'core']
+},
+{
+  id: 'microservices-172',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Xử lý message lỗi trong queue: chiến lược retry, exponential backoff, dead letter queue (DLQ), và poison message. So sánh blocking retry vs non-blocking retry.',
+  a: `**Tóm tắt:** Message lỗi vĩnh viễn (poison pill) không được phép chặn partition/queue mãi. Chiến lược: **phân loại lỗi** (transient retry, business validation -> DLQ ngay), **retry có giới hạn** (exponential backoff + jitter), **hết lượt retry -> DLQ**, **alert DLQ** để team xử lý. **Blocking retry** (DefaultErrorHandler): seek lại offset, gọi lại listener trên partition đó — giữ ordering nhưng **kẹt partition**. **Non-blocking retry** (@RetryableTopic): đẩy message lỗi sang topic {{-retry}} riêng, consumer chính tiếp tục — **không kẹt partition** nhưng **mất ordering** theo key.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn đang xử lý đơn hàng trên một băng chuyền (partition Kafka). **Blocking retry** giống như khi phát hiện sản phẩm lỗi, bạn dừng cả băng chuyền, sửa sản phẩm đó rồi mới cho chạy tiếp – đơn giản, giữ đúng thứ tự nhưng cả dây chuyền đứng yên. **Non-blocking retry** giống như bỏ sản phẩm lỗi sang một kệ riêng (topic retry), băng chuyền chính chạy tiếp – không bị kẹt nhưng sản phẩm sau có thể đến tay khách trước sản phẩm lỗi (mất ordering). Cả hai cuối cùng đều đẩy sản phẩm không sửa được vào kho "để sau xử lý" (DLQ).
+
+### Thuật ngữ
+- **Blocking retry**: Gọi lại listener ngay trên partition, seek lại offset, chờ backoff – giữ ordering, kẹt partition.
+- **Non-blocking retry**: Chuyển message lỗi sang topic retry riêng, consumer chính tiếp tục poll – không kẹt partition, mất ordering.
+- **DLQ / DLT (Dead Letter Queue/Topic)**: Topic chứa message hết lượt retry hoặc lỗi không retry được, để debug/replay sau.
+- **BackOff**: Chiến lược chờ giữa các lần retry (FixedBackOff, ExponentialBackOff).
+- **Pause partition**: Non-blocking retry tạm dừng partition của topic retry cho đến khi đến hạn delay.
+- **exclude / addNotRetryableExceptions**: Danh sách exception không retry, đẩy thẳng DLQ (ví dụ BusinessException, DeserializationException).
+- **Recoverer**: Xử lý khi hết retry – DeadLetterPublishingRecoverer ghi DLQ.
+- **Poison pill**: Message mà lần nào xử lý cũng lỗi (sai format, dữ liệu vi phạm business rule), không bao giờ thành công.
+
+### Phân loại lỗi (bước quan trọng nhất)
+| Loại lỗi | Ví dụ | Xử lý |
+|---|---|---|
+| **Transient** (tạm thời) | Timeout, 503, connection reset, DB deadlock | **Retry** với backoff |
+| **Business / Validation** | Dữ liệu sai format, business rule vi phạm, tài khoản khóa | **Không retry**, đẩy thẳng DLQ (exclude) |
+| **Deserialization** | Schema mismatch, JSON parse fail | **Không retry**, đẩy thẳng DLQ (data hỏng vĩnh viễn) |
+| **Fatal** | OutOfMemory, StackOverflow | Crash process, để Kubernetes restart |
+
+### Blocking retry (Spring Kafka {{DefaultErrorHandler}})
+~~~java
+@Bean
+DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
+    var recoverer = new DeadLetterPublishingRecoverer(template); // mặc định topic.DLT
+    var handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2)); // 1 lần đầu + 2 retry = 3 lần
+    handler.addNotRetryableExceptions(BusinessException.class, DeserializationException.class);
+    return handler;
+}
+~~~
+- Listener lỗi ⇒ error handler **seek lại** offset đó và gọi lại sau backoff.
+- Ưu: code đơn giản, **ordering tự nhiên** (message sau không chạy trước message đang retry).
+- Nhược: partition đứng yên trong lúc retry; retry lâu (3 lần × 30s) = partition dừng 90s ⇒ lag tăng.
+- Hợp khi retry ngắn (vài giây tổng) hoặc **bắt buộc giữ thứ tự** theo key.
+
+### Non-blocking retry (Spring Kafka {{@RetryableTopic}})
+~~~java
+@RetryableTopic(
+    attempts = "4",                       // tổng số lần thử, gồm lần đầu
+    backoff = @Backoff(delay = 2_000, multiplier = 2, maxDelay = 60_000),
+    autoCreateTopics = "true",
+    topicSuffixingStrategy = TopicSuffixingStrategy.SUFFIX_WITH_INDEX_VALUE,
+    exclude = { BusinessException.class, ValidationException.class }
+)
+@KafkaListener(topics = "order.created", groupId = "order-service")
+public void handle(OrderCreatedEvent evt) { ... }
+
+@DltHandler
+public void dlt(OrderCreatedEvent evt) { /* log + alert */ }
+~~~
+- Lỗi ⇒ message được publish sang {{order.created-retry-0}}, {{-retry-1}}… (hậu tố theo index), kèm header {{retry_topic-attempts}}, {{retry_topic-backoff-timestamp}}.
+- **Delay thực hiện**: listener của topic retry thấy message chưa tới hạn ⇒ Spring Kafka **pause partition** của topic retry đó (KafkaConsumerBackoffManager) rồi resume khi đến giờ.
+- Listener chính **tiếp tục poll** message sau ⇒ partition gốc không kẹt.
+- Hết {{attempts}} ⇒ message vào {{order.created-dlt}}.
+
+### DLQ (Dead Letter Topic)
+- Header hữu ích: {{kafka_dltExceptionFqcn}}, {{kafka_dltExceptionMessage}}, {{kafka_dltExceptionStacktrace}}, {{kafka_dltOriginalTopic}}/{{kafka_dltOriginalPartition}}/{{kafka_dltOriginalOffset}}.
+- **Luôn alert theo số message vào DLQ** – DLQ tăng = bug đang chờ fix.
+- Replay: sửa code/payload rồi đẩy lại topic gốc; consumer phải idempotent.
+
+### So sánh hai chế độ
+| | Blocking retry | Non-blocking retry |
+|---|---|---|
+| Giữ thứ tự theo key | **có** | **không** |
+| Kẹt partition khi retry | **có** | **không** |
+| Thứ tự event cùng key | giữ | có thể đảo |
+| Dùng khi | retry ngắn, cần thứ tự | throughput cao, retry lâu |
+
+~~~flow
+title: Blocking vs Non-blocking retry
+dir: TB
+msg[Message lỗi] -> block[Blocking: seek offset, retry partition]
+msg -> nonblock[Non-blocking: publish sang topic -retry]
+block -> wait[Partition đứng yên chờ retry xong]
+nonblock -> continue[Consumer chính poll message tiếp]
+block -> dlt1[Hết retry -> DLT (cùng partition)]
+nonblock -> dlt2[Hết retry -> DLT]
+~~~
+
+### Ordering khi non-blocking retry
+- A (key=order-1) lỗi và sang topic retry, B (cùng key, đến sau) vẫn được xử lý ngay trên topic gốc ⇒ B chạy **trước** A.
+- Cần giữ thứ tự theo key ⇒ dùng **blocking retry**, hoặc thiết kế consumer chịu được đảo thứ tự (kiểm tra version/state, bỏ qua event cũ hơn state hiện tại).
+
+### Lỗi hay gặp
+1. **Retry mọi exception**. Triệu chứng: lỗi validation retry 4 lần, tốn thời gian, rồi vẫn vào DLQ. Cách tránh: addNotRetryableExceptions / exclude cho lỗi nghiệp vụ và lỗi deserialize.
+2. **Blocking retry với tổng backoff dài**. Triệu chứng: partition đứng hàng phút, lag tăng, thậm chí vượt max.poll.interval.ms. Cách tránh: tổng backoff ngắn (vài giây); retry dài thì dùng non-blocking.
+3. **Bật @RetryableTopic cho event cần thứ tự**. Triệu chứng: Cancelled được xử lý trước Created. Cách tránh: blocking retry, hoặc consumer kiểm tra version/state.
+4. **Không ai theo dõi DLQ và topic retry**. Triệu chứng: hàng nghìn message lỗi nằm im nhiều tuần. Cách tránh: alert theo số message vào DLQ và lag của từng topic retry.
+
+### Trả lời miệng 1 phút
+"Khi tôi thiết kế Kafka consumer, tôi phân loại lỗi trước: lỗi transient như timeout, 503 thì retry; lỗi nghiệp vụ hay validation thì đưa thẳng DLQ, không bao giờ retry 5 lần. Tôi ưu tiên blocking retry khi cần giữ thứ tự của cùng một đơn hàng và retry ngắn (vài giây tổng) để không kẹt partition. Khi throughput quan trọng hơn thứ tự, tôi dùng non-blocking retry (@RetryableTopic) đẩy message lỗi sang topic -retry riêng, consumer chính tiếp tục chạy – nhưng tôi phải thiết kế consumer idempotent vì event cùng key có thể đến sai thứ tự. Cuối cùng, hết lượt retry thì message vào DLT, tôi luôn alert theo số message trong DLQ vì đó là dấu hiệu bug đang chờ fix."
+
+### Ví dụ đời thực
+Hệ thống ngân hàng số dùng Spring Kafka xử lý 50 triệu giao dịch/ngày trên topic {{transfer.events}}. Năm 2023, team bật non-blocking retry (@RetryableTopic, attempts=4, backoff 2s→4s→8s) cho toàn bộ consumer. Triệu chứng: DLT {{transfer.events-dlt}} nhận 500k message/ngày (trước là 200), p99 latency consumer từ 150ms lên 2.5s, alert DLT reo liên tục. Điều tra: log DLT thấy 80% là {{BusinessException}} (số dư không đủ, tài khoản khóa) — lỗi nghiệp vụ hợp lý, không nên retry; topic retry {{-retry-0/-1/-2}} lag tổng 1.2 triệu, consumer retry đang pause partition chờ backoff; metric {{consumer-lag}} topic gốc 0 nhưng retry topic lag cao. Nguyên gốc: config retry không exclude BusinessException, khiến lỗi hợp lý bị thử hết 4 lần rồi mới vào DLT, làm phình retry topic và tiêu tài nguyên. Xử lý: (1) thêm exclude cho BusinessException và ValidationException, (2) lỗi deserialize/validation vào DLT ngay, (3) alert DLT theo loại exception (business vs technical). Kết quả: DLT giảm từ 500k xuống 80k/ngày (chỉ còn lỗi technical thực sự), retry topic lag 0, p99 latency 180ms. Đây là minh chứng: phân loại lỗi trước khi retry là bắt buộc, non-blocking retry không phải "bật là xong".
+
+### Trả lời mẫu khi phỏng vấn
+"Với Spring Kafka, tôi phân biệt rõ blocking retry (DefaultErrorHandler) và non-blocking retry (@RetryableTopic). Blocking retry seek lại offset, gọi lại listener trên partition đó — giữ ordering nhưng kẹt partition; phù hợp retry ngắn (< 10s tổng) và event cần thứ tự. Non-blocking retry đẩy message lỗi sang topic -retry riêng, consumer chính tiếp tục poll — không kẹt partition nhưng phá ordering theo key; phù hợp throughput cao, retry lâu. Quan trọng nhất là phân loại lỗi: transient (timeout, 503) thì retry, business/validation thì exclude vào DLQ ngay. DLT phải có alert, vì DLT tăng = bug đang chờ fix. Tôi luôn chọn blocking retry cho state-change event của cùng aggregate, non-blocking cho event phụ. Tôi cũng theo dõi lag từng topic retry và alert theo số message trong DLT mỗi ngày."
+> Senior tip: phân loại lỗi trước khi chọn chế độ: lỗi transient (timeout, 503) ⇒ retry; lỗi nghiệp vụ/validation ⇒ {{exclude}}/{{addNotRetryableExceptions}} để vào DLT ngay, đừng retry 5 lần. Non-blocking retry thêm topic + consumer phải monitor lag riêng cho từng topic {{-retry-*}}; với event cần thứ tự (state change của cùng một đơn hàng) hãy cân nhắc kỹ trước khi bật.
+`,
+  follow: [
+    'Non-blocking retry pause partition của topic retry để chờ backoff – bạn monitor lag của các topic -retry ra sao?',
+    'Khi nào nên dùng blocking retry thay vì non-blocking?',
+    'Consumer làm sao chịu được việc event cùng key đến sai thứ tự sau retry?'
+  ],
+  tags: ['Kafka', 'Spring Kafka', '@RetryableTopic', 'DLQ', 'non-blocking retry', 'poison pill', 'core']
 }
 );
 
