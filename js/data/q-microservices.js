@@ -11297,6 +11297,7 @@ E-commerce 12 service Spring Boot 3.2, JDK 21 virtual thread, WebFlux cho catalo
 
 Spring Boot 3.2+ tôi dùng **OpenTelemetry Java agent** thay vì manual Micrometer bridge, vì agent tự instrument virtual thread, {{@Async}}, {{CompletableFuture}}, Reactor, Kafka, JDBC, R2DBC — propagate {{Context}} (span, baggage) qua mọi biên async mà không cần code wrapper. Cấu hình: {{-javaagent:opentelemetry-javaagent.jar}} + {{OTEL_INSTRUMENTATION_EXECUTOR_ENABLED=true}} cho virtual thread/executor, {{OTEL_PROPAGATORS=tracecontext,baggage}}. Exemplars bật histogram ({{percentiles-histogram}}) và {{management.tracing.exemplars.include=sampled-traces}} (mặc định), VictoriaMetrics/Tempo lưu exemplar, Grafana click metric → trace. Pitfall: agent + bridge cùng bật gây double instrumentation; virtual thread không propagate nếu thiếu executor instrumentation; Reactor tự tạo Mono quên {{contextWrite}}. Kinh nghiệm: exemplar là cầu nối "three pillars" — từ alert metric (p99 cao) click exemplar ra trace chậm, không cần đoán hop nào.
 
+Khi không thể dùng Java agent (ví dụ GraalVM native image hoặc chính sách cấm javaagent), tôi dùng Micrometer Bridge với ObservationRegistry và ContextPropagatingExecutor để wrap @Async và thread pool, đồng thời config tracer để ghi span tự động. Tôi luôn kiểm tra trace có cha-con đúng qua các biên async bằng cách xem span ID và parentSpanID trong Tempo/Zipkin trước khi deploy. Baggage chỉ truyền các key cần thiết (tenant-id, user-tier) và giới hạn độ dài để không phình context.
 > Senior tip: Đừng manual wrap executor/{{@Async}}/{{CompletableFuture}} nữa — OTel Java agent làm tự động và đúng hơn. Chỉ dùng Micrometer bridge khi **không thể** dùng agent (ví dụ native image GraalVM, hoặc policy cấm javaagent). Exemplars là feature "giết gà lấy trứng" cho observability: metric báo vấn đề, trace cho nguyên nhân, log cho chi tiết — ba cái một chỗ.
 
 `,
@@ -11367,7 +11368,9 @@ Màn hình home mobile ngân hàng gọi 4 service (order, customer, promotion, 
 
 BFF-mobile phải trả màn hình home trong < 1 giây nên tôi đặt tổng timeout budget 800 ms. Mỗi downstream có timeout riêng: promotion 300 ms, order 500 ms, customer 400 ms, chạy song song bằng CompletableFuture.allOf. Promotion chậm sẽ bị timeout và fallback mảng rỗng thay vì chờ 4 giây. Circuit breaker mở khi tỉ lệ lỗi vượt ngưỡng để giảm tải cho promotion. Gateway không retry vì retry ở gateway chồng với retry ở BFF sẽ nhân bội lỗi và làm chậm downstream thêm. Partial degradation: promotion lỗi chỉ mất phần khuyến mãi, không làm hỏng toàn bộ màn hình. Tôi cũng gắn cờ promotionStale để UI hiển thị "dữ liệu có thể cũ" tránh người dùng claim giảm giá hết hạn. Đo p99 thực tế trước khi đặt timeout để tránh circuit luôn mở.
 
-  > Senior tip: Đo p99 thực tế của từng downstream trước khi đặt timeout; đặt timeout = p99 * 1.5 và luôn có fallback trả mảng rỗng hoặc cache cũ, không bao giờ trả 500 cho màn hình home.`,
+Tôi cũng theo dõi trạng thái circuit breaker qua metric resilience4j.circuitbreaker.state để biết khi nào cần can thiệp thủ công, và đặt alert khi circuit mở quá 5 phút. Fallback luôn kèm cờ stale để UI hiển thị đúng trạng thái dữ liệu, tránh người dùng hành động theo thông tin cũ.
+  > Senior tip: Đo p99 thực tế của từng downstream trước khi đặt timeout; đặt timeout = p99 * 1.5 và luôn có fallback trả mảng rỗng hoặc cache cũ, không bao giờ trả 500 cho màn hình home.
+`,
   follow: [
     'Khi promotion-service hồi phục, circuit breaker đóng lại như thế nào và làm sao tránh "thundering herd" khi nhiều BFF cùng retry?',
     'Timeout của downstream nên nhỏ hơn tổng budget bao nhiêu phần trăm, và vì sao?',
@@ -11417,7 +11420,9 @@ Một nền tảng ngân hàng số có 15 service Java trên Kubernetes, chi ph
 
 Istio không trực tiếp giảm chi phí; nó thêm sidecar mỗi pod tốn RAM/CPU và phải vận hành control plane. Chi phí cloud tăng 30% thường do over-provisioning, không có autoscaling — Istio không giải quyết. Tôi sẽ giải quyết right-sizing, HPA, spot instance trước, thường giảm 30-40% chi phí. Istio đáng cài khi cần mTLS mọi nơi không sửa code, canary theo header, hoặc đa ngôn ngữ. Trade-off với NetworkPolicy + Prometheus + OTel là Istio gộp mTLS + retry + telemetry vào mesh nhưng trả giá tài nguyên và complexity. Lộ trình: thí điểm namespace staging với mTLS PERMISSIVE, đo p99 và RAM sidecar, chuẩn hóa retry chỉ ở một tầng, rồi mở rộng namespace-by-namespace. Không bao giờ big-bang.
 
-  > Senior tip: Giải quyết right-sizing và autoscaling trước khi nghĩ đến mesh; mesh là công cụ cho zero-trust và traffic shifting, không phải công cụ giảm chi phí.`,
+Tôi sẽ không cài Istio chỉ để 'giám sát' — Prometheus + OTel đủ rẻ hơn và không tốn sidecar. Istio chỉ xứng đáng khi cần mTLS không sửa code hoặc canary theo header phức tạp. Với 15 service Java, tôi ưu tiên right-sizing và HPA trước, chỉ cân nhắc mesh khi bảo mật hoặc traffic shifting là yêu cầu bắt buộc.
+  > Senior tip: Giải quyết right-sizing và autoscaling trước khi nghĩ đến mesh; mesh là công cụ cho zero-trust và traffic shifting, không phải công cụ giảm chi phí.
+`,
   follow: [
     'Right-sizing và autoscaling giải quyết chi phí cloud thế nào, và nên bắt đầu từ metric nào?',
     'Khi nào nên dùng spot instance cho workload nào, và làm sao xử lý interruption gracefully?',
@@ -11494,7 +11499,9 @@ Hệ thống đặt hàng có 5 hop (gateway → order → inventory HTTP → Ka
 
 Trace bị đứt khi context không được truyền qua biên bất đồng bộ. Tôi giải quyết: HTTP propagation tự động qua Micrometer Tracing bridge OTel; Kafka propagation qua record header traceparent; @Async và thread pool tự tạo qua ContextPropagatingTaskDecorator hoặc ContextSnapshot.wrap(). Tail-based sampling giữ trace lỗi và latency cao bằng cách buffer span ở collector và quyết định sau khi thấy toàn bộ trace, thay vì quyết định ngay ở đầu. Trade-off: tail-based cần bộ đệm lớn nhưng giữ được trace "đáng tiền". Tôi cũng in traceId vào MDC log và gắn exemplar vào metric để nối ba trụ cột. Lưu ý: kiểm tra header traceparent trong Kafka record và đảm bảo mọi executor đều propagate context; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất.
 
-  > Senior tip: Kiểm tra header traceparent trong Kafka record bằng consumer thủ công và đảm bảo mọi executor (bao gồm @Async và thread pool tự tạo) đều propagate context; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất.`,
+Head-based sampling đơn giản và nhẹ nhưng có thể bỏ lỡ trace lỗi hiếm; tail-based giữ được trace 'đáng tiền' nhưng tốn bộ nhớ collector và latency quyết định cao hơn. Tôi dùng tail-based ở Collector để giữ 100% lỗi và latency > 2 giây, head-based 5% chỉ cho traffic không cần giữ trace, rồi điều chỉnh tỷ lệ dựa trên chi phí storage và bộ nhớ collector.
+  > Senior tip: Kiểm tra header traceparent trong Kafka record bằng consumer thủ công và đảm bảo mọi executor (bao gồm @Async và thread pool tự tạo) đều propagate context; thiếu một mắt xích là trace bị "gãy" đúng lúc cần điều tra nhất.
+`,
   follow: [
     'Head-based và tail-based sampling khác nhau thế nào, và tail-based cần thành phần nào trong pipeline thu thập?',
     'Làm sao để trace không bị đứt khi xử lý bất đồng bộ với @Async, thread pool riêng hoặc message consumer?',
@@ -11960,6 +11967,7 @@ Fintech 20 service (Java 15, Go 5) trên EKS, Istio 1.20. Yêu cầu zero-trust:
 ### Trả lời mẫu khi phỏng vấn
 Zero-trust với Istio là bốn lớp: PeerAuthentication bật mTLS STRICT, RequestAuthentication validate JWT tại proxy, AuthorizationPolicy làm tường lửa L7 theo claim, header, path và SPIFFE principal, cộng cert rotation tự động. Debug: 403 là RBAC từ chối, xem log istio-proxy và dùng istioctl x authz check để mô phỏng request; 503 là upstream không sẵn sàng, xem no healthy upstream; 401 là JWT sai. Nâng cấp control plane không downtime bằng revision: cài istiod mới song song, dán nhãn namespace canary, quan sát, mở rộng dần, rollback bằng gỡ nhãn. Pitfall: DENY ưu tiên cao hơn ALLOW, double JWT validation tốn CPU, workload không sidecar bị STRICT chặn, sidecar memory leak khi config lớn. Kinh nghiệm: luôn istioctl analyze trước khi deploy policy, bật access log JSON để audit, và dùng Sidecar resource giới hạn config push.
 
+Về cert rotation, Istio CA cấp chứng chỉ ngắn hạn (mặc định 24h), sidecar tự gia hạn trước khi hết hạn 50% TTL không cần restart pod. Nếu Istio CA down trong lúc cert sắp hết hạn, sidecar vẫn dùng cert cũ đến khi hết hạn, sau đó workload bị ngắt kết nối. Tôi luôn monitor istiod và có kế hoạch rollback revision nếu control plane mới gây sự cố.
 > Senior tip: AuthorizationPolicy là tường lửa L7 — viết deny-by-default (mặc định chặn, chỉ mở rule cụ thể) và test bằng istioctl x authz check trước khi deploy. Đừng tin cảm giác, hãy mô phỏng request. Nâng cấp revision-based để rollback chỉ bằng một nhãn.`,
   follow: [
     'AuthorizationPolicy: khi một request khớp cả ALLOW lẫn DENY, kết quả cuối là gì, và khi nào nên dùng DENY thay vì chỉ không có ALLOW?',
