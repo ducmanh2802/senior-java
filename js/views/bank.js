@@ -315,7 +315,7 @@
       '<span class="bank-idx">' + idx + '</span>' +
       '<span class="bank-q"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' + qText + '</span>' +
       '<span class="bank-meta">' + topicBadge(q) + levelBadge(q) + statusDot(q.id) + coreBadge + newBadge +
-        (due ? '<span class="small muted bank-due">ôn lại: ' + due + '</span>' : '') +
+        (due ? '<span class="small muted bank-due">' + App.t('bank.dueLabel') + ' ' + due + '</span>' : '') +
       '</span>' +
       bookmarkBtn(q.id) +
       '<span class="bank-caret" aria-hidden="true">▾</span>' +
@@ -357,7 +357,7 @@
   function answerHtml(q) {
     if (hideAnswer() && !S.revealed[q.id]) {
       return '<div class="bank-answer-hidden">' +
-        '<p class="small muted">Đang bật chế độ ẩn đáp án — hãy tự trả lời trước khi xem.</p>' +
+        '<p class="small muted">' + esc(App.t('bank.hiddenAnswerMsg')) + '</p>' +
         '<button type="button" class="btn sm" data-reveal="' + esc(q.id) + '">' + App.t('bank.revealBtn') + '</button>' +
       '</div>';
     }
@@ -526,7 +526,7 @@
     const slice = all.slice(0, S.shown);
     const cards = slice.map((q, i) => cardHtml(q, i + 1)).join('');
     const more = all.length > S.shown
-      ? '<div class="bank-more"><button type="button" class="btn" id="bankMore">Xem thêm (' +
+      ? '<div class="bank-more"><button type="button" class="btn" id="bankMore">' + App.t('bank.moreBtn') +
         (all.length - S.shown) + ' câu còn lại)</button></div>'
       : '';
     return '<div class="bank-list" id="bankList">' + cards + '</div>' + more;
@@ -568,7 +568,7 @@
     topicLoadGen++;   // vô hiệu hoá các lần tải câu hỏi còn đang bay của danh sách trước
     const all = filtered();
     const count = document.getElementById('bankCount');
-    if (count) count.textContent = all.length + ' câu hỏi đang hiển thị';
+    if (count) count.textContent = App.t('bank.countDisplay', {n: all.length});
     // Dừng ghi âm trước khi thay DOM, tránh ghi vào textarea đã bị gỡ.
     if (mic) stopMic();
     listWrap.innerHTML = listHtml();
@@ -615,11 +615,11 @@
     const all = filtered();
     const head =
       '<div class="page-head">' +
-        '<div><h1>Ngân hàng câu hỏi</h1>' +
-        '<p class="muted">Lọc theo chủ đề, level, trạng thái; mở đáp án mẫu và tự đánh giá để lên lịch ôn SRS.</p></div>' +
+        '<div><h1>' + esc(App.t('bank.title')) + '</h1>' +
+        '<p class="muted">' + esc(App.t('bank.subtitle')) + '</p></div>' +
         '<div class="row bank-head-actions">' +
-          '<span class="small muted" id="bankCount">' + all.length + ' câu hỏi đang hiển thị</span>' +
-          '<button type="button" class="btn sm" id="bankExpandAll">Mở tất cả</button>' +
+          '<span class="small muted" id="bankCount">' + App.t('bank.countDisplay', {n: all.length}) + '</span>' +
+          '<button type="button" class="btn sm" id="bankExpandAll">' + App.t('bank.expandAll') + '</button>' +
         '</div>' +
       '</div>';
     const resume = renderResumeBanner(all);
@@ -651,7 +651,7 @@
     if (!btn) return;
     const arr = list || filtered();
     const anyClosed = arr.some(q => !S.expanded[q.id]);
-    btn.textContent = anyClosed ? 'Mở tất cả' : 'Thu gọn tất cả';
+    btn.textContent = anyClosed ? App.t('bank.expandAll') : App.t('bank.collapseAll');
     btn.dataset.mode = anyClosed ? 'open' : 'close';
   }
 
@@ -1121,11 +1121,11 @@
       const all = filtered();
       const head =
         '<div class="page-head">' +
-          '<div><h1>Ngân hàng câu hỏi</h1>' +
-          '<p class="muted">Lọc theo chủ đề, level, trạng thái; mở đáp án mẫu và tự đánh giá để lên lịch ôn SRS.</p></div>' +
+          '<div><h1>' + esc(App.t('bank.title')) + '</h1>' +
+          '<p class="muted">' + esc(App.t('bank.subtitle')) + '</p></div>' +
           '<div class="row bank-head-actions">' +
-            '<span class="small muted" id="bankCount">' + all.length + ' câu hỏi đang hiển thị</span>' +
-            '<button type="button" class="btn sm" id="bankExpandAll" title="Phím tắt: E">Mở tất cả <kbd>E</kbd></button>' +
+          '<span class="small muted" id="bankCount">' + App.t('bank.countDisplay', {n: all.length}) + '</span>' +
+            '<button type="button" class="btn sm" id="bankExpandAll" title="Phím tắt: E">' + App.t('bank.expandAll') + ' <kbd>E</kbd></button>' +
           '</div>' +
         '</div>';
       const resume = renderResumeBanner(all);
