@@ -1274,4 +1274,364 @@ Mỗi **traffic secret** (early/handshake/application) **KHÔNG** dùng trực t
 - **C (SAI):** Traffic secret dùng cho **mã hoá data** (application epoch). CertificateVerify dùng {{handshake secret}} derive key ký.
 - **D (SAI):** Cả client và server **đều có** traffic secret riêng (client_application, server_application). Không chỉ server.` 
   }
+  ,
+  {
+    id: 'qz-osnet-061',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'App Java xử lý 2.000 request đồng thời. Bạn cân nhắc 2.000 platform thread (mỗi request một thread) so với virtual thread (Java 21+) trên một carrier pool nhỏ. Điều nào đúng về bộ nhớ và chi phí?',
+    options: [
+      'Process có không gian địa chỉ riêng; thread cùng process chia sẻ heap và phần lớn địa chỉ nhưng mỗi thread có stack, register, program counter riêng. 2.000 platform thread tốn khoảng 2.000 x 1MB stack ảo (mặc định -Xss), nhưng RSS chỉ gồm các trang thực sự chạm vào; chi phí tạo/lập lịch và bộ nhớ stack lớn hơn nhiều so với virtual thread được JVM quản lý, chạy trên ít carrier thread.',
+      'Thread và process giống nhau, chỉ khác tên; cả hai đều có bộ nhớ riêng và stack riêng.',
+      'Virtual thread là thread của OS, mỗi virtual thread chiếm một kernel thread 1:1 nên tốn RAM như platform thread.',
+      'Process chia sẻ heap với thread nhưng mỗi thread có không gian địa chỉ riêng, còn process dùng chung bộ nhớ.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Process vs thread.** Process là đơn vị sở hữu bộ nhớ: không gian địa chỉ, bảng file descriptor, các tài nguyên; thread là đơn vị thực thi bên trong process. Các thread cùng process **chia sẻ heap, dữ liệu toàn cục, mã code**, nhưng mỗi thread có **stack riêng** (cho biến cục bộ/đệ quy), register và program counter. Chia sẻ bộ nhớ nhanh hơn IPC nhưng phải đồng bộ (lock, atomic) để tránh race; process có địa chỉ riêng nên cô lập tốt hơn, cần IPC/socket để trao đổi.
+
+**Platform thread vs virtual thread.** Platform thread thường map 1:1 với thread của OS (Java thread -> native thread). Tạo một platform thread tốn tài nguyên kernel và một vùng stack; mặc định JVM x86-64 Linux dùng khoảng 1MB stack ảo cho mỗi thread (có thể đổi bằng -Xss), nhưng **RSS chỉ gồm các trang thực sự được chạm vào**, nên 2.000 thread không nhất thiết dùng 2GB RAM thật. Vẫn có chi phí lập lịch, ngữ cảnh, tài nguyên kernel, và giới hạn theo ulimit/thread pool.
+
+Virtual thread (Java 21+) là thread do **JVM quản lý**, không map 1:1 với OS thread. Nhiều virtual thread chạy trên ít **carrier thread** (ForkJoinPool, mặc định theo số core). Khi virtual thread block ở I/O, JVM có thể unmount nó và dùng carrier cho thread khác, nên chi phí tạo/chiếm dụng thấp hơn nhiều; đủ để có hàng chục nghìn hoặc hơn cho tác vụ blocking I/O. Nhưng virtual thread **không** làm CPU-bound nhanh hơn: vẫn cần CPU/core; và có cảnh báo pin (ví dụ synchronized/native trên một số bản, đã cải thiện ở các JDK mới) khiến virtual thread giữ nguyên carrier, giảm lợi thế.
+
+**Pitfall:** 2.000 platform thread có thể do thread-per-request cấu hình sai; hãy dùng pool phù hợp tải, hoặc virtual thread cho I/O, đo bằng metrics (số thread, RSS, CPU, p99). Virtual thread + ThreadLocal dùng sai cũng tốn RAM; mỗi virtual thread có thể có ThreadLocal riêng.
+
+**Senior tip:** chọn mô hình theo loại tải: I/O chờ nhiều -> virtual thread/NIO; CPU-bound -> pool theo core; đừng dùng 2.000 platform thread chỉ để "cho nhanh" khi chưa đo.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Thread và process không giống nhau: process có không gian địa chỉ riêng, thread cùng process chia sẻ heap và phần lớn địa chỉ.
+- **C (SAI):** Virtual thread không phải OS thread 1:1; JVM quản lý và chạy nhiều virtual thread trên ít carrier thread.
+- **D (SAI):** Đảo vai: thread chia sẻ heap, process có địa chỉ riêng; không phải process dùng chung bộ nhớ.`
+  }
+  ,
+  {
+    id: 'qz-osnet-062',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Monitoring app Java: pidstat -w cho cswch/s khoảng 8.000 và nvcswch/s khoảng 2.000, CPU một core chạy 100%, p99 tăng. Giải thích voluntary/involuntary context switch và cách đọc con số này.',
+    options: [
+      'Context switch là CPU chuyển luồng thực thi. Voluntary: thread tự block/chờ (I/O, lock, sleep) -> thường là cswch - nvcswch. Involuntary: hết time slice hoặc bị scheduler preempt -> nvcswch. Chi phí: save/restore register, kernel stack, cache/TLB bẩn; thread cùng address space tránh đổi page table nhưng không miễn phí cache. 8.000 switch/s không tự động lỗi; cần so với công việc và số thread. nvcswch cao gợi ý thiếu CPU/preempt; cswch tổng cao do nhiều thread block I/O hoặc thread pool quá lớn.',
+      'Context switch chỉ xảy ra khi process crash, nên 8.000/s là dấu hiệu crash.',
+      'Voluntary là switch do kernel cắt time slice, involuntary là thread tự block; ngược lại.',
+      'Context switch miễn phí vì không lưu trạng thái; 8.000/s không ảnh hưởng p99.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Context switch** là việc scheduler chuyển CPU từ một task (thread/process) sang task khác. **Voluntary**: thread tự chủ động block/chờ (I/O, lock, sleep, wait) và scheduler chọn task khác; thường không bị cắt ngang giữa chừng. **Involuntary**: thread hết time slice hoặc bị interrupt/preempt bởi task ưu tiên hơn; hệ thống chọn task khác dù thread chưa block.
+
+{{pidstat -w}} báo {{cswch/s}} = tổng context switch/s, {{nvcswch/s}} = **non-voluntary** (involuntary). Vậy voluntary xấp xỉ {{cswch - nvcswch}}. Con số cao không tự động là lỗi: server có nhiều connection block I/O có thể bật switch; nhưng nếu CPU một core 100% và p99 tăng, hãy xem nhịp switch so với công việc, số thread, lock contention, oversubscription CPU.
+
+**Tại sao tốn kém:** phải save/restore register, program counter, stack/kernel context, cập nhật scheduler; có thể làm CPU cache/TLB bẩn (đặc biệt đổi process/address space). Thread cùng process chia sẻ address space nên tránh một phần đổi page table, nhưng vẫn có cache/TLB và chi phí kernel. Context switch không phải "miễn phí" và không nên ước lượng bằng một con số cố định.
+
+**Đọc số liệu:** nvcswch cao gợi ý bị preempt/thiếu CPU (nhiều runnable hơn core); cswch tổng cao do nhiều thread block I/O hoặc pool quá lớn. So sánh với {{vmstat}} (r, b, wa), {{pidstat -u}}, {{perf sched}}, thread dump. Tăng pool không cứu được khi CPU thiếu; giảm thread/lock hoặc tách I/O thường tốt hơn.
+
+**Senior tip:** context switch là dấu hiệu của **áp lực lập lịch**, không phải bản chất lỗi; hãy phân biệt app tạo quá nhiều thread/không giải phóng I/O vs kernel cắt vì CPU thiếu.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Context switch xảy ra khi có task runnable/block, không chỉ khi process crash; 8.000/s có thể bình thường hoặc cao tùy tải.
+- **C (SAI):** Voluntary/involuntary bị đảo: voluntary là thread tự block, involuntary là hết time slice/preempt.
+- **D (SAI):** Context switch có chi phí (save/register, cache/TLB); 8.000/s có thể ảnh hưởng p99 nếu áp lực lập lịch cao.`
+  }
+  ,
+  {
+    id: 'qz-osnet-063',
+    topic: 'osnet',
+    level: 'mid',
+    multi: true,
+    q: 'Hai thread Java dùng ReentrantLock: T1 giữ A rồi chờ B, T2 giữ B rồi chờ A. Điều nào đúng về bốn điều kiện Coffman và cách ngăn? (Chọn 2)',
+    options: [
+      'Mutual exclusion, Hold and wait, No preemption, Circular wait là bốn điều kiện cần thiết (Coffman): phải cùng xuất hiện thì deadlock mới có thể xảy ra, nhưng đủ bốn không đảm bảo luôn deadlock.',
+      'Giữ mọi lock theo thứ tự toàn cục (vd A < B) phá Circular wait và ngăn được kiểu deadlock này; các cách khác là timeout/retry có kiểm soát, hoặc detect và recovery.',
+      'Chỉ cần Circular wait là đủ; ba điều kiện còn lại không cần thiết.',
+      'Deadlock không liên quan thứ tự lock; chỉ cần hai thread dùng cùng một ReentrantLock là đủ.'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng (A, B):** Bốn điều kiện Coffman: (1) **Mutual exclusion**: tài nguyên (lock, bộ nhớ, printer) không chia sẻ được cho nhiều thread cùng lúc. (2) **Hold and wait**: thread giữ một tài nguyên và chờ tài nguyên khác. (3) **No preemption**: tài nguyên không bị thu hồi ép buộc; chỉ chủ động giải phóng. (4) **Circular wait**: tập thread tạo chu trình T1 chờ T2, T2 chờ T3... Tk chờ T1. Đề bài: T1 giữ A chờ B, T2 giữ B chờ A -> circular wait.
+
+Bốn điều kiện là **cần thiết** cho deadlock có thể xảy ra, không phải **đủ** để chắc chắn deadlock; thứ tự phát sinh và thời điểm quyết định. Phá một điều kiện là ngăn được: thứ tự lock toàn cục phá circular wait; timeout/retry có kiểm soát và/hoặc detect/recovery là cách ứng phó; khóa theo thứ tự tránh deadlock ở mức thiết kế. ReentrantLock reentrant theo cùng thread, không làm thay đổi bốn điều kiện giữa các thread.
+
+**Phân biệt:** deadlock (mọi thread chờ vĩnh viễn) vs starvation (thread bị chờ lâu nhưng vẫn tiến) vs livelock (thread thay đổi nhưng không tiến). Trong DB, deadlock thường do thứ tự row/lock; DB có thể detect/rollback; app nên retry idempotent với backoff.
+
+**Tại sao các đáp án sai:**
+- **C (SAI):** Circular wait là điều kiện, không phải điều kiện duy nhất; thiếu mutual exclusion/hold and wait/no preemption thì không thể có deadlock kiểu đó.
+- **D (SAI):** Thứ tự lock chính là cách phá circular wait; cùng một ReentrantLock không tự động gây deadlock nếu chỉ một thread giữ/ không có chu trình chờ.`
+  }
+  ,
+  {
+    id: 'qz-osnet-064',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Bạn dùng MappedByteBuffer để đọc file 10GB. Lần đầu truy cập mỗi page 4KB gây page fault. Phân biệt minor page fault (trang đã có trong RAM) và major page fault (phải đọc đĩa/swap), và ảnh hưởng latency/GC.',
+    options: [
+      'Minor: trang chưa trong page table nhưng dữ liệu đã ở RAM (page cache/anon) -> kernel cập nhật PTE, không đĩa, thường micro-giây. Major: trang chưa ở RAM -> đọc đĩa/swap, mất ms; nhiều major fault làm latency bổng, throughput giảm, JVM có thể chậm dù Xmx không đổi. TLB miss -> walk page table; TLB hit nhanh. Page replacement quyết định trang bị đẩy ra; working set > RAM -> thrashing.',
+      'Minor luôn đọc đĩa, major chỉ cập nhật PTE.',
+      'Page fault là segfault khiến JVM kill process; MappedByteBuffer không dùng page fault.',
+      'TLB là bộ cache trong JVM, không liên quan hệ điều hành.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Virtual memory** cho mỗi process không gian địa chỉ ảo; page (thường 4KB) được ánh xạ qua page table đến frame RAM hoặc đĩa. **MMU** dịch địa chỉ ảo -> vật lý; **TLB** cache ánh xạ gần đây. **Page fault** xảy ra khi truy cập trang không hợp lệ/not present. Kernel xử lý: tìm trang trong page cache/RAM; nếu có -> cập nhật PTE (minor fault, không đĩa, thường micro-giây); nếu chưa -> đọc đĩa/swap (major fault, ms), có thể read-ahead, cập nhật PTE, retry lệnh. Nếu không có frame/trống -> page replacement (thay trang, nếu dirty ghi đĩa), có thể trì hoãn.
+
+**Minor vs major:** minor = dữ liệu đã ở RAM nhưng chưa map (file page cache, anon zero page, stack grow); major = phải lấy từ đĩa/swap. Major phổ biến khi working set lớn, file lạnh, swap. Nhiều major fault làm p99/throughput tệ, CPU có thời gian chờ I/O, nhưng không nhất khiến GC chạy; GC là chuyện khác (duyệt heap). MappedByteBuffer map file 10GB không cấp phát 10GB heap; trang được nạp theo nhu cầu, nhưng OS có thể dùng RAM làm page cache và đẩy ra khi cần; phải close/unmap/cleanup để tránh giữ fd/mapped region.
+
+**TLB:** miss -> page table walk (nhiều level), có thể tốn vài chục ns; hit nhanh. TLB flush khi context switch process/ASID; thread cùng process giảm tần suất. **Page replacement** (LRU/CLOCK/phương thức của OS) quyết định trang bị đẩy; working set > RAM -> thrashing (fault liên tục, throughput sụp). **Pitfall:** mmap file lớn không đọc hết vẫn tiết kiệm, nhưng random access nhiều page có thể chậm hơn đọc tuần tự; memory-mapped I/O không thay được fsync/đọc consistency.
+
+**Senior tip:** dùng {{vmstat}}/perf/{{/proc/vmstat}} ({{pgfault}}, {{pgmajfault}}), {{pmap}}/{{smaps}} để nhìn mapping; đo major fault rate, không chỉ RSS. Với Java, native memory/direct buffer có page fault riêng; heap virtual size lớn không đồng nghĩa RSS.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Minor không đọc đĩa khi trang đã trong page cache/RAM; major mới phải đọc đĩa/swap.
+- **C (SAI):** Page fault không phải segfault; MappedByteBuffer dùng page fault để nạp trang, không làm JVM kill process.
+- **D (SAI):** TLB là cache ánh xạ của MMU/CPU, không phải bộ cache trong JVM.`
+  }
+  ,
+  {
+    id: 'qz-osnet-065',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Trong Linux, file descriptor (fd) là gì và tại sao socket cũng là fd? Sau accept() một connection, bạn cần làm gì để không rò rỉ fd?',
+    options: [
+      'FD là số nguyên (0/1/2 là stdin/stdout/stderr) làm index vào bảng fd của process, trỏ tới open file description/struct file trong kernel. Socket là một kernel object giống file, nên accept() trả fd số nguyên. Mỗi fd phải close() (hoặc stream/response được đóng đúng) khi không dùng; fd bị giới hạn theo ulimit -n (RLIMIT_NOFILE), rò rỉ dẫn EMFILE. fork() kế thừa bảng fd; exec() thường giữ fd trừ khi có FD_CLOEXEC.',
+      'FD là con trỏ trực tiếp vào bộ nhớ user; socket là fd riêng, không liên quan.',
+      'FD chỉ dùng cho file trên đĩa, socket không phải fd nên accept() trả struct.',
+      'FD là số quốc tế của socket trong DNS; close() không cần vì OS tự dọn khi process kết thúc.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **File descriptor (fd)** là số nguyên không âm (0, 1, 2 thường là stdin, stdout, stderr) làm **index vào bảng fd của process**. Bảng fd trỏ tới **open file description** (struct file) trong kernel, nơi chứa trạng thái file, offset, flags. Vì vậy fd là một "kênh" mở, không phải con trỏ bộ nhớ user. Socket trên Unix là một loại kernel object mở, nên {{accept()}} trả fd số nguyên cho connection mới; {{read}}/{{write}}/{{close}} dùng fd.
+
+**Quản lý:** mỗi process có bảng fd riêng; {{fork()}} copy bảng fd (các entry trỏ cùng open file description, offset/state chia sẻ), {{exec()}} thường giữ fd trừ khi fd có {{FD_CLOEXEC}} (hoặc mở bằng {{O_CLOEXEC}}) -> tự đóng ở exec. {{dup}}/{{dup2}} tạo fd mới trỏ cùng open file description; {{close}} giảm tham chiếu. FD bị giới hạn per process theo {{RLIMIT_NOFILE}} ({{ulimit -n}}), và hệ thống theo {{fs.file-max}}; chạm trần -> **EMFILE** (process), {{ENFILE}} là hệ thống. Rò rỉ fd (không close socket/stream/response) làm fd tăng, cuối cùng không mở được file/socket; dấu hiệu: {{lsof -p}}, {{/proc/<pid>/fd}}, {{ss}}.
+
+**Pitfall:** đóng sai (double close, close fd bị tái sử dụng), không đóng response body/stream, pool trả connection nhưng fd/IO chưa dọn; {{fork}} kế thừa fd có thể lộ socket/secret tới process con. Trong Java, dùng try-with-resources, đóng response/stream, kiểm tra pool; không giả định Java expose fd tùy ý. **Senior tip:** fd là tài nguyên hệ thống, theo dõi như connection/pool; hạn chế mở/đóng trong loop, reuse connection/pool, và đặt timeout/limit.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** FD không phải con trỏ bộ nhớ user; socket là một fd/kernel object, không phải thứ "riêng, không liên quan".
+- **C (SAI):** FD dùng cho mọi file/kernel object (socket, pipe, file), không chỉ file đĩa; accept() trả số nguyên.
+- **D (SAI):** FD không phải số DNS; OS không tự dọn fd khi process còn sống, nên cần close/tránh rò rỉ.`
+  }
+  ,
+  {
+    id: 'qz-osnet-066',
+    topic: 'osnet',
+    level: 'mid',
+    multi: true,
+    q: 'Chọn 2 khẳng định ĐÚNG về TCP và UDP (Chọn 2)',
+    options: [
+      'TCP connection-oriented, đảm bảo thứ tự và giao lại cho dữ liệu; UDP connectionless, không đảm bảo giao/thứ tự, overhead thấp, phù hợp realtime (voice/game) và DNS thường.',
+      'UDP đảm bảo thứ tự và giao tin nhắn nhưng không có connection; TCP nhanh hơn UDP vì không cần handshake.',
+      'Cả TCP và UDP đều connection-oriented; khác nhau chỉ là TCP có kiểm soát tải.',
+      'UDP nhẹ hơn cho request ngắn vì không handshake; HTTP/3 dùng QUIC trên UDP, bổ sung độ tin cậy và multiplexing ở user-space, nên không mâu thuẫn với việc UDP cơ bản không đảm bảo.'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng (A, D):** **TCP** là transport connection-oriented: handshake 3-way, seq/ack, retransmission khi mất gói, sắp xếp lại theo seq, flow control (window) và congestion control. Đảm bảo byte stream đến đúng thứ tự (trong phạm vi connection), nhưng không đảm bảo "message" nếu app tự gói. **UDP** connectionless: không handshake, không đảm bảo giao/thứ tự, không congestion control (thuật toán cổ điển), overhead nhỏ, phù hợp ứng dụng realtime/voice/game/DNS query nhỏ; ứng dụng tự xử lý mất gói/retransmit nếu cần.
+
+**DNS** thường dùng UDP port 53 cho query nhỏ; phản hồi lớn hoặc zone transfer dùng TCP (bit TC/trường hợp đặc biệt). **HTTP/3** dùng QUIC chạy trên UDP, nhưng QUIC ở user-space bổ sung reliability, ordering theo stream, multiplexing, handshake nhanh (TLS 1.3), nên "UDP không đảm bảo" không có nghĩa HTTP/3 không đáng tin.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** UDP không đảm bảo thứ tự/giao; TCP có handshake nên thường nặng hơn, không "nhanh hơn vì không cần handshake" theo kiểu đó.
+- **C (SAI):** UDP không connection-oriented; cả hai khác nhau ở cả kết nối, độ tin cậy, thứ tự, kiểm soát tải.`
+  }
+  ,
+  {
+    id: 'qz-osnet-067',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Client gửi SYN, server trả SYN-ACK, client gửi ACK. Mỗi bước dùng sequence/ack thế nào và vì sao cần ACK cuối?',
+    options: [
+      'SYN: client chọn ISN=x, gửi seq=x, ACK không set (SYN consumes one seq). Server phản hồi SYN-ACK với seq=y, ack=x+1. Client ACK: seq=x+1, ack=y+1. ACK cuối xác nhận server nhận được ISN/server seq, đồng thời client xác nhận server nhận SYN-ACK; cả hai chuyển ESTABLISHED. Cần ACK cuối để server biết client sẵn sàng và tránh SYN cũ/mất handshake gây kết nối sai; SYN/ACK có seq riêng, không phải gói dữ liệu.',
+      'SYN chứa dữ liệu ứng dụng, SYN-ACK là ACK, ACK cuối không cần.',
+      'Cả ba gói đều cùng seq, ack không dùng; handshake chỉ để tạo port.',
+      'Server gửi ACK cho SYN, client gửi SYN-ACK, thứ tự đảo.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** TCP sequence/ack: client chọn **ISN=x**, {{SYN}} có seq=x (SYN consumes one sequence number), ACK không set. Server phản hồi **SYN-ACK** với seq=y (ISN server), ack=x+1 (xác nhận x, cộng 1 vì SYN đã consume). Client gửi **ACK** seq=x+1, ack=y+1. Sau đó cả hai chuyển {{ESTABLISHED}}. ACK cuối quan trọng: client đã xác nhận server nhận SYN-ACK/server ISN; server cần biết client sẵn sàng và nhận đúng ISN. Nếu mất ACK cuối, server thường retransmit SYN-ACK; ACK lặp vẫn được hiểu là xác nhận. Ba bước khép vòng xác nhận hai chiều: server cần xác nhận ISN client (qua ack=x+1), client cần xác nhận ISN server (qua ack=y+1).
+
+**Vì sao cần bước thứ ba:** nếu chỉ 2 bước, server chưa chắc client nhận được SYN-ACK/ISN server; có thể tạo kết nối một chiều hoặc nhận dữ liệu cũ. **Simultaneous open** (xem câu 051) khi cả hai gửi SYN cùng lúc; kernel xử lý đặc biệt. **SYN flood** (021) lấp SYN queue; SYN cookies giảm lưu trạng thái. **Pitfall:** ISN nên ngẫu nhiên (tránh đoán/prevent old connection confusion), sequence wrap, retransmit, duplicate ACK. TCP Fast Open có thể gửi data trong SYN nhưng cần cookie/trusted và không mặc định.
+
+**Senior tip:** 3-way là cơ chế, không phải "chờ 3 giây"; RTT handshake ảnh hưởng latency connection mới, nên connection reuse/keep-alive/QUIC 0-RTT quan trọng.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** SYN không chứa dữ liệu ứng dụng (trừ TFO tùy chọn), SYN-ACK không phải ACK, và ACK cuối cần thiết.
+- **C (SAI):** Seq/ack khác nhau; SYN consumes một số seq, handshake để thiết lập connection và trao ISN, không chỉ tạo port.
+- **D (SAI):** Thứ tự đúng là client SYN -> server SYN-ACK -> client ACK.`
+  }
+  ,
+  {
+    id: 'qz-osnet-068',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java có hàng nghìn connection ở CLOSE_WAIT và một phần ở TIME_WAIT. Giải thích khác nhau và vì sao CLOSE_WAIT tăng liên tục là dấu hiệu app không đóng socket, không phải kernel.',
+    options: [
+      'CLOSE_WAIT: peer đã gửi FIN (server biết kết thúc nửa nhận), nhưng app chưa gọi close()/đóng stream -> server giữ socket/fd chờ app đóng. TIME_WAIT: server (hoặc client) là active closer, đã gửi FIN và nhận ACK, giữ 2xMSL (thường ~60s Linux) để ACK cuối/tránh gói trễ. CLOSE_WAIT tăng = app/connection pool không đóng; OS không tự đóng vì app còn sở hữu fd. TIME_WAIT là trạng thái bình thường sau đóng chủ động, không phải lỗi; xử lý gốc là đóng đúng, kiểm tra pool/leak, timeout.',
+      'CLOSE_WAIT là active closer chờ peer ACK; TIME_WAIT là peer gửi FIN chờ app close.',
+      'Cả hai đều là kernel tự xoá sau 60s, app không liên quan.',
+      'CLOSE_WAIT là lỗi kernel, TIME_WAIT là lỗi app; đảo lại.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** State machine TCP: khi peer gửi FIN, phía nhận chuyển **CLOSE_WAIT** (đã nhận FIN, nửa nhận đã đóng, nhưng app chưa gọi close() nên nửa ghi/và fd vẫn mở). Khi app finally gọi close(), server gửi FIN và chuyển {{LAST_ACK}}, sau khi nhận ACK cuối thì xoá. **TIME_WAIT** là của **active closer** - bên gửi FIN trước và nhận ACK cuối - giữ ~2xMSL (Linux thường 60s) để đảm bảo ACK cuối đến được (nếu mất, peer retransmit FIN còn socket này ACK lại) và để gói trễ của connection cũ không nhầm với connection mới cùng 4-tuple.
+
+**Vì sao CLOSE_WAIT tăng:** peer đã đóng, nhưng app/connection pool chưa đóng socket/response; OS không thể tự đóng vì fd thuộc app. Đây là **leak/lifecycle bug** ở app, không lỗi kernel. Nguyên nhân thường gặp: không đóng response body/stream, pool trả connection nhưng chưa close/reset, thread giữ socket, exception chưa finally, timeout không gắn đóng. CLOSE_WAIT tồn tại ngắn khi app đang xử lý response là bình thường; tăng liên tục/quá nhiều là dấu hiệu xấu. Kiểm tra: {{ss -tan state close-wait}}, {{lsof -p}}, thread dump, metrics số connection theo state; sửa lifecycle và pool validation/eviction.
+
+**TIME_WAIT:** trạng thái bình thường của active closer; 2xMSL không phải lỗi. Nhiều TIME_WAIT với connection ngắn có thể cạn ephemeral port (câu 001/022/050); xử lý gốc là keep-alive/pool/giảm mở-đóng, và tùy tình huống {{tcp_tw_reuse}} cho outbound, {{SO_REUSEADDR}}/{{SO_REUSEPORT}} cho bind (022/040). {{tcp_fin_timeout}} điều khiển FIN_WAIT_2, không phải TIME_WAIT. SO_LINGER 0/RST có thể bỏ TIME_WAIT nhưng rủi ro mất dữ liệu/reset, tránh production khi chưa hiểu.
+
+**Senior tip:** phân biệt "app chưa close" (CLOSE_WAIT) với "đóng chủ động chờ 2MSL" (TIME_WAIT); theo dõi số theo state và fix ownership/lifecycle, không chỉ tăng timeout/ulimit.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Đảo vai: CLOSE_WAIT là passive close chờ app close, TIME_WAIT là active closer chờ 2MSL.
+- **C (SAI):** Không phải kernel tự xoá sau 60s; CLOSE_WAIT nằm đợi app close, TIME_WAIT là active closer.
+- **D (SAI):** Đảo lại cả hai; cả hai liên quan lifecycle/app, không phải lỗi kernel thuần tuý.`
+  }
+  ,
+  {
+    id: 'qz-osnet-069',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Bạn làm việc với DNS để resolve tên service. Điều nào đúng về bản ghi DNS và TTL?',
+    options: [
+      'A ánh xạ tên -> IPv4, AAAA -> IPv6, CNAME ánh xạ tên -> tên khác (không đặt cùng bản ghi khác ở cùng tên; apex thường không dùng CNAME), MX chỉ định mail server. TTL là số giây resolver/client có thể cache bản ghi; resolver phân cấp và caching, negative cache riêng cho NXDOMAIN.',
+      'CNAME lưu trực tiếp IP; A lưu tên khác; MX dùng cho HTTP.',
+      'TTL là thời gian TCP connection; DNS không có TTL.',
+      'AAAA là bản ghi mail; MX là IPv6.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **A** ánh xạ tên -> IPv4, **AAAA** -> IPv6, **CNAME** ánh xạ tên -> tên khác (không phải IP), **MX** chỉ định mail server, còn NS/TXT/SRV cũng dùng cho các mục đích khác. CNAME không được đặt cùng bản ghi khác tại cùng owner name (trừ các trường hợp đặc biệt), và theo quy ước không dùng cho zone apex; một số provider hỗ trợ ALIAS/ANAME cho apex. **TTL** là số giây mà resolver/client có thể cache bản ghi; resolver phân cấp (root -> TLD -> authoritative) và caching, có negative cache riêng cho NXDOMAIN/timeout.
+
+TTL không phải thời gian TCP connection, cũng không phải "độ bền của service". Bản ghi có thể thay đổi; client/resolver vẫn dùng cache cũ đến hết TTL (hoặc lâu hơn nếu resolver tuỳ ý/minimum TTL). CNAME chain thêm một bước query, có thể tăng latency; A/AAAA trực tiếp ít bước. DNS load balancing có thể dùng nhiều A/AAAA, GeoDNS, health-checked DNS/LB.
+
+**Pitfall:** TTL quá cao làm thay đổi IP/DNS chậm; CNAME sai/áp cho apex; bỏ qua negative cache (025); DNS server lỗi ảnh hưởng mọi resolve. **Senior tip:** chọn TTL theo tần suất thay đổi và tải query; không chỉ tin TTL, hãy dùng health check/LB và monitor resolution latency/error.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** CNAME không lưu IP (là alias tên), A lưu IP, MX không dùng cho HTTP.
+- **C (SAI):** TTL là số giây cache DNS, không phải thời gian TCP; DNS có TTL.
+- **D (SAI):** AAAA là IPv6, MX là mail server; không phải mail/IPv6 như mô tả.`
+  }
+  ,
+  {
+    id: 'qz-osnet-070',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Một trang 100 tài nguyên (HTML, CSS, JS, ảnh) tải qua HTTP/1.1 keep-alive (trình duyệt mở khoảng 6 connection/host) so với HTTP/2. Điều nào đúng?',
+    options: [
+      'HTTP/1.1 keep-alive tái sử dụng connection nhưng mỗi connection xử lý request theo thứ tự; pipelining tồn tại nhưng ít được dùng và dễ head-of-line. HTTP/2 dùng framing binary, nhiều stream trên 1 TCP connection, mỗi stream có frame riêng, HPACK nén header, flow control theo stream/connection; vẫn có HOL ở TCP (xem câu 013).',
+      'HTTP/1.1 không keep-alive, mỗi request connection mới; HTTP/2 bỏ TCP.',
+      'HTTP/2 dùng nhiều connection TCP để tránh HOL, HTTP/1.1 dùng 1 connection.',
+      'HTTP/2 nén body bằng gzip, HTTP/1.1 không nén header.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **HTTP/1.1 keep-alive** cho phép tái sử dụng một TCP connection cho nhiều request/response, nhưng mặc định mỗi connection xử lý request theo thứ tự. **Pipelining** (gửi request tiếp trước khi nhận response) có mặt trên giấy, nhưng response phải theo thứ tự, nên một response chậm/ mất gói làm block các request sau (HOL); trình duyệt/proxy hầu như không dùng thực tế. Trình duyệt thường mở nhiều connection song song per host (lịch sử ~6) để song song hóa.
+
+**HTTP/2** dùng framing binary, nhiều **stream** trên một TCP connection, frame được xen kẽ; **HPACK** nén header (bảng tĩnh/động, Huffman); **flow control** theo stream và connection; server push từng được thiết kế nhưng đã deprecated/browser không dùng. Multiplexing xóa HOL ở tầng HTTP/2, nhưng TCP vẫn đảm bảo giao theo thứ tự byte -> nếu mất gói, các stream khác có thể chờ (HOL ở TCP, xem câu 013). HTTP/3/QUIC trên UDP giảm HOL TCP bằng stream độc lập.
+
+**Trade-off:** HTTP/2 thường tốt cho nhiều tài nguyên nhỏ/nhưng không tuyệt đối nhanh hơn; có overhead CPU/băng thông, HPACK, TLS, và đôi khi HTTP/1.1 + nhiều connection vẫn tốt trong điều kiện nhất định. Server push phức tạp, khó đo/rollback. **Pitfall:** nghĩ HTTP/2 xóa mọi HOL; proxy/load balancer không hỗ trợ HTTP/2 hoặc chuyển về HTTP/1.1 upstream; giới hạn concurrent streams. **Senior tip:** đo theo resource/connection/loss, dùng HTTP/2 cho nhiều resource, HTTP/3 ở mạng lossy, kết hợp cache/compression và tách resource hợp lý.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** HTTP/1.1 có keep-alive; HTTP/2 vẫn chạy trên TCP (HTTP/3 mới dùng QUIC/UDP).
+- **C (SAI):** HTTP/2 dùng một TCP connection nhiều stream, không phải nhiều connection; HTTP/1.1 có thể nhiều connection song song.
+- **D (SAI):** HTTP/2 nén header bằng HPACK; HTTP/1.1 cũng có nén body qua Content-Encoding, không phải "không nén header".`
+  }
+  ,
+  {
+    id: 'qz-osnet-071',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Trong TLS handshake, client và server gửi Finished. Mục đích chính của Finished là gì?',
+    options: [
+      'Finished là MAC/AEAD tính trên toàn bộ transcript handshake bằng traffic secret, chứng minh hai bên thấy cùng dữ liệu và không bị chèn/sửa giữa handshake; nó khép lại phổ thông xác thực/đàm phán trước khi ứng dụng gửi data.',
+      'Finished là chứng chỉ số của client, dùng để authenticate server.',
+      'Finished là khóa symmetric được gửi đi để mã hoá data.',
+      'Finished chỉ dùng TLS 1.2; TLS 1.3 bỏ Finished.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **Finished** là {{verify_data}} (MAC trong TLS 1.2, AEAD trong TLS 1.3) tính trên **toàn bộ transcript handshake** bằng **handshake traffic secret**. Nó chứng minh hai bên cùng derive secret và cùng thấy các message handshake (ClientHello/ServerHello, certificate, key exchange, các tham số), nên phát hiện bị chèn/sửa/MITM và xác nhận đàm phán. Nó không phải chứng chỉ, không phải khóa được gửi đi, và TLS 1.3 **vẫn có** Finished (một số message handshake được mã hoá, nhưng Finished vẫn dùng để khép lại).
+
+**Chứng minh danh tính** xảy ra ở bước **xác thực certificate** (client kiểm tra chain, hostname, thời hạn; mTLS thêm client certificate). Finished chỉ "khóa" transcript và key schedule. **Pitfall:** coi Finished là thay thế kiểm tra certificate; tưởng TLS 1.3 không có Finished; nhầm 0-RTT early data với Finished (0-RTT dùng PSK/early secret, có rủi ro replay ở câu 023). **Senior tip:** hiểu tách biệt: handshake/Finished bảo vệ toàn vẹn và negotiation; certificate validation bảo vệ danh tính; key schedule/record layer bảo vệ data.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Finished không phải chứng chỉ; xác thực certificate là bước riêng.
+- **C (SAI):** Finished không phải khóa được gửi đi; khóa derive từ key exchange/PSK qua key schedule.
+- **D (SAI):** TLS 1.3 vẫn có Finished (một số message handshake được mã hoá).`
+  }
+  ,
+  {
+    id: 'qz-osnet-072',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Mạng 192.168.1.0/26: network address, range host sử dụng, broadcast, số host sử dụng được là gì?',
+    options: [
+      '/26 = 26 bit mạng, 6 bit host -> 64 địa chỉ. Network 192.168.1.0, host .1-.62, broadcast .63; 62 host sử dụng được.',
+      '/26 = 26 bit host, 6 bit mạng -> 62 host; network .64, broadcast .127.',
+      '/26 có 64 host sử dụng được (đếm cả network/broadcast), network .0, broadcast .63.',
+      '/26 = 256 địa chỉ, 254 host, network .0, broadcast .255.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** CIDR /26 nghĩa là 26 bit mạng, còn 32-26=6 bit host. Số địa chỉ mỗi subnet = 2^6 = 64. Với 192.168.1.0/26: network address là 192.168.1.0 (bit host toàn 0), host sử dụng .1-.62, broadcast 192.168.1.63 (bit host toàn 1). Số host sử dụng được = 64 - 2 (network/broadcast) = 62, với mạng thông thường (trừ /31, /32 có ngoại lệ).
+
+Một /24 được chia thành bốn /26: .0-.63, .64-.127, .128-.191, .192-.255. Block size = 2^(8-6)=64 trên octet cuối. **Pitfall:** đếm cả network/broadcast là sai với subnet thông thường; nhầm bit mạng/host; tưởng /26 là 256 địa chỉ (đó là /24). **Senior tip:** dùng công thức block size và bội số của block để tìm network/broadcast; nhớ /31 point-to-point (2 host, RFC 3021) và /32 một host.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** /26 là 26 bit mạng/6 bit host; network .0, broadcast .63, không phải .64/.127.
+- **C (SAI):** 62 host sử dụng, không 64 (trừ ngoại lệ /31, /32).
+- **D (SAI):** /26 = 64 địa chỉ, không 256 (/24); 254 host là /24.`
+  }
+  ,
+  {
+    id: 'qz-osnet-073',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'IP 172.16.2.66/27: network address, range host sử dụng, broadcast là gì?',
+    options: [
+      '/27 = 27 bit mạng, 5 bit host -> 32 địa chỉ. Network 172.16.2.64, host .65-.94, broadcast .95.',
+      '/27 = 32 bit mạng, 1 bit host -> 2 địa chỉ; network .66, broadcast .67.',
+      '/27 có 32 host sử dụng được, network .66, broadcast .97.',
+      '/27 = 256 địa chỉ, network .0, broadcast .255.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** /27 có 27 bit mạng, 32-27=5 bit host -> 2^5 = 32 địa chỉ mỗi subnet. Trong 172.16.2.0/24, các /27 có block 32: .0-.31, .32-.63, .64-.95, .96-.127, .128-.159, .160-.191, .192-.223, .224-.255. IP 172.16.2.66 nằm trong block .64-.95: network 172.16.2.64 (host bits toàn 0), host sử dụng .65-.94 (30 host), broadcast 172.16.2.95 (host bits toàn 1). .66 là host bình thường.
+
+**Pitfall:** lấy .66 làm network hoặc .97 làm broadcast; network/broadcast phải aline theo bội số 32 (trong octet cuối với /27). **Senior tip:** kiểm tra bằng phép AND với mask 255.255.255.224; bit host là 5 bit cuối của octet cuối (và các bit trước nếu cần). /27 cho 30 host, phù hợp subnet nhỏ; nhớ VLSM và tránh chồng lấn.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** /27 là 27 bit mạng/5 bit host; network .64, broadcast .95, không phải .66/.67.
+- **C (SAI):** 30 host sử dụng, không 32; network .64, broadcast .95.
+- **D (SAI):** /27 = 32 địa chỉ, không 256 (/24).`
+  }
+  ,
+  {
+    id: 'qz-osnet-074',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Nhiều máy 192.168.1.10-20 cùng ra Internet qua public IP 203.0.113.5 bằng NAT/PAT. Điều nào đúng?',
+    options: [
+      'NAT/DNAT/SNAT: router đổi source IP:port (SNAT/PAT) thành public IP:port, lưu mapping trong conntrack; trả về đổi ngược cho máy nội bộ. Nhiều internal IP dùng cùng public IP nhờ khác port. Bị NAT: app thường thấy public IP (mất source IP thật), cần X-Forwarded-For/PROXY protocol; ngoài vào không initiate được nếu không port forwarding/DNAT.',
+      'NAT chỉ đổi IP, không đổi port; nhiều máy phải có public IP riêng.',
+      'PAT là NAT chỉ cho UDP; TCP không qua PAT.',
+      'NAT làm mất gói, không thể dùng nhiều máy cùng public IP.'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **NAT** chuyển địa chỉ/port. **SNAT** (source NAT, thường masquerade/PAT) đổi source IP:port của packet nội bộ thành public IP:port khi ra ngoài; **DNAT** đổi destination (port forwarding/inbound). **PAT/NAT overload** cho nhiều host nội bộ dùng chung public IP bằng cách phân biệt **port**; router giữ bảng **conntrack** ánh xạ tuple gốc <-> tuple đã dịch (kèm timer) để trả về dịch ngược. Nhiều máy dùng cùng public IP vì source port khác nhau.
+
+**Hệ quả:** app nội bộ thường thấy source là public IP hoặc proxy, mất IP thật; dùng {{X-Forwarded-For}} hoặc {{PROXY protocol}} nếu phía trước hỗ trợ. Giao ngoài vào cần DNAT/port forwarding; không có rule thì không initiate được. **Pitfall:** hết port, conntrack/timeout cắt connection dài/idle, NAT đổi source IP ảnh hưởng logging/IPsec/FTP active, hairpin NAT, NAT traversal cho P2P (STUN/hole punching/ICE), và không phải app nào cũng xử lý. **Senior tip:** thiết kế preserve client IP, keepalive/pool, monitor conntrack; đừng giả định end-to-end IP.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** NAT/PAT đổi cả IP và port; nhiều máy dùng chung public IP nhờ khác port, không cần public IP riêng.
+- **C (SAI):** PAT dùng cho cả TCP và UDP, không chỉ UDP.
+- **D (SAI):** NAT không làm mất gói; chia sẻ public IP là mục đích của PAT.`
+  }
+  ,
+  {
+    id: 'qz-osnet-075',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'Chọn 2 khẳng định ĐÚNG về load balancer L4 vs L7 (Chọn 2)',
+    options: [
+      'L4 xem IP/port/protocol và chuyển connection, overhead thấp, có thể giữ client IP, không đọc HTTP/path; phù hợp TCP/UDP non-HTTP, TLS passthrough, nhưng không route theo path/header. L7 đọc HTTP/2/gRPC, route theo path/header/method, có thể terminate TLS, health check/sticky nâng cao, nhưng tốn CPU/buffer và phụ thuộc protocol.',
+      'L4 đọc body HTTP để route /api/users; L7 chỉ xem IP.',
+      'L7 không thể terminate TLS; L4 là chỗ duy nhất xử lý HTTP.',
+      'Với gRPC qua K8s, L4 có thể dồn vào 1 Pod nếu client chỉ mở 1 connection; L7/client-side LB chia theo request/stream.'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng (A, D):** **L4** (transport) route trên IP/port/protocol và chuyển connection/packet; ví dụ kube-proxy iptables/IPVS, cloud NLB, một số LB L4. Nó không parse HTTP/path/header, overhead thấp, có thể preserve client IP (tùy chế độ), hỗ trợ TLS passthrough; nhưng không route theo URL/header và mỗi TCP connection là một flow -> gRPC/HTTP2 multiplexing dễ dồn (câu 009). **L7** (application) hiểu HTTP/1.1/2, gRPC, route theo path/header/method, có thể terminate TLS, health check/content-based/sticky nâng cao, rewrite request; tốn CPU/buffer và phụ thuộc protocol, có thể đóng connection client và mở connection upstream.
+
+**Với gRPC qua K8s:** L4 có thể thấy một connection dài và dồn vào một Pod; L7 (Envoy/Istio/ingress) hoặc client-side LB (headless + round_robin) chia theo stream/request. **Pitfall:** L7 không magie - phải speak đúng protocol/gRPC/HTTP2; L4 preserve IP cần proxy protocol/DSR; health check sai tầng; TLS termination đổi visibility/log. **Senior tip:** chọn theo yêu cầu (protocol, observability, source IP, latency, cost): L4 cho TCP/UDP non-HTTP hoặc passthrough quy mô cao, L7 cho HTTP API/gRPC routing; kết hợp client-side LB khi cần cân theo request.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** L4 không đọc body HTTP/path; L7 không chỉ xem IP.
+- **C (SAI):** L7 thường có thể terminate TLS; HTTP xử lý ở L7, L4 chỉ transport.`
+  }
 );
