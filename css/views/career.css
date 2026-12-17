@@ -73,3 +73,32 @@
   .view-career .cr-stats .stat { padding: 10px; }
   .view-career .cr-cv-result th, .view-career .cr-cv-result td { padding: 7px 5px; }
 }
+
+/* --- Tìm việc tab (T3982) --- */
+.view-career .cj-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+.view-career .cj-search, .view-career .cj-saved { margin-bottom: 22px; }
+.view-career .cj-search h2, .view-career .cj-saved h2 { margin: 0 0 10px; font-size: 1.15em; }
+.view-career .cj-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 10px; }
+.view-career .cj-job-form .cj-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.view-career .cj-field { display: flex; flex-direction: column; gap: 5px; }
+.view-career .cj-field > span { font-weight: 600; margin: 0 0 4px; font-size: .95em; color: var(--muted); }
+.view-career .cj-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.view-career .cj-links .btn { flex: 0 0 auto; }
+.view-career .cj-board-group { margin-bottom: 14px; }
+.view-career .cj-board-group h4 { margin: 0 0 6px; font-size: .95em; font-weight: 700; }
+.view-career .cj-list { display: flex; flex-direction: column; gap: 10px; }
+.view-career .cj-job-card { padding: 14px; }
+.view-career .cj-job-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.view-career .cj-job-head h3 { margin: 0; font-size: 1.1em; }
+.view-career .cj-job-head p { margin: 4px 0 0; font-size: .9em; }
+.view-career .cj-job-head a { color: var(--accent); text-decoration: underline; }
+.view-career .cj-job-meta { margin-bottom: 8px; }
+.view-career .cj-job-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.view-career .cj-job-actions .btn { flex: 0 0 auto; }
+@media (max-width: 600px) {
+  .view-career .cj-form-grid { grid-template-columns: 1fr; }
+  .view-career .cj-job-form .cj-form-grid { grid-template-columns: 1fr; }
+  .view-career .cj-job-head { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .view-career .cj-job-actions { flex-direction: column; }
+  .view-career .cj-job-actions .btn { width: 100%; }
+}

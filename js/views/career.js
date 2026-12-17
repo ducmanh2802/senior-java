@@ -54,6 +54,19 @@
       'career.levelLabel': 'Mức độ', 'career.allThemes': 'Tất cả chủ đề', 'career.allLevels': 'Tất cả mức', 'career.projectLabel': 'Dự án',
       'career.spokenViLabel': 'Bản nói tiếng Việt', 'career.spokenEnLabel': 'Bản nói tiếng Anh', 'career.themeFilter': 'Chủ đề', 'career.levelFilter': 'Mức độ',
       'career.noTemplates': 'Không có mẫu nào phù hợp.', 'career.templatesCount': '{n} mẫu', 'career.storyTitle': 'Tiêu đề câu chuyện',
+      'career.tabJobs': 'Tìm việc', 'career.jobsPage': 'Sự nghiệp · Tìm việc', 'career.jobsSubtitle': 'Tìm việc trên các trang tuyển dụng và theo dõi việc bạn đang ứng tuyển.',
+      'career.jobsSearchTab': 'Tìm việc', 'career.jobsSavedTab': 'Việc đã lưu',
+      'career.jobsKeyword': 'Từ khoá', 'career.jobsKeywordPlaceholder': 'Java', 'career.jobsLocation': 'Địa điểm', 'career.jobsLevel': 'Mức',
+      'career.jobsSearch': 'Tìm', 'career.jobsResults': 'Kết quả tìm trên', 'career.jobsOpenNew': 'Mở trong tab mới',
+      'career.jobsSaved': 'Việc đã lưu', 'career.jobsAdd': 'Thêm việc ứng tuyển', 'career.jobsEdit': 'Sửa việc', 'career.jobsNew': 'Việc mới',
+      'career.jobsCompany': 'Công ty', 'career.jobsPosition': 'Vị trí', 'career.jobsLink': 'Link JD / tin tuyển dụng', 'career.jobsLinkPlaceholder': 'https://…',
+      'career.jobsSalary': 'Mức lương', 'career.jobsDeadline': 'Hạn nộp', 'career.jobsStatus': 'Trạng thái', 'career.jobsNotes': 'Ghi chú',
+      'career.jobsStatusInterested': 'Quan tâm', 'career.jobsStatusApplied': 'Đã nộp', 'career.jobsStatusInterview': 'Phỏng vấn', 'career.jobsStatusOffer': 'Offer', 'career.jobsStatusRejected': 'Trượt',
+      'career.jobsSave': 'Lưu', 'career.jobsCancel': 'Huỷ', 'career.jobsDelete': 'Xoá',
+      'career.jobsDeleteConfirm': 'Xoá “{title}” khỏi danh sách?',
+      'career.jobsAnalyzeJd': 'Phân tích JD', 'career.jobsLogInterview': 'Ghi phỏng vấn', 'career.jobsNoSaved': 'Chưa lưu việc nào.',
+      'career.jobsRemoteGroup': 'Nhóm remote', 'career.jobsItviec': 'ITviec', 'career.jobsTopcv': 'TopCV', 'career.jobsVietnamworks': 'VietnamWorks',
+      'career.jobsTopdev': 'TopDev', 'career.jobsLinkedin': 'LinkedIn Jobs', 'career.jobsWework': 'We Work Remotely', 'career.jobsRemoteok': 'Remote OK', 'career.jobsAwesome': 'awesome-remote-job (GitHub)',
     },
     en: {
       'career.title': 'Career', 'career.starTitle': 'STAR Stories', 'career.starSubtitle': 'Turn work experience into concise behavioral answers with concrete results.', 'career.cvTitle': 'CV Feedback', 'career.cvSubtitle': 'Get feedback on clarity, impact and fit for your target role.', 'career.logTitle': 'Interview Log', 'career.logSubtitle': 'Record each round to learn and find questions to review.', 'career.tabStar': 'STAR Stories', 'career.tabCv': 'CV Feedback', 'career.tabLog': 'Interview Log', 'career.addStory': 'Add story', 'career.editStory': 'Edit STAR story', 'career.notesLabel': 'Raw notes: context, what you did, result', 'career.themeLabel': 'Theme (optional)', 'career.themePlaceholder': 'E.g. Leadership, production incident', 'career.generateStar': '🤖 Write STAR', 'career.situation': 'Situation', 'career.task': 'Task', 'career.action': 'Action', 'career.result': 'Result', 'career.spoken': 'Complete spoken version', 'career.saveStar': 'Save story', 'career.cancelStar': 'Cancel', 'career.gapsTitle': 'Needs supplement', 'career.followUpTitle': 'Follow-up questions', 'career.practiceTitle': 'Practice telling in ~2 minutes', 'career.practiceBtn': '🎤 Practice', 'career.behavioralTopics': 'Common behavioral topics', 'career.behavioralNote': 'Topics with at least one saved story are marked.', 'career.savedStories': 'Saved stories', 'career.editBtn': 'Edit', 'career.deleteBtn': 'Delete', 'career.cvLabel': 'CV content', 'career.cvPlaceholder': 'Paste CV text here…', 'career.targetLabel': 'Target role / JD (optional)', 'career.targetPlaceholder': 'Senior Java Backend Engineer…', 'career.reviewCv': '🤖 Review CV', 'career.strengths': 'Strengths', 'career.missingKeywords': 'Missing keywords', 'career.missingNote': 'Only add keywords if you actually did that work.', 'career.editSuggestions': 'Edit suggestions', 'career.copyBtn': 'Copy', 'career.likelyQuestions': 'Likely questions', 'career.noIssues': 'No specific fixes needed.', 'career.noQuestions': 'No suggested questions.', 'career.logFormTitle': 'Add interview', 'career.company': 'Company', 'career.companyPlaceholder': 'Company name', 'career.position': 'Position', 'career.positionPlaceholder': 'Senior Java Engineer', 'career.date': 'Date', 'career.round': 'Round', 'career.result': 'Result', 'career.pending': 'Pending', 'career.passed': 'Passed', 'career.failed': 'Failed', 'career.questionsLabel': 'Questions asked (one per line)', 'career.notesLog': 'Notes / lessons', 'career.saveLog': 'Save session', 'career.historyTitle': 'History ({n})', 'career.session': 'session', 'career.passRate': 'pass rate', 'career.companyCount': 'companies', 'career.logEmpty': 'No interview logs yet.', 'career.exportBtn': 'Export missing', 'career.exportNote': 'Download questions not found in the bank as .txt.', 'career.deleteLog': 'Delete log', 'career.noNewQuestions': 'No new questions.', 'career.copyDone': 'Copied', 'career.copyFailed': 'Copy failed', 'career.speechHint': 'Target ~2 minutes; {detail}', 'career.speechShort': 'add more detail.', 'career.speechLong': 'shorten to be concise.', 'career.okLength': 'duration looks good.', 'career.cvTooShort': 'CV must be at least 300 characters for review.', 'career.noteTooShort': 'Add at least 80 characters for enough context.',
@@ -82,6 +95,19 @@
       'career.checklistTitle': 'Negotiation Checklist', 'career.checklistItem1': 'Know company budget (BATNA)', 'career.checklistItem2': 'Define floor (walkaway) and target', 'career.checklistItem3': 'Calculate total comp: base + 13th + bonus + allowance + ESOP', 'career.checklistItem4': 'Clarify bonus conditions (KPI, company, individual)', 'career.checklistItem5': 'Ask about salary review: cycle, typical %', 'career.checklistItem6': 'Negotiate sign-on if buying out notice period', 'career.checklistItem7': 'Negotiate PTO, remote, flexible hours', 'career.checklistItem8': 'Ensure title reflects responsibility', 'career.checklistItem9': 'Get written offer before declining others', 'career.checklistItem10': 'Don\'t name a number first (anchoring) – let HR go first',
       'career.saveComparison': 'Save comparison to job application',
       'career.offerPage': 'Career · Offer Negotiation',
+      'career.tabJobs': 'Jobs', 'career.jobsPage': 'Career · Jobs', 'career.jobsSubtitle': 'Search jobs on job boards and track the roles you are applying to.',
+      'career.jobsSearchTab': 'Search', 'career.jobsSavedTab': 'Saved jobs',
+      'career.jobsKeyword': 'Keyword', 'career.jobsKeywordPlaceholder': 'Java', 'career.jobsLocation': 'Location', 'career.jobsLevel': 'Level',
+      'career.jobsSearch': 'Search', 'career.jobsResults': 'Search results on', 'career.jobsOpenNew': 'Open in new tab',
+      'career.jobsSaved': 'Saved jobs', 'career.jobsAdd': 'Add job application', 'career.jobsEdit': 'Edit job', 'career.jobsNew': 'New job',
+      'career.jobsCompany': 'Company', 'career.jobsPosition': 'Position', 'career.jobsLink': 'JD / posting link', 'career.jobsLinkPlaceholder': 'https://…',
+      'career.jobsSalary': 'Salary', 'career.jobsDeadline': 'Deadline', 'career.jobsStatus': 'Status', 'career.jobsNotes': 'Notes',
+      'career.jobsStatusInterested': 'Interested', 'career.jobsStatusApplied': 'Applied', 'career.jobsStatusInterview': 'Interviewing', 'career.jobsStatusOffer': 'Offer', 'career.jobsStatusRejected': 'Rejected',
+      'career.jobsSave': 'Save', 'career.jobsCancel': 'Cancel', 'career.jobsDelete': 'Delete',
+      'career.jobsDeleteConfirm': 'Delete “{title}” from the list?',
+      'career.jobsAnalyzeJd': 'Analyze JD', 'career.jobsLogInterview': 'Log interview', 'career.jobsNoSaved': 'No saved jobs yet.',
+      'career.jobsRemoteGroup': 'Remote job boards', 'career.jobsItviec': 'ITviec', 'career.jobsTopcv': 'TopCV', 'career.jobsVietnamworks': 'VietnamWorks',
+      'career.jobsTopdev': 'TopDev', 'career.jobsLinkedin': 'LinkedIn Jobs', 'career.jobsWework': 'We Work Remotely', 'career.jobsRemoteok': 'Remote OK', 'career.jobsAwesome': 'awesome-remote-job (GitHub)',
     },
   });
 
@@ -172,9 +198,10 @@
   App.registerView('career', {
     get title() { return App.t('career.title'); },
     render(root, params) {
-      const tab = ['star', 'cv', 'log', 'offer'].includes(params && params[0]) ? params[0] : 'star';
+      const tab = ['star', 'cv', 'log', 'offer', 'jobs'].includes(params && params[0]) ? params[0] : 'star';
       let draftStar = null, speech = null, busy = false, tmpl = null, tmplFilter = { theme: '', level: '' };
       let cmpOffers = [];
+      let jKeyword = 'Java', jLocation = '', jLevel = '', jSearched = false, jEdit = null;
 
       /** Offer (IR-14a): gross↔net, compare 2–3 offers, checklist. Logic in renderOffer(). */
       let offer = null;
@@ -187,6 +214,7 @@
         <a class="btn${tab === 'cv' ? ' primary' : ''}" href="#/career/cv">${App.t('career.tabCv')}</a>
         <a class="btn${tab === 'log' ? ' primary' : ''}" href="#/career/log">${App.t('career.tabLog')}</a>
         <a class="btn${tab === 'offer' ? ' primary' : ''}" href="#/career/offer">${App.t('career.tabOffer')}</a>
+        <a class="btn${tab === 'jobs' ? ' primary' : ''}" href="#/career/jobs">${App.t('career.tabJobs')}</a>
       </nav>`;
 
       function templateCatalog(templates, filtered) {
@@ -293,6 +321,154 @@
       }
 
 
+
+      /* ============ Tìm việc (T3982) ============ */
+      const LOC_OPTIONS = [
+        { id: '', label: App.t('career.jobsLocation') + ' · Tất cả' },
+        { id: 'Hà Nội', label: 'Hà Nội' },
+        { id: 'HCM', label: 'HCM' },
+        { id: 'Đà Nẵng', label: 'Đà Nẵng' },
+        { id: 'Remote', label: 'Remote' },
+      ];
+      const LEVEL_OPTIONS = [
+        { id: '', label: App.t('career.jobsLevel') + ' · Tất cả' },
+        { id: 'Junior', label: 'Junior' },
+        { id: 'Middle', label: 'Middle' },
+        { id: 'Senior', label: 'Senior' },
+        { id: 'Lead', label: 'Lead' },
+      ];
+      const JOB_STATUSES = [
+        { id: 'watch', label: App.t('career.jobsStatusInterested'), cls: '' },
+        { id: 'applied', label: App.t('career.jobsStatusApplied'), cls: 'accent' },
+        { id: 'interview', label: App.t('career.jobsStatusInterview'), cls: 'warn' },
+        { id: 'offer', label: App.t('career.jobsStatusOffer'), cls: 'ok' },
+        { id: 'rejected', label: App.t('career.jobsStatusRejected'), cls: 'bad' },
+      ];
+      const jobStatusLabel = id => (JOB_STATUSES.find(s => s.id === id) || { label: id }).label;
+      const jobStatusCls = id => (JOB_STATUSES.find(s => s.id === id) || { cls: '' }).cls;
+
+      function enc(s) { return encodeURIComponent(String(s || '').trim()); }
+
+      function searchUrls(q, loc) {
+        const boards = [
+          { name: App.t('career.jobsItviec'), url: 'https://itviec.com/it-jobs?keyword=' + enc(q) },
+          { name: App.t('career.jobsTopcv'), url: 'https://www.topcv.vn/tim-viec-lam?q=' + enc(q) + '&l=' + enc(loc) },
+          { name: App.t('career.jobsVietnamworks'), url: 'https://www.vietnamworks.com/search-job?keyword=' + enc(q) + '&location=' + enc(loc) },
+          { name: App.t('career.jobsTopdev'), url: 'https://topdev.vn/tim-viec-lam?q=' + enc(q) },
+          { name: App.t('career.jobsLinkedin'), url: 'https://www.linkedin.com/jobs/search/?keywords=' + enc(q) + '&location=' + enc(loc) },
+        ];
+        const remote = [
+          { name: App.t('career.jobsWework'), url: 'https://weworkremotely.com/remote-jobs?term=' + enc(q) },
+          { name: App.t('career.jobsRemoteok'), url: 'https://remoteok.com/remote-' + enc(q) + '-jobs' },
+          { name: App.t('career.jobsAwesome'), url: 'https://github.com/luongvo/awesome-remote-job' },
+        ];
+        return { boards, remote };
+      }
+
+      function jobsList() { return App.store.data.jobs = App.store.data.jobs || []; }
+      function visibleJobs() { return jobsList().filter(j => j && !j.deleted); }
+      function findJob(id) { return jobsList().find(j => j && j.id === id); }
+      function persistJobs() { App.store.save(); }
+
+      function jobFormHtml() {
+        const it = jEdit && jEdit.item;
+        const opt = (list, cur) => list.map(s => `<option value="${esc(s.id)}"${s.id === (cur || '') ? ' selected' : ''}>${esc(s.label)}</option>`).join('');
+        return `<form class="card cj-job-form" data-mode="${esc(jEdit.mode)}" data-id="${esc(it && it.id || '')}">
+          <h2>${jEdit.mode === 'edit' ? App.t('career.jobsEdit') : App.t('career.jobsAdd')}</h2>
+          <div class="cj-form-grid">
+            <label class="cj-field"><span>${App.t('career.jobsCompany')}</span><input class="input" name="company" value="${esc(it && it.company || '')}" required maxlength="120"></label>
+            <label class="cj-field"><span>${App.t('career.jobsPosition')}</span><input class="input" name="title" value="${esc(it && it.title || '')}" required maxlength="200"></label>
+            <label class="cj-field"><span>${App.t('career.jobsLink')}</span><input class="input" name="url" type="url" value="${esc(it && it.url || '')}" placeholder="${App.t('career.jobsLinkPlaceholder')}"></label>
+            <label class="cj-field"><span>${App.t('career.jobsSalary')}</span><input class="input" name="salary" value="${esc(it && it.salary || '')}" maxlength="80"></label>
+            <label class="cj-field"><span>${App.t('career.jobsDeadline')}</span><input class="input" name="deadline" type="date" value="${esc(it && it.deadline || '')}"></label>
+            <label class="cj-field"><span>${App.t('career.jobsStatus')}</span><select class="select" name="status">${opt(JOB_STATUSES, it && it.status)}</select></label>
+          </div>
+          <label class="cj-field"><span>${App.t('career.jobsNotes')}</span><textarea class="textarea" name="notes" rows="3">${esc(it && it.notes || '')}</textarea></label>
+          <div class="row"><button type="submit" class="btn primary">${App.t('career.jobsSave')}</button><button type="button" class="btn" data-act="cj-cancel">${App.t('career.jobsCancel')}</button></div>
+        </form>`;
+      }
+
+      function jobCard(j) {
+        const url = String(j.url || '').trim();
+        const meta = jobStatusCls(j.status);
+        const openNew = url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + App.t('career.jobsOpenNew') + '</a>' : '';
+        return `<article class="card cj-job-card" data-id="${esc(j.id)}">
+          <header class="cj-job-head">
+            <div>
+              <h3>${url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' : ''}${esc(j.title || App.t('career.jobsNew'))}${url ? '</a>' : ''}</h3>
+              <p class="muted">${esc(j.company || '')}${openNew}</p>
+            </div>
+            <span class="badge ${meta}">${esc(jobStatusLabel(j.status))}</span>
+          </header>
+          <div class="cj-job-meta chips">
+            ${j.level ? '<span class="badge accent">' + esc(j.level) + '</span>' : ''}
+            ${j.salary ? '<span class="badge ok">💰 ' + esc(j.salary) + '</span>' : ''}
+            ${j.deadline ? '<span class="badge">🗓 ' + esc(j.deadline) + '</span>' : ''}
+          </div>
+          ${j.notes ? '<p>' + esc(j.notes) + '</p>' : ''}
+          <div class="cj-job-actions row">
+            <button type="button" class="btn sm primary" data-act="cj-analyze" data-id="${esc(j.id)}">${App.t('career.jobsAnalyzeJd')}</button>
+            <button type="button" class="btn sm" data-act="cj-log" data-id="${esc(j.id)}">${App.t('career.jobsLogInterview')}</button>
+            <button type="button" class="btn sm" data-act="cj-edit" data-id="${esc(j.id)}">${App.t('career.jobsEdit')}</button>
+            <button type="button" class="btn sm bad" data-act="cj-delete" data-id="${esc(j.id)}">${App.t('career.jobsDelete')}</button>
+          </div>
+        </article>`;
+      }
+
+      function renderJobs() {
+        const saved = visibleJobs();
+        const urls = searchUrls(jKeyword, jLocation);
+        root.innerHTML = `<div class="page-head"><h1>${App.t('career.jobsPage')}</h1><p class="muted">${App.t('career.jobsSubtitle')}</p></div>${tabs}
+          <section class="card cj-search">
+            <h2>${App.t('career.jobsSearchTab')}</h2>
+            <form class="cj-search-form">
+              <div class="cj-form-grid">
+                <label class="cj-field"><span>${App.t('career.jobsKeyword')}</span><input class="input" name="q" value="${esc(jKeyword)}" placeholder="${App.t('career.jobsKeywordPlaceholder')}"></label>
+                <label class="cj-field"><span>${App.t('career.jobsLocation')}</span><select class="select" name="loc">${LOC_OPTIONS.map(o => `<option value="${esc(o.id)}"${o.id === jLocation ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                <label class="cj-field"><span>${App.t('career.jobsLevel')}</span><select class="select" name="lvl">${LEVEL_OPTIONS.map(o => `<option value="${esc(o.id)}"${o.id === jLevel ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+              </div>
+              <div class="row"><button type="submit" class="btn primary">${App.t('career.jobsSearch')}</button><kbd>Enter</kbd></div>
+            </form>
+            ${jSearched ? `<div class="cj-results card"><h3>${App.t('career.jobsResults')}</h3>
+              <div class="cj-board-group"><h4>${App.t('career.jobsItviec')}, ${App.t('career.jobsTopcv')}, ${App.t('career.jobsVietnamworks')}, ${App.t('career.jobsTopdev')}, ${App.t('career.jobsLinkedin')}</h4><div class="cj-links">${urls.boards.map(b => `<a href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" class="btn sm">${esc(b.name)} ↗</a>`).join('')}</div></div>
+              <div class="cj-board-group"><h4>${App.t('career.jobsRemoteGroup')}</h4><div class="cj-links">${urls.remote.map(b => `<a href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" class="btn sm">${esc(b.name)} ↗</a>`).join('')}</div></div>
+            </div>` : ''}
+          </section>
+          <section class="card cj-saved">
+            <h2>${App.t('career.jobsSaved')}</h2>
+            ${jEdit ? jobFormHtml() : `<div class="row"><button type="button" class="btn primary" data-act="cj-add">＋ ${App.t('career.jobsAdd')}</button></div>`}
+            <div class="cj-list">${saved.length ? saved.map(jobCard).join('') : `<p class="empty">${App.t('career.jobsNoSaved')}</p>`}</div>
+          </section>`;
+      }
+
+      function openAddJob() { jEdit = { mode: 'add', item: { status: 'watch' } }; renderJobs(); }
+      function openEditJob(id) { const j = findJob(id); if (j) { jEdit = { mode: 'edit', item: Object.assign({}, j) }; renderJobs(); } }
+      function saveJob() {
+        const form = root.querySelector('.cj-job-form');
+        if (!form) return;
+        const f = new FormData(form);
+        const get = k => String(f.get(k) || '').trim();
+        if (!get('company') || !get('title')) return;
+        const now = Date.now();
+        const base = jEdit && jEdit.mode === 'edit' ? findJob(jEdit.item.id) : null;
+        const item = base || { id: 'job-' + uid(), updatedAt: now };
+        item.company = get('company').slice(0, 120);
+        item.title = get('title').slice(0, 200);
+        item.url = get('url');
+        item.salary = get('salary').slice(0, 80);
+        item.deadline = get('deadline');
+        item.status = get('status') || 'watch';
+        item.notes = get('notes');
+        item.updatedAt = now;
+        if (!base) jobsList().push(item);
+        persistJobs(); jEdit = null; renderJobs();
+      }
+      function deleteJob(id) {
+        const j = findJob(id);
+        if (!j) return;
+        if (!confirm(App.t('career.jobsDeleteConfirm', { title: j.title || '' }))) return;
+        j.deleted = true; j.updatedAt = Date.now(); persistJobs(); renderJobs();
+      }
 
 function renderOffer(root, cmpOffers, setCmpOffers, tabs) {
   const paint = () => {
@@ -521,9 +697,17 @@ function renderOffer(root, cmpOffers, setCmpOffers, tabs) {
             const a = document.createElement('a'); const url = URL.createObjectURL(new Blob([unique.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' }));
             a.href = url; a.download = 'cau-hoi-chua-co-' + App.dayKey(Date.now()) + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); break;
           }
+          case 'cj-add': openAddJob(); break;
+          case 'cj-cancel': jEdit = null; renderJobs(); break;
+          case 'cj-analyze': App.navigate('#/jd'); break;
+          case 'cj-log': App.navigate('#/career/log'); break;
+          case 'cj-edit': openEditJob(act.dataset.id); break;
+          case 'cj-delete': deleteJob(act.dataset.id); break;
         }
       }
       function onSubmit(e) {
+        if (e.target.matches('.cj-search-form')) { e.preventDefault(); const f = new FormData(e.target); const get = k => String(f.get(k) || '').trim(); jKeyword = get('q') || 'Java'; jLocation = get('loc'); jLevel = get('lvl'); jSearched = true; renderJobs(); return; }
+        if (e.target.matches('.cj-job-form')) { e.preventDefault(); saveJob(); return; }
         if (!e.target.matches('.cr-log-form')) return;
         e.preventDefault(); const f = new FormData(e.target);
         const entry = { id: uid(), updatedAt: Date.now(), company: String(f.get('company') || '').trim(), position: String(f.get('position') || '').trim(), date: String(f.get('date') || ''), round: String(f.get('round') || ''), result: String(f.get('result') || 'pending'), questions: String(f.get('questions') || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean), notes: String(f.get('notes') || '').trim() };
@@ -538,6 +722,7 @@ function renderOffer(root, cmpOffers, setCmpOffers, tabs) {
         if (tab === 'cv') renderCv();
         else if (tab === 'log') renderLog();
         else if (tab === 'offer') startOffer();
+        else if (tab === 'jobs') renderJobs();
         else renderStar();
       }
       render();
