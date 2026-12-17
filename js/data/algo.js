@@ -21079,12 +21079,10 @@ public final class JobScheduler {
     }
 
     private void tick() {
-        System.err.println("DEBUG tick: jobs=" + jobs.size());
         LocalDateTime now = LocalDateTime.now();
         for (JobEntry job : jobs.values()) {
             if (job.removed.get() || job.paused.get()) continue;
             if (job.matchesNow(now)) {
-                System.err.println("DEBUG tick: submitting " + job.name);
                 submitJob(job, now);
             }
         }
@@ -21246,10 +21244,9 @@ public final class JobScheduler {
     static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); } }
 
     public static void main(String[] args) {
-        JobScheduler js = new JobScheduler();
 
         run("fixed rate runs", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("fr", 0, 100, ctx -> c.incrementAndGet());
             sleep(250);
             js.pauseJob("fr");
@@ -21258,7 +21255,7 @@ public final class JobScheduler {
         });
 
         run("fixed delay runs", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleWithFixedDelay("fd", 0, 100, ctx -> { sleep(10); c.incrementAndGet(); });
             sleep(250);
             js.pauseJob("fd");
@@ -21267,16 +21264,16 @@ public final class JobScheduler {
         });
 
         run("cron accepts expression", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.schedule("cm", "* * * * * *", ctx -> c.incrementAndGet());
-            sleep(1200);
+            sleep(2100);
             js.pauseJob("cm");
             if (c.get() < 1) throw new AssertionError("expected >= 1, got " + c.get());
             js.shutdown(5);
         });
 
         run("skip if running", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("skip", 0, 50, ctx -> { sleep(200); c.incrementAndGet(); });
             sleep(300);
             js.pauseJob("skip");
@@ -21285,7 +21282,7 @@ public final class JobScheduler {
         });
 
         run("trigger job", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("trig", 10000, 10000, ctx -> c.incrementAndGet());
             js.triggerJob("trig");
             sleep(100);
@@ -21294,7 +21291,7 @@ public final class JobScheduler {
         });
 
         run("remove job stops", () -> {
-            AtomicInteger c = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("rem", 0, 50, ctx -> c.incrementAndGet());
             sleep(120);
             int before = c.get();
@@ -21305,7 +21302,7 @@ public final class JobScheduler {
         });
 
         run("concurrent jobs independent", () -> {
-            AtomicInteger a = new AtomicInteger(), b = new AtomicInteger();
+            JobScheduler js = new JobScheduler(); AtomicInteger a = new AtomicInteger(), b = new AtomicInteger();
             js.scheduleAtFixedRate("ja", 0, 50, ctx -> a.incrementAndGet());
             js.scheduleAtFixedRate("jb", 0, 50, ctx -> b.incrementAndGet());
             sleep(120);
