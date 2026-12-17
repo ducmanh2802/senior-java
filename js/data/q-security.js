@@ -13568,4 +13568,309 @@ Với audit log tài chính 80 triệu bản ghi/ngày, **nightly full + weekly 
   ],
   tags: ['Audit Log', 'Integrity Verification', 'Hash Chain', 'WORM', 'S3 Object Lock', 'Anchor', 'Continuous Verification', 'Evidence Package', 'IAM Separation', 'Drill', 'Financial Compliance']
 },
+{
+  id: 'security-156',
+  topic: 'security',
+  level: 'lead',
+  q: 'Back-office ngân hàng có maker-checker cho giao dịch do hệ thống và đối tác tạo, không chỉ do nhân viên: file tải lên 10.000 dòng, job hằng đêm, API từ đối tác. Bạn thiết kế maker-checker cho tác nhân phi con người và thao tác hàng loạt, và làm sao chống duyệt hàng loạt, checker fatigue và tự duyệt?',
+  a: `**Tóm tắt:** Maker-checker thường được hình dung với hai con người, nhưng cái cần bảo vệ là nguyên tắc bốn mắt: một bên tạo/đề xuất, một bên độc lập kiểm tra và duyệt, và không ai vừa tạo vừa duyệt cùng một dữ liệu. Khi maker là job, service account hay đối tác, con người không còn là đơn vị phân quyền duy nhất; bạn phải mô hình hóa tác nhân theo loại (người, service, partner, batch), gắn maker cho từng dòng, đặt giới hạn và tốc độ cho thao tác hàng loạt, và dùng kiểm soát phòng ngừa cộng phát hiện thay vì tin vào một cú duyệt tất cả. Với luồng rủi ro cao, vẫn cần con người duyệt từng phần hoặc hai người; với luồng tự động thấp rủi ro, có thể thay maker-checker bằng pre-control chặt, sampling và audit sau, nhưng phải được compliance chấp nhận rõ ràng.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **Maker** là người hoặc hệ thống tạo ra yêu cầu/cuộc giao dịch, giống người viết đơn xin tín dụng. **Checker** là người độc lập xem lại và duyệt, giống người kiểm tra hai chữ ký trên hồ sơ. **Segregation of duties (SoD, tách biệt nhiệm vụ)** là quy tắc không để một người vừa soạn vừa phê duyệt cùng việc, để sai sót hoặc gian lận bị người thứ hai bắt.
+- **Batch/bulk (thao tác hàng loạt)** là xử lý nhiều dòng trong một lượt, ví dụ một file 10.000 giao dịch chuyển nội bộ. **Maker-checker theo lô** có thể nghĩa là cả file là một yêu cầu, nhưng cách đó rất nguy hiểm nếu một người duyệt cả 10.000 dòng.
+- **Service account** là tài khoản ứng dụng/máy chủ, không phải người, dùng API key hoặc client credentials để gọi hệ thống. **Partner/client credentials** là thẻ công suất của một đối tác để gửi dữ liệu vào. **Checker fatigue** là sự mệt mỏi hoặc thiếu kiên nhẫn của người duyệt khi phải xem quá nhiều ca, dẫn đến duyệt qua loa.
+- **Approval by exception** là duyệt mặc định các ca trong ngưỡng an toàn, chỉ soi ca ngoại lệ; **sampling** là chọn ngẫu nhiên một phần để kiểm tra; **velocity limit** là giới hạn theo tốc độ (số dòng, số tiền, số lần trong một khoảng thời gian), không chỉ giới hạn tổng.
+
+### 2. Vì sao mô hình con người không dùng được cho batch và API
+Cần trả lời ba câu: ai là maker, ai là checker, và cái gì được duyệt.
+1. **Maker không phải người**: một job hằng đêm tạo 5.000 dòng; nếu bạn chỉ ghi maker là batch job thì không ai chịu trách nhiệm nội dung dữ liệu, và job đó có thể bị lạm dụng nếu credential lộ. Một service account có quyền approve là tự duyệt được mình tạo.
+2. **Duyệt cả lô là một hành động quá mạnh**: nút duyệt tất cả biến một người duyệt thành người duyệt 10.000 dòng, 4 tỷ đồng trong vài giây. Checker fatigue và việc duyệt để nhanh làm giảm hiệu quả của bốn mắt. Một lỗi ở một dòng (số sai, người nhận sai) lan sang cả lô.
+3. **Dữ liệu có thể thay đổi giữa lúc tạo và lúc duyệt**: job tạo lúc 02:00, checker duyệt lúc 09:00; số tiền, trạng thái tài khoản, danh sách cấm có thể đã đổi. Nếu duyệt dựa trên snapshot cũ, checker đang duyệt một giao dịch không còn đúng. Ngược lại, nếu dữ liệu được sửa sau đó, phải có phiên bản và kiểm tra lại.
+4. **Trùng lặp và retry**: file bị upload hai lần, job retry, API timeout mà server vẫn xử lý; nếu không có khóa nghiệp vụ, bạn có 2.000 dòng trùng và checker duyệt cả hai. Maker-checker không giải quyết được trùng lặp; cần business key và idempotency.
+
+Vậy thiết kế đúng phải tách ba thứ: quyền của tác nhân, phạm vi của lần duyệt, và trạng thái dữ liệu tại thời điểm duyệt.
+
+### 3. Mô hình hóa tác nhân và dữ liệu
+Mỗi dòng hoặc đơn vị giao dịch nên có ít nhất: makerActorId, makerType (HUMAN, SERVICE, PARTNER, BATCH), makerReference (id người, id client, id job), batchId, batchRunId, rowNumber, businessKey, amount, currency, status, version, submittedAt. Maker là ai tạo ra bản ghi này, không phải ai tải file lên. Nếu file do partner gửi, maker là partner/client đó; nếu một công nội bộ chuẩn bị file rồi gửi cho partner, cần ghi cả bước chuẩn bị và bước gửi, và quyết định ai là maker theo ngữ cảnh nghiệp vụ.
+
+Quy tắc SoD nên nằm ở dữ liệu, không chỉ annotation: khi duyệt, so makerActorId với checkerId; nếu cùng người thì từ chối. Với makerType là SERVICE hoặc PARTNER, không thể so với checkerId; quy tắc thành makerType khác checkerType, hoặc maker là một pipeline được kiểm soát độc lập với checker. Nhưng pipeline cũng có thể bị chiếm quyền, nên cần credential riêng, quyền chỉ submit, không có quyền approve, IP allowlist/mTLS, phân loại rủi ro, và audit từng lần gọi.
+
+Đừng cho job hoặc service account gọi endpoint approve. Tách endpoint và quyền: partner chỉ có quyền tạo/đóng gói; checker chỉ có quyền duyệt. Nếu đối tác cần tự duyệt (hiếm), đó là mâu thuẫn SoD, phải có quy định riêng và thường không nên cho phép.
+
+~~~java
+@Transactional
+public BatchApprovalResult approveBatch(long batchId, long checkerId, List<Long> rowIds) {
+    // Khoá batch để hai checker không duyệt cùng một lô.
+    Batch batch = batchRepo.findByIdForUpdate(batchId).orElseThrow();
+    if (batch.getStatus() != PENDING) throw new ConflictException("BATCH_NOT_PENDING");
+    // Chặn người tạo tự duyệt cả lô.
+    if (batch.getMakerType() == HUMAN && batch.getMakerId() == checkerId)
+        throw new ForbiddenException("MAKER_CANNOT_CHECK_OWN_BATCH");
+    if (rowIds.size() > MAX_ROWS_PER_ACTION) throw new BadRequestException("TOO_MANY_ROWS");
+    if (sum(rowIds, batch) > MAX_AMOUNT_PER_ACTION) throw new BadRequestException("AMOUNT_LIMIT");
+    List<Txn> txns = txnRepo.findByIdsForUpdate(rowIds);
+    if (txns.size() != rowIds.size()) throw new BadRequestException("ROWS_NOT_FOUND");
+    for (Txn t : txns) {
+        if (t.getStatus() != PENDING) throw new ConflictException("ROW_NOT_PENDING");
+        if (t.getMakerType() == HUMAN && t.getMakerId() == checkerId)
+            throw new ForbiddenException("ROW_MAKER_CANNOT_BE_CHECKER");
+        // Re-validate dữ liệu hiện tại, không duyệt theo snapshot cũ.
+        txnRepo.revalidateAndLock(t);
+    }
+    txnRepo.approveRows(rowIds, checkerId, batchId);
+    audit.record(new BatchApproval(batchId, checkerId, rowIds, Instant.now()));
+    return BatchApprovalResult.approved(rowIds);
+}
+~~~
+
+~~~seq
+title: Nop lô và duyệt lô back-office
+actors: Partner | Job | Checker | DB
+Partner -> Job: gui file 10000 dong
+Job -> DB: validate, tao batch va tung dong
+DB --> Job: batch PENDING, business key
+Job --> Checker: thong bao lo can duyet
+Checker -> Job: duyet phan 200 dong
+Job -> DB: kiem tra maker, so tien, trang thai
+DB --> Job: danh sach da revalidate
+Job --> Checker: APPROVED hoac bou phan
+note Checker..DB: maker khac checker, duyet co gioi han
+~~~
+
+### 4. Chốt chặn cho thao tác hàng loạt
+- Giới hạn mỗi lần duyệt: tối đa N dòng và M tiền, ví dụ 200 dòng/500 triệu đồng; vượt thì chia lô hoặc cần người duyệt cấp cao hơn. Không có approve all cho lô trên ngưỡng.
+- Duyệt từng phần phải rõ ràng: batch được chia thành các phần, mỗi phần có id; nếu một dòng lỗi, báo maker và chỉ duyệt phần đã kiểm, không âm thầm bỏ qua.
+- Tái kiểm tra tại thời điểm duyệt: số tiền, trạng thái tài khoản, danh sách cấm, hạn mức, khách hàng VIP, chi nhánh. Nếu dữ liệu đã đổi, có thể phải chuyển lại trạng thái PENDING hoặc yêu cầu duyệt lại.
+- Tốc độ: giới hạn số lượt, số dòng, số tiền của một checker trong 15 phút, 1 giờ và 1 ngày; cảnh báo khi một checker duyệt nhiều dòng liên tục, đặc biệt là chuyển tiền, hoàn tác, thay đổi người nhận.
+- Chức năng: checker không được là người tạo batch, không được là người cấu hình job; nếu cùng team thì cần tách vai/người; audit ai tạo, ai cấu hình, ai duyệt, ai từ chối.
+- Sampling và phát hiện: với lô thấp rủi ro, pre-control chặt (schema, trùng, hạn mức, danh sách cấm) cộng sampling theo rủi ro và audit sau; với lô cao, 100% con người hoặc hai người. Đừng dùng sampling như cái cớ để bỏ qua kiểm tra chính tả nặng.
+
+### 5. Pitfall production
+- Cho service account cả quyền submit và approve, hoặc dùng chung credential cho nhiều partner: lộ credential là tự duyệt được.
+- Nút approve all và giao diện chỉ hiển thị tóm tắt lô; checker không thấy dòng lỗi, người nhận mới, tổng tiền.
+- Dùng batchId làm maker cho mọi dòng; không truy được partner/job thật khi điều tra.
+- Duyệt theo snapshot cũ, không re-validate; hoặc sửa dữ liệu trong lúc chờ duyệt mà không ghi phiên bản.
+- Không có idempotency/business key: retry và upload trùng tạo lô trùng; checker duyệt cả hai.
+- Một checker duyệt nhiều lô liên tục trong thời gian ngắn, đặc biệt hoàn tác/ghi nợ; không phát hiện vì chỉ kiểm tra role.
+- Cho checker là người đã tạo một phần dòng trong lô, hoặc cùng người cấu hình job và duyệt lô.
+- Không thông báo cho maker khi batch bị từ chối một phần; maker tưởng đã duyệt toàn bộ và chuyển tiếp.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một ngân hàng có file đối tác 10.000 dòng giao dịch chuyển nội bộ trị giá 4,2 tỷ đồng. Một checker duyệt 8.000 dòng trong 6 phút bằng nút chọn tất cả; 3 ngày sau, đối tác báo 120 dòng ghi sai số người nhận và 8 dòng trùng do file được gửi hai lần.
+- **Điều tra**: Nhật ký cho thấy checker đó không tạo file, nhưng service account của đối tác có cả quyền submit và approve; nút duyệt tất cả không giới hạn số dòng/tiền; không re-check trạng thái tài khoản lúc 09:00; business key chỉ khóa theo file, không theo dòng, nên lần gửi thứ hai được nhận như lô mới.
+- **Nguyên nhân gốc**: Mô hình maker-checker coi cả lô là một đối tượng, không tách maker/dữ liệu theo dòng; thiếu giới hạn tốc độ và quyền tách biệt cho credential partner; không có idempotency theo dòng.
+- **Cách xử lý**: Thu hồi hoặc siết quyền của service account (chỉ submit), tách endpoint approve, giới hạn 200 dòng/500 triệu mỗi lần duyệt, duyệt phần theo id, re-check tại thời điểm duyệt, thêm business key partner/ref/row hash và idempotency, bật cảnh báo tốc độ/hoàn tác, rà soát 120 dòng và 8 dòng trùng, hủy/điều chỉnh lỗi.
+- **Kết quả đo được**: Sau sửa, mỗi lần duyệt tối đa 200 dòng/500 triệu, một lô 10.000 dòng phải chia ít nhất 50 lần hoặc chuyển cho checker cấp cao; không còn lô duyệt một lần; 120 dòng được đối chiếu lại với đối tác, 8 dòng trùng được hủy theo nghiệp vụ; 2 tuần không có sự cố trùng, và tỷ lệ từ chối do giới hạn tăng nhưng không tăng lỗi ghi sai.
+
+### Trả lời mẫu khi phỏng vấn
+"Em nghĩ maker-checker phải mô hình hóa đúng ai là tác nhân, không phải giả định mọi maker là người. Maker có thể là người, service account, partner hay một job hằng đêm; mỗi loại có credential và quyền riêng. Em tách endpoint tạo và endpoint duyệt, không cho service account hoặc partner có quyền duyệt. Với lô lớn, em không cho duyệt tất cả: giới hạn số dòng và số tiền mỗi lần, duyệt theo phần, và tái kiểm tra số tiền, trạng thái tài khoản, danh sách cấm ngay khi duyệt vì dữ liệu có thể đã đổi từ lúc tạo. Mỗi dòng cần maker thật, business key và idempotency để retry hoặc upload trùng không bị duyệt hai lần. Em cũng theo dõi tốc độ của checker: nhiều lượt, nhiều dòng, hoàn tác hay thay đổi người nhận trong thời gian ngắn là dấu hiệu cần soi. Với lô rủi ro cao, con người duyệt hoặc hai người; với lô thấp rủi ro, pre-control chặt, sampling và audit sau nhưng phải có phê duyệt của compliance. Một sự cố em từng xử lý là một checker duyệt 8.000 dòng trong sáu phút qua nút tất cả, sau đó phát hiện lỗi người nhận và dòng trùng; nguyên nhân là không tách maker theo dòng và không giới hạn thao tác."
+
+> Senior tip: Đừng trả lời bằng "có maker-checker là an toàn". Câu hỏi thật là: maker ở đâu, checker là ai, lần duyệt có giới hạn gì, và dữ liệu được kiểm tra tại thời điểm nào. Ba con số hữu ích: tối đa N dòng/M tiền mỗi lần duyệt, thời gian re-validate, và ngưỡng sampling/rủi ro. Nếu maker là hệ thống, bốn mắt phải là hai kiểm soát độc lập, không phải một job tự duyệt.
+`,
+  follow: [
+    'Một job hằng đêm tự tạo và tự duyệt một lô hold/release rủi ro thấp: khi nào nên thay maker-checker bằng pre-control và sampling, và ai phê duyệt quyết định đó?',
+    'Làm sao thiết kế API để partner chỉ submit mà không bao giờ gọi được endpoint approve, kể cả khi credential của partner bị lộ?',
+    'Một lô 10.000 dòng có 200 dòng lỗi: bạn xử lý partial approval, thông báo maker và tránh maker tưởng đã duyệt hết thế nào?'
+  ],
+  tags: ['Maker-Checker', 'SoD', 'Bulk', 'Batch', 'Partner', 'Service-Credential', 'Segregation-of-Duties']
+},
+{
+  id: 'security-157',
+  topic: 'security',
+  level: 'senior',
+  q: 'PII trong Java không chỉ nằm trong database: nó còn ở heap dump, swap, cache Redis, Kafka, Elasticsearch, session và JFR/APM. Bạn tìm và chặn ở từng điểm đó, và làm sao tokenize/mã hoá ở tầng ứng dụng để kể cả heap dump cũng không lộ?',
+  a: `**Tóm tắt:** Mã hoá cột trong database chỉ bảo vệ dữ liệu khi nó nằm trong kho; bản thân ứng dụng vẫn phải giải mã để dùng, nên plaintext có mặt ở RAM, cache, hàng đợi, index và log. Cách đúng là tối thiểu hóa dữ liệu, tokenize/giả danh ở tầng ứng dụng trước khi đưa vào bất kỳ kho phụ nào, mã hoá/token hóa theo từng kho, và giới hạn thời gian tồn tại của plaintext trong RAM bằng char[]/byte[], zero-out, không log, kiểm soát heap dump và swap. Với heap dump không thể xóa sạch hoàn toàn trong Java, hãy giảm khả năng xảy ra (không bật dump trên production, đĩa dump được bảo vệ/mã hoá, quyền truy cập hạn chế) và tokenize để dump không chứa PII thô.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **PII** là thông tin định danh cá nhân: số CCCD, số điện thoại, email, họ tên, địa chỉ. Lộ một cột có thể lộ danh tính và tài khoản, không chỉ là một giá trị rời rạc.
+- **Tokenization** là thay dữ liệu thật bằng một mã ngẫu nhiên (token); dữ liệu thật nằm ở kho riêng (vault), và chỉ code có quyền mới tra đổi token sang dữ liệu thật. **Pseudonymization** là thay bằng một mã giả danh, thường còn liên hệ được với dữ liệu gốc nếu có bảng ánh xạ. **Envelope encryption** là mã hoá dữ liệu bằng một khoá tạm (DEK), rồi khoá tạm đó bằng khoá chính (KEK) quản lý ở KMS/HSM.
+- **Heap dump** là bản sao bộ nhớ Java được ghi ra file để chẩn đoán lỗi; nó có thể chứa object đang sống và những bản ghi đã không còn dùng tới nếu chưa được dọn. **Swap** là bộ nhớ ảo đẩy ra đĩa khi RAM đầy; **core dump** là bản sao bộ nhớ/process khi crash. **JFR** (Java Flight Recorder) là công cụ giám sát hiệu năng built-in, có thể ghi chuỗi sự kiện; **APM** (Application Performance Monitoring) là hệ thống thu thập metric/trace/đồ hoạ hoạt động của ứng dụng.
+- **Redis** là cache/kho dữ liệu trong bộ nhớ; **Kafka** là message queue/events; **Elasticsearch/OpenSearch** là công cụ tìm kiếm/index; **session store** là nơi lưu session (Redis, JDBC...). Tất cả những nơi này có thể chứa PII nếu bạn đưa DTO/raw vào.
+
+### 2. PII rơi vào đâu trong một hệ thống Java/Spring điển hình
+1. **RAM/JVM**: request/response object, DTO, entity JPA, chuỗi kết quả query, cache nội dung, log trong bộ nhớ, exception message. String là immutable và không xóa được nội dung; char[]/byte[] có thể gán bằng 0 sau khi dùng, nhưng có thể có bản sao trong StringBuilder, String, serializer, JIT/GC. JPA/ORM và JDBC driver có thể ép dữ liệu thành String, nên không xóa sạch tuyệt đối được.
+2. **Heap dump/core dump/swap**: nếu bật HeapDumpOnOutOfMemoryError hoặc dùng jcmd GC.heap_dump, file có thể chứa PII của nhiều khách hàng; file này thường nằm ở đĩa với quyền hạn chế nhưng vẫn là bản sao bổ sung. jmap, core dump và swap cũng là điểm rò rỉ tiềm ẩn.
+3. **Cache**: Redis/Caffeine/etc. Nếu bạn cache DTO có CCCD/điện thoại, PII nằm trong memory dump của Redis, RDB/AOF, replica, backup. Cache key cũng có thể là PII nếu dùng email/CCCD làm key.
+4. **Message queue**: Kafka value/header có thể chứa PII; broker lưu trên đĩa, có replica, tiered storage, dead-letter topic, consumer log, trace. Retention dài và replay khiến PII sống lâu hơn dự kiến.
+5. **Search index**: Elasticsearch/OpenSearch lưu document và index; snapshot/backup, replica, replication và các quyền index. Nếu bạn index CCCD/điện thoại để tìm kiếm, chúng nằm ở nhiều bản sao.
+6. **Session**: Spring Session (Redis/JDBC) lưu attribute; session ID là bearer token, còn session data có thể có PII. Cookie HttpOnly/Secure/SameSite giảm rủi ro XSS, nhưng không xóa PII trong store.
+7. **Log/APM/error tracker**: log ứng dụng, MDC, access log, exception, HTTP client debug, APM span attributes/resource names, Sentry breadcrumbs/local variables (tùy cấu hình). Đây là nơi hay lộ nhất vì dễ log toàn bộ request/response.
+
+### 3. Thiết kế: tokenize trước, mã hoá theo kho, giảm thời gian sống
+Nguyên tắc là không đưa PII thô vào bất kỳ nơi nào không nhất thiết. Với hầu hết luồng, ứng dụng chuyển PII sang token ngay ở biên (controller/adapter), dùng token trong domain/cache/queue/index, và chỉ giải mã ở một service tập trung (vault/PII service) khi cần hiển thị hoặc thao tác nghiệp vụ, với quyền và audit.
+
+- **Tokenization**: tạo token ngẫu nhiên (UUID4/128-bit random), lưu ánh xạ token sang PII trong vault có mã hoá; domain/cache/queue chỉ giữ token. Nếu cần tra cứu theo email/CCCD, dùng blind index (HMAC với khoá bí mật) thay vì mã hoá xác định; nhớ số điện thoại/CCCD có entropy thấp, nên băm không khoá dễ bị thử dictionary, và nếu khoá HMAC lộ thì toàn bộ ánh xạ bị liên kết; dùng khoá theo tenant/khách hàng và khoá trong KMS, giới hạn số lần tra cứu.
+- **Mã hoá at rest theo kho**: DB dùng TDE hoặc mã hoá cột; Redis giá trị mã hoá/token; Kafka TLS và mã hoá at rest trên broker/disk, ACL, retention ngắn; Elasticsearch ưu tiên không index PII, nếu buộc phải có thì chỉ index token/blind index, encrypt snapshot, index security; session store mã hoá và quyền hạn chế.
+- **Giảm thời gian sống**: dùng char[]/byte[] cho dữ liệu nhạy cảm khi có thể, xử lý xong thì gán 0; tránh log/toString đầy đủ; không cache DTO có PII; đặt TTL ngắn; xoá tạm khi không dùng. Nhưng phải thừa nhận giới hạn: JVM có thể tạo bản sao, ORM/driver trả String, GC không xóa ngay; vì vậy tokenize trước là biện pháp mạnh hơn là dựa vào zero-out.
+- **Kiểm soát dump/swap/core**: không bật heap dump tự động trên production; nếu cần, ghi tới kho được mã hoá, quyền chỉ người điều tra, thời gian giữ ngắn, và xoá sau khi dùng; tắt/hạn chế core dump, bảo vệ swap (mã hoá/đisable theo môi trường), giới hạn quyền jcmd/jmap, theo dõi ai dump.
+- **Log/APM**: structured logging, không log DTO/request body/headers; dùng redaction filter ở tầng source và sink; không đưa PII vào tag/metric/breadcrumb; cấu hình agent/APM để không capture body/query/params; test với canary PII.
+
+~~~java
+public final class PiiTokenizer {
+    private final Vault vault;
+    public String tokenize(String phone) {
+        // Tách chữ số và dùng char[] để có thể xóa sau khi dùng.
+        char[] digits = phone.replaceAll("[^0-9]", "").toCharArray();
+        try {
+            // Token ngẫu nhiên; dữ liệu thô chỉ ở vault.
+            return vault.reference(digits);
+        } finally {
+            // Best-effort xóa; JVM/ORM vẫn có thể có bản sao.
+            Arrays.fill(digits, '0');
+        }
+    }
+}
+~~~
+
+| Nơi chứa | Rủi ro chính | Kiểm soát |
+|---|---|---|
+| RAM/JVM | DTO/entity/String giữ PII, heap dump | Tokenize, giảm thời gian, char[] khi được, giới hạn dump/swap |
+| Redis cache | DTO raw, RDB/AOF, replica | Token/encrypt value, key không PII, TTL, ACL/TLS |
+| Kafka | value/header PII, replay/DLQ | Token, TLS/ACL, retention, mã hoá at rest |
+| Elasticsearch | document/index, snapshot | Không index PII, token/blind index, encrypt snapshot, ILM |
+| Session | attribute PII, cookie bearer | Mã hoá store, HttpOnly/Secure/SameSite, timeout |
+| Log/APM | body/params/breadcrumb | Redaction source và sink, không capture, scrub agent |
+
+### 4. Đánh đổi: tokenize vs mã hoá vs masking
+| Cách | Tốt cho | Đánh đổi |
+|---|---|---|
+| Tokenize | Cache/queue/index/domain, cần tra cứu qua vault | Phải có vault/ánh xạ, hiệu năng, rủi ro vault |
+| Mã hoá cột | DB at rest, admin/DBA | App phải giải mã, key management, không tìm kiếm được nếu không blind index |
+| Masking | Hiển thị/export/log | Không bảo vệ dữ liệu gốc, chỉ giảm lộ ở một đầu ra |
+| Giảm dữ liệu | Mọi nơi | Cần nghiệp vụ rõ, có thể mất tính năng |
+
+### 5. Pitfall production
+- Log toàn bộ DTO/Request/Response trước khi mask, hoặc log exception message có giá trị PII.
+- Dùng email/CCCD làm Redis key; cache RDB/AOF/replica/backup chứa PII thô.
+- Gửi PII vào Kafka header/value cho analytics, rồi retention nhiều năm; dead-letter topic không kiểm soát.
+- Index PII vào Elasticsearch để cho tiện, rồi snapshot/replica vẫn chứa.
+- Bật heap dump khi OOM, file nằm trong /tmp hoặc upload lên chat/ticket.
+- Tưởng zero-out char[] là xóa sạch: JVM/ORM/JIT có bản sao, String immutable.
+- Dùng SHA-256 của email/CCCD không khoá để tra cứu; số điện thoại mười chữ số có thể thử hết.
+- Xoá DB nhưng quên backup, replica, cache, queue, index, log; quyền xoá dữ liệu không xong.
+- Đưa PII vào APM tag/metric label (high cardinality) hoặc URL query.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Ở một hệ thống hỗ trợ khách hàng, OOM xảy ra lúc 03:12. Team bật heap dump để chẩn đoán; file khoảng 18 GB được ghi vào /tmp và một kỹ sư upload lên chat nội bộ để hỏi. Dump chứa PII của khoảng 24.000 khách (CCCD/số điện thoại) vì DTO và cache Redis vẫn giữ dữ liệu thô.
+- **Điều tra**: Đường dẫn dump có quyền đọc rộng; chat có vài người tải về; không có dấu hiệu exfiltration ra ngoài, nhưng đây là bản sao PII không kiểm soát. Redis cache có TTL 6 giờ nhưng RDB chứa PII; Kafka topic analytics chứa CCCD trong value; Elasticsearch index có field CCCD để tìm kiếm.
+- **Nguyên nhân gốc**: Thiết kế vẫn truyền PII thô qua DTO/cache/queue/index; không tokenize ở biên; bật heap dump không bảo vệ; log/APM chưa redaction; chưa có runbook xóa dữ liệu đa kho.
+- **Cách xử lý**: Cô lập/đóng quyền chat, thu hồi file, lập danh sách 24.000 bản ghi, xóa dump/RDB/Kafka/Index theo runbook và xác nhận; tokenize ở tầng ứng dụng (token + vault, blind index cho tra cứu), mã hoá giá trị Redis, giảm retention Kafka/Index, không index PII, tắt heap dump tự động hoặc ghi kho mã hoá có ACL, redaction log/APM, thêm canary test.
+- **Kết quả đo được**: Trong 6 giờ, các kho được kiểm tra và 24.000 bản ghi được xử lý; không phát hiện dùng ngoài tổ chức, nhưng sự cố trở thành bài học về dữ liệu ở những nơi không phải DB. Sau đó cache/queue/index chỉ giữ token, thời gian sống plaintext giảm, và các lần dump/retry không còn PII thô.
+
+### Trả lời mẫu khi phỏng vấn
+"Em bảo vệ PII theo việc nó tồn tại ở đâu, không chỉ trong database. Database mã hoá cột hoặc TDE không ngăn được bản thân ứng dụng giải mã để dùng, nên plaintext vẫn nằm ở RAM, cache, queue, index và log. Em tokenize ở biên: PII thô chỉ ở vault/ánh xạ mã hoá, domain/cache/queue/em lưu token; cần tra cứu thì dùng blind index với khoá trong KMS, vì số điện thoại/CCCD entropy thấp nên băm không khoá dễ bị thử. Mỗi kho có kiểm soát riêng: Redis giá trị mã hoá/token và TTL, Kafka TLS/ACL/retention ngắn, Elasticsearch ưu tiên không index PII, session store mã hoá, log/APM redaction ở nguồn và sink. Với RAM, em dùng char[]/byte[] khi được và zero-out sau khi dùng, nhưng thừa nhận JVM/ORM có bản sao nên tokenize mạnh hơn. Em cũng kiểm soát heap dump/swap/core: không bật dump tự động trên production, nếu cần thì kho mã hoá có ACL và thời gian giữ ngắn. Xóa dữ liệu phải chạy qua tất cả kho và backup, không chỉ DB. Em từng thấy dump 18 GB chứa PII 24.000 khách sau OOM và bị upload lên chat; đó là lúc em hiểu mã hoá DB không phải bảo vệ PII."
+
+> Senior tip: Câu hỏi không phải "bạn mã hoá cột chưa" mà là "plaintext đang sống ở đâu và bao lâu". Database encryption là một lớp; tokenization ở biên, giảm dữ liệu, redaction log/APM và kiểm soát dump/swap là những lớp khác. Nếu chỉ trả lời TDE/AES-GCM, interviewer sẽ hỏi tiếp: cache nào, queue nào, dump nào, backup nào, và xóa xong ở đâu mới hết.
+`,
+  follow: [
+    'Bạn dùng char[] và zero-out cho PII, nhưng JPA/JDBC vẫn trả String. Bạn biết chính xác giới hạn này và cách đánh đổi giữa an toàn RAM và khả năng triển khai thế nào?',
+    'Blind index HMAC của email/CCCD: nếu khoá HMAC bị lộ, attacker có thể làm gì, và bạn giảm rủi ro bằng khoá theo tenant, rate limit hay search restriction ra sao?',
+    'Khi xóa dữ liệu theo GDPR, bạn làm sao chứng minh đã xóa ở Redis, Kafka, Elasticsearch, backup và replica mà không phá vỡ audit log?'
+  ],
+  tags: ['PII', 'Tokenization', 'Encryption', 'Heap-Dump', 'Cache', 'Kafka', 'Data-Minimization']
+},
+{
+  id: 'security-158',
+  topic: 'security',
+  level: 'senior',
+  q: 'Một API key bị commit lên GitHub public, nhưng quét secret không thấy vì key nằm trong file Terraform state/plan, trong JAR/AAR gửi đối tác, hoặc nằm rời trong chuỗi base64/split. Bạn xử lý sự cố và thiết kế build/delivery để không tạo ra bản sao như vậy?',
+  a: `**Tóm tắt:** Secret nằm trong Git chỉ là một bản sao; rủi ro thật là mọi nơi secret đã được materialized khi build, plan, state, image, JAR/AAR/APK hoặc log CI. Phải coi key đã compromised, thu hồi/rotate tại nhà cung cấp trước, lập bản đồ mọi bản sao (kể cả state/plan, artifact binary, cache, fork, máy phát triển), xác định thiệt hại từ log sử dụng, rồi vô hiệu hoá/tái tạo từng bản sao. Phòng ngừa là đưa secret ra khỏi build và tải lúc chạy qua secret manager/dynamic credential, scan cả artifact/state/plan với cách nhận biết encoded/binary, và không bao giờ nhờ obfuscation hay đặt key trong client để bảo vệ key.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **API key** là chuỗi bí mật dùng để xác thực một ứng dụng/dịch vụ; nó không phải mật khẩu người dùng, nên thường có quyền rộng hơn trên một tài khoản/dịch vụ. **Secret scanning** là công cụ quét repo/history/artifact để phát hiện kiểu secret đã biết; **entropy** là độ ngẫu nhiên/độ phức tạp của chuỗi, công cụ hay dùng entropy để nghi ngờ chuỗi không khớp pattern.
+- **Base64** là cách mã hoá dữ liệu sang ký tự an toàn để truyền, không phải mã hoá bảo mật; một key base64 vẫn là key. **Split secret** là tách key thành nhiều mảnh/nối lúc runtime, chỉ làm khó quét thô chứ không tạo bí mật thật. **Obfuscation** là làm khó đọc, không phải bảo mật; người có bản binary có thể giải thích/extract.
+- **Terraform state** là file/dữ liệu Terraform dùng để nhớ tài nguyên đã tạo; nó có thể chứa giá trị tài nguyên, đôi khi là secret, dù CLI có redact khi hiển thị. **Plan** là bản mô tả thay đổi sẽ áp dụng, cũng có thể chứa giá trị nhạy cảm. **JAR/AAR/APK** là bộ công cụ/ứng dụng đóng gói; key trong resource/build config có thể nằm trong file đóng gói. **Docker image layer** là lớp của ảnh; key ở lớp sớm vẫn còn nếu lớp sau xoá.
+- **BFF** (Backend for Frontend) là lớp phía sau ứng dụng khách, gọi dịch vụ thay thế; **token exchange** là đổi credential/xác thực thành token ngắn hạn cho từng cuộc gọi. **Blast radius** là phạm vi hệ thống/tài nguyên key có thể tác động.
+
+### 2. Vì sao quét secret có thể bỏ sót
+1. **Pattern không khớp**: GitHub secret scanning mạnh với provider có pattern công khai; key nội bộ, key tự định dạng, key đã đổi prefix/độ dài có thể không khớp. Gitleaks/Trufflehog cần custom rule/entropy, nhưng vẫn có thể bỏ sót nếu không có rule đúng.
+2. **Đã mã hoá/nén/tách**: base64, hex, tách chuỗi, gzip/zip, file binary. Quét text thô không thấy. JAR/AAR/APK cần giải nén/scan từng entry; Terraform state/plan là JSON/YAML/encoded, cần parse và xem field nhạy cảm.
+3. **Không quét đúng phạm vi**: chỉ quét working tree/HEAD thay vì toàn bộ lịch sử, nhánh đã xoá, fork, tag, artifact trong registry/CI, state backend có versioning. Xoá commit ở branch hiện tại không xoá bản cũ trong history/fork/cache.
+4. **Build tạo bản sao mới**: Dockerfile ARG/ENV có thể nằm trong image history/layer; CI inject secret lúc build rồi ghi vào artifact; cache CI giữ file/biến cũ; provider/SDK có default config trong JAR. Rebuild nhưng không xóa tag/digest cũ, hoặc quay lui về image cũ, là hồi sinh secret.
+
+### 3. Xử lý sự cố: thu hồi trước, lập bản đồ sau
+1. **Coi như đã lộ và thu hồi/rotate ngay** tại nhà cung cấp, kèm mọi credential con (key con, token, credential tạo ra) trong cửa sổ lộ. Nếu nhà cung cấp chỉ có một key và không rotate được, dùng tạm thời: giới hạn scope/quota/IP allowlist, tăng giám sát, hoặc đặt proxy/egress gateway cấp credential ngắn hạn; đừng để key cũ vẫn thử cho chắc.
+2. **Xác định thiệt hại**: đọc audit log/provider logs theo key trong cửa sổ lộ; tìm IP/thời gian/operation bất thường, tài nguyên bị tạo, quota/billing bất thường; thu hồi tài nguyên do kẻ tấn công tạo; nếu có log nhưng không đủ, ghi rõ bất định và giả định compromise.
+3. **Lập bản đồ bản sao**: quét toàn bộ lịch sử Git (mọi nhánh/tag, fork nếu truy cập được), Terraform state/plan (remote backend, version history, CI artifacts), mọi image trong registry (từng layer/digest), JAR/AAR/APK/package, CI cache, log, máy phát triển, vendor/partner. Dùng gitleaks/Trufflehog với custom rule/entropy, giải nén JAR/APK, parse state/plan, strings/scan binary, và quét cả bản đã base64/encoded nếu nghi ngờ.
+4. **Xử lý từng bản sao**: thu hồi key là cách chính để mọi bản sao mất giá trị; với bản còn dùng được (state, artifact cũ), xoá/rotate/xây lại; image cũ quarantine/digest gỡ; state không nên xóa mù quáng nếu nó giữ cấu hình hạ tầng, thay vì xóa thì rotate secret, kiểm soát truy cập/back-end và theo dõi version; JAR/APK đã phát hành không thể gọi lại, nên design credential ngắn hạn/per-client và revocation phía server.
+5. **Chứng minh và đóng sự cố**: quét lại toàn bộ phạm vi, lưu báo cáo, timeline, bằng chứng; thông báo đối tác/legal nếu cần; postmortem và cập nhật guardrail. Không đóng chỉ vì đã xoá commit.
+
+~~~flow
+title: Secret lộ: từ commit tới mọi bản sao
+dir: TB
+git[Git public: commit/history/fork]
+tf[Terraform state/plan]
+img[Registry: image/layer]
+jar[JAR/AAR/APK/package]
+ci[CI cache/build log]
+revoke[Thu hồi/rotate key]
+scan[Quét mọi bản sao]
+use[Log sử dụng: ai, khi nào]
+quarantine[Quarantine/xây lại]
+git -> revoke
+tf -> revoke
+img -> revoke
+jar -> revoke
+ci -> revoke
+revoke -> scan
+scan -> use
+use -> quarantine
+~~~
+
+~~~seq
+title: Thu hồi và lập bản đồ sau khi lộ key
+actors: Provider | Ops | CI | Partner
+Provider -> Ops: thu hồi/rotate key
+Ops -> Provider: xin log sử dụng theo key
+Provider --> Ops: log IP, thao tác, tài nguyên
+Ops -> CI: quét repo, state, artifact, cache
+CI --> Ops: danh sách bản sao
+Ops -> Partner: thông báo và yêu cầu nâng cấp
+Partner --> Ops: xác nhận bản mới
+note Ops..Provider: key cũ bị coi là compromised
+~~~
+
+### 4. Thiết kế build/delivery để không tạo bản sao
+- **Secret ngoài build**: dùng secret manager/VM/secret store, cấp runtime; với CI, dùng OIDC/workload identity hoặc short-lived credential thay vì static key; nếu phải build-time, dùng BuildKit secret mount hoặc ephemeral, không ARG/ENV dễ bị lọt vào history/layer.
+- **Build sạch**: .dockerignore/.gitignore loại .env, keystore, local.properties, state; không copy thư mục root vào image; multi-stage để bỏ file build; scan image/JAR trước khi publish; SBOM và quét dependency.
+- **IaC**: remote state có mã hoá, quyền hạn chế, versioning/lifecycle; sensitive để CLI redact, nhưng nhớ state vẫn chứa giá trị; tránh terraform show -json/plan in log; dùng write-only/ephemeral nếu phiên bản Terraform hỗ trợ; rotate secret khi state chứa nó, không xóa state mù.
+- **Client/delivery**: key cho app/browser là sai vì người dùng có thể extract; dùng BFF/token exchange, session ngắn hạn, per-install credential, attestation/Play Integrity/App Attest nếu cần, và server-side revocation. Key partner/JAR gửi đối tác vẫn là secret server-side nếu đối tác không được public; nhưng nếu đã phát hành, giả định có bản sao ngoài tầm kiểm soát.
+- **Phát hiện**: secret scanning ở pre-commit/push/CI cộng push protection; custom rule cho key nội bộ, entropy, quét artifact/state/plan; test fixture/demo data không dùng key thật; cảnh báo khi build chứa secret.
+
+| Cách cấp secret | Đổi key | Phạm vi rò rỉ | Chi phí |
+|---|---|---|---|
+| Static trong env/build | Khó, phải rebuild/redeploy | Cao, mọi artifact/layer | Thấp |
+| Secret manager runtime | Tự động, version/rotate | Thấp hơn, chỉ runtime | Trung bình |
+| Dynamic/OIDC short-lived | Rất nhanh, tự hết | Thấp nhất, cần quyền/identity | Cao hơn |
+| Key trong client | Không thu hồi được bản đã cài | Rất cao, không kiểm soát | Thấp nhưng rủi ro cao |
+
+### 5. Pitfall production
+- Xoá commit/force-push rồi tưởng sạch; fork, clone, cache, search engine, GitHub artifact vẫn giữ.
+- Quét chỉ HEAD/worktree, không quét lịch sử, tag, fork, state/plan, registry, CI cache.
+- Rebuild image nhưng giữ tag/digest cũ, hoặc rollback tự động về bản cũ.
+- Đổi key chính nhưng quên key con/token/client credential do kẻ tấn công tạo trong cửa sổ lộ.
+- Dùng base64/split/obfuscation như biện pháp bảo mật; đó chỉ là ngụy trang.
+- Đặt key trong app/mobile/web bundle, rồi rotate nhưng bản cũ vẫn chạy và vẫn dùng key.
+- Terraform state chứa key nhưng chỉ xoá state file/local, quên remote backend/version/backup.
+- Log CI in plan/state/env; mask không bao giờ đủ nếu chuỗi được biến đổi/in ra file.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một key API nội bộ bị commit ở 22:14 lên repo public. GitHub scan không bắt vì key nằm trong chuỗi base64/split trong file cấu hình. Sáng hôm sau, gitleaks với custom rule phát hiện key trong Terraform state (remote S3, version 47) và trong một JAR gửi cho đối tác (build 2024.11). Provider log cho thấy key được dùng từ IP nước khác trong 3 ngày, tạo 12 tài nguyên và gần hết quota.
+- **Điều tra**: Commit chỉ là điểm bắt đầu; state có key vì provider ghi secret vào resource; JAR chứa file cấu hình build-time; CI cache giữ artifact cũ; repo fork còn history cũ. Không có log chi tiết theo từng request nên không xác định được toàn bộ hành vi, phải giả định bị dùng.
+- **Nguyên nhân gốc**: Key nằm trong artifact/state/build thay vì runtime; scanner chỉ pattern text; không có bản đồ người tiêu dùng key; không có dynamic credential/short-lived.
+- **Cách xử lý**: Thu hồi key chính và key con, hủy 12 tài nguyên, giới hạn quota; rotate và cập nhật state/artifact; quarantine image/JAR cũ, build lại từ source sạch, gỡ digest/tag cũ, xoá cache CI; quét lại Git/state/registry/CI; kiểm tra fork/vendor; nếu JAR đã gửi đối tác, yêu cầu đối tác nâng phiên bản và tắt key cũ phía server.
+- **Kết quả đo được**: Sau khoảng 2 ngày, không còn bản sao dùng key cũ; 12 tài nguyên bị hủy; quota/billing ổn định; quy trình mới yêu cầu secret runtime, scan artifact/state, và không cho static key trong build. Sự cố còn lại là rủi ro của JAR đã phát hành, được xử lý bằng tắt key và yêu cầu nâng cấp.
+
+### Trả lời mẫu khi phỏng vấn
+"Em xử lý theo nguyên tắc key đã lộ là compromised: thu hồi/rotate tại nhà cung cấp ngay, kể cả key con trong cửa sổ lộ, rồi xem log sử dụng để xác định thiệt hại. Song song, em lập bản đồ mọi bản sao, không chỉ commit: Terraform state/plan, image/layer, JAR/AAR/APK, CI cache, fork, máy phát triển. Quét phải qua encoded/binary: giải nén JAR, parse state/plan, dùng custom rule/entropy; quét cả lịch sử và artifact. Với bản đã phát hành không gọi lại, em không được giả định xoá file là xong; phải tắt key phía server, yêu cầu nâng cấp, và thiết kế credential ngắn hạn/per-client để lần sau không có bản sao vĩnh viễn. Phòng ngừa là đưa secret ra khỏi build, cấp runtime qua secret manager/OIDC/dynamic credential, dùng BuildKit secret thay vì ARG/ENV, scan state/plan/artifact, và không đặt key trong client. Một sự cố em từng xem là key base64/split không bị scan, sau đó xuất hiện trong state và JAR; việc rotate chính không đủ nếu quên key con và bản build cũ."
+
+> Senior tip: Đừng trả lời "revoke key rồi xoá commit". Câu trả lời mạnh là: thu hồi để mọi bản sao mất giá trị, lập bản đồ mọi chỗ key đã được materialize, và thiết kế để secret không bị đóng gói vào build/state/client. Nếu interviewer hỏi sao không chỉ xoá commit, trả lời: vì commit chỉ là một bản sao; image layer, state version, JAR đã phát hành, CI cache và fork vẫn có.
+`,
+  follow: [
+    'Terraform state/plan chứa secret: bạn xử lý state backend, version history và CI artifact thế nào mà không phá vỡ hạ tầng hay tạo bản sao mới?',
+    'Một JAR/AAR đã gửi cho đối tác chứa key và không thể thu hồi bản đã cài: bạn làm gì để giảm blast radius và làm sao phát hiện sự sử dụng?',
+    'Nếu key chỉ có một bản static và nhà cung cấp không hỗ trợ rotate/multiple keys, bạn thiết kế proxy/egress gateway hay credential ngắn hạn ra sao?'
+  ],
+  tags: ['API-Key-Leak', 'Terraform-State', 'Secret-Scanning', 'Build-Artifact', 'Base64', 'Incident-Response']
+},
 );
