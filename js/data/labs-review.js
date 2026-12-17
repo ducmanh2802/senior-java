@@ -4423,6 +4423,627 @@ public class BatchConfig {
   ],
   tags: ['code-review', 'spring-batch', 'chunk', 'skip', 'retry', 'processor', 'stateless', 'jdbc-cursor-item-reader', 'restartability', 'compensating-transaction', 'checksum', 'flatfileitemreader', 'strict', 'timezone', 'quartz', 'micrometer', 'pull-request'],
 },
+{
+  id: 'lab-review-018',
+  category: 'review',
+  title: 'PR "Gửi log sự kiện đơn hàng và mã truy cập đến hệ thống log tập trung"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Payments** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod sau load balancer). Một dev mid mở PR thêm tính năng gửi log sự kiện đơn hàng và thanh toán đến hệ thống log tập trung (ví dụ Splunk hoặc Datadog) qua một appender gửi HTTP, để đội vận hành dễ dàng truy vết khi khách khiếu nại. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; hệ thống xử lý khoảng 8.000 đơn hàng mỗi giờ cao điểm và log gửi ra bên ngoài chứa toàn bộ chi tiết đơn hàng.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (lộ dữ liệu khách, lộ mã bí mật) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-8102.md', lang: 'text', content: `PR #8102  perf(ops): send order & payment logs to central logging
+Author: minh.tran   Reviewers: you, lead.hoang   Base: release/2027.01
+
+## What
+- OrderEventLogger: ghi toàn bộ đối tượng đơn hàng (JSON) ra log khi tạo đơn và khi thanh toán
+- LogAppender: gửi log đến endpoint http://logs.example.com/ingest kèm API key
+- application.yml: logging.level.com.example.payments = DEBUG
+
+## Why
+Dễ dàng truy vết đơn hàng khi khách khiếu nại, không cần truy vấn database.
+
+## Notes
+- Unit test pass (mock RestClient)
+- Log gửi ra bên ngoài chứa tên khách, số điện thoại, email, số thẻ mask một phần, và mã Bearer token
+- Chưa có quy trình kiểm tra dữ liệu nhạy cảm trước khi gửi log` },
+    { name: 'OrderEventLogger.java', lang: 'java', content: `@Component
+@RequiredArgsConstructor
+public class OrderEventLogger {
+
+    private final RestClient logClient;
+
+    public void logOrderCreated(Order order) {                                    // line 8
+        logClient.post().uri("/ingest").body(order).retrieve();                   // line 9: gui toan bo doi tuong don hang
+    }
+
+    public void logPayment(Payment payment, String authHeader) {                  // line 12
+        log.info("PAYMENT event: {}", payment);                                   // line 13: gui toan bo thanh toan
+        logClient.post().uri("/ingest")
+                .header("Authorization", "Bearer " + authHeader)                  // line 15
+                .body(payment)
+                .retrieve();                                                      // line 17
+    }
+
+    public record Order(Long orderId, String customerName, String customerPhone, // line 19
+                        String customerEmail, String maskedCard, BigDecimal amount) {}
+    public record Payment(Long orderId, String customerName, String customerPhone,// line 22
+                          String customerEmail, String cardNumber, BigDecimal amount) {}
+}` },
+    { name: 'LogAppenderConfig.java', lang: 'java', content: `@Configuration
+public class LogAppenderConfig {
+
+    @Value("\${logs.endpoint}")                                                    // line 5
+    private String logsEndpoint;
+
+    @Bean
+    public RestClient logClient() {
+        return RestClient.builder().baseUrl(logsEndpoint).build();                // line 10
+    }
+}` },
+    { name: 'application.yml', lang: 'yaml', content: `logging:
+  level:
+    com.example.payments: DEBUG                                                   # line 3
+logs:
+  endpoint: http://logs.example.com/ingest                                        # line 5
+  apiKey: "sk-live-9f2a7b4c1d8e"                                                  # line 6: API key ghi thang o day` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần log đơn hàng và thanh toán cho đúng (mask PII, không log mã bí mật/token, chọn endpoint nội bộ hoặc mask trước khi gửi, log level phù hợp) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: lộ PII (tên, số điện thoại, email, số thẻ) và lộ secret (API key, Bearer token) vào log tập trung mà nhiều người có quyền xem. Log level DEBUG ghi quá chi tiết, dễ chứa dữ liệu nhạy cảm.',
+    'PII (thông tin nhận dạng cá nhân) là dữ liệu có thể dùng để xác định một người cụ thể (tên, số điện thoại, email, địa chỉ, số CCCD/CMND, số thẻ ngân hàng...). Secret là mã bí mật dùng để xác thực (API key, token, mật khẩu)...',
+    'Log tập trung thường được nhiều đội xem (vận hành, bảo mật, phân tích). Một dòng log với số thẻ đầy đủ hoặc token xác thực giống như để sổ tiết kiệm công khai trên bàn công khai.',
+  ],
+  answer: `**Tóm tắt:** PR có 3 blocker: log gửi toàn bộ đối tượng đơn hàng và thanh toán chứa PII (tên, số điện thoại, email) và số thẻ ra hệ thống log bên ngoài; API key và Bearer token được ghi thẳng vào mã và gửi kèm mỗi log; log level DEBUG khiến mọi chi tiết nhạy cảm đều được ghi lại. Có 2 major: không có quy trình kiểm tra/mask dữ liệu trước khi gửi, và gửi log đồng bộ trong luồng xử lý chính làm chậm tạo đơn hàng. Không approve; đề xuất bản sửa mask PII, không log secret, log mẫu và xử lý bất đồng bộ.
+
+### Giải thích thuật ngữ cho người mới
+
+- **PII** (thông tin nhận dạng cá nhân) là mọi dữ liệu có thể dùng để biết một người là ai, ví dụ họ tên, số điện thoại, email, địa chỉ, số CCCD/CMND, số thẻ ngân hàng. Giống như thông tin trên giấy chứng minh thư — nếu bị lộ, kẻ xấu có thể mạo danh khách hàng.
+- **Secret** (mã bí mật) là mã dùng để xác thực hoặc ủy quyền, ví dụ API key, Bearer token, mật khẩu. Giống như chìa khoá của kho — ai có chìa khoá thì vào được kho, nên không bao giờ ghi chìa khoá vào sổ công khai.
+- **Log tập trung** (centralized logging) là hệ thống thu thập log từ nhiều ứng dụng vào một nơi (Splunk, Datadog, ELK...) để dễ dàng tìm kiếm và giám sát. Nhược điểm: nhiều người (vận hành, bảo mật, hỗ trợ) đều có thể xem log, nên dữ liệu nhạy cảm trong log bị lộ cho nhiều người hơn dữ liệu trong database.
+- **Mask** (che giấu) là giữ lại một phần dữ liệu và che phần còn lại, ví dụ số thẻ 1234-5678-****-1234, số điện thoại 090****1234.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | OrderEventLogger 8–9 | Ghi toàn bộ đối tượng {{Order}} (chứa tên, số điện thoại, email, số thẻ đã mask một phần) ra log gửi bên ngoài | **Lộ PII**: log tập trung được nhiều người xem, tên và số điện thoại khách bị lộ |
+| Blocker | OrderEventLogger 12–17 | Ghi Bearer token và API key vào log (dòng 15) và gửi kèm toàn bộ {{Payment}} chứa số thẻ | **Lộ secret**: ai xem log có thể lấy token gọi lại API thanh toán hoặc API key gửi log nhái dữ liệu |
+| Blocker | application.yml 3 | logging.level = **DEBUG** cho toàn bộ gói com.example.payments | Mọi chi tiết nhạy cảm (tham số, đối tượng) đều được ghi, tăng nguy cơ lộ PII và secret |
+| Major | OrderEventLogger 9, 17 | Gửi log **đồng bộ** trong luồng xử lý chính (tạo đơn, thanh toán) | Nếu hệ thống log ngoài chậm, luồng tạo đơn bị kẹt theo, p95 tạo đơn tăng |
+| Major | PR-8102 | Không có quy trình kiểm tra/mask dữ liệu nhạy cảm trước khi gửi log | Mọi trường mới thêm vào đối tượng sẽ tự động được gửi ra ngoài, rò rỉ dữ liệu lặp đi lặp lại |
+
+### Bản sửa đề xuất
+
+~~~java
+@Component
+@RequiredArgsConstructor
+public class OrderEventLogger {
+
+    private final RestClient logClient;
+
+    public void logOrderCreated(Order order) {
+        LogPayload payload = new LogPayload(
+                order.orderId(),
+                maskPhone(order.customerPhone()),
+                order.customerEmail(),
+                order.amount(),
+                "CREATED");
+        logClient.post().uri("/ingest").body(payload).retrieve();
+    }
+
+    public void logPayment(Payment payment, String authHeader) {
+        // KHONG ghi authHeader/token vao log; chi ghi ma don hang va trang thai
+        logClient.post().uri("/ingest")
+                .body(new LogPayload(payment.orderId(), null, null, payment.amount(), "PAYMENT"))
+                .retrieve();
+    }
+
+    private String maskPhone(String phone) {
+        if (phone == null || phone.length() < 4) return "****";
+        return phone.substring(0, 2) + "****" + phone.substring(phone.length() - 2);
+    }
+
+    public record LogPayload(Long orderId, String customerPhone, String customerEmail,
+                             BigDecimal amount, String event) {}
+~~~
+
+- Không log số thẻ đầy đủ, Bearer token, API key, mật khẩu. Số điện thoại và email chỉ hiển thị khi thật cần thiết và đã mask một phần.
+- API key đọc từ biến môi trường / Vault (Spring Cloud Config hoặc AWS Secrets Manager), không ghi thẳng vào mã nguồn. Có thể dùng annotation @Value để tiêm apiKey vào RestClient như header riêng, không nhập vào nội dung log.
+- Log level production đặt {{INFO}} hoặc {{WARN}}; {{DEBUG}} chỉ bật tạm thời khi cần gỡ lỗi và tắt ngay sau đó.
+- Gửi log bất đồng bộ (ví dụ qua Kafka hoặc @Async) để hệ thống log ngoài chậm không làm chậm tạo đơn hàng; hoặc dùng logging sidecar của hệ thống nội bộ thay vì gọi HTTP ra ngoài công ty.
+- Có quy trình đánh giá dữ liệu nhạy cảm: mỗi trường mới đưa vào log phải được đội bảo mật phê duyệt.
+
+### Test cần thêm trước khi approve
+
+- Test log đầu ra: kích hoạt tạo đơn và thanh toán, bắt nội dung log gửi đi; assert không chứa số thẻ đầy đủ, Bearer token, API key, tên và số điện thoại chưa mask.
+- Test log level: tại production profile, assert không ghi level DEBUG cho các sự kiện đơn hàng/thanh toán.
+- Test timeout: giả lập hệ thống log ngoài chậm 10 giây, assert tạo đơn hàng vẫn hoàn thành dưới 2 giây (không bị kẹt theo log).
+- Test secret không hard-code: quét mã nguồn (truy tìm chuỗi "sk-", "Bearer", "apiKey" gán trực tiếp) không tìm thấy secret nằm trong mã.
+
+### Cách viết comment review
+
+- Blocker: "OrderEventLogger gửi toàn bộ đối tượng đơn hàng và thanh toán ra log ngoài, chứa PII (tên, số điện thoại, email) và số thẻ. Đề xuất chỉ gửi trường không nhạy cảm và đã mask như bản sửa."
+- Blocker: "API key và Bearer token bị ghi vào log (dòng 15, application.yml dòng 6). Đề xuất đọc secret từ env/Vault, không ghi thẳng vào mã và không nhập vào log."
+- Blocker: "logging.level = DEBUG cho gói thanh toán ghi mọi chi tiết nhạy cảm. Đề xuất dùng INFO/WARN ở production."
+- Khen phần làm ý tưởng truy vết đơn hàng hữu ích và đề nghị pair 20 phút về chính sách dữ liệu nhạy cảm trước khi sửa tiếp.
+
+> Senior tip: **Log là sổ sách công khai của hệ thống** — giả định mọi dòng log cuối cùng cũng có thể được một nhân viên hỗ trợ, hoặc một attacker nếu hệ thống log bị xâm nhập, xem. Quy tắc vàng: **không ghi PII đầy đủ, không ghi secret, không ghi số thẻ/khoản tiền nhạy cảm mà không mask, và xử lý log bên ngoài như một dịch vụ bên thứ ba không tin tưởng hoàn toàn**. Một lần mình xử lý sự cố: dev ghi toàn bộ response thanh toán (bao gồm mã thẻ và token xác thực) vào Splunk, team hỗ trợ 20 người đều xem được, và sau đó một tài khoản hỗ trợ bị đánh cắp -> attacker lấy được danh sách thẻ của hàng nghìn khách. Từ đó, "log ít, log an toàn, mask hết dữ liệu cá nhân" thành quy tắc bắt buộc cho mọi PR logging.`,
+  rubric: [
+    'Chỉ ra log toàn bộ đối tượng đơn hàng/thanh toán chứa PII (tên, số điện thoại, email) và số thẻ ra hệ thống log bên ngoài',
+    'Chỉ ra API key và Bearer token được ghi vào log và gửi kèm, vi phạm bảo mật',
+    'Chỉ ra logging.level = DEBUG gây ghi chi tiết nhạy cảm không kiểm soát',
+    'Chỉ ra gửi log đồng bộ làm chậm luồng xử lý chính khi hệ thống log chậm/nghẽn',
+    'Chỉ ra thiếu quy trình kiểm tra/mask dữ liệu nhạy cảm trước khi gửi log',
+    'Đề xuất bản sửa: mask PII, không log secret, đọc secret từ env/Vault, log INFO/WARN, gửi log bất đồng bộ, có quy trình đánh giá trường mới',
+    'Đề xuất test: kiểm tra nội dung log không chứa PII/secret, log level, timeout hệ thống log, quét secret hard-code',
+  ],
+  tags: ['code-review', 'logging', 'pii', 'secret-management', 'api-key', 'bearer-token', 'data-masking', 'centralized-logging', 'security', 'pull-request'],
+},
+{
+  id: 'lab-review-019',
+  category: 'review',
+  title: 'PR "API đặt hàng công khai cho app mobile không có khóa idempotency"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Orders** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 4 pod sau load balancer). Một dev mid mở PR thêm API công khai cho app mobile: POST /api/v1/orders nhận thông tin đơn hàng (sản phẩm, số lượng, địa chỉ giao hàng) và trả về mã đơn hàng. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release hôm nay; app mobile có khoảng 120.000 lượt kích hoạt mỗi tháng, cao điểm 9.9 dự kiến 2.000 đơn hàng mỗi phút, và mạng di động thường bị gián đoạn khiến ứng dụng tự động retry khi không nhận phản hồi.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (trừ tiền hai lần, tạo đơn trùng) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-8215.md', lang: 'text', content: `PR #8215  feat(order): add public order API for mobile app
+Author: lan.tran   Reviewers: you, lead.pham   Base: release/2027.01
+
+## What
+- POST /api/v1/orders {productId, quantity, address, phone} tra ve ma don hang
+- OrderService.createOrder(): kiem tra ton kho, tao don, goi dich vu thanh toán
+- CI xanh: unit test toi uu voi 1 don hang
+
+## Why
+App mobile can dat hang, mang di mobile gap gian doan nen tu dong retry khi khong nhan phan hoi.
+
+## Notes
+- 120.000 luot khoi dong/thang, cao diem 9.9 du kien 2.000 don/phut
+- Chua co khoa idempotency, chua test retry, chua test 2 request dong thoi` },
+    { name: 'OrderController.java', lang: 'java', content: `@RestController
+@RequestMapping("/api/v1/orders")
+public class OrderController {
+
+    private final OrderService orderService;
+
+    public OrderController(OrderService orderService) {
+        this.orderService = orderService;
+    }
+
+    @PostMapping                                          // line 13
+    public OrderResult create(@RequestBody OrderRequest req) {  // line 14
+        return orderService.createOrder(req);             // line 15: khong co idempotency key
+    }
+
+    public record OrderRequest(Long productId, int quantity, String address, String phone) {}  // line 18
+    public record OrderResult(Long orderId, String status) {}                                  // line 20
+}` },
+    { name: 'OrderService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class OrderService {
+
+    private final OrderRepository orders;
+    private final ProductRepository products;
+    private final PaymentClient payment;
+
+    @Transactional                                       // line 25
+    public OrderResult createOrder(OrderRequest req) {  // line 26
+        // Kiem tra ton kho (check-then-act)
+        Product product = products.findById(req.productId()).orElseThrow(); // line 28
+        if (product.getStock() < req.quantity()) {       // line 29
+            throw new OutOfStockException();             // line 30
+        }
+        product.setStock(product.getStock() - req.quantity()); // line 31
+        products.save(product);                          // line 32
+
+        Order order = new Order(null, req.productId(), req.quantity(), req.address(), req.phone(), "PENDING");
+        orders.save(order);                              // line 35
+
+        payment.charge(order.getId(), product.getPrice().multiply(BigDecimal.valueOf(req.quantity()))); // line 37: tru tien
+        return new OrderResult(order.getId(), "SUCCESS");
+    }
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại API đặt hàng cho đúng (idempotency key, tạo đơn atomic, xử lý thanh toán ngoài transaction/outbox, validate) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Thứ tự rủi ro: retry sau timeout tạo đơn trùng, trừ tiền hai lần; kiểm tra tồn kho không atomic bán quá hàng; gọi dịch vụ thanh toán trong transaction gây bất nhất dữ liệu.',
+    'Idempotency (tính idempotent) là tính chất thao tác lặp lại nhiều lần cho kết quả giống như chỉ làm một lần. Ví dụ nhấn nút "Thanh toán" hai lần chỉ được trừ tiền một lần. Idempotency key là mã duy nhất do client sinh (UUID), gửi kèm request; server lưu key và nếu key đã xử lý thì trả kết quả cũ thay vì xử lý lại.',
+    'Outbox (hộp thư đi) là mẫu thiết kế: lưu thông điệp cần gửi vào bảng trong database cùng transaction với dữ liệu chính, rồi một processus riêng đọc bảng và gửi. Đảm bảo thông điệp không bị mất nếu hệ thống bị gián đoạn.',
+  ],
+  answer: `**Tóm tắt:** PR có 2 blocker: POST /orders không có idempotency key nên client retry sau timeout tạo đơn trùng và trừ tiền hai lần; kiểm tra tồn kho bằng check-then-act (đọc số lượng rồi trừ) không atomic, hai request đồng thời có thể bán quá hàng. Có 2 major: gọi dịch vụ thanh toán bên trong transaction (nếu thành công đơn hàng nhưng dịch vụ trả lỗi, hoặc ngược lại, dẫn bất nhất dữ liệu) và không có cách cho client biết đơn đã tạo chưa khi retry. Không approve; đề xuất bản sửa dùng idempotency key, tạo đơn trong một transaction, xử lý thanh toán qua outbox hoặc sau commit.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Idempotency** (tính idempotent) là tính chất của một thao tác: thực hiện nhiều lần cho kết quả giống như chỉ thực hiện một lần. Ví dụ đèn điện: nhấn nút bật nhiều lần den vẫn sáng, không sáng thêm nhiều lần. Trong API, idempotent có nghĩa là gọi lại cùng một request nhiều lần không gây hiệu ứng phụ khác.
+- **Idempotency key** (mã idempotency) là mã duy nhất do ứng dụng client sinh (thường là UUID), gửi kèm mỗi request. Server lưu key đã xử lý; khi nhận lại request cùng key, server trả về kết quả cũ thay vì tạo đơn mới. Giống như số phiếu thu: nếu khách mang phiếu thu cũ về đổi hàng, nhân viên xem số phiếu đã biết đã xử lý rồi.
+- **Check-then-act** (kiểm tra sau đó hành động) là mẫu code đọc dữ liệu, kiểm tra điều kiện, rồi thực hành thay đổi — nhưng giữa lúc đọc và lúc thay đổi có thể có request khác thay đổi dữ liệu, nên kết quả không chính xác. Giống như hai người cùng xem hàng chỉ còn một chiếc, hai người cùng mettere vào giỏ thì chỉ một người được mua.
+- **Oversell** (bán quá hàng) là bán nhiều số lượng hơn hàng thực có trong kho, dẫn đến không đủ hàng giao cho khách.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | OrderController 14, OrderService 26 | POST /orders **không có idempotency key** | Client timeout rồi retry: tạo hai đơn cho cùng một mua hàng, **trừ tiền hai lần** |
+| Blocker | OrderService 28–32 | Kiểm tra tồn kho **check-then-act**: đọc stock, sau đó trừ stock, không lock | Hai request đồng thời cùng đọc stock 10, cùng trừ 6 → **oversell**, số lượng âm hoặc bán quá 4 chiếc |
+| Major | OrderService 35–37 | Gọi payment.charge **trong** transaction tạo đơn | Nếu thanh toán thành công nhưng transaction rollback (hoặc ngược lại), đơn hàng và tiền không khớp → **bất nhất dữ liệu**, khách khiếu nại |
+| Major | OrderController 14–15 | Phản hồi chỉ chứa mã đơn, **không có cách tra cứu** cho client sau khi retry | Client không biết đơn trước đó đã tạo thành công hay chưa, dễ tạo đơn lặp đi lặp lại |
+| Minor | OrderService 26 | Không validate số lượng > 0, số điện thoại, địa chỉ | Đơn hàng với dữ liệu rác vào database |
+
+### Bản sửa đề xuất
+
+~~~java
+@RestController
+@RequestMapping("/api/v1/orders")
+public class OrderController {
+
+    private final OrderService orderService;
+
+    @PostMapping
+    public OrderResult create(@RequestBody OrderRequest req,
+                              @RequestHeader(value = "Idempotency-Key", required = false) String idemKey) {
+        return orderService.createOrder(req, idemKey);
+    }
+    public record OrderRequest(Long productId, int quantity, String address, String phone) {}
+    public record OrderResult(Long orderId, String status) {}
+}
+
+@Service
+@RequiredArgsConstructor
+public class OrderService {
+
+    private final OrderRepository orders;
+    private final ProductRepository products;
+    private final IdempotencyKeyRepository idempotencyKeys;
+    private final PaymentOutbox outbox;
+
+    @Transactional
+    public OrderResult createOrder(OrderRequest req, String idemKey) {
+        if (req.quantity() <= 0) throw new IllegalArgumentException("so luong phai duong");
+        // 1. Kiem tra idempotency key: da xu ly chua?
+        if (idemKey != null && idempotencyKeys.existsByKeyAndUserId(idemKey, currentUserId())) {
+            return idempotencyKeys.findByKeyAndUserId(idemKey, currentUserId()).getResult();
+        }
+        // 2. Khoa hang hoa de tranh oversell (SELECT ... FOR UPDATE)
+        Product product = products.findByIdForUpdate(req.productId()).orElseThrow();
+        if (product.getStock() < req.quantity()) throw new OutOfStockException();
+        product.setStock(product.getStock() - req.quantity());
+        products.save(product);
+
+        Order order = new Order(null, currentUserId(), req.productId(), req.quantity(), req.address(), req.phone(), "PENDING");
+        orders.saveAndFlush(order);
+
+        // 3. Luu vao outbox, worker sau commit goi payment (khong goi trong transaction)
+        outbox.save(new PaymentOutbox(order.getId(), product.getPrice().multiply(BigDecimal.valueOf(req.quantity()))));
+
+        if (idemKey != null) {
+            idempotencyKeys.save(new IdempotencyKey(idemKey, currentUserId(), order.getId(), "SUCCESS"));
+        }
+        return new OrderResult(order.getId(), "SUCCESS");
+    }
+~~~
+
+- Idempotency key bắt buộc (hoặc strongly khuyến khích) cho POST tạo đơn; header Idempotency-Key, giá trị là UUID do client sinh.
+- Kiểm tra key đã xử lý và lưu key cùng tạo đơn trong **một transaction** → lần retry trả về kết quả cũ, không tạo đơn trùng.
+- Tồn kho dùng {{SELECT ... FOR UPDATE}} (khoá pessimisitic) hoặc atomic {{UPDATE ... SET stock = stock - ? WHERE id = ? AND stock >= ?}} để tránh oversell.
+- Gọi dịch vụ thanh toán qua outbox: lưu vào bảng trong cùng transaction, worker riêng đọc outbox và gọi payment sau commit. Nếu payment lỗi, worker retry sau; đơn hàng đã có và không bị mất.
+- Validate input (số lượng > 0, số điện thoại, địa chỉ) và giới hạn số lượng đơn mỗi khách trong một khoảng thời gian để chống bot dò.
+
+### Test cần thêm trước khi approve
+
+- Test idempotency: gọi createOrder hai lần cùng idempotency key, assert chỉ tạo một đơn và trả cùng orderId.
+- Test retry sau timeout: giả lập payment chậm, client retry, assert chỉ một đơn được trừ tiền.
+- Test oversell: 50 thread cùng đặt 6 chiếc cho hàng chỉ còn 10, assert tổng đơn thành công <= 1 và stock không âm.
+- Test outbox: payment worker lỗi lần đầu, assert worker retry và sau cùng gọi payment đúng một lần, đơn hàng vẫn PENDING cho đến khi xong.
+- Test validate: số lượng 0 hoặc âm -> 400, số điện thoại sai định dạng -> 400.
+
+### Cách viết comment review
+
+- Blocker: "POST /orders không có idempotency key: client timeout rồi retry tạo đơn trùng, trừ tiền hai lần. Đề xuất header Idempotency-Key và bảng khóa đã xử lý như bản sửa."
+- Blocker: "Kiểm tra tồn kho check-then-act không lock: hai request đồng thời bán quá hàng. Đề xuất SELECT ... FOR UPDATE hoặc atomic UPDATE như bản sửa."
+- Major: "Gọi payment trong transaction tạo đơn gây bất nhất nếu một bên thành công một bên thất bại. Đề xuất outbox."
+- Khen phần làm ý tưởng API công khai cho mobile rõ ràng và đề nghị pair 30 phút về mô hình idempotency trước khi sửa tiếp.
+
+> Senior tip: **Mọi API tạo tài nguyên liên quan tiền (đơn hàng, chuyển tiền, nạp tiền) phải cho phép an toàn khi gọi lại.** Cách kiểm tra nhanh: giả định client gửi cùng một request hai lần vì mạng gián đoạn — hệ thống của bạn có tạo hai đơn, trừ hai lần tiền không? Nếu có, bạn cần idempotency key. Một lần mình xử lý sự cố app mobile retry sau timeout 30 giây: một sự cố mạng nhỏ khiến hàng nghìn khách bị đơn trùng và trừ tiền gấp hai, phục hồi mất ba ngày. Từ đó, "POST tạo tài nguyên bắt buộc idempotency key" thành quy tắc vàng của team.`,
+  rubric: [
+    'Chỉ ra POST /orders không có idempotency key nên client retry tạo đơn trùng, trừ tiền hai lần',
+    'Chỉ ra kiểm tra tồn kho check-then-act không lock gây oversell (bán quá hàng)',
+    'Chỉ ra gọi dịch vụ thanh toán trong transaction tạo đơn gây bất nhất dữ liệu',
+    'Chỉ ra phản hồi không cho phép client tra cứu đơn đã tạo khi retry',
+    'Chỉ ra thiếu validate input (số lượng, số điện thoại, địa chỉ)',
+    'Đề xuất bản sửa: idempotency key, tạo đơn trong một transaction, SELECT ... FOR UPDATE/atomic UPDATE, outbox cho thanh toán, validate input',
+    'Đề xuất test: idempotency cùng key tạo một đơn, retry sau timeout không trừ hai lần, oversell chặn được, outbox retry, validate 400',
+  ],
+  tags: ['code-review', 'idempotency', 'idempotency-key', 'api', 'order', 'oversell', 'check-then-act', 'transaction', 'outbox', 'validation', 'pull-request'],
+},
+{
+  id: 'lab-review-020',
+  category: 'review',
+  title: 'PR "Thêm thư viện báo cáo PDF all-in-one vào order-service"',
+  level: 'lead',
+  scenario: `Bạn là Senior trong team **Platform** của một hệ thống đặt hàng trên mạng (Spring Boot 3.3, Java 21, PostgreSQL 15, 6 pod order-service sau load balancer). Một dev mid mở PR thêm tính năng xuất hóa đơn PDF cho đơn hàng: thêm thư viện "report-engine-all-1.0.jar" (một uber jar khoảng 40 MB, gộp sẵn iText 7, Apache FOP, Spring Boot 2.3 và Jackson 2.9) vào pom.xml của order-service. Thư viện này chỉ dùng để xuất hóa đơn đơn giản (mã đơn, tổng tiền, ngày giao dịch). CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; order-service chạy trên 6 pod và thời gian khởi động pod đã là vấn đề, các service dùng chung một artifact repository.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (xung đột thư viện khiến pod không khởi động, jar nặng làm chậm khởi động) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-8331.md', lang: 'text', content: `PR #8331  feat(order): add PDF invoice export via report-engine-all jar
+Author: binh.le   Reviewers: you, lead.tran   Base: release/2027.01
+
+## What
+- Them thu vien report-engine-all-1.0.jar (uber jar 40 MB) vao pom.xml cua order-service
+- InvoicePdfGenerator: xuat hoa don PDF don gian (ma don, tong tien, ngay)
+
+## Why
+Xuat hoa don PDF cho don hang.
+
+## Notes
+- Chi xuan hoa don don gian, khong can tat ca nang luc cua thu vien all-in-one
+- Unit test pass (mock PDF generator)
+- Order-service chay 6 pod, thoi gian khoi dong pod da la van de` },
+    { name: 'pom.xml', lang: 'xml', content: `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <dependencies>
+        <dependency>
+            <groupId>com.example.report</groupId>
+            <artifactId>report-engine-all</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <version>3.3.0</version>
+        </dependency>
+    </dependencies>
+</project>` },
+    { name: 'InvoicePdfGenerator.java', lang: 'java', content: `@Component
+public class InvoicePdfGenerator {
+
+    private final ReportEngine reportEngine;
+
+    public InvoicePdfGenerator(ReportEngine reportEngine) {
+        this.reportEngine = reportEngine;
+    }
+
+    public byte[] generate(Long orderId) {
+        // Dung report-engine-all-1.0.0 de xuat hoa don PDF
+        return reportEngine.generateInvoice(orderId);
+    }
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần xuất hóa đơn PDF cho đúng (thư viện nhẹ hoặc microservice báo cáo, không uber jar, kiểm tra phụ thuộc tiếp cận) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Thứ tự rủi ro: xung đột phiên bản Spring/Jackson gây lỗi khởi động; jar 40 MB làm chậm cold start; chỉ xuất hóa đơn đơn giản không cần all-in-one; phụ thuộc tiếp cận kéo thư viện không cần, khó theo dõi bảo mật (CVE).',
+    'Dependency (thư viện phụ thuộc) là thư viện mà code của dự án trực tiếp dùng. Phụ thuộc tiếp cận là thư viện mà thư viện bạn thêm lại dùng nữa (ví dụ thêm thư viện A, A lại cần B và C nên B và C cũng bị kéo vào). Uber jar (jar gộp) là tệp jar chứa nhiều thư viện đã trộn lại (shading), tiện nhưng dễ gây xung đột phiên bản nếu bên trong chứa phiên bản cũ của Spring hay Jackson đã có sẵn trong dự án.',
+    'Cold start (khởi động lạnh) là thời gian từ lúc pod container bắt đầu chạy đến khi sẵn sàng nhận request. Jar lớn và nhiều thư viện làm pod khởi động chậm, ảnh hưởng khả năng scale và rolling deploy.',
+  ],
+  answer: `**Tóm tắt:** PR có 2 blocker: uber jar report-engine-all-1.0.jar gộp sẵn Spring Boot 2.3 và Jackson 2.9 gây xung đột classpath với Spring Boot 3.3 của order-service (lỗi khởi động, NoSuchMethodError/ClassNotFoundException); jar khoảng 40 MB làm tăng thời gian build, pull image và cold start pod trên 6 pod. Có 2 major: chỉ cần xuất hóa đơn đơn giản nên không cần thư viện all-in-one nặng, và không kiểm tra phụ thuộc tiếp cận dẫn đến nhiều thư viện không cần khó theo dõi bảo mật. Không approve; đề xuất dùng thư viện PDF nhẹ (hoặc microservice báo cáo riêng), không dùng uber jar, và kiểm tra toàn bộ phụ thuộc tiếp cận.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Dependency** (thư viện phụ thuộc) là một thư viện bên ngoài mà code của dự án trực tiếp dùng, ví dụ Spring Boot, PostgreSQL driver.
+- **Phụ thuộc tiếp cận** (transitive dependency) là thư viện mà một thư viện bạn thêm lại dùng nữa. Ví dụ bạn thêm thư viện A, thư viện A lại cần thư viện B và C, nên B và C cũng được kéo vào dự án tự động. Nhiều phụ thuộc tiếp cận làm dự án lớn, khó quản lý và dễ chứa phiên bản cũ có lỗ hổng bảo mật.
+- **Uber jar / shaded jar** (jar gộp) là một tệp jar chứa nhiều thư viện đã được trộn vào một (shading). Tiện vì chỉ cần khai báo một jar, nhưng nguy hiểm nếu bên trong chứa một phiên bản cũ của Spring hoặc Jackson mà dự án của bạn đã dùng phiên bản mới — hai phiên bản cùng nằm trên classpath gây xung đột.
+- **Xung đột classpath** (classpath conflict) là tình huống hai phiên bản khác nhau của cùng một thư viện cùng nằm trong classpath, JVM tải phiên bản sai -> lỗi NoSuchMethodError hoặc ClassNotFoundException khi chạy.
+- **Cold start** (khởi động lạnh) là thời gian từ lúc pod container bắt đầu chạy đến khi sẵn sàng nhận request. Jar lớn và nhiều thư viện làm pod khởi động chậm, ảnh hưởng khả năng scale và rolling deploy.
+- **CVE** (Common Vulnerabilities and Exposures) là mã đánh dấu lỗ hổng bảo mật công khai của thư viện. Các thư viện cũ trong uber jar thường chứa CVE chưa được vá.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | pom.xml | report-engine-all-1.0.jar gộp sẵn **Spring Boot 2.3 và Jackson 2.9** | Xung đột classpath với Spring Boot 3.3 của order-service -> **NoSuchMethodError/ClassNotFoundException**, pod không khởi động được |
+| Blocker | pom.xml / InvoicePdfGenerator | Jar khoảng **40 MB** chỉ để xuất hóa đơn đơn giản | Thời gian build và pull image tăng, **cold start pod chậm** trên 6 pod, ảnh hưởng scaling |
+| Major | pom.xml | Chỉ xuất hóa đơn đơn giản (mã đơn, tổng tiền, ngày) nhưng dùng thư viện **all-in-one** (iText + Apache FOP + Spring + Jackson) | Có thể thay bằng thư viện PDF nhẹ (ví dụ FreeMarker/Thymeleaf HTML sang PDF) hoặc microservice báo cáo riêng, gọn hơn và dễ bảo trì |
+| Major | pom.xml | Không kiểm tra **phụ thuộc tiếp cận** | Kéo vào nhiều thư viện không cần, khó theo dõi phiên bản và CVE, nguy cơ bảo mật cao |
+| Minor | PR-8331 | Không có tài liệu chọn thư viện và không benchmark cold start | Khó đánh giá quyết định sau này, không biết ảnh hưởng thực tế đến thời gian khởi động pod |
+
+### Bản sửa đề xuất
+
+- Thay uber jar bằng **thư viện PDF nhẹ** chuyên dụng (ví dụ iText core không shade, hoặc Apache PDFBox) khai báo rõ phiên bản, không gộp sẵn Spring/Jackson.
+- Hoặc tốt hơn: xuất hóa đơn bằng **mẫu HTML (FreeMarker/Thymeleaf)** rồi gửi đến **microservice báo cáo riêng** (document service) xử lý PDF — order-service không cần dépend trực tiếp thư viện PDF nặng.
+- Nếu vẫn dùng jar, phải **loại trừ (exclude)** mọi phụ thuộc tiếp cận về Spring Boot, Jackson, Hibernate khỏi report-engine để tránh xung đột.
+- Chạy {{mvn dependency:tree}} để xem toàn bộ phụ thuộc tiếp cận, loại những phiên bản cũ, và thêm kiểm tra CVE (ví dụ OWASP Dependency-Check) vào CI.
+- Để chỉ xuất hóa đơn đơn giản, viết một lớp InvoicePdfGenerator nhỏ gọn dùng trực tiếp thư viện PDF nh thay vì mượn toàn bộ năng lực của all-in-one jar.
+
+### Test cần thêm trước khi approve
+
+- Test khởi động: chạy order-service với thư viện mới, assert ứng dụng khởi động thành công không lỗi NoSuchMethodError/ClassNotFoundException.
+- Test kích thước jar/image: assert Docker image của order-service không tăng quá mức cho phép (ví dụ < 100 MB) và thời gian cold start pod dưới ngưỡng đã định.
+- Test dependency tree: chạy mvn dependency:tree, assert không có phiên bản Spring Boot 2.x hay Jackson 2.9 bị kéo vào từ report-engine.
+- Test xuất hóa đơn: tạo đơn mẫu, gọi xuất PDF, assert file PDF có mã đơn, tổng tiền và ngày đúng.
+- Test bảo mật: quét CVE trên dependencies mới, assert không có lỗ hổng nghiêm trọng (critical/high) chưa được phê duyệt.
+
+### Cách viết comment review
+
+- Blocker: "report-engine-all-1.0.jar gộp sẵn Spring Boot 2.3 và Jackson 2.9 sẽ xung đột với Spring Boot 3.3 của order-service, gây lỗi khởi động. Đề xuất bỏ uber jar, dùng thư viện PDF nhẹ khai báo rõ phiên bản như bản sửa."
+- Blocker: "Jar 40 MB chỉ để xuất hóa đơn đơn giản làm chậm cold start pod trên 6 pod. Đề xuất dùng microservice báo cáo riêng hoặc thư viện nhẹ."
+- Khen phần làm ý tưởng xuất hóa đơn PDF cần thiết và đề nghị pair 30 phút về quản lý phụ thuộc trước khi sửa tiếp.
+
+> Senior tip: **Thêm một thư viện là quyết định một mối quan hệ dài hạn** — bạn sẽ duy trì, kiểm tra CVE và xử lý xung đột phiên bản trong tương lai. Mỗi lần thêm thư viện hãy hỏi: mình thực sự cần nó không? Có thể dùng gì có sẵn trong dự án hoặc viết gọn trong vài lớp? Một lần mình nhận thấy một nhóm thêm một uber jar "toàn năng" chỉ để xuất báo cáo Excel đơn giản; sau một năm, jar đó kéo theo Apache POI phiên bản cũ chứa CVE và xung đột với Spring mới, nhóm phải bỏ hai sprint chỉ để dọn dẹp phụ thuộc. Từ đó, "thư viện nhỏ, khai báo rõ, không uber jar trừ khi thực sự cần" thành quy tắc của team.`,
+  rubric: [
+    'Chỉ ra uber jar gộp sẵn Spring Boot 2.3 và Jackson 2.9 gây xung đột classpath với Spring Boot 3.3, pod không khởi động',
+    'Chỉ ra jar 40 MB chỉ để xuất hóa đơn đơn giản làm chậm cold start pod trên 6 pod',
+    'Chỉ ra chỉ cần xuất hóa đơn đơn giản nên không cần thư viện all-in-one, có thể dùng thư viện nhẹ hoặc microservice báo cáo',
+    'Chỉ ra không kiểm tra phụ thuộc tiếp cận kéo thư viện không cần, khó theo dõi CVE/bảo mật',
+    'Chỉ ra không có tài liệu chọn thư viện và benchmark cold start',
+    'Đề xuất bản sửa: thư viện PDF nhẹ hoặc microservice báo cáo riêng, exclude phụ thuộc tiếp cận Spring/Jackson, mvn dependency:tree, kiểm tra CVE',
+    'Đề xuất test: khởi động không lỗi, kích thước image/cold start, dependency tree không có Spring 2.x/Jackson 2.9, xuất hóa đơn đúng, quét CVE',
+  ],
+  tags: ['code-review', 'dependency', 'uber-jar', 'shaded-jar', 'transitive-dependency', 'classpath-conflict', 'cold-start', 'cve', 'maven', 'pdf', 'pull-request'],
+},
+{
+  id: 'lab-review-021',
+  category: 'review',
+  title: 'PR "Đổi tên và xóa cột khách hàng trong một migration Flyway"',
+  level: 'lead',
+  scenario: `Bạn là Senior trong team **Accounts** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 4 pod sau load balancer). Một dev senior mở PR thay đổi cấu trúc bảng khách hàng: thêm một migration Flyway V2027.01.10__rename_customer_columns.sql đổi tên cột customer_phone thành phone, xóa cột legacy_address, và đặt cột phone thành NOT NULL. Đồng thời entity Customer được đổi tên trường và ghi @Column(nullable = false) trên cột phone. CI xanh (unit test chạy trên database staging nhỏ). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; hệ thống dùng rolling deploy 4 pod, không có downtime, và có một service khác (notification-service) vẫn đang đọc cột legacy_address.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (pod cũ bị lỗi khi cột đổi tên, migration thất bại khi có dữ liệu NULL) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-8442.md', lang: 'text', content: `PR #8442  refactor(accounts): rename customer_phone to phone and drop legacy_address
+Author: an.le   Reviewers: you, lead.lan   Base: release/2027.01
+
+## What
+- V2027.01.10__rename_customer_columns.sql: RENAME COLUMN customer_phone TO phone, DROP COLUMN legacy_address, ALTER COLUMN phone SET NOT NULL
+- Customer.java: đổi tên trường, @Column(name = "phone", nullable = false)
+
+## Why
+Chuẩn hoá tên cột khách hàng.
+
+## Notes
+- Rolling deploy 4 pod, không có downtime
+- notification-service vẫn đang đọc cột legacy_address
+- CI xanh: unit test chạy trên database staging nhỏ` },
+    { name: 'V2027.01.10__rename_customer_columns.sql', lang: 'sql', content: `-- Flyway migration V2027.01.10
+-- line 3
+ALTER TABLE customers RENAME COLUMN customer_phone TO phone;  -- line 4
+-- line 5
+ALTER TABLE customers DROP COLUMN legacy_address;  -- line 6
+-- line 7
+ALTER TABLE customers ALTER COLUMN phone SET NOT NULL;  -- line 8
+` },
+    { name: 'Customer.java', lang: 'java', content: `@Entity
+@Table(name = "customers")
+public class Customer {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "phone", nullable = false, length = 20)  // line 13
+    private String phone;  // line 14: doi ten tu customerPhone
+
+    // getters/setters omitted
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code (SQL line N / Java line N), vì sao sai, hậu quả trên production.',
+    'Viết lại migration theo quy trình expand → migrate → contract an toàn cho zero-downtime rolling deploy 4 pod, và giải thích từng bước.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Thứ tự rủi ro: pod cũ bị lỗi sau khi cột đổi tên/xóa; SET NOT NULL thất bại nếu có dòng dữ liệu NULL; không có quy trình expand→migrate→contract; không thể rollback dữ liệu đã xóa.',
+    'Backward-compatible (hữu ích với code cũ) là thay đổi cấu trúc database mà code cũ vẫn chạy được, ví dụ thêm cột mới cho phép NULL thay vì đổi tên hoặc xóa cột cũ ngay lập tức. Rolling deploy (triển khai luân phiên) là thay thế từng pod một thay vì tắt toàn bộ cụm cùng lúc, nên trong một khoảng thời gian pod cũ (code cũ) và pod mới (code mới) cùng chạy và cùng dùng database — database phải luôn phù hợp với cả hai phiên bản code.',
+    'Expand → migrate → contract là mẫu thiết kế thay đổi schema an toàn: (1) expand thêm cấu trúc mới (cột mới cho phép NULL), (2) migrate sao chép dữ liệu và code ghi vào cả hai cấu trúc, (3) contract xóa cấu trúc cũ sau khi đảm bảo hết pod cũ. Mỗi bước triển khai riêng và có thể rollback.',
+  ],
+  answer: `**Tóm tắt:** PR có 2 blocker: đổi tên và xóa cột trong một migration Flyway cùng lúc với rolling deploy 4 pod — pod cũ chạy code cũ sẽ lỗi khi cột customer_phone/legacy_address không còn tồn tại; và SET NOT NULL trên cột phone có thể thất bại nếu có dòng dữ liệu NULL. Có 2 major: không có quy trình expand→migrate→contract (tất cả trong một migration, triển khai một lần) và không có kế hoạch rollback (DROP COLUMN không thể khôi phục dữ liệu). Không approve; đề xuất bản sửa theo quy trình expand-migrate-contract, deploy từng bước, kiểm tra NULL trước khi đặt NOT NULL, và có kế hoạch rollback.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Backward-compatible** (hữu ích với code cũ / tương thích ngược) là thay đổi cấu trúc database mà code cũ vẫn chạy được mà không bị lỗi, ví dụ thêm cột mới cho phép NULL thay vì đổi tên hoặc xóa cột cũ ngay lập tức.
+- **Rolling deploy** (triển khai luân phiên) là thay thế từng pod một thay vì tắt toàn bộ cụm cùng lúc. Trong một khoảng thời gian, pod cũ (code cũ) và pod mới (code mới) cùng chạy và cùng dùng database — nên database phải luôn phù hợp với cả hai versi code.
+- **Migration** (di chuyển cấu trúc) là file SQL thay đổi bảng, cột, ràng buộc trong database (ví dụ Flyway quản lý các file này và chạy theo thứ tự).
+- **NOT NULL** là ràng buộc cột không được để trống. ALTER COLUMN ... SET NOT NULL sẽ thất bại nếu bảng đang có dòng giá trị NULL trong cột đó.
+- **Expand → migrate → contract** (mở rộng → di chuyển dữ liệu → thu hẹp) là mẫu thiết kế thay đổi schema an toàn: (1) expand thêm cấu trúc mới (cột mới cho phép NULL), (2) migrate sao chép dữ liệu và code ghi vào cả hai cấu trúc, (3) contract xóa cấu trúc cũ sau khi đảm bảo hết pod cũ. Mỗi bước triển khai riêng và có thể rollback.
+- **Rollback** là khôi phục lại trạng thái trước khi thay đổi. DROP COLUMN xóa vĩnh viễn cột và dữ liệu, không thể khôi phục dữ liệu đó.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | V2027.01.10 4–6 | RENAME COLUMN + DROP COLUMN trong **một migration** cùng lúc với **rolling deploy** 4 pod | Pod cũ chạy code cũ vẫn tham chiếu cột {{customer_phone}} và {{legacy_address}} -> sau migration chạy, các pod chưa cập nhật bị lỗi **cột không tồn tại**, cụm bị ảnh hưởng trong lúc rolling |
+| Blocker | V2027.01.10 8 | ALTER COLUMN phone SET NOT NULL **trước khi kiểm tra dữ liệu NULL** | Nếu có dòng customer_phone NULL, migration **thất bại**, hoặc code mới bắt buộc phone không NULL gây lỗi chèn dữ liệu |
+| Major | V2027.01.10 | Không có quy trình **expand → migrate → contract**; tất cả trong một migration, triển khai một lần | Không thể triển khai từng bước, không an toàn cho zero-downtime, sự thay đổi schema và code bị chặt chẽ với nhau |
+| Major | V2027.01.10 6 | DROP COLUMN legacy_address **không có kế hoạch rollback** | Dữ liệu cột cũ bị xóa vĩnh viễn, notification-service vẫn đọc cột này sẽ lỗi, không thể khôi phục nếu phát hiện sau |
+| Minor | Customer.java | Thiếu COMMENT cho cột phone mới và không thông báo các service khác đang dùng legacy_address | Vận hành không biết cột mới dùng làm gì, dịch vụ khác bị ảnh hưởng không kèm thông báo |
+
+### Bản sửa đề xuất
+
+**Bước 1: Expand — thêm cột phone mới cho phép NULL (deploy trước code mới)**
+
+~~~sql
+-- V2027.01.10__expand_add_customer_phone.sql
+ALTER TABLE customers ADD COLUMN phone VARCHAR(20);
+COMMENT ON COLUMN customers.phone = 'So dien thoai khach hang, duoc chuyen tu customer_phone';
+-- Cap nhat du lieu tu cu sang moi (batch nho de khong khoi dong trong migration)
+UPDATE customers SET phone = customer_phone WHERE customer_phone IS NOT NULL;
+~~~
+
+- Deploy migration này trước code mới. Pod cũ vẫn dùng customer_phone, chạy bình thường vì cột mới cho phép NULL và code cũ không đọc/ghi cột này.
+
+**Bước 2: Migrate — code ghi đôi + backfill**
+
+~~~java
+@Entity
+@Table(name = "customers")
+public class Customer {
+
+    @Id
+    private Long id;
+
+    @Column(name = "customer_phone", length = 20)  // cu, van ghi
+    private String customerPhone;
+
+    @Column(name = "phone", length = 20)  // moi, cho phep NULL
+    private String phone;
+
+    // getters/setters
+}
+~~~
+
+- Code mới ghi vào cả {{customer_phone}} (cho pod cũ đọc) và {{phone}} (cho pod mới đọc). Backfill dữ liệu cũ sang {{phone}} bằng job nhỏ, từng batch, kiểm tra NULL sau khi xong.
+
+**Bước 3: Contract — đổi tên/xóa cột cũ sau khi hết pod cũ**
+
+~~~sql
+-- V2027.01.12__contract_rename_customer_phone.sql
+-- Chay SAU KHI: (1) tat ca pod da deploy code moi, (2) kiem tra COUNT(*) FROM customers WHERE phone IS NULL = 0
+ALTER TABLE customers ALTER COLUMN phone SET NOT NULL;
+ALTER TABLE customers RENAME COLUMN customer_phone TO phone_old;  // an toan hon Drop ngay lap tuc
+-- Sau khi chay binh thuong mot thoi gian, moi DROP COLUMN phone_old;
+~~~
+
+- Luôn kiểm tra không còn dòng NULL trước SET NOT NULL. Thay DROP COLUMN ngay bằng RENAME COLUMN cũ rồi mới DROP sau một thời gian an toàn, để có thể khôi phục nếu cần.
+- Có kế hoạch rollback cho mỗi bước migration và thông báo các service khác (notification-service) trước khi xóa cột legacy_address.
+
+### Test cần thêm trước khi approve
+
+- Test migration trên staging bản sao production: chạy V2027.01.10 trên database có dữ liệu thật, assert pod cũ + pod mới cùng chạy được (insert/select) trong giai đoạn expand.
+- Test rolling deploy: deploy migration expand, sau đó code mới, verify không pod nào bị lỗi cột không tồn tại trong quá trình rolling.
+- Test SET NOT NULL: chèn một dòng có phone NULL trước migration, assert migration báo lỗi rõ ràng thay vì thất bại im lặng; sau khi backfill xong, migration SET NOT NULL thành công.
+- Test rollback: rollback migration expand (DROP COLUMN phone) verify pod cũ không crash và dữ liệu customer_phone vẫn nguyên vẹn.
+- Test service khác: notification-service vẫn đọc legacy_address trong giai đoạn expand/migrate, chỉ bị ảnh hưởng sau khi contract phase hoàn tất và đã được thông báo.
+
+### Cách viết comment review
+
+- Blocker: "Đổi tên và xóa cột trong một migration cùng rolling deploy 4 pod: pod cũ sẽ lỗi khi cột customer_phone/legacy_address biến mất. Đề xuất thêm cột mới nullable trước và triển khai từng bước như bản sửa."
+- Blocker: "SET NOT NULL trên phone trước khi kiểm tra dữ liệu NULL có thể làm migration thất bại. Đề xuất kiểm tra COUNT(*) WHERE phone IS NULL = 0 trước."
+- Major: "Không có quy trình expand→migrate→contract và không có kế hoạch rollback (DROP COLUMN không hồi dữ liệu). Đề xuất triển khai 3 migration riêng và tên cột cũ trước khi xóa."
+- Khen phần làm ý tưởng chuẩn hóa tên cột cần thiết và đề nghị pair 45 phút về quy trình migration zero-downtime trước khi sửa tiếp.
+
+> Senior tip: **Thay đổi schema trên hệ thống chạy 24/7 luôn đi theo quy trình expand → migrate → contract, không bao giờ đổi tên hoặc xóa cột trong cùng lúc với code mới deploy.** Một lần mình review migration đổi tên cột khách hàng trên 10 pod rolling deploy: pod đầu tiên cập nhật đã lỗi ngay vì cột cũ biến mất, cụm này phải Rollback hết và downtime 15 phút. Từ đó, "mỗi migration chỉ làm một việc nhỏ, deploy riêng, kiểm tra code cũ vẫn chạy sau migration" thành quy tắc bắt buộc của team.`,
+  rubric: [
+    'Chỉ ra RENAME COLUMN + DROP COLUMN trong một migration cùng rolling deploy 4 pod làm pod cũ lỗi cột không tồn tại',
+    'Chỉ ra SET NOT NULL trước khi kiểm tra dữ liệu NULL có thể làm migration thất bại',
+    'Chỉ ra không có quy trình expand→migrate→contract, tất cả trong một migration triển khai một lần',
+    'Chỉ ra DROP COLUMN không có kế hoạch rollback, dữ liệu cột cũ bị xóa vĩnh viễn',
+    'Chỉ ra thiếu COMMENT và thông báo các service khác (notification-service) đang dùng cột cũ',
+    'Đề xuất bản sửa: 3 migration riêng (expand thêm cột nullable, migrate dual-write/backfill, contract SET NOT NULL + rename cũ rồi drop), kiểm tra NULL, có kế hoạch rollback',
+    'Đề xuất test: migration trên staging bản sao production, rolling deploy pod cũ+mới, SET NOT NULL kiểm tra NULL, rollback migration, service khác đọc cột cũ',
+  ],
+  tags: ['code-review', 'flyway', 'migration', 'postgresql', 'zero-downtime', 'rolling-deploy', 'expand-migrate-contract', 'not-null', 'rollback', 'backward-compatible', 'pull-request'],
+},
 );
 
 

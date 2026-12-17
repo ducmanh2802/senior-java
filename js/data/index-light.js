@@ -4815,6 +4815,10 @@ window.DATA_INDEX = {
     ["lab-review-015","review","PR \"API tìm kiếm khách hàng cho back-office\": review trước khi merge","senior"],
     ["lab-review-016","review","PR \"Cache Redis cho API tìm kiếm sản phẩm với bộ lọc động\"","senior"],
     ["lab-review-017","review","PR \"Spring Batch job đối soát cuối ngày: chunk, skip, retry và compensating transaction\"","senior"],
+    ["lab-review-018","review","PR \"Gửi log sự kiện đơn hàng và mã truy cập đến hệ thống log tập trung\"","senior"],
+    ["lab-review-019","review","PR \"API đặt hàng công khai cho app mobile không có khóa idempotency\"","senior"],
+    ["lab-review-020","review","PR \"Thêm thư viện báo cáo PDF all-in-one vào order-service\"","lead"],
+    ["lab-review-021","review","PR \"Đổi tên và xóa cột khách hàng trong một migration Flyway\"","lead"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
