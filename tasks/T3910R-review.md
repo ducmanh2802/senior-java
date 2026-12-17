@@ -14,3 +14,4 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+Không có lỗi. diff vs HEAD chỉ là một hunk stylistic trong mục "Trả lời mẫu khi phỏng vấn" (reword văn phong), không lỗi kỹ thuật, không lỗi markup, không chữ nước ngoài lạ. `node scripts/validate.js` → OK.
