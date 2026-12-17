@@ -13522,5 +13522,325 @@ CallerRunsPolicy phù hợp khi task **nhẹ, non-blocking** (ví dụ tăng met
     'Nêu phòng ngừa: quy tắc không CallerRunsPolicy cho task I/O, giám sát queue/rejected/Tomcat active, test tải downstream chậm.'
   ],
   tags: ['threadpoolexecutor', 'callerrunspolicy', 'rejection-policy', 'tomcat', 'caller-thread', 'backpressure', 'abortpolicy']
+},
+{
+  id: 'lab-thread-073',
+  category: 'thread',
+  title: 'Executors.newCachedThreadPool tạo không giới hạn thread dưới tải bursts → OOM',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notify** (Spring Boot 3.4, Java 21, pod 4 vCPU) gửi thông báo đẩy bằng executor tạo từ {{Executors.newCachedThreadPool()}}. Mỗi task gọi nhà cung cấp ngoài (HTTP, khoảng 100ms). Bình thường khoảng 50 req/s, pool giữ ít thread idle. Lúc **10:00 ngày 10/12/2026** flash sale, tải vọt lên **2000 req/s** trong 2 phút. {{newCachedThreadPool}} tạo thread mới cho mỗi task mới đến nếu không có thread idle rảnh, và giữ thread idle trong 60 giây trước khi nghỉ hưu. Số thread tăng nhanh vượt quá giới hạn native thread của hệ điều hành → JVM ném {{java.lang.OutOfMemoryError: unable to create new native thread}}, pod CrashLoopBackOff, toàn bộ dịch vụ notify ngừng.
+
+**Triệu chứng:** Pod restart lặp đi lặp lại, log có {{OutOfMemoryError: unable to create new native thread}}, thread dump trước khi crash cho thấy hàng ngàn thread {{pool-N-thread-*}}.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} khi tải cao, log {{stdout}} có OOM, code {{NotifyService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-cachedthreadpool-oom.txt',
+      lang: 'text',
+      content: `2026-12-10 10:01:45
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+... (hàng ngàn thread, chỉ trích một phần) ...
+
+"pool-1-thread-1" #45 daemon prio=5 os_prio=0 tid=0x00007f1a901f4800 nid=0x1234 waiting on condition  [0x00007f1a74cfd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.SynchronousQueue$TransferStack.awaitFulfill(SynchronousQueue.java:462)
+        at java.util.concurrent.SynchronousQueue$TransferStack.transfer(SynchronousQueue.java:362)
+        at java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:947)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1071)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:1583)
+
+"pool-1-thread-2" ... (giống thread-1) ...
+...
+# Tổng cộng hơn 3000 thread pool-1-thread-*, phần lớn WAITING tại SynchronousQueue.poll (idle nhưng chưa nghỉ hưu vì chưa đủ 60 giây)
+# Không có thread nào trong notify-pool đang xử lý task nghiệp vụ ở thời điểm dump gần crash vì JVM sắp hết native thread.
+
+Found 0 deadlock.`,
+    },
+    {
+      name: 'stdout-oom.log',
+      lang: 'text',
+      content: `2026-12-10 10:01:40.123 ERROR 1 --- [pool-1-thread-1] vn.pay.notify.NotifyService : gửi thông báo thất bại cho order=9981
+2026-12-10 10:01:40.456 ERROR 1 --- [pool-1-thread-2] vn.pay.notify.NotifyService : gửi thông báo thất bại cho order=9982
+...
+2026-12-10 10:01:45.789 FATAL 1 --- [main] : java.lang.OutOfMemoryError: unable to create new native thread
+	at java.lang.Thread.start0(Native Method)
+	at java.lang.Thread.start(Thread.java:803)
+	at java.util.concurrent.ThreadPoolExecutor.addWorker(ThreadPoolExecutor.java:946)
+	at java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1372)
+	at vn.pay.notify.NotifyController.notify(NotifyController.java:31)
+2026-12-10 10:01:45.800 ERROR 1 --- [main] : Unhandled exception: java.lang.OutOfMemoryError: unable to create new native thread`,
+    }
+  ],
+  questions: [
+    'Tại sao {{Executors.newCachedThreadPool()}} dưới tải bursts có thể tạo hàng ngàn thread và dẫn đến OOM native thread?',
+    'Thread pool-1-thread-* phần lớn WAITING tại {{SynchronousQueue.poll}} (idle) — tại sao chúng vẫn không được thu hồi kịp trước khi OOM xảy ra?',
+    'Sửa thế nào: đổi executor loại nào, đặt giới hạn bao nhiêu, và rejection policy chọn gì để bảo vệ pod khi overload?'
+  ],
+  hints: [
+    '{{newCachedThreadPool}} dùng {{SynchronousQueue}} (không có queue đợi): task mới không có thread idle rảnh → tạo thread mới ngay; thread idle được giữ tối đa 60 giây (keepAliveTime) rồi mới nghỉ hưu. Dưới burst, tốc độ tạo thread nhanh hơn tốc độ thu hồi idle thread.',
+    'Mỗi thread Java tốn khoảng 1MB stack (native memory, ngoài heap). 3000 thread ≈ 3GB native memory, vượt giới hạn container/pod → {{unable to create new native thread}}.',
+    'Dùng {{ThreadPoolExecutor}} có core/max giới hạn + queue hữu hạn (ví dụ {{ArrayBlockingQueue}}) + rejection policy ({{AbortPolicy}} trả 503, hoặc {{CallerRunsPolicy}} chỉ khi task nhẹ) để kiểm soát số thread tối đa.'
+  ],
+  answer: `**Tóm tắt:** {{Executors.newCachedThreadPool()}} không giới hạn số thread tối đa (max = Integer.MAX_VALUE). Dưới tải bursts 2000 req/s, mỗi task mới không tìm thread idle rảnh (SynchronousQueue không buffering) → pool tạo thread mới liên tục. Thread idle chỉ được thu hồi sau 60 giây keepAlive, nên số thread tăng nhanh hơn mức hệ điều hành cho phép tạo native thread → {{OutOfMemoryError: unable to create new native thread}}, pod crash, dịch vụ notify ngừng.
+
+### Nguyên nhân gốc
+
+~~~java
+// NotifyService.java — phiên bản lỗi
+private final ExecutorService executor = Executors.newCachedThreadPool();
+
+public void notify(Order order) {
+    executor.execute(() -> providerClient.send(order)); // mỗi task có thể sinh thread mới
+}
+~~~
+
+1. **Không giới hạn thread**: {{newCachedThreadPool}} = {{ThreadPoolExecutor(0, Integer.MAX_VALUE, 60s, SynchronousQueue)}}. max thread là Integer.MAX_VALUE, không bao giờ từ chối tạo thread mới do hết pool.
+2. **SynchronousQueue không đợi**: task mới không có thread idle rảnh → tạo thread mới ngay, không xếp hàng đợi. Dưới burst, tốc độ sinh task (2000/s) vượt tốc độ tái sử dụng thread idle.
+3. **Thread idle giữ 60 giây trước khi nghỉ hưu**: keepAliveTime = 60s, nên trong thời gian burst hàng ngàn thread được tạo và vẫn giữ nguyên, chỉ chậm rãi được thu hồi.
+4. **Native memory, không phải heap**: mỗi thread tốn khoảng 1MB stack (native). 3000 thread ≈ 3GB native memory, vượt giới hạn container → OOM native thread, không liên quan heap size (-Xmx).
+
+### Dẫn chứng
+
+- Thread dump: hơn 3000 thread {{pool-1-thread-*}} phần lớn {{WAITING (parking)}} tại {{SynchronousQueue.poll}} — idle nhưng chưa nghỉ hưu.
+- Log stdout: {{java.lang.OutOfMemoryError: unable to create new native thread}} tại {{ThreadPoolExecutor.addWorker}} → {{Thread.start0}}.
+- Found 0 deadlock: không phải deadlock, là agot tài nguyên native thread.
+
+### Cách sửa
+
+**1. Dùng ThreadPoolExecutor có giới hạn (khuyên dùng):**
+
+~~~java
+@Bean
+ExecutorService notifyExecutor() {
+    return new ThreadPoolExecutor(
+        16,                       // core
+        64,                       // max — giới hạn cứng số thread
+        60, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(200), // queue hữu hạn
+        new ThreadFactoryBuilder().setNameFormat("notify-pool-%d").build(),
+        new ThreadPoolExecutor.AbortPolicy() // fail fast khi quá tải, trả 503
+    );
+}
+~~~
+
+- Số thread tối đa 64, native memory dự báo được (64 × 1MB = 64MB stack, an toàn).
+- Queue 200 đệm burst vừa phải; task vượt quá queue → {{AbortPolicy}} ném {{RejectedExecutionException}}, controller trả 503 ngay, bảo vệ pod.
+
+**2. Giới hạn tốc độ submit (rate-limit) ở lớp gọi:**
+- Nếu downstream không chịu được 2000 req/s, hãy giới hạn số task gửi executor (ví dụ Semaphore trên lượng task đang xử lý, hoặc giới hạn theo thiết kế) thay vì để executor tự nổ.
+
+**3. Không dùng newCachedThreadPool cho task I/O hoặc task không kiểm soát:**
+- {{newCachedThreadPool}} chỉ phù hợp task nhẹ, ngắn, số lượng tự hạn (ví dụ khởi tạo ứng dụng). Với task gọi mạng/DB, phải dùng pool có giới hạn.
+
+### So sánh
+
+| Executor | Số thread tối đa | Queue | Phù hợp? |
+|---|---|---|---|
+| {{newCachedThreadPool}} | Integer.MAX_VALUE (không giới hạn) | SynchronousQueue (không đệm) | **Không** với burst I/O |
+| {{ThreadPoolExecutor}} fixed + bounded queue | Giới hạn bởi max | Có, hữu hạn | **Có**, bảo vệ pod |
+| {{Executors.newFixedThreadPool}} | Giới hạn (n = core = max) | LinkedBlockingQueue (không giới hạn) | Chấp nhận được nhưng queue có thể OOM heap |
+
+### Phòng ngừa
+
+- **Quy tắc code review**: Cấm {{Executors.newCachedThreadPool()}} và {{Executors.newFixedThreadPool()}} (queue không giới hạn) trong production. Bắt buộc dùng {{ThreadPoolExecutor}} với core/max/queue/rejection-policy rõ ràng.
+- **Giám sát**: metric thread active/queue size của executor; alert khi active == max kéo dài > 1 phút.
+- **Test tải**: simulate burst downstream chậm, verify pod không OOM và trả 503 có kiểm soát thay vì crash.
+- **Sizing**: max thread × thread stack (≈1MB) phải vừa trong giới hạn native memory của container.
+
+### Trả lời mẫu khi phỏng vấn
+
+"newCachedThreadPool không giới hạn số thread (max Integer.MAX_VALUE) và dùng SynchronousQueue không đệm, nên dưới burst mỗi task không tìm thread idle rảnh sẽ sinh thread mới ngay, trong khi thread idle chỉ được thu hồi sau 60 giây. Mỗi thread tốn khoảng 1MB stack native, nên hàng ngàn thread nhanh chóng vượt giới hạn container và gây OutOfMemoryError: unable to create new native thread. Sửa bằng cách dùng ThreadPoolExecutor với core/max giới hạn, queue hữu hạn, và AbortPolicy trả 503 khi quá tải, thay để để executor tự sinh thread vô hạn."
+
+> Senior tip: newCachedThreadPool nghe linh hoạt nhưng là "bom mồi" dưới tải bursts — không có tường belakang nào giới hạn thread. Mọi executor trong production phải có **số thread tối đa xác định trước** và một **hành vi khi quá tải rõ ràng** (fail fast 503, hàng đợi hữu hạn, hoặc caller runs cho task nhẹ). Không bao giờ để executor tự quyết định số thread.
+
+### Ví dụ đời thực
+
+Một team dùng {{newCachedThreadPool}} gửi email báo cáo hàng ngày. Bình thường 10 email/giờ, ít thread. Lúc khuyến mãi, 5000 khách hàng nhận email cùng lúc, executor tạo hàng ngàn thread, pod OOM và toàn bộ hệ thống thông báo ngừng. Fix: chuyển sang ThreadPoolExecutor(32 core, 64 max, queue 500, AbortPolicy), email vượt quá hàng chờ trả 503 và được retry sau, pod không còn crash.
+
+`,
+  rubric: [
+    'Chỉ ra newCachedThreadPool không giới hạn thread (max Integer.MAX_VALUE) + SynchronousQueue không đệm → mỗi task burst sinh thread mới, thread idle giữ 60 giây trước khi nghỉ hưu.',
+    'Trích artifact: hơn 3000 thread pool-1-thread-* WAITING tại SynchronousQueue.poll, log OutOfMemoryError: unable to create new native thread tại ThreadPoolExecutor.addWorker, Found 0 deadlock.',
+    'Đề xuất sửa: ThreadPoolExecutor với core/max giới hạn + queue hữu hạn + AbortPolicy (trả 503); giải thích newCachedThreadPool chỉ phù hợp task nhẹ tự hạn.',
+    'Nêu phòng ngừa: quy tắc cấm newCachedThreadPool/newFixedThreadPool trong production, giám sát thread/queue, test tải burst.'
+  ],
+  tags: ['cachedthreadpool', 'executors', 'threadpool', 'oom', 'native-thread', 'bounded-queue', 'abortpolicy', 'thread-starvation']
+},
+{
+  id: 'lab-thread-074',
+  category: 'thread',
+  title: 'ThreadLocal request context không xóa trong finally → requestId tràn qua request trên thread pool',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Order** (Spring Boot 3.4, Java 21, Tomcat 200 thread, pod 4 vCPU) dùng một {{ThreadLocal<String> requestIdThreadLocal}} để lưu ID request hiện tại, gán trong một {{Filter}} khi request bắt đầu và dùng trong log/MDC để liên kết log cùng một request. Filter gán requestId vào ThreadLocal nhưng **không xóa trong {{finally}}** sau khi request xong. Tomcat thread pool tái sử dụng thread, nên requestId của request cũ còn dính trên thread khi thread phục vụ request mới.
+
+**Triệu chứng:** Lúc **14:20 ngày 15/12/2026**, vận hành nhận báo lỗi thanh toán: log của đơn hàng A chứa requestId của đơn hàng B, hỗ trợ không thể truy vết đúng log. Một số log liên doanh bị gộp nhầm request_id, báo sai trạng thái đơn hàng. Không có exception, không crash, chỉ dữ liệu log sai lầm.
+
+**Dữ liệu thu thập:** Log ứng dụng có request_id, thread dump, code {{RequestIdFilter}} và class giữ ThreadLocal.`,
+  artifacts: [
+    {
+      name: 'app-requestid-mixed.log',
+      lang: 'text',
+      content: `2026-12-15 14:20:01.012 [http-nio-8080-exec-5] INFO  vn.pay.order.OrderService [reqId=ORD-1001] bắt đầu xử lý đơn hàng 1001
+2026-12-15 14:20:01.015 [http-nio-8080-exec-5] INFO  vn.pay.order.PaymentClient [reqId=ORD-1001] gọi cổng thanh toán
+2026-12-15 14:20:01.100 [http-nio-8080-exec-5] INFO  vn.pay.order.OrderService [reqId=ORD-1002] bắt đầu xử lý đơn hàng 1002   <-- SAI: reqId vẫn là ORD-1001, thread exec-5 tái sử dụng
+2026-12-15 14:20:01.105 [http-nio-8080-exec-5] INFO  vn.pay.order.PaymentClient [reqId=ORD-1002] gọi cổng thanh toán   <-- SAI: reqId vẫn là ORD-1001
+2026-12-15 14:20:02.300 [http-nio-8080-exec-12] INFO  vn.pay.order.OrderService [reqId=ORD-1003] bắt đầu xử lý đơn hàng 1003
+2026-12-15 14:20:02.305 [http-nio-8080-exec-12] INFO  vn.pay.order.OrderService [reqId=ORD-1004] bắt đầu xử lý đơn hàng 1004   <-- SAI: reqId vẫn là ORD-1003
+# Muster: cùng thread exec-*, reqId của request cũ còn dính khi thread phục vụ request mới`,
+    },
+    {
+      name: 'jstack-threadpool.txt',
+      lang: 'text',
+      content: `2026-12-15 14:20:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-5" #48 daemon prio=5 os_prio=0 tid=0x00007f1a90200000 nid=0x2001 runnable  [0x00007f1a7b0f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ...
+
+"http-nio-8080-exec-12" ... (tương tự)
+# Thread pool Tomcat tái sử dụng thread, ThreadLocal của request cũ không được xóa -> dính trên thread khi phục vụ request mới.
+Found 0 deadlock.`,
+    }
+  ],
+  questions: [
+    'Tại sao requestId của request cũ còn hiển thị trên log của request mới, mặc dù mỗi request có requestId riêng?',
+    'ThreadLocal được gán ở đầu request, tại sao không tự biến mất khi request kết thúc? Và tại sao vấn đề chỉ xuất hiện dưới tải cao (thread pool tái sử dụng thread)?',
+    'Sửa thế nào: xóa ThreadLocal trong finally, hay dùng try-with-resource / RequestScope bean? So sánh trade-off.'
+  ],
+  hints: [
+    '{{ThreadLocal}} gắn giá trị vào **thread**, không phải request. Tomcat thread pool tái sử dụng cùng một thread cho nhiều request liên tiếp. Nếu không gọi {{remove()}} trong finally, giá trị request cũ vẫn nằm trên thread và được đọc nhầm là của request mới.',
+    'Bình thường tải thấp, mỗi thread có thể xử lý một request rồi ngủ, giá trị ThreadLocal có thể không bị ghi đè ngay — vấn đề chỉ lộ rõ khi thread được tái sử dụng nhanh cho request liên tiếp (tải cao).',
+    'Đặt {{requestIdThreadLocal.remove()}} trong {{finally}} sau chuỗi xử lý request; hoặc dùng Spring {{RequestScope}} bean / {{RequestContextHolder}} đã quản lý vòng đời tự động.'
+  ],
+  answer: `**Tóm tắt:** {{ThreadLocal<String> requestIdThreadLocal}} lưu ID request trên thread. Filter gán requestId khi bắt đầu nhưng **không gọi remove() trong finally** khi request kết thúc. Tomcat thread pool tái sử dụng thread → requestId của request cũ còn dính trên thread khi thread phục vụ request mới. Kết quả: log của đơn hàng mới ghi nhầm requestId của đơn hàng cũ, hỗ trợ truy vét sai log, không có exception hay crash.
+
+### Nguyên nhân gốc
+
+~~~java
+// RequestIdFilter.java — phiên bản lỗi
+public class RequestIdFilter implements Filter {
+    private static final ThreadLocal<String> requestIdThreadLocal = new ThreadLocal<>();
+
+    @Override
+    public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+        String requestId = req.getParameter("requestId");
+        requestIdThreadLocal.set(requestId);   // gán trên thread
+        try {
+            chain.doFilter(req, res);
+        }
+        // THIẾU: requestIdThreadLocal.remove() trong finally
+        // -> requestId cũ còn dính trên thread khi thread phục vụ request mới
+    }
+
+    public static String getRequestId() {
+        return requestIdThreadLocal.get();
+    }
+}
+~~~
+
+1. **ThreadLocal gắn trên thread, không phải request**: Giá trị được lưu vào bản sao thread-local của thread hiện tại. Mỗi thread có một giá trị riêng, tồn tại cho đến khi thread bị hủy hoặc giá trị được xóa bằng {{remove()}}.
+2. **Tomcat thread pool tái sử dụng thread**: Thread http-nio-8080-exec-5 xử lý request A, xong thì quay về pool, sau đó xử lý request B trên cùng thread. Vì requestId cũ không bị xóa, thread vẫn nhớ requestId của A.
+3. **Chỉ lộ rõ dưới tải cao**: Tải thấp, mỗi thread có thể xử lý một request rồi ngủ lâu, giá trị ThreadLocal cũ ít bị ghi đè nhầm cho request mới kịp. Tải cao, thread được tái sử dụng nhanh → requestId tràn qua request liên tiếp.
+4. **Không exception, chỉ dữ liệu log sai**: Ứng dụng vẫn chạy bình thường, không crash, chỉ log liên kết sai request → rất khó phát hiện và debug.
+
+### Dẫn chứng
+
+- Log app-requestid-mixed.log: cùng thread {{http-nio-8080-exec-5}} xử lý ORD-1001 rồi ORD-1002, nhưng cả hai log đều in {{reqId=ORD-1001}} — requestId cũ còn dính.
+- Thread dump: thread Tomcat đang trong pool, ThreadLocal map của thread vẫn chứa requestId của request trước.
+- Found 0 deadlock: không phải deadlock, là lỗi dữ liệu do ThreadLocal không được dọn dẹp.
+
+### Cách sửa
+
+**1. Xóa ThreadLocal trong finally (khuyên dùng, đơn giản):**
+
+~~~java
+public class RequestIdFilter implements Filter {
+    private static final ThreadLocal<String> requestIdThreadLocal = new ThreadLocal<>();
+
+    @Override
+    public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+        String requestId = req.getParameter("requestId");
+        requestIdThreadLocal.set(requestId);
+        try {
+            chain.doFilter(req, res);
+        } finally {
+            requestIdThreadLocal.remove();   // dọn sạch trước khi thread quay lại pool
+        }
+    }
+
+    public static String getRequestId() {
+        return requestIdThreadLocal.get();
+    }
+}
+~~~
+
+- {{remove()}} trong {{finally}} đảm bảo thread sạch trước khi được tái sử dụng, ngay cả khi có exception.
+
+**2. Dùng Spring RequestScope bean (thay ThreadLocal thủ công):**
+
+~~~java
+@Component
+@RequestScope
+public class RequestContext {
+    private String requestId;
+    public void setRequestId(String id) { this.requestId = id; }
+    public String getRequestId() { return requestId; }
+}
+~~~
+
+- Spring tạo một bean mới cho mỗi request, tự hủy khi request kết thúc — không còn rủi ro ThreadLocalcòn dính.
+- Trade-off: phụ thuộc Spring, cần inject bean vào nơi cần dùng.
+
+**3. Try-with-resource / AutoCloseable wrapper:**
+
+~~~java
+try (RequestContext ctx = RequestContext.open(requestId)) {
+    chain.doFilter(req, res);
+}
+// ctx.close() gọi remove() tự động
+~~~
+
+- Gọn, không quên remove, nhưng cần định nghĩa class wrapper.
+
+### So sánh
+
+| Cách | Dọn dẹp tự động? | Phụ thuộc framework? | Khuyến nghị |
+|---|---|---|---|
+| ThreadLocal + remove() trong finally | Có (nếu viết đúng finally) | Không | **Có**, đơn giản, hiệu quả |
+| ThreadLocal không remove | Không | Không | **Không**, gây lỗi này |
+| Spring @RequestScope bean | Có (Spring quản lý) | Có (Spring) | Có nếu dùng Spring |
+| Try-with-resource wrapper | Có | Không | Có, gọn hơn |
+
+### Phòng ngừa
+
+- **Quy tắc vàng**: Mọi {{ThreadLocal.set()}} phải đi kèm {{ThreadLocal.remove()}} trong {{finally}} (hoặc try-with-resource).
+- **Code review**: Mọi chỗ khai báo {{ThreadLocal}} phải kiểm tra có gọi {{remove()}} không, đặc biệt trong Filter/Interceptor được chạy trên thread pool.
+- **Giám sát**: Alert khi phát hiện cùng requestId xuất hiện trên nhiều request khác nhau (dùng log correlation).
+- **Test**: Gửi nhiều request liên tiếp trên cùng thread pool, verify requestId trong log luôn khớp với request đang xử lý.
+
+### Trả lời mẫu khi phỏng vấn
+
+"ThreadLocal gắn giá trị vào thread, không phải request, và giá trị tồn tại cho đến khi thread bị hủy hoặc gọi remove(). Tomcat thread pool tái sử dụng cùng một thread cho nhiều request liên tiếp. Filter của tôi gán requestId vào ThreadLocal khi bắt đầu nhưng không xóa trong finally, nên khi thread xử lý xong request A và quay lại pool, requestId của A vẫn còn dính. Thread cùng đó sau đó phục vụ request B, log của B lại ghi nhầm requestId của A. Vấn đề chỉ lộ rõ dưới tải cao khi thread được tái sử dụng nhanh. Sửa bằng cách gọi requestIdThreadLocal.remove() trong finally (hoặc dùng Spring @RequestScope bean), đảm bảo thread luôn sạch trước khi được tái sử dụng."
+
+> Senior tip: ThreadLocal là "bom mồi kinh điển" trong ứng dụng dùng thread pool (Tomcat, ExecutorService, ...). Giá trịcòn dính không chỉ gây nhầm log/requestId mà còn có thể gây **memory leak** (trì hoãn GC của đối tượng gắn trên thread) và **lỗi bảo mật** (thông tin tenant/request của khách A rỉ vào log của khách B). Luôn quy tắc: set trong đầu, remove trong finally. Nếu có thể, hãy thay ThreadLocal bằng Scope bean của framework đã quản lý vòng đời.
+
+### Ví dụ đời thực
+
+Một team dùng ThreadLocal lưu tenantId trong multi-tenant SaaS, gán trong Filter nhưng không remove trong finally. Khách hàng A đăng nhập, thread gán tenantId=A. Sau khi xong, thread quay lại pool, tenantId=A vẫn còn. Khách hàng B gửi request trên cùng thread, log và truy vấn DB bị gắn tenantId=A — dữ liệu của khách B bị xem nhầm là của khách A, lỗi bảo mật nghiêm trọng. Fix: thêm tenantIdThreadLocal.remove() trong finally, vấn đề mất hẳn.
+
+`,
+  rubric: [
+    'Chỉ ra ThreadLocal gắn trên thread (không phải request), Tomcat thread pool tái sử dụng thread, không gọi remove() trong finally nên requestId cũ còn dính và bị đọc nhầm cho request mới.',
+    'Trích artifact: cùng thread exec-5 xử lý ORD-1001 rồi ORD-1002 nhưng cả hai log in reqId=ORD-1001; thread pool tái sử dụng thread, Found 0 deadlock.',
+    'Đề xuất sửa: remove() trong finally (hoặc try-with-resource / Spring @RequestScope bean), so sánh trade-off, nêu lý do vấn đề chỉ lộ rõ dưới tải cao.',
+    'Nêu phòng ngừa: quy tắc set/remove trong finally, code review ThreadLocal, test nhiều request liên tiếp, cảnh báo rủi ro memory leak và bảo mật.'
+  ],
+  tags: ['threadlocal', 'request-id', 'thread-pool', 'tomcat', 'finally', 'remove', 'mdc', 'log-correlation', 'memory-leak']
 }
 );
