@@ -852,7 +852,8 @@ Merge giữ nguyên lịch sử thật và tạo merge commit có hai parent; re
       'Một merge commit đã được revert trên main. Giờ bạn muốn merge lại feature đó sau khi sửa lỗi, làm thế nào?',
       'Bạn lỡ commit file chứa password DB và đã push lên GitLab. Các bước xử lý theo thứ tự?'
     ],
-    tags: ['Git', 'Rebase', 'Merge', 'Cherry-pick', 'Revert']
+    tags: ['Git', 'Rebase', 'Merge', 'Cherry-pick', 'Revert'],
+    seen: [{ company: 'NAB', year: 2023, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-7#post-23679302' }]
   },
   {
     id: 'devops-009',

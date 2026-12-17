@@ -769,6 +769,7 @@ Một service đối soát nạp 2 triệu giao dịch vào {{HashMap<TxKey, Tx>
     'HashMap thay đổi thế nào từ Java 7 sang Java 8 về xử lý collision?'
   ],
   tags: ['core', 'HashMap', 'resize', 'treeify', 'hash flooding'],
+  seen: [{ company: 'Got It', year: 2023, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23826009' }],
   refs: [
     { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' },
     { type: 'doc', title: 'Java Object Specification', url: 'https://docs.oracle.com/javase/8/docs/api/java/lang/Object.html' }
@@ -873,7 +874,7 @@ Một service xếp hạng sản phẩm giữ danh sách 300.000 ứng viên tro
     'Khi nào nên khởi tạo {{ArrayList}} với capacity cho trước?'
   ],
   tags: ['core', 'ArrayList', 'LinkedList', 'cache locality', 'ArrayDeque'],
-  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }]
+  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }, { company: 'NAB', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-5#post-23317415' }]
 },
 {
   id: 'collections-004',

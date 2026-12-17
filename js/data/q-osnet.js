@@ -1327,7 +1327,8 @@ pidstat -w -p 1234 1
       'Làm sao để tính toán số lượng thread tối ưu để tránh context switch quá cao?',
       'Tại sao Virtual Thread trong Java 21 lại giúp giảm chi phí Context Switch ở mức kernel?'
     ],
-    tags: ['Context Switch', 'CPU', 'pidstat', 'Performance', 'Linux']
+    tags: ['Context Switch', 'CPU', 'pidstat', 'Performance', 'Linux'],
+    seen: [{ company: 'Rakuten', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23825116' }]
   },
   {
     id: 'osnet-023',
@@ -2221,7 +2222,8 @@ Một độc giả online nhập URL tin tức. Đo thời gian thực tế trê
       'Sau khi có IP, HTTPS dùng cổng mấy và bắt tay TLS làm gì?',
       'Nếu muốn tối ưu hơn, TLS 1.2 và TLS 1.3 bắt tay mấy vòng khứ hồi (RTT)?'
     ],
-    tags: ['DNS', 'TCP', 'TLS', 'HTTP', 'URL', 'cổng 443', 'cổng 53']
+    tags: ['DNS', 'TCP', 'TLS', 'HTTP', 'URL', 'cổng 443', 'cổng 53'],
+    seen: [{ company: 'Got It', year: 2023, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23826009' }]
   },
   {
     id: 'osnet-038',
@@ -2288,7 +2290,8 @@ Service gọi API nội bộ qua TCP cổng 443: độ trễ trung bình 80 ms, 
       'Khi nào chọn UDP cho backend (DNS, phát video, VoIP) và khi nào phải chọn TCP (API, cơ sở dữ liệu)?',
       'QUIC (HTTP/3) chạy trên UDP mà vẫn đáng tin cậy – nó làm gì khác so với TCP?'
     ],
-    tags: ['TCP', 'UDP', 'cổng 53', 'cổng 443', 'ACK', 'datagram', 'head-of-line blocking']
+    tags: ['TCP', 'UDP', 'cổng 53', 'cổng 443', 'ACK', 'datagram', 'head-of-line blocking'],
+    seen: [{ company: 'Rakuten', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23825116' }]
   },
   {
     id: 'osnet-039',
@@ -2349,7 +2352,8 @@ Một ứng dụng Spring Boot là một process JVM, có heap 2 GB chia sẻ ch
       'Tại sao tạo thread nhanh hơn tạo process nhiều lần?',
       'Một ứng dụng Java là mấy process và mấy thread, bạn đếm và theo dõi chúng bằng công cụ nào?'
     ],
-    tags: ['process', 'thread', 'PID', 'heap', 'stack', 'IPC', 'Java 21']
+    tags: ['process', 'thread', 'PID', 'heap', 'stack', 'IPC', 'Java 21'],
+    seen: [{ company: 'Rakuten', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23825116' }]
   },
   {
     id: 'osnet-040',
@@ -2494,5 +2498,442 @@ Throughput một kết nối TCP bị giới hạn bởi cửa sổ trượt, v�
     ],
     tags: ['buffer size', 'SO_SNDBUF', 'SO_RCVBUF', 'autotuning', 'MSS', 'MTU', 'UDP', 'fragmentation', 'Socket.setReceiveBufferSize', 'Netty', 'bandwidth-delay product'],
     seen: [{ company: 'Axon', year: 2025, round: 'technical', url: 'https://viblo.asia/p/4-vong-phong-van-tai-axon-ap-luc-bat-ngo-va-nhung-bai-hoc-khong-sach-vo-nao-day-m2vJPzooVeK' }]
+  },
+  {
+    id: 'osnet-042',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Mutex, semaphore và spinlock khác nhau thế nào ở tầng hệ điều hành? Khi viết Java, {{synchronized}}, {{ReentrantLock}} và {{Semaphore}} tương ứng với cái nào, và khi nào spin thay vì ngủ lại có lợi?',
+    a: `**Tóm tắt:** Mutex là khoá chỉ một thread giữ, thread khác phải ngủ chờ; semaphore là bộ đếm cho phép tối đa N thread cùng vào; spinlock là khoá mà thread chờ bằng cách quay vòng kiểm tra (không ngủ), chỉ có lợi khi vùng găng cực ngắn và có nhiều CPU. Trong Java, {{synchronized}} và {{ReentrantLock}} là mutex (có spin ngắn trước khi park), {{java.util.concurrent.Semaphore}} là semaphore đếm.
+
+### Ba loại khoá ở tầng OS
+| | Mutex | Semaphore | Spinlock |
+|---|---|---|---|
+| Số thread được vào | 1 | N (bộ đếm) | 1 |
+| Thread chờ làm gì | ngủ (kernel đưa ra khỏi CPU) | ngủ | quay vòng trên CPU |
+| Chủ sở hữu | thread khoá phải là thread mở | không có chủ, ai cũng release được | 1 thread |
+| Chi phí chờ | 2 lần context switch (~vài µs) | như mutex | đốt CPU suốt thời gian chờ |
+| Dùng khi | vùng găng bất kỳ | giới hạn tài nguyên (pool, rate) | vùng găng rất ngắn, trong kernel, đa lõi |
+
+**Vì sao spinlock tồn tại:** ngủ rồi được đánh thức tốn 2 lần context switch và cache bị nguội. Nếu vùng găng chỉ mất vài trăm nano giây, quay chờ rẻ hơn ngủ. Nhưng trên máy 1 CPU, spin là vô nghĩa: thread giữ khoá không thể chạy để nhả khoá trong lúc thread khác đang chiếm CPU quay vòng.
+
+### Linux làm thế nào: futex
+Linux hiện thực mutex bằng **futex** (fast userspace mutex): trường hợp không tranh chấp chỉ là một lệnh atomic compare-and-swap ở user space, **không gọi syscall**. Chỉ khi tranh chấp thật mới gọi {{futex(FUTEX_WAIT)}} để ngủ. Nhờ vậy khoá không tranh chấp gần như miễn phí.
+
+### Ánh xạ sang Java
+- {{synchronized}}: monitor của JVM. HotSpot thử CAS, rồi spin thích ứng (adaptive spinning) một lúc, cuối cùng mới park thread (dùng futex trên Linux). Từ JDK 15 biased locking bị tắt mặc định (JEP 374) và bị gỡ ở các bản sau.
+- {{ReentrantLock}}: dựa trên AQS, CAS ở user space, tranh chấp thì {{LockSupport.park}}. Có thêm tryLock có timeout, fair mode, nhiều Condition.
+- {{Semaphore(n)}}: semaphore đếm, dùng để giới hạn số request đồng thời tới downstream.
+- Spin thuần trong Java: vòng {{while (!flag.compareAndSet(false, true)) Thread.onSpinWait();}}; {{onSpinWait()}} (JDK 9) phát lệnh PAUSE trên x86 để giảm tiêu thụ và nhường cho hyper-thread.
+
+~~~java
+// Giới hạn tối đa 20 lời gọi đồng thời tới API đối tác
+private final Semaphore permits = new Semaphore(20);
+
+public Response call(Request r) throws InterruptedException {
+    if (!permits.tryAcquire(200, TimeUnit.MILLISECONDS)) {
+        throw new TooBusyException(); // fail nhanh thay vì xếp hàng vô hạn
+    }
+    try {
+        return client.send(r);
+    } finally {
+        permits.release(); // luôn trả permit, kể cả khi lỗi
+    }
+}
+~~~
+
+### Pitfall hay gặp
+- Quên {{release()}} trong finally: permit rò rỉ dần, tới lúc hết permit thì mọi request treo.
+- Semaphore không có chủ: thread A acquire, thread B release vẫn hợp lệ, nên lỗi đếm sai không bị phát hiện.
+- Tự viết spinlock trong code nghiệp vụ: khi vùng găng có I/O, các thread chờ đốt 100% CPU. Hầu như luôn nên dùng lock chuẩn.
+- Virtual thread (Java 21): giữ {{synchronized}} trong lúc chặn I/O sẽ pin carrier thread; JDK 24 (JEP 491) đã bỏ hạn chế này, với Java 21 thì ưu tiên {{ReentrantLock}}.
+
+### Ví dụ đời thực
+API đối tác chỉ chịu 30 kết nối đồng thời. Service Java gọi qua pool 200 thread, giờ cao điểm đối tác trả 429 và timeout, p99 lên 8 giây. Điều tra: 200 thread cùng gọi một lúc. Xử lý: bọc lời gọi bằng {{Semaphore(25)}} với tryAcquire 300 ms, request vượt thì trả lỗi tạm thời cho client retry. Kết quả: 429 giảm từ 12% xuống 0,3%, p99 còn 900 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Mutex cho đúng một thread vào vùng găng, thread khác ngủ chờ; semaphore là bộ đếm cho phép N thread, hợp để giới hạn tài nguyên như số kết nối tới một API; spinlock thì thread chờ quay vòng trên CPU thay vì ngủ, chỉ đáng dùng khi vùng găng cực ngắn và máy nhiều lõi, vì ngủ rồi thức dậy tốn hai lần context switch. Trên Linux, mutex được làm bằng futex nên lúc không tranh chấp chỉ là một lệnh CAS ở user space. Trong Java, synchronized và ReentrantLock đều là mutex, JVM spin thích ứng một chút trước khi park thread; Semaphore là semaphore đếm. Ở dự án trước tôi dùng Semaphore 25 permit để không vượt giới hạn 30 kết nối của đối tác, luôn release trong finally và dùng tryAcquire có timeout để fail nhanh thay vì treo thread."
+
+> Senior tip: Khi thấy CPU 100% mà throughput thấp, kiểm tra thread dump xem có vòng spin tự viết hay không; còn khi thấy nhiều thread BLOCKED/WAITING trên cùng một lock, vấn đề là vùng găng quá dài chứ không phải loại khoá.`,
+    follow: [
+      'Fair lock và non-fair lock khác nhau thế nào, vì sao mặc định là non-fair?',
+      'Binary semaphore khác mutex ở điểm nào ngoài số permit?',
+      'Vì sao synchronized gây pin carrier thread với virtual thread ở Java 21?'
+    ],
+    tags: ['mutex', 'semaphore', 'spinlock', 'futex', 'synchronized', 'ReentrantLock', 'onSpinWait']
+  },
+  {
+    id: 'osnet-043',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Các cơ chế giao tiếp giữa các process (IPC) trên Linux gồm những gì: pipe, signal, shared memory, message queue, socket? Mỗi loại hợp với tình huống nào, và một ứng dụng Java thường dùng loại nào?',
+    a: `**Tóm tắt:** Process có không gian bộ nhớ riêng nên muốn trao đổi dữ liệu phải nhờ kernel: pipe (luồng byte một chiều giữa process cha con), signal (thông báo ngắn, không mang dữ liệu), shared memory (nhanh nhất vì không copy, nhưng phải tự đồng bộ), message queue (gửi theo từng message), và socket (Unix domain socket trong cùng máy, TCP/UDP qua mạng). Java backend chủ yếu dùng socket; shared memory xuất hiện qua {{mmap}}/{{MappedByteBuffer}}.
+
+### Vì sao cần IPC
+Mỗi process có virtual memory riêng: địa chỉ 0x7f00 của process A không phải ô nhớ đó của process B. Thread trong cùng process dùng chung heap nên trao đổi trực tiếp; process thì phải đi qua kernel hoặc vùng nhớ được map chung.
+
+### So sánh các cơ chế
+| Cơ chế | Hướng | Copy dữ liệu | Phạm vi | Ví dụ |
+|---|---|---|---|---|
+| Pipe / FIFO | 1 chiều, luồng byte | 2 lần (user → kernel → user) | cùng máy | shell nối {{ps aux}} sang {{grep java}} |
+| Signal | thông báo, không dữ liệu | không | cùng máy | {{kill -TERM}}, {{kill -3}} lấy thread dump |
+| Shared memory | 2 chiều | 0 (cùng trang nhớ) | cùng máy | Chronicle Queue, PostgreSQL shared_buffers |
+| Message queue (POSIX) | theo message | 2 lần | cùng máy | ít gặp trong Java |
+| Unix domain socket | 2 chiều | 2 lần, không qua TCP stack | cùng máy | Docker daemon {{/var/run/docker.sock}}, PostgreSQL local |
+| TCP/UDP socket | 2 chiều | 2 lần + TCP stack | qua mạng | HTTP, gRPC, JDBC |
+
+### Java dùng ra sao
+- **Socket TCP**: mọi lời gọi HTTP/JDBC/Kafka. Đây là IPC phổ biến nhất của backend.
+- **Unix domain socket**: từ JDK 16 có {{UnixDomainSocketAddress}} (JEP 380) cho {{SocketChannel}}; nhanh hơn TCP loopback vì bỏ qua TCP/IP stack, hợp cho sidecar cùng Pod.
+- **Shared memory**: {{FileChannel.map()}} trả về {{MappedByteBuffer}}; hai process map cùng file sẽ thấy cùng trang nhớ. Thư viện log/queue độ trễ thấp dùng cách này.
+- **Pipe**: {{ProcessBuilder}} nối stdin/stdout của process con bằng pipe.
+- **Signal**: JVM bắt SIGTERM để chạy shutdown hook, SIGQUIT (kill -3) để in thread dump.
+
+~~~java
+// Process con: đọc stdout qua pipe
+Process p = new ProcessBuilder("ls", "-l").redirectErrorStream(true).start();
+try (var r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+    r.lines().forEach(System.out::println);
+}
+// Phải đọc hết output: pipe buffer (64 KB trên Linux) đầy thì process con bị chặn
+int code = p.waitFor();
+~~~
+
+### Pitfall
+- Không đọc stdout/stderr của process con: pipe buffer đầy, process con treo, {{waitFor()}} treo theo.
+- Shared memory không có đồng bộ: hai process ghi cùng lúc gây hỏng dữ liệu, phải dùng atomic/CAS hoặc khoá.
+- Coi socket loopback là miễn phí: vẫn qua toàn bộ TCP stack, mỗi gói vài µs.
+
+### Ví dụ đời thực
+Service Java gọi một tool convert PDF qua {{ProcessBuilder}}. File lớn thì request treo vô hạn, thread pool cạn sau 30 phút. Thread dump cho thấy thread kẹt ở {{waitFor()}}. Nguyên nhân: tool ghi log nhiều ra stderr, không ai đọc, pipe đầy 64 KB. Sửa: {{redirectErrorStream(true)}} và đọc output trong thread riêng, thêm {{waitFor(60, SECONDS)}} rồi {{destroyForcibly()}}. Hết treo, có timeout rõ ràng.
+
+### Trả lời mẫu khi phỏng vấn
+"Vì mỗi process có vùng nhớ riêng nên muốn trao đổi dữ liệu phải qua kernel. Có pipe là luồng byte một chiều, thường giữa process cha và con; signal chỉ là thông báo như SIGTERM hay kill -3 để lấy thread dump; shared memory nhanh nhất vì hai process map cùng trang nhớ, không phải copy, nhưng phải tự đồng bộ; message queue gửi theo từng message; và socket, gồm Unix domain socket trong cùng máy và TCP qua mạng. Với backend Java, gần như mọi giao tiếp là TCP socket: HTTP, JDBC, Kafka. Trong cùng máy, ví dụ sidecar, Unix domain socket nhanh hơn vì bỏ qua TCP stack, Java 16 đã hỗ trợ. Một lỗi tôi từng gặp là gọi process con mà không đọc stderr, pipe đầy 64 KB làm process con treo và waitFor treo theo."
+
+> Senior tip: Khi gọi process ngoài từ Java, luôn đọc hết stdout/stderr, đặt timeout cho waitFor và giới hạn số process song song; mỗi process con là một fork tốn RAM và fd.`,
+    follow: [
+      'Unix domain socket nhanh hơn TCP loopback bao nhiêu và vì sao?',
+      'Hai process map cùng một file thì đồng bộ ghi thế nào?',
+      'Vì sao Docker CLI nói chuyện với daemon qua /var/run/docker.sock và rủi ro bảo mật của nó?'
+    ],
+    tags: ['IPC', 'pipe', 'signal', 'shared memory', 'Unix domain socket', 'ProcessBuilder', 'MappedByteBuffer'],
+    seen: [{ company: 'Rakuten', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-9#post-23825116' }]
+  },
+  {
+    id: 'osnet-044',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Linux lập lịch thread thế nào (CFS, time slice, nice)? Vì sao {{Thread.setPriority()}} trong Java gần như không có tác dụng trên Linux, và khi service có cả tác vụ nền nặng lẫn API cần latency thấp thì bạn tách ưu tiên bằng cách nào?',
+    a: `**Tóm tắt:** Linux dùng bộ lập lịch CFS (từ kernel 6.6 là EEVDF, cùng ý tưởng chia công bằng): mỗi thread là một task, được chia CPU theo trọng số từ giá trị nice. Thread Java là thread kernel 1:1, nhưng HotSpot mặc định bỏ qua {{setPriority}} trên Linux (cờ {{ThreadPriorityPolicy}}), nên đổi priority không đổi gì. Muốn API không bị tác vụ nền cướp CPU, hãy tách bằng giới hạn đồng thời (pool riêng, bulkhead), tách process/Pod, hoặc cgroup CPU, không dựa vào priority.
+
+### CFS hoạt động thế nào
+- Mỗi task có **vruntime**: thời gian CPU đã dùng, quy đổi theo trọng số. CFS luôn chọn task có vruntime nhỏ nhất (cây đỏ đen), nên task chạy ít được ưu tiên.
+- **nice** từ -20 (ưu tiên cao) đến 19. Mỗi bậc nice chênh khoảng 10% CPU khi tranh chấp; nice 0 so với nice 19 chênh khoảng 68 lần trọng số.
+- Không có time slice cố định: chu kỳ lập lịch mục tiêu (vài ms) chia cho số task đang chờ, có giới hạn tối thiểu để tránh switch quá dày.
+- Khi CPU rảnh, mọi task đều chạy hết tốc độ: nice chỉ có tác dụng khi tranh chấp.
+
+### Vì sao setPriority vô dụng
+HotSpot trên Linux mặc định {{-XX:ThreadPriorityPolicy=0}}: priority Java không được ánh xạ sang nice. Giá trị 1 có thể bật ánh xạ nhưng cần quyền root để hạ nice (tăng ưu tiên), nên thực tế không ai dùng. Với virtual thread (Java 21), priority bị bỏ qua hoàn toàn.
+
+### Tách ưu tiên trên thực tế
+| Cách | Cơ chế | Khi nào |
+|---|---|---|
+| Thread pool riêng có giới hạn | tác vụ nền tối đa N thread | luôn nên làm |
+| Bulkhead (Resilience4j) | giới hạn đồng thời theo loại việc | nhiều downstream |
+| Tách worker sang Pod/Deployment riêng | cgroup CPU riêng, scale riêng | tác vụ nền nặng, kéo dài |
+| {{nice -n 10 java ...}} cho process batch | CFS weight | cùng máy, không container |
+| CPU request/limit trong K8s | cgroup cpu.weight / cpu.max | mặc định trên K8s |
+
+~~~java
+// Batch tối đa 2 thread; máy 8 lõi luôn còn 6 lõi cho API
+ExecutorService batch = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(100),            // hàng đợi có giới hạn
+        new ThreadPoolExecutor.CallerRunsPolicy()); // quá tải thì chậm lại, không OOM
+~~~
+
+### Pitfall
+- Dùng {{parallelStream()}} cho batch: chiếm ForkJoinPool.commonPool (số lõi - 1 thread), tranh CPU trực tiếp với API.
+- Pool batch không giới hạn ({{newCachedThreadPool}}): 500 thread nền chia đều CPU với 50 thread API, CFS chia công bằng theo thread nên API chỉ còn khoảng 10% CPU.
+- Trong container, JVM thấy số lõi theo cgroup ({{availableProcessors()}}). Đặt limit 1 CPU thì GC và JIT cũng tranh CPU với app.
+
+### Ví dụ đời thực
+Service đơn hàng chạy job tính báo cáo lúc 9h sáng bằng parallelStream trên Pod 4 vCPU. Trong 20 phút chạy job, p99 API từ 120 ms lên 1,8 giây. Điều tra: async-profiler thấy ForkJoinPool chiếm 75% CPU. Xử lý: chuyển job sang Deployment worker riêng (2 vCPU, chạy theo lịch), API Pod không còn tác vụ nền. Kết quả: p99 lúc 9h trở về 130 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Linux dùng CFS, giờ là EEVDF: mỗi thread là một task, scheduler theo dõi thời gian CPU đã dùng đã quy đổi theo trọng số và luôn chọn task dùng ít nhất. Trọng số đến từ nice, nhưng nice chỉ có tác dụng khi CPU tranh chấp. Thread Java là thread kernel một-một, nhưng HotSpot trên Linux mặc định không ánh xạ priority sang nice, nên setPriority gần như vô dụng; virtual thread thì bỏ qua hẳn. Vì vậy để bảo vệ API khỏi tác vụ nền, tôi giới hạn số thread nền bằng pool riêng có hàng đợi giới hạn, tránh parallelStream dùng chung commonPool, và nếu job nặng thì tách sang Pod riêng để có cgroup CPU riêng. Ở dự án trước, tách job báo cáo ra worker riêng đưa p99 giờ cao điểm từ 1,8 giây về 130 ms."
+
+> Senior tip: CFS chia công bằng theo thread chứ không theo loại việc; số thread của mỗi pool chính là cách bạn "đặt ưu tiên" trong Java.`,
+    follow: [
+      'CPU throttling của cgroup khác với tranh chấp CPU giữa thread thế nào?',
+      'Vì sao parallelStream trong web request là một anti-pattern?',
+      'EEVDF trong kernel 6.6 thay đổi gì so với CFS?'
+    ],
+    tags: ['CFS', 'scheduler', 'nice', 'thread priority', 'bulkhead', 'ForkJoinPool', 'cgroup']
+  },
+  {
+    id: 'osnet-045',
+    topic: 'osnet',
+    level: 'lead',
+    q: '{{fork()}} và copy-on-write hoạt động thế nào? Vì sao Redis BGSAVE có thể làm RAM tăng gấp đôi và bị OOM kill, và vì sao gọi {{Runtime.exec}} từ một JVM heap 16 GB từng gây lỗi "Cannot allocate memory"?',
+    a: `**Tóm tắt:** {{fork()}} tạo process con bằng cách copy bảng trang (page table) chứ không copy dữ liệu; hai process dùng chung trang nhớ ở chế độ chỉ đọc, chỉ khi một bên ghi thì kernel mới copy riêng trang đó (copy-on-write, COW). Vì vậy fork nhanh, nhưng nếu process cha ghi nhiều trong lúc con còn sống (Redis BGSAVE dưới tải ghi), số trang bị copy tăng dần, RAM có thể gần gấp đôi. Với JVM heap lớn, fork phải copy bảng trang lớn và có thể bị overcommit từ chối; JDK hiện đại dùng {{posix_spawn}}/vfork để tránh.
+
+### Cơ chế từng bước
+1. fork: kernel tạo process mới, copy page table, đánh dấu mọi trang của cả hai là read-only và tăng bộ đếm tham chiếu.
+2. Một bên ghi vào trang → page fault → kernel cấp trang mới, copy 4 KB, cập nhật page table của bên ghi.
+3. Trang không ai ghi thì vẫn dùng chung suốt đời process con.
+4. Process con gọi {{exec()}} ngay thì toàn bộ không gian nhớ bị thay, COW gần như không tốn gì.
+
+### Redis BGSAVE
+Redis fork process con để ghi snapshot RDB ra đĩa trong khi process cha tiếp tục phục vụ ghi. Process con chỉ đọc. Mỗi key bị cập nhật trong lúc snapshot làm trang chứa nó bị copy.
+
+| Dataset | Tải ghi | Thời gian BGSAVE | RAM phát sinh |
+|---|---|---|---|
+| 10 GB | thấp | 60 s | vài trăm MB |
+| 10 GB | ghi rải đều khắp key | 60 s | có thể tới ~10 GB |
+
+Transparent Huge Pages (THP) làm nặng thêm: một lần ghi 1 byte copy cả trang 2 MB thay vì 4 KB. Redis khuyến cáo tắt THP và để dư RAM (khuyến nghị phổ biến là maxmemory khoảng 50–70% RAM máy nếu dùng RDB/AOF rewrite).
+
+### JVM và Runtime.exec
+- Ngày trước JDK dùng fork rồi exec. Process 16 GB heap fork: page table vài chục MB phải copy, và với {{vm.overcommit_memory=2}} kernel tính như cần thêm 16 GB → "error=12, Cannot allocate memory".
+- JDK trên Linux mặc định dùng {{posix_spawn}} (qua tiến trình trợ giúp jspawnhelper) từ JDK 13, có thể chọn bằng {{-Djdk.lang.Process.launchMechanism}}. Không còn copy bảng trang lớn.
+- Vẫn nên hạn chế gọi process ngoài trong đường xử lý request.
+
+~~~bash
+# Xem COW đang tốn bao nhiêu khi Redis BGSAVE
+redis-cli INFO persistence | grep -E 'rdb_bgsave_in_progress|rdb_last_cow_size'
+cat /sys/kernel/mm/transparent_hugepage/enabled   # nên là [never] hoặc madvise
+~~~
+
+### Pitfall
+- Đặt maxmemory Redis = 90% RAM máy rồi bật RDB: BGSAVE giờ cao điểm → OOM killer giết Redis.
+- Container memory limit sát dataset: COW tính vào cgroup, Pod bị kill exit 137.
+- Hiểu nhầm "fork copy toàn bộ RAM": sai, copy theo từng trang khi ghi.
+
+### Ví dụ đời thực
+Redis cache phiên đăng nhập 12 GB trên máy 16 GB, BGSAVE mỗi 15 phút. Lúc 20h tải ghi cao, Redis bị OOM kill, 80 nghìn phiên mất, người dùng bị đăng xuất. Điều tra: log kernel "Out of memory: Killed process (redis-server)", {{rdb_last_cow_size}} lần trước 3,9 GB, THP đang [always]. Xử lý: tắt THP, giảm maxmemory xuống 9 GB, chuyển snapshot sang replica thay vì master. Kết quả: COW đo được còn khoảng 600 MB, không tái diễn trong 6 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"fork không copy dữ liệu mà copy bảng trang, rồi đánh dấu mọi trang của cha và con là chỉ đọc. Bên nào ghi vào trang thì kernel mới copy riêng trang đó, gọi là copy-on-write, nên fork rất nhanh và nếu con exec ngay thì gần như không tốn RAM. Nhưng Redis BGSAVE fork ra process con để ghi snapshot trong khi cha vẫn nhận ghi; mỗi trang bị sửa trong lúc đó phải copy, ghi càng nhiều càng gần gấp đôi RAM, cộng thêm transparent huge pages thì mỗi lần copy là 2 MB. Vì vậy tôi luôn để dư RAM cho Redis có persistence, tắt THP và theo dõi rdb_last_cow_size. Với Java, fork từ JVM heap lớn từng gây lỗi Cannot allocate memory do overcommit; JDK mới dùng posix_spawn nên đỡ, nhưng tôi vẫn tránh gọi process ngoài trong luồng request."
+
+> Senior tip: Khi đánh giá RAM cho bất kỳ hệ thống nào dùng fork để snapshot (Redis RDB/AOF rewrite, PostgreSQL không dùng nhưng nhiều tool backup có), hãy cộng thêm phần COW theo tốc độ ghi × thời gian snapshot, đừng chỉ nhìn dataset.`,
+    follow: [
+      'Vì sao chạy snapshot trên replica an toàn hơn trên master?',
+      'vm.overcommit_memory 0, 1, 2 khác nhau thế nào?',
+      'Transparent Huge Pages có lợi cho JVM heap không, và khi nào nên tắt?'
+    ],
+    tags: ['fork', 'copy-on-write', 'Redis', 'BGSAVE', 'THP', 'overcommit', 'posix_spawn', 'Runtime.exec']
+  },
+  {
+    id: 'osnet-046',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Mô hình OSI 7 tầng và TCP/IP 4 tầng tương ứng thế nào? Khi debug một request Java lỗi, bạn dùng mô hình này để khoanh vùng ra sao, và load balancer L4/L7, firewall, TLS nằm ở tầng nào?',
+    a: `**Tóm tắt:** OSI có 7 tầng (Physical, Data Link, Network, Transport, Session, Presentation, Application), TCP/IP gộp lại thành 4 tầng (Link, Internet, Transport, Application). Giá trị thực tế của mô hình là khoanh vùng lỗi từ dưới lên: có đường mạng không (L3, ping/traceroute), mở được cổng không (L4, TCP connect), bắt tay TLS được không, rồi mới tới HTTP/ứng dụng (L7). Firewall truyền thống lọc ở L3/L4, load balancer L4 nhìn IP:port, L7 đọc HTTP; TLS thường được xếp ở giữa L4 và L7.
+
+### Bảng tương ứng
+| OSI | TCP/IP | Đơn vị | Ví dụ | Lỗi điển hình trong Java |
+|---|---|---|---|---|
+| 7 Application, 6 Presentation, 5 Session | Application | message | HTTP, gRPC, DNS, TLS | 4xx/5xx, SSLHandshakeException, UnknownHostException |
+| 4 Transport | Transport | segment | TCP, UDP, port | Connection refused, connect timed out, reset |
+| 3 Network | Internet | packet | IP, ICMP, routing | No route to host |
+| 2 Data Link, 1 Physical | Link | frame/bit | Ethernet, ARP, MAC, cáp | thường không thấy trực tiếp |
+
+### Khoanh vùng lỗi từ dưới lên
+1. **DNS** (ứng dụng nhưng cần trước): {{dig api.partner.com}}. Lỗi → UnknownHostException.
+2. **L3**: có route tới IP không? {{ping}} (ICMP có thể bị chặn), {{traceroute}}/{{mtr}}.
+3. **L4**: cổng có mở không? {{nc -vz host 443}}. Refused = tới được máy nhưng không ai lắng nghe; timeout = gói bị firewall/security group nuốt.
+4. **TLS**: {{openssl s_client -connect host:443 -servername host}} xem chứng chỉ, chuỗi CA, SNI.
+5. **L7**: {{curl -v}} xem status, header; sau đó mới đọc log ứng dụng.
+
+### Thiết bị nằm tầng nào
+| Thiết bị | Tầng | Nhìn thấy gì |
+|---|---|---|
+| Switch | L2 | MAC |
+| Router, Security Group, NACL | L3/L4 | IP, port, giao thức |
+| NLB (AWS), kube-proxy | L4 | IP:port, không đọc HTTP |
+| ALB, Nginx, API Gateway, Envoy | L7 | URL, header, cookie, có thể terminate TLS |
+| WAF | L7 | nội dung request (SQL injection…) |
+
+### Pitfall
+- Kết luận "mạng lỗi" khi gặp HTTP 502: thường là L7 (upstream chết, timeout của LB), không phải L3.
+- Ping không được nên tưởng máy chết: nhiều nơi chặn ICMP, phải thử TCP vào cổng thật.
+- LB L4 với gRPC/HTTP2: một kết nối dài mang nhiều request nên tải dồn một Pod; cần LB L7.
+
+### Ví dụ đời thực
+Sau khi chuyển sang VPC mới, service Java gọi đối tác báo "connect timed out" 100%. Đội ứng dụng nghi code. Khoanh vùng: DNS trả đúng IP; {{nc -vz}} tới 443 timeout (không phải refused) → gói bị nuốt ở L3/L4. Kiểm tra: NAT Gateway mới có Elastic IP khác, đối tác chỉ whitelist IP cũ. Gửi IP mới cho đối tác thêm vào whitelist, 30 phút sau hết lỗi. Không dòng code nào phải sửa.
+
+### Trả lời mẫu khi phỏng vấn
+"OSI có bảy tầng, TCP/IP thực tế gộp thành bốn: Link, Internet là IP, Transport là TCP/UDP, và Application gồm HTTP, DNS, TLS. Tôi dùng nó chủ yếu để debug từ dưới lên. Trước tiên DNS có phân giải đúng không, rồi có route tới IP không, rồi TCP connect vào cổng được không — refused nghĩa là tới máy nhưng không ai nghe, timeout thường là firewall hay security group nuốt gói. Sau đó kiểm tra TLS bằng openssl s_client, cuối cùng mới xem HTTP status và log ứng dụng. Về thiết bị, security group và NLB làm ở L4 chỉ thấy IP và port, còn ALB, Nginx, API gateway là L7, đọc được URL và header nên routing theo path và cân bằng gRPC được. Lần gần nhất tôi xử lý timeout sau khi đổi VPC, nguyên nhân là IP NAT mới chưa được đối tác whitelist."
+
+> Senior tip: Phân biệt "refused" và "timeout" là kỹ năng tiết kiệm nhiều giờ nhất: refused là có máy nhưng sai cổng/service chết, timeout là gói không tới hoặc không có phản hồi (firewall, route, whitelist).`,
+    follow: [
+      'Vì sao TLS khó xếp đúng vào một tầng OSI?',
+      'NLB giữ nguyên IP nguồn còn ALB thì không; ảnh hưởng gì tới whitelist và log?',
+      'Làm sao debug khi chỉ request lớn mới lỗi còn request nhỏ thì không (gợi ý MTU)?'
+    ],
+    tags: ['OSI', 'TCP/IP', 'L4', 'L7', 'load balancer', 'firewall', 'debug mạng', 'nc', 'traceroute']
+  },
+  {
+    id: 'osnet-047',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Giải thích địa chỉ IP, subnet mask và ký hiệu CIDR: {{10.0.1.0/24}} có bao nhiêu địa chỉ dùng được? Khi thiết kế VPC hoặc cấu hình Kubernetes, chọn dải IP sai gây ra sự cố gì?',
+    a: `**Tóm tắt:** Địa chỉ IPv4 có 32 bit; {{/24}} nghĩa là 24 bit đầu là phần mạng, 8 bit còn lại cho host, tức 2^8 = 256 địa chỉ, trừ địa chỉ mạng và broadcast còn 254 (trên AWS mỗi subnet giữ 5 địa chỉ nên còn 251). Chọn dải IP sai gây chồng lấn (overlap): VPC không peer được, VPN về văn phòng không route được, hoặc Pod CIDR trùng mạng công ty khiến request đi nhầm đường. Dải nhỏ quá thì hết IP khi scale.
+
+### Đọc CIDR
+| CIDR | Mask | Số địa chỉ | Host dùng được |
+|---|---|---|---|
+| /16 | 255.255.0.0 | 65.536 | 65.534 |
+| /20 | 255.255.240.0 | 4.096 | 4.094 |
+| /24 | 255.255.255.0 | 256 | 254 |
+| /28 | 255.255.255.240 | 16 | 14 |
+| /32 | 255.255.255.255 | 1 | một host cụ thể (hay dùng trong whitelist) |
+
+Công thức: số địa chỉ = 2^(32 - prefix). {{10.0.1.0/24}} gồm 10.0.1.0 đến 10.0.1.255; 10.0.1.0 là địa chỉ mạng, 10.0.1.255 là broadcast.
+
+**Cách kiểm tra một IP có thuộc dải:** {{10.0.1.77}} thuộc {{10.0.1.0/24}} vì 24 bit đầu (10.0.1) trùng. {{10.0.2.5}} không thuộc.
+
+### Dải private (RFC 1918)
+- 10.0.0.0/8
+- 172.16.0.0/12 (172.16 đến 172.31)
+- 192.168.0.0/16
+Docker mặc định dùng 172.17.0.0/16 cho bridge; nhiều mạng công ty cũng dùng 172.16–31 nên dễ đụng nhau.
+
+### Sự cố thường gặp
+| Sai lầm | Hậu quả |
+|---|---|
+| VPC dev và prod cùng 10.0.0.0/16 | không peering/Transit Gateway được, phải dựng lại VPC |
+| Subnet /28 cho EKS node | hết IP sau vài chục Pod (AWS VPC CNI cấp IP VPC cho mỗi Pod) |
+| Pod CIDR trùng dải VPN văn phòng | Pod gọi DB on-premise nhưng gói route vào trong cluster |
+| Docker bridge 172.17 trùng mạng công ty | laptop dev không vào được server nội bộ khi bật Docker |
+| Whitelist /24 thay vì /32 | mở cho 254 máy thay vì 1 |
+
+### Ví dụ đời thực
+Team dựng EKS với subnet private /24 cho mỗi AZ. Ba tháng sau, lúc scale lên 40 node trong đợt khuyến mãi, Pod mới kẹt Pending với lỗi "failed to assign an IP address to container". Điều tra: mỗi node m5.large giữ sẵn IP dự phòng (warm pool), 3 subnet /24 chỉ có khoảng 750 IP. Xử lý tạm: giảm WARM_IP_TARGET; dài hạn thêm secondary CIDR 100.64.0.0/16 cho Pod (custom networking). Kết quả: dư hơn 60 nghìn IP cho Pod, scale 120 node không lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+"IPv4 có 32 bit, CIDR slash 24 nghĩa là 24 bit đầu là mạng, 8 bit còn lại cho host, nên có 256 địa chỉ, trừ địa chỉ mạng và broadcast còn 254; trên AWS mỗi subnet giữ thêm vài địa chỉ nên còn 251. Công thức chung là 2 mũ 32 trừ prefix. Khi thiết kế mạng, tôi chú ý hai điều: không chồng lấn và đủ chỗ để lớn. Chồng lấn giữa các VPC hay với mạng văn phòng làm peering và VPN không route được, sửa rất đắt vì phải dựng lại. Còn dải nhỏ thì Kubernetes trên AWS hết IP rất nhanh vì mỗi Pod lấy một IP của VPC. Tôi từng gặp Pod Pending vì ba subnet /24 hết IP khi scale lên 40 node, phải thêm secondary CIDR cho Pod."
+
+> Senior tip: Lập bảng phân bổ dải IP cho toàn công ty (mỗi môi trường, mỗi region, VPN, Pod CIDR) trước khi tạo VPC đầu tiên; đổi CIDR về sau gần như luôn là dựng lại.`,
+    follow: [
+      '10.0.0.0/16 chia thành bao nhiêu subnet /20, và vì sao nên chia theo AZ?',
+      'Vì sao AWS giữ 5 địa chỉ trong mỗi subnet?',
+      'IPv6 giải quyết bài toán hết IP cho Pod như thế nào?'
+    ],
+    tags: ['IP', 'CIDR', 'subnet', 'RFC 1918', 'VPC', 'Kubernetes', 'Pod CIDR', 'overlap']
+  },
+  {
+    id: 'osnet-048',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Signal trên Linux là gì? Phân biệt SIGTERM, SIGKILL, SIGINT, SIGQUIT, và giải thích vì sao ứng dụng Java trong container đôi khi không shutdown gracefully (bị kill sau 30 giây) dù đã có shutdown hook.',
+    a: `**Tóm tắt:** Signal là thông báo bất đồng bộ kernel gửi tới process. SIGTERM (15) và SIGINT (2) là yêu cầu dừng, process bắt được và dọn dẹp; SIGKILL (9) không bắt được, kernel giết ngay; SIGQUIT (3) với JVM là in thread dump. Java trong container không shutdown gracefully thường vì JVM không phải PID 1 nhận SIGTERM (chạy qua {{sh -c}} không exec), hoặc thời gian dọn dẹp vượt {{terminationGracePeriodSeconds}} (mặc định 30 giây) nên bị SIGKILL, exit code 137.
+
+### Các signal hay gặp
+| Signal | Số | Bắt được? | JVM làm gì | Gửi bởi |
+|---|---|---|---|---|
+| SIGTERM | 15 | có | chạy shutdown hook rồi thoát | {{kill PID}}, Kubernetes, systemd |
+| SIGINT | 2 | có | như SIGTERM | Ctrl+C |
+| SIGKILL | 9 | không | chết ngay, không hook | {{kill -9}}, OOM killer, K8s sau grace period |
+| SIGQUIT | 3 | có | in thread dump ra stdout, KHÔNG thoát | {{kill -3}} |
+| SIGHUP | 1 | có | mặc định thoát | đóng terminal |
+
+Exit code khi chết do signal = 128 + số signal: 137 = SIGKILL, 143 = SIGTERM.
+
+### Luồng dừng Pod trên Kubernetes
+1. Pod bị đánh dấu Terminating, bị gỡ khỏi Endpoints (song song, có độ trễ).
+2. Chạy preStop hook nếu có.
+3. Gửi SIGTERM tới **PID 1** của container.
+4. Chờ tới hết terminationGracePeriodSeconds (tính cả preStop), rồi SIGKILL.
+
+### Vì sao hook không chạy
+- **JVM không phải PID 1**: ENTRYPOINT dạng shell {{ENTRYPOINT java -jar app.jar}} chạy qua {{/bin/sh -c}}; sh là PID 1, không chuyển SIGTERM cho java → chờ 30 giây rồi SIGKILL. Sửa: dạng exec {{ENTRYPOINT ["java","-jar","app.jar"]}} hoặc script dùng {{exec java ...}}.
+- **Dọn dẹp quá lâu**: consumer Kafka xử lý dở batch 45 giây, grace period 30 giây.
+- **Request còn tới sau SIGTERM**: Endpoints chưa cập nhật kịp; cần preStop sleep vài giây.
+
+~~~yaml
+# Spring Boot 3: graceful shutdown + K8s cho đủ thời gian
+server:
+  shutdown: graceful                 # ngừng nhận request mới, chờ request đang chạy
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s  # tối đa 20s cho mỗi phase
+# Deployment: terminationGracePeriodSeconds: 40
+# preStop: exec: command: ["sleep", "5"]  # chờ LB gỡ Pod khỏi Endpoints
+~~~
+
+### Pitfall
+- Dùng {{kill -9}} theo thói quen khi deploy thủ công: mất message đang xử lý, transaction dở.
+- Shutdown hook gọi việc chặn lâu hoặc chờ một thread đang chờ hook: JVM treo khi thoát.
+- {{System.exit()}} bên trong shutdown hook: deadlock.
+- Nhầm SIGQUIT là lệnh dừng: kill -3 chỉ in thread dump.
+
+### Ví dụ đời thực
+Mỗi lần deploy, khoảng 0,5% request thanh toán lỗi 502 và vài message Kafka bị xử lý lại. Pod log không có dòng "Graceful shutdown". {{kubectl describe pod}} cho exit code 137. Dockerfile dùng {{ENTRYPOINT java $JAVA_OPTS -jar app.jar}} dạng shell. Sửa: script entrypoint dùng {{exec java}}, bật server.shutdown=graceful, thêm preStop sleep 5 giây, grace period 40 giây. Kết quả: exit code 143, lỗi lúc deploy về 0, không còn message xử lý lại do tắt đột ngột.
+
+### Trả lời mẫu khi phỏng vấn
+"Signal là thông báo bất đồng bộ mà kernel gửi cho process. SIGTERM và SIGINT là yêu cầu dừng lịch sự, JVM bắt được và chạy shutdown hook; SIGKILL thì không bắt được, process chết ngay; còn SIGQUIT với JVM là in thread dump chứ không dừng. Exit code 137 nghĩa là chết do SIGKILL, 143 là SIGTERM. Trên Kubernetes, khi xoá Pod, kubelet gửi SIGTERM cho PID 1, chờ grace period mặc định 30 giây rồi SIGKILL. Lỗi hay gặp là Dockerfile dùng ENTRYPOINT dạng shell, nên PID 1 là sh và java không bao giờ nhận SIGTERM, cứ bị kill sau 30 giây. Tôi sửa bằng dạng exec, bật graceful shutdown của Spring Boot, thêm preStop sleep vài giây để load balancer kịp gỡ Pod, và đặt grace period dài hơn thời gian dọn dẹp."
+
+> Senior tip: Sau mỗi lần sửa shutdown, kiểm chứng bằng {{kubectl delete pod}} khi đang có tải và xem exit code: 143 là đúng, 137 nghĩa là vẫn bị giết cứng.`,
+    follow: [
+      'Vì sao nên dùng tini hoặc dumb-init làm PID 1 trong một số container?',
+      'Graceful shutdown cho Kafka consumer cần làm những bước gì?',
+      'Shutdown hook có chạy khi OOM killer giết process không?'
+    ],
+    tags: ['signal', 'SIGTERM', 'SIGKILL', 'SIGQUIT', 'graceful shutdown', 'PID 1', 'Kubernetes', 'exit code 137']
+  },
+  {
+    id: 'osnet-049',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Socket là gì và một kết nối TCP được định danh bằng gì (5-tuple)? Vì sao một server Tomcat chỉ lắng nghe cổng 8080 lại phục vụ được hàng chục nghìn kết nối cùng lúc, còn client thì có thể hết cổng?',
+    a: `**Tóm tắt:** Socket là đầu mút giao tiếp mà kernel cấp cho process, được process thấy như một file descriptor. Một kết nối TCP được định danh bằng 5-tuple: (giao thức, IP nguồn, cổng nguồn, IP đích, cổng đích). Server có một listening socket trên cổng 8080, mỗi lần accept sinh ra một socket mới cùng cổng 8080 nhưng khác IP/cổng phía client, nên số kết nối không bị giới hạn bởi số cổng server. Client thì mỗi kết nối tới cùng một đích cần một cổng nguồn riêng (ephemeral port, khoảng 28 nghìn cổng), nên có thể cạn.
+
+### Listening socket và connected socket
+1. Server gọi {{bind(8080)}} và {{listen()}}: có một listening socket, không gắn với client nào.
+2. Client {{connect()}}: kernel client chọn cổng nguồn ngẫu nhiên, ví dụ 52311.
+3. Server {{accept()}}: kernel tạo **socket mới** cho kết nối (TCP, 203.0.113.7:52311, 10.0.0.5:8080). Listening socket vẫn ở đó chờ client tiếp theo.
+4. Mỗi connected socket là một fd trong process Java.
+
+| 5-tuple | Kết nối |
+|---|---|
+| TCP, 203.0.113.7:52311 → 10.0.0.5:8080 | client A, kết nối 1 |
+| TCP, 203.0.113.7:52312 → 10.0.0.5:8080 | client A, kết nối 2 |
+| TCP, 198.51.100.9:40001 → 10.0.0.5:8080 | client B |
+
+### Giới hạn thật nằm ở đâu
+- **Server**: số fd ({{ulimit -n}}), RAM cho buffer mỗi socket, số thread (Tomcat mặc định maxThreads 200, maxConnections 8192 với NIO), backlog accept queue.
+- **Client**: tới **cùng một** IP:port đích, số kết nối đồng thời tối đa ≈ dải ephemeral port ({{net.ipv4.ip_local_port_range}}, mặc định 32768–60999, khoảng 28 nghìn), cộng thêm kết nối đang ở TIME_WAIT vẫn giữ cổng.
+
+### Trong Java
+~~~java
+try (ServerSocket server = new ServerSocket(8080, 100)) { // backlog 100
+    while (true) {
+        Socket s = server.accept();   // socket mới cho mỗi client, cùng cổng 8080
+        System.out.println(s.getRemoteSocketAddress() + " -> " + s.getLocalPort());
+        pool.submit(() -> handle(s));  // đóng s trong handle để trả fd
+    }
+}
+~~~
+Xem socket trên máy: {{ss -tan state established '( sport = :8080 )' | wc -l}} đếm kết nối vào cổng 8080.
+
+### Pitfall
+- Tưởng "server chỉ có 65.535 kết nối vì chỉ có 65.535 cổng": sai, cổng server không đổi.
+- Client tạo kết nối mới cho mỗi request (không pool): cạn ephemeral port, lỗi "Cannot assign requested address".
+- Không đóng socket/response: fd rò rỉ, tới "Too many open files".
+
+### Ví dụ đời thực
+Gateway Java gọi một service nội bộ qua một IP VIP duy nhất, mỗi request mở kết nối mới. Lúc 3.000 request/giây, log báo "Cannot assign requested address". {{ss -tan}} thấy 27 nghìn kết nối TIME_WAIT tới cùng VIP:443. Xử lý: dùng connection pool keep-alive (200 kết nối), mở rộng ip_local_port_range thành 10000–65000 làm dự phòng. Kết quả: số kết nối tới VIP còn khoảng 200, hết lỗi, latency giảm 15 ms nhờ bỏ bắt tay TCP/TLS.
+
+### Trả lời mẫu khi phỏng vấn
+"Socket là đầu mút giao tiếp do kernel quản lý, process thấy nó như một file descriptor. Một kết nối TCP được định danh bởi 5-tuple: giao thức, IP và cổng nguồn, IP và cổng đích. Server Tomcat có một listening socket trên 8080; mỗi lần accept, kernel tạo một socket mới vẫn dùng cổng 8080 phía server nhưng khác IP hoặc cổng phía client, nên tuple vẫn duy nhất. Vì thế số kết nối của server bị giới hạn bởi file descriptor, RAM và thread chứ không phải số cổng. Ngược lại, client gọi tới cùng một IP và cổng đích thì mỗi kết nối cần một cổng nguồn riêng, chỉ khoảng 28 nghìn cổng, cộng TIME_WAIT giữ cổng thêm một lúc, nên client không dùng pool rất dễ cạn cổng. Tôi từng sửa lỗi này bằng connection pool keep-alive."
+
+> Senior tip: Khi tính capacity, nhớ hai phía khác nhau: server lo fd, thread, RAM; client lo ephemeral port tới cùng đích. Connection pool giải quyết phía client và còn bớt latency bắt tay.`,
+    follow: [
+      'SO_REUSEPORT cho phép nhiều process cùng lắng nghe một cổng để làm gì?',
+      'Tomcat maxConnections, maxThreads và acceptCount khác nhau thế nào?',
+      'Vì sao TIME_WAIT nằm ở phía chủ động đóng kết nối?'
+    ],
+    tags: ['socket', '5-tuple', 'ephemeral port', 'file descriptor', 'Tomcat', 'ServerSocket', 'connection pool']
   }
 );

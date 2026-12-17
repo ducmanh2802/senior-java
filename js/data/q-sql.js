@@ -4301,7 +4301,8 @@ Hệ thống thanh toán 20.000 giao dịch/giờ trên PostgreSQL 15. Ba tuần
     'Write skew khác serialization anomaly ở điểm nào, và SERIALIZABLE phát hiện nó bằng cơ chế gì?',
     'Nếu đặt @Retryable sai chỗ hoặc tự gọi method trong cùng bean thì hậu quả là gì?'
   ],
-  tags: ['isolation level', 'READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE', 'MVCC', '40001', 'core']
+  tags: ['isolation level', 'READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE', 'MVCC', '40001', 'core'],
+  seen: [{ company: 'Ninjavan', year: 2022, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-1#post-22629633' }, { company: 'NAB', year: 2023, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-7#post-23679302' }]
 },
 {
   id: 'sql-048',
