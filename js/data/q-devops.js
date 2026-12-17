@@ -25878,4 +25878,618 @@ Tôi giải thích lỗi này bằng ba chữ im lặng. Khóa gõ sai tên là 
   ],
   tags: ['configuration', 'spring-boot', 'ConfigurationProperties', 'fail-fast', 'helm', 'kubernetes', 'smoke-test']
 },
+  {
+    id: 'devops-287',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Bạn sẽ tối ưu pipeline CI/CD cho một monorepo Java 15 module từ 25 phút xuống dưới 10 phút như thế nào? Giải thích cách cấu hình cache Maven/Gradle, chạy test song song và chỉ build module đã thay đổi.',
+    a: `**Tóm tắt:** Sử dụng BuildKit cache mount cho Maven/Gradle dependency, chia pipeline thành các stage độc lập (compile, test, build) chạy song song, dùng git diff kết hợp module dependency graph (Maven {{mvn dependency:tree}} hoặc Gradle {{./gradlew projects}}) để xác định module ảnh hưởng, chỉ build và test module đó cùng downstream dependents. Kết hợp với testcontainers reuse mode và phân chia test unit/integration để giảm thời gian.
+
+### Hiểu nhanh
+Monorepo 15 module giống một ngôi nhà 15 phòng: thay thế ổ điện ở phòng khách (module A) thì không cần sơn lại cả nhà. CI truyền thống build toàn bộ 15 module mất 25 phút. Ta dùng cache dependency như kho vật liệu dùng chung, chạy test các phòng độc lập song song, và chỉ xây lại phòng bị thay đổi cùng các phòng phụ thuộc vào nó (downstream).
+
+### Thuật ngữ
+- **Monorepo**: một repository chứa nhiều module/project, chia sẻ dependency và version.
+- **BuildKit cache mount**: tính năng Docker {{RUN --mount=type=cache}} giữ thư mục {{~/.m2}} hoặc {{~/.gradle}} giữa các build.
+- **Module dependency graph**: sơ đồ phụ thuộc giữa các module, xác định module nào phụ thuộc module nào.
+- **Downstream dependents**: các module phụ thuộc vào module đã thay đổi (cần build lại vì có thể bị ảnh hưởng).
+- **Testcontainers reuse mode**: {{testcontainers.reuse.enable=true}} giữ container DB/Kafka giữa các test class, không khởi tạo lại.
+- **Test pyramid**: unit test nhanh (giây) ở đáy, integration test chậm (phút) ở đỉnh; tách riêng để chạy song song.
+- **Git diff --name-only**: liệt kê file thay đổi giữa hai commit, dùng để xác định module bị ảnh hưởng.
+
+### Cache Maven/Gradle trong CI
+~~~yaml
+# GitHub Actions ví dụ
+- uses: actions/setup-java@v4
+  with:
+    java-version: '21'
+    distribution: 'temurin'
+    cache: maven          # Maven: ~/.m2/repository
+- uses: actions/setup-java@v4
+  with:
+    java-version: '21'
+    distribution: 'temurin'
+    cache: gradle         # Gradle: ~/.gradle/caches
+# Hoặc tùy chỉnh key cache
+- uses: actions/cache@v4
+  with:
+    path: ~/.m2/repository
+    key: maven-\${{ hashFiles('**/pom.xml') }}
+    restore-keys: maven-
+~~~
+- Cache key phải chứa hash file lock ({{pom.xml}}, {{build.gradle}}, {{gradle.lockfile}}) để cache miss khi dependency đổi.
+- BuildKit trong Dockerfile: {{RUN --mount=type=cache,target=/root/.m2 ./mvnw -B dependency:go-offline}}
+
+### Chỉ build module thay đổi
+~~~bash
+# Xác định module thay đổi từ git diff
+CHANGED_MODULES=$(git diff --name-only origin/main...HEAD | grep -E '^[^/]+/pom\.xml$|^[^/]+/build\.gradle' | sed 's|/pom\.xml||;s|/build\.gradle||' | sort -u)
+
+# Tìm downstream dependents (Maven)
+mvn dependency:tree -pl $CHANGED_MODULES -amd -DincludeScope=compile -q
+
+# Gradle
+./gradlew :moduleA:build -x test --dry-run   # xem task graph
+./gradlew :moduleA:dependencies --configuration compileClasspath
+~~~
+- {{-amd}} (also make dependents) build module thay đổi VÀ tất cả module phụ thuộc vào nó (downstream).
+- {{-pl}} (project list) chỉ định module cụ thể.
+- Kết hợp git diff + module graph: thay đổi module core thì build core + serviceA + serviceB (nếu serviceA/B phụ thuộc core).
+
+### Chạy test song song
+~~~yaml
+# Maven Surefire/Failsafe parallel
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-surefire-plugin</artifactId>
+  <configuration>
+    <parallel>methods</parallel>
+    <threadCount>8</threadCount>
+    <reuseForks>true</reuseForks>
+  </configuration>
+</plugin>
+
+# Testcontainers reuse (bật qua env hoặc ~/.testcontainers.properties)
+testcontainers.reuse.enable=true
+~~~
+- Unit test: parallel methods/classes, chạy trong cùng JVM, không cần DB thật.
+- Integration test: dùng Testcontainers reuse mode, chia nhỏ theo module, chạy song song trên nhiều runner.
+- Không dùng chung DB staging: mỗi job có container DB riêng qua Testcontainers.
+
+### Pipeline stage tách biệt
+~~~text
+Stage 1 (parallel):  compile-module-A  compile-module-B  ...  (chỉ compile, ~2 phút)
+Stage 2 (parallel):  unit-test-A  unit-test-B  ...  (song song, ~3 phút)
+Stage 3 (serial):    integration-test-changed  (chỉ module thay đổi + downstream, ~4 phút)
+Stage 4:             build-image-changed  (chỉ module thay đổi, ~1 phút)
+Total: ~10 phút
+~~~
+- Dùng {{needs:}} trong GitHub Actions/GitLab CI để tạo DAG (Directed Acyclic Graph) thay vì stage tuần tự cứng.
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Build full monorepo | Đơn giản, luôn đúng | 25 phút, lãng phí |
+| Chỉ build changed + downstream | Nhanh, chính xác | Cần module graph, phức tạp khi refactor cross-module |
+| Testcontainers reuse | Giảm 30-50% thời gian integration test | Cần cleanup định kỳ, flaky nếu state leak |
+| Maven/Gradle cache | Nhanh khi dependency không đổi | Cache miss khi bump version |
+
+### Lỗi hay gặp
+1. **Cache key không có hash lock file**: dependency đổi mà cache vẫn hit, build sai. Sửa: key chứa hash {{pom.xml}} hoặc {{gradle.lockfile}}.
+2. **Quên downstream dependents**: thay đổi module core chỉ build core, serviceA bị lỗi runtime vì dùng bản cũ. Sửa: dùng {{-amd}} hoặc tính toán dependency graph.
+3. **Test song song dùng chung DB**: race condition, flaky. Sửa: Testcontainers mỗi job hoặc DB schema tách biệt.
+4. **Unit test và integration test lẫn lộn**: integration chậm kéo dài unit test. Sửa: tách profile/suite, chạy riêng.
+
+### Trả lời miệng 1 phút
+Monorepo 15 module, CI 25 phút muốn xuống dưới 10. Tôi làm ba việc. Một: cache Maven/Gradle đúng cách — key cache chứa hash pom.xml/gradle.lockfile, dùng BuildKit cache mount trong Docker, GitHub Actions cache cho runner. Hai: chỉ build module thay đổi — git diff lấy file đổi, map sang module, dùng Maven {{-am}} hoặc Gradle task graph build luôn downstream dependents. Ba: chạy test song song — unit test parallel methods 8 thread, integration test Testcontainers reuse mode giữ container DB giữa các test class, tách pipeline thành DAG: compile -> unit test (parallel) -> integration test (chỉ module ảnh hưởng) -> build image. Thực tế giảm từ 25 xuống 9 phút. Bẫy: cache miss khi bump version, quên downstream, Testcontainers leak state.
+
+### Ví dụ đời thực
+Triệu chứng: team payment monorepo 15 module (core, api, ledger, risk, notification...), CI GitHub Actions trung bình 25 phút (mvn clean verify toàn bộ). Mỗi PR chờ 25 phút, dev gộp nhiều commit thành PR lớn để đỡ chờ, feedback loop chậm.
+
+Điều tra: log CI cho thấy 18 phút nằm ở {{mvn test}} chạy tuần tự 15 module, trong đó integration test khởi tạo Postgres/Kafka container mới mỗi module (3 phút/module). Cache hit rate Maven chỉ 40% vì key cache dùng branch name thay vì hash pom.xml. Git diff giữa PR và main chỉ thay đổi 2 module (core, risk) nhưng CI build tất cả 15.
+
+Nguyên nhân gốc: không có incremental build, không có test parallel, cache key sai, không tận dụng module dependency graph.
+
+Cách xử lý: (1) Sửa cache key: maven-\${{ hashFiles('**/pom.xml') }}. (2) Script xác định module thay đổi: {{git diff --name-only origin/main...HEAD}} -> map module -> {{mvn -pl core,risk -amd test}}. (3) Surefire parallel {{<parallel>methods</parallel><threadCount>8</threadCount>}}. (4) Testcontainers reuse {{testcontainers.reuse.enable=true}}, chia integration test theo module chạy song song trên 3 runner. (5) Pipeline DAG: compile tất cả (2p) -> unit test song song (3p) -> integration test chỉ core+risk+downstream (3p) -> build image (1p).
+
+Kết quả đo được: CI trung bình 9 phút (p95 11 phút), cache hit rate 92%, dev PR nhỏ lại, feedback loop từ 25 phút xuống 9 phút. Chi phí runner tăng 20% do song song nhưng thời gian chờ giảm 65%.
+
+### Trả lời mẫu khi phỏng vấn
+Monorepo 15 module CI 25 phút xuống 10 phút: tôi cache Maven/Gradle bằng key chứa hash pom.xml/gradle.lockfile, dùng BuildKit cache mount. Chỉ build module thay đổi: git diff lấy file đổi, map sang module, Maven {{-amd}} build luôn downstream dependents. Chạy test song song: unit test parallel 8 thread, integration Testcontainers reuse mode, pipeline DAG compile->unit test parallel->integration test module ảnh hưởng->build image. Bẫy: cache miss khi bump version, quên downstream, Testcontainers leak state. Thực tế giảm 25 xuống 9 phút, cache hit 92%, chi phí runner tăng 20% nhưng feedback loop nhanh 65%.
+
+> Senior tip: Đừng tối ưu CI bằng cách bỏ test. Hãy đo: {{time mvn test -pl core -amd}} so với full build. Nếu integration test chậm, hãy tách contract test (Pact) chạy nhanh thay vì Testcontainers đầy đủ cho mọi module. Module dependency graph (Maven {{dependency:tree}} hoặc Gradle {{projects}}) là kim chỉ nam — nếu graph quá chằng chịt (cycle, god module), hãy refactor kiến trúc trước khi tối ưu CI.
+
+`,
+    follow: [
+      'Maven {{-am}} và Gradle {{--configuration}} khác nhau thế nào khi tìm downstream dependents?',
+      'Testcontainers reuse mode có rủi ro gì khi test ghi dữ liệu vào DB, và cách mitigate?',
+      'Monorepo 50 module, git diff trả về 20 module thay đổi — lúc nào nên fallback về full build?'
+    ],
+    tags: ['CI/CD', 'Maven', 'Gradle', 'Monorepo', 'Testcontainers', 'Cache', 'Parallel test']
+  },
+  {
+    id: 'devops-288',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Bạn cấu hình quy trình quét CVE và SBOM cho image container Spring Boot trong CI như thế nào? Kết hợp với SecurityContext (non-root, read-only rootfs, capabilities) để đảm bảo image an toàn khi chạy production.',
+    a: `**Tóm tắt:** CI pipeline quét image bằng Trivy/Grype ngay sau khi build, sinh SBOM CycloneDX, chặn CVE Critical/High có bản vá, fail build nếu vượt ngưỡng. Image chạy với SecurityContext: {{runAsNonRoot: true}}, {{runAsUser: 10001}}, {{readOnlyRootFilesystem: true}}, {{capabilities.drop: [\"ALL\"]}}, {{allowPrivilegeEscalation: false}}. Base image distroless/jlink tự rebuild hàng tuần qua Renovate/Dependabot. Kết hợp admission policy (Kyverno/OPA) chặn pod không tuân thủ.
+
+### Hiểu nhanh
+Image container giống một chiếc xe: quét CVE là kiểm tra phanh, lốp, động cơ trước khi lên đường (CI); SBOM là sổ bảo dưỡng ghi rõ từng linh kiện (dependency) để khi có recall (CVE mới) biết xe nào bị ảnh hưởng. SecurityContext là quy tắc giao thông: non-root = không lái xe tải, read-only = không sửa xe khi đang chạy, drop capabilities = tháo bỏ các nút bấm nguy hiểm.
+
+### Thuật ngữ
+- **Trivy/Grype**: công cụ quét lỗ hổng container image (OS package, language dependency, config).
+- **SBOM (Software Bill of Materials)**: danh sách mọi thành phần trong image, định dạng CycloneDX/SPDX.
+- **CVE (Common Vulnerabilities and Exposures)**: danh sách lỗ hổng bảo mật công khai.
+- **SecurityContext**: cấu hình Kubernetes kiểm soát quyền pod/container (user, fsGroup, capabilities).
+- **runAsNonRoot/runAsUser**: bắt container chạy bằng user không phải root (UID số).
+- **readOnlyRootFilesystem**: filesystem container chỉ đọc, không ghi được (trừ volume mount).
+- **capabilities.drop: [\"ALL\"]**: bỏ tất cả Linux capabilities (NET_RAW, SYS_ADMIN...), chỉ cấp lại nếu cần.
+- **allowPrivilegeEscalation: false**: cấm container lấy quyền cao hơn (sudo, setuid).
+- **Admission policy (Kyverno/OPA Gatekeeper)**: chặn pod không tuân thủ policy tại API server.
+- **Distroless**: base image chỉ có runtime, không shell, không package manager, giảm attack surface.
+
+### Quét CVE trong CI pipeline
+~~~yaml
+# GitHub Actions ví dụ
+- name: Build image
+  run: docker build -t app:\${{ github.sha }} .
+
+- name: Run Trivy scanner
+  uses: aquasecurity/trivy-action@master
+  with:
+    image-ref: 'app:\${{ github.sha }}'
+    format: 'sarif'
+    output: 'trivy-results.sarif'
+    severity: 'CRITICAL,HIGH'
+    exit-code: '1'           # fail build nếu có CVE CRITICAL/HIGH có bản vá
+    ignore-unfixed: true     # bỏ qua CVE chưa có bản vá
+
+- name: Generate SBOM
+  run: |
+    trivy image --format cyclonedx --output sbom.xml app:\${{ github.sha }}
+    # hoặc: syft app:\${{ github.sha }} -o cyclonedx-json=sbom.json
+
+- name: Upload SBOM
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: trivy-results.sarif
+    category: container-image
+~~~
+- Quét cả OS package (Debian/Alpine) và Java dependency (jar trong image).
+- {{ignore-unfixed: true}} tránh chặn build vì CVE chưa có patch (chỉ cảnh báo).
+- SBOM upload lên GitHub Dependency Graph hoặc artifact registry để audit sau này.
+
+### SecurityContext cho Spring Boot pod
+~~~yaml
+apiVersion: v1
+kind: Pod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: app
+    image: app:v1.2.3@sha256:abc123...
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [\"ALL\"]
+      # Nếu app cần bind port < 1024 (không khuyến khích), thêm:
+      # capabilities:
+      #   drop: [\"ALL\"]
+      #   add: [\"NET_BIND_SERVICE\"]
+    volumeMounts:
+    - name: tmp
+      mountPath: /tmp
+    - name: cache
+      mountPath: /app/cache
+  volumes:
+  - name: tmp
+    emptyDir: {}
+  - name: cache
+    emptyDir: {}
+~~~
+- {{runAsUser: 10001}} khớp với Dockerfile {{USER 10001}}.
+- {{readOnlyRootFilesystem: true}} yêu cầu mount {{emptyDir}} cho {{/tmp}}, {{/app/cache}} (Spring Boot ghi log, cache tại đây).
+- {{seccompProfile: RuntimeDefault}} bật seccomp filter mặc định chặn syscall nguy hiểm.
+
+### Base image distroless/jlink + tự động rebuild
+~~~dockerfile
+# syntax=docker/dockerfile:1
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /src
+COPY .mvn .mvn
+COPY mvnw pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -B dependency:go-offline
+COPY src src
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -B package -DskipTests
+RUN java -Djarmode=tools -jar target/*.jar extract --layers --destination /out
+
+# jlink custom runtime (nhỏ hơn distroless)
+FROM eclipse-temurin:21-jdk AS jre-build
+RUN $JAVA_HOME/bin/jlink \
+  --add-modules java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.instrument,java.security.jgss,java.rmi,java.net.http,jdk.unsupported,jdk.crypto.ec,jdk.management \
+  --strip-debug --no-header-files --no-man-pages --compress=2 \
+  --output /opt/jre
+
+FROM gcr.io/distroless/java21-debian12:nonroot
+COPY --from=jre-build /opt/jre /opt/jre
+COPY --from=build /out/dependencies/ ./
+COPY --from=build /out/spring-boot-loader/ ./
+COPY --from=build /out/snapshot-dependencies/ ./
+COPY --from=build /out/application/ ./
+ENV JAVA_HOME=/opt/jre
+ENTRYPOINT [\"/opt/jre/bin/java\", \"-XX:MaxRAMPercentage=75\", \"org.springframework.boot.loader.launch.JarLauncher\"]
+~~~
+- jlink tạo runtime chỉ gồm module cần thiết (~60-80MB), nhỏ hơn distroless (~200MB).
+- Module {{jdk.crypto.ec}}, {{jdk.management}} thường bị quên -> lỗi runtime TLS/JMX.
+
+### Admission policy (Kyverno) bắt buộc SecurityContext
+~~~yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-security-context
+spec:
+  validationFailureAction: Enforce
+  rules:
+  - name: non-root
+    match:
+      any:
+      - resources:
+          kinds: [Pod]
+    validate:
+      message: \"Pod must run as non-root\"
+      pattern:
+        spec:
+          securityContext:
+            runAsNonRoot: true
+  - name: read-only-rootfs
+    match:
+      any:
+      - resources:
+          kinds: [Pod]
+    validate:
+      message: \"Container must have readOnlyRootFilesystem\"
+      pattern:
+        spec:
+          containers:
+          - securityContext:
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: [\"ALL\"]
+~~~
+- Policy {{Enforce}} chặn pod không tuân thủ tại admit time.
+- Có thể dùng {{audit}} trước để kiểm tra workload hiện tại.
+
+### Tự động rebuild base image (Renovate/Dependabot)
+~~~yaml
+# renovate.json
+{
+  "extends": ["config:base"],
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "matchPackagePatterns": ["gcr.io/distroless/*", "eclipse-temurin*"],
+      "schedule": ["every weekend"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    }
+  ]
+}
+~~~
+- Renovate tạo PR cập nhật base image digest hàng tuần, CI chạy lại quét CVE, smoke test, tự merge nếu pass.
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Distroless | Không shell, ít CVE OS, base Google | Không debug được (không sh, jcmd), cần Actuator/ephemeral container |
+| jlink custom runtime | Nhỏ nhất (~60MB), kiểm soát module chính xác | Phức tạp, dễ thiếu module dynamic (jdk.crypto.ec), build lâu hơn |
+| Alpine | Nhỏ (~5MB base) | musl libc khác glibc, vỡ native lib, DNS khác hành vi |
+| Trivy fail build | Chặn CVE sớm | False positive, chặn release gấp (cần escape hatch) |
+
+### Lỗi hay gặp
+1. **readOnlyRootFilesystem mà quên mount /tmp**: Spring Boot ghi log, cache, JSP compile vào /tmp -> crash. Sửa: mount emptyDir vào /tmp.
+2. **drop ALL capabilities mà app cần NET_BIND_SERVICE** (bind port 443/80): container start fail. Sửa: dùng port > 1024 hoặc thêm capability NET_BIND_SERVICE.
+3. **Quét CVE chỉ OS package, bỏ qua jar dependency**: Log4Shell lọt lưới. Sửa: Trivy {{--scanners vuln,secret,config}} hoặc Grype quét cả language package.
+4. **jlink thiếu module**: {{NoClassDefFoundError: jdk.crypto.ec}} hoặc JMX không chạy. Sửa: thêm {{jdk.crypto.ec}}, {{jdk.management}}, {{jdk.unsupported}} vào {{--add-modules}}.
+
+### Trả lời miệng 1 phút
+CI quét image: Trivy sau build, fail nếu CVE Critical/High có bản vá, sinh SBOM CycloneDX upload Dependency Graph. SecurityContext: runAsNonRoot:10001, readOnlyRootFilesystem:true, drop ALL capabilities, allowPrivilegeEscalation:false, mount emptyDir cho /tmp. Base image: jlink custom runtime (~70MB) hoặc distroless nonroot, Renovate rebuild hàng tuần cập nhật digest. Admission policy Kyverno enforce non-root, read-only, drop capabilities tại API server. Trade-off: distroless/jlink không có shell debug -> dùng Actuator /actuator/threaddump, heapdump và kubectl debug ephemeral container. Lỗi thường gặp: quên mount /tmp, jlink thiếu jdk.crypto.ec, quét bỏ jar dependency.
+
+### Ví dụ đời thực
+Triệu chứng: auditor yêu cầu chứng minh image production không có CVE Critical, chạy non-root, filesystem read-only. Team hiện tại dùng image eclipse-temurin:21-jre (~300MB), chạy root, không quét CVE trong CI, deploy thủ công.
+
+Điều tra: Trivy quét image production tìm thấy 23 CVE High (cả OS package và jar: snakeyaml, jackson-databind). Pod spec không có securityContext -> chạy root UID 0. Filesystem writable -> attacker có thể ghi backdoor. Không có SBOM -> không truy vết dependency.
+
+Nguyên nhân gốc: thiếu security gate trong CI, thiếu SecurityContext mặc định, base image quá lớn và cũ.
+
+Cách xử lý: (1) CI thêm Trivy step fail build trên CVE Critical/High có fix, sinh SBOM. (2) Dockerfile chuyển sang jlink custom runtime (~70MB) hoặc distroless nonroot. (3) Helm chart mặc định securityContext non-root, readOnlyRootFilesystem, drop ALL. (4) Kyverno policy enforce tại namespace production. (5) Renovate schedule rebuild base image hàng tuần.
+
+Kết quả đo được: Image size 300MB -> 75MB. CVE Critical/High: 23 -> 0 (OS), 3 jar CVE đã nâng version. Auditor pass trong 10 phút nhờ SBOM. Deploy tự động, không cần duyệt thủ công security context.
+
+### Trả lời mẫu khi phỏng vấn
+CI quét CVE bằng Trivy sau build, fail trên Critical/High có bản vá, sinh SBOM CycloneDX. SecurityContext bắt buộc: runAsNonRoot UID 10001, readOnlyRootFilesystem, drop ALL capabilities, allowPrivilegeEscalation false, mount emptyDir cho /tmp. Base image dùng jlink custom runtime (~70MB) hoặc distroless nonroot, Renovate rebuild hàng tuần. Kyverno admission policy enforce non-root, read-only, drop capabilities tại API server. Trade-off: không shell debug -> Actuator endpoint + ephemeral container. Lỗi hay gặp: quên mount /tmp, jlink thiếu jdk.crypto.ec, quét bỏ jar dependency.
+
+> Senior tip: Đừng chỉ quét CVE ở CI. Hãy có quy trình \"CVE mới ra -> 24h rebuild tất cả image base -> deploy staging -> smoke test -> promote prod\". Renovate/Dependabot tự động tạo PR cập nhật base image digest hàng tuần, CI quét lại, pass thì auto-merge. SBOM lưu ở artifact registry (Harbor/GHCR) giúp auditor truy vết Log4Shell trong 5 phút thay vì 2 ngày. Image jlink nhỏ hơn distroless nhưng phức tạp — team mới nên bắt đầu distroless nonroot, sau đó mới tối ưu jlink.
+
+`,
+    follow: [
+      'jlink custom runtime thiếu module nào thường gây lỗi TLS/JMX, và cách detect sớm trong CI?',
+      'Kyverno policy enforce chặn pod production lúc 3 giờ sáng do dev quên securityContext — cách xử lý không gây downtime?',
+      'Distroless nonroot không có shell, không có jcmd: lấy thread dump và heap dump thế nào khi prod sự cố?'
+    ],
+    tags: ['Container Security', 'Trivy', 'SBOM', 'SecurityContext', 'Distroless', 'jlink', 'Kyverno', 'CVE']
+  },
+  {
+    id: 'devops-289',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Bạn thiết kế hệ thống alert và error budget policy dựa trên SLO burn-rate cho 20 microservice, trong đó có service ít traffic (RPS < 10). Làm sao để alert kịp thời sự cố thật, không gây mệt mỏi on-call, và có rollback tự động khi burn rate vượt ngưỡng?',
+    a: `**Tóm tắt:** Xác định SLI/SLO cho từng service (availability, latency p99, business success rate), tính error budget 30 ngày cuộn. Alert multi-window burn-rate: page khi burn rate ≥ 14.4 (1h + 5m) hoặc ≥ 6 (6h + 30m); ticket khi burn rate ≥ 1 (3d + 6h). Service ít traffic dùng synthetic probe hoặc gom nhóm theo domain. Rollback tự động qua Argo Rollouts analysis: burn rate vượt ngưỡng -> abort rollout -> rollback. Error budget policy ký với product: budget cạn -> đóng băng feature.
+
+### Hiểu nhanh
+SLO giống ngân sách chi tiêu: error budget 0.1% (SLO 99.9%) = 43 phút downtime/tháng. Burn rate = tốc độ đốt ngân sách: burn rate 14.4 nghĩa là đang đốt 14.4x nhanh hơn cho phép, ngân sách cạn sau 50 giờ. Multi-window (1h+5m, 6h+30m) vừa bắt nhanh sự cố dữ dội, vừa tự tắt khi sự cố nhỏ tự hết. Service ít traffic (RPS < 10) không đủ mẫu thống kê -> dùng synthetic probe (blackbox exporter) gọi API thật mỗi 30s, hoặc gom error budget theo domain (payment, ledger...). Rollback tự động: Argo Rollouts analysis query Prometheus burn rate, fail thì abort rollout.
+
+### Thuật ngữ
+- **SLI (Service Level Indicator)**: chỉ số đo lường (availability = non-5xx/total, latency p99 < 300ms, business success rate).
+- **SLO (Service Level Objective)**: mục tiêu SLI (99.9% availability trong 30 ngày).
+- **Error budget**: 1 - SLO = 0.1% = ngân sách lỗi được phép trong cửa sổ 30 ngày.
+- **Burn rate**: tỷ lệ lỗi hiện tại / (1 - SLO). Error rate 1.44% với SLO 99.9% -> burn rate 14.4.
+- **Multi-window multi-burn-rate**: alert với 2 cửa sổ (ngắn + dài) cho từng mức burn rate, theo SRE Workbook.
+- **Synthetic probe**: blackbox exporter gọi API thật theo lịch, tạo traffic giả để đo SLI khi traffic thật thấp.
+- **Argo Rollouts analysis**: bước trong rollout truy vấn metric (Prometheus) để tự quyết định continue/abort.
+- **Error budget policy**: hợp đồng giữa SRE và product: budget cạn -> freeze feature, ưu tiên reliability.
+
+### Xác định SLI/SLO cho 20 service
+| Domain | Service | SLI | SLO (30d) | Error budget |
+|---|---|---|---|---|
+| Payment | transfer, topup | Availability (non-5xx), Latency p99<300ms | 99.95% | 21 phút |
+| Payment | refund, query | Availability, Latency p99<500ms | 99.9% | 43 phút |
+| Ledger | posting, balance | Availability, Business success rate | 99.99% | 4 phút |
+| CoreBank | inquiry, statement | Availability, Latency p99<1s | 99.9% | 43 phút |
+| Internal | batch, report | Job success rate, Duration | 99% | 7.2 giờ |
+
+- Service critical (ledger posting) SLO cao hơn (99.99%), service nội bộ batch SLO thấp hơn (99%).
+- Latency SLI: p99 < ngưỡng, tính trên request thành công (non-5xx).
+
+### Multi-window burn-rate alert (PrometheusRule)
+~~~yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: slo-burn-rate
+spec:
+  groups:
+  - name: slo-burn-rate
+    rules:
+    # Page: burn rate 14.4x (2% error budget/h) - 1h window + 5m window
+    - alert: SLOBurnRateHigh
+      expr: |
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[1h])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[1h])) by (job, service))
+          /
+          (1 - 0.999)  > 14.4
+        )
+        and
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[5m])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[5m])) by (job, service))
+          /
+          (1 - 0.999)  > 14.4
+        )
+      for: 2m
+      labels: { severity: \"page\", team: \"payment\" }
+      annotations:
+        summary: \"SLO burn rate 14.4x (1h+5m) - {{ $labels.service }}\"
+    # Page: burn rate 6x - 6h window + 30m window
+    - alert: SLOBurnRateMedium
+      expr: |
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[6h])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[6h])) by (job, service))
+          / (1 - 0.999) > 6
+        )
+        and
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[30m])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[30m])) by (job, service))
+          / (1 - 0.999) > 6
+        )
+      for: 15m
+      labels: { severity: \"page\", team: \"payment\" }
+      annotations:
+        summary: \"SLO burn rate 6x (6h+30m) - {{ $labels.service }}\"
+    # Ticket: burn rate 1x - 3d window + 6h window
+    - alert: SLOBurnRateLow
+      expr: |
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[3d])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[3d])) by (job, service))
+          / (1 - 0.999) > 1
+        )
+        and
+        (
+          (sum(rate(http_requests_total{job=~\"payment-.*\",code=~\"5..\"}[6h])) by (job, service)
+           / sum(rate(http_requests_total{job=~\"payment-.*\"}[6h])) by (job, service))
+          / (1 - 0.999) > 1
+        )
+      for: 1h
+      labels: { severity: \"ticket\", team: \"payment\" }
+      annotations:
+        summary: \"SLO burn rate 1x (3d+6h) - {{ $labels.service }}\"
+~~~
+- Cửa sổ dài (1h, 6h, 3d) đo burn rate ổn định; cửa sổ ngắn (5m, 30m, 6h) phát hiện nhanh và tự resolve khi spike nhỏ tự hết.
+- {{for: 2m/15m/1h}} tránh alert chập chờn.
+
+### Service ít traffic (RPS < 10): synthetic probe
+~~~yaml
+# Prometheus blackbox exporter config
+modules:
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      valid_status_codes: [200]
+      method: GET
+      headers:
+        Authorization: \"Bearer {{ .synthetic_token }}\"
+
+# ServiceMonitor cho synthetic probe
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: synthetic-payment-transfer
+spec:
+  endpoints:
+  - port: http
+    path: /probe
+    params:
+      target: [\"https://api.bank.vn/api/transfer/health\"]
+      module: [\"http_2xx\"]
+  selector:
+    matchLabels:
+      app: blackbox-exporter
+~~~
+- Synthetic probe gọi endpoint health/check thật mỗi 30s, tạo traffic giả đo availability/latency.
+- Dùng cho service internal, batch, hoặc service mới chưa có traffic.
+- Gộp error budget theo domain: total error budget domain = tổng budget các service trong domain.
+
+### Rollback tự động qua Argo Rollouts Analysis
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payment-transfer
+spec:
+  replicas: 6
+  strategy:
+    canary:
+      canaryMetadata:
+        labels:
+          rollout: canary
+      stableMetadata:
+        labels:
+          rollout: stable
+      steps:
+      - setWeight: 10
+      - analysis:
+          templates:
+          - templateName: slo-burn-rate-check
+      - setWeight: 30
+      - analysis:
+          templates:
+          - templateName: slo-burn-rate-check
+      - setWeight: 50
+      - analysis:
+          templates:
+          - templateName: slo-burn-rate-check
+      - setWeight: 100
+  analysis:
+    templates:
+    - name: slo-burn-rate-check
+      args:
+      - name: service-name
+        value: payment-transfer
+      metrics:
+      - name: burn-rate-1h-5m
+        interval: 1m
+        count: 5
+        successCondition: result[0] < 14.4
+        failureLimit: 1
+        provider:
+          prometheus:
+            address: http://prometheus.monitoring:9090
+            query: |
+              (sum(rate(http_requests_total{job=\"payment-transfer\",code=~\"5..\"}[1h])) by (job)
+               / sum(rate(http_requests_total{job=\"payment-transfer\"}[1h])) by (job))
+               / (1 - 0.999)
+      - name: burn-rate-6h-30m
+        interval: 2m
+        count: 3
+        successCondition: result[0] < 6
+        failureLimit: 1
+        provider:
+          prometheus:
+            address: http://prometheus.monitoring:9090
+            query: |
+              (sum(rate(http_requests_total{job=\"payment-transfer\",code=~\"5..\"}[6h])) by (job)
+               / sum(rate(http_requests_total{job=\"payment-transfer\"}[6h])) by (job))
+               / (1 - 0.999)
+~~~
+- Mỗi step canary (10%, 30%, 50%) chạy analysis 5 phút (5 lần query 1 phút).
+- Nếu burn rate vượt ngưỡng -> analysis fail -> rollout abort -> tự động rollback về stable.
+- {{failureLimit: 1}} cho phép 1 lần fail (spike) trước khi abort.
+
+### Error Budget Policy (hợp đồng SRE - Product)
+~~~text
+ERROR BUDGET POLICY - Payment Domain
+1. SLO: 99.9% availability, latency p99 < 300ms (30 ngày cuộn)
+2. Error budget: 0.1% = 43 phút/tháng
+3. Burn rate alert:
+   - Page (pagerduty): ≥ 14.4x (1h+5m) hoặc ≥ 6x (6h+30m)
+   - Ticket (Jira): ≥ 1x (3d+6h)
+4. Budget consumption:
+   - 0-50%: bình thường, release tự do
+   - 50-90%: cảnh báo, giảm tốc độ release, ưu tiên fix reliability
+   - 90-100%: FREEZE feature release, chỉ cho phép hotfix reliability
+   - 100% (cạn): rolling freeze, incident review bắt buộc, product owner sign-off để release tiếp
+5. Rollback tự động: Argo Rollouts analysis fail -> abort rollout -> rollback stable
+6. Postmortem: mọi sự cố page phải có postmortem blameless trong 5 ngày làm việc
+7. Review: policy review quý với SRE lead, Product lead, Engineering manager
+~~~
+- Policy ký bởi SRE lead và Product lead, công khai cho team.
+- Freeze feature biến tranh luận \"release hay fix bug\" thành quyết định dựa trên số liệu.
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Alert theo CPU/memory | Đơn giản | Không phản ánh trải nghiệm user, nhiếu cao |
+| Alert theo SLO burn-rate | Gắn với user impact, ít false positive | Cần SLI/SLO rõ ràng, phức tạp setup |
+| Synthetic probe | Đổ SLI cho service ít traffic | Chi phí probe, không đo được business logic phức tạp |
+| Rollback tự động | Nhanh, không cần on-call can thiệp | Cần metric tin cậy, false positive rollback sai |
+| Error budget freeze | Bảo vệ reliability, aligning SRE/Product | Product có thể chống lại, cần văn hóa data-driven |
+
+### Lỗi hay gặp
+1. **SLI chỉ dùng HTTP 5xx, bỏ qua business error (mã lỗi nghiệp vụ 200 nhưng failed)**: user thấy lỗi nhưng SLI xanh. Sửa: SLI = (non-5xx AND business success) / total.
+2. **Synthetic probe gọi /health thay vì API thật**: /health luôn 200, không phát hiện DB chậm. Sửa: probe gọi API nghiệp vụ đọc (getBalance, getStatement).
+3. **Burn rate alert không có multi-window**: spike 5 phút gây page, tự hết -> on-call mệt mỏi. Sửa: luôn dùng multi-window (ngắn+dài).
+4. **Rollback tự động nhưng metric query sai**: rollback khi không cần. Sửa: test analysis template trên staging trước, dùng failureLimit > 0.
+5. **Error budget policy không ký với product**: freeze bị product override. Sửa: policy ký, review quý, escalate đến CTO nếu conflict.
+
+### Trả lời miệng 1 phút
+20 microservice, SLO burn-rate alert: SLI = availability (non-5xx + business success), latency p99, business success rate. SLO 99.9-99.99% tùy criticality. Multi-window burn-rate: page ≥14.4x (1h+5m) hoặc ≥6x (6h+30m), ticket ≥1x (3d+6h). Service ít traffic (RPS<10): synthetic probe blackbox exporter gọi API thật mỗi 30s, hoặc gom budget theo domain. Rollback tự động: Argo Rollouts analysis mỗi step canary query Prometheus burn-rate, fail thì abort rollback stable. Error budget policy ký SRE-Product: budget 0-50% release tự do, 50-90% slow down, 90-100% freeze feature, 100% hard freeze. Postmortem blameless 5 ngày. Bẫy: SLI thiếu business error, synthetic probe gọi /health, alert không multi-window, rollback query sai, policy không enforce.
+
+### Ví dụ đời thực
+Triệu chứng: team on-call nhận 40 page/tuần (CPU>80%, heap>85%), 90% tự hết, sự cố thật khách báo trước. Không có SLO/error budget, không biết ngưỡng nào đáng page. Deployment canary không có rollback tự động, on-call phải bấm tay.
+
+Điều tra: Không có SLI/SLO định nghĩa. Alert dựa trên metric nền tảng (CPU, heap) thay vì SLI user-facing. Canary deploy Argo Rollouts không có analysis step. Product push feature liên tục, không quan tâm reliability.
+
+Nguyên nhân gốc: thiếu SLO/error budget framework, alert nhiếu, deployment không an toàn, thiếu alignment SRE-Product.
+
+Cách xử lý: (1) Workshop định nghĩa SLI/SLO cho 20 service theo domain. (2) PrometheusRule multi-window burn-rate alert (page/ticket). (3) Synthetic probe cho 5 service internal RPS<10. (4) Argo Rollouts analysis template burn-rate cho mọi canary. (5) Error budget policy ký SRE lead + Product lead: freeze feature khi budget >90%. (6) Dashboard error budget consumption real-time.
+
+Kết quả đo được: Page giảm 40/tuần -> 3-4/tuần, 95% page dẫn tới hành động. MTTD từ 20 phút (khách báo) -> 3 phút (burn rate alert). Rollback tự động chặn 3 canary xấu trong tháng đầu. Feature release giảm 20% nhưng change failure rate từ 15% -> 3%. Product accept freeze vì có số liệu.
+
+### Trả lời mẫu khi phỏng vấn
+20 service SLO burn-rate: SLI availability+latency+business success, SLO 99.9-99.99%. Multi-window alert: page burn-rate ≥14.4x (1h+5m) hoặc ≥6x (6h+30m), ticket ≥1x (3d+6h). Service ít traffic: synthetic probe gọi API thật, hoặc gom budget domain. Rollback tự động: Argo Rollouts analysis mỗi canary step query burn-rate, fail thì abort rollback. Error budget policy ký SRE-Product: 0-50% release tự do, 50-90% slow, 90-100% freeze feature, 100% hard freeze. Bẫy: SLI thiếu business error, synthetic probe gọi /health, alert không multi-window, rollback query sai. Thực tế page 40->4/tuần, MTTD 20p->3p, change failure 15%->3%.
+
+> Senior tip: Đừng đặt SLO 99.99% cho mọi service — cost of reliability tăng cấp số. Hãy tiered SLO: ledger 99.99%, payment 99.95%, internal batch 99%. Synthetic probe phải gọi API nghiệp vụ (getBalance) không phải /health. Error budget policy phải ký với product lead, không phải SRE tự định; khi budget cạn, product owner phải sign-off để release tiếp — đó là lúc reliability trở thành first-class citizen.
+
+`,
+    follow: [
+      'Synthetic probe cho service ghi dữ liệu (POST transfer) thiết kế thế nào để không tạo giao dịch giả?',
+      'Argo Rollouts analysis burn-rate query trả về NaN khi service mới deploy chưa có metric 6h — xử lý sao?',
+      'Product refuse sign-off khi budget cạn, ép release feature — escalation path của bạn là gì?'
+    ],
+    tags: ['SRE', 'SLO', 'SLI', 'Error Budget', 'Burn Rate', 'Argo Rollouts', 'Synthetic Monitoring', 'Alerting', 'Prometheus']
+  },
 );
