@@ -836,7 +836,9 @@
     const rows = open.slice(0, 5);
     if (!rows.length) rows.push.apply(rows, all.slice(-3));
     const done = all.length - open.length;
-    return { rows, head: tr('hAssess', { n, total, company: plan.companyName || App.t('assess.card.general') }), chips: [],
+    // company shown = the one picked in 'Kế hoạch phỏng vấn' (interviewPlan) when set and still ahead; the assess plan keeps the company of the test it was built from
+    const g = goal(), pick = g && g.days >= 0 && g.plan.company ? String(g.plan.company) : '';
+    return { rows, head: tr('hAssess', { n, total, company: pick || plan.companyName || App.t('assess.card.general') }), chips: [],
       week: { done, total: all.length },
       more: { href: '#/assess', label: open.length > rows.length ? tr('moreInWeek', { n: open.length - rows.length }) + ' · ' + tr('openWeek') : tr('openWeek') } };
   }
