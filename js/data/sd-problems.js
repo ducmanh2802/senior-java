@@ -19820,6 +19820,263 @@ Khách đi ăn ở quán coffee, merchant in QR tĩnh trên bàn. Khách quét Q
     'Bạn mở rộng hỗ trợ thanh toán QR giữa Việt Nam và các nước lân cận (cross-border) ra sao?'
   ],
   related: ['payment-001', 'fintech-001', 'bank-005']
+},
+{
+  id: 'sd-124',
+  title: 'Chấm điểm tín dụng khoản vay tiêu dùng: dữ liệu, quy tắc + model, giải thích, kiểm toán, phản hồi dưới 5 giây',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống chấm điểm tín dụng cho khoản vay tiêu dùng không cần bảo đảm của một công ty tài chính hiện đại. Quy trình: khách gửi đơn vay qua app, hệ thống thu thập dữ liệu (lịch sử vay, thu nhập, hành vi dùng thẻ, dữ liệu thay thế như điện thoại, tiện ích công cộng), chạy quy tắc nghiệp vụ và model ML để ra điểm tín dụng, phê duyệt hoặc từ chối, và phải giải thích lý do cho khách và nhân viên rủi ro. Hệ thống phải phản hồi dưới 5 giây, lưu vết kiểm toán đầy đủ mọi quyết định, và có vòng phản hồi để cập nhật model khi có dữ liệu hàng chốt. Quy mô: 100.000 đơn vay/ngày, peak 500 đơn/giây, lưu lịch sử 7 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: nhận đơn vay, thu thập dữ liệu khách, chạy quy tắc hard (tuổi, thu nhập tối thiểu, danh sách đen), chạy model ML tính điểm tín dụng, ra quyết định phê duyệt/từ chối/đề nghị thủ công, giải thích lý do, lưu kiểm toán. Non-functional: phản hồi dưới 5 giây từ khi nhận đơn đến khi trả kết quả, độ chính xác model (AUC, Gini), tính công bằng (không phân biệt theo nhóm dân số), lưu vết 7 năm, availability 99.9%. Hỏi: nguồn dữ liệu nào có sẵn, model được train lại bao lâu, ngưỡng điểm nào phê duyệt tự động. Out-of-scope: vay nhà ở, thẻ tín dụng, mô hình rủi ro thuần toán.` },
+    { name: 'Estimation', minutes: 5, guide: `100.000 đơn/ngày = 1.16 đơn/giây trung bình, peak 500 đơn/giây. Mỗi đơn cần tính khoảng 200-500 đặc trưng (feature), lấy từ kho đặc trưng (feature store) và dữ liệu thực-time. Model inference lấy dưới 100 mili giây. Lưu vết kiểm toán: mỗi quyết định ~1 KB, 100.000 x 365 x 7 x 1 KB ~ 255 GB. Kết luận: tải ghi không cao nhưng latency chặt, cần cache đặc trưng và model serving tối ưu.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loan/apply {customer_id, amount, term, purpose} -> application_id, decision, score, reason_codes; GET /loan/{id}/decision xem quyết định và lý do; GET /loan/{id}/audit xem vết kiểm toán; POST /loan/feedback {application_id, repaid, default_date} gửi dữ liệu chốt để retrain. Bảng: application (id, customer_id, amount, term, decision, score, model_version, rule_version, decided_at), feature_snapshot (application_id, feature_name, feature_value, source), decision_audit (id, application_id, actor, action, old_status, new_status, changed_at), model_version (version, status, auc, gini, deployed_at), repayment (application_id, paid_amount, paid_date, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ luồng: Khách app -> API Gateway -> Application Service thu thập dữ liệu -> Rule Engine (hard rules trước) -> Model Service tính điểm -> Decision Service kết hợp quy tắc và điểm để ra quyết định -> Notification Service thông báo khách. Dữ liệu đặc trưng lấy từ Feature Store (cache) và Data Warehouse (lịch sử). Mọi quyết định ghi vào Decision Audit trước khi trả khách. Vẽ ~~~seq cho luồng đơn vay từ nhận đến trả kết quả. Tách biệt Rule Engine, Model Service và Decision Audit để quyết định có vết rõ ràng.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) tại sao quy tắc hard phải chạy trước model ML (loại đơn không đủ điều kiện sớm, giảm tải model và tránh quyết định sai); (2) đặc trưng nào dùng (lịch sử vay, thu nhập, hành vi thẻ, dữ liệu thay thế) và cách lưu đặc trưng chốt vào feature_snapshot để kiểm toán sau; (3) model ML dùng loại gì (gradient boosting) và tại sao (dễ giải thích hơn neural network), cách retrain khi có dữ liệu hàng chốt mới; (4) giải thích lý do: SHAP values, feature importance, reason codes mã hóa thành tiếng Việt dễ hiểu; (5) kiểm toán: immutable log, không cho sửa quyết định đã ghi, mỗi thay đổi trạng thái tạo bản audit mới; (6) latency dưới 5 giây: cache đặc trưng, model serving tối ưu, fallback quy tắc nếu model lỗi; (7) công bằng: kiểm tra điểm theo nhóm dân số, điều chỉnh ngưỡng nếu có sai lệch.` }
+  ],
+  rubric: [
+    'Quy tắc hard chạy trước model ML, loại đơn không đủ điều kiện sớm',
+    'Lưu đặc trưng chốt vào feature_snapshot cho mỗi đơn để kiểm toán sau này',
+    'Model ML tính điểm tín dụng (gradient boosting), retrain khi có dữ liệu hàng chốt mới',
+    'Giải thích lý do bằng SHAP values, feature importance, reason codes bằng tiếng Việt',
+    'Vết kiểm toán immutable: mỗi quyết định và thay đổi trạng thái ghi vào decision_audit, không sửa bản ghi cũ',
+    'Phản hồi dưới 5 giây: cache đặc trưng, model serving tối ưu, fallback quy tắc nếu model lỗi',
+    'Kiểm công bằng: theo nhóm dân số, điều chỉnh ngưỡng nếu có sai lệch',
+    'Dữ liệu hàng chốt (repayment) đóng vòng phản hồi để cập nhật model',
+    'Phân vùng lưu trữ theo tháng, archiving dữ liệu cũ sau 7 năm',
+    'Giám sát: latency p99, AUC/Gini model, tỷ lệ phê duyệt, tỷ lệ từ chối sai, vết kiểm toán đầy đủ'
+  ],
+  reference: `**Tóm tắt:** Hệ thống chấm điểm tín dụng khoản vay tiêu dùng kết hợp **quy tắc hard trước model ML**, lưu **đặc trưng chốt cho mỗi đơn** để kiểm toán, giải thích bằng **SHAP và reason codes**, và đóng **vòng phản hồi** từ dữ liệu hàng chốt để retrain model. Luồng phản hồi dưới 5 giây nhờ cache đặc trưng và model serving tối ưu. Mọi quyết định ghi vào vết kiểm toán không thể sửa (immutable), phân vùng theo tháng, lưu 7 năm.
+
+### 1. Yêu cầu và quy mô
+- Khách gửi đơn vay qua app, hệ thống trả kết quả dưới 5 giây
+- Quy tắc hard: tuổi, thu nhập tối thiểu, danh sách đen, nợ xấu ở các cơ sở tín dụng
+- Model ML: tính điểm tín dụng từ 200-500 đặc trưng (lịch sử vay, thu nhập, hành vi thẻ, dữ liệu thay thế)
+- Giải thích lý do: SHAP values, feature importance, reason codes tiếng Việt
+- Kiểm toán: immutable log mọi quyết định, lưu 7 năm, phân vùng theo tháng
+- Vòng phản hồi: dữ liệu hàng chốt (trả đúng ngày, nợ xấu) dùng để retrain model
+- Quy mô: 100.000 đơn/ngày, peak 500 đơn/giây
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Đơn vay/ngày | cho sẵn | 100.000 |
+| Đơn vay/giây trung bình | 100.000 / 86.400 | ~1,16 |
+| Đơn vay/giây peak | cho sẵn | 500 |
+| Đặc trưng tính cho mỗi đơn | ước tính | 200-500 |
+| Dung lượng vết kiểm toán 7 năm | 100.000 x 365 x 7 x 1 KB | ~255 GB |
+
+Kết luận: tải ghi trung bình nhưng latency chặt (5 giây), cần cache đặc trưng và model serving tối ưu.
+
+### 3. Luồng chấm điểm tín dụng
+1. Khách gửi đơn vay (số tiền, kỳ hạn, mục đích) qua app
+2. Application Service thu thập dữ liệu khách từ nhiều nguồn
+3. Rule Engine chạy quy tắc hard: nếu không đủ điều kiện (tuổi, thu nhập, danh sách đen) -> từ chối sớm, không chạy model
+4. Nếu qua quy tắc hard, Model Service tính điểm tín dụng từ đặc trưng
+5. Decision Service kết hợp quy tắc và điểm để ra quyết định: phê duyệt / từ chối / đề nghị thủ công
+6. Mọi quyết định ghi vào Decision Audit trước khi trả khách
+7. Notification Service thông báo kết quả và lý do cho khách
+8. Dữ liệu hàng chốt sau này gửi vào vòng phản hồi để retrain model
+
+### 4. Quy tắc hard trước model ML
+Quy tắc hard là lớp lọc đầu tiên, chạy trước model ML:
+- Tuổi tối thiểu 18, tối đa 65
+- Thu nhập tháng tối thiểu theo mức vay
+- Không nằm trong danh sách đen (nợ xấu, gian lận trước đây)
+- Không có khoản vay quá hạn tại cùng công ty
+Lợi ích: loại đơn không đủ điều kiện sớm, giảm tải model, tránh quyết định sai khi dữ liệu thiếu. Quy tắc hard dễ kiểm toán và dễ điều chỉnh khi chính sách thay đổi.
+
+### 5. Đặc trưng và mô hình dữ liệu
+Đặc trưng chia thành nhóm:
+- Lịch sử vay: số khoản vay trước, tỷ lệ trả đúng thời hạn, số lần quá hạn
+- Thu nhập: thu nhập tháng, nguồn thu nhập, ổn định công việc
+- Hành vi thẻ: số thẻ tín dụng, tỷ lệ sử dụng hạn mức, số lần trả tối thiểu
+- Dữ liệu thay thế: điện thoại di động (thời gian sử dụng, nhà mạng), tiện ích công cộng (điện, nước, internet)
+Mỗi đặc trưng được chốt vào bảng feature_snapshot kèm giá trị và nguồn, để kiểm toán sau này biết model đã dựa trên dữ liệu gì để ra quyết định.
+
+### 6. Model ML và giải thích lý do
+Model dùng gradient boosting (XGBoost hoặc LightGBM) vì dễ giải thích hơn neural network, xử lý được đặc trưng loại và số, và cho điểm số ổn định. Giải thích lý do:
+- SHAP values: tính đóng góp của từng đặc trưng đến điểm cuối cùng
+- Feature importance: đặc trưng nào quan trọng nhất tổng thể
+- Reason codes: mã lý do chuyển thành tiếng Việt dễ hiểu (ví dụ: "Thu nhập ổn định", "Có lịch sử quá hạn 2 lần", "Sử dụng hạn mức thẻ cao")
+Khách và nhân viên rủi ro đều hiểu được tại sao đơn được phê duyệt hoặc từ chối.
+
+### 7. Vết kiểm toán immutable
+Mọi quyết định và thay đổi trạng thái được ghi vào bảng decision_audit:
+- application_id, actor (hệ thống hoặc nhân viên), action (phê duyệt, từ chối, thay đổi trạng thái), old_status, new_status, changed_at
+- Không được sửa bản ghi cũ, mỗi thay đổi tạo bản audit mới
+- Lưu vết model_version và rule_version dùng lúc ra quyết định
+- Phân vùng theo tháng, archiving dữ liệu cũ sau 7 năm
+
+### 8. Vòng phản hồi từ dữ liệu hàng chốt
+Khi khách trả khoản vay (hoặc nợ xấu), dữ liệu hàng chốt được gửi vào vòng phản hồi:
+- repayment: application_id, paid_amount, paid_date, status (đúng hạn, trễ, nợ xấu)
+- Dữ liệu này dùng để retrain model định kỳ (ví dụ hàng tháng hoặc hàng quý)
+- Model version mới được kiểm tra AUC/Gini trước khi triển khai, nếu giảm thì không triển khai
+- A/B testing model mới trước khi chuyển toàn bộ lưu lượng
+
+### 9. Latency dưới 5 giây
+- Cache đặc trưng thường dùng (thu nhập, lịch sử vay gần đây) trong Redis hoặc memory cache
+- Model serving tối ưu: model được load vào memory, inference dưới 100 mili giây
+- Fallback: nếu model lỗi, dùng quy tắc hard để ra quyết định thay vì chờ model
+- Song song hóa: tính nhiều đặc trưng cùng lúc thay vì tuần tự
+- Giám sát latency p99, cảnh báo nếu vượt 4 giây
+
+### 10. Công bằng và tuân thủ
+- Kiểm tra điểm tín dụng theo nhóm dân số (tuổi, vùng miền, nghề nghiệp)
+- Nếu có sai lệch đáng kể (ví dụ nhóm nào bị từ chối cao hơn không vì lý do tài chính), điều chỉnh ngưỡng hoặc xem lại đặc trưng
+- Lưu lý do từ chối rõ ràng để khách có quyền khiếu nại
+- Tuân thủ quy định bảo mật thông tin khách hàng và báo cáo tín dụng
+
+### Ví dụ thực tế
+Công ty tài chính giả định cho vay tiêu dùng 100.000 đơn/ngày. Khách A gửi đơn vay 10 triệu đồng, kỳ hạn 12 tháng. Rule Engine kiểm tra: tuổi 28, thu nhập 15 triệu/tháng, không trong danh sách đen -> qua quy tắc hard. Model tính điểm: 720/850 (cao), lý do: thu nhập ổn định, lịch sử vay trả đúng hạn, sử dụng hạn mức thẻ thấp. Decision Service phê duyệt tự động, ghi vào Decision Audit, thông báo khách trong 3 giây. Hai tháng sau, khách trả đúng hẹn, dữ liệu hàng chốt vào vòng phản hồi, giúp model học rằng nhóm khách có hồ sơ như A là tín hiệu tốt.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi thiết kế chấm điểm tín dụng quanh ba phần: quy tắc hard chạy trước model ML để lọc đơn không đủ điều kiện sớm, model gradient boosting tính điểm từ 200-500 đặc trưng và giải thích bằng SHAP plus reason codes tiếng Việt, và vết kiểm toán immutable lưu mọi quyết định để phân vùng theo tháng và lưu 7 năm. Đặc trưng được chốt vào feature_snapshot cho mỗi đơn. Vòng phản hồi từ dữ liệu hàng chốt dùng để retrain model định kỳ. Latency dưới 5 giây nhờ cache đặc trưng và model serving tối ưu, có fallback quy tắc nếu model lỗi. Kiểm công bằng theo nhóm dân số để không phân biệt đối xử.
+
+> Senior tip: sai lầm đắt nhất trong chấm điểm tín dụng là để model ML ra quyết định mà không lưu đặc trưng đầu vào. Khi nhà quản lý hoặc khách khiếu nại tại sao từ chối, bạn không thể giải thích nếu không lưu đặc trưng chốt. Và quy tắc hard phải chạy trước model — không nên để model quyết định đơn mà thu nhập không đủ điều kiện, vừa tốn tài nguyên vừa dễ sai.`,
+  followups: [
+    'Nếu model mới có AUC cao hơn trên dữ liệu lịch sử nhưng tỉ lệ phê duyệt giảm hơn 10 phần trăm, bạn triển khai hay không?',
+    'Khách khiếu nại bị từ chối sai, bạn tra cứu và giải thích ra sao từ vết kiểm toán?',
+    'Dữ liệu thay thế (điện thoại, tiện ích công cộng) có sai hoặc bị giả mạo, bạn xử lý thế nào?',
+    'Khi retrain model, bạn kiểm tra công bằng theo nhóm dân số ra sao và điều chỉnh ngưỡng như thế nào?',
+    'Nếu hệ thống đặc trưng bị gián đoạn, bạn fallback ra quy tắc hard mà vẫn giữ được latency dưới 5 giây không?'
+  ],
+  related: ['credit-001', 'fintech-002', 'ml-001']
+},
+{
+  id: 'sd-125',
+  title: 'Livestream bán hàng: giỏ hàng + mã giảm giá, 100.000 xem, đặt hàng đồng thời, chống oversell',
+  kind: 'ecommerce',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống livestream bán hàng (livestream commerce) cho một sàn thương mại điện tử. Trong livestream, người bán giới thiệu sản phẩm, khách xem video realtime, nhấn nút mua, thêm vào giỏ hàng, áp mã giảm giá, và đặt hàng. Hệ thống phải hỗ trợ 100.000 khách xem cùng một livestream, hàng nghìn khách đặt hàng đồng thời trong vòng vài giây khi sản phẩm khuyến mãi xuất hiện, chống oversell (bán vượt số hàng tồn kho), và xử lý mã giảm giá (mã dùng một lần, mã cộng dồn, mã áp cho nhóm khách). Latency từ nhấn mua đến xác nhận đơn dưới 2 giây. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem livestream video realtime, chat, thêm vào giỏ hàng, áp mã giảm giá, đặt hàng, xác nhận đơn, quản lý tồn kho. Non-functional: 100.000 xem cùng livestream, hàng nghìn đặt hàng đồng thời, chống oversell, latency nhấn mua đến xác nhận dưới 2 giây, mã giảm giá hợp lệ (dùng một lần, cộng dồn, nhóm khách), availability 99.9%. Hỏi: mã giảm giá có giới hạn số lần dùng không, giỏ hàng giữ bao lâu, hỗ trợ thanh toán khi nhận hàng (COD) không. Out-of-scope: video trước khi livestream, chương trình trung thành, quy đổi điểm thưởng.` },
+    { name: 'Estimation', minutes: 5, guide: `100.000 xem cùng livestream, video bitrate 2 Mbps -> băng thông 200 Gbps (~25 GB/giây), cần CDN. Chat: 10 phần trăm xem chat, mỗi khách 5 tin/phút -> khoảng 833 tin/giây. Đặt hàng đồng thời: 5 phần trăm xem đặt hàng trong 5 giây khuyến mãi -> 5.000 đơn/5 giây = 1.000 đơn/giây spike. Tồn kho: 10.000 SKU x 10 kho = 100.000 bản ghi tồn kho. Kết luận: video và chat là tải đọc cao, đặt hàng là spike ghi ngắn, cần xử lý burst.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /livestream/{id} xem thông tin livestream, WebSocket /livestream/{id}/chat chat realtime, POST /cart/add {customer_id, product_id, qty} thêm vào giỏ, POST /cart/apply-discount {cart_id, discount_code} áp mã giảm giá, POST /order/create {cart_id, payment_method} -> order_id, GET /order/{id}/status xem trạng thái. Bảng: livestream (id, seller_id, product_id, start_time, end_time, status), inventory (product_id, warehouse_id, qty_on_hand, qty_reserved, version), cart (id, customer_id, livestream_id, status, expires_at), cart_item (cart_id, product_id, qty, price), discount_code (code, type, value, max_uses, used_count, valid_from, valid_to, customer_group), order (id, customer_id, livestream_id, total_amount, discount_amount, status, created_at), order_item (order_id, product_id, qty, price).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ luồng: Khách app -> CDN xem video livestream, WebSocket -> Chat Service và Cart Service. Khi nhấn mua: Cart Service thêm vào giỏ, áp mã giảm giá qua Discount Service, Order Service tạo đơn bằng optimistic lock trên tồn kho (check qty >= order qty, decrement qty, TTL giỏ hàng). Tách biệt video (CDN), chat (WebSocket sharding), và đặt hàng (Order Service với inventory lock). Vẽ ~~~seq cho luồng nhấn mua đến xác nhận đơn. Tách giỏ hàng (TTL 15 phút) và đơn hàng để giỏ bị bỏ không khóa tồn kho vĩnh viễn.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) chống oversell: optimistic lock trên bảng inventory, conditional UPDATE qty_on_hand = qty_on_hand - qty WHERE version = expected AND qty_on_hand >= qty; (2) giỏ hàng: TTL 15 phút, không khóa tồn kho vĩnh viễn, chỉ reserve khi tạo đơn; (3) mã giảm giá: kiểm tra hiệu lực, số lần dùng, nhóm khách, không cho dùng trùng mã không cho phép cộng dồn; (4) 100.000 xem: CDN cho video, WebSocket sharding cho chat, rate limit tin nhắn mỗi khách; (5) spike đặt hàng: queue đặt hàng, xử lý theo thứ tự, không để đơn chồng chéo cùng tồn kho; (6) giao dịch hai bước: tạo đơn PENDING, thanh toán xác nhận SUCCESS, hết thời gian thanh toán -> hủy đơn và giải phóng tồn kho; (7) giám sát: oversell attempts, latency đặt hàng, tỷ lệ giỏ hàng chuyển thành đơn.` }
+  ],
+  rubric: [
+    'Chống oversell: optimistic lock trên tồn kho, conditional UPDATE kiểm tra số lượng trước khi giảm',
+    'Giỏ hàng TTL 15 phút, không khóa tồn kho vĩnh viễn, chỉ reserve khi tạo đơn',
+    'Mã giảm giá: kiểm tra hiệu lực, số lần dùng, nhóm khách, quy tắc cộng dồn',
+    '100.000 xem: CDN cho video, WebSocket sharding cho chat, rate limit tin nhắn',
+    'Spike đặt hàng: queue đặt hàng theo thứ tự, xử lý không chồng chéo cùng tồn kho',
+    'Giao dịch hai bước: tạo đơn PENDING, thanh toán xác nhận SUCCESS, hết hạn hủy đơn và giải phóng tồn kho',
+    'Latency nhấn mua đến xác nhận dưới 2 giây: xử lý song song, cache thông tin sản phẩm',
+    'Giám sát: oversell attempts, latency đặt hàng, tỷ lệ giỏ hàng chuyển thành đơn',
+    'Phân vùng tồn kho theo kho, không để một kho hết hàng làm ảnh hưởng toàn bộ',
+    'Xử lý lỗi: thanh toán thất bại -> giải phóng tồn kho, đơn chuyển về CANCELLED'
+  ],
+  reference: `**Tóm tắt:** Hệ thống livestream bán hàng kết hợp **CDN phân phối video** cho 100.000 xem, **WebSocket sharding** cho chat và giỏ hàng, **optimistic lock trên tồn kho** để chống oversell, và **mã giảm giá có quy tắc kiểm tra rõ ràng**. Luồng đặt hàng hai bước: tạo đơn PENDING rồi thanh toán xác nhận SUCCESS, hết thời gian thanh toán thì hủy đơn và giải phóng tồn kho. Giỏ hàng có TTL 15 phút để không khóa tồn kho vĩnh viễn khi khách bỏ giỏ.
+
+### 1. Yêu cầu và quy mô
+- 100.000 khách xem cùng một livestream realtime
+- Hàng nghìn khách đặt hàng đồng thời trong vài giây khi khuyến mãi xuất hiện
+- Chống oversell: không bán vượt số hàng tồn kho
+- Giỏ hàng giữ 15 phút, sau đó tự giải phóng
+- Mã giảm giá: dùng một lần, cộng dồn, áp nhóm khách
+- Latency nhấn mua đến xác nhận đơn dưới 2 giây
+- Quy mô spike: khoảng 1.000 đơn/giây trong lúc khuyến mãi
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Khách xem cùng lúc | cho sẵn | 100.000 |
+| Băng thông video | 100.000 x 2 Mbps | 200 Gbps (~25 GB/giây), cần CDN |
+| Tin nhắn chat | 10% x 100.000 x 5 tin/phút | ~833 tin/giây |
+| Đặt hàng spike | 5% x 100.000 / 5 giây | 1.000 đơn/giây |
+| Tồn kho | 10.000 SKU x 10 kho | 100.000 bản ghi |
+
+Kết luận: video và chat là tải đọc cao (CDN + WebSocket sharding), đặt hàng là spike ghi ngắn (cần queue và optimistic lock).
+
+### 3. Luồng đặt hàng từ livestream
+1. Khách xem livestream qua CDN, chat qua WebSocket
+2. Khách nhấn nút mua, thêm sản phẩm vào giỏ hàng
+3. Khách áp mã giảm giá, Discount Service kiểm tra hiệu lực và tính tổng tiền
+4. Khách bấm đặt hàng, Order Service tạo đơn PENDING
+5. Order Service dùng optimistic lock trên tồn kho: kiểm tra qty_on_hand >= qty, giảm qty_on_hand, tăng version
+6. Nếu tồn kho đủ, đơn chuyển SUCCESS, thông báo khách; nếu không đủ, đơn chuyển FAILED, khách chọn sản phẩm khác
+7. Khách thanh toán trong thời gian quy định (ví dụ 15 phút), nếu hết hạn -> hủy đơn và giải phóng tồn kho
+8. Giỏ hàng không thanh toán hết TTL 15 phút -> tự giải phóng, không khóa tồn kho vĩnh viễn
+
+### 4. Chống oversell bằng optimistic lock
+Khi tạo đơn, Order Service chạy lệnh SQL có điều kiện:
+~~~sql
+UPDATE inventory
+SET qty_on_hand = qty_on_hand - :qty,
+    version = version + 1
+WHERE product_id = :product_id
+  AND warehouse_id = :warehouse_id
+  AND version = :expected_version
+  AND qty_on_hand >= :qty;
+~~~
+Nếu affected_rows = 0, nghĩa là tồn kho không đủ hoặc phiên bản đã thay đổi (đơn khác đã mua), đơn bị từ chối. Cách này không cần khóa phân tán, cơ sở dữ liệu tự xử lý race condition khi nhiều đơn cùng attempt mua cùng sản phẩm.
+
+### 5. Giỏ hàng và mã giảm giá
+Giỏ hàng có TTL 15 phút:
+- Khi khách thêm vào giỏ, tạo cart với expires_at = now() + 15 phút
+- Giỏ hàng không khóa tồn kho, chỉ khi tạo đơn mới kiểm tra và giảm tồn kho
+- Khi TTL hết, giỏ hàng bị đánh hiệu lực, tồn kho không bị ảnh hưởng
+
+Mã giảm giá:
+- Kiểm tra mã còn hiệu lực (valid_from, valid_to)
+- Kiểm tra số lần dùng (used_count < max_uses)
+- Kiểm tra nhóm khách (customer_group)
+- Quy tắc cộng dồn: cho phép hoặc không cho phép áp nhiều mã cùng lúc
+- Khi tạo đơn, tăng used_count của mã giảm giá đã dùng
+
+### 6. Xử lý spike đặt hàng
+Trong lúc khuyến mãi, hàng nghìn khách cùng nhấn mua:
+- Đặt hàng vào hàng đợi, xử lý theo thứ tự (FIFO)
+- Mỗi đơn được xử lý một cách tuần tự đối với cùng một sản phẩm, tránh chồng chéo
+- Nếu hàng đợi dài, thông báo khách đang xếp hàng chờ
+- Xử lý song song cho các sản phẩm khác nhau (không chặn nhau)
+
+### 7. Giao dịch hai bước
+Bước 1: Tạo đơn PENDING khi khách nhấn đặt hàng, giảm tồn kho ngay
+Bước 2: Thanh toán xác nhận, đơn chuyển SUCCESS
+- Nếu thanh toán thành công: đơn SUCCESS, giao hàng
+- Nếu thanh toán thất bại hoặc hết thời gian: đơn CANCELLED, giải phóng tồn kho (tăng qty_on_hand lại)
+Cách này đảm bảo tồn kho không bị khóa vĩnh viễn khi khách không thanh toán.
+
+### 8. 100.000 xem và chat realtime
+- Video livestream: phân phối qua CDN, không qua hệ thống đặt hàng
+- Chat: WebSocket sharding, mỗi shard xử lý một nhóm khách, rate limit tin nhắn mỗi khách (ví dụ 5 tin/phút) để không bị spam
+- Giỏ hàng: WebSocket kết nối riêng, mỗi khách một phiên giỏ hàng, TTL 15 phút
+
+### 9. Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Hết hàng khi nhiều khách cùng mua | Oversell risk | Optimistic lock từ chối đơn khi qty_on_hand < qty, khách chọn sản phẩm khác |
+| Thanh toán thất bại sau khi tạo đơn | Tồn kho bị khóa | Đơn CANCELLED, giải phóng tồn kho ngay |
+| Giỏ hàng bị bỏ, không thanh toán | Tồn kho bị khóa vĩnh viễn | TTL 15 phút tự giải phóng giỏ hàng |
+| WebSocket disconnect khi chat | Khách không nhắn tin được | Reconnect tự động, tin nhắn được lưu và gửi lại |
+| Mã giảm giá bị dùng lạm dụng | Mất doanh thu | Kiểm tra số lần dùng, nhóm khách, không cho dùng trùng mã không cho phép cộng dồn |
+
+### 10. Giám sát
+- Tỷ lệ oversell attempts (đơn bị từ chối do hết hàng)
+- Latency nhấn mua đến xác nhận đơn p99 (phải dưới 2 giây)
+- Tỷ lệ giỏ hàng chuyển thành đơn
+- Số tin nhắn chat/giây, tỷ lệ tin nhắn bị chặn do rate limit
+- Tồn kho gần hết hàng (cảnh báo trước khi hết)
+
+### Ví dụ thực tế
+Sàn TMĐT giả định livestream bán áo len mùa đông, 100.000 xem, có 500 áo len khuyến mãi giá rẻ. Khi người bán nhấn nút "giá siêu tiết kiệm", 2.000 khách cùng nhấn mua trong 5 giây. Hệ thống tạo 2.000 đơn PENDING, dùng optimistic lock trên tồn kho 500 áo. 500 đơn đầu thành công, tồn kho về 0, 1.500 đơn còn lại bị từ chối do hết hàng, khách nhận thông báo "đã hết hàng". Các đơn thành công có 15 phút thanh toán, nếu không thanh toán thì hủy và giải phóng tồn kho cho khách khác. Kết quả: không oversell, latency xác nhận dưới 2 giây, khách hài lòng vì không phải chờ lâu để biết có mua được hay không.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi thiết kế livestream bán hàng quanh ba phần: CDN phân phối video cho 100.000 xem, WebSocket sharding cho chat và giỏ hàng, và optimistic lock trên tồn kho để chống oversell. Giỏ hàng có TTL 15 phút, không khóa tồn kho vĩnh viễn, chỉ khi tạo đơn mới kiểm tra và giảm số lượng. Mã giảm giá được kiểm tra hiệu lực, số lần dùng và nhóm khách trước khi áp. Đặt hàng hai bước: tạo đơn PENDING rồi thanh toán xác nhận SUCCESS, hết hạn thì hủy đơn và giải phóng tồn kho. Trong lúc khuyến mãi, đặt hàng vào hàng đợi xử lý theo thứ tự để không chồng chéo cùng tồn kho. Metric quan trọng: tỷ lệ oversell attempts, latency xác nhận dưới 2 giây, tỷ lệ giỏ hàng chuyển thành đơn.
+
+> Senior tip: sai lầm đắt nhất trong livestream bán hàng là khóa tồn kho ngay khi khách thêm vào giỏ hàng. Nếu 10.000 khách thêm cùng một sản phẩm vào giỏ nhưng chỉ 2.000 khách thực sự thanh toán, bạn đã khóa 10.000 sản phẩm trong khi chỉ có 2.000 được bán. Hãy chỉ giảm tồn kho khi tạo đơn, và dùng TTL cho giỏ hàng để tự giải phóng khi khách bỏ giỏ.`,
+  followups: [
+    'Nếu người bán hủy livestream giữa chừng, giỏ hàng và đơn PENDING xử lý ra sao?',
+    'Khách đặt hàng trên nhiều thiết bị cùng lúc (máy điện thoại và máy tính bảng), giỏ hàng có bị trùng không?',
+    'Mã giảm giá áp cho nhóm khách VIP, bạn xác thực nhóm khách ra sao trước khi áp mã?',
+    'Nếu tồn kho phân tán trên nhiều kho, bạn chọn kho nào để giao hàng cho khách trong livestream?',
+    'Livestream có 1 triệu xem thay vì 100.000, bạn mở rộng WebSocket sharding và CDN ra sao?'
+  ],
+  related: ['ecommerce-001', 'design-044', 'livestream-001']
 }
 ];
 

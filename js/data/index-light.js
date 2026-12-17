@@ -4970,6 +4970,8 @@ window.DATA_INDEX = {
     {"id":"sd-121","title":"Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime"},
     {"id":"sd-122","title":"Hệ thống chấm công 20.000 công nhân nhà máy (nhiều ca, hoạt động offline)"},
     {"id":"sd-123","title":"Hệ thống thanh toán QR merchant (VietQR interoperability)"},
+    {"id":"sd-124","title":"Chấm điểm tín dụng khoản vay tiêu dùng: dữ liệu, quy tắc + model, giải thích, kiểm toán, phản hồi dưới 5 giây"},
+    {"id":"sd-125","title":"Livestream bán hàng: giỏ hàng + mã giảm giá, 100.000 xem, đặt hàng đồng thời, chống oversell"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
