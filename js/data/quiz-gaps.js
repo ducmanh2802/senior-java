@@ -9622,6 +9622,463 @@ Tuần đầu bị lãng phí thường do chuẩn bị bắt đầu quá muộn
 - **Chờ công nghệ thông tin xong mới liên lạc**: người mới ở trạng thái không biết gì cả tuần đầu, cảm giác bị bỏ rơi; liên lạc sớm kèm lộ trình học ngay cả khi chưa có máy là cách giữ động lực tốt nhất.
 
 > Senior tip: chất lượng của một đợt đón người mới được quyết định trước ngày đầu tiên, ở khâu chuẩn bị máy, quyền truy cập, người đồng hành và giờ trùng. Lập một danh mục kiểm tra đón người mới dùng lại cho mọi đợt tuyển sau, để mỗi lần không phải phát minh lại từ đầu.`
+},
+{
+  id: 'qz-behavioral-090',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn là senior trong ca làm việc, đang khắc phục lỗi production ảnh hưởng đến trang thanh toán. Trong cùng sáng, quản lý sản phẩm giao thêm hai việc gấp khác: hoàn chỉnh tính năng hẹn hôm nay và chuẩn bị slide báo cáo tuần sau. Bạn biết mình không kịp làm đủ cả ba theo chất lượng. Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Nhận cả ba việc và làm thêm giờ đến muộn để không từ chối ai.',
+    'Sửa lỗi production trước, rồi hy vọng hai việc còn lại tự kịp mà không báo cho ai biết.',
+    'Sửa lỗi production trước vì đang gây thiệt hại cho người dùng thật; ngay sau đó gửi lại cho quản lý sản phẩm bảng ưu tiên: chỉ làm được một trong hai việc còn lại đúng hôm nay, hoặc cả hai nếu dời sang tuần sau, và yêu cầu quản lý chọn, ghi lại bằng văn bản.',
+    'Bỏ lỗi production đang sửa để ưu tiên hai việc của quản lý sản phẩm, sau đó quay lại lỗi khi có thời gian.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: chặn thiệt hại trước, sau đó đàm phán phạm vi kèm thỏa thuận văn bản.**
+
+### Vì sao đúng
+Lỗi production đang làm người dùng thật gặp sự cố mỗi phút, nên nó là việc chậm thêm một giờ thì thiệt hại lớn nhất — làm trước. Hai việc còn lại của quản lý sản phẩm không thể cùng làm đủ với chất lượng, nên tư duy senior là không nhận cả ba im lặng, mà đưa ra lựa chọn thật kèm đánh đổi: làm được gì, mất gì, và để người chịu trách nhiệm kinh doanh quyết định. Ghi lại bằng văn bản giúp sau này không có bất ngờ về ai đã đồng ý dời phần nào.
+
+### Vì sao các phương án khác sai
+- Nhận cả ba và làm thêm giờ: làm thêm giờ không bù đủ thời gian và dễ gây sai sót, kiệt suất, nợ chất lượng.
+- Sửa xong rồi hy vọng: việc không báo là tiềm ẩn rủi ro; quản lý vẫn còn cho rằng cả ba sẽ xong hôm nay.
+- Bỏ lỗi production: đổi việc đang ảnh hưởng người dùng thật vì sợ phàn nàn của quản lý sản phẩm là đổi chính xác thứ quan trọng nhất cho thứ ít quan trọng hơn.
+
+> Senior tip: mỗi sáng tự hỏi: việc nào đang làm người dùng thiệt hại ngay? việc nào chờ người khác? việc nào tôi tự làm được ngay? Thứ tự làm là chặn thiệt hại trước, sau đó đàm phán phạm vi cho phần còn lại.`
+},
+{
+  id: 'qz-behavioral-091',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn vừa triển khai bản thay đổi nhỏ vào trang đặt hàng. Hai phút sau, cảnh báo hệ thống cho thấy số đơn hàng thành công mỗi phút giảm gần xuống không, nhưng chưa có khách hàng khiếu nại nào. Bạn chính là người viết bản thay đổi này. Cách xử lý đúng nhất là gì?',
+  options: [
+    'Rollback ngay phiên bản trước để ngừng thiệt hại, sau đó mới điều tra nguyên nhân trên bản sao, chứ không để đoán trên production đang hỏng.',
+    'Giữ bản mới và theo dõi thêm mười phút, vì chưa có khách khiếu nại có thể chỉ là cảnh báo nhầm.',
+    'Sửa code trực tiếp trên production rồi triển khai lại ngay lập tức để giảm thời gian ngừng hoạt động.',
+    'Tắt cảnh báo để không làm loạn team, sau đó tìm nguyên nhân trong giờ làm việc hôm sau.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: rollback trước, điều tra sau.**
+
+### Vì sao đúng
+Khi sản lượng đơn hàng giảm gần xuống không sau bản phát hành, giả định an toàn nhất là bản phát hành chính là nguyên nhân. Rollback là hành động ngừng chảy máu nhanh nhất: trở về phiên bản đã biết là ổn định trong vài phút, rồi mới điều tra nguyên nhân trên bản sao hoặc staging. Việc chưa có khách khiếu nại không có nghĩa là không có thiệt hại: khách hàng thường rời bỏ thay vì khiếu nại.
+
+### Vì sao các phương án khác sai
+- Theo dõi thêm mười phút: mỗi phút chờ là thêm đơn hàng mất đi; chờ chỉ có ý nghĩa khi bạn vừa rollback và đang theo dõi việc phục hồi.
+- Sửa trực tiếp trên production: hotfix nhanh dưới áp lực hay thiếu kiểm thử, rất dễ sinh lỗi mới hoặc làm giảm nhẹ nghiêm trọng của sự cố.
+- Tắt cảnh báo: tắt tiếng sirène không chữa được hỏa hoạn, đồng thời làm mất dấu vết cần thiết cho bản điều tra sự cố sau này.
+
+> Senior tip: quy tắc vàng của production incident là khôi phục dịch vụ trước, tìm nguyên nhân sau; con số đơn hàng mất mót mỗi phút là giá của việc lùi lại quyết định rollback.`
+},
+{
+  id: 'qz-behavioral-092',
+  topic: 'behavioral', level: 'senior', multi: true,
+  q: 'Reviewer bình luận trên pull request của bạn theo kiểu chê cá nhân: "code này viết rác", "tại sao bạn lại viết như vậy", và lại yêu cầu sửa lỗi chính tả nhỏ lần thứ tư. Bạn cảm thấy khó chịu nhưng bản sửa cần hợp nhất hôm nay. Đâu là 2 cách xử lý đúng nhất? (Chọn 2)',
+  options: [
+    'Trả lời bình tĩnh, tách sản phẩm ra khỏi người viết: xác nhận muốn bản sửa tốt, yêu cầu ví dụ cụ thể cho những điểm reviewer cho là chưa tốt, và đề nghị một cuộc gọi ngắn vài phút để thống nhất thay vì trao đổi bình luận liên tục.',
+    'Bình luận lại công khai kiểu reviewer hãy tự xem lại code của mình trước khi chỉ trích người khác.',
+    'Nếu bình luận khó chịu lặp lại, nhắn riêng cho lead hoặc người đi kèm review kèm ảnh chụp màn hình, hỏi cách làm quen hơn, chứ không từ chối review im lặng và không bỏ qua bình luận.',
+    'Bỏ qua bình luận và tự hợp nhất bản sửa vì bạn đã tự kiểm thử, không cần đợi người khác.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: phản hồi chuyên nghiệp về vấn đề, leo thang riêng khi cần, không trả thù công khai.**
+
+### Vì sao đúng
+Bình luận review khó chịu thường do reviewer viết thô ráp hoặc bị stress, không nhất thiết do code của bạn thật tệ. Cách xử lý đúng: (1) tách người và sản phẩm: xác nhận mục tiêu dùng chung là bản sửa tốt, yêu cầu ví dụ cụ thể thay vì đánh giá chung chung, đề nghị một cuộc gọi ngắn vài phút để thống nhất; nói chuyện trực tiếp thường tháo vướng nhanh hơn chuỗi bình luận mấy chục lần. (2) Nếu biểu hiện khó chịu lặp lại, nhắn riêng cho lead hoặc người đi kèm review kèm ảnh chụp màn hình, để quy trình được điều chỉnh chứ không phải để kết tội ai. Cả hai đều giữ khâu kiểm tra chất lượng và giữ mối quan hệ team.
+
+### Vì sao các phương án khác sai
+- Bình luận lại công khai: đáp thù bằng cách gây xấu hổ làm hỏng quan hệ, không giúp reviewer hiểu rõ hơn hay có thêm thời gian.
+- Tự hợp nhất bỏ qua review: cắt bỏ khâu kiểm tra chất lượng; nếu bản sửa có lỗi, không ai chịu trách nhiệm thay bạn.
+
+> Senior tip: review code là review công việc, không phải review nhân cách. Nếu bạn luôn biến bình luận thành cuộc tấn công cá nhân, sau này sẽ không ai muốn review code của bạn. Giữ bình tĩnh, yêu cầu cụ thể, và leo thang riêng khi cần.`
+},
+{
+  id: 'qz-behavioral-093',
+  topic: 'behavioral', level: 'mid',
+  q: 'Giữa sprint, bên kinh doanh gửi yêu cầu thêm một tính năng nhỏ nhưng bắt buộc phải có trong bản phát hành hôm sau; ngày ra mắt không được dời. Bạn ước lượng tính năng đó cần ba ngày làm việc. Cách đàm phán đúng nhất là gì?',
+  options: [
+    'Nhận lời và làm thêm giờ để xong đúng hôm sau.',
+    'Từ chối ngay vì ba ngày không phù hợp với một ngày, không đưa ra giải pháp thay thế.',
+    'Làm theo yêu cầu nhưng cắt bài kiểm thử cho tính năng mới để kịp hôm sau.',
+    'Giữ nguyên ngày ra mắt nhưng làm linh hoạt phạm vi: tính năng mới sẽ trễ đi việc khác, nên gợi ý dời một việc đã có sang sprint sau hoặc chạy tính năng mới bằng thủ công lần đầu, và nhờ quản lý xác nhận sự thay đổi bằng văn bản.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: ngày cố định, phạm vi linh hoạt; thay đổi phải được ghi bằng văn bản.**
+
+### Vì sao đúng
+Ngày ra mắt cố định là ràng buộc cứng, còn số tính năng hoàn được là biến thay đổi. Tư duy senior là không nói có im lặng rồi làm thêm giờ, mà đưa ra đánh đổi thực tế: dời một việc ít quan trọng hơn sang sprint sau, hoặc chạy tính năng mới theo kiểu thủ công lần đầu để khớp hôm sau. Mọi thay đổi phạm vi cần quản lý xác nhận bằng văn bản để sau này không có bất ngờ về ai đã đồng ý cắt cái gì.
+
+### Vì sao các phương án khác sai
+- Làm thêm giờ: không bù đủ ba ngày công trong một ngày; dễ gây sai sót và kiệt suất.
+- Từ chối ngay không có thay thế: đứng ngoài cuộc, quản lý không có dữ liệu để quyết định.
+- Cắt kiểm thử: có thể tiết kiệm vài giờ nhưng lưu lại lỗi production, thiệt hại lớn hơn nhiều so với thời gian tiết kiệm được.
+
+> Senior tip: công thức đàm phán khi ngày cố định gồm ba phần: ràng buộc (ngày không dời), lựa chọn (cái gì sẽ dời hoặc làm theo cách đơn giản hơn), và xác nhận văn bản từ người quyết định.`
+},
+{
+  id: 'qz-behavioral-094',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn đang mentor một người mới vào team. Bạn ấy cứ mười phút lại nhắn hỏi một điều, từ "mật khẩu đâu" đến "hàm này dùng như thế nào", làm gián đoạn luồng làm việc sâu của bạn nhiều lần mỗi ngày. Bạn vẫn muốn hỗ trợ nhưng không thể liên tục bị gián đoạn. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Trả lời ngay mọi tin nhắn để người mới không cảm thấy bị bỏ rơi, dù mình phải làm lại công việc đến tối.',
+    'Thiết lập "giờ tư vấn" cố định (ví dụ 11 giờ và 15 giờ), hỏi họ lưu câu hỏi vào danh sách chung và giải quyết cùng lúc; viết tài liệu ngắn cho câu hỏi lặp lại, vẫn phản hồi nhanh những vấn đề đang chặn công việc của họ.',
+    'Nói người mới tự đọc tài liệu và tự tìm cách, chỉ trả lời khi đã tìm hết mọi nguồn.',
+    'Đề nghị quản lý dời người mới sang mentor khác vì bạn không đủ thời gian.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: hỗ trợ có lịch trình, không bỏ hoàn toàn hay trả lời liên tục không ngừng.**
+
+### Vì sao đúng
+Người mới cần sự hỗ trợ, nhưng việc gián đoạn liên tục làm tổn thất năng suất của cả hai: mỗi lần bị gián đoạn, bạn mất mười phút trở về tư duy sâu trước đó. Cách xử lý đúng là thiết lập giờ tư vấn cố định, gom câu hỏi vào danh sách và giải quyết cùng lúc, viết tài liệu ngắn cho câu hỏi lặp lại, vẫn phản hồi nhanh những vấn đề đang chặn công việc của người mới. Điều này vừa bảo vệ thời gian làm việc sâu của bạn, vừa dành cho người mới một cách thức rõ ràng để nhận trợ giúp.
+
+### Vì sao các phương án khác sai
+- Trả lời ngay mọi tin nhắn: người mới trở nên phụ thuộc, và bạn phải làm lại công việc đến tối không bền vững.
+- Tự đọc tài liệu trước khi trả lời: người mới có thể mắc phải trong cơ bản như mật khẩu, quyền truy cập mà không ai chỉ dẫn, làm lãng phí cả tuần đầu.
+- Chuyển sang mentor khác: trốn việc chứ không phải xử lý; vấn đề là quy trình hỗ trợ, không phải người mentor.
+
+> Senior tip: quy tắc cứu hỏa ngay, hỏi thường có giờ: vấn đề đang chặn công việc người mới thì trả lời nhanh, câu hỏi thường ngày thì trả về theo giờ tư vấn đã thống nhất.`
+},
+{
+  id: 'qz-behavioral-095',
+  topic: 'behavioral', level: 'senior',
+  q: 'Trong lúc theo dõi nhật ký bạn phát hiện một đồng nghiệp vừa triển khai thay đổi khiến tỷ lệ lỗi 5xx tăng gấp ba, và họ vẫn chưa biết. Họ là người mới và sợ bị mắng. Cách xử lý của một senior là gì?',
+  options: [
+    'Thông báo ngay cho toàn team trong kênh chung và hỏi tại sao đồng nghiệp lại triển khai code có lỗi.',
+    'Giữ kín để đồng nghiệp không bị chỉ trích, tự khắc phục lỗi mà không nhắc lại ai.',
+    'Liên hệ riêng với đồng nghiệp, nói rõ sự cố đang ảnh hưởng người dùng và cần khắc phục ngay; cùng nhau khôi phục dịch vụ, sau đó tham gia viết bản tóm tắt sự cố không tìm người bị (blameless postmortem) để ngăn chặn lần sau.',
+    'Bỏ qua, vì tỷ lệ lỗi 5xx tăng có thể do nhiều nguyên nhân và chưa chắc là do người đó.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: xử lý sự cố trước, tìm người sau; không tìm tội lỗi, mà tìm nguyên nhân hệ thống.**
+
+### Vì sao đúng
+Khi tỷ lệ lỗi 5xx tăng gấp ba, người dùng đang gặp sự cố hiện tại, nên ưu tiên hàng đầu là khôi phục dịch vụ (rollback hoặc tắt feature flag) chứ không phải tra cứu ai viết code sai. Liên hệ riêng với đồng nghiệp giúp họ không bị kích hoạt bản năng bảo vệ và sẵn sàng hợp tác khắc phục. Sau khi dịch vụ ổn định, viết bản tóm tắt sự cố theo kiểu blameless postmortem: tập trung vào điều gì đã xảy ra, tại sao quy trình kiểm thử không bắt được lỗi, và cách ngăn chặn lần sau. Người mới sẽ học được và vẫn cảm thấy an toàn để báo lỗi lần sau.
+
+### Vì sao các phương án khác sai
+- Thông báo công khai và hỏi tại sao: chính là tìm người bị làm sai trước, khiến đồng nghiệp che giấu lỗi sau này.
+- Giữ kín và tự sửa: lỗi vẫn tiếp tục ảnh hưởng người dùng cho tới khi khôi phục, và team không học được bài học.
+- Bỏ qua: 5xx tăng gấp ba không phải sự cố nhỏ; để ý thoải mái có thể để lỗi lớn hơn sau này.
+
+> Senior tip: một team tinh thành là team mà người mới dám báo lỗi ngay khi phát hiện, chứ không phải team không bao giờ có lỗi. Trung điểm là khôi phục dịch vụ nhanh, sau đó tìm lỗi hệ thống không tìm người lỗi.`
+},
+{
+  id: 'qz-behavioral-096',
+  topic: 'behavioral', level: 'lead', multi: true,
+  q: 'Bạn là người trực primary ca đêm. Hai giờ sáng, cảnh báo production lúc cao điểm. Bạn có thể khắc phục được một phần nhưng không chắc gốc rễ, và người trực secondary đang ngủ. Đâu là 2 việc nên làm? (Chọn 2)',
+  options: [
+    'Đánh thức người secondary cho mọi cảnh báo, kể cả nhỏ, vì hai người cùng sửa sẽ nhanh hơn một người.',
+    'Bạn tự thực hiện các hành động khắc phục ngay trong phạm vi quyền hạn của mình (ví dụ rollback, bật/tắt feature flag, khởi động lại dịch vụ), ghi lại từng bước, và đánh thức secondary hoặc leo thang tới lead chỉ khi sự cố vượt quá khả năng xử lý hoặc đã vượt thời gian cam kết khôi phục.',
+    'Đợi đến giờ làm việc bình thường mới liên hệ người secondary, vì liên hệ nửa đêm là điều không nên làm.',
+    'Gửi bản cập nhật trạng thái ngắn cho người liên quan mỗi 15 đến 30 phút, ngay cả khi chưa có kết quả mới, để họ biết sự cố đang được xử lý.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: tự khắc phục trong quyền hạn, đánh thức/leo thang khi thực sự cần, vẫn cập nhật tiến độ định kỳ.**
+
+### Vì sao đúng
+Sự cố lúc cao điểm phải xử lý ngay chứ không đợi sáng. Bạn nên tự thực hiện các hành động khắc phục trong quyền hạn (rollback, tắt feature flag, khởi động lại dịch vụ) và ghi lại từng bước để sau này phân tích. Đánh thức người secondary chỉ khi sự cố vượt quá khả năng xử lý của bạn hoặc đã vượt quá thời gian cam kết khôi phục; đánh thức cho mọi cảnh báo nhỏ sẽ làm mệt mỏi người trực và rắc rối sau này. Đồng thời gửi bản cập nhật ngắn mỗi 15 đến 30 phút cho người liên quan, ngay cả khi chưa có kết quả mới, để họ không phải liên tục hỏi tiến độ.
+
+### Vì sao các phương án khác sai
+- Đánh thức secondary cho mọi cảnh báo: hai người không hẳn nhanh hơn một người, cộng thêm tiếng ồn và làm mệt mỏi ca trực sau này.
+- Đợi đến sáng: mỗi tiếng chờ là thêm thiệt hại cho người dùng và uy tín dịch vụ.
+
+> Senior tip: ca trực đêm cần quy tắc rõ: khi nào tự xử lý, khi nào đánh thức người khác, và ai được cập nhật tiến độ mỗi bao lâu. Quy tắc đó viết sẵn trong tài liệu trực ca, không để phải suy nghĩ lúc hai giờ sáng.`
+},
+{
+  id: 'qz-behavioral-097',
+  topic: 'behavioral', level: 'senior',
+  q: 'Team đã quyết định sử dụng một thư viện mới mà bạn cho là không phù hợp với dự án, nhưng quyết định đã được duyệt và mọi người đang triển khai. Bạn vẫn nghĩ quyết định đó sai. Cách xử lý chuyên nghiệp là gì?',
+  options: [
+    'Bạn bày tỏ lo ngại kèm dữ liệu và phương án thay thế trước khi quyết định được chốt; sau khi team đã quyết định, bạn đồng ý thực hiện nghiêm túc, không cố tình gây lỗi hay phàn nàn liên tục, và có thể nêu lại vấn đề sau một thời gian nếu thấy tác hại rõ.',
+    'Góp ý lại trong mọi pull request sử dụng thư viện đó để team thấy vấn đề và bỏ dùng sớm.',
+    'Im lặng nhận làm nhưng cố tình viết code kém để thấy thư viện thật sự không tốt.',
+    'Từ chối làm nhiệm vụ liên quan đến thư viện đó và yêu cầu chuyển sang task khác.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: nêu lo ngại sớm, sau khi team quyết định thì cam kết thực hiện, không gây rối chống lại quyết định.**
+
+### Vì sao đúng
+Trước khi quyết định được chốt, bạn có quyền và trọng trách nêu lo ngại kèm dữ liệu và phương án thay thế. Nhưng khi team đã quyết định và mọi người đang triển khai, tư duy senior là đồng ý thực hiện nghiêm túc, không cố tình viết code kém hay phàn nàn liên tục làm tổn thất tinh thần team. Nếu sau một thời gian thấy tác hại rõ, bạn có thể nêu lại vấn đề bằng bằng chứng mới, chứ không chặn mọi pull request sử dụng thư viện đó.
+
+### Vì sao các phương án khác sai
+- Góp ý trong mọi pull request: biến quyết định đã chốt thành trường chiến liên tục, làm chậm team và làm xấu đi mối quan hệ.
+- Viết code kém cố tình: là làm hại sản phẩm và team, chưa bao giờ là cách phản đối chuyên nghiệp.
+- Từ chối làm task liên quan: không giải quyết được vấn đề và khiến người khác phải gánh thêm công việc của bạn.
+
+> Senior tip: bạn có thể không đồng ý với quyết định, nhưng sau khi quyết định, bạn phải đồng ý thực hiện nó nghiêm túc. Disagree and commit không phải là từ chối, mà là đặt lợi ích team và sản phẩm lên trên ý kiến cá nhân.`
+},
+{
+  id: 'qz-behavioral-098',
+  topic: 'behavioral', level: 'senior',
+  q: 'Quản lý sản phẩm yêu cầu bạn triển khai tính năng hôm nay dù chưa hết kiểm thử, lý do là "ship trước sửa sau", nếu không sẽ lỡ ngày ra mắt quan trọng. Bạn đánh giá rủi ro cao: lỗi có thể làm gián đoạn đơn hàng. Cách phản hồi đúng nhất là gì?',
+  options: [
+    'Triển khai ngay theo yêu cầu và sửa sau, vì quyết định kinh doanh là ưu tiên cao nhất.',
+    'Từ chối hoàn toàn và không triển khai cho đến khi kiểm thử xong, không đề xuất đường trung gian.',
+    'Nêu rõ rủi ro bằng số liệu (bao nhiêu đơn hàng có thể bị ảnh hưởng, thời gian khôi phục nếu lỗi), đề xuất giải pháp trung gian: chạy tính năng sau cờ tính năng với một nhóm người nhỏ, hoặc dời một phần ít quan trọng sang lần sau, và nhận sự chấp nhận về rủi ro bằng văn bản trước khi triển khai.',
+    'Triển khai nhưng cố tình giảm chất lượng kiểm thử của các phần khác để bù thời gian.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: nêu rủi ro bằng số liệu, đề xuất giải pháp trung gian, nhận chấp nhận văn bản trước khi triển khai.**
+
+### Vì sao đúng
+Ship trước sửa sau không có nghĩa là đánh mất kiểm soát. Tư duy senior là truyền đạt rủi ro bằng con số thực tế (bao nhiêu đơn hàng có thể gián đoạn, khôi phục bao lâu), sau đó đề xuất đường trung gian: chạy tính năng sau cờ tính năng (feature flag) với một nhóm nhỏ, hoặc dời phần ít quan trọng sang lần sau. Nhờ quản lý chấp nhận rủi ro bằng văn bản giúp mọi người cùng hiểu sai số nếu lỗi xảy ra, không phải một mình bạn gánh toàn bộ trách nhiệm.
+
+### Vì sao các phương án khác sai
+- Triển khai ngay và sửa sau: lỗi ảnh hưởng đơn hàng thì chi phí khôi phục và mất niềm tin khách hàng lớn hơn lợi ích của việc ra mắt đúng hôm nay.
+- Từ chối hoàn toàn không có thay thế: đứng ngoài cuộc, quản lý không có dữ liệu để quyết định.
+- Giảm chất lượng kiểm thử phần khác: tạo ra lỗi mới ở nơi khác, chứ không giải quyết được rủi ro.
+
+> Senior tip: khi quản lý sản phẩm nhấn nhá ngày ra mắt, sản phẩm bạn giao trong buổi sáng không phải tính năng mà là bản tóm tắt rủi ro kèm đề xuất điều chỉnh để người quyết định chọn có tham kiến đầy đủ.`
+},
+{
+  id: 'qz-behavioral-099',
+  topic: 'behavioral', level: 'lead', multi: true,
+  q: 'Một đồng nghiệp trong team liên tục nộp muộn task: trong hai tháng, ba task của họ đều trễ một đến ba ngày, ảnh hưởng đến task của người khác. Bạn là team lead. Đâu là 2 bước đầu tiên nên làm? (Chọn 2)',
+  options: [
+    'Gọi tên phản hồi họ trước cả team trong cuộc họp tuần để mọi người thấy hậu quả.',
+    'Hẹn gặp riêng, nêu rõ dữ liệu (task nào, trễ bao nhiêu, ảnh hưởng ai), hỏi cái đang chặn và đề nghị hỗ trợ (ví dụ lập lại ước lượng, làm cùng một lúc).',
+    'Làm thay các task trễ của họ mà không nói gì, vì nhanh hơn là để họ tự hoàn thành.',
+    'Thiết lập các mốc nhỏ hơn có thời gian kiểm tra thường xuyên, và nếu không cải tiến thì mới đưa vấn đề lên cấp trên với bằng chứng.',
+    'Bỏ qua vì trễ một vài ngày vẫn trong khoảng chấp nhận được.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: gặp riêng với dữ liệu cụ thể, rồi thiết lập mốc nhỏ và theo dõi; leo thang chỉ khi không cải tiến.**
+
+### Vì sao đúng
+Nhân viên nộp muộn liên tục thường có lý do cụ thể (ước lượng sai, bị chặn bởi người khác, hiểu nhầm yêu cầu) chứ không nhất thiết là lười. Bước đầu tiên là gặp riêng, nêu rõ dữ liệu (task nào, trễ bao nhiêu, ảnh hưởng ai) và hỏi gì đang chặn, đồng thời đề nghị hỗ trợ như lập lại ước lượng hoặc làm cùng một lúc. Bước tiếp theo là thiết lập các mốc nhỏ hơn với thời gian kiểm tra thường xuyên để sớm phát hiện chậm trễ. Chỉ khi không cải tiến sau hỗ trợ thì mới leo thang cấp trên kèm bằng chứng. Cách này vừa giải quyết vấn đề vừa giữ nhân viên cảm thấy được tôn trọng.
+
+### Vì sao các phương án khác sai
+- Phản hồi trước cả team: làm tổn hại tinh thần và khiến người đó phòng thủ chứ không giải quyết vấn đề.
+- Làm thay mà không nói gì: giải quyết ngắn hạn nhưng không dạy người đó, và bạn sẽ tiếp tục gánh công việc của họ.
+- Bỏ qua: trễ một vài ngày liên tục đã ảnh hưởng đến task của người khác, không phải vấn đề nhỏ.
+
+> Senior tip: khi người liên tục nộp muộn, câu hỏi đầu tiên không phải sao bạn lại chậm mà là cái gì đang chặn bạn; phần lớn thời gian câu trả lời sẽ chỉ ra lỗi quy trình chứ không phải lỗi người.`
+},
+{
+  id: 'qz-behavioral-100',
+  topic: 'behavioral', level: 'senior', multi: true,
+  q: 'Trong báo cáo tuần gửi ban lãnh đạo, tech lead gán tính năng bạn làm thành công của bản thân và không nhắc tên bạn. Những hành động nào đúng? (Chọn 2)',
+  options: [
+    'Bình luận trực tiếp trên bản báo cáo gửi toàn team, kêu lead không công bằng và yêu cầu sửa ngay.',
+    'Gửi tin nhắn riêng lịch sự cho lead, kèm bằng chứng (commit, pull request), và nhắc muốn công lao ghi rõ trong báo cáo sau này.',
+    'Ghi nhận im lặng và không nói gì, vì lead là người cấp trên và phản hồi có thể bị hiểu là tranh chấp.',
+    'Lưu lại bằng chứng (mã commit, liên kết pull request) để có căn cứ nếu sự việc lặp lại sau này.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng gồm hai việc: gửi tin nhắn riêng lịch sự cho lead, kèm bằng chứng (commit, pull request) và nhắc muốn công lao ghi rõ trong báo cáo sau này; cùng lưu lại bằng chứng (mã commit, liên kết pull request) để có căn cứ nếu sự việc lặp lại sau này.**
+
+### Vì sao hai việc này đúng
+Cách này xử lý vấn đề một đối một, không gây đối đầu trước công chúng. Bằng chứng cụ thể (mã commit, liên kết pull request) giúp lead tự kiểm tra mà không cần tranh luận về cảm tính. Bạn cũng nói thẳng mong muốn của mình về báo cáo sau này, nên lead có cơ hội sửa lỗi và duy trì niềm tin. Lưu bằng chứng là phòng bị nếu sự việc lặp lại, bạn có căn cứ để nhắc lại. Đây là tư duy Senior: bảo vệ quyền lợi chính đáng mà vẫn tôn trọng quan hệ làm việc.
+
+### Vì sao các phương án khác sai
+- **Bình luận trực tiếp trên bản báo cáo gửi toàn team**: công kích lead trước công chúng khiến họ bản năng bảo vệ mình, dễ làm hỏng quan hệ và biến vấn đề thành xung đột cá nhân.
+- **Ghi nhận im lặng và không nói gì**: lead có thể không biết mình đã làm mất công lao, và sự việc sẽ lặp lại. Bạn cũng từ bỏ cơ hội được ghi nhận công lao mà mình xứng đáng.
+
+> Senior tip: khi gửi phản hồi cho người cấp trên, hãy theo công thức "nhấn nhá điểm chung → nêu sự việc kèm bằng chứng → nêu mong muốn sau này". Giữ giọng điệu trung tính, tránh từ như "luôn" hay "không bao giờ".`
+},
+{
+  id: 'qz-behavioral-101',
+  topic: 'behavioral', level: 'mid',
+  q: 'Lỗi production bị truy ngược đến một bug trong thư viện bên thứ ba mà dự án dùng, không phải do code team viết. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Sửa trực tiếp mã nguồn của thư viện trong thư mục vendor và triển khai ngay, vì đó là cách nhanh nhất khắc phục.',
+    'Bỏ qua, vì lỗi nằm ở thư viện bên ngoài nên team không thể làm gì cả.',
+    'Yêu cầu toàn bộ team dừng phát triển tính năng mới để viết thư viện thay thế ngay lập tức.',
+    'Báo issue cho maintainer của thư viện, thêm workaround tạm thời trong code team kèm comment rõ nguyên nhân, và theo dõi bản vá chính thức.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Báo issue cho maintainer của thư viện, thêm workaround tạm thời trong code team kèm comment rõ nguyên nhân, và theo dõi bản vá chính thức.**
+
+### Vì sao đúng
+Lỗi nằm ở thư viện bên ngoài, nhưng tác động production là do team chịu trách nhiệm trước mắt. Cách xử lý đúng là giảm thiểu thiệt hại ngay bằng workaround tạm thời (ví dụ bọc gọi thư viện trong try-catch, bỏ qua trường hợp lỗi, hoặc gọi API thay thế), ghi comment rõ để sau này biết khi nào có thể xoá, đồng thời báo issue cho nhà cung cấp thư viện với kịch bản tái hiện lỗi và theo dõi bản vá. Khi bản vá ra mắt, cập nhật phiên bản và xoá workaround.
+
+### Vì sao các phương án khác sai
+- **Sửa trực tiếp mã nguồn thư viện trong vendor**: khi nâng cấp thư viện, sự đổi trực tiếp sẽ bị ghi đè mất, gây lỗi quay lại; đồng thời code vendor khó duy trì và vi phạm nguyên tắc không sửa thư viện bên ngoài trừ khi không có cách khác.
+- **Bỏ qua**: lỗi vẫn ảnh hưởng người dùng mỗi ngày; team vẫn có trách nhiệm giảm thiểu thay vì bỏ tay vì lỗi "không do chúng ta viết".
+- **Yêu cầu team dừng phát triển để viết thư viện thay thế**: phản ứng thái quá; viết thư viện thay thế tốn nhiều thời gian và tự mang rủi ro mới, trong khi workaround tạm thời đã đủ giữ hệ thống ổn định chờ bản vá.
+
+> Senior tip: trước khi đưa thư viện mới vào production, hãy kiểm tra cộng đồng, tần suất phát hành và cách tiếp nhận issue; thư viện bị từ bỏ (không còn được bảo trì) là rủi ro lớn hơn bug hiện tại.`
+},
+{
+  id: 'qz-behavioral-102',
+  topic: 'behavioral', level: 'senior', multi: true,
+  q: 'Bạn vô tình đẩy commit chứa token API và số điện thoại khách hàng lên repository git chung của công ty. Commit đã được push lên nhánh dùng chung. Những hành động nào đúng? (Chọn 2)',
+  options: [
+    'Xoá commit trên máy local rồi push lại như chưa xảy ra, rồi tiếp tục làm việc như thường.',
+    'Xoay ngay token bị lộ, thông báo bảo mật hoặc lead, và xoá thông tin nhạy cảm khỏi lịch sử git bằng công cụ chuyên dụng (ví dụ git filter-repo hoặc BFG Repo-Cleaner).',
+    'Làm như chưa xảy ra vì commit cũ đã bị cuốn qua, không ai sẽ tìm đến.',
+    'Thông báo ngay cho bảo mật hoặc lead để họ biết phạm vi rò rỉ và có thể huy động các bước xử lý phù hợp.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng gồm hai việc: xoay ngay token bị lộ, thông báo bảo mật hoặc lead, xoá thông tin nhạy cảm khỏi lịch sử git bằng công cụ chuyên dụng; và thông báo ngay cho bảo mật hoặc lead để họ biết phạm vi rò rỉ.**
+
+### Vì sao hai việc này đúng
+Token bị lộ nghĩa là kẻ xấu có thể đã sao chép và sử dụng ngay, nên việc ưu tiên nhất là xoay (xoá và tạo lại) token để khóa đường truy cập cũ. Thông tin nhạy cảm còn nằm trong lịch sử git dù commit mới nhất đã được xoá trên nhánh chính, nên phải dùng công cụ chuyên dụng để đóng gói lại lịch sử trên mọi bản sao. Thông báo cho bảo mật hoặc lead giúp họ đánh giá mức độ rò rỉ (bao nhiêu hệ thống bị ảnh hưởng, token có quyền hạn gì) và quyết định xử lý theo quy định bảo mật.
+
+### Vì sao các phương án khác sai
+- **Xoá commit trên máy local rồi push lại như chưa xảy ra**: git push thông thường không xoá được commit đã push nếu nhánh đã tiến bộ, và commit vẫn còn trên các bản sao khác (máy đồng nghiệp, server build). Không xoá được rò rỉ bằng cách làm như chưa xảy ra.
+- **Làm như chưa xảy ra**: token đã rò rỉ, attacker có thể đã lưu lại; việc không xử lý để hệ thống tiếp tục bị rủi ro, và khi bị phát hiện sau, mức độ mất niềm tin lớn hơn nhiều.
+
+> Senior tip: coi mọi commit đã push như đã công khai. Trước khi commit, hãy chạy quét mã nhạy cảm (pre-commit hook với gitleaks hoặc truffleHog) và không bao giờ lưu token thật vào code, hãy dùng biến môi trường hoặc secret manager.`
+},
+{
+  id: 'qz-behavioral-103',
+  topic: 'behavioral', level: 'mid',
+  q: 'Một khách hàng nhắn trực tiếp cho bạn phàn nàn về lỗi do code bạn viết gây ra trên production. Bạn cảm thấy khó chịu nhưng phải phản hồi ngay. Cách trả lời tốt nhất là gì?',
+  options: [
+    'Lắng nghe, xin lỗi về sự bất tiện, xác nhận vấn đề đang được xử lý và sẽ báo lại kết quả, sau đó báo cho team lead biết.',
+    'Giải thích ngay tại sao lỗi không do bạn (ví dụ yêu cầu khách hàng sai) để giải thoát trách nhiệm.',
+    'Bắt khách hàng liên hệ bộ phận hỗ trợ thay vì nói chuyện trực tiếp với bạn.',
+    'Hứa hẹn sẽ sửa ngay lập tức mà không kiểm tra, rồi buông cuộc gọi mà không báo ai.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Lắng nghe, xin lỗi về sự bất tiện, xác nhận vấn đề đang được xử lý và sẽ báo lại kết quả, sau đó báo cho team lead biết.**
+
+### Vì sao đúng
+Khách hàng phàn nàn trước hết muốn được lắng nghe và biết vấn đề đang được chăm sóc. Xin lỗi về sự bất tiện không phải là thừa nhận lỗi cá nhân, mà là thể hiện trách nhiệm chung với team. Xác nhận đang xử lý và cam kết báo lại kết quả giúp khách hàng yên tâm. Báo cho team lead đảm bảo sự cố được theo dõi đúng quy trình và không để lại một người gánh một mình.
+
+### Vì sao các phương án khác sai
+- **Giải thích ngay tại sao lỗi không do bạn**: đẩy lỗi cho khách hàng làm mất niềm tin và không giải quyết được sự cố; khách hàng cảm thấy bị đổ lỗi thay vì được hỗ trợ.
+- **Bắt khách hàng liên hệ bộ phận hỗ trợ**: tránh trách nhiệm và làm khách hàng cảm thấy bị đẩy đi; điều này làm xấu đi hình ảnh công ty và team.
+- **Hứa hẹn sẽ sửa ngay lập tức mà không kiểm tra**: có thể sai hẹn nếu lỗi phức tạp hơn dự kiến, và không báo ai làm thiếu sự phối hợp, có thể gây xung đột trong team.
+
+> Senior tip: khi khách hàng phàn nàn trực tiếp, mục tiêu đầu tiên là làm dịu tình trạng và thu thập thông tin, chứ không phải bảo vệ bản thân. Sau khi cuộc gọi kết thúc, hãy viết lại sự việc vào hệ thống theo dõi sự cố của team.`
+},
+{
+  id: 'qz-behavioral-104',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn chuẩn bị đi nghỉ phép dài hai tuần và là người duy nhất hiểu một module quan trọng. Cách chuẩn bị handoff tốt nhất là gì?',
+  options: [
+    'Ghi tài liệu chi tiết vào wiki một tối trước khi nghỉ, rồi nghỉ hoàn toàn không liên lạc nữa.',
+    'Không làm gì đặc biệt, đồng nghiệp nào cần sẽ tự hỏi bạn qua điện thoại khi bạn nghỉ.',
+    'Trước khi nghỉ vài ngày, chỉ định một người backup, làm pair programming một buổi để backup nắm rõ module, viết tài liệu ngắn các bước khắc phục sự cố phổ biến, và để lại liên lạc khẩn cấp rõ ràng.',
+    'Giao tất cả việc đang làm cho đồng nghiệp khác vào buổi sáng ngày nghỉ đầu tiên.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Trước khi nghỉ vài ngày, chỉ định một người backup, làm pair programming một buổi để backup nắm rõ module, viết tài liệu ngắn các bước khắc phục sự cố phổ biến, và để lại liên lạc khẩn cấp rõ ràng.**
+
+### Vì sao đúng
+Handoff không chỉ là viết tài liệu, mà là chuyển giao kiến thức thực tế. Pair programming giúp backup thấy cách bạn debug và vận hành module, tài liệu ngắn tập trung vào các tình huống thường gặp (ví dụ khởi động lại service, truy vấn đối soát) giúp họ tự xử lý được, và liên lạc khẩn cấp rõ ràng cho trường hợp thực sự xảy ra sự cố. Chuẩn bị vài ngày trước còn đủ thời gian kiểm tra backup đã hiểu rõ chưa.
+
+### Vì sao các phương án khác sai
+- **Ghi tài liệu chi tiết vào wiki một tối trước khi nghỉ, rồi nghỉ hoàn toàn không liên lạc nữa**: tài liệu viết vội chưa được kiểm chứng, backup không thực hành thật, và nghỉ hoàn toàn không liên lạc gây rủi ro nếu xảy ra sự cố mà không ai xử lý được.
+- **Không làm gì đặc biệt, đồng nghiệp nào cần sẽ tự hỏi bạn qua điện thoại khi bạn nghỉ**: phụ thuộc vào bạn khi đang nghỉ, không bền vững, đồng nghiệp bị chặt ngõ và bạn không thật sự được nghỉ ngơi.
+- **Giao tất cả việc đang làm cho đồng nghiệp khác vào buổi sáng ngày nghỉ đầu tiên**: không đủ thời gian chuyển giao và kiểm tra, đồng nghiệp sẽ bị quá tải vào ngày đầu họ bắt đầu phụ trách.
+
+> Senior tip: handoff tốt là khi team vẫn vận hành ổn định trong khi bạn nghỉ, và bạn không bị gọi điện liên tục. Danh sách kiểm tra handoff nên được viết sẵn và dùng lại cho mọi lần nghỉ.`
+},
+{
+  id: 'qz-behavioral-105',
+  topic: 'behavioral', level: 'lead',
+  q: 'Trong buổi demo sprint trước stakeholder quan trọng, tính năng bạn làm bị lỗi và không thể chạy demonstration. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Nói lỗi là do môi trường demo khác production và cố tình chạy demo lại nhiều lần đến khi may mắn thành công.',
+    'Dừng ngay demo và rời phòng để không làm tổn thất thêm uy tín của team.',
+    'Khuyên stakeholder vì họ yêu cầu tính năng thay đổi liên tục gây lỗi.',
+    'Thẳng thẳng nhận lỗi, giải thích ngắn gọn nguyên nhân tạm thời, cho thấy bước đi khắc phục và cam kết báo cáo kết quả sau bản demo.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Thẳng thẳng nhận lỗi, giải thích ngắn gọn nguyên nhân tạm thời, cho thấy bước đi khắc phục và cam kết báo cáo kết quả sau bản demo.**
+
+### Vì sao đúng
+Stakeholder đánh giá độ trung thực và khả năng xử lý vấn đề của team hơn là một demo hoàn hảo. Thẳng thẳng nhận lỗi cho thấy bạn không che giấu, giải thích ngắn gọn giúp họ hiểu ngữ cảnh, và cam kết báo cáo kết quả sau demo thể hiện ownership. Điều này giữ được niềm tin dài hạn hơn nhiều so với một demo force thành công nhưng sau này lỗi lại xảy ra trong tay khách hàng.
+
+### Vì sao các phương án khác sai
+- **Nói lỗi là do môi trường demo khác production và chạy demo lại nhiều lần đến khi may mắn thành công**: may mắn không phải chiến lược; lỗi có thể lại xảy ra và làm giảm uy tín hơn khi phát hiện sau này.
+- **Dừng ngay demo và rời phòng**: bỏ cuộc khiến stakeholder mất niềm tin hoàn toàn vào team.
+- **Khuyên stakeholder vì họ yêu cầu tính năng thay đổi liên tục gây lỗi**: đổ lỗi cho stakeholder làm hỏng quan hệ và không chuyên nghiệp; lỗi cần được xử lý bên trong team chứ không phải đổ cho người dùng.
+
+> Senior tip: khi demo bị lỗi, hãy có sẵn kế hoạch B (ví dụ chụp màn hình luồng hoạt động hoặc demo bản cũ ổn định) và luôn sẵn sàng chuyển sang đoạn hỏi đáp về lộ trình sửa lỗi.`
+},
+{
+  id: 'qz-behavioral-106',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn phát hiện nhật ký hệ thống đang ghi số thẻ tín hiệu của khách hàng dạng thẳng (plaintext), trong khi quản lý dự án bảo để xử lý ở phiên bản sau vì đang bận launch. Cách xử lý đúng nhất là gì?',
+  options: [
+    'Nêu rõ rủi ro bảo mật và tuân thủ dữ liệu cá nhân, đề xuất tắt ghi hoặc masking số thẻ ngay trong phiên bản này, và leo thang lên lead hoặc bảo mật nếu quản lý vẫn từ chối.',
+    'Làm theo quản lý, để lại nhật ký thẳng cho đến phiên bản sau, vì quản lý có quyền quyết định cuối cùng.',
+    'Tự sửa code và triển khai production ngay mà không báo ai, để vấn đề được khắc phục lặng lẽ.',
+    'Bỏ qua, vì nhật ký chỉ được Developer xem nên không phải chỉ một người có thể đọc được.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Nêu rõ rủi ro bảo mật và tuân thủ dữ liệu cá nhân, đề xuất tắt ghi hoặc masking số thẻ ngay trong phiên bản này, và leo thang lên lead hoặc bảo mật nếu quản lý vẫn từ chối.**
+
+### Vì sao đúng
+Ghi thẻ tín hiệu dạng thẳng vào nhật ký vi phạm nguyên tắc bảo mật dữ liệu cá nhân và có thể vi phạm quy định pháp luật (ví dụ PCI-DSS cho thẻ thanh toán). Nhật ký thường được lưu lâu, sao lưu và có thể được nhiều người truy cập hơn dự kiến (hệ thống logging, nhà cung cấp đám mây, nhân viên vận hành). Nêu rõ rủi ro bằng ngôn ngữ kinh doanh (rủi ro phạt tiền, mất niềm tin khách hàng) và đề xuất giải pháp cụ thể (masking: chỉ hiển thị bốn số cuối, hoặc tắt ghi trường nhạy cảm) là cách xử lý chuyên môn. Nếu quản lý vẫn từ chối, leo thang lên lead hoặc đội bảo mật để có quyết định cấp cao hơn.
+
+### Vì sao các phương án khác sai
+- **Làm theo quản lý, để lại nhật ký thẳng cho đến phiên bản sau**: vừa vi phạm bảo mật dữ liệu cá nhân vừa không thách thức quyết định sai; thẻ tín hiệu có thể bị lộ trong khoảng thời gian chờ.
+- **Tự sửa code và triển khai production ngay mà không báo ai**: triển khai production chưa review có thể gây lỗi mới và bỏ qua quy trình kiểm duyệt của team.
+- **Bỏ qua, vì nhật ký chỉ được Developer xem**: nhật ký có thể bị rò rỉ qua bản sao lưu, dịch vụ logging bên ngoài, hoặc nhân viên có quyền truy cập khác, không phải chỉ một người có thể đọc được.
+
+> Senior tip: dữ liệu nhạy cảm (thẻ tín hiệu, số điện thoại, CMND, mật khẩu) không bao giờ được ghi vào nhật ký dạng thẳng; nếu cần theo dõi, hãy lưu mã băm (hash) hoặc chỉ giữ bốn số cuối.`
+},
+{
+  id: 'qz-behavioral-107',
+  topic: 'behavioral', level: 'senior',
+  q: 'Team cần chọn một thư viện gửi thông báo (email/SMS) cho module mới. Hai thư viện có ưu nhược điểm khác nhau và team chia thành hai phe cãi nhau. Cách dẫn dắt quyết định tốt nhất là gì?',
+  options: [
+    'Bỏ phiếu đa số, phe thua phải chấp nhận kết quả.',
+    'Bạn quyết định một mình và thông báo cho team theo lệnh.',
+    'Lập tiêu chí đánh giá rõ ràng (hiệu suất, giá cả, cộng đồng, giấy phép, dung lượng tích hợp), chạy spike nhỏ trên cả hai, rồi chọn dựa trên số liệu và ghi nhận quyết định.',
+    'Dùng cả hai thư viện song song để mỗi phe hài lòng.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Lập tiêu chí đánh giá rõ ràng (hiệu suất, giá cả, cộng đồng, giấy phép, dung lượng tích hợp), chạy spike nhỏ trên cả hai, rồi chọn dựa trên số liệu và ghi nhận quyết định.**
+
+### Vì sao đúng
+Khi team chia phe, vấn đề không phải công cụ nào tốt hơn mà là thiếu tiêu chí chung để đánh giá. Lập tiêu chí rõ ràng trước giúp mọi người tập trung vào yêu cầu thực tế thay vì sở thích cá nhân. Spike (thử nghiệm nhỏ, thời hạn cố định) trên cả hai thư viện cho dữ liệu thực về độ dễ tích hợp và hiệu suất. Ghi nhận quyết định giúp sau này không lại cãi lại từ đầu khi có thành viên mới vào team.
+
+### Vì sao các phương án khác sai
+- **Bỏ phiếu đa số**: bỏ phiếu dựa trên ý thích cá nhân không đảm bảo chọn công cụ phù hợp nhất với dự án; phe thua có thể không cam kết thực hiện.
+- **Bạn quyết định một mình và thông báo cho team theo lệnh**: ra quyết định một mình không thu được sự cam kết từ team và có thể bỏ qua thông tin quan trọng mà chỉ người dùng thư viện ngày đêm mới biết.
+- **Dùng cả hai thư viện song song**: tăng độ phức tạp, phải bảo trì hai hệ thống gửi thông báo, nhân đôi rủi ro và chi phí vận hành.
+
+> Senior tip: nếu hai lựa chọn xứng xứng sau spike, hãy chọn cái mà nhiều người trong team đã quen dùng hơn, vì chi phí học tập và hỗ trợ lâu dài thường quan trọng hơn chút tính năng khác biệt nhỏ.`
+},
+{
+  id: 'qz-behavioral-108',
+  topic: 'behavioral', level: 'lead',
+  q: 'Bạn nhận được offer hấp dẫn từ công ty khác trong lúc team bạn đang chuẩn bị launch sản phẩm quan trọng. Cách xử lý chuyên nghiệp là gì?',
+  options: [
+    'Nghỉ việc ngay lập tức mà không báo trước, vì offer mới rất hấp dẫn và bạn không muốn bỏ lỡ.',
+    'Nói sớm với manager về quyết định chuyển việc, cam kết thời gian handoff hợp lý (ví dụ hai tuần), tài liệu hóa công việc đang làm và hỗ trợ người nhận kế thừa.',
+    'Giữ kín offer và tiếp tục làm như thường đến khi hết tháng cân nhắc.',
+    'Yêu cầu team bạn chờ bạn quyết định trước khi launch, đồng thời không phản hồi offer mới.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Nói sớm với manager về quyết định chuyển việc, cam kết thời gian handoff hợp lý (ví dụ hai tuần), tài liệu hóa công việc đang làm và hỗ trợ người nhận kế thừa.**
+
+### Vì sao đúng
+Nói sớm cho manager thời gian chuẩn bị handoff, tài liệu hóa công việc đang làm và hỗ trợ người nhận kế thừa thể hiện sự chuyên nghiệp và không để team trong tình thế bất lợi khi bạn đi. Việc chuyển việc là quyền của mỗi người, nhưng cách bạn rời team ảnh hưởng đến danh tiếng dài hạn của mình trong ngành.
+
+### Vì sao các phương án khác sai
+- **Nghỉ việc ngay lập tức mà không báo trước**: làm team mất người trong lúc launch quan trọng, không chuyên nghiệp và hỏng uy tín của bạn.
+- **Giữ kín offer và tiếp tục làm như thường đến khi hết tháng cân nhắc**: kéo dài làm team không kịp chuẩn bị handoff và không công bằng với cả hai bên.
+- **Yêu cầu team bạn chờ bạn quyết định trước khi launch, đồng thời không phản hồi offer mới**: kéo dài quyết định không công bằng với cả hai bên và làm chậm launch.
+
+> Senior tip: dù bạn quyết định ở lại hay đi, hãy giữ mối quan hệ tốt với team cũ; ngành công nghệ hiện đại là một cộng đồng nhỏ và bạn có thể gặp lại đồng nghiệp cũ ở nơi khác.`
+},
+{
+  id: 'qz-behavioral-109',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện một quyết định kỹ thuật cũ của team (không phải do bạn đưa ra) đang gây vấn đề nghiêm trọng trên production, ví dụ lưu log thô vào bảng database khiến bảng trở nên quá lớn. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Nêu vấn đề bằng số liệu (kích thước bảng, ảnh hưởng hiệu suất), không đổ lỗi người cũ, và đề xuất kế hoạch di dọn an toàn được review trước khi thực hiện.',
+    'Tố cáo ngay người đã đưa ra quyết định đó trước lead để rõ ràng sai sót là của ai.',
+    'Bỏ qua vì quyết định cũ không phải do bạn, và bạn không muốn mâu thuẫn với người trước.',
+    'Sửa code theo ý mình và triển khai ngay production mà không nói với ai.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Nêu vấn đề bằng số liệu (kích thước bảng, ảnh hưởng hiệu suất), không đổ lỗi người cũ, và đề xuất kế hoạch di dọn an toàn được review trước khi thực hiện.**
+
+### Vì sao đúng
+Vấn đề kỹ thuật cũ vẫn ảnh hưởng production hiện tại, nên việc quan trọng là giải quyết chứ không phải tìm người phạm sai. Nêu vấn đề bằng số liệu (ví dụ bảng đã lớn bao nhiêu GB, truy vấn chậm bao nhiêu phần trăm) giúp team hiểu mức độ nghiêm trọng. Không đổ lỗi người cũ giữ được tinh thần team, và đề xuất kế hoạch di dọn được review trước khi thực hiện đảm bảo thay đổi an toàn không gây sự cố mới.
+
+### Vì sao các phương án khác sai
+- **Tố cáo ngay người đã đưa ra quyết định đó trước lead**: tố cáo làm team chia hoành và không giải quyết vấn đề kỹ thuật; quyết định cũ có thể đã hợp lý bối cảnh lúc đó.
+- **Bỏ qua vì quyết định cũ không phải do bạn**: vấn đề vẫn ảnh hưởng production và tiếp tục trầm trọng theo thời gian.
+- **Sửa code theo ý mình và triển khai ngay production mà không nói với ai**: sửa lẻ lẻ không review có thể gây lỗi mới và bỏ qua đánh giá tác động đến hệ thống khác.
+
+> Senior tip: khi kế thừa hệ thống legacy, hãy tập trung vào "hiện tại ra sao" và "đến đâu từ đây" thay vì "ai đã làm sai"; người trước cũng từng ra quyết định dựa trên thông tin họ có lúc đó.`
 }
 );
 
