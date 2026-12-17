@@ -6763,5 +6763,587 @@ ConcurrentModificationException không chỉ do nhiều thread; ngay cả trong 
     ],
     related: ['collections-004', 'collections-011'],
     tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'fail-fast', 'entrySet', 'map.remove']
-  }
+  },
+{
+  id: 'lesson-collections-026',
+  track: 'collections',
+  order: 26,
+  title: 'TreeMap và NavigableMap theo thời gian thật: múi giờ, DST và cửa sổ bán mở',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Phân biệt Instant, LocalDateTime và ZonedDateTime/OffsetDateTime, và biết kiểu nào dùng để lưu sự kiện, kiểu nào dùng để hiển thị lịch hẹn',
+    'Giải thích DST: một ngày có 23 hoặc 25 giờ, gap (khoảng trống) và overlap (trùng), và cách ZoneRules phát hiện',
+    'Dùng subMap/headMap/tailMap bán mở [from, to) để báo cáo theo ngày/mốc mà không trùng lặp ở mốc biên',
+    'Tìm khung giờ trống bằng TreeMap với con trỏ, xử lý booking bắt đầu trước cửa sổ làm việc'
+  ],
+  body: `**Tóm tắt:** {{TreeMap}} là {{Map}} giữ cặp khóa-giá trị đã sắp xếp theo khóa, nên nó không chỉ tra đúng một giá trị mà còn trả lời câu hỏi "mốc gần nhất" và "khoảng". Với dữ liệu thời gian, quyết định then chốt là chọn đúng kiểu thời điểm: {{Instant}} là một điểm trên dòng thời gian tuyệt đối (UTC), {{LocalDateTime}} là đồng hồ trên tường mà không kèm múi giờ, còn {{ZonedDateTime}} là đồng hồ kèm quy tắc múi giờ, kể cả chuyển giờ mùa xuân/autumn. Một ngày ở múi giờ có DST chỉ có 23 hoặc 25 giờ, nên cửa sổ ngày phải bán mở từ 00:00 đến 00:00 hôm sau và tính bằng mốc có zone, không được giả định 24 giờ. Bài này đi từ ba kiểu thời điểm, qua DST và {{subMap}}, đến bài tìm khung giờ trống bằng TreeMap.
+
+### Ba kiểu thời điểm và vì sao không thay nhau
+
+{{Instant}} là một điểm trên dòng thời gian tuyệt đối, đo bằng giây (và nano) tính từ 1970-01-01T00:00:00Z. Nó không có múi giờ và không có "giờ địa phương": {{Instant.parse("2026-03-08T07:30:00Z")}} luôn là 07:30 UTC, bất kể ai ở đâu. Dùng để lưu timestamp sự kiện, so sánh, tính độ trễ, làm mốc cho metric.
+
+{{LocalDateTime}} là ngày + giờ + phút + nano trên đồng hồ "trên tường", nhưng không nói đây là giờ của đâu. {{LocalDateTime.of(2026, 3, 8, 3, 30)}} chỉ là một con số; nó có thể là 03:30 ở New York, 08:30 ở Berlin, hoặc 10:30 ở Tokyo, và ba giá trị đó là ba Instant khác nhau. Vì vậy không được so sánh hai LocalDateTime với ý nghĩa "thời điểm thực" khi chúng có thể đến từ hai múi giờ.
+
+{{ZonedDateTime}} là {{LocalDateTime}} cộng {{ZoneId}} (quy tắc múi giờ, gồm lịch DST). {{OffsetDateTime}} là {{LocalDateTime}} cộng một offset cố định, không biết lịch DST. Khi bạn cần "lúc này là mấy giờ ở khu vực đó" hoặc một sự kiện có quy tắc múi giờ, dùng {{ZonedDateTime}}; khi chỉ cần offset tại một thời điểm, {{OffsetDateTime}} đủ.
+
+Ví dụ cụ thể: {{Instant.parse("2026-03-08T07:30:00Z")}} là 07:30 UTC. Ở New York (múi giờ -04:00 sau khi DST bắt đầu lúc 07:00 UTC) đó là 03:30; ở Berlin (CET, +01:00, vì DST châu Âu bắt đầu 29/3) đó là 08:30. Cùng một Instant, hai LocalDateTime khác nhau. Nếu bạn chỉ lưu {{LocalDateTime}} "2026-03-08T03:30" mà không kèm zone, người sau không biết đó là giờ nào; nếu bạn lưu {{Instant}} thì luôn xác định được.
+
+Quy tắc thực tế: sự kiện/log/metric dùng {{Instant}} hoặc {{OffsetDateTime}}; lịch hẹn, ca làm việc, "mở cửa 08:00–17:00" dùng {{LocalDateTime}} kèm {{ZoneId}} riêng (vì khách quan sát đồng hồ địa phương); khi hiển thị, chuyển theo zone người dùng.
+
+~~~java
+Instant t = Instant.parse("2026-03-08T07:30:00Z");
+System.out.println(t.atZone(ZoneId.of("America/New_York"))); // 2026-03-08T03:30:00-04:00[America/New_York]
+System.out.println(t.atZone(ZoneId.of("Europe/Berlin")));     // 2026-03-08T08:30:00+01:00[Europe/Berlin]
+System.out.println(t.toInstant());                            // cùng Instant, không đổi
+~~~
+
+### DST: ngày 23/25 giờ, gap và overlap
+
+DST (daylight saving time, giờ tiết kiệm điện) là việc bù/ngược giờ một giờ trong một số tuần để ban ngày có nhiều ánh sáng hơn. Ở Mỹ, 2026 DST bắt đầu Chủ nhật 8/3 và kết thúc Chủ nhật 1/11; ở châu Âu là 29/3 và 25/10. Không phải múi giờ nào cũng có DST: UTC và Asia/Ho_Chi_Minh không có.
+
+Có hai tình huống đặc biệt:
+
+- **Gap (khoảng trống):** ngày 8/3 lúc 02:00 đồng hồ nhảy sang 03:00, nên 02:00–03:00 không tồn tại. {{LocalDateTime.of(2026, 3, 8, 2, 30).atZone(ZoneId.of("America/New_York"))}} không ném exception; JDK dời thời gian về sau theo gap, cho ra 03:30 với offset -04:00. Nếu bạn tự cộng 1 giờ trên LocalDateTime, bạn có thể ra một "lúc" không tồn tại.
+- **Overlap (trùng):** ngày 1/11, 01:00–02:00 xảy ra hai lần (lần đầu -04:00, lần sau -05:00). {{atZone}} chọn offset trước (lần đầu). Nếu bạn cần biết có trùng, dùng {{ZoneId.getRules().getValidOffsets(localDateTime)}}: trả về 0 offset cho gap, 2 offset cho overlap, 1 offset cho lúc bình thường.
+
+Một ngày tính bằng mốc có zone là độ dài thực tế:
+
+~~~java
+ZoneId ny = ZoneId.of("America/New_York");
+LocalDate gapDay = LocalDate.of(2026, 3, 8);
+LocalDate overlapDay = LocalDate.of(2026, 11, 1);
+System.out.println(Duration.between(gapDay.atStartOfDay(ny), gapDay.plusDays(1).atStartOfDay(ny)).toHours()); // 23
+System.out.println(Duration.between(overlapDay.atStartOfDay(ny), overlapDay.plusDays(1).atStartOfDay(ny)).toHours()); // 25
+System.out.println(LocalDateTime.of(2026, 3, 8, 2, 30).atZone(ny)); // 2026-03-08T03:30:00-04:00[America/New_York]
+System.out.println(ny.getRules().getValidOffsets(LocalDateTime.of(2026, 3, 8, 2, 30)).size()); // 0 (gap)
+System.out.println(ny.getRules().getValidOffsets(LocalDateTime.of(2026, 11, 1, 1, 30)).size()); // 2 (overlap)
+~~~
+
+{{atStartOfDay(zone)}} (có zone) xử lý cả trường hợp 00:00 bị gap/overlap ở một số múi giờ; {{atStartOfDay()}} (không zone) chỉ là 00:00 local và không biết quy tắc. {{plusDays(1)}} trên {{LocalDateTime}} là +1 ngày lịch, không phải +24 giờ tuyệt đối; trên {{Instant}}, {{plus(1, ChronoUnit.DAYS)}} là +24 giờ. Đừng dùng {{LocalDateTime.plusDays}} để suy ra mốc instant của ranh giới ngày nếu cần chính xác theo giờ địa phương.
+
+### Cửa sổ bán mở: [from, to) là mặc định
+
+{{NavigableMap.subMap(from, to)}} tương đương {{subMap(from, true, to, false)}}, tức cửa sổ bán mở **từ (bao gồm) đến (không bao gồm)**: khóa bằng {{from}} nằm trong, khóa bằng {{to}} không nằm. {{headMap(to)}} là {{< to}} (loại {{to}}), {{tailMap(from)}} là {{>= from}} (bao gồm {{from}}). Bạn có thể chỉ định rõ bằng {{subMap(from, fromInclusive, to, toInclusive)}}.
+
+Lý do bán mở rất thực tế: nếu bạn lấy cửa sổ ngày [00:00 hôm nay, 00:00 mai] **cả hai đầu đều bao gồm**, một booking bắt đầu đúng 00:00 mai sẽ bị tính cả trong hôm nay và hôm mai. Với [00:00 hôm nay, 00:00 mai), booking lúc 00:00 mai chỉ thuộc hôm mai.
+
+~~~java
+NavigableMap<LocalDateTime, Booking> byStart = new TreeMap<>();
+LocalDate day = LocalDate.of(2026, 3, 8);
+LocalDateTime from = day.atStartOfDay();
+LocalDateTime to = day.plusDays(1).atStartOfDay();
+NavigableMap<LocalDateTime, Booking> today = byStart.subMap(from, true, to, false); // [from, to)
+~~~
+
+Cửa sổ là **view sống**: thay đổi {{byStart}} ({{put}}/{{remove}}) là nhìn thấy ngay trong {{today}}, và ngược lại. Vì vậy không sửa cấu trúc {{byStart}} trong khi lặp {{today}} (sẽ gây CME); nếu cần lặp chắc chắn, lặp bản sao hoặc chặn sửa trong suốt lặp. Cửa sổ với {{from}} > {{to}} ném {{IllegalArgumentException}}; cửa sổ rỗng {{from}} = {{to}} với bán mở vẫn hợp lệ.
+
+### Tìm khung giờ trống bằng TreeMap
+
+Giả sử {{TreeMap<LocalDateTime, LocalDateTime> bookings}} với khóa là bắt đầu booking, giá trị là kết thúc, và các booking không chồng lấn. Muốn tìm khung trống dài nhất/đầu tiên trong [workStart, workEnd) của một ngày:
+
+1. Tạo con trỏ {{cursor}} = {{workStart}}.
+2. Xem booking nào bắt đầu trước {{workStart}} và kết thúc sau {{workStart}} (dùng {{headMap(workStart, false).lastEntry()}}); nếu có, đặt {{cursor}} = kết thúc booking đó, vì nó đang chiếm từ {{workStart}}.
+3. Duyệt {{subMap(workStart, workEnd)}} theo thứ tự khóa. Với mỗi booking:
+   - nếu nó kết thúc trước hoặc đúng {{cursor}}: bỏ qua (đã nằm trong quá khứ của con trỏ);
+   - nếu nó bắt đầu sau {{cursor}}: khoảng trống {{cursor}} → {{booking.start}}; nếu đủ dài thì trả về {{cursor}};
+   - đặt {{cursor}} = max({{cursor}}, {{booking.end}}).
+4. Sau vòng lặp, kiểm tra khoảng {{cursor}} → {{workEnd}}; đủ dài thì trả về {{cursor}}, không thì {{null}}.
+
+Độ phức tạp: tìm cửa sổ O(log n) ({{subMap}}) và duyệt k booking trong ngày O(k), thay vì quét toàn bộ n booking. Vì TreeMap sắp xếp theo khóa, lần duyệt này tự đúng thứ tự thời gian; không cần sort lại.
+
+Ví dụ, khung làm việc 08:00–12:00, booking 08:00–09:00 và 10:00–11:00, cần 1 giờ:
+
+~~~
+08:00  [B1 08:00-09:00]
+09:00        (trống 1 giờ)
+10:00              [B2 10:00-11:00]
+11:00                    (trống)
+12:00
+~~~
+
+Khung trống sớm nhất 1 giờ là 09:00–10:00, vì B1 kết thúc đúng 09:00 và cửa sổ bán mở không coi đó là chồng lấn. Nếu B2 bắt đầu 09:00 thay vì 10:00 thì 09:00 không còn trống.
+
+Với biểu phí theo bậc (0đ/10 triệu/500 triệu...), {{floorEntry(amount)}} trả bậc có ngưỡng lớn nhất ≤ amount và là công cụ đúng; bài 015 có bài tập đầy đủ về phần này. Bài này giữ trọng tâm thời gian, nhưng cùng nguyên tắc: chọn mốc đúng (floor/ceiling/lower/higher) và dùng cửa sổ bán mở.
+
+### Lỗi hay gặp
+
+- Lưu {{LocalDateTime}} cho sự kiện cần so sánh tuyệt đối rồi so sánh như thời điểm: hai giá trị có thể là cùng một Instant hoặc khác Instant mà không ai biết. Dùng {{Instant}}/{{ZonedDateTime}} cho mốc, {{LocalDateTime}} + zone cho lịch.
+- Tạo booking nằm trong gap (02:30 ngày 8/3 ở New York) rồi chuyển sang Instant: JDK dịch sang 03:30, nên booking "nhảy" giờ và có thể trùng/khớp sai. Kiểm tra {{getValidOffsets}} trước khi chấp nhận, hoặc lưu {{ZonedDateTime}}/{{Instant}} và validate.
+- Cửa sổ inclusive cả hai đầu: booking đúng mốc biên bị đếm hai lần hoặc trùng với ngày kề.
+- Dùng {{TreeMap}} đa luồng: nó không thread-safe. Nếu nhiều thread đọc/ghi, dùng {{Collections.synchronizedNavigableMap}} (khóa toàn bộ) hoặc {{ConcurrentSkipListMap}} (đọc/ghi nguyên tử, vẫn sắp xếp); bài 024 nói về {{pollFirstEntry}} và {{ConcurrentSkipListMap}}.
+- Nhầm "1 giờ" của đồng hồ với 1 giờ Duration: với lịch hẹn, đồng hồ địa phương là thứ khách thấy; với SLA/billing vắt qua DST, phải dùng {{Instant}} và {{Duration}}, vì 1 ngày có thể 23/25 giờ.
+
+### Ví dụ đời thực
+
+Hệ thống đặt lịch chăm sóc khách hàng ở Mỹ, khoảng 50.000 cuộc hẹn/tháng, dashboard báo cáo theo ngày địa phương. Trước DST, báo cáo ngày 7/3 khớp với log. Sau 8/3, người vận hành thấy báo cáo ngày 8/3 thiếu 1 giờ so với danh sách log, trong khi một cuộc hẹn 02:30 trong log đã bị chuyển thành 03:30 và bị tính sang khung khác. Nguyên nhân: báo cáo dùng cố định 24 giờ và cửa sổ inclusive, còn dữ liệu hẹn là LocalDateTime; 02:30 không tồn tại trong gap, khi chuyển sang Instant JDK dịch lên 03:30. Điều tra: in {{getValidOffsets}} cho 02:30 (rỗng) và đo độ dài ngày bằng {{Duration.between(atStartOfDay(zone), ...)}} (23). Xử lý: dùng cửa sổ bán mở [00:00, 00:00 hôm sau) theo zone, validate booking không nằm trong gap, và tính metric/SLA bằng {{Instant}} + {{Duration}}. Kết quả: báo cáo khớp danh sách, thời gian SLA không bị lệch, và test có thêm hai ca 23/25 giờ để chống lỗi này.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi dữ liệu có thời gian, tôi phân biệt ba thứ: Instant là điểm tuyệt đối trên UTC, LocalDateTime là đồng hồ tại chỗ không kèm múi giờ, và ZonedDateTime là lúc có quy tắc múi giờ. Với sự kiện tôi lưu Instant hoặc OffsetDateTime; với lịch hẹn tôi dùng LocalDateTime kèm ZoneId vì khách quan sát đồng hồ địa phương. Với báo cáo theo ngày, tôi không cộng 24 giờ: tôi lấy atStartOfDay(zone) của ngày và ngày kế tiếp rồi tính Duration, vì DST có ngày 23 hoặc 25 giờ. Với TreeMap, tôi dùng cửa sổ bán mở từ 00:00 đến 00:00 hôm sau để cuộc hẹn đúng nửa đêm không bị tính hai lần. Tìm khung trống tôi duyệt subMap của ngày theo thứ tự, giữ con trỏ và kiểm tra khoảng trống; độ phức tạp là O(log n) cộng số booking trong ngày."
+
+> Senior tip: Với múi giờ có DST, đừng dùng 24 * 60 * 60 * 1000 để tính mốc ngày; hãy dùng atStartOfDay(zone) và Duration. Và đừng dùng LocalDateTime làm khóa khi cần so sánh giữa các múi giờ — hãy đổi sang Instant hoặc ZonedDateTime.
+
+### Liên hệ phỏng vấn
+`,
+  exercises: [
+    {
+      title: 'Tìm khung giờ trống sớm nhất trong một ngày',
+      prompt: 'Viết phương thức findFreeSlot(TreeMap<LocalDateTime, LocalDateTime> bookings, LocalDate day, Duration length, LocalTime workStart, LocalTime workEnd) trả về LocalDateTime đầu tiên trong [workStart, workEnd) của ngày day mà một khung dài length còn trống, hoặc null nếu không có. bookings có khóa là bắt đầu booking và giá trị là kết thúc; booking là nửa mở [start, end), nên booking kết thúc đúng lúc khung bắt đầu không chồng lấn, và booking bắt đầu đúng lúc khung kết thúc cũng không chồng lấn. Booking bắt đầu trước workStart nhưng kết thúc sau workStart vẫn chiếm từ workStart. Trả về null nếu length <= 0 hoặc workEnd <= workStart. Phải sửa không dùng dữ liệu ngoài cửa sổ làm việc.',
+      starter: `import java.util.*;
+import java.time.*;
+
+class Solution {
+    static LocalDateTime findFreeSlot(TreeMap<LocalDateTime, LocalDateTime> bookings, LocalDate day, Duration length, LocalTime workStart, LocalTime workEnd) {
+        // TODO: dùng subMap cửa sổ bán mở [workStart, workEnd) của ngày và duyệt theo thứ tự để tìm khoảng trống đủ dài
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, java.util.function.BooleanSupplier c) {
+        total++;
+        try {
+            if (c.getAsBoolean()) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name);
+        } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static LocalDateTime slot(TreeMap<LocalDateTime, LocalDateTime> b, String day, java.time.Duration len, String ws, String we) {
+        return Solution.findFreeSlot(b, LocalDate.parse(day), len, LocalTime.parse(ws), LocalTime.parse(we));
+    }
+    static void eq(String name, LocalDateTime expected, LocalDateTime actual) {
+        check(name, () -> expected == null ? actual == null : expected.equals(actual));
+    }
+    public static void main(String[] args) {
+        TreeMap<LocalDateTime, LocalDateTime> empty = new TreeMap<>();
+        eq("khong co booking -> 08:00", LocalDateTime.of(2026, 3, 8, 8, 0), slot(empty, "2026-03-08", Duration.ofHours(1), "08:00", "17:00"));
+        TreeMap<LocalDateTime, LocalDateTime> two = new TreeMap<>();
+        two.put(LocalDateTime.of(2026, 3, 8, 8, 0), LocalDateTime.of(2026, 3, 8, 9, 0));
+        two.put(LocalDateTime.of(2026, 3, 8, 11, 0), LocalDateTime.of(2026, 3, 8, 12, 0));
+        eq("hai booking chen nhau, can 2 gio -> 09:00", LocalDateTime.of(2026, 3, 8, 9, 0), slot(two, "2026-03-08", Duration.ofHours(2), "08:00", "17:00"));
+        TreeMap<LocalDateTime, LocalDateTime> one = new TreeMap<>();
+        one.put(LocalDateTime.of(2026, 3, 8, 8, 0), LocalDateTime.of(2026, 3, 8, 9, 0));
+        eq("booking ket thuc duoc 09:00, can 1 gio -> 09:00", LocalDateTime.of(2026, 3, 8, 9, 0), slot(one, "2026-03-08", Duration.ofHours(1), "08:00", "17:00"));
+        TreeMap<LocalDateTime, LocalDateTime> full = new TreeMap<>();
+        full.put(LocalDateTime.of(2026, 3, 8, 8, 0), LocalDateTime.of(2026, 3, 8, 17, 0));
+        eq("gio che trong -> null", null, slot(full, "2026-03-08", Duration.ofHours(1), "08:00", "17:00"));
+        TreeMap<LocalDateTime, LocalDateTime> before = new TreeMap<>();
+        before.put(LocalDateTime.of(2026, 3, 8, 7, 0), LocalDateTime.of(2026, 3, 8, 9, 0));
+        eq("booking truoc window lock tu 08:00 -> 09:00", LocalDateTime.of(2026, 3, 8, 9, 0), slot(before, "2026-03-08", Duration.ofHours(1), "08:00", "17:00"));
+        TreeMap<LocalDateTime, LocalDateTime> after = new TreeMap<>();
+        after.put(LocalDateTime.of(2026, 3, 8, 9, 0), LocalDateTime.of(2026, 3, 8, 10, 0));
+        eq("con thuc o truoc booking -> 08:00", LocalDateTime.of(2026, 3, 8, 8, 0), slot(after, "2026-03-08", Duration.ofHours(1), "08:00", "17:00"));
+        eq("length 0 -> null", null, slot(one, "2026-03-08", Duration.ZERO, "08:00", "17:00"));
+        eq("workEnd <= workStart -> null", null, slot(one, "2026-03-08", Duration.ofHours(1), "17:00", "17:00"));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.time.*;
+
+class Solution {
+    static LocalDateTime findFreeSlot(TreeMap<LocalDateTime, LocalDateTime> bookings, LocalDate day, Duration length, LocalTime workStart, LocalTime workEnd) {
+        if (length == null || length.isZero() || length.isNegative()) return null;
+        if (workStart == null || workEnd == null || !workEnd.isAfter(workStart)) return null;
+        LocalDateTime winStart = day.atTime(workStart);
+        LocalDateTime winEnd = day.atTime(workEnd);
+        LocalDateTime cursor = winStart;
+        Map.Entry<LocalDateTime, LocalDateTime> before = bookings.headMap(winStart, false).lastEntry();
+        if (before != null && before.getValue().isAfter(winStart)) cursor = before.getValue();
+        for (Map.Entry<LocalDateTime, LocalDateTime> e : bookings.subMap(winStart, winEnd).entrySet()) {
+            LocalDateTime bStart = e.getKey();
+            LocalDateTime bEnd = e.getValue();
+            if (bEnd.isBefore(cursor) || bEnd.equals(cursor)) continue;
+            if (bStart.isAfter(cursor)) {
+                if (Duration.between(cursor, bStart).compareTo(length) >= 0) return cursor;
+            }
+            if (bEnd.isAfter(cursor)) cursor = bEnd;
+        }
+        if (cursor.isBefore(winEnd) && Duration.between(cursor, winEnd).compareTo(length) >= 0) return cursor;
+        return null;
+    }
+}`,
+      hints: [
+        'Tạo winStart = day.atTime(workStart), winEnd = day.atTime(workEnd); dùng bookings.headMap(winStart, false).lastEntry() để xử lý booking bắt đầu trước cửa sổ.',
+        'Duyệt bookings.subMap(winStart, winEnd) (bán mở, nên booking bắt đầu đúng winEnd không lọt vào ngày này) và giữ cursor là mốc trống sớm nhất hiện tại.',
+        'Trả về cursor ngay khi bStart sau cursor và khoảng trống đủ dài; cuối cùng kiểm tra từ cursor đến winEnd.'
+      ],
+      explain: `Starter throw TODO nên không pass. Reference xử lý booking bắt đầu trước cửa sổ bằng headMap(winStart, false).lastEntry(), rồi duyệt subMap bán mở [winStart, winEnd), giữ cursor và trả về khoảng trống đầu tiên đủ dài; cuối cùng kiểm tra phần còn lại đến winEnd. Hai test biên ở đây là booking kết thúc đúng 09:00 và booking bắt đầu trước 08:00 nhưng qua 08:00, cả hai đều phải xử lý đúng theo cửa sổ nửa mở.`
+    },
+    {
+      title: 'Độ dài một ngày và DST theo múi giờ',
+      prompt: 'Viết hai phương thức: (1) long hoursInDay(ZoneId zone, LocalDate day) trả về số giờ giữa 00:00 ngày day và 00:00 ngày kế tiếp theo zone (dùng atStartOfDay(zone), không giả định 24 giờ). (2) String dstKind(ZoneId zone, LocalDateTime dt) trả về "NONE" nếu dt tồn tại duy nhất, "GAP" nếu dt không tồn tại (gap), "OVERLAP" nếu dt xảy ra hai lần. Dùng zone.getRules().getValidOffsets(dt): danh sách rỗng là GAP, hai offset là OVERLAP, một offset là NONE.',
+      starter: `import java.time.*;
+import java.util.*;
+
+class Solution {
+    static long hoursInDay(ZoneId zone, LocalDate day) {
+        // TODO: tính độ dài ngày bằng atStartOfDay(zone) của ngày và ngày kế tiếp
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String dstKind(ZoneId zone, LocalDateTime dt) {
+        // TODO: dùng getValidOffsets để phân NONE/GAP/OVERLAP
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eqHours(String name, ZoneId zone, LocalDate day, long expected) {
+        check(name, Solution.hoursInDay(zone, day) == expected);
+    }
+    static void eqKind(String name, ZoneId zone, String dt, String expected) {
+        check(name, expected.equals(Solution.dstKind(zone, LocalDateTime.parse(dt))));
+    }
+    public static void main(String[] args) {
+        ZoneId utc = ZoneId.of("UTC");
+        ZoneId ny = ZoneId.of("America/New_York");
+        ZoneId berlin = ZoneId.of("Europe/Berlin");
+        eqHours("UTC 15/01/2026 -> 24", utc, LocalDate.of(2026, 1, 15), 24);
+        eqHours("New York 08/03/2026 (bắt đầu DST) -> 23", ny, LocalDate.of(2026, 3, 8), 23);
+        eqHours("New York 01/11/2026 (kết thúc DST) -> 25", ny, LocalDate.of(2026, 11, 1), 25);
+        eqHours("Berlin 29/03/2026 -> 23", berlin, LocalDate.of(2026, 3, 29), 23);
+        eqHours("Berlin 25/10/2026 -> 25", berlin, LocalDate.of(2026, 10, 25), 25);
+        eqKind("gap 02:30 New York 08/03 -> GAP", ny, "2026-03-08T02:30", "GAP");
+        eqKind("overlap 01:30 New York 01/11 -> OVERLAP", ny, "2026-11-01T01:30", "OVERLAP");
+        eqKind("UTC 15/01 12:00 -> NONE", utc, "2026-01-15T12:00", "NONE");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.*;
+
+class Solution {
+    static long hoursInDay(ZoneId zone, LocalDate day) {
+        return Duration.between(day.atStartOfDay(zone), day.plusDays(1).atStartOfDay(zone)).toHours();
+    }
+
+    static String dstKind(ZoneId zone, LocalDateTime dt) {
+        List<ZoneOffset> offsets = zone.getRules().getValidOffsets(dt);
+        if (offsets.isEmpty()) return "GAP";
+        if (offsets.size() > 1) return "OVERLAP";
+        return "NONE";
+    }
+}`,
+      hints: [
+        'hoursInDay: Duration.between(day.atStartOfDay(zone), day.plusDays(1).atStartOfDay(zone)).toHours(). atStartOfDay(zone) biết quy tắc DST, atStartOfDay() không.',
+        'dstKind: zone.getRules().getValidOffsets(dt) trả List<ZoneOffset>; rỗng = GAP, size > 1 = OVERLAP, size 1 = NONE.',
+        'Kiểm tra theo giờ thật: New York 08/03/2026 là 23 giờ, 01/11/2026 là 25 giờ; Berlin tương ứng 29/03 và 25/10.'
+      ],
+      explain: `Starter throw TODO nên không pass. Reference dùng atStartOfDay(zone) cho hai ranh giới ngày rồi tính Duration (đây là lý do 08/03 là 23 giờ và 01/11 là 25 giờ ở New York), và getValidOffsets để phân GAP/OVERLAP/NONE. Test dùng múi giờ có DST thật nên bắt được lỗi "mỗi ngày 24 giờ".`
+    }
+  ],
+  check: [
+    {
+      q: 'subMap(from, to) trên NavigableMap có tính chất cửa sổ nào?',
+      options: [
+        '[from, to] cả hai đầu bao gồm',
+        '[from, to) từ bao gồm, to loại',
+        '(from, to] từ loại, to bao gồm',
+        '(from, to) cả hai loại'
+      ],
+      answer: 1,
+      explain: 'subMap(from, to) tương đương subMap(from, true, to, false), nên từ bao gồm và to loại. headMap(to) cũng loại to, tailMap(from) bao gồm from.'
+    },
+    {
+      q: 'Ngày 2026-03-08 ở America/New_York có bao nhiêu giờ giữa 00:00 và 00:00 hôm sau?',
+      options: ['23', '24', '25', '26'],
+      answer: 0,
+      explain: 'DST bắt đầu 8/3/2026 lúc 02:00, đồng hồ nhảy sang 03:00 nên ngày đó chỉ có 23 giờ. 1/11/2026 là 25 giờ khi hết DST.'
+    },
+    {
+      q: 'Kết quả của LocalDateTime.of(2026, 3, 8, 2, 30).atZone(ZoneId.of("America/New_York")) là gì?',
+      options: ['02:30-05:00', '03:30-04:00', 'Ném DateTimeException', '01:30-05:00'],
+      answer: 1,
+      explain: '02:30 nằm trong gap 02:00-03:00 không tồn tại; JDK dời thời gian về sau 1 giờ thành 03:30 với offset -04:00 (EDT). Không ném exception.'
+    }
+  ],
+  related: [
+    'collections-004',
+    'collections-011',
+    'collections-015',
+    'collections-017',
+    'collections-024'
+  ],
+  tags: [
+    'TreeMap',
+    'NavigableMap',
+    'java.time',
+    'ZoneId',
+    'DST',
+    'subMap',
+    'half-open'
+  ]
+},
+{
+  id: 'lesson-collections-027',
+  track: 'collections',
+  order: 27,
+  title: 'Iterator fail-fast và modCount: xoá đúng cách, stream không xoá, chi phí thật',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Giải thích modCount/expectedModCount ở mức implementation và vì sao fail-fast là heuristic, không phải đồng bộ',
+    'So sánh removeIf, iterator.remove và lặp bản sao theo chi phí thật, kể cả việc removeIf không thu nhỏ capacity',
+    'Phân biệt stream/filter/collect (bản sao, không sửa gốc) với forEach (không xoá được, vẫn fail-fast)',
+    'Nhận ra khi removeIf không đủ vì điều kiện cần nhìn xung quanh, và dùng iterator có trạng thái'
+  ],
+  body: `**Tóm tắt:** Iterator fail-fast là cơ chế phát hiện lỗi, không phải đồng bộ: iterator của {{ArrayList}} ghi nhớ {{expectedModCount}} và so với {{modCount}} trong {{next()}}, nên sửa cấu trúc bằng đường dẫn khác có thể ném {{ConcurrentModificationException}}; nhưng nó không đảm bảo luôn ném (hasNext của ArrayList không kiểm tra, phần tử cuối có thể lọt) và không bảo đảm an toàn khi có nhiều thread. Bài này đi sâu cơ chế, so sánh chi phí xoá: {{removeIf}} nén mảng một lượt nên O(n) tổng, còn {{iterator.remove()}} trên ArrayList mỗi lần là một remove(i) và phải dịch phần sau, nên xoá k phần tử rải rác là O(k·n) trong trường hợp xấu. Sau đó giải thích stream/filter/collect là bản sao không sửa gốc, trong khi forEach không xoá được và vẫn fail-fast, và chỉ ra khi removeIf không đủ vì điều kiện cần nhìn xung quanh — khi đó cần iterator có trạng thái.
+
+### modCount và expectedModCount: cơ chế thật
+
+{{ArrayList}} giữ một trường {{modCount}} tăng mỗi lần thay đổi cấu trúc (add, remove, clear). Khi gọi {{iterator()}}, iterator bắt chước giá trị này vào {{expectedModCount}}. Mỗi lần {{next()}}, iterator so hai giá trị; nếu lệch thì ném {{ConcurrentModificationException}}. {{hasNext()}} của ArrayList chỉ kiểm tra {{cursor != size}}, không kiểm tra modCount, nên xoá phần tử cuối cùng có thể không ném lỗi và vòng lặp kết thúc bình thường.
+
+Rút gọn (chỉ giữ phần kiểm tra, không phải code JDK đầy đủ):
+
+~~~java
+// trong ArrayList.Itr (JDK 17, rút gọn)
+private int cursor = 0;
+private int lastRet = -1;
+private int expectedModCount = modCount; // modCount thuộc ArrayList
+
+public boolean hasNext() {
+    return cursor != size; // không kiểm tra modCount
+}
+
+public E next() {
+    if (modCount != expectedModCount) throw new ConcurrentModificationException();
+    // ... trả về phần tử tại cursor rồi cursor++
+}
+~~~
+
+{{iterator.remove()}} gọi remove(i) của ArrayList (dịch phần sau) rồi cập nhật lại {{expectedModCount}} = {{modCount}} và đặt {{lastRet}} = -1, nên nó an toàn. Gọi remove hai lần liên tiếp hoặc trước next() sẽ ném {{IllegalStateException}} vì {{lastRet}} không còn chỉ phần tử vừa trả về. Một chi tiết dễ nhầm: ở JDK 17, cả {{ArrayList.Itr.hasNext()}} và {{HashMap.HashIterator.hasNext()}} không kiểm tra {{modCount}} (kiểm tra nằm ở {{next()}}), nên nếu chỉ gọi hasNext sau khi sửa cấu trúc thì có thể không thấy lỗi; một số collection/implementation khác có thể kiểm tra ở hasNext. Đây là chi tiết implementation, hợp đồng chỉ nói "nếu bị sửa cấu trúc trong khi lặp thì có thể ném CME", không hứa "luôn ném" hay "không ném". Vì vậy không được dựa vào việc CME có xuất hiện hay không để quyết định đúng/sai.
+
+### Stream/Spliterator: stream không xoá
+
+{{stream()}} trả về một đối tượng stream để duyệt/lọc/ánh xạ; thao tác trung gian (filter, map, peek) là lazy, chỉ chạy khi có thao tác kết thúc (collect, toList, forEach, count...). Stream **không có remove**: nó chỉ đọc nguồn, nên không thể thu nhỏ danh sách gốc. {{list.stream().filter(...).collect(Collectors.toList())}} hoặc {{toList()}} (Java 16) tạo một danh sách mới; danh sách gốc giữ nguyên. {{toList()}} trả list bất biến, {{Collectors.toList()}} thường trả list có thể sửa (không phải contract tuyệt đối).
+
+{{forEach(Consumer)}} là thao tác kết thúc nhưng không xoá được; nếu trong Consumer bạn gọi {{list.remove(...)}} thì có thể ném CME hoặc hành vi phụ thuộc collection/implementation, nên không làm vậy. {{peek}} cũng chỉ để side effect (log), không dùng để sửa cấu trúc. Với parallel stream trên collection dùng chung, spliterator có thể chạy nhiều phần và sửa collection song song là không an toàn: kết quả không được đảm bảo, có thể CME hoặc thiếu/thừa phần tử.
+
+~~~java
+List<String> orders = new ArrayList<>(List.of("A", "B", "C"));
+List<String> cancelled = orders.stream().filter(o -> o.equals("B")).toList(); // bản mới, orders vẫn 3 phần tử
+orders.forEach(o -> { if (o.equals("B")) orders.remove(o); }); // SAI: CME hoặc bỏ qua phần tử
+~~~
+
+Nếu cần danh sách mới mà không sửa gốc, stream là lựa chọn sạch; nếu cần gốc bị thu nhỏ, phải dùng {{removeIf}} hoặc iterator, không phải stream.
+
+### Ba cách xoá và chi phí thật
+
+| Cách | Thời gian | Bộ nhớ thêm | Ghi chú |
+|---|---|---|---|
+| {{removeIf(predicate)}} | O(n) tổng | O(1) | Một lượt duyệt và nén phần tử còn lại; không cấp phát danh sách mới; không thu nhỏ capacity của {{ArrayList}} |
+| {{iterator.remove()}} | O(k·n) worst (k lần xoá, mỗi lần dịch phần sau) | O(1) | Tốt khi xoá ít; trên {{LinkedList}} mỗi remove là O(1) nhưng duyệt vẫn O(n) |
+| Chỉ số lui + remove(i) | O(k·n) worst | O(1) | Chỉ ArrayList; dễ sai nếu lặp thuận |
+| Lặp bản sao {{new ArrayList<>(list)}} | O(n) | O(n) | Dùng khi cần sửa gốc trong vòng lặp (thêm phần tử mới) hoặc collection không hỗ trợ xoá qua iterator |
+
+Cẩn thận với bảng gọn "iterator.remove O(n)": trên ArrayList, mỗi lần xoá ở giữa là một {{remove(i)}} và {{System.arraycopy}} phần sau, nên nếu xoá 5.000 phần tử rải rác trong danh sách 50.000, tổng dịch chuyển có thể cỡ 5.000 × trung bình 25.000 ≈ 125 triệu phần tử; {{removeIf}} chỉ đọc ~50.000 phần tử và nén một lượt. Với LinkedList, ngược lại: iterator.remove O(1) mỗi phần tử nhưng duyệt O(n), nên "cách nào nhanh" phụ thuộc triển khai và vị trí xoá.
+
+Một cái bẫy production: {{removeIf}} không thu nhỏ mảng bên trong của {{ArrayList}}. Nếu danh sách ban đầu 1.000.000 phần tử và bạn xoá 90%, size giảm nhưng capacity có thể vẫn ~1.000.000; bộ nhớ không tự về lại. Nếu bộ nhớ là vấn đề, gọi {{trimToSize()}} hoặc tạo {{ArrayList}} mới. Ngoài ra, {{Arrays.asList}} và {{List.of}} là danh sách cố định kích thước: {{removeIf}} ném {{UnsupportedOperationException}}, không phải CME.
+
+### Khi removeIf không đủ: điều kiện cần ngữ cảnh
+
+{{removeIf}} nhận predicate trên một phần tử; nó không biết phần tử vừa giữ trước đó hoặc phần tử sau. Ví dụ "giữ một phần tử đầu của mỗi chuỗi trùng liền kề" không thể diễn đạt gọn bằng predicate thuần: nếu bạn dùng biến ngoài {{prev}} và cập nhật trong predicate, bạn phụ thuộc thứ tự và số lần gọi, không phải hợp đồng. Đúng cách là iterator và {{prev}} ở ngoài vòng lặp:
+
+~~~java
+static List<String> dedupeConsecutive(List<String> list) {
+    if (list.isEmpty()) return list;
+    Iterator<String> it = list.iterator();
+    String prev = it.next();          // phần tử đầu tiên luôn giữ
+    while (it.hasNext()) {
+        String cur = it.next();
+        if (cur.equals(prev)) it.remove(); // trùng liền kề: bỏ, prev giữ nguyên
+        else prev = cur;                    // phần tử mới: giữ và cập nhật prev
+    }
+    return list;
+}
+~~~
+
+Với [a, a, b, b, b, c], kết quả [a, b, c]: lần gặp a thứ hai, {{cur.equals(prev)}} true nên {{it.remove()}}, {{prev}} vẫn là a; gặp b thì prev = b, các b sau bị bỏ, c thì prev = c. {{it.remove()}} chỉ được gọi sau một {{next()}} thành công và tối đa một lần cho mỗi phần tử. Nếu điều kiện cần nhìn cả trái và phải (ví dụ bỏ phần tử khi cả hai hàng xóm đều thỏa điều kiện), dùng iterator có trạng thái hoặc lặp hai chặng/bản sao; đừng cố ép vào predicate.
+
+### Ví dụ đời thực
+
+Hệ thống dọn dẹp đơn hàng mỗi 5 phút: danh sách ~50.000 đơn, khoảng 5.000 đơn đã hủy. Bán đầu dùng iterator.remove() cho từng đơn hủy; mỗi lần xoá ở giữa làm dịch phần còn lại, tổng lượng dịch cỡ vài chục triệu đến hơn 100 triệu phần tử, và thời gian dọn tăng theo thứ hai bậc khi danh sách phình. Đổi sang {{removeIf(o -> o.isCancelled())}}: một lượt, không cấp phát danh sách mới, thời gian gần như tuyến tính. Nếu danh sách gốc 1.000.000 phần tử và chỉ còn ~100.000, size giảm nhưng capacity có thể còn ~1.000.000; nếu đây là cache giữ lâu, gọi trimToSize hoặc thay bằng danh sách mới để trả bộ nhớ. Cuối cùng, nếu danh sách là {{Arrays.asList}}/{{List.of}} (cố định kích thước), removeIf ném UnsupportedOperationException — lỗi này rất hay gặp khi code nhận List từ một API trả về danh sách không đổi.
+
+### Lỗi hay gặp
+
+- for-each và gọi {{collection.remove()}} bên trong: CME hoặc bỏ qua phần tử (đặc biệt phần tử cuối).
+- {{iterator.remove()}} hai lần liên tiếp hoặc trước {{next()}}: {{IllegalStateException}}.
+- {{removeIf}} trên danh sách cố định kích thước: {{UnsupportedOperationException}}.
+- Predicate của removeIf có side effect/đọc biến ngoài thay đổi theo lượt: kết quả phụ thuộc thứ tự/gọi; nên predicate là hàm thuần.
+- Dùng {{stream().filter().collect(toList())}} rồi tưởng danh sách gốc đã bị lọc: gốc không đổi.
+- Dùng {{CopyOnWriteArrayList}} cho danh sách lớn ghi thường xuyên: mỗi lần ghi copy toàn bộ mảng, đắt.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi cần xoá trong khi lặp, tôi không gọi list.remove() trong for-each: modCount của ArrayList tăng mà iterator giữ expectedModCount cũ, nên next() sau đó ném ConcurrentModificationException; nếu phần tử bị xoá là phần tử cuối và hasNext không kiểm tra thì có thể im lặng. Ưu tiên removeIf khi xoá nhiều phần tử: một lượt nén mảng, O(n) tổng, không cấp phát danh sách mới. Nếu cần logic phức tạp hoặc nhìn xung quanh, dùng iterator và it.remove() ngay sau next(); nhưng nhớ mỗi lần remove trên ArrayList lại dịch phần sau, nên xoá nhiều phần tử rải rác có thể O(k·n). Nếu cần sửa list gốc trong lúc lặp và danh sách lớn, tôi lặp bản sao new ArrayList<>(list) hoặc dùng stream filter collect nếu chỉ cần bản mới. Với stream: filter().collect(toList()) không sửa gốc, forEach không xoá được. Với đa luồng, fail-fast không phải đồng bộ; dùng ConcurrentHashMap/CopyOnWriteArrayList hoặc khóa."
+
+> Senior tip: Trong code review, removeIf là mặc định cho "xoá theo điều kiện"; iterator.remove() chỉ khi cần ngữ cảnh (nhìn trước/sau) hoặc collection không có removeIf. Và nhớ removeIf không thu nhỏ capacity của ArrayList — nếu bộ nhớ là vấn đề, trimToSize hoặc tạo list mới.
+
+### Liên hệ phỏng vấn
+`,
+  exercises: [
+    {
+      title: 'Xoá đơn đã hủy bằng removeIf và trả về số lượng',
+      prompt: 'Viết phương thức removeCancelled(List<String> orders) xoá chính list truyền vào những phần tử bằng "CANCELLED" bằng removeIf và trả về số lượng phần tử đã xoá. Phải sửa trực tiếp list, không tạo bản mới; nếu list là danh sách cố định kích thước (ví dụ Arrays.asList) thì phương thức được phép ném UnsupportedOperationException. Trả về số lượng đã xoá.',
+      starter: `import java.util.*;
+
+class Solution {
+    static int removeCancelled(List<String> orders) {
+        // TODO: dùng orders.removeIf(...) để xoá trực tiếp list, trả về số lượng đã xoá
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, int expected, int actual) {
+        check(name, expected == actual);
+    }
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        List<String> o1 = new ArrayList<>(List.of("A", "CANCELLED", "B", "CANCELLED", "C"));
+        eq("2 đơn hủy, còn A B C", 2, s.removeCancelled(o1));
+        check("nội dung còn lại", o1.equals(List.of("A", "B", "C")));
+        List<String> o2 = new ArrayList<>(List.of("X", "Y", "Z"));
+        eq("khong co don huy -> 0", 0, s.removeCancelled(o2));
+        check("nội dung không đổi", o2.equals(List.of("X", "Y", "Z")));
+        List<String> o3 = new ArrayList<>(List.of("CANCELLED", "CANCELLED"));
+        eq("tat ca huy -> 2", 2, s.removeCancelled(o3));
+        check("da rong", o3.isEmpty());
+        List<String> empty = new ArrayList<>();
+        eq("danh sach rong -> 0", 0, s.removeCancelled(empty));
+        check("danh sach rong van rong", empty.isEmpty());
+        boolean fixedSizeThrew = false;
+        try {
+            s.removeCancelled(Arrays.asList("A", "CANCELLED"));
+        } catch (UnsupportedOperationException expected) {
+            fixedSizeThrew = true;
+        }
+        check("danh sach co dinh kich thuoc ném UnsupportedOperationException", fixedSizeThrew);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Solution {
+    static int removeCancelled(List<String> orders) {
+        int before = orders.size();
+        orders.removeIf(x -> "CANCELLED".equals(x));
+        return before - orders.size();
+    }
+}`,
+      hints: [
+        'Ghi nhận size trước, rồi orders.removeIf(x -> "CANCELLED".equals(x)), rồi trả về size trước - size sau.',
+        'removeIf tự quản lý iterator và modCount, nên an toàn khi đang lặp bên trong nó; nó sửa trực tiếp list truyền vào.',
+        'Arrays.asList là danh sách cố định kích thước, removeIf sẽ ném UnsupportedOperationException; đây là hành vi đúng, không phải lỗi code.'
+      ],
+      explain: `Starter throw TODO nên không pass. Reference dùng removeIf để xoá trực tiếp list và trả before - size. Test cuối kiểm tra danh sách cố định kích thước ném UnsupportedOperationException, đúng với Arrays.asList/List.of; nó không phải CME mà là lỗi thao tác không hỗ trợ.`
+    },
+    {
+      title: 'Giữ một phần tử trong mỗi chuỗi trùng liền kề bằng iterator',
+      prompt: 'Viết phương thức dedupeConsecutive(List<String> list) sửa chính list để chỉ giữ một phần tử trong mỗi chuỗi phần tử liền kề giống nhau (so sánh bằng equals) và trả về chính list. Dùng Iterator + it.remove(); không tạo danh sách mới. Danh sách rỗng thì trả về rỗng. Ví dụ [a, a, b, b, b, c] -> [a, b, c].',
+      starter: `import java.util.*;
+
+class Solution {
+    static List<String> dedupeConsecutive(List<String> list) {
+        // TODO: dùng Iterator và it.remove() để chỉ giữ một phần tử trong mỗi chuỗi trùng liền kề
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, List<String> expected, List<String> actual) {
+        check(name, expected.equals(actual));
+    }
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        List<String> t1 = new ArrayList<>(List.of("a", "a", "b", "b", "b", "c"));
+        check("tra ve cung list", s.dedupeConsecutive(t1) == t1);
+        eq("a b c", List.of("a", "b", "c"), t1);
+        List<String> t2 = new ArrayList<>(List.of("a"));
+        eq("mot phan tu", List.of("a"), s.dedupeConsecutive(t2));
+        List<String> t3 = new ArrayList<>();
+        eq("danh sach rong", List.of(), s.dedupeConsecutive(t3));
+        List<String> t4 = new ArrayList<>(List.of("a", "a", "a"));
+        eq("ba phan tu cung nhau -> mot", List.of("a"), s.dedupeConsecutive(t4));
+        List<String> t5 = new ArrayList<>(List.of("a", "b", "a"));
+        eq("khong lien ke, giu ca 3", List.of("a", "b", "a"), s.dedupeConsecutive(t5));
+        List<String> t6 = new ArrayList<>(List.of("x", "x", "y", "y", "z", "z"));
+        eq("x y z", List.of("x", "y", "z"), s.dedupeConsecutive(t6));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Solution {
+    static List<String> dedupeConsecutive(List<String> list) {
+        if (list.isEmpty()) return list;
+        Iterator<String> it = list.iterator();
+        String prev = it.next();
+        while (it.hasNext()) {
+            String cur = it.next();
+            if (cur.equals(prev)) it.remove();
+            else prev = cur;
+        }
+        return list;
+    }
+}`,
+      hints: [
+        'Lấy prev = it.next() cho phần tử đầu; sau đó lặp hasNext/next. Nếu cur equals prev thì it.remove(), ngược lại prev = cur.',
+        'prev là phần tử vừa giữ, nên sau it.remove() prev không đổi; it.remove() chỉ được gọi sau next() và một lần cho mỗi phần tử.',
+        'Danh sách rỗng phải trả về sớm để không gọi it.next() trên iterator rỗng.'
+      ],
+      explain: `Starter throw TODO nên không pass. Reference giữ prev là phần tử vừa giữ và dùng it.remove() ngay sau next() khi phần tử hiện tại trùng liền kề; vì remove không đổi prev nên chuỗi a,a,a chỉ còn một a. Test "không liền ke" và "tra ve cung list" bắt lỗi bỏ qua phần tử hoặc tạo danh sách mới.`
+    }
+  ],
+  check: [
+    {
+      q: 'Gọi removeIf trên danh sách do Arrays.asList(...) tạo ra thì sao?',
+      options: ['Ném ConcurrentModificationException', 'Ném UnsupportedOperationException', 'Tự động tạo danh sách mới', 'Xoá thành công vì list là List'],
+      answer: 1,
+      explain: 'Arrays.asList trả về danh sách cố định kích thước: remove không hỗ trợ, nên removeIf (dùng iterator.remove) ném UnsupportedOperationException. Đây không phải CME.'
+    },
+    {
+      q: 'Sau khi removeIf xoá phần lớn phần tử trong một ArrayList, capacity/mảng bên trong có tự thu nhỏ không?',
+      options: ['Có, tự động sau mỗi lần xoá', 'Không; size giảm nhưng mảng/capacity có thể giữ nguyên, cần trimToSize hoặc list mới', 'Có, nhưng chỉ khi xoá đúng 1 phần tử', 'Không, vì ArrayList không có capacity'],
+      answer: 1,
+      explain: 'removeIf nén phần tử còn lại nhưng không thu nhỏ elementData; size giảm, capacity có thể giữ nguyên. Nếu bộ nhớ là vấn đề, gọi trimToSize() hoặc tạo ArrayList mới.'
+    },
+    {
+      q: 'list.stream().filter(p).collect(Collectors.toList()) có sửa danh sách gốc list không?',
+      options: ['Có, stream sửa trực tiếp list', 'Không, nó tạo danh sách mới; list gốc giữ nguyên', 'Có nhưng chỉ khi dùng parallelStream', 'Tùy quyết định của predicate'],
+      answer: 1,
+      explain: 'Stream chỉ đọc nguồn và collect tạo danh sách mới; list gốc không bị sửa. Muốn gốc bị lọc phải dùng removeIf/iterator hoặc gán lại list = list.stream()...'
+    }
+  ],
+  related: [
+    'collections-006',
+    'collections-012',
+    'collections-016',
+    'collections-019',
+    'collections-025'
+  ],
+  tags: [
+    'Iterator',
+    'modCount',
+    'ConcurrentModificationException',
+    'removeIf',
+    'stream',
+    'ArrayList'
+  ]
+},
 );

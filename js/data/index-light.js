@@ -3853,6 +3853,8 @@ window.DATA_INDEX = {
     {"id":"lesson-collections-022","track":"collections","order":22,"title":"Iterator fail-fast va ConcurrentModificationException: sua cau truc dung cach","level":"mid","minutes":20,"ex":2},
     {"id":"lesson-collections-024","track":"collections","order":24,"title":"TreeMap và NavigableMap: duyệt ngược và lấy-xoá nguyên tử (descendingMap, pollFirstEntry, pollLastEntry)","level":"senior","minutes":25,"ex":2},
     {"id":"lesson-collections-025","track":"collections","order":25,"title":"Iterator fail-fast sâu hơn: CME khi nào đến khi nào không, sửa cấu trúc vs sửa giá trị, Map view","level":"senior","minutes":25,"ex":2},
+    {"id":"lesson-collections-026","track":"collections","order":26,"title":"TreeMap và NavigableMap theo thời gian thật: múi giờ, DST và cửa sổ bán mở","level":"senior","minutes":25,"ex":2},
+    {"id":"lesson-collections-027","track":"collections","order":27,"title":"Iterator fail-fast và modCount: xoá đúng cách, stream không xoá, chi phí thật","level":"senior","minutes":25,"ex":2},
     {"id":"lesson-core-001","track":"core","order":1,"title":"Exception: ranh giới lỗi, tài nguyên và suppressed exception","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-002","track":"core","order":2,"title":"Generics và PECS: variance an toàn ở compile time","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-003","track":"core","order":3,"title":"Immutable object và defensive copy","level":"senior","minutes":25,"ex":1},
