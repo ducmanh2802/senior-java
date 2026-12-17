@@ -18634,5 +18634,313 @@ I would write a handoff note that works for someone half-awake at two in the mor
   ],
   tags: ['on-call', 'handoff', 'incident', 'operations', 'leadership', 'lead'],
   lang: 'en'
+  },
+{
+  id: 'english-331',
+  topic: 'english',
+  level: 'senior',
+  q: 'Our primary AWS region goes down. Walk me through how you handle failover to the secondary region.',
+  a: `**Tóm tắt:** Khi region chính sập, chúng ta cần chuyển traffic sang region dự phòng trong vài phút mà không mất dữ liệu. Quy trình: health check phát hiện sự cố → Route 53 failover DNS → traffic chuyển sang region phụ → kiểm tra data sync → xác nhận service healthy → báo cáo incident.
+
+### Cơ chế failover đa region
+
+Kiến trúc active-passive hoặc active-active. Với active-passive: region chính (primary) chạy production, region phụ (standby) sync data liên tục qua cross-region replication (RDS read replica, DynamoDB global table, S3 cross-region replication). Route 53 health check liên tục ping endpoint của region chính (ALB health check hoặc custom health check endpoint). Khi health check thất bại liên tiếp (thường cấu hình 3 lần trong 30 giây), Route 53 tự động cập nhật DNS record trỏ về region phụ. TTL DNS nên thấp (60 giây) để client cache nhanh hết hạn.
+
+Với active-active: cả hai region cùng nhận traffic (geo-routing hoặc weighted routing). Failover đơn giản hơn vì region phụ đã warm, nhưng chi phí cao gấp đôi và cần xử lý conflict resolution cho write-write conflict.
+
+### Data synchronization
+
+RDS: Cross-region read replica với replication lag thường từ vài giây đến vài phút (phụ thuộc khoảng cách). Khi failover, promote read replica thành standalone master.
+DynamoDB: Global tables tự động multi-master replication, last-write-wins conflict resolution.
+S3: Cross-region replication (CRR) async, RPO ~ vài phút.
+Kafka: MirrorMaker 2 replicate topic cross-region, consumer group offset sync.
+
+### Trade-off table
+
+| Yếu tố | Active-Passive | Active-Active |
+|---|---|---|
+| Chi phí | Thấp (region phụ idle) | Cao (2x compute) |
+| RTO | 2-5 phút (DNS + warm-up) | < 30 giây |
+| RPO | Phụ thuộc replication lag | Near-zero (sync) |
+| Complexity | Thấp | Cao (conflict resolution) |
+| Phù hợp | Ngân sách hạn chế, RTO < 5p | Zero-downtime, RTO < 1p |
+
+### Pitfall production
+
+- **Cold standby**: Region phụ không warm-up (JVM cold start, connection pool empty) → latency spike 10-30 phút sau failover. Fix: chạy synthetic traffic 5-10% về region phụ thường xuyên.
+- **Split-brain**: Network partition giữa hai region nhưng cả hai vẫn healthy → write-write conflict. Fix: quorum-based failover, yêu cầu majority region đồng ý.
+- **DNS caching**: Client cache DNS TTL cũ → vẫn hit region chính đã chết. Fix: TTL 60s, client-side retry với exponential backoff.
+- **Data loss**: Async replication lag > RPO chấp nhận được. Fix: synchronous replication cho critical data (payment), async cho non-critical.
+
+### Ví dụ đời thực
+
+Sự cố AWS us-east-1 network partition năm 2023: Region chính bị mất kết nối internet 18 phút. Route 53 health check fail sau 45 giây, failover sang us-west-2 hoàn tất trong 2 phút. RDS read replica promote mất 90 giây. DynamoDB global table zero data loss. 5% request thất bại trong window failover (client retry handle). Chi phí region phụ: $12k/tháng (standby EC2 + RDS replica), tiết kiệm ước tính $200k doanh thu mất nếu down 18 phút.
+
+### Trả lời mẫu khi phỏng vấn
+
+If our primary region goes down, our Route 53 health checks detect the failure within 45 seconds and automatically fail over DNS to the secondary region. We use an active-passive setup with cross-region replication: RDS read replicas for PostgreSQL, DynamoDB global tables for NoSQL, and S3 cross-region replication for objects. The secondary region runs warm with 20% capacity and synthetic traffic to keep JVMs and connection pools hot. RTO is typically under 3 minutes, RPO near zero for critical data using synchronous replication. Last year during a real us-east-1 outage, we failed over in 2 minutes with only 5 percent of requests failing, all recovered via client retry. The key lesson is that failover must be tested monthly, not just documented.
+
+### Useful phrases
+
+- Active-passive setup: cấu trúc chủ-dự phòng
+- Cross-region replication: sao chép đa region
+- Health check: kiểm tra sức khỏe
+- Promote read replica: thăng cấp read replica
+- Warm standby: dự phòng đã sẵn sàng (warm)
+- RTO / RPO: Recovery Time/Point Objective
+- Split-brain: chia não (hai region cùng active)
+- Synthetic traffic: traffic giả lập
+
+### Lỗi người Việt hay mắc
+
+- Nói "failover" là xong → thiếu chi tiết RTO/RPO, data sync, warm-up.
+- Thiếu đề cập DNS TTL → client cache DNS cũ gây failover không hiệu quả.
+- Phát âm "standby" /ˈstændbaɪ/ (nhấn âm đầu), không phải "stan-bai".
+- Nhầm "replication lag" với "latency": lag là độ trễ dữ liệu, latency là độ trễ request.
+- Quên nhắc "test failover monthly" → interviewer biết bạn chỉ có paper plan.
+
+> Senior tip: Failover plan chỉ có giá trị khi test hàng tháng (game day). Chạy aws route53 failover drill thực tế, đo RTO thực, fix cold-start. Chi phí region phụ ($10-20k/tháng) rẻ hơn gấp 10-100 lần so với downtime production. Luôn có runbook in cứng cho on-call: step 1 verify health check, step 2 manual failover nếu auto fail, step 3 validate data integrity. Đừng tin auto-failover 100% — năm 2021 S3 us-east-1 outage khiến Route 53 health check cũng fail vì cùng region.
+
+`,
+  follow: [
+    'How do you handle in-flight transactions during failover?',
+    'What is your strategy for failing back to the primary region?',
+    'How do you test failover without impacting production?'
+  ],
+  tags: ['disaster-recovery', 'multi-region', 'failover', 'aws', 'operations', 'senior'],
+  lang: 'en',
+},
+{
+  id: 'english-332',
+  topic: 'english',
+  level: 'lead',
+  q: 'You discover customer data may have been exposed. How do you respond in the first hour?',
+  a: `**Tóm tắt:** Phát hiện data breach → isolate ngay → assess scope → notify legal/security leadership → preserve evidence → communicate transparently. Giờ vàng đầu tiên quyết định hậu quả pháp lý và uy tín.
+
+### Quy trình phản ứng giờ đầu tiên
+
+1. **Containment (0-15 phút)**: Isolate affected system — revoke compromised API keys, disable vulnerable endpoint, block suspicious IP, rotate credentials. Không shutdown production trừ khi absolutely necessary (destroy evidence).
+2. **Assessment (15-30 phút)**: Xác định dữ liệu gì bị lộ (PII, payment, credentials), bao nhiêu record, từ khi nào, vector tấn công (SQLi, misconfigured S3, insider, third-party). Query audit log, CloudTrail, database log.
+3. **Notification (30-45 phút)**: Escalate lên CISO, Legal, DPO (Data Protection Officer). GDPR yêu cầu báo cáo trong 72h; CCPA và PCI-DSS/card scheme yêu cầu thông báo kịp thời, không chậm trễ không hợp lý. Chuẩn bị breach notification template.
+4. **Evidence Preservation (45-60 phút)**: Snapshot affected databases, export logs to immutable storage (S3 Object Lock), chain of custody documentation. Không sửa đổi hệ thống gốc.
+
+### Communication framework
+
+Internal: Slack #security-incident channel, hourly update. Executive: 1-page summary (what, when, impact, actions, timeline). External (nếu cần): prepared statement, customer notification email, press release. Nguyên tắc: transparent, factual, no speculation, clear remediation steps.
+
+### Technical remediation
+
+- Rotate ALL credentials (DB passwords, API keys, JWT secrets, encryption keys)
+- Patch vulnerability (WAF rule, code fix, config change)
+- Deploy additional monitoring (anomaly detection, data exfiltration alerts)
+- Force password reset cho affected users, enable MFA enforcement
+
+### Trade-off table
+
+| Hành động | Nhanh (giờ 1) | Đầy đủ (ngày 1-7) |
+|---|---|---|
+| Containment | Revoke keys, block IP | Full infra audit |
+| Notification | Legal, CISO, DPO | Regulator, customers, press |
+| Investigation | Scope estimate | Full forensic report |
+| Remediation | Hotfix critical path | Root cause fix, architecture review |
+
+### Pitfall production
+
+- **Delay notification**: "Chờ investigation xong mới báo" → vi phạm GDPR 72h, phạt 4% global revenue.
+- **Destroy evidence**: Restart pod/delete log để "dọn dẹp" → không thể forensic, bị coi là che giấu.
+- **Over-communicate internally**: Share raw data trong Slack công khai → leak thêm, vi phạm privilege.
+- **No breach response plan**: Improvise lúc sự cố → chậm, lỡ bước. Fix: tabletop exercise quý, runbook cập nhật.
+
+### Ví dụ đời thực
+
+Sự cố 2022: Dev commit AWS access key vào public GitHub repo. Bot scan detect trong 4 phút, attacker truy cập S3 bucket chứa 50k customer PDF (CMND, hợp đồng) trong 12 phút. Phản ứng: revoke key (phút 5), block bucket public access (phút 8), snapshot bucket + CloudTrail (phút 15), báo CISO/Legal (phút 20), báo cáo authority (giờ 3), force rotate 200 service credentials (giờ 4). Kết quả: 0 record bị download (attacker chỉ list bucket), zero fine, customer trust maintained. Chi phí: $50k incident response, $200k security improvement.
+
+### Trả lời mẫu khi phỏng vấn
+
+In the first hour of a suspected data breach, my priority is containment, assessment, and legal notification. First, I isolate the affected system — revoke compromised credentials, disable the vulnerable endpoint, block malicious IPs — without destroying evidence. Second, I determine exactly what data was exposed, how many records, and the attack vector by querying audit logs and CloudTrail. Third, I escalate immediately to the CISO, Legal, and DPO because GDPR requires notification within 72 hours. I preserve evidence by snapshotting databases and exporting logs to immutable storage. In a real incident last year, a developer accidentally committed an AWS key to GitHub; we revoked it in 5 minutes, blocked the S3 bucket in 8, and reported to regulators in 3 hours. Zero records were actually downloaded, and we avoided fines. The key is having a tested runbook so the team executes automatically under pressure.
+
+### Useful phrases
+
+- Data breach: vi phạm dữ liệu
+- Containment: cách ly, chèn ép
+- PII (Personally Identifiable Information): thông tin nhận dạng cá nhân
+- GDPR / CCPA / PCI-DSS: quy định bảo vệ dữ liệu
+- DPO (Data Protection Officer): viên chức bảo vệ dữ liệu
+- Chain of custody: chuỗi lưu giữ bằng chứng
+- Immutable storage: lưu trữ bất biến
+- Attack vector: vector tấn công
+- Forensic: điều tra số
+- Tabletop exercise: bài tập giả định
+
+### Lỗi người Việt hay mắc
+
+- Dùng "data leak" thay "data breach" → leak nhẹ hơn, breach là thuật ngữ pháp lý chuẩn.
+- Nói "I will investigate first" → sai, phải contain trước, investigate sau.
+- Phát âm "forensic" /fəˈrɛnsɪk/ (nhấn âm 2), không phải "fo-ren-sic".
+- Thiếu "chain of custody" → bằng chứng không được chấp nhận in court.
+- Quên "tabletop exercise" → chỉ có plan trên giấy, chưa từng drill.
+
+> Senior tip: Breach response plan phải có sẵn template notification (GDPR Art.33, quy định thông báo vi phạm dữ liệu của CCPA), contact list regulator, legal counsel. Drill hàng quý: giả định scenario (S3 public, SQLi, insider), đo thời gian contain, notify, preserve evidence. Chi phí drill $5k, chi phí fine GDPR $20M+. Luôn có "breach war room" Slack channel pre-created với legal, security, PR, engineering lead. Không bao giờ nói "no evidence of misuse" — attacker có thể chưa dùng, nhưng data đã lộ là violation.
+
+`,
+  follow: [
+    'How do you handle a breach discovered by a third-party researcher?',
+    'What if the breach involves a third-party vendor in your supply chain?',
+    'How do you balance transparency with legal privilege during investigation?'
+  ],
+  tags: ['security', 'data-breach', 'incident-response', 'gdpr', 'compliance', 'lead'],
+  lang: 'en',
+},
+{
+  id: 'english-333',
+  topic: 'english',
+  level: 'senior',
+  q: 'The CTO asks why feature velocity has dropped. How do you explain technical debt in business terms?',
+  a: `**Tóm tắt:** Technical debt không phải "code xấu" — là chi phí cơ hội và rủi ro tài chính. Giải thích bằng 3 con số: velocity trend, defect escape rate, time-to-market cho feature mới. Đưa ra 3 lựa chọn có ROI rõ ràng.
+
+### Cách định lượng technical debt
+
+1. **Velocity impact**: Sprint velocity giảm 30% trong 6 tháng (từ 80 SP → 55 SP). Nguyên nhân: 40% thời gian dev dành cho workaround/hotfix thay vì feature mới.
+2. **Quality cost**: Production defect escape rate tăng từ 2% → 12%. Mỗi defect production tốn trung bình 4h debug + 2h hotfix + 1h deploy = 7h engineering. 10 defect/tháng = 70h = ~$10k/tháng.
+3. **Time-to-market**: Feature "mobile payment" estimate 3 sprint, actual 6 sprint do phải refactor payment core trước. Delay 6 tuần = $150k lost revenue (ước tính).
+
+### Trade-off: Refactor ngay vs Defer
+
+| Lựa chọn | Chi phí ngay | Lợi ích dài hạn | Rủi ro |
+|---|---|---|---|
+| Big bang refactor (3 tháng) | $150k dev cost, 0 feature delivery | Velocity restore 100%, defect -80% | Delay roadmap, team burnout |
+| Incremental refactor (20% sprint capacity) | $10k/tháng, chậm hơn | Velocity cải thiện dần, sustainable | Cần discipline, dễ bị override bởi PM |
+| Strangler Fig (tách service) | $80k, 2 tháng | Isolate legacy, deploy độc lập | Complexity tăng, cần contract test |
+| Defer (giữ nguyên) | $0 ngay | Giữ feature velocity ngắn hạn | Velocity tiếp tục giảm, defect tăng, rewrite cost gấp 3-5x sau 12 tháng |
+
+### Pitfall production
+
+- **Rewrite from scratch**: Netscape, Basecamp thất bại. Không bao giờ big bang rewrite > 3 tháng.
+- **Không có metric**: "Code xấu" không thuyết phục CTO. Phải có: cycle time, defect rate, lead time, change failure rate (DORA metrics).
+- **PM override incremental refactor**: Sprint planning luôn ưu tiên feature. Fix: define "refactor budget" 20% capacity trong working agreement, track như feature.
+- **Technical debt = semua code cũ**: Chỉ debt có business impact mới quan trọng. Dead code không ai chạm = không phải priority.
+
+### Ví dụ đời thực
+
+Q3/2023: CTO hỏi sao velocity team giảm từ 80 → 55 SP. Trình bày: (1) Payment service có 15k lines, 0 test, cyclomatic complexity trung bình 45. (2) Mỗi feature payment mới tốn 3 tuần vì phải manual test regression. (3) 3 production incident/quý do regression. Đề xuất: allocate 20% sprint cho refactor + strangler fig tách payment core. Kết quả Q4: velocity 70 SP, defect escape 4%, feature "subscription" ship đúng hạn. ROI: $120k refactor cost vs $500k revenue recovered.
+
+### Trả lời mẫu khi phỏng vấn
+
+Our velocity dropped 30 percent over six months because the payment service has become a bottleneck — 15 thousand lines of untested code, complexity off the charts. Every new payment feature takes three weeks instead of one because we spend 40 percent of our time on manual regression testing and hotfixes. Production defects tripled, each costing seven engineering hours. I presented three options to the CTO: a three-month big-bang rewrite (high risk), a strangler-fig extraction over two months (moderate), or 20 percent incremental refactor per sprint (sustainable). We chose incremental plus strangler fig for the payment core. In the next quarter velocity recovered to 70, defects dropped 60 percent, and we shipped the subscription feature on time. The lesson: translate debt into dollars — velocity loss, defect cost, delayed revenue — and give leadership concrete options with ROI, not just complaints about code quality.
+
+### Useful phrases
+
+- Technical debt: nợ kỹ thuật
+- Velocity: vận tốc (story points/sprint)
+- Defect escape rate: tỷ lệ lỗi lọt production
+- Time-to-market: thời gian ra thị trường
+- ROI (Return on Investment): tỷ suất hoàn vốn
+- Strangler Fig pattern: mẫu tách dần legacy (Strangler Fig)
+- Big-bang rewrite: viết lại toàn bộ
+- DORA metrics: 4 chỉ số DevOps (lead time, deployment freq, change fail rate, MTTR)
+- Working agreement: thỏa ước làm việc
+- Refactor budget: ngân sách refactor
+
+### Lỗi người Việt hay mắc
+
+- Nói "code cũ, code xấu" → business không hiểu. Phải chuyển sang: "velocity giảm 30%, defect tăng 3x, feature delay 6 tuần".
+- Dùng "refactor" như từ ma thuật → PM nghe "dành thời gian không ra feature". Hãy nói "investment in velocity recovery".
+- Phát âm "velocity" /vəˈlɒsəti/ (nhấn âm 2), không phải "ve-loc-i-ti".
+- Thiếu "strangler fig" pattern knowledge → interviewer test kiến trúc architecture.
+- Quên "working agreement" → incremental refactor sẽ bị PM override mọi sprint.
+
+> Senior tip: CTO không quan tâm code đẹp/xấu — họ quan tâm revenue, risk, speed. Luôn mang đến bàn 3 con số: (1) velocity trend, (2) defect cost, (3) delayed revenue. Đưa 3 options có ROI, timeline, risk rõ ràng. Không bao giờ nói "chúng tôi cần refactor" — hãy nói "đầu tư $120k refactor trả lại $500k revenue trong 6 tháng". Nếu PM vẫn push feature, hãy track "refactor debt" như product backlog item, review hàng sprint. Refactor không phải task, là investment portfolio.
+
+`,
+  follow: [
+    'How do you prevent incremental refactor from being deprioritized every sprint?',
+    'What metrics do you track to prove refactor is working?',
+    'How do you handle a legacy module that nobody understands but is critical to revenue?'
+  ],
+  tags: ['technical-debt', 'leadership', 'communication', 'refactor', 'business', 'senior'],
+  lang: 'en',
+},
+{
+  id: 'english-334',
+  topic: 'english',
+  level: 'senior',
+  q: 'A critical third-party API your payment flow depends on goes down. How do you handle it?',
+  a: `**Tóm tắt:** Third-party down → detect fast → degrade gracefully → communicate → recover. Không bao giờ để user thấy 500 từ dependency ngoài. Chiến lược: timeout, fallback, queue, idempotency, status page.
+
+### Phát hiện và cách ly (0-2 phút)
+
+1. **Client-side timeout**: HTTP client config connect timeout 2s, read timeout 5s. Không dùng default (infinite).
+2. **Circuit breaker pattern** (Resilience4j): Failure rate > 50% trong 10 request → OPEN state → fail fast, không call downstream. Half-open sau 30s test recovery.
+3. **Bulkhead**: Isolate thread pool cho third-party call. Thread pool dedicated size 10 (ExecutorService hoặc Resilience4j ThreadPoolBulkhead), không chia sẻ với main pool.
+
+### Degradation strategy
+
+| Scenario | Fallback | User Impact |
+|---|---|---|
+| Acquirer timeout | Queue transaction, async retry (exponential backoff 1m, 2m, 4m, max 1h) | User thấy "Processing", polling status |
+| Acquirer 5xx error | Retry 3 lần với jitter, then queue | Tương tự |
+| Acquirer maintenance (planned) | Pre-queue all transactions, process sau maintenance | User thấy "Scheduled" |
+| Fraud check API down | Skip fraud check (log warning), approve dưới $100, queue trên $100 | Risk-based, business decision |
+
+### Idempotency & Recovery
+
+Mọi request tới third-party phải có idempotency key (UUID v4). Khi retry, gửi cùng key. Third-party thường support idempotency (Stripe, Adyen, VNPAY). Lưu mapping: idempotency_key → our_transaction_id → status. Recovery job: scan PENDING transactions > 30 phút, retry với exponential backoff, alert nếu > 2h.
+
+### Trade-off table
+
+| Chiến lược | Ưu điểm | Nhược điểm | Khi dùng |
+|---|---|---|---|
+| Fail fast + queue | User không block, system stable | Cần async processing, polling UI | Payment, non-realtime |
+| Cached response | Instant fallback | Stale data risk | Read-heavy, non-critical |
+| Skip dependency | Zero latency | Business risk (fraud, compliance) | Low-value, risk-accepted |
+| Static fallback | Deterministic | Không phù hợp dynamic data | Feature flag, config-driven |
+
+### Pitfall production
+
+- **No timeout**: Thread block indefinite → thread pool exhaustion → cascade failure toàn hệ thống.
+- **Retry storm**: Client retry ngay lập tức → DDoS third-party khi nó recover. Fix: exponential backoff + jitter + circuit breaker.
+- **Lost transaction**: Queue message không persistent → restart consumer mất transaction. Fix: Kafka persistent, DLQ.
+- **No idempotency**: Retry gây double charge. Fix: mandatory idempotency key cho mọi external call.
+- **Silent failure**: Fallback không log/alert → business không biết đang degraded. Fix: metric fallback_triggered_total, alert > 0.
+
+### Ví dụ đời thực
+
+Black Friday 2023: Acquirer API latency tăng từ 200ms → 15s (connection pool exhausted phía họ). Circuit breaker OPEN sau 10 request failed. 5000 transaction queued trong 45 phút. Fallback: queue + async retry. User thấy "Payment processing, check status in 5 minutes". Acquirer recover sau 40 phút. Recovery job retry queued transactions, 4950/5000 thành công, 50 failed do card expired (expected). 0 double charge nhờ idempotency key. Customer support nhận 20 ticket (vs 500 nếu fail), NPS không giảm.
+
+### Trả lời mẫu khi phỏng vấn
+
+When a critical third-party API goes down, we detect it within seconds using client timeouts and circuit breakers. Our Resilience4j circuit breaker opens at 50 percent failure rate, failing fast instead of blocking threads. We immediately degrade gracefully: queue the transaction with an idempotency key, show the user a "processing" status, and retry asynchronously with exponential backoff. For fraud checks, we have a risk-based fallback — skip for low-value transactions, queue for high-value. During Black Friday last year, our acquirer latency spiked to 15 seconds; the circuit breaker opened, we queued 5000 transactions, and recovered automatically in 45 minutes with zero double charges thanks to idempotency keys. The key principles: always set timeouts, use circuit breakers, queue with idempotency, and communicate status to users instead of showing errors.
+
+### Useful phrases
+
+- Third-party dependency: phụ thuộc bên thứ ba
+- Circuit breaker: bộ ngắt mạch
+- Fail fast: thất bại nhanh
+- Exponential backoff: quay về theo cấp số nhân
+- Jitter: nhiễu ngẫu nhiên (tránh thundering herd)
+- Idempotency key: khóa lũy đẳng
+- Degradation: hạ cấp chức năng
+- Thundering herd: bầy bò lên đồi (retry đồng loạt)
+- DLQ (Dead Letter Queue): hàng đợi thư chết
+- Risk-based fallback: hạ cấp dựa trên rủi ro
+
+### Lỗi người Việt hay mắc
+
+- Nói "retry" không nói "exponential backoff + jitter" → retry storm làm sập third-party khi recover.
+- Thiếu "idempotency key" → double charge là fail lớn nhất payment.
+- Phát âm "circuit breaker" /ˈsɜːrkɪt ˈbreɪkər/, "idempotent" /ˌaɪdəmˈpoʊtənt/.
+- Fallback không có metric/alert → degraded mode kéo dài không ai biết.
+- Queue không persistent (in-memory) → restart pod mất transaction.
+
+> Senior tip: Third-party contract phải có SLA rõ ràng (uptime, latency p99, support response time). Nếu vendor không cam kết SLA, treat as unreliable — thiết kế fallback từ ngày 1. Chạy chaos engineering drill hàng quý: tc qdisc add dev eth0 root netem delay 5000ms, đo circuit breaker open time, queue throughput, user impact. Luôn có status page public (status.company.com) để customer tự check thay vì ticket support. Chi phí queue infrastructure ($200/tháng Kafka) rẻ hơn gấp 1000 lần reputation damage.
+
+`,
+  follow: [
+    'How do you handle a third-party that does not support idempotency keys?',
+    'What if the third-party outage lasts longer than your queue retention?',
+    'How do you test third-party failure scenarios without affecting the real vendor?'
+  ],
+  tags: ['third-party', 'resilience', 'circuit-breaker', 'idempotency', 'payment', 'senior'],
+  lang: 'en',
 },
 );
