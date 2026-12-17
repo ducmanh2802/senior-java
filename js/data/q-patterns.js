@@ -1587,5 +1587,1073 @@ Một team thanh toán có quy trình review không checklist: reviewer đọc c
     { type: 'doc', title: 'The code review guide for developers (Google Engineering Practices)', url: 'https://google.github.io/eng-practices/review/developer/' },
     { type: 'doc', title: 'About code owners (GitHub Docs)', url: 'https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners' },
   ],
+},
+  {
+    id: 'patterns-013',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'Decorator pattern là gì? Cách bọc nhiều lớp hoạt động thế nào, vì sao thứ tự decorator quan trọng, và khi nào KHÔNG nên dùng decorator? Cho ví dụ trong Java I/O và cảnh báo rò rỉ tài nguyên.',
+    a: `**Tóm tắt:** Decorator (trang trí viên) là mẫu thiết kế cấu trúc cho phép gắn thêm chức năng vào một đối tượng bằng cách bọc nó trong các object cùng giao diện (hợp đồng) với object gốc, thay vì dùng kế thừa. Mỗi lớp decorator giữ một tham chiếu tới object con (component), gọi qua nó, rồi thêm hoặc chặn hành vi trước/sau; bọc nhiều lớp tạo thành một chuỗi và thứ tự bọc quyết định kết quả cuối. Decorator phù hợp khi cần kết hợp nhiều hành vi độc lập và chọn/bớt ở runtime; không phù hợp khi chỉ một hành vi, khi hành vi là quan tâm xuyên suốt đã có sẵn trong framework, hoặc khi chuỗi lớp làm khó đọc, đóng tài nguyên và debug.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Decorator:** lớp bọc ngoài một object, cùng hợp đồng với object đó, và thêm hành vi của mình. Ví dụ đời thường: hộp quà có giấy tay, rồi xếp vào hộp carton, rồi dán nhãn — bên ngoài thêm lớp, nhưng vật bên trong vẫn là cái quà cũ và vẫn dùng được.
+- **Component / interface:** hợp đồng chung mà mọi lớp trong chuỗi đều tuân thủ, ví dụ {{Notifier}} với một method {{send}}. Người gọi chỉ biết {{send}}, không cần biết mình đang gọi email, log, hay cả chuỗi bọc nhiều lớp.
+- **ConcreteDecorator:** lớp decorator cụ thể thêm một hành vi, ví dụ lớp log hoặc lớp đếm chỉ số. Nó cần một tham chiếu tới component được bọc và phải gọi qua tham chiếu đó để hành vi của component vẫn chạy.
+- **Composition (ghép thành phần):** class có một object khác làm field và ủy quyền công việc cho nó, thay vì kế thừa. Decorator dựa trên composition: mỗi lớp "có-một" component bên trong.
+- **Delegation (ủy quyền):** chuyển yêu cầu sang component bên trong và trả kết quả về. Người gọi chỉ thấy một cửa duy nhất; decorator quyết định thêm gì trước/sau khi ủy quyền.
+- **Runtime (lúc chạy):** thời điểm chương trình đang hoạt động. Thứ tự bọc có thể chọn lúc runtime, trong khi kế thừa là quan hệ cố định lúc biên dịch.
+- **Resource leak (rò rỉ tài nguyên):** tài nguyên như file handle, kết nối mạng, bộ nhớ bị chiếm mà không được trả về hệ thống. Ví dụ mở file mà không đóng: sau nhiều vòng, Windows có thể báo "định vị đang được sử dụng" hoặc quá hạn số file mở.
+- **Closeable / AutoCloseable:** các interface cho object có thể đóng; try-with-resources tự gọi close khi khối kết thúc, kể cả khi có lỗi. Decorator thường phải đảm bảo close lan xuống component bên trong.
+
+### Cơ chế: cùng interface, bọc ngoài, ủy quyền
+
+~~~java
+interface Notifier {
+    void send(String message);
 }
+
+class EmailNotifier implements Notifier {
+    public void send(String message) {
+        System.out.println("EMAIL: " + message);
+    }
+}
+
+class LoggingNotifier implements Notifier {
+    private final Notifier delegate;   // component được bọc
+    LoggingNotifier(Notifier delegate) { this.delegate = delegate; }
+    public void send(String message) {
+        System.out.println("LOG trước: " + message);
+        delegate.send(message);
+        System.out.println("LOG sau");
+    }
+}
+
+class MetricsNotifier implements Notifier {
+    private final Notifier delegate;
+    MetricsNotifier(Notifier delegate) { this.delegate = delegate; }
+    public void send(String message) {
+        System.out.println("METRIC bắt đầu");
+        delegate.send(message);
+        System.out.println("METRIC kết thúc");
+    }
+}
+
+Notifier notifier = new MetricsNotifier(new LoggingNotifier(new EmailNotifier()));
+notifier.send("Xong");
+~~~
+
+Chuỗi trên là: Metrics bọc Logging bọc Email. Khi gọi {{notifier.send("Xong")}}, thứ tự chạy là METRIC bắt đầu -> LOG trước -> EMAIL -> LOG sau -> METRIC kết thúc. Nếu đổi thành {{new LoggingNotifier(new MetricsNotifier(new EmailNotifier()))}}, log sẽ bao cả việc ghi metric, còn metric chỉ đo phần bên trong. Hai chuỗi cùng một ba lớp nhưng hành vi và thứ tự sự kiện khác nhau; đây chính là lý do thứ tự không phải chi tiết vô hại.
+
+Cùng cơ chế đó dùng cho I/O. Đây là ví dụ phổ biến: stream là nguồn/nhớn byte, và nhiều lớp bọc để thêm chức năng.
+
+~~~java
+try (InputStream in = new BufferedInputStream(new FileInputStream(src));
+     OutputStream out = new GZIPOutputStream(new BufferedOutputStream(new FileOutputStream(dst)))) {
+    in.transferTo(out);
+}
+~~~
+
+Đọc từ trái sang phải: {{FileInputStream}} đọc byte thô từ file; {{BufferedInputStream}} gom đọc thành từng mảng lớn hơn để giảm số lần gọi hệ điều hành; {{FileOutputStream}} ghi byte thô ra file; {{BufferedOutputStream}} gom ghi; {{GZIPOutputStream}} nén dữ liệu và ghi xuống buffer phía dưới. try-with-resources đóng các nguồn theo ngược lại thứ tự khai báo: {{out}} (GZIP) được đóng trước, rồi {{in}}; khi {{GZIPOutputStream}} đóng, nó phải đóng buffer và file output bên dưới nếu lớp đó triển khai đúng hợp đồng. Nếu bạn đảo buffer thành lớp ngoài cùng, {{new BufferedOutputStream(new GZIPOutputStream(...))}}, buffer sẽ chứa dữ liệu chưa nén (thu gom byte thô trước khi nén), thay vì dữ liệu đã nén; cả hai cách đều có thể chạy, nhưng hiệu năng và cách dữ liệu được làm việc khác nhau, nên thứ tự là một quyết định thiết kế, không phải gõ cho nhanh.
+
+### Thứ tự thay đổi nghĩa nghiệp vụ
+
+Với một chuỗi {{Retry(Logging(Metrics(Email)))}} (retry bọc ngoài cùng, metrics bọc giữa, log bọc trong), lần gửi thất bại sẽ được thử lại và mỗi lần thử đều tạo log và metric. Nếu bạn muốn metric đếm số đơn được gửi thành công cuối cùng, đặt metrics bên trong retry hoặc metric đếm kết quả cuối; nếu bạn muốn metric đếm số lần thử (tối đa 3), để metrics ngoài cùng. Với retry, phải nhớ lỗi "gửi có thể đã thành công nhưng mất phản hồi" có thể gây gửi trùng nếu không có idempotency key (khóa chống gửi trùng); retry an toàn cần biết thao tác có an toàn để lặp hay không.
+
+### Bẫy và rủi ro thực tế
+
+- **Thứ tự không được kiểm thử:** thêm một lớp decorator mà không có test cho tổ hợp thứ tự có thể thay đổi hành vi mà không ai để ý. Hãy test ít nhất một chuỗi điển hình và một chuỗi đảo thứ tự, ghi rõ kỳ vọng.
+- **Chuỗi quá dài:** năm lớp cho một việc nhỏ làm stack trace dài, khó biết lớp nào chậm hay ném lỗi; nếu các lớp đều làm việc giống nhau hoặc không độc lập, gộp thành một class hoặc delegate thẳng thường dễ hơn.
+- **Rò rỉ tài nguyên:** nếu một decorator tự đóng component bên trong mà không cần, hoặc không truyền close xuống, thì đóng outermost có thể không giải phóng file/kết nối. Hãy kiểm tra hợp đồng của từng lớp và dùng try-with-resources ở lớp ngoài cùng; không giữ tham chiếu tới stream sau khi đóng.
+- **Trạng thái trong singleton:** decorator thường được tạo một lần và dùng chung (Spring mặc định bean singleton). Nếu decorator giữ dữ liệu theo từng lần gọi (ví dụ đếm trong field), hai request đồng thời sẽ ghi đè lẫn nhau. Decorator phải stateless, hoặc dữ liệu theo yêu cầu phải truyền qua tham số, hoặc dùng scope phù hợp.
+- **equals/hashCode/toString:** nếu decorator không delegate các method này, một decorator có thể không so sánh bằng object được bọc. Hãy xác định contract: decorator có nên bị coi là "cùng" với component hay không; đừng giả định ngầm.
+- **Ném lỗi:** decorator có thể bắt và biến đổi exception. Nếu lớp retry nuốt lỗi cuối cùng và trả về kết quả giả, caller tưởng thành công; nếu lớp log nuốt lỗi, transaction hoặc luồng phía trên có thể không biết. Chỉ nuốt khi đã xử lý trọn vẹn và có chỗ ghi nhận.
+
+### Khi nào KHÔNG dùng decorator
+
+- Chỉ một hành vi và không có khả năng kết hợp: dùng method trực tiếp hoặc composition ngắn; thêm một lớp chỉ để "có pattern" là tăng phức tạp.
+- Hành vi là quan tâm xuyên suốt đã có cơ chế chung (transaction, log, metric, bảo mật) trong framework: dùng một cơ chế nhất quán (ví dụ AOP/interceptor) thay vì mỗi service tự bọc decorator; tránh hai cơ chế cùng làm một việc.
+- Decorator là singleton nhưng cần trạng thái theo request: không đưa trạng thái vào field; nếu buộc phải có trạng thái, dùng scope đúng hoặc tạo theo yêu cầu, và biết rõ chi phí.
+- Mục tiêu thật là thay thế đối tượng (điều khiển truy cập, lazy load, gọi qua mạng, bảo mật) hơn là thêm trang trí: mô hình proxy có thể rõ hơn; ranh giới decorator/proxy không tuyệt đối, nhưng tên gọi giúp người đọc hiểu mục đích.
+- Cần thay đổi kiểu/API của object, không chỉ thêm hành vi: dùng adapter/wrapper phù hợp, không dùng decorator làm biến đổi kiểu ngầm.
+
+### Ví dụ đời thực
+
+Một sàn thương mại điện tử có luồng gửi xác nhận cho đơn hàng, khoảng 2.000 đơn/ngày, với email là kênh chính và SMS là dự phòng. Team thêm ba lớp: retry tối đa 3 lần cho lỗi tạm thời, metrics đếm số lần thử, và log từng bước. Ban đầu đặt retry ngoài cùng, metrics ngoài cùng của chuỗi retry, nên mỗi đơn lỗi 1,2% có thể tạo tới 4 lần đo metric và 4 log; sau một tuần, alert theo số metric thất bại báo động oan vì nhầm số lần thử với số đơn thất bại. Điều tra: metric nằm ngoài retry, nên đếm cả các lần thử lại. Xử lý: tách metric "số đơn thất bại cuối cùng" vào lớp trong, giữ metric "số lần thử" ở ngoài nếu vận hành cần; thêm test cho chuỗi với một lần thành công và một lần thất bại cuối cùng. Kết quả: alert chỉ phản ánh đơn thật, log vẫn đủ điều tra từng lần thử; 6 tháng tiếp theo không có alert oan do metric. Riêng phần gửi email, nếu lỗi do địa chỉ sai thì retry không cứu được, nên cần dead-letter (hộp thư lỗi) và cảnh báo riêng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Decorator là mẫu bọc: object con cùng interface với object gốc, lớp decorator giữ tham chiếu con và gọi qua nó, thêm hành vi trước hoặc sau. Bọc nhiều lớp thành chuỗi, và thứ tự quyết định hành vi: ví dụ retry ngoài cùng sẽ thử lại cả chuỗi, còn metrics ngoài cùng sẽ đếm cả các lần thử. Tôi dùng decorator khi nhiều hành vi độc lập, cần kết hợp và chọn/bớt lúc runtime, như log, metric, retry cho notification. Tôi không dùng khi chỉ một hành vi, khi framework đã có cơ chế xuyên suốt, hoặc khi decorator là singleton nhưng giữ trạng thái theo request. Với Java I/O, tôi chú ý thứ tự buffer và gzip và dùng try-with-resources ở lớp ngoài cùng, vì close phải lan xuống; nếu lớp không delegate close, có rò rỉ file. Tôi cũng test cả chuỗi có lỗi để chắc chắn metric/log và hành vi gửi đúng ý định."
+
+### Senior tip: Một lớp decorator phải trả lời được ba câu: hành vi nào được thêm, nó đặt trước hay sau component, và ai đảm bảo đóng/truy vấn tài nguyên. Nếu không trả lời được cả ba, đó là dấu hiệu nên gộp lớp, bỏ lớp, hoặc dùng một cơ chế framework thay vì bọc tay.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nhầm decorator với kế thừa: decorator bọc tại runtime và có thể chồng nhiều lớp, kế thừa là quan hệ là-một cố định.
+- Quên đảm bảo close lan xuống, hoặc dùng try-with-resources nhưng lớp trong tự nuốt close.
+- Cho decorator singleton giữ trạng thái theo request, gây lỗi khi chạy đồng thời.
+- Thêm decorator mà không test tổ hợp thứ tự, dẫn đến metric/log/retry khác ý định mà không ai phát hiện.
+`,
+    follow: [
+      'Decorator và Proxy khác nhau ở điểm nào trong thực tế, và tại sao ranh giới này không tuyệt đối?',
+      'Nếu decorator cần giữ trạng thái theo request trong Spring singleton, bạn xử lý bằng scope nào và cái giá là gì?',
+      'Khi nào decorator lại trở thành anti-pattern, và bạn đo bằng chỉ số nào để biết?',
+    ],
+    tags: ['Decorator', 'structural pattern', 'Java I/O', 'stream', 'resource leak', 'composition'],
+    refs: [
+      { type: 'article', title: 'Decorator Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/decorator' },
+      { type: 'doc', title: 'Java I/O Streams (Oracle Java Tutorials)', url: 'https://docs.oracle.com/javase/tutorial/essential/io/streams.html' },
+      { type: 'doc', title: 'The try-with-resources Statement (Oracle Java Tutorials)', url: 'https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html' },
+    ],
+  },
+  {
+    id: 'patterns-014',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Template Method là gì? Cách khung thứ tự và các bước con/hook hoạt động, vì sao method khung thường là final, và khi nào KHÔNG nên dùng Template Method trong JDK/Spring?',
+    a: `**Tóm tắt:** Template Method (method khung) là mẫu thiết kế hành vi mà một class định nghĩa khung thứ tự các bước của một thuật toán trong một method, và để lớp con ghi đè vài bước con (primitive operation) hoặc hook tùy chọn; khung thường là final để subclass không sửa được thứ tự, còn các bước thay đổi để lớp con triển khai. Điểm cốt lõi là đảo ngược điều khiển: class cha gọi xuống lớp con (Hollywood principle), chứ không phải lớp con gọi lên khung. Nó hợp khi thứ tự các bước bất biến và chỉ vài bước khác nhau; không hợp khi thuật toán thay đổi hoàn toàn, phải chọn theo cấu hình/lúc chạy, hoặc client cần tự điều khiển từng bước — khi đó Strategy/callback thường tốt hơn.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Template Method:** method định nghĩa đầy đủ trình tự các bước của một thuật toán, trong đó một số bước để lớp con tự hiện thực. Người gọi chỉ gọi method khung, không tự gọi từng bước theo ý muốn.
+- **Skeleton (khung):** phần "xương" của thuật toán: danh sách bước theo đúng thứ tự nghiệp vụ, gồm các bước cố định và các bước để trống/ghi đè được.
+- **Primitive operation (bước nguyên thủy):** bước con bắt buộc lớp con hiện thực, vì lớp cha không biết cách làm. Ví dụ bước "định dạng dữ liệu" trong khi xuất báo cáo.
+- **Hook method (method móc):** bước tùy chọn trong khung, có mặc định an toàn (thường rỗng hoặc làm một việc nhỏ); lớp con ghi đè chỉ khi cần. Khác với primitive: hook không bắt buộc, primitive thường bắt buộc.
+- **Final:** từ khoá Java khiến method không thể bị ghi đè. Nếu khung là final, thứ tự bước là hợp đồng không thể phá vỡ bởi subclass.
+- **Inversion of control (đảo ngược điều khiển):** thay vì code của bạn tự gọi thư viện theo ý mình, thư viện nắm quyền gọi lại vào code của bạn tại các điểm đã định. Template Method là một dạng: khung gọi xuống các bước của subclass.
+- **Hollywood principle:** "đừng gọi chúng tôi, chúng tôi sẽ gọi bạn" — thư viện/khung gọi vào lớp con tại đúng thời điểm, thay vì lớp con phải gọi vào khung.
+- **Fragile base class (class cha dễ vỡ):** vấn đề của kế thừa: subclass phụ thuộc cả vào hợp đồng lẫn thứ tự/chi tiết thực thi bên trong của cha; cha đổi thứ tự gọi bước là subclass có thể vỡ dù hợp đồng công khai không đổi một chữ.
+
+### Cơ chế: khung final, bước nguyên thủy, hook
+
+~~~java
+abstract class ReportExporter {
+    public final void export(ReportData data) {
+        validate(data);                        // hook: mặc định không kiểm tra thêm
+        List<String> rows = fetchRows(data);    // primitive: mỗi loại lấy dữ liệu khác nhau
+        String content = format(rows);          // primitive: mỗi loại định dạng khác nhau
+        write(content);                        // primitive: ghi file, in, gửi mail...
+        logDone(data.id());                    // hook: ghi vết mặc định, subclass không phải lo
+    }
+    protected void validate(ReportData data) { /* hook mặc định rỗng */ }
+    protected abstract List<String> fetchRows(ReportData data);
+    protected abstract String format(List<String> rows);
+    protected abstract void write(String content);
+    private void logDone(String id) { /* ghi log tập trung, subclass không override được */ }
+}
+~~~
+
+Vì {{export}} là {{final}}, subclass chỉ có thể ghi đè các bước protected/abstract, không thể tự sắp lại hoặc bỏ bước. Nếu không final, một subclass có thể gọi {{fetchRows}} trước {{validate}} hoặc bỏ {{write}}, phá vỡ giả định nghiệp vụ. Các bước abstract là primitive: subclass bắt buộc phải cung cấp. Các hook {{validate}} và {{logDone}} có mặc định; {{logDone}} là private để subclass không override, vì ghi vết nên tập trung ở khung.
+
+Ví dụ JDK: {{java.io.InputStream}} có method {{read(byte[], off, len)}} với thể hiện mặc định lặp gọi {{read()}} nguyên thủy, đọc từng byte/tránh hết buffer cho tới khi đủ số byte hoặc gặp cuối nguồn; subclass triển khai {{read()}} theo nguồn dữ liệu của mình. Đây là dạng rút gọn để thấy cơ chế, không phải toàn bộ code JDK; JDK có thêm xử lý buffer, lỗi và các method khác. Điểm chung: khung đọc một khối được cố định, bước "đọc một đơn vị" để lớp con quyết định.
+
+Ví dụ servlet: {{HttpServlet.service(HttpServletRequest, HttpServletResponse)}} đọc phương thức HTTP và gọi {{doGet}}, {{doPost}}, {{doPut}}, {{doDelete}}... tương ứng; subclass thường ghi đè {{doGet}}/{{doPost}}, không ghi đè {{service}}. Nếu ghi đè {{service}}, subclass thay đổi toàn bộ luồng phân phối, có thể bỏ qua các xử lý mặc định của servlet container. Đây là ví dụ Template Method rất thật: container gọi service, service gọi doXxx.
+
+Spring cũng có các khung khởi động (ví dụ khung của {{AbstractApplicationContext.refresh}}) nơi các bước khởi tạo bean, post-processor và hoàn tất được subclass/hook tùy biến; tôi chỉ nêu để thấy đây là khuôn mẫu phổ biến, không phải mọi class tên Template đều là Template Method. Cần phân biệt: {{JdbcTemplate}} là "template class" trong nghĩa helper đóng gói JDBC, nhưng API của nó thường dùng callback (Strategy) chứ không bắt subclass kế thừa; tên gọi không thay thế phân tích pattern.
+
+### Vì sao final và bẫy fragile base
+
+Method khung final biến thứ tự bước thành một phần của hợp đồng: subclass không thể phá vỡ. Nếu không final, bạn phải phụ thuộc vào quy ước và review, và một subclass có thể vô tình hoặc cố ý gọi lại các bước. Còn một bẫy khác là subclass phụ thuộc vào thứ tự gọi hook: nếu khung sau này đổi từ "validate trước fetch" thành "fetch trước validate", subclass ghi đè validate có thể nhận dữ liệu chưa sẵn sàng. Giữ khung ổn định, coi primitive/hook là hợp đồng, và ghi rõ thứ tự trong tài liệu; test của subclass nên kiểm tra cả trạng thái đầu vào và hành vi cuối.
+
+Cũng đừng đặt logic cần AOP (transaction, security, cache) trên method final nếu AOP cần override method: proxy kiểu class không ghi đè được method final, nên annotation/aspect trên method final có thể không có hiệu lực. Nếu cần AOP quanh toàn bộ khung, để logic đó ở lớp ngoài hoặc một method không final, và kiểm tra bằng test tích hợp — không tin vào giả định.
+
+### Khi nào KHÔNG dùng Template Method
+
+- Thuật toán thay đổi hoàn toàn hoặc lựa chọn làm việc theo cấu hình/user/request lúc chạy: kế thừa gắn biến thể với lớp cụ thể lúc tạo object; dùng Strategy (composition, đổi được tham chiếu) hoặc chọn cụ thể qua factory.
+- Client cần tự điều khiển từng bước, bỏ bước, hoặc đổi thứ tự: khung che điều khiển; dùng bước trực tiếp, pipeline/callback, hoặc Strategy.
+- Chỉ một lớp hiện tại và gần như chắc chắn không có lớp thứ hai: tạo abstract class/template là thêm lớp và cơ chế kế thừa chưa có nhu cầu; viết class cụ thể, tách method khi cần.
+- Biến thể là dữ liệu (cấu hình, tham số) chứ không phải hành vi: dùng tham số/Strategy, không subclass cho mỗi tổ hợp dữ liệu.
+- Cần tái sử dụng code mà không muốn trói vào kế thừa: composition/helper thường linh hoạt hơn; Template Method có giá là subclass gắn với cha.
+
+### Ví dụ đời thực
+
+Một hệ thống đối soát giao dịch có 12 cổng thanh toán, khoảng 400.000 giao dịch/tháng, và mọi cổng yêu cầu cùng thứ tự: đọc file, kiểm tra tổng tiền, khớp từng giao dịch, ghi chênh lệch. Trước đây mỗi cổng là một service tự viết 300 dòng, một lần nhầm thứ tự kiểm tra tổng đã làm bỏ qua lệch tiền. Xử lý: tách Template Method {{reconcile()}} là final với bốn bước primitive; mỗi cổng một subclass chỉ hiện thực đọc/định dạng/ghi. Thêm cổng thứ mười ba chỉ thêm một class, không sửa khung. Kết quả đo được: thêm cổng từ 3 ngày xuống nửa ngày, và 12 tháng không còn lỗi thứ tự vì subclass không thể ghi đè khung. Điền dữ liệu thật và test cho cổng lỗi (file hỏng, tổng lệch) nằm trong từng subclass, không chỉ test khung chung.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Template Method là khung định nghĩa thứ tự các bước, subclass ghi đè vài bước con hoặc hook; khung thường final để thứ tự không bị phá. Ví dụ InputStream.read(byte[], off, len) lặp read() nguyên thủy, và HttpServlet.service phân phối đến doGet/doPost. Tôi chọn Template khi thứ tự bất biến và chỉ vài bước khác nhau, như xuất báo cáo hoặc đối soát; tôi không dùng khi thuật toán đổi theo cấu hình/lúc chạy, khi client cần tự điều khiển từng bước, hoặc khi chỉ có một lớp — khi đó Strategy, callback hoặc class cụ thể phù hợp hơn. Tôi cũng nhắc bẫy fragile base: subclass phụ thuộc thứ tự gọi, nên khung phải ổn định và primitive/hook phải là hợp đồng rõ ràng; method final không nên chứa logic cần AOP override."
+
+### Senior tip: final là chi tiết quan trọng, không phải trang trí: nó biến thứ tự bước thành hợp đồng không thể ghi đè. Nhưng final cũng là giới hạn của AOP, nên hãy tách quan tâm cần proxy ra khỏi method khung và kiểm chứng bằng test.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nêu định nghĩa mà không nói ai nắm thứ tự và vì sao khung phải final/ổn định.
+- Dùng Template Method cho thuật toán đổi theo lựa chọn người dùng hoặc cấu hình lúc chạy, rồi phải tạo subclass cho mọi tổ hợp.
+- Đặt logic cần AOP/transaction trên method final rồi tưởng annotation sẽ chạy như bình thường.
+- Quên phân biệt Template Method với "template class" như JdbcTemplate, vốn dùng callback/Strategy chứ không bắt kế thừa.
+`,
+    follow: [
+      'Vì sao method khung nên là final? Nếu để non-final, subclass có thể phá vỡ điều gì cụ thể?',
+      'JdbcTemplate là Template Method hay Strategy/callback? Cần phân biệt thế nào khi đọc code?',
+      'Khi khung đã có final và bạn cần thêm một bước giữa hai bước hiện có, bạn làm gì để không phá subclass?',
+    ],
+    tags: ['Template Method', 'JDK', 'Spring', 'inversion of control', 'hook', 'inheritance'],
+    refs: [
+      { type: 'article', title: 'Template Method Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/template-method' },
+      { type: 'doc', title: 'InputStream (Java SE API)', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/io/InputStream.html' },
+      { type: 'doc', title: 'HttpServlet (Java Servlet API)', url: 'https://docs.oracle.com/javaee/7/api/javax/servlet/http/HttpServlet.html' },
+    ],
+  },
+);
+
+(window.QUESTIONS = window.QUESTIONS || []).push(
+  {
+    id: 'patterns-015',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'Observer pattern là gì? Cách subject thông báo cho nhiều listener trong Java thuần hoạt động, các bẫy ConcurrentModificationException, lỗi của một listener, rò rỉ listener và luồng, và khi nào KHÔNG nên dùng Observer?',
+    a: `**Tóm tắt:** Observer (mẫu quan sát viên) là mẫu hành vi trong đó một đối tượng (subject) giữ danh sách các đối tượng phụ thuộc (observers/listeners) và tự thông báo cho tất cả khi trạng thái thay đổi; một thay đổi của subject khiến nhiều observer được cập nhật, và subject không cần biết chi tiết mỗi observer làm gì. Trong Java, có thể tự viết listener interface và danh sách, hoặc dùng {{PropertyChangeSupport}}/{{PropertyChangeListener}} cho thay đổi thuộc tính; {{java.util.Observer/Observable}} đã deprecated (bãi bỏ) từ Java 9 nên không nên dùng cho code mới. Cái bẫy không nằm ở cơ chế bơm sự kiện mà ở đời sống của listener: danh sách có thể bị sửa khi đang duyệt (làm nên {{ConcurrentModificationException}}), một listener ném lỗi có thể chặn các listener khác, listener giữ tham chiếu mạnh lâu hơn subject cần gây rò rỉ, và listener chạy trên luồng gọi nên có thể chặn luồng đang đổi trạng thái.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Subject / publisher:** đối tượng giữ trạng thái và có danh sách listener; nó "phát" sự kiện khi trạng thái đổi, không quan tâm listener làm gì tiếp.
+- **Observer / listener / subscriber:** đối tượng đăng ký nhận thông báo. Trong Java thuần, thường là một interface có method cụ thể; trong Spring, listener thường là bean có {{@EventListener}}.
+- **Notification / event:** thông báo rằng một thay đổi đã xảy ra; event thường kèm dữ liệu cần thiết (mã đơn, trạng thái cũ/mới) để listener không phải đọc lại subject.
+- **PropertyChangeSupport:** helper của Java bean để giữ listener và phát sự kiện thay đổi thuộc tính; nó xử lý phần đăng ký/gửi sự kiện, còn logic trạng thái và thời điểm fire do bạn viết.
+- **Deprecated (bãi bỏ):** API vẫn có thể tồn tại nhưng Java khuyên không dùng cho code mới, có thể bỏ ở phiên bản sau; {{java.util.Observer/Observable}} là ví dụ.
+- **ConcurrentModificationException:** exception khi duyệt một collection vừa bị sửa bởi luồng/nhánh khác trong cùng lúc; thường xảy ra khi listener thêm/xoá listener trong vòng lặp thông báo.
+- **Snapshot (bản sao):** chép danh sách listener ra một collection mới trước khi duyệt, để thay đổi danh sách gốc không làm hỏng vòng lặp hiện tại.
+- **WeakReference (tham chiếu yếu):** tham chiếu không ngăn đối tượng bị thu gom bộ nhớ; dùng cho listener có thể đời sống ngắn hơn subject, nhưng làm quản lý vòng đời phức tạp hơn.
+- **Thread safety (an toàn luồng):** khả năng nhiều luồng truy cập/cập nhật cùng dữ liệu mà không ra kết quả sai; danh sách listener thường cần cơ chế đồng bộ nếu có thể bị thêm/xoá từ nhiều luồng.
+
+### Cơ chế: listener interface + danh sách + snapshot
+
+~~~java
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+interface OrderChangeListener {
+    void onOrderStatusChanged(long orderId, String oldStatus, String newStatus);
+}
+
+class OrderStore {
+    private final Map<Long, String> statuses = new ConcurrentHashMap<>();
+    private final List<OrderChangeListener> listeners = new ArrayList<>();
+
+    void addListener(OrderChangeListener listener) { listeners.add(listener); }
+    void removeListener(OrderChangeListener listener) { listeners.remove(listener); }
+
+    void changeStatus(long orderId, String newStatus) {
+        String old = statuses.get(orderId);
+        if (old != null && old.equals(newStatus)) return;
+        statuses.put(orderId, newStatus);
+        List<OrderChangeListener> snapshot = new ArrayList<>(listeners);
+        for (OrderChangeListener listener : snapshot) {
+            try {
+                listener.onOrderStatusChanged(orderId, old, newStatus);
+            } catch (RuntimeException ex) {
+                System.err.println("Listener lỗi cho đơn " + orderId + ": " + ex);
+            }
+        }
+    }
+}
+~~~
+
+Điểm mấu chốt: trạng thái được cập nhật trước, rồi gửi event kèm trạng thái cũ/mới để listener không phải đọc lại và có thể thấy giá trị mới. Danh sách được chép thành snapshot trước khi duyệt: nếu một listener thêm hoặc xoá listener trong lúc xử lý, vòng lặp đang duyệt bản sao nên không bị {{ConcurrentModificationException}}. Tuy nhiên, nếu add/remove xảy ra từ một luồng khác ngay khi snapshot, cần đồng bộ hoặc dùng {{CopyOnWriteArrayList}} (danh sách sao chép khi ghi, đọc nhanh, phù hợp khi nhiều người đọc và ít ghi); snapshot trên ArrayList không tự xử lý được ghi nhận từ luồng khác. Đây là chỗ khó: snapshot giải quyết việc sửa trong cùng luồng thông báo, không giải quyết tất cả bất đồng bộ.
+
+Một listener ném lỗi được bắt riêng trong vòng lặp, nên các listener sau vẫn chạy. Đây là lựa chọn chính sách: nếu lỗi của listener không được chấp nhận (ví dụ listener là obrút của giao dịch quan trọng), bạn có thể để exception lan ra và hủy luồng, nhưng khi đó các listener phía sau có thể không chạy; hãy quyết định rõ và log. Nuốt lỗi mà không log là bẫy: bạn tưởng đã thông báo cho tất cả nhưng thực tế một listener đã chết.
+
+### PropertyChangeSupport cho thay đổi thuộc tính
+
+~~~java
+import java.beans.PropertyChangeListener;
+import java.beans.PropertyChangeSupport;
+import java.util.Objects;
+
+class Account {
+    private final PropertyChangeSupport support = new PropertyChangeSupport(this);
+    private String status;
+
+    void addPropertyChangeListener(PropertyChangeListener listener) {
+        support.addPropertyChangeListener(listener);
+    }
+
+    void removePropertyChangeListener(PropertyChangeListener listener) {
+        support.removePropertyChangeListener(listener);
+    }
+
+    void setStatus(String newStatus) {
+        String old = this.status;
+        if (Objects.equals(old, newStatus)) return;
+        this.status = newStatus;
+        support.firePropertyChange("status", old, newStatus);
+    }
+}
+~~~
+
+{{PropertyChangeSupport}} phát sự kiện đồng bộ trên luồng gọi {{setStatus}}; listener nhận old/new và có thể đọc trạng thái mới (vì đã gán trước). Nó chỉ nên fire khi giá trị thực sự đổi (kèm kiểm tra equals ở đây; API có xử lý riêng theo kiểu). Cần lưu ý thứ tự: nếu fire trước khi gán, listener đọc field thấy giá trị cũ; nếu fire sau, event vẫn kèm old/new nên listener không phụ thuộc việc đọc lại. Đừng để listener sửa trạng thái ngay trong callback gây lồng vòng lặp; nếu cần, ghi nhận và xử lý sau.
+
+{{java.util.Observer/Observable}} là cách cũ: {{Observable}} là class (không phải interface), cung cấp cách thêm/xoá observer và notify, nhưng thiết kế của nó kém linh hoạt, dễ lộ trạng thái, và notify không kiểm tra thay đổi một cách thông minh. Java 9 deprecated cả hai vì lý do thiết kế; hãy dùng listener interface/{{PropertyChangeSupport}} cho code mới, hoặc một event bus của dự án nếu cần nhiều loại sự kiện.
+
+### Bẫy và rủi ro thực tế
+
+- **Sửa danh sách khi đang duyệt:** listener thêm/xoá listener có thể làm {{ConcurrentModificationException}} hoặc bỏ sót/thiếu listener; snapshot hoặc {{CopyOnWriteArrayList}} giảm rủi ro, nhưng vẫn cần hiểu chi phí và ngữ cảnh.
+- **Một listener lỗi làm hỏng chuỗi:** nếu không cô lập, listener cuối có thể không được gọi; nếu có tác động phụ (gửi email, ghi kho), có thể để lại trạng thái dở dang. Chọn chính sách: bỏ qua có log, hoặc ném và hủy toàn bộ; không nuốt thầm.
+- **Rò rỉ listener:** subject sống lâu (aplikation/service) còn listener ngắn (UI, request) thì listener giữ subject/UI qua tham chiếu mạnh; nếu không remove, bộ nhớ không được thu hồi. Anonymous inner class hay bắt outer this, làm rò rỉ khó thấy. Luôn remove khi đóng/kết thúc, và cân nhắc weak reference nếu lifecycle phức tạp.
+- **Luồng:** {{firePropertyChange}} chạy trên luồng gọi; listener chậm làm luồng đổi trạng thái chậm. Với UI, listener phải chạy trên EDT (Event Dispatch Thread, luồng xử lý sự kiện giao diện) hoặc đẩy việc dài ra ngoài; nếu đẩy sang executor, thứ tự/lỗi/transaction thay đổi và bạn phải tự quản lý.
+- **Thứ tự không được đảm bảo:** danh sách listener không có bảo đảm thứ tự ổn định; nếu một việc phụ thuộc việc listener khác chạy trước, Observer không phù hợp — dùng pipeline/service có thứ tự rõ.
+- **Trạng thái và thời điểm:** event phải nhất quán; nếu listener sửa dữ liệu riêng hoặc gọi DB, có thể tranh chấp với luồng đang cập nhật subject. Xác định ai là nguồn dữ liệu đúng (single source of truth) và khi nào event được phát (trong transaction hay sau commit).
+- **Đăng ký trùng:** cùng listener đăng ký nhiều lần có thể gọi nhiều lần; nếu không muốn, dùng set/canonical registration hoặc kiểm tra trùng (lưu ý equals/hashCode của listener).
+
+### Khi nào KHÔNG dùng Observer
+
+- Chỉ một listener và một chiều gọi: gọi trực tiếp method sẽ dễ đọc hơn; Observer thêm danh sách/đăng ký/hoạt động không cần thiết.
+- Thứ tự chặt chẽ và cùng một transaction: dùng service/pipeline gọi theo thứ tự rõ, hoặc framework event có cơ chế transaction phù hợp; Observer trong bộ nhớ không bảo đảm thứ tự và không bền vững.
+- Cần độ tin cậy xuyên process / sống sót qua restart / phát lại: dùng message broker hoặc outbox (xem Observer vs Kafka), không chỉ listener trong memory.
+- Cần chặn/lưu trước khi thay đổi: Observer thường phát sau khi đã thay đổi; nếu cần pre-notification hoặc quyết định công bằng, dùng mô hình khác (command/validation trước khi commit).
+
+### Ví dụ đời thực
+
+Một hệ thống đơn hàng xử lý khoảng 5.000 đơn/giờ, có 12 listener: ghi audit, xóa cache, gửi email, cập nhật dashboard, log hiệu suất... Một batch analytics tự đăng ký listener tạm rồi xoá trong khi đang có luồng cập nhật trạng thái. Triệu chứng: {{ConcurrentModificationException}} xuất hiện, một số sự kiện bị bỏ sót, dashboard trễ vài phút, và log không rõ listener nào gây ra. Xử lý: snapshot danh sách trước khi duyệt, cô lập lỗi từng listener và log có id listener, xoá listener trong finally của batch, và dùng {{CopyOnWriteArrayList}} nếu add/xoá thật sự xuyên luồng. Kết quả đo được: 5.000 đơn/giờ không còn exception, không có sự kiện bị bỏ sót trong cửa sổ 15 phút, và thời gian thêm listener tạm giảm vì có API rõ ràng. Với việc gửi email, vẫn cần idempotent/outbox nếu email là công việc quan trọng, vì Observer trong memory không đảm bảo gửi được khi process chết.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Observer là mẫu một-nhiều: subject giữ danh sách listener và gọi tất cả khi trạng thái đổi; subject không biết listener làm gì. Trong Java, tôi thường tự viết listener interface hoặc dùng PropertyChangeSupport cho thay đổi thuộc tính; Observer/Observable đã deprecated từ Java 9 nên không dùng cho code mới. Ba bẫy tôi luôn nói: snapshot danh sách trước khi duyệt để tránh ConcurrentModificationException khi listener sửa danh sách; cô lập lỗi từng listener và log, vì một listener ném lỗi có thể chặn các listener khác; và remove listener đúng lúc, vì listener giữ tham chiếu mạnh có thể gây rò rỉ. Listener chạy trên luồng gọi nên chậm sẽ chặn subject; nếu cần thread/UI, tôi phải chọn executor/EDT và chấp nhận thay đổi thứ tự/lỗi. Khi có một listener, gọi trực tiếp; khi cần độ tin cậy xuyên process, dùng outbox/broker thay vì chỉ listener trong memory."
+
+### Senior tip: Observer là cơ chế phát sự kiện, không phải cam kết độ tin cậy. Nếu việc phải xảy ra kể cả khi listener chết hoặc process restart, bạn cần outbox/broker; nếu listener chỉ là cập nhật nội bộ chấp nhận mất khi crash, Observer trong bộ nhớ là đủ và rẻ.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Dùng {{java.util.Observer/Observable}} cho code mới dù đã deprecated.
+- Duyệt danh sách gốc trong khi listener thêm/xoá, hoặc snapshot trên ArrayList nhưng vẫn có ghi xuyên luồng không đồng bộ.
+- Nuốt lỗi của listener mà không log, khiến người vận hành không biết một việc chưa được thực hiện.
+- Không remove listener, hoặc dùng weak reference mà không hiểu vòng đời, gây rò rỉ hoặc listener biến mất đột ngột.
+`,
+    follow: [
+      'PropertyChangeSupport khác gì so với tự viết listener interface, và khi nào nên chọn cái nào?',
+      'Nếu listener cần chạy sau khi DB commit, bạn làm gì với Observer trong bộ nhớ? Vì sao không nên phát trong transaction?',
+      'Làm sao chứng minh một listener không rò rỉ bộ nhớ sau nhiều lần đăng ký/hủy?',
+    ],
+    tags: ['Observer', 'listener', 'PropertyChangeListener', 'java.util.Observer', 'event', 'memory leak'],
+    refs: [
+      { type: 'doc', title: 'PropertyChangeSupport (Java SE API)', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/beans/PropertyChangeSupport.html' },
+      { type: 'doc', title: 'Observer (Java SE API, deprecated)', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Observer.html' },
+      { type: 'article', title: 'Observer Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/observer' },
+    ],
+  },
+  {
+    id: 'patterns-016',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Factory trong Spring: @Bean, FactoryBean, List/Map/ObjectProvider và Abstract Factory khác nhau thế nào? Cách chọn bean theo cấu hình, bẫy trùng kiểu/tên bean, circular dependency, và khi nào KHÔNG cần factory?',
+    a: `**Tóm tắt:** Factory (nhà máy) là nhóm mẫu liên quan đến việc tách việc tạo đối tượng khỏi nơi dùng. Factory Method cho phép một lớp/delegate quyết định lớp sản phẩm cụ thể; trong Spring, {{@Bean}} là factory method do container gọi, còn {{FactoryBean}} là một object chuyên làm việc tạo bean và được container hiểu. Abstract Factory tạo một giai đoạn (family) các đối tượng liên quan phải khớp nhau, ví dụ client/serializer/printer cho cùng một cổng thanh toán. Spring cũng có công cụ chọn bean: {{List<T>}} lấy tất cả bean cùng kiểu, {{Map<String, T>}} lấy theo tên bean, {{@Qualifier}}/{{@Primary}} thu hẹp, {{ObjectProvider<T>}} truy cập lười/tùy chọn. Dùng factory khi việc tạo phức tạp, phụ thuộc cấu hình/điều kiện, hoặc cần nhiều sản phẩm khớp nhau; không dùng khi chỉ một sản phẩm đơn giản và constructor/{{new}} là đủ.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Factory method:** method tạo đối tượng, thường được định nghĩa để lớp con/delegate quyết định lớp cụ thể. Mục tiêu là tách "tạo cái gì" khỏi "dùng nó".
+- **Abstract Factory:** interface có nhiều method để tạo một giai đoạn các sản phẩm liên quan; mỗi implementation tạo một bộ sản phẩm khớp nhau. Ví dụ cùng một giao diện {{Button}}/{{Checkbox}} cho Windows và Mac, nhưng bạn cần cặp sản phẩm cùng kiểu hệ điều hành.
+- **Bean:** object do Spring khởi tạo và quản lý, có tên, scope, phụ thuộc; bạn thường không {{new}} bean application mà khai báo/chọn bean.
+- **Container / Spring container:** hệ thống khởi tạo, tiêm phụ thuộc và quản lý vòng đời bean.
+- **{{@Bean}}:** annotation trên method trong cấu hình Spring để nói "method này tạo một bean"; container gọi method (thường một lần theo scope) và lưu kết quả.
+- **{{FactoryBean<T>}}:** object là nhà máy, container gọi {{getObject()}} để lấy sản phẩm; bản thân FactoryBean cũng là bean. Dùng khi tạo phức tạp hoặc cần một object chuyên tạo bean/proxy.
+- **Product family / giai đoạn:** tập sản phẩm liên quan phải dùng chung (client, serializer, policy) để không ghép nhầm bên này với bên kia.
+- **{{ObjectProvider<T>}}:** cửa sổ truy cập bean có thể lười (lazy), có thể kiểm tra có/không và unique; hữu ích khi phụ thuộc không bắt buộc hoặc muốn tránh khởi tạo sớm.
+- **{{@ConditionalOnProperty}} / {{@Profile}}:** điều kiện khai báo để chỉ tạo bean khi cấu hình/profile khớp; được đánh giá lúc khởi tạo cấu hình, không phải mỗi request.
+- **Circular dependency (phụ thuộc vòng):** A cần B để khởi tạo, B cần A; nếu cả hai là singleton, Spring mặc định (từ Boot 2.6) chặn và lỗi lúc khởi tạo thay vì tạo chậm.
+- **CGLIB proxy:** kỹ thuật tạo subclass lúc chạy để bọc bean (ví dụ cho {{@Configuration}} và AOP); vì vậy gọi method trong cùng class cấu hình có thể đi qua proxy và trả bean cùng, khác với class config "lite".
+
+### Cơ chế: List<T>, key nghiệp vụ và router
+
+~~~java
+public interface PaymentGateway {
+    String code();
+    ChargeResult charge(ChargeRequest request);
+}
+
+@Component
+class BankAGateway implements PaymentGateway {
+    public String code() { return "bank-a"; }
+    public ChargeResult charge(ChargeRequest request) { /* gọi cổng A */ return new ChargeResult(true, "ok"); }
+}
+
+@Component
+class BankBGateway implements PaymentGateway {
+    public String code() { return "bank-b"; }
+    public ChargeResult charge(ChargeRequest request) { /* gọi cổng B */ return new ChargeResult(true, "ok"); }
+}
+
+@Service
+class PaymentRouter {
+    private final Map<String, PaymentGateway> byCode;
+
+    PaymentRouter(List<PaymentGateway> gateways) {
+        this.byCode = gateways.stream()
+            .collect(Collectors.toUnmodifiableMap(PaymentGateway::code, Function.identity()));
+    }
+
+    PaymentGateway forCode(String code) {
+        PaymentGateway gateway = byCode.get(code);
+        if (gateway == null) throw new IllegalArgumentException("Chưa hỗ trợ cổng: " + code);
+        return gateway;
+    }
+}
+~~~
+
+Spring tiêm {{List<PaymentGateway>}} gồm mọi bean cùng kiểu; router dựng Map theo key nghiệp vụ {{code()}} (không phải tên bean). {{toUnmodifiableMap}} ném lỗi ngay khi có hai gateway cùng mã, nên lỗi lộ lúc khởi tạo thay vì lặng lẽ ghi đè. Thêm một cổng là thêm một class bean và đăng ký cấu hình; router không sửa. Nếu chọn theo cấu hình, đọc code từ {{@ConfigurationProperties}} rồi gọi {{forCode}}; nếu chọn theo request, truyền code từ đầu vào và validate rõ ràng. Cần quyết định ai validate input: router ném lỗi có kiểm soát, hoặc lớp trước validate danh sách mã hợp lệ.
+
+### FactoryBean khi tạo phức tạp
+
+~~~java
+public class BankAProxyFactory implements FactoryBean<PaymentGateway> {
+    private final Client client;
+    public BankAProxyFactory(Client client) { this.client = client; }
+
+    @Override public PaymentGateway getObject() { return new BankAGateway(client); }
+    @Override public Class<?> getObjectType() { return PaymentGateway.class; }
+    @Override public boolean isSingleton() { return true; }
+}
+~~~
+
+Container coi sản phẩm là {{PaymentGateway}} cho mục đích tiêm, nhưng bean có tên là FactoryBean (ví dụ {{bankAProxyFactory}}); muốn lấy chính FactoryBean thì dùng tên có tiền tố {{&}} ({{&bankAProxyFactory}}). {{getObjectType}} giúp container biết kiểu; {{isSingleton}} khai báo phạm vi. FactoryBean hữu ích khi tạo phức tạp, cần proxy/động, hoặc bản thân nhà máy cần là bean. Nhưng với phần lớn {{@Bean}}, method factory đơn giản hơn và dễ đọc; đừng dùng FactoryBean chỉ để "làm factory".
+
+### Abstract Factory cho giai đoạn sản phẩm
+
+~~~java
+interface CarrierFamily {
+    RateClient rateClient();
+    RateCalculator rateCalculator();
+    LabelPrinter labelPrinter();
+}
+
+class GhnFamily implements CarrierFamily {
+    public RateClient rateClient() { return new GhnRateClient(); }
+    public RateCalculator rateCalculator() { return new GhnRateCalculator(); }
+    public LabelPrinter labelPrinter() { return new GhnLabelPrinter(); }
+}
+~~~
+
+Mỗi {{CarrierFamily}} trả về bộ sản phẩm cùng một nhà vận chuyển, nên rate calculator không ghép với client của carrier khác. Thêm carrier = implementation mới của {{CarrierFamily}}; thêm một loại sản phẩm vào giai đoạn = đổi interface và mọi implementation, thường là thay đổi lớn hơn. Trong Spring, một {{@Configuration}} có thể dựng {{CarrierFamily}} từ bean riêng của provider, nhưng hãy tránh biến mỗi cấu hình thành một pattern chỉ để cho có; mục tiêu là tính nhất quán và khả năng thay thế.
+
+### Chọn bean trong Spring
+
+- {{List<T>}}: tất cả bean cùng kiểu, thứ tự không được bảo đảm có ý nghĩa nghiệp vụ; nếu cần thứ tự, dùng {{@Order}} hoặc sort rõ ràng.
+- {{Map<String, T>}}: tất cả bean cùng kiểu, key là **tên bean**, không phải key nghiệp vụ. Nếu API của bạn nhận mã nghiệp vụ, đừng giả định tên bean trùng mã; tự dựng Map theo {{code()}} như ví dụ trên, hoặc dùng {{@Qualifier}} với tên rõ ràng.
+- {{@Qualifier}}: chọn một bean cụ thể; {{@Primary}}: chọn mặc định khi nhiều bean; cả hai đều là quy tắc cấu hình, không thay thế logic chọn theo input.
+- {{ObjectProvider<T>}}: truy cập lười/tùy chọn, dùng khi phụ thuộc có thể thiếu hoặc muốn tránh khởi tạo sớm; {{getIfAvailable}}/{{getIfUnique}} giúp kiểm tra, nhưng đừng dùng để che lỗi cấu hình một cách vô hình.
+- Điều kiện: {{@ConditionalOnProperty}}/{{@Profile}}/{{@ConditionalOnClass}} đánh giá lúc cấu hình khởi động. Nếu chọn theo request/user, không dùng profile; dùng resolver/strategy sau khi có request.
+
+Một bẫy cấu hình: trong {{@Configuration}} đầy đủ (mặc định có proxy CGLIB), gọi method {{@Bean}} từ method khác trong cùng class thường đi qua proxy và trả bean đã quản lý; trong class config "lite" (chỉ {{@Component}} không {{@Configuration}}), gọi trực tiếp có thể tạo instance mới mỗi lần. Vì vậy hãy tiêm bean qua constructor/parameter thay vì gọi {{@Bean}} method thủ công; nếu cần dùng proxy AOP, hiểu rõ cơ chế trước.
+
+### Bẫy và rủi ro thực tế
+
+- **Nhiều bean cùng kiểu:** {{NoUniqueBeanDefinitionException}} khi tiêm {{T}} mà không {{@Qualifier}}/{{@Primary}}; hoặc {{List<T>}} nhận tất cả và logic chọn sai. Đặt quy tắc rõ: mặc định {{@Primary}}, chọn theo code qua router, hoặc nhận danh sách và validate.
+- **Tên bean trùng/đổi:** bean tên là định danh cấu hình; đổi tên có thể vỡ {{Map<String, T>}} hoặc {{@Qualifier}}. Nếu cần ổn định, dùng key nghiệp vụ riêng.
+- **Circular dependency:** Spring Boot 2.6+ mặc định chặn vòng phụ thuộc singleton; lỗi lúc khởi tạo. Cách đúng là tách trách nhiệm/điều chỉnh phụ thuộc, hoặc {{@Lazy}}/break cycle khi thực sự cần; đừng dùng {{@Lazy}} để che lỗi thiết kế hàng loạt.
+- **FactoryBean vs @Bean:** nhầm kiểu/tên, hoặc tưởng FactoryBean chính là sản phẩm; product và factory có tên khác nhau. Ghi rõ trong tài liệu và test kiểu tiêm.
+- **Điều kiện theo request:** dùng profile/conditional để chọn theo request là sai; điều kiện lúc khởi tạo không biết request. Dùng resolver/strategy, và kiểm tra cấu hình ở khởi động.
+- **Tạo bằng {{new}} trong factory:** nếu factory tự {{new}} sản phẩm, phụ thuộc hạ tầng không được tiêm; hãy tiêm dependencies vào factory/config hoặc dùng {{@Bean}} method nhận tham số.
+- **Singleton và trạng thái:** bean mặc định singleton; object tạo ra phải an toàn khi dùng đồng thời nếu giữ trạng thái. Nếu sản phẩm stateful, dùng scope phù hợp hoặc tạo theo yêu cầu, và hiểu chi phí.
+
+### Khi nào KHÔNG cần factory
+
+- Một sản phẩm, một implementation, không cấu hình/điều kiện: constructor/injection là đủ; thêm factory chỉ để {{new}}.
+- Việc tạo đơn giản và không có lựa chọn: {{new}} tại nơi dùng hoặc constructor tiêm là rõ ràng hơn.
+- Factory chỉ giấu một dòng {{new}} trong một chỗ: không giảm số chỗ phải sửa, tăng file/lớp.
+- Abstract Factory khi chỉ có một giai đoạn và không có kế hoạch thay thế: một factory/bean nhóm đủ dùng; tránh interface + nhiều implementation cho một trường hợp.
+
+### Ví dụ đời thực
+
+Một nền tảng thanh toán có 3 cổng (bank-a, bank-b, bank-c), khoảng 120.000 giao dịch/ngày. Ban đầu dùng {{Map<String, PaymentGateway>}} tên bean, nhưng một bean được đổi tên trong refactor và runtime không tìm thấy cổng, gây lỗi 500 trên một phần giao dịch. Xử lý: dùng {{code()}} nghiệp vụ để dựng Map và fail fast khi trùng; thêm kiểm tra khởi động rằng cấu hình mặc định tồn tại và không có mã trống; test cho trường hợp thiếu cổng và trùng mã. Kết quả: thêm cổng thứ tư từ 3 ngày xuống khoảng 4 giờ (một class + cấu hình + test), và lỗi cấu hình lộ lúc khởi động thay vì 500 trên production. Đo thêm: thời gian onboarding người mới thêm provider giảm vì quy tắc "một class + code + cấu hình" rõ.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Factory trong Spring có nhiều mức. {{@Bean}} là factory method do container gọi; {{FactoryBean}} là object nhà máy, cần khi tạo phức tạp hoặc cần proxy, và phải nhớ bean đó là FactoryBean còn sản phẩm là kiểu tiêm. Với nhiều implementation, tôi dùng {{List<T>}} hoặc tự dựng Map theo key nghiệp vụ; {{Map<String, T>}} mặc định key là tên bean nên không dùng trực tiếp nếu API dùng mã nghiệp vụ. {{@Qualifier}}/{{@Primary}} chọn bean, còn {{ObjectProvider}} cho truy cập lười/tùy chọn; profile/conditional chỉ cho cấu hình lúc khởi tạo, không chọn theo request. Abstract Factory dùng khi cần bộ sản phẩm khớp nhau, ví dụ client/calculator/printer cho cùng carrier; thêm carrier là implementation mới, thêm loại sản phẩm là sửa interface và mọi factory. Tôi không dùng factory khi chỉ một sản phẩm đơn giản và constructor là đủ; tôi cũng tránh circular dependency bằng cách tách trách nhiệm, không dùng {{@Lazy}} che lỗi."
+
+### Senior tip: Trong Spring, Map<String, T> là bản đồ theo tên bean, không theo key nghiệp vụ. Nếu public API nhận mã nghiệp vụ, hãy có một hàm key/router rõ ràng và fail fast khi trùng hoặc thiếu, thay vì phụ thuộc tên bean nội bộ.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nhầm Map<String, T> theo bean name với key nghiệp vụ, hoặc dùng tên bean cho mã công khai.
+- Không fail fast khi trùng key/thiếu bean, để lỗi lộ ra lúc chạy dưới dạng 500 khó trace.
+- Dùng profile/conditional để chọn theo request/user, trong khi điều kiện chỉ đánh giá lúc khởi tạo.
+- Dùng FactoryBean/@Bean lẫn lộn, hoặc factory tự new bỏ qua tiêm phụ thuộc.
+`,
+    follow: [
+      'Vì sao Map<String, T> trong Spring dùng tên bean làm key, và khi nào nên tự dựng Map theo key nghiệp vụ?',
+      'Abstract Factory khó thêm loại sản phẩm mới vì sao? So sánh với việc thêm một implementation factory mới.',
+      'Circular dependency trong singleton xử lý thế nào, và tại sao không nên dùng @Lazy như giải pháp mặc định?',
+    ],
+    tags: ['Factory', 'FactoryBean', 'Spring bean', 'Abstract Factory', 'dependency injection', 'configuration'],
+    refs: [
+      { type: 'article', title: 'Factory Method Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/factory-method' },
+      { type: 'article', title: 'Abstract Factory Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/abstract-factory' },
+      { type: 'doc', title: 'Spring Framework Reference: Beans', url: 'https://docs.spring.io/spring-framework/reference/' },
+    ],
+  },
+);
+
+(window.QUESTIONS = window.QUESTIONS || []).push(
+  {
+    id: 'patterns-017',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Builder trong Spring thực tế: WebClient/RestClient builder, builder tự viết cho đối tượng cấu hình phức tạp, validation ở build(), bất biến, bẫy Lombok/thread safety, và khi nào KHÔNG dùng Builder?',
+    a: `**Tóm tắt:** Builder tách việc dựng một đối tượng phức tạp (nhiều tham số, tùy chọn, mặc định, kiểm tra chéo) khỏi việc dùng đối tượng; API thường là chuỗi method đặt tên có thể gọi nhiều lần rồi build() tạo đối tượng cuối cùng bất biến. Trong Spring có builder sẵn ({{WebClient.builder()}}, {{RestClient.builder()}}, {{SpringApplicationBuilder}}, {{MockMvcBuilders}}) và cũng nên tự viết builder cho cấu hình/đối tượng nghiệp vụ khi cần đặt tên, mặc định, validation. Builder hợp khi nhiều tham số tùy chọn hoặc construction phức tạp; không hợp khi chỉ 2 tham số bắt buộc (constructor/record) hoặc dữ liệu thuần ít trường. Bẫy: builder mutable không thread-safe, build() phải validate, builder không phải entity JPA, và {{@ConfigurationProperties}} không tự gọi builder bạn viết.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Builder:** đối tượng hỗ trợ dựng đối tượng cuối cùng theo từng bước, thường có method đặt tên và một method {{build()}}. Ví dụ đời thường: đơn hàng có nhiều tuỳ chọn (giao nhanh, bảo hiểm, ghi chú); bạn chọn từng mục rồi mới "đóng đơn", thay vì điền một bảng 15 ô không rõ nào là gì.
+- **Fluent API (API trơn tru):** chuỗi method nối nhau đọc như câu, ví dụ {{builder.max(3).delay(200).build()}}; mỗi method trả về builder để gọi tiếp.
+- **build():** phương thức cuối cùng kiểm tra điều kiện hợp lệ và tạo đối tượng thật; đây là chỗ nên có validation đầy đủ, vì lúc này đã có toàn bộ giá trị.
+- **Immutable (bất biến):** đối tượng không sửa trường sau khi tạo; mọi field là final, không setter. Bất biến giúp an toàn khi chia sẻ giữa luồng và dễ hiểu.
+- **Defensive copy (bản sao phòng thủ):** khi đối tượng chứa collection/mutable field, sao chép khi vào và khi ra để người bên ngoài không sửa dữ liệu bên trong; nếu không, tính bất biến có thể bị vỡ.
+- **Lombok {{@Builder}}:** plugin/processor sinh code builder tự động; tiện nhưng cần hiểu constructor, default và validation mà nó sinh/không sinh.
+- **{{@ConfigurationProperties}}:** annotation gắn nhóm cấu hình vào class/record; Spring binder map giá trị cấu hình vào đối tượng, không mặc định gọi builder bạn tự viết.
+- **Constructor binding / record:** cách Spring bind cấu hình qua constructor hoặc record (thường single constructor), hữu ích cho dữ liệu bất biến; setter binding dùng setter. Cách nào phù hợp tùy phiên bản và cấu hình; cần kiểm tra tài liệu đúng phiên bản.
+- **Singleton / thread safety:** bean mặc định singleton (một instance dùng chung); builder thường mutable và không an toàn luồng nếu bị chia sẻ.
+
+### Cơ chế: builder sẵn trong Spring
+
+~~~java
+WebClient client = WebClient.builder()
+    .baseUrl("https://api.example.com")
+    .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
+    .build();
+~~~
+
+{{WebClient.Builder}} là builder mutable; các method cấu hình trả về builder để nối, {{build()}} tạo một {{WebClient}} bất biến để dùng. Cùng mô hình có {{RestClient.builder()}}, {{SpringApplicationBuilder}} cho khởi tạo ứng dụng, và {{MockMvcBuilders}} cho test MVC; chúng cho phép đặt nhiều tuỳ chọn có tên thay vì constructor dài. Đọc code builder: biết tuỳ chọn nào đang đặt, mặc định là gì, và khi nào {{build()}} được gọi; tránh builder dùng chung xuyên suốt ứng dụng nếu mục đích cấu hình khác nhau, vì builder có thể bị sửa giữa chừng.
+
+### Builder tự viết cho đối tượng cấu hình phức tạp
+
+~~~java
+record RetryPolicy(int maxAttempts, Duration initialDelay, double multiplier, Duration timeout) {
+    static Builder builder(int maxAttempts) {
+        return new Builder(maxAttempts);
+    }
+
+    static final class Builder {
+        private final int maxAttempts;
+        private Duration initialDelay = Duration.ofMillis(200);
+        private double multiplier = 2.0;
+        private Duration timeout = Duration.ofSeconds(2);
+
+        Builder(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        Builder initialDelay(Duration value) {
+            this.initialDelay = value;
+            return this;
+        }
+
+        Builder multiplier(double value) {
+            this.multiplier = value;
+            return this;
+        }
+
+        Builder timeout(Duration value) {
+            this.timeout = value;
+            return this;
+        }
+
+        RetryPolicy build() {
+            if (maxAttempts < 1) throw new IllegalArgumentException("maxAttempts phải >= 1");
+            if (multiplier < 1.0) throw new IllegalArgumentException("multiplier phải >= 1");
+            if (initialDelay.isNegative() || timeout.isNegative()) {
+                throw new IllegalArgumentException("thời gian không được âm");
+            }
+            return new RetryPolicy(maxAttempts, initialDelay, multiplier, timeout);
+        }
+    }
+}
+~~~
+
+Tham số bắt buộc {{maxAttempts}} nằm trong factory {{builder(int)}}; tham số tùy chọn có mặc định hợp lý. {{build()}} kiểm tra chéo và rỗng, rồi tạo record bất biến. Nếu một trường là collection, hãy copy khi vào builder/khi build (ví dụ {{List.copyOf}}) để object kết quả không bị thay đổi qua builder hoặc caller. Kiểm tra hợp lệ nên đặt ở {{build()}} (hoặc compact constructor của record) chứ không rải trong từng setter; setter chỉ gán, tránh logic nặng làm chuỗi builder khó đọc.
+
+Trong Spring, bạn thường bind cấu hình rồi mới dựng object:
+
+~~~java
+@Bean
+RetryPolicy retryPolicy(RetryProperties props) {
+    return RetryPolicy.builder(props.maxAttempts())
+        .initialDelay(props.initialDelay())
+        .multiplier(props.multiplier())
+        .timeout(props.timeout())
+        .build();
+}
+~~~
+
+{{@ConfigurationProperties}} / record binding nhận giá trị cấu hình; {{@Bean}} method ghép chúng thành {{RetryPolicy}} bằng builder. Spring không tự gọi builder bạn viết, nên nếu bạn muốn builder là điểm duy nhất dựng đối tượng, hãy dùng {{@Bean}} hoặc factory method rõ ràng.
+
+### Lombok và giới hạn
+
+{{@Builder}} sinh builder từ constructor (thường all-args) và có thể dùng {{@Builder.Default}} cho giá trị mặc định; nó không tự chạy validation business. Nếu cần logic ở bước build, dùng constructor/compact constructor hoặc custom builder; Lombok có các biến thể (ví dụ {{@Builder.CustomBuilder}} trong các phiên bản gần đây) nhưng cần kiểm tra phiên bản Lombok đang dùng và biên dịch thật. Với class nhiều constructor, {{@Builder}} có thể mơ hồ; hãy đặt rõ constructor/all-args và test biên dịch. Với record, compact constructor vẫn là chỗ validate; hỗ trợ Lombok trên record phụ thuộc phiên bản, nên đừng giả định mà không biên dịch. Với kế thừa, {{@SuperBuilder}} thường phù hợp hơn {{@Builder}}, nhưng làm phức tạp mô hình; chỉ dùng khi thật cần.
+
+### Bẫy và rủi ro thực tế
+
+- **Builder mutable, không thread-safe:** builder thường là object thay đổi; đừng lưu trong bean singleton/static và dùng chung cho nhiều luồng. Tạo builder mới cho mỗi đối tượng; nếu builder được build ra object immutable, các object đã build không bị ảnh hưởng, nhưng builder vẫn giữ giá trị cuối.
+- **Thiếu tham số bắt buộc:** nếu mọi trường đều qua method optional, quên một trường bắt buộc có thể vô tình dùng mặc định hoặc chỉ lỗi lúc build. Đưa bắt buộc vào factory/constructor của builder, hoặc validate rõ trong build với thông báo tốt.
+- **Validation rải rác:** setter kiểm tra chéo thì chuỗi builder có thể chưa đủ dữ liệu; build() là nơi tổng hợp. Nhưng validation đơn giản ở setter cũng chấp nhận được nếu nó chỉ kiểm giá trị đơn; chọn một nơi rõ ràng.
+- **Collection/mutable field:** builder giữ collection và object kết quả dùng chung có thể bị sửa; copy defensively, hoặc chỉ nhận immutable collection. Cũng cẩn thận với array (copy) và bản thân builder.
+- **JPA entity:** entity thường cần constructor no-arg, có setter/mutate và bị proxy/serialization; builder không phù hợp cho entity. Dùng builder cho DTO/value object/cấu hình, không dùng để thay vòng đời entity.
+- **{{@ConfigurationProperties}} không dùng builder bạn viết:** binder map vào constructor/record/setter; nếu cần builder, hãy dựng trong {{@Bean}} từ properties đã bind, đừng kỳ vọng binder gọi builder.
+- **Builder thay logic nghiệp vụ:** builder là construction, không chứa quy tắc nghiệp vụ nặng; nếu builder phình to vì nhiều rule, tách validation/domain service. Builder cũng không thay thế DI cho phụ thuộc hạ tầng; hãy tiêm dependencies vào bean/config.
+- **Over-engineering:** builder cho 2 tham số bắt buộc hoặc dữ liệu ít trường thêm class/lớp lồng mà không giảm độ phức tạp; constructor/record thường rõ hơn.
+
+### Khi nào KHÔNG dùng Builder
+
+- 2–3 tham số đều bắt buộc và không tùy chọn: constructor (hoặc record) đủ, đọc là hiểu.
+- Dữ liệu thuần, tất cả trường bắt buộc, ít trường: record là lựa chọn gọn; builder thêm lớp.
+- Construction đơn giản, không mặc định/kiểm tra chéo: constructor hoặc static factory.
+- Chỉ một tuỳ chọn duy nhất: builder là quá tay; constructor/overload hoặc record với default nếu ngôn ngữ hỗ trợ.
+- Builder dùng để thêm tính năng nghiệp vụ/state: dùng service/domain object; builder chỉ dựng, không quyết định nghiệp vụ.
+
+### Ví dụ đời thực
+
+Một dịch vụ có 8 client HTTP dùng chung chính sách retry/timeout. Ban đầu cấu hình từng client bằng constructor dài, người mới phải mở class để biết tham số nào là mặc định; một lần cấu hình sai {{multiplier}} nhỏ hơn 1 làm delay tăng vô hạn trên staging. Xử lý: dùng {{RetryPolicy}} với builder (bắt buộc {{maxAttempts}}, mặc định delay/multiplier/timeout), validate trong build, và bind cấu hình qua {{@ConfigurationProperties}}; thêm test cho giá trị hợp lệ và lỗi (multiplier < 1, delay âm). Kết quả: 8 client dùng chung một kiểu cấu hình rõ ràng, lỗi cấu hình bị chặn lúc khởi động/staging thay vì treo production, thời gian đọc một chỗ cấu hình giảm từ mở nhiều constructor xuống đọc chuỗi builder. Đo thêm: số lần sửa mặc định không phải sửa call site giảm, và test validation chạy nhanh.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Builder tách dựng đối tượng phức tạp khỏi việc dùng: chuỗi method đặt tên, mặc định, rồi build() kiểm tra và tạo đối tượng bất biến. Spring có builder sẵn như WebClient.builder/RestClient.builder; tôi tự viết builder cho cấu hình nhiều tuỳ chọn, ví dụ RetryPolicy với maxAttempts bắt buộc và delay/multiplier/timeout có mặc định, validate ở build(). Tôi dùng builder khi nhiều tham số tùy chọn hoặc construction phức tạp; với 2 tham số bắt buộc hoặc dữ liệu thuần ít trường, constructor/record thường gọn hơn. Bẫy tôi chú ý: builder mutable không thread-safe nên không chia sẻ trong singleton; collection cần defensive copy; builder không phù hợp entity JPA; và @ConfigurationProperties không tự gọi builder, nên ghép trong @Bean. Với Lombok, tôi kiểm tra constructor/default/version và vẫn để validation ở nơi rõ ràng."
+
+### Senior tip: Builder là công cụ dựng, không phải nơi viết logic nghiệp vụ; validation nên tập trung ở build() (hoặc compact constructor), sản phẩm bất biến, và collection được copy. Nếu builder có nhiều hơn vài tham số đều bắt buộc, hãy hỏi lại: constructor/record có thể gọn hơn không?
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Dùng builder cho 2 tham số bắt buộc, thêm class lồng và build mà không giảm độ phức tạp.
+- Quên validate trong build, để tham số sai lỗi lúc chạy sâu hoặc mặc định vô tình.
+- Cho builder singleton/mutable dùng chung giữa luồng, gây lỗi race.
+- Kỳ vọng @ConfigurationProperties tự gọi builder, hoặc dùng builder cho entity JPA.
+`,
+    follow: [
+      'Builder và record khác nhau ở đâu khi cả hai đều bất biến? Khi nào dùng cái nào?',
+      'Với Lombok @Builder, bạn đặt validation ở đâu và làm sao đảm bảo không ai bỏ qua?',
+      'WebClient.Builder dùng chung có nguy hiểm không? Bạn kiểm soát đời sống builder/client thế nào?',
+    ],
+    tags: ['Builder', 'builder pattern', 'Spring', 'WebClient', 'immutable', 'validation', 'Lombok'],
+    refs: [
+      { type: 'article', title: 'Builder Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/builder' },
+      { type: 'doc', title: 'Records (The Java Tutorials, Oracle)', url: 'https://docs.oracle.com/javase/tutorial/java/data/records.html' },
+      { type: 'doc', title: 'Spring Framework Reference', url: 'https://docs.spring.io/spring-framework/reference/' },
+    ],
+  },
+  {
+    id: 'patterns-018',
+    topic: 'patterns',
+    level: 'lead',
+    q: 'Khi nào KHÔNG nên dùng design pattern? Bạn trả lời thế nào khi phỏng vấn viên hỏi "dùng pattern nào cho bài toán này", và cách nào đo pattern có đáng giá?',
+    a: `**Tóm tắt:** Pattern là tên gọi của một giải pháp đã trừu tượng hóa cho một bài toán lặp lại, không phải mục tiêu hoặc điểm cộng. Không dùng khi chưa có bài toán cụ thể, khi chỉ một hiện thực/không có kế hoạch thay đổi, khi tập loại đóng kín và thêm loại cần deploy lại, khi logic ngắn ổn định, hoặc khi chi phí đọc/giữ/test vượt lợi ích. Cách trả lời phỏng vấn tốt: nêu vấn đề và ai thay đổi, chỉ ra đau cụ thể, đề xuất đơn giản nhất trước, rồi chỉ khi pattern giải quyết được đau nêu tên và chi phí; luôn nói điều gì khiến bạn không dùng và cách đo/rà soát.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Design pattern:** giải pháp điển hình cho một lớp bài toán lặp lại, được mô tả bằng tên, cấu trúc và vai trò (ví dụ Strategy, Observer). Nó là công cụ truyền đạt, không phải quy tắc bắt buộc.
+- **Problem / recurring:** bài toán lặp lại có điều kiện và biến thể rõ ràng; nếu chỉ xảy ra một lần, pattern thường không mua gì.
+- **Abstraction (trừu tượng hóa):** lớp vỏ che chi tiết, cho phép thay thế/đọc dễ hơn; abstraction tốt khi che được phức tạp thật, xấu khi thêm lớp cho thứ đã đơn giản (abstraction nông làm tăng phức tạp).
+- **Indirection (đường gián tiếp):** thêm một lớp/lời gọi giữa người gọi và việc thực hiện; đôi khi cần (thay thế, test, chọn theo cấu hình), đôi khi chỉ làm code xa hơn.
+- **Cost of change (chi phí thay đổi):** số file/chỗ sửa, số test phải chạy, rủi ro regression khi thêm/sửa một thứ. Đây là thước đo thực dụng hơn "số pattern".
+- **Cognitive complexity (độ phức tạp nhận thức):** mức trí nhớ làm việc người đọc cần; thêm lớp/lệnh gọi có thể tăng nó dù số dòng ít.
+- **YAGNI / Rule of Three:** nguyên tắc không xây cho tương lai chưa chắc; tách abstraction khi đã thấy lặp thật (thường lần thứ ba). Ở đây tôi dùng nó để quyết định từng lần.
+- **Anti-pattern:** giải pháp trông hợp lý nhưng thường gây hại (ví dụ dùng pattern để tránh quyết định, singleton như global state). Anti-pattern không phải bằng chứng pattern xấu; đó là dùng sai.
+
+### Cây quyết định: có nên thêm pattern?
+
+~~~flow
+title: Có nên dùng pattern hay không
+dir: TB
+start[Có bài toán và biến thể thật?]
+one[Chỉ một hiện thực?]
+closed[Tập đóng kín, biết hết?]
+short[Logic ngắn, ổn định?]
+pattern[Pattern có biến thể và chi phí?]
+simple[Viết thẳng: constructor/switch/enum]
+start -> one
+one -> simple: Có
+one -> closed: Không
+closed -> simple: Có
+closed -> pattern: Không, thêm thường xuyên
+one -> short: Không
+short -> simple: Có
+short -> pattern: Không, đã đau thật
+pattern -> start: Ghi lại lý do, chi phí, điều kiện rút
+~~~
+
+Đọc cây này theo thứ tự: câu hỏi đầu tiên là "biến thể thật là gì và ai thay đổi?". Nếu chỉ một hiện thực và không có kế hoạch, pattern thường chỉ thêm đường gián tiếp. Nếu tập loại đóng kín và thêm loại cần deploy lại, enum/switch có thể là câu trả lời tốt hơn; Strategy chỉ thắng khi thêm/sửa là việc thường xuyên và cần test độc lập. Nếu logic ngắn/ổn định, viết thẳng. Pattern chỉ được đưa ra khi có biến thể cụ thể và bạn nêu được chi phí + điều kiện rút.
+
+### Ví dụ dùng sai (và cách sửa)
+
+- **Decorator để làm DI/mocking:** nếu mục tiêu là tiêm phụ thuộc hoặc thay thế trong test, dùng DI/test double; decorator bọc hành vi, không phải cơ chế tiêm.
+- **Observer cho một lần gọi đồng bộ, một listener:** gọi trực tiếp method; Observer thêm danh sách/đăng ký/hoạt động không cần.
+- **Template Method cho thuật toán đổi theo lựa chọn người dùng/cấu hình lúc chạy:** dùng Strategy (composition, đổi được) hoặc chọn cụ thể; template gắn biến thể với lớp.
+- **Factory cho một sản phẩm, một implementation, không cấu hình:** constructor/injection; factory chỉ để {{new}} là đường gián tiếp.
+- **Builder cho 2 tham số bắt buộc:** constructor/record; builder shine với nhiều tuỳ chọn/mặc định/validation.
+- **Strategy cho 2–3 giá trị đóng kín, ít đổi:** enum/switch (xem patterns-004); Strategy khi thêm loại thường xuyên/phức tạp/cần tiêm dependency.
+- **Adapter khi có thể sửa API thật:** sửa biên giới/nhà cung cấp; adapter hợp khi tích hợp legacy/ngoài không sửa được.
+- **Facade chỉ pass-through:** bỏ lớp rỗng; facade khi gom nhiều phụ thuộc/đơn giản hóa API cho người dùng.
+- **Abstract Factory khi chỉ một giai đoạn:** một factory/bean nhóm đủ; interface + nhiều implementation chưa có nhu cầu.
+- **Singleton như global state:** dùng DI/scope phù hợp; singleton là phạm vi lớp, không phải lời khuyên về dữ liệu toàn cục.
+- **Kế thừa để tái sử dụng code:** composition/helper (xem patterns-007); kế thừa khi quan hệ là-một đúng và ổn định.
+
+Đây không phải danh sách pattern xấu; đó là danh sách mục đích dùng sai. Cùng một pattern có thể đúng trong một ngữ cảnh và thừa trong ngữ cảnh khác.
+
+### Cách trả lời phỏng vấn: bài toán trước, pattern sau
+
+Khi được hỏi "Bạn sẽ dùng pattern nào cho X?", đừng mở bằng tên pattern. Dùng năm bước:
+
+1. **Nêu bài toán và biến thể:** hiện có gì, ai/sẽ ai thêm hoặc sửa, tần suất, hệ quả nếu sai. Ví dụ "hiện 1 cổng thanh toán; dự kiến 2-3 cổng, chọn theo cấu hình; cần test độc lập từng cổng".
+2. **Chỉ ra đau cụ thể:** nếu viết if/else, thêm cổng phải sửa mấy chỗ, test mấy case, rủi ro regression; nếu không đau, nói không cần abstraction.
+3. **Đề xuất đơn giản nhất trước:** class cụ thể/constructor/switch/enum; chỉ thêm interface/factory khi bước 1-2 tạo ra nhu cầu đo được.
+4. **Nêu pattern và chi phí:** pattern nào, biến thể nào, thêm lớp/file/test nào, điều kiện rút. Ví dụ "tách interface PaymentGateway + bean, router theo code; thêm cổng là một class + cấu hình; nếu chỉ 2-3 đóng kín và ít đổi, tôi có thể dùng enum/switch".
+5. **Nêu cách đo/rà soát:** thời gian thêm provider, số test, lỗi production, onboarding; ADR/ghi chú lý do và điều kiện xem xét lại.
+
+Ví dụ trả lời ngắn: "Tôi không mở bằng pattern. Hiện một cổng, logic một chỗ, test được, nên tôi viết trực tiếp. Khi có thứ hai cổng và logic khác biệt đủ lớn, tôi tách interface và cho Spring tiêm hai bean, chọn theo cấu hình; nếu chỉ hai phương án đóng kín và ít đổi, enum/switch có thể đủ. Strategy/interface đáng khi thêm/sửa cổng là việc thường xuyên và cần test độc lập; chi phí là thêm lớp/file và điều kiện rút nếu không dùng."
+
+### Đo pattern có đáng giá
+
+- **Số file/chỗ sửa cho một thay đổi điển hình:** thêm một loại mới phải sửa bao nhiêu file/test? Nếu pattern không giảm, nó có thể chỉ tái cấu trúc.
+- **Số test phải chạy/thời gian test:** abstraction có thể làm test nặng hơn nếu nhiều mock/lớp gián tiếp; test đơn vị của strategy nên nhanh.
+- **Thời gian onboarding:** người mới mới đọc luồng/pattern mất bao lâu; abstraction chỉ tác giả hiểu là dấu hiệu xấu.
+- **Tần suất và chiều biến đổi:** biến thể thật thêm/sửa bao nhiêu lần/năm; nếu không có, Rule of Three/YAGNI.
+- **Lỗi production/regression:** pattern có che lỗi hay tạo lỗi mới (thứ tự, null, trạng thái); đo incident.
+- **Đọc/debug:** số lớp/lời gọi khi lỗi; stack trace dài có thực sự giúp?
+
+Dùng số đo như điểm bàn luận, không phải KPI cá nhân. ADR (biên bản quyết định kiến trúc) một trang: bối cảnh, quyết định, hệ quả, phương án đã loại, điều kiện xem xét lại; với pattern cho cả hệ thống, yêu cầu ADR và review có câu hỏi "nếu bỏ abstraction này, test nào đỏ/file nào phải sửa thêm?".
+
+### Vai trò lead: quy ước, không phải ép pattern
+
+- Đặt quy ước ngắn trong hướng dẫn code: mặc định viết thẳng; pattern khi có trục biến đổi thật và ít nhất một trường hợp thứ hai (Rule of Three) hoặc yêu cầu nghiệp vụ rõ; ADR cho quyết định xuyên module.
+- Review hỏi bài toán/chi phí, không hỏi "có pattern chưa"; comment chặn chỉ khi lỗi/rủi ro thật, không khi thiếu pattern.
+- Đo onboarding và chi phí thay đổi; nếu số file cho một tính năng CRUD tăng vô hạn hoặc team không ai giải thích luồng, đó là tín hiệu rà soát/refactor, không phải bằng chứng phải thêm pattern.
+- Chấp nhận cực đoan ngược lại: thiếu abstraction cũng gây hại khi lặp thật và sửa nhiều chỗ; mục tiêu là cân bằng, không "pattern cho đủ" hay "không pattern cho đủ".
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Đưa danh sách pattern như câu trả lời, không nêu bài toán/biến thể/chi phí.
+- Dùng pattern để tránh một quyết định khó hoặc "phòng cho mọi tương lai" (YAGNI bị bỏ).
+- Coi mọi if/else là lỗi; 2–3 nhánh đóng kín, ít đổi, không cần Strategy.
+- Không nói điều kiện rút/ADR hoặc không đo chi phí, nên pattern trở thành sở thích thay vì quyết định.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không dùng pattern làm đích. Pattern chỉ đáng khi có bài toán lặp lại, biến thể thật, và chi phí đọc/giữ/test thấp hơn chi phí thay đổi. Nếu chưa có bài toán hoặc chỉ một hiện thực, tôi viết thẳng. Nếu tập loại đóng kín và thêm loại cần deploy lại, enum/switch thường đủ; Strategy chỉ thắng khi thêm/sửa thường xuyên và cần test độc lập. Khi được hỏi 'dùng pattern nào', tôi nêu vấn đề, ai thay đổi, đau cụ thể, đề xuất đơn giản nhất, rồi mới nêu pattern và chi phí; tôi cũng nói điều kiện rút và cách đo (số file/test, onboarding, lỗi production). Tôi từng thấy thêm interface cho một implementation duy nhất làm code xa hơn; tôi bỏ nó khi không còn biến thể. Ngược lại, lặp thật ba lần hoặc thêm provider thường xuyên thì abstraction trả giá."
+
+### Senior tip: Khi được hỏi "dùng pattern nào", trả lời bài toán trước, pattern sau, và nói rõ điều gì khiến bạn không dùng. Câu trả lời có điều kiện rút và chỉ số đo đáng tin hơn một danh sách pattern thuộc lòng.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Đưa danh sách pattern như câu trả lời, không nêu bài toán/biến thể/chi phí.
+- Dùng pattern để tránh quyết định khó hoặc "phòng cho mọi tương lai" (YAGNI bị bỏ).
+- Coi mọi if/else là lỗi; 2–3 nhánh đóng kín, ít đổi, không cần Strategy.
+- Không nói điều kiện rút/ADR hoặc không đo chi phí, nên pattern trở thành sở thích thay vì quyết định.
+`,
+    follow: [
+      'Bạn xử lý thế nào khi một senior kiên quyết thêm pattern "cho đúng chuẩn" dù chưa có yêu cầu thật?',
+      'ADR cho pattern nên dài bao nhiêu, và ai phê duyệt? Khi nào nên rà lại/ bỏ?',
+      'Làm sao phân biệt "thiếu abstraction" và "over-engineering" bằng số đo, không phải cảm tính?',
+    ],
+    tags: ['over-engineering', 'design pattern', 'YAGNI', 'decision', 'ADR', 'lead'],
+    refs: [
+      { type: 'article', title: 'Design Patterns Catalog (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns' },
+      { type: 'article', title: 'Yagni (Martin Fowler)', url: 'https://www.martinfowler.com/bliki/Yagni.html' },
+      { type: 'article', title: 'TechnicalDebt (Martin Fowler)', url: 'https://martinfowler.com/bliki/TechnicalDebt.html' },
+    ],
+  },
+);
+
+(window.QUESTIONS = window.QUESTIONS || []).push(
+  {
+    id: 'patterns-019',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Abstract Factory, Factory Method và Builder khác nhau thế nào? Khi nào chọn mỗi mẫu, thêm biến thể/new sản phẩm khó ở đâu, và cho ví dụ trong cùng một hệ thống (ví dụ carrier/payment/export)?',
+    a: `**Tóm tắt:** Factory Method tạo một sản phẩm, lớp con/delegate quyết định lớp cụ thể; Abstract Factory tạo một giai đoạn (family) nhiều sản phẩm liên quan phải khớp nhau, mỗi implementation factory là một bộ; Builder tách dựng một đối tượng phức tạp (nhiều bước/tham số tùy chọn, validation/mặc định) khỏi việc dùng đối tượng. Chọn theo "bao nhiêu sản phẩm, bao nhiêu lựa chọn, ai dựng": một sản phẩm -> Factory Method; nhiều sản phẩm phải khớp -> Abstract Factory; một đối tượng nhiều lựa chọn/tùy chọn -> Builder. Thêm biến thể: Factory Method thêm subclass; Abstract Factory thêm factory mới cho giai đoạn nhưng thêm loại sản phẩm là sửa interface và mọi factory; Builder thêm tham số tùy chọn thường dễ, đổi cấu trúc đối tượng có thể ảnh hưởng build/validation. Đừng dùng pattern chỉ để "có pattern"; Spring @Bean/config/builder sẵn thường đủ.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Factory Method:** method tạo sản phẩm, lớp con/delegate quyết định lớp cụ thể. Mục tiêu là tách "tạo cái gì" khỏi "dùng nó"; thường một sản phẩm, nhiều biến thể.
+- **Abstract Factory:** interface có nhiều method tạo một giai đoạn các sản phẩm liên quan; mỗi implementation factory là một bộ sản phẩm khớp nhau. Mục tiêu là nhất quán giữa các sản phẩm, không chỉ tạo một cái.
+- **Builder:** đối tượng dựng một đối tượng phức tạp theo bước/tuỳ chọn, có {{build()}} kiểm tra và tạo kết quả. Mục tiêu là construction dễ đọc/kiểm soát, không phải tạo một giai đoạn sản phẩm.
+- **Product:** đối tượng được tạo, ví dụ reader, button, request. **ConcreteCreator/ConcreteFactory:** lớp/implementation quyết định hoặc tạo product cụ thể. **Director:** lớp điều phối các bước dựng (Builder có thể không cần director riêng trong Java fluent).
+- **Product family / giai đoạn:** tập sản phẩm phải dùng chung, ví dụ client/calculator/printer cho cùng carrier, hoặc button/checkbox cho cùng theme.
+- **Class explosion (phình lớp):** nhiều subclass/implementation cho mỗi biến thể, khiến code dài và khó đi theo; là rủi ro của Factory Method/Abstract Factory khi biến thể nhiều.
+- **Interface bloat:** interface Abstract Factory lớn vì phải có method cho mọi loại sản phẩm; thêm loại sản phẩm mới là sửa interface và mọi factory.
+- **Immutable/validation:** sản phẩm/đối tượng dựng nên bất biến và kiểm tra tại build; Builder thường là nơi tập trung validation.
+
+### Factory Method: một sản phẩm, lớp con quyết định
+
+~~~java
+interface DocumentReader {
+    String read();
+}
+
+abstract class Document {
+    abstract DocumentReader createReader();
+
+    String parse() {
+        return createReader().read();
+    }
+}
+
+class PdfDocument extends Document {
+    @Override
+    DocumentReader createReader() {
+        return new PdfReader();
+    }
+}
+~~~
+
+Client gọi {{Document.parse()}}; lớp con quyết định reader. Đây là một sản phẩm (reader) với biến thể theo loại document. Cơ chế là kế thừa/override; nếu không cần nhiều subclass, có thể dùng factory function/interface hoặc một factory đơn giản — nhãn pattern phụ thuộc cấu trúc, không bắt buộc phải có abstract class. Rủi ro: mỗi biến thể thường một subclass/class; nếu biến thể rất nhiều, class explosion và client phụ thuộc cây kế thừa.
+
+### Abstract Factory: một giai đoạn sản phẩm khớp nhau
+
+~~~java
+interface UiFactory {
+    Button createButton();
+    Checkbox createCheckbox();
+}
+
+class MacFactory implements UiFactory {
+    public Button createButton() { return new MacButton(); }
+    public Checkbox createCheckbox() { return new MacCheckbox(); }
+}
+
+class WindowsFactory implements UiFactory {
+    public Button createButton() { return new WindowsButton(); }
+    public Checkbox createCheckbox() { return new WindowsCheckbox(); }
+}
+~~~
+
+Client nhận một {{UiFactory}} và tạo cặp button/checkbox cùng theme; không ghép button Mac với checkbox Windows. Thêm theme = implementation factory mới; thêm một loại sản phẩm vào giao diện = đổi {{UiFactory}} và mọi factory, thường là thay đổi lớn. Trong Spring, một nhóm {{@Bean}} có thể dựng một giai đoạn, nhưng nếu chỉ có một giai đoạn/implementation, factory này có thể thừa; hãy hỏi "cần nhất quán giữa nhiều sản phẩm không?" trước khi gọi là Abstract Factory.
+
+### Builder: một đối tượng phức tạp, nhiều tuỳ chọn
+
+~~~java
+class ExportRequest {
+    private final String format;
+    private final boolean includeHeader;
+    private final int pageSize;
+
+    private ExportRequest(Builder b) {
+        this.format = b.format;
+        this.includeHeader = b.includeHeader;
+        this.pageSize = b.pageSize;
+    }
+
+    static Builder builder(String format) {
+        return new Builder(format);
+    }
+
+    static final class Builder {
+        private final String format;
+        private boolean includeHeader = true;
+        private int pageSize = 50;
+
+        Builder(String format) {
+            this.format = format;
+        }
+
+        Builder includeHeader(boolean value) {
+            this.includeHeader = value;
+            return this;
+        }
+
+        Builder pageSize(int value) {
+            this.pageSize = value;
+            return this;
+        }
+
+        ExportRequest build() {
+            if (pageSize < 1 || pageSize > 1000) {
+                throw new IllegalArgumentException("pageSize phải trong 1..1000");
+            }
+            return new ExportRequest(this);
+        }
+    }
+}
+~~~
+
+{{ExportRequest}} là một đối tượng với format bắt buộc và các tuỳ chọn có mặc định; builder cho gọi tên, build validate. Không có director riêng; nếu construction phức tạp/được tái sử dụng nhiều bước, có thể thêm director, nhưng fluent builder thường đủ. Rủi ro: builder mutable không thread-safe, phải validate ở build, và không dùng cho entity JPA (xem patterns-017).
+
+### So sánh để chọn
+
+| Tiêu chí | Factory Method | Abstract Factory | Builder |
+|---|---|---|---|
+| Mục tiêu | Tạo một sản phẩm; lớp con chọn lớp | Tạo một giai đoạn sản phẩm khớp nhau | Dựng một đối tượng phức tạp |
+| Sản phẩm | Một loại, nhiều biến thể | Nhiều loại liên quan | Một đối tượng, nhiều tuỳ chọn |
+| Cơ chế | Kế thừa/override factory method | Interface factory + nhiều method, composition | Bước fluent + build() |
+| Thêm biến thể | Thêm creator/subclass (mỗi biến thể một lớp) | Thêm factory cho giai đoạn mới (thường dễ); thêm loại sản phẩm khó (sửa interface + mọi factory) | Thêm tham số/tuỳ chọn thường dễ; đổi cấu trúc đối tượng có thể ảnh hưởng build/validation |
+| Khi nào | Một sản phẩm, biến thể theo loại | Cần nhất quán giữa nhiều sản phẩm | Nhiều tham số tùy chọn/mặc định/kiểm tra chéo |
+| Rủi ro | Class explosion, trói kế thừa | Interface bloat, khó thêm loại sản phẩm | Builder phình, không thread-safe, dễ dùng sai cho entity |
+
+### Ví dụ trong cùng một hệ thống
+
+Hệ thống xuất báo cáo và tích hợp vận chuyển có ba nhu cầu khác nhau:
+
+- **Factory Method:** mỗi loại document (PDF/Excel/CSV) có reader riêng; {{Document.createReader()}} chọn reader theo loại. Một sản phẩm, nhiều biến thể.
+- **Abstract Factory:** mỗi carrier (ví dụ GHN/GHTK) cần bộ {{RateClient}}, {{RateCalculator}}, {{LabelPrinter}} khớp nhau; {{CarrierFamily}} tạo cả bộ. Nhiều sản phẩm, phải nhất quán.
+- **Builder:** {{ExportRequest}} cho báo cáo có format, header, pageSize, khoảng thời gian; một đối tượng phức tạp với tuỳ chọn/mặc định.
+
+Ba nhu cầu này không thay thế nhau: reader là "tạo một sản phẩm theo loại", carrier là "tạo bộ sản phẩm khớp", export request là "dựng một đối tượng nhiều tuỳ chọn". Nếu chỉ có một carrier hoặc một loại document, factory/abstract factory có thể thừa; nếu export request chỉ hai trường, constructor/record đủ.
+
+### Bẫy và rủi ro thực tế
+
+- **Class explosion:** Factory Method/Abstract Factory với nhiều biến thể tạo nhiều lớp; nếu biến thể là dữ liệu/cấu hình, dùng map/strategy/parametric thay vì subclass cho mọi tổ hợp.
+- **Abstract Factory interface bloat:** mỗi loại sản phẩm mới làm interface và mọi implementation phình; nếu sản phẩm không luôn dùng chung, tách interface nhỏ hơn hoặc dùng factory riêng.
+- **Builder sai chỗ:** builder cho 2 tham số bắt buộc hoặc data ít trường thêm lớp; builder không phải nơi viết logic nghiệp vụ; builder không thread-safe/đừng lưu singleton; JPA entity cần vòng đời khác.
+- **Nhầm nhãn:** một nhóm {{@Bean}} trong Spring có thể chỉ là factory, không cần gọi GoF Abstract Factory; JdbcTemplate là "template class" không hẳn Template Method; WebClient builder là builder nhưng không cần suy ra pattern từ tên. Hãy mô tả cơ chế và mục đích.
+- **Thêm biến thể không đo được:** nếu không có biến thể thật/kế hoạch, abstraction chỉ thêm chi phí; dùng constructor/record/switch nếu phù hợp.
+
+### Khi nào KHÔNG dùng mỗi mẫu
+
+- Factory Method: chỉ một implementation/loại, hoặc biến thể là dữ liệu đơn giản; constructor/factory function đủ.
+- Abstract Factory: chỉ một giai đoạn/implementation, hoặc sản phẩm không cần nhất quán; một factory/bean nhóm đủ.
+- Builder: 2–3 tham số bắt buộc, data thuần ít trường, construction đơn giản; constructor/record.
+- Cả ba: framework/ngôn ngữ đã cung cấp mechanism (Spring bean, builder sẵn, record) và pattern không thêm giá trị; dùng mechanism đó.
+
+### Ví dụ đời thực
+
+Một hệ thống có 6 loại document, 4 carrier, và nhiều cấu hình export. Trước đây mỗi carrier là một service tự lập client/calculator/printer, dễ ghép nhầm; mỗi document có logic tạo reader lặp; export request dùng constructor 7 tham số, chỗ gọi khó đọc và thiếu validation. Xử lý: tách {{CarrierFamily}} cho bộ sản phẩm khớp, {{Document.createReader()}} cho reader theo loại, và {{ExportRequest}} builder cho export; thêm test cho bộ carrier (client/calculator/printer cùng provider) và builder (pageSize ngoài 1..1000). Kết quả: thêm carrier thứ năm từ 3 ngày xuống khoảng 4 giờ (một family + cấu hình + test), thêm document loại mới chỉ thêm creator/reader, và cấu hình export sai bị chặn lúc build/lúc chạy đầu. Đo thêm: số chỗ phải sửa khi thêm biến thể giảm, và không còn lỗi ghép nhầm component giữa các carrier.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Factory Method tạo một sản phẩm, lớp con/concreate creator chọn lớp; Abstract Factory tạo một giai đoạn nhiều sản phẩm phải khớp, ví dụ client/calculator/printer cho cùng carrier; Builder dựng một đối tượng phức tạp với tuỳ chọn/mặc định và validation ở build(). Tôi chọn theo số sản phẩm và biến thể: một sản phẩm -> Factory Method; nhiều sản phẩm phải nhất quán -> Abstract Factory; một đối tượng nhiều lựa chọn -> Builder. Thêm biến thể: Factory Method thêm subclass, Abstract Factory thêm factory mới cho giai đoạn nhưng thêm loại sản phẩm là sửa interface và mọi factory, Builder thêm tuỳ chọn thường dễ. Nếu chỉ một implementation, không cần nhất quán, hoặc ít tuỳ chọn, tôi dùng constructor/record/switch; pattern không phải mục tiêu."
+
+### Senior tip: Chọn theo biến thể, không theo tên pattern: một sản phẩm -> Factory Method; giai đoạn khớp -> Abstract Factory; một đối tượng nhiều tùy chọn -> Builder. Nếu không có biến thể thật, constructor/record/switch thường gọn hơn; hãy viết lý do và điều kiện rút trong ADR/ghi chú.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nhầm Abstract Factory với Factory Method: Abstract Factory là nhiều sản phẩm/family, không phải một sản phẩm.
+- Dùng Abstract Factory cho một giai đoạn/implementation, hoặc thêm loại sản phẩm mà không thấy interface phình.
+- Dùng Builder cho 2 tham số bắt buộc hoặc data ít trường, thêm class/lớp lồng không giảm độ phức tạp.
+- Chỉ nêu định nghĩa, không nói thêm biến thể khó ở đâu và khi nào KHÔNG dùng.
+`,
+    follow: [
+      'Factory Method và Abstract Factory khác nhau ở mức "một sản phẩm" hay "một giai đoạn"? Cho ví dụ dễ nhầm.',
+      'Khi thêm một loại sản phẩm mới vào Abstract Factory, vì sao thường phải sửa nhiều factory? Khi nào chấp nhận?',
+      'Builder có thể thay Abstract Factory/Factory Method trong trường hợp nào? Vì sao không phải lúc nào?',
+    ],
+    tags: ['Abstract Factory', 'Factory Method', 'Builder', 'pattern comparison', 'product family', 'design patterns'],
+    refs: [
+      { type: 'article', title: 'Factory Method Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/factory-method' },
+      { type: 'article', title: 'Abstract Factory Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/abstract-factory' },
+      { type: 'article', title: 'Builder Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/builder' },
+    ],
+  },
+  {
+    id: 'patterns-020',
+    topic: 'patterns',
+    level: 'lead',
+    q: 'Strategy trong Spring thực tế: chọn implementation theo cấu hình/profile/request, @Conditional/ObjectProvider/List, bẫy singleton stateful, key bean name vs business key, observability, test, và khi nào KHÔNG dùng Strategy?',
+    a: `**Tóm tắt:** Strategy tách thuật toán/cách thực hiện thành các implementation cùng interface, và client chọn/đổi implementation. Trong Spring, mỗi strategy thường là một bean; chọn theo cấu hình/profile thì dùng conditional bean/router, chọn theo request thì resolver trong request; dùng {{List<T>}}/{{Map<String, T>}}/{{ObjectProvider<T>}}/{{@Qualifier}}/{{@Primary}} có mục đích khác nhau. Strategy chỉ đáng khi biến thể thật, thêm/sửa thường xuyên, cần test độc lập và không trộn nhiều trục biến đổi; với 2–3 giá trị đóng kín, enum/switch có thể đủ. Bẫy: bean singleton không giữ trạng thái theo request; {{Map<String, T>}} key là tên bean; thiếu strategy phải fail rõ; gọi ngoài trong transaction cần outbox/idempotency; cấu hình phải nhất quán qua instance; observability/test cần thiết.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Strategy (chiến lược):** interface hành vi và nhiều implementation; client/context chọn implementation. Khác Template Method ở chỗ Strategy là composition, đổi được tham chiếu, không bắt buộc kế thừa.
+- **Context / client:** lớp dùng strategy, ví dụ {{PaymentService}}; nó không cần biết chi tiết bên trong, chỉ gọi interface.
+- **Trục biến đổi (variation axis):** chiều mà mãi mãi thay đổi và làm cho logic khác đi: nhà cung cấp, kênh thông báo, phương thức thuế, định dạng xuất. Nếu trộn nhiều trục trong một hierarchy, strategy explosion.
+- **Bean:** object do Spring khởi tạo/quản lý; strategy thường là bean để Spring tiêm và chọn.
+- **{{@ConditionalOnProperty}} / {{@Profile}}:** điều kiện cấu hình để chỉ tạo bean khi cấu hình/profile khớp; đánh giá lúc khởi tạo, không theo request.
+- **{{ObjectProvider<T>}}:** truy cập bean lười/tùy chọn; hữu ích khi phụ thuộc có thể thiếu hoặc muốn tránh khởi tạo sớm; hiểu hành vi nhiều bean trước khi dùng.
+- **{{List<T>}} / {{Map<String, T>}}:** tiêm tất cả bean cùng kiểu; Map key là **tên bean**, không phải key nghiệp vụ.
+- **{{@Qualifier}} / {{@Primary}}:** chọn bean cụ thể / mặc định khi nhiều bean; không thay thế logic chọn theo input.
+- **Singleton / stateless:** bean mặc định một instance dùng chung; strategy phải stateless nếu dùng chung, trừ khi state là infrastructure được quản lý (pool, client thread-safe) hoặc scope phù hợp.
+- **Idempotency key (khóa chống gửi trùng):** khóa giúp thao tác lặp không gây hai tác động; cần cho retry/giao dịch có side effect.
+- **Outbox:** bảng/event chờ phát trong cùng transaction DB, sau đó một tiến trình gửi broker; dùng để tránh lệch DB và message (xem patterns-009).
+- **Observability:** khả năng quan hệ thống qua log/metric/trace; với strategy, cần biết provider/code, kết quả, latency, lỗi.
+
+### Cơ chế: chọn theo cấu hình hoặc request
+
+~~~java
+public interface PaymentGateway {
+    String code();
+    ChargeResult charge(ChargeRequest request);
+}
+
+@Service
+class PaymentRouter {
+    private final Map<String, PaymentGateway> byCode;
+    private final String defaultCode;
+
+    PaymentRouter(List<PaymentGateway> gateways, PaymentProperties props) {
+        this.byCode = gateways.stream()
+            .collect(Collectors.toUnmodifiableMap(PaymentGateway::code, Function.identity()));
+        this.defaultCode = props.defaultCode();
+        if (!byCode.containsKey(defaultCode)) {
+            throw new IllegalStateException("Thiếu gateway mặc định: " + defaultCode);
+        }
+    }
+
+    PaymentGateway select(String requestedCode) {
+        String code = requestedCode == null || requestedCode.isBlank() ? defaultCode : requestedCode;
+        PaymentGateway gateway = byCode.get(code);
+        if (gateway == null) throw new IllegalArgumentException("Chưa hỗ trợ cổng: " + code);
+        return gateway;
+    }
+}
+~~~
+
+Spring tiêm {{List<PaymentGateway>}} tất cả bean cùng kiểu; router dựng Map theo key nghiệp vụ {{code()}} (không phải tên bean) và fail fast nếu trùng/mặc định thiếu. Chọn theo cấu hình: đọc default từ {{@ConfigurationProperties}}; theo request: truyền code từ input và validate. Gateway cần stateless (HTTP client/thread-safe, không lưu dữ liệu request trong field). Nếu strategy cần trạng thái phiên, dùng scope/request object hoặc service phù hợp, không nhét state vào bean singleton.
+
+Điều kiện cấu hình:
+
+~~~java
+@Configuration
+@ConditionalOnProperty(name = "payment.provider", havingValue = "bank-a")
+class BankAConfig {
+    @Bean
+    PaymentGateway bankAGateway(BankAProperties props) {
+        return new BankAGateway(props.client());
+    }
+}
+~~~
+
+Đây là chọn **lúc khởi tạo**: đổi property thường cần restart/deploy, không phải đổi theo từng request. Nếu chọn theo request, hãy để các strategy đã có trong context và dùng resolver; đừng dùng profile/request như điều kiện tạo bean. {{ObjectProvider<T>}} dùng khi phụ thuộc có thể thiếu/lazy; nhưng với strategy bắt buộc, một Map + validate rõ thường dễ debug hơn là che lỗi bằng getIfAvailable.
+
+### Chọn công cụ Spring
+
+- {{List<T>}}: tất cả strategy; cần key/định danh để chọn, vì thứ tự không phải nghĩa nghiệp vụ.
+- {{Map<String, T>}}: tất cả strategy, key là tên bean; nếu public API dùng mã nghiệp vụ, tự dựng Map theo {{code()}} như trên.
+- {{@Qualifier}}: chọn một bean cụ thể khi có nhiều; {{@Primary}}: mặc định, nhưng vẫn validate input/config.
+- {{ObjectProvider<T>}}: lười/tùy chọn; dùng cho dependency không chắc có, không dùng để bỏ qua lỗi cấu hình quan trọng.
+- {{@ConditionalOnProperty}}/{{@Profile}}/{{@ConditionalOnClass}}: lọc implementation theo môi trường/cấu hình; đánh giá lúc khởi tạo. Nếu implementation cần code mới, đó là deploy, không chỉ config.
+
+### Bẫy và rủi ro thực tế
+
+- **Singleton stateful:** strategy giữ field theo request/lưu trữ tạm -> hai request đồng thời ghi đè. Giữ strategy stateless; state theo yêu cầu truyền qua tham số/scope; infrastructure (client, pool) được quản lý riêng và phải thread-safe.
+- **Bean name vs business key:** {{Map<String, T>}} key là tên bean; đổi tên bean vỡ logic. Nếu API dùng mã nghiệp vụ, có method {{code()}}/enum và map theo key đó; test trùng key.
+- **Thiếu strategy / mặc định sai:** không để NPE/500 mơ hồ; validate config lúc khởi tạo (default tồn tại, ít nhất một strategy, không trùng), và request không hỗ trợ trả lỗi rõ. Mặc định nên là quyết định cấu hình, không phải "lấy cái đầu tiên" vô tình.
+- **Conditional theo request:** profile/conditional không biết request; nếu cần chọn theo user/amount/kênh, dùng resolver/strategy sau khi có input. Đừng giả định @Profile theo request.
+- **Gọi ngoài trong transaction:** charge có side effect ngoài DB; transaction DB rollback không hủy việc gọi ngoài. Cân nhắc outbox/idempotency, timeout, retry an toàn, và ranh giới transaction; patterns-009 bàn outbox/Kafka, đây là lỗi hay bị hỏi kèm.
+- **Observability:** log provider/code/request id/kết quả, metric theo provider (thành công/latency/lỗi), trace; cảnh báo theo tỷ lệ lỗi provider, không chỉ tổng. Không log dữ liệu nhạy cảm (số thẻ, token).
+- **Test:** unit test resolver với gateway fake (trả/không trả, timeout), test config default/thiếu/trùng, integration test với profile/conditional, contract test cho từng gateway nếu nhiều; mock HTTP, không gọi API thật trong unit test. Test thứ tự/retry nếu có.
+- **Strategy explosion:** trộn nhiều trục (thanh toán + tiền tệ + rủi ro) trong một hierarchy; tách interface theo trục, compose, giữ interface hẹp; định nghĩa contract/version cho strategy; có đường migrate khi thêm implementation.
+
+### Khi nào KHÔNG dùng Strategy
+
+- Chỉ một implementation hiện tại và không có kế hoạch thay thế: class cụ thể/injection; thêm interface chỉ để "sẵn".
+- 2–3 giá trị đóng kín, ít đổi, logic ngắn: enum/switch/direct bean (xem patterns-004); Strategy không mua thêm gì.
+- Chỉ chọn theo cấu hình một switch duy nhất và không cần test độc lập/đổi runtime: một bean + @Profile/conditional có thể đủ; không cần hierarchy.
+- Biến thể không phải thuật toán mà là dữ liệu/cấu hình: dùng tham số/properties, không strategy cho mỗi tổ hợp dữ liệu.
+- Strategy cần lifecycle/state phức tạp: dùng service/infrastructure có vòng đời, không gán cho strategy stateless.
+- Trục biến đổi chưa rõ/chưa đo: thêm interface có thể làm code khó hiểu; chờ có nhu cầu thật/đau thật.
+
+### Ví dụ đời thực
+
+Một nền tảng thanh toán có 2 cổng, khoảng 120.000 giao dịch/ngày; service cũ có if/else theo mã cổng, thêm cổng thứ ba phải sửa service và nhiều test, và từng có lỗi chọn cổng sai do tên bean đổi. Xử lý: {{PaymentGateway}} interface + bean từng cổng, router theo {{code()}} với default từ config, validate khởi động (default tồn tại, không trùng), stateless gateway, metric/log theo provider. Thêm cổng thứ tư: một implementation + cấu hình + test, khoảng 4 giờ thay vì 3 ngày; lỗi cấu hình/thiếu cổng lộ lúc khởi động thay vì 500 một phần giao dịch. Với thao tác có side effect, dùng idempotency key/outbox nếu cần retry; không retry thụt vào gateway không an toàn. Kết quả: thêm provider nhanh, chọn theo config/request rõ, và vận hành biết provider nào gây lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Strategy trong Spring: mỗi implementation là bean cùng interface; router dựng Map theo key nghiệp vụ, không dùng tên bean nếu API dùng mã; chọn theo config default hoặc request, validate khởi động và fail rõ nếu thiếu/trùng. Conditional/profile chỉ chọn ở khởi tạo, không chọn theo request; ObjectProvider cho phụ thuộc lười/tùy chọn, nhưng strategy bắt buộc nên Map+validate rõ. Strategy phải stateless nếu bean singleton; state theo request truyền qua tham số/scope. Gọi ngoài trong transaction cần outbox/idempotency và ranh giới transaction rõ. Tôi log/metric theo provider và test resolver/config/thiếu strategy; nếu chỉ một cổng hoặc 2–3 giá trị đóng kín, enum/switch/class cụ thể thường đủ, Strategy chỉ khi biến thể thật, thêm/sửa thường xuyên và cần test độc lập."
+
+### Senior tip: Strategy là trục biến đổi, không phải interface cho mọi helper. Hãy định nghĩa trục, interface hẹp, router fail fast, strategy stateless; nếu chỉ một implementation hoặc vài giá trị đóng kín, enum/switch/class cụ thể thường là câu trả lời tốt hơn. Đo thời gian thêm provider và lỗi chọn cổng để biết abstraction đang trả giá hay không.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nhầm Map<String, T> theo bean name với key nghiệp vụ, hoặc dùng tên bean cho mã công khai.
+- Cho strategy singleton giữ trạng thái request, gây lỗi khi chạy đồng thời.
+- Dùng profile/conditional để chọn theo request/user, trong khi điều kiện chỉ đánh giá lúc khởi tạo.
+- Không fail fast khi thiếu/trùng strategy, hoặc retry/gọi ngoài không có idempotency/outbox.
+`,
+    follow: [
+      'Cách bạn tách nhiều trục biến đổi (thanh toán, tiền tệ, rủi ro) để không thành strategy explosion?',
+      'Khi thêm một provider cần code mới, bạn quản lý release/canary thế nào? Config-only có đủ không?',
+      'Làm sao test router và strategy trong Spring mà không gọi API thật, và vẫn kiểm tra conditional beans?',
+    ],
+    tags: ['Strategy', 'Spring', 'bean', 'conditional', 'observability', 'testing', 'lead'],
+    refs: [
+      { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
+      { type: 'doc', title: 'Spring Framework Reference', url: 'https://docs.spring.io/spring-framework/reference/' },
+    ],
+  }
 );
