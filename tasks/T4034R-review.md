@@ -1,6 +1,6 @@
 # T4034R — Fact-check nội dung mới của T4034
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-spring-data.js`
 
@@ -25,3 +25,5 @@ Không có lỗi kiến thức (API/flag bịa, mặc định sai, cơ chế nó
 check-owned: OK (js/data/q-spring-data.js). Lưu ý: validate.js toàn repo vẫn báo LỖI labs-thread-test.js (file của agent khác, chưa vào manifest, không thuộc task này) và Cảnh báo index cũ do dữ liệu agent khác — không tên file tôi sở hữu, không sửa.
 
 Status: DONE
+
+- 2026-12-18T18:31 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
