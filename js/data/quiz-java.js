@@ -17049,4 +17049,292 @@ Trong ví dụ: {{settings}} là {{final}}, gán {{new HashMap()}} trong constru
 
 > Senior tip: final field là cách nhẹ nhất để **safe publication** immutable object. Không cần volatile/synchronized nếu object thực sự immutable (tất cả field final, component immutable). Với component mutable (như HashMap), guarantee vẫn áp dụng cho **trạng thái tại thời điểm constructor kết thúc** — nhưng sửa đổi sau đó ({{settings.put}} ngoài constructor) **không** được bảo đảm; cần volatile hoặc concurrent map cho mutation tiếp theo.`
 },
+{
+  id: 'qz-kotlin-101', topic: 'kotlin', level: 'mid',
+  q: `Lop LegacyDao viet bang Java co phuong thuc tra ve String (co the tra null tai runtime). Kotlin goi:
+~~~kotlin
+val name: String = dao.findName()
+println(name.length)
+~~~
+Neu findName() tra null, dieu gi xay ra?`,
+  options: [
+    `Nem NullPointerException ngay tai dong gan val name: String = dao.findName()`,
+    `name bang null, in ra chuoi "null" tai dong println`,
+    `Loi bien dich vi Java String khong the gan cho Kotlin String khong nullable`,
+    `name tu dong nhan gia tri mac dinh hoac "UNKNOWN"`
+  ],
+  answer: 0,
+  explain: `**Dap an dung: nem NullPointerException ngay tai dong gan.**
+
+### Platform type tu Java
+Kotlin coi kieu tra ve tu Java nhu String la **platform type** (String!), khong ep buoc kiem tra null ngay luc goi. Nen viec goi dao.findName() khong bao loi tai thoi diem do.
+
+Nhung khi **gan** ket qua vao bien Kotlin khong nullable ({{val name: String}}), Kotlin kiem tra null. Neu findName() tra null, gan that bai va nem NullPointerException **luoc tai dong gan**, chotu den lan dau tien su dung name. Stack trace tro toi dong Kotlin, an giu goc cua loi o Java.
+
+### Cach an toan
+- {{val name: String? = dao.findName()}}: chap nhan null, sau do xu ly voi ?. hoac ?:
+- {{val name = dao.findName() ?: "UNKNOWN"}}: toan tu Elvis cung gia tri mac dinh khi null.
+
+### Ve tung phuong an sai
+- name bang null va in "null": sai, bien String khong nullable khong duoc gan null, nem NPE truoc khi den println.
+- Loi bien dich: sai, Java String duoc gan duoc, chi loi tai runtime neu gia tri null.
+- Gia tri mac dinh: sai, Kotlin khong tu dong ap dung Elvis, can viet tu dong ?:.
+
+> Senior tip: khi goi thu vien Java tu Kotlin, luon xet xem kieu tra ve co the null hay khong. Dung {{String?}} cho bien nhan neu co the null, hoac {{?:}} de cung default ngay tai don vi goi, tranh NPE o chac chot giua chuc nang.`
+},
+{
+  id: 'qz-kotlin-102', topic: 'kotlin', level: 'mid',
+  q: `data class User(val id: Int, var name: String)
+val u1 = User(1, "An")
+val u2 = User(1, "Binh")
+bieu thuc u1 == u2 tra ve gi?`,
+  options: [
+    `true, vi equals chi so sanh id (khoa chinh)`,
+    `Loi bien dich: data class khong duoc khai bao var`,
+    `false, vi data class so sanh TAT CA property trong primary constructor (id va name)`,
+    `true neu cung mot instance`
+  ],
+  answer: 2,
+  explain: `**Dap an dung: false.**
+
+### data class sinh equals/hashCode cho tat ca property
+Kotlin tu dong sinh {{equals}}/{{hashCode}} va {{toString}}/{{copy}} cho **tat ca** cac property trong primary constructor, cho cung {{val}} hay {{var}}. Vì vậy {{u1}} va {{u2}} cung id nhung khac name => {{equals}} tra false, {{hashCode}} cung khac.
+
+### Nguyen co rat quan trong
+Bien trong primary constructor cua data class khong duoc tu dong la {{val}} neu ban khong them khoa tu; o day {{name}} la {{var}} co the duoc thay doi sau khi tao. Neu doi tuong duoc dung lam key trong {{HashMap}}/{{HashSet}} va sau do thay doi name, hashCode thay doi => vi bao mat key (nhu loi mutate key trong map Java).
+
+### Ve tung phuong an sai
+- true chi so sanh id: sai, data class khong co khoa chinh tu dich, bat buoc so tat ca property.
+- Loi bien dich var: sai, data class hoan toan cho phep var.
+- true cung instance: chi neu cung doi tuong, nhung day la hai instance khac nhau.
+
+> Senior tip: data class phai la du lieu khong thay doi (immutable). Neu co field {{var}} hoac doi tuong nested co the thay doi, la code smell. Dung toan bo {{val}} va nested class cung immutable de equals/hashCode duoc tin cay.`
+},
+{
+  id: 'qz-kotlin-103', topic: 'kotlin', level: 'senior',
+  q: `open class Animal
+class Dog : Animal()
+fun Animal.speak() = "cong dong dong vat"
+fun Dog.speak() = "woof"
+val a: Animal = Dog()
+a.speak() in ra gi?`,
+  options: [
+    `woof, vi kieu thuc te la Dog`,
+    `Loi bien dich: khong duoc khai bao hai extension trung ten`,
+    `cong dong dong vat, sau do nem NoSuchMethodException`,
+    `cong dong dong vat, vi extension duoc phan bo tinh static theo kieu khai bao (Animal)`
+  ],
+  answer: 3,
+  explain: `**Dap an dung: cong dong dong vat.**
+
+### Extension phan bo theo kieu khai bao (static dispatch)
+Extension function khong la thanh vien cua class, khong co dinh chung (virtual). Compiler xac dinh extension nao duoc goi theo **kieu khai bao cua bien** tai thoi diem bien dich, khong phai kieu thuc te tai runtime. Vì {{a}} co kieu khai bao {{Animal}} cho dù gia tri la {{Dog}}, goi {{a.speak()}} chon {{Animal.speak()}}.
+
+### Dinh chung chi ap dung cho thanh vien class
+Neu {{speak()}} la method thuong cua class va Dog override, thi dung dinh chung. Nhung extension luon static.
+
+### Ve tung phuong an sai
+- woof theo kieu thuc te: sai, extension khong dinh chung.
+- Khong duoc hai extension trung ten: sai, cho phep neu o class khac hoac extension tren kieu khac; cung kieu cung ten cung dau thi bi xung dot, nhung truong hop day la extension tren Animal va Dog (hai kieu khac nhau) va bien kieu Animal => chon Animal.
+- NoSuchMethodException: sai, extension la method static, luon co.
+
+> Senior tip: extension phai duoc viet o muc toan tap hoac cung class voi kieu mo rong de tranh nham luan. Khi su dung extension tren kieu cha, nhan rang no theo kieu khai bao, khong theo kieu thuc te.`
+},
+{
+  id: 'qz-kotlin-104', topic: 'kotlin', level: 'mid',
+  q: `val name: String? = "Kotlin"
+val len: Int = name?.let { it.length } ?: -1
+len co gia tri bao nhieu, kieu gi?`,
+  options: [
+    `null, kieu Int?`,
+    `6, kieu Int (khong nullable)`,
+    `-1, kieu Int`,
+    `Loi bien dich: let khong the dung voi nullable receiver`
+  ],
+  answer: 1,
+  explain: `**Dap an dung: 6, kieu Int (khong nullable).**
+
+### Chuoi xu ly nullable
+{{name}} la {{String?}}. {{name?.let}} chi chay lambda neu {{name}} khac null; lambda nhan {{name}} qua bien {{it}} (kieu {{String}} da duoc smart cast trong lambda), tra ve {{it.length}} la {{Int}}. Ket qua cua {{?.let}} la {{Int?}} (6 hoac null). Toan tu Elvis {{?: -1}} bo sung gia tri mac dinh khi null, nen ket qua cuoi cung la {{Int}} khong nullable. Voi {{name = "Kotlin"}}, {{len = 6}}.
+
+### Kieu cua bieu thuc toan
+Ket cua {{a ?: b}} la kieu khong nullable neu hai nghanh deu khong nullable. Day la cach chuyen doi gia tri co the null sang gia tri co dinh an toan.
+
+### Ve tung phuong an sai
+- null kieu Int?: sai, Elvis da cung -1, kieu ket cua la Int.
+- -1: chi khi name null, nhung day name = "Kotlin".
+- Loi bien dich let voi nullable: sai, {{let}} hoan toan hoat dhong voi nullable nhan qua {{?.}}.
+
+> Senior tip: muc tieu cua ?.let { } + ?: la chuyen doi "co the null" sang "co gia tri ro rang" trong mot bieu thuc, tranh bien trung gian va kiem tra null nhieu lan. Dung cho bien tam, ten duong dan, ma so don hang...`
+},
+{
+  id: 'qz-kotlin-105', topic: 'kotlin', level: 'lead',
+  q: `sealed class Result
+data class Success(val data: String) : Result()
+data class Error(val msg: String) : Result()
+fun handle(r: Result?): String = when (r) {
+    is Success -> r.data
+    is Error -> "Loi: " + r.msg
+}
+Bieu thuc when o day bi lai nhat the nao?`,
+  options: [
+    `Loi bien dich: when phai exhaustive, thieu xu ly null (can them else hoac nhanh null)`,
+    `Bien dich OK, null duoc xu ly boi hai nhanh is`,
+    `Runtime nem MatchException neu r null`,
+    `Chi can them else tra ve rong, khong bat buoc`
+  ],
+  answer: 0,
+  explain: `**Dap an dung: loi bien dich, when phai xu ly null.**
+
+### when voi chu de nullable cua sealed
+Khi chu de cua {{when}} co kieu {{Result?}} (nullable), tap cac tru hop phai bao gom **null** cung voi tat ca direct non-sealed subtype. Hai nhanh {{is Success}} va {{is Error}} chi bao gom cac instance khong null, con **null chua duoc bao gom**. Vì {{when}} la expression (tra ve String) phai exhaustive, compiler bao loi khi thieu null.
+
+### Can them nhanh xu ly null
+Them {{else -> ...}} hoac nhanh {{null -> ...}} de bao gom tru hop null. Neu chu de khong nullable ({{Result}}), hai nhanh day du va khong can else.
+
+### Ve tung phuong an sai
+- null duoc xu ly boi is Success/is Error: sai, is nhan chi khop kieu chua null.
+- MatchException tai runtime: sai, Kotlin bat loi khi bien dich cho when expression thieu nhanh, khong de den runtime.
+- else khong bat buoc: sai, voi when expression thieu nhanh thi else (hoac nhanh null) bat buoc de bao tat ca tru hop.
+
+> Senior tip: sealed class dong hop cho when khong nullable. Nhung neu chu de nullable (vi du Result? tra ve tu API), nhat lai co them null, can xu ly ro rang o nhanh when hoac dung {{r ?: Result.Default}} tru when.`
+},
+{
+  id: 'qz-kotlin-106', topic: 'kotlin', level: 'senior', multi: true,
+  q: `val job = launch {
+    while (isActive) {
+      lamViec()
+      delay(100)
+    }
+}
+job.cancel()
+Chon 2 phuong an dung. (Chọn 2)`,
+  options: [
+    `launch tra Job, khong block luot goi (chay nen quang)`,
+    `job.cancel() la non-blocking; coroutine phai tu phan hoi qua isActive hoac delay de dung`,
+    `cancel() cho coroutine hoan thanh xong roi moi tra ve (nhu join)`,
+    `isActive khong lien quan, chi job.join() moi dung duoc coroutine`
+  ],
+  answer: [0, 1],
+  explain: `**Dap an dung: A va B.**
+
+### launch va cancel
+{{launch}} tao con coroutine, tra ve {{Job}} va **khong block** coroutine cha. {{job.cancel()}} la **non-blocking**: no chi dat co bao huy, khong cho doi. Coroutine bi huy phai **tu phat hien**: kiem tra {{isActive}} (tra false sau khi huy) hoac goi cac ham suspend nhu {{delay()}} (nem {{CancellationException}} neu bi huy khi dang dang cho). Vong lap o day kiem tra {{isActive}} o dau moi vong, nen se dung sau lan kiem tra tiep theo.
+
+### Cac phuong an sai
+- cancel() cho hoan thanh xong roi moi tra: sai, cancel khong doi; muon doi thi dung {{job.join()}}.
+- isActive khong lien quan, chi join() moi dung: sai, {{join()}} chi cho coroutine hoan thanh, khong ep no dung ngay; can {{isActive}} hoac cancel() + doi.
+
+> Senior tip: huy coroutine la yeu cau ngung, coroutine phai tu tham gia (kiem tra isActive, cham den ham suspend). Khong co canceller tu dong het thuc code dang chay o trong block khong co delay/yeu cau luong.`
+},
+{
+  id: 'qz-kotlin-107', topic: 'kotlin', level: 'senior',
+  q: `coroutineScope {
+    val d1 = async { taskA() }   // taskA nem exception sau 1 giay
+    val d2 = async { taskB() }   // taskB chay 10 giay
+    val r1 = d1.await()          // nem exception
+    val r2 = d2.await()
+}
+taskB bi sao khi taskA nem exception?`,
+  options: [
+    `taskB chay het 10 giay, khong bi anh huong boi taskA`,
+    `d2.await() nem CancellationException thay vi ket qua taskB`,
+    `taskB bi huy ngay khi taskA nem exception (structured concurrency: coroutineScope huy cac child con lai)`,
+    `coroutineScope khong huy child, chi d2.await() bi anh huong`
+  ],
+  answer: 2,
+  explain: `**Dap an dung: taskB bi huy ngay khi taskA nem exception.**
+
+### Structured concurrency trong coroutineScope
+{{coroutineScope}} doc chung viec: cha cho tat ca child xong moi tra ve. Neu **mot child that bai**, scope xem fail va **huy tat ca child con lai** (bao gom {{d2}}). Tai day {{d1.await()}} nem exception, exception lan len va coroutineScope ket luc; {{d2}} bi huy (job cua no chuyen sang Cancelled). Neu {{d2}} dang dang cho o ham suspend, no se nem {{CancellationException}}.
+
+### Ve tung phuong an sai
+- taskB chay het 10 giay: sai, phai bi huy khi parent fail.
+- d2.await() nem CancellationException thay ket qua: co the neu d2 dang dang cho, nhung diem chinh la taskB da bi huy bo scope, khong con chay den ket qua.
+- coroutineScope khong huy child: sai, do la chinh tinh chat structured concurrency.
+
+> Senior tip: muon cac task hoan toan doc lap (that bai cua mot khong huy khac), dung {{supervisorScope}} va xu ly exception cua tung child bang {{CoroutineExceptionHandler}} hoac {{async}}.await() trong try/catch.`
+},
+{
+  id: 'qz-kotlin-108', topic: 'kotlin', level: 'senior',
+  q: `class Config {
+    lateinit var url: String
+}
+// Java:
+Config c = new Config();
+String u = c.getUrl();   // url chua duoc gan
+Dieu gi xay ra?`,
+  options: [
+    `u bang null, Java doc duoc binh thuong`,
+    `Loi bien dich Java: lateinit khong duoc thay tu Java`,
+    `Tu nhan gia tri rong "" vi String mac dinh`,
+    `Nem IllegalStateException (Kotlin bao bo UninitializedPropertyAccessException) tai getUrl()`
+  ],
+  answer: 3,
+  explain: `**Dap an dung: nem IllegalStateException tai getUrl().**
+
+### lateinit tu cua Java
+{{lateinit var url: String}} bien bao gan sau, khong co gia tri mac dinh. Tu Java, {{c.getUrl()}} goi getter cua Kotlin. Neu chua gan, Kotlin nem {{kotlin.UninitializedPropertyAccessException}}, lop nay ke thua tu {{IllegalStateException}}, nen Java bat duoc bang {{IllegalStateException}}. Thong bao bao gom ten property.
+
+### Ve tung phuong an sai
+- u bang null: sai, Kotlin khong tra null cho lateinit chua gan, no nem exception.
+- Loi bien dich Java: sai, Java co the goi getter cua lateinit (thuong la getUrl), loi o runtime.
+- Chuoi rong: sai, String khong co gia tri mac dinh "" cho lateinit, can gan truoc khi doc.
+
+> Senior tip: doc truoc khi gan lateinit la loi thiet ke. Dung {{::url.isInitialized}} (Kotlin) hoac bat {{IllegalStateException}} (Java) truoc khi doc, hoac chuyen sang {{val}} khoi tao ngay de tranh nguy co.`
+},
+{
+  id: 'qz-kotlin-109', topic: 'kotlin', level: 'senior', multi: true,
+  q: `val sb = StringBuilder("A")
+val r1 = sb.let { it.append("B"); it.length }   // transform
+val r2 = sb.apply { append("C") }                // configure
+val r3 = sb.also { println(it) }                 // side effect
+Chon 2 phuong an dung ve gia tri tra ve. (Chọn 2)`,
+  options: [
+    `let tra ve ket qua lambda (r1 la Int, gia tri 3)`,
+    `apply tra ve receiver (r2 la StringBuilder, da them C)`,
+    `also tra ve ket qua lambda (giong let)`,
+    `run chi dung duoc voi nullable receiver`,
+    `let khong the truy cap thanh vien cua receiver (khong co this)`
+  ],
+  answer: [0, 1],
+  explain: `**Dap an dung: A va B.**
+
+### Tra ve cua scope function
+- {{let}}: lambda co tham so {{it}}, tra ve **ket qua lambda** (o day {{it.length}} = 3).
+- {{apply}}: lambda co receiver {{this}}, tra ve **receiver** (o day {{sb}} sau da them "C", thanh "ABC").
+- {{also}}: lam {{it}} nhung tra ve **receiver** (giong apply, khong phai ket qua lambda), dung cho side effect (log).
+
+### Ve tung phuong an sai
+- also tra ve ket qua lambda: sai, also tra ve receiver.
+- run chi dung voi nullable: sai, {{run}} co the dung voi receiver khong nullable cung duoc.
+- let khong the truy cap thanh vien: sai, trong let nhan {{it}} va co the goi method/property cua no.
+
+> Senior tip: quy tắc ngón tay: can receiver (goi method/property) chon {{run}}/{{apply}}; can tham so (bien doi) chon {{let}}/{{also}}. Can tra object chon {{apply}}/{{also}}; can tra gia tri moi chon {{run}}/{{let}}.`
+},
+{
+  id: 'qz-kotlin-110', topic: 'kotlin', level: 'lead',
+  q: `val expensive: String by lazy {
+    computeHeavy()
+}
+Phuong an nao dung ve by lazy?`,
+  options: [
+    `computeHeavy() chay ngay khi khai bao lazy (eager)`,
+    `lazy khong an toan luong, phai bao synchronized thu cong`,
+    `Moi lan doc expensive tinh lai computeHeavy()`,
+    `computeHeavy() chay lan dau tien truy cap expensive, sau do duoc cache; mac dinh an toan luong (SYNCHRONIZED)`
+  ],
+  answer: 3,
+  explain: `**Dap an dung: computeHeavy() chay lan dau tien truy cap, sau do cache, mac dinh dong bo.**
+
+### by lazy
+{{by lazy}} tao proxy **lazy**: lambda chay lan dau tien khi doc {{expensive}} lan dau, ket qua duoc luu lai, cac lan doc sau tra ve ket qua cuu. Mac dinh che do {{LazyThreadSafetyMode.SYNCHRONIZED}}: an toan luong, chi mot luong thuc thi lambda, cac luong khac doi ket qua cung nhau.
+
+### Ve tung phuong an sai
+- chay ngay khai bao: sai, do la eager, khong phai lazy.
+- khong an toan luong: sai, mac dinh la SYNCHRONIZED (co the chon PUBLICATION hoac NONE neu can).
+- tinh lai moi lan: sai, tinh toan chi mot lan, sau do cache.
+
+> Senior tip: dung {{by lazy}} cho tai nguyen trong vat, cau hinh nang, client API khoi tao chua. Neu can huy bo hoac khoi tao lai, dung {{LazyThreadSafetyMode.NONE}} voi {{isInitialized}} hoac quai ly bang tay. Tranh lazy co side effect phuc boi vi thuc thi chua duoc bao dam chi mot lan khi che do khong dong bo.`
+},
 )
