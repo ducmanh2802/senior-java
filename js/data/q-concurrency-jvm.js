@@ -17889,7 +17889,7 @@ Một cổng API cho mỗi API key tối đa 100 request/giây với burst 200, 
 ### Cơ chế bên trong và Vì sao
 **G1** (Garbage-First) là collector mặc định từ JDK 9, chia heap thành nhiều region bằng kích thước. G1 chạy concurrent marking trên old gen, sau đó evacuation pause dọn young và mixed region. Ưu điểm: pause ngắn, mở rộng tốt heap lớn, tuning qua -XX:MaxGCPauseMillis. Nhược điểm: write barrier chi phí CPU khoảng 5-10%, mixed GC có thể gây pause bất ngờ nếu region cũ quá nhiều rác.
 
-**Generational ZGC** (JDK 21) chia heap thành region, mỗi region là young hoặc old, dùng colored pointers và load barrier. Young region dọn liên tục bằng stop-the-world rất ngắn (dưới 1 ms), old region dọn concurrent. Ưu điểm: pause cực thấp (p99 thường dưới 1 ms ngay cả heap 32 GB), không có mixed GC. Nhược điểm: load barrier giảm throughput 10-15% so với G1, chỉ từ JDK 21 (cần -XX:+ZGenerational; từ JDK 23 là mặc định).
+**Generational ZGC** (JDK 21) chia heap thành region, mỗi region là young hoặc old, dùng colored pointers và load barrier. Young region dọn liên tục bằng stop-the-world rất ngắn (dưới 1 ms), old region dọn concurrent. Ưu điểm: pause cực thấp (p99 thường dưới 1 ms ngay cả heap 32 GB), không có mixed GC. Nhược điểm: load barrier giảm throughput 10-15% so với G1, chỉ từ JDK 21 (cần -XX:+ZGenerational; từ JDK 23 Generational ZGC là mặc định khi dùng ZGC).
 
 ### Thiết kế benchmark từng bước
 1. **Môi trường giống production**: 2 pod giống hệt (cùng JDK 21, cùng -Xmx, cùng CPU limit), traffic replay từ production (kclone, tcpreplay, hoặc JMeter với dữ liệu thật).
@@ -17986,18 +17986,18 @@ kubectl describe pod ten-pod   # OOMKilled, exit 137
 java -XX:NativeMemoryTracking=summary -jar app.jar
 jcmd <pid> VM.native_memory summary
 ~~~
-Output mẫu:
+Output mẫu (ứng dụng Spring Boot điển hình, heap 1 GB):
 ~~~text
 Native Memory Tracking:
-Total: reserved=3422216KB, committed=2145672KB
+Total: reserved=2450000KB, committed=1650000KB
 - Java Heap (reserved=1048576KB, committed=1048576KB)
-- Class (reserved=1056896KB, committed=1049472KB)   <- metaspace
-- Thread (reserved=32656KB, committed=32656KB)       <- stack
-- Code (reserved=247932KB, committed=97328KB)        <- code cache
-- GC (reserved=162560KB, committed=118784KB)
-- Symbol (reserved=9221KB, committed=9221KB)
-- Internal (reserved=2544KB, committed=2544KB)
-- Other (reserved=1024KB, committed=1024KB)
+- Class (reserved=180000KB, committed=150000KB)   <- metaspace ~150 MB
+- Thread (reserved=40000KB, committed=40000KB)     <- stack ~40 MB (40 thread)
+- Code (reserved=250000KB, committed=100000KB)     <- code cache ~100 MB
+- GC (reserved=150000KB, committed=120000KB)       ~120 MB
+- Symbol (reserved=15000KB, committed=15000KB)
+- Internal (reserved=50000KB, committed=30000KB)   <- direct buffer, malloc arena
+- Other (reserved=10000KB, committed=8000KB)
 ~~~
 
 **Bước 3: Xem chi tiết thread stack**
@@ -18008,7 +18008,7 @@ jcmd <pid> VM.native_memory detail
 Tìm phần Thread: nếu committed cao (ví dụ 300 MB) có thể có quá nhiều thread.
 
 **Bước 4: Xem direct buffer / native ngoài heap**
-Xem vùng {{Internal}}/{{Other}} trong NMT (direct buffer, malloc arena) và kiểm tra cờ {{-XX:MaxDirectMemorySize}}. Dùng {{jcmd <pid> VM.native_memory summary}} lặp lại để theo dõi trực tiếp; lệnh {{jcmd <pid> GC.run_finalization}} chỉ ép Cleaner chạy, không giải phóng buffer còn tham chiếu.
+Xem vùng {{Internal}}/{{Other}} trong NMT (direct buffer, malloc arena) và kiểm tra cờ {{-XX:MaxDirectMemorySize}}. Dùng {{jcmd <pid> VM.native_memory summary}} lặp lại để theo dõi trực tiếp; buffer direct chỉ giải phóng khi Cleaner chạy (hoặc thủ công qua {{Cleaner.invoke}}), không có lệnh jcmd nào ép giải phóng ngay.
 
 **Bước 5: Xem thread dump để xác định thread nào chiếm stack**
 ~~~text
@@ -18087,7 +18087,7 @@ Các event quan trọng:
 ### Cách bật JFR
 ~~~text
 # Bắt đầu recording 10 phút, lưu file
-jcmd <pid> JFR.start name=alloc profile settings=profile duration=10m filename=alloc.jfr
+jcmd <pid> JFR.start name=alloc settings=profile duration=10m filename=alloc.jfr
 
 # Xem recording đang chạy
 jcmd <pid> JFR.recording
@@ -18103,7 +18103,7 @@ java -XX:StartFlightRecording=duration=10m,filename=alloc.jfr,settings=profile -
 ### Cách đọc JMC
 Mở file .jfr bằng JDK Mission Control (JMC):
 1. Tab **Memory → Allocations**: xem danh sách class cấp phát nhiều nhất, mỗi class có stack trace.
-2. Tab **Mem → Allocation View**: flame graph hoặc tree view, trục ngang là byte allocated.
+2. Tab **Memory → Allocation View** (flame graph): trục ngang là byte allocated, đỉnh phẳng rộng là chỗ cấp phát trực tiếp nhiều nhất.
 3. Tab **Code → Hot Methods**: xem CPU ở đâu (để loại trừ nếu bottleneck là CPU không phải allocation).
 
 Nhìn flame graph: trục ngang là byte allocated, đỉnh phẳng rộng là chỗ cấp phát trực tiếp nhiều nhất. Thường 80% allocation tập trung ở 3-5 hotspot.
