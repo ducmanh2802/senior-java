@@ -1,6 +1,6 @@
 # T4029 — #/sim: mô phỏng thay trang (FIFO / LRU / Clock / OPT)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4027
 Owns: `js/views/sim.js`, `css/views/sim.css`, `scripts/test-sim.js`
@@ -17,3 +17,5 @@ Thêm 1 entry vào registry `SIMS` trong `js/views/sim.js` (khung do T4027 dựn
 - Chạy `node --check js/views/sim.js`, `node scripts/test-sim.js`, `node scripts/validate.js`, `node scripts/check-owned.js tasks/T4029-sim-paging.md`.
 
 ## Notes
+Đã thêm mô phỏng paging với 4 thuật toán (FIFO, LRU, Clock/Second Chance, OPT). Logic trong SimCore, UI dùng chung controls, hiển thị lưới frame SVG, có demo Belady anomaly, i18n vi/en, related questions osnet-003..006, core-001. Tất cả test pass (296/296).
+Reviewed-by: verify-only (code/UI task)
