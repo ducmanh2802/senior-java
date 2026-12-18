@@ -86,8 +86,7 @@
 .view-sim .sim-race-result { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
 
 /* Related */
-.view-sim .sim-related { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
-.view-sim .sim-related h3 { margin: 0 0 10px; font-size: .95rem; }
+.view-sim .sim-related { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }.view-sim .sim-related h3 { margin: 0 0 10px; font-size: .95rem; }
 .view-sim .sim-related .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Mobile */
@@ -119,4 +118,123 @@
   .view-sim .sim-controls, .view-sim .sim-progress-bar, .view-sim .sim-legend { display: none; }
   .view-sim .sim-gantt-svg { min-width: 100%; page-break-inside: avoid; }
   .view-sim .sim-steps-table { min-width: 100%; }
+}
+
+/* TCP Simulation */
+.view-sim .sim-tcp-main { min-height: 400px; }
+.view-sim .sim-tcp-sequence h3,
+.view-sim .sim-tcp-states h3,
+.view-sim .sim-tcp-short-stats h3,
+.view-sim .sim-tcp-pooled-stats h3 { margin: 0 0 12px; font-size: .95rem; }
+
+.view-sim .sim-sequence-wrap { overflow: auto; min-height: 300px; max-height: 70vh; }
+.view-sim .sim-tcp-sequence-svg { display: block; min-width: 600px; height: auto; }
+.view-sim .sim-tcp-lifeline { pointer-events: none; }
+.view-sim .sim-tcp-arrow { pointer-events: none; }
+.view-sim .sim-sequence-empty { padding: 40px; text-align: center; color: var(--muted); }
+
+.view-sim .sim-states-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 760px) {
+  .view-sim .sim-states-grid { grid-template-columns: 1fr; }
+}
+.view-sim .sim-state-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+.view-sim .sim-state-panel h4 { margin: 0 0 10px; font-size: .9rem; color: var(--muted); text-align: center; }
+.view-sim .sim-state-table { width: 100%; border-collapse: collapse; font-size: .85rem; font-family: var(--mono); }
+.view-sim .sim-state-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.view-sim .sim-state-table td:first-child { color: var(--muted); font-family: var(--sans); width: 40%; }
+.view-sim .sim-state-table td:last-child { text-align: right; }
+.view-sim .sim-state-value { color: var(--text); }
+.view-sim .sim-state-empty { text-align: center; color: var(--muted); padding: 20px; }
+
+.view-sim .sim-short-grid,
+.view-sim .sim-pooled-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.view-sim .sim-stat-row { display: contents; }
+.view-sim .sim-stat-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+.view-sim .sim-stat-box.ok { border-color: var(--ok); }
+.view-sim .sim-stat-box.warn { border-color: var(--warn); }
+.view-sim .sim-stat-box.bad { border-color: var(--bad); }
+.view-sim .sim-stat-label { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.view-sim .sim-stat-value { font-size: 1.1rem; font-weight: 600; font-family: var(--mono); color: var(--text); }
+
+.view-sim .sim-tcp-short-chart-wrap,
+.view-sim .sim-tcp-pooled-chart-wrap { overflow: auto; min-height: 200px; max-height: 60vh; }
+.view-sim .sim-tcp-short-svg,
+.view-sim .sim-tcp-pooled-svg { display: block; min-width: 600px; height: auto; }
+.view-sim .sim-chart-empty { padding: 40px; text-align: center; color: var(--muted); }
+
+.view-sim .sim-tcp-interview { margin-top: 16px; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); font-size: .8rem; line-height: 1.6; color: var(--muted); }
+.view-sim .sim-tcp-interview strong { color: var(--text); display: block; margin-bottom: 6px; }
+
+/* Mobile adjustments for TCP */
+@media (max-width: 640px) {
+  .view-sim .sim-sequence-wrap { min-height: 250px; }
+  .view-sim .sim-tcp-sequence-svg { min-width: 100%; }
+  .view-sim .sim-stat-box { padding: 10px; }
+  .view-sim .sim-tcp-interview { font-size: .75rem; }
+}
+
+/* Deadlock graph */
+.view-sim .sim-deadlock-graph h3 { margin: 0 0 10px; font-size: .95rem; }
+.view-sim .sim-deadlock-wrap { overflow: auto; min-height: 420px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.view-sim .sim-deadlock-svg { display: block; width: 100%; height: 100%; min-height: 420px; }
+.view-sim .sim-deadlock-node { cursor: pointer; transition: stroke .15s, fill .15s; }
+.view-sim .sim-deadlock-node:hover { filter: brightness(1.05); }
+.view-sim .sim-deadlock-edge { transition: stroke .15s; }
+.view-sim .sim-deadlock-jstack { margin-top: 4px; }
+.view-sim .sim-deadlock-jstack-pre {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px; font-size: .8rem; font-family: var(--mono); color: var(--text);
+  overflow: auto; max-height: 220px; line-height: 1.5;
+  white-space: pre-wrap; word-wrap: break-word;
+}
+.view-sim .sim-deadlock-jstack-pre .muted { color: var(--muted); }
+
+.view-sim .sim-deadlock-status {
+  margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm); font-size: .9rem; display: flex; align-items: center; gap: 8px;
+}
+.view-sim .sim-deadlock-status .bad { background: var(--bad-soft); color: var(--bad); padding: 2px 8px; border-radius: 10px; }
+.view-sim .sim-deadlock-status .ok { background: var(--ok-soft); color: var(--ok); padding: 2px 8px; border-radius: 10px; }
+
+.view-sim .sim-deadlock-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: .8rem; color: var(--muted); }
+.view-sim .sim-deadlock-leg { display: flex; align-items: center; gap: 5px; }
+.view-sim .sim-deadlock-leg-line { width: 16px; height: 2px; border-radius: 2px; flex-shrink: 0; }
+.view-sim .sim-deadlock-leg-line.info { background: var(--info); }
+.view-sim .sim-deadlock-leg-line.ok { background: var(--ok); }
+.view-sim .sim-deadlock-leg-line.bad { background: var(--bad); }
+.view-sim .sim-deadlock-leg-line.sim-deadlock-leg-dash { background: transparent; border-top: 2px dashed var(--info); height: 0; }
+
+.view-sim .sim-deadlock-controls .sim-deadlock-status { order: 3; margin-top: 8px; border: 1px solid var(--border); background: var(--surface); }
+.view-sim .sim-apply { order: 2; }
+
+/* Paging Grid */
+.view-sim .sim-paging-grid h3 { margin: 0 0 12px; font-size: .95rem; }
+.view-sim .sim-grid-wrap { overflow-x: auto; overflow-y: auto; max-height: 70vh; }
+.view-sim .sim-paging-svg { display: block; min-width: 1000px; height: auto; }
+.view-sim .sim-grid-empty { padding: 40px; text-align: center; color: var(--muted); }
+.view-sim .sim-paging-legend { margin: 12px 0; }
+.view-sim .sim-paging-summary { margin-top: 16px; }
+.view-sim .sim-summary-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.view-sim .sim-summary-table th, .view-sim .sim-summary-table td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+.view-sim .sim-summary-table th:first-child, .view-sim .sim-summary-table td:first-child { text-align: left; }
+.view-sim .sim-summary-table th { color: var(--muted); font-weight: 600; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; }
+
+/* Belady Demo */
+.view-sim .sim-belady { margin-top: 12px; padding: 12px; background: var(--surface-2); border-radius: var(--radius); border: 1px solid var(--border); }
+.view-sim .sim-belady-btn { margin-right: 12px; }
+.view-sim .sim-belady-desc { display: inline; margin: 0; color: var(--muted); font-size: .85rem; }
+
+/* Paging Controls */
+.view-sim .sim-frames-wrap { flex: 1; min-width: 120px; }
+.view-sim .sim-algo-checks { flex: 1; min-width: 200px; display: flex; flex-wrap: wrap; gap: 12px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.view-sim .sim-algo-checks legend { font-size: .8rem; color: var(--muted); font-weight: 600; padding: 0 8px; }
+.view-sim .sim-algo-label { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; cursor: pointer; }
+.view-sim .sim-algo-check { width: 16px; height: 16px; accent-color: var(--accent); }
+
+/* Mobile */
+@media (max-width: 640px) {
+  .view-sim .sim-algo-checks { flex-direction: column; gap: 8px; }
+  .view-sim .sim-belady { flex-direction: column; gap: 8px; align-items: stretch; }
+  .view-sim .sim-belady-btn { width: 100%; margin-right: 0; }
+  .view-sim .sim-frames-wrap { min-width: 0; width: 100%; }
+  .view-sim .sim-summary-table th, .view-sim .sim-summary-table td { padding: 10px 8px; font-size: .8rem; }
 }
