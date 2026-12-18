@@ -1,6 +1,6 @@
 # T3995R — Fact-check nội dung mới của T3995
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-scenario.js`
 
@@ -21,3 +21,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - Markup format correct: no backtick/`${` in template literals, proper schema compliance
 
 Status: DONE
+- 2026-12-18T04:03 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
