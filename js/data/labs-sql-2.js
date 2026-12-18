@@ -9368,6 +9368,241 @@ Kết quả: mỗi nhánh Index Scan, tổng 14,9 ms, nhanh ~160 lần so với 
     'Có phòng ngừa: EXPLAIN trong PR, cảnh báo Seq Scan bảng lớn, theo dõi chỉ mục chưa dùng',
   ],
   tags: ['postgresql', 'or-query', 'bitmapor', 'seq-scan', 'union-all', 'composite-index', 'query-optimization', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-110',
+    category: 'sql',
+    title: 'API danh sách đơn hàng chậm do thiếu chỉ mục hợp lẻ kèm ORDER BY (EXPLAIN ANALYZE trước/sau)',
+    level: 'mid',
+    scenario: `**Bối cảnh.** Dịch vụ **OrderService** (Spring Boot 3.3, Java 17, PostgreSQL 15.6 trên RDS) có bảng {{orders}} (8 triệu dòng, khoảng 2 GB). API "Đơn hàng của khách hàng" lấy danh sách đơn của một khách hàng, lọc theo trạng thái và sắp xếp mới nhất:
+
+{{SELECT id, code, customer_id, status, total_amount, created_at
+FROM orders
+WHERE customer_id = 55321 AND status = 'DELIVERED'
+ORDER BY created_at DESC
+LIMIT 20;}}
+
+Hiện bảng chỉ có một chỉ mục đơn lẻ {{idx_orders_customer}} trên cột {{customer_id}}. API p99 nhảy từ 40 ms lên 1,8 giây vào giờ cao điểm. EXPLAIN ANALYZE cho thấy planner dùng Index Scan trên {{idx_orders_customer}} (lấy hàng của khách 55321), sau đó mới lọc {{status}} và sắp xếp {{created_at}} trong bộ nhớ. Khi khách hàng có nhiều đơn hàng (ví dụ khách VIP 55321 có 12.000 đơn), bước sắp xếp và lọc chöp hàng ngàn dòng -> chậm.
+
+**Việc bạn có.** Hai artifact: EXPLAIN (ANALYZE, BUFFERS) trước khi thêm chỉ mục, và EXPLAIN (ANALYZE, BUFFERS) sau khi tạo chỉ mục hợp lẻ. Hãy giải thích vì sao chỉ mục đơn lẻ không đủ, và tạo chỉ mục nào để API nhanh lại.`,
+    artifacts: [
+      {
+        name: 'explain-before.txt',
+        lang: 'text',
+        content: `-- EXPLAIN (ANALYZE, BUFFERS) - trước khi thêm chỉ mục hợp lẻ
+-- Câu lệnh: SELECT id, code, customer_id, status, total_amount, created_at FROM orders WHERE customer_id = 55321 AND status = 'DELIVERED' ORDER BY created_at DESC LIMIT 20;
+
+                                                             QUERY PLAN
+------------------------------------------------------------------------------------------------
+ Limit  (cost=0.43..45.20 rows=20 width=72) (actual time=1245.678..1245.701 rows=20 loops=1)
+   ->  Sort  (cost=0.43..45.20 rows=20 width=72) (actual time=1245.676..1245.698 rows=20 loops=1)
+         Sort Key: created_at DESC
+         Sort Method: quicksort  Memory: 25kB
+         ->  Index Scan using idx_orders_customer on orders  (cost=0.43..45.19 rows=20 width=72) (actual time=0.023..1245.650 rows=12000 loops=1)
+               Index Cond: (customer_id = 55321)
+               Filter: (status = 'DELIVERED'::text)
+               Rows Removed by Filter: 11980
+   Buffers: shared hit=342 read=8
+ Planning Time: 0.245 ms
+ Execution Time: 1245.712 ms
+-- Bảng 8 triệu dòng. Chỉ mục idx_orders_customer trên customer_id tìm được 12.000 đơn của khách 55321,
+-- sau đó lọc bỏ 11.980 đơn không phải DELIVERED, sắp xếp 20 đơn còn lại theo created_at DESC.
+-- Thực tế chỉ cần 20 dòng nhưng planner phải quét 12.000 dòng qua index rồi sort.`,
+      },
+      {
+        name: 'explain-after.txt',
+        lang: 'text',
+        content: `-- EXPLAIN (ANALYZE, BUFFERS) - sau khi tạo chỉ mục hợp lẻ
+-- Câu lệnh tạo chỉ mục: CREATE INDEX idx_orders_customer_status_created ON orders (customer_id, status, created_at DESC);
+-- Câu lệnh truy vấn: SELECT id, code, customer_id, status, total_amount, created_at FROM orders WHERE customer_id = 55321 AND status = 'DELIVERED' ORDER BY created_at DESC LIMIT 20;
+
+                                                             QUERY PLAN
+------------------------------------------------------------------------------------------------
+ Limit  (cost=0.43..11.26 rows=20 width=72) (actual time=0.045..0.048 rows=20 loops=1)
+   ->  Index Scan using idx_orders_customer_status_created on orders  (cost=0.43..11.26 rows=20 width=72) (actual time=0.043..0.046 rows=20 loops=1)
+         Index Cond: ((customer_id = 55321) AND (status = 'DELIVERED'::text))
+   Buffers: shared hit=3
+ Planning Time: 0.189 ms
+ Execution Time: 0.055 ms
+-- Chỉ mục hợp lẻ (customer_id, status, created_at DESC) cho phép tìm trực tiếp 20 đơn DELIVERED
+-- của khách 55321, đã sẵn sắp xếp theo created_at DESC, không cần Sort.`,
+      },
+      {
+        name: 'app-log.txt',
+        lang: 'text',
+        content: `2026-12-10 14:30:15.102 WARN  [http-nio-8080-exec-45] c.s.OrderController : GET /api/v1/orders?customer_id=55321&status=DELIVERED&sort=created_at,desc -> 200 in 1246 ms
+2026-12-10 14:30:22.331 WARN  c.s.OrderController : GET /api/v1/orders?customer_id=88102&status=DELIVERED&sort=created_at,desc -> 200 in 1189 ms
+-- p99 API danh sách đơn hàng nhảy từ 40 ms lên 1,8 giây
+-- Khách hàng VIP 55321 có 12.000 đơn hàng, chỉ 20 đơn là DELIVERED
+-- Khách hàng 88102 có 9.500 đơn hàng, chỉ 15 đơn là DELIVERED`,
+      },
+    ],
+    questions: [
+      'Vì sao chỉ mục đơn lẻ idx_orders_customer trên customer_id không đủ để truy vấn này chạy nhanh?',
+      'Tại sao EXPLAIN trước có bước Sort trên 12.000 dòng, còn EXPLAIN sau không có Sort?',
+      'Chỉ mục hợp lẻ nào nên tạo, và thứ tự cột trong chỉ mục có ý nghĩa gì ở đây?',
+    ],
+    hints: [
+      'Chỉ mục idx_orders_customer chỉ hỗ trợ tìm theo customer_id. Hai điều kiện còn lại (status =, ORDER BY created_at) phải làm sau khi lấy hàng từ index.',
+      'EXPLAIN trước: Index Scan trả 12.000 dòng (tất cả đơn của khách 55321), Filter bỏ 11.980 dòng, Sort sắp xếp 20 dòng còn lại. Chi phí cao do phải xử lý 12.000 dòng.',
+      'Chỉ mục hợp lẻ (customer_id, status, created_at DESC) cho phép PostgreSQL tìm trực tiếp customer_id = 55321 AND status = DELIVERED trong index, và các dòng đã được sắp xếp theo created_at DESC nên không cần Sort. Thứ tự cột quan trọng: cột dùng trong equality (customer_id, status) đứng trước, cột dùng trong ORDER BY (created_at) đứng sau.',
+    ],
+    answer: `**Tóm tắt:** API danh sách đơn hàng chậm vì chỉ mục đơn lẻ {{idx_orders_customer}} trên {{customer_id}} không đủ cho câu lệnh có thêm điều kiện {{status}} và sắp xếp {{ORDER BY created_at DESC}}. Planner phải quét 12.000 đơn của khách 55321 qua index, lọc bỏ 11.980 đơn không phải DELIVERED, rồi sắp xếp 20 dòng còn lại trong bộ nhớ -> 1,2 giây. Tạo chỉ mục hợp lẻ {{(customer_id, status, created_at DESC)}} cho phép tìm trực tiếp 20 đơn DELIVERED của khách, đã sẵn sắp xếp, không cần Sort -> 0,055 ms (nhanh hơn khoảng 22.000 lần).
+
+### Kiến thức nền: chỉ mục đơn lẻ vs chỉ mục hợp lẻ
+**Chỉ mục đơn lẻ (single-column index)**: chỉ mục trên một cột, hỗ trợ tìm kiếm nhanh theo cột đó. Các điều kiện khác trong WHERE hoặc ORDER BY phải được xử lý sau khi lấy hàng từ index (lọc trong heap, sắp xếp trong bộ nhớ).
+
+**Chỉ mục hợp lẻ (composite index / multi-column index)**: chỉ mục trên nhiều cột. PostgreSQL có thể sử dụng chỉ mục này cho các điều kiện equality trên các cột đầu của chỉ mục, và nếu cột cuối dùng cho ORDER BY, dữ liệu trong chỉ mục đã được sắp xếp trước -> không cần bước Sort.
+
+Quy tắc thiết kế chỉ mục hợp lẻ: cột dùng trong điều kiện equality (=) đứng trước, cột dùng trong điều kiện range (> < BETWEEN) hoặc ORDER BY đứng sau. Nếu đặt cột range trước cột equality, chỉ mục không thể tận dụng được phần sau cột range.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} 8 triệu dòng, chỉ có chỉ mục đơn lẻ {{idx_orders_customer}} trên {{customer_id}}.
+2. Truy vấn có ba phần: lọc {{customer_id = 55321}} (equality), lọc {{status = 'DELIVERED'}} (equality), sắp xếp {{ORDER BY created_at DESC}} (ordering), giới hạn {{LIMIT 20}}.
+3. Chỉ mục đơn lẻ chỉ hỗ trợ phần 1. PostgreSQL lấy 12.000 đơn của khách 55321 qua index, rồi lọc phần 2 trong heap (bỏ 11.980 dòng), rồi sắp xếp phần 3 trong bộ nhớ (Sort), rồi lấy 20 dòng đầu (Limit).
+4. Khi khách VIP có nhiều đơn (12.000 đơn), bước lọc và sắp xếp phải xử lý hàng ngàn dòng -> chậm (1,2 giây). Khi khách thường có ít đơn, truy vấn vẫn nhanh -> p99 bị kéo cao bởi khách VIP.
+
+### Dẫn chứng
+- Artifact 1 (EXPLAIN trước): **Index Scan using idx_orders_customer**, actual rows=12000 (không phải 20 như planner ước tính), **Filter: (status = 'DELIVERED')**, **Rows Removed by Filter: 11980**, bước **Sort** với Sort Key created_at DESC, **Execution Time: 1245.712 ms**.
+- Artifact 2 (EXPLAIN sau): **Index Scan using idx_orders_customer_status_created**, Index Cond trên cả {{customer_id}} và {{status}}, không có bước Sort, **Execution Time: 0.055 ms**.
+- Artifact 3 (app log): truy vấn chậm 1246 ms và 1189 ms cho hai khách VIP, p99 nhảy từ 40 ms lên 1,8 giây.
+
+### Cách sửa
+Tạo chỉ mục hợp lẻ:
+{{CREATE INDEX idx_orders_customer_status_created ON orders (customer_id, status, created_at DESC);}}
+
+Thứ tự cột: {{customer_id}} và {{status}} dùng trong điều kiện equality -> đặt đầu. {{created_at}} dùng trong ORDER BY -> đặt sau, với hướng DESC khớp với truy vấn. Với chỉ mục này, PostgreSQL tìm trực tiếp các dòng thỏa cả hai điều kiện equality trong index, và dữ liệu đã được sắp xếp theo created_at DESC -> Limit lấy 20 dòng đầu mà không cần Sort.
+
+### Phòng ngừa
+- Luôn kèm {{EXPLAIN (ANALYZE, BUFFERS)}} trong PR thay đổi truy vấn, so sánh trên staging có dữ liệu tỉ lệ production.
+- Khi truy vấn có WHERE với nhiều điều kiện equality cộng ORDER BY, xem xét chỉ mục hợp lẻ với cột equality trước, cột ORDER BY sau.
+- Theo dõi chỉ mục chưa dùng (pg_stat_user_indexes idx_scan = 0) và chỉ mục trùng lặp.
+- Không tạo quá nhiều chỉ mục hợp lèle; mỗi chỉ mục tăng chi phí ghi (INSERT/UPDATE/DELETE) và diện tích lưu trữ.
+
+> Senior tip: **Chỉ mục hợp lẻ không phải là "đặt tất cả cột vào một cái index". Thứ tự cột quyết định xem chỉ mục có hiệu quả hay không.** Cột equality đầu, cột range/Order By sau. Và hãy luôn đo EXPLAIN ANALYZE trước khi quyết định thêm chỉ mục — đôi khi việc viết lại truy vấn (ví dụ UNION ALL) lại rẻ hơn tạo chỉ mục mới.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: chỉ mục đơn lẻ trên customer_id không hỗ trợ điều kiện status và ORDER BY created_at, buộc PostgreSQL quét 12.000 dòng rồi lọc và sắp xếp',
+      'Dẫn chứng đúng: EXPLAIN trước Index Scan rows=12000, Filter status, Rows Removed by Filter 11980, bước Sort, Execution Time 1,2 giây; sau chỉ mục hợp lẻ không có Sort, Execution Time 0,055 ms',
+      'Giải thích đúng chỉ mục hợp lẻ: cột equality (customer_id, status) đặt trước, cột ORDER BY (created_at) đặt sau, dữ liệu trong index đã được sắp xếp trước',
+      'Đề xuất sửa đúng: CREATE INDEX idx_orders_customer_status_created ON orders (customer_id, status, created_at DESC)',
+      'Có phòng ngừa: EXPLAIN trong PR, theo dõi chỉ mục chưa dùng, không tạo quá nhiều chỉ mục hợp lẻ',
+    ],
+    tags: ['postgresql', 'composite-index', 'order-by', 'explain-analyze', 'query-optimization', 'index', 'single-column-index'],
+  },
+  {
+    id: 'lab-sql-111',
+    category: 'sql',
+    title: 'Deadlock hai giao dịch cập nhật tồn kho theo thứ tự khác (log deadlock detected với pid và relation id khớp)',
+    level: 'mid',
+    scenario: `**Bối cảnh.** Hệ thống **KhoViet** (Spring Boot 3.3, Java 17, PostgreSQL 15.6 trên RDS) quản lý tồn kho sản phẩm trong bảng {{products}} (2 triệu dòng) và bảng {{inventory_items}} (5 triệu dòng). Hai giao dịch cùng cập nhật tồn kho nhưng theo thứ tự khác nhau:
+
+Giao dịch A (mã đơn hàng #A1001):
+  1. UPDATE products SET stock = stock - 5 WHERE id = 1001;
+  2. UPDATE products SET stock = stock - 5 WHERE id = 1002;
+  3. UPDATE inventory_items SET reserved = reserved + 5 WHERE product_id = 1001;
+
+Giao dịch B (mã đơn hàng #B2002):
+  1. UPDATE products SET stock = stock - 3 WHERE id = 1002;
+  2. UPDATE products SET stock = stock - 3 WHERE id = 1001;
+  3. UPDATE inventory_items SET reserved = reserved + 3 WHERE product_id = 1002;
+
+Khi hai giao dịch chạy đồng thời, giao dịch A khóa sản phẩm 1001 rồi chờ khóa sản phẩm 1002, còn giao dịch B khóa sản phẩm 1002 rồi chờ khóa sản phẩm 1001 -> deadlock. PostgreSQL phát hiện và hủy một trong hai giao dịch.
+
+**Việc bạn có.** Một artifact: log PostgreSQL ghi "deadlock detected" chứa process ID (pid) và relation ID (OID) của các bảng liên quan. Hãy phân tích log, xác định nguyên nhân, và đề xuất cách sửa để tránh deadlock.`,
+    artifacts: [
+      {
+        name: 'postgresql-deadlock.log',
+        lang: 'text',
+        content: `-- PostgreSQL 15.6 deadlock log, 2026-12-10 14:32:18 +07
+-- Process 23454: giao dịch A (mã đơn #A1001), user orderapp
+-- Process 23459: giao dịch B (mã đơn #B2002), user orderapp
+-- Bảng liên quan: products (relation OID 24591), inventory_items (relation OID 24592)
+
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"deadlock detected","ERROR","deadlock detected",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"Process 23454 waits for ShareLock on transaction 789012; blocked by process 23459.","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"Process 23454: UPDATE products SET stock = stock - 5 WHERE id = 1001;","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"Process 23459: UPDATE products SET stock = stock - 3 WHERE id = 1002;","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"Process 23459 waits for ShareLock on transaction 789011; blocked by process 23454.","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"Process 23459: UPDATE products SET stock = stock - 3 WHERE id = 1002;","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"DETAIL: Process 23454 holds RowExclusiveLock on tuple (0,12) in relation 24591 (products);","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"          waits for ShareLock on transaction 789012.","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"       Process 23459 holds RowExclusiveLock on tuple (0,18) in relation 24591 (products);","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"          waits for ShareLock on transaction 789011.","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"HINT: See server log for query details.","LOG","",,,,,,,,,
+2026-12-10 14:32:18.442 +07,23454,pg12345,1234,"kho-viet","orderapp",1733818338,442,,"ERROR: deadlock detected","ERROR","deadlock detected",,,,,,,,,
+-- Kết quả: Process 23454 bị chọn làm victim, transaction bị rollback. Process 23459 tiếp tục hoàn thành.
+-- Relation OID 24591 là bảng products, xuất hiện đồng nhất cho cả hai process.`,
+      },
+    ],
+    questions: [
+      'Tại sao hai giao dịch cập nhật tồn kho lại bị deadlock, mặc dù chúng cập nhật sản phẩm khác nhau (1001 và 1002)?',
+      'Trong log deadlock, process ID (pid) và relation ID (OID) của các bảng có ý nghĩa gì, và chúng khớp nhau như thế nào?',
+      'Bạn sẽ sửa code thế nào để tránh deadlock này tái diễn?',
+    ],
+    hints: [
+      'Deadlock xảy ra khi giao dịch A khóa tài nguyên X rồi chờ Y, còn giao dịch B khóa Y rồi chờ X. Ở đây cả hai giao dịch khóa cùng bảng products nhưng theo thứ tự ngược lại với các sản phẩm khác nhau.',
+      'pid là mã tiến trình PostgreSQL của mỗi giao dịch (23454 và 23459). relation OID (24591) là mã định danh của bảng products trong catalog PostgreSQL, xuất hiện đồng nhất cho cả hai process vì chúng khóa cùng một bảng.',
+      'Cách sửa đơn giản nhất là các giao dịch phải khóa các tài nguyên theo cùng một thứ tự (ví dụ: luôn cập nhật products trước, rồi mới cập nhật inventory_items, và luôn theo thứ tự id tăng dần).',
+    ],
+    answer: `**Tóm tắt:** Hai giao dịch cập nhật tồn kho theo thứ tự ngược nhau gây deadlock. Giao dịch A khóa hàng products id=1001 rồi chờ khóa products id=1002; giao dịch B khóa hàng products id=1002 rồi chờ khóa hàng products id=1001. PostgreSQL phát hiện chuỗi chờ khóa vòng tròn và hủy giao dịch A (process 23454). Log ghi deadlock detected với process ID 23454 và 23459, relation OID 24591 (bảng products) khớp nhau cho cả hai process. Cách sửa: luôn khóa tài nguyên theo thứ tự cố định (ví dụ: cập nhật products theo id tăng dần trước, rồi mới cập nhật inventory_items) để không tạo thành chuỗi chờ vòng tròn.
+
+### Kiến thức nền: deadlock là gì
+**Deadlock (khóa chết)** xảy ra khi hai hoặc nhiều giao dịch chờ nhau thành vòng tròn: giao dịch A giữ khóa trên tài nguyên X và chờ tài nguyên Y, giao dịch B giữ khóa trên Y và chờ X. Hai giao dịch đều đứng yên, không ai có thể tiếp tục.
+
+PostgreSQL có bộ phát hiện deadlock tự động. Khi phát hiện chuỗi chờ vòng tròn, PostgreSQL chọn một giao dịch làm "victim", hủy transaction đó (rollback), và báo lỗi "deadlock detected" cho ứng dụng. Giao dịch còn lại được phép tiếp tục.
+
+Trong log PostgreSQL, mỗi quá trình cơ sở dữ liệu có một **process ID (pid)** duy nhất. Mỗi bảng trong cơ sở dữ liệu có một **relation OID** (mã đối tượng) trong catalog. Khi ghi log deadlock, PostgreSQL liệt kê pid của các giao dịch tham gia và relation OID của các bảng bị khóa, giúp bạn xác định chính xác những giao dịch và bảng nào tham gia vào deadlock.
+
+### Nguyên nhân gốc, từng bước
+1. Giao dịch A (process 23454) bắt đầu: UPDATE products SET stock = stock - 5 WHERE id = 1001; -> PostgreSQL khóa hàng id=1001 trong bảng products (relation OID 24591).
+2. Giao dịch B (process 23459) bắt đầu: UPDATE products SET stock = stock - 3 WHERE id = 1002; -> PostgreSQL khóa hàng id=1002 trong bảng products (relation OID 24591).
+3. Giao dịch A tiếp tục: UPDATE products SET stock = stock - 5 WHERE id = 1002; -> A cần khóa hàng id=1002 nhưng B đang giữ khóa -> A chờ.
+4. Giao dịch B tiếp tục: UPDATE products SET stock = stock - 3 WHERE id = 1001; -> B cần khóa hàng id=1001 nhưng A đang giữ khóa -> B chờ.
+5. Chuỗi chờ vòng tròn: A giữ 1001 chờ 1002, B giữ 1002 chờ 1001 -> deadlock.
+6. PostgreSQL phát hiện chuỗi chờ vòng tròn, chọn process 23454 làm victim, rollback transaction của A.
+7. Process 23459 (giao dịch B) được phép tiếp tục và hoàn thành.
+
+### Dẫn chứng
+- Artifact (postgresql-deadlock.log): **Process 23454 waits for ShareLock on transaction 789012; blocked by process 23459** và **Process 23459 waits for ShareLock on transaction 789011; blocked by process 23454** -> chuỗi chờ vòng tròn.
+- Cả hai process đều tham gia deadlock trên **relation 24591 (products)**: Process 23454 holds RowExclusiveLock on tuple (0,12) in relation 24591, Process 23459 holds RowExclusiveLock on tuple (0,18) in relation 24591.
+- Relation OID 24591 xuất hiện đồng nhất cho cả hai process, xác nhận chúng khóa cùng một bảng (products).
+- Kết quả: **ERROR: deadlock detected**, process 23454 bị rollback, process 23459 hoàn thành.
+
+### Cách sửa
+**Quy tắc vàng: luôn khóa tài nguyên theo cùng một thứ tự.** Ví dụ, sửa cả hai giao dịch để luôn cập nhật products theo id tăng dần trước, rồi mới cập nhật inventory_items:
+
+Giao dịch A (sửa):
+  1. UPDATE products SET stock = stock - 5 WHERE id = 1001;
+  2. UPDATE products SET stock = stock - 5 WHERE id = 1002;
+  3. UPDATE inventory_items SET reserved = reserved + 5 WHERE product_id = 1001;
+
+Giao dịch B (sửa):
+  1. UPDATE products SET stock = stock - 3 WHERE id = 1001;
+  2. UPDATE products SET stock = stock - 3 WHERE id = 1002;
+  3. UPDATE inventory_items SET reserved = reserved + 3 WHERE product_id = 1002;
+
+Hoặc đơn giản hơn: nếu hai giao dịch chỉ cần cập nhật products, hãy đảm bảo chúng luôn cập nhật theo thứ tự id tăng dần. Nếu giao dịch cần cập nhật products 1001 và 1002, hãy luôn cập nhật 1001 trước 1002.
+
+Các biện pháp bổ trợ:
+- Giữ transaction ngắn ngủi: chỉ giữ khóa trong thời gian tối thiểu.
+- Dùng SELECT ... FOR UPDATE theo thứ tự cố định nếu cần đọc trước khi ghi.
+- Xử lý lỗi deadlock trong ứng dụng: bắt SQLException với SQLState '40001' (serialization_failure) và retry giao dịch.
+
+### Phòng ngừa
+- Quy tắc review: mọi giao dịch cập nhật nhiều hàng/bảng phải khóa theo thứ tự cố định (ví dụ: theo id tăng dần).
+- Giữ transaction ngắn, tránh giữ khóa trong khi gọi API ngoài hoặc thực hiện I/O lâu.
+- Theo dõi log PostgreSQL để phát hiện deadlock sớm, thiết lập cảnh báo khi số lượng deadlock tăng.
+- Trong code Java, bắt SQLException với SQLState '40001' và retry giao dịch thay vì hiển thị lỗi cho người dùng.
+
+> Senior tip: **Deadlock không phải do "câu SQL sai" mà do "thứ tự khóa không nhất quán".** Hai giao dịch có thể cập nhật dữ liệu khác nhau hoàn toàn, nhưng nếu chúng khóa cùng tập hợp tài nguyên theo thứ tự ngược lại, deadlock chắc chắn sẽ xảy ra khi chúng chạy đồng thời. Cách sửa rẻ nhất và hiệu quả nhất là thống nhất thứ tự khóa trên toàn hệ thống — ví dụ: luôn cập nhật bảng cha trước bảng con, luôn cập nhật theo id tăng dần. Và hãy luôn viết code nhận biết deadlock (SQLState 40001) để retry tự động, thay để để lỗi lan tới người dùng.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: hai giao dịch cập nhật tồn kho theo thứ tự ngược nhau, tạo thành chuỗi chờ khóa vòng tròn trên cùng bảng products',
+      'Dẫn chứng đúng: log ghi Process 23454 chờ Process 23459 và ngược lại, relation OID 24591 (products) khớp cho cả hai process, pid 23454 và 23459 là mã tiến trình riêng biệt',
+      'Giải thích đúng deadlock: giao dịch A giữ khóa X chờ Y, giao dịch B giữ khóa Y chờ X; PostgreSQL phát hiện chuỗi vòng tròn và hủy một giao dịch',
+      'Đề xuất sửa đúng: luôn khóa tài nguyên theo thứ tự cố định (ví dụ: cập nhật products theo id tăng dần trước, rồi mới inventory_items), giữ transaction ngắn',
+      'Có phòng ngừa: bắt SQLException SQLState 40001 để retry, theo dõi log deadlock, quy tắc review thứ tự khóa',
+    ],
+    tags: ['postgresql', 'deadlock', 'transaction', 'concurrency', 'inventory', 'process-id', 'relation-oid'],
   }
 );
 

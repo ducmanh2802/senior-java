@@ -4747,6 +4747,8 @@ window.DATA_INDEX = {
     ["lab-sql-107","sql","Job JDBC thủ công nuốt exception làm rò connection và transaction chưa đóng: pool cạn dần, bảng invoice phình 9 ngày","senior"],
     ["lab-sql-108","sql","ALTER TABLE thêm CHECK constraint VALIDATE trên bảng hot chặn ghi trong 6 phút","senior"],
     ["lab-sql-109","sql","Query OR ghép độ chính xác và khoảng thời gian: planner chọn Seq Scan dù có 2 index","senior"],
+    ["lab-sql-110","sql","API danh sách đơn hàng chậm do thiếu chỉ mục hợp lẻ kèm ORDER BY (EXPLAIN ANALYZE trước/sau)","mid"],
+    ["lab-sql-111","sql","Deadlock hai giao dịch cập nhật tồn kho theo thứ tự khác (log deadlock detected với pid và relation id khớp)","mid"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
