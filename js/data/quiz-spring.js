@@ -17774,7 +17774,240 @@ Sau đó test có thể verify(emailService).send(any()) nếu muốn xác nhậ
 - **Gán bằng null**: không phải cú pháp Java/Mockito.
 - **doReturn()**: không tồn tại đơn lẻ như vậy; doReturn phải đi kèm đối số (doReturn(value).when(...)) và cũng không dùng cho void.
 
-> Senior tip: nhớ quy tắc: method có trả về dùng {{when}}/{{doReturn}}; method void dùng {{doNothing}}/{{doThrow}}/{{doAnswer}}.`}
+> Senior tip: nhớ quy tắc: method có trả về dùng {{when}}/{{doReturn}}; method void dùng {{doNothing}}/{{doThrow}}/{{doAnswer}}.`},
+{
+  id: 'qz-db-038',
+  topic: 'db', level: 'lead',
+  q: `Một truy vấn {{SELECT ... FROM orders JOIN customers ON ... WHERE orders.status = 'SHIPPED' AND customers.tier = 'GOLD'}} chạy chậm. EXPLAIN ANALYZE cho thấy: Hash Join, Seq Scan trên orders (filter status), Seq Scan trên customers (filter tier). Estimated rows: orders=5M, customers=200k; Actual rows: orders=50k, customers=2k. Nguyên nhân gốc rễ có thể là gì?`,
+  options: [
+    'Thiếu index trên orders.status và customers.tier',
+    'Statistics lỗi thời (stale statistics) khiến planner ước lượng sai cardinality',
+    'Hash Join không phù hợp, cần ép dùng Nested Loop',
+    'Cần tăng work_mem để Hash Join không spill ra disk'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Statistics lỗi thời (stale statistics) khiến planner ước lượng sai cardinality.**
+
+### Vì sao đúng
+{{EXPLAIN ANALYZE}} cho thấy **Estimated rows** lớn gấp 100 lần **Actual rows** (5M vs 50k, 200k vs 2k). Planner dùng thống kê trong {{pg_statistic}} (cập nhật bởi {{ANALYZE}} hoặc autovacuum) để ước lượng selectivity của {{WHERE}}. Nếu thống kê cũ (ví dụ bảng vừa bulk insert/delete lớn mà autovacuum chưa kịp chạy ANALYZE), planner tin rằng filter {{status = 'SHIPPED'}} trả về 5M hàng thay vì 50k → chọn Hash Join + Seq Scan (phù hợp cho large result set) thay vì Index Scan + Nested Loop (phù hợp cho small result set). Chạy {{ANALYZE orders; ANALYZE customers}} sẽ cập nhật thống kê, planner chọn plan tối ưu.
+
+### Vì sao các phương án còn lại sai
+- **Thiếu index**: có index planner vẫn có thể chọn Seq Scan nếu ước lượng cardinality sai (tưởng kết quả lớn). Index là giải pháp thứ cấp sau khi thống kê đúng.
+- **Ép Nested Loop**: không nên ép plan cứng; khi thống kê đúng, planner tự chọn plan tốt nhất.
+- **Tăng work_mem**: spill disk chỉ làm chậm hơn, không phải nguyên nhân chọn plan sai.
+
+> Senior tip: Bật {{track_counts=on}}, {{autovacuum=on}}, giảm {{autovacuum_analyze_scale_factor}} cho bảng thay đổi dữ liệu nhanh. Dùng {{pg_stat_clear_snapshot()}} hoặc {{pg_sleep}} sau bulk load để autovacuum kịp analyze. Theo dõi {{pg_stat_user_tables.last_analyze}}.`,
+},
+{
+  id: 'qz-db-039',
+  topic: 'db', level: 'senior', multi: true,
+  q: `Về Covering Index ({{INCLUDE}} clause) từ PostgreSQL 11. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Cột INCLUDE không nằm trong khóa index (key columns), chỉ lưu ở leaf để hỗ trợ Index Only Scan',
+    'Cột INCLUDE tham gia vào điều kiện WHERE và ORDER BY như cột khóa',
+    'Covering index cho phép truy vấn SELECT chỉ đọc index mà không cần heap fetch (Index Only Scan) nếu Visibility Map cho phép',
+    'Số cột INCLUDE không giới hạn, không ảnh hưởng kích thước index'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cột INCLUDE chỉ lưu ở leaf (không phải key), hỗ trợ Index Only Scan tránh heap fetch.**
+
+### Vì sao đúng
+- **Không phải key**: {{CREATE INDEX ON t (a) INCLUDE (b, c)}} — {{a}} là key column (dùng cho WHERE, JOIN, ORDER BY), {{b, c}} là **non-key** (payload) chỉ lưu ở leaf page. Kích thước index nhỏ hơn so với làm key column (không chia bucket, không ảnh hưởng b-tree height).
+- **Index Only Scan**: khi query chỉ select {{a, b, c}} và filter {{WHERE a = 1}}, Postgres đọc entry trong index leaf, nếu **Visibility Map** cho thấy trang heap "all visible" (không có transaction chưa commit sửa trang đó) → trả kết quả ngay từ index, **không đọc heap** → cực nhanh.
+
+### Vì sao các phương án còn lại sai
+- **INCLUDE tham gia WHERE/ORDER BY**: sai, chỉ key column mới dùng cho predicate và ordering; INCLUDE chỉ là payload.
+- **Không giới hạn, không ảnh hưởng kích thước**: sai, mỗi cột INCLUDE tăng kích thước leaf entry; có giới hạn thực tế (max 32 cột INCLUDE, tổng width < ~2KB/page). Quá nhiều cột làm index to, giảm fanout, tăng height.
+
+> Senior tip: Dùng covering index cho "wide table, narrow query" (bảng nhiều cột, query chỉ lấy vài cột). Kết hợp với partial index: {{CREATE INDEX ON orders (id) INCLUDE (customer_id, total) WHERE status = 'SHIPPED'}}. Chú ý: Index Only Scan yêu cầu VACUUM thường xuyên để cập nhật Visibility Map.`,
+},
+{
+  id: 'qz-db-040',
+  topic: 'db', level: 'senior',
+  q: `Transaction chạy ở mức {{Serializable}} báo lỗi: "ERROR: could not serialize access due to read/write dependencies among transactions". Nguyên nhân gốc rễ phổ biến nhất là gì?`,
+  options: [
+    'Deadlock giữa hai transaction',
+    'Serialization anomaly (ví dụ: write skew) do snapshot isolation không ngăn chặn hoàn toàn ở mức Serializable',
+    'Lock timeout do chờ row lock quá lâu',
+    'Unique constraint violation khi INSERT trùng khóa chính'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Serialization anomaly (write skew) do snapshot isolation không ngăn chặn hoàn toàn ở mức Serializable.**
+
+### Vì sao đúng
+Postgres hiện thực {{Serializable}} bằng **Serializable Snapshot Isolation (SSI)**. SSI phát hiện các *dangerous structure* (rw-conflict + wr-conflict) và abort một transaction khi thấy serialization anomaly. Điển hình là **write skew**: hai transaction đọc cùng một tập dữ liệu (ví dụ: kiểm tra số dư tài khoản), rồi mỗi bên cập nhật hàng khác nhau, dẫn đến trạng thái không thể đạt được bằng serial execution. Ở {{Read Committed}} và {{Repeatable Read}} (snapshot isolation thường), write skew **không bị phát hiện**; chỉ {{Serializable}} (SSI) mới bắt và ném lỗi này.
+
+### Vì sao các phương án còn lại sai
+- **Deadlock**: báo lỗi 'deadlock detected', không phải serialization failure.
+- **Lock timeout**: báo 'lock_timeout' hoặc 'statement_timeout', khác hẳn.
+- **Unique violation**: báo 'duplicate key value violates unique constraint', không liên quan đến serialization.
+
+> Senior tip: Khi gặp lỗi này, **retry transaction** là phản ứng chuẩn (idempotent retry). Đảm bảo logic nghiệp vụ cho phép retry an toàn. Có thể giảm tỷ lệ abort bằng cách: (1) thêm {{SELECT ... FOR SHARE}} để tạo conflict sớm hơn, (2) thiết kế schema tránh write skew (ví dụ: dùng constraint/deferrable trigger), (3) chấp nhận Repeatable Read + lock thủ công cho các case quan trọng.`,
+},
+{
+  id: 'qz-db-041',
+  topic: 'db', level: 'lead',
+  q: `Bảng lớn (500GB) chạy autovacuum nhưng {{pg_stat_user_tables.n_dead_tup}} không giảm, {{last_autovacuum}} không cập nhật. Dòng log autovacuum: "autovacuum: skipped analyze for ...: lock not available". Nguyên nhân và cách khắc phục?`,
+  options: [
+    'autovacuum bị tắt toàn cục, bật {{autovacuum=on}} trong postgresql.conf',
+    'Bảng đang bị khóa {{AccessExclusiveLock}} bởi DDL (CREATE INDEX CONCURRENTLY, ALTER TABLE...) chạy lâu, autovacuum không thể lấy {{ShareUpdateExclusiveLock}}',
+    'work_mem quá nhỏ, tăng lên để autovacuum chạy nhanh hơn',
+    'Cần chạy VACUUM FULL thủ công để giải phóng không gian'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: DDL chạy lâu (CREATE INDEX CONCURRENTLY, ALTER TABLE) giữ AccessExclusiveLock, chặn autovacuum lấy ShareUpdateExclusiveLock.**
+
+### Vì sao đúng
+{{autovacuum}} cần {{ShareUpdateExclusiveLock}} trên bảng để quét và dọn dead tuple. Nếu có DDL như {{CREATE INDEX CONCURRENTLY}} (giữ {{ShareUpdateExclusiveLock}} ở giai đoạn cuối) hoặc {{ALTER TABLE}} (giữ {{AccessExclusiveLock}}) chạy trong thời gian dài, autovacuum **bị skip** (log: "lock not available") và không cập nhật {{last_autovacuum}}. Dead tuple tích tụ → bảng phình to, query chậm.
+
+### Vì sao các phương án còn lại sai
+- **autovacuum tắt toàn cục**: nếu tắt thì log sẽ khác, và mọi bảng đều không vacuum.
+- **work_mem quá nhỏ**: work_mem ảnh hưởng sort/hash trong vacuum, không gây skip lock.
+- **VACUUM FULL**: cần {{AccessExclusiveLock}}, cũng bị chặn bởi DDL tương tự; và VACUUM FULL khóa bảng hoàn toàn, không phù hợp production.
+
+> Senior tip: Trước khi chạy DDL nặng trên bảng lớn, hãy kiểm tra {{pg_locks}} và {{pg_stat_activity}}. Nên chạy {{CREATE INDEX CONCURRENTLY}} trong cửa sổ ít tải, hoặc dùng {{pg_sleep}} giữa các batch DDL để autovacuum kịp nhảy vào. Theo dõi {{pg_stat_progress_vacuum}} để biết vacuum đang ở đâu.`,
+},
+{
+  id: 'qz-db-042',
+  topic: 'db', level: 'senior',
+  q: `Cần tạo index trên biểu thức: {{WHERE lower(email) = 'user@example.com'}}. Cú pháp nào đúng để tạo index hỗ trợ truy vấn này?`,
+  options: [
+    'CREATE INDEX ON users (lower(email))',
+    'CREATE INDEX ON users (email) WHERE lower(email) = \'user@example.com\'',
+    'CREATE INDEX ON users (email) INCLUDE (lower(email))',
+    'CREATE INDEX ON users (email text_pattern_ops)'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: CREATE INDEX ON users (lower(email)).**
+
+### Vì sao đúng
+**Expression index** (index trên biểu thức) cho phép index kết quả của hàm/biểu thức. Cú pháp: {{CREATE INDEX idx_users_lower_email ON users (lower(email))}}. Khi query có {{WHERE lower(email) = '...'}}, planner khớp biểu thức trong WHERE với biểu thức trong index → dùng Index Scan. Điều kiện: biểu thức trong WHERE phải **giống hệt** (cùng hàm, cùng tham số) với định nghĩa index.
+
+### Vì sao các phương án còn lại sai
+- **Partial index với WHERE lower(...)** : partial index chỉ lọc hàng, không thay đổi key so sánh; planner không dùng được cho {{lower(email) = ...}} trừ khi biểu thức y hệt.
+- **INCLUDE (lower(email))**: INCLUDE chỉ lưu payload, không phải key column, không hỗ trợ tìm kiếm.
+- **text_pattern_ops**: operator class cho LIKE/ILIKE pattern matching (prefix), không hỗ trợ hàm lower().
+
+> Senior tip: Expression index hữu ích cho case-insensitive search, JSON path, computed column. Nhớ: hàm trong index phải **IMMUTABLE** ({{lower}}, {{upper}}, {{date_trunc}}... là immutable; {{now}}, {{random}}, {{current_user}} không được).`,
+},
+{
+  id: 'qz-db-043',
+  topic: 'db', level: 'lead', multi: true,
+  q: `Về lock timeout và deadlock trong PostgreSQL. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{lock_timeout}} áp dụng cho mọi loại lock (row lock, table lock, advisory lock); hết hạn ném lỗi "lock_timeout"',
+    'Deadlock detection chạy tự động (mặc định 1s), chỉ phát hiện deadlock *cục bộ* (trong cùng một instance), không phát hiện deadlock phân tán qua dblink/foreign server',
+    '{{deadlock_timeout}} là thời gian chờ trước khi bắt đầu kiểm tra deadlock; đặt = 0 để tắt deadlock detection',
+    'Khi deadlock xảy ra, Postgres abort transaction *gây ra* deadlock (transaction mới hơn), giữ lại transaction cũ'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: Deadlock detection chỉ cục bộ, 1s mặc định; Postgres abort transaction mới hơn (victim) khi deadlock.**
+
+### Vì sao đúng
+- **Deadlock detection**: Postgres chạy background process kiểm tra wait-for graph mỗi {{deadlock_timeout}} (mặc định 1000ms). Chỉ phát hiện deadlock **trong cùng một cluster PostgreSQL** (các backend process chung shared memory). Deadlock qua {{dblink}}, {{postgres_fdw}} hoặc ứng dụng giữ lock ở nhiều DB **không được phát hiện**.
+- **Victim selection**: khi phát hiện deadlock, Postgres chọn transaction **có PID lớn hơn (mới hơn)** làm victim abort, transaction cũ hơn tiếp tục. Điều này công bằng và tránh starvation.
+
+### Vì sao các phương án còn lại sai
+- **lock_timeout áp dụng mọi lock**: sai, {{lock_timeout}} **chỉ áp dụng cho row/table lock** (lock manager), **không áp dụng cho advisory lock** (advisory lock dùng cơ chế riêng, không qua lock manager).
+- **deadlock_timeout = 0 tắt detection**: sai, {{deadlock_timeout = 0}} vô hiệu hóa *timeout* chờ kiểm tra, nhưng detection vẫn chạy nếu có waiter; để tắt hẳn cần compile-time option (không khuyến khích).
+
+> Senior tip: Luôn đặt {{lock_timeout}} (ví dụ 5-10s) ở session/app level để tránh chờ vô hạn. Với ứng dụng phân tán, tự implement deadlock detection ở tầng ứng dụng (timeout + retry). Xem {{pg_locks}} và {{pg_stat_activity.wait_event_type = 'Lock'}} để debug.`,
+},
+{
+  id: 'qz-db-044',
+  topic: 'db', level: 'senior',
+  q: `HikariCP cấu hình {{maximumPoolSize=20}}, {{idleTimeout=300000}}, {{maxLifetime=1800000}}. Ứng dụng Java bật {{preparedStatementCacheSize=250}}. Điều gì xảy ra khi connection bị evicted do maxLifetime?`,
+  options: [
+    'Prepared statement cache bị xóa toàn bộ, lần dùng sau phải parse lại',
+    'Prepared statement cache **giữ nguyên** trên connection mới (Hikari chia sẻ cache theo DataSource)',
+    'Connection mới được tạo nhưng prepared statement cache chỉ khởi tạo khi cần',
+    'Hikari tự động reset prepared statement cache trên connection cũ trước khi đóng'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Prepared statement cache bị xóa toàn bộ, lần dùng sau phải parse lại.**
+
+### Vì sao đúng
+{{preparedStatementCacheSize}} của HikariCP là **per-connection cache** (mỗi connection giữ {{PreparedStatement}} đã parse trong map nội bộ). Khi connection hết {{maxLifetime}} và bị evicted (đóng vật lý), **cache trên connection đó mất hoàn toàn**. Connection mới thay thế sẽ khởi tạo cache rỗng → các statement đầu tiên phải **parse/plan lại** (gây spike latency ngắn). Đây là trade-off: maxLifetime ngăn connection leak/stale state, nhưng làm mất cache.
+
+### Vì sao các phương án còn lại sai
+- **Cache giữ nguyên/chia sẻ**: sai, Hikari **không chia sẻ** prepared statement cache giữa các connection; mỗi connection có map riêng.
+- **Cache chỉ khởi tạo khi cần**: đúng về mặt lazy init, nhưng không giải quyết việc cache cũ đã mất.
+- **Hikari tự reset cache trước khi đóng**: sai, Hikari đóng connection vật lý ({{connection.close()}}), driver xóa server-side prepared statement (nếu dùng {{pgjdbc}} protocol), không có cơ chế "reset cache" riêng.
+
+> Senior tip: Đặt {{maxLifetime}} đủ lớn (30-60 phút) để giảm eviction, nhưng không quá lớn để tránh connection stale. Theo dõi metric {{hikaricp.connections.creation}} và {{hikaricp.connections.usage}}; spike creation rate = cache đang bị mất thường xuyên. Với PostgreSQL, bật {{prepareThreshold=0}} (driver pgjdbc) để force server-side prepare từ lần đầu.`,
+},
+{
+  id: 'qz-db-045',
+  topic: 'db', level: 'lead',
+  q: `Bảng {{orders}} được phân vùng (partitioned) theo {{RANGE (created_at)}}, mỗi partition 1 tháng. Truy vấn {{WHERE created_at >= '2024-01-01' AND created_at < '2024-02-01'}} quét bao nhiêu partition?`,
+  options: [
+    'Tất cả partition (partition pruning không hoạt động với RANGE)',
+    'Chỉ 1 partition (tháng 1/2024) nhờ partition pruning',
+    '2 partition (tháng 1 và tháng 2/2024) do boundary inclusive/exclusive',
+    'Tùy vào {{enable_partition_pruning}} setting, mặc định tắt'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chỉ 1 partition (tháng 1/2024) nhờ partition pruning.**
+
+### Vì sao đúng
+Postgres **partition pruning** hoạt động ở cả planner và executor. Với {{RANGE (created_at)}} partition theo tháng, mỗi partition có bound ví dụ: {{FOR VALUES FROM ('2024-01-01') TO ('2024-02-01')}} (lower bound inclusive, upper bound exclusive). Điều kiện {{created_at >= '2024-01-01' AND created_at < '2024-02-01'}} khớp chính xác bound của partition tháng 1 → planner **pruning** bỏ qua các partition khác, chỉ scan partition đó.
+
+### Vì sao các phương án còn lại sai
+- **Pruning không hoạt động với RANGE**: sai, pruning hỗ trợ đầy đủ RANGE, LIST, HASH (từ PG 11 planner, PG 13 executor).
+- **2 partition do boundary**: sai, upper bound **exclusive** nên {{< '2024-02-01'}} không chạm partition tháng 2.
+- **Mặc định tắt**: sai, {{enable_partition_pruning = on}} mặc định từ PG 11.
+
+> Senior tip: Pruning chỉ hoạt động khi điều kiện WHERE dùng **partition key trực tiếp** (không bọc trong hàm, không ép kiểu). {{WHERE date_trunc('month', created_at) = '2024-01-01'}} sẽ **không prune** được. Dùng {{EXPLAIN}} kiểm tra {{Subplans Removed}} để xác nhận pruning.`,
+},
+{
+  id: 'qz-db-046',
+  topic: 'db', level: 'senior', multi: true,
+  q: `PostgreSQL logical replication (publication/subscription). Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Logical replication replicate cả DDL (CREATE TABLE, ALTER TABLE) từ publisher sang subscriber',
+    'Replication slot ({{pg_create_logical_replication_slot}}) đảm bảo WAL không bị xoá trước khi subscriber nhận, tránh lỗi "requested WAL segment has already been removed"',
+    'Subscriber có thể ghi (INSERT/UPDATE/DELETE) vào bảng replicated bình thường, không gây conflict',
+    'Initial data copy ({{COPY}} hoặc {{pg_dump}}) chạy song song với replication, không cần lock bảng publisher'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: Replication slot giữ WAL cho subscriber; initial copy chạy song song không lock publisher.**
+
+### Vì sao đúng
+- **Replication slot**: {{pg_create_logical_replication_slot('sub_name', 'pgoutput')}} tạo slot trên publisher. Slot giữ lại WAL segment cho đến khi subscriber confirm đã nhận ({{pg_replication_slot_advance}}). Nếu subscriber down, WAL tích tụ trên publisher (cần monitor {{pg_replication_slots.restart_lsn}}).
+- **Initial copy**: khi tạo subscription ({{CREATE SUBSCRIPTION ...}}), Postgres mặc định chạy **initial data copy** ({{COPY}} từ publisher) **song song** với streaming replication. Publisher không bị lock toàn bảng; chỉ lấy snapshot MVCC tại thời điểm bắt đầu copy.
+
+### Vì sao các phương án còn lại sai
+- **Replicate DDL**: sai, logical replication **chỉ replicate DML** (INSERT/UPDATE/DELETE/TRUNCATE). DDL phải chạy thủ công trên subscriber (hoặc dùng tool như pglogical/pgEdge).
+- **Subscriber ghi bình thường**: sai, ghi vào bảng replicated trên subscriber **gây conflict** (duplicate key, FK violation) và break replication. Subscriber nên read-only cho bảng replicated.
+
+> Senior tip: Dùng {{pg_stat_subscription}} theo dõi {{sync_state}}, {{received_lsn}}, {{last_msg_receipt_time}}. Nếu slot lag quá lớn ({{pg_wal_lsn_diff}}), subscriber đang tụt hậu. Cấu hình {{max_slot_wal_keep_size}} để giới hạn WAL giữ lại trên publisher.`,
+},
+{
+  id: 'qz-db-047',
+  topic: 'db', level: 'lead',
+  q: `Dùng {{pg_stat_statements}} phân tích query chậm. Cột {{mean_exec_time}} = 500ms, {{calls}} = 10,000, {{total_exec_time}} = 5,000,000ms. Query này chiếm bao nhiêu % tổng thời gian thực thi nếu tổng {{total_exec_time}} của tất cả query là 20,000,000ms?`,
+  options: [
+    '20%',
+    '25%',
+    '50%',
+    '10%'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 25%.**
+
+### Vì sao đúng
+{{total_exec_time}} của query này = 5,000,000ms. Tổng {{total_exec_time}} tất cả query = 20,000,000ms.
+Tỷ lệ = (5,000,000 / 20,000,000) * 100% = **25%**.
+
+Công thức: {{mean_exec_time * calls = total_exec_time}} (kiểm tra: 500 * 10,000 = 5,000,000 ✓). Cột {{total_exec_time}} là thước đo **tổng tải (load)** do query gây ra, quan trọng hơn {{mean_exec_time}} (latency trung bình) để ưu tiên tối ưu.
+
+### Vì sao các phương án còn lại sai
+- **20%**: nhầm lẫn với mean_exec_time hoặc calls.
+- **50%**: nhân đôi sai.
+- **10%**: chia sai.
+
+> Senior tip: Luôn sort by {{total_exec_time DESC}} (không phải mean) để tìm "top contributor" đến load DB. Kết hợp với {{rows}}, {{shared_blks_read}}, {{shared_blks_hit}} để biết query I/O-bound hay CPU-bound. Reset stats định kỳ ({{pg_stat_statements_reset()}}) sau deploy lớn để thống kê phản ánh workload hiện tại.`,
+}
 );
 
 
