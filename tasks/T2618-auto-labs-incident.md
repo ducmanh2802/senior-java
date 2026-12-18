@@ -1,6 +1,6 @@
 # T2618 — 2 debug lab (incident) vào labs-incident.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 
@@ -24,3 +24,9 @@ Artifact phải giống THẬT (đúng định dạng jstack / GC log JDK 17+ / 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Đã thêm 2 lab mới vào `js/data/labs-incident.js`:
+- `lab-incident-064`: Kafka consumer lag vọt 900k do max.poll.records=500 vượt max.poll.interval.ms 300s → rebalance liên tục (log "consumer poll timeout has expired", committed/s=0, CURRENT-OFFSET đứng yên). Sửa: max.poll.records 500→20, max.poll.interval.ms 300000→600000, thêm index cho ILIKE, dài hạn tách xử lý khỏi poll thread + cooperative-sticky.
+- `lab-incident-065`: Redis OOM do hàng triệu session key không TTL + maxmemory-policy=volatile-lru (chỉ evict key có TTL) → used_memory chạm maxmemory 4GB, evicted_keys=0, client timeout. Sửa: SCAN+EXPIRE key không TTL, hotfix code thêm TTL 24h, đổi policy allkeys-lru, Lettuce timeout, alert used_memory/maxmemory > 0.8.
+
+Validation: `node scripts/validate.js` → OK (chỉ có lỗi/warning pre-existing từ file khác, không liên quan lab mới).Reviewed-by: kilo (T2618R)

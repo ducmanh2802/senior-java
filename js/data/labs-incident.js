@@ -9894,7 +9894,7 @@ securityContext:
 
 "Tôi sẽ xác minh đầu tiên: cảnh báo Falco cho thấy shell trong container order-service (user root), process bash đọc file {{/var/run/secrets/kubernetes.io/serviceaccount/token}}, và log apiserver cho thấy system:serviceaccount:orders:order-sa gọi list secrets thành công. Gốc rễ là thư viện log cũ bị RCE, token tự mount, container chạy root, Role có quyền secret. Xử lý ngay: xóa pod bị xâm nhập, xoay token ServiceAccount và tất cả Secret namespace orders. Dài hạn: bật PSS restricted, tắt automountServiceAccountToken nếu không cần gọi API, thu gom RBAC theo least-privilege, thêm NetworkPolicy chặn egress đến apiserver, thiết lập readOnlyRootFilesystem và seccomp, cập nhật thư viện và quét image. Tóm lại: trong K8s, token tự mount là chìa khóa chủ để ngay dưới thảm chùi chân — nếu không cần gọi API thì tắt luôn."`,
   rubric: [
-    'Xác định đúng nguyên nhân gốc: RCE từ thư viện log cũ → shell trong container (root) → đọc token ServiceAccount tự mount → gọi kube-apiserver liệt kê Secret thành công; các yếu tố kèm theo: automountServiceAccountToken: true, runAsUser: 0, Role quá quyền, thiếu NetworkPolicy.',
+    'Xác nhận đúng nguyên nhân gốc: RCE từ thư viện log cũ → shell trong container (root) → đọc token ServiceAccount tự mount → gọi kube-apiserver liệt kê Secret thành công; các yếu tố kèm theo: automountServiceAccountToken: true, runAsUser: 0, Role quá quyền, thiếu NetworkPolicy.',
     'Dẫn chứng đúng dòng: cảnh báo Falco shell (root, pod order-service-7d8f9c2b4-x2m9l, namespace orders), Falco đọc /var/run/secrets/kubernetes.io/serviceaccount/token, log kiểm toán user system:serviceaccount:orders:order-sa list secrets code 200 và get Secret db-password code 200, các request ngoài phạm vi Role bị 403, pod spec/serviceAccountName/automount/runAsUser, Role secrets get/list/watch.',
     'Xử lý ngay: xóa pod bị xâm nhập, thu hồi/xoay token ServiceAccount, xoay Secret trong namespace.',
     'Sửa dài hạn đủ ít nhất 4 trong 6: PSS restricted (nhãn namespace), tắt automountServiceAccountToken, RBAC least-privilege, NetworkPolicy egress tới apiserver, xoay Secret, quy tắc Falco, cập nhật thư viện/quét image.',
@@ -10010,7 +10010,7 @@ native.encoding = MS949`
 
 ### Nguyên nhân gốc
 - **Charset mặc định đổi (JEP 400):** JDK 18 trở đi, JVM mặc định là UTF-8 thay vì mã trang của hệ thống (ở đây là MS949 theo locale Hàn Quốc; trên JDK 11 deploy cũ còn ép thêm bằng {{-Dfile.encoding=MS949}}). {{new FileReader(file)}} không truyền Charset nên đọc file MS949 dưới UTF-8; chẳng hạn byte B1 tại offset 30 là continuation byte đứng một mình nên không hợp lệ trong UTF-8 và bị thay bằng "�".
-- **Cắt trường theo ký tự thay vì byte:** file có độ dài cố định theo byte (30/40/30 byte). Khi giải mã sai, một âm tiết Hàn (2 byte) có thể thành 2 ký tự thay thế (hoặc 1 ký tự UTF-8 không đúng với âm tiết đó), thay vì đúng 1 ký tự như khi đọc bằng MS949; {{substring(0, 30)}} cắt ở vị trí ký tự, không phải byte 30, nên ở những bản ghi có tiếng Hàn cửa sổ cắt bị xê dịch và trường tên/số điện thoại bị lệch.
+- **Cắt trường theo ký tự thay vì byte:** file có độ dài cố định theo byte (30/40/30 byte). Khi giải mã sai, một âm tiết Hàn (2 byte) có thể thành 2 ký tự thay thế (hoặc 1 ký tự UTF-8 sai khác), thay vì đúng 1 ký tự như khi đọc bằng MS949; {{substring(0, 30)}} cắt ở vị trí ký tự, không phải byte 30, nên ở những bản ghi có tiếng Hàn cửa sổ cắt bị xê dịch và trường sau bị lệch.
 
 ### Dẫn chứng từ artifact
 - showsettings-truoc.txt: JDK 11 có file.encoding = MS949 (bị ép bởi JAVA_TOOL_OPTIONS trong diff deploy), sun.jnu.encoding = MS949; không có dòng native.encoding vì property này chỉ xuất hiện từ JDK 17.
@@ -10034,7 +10034,8 @@ Dài hạn:
 ### Trả lời mẫu khi phỏng vấn
 "Tôi sẽ kiểm tra trước bảng mã của JVM trên cả hai môi trường bằng java -XshowSettings:properties -version. Từ JDK 18 (JEP 400), mặc định chuyển sang UTF-8, còn file đầu vào là MS949, nên {{new FileReader(file)}} không khai báo Charset đọc sai chữ tiếng Hàn thành ký tự thay thế "�". Vì job cắt trường theo ký tự thay vì byte, tên và số điện thoại bị lệch khoảng 4% bản ghi. Sửa ngắn hạn là -Dfile.encoding=COMPAT (vì native.encoding vẫn là MS949); sửa dài hạn là dùng Charset tường minh (MS949) và cắt trường theo byte, kèm test hồi quy với dữ liệu tiếng Hàn."
 
-> Senior tip: Khi nâng JDK, luôn kiểm tra bảng mã mặc định (file.encoding/sun.jnu.encoding) và chạy test hồi quy với dữ liệu tiếng Việt, tiếng Hàn, tiếng Nhật trước khi đưa lên production; lỗi encoding thường không ném exception mà hư dữ liệu lặng lẽ.`,
+> Senior tip: Khi nâng JDK, luôn kiểm tra bảng mã mặc định (file.encoding/sun.jnu.encoding) và chạy test hồi quy với dữ liệu tiếng Việt, tiếng Hàn, tiếng Nhật trước khi đưa lên production; lỗi encoding thường không ném exception mà hư dữ liệu lặng lẽ.
+`,
   rubric: [
     'Xác nhận đúng nguyên nhân gốc: JEP 400 (JDK 18+) đổi charset mặc định sang UTF-8, MS949 bị đọc sai; code cũ không khai báo Charset và cắt trường theo ký tự thay vì byte.',
     'Dẫn chứng đúng từ artifact: showsettings-truoc/sau (file.encoding MS949 -> UTF-8, native.encoding/sun.jnu.encoding vẫn MS949 ở JDK 21), job.log (byte B1 tại offset 30 lỗi khi đọc UTF-8, 200 bản ghi lệch / 4,00%), xxd-head.txt (byte 30-69 tên khách, 12 chữ Hàn = 24 byte + 16 dấu cách đệm).',
@@ -10044,5 +10045,453 @@ Dài hạn:
     'Có một kịch bản production cụ thể với số liệu (tuỳ, tỷ lệ lệch, kết quả sau sửa).'
   ],
   tags: ['legacy', 'encoding', 'jdk', 'ms949', 'incident']
+},
+{
+  id: 'lab-incident-064',
+  category: 'incident',
+  title: 'Kafka consumer lag vọt 900 nghìn do max.poll.records 500 vượt max.poll.interval.ms 300 giây, rebalance liên tục',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **catalog-indexer** là service Spring Boot 3.3 (spring-kafka 3.2, kafka-clients 3.7) chạy trên Kubernetes, tiêu thụ topic Kafka **product-changed** (15 partition, 3 broker, Kafka 3.6) để cập nhật chỉ mục tìm kiếm. Mỗi bản ghi là một thay đổi sản phẩm: consumer phải tra cứu PostgreSQL (bảng products 12 triệu dòng + bản dịch + danh mục) rồi ghi lên Elasticsearch. Service chạy 5 pod, mỗi pod {{concurrency=3}} nên có 15 consumer, chia đúng 15 partition (mỗi consumer ôm 1 partition). Cấu hình batch ban đầu: {{ack-mode=batch}}, {{partition.assignment.strategy=RangeAssignor}}, {{max.poll.records=100}}.
+
+**Triệu chứng:** Sau khi deploy PR #915 (đổi {{max.poll.records}} từ 100 lên 500 và thêm điều kiện tìm kiếm {{search_text ILIKE '%keyword%'}} vào truy vấn), consumer **rebalance liên tục**: log báo "consumer poll timeout has expired", {{committed/s = 0}}, {{lag}} tăng đều từ 450 nghìn lên 900 nghìn trong 30 phút dù broker và mạng đều ổn. Mỗi lần rebalance, batch bị đọc lại từ offset cũ, service không theo kịp.
+
+**Dữ liệu thu thập:** hai lần chạy {{kafka-consumer-groups --describe}} cách nhau 30 phút, log ứng dụng của một consumer, cấu hình Kafka kèm đoạn mã truy vấn, và metric Prometheus.`,
+  artifacts: [
+    {
+      name: 'kafka-consumer-groups.txt',
+      lang: 'text',
+      content: `# kafka-consumer-groups.sh --bootstrap-server broker-1:9092 --describe --group catalog-indexer
+# 2026-11-17 11:00:14 +07  — mốc 1 (deploy PR #915 lúc 10:52)
+GROUP            TOPIC              PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG     CONSUMER-ID                                   HOST         CLIENT-ID
+catalog-indexer  product-changed    0          4120033         4150044         30011   consumer-catalog-indexer-1-3f9a1c0d-7b21-4e8a  /10.42.1.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    1          3988961         4019012         30051   consumer-catalog-indexer-1-40ab2d1e-7b21-4e8a  /10.42.1.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    2          3857889         3887980         30091   consumer-catalog-indexer-1-41bc3e2f-7b21-4e8a  /10.42.1.13  consumer-catalog-indexer-1
+catalog-indexer  product-changed    3          3726817         3756948         30131   consumer-catalog-indexer-1-42cd4f40-7b21-4e8a  /10.42.1.14  consumer-catalog-indexer-1
+catalog-indexer  product-changed    4          3595745         3625916         30171   consumer-catalog-indexer-1-43de6051-7b21-4e8a  /10.42.1.15  consumer-catalog-indexer-1
+catalog-indexer  product-changed    5          3464673         3494884         30211   consumer-catalog-indexer-1-44ef7162-7b21-4e8a  /10.42.1.16  consumer-catalog-indexer-1
+catalog-indexer  product-changed    6          3333601         3363852         30251   consumer-catalog-indexer-1-46008273-7b21-4e8a  /10.42.2.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    7          3202529         3232820         30291   consumer-catalog-indexer-1-47119384-7b21-4e8a  /10.42.2.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    8          3071457         3101788         30331   consumer-catalog-indexer-1-4822a495-7b21-4e8a  /10.42.2.13  consumer-catalog-indexer-1
+catalog-indexer  product-changed    9          2940385         2970756         30371   consumer-catalog-indexer-1-4933b5a6-7b21-4e8a  /10.42.2.14  consumer-catalog-indexer-1
+catalog-indexer  product-changed    10         2809313         2839724         30411   consumer-catalog-indexer-1-4a44c6b7-7b21-4e8a  /10.42.2.15  consumer-catalog-indexer-1
+catalog-indexer  product-changed    11         2678241         2708692         30451   consumer-catalog-indexer-1-4b55d7c8-7b21-4e8a  /10.42.2.16  consumer-catalog-indexer-1
+catalog-indexer  product-changed    12         2547169         2577660         30491   consumer-catalog-indexer-1-4c66e8d9-7b21-4e8a  /10.42.3.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    13         2416097         2446628         30531   consumer-catalog-indexer-1-4d77f9ea-7b21-4e8a  /10.42.3.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    14         2285025         2315596         30571   consumer-catalog-indexer-1-4e890afb-7b21-4e8a  /10.42.3.13  consumer-catalog-indexer-1
+(15 rows)   tổng lag = 454365
+
+# kafka-consumer-groups.sh --bootstrap-server broker-1:9092 --describe --group catalog-indexer
+# 2026-11-17 11:30:14 +07  — mốc 2 (30 phút sau, lag tăng gấp đôi)
+GROUP            TOPIC              PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG     CONSUMER-ID                                   HOST         CLIENT-ID
+catalog-indexer  product-changed    0          4120033         4180100         60067   consumer-catalog-indexer-1-3f9a1c0d-7b21-4e8a  /10.42.1.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    1          3988961         4049068         60107   consumer-catalog-indexer-1-40ab2d1e-7b21-4e8a  /10.42.1.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    2          3857889         3918036         60147   consumer-catalog-indexer-1-41bc3e2f-7b21-4e8a  /10.42.1.13  consumer-catalog-indexer-1
+catalog-indexer  product-changed    3          3726817         3787004         60187   consumer-catalog-indexer-1-42cd4f40-7b21-4e8a  /10.42.1.14  consumer-catalog-indexer-1
+catalog-indexer  product-changed    4          3595745         3655972         60227   consumer-catalog-indexer-1-43de6051-7b21-4e8a  /10.42.1.15  consumer-catalog-indexer-1
+catalog-indexer  product-changed    5          3464673         3524940         60267   consumer-catalog-indexer-1-44ef7162-7b21-4e8a  /10.42.1.16  consumer-catalog-indexer-1
+catalog-indexer  product-changed    6          3333601         3393908         60307   consumer-catalog-indexer-1-46008273-7b21-4e8a  /10.42.2.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    7          3202529         3262876         60347   consumer-catalog-indexer-1-47119384-7b21-4e8a  /10.42.2.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    8          3071457         3131844         60387   consumer-catalog-indexer-1-4822a495-7b21-4e8a  /10.42.2.13  consumer-catalog-indexer-1
+catalog-indexer  product-changed    9          2940385         3000812         60427   consumer-catalog-indexer-1-4933b5a6-7b21-4e8a  /10.42.2.14  consumer-catalog-indexer-1
+catalog-indexer  product-changed    10         2809313         2869780         60467   consumer-catalog-indexer-1-4a44c6b7-7b21-4e8a  /10.42.2.15  consumer-catalog-indexer-1
+catalog-indexer  product-changed    11         2678241         2738748         60507   consumer-catalog-indexer-1-4b55d7c8-7b21-4e8a  /10.42.2.16  consumer-catalog-indexer-1
+catalog-indexer  product-changed    12         2547169         2607716         60547   consumer-catalog-indexer-1-4c66e8d9-7b21-4e8a  /10.42.3.11  consumer-catalog-indexer-1
+catalog-indexer  product-changed    13         2416097         2476684         60587   consumer-catalog-indexer-1-4d77f9ea-7b21-4e8a  /10.42.3.12  consumer-catalog-indexer-1
+catalog-indexer  product-changed    14         2285025         2345652         60627   consumer-catalog-indexer-1-4e890afb-7b21-4e8a  /10.42.3.13  consumer-catalog-indexer-1
+(15 rows)   tổng lag = 905205   — CURRENT-OFFSET không nhích so với 11:00, chứng tỏ batch không commit`
+    },
+    {
+      name: 'catalog-indexer.log',
+      lang: 'text',
+      content: `2026-11-17T11:00:02.004+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : batch start partition=0 offset=4120033 records=500
+2026-11-17T11:00:02.012+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductQueryService : load sku=SKU-100234 took=701 ms
+2026-11-17T11:00:02.715+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductQueryService : load sku=SKU-100235 took=698 ms
+2026-11-17T11:00:03.418+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductQueryService : load sku=SKU-100236 took=703 ms
+2026-11-17T11:00:37.200+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : progress partition=0 processed=50/500 elapsed=35196 ms
+2026-11-17T11:02:04.000+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : progress partition=0 processed=180/500 elapsed=121996 ms
+2026-11-17T11:04:12.000+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : progress partition=0 processed=300/500 elapsed=249996 ms
+2026-11-17T11:05:02.130+07:00  WARN  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.s.kafka.listener.DefaultErrorHandler : consumer poll timeout has expired. The maximum poll interval of 300000 ms has been exceeded
+2026-11-17T11:05:02.135+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.a.k.c.c.i.ConsumerCoordinator : Member consumer-catalog-indexer-1-3f9a1c0d-7b21-4e8a has left group
+2026-11-17T11:05:02.200+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : progress partition=0 processed=430/500 elapsed=300200 ms
+2026-11-17T11:05:50.980+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : batch done partition=0 took=348977 ms records=500 committed=false
+2026-11-17T11:05:50.981+07:00  WARN  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.s.kafka.listener.KafkaMessageListenerContainer : Commit cannot be completed since the consumer is not part of an active group
+2026-11-17T11:05:51.220+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductIndexListener : batch start partition=0 offset=4120033 records=500
+2026-11-17T11:05:51.221+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductQueryService : load sku=SKU-100234 took=703 ms
+2026-11-17T11:05:51.923+07:00  INFO  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] c.v.c.index.ProductQueryService : load sku=SKU-100235 took=699 ms
+2026-11-17T11:10:52.500+07:00  WARN  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.s.kafka.listener.DefaultErrorHandler : consumer poll timeout has expired. The maximum poll interval of 300000 ms has been exceeded
+2026-11-17T11:10:52.505+07:00  WARN  1 --- [catalog-indexer] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.s.kafka.listener.KafkaMessageListenerContainer : Commit cannot be completed since the consumer is not part of an active group
+# ... vòng lặp lặp lại: batch start 4120033 -> 300s -> poll timeout -> commit fail -> rejoin -> 4120033
+# Trong 30 phút có ~46 lần rebalance (kafka_consumer_coordinator_rebalance_rate_per_hour = 46).`
+    },
+    {
+      name: 'metrics-and-config.txt',
+      lang: 'text',
+      content: `# ==== application.yml (sau PR #915) — phần spring.kafka ====
+spring:
+  kafka:
+    listener:
+      ack-mode: batch
+      type: batch
+    consumer:
+      max.poll.records: 500        # PR #915: 100 -> 500 (tăng throughput)
+      properties:
+        session.timeout.ms: 45000
+
+# ==== ProductQueryService.java (rút gọn) ====
+public List<Doc> load(ProductRef ref) {
+    // migration 20261103 thêm điều kiện tìm kiếm:
+    //   WHERE p.search_text ILIKE '%' || :kw || '%'
+    // ký tự % đứng đầu khiến không dùng được index btree -> seq scan bảng 12 triệu dòng
+    String sql = "select ... from products p where p.search_text ilike ? order by p.id";
+    return jdbc.query(sql, ps -> { ps.setString(1, "%" + ref.keyword() + "%"); }, MAPPER);
+}   // p99 ~700 ms mỗi lần gọi
+
+# ==== Prometheus (11:00-11:30, group=catalog-indexer) ====
+kafka_consumer_records_consumed_rate{topic="product-changed"}              = 250       # msg/s vào
+kafka_consumer_records_committed_rate{topic="product-changed"}             = 0         # committed/s = 0
+kafka_consumer_fetch_manager_records_lag{topic="product-changed"}@11:00    = 454365
+kafka_consumer_fetch_manager_records_lag{topic="product-changed"}@11:30    = 905205
+kafka_consumer_coordinator_rebalance_rate_per_hour{group="catalog-indexer"} = 46
+spring_kafka_listener_seconds_max{group="catalog-indexer"}                 = 350.294   # tbp ~350s (vượt 300s)`
+    }
+  ],
+  questions: [
+    'Vì sao consumer rebalance liên tục dù broker và mạng đều ổn? Giải thích poll(), max.poll.interval.ms và vì sao lag không ngừng tăng.',
+    'Sửa ngắn hạn và dài hạn: max.poll.records bao nhiêu là hợp lý, có nên tăng số pod không, cooperative-sticky và static membership giải quyết gì?'
+  ],
+  hints: [
+    'Consumer phải chủ động gọi poll(); nếu không gọi lại trong max.poll.interval.ms (mặc định 300000 ms) thì coordinator coi nó treo và kick khỏi group.',
+    'Batch 500 bản ghi, mỗi bản ghi tra cứu PostgreSQL mất ~700 ms vì truy vấn ILIKE có ký tự đại diện đứng đầu gây seq scan trên bảng 12 triệu dòng: 500 x 0.7s = 350s > 300s.',
+    'Sau khi bị kick, offset chưa commit nên batch bị đọc lại từ 4120033, lặp lại vô hạn (livelock). Sửa: giảm max.poll.records, nâng max.poll.interval.ms, thêm index; dài hạn tách xử lý khỏi poll thread + cooperative-sticky.'
+  ],
+  answer: `**Tóm tắt:** Consumer group {{catalog-indexer}} rebalance liên tục không phải do mạng hay broker, mà vì mỗi batch {{max.poll.records=500}} mất khoảng 350 giây để xử lý — vượt {{max.poll.interval.ms}} mặc định 300000 ms (5 phút). Sau 5 phút không gọi lại {{poll()}}, coordinator đá consumer ra khỏi group; offset chưa commit nên cả batch 500 bản ghi bị đọc lại từ đầu. Cứ thế lặp lại: {{committed/s = 0}}, lag tăng đều từ 450 nghìn lên 900 nghìn trong 30 phút. Sửa ngay: {{max.poll.records}} 500 -> 20, nâng {{max.poll.interval.ms}}, thêm index cho truy vấn {{ILIKE}}; dài hạn tách xử lý khỏi poll thread và dùng CooperativeStickyAssignor.
+
+### Nguyên nhân gốc
+
+**1. Hiểu vòng lặp poll của Kafka consumer.** Consumer không "nhận" bản ghi một cách thụ động; nó phải chủ động gọi {{consumer.poll()}}. Mỗi lần poll() trả về tối đa {{max.poll.records}} bản ghi (ở đây 500), ứng dụng xử lý hết batch rồi mới quay lại poll(). Kafka phân biệt hai loại "hết giờ": {{session.timeout.ms}} (mặc định 45000 ms) — nếu consumer ngừng gửi heartbeat (thread nền gửi đều mỗi {{heartbeat.interval.ms}}) thì coordinator coi nó chết; và {{max.poll.interval.ms}} (mặc định 300000 ms) — nếu thread ứng dụng không gọi lại poll() trong khoảng này, coordinator coi consumer bị "treo" và **chủ động kick nó khỏi group**, kích hoạt rebalance.
+
+**2. Batch 500 bản ghi x ~700 ms = 350 giây, vượt 300 giây.** Mỗi bản ghi phải tra cứu PostgreSQL. Truy vấn {{SELECT ... WHERE p.search_text ILIKE '%' || :kw || '%'}} (thêm ở migration 20261103) không dùng được index btree thường vì có ký tự đại diện đứng đầu, nên PostgreSQL phải quét tuần tự (seq scan) bảng 12 triệu dòng. p99 truy vấn tăng từ 45 ms lên 700 ms. 500 x 0.7 s = 350 s, vượt mốc 300 s.
+
+**3. Hậu quả: rebalance và mất offset đã xử lý.** Khi vượt 300 s, coordinator gỡ consumer, các partition được chia lại, consumer khác nhận partition. Vì batch chưa commit (chỉ commit sau khi xử lý xong, lúc poll() kế tiếp), offset partition 0 vẫn là 4120033. Consumer mới bắt đầu lại từ 4120033, xử lý tiếp 350 s, lại timeout, lại rebalance. Đây là **livelock**: hệ thống bận rộn liên tục nhưng không tiến triển.
+
+**4. Vì sao lag tăng đều.** Producer vẫn đẩy ~250 msg/s vào topic, mỗi giây thêm 250 bản ghi chưa tiêu thụ. Vì consumer không commit được, lag = LOG-END-OFFSET - COMMITTED-OFFSET tăng đều, khớp 454365 lúc 11:00 và 905205 lúc 11:30.
+
+**5. Dấu hiệu {{CommitFailedException}}.** Sau khi bị kick, lời gọi commit offset thất bại với "Offset commit cannot be completed since the consumer is not part of an active group". Đây là dấu hiệu kinh điển của việc consumer đã rời group trước khi kịp commit.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- kafka-consumer-groups.txt 11:00: partition 0 CURRENT-OFFSET=4120033 đứng yên, LOG-END-OFFSET=4150044, LAG=30011; tổng 15 partition ~454k.
+- kafka-consumer-groups.txt 11:30: cùng partition 0, CURRENT-OFFSET vẫn 4120033 (không nhích), LOG-END-OFFSET=4180100, LAG=60067; tổng ~905k -> chứng minh consumer không commit được.
+- catalog-indexer.log 11:05:02.130: WARN "consumer poll timeout has expired. The maximum poll interval of 300000 ms has been exceeded" — đúng 300 s sau batch start 11:00:02.
+- catalog-indexer.log 11:05:02.135: "has left group" -> rebalance.
+- catalog-indexer.log 11:05:50.981: CommitFailedException -> offset không commit.
+- catalog-indexer.log 11:05:51.220: batch start partition=0 offset=4120033 (lặp lại từ đầu).
+
+### Tăng lên 10 pod có cứu được không?
+
+Không. 5 pod x concurrency 3 = 15 consumer, topic 15 partition nên mỗi consumer đang ôm đúng 1 partition. Tăng lên 10 pod x 3 = 30 consumer thì phần lớn consumer **rảnh** (chỉ 15 partition), nhưng mỗi consumer đang chạy vẫn xử lý batch 500 bản ghi trong 350 s và vẫn vượt 300 s -> vẫn timeout. Nút thắt là **thời gian xử lý mỗi bản ghi (700 ms) và kích thước batch**, không phải số lượng consumer. Muốn tăng song song phải giảm {{max.poll.records}} hoặc tăng tốc truy vấn trước.
+
+### Cách sửa
+
+**Ngắn hạn (deploy ngay):**
+
+~~~yaml
+spring:
+  kafka:
+    listener:
+      ack-mode: batch
+      type: batch
+    consumer:
+      max.poll.records: 20
+      properties:
+        session.timeout.ms: 45000
+        max.poll.interval.ms: 600000
+~~~
+
+{{max.poll.records=20}} -> 20 x 0.7 s = 14 s, thừa sức dưới 300 s; {{max.poll.interval.ms}} nâng 300000 -> 600000 để phòng truy vấn chậm bất thường. Kèm theo, sửa truy vấn để dùng được index (bỏ ký tự đại diện đứng đầu, hoặc full-text search {{to_tsvector}} với GIN index). Sau khi có index, p99 quay về ~45 ms và batch 500 chỉ mất ~22 s.
+
+**Dài hạn:**
+
+- **Tách xử lý khỏi poll thread:** poll() chỉ nhận bản ghi rồi đẩy vào {{BlockingQueue}}; một pool worker xử lý và tự commit theo offset. Như vậy poll() được gọi lại liên tục, không bao giờ chạm {{max.poll.interval.ms}}.
+- **CooperativeStickyAssignor** ({{cooperative-sticky}}): rebalance không stop-the-world, giảm gián đoạn khi deploy.
+- **Static membership** ({{group.instance.id}}): pod restart không gây rebalance nếu downtime ngắn hơn {{session.timeout.ms}}.
+- **Giám sát** {{kafka_consumer_records_lag}} và {{spring_kafka_listener_seconds_max}} (thời gian giữa hai lần poll); cảnh báo khi tbp tiến gần {{max.poll.interval.ms}}.
+
+~~~seq
+title: Vòng lặp rebalance do batch vượt max.poll.interval.ms
+actors: Kafka | Consumer | PostgreSQL
+Kafka -> Consumer: poll() trả batch 500 bản ghi (offset 4120033)
+Consumer -> PostgreSQL: tra cứu từng bản ghi (ILIKE, seq scan)
+PostgreSQL --> Consumer: ~700 ms mỗi bản ghi
+note Consumer..Consumer: 500 x 0.7s = 350s > max.poll.interval.ms 300s
+Consumer -> Kafka: chậm, chưa kịp poll()/commit trong 300s
+Kafka -> Kafka: coordinator kick consumer, mở rebalance
+Kafka --> Consumer: LeaveGroup + chia lại partition
+Consumer -> Kafka: commit offset thất bại (CommitFailedException)
+Kafka -> Consumer: gán lại partition, đọc lại từ 4120033
+~~~
+
+### Phòng ngừa
+
+- Đặt {{max.poll.records}} theo công thức: {{max.poll.records x p99 mỗi bản ghi < max.poll.interval.ms}}. Nếu p99 tăng, batch phải giảm tương ứng.
+- Mọi truy vấn mới phải kèm EXPLAIN ANALYZE; cảnh báo seq scan trên bảng lớn trong CI.
+- Load test consumer với dữ liệu thật, đo tbp (thời gian giữa hai lần poll), không chỉ đo throughput.
+- Review kỹ mọi PR động vào thông số Kafka như review code nghiệp vụ.
+
+> Senior tip: Rebalance "vô hạn" gần như luôn là "consumer chậm hơn max.poll.interval.ms", không phải broker lỗi. Khi gặp, đừng vội tăng số pod — hãy đo thời gian xử lý mỗi bản ghi và xem batch có quá lớn không. Giảm max.poll.records là cách chữa cháy nhanh và an toàn nhất, còn sửa truy vấn và tách xử lý mới là giải pháp gốc.`,
+  rubric: [
+    'Xác định đúng nguyên nhân: batch max.poll.records=500 x ~700 ms = 350s vượt max.poll.interval.ms 300000 ms, consumer bị kick khỏi group, không phải lỗi broker/mạng.',
+    'Dẫn chứng từ artifact: log "consumer poll timeout has expired", committed/s=0, CURRENT-OFFSET đứng yên 4120033 còn LOG-END-OFFSET tăng, lag 454k -> 905k.',
+    'Giải thích vì sao tăng pod không cứu: mỗi consumer vẫn ôm 1 partition và vẫn xử lý 500 bản ghi trong 350s; nút thắt là thời gian mỗi bản ghi và kích thước batch.',
+    'Cách sửa ngắn hạn: max.poll.records 500 -> 20 (20 x 0.7s = 14s < 300s), max.poll.interval.ms nâng lên 600000, thêm index/bỏ ILIKE để p99 về ~45 ms.',
+    'Cách sửa dài hạn: tách xử lý khỏi poll thread (BlockingQueue + worker tự commit), cooperative-sticky, static membership group.instance.id, giám sát lag và tbp; kèm EXPLAIN ANALYZE trong review.'
+  ],
+  tags: ['kafka', 'consumer-lag', 'rebalance', 'max-poll-interval', 'spring-kafka', 'seq-scan']
+},
+{
+  id: 'lab-incident-065',
+  category: 'incident',
+  title: 'Redis OOM: cache key thiếu TTL làm used_memory vượt maxmemory, client timeout, app trả 500',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **session-service** (Spring Boot 3.3, Lettuce 6.2, Redis 7.2 cluster mode on, 3 shard, 1 primary + 1 replica mỗi shard) quản lý session người dùng cho ứng dụng thương mại điện tử **ShopVN**. Mỗi session lưu dưới key:
+
+~~~text
+session:{userId}
+~~~
+
+với value là JSON khoảng 2–5 KB. Service chạy 8 pod, mỗi pod dùng connection pool Lettuce 50 connection. Cấu hình Redis: {{maxmemory=4gb}}, {{maxmemory-policy=volatile-lru}} (chỉ evict key có TTL khi vượt limit).
+
+**Triệu chứng:** Ngày 25/11/2026, từ 02:00 traffic tăng do flash sale, **used_memory** của Redis primary shard 1 tăng liên tục từ 2.1 GB lên **4.0 GB (chạm maxmemory)** trong 45 phút. {{evicted_keys}} = 0, {{expired_keys}} = 0. Prometheus Redis alert báo used_memory > 95% maxmemory. Các pod session-service bị timeout khi SET/GET (blocked ở client). Kubernetes pod session-service không bị OOMKilled, nhưng request trả 500 do Redis timeout. Tại 02:45, team phát hiện {{maxmemory-policy=volatile-lru}} nhưng **hàng triệu session key KHÔNG CÓ TTL** (do bug code quên setExpire khi tạo session mới), nên eviction không hoạt động.
+
+**Dữ liệu thu thập:** Redis INFO memory, MONITOR sample, slowlog, Lettuce client config, code tạo session, metric Prometheus Redis và app.`,
+  artifacts: [
+    {
+      name: 'redis-info-memory.txt',
+      lang: 'text',
+      content: `# redis-cli -h redis-shard1-primary -p 6379 INFO memory  (25/11/2026 02:40 +07)
+# Memory
+used_memory:4294967296
+used_memory_human:4.00G
+used_memory_rss:4401233920
+used_memory_peak:4294967296
+used_memory_peak_human:4.00G
+used_memory_lua:37888
+used_memory_lua_human:37.00K
+used_memory_scripts:0
+used_memory_scripts_human:0B
+number_of_cached_scripts:0
+maxmemory:4294967296
+maxmemory_human:4.00G
+maxmemory_policy:volatile-lru
+allocator_frag_ratio:1.01
+allocator_frag_bytes:32456704
+allocator_active:4328046592
+allocator_active_human:4.03G
+allocator_allocated:4290327552
+allocator_allocated_human:4.00G
+mem_fragmentation_ratio:1.02
+mem_fragmentation_bytes:75844480
+lazyfree_pending_objects:0`
+    },
+    {
+      name: 'redis-keyspace.txt',
+      lang: 'text',
+      content: `# redis-cli -h redis-shard1-primary -p 6379 INFO keyspace
+# Keyspace
+db0:keys=12500000,expires=15000,avg_ttl=0
+# 12.5 triệu key trong db0, CHỈ 15.000 key có TTL (expires), 12.485 triệu key KHÔNG CÓ TTL
+# avg_ttl=0 cho thấy hầu hết key không hết hạn`
+    },
+    {
+      name: 'redis-monitor-sample.txt',
+      lang: 'text',
+      content: `$ redis-cli -h redis-shard1-primary -p 6379 MONITOR | head -20
+1700876400.123456 [0 10.42.1.11:51022] "SET" "session:U-1000001" "{\"userId\":1000001,\"cart\":[...],\"createdAt\":1700876400}" 
+1700876400.123567 [0 10.42.1.12:40418] "SET" "session:U-1000002" "{\"userId\":1000002,\"cart\":[...],\"createdAt\":1700876400}" 
+1700876400.123678 [0 10.42.1.13:52944] "SET" "session:U-1000003" "{\"userId\":1000003,\"cart\":[...],"createdAt\":1700876400}" 
+# SET không có EX/PX/EXAT -> key không có TTL
+1700876400.124001 [0 10.42.1.11:51022] "GET" "session:U-1000001"
+1700876400.124112 [0 10.42.1.12:40418] "GET" "session:U-1000002"
+# Mỗi request login tạo key mới, không set expire. Key cũ không bao giờ bị xóa.`
+    },
+    {
+      name: 'slowlog-get.txt',
+      lang: 'text',
+      content: `# redis-cli -h redis-shard1-primary -p 6379 SLOWLOG GET 5
+1) 1) (integer) 1245
+   2) (integer) 1700876400
+   3) (integer) 12500
+   4) 1) "SET"
+      2) "session:U-9999999"
+      3) "{\"userId\":9999999,...}"
+   # slowlog 12.5 ms do memory pressure (allocation chậm khi dùng_memory chạm maxmemory)
+2) 1) (integer) 1244
+   3) (integer) 1700876380
+   4) (integer) 11800
+   4) 1) "GET"
+      2) "session:U-8888888"
+# GET chậm do eviction scan (volatile-lru phải duyệt key có TTL nhưng ít key có TTL -> scan lâu, không evict được gì)`
+    },
+    {
+      name: 'prometheus-redis-app.txt',
+      lang: 'text',
+      content: `# Prometheus, redis-shard1-primary, 02:00-02:45
+time       used_memory  maxmemory  used%  evicted_keys  expired_keys  cmd_latency_p99  app_error_rate
+02:00      2.1 GB       4.0 GB     52%    0             0             2.1 ms           0%
+02:15      2.8 GB       4.0 GB     70%    0             0             5.4 ms           0%
+02:30      3.5 GB       4.0 GB     88%    0             0             25 ms            0.5%
+02:40      4.0 GB       4.0 GB     100%   0             0             120 ms           12%
+02:45      4.0 GB       4.0 GB     100%   0             0             200 ms           25%
+
+# App metric (session-service)
+time       redis_get_p99  redis_set_p99  timeout_count  http_500
+02:00      1.8 ms         2.0 ms         0              0%
+02:30      8 ms           15 ms          5              0%
+02:40      120 ms         180 ms         200            12%
+02:45      250 ms         300 ms         500            25%`
+    },
+    {
+      name: 'session-service-code.java',
+      lang: 'java',
+      content: `// SessionService.java (bug: quên setExpire)
+@Service
+public class SessionService {
+    @Autowired
+    private ReactiveRedisTemplate<String, String> redisTemplate;
+
+    public Mono<Session> createSession(User user) {
+        Session session = new Session(user.getId(), user.getCart(), Instant.now());
+        String key = "session:" + user.getId();
+        String json = toJson(session);
+        // BUG: setIfAbsent không có TTL! Cần thêm .expire(Duration.ofHours(24))
+        return redisTemplate.opsForValue()
+                .setIfAbsent(key, json)   // SET NX, không TTL
+                .then(Mono.just(session));
+    }
+
+    public Mono<Session> getSession(String userId) {
+        String key = "session:" + userId;
+        return redisTemplate.opsForValue()
+                .get(key)
+                .map(this::fromJson);
+    }
+}
+
+// application.yml
+spring:
+  data:
+    redis:
+      lettuce:
+        pool:
+          max-active: 50
+          max-idle: 50
+        # KHÔNG CÓ: default-ttl (Spring Data Redis 3.x không có default-ttl cho reactive)
+      cluster:
+        nodes:
+          - redis-shard1-primary:6379
+          - redis-shard2-primary:6379
+          - redis-shard3-primary:6379`
+    }
+  ],
+  questions: [
+    'Tại sao Redis used_memory chạm maxmemory 4GB mà evicted_keys = 0 và expired_keys = 0? Dẫn chứng từ INFO memory, keyspace, và MONITOR.',
+    'Giải thích vai trò của maxmemory-policy=volatile-lru và vì sao nó không evict key session nào. Code bug ở đâu?',
+    'Sửa ngay (scan + DEL key không TTL, set TTL cho key mới), sửa dài hạn (maxmemory-policy allkeys-lru, TTL mặc định, Lettuce config, alert).'
+  ],
+  hints: [
+    'INFO keyspace: db0 keys=12.5M, expires=15K -> 99.9% key không có TTL. MONITOR: SET key không có EX/PX. maxmemory-policy=volatile-lru CHỈ evict key CÓ TTL (volatile). Do đó 12.485M key session không TTL không bao giờ bị evict, dùng_memory tăng không giới hạn.',
+    'Code: redisTemplate.opsForValue().setIfAbsent(key, json) -> SET NX không TTL. Reactive Redis template không có default TTL. Cần dùng setIfAbsent(key, json).then(expire(key, Duration.ofHours(24))) hoặc opsForValue().set(key, json, Duration.ofHours(24), SetOption.ifAbsent()).',
+    'Sửa ngay: SCAN cursor MATCH "session:*" COUNT 1000 -> kiểm tra TTL bằng PTTL -> DEL key không TTL (hoặc EXPIRE thêm TTL). Sửa code thêm TTL. Dài hạn: maxmemory-policy=allkeys-lru (evict cả key không TTL), Lettuce client timeout, alert used_memory > 80% maxmemory.'
+  ],
+  answer: `**Tóm tắt:** Redis primary shard 1 **used_memory chạm maxmemory 4GB** do **hàng triệu session key KHÔNG CÓ TTL**. Cấu hình {{maxmemory-policy=volatile-lru}} chỉ evict key **CÓ TTL** (volatile), nhưng code tạo session **quên setExpire** -> 12.5 triệu key trong đó chỉ 15.000 key có TTL. evicted_keys = 0, expired_keys = 0. Dùng_memory tăng không giới hạn đến khi chạm maxmemory, allocation chậm, client timeout, app trả 500. Sửa: SCAN + DEL/EXPIRE key không TTL, sửa code thêm TTL 24h, đổi policy thành {{allkeys-lru}}, thêm alert used_memory > 80%.
+
+### Nguyên nhân gốc
+
+**1. Chiết ch zás chiến lược eviction.** {{maxmemory-policy=volatile-lru}} chỉ loại bỏ key **có TTL** (volatile) theo LRU khi vượt {{maxmemory}}. Key **không có TTL** được coi là "bất tử" và **không bao giờ bị evict**. Đây là hành vi đúng của Redis: volatile-lru = "trong số key có TTL, evict key ít dùng nhất".
+
+**2. Bug code: quên set TTL khi tạo session.** Code dùng {{redisTemplate.opsForValue().setIfAbsent(key, json)}} — lệnh Redis thuần là {{SET key value NX}} **không có EX/PX/EXAT**. Mỗi lần user login tạo session mới, key mới được thêm vào Redis mà không bao giờ hết hạn. Traffic flash sale 02:00–02:45 tạo hàng triệu key mới, không key nào bị xóa.
+
+**3. Kết quả: memory tăng tuyến tính, eviction vô hiệu.** 12.5 triệu key session (mỗi key ~2–5 KB) chiếm ~4 GB. {{INFO keyspace}} cho thấy {{expires=15000}} (chỉ 15.000 key có TTL) trên 12.500.000 key -> **99.9% key không TTL**. {{evicted_keys=0}} vì không key nào đủ điều kiện volatile. {{expired_keys=0}} vì không key nào hết hạn. Khi {{used_memory}} chạm {{maxmemory}}, Redis không thể evict -> allocation chậm -> command latency tăng (slowlog 12.5 ms cho SET) -> client timeout -> app 500.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **redis-info-memory.txt:** {{used_memory:4294967296}} (4.00 GB), {{maxmemory:4294967296}} (4.00 GB), {{maxmemory_policy:volatile-lru}} — dùng_memory bằng đúng maxmemory.
+- **redis-keyspace.txt:** {{db0:keys=12500000,expires=15000,avg_ttl=0}} — 12.5 triệu key, chỉ 15.000 có TTL, avg_ttl=0 (hầu hết key không hết hạn).
+- **redis-monitor-sample.txt:** {{SET "session:U-1000001" "..."}} — SET không có EX/PX/EXAT, key không có TTL.
+- **slowlog-get.txt:** slowlog SET 12.5 ms, GET 11.8 ms — allocation chậm khi memory áp maxmemory.
+- **prometheus-redis-app.txt:** 02:40 {{used_memory=4.0 GB (100%)}}, {{evicted_keys=0}}, {{expired_keys=0}}, {{cmd_latency_p99=120 ms}}, app {{http_500=12%}}.
+- **session-service-code.java:** {{setIfAbsent(key, json)}} — **thiếu** {{.expire(Duration.ofHours(24))}} hoặc TTL trong SET.
+
+### Cách sửa
+
+**Ngay trong sự cố (02:45):**
+
+1. **Giảm memory bằng SCAN + DEL/EXPIRE key không TTL:**
+~~~bash
+# Trên redis-shard1-primary (lưu ý: SCAN không block, an toàn cho production)
+# Dùng SCAN cursor thay vì KEYS để không block Redis (KEYS chặn cả server)
+redis-cli -h redis-shard1-primary -p 6379 --scan --pattern "session:*" --count 1000 | while read key; do
+    ttl=$(redis-cli -h redis-shard1-primary -p 6379 PTTL "$key")
+    if [ "$ttl" -eq -1 ]; then
+        # Key không TTL: xóa hoặc thêm TTL 24h
+        redis-cli -h redis-shard1-primary -p 6379 EXPIRE "$key" 86400
+        # HOẶC DEL "$key" nếu chấp nhận mất session (user login lại)
+    fi
+done
+~~~
+> Lưu ý: SCAN cần Redis 6.2+ (lab dùng 7.2 nên OK); nếu bản cũ không có, dùng SCAN 0 COUNT 1000 trong vòng lặp lấy cursor.
+Sau khi thêm TTL cho ~12.5 triệu key, {{volatile-lru}} sẽ bắt đầu evict key cũ ít dùng, memory giảm.
+
+2. **Hotfix code (rolling deploy):** thêm TTL khi tạo session.
+~~~java
+return redisTemplate.opsForValue()
+        .setIfAbsent(key, json)
+        .then(expire(key, Duration.ofHours(24)))
+        .then(Mono.just(session));
+~~~
+(hoặc dùng opsForValue().set(key, json, Duration.ofHours(24), SetOption.ifAbsent()) — một lệnh SET NX EX duy nhất)
+
+**Dài hạn:**
+
+1. **Đổi maxmemory-policy thành {{allkeys-lru}}:** evict **tất cả key** (có TTL và không TTL) theo LRU khi vượt maxmemory. An toàn hơn cho cache session.
+~~~bash
+redis-cli -h redis-shard1-primary -p 6379 CONFIG SET maxmemory-policy allkeys-lru
+# Persist: redis.conf -> maxmemory-policy allkeys-lru
+~~~
+2. **TTL mặc định cho mọi key session:** dùng wrapper utility bắt buộc TTL (ví dụ RedisTemplate/ReactiveRedisTemplate không có defaultExpire — phải set TTL mỗi lần ghi).
+3. **Lettuce client config:** thêm {{command-timeout}}, {{socket-timeout}} để fail fast thay vì block vô hạn khi Redis chậm.
+~~~yaml
+spring:
+  data:
+    redis:
+      lettuce:
+        pool:
+          max-active: 50
+        command-timeout: 2s
+        socket-timeout: 3s
+~~~
+4. **Alert & observability:**
+- {{redis_used_memory_bytes / redis_maxmemory_bytes > 0.8}} trong 5 phút -> PagerDuty.
+- {{redis_evicted_keys_total}} increase = 0 khi {{used_memory > 90% maxmemory}} -> cảnh báo (policy có thể sai).
+- {{redis_keyspace_keys - redis_keyspace_expires > 1000000}} -> quá nhiều key không TTL.
+- App: {{redis_command_latency_p99 > 50 ms}} -> warning.
+
+### Phòng ngừa
+
+- **Code review:** mọi {{SET}}/{{SETNX}}/{{HSET}} trong Redis phải có TTL (EX/PX/EXAT). Cấm {{setIfAbsent}} không kèm expire.
+- **Default TTL ở layer client:** wrapper {{RedisCacheService.set(key, value, ttl)}} bắt buộc ttl parameter.
+- **Load test:** mô phỏng traffic flash sale 30 phút, quan sát {{used_memory}}, {{evicted_keys}}, {{expired_keys}}, latency.
+- **Chaos test:** tắt eviction (set policy noeviction) -> quan sát memory tăng, verify alert.
+- **Runbook:** "Redis used_memory > 90% maxmemory" -> check {{maxmemory-policy}}, {{INFO keyspace}}, scan key không TTL, hotfix code.
+
+> Senior tip: {{volatile-lru}} là "bẫy" thường gặp: team tưởng Redis sẽ tự dọn dẹp key cũ, nhưng **chỉ key CÓ TTL mới bị evict**. Với session/cache, tôi luôn dùng {{allkeys-lru}} và **bắt buộc TTL cho mọi key** (double safety). Khi thấy {{evicted_keys=0}} mà {{used_memory}} tăng -> ngay lập tức check {{INFO keyspace}} xem {{expires}} có bằng 0 không. Và nhớ: Redis 7.2 có {{maxmemory-eviction-tenacity}} để tune độ kiên trì eviction, nhưng không thay đổi được bản chất volatile vs allkeys.`,
+  rubric: [
+    'Xác định đúng: maxmemory-policy=volatile-lru chỉ evict key CÓ TTL, code tạo session quên set TTL -> 12.5 triệu key không TTL, evicted_keys=0, used_memory chạm maxmemory 4GB.',
+    'Dẫn chứng: INFO memory (used=max=4GB, policy=volatile-lru), INFO keyspace (keys=12.5M, expires=15K, avg_ttl=0), MONITOR (SET không EX/PX), slowlog (latency tăng khi memory áp maxmemory), app error rate tăng.',
+    'Giải thích vì sao volatile-lru không evict: chỉ evict key volatile (có TTL), key không TTL là "bất tử". Code bug: setIfAbsent(key, json) thiếu .expire(Duration.ofHours(24)).',
+    'Đề xuất sửa ngay: SCAN + EXPIRE/DEL key không TTL, hotfix code thêm TTL. Dài hạn: maxmemory-policy=allkeys-lru, wrapper bắt buộc TTL, Lettuce timeout, alert used_memory/maxmemory > 0.8 và evicted_keys=0 khi memory cao.',
+    'Phòng ngừa: code review bắt buộc TTL cho mọi SET, default TTL ở client, load test flash sale, chaos test eviction, runbook Redis memory pressure.'
+  ],
+  tags: ['redis', 'oom', 'maxmemory', 'volatile-lru', 'ttl', 'eviction', 'session', 'lettuce', 'cache']
 }
 );

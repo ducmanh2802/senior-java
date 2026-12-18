@@ -4838,6 +4838,8 @@ window.DATA_INDEX = {
     ["lab-incident-061","incident","Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc","senior"],
     ["lab-incident-062","incident","Spring Boot trên K8s bị RCE: kẻ tấn công mở shell container, lấy token ServiceAccount, liệt kê Secret qua kube-apiserver","senior"],
     ["lab-incident-063","incident","Nâng JDK 11 lên 21 làm hỏng file đầu vào tiếng Hàn (MS949): tên khách thành \"�\", 4% bản ghi lệch trường","senior"],
+    ["lab-incident-064","incident","Kafka consumer lag vọt 900 nghìn do max.poll.records 500 vượt max.poll.interval.ms 300 giây, rebalance liên tục","senior"],
+    ["lab-incident-065","incident","Redis OOM: cache key thiếu TTL làm used_memory vượt maxmemory, client timeout, app trả 500","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
