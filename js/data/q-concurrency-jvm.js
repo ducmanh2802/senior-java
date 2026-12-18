@@ -18161,4 +18161,185 @@ Tôi bật JFR continuous recording trong 5-10 phút giờ cao điểm bằng jc
   ],
   tags: ['JFR', 'allocation', 'profiling', 'escape-analysis', 'GC', 'boxing', 'flame-graph', 'jmc']
 },
+{
+  id: 'concurrency-119',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Gọi một đối tác chậm qua {{CompletableFuture}} và dùng {{orTimeout}} hoặc {{completeOnTimeout}} khi quá giờ. Hai cách này khác nhau ở đâu, và tại sao timeout không đủ để ngăn tác vụ gây side effect?',
+  a: `**Tóm tắt:** {{orTimeout}} làm future hoàn thành bất thường với {{TimeoutException}} sau deadline — dùng khi caller phải biết rõ đối tác quá giờ. {{completeOnTimeout}} điền giá trị dự phòng và hoàn thành bình thường — dùng khi giảm mức dịch vụ cho khách. Quan trọng: timeout chỉ làm complete future đó, **không hủy tác vụ đang chạy** (gọi HTTP hay truy vấn DB vẫn tiếp tục, giữ kết nối, và có thể ghi dữ liệu sau khi khách đã nhận câu trả lời dự phòng).
+
+### orTimeout vs completeOnTimeout
+{{orTimeout(2, TimeUnit.SECONDS)}}: nếu sau 2 giây future chưa complete, nó complete exceptionally với {{TimeoutException}}. Caller gọi {{join}}/{{get}} nhận lỗi (bọc trong {{CompletionException}} khi gọi {{join}}). Phù hợp khi caller cần xử lý lỗi tùy theo nghiệp vụ.
+{{completeOnTimeout(giaTriDuPhong, 2, TimeUnit.SECONDS)}}: nếu chưa complete sau 2 giây, điền {{giaTriDuPhong}} và complete normally. Caller không thấy lỗi từ chuỗi này. Phù hợp graceful degradation (trả cache cũ hoặc giá trị mặc định).
+
+| Điểm so sánh | orTimeout | completeOnTimeout |
+|---|---|---|
+| Kết quả khi timeout | Ném TimeoutException | Trả giá trị dự phòng |
+| Trạng thái future | Complete exceptionally | Complete normally |
+| Caller phải làm gì | Bắt lỗi qua join/get/exceptionally | Xử lý giá trị "giả" có thể không chính xác |
+| Khi nào dùng | Muốn caller biết rõ lỗi | Muốn khách không chờ, dịch vụ giảm mức |
+
+### Tại sao timeout KHÔNG ngăn side effect
+Timeout giống đồng hồ bật báo: nó báo với caller "đủ rồi" nhưng không vào phòng làm việc của đối tác để dừng tác vụ. Tác vụ đang chạy trong executor (gọi HTTP qua RestTemplate/WebClient, truy vấn JDBC) vẫn giữ kết nối và thread; nếu nó ghi vào cơ sở dữ liệu thì dữ liệu đó vẫn ghi sau khi khách đã nhận phản hồi dự phòng.
+
+~~~java
+CompletableFuture<PaymentResult> pay = CompletableFuture
+    .supplyAsync(() -> paymentClient.charge(order), ioExecutor)
+    .completeOnTimeout(PaymentResult.pending("Đang xử lý"), 2, TimeUnit.SECONDS);
+
+// Khách nhận "Đang xử lý" sau 2 giây, nhưng charge(order) có thể vẫn chạy
+// và trừ tiền thật ở giây thứ 3,5. Kết quả của cuộc gọi này bị bỏ qua.
+// Phải đối soát sau, không cho là cuộc gọi đã hủy.
+~~~
+
+### Lỗi hay gặp
+- **Giả định timeout đã hủy yêu cầu**: sau khi fallback trả về, code tiếp tục xử lý như thể cuộc gọi không bao giờ xảy ra, dẫn đến dữ liệu không nhất quán (khách được thông báo thất bại nhưng tiền đã bị trừ).
+- **Fallback gọi tiếp dependency khác cũng chậm**: tạo hiệu ứng xoáy, làm chậm lan sang nhiều đối tác.
+- **Không ghi log nguyên nhân gốc**: completeOnTimeout điền fallback và nếu không có {{handle}}/{{exceptionally}} để ghi metric và cảnh báo, exception gốc bị nuốt.
+
+### Ví dụ đời thực
+Cổng thanh toán gọi API ngân hàng B để trừ tiền. Team đặt {{completeOnTimeout(PaymentResult.fail(), 3, TimeUnit.SECONDS)}} để khách không chờ. Trong giờ cao điểm, API B trả lời trung bình 1,2 giây nhưng thỉnh thoảng 5 giây. Số liệu: 0,4% giao dịch nhận trạng thái thất bại do fallback, trong đó 60% thực tế đã bị ngân hàng B trừ tiền sau khi khách nhận phản hồi (hoàn tất ở giây thứ 4-6). Khách gọi hotline phàn nàn bị trừ tiền nhưng đơn hàng không tạo. Điều tra bằng thread dump thấy hàng chục kết nối HTTP đến API B vẫn ở trạng thái đang giữ sau khi timeout. Sửa: thêm cờ hủy mà code gọi API tuân thủ, ghi log và tăng metric fallback.total mỗi khi completeOnTimeout kích hoạt, rồi đối soát hàng ngày giữa hệ thống của chúng ta và bản ghi ngân hàng để hoàn tiền giao dịch bị lệch.
+
+### Trả lời mẫu khi phỏng vấn
+"orTimeout làm future thất bại với TimeoutException sau deadline, dùng khi caller cần biết rõ lỗi và xử lý ở tầng trên; completeOnTimeout điền giá trị dự phòng và hoàn thành bình thường, dùng khi giảm mức dịch vụ và khách không phải chờ. Điều quan trọng nhất tôi nhấn mạnh là timeout không hủy tác vụ nền: cuộc gọi HTTP hay truy vấn DB vẫn chạy, giữ kết nối, và có thể ghi dữ liệu sau khi khách đã nhận fallback. Do đó tôi không bao giờ giả định cuộc gọi đã biến mất; tôi ghi log và tăng metric khi fallback kích hoạt, kết hợp exceptionally để ghi nguyên nhân gốc, và nếu tác vụ ghi cơ sở dữ liệu thì có quy trình đối soát hàng ngày để hoàn tiền giao dịch bị lệch. Với timeout, tôi đặt theo tổng budget của yêu cầu chứ không phải mỗi bước đều dùng thời gian tối đa, và tôi yêu cầu tác vụ tuân thủ cờ hủy nếu platform hỗ trợ."
+
+> Senior tip: Đừng để timeout là hàng rào cuối cùng mà không theo dõi — metric tỷ lệ fallback cao là tín hiệu đối tác đang yếu hoặc quota quá nhỏ. Nếu tác vụ nền ghi cơ sở dữ liệu, hãy có quy trình đối soát định kỳ thay vì hy vọng timeout đã hủy hết mọi thứ.
+`,
+  follow: [
+    'Vậy orTimeout có hoàn toàn không ảnh hưởng đến tác vụ đang chạy hay sao?',
+    'Khi nào nên chọn completeOnTimeout thay vì orTimeout trong một chuỗi gọi nhiều đối tác?',
+    'Làm sao biết được tỷ lệ fallback của một đối tác đã quá cao?'
+  ],
+  tags: ['CompletableFuture', 'timeout', 'fallback', 'side-effect']
+},
+{
+  id: 'concurrency-120',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Service gọi 3 đối tác chậm (thanh toán, kho hàng, vận chuyển) cùng lúc. Thiết kế bulkhead (vách ngăn) như thế nào để một đối tác chậm không kéo sập toàn bộ service, và sai lầm thường gặp là gì?',
+  a: `**Tóm tắt:** Bulkhead (vách ngăn) cô lập tài nguyên cho mỗi đối tác: mỗi đối tác chạy một Executor riêng với hàng đợi có giới hạn, timeout riêng và giá trị dự phòng riêng. Nếu đối tác A chậm hoặc treo, chỉ hàng đợi và pool của A bị ảnh hưởng; B và C vẫn phục vụ khách bình thường. Không dùng pool hay kết nối chung vì đối tác chậm nhất sẽ chiếm hết tài nguyên và gây head-of-line blocking cho hai đối tác còn lại.
+
+### Mô hình bulkhead cho 3 đối tác
+Tưởng tượng 3 kiosk tại ngân hàng, mỗi kiosk có nhân viên riêng. Khách giao dịch với kiosk A không làm hàng đợi của B và C dài thêm. Nếu cả ba kiosk dùng chung một hàng nhân viên, khách giao dịch A làm 5 giây mới xong sẽ chiếm nhân viên; khách của B và C (xong trong 200 ms) cũng phải chờ 5 giây — toàn ngân hàng chậm theo một kiosk chậm nhất.
+
+Trong code Java:
+- Mỗi đối tác: một {{ThreadPoolExecutor}} riêng (ví dụ executorPayment, executorInventory, executorShipping), hàng đợi {{ArrayBlockingQueue}} bounded, từ chối rõ ràng khi đầy.
+- Mọi lời gọi: {{supplyAsync(() -> client.goi(), executorCuaDoiTac)}}.
+- Mỗi đối tác: timeout riêng bằng {{orTimeout}} và giá trị dự phòng bằng {{completeOnTimeout}}.
+- Theo dõi mỗi bulkhead: số lần từ chối (rejection), số tác vụ đang chạy, tỷ lệ fallback.
+
+~~~seq
+title: Gọi 3 đối tác song song với bulkhead riêng biệt
+actors: App | A | B | C
+App -> A: gọi qua pool riêng A
+App -> B: gọi qua pool riêng B
+App -> C: gọi qua pool riêng C
+A --> App: phản hồi / fallback
+B --> App: phản hồi / fallback
+C --> App: phản hồi / fallback
+~~~
+
+### Code minh họa
+~~~java
+AtomicInteger counter = new AtomicInteger();
+ExecutorService paymentPool = new ThreadPoolExecutor(
+    10, 20, 30, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(50),
+    r -> new Thread(r, "payment-" + counter.incrementAndGet()),
+    new ThreadPoolExecutor.AbortPolicy()); // từ chối ngay khi đầy, không xếp hàng vô hạn
+
+CompletableFuture<PaymentResult> p;
+try {
+    p = CompletableFuture
+        .supplyAsync(() -> paymentClient.charge(order), paymentPool)
+        .orTimeout(2, TimeUnit.SECONDS)
+        .exceptionally(ex -> PaymentResult.fallback("Dùng số dư cuối cùng"));
+} catch (RejectedExecutionException ex) {
+    p = CompletableFuture.completedFuture(PaymentResult.fallback("Dịch vụ tạm quá tải"));
+}
+~~~
+
+Mỗi đối tác cũng nên có HttpClient riêng với giới hạn số kết nối đến đối tác đó, để A chậm không chiếm hết connection pool chung.
+
+### Bảng trade-off
+
+| Cách làm | Pool riêng mỗi đối tác | Pool chung cho ba đối tác |
+|---|---|---|
+| Cô lập | Chậm của A không ảnh hưởng B, C | A chiếm hết thread → B, C kẹt theo |
+| Quan sát | Metric từ chối/fallback theo từng đối tác | Không phân biệt được đối tác nào gây bottleneck |
+| Chi phí | Nhiều thread hơn một chút | Ít thread hơn nhưng rủi ro cao |
+
+Chọn: pool riêng mỗi đối tác. Chỉ dùng pool chung khi lưu lượng nhỏ và tất cả đối tác có SLA gần nhau.
+
+### Định cỡ theo Little's Law
+Số slot cần ≈ lượt yêu cầu mỗi giây × thời gian xử lý trung bình. Ví dụ A: 30 lượt/giây × 0,8 giây = 24 slot → đặt pool 25–30 để có khoảng trống. B: 60 × 0,2 = 12 slot → pool 16. C: 20 × 0,9 = 18 slot → pool 20–25. Hàng đợi bounded giới hạn bộ nhớ; vượt quá thì từ chối ngay và trả fallback.
+
+### Lỗi hay gặp
+- Dùng pool chung / kết nối chung (HttpClient mặc định chia sẻ connection pool) → head-of-line blocking: đối tác chậm chiếm hết, hai đối tác còn lại bị đứng.
+- Fallback của A gọi tiếp B (xô đẩy fallback) → cả ba cùng chậm.
+- Hàng đợi vô hạn → pool không bao giờ vượt corePoolSize, tác vụ xếp hàng, p99 trượt dài.
+- Trả lời muộn sau khi khách đã nhận fallback → khách phàn nàn, cần ghi log và đối soát sau.
+
+### Ví dụ đời thực
+Service checkout gọi 3 đối tác cùng lúc. Tổng budget 2 giây. Trước đó: pool chung 40 thread và HttpClient chung; A chậm 5 giây trong 10 phút → 40 thread bị hết, B và C lỗi 503 dù nhanh. Sau khi tách pool riêng và giới hạn kết nối mỗi đối tác: B, C không bị ảnh hưởng, p99 checkout giữ dưới 2 giây, tỷ lệ từ chối của A dưới 1%.
+
+### Trả lời mẫu khi phỏng vấn
+"Bulkhead cô lập tài nguyên cho mỗi đối tác: mỗi đối tác một executor riêng, hàng đợi bounded, timeout riêng và fallback riêng, nên đối tác A chậm hoặc treo không kéo B và C theo. Kích thước pool tính theo định luật Little (lượt yêu cầu mỗi giây nhân thời gian xử lý trung bình) với khoảng trống phòng ngừa, hàng đợi bounded để giới hạn bộ nhớ, và từ chối ngay thay vì xếp hàng vô hạn. Mỗi đối tác nên có HttpClient riêng để không cạn kết nối chung. Tôi theo dõi metric số lần từ chối và tỷ lệ fallback của từng đối tác; nếu tỷ lệ fallback cao, vấn đề nằm ở đối tác hoặc quota, không phải code Java. Khi pool của một đối tác đầy, trả fallback ngay cho yêu cầu của đối tác đó thay vì làm chậm cả hệ thống. Kết quả thực tế: sau khi tách riêng, p99 checkout giữ dưới 2 giây và B, C không bao giờ bị lan truyền từ A."
+
+> Senior tip: Bulkhead giữ nguyên dịch vụ còn lại khi một đối tác hết hoạt động, nhưng không quyết định được đối tác đó có thật sức yếu hay không — cần cảnh báo tỷ lệ fallback và số tác vụ bị từ chối để can thiệp quota hoặc ngừng gọi đối tác đó tạm thời.
+`,
+  follow: [
+    'Vậy sai lầm thường gặp nhất là dùng một ExecutorService chung cho cả ba đối tác?',
+    'Pool của đối tác A bị đầy — trả lỗi ngay hay xếp hàng chờ?',
+    'Làm sao biết một bulkhead đang "bịt" trên production?'
+  ],
+  tags: ['Bulkhead', 'ThreadPoolExecutor', 'fallback', 'head-of-line-blocking']
+},
+{
+  id: 'concurrency-121',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Một yêu cầu phải gọi 3 đối tác bằng {{CompletableFuture}}, mỗi bước đặt {{orTimeout}} riêng. Vì sao tổng thời gian chờ có thể vượt nhiều lần SLA của yêu cầu, và bạn thiết kế toàn bộ chain như thế nào?',
+  a: `**Tóm tắt:** Nếu mỗi bước trong chain {{CompletableFuture}} đặt {{orTimeout}} riêng mà không có tổng budget (deadline), tổng thời gian worst-case là tổng các timeout (ví dụ 3 bước x 2 giây = 6 giây), chứ không phải 2 giây. {{completeOnTimeout}} còn nuốt exception gốc, khiến lỗi bị im lặng. Thiết kế đúng cần: tính lại timeout còn lại cho mỗi bước theo thời điểm bắt đầu yêu cầu, ghi lại nguyên nhân gốc khi fallback kích hoạt, và giới hạn số tác vụ "ma" (zombie) đang chạy ngầm để không gây lây lan.
+
+### Tổng thời gian chờ không phải timeout của một bước
+Mỗi {{orTimeout(2 giây)}} đồng hồ bắt đầu tính từ lúc bước đó được bắt đầu, không phải từ lúc yêu cầu vào service. Nếu 3 bước chạy tuần tự và mỗi bước chờ đầy 2 giây, khách chờ 6 giây. Nếu chạy song song với {{allOf}}, thời gian chờ bằng bước chậm nhất, nhưng mỗi bước vẫn có quyền chạy đầy timeout của mình, chi phí tài nguyên gấp nhiều lần.
+
+~~~flow
+title: Tổng thời gian chờ của nhiều bước orTimeout
+dir: TB
+req[Yêu cầu vào service] -> clock[Đồng hồ SLA bắt đầu]
+clock -> stepA[Bước A: orTimeout(2 giây)]
+stepA -> stepB[Bước B: orTimeout(2 giây)]
+stepB -> stepC[Bước C: orTimeout(2 giây)]
+stepC -> out[Trả khách, worst-case 6 giây]
+~~~
+
+### Thiết kế chain đúng cách
+1. **Tính toán timeout còn lại (deadline propagation)**: ghi lại thời điểm bắt đầu khi yêu cầu vào. Mỗi bước nhận timeoutConLai = startTime + tongBudget - now; nếu nhỏ hơn hoặc bằng 0 thì từ chối ngay bằng fallback. Ví dụ tổng budget 2 giây, bước A đã dùng 800 ms → bước B chỉ được 1,2 giây.
+2. **Không nuốt exception gốc**: khi {{completeOnTimeout}} kích hoạt, hãy log và tăng metric kèm nguyên nhân (bước nào bị {{TimeoutException}}), không chỉ trả fallback im lặng. Dùng {{exceptionally}} để ghi log rồi trả response giảm mức rõ ràng.
+3. **Giới hạn tác vụ "ma"**: timeout không hủy tác vụ nền (xem câu concurrency-119). Ở quy mô 1.000 yêu cầu/giây x 3 đối tác x timeout 2 giây, có thể lên tới 6.000 cuộc gọi HTTP đang chạy ngầm sau khi khách đã nhận phản hồi -> hết connection pool -> làm sập cả hệ thống. Giới hạn số tác vụ đang chạy cho mỗi đối tác bằng executor riêng có hàng đợi bounded (bulkhead), từ chối mới nhanh hơn chờ cả.
+4. **Test xác định**: không dùng {{Thread.sleep}} để giả lập chậm. Tạo {{CompletableFuture}} chưa complete, điều khiển thời điểm complete bằng {{CountDownLatch}} hoặc gọi manual complete() sau đúng số ms, assert rằng fallback trả về đúng kịp deadline và tác vụ sau đó không bị chạy lắp lên.
+
+### Lỗi hay gặp
+- Mỗi bước đặt timeout tối đa (2 giây) mà quên tổng budget → p99 yêu cầu trượt theo số bước.
+- completeOnTimeout trả fallback nhưng exception gốc không được ghi metric → vận hành không biết đối tác nào đang yếu.
+- Giả định timeout đã hủy yêu cầu → side effect chưa hoàn tất được coi là đã hủy.
+- Dùng {{Thread.sleep}} trong test timeout → test không ổn định, một lần pass một lần fail tùy máy.
+
+### Ví dụ đời thực
+Hệ thống tổng hợp đơn hàng gọi 3 service: giá, kho, vận chuyển. Ban đầu mỗi service {{orTimeout(2 giây)}}. Kết quả: p99 đơn hàng từ 1,5 giây lên 6 giây trong giờ cao điểm vì mỗi bước chờ đầy 2 giây và 5% bước đạt timeout. Sửa: tổng budget 2 giây chia thành A 600 ms, B 700 ms, C 700 ms (để lại dải cho gom kết quả); completeOnTimeout kèm log metric của từng dịch vụ; executor riêng mỗi dịch vụ bounded 40 thread + hàng đợi 100. Kết quả: p99 giữ dưới 2 giây, số kết nối HTTP không tăng liên tục, alert tỷ lệ fallback > 2% phát hiện sớm đối tác yếu.
+
+### Trả lời mẫu khi phỏng vấn
+"Nếu mỗi bước trong chain CompletableFuture đặt orTimeout riêng mà không có tổng budget, khách có thể chờ tổng cộng tất cả các timeout (ví dụ 3 bước nhân 2 giây bằng 6 giây), chứ không phải 2 giây. Tôi thiết kế chain theo điểm bắt đầu yêu cầu: tính toán timeout còn lại cho mỗi bước, hết thời gian thì trả fallback ngay. completeOnTimeout không được bỏ trong — tôi ghi log và tăng metric nguyên nhân gốc của mỗi timeout, kèm theo bước nào bị lỗi. Timeout cũng không hủy tác vụ nền, nên ở quy mô lớn cần bulkhead mỗi đối tác để các cuộc gọi "ma" không cạn connection pool. Tôi cũng phân biệt lỗi của từng bước để chọn fallback phù hợp: timeout của bước giá dùng cache cũ, timeout của bước vận chuyển chọn vận đơn mặc định. Việc giới hạn tác vụ nền quan trọng: ở 1.000 yêu cầu/giây nhân 3 đối tác nhân timeout 2 giây có thể lên tới 6.000 cuộc gọi HTTP đang chạy ngầm sau khi khách đã nhận phản hồi — đủ cạn connection pool và làm sập cả hệ thống. Test tôi không dùng Thread.sleep, mà điều khiển CompletableFuture hoàn thành theo thời điểm khéo léo (ví dụ CountDownLatch) và assert fallback trả về đúng deadline."
+
+> Senior tip: p99 của chain nhiều bước không bao giờ bằng timeout của một bước; phải thiết kế ngược từ SLA của yêu cầu xuống từng bước, và luôn có metric tỷ lệ fallback theo đối tác để biết khi nào cần ngừng gọi đối tác yếu thay vì để toàn hệ thống cùng chậm.
+`,
+  follow: [
+    'Vậy tổng budget 2 giây phân bổ như thế nào giữa 3 bước để tốt nhất?',
+    'completeOnTimeout và exceptionally trong chain xử lý lỗi như thế nào để không bị nuốt?',
+    'Test timeout không dùng Thread.sleep thì làm theo cách nào để chính xác?'
+  ],
+  tags: ['CompletableFuture', 'timeout', 'deadline', 'testing']
+},
 );
