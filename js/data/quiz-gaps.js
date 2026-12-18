@@ -10079,6 +10079,306 @@ Vấn đề kỹ thuật cũ vẫn ảnh hưởng production hiện tại, nên 
 - **Sửa code theo ý mình và triển khai ngay production mà không nói với ai**: sửa lẻ lẻ không review có thể gây lỗi mới và bỏ qua đánh giá tác động đến hệ thống khác.
 
 > Senior tip: khi kế thừa hệ thống legacy, hãy tập trung vào "hiện tại ra sao" và "đến đâu từ đây" thay vì "ai đã làm sai"; người trước cũng từng ra quyết định dựa trên thông tin họ có lúc đó.`
+},
+{
+  id: 'qz-frontend-163',
+  topic: 'frontend', level: 'mid',
+  q: `Trong Vue 3 Composition API, dev khai báo trạng thái hai cách sau. Những dòng nào trigger re-render, và tại sao thay thế object bằng ref khác reactive?
+~~~js
+const user = ref({ name: 'An', age: 25 })
+user.value.age = 26                // dòng A: thay đổi thuộc tính bên trong
+user.value = { name: 'Van', age: 30 }   // dòng B: thay thế object mới
+
+const profile = reactive({ name: 'An', age: 25 })
+profile.age = 26                   // dòng C: thay đổi thuộc tính bên trong
+~~~`,
+  options: [
+    'Chỉ A và C trigger; B không trigger vì ref không theo dõi nội dung object bên trong.',
+    'Chỉ C trigger: ref không theo dõi thuộc tính bên trong object, chỉ reactive mới được.',
+    'A, B, C đều trigger: ref theo dõi sâu object gán vào .value (thay đổi thuộc tính hoặc thay thế object qua .value đều trigger); reactive cũng theo dõi thuộc tính của object, nhưng biến profile không thể gán lại bằng object mới (biến là const, và Vue theo dõi object cũ chứ không phải biến chứa nó).',
+    'Không có dòng nào trigger vì object trong Vue 3 không reactive mặc định.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: A, B, C đều trigger.**
+
+### Vì sao đúng
+- **ref** gói giá trị trong đối tượng có thuộc tính {{.value}}. Khi giá trị là object, Vue làm reactive sâu (cùng cơ chế với {{reactive}}): thay đổi thuộc tính bên trong như {{user.value.age = 26}} (dòng A) trigger re-render. Thay thế toàn bộ object (dòng B) cũng trigger vì setter của {{.value}} chạy và object mới được đăng ký vào hệ thống reactivity:
+~~~js
+user.value = { name: 'Van', age: 30 }
+~~~
+- **reactive** làm object bản thân trở nên reactive: {{profile.age = 26}} (dòng C) trigger. Khác ref, bạn không gán lại biến {{profile}} bằng object mới (biến khai báo bằng const, và ngay cả khi ép thì Vue theo dõi object cũ chứ không phải biến chứa nó).
+
+Ví dụ đời thường: ref giống khoá khoá chứa túi đồ (bạn có thể đổi túi mới); reactive giống làm rõ ràng từng món đồ trong túi (bạn không thay thế được túi theo cách quen thuộc).
+
+### Vì sao các phương án khác sai
+- **Chỉ A và C trigger; B không trigger**: sai, ref theo dõi sâu object bên trong .value, nên gán lại qua .value vẫn trigger.
+- **Chỉ C trigger**: sai, ref hoàn toàn theo dõi thay đổi thuộc tính bên trong object.
+- **Không có dòng nào trigger**: sai, object trong Vue 3 có thể reactive qua ref hoặc reactive.
+
+> Senior tip: dùng {{ref}} làm mặc định trong <script setup> (cùng cách viết trong script và template, template tự bỏ bọc .value). Dùng {{reactive}} khi team quen kiểu object và chỉ thay đổi thuộc tính, không thay thế đối tượng. Khi truyền một thuộc tính của reactive object xuống component con, dùng {{toRef}}/{{toRefs}} để không mất reactivity.`
+},
+{
+  id: 'qz-frontend-164',
+  topic: 'frontend', level: 'mid',
+  q: `Trang Vue 3 hiển thị tổng tiền {{total}} tính từ {{price}} và {{qty}}, đồng thời lưu bản nháp vào localStorage mỗi khi người dùng chỉnh sửa. Hai đoạn code sau khác nhau như thế nào?
+~~~js
+const price = ref(100)
+const qty = ref(1)
+
+// Cách 1
+const total = computed(() => price.value * qty.value)
+
+// Cách 2
+watch([price, qty], () => {
+  localStorage.setItem('draft', JSON.stringify({ price: price.value, qty: qty.value }))
+})
+~~~`,
+  options: [
+    'computed lưu cache kết quả và chỉ tính lại khi price hoặc qty thay đổi, dùng cho giá trị hiển thị; watch chạy tác vụ phụ (lưu localStorage, gọi API, gửi analytics) khi nguồn thay đổi, callback biết giá trị cũ và mới.',
+    'computed tính lại kết quả mỗi khi đọc total.value, nên tốn kém hơn watch.',
+    'Vì watch có oldValue nên bắt buộc dùng watch để tính total, computed không được dùng cho giá trị hiển thị.',
+    'Getter của computed có thể gọi fetch API, Vue sẽ chờ Promise hoàn thành rồi mới hiển thị.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: computed cache và chỉ tính lại khi dependency thay đổi (dùng cho hiển thị); watch dùng cho tác vụ phụ.**
+
+### Vì sao đúng
+- **computed** là trạng thái dẫn xuất (derived state): tính từ các trạng thái khác. Vue cache kết quả, chỉ tính lại khi một dependency thay đổi. Nếu template đọc {{total}} nhiều lần mà {{price}} và {{qty}} không đổi, Vue chỉ tính một lần. Ví dụ: price = 100, qty = 1 → total = 100; đổi qty thành 5 → total = 500, tính lại một lần. Getter phải đồng bộ, không gọi API.
+- **watch** là tác vụ phụ (side effect): callback chạy khi nguồn thay đổi, nhận tham số giá trị mới và cũ. Dùng để lưu localStorage, gọi API, gửi analytics. Mặc định không chạy ngay khi khai báo (trừ khi đặt {{immediate: true}}).
+- Method trong template không cache (chạy lại mỗi render), nên tính toán hiển thị nên dùng computed.
+
+### Vì sao các phương án khác sai
+- **computed tính lại mỗi lần đọc**: sai, computed cache kết quả.
+- **Bắt buộc dùng watch để tính total**: sai, computed chính là công cụ cho giá trị hiển thị dẫn xuất.
+- **Getter computed gọi fetch**: sai, getter phải đồng bộ; gọi API trong getter không kiểm soát được và có thể chạy nhiều lần.
+
+> Senior tip: computed cho dữ liệu hiển thị (tổng tiền, danh sách lọc, họ tên đầy đủ); watch cho tác vụ phụ (lưu nháp, gọi API khi id thay đổi, log analytics). Tính toán đắt thì computed giúp tiết kiệm CPU vì không tính lại khi input không đổi.`
+},
+{
+  id: 'qz-frontend-165',
+  topic: 'frontend', level: 'mid',
+  q: `Trang quản lý người dùng có component form chi tiết <UserForm :key="currentUserId" :user="currentUser" />. Admin mở form người A, sửa vài ô nhưng chưa lưu, rồi chọn người B. Nếu {{currentUserId}} thay đổi từ A sang B, điều gì xảy ra và tại sao nên đổi key?`,
+  options: [
+    'Key chỉ giúp Vue diff danh sách v-for nhanh hơn; với một component đơn lẻ thì key không có tác dụng gì.',
+    'Dùng key bằng index là an toàn nhất vì index luôn tăng dần.',
+    'Key phải là duy nhất trên toàn ứng dụng, không chỉ duy nhất trong danh sách hay component cha.',
+    'Khi key thay đổi, Vue coi đây là component khác nhau, hủy component cũ (chạy onUnmounted) và tạo component mới (chạy onMounted), nên state cũ trong form (input chưa lưu) bị reset sạch, tránh hiển thị dữ liệu cũ của người A khi đang xem người B.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: đổi key khiến Vue hủy component cũ và tạo mới, reset state form.**
+
+### Vì sao đúng
+- Key đặt lên một component đơn lẻ định danh bản thân component đó. Khi {{:key="currentUserId"}} đổi từ A sang B, Vue coi instance mới là component khác: hủy instance cũ (chạy {{onUnmounted}}), tạo instance mới (chạy {{onMounted}}). State nội bộ của form (giá trị input chưa lưu, trạng thái mở/đóng của accordion) bị reset sạch.
+- Điều này hữu ích khi chuyển ngữ cảnh: mở form người A rồi chuyển sang người B, hoặc chuyển bước trong wizard. Nếu giữ cùng key, Vue tái sử dụng instance cũ, chỉ cập nhật prop {{user}}, các ô input cũ vẫn giữ giá trị của người A → hiển thị sai, gây nhầm lẫn.
+- Key chỉ cần duy nhất giữa các phần tử cùng cấp (siblings), không cần duy nhất toàn ứng dụng.
+
+### Vì sao các phương án khác sai
+- **Key chỉ giúp v-for**: sai, key trên component đơn lẻ cũng định danh instance và ảnh hưởng lifecycle.
+- **Key bằng index an toàn nhất**: sai, index thay đổi khi danh sách reorder hoặc xóa chèn, gây lỗi state component (giống câu qz-frontend-035).
+- **Key duy nhất toàn ứng dụng**: sai, chỉ cần duy nhất trong nhóm same-level.
+
+> Senior tip: đổi key purposefully để bắt Vue reset state (form, wizard step). Trong {{v-for}} hãy dùng id ổn định (database id), tránh index khi danh sách có thể reorder.`
+},
+{
+  id: 'qz-frontend-166',
+  topic: 'frontend', level: 'senior',
+  q: `Trang chi tiết đơn hàng <OrderDetail> lấy dữ liệu trong {{onMounted}} theo {{params.id}} của route. Dùng viên chuyển nhanh từ đơn 101 sang đơn 102. Trang hiển thị URL /order/102 nhưng nội dung vẫn là đơn 101. Nguyên nhân và cách sửa?`,
+  options: [
+    'Vue tự chạy lại {{onMounted}} khi params thay đổi, nên trang sẽ tự cập nhật; không cần làm gì thêm.',
+    'Vue tái sử dụng cùng một instance component khi chuyển giữa các route dùng cùng component, nên {{onMounted}} chỉ chạy lần đầu. Cần watch {{params}} (hoặc {{onBeforeRouteUpdate}}) để fetch lại khi params thay đổi, hoặc gán {{:key="$route.fullPath"}} trên <router-view> để component destroy và tạo lại.',
+    'Dùng computed để tự động fetch lại khi params thay đổi.',
+    'Tăng cache của axios để response mới nhất luôn được trả về.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Vue reuse component instance, onMounted chỉ chạy lần đầu.**
+
+### Vì sao đúng
+- Khi nhiều route dùng cùng một component (ví dụ {{/order/:id}}), Vue **không destroy và tạo lại** component mỗi khi params thay đổi. Instance được giữ, prop {{params}} được cập nhật, nhưng vòng đời như {{onMounted}} **không chạy lại**. Dữ liệu đã fetch lần đầu còn lỗi thời → URL là 102 nhưng nội dung vẫn là 101.
+- Giống khái niệm Java: servlet instance được dùng chung cho nhiều request, {{init()}} chỉ chạy một lần, không chạy mỗi request.
+- Cách sửa: (1) watch {{params.id}} và refetch khi thay đổi; (2) dùng guard {{onBeforeRouteUpdate}} để fetch trước khi điều hướng hoàn tất; (3) gán {{:key="$route.fullPath"}} trên <router-view> để Vue coi route khác là component khác, destroy cũ tạo mới (state sạch nhưng tốn hơn).
+
+### Vì sao các phương án khác sai
+- **Vue tự chạy lại onMounted**: sai, chỉ chạy khi component được tạo đầu tiên.
+- **Computed fetch**: sai, computed không dùng cho tác vụ phụ bất đồng bộ.
+- **Tăng cache axios**: sai, cache càng làm dữ liệu cũ bị giữ lâu hơn.
+
+> Senior tip: dữ liệu phụ thuộc route phải fetch trong watch {{params}} hoặc {{onBeforeRouteUpdate}}, không chỉ {{onMounted}}. Nếu component khởi tạo đắt (fetch nhiều API), hãy cân nhắc trade-off giữa watch (giữ instance, fetch nhẹ) và key (tạo lại component, tốn hơn nhưng state sạch).`
+},
+{
+  id: 'qz-frontend-167',
+  topic: 'frontend', level: 'senior',
+  q: `Axios response interceptor bắt mọi phản hồi 401, gọi endpoint refresh token để lấy access token mới, rồi retry yêu cầu gốc. Refresh token đã hết hạn, nên endpoint refresh lại trả 401. Interceptor lại bắt 401 của phản hồi refresh, gọi refresh lại... Điều gì xảy ra và cách sửa?`,
+  options: [
+    'Vue/Axios tự dừng lại sau 3 lần retry, tab vẫn ổn định.',
+    'Tăng số lần retry lên 10 để chắc chắn lần nào đó refresh thành công.',
+    'Vòng lặp vô hạn: mỗi phản hồi 401 từ endpoint refresh lại bị interceptor bắt và gọi refresh lại, gây hàng trăm request, treo tab. Sửa bằng cách bỏ qua interceptor cho URL refresh (kiểm tra {{config.url}}) và khi refresh thất bại thì xóa token, redirect trang login.',
+    'Chỉ dùng request interceptor, xóa response interceptor, vấn đề hết.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: vòng lặp vô hạn, phải bypass interceptor cho URL refresh và xử lý refresh thất bại bằng logout.**
+
+### Vì sao đúng
+- Interceptor áp dụng cho mọi phản hồi đi qua Axios, **bao gồm cả** phản hồi của chính cuộc gọi refresh nếu nó cũng qua Axios. Nhận 401 từ refresh → interceptor bắt → gọi refresh lại → nhận 401 → ... Vòng lặp vô hạn, trình duyệt gửi hàng trăm request, server bị bịt, tab treo.
+- Đây là lỗi thiếu "circuit breaker": khi việc phụ thuộc (refresh token) thất bại, không nên tiếp tục gọi nó vô hạn.
+
+### Cách sửa
+- Bỏ qua interceptor cho URL refresh (ví dụ nếu {{config.url}} chứa {{/auth/refresh}} thì không gọi lại interceptor logic).
+- Đánh dấu yêu cầu đã retry (ví dụ {{config._retry = true}}) để không retry vô cùng.
+- Khi refresh thất bại: xóa token lưu trữ, redirect trang login, reject các yêu cầu đang chờ trong queue.
+
+### Vì sao các phương án khác sai
+- **Tự dừng sau 3 lần**: Axios không tự giới hạn retry ở cấp interceptor.
+- **Tăng retry lên 10**: càng làm vấn đề nặng hơn.
+- **Chỉ dùng request interceptor**: bỏ qua response interceptor thì không xử lý được 401 khi token hết hạn trong lúc sử dụng.
+
+> Senior tip: endpoint refresh thường đặt riêng (ví dụ {{/auth/refresh}}), interceptor phải bỏ qua nó. Refresh thất bại thì logout ngay, không retry vô hạn. Xem thêm câu qz-frontend-158 về refresh token rotation và queue các yêu cầu 401.`
+},
+{
+  id: 'qz-frontend-168',
+  topic: 'frontend', level: 'senior',
+  q: `Vue (https://app.example.com) gọi API Spring Boot (https://api.example.com) với axios có {{withCredentials: true}} để gửi cookie HttpOnly. Backend cấu hình CORS: {{Access-Control-Allow-Origin: *}} và {{Access-Control-Allow-Credentials: true}}. Trình duyệt chặn yêu cầu thực. Nguyên nhân?`,
+  options: [
+    'Dấu * cho phép mọi origin cùng gửi cookie, đây là cấu hình an toàn nhất.',
+    'Cookie HttpOnly tự vượt qua CORS, không cần cấu hình CORS trên backend.',
+    'CORS chỉ kiểm tra preflight OPTIONS, yêu cầu thực GET/POST không bị trình duyệt chặn.',
+    'Khi gửi credentials (cookie), trình duyệt yêu cầu Access-Control-Allow-Origin phải là origin chính xác (https://app.example.com), không được dùng *; kèm theo {{Access-Control-Allow-Credentials: true}}.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: credentials yêu cầu origin chính xác, không được dùng wildcard *. Với credentials, trình duyệt so sánh origin chính xác, không chấp nhận *.**
+
+### Vì sao đúng
+- Theo quy cách Fetch, khi yêu cầu kèm credentials (cookie, HTTP auth), header {{Access-Control-Allow-Origin}} **không được là ***; server phải phản hồi origin chính xác (ví dụ {{https://app.example.com}}) và kèm {{Access-Control-Allow-Credentials: true}}. Trình duyệt mới cho JavaScript đọc phản hồi.
+- Preflight OPTIONS cũng phải chứa các header yêu cầu (ví dụ {{Authorization}}, {{Content-Type}}) trong {{Access-Control-Allow-Headers}}, và {{Access-Control-Allow-Credentials: true}} nếu cần cookie.
+- Spring Security CORS: liệt kê rõ domain frontend được phép trong {{allowedOrigins}}, đặt {{allowCredentials(true)}}. Tránh dùng * ở production khi dùng cookie.
+
+### Vì sao các phương án khác sai
+- **\* cho phép mọi origin gửi cookie, an toàn nhất**: sai, * với credentials bị trình duyệt từ chối theo quy cách Fetch.
+- **Cookie HttpOnly vượt qua CORS**: sai, cookie được gửi theo yêu cầu nếu trình duyệt cho phép, nhưng JavaScript vẫn không đọc được phản hồi nếu CORS không khớp.
+- **CORS chỉ kiểm tra preflight**: sai, trình duyệt cũng kiểm tra header phản hồi của yêu cầu thực.
+
+> Senior tip: credentials + origin phải khớp chính xác; trên production liệt kê rõ domain frontend thay vì *. Kiểm tra bằng curl: curl -i -H "Origin: https://app.example.com" -H "Access-Control-Request-Method: POST" -X OPTIONS https://api.example.com/api/users.`
+},
+{
+  id: 'qz-frontend-169',
+  topic: 'frontend', level: 'mid',
+  q: `Spring Boot phục vụ SPA Vue 3 (index.html + assets trong {{classpath:/static}}) và API {{@RestController}} ({{/api/users}}). Dev cấu hình {{addViewController("/**").setViewName("redirect:/")}}. Người dùng F5 tại {{/dashboard}}: trình duyệt chuyển về URL {{/}} và xem trang chủ, không thấy dashboard. Cách sửa và tại sao?`,
+  options: [
+    '{{redirect:/}} gửi HTTP 302, trình duyệt thay URL bằng {{/}}, Vue Router mất bối cảnh route {{/dashboard}}. Dùng {{forward:/index.html}} giữ nguyên URL {{/dashboard}}, Spring render index.html, Vue Router đọc URL và hiển thị đúng dashboard.',
+    'forward và redirect hoạt động giống nhau, chỉ khác tốc độ.',
+    'redirect nhanh hơn vì trình duyệt cache index.html.',
+    'forward chỉ dùng cho API, không dùng cho SPA.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: dùng forward:/index.html để giữ URL; redirect đổi URL về gốc và làm mất route client-side.**
+
+### Vì sao đúng
+- **forward**: xử lý nội bộ ở server, URL trên trình duyệt không đổi (vẫn là {{/dashboard}}). Spring render {{index.html}} cho đường dẫn đó, Vue Router mount và đọc URL để hiển thị đúng trang dashboard. Giống như chuyển tiếp nội bộ tại một quầy, khách không biết đường dẫn đã đổi.
+- **redirect**: gửi mã HTTP 302, trình duyệt yêu cầu lại URL {{/}}, Vue Router xem URL là gốc và hiển thị trang chủ. Người dùng mất bối cảnh trang đang xem.
+- Cấu hình đúng trong Spring Boot: {{addViewController("/**").setViewName("forward:/index.html")}} và phải loại trừ {{/api/**}} khỏi fallback để API gọi sai đường vẫn trả JSON 404, không bị nuốt thành HTML 200 (xem câu qz-frontend-160).
+
+### Vì sao các phương án khác sai
+- **forward và redirect giống nhau**: sai, một giữ URL, một đổi URL qua HTTP 302.
+- **redirect nhanh hơn do cache**: sai, vấn đề ở đúng nghĩa route, không phải tốc độ.
+- **forward chỉ dùng cho API**: sai, forward là cơ chế servlet chung, dùng được cho SPA.
+
+> Senior tip: dùng forward:/index.html để giữ URL client-side; loại trừ /api khỏi fallback để API sai đường trả 404 JSON thay vì HTML 200.`
+},
+{
+  id: 'qz-frontend-170',
+  topic: 'frontend', level: 'senior',
+  multi: true,
+  q: `Component Vue 3 khai báo:
+~~~js
+const user = reactive({ name: 'An', role: 'dev' })
+const { name } = user
+user.name = 'Van'
+~~~
+Template hiển thị {{ name }} và {{ user.name }}. Sau khi gán {{user.name = 'Van'}}, kết quả và nguyên nhân là gì? (Chọn 2)`,
+  options: [
+    '{{ name }} vẫn hiển thị {{"An"}} vì destructuring reactive object lấy giá trị nguyên thuỷ tại thời điểm gỡ bỏ, mất liên kết reactivity.',
+    '{{ name }} tự động cập nhật thành {{"Van"}} vì reactive giữ liên kết sau destructuring.',
+    'Reactive không chấp nhận object, chỉ chấp nhận giá trị nguyên thuỷ, nên code trên báo lỗi.',
+    '{{ user.name }} hiển thị {{"Van"}} vì reactive theo dõi thay đổi thuộc tính của object; dùng reactive trong script không cần {{.value}}.'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: destructuring reactive mất reactivity (name vẫn là 'An'); reactive vẫn theo dõi thuộc tính của object (user.name hiển thị 'Van').**
+
+### Vì sao đúng
+- **reactive** làm object bản thân reactive: thay đổi {{user.name}} trigger re-render của mọi nơi đọc {{user.name}}, và trong script không cần ghi {{.value}}.
+- **Destructuring** lấy giá trị tại thời điểm gỡ bỏ, gán vào biến thông thường {{name}}:
+~~~js
+const { name } = user
+~~~
+Từ lúc đó, {{name}} là một bản sao nguyên thuỷ, không còn liên kết với {{user.name}}. Gán {{user.name = 'Van'}} không đổi giá trị của biến {{name}}. Giống như lấy photocopy một tờ giấy: sửa bản gốc không đổi bản sao.
+
+### Vì sao các phương án khác sai
+- **{{ name }} tự động thành {{'Van'}}**: sai, destructuring đã tách liên kết reactivity.
+- **Reactive không chấp nhận object**: sai, reactive yêu cầu object (hoặc array); giá trị nguyên thuỷ (số, chuỗi, boolean) dùng {{ref}}.
+
+> Senior tip: tránh destructuring reactive object trực tiếp. Dùng {{toRefs(user)}} hoặc {{toRef(user, 'name')}} nếu cần tách ra nhưng vẫn giữ liên kết reactivity. Nhớ: ref cần {{.value}} trong script, reactive không cần.`
+},
+{
+  id: 'qz-frontend-171',
+  topic: 'frontend', level: 'mid',
+  multi: true,
+  q: `~~~js
+const price = ref(100)
+const qty = ref(1)
+const total = computed({
+  get: () => price.value * qty.value,
+  set: (v) => { qty.value = Math.round(v / price.value) }
+})
+total.value = 500   // gọi setter
+~~~
+Template: {{ total }}. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'computed tính lại từ đầu mỗi lần đọc {{ total }} trong template, dù price/qty không đổi.',
+    'computed cache kết quả, chỉ tính lại khi price hoặc qty thay đổi, nên đọc nhiều lần chỉ tính một lần.',
+    'Có setter nên {{ total.value = 500 }} chạy setter, có thể dùng để đồng ngược lại cập nhật price/qty (ví dụ chia lại qty cho phù hợp).',
+    'Getter computed có thể gọi fetch API, Vue sẽ chờ Promise rồi mới hiển thị.'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: computed cache và chỉ tính lại khi dependency thay đổi; computed có thể viết setter để gán ngược.**
+
+### Vì sao đúng
+- **computed** là trạng thái dẫn xuất (derived state): tính từ các trạng thái khác, cache kết quả, chỉ tính lại khi dependency thay đổi. Nếu template đọc {{ total }} nhiều lần mà {{price}} và {{qty}} không đổi, Vue chỉ tính một lần. Giúp tiết kiệm CPU cho tính toán đắt.
+- **Writable computed**: khai báo getter và setter. {{ total.value = 500 }} chạy setter, bạn có thể dùng setter để cập nhật ngược lại các dependency (ví dụ chia lại {{qty}} cho phù hợp với tổng tiền mới). Thường dùng cho v-model trên giá trị đã định dạng (tiền tệ, ngày tháng).
+
+### Vì sao các phương án khác sai
+- **Tính lại mỗi lần đọc**: sai, computed cache kết quả; method trong template mới chạy lại mỗi render.
+- **Getter gọi fetch API**: sai, getter phải đồng bộ, không gọi API và không nên có side effect. Side effect phức tạp dùng {{watch}}.
+
+> Senior tip: computed cho dữ liệu hiển thị đã xử lý (tổng tiền, danh sách lọc, định dạng ngày); setter computed nên đồng bộ và chỉ gán lại các ref nguồn, không gọi API.`
+},
+{
+  id: 'qz-frontend-172',
+  topic: 'frontend', level: 'senior',
+  q: `Axios request interceptor gán {{headers.Authorization = 'Bearer ' + token}} cho mọi yêu cầu. Trang lần đầu tải trước khi đăng nhập, {{token}} bằng {{null}}. Mọi yêu cầu API đều nhận 401 từ Spring Security. Nguyên nhân và sửa?`,
+  options: [
+    'Spring Security tự bỏ qua header Bearer sai, không ảnh hưởng yêu cầu.',
+    'Axios tự động xử lý token null bằng cách bỏ qua header.',
+    'Interceptor gửi chuỗi hiển thị là "Bearer undefined", Spring Security coi token không hợp lệ và trả 401 cho mọi yêu cầu. Sửa: chỉ gán header khi token tồn tại (if (token) headers.Authorization = "Bearer " + token).',
+    'Gửi Bearer undefined làm server trả 401 một lần rồi tự cache token đúng.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: ghép chuỗi với null tạo ra literal "Bearer undefined", Spring Security từ chối và trả 401 mọi yêu cầu.**
+
+### Vì sao đúng
+- Trong JavaScript, {{'Bearer ' + null}} kết quả là chuỗi {{"Bearer undefined"}} (không phải header bị bỏ qua). Mọi yêu cầu đi kèm header này. Spring Security không nhận dạng token định dạng sai → trả 401 cho tất cả API, bao gồm cả những endpoint công khai nếu interceptor không được điều chỉnh. Ứng dụng gần như không dùng được cho đến khi đăng nhập, gây trải nghiệm xấu và khó debug.
+- Cách sửa: chỉ gán header khi token tồn tại:
+~~~js
+if (token) {
+  headers.Authorization = 'Bearer ' + token
 }
+~~~
+Ngoài ra, hãy trừu interceptor cho các URL công khai (ví dụ {{/auth/login}}) hoặc xử lý 401 bằng cách redirect trang login.
+
+### Vì sao các phương án khác sai
+- **Spring Security bỏ qua header sai**: sai, header định dạng sai bị coi là không có token/token không hợp lệ.
+- **Axios tự xử lý null**: sai, Axios gửi đúng chuỗi mà interceptor gán.
+- **Trả 401 một lần rồi cache**: sai, mỗi yêu cầu mới vẫn gán header "Bearer undefined" → 401 liên tục.
+
+> Senior tip: interceptor chạy cho mọi yêu cầu; hãy bảo vệ bằng điều kiện và giữ danh sách URL công khai không cần token. Gửi header "Bearer undefined" giống như viết thư với dòng "From: undefined", bưu cục từ chối nhận.`
+},
 );
 
