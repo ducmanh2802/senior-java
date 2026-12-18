@@ -12820,5 +12820,309 @@ Hệ thống điện tử partition transaction và order_item theo tháng. Dùn
     'Khi nào nên chấp nhận "dữ liệu mồ côi tạm thời" và đối soát sau, thay vì chặn ở trigger?'
   ],
   tags: ['foreign key', 'partitioned table', 'trigger', 'referential integrity', 'DETACH PARTITION', 'advisory lock', 'idempotency', 'reconciliation', 'race condition']
+},
+{
+  id: 'sql-147',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Bảng sales(id, category_id, amount, sale_date): lấy 3 giao dịch có giá trị cao nhất của MỖI danh mục (Top-N per group). Viết bằng window function ROW_NUMBER, và cách viết thay thế KHÔNG dùng window function (dùng correlated subquery hoặc LATERAL JOIN). Khi nào nên dùng cách nào?',
+  a: `**Tóm tắt:** Cách 1: {{ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY amount DESC, id DESC)}} rồi lọc {{rn <= 3}} ở CTE ngoài. Cách 2 (không window function): {{CROSS JOIN LATERAL (SELECT * FROM sales WHERE category_id = c.id ORDER BY amount DESC, id LIMIT 3)}} cho mỗi danh mục. ROW_NUMBER quét toàn bộ khoảng dữ liệu rồi xếp hạng; LATERAL chỉ seek index 3 dòng mỗi nhóm. Dùng ROW_NUMBER khi cần hầu hết nhóm; LATERAL khi tập nhóm nhỏ hoặc có index phù hợp.
+### Hiểu nhanh
+Bạn quản lý siêu thị có 50 danh mục, mỗi danh mục hàng nghìn sản phẩm. Sếp hỏi "3 sản phẩm bán chạy nhất mỗi danh mục". Cách 1: bạn lấy toàn bộ hóa đơn, xếp hạng trong từng danh mục, lấy 3 đầu. Cách 2: bạn mở từng trang danh mục trong sổ sách, lật 3 dòng đầu rồi ghi lại. Cách 1 giống {{ROW_NUMBER}} — xử lý toàn bộ dữ liệu một lần. Cách 2 giống {{LATERAL JOIN}} — chỉ đọc đúng 3 dòng mỗi danh mục.
+### Cách 1: ROW_NUMBER() (window function)
+~~~sql
+WITH ranked AS (
+    SELECT s.*,
+           ROW_NUMBER() OVER (PARTITION BY s.category_id ORDER BY s.amount DESC, s.id DESC) AS rn
+    FROM sales s
+    WHERE s.sale_date >= '2026-01-01' AND s.sale_date < '2026-02-01'
+)
+SELECT r.id, r.category_id, r.amount, r.sale_date
+FROM ranked r
+WHERE r.rn <= 3
+ORDER BY r.category_id, r.rn;
+~~~
+- {{PARTITION BY category_id}}: chia dữ liệu thành nhóm theo danh mục.
+- {{ORDER BY amount DESC, id DESC}}: sắp xếp giảm dần theo tiền, tie-break bằng {{id}} để deterministic.
+- {{ROW_NUMBER()}}: đánh số 1, 2, 3... trong mỗi nhóm, không trùng.
+- Lọc {{rn <= 3}} ở CTE ngoài vì window function không dùng được trong WHERE.
+### Cách 2: LATERAL JOIN (không window function)
+~~~sql
+SELECT c.id AS category_id, s.id, s.amount, s.sale_date
+FROM category c
+CROSS JOIN LATERAL (
+    SELECT id, amount, sale_date
+    FROM sales s
+    WHERE s.category_id = c.id
+      AND s.sale_date >= '2026-01-01' AND s.sale_date < '2026-02-01'
+    ORDER BY s.amount DESC, s.id DESC
+    LIMIT 3
+) s
+ORDER BY c.id;
+~~~
+- {{CROSS JOIN LATERAL}}: với mỗi hàng từ bảng {{category}}, chạy subquery bên phải có thể tham chiếu cột của hàng đó ({{c.id}}).
+- Subquery dùng {{LIMIT 3}}: chỉ đọc 3 dòng đầu sau khi sort.
+- Cần index {{(category_id, amount DESC, id DESC)}} để seek thẳng 3 dòng đầu mà không sort toàn bộ partition.
+### So sánh hiệu năng
+| Tiêu chí | ROW_NUMBER | LATERAL JOIN |
+|---|---|---|
+| Dữ liệu đọc | Toàn bộ khoảng lọc (WHERE) | Chỉ N dòng mỗi nhóm (N = LIMIT) |
+| Sort | Có (nếu index không khớp) | Không (index khớp ORDER BY) |
+| Phù hợp khi | Cần hầu hết nhóm (đọc nhiều nhóm) | Tập nhóm nhỏ (ít nhóm cần top-N) |
+| Index cần | {{(category_id, amount DESC, id DESC)}} | Giống nhau |
+### Khi nào dùng cách nào
+- **ROW_NUMBER**: cần top-N cho hầu hết hoặc tất cả các nhóm. Window function quét một lần, chia sẻ sort nếu có nhiều window function cùng partition/order. Trên 1000 nhóm, thường nhanh hơn LATERAL.
+- **LATERAL JOIN**: chỉ cần top-N cho một tập nhỏ nhóm (ví dụ dashboard 50 danh mục hot). Mỗi nhóm chỉ 1 index seek + 3 dòng → cực nhanh. Không có overhead sort hay WindowAgg.
+- **Correlated subquery trong SELECT** (cách 3, ít dùng): {{SELECT (SELECT array_agg(id ORDER BY amount DESC) FROM sales WHERE category_id = c.id LIMIT 3) FROM category c}} — chỉ trả 1 cột, ít dùng khi cần nhiều cột.
+### Index thiết kế
+Cả hai cách đều cần index composite khớp {{ORDER BY}}:
+~~~sql
+CREATE INDEX idx_sales_cat_amount_id ON sales (category_id, amount DESC, id DESC);
+~~~
+- {{category_id}} đầu để seek theo nhóm.
+- {{amount DESC}} thứ 2 khớp ORDER BY amount DESC.
+- {{id DESC}} tie-break cho deterministic.
+### Lỗi hay gặp
+1. **Thiếu tie-break {{id}}**: hai dòng cùng amount → kết quả không deterministic giữa các lần chạy.
+2. **Lọc {{rn <= 3}} trong cùng CTE**: lỗi "window functions are not allowed in WHERE". Phải bọc CTE.
+3. **LATERAL không có index khớp**: subquery phải sort toàn bộ nhóm → chậm gấp nhiều lần.
+4. **Quên điều kiện ngày trong LATERAL**: subquery sort toàn lịch sử danh mục thay vì chỉ tháng hiện tại.
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY amount DESC, id DESC) rồi lọc rn <= 3 khi cần top 3 cho hầu hết danh mục — một lần sort, chia sẻ nếu có nhiều window function. Khi chỉ cần cho vài danh mục (dashboard 50 nhóm hot), tôi dùng CROSS JOIN LATERAL với LIMIT 3: mỗi nhóm 1 index seek, không sort, không WindowAgg. Cả hai cần index (category_id, amount DESC, id DESC) để tránh sort. ROW_NUMBER quét toàn bộ khoảng dữ liệu; LATERAL chỉ seek N dòng mỗi nhóm. Trên production tôi từng tối ưu từ 400ms xuống 12ms bằng cách đổi sang LATERAL cho dashboard 50 nhóm."
+> Senior tip: đừng đoán — hãy chạy EXPLAIN ANALYZE BUFFERS cả hai cách. Nếu tập nhóm cần top-N nhỏ (< 10% tổng nhóm), LATERAL thường thắng. Nếu cần > 50% nhóm, ROW_NUMBER thường thắng vì chia sẻ sort. Luôn có tie-break id và index khớp ORDER BY.
+`,
+  follow: [
+    'Correlated subquery trong SELECT trả array_agg có nhanh hơn LATERAL không?',
+    'Khi nào correlated subquery trong SELECT tốt hơn LATERAL?',
+    'Nếu cần top-N per group trên bảng partition theo tháng, LATERAL có prune được partition không?'
+  ],
+  tags: ['window function', 'ROW_NUMBER', 'LATERAL JOIN', 'top-N per group', 'correlated subquery', 'index', 'partition pruning']
+},
+{
+  id: 'sql-148',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Hai bảng customers(id, name) và orders(id, customer_id, amount, status). INNER JOIN và LEFT JOIN khác nhau thế nào? Hãy giải thích bẫy: đặt điều kiện lọc cột bảng phải (orders.status) ở WHERE thay vì ON trong LEFT JOIN sẽ biến nó thành INNER JOIN, làm mất khách chưa có đơn. Ví dụ minh họa.',
+  a: `**Tóm tắt:** {{INNER JOIN}} chỉ giữ hàng có khớp ở **cả hai** bảng. {{LEFT JOIN}} giữ **tất cả** hàng bảng trái, và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải sẽ là {{NULL}}. Bẫy kinh điển: điều kiện lọc cột bảng phải (ví dụ {{o.status = 'SHIPPED'}}) đặt ở {{WHERE}} thì {{NULL > 100}} hoặc {{NULL = 'SHIPPED'}} là {{UNKNOWN}} ⇒ hàng bị loại ⇒ LEFT JOIN biến thành INNER JOIN. Phải đặt điều kiện vào {{ON}} để giữ hàng trái.
+### Hiểu nhanh
+Hình dung bạn có sổ khách hàng (trái) và sổ đơn hàng (phải). {{INNER JOIN}}: bạn chỉ ghi lại khách **có ít nhất một đơn** — khách chưa mua bị bỏ. {{LEFT JOIN}}: bạn ghi **tất cả** khách, khách chưa mua thì cột đơn hàng để trống (NULL). Giống việc "danh sách tất cả khách, kèm đơn nếu có".
+### Ví dụ 2 bảng nhỏ
+~~~text
+customers:
+id | name
+1  | An
+2  | Bình
+3  | Châu (chưa mua)
+
+orders:
+id | customer_id | amount | status
+101| 1           | 500    | SHIPPED
+102| 1           | 1200   | DELIVERED
+103| 2           | 300    | PENDING
+~~~
+**INNER JOIN:**
+~~~sql
+SELECT c.name, o.amount, o.status
+FROM customers c
+INNER JOIN orders o ON o.customer_id = c.id;
+~~~
+Kết quả: chỉ An, Bình. Châu **biến mất**.
+**LEFT JOIN:**
+~~~sql
+SELECT c.name, o.amount, o.status
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id;
+~~~
+Kết quả: An, Bình, **Châu (amount=NULL, status=NULL)**.
+### Bẫy: điều kiện cột bảng phải ở WHERE
+~~~sql
+-- SAI: muốn tất cả khách, nhưng o.status = 'SHIPPED' ở WHERE làm khách chưa mua (status=NULL) bị loại
+SELECT c.name, o.amount, o.status
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE o.status = 'SHIPPED';
+~~~
+Kết quả: **chỉ An** (Bình có đơn nhưng không SHIPPED, Châu không có đơn → status=NULL → WHERE loại hết).
+Vì {{NULL = 'SHIPPED'}} là {{UNKNOWN}}, {{WHERE}} chỉ giữ {{TRUE}}.
+### Cách sửa: đưa điều kiện vào ON
+~~~sql
+-- ĐÚNG: điều kiện vào ON, khách chưa mua vẫn giữ (status=NULL)
+SELECT c.name, o.amount, o.status
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'SHIPPED';
+~~~
+Kết quả: An (đơn SHIPPED), Bình (NULL vì đơn PENDING), Châu (NULL vì không có đơn).
+### Khi nào dùng cái nào
+- **INNER JOIN**: chỉ quan tâm đối tượng có liên kết (danh sách khách **đã từng đặt hàng**).
+- **LEFT JOIN**: muốn xem **tất cả** đối tượng chủ thể, kèm thông tin liên kết nếu có (danh sách **tất cả khách**, đánh dấu ai chưa mua).
+### Lỗi thường gặp khác
+1. **LEFT JOIN nhiều bảng ⇒ nhân dòng**: khách A có 3 đơn và 2 thẻ ⇒ 6 dòng. {{COUNT(*)}} sẽ sai. Cách sửa: đếm trước trong subquery, hoặc {{COUNT(DISTINCT o.id)}}.
+2. **Quên NULL ở ứng dụng**: {{o.amount}} có thể {{NULL}} ⇒ {{NullPointerException}} ở Java. Luôn {{COALESCE(o.amount, 0)}}.
+3. **JOIN thiếu ON ⇒ tích cartesian**: mỗi khách ghép mỗi đơn, số dòng bùng nổ. Luôn có {{ON}}.
+### Trả lời mẫu khi phỏng vấn
+"INNER JOIN chỉ giữ hàng khớp cả hai bảng. LEFT JOIN giữ mọi hàng bảng trái, không khớp thì cột phải là NULL. Bẫy lớn nhất: đặt điều kiện cột bảng phải ở WHERE sẽ biến LEFT JOIN thành INNER JOIN vì NULL không thoả điều kiện WHERE. Điều kiện lọc cột bảng phải phải vào ON. Ngoài ra LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng làm sai COUNT. Dùng COALESCE cho giá trị mặc định, COUNT(DISTINCT id) để đếm không trùng."
+> Senior tip: interviewer thường seguito "vậy LEFT JOIN với điều kiện WHERE trên bảng phải thì ra sao?" — hãy trả lời confidently: "nó biến thành INNER JOIN, vì NULL không thoả điều kiện WHERE, trừ khi bạn đặt điều kiện vào ON". Đó là điểm phân biệt giữa người chỉ biết cú pháp và người đã viết SQL production.
+`,
+  follow: [
+    'Vì sao đặt điều kiện cột bảng phải ở WHERE biến LEFT JOIN thành INNER JOIN?',
+    'LEFT JOIN nhiều bảng có thể nhân dòng: bạn xử lý COUNT thế nào?'
+  ],
+  tags: ['JOIN', 'INNER JOIN', 'LEFT JOIN', 'NULL', 'WHERE vs ON', 'core']
+},
+{
+  id: 'sql-149',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Mức độ cô lập giao dịch (Transaction Isolation Level) là gì? Giải thích 4 cấp độ (Read Uncommitted, Read Committed, Repeatable Read, Serializable) và Lost Update xảy ra như thế nào khi 2 người cùng sửa một bản ghi. So sánh SELECT FOR UPDATE (pessimistic locking) vs cột version @Version (optimistic locking) để ngăn Lost Update.',
+  a: `**Tóm tắt:** Transaction Isolation Level quy định giao dịch này "nhìn thấy" dữ liệu của giao dịch khác đến đâu. 4 cấp: **Read Uncommitted** (nhìn thấy dữ liệu chưa commit — dirty read), **Read Committed** (mặc định PostgreSQL: chỉ nhìn đã commit, nhưng đọc lại có thể khác — non-repeatable read), **Repeatable Read** (snapshot cố định: đọc lại giống hệt, nhưng có serialization anomaly), **Serializable** (chạy như lần lượt — an toàn nhất, dễ fail serialization error). **Lost Update**: hai transaction cùng đọc giá trị cũ, cùng tính giá trị mới, transaction sau ghi đè transaction trước ⇒ mất cập nhật. **SELECT FOR UPDATE** (pessimistic): khóa hàng khi đọc, người khác chờ. **@Version** (optimistic): kiểm tra version khi ghi, conflict thì retry. Pessimistic phù hợp conflict nhiều; optimistic phù hợp conflict ít, throughput cao.
+### Hiểu nhanh
+Hãy tưởng tượng hai người cùng sửa một ô Excel chung. **Lost Update**: A đọc ô A1 = 10, B cũng đọc 10. A cộng 5 ghi 15, B cộng 3 ghi 13. Kết quả 13 — thay vì 18. Mất 5 của A. Đó là Lost Update.
+**Isolation Level** giống "quy tắc xem dữ liệu của người khác":
+- **Read Uncommitted**: xem cả bản nháp chưa lưu (dirty read) — hiếm dùng.
+- **Read Committed** (mặc định PostgreSQL): chỉ xem đã lưu. Nhưng đọc lần 2 có thể khác lần 1 (non-repeatable read).
+- **Repeatable Read**: chụp ảnh snapshot lúc bắt đầu, đọc lại vẫn y nguyên. Nhưng có thể serialization anomaly (2 transaction sửa 2 hàng chéo nhau).
+- **Serializable**: chạy như lần lượt, an toàn nhất, nhưng dễ fail "could not serialize".
+### Lost Update chi tiết
+~~~sql
+-- Transaction A                    -- Transaction B
+BEGIN;                              BEGIN;
+SELECT balance FROM account WHERE id = 1;  -- đọc 1000
+                                    SELECT balance FROM account WHERE id = 1;  -- đọc 1000
+UPDATE account SET balance = 1050 WHERE id = 1;  -- A cộng 50
+                                    UPDATE account SET balance = 1030 WHERE id = 1;  -- B cộng 30 (ghi đè A)
+COMMIT;                              COMMIT;
+-- Kết quả: balance = 1030 (mất 50 của A) — Lost Update!
+~~~
+### Giải pháp 1: SELECT FOR UPDATE (Pessimistic Locking)
+~~~sql
+BEGIN;
+SELECT balance FROM account WHERE id = 1 FOR UPDATE;  -- khóa hàng id=1
+-- transaction B SELECT ... FOR UPDATE sẽ CHỜ ở đây cho tới khi A commit/rollback
+UPDATE account SET balance = balance + 50 WHERE id = 1;
+COMMIT;
+~~~
+- {{FOR UPDATE}}: lấy **exclusive lock** trên hàng đọc. Transaction khác {{SELECT ... FOR UPDATE}} hoặc {{UPDATE}}/{{DELETE}} hàng đó phải **chờ** cho tới khi transaction đầu {{COMMIT}}/{{ROLLBACK}}.
+- {{FOR UPDATE SKIP LOCKED}}: bỏ qua hàng đang bị khóa (dùng cho queue worker).
+- {{FOR UPDATE NOWAIT}}: fail ngay nếu hàng bị khóa, không chờ.
+- **Ưu**: ngăn Lost Update tuyệt đối, đơn giản.
+- **Nhược**: giữ lock lâu ⇒ throughput giảm, dễ deadlock nếu lock nhiều hàng theo thứ tự khác nhau. Giữ connection trong pool lâu.
+### Giải pháp 2: Optimistic Locking (@Version)
+~~~sql
+CREATE TABLE account (
+    id       BIGINT PRIMARY KEY,
+    balance  NUMERIC,
+    version  BIGINT NOT NULL DEFAULT 0  -- cột version
+);
+~~~
+~~~sql
+UPDATE account SET balance = balance + 50, version = version + 1
+WHERE id = 1 AND version = 0;  -- chỉ cập nhật nếu version vẫn là 0
+~~~
+- Nếu UPDATE trả 0 rows affected ⇒ version đã đổi ⇒ có conflict ⇒ **retry**: đọc lại balance + version mới, tính lại, UPDATE lại.
+- Spring Data JPA: thêm {{@Version}} lên trường version, tự động thêm {{WHERE version = ?}} vào UPDATE.
+- **Ưu**: không giữ lock, throughput cao khi conflict ít, không deadlock.
+- **Nhược**: conflict nhiều ⇒ retry storm, logic retry phức tạp. Không ngăn được Lost Update nếu quên cột version.
+### So sánh
+| Tiêu chí | SELECT FOR UPDATE (Pessimistic) | @Version (Optimistic) |
+|---|---|---|
+| Cơ chế | Khóa hàng khi đọc | Kiểm tra version khi ghi |
+| Conflict nhiều | Tốt (hàng đợi) | Tệ (retry storm) |
+| Conflict ít | Giữ lock vô ích | Tốt (throughput cao) |
+| Deadlock | Có (lock nhiều hàng) | Không |
+| Throughput | Thấp khi conflict | Cao khi conflict ít |
+### Khi nào dùng cái nào
+- **Pessimistic (SELECT FOR UPDATE)**: chuyển tiền, trừ tồn kho — conflict nhiều, cần đúng tuyệt đối.
+- **Optimistic (@Version)**: sửa profile, cấu hình — conflict ít, ưu tiên throughput.
+- **Kết hợp**: SELECT FOR UPDATE SKIP LOCKED cho queue worker; @Version cho CRUD thông thường.
+### Trả lời mẫu khi phỏng vấn
+"Lost Update là hai transaction cùng đọc giá trị cũ, cùng ghi giá trị mới dựa trên giá trị cũ, transaction sau ghi đè transaction trước. Ngăn bằng 2 cách: (1) Pessimistic: SELECT ... FOR UPDATE khóa hàng khi đọc, transaction sau chờ. Phù hợp conflict nhiều (chuyển tiền). (2) Optimistic: cột @Version, UPDATE có WHERE version = ?, conflict thì retry. Phù hợp conflict ít, throughput cao. PostgreSQL mặc định Read Committed không ngăn Lost Update — cần FOR UPDATE hoặc @Version. Serializable cũng ngăn nhưng fail serialization error. Tôi chọn FOR UPDATE cho chuyển tiền, @Version cho sửa profile. Deadlock với FOR UPDATE: luôn lock theo thứ tự id tăng dần, retry khi deadlock."
+> Senior tip: Lost Update không phải lỗi SQL — là lỗi logic nghiệp vụ khi không xử lý đồng thời. Luôn hỏi: "conflict rate bao nhiêu?" để chọn pessimistic/optimistic. Đừng dùng Serializable trừ khi buộc phải — nó kill throughput.
+`,
+  follow: [
+    'Vì sao Read Committed không ngăn Lost Update?',
+    'Serializable có ngăn Lost Update không? Tại sao không dùng Serializable cho mọi transaction?'
+  ],
+  tags: ['transaction', 'isolation level', 'lost update', 'SELECT FOR UPDATE', 'optimistic locking', '@Version', 'pessimistic locking', 'concurrency']
+},
+{
+  id: 'sql-150',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Query dùng hàm trên cột có index (date_trunc, EXTRACT, LOWER), LIKE "%keyword%", hoặc ép kiểu ngầm (cột INT so với tham số VARCHAR) sẽ không dùng được index. Giải thích cơ chế B-tree index, tại sao hàm/wildcard đầu/ép kiểu phá index, và cách viết lại để dùng index (SARGable).',
+  a: `**Tóm tắt:** Index B-tree lưu giá trị **thô** của cột theo thứ tự. Điều kiện WHERE chỉ dùng index khi **cột thô** so sánh với giá trị (SARGable). Bọc cột trong hàm ({{date_trunc}}, {{EXTRACT}}, {{LOWER}}), {{LIKE '%x%'}} (wildcard đầu), ép kiểu ngầm (cột BIGINT so với TEXT) — đều làm index không dùng được ⇒ Seq Scan. Cách sửa: viết điều kiện trên cột thô (khoảng nửa mở cho thời gian), {{LIKE 'prefix%'}}, ép kiểu tường minh ở phía giá trị.
+### Hiểu nhanh
+Index giống **mục lục sách** sắp xếp theo từ khóa. Bạn muốn tìm trang có từ "Transaction". Mục lục giúp bạn nhảy thẳng đến trang T. Nhưng nếu bạn hỏi "tìm trang có chứa chữ 'tion' ở giữa từ" — mục lục không giúp được vì nó chỉ sắp xếp từ đầu từ. Tương tự, index B-tree sắp xếp theo giá trị thô của cột. {{WHERE created_at >= '2026-01-01'}} dùng index (tìm đoạn từ '2026-01-01' trở đi). {{WHERE date_trunc('month', created_at) = '2026-01'}} không dùng index vì index lưu "2026-01-15 10:30", không lưu "tháng 1".
+### Cơ chế B-tree index
+- Index lưu **giá trị thô** của cột theo thứ tự (B-tree: cây cân bằng, tìm kiếm log N).
+- Khi query {{WHERE col = 10}}, database đi thẳng nhánh chứa 10 (Index Scan).
+- Khi query {{WHERE func(col) = 10}}, database không biết func(col) giá trị nào trong index ⇒ phải tính func cho **mỗi hàng** ⇒ Seq Scan.
+### 3 cách phá index phổ biến
+#### 1. Hàm trên cột (Function on column)
+~~~sql
+-- SAI: hàm trên cột ⇒ Seq Scan
+SELECT * FROM orders WHERE date_trunc('month', created_at) = DATE '2026-03-01';
+SELECT * FROM users WHERE LOWER(email) = 'a@b.com';
+SELECT * FROM orders WHERE EXTRACT(YEAR FROM created_at) = 2026;
+~~~
+**Sửa: viết khoảng nửa mở trên cột thô**
+~~~sql
+-- ĐÚNG: dùng index trên created_at
+SELECT * FROM orders
+WHERE created_at >= TIMESTAMP '2026-03-01 00:00:00'
+  AND created_at < TIMESTAMP '2026-04-01 00:00:00';
+
+-- ĐÚNG: expression index nếu buộc dùng hàm
+CREATE INDEX ON users (LOWER(email));
+SELECT * FROM users WHERE LOWER(email) = 'a@b.com';
+~~~
+#### 2. LIKE bắt đầu bằng %%
+~~~sql
+-- SAI: wildcard đầu ⇒ không dùng B-tree index
+SELECT * FROM products WHERE name LIKE '%iPhone%';
+~~~
+B-tree chỉ tìm được **tiền tố** (prefix). {{LIKE 'iPhone%'}} dùng được index. {{LIKE '%iPhone%'}} phải quét toàn bảng.
+**Sửa:** dùng Full-Text Search (tsvector/GIN) hoặc {{pg_trgm}} GIN index cho tìm kiếm giữa chuỗi.
+~~~sql
+CREATE EXTENSION pg_trgm;
+CREATE INDEX idx_products_name_trgm ON products USING gin (name gin_trgm_ops);
+SELECT * FROM products WHERE name ILIKE '%iPhone%';  -- dùng GIN index
+~~~
+#### 3. Ép kiểu ngầm (Implicit Cast)
+~~~sql
+-- SAI: cột BIGINT so với giá trị/cột TEXT ⇒ Postgres ép cột BIGINT sang text,
+-- index trên {{id}} (BIGINT) không dùng được ⇒ Seq Scan
+SELECT * FROM orders WHERE id::text = '123';  -- id là BIGINT
+~~~
+PostgreSQL có ép ngầm BIGINT → TEXT, nên khi so sánh cột BIGINT với giá trị/cột TEXT, database ép **cột** sang text ⇒ index trên cột BIGINT bị mất. Lưu ý: {{id = '123'}} với chuỗi chưa khai kiểu (literal unknown) thì Postgres ép **chuỗi** sang BIGINT, index vẫn dùng được — vấn đề là ép **cột**, không phải giá trị.
+**Sửa: truyền giá trị đúng kiểu, không ép cột**
+~~~sql
+-- Java/JDBC: setLong(1, 123L) thay vì setString(1, "123")
+-- Hoặc cast giá trị, không cast cột
+SELECT * FROM orders WHERE id = 123;
+SELECT * FROM orders WHERE id = '123'::bigint;  -- ép giá trị, index vẫn dùng được
+~~~
+### Tổng kết: SARGable vs Non-SARGable
+| Điều kiện | SARGable (dùng index) | Non-SARGable (không index) |
+|---|---|---|
+| Thời gian | {{created_at >= '2026-01-01' AND created_at < '2026-02-01'}} | {{date_trunc('month', created_at) = '2026-01'}} |
+| LIKE | {{name LIKE 'iPhone%'}} | {{name LIKE '%iPhone%'}} |
+| Ép kiểu | {{id = 123}} (tham số đúng kiểu) | {{id::text = '123'}} (cột BIGINT ép sang text) |
+| Hàm | — | {{LOWER(email) = 'a@b.com'}} (trừ khi có expression index) |
+### Expression Index (khi buộc dùng hàm)
+Nếu nghiệp vụ **bắt buộc** tìm email không phân biệt hoa thường:
+~~~sql
+CREATE INDEX idx_users_lower_email ON users (LOWER(email));
+SELECT * FROM users WHERE LOWER(email) = 'a@b.com';  -- dùng được expression index
+~~~
+### Trả lời mẫu khi phỏng vấn
+"Index B-tree lưu giá trị thô của cột theo thứ tự, nên chỉ dùng được khi WHERE là cột thô so sánh giá trị (SARGable). Hàm trên cột (date_trunc, EXTRACT, LOWER), LIKE bắt đầu bằng %%, ép kiểu ngầm trên cột (cột BIGINT so với TEXT) đều làm index không dùng được vì database phải biến đổi giá trị cột trước khi so sánh. Cách sửa: viết khoảng nửa mở cho thời gian, LIKE tiền tố, truyền tham số đúng kiểu, hoặc tạo expression index nếu buộc dùng hàm. Tôi từng sửa API tìm đơn hàng từ 3.8 giây xuống 18 ms bằng cách bỏ date_trunc ra khỏi WHERE, viết lại thành khoảng nửa mở trên created_at."
+> Senior tip: "Có index" không đồng nghĩa "dùng index". Index chỉ dùng được khi query khớp cấu trúc index. Một dấu %% ở đầu chuỗi hay một hàm {{lower()}} là đủ để vô hiệu hoá index. Luôn đọc EXPLAIN, đừng tin vào sự tồn tại của index.
+`,
+  follow: [
+    'Vì sao LIKE "%x%" không dùng index nhưng LIKE "x%" thì dùng được?',
+    'Expression index là gì và khi nào nên dùng thay vì rewrite query?',
+    'Tại sao ép kiểu ngầm xảy ra ở phía cột chứ không phải tham số?'
+  ],
+  tags: ['index', 'B-tree', 'SARGable', 'LIKE', 'function on column', 'implicit cast', 'expression index', 'Seq Scan', 'core']
 }
 );
