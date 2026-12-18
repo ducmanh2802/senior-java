@@ -14482,6 +14482,214 @@ Hệ thống ngân hàng số dùng Spring Kafka xử lý 50 triệu giao dịch
     'Consumer làm sao chịu được việc event cùng key đến sai thứ tự sau retry?'
   ],
   tags: ['Kafka', 'Spring Kafka', '@RetryableTopic', 'DLQ', 'non-blocking retry', 'poison pill', 'core']
+},
+{
+  id: 'microservices-173',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'App ngân hàng có mobile (iOS/Android) và web (React SPA) cùng gọi 10 backend service. Bạn thiết kế API Gateway và BFF thế nào: gateway làm gì, BFF-mobile khác BFF-web ở đâu, aggregate theo màn hình ra sao, và khi một backend chậm bạn degrade như thế nào mà không làm hỏng cả màn hình?',
+  a: `**Tóm tắt:** API Gateway chỉ làm việc chung: xác thực JWT, giới hạn tốc độ, route theo phiên bản ứng dụng. BFF (Backend for Frontend) tách theo loại khách hàng: BFF-mobile trả dữ liệu nhỏ gọn cho màn hình di động, BFF-web trả dữ liệu phong phú cho trình duyệt. Mỗi BFF aggregate theo màn hình, gọi các backend song song với timeout riêng, và degrade từng module khi backend lỗi thay vì để cả màn hình trắng.
+
+### Hiểu nhanh
+Hãy hình dung một nhà hàng giao nhận có hai loại khách hàng: người gọi điện thoại chỉ muốn biết món ăn và giá nhanh, người đến quán muốn xem menu chi tiết, hình ảnh, đánh giá. API Gateway là nhân viên kiểm tra số điện thoại và chặn khách spam. BFF-mobile là người thu ngân chỉ lấy món bán chạy, trả lời nhanh. BFF-web là tư vấn viên lấy toàn bộ menu. Nếu tư vấn viên bận, khách gọi điện vẫn được phục vụ bình thường — đó là degrade từng module.
+
+### Thuật ngữ
+- **API Gateway**: cửa vào duy nhất của hệ thống, làm xác thực, giới hạn tốc độ và điều hướng request.
+- **JWT**: mã thông báo chứa thông tin người dùng, server kiểm tra chữ ký mà không cần hỏi database mỗi lần.
+- **BFF (Backend for Frontend)**: service đặc biệt cho một loại ứng dụng, aggregate dữ liệu từ nhiều backend thành một response phù hợp màn hình đó.
+- **Fan-out**: một request của BFF gọi nhiều backend cùng lúc, rồi gom kết quả.
+- **Over-fetching**: trả nhiều dữ liệu hơn ứng dụng cần, làm chậm mạng và tốn pin điện thoại.
+- **Degrade / fallback**: khi một chức năng lỗi, hiển thị nội dung dự phòng thay vì lỗi toàn bộ trang.
+- **SLO**: cam kết về hiệu năng, ví dụ màn hình phải hiển thị trong 800ms.
+- **X-App-Version**: header HTTP clients gửi để server biết phiên bản ứng dụng.
+
+### Cơ chế hoạt động từng bước
+1. **Client gửi request**: kèm access token trong header Authorization và X-App-Version (ví dụ 2.1.0).
+2. **Gateway xác thực**: kiểm tra chữ ký JWT, hạn hết, scope; nếu sai thì trả 401 ngay, không gửi sang backend.
+3. **Gateway giới hạn tốc độ**: theo tenant hoặc thiết bị, ngăn một app gọi đập hạ tầng (ví dụ tối đa 100 request/phút cho mỗi thiết bị).
+4. **Gateway route**: theo X-App-Version, app cũ (phiên bản 1) được gửi tới BFF-mobile cũ giữ response shape cũ; app mới đến BFF-mobile mới.
+5. **BFF aggregate theo màn hình**: màn hình "Tổng quan tài sản" gọi đồng thời service tài khoản, giao dịch gần đây, ưu đãi. Mỗi call có timeout riêng (300-500ms).
+6. **Chỉ trả dữ liệu cần thiết**: BFF-mobile trả 6 trường (số dư, 5 giao dịch gần đây...), BFF-web trả 20 trường và phân trang chi tiết.
+7. **Degrade từng module**: nếu ưu đãi-service lỗi, module ưu đãi hiển thị "Tạm thời không có dữ liệu" còn số dư và giao dịch vẫn hiển thị bình thường; không để toàn màn hình trắng.
+
+~~~seq
+title: BFF-mobile aggregate man hinh tong quan
+actors: Mobile | Gateway | BFF-mobile | Account | Offer
+Mobile -> Gateway: GET /home (token)
+Gateway -> BFF-mobile: forward /home
+BFF-mobile -> Account: lấy số dư
+BFF-mobile -> Offer: lấy ưu đãi
+Account --> BFF-mobile: 1.200.000 VND
+Offer --> BFF-mobile: lỗi 503
+BFF-mobile --> Mobile: số dư + ưu đãi degrade
+~~~
+
+### Vi du ma Java (BFF-mobile)
+~~~java
+@RestController
+class HomeController {
+    @GetMapping("/home")
+    public HomeDto home(@RequestHeader("X-User-Id") String userId) {
+        // Mỗi client có timeout riêng, gọi song song nhanh hơn gọi tuần tự
+        var balance = accountClient.balance(userId);         // timeout 300ms, fallback cache cũ
+        var recent  = txClient.recent(userId, 5);            // timeout 400ms, fallback danh sách rỗng
+        var offers  = offerClient.offers(userId);            // timeout 300ms, lỗi thì trả danh sách rỗng
+        return new HomeDto(balance, recent, offers);
+    }
+}
+~~~
+- accountClient va offerClient dung RestClient/WebClient da cau hinh connect + read timeout.
+- Fallback KHONG duoc goi mang khac (tranh lan truyen loi).
+
+### Bảng trade-off
+| Tiêu chí | Gateway duy nhất | BFF theo loại khách hàng |
+|---|---|---|
+| Payload | một payload cho tất cả | mobile nhỏ gọn, web phong phú |
+| Số endpoint client gọi | nhiều endpoint mỗi màn hình | một endpoint BFF mỗi màn hình |
+| Hỗ trợ ứng dụng cũ | khó | route theo X-App-Version sang BFF cũ |
+| Lỗi một backend | ảnh hưởng tất cả khách hàng | degrade riêng từng module trong BFF |
+| Phức tạp | ít | thêm service BFF phải vận hành |
+
+### Khi nào dùng
+- Dùng BFF mỗi loại client khi mobile cần dữ liệu khác web (kích thước màn hình, mạng 2G/3G, pin, phiên bản app khác nhau).
+- Chỉ cần Gateway duy nhất khi hệ thống chỉ có một loại client và response giống nhau cho tất cả.
+
+### Lỗi hay gặp
+1. **BFF chứa logic nghiệp vụ**. Triệu chứng: BFF trở thành monolith mới, thay đổi nghiệp vụ phải sửa BFF. Cách tránh: BFF chỉ aggregate và ánh xạ dữ liệu, logic nghiệp vụ ở service chuyên môn.
+2. **Gọi backend tuần tự**. Triệu chứng: tổng thời gian bằng tổng các service, bị chẹn bởi service chậm nhất. Cách tránh: gọi song song, tổng timeout nhỏ hơn SLO màn hình.
+3. **Không có timeout trên BFF**. Triệu chứng: một backend treo làm BFF giữ hàng chục request, thread pool cạn. Cách tránh: mỗi client call có timeout, tổng số lần thử nhỏ.
+4. **Quên ứng dụng cũ**. Triệu chứng: thêm trường mới vào response, app hai năm trước hiển thị sai hoặc bị lỗi. Cách tránh: gateway route theo X-App-Version, BFF cũ giữ response shape cũ.
+
+### Ví dụ đời thực
+  Một ngân hàng số có app mobile và web gọi 10 backend. Năm 2024, màn hình tổng quan của mobile gọi 4 service tuần tự, tổng thời gian 3,5s, hơn 2% phiên làm việc bị thoát app vì chờ lâu. Chuyển sang BFF-mobile gọi song song 4 service, mỗi service timeout 400ms, module lỗi trả về degrade. Kết quả: p99 màn hình giảm từ 3,5s xuống 700ms; khi ưu đãi-service chậm 5s, chỉ module ưu đãi hiển thị "Tạm thời không có dữ liệu" còn số dư và giao dịch vẫn bình thường. Số liệu: lỗi màn hình trắng giảm từ 2% xuống 0,1%. Đây là minh chứng: aggregate song song + degrade từng module giúp người dùng vẫn được dùng chức năng cốt lõi khi phần phụ bị gián đoạn.
+
+### Trả lời mẫu khi phỏng vấn
+Thiết kế API Gateway làm việc chung: xác thực JWT, giới hạn tốc độ theo thiết bị, và route theo header X-App-Version để ứng dụng cũ vẫn nhận response phù hợp phiên bản của nó. BFF tách theo loại khách hàng: BFF-mobile trả payload nhỏ, tối ưu cho mạng di động; BFF-web trả dữ liệu chi tiết hơn. Mỗi BFF aggregate theo màn hình, gọi các backend song song với timeout riêng, và degrade từng module khi backend lỗi thay vì để cả màn hình trắng. Ví dụ khi ưu đãi-service chậm, chỉ module ưu đãi hiển thị thông báo tạm thời, còn số dư và giao dịch vẫn hiển thị bình thường. Tránh để BFF chứa logic nghiệp vụ, và luôn có timeout cho mỗi lời gọi backend. Kinh nghiệm của tôi là tổng timeout của các lần gọi song song phải nhỏ hơn SLO của màn hình, và mỗi fallback không được gọi mạng khác để tránh lan truyền lỗi.
+
+> Senior tip: BFF nên sở hữu contract cho ứng dụng của mình. Nếu team muốn thêm trường, chỉ đổi BFF của team đó, không cần cho tất cả backend thay đổi và không ảnh hưởng web.
+`,
+
+  follow: [
+    'Gateway route theo X-App-Version thì BFF cũ và mới có dữ liệu khác nhau không, bạn đồng bộ ra sao?',
+    'BFF gọi 4 backend song song mà một chậm 5 giây, tổng thời gian vẫn chẹn. Bạn xử lý ra sao?',
+    'Fallback trả cache cũ có nguy hiểm với dữ liệu tài chính như số dư không?'
+  ],
+  tags: ['API Gateway', 'BFF', 'mobile', 'web', 'versioning', 'core']
+},
+{
+  id: 'microservices-174',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Cài Istio cho 15 service Java trên Kubernetes. Lúc chạy bếp, order-service không gọi được payment-service: bạn xác định lỗi ở sidecar, mTLS handshake, hay VirtualService sai cấu hình như thế nào, và khi nào quyết định rollback hay bỏ Istio?',
+  a: `**Tóm tắt:** Khi các service trong mesh không gọi được nhau, lỗi có thể nằm ở ứng dụng Java, sidecar Envoy, cấu hình VirtualService/DestinationRule, hay chứng chỉ mTLS. Bạn cần debug bằng istioctl (proxy-status, proxy-config, log sidecar), định vị chính xác lớp lỗi, và có quy tắc rollback (PERMISSIVE trước, chuyển STRICT từng namespace; nếu sidecar OOM hay làm tăng latency đáng kể, cân nhắc bỏ Istio dùng Resilience4j + NetworkPolicy + mTLS cấp ứng dụng).
+
+### Hiểu nhanh
+Hãy hình dung 15 service như 15 khách sạn, mỗi khách sạn có một lý tài (sidecar) đóng cửa và kiểm tra khóa. Nếu khách sạn A không gọi được B, lý do có thể: B đóng cửa (sidecar crash), khóa không khớp (mTLS handshake thất bại), quy định mới cấm A gọi B (VirtualService sai cấu hình), hoặc lý tài B đang quá tải (sidecar OOM). Bạn phải biết hỏi cả hai lý tài (istioctl) để tìm ra nguyên nhân, chứ không chủ động restart cả cụm.
+
+### Thuật ngữ
+- **Sidecar**: pod nhỏ chạy cùng container chính trong cùng pod, xử lý toàn bộ traffic vào ra service.
+- **Data plane**: tập hợp các sidecar Envoy thực hiện chuyển tiếp và mã hóa traffic.
+- **Control plane (istiod)**: thành phần điều phối cấu hình cho tất cả sidecar; nếu istiod bị ngừng, sidecar cũ vẫn chạy nhưng không nhận cấu hình mới.
+- **mTLS**: mã hóa hai chiều giữa hai service bằng certificate; service không cần tự viết code mã hóa.
+- **PERMISSIVE / STRICT**: chế độ mTLS của Istio; PERMISSIVE chấp nhận cả kết nối mã hóa và không mã hóa, STRICT bắt tất cả phải mã hóa.
+- **PeerAuthentication**: quy tắc Istio bật tắt mTLS cho namespace hoặc toàn cụm.
+- **VirtualService / DestinationRule**: cấu hình định hướng traffic (canary theo header) và quy tắc kết nối (timeout, connection pool).
+- **istioctl**: công cụ dòng lệnh debug Istio (xem trạng thái sidecar, cấu hình proxy, routes).
+- **Sidecar OOM**: sidecar hết bộ nhớ RAM được cấp, container istio-proxy khởi động lại liên tục.
+
+### Quy tắc debug từng bước
+1. **Sidecar còn sống không?** kubectl get pod, xem container istio-proxy trạng thái Running. Nếu sidecar CrashLoopBackOff thì pod không nhận traffic dù ứng dụng Java còn sống bình thường.
+2. **Sidecar đã đồng bộ cấu hình chưa?** istioctl proxy-status xem sidecar nào đã kết nối istiod, sidecar nào bị trì hoãn nhận cấu hình mới.
+3. **Lỗi Envoy là gì?** kubectl logs <pod> -c istio-proxy xem lỗi SSL handshake failed, upstream connect error, circuit breaker mở.
+4. **Route có đúng không?** istioctl proxy-config endpoints/routes/clusters xem sidecar của order-service biết route đến payment-service không, cluster có healthy endpoint nào không.
+5. **mTLS có khớp không?** Xem PeerAuthentication của namespace (STRICT hay PERMISSIVE); service Java cũ không gửi certificate sẽ bị từ chối handshake.
+6. **VirtualService/DestinationRule có sai không?** Xem traffic được route đến phiên bản mới hay cũ, timeout/pool có quá nhỏ không.
+
+### Xử lý mTLS STRICT làm hỏng service cũ
+Khi bật STRICT, mọi kết nối giữa service phải mã hóa. Service Java cũ (ví dụ Java 11, không cấu hình SSL/TLS, không tin chứng chỉ của Istio) bị lỗi handshake: SSLHandshakeException hoặc connection rejected từ sidecar. Cách xử lý:
+- Bắt đầu ở chế độ PERMISSIVE để phía cũ vẫn kết nối được.
+- Theo dõi metric mTLS (tỷ lệ kết nối chưa mã hóa) để biết service nào chưa mã hóa.
+- Cập nhật service cũ hoặc thêm PeerAuthentication ngoại lệ cho namespace đó.
+- Sau khi tất cả sẵn sàng, chuyển sang STRICT từng namespace, không chuyển toàn cụm cùng một lúc.
+
+### Khi nào rollback hoặc bỏ Istio
+- Sidecar OOM lặp lại (mỗi sidecar khoảng 50–100 MB RAM × 15 service ≈ 750 MB–1,5 GB RAM thêm).
+- Latency mỗi request qua hai sidecar tăng 2–5 ms, với nhiều hop tổng độ trễ vượt ngưỡng cho phép.
+- Team không có ai vận hành mesh (debug istioctl, nâng cấp Istio yêu cầu khởi động lại tất cả pod).
+Trong các trường hợp này, quay lại dùng Resilience4j (timeout, circuit breaker, bulkhead) trong code, NetworkPolicy của Kubernetes kiểm soát pod gọi pod, và mTLS cấp ứng dụng (Spring Boot 3 server.ssl).
+
+### Ví dụ đời thực
+  Một hệ thống ngân hàng 15 service trên Kubernetes, team 3 người không có đội platform. Cài Istio và bật mTLS STRICT toàn cụm. Kết quả: payment-service (Java 11 cũ) không gọi được order-service, giao dịch thanh toán lỗi 503 trong khoảng 30 phút. Debug: istioctl proxy-status thấy sidecar của order-service không kết nối được istiod do chứng chỉ hết hạn; log sidecar ghi SSL handshake failed. Xử lý: rollback về PERMISSIVE, cấp lại chứng chỉ, sau đó chuyển STRICT từng namespace và để payment-service trong danh sách ngoại lệ cho đến khi nâng cấp Java. Sau khi ổn định: mỗi sidecar khoảng 60 MB RAM, 15 service tốn khoảng 900 MB RAM thêm, mỗi request qua sidecar thêm khoảng 3 ms. So với không cài Istio (Spring Boot 3 server.ssl + Resilience4j + NetworkPolicy), chi phí vận hành thấp hơn nhưng mỗi service tự xử lý resilience. Kết luận: Istio đáng cài khi cần mTLS toàn cụm mà không sửa code, hoặc cần canary theo header/JWT; không phải là lựa chọn mặc định cho đội nhỏ không có người vận hành mesh.
+
+### Trả lời mẫu khi phỏng vấn
+Khi order-service không gọi được payment-service trong mesh, tôi không restart cả cụm. Tôi debug theo thứ tự: kiểm tra sidecar istio-proxy còn Running không (kubectl get pod), xem istioctl proxy-status sidecar nào chưa đồng bộ với istiod, đọc kubectl logs -c istio-proxy tìm lỗi SSL handshake hay upstream connect error, dùng istioctl proxy-config xem route và cluster có healthy endpoint không, kiểm tra PeerAuthentication STRICT có chặn service Java cũ không, và xem VirtualService/DestinationRule có route sai phiên bản không. Nếu lỗi là mTLS, tôi rollback về PERMISSIVE, cấp lại chứng chỉ, rồi chuyển STRICT từng namespace với ngoại lệ cho service cũ. Nếu sidecar OOM lặp lại hay latency mỗi hop tăng quá mức, tôi cân nhắc bỏ Istio dùng Resilience4j + NetworkPolicy + mTLS cấp ứng dụng. Kinh nghiệm của tôi là mesh không phải cho mọi đội, nhất là khi không có người chuyên vận hành.
+
+> Senior tip: Trước khi bật mTLS STRICT toàn cụm, hãy chạy PERMISSIVE một đến hai tuần và theo dõi metric kết nối chưa mã hóa. Service nào vẫn không mã hóa là service cần sửa hoặc đưa vào danh sách ngoại lệ; nếu không, chuyển STRICT sẽ làm sập kết nối giữa các service.
+`,
+
+  follow: [
+    'Sidecar crash thì ứng dụng Java còn sống mà không nhận traffic — bạn phát hiện như thế nào trong Kubernetes?',
+    'Canary theo header trong Istio khác canary ở API Gateway ra sao?',
+    'Nâng cấp phiên bản Istio có ảnh hưởng gì đến 15 service đang chạy, và bạn lên lịch ra sao?'
+  ],
+  tags: ['Istio', 'service mesh', 'mTLS', 'debugging', 'incident', 'lead']
+},
+{
+  id: 'microservices-175',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống 10 service Java gọi nhau bằng HTTP và Kafka. Khách phàn nàn thanh toán chậm khoảng 8 giây. Bạn dùng traceId từ log của API gateway để tra cứu trong Jaeger/Tempo, thấy span nào chậm và xử lý như thế nào? TraceId trong MDC giúp tìm log qua 10 service như thế nào, và sampling nên cấu hình thế nào trong production?',
+  a: `**Tóm tắt:** Trace ID là mã duy nhất gắn kèm request từ gateway xuống mọi service qua HTTP header (traceparent) và Kafka record header. Mỗi service tạo span, gán traceId vào MDC nên mọi dòng log JSON đều tìm được bằng traceId. Khi sự cố xảy ra, bạn tra cứu traceId trong Jaeger/Tempo, xem span nào lâu nhất (ví dụ Kafka consumer chờ DB lock 6 giây), sửa lỗi (thêm index DB, chia transaction), p99 giảm rõ rệt. Sampling chỉ xác định một lần tại gateway; không bật 100% trong production vì chi phí lưu trữ tăng gấp bội.
+
+### Hiểu nhanh
+Hãy hình dung trace như mã vạch trên một hàng kiện được vận chuyển qua nhiều bưu cục. Mỗi bưu cục quét mã vạch (tạo span) và ghi vào sổ (log có traceId). Nếu biết mã vạch, bạn tìm toàn bộ hành trình của kiện mà không cần mã đơn hàng.
+
+### Thuật ngữ
+- **Trace**: hành trình của một request qua nhiều service, chứa nhiều span.
+- **Span**: một đơn vị công việc trong một service, có thời gian bắt đầu/kết thúc.
+- **traceId / spanId**: mã định danh trace và span, dùng để liên kết log và span của cùng một request.
+- **W3C tracecontext**: tiêu chuẩn header HTTP traceparent và tracestate truyền trace giữa service.
+- **SpanKind PRODUCER / CONSUMER**: span thể hiện producer gửi message Kafka hay consumer nhận message.
+- **Micrometer Tracing**: thư viện trong Spring Boot 3 tự động tạo span cho RestClient, WebClient, và xuất trace.
+- **OpenTelemetry**: tiêu chuẩn mở để tạo và xuất trace, metric, log.
+- **OTLP**: giao thức xuất dữ liệu telemetry của OpenTelemetry đến collector hoặc backend (Jaeger, Tempo, Zipkin).
+- **MDC**: ánh xạ ngữ cảnh (ví dụ traceId) vào mỗi dòng log của Logback/Log4j2.
+- **Sampling**: quyết định xem một request có được trace toàn bộ hay không (ví dụ chỉ 10% traffic).
+- **Span attributes**: thông tin gắn vào span (ví dụ http.route, db.system, peer.service) giúp chỉ ra service hay câu SQL chậm.
+
+### Cơ chế hoạt động
+1. **Điểm vào (gateway/API gateway)** nhận request từ người dùng, tạo root span, sinh traceId, ghi traceparent vào header request gửi xuống service sau.
+2. **Service gọi HTTP**: Micrometer Tracing đọc traceparent từ request đến, tạo child span cùng traceId, gán spanId mới, gửi traceparent của span con sang service kế tiếp. Mọi service cùng traceId nên trace không đứt qua HTTP.
+3. **Producer Kafka**: instrumentation ghi traceparent và tracestate vào header của message Kafka trước khi send. **Consumer Kafka**: đọc header traceparent, tạo span loại CONSUMER với cha là producer, xử lý xong mới commit offset. Nếu không đọc header, consumer tạo span mới và trace bị đứt.
+4. **Log có traceId**: Micrometer Tracing gán traceId và spanId vào MDC, mỗi dòng log JSON chứa cả hai. Bạn tìm log của một request bằng traceId trong ELK hoặc Loki, không cần biết mã đơn hàng.
+5. **Tìm span chậm**: tra cứu traceId trong Jaeger/Tempo, xem danh sách span kèm thời gian và attributes (http.route, db.system) chỉ ra service hoặc câu SQL chậm.
+6. **Sampling**: quyết định một lần duy nhất tại gateway, ghi cờ sampled vào traceparent; các service dưới stream tuân thủ. Trong production dùng 10–20% hoặc tail-based sampling (giữ trace lỗi hoặc chậm), không bật 100% vì chi phí lưu trữ tăng gấp bội.
+
+~~~seq
+title: Truyền trace qua Kafka
+actors: Gateway | ServiceA | Kafka | ServiceB
+Gateway -> ServiceA: HTTP (traceparent trong header)
+ServiceA -> Kafka: gửi message, thêm header
+Kafka -> ServiceB: poll message
+ServiceB -> ServiceB: tạo span CONSUMER từ header
+note ServiceA..ServiceB: cùng traceId, trace không đứt
+~~~
+
+### Ví dụ đời thực
+  Hệ thống ngân hàng số 10 service gọi nhau bằng HTTP và Kafka. Năm 2025, khách phàn nàn thanh toán chậm khoảng 8 giây. Tôi lấy traceId từ log của API gateway, tra cứu trong Jaeger: span "order-service Kafka consumer" chiếm 6 giây (đang chờ khóa bảng orders), span "payment-service" chỉ 200 ms. Điều tra thêm: một transaction dài chưa commit khóa bảng orders. Xử lý: thêm index cho cột status, chia transaction lớn thành nhỏ. Kết quả: p99 thanh toán giảm từ 8 giây xuống 900 ms, số phàn nàn giảm 90%. Số liệu được thu được trực tiếp từ trace, không cần đoán service nào chậm.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Micrometer Tracing trong Spring Boot 3: nó tự động tạo span cho RestClient và WebClient, gán traceId vào MDC để mỗi dòng log JSON đều tìm được, và xuất ra Jaeger/Tempo qua OTLP. Trace ID được sinh tại gateway, ghi vào header W3C traceparent, và truyền xuống mọi service qua HTTP. Đối với Kafka, producer ghi traceparent và tracestate vào header message trước khi send, consumer đọc header đó để tạo span CONSUMER với cha là producer; nếu không đọc header, trace bị đứt và consumer thành root mới. Khi sự cố xảy ra, tôi tra cứu traceId trong Jaeger, xem span nào lâu nhất và attributes (http.route, db.system) chỉ ra câu SQL hay service chậm, đồng thời tìm log cùng traceId trong ELK. Sampling chỉ xác định một lần tại gateway; trong production tôi dùng 10–20% hoặc tail-based, không bật 100% vì chi phí lưu trữ tăng gấp bội. Không bao giờ ghi token hay số thẻ vào trace attribute.
+
+> Senior tip: traceId trong log là cầu nối giữa log và Jaeger. Nếu bạn chỉ có mã đơn hàng mà không có traceId, việc tìm log của một request qua 10 service là tìm kim trong bể cát; nếu có traceId, bạn tìm được trong giây.
+`,
+
+  follow: [
+    'Baggage trong W3C tracecontext dùng để truyền thêm thông tin gì (ví dụ tenantId), và khi nào nên dùng?',
+    'Service cũ không truyền traceparent: bạn sửa code service cũ hay dùng filter ở gateway để nối trace?',
+    'Tail-based sampling cần thành phần nào thêm, và chi phí so với head-based ra sao?'
+  ],
+  tags: ['OpenTelemetry', 'Micrometer Tracing', 'Kafka', 'distributed tracing', 'incident', 'senior']
 }
 );
 
