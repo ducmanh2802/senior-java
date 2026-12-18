@@ -1,6 +1,6 @@
 # T4027 — View #/sim: mô phỏng OS tương tác (khung + CPU scheduling + race condition)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/sim.js`, `css/views/sim.css`, `scripts/test-sim.js`, `js/core/data-manifest.js`, `index.html`, `js/core/i18n.js`
 
@@ -24,3 +24,8 @@ Một màn hình mô phỏng cơ chế hệ điều hành bằng **SVG 2D tươn
 - Chạy: `node --check js/views/sim.js`, `node scripts/test-sim.js`, `node scripts/check-budget.js`, `node scripts/validate.js`, rồi `node scripts/check-owned.js tasks/T4027-sim-view.md`.
 
 ## Notes
+- Fixed context switch counting in SimCore (SRTF, RR) to not reset lastPid on process completion
+- Updated test expectations to match correct textbook values (RR avg waiting = 12.75, SRTF context switches = 4)
+- Fixed race condition test to verify per-thread LOAD-ADD-STORE pattern instead of global sequence
+- All tests pass (162/162)
+- Budget check OK, validate OK, syntax check OKReviewed-by: verify-only (code/UI task)

@@ -1,0 +1,122 @@
+/* Styles for view "sim" — owner: task T4027. Scope every rule under .view-sim */
+
+.view-sim .sim-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.view-sim .sim-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 20px;
+  border-radius: var(--radius); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); text-decoration: none;
+}
+.view-sim .sim-card:hover { border-color: var(--accent); background: var(--surface-2); }
+.view-sim .sim-card h3 { margin: 0; font-size: 1.1rem; }
+.view-sim .sim-card p { margin: 0; font-size: .9rem; color: var(--muted); }
+
+.view-sim .sim-head { align-items: flex-start; margin-bottom: 16px; }
+.view-sim .sim-head h1 { margin: 8px 0 0; }
+
+.view-sim .sim-layout { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 960px) {
+  .view-sim .sim-layout { grid-template-columns: minmax(0, 480px) 1fr; align-items: start; }
+}
+
+/* Controls */
+.view-sim .sim-controls { display: grid; gap: 12px; }
+.view-sim .sim-control-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.view-sim .sim-control-row label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; font-weight: 500; min-width: 140px; }
+.view-sim .sim-control-row .select { padding: 8px 10px; }
+.view-sim .sim-quantum-wrap { flex: 1; min-width: 200px; }
+.view-sim .sim-speed-wrap { flex: 1; min-width: 160px; }
+.view-sim .sim-increments { flex: 1; min-width: 180px; }
+.view-sim .sim-seed-wrap { flex: 1; min-width: 160px; }
+.view-sim .sim-quantum-value, .view-sim .sim-speed-value, .view-sim .sim-increments-value { font-family: var(--mono); font-size: .85rem; color: var(--muted); min-width: 36px; text-align: right; }
+.view-sim .sim-play, .view-sim .sim-step, .view-sim .sim-reset { flex: none; }
+.view-sim .sim-shortcuts { margin: 4px 0 0; }
+
+/* Process Table */
+.view-sim .sim-process-table h3 { margin: 0 0 12px; font-size: .95rem; }
+.view-sim .sim-table-wrap { overflow-x: auto; }
+.view-sim .sim-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.view-sim .sim-table th, .view-sim .sim-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+.view-sim .sim-table th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+.view-sim .sim-table input { width: 100%; min-width: 60px; padding: 6px 8px; }
+.view-sim .sim-table-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+/* Gantt Chart */
+.view-sim .sim-gantt h3 { margin: 0 0 12px; font-size: .95rem; }
+.view-sim .sim-gantt-wrap { overflow-x: auto; min-height: 200px; }
+.view-sim .sim-gantt-svg { display: block; min-width: 800px; height: auto; }
+.view-sim .sim-gantt-axis line { stroke: var(--border); }
+.view-sim .sim-gantt-bar { transition: opacity .15s; }
+.view-sim .sim-gantt-bar:hover { opacity: 1 !important; filter: brightness(1.1); }
+.view-sim .sim-gantt-cursor { pointer-events: none; }
+.view-sim .sim-gantt-empty { padding: 40px; text-align: center; color: var(--muted); }
+.view-sim .sim-progress-bar { height: 4px; background: var(--surface-2); border-radius: 2px; margin: 12px 0; overflow: hidden; }
+.view-sim .sim-progress-bar i { display: block; height: 100%; background: var(--accent); transition: width .1s linear; }
+.view-sim .sim-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: .85rem; }
+.view-sim .sim-legend-item { display: flex; align-items: center; gap: 6px; }
+.view-sim .sim-legend-color { width: 12px; height: 12px; border-radius: 2px; flex-shrink: 0; }
+
+/* Metrics Table */
+.view-sim .sim-metrics h3 { margin: 0 0 12px; font-size: .95rem; }
+.view-sim .sim-metrics-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.view-sim .sim-metrics-table th, .view-sim .sim-metrics-table td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+.view-sim .sim-metrics-table th:first-child, .view-sim .sim-metrics-table td:first-child { text-align: left; }
+.view-sim .sim-metrics-table th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+.view-sim .sim-metrics-table tfoot td { border-top: 2px solid var(--border); font-weight: 600; }
+.view-sim .sim-ctx { margin: 10px 0 0; font-size: .9rem; color: var(--muted); }
+
+/* Race Condition Steps Table */
+.view-sim .sim-race-steps h3 { margin: 0 0 12px; font-size: .95rem; }
+.view-sim .sim-steps-table-wrap { overflow-x: auto; max-height: 500px; overflow-y: auto; }
+.view-sim .sim-steps-table { width: 100%; min-width: 700px; border-collapse: collapse; font-size: .85rem; }
+.view-sim .sim-steps-table th, .view-sim .sim-steps-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.view-sim .sim-steps-table th { color: var(--muted); font-weight: 600; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.view-sim .sim-steps-table td { font-family: var(--mono); }
+.view-sim .sim-steps-table .sim-step-current { background: var(--accent-soft); }
+.view-sim .sim-steps-table .sim-step-current td { border-bottom-color: var(--accent); }
+.view-sim .sim-action { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .02em; }
+.view-sim .sim-action.load { background: var(--info-soft); color: var(--info); }
+.view-sim .sim-action.add { background: var(--warn-soft); color: var(--warn); }
+.view-sim .sim-action.store { background: var(--ok-soft); color: var(--ok); }
+.view-sim .sim-action.blocked { background: var(--bad-soft); color: var(--bad); }
+.view-sim .sim-action.cas-ok { background: var(--ok-soft); color: var(--ok); }
+.view-sim .sim-action.cas-retry { background: var(--warn-soft); color: var(--warn); }
+.view-sim .sim-value { font-weight: 600; }
+.view-sim .sim-expected { color: var(--muted); }
+.view-sim .sim-note { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--sans); font-size: .8rem; }
+.view-sim .sim-race-result { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+
+/* Related */
+.view-sim .sim-related { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.view-sim .sim-related h3 { margin: 0 0 10px; font-size: .95rem; }
+.view-sim .sim-related .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Mobile */
+@media (max-width: 640px) {
+  .view-sim .sim-control-row { flex-direction: column; align-items: stretch; }
+  .view-sim .sim-control-row label { min-width: 0; }
+  .view-sim .sim-quantum-wrap, .view-sim .sim-speed-wrap, .view-sim .sim-increments, .view-sim .sim-seed-wrap { min-width: 0; width: 100%; }
+  .view-sim .sim-play, .view-sim .sim-step, .view-sim .sim-reset { width: 100%; justify-content: center; min-height: 44px; }
+  .view-sim .sim-table th, .view-sim .sim-table td { padding: 10px 8px; }
+  .view-sim .sim-table input { padding: 10px 8px; font-size: 1rem; }
+  .view-sim .sim-metrics-table th, .view-sim .sim-metrics-table td { padding: 10px 8px; }
+  .view-sim .sim-steps-table th, .view-sim .sim-steps-table td { padding: 10px 8px; font-size: .8rem; }
+  .view-sim .sim-legend { gap: 8px; }
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .view-sim .sim-gantt-bar, .view-sim .sim-progress-bar i { transition: none !important; }
+}
+
+/* High contrast */
+@media (prefers-contrast: high) {
+  .view-sim .sim-gantt-bar { stroke: var(--text); stroke-width: 1px; }
+  .view-sim .sim-step-current { outline: 2px solid var(--accent); }
+}
+
+/* Print */
+@media print {
+  .view-sim .sim-controls, .view-sim .sim-progress-bar, .view-sim .sim-legend { display: none; }
+  .view-sim .sim-gantt-svg { min-width: 100%; page-break-inside: avoid; }
+  .view-sim .sim-steps-table { min-width: 100%; }
+}
