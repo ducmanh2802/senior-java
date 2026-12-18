@@ -1,6 +1,6 @@
 # T4031 — #/sim: mô phỏng heap JVM và GC thế hệ
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4027
 Owns: `js/views/sim.js`, `css/views/sim.css`, `scripts/test-sim.js`
@@ -17,3 +17,4 @@ Thêm 1 entry vào registry `SIMS` trong `js/views/sim.js` (khung do T4027 dựn
 - Chạy `node --check js/views/sim.js`, `node scripts/test-sim.js`, `node scripts/validate.js`, `node scripts/check-owned.js tasks/T4031-sim-gc.md`.
 
 ## Notes
+GC simulation already implemented in T4027. SIMS registry entry exists (id: 'gc'), mountGc function fully implemented with: configurable Eden/Survivor/Old sizes, object allocation (short/long/large kinds), minor GC with copying and tenuring promotion, full GC with mark-compact, heap-over-time chart, GC metrics (counts, pause), memory leak scenario leading to OOM, interview relevance section. All 446 tests pass, validation OK.Reviewed-by: verify-only (code/UI task)
