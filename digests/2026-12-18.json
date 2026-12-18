@@ -1,0 +1,109 @@
+{
+  "date": "2026-12-18",
+  "intro": "Hôm nay nổi bật: Spring siết mặc định xử lý header Forwarded/X-Forwarded-* (liên quan bảo mật sau proxy), Spring Batch ra hai bản vá, Spring Tools 5.5 hỗ trợ coding agent, cùng tin Aurora cluster groups và Valkey 9.2 trên ElastiCache. Hai tin AWS chỉ tóm tắt theo mô tả chính thức vì thân bài không tải được.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring Batch 6.1.1 và 6.0.7 đã phát hành",
+      "title": "Spring Batch 6.1.1 and 6.0.7 available now!",
+      "url": "https://spring.io/blog/2026/12/17/spring-batch-6",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Batch ra hai bản vá cùng lúc: 6.1.1 và 6.0.7, đã có trên Maven Central (thông báo ngày 17/12/2026). Hai bản gồm sửa lỗi, cải tiến, cập nhật tài liệu và nâng phiên bản dependency; danh sách chi tiết nằm trong release notes trên GitHub của từng bản.",
+      "why": "Nếu hệ thống đang chạy job batch (đối soát, báo cáo cuối ngày) trên Spring Batch 6.x thì nên đọc changelog và nâng bản vá để nhận bản sửa lỗi và cập nhật dependency.",
+      "interview_q": "Job Spring Batch xử lý 50 triệu bản ghi bị dừng giữa chừng lúc 3 giờ sáng. Bạn thiết kế restart, chunk size và skip/retry thế nào để chạy lại an toàn?",
+      "related": [],
+      "tags": [
+        "spring",
+        "batch"
+      ]
+    },
+    {
+      "title_vi": "Forwarded header vs X-Forwarded-*: Spring đặt mặc định an toàn hơn",
+      "title": "The X-Forwarded-* vs Forwarded Header Conundrum",
+      "url": "https://spring.io/blog/2026/12/17/forwarded-headers-safer-defaults",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Header chuẩn RFC 7239 {{Forwarded}} thường bị proxy/CDN bỏ qua, nên client có thể tự gửi nó để giả mạo scheme, host, port. Spring đổi mặc định: {{ForwardedHeaderFilter}} và {{ForwardedHeaderTransformer}} chỉ xử lý một loại header, {{X-Forwarded-Prefix}} tắt sẵn. Spring Boot 4.2 thêm thuộc tính {{server.request.header.forwarded}} (strategy, naming, use-prefix). Áp dụng từ Spring Framework 7.1, backport 7.0.9, 6.2.20 và 6.1.29.",
+      "why": "Đây là lỗ hổng giả mạo header liên quan trực tiếp tới redirect URL, link trong email và kiểm tra HTTPS khi chạy sau load balancer; nâng bản vá hoặc cấu hình lại edge proxy là việc cần làm.",
+      "interview_q": "Ứng dụng Spring Boot chạy sau ALB và CDN sinh link đặt lại mật khẩu sai host. Bạn xử lý forwarded headers thế nào để vừa đúng vừa không bị giả mạo?",
+      "related": [
+        "security-001",
+        "spring-001"
+      ],
+      "tags": [
+        "spring",
+        "security"
+      ]
+    },
+    {
+      "title_vi": "Spring Tools 5.5: cho coding agent hiểu dự án Spring",
+      "title": "Spring Tools for coding agents: Ten things to ask your agent",
+      "url": "https://spring.io/blog/2026/12/17/spring-tools-for-all-your-agents",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Tools 5.5 có plugin cho agent (Claude Code, GitHub Copilot CLI, Codex, OpenCode 2) chạy language server cục bộ, phân giải classpath Maven/Gradle và lập chỉ mục bean, request mapping, cấu hình ngay cả khi app chưa chạy. Agent dùng để kiểm tra property, cron, tìm handler của request, xem nơi bean được inject và rà soát nâng cấp Spring Boot. Plugin cũng tạo được project qua Spring Initializr.",
+      "why": "Giúp dùng AI coding agent trên codebase Spring lớn chính xác hơn vì agent thấy cấu trúc bean và cấu hình thay vì chỉ đọc file.",
+      "interview_q": "Bạn tích hợp coding agent vào quy trình nâng cấp Spring Boot 3 lên 4 thế nào, và kiểm soát rủi ro ra sao?",
+      "related": [
+        "ai-001"
+      ],
+      "tags": [
+        "spring",
+        "ai"
+      ]
+    },
+    {
+      "title_vi": "Docker Sandboxes có sẵn inference và gói sbx+",
+      "title": "Docker Sandboxes Now Come with Built-in Inference",
+      "url": "https://www.docker.com/blog/docker-sandboxes-built-in-inference/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Docker Sandboxes tích hợp inference với các model open-weight (GLM 5.3, Kimi K3.1 Pro, DeepSeek 4.1 Flash…), không cần API key riêng; dùng được với Claude Code, Codex, OpenCode. Tính năng opt-in, trả trước theo token. Gói mới sbx+ giá 20 USD/tháng gồm một sandbox cloud chạy 24/7 và 30 USD inference; gói trả theo dùng đổi tên thành sbx flex. Sandbox local vẫn miễn phí.",
+      "why": "Chạy agent trong sandbox cô lập là cách giảm rủi ro khi để AI sửa code và chạy lệnh; biết giá và cách cô lập giúp quyết định đưa vào quy trình team.",
+      "interview_q": "Bạn cho phép coding agent chạy lệnh trên repo công ty. Bạn cô lập quyền truy cập, secret và mạng thế nào?",
+      "related": [
+        "devops-001"
+      ],
+      "tags": [
+        "docker",
+        "ai"
+      ]
+    },
+    {
+      "title_vi": "Aurora ra mắt nhóm cluster cơ sở dữ liệu (bản preview)",
+      "title": "Database cluster groups for Amazon Aurora is now available in preview",
+      "url": "https://aws.amazon.com/blogs/database/database-cluster-groups-for-amazon-aurora-is-now-available-in-preview/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Amazon Aurora ra mắt bản preview của database cluster groups: quản lý nhiều cluster Aurora như một nhóm, phối hợp thao tác, khôi phục các cluster liên quan về cùng một thời điểm nhất quán, định tuyến mỗi request tới đúng cluster và di chuyển dữ liệu giữa các cluster, trong khi mỗi cluster vẫn độc lập và truy cập trực tiếp được. (Tóm tắt dựa trên mô tả chính thức của bài; nội dung chi tiết xem bài gốc.)",
+      "why": "Kiến trúc database-per-service hay shard theo tenant trên Aurora thường cần khôi phục nhất quán nhiều DB; tính năng này nhắm đúng bài toán đó.",
+      "interview_q": "Bạn có 8 microservice, mỗi service một cluster Aurora. Làm sao khôi phục cả hệ thống về cùng một thời điểm sau sự cố dữ liệu?",
+      "related": [
+        "aws-001",
+        "microservices-001"
+      ],
+      "tags": [
+        "aws",
+        "aurora"
+      ]
+    },
+    {
+      "title_vi": "ElastiCache hỗ trợ Valkey 9.2",
+      "title": "Announcing Valkey 9.2 for Amazon ElastiCache",
+      "url": "https://aws.amazon.com/blogs/database/announcing-valkey-9-2-for-amazon-elasticache/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Amazon ElastiCache nay hỗ trợ Valkey 9.2. Bản này đưa thêm việc vào engine: Path Hash, phát hiện hot key phía server, Valkey Search 1.3 và các lệnh điều kiện mới; đồng thời dùng ít bộ nhớ hơn cho sorted set và search index. (Tóm tắt dựa trên mô tả chính thức của bài; chi tiết xem bài gốc.)",
+      "why": "Cache Redis/Valkey là thành phần phổ biến sau Spring Boot; phát hiện hot key và tiết kiệm bộ nhớ ảnh hưởng trực tiếp đến chi phí và độ ổn định.",
+      "interview_q": "Một hot key làm một shard cache quá tải vào giờ cao điểm. Bạn phát hiện và giảm tải thế nào?",
+      "related": [
+        "db-001"
+      ],
+      "tags": [
+        "cache",
+        "aws"
+      ]
+    }
+  ]
+}
