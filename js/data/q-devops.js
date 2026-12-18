@@ -852,8 +852,7 @@ Merge giữ nguyên lịch sử thật và tạo merge commit có hai parent; re
       'Một merge commit đã được revert trên main. Giờ bạn muốn merge lại feature đó sau khi sửa lỗi, làm thế nào?',
       'Bạn lỡ commit file chứa password DB và đã push lên GitLab. Các bước xử lý theo thứ tự?'
     ],
-    tags: ['Git', 'Rebase', 'Merge', 'Cherry-pick', 'Revert'],
-    seen: [{ company: 'NAB', year: 2023, round: 'technical', url: 'https://voz.vn/t/event-box-cntt-2023-chia-se-kinh-nghiem-phong-van.694369/page-7#post-23679302' }]
+    tags: ['Git', 'Rebase', 'Merge', 'Cherry-pick', 'Revert']
   },
   {
     id: 'devops-009',
@@ -26493,4 +26492,407 @@ Kết quả đo được: Page giảm 40/tuần -> 3-4/tuần, 95% page dẫn t�
     ],
     tags: ['SRE', 'SLO', 'SLI', 'Error Budget', 'Burn Rate', 'Argo Rollouts', 'Synthetic Monitoring', 'Alerting', 'Prometheus']
   },
+{
+  id: 'devops-290',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Service xuất báo cáo PDF trên Kubernetes mỗi request tốn 2–3 phút. Khi rolling update, Pod cũ bị terminate trong khi đang xuất báo cáo, file PDF lỗi và người dùng nhận 502. Bạn cấu hình readinessProbe, livenessProbe, startupProbe, preStop và graceful shutdown thế nào để không mất request, và tính toán terminationGracePeriodSeconds như thế nào?',
+  a: `**Tóm tắt:** Khi rolling update, kubelet gỡ Pod khỏi EndpointSlice và gửi SIGTERM cùng lúc, không chờ các proxy trên mọi node kịp quên Pod. Nếu Pod cũ tắt cổng ngay khi còn request in-flight (ví dụ xuất báo cáo 2–3 phút), request bị từ chối hoặc file lỗi. Cách sửa: readiness probe chỉ báo sẵn sàng khi pool DB đã khởi tạo, preStop chờ 15–20 giây để các proxy gỡ endpoint, Spring graceful shutdown chờ request in-flight xong, và terminationGracePeriodSeconds lớn hơn tổng preStop + thời gian tắt + bộ đệm.
+
+### Hiểu nhanh
+Hình dung quầy xuất báo cáo tại ngân hàng: nhân viên ca mới phải sẵn sàng (máy in, kết nối CSDL) thì mới nhận khách (readiness); nhân viên ca cũ muốn nghỉ thì treo bảng "tạm ngừng dịch vụ", chờ khách trong quầy làm xong (graceful shutdown), rồi lấy đồ về (preStop + terminationGracePeriodSeconds). Nếu quản lý kéo cửa trong khi nhân viên đang in báo cáo 2 phút, khách bị bỏ dở — chính là lỗi 502 và file hỏng khi deploy.
+
+### Thuật ngữ
+- **Pod**: đơn vị chạy nhỏ nhất của Kubernetes, gồm một hoặc nhiều container chung địa chỉ IP.
+- **EndpointSlice**: danh sách IP:port của các Pod Ready nhận traffic của Service, do control plane cập nhật.
+- **Readiness probe**: kiểm tra định kỳ; Pod chỉ vào danh sách nhận traffic khi probe này thành công, fail thì bị gỡ ra nhưng không restart.
+- **Liveness probe**: kiểm tra app còn sống hay không; fail quá ngưỡng thì kubelet restart container.
+- **Startup probe**: kiểm tra app đã khởi động xong chưa; trong lúc này liveness/readiness chưa chạy, tránh restart app khởi động chậm.
+- **preStop hook**: lệnh chạy trước khi kubelet gửi SIGTERM cho container.
+- **SIGTERM / SIGKILL**: tín hiệu yêu cầu tắt lịch sự và tín hiệu giết ngay không dọn dẹp.
+- **terminationGracePeriodSeconds**: thời gian tối đa từ lúc Pod bắt đầu tắt đến khi bị SIGKILL, mặc định 30 giây.
+- **Graceful shutdown**: Spring Boot ngừng nhận request mới và chờ request đang chạy hoàn tất trước khi đóng ứng dụng.
+- **Connection pool**: bộ kết nối đã chuẩn bị sẵn tới database, ví dụ HikariCP trong Spring Boot.
+
+### Từng bước khi rolling update Pod cũ
+1. Deployment tạo Pod mới (maxSurge), chờ Pod mới Ready và qua readiness probe.
+2. Kubelet đánh dấu Pod cũ Terminating, đồng thời: (a) gỡ Pod khỏi EndpointSlice (lan chậm tới mọi node qua kube-proxy/Ingress), (b) chạy preStop hook, rồi gửi SIGTERM. Hai nhánh này chạy song song, không chờ nhau.
+3. Trong thời gian preStop (ví dụ 15 giây), Pod cũ vẫn phục vụ nhưng các proxy dầnừng gửi request mới tới.
+4. Sau preStop, Spring Boot nhận SIGTERM: ngừng nhận request mới, chờ các request in-flight hoàn tất trong giới hạn timeout-per-shutdown-phase, rồi đóng pool DB và context.
+5. Nếu quá terminationGracePeriodSeconds mà Pod còn sống, kubelet gửi SIGKILL → request đang xử lý bị cắt ngang, file xuất báo cáo bị hỏng.
+
+### Timeline tính toán terminationGracePeriodSeconds
+~~~text
+t=0   Pod cũ Terminating -> bắt đầu gỡ khỏi EndpointSlice (lan chậm trên mọi node)
+t=0   preStop: sleep 20  -> Pod cũ vẫn phục vụ, chờ proxy quên endpoint
+t=20  SIGTERM -> Spring graceful: ngừng nhận request mới
+t=20..80  các request in-flight (tối đa 60 giây) hoàn tất, đóng pool DB, commit giao dịch
+t=90  hết grace period -> SIGKILL nếu Pod còn sống
+~~~
+
+Công số gợi ý cho service xuất báo cáo (request dài nhất khoảng 2–3 phút):
+- preStop sleep 20 giây (chờ Ingress/kube-proxy trên mọi node cập nhật).
+- {{spring.lifecycle.timeout-per-shutdown-phase=60s}} (chờ request in-flight).
+- terminationGracePeriodSeconds = 20 + 60 + 10 (bộ đệm) = 90 giây. Mặc định 30 giây là không đủ.
+
+~~~yaml
+spec:
+  replicas: 4
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  minReadySeconds: 10
+  terminationGracePeriodSeconds: 90
+  template:
+    spec:
+      containers:
+        - name: report
+          image: harbor.bank.local/report:1.8.2
+          lifecycle:
+            preStop:
+              exec: { command: ["sh", "-c", "sleep 20"] }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 15
+            failureThreshold: 3
+~~~
+
+Phía Spring Boot (Boot 3.x): {{server.shutdown=graceful}} và {{spring.lifecycle.timeout-per-shutdown-phase=60s}}.
+
+### Readiness vs liveness vs startup cho trường hợp này
+| Probe | Nên kiểm tra | Vì sao |
+|---|---|---|
+| startup | app đã khởi động xong (bean tạo xong, pool đã kết nối) | Tránh liveness khởi động quá sớm kill app khởi động 5 phút |
+| readiness | pool DB sẵn sàng, có thể phục vụ request | Chỉ Pod thật sự phục vụ được mới vào EndpointSlice; không kiểm tra chỉ cổng mở |
+| liveness | app không treo (deadlock) | Không kiểm tra DB: DB chậm không nên kill toàn bộ Pod cùng lúc |
+
+### Bảng các quyết định
+| Quyết định | Lý do |
+|---|---|
+| maxUnavailable 0 | Luôn có đủ Pod Ready phục vụ trong lúc rolling update |
+| preStop sleep 20 giây | Gỡ endpoint lan chậm qua các node; không có preStop thì vài giây đầu xuất hiện 502/connection refused |
+| terminationGracePeriodSeconds 90 | Lớn hơn preStop + thời gian tắt + bộ đệm, tránh SIGKILL giữa chừng xuất báo cáo |
+| liveness không kiểm tra DB | DB giật là kill toàn bộ Pod, biến sự cố nhỏ thành sập hệ thống |
+
+### Câu trả lời sai phổ biến
+- "Liveness probe kiểm tra kết nối DB": DB chậm 30 giây khiến mọi Pod bị restart cùng lúc.
+- "Rolling update là zero-downtime tự động": chỉ đúng khi probe, preStop và graceful shutdown được cấu hình đúng.
+- "Tăng terminationGracePeriodSeconds là đủ": thiếu preStop thì vẫn lỗi trong vài giây đầu sau SIGTERM.
+- "Chỉ cần preStop sleep": không tính toán grace period thì Pod vẫn bị SIGKILL trước khi xong request dài.
+
+### Lỗi hay gặp
+1. **Pod bị SIGKILL giữa chừng xuất báo cáo**: terminationGracePeriodSeconds 30 giây nhỏ hơn preStop + thời gian xử lý. Cách tránh: tính toán 90 giây như trên.
+2. **Readiness báo Ready khi chỉ cổng mở**: Pod mới nhận traffic khi pool DB chưa tạo kết nối, request đầu lỗi. Cách tránh: dùng {{/actuator/health/readiness}} kiểm tra pool đã khởi tạo.
+3. **ENTRYPOINT dạng shell**: java không nhận SIGTERM, graceful shutdown không chạy, Pod luôn bị SIGKILL. Cách tránh: exec form {{["java", "-jar", "app.jar"]}}.
+4. **Xoá Pod để tạo lại**: lỗi nằm ở spec, Pod mới lại lỗi y hệt.
+
+### Trả lời miệng 1 phút
+Khi rolling update, kubelet gỡ Pod khỏi EndpointSlice và gửi SIGTERM cùng lúc, không chờ các proxy trên mọi node kịp quên Pod. Với service xuất báo cáo tốn 2–3 phút, tôi cấu hình readiness probe trên {{/actuator/health/readiness}} kiểm tra pool DB đã sẵn sàng (không chỉ cổng mở), startupProbe cho phép khởi động 5 phút, liveness chỉ kiểm tra app không treo (không kiểm tra DB). Với Pod cũ, tôi thêm preStop sleep 20 giây để Ingress/kube-proxy trên mọi node kịp gỡ endpoint, bật Spring graceful shutdown chờ request in-flight 60 giây, và đặt terminationGracePeriodSeconds 90 giây (20 + 60 + 10 bộ đệm) để tránh SIGKILL giữa chừng. maxUnavailable 0, maxSurge 1 đảm bảo luôn đủ Pod Ready. Trade-off là deploy chậm hơn và tốn thêm một Pod trong lúc rollout. Đây là câu trả lời khoảng 170 từ.
+
+### Ví dụ đời thực
+Triệu chứng: mỗi lần rollout dịch vụ xuất báo cáo tài chính, vài người dùng nhận 502 và file PDF tải về bị hỏng (không mở được), trong khoảng 20 giây sau khi Pod mới tạo.
+
+Điều tra: log Ingress cho thấy connection refused tới IP pod cũ trong trạng thái Terminating. {{kubectl describe pod}} thấy pod cũ thoát mã 137 (SIGKILL) sau 30 giây mặc định, trong khi request xuất báo cáo cần hơn 60 giây.
+
+Nguyên nhân gốc: terminationGracePeriodSeconds mặc định 30 giây nhỏ hơn thời gian preStop cộng thời gian xử lý request dài, kubelet gửi SIGKILL trước khi Spring Boot kịp đóng gracefully; không có preStop nên các proxy vẫn route request tới pod đang tắt trong vài giây đầu.
+
+Cách xử lý: thêm preStop sleep 20 giây, {{server.shutdown=graceful}} với {{spring.lifecycle.timeout-per-shutdown-phase=60s}}, terminationGracePeriodSeconds 90 giây, maxUnavailable 0, maxSurge 1, readiness kiểm tra pool DB.
+
+Kết quả đo được: chạy kiểm thử tải liên tục trong lúc rollout trên staging, số lỗi 5xx và file PDF hỏng từ vài chục xuống 0; deploy chậm hơn khoảng 90 giây nhưng không mất request.
+
+### Trả lời mẫu khi phỏng vấn
+Khi rolling update, kubelet gỡ Pod khỏi EndpointSlice và gửi SIGTERM cùng lúc, không chờ các proxy trên mọi node kịp quên Pod. Với service xuất báo cáo tốn 2–3 phút, tôi dùng readiness probe trên {{/actuator/health/readiness}} kiểm tra pool DB đã sẵn sàng, startupProbe cho khởi động 5 phút, liveness chỉ kiểm tra app không treo. Pod cũ có preStop sleep 20 giây, Spring graceful shutdown chờ request in-flight 60 giây, terminationGracePeriodSeconds 90 giây để tránh SIGKILL giữa chừng; maxUnavailable 0, maxSurge 1 giữ đủ Pod Ready. Trade-off là deploy chậm hơn và tốn thêm một Pod. Tôi kiểm chứng bằng chạy tải liên tục trong lúc rollout và yêu cầu 0 lỗi. Đây là câu trả lời khoảng 175 từ.
+
+> Senior tip: Tính toán terminationGracePeriodSeconds bằng công thức preStop + timeout-per-shutdown-phase + buffer (ví dụ 20 + 60 + 10 = 90 giây), đừng để mặc định 30 giây với service xử lý request lâu. Schema DB phải tương thích ngược vì hai version chạy song song trong lúc rolling update, và đừng bao giờ để liveness probe kiểm tra DB — DB giật sẽ kill cả đàn Pod.
+`,
+  follow: [
+    'Pod cũ bị SIGKILL sau grace period trong khi Kafka consumer đang xử lý message, bạn xử lý thế nào để không mất hoặc xử lý trùng message?',
+    'Readiness probe nên kiểm tra database connection pool hay chỉ kiểm tra cổng mở? Trade-off là gì?',
+    'Sidecar (ví dụ Envoy/Istio) trong cùng Pod có ảnh hưởng preStop và graceful shutdown không?'
+  ],
+  tags: ['Kubernetes', 'Rolling update', 'Probe', 'Graceful shutdown', 'preStop', 'terminationGracePeriodSeconds']
+},
+{
+  id: 'devops-291',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn triển khai tính năng tính phí mới cho service thanh toán trên Kubernetes bằng canary release. Bạn thiết kế các bước, số liệu SLO và cơ chế tự rollback thế nào, và khi nào cần phê duyệt thủ công trước khi đưa về 100% traffic?',
+  a: `**Tóm tắt:** Canary release đưa tính năng mới tới một phần nhỏ traffic (5% → 25% → 50% → 100%), theo dõi SLO (error rate, latency p99) theo từng bước, và tự rollback về bản ổn định nếu SLO vi phạm. Schema DB phải tương thích ngược vì hai version chạy song song. Phê duyệt thủ công (manual gate) trước bước 100% khi thay đổi liên quan tiền hoặc schema.
+
+### Hiểu nhanh
+Hình dung lanz món ăn mới tại nhà hàng: phục vụ 5% bàn đầu, xem khách có khiếu nại không (error rate, latency), nếu OK thì mở cho 25%, 50%, cuối 100% bàn. Nếu thấy khách khiếu nại vượt ngưỡng, ngay lập tức dừng và quay về món cũ (rollback tự động). Món mới và món cũ được bán cùng lúc, nên nguyên liệu (schema DB) phải dùng cho cả hai.
+
+### Thuật ngữ
+- **Canary release**: phát hành phiên bản mới cho một phần nhỏ user/traffic trước khi mở rộng toàn bộ.
+- **Argo Rollouts**: controller Kubernetes quản lý canary/blue-green deployment và tự động rollback theo analysis.
+- **AnalysisTemplate**: mẫu quy định query Prometheus, lỗi nào coi là fail, và rollback khi nào.
+- **prePromotionAnalysis / postPromotionAnalysis**: kiểm tra SLO trước và sau mỗi bước tăng traffic.
+- **SLO (Service Level Objective)**: mục tiêu độ tin cậy, ví dụ error rate < 0.1% trong 10 phút.
+- **SLI (Service Level Indicator)**: chỉ số đo được, ví dụ percentage request thành công, latency p99.
+- **Burn rate**: tốc độ tiêu dùng error budget so với dự định; burn rate cao nghĩa là hệ thống đang "mỏng" reliability nhanh.
+- **Manual gate / approval**: bước dừng chờ con người phê duyệt trước khi tiếp tục.
+- **Schema tương thích ngược**: schema mới vẫn làm việc với code cũ, ví dụ thêm cột có giá trị mặc định, không xoá cột ngay.
+
+### Các bước canary
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payment
+spec:
+  replicas: 10
+  strategy:
+    canary:
+      steps:
+        - setWeight: 5
+        - pause: { duration: 10m }
+        - setWeight: 25
+        - pause: { duration: 10m }
+        - setWeight: 50
+        - pause: { duration: 10m }
+        - setWeight: 100
+          pause:
+            duration: 10m
+  template:
+    spec:
+      containers:
+        - name: payment
+          image: harbor.bank.local/payment:2.4.0
+~~~
+
+Phù hợp dùng Argo Rollouts {{analysis}} với {{AnalysisTemplate}} trong mỗi {{pause}} hoặc qua {{analysisTemplates}} và {{args}}. Nếu metrics fail >= failureLimit, Argo Rollouts tự abort rollout và quay về revision ổn định.
+
+### SLO và metric theo dõi
+| SLI | Mục tiêu (SLO) | Lấy từ |
+|---|---|---|
+| Error rate (HTTP 5xx + business error) | < 0.1% trong cửa sổ 10 phút | Prometheus + Loki |
+| Latency p99 | < 500 ms | Prometheus |
+| Business success rate (giao dịch thành công / tổng) | > 99.9% | Ứng dụng ghi metric |
+
+Burn-rate multi-window: page nếu burn-rate >= 14.4x trong 1 giờ + 5 phút, ticket nếu >= 6x trong 6 giờ + 30 phút. Canary abort ngay khi error rate vượt 0.1% liên tiếp 2 quét (mỗi quét 30 giây).
+
+### Cấu hình AnalysisTemplate (mẫu)
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: payment-slo
+spec:
+  args:
+    - name: service
+  metrics:
+    - name: error-rate
+      interval: 30s
+      successCondition: result < 0.001
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc
+          query: |
+            sum(rate(http_requests_total{service="payment",status=~"5.."}[2m]))
+            /
+            sum(rate(http_requests_total{service="payment"}[2m]))
+    - name: latency-p99
+      interval: 30s
+      successCondition: result < 0.5
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc
+          query: |
+            histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{service="payment"}[2m])) by (le))
+~~~
+
+Trong Rollout, mỗi bước canary kèm analysis: { templates: [{ name: payment-slo, args: [{ name: service, value: payment }] }] }.
+
+### Schema DB tương thích ngược trong lúc canary
+Code cũ và code mới chạy song song, truy cập cùng database. Khi tính năng mới cần cột mới:
+1. Thêm cột có giá trị mặc định (hoặc cột cho phép NULL), code cũ bỏ qua cột mới.
+2. Deploy canary code mới đụng cột mới, code cũ vẫn chạy.
+3. Xác nhận 100% traffic và ổn định thì mới xoá cột cũ / thay đổi dữ liệu, kèm rollback plan.
+Không bao giờ xoá hoặc đổi kiểu cột đang dùng trong cùng lúc.
+
+### Câu trả lời sai phổ biến
+- "Canary 5% thì an toàn, không cần SLO": 5% traffic của payment API vẫn là hàng nghìn giao dịch, phải có SLO để biết "an toàn" là thế nào.
+- "Rollback thủ công đủ nhanh": khi lỗi liên quan tiền, mỗi phút đều quý giá; tự rollback bằng AnalysisTemplate là cần thiết.
+- "Schema thay đổi tự do": hai version chạy song song, thay đổi schema không tương thích ngược sẽ làm code cũ lỗi ngay.
+
+### Lỗi hay gặp
+1. **Canary pass đến 100% rồi promote, 30–90 phút sau mới lộ rò rỉ kết nối/memory**: cần theo dõi sau promote (postPromotionAnalysis) và giữ bản cũ một thời gian trước khi xoá.
+2. **Analysis query trả về NaN khi service mới chưa có metric**: định nghĩa successCondition xử lý giá trị thiếu (ví dụ coi như pass khi chưa đủ dữ liệu trong 2 phút đầu).
+3. **Canary consumer Kafka chia lçamento sai**: consumer group rebalance khi số replica thay đổi, lag tạm tăng; không lẫn với lỗi thực tế.
+4. **Không giữ bản cũ sau promote**: rollback mất mấy phút nếu cần; nên giữ revision cũ ít nhất 24–48 giờ.
+
+### Trả lời miệng 1 phút
+Tôi triển khai canary release bằng Argo Rollouts với các bước 5% → 25% → 50% → 100% traffic, mỗi bước pause 10 phút để theo dõi SLO. SLO gồm error rate (HTTP 5xx và lỗi nghiệp vụ) dưới 0.1%, latency p99 dưới 500 ms, và business success rate trên 99.9%, đo bằng burn-rate multi-window. Mỗi bước có prePromotionAnalysis và postPromotionAnalysis bằng Prometheus; nếu SLO vi phạm, Argo Rollouts tự abort và rollback về revision ổn định. Trước bước 100%, tôi đặt manual approval gate cho thay đổi liên quan tiền hoặc schema DB. Schema phải tương thích ngược (thêm cột có default, không xoá ngay) vì code cũ và mới chạy song song. Sau promote, tôi giữ bản cũ 24–48 giờ và theo dõi liên tục để rollback nhanh nếu rò rỉ muộn. Đây là câu trả lời khoảng 180 từ.
+
+### Ví dụ đời thực
+Triệu chứng: sau khi promote tính năng tính phí mới lên 100%, trong 45 phút đầu mọi thứ xanh, sau đó số giao dịch thất bại tăng từ 0.01% lên 0.8% do kết nối database mới bị rò rỉ khi connection pool đạt ngưỡng.
+
+Điều tra: dashboard Argo Rollouts cho thấy analysis step 100% vẫn xanh (chỉ theo dõi trong 10 phút), metric error rate bắt đầu tăng từ phút thứ 38. Log ứng dụng thấy "Connection pool exhausted" và số kết nối TCP đến database tăng dần không giảm.
+
+Nguyên nhân gốc: canary chỉ theo dõi trong mỗi bước 10 phút, sau promote không còn analysis, và rò rỉ kết nối chỉ lộ rõ sau khi tất cả Pod mới nhận toàn bộ traffic (connection pool không được đóng lại do bug xử lý liên kết).
+
+Cách xử lý: rollback ngay về revision 1.7.1 bằng Argo Rollouts, sửa bug đóng connection pool, thêm postPromotionAnalysis theo dõi 2 giờ sau promote, và giữ bản cũ 48 giờ trước khi xoá image cũ.
+
+Kết quả đo được: lỗi giảm từ 0.8% xuống dưới 0.01% trong 5 phút sau rollback; sau khi sửa, canary lại chạy sạch 100% trong 24 giờ, change failure rate của tháng sau giảm từ 15% xuống 3%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Argo Rollouts canary release với các bước 5% → 25% → 50% → 100% traffic, mỗi bước pause 10 phút và kiểm tra SLO bằng AnalysisTemplate query Prometheus. SLO: error rate dưới 0.1%, latency p99 dưới 500 ms, business success rate trên 99.9%, theo burn-rate multi-window. Nếu SLO vi phạm, Argo Rollouts tự abort và rollback về bản ổn định. Trước bước 100%, tôi yêu cầu manual approval gate cho thay đổi liên quan tiền hoặc schema DB. Schema phải tương thích ngược vì hai version chạy song song. Sau promote, tôi giữ bản cũ 24–48 giờ và bổ sung postPromotionAnalysis để phát hiện lỗi lộ muộn, như rò rỉ kết nối database. Thực tế với payment API, cách này giảm change failure rate từ 15% xuống 3%. Đây là câu trả lời khoảng 185 từ.
+
+> Senior tip: Canary chỉ an toàn khi có SLO rõ ràng và rollback tự động được kiểm thử trên staging. Giữ bản cũ 24–48 giờ sau promote để rollback nhanh khi lỗi lộ muộn, và định nghĩa burn-rate multi-window để phân biệt sự cố thật với cái giật ngẫu nhiên.
+`,
+  follow: [
+    'Analysis query trả về NaN khi canary vừa triển khai chưa có metric đủ 2 phút, bạn xử lý successCondition thế nào?',
+    'Canary consumer Kafka với 6 replica và 12 partition, chia traffic như thế nào và rebalance ảnh hưởng lag ra sao?',
+    'Product ép promote 100% ngay khi canary 5% vẫn xanh, nhưng bạn nghi ngờ lỗi lộ muộn, giải trình và giải quyết như thế nào?'
+  ],
+  tags: ['Kubernetes', 'Argo Rollouts', 'Canary', 'SLO', 'SLI', 'Error Budget', 'Rollback', 'Prometheus']
+},
+{
+  id: 'devops-292',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Cùng một image Spring Boot chạy trên 4 môi trường DEV, SIT, UAT, PROD trên Kubernetes. Bạn quản lý cấu hình và secret cho từng môi trường thế nào mà không để mật khẩu dạng plaintext trong image hay commit vào Git?',
+  a: `**Tóm tắt:** Dùng một image duy nhất cho mọi môi trường, môi trường được phân biệt bởi spring.profiles.active qua biến môi trường; cấu hình không nhạy cảm chứa trong ConfigMap, mật khẩu và API key chứa trong Secret được mã hóa trước khi commit Git (Sealed Secret hoặc External Secrets Operator), mỗi môi trường dùng một namespace riêng. Pod đọc secret qua envFrom và secretKeyRef chỉ khi khởi động, nên quay secret bắt buộc rollout Pod (hoặc dùng cơ chế refresh). Không bao giờ commit plaintext mật khẩu vào Git, không nhét secret vào image qua ARG/ENV.
+
+### Hiểu nhanh
+Hình dung một chiếc chìa khóa mở nhiều phòng (DEV, SIT, UAT, PROD) — chính là image Spring Boot duy nhất. Mỗi phòng có bảng hướng dẫn khác nhau (ConfigMap: URL database, cổng, bật tắt tính năng) và két mật riêng (Secret: mật khẩu DB, API key). Két mật được khoá bằng một chiếc khóa công khai, chỉ bên trong phòng mới mở được (controller giải mã), nên cho dù sao chép bảng hướng dẫn và két mật lên Git cũng không ai đọc được mật khẩu.
+
+### Thuật ngữ
+- **ConfigMap**: đối tượng Kubernetes chứa cấu hình không nhạy cảm (URL, cổng, bật tắt tính năng), gán vào container dưới dạng biến môi trường hoặc file mount.
+- **Secret**: đối tượng Kubernetes chứa thông tin nhạy cảm (mật khẩu, API key, certificate). Mặc định chỉ mã hoá base64, không phải mã hoá thật.
+- **envFrom**: inject tất cả cặp giá trị của ConfigMap/Secret thành biến môi trường cho container.
+- **secretKeyRef**: lấy một khóa cụ thể từ Secret vào một biến môi trường.
+- **Sealed Secret**: mã hóa Secret bằng public key của controller chạy trong cluster; chỉ controller có private key để giải mã và tạo Secret thật trong namespace. Commit Sealed Secret vào Git là an toàn.
+- **External Secrets Operator (ESO)**: controller đồng bộ Secret từ AWS Secrets Manager, HashiCorp Vault… thành Kubernetes Secret, có thể tự rotation.
+- **Namespace**: không gian tên trong Kubernetes, dùng để tách DEV/SIT/UAT/PROD, quản lý quyền riêng biệt.
+- **spring.profiles.active**: chọn nhóm cấu hình Spring Boot (application-dev.yml, application-prod.yml) phù hợp với môi trường.
+
+### Cấu hình mẫu cho một môi trường
+~~~yaml
+apiVersion: v1
+kind: Namespace
+metadata: { name: payment-prod }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payment-config
+  namespace: payment-prod
+data:
+  application.yml: |
+    spring:
+      datasource:
+        url: jdbc:postgresql://db-prod:5432/payment
+        hikari:
+          maximum-pool-size: 20
+      profiles:
+        active: prod
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: payment-db
+  namespace: payment-prod
+type: Opaque
+stringData:
+  password: DB_PASSWORD_PLAINTEXT
+~~~
+
+stringData với plaintext chỉ dùng khi tạo lần đầu, sau đó xóa hoặc thay bằng Sealed Secret.
+
+Pod dùng secret:
+~~~yaml
+containers:
+  - name: payment
+    image: harbor.bank.local/payment:2.4.0
+    env:
+      - name: SPRING_PROFILES_ACTIVE
+        value: prod
+      - name: SPRING_DATASOURCE_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: payment-db, key: password }
+    envFrom:
+      - configMapRef: { name: payment-config }
+      - secretRef: { name: payment-db }
+~~~
+
+Sealed Secret (commit được vào Git):
+~~~yaml
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: payment-db
+  namespace: payment-prod
+spec:
+  encryptedData:
+    password: AgBf123xyz
+~~~
+
+ciphertext, chỉ controller giải mã được.
+
+### Quy trình môi trường
+| Môi trường | Namespace | Cách cung cấp secret | Sử dụng |
+|---|---|---|---|
+| DEV | payment-dev | Sealed Secret / ESO từ AWS Secrets Manager dev | thí nghiệm, reset thường xuyên |
+| SIT | payment-sit | Sealed Secret / ESO sit | kiểm thử tích hợp |
+| UAT | payment-uat | Sealed Secret / ESO uat | kiểm thử chấp nhận của nghiệp vụ |
+| PROD | payment-prod | Sealed Secret / ESO prod, quyền nghiêm ngặt | chạy thật, rotation theo quy trình |
+
+Mỗi môi trường có public key riêng của Sealed Secret controller (hoặc AWS Secrets Manager riêng), do đó secret dev không bao giờ nhìn thấy được trong prod và ngược lại.
+
+### Xoay mật khẩu (rotation)
+Biến môi trường chỉ đọc khi container khởi động. Khi mật khẩu quay:
+1. Tạo Sealed Secret mới (hoặc cập nhật AWS Secrets Manager) với mật khẩu mới.
+2. Rollout Deployment (kubectl rollout restart) để Pod mới đọc mật khẩu mới.
+3. Giữ bản cũ một thời gian trước khi xóa mật khẩu cũ, tránh ứng dụng khác đang dùng.
+
+Nếu muốn không restart khi quay, dùng Spring Cloud Vault / Vault Agent sidecar đọc credential động (TTL 1 giờ) thay vì biến môi trường tĩnh — phù hợp với bảo mật cao nhưng thêm độ phức tạp.
+
+### Câu trả lời sai phổ biến
+- "Để secret trong Dockerfile qua ARG/ENV": secret nằm vĩnh viễn trong lịch sử image, ai pull image cũng thấy.
+- "Commit mật khẩu plaintext vào Git kèm ConfigMap": bất kỳ ai có quyền đọc repo cũng lấy được mật khẩu production.
+- "Sửa ConfigMap tay trên PROD là đủ": Pod đang chạy không đọc lại ConfigMap trừ khi restart; và Pod cũ/mới có thể đọc config khác nhau giữa lúc rolling update.
+
+### Lỗi hay gặp
+1. **Mật khẩu commit vào Git rồi mới xóa commit**: lịch sử Git vẫn giữ plaintext. Cách tránh: quay ngay mật khẩu đã commit, dùng Sealed Secret/ESO từ đầu.
+2. **Sửa ConfigMap tay PROD mà không rollout**: Pod cũ vẫn dùng config cũ, Pod mới dùng config mới, hành vi không nhất quán. Cách tránh: quản lý config qua Git (GitOps) và rollout Pod mỗi lần thay đổi.
+3. **Một namespace cho cả 4 môi trường**: secret dev có thể rò rỉ qua quyền nhầm vào pod prod. Cách tránh: một namespace mỗi môi trường, RBAC tách biệt.
+4. **Secret mặc định chỉ base64**: không coi Secret là đã mã hoá; phải hạn chế quyền RBAC và bật mã hoá etcd at-rest nếu cluster yêu cầu bảo mật cao.
+
+### Trả lời miệng 1 phút
+Tôi dùng một image Spring Boot duy nhất cho DEV, SIT, UAT, PROD, môi trường được phân biệt bằng {{spring.profiles.active}} qua biến môi trường. Cấu hình không nhạy cảm (URL, cổng, feature flag) chứa trong ConfigMap, mật khẩu và API key chứa trong Secret, mỗi môi trường một namespace. Để commit an toàn vào Git, tôi mã hóa Secret bằng Sealed Secret (chỉ controller trong cluster có private key để giải mã) hoặc đồng bộ từ AWS Secrets Manager qua External Secrets Operator. Pod đọc secret qua {{envFrom}} và {{secretKeyRef}} khi khởi động, nên quay mật khẩu phải kèm rollout Pod. Tôi không bao giờ để plaintext password trong Dockerfile qua ARG/ENV và không commit mật khẩu vào Git. Nếu cần xoay mật khẩu thường xuyên mà không restart, tôi dùng Vault Agent sidecar. Đây là câu trả lời khoảng 180 từ.
+
+### Ví dụ đời thực
+Triệu chứng: một dev sửa tay ConfigMap trên PROD để đổi connection string database, 2 phút sau dịch vụ thanh toán bắt đầu giao dịch thất bại vì Pod mới đọc config mới còn Pod cũ đọc config cũ, và một lập trình viên trước đó đã commit mật khẩu database plaintext vào repository Git.
+
+Điều tra: {{git log -p}} thấy commit chứa chuỗi giống mật khẩu database production. {{kubectl describe deployment}} thấy 4 replica: 2 chạy image cũ với config cũ, 2 chạy image mới với config mới do rolling update chưa kết thúc.
+
+Nguyên nhân gốc: cấu hình được sửa trực tiếp trên cluster thay vì qua Git, và secret plaintext từng bị commit vào lịch sử Git; không có quy trình quản lý config tập trung và không có rotation.
+
+Cách xử lý: hoàn tác commit chứa mật khẩu, quay lại mật khẩu production, đưa toàn bộ ConfigMap/Secret vào repo Git dưới dạng Sealed Secret, mỗi môi trường một namespace, mỗi thay đổi config kèm rollout Pod, và áp dụng RBAC để chỉ team platform sửa PROD.
+
+Kết quả đo được: không còn sự cố do cấu hình không đồng nhất, mật khẩu production không còn xuất hiện trong lịch sử Git, và mọi thay đổi môi trường được review qua pull request trước khi apply.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng một image Spring Boot duy nhất cho DEV, SIT, UAT, PROD, môi trường phân biệt bằng {{spring.profiles.active}}. Cấu hình không nhạy cảm trong ConfigMap, mật khẩu và API key trong Secret, mỗi môi trường một namespace. Để commit vào Git an toàn, tôi mã hóa Secret bằng Sealed Secret (chỉ controller trong cluster giải mã) hoặc dùng External Secrets Operator đồng bộ từ AWS Secrets Manager. Pod đọc secret qua {{envFrom}} và {{secretKeyRef}} khi khởi động, nên quay mật khẩu phải kèm rollout Pod. Tôi không để plaintext password trong Dockerfile qua ARG/ENV và không commit mật khẩu vào Git; mọi thay đổi config qua pull request và rollout Pod. Nếu cần xoay thường xuyên không restart, tôi dùng Vault Agent sidecar. Đây là câu trả lời khoảng 180 từ.
+
+> Senior tip: Secret trong Kubernetes mặc định chỉ base64, không phải mã hoá thật — hãy hạn chế RBAC, bật mã hoá etcd at-rest, và coi mọi chuỗi giống mật khẩu trong Git như đã bị rò rỉ (quay ngay). Sửa ConfigMap tay trên PROD là lỗi cấp 1: config phải qua Git và kèm rollout Pod để Pod cũ/mới không đọc config khác nhau.
+`,
+  follow: [
+    'Sealed Secret controller bị hỏng hoặc mất private key, bạn khôi phục Secret thế nào mà không ảnh hưởng ứng dụng đang chạy?',
+    'Quay mật khẩu database nhưng Pod không restart: ứng dụng vẫn kết nối bằng mật khẩu cũ đến khi nào, và bạn giải quyết thế nào?',
+    'Hai namespace DEV và PROD cùng dùng một Sealed Secret public key có vấn đề gì không?'
+  ],
+  tags: ['Kubernetes', 'ConfigMap', 'Secret', 'Sealed Secret', 'External Secrets Operator', 'Spring Boot profiles', 'GitOps']
+},
 );
