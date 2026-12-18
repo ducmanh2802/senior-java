@@ -2985,7 +2985,7 @@ Store cart 40 field, 12 action, dùng chung cho giỏ hàng, thanh toán và tra
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi chia store theo miền như backend chia service: cart, checkout, session, ui, mỗi store chỉ giữ state, getter suy diễn và action gọi API. Tổng tiền để server tính và trả về, client chỉ hiển thị, tránh lệch khi giá đổi. Destructure state thì tôi dùng storeToRefs, còn action thì destructure trực tiếp được. Logout phải gọi reset từng store, vì setup store không có $reset nên tôi tự viết. Với SSR, mỗi request tôi tạo createPinia() mới rồi app.use, nếu không state người dùng trước sẽ rò sang người sau. Tôi cũng không persist token vào localStorage.
+Tôi chia Pinia store theo miền nghiệp vụ giống backend chia service: cart, checkout, session, ui. Mỗi store chỉ giữ state, getter suy diễn và action gọi API; tổng tiền để server tính, client chỉ hiển thị, tránh lệch khi giá đổi. Destructure state làm mất reactive nên tôi dùng storeToRefs(cart) để lấy count, total, còn action thì destructure trực tiếp được. Logout phải gọi $reset từng store, vì setup store không có sẵn $reset nên tôi tự viết action reset và gọi trong guard đăng xuất. Với SSR, mỗi request phải tạo createPinia() mới rồi app.use(pinia), nếu không state của người dùng trước sẽ rò sang người sau. Tôi cũng không persist token vào localStorage để tránh XSS. Trước khi tạo store, tôi hỏi hai câu: state này sống lâu hơn component không, và có ai ngoài cây component này cần nó không. Hai câu trả lời 'không' thì để trong component cha, dùng props/emit, không tạo store thừa.
 
 > Senior tip: Store lớn thường là dấu hiệu backend chưa có endpoint đúng miền, khiến client phải giữ tạm nhiều dữ liệu. Trước khi chia store, hãy xem có API nào gộp được dữ liệu không; chia store mà API vẫn trả từng mảnh thì chỉ dời chỗ rắc rối.`,
   tags: ['vue3', 'pinia', 'state-management', 'ssr', 'storetores', 'reset'],
@@ -3752,7 +3752,7 @@ Pinia plugin persist để lưu localStorage; cần chọn field cần persist, 
 App thương mại 6 store: auth, catalog, cart, checkout, ui, notification. Logout action reset auth + cart + checkout, giữ catalog cache. Persist chỉ cart items (không token). Bundle size giảm 12% do code-split theo route.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi tách Pinia store theo domain, mỗi store giữ state/getters/actions của một bounded context. Cross-store gọi useXxxStore() bên trong action để tránh coupling top-level. Persist chọn field cần thiết, không lưu token vào localStorage. Reset theo phạm vi khi logout. Store chứa domain state, không UI state. Với app 6 store, logout reset 3 store, giữ cache catalog, bundle giảm 12%.
+Tôi tách Pinia store theo domain, mỗi store giữ state, getters và actions của một bounded context. Ví dụ auth, cart, catalog, checkout; mỗi store chỉ biết những gì mình cần. Khi cart cần userId, tôi gọi useAuthStore() bên trong action chứ không gọi ở top-level, để không tạo vòng import và để Pinia resolve đúng active instance lúc chạy. Persist tôi chọn field cần thiết, ví dụ cart items, nhưng không lưu token vào localStorage vì XSS đọc được; token nên thuộc httpOnly cookie. Reset tôi có $reset() cho options store hoặc tự viết cho setup store, và logout gọi reset theo phạm vi: auth, cart, checkout, còn catalog cache giữ nguyên. Lỗi hay gặp là để UI state như modal mở trộn vào domain state, khiến reset khó và test phức tạp; tôi đặt UI state trong component hoặc store ui riêng. Với app 6 store, logout reset 3 store, giữ cache catalog, bundle khởi đầu giảm 12% nhờ code-split theo route. Với cross-store, tôi xử lý vòng tròn bằng gọi lazy trong action, không ở thời gian module.
 
 > Senior tip: Store là domain state, không phải global dumping ground. UI state đặt trong component hoặc store UI riêng.
 `,
@@ -3788,7 +3788,7 @@ Virtual scroll: UX liên tục, tốn RAM cho data; khó với accessibility và
 Bảng 10.000 log, row height 24-80px. Virtual scroll với buffer 10 dòng: DOM node từ 10k xuống 40, scroll 60fps. Sort/filter đẩy lên server vì cần index DB.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi dùng virtual scroll với windowing, ước lượng height ban đầu và đo thực tế sau mount với cache theo index. Buffer 10 dòng tránh flicker. Với dữ liệu > 100k hoặc cần sort/filter DB, dùng phân trang server với page/size/sort. Virtual scroll tốt cho UX liên tục nhưng tốn RAM; server pagination nhẹ hơn. Pitfall: ước lượng sai gây giật, accessibility, infinite scroll khó jump. Với 10.000 log, DOM giảm từ 10k xuống 40 node, scroll 60fps.
+Tôi dùng virtual scroll với windowing: chỉ render các dòng nằm trong viewport cộng thêm buffer, thường 5-10 dòng. Tôi ước lượng chiều cao dòng ban đầu, tính startIndex từ scrollTop chia chiều cao ước lượng, rồi render slice và đặt chiều cao khung bằng tổng số dòng nhân chiều cao ước lượng, đồng thời dịch nội dung bằng transform translateY. Khi dòng cao không cố định, tôi đo getBoundingClientRect sau mount, cache theo index và điều chỉnh offset để tránh nhảy khi cuộn. Buffer giảm flicker khi cuộn nhanh; thiếu buffer thì nội dung bị chạm mép. Với dữ liệu hơn 100k dòng hoặc cần sort, filter, aggregate ở DB, tôi chuyển sang phân trang server: client gửi page, size, sort, filter, server trả slice và total, nên tải ít dữ liệu và tận dụng index. Trade-off là virtual scroll cho UX liền mạch nhưng tốn RAM cho toàn bộ data và khó accessibility, print, jump to page; server pagination nhẹ nhưng UX gián đoạn. Với 10.000 log chiều cao 24-80px, DOM giảm từ 10k xuống khoảng 40 node và cuộn 60fps. Pitfall còn lại là ước lượng sai gây giật, không quản lý focus với keyboard, và infinite scroll không có tổng thì không thể nhảy tới trang.
 
 > Senior tip: Đừng virtual scroll dữ liệu chưa tải đủ; kết hợp infinite scroll + virtual window cho dataset lớn.
 `,
@@ -3809,7 +3809,7 @@ Client: required, format, cross-field (password match). Server: @NotBlank, @Emai
 Server trả object errors với key là tên field. Client set errors[field] = message, hiển thị dưới input. Tên field phải khớp property name (camelCase) giữa client và server; nếu rename, map sai.
 
 ### Race condition submit
-Người dùng sửa form trong khi chờ response -> response cũ áp dụng cho data mới. Dùng submitSeq tăng mỗi lần submit; khi response về, nếu seq không khớp thì bỏ qua. Chỉ reset form khi submit thành công.
+Người dùng sửa form trong khi chờ response -> response cũ áp dụng cho data mới. Dùng submitSeq tăng mỗi lần submit; khi response về, nếu seq không khớp thì bỏ qua. Ngoài seq, tôi gửi idempotency key (khóa duy nhất của lần submit) và server ghi key đã xử lý để không tạo trùng đơn khi client retry do timeout. Chỉ reset form khi submit thành công.
 
 ### Debounce async validation
 Kiểm tra trùng email với debounce 400ms; hủy request cũ bằng AbortController.
@@ -3824,7 +3824,7 @@ Kiểm tra trùng email với debounce 400ms; hủy request cũ bằng AbortCont
 Form 20 trường, 15k đăng ký/ngày. Debounce giảm request kiểm tra email từ 900 xuống 200/phút. Bean Validation trả lỗi theo field giảm 70% ticket hỗ trợ sai trường. Seq bỏ qua kết quả cũ khi user sửa email giữa lúc gửi.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi validate client ba tầng: format/bắt buộc on blur, cross-field, async unique với debounce 400ms và AbortController. Server dùng @Valid + BindingResult, sai trả 400 với map field->message; client set errors[field]. Submit tăng seq, response về kiểm tra seq khớp mới áp dụng, tránh race. Không xoá form khi lỗi. Với 15k đăng ký/ngày, debounce giảm request từ 900 xuống 200/phút, lỗi theo field giảm 70% ticket. Client chỉ hiển thị, server quyết định hợp lệ.
+Tôi validate ở nhiều tầng nhưng để server là quyết định cuối. Client kiểm tra bắt buộc và định dạng khi blur, kiểm tra chéo mật khẩu với nhập lại, và kiểm tra trùng email bất đồng bộ bằng debounce 400ms, hủy request cũ bằng AbortController để tránh response xếp sai thứ tự. Server dùng Jakarta Bean Validation: @NotBlank, @Email, @Size, @AssertTrue cho rule chéo, và rule nghiệp vụ như email đã tồn tại ở service. Khi lỗi, controller trả 400 với map field->message; client map theo tên property camelCase và hiển thị dưới ô tương ứng, focus ô đầu tiên, không xoá form. Với submit, tôi dùng seq tăng mỗi lần và idempotency key gửi kèm request: seq để bỏ qua response cũ khi người dùng submit lại, idempotency key để server không tạo trùng khi client gửi lại do timeout hoặc retry. Nếu response về mà seq không khớp, tôi bỏ qua; nếu 400 thì merge lỗi vào state lỗi. Với 15k đăng ký/ngày, debounce giảm request kiểm tra email từ 900 xuống 200/phút, lỗi theo field giảm 70% ticket. Client chỉ UX, server mới là sự thật.
 
 > Senior tip: Validation client là UX, server là sự thật. Bean Validation chạy mọi entry point và trả lỗi theo field; client không tự quyết định.
 `,
@@ -3834,7 +3834,7 @@ Tôi validate client ba tầng: format/bắt buộc on blur, cross-field, async 
 { id: 'frontend-047', topic: 'frontend', level: 'senior',
   q: 'Quản lý state Vue (Pinia) và props/emit khi ứng dụng lớn: bạn quyết định state đặt ở đâu như thế nào? Hãy đưa ra tiêu chí, ví dụ cụ thể, và lỗi hay gặp khi dùng sai.',
   a: `**Tóm tắt:** Chọn nơi đặt state theo phạm vi sống và số lượng component dùng: ref cục bộ cho UI state trong một component, props/emit cho quan hệ cha–con trực tiếp (1–2 cấp), provide/inject khi truyền sâu 3–4 cấp trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Dữ liệu từ server không nhân bản vào store mà dùng lớp cache có invalidate (TanStack Query). Dấu hiệu store bị dùng sai: destructure state mất reactive, logout không reset, SSR dùng chung instance cho mọi request.
- 
+
 ### Tiêu chí quyết định, 5 câu hỏi
 1. Chỉ component này dùng? Để ref cục bộ, không đưa lên store.
 2. Cha–con 1–2 cấp? props/emit: dữ liệu một chiều, sự kiện ngược lại.
@@ -3887,7 +3887,7 @@ const { load } = user; // action destructure trực tiếp được
 Hệ thống 40 màn hình dùng chung một store user 40 field. Khi đăng xuất, code chỉ xoá token mà không reset store: người kế tiếp đăng nhập trên cùng máy thấy tên và avatar của người trước trong 2 giây, ghi nhận 12 báo cáo mỗi quý. Sửa bằng action {{$reset()}} gọi trong guard đăng xuất và sau khi đổi user, thêm test tự động kiểm tra store rỗng sau đăng xuất. Chia store theo domain (auth, cart, checkout, ui) giảm file từ 620 xuống 180 dòng, reset chỉ còn 3 lời gọi.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi chọn theo phạm vi: ref cục bộ cho UI state, props/emit cho quan hệ cha–con 1–2 cấp, provide/inject khi truyền sâu trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Với dữ liệu từ server, tôi không nhân bản vào store mà dùng lớp cache có invalidate sau mutation, vì bản sao trong store rất dễ lệch. Store là singleton nên tôi luôn có action {{$reset()}} và gọi nó khi đăng xuất hoặc đổi người dùng, tránh rò dữ liệu giữa các phiên, nhất là khi SSR dùng chung một instance cho mọi request.
+Tôi chọn nơi đặt state theo ba câu hỏi: state này sống bao lâu, bao nhiêu component cần nó, và nó có phải dữ liệu từ server không. UI state chỉ một component thì để ref cục bộ; quan hệ cha-con 1-2 cấp dùng props/emit; truyền sâu 3-4 cấp trong cùng feature dùng provide/inject; state sống qua nhiều route hoặc nhiều cây không cùng cha dùng Pinia. Với dữ liệu từ server, tôi không nhân bản vào store mà dùng lớp cache có invalidate sau mutation, vì bản sao trong store dễ lệch và khó tin. Mỗi store tôi đều có $reset() (tự viết cho setup store) và gọi khi đăng xuất hoặc đổi người dùng, tránh rò dữ liệu giữa các phiên, nhất là SSR dùng chung một instance cho mọi request. Lỗi hay gặp là destructure state bằng const làm mất reactive (phải dùng storeToRefs), để UI state trộn domain state, hoặc quên reset khiến người kế tiếp thấy tên và giỏ hàng của người trước. Chia store theo domain cũng giúp reset theo phạm vi và code-split.
 
 > Senior tip: Trước khi tạo store, hỏi hai câu: state này có sống lâu hơn component không, và có ai ngoài cây component này cần nó không. Hai câu trả lời "không" thì đừng tạo store.
 `,
@@ -3915,8 +3915,8 @@ export default {
     async function load(trang) {
       dangTai.value = true;
       const kq = await axios.get('/api/don-hang', { params: { page: trang - 1, size: 20 } });
-      danhSach.value = kq.data.danhSach; // 20 dòng
-      tongTrang.value = Math.ceil(kq.data.tong / 20);
+      danhSach.value = kq.data.content; // 20 dòng
+      tongTrang.value = Math.ceil(kq.data.totalElements / 20);
       dangTai.value = false;
     }
     return { danhSach, tongTrang, dangTai, load };
@@ -3927,14 +3927,14 @@ export default {
 Code server (Spring Data JPA):
 ~~~java
 @GetMapping("/don-hang")
-public Page<DonHangDto> danhSach(
+public Page<DonHang> danhSach(
     @RequestParam(defaultValue = "0") int page,
     @RequestParam(defaultValue = "20") int size) {
   Pageable pageable = PageRequest.of(page, size, Sort.by("ngayTao").descending());
   return donHangRepository.findAll(pageable);
 }
 ~~~
-{{Page}} chứa {{content}}, {{totalElements}}, {{totalPages}}. Ở PostgreSQL, Spring Data sinh câu truy vấn {{LIMIT/OFFSET}}.
+{{Page}} chứa {{content}}, {{totalElements}}, {{totalPages}}. Nếu API trả DTO, dùng DTO projection hoặc map Page sau khi đọc; đừng trả entity đầy đủ để tránh lazy loading và lộ dữ liệu. Ở PostgreSQL, Spring Data sinh câu truy vấn {{LIMIT/OFFSET}}.
 
 ### Virtual scroll
 Với 10.000 dòng, render hết -> DOM lớn, treo. Virtual scroll chỉ render dòng nhìn thấy + đệm, khi cuộn thay đổi nội dung của các ô DOM đã có (giống RecyclerView Android).
@@ -3967,7 +3967,7 @@ Khung cao bằng tổng dòng × chiều cao một dòng, phần hiển thị d�
 Bảng lịch sử giao dịch ngân hàng 2 triệu dòng. Ban đầu load hết vào client: trình duyệt treo 8 giây. Chuyển sang phân trang server-side 50 dòng/trang: mỗi yêu cầu 120 ms, render ngay. Thanh cuộn hiển thị trang 1 / 40.000. Nhân viên tìm giao dịch tháng trước nhanh hơn. Với virtual scroll cho trang báo cáo 5.000 dòng đã load: render từ 2 giây xuống 40 ms, cuộn 60 fps.
 
 ### Trả lời mẫu khi phỏng vấn
-Phân trang server-side chỉ yêu cầu trang hiện tại (ví dụ 20 dòng), server trả dữ liệu kèm tổng số (Spring Data Page, ở PostgreSQL là LIMIT/OFFSET), trình duyệt render ít phần tử. Virtual scroll chỉ render dòng nhìn thấy, khi cuộn thay đổi nội dung, dùng cho dữ liệu đã load hết ở client. Dùng phân trang server-side khi dữ liệu lớn ở DB cần tìm theo trang; dùng virtual scroll khi cuộn liên tục với dữ liệu nhỏ trung đã load hết; có thể kết hợp. Với 2 triệu dòng, phân trang server 50 dòng/trang giảm render từ 8 giây xuống 120 ms. Nếu người dùng cần cuộn liên tục 5.000 dòng đã tải, virtual scroll cho 60 fps.
+Phân trang server-side chỉ yêu cầu trang hiện tại, ví dụ 20 dòng; server đọc DB với LIMIT/OFFSET, trả content và tổng số dòng, trình duyệt chỉ render 20 phần tử nên nhẹ và không phụ thuộc toàn bộ dữ liệu. Virtual scroll chỉ render dòng nhìn thấy plus buffer, khi cuộn thay đổi nội dung của các DOM đã có, nên tốt khi dữ liệu đã nằm trong client và muốn cuộn liền mạch. Tôi chọn phân trang server khi dữ liệu lớn ở DB, cần sort/filter/aggregate, hoặc cần tổng trang để người dùng nhảy; chọn virtual scroll khi đã load hết dữ liệu client và cần cuộn liên tục. Có thể kết hợp: phân trang server lấy từng trang, virtual scroll render trang đó nếu trang nhiều dòng, nhưng thường chỉ cần một trong hai. Với 2 triệu dòng giao dịch, phân trang 50 dòng/trang giảm render từ 8 giây xuống 120 ms; với trang báo cáo 5.000 dòng đã tải, virtual scroll giảm từ 2 giây xuống 40 ms và cuộn 60 fps. Lỗi hay gặp là ORDER BY không có cột duy nhất khiến thứ tự trôi giữa các trang, OFFSET lớn chậm, và virtual scroll với dòng cao thay đổi dễ sai vị trí.
 
 > Senior tip: Ở PostgreSQL, OFFSET lớn (trang 10.000+) chậm vì database quét qua tất cả dòng trước. Nếu người dùng cuộn sâu, dùng "seek method" (WHERE id > cuốiTrangTrước ORDER BY id LIMIT 20) hoặc chỉ cho vào trang gần đầu.
 `,
@@ -3976,7 +3976,7 @@ Phân trang server-side chỉ yêu cầu trang hiện tại (ví dụ 20 dòng),
 },
 { id: 'frontend-049', topic: 'frontend', level: 'lead',
   q: 'Form phức tạp validate đồng bộ cả client và server: client kiểm tra định dạng/bắt buộc, server dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Pattern) trả HTTP 400 kèm map lỗi từng trường (field -> message). Bạn thiết kế luồng map lỗi thế nào để người dùng thấy đúng ô bị sai, và xử lý race condition khi người dùng sửa form trong khi chờ phản hồi?',
-  a: `**Tóm tắt:** Validation 2 phía: client-side kiểm tra trước khi gửi (định dạng, bắt buộc, cross-field như mật khẩu nhập lại), phản hồi ngay, UX tốt; server-side Jakarta Bean Validation (@Valid + BindingResult) là định đoạt cuối cùng, an toàn vì client có thể bị bỏ qua. Server trả HTTP 400 kèm map map lỗi từng trường, client đổ vào {{errors[fieldName]}} hiển thị dưới ô tương ứng. Chống race condition: mỗi lần submit tăng {{seq}}, response chỉ áp dụng nếu {{seq}} còn khớp; AbortController hủy request cũ khi người dùng sửa form. Không bao giờ xoá form khi lỗi server.
+  a: `**Tóm tắt:** Validation 2 phía: client-side kiểm tra trước khi gửi (định dạng, bắt buộc, cross-field như mật khẩu nhập lại), phản hồi ngay, UX tốt; server-side Jakarta Bean Validation (@Valid + BindingResult) là định đoạt cuối cùng, an toàn vì client có thể bị bỏ qua. Server trả HTTP 400 kèm map lỗi từng trường, client đổ vào {{errors[fieldName]}} hiển thị dưới ô tương ứng. Chống race condition: mỗi lần submit tăng {{seq}}, response chỉ áp dụng nếu {{seq}} còn khớp; AbortController hủy request cũ khi người dùng sửa form. Không bao giờ xoá form khi lỗi server.
 
 ### Các bước triển khai
 1. Xác định form (ví dụ đăng ký: họ tên, email, mật khẩu, nhập lại mật khẩu).
@@ -3984,7 +3984,7 @@ Phân trang server-side chỉ yêu cầu trang hiện tại (ví dụ 20 dòng),
 3. Validate chéo (cross-field): so sánh {{password}} và {{confirmPassword}}, gán lỗi cho {{confirmPassword}}.
 4. Kiểm tra trùng email bất đồng bộ: debounce 400 ms, AbortController hủy request cũ, đánh dấu phiên.
 5. Gửi bằng axios POST nếu {{kiemTra()}} trả true.
-6. Server: DTO có {{@Valid}}, controller có {{BindingResult}}, nếu sai trả 400 body là map lỗi từng trường, ví dụ { fieldName: message }.
+6. Server: controller có {{@Valid}} trên tham số DTO, và {{BindingResult}} để nhận lỗi; nếu sai trả 400 body là map lỗi từng trường, ví dụ { fieldName: message }.
 7. Client nhận lỗi, map theo {{fieldName}} (camelCase khớp property DTO), hiển thị, focus ô đầu tiên.
 8. Race condition: biến {{seq}} tăng mỗi submit, chỉ áp dụng response khi {{seq}} khớp; AbortController hủy request đang bay khi form thay đổi.
 
@@ -4111,7 +4111,7 @@ public class RegisterController {
 Form tạo đơn hàng 25 trường, 500 đơn/ngày. Chỉ validation client, 3% đơn bị thiếu số điện thoại do công cụ tự động gọi API. Sau thêm {{@Valid}} server và trả lời từng trường, tỉ lệ đơn thiếu thông tin giảm xuống dưới 0.2%, team giảm 10 giờ làm thủ tục mỗi tháng. Thêm {{seq}} + AbortController: người dùng sửa email giữa lúc gửi, response cũ bị bỏ qua, không còn hiện lỗi "Email đã tồn tại" cho email mới.
 
 ### Trả lời mẫu khi phỏng vấn
-Validation 2 phía nghĩa là kiểm tra ở client và ở server. Client dùng hàm JavaScript kiểm tra từng trường (họ tên, email, mật khẩu, nhập lại mật khẩu) ngay khi người dùng rời ô, hiển thị lỗi dưới ô nhập và ẩn nút Submit nếu chưa hợp lệ, nhưng client có thể bỏ qua nên không bao giờ tin cậy. Server Spring Boot dùng {{@Valid}} Jakarta Bean Validation ({{@NotBlank}}, {{@Email}}, {{@Pattern}}, {{@AssertTrue}} cho cross-field) với {{BindingResult}}, nếu sai trả HTTP 400 kèm map lỗi map lỗi từng trường. Client map lỗi theo {{fieldName}} (camelCase khớp DTO) hiển thị dưới ô tương ứng, focus ô đầu tiên. Chống race condition: mỗi submit tăng {{seq}}, chỉ áp dụng response khi {{seq}} khớp; AbortController hủy request cũ khi form thay đổi. Client cho trải nghiệm người dùng nhanh, server duy trì chính xác và an toàn.
+Validation 2 phía nghĩa là kiểm tra ở client và ở server, nhưng client chỉ là UX. Client kiểm tra bắt buộc, định dạng email, độ dài mật khẩu, và validate chéo mật khẩu với nhập lại; tôi chạy khi blur hoặc submit, hiển thị lỗi dưới ô và ẩn nút gửi khi chưa hợp lệ. Với trùng email, tôi debounce 400ms và hủy request cũ bằng AbortController để response cũ không ghi đè lỗi mới. Server Spring Boot 3.x dùng Jakarta Bean Validation: @Valid trên tham số DTO, các ràng buộc @NotBlank, @Email, @Size, @Pattern và @AssertTrue cho rule chéo; nếu sai, controller trả 400 với map field->message. Client map theo tên property camelCase, hiển thị dưới ô tương ứng, focus ô đầu tiên và không xoá form. Chống race condition, mỗi submit tăng seq và gửi idempotency key; seq để bỏ qua response cũ, idempotency key để server không tạo trùng khi client retry. Nếu response về mà seq không khớp, tôi bỏ qua; nếu 400 thì merge lỗi vào state. Với 500 đơn/ngày, thêm @Valid server giảm đơn thiếu thông tin từ 3% xuống dưới 0.2%.
 
 > Senior tip: Validation client chỉ cho trải nghiệm người dùng, không bao giờ tin cậy. Luôn validation server trước khi ghi CSDL. Form lớn chia thành nhiều bước (multi-step form) và lưu tạm dữ liệu không nhạy cảm vào sessionStorage để không mất dữ liệu khi tải lại trang. Email, mật khẩu, CMND không được lưu nháp vào localStorage/sessionStorage.
 `,
