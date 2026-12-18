@@ -1,6 +1,6 @@
 # T4030 — #/sim: mô phỏng bắt tay TCP và TIME_WAIT
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4027
 Owns: `js/views/sim.js`, `css/views/sim.css`, `scripts/test-sim.js`
@@ -17,3 +17,6 @@ Thêm 1 entry vào registry `SIMS` trong `js/views/sim.js` (khung do T4027 dựn
 - Chạy `node --check js/views/sim.js`, `node scripts/test-sim.js`, `node scripts/validate.js`, `node scripts/check-owned.js tasks/T4030-sim-tcp.md`.
 
 ## Notes
+
+Đã triển khai mô phỏng `tcp` (#/sim/tcp): entry trong registry `SIMS` (js/views/sim.js:513) + hàm mount `mountTcp`, dùng chung thanh Play/Step/Reset + tốc độ + phím tắt (Space/→/R) và cleanup. Chế độ "một kết nối đầy đủ": vẽ sơ đồ sequence client↔server (SYN/SYN-ACK/ACK có seq/ack, truyền dữ liệu, đóng 4 bước FIN/ACK), bảng máy trạng thái hai bên (LISTEN, SYN_SENT, ESTABLISHED, FIN_WAIT_1/2, CLOSE_WAIT, LAST_ACK, TIME_WAIT 2×MSL). Chế độ "nhiều kết nối ngắn (không pool)": đếm TIME_WAIT tăng theo thời gian, mô phỏng cạn port ephemeral (32768–60999) so sánh với keep-alive/pool (TIME_WAIT = 0). Liên hệ phỏng vấn: CLOSE_WAIT dồn (quên close()), HikariCP/HTTP client pool, SO_REUSEADDR, tcp_tw_reuse, RFC 793/6056. Logic thuần trong SimCore (js/core/simcore.js): tcpNextState, tcpFlagsToString, runTcpConnection, simulateShortConnections, simulatePooledConnections với đáp án biết trước (sách giáo khoa). Kiểm tra: node --check sim.js OK; node scripts/test-sim.js 446/446 OK (bao gồm các test TCP); node scripts/check-owned.js OK. node scripts/validate.js có lỗi tiền tồn tại trong file không sở hữu (labs-thread-test.js chưa khai báo, related-index/search-index cũ) — không liên quan đến file sở hữu của task này, không sửa theo luật sở hữu file.
+Reviewed-by: verify-only (code/UI task)
