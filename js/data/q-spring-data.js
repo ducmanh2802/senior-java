@@ -7785,8 +7785,6 @@ Với đối soát theo ngày, dữ liệu trong khoảng {{[from, to)}} đã "�
 ### Bước 5: đọc từ replica
 Chuyển export sang hot standby để primary không bị tranh I/O. Bẫy: query dài trên standby có thể bị huỷ với lỗi {{canceling statement due to conflict with recovery}} khi primary VACUUM dọn những dòng mà query còn cần. Các lựa chọn: lô ngắn (keyset lại thắng), tăng {{max_standby_streaming_delay}} (replica trễ hơn), hoặc {{hot_standby_feedback = on}} (an toàn cho query nhưng gây bloat trên primary).
 
-Với đối sát theo ngày, dữ liệu trong khoảng {{[from, to)}} đã "đóng" nên keyset theo lô vừa nhất quán vừa resume được; đó là lựa chọn mặc định của tôi.
-
 ### Ví dụ đời thực
   Một công ty tài chính cần export 5 triệu dòng giao dịch mỗi đêm cho bộ phận đối chiếu, file CSV được upload lên S3. Phiên bản hiện tại dùng {{SELECT ... FROM txn ORDER BY id LIMIT 1000 OFFSET n}} trong một script Java—in mỗi trang, OFFSET tăng 1.000, và script chạy mất 4 giờ. Đêm thứ 7, script bị kill giữa chừng do timeout của cron; phải chạy lại từ đầu, và đến sáng mới xong. Điều tra: log PostgreSQL thấy mỗi trang cuối phải đọc hàng triệu dòng rồi bỏ đi—trang 5.000 đọc 5.000.000 dòng để bỏ 4.999.900. Tổng số dòng đọc ước tính 12,5 tỷ cho 5 triệu dòng hữu ích. Sửa: thay bằng keyset pagination—{{SELECT id, created_at, amount FROM txn WHERE (created_at, id) > (:lastCreatedAt, :lastId) ORDER BY created_at, id LIMIT 5000}} với index {{(created_at, id)}}. Mỗi trang là một lần nhảy index, chi phí gần như hằng số. Thêm checkpoint: mỗi lô xong, lưu {{(lastCreatedAt, lastId)}} và số part file vào DB; crash thì đọc checkpoint và chạy tiếp, ghi overwrite part file cùng số (phía nhận khử trùng theo id). Kết quả: export từ 4 giờ xuống 18 phút, và lần sau crash thì chỉ mất 2 phút để resume. Một bonus: vì mỗi lô là transaction ngắn, VACUUM có thể dọn dead tuple bình thường, không còn bị ảnh hưởng như streaming cursor.
 
@@ -9594,7 +9592,7 @@ InnoDB khoá hàng trên các bản ghi đã đọc/sửa, giữ tới khi commi
 - Khoá chèn mục đích (insert intention lock): loại khoá đặc biệt khi chèn, không xung đột với nhau trong cùng khoảng, nhưng khi kiểm tra trùng khóa duy nhất mỗi giao dịch phải lấy khoá trên bản ghi đang được chèn của bên kia.
 
 Deadlock ví dụ (ba yêu cầu cùng đặt mã đơn 'ORD-100', ví dụ có trong tài liệu MySQL):
-~~~
+~~~text
 T1: INSERT ... VALUES ('ORD-100')   -- chèn được, giữ X lock trên bản ghi mới (chưa commit)
 T2: INSERT ... VALUES ('ORD-100')   -- phát hiện trùng khóa -> xin S lock trên bản ghi đó, CHỜ T1
 T3: INSERT ... VALUES ('ORD-100')   -- tương tự, xin S lock, CHỜ T1
@@ -9972,7 +9970,13 @@ DB của một sàn thương mại điện tử chạy CPU 85% giờ cao điểm
     'auto_explain với log_analyze bật có ảnh hưởng hiệu năng thế nào?',
     'Performance Insights trên RDS cho bạn thêm thông tin gì?'
   ],
-  tags: ['core', 'performance', 'pg_stat_statements', 'auto_explain', 'observability', 'PostgreSQL']
+  tags: ['core', 'performance', 'pg_stat_statements', 'auto_explain', 'observability', 'PostgreSQL'],
+  refs: [
+    { type: 'doc', title: 'PostgreSQL: pg_stat_statements', url: 'https://www.postgresql.org/docs/current/pgstatstatements.html' },
+    { type: 'doc', title: 'PostgreSQL: auto_explain', url: 'https://www.postgresql.org/docs/current/auto-explain.html' },
+    { type: 'doc', title: 'AWS: RDS Performance Insights', url: 'https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.html' },
+    { type: 'article', title: 'pgMustard: Understanding pg_stat_statements', url: 'https://www.pgmustard.com/blog/pg-stat-statements' }
+  ]
 },
 {
   id: 'db-049',
