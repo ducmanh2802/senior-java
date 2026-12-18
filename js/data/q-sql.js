@@ -13132,5 +13132,147 @@ API tìm đơn hàng trên bảng 5 triệu dòng chạy 3,8 giây, timeout ở 
     'Tại sao ép kiểu ngầm xảy ra ở phía cột chứ không phải tham số?'
   ],
   tags: ['index', 'B-tree', 'SARGable', 'LIKE', 'function on column', 'implicit cast', 'expression index', 'Seq Scan', 'core']
+},
+{
+  id: 'sql-151',
+  topic: 'sql',
+  level: 'lead',
+  q: 'CTE (WITH) trong PostgreSQL tính trước hay tính theo nhu cầu? Tại sao CTE cũ (PG ≤ 11) thường làm chậm query, và NOT MATERIALIZED / MATERIALIZED (PG 12+) dùng khi nào? So sánh CTE vs subquery.',
+  a: `**Tóm tắt:** CTE (WITH) là bảng tạm thời trong phạm vi một câu SELECT. PostgreSQL ≤ 11 luôn materialize CTE (tính toàn bộ rồi lưu vào bộ nhớ tạm) nên đóng vai trò "tường ngăn tối ưu hóa": planner không thể đẩy điều kiện WHERE vào bên trong CTE. PG 12+ thêm NOT MATERIALIZED (inline như subquery) và MATERIALIZED (giữ nguyên hành vi cũ). Dùng NOT MATERIALIZED khi CTE chỉ dùng một lần; MATERIALIZED khi CTE dùng nhiều lần hoặc là đệ quy.
+### CTE và tường ngăn tối ưu hóa
+CTE viết bằng {{WITH ten_cte AS (câu con) SELECT ...}}. Trong PG ≤ 11, PostgreSQL tính CTE một lần, lưu kết quả vào công việc tạm, rồi truy vấn từ công việc đó. Vì planner coi CTE như một "tường", nó không đẩy mệnh đề WHERE của câu ngoài vào bên trong CTE — dù điều kiện chỉ cần một phần dữ liệu, CTE vẫn tính toàn bộ.
+Ví dụ:
+~~~sql
+WITH don_hang_moi AS (
+    SELECT * FROM orders WHERE created_at >= '2026-01-01'
+)
+SELECT * FROM don_hang_moi WHERE id = 123;
+~~~
+PostgreSQL vẫn quét toàn bộ bảng orders và tạo CTE trước, rồi mới lọc id = 123. Nếu dùng subquery, planner có thể đẩy id = 123 vào bên trong và dùng index.
+### NOT MATERIALIZED vs MATERIALIZED (PG 12+)
+- {{NOT MATERIALIZED}}: planner gộp CTE vào câu ngoài như subquery, có thể đẩy điều kiện và dùng index. Mặc định khi CTE chỉ được tham chiếu một lần.
+- {{MATERIALIZED}}: PostgreSQL tính CTE trước, lưu tạm, tham chiếu nhiều lần được. Mặc định khi CTE được tham chiếu nhiều lần hoặc là đệ quy.
+~~~sql
+-- PG 12+: gộp vào câu ngoài, dùng index được
+WITH don_hang_moi AS NOT MATERIALIZED (
+    SELECT * FROM orders WHERE created_at >= '2026-01-01'
+)
+SELECT * FROM don_hang_moi WHERE id = 123;
+
+-- Tính CTE trước, lưu tạm, tham chiếu nhiều lần
+WITH don_hang_moi AS MATERIALIZED (
+    SELECT * FROM orders WHERE created_at >= '2026-01-01'
+)
+SELECT * FROM don_hang_moi WHERE id = 123
+UNION ALL
+SELECT * FROM don_hang_moi WHERE id = 456;
+~~~
+### CTE vs subquery
+| Tiêu chí | CTE (NOT MATERIALIZED) | CTE (MATERIALIZED) | Subquery |
+|---|---|---|---|
+| Dùng lại nhiều lần | Không | Có | Không |
+| Đẩy WHERE vào | Có | Không | Có |
+| Đọc nhiều lần | Không | Có | Không |
+| Cú pháp sạch | Có | Có | Trung bình |
+### Lỗi hay gặp
+1. **Dùng CTE để "đặt tên" subquery trong PG ≤ 11**: CTE materialize toàn bộ dữ liệu, chậm hơn subquery khi chỉ dùng một lần.
+2. **Quên NOT MATERIALIZED**: CTE dùng một lần nhưng vẫn materialize, planner không đẩy WHERE vào ⇒ quét nhiều dữ liệu hơn cần thiết.
+3. **CTE đệ quy mà không có điều kiện dừng**: chạy mãi hoặc hết bộ nhớ.
+### Trả lời mẫu khi phỏng vấn
+"CTE (WITH) là bảng tạm thời trong phạm vi một câu lệnh. Trong PostgreSQL 11 và cũ hơn, CTE luôn được materialize — PostgreSQL tính toàn bộ CTE, lưu vào bộ đệm tạm, rồi truy vấn từ đó. Điều này tạo thành 'tường ngăn tối ưu hóa': planner không thể đẩy điều kiện WHERE của câu ngoài vào bên trong CTE, nên dù lọc chặt, CTE vẫn tính hết. PostgreSQL 12+ cải thiện bằng NOT MATERIALIZED (gộp CTE vào câu ngoài như subquery, cho phép đẩy điều kiện và dùng index) và MATERIALIZED (giữ nguyên hành vi cũ, dùng khi CTE tham chiếu nhiều lần hoặc là đệ quy). Tôi dùng NOT MATERIALIZED khi CTE chỉ tham chiếu một lần, MATERIALIZED khi dùng nhiều lần để tránh tính lại. Trên production tôi từng sửa báo cáo chạy 12 giây xuống 800 ms bằng cách đổi CTE thành NOT MATERIALIZED, vì CTE cũ materialize toàn bộ 1,2 triệu dòng trước khi join. Luôn kiểm tra bằng EXPLAIN xem CTE có bị materialize không — tên CTE xuất hiện dưới node CTE Scan có nghĩa là đã materialize."
+### Ví dụ đời thực
+Báo cáo doanh thu theo tháng trên bảng orders 8 triệu dòng. Ban đầu viết CTE lọc tháng rồi join với bảng khách hàng, CTE materialize toàn bộ 1,2 triệu dòng của tháng trước khi join → chạy 9,4 giây. Đổi sang NOT MATERIALIZED, planner đẩy điều kiện tháng vào cả hai bên và dùng index → chạy 700 ms. CPU mỗi lần chạy giảm 92%.
+> Senior tip: CTE là công cụ làm code sạch, không phải công cụ nhanh. Trong PostgreSQL ≤ 11 hãy mặc định nghi ngờ CTE khi chỉ dùng một lần; PG 12+ dùng NOT MATERIALIZED cho CTE một lần, MATERIALIZED khi CTE dùng nhiều lần. Luôn đọc EXPLAIN để nhìn thấy CTE có được materialize hay không.`,
+  follow: [
+    'CTE đệ quy (WITH RECURSIVE) dùng để làm gì, và điều kiện dừng như thế nào?',
+    'Vì sao MATERIALIZED có ích khi CTE được tham chiếu nhiều lần?',
+    'Subquery và NOT MATERIALIZED CTE có sự khác biệt nào mà planner quan tâm?'
+  ],
+  tags: ['CTE', 'WITH', 'MATERIALIZED', 'NOT MATERIALIZED', 'subquery', 'optimization fence', 'PostgreSQL', 'plan']
+},
+{
+  id: 'sql-152',
+  topic: 'sql',
+  level: 'senior',
+  q: 'PostgreSQL lựa chọn nested loop, hash join, merge join ra sao? Mỗi loại thắng khi nào, và work_mem ảnh hưởng thế nào đến kế hoạch join? Hãy có ví dụ so sánh.',
+  a: `**Tóm tắt:** PostgreSQL có ba loại join: nested loop (duyệt từng cặp), hash join (đặt bảng nhỏ vào bảng băm, quét bảng lớn), merge join (sắp xếp cả hai rồi trộn). Planner chọn dựa trên kích thước bảng, có index hay không, và work_mem. Nested loop phù hợp bảng nhỏ hoặc có index; hash join thắng bảng lớn không có index; merge join thắng khi cả hai đã sắp xếp. work_mem quá nhỏ khiến hash join tràn ra đĩa (chậm gấp nhiều lần).
+### Ba loại join
+1. **Nested Loop Join**: với mỗi dòng của bảng ngoài, quét bảng trong (hoặc dùng index). Chi phí O(N×M) nếu không có index, O(N log M) nếu có index trên cột join.
+2. **Hash Join**: đọc bảng nhỏ vào bảng băm trong bộ nhớ, sau đó quét bảng lớn và tra bảng băm. Chi phí O(N+M), cần work_mem đủ chứa bảng băm.
+3. **Merge Join**: sắp xếp cả hai bảng theo cột join, rồi trộn hai dòng đã sắp xếp. Chi phí O(N log N + M log M) cho sort, sau đó O(N+M) cho trộn. Phù hợp khi cả hai đã sắp xếp (có index phù hợp).
+~~~sql
+-- PostgreSQL tự chọn, ta có thể xem bằng EXPLAIN
+EXPLAIN SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id;
+~~~
+### Khi nào loại nào thắng
+| Loại join | Bảng nhỏ/có index | Bảng lớn không index | Cả hai đã sắp xếp | work_mem lớn |
+|---|---|---|---|---|
+| Nested loop | Tốt | Tệ | Trung bình | Không cần nhiều |
+| Hash join | Trung bình | Tốt | Không cần | Cần đủ cho bảng băm |
+| Merge join | Trung bình | Trung bình | Tốt | Cần cho sort nếu chưa có index |
+### work_mem và hash join tràn đĩa
+work_mem xác định bộ nhớ cho mỗi phép sort/hash. Nếu bảng băm lớn hơn work_mem, PostgreSQL spill ra đĩa (temporary file) ⇒ chậm gấp 10-100 lần. Xem trong EXPLAIN: "Disk: XXXkB" nghĩa là đã tràn.
+### Lỗi hay gặp
+1. **Tắt enable_nestloop hoặc enable_hashjoin để buộc planner**: chỉ dùng để test, không để production (ảnh hưởng toàn bộ truy vấn khác).
+2. **work_mem quá thấp trên bảng lớn**: hash join spill ra đĩa, query ch đột ngột.
+3. **Thiếu index trên cột join**: nested loop phải quét toàn bộ bảng trong cho mỗi dòng ngoài.
+### Trả lời mẫu khi phỏng vấn
+"PostgreSQL có ba loại join: nested loop, hash join, merge join. Nested loop lấy từng dòng bảng ngoài, tra bảng trong — tốt khi bảng nhỏ hoặc có index trên cột join. Hash join đọc bảng nhỏ vào bảng băm trong bộ nhớ, quét bảng lớn — thắng khi bảng lớn không có index, nhưng cần work_mem đủ lớn, nếu không spill ra đĩa và chậm gấp nhiều lần. Merge join yêu cầu cả hai bảng đã sắp xếp theo cột join, sau đó trộn hai dòng — phù hợp khi đã có index sắp xếp. Planner chọn dựa trên kích thước bảng, index, và work_mem. Trên production tôi từng gặp báo cáo chậm do work_mem quá thấp khiến hash join spill ra đĩa; sau khi tăng work_mem cho session đó, query từ 8 giây xuống 600 ms. Luôn dùng EXPLAIN (ANALYZE, BUFFERS) để xem planner chọn loại join nào và có spill ra đĩa không."
+### Ví dụ đời thực
+Báo cáo đơn hàng 50 triệu dòng join với khách hàng 2 triệu dòng. Planner chọn nested loop vì thiếu index trên customer_id trong bảng đơn hàng → mỗi đơn hàng quét bảng khách hàng → 15 giây. Thêm index (customer_id) trên bảng đơn hàng, planner chuyển sang hash join hoặc nested loop với index → 400 ms. Nếu cả hai bảng đã sắp xếp theo customer_id, merge join có thể thắng.
+> Senior tip: đừng tắt enable_nestloop hoặc enable_hashjoin trong production để "buộc" planner — đó là đánh bạc với toàn bộ hệ thống. Thay vào đó, hãy tạo index phù hợp, cung cấp thống kê chính xác (ANALYZE), và điều chỉnh work_mem cho session cần thiết. Planner thường biết chọn đúng nếu dữ liệu và thống kê đúng.`,
+  follow: [
+    'Hash join cần work_mem bao nhiêu, và dấu hiệu spill ra đĩa trong EXPLAIN là gì?',
+    'Merge join yêu cầu gì, và khi nào nó tốt hơn hash join?',
+    'Vì sao không nên tắt enable_nestloop trong production?'
+  ],
+  tags: ['join', 'nested loop', 'hash join', 'merge join', 'work_mem', 'query planner', 'EXPLAIN', 'PostgreSQL']
+},
+{
+  id: 'sql-153',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Prepared statement (câu đã chuẩn bị) trong PostgreSQL/JDBC chạy thế nào? Generic plan vs custom plan, prepareThreshold, và khi nào prepared statement chậm hơn gửi câu SQL trực tiếp?',
+  a: `**Tóm tắt:** Prepared statement của PostgreSQL/JDBC phân tích và lập kế hoạch một lần, sau đó thực hiện nhiều lần với tham số khác nhau. PostgreSQL dùng generic plan (kế hoạch chung cho mọi tham số) sau 5 lần thực thi (prepareThreshold), còn trước đó dùng custom plan (kế hoạch cho tham số cụ thể). Generic plan ổn định nhưng có thể kém hiệu quả nếu dữ liệu skew; custom plan chính xác hơn nhưng tính kế hoạch tốn CPU.
+### Cách hoạt động
+1. **Parse**: PostgreSQL phân tích câu SQL, kiểm tra quyền, tạo cây kế hoạch.
+2. **Bind**: gán tham số vào vị trí ($1, $2...).
+3. **Execute**: chạy kế hoạch với tham số đã gán.
+JDBC (HikariCP, Spring JdbcTemplate) dùng prepared statement qua {{PreparedStatement}}. PostgreSQL mặc định chuẩn bị trên server (server-side prepare) khi JDBC thiết lập.
+~~~sql
+-- Cú pháp PostgreSQL
+PREPARE get_order (int) AS
+SELECT * FROM orders WHERE id = $1;
+EXECUTE get_order(123);
+EXECUTE get_order(456);
+~~~
+### Generic plan vs custom plan
+- **Custom plan** (lần 1-5): PostgreSQL sinh kế hoạch riêng cho từng giá trị tham số, dùng lại khi tham số thay đổi. Chi phí tính kế hoạch mỗi lần.
+- **Generic plan** (từ lần 6, prepareThreshold = 5): PostgreSQL sinh một kế hoạch chung cho mọi giá trị tham số, dùng lại nhiều lần. Tiết kiệm CPU tính kế hoạch nhưng có thể kém nếu dữ liệu skew (một giá trị phổ biến, giá trị khác hiếm).
+~~~sql
+-- Xem kế hoạch cho tham số cụ thể (custom)
+EXPLAIN EXECUTE get_order(123);
+-- Xem kế hoạch chung (generic)
+EXPLAIN EXECUTE get_order(NULL);
+~~~
+### Khi prepared statement chậm hơn
+1. **Dữ liệu skew**: generic plan chọn index scan vì tham số mẫu hiếm, nhưng tham số thực phổ biến ⇒ Seq Scan tốt hơn. Giải pháp: dùng {{SET plan_cache_mode = force_custom_plan}} hoặc gửi câu SQL trực tiếp.
+2. **Truy vấn chỉ chạy 1-2 lần**: chi phí chuẩn bị không đáng giá.
+3. **Thay đổi schema**: prepared statement bị invalidate khi bảng thay đổi cấu trúc.
+### Lỗi hay gặp
+1. **Giới hạn prepareThreshold**: mặc định 5 lần, nếu truy vấn chạy 3 lần thì vẫn custom plan, chạy 6 lần trở lên thì generic plan — hành vi thay đổi đột ngột.
+2. **LIKE với tham số**: generic plan không biết giá trị LIKE '%x%' hay 'x%' ⇒ kế hoạch có thể sai.
+3. **JDBC batch với prepared statement**: mỗi execute gửi tham số, nhưng nếu SQL khác nhau thì phải chuẩn bị lại.
+### Trả lời mẫu khi phỏng vấn
+"Prepared statement là câu SQL được phân tích và lập kế hoạch một lần, rồi thực hiện nhiều lần với tham số khác nhau. PostgreSQL dùng custom plan cho 5 lần thực thi đầu (prepareThreshold), rồi chuyển sang generic plan — một kế hoạch chung cho mọi tham số — để tiết kiệm CPU. Generic plan ổn định nhưng có thể kém khi dữ liệu skew, ví dụ một giá trị phổ biến nên Seq Scan tốt hơn nhưng generic plan chọn index scan do tham số mẫu hiếm. Khi đó tôi dùng SET plan_cache_mode = force_custom_plan hoặc gửi câu SQL trực tiếp. Trên production tôi từng gặp API tìm khách hàng chậm do generic plan chọn index scan cho mã thuế hiếm, nhưng mã thuế phổ biến lại phải quét toàn bộ bảng; chuyển sang custom plan hoặc câu SQL trực tiếp giải quyết. Luôn dùng EXPLAIN EXECUTE để so sánh custom và generic plan."
+### Ví dụ đời thực
+API tìm đơn hàng theo mã thuế trên bảng 30 triệu dòng. Chuẩn bị câu truy vấn với tham số mã thuế, PostgreSQL sau 5 lần thực thi chuyển sang generic plan. Mã thuế 'ABC' hiếm ⇒ index scan nhanh, nhưng mã thuế 'XYZ' phổ biến 200.000 đơn ⇒ generic plan vẫn dùng index scan, mỗi lần đọc 200.000 entry index ⇒ p95 3 giây. Chuyển sang force_custom_plan: mã hiếm dùng index scan (5 ms), mã phổ biến dùng Seq Scan (800 ms) ⇒ tổng thể p95 giảm từ 3 giây xuống 900 ms.
+> Senior tip: prepared statement giúp giảm chi phí parse và bảo vệ khỏi SQL injection, nhưng generic plan có thể "bị nạn" khi dữ liệu skew. Nếu một tham số phổ biến khiến kế hoạch chung kém, hãy dùng force_custom_plan hoặc bỏ prepared statement cho câu đó. Luôn đo EXPLAIN EXECUTE với cả tham số hiếm và phổ biến.`,
+  follow: [
+    'prepareThreshold là gì, và giá trị mặc định là bao nhiêu?',
+    'force_custom_plan vs force_generic_plan dùng khi nào?',
+    'Prepared statement có giúp phòng SQL injection không, và giới hạn là gì?'
+  ],
+  tags: ['prepared statement', 'plan cache', 'generic plan', 'custom plan', 'prepareThreshold', 'JDBC', 'PostgreSQL', 'SQL injection']
 }
 );
