@@ -27183,5 +27183,182 @@ Hệ thống 8 pod Spring Boot, bật 2LC cho bảng product price trên Caffein
     'Trong hệ thống nhiều instance, 2LC local gây stale data, bạn xử lý thế nào?'
   ],
   tags: ['second-level cache', '2LC', 'query cache', 'entity cache', 'CacheConcurrencyStrategy', 'Spring Cache', 'invalidation', 'Hibernate 6']
+},
+{
+  id: 'spring-165',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Nâng Spring Boot 2.7 (Jakarta EE 8) lên Spring Boot 3.x (Jakarta EE 10): Servlet 5 → 6, Jakarta Persistence 2 → 3, Jakarta Validation 1.1 → 3.0 thay đổi gì, và code cũ thường hỏng ở đâu?',
+  a: `**Tóm tắt:** Spring Boot 3.x chạy trên Jakarta EE 10 thay vì Jakarta EE 8 như Spring Boot 2.7. Ba chuẩn chính thay đổi: Servlet 6.0 (từ 5.0), Jakarta Persistence 3.1 (từ 2.2) và Jakarta Validation 3.0 (từ 1.1). Package đổi từ javax.* sang jakarta.*, cùng với đó là API mới, method bị xóa và hành vi khác tại runtime. Code cũ thường hỏng ở ba nơi: import javax.* không còn tồn tại, validation constraint đổi gói, và servlet filter override method bị xóa trong EE 9/10.
+
+### Những thay đổi Jakarta EE 10 so với EE 8
+| Chuẩn | Phiên bản EE 8 (Boot 2.7) | Phiên bản EE 10 (Boot 3.x) | Thay đổi đáng chú ý |
+|---|---|---|---|
+| Jakarta Servlet | 5.0 | 6.0 | Package javax.servlet → jakarta.servlet, xóa method deprecated lâu năm, thêm method mới trên HttpServletRequest/HttpServletResponse |
+| Jakarta Persistence (JPA) | 2.2 | 3.1 | Package javax.persistence → jakarta.persistence, Criteria API cập nhật, hỗ trợ Java time (Instant, LocalDateTime) tốt hơn |
+| Jakarta Validation | 1.1 / 2.0 | 3.0 | Package javax.validation → jakarta.validation, thêm constraint mới (@Email, @NotBlank, @Positive...), hành vi validate nhất quán hơn |
+
+### Tại sao code cũ có thể hỏng
+1. **Package javax.* → jakarta.***: Tất cả import javax.servlet, javax.persistence, javax.validation... phải đổi sang jakarta.*. Code dùng reflection hoặc tên class chuỗi (ví dụ "javax.persistence.EntityManager") sẽ bị lỗi runtime.
+2. **Jakarta Validation 3.0**: Constraint built-in giờ nằm trong jakarta.validation.constraints. Constraint tùy chỉnh implements ConstraintValidator phải đổi import. Annotation @Valid trên parameter controller vẫn hoạt động nhưng message bundle key có thể thay đổi.
+3. **Servlet 6.0**: Filter và servlet method deprecated trong EE 8 (như init(FilterConfig), destroy()) bị xóa. Filter chain vẫn hoạt động nhưng override method bị xóa sẽ gây lỗi compile.
+4. **Hibernate 6** (đi kèm Boot 3.x): Thay đổi lớn so với Hibernate 5: câu query mặc định dùng sequence-based ID generation, second-level cache API thay đổi, một số dialect class bị xóa/đổi tên.
+
+### Quy trình migrate an toàn, từng bước
+**Bước 1: Nâng lên Boot 2.7 mới nhất và sửa hết warning.** Trước khi nhảy sang 3.x, đảm bảo app chạy xanh trên Boot 2.7.18+ và không còn cảnh báo deprecation từ EE 8.
+**Bước 2: Nâng JDK lên 17 nếu chưa.** Boot 3.x yêu cầu Java 17 tối thiểu.
+**Bước 3: Dùng OpenRewrite / Spring Boot Migrator.** Chạy recipe org.openrewrite.java.spring.boot3 để tự động đổi package javax.* → jakarta.* và sửa một số pattern phổ biến.
+**Bước 4: Sửa thủ công các chỗ OpenRewrite không xử lý được.** Kiểm tra: native query dùng hàm DB riêng, reflection tên class javax.*, constraint validator tùy chỉnh, servlet filter override method cũ.
+**Bước 5: Test JPA entity và native query.** Chạy integration test trên database thật (PostgreSQL), kiểm tra entity lifecycle, ID generation, câu query phức tạp.
+**Bước 6: Test servlet filter.** Nếu có filter tùy chỉnh, kiểm tra không còn override method bị xóa (init, destroy).
+
+### Code kiểm tra constraint Validation
+~~~java
+import jakarta.validation.Validator;
+import jakarta.validation.ConstraintViolation;
+import java.util.Set;
+
+public class ValidationChecker {
+    private final Validator validator;
+
+    public <T> Set<ConstraintViolation<T>> validate(T target) {
+        return validator.validate(target); // kiểm tra mọi constraint trên target
+    }
+}
+~~~
+
+### Trade-off
+| Biện pháp | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Nâng thẳng Boot 2.7 → 3.x | Nhanh, ít bước | Lỗi tích lũy khó chẩn đoán, EE 8 → EE 10 thay đổi nhiều cùng lúc |
+| Nâng trung gian qua Boot 2.7.latest → 3.x | Sửa lỗi từng giai đoạn, dễ rollback | Mất nhiều thời gian hơn |
+| Sửa hết warning EE 8 trước | Giảm rủi ro khi nhảy EE 10 | Phải chạy hai lần nâng cấp |
+
+### Pitfall production
+- Package jakarta.* thay thế javax.* hoàn toàn, code dùng reflection hoặc tên class chuỗi (ví dụ "javax.persistence.EntityManager") sẽ bị lỗi runtime silent.
+- Hibernate 6 thay đổi ID generation mặc định từ table/sequence sang pooled optimizer, entity dùng @GeneratedValue(strategy = GenerationType.AUTO) có thể sinh ID khác hẳn.
+- Servlet filter override method init(FilterConfig) / destroy() bị xóa trong EE 9 → lỗi compile sau khi nâng, không phát hiện được ở Boot 2.7.
+
+### Ví dụ đời thực
+Hệ thống ngân hàng 12 microservice chạy Boot 2.7 / EE 8 / Java 11. Nhóm nâng thẳng sang Boot 3.2 / EE 10 / Java 17. Kết quả: 3 service không khởi động vì javax.validation.ConstraintValidator import sai, 2 service bị sai dữ liệu vì Hibernate 6 thay đổi fetch strategy mặc định của @OneToMany. Điều tra: nhóm bỏ qua bước sửa warning EE 8, không chạy integration test trên PostgreSQL thật. Sửa: lui về Boot 2.7.18, sửa hết deprecation warning, chạy OpenRewrite recipe, đổi import Validation sang jakarta.validation, chạy test integration trên PostgreSQL thật, mới nâng Boot 3.2. Sau khi deploy: 0 incident, tất cả service khởi động bình thường, validation phản hồi đúng thông báo lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+Spring Boot 3.x chạy trên Jakarta EE 10 thay vì Jakarta EE 8 như Spring Boot 2.7. Ba chuẩn chính thay đổi: Servlet 6.0 (từ 5.0), Jakarta Persistence 3.1 (từ 2.2) và Jakarta Validation 3.0 (từ 1.1). Package đổi từ javax.* sang jakarta.*, cùng với đó là API mới, method bị xóa và hành vi khác tại runtime. Code cũ thường hỏng ở ba nơi: import javax.* không còn tồn tại, validation constraint đổi gói, và servlet filter override method bị xóa trong EE 9/10. Tôi migrate theo giai đoạn: đầu tiên nâng lên Boot 2.7.18 mới nhất và sửa hết warning deprecation, chạy OpenRewrite recipe tự động đổi package, rồi mới nhảy sang Boot 3.x. Xem log compile để tìm import javax.* còn sót, sửa constraint validator tùy chỉnh, chạy integration test trên database thật thay vì H2, và kiểm tra servlet filter có override method bị xóa không. Kinh nghiệm thực tế: không nên nâng thẳng từ Boot 2.x cũ sang 3.x mà không qua bước trung gian, vì EE 8 sang EE 10 thay đổi quá nhiều cùng lúc, lỗi rất khó chẩn đoán và rollback tốn thời gian. Luôn chạy integration test trên database thật sau khi nâng, Hibernate 6 và Jakarta Persistence 3.1 có thể thay đổi cách sinh SQL hoặc load entity, và unit test với H2 không phát hiện được sự khác biệt này.
+> Senior tip: hãy chạy integration test trên database thật sau khi nâng, không chỉ unit test. Hibernate 6 và Jakarta Persistence 3.1 có thể thay đổi cách load entity hoặc sinh SQL, và unit test với H2 không phát hiện được sự khác biệt này.
+`,
+  follow: [
+    'Vì sao không nên nâng thẳng từ Boot 2.x (Jakarta EE 8) lên Boot 3.x (Jakarta EE 10) mà không qua bước trung gian?',
+    'Jakarta Validation 3.0 thay đổi gói của constraint nào so với 1.1/2.0, và ảnh hưởng như thế nào tới code cũ?'
+  ],
+  tags: ['Spring Boot 3', 'Jakarta EE 10', 'Jakarta EE 8', 'migration', 'Servlet 6.0', 'Jakarta Persistence 3.1', 'Jakarta Validation 3.0', 'Hibernate 6'],
+},
+{
+  id: 'spring-166',
+  topic: 'spring',
+  level: 'senior',
+  q: 'HTTP service client (HttpServiceProxyFactory, @HttpExchange) trong Spring Framework 6.1/Boot 3.2: khai báo client qua interface, xử lý lỗi, retry và quan sát (observability) trong production như thế nào, và khi nào chọn client khai báo thay RestClient hay WebClient?',
+  a: `**Tóm tắt:** HTTP service client (từ Spring Framework 6.1, Boot 3.2) cho phép khai báo client REST qua interface Java, framework tự sinh proxy qua HttpServiceProxyFactory. Lỗi HTTP (4xx, 5xx) xử lý qua ResponseEntity (caller tự kiểm tra status) hoặc ném exception mặc định cho non-2xx. Retry kết hợp với RetryTemplate hoặc Spring Retry @Retryable trên method gọi client. Quan sát dùng Micrometer Observation (tự động từ Boot 3.2) ghi latency, status code, error tag theo client. Không có circuit breaker built-in; dùng Resilience4j nếu cần. Client khai báo hợp với API REST nhiều endpoint, RestClient/WebClient hợp với gọi đơn lẻ.
+
+### Cơ chế xử lý lỗi HTTP service client
+**1. Mapping lỗi qua ResponseEntity (caller tự kiểm tra).**
+~~~java
+@HttpExchange("/api/orders")
+public interface OrderClient {
+    @GetExchange(url = "/{id}")
+    ResponseEntity<OrderResponse> getOrder(@PathVariable String id);
+}
+~~~
+Caller kiểm tra getStatusCode() trước khi đọc body, tránh ném exception khi HTTP 404/403.
+
+**2. Mặc định: ném exception cho non-2xx.**
+Nếu return type không phải ResponseEntity, framework tự ném HttpClientErrorException (4xx) hoặc HttpServerErrorException (5xx). Có thể custom exception qua HttpServiceProxyFactory builder.
+
+**3. Retry cho lỗi tạm thời.**
+Kết hợp với RetryTemplate hoặc @Retryable (Spring Retry) trên method gọi client. Chỉ retry với IOException, ConnectTimeout, hoặc HTTP 5xx, không retry với 400/401/403/404 (lỗi client, thử lại không giúp). Cấu hình retry predicate để lọc status code.
+
+**4. Theo dõi với Micrometer Observation.**
+Mỗi client interface có observation convention riêng, tự động ghi latency, status code, error tag, HTTP method/uri. Dùng để tính SLO theo từng client. Cần spring-boot-starter-actuator và micrometer-registry-*.
+
+### Khi nào chọn cái nào
+| Lựa chọn | Hợp khi | Không hợp khi |
+|---|---|---|
+| HTTP service client (@HttpExchange + HttpServiceProxyFactory) | API REST nhiều endpoint, muốn interface Java rõ ràng, dễ test/mock | Gọi HTTP đơn lẻ, quá đơn giản không cần interface |
+| RestClient (Boot 3.1+) | Gọi HTTP đồng bộ đơn lẻ, nội bộ service, fluent API | API phức tạp, nhiều endpoint, cần giao diện contract rõ ràng |
+| WebClient | Gọi HTTP không đồng bộ (WebFlux), reactive stream | Code blocking, không cần reactive |
+
+### Ví dụ đời thực
+Hệ thống gọi 3 API đối tác: thanh toán (5 endpoint), địa chỉ (2 endpoint), thông báo (1 endpoint). Ban đầu dùng RestClient cho mỗi endpoint → 8 class RestClient, cấu hình lẻ tẻ, khó theo dõi lỗi. Sau khi chuyển sang HTTP service client: 3 interface, mỗi interface nhóm các endpoint liên quan, dùng HttpServiceProxyFactory builder chia chung baseUrl, requestFactory, observationConvention. Lỗi 5xx từ API thanh toán được retry 3 lần với RetryTemplate (predicate lọc 5xx), lỗi 404 trả về ResponseEntity để caller xử lý. Kết quả: giảm 70% code cấu hình client, latency p99 của API đối tác được đo rõ ràng qua Micrometer, lỗi 5xx giảm 80% nhờ retry tự động.
+
+### Trả lời mẫu khi phỏng vấn
+HTTP service client trong Framework 6.1/Boot 3.2 cho phép khai báo client qua interface, framework tự sinh proxy qua HttpServiceProxyFactory. Lỗi HTTP xử lý qua ResponseEntity (caller kiểm tra status trước khi đọc body) hoặc mặc định ném HttpClientErrorException/HttpServerErrorException cho non-2xx. Lỗi tạm thời (5xx, IOException) dùng RetryTemplate hoặc @Retryable với predicate lọc status code, không retry với 4xx vì là lỗi client. Theo dõi bằng Micrometer Observation tự động, mỗi client interface có convention riêng để tính latency và tỷ lệ lỗi theo từng đối tác. Framework không có circuit breaker built-in, nên nếu cần circuit breaker, bulkhead hay rate limiter thì dùng Resilience4j. Tôi chọn HTTP service client cho API REST nhiều endpoint, RestClient cho gọi đơn lẻ nội bộ, WebClient cho WebFlux reactive. Không bao giờ dùng circuit breaker từ Spring Framework vì chưa có, và không retry lỗi 4xx vì thử lại không đổi kết quả.
+> Senior tip: hãy đặt tên observation convention có nghĩa (ví dụ thanh-toan, kho, dich-vu) để metric và log dễ trace. Không gộp mọi API đối tác vào một client factory vì thì không tách được timeout, retry và observation theo từng đối tác.
+`,
+  follow: [
+    'ResponseEntity và exception mặc định khác nhau khi nào nên dùng cái nào?',
+    'Vì sao không nên retry lỗi HTTP 4xx, và cấu hình predicate retry như thế nào cho 5xx?'
+  ],
+  tags: ['Spring Framework 6.1', 'Spring Boot 3.2', 'HTTP service client', '@HttpExchange', 'HttpServiceProxyFactory', 'RetryTemplate', 'Micrometer Observation', 'error handling'],
+},
+{
+  id: 'spring-167',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Spring Boot 3.x dùng Jakarta Validation 3.0 cho @ConfigurationProperties: validation hoạt động thế nào, và bạn quản lý cấu hình phức tạp (nested object, List, Map, Duration) trong production như thế nào?',
+  a: `**Tóm tắt:** Spring Boot 3.x dùng Jakarta Validation 3.0 (EE 10) cho @ConfigurationProperties. @Validated trên class cấu hình, @NotNull/@Min/@Max/@NotBlank/@NotEmpty/@Pattern/@Email trên trường, và @Valid cho nested object. Khi bind sai, Boot ném BindException ngay lúc khởi động, ứng dụng không chạy — đúng yêu cầu production: fail fast thay vì lỗi runtime sau này. Duration bind từ chuỗi ISO-8601 (PT5M, PT30S), List và Map bind trực tiếp. Production cần cấu hình kiểu an toàn: không để primitive có @NotNull (vô nghĩa), dùng wrapper Integer/Long, và bắt buộc các trường quan trọng.
+
+### Validation trong @ConfigurationProperties
+**1. @Validated trên class cấu hình.**
+~~~java
+@ConfigurationProperties(prefix = "app.thanh-toan")
+@Validated
+public class ThanhToanConfig {
+    @Min(1000) private Integer timeoutMs;          // wrapper, không phải primitive int
+    @NotBlank private String apiKey;
+    @NotEmpty private List<String> danhSachIpDuocPhep;
+    @NotNull private Map<String, Duration> thoiGianHenTheoNhaCungCap;
+    // getter/setter
+}
+~~~
+Boot kiểm tra constraint khi bind, ném BindException nếu không hợp lệ, ứng dụng không khởi động.
+
+**2. Nested object.**
+Lồng class cấu hình, đánh dấu @Valid trên trường nested (không cần @Validated trên class con):
+~~~java
+@ConfigurationProperties(prefix = "app")
+@Validated
+public class AppConfig {
+    @Valid private ThanhToanConfig thanhToan;
+}
+~~~
+
+**3. Lưu ý về primitive và @NotNull.**
+Primitive (int, long, boolean) không bao giờ null, nên @NotNull trên primitive vô nghĩa. Luôn dùng wrapper (Integer, Long, Boolean) khi cần @NotNull/@Min/@Max.
+
+### Quản lý cấu hình phức tạp trong production
+| Kiểu dữ liệu | Cách bind | Lưu ý production |
+|---|---|---|
+| Nested object | Class con + @Valid trên trường | Class con không cần @Validated, chỉ cần getter/setter |
+| List<String> | List<String> hoặc Set<String> | Không để null, dùng @NotEmpty, khởi tạo List rỗng mặc định |
+| Map<String, Duration> | Map<String, Duration> | Duration parse từ chuỗi ISO (PT5M, PT30S) |
+| Duration | java.time.Duration | Định dạng ISO-8601, không dùng số nguyên |
+
+### Quy trình an toàn khi thay đổi cấu hình
+1. **Khởi động thất bại nhanh**: @Validated ném BindException ngay lúc khởi động nếu cấu hình sai, không đợi đến runtime.
+2. **Không để giá trị mặc định quá linh hoạt**: @NotBlank/@NotEmpty bắt buộc cấu hình phải có, tránh null pointer sau này. Dùng wrapper type cho số.
+3. **Kiểm tra Duration**: Duration.parse ném exception nếu chuỗi sai định dạng, ứng dụng không khởi động — đúng yêu cầu production.
+4. **Message.properties rõ ràng**: Tùy chỉnh thông báo lỗi validation (ví dụ app.thanh-toan.timeoutMs: Timeout phải ≥ 1000ms) để vận hành hiểu được cấu hình sai ở đâu.
+
+### Ví dụ đời thực
+Hệ thống 20 microservice dùng starter nội bộ, mỗi service có cấu hình thanh toán (timeout, API key, danh sách IP, thời gian hẹn theo nhà cung cấp). Ban đầu dùng @ConfigurationProperties không @Validated, cấu hình sai (timeout = 0, apiKey rỗng) chỉ phát hiện khi gọi API đối tác và lỗi. Sau khi thêm @Validated + @Min/@NotBlank/@NotEmpty trên wrapper type: ứng dụng không khởi động nếu cấu hình sai, vận hành sửa ngay lúc deploy. Kết quả: 0 lỗi cấu hình sai gây incident, thời gian triển khai giảm 30% vì phát hiện sớm.
+
+### Trả lời mẫu khi phỏng vấn
+Spring Boot 3.x dùng Jakarta Validation 3.0 (EE 10) cho @ConfigurationProperties. @Validated trên class cấu hình, @Min/@NotBlank/@NotEmpty/@Pattern/@Email trên trường, và @Valid cho nested object. Quan trọng: primitive (int, long) không bao giờ null, nên @NotNull trên primitive vô nghĩa — phải dùng wrapper Integer, Long. Khi bind sai, Boot ném BindException ngay lúc khởi động, ứng dụng không chạy — đúng yêu cầu production: fail fast thay vì lỗi runtime sau này. Duration bind từ chuỗi ISO-8601 (PT5M, PT30S), List và Map bind trực tiếp. Tôi luôn đặt @Min/@NotBlank/@NotEmpty cho mọi cấu hình bắt buộc trên wrapper type, không để giá trị mặc định quá linh hoạt, và tùy chỉnh message.properties để vận hành dễ hiểu. Kinh nghiệm: cấu hình sai phát hiện ở deploy rẻ hơn nhiều so với phát hiện ở production khi gọi API đối tác.
+> Senior tip: hãy dùng @Validated + @Min/@NotBlank/@NotEmpty trên wrapper type (Integer, Long) cho mọi cấu hình bắt buộc, và để ứng dụng không khởi động nếu cấu hình sai. Việc fail fast ở deploy rẻ hơn hằng nghìn lần so với debug lỗi cấu hình ở production nửa đêm.
+`,
+  follow: [
+    'Vì sao @NotNull trên primitive int vô nghĩa, và nên dùng wrapper type khi nào?',
+    'Vì sao nên để ứng dụng không khởi động khi cấu hình sai, thay vì dùng giá trị mặc định?'
+  ],
+  tags: ['Spring Boot 3', '@ConfigurationProperties', 'Jakarta Validation 3.0', '@Validated', 'nested object', 'Duration', 'fail fast', 'wrapper type'],
 }
 );
