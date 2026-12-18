@@ -9929,4 +9929,890 @@ Câu hỏi hay gặp là "Bạn kiểm thử logic ca đêm bắt qua nửa đê
   related: ['testing-005', 'testing-055', 'testing-027'],
   tags: ['clock', 'instant', 'night shift', 'half-open interval', 'timezone', 'boundary test', 'fixed clock'],
 },
+{
+  id: 'lesson-testing-029',
+  track: 'testing',
+  order: 29,
+  title: 'Test double cho OpenTelemetry: spy span ghi thuộc tính, sự kiện và lan truyền ngữ cảnh trên nhánh lỗi',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu tại sao mock tracer chỉ chứng minh "đã gọi startSpan" chứ không bảo vệ ngữ nghĩa quan trọng: tên span, thuộc tính (attributes), sự kiện (events), trạng thái (status), và ngữ cảnh (context) truyền sang hạ lưu',
+    'Tự viết được một spy tracer ghi lại span hoàn chỉnh — bao gồm startTime, endTime, attributes, events, status, parentContext — để test khẳng định bằng trạng thái cuối thay vì verify thứ tự gọi',
+    'Chốt được hợp đồng quan sát được (observable contract) của một luồng nghiệp vụ: span gốc có tên chuẩn, error ghi status=ERROR kèm exception.events, ngữ cảnh truyền đúng sang span con, và span con không bị "mất cha" (orphan)',
+  ],
+  body: `**Tóm tắt:** Quan sát hệ thống (observability) không phải là "ghi log nhiều hơn" mà là **có dữ liệu có cấu trúc ở nơi đúng**. OpenTelemetry (OTel) định nghĩa span là đơn vị cơ bản của tracing — một span có tên, thời gian bắt đầu/kết thúc, thuộc tính (attributes — cặp key-value), sự kiện (events — dấu vết có thời gian trong span), trạng thái (status — OK/ERROR kèm mô tả), và quan trọng nhất: **ngữ cảnh (context) lan truyền** từ span cha sang span con. Bài này dạy viết một spy tracer ghi lại span thật, rồi dùng nó để bảo vệ hợp đồng quan sát được của luồng thanh toán: tên span chuẩn, error có ghi exception.events và status=ERROR, context truyền đúng sang span gọi cổng thanh toán, và không có span orphan.
+ 
+### Vì sao mock tracer không đủ
+Khi viết test cho code có {{tracer.spanBuilder("checkout").startSpan()}}, cách tự nhiên là mock {{Tracer}} và {{Span}} rồi verify {{startSpan}} được gọi một lần. Nhưng mock chỉ kiểm tra **sự tồn tại của lời gọi**, không kiểm tra:
+- Tên span có tuân theo quy ước đặt tên của team (ví dụ {{http.server}}, {{db.statement}}, {{business.checkout}}) không?
+- Attributes có chứa đủ {{http.method}}, {{http.route}}, {{business.orderId}}, {{business.amount}} không?
+- Khi có lỗi, span có ghi {{status=ERROR}} kèm {{exception.events}} (event ghi exception) không?
+- Ngữ cảnh (context) có được truyền sang span con khi gọi service khác (HTTP client, message queue) không?
+- Span con có {{parentSpanId}} khớp span cha không? (Nếu thiếu, span con thành **orphan** — mồ côi — và tracing bị đứt đoạn trên UI như Jaeger/Zipkin.)
+ 
+Một mock không bắt được các lỗi này vì nó không lưu dữ liệu thật. Cần một **spy tracer** ghi lại toàn bộ span, rồi test đọc lại danh sách span và khẳng định trên dữ liệu đó — đây chính là **khẳng định bằng trạng thái cuối** cho observability.
+ 
+### Spy tracer: ghi lại span hoàn chỉnh
+OpenTelemetry Java SDK cung cấp {{SdkTracerProvider}} và {{SpanProcessor}} nhưng quá nặng cho unit test. Ta viết một tracer nhẹ ghi span vào bộ nhớ:
+ 
+~~~java
+interface TestTracer {
+    TestSpan spanBuilder(String name);
+    List<RecordedSpan> recordedSpans();
+}
+ 
+interface TestSpan extends AutoCloseable {
+    TestSpan setAttribute(String key, String value);
+    TestSpan setAttribute(String key, long value);
+    TestSpan addEvent(String name, Map<String, Object> attributes);
+    TestSpan setStatus(StatusCode code, String description);
+    @Override void close();   // gọi khi kết thúc span
+}
+ 
+enum StatusCode { OK, ERROR, UNSET }
+ 
+record RecordedSpan(
+    String name,
+    long startTimeNanos,
+    long endTimeNanos,
+    Map<String, Object> attributes,
+    List<RecordedEvent> events,
+    StatusCode statusCode,
+    String statusDescription,
+    String parentSpanId,
+    String spanId,
+    String traceId
+) {}
+ 
+record RecordedEvent(String name, long timeNanos, Map<String, Object> attributes) {}
+~~~
+ 
+Cài đặt {{TestTracer}} sinh {{traceId}} ngẫu nhiên một lần cho cả chuỗi, sinh {{spanId}} cho mỗi span, và khi {{spanBuilder}} được gọi, nó tự lấy {{parentSpanId}} từ context hiện tại (nếu có). {{RecordedSpan}} được push vào danh sách khi {{close()}}.
+ 
+### Hợp đồng quan sát được của luồng thanh toán
+Một luồng checkout điển hình:
+ 
+~~~flow
+title: Luồng checkout với tracing
+dir: TB
+start[Bắt đầu checkout] -> span1[Span: business.checkout]
+span1 -> attr1[Attributes: orderId, amount, customerId]
+span1 -> call[Gọi cổng thanh toán]
+call -> span2[Span: http.client.charge]
+span2 -> attr2[Attributes: http.method, orderId]
+span2 -> result{Kết quả cổng}
+result -> ok[Duyệt] -> end1[Span1 OK]
+result -> err[Lỗi/Timeout] -> evt[addEvent exception] -> status[Span1 ERROR] -> end1
+~~~
+ 
+Hợp đồng test cần bảo vệ:
+ 
+| Tiêu chí | Mong đợi | Vì sao quan trọng |
+|---|---|---|
+| Tên span gốc | {{business.checkout}} | Quy ước đặt tên giúp lọc trên Jaeger/Zipkin |
+| Attributes span gốc | {{business.orderId}}, {{business.amount}}, {{customer.id}} | Tra cứu sự cố theo đơn hàng và khách |
+| Span con gọi cổng | Tên {{http.client.charge}}, parentSpanId = span gốc | Nếu thiếu parentSpanId, tracing bị đứt |
+| Attributes span con | {{http.method=POST}}, {{http.url}}, {{business.orderId}} | Xác định request nào gây lỗi |
+| Lỗi cổng | Span gốc ghi {{status=ERROR}} + {{exception.events}} | Cảnh báo tự động trên dashboard khi có lỗi |
+| Timeout | Span gốc ghi {{status=ERROR}} + event {{gateway.timeout}} | Phân biệt timeout với lỗi nghiệp vụ khác |
+ 
+### Bẫy hay gặp trong tracing
+- **Quên end span**: span không đóng thì không xuất hiện trên backend, tracing mất đoạn. Luôn dùng {{try-with-resources}} ({{try (var span = tracer.spanBuilder(...).startSpan())}} rồi đóng span sau khối lệnh).
+- **Không truyền context khi gọi HTTP**: client HTTP phải inject context vào header (W3C traceparent). Test spy tracer sẽ bắt span con thiếu {{parentSpanId}}.
+- **Ghi exception vào log thay vì span event**: Log mất ngữ cảnh traceId. {{span.addEvent("exception", Map.of("exception.type", e.getClass().getName(), "exception.message", e.getMessage()))}} mới hiện lên trên Jaeger.
+- **Status UNSET khi có lỗi**: Mặc định span là OK. Phải chủ động {{setStatus(ERROR, "gateway timeout")}} khi có lỗi.
+- **Tên span tùy hứng**: {{checkout}}, {{processOrder}}, {{doPayment}} trộn lẫn khiến không lọc được. Quy ước: {{domain.action}} (ví dụ {{business.checkout}}, {{http.client.charge}}, {{db.query}}).
+ 
+### Ví dụ đời thực: tracing đứt đoạn che mất nguyên nhân root cause
+Một hệ thống đặt hàng dùng OTel nhưng team chỉ verify "tracer được gọi". Khi cổng thanh toán bắt đầu timeout 2% request, dashboard chỉ thấy span {{business.checkout}} OK (vì status không set ERROR) và không thấy span {{http.client.charge}} (vì client HTTP không inject context, span con thành orphan và bị backend bỏ qua). Kết quả: không biết lỗi nằm ở cổng thanh toán hay logic nội bộ, mất 3 tiếng mới truy ra cổng timeout. Sau khi thêm test spy tracer khẳng định {{status=ERROR}} + {{exception.events}} + {{parentSpanId}} khớp, sự cố tương tự sau đó bị bắt trong 5 phút qua alert trên span ERROR.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Khi hỏi 'bạn test tracing thế nào', tôi nói: mock tracer chỉ bảo vệ 'đã gọi startSpan', không bảo vệ dữ liệu quan trọng trên span. Tôi viết một spy tracer ghi lại span thật — tên, thời gian, attributes, events, status, parentSpanId — rồi test đọc danh sách span và khẳng định: span gốc tên {{business.checkout}} có đủ attributes orderId/amount; span con {{http.client.charge}} có parentSpanId khớp span gốc; lỗi cổng làm span gốc ghi status=ERROR kèm exception.events; không có span orphan. Cách này bắt được cả quên end span, quên inject context, quên set status lỗi, và đặt tên span tùy hứng — những lỗi mock không bao giờ bắt được."
+ 
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Mock tracer có đủ không?", "Vì sao span con lại mất cha?", "Exception nên ghi vào log hay span event?", "Tên span nên đặt theo quy ước nào?". Câu trả lời tốt nêu rõ: mock chỉ kiểm tra lời gọi; span con mất cha do không inject context khi gọi hạ lưu; exception phải ghi span event để có traceId; quy ước {{domain.action}}. Bài tập dưới đây bắt bạn tự viết spy tracer và bảo vệ hợp đồng quan sát được của luồng checkout.`,
+  exercises: [
+    {
+      title: 'TestTracer spy ghi span hoàn chỉnh và CheckoutService với tracing hợp đồng',
+      prompt: `Cho sẵn interface {{TestTracer}}, {{TestSpan}}, enum {{StatusCode}}, record {{RecordedSpan}}, {{RecordedEvent}} như trong bài học. Hãy hoàn thiện:\n\n1. {{InMemoryTracer}} cài {{TestTracer}}:\n   - Sinh một {{traceId}} ngẫu nhiên (UUID) khi khởi tạo, dùng chung cho mọi span.\n   - {{spanBuilder(name)}} tạo span mới với {{spanId}} ngẫu nhiên, {{parentSpanId}} lấy từ context hiện tại (thread-local {{currentSpan}}), {{startTimeNanos}} = {{System.nanoTime()}}.\n   - Span cài {{setAttribute}}, {{addEvent}}, {{setStatus}} ghi vào các trường tạm.\n   - {{close()}} ghi {{endTimeNanos}}, đóng gói thành {{RecordedSpan}} push vào danh sách, và pop context hiện tại.\n   - {{recordedSpans()}} trả danh sách đã ghi.\n\n2. {{CheckoutService}} nhận {{TestTracer}} và {{PaymentGateway}} (interface có {{charge(card, amount)}} trả {{PaymentResult}} hoặc ném {{GatewayTimeoutException}}). {{checkout(orderId, customerId, amount, card)}}:\n   - Tạo span gốc tên {{business.checkout}}, set attributes {{business.orderId}}, {{business.amount}}, {{customer.id}}.\n   - Trong span gốc, tạo span con tên {{http.client.charge}} (context tự động lan truyền nhờ InMemoryTracer), set attributes {{http.method=POST}}, {{http.url=https://gateway.example.com/charge}}, {{business.orderId}}.\n   - Gọi {{gateway.charge}}; duyệt thì span gốc {{setStatus(OK)}}; từ chối thì span gốc {{setStatus(OK)}} (lỗi nghiệp vụ không phải lỗi hệ thống); timeout thì span gốc {{setStatus(ERROR, "gateway timeout")}} + {{addEvent("gateway.timeout", Map.of("card", card))}}.\n   - Luôn end cả hai span (try-with-resources).\n   - Trả về chuỗi trạng thái đơn: {{CONFIRMED}}, {{FAILED}}, {{PENDING}}.`,
+      starter: `import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
+ 
+interface PaymentGateway {
+    PaymentResult charge(String card, long amount);
+}
+ 
+enum PaymentResult { APPROVED, DECLINED }
+ 
+class GatewayTimeoutException extends RuntimeException {
+    GatewayTimeoutException(String msg) { super(msg); }
+}
+ 
+interface TestTracer {
+    TestSpan spanBuilder(String name);
+    List<RecordedSpan> recordedSpans();
+}
+ 
+interface TestSpan extends AutoCloseable {
+    TestSpan setAttribute(String key, String value);
+    TestSpan setAttribute(String key, long value);
+    TestSpan addEvent(String name, Map<String, Object> attributes);
+    TestSpan setStatus(StatusCode code, String description);
+    void close();
+}
+ 
+enum StatusCode { OK, ERROR, UNSET }
+ 
+record RecordedSpan(
+    String name,
+    long startTimeNanos,
+    long endTimeNanos,
+    Map<String, Object> attributes,
+    List<RecordedEvent> events,
+    StatusCode statusCode,
+    String statusDescription,
+    String parentSpanId,
+    String spanId,
+    String traceId
+) {}
+ 
+record RecordedEvent(String name, long timeNanos, Map<String, Object> attributes) {}
+ 
+class InMemoryTracer implements TestTracer {
+    private final String traceId = UUID.randomUUID().toString();
+    private final List<RecordedSpan> spans = new ArrayList<>();
+    private final AtomicReference<TestSpan> currentSpan = new AtomicReference<>();
+    private final AtomicReference<String> currentParentId = new AtomicReference<>();
+ 
+    @Override public TestSpan spanBuilder(String name) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    @Override public List<RecordedSpan> recordedSpans() {
+        return spans;
+    }
+}
+ 
+class RecordingSpan implements TestSpan {
+    // TODO: implement
+    @Override public TestSpan setAttribute(String key, String value) { throw new UnsupportedOperationException("TODO"); }
+    @Override public TestSpan setAttribute(String key, long value) { throw new UnsupportedOperationException("TODO"); }
+    @Override public TestSpan addEvent(String name, Map<String, Object> attributes) { throw new UnsupportedOperationException("TODO"); }
+    @Override public TestSpan setStatus(StatusCode code, String description) { throw new UnsupportedOperationException("TODO"); }
+    @Override public void close() { throw new UnsupportedOperationException("TODO"); }
+}
+ 
+class CheckoutService {
+    private final TestTracer tracer;
+    private final PaymentGateway gateway;
+ 
+    CheckoutService(TestTracer tracer, PaymentGateway gateway) {
+        this.tracer = tracer;
+        this.gateway = gateway;
+    }
+ 
+    String checkout(String orderId, String customerId, long amount, String card) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void containsKey(Map<?, ?> map, String key) {
+        if (!map.containsKey(key)) throw new AssertionError("missing key: " + key);
+    }
+    static RecordedSpan findSpan(List<RecordedSpan> spans, String name) {
+        return spans.stream().filter(s -> s.name().equals(name)).findFirst()
+            .orElseThrow(() -> new AssertionError("span not found: " + name));
+    }
+    public static void main(String[] args) {
+        check("approved: root span OK with required attributes, child span has parentSpanId", () -> {
+            InMemoryTracer tracer = new InMemoryTracer();
+            PaymentGateway gw = (card, amt) -> PaymentResult.APPROVED;
+            CheckoutService svc = new CheckoutService(tracer, gw);
+            eq("CONFIRMED", svc.checkout("ORD-1", "CUST-1", 500_000, "4242"));
+            List<RecordedSpan> spans = tracer.recordedSpans();
+            eq(2, spans.size());
+            RecordedSpan root = findSpan(spans, "business.checkout");
+            eq(StatusCode.OK, root.statusCode());
+            containsKey(root.attributes(), "business.orderId");
+            containsKey(root.attributes(), "business.amount");
+            containsKey(root.attributes(), "customer.id");
+            RecordedSpan child = findSpan(spans, "http.client.charge");
+            eq(root.spanId(), child.parentSpanId());
+            containsKey(child.attributes(), "http.method");
+            containsKey(child.attributes(), "http.url");
+            containsKey(child.attributes(), "business.orderId");
+        });
+        check("declined: root span OK (business error), child span has parentSpanId", () -> {
+            InMemoryTracer tracer = new InMemoryTracer();
+            PaymentGateway gw = (card, amt) -> PaymentResult.DECLINED;
+            CheckoutService svc = new CheckoutService(tracer, gw);
+            eq("FAILED", svc.checkout("ORD-2", "CUST-2", 120_000, "4002"));
+            RecordedSpan root = findSpan(tracer.recordedSpans(), "business.checkout");
+            eq(StatusCode.OK, root.statusCode());
+        });
+        check("timeout: root span ERROR with gateway.timeout event and description", () -> {
+            InMemoryTracer tracer = new InMemoryTracer();
+            PaymentGateway gw = (card, amt) -> { throw new GatewayTimeoutException("gateway timeout"); };
+            CheckoutService svc = new CheckoutService(tracer, gw);
+            eq("PENDING", svc.checkout("ORD-3", "CUST-3", 300_000, "9999"));
+            RecordedSpan root = findSpan(tracer.recordedSpans(), "business.checkout");
+            eq(StatusCode.ERROR, root.statusCode());
+            eq("gateway timeout", root.statusDescription());
+            boolean hasTimeoutEvent = root.events().stream().anyMatch(e -> e.name().equals("gateway.timeout"));
+            eq(true, hasTimeoutEvent);
+        });
+        check("no orphan spans: every child has parentSpanId equal to root spanId", () -> {
+            InMemoryTracer tracer = new InMemoryTracer();
+            PaymentGateway gw = (card, amt) -> PaymentResult.APPROVED;
+            CheckoutService svc = new CheckoutService(tracer, gw);
+            svc.checkout("ORD-4", "CUST-4", 100_000, "1111");
+            for (RecordedSpan s : tracer.recordedSpans()) {
+                if (!s.name().equals("business.checkout")) {
+                    eq(false, s.parentSpanId() == null || s.parentSpanId().isBlank());
+                }
+            }
+        });
+        check("span has startTime < endTime and traceId shared", () -> {
+            InMemoryTracer tracer = new InMemoryTracer();
+            PaymentGateway gw = (card, amt) -> PaymentResult.APPROVED;
+            CheckoutService svc = new CheckoutService(tracer, gw);
+            svc.checkout("ORD-5", "CUST-5", 200_000, "2222");
+            for (RecordedSpan s : tracer.recordedSpans()) {
+                eq(true, s.startTimeNanos() < s.endTimeNanos());
+            }
+            String traceId = tracer.recordedSpans().get(0).traceId();
+            for (RecordedSpan s : tracer.recordedSpans()) {
+                eq(traceId, s.traceId());
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
+ 
+interface PaymentGateway {
+    PaymentResult charge(String card, long amount);
+}
+ 
+enum PaymentResult { APPROVED, DECLINED }
+ 
+class GatewayTimeoutException extends RuntimeException {
+    GatewayTimeoutException(String msg) { super(msg); }
+}
+ 
+interface TestTracer {
+    TestSpan spanBuilder(String name);
+    List<RecordedSpan> recordedSpans();
+}
+ 
+interface TestSpan extends AutoCloseable {
+    TestSpan setAttribute(String key, String value);
+    TestSpan setAttribute(String key, long value);
+    TestSpan addEvent(String name, Map<String, Object> attributes);
+    TestSpan setStatus(StatusCode code, String description);
+    void close();
+}
+ 
+enum StatusCode { OK, ERROR, UNSET }
+ 
+record RecordedSpan(
+    String name,
+    long startTimeNanos,
+    long endTimeNanos,
+    Map<String, Object> attributes,
+    List<RecordedEvent> events,
+    StatusCode statusCode,
+    String statusDescription,
+    String parentSpanId,
+    String spanId,
+    String traceId
+) {}
+ 
+record RecordedEvent(String name, long timeNanos, Map<String, Object> attributes) {}
+ 
+class InMemoryTracer implements TestTracer {
+    private final String traceId = UUID.randomUUID().toString();
+    private final List<RecordedSpan> spans = new ArrayList<>();
+    private final AtomicReference<TestSpan> currentSpan = new AtomicReference<>();
+    private final AtomicReference<String> currentParentId = new AtomicReference<>();
+ 
+    @Override public TestSpan spanBuilder(String name) {
+        String spanId = UUID.randomUUID().toString();
+        String parentId = currentParentId.get();
+        RecordingSpan span = new RecordingSpan(name, spanId, parentId, traceId, this);
+        currentSpan.set(span);
+        currentParentId.set(spanId);
+        return span;
+    }
+ 
+    @Override public List<RecordedSpan> recordedSpans() {
+        return spans;
+    }
+ 
+    void record(RecordedSpan span) {
+        spans.add(span);
+        currentSpan.set(null);
+        currentParentId.set(null);
+    }
+}
+ 
+class RecordingSpan implements TestSpan {
+    private final String name;
+    private final String spanId;
+    private final String parentSpanId;
+    private final String traceId;
+    private final InMemoryTracer tracer;
+    private final long startTimeNanos = System.nanoTime();
+    private long endTimeNanos;
+    private final Map<String, Object> attributes = new HashMap<>();
+    private final List<RecordedEvent> events = new ArrayList<>();
+    private StatusCode statusCode = StatusCode.UNSET;
+    private String statusDescription = "";
+ 
+    RecordingSpan(String name, String spanId, String parentSpanId, String traceId, InMemoryTracer tracer) {
+        this.name = name;
+        this.spanId = spanId;
+        this.parentSpanId = parentSpanId;
+        this.traceId = traceId;
+        this.tracer = tracer;
+    }
+ 
+    @Override public TestSpan setAttribute(String key, String value) {
+        attributes.put(key, value);
+        return this;
+    }
+ 
+    @Override public TestSpan setAttribute(String key, long value) {
+        attributes.put(key, value);
+        return this;
+    }
+ 
+    @Override public TestSpan addEvent(String name, Map<String, Object> attributes) {
+        events.add(new RecordedEvent(name, System.nanoTime(), attributes));
+        return this;
+    }
+ 
+    @Override public TestSpan setStatus(StatusCode code, String description) {
+        this.statusCode = code;
+        this.statusDescription = description;
+        return this;
+    }
+ 
+    @Override public void close() {
+        this.endTimeNanos = System.nanoTime();
+        tracer.record(new RecordedSpan(name, startTimeNanos, endTimeNanos, attributes, events, statusCode, statusDescription, parentSpanId, spanId, traceId));
+    }
+}
+ 
+class CheckoutService {
+    private final TestTracer tracer;
+    private final PaymentGateway gateway;
+ 
+    CheckoutService(TestTracer tracer, PaymentGateway gateway) {
+        this.tracer = tracer;
+        this.gateway = gateway;
+    }
+ 
+    String checkout(String orderId, String customerId, long amount, String card) {
+        try (var root = tracer.spanBuilder("business.checkout")) {
+            root.setAttribute("business.orderId", orderId)
+                .setAttribute("business.amount", amount)
+                .setAttribute("customer.id", customerId);
+            try (var child = tracer.spanBuilder("http.client.charge")) {
+                child.setAttribute("http.method", "POST")
+                    .setAttribute("http.url", "https://gateway.example.com/charge")
+                    .setAttribute("business.orderId", orderId);
+                try {
+                    PaymentResult result = gateway.charge(card, amount);
+                    if (result == PaymentResult.APPROVED) {
+                        root.setStatus(StatusCode.OK, "");
+                        return "CONFIRMED";
+                    } else {
+                        root.setStatus(StatusCode.OK, "");
+                        return "FAILED";
+                    }
+                } catch (GatewayTimeoutException e) {
+                    root.setStatus(StatusCode.ERROR, "gateway timeout");
+                    root.addEvent("gateway.timeout", Map.of("card", card));
+                    return "PENDING";
+                }
+            }
+        }
+    }
+}`,
+      hints: [
+        'InMemoryTracer dùng thread-local (AtomicReference) lưu span hiện tại để spanBuilder tự lấy parentSpanId. spanBuilder sinh spanId mới, set parentSpanId = currentParentId.get(), rồi push span mới làm current.',
+        'RecordingSpan giữ các trường tạm, close() tính endTimeNanos và nhờ tracer record RecordedSpan hoàn chỉnh. Dùng try-with-resources cho cả root và child span.',
+        'CheckoutService: root span setAttribute business.orderId, business.amount, customer.id. Child span setAttribute http.method, http.url, business.orderId. Timeout bắt GatewayTimeoutException, setStatus ERROR, addEvent gateway.timeout.',
+      ],
+      explain: `Bài tập này chốt ba thói quen bảo vệ tracing trong test:\n\n- **Spy tracer ghi span thật**: thay vì mock verify, InMemoryTracer lưu RecordedSpan có đủ tên, thời gian, attributes, events, status, parentSpanId, traceId. Test đọc danh sách và khẳng định trên dữ liệu — bền với refactor.\n- **Context lan truyền tự động**: thread-local currentSpan/parentId khiến spanBuilder tự gán parentSpanId, nên span con không bao giờ orphan. Test khẳng định child.parentSpanId == root.spanId.\n- **Hợp đồng quan sát được**: tên span chuẩn {{domain.action}}, attributes bắt buộc (business.*, http.*), lỗi phải setStatus(ERROR) + addEvent(exception), timeout có event riêng {{gateway.timeout}}. Mock không bao giờ bắt được việc quên setStatus hay quên addEvent.\n\nTrong production, cùng spy tracer này dùng để test integration tracing qua HTTP client, message queue, database — mọi nơi inject/extract context đều có testspy bảo vệ không bị đứt đoạn.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Mock Tracer và Span chỉ verify startSpan được gọi. Điều quan trọng nào mà mock KHÔNG bắt được?',
+      options: [
+        'Span có được end (close) hay không',
+        'Attributes có chứa business.orderId hay không',
+        'Span con có parentSpanId khớp span cha hay không (orphan check)',
+        'Tất cả các điều trên',
+      ],
+      answer: 3,
+      explain: `Mock chỉ kiểm tra lời gọi tồn tại. Nó không lưu dữ liệu thật nên không biết span có bị quên close, attributes có đủ, status có set ERROR khi lỗi, parentSpanId có khớp, hay exception có ghi vào event. Spy tracer ghi span thật mới bắt được tất cả.`,
+    },
+    {
+      q: 'Exception trong code nghiệp vụ nên ghi đâu để hiện lên trên Jaeger/Zipkin cùng traceId?',
+      options: [
+        'Chỉ ghi log (log.error) là đủ',
+        'Ghi vào span.addEvent("exception", Map.of("exception.type", ..., "exception.message", ...))',
+        'Ném exception ra ngoài để framework tự xử lý',
+        'Ghi vào attribute của span',
+      ],
+      answer: 1,
+      explain: `Span event có timestamp và attributes, hiển thị trên Jaeger gắn liền với span và traceId. Log thường mất traceId (trừ khi dùng MDC). Attribute chỉ lưu giá trị cuối, không có timestamp sự kiện. Ném ra ngoài không tự tạo event.`,
+    },
+    {
+      q: 'Span con trở thành orphan (mất cha) khi nào?',
+      options: [
+        'Khi span cha end trước span con',
+        'Khi gọi service hạ lưu không inject context (traceparent header) nên spanBuilder không lấy được parentSpanId',
+        'Khi span con setStatus ERROR',
+        'Khi traceId của hai span khác nhau',
+      ],
+      answer: 1,
+      explain: `Orphan nghĩa là span con không có parentSpanId khớp span cha. Nguyên nhân phổ biến nhất: client HTTP/gRPC/message queue không inject W3C traceparent header, nên phía nhận không tạo span con nối tiếp được. Test spy tracer bắt được bằng cách khẳng định child.parentSpanId == root.spanId.`,
+    },
+  ],
+  related: ['testing-027', 'testing-044', 'testing-057'],
+  tags: ['opentelemetry', 'tracing', 'span', 'spy tracer', 'context propagation', 'observability', 'test double'],
+},
+{
+  id: 'lesson-testing-030',
+  track: 'testing',
+  order: 30,
+  title: 'Clock cho thanh toán định kỳ: proration theo ngày, grace period, trial kết thúc và hoàn tiền tỷ lệ',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Tính proration (chia tỷ lệ) chính xác khi khách đổi gói giữa chu kỳ: tiền cũ chưa dùng hoàn tỷ lệ, tiền gói mới tính từ thời điểm đổi',
+    'Xử lý grace period (thời gian ân hạn) sau khi thanh toán thất bại: dịch vụ vẫn hoạt động, nhưng nếu quá grace period thì khóa tài khoản',
+    'Xử lý trial kết thúc: chuyển từ FREE sang PAID, tính tiền từ ngày kết thúc trial, không tính tiền cho ngày trial',
+    'Dùng Clock.fixed đóng băng các mốc: giữa chu kỳ, cuối chu kỳ, trong grace period, đúng ngày hết trial, để test mọi nhánh trong mili giây',
+  ],
+  body: `**Tóm tắt:** Thanh toán định kỳ (subscription billing) là bài toán tiền tệ phức tạp nhất về mặt thời gian: khách đổi gói giữa tháng (proration), thẻ bị từ chối có grace period 7 ngày, trial 14 ngày kết thúc tự động chuyển sang trả tiền. Sai một ngày là sai tiền thật. Bài này dạy dùng {{Clock}} tiêm vào để đóng băng "bây giờ" ở từng mốc quyết định, tính proration bằng {{ChronoUnit.DAYS.between}} trên ngày lịch của {{Instant}} trong {{ZoneId}} cố định (không dùng múi giờ máy), grace period bằng cách cộng {{GRACE_DAYS}} ngày vào {{cycleStart}} rồi so sánh {{Instant}}, và trial kết thúc bằng so sánh {{Instant}} với mốc {{trialEnd}}. Test chạy xác định trong mili giây, không phụ thuộc múi giờ máy.
+ 
+### Ba tình huống thời gian trong billing
+ 
+#### 1. Proration (chia tỷ lệ) khi đổi gói giữa chu kỳ
+Khách đang dùng gói **Pro 300.000đ/tháng**, chu kỳ hiện tại 01/03–31/03. Ngày 15/03 khách nâng cấp lên **Business 800.000đ/tháng**.
+ 
+- Phần Pro chưa dùng: 17 ngày (15/03–31/03, tính cả ngày đổi) → hoàn tiền tỷ lệ: 300.000 × 17/31 = 164.516đ (làm tròn xuống)
+- Phần Business mới: 17 ngày (15/03–31/03) → tính tiền: 800.000 × 17/31 = 438.709đ (làm tròn xuống)
+- Khách thanh toán thêm: 438.709 - 164.516 = 274.193đ (hoặc xử lý riêng credit/debit)
+ 
+Quan trọng: **số ngày trong chu kỳ** không phải lúc nào cũng là 30. Tháng 2 có 28/29 ngày, tháng 1 có 31 ngày. Công thức chung dùng {{Instant}} và {{ChronoUnit.DAYS}}:
+ 
+~~~java
+Instant cycleStart = ...;   // 2026-03-01T00:00:00Z
+Instant cycleEnd = ...;     // 2026-04-01T00:00:00Z
+Instant changeAt = ...;     // 2026-03-15T10:30:00Z
+ZoneId zone = ZoneId.of("Asia/Ho_Chi_Minh");
+long totalDays = ChronoUnit.DAYS.between(cycleStart.atZone(zone).toLocalDate(), cycleEnd.atZone(zone).toLocalDate());        // 31
+long usedDays = ChronoUnit.DAYS.between(cycleStart.atZone(zone).toLocalDate(), changeAt.atZone(zone).toLocalDate());         // 14
+long remainingDays = totalDays - usedDays;                             // 17
+// remainingDays dùng cho proration
+~~~
+
+{{ChronoUnit.DAYS.between}} đếm số ngày giữa hai mốc ngày (bỏ phần giờ). Nếu dùng thẳng {{Instant}}, 15/03 23:59 so với 01/03 00:00 vẫn cho 14 ngày vì chưa đủ 15 ngày nguyên — nên bài này quy đổi sang {{LocalDate}} trong {{ZoneId}} cố định trước khi đếm: 15/03 10:30 là ngày 15/03, cách 01/03 là 14 ngày, và ngày 15/03 còn nguyên để tính cho gói mới. Cách này đúng cho mọi tháng, mọi năm, không cần lo số ngày từng tháng.
+ 
+#### 2. Grace period (thời gian ân hạn) khi thanh toán thất bại
+Chu kỳ mới bắt đầu 01/04, hệ thống thu tiền nhưng thẻ bị từ chối. Hợp đồng cho **grace period 7 ngày** (01/04–07/04): dịch vụ vẫn hoạt động bình thường, hệ thống thử thu lại mỗi ngày. Nếu đến 08/04 00:00 vẫn chưa thu được → khóa tài khoản (SUSPENDED).
+ 
+Trạng thái theo thời gian:
+ 
+| Thời điểm | Trạng thái | Hành động |
+|---|---|---|
+| 01/04 00:00 | PAST_DUE | Ghi nợ, thử thu, dịch vụ vẫn mở |
+| 02/04–07/04 | PAST_DUE | Thử thu hàng ngày, dịch vụ vẫn mở |
+| 08/04 00:00 | SUSPENDED | Khóa tài khoản, ngừng dịch vụ |
+ 
+Test dùng {{Clock.fixed}} tại 01/04 00:00, 04/04, 07/04 23:59, 08/04 00:00 để bao trọn các biên.
+ 
+#### 3. Trial kết thúc chuyển sang trả tiền
+Khách đăng ký trial 14 ngày từ 01/03. Trial kết thúc 15/03 00:00 (khoảng nửa mở: trial bao gồm 01/03 00:00 đến 15/03 00:00). Ngày 15/03 là ngày đầu tiên của chu kỳ trả tiền.
+ 
+- 14/03 23:59: vẫn FREE, không tính tiền
+- 15/03 00:00: chuyển PAID, chu kỳ mới bắt đầu, tính tiền tháng đầu (hoặc proration nếu đăng ký giữa tháng)
+ 
+### Clock tiêm vào service: không bao giờ gọi Instant.now()
+ 
+~~~java
+class BillingService {
+    private final Clock clock;
+    private final ZoneId zone = ZoneId.of("Asia/Ho_Chi_Minh");
+ 
+    BillingService(Clock clock) { this.clock = clock; }
+ 
+    Instant now() { return Instant.now(clock); }   // điểm duy nhất đọc thời gian
+}
+~~~
+ 
+Production dùng {{Clock.system(zone)}}, test dùng {{Clock.fixed(instant, zone)}}.
+ 
+### Bẫy production hay gặp
+- **Dùng ngày lịch (LocalDate) thay vì Instant**: 15/03 10:30 so với 01/03 00:00 — nếu dùng LocalDate thì 15 - 1 = 14 ngày (đúng), nhưng 15/03 00:00 so với 01/03 00:00 thì LocalDate cho 14 ngày trong khi Instant cho 14 ngày nguyên vẹn (cũng đúng). Vấn đề xuất hiện khi múi giờ lệch: server UTC, khách Việt Nam. 15/03 00:00 Việt Nam = 14/03 17:00 UTC. Dùng LocalDate trên server UTC sẽ thấy 14/03 → tính sai 1 ngày. **Luôn dùng Instant + ZoneId cố định**.
+- **{{ChronoUnit.DAYS.between}} cắt giờ nếu chạy thẳng trên {{Instant}}**: 15/03 23:59 so với 01/03 00:00 cho 14 ngày (chưa đủ 15 ngày nguyên). Vì vậy bài này quy đổi sang {{LocalDate}} trong {{ZoneId}} cố định trước khi đếm: ngày đổi gói được tính là một ngày đầy đủ (15/03 10:30 vẫn còn 17 ngày). Nếu hợp đồng tính theo giờ thì dùng {{ChronoUnit.HOURS}}.
+- **Grace period tính sai biên**: grace 7 ngày nghĩa là 7 ngày nguyên vẹn sau ngày thất bại. Ngày thất bại + 7 ngày = ngày khóa. {{cycleStart.plusDays(7)}} cho đúng mốc 08/04 00:00.
+- **Trial kết thúc dùng khoảng đóng [start, end]**: dẫn đến ngày 15/03 vừa là ngày trial cuối vừa là ngày trả tiền đầu. Phải dùng **khoảng nửa mở** {{[trialStart, trialEnd)}} — trialEnd là 15/03 00:00, không thuộc trial.
+- **Làm tròn tiền không nhất quán**: một nơi làm tròn lên (Math.ceil), nơi khác làm tròn về gần nhất (Math.round). Chốt một {{RoundingPolicy}} dùng chung.
+ 
+### Ví dụ đời thực: proration sai 1 ngày làm mất khoảng 161 triệu/tháng
+Một SaaS B2B 5.000 khách, gói trung bình 1.000.000đ/tháng. Code proration dùng LocalDate trên server UTC. Khách Việt Nam đổi gói lúc 15/03 08:00 (01:00 UTC). Server thấy LocalDate = 14/03 → tính remainingDays = 18 thay vì 17. Mỗi khách sai 1/31 tháng ≈ 32.258đ. 5.000 khách × 32.258đ ≈ 161 triệu/tháng chênh lệch. Sau khi đổi sang lấy ngày lịch trong ZoneId Asia/Ho_Chi_Minh rồi dùng ChronoUnit.DAYS, số dư khớp xuống cént.
+ 
+### Trả lời mẫu khi phỏng vấn
+"Khi hỏi 'test billing proration, grace period, trial thế nào', tôi nói: tôi tiêm Clock vào service, production dùng Clock.system(ZoneId), test dùng Clock.fixed tại từng mốc biên. Proration tính bằng ChronoUnit.DAYS.between trên ngày lịch trong ZoneId cố định (không dùng múi giờ máy) để đúng mọi tháng, mọi múi giờ. Grace period 7 ngày = cycleStart.plusDays(7) là mốc khóa, test tại 07/04 23:59 (vẫn mở) và 08/04 00:00 (đã khóa). Trial dùng khoảng nửa mở [start, end) nên trialEnd không thuộc trial. Test chạy dưới 10ms, bao trọn mọi nhánh: giữa chu kỳ, cuối chu kỳ, trong grace, hết grace, giữa trial, đúng ngày hết trial."
+ 
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Proration tháng 2 28 ngày và tháng 1 31 ngày tính sao?", "Grace period 7 ngày: ngày thứ 7 vẫn mở hay đã khóa?", "Trial 14 ngày: ngày thứ 14 là ngày trial cuối hay ngày trả tiền đầu?". Câu trả lời tốt: proration dùng ChronoUnit.DAYS.between(cycleStart, cycleEnd) cho tổng ngày, remainingDays = total - used; grace period kết thúc đúng cycleStart.plusDays(graceDays) (khoảng nửa mở); trialEnd = trialStart.plusDays(trialDays), trial là [trialStart, trialEnd). Bài tập dưới đây bắt bạn tự viết BillingService và test bằng Clock.fixed tại mọi mốc biên.`,
+  exercises: [
+    {
+      title: 'BillingService: proration, grace period, trial kết thúc với Clock.fixed',
+      prompt: `Cho sẵn enum {{Plan}} (FREE, PRO, BUSINESS), class {{Subscription}} (plan, cycleStart, cycleEnd, trialEnd, status; mutable, service cập nhật trực tiếp field), interface {{PaymentGateway}} (charge(amount) trả boolean), hằng số giá: PRO=300_000, BUSINESS=800_000, GRACE_DAYS=7. Hãy hoàn thiện {{BillingService}} nhận {{Clock}} và {{PaymentGateway}}:\n\n1. {{changePlan(sub, newPlan, now)}}: tính proration khi đổi gói giữa chu kỳ (sub.plan != FREE). Trả {{ProrationResult}} gồm:\n   - {{creditAmount}}: tiền hoàn của gói cũ = giá cũ × remainingDays / totalDays (làm tròn xuống bằng Math.floorDiv).\n   - {{debitAmount}}: tiền tính gói mới = giá mới × remainingDays / totalDays (làm tròn xuống).\n   - {{netAmount}} = debitAmount - creditAmount (có thể âm = hoàn tiền cho khách).\n   - Cập nhật sub.plan = newPlan, sub.cycleStart = now, sub.cycleEnd = now.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant().\n   - remainingDays = ChronoUnit.DAYS.between(now.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate()), totalDays = ChronoUnit.DAYS.between(oldCycleStart.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate()) (đếm theo ngày lịch trong ZONE, không theo giờ).\n\n2. {{attemptCharge(sub, now)}}: thử thu tiền cho chu kỳ hiện tại; nếu sub.plan == FREE và còn trong trial thì trả true mà không thu, nếu FREE đã hết trial thì nâng lên PRO, set ACTIVE/cycleStart=now/cycleEnd=+1 tháng rồi thu phí kỳ đầu.\n   - Nếu {{gateway.charge(price)}} thành công: sub.status = ACTIVE, sub.cycleStart = now, sub.cycleEnd = now.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant(), trả true.\n   - Nếu thất bại: sub.status = PAST_DUE, trả false.\n\n3. {{evaluateStatus(sub, now)}}: đánh giá trạng thái dựa trên thời gian.\n   - Nếu sub.trialEnd != null và now.isBefore(sub.trialEnd): FREE (vẫn trong trial).\n   - Nếu sub.status == PAST_DUE và now.isBefore(sub.cycleStart.plus(GRACE_DAYS, ChronoUnit.DAYS)): PAST_DUE (vẫn trong grace).\n   - Nếu sub.status == PAST_DUE và !now.isBefore(sub.cycleStart.plus(GRACE_DAYS, ChronoUnit.DAYS)): SUSPENDED (hết grace).\n   - Mặc định: sub.status.\n\nTất cả so sánh thời gian dùng Instant từ Clock, không dùng LocalDate.`,
+      starter: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+ 
+enum Plan { FREE, PRO, BUSINESS }
+ 
+class Subscription {
+    Plan plan;
+    Instant cycleStart;
+    Instant cycleEnd;
+    Instant trialEnd;
+    String status;
+
+    Subscription(Plan plan, Instant cycleStart, Instant cycleEnd, Instant trialEnd, String status) {
+        this.plan = plan;
+        this.cycleStart = cycleStart;
+        this.cycleEnd = cycleEnd;
+        this.trialEnd = trialEnd;
+        this.status = status;
+    }
+
+    Plan plan() { return plan; }
+    Instant cycleStart() { return cycleStart; }
+    Instant cycleEnd() { return cycleEnd; }
+    Instant trialEnd() { return trialEnd; }
+    String status() { return status; }
+}
+ 
+record ProrationResult(long creditAmount, long debitAmount, long netAmount) {}
+ 
+interface PaymentGateway {
+    boolean charge(long amountVnd);
+}
+ 
+class BillingService {
+    static final long PRO_PRICE = 300_000L;
+    static final long BUSINESS_PRICE = 800_000L;
+    static final long GRACE_DAYS = 7L;
+static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    static Instant plusMonth(Instant t) {
+        return t.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant();
+    }
+
+    private final Clock clock;
+    private final PaymentGateway gateway;
+ 
+    BillingService(Clock clock, PaymentGateway gateway) {
+        this.clock = clock;
+        this.gateway = gateway;
+    }
+ 
+    Instant now() { return Instant.now(clock); }
+ 
+    long priceOf(Plan plan) {
+        return switch (plan) { case PRO -> PRO_PRICE; case BUSINESS -> BUSINESS_PRICE; default -> 0L; };
+    }
+ 
+    ProrationResult changePlan(Subscription sub, Plan newPlan, Instant now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    boolean attemptCharge(Subscription sub, Instant now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    String evaluateStatus(Subscription sub, Instant now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+ 
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    static Instant t(String local) { return LocalDateTime.parse(local).atZone(ZONE).toInstant(); }
+    static BillingService svc(Instant fixedNow, PaymentGateway gw) {
+        return new BillingService(Clock.fixed(fixedNow, ZONE), gw);
+    }
+    static Subscription sub(Plan plan, Instant cycleStart, Instant cycleEnd, Instant trialEnd, String status) {
+        return new Subscription(plan, cycleStart, cycleEnd, trialEnd, status);
+    }
+    public static void main(String[] args) {
+        check("proration: PRO->BUSINESS mid-cycle 31 days, change at day 15, remaining=17", () -> {
+            Instant cycleStart = t("2026-03-01T00:00:00");
+            Instant cycleEnd = t("2026-04-01T00:00:00"); // 31 days
+            Instant changeAt = t("2026-03-15T10:30:00"); // day 15, used=14, remaining=17
+            Subscription sub = sub(Plan.PRO, cycleStart, cycleEnd, null, "ACTIVE");
+            BillingService svc = svc(changeAt, amt -> true);
+            ProrationResult r = svc.changePlan(sub, Plan.BUSINESS, changeAt);
+            // totalDays=31, remainingDays=17
+            // credit = 300000 * 17 / 31 = 164516 (floor)
+            // debit = 800000 * 17 / 31 = 438709 (floor)
+            eq(164516L, r.creditAmount());
+            eq(438709L, r.debitAmount());
+            eq(274193L, r.netAmount());
+            eq(Plan.BUSINESS, sub.plan());
+            eq(changeAt, sub.cycleStart());
+        });
+        check("proration: February 28 days, change at day 10, remaining=19", () -> {
+            Instant cycleStart = t("2026-02-01T00:00:00");
+            Instant cycleEnd = t("2026-03-01T00:00:00"); // 28 days
+            Instant changeAt = t("2026-02-10T12:00:00"); // used=9, remaining=19
+            Subscription sub = sub(Plan.BUSINESS, cycleStart, cycleEnd, null, "ACTIVE");
+            BillingService svc = svc(changeAt, amt -> true);
+            ProrationResult r = svc.changePlan(sub, Plan.PRO, changeAt);
+            // totalDays=28, remainingDays=19
+            // credit = 800000 * 19 / 28 = 542857
+            // debit = 300000 * 19 / 28 = 203571
+            eq(542857L, r.creditAmount());
+            eq(203571L, r.debitAmount());
+            eq(-339286L, r.netAmount()); // negative = refund to customer
+        });
+        check("attemptCharge success: advances cycle, status ACTIVE", () -> {
+            Instant now = t("2026-04-01T00:00:00");
+            Subscription sub = sub(Plan.PRO, now, now.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant(), null, "ACTIVE");
+            BillingService svc = svc(now, amt -> true);
+            eq(true, svc.attemptCharge(sub, now));
+            eq("ACTIVE", sub.status());
+            eq(now, sub.cycleStart());
+        });
+        check("attemptCharge fail: status PAST_DUE, cycle unchanged", () -> {
+            Instant now = t("2026-04-01T00:00:00");
+            Subscription sub = sub(Plan.PRO, now, now.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant(), null, "ACTIVE");
+            BillingService svc = svc(now, amt -> false);
+            eq(false, svc.attemptCharge(sub, now));
+            eq("PAST_DUE", sub.status());
+            eq(now, sub.cycleStart()); // unchanged
+        });
+        check("grace period: day 1-7 still PAST_DUE, day 8 SUSPENDED", () -> {
+            Instant cycleStart = t("2026-04-01T00:00:00");
+            Subscription sub = sub(Plan.PRO, cycleStart, cycleStart.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant(), null, "PAST_DUE");
+            BillingService svc = svc(cycleStart, amt -> false); // now = cycleStart (day 1)
+            eq("PAST_DUE", svc.evaluateStatus(sub, cycleStart));
+            eq("PAST_DUE", svc.evaluateStatus(sub, t("2026-04-04T12:00:00"))); // day 4
+            eq("PAST_DUE", svc.evaluateStatus(sub, t("2026-04-07T23:59:59"))); // day 7 end
+            eq("SUSPENDED", svc.evaluateStatus(sub, t("2026-04-08T00:00:00"))); // day 8 start
+        });
+        check("trial: before trialEnd FREE, at trialEnd PAID", () -> {
+            Instant trialStart = t("2026-03-01T00:00:00");
+            Instant trialEnd = trialStart.plus(14L, ChronoUnit.DAYS); // 2026-03-15T00:00:00
+            Subscription sub = sub(Plan.FREE, trialStart, trialEnd, trialEnd, "ACTIVE");
+            BillingService svc = svc(trialStart, amt -> true);
+            eq("FREE", svc.evaluateStatus(sub, t("2026-03-14T23:59:59"))); // day 14 end
+            eq("ACTIVE", svc.evaluateStatus(sub, trialEnd)); // day 15 start = paid
+        });
+        check("trial then paid: charge at trialEnd starts new cycle", () -> {
+            Instant trialStart = t("2026-03-01T00:00:00");
+            Instant trialEnd = trialStart.plus(14L, ChronoUnit.DAYS);
+            Subscription sub = sub(Plan.FREE, trialStart, trialEnd, trialEnd, "ACTIVE");
+            BillingService svc = svc(trialEnd, amt -> true);
+            eq(true, svc.attemptCharge(sub, trialEnd));
+            eq(Plan.PRO, sub.plan()); // assume default paid plan is PRO
+            eq(trialEnd, sub.cycleStart());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+ 
+enum Plan { FREE, PRO, BUSINESS }
+ 
+class Subscription {
+    Plan plan;
+    Instant cycleStart;
+    Instant cycleEnd;
+    Instant trialEnd;
+    String status;
+
+    Subscription(Plan plan, Instant cycleStart, Instant cycleEnd, Instant trialEnd, String status) {
+        this.plan = plan;
+        this.cycleStart = cycleStart;
+        this.cycleEnd = cycleEnd;
+        this.trialEnd = trialEnd;
+        this.status = status;
+    }
+
+    Plan plan() { return plan; }
+    Instant cycleStart() { return cycleStart; }
+    Instant cycleEnd() { return cycleEnd; }
+    Instant trialEnd() { return trialEnd; }
+    String status() { return status; }
+}
+ 
+record ProrationResult(long creditAmount, long debitAmount, long netAmount) {}
+ 
+interface PaymentGateway {
+    boolean charge(long amountVnd);
+}
+ 
+class BillingService {
+    static final long PRO_PRICE = 300_000L;
+    static final long BUSINESS_PRICE = 800_000L;
+    static final long GRACE_DAYS = 7L;
+static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    static Instant plusMonth(Instant t) {
+        return t.atZone(ZONE).plus(1, ChronoUnit.MONTHS).toInstant();
+    }
+
+    private final Clock clock;
+    private final PaymentGateway gateway;
+ 
+    BillingService(Clock clock, PaymentGateway gateway) {
+        this.clock = clock;
+        this.gateway = gateway;
+    }
+ 
+    Instant now() { return Instant.now(clock); }
+ 
+    long priceOf(Plan plan) {
+        return switch (plan) { case PRO -> PRO_PRICE; case BUSINESS -> BUSINESS_PRICE; default -> 0L; };
+    }
+ 
+    ProrationResult changePlan(Subscription sub, Plan newPlan, Instant now) {
+        if (sub.plan() == Plan.FREE) {
+            return new ProrationResult(0, 0, 0);
+        }
+        Instant oldCycleStart = sub.cycleStart();
+        Instant oldCycleEnd = sub.cycleEnd();
+        long totalDays = ChronoUnit.DAYS.between(oldCycleStart.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate());
+        long remainingDays = ChronoUnit.DAYS.between(now.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate());
+        if (remainingDays < 0) remainingDays = 0;
+        long oldPrice = priceOf(sub.plan());
+        long newPrice = priceOf(newPlan);
+        long creditAmount = Math.floorDiv(oldPrice * remainingDays, totalDays);
+        long debitAmount = Math.floorDiv(newPrice * remainingDays, totalDays);
+        long netAmount = debitAmount - creditAmount;
+        sub.plan = newPlan;
+        sub.cycleStart = now;
+        sub.cycleEnd = plusMonth(now);
+        return new ProrationResult(creditAmount, debitAmount, netAmount);
+    }
+ 
+    boolean attemptCharge(Subscription sub, Instant now) {
+        if (sub.plan == Plan.FREE) {
+            if (sub.trialEnd != null && now.isBefore(sub.trialEnd)) return true;
+            sub.plan = Plan.PRO;
+            sub.status = "ACTIVE";
+            sub.cycleStart = now;
+            sub.cycleEnd = plusMonth(now);
+            return gateway.charge(PRO_PRICE);
+        }
+        long price = priceOf(sub.plan);
+        boolean ok = gateway.charge(price);
+        if (ok) {
+            sub.status = "ACTIVE";
+            sub.cycleStart = now;
+            sub.cycleEnd = plusMonth(now);
+            return true;
+        }
+        sub.status = "PAST_DUE";
+        return false;
+    }
+ 
+    String evaluateStatus(Subscription sub, Instant now) {
+        if (sub.trialEnd() != null && now.isBefore(sub.trialEnd())) {
+            return "FREE";
+        }
+        if ("PAST_DUE".equals(sub.status())) {
+            Instant graceEnd = sub.cycleStart().plus(GRACE_DAYS, ChronoUnit.DAYS);
+            if (now.isBefore(graceEnd)) {
+                return "PAST_DUE";
+            } else {
+                return "SUSPENDED";
+            }
+        }
+        return sub.status();
+    }
+}`,
+      hints: [
+        'Proration: totalDays = ChronoUnit.DAYS.between(oldCycleStart.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate()); remainingDays = ChronoUnit.DAYS.between(now.atZone(ZONE).toLocalDate(), oldCycleEnd.atZone(ZONE).toLocalDate()); credit = floor(oldPrice * remaining / total); debit = floor(newPrice * remaining / total). Dùng Math.floorDiv cho làm tròn xuống.',
+        'Grace period: graceEnd = cycleStart.plus(GRACE_DAYS, ChronoUnit.DAYS); trong grace nếu now.isBefore(graceEnd) thì PAST_DUE, ngược lại SUSPENDED. Biên: 07/04 23:59 vẫn PAST_DUE, 08/04 00:00 SUSPENDED.',
+        'Trial: trialEnd = trialStart.plus(trialDays, ChronoUnit.DAYS); khoảng trial là [trialStart, trialEnd) — nửa mở. now.isBefore(trialEnd) thì FREE, tại trialEnd trở đi là PAID.',
+        'Luôn dùng Instant từ Clock, không bao giờ dùng LocalDate.now(). ZoneId cố định Asia/Ho_Chi_Minh cho cả production và test.',
+      ],
+      explain: `Bài tập này chốt ba thói quen billing an toàn:\n\n- **Proration theo ngày lịch trong ZONE**: totalDays và remainingDays tính bằng LocalDate từ Instant (toLocalDate(ZONE)), tự động đúng cho tháng 28/29/30/31 ngày và mọi múi giờ nhờ ZoneId cố định. Math.floorDiv cho làm tròn xuống nhất quán.\n- **Grace period bằng plus(days, ChronoUnit.DAYS) trên Instant**: cycleStart.plus(7, ChronoUnit.DAYS) cho mốc khóa chính xác, so sánh bằng isBefore (khoảng nửa mở) nên ngày 7 cuối giờ vẫn mở, ngày 8 00:00 đã khóa.\n- **Trial bằng khoảng nửa mở [start, end)**: trialEnd = trialStart.plus(14, ChronoUnit.DAYS); isBefore(trialEnd) = FREE; tại trialEnd trở đi = PAID. Tránh lỗi ngày 14/15 bị tính hai lần.\n\nTest dùng Clock.fixed tại 6 mốc: giữa chu kỳ (proration), cuối chu kỳ, ngày 1/4/7/8 grace, ngày 14/15 trial — bao trọn mọi biên trong vài mili giây. Đây là mẫu test mà mọi hệ thống SaaS billing nên có từ ngày đầu.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Proration khi đổi gói giữa chu kỳ 31 ngày, đổi tại ngày 15 (đã trôi 14 ngày nguyên). remainingDays = ?',
+      options: [
+        '16',
+        '17',
+        '15',
+        '14',
+      ],
+      answer: 1,
+      explain: `ChronoUnit.DAYS.between(01/03 00:00, 15/03 10:30) = 14 ngày nguyên. totalDays = 31. remainingDays = 31 - 14 = 17. Ngày 15 chưa trôi qua ngày nguyên nên không tính vào usedDays.`,
+    },
+    {
+      q: 'Grace period 7 ngày. Chu kỳ bắt đầu 01/04. Ngày 07/04 23:59 trạng thái gì? Ngày 08/04 00:00 trạng thái gì?',
+      options: [
+        '07/04 23:59 = PAST_DUE, 08/04 00:00 = SUSPENDED',
+        '07/04 23:59 = SUSPENDED, 08/04 00:00 = SUSPENDED',
+        '07/04 23:59 = PAST_DUE, 08/04 00:00 = PAST_DUE',
+        '07/04 23:59 = ACTIVE, 08/04 00:00 = SUSPENDED',
+      ],
+      answer: 0,
+      explain: `graceEnd = 01/04 + 7 ngày = 08/04 00:00. Khoảng grace là [01/04, 08/04) — nửa mở. 07/04 23:59 < graceEnd → PAST_DUE. 08/04 00:00 không < graceEnd → SUSPENDED.`,
+    },
+    {
+      q: 'Trial 14 ngày bắt đầu 01/03. trialEnd = ?. Ngày 14/03 23:59 trạng thái? Ngày 15/03 00:00 trạng thái?',
+      options: [
+        'trialEnd=15/03 00:00, 14/03 23:59=FREE, 15/03 00:00=ACTIVE',
+        'trialEnd=14/03 00:00, 14/03 23:59=ACTIVE, 15/03 00:00=ACTIVE',
+        'trialEnd=15/03 00:00, 14/03 23:59=ACTIVE, 15/03 00:00=FREE',
+        'trialEnd=16/03 00:00, 14/03 23:59=FREE, 15/03 00:00=FREE',
+      ],
+      answer: 0,
+      explain: `trialEnd = 01/03 + 14 ngày = 15/03 00:00. Trial là khoảng nửa mở [01/03, 15/03). 14/03 23:59 < trialEnd → FREE. 15/03 00:00 không < trialEnd → kết thúc trial, chuyển PAID (ACTIVE).`,
+    },
+  ],
+  related: ['testing-002', 'testing-009', 'testing-028'],
+  tags: ['clock', 'billing', 'proration', 'grace period', 'trial', 'subscription', 'chronoUnit', 'fixed clock'],
+},
 );
