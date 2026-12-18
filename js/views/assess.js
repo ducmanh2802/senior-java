@@ -51,6 +51,18 @@
       'assess.retake': 'Làm lại test', 'assess.changeCompany': 'Đổi công ty', 'assess.openPath': 'Mở lộ trình học',
       'assess.lastTest': 'Bài test gần nhất ({date})', 'assess.empty': 'Chưa có chặng nào để xếp lịch.',
       'assess.back': '← Quay lại',
+      'assess.reset': '🔄 Đặt lại lộ trình',
+      'assess.resetForm': 'Đặt lại lộ trình',
+      'assess.resetStart': 'Ngày bắt đầu',
+      'assess.resetWeeks': 'Số tuần muốn hoàn thành',
+      'assess.resetDone': 'Bỏ các mục đã hoàn thành',
+      'assess.resetSave': 'Lưu lộ trình mới',
+      'assess.resetCancel': 'Huỷ',
+      'assess.resetWarn': 'Mỗi tuần ~{x} giờ (~{y} phút/ngày), trước đây {z} giờ',
+      'assess.resetLoad': 'Mỗi tuần ~{x} giờ (~{y} phút/ngày), trước đây {z} giờ',
+      'assess.resetConfirm': 'Đặt lại lộ trình thành {weeks} tuần, bắt đầu {date}? Kết quả bài test (scores) được giữ; chỉ lộ trình thay đổi.',
+      'assess.resetError': 'Ngày hoặc số tuần không hợp lệ.',
+      'assess.resetEmpty': 'Không còn mục nào để xếp lịch.',
     },
     en: {
       'assess.title': 'Skill assessment',
@@ -93,6 +105,18 @@
       'assess.retake': 'Retake the test', 'assess.changeCompany': 'Change company', 'assess.openPath': 'Open learning path',
       'assess.lastTest': 'Latest test ({date})', 'assess.empty': 'Nothing to schedule.',
       'assess.back': '← Back',
+      'assess.reset': '🔄 Reset plan',
+      'assess.resetForm': 'Reset plan',
+      'assess.resetStart': 'Start date',
+      'assess.resetWeeks': 'Number of weeks to finish',
+      'assess.resetDone': 'Skip completed items',
+      'assess.resetSave': 'Save new plan',
+      'assess.resetCancel': 'Cancel',
+      'assess.resetWarn': 'About {x} h per week (~{y} min/day), previously {z} h',
+      'assess.resetLoad': 'About {x} h per week (~{y} min/day), previously {z} h',
+      'assess.resetConfirm': 'Reset the plan to {weeks} weeks starting {date}? Your test scores are kept; only the plan changes.',
+      'assess.resetError': 'Invalid date or number of weeks.',
+      'assess.resetEmpty': 'There are no items left to schedule.',
     },
   });
 
@@ -333,6 +357,74 @@
     };
   }
 
+  // ---------- plan reset (T4004) ----------
+  function localDate(ts) {
+    const d = new Date(ts);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function parseDateInput(v) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
+    if (!m) return null;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (!isFinite(d.getTime()) || d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+    return App.startOfDay(d.getTime());
+  }
+  /** Greedy pack in the given order into weeks of at most `cap` minutes (the buildPlan rule).
+   *  Returns { weeks: [{n,m,items}], totalMinutes, cap }; cap = ceil(total / n). Items are never split.
+   *  The result has exactly `n` weeks: if the greedy pass needs more weeks (an item/bin is infeasible),
+   *  adjacent weeks with the smallest total are merged (order kept); if the content is shorter than the
+   *  request, the remaining weeks are empty. */
+  function rebalance(items, n) {
+    const list = (items || []).slice();
+    const count = Math.max(1, Math.floor(Number(n) || 1));
+    const total = list.reduce((s, it) => s + (Number(it && it.m) || 0), 0);
+    const cap = Math.ceil(total / count);
+    const weeks = [];
+    let cur = null;
+    list.forEach(it => {
+      const m = Number(it && it.m) || 0;
+      if (!cur || (cur.items.length && cur.m + m > cap)) {
+        cur = { n: weeks.length + 1, m: 0, items: [] };
+        weeks.push(cur);
+      }
+      cur.items.push(it);
+      cur.m += m;
+    });
+    while (weeks.length > count) {
+      let at = -1, sum = Infinity;
+      for (let i = 0; i < weeks.length - 1; i++) {
+        const s = weeks[i].m + weeks[i + 1].m;
+        if (s < sum) { sum = s; at = i; }
+      }
+      if (at < 0) break;
+      weeks[at].items = weeks[at].items.concat(weeks[at + 1].items);
+      weeks[at].m += weeks[at + 1].m;
+      weeks.splice(at + 1, 1);
+    }
+    while (weeks.length < count) weeks.push({ n: weeks.length + 1, m: 0, items: [] });
+    weeks.forEach((w, i) => { w.n = i + 1; });
+    return { weeks, totalMinutes: total, cap };
+  }
+  /** Drop lessons already marked known — the same 'done' criterion the plan view uses. */
+  function filterCompleted(items, isKnown) {
+    const known = isKnown || (id => App.store.getStatus(id) === 'known');
+    return (items || []).filter(it => !(it && it.k === 'lesson' && known(it.id)));
+  }
+  /** New plan object: same stages/company/profile, re-cut into `n` weeks starting at startTs (00:00 local). */
+  function resetPlanState(base, items, n, startTs, now) {
+    const r = rebalance(items, n);
+    const total = r.totalMinutes;
+    return Object.assign({}, base, {
+      createdAt: startTs,
+      timeline: n,
+      hours: Math.ceil(r.cap / 60),
+      totalMinutes: total,
+      needHours: Math.ceil(total / 60 / n),
+      weeks: r.weeks.map(w => ({ n: w.n, m: w.m, over: false, items: w.items })),
+      resetAt: now == null ? Date.now() : now,
+    });
+  }
+
   // ---------- storage ----------
   function saved() {
     const a = App.store.data.assess;
@@ -501,9 +593,12 @@
     return '<section class="as-review"><h3>' + esc(tr('review', { n: S.items.length })) + '</h3>' + rows + '</section>';
   }
   function resultHtml() {
+    const saved = savedPlan();
     return head(3) + '<h2 class="as-h2">' + esc(tr('result')) + '</h2>' + summaryHtml(S.result, S.profile) +
       '<div class="row as-actions"><button type="button" class="btn primary lg" data-act="to-company">' + esc(tr('toCompany')) + ' <kbd>Enter</kbd></button>' +
-      '<button type="button" class="btn ghost" data-act="retake">' + esc(tr('retake')) + '</button></div>' + reviewHtml();
+      (saved ? '<button type="button" class="btn ghost" data-act="reset-plan">' + esc(tr('reset')) + '</button>' : '') +
+      '<button type="button" class="btn ghost" data-act="retake">' + esc(tr('retake')) + '</button></div>' + reviewHtml() +
+      (S.resetOpen ? resetFormHtml(saved) : '');
   }
 
   function gapHtml() {
@@ -573,9 +668,10 @@
   function planStepHtml() {
     return head(5) + '<h2 class="as-h2">' + esc(tr('plan')) + '</h2>' +
       '<div class="row as-actions"><button type="button" class="btn primary lg" data-act="save">' + esc(tr('save')) + ' <kbd>S</kbd></button>' +
+      '<button type="button" class="btn ghost" data-act="reset-plan">' + esc(tr('reset')) + '</button>' +
       '<button type="button" class="btn" data-act="to-company">' + esc(tr('changeCompany')) + '</button>' +
       '<button type="button" class="btn ghost" data-act="retake">' + esc(tr('retake')) + '</button></div>' +
-      planHtml(S.plan, false);
+      planHtml(S.plan, false) + (S.resetOpen ? resetFormHtml(S.plan) : '');
   }
   function savedHtml() {
     const plan = savedPlan(), last = lastTest();
@@ -586,9 +682,78 @@
       (S.justSaved ? '<p class="as-ok card small" role="status">✅ ' + esc(tr('saved')) + '</p>' : '') +
       '<div class="page-head as-saved-head"><h2>🗺️ ' + esc(tr('myPlan')) + '</h2>' +
       '<div class="row"><button type="button" class="btn" data-act="change-company">' + esc(tr('changeCompany')) + '</button>' +
+      '<button type="button" class="btn ghost" data-act="reset-plan">' + esc(tr('reset')) + '</button>' +
       '<button type="button" class="btn ghost" data-act="retake">' + esc(tr('retake')) + ' <kbd>R</kbd></button>' +
       '<a class="btn ghost" href="#/path">' + esc(tr('openPath')) + '</a></div></div>' +
-      sumTest + planHtml(plan, true);
+      sumTest + planHtml(plan, true) + (S.resetOpen ? resetFormHtml(plan) : '');
+  }
+
+  // ---------- reset plan (T4004) ----------
+  function resetTarget() {
+    if (S.step === 'plan' && S.plan && Array.isArray(S.plan.weeks)) return S.plan;
+    return savedPlan();
+  }
+  function resetItems(target) {
+    return (target.weeks || []).reduce((acc, w) => acc.concat(w.items || []), []);
+  }
+  function resetNumbers(target, n, skipDone) {
+    const kept = skipDone ? filterCompleted(resetItems(target)) : resetItems(target);
+    if (!kept.length) return null;
+    const r = rebalance(kept, n);
+    const x = Math.ceil(r.cap / 60);
+    return { kept, r, x, y: x * 60 / 6, z: Number(target.hours) || 0 };
+  }
+  function updateResetHint(root) {
+    const target = resetTarget();
+    const nEl = root && root.querySelector('#asResetWeeks');
+    const doneEl = root && root.querySelector('#asResetDone');
+    const el = root && root.querySelector('#asResetHint');
+    if (!target || !nEl || !el) return;
+    const n = Math.max(1, Math.round(Number(nEl.value) || 1));
+    const skipDone = !(doneEl && doneEl.checked === false);
+    const q = resetNumbers(target, n, skipDone);
+    if (!q) { el.className = 'small as-error as-reset-hint'; el.textContent = tr('resetEmpty'); return; }
+    el.className = 'small ' + (q.x > q.z ? 'as-warn' : 'muted') + ' as-reset-hint';
+    el.textContent = tr(q.x > q.z ? 'resetWarn' : 'resetLoad', { x: q.x, y: q.y, z: q.z });
+  }
+  function resetFormHtml(target) {
+    if (!target) return '';
+    const oldWeeks = (target.weeks && target.weeks.length) || target.timeline || 1;
+    return '<section class="card as-reset"><h3>' + esc(tr('resetForm')) + '</h3>' +
+      '<div class="as-reset-grid">' +
+        '<label for="asResetStart">' + esc(tr('resetStart')) +
+          '<input class="input" type="date" id="asResetStart" value="' + esc(localDate(Date.now())) + '"></label>' +
+        '<label for="asResetWeeks">' + esc(tr('resetWeeks')) +
+          '<input class="input" type="number" id="asResetWeeks" min="1" max="' + (oldWeeks + 8) + '" value="' + oldWeeks + '"></label>' +
+        '<label class="as-reset-check"><input type="checkbox" id="asResetDone" checked> ' + esc(tr('resetDone')) + '</label>' +
+      '</div>' +
+      '<p class="small muted as-reset-hint" id="asResetHint"></p>' +
+      (S.resetError ? '<p class="as-error small" role="alert">' + esc(S.resetError) + '</p>' : '') +
+      '<div class="row as-actions"><button type="button" class="btn primary" data-act="reset-save">' + esc(tr('resetSave')) + '</button>' +
+      '<button type="button" class="btn ghost" data-act="reset-cancel">' + esc(tr('resetCancel')) + '</button></div>' +
+      '</section>';
+  }
+  function resetSave(root) {
+    const target = resetTarget();
+    const nEl = root && root.querySelector('#asResetWeeks');
+    const dEl = root && root.querySelector('#asResetStart');
+    const doneEl = root && root.querySelector('#asResetDone');
+    if (!target || !nEl || !dEl) { S.resetError = tr('resetError'); paint(root); return; }
+    const n = Math.round(Number(nEl.value));
+    const oldWeeks = (target.weeks && target.weeks.length) || target.timeline || 1;
+    const startTs = parseDateInput(dEl.value);
+    if (!isFinite(n) || n < 1 || n > oldWeeks + 8 || startTs == null) { S.resetError = tr('resetError'); paint(root); return; }
+    const skipDone = !(doneEl && doneEl.checked === false);
+    const q = resetNumbers(target, n, skipDone);
+    if (!q) { S.resetError = tr('resetEmpty'); paint(root); return; }
+    const msg = tr('resetConfirm', { weeks: n, date: App.fmtDate(startTs) }) +
+      (q.x > q.z ? ' ' + tr('resetWarn', { x: q.x, y: q.y, z: q.z }) : '');
+    if (!confirm(msg)) { S.resetError = ''; paint(root); return; }
+    const np = resetPlanState(target, q.kept, n, startTs);
+    mutate(a => { a.plan = np; });
+    S.resetOpen = false; S.resetError = '';
+    S.step = 'saved';
+    paint(root);
   }
 
   // ---------- flow ----------
@@ -686,6 +851,7 @@
     const html = S.step === 'test' ? testHtml() : S.step === 'result' ? resultHtml() : S.step === 'company' ? companyHtml()
       : S.step === 'plan' ? planStepHtml() : S.step === 'saved' && savedPlan() ? savedHtml() : profileHtml();
     root.innerHTML = html;
+    if (S.resetOpen) updateResetHint(root);
   }
 
   App.registerView('assess', {
@@ -714,9 +880,12 @@
         else if (act === 'back-result') { S.step = S.items.length ? 'result' : (savedPlan() ? 'saved' : 'profile'); paint(root); }
         else if (act === 'to-plan') makePlan(root);
         else if (act === 'save') savePlan(root);
-        else if (act === 'retake') { stopTimer(); S.justSaved = false; S.step = 'profile'; paint(root); }
+        else if (act === 'retake') { stopTimer(); S.justSaved = false; S.resetOpen = false; S.step = 'profile'; paint(root); }
         else if (act === 'show-saved') { S.step = 'saved'; paint(root); }
-        else if (act === 'change-company') { fromSaved(); S.justSaved = false; S.step = 'company'; paint(root); }
+        else if (act === 'change-company') { fromSaved(); S.justSaved = false; S.resetOpen = false; S.step = 'company'; paint(root); }
+        else if (act === 'reset-plan') { S.resetOpen = true; S.resetError = ''; paint(root); }
+        else if (act === 'reset-cancel') { S.resetOpen = false; S.resetError = ''; paint(root); }
+        else if (act === 'reset-save') resetSave(root);
       };
       const onSubmit = e => {
         if (e.target.id !== 'asProfile') return;
@@ -724,6 +893,7 @@
         if (!S.loading) startTest(root, readProfile(e.target));
       };
       const onInput = e => {
+        if (e.target.id && e.target.id.indexOf('asReset') === 0) { updateResetHint(root); return; }
         if (e.target.id !== 'asSearch') return;
         S.query = e.target.value;
         const grid = root.querySelector('#asCoGrid');
@@ -749,6 +919,10 @@
       root.addEventListener('click', onClick);
       root.addEventListener('submit', onSubmit);
       root.addEventListener('input', onInput);
+      const onResetChange = e => {
+        if (e.target && e.target.id && e.target.id.indexOf('asReset') === 0) updateResetHint(root);
+      };
+      root.addEventListener('change', onResetChange);
       return () => {
         gen++;
         stopTimer();   // the clock resumes (from startedAt) if the user comes back mid-test
@@ -756,9 +930,11 @@
         root.removeEventListener('click', onClick);
         root.removeEventListener('submit', onSubmit);
         root.removeEventListener('input', onInput);
+        root.removeEventListener('change', onResetChange);
       };
     },
   });
 
-  App.assess = { rng, buildTest, credit, itemWeight, score, summarize, gaps, buildPlan, currentWeek, state: S };
+  App.assess = { rng, buildTest, credit, itemWeight, score, summarize, gaps, buildPlan, currentWeek,
+    rebalance, filterCompleted, resetPlanState, resetNumbers, resetFormHtml, resetSave, localDate, parseDateInput, state: S };
 })();

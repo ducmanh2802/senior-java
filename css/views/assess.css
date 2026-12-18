@@ -91,6 +91,16 @@
 .view-assess .as-saved-head .row { gap: 8px; flex-wrap: wrap; }
 .view-assess .as-last summary { cursor: pointer; }
 
+/* reset plan (T4004) */
+.view-assess .as-reset { border: 1px solid var(--accent); }
+.view-assess .as-reset-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin: 10px 0; }
+.view-assess .as-reset-grid label { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); font-weight: 600; }
+.view-assess .as-reset-grid .input { width: 100%; }
+.view-assess .as-reset-check { flex-direction: row !important; align-items: center; gap: 8px; font-weight: 500; }
+.view-assess .as-reset-check input { width: 18px; height: 18px; flex: none; }
+.view-assess .as-reset-hint { margin: 0 0 8px; }
+.view-assess .as-reset-hint.as-warn { color: var(--warn); }
+
 @media (max-width: 520px) {
   .view-assess .as-bar-row { grid-template-columns: 1fr 36px; }
   .view-assess .as-bar-row .progress { grid-column: 1 / -1; grid-row: 2; }
