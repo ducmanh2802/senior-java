@@ -9844,6 +9844,221 @@ public void transferBFixed() {
       'Có phòng ngừa: retry SQLState 40P01, monitoring deadlock log, code review thứ tự khóa, static analysis'
     ],
     tags: ['postgresql', 'deadlock', 'transaction', 'concurrency', 'wallet', 'transfer', 'circular-wait', 'retry', 'sqlstate-40p01'],
+  },
+  {
+    id: 'lab-sql-114',
+    category: 'sql',
+    title: 'Báo cáo doanh thu hôm nay chậm 28 giây: work_mem quá thấp khiến SORT tràn ra đĩa (temp file)',
+    level: 'senior',
+    scenario: `### Bối cảnh
+Hệ thống bán lẻ **QuickSale** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{order_lines}} lưu chi tiết đơn hàng: **50 triệu dòng** (~12 GB heap). Cột {{created_at}} có index B-tree, cột {{product_id}} có index. Mỗi sáng đội giao dịch chạy báo cáo: tổng số lượng và doanh thu theo sản phẩm trong ngày, sắp xếp theo doanh thu giảm dần, lấy top 50.
+
+### Triệu chứng (05/06/2026, 08:15)
+- Báo cáo chạy **28 giây**, CPU RDS nhảy 100% một core, I/O đọc đĩa tăng đột biến.
+- Cùng câu truy vấn, ngày hôm qua chạy 1,2 giây. Không ai đổi code, không thêm index.
+- pg_stat_activity cho thấy session báo cáo trạng thái **active**, wait_event **DataFileRead** (đọc từ temp file).
+
+### Số liệu
+- Bảng order_lines: 50.000.000 hàng, ~12 GB heap
+- work_mem hiện tại: **4 MB** (mặc định PostgreSQL)
+- log_temp_files: tắt (không ghi temp file vào log)
+- Dung lượng temp file ước lượng: ~145 MB (từ EXPLAIN ANALYZE)`,
+    artifacts: [
+      {
+        name: 'explain-analyze-report.txt',
+        lang: 'text',
+        content: `QUERY PLAN
+Limit  (cost=1.25..145678.90 rows=50 width=48) (actual time=1200.500..28105.400 rows=50 loops=1)
+  ->  Sort  (cost=1.25..145678.90 rows=1200000 width=48) (actual time=1200.490..28100.200 rows=1200000 loops=1)
+        Sort Key: (sum(quantity * price)) DESC
+        Sort Method: external merge  Disk: 145832kB
+        ->  HashAggregate  (cost=1.25..123456.78 rows=1200000 width=48) (actual time=800.300..11500.600 rows=1200000 loops=1)
+              Group Key: product_id
+              ->  Bitmap Heap Scan on order_lines  (cost=1.25..98765.43 rows=1200000 width=24) (actual time=10.200..800.200 rows=1200000 loops=1)
+                    Recheck Cond: (created_at >= '2026-06-04 00:00:00+07'::timestamp)
+                    Heap Blocks: exact=345678
+                    ->  Bitmap Index Scan on idx_order_lines_created_at  (cost=0.00..3456.78 rows=1200000 width=0) (actual time=5.100..10.100 rows=1200000 loops=1)
+                          Index Cond: (created_at >= '2026-06-04 00:00:00+07'::timestamp)
+Planning time: 2.500 ms
+Execution Time: 28105.400 ms`,
+      },
+      {
+        name: 'show-work-mem.txt',
+        lang: 'text',
+        content: `quicksale=# SHOW work_mem;
+ work_mem
+----------
+ 4MB
+(1 row)
+
+quicksale=# SHOW log_temp_files;
+ log_temp_files
+----------------
+ -1
+(1 row)
+
+-- log_temp_files = -1 (tat): PostgreSQL KHONG ghi temp file vao log.
+-- work_mem = 4MB: moi phep SORT/HASH trong mot cau chi duoc dung 4 MB RAM.`,
+      },
+      {
+        name: 'pg-stat-user-tables.txt',
+        lang: 'text',
+        content: `quicksale=# SELECT relname, n_live_tup, n_dead_tup, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname = 'order_lines';
+      relname     |  n_live_tup  | n_dead_tup |       last_analyze       | last_autoanalyze
+------------------+--------------+------------+--------------------------+------------------
+ order_lines      | 50000000     | 245000     | 2026-06-03 03:00:00+07 | 2026-06-04 02:15:00+07`,
+      },
+    ],
+    questions: [
+      'Tai sao bao cao cham 28 giay du co index tren created_at va product_id? Dan chung tu EXPLAIN ANALYZE.',
+      'work_mem dong vai tro gi trong SORT va HASH AGGREGATE? Tai sao work_mem = 4 MB gay tran ra dia?',
+      'Ban sua ngan han (hom nay) va dai han (tuan nay) the nao? Giai thich trade-off cua tang work_mem.',
+    ],
+    hints: [
+      'EXPLAIN ANALYZE hien thi Sort Method: external merge Disk: 145832 kB — nghia la du lieu lon hon work_mem, PostgreSQL ghi tep ra dia.',
+      'work_mem la bo nho cho MOT phep SORT/HASH trong mot cau truy van (khong phai tong cho toan session). Neu du lieu vuot qua work_mem, PostgreSQL dung tep tam (external merge sort / hash spill).',
+    ],
+    answer: `### Nguyen nhan goc
+Cau bao cao GROUP BY product_id tren 1,2 trieu hang (khoang 6 thang du lieu) roi SORT theo doanh thu giam dan de lay TOP 50. work_mem = 4 MB qua nho de chua bang bam (hash table) va day sap xep cua 1,2 trieu hang. PostgreLayout khong du RAM nen dung **external merge sort** va **hash spill**, ghi khoang 145 MB ra tep tam tren dia. Viec doc/ghi tep tam cham hon RAM rat nhieu (ms moi lan doc/page) nen Execution Time nhay tu ~1 giay len **28 giay**, CPU core nhay 100% vi I/O cho.
+
+### Dan chung
+- **Artifact explain-analyze-report.txt**: Dong {{Sort Method: external merge  Disk: 145832kB}} xac nhan sap xep tran ra dia. {{HashAggregate}} tren 1,2 trieu hang. {{Execution Time: 28105.400 ms}} (28 giay).
+- **Artifact show-work-mem.txt**: {{work_mem = 4MB}} (mac dinh), {{log_temp_files = -1}} (tat, khong ghi tep tam vao log nen kho phat hien).
+- **Artifact pg-stat-user-tables.txt**: Bang co 50 trieu hang, statistics da phan tich hom nay (last_analyze hom nay) — nen khong van de statistics cu.
+- **Trieu chung**: wait_event DataFileRead, CPU 100% mot core, I/O dia tang — khop voi doc/ghi tep tam.
+
+### Cach sua
+**Ngan han (hom nay):**
+1. Tang work_mem cho session bao cao: {{SET work_mem = '256MB';}} truoc khi chay bao cao, hoac dat cho role giao dich: {{ALTER ROLE report_user SET work_mem = '256MB';}}. Voi 256 MB, bang bam 1,2 trieu hang va sap xep vao RAM, khong ghi tep tam, thoi gian ro xuoi duoi 2 giay.
+2. Bat {{log_temp_files = 0}} (hoac 1024) de ghi moi tep tam vao log, de phat hien truy van tran dia.
+3. Neu khong the tang work_mem (gioi han RAM), them {{LIMIT}} vao GROUP BY? Khong — GROUP BY phai xuat luat het truoc khi LIMIT. Thay vao do, push filter ngay gan nhat co the de giam so hang vao GROUP BY.
+
+**Dai han (tuan nay):**
+1. Xem liet **bang tom tato bao cao hang ngay** (summary table) cap nhat batch moi dem, bao cao doc bang tom tato nho thay van quet 1,2 trieu hang.
+2. Neu truy van bao cao chay dong thoi nhieu session, nho work_mem tinh **theo tung phep sort/hash trong tung cau** — 50 session x 256 MB = 12 GB co the lam het RAM. Dat work_mem can bang (vi du 64-128 MB) va theo doi {{pg_stat_database.temp_files}}, {{temp_bytes}}.
+3. Them chi muc phu hop neu can (o day index created_at da du de loc, van de la sort/hash sau loc).
+
+### Phong ngua
+- Giam doi {{pg_stat_database.temp_files}} va {{temp_bytes}}; bao dong khi tep tam sinh ra nhieu trong gio cao diem.
+- Dat {{log_temp_files = 0}} tren production de ghi log moi tep tam.
+- Code review: truy van GROUP BY / ORDER BY / DISTINCT tren bang lon phai di kem EXPLAIN ANALYZE, kiem tra co {{external merge}} hoac {{Disk:}} khong.
+- Khong de work_mem qua cao toan cuc (anh huong toan session); dung {{ALTER ROLE}} hoac {{SET}}Local cho session bao cao.
+
+> Senior tip: **work_mem tinh cho tung phep toan, khong cho toan cau hay toan session.** Mot cau truy van co 2 phep SORT va 1 phep HASH co the dung den 3 x work_mem RAM. Tang work_mem toan cuc qua cao tren RDS voi nhieu connection de gay OOM hoac swap — h tang cho role/session cu thuc chay bao cao, va theo doi temp_files thay vi doan.`,
+    rubric: [
+      'Chi dung nguyen nhan: work_mem 4 MB qua nho khien SORT/HASH tran ra dia tep tam, doc/ghi dia cham',
+      'Dan chung dung: EXPLAIN ANALYZE Sort Method external merge Disk, tep tam, work_mem = 4MB, Execution Time 28s',
+      'Giai thich dung co che: work_mem la bo nho cho moi phep SORT/HASH trong mot cau, vuot qua thi external merge / hash spill',
+      'De xuat sua dung: tang work_mem cho session/role bao cao, bat log_temp_files, bang tom tato, can bang RAM nhieu session',
+      'Co phong ngua: giam doi temp_files/temp_bytes, code review EXPLAIN tren truy van GROUP BY/ORDER BY lon'
+    ],
+    tags: ['postgresql', 'work-mem', 'sort', 'hash', 'temp-file', 'external-merge', 'performance', 'explain-analyze', 'reporting'],
+  },
+  {
+    id: 'lab-sql-115',
+    category: 'sql',
+    title: 'Tim don theo trang thai trong cot JSONB cham 12 giay: thieu chi muc GIN',
+    level: 'senior',
+    scenario: `### Bo canh
+He thong don hang **FastMart** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 tren RDS, 8 vCPU / 64 GB RAM). Bang {{orders}} luu don hang: **10 trieu dong** (~4 GB heap). Cot {{payload}} kieu {{jsonb}} luu du lieu linh hoach (trang thai don, vung, ma khuyen mai, metadata…) co cau thuc thay doi theo thoi gian. Doi van hanh thich chay truy van: tim don co trang thai {{paid}} o vung {{HCM}} trong ngay hom nay, xuat ra Excel cho ke toan.
+
+### Trieu chung (12/07/2026, 14:30)
+- Truy van {{SELECT * FROM orders WHERE payload ->> 'status' = 'paid' AND payload ->> 'region' = 'HCM' AND created_at >= '2026-07-12'}} chay **12 giay**.
+- EXPLAIN cho hien thi **Seq Scan toan bang orders** (10 trieu dong), khong dung chi muc nao.
+- Bang da co chi muc B-tree tren {{created_at}} va {{id}}, nhung planner van chon Seq Scan.
+
+### So lieu
+- Bang orders: 10.000.000 hang, ~4 GB heap
+- Cot payload: jsonb, khong co chi muc
+- Chi muc hien co: orders_pkey (id), idx_orders_created_at (created_at)
+- Ty le don status=paid: ~15% (1,5 trieu dong), region=HCM: ~20%
+- Ty le don vua status=paid va region=HCM: ~3% (300.000 dong)`,
+    artifacts: [
+      {
+        name: 'schema-orders.sql',
+        lang: 'sql',
+        content: `CREATE TABLE orders (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    payload JSONB NOT NULL
+);
+CREATE INDEX idx_orders_created_at ON orders (created_at);
+-- KHONG co chi muc tren cot payload (jsonb)`,
+      },
+      {
+        name: 'explain-analyze-jsonb.txt',
+        lang: 'text',
+        content: `QUERY PLAN
+Seq Scan on orders  (cost=0.00..289670.10 rows=300000 width=1200) (actual time=12.300..12100.400 rows=300000 loops=1)
+  Filter: ((payload ->> 'status'::text) = 'paid'::text) AND ((payload ->> 'region'::text) = 'HCM'::text) AND (created_at >= '2026-07-12 00:00:00+07'::timestamp)
+  Rows Removed by Filter: 9700000
+Planning time: 0.800 ms
+Execution Time: 12100.400 ms`,
+      },
+      {
+        name: 'pg-stat-user-tables.txt',
+        lang: 'text',
+        content: `fastmart=# SELECT relname, n_live_tup, n_dead_tup, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname = 'orders';
+      relname |  n_live_tup | n_dead_tup |       last_analyze       | last_autoanalyze
+-------------+-------------+------------+--------------------------+------------------
+ orders      | 10000000    | 125000     | 2026-07-12 03:00:00+07 | 2026-07-12 02:15:00+07`,
+      },
+    ],
+    questions: [
+      'Tai sao truy van loc tren cot jsonb payload chay Seq Scan toan bang 10 trieu dong?',
+      'Chi muc GIN giup gi voi jsonb? jsonb_ops va jsonb_path_ops khac nhau na the nao, chon cai nao cho truy van nay?',
+      'Ban sua the nao (chi muc + cau truy van) de truy van chay duoi 100 ms? Dan chung bang EXPLAIN ANALYZE truoc/sau.',
+    ],
+    hints: [
+      'Toan tu {{->>}} trich gia tri van ban tu jsonb; toan tu {{@>}} kiem tra containment (chua cap khoa-gia tri). Chi muc GIN hieu qua voi {{@>}}, {{?}}, {{?|}}, {{?&}}.',
+      'jsonb_path_ops chi ho tro {{@>}} (chi muc nho hon, nhanh hon, it toi uu hon cho cac toan tu khac). jsonb_ops ho tro day du hon ({{->}}, {{->>}} co the dung expression index B-tree).',
+    ],
+    answer: `### Nguyen nhan goc
+Cot {{payload}} kieu {{jsonb}} luu du lieu ban cau truc, nhung bang orders **khong co chi muc nao tren cot payload**. Khi truy van loc bang {{payload ->> 'status' = 'paid'}}, PostgreSQL khong the tra cuu chi muc B-tree (chi muc B-tree tren cot jsonb luu toan bo gia tri jsonb, khong dung cho phep so sanh truong con). Do do planner chon **Seq Scan toan bang 10 trieu hang**, danh gia dieu kien loc cho moi hang, loai bo 9,7 trieu hang, giu lai 300.000 hang -> Execution Time 12 giay.
+
+### Dan chung
+- **Artifact explain-analyze-jsonb.txt**: {{Seq Scan on orders}}, {{Rows Removed by Filter: 9700000}}, {{Execution Time: 12100.400 ms}} (12 giay). Khong co {{Index Cond}} hay {{Index Only Scan}} trong plan.
+- **Artifact schema-orders.sql**: Chi co {{orders_pkey}} va {{idx_orders_created_at}}, khong co chi muc tren {{payload}}.
+- **Artifact pg-stat-user-tables.txt**: Statistics da phan tich hom nay (last_analyze hom nay) — khong van de statistics cu.
+
+### Cach sua
+1. **Tao chi muc GIN tren cot payload** (phu hop cho truy van containment/status):
+   ~~~sql
+   CREATE INDEX idx_orders_payload_gin ON orders USING GIN (payload jsonb_path_ops);
+   ~~~
+   {{jsonb_path_ops}} indexes toan tu containment {{@>}}, chi muc nho hon va nhanh hon {{jsonb_ops}} khi chi dung {{@>}}.
+2. **Viet truy van dung {{@>}} thay vi {{->>}} de tan dung GIN index**:
+   ~~~sql
+   SELECT * FROM orders
+   WHERE payload @> '{"status": "paid", "region": "HCM"}'
+     AND created_at >= '2026-07-12 00:00:00+07';
+   ~~~
+   Voi {{jsonb_path_ops}}, EXPLAIN se hien thi {{Bitmap Index Scan on idx_orders_payload_gin}} -> Index Cond tren {{payload @> ...}} -> chi doc 300.000 hang phu hop, thoi gian duoi 100 ms.
+3. Neu phai dung {{->>}} (trich truong don le), tao **expression index B-tree**:
+   ~~~sql
+   CREATE INDEX idx_orders_payload_status ON orders ((payload ->> 'status'));
+   CREATE INDEX idx_orders_payload_region ON orders ((payload ->> 'region'));
+   ~~~
+   Sau do truy van {{payload ->> 'status' = 'paid'}} dung duoc Index Scan tren expression index.
+
+### Phong ngua
+- Dan gia truy van jsonb thuc truoc khi chon loai chi muc: {{jsonb_path_ops}} cho containment ({{@>}}), {{jsonb_ops}} neu can cac toan tu khac ({{?}}, {{?|}}, {{?&}}) hoac expression index cho {{->>}}.
+- Khong them qua nhieu chi muc GIN (GIN lon va cham cap nhat hon B-tree); chi tao cho cot jsonb duoc loc thuong xuyen.
+- Theo doi {{pg_stat_user_indexes.idx_scan}}; neu chi muc GIN khong bao gio duoc dung, can nhac xoa.
+- Kiem tra EXPLAIN ANALYZE sau khi them chi muc, dam bao planner thuc su dung index ({{Index Cond}} / {{Bitmap Index Scan}}), khong chi co no trong danh sach chi muc.
+
+> Senior tip: **Chi muc B-tree tren cot jsonb giup du nhien khi truy van so sanh toan bo gia tri jsonb** (vi du payload = '{"status":"paid"}'), khong giup loc truong con. Voi jsonb, h chon GIN cho truy van loc truong, va nho {{jsonb_path_ops}} chi ho tro {{@>}} — neu code dung {{->>}} hoac {{?}}, phai dung {{jsonb_ops}} hoac expression index B-tree. Luon xac minh bang EXPLAIN ANALYZE sau khi tao chi muc: chi muc ton tai khac voi chi muc duoc planner dung.`,
+    rubric: [
+      'Chi dung nguyen nhan: cot jsonb khong co chi muc, truy van payload->> phai Seq Scan toan bang',
+      'Dan chung dung: EXPLAIN Seq Scan, Rows Removed by Filter 9,7 trieu, Execution Time 12s, schema khong co index tren payload',
+      'Giai thich dung co che: B-tree tren jsonb khong tra truong con; GIN index hieu qua voi @>/containment',
+      'De xuat sua dung: tao GIN index (jsonb_path_ops cho @>), viet truy van dung @>, hoac expression index B-tree cho ->>',
+      'Co phong ngua: danh gia jsonb_ops vs jsonb_path_ops, theo doi idx_scan, xac minh EXPLAIN sau tao chi muc'
+    ],
+    tags: ['postgresql', 'jsonb', 'gin-index', 'jsonb-path-ops', 'expression-index', 'seq-scan', 'performance', 'explain-analyze'],
   }
 );
 
