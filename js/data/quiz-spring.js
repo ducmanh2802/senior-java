@@ -17222,8 +17222,559 @@ public boolean placeOrder() {
 - **Rollback-only rồi UnexpectedRollbackException**: đó là trường hợp caller bắt exception của callee (transaction callee đánh dấu rollback-only, sau đó caller commit), khác hoàn toàn với việc cùng method tự bắt lỗi.
 - **Rollback ngay tại dòng gọi repository**: repository chỉ ném exception khi lưu lỗi; ở đây API thanh toán ném lỗi sau khi đơn đã lưu, và lỗi bị bắt nên không ảnh hưởng transaction đơn hàng.
 
-> Senior tip: nếu nghiệp vụ yêu cầu "thanh toán thất bại thì không lưu đơn", hãy ném exception ra ngoài (hoặc gọi {{TransactionAspect.currentTransactionStatus().setRollbackOnly()}}) thay vì im lặng bắt lỗi và trả false. Không ném lỗi ra ngoài là cách chắc chapest để interceptor commit dữ liệu "nửa vời".`
+> Senior tip: nếu nghiệp vụ yêu cầu "thanh toán thất bại thì không lưu đơn", hãy ném exception ra ngoài (hoặc gọi {{TransactionAspect.currentTransactionStatus().setRollbackOnly()}}) thay vì im lặng bắt lỗi và trả false. Không ném lỗi ra ngoài là cách chắc nhất để interceptor commit dữ liệu "nửa vời".`
+},
+{
+  id: 'qz-testing-091',
+  topic: 'testing', level: 'mid',
+  q: `Service {{OrderService}} gọi {{paymentGateway.charge(amount)}}. Bạn viết test method {{checkout()}}: muốn service chạy **logic thật** của nó, nhưng method {{charge()}} của gateway **không được gọi thật** (chỉ giả lập kết quả). Cách khai báo gateway trong test đúng nhất là gì?`,
+  options: [
+    '{{@Spy PaymentGateway gateway = new PaymentGateway();}} — spy **không gọi** method thật, mọi method đều trả giá trị mặc định như @Mock.',
+    '{{@Mock PaymentGateway gateway = new PaymentGateway();}} — @Mock **bắt buộc** phải dùng từ khóa new để tạo instance trước.',
+    '{{@Mock PaymentGateway gateway;}} — Mockito tự sinh bản giả hoàn toàn, method {{charge()}} không chạy thật, bạn stub kết quả bằng {{when(gateway.charge(any())).thenReturn("OK")}}; service {{OrderService}} vẫn chạy logic thật của nó.',
+    '{{@Spy PaymentGateway gateway;}} — spy không cần đối tượng thật, Mockito tự tạo instance mà không gọi constructor.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @Mock tạo bản giả hoàn toàn không gọi thật; @Spy gọi method thật trừ khi stub.**
+
+### Vì sao đúng
+{{@Mock PaymentGateway gateway;}} là annotation của Mockito. Mockito tự sinh ra một instance giả (dùng proxy), không gọi constructor thật của {{PaymentGateway}}. Khi test gọi {{gateway.charge(...)}}, method này **không chạy code thật** — nó trả về giá trị mặc định (null, số 0, false) trừ khi bạn stub bằng {{when(gateway.charge(any())).thenReturn("OK")}}.
+
+Service {{OrderService}} nhận gateway này qua constructor, chạy logic thật của nó (validation, tính toán), nhưng mọi lời gọi tới gateway đều bị bắt bởi mock và không đến cổng thanh toán thật. Đây là cách ly hoàn toàn, phù hợp nhất cho unit test.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 0**: sai, {{@Spy}} **gọi method thật** trừ khi bạn stub. Nếu dùng spy mà không stub {{charge()}}, code thật sẽ chạy và có thể gọi thật cổng thanh toán — trái yêu cầu.
+- **Phương án 1**: sai, {{@Mock}} **không bắt buộc** dùng {{new}}. Mockito tự tạo instance; viết {{@Mock PaymentGateway gateway = new PaymentGateway();}} thậm chí gây lẫn ý (instance từ {{new}} bị bỏ qua, Mockito sinh instance riêng).
+- **Phương án 3**: sai, {{@Spy}} **cần một instance thật**. Viết {{@Spy PaymentGateway gateway;}} mà không gán instance sẽ gây NullPointerException khi dùng; Mockito không tự tạo instance cho spy mà không gọi constructor.
+
+### Đi từng bước cho người mới
+Mock (giả đối tượng) là bản sao không chạy code thật, dùng để cách ly đối tượng đang test khỏi những đối tượng xung quanh (DB, API, email…). Spy (gián giác) là đối tượng thật được Mockito "bọc" lại: method nào không stub thì chạy thật, method nào stub thì chạy theo quy tắc bạn quy định. Dùng mock khi muốn cách ly hoàn toàn; dùng spy khi muốn chạy phần lớn code thật và chỉ thay đổi một vài method.
+
+> Senior tip: ưu tiên {{@Mock}} cho dependency bên ngoài (DB, API) trong unit test. Chỉ dùng {{@Spy}} khi thật sự cần chạy code thật của một class (ví dụ test một method và stub method khác), vì spy dễ gây side effect và làm test giòn hơn.`
+},
+{
+  id: 'qz-testing-092',
+  topic: 'testing', level: 'mid',
+  q: `Bạn có danh sách 50 mã sản phẩm và muốn chạy cùng một quy trình kiểm thử (kiểm tra giá, tồn tại trong DB) cho từng mã, nhưng **không** muốn viết 50 method {{@ParameterizedTest}} riêng lẻ. Tính năng JUnit 5 nào cho phép sinh ra các test case **trong lúc chạy**, mỗi case có tên riêng?`,
+  options: [
+    '{{@TestFactory}} kết hợp {{@DynamicTest}} — method factory trả về danh sách {{@DynamicTest}}, JUnit sinh và chạy các case này khi chạy test.',
+    '{{@Repeat(50)}} — lặp method test 50 lần, mỗi lần là một test case riêng biệt.',
+    '{{@TestCase(50)}} — annotation sinh 50 test case tự động từ một method.',
+    '{{@ParameterizedTest}} với {{@MethodSource}} — chỉ dùng được khi tất cả giá trị test đã biết trước lúc viết code, không thể sinh case tùy theo dữ liệu đọc được khi chạy.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @TestFactory kết hợp @DynamicTest sinh test case động khi chạy.**
+
+### Vì sao đúng
+{{@TestFactory}} đánh dấu một method là "nhà máy" sinh test. Method này không tự kiểm tra gì, mà **trả về một danh sách các {{@DynamicTest}}**. Mỗi {{@DynamicTest}} có tên riêng và chứa một Executable (lambda) kiểm tra một case. JUnit gọi method factory **khi chạy test**, sinh ra các case động, rồi chạy từng case như một test thường. Phù hợp khi danh sách case không biết trước (ví dụ đọc 50 mã sản phẩm từ file hoặc DB khi chạy).
+
+### Vì sao các phương án còn lại sai
+- **{{@Repeat(50)}}**: không có annotation này trong JUnit 5 (có {{@RepeatedTest}} nhưng lặp lại cùng một method, không sinh 50 case riêng biệt có tên khác nhau).
+- **{{@TestCase(50)}}**: không tồn tại trong JUnit 5.
+- **{{@ParameterizedTest}} với {{@MethodSource}}**: các giá trị phải được cung cấp bằng method source cố định, chạy ở thời điểm khám phá test, không linh hoạt bằng @TestFactory khi dữ liệu case chỉ biết được khi chạy.
+
+### Đi từng bước cho người mới
+Test động (dynamic test) khác test tĩnh: test tĩnh là method có {{@Test}} mà bạn viết rõ ràng trong code; test động được sinh ra trong lúc chương trình chạy, tên và số lượng có thể thay đổi mỗi lần. Mỗi {{@DynamicTest}} vẫn chạy {{@BeforeEach}}/{{@AfterEach}} quanh nó, nên mỗi case độc lập.
+
+> Senior tip: test động không hiển thị rõ trên một số IDE cũ và báo cáo coverage có thể gom chúng lại. Dùng khi thực sự cần (ví dụ dữ liệu test từ file bên ngoài), còn danh sách cố định hãy dùng {{@ParameterizedTest}} rõ ràng hơn.`
+},
+{
+  id: 'qz-testing-093',
+  topic: 'testing', level: 'lead', multi: true,
+  q: `Mặc định JUnit 5 **không đảm bảo** thứ tự chạy các method test trong một class. Bạn muốn kiểm thử một service quản lý tồn kho: test A tạo đơn hàng, test B kiểm tra số lượng còn lại, test C xóa đơn — và yêu cầu B chạy sau A, C chạy sau B. Phát biểu nào đúng về cách kiểm soát thứ tự? (Chọn 2)`,
+  options: [
+    '{{@Order(1)}}, {{@Order(2)}}, {{@Order(3)}} gắn lên các method test, cùng với {{@TestMethodOrder(MethodOrderer.OrderAnnotation.class)}} lên class, để JUnit chạy theo thứ tự số nguyên tăng dần.',
+    'JUnit 5 mặc định chạy các method test theo thứ tự alphabetical của tên method, nên bạn chỉ cần đặt tên a_taoDon, b_kiemTraTonKho, c_xoaDon.',
+    '{{@TestMethodOrder(MethodOrderer.MethodName.class)}} sắp xếp method test theo tên theo thứ tự alphabetical, nên có thể dùng tên có tiền tố số để kiểm soát.',
+    'Spring tự động rollback database và reset trạng thái giữa các test, nên thứ tự chạy không bao giờ ảnh hưởng đến kết quả.',
+    '{{@BeforeAll}} dùng để sắp xếp thứ tự chạy các method test.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: dùng @Order kết hợp @TestMethodOrder(OrderAnnotation), hoặc @TestMethodOrder(MethodName) với tên có tiền tố số.**
+
+### Vì sao đúng
+Mặc định JUnit 5 **không cam kết** thứ tự chạy các method test trong cùng class (thứ tự phụ thuộc JVM, có thể thay đổi giữa các lần chạy). Để kiểm soát:
+- {{@Order(1)}}, {{@Order(2)}}, {{@Order(3)}} gắn lên từng method, và class phải khai báo {{@TestMethodOrder(MethodOrderer.OrderAnnotation.class)}} — JUnit sẽ chạy theo số nguyên tăng dần.
+- {{@TestMethodOrder(MethodOrderer.MethodName.class)}} sắp xếp method theo tên theo thứ tự alphabetical; đặt tên có tiền tố số (test01, test02…) cũng kiểm soát được thứ tự.
+
+### Vì sao các phương án còn lại sai
+- **Mặc định alphabetical**: sai, JUnit 5 **không đảm bảo** thứ tự mặc định (không phải alphabetical).
+- **Spring rollback database giữa các test**: sai, JUnit không tự động rollback database. Chỉ Spring test với {{@Transactional}} mới rollback transaction, và chỉ khi cấu hình đúng; không dùng làm lý do bỏ qua thứ tự.
+- **{{@BeforeAll}} sắp xếp thứ tự**: sai, {{@BeforeAll}} chỉ chạy một lần trước tất cả test, không kiểm soát thứ tự các method test.
+
+### Đi từng bước cho người mới
+Thứ tự test quan trọng khi các test chia sẻ trạng thái (ví dụ test A ghi dữ liệu, test B đọc dữ liệu đó). Nhưng tốt nhất mỗi test nên tự tạo và dọn dẹp dữ liệu của mình, không phụ thuộc vào test khác. Nếu phải ép thứ tự, đó thường là dấu hiệu test chưa độc lập — hãy cân nhắc tách data setup vào {{@BeforeEach}} thay vì ép thứ tự.
+
+> Senior tip: tránh ép thứ tự test nếu có thể. Test phụ thuộc thứ tự rất dễ vỡ khi chạy song song hay khi thêm test mới. Chỉ dùng @Order cho những test thực sự phải chạy theo luồng (ví dụ test tích hợp tạo rồi xóa tài nguyên).`
+},
+{
+  id: 'qz-testing-094',
+  topic: 'testing', level: 'mid',
+  q: `Dự án có 200 test: 150 test unit chạy nhanh (mili giây) và 50 test tích hợp cần PostgreSQL/Testcontainers (chạy chậm). Trên CI bạn muốn mỗi pull request **chỉ chạy** test unit nhanh, còn test tích hợp chỉ chạy mỗi đêm. Annotation JUnit 5 nào dùng để phân nhóm và lọc này?`,
+  options: [
+    '{{@Tag("unit")}} gắn lên class hoặc method test, rồi cấu hình JUnit (trong {{junit-platform.properties}} hoặc Gradle/Maven) để chỉ chạy test có thẻ "unit".',
+    '{{@Category("unit")}} — annotation của JUnit 5 để phân loại test theo nhóm.',
+    '{{@Group("unit")}} — gắn nhãn nhóm test rồi lọc khi chạy.',
+    '{{@Label("unit")}} — gắn nhãn test để CI chọn chạy.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @Tag gắn nhãn, rồi cấu hình JUnit để chạy hoặc loại bỏ các thẻ đó.**
+
+### Vì sao đúng
+{{@Tag("unit")}} là annotation của JUnit 5, gắn lên class hoặc method test để gán nhãn. Sau đó bạn cấu hình JUnit (trong tệp {{junit-platform.properties}}, Gradle hay Maven) để **chỉ chạy** test có thẻ "unit" trên CI mỗi pull request, và chạy thẻ "integration" riêng mỗi đêm. Một test có thể gắn nhiều thẻ (ví dụ {{@Tag("unit") @Tag("fast")}}).
+
+~~~gradle
+test {
+    useJUnitPlatform {
+        includeTags "unit"
+    }
 }
+~~~
+
+### Vì sao các phương án còn lại sai
+- **{{@Category}}**: là annotation của **JUnit 4**, không phải JUnit 5.
+- **{{@Group}}** và **{{@Label}}**: không tồn tại trong JUnit 5.
+
+### Đi từng bước cho người mới
+Tag (nhãn) giống như dán tem vào mỗi test để phân loại. Thay vì chạy cả 200 test mỗi lần, bạn dán tem "unit" cho test nhanh, "integration" cho test chậm, rồi nói với công cụ chạy chỉ lấy tem "unit". Điều này giúp phản hồi nhanh cho lập trình viên và giữ test chậm chạy ít hơn.
+
+> Senior tip: đặt tên thẻ ngắn, không khoảng trắng (ví dụ "unit", "integration", "slow"). Tránh gắn quá nhiều thẻ trùng lặp làm rối cấu hình CI. Tag cũng dùng để loại bỏ test flaky tạm thời (excludeTags "flaky") cho tới khi sửa xong.`
+},
+{
+  id: 'qz-testing-095',
+  topic: 'testing', level: 'senior',
+  q: `Bạn viết test tích hợp cho {{OrderRepository}}. Trước mỗi test bạn muốn chèn 2 dòng mẫu vào bảng {{orders}} và {{order_items}} bằng file SQL, rồi xóa sạch sau khi xong. Tính năng Spring Test nào làm điều này?`,
+  options: [
+    '{{@Sql(scripts = "classpath:seed-data.sql")}} gắn lên method hoặc class — Spring chạy script trước test; kết hợp {{@Transactional}} (mặc định của {{@DataJpaTest}}) rollback transaction sau mỗi test nên dữ liệu tự hết.',
+    '{{@SeedData(sql = "...")}} — annotation Spring chuyên dụng chèn dữ liệu mẫu trước mỗi test.',
+    '{{@SqlGroup}} chỉ dùng cho {{@SpringBootTest}}, không dùng được với {{@DataJpaTest}}.',
+    'Phải viết {{@BeforeEach}} tự gọi {{jdbcTemplate.update(...)}} chèn dữ liệu, Spring không có annotation sẵn.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @Sql chạy script SQL trước test, và @Transactional rollback lại sau mỗi test.**
+
+### Vì sao đúng
+{{@Sql(scripts = "classpath:seed-data.sql")}} nói Spring chạy file SQL đó **trước khi** test bắt đầu, chèn dữ liệu mẫu vào DB. {{@DataJpaTest}} mặc định đánh dấu mỗi test là {{@Transactional}}, nghĩa là Spring mở một transaction cho test và **rollback** transaction khi test xong — mọi dòng chèn bởi {{@Sql}} bị lùi lại, DB về trạng thái sạch cho test tiếp theo. Bạn có thể gắn {{@Sql}} lên cả class (chạy trước mọi test trong class) hay lên từng method.
+
+### Vì sao các phương án còn lại sai
+- **{{@SeedData}}**: không tồn tại trong Spring Test.
+- **{{@SqlGroup}} chỉ dùng cho {{@SpringBootTest}}**: sai, {{@SqlGroup}} dùng được với bất kỳ test Spring nào, bao gồm {{@DataJpaTest}} (dùng khi muốn chạy nhiều script SQL khác nhau).
+- **Phải viết {{@BeforeEach}} thủ công**: sai, Spring có sẵn {{@Sql}}; viết thủ công lặp lại công việc và dễ quên dọn dẹp.
+
+### Đi từng bước cho người mới
+Hãy tưởng tượng {{@Sql}} là ngườihelpers "đặt bàn" trước mỗi bài thực hành: nó chèn dữ liệu mẫu vào DB, rồi khi bài xong, {{@Transactional}} gỡ hết đi để bàn sạch cho bài sau. Bạn không cần lo dọn doge thủ công.
+
+> Senior tip: file SQL chèn dữ liệu dùng id cố định có thể gây trùng nếu nhiều test chạy cùng lúc. Ưu tiên dùng UUID hoặc id sinh tự động, và tránh chèn dữ liệu quá lớn làm chậm test. Nếu cần dữ liệu khác nhau cho từng test, hãy kết hợp {{@Sql}} với method tham số hay {{@ParameterizedTest}}.`
+},
+{
+  id: 'qz-testing-096',
+  topic: 'testing', level: 'senior',
+  q: `Bạn viết test cho class dùng {{RestClient}} (Spring Boot 3.2+) gọi API đối tác. Bạn **không** muốn khởi động web server, chỉ muốn kiểm thử việc RestClient xây dựng URL, header và xử lý phản hồi. Slice test phù hợp nhất là gì?`,
+  options: [
+    '{{@RestClientTest(OrderClient.class)}} — Spring nạp tối thiểu: {{RestClient.Builder}}, các bean {{RestClient}}, {{MockRestServiceServer}} để giả lập phản hồi HTTP, không khởi động web server.',
+    '{{@WebMvcTest(OrderClient.class)}} — dùng để test controller web, không phù hợp cho {{RestClient}}.',
+    '{{@SpringBootTest(webEnvironment = RANDOM_PORT)}} — khởi động toàn bộ ứng dụng và web server, quá nặng cho mục đích này.',
+    '{{@JsonTest(OrderClient.class)}} — dùng để test serialize/deserialize JSON, không kích hoạt HTTP.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @RestClientTest là slice test cho RestClient, không khởi động web server.**
+
+### Vì sao đúng
+{{@RestClientTest(OrderClient.class)}} (từ Spring Boot 3.2) tạo một context **tối thiểu** chỉ chứa những gì cần để gọi HTTP phía client: {{RestClient.Builder}}, các bean {{RestClient}} bạn định nghĩa, và {{MockRestServiceServer}} — một server giả lập cho phép bạn khai báo "khi request đến URL X, hãy trả phản hồi Y". Nó **không khởi động web server**, nhanh và cách ly. Bạn viết test gọi method của {{OrderClient}}, rồi dùng {{MockRestServiceServer}} để xác minh request gửi đi đúng URL/header và phản hồi được xử lý đúng.
+
+### Vì sao các phương án còn lại sai
+- **{{@WebMvcTest}}**: slice cho tầng web/controller (MockMvc), không dành cho RestClient gọi ra ngoài.
+- **{{@SpringBootTest(webEnvironment = RANDOM_PORT)}}**: khởi động toàn bộ ứng dụng và web server thật trên cổng ngẫu nhiên — quá nặng, chậm, không cần cho mục đích kiểm thử client HTTP.
+- **{{@JsonTest}}**: chỉ kiểm tra serialize/deserialize JSON (ObjectMapper), không kích hoạt HTTP nào.
+
+### Đi từng bước cho người mới
+RestClient là công cụ gọi API đối tác (REST) từ phía Java, ra đời từ Spring Boot 3.2 (thay thế dần RestTemplate trong nhiều trường hợp). Khi kiểm thử, bạn không muốn gọi thật API đối tác (chậm, tốn tiền, có thể sai), nên dùng {{MockRestServiceServer}} để giả lập phản hồi.
+
+> Senior tip: {{@RestClientTest}} chỉ nạp các bean {{RestClient}} do bạn định nghĩa, không nạp toàn bộ ứng dụng. Nếu client của bạn dùng {{@ClientHttpRequestFactory}} tùy chỉnh hoặc interceptor, hãy khai báo các bean đó trong test hoặc dùng {{@Import}}.`
+},
+{
+  id: 'qz-testing-097',
+  topic: 'testing', level: 'lead', multi: true,
+  q: `Báo cáo JaCoCo cho thấy class {{PaymentService}} có **line coverage 100%** (mọi dòng đều đã chạy qua ít nhất một test), nhưng team vẫn lo có lỗi chưa được phát hiện. Phát biểu nào đúng về độ bao gồm dòng so với nhánh? (Chọn 2)`,
+  options: [
+    'Line coverage đếm số dòng code đã chạy qua ít nhất một lần; branch coverage chặt hơn, đếm mỗi nhánh (nhánh true/false của {{if}}, {{switch}}, ...) đã được đi qua cả hai hướng hay không.',
+    'Line coverage 100% có nghĩa là mọi nhánh trong code đều đã được kiểm thử, nên không thể còn lỗi logic do nhánh nào.',
+    'Ví dụ: method chỉ chạy nhánh {{if (true)}} và chưa bao giờ chạy nhánh {{else}} thì line coverage có thể 100% nhưng branch coverage chưa đủ.',
+    'Branch coverage không cần thiết nếu line coverage đã 100%, vì hai thước đo này như nhau.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: line coverage 100% không có nghĩa là mọi nhánh đều được kiểm thử; branch coverage chặt hơn.**
+
+### Vì sao đúng
+- **Line coverage** (bao gồm dòng): đếm số dòng code đã chạy qua ít nhất một lần, chia tổng số dòng. Chạy qua một dòng một lần là đã "bao gồm".
+- **Branch coverage** (bao gồm nhánh): chặt hơn, xem mỗi điểm rẽ nhánh ({{if/else}}, {{switch}}, toán tử 3 mục {{a ? b : c}}) và kiểm tra **cả hai hướng** (true lẫn false) đã chạy qua hay không.
+
+Ví dụ method chỉ có một {{if}} và test chỉ đi qua nhánh {{true}}: dòng trong {{if}} và dòng sau {{if}} đều chạy → line coverage 100%, nhưng nhánh {{false}} (khác {{else}}) chưa bao giờ chạy → branch coverage chưa đủ. Lỗi trong nhánh chưa chạy vẫn có thể lọt qua production.
+
+### Vì sao các phương án còn lại sai
+- **Line 100% nghĩa tất cả nhánh kiểm thử**: sai, như ví dụ trên, nhánh {{else}} chưa chạy vẫn được tính line 100%.
+- **Branch không cần thiết nếu line 100%**: sai, hai thước đo khác nhau; branch coverage phát hiện lỗi trong nhánh chưa chạy mà line coverage bỏ sót.
+
+### Đi từng bước cho người mới
+Hãy tưởng tượng code là một con đường có nhiều ngã rẽ. Line coverage chỉ hỏi "đường này đã từng có xe đi qua chưa?" Còn branch coverage hỏi "tại mỗi ngã rẽ, xe đã rẽ trái và rẽ phải chưa?". Một đường có thể có xe đi qua (line 100%) nhưng một ngã rẽ chỉ đi một chiều (branch chưa đủ).
+
+> Senior tip: 100% line coverage không chứng minh code đúng, chỉ chứng minh code đã chạy. Nếu team muốn chốt chất lượng test, hãy nhắm branch coverage trên các package quan trọng (thanh toán, tồn kho) hoặc dùng mutation testing (sửa code cố ý và xem test có bắt được không).`
+},
+{
+  id: 'qz-testing-098',
+  topic: 'testing', level: 'mid',
+  q: `Method {{OrderService.place(order)}} chỉ gọi {{orderRepo.save(order)}} khi đơn hợp lệ (status != null). Nếu status null, method ném IllegalArgumentException và **không được gọi** repo. Bạn viết test cho trường hợp status null. Cách xác minh repo **không bao giờ được gọi** là gì?`,
+  options: [
+    '{{verify(orderRepo, never()).save(any());}} — khẳng định method save **không được gọi bất kỳ lần nào**.',
+    '{{verify(orderRepo, atLeastOnce()).save(any());}} — khẳng định save **không bao giờ được gọi**, vì atLeastOnce có nghĩa là "không bao giờ".',
+    '{{verifyNoInteractions(orderRepo)}} — khẳng định repo không có tương tác nào, nhưng vẫn pass kể cả khi repo đã được gọi save.',
+    'Không cần verify, chỉ cần assert exception ném ra là đủ.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: verify(orderRepo, never()).save(any()) khẳng định save không được gọi lần nào.**
+
+### Vì sao đúng
+{{verify(orderRepo, never()).save(any())}} nói Mockito: "hãy kiểm tra xem method {{save}} của mock {{orderRepo}} có được gọi **không bao giờ** hay không". Nếu save được gọi ít nhất một lần, test fail. Đây là cách chính xác để xác minh một tác dụng phụ **không xảy ra** (ví dụ validation fail sớm thì không lưu đơn, không gửi email, không gọi API).
+
+### Vì sao các phương án còn lại sai
+- **{{verify(orderRepo, atLeastOnce()).save(any())}}**: atLeastOnce có nghĩa là "ít nhất một lần", phải được gọi, hoàn toàn trái nghĩa với "không bao giờ".
+- **{{verifyNoInteractions(orderRepo)}}**: khẳng định repo **không có tương tác nào** (0 lần gọi mọi method). Nó sẽ **fail** nếu save đã được gọi, không phải "pass kể cả khi gọi save". Ngoài ra nó kiểm tra tất cả method, chứ không chỉ save.
+- **Không cần verify**: assert exception chỉ chứng minh method ném lỗi, không chứng minh repo **không bị gọi** (có thể code ném exception VÀ vẫn lưu đơn một phần — bug nghiêm trọng).
+
+### Đi từng bước cho người mới
+Verify (xác minh) là bước sau khi stub: bạn gọi code production, rồi hỏi Mockito "mock của tôi đã được dùng như mình mong đợi chưa?". {{never()}} là câu hỏi "chắc chắn chứ nó không được gọi đúng lần nào?". Dùng khi bạn muốn chứng minh một hành vi **không** diễn ra.
+
+> Senior tip: verifyNever hay dùng cho các test "luồng bất thường" (validation fail, hạn mức hết, quyền hạn không đủ) — nơi code phải dừng sớm và không được dính thủng xuống DB hay dịch vụ bên ngoài. Kết hợp với assert exception để kiểm tra toàn diện.`
+},
+{
+  id: 'qz-testing-099',
+  topic: 'testing', level: 'mid',
+  q: `Bạn viết method {{@BeforeAll}} để khởi tạo một object chia sẻ cho tất cả test trong class, nhưng JUnit báo lỗi "method phải static". Vì sao, và cách sửa mà không làm method thành static?`,
+  options: [
+    'Mặc định JUnit 5 tạo **một instance mới của class test cho mỗi method**, nên {{@BeforeAll}} (chạy trước tất cả method) không thể truy cập instance field; phải gắn {{@TestInstance(Lifecycle.PER_CLASS)}} lên class để dùng một instance cho tất cả test, rồi {{@BeforeAll}} có thể không static.',
+    '{{@BeforeAll}} luôn phải static, không có cách nào thay đổi; bạn phải chuyển khởi tạo sang {{@BeforeEach}}.',
+    '{{@BeforeAll}} không static được tự động hỗ trợ từ JUnit 5.3, không cần thêm annotation nào.',
+    '{{@BeforeAllNonStatic}} — annotation này tồn tại trong JUnit 5.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: dùng {{@TestInstance(Lifecycle.PER_CLASS)}} để dùng một instance cho tất cả test, rồi @BeforeAll có thể không static.**
+
+### Vì sao đúng
+Mặc định JUnit 5 dùng **Lifecycle.PER_METHOD**: tạo một instance mới của class test cho **mỗi method test**. Vì vậy khi {{@BeforeAll}} chạy (trước tất cả method), chưa có instance nào của class tồn tại, nên method đó phải là **static** để JUnit gọi được mà không cần instance.
+
+Nếu gắn {{@TestInstance(Lifecycle.PER_CLASS)}} lên class, JUnit dùng **một instance duy nhất** cho tất cả test trong class. Lúc đó {{@BeforeAll}} có thể không static vì đã có instance để gọi method.
+
+### Vì sao các phương án còn lại sai
+- **{{@BeforeAll}} luôn phải static**: sai, với {{@TestInstance(Lifecycle.PER_CLASS)}} thì không bắt buộc static.
+- **Tự động hỗ trợ từ 5.3**: sai, vẫn phải gắn {{@TestInstance(Lifecycle.PER_CLASS)}} rõ ràng.
+- **{{@BeforeAllNonStatic}}**: annotation này **không tồn tại** trong JUnit 5.
+
+### Đi từng bước cho người mới
+Instance (ví dụ đối tượng) là bản sao thực tế của một class. Static method thuộc về class, không cần instance. @BeforeAll chạy trước cả class, nên nếu chưa có instance (mặc định) thì nó phải static. PER_CLASS nói JUnit "hãy dùng cùng một đối tượng cho toàn bộ class", từ đó @BeforeAll có thể dùng phương thức thông thường (không static) trên đối tượng đó.
+
+> Senior tip: PER_CLASS làm tất cả test trong class chia sẻ cùng một instance, dễ gây rò rỉ trạng thái (test này đổi trường, test kia thấy giá trị đã đổi). Chỉ dùng khi thực sự cần (ví dụ khởi tạo object tốn kém chia sẻ), và nhớ reset trạng thái trong {{@BeforeEach}} hoặc {{@AfterEach}}.`
+},
+{
+  id: 'qz-testing-100',
+  topic: 'testing', level: 'lead', multi: true,
+  q: `Spring Test lưu context (ApplicationContext) vào **cache** để các test dùng chung không phải nạp lại liên tục. Nhưng một số test thay đổi context (ví dụ {{@MockitoBean}} thay bean, hoặc sửa bean static) và làm test sau bị sai. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{@MockitoBean}} (hoặc {{@SpyBean}}) thay thế bean trong context, và Spring tạo một **context cache riêng** cho class test đó; các test class khác không bị ảnh hưởng.',
+    'Spring tạo một ApplicationContext **mới cho mỗi method test**, không bao giờ chia sẻ giữa các method, nên test luôn độc lập nhưng chậm.',
+    '{{@DirtiesContext(classMode = BEFORE_CLASS)}} ép Spring làm mới (reload) context trước khi chạy class, dùng khi class này sửa context và không muốn ảnh hưởng test khác.',
+    '{{@MockitoBean}} và {{@SpyBean}} **không** tạo context riêng, tất cả test class dùng chung một context, nên mock ở class này ảnh hưởng class khác.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Spring cache context để tái sử dụng; @MockitoBean/@SpyBean tạo context cache riêng, còn @DirtiesContext ép reload khi cần.**
+
+### Vì sao đúng
+Spring Test lưu ApplicationContext vào **cache** nhờ cấu hình test (các annotation, bean giống hệt) để nhiều test dùng chung, tránh nạp lại context (chậm). Khi bạn dùng {{@MockitoBean}} hoặc {{@SpyBean}} trên một class, Spring tạo một **context cache riêng biệt** cho cấu hình đó (vì bean đã được thay thế), nên test class khác không bị ảnh hưởng bởi mock của class này.
+
+Nếu một test **sửa đổi context** (ví dụ thay bean, sửa bean static), test chạy sau dùng cùng context cache sẽ thấy trạng thái đã đổi → kết quả sai. {{@DirtiesContext(classMode = BEFORE_CLASS)}} (hoặc AFTER_CLASS, BEFORE_EACH_TEST_METHOD…) nói Spring "context này đã bẩn, hãy reload lại trước hoặc sau khi chạy", đảm bảo test sau bắt đầu từ context sạch.
+
+### Vì sao các phương án còn lại sai
+- **Tạo context mới mỗi method**: sai, Spring **tái sử dụng** context cache giữa các method test có cùng cấu hình để nhanh, không tạo mới mỗi method.
+- **{{@MockitoBean}}/@SpyBean không tạo context riêng**: sai, chúng **tạo** context cache riêng để cách ly mock, không làm ảnh hưởng class khác.
+
+### Đi từng bước cho người mới
+ApplicationContext là "kho bean" của Spring (chứa Service, Repository, Controller…). Nạp context lần đầu tốn thời gian (quét classpath, tạo bean, kết nối DB…). Spring cache context để các test kế tiếp dùng lại, chạy nhanh. Nhưng nếu một test "bẩn hóa" context (thay bean, sửa static), test sau sẽ nhận context đã đổi → sai kết quả. @DirtiesContext là cách báo Spring ném context cũ đi, nạp mới.
+
+> Senior tip: dùng @DirtiesContext có chọn lọc (chỉ trên class/suite thực sự sửa context). Vừa qua nhiều test thì làm chậm suite vì mất lợi ích cache. Nên thiết kế test không sửa context chung, dùng @MockitoBean cách ly thay vì sửa bean static.`
+},
+{
+  id: 'qz-testing-101',
+  topic: 'testing', level: 'mid',
+  q: `JUnit 5: một method test dùng {{@ParameterizedTest}} cùng {{@CsvSource}} với hai dòng dữ liệu. Với chế độ mặc định của JUnit 5, phát biểu nào đúng?`,
+  options: [
+    'Hai dòng dữ liệu dùng chung một instance của lớp test, nên trường instance giữ giá trị từ lần chạy trước',
+    '{{@BeforeEach}} chỉ chạy một lần trước cả method test',
+    'Mỗi dòng dữ liệu chạy như một test riêng: JUnit tạo instance mới và chạy {{@BeforeEach}} trước mỗi lần, nên mỗi lần bắt đầu từ trạng thái mới',
+    '{{@ParameterizedTest}} không thể dùng cùng {{@BeforeEach}}'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: mỗi dòng dữ liệu là một invocation riêng, có instance mới và @BeforeEach chạy trước mỗi lần.**
+
+### Vì sao đúng
+Mặc định JUnit 5 dùng {{@TestInstance(Lifecycle.PER_METHOD)}}: tạo một instance mới của lớp test cho **mỗi invocation test**. Với {{@ParameterizedTest}}, mỗi dòng trong {{@CsvSource}} tính là một invocation, nên JUnit tạo instance mới, chạy {{@BeforeEach}}, rồi chạy method, sau đó chạy {{@AfterEach}}. Trường instance không bị rò rỉ giữa các dòng dữ liệu. {{@AfterAll}} chỉ chạy một lần sau khi tất cả invocation xong.
+
+### Vì sao các phương án còn lại sai
+- **Dùng chung instance**: sai, PER_METHOD tạo instance mới mỗi invocation.
+- **@BeforeEach chạy một lần**: sai, nó chạy trước mỗi invocation.
+- **Không dùng cùng**: sai, {{@BeforeEach}} hoạt động bình thường với {{@ParameterizedTest}}.
+
+### Đi từng bước cho người mới
+Invocation là một lần chạy của method test. Nếu CSV có 5 hàng, JUnit chạy method 5 lần, mỗi lần như một test độc lập. Điều này giúp biết chính xác hàng dữ liệu nào khiến test thất bại thay vì phải debug chung cả method.
+
+> Senior tip: dùng {{@CsvSource}} cho giá trị đơn (số, chuỗi), dùng {{@MethodSource}} khi dữ liệu phức tạp (object, mảng). Tên hiển thị của mỗi invocation trong báo cáo giúp định vị nhanh dữ liệu gây lỗi.`,
+},
+{
+  id: 'qz-testing-102',
+  topic: 'testing', level: 'senior',
+  q: `Service method {{process(null)}} ném ngay {{IllegalArgumentException}}. Test dưới đây có hai assertions. Kết quả của test là gì?
+~~~java
+private boolean flag = false;
+
+@Test void checkNull() {
+    assertThrows(IllegalArgumentException.class, () -> {
+        service.process(null);   // ném exception ngay dòng đầu
+        flag = true;            // dòng này có chạy không?
+    });
+    assertTrue(flag);           // assertion nằm ngoài assertThrows
+}
+~~~`,
+  options: [
+    'Test pass: assertThrows bắt exception, và flag được gán true trước khi exception ném ra',
+    'Test fail ngay tại assertThrows vì exception không được bắt',
+    'Test fail tại assertTrue(flag), vì flag vẫn là false (dòng gán flag nằm sau lệnh ném exception nên bị bỏ qua)',
+    'Test pass vì assertThrows swallow exception và assertTrue không ảnh hưởng kết quả'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: test fail tại assertTrue(flag), vì flag vẫn là false.**
+
+### Vì sao đúng
+Thực thể executable trong {{assertThrows}} là lambda. Khi {{service.process(null)}} ném exception, điều khiển nhảy ngay vào cơ chế bắt exception của {{assertThrows}}; **các dòng sau trong lambda, bao gồm cả gán flag = true, không bao giờ chạy**. {{assertThrows}} chỉ xác nhận exception có ném ra và trả lại đối tượng exception, nó không chạy lại phần còn lại của lambda. Sau đó test tiếp tục tại {{assertTrue(flag)}} với flag = false nên ném AssertionFailedError và test đỏ.
+
+### Vì sao các phương án còn lại sai
+- **Flag gán true trước khi ném**: sai, dòng gán nằm sau lệnh ném exception.
+- **Fail ngay assertThrows**: sai, {{assertThrows}} mong đợi exception; ném exception là kết quả đúng.
+- **assertTrue không ảnh hưởng**: sai, assert thất bại là làm test fail ngay lập tức.
+
+### Đi từng bước cho người mới
+Hãy chia lambda thành hai phần: phần trước dòng ném exception (chạy), và phần sau dòng ném exception (bị bỏ qua). Nếu bạn cần kiểm tra state sau khi gọi code, hãy đặt assertions **ngoài** {{assertThrows}}, hoặc dùng đối tượng exception trả về để kiểm tra thêm.
+
+> Senior tip: viết {{Exception ex = assertThrows(...)}} rồi {{assertEquals("mã lỗi", ex.getMessage())}} là cách kiểm tra cả kiểu exception lẫn thông điệp mà không để code nằm sau dòng ném lỗi bị bỏ qua nhầm.`,
+},
+{
+  id: 'qz-testing-103',
+  topic: 'testing', level: 'mid',
+  q: `PaymentClient có method {{charge(amount)}}; service trong hoàn hành bình thường gọi charge **một lần**. Lỗi trong code khiến service gọi charge **ba lần**. Test viết:
+~~~java
+verify(paymentClient).charge(anyDouble());
+~~~
+Kết quả của verify là gì?`,
+  options: [
+    'Pass, vì verify mặc định chấp nhận một hoặc nhiều lần',
+    'Fail: verify muốn gọi đúng một lần, nhưng thực tế gọi ba lần',
+    'Fail vì anyDouble() không khớp với tham số primitive double',
+    'Pass và tự giảm số lần gọi về một'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: fail, vì verify muốn gọi đúng một lần.**
+
+### Vì sao đúng
+{{verify(mock)}} là tương đương với {{verify(mock, times(1))}}: Mockito yêu cầu method được gọi **đúng một lần**. Gọi ba lần thì Mockito báo mismatch ({{Wanted but not invoked 1 time but was 3 times}}) và test đỏ. {{anyDouble()}} khớp bình thường với primitive double nhờ autoboxing, không phải lý do fail.
+
+### Vì sao các phương án còn lại sai
+- **Chấp nhận một hoặc nhiều lần**: sai, mặc định là chính xác một lần; muốn cho phép nhiều lần phải viết {{times(3)}} hoặc {{atLeastOnce()}}.
+- **anyDouble() không khớp double**: sai, autoboxing biến double thành Double, anyDouble khớp được.
+- **Tự giảm số lần**: sai, Mockito không thay đổi code production.
+
+> Senior tip: verify chỉ kiểm tra "mock có được gọi như mong đợi hay không". Kết hợp với {{verifyNoMoreInteractions(mock)}} để đảm bảo không có lời gọi khác nào xảy ra sau đó.`,
+},
+{
+  id: 'qz-testing-104',
+  topic: 'testing', level: 'senior',
+  q: `Test muốn kiểm tra email được gửi với địa chỉ đúng sau khi đặt hàng. Dùng ArgumentCaptor như sau. Cách dùng nào đúng?
+~~~java
+ArgumentCaptor<Email> captor = ArgumentCaptor.forClass(Email.class);
+verify(mailer).send(captor.capture());
+Email sent = captor.getValue();
+assertEquals("khach@email.com", sent.getTo());
+~~~`,
+  options: [
+    'Sai: capture() chỉ dùng được với method có giá trị trả về',
+    'Đúng: verify kích hoạt ghi nhận, captor.capture() lưu đối số thực tế, sau đó getValue() lấy đối tượng để assert',
+    'Sai: phải gọi captor.getValue() trước verify',
+    'Sai: getValue() trả về lần gọi đầu tiên, không phải lần cuối'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: cách viết trên là đúng.**
+
+### Vì sao đúng
+{{verify(mailer).send(captor.capture())}} làm hai việc: yêu cầu Mockito xác nhận method send đã được gọi, đồng thời captor.capture() **lưu đối số thực tế** mà code production truyền vào. Sau đó {{captor.getValue()}} lấy đối tượng Email đã lưu để assert từng trường (địa chỉ, tiêu đề, nội dung). Thứ tự quan trọng: verify trước, getValue sau.
+
+### Vì sao các phương án còn lại sai
+- **Capture chỉ với method có trả về**: sai, capture dùng cho void method hoàn toàn tốt (send là void).
+- **getValue trước verify**: chưa có giá trị nào được ghi nhận, getValue trả null, assert sẽ fail.
+- **GetValue là lần đầu**: sai, getValue() lấy giá trị của **lần gọi gần nhất**; nếu gửi nhiều email dùng {{getAllValues()}} để xem toàn bộ.
+
+> Senior tip: ArgumentCaptor hay dùng để kiểm tra tham số của method void (gửi mail, ghi log, gọi API bên ngoài). Nếu code gửi nhiều email trong một luồng, getValue() chỉ thấy email cuối cùng — hãy dùng getAllValues() khi cần kiểm tra mọi lần gọi.`,
+},
+{
+  id: 'qz-testing-105',
+  topic: 'testing', level: 'lead', multi: true,
+  q: 'Mockito có thể giả lập **static method** (ví dụ {{Utils.generateId()}}) bằng {{mockStatic}}. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Phải dùng mockStatic trong try-with-resources; khi block kết thúc, static method quay lại hành vi thật',
+    'mockStatic thay đổi static method trên toàn bộ JVM, tất cả thread và các test khác bị ảnh hưởng vĩnh viễn',
+    'Sau khi mở mockStatic, chỉ các gọi tĩnh qua tên class (Utils.generateId()) bị gian lận; gọi thông qua instance không bị ảnh hưởng',
+    'mockStatic tự dọn dẹp khi test kết thúc, không cần phải đóng'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: dùng try-with-resources để khôi phục sau khi dùng; chỉ gọi tĩnh qua tên class mới bị gian lận.**
+
+### Vì sao đúng
+{{Mockito.mockStatic(Utils.class)}} tạo một mock áp dụng cho class đó trong khoảng thời gian mock còn hoạt động. Lời khuyên nhất quán là dùng try-with-resources:
+
+~~~java
+try (MockedStatic utils = mockStatic(Utils.class)) {
+    utils.when(() -> Utils.generateId()).thenReturn("fixed-id");
+    // chạy code cần kiểm tra
+} // đóng ở đây, static method quay lại hành vi thật
+~~~
+
+Khi đóng mock, static method hành lại như bình thường. Chỉ những lời gọi tĩnh qua tên class mới bị thay thế; gọi method thông qua instance object không bị ảnh hưởng.
+
+### Vì sao các phương án còn lại sai
+- **Ảnh hưởng toàn bộ JVM vĩnh viễn**: sai, mock only trong phạm vi mock còn mở, và Mockito quản lý mock theo luồng (thread), không ghi đè vĩnh viễn.
+- **Tự dọn dẹp**: sai, Mockito **không tự động đóng** MockedStatic; nếu không close (thuận try-with-resources), mock vẫn còn hoạt động và có thể làm hỏng test chạy sau.
+
+> Senior tip: static mock là công cụ mạnh nhưng dễ làm test gắn liền với chi tiết triển khai. Ưu tiên refactor để inject dependency thay vì gọi static; chỉ dùng mockStatic cho thư viện của bên thứ ba mà bạn không thể sửa đổi.`,
+},
+{
+  id: 'qz-testing-106',
+  topic: 'testing', level: 'senior',
+  q: `Dùng Testcontainers với PostgreSQLContainer. Container đã khởi động (status running) nhưng test liên tục lỗi "connection refused" khi kết nối JDBC. Nguyên nhân phổ biến nhất là gì?`,
+  options: [
+    'Container đã chạy nhưng PostgreSQL bên trong chưa sẵn sàng chấp nhận kết nối; cần chờ readiness (wait strategy hoặc chờ log)',
+    'Testcontainers không hỗ trợ PostgreSQL, chỉ hỗ trợ MySQL',
+    'Phải dùng @SpringBootTest mới kết nối được container',
+    'Container tự dừng sau 5 giây nếu không có test kết nối'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: container chạy không có nghĩa là database đã sẵn sàng.**
+
+### Vì sao đúng
+Khi Testcontainers khởi động container, quá trình bên trong (Postgres init, recovery, chấp nhận kết nối) vẫn cần vài giây. Test chạy ngay sau khi container status là running thì JDBC vẫn chưa kết nối được → lỗi connection refused. Cách xử lý: dùng wait strategy, ví dụ chờ log:
+
+~~~java
+new PostgreSQLContainer<>("postgres:16")
+    .waitingFor(Wait.forLog("database system is ready to accept connections"))
+~~~
+
+hoặc dùng {{withStartupTimeout}} để chờ lâu hơn. Testcontainers hỗ trợ PostgreSQL đầy đủ, không bắt buộc dùng @SpringBootTest (có thể kết nối trực tiếp qua DataSource), và container không tự dừng sau 5 giây (Ryuk dọn container khi JVM kết thúc).
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hỗ trợ MySQL**: sai, PostgreSQL là module phổ biến nhất của Testcontainers.
+- **Bắt buộc @SpringBootTest**: sai, Testcontainers chỉ cung cấp container; bạn tự lấy JDBC URL và kết nối.
+- **Tự dừng 5 giây**: sai, container chạy cho tới khi test/JVM kết thúc.
+
+> Senior tip: trên CI, hãy kiểm tra log container khi test bị connection refused; có khi là Postgres vẫn đang init hoặc sai port mappings. Đặt thời gian chờ đủ dài nhưng không quá lâu để suite không bị stall.`,
+},
+{
+  id: 'qz-testing-107',
+  topic: 'testing', level: 'mid',
+  q: `Chỉ muốn kiểm tra OrderDto được serialize ra JSON đúng định dạng (tên field, định dạng ngày), không cần khởi động controller hay repository. Annotation Spring Boot thích hợp nhất là gì?`,
+  options: [
+    '@JsonTest',
+    '@WebMvcTest(OrderController.class)',
+    '@DataJpaTest',
+    '@SpringBootTest'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @JsonTest.**
+
+### Vì sao đúng
+{{@JsonTest}} cấu hình sẵn Jackson ObjectMapper (kèm JacksonTester), context chỉ chứa các bean liên quan JSON, không nạp web layer, JPA hay các service. Test serialization/deserialization chạy nhanh và tập trung vào mục đích duy nhất.
+
+### Vì sao các phương án còn lại sai
+- **@WebMvcTest**: nạp tầng web (controller, MockMvc, filter), nhiều thứ không cần cho mục đích kiểm tra JSON đơn thuần.
+- **@DataJpaTest**: dành cho tầng JPA (repository, EntityManager), không phải JSON.
+- **@SpringBootTest**: nạp toàn bộ ứng dụng, chậm nhất, không nên dùng cho mục tiêu nhỏ như vậy.`,
+},
+{
+  id: 'qz-testing-108',
+  topic: 'testing', level: 'lead', multi: true,
+  q: 'Bộ test có 300 case, trong đó 270 case dùng @SpringBootTest + Testcontainers PostgreSQL, suite chạy 45 phút. Để phù hợp với test pyramid, team nên làm gì? (Chọn 2)',
+  options: [
+    'Chuyển phần lớn kiểm tra business logic xuống unit test thuần Java (không Spring context, không DB), chạy nhanh và chạy trên mỗi commit',
+    'Giữ một bộ nhỏ integration test (slice test hoặc Testcontainers) cho truy vấn DB quan trọng, và rất ít end-to-end test',
+    'Xóa hết integration test, chỉ để unit test vì DB làm chậm test',
+    'Tăng số @SpringBootTest lên 500 để đảm bảo cobertura'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: đẩy phần lớn xuống unit test thuần, giữ ít integration test và ít end-to-end test.**
+
+### Vì sao đúng
+Test pyramid khuyên: **nhiều unit test** (nhanh, không Spring, không DB, chạy mỗi lần commit), **ít integration test** (Testcontainers/slice test kiểm tra truy vấn DB quan trọng), **rất ít end-to-end test** (quá chậm, dễ flaky). @SpringBootTest nạp toàn bộ ApplicationContext nên 270 case làm suite nặng và feedback chậm.
+
+### Vì sao các phương án còn lại sai
+- **Xóa hết integration test**: sai, mất kiểm tra tích hợp thực với DB; coverage về tương tác repository bị mất.
+- **Tăng @SpringBootTest**: sai, làm suite chậm hơn nữa, đi ngược lại hướng của pyramid.
+
+> Senior tip: quy tắc ngón tay là phần lớn test nên chạy dưới vài giây mà không cần Docker. Nếu một test cần @SpringBootTest, hãy tự hỏi logic đó có thể tách ra thành unit test thuần không.`,
+},
+{
+  id: 'qz-testing-109',
+  topic: 'testing', level: 'senior',
+  q: `Report JaCoCo đạt 95% line coverage (hầu hết dòng đã chạy qua test), nhưng khi tester đột biến code (ví dụ đổi toán tử {{>}} thành {{<}} hoặc bỏ câu {{if}}) thì test vẫn xanh. Điều này chỉ ra gì?`,
+  options: [
+    'Coverage 95% đã đủ, không cần test thêm',
+    'Test chỉ chạy qua những dòng đó nhưng không kiểm tra kết quả khi logic thay đổi; cần mutation testing để đánh giá chất lượng thực sự của test',
+    'JaCoCo bị lỗi, báo sai coverage, phải chạy lại',
+    'Mutant sống sót nghĩa là đoạn code đó không được dùng nữa, có thể xoá'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: line coverage cao không đảm bảo test phát hiện lỗi; cần mutation testing để đánh giá chất lượng test.**
+
+### Vì sao đúng
+Line coverage chỉ cho biết dòng code đã được thực hiện ít nhất một lần. Test có thể chạy qua dòng {{if (amount > 0)}} với giá trị thỏa mãn, dòng đó được đánh dấu "đã covered", nhưng test có thể không kiểm tra gì khi {{amount <= 0}}. Mutation testing sinh ra **mutant** (đoạn code bị sửa sai cố ý) rồi chạy test: nếu test vẫn xanh, mutant "sống sót" → test không đủ tốt để bắt lỗi đó. Công cụ phổ biến cho Java: PITest (pitest.org), có thể tích hợp với JaCoCo và build (Maven/Gradle).
+
+### Vì sao các phương án còn lại sai
+- **Coverage 95% đã đủ**: sai, coverage chỉ đo "đã chạy", không đo "có kiểm tra đúng khổ không".
+- **JaCoCo bị lỗi**: sai, JaCoCo báo chính xác dòng đã chạy; vấn đề là cách viết test, không phải công cụ.
+- **Mutant sống sót = đoạn code không dùng**: sai, mutant sống sót chỉ cho thấy test kém ở đoạn đó, không liên quan đoạn code có được dùng hay không.
+
+> Senior tip: chạy mutation testing trên các package quan trọng (tính tiền, tồn kho, kiểm tra quyền) chứ không phải toàn bộ suite — mutation testing chạy nhiều lần nên tốn thời gian. Dùng nó để tìm "vùng hở" của bộ test, chứ không phải mục tiêu đạt 100% mutant chết.`,
+},
+{
+  id: 'qz-testing-110',
+  topic: 'testing', level: 'mid',
+  q: `EmailService.send() là method **void**. Muốn stub cho test không gửi email thật. Cách viết nào đúng với Mockito?`,
+  options: [
+    'when(emailService.send(any())).thenReturn(true)',
+    'doNothing().when(emailService).send(any())',
+    'emailService.send(any()) = null',
+    'doReturn().when(emailService).send()'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: doNothing().when(emailService).send(any()).**
+
+### Vì sao đúng
+{{when()}} yêu cầu biểu thức trong ngoặc có giá trị trả về, vì vậy không dùng cho method void. Đối với method void, Mockito cung cấp họ method {{doNothing()}}, {{doThrow()}}, {{doAnswer()}}: bạn gọi method mục tiêu làm đối số, không phải trong khi stubbing giá trị:
+
+~~~java
+doNothing().when(emailService).send(any());
+~~~
+
+Sau đó test có thể verify(emailService).send(any()) nếu muốn xác nhận đã gọi.
+
+### Vì sao các phương án còn lại sai
+- **when(...).thenReturn(true)**: không biên dịch được vì send() là void, không có giá trị để thenReturn.
+- **Gán bằng null**: không phải cú pháp Java/Mockito.
+- **doReturn()**: không tồn tại đơn lẻ như vậy; doReturn phải đi kèm đối số (doReturn(value).when(...)) và cũng không dùng cho void.
+
+> Senior tip: nhớ quy tắc: method có trả về dùng {{when}}/{{doReturn}}; method void dùng {{doNothing}}/{{doThrow}}/{{doAnswer}}.`}
 );
 
 
