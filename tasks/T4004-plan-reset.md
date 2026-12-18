@@ -85,7 +85,7 @@ console.log('PASS final: rebalance (order/total/N/balanced merge), filterComplet
 ```
 Kết quả: `PASS final: rebalance (order/total/N/balanced merge), filterCompleted, resetPlanState, parseDateInput, warning threshold, resetSave save/cancel, currentWeek future=1, resetFormHtml`.
 
-Kiem thu nộp:
+Kiểm tra nghiệm thu:
 - `node --check js/views/assess.js` → OK.
 - `node scripts/validate.js` → exit 0, `OK — không có lỗi.` (còn cảnh báo unrelated từ file khác: path.js thiếu vài lesson, related-index/search-index cũ).
 - `node scripts/check-owned.js tasks/T4004-plan-reset.md` → exit 0, in `check-owned: no js/data file owned, nothing to check` (script này chỉ kiểm file `js/data/*.js`; Owns là view/css nên không có bài Java/data để chạy — thay bằng `node --check` + helper test + validate ở trên). Diff không có CJK/kana/hangul (đã kiểm).
