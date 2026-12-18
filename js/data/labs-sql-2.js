@@ -9603,6 +9603,247 @@ Các biện pháp bổ trợ:
       'Có phòng ngừa: bắt SQLException SQLState 40001 để retry, theo dõi log deadlock, quy tắc review thứ tự khóa',
     ],
     tags: ['postgresql', 'deadlock', 'transaction', 'concurrency', 'inventory', 'process-id', 'relation-oid'],
+  },
+  {
+    id: 'lab-sql-112',
+    category: 'sql',
+    title: 'Index không được dùng do implicit casting varchar sang numeric',
+    level: 'senior',
+    scenario: `### Bối cảnh
+Hệ thống ngân hàng điện tử có bảng {{transactions}} chứa 50 triệu dòng, cột {{phone}} kiểu {{varchar(20)}} lưu số điện thoại khách hàng. Có index {{idx_transactions_phone}} trên cột {{phone}}. Truy vấn tìm giao dịch theo số điện thoại chạy chậm bất thường: 8–12 giây thay vì < 50ms.
+
+### Triệu chứng
+- {{EXPLAIN ANALYZE}} cho thấy **Seq Scan** trên 50 triệu dòng thay vì **Index Scan**
+- Filter hiển thị: {{Filter: ((phone)::numeric = 84901234567)}}
+- CPU cao, I/O đọc toàn bảng (shared read ~3.8GB)
+- Tham số truyền vào là kiểu {{numeric}} (từ ORM/Java {{BigDecimal}}), cột DB là {{varchar}}
+
+### Số liệu
+- Bảng: 50,000,000 rows, ~4.2 GB
+- Index: {{idx_transactions_phone}} (btree trên {{phone}}), ~1.1 GB
+- Thời gian thực thi Seq Scan: 8,400ms
+- Thời gian kỳ vọng Index Scan: < 50ms`,
+    artifacts: [
+      {
+        name: 'explain-analyze.txt',
+        lang: 'text',
+        content: `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+SELECT * FROM transactions WHERE phone = 84901234567;
+                                                                  QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on transactions  (cost=0.00..1850000.00 rows=1 width=248) (actual time=1200.456..8400.123 rows=1 loops=1)
+   Filter: ((phone)::numeric = 84901234567)
+   Rows Removed by Filter: 49999999
+   Buffers: shared hit=12500 read=487500
+ Planning Time: 0.124 ms
+ Execution Time: 8400.567 ms
+(6 rows)`
+      },
+      {
+        name: 'table-definition.sql',
+        lang: 'sql',
+        content: `-- Bảng transactions
+CREATE TABLE transactions (
+    id          bigserial PRIMARY KEY,
+    phone       varchar(20) NOT NULL,
+    amount      numeric(18,2) NOT NULL,
+    status      varchar(20) NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Index trên cột phone
+CREATE INDEX idx_transactions_phone ON transactions (phone);
+
+-- 50 triệu dòng dữ liệu mẫu
+-- INSERT ... (50M rows)`
+      }
+    ],
+    questions: [
+      'Tại sao PostgreSQL không sử dụng index idx_transactions_phone khi cột phone có index? Dẫn chứng từ EXPLAIN ANALYZE.',
+      'Cơ chế implicit casting nào đã xảy ra và tại sao nó ngăn chặn việc dùng index?',
+      'Có ít nhất 2 cách sửa vấn đề này, ưu tiên cách nào cho production?'
+    ],
+    hints: [
+      'Chú ý Filter trong EXPLAIN: ((phone)::numeric = 84901234567) — cột varchar bị ép sang numeric',
+      'PostgreSQL không thể dùng index btree trên varchar khi biểu thức tìm kiếm áp dụng function/ép kiểu lên cột index'
+    ],
+answer: `### Nguyên nhân gốc
+**Implicit casting (ép kiểu ngầm) từ varchar sang numeric trên cột index khiến PostgreSQL không thể sử dụng index btree.**
+
+Khi truy vấn {{WHERE phone = 84901234567}} với tham số kiểu {{numeric}} (từ Java {{BigDecimal}} hoặc literal số), PostgreSQL tự động ép kiểu cột {{phone}} (varchar) sang {{numeric}} để so sánh. Biểu thức {{(phone)::numeric}} không khớp với định nghĩa index {{CREATE INDEX ON transactions (phone)}} — index lưu giá trị {{varchar}} gốc, không lưu giá trị sau khi ép kiểu.
+
+### Dẫn chứng
+- **EXPLAIN ANALYZE** dòng Filter: {{Filter: ((phone)::numeric = 84901234567)}} — rõ ràng cột {{phone}} bị ép sang {{numeric}} trước khi so sánh.
+- **Seq Scan** thay vì **Index Scan** — planner không thể dùng index {{idx_transactions_phone}} vì biểu thức tìm kiếm không khớp cột index.
+- **Rows Removed by Filter: 49999999** — quét toàn bộ 50 triệu dòng, loại bỏ sau khi ép kiểu.
+
+### Cách sửa
+**Cách 1 (Khuyên dùng cho production): Ép kiểu tham số sang varchar tại ứng dụng/Java.**
+~~~java
+// Sai: BigDecimal phoneParam = new BigDecimal("84901234567");
+// Đúng: String phoneParam = "84901234567";
+String sql = "SELECT * FROM transactions WHERE phone = ?";
+ps.setString(1, phoneParam);  // Truyền String, KHÔNG truyền BigDecimal
+~~~
+Khi tham số là {{varchar}}, PostgreSQL so sánh {{varchar = varchar}}, index được dùng ngay.
+
+**Cách 2: Tạo functional index trên biểu thức ép kiểu (nếu không thể sửa ứng dụng ngay).**
+~~~sql
+CREATE INDEX idx_transactions_phone_numeric ON transactions ((phone)::numeric);
+~~~
+Index này khớp với Filter {{(phone)::numeric = ...}}. Tuy nhiên tốn dung lượng thêm và chậm hơn index varchar gốc.
+
+**Cách 3: Đổi kiểu cột phone sang numeric (bigint) — chỉ khi migration được phép.**
+~~~sql
+ALTER TABLE transactions ALTER COLUMN phone TYPE bigint USING phone::bigint;
+~~~
+Cần kiểm tra dữ liệu sạch (chỉ chứa số) trước khi đổi kiểu.
+
+### Phòng ngừa
+- **Luôn truyền tham số đúng kiểu với cột DB** — dùng {{PreparedStatement.setString}} cho cột varchar, {{setLong/setBigDecimal}} cho cột numeric.
+- **Cấu hình ORM (Hibernate/JPA) đúng kiểu**: {{@Column(columnDefinition = "varchar(20)")}} kèm {{String}} field, không dùng {{BigDecimal}} cho cột varchar.
+- **Bật {{log_min_duration_statement}}** để bắt truy vấn chậm, review EXPLAIN tìm implicit cast.
+- **Code review**: kiểm tra mọi {{WHERE}} clause có ép kiểu ngầm không (cast, ::, function trên cột index).`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: implicit cast varchar->numeric trên cột index khiến index btree không khớp',
+      'Dẫn chứng đúng: trích dòng Filter ((phone)::numeric = ...) từ EXPLAIN ANALYZE, chỉ ra Seq Scan thay vì Index Scan',
+      'Giải thích đúng cơ chế: index lưu giá trị varchar gốc, biểu thức (phone)::numeric không khớp định nghĩa index',
+      'Đề xuất ít nhất 2 cách sửa: 1) sửa ứng dụng truyền String, 2) functional index (phone)::numeric, 3) đổi kiểu cột',
+      'Có phòng ngừa: truyền tham số đúng kiểu, cấu hình ORM đúng, bật log slow query, code review tìm cast ngầm'
+    ],
+    tags: ['postgresql', 'index', 'implicit-cast', 'varchar', 'numeric', 'seq-scan', 'performance', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-113',
+    category: 'sql',
+    title: 'Deadlock giữa 2 transaction cập nhật số dư theo thứ tự ngược',
+    level: 'senior',
+    scenario: `### Bối cảnh
+Hệ thống ví điện tử xử lý chuyển tiền nội bộ. Bảng {{wallets}} lưu số dư người dùng. Hai giao dịch chuyển tiền chạy song song:
+- Giao dịch A: User 1001 → User 1002 (chuyển 500k)
+- Giao dịch B: User 1002 → User 1001 (chuyển 300k)
+
+Mỗi giao dịch thực hiện 2 UPDATE trên cùng bảng {{wallets}} nhưng theo thứ tự ngược nhau.
+
+### Triệu chứng
+- PostgreSQL log báo: {{ERROR: deadlock detected}}
+- Process 12345 bị chọn làm victim, rollback
+- Process 12346 tiếp tục và commit thành công
+- Ứng dụng nhận SQLException SQLState '40P01' (deadlock_detected)
+
+### Số liệu
+- Bảng wallets: ~2 triệu hàng, index PK trên {{user_id}}
+- Tần suất deadlock: ~15 lần/ngày ở giờ cao điểm
+- Thời gian transaction trung bình: 12ms`,
+    artifacts: [
+      {
+        name: 'postgresql-deadlock.log',
+        lang: 'text',
+        content: `2026-11-15 14:32:11.456 ICT [12345] ERROR:  deadlock detected
+2026-11-15 14:32:11.456 ICT [12345] DETAIL:  Process 12345 waits for ShareLock on transaction 456789; blocked by process 12346.
+	Process 12345 holds RowExclusiveLock on tuple (0,5) of relation 16421 (wallets).
+	Process 12346 holds RowExclusiveLock on tuple (0,8) of relation 16421 (wallets).
+	Process 12346 waits for ShareLock on transaction 456788; blocked by process 12345.
+2026-11-15 14:32:11.456 ICT [12345] HINT:  See server log for query details.
+2026-11-15 14:32:11.456 ICT [12345] STATEMENT:  UPDATE wallets SET balance = balance - 500000 WHERE user_id = 1002
+2026-11-15 14:32:11.456 ICT [12346] STATEMENT:  UPDATE wallets SET balance = balance - 300000 WHERE user_id = 1001
+2026-11-15 14:32:11.456 ICT [12345] CONTEXT:  SQL statement "UPDATE wallets SET balance = balance - 500000 WHERE user_id = 1002"
+2026-11-15 14:32:11.456 ICT [12345] ERROR:  current transaction is aborted, commands ignored until end of transaction block`
+      },
+      {
+        name: 'transaction-code.java',
+        lang: 'java',
+        content: `// Giao dịch A: User 1001 -> User 1002 (chuyển 500k)
+@Transactional
+public void transferA() {
+    // Bước 1: Trừ tiền người gửi (user 1001)
+    jdbc.update("UPDATE wallets SET balance = balance - ? WHERE user_id = ?", 500000, 1001);
+    // Bước 2: Cộng tiền người nhận (user 1002)
+    jdbc.update("UPDATE wallets SET balance = balance + ? WHERE user_id = ?", 500000, 1002);
+}
+
+// Giao dịch B: User 1002 -> User 1001 (chuyển 300k) - THỨ TỰ NGƯỢC
+@Transactional
+public void transferB() {
+    // Bước 1: Trừ tiền người gửi (user 1002) — KHÁC VỚI A
+    jdbc.update("UPDATE wallets SET balance = balance - ? WHERE user_id = ?", 300000, 1002);
+    // Bước 2: Cộng tiền người nhận (user 1001) — KHÁC VỚI A
+    jdbc.update("UPDATE wallets SET balance = balance + ? WHERE user_id = ?", 300000, 1001);
+}`
+      }
+    ],
+    questions: [
+      'Tại sao deadlock xảy ra giữa 2 giao dịch này? Giải thích cơ chế chờ khóa vòng tròn.',
+      'Từ log PostgreSQL, hãy chỉ ra 2 process ID, relation OID, và tuple nào bị khóa bởi process nào.',
+      'Đề xuất cách sửa gốc rễ và biện pháp phòng ngừa cho production.'
+    ],
+    hints: [
+      'Chú ý log: Process 12345 chờ Process 12346 VÀ Process 12346 chờ Process 12345 — chuỗi chờ vòng tròn',
+      'Cả 2 process đều khóa trên relation 16421 (wallets) nhưng tuple khác nhau: tuple (0,5) và tuple (0,8)'
+    ],
+    answer: `### Nguyên nhân gốc
+**Hai giao dịch cập nhật cùng tập hợp hàng (user 1001 và 1002) trên bảng wallets nhưng theo thứ tự ngược nhau, tạo thành chuỗi chờ khóa vòng tròn (circular wait).**
+
+- Giao dịch A: khóa user 1001 trước → chờ khóa user 1002
+- Giao dịch B: khóa user 1002 trước → chờ khóa user 1001
+- PostgreSQL phát hiện deadlock, chọn một process làm victim (12345) rollback, process kia (12346) tiếp tục.
+
+### Dẫn chứng
+- **Log deadlock**: {{Process 12345 waits for ShareLock on transaction 456789; blocked by process 12346}} VÀ {{Process 12346 waits for ShareLock on transaction 456788; blocked by process 12345}} — chuỗi chờ vòng tròn rõ rệt.
+- **Relation OID 16421 (wallets)** xuất hiện cho cả hai process — xác nhận cùng một bảng.
+- **Tuple (0,5) do Process 12345 giữ**, **Tuple (0,8) do Process 12346 giữ** — mỗi process giữ khóa hàng mà process kia cần.
+- **STATEMENT** cuối cùng của process 12345: {{UPDATE wallets SET balance = balance - 500000 WHERE user_id = 1002}} — đang chờ khóa user 1002.
+- **STATEMENT** của process 12346: {{UPDATE wallets SET balance = balance - 300000 WHERE user_id = 1001}} — đang chờ khóa user 1001.
+
+### Cách sửa
+**Quy tắc vàng: Luôn khóa tài nguyên theo cùng một thứ tự cố định trên toàn hệ thống.**
+
+Sửa cả hai giao dịch để luôn cập nhật theo {{user_id}} tăng dần:
+~~~java
+// Giao dịch A (sửa): luôn cập nhật user_id nhỏ trước
+@Transactional
+public void transferAFixed() {
+    long from = 1001, to = 1002;
+    long first = Math.min(from, to);   // 1001
+    long second = Math.max(from, to);  // 1002
+    
+    jdbc.update("UPDATE wallets SET balance = balance - ? WHERE user_id = ?", 500000, first);
+    jdbc.update("UPDATE wallets SET balance = balance + ? WHERE user_id = ?", 500000, second);
+}
+
+// Giao dịch B (sửa): khóa 1001 truoc, 1002 sau (tang dan) de tranh deadlock,
+// nhung cong/tru tien o nguoi dung dung: tru tu nguoi gui 1002, cong cho nguoi nhan 1001.
+@Transactional
+public void transferBFixed() {
+    long from = 1002, to = 1001;
+    long first = Math.min(from, to);   // 1001: khoa truoc
+    long second = Math.max(from, to);  // 1002: khoa sau
+    
+    jdbc.update("UPDATE wallets SET balance = balance + ? WHERE user_id = ?", 300000, first);   // +300k cho 1001 (nguoi nhan)
+    jdbc.update("UPDATE wallets SET balance = balance - ? WHERE user_id = ?", 300000, second);  // -300k tu 1002 (nguoi gui)
+}
+~~~
+
+**Biện pháp bổ trợ (bắt buộc cho production):**
+1. **Retry tự động khi gặp deadlock** — bắt SQLException SQLState '40P01' và retry giao dịch (exponential backoff, max 3 lần).
+2. **Giữ transaction ngắn** — không gọi API ngoài, không I/O trong transaction.
+3. **SELECT ... FOR UPDATE theo thứ tự cố định** nếu cần đọc trước khi ghi.
+
+### Phòng ngừa
+- **Quy tắc code review**: mọi transaction cập nhật nhiều hàng/bảng phải khóa theo thứ tự cố định (ví dụ: theo PK tăng dần).
+- **Static analysis / lint**: kiểm tra thứ tự UPDATE trong transaction.
+- **Monitoring**: theo dõi log PostgreSQL deadlock, alert khi tăng đột biến.
+- **Application-level retry**: implement {{@Retryable}} cho transaction, xử lý SQLState '40P01'.
+
+> Senior tip: **Deadlock không phải bug của PostgreSQL — là hậu quả thiết kế ứng dụng cho phép thứ tự khóa không nhất quán.** Hai giao dịch hoàn toàn hợp lệ khi chạy riêng lẻ, nhưng chạy song song với thứ tự ngược lại thì chắc chắn deadlock. Cách sửa rẻ nhất: thống nhất thứ tự khóa toàn hệ thống (luôn theo PK tăng dần). Và **luôn viết retry cho deadlock** — đây là lỗi transient (SQLState 40P01), không phải lỗi logic nghiệp vụ. Đừng để SQLException lan ra UI, hãy retry im lặng 2–3 lần rồi mới báo lỗi.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: 2 giao dịch cập nhật cùng 2 user (1001, 1002) theo thứ tự ngược, tạo chuỗi chờ khóa vòng tròn',
+      'Dẫn chứng đúng: trích từ log — PID 12345 và 12346, relation OID 16421 (wallets), tuple (0,5) và (0,8), statement chờ nhau',
+      'Giải thích đúng cơ chế deadlock: A giữ 1001 chờ 1002, B giữ 1002 chờ 1001; PostgreSQL chọn victim rollback',
+      'Đề xuất sửa gốc rễ: luôn cập nhật theo user_id tăng dần (Math.min/max), giữ transaction ngắn',
+      'Có phòng ngừa: retry SQLState 40P01, monitoring deadlock log, code review thứ tự khóa, static analysis'
+    ],
+    tags: ['postgresql', 'deadlock', 'transaction', 'concurrency', 'wallet', 'transfer', 'circular-wait', 'retry', 'sqlstate-40p01'],
   }
 );
 
