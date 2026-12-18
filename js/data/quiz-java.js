@@ -17337,4 +17337,307 @@ Phuong an nao dung ve by lazy?`,
 
 > Senior tip: dung {{by lazy}} cho tai nguyen trong vat, cau hinh nang, client API khoi tao chua. Neu can huy bo hoac khoi tao lai, dung {{LazyThreadSafetyMode.NONE}} voi {{isInitialized}} hoac quai ly bang tay. Tranh lazy co side effect phuc boi vi thuc thi chua duoc bao dam chi mot lan khi che do khong dong bo.`
 },
+{
+  id: 'qz-concurrency-156', topic: 'concurrency', level: 'mid',
+  q: `Hai luồng dùng mảng một phần tử làm cờ:
+~~~java
+volatile int[] flag = new int[1];
+// luồng A:
+flag[0] = 1;
+// luồng B:
+while (flag[0] == 0) { }
+System.out.println("B kết thúc, flag[0] = " + flag[0]);
+~~~
+Sau khi luồng A ghi flag[0] = 1, luồng B có thể vòng lặp mãi không?`,
+  options: [
+    `Không: biến flag có volatile nên mọi phần tử trong mảng cũng volatile, B chắc chắn thấy 1`,
+    `Có: chỉ tham chiếu biến flag mới volatile, ghi/đọc phần tử flag[0] là thao tác thường, JIT có thể hoist đọc ra ngoài vòng lặp`,
+    `Có, nhưng chỉ khi hai thread chạy trên CPU khác lõi; cùng lõi thì cache nhất quán nên luôn thấy`,
+    `B phải dùng Thread.sleep() trong vòng lặp mới thấy cập nhật, không thì lỗi biên dịch`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: có, B có thể vòng lặp mãi.**
+
+### Vì sao đúng
+{{volatile int[] flag}} làm cho **biến tham chiếu** {{flag}} volatile: ghi/đọc chính biến {{flag}} có ngữ nghĩa volatile. Nó **không** làm phần tử {{flag[0]}} trở thành volatile. Ghi {{flag[0] = 1}} và đọc {{flag[0] == 0}} là thao tác thường vào phần tử mảng, không có quan hệ happens-before giữa luồng A và luồng B. Sau khi vòng lặp nóng lên, JIT có thể thấy thân vòng lặp không ghi {{flag}} nên **hoist** phép đọc ra ngoài:
+~~~text
+if (flag[0] == 0) { while (true) { } }
+~~~
+B quay mãi dù A đã ghi. Sửa: dùng {{AtomicIntegerArray}} ({{set}}/{{get}} có ngữ nghĩa volatile mỗi phần tử) hoặc đóng gói mảng trong đối tượng có trường volatile.
+
+### Vì sao mỗi phương án sai
+- **Volatile mảng làm phần tử volatile**: sai, volatile chỉ áp cho biến đó, không lan vào thành phần mảng.
+- **Chỉ CPU khác lõi**: sai, JMM không phụ thuộc số lõi; vấn đề là không có thao tác volatile nào trên phần tử, đúng cả trên một lõi.
+- **B phải sleep mới thấy**: sai, không liên quan; lỗi là thiếu happens-before, không phải timing.
+
+> Senior tip: quy tắc: volatile báo cho JVM về chính biến đó, không lan qua cấu trúc chứa. Muốn công bố trạng thái qua mảng, dùng {{AtomicIntegerArray}}/{{AtomicLongArray}} hoặc volatile wrapper; đừng vòng {{while (array[i] == 0)}} để chờ hiệu chỉnh từ thread khác.`
+},
+{
+  id: 'qz-concurrency-157', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Theo Java Memory Model, những phát biểu nào đúng về quan hệ happens-before (xảy ra-trước)? (Chọn 2)`,
+  options: [
+    `Mở khóa monitor X (unlock) xảy ra-trước mọi lần khóa (lock) sau của cùng monitor X`,
+    `Ghi biến volatile X xảy ra-trước đọc biến volatile X đọc thấy giá trị đó`,
+    `Thread.sleep(1000) tạo happens-before với mọi thread khác`,
+    `Hai thread ghi vào hai field khác nhau của cùng object mà không đồng bộ thì có happens-before lẫn nhau`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: mở khóa monitor X happens-before khóa sau của cùng X; ghi volatile X happens-before đọc volatile X.**
+
+### Vì sao đúng
+- **Cạnh khóa**: khi luồng A nhả monitor X (kết thúc khối synchronized), mọi ghi của A trước đó xảy ra-trước mọi hoạt động của B sau khi B khóa X. Đây là cách công bố dữ liệu qua synchronized.
+- **Volatile**: ghi biến volatile tạo cạnh happens-before tới mọi đọc của biến đó sau đó (đọc lần đầu thấy giá trị mới hoặc mới hơn). JIT/CPU không được sắp xếp lại truy cập volatile xung quanh.
+
+### Vì sao mỗi phương án sai
+- **Thread.sleep tạo happens-before**: sai, sleep không có ngữ nghĩa đồng bộ (JLS nêu rõ), chỉ nhường CPU.
+- **Ghi field khác nhau không đồng bộ ⇒ happens-before**: sai, không có cạnh nào giữa hai luồng → không đảm bảo thấy, có thể bị sắp xếp lại.
+
+> Senior tip: các cạnh happens-before dùng nhất quán trong production: start/join thread, submit task vào executor, Future.get() sau khi hoàn tất, put/take BlockingQueue, mở khóa→khóa cùng monitor, ghi volatile→đọc volatile. Có một cạnh này thì dữ liệu đi kèm được thấy mà không cần thêm volatile cho từng field.`
+},
+{
+  id: 'qz-concurrency-158', topic: 'concurrency', level: 'mid',
+  q: `ExecutorService ex = Executors.newFixedThreadPool(4); // core = max = 4, hàng đợi không giới hạn
+// submit 200 tác vụ chạy lâu (vài giây mỗi tác vụ) gần như cùng lúc
+~~~java
+ExecutorService ex = Executors.newFixedThreadPool(4);
+for (int i = 0; i < 200; i++) {
+    ex.submit(() -> { });
+}
+~~~
+Sau khi submit xong, tình trạng đúng nhất là gì?`,
+  options: [
+    `4 tác vụ chạy, 196 tác vụ nằm trong hàng đợi, maximumPoolSize không bao giờ được dùng vì hàng đợi chưa từng đầy`,
+    `4 tác vụ chạy, 4 tác vụ trong hàng đợi, 192 tác vụ bị từ chối RejectedExecutionException`,
+    `Tự tạo thêm thread cho đến 200 thread chạy cùng lúc vì tải cao`,
+    `Hàng đợi không giới hạn nên không bao giờ hết bộ nhớ (OOM)`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 4 chạy, 196 chờ trong hàng, maximumPoolSize vô hiệu.**
+
+### Vì sao đúng
+{{newFixedThreadPool(4)}} tạo {{ThreadPoolExecutor(4, 4, 0, ..., LinkedBlockingQueue)}} — hàng đợi **không giới hạn**. Quy tắc xử lý tác vụ:
+1. Số luồng < core (4) → tạo luồng mới (tác vụ 1–4).
+2. Đủ core → đưa vào hàng đợi (tác vụ 5–200, hàng vô hạn).
+3. Chỉ tạo thread vượt core khi hàng đợi **đầy** — nhưng hàng không bao giờ đầy → maximumPoolSize (=4) không bao giờ được dùng.
+
+Rủi ro: hàng đợi phình theo số tác vụ submit → heap tăng dần, có thể OOM nếu submit liên tục.
+
+### Vì sao mỗi phương án sai
+- **4 chạy, 4 trong hàng, 192 từ chối**: đó là {{ArrayBlockingQueue(4)}} + {{AbortPolicy}} (mặc định của ArrayBlockingQueue), không phải FixedThreadPool.
+- **Tự tạo 200 thread**: {{newCachedThreadPool}} mới tạo tùy nhu cầu; FixedThreadPool không.
+- **Hàng vô hạn không OOM**: sai, RAM hạn hẹp, LinkedBlockingQueue có dung lượng lớn (Integer.MAX_VALUE) nhưng heap sẽ hết trước.
+
+> Senior tip: newFixedThreadPool với hàng vô hạn là nút cổ chai ẩn: ban đầu nhanh, sau đó heap tăng, GC churn và OOM. Production nên đặt hàng đợi tối đa, dùng {{CallerRunsPolicy}} (luồng gọi tự thực hiện tác vụ khi hàng đầy → tự hạn tốc), và theo dõi số tác vụ đang chờ qua metrics.`
+},
+{
+  id: 'qz-concurrency-159', topic: 'concurrency', level: 'mid', multi: true,
+  q: `~~~java
+CompletableFuture.supplyAsync(() -> layMaDonHang())
+    .thenApply(ma -> chiTietDonHang(ma))
+    .thenCompose(ct -> layGiaoDich(ct))
+    .exceptionally(ex -> giaTriMacDinh);
+~~~
+Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `thenApply biến đổi giá trị của stage trước thành giá trị mới (không tự tạo tác vụ async mới)`,
+    `thenCompose dùng khi stage trước trả về một CompletableFuture khác, muốn ghép nối tránh CompletableFuture<CompletableFuture<T>>`,
+    `exceptionally chạy dù stage trước hoàn tất bình thường`,
+    `Mọi callback đều chạy trên ForkJoinPool.commonPool bất kể executor truyền`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: thenApply biến đổi giá trị; thenCompose ghép nối hai stage async.**
+
+### Vì sao đúng
+- **thenApply(fn)**: nhận giá trị của stage trước, trả về giá trị mới; stage hoàn tất khi fn chạy xong. Dùng khi giá trị đã có sẵn, không gọi service khác (giống map).
+- **thenCompose(fn)**: fn nhận giá trị và trả về một CompletableFuture mới; CF kết quả hoàn tất khi CF đó hoàn tất. Dùng để chuỗi hai lệnh gọi async phụ thuộc (lấy mã đơn, rồi lấy giao dịch dựa trên mã), tránh lồng CompletableFuture<CompletableFuture<T>> (giống flatMap).
+
+### Vì sao mỗi phương án sai
+- **exceptionally chạy dù hoàn tất bình thường**: sai, chỉ chạy khi stage trước **thất bại**.
+- **Mọi callback trên commonPool**: sai, stage async chạy trên executor được truyền (mặc định commonPool); stage không async như thenApply thường chạy trên luồng hoàn tất stage trước hoặc luồng gọi, tùy trạng thái.
+
+> Senior tip: thenApply là "map", thenCompose là "flatMap" của CompletableFuture. Chuỗi 3+ service liên tiếp hãy dùng thenCompose; dùng exceptionally/handle ở cuối để fallback thay vì try-catch lồng nhau.`
+},
+{
+  id: 'qz-concurrency-160', topic: 'concurrency', level: 'senior',
+  q: `ExecutorService ex = Executors.newFixedThreadPool(2);
+~~~java
+CompletableFuture.supplyAsync(() -> {
+    Thread.sleep(200);
+    return "ok";
+}, ex)
+.thenApply(s -> Thread.currentThread().getName() + "-" + s)
+.thenAccept(System.out::println);
+Thread.sleep(1000);
+ex.shutdown();
+~~~
+Luồng nào in kết quả ra console?`,
+  options: [
+    `Luồng main gọi thenApply/thenAccept`,
+    `Một luồng worker của ex (cùng luồng hoàn tất supplyAsync)`,
+    `ForkJoinPool.commonPool vì thenApply không truyền executor`,
+    `Không thể xác định, có thể là main hoặc ex`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: một luồng worker của ex.**
+
+### Vì sao đúng
+{{supplyAsync(task, ex)}} chạy trên worker của ex. Khi stage đó hoàn tất, chính worker ex đó "kéo" các stage phụ thuộc không async ({{thenApply}}, {{thenAccept}}) và chạy tiếp trên chính mình. Vì supplyAsync chưa xong khi thenApply được gọi, các stage phụ thuộc được đăng ký và kích hoạt trên worker ex khi supplyAsync hoàn tất. Kết quả in trên worker của ex, không phải main và không phải commonPool.
+
+### Vì sao mỗi phương án sai
+- **Luồng main**: chỉ đúng nếu stage trước đã hoàn tất trước khi thenApply được gọi.
+- **commonPool**: dùng khi không truyền executor cho supplyAsync, hoặc dùng *.async(..., commonPool).
+- **Không thể xác định**: với ex chuyên dụng và supplyAsync chưa xong khi gắn stage, luồng chạy xác định được.
+
+> Senior tip: không truyền executor cho CompletableFuture.*.async ⇒ dùng commonPool (chia sẻ toàn JVM, dễ bị chặn bởi I/O). Có executor ⇒ stage async chạy trên executor đó; hãy đặt tên thread qua ThreadFactory để đọc log dễ hơn.`
+},
+{
+  id: 'qz-concurrency-161', topic: 'concurrency', level: 'mid',
+  q: `~~~java
+ConcurrentHashMap<String, Integer> map = new ConcurrentHashMap<>();
+map.put("a", 1);
+Integer traVe = map.compute("a", (k, v) -> null);
+~~~
+Giá trị traVe và trạng thái key "a" trong map sau lời gọi?`,
+  options: [
+    `traVe = null, key "a" vẫn còn trong map`,
+    `traVe = 1, key "a" bị xóa`,
+    `traVe = null, key "a" bị xóa khỏi map`,
+    `Ném NullPointerException vì hàm lại không được trả null`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: traVe = null, key "a" bị xóa khỏi map.**
+
+### Vì sao đúng
+Theo Javadoc {{compute}}: nếu hàm lại (remapping function) trả null, mapping bị xóa (hoặc vắng nếu ban đầu chưa có). Hàm được phép trả null, không ném NullPointerException — đây khác với {{put}} trực tiếp (ConcurrentHashMap không chấp nhận giá trị null). {{compute}} đảm bảo nguyên tử: tối đa một thread chạy hàm cho một key, các cập nhật cùng bin chờ.
+
+### Vì sao mỗi phương án sai
+- **key "a" vẫn còn**: trả null nghĩa là xóa mapping, không giữ lại.
+- **traVe = 1**: compute trả về giá trị mới (null), không trả giá trị cũ.
+- **Ném NullPointerException**: giá trị null bị cấm khi {{put}} trực tiếp; compute trả null được hiểu là xóa mapping, hợp lệ.
+
+Lưu ý: hàm chạy khi đang giữ khóa bin → phải ngắn, không gọi I/O, không sửa chính map bên trong.
+
+> Senior tip: cần "ghi nếu chưa có, giữ nếu có" thì dùng {{merge}}(key, giá trị, (cu, mới) -> ...); cần xóa theo điều kiện thì dùng {{compute}} trả null hoặc {{remove(key, value)}} có điều kiện. Đặt logic nghiệp vụ trong hàm compute là lỗi hay gặp vì nó giữ khóa bin và chặn các key khác rơi cùng bin.`
+},
+{
+  id: 'qz-concurrency-162', topic: 'concurrency', level: 'senior',
+  q: `Hai giao dịch chuyển khoản chạy gần như cùng lúc:
+- Giao dịch 1: khoá tài khoản A, sau đó khoá tài khoản B, trừ tiền A cộng B.
+- Giao dịch 2: khoá tài khoản B, sau đó khoá tài khoản A, trừ tiền B cộng A.
+~~~text
+GD1: khoá(A) -> khoá(B)
+GD2: khoá(B) -> khoá(A)
+~~~
+Cách khắc phục căn nguyên hiệu quả nhất là gì?`,
+  options: [
+    `Trước khi khoá, sắp xếp hai tài khoản theo id (khoá id nhỏ trước, id lớn sau) — loại chờ vòng`,
+    `Tăng số lượng luồng xử lý giao dịch`,
+    `Bắt DeadlockException rồi thử lại từ đầu`,
+    `Thay synchronized bằng volatile cho số dư tài khoản`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: sắp xếp thứ tự khoá theo id (khoá id nhỏ trước) để loại chờ vòng.**
+
+### Vì sao đúng
+Deadlock cần bốn điều kiện cùng lúc (Coffman): loại trừ lẫn nhau, giữ và chờ, không chiếm trước, chờ vòng. Giao dịch 1 khoá A rồi B, giao dịch 2 khoá B rồi A tạo thành chờ vòng. Khoá theo thứ tự id toàn hệ thống thì không bao giờ có vòng chờ → không deadlock. synchronized là reentrant nên cùng luồng khoá lại monitor đã giữ không tự nguy hiểm; vấn đề là hai luồng khoá hai monitor theo thứ tự ngược.
+
+### Vì sao mỗi phương án sai
+- **Tăng số luồng**: thêm luồng cũng tham gia chờ khóa, không giải quyết vòng chờ.
+- **Bắt DeadlockException**: Java không ném loại này; luồng chỉ bị block mãi, phải tránh bằng thiết kế hoặc dùng {{tryLock}} với thời gian chờ.
+- **volatile cho số dư**: volatile không tạo khóa, không giúp thao tác "trừ A cộng B" nguyên tử.
+
+> Senior tip: khi không thể sắp xếp thứ tự (khoá tài khoản và khoá hàng tồn kho), dùng {{tryLock}} với timeout và lại attempt sau khoảng chờ ngẫu nhiên, hoặc thiết kế lại để một dịch vụ phụ trách cả hai bản ghi (serialise tại một partition). Trên cơ sở dữ liệu, deadlock được DB phát hiện và hủy giao dịch — hãy xem jstack của DB chứ không chỉ JVM.`
+},
+{
+  id: 'qz-concurrency-163', topic: 'concurrency', level: 'mid',
+  q: `ThreadPoolExecutor ex = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(8), r -> new Thread(r, "worker"),
+    new ThreadPoolExecutor.CallerRunsPolicy());
+~~~java
+ex.submit(() -> { });
+~~~
+// hàng đợi 8 phần tử đã đầy, submit thêm tác vụ từ luồng main
+Chính sách CallerRunsPolicy làm gì?`,
+  options: [
+    `Tự tạo thread mới vượt maximumPoolSize`,
+    `Từ chối tác vụ ngay ném RejectedExecutionException`,
+    `Luồng gọi (main) tự thực hiện tác vụ đó, tạo backpressure`,
+    `Hủy tác vụ cũ nhất trong hàng để chèn tác vụ mới`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: luồng gọi (main) tự thực hiện tác vụ, tạo backpressure.**
+
+### Vì sao đúng
+Khi hàng đợi đầy và không thể tạo thread mới (đã đạt maximumPoolSize), {{CallerRunsPolicy}} không ném exception, không tạo thread, không hủy hàng đợi: luồng gọi {{submit}} (main) tự chạy Runnable ngay trên chính nó. Vì vậy tốc độ gửi tác vụ bị kéo chậm bằng tốc độ xử lý — chính là backpressure, người gửi không thể ném quá nhiều tác vụ vào executor.
+
+### Vì sao mỗi phương án sai
+- **Tạo thread vượt maximumPoolSize**: đạt giới hạn tối đa thì áp dụng chính sách từ chối, không tạo thêm.
+- **Ném RejectedExecutionException**: đó là {{AbortPolicy}} (mặc định), không phải CallerRunsPolicy.
+- **Hủy tác vụ cũ nhất**: đó là {{DiscardOldestPolicy}} (xóa phần tử đầu hàng rồi submit lại).
+
+> Senior tip: CallerRunsPolicy phù hợp khi tác vụ nhẹ và người gửi chịu được bị kéo chậm. Tác vụ nặng sẽ kéo caller cùng chậm → cân nhắc virtual threads hoặc hàng đợi lớn kèm monitoring. Luôn đặt tên thread qua ThreadFactory và theo dõi số tác vụ bị từ chối.`
+},
+{
+  id: 'qz-concurrency-164', topic: 'concurrency', level: 'senior',
+  q: `~~~java
+AtomicInteger ref = new AtomicInteger(1);
+// luồng 1:
+ref.compareAndSet(1, 2);
+ref.compareAndSet(2, 1);
+// luồng 2:
+ref.compareAndSet(1, 3);
+~~~
+Vì sao luồng 2 có thể thành công mặc dù giá trị đã thay đổi rồi quay lại 1, và cách sửa là gì?`,
+  options: [
+    `compareAndSet không kiểm tra giá trị, chỉ ghi giá trị mới`,
+    `Vấn đề ABA: giá trị 1→2→1, CAS(1, 3) thấy 1 và chấp nhận dù trạng thái trung gian đã thay đổi; dùng {{AtomicStampedReference}} hoặc {{AtomicMarkableReference}} thêm số phiên bản`,
+    `CAS chỉ thành công khi không có tranh chấp`,
+    `AtomicInteger tự khóa luồng nên luồng 2 chờ luồng 1 xong`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: vấn đề ABA, sửa bằng AtomicStampedReference/AtomicMarkableReference.**
+
+### Vì sao đúng
+CAS(comparing, new): nếu giá trị hiện tại bằng comparing thì gán new. Luồng 1 thay 1→2→1 giữa lúc luồng 2 đọc "1" và gọi CAS, nên luồng 2 thấy 1, đồng ý ghi, dù giữa giờ trạng thái đã từng là 2. Đây là ABA: giá trị quay lại như cũ nên CAS không phát hiện sự thay đổi trung gian. Thường gặp trong cấu trúc lock-free (nut node bị xóa rồi thêm lại cùng địa chỉ). Sửa: {{AtomicStampedReference<T>}} gắn giá trị với con số phiên bản (stamp), CAS kiểm tra cả hai; hoặc {{AtomicMarkableReference}} cho bit đánh dấu.
+
+### Vì sao mỗi phương án sai
+- **CAS không kiểm tra giá trị**: sai, chính việc so sánh giá trị là cơ chế CAS.
+- **CAS chỉ thành công khi không tranh chấp**: sai, CAS thành công tùy giá trị; tranh chấp chỉ gây thử lại.
+- **AtomicInteger tự khóa luồng**: sai, AtomicInteger lock-free, không khóa luồng nào.
+
+> Senior tip: ABA hiếm gặp với biến đếm đơn (giá trị chỉ tăng), thường gặp trong cấu trúc lock-free. Khi dùng CAS tự viết, hãy hỏi "trạng thái trung gian có thay đổi ý nghĩa không?"; không chắc thì dùng {{AtomicStampedReference}} hoặc khóa đơn giản.`
+},
+{
+  id: 'qz-concurrency-165', topic: 'concurrency', level: 'lead',
+  q: `static long counter;  // không volatile, không synchronized
+// luồng A: counter = System.nanoTime();
+// luồng B: long x = counter;
+~~~java
+static long counter;
+// luồng A:
+counter = System.nanoTime();
+// luồng B:
+long x = counter;
+~~~
+Trên JVM 32-bit (hoặc mọi JVM chỉ tuân thủ đảm bảo tối thiểu của JLS), luồng B có thể đọc được giá trị "nửa nửa" của counter không?`,
+  options: [
+    `Không: ghi long luôn nguyên tử trên mọi JVM`,
+    `Có: ghi long/double không volatile có thể bị chia thành hai thao tác 32-bit, B đọc được hỗn hợp nửa cao cũ + nửa thấp mới`,
+    `Chỉ đọc được nửa nửa nếu B chạy trên CPU khác lõi với A`,
+    `Luôn đọc được giá trị mới nhất vì long là 64-bit`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: có, có thể đọc giá trị hỗn hợp ("nửa nửa").**
+
+### Vì sao đúng
+JLS 17.4.8 quy định ghi long và double không volatile **không bắt buộc là nguyên tử** trừ khi biến volatile; implementations khuyến khích nhưng không bắt buộc atomic (truyền thống trên JVM 32-bit). Luồng B có thể thấy nửa cao cũ kèm nửa thấp mới. {{volatile long}} / {{AtomicLong}} đảm bảo ghi-đọc nguyên tử kèm happens-before (ghi volatile xảy ra-trước đọc volatile).
+
+### Vì sao mỗi phương án sai
+- **Ghi long luôn nguyên tử**: chỉ là khuyến nghị, không phải lệnh bắt buộc spec; không nên dựa vào trong thư viện chia sẻ.
+- **Chỉ CPU khác lõi**: sai, vấn đề là chia thao tác ghi thành hai, không liên quan số lõi hay cache.
+- **Luôn mới nhất vì 64-bit**: sai, không volatile/đồng bộ thì không có happens-before, có thể thấy giá trị cũ.
+
+> Senior tip: trên HotSpot 64-bit hiện đại long thường ghi nguyên tử, nhưng đừng dựa vào điều đó trong thư viện dùng chung. Dùng {{volatile long}}/{{AtomicLong}} khi công bố con số 64-bit giữa các thread (timestamp, dãy số). Nhớ: biến long volatile đơn là nguyên tử, nhưng {{counter++}} vẫn không nguyên tử (đọc–cộng–ghi).`
+},
 )
+
