@@ -15987,7 +15987,7 @@ Service product catalog cache 50.000 sản phẩm hot, 2.000 req/s. Ban đầu d
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Tôi không dùng LinkedHashMap thuần trong đa luồng vì accessOrder làm get cũng mutate. Nếu bắt buộc tự viết, tôi bọc synchronizedMap và chấp nhận throughput thấp, hoặc dùng ReadWriteLock nhưng thực tế get phải lấy write lock. Trong production tôi dùng Caffeine: maximumSize, expireAfterAccess/Write, recordStats, và eviction listener không block. Tôi đo hit rate và eviction count qua Micrometer; nếu hit rate < 80% thì tăng size hoặc xem lại key cardinality. Với cache phân tán nhiều instance, tôi cân nhắc Redis với TTL và local L1 cache để giảm round-trip."
+"Em không dùng LinkedHashMap thuần trong môi trường đa luồng vì accessOrder=true khiến mỗi get cũng thay đổi danh sách liên kết nội bộ — đọc thực chất là ghi, hai thread cùng get sẽ phá cấu trúc, gây loop vô hạn hoặc ConcurrentModificationException. Nếu bắt buộc tự viết, em bọc bằng synchronizedMap cho đơn giản, nhưng mọi thao tác serialize và throughput thấp dưới tải; dùng ReadWriteLock thì get vẫn phải lấy write lock vì mutate thứ tự, nên thực tế cũng serialize. Trong production em ưu tiên Caffeine: maximumSize, expireAfterAccess/Write, recordStats, eviction listener không block, lock-free segment. Em đo hit rate và eviction count qua Micrometer; nếu hit rate dưới 80% thì tăng size hoặc xem lại cardinality key. Với cache phân tán nhiều instance, em cân nhắc Redis kèm TTL và local L1 cache để giảm round-trip. Luôn đặt capacity rõ ràng và xử lý eviction để tránh OOM."
 
 > Senior tip: LRU cache tự viết là nơi bug concurrency hay xuất hiện nhất; hãy ưu tiên thư viện đã kiểm chứng (Caffeine) và theo dõi hit rate, eviction count, load time qua metrics trước khi tune size.`,
   follow: [
@@ -16038,7 +16038,7 @@ E-commerce 5 triệu đơn/ngày, 200.000 SKU distinct. Job batch cuối ngày: 
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Tôi duy trì HashMap đếm số lượng và min-heap size K. Với mỗi event, tăng count trong map; nếu count mới vượt min của heap thì thay thế. Cuối cùng drain heap và kiểm tra count hiện tại để loại entry cũ. Độ phức tạp O(n log K), memory O(distinct). Nếu stream quá lớn không chứa hết trong RAM, tôi dùng Count-Min Sketch để xấp xỉ. Với Kafka, tôi partition theo key sản phẩm để mỗi thread xử lý độc lập, sau đó merge. Tôi thêm tie-break theo productId để deterministic, và theo dõi cardinality để eviction nếu cần."
+"Em duy trì HashMap<String, Long> đếm số lượng từng sản phẩm và min-heap PriorityQueue kích thước 10 chứa top-10 hiện tại. Với mỗi event, tăng count trong map; nếu count mới vượt min của heap thì poll đỉnh rồi push mới. Cuối cùng drain heap và kiểm tra count hiện tại trong map để loại entry cũ (stale). Độ phức tạp O(n log K) với K=10, bộ nhớ O(distinct), tốt hơn sort O(n log n). Nếu stream quá lớn không chứa hết RAM, em dùng Count-Min Sketch để xấp xỉ số lần xuất hiện. Với Kafka, em partition theo key sản phẩm để mỗi consumer xử lý độc lập, sau đó merge bằng cách cộng dồn counts rồi rebuild heap. Em thêm tie-break theo productId vào comparator để kết quả deterministic, và theo dõi cardinality để eviction nếu quá lớn. Trường hợp cần chính xác tuyệt đối phân tán, dùng Kafka Streams KTable với RocksDB làm state store."
 
 > Senior tip: Top-K là bài toán hay gặp trong phỏng vấn và production; hãy nhớ min-heap (không phải max-heap) và xử lý stale entries — đó là chi tiết phân biệt ứng viên mid và senior.`,
   follow: [
