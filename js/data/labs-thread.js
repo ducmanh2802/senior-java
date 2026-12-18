@@ -13842,5 +13842,892 @@ Một team dùng ThreadLocal lưu tenantId trong multi-tenant SaaS, gán trong F
     'Nêu phòng ngừa: quy tắc set/remove trong finally, code review ThreadLocal, test nhiều request liên tiếp, cảnh báo rủi ro memory leak và bảo mật.'
   ],
   tags: ['threadlocal', 'request-id', 'thread-pool', 'tomcat', 'finally', 'remove', 'mdc', 'log-correlation', 'memory-leak']
+},
+{
+  id: 'lab-thread-075',
+  category: 'thread',
+  title: 'CompletableFuture chuỗi trên commonPool bị chặn I/O: gateway aggregation treo toàn bộ hệ thống',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Gateway** (Spring Boot 3.4, Java 21, pod 4 vCPU) đóng vai trò API Gateway tổng hợp dữ liệu cho mobile app. Endpoint {{GET /api/dashboard}} gọi song song 3 dịch vụ downstream (Profile, Notification, Transaction) bằng {{CompletableFuture.supplyAsync}} **không truyền executor** (dùng mặc định {{ForkJoinPool.commonPool()}}), sau đó dùng {{CompletableFuture.allOf}} chờ tất cả xong rồi gộp response.
+  **Triệu chứng:** Lúc **09:15 ngày 20/11/2026**, dịch vụ Transaction bị chậm do DB lock (p99 từ 80ms lên 12 giây). Ngay lập tức, **tất cả** các endpoint khác của Gateway (kể cả {{/api/health}}, {{/api/profile}}, và các job background dùng {{parallelStream()}}) đều bị treo hoặc chậm giả vờ. CPU pod chỉ **~12%**, DB connection pool của Gateway rảnh (Gateway không dùng DB trực tiếp), không deadlock, không OOM.
+  **Dữ liệu thu thập:** {{jstack}} lúc 09:16:30, metric {{ForkJoinPool.commonPool}} từ Micrometer, log ứng dụng.`,
+  artifacts: [
+    {
+      name: 'jstack-gateway-09-16.txt',
+      lang: 'text',
+      content: `2026-11-20 09:16:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #15 [1001] prio=5 os_prio=0 cpu=4102.55ms elapsed=3600.09s tid=0x00007fa1b01c2000 nid=1001 runnable  [0x00007fa18f7f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at org.apache.hc.client5.http.impl.classic.InternalHttpClient.doExecute(InternalHttpClient.java:174)
+        at vn.gateway.client.TransactionClient.getTransactions(TransactionClient.java:42)
+        at vn.gateway.aggregator.DashboardAggregator.lambda$fetchDashboard$1(DashboardAggregator.java:58)
+        at java.base/java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768)
+        at java.base/java.util.concurrent.ForkJoinPool$WorkQueue.runTask(ForkJoinPool.java:1908)
+        at java.base/java.util.concurrent.ForkJoinPool.runWorker(ForkJoinPool.java:1809)
+        at java.base/java.util.concurrent.ForkJoinWorkerThread.run(ForkJoinWorkerThread.java:188)
+
+"ForkJoinPool.commonPool-worker-2" #16 [1002] prio=5 os_prio=0 cpu=3901.55ms elapsed=3600.09s tid=0x00007fa1b01c3000 nid=1002 runnable  [0x00007fa18f7f7000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at org.apache.hc.client5.http.impl.classic.InternalHttpClient.doExecute(InternalHttpClient.java:174)
+        at vn.gateway.client.TransactionClient.getTransactions(TransactionClient.java:42)
+        at vn.gateway.aggregator.DashboardAggregator.lambda$fetchDashboard$1(DashboardAggregator.java:58)
+        ...
+
+"ForkJoinPool.commonPool-worker-3" #17 [1003] prio=5 os_prio=0 cpu=4210.55ms elapsed=3600.09s tid=0x00007fa1b01c4000 nid=1003 runnable  [0x00007fa18f7f8000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at vn.gateway.client.TransactionClient.getTransactions(TransactionClient.java:42)
+        at vn.gateway.aggregator.DashboardAggregator.lambda$fetchDashboard$1(DashboardAggregator.java:58)
+        ...
+
+"ForkJoinPool.commonPool-worker-4" #18 [1004] prio=5 os_prio=0 cpu=4001.55ms elapsed=3600.09s tid=0x00007fa1b01c8000 nid=1004 runnable  [0x00007fa18f7fc000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at vn.gateway.client.TransactionClient.getTransactions(TransactionClient.java:42)
+        at vn.gateway.aggregator.DashboardAggregator.lambda$fetchDashboard$1(DashboardAggregator.java:58)
+        ...
+
+"ForkJoinPool.commonPool-worker-5" #19 [1005] prio=5 os_prio=0 cpu=120.55ms elapsed=3600.09s tid=0x00007fa1b01c9000 nid=1005 waiting on condition  [0x00007fa18f7fd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000071a2c3f10> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:221)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.4/CompletableFuture.java:1898)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.4/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.join(java.base@21.0.4/CompletableFuture.java:2117)
+        at vn.gateway.aggregator.DashboardAggregator.fetchDashboard(DashboardAggregator.java:72)
+        at vn.gateway.controller.DashboardController.dashboard(DashboardController.java:28)
+
+"ForkJoinPool.commonPool-worker-6" #20 [1006] prio=5 os_prio=0 cpu=118.55ms elapsed=3600.09s tid=0x00007fa1b01ca000 nid=1006 waiting on condition  [0x00007fa18f7fe000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000071a2c3f20> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.4/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.join(java.base@21.0.4/CompletableFuture.java:2117)
+        at vn.gateway.job.ReportJob.generateDaily(ReportJob.java:44)
+
+"ForkJoinPool.commonPool-worker-7" #21 [1007] prio=5 os_prio=0 cpu=115.55ms elapsed=3600.09s tid=0x00007fa1b01cb000 nid=1007 waiting on condition  [0x00007fa18f7ff000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000071a2c3f30> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.4/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.join(java.base@21.0.4/CompletableFuture.java:2117)
+        at vn.gateway.aggregator.ProfileAggregator.getProfile(ProfileAggregator.java:35)
+
+# Ghi chú on-call:
+#   commonPool parallelism = availableProcessors - 1 = 3 (pod 4 vCPU)
+#   4 worker (1-4) đang RUNNABLE chờ socket read TransactionClient (chậm 12s)
+#   3 worker (5-7) đang WAITING trên CompletableFuture.join (chờ worker 1-4 xong)
+#   TẤT CẢ 7 worker của commonPool đều bị chiếm dụng — không còn worker cho tác vụ khác`,
+    },
+    {
+      name: 'metrics-and-code.txt',
+      lang: 'text',
+      content: `# Micrometer metric (lúc 09:16:30)
+jvm.commonPool.active=7
+jvm.commonPool.idle=0
+jvm.commonPool.parallelism=3
+jvm.commonPool.queued=42
+
+# DashboardAggregator.java (trích)
+public class DashboardAggregator {
+    public DashboardDTO fetchDashboard(String userId) {
+        CompletableFuture<ProfileDTO> profile = CompletableFuture.supplyAsync(
+            () -> profileClient.getProfile(userId));              // (A) commonPool
+        CompletableFuture<List<NotificationDTO>> notif = CompletableFuture.supplyAsync(
+            () -> notificationClient.getNotifications(userId));   // (B) commonPool
+        CompletableFuture<List<TransactionDTO>> txns = CompletableFuture.supplyAsync(
+            () -> transactionClient.getTransactions(userId));     // (C) commonPool - CHẬM
+
+        CompletableFuture.allOf(profile, notif, txns).join();     // chờ TẤT CẢ
+        return new DashboardDTO(profile.join(), notif.join(), txns.join());
+    }
+}
+
+# ReportJob.java - job nền cũng dùng commonPool
+@Scheduled(cron = "0 0 2 * * ?")
+public void generateDaily() {
+    List<Report> reports = partners.parallelStream()              // parallelStream -> commonPool
+        .map(this::buildReport)
+        .toList();
+    reportRepo.saveAll(reports);
+}`,
+    }
+  ],
+  questions: [
+    'Tại sao một dịch vụ downstream chậm (Transaction) làm treo hẳn health check, profile API, và job báo cáo nền? Giải thích cơ chế "commonPool bị cạn kiệt" (starvation) với số liệu cụ thể từ artifact.',
+    'Trong jstack, 4 worker RUNNABLE ở TransactionClient.getTransactions, 3 worker WAITING ở CompletableFuture.join. Vì sao worker 5-7 không lấy task khác trong khi worker 1-4 đang bận? Giải thích bản chất của CompletableFuture.allOf().join() trên commonPool.',
+    'Đề xuất cách sửa: tách executor cho mỗi loại tác vụ (gateway aggregation, job nền), thêm timeout cho CompletableFuture, và circuit breaker. So sánh với việc dùng WebClient reactive.',
+  ],
+  hints: [
+    'Pod 4 vCPU -> commonPool parallelism = 3 (worker-1..7 trong dump vì ForkJoinPool có thể mở rộng tạm thời khi managedBlock, nhưng hiệu quả vẫn bị giới hạn bởi số task blocking I/O).',
+    'CompletableFuture.allOf().join() chờ TẤT CẢ future xong. Khi 1 trong 3 future (Transaction) chậm 12s, các worker chạy future đó bị kẹt ở socket read; các worker khác chạy allOf.join() bị park chờ CompletableFuture$Signaller — toàn bộ pool bị chiếm.',
+    'ReportJob dùng parallelStream() -> cũng dùng commonPool -> cũng bị kẹt. Health check/Profile API dùng supplyAsync -> cũng dùng commonPool -> cũng bị kẹt. Chỉ 1 pool dùng chung cho mọi thứ.',
+    'Sửa: executor riêng cho aggregation (có timeout), executor riêng cho job nền, executor riêng cho HTTP client. Không dùng commonPool cho blocking I/O.',
+  ],
+  answer: `**Tóm tắt:** Gateway dùng {{CompletableFuture.supplyAsync}} (không truyền executor) + {{CompletableFuture.allOf().join()}} trên {{ForkJoinPool.commonPool()}} để gọi 3 dịch vụ downstream song song. Khi dịch vụ Transaction chậm 12s (DB lock), 4 worker commonPool bị kẹt ở socket read (RUNNABLE tại {{Net.poll}}/{{Socket.read}}), 3 worker khác bị park chờ {{CompletableFuture.join()}} (WAITING). Toàn bộ 7 worker commonPool bị chiếm dụng — health check, profile API, job background dùng parallelStream cũng đều dùng commonPool nên cùng treo. CPU 12% vì worker đang chờ I/O, không tính toán. Sửa: **tách executor riêng** cho aggregation (có timeout), job nền, HTTP client; không bao giờ dùng commonPool cho blocking I/O.
+
+### Nguyên nhân gốc
+
+**1. commonPool là tài nguyên dùng chung toàn JVM**
+{{ForkJoinPool.commonPool()}} là **một pool duy nhất** cho toàn bộ JVM. Mặc định kích thước = {{availableProcessors() - 1}} (pod 4 vCPU -> 3 worker). Bất kỳ code nào dùng:
+- {{CompletableFuture.supplyAsync(...)}} (không truyền executor)
+- {{parallelStream()}}
+- {{CompletableFuture.runAsync(...)}}
+... đều chạy trên pool này.
+
+**2. Mô hình aggregation "all-or-nothing" trên commonPool**
+{{DashboardAggregator.fetchDashboard}} tạo 3 future trên commonPool, rồi {{allOf(profile, notif, txns).join()}} chờ **TẤT CẢ** xong. Khi Transaction chậm 12s:
+- Worker chạy future Transaction: kẹt ở socket read ({{RUNNABLE}} nhưng thực chất chờ I/O).
+- Worker chạy {{allOf.join()}}: park chờ {{CompletableFuture$Signaller}} ({{WAITING}}).
+- Worker chạy future Profile/Notification: xong nhanh nhưng vẫn chiếm worker trong lúc chờ allOf.
+
+Kết quả: **toàn bộ commonPool bị chiếm dụng bởi 1 request chậm**. Các request khác (health check, profile API, job background) nộp task vào commonPool -> xếp hàng vô thời hạn.
+
+**3. Số liệu khớp artifact**
+- Pod 4 vCPU -> parallelism cơ sở = 3. ForkJoinPool có thể mở rộng tạm (managedBlock) nhưng các worker mở rộng cũng bị kẹt ở I/O -> hiệu quả bằng 0.
+- Dump: 4 worker RUNNABLE tại {{TransactionClient.getTransactions}} (socket read 12s). 3 worker WAITING tại {{CompletableFuture.join}} chờ Signaller.
+- Metric: {{active=7, idle=0, queued=42}} -> pool bão hòa, hàng đợi phình.
+- ReportJob {{parallelStream}} -> commonPool -> cũng kẹt. Health check {{supplyAsync}} -> commonPool -> cũng kẹt.
+
+### Cách sửa
+
+**Nguyên tắc:** **Không dùng commonPool cho blocking I/O**. Mỗi loại workload có executor riêng, có giới hạn, có timeout.
+
+**Cách 1: Executor riêng cho aggregation (khuyên dùng)**
+~~~java
+@Configuration
+class GatewayExecutors {
+    @Bean("aggregationExecutor")
+    ExecutorService aggregationExecutor() {
+        return new ThreadPoolExecutor(
+            16, 32, 60, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(200),
+            new ThreadPoolExecutor.CallerRunsPolicy() // back-pressure
+        );
+    }
+
+    @Bean("backgroundExecutor")
+    ExecutorService backgroundExecutor() {
+        return new ThreadPoolExecutor(
+            8, 16, 60, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(500)
+        );
+    }
+}
+~~~
+
+~~~java
+public class DashboardAggregator {
+    private final ExecutorService aggExec;
+
+    public CompletableFuture<DashboardDTO> fetchDashboardAsync(String userId) {
+        CompletableFuture<ProfileDTO> profile = CompletableFuture
+            .supplyAsync(() -> profileClient.getProfile(userId), aggExec)
+            .orTimeout(2, TimeUnit.SECONDS);                    // timeout cực kỳ quan trọng
+        CompletableFuture<List<NotificationDTO>> notif = CompletableFuture
+            .supplyAsync(() -> notificationClient.getNotifications(userId), aggExec)
+            .orTimeout(2, TimeUnit.SECONDS);
+        CompletableFuture<List<TransactionDTO>> txns = CompletableFuture
+            .supplyAsync(() -> transactionClient.getTransactions(userId), aggExec)
+            .orTimeout(3, TimeUnit.SECONDS);                    // timeout riêng cho service yếu
+
+        return CompletableFuture.allOf(profile, notif, txns)
+            .thenApply(v -> new DashboardDTO(
+                profile.join(), notif.join(), txns.join()));
+    }
+}
+~~~
+
+**Cách 2: Circuit breaker + bulkhead cho từng downstream**
+Dùng Resilience4j: {{@CircuitBreaker}} + {{@Bulkhead}} trên từng client. Khi Transaction chậm, bulkhead giới hạn số request đồng thời, circuit breaker mở -> fail fast -> không chiếm worker aggregation.
+
+**Cách 3: Reactive (WebClient) - thay đổi mô hình lớn hơn**
+WebClient không block thread khi chờ I/O -> không cần thread pool lớn. Nhưng cần team quen reactive.
+
+| Cách | Ưu | Nhược | Khi nào |
+|---|---|---|---|
+| Executor riêng + timeout | Kiểm soát rõ, fail fast, cô lập lỗi | Cần tune pool size/queue | Mọi hệ thống dùng blocking client |
+| Circuit breaker + bulkhead | Tự động cô lập service yếu | Thêm dependency, config phức tạp | Hệ thống nhiều downstream |
+| WebClient reactive | Không block thread, back-pressure tốt | Đổi mô hình lập trình, debug khó | Team đã quen reactive |
+
+### Phòng ngừa
+
+- **Code review rule:** {{supplyAsync}}/{{runAsync}}/{{parallelStream}} **bắt buộc** có executor tùy chỉnh hoặc ghi rõ lý do dùng commonPool (chỉ cho CPU-bound ngắn).
+- **Giám sát:** Alert {{jvm.commonPool.queued > 0}} hoặc {{jvm.commonPool.active == parallelism}} kéo dài > 30s.
+- **Chaos test:** Giả lập downstream chậm (Toxiproxy) -> verify commonPool không bị kẹt, health check vẫn trả 200.
+- **Tài liệu:** Ghi rõ executor nào cho workload nào trong architecture doc.
+
+> Senior tip: commonPool là "cái bẫy dùng chung" nguy hiểm nhất trong JVM. Một chỗ nào đó dùng supplyAsync cho HTTP call, một chỗ khác dùng parallelStream cho job nền, một chỗ khác dùng allOf.join() cho aggregation — cùng chia sẻ 3-7 worker. Chỉ cần 1 chỗ bị blocking I/O lâu, toàn bộ hệ thống "nghẽn" mà không có deadlock, không có exception, chỉ có latency vọt. Nguyên tắc: **mỗi workload blocking I/O có executor riêng**, commonPool chỉ dành cho CPU-bound nhanh (sort, map, filter trên collection trong bộ nhớ).`,
+  rubric: [
+    'Xác định đúng: CompletableFuture.supplyAsync + allOf.join() trên commonPool; Transaction chậm 12s chiếm 4 worker RUNNABLE ở socket read, 3 worker WAITING ở join; toàn bộ 7 worker commonPool bị chiếm dụng.',
+    'Giải thích vì sao health check, profile API, job background (parallelStream) cùng treo: tất cả dùng chung commonPool, không có executor riêng. CPU thấp vì worker chờ I/O.',
+    'Đề xuất sửa đúng: tách executor riêng cho aggregation (có timeout), job nền, HTTP client; thêm circuit breaker/bulkhead; không dùng commonPool cho blocking I/O. So sánh với reactive.',
+    'Nêu phòng ngừa: code review bắt buộc executor tùy chỉnh, giám sát commonPool queued/active, chaos test downstream chậm.'
+  ],
+  tags: ['completablefuture', 'forkjoinpool', 'commonpool', 'allof', 'starvation', 'aggregation', 'timeout', 'circuit-breaker', 'bulkhead', 'executorservice']
+},
+{
+  id: 'lab-thread-076',
+  category: 'thread',
+  title: 'synchronized quanh gọi JDBC làm 200 thread Tomcat BLOCKED: 1 thread RUNNABLE socketRead',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Ledger** (Spring Boot 3.4, Java 21, Tomcat 200 thread, PostgreSQL 15, HikariCP pool 30, pod 4 vCPU) có service {{AccountService.getBalance}} dùng {{synchronized}} trên instance để "bảo vệ" việc truy vấn số dư từ DB (cache thủ công trong memory). Mỗi request gọi endpoint sau:
+
+~~~text
+GET /api/accounts/{id}/balance
+~~~
+
+-> {{AccountController}} -> {{AccountService.getBalance}} (synchronized) -> {{JdbcTemplate.queryForObject}}.
+  **Triệu chứng:** Lúc **14:30 ngày 22/11/2026**, PostgreSQL gặp sự cố network ngắt quãng (packet loss 5%), latency query tăng từ 5ms lên **3-8 giây**. Ngay lập tức, **199 thread Tomcat** chuyển sang trạng thái **BLOCKED**, 1 thread RUNNABLE giữ lock đang chờ PostgreSQL phản hồi. CPU pod giảm từ 60% xuống **<5%**, API trả 504 sau timeout. HikariCP {{active=1, idle=29, pending=0}}. DBA xác nhận DB chỉ có 1 connection đang chạy query, 29 connection rảnh, không deadlock, không lock wait đáng kể.
+  **Dữ liệu thu thập:** {{jstack}} lúc 14:31:15, metric HikariCP, log PostgreSQL.`,
+  artifacts: [
+    {
+      name: 'jstack-ledger-14-31.txt',
+      lang: 'text',
+      content: `2026-11-22 14:31:15
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-1" #25 [5001] prio=5 os_prio=0 cpu=120.44ms elapsed=312.10s tid=0x00007f8b100a4000 nid=5001 blocked  [0x00007f8a9c7fc000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.ledger.service.AccountService.getBalance(AccountService.java:44)
+        - waiting to lock <0x000000071a2c3f10> (a vn.ledger.service.AccountService)
+        at vn.ledger.controller.AccountController.balance(AccountController.java:28)
+
+"http-nio-8080-exec-2" #26 [5002] prio=5 os_prio=0 cpu=118.90ms elapsed=310.40s tid=0x00007f8b100c8000 nid=5002 blocked  [0x00007f8a9b3fc000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.ledger.service.AccountService.getBalance(AccountService.java:44)
+        - waiting to lock <0x000000071a2c3f10> (a vn.ledger.service.AccountService)
+        at vn.ledger.controller.AccountController.balance(AccountController.java:28)
+
+...
+
+"http-nio-8080-exec-200" #224 [5199] prio=5 os_prio=0 cpu=115.55ms elapsed=305.10s tid=0x00007f8b101e4000 nid=5199 blocked  [0x00007f8a9a1fc000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.ledger.service.AccountService.getBalance(AccountService.java:44)
+        - waiting to lock <0x000000071a2c3f10> (a vn.ledger.service.AccountService)
+        at vn.ledger.controller.AccountController.balance(AccountController.java:28)
+
+"http-nio-8080-exec-12" #36 [5012] prio=5 os_prio=0 cpu=4210.55ms elapsed=3600.09s tid=0x00007f8b101c4000 nid=5012 runnable  [0x00007f8a9d7fc000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.postgresql.core.VisibleBufferedInputStream.readMore(VisibleBufferedInputStream.java:161)
+        at org.postgresql.core.VisibleBufferedInputStream.ensureBytes(VisibleBufferedInputStream.java:128)
+        at org.postgresql.core.VisibleBufferedInputStream.read(VisibleBufferedInputStream.java:73)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:467)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2155)
+        at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:372)
+        at org.postgresql.jdbc.PgPreparedStatement.executeQuery(PgPreparedStatement.java:114)
+        at com.zaxxer.hikari.pool.ProxyPreparedStatement.executeQuery(ProxyPreparedStatement.java:52)
+        at com.zaxxer.hikari.pool.HikariProxyPreparedStatement.executeQuery(HikariProxyPreparedStatement.java)
+        at vn.ledger.service.AccountService.getBalance(AccountService.java:46)
+        - locked <0x000000071a2c3f10> (a vn.ledger.service.AccountService)
+        at vn.ledger.controller.AccountController.balance(AccountController.java:28)
+
+# Ghi chú on-call:
+#   199 thread http-nio-8080-exec-* BLOCKED waiting to lock <0x000000071a2c3f10> (AccountService instance)
+#   1 thread http-nio-8080-exec-12 RUNNABLE tại socketRead (PostgreSQL) VÀ locked <0x000000071a2c3f10>
+#   HikariCP active=1, idle=29, pending=0 -> 1 thread đang chạy query (giữ lock + connection), 29 connection rảnh nhưng ai cũng bị kẹt ở monitor Java trước khi đến HikariPool.getConnection
+#   199 thread BLOCKED trên monitor AccountService CHƯA kịp mượn connection HikariCP!`,
+    },
+    {
+      name: 'metrics-and-code.txt',
+      lang: 'text',
+      content: `# HikariCP metric (lúc 14:31:15)
+hikaricp_connections_active=1
+hikaricp_connections_idle=29
+hikaricp_connections_pending=0
+hikaricp_connections_max=30
+
+# AccountService.java
+@Service
+public class AccountService {
+    private final JdbcTemplate jdbc;
+
+    // synchronized trên instance - CHỈ 1 THREAD VÀO ĐƯỢC LÚC NÀO
+    public synchronized BigDecimal getBalance(Long accountId) {      // dòng 44
+        // cache check bỏ qua để đơn giản
+        return jdbc.queryForObject(
+            "SELECT balance FROM account WHERE id = ?",
+            BigDecimal.class, accountId);                            // dòng 46: JDBC blocking I/O
+    }
+}
+
+# AccountController.java
+@RestController
+public class AccountController {
+    private final AccountService accountService;
+
+    @GetMapping("/api/accounts/{id}/balance")
+    public BalanceResponse balance(@PathVariable Long id) {
+        BigDecimal bal = accountService.getBalance(id);  // synchronized -> BLOCKED
+        return new BalanceResponse(id, bal);
+    }
+}`,
+    }
+  ],
+  questions: [
+    'Tại sao 199 thread BLOCKED trên monitor AccountService mà chỉ 1 thread RUNNABLE ở socketRead? Giải thích mối quan hệ giữa synchronized monitor và HikariCP connection pool.',
+    'HikariCP pending=0 trong khi 199 thread BLOCKED trên monitor Java CHƯA kịp vào HikariPool.getConnection. Vì sao? Điều này nói gì về thứ tự: lock Java trước hay mượn connection trước?',
+    'Đề xuất cách sửa: (1) bỏ synchronized, dùng cache đúng (Caffeine/Redis), (2) nếu cần lock, dùng lock theo key (StripedLock/ConcurrentHashMap.computeIfAbsent), (3) thêm timeout cho query. So sánh trade-off.',
+  ],
+  hints: [
+    'Code: {{public synchronized BigDecimal getBalance}} -> toàn bộ method được bọc bởi monitor của instance AccountService (singleton). Chỉ 1 thread vào được tại một thời điểm.',
+    'Khi DB chậm (3-8s), thread đầu tiên vào getBalance giữ monitor, gọi JDBC -> chờ socket read 3-8s. 199 thread khác vào getBalance -> BLOCKED chờ monitor <0x000000071a2c3f10>. Chúng CHƯA kịp gọi HikariPool.getConnection nên pending=0. Vì lý do: thread nào chưa kịp vào {{synchronized}} method mới gọi được HikariPool.getConnection, HikariPool nhìn thấy chờ connection là 0. Trong khi đó 199 thread Tomcat đang xếp chờ được vào method (chưa bao giờ tới pool).',
+    'Lock Java (monitor) ở "ngoài" connection pool: thread phải vào được synchronized method mới mượn connection. Vì monitor bị chiếm 3-8s, toàn bộ 199 thread Tomcat đều kẹt ở cổng vào service, connection pool chỉ thấy 1 thread thực sự chạy query (chỉ 1 thread giữ monitor đồng thời).',
+    'Sửa: bỏ synchronized. Dùng Caffeine cache (asyncLoad) hoặc Redis. Nếu buộc phải lock (ví dụ cập nhật), dùng Striped<Lock> theo accountId để chỉ lock từng account, không lock toàn instance.',
+  ],
+  answer: `**Tóm tắt:** {{AccountService.getBalance}} là {{public synchronized}} (monitor instance singleton). Khi PostgreSQL chậm 3-8s (packet loss), thread đầu tiên vào method giữ monitor và chờ socket read (RUNNABLE tại {{Socket.read}}). 199 thread Tomcat khác gọi method này -> **BLOCKED** chờ monitor {{<0x000000071a2c3f10>}}. Chúng **chưa kịp** mượn connection HikariCP (pending=0 vì chúng bị kẹt ở monitor Java, chưa gọi getConnection). CPU <5% vì 199 thread park không tiêu CPU, 1 thread chờ I/O. Sửa: bỏ synchronized, dùng cache Caffeine/Redis; nếu cần lock, dùng lock theo key (StripedLock) thay vì lock toàn instance.
+
+### Nguyên nhân gốc
+
+**1. synchronized instance method = lock toàn bộ instance**
+{{AccountService}} là Spring singleton bean. {{public synchronized BigDecimal getBalance}} đồng nghĩa với:
+~~~java
+public BigDecimal getBalance(Long accountId) {
+    synchronized (this) {  // this = AccountService instance (singleton)
+        return jdbc.queryForObject(...);
+    }
+}
+~~~
+Mọi request gọi {{getBalance}} (bất kể accountId) đều tranh chấp **cùng 1 monitor** của instance này.
+
+**2. Lock Java ở "ngoài" connection pool**
+Thứ tự thực thi:
+1. Thread vào {{getBalance}} -> cố lấy monitor {{AccountService}}
+2. Được monitor -> gọi {{jdbc.queryForObject}} -> {{HikariPool.getConnection}} -> mượn connection -> chạy query
+3. Query xong -> trả connection -> thoát {{synchronized}} -> nhả monitor
+
+Khi DB chậm (3-8s), thread đầu tiên giữ monitor **suốt 3-8s** ở bước 2 (chờ socket read). 199 thread khác đến bước 1 -> BLOCKED chờ monitor. Chúng **chưa bao giờ đến bước 2** (mượn connection). Đó là lý do HikariCP {{active=1}} (chỉ 1 thread giữ monitor và đang chạy query), {{idle=29}} (29 connection rảnh nhưng không ai truy cập được vì bị kẹt ở monitor), {{pending=0}} (không thread nào đang chờ connection từ pool vì 199 thread kia đều BLOCKED ở monitor Java, chưa kịp gọi getConnection).
+
+**3. Mối quan hệ monitor Java vs connection pool**
+- Monitor Java (synchronized) serial hóa **tại tầng ứng dụng**.
+- Connection pool serial hóa **tại tầng DB**.
+- Khi monitor Java chậm hơn connection pool -> monitor thành nút thắt. Connection pool được dùng bởi tối đa 1 thread tại một thời điểm (vì synchronized serializes). 199 thread kia kẹt ở monitor Java, chưa bao giờ chạm đến pool.
+
+### Dẫn chứng từ artifact
+
+- **199 thread BLOCKED**: tất cả {{http-nio-8080-exec-*}} (trừ exec-12) ở {{BLOCKED (on object monitor)}} tại {{AccountService.getBalance:44}} {{waiting to lock <0x000000071a2c3f10>}}.
+- **1 thread RUNNABLE**: {{http-nio-8080-exec-12}} ở {{RUNNABLE}} tại {{Net.poll}}/{{NioSocketImpl.timedRead}}/{{Socket.read}} -> đang chờ PostgreSQL phản hồi. Stack có {{- locked <0x000000071a2c3f10>}} -> nó đang **giữ** monitor đó.
+- **HikariCP**: {{active=1, idle=29, pending=0}}. Chỉ 1 connection đang hoạt động (thread exec-12 giữ lock + chạy query chậm). 29 connection rảnh nhưng vô dụng vì 199 thread Tomcat bị kẹt ở monitor Java, chưa kịp gọi {{HikariPool.getConnection}}. Không deadlock, không lock wait đáng kể.
+- **CPU <5%**: 199 thread park (BLOCKED), 1 thread chờ I/O (RUNNABLE nhưng không tính toán), 1 thread chạy query nhanh -> CPU rất thấp.
+
+### Cách sửa
+
+**Cách 1: Bỏ synchronized, dùng cache đúng (khuyên dùng)**
+~~~java
+@Service
+public class AccountService {
+    private final JdbcTemplate jdbc;
+    private final Cache<Long, BigDecimal> balanceCache = Caffeine.newBuilder()
+        .maximumSize(10_000)
+        .expireAfterWrite(Duration.ofSeconds(30))
+        .build();
+
+    public BigDecimal getBalance(Long accountId) {
+        return balanceCache.get(accountId, id ->
+            jdbc.queryForObject("SELECT balance FROM account WHERE id = ?", BigDecimal.class, id)
+        );
+    }
+}
+~~~
+- Caffeine thread-safe, không cần synchronized.
+- {{get}} block chỉ thread cache miss; các thread cùng key chỉ 1 thread load (asyncLoad hoặc blocking nhưng chỉ cho key đó).
+- Cache hit: ~microsecond, không lock, không DB call.
+
+**Cách 2: Lock theo key (StripedLock) nếu bắt buộcserialize theo account**
+~~~java
+@Service
+public class AccountService {
+    private final JdbcTemplate jdbc;
+    private final Striped<Lock> stripedLock = Striped.lazyWeakLock(64); // 64 stripes
+
+    public BigDecimal getBalance(Long accountId) {
+        Lock lock = stripedLock.get(accountId);  // lock theo accountId
+        lock.lock();
+        try {
+            return jdbc.queryForObject("SELECT balance FROM account WHERE id = ?", BigDecimal.class, accountId);
+        } finally {
+            lock.unlock();
+        }
+    }
+}
+~~~
+- Chỉ lock từng account, các account khác chạy song song.
+- Dùng {{StripedLock}} (Guava) hoặc tự cài bằng {{ConcurrentHashMap.computeIfAbsent}}.
+
+**Cách 3: Thêm timeout cho query (giảm thiểu, không fix gốc)**
+~~~java
+// Với JdbcTemplate: set query timeout ở bean JdbcTemplate (không phải jakarta.persistence.query.timeout, đó là JPA).
+jdbcTemplate.setQueryTimeout(5); // mỗi query tối đa 5s, sau đó ném SQLException → thread thoát monitor sớm hơn
+~~~
+- Giảm thời gian giữ monitor từ 8s xuống 5s, nhưng vẫn serialize toàn instance.
+- Chỉ là giảm đau, không thay thế cách 1/2.
+
+### So sánh
+
+| Cách | Serialize? | Phức tạp | Phù hợp |
+|---|---|---|---|
+| synchronized instance (hiện tại) | Toàn instance (tệ) | Thấp | Không bao giờ |
+| Caffeine cache | Không (cache hit) / Per-key (miss) | Thấp | **Mặc định cho read-heavy** |
+| Redis cache | Không (cache hit) / Per-key (miss) | Trung bình | Multi-pod, shared cache |
+| StripedLock per key | Per-key | Trung bình | Write/Update cần serialize |
+| Query timeout | Vẫn toàn instance, nhưng ngắn hơn | Thấp | Giảm đau tạm |
+
+### Phòng ngừa
+
+- **Code review rule:** Báo đỏ mọi {{synchronized}} trên method public của singleton bean gọi I/O (DB, HTTP, file). Yêu cầu cache hoặc lock per-key.
+- **Giám sát:** Alert khi {{jvm.threads.states.blocked}} > 10% thread pool, hoặc {{hikaricp.connections.pending}} tăng mà {{active}} không tăng.
+- **Load test:** Giả lập DB chậm (Toxiproxy latency 5s) -> verify thread Tomcat không BLOCKED hàng loạt.
+- **Tài liệu:** Ghi rõ "monitor Java serializes trước connection pool" trong architecture doc.
+
+> Senior tip: "synchronized trên singleton bean gọi DB" là anti-pattern kinh điển. Nó biến connection pool (được thiết kế để xử lý 30-100 concurrent query) thành **serializer 1-thread**. Khi DB chậm, toàn bộ thread pool Tomcat (200 thread) chết chờ 1 monitor. Giải pháp: **cache cho read, lock per-key cho write**. Đừng bao giờ để lock Java rộng hơn tài nguyên nó bảo vệ (connection, row DB, file...).`,
+  rubric: [
+    'Xác định đúng: public synchronized trên singleton AccountService -> 1 monitor cho toàn instance. Thread đầu giữ monitor 3-8s chờ socketRead (RUNNABLE). 199 thread khác BLOCKED chờ monitor <0x000000071a2c3f10>. Chưa kịp vào HikariCP.getConnection -> pending=0 (chúng chưa gọi getConnection vì kẹt ở monitor Java).',
+    'Giải thích mối quan hệ monitor Java vs connection pool: lock Java ở "ngoài" pool, serializes trước khi mượn connection. DB chậm -> monitor giữ lâu -> toàn bộ thread pool Tomcat chết chờ monitor.',
+    'Đề xuất sửa: Caffeine cache (mặc định), hoặc StripedLock per accountId, hoặc Redis cache. Bỏ synchronized instance method gọi I/O. So sánh trade-off.',
+    'Nêu phòng ngừa: code review cấm synchronized trên singleton bean gọi I/O, giám sát blocked threads, load test DB chậm.'
+  ],
+  tags: ['synchronized', 'jdbc', 'thread-blocked', 'monitor', 'connection-pool', 'hikaricp', 'cache', 'caffeine', 'striped-lock', 'lock-striping', 'starvation']
+},
+{
+  id: 'lab-thread-077',
+  category: 'thread',
+  title: 'Thread.interrupt() không dừng blocking I/O: Socket.read và FileChannel.read không kiểm tra interrupt',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN FileProcessor** (Spring Boot 3.4, Java 21, 4 pod) tải file CSV lớn từ S3, xử lý từng dòng rồi ghi vào PostgreSQL. Worker dùng {{ThreadPoolExecutor}} (core=8, max=16, queue=200). Mỗi task: tải file qua {{S3Client.getObject}} (dùng Apache HTTP client, blocking SocketInputStream), parse CSV, batch insert DB.\n\n**Triệu chứng:** Lúc **22:15 ngày 10/12/2026**, deploy bản mới, k8s gửi {{SIGTERM}} cho pod cũ. Pod nhận signal, Spring gọi {{executor.shutdown()}} rồi {{awaitTermination(30, SECONDS)}}. Nhưng **pod không thoát sau 30 giây**, k8s ép {{SIGKILL}}. Log chỉ thấy: {{WARN ... ThreadPoolExecutor - awaitTermination timed out, 12 threads still running}}. Restart pod mới thì task đang chạy bị mất dữ liệu (chưa commit DB).\n\n**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 22:15:45 (30s sau SIGTERM), heap dump, log shutdown.`,
+  artifacts: [
+    {
+      name: 'jstack-shutdown-stuck.txt',
+      lang: 'text',
+      content: `2026-12-10 22:15:45
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"file-processor-3" #45 [0x2b1] prio=5 os_prio=0 cpu=12450.33ms elapsed=312.40s tid=0x00007f8b9a1f4800 nid=0x2b1 runnable  [0x00007f8b74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at org.apache.hc.core5.http.impl.io.SessionInputBufferImpl.readLine(SessionInputBufferImpl.java:280)
+        at org.apache.hc.core5.http.impl.io.AbstractMessageParser.parse(AbstractMessageParser.java:247)
+        at org.apache.hc.core5.http.impl.io.DefaultBHttpClientConnection.receiveResponseHeader(DefaultBHttpClientConnection.java:333)
+        at org.apache.hc.client5.http.impl.classic.InternalHttpClient.doExecute(InternalHttpClient.java:174)
+        at org.apache.hc.client5.http.impl.classic.CloseableHttpClient.execute(CloseableHttpClient.java:87)
+        at software.amazon.awssdk.http.apache.ApacheHttpClient.execute(ApacheHttpClient.java:234)
+        at software.amazon.awssdk.http.apache.ApacheHttpClient.execute(ApacheHttpClient.java:198)
+        at vn.pay.file.FileDownloader.download(FileDownloader.java:67)
+        at vn.pay.file.FileProcessor.process(FileProcessor.java:42)
+        at vn.pay.file.FileProcessor$$SpringCGLIB$$0.process(<generated>)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+"file-processor-7" #49 [0x2b5] prio=5 os_prio=0 cpu=9870.11ms elapsed=298.20s tid=0x00007f8b9a1f6800 nid=0x2b5 runnable  [0x00007f8b74bfc000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.file.FileDownloader.download(FileDownloader.java:67)
+        at vn.pay.file.FileProcessor.process(FileProcessor.java:42)
+
+# 10 thread file-processor-* tương tự: RUNNABLE tại Net.poll / SocketInputStream.read
+# Chỉ 2 thread file-processor-1, file-processor-2 WAITING trên queue (rảnh)
+
+"main" #1 [0x1] prio=5 os_prio=0 cpu=1880.11ms elapsed=340.10s tid=0x00007f8b9a028000 nid=0x1 waiting on condition  [0x00007f8b9b3fe000]
+   java.lang.Thread.State: TIMED_WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Unsafe.java:1234)
+        - parking to wait for  <0x0000000714a0f010> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+        at java.util.concurrent.locks.LockSupport.parkNanos(LockSupport.java:234)
+        at java.util.concurrent.ThreadPoolExecutor.awaitTermination(ThreadPoolExecutor.java:1462)
+        at vn.pay.file.FileProcessor.shutdown(FileProcessor.java:88)
+
+# Ghi chú on-call:
+#   executor.shutdown() đã gọi, awaitTermination(30s) đang chờ.
+#   12 thread worker RUNNABLE trong SocketInputStream.read (native I/O).
+#   Thread.interrupt() KHÔNG làm thread thoát khỏi Net.poll / socketRead0.
+#   interrupt flag trên các thread worker ĐÃ được set (xem jstack: không có "interrupted" trong stack, nhưng isInterrupted() = true).
+#   Cần close Socket / HttpClient để unblock I/O.`,
+    },
+    {
+      name: 'shutdown.log',
+      lang: 'text',
+      content: `2026-12-10 22:15:10.001  INFO 1 --- [main] vn.pay.file.FileProcessor      : Received SIGTERM, initiating graceful shutdown...
+2026-12-10 22:15:10.005  INFO 1 --- [main] vn.pay.file.FileProcessor      : executor.shutdown() called, active=12, queue=0
+2026-12-10 22:15:10.006  INFO 1 --- [main] vn.pay.file.FileProcessor      : Calling executor.shutdownNow() to interrupt workers
+2026-12-10 22:15:10.010  INFO 1 --- [main] vn.pay.file.FileProcessor      : Interrupted 12 threads, awaiting termination...
+2026-12-10 22:15:40.020  WARN 1 --- [main] vn.pay.file.FileProcessor      : awaitTermination timeout, 12 threads still active
+2026-12-10 22:15:40.025 ERROR 1 --- [main] vn.pay.file.FileProcessor      : FORCE shutdown, data loss possible
+2026-12-10 22:15:40.030  INFO 1 --- [main] vn.pay.file.FileProcessor      : Pod terminating (SIGKILL received)`,
+    }
+  ],
+  questions: [
+    'Tại sao executor.shutdownNow() (gọi interrupt()) không làm 12 thread worker thoát khỏi SocketInputStream.read? Dẫn chứng từ jstack.',
+    'Giải thích vì sao native blocking I/O (Socket.read, FileChannel.read) không phản hồi Thread.interrupt() trong Java. Cơ chế park/unpark ở cấp độ OS khác như thế nào so với LockSupport.park.',
+    'Sửa thế nào để shutdown gracefully: close resource, setSoTimeout, dùng CompletableFuture với timeout, hoặc migration sang virtual thread có unmount khi I/O?'
+  ],
+  hints: [
+    'Chú ý jstack: 12 thread RUNNABLE tại Net.poll / NioSocketImpl.timedRead / SocketInputStream.read — đây là **native blocking I/O**, không phải LockSupport.park. Thread.interrupt() chỉ đặt cờ interrupt, KHÔNG unblock native read.',
+    'Thread.interrupt() hoạt động với: Thread.sleep/wait/join, LockSupport.park, Selector.select, Channel operations (khi dùng AsynchronousSocketChannel). KHÔNG hoạt động với: SocketInputStream.read, FileInputStream.read, FileChannel.read (blocking), JNI native call.',
+    'Giải pháp: HttpClient.setSoTimeout / connectionRequestTimeout, S3Client config request timeout, hoặc chủ động close socket/httpClient trong shutdown hook. Virtual thread unmount khi I/O blocking NẾU không pin.'
+  ],
+  answer: `**Tóm tắt:** Thread.interrupt() **không** unblock native blocking I/O (Socket.read, FileChannel.read). 12 thread worker kẹt ở {{Net.poll}} (đọc socket S3) không thoát khi {{executor.shutdownNow()}} gọi interrupt. Cờ interrupt được set nhưng native code không kiểm tra. Pod bị SIGKILL sau 30s, task đang chạy mất dữ liệu. Sửa gốc: config timeout cho HTTP client, chủ động close resource khi shutdown, hoặc dùng async I/O (AsynchronousSocketChannel) / virtual thread.
+  
+### Nguyên nhân gốc
+
+**Thread.interrupt() chỉ đặt cờ (interrupt flag = true) trên thread Java.** Nó **không** system-call vào kernel để huỷ blocking I/O đang chạy ở native code. Các phương thức blocking I/O cổ điển:
+- {{SocketInputStream.read}} / {{SocketInputStream.socketRead0}}
+- {{FileInputStream.read}} / {{FileChannel.read}} (blocking mode)
+- {{FileOutputStream.write}} (blocking)
+- JNI native call
+
+đều **không kiểm tra interrupt flag** khi đang block ở native. Chỉ các API Java có hỗ trợ interrupt mới phản hồi:
+- {{Thread.sleep}}, {{Object.wait}}, {{Thread.join}}
+- {{LockSupport.park}} / {{Condition.await}}
+- {{Selector.select}} (có wakeup)
+- {{AsynchronousSocketChannel}} / {{AsynchronousFileChannel}} (callback-based)
+- {{CompletableFuture.get}} (có timeout)
+
+Khi {{executor.shutdownNow()}} gọi {{Thread.interrupt()}} trên 12 worker, cờ interrupt được set ({{Thread.currentThread().isInterrupted() == true}}), nhưng thread vẫn RUNNABLE trong {{Net.poll}} → không bao giờ về {{ThreadPoolExecutor.runWorker}} để kiểm tra cờ và thoát. {{awaitTermination}} chờ mãi cho đến khi timeout.
+
+### Dẫn chứng từ artifact
+
+- Jstack: 12 thread {{file-processor-3..14}} RUNNABLE tại {{sun.nio.ch.Net.poll}} ← {{NioSocketImpl.timedRead}} ← {{SocketInputStream.read}} ← {{ApacheHttpClient.execute}} ← {{S3Client.getObject}}. Không thread nào ở {{WAITING}} hoặc {{TIMED_WAITING}} (park).
+- Thread {{main}} TIMED_WAITING tại {{ThreadPoolExecutor.awaitTermination}} parking trên {{ConditionObject}} của executor.
+- Log: {{executor.shutdownNow()}} gọi lúc 22:15:10, {{awaitTermination timeout}} lúc 22:15:40 (30s sau), 12 thread vẫn active.
+- Không có stack trace cho thấy {{InterruptedException}} bị ném — vì native read không ném exception này.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+1. Config timeout cho S3/HTTP client: {{connectionTimeout}}, {{socketTimeout}}, {{connectionRequestTimeout}} (Apache HttpClient: {{RequestConfig.setSocketTimeout(30000)}}). Khi timeout, native read ném {{SocketTimeoutException}} → thread thoát.
+2. Shutdown hook chủ động close HttpClient/S3Client: {{httpClient.close()}} hoặc {{s3Client.close()}} → close socket underlying → native read trả về -1/EOF → thread thoát.
+3. Giảm {{awaitTermination}} timeout nếu SLA cho phép, nhưng vẫn rủi ro mất dữ liệu.
+
+**Dài hạn (thiết kế lại):**
+1. **Dùng async I/O (Java NIO.2 AsynchronousSocketChannel / AsynchronousFileChannel)** — callback-based, có timeout thực, interruptible.
+2. **Virtual thread (Java 21+)** — khi blocking I/O (Socket.read), virtual thread **unmount** khỏi carrier, carrier chạy thread khác. Khi I/O xong hoặc interrupt, virtual thread mount lại. **Nhưng**: virtual thread vẫn **pin** nếu dùng synchronized/JNI/native call (xem lab-thread-078). Cần verify không pin.
+3. **Reactive (WebClient, R2DBC)** — non-blocking backpressure, shutdown graceful tự nhiên.
+4. **Pattern: Poison Pill + Closeable** — gửi task đặc biệt để worker tự close resource và thoát.
+
+**Code mẫu shutdown graceful với close resource:**
+~~~java
+@Component
+public class FileProcessor implements SmartLifecycle {
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(...);
+    private final CloseableHttpClient httpClient;
+    private final S3Client s3Client;
+    
+    @Override
+    public void stop() {
+        // 1. Ngừng nhận task mới
+        executor.shutdown();
+        
+        // 2. Close resource để unblock I/O đang chạy
+        try { httpClient.close(); } catch (IOException ignored) {}
+        try { s3Client.close(); } catch (Exception ignored) {}
+        
+        // 3. Interrupt worker (cho các task không I/O)
+        List<Runnable> remaining = executor.shutdownNow();
+        
+        // 4. Chờ với timeout, log task chưa xong
+        try {
+            if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+                log.error("Force shutdown, {} tasks lost", remaining.size());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
+~~~
+
+### Phòng ngừa
+
+- **Quy tắc**: Mọi blocking I/O **BẮT BUỘC** có timeout (socket, connection, request). Không bao giờ dùng blocking I/O vô thời hạn.
+- **Code review**: Tìm {{SocketInputStream}}, {{FileInputStream}}, {{FileChannel.read}} (blocking), {{HttpClient.execute}} — yêu cầu timeout config.
+- **Test**: Tích hợp test shutdown (SIGTERM) trong CI, verify pod thoát < 30s dưới tải.
+- **Observability**: Metric {{executor.active_threads}}, {{executor.queue_size}}, {{shutdown.duration}}. Alert nếu active > 0 sau shutdown timeout.
+- **Dependency audit**: Kiểm tra thư viện bên thứ ba có blocking I/O không có timeout (JDBC driver cũ, HTTP client cũ, S3 SDK cũ).
+
+> Senior tip: "Thread.interrupt() không phải nút bấm tắt cho I/O" — đây là hiểu lầm phổ biến. Interrupt là **hiệp ước (cooperative)**, không phải **buộc (preemptive)**. Native code không tham gia hiệp ước này. Khi thiết kế shutdown, luôn chủ động **close resource** (socket, channel, client) thay vì chỉ interrupt thread. Với Java 21+, virtual thread giải quyết một phần (unmount khi I/O), nhưng hãy verify JFR {{jdk.VirtualThreadPinned}} để chắc không pin.`,
+  rubric: [
+    'Chỉ ra đúng: Thread.interrupt() chỉ set cờ, KHÔNG unblock native Socket.read/FileChannel.read; 12 thread RUNNABLE tại Net.poll trong jstack chứng minh.',
+    'Giải thích cơ chế: interrupt flag chỉ được kiểm tra bởi code Java (sleep/wait/park/Selector), native blocking I/O bỏ qua hoàn toàn.',
+    'Đề xuất sửa: timeout HTTP client, close resource chủ động khi shutdown, async I/O (AsynchronousSocketChannel), virtual thread (verify không pin). Nêu trade-off.',
+    'Phòng ngừa: quy tắc timeout bắt buộc cho I/O, test shutdown SIGTERM trong CI, audit dependency blocking I/O.'
+  ],
+  tags: ['interrupt', 'blocking-io', 'socket-read', 'filechannel', 'shutdown', 'sigterm', 'graceful-shutdown', 'thread-pool', 'awaittermination', 'virtual-thread', 's3', 'http-client'],
+},
+{
+  id: 'lab-thread-078',
+  category: 'thread',
+  title: 'Virtual thread pinning bởi JNI/FFM (Foreign Function & Memory API) — carrier thread cạn dù không dùng synchronized',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN CryptoService** (Spring Boot 3.4, Java 21, 3 pod, 4 vCPU) ký và verify chữ ký số cho giao dịch. Dùng thư viện crypto phổ biến (BouncyCastle / thư viện nội bộ JNI wrapper cho HSM) để ký RSA-2048 / ECDSA. Team bật virtual thread: {{spring.threads.virtual.enabled=true}}, Tomcat dùng virtual thread cho request. Kỳ vọng throughput tăng 10x so với platform thread.\n\n**Triệu chứng:** Lúc **14:30 ngày 15/12/2026**, traffic tăng 5x. Throughput **không tăng**, p99 từ 50ms lên **3.2s**, CPU pod chỉ **35%**. {{jcmd 1 Thread.print -l}} lúc 14:31 cho thấy **100+ virtual thread** nhưng **chỉ 4 carrier thread** (ForkJoinPool common) và **tất cả carrier RUNNABLE trong native code** (JNI call). JFR ghi nhận hàng ngàn event {{jdk.VirtualThreadPinned}} với reason **"JNI"**. Không có {{synchronized}} nào trong stack trace của virtual thread.\n\n**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}}, JFR recording (jdk.VirtualThreadPinned), heap dump, dependency tree.`,
+  artifacts: [
+    {
+      name: 'jstack-crypto-pinned.txt',
+      lang: 'text',
+      content: `2026-12-15 14:31:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #22 [0x5e] prio=5 os_prio=0 cpu=18450.22ms elapsed=312.40s tid=0x00007f8b9a1f4800 nid=0x5e runnable  [0x00007f8b74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at com.payvn.crypto.NativeCrypto.sign(Native Method)  <-- JNI call
+        at com.payvn.crypto.CryptoService.sign(CryptoService.java:45)
+        at vn.pay.txn.SigningService.signTransaction(SigningService.java:67)
+        at vn.pay.txn.TransactionProcessor.process(TransactionProcessor.java:88)
+        at vn.pay.txn.TransactionController.create(TransactionController.java:42)
+
+   Locked ownable synchronizers:
+        - <0x000000076ac00418> (a java.util.concurrent.ThreadPoolExecutor$Worker)
+
+# Carrier thread 1 đang chạy JNI call NativeCrypto.sign
+
+"ForkJoinPool.commonPool-worker-2" #23 [0x5f] prio=5 os_prio=0 cpu=17980.11ms elapsed=311.80s tid=0x00007f8b9a1f6800 nid=0x5f runnable  [0x00007f8b74bfc000]
+   java.lang.Thread.State: RUNNABLE
+        at com.payvn.crypto.NativeCrypto.verify(Native Method)  <-- JNI call
+        at com.payvn.crypto.CryptoService.verify(CryptoService.java:58)
+        ...
+
+# Carrier thread 2 đang chạy JNI call NativeCrypto.verify
+
+"ForkJoinPool.commonPool-worker-3" #24 [0x60] prio=5 os_prio=0 cpu=18120.44ms elapsed=310.20s tid=0x00007f8b9a1f8800 nid=0x60 runnable  [0x00007f8b74afb000]
+   java.lang.Thread.State: RUNNABLE
+        at com.payvn.crypto.NativeCrypto.sign(Native Method)
+        ...
+
+# Carrier thread 3 đang chạy JNI call
+
+"ForkJoinPool.commonPool-worker-4" #25 [0x61] prio=5 os_prio=0 cpu=17890.33ms elapsed=309.60s tid=0x00007f8b9a1fa800 nid=0x61 runnable  [0x00007f8b749fa000]
+   java.lang.Thread.State: RUNNABLE
+        at com.payvn.crypto.NativeCrypto.verify(Native Method)
+        ...
+
+# Carrier thread 4 đang chạy JNI call
+# Pod 4 vCPU -> ForkJoinPool commonPool parallelism = 3 (availableProcessors - 1) MỞ RỘNG THÀNH 4 DO PINNING BUỘC PHẢI BÙ
+# Tất cả 4 carrier đều RUNNABLE trong JNI (NativeCrypto.sign/verify)
+
+# Virtual thread (không hiện trong jstack mặc định, cần jcmd Thread.print -l hoặc JFR):
+#   ~100 virtual thread đang mount/unmount, nhưng khi gọi CryptoService.sign/verify -> PINNED
+#   Stack virtual thread: TransactionController.create -> SigningService.signTransaction -> CryptoService.sign -> NativeCrypto.sign (JNI)
+#   JDK in <== pinned: JNI tại frame NativeCrypto.sign
+
+"JFR-Recorder" #77 [0x100] daemon prio=5 os_prio=0 cpu=120.11ms elapsed=3600.00s tid=0x00007f8b9a1c2000 nid=0x100 waiting on condition
+...
+JNI global refs: 42, weak refs: 0`,
+    },
+    {
+      name: 'jfr-pinned-events.jfr.txt',
+      lang: 'text',
+      content: `# JFR event: jdk.VirtualThreadPinned (filtered)
+# Recording: 2026-12-15 14:30:00 - 14:31:10 (70s)
+# Thread: virtual-thread-1 .. virtual-thread-120
+# Carrier: ForkJoinPool.commonPool-worker-1 .. worker-4
+
+Event #1: 2026-12-15 14:30:05.123
+  Thread: virtual-thread-45 (id=0x1000)
+  Carrier: ForkJoinPool.commonPool-worker-1
+  Reason: JNI
+  Stack:
+    com.payvn.crypto.NativeCrypto.sign(Native Method)
+    com.payvn.crypto.CryptoService.sign(CryptoService.java:45)
+    vn.pay.txn.SigningService.signTransaction(SigningService.java:67)
+    vn.pay.txn.TransactionProcessor.process(TransactionProcessor.java:88)
+    vn.pay.txn.TransactionController.create(TransactionController.java:42)
+  Duration: 45ms (thời gian pinned)
+
+Event #2: 2026-12-15 14:30:05.125
+  Thread: virtual-thread-46
+  Carrier: ForkJoinPool.commonPool-worker-2
+  Reason: JNI
+  Stack: ... NativeCrypto.verify ...
+  Duration: 38ms
+
+...
+# Tổng: 1,240 event pinned trong 70s, tổng thời gian pinned = 48.2s (trung bình 39ms/lần)
+# 100% event có Reason = JNI, 0% Reason = MONITOR (synchronized)
+# Carrier thread count: 4 (bị ép mở rộng từ 3 do pinning kéo dài)
+# Virtual thread throughput: ~17 ops/s (1240/70) — thấp do carrier kẹt JNI`,
+    },
+    {
+      name: 'CryptoService.java',
+      lang: 'java',
+      content: `@Service
+public class CryptoService {
+    // JNI wrapper cho HSM / native crypto library
+    static {
+        System.loadLibrary("payvn-crypto");  // libpayvn-crypto.so
+    }
+    
+    // Native method - KHÔNG có synchronized, KHÔNG có virtual-thread-hint
+    private static native byte[] signNative(byte[] data, String keyId);
+    private static native boolean verifyNative(byte[] data, byte[] sig, String keyId);
+    
+    public byte[] sign(byte[] data, String keyId) {
+        // Virtual thread gọi vào đây -> PINNED khi vào JNI
+        return signNative(data, keyId);  // JNI call ~30-50ms
+    }
+    
+    public boolean verify(byte[] data, byte[] sig, String keyId) {
+        return verifyNative(data, sig, keyId);
+    }
+}
+
+// SigningService dùng CryptoService
+@Service
+@RequiredArgsConstructor
+public class SigningService {
+    private final CryptoService crypto;
+    
+    public SignedTransaction signTransaction(Transaction txn) {
+        byte[] payload = serialize(txn);
+        byte[] sig = crypto.sign(payload, "rsa-2048-key-1");  // JNI call
+        return new SignedTransaction(txn.getId(), sig);
+    }
+}`,
+    }
+  ],
+  questions: [
+    'Tại sao virtual thread bị pinned khi gọi JNI (NativeCrypto.sign) mà không có synchronized nào trong stack? Dẫn chứng từ JFR event Reason=JNI và jstack carrier RUNNABLE trong Native Method.',
+    'Giải thích cơ chế pinning khi virtual thread gọi native code (JNI/FFM): tại sao JVM không thể unmount virtual thread khỏi carrier khi đang trong native call?',
+    'Sửa thế nào: (a) offload JNI call ra executor platform thread riêng, (b) dùng pure Java crypto (BouncyCastle không JNI), (c) Semaphore giới hạn song song JNI, (d) FFM API (MemorySegment, Linker) có tránh pin không?'
+  ],
+  hints: [
+    'JFR event {{jdk.VirtualThreadPinned}} có field {{Reason}}: giá trị có thể là {{JNI}}, {{MONITOR}} (synchronized), {{FOREIGN}} (FFM/Panama). Ở đây 100% là {{JNI}}.',
+    'jstack carrier thread RUNNABLE tại {{NativeCrypto.sign (Native Method)}} — carrier đang thực thi native code thay vì chạy Java bytecode. Số carrier = availableProcessors (4) vì pinning kéo dài buộc ForkJoinPool bù carrier.',
+    'Virtual thread **không thể unmount** khi đang trong native call: JVM không kiểm soát được native stack/state, nếu unmount thì native code chạy trên thread khác sẽ sai ngữ cảnh (thread-local storage của OS, TLS, v.v.).'
+  ],
+  answer: `**Tóm tắt:** Virtual thread bị **pinned (ghim)** khi gọi JNI ({{NativeCrypto.sign/verify}}). JFR {{jdk.VirtualThreadPinned}} ghi 1.240 event Reason=JNI trong 70s. 4 carrier thread (ForkJoinPool commonPool) toàn bộ RUNNABLE trong native code, không thể chạy virtual thread khác. Throughput chỉ ~17 ops/s dù có 100+ virtual thread. Nguyên nhân: **native code (JNI) pinned virtual thread** — JVM không dám unmount vì native code phụ thuộc vào OS thread state (TLS, stack). Sửa: offload JNI ra executor platform thread, hoặc thay bằng pure Java crypto, hoặc giới hạn concurrency JNI bằng Semaphore.
+  
+### Nguyên nhân gốc
+
+**Pinning (ghim) virtual thread** xảy ra khi virtual thread thực hiện thao tác mà JVM **không thể an toàn unmount** nó khỏi carrier thread. Có 3 nguyên nhân chính (JDK 21+):
+1. **MONITOR** — đang giữ monitor {{synchronized}} khi park/block (xem lab-thread-009, 021, 072).
+2. **JNI** — đang thực thi **native method** ({{native}} keyword, JNI call).
+3. **FOREIGN** — đang trong **Foreign Function & Memory API** ({{Linker.downcallHandle}}, {{MemorySegment}}, Panama FFM).
+
+Ở đây: {{CryptoService.sign}} gọi {{NativeCrypto.signNative}} ({{native}} method) → JNI call ~30-50ms. Khi virtual thread vào native call, JVM **pin** nó trên carrier. Carrier bị chiếm toàn bộ thời gian JNI. Với 4 vCPU, ForkJoinPool commonPool có 3 worker mặc định, nhưng do pinning kéo dài, pool **bù carrier (compensatory thread)** lên 4. Tất cả 4 carrier kẹt JNI → virtual thread khác không có carrier để chạy → xếp hàng chờ mount.
+
+**Tại sao không unmount được khi trong JNI?**
+- Native code chạy trên **OS thread** (pthread), có **Thread-Local Storage (TLS)** của OS, stack C, register state.
+- Nếu JVM unmount virtual thread (gỡ khỏi carrier), native code vẫn đang chạy trên OS thread đó. Khi native code trả về, nó sẽ tiếp tục trên thread đó — nhưng virtual thread đã được mount sang carrier khác → **ngữ cảnh thread (thread ID, TLS, stack) thay đổi** → native code crash hoặc sai logic (ví dụ: OpenSSL context gắn với thread, HSM session gắn với thread).
+- Do đó JVM **bắt buộc** giữ virtual thread trên cùng carrier suốt native call → **pinning**.
+
+### Dẫn chứng từ artifact
+
+- **JFR {{jdk.VirtualThreadPinned}}**: 1.240 event trong 70s, **Reason = JNI** (100%), Duration trung bình 39ms. Stack trace rõ ràng: {{NativeCrypto.sign (Native Method)}} → {{CryptoService.sign}} → {{SigningService.signTransaction}}.
+- **jstack carrier thread**: 4 thread {{ForkJoinPool.commonPool-worker-1..4}} RUNNABLE tại {{com.payvn.crypto.NativeCrypto.sign (Native Method)}} / {{verify (Native Method)}}. Không thread nào ở {{WAITING}} (park) — carrier đang bận chạy native code.
+- **Số carrier mở rộng**: Pod 4 vCPU -> parallelism mặc định 3, nhưng jstack thấy 4 worker -> ForkJoinPool bù carrier do pinning kéo dài (compensatory threads).
+- **Virtual thread throughput thấp**: 1.240 ops / 70s ≈ 17 ops/s, trong khi kỳ vọng 10x platform thread. CPU 35% (carrier bận native, không phải CPU-bound Java).
+
+### Cách sửa
+
+**Cách 1: Offload JNI call ra executor platform thread riêng (khuyên dùng nhanh nhất)**
+~~~java
+@Service
+@RequiredArgsConstructor
+public class CryptoService {
+    private final ExecutorService jniExecutor = new ThreadPoolExecutor(
+        8, 16, 60, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(200),
+        new ThreadFactoryBuilder().setNameFormat("crypto-jni-%d").build(),
+        new ThreadPoolExecutor.CallerRunsPolicy());
+    
+    public CompletableFuture<byte[]> signAsync(byte[] data, String keyId) {
+        return CompletableFuture.supplyAsync(() -> signNative(data, keyId), jniExecutor);
+    }
+    
+    public CompletableFuture<Boolean> verifyAsync(byte[] data, byte[] sig, String keyId) {
+        return CompletableFuture.supplyAsync(() -> verifyNative(data, sig, keyId), jniExecutor);
+    }
+}
+
+// Controller dùng async
+@PostMapping("/transactions")
+public CompletableFuture<ResponseEntity<SignedTransaction>> create(@RequestBody Transaction txn) {
+    return signingService.signTransactionAsync(txn)
+        .thenApply(ResponseEntity::ok);
+}
+~~~
+Virtual thread gọi {{signAsync}} → {{CompletableFuture.supplyAsync(..., jniExecutor)}} nộp task vào executor platform thread → **virtual thread trả về ngay (unmount)** → carrier tự do chạy virtual thread khác. Task JNI chạy trên platform thread trong {{jniExecutor}}, không pin virtual thread.
+
+**Cách 2: Thay JNI bằng pure Java crypto (BouncyCastle / JDK built-in)**
+~~~java
+// BouncyCastle pure Java - KHÔNG JNI, KHÔNG pin
+Security.addProvider(new BouncyCastleProvider());
+Signature sig = Signature.getInstance("SHA256withRSA", "BC");
+sig.initSign(privateKey);
+sig.update(data);
+return sig.sign();
+~~~
+Ưu: Không pin, virtual thread unmount bình thường khi I/O (nếu có). Nhược: Chậm hơn HSM/native tối ưu, không dùng được HSM hardware.
+
+**Cách 3: Semaphore giới hạn concurrency JNI (nếu bắt buộc dùng JNI)**
+~~~java
+private final Semaphore jniSemaphore = new Semaphore(8); // max 8 concurrent JNI calls
+
+public byte[] sign(byte[] data, String keyId) {
+    jniSemaphore.acquire();
+    try {
+        return signNative(data, keyId);
+    } finally {
+        jniSemaphore.release();
+    }
+}
+~~~
+Giới hạn số virtual thread cùng pinned tại một thời điểm. Carrier khác tự do chạy virtual thread không JNI. Trade-off: thêm latency chờ semaphore.
+
+**Cách 4: Foreign Function & Memory API (Panama FFM) — JDK 21+**
+~~~java
+// FFM downcall - VẪN PIN (Reason = FOREIGN)
+SymbolLookup lookup = SymbolLookup.loaderLookup();
+MethodHandle signHandle = Linker.nativeLinker().downcallHandle(
+    lookup.find("signNative").get(),
+    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+);
+// Gọi signHandle.invokeExact(...) -> VẪN PINNED (Reason=FOREIGN)
+~~~
+**FFM KHÔNG tránh pinning** — Reason={{FOREIGN}} thay vì {{JNI}}, nhưng vẫn pinned vì native code. FFM an toàn hơn JNI (bounds check, memory safety) nhưng **vẫn pinned**.
+
+| Cách | Pinning? | HSM support? | Độ phức tạp | Throughput |
+|---|---|---|---|---|
+| Offload JNI ra executor platform thread | **Không** (virtual thread unmount) | Có | Thấp | Cao (carrier tự do) |
+| Pure Java crypto (BouncyCastle) | **Không** | Không | Thấp | Trung bình |
+| Semaphore giới hạn JNI | Vẫn pin nhưng giới hạn số lượng | Có | Thấp | Trung bình |
+| FFM (Panama) | **Vẫn pin** (Reason=FOREIGN) | Có | Cao | Thấp (vẫn pin) |
+
+### Phòng ngừa
+
+- **Dependency audit**: Tìm mọi {{native}} method, {{System.loadLibrary}}, JNI call trong codebase và dependency (grep {{native}}, {{System.loadLibrary}}, {{Linker.nativeLinker}}). Đánh giá pinning risk.
+- **JFR profiling**: Bật event {{jdk.VirtualThreadPinned}} trong CI/production ({{-XX:StartFlightRecording=settings=profile,event-settings=jdk.VirtualThreadPinned#enabled=true}}). Alert khi pinned events > 0 kéo dài.
+- **Code review**: Báo đỏ mọi service gọi JNI/FFM từ virtual thread context (controller, @Async virtual thread). Yêu cầu offload ra platform thread executor.
+- **Test**: Load test với virtual thread enabled, verify carrier thread count không vượt {{availableProcessors * 2}} và pinned events = 0.
+- **Config**: Nếu không thể offload JNI, cân nhắc {{spring.threads.virtual.enabled=false}} cho các endpoint gọi JNI, hoặc dùng {{@ThreadPoolTaskExecutor}} platform thread cho bean đó.
+
+> Senior tip: "Virtual thread miễn phí cho I/O" — **SAI** khi I/O là **native/JNI/FFM**. Pinning reason {{JNI}} và {{FOREIGN}} chiếm carrier như {{synchronized}}. Mẹo: JFR {{jdk.VirtualThreadPinned}} là "x-quang" cho pinning — bật nó trong CI load test, mọi pinned event > 0 là fail build. Offload JNI ra executor platform thread là pattern chuẩn: virtual thread làm orchestration (unmount ngay), platform thread làm heavy lifting (JNI, CPU-intensive, blocking native). Đừng để native code "ăn cắp" carrier thread.`,
+  rubric: [
+    'Chỉ ra đúng: Virtual thread pinned bởi JNI (Reason=JNI trong JFR), carrier RUNNABLE trong Native Method (jstack), 100% pinned events là JNI không phải MONITOR.',
+    'Giải thích cơ chế: native code chạy trên OS thread có TLS/stack C, unmount sẽ thay đổi ngữ cảnh thread -> crash/sai logic -> JVM buộc pin.',
+    'Đề xuất sửa: offload JNI ra executor platform thread (virtual thread unmount ngay), pure Java crypto, Semaphore giới hạn, FFM vẫn pin. Nêu trade-off bảng so sánh.',
+    'Phòng ngừa: dependency audit native/JNI, JFR profiling pinned events trong CI, code review offload JNI, load test verify carrier count.'
+  ],
+  tags: ['virtual-thread', 'pinning', 'jni', 'ffm', 'foreign-function-memory', 'panama', 'native-method', 'carrier-thread', 'jfr', 'jdk21', 'crypto', 'hsm', 'bouncycastle', 'executor-offload']
 }
 );
