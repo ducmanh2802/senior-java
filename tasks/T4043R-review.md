@@ -1,6 +1,6 @@
 # T4043R — Fact-check nội dung mới của T4043
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/labs-sql-2.js`
 
@@ -18,3 +18,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - labs-sql-2.js: validated OK (node scripts/validate.js → OK). No schema or technical errors found. All 7 lab entries (lab-sql-043 to lab-sql-050) have correct file mapping per labSplit in data-manifest.js, correct lab object structure per AGENTS.md section 10, and technically accurate SQL content (deadlock, autovacuum, index-only scan, OFFSET pagination, FK deletion, replication lag, unused indexes, CHECK constraint VALIDATE, OR condition on partitioned tables). No content modified (writing style, length, layout preserved). SQL facts verified correct: PostgreSQL 15 behavior, lock ordering, visibility map, query planner behavior matches documented explanations.
 
 Status: DONE
+- 2026-12-18T22:24 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
