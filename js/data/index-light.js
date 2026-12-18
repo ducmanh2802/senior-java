@@ -4186,6 +4186,8 @@ window.DATA_INDEX = {
     {"id":"lesson-microservices-048","track":"microservices","order":48,"title":"Saga orchestration có compensation: hoàn tác theo thứ tự ngược","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-microservices-049","track":"microservices","order":49,"title":"Circuit breaker nâng cao: cửa sổ trượt theo thời gian, slow call và fallback đồng bộ","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-microservices-050","track":"microservices","order":50,"title":"Saga đặt hàng 3 bước: compensation handler tách biệt, idempotent key và audit log","level":"senior","minutes":45,"ex":1},
+    {"id":"lesson-microservices-051","track":"microservices","order":51,"title":"Circuit breaker từ bên trong: sliding window đếm lỗi với Clock giả","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-microservices-052","track":"microservices","order":52,"title":"Saga đặt hàng: compensation ngược thứ tự và undo idempotent","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-db-001","track":"db","order":1,"title":"Isolation level qua lịch xen kẽ: dirty read, non-repeatable read và lost update","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-db-002","track":"db","order":2,"title":"Optimistic locking: version check và retry có giới hạn","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-db-003","track":"db","order":3,"title":"B-tree index và full scan: đếm phép so sánh, hiểu chọn lọc","level":"mid","minutes":25,"ex":1},

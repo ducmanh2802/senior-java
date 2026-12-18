@@ -12795,6 +12795,701 @@ Lỗi thường gặp: compensate sai thứ tự (xuôi thay vì ngược), comp
   ],
   related: ['microservices-018', 'microservices-021', 'microservices-048'],
   tags: ['saga', 'orchestration', 'compensation', 'idempotent', 'audit log', 'timeout', '3-step']
+},
+{
+  id: 'lesson-microservices-051',
+  track: 'microservices',
+  order: 51,
+  title: 'Circuit breaker từ bên trong: sliding window đếm lỗi với Clock giả',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu cách circuit breaker đóng gói lời gọi và đếm lỗi trong sliding window theo thời gian',
+    'Tự cài breaker 3 trạng thái CLOSED/OPEN/HALF_OPEN với Clock giả, kiểm thử deterministic',
+    'Biết cửa sổ lỗi hết hạn ra sao và sao việc đó quan trọng khi dependency hồi phục'
+  ],
+  body: `**Tóm tắt:** Circuit breaker từ bên trong nghĩa là ta tự triển khai lớp bảo vệ bao quanh mỗi lời gọi tới dependency bên ngoài, chứ không chỉ dùng thư viện sẵn. Breaker đếm lỗi trong một sliding window theo thời gian: mỗi lần gọi (thành công hoặc thất bại) ghi dấu thời gian, các dấu cũ hơn cửa sổ bị loại bỏ. Khi tỉ lệ lỗi trong cửa sổ vượt ngưỡng, breaker mở (fail fast). Sau một khoảng chờ, breaker vào nửa mở để probe. Clock giả cho phép kiểm thử deterministic mà không đợi thời gian thực.
+
+### Vì sao cần circuit breaker từ bên trong
+
+Khi dependency bên ngoài chậm hoặc lỗi, các luồng gọi bị giữ lâu, thread pool cạn, sự cố lan toàn hệ thống (cascading failure). Circuit breaker ngăn caller tiếp tục gọi dependency đã hỏng: fail fast trả lỗi ngay, giải phóng thread, cho dependency thời gian hồi phục. Thư viện như Resilience4j làm điều này, nhưng hiểu cách triển khai từ bên trong giúp Senior tùy chỉnh ngưỡng, debug sự cố và viết test deterministic.
+
+### Ba trạng thái
+
+| Trạng thái | Hành vi | Khi chuyển |
+|---|---|---|
+| CLOSED | Cho gọi, ghi kết quả vào sliding window | Tỉ lệ lỗi vượt ngưỡng → OPEN |
+| OPEN | Từ chối gọi ngay (fail fast), không gọi dependency | Hết thời gian chờ → HALF_OPEN |
+| HALF_OPEN | Cho ít gọi probe kiểm tra hồi phục | Probe thành công → CLOSED, probe thất bại → OPEN |
+
+### Sliding window đếm lỗi
+
+Breaker giữ danh sách dấu thời gian của mỗi lần gọi trong cửa sổ (ví dụ 10 giây). Mỗi lần ghi kết quả:
+1. Thêm dấu thời gian của lần gọi mới vào cửa sổ.
+2. Loại bỏ các dấu thời gian cũ hơn now - windowMs (cửa sổ trượt).
+3. Tính tỉ lệ lỗi = số lỗi / tổng số lần gọi trong cửa sổ.
+
+Ví dụ: cửa sổ 10 giây, ngưỡng 50%, minimumCalls 4.
+- Lỗi tại t=1s, 2s, 3s, 4s → 4 lỗi/4 call = 100% → OPEN.
+- Tiến đồng hồ đến t=12s, lỗi tại t=1s hết hạn → còn 3 lỗi/3 call; thêm một lỗi mới thì 4 lỗi/4 call.
+
+Điểm chính: cửa sổ trượt theo thời gian nên một lỗi xảy ra 11 giây trước không còn ảnh hưởng. Điều này khác đếm liên tiếp (một thành công chen giữa reset bộ đếm) — sliding window phản ánh mức độ suy yếu gần đây chính xác hơn.
+
+### Clock giả
+
+Logic breaker không dùng System.currentTimeMillis() trực tiếp mà inject một Clock có phương thức now(). Trong kiểm thử, FakeClock cho phép tiến thời gian tức thì: advance(10000) mô phỏng 10 giây trôi qua mà không Thread.sleep. Kiểm thử trở nên deterministic và nhanh.
+
+### Ví dụ đời thực
+
+Order service gọi Payment service qua HTTP. Ca trưa cao điểm, Payment latency tăng 200ms → 5s do connection pool cạn. Không có breaker: 200 luồng Order bị giữ 5s/lần, thread pool cạn sau 40 request song song, Catalog và User cũng lún theo. Với breaker (ngưỡng 50% trong cửa sổ 10 giây, minimumCalls 4, openTimeout 30 giây): sau vài lần gọi thất bại tỉ lệ lỗi vượt 50%, breaker mở, Order trả lỗi ngay, thread pool không cạn. Payment hồi phục, 30 giây sau breaker vào HALF_OPEN, probe thành công → CLOSED. p99 Order từ 5s xuống 600ms.
+
+### Liên hệ phỏng vấn
+
+- Hỏi: Sliding window khác đếm liên tiếp ở đâu? Trả lời ngắn: Đếm liên tiếp reset khi có một thành công chen giữa; sliding window giữ các lần gọi trong T giây gần nhất, lỗi cũ hết hạn theo thời gian, phản ánh mức độ suy yếu gần đây chính xác hơn.
+- Hỏi: Vì sao inject Clock thay vì dùng System time? Trả lời ngắn: Để kiểm thử deterministic: tiến thời gian tức thì, không sleep, không flaky do thời gian thực.
+- Hỏi: HALF_OPEN cần probe bao nhiêu lần? Trả lời ngắn: Ít (1–3) để không làm quá tải dependency vừa hồi phục; đủ thành công thì CLOSED, chỉ một thất bại là OPEN lại.
+- Hỏi: minimumCalls dùng làm gì? Trả lời ngắn: Tránh mở oan khi traffic thấp: chỉ tính tỉ lệ lỗi khi đủ số lần gọi mẫu.
+`,
+  exercises: [{
+    title: 'CircuitBreaker: 3 trạng thái + sliding window + Clock giả',
+    prompt: `Cài CircuitBreaker bảo vệ lời gọi tới dependency bên ngoài.
+
+Yêu cầu:
+- Enum State: CLOSED, OPEN, HALF_OPEN.
+- Interface Clock có phương thức long now().
+- Constructor CircuitBreaker(Clock clock, int failureThreshold, long windowMillis, long openTimeoutMillis, int minCalls, double failureRateThreshold).
+  - Validate: clock != null, failureThreshold >= 1, windowMillis > 0, openTimeoutMillis > 0, minCalls >= 1, 0 < failureRateThreshold <= 1; sai ném IllegalArgumentException.
+- <T> T call(Supplier<T> action):
+  - Nếu OPEN và now - openedAt < openTimeoutMillis → ném CircuitBreakerOpenException.
+  - Nếu OPEN và đã hết timeout → chuyển HALF_OPEN, reset probe counter.
+  - Nếu HALF_OPEN: cho tối đa 1 probe (mỗi lần call tăng counter); probe thành công → CLOSED, xóa cửa sổ; probe thất bại → OPEN, openedAt = now.
+  - Nếu CLOSED: gọi action, ghi kết quả vào sliding window, nếu tổng >= minCalls và tỉ lệ lỗi >= ngưỡng → OPEN, openedAt = now.
+- Sliding window: lưu dấu thời gian (millis) và thành công/thất bại của mỗi lần gọi. Trước khi tính tỉ lệ, loại các lần gọi cũ hơn now - windowMillis.
+- State state(): nếu OPEN và đã hết timeout, tự chuyển HALF_OPEN trước khi trả về.
+- int errorCount(): số lỗi trong cửa sổ hiện tại.
+- Tất cả method cập nhật trạng thái synchronized; không giữ lock trong khi gọi action.
+
+CircuitBreakerOpenException là RuntimeException.`,
+    starter: `import java.util.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now() { return t; }
+    public void advance(long ms) { t += ms; }
 }
- 
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int failureThreshold;
+    private final long windowMillis;
+    private final long openTimeoutMillis;
+    private final int minCalls;
+    private final double failureRateThreshold;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfOpenProbes = 0;
+    private static final class Call { final long at; final boolean ok; Call(long a, boolean o) { at = a; ok = o; } }
+    private final Deque<Call> window = new ArrayDeque<>();
+
+    CircuitBreaker(Clock clock, int failureThreshold, long windowMillis, long openTimeoutMillis, int minCalls, double failureRateThreshold) {
+        this.clock = clock;
+        this.failureThreshold = failureThreshold;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+        this.minCalls = minCalls;
+        this.failureRateThreshold = failureRateThreshold;
+    }
+
+    public <T> T call(Supplier<T> action) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public State state() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public int errorCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static void yes(boolean v, String m) { if (!v) throw new AssertionError(m); }
+
+    public static void main(String[] args) {
+        FakeClock c = new FakeClock();
+        CircuitBreaker cb = new CircuitBreaker(c, 3, 10000, 30000, 4, 0.5);
+
+        cb.call(() -> "ok");
+        cb.call(() -> "ok");
+        check("CLOSED after successes", cb.state() == CircuitBreaker.State.CLOSED && cb.errorCount() == 0, "state=" + cb.state() + " errors=" + cb.errorCount());
+
+        for (int i = 0; i < 4; i++) {
+            try { cb.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        }
+        check("OPEN after failures", cb.state() == CircuitBreaker.State.OPEN, "state=" + cb.state());
+
+        boolean rejected = false;
+        try { cb.call(() -> "ok"); } catch (CircuitBreakerOpenException e) { rejected = true; } catch (Exception ignored) {}
+        check("OPEN rejects call", rejected, "rejected=" + rejected);
+
+        c.advance(30000);
+        check("HALF_OPEN after timeout", cb.state() == CircuitBreaker.State.HALF_OPEN, "state=" + cb.state());
+        String r = cb.call(() -> "ok");
+        check("HALF_OPEN success closes", "ok".equals(r) && cb.state() == CircuitBreaker.State.CLOSED, "state=" + cb.state() + " result=" + r);
+
+        FakeClock c2 = new FakeClock();
+        CircuitBreaker cb2 = new CircuitBreaker(c2, 3, 10000, 30000, 4, 0.5);
+        for (int i = 0; i < 4; i++) { try { cb2.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {} }
+        c2.advance(30000);
+        try { cb2.call(() -> { throw new RuntimeException("still down"); }); } catch (Exception ignored) {}
+        check("HALF_OPEN failure reopens", cb2.state() == CircuitBreaker.State.OPEN, "state=" + cb2.state());
+
+        FakeClock c3 = new FakeClock();
+        CircuitBreaker cb3 = new CircuitBreaker(c3, 3, 10000, 30000, 4, 0.5);
+        try { cb3.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        try { cb3.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        check("2 errors in window", cb3.errorCount() == 2, "errors=" + cb3.errorCount());
+        c3.advance(10001);
+        try { cb3.call(() -> { throw new RuntimeException("fail"); }); } catch (Exception ignored) {}
+        check("old errors expired", cb3.errorCount() == 1, "errors=" + cb3.errorCount());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now() { return t; }
+    public void advance(long ms) { t += ms; }
+}
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int failureThreshold;
+    private final long windowMillis;
+    private final long openTimeoutMillis;
+    private final int minCalls;
+    private final double failureRateThreshold;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfOpenProbes = 0;
+    private static final class Call { final long at; final boolean ok; Call(long a, boolean o) { at = a; ok = o; } }
+    private final Deque<Call> window = new ArrayDeque<>();
+
+    CircuitBreaker(Clock clock, int failureThreshold, long windowMillis, long openTimeoutMillis, int minCalls, double failureRateThreshold) {
+        if (clock == null) throw new IllegalArgumentException("clock");
+        if (failureThreshold < 1) throw new IllegalArgumentException("failureThreshold");
+        if (windowMillis <= 0) throw new IllegalArgumentException("windowMillis");
+        if (openTimeoutMillis <= 0) throw new IllegalArgumentException("openTimeoutMillis");
+        if (minCalls < 1) throw new IllegalArgumentException("minCalls");
+        if (failureRateThreshold <= 0 || failureRateThreshold > 1) throw new IllegalArgumentException("failureRateThreshold");
+        this.clock = clock;
+        this.failureThreshold = failureThreshold;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+        this.minCalls = minCalls;
+        this.failureRateThreshold = failureRateThreshold;
+    }
+
+    public <T> T call(Supplier<T> action) {
+        long now = clock.now();
+        synchronized (this) {
+            if (state == State.OPEN) {
+                if (now - openedAt >= openTimeoutMillis) {
+                    state = State.HALF_OPEN;
+                    halfOpenProbes = 0;
+                } else {
+                    throw new CircuitBreakerOpenException("circuit OPEN");
+                }
+            }
+            if (state == State.HALF_OPEN) {
+                if (halfOpenProbes >= 1) throw new CircuitBreakerOpenException("too many probes");
+                halfOpenProbes++;
+            }
+        }
+        try {
+            T result = action.get();
+            onSuccess(now);
+            return result;
+        } catch (Exception e) {
+            onFailure(now);
+            throw e;
+        }
+    }
+
+    private synchronized void prune(long now) {
+        while (!window.isEmpty() && now - window.peekFirst().at > windowMillis) {
+            window.pollFirst();
+        }
+    }
+
+    private synchronized void onSuccess(long now) {
+        prune(now);
+        window.addLast(new Call(now, true));
+        if (state == State.HALF_OPEN) {
+            state = State.CLOSED;
+            window.clear();
+        } else {
+            maybeOpen(now);
+        }
+    }
+
+    private synchronized void onFailure(long now) {
+        prune(now);
+        window.addLast(new Call(now, false));
+        if (state == State.HALF_OPEN) {
+            state = State.OPEN;
+            openedAt = now;
+            window.clear();
+        } else {
+            maybeOpen(now);
+        }
+    }
+
+    private synchronized void maybeOpen(long now) {
+        prune(now);
+        int total = window.size();
+        if (total >= minCalls) {
+            int fails = 0;
+            for (Call call : window) if (!call.ok) fails++;
+            if ((double) fails / total >= failureRateThreshold) {
+                state = State.OPEN;
+                openedAt = now;
+            }
+        }
+    }
+
+    public synchronized State state() {
+        long now = clock.now();
+        if (state == State.OPEN && now - openedAt >= openTimeoutMillis) {
+            state = State.HALF_OPEN;
+            halfOpenProbes = 0;
+        }
+        return state;
+    }
+
+    public synchronized int errorCount() {
+        prune(clock.now());
+        int fails = 0;
+        for (Call call : window) if (!call.ok) fails++;
+        return fails;
+    }
+}`,
+    hints: [
+        'call(): kiểm tra trạng thái OPEN trước, nếu OPEN và chưa hết timeout thì ném CircuitBreakerOpenException.',
+        'Sliding window: trước khi tính tỉ lệ lỗi, loại các lần gọi cũ hơn now - windowMillis qua prune().',
+        'onSuccess(): nếu đang HALF_OPEN thì chuyển CLOSED và xóa cửa sổ; nếu CLOSED thì thêm vào cửa sổ và kiểm tra mở mạch.',
+        'onFailure(): nếu đang HALF_OPEN thì OPEN ngay, openedAt = now, xóa cửa sổ; nếu CLOSED thì thêm vào cửa sổ và kiểm tra mở mạch.',
+        'Không giữ lock khi gọi action.get(): chỉ đồng bộ khi cập nhật trạng thái và cửa sổ.'
+    ],
+    explain: `Reference triển khai circuit breaker 3 trạng thái với sliding window theo thời gian. Mỗi lần gọi ghi dấu thời gian và thành công/thất bại vào Deque; prune() loại các entry cũ hơn cửa sổ trước khi tính tỉ lệ lỗi. OPEN từ chối gọi cho đến khi openTimeout hết, sau đó vào HALF_OPEN cho 1 probe. Thành công trong HALF_OPEN đóng mạch và xóa cửa sổ; thất bại mở lại ngay. Clock giả (FakeClock) cho phép kiểm thử deterministic bằng cách tiến thời gian tức thì. Lỗi thường gặp: giữ lock khi gọi action (gây chậm), không prune cửa sổ trước khi tính tỉ lệ, không xóa cửa sổ khi về CLOSED hoặc OPEN lại từ HALF_OPEN.`
+  }],
+  check: [
+    { q: 'Sliding window khác đếm liên tiếp ở điểm nào?', options: ['Không đếm lỗi', 'Giữ các lần gọi trong T giây gần nhất, lỗi cũ hết hạn theo thời gian', 'Chỉ đếm thành công', 'Không có trạng thái OPEN'], answer: 1, explain: 'Đếm liên tiếp reset khi có thành công chen giữa; sliding window giữ các lần gọi trong cửa sổ thời gian, lỗi cũ hết hạn.' },
+    { q: 'Vì sao inject Clock thay vì System.currentTimeMillis()?', options: ['Chạy nhanh hơn', 'Kiểm thử deterministic, tiến thời gian tức thì', 'Bảo mật hơn', 'Ghi log dễ hơn'], answer: 1, explain: 'FakeClock cho phép advance thời gian mà không sleep, kiểm thử nhanh và không flaky.' },
+    { q: 'HALF_OPEN cho probe bao nhiêu lần trong bài này?', options: ['Vô hạn', '1 lần', '5 lần', '10 lần'], answer: 1, explain: 'Chỉ 1 probe để không làm quá tải dependency vừa hồi phục.' },
+    { q: 'minimumCalls dùng để làm gì?', options: ['Giới hạn số bucket', 'Tránh mở oan khi traffic thấp, chỉ tính tỉ lệ khi đủ mẫu', 'Đặt số probe HALF_OPEN', 'Thời gian chờ OPEN'], answer: 1, explain: 'Chỉ tính tỉ lệ lỗi khi tổng số lần gọi trong cửa sổ >= minimumCalls.' }
+  ],
+  related: ['microservices-047', 'microservices-041'],
+  tags: ['circuit breaker', 'sliding window', 'clock injection', 'failure rate', 'resilience']
+},
+{
+  id: 'lesson-microservices-052',
+  track: 'microservices',
+  order: 52,
+  title: 'Saga đặt hàng: compensation ngược thứ tự và undo idempotent',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hiểu saga orchestration: orchestrator điều phối forward và compensation ngược thứ tự',
+    'Viết undo/idempotent cho từng bước: gọi hai lần không gây double effect',
+    'Xử lý trường hợp bước 3 thất bại, hoàn tác bước 2 rồi bước 1'
+  ],
+  body: `**Tóm tắt:** Saga chia transaction phân tán thành các bước local; orchestrator trung tâm điều phối các bước forward và, khi bước sau thất bại, gọi các bước đã thành công theo thứ tự ngược để hoàn tác (compensation). Mỗi bước compensation phải idempotent: gọi hai lần cho cùng đơn hàng cho kết quả như gọi một lần. Bài này tập trung vào saga đặt hàng 3 bước: reserve stock → charge payment → create shipment; nếu bước 3 thất bại, hoàn tác bước 2 (refund) rồi bước 1 (release stock).
+
+### Saga orchestration vs choreography
+
+- Orchestration: một orchestrator trung tâm gọi từng bước, theo dõi trạng thái, và quyết định compensation khi nào. Dễ quan sát, dễ debug, luồng rõ ràng.
+- Choreography: mỗi service tự lắng nghe event và phản ứng, không có trung tâm. Linh hoạt nhưng khó trace khi sự cố.
+
+### 3 bước đặt hàng
+
+| Bước | Forward | Compensation (nếu bước sau fail) |
+|---|---|---|
+| 1 | reserveStock: khóa tồn kho SKU | releaseStock: nhả kho |
+| 2 | chargePayment: trừ tiền khách | refundPayment: hoàn tiền |
+| 3 | createShipment: tạo đơn vận chuyển | cancelShipment: hủy đơn vận chuyển |
+
+Luồng thành công: 1 → 2 → 3 → COMPLETED.
+Luồng thất bại bước 3: 1(OK) → 2(OK) → 3(FAIL) → compensate 2(refund) → compensate 1(release) → COMPENSATED.
+Luồng thất bại bước 2: 1(OK) → 2(FAIL) → compensate 1(release) → COMPENSATED.
+Luồng thất bại bước 1: 1(FAIL) → FAILED (không có gì để compensate).
+
+### Compensation phải idempotent
+
+Compensation có thể được gọi nhiều lần (retry, duplicate event, orchestrator gọi lại sau crash). Mỗi bước undo nên idempotent: gọi 2 lần cho cùng sagaId + stepId cho kết quả như gọi 1 lần. Ví dụ: refundPayment kiểm tra xem đã refund cho đơn này chưa; nếu đã refund thì trả thành công ngay, không gọi gateway hai lần. Trong bài này, OrderSaga ghi nhớ action đã compensation và bỏ qua lượt compensate sau, nên gọi compensate 2 lần không gọi lại handler.
+
+### Thứ tự hoàn tác ngược
+
+Chỉ compensate các bước đã thành công, theo thứ tự ngược:
+- Bước 3 fail → compensate bước 2 trước, rồi bước 1.
+- Không compensate bước 3 (chưa thành công, không có gì cần hoàn tác).
+- Bước 1 fail → không compensate (chưa có bước nào thành công).
+
+### Ví dụ đời thực
+
+E-commerce peak hour. Order: reserve SKU-A (10 còn), charge 500.000đ, create shipment. Bước 3 thất bại do carrier service downtime. Orchestrator: refund 500.000đ (bước 2), rồi release SKU-A (bước 1). Đơn hàng trạng thái COMPENSATED, khách không bị trừ tiền, kho không bị khóa vĩnh viễn. Nếu compensation không idempotent và orchestrator retry refund → khách bị hoàn hai lần (double refund), gây sai số liệu tài chính.
+
+### Liên hệ phỏng vấn
+
+- Hỏi: Saga khác transaction phân tán (2PC) ở đâu? Trả lời ngắn: 2PC blocking và gắn chặt các service; saga dùng compensation (hoàn tác nghiệp vụ), không khóa DB phân tán, mỗi bước tự commit local.
+- Hỏi: Vì sao compensation phải idempotent? Trả lời ngắn: Orchestrator có thể gọi compensation nhiều lần (retry, duplicate event); idempotent đảm bảo gọi hai lần không double refund/release.
+- Hỏi: Thứ tự compensation khi bước 3 fail? Trả lời ngắn: Chỉ compensate các bước đã thành công, theo thứ tự ngược: bước 2 refund trước, rồi bước 1 release. Không compensate bước fail.
+- Hỏi: Nếu bước 1 fail, compensation như thế nào? Trả lời ngắn: Không có gì để compensate vì chưa có bước nào thành công, state = FAILED.
+`,
+  exercises: [{
+    title: 'OrderSaga: 3 bước, compensation ngược thứ tự, undo idempotent',
+    prompt: `Cài OrderSaga điều phối 3 bước: reserveStock → chargePayment → createShipment. Mỗi bước có compensation handler riêng, idempotent theo sagaId:stepId.
+
+Yêu cầu:
+- Enum State: STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED.
+- record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error).
+- Interface Services với các method: reserveStock, releaseStock, chargePayment, refundPayment, createShipment, cancelShipment (mỗi trả boolean).
+- record OrderRequest(String sku, int qty, long amount, String address).
+- State run(String sagaId, OrderRequest req, Services svc): chạy forward tuần tự. Bước thành công ghi audit log StepResult(success=true). Bước thất bại ghi StepResult(success=false, error).
+- Nếu bước 3 fail: compensate bước 2 (refundPayment) rồi bước 1 (releaseStock), theo thứ tự ngược, chỉ compensate bước success == true. Ghi audit log compensation với compensationAction = refundPayment / releaseStock.
+- Nếu bước 2 fail: compensate bước 1 (releaseStock).
+- Nếu bước 1 fail: không compensate, state = FAILED.
+- executeStep(String stepId, Supplier<Boolean> forward, String compensateAction): đo duration, gọi forwardAction, thành công trả StepResult(success=true), thất bại trả StepResult(success=false, error). Bắt exception từ forwardAction, ghi vào error.
+- Compensation idempotent ở tầng orchestrator: OrderSaga ghi nhớ action đã compensation (theo sagaId + action) và bỏ qua lượt compensate sau, nên gọi compensation hai lần không gây double effect. Handler bên ngoài cũng nên idempotent.
+- List<StepResult> getAuditLog(): trả bản copy audit log.
+- Không dùng thư viện ngoài JDK chuẩn.
+
+Services interface và OrderRequest record đã khai báo trong starter.`,
+    starter: `import java.util.*;
+
+record OrderRequest(String sku, int qty, long amount, String address) {}
+
+interface Services {
+    boolean reserveStock(String sagaId, String sku, int qty);
+    boolean releaseStock(String sagaId, String sku, int qty);
+    boolean chargePayment(String sagaId, long amount);
+    boolean refundPayment(String sagaId, long amount);
+    boolean createShipment(String sagaId, String address);
+    boolean cancelShipment(String sagaId);
+}
+
+enum State { STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED }
+record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error) {}
+
+class OrderSaga {
+    private final List<StepResult> auditLog = new ArrayList<>();
+    private State state = State.STARTED;
+    private String sagaId;
+
+    State run(String sagaId, OrderRequest req, Services svc) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    StepResult executeStep(String stepId, java.util.function.Supplier<Boolean> forward, String compensateAction) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void compensate(java.util.function.Supplier<Boolean>... compensations) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<StepResult> getAuditLog() {
+        return List.copyOf(auditLog);
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object a, Object b) { if (!java.util.Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    static void yes(boolean v, String m) { if (!v) throw new AssertionError(m); }
+
+    public static void main(String[] args) {
+        check("success completes all steps", () -> {
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { return true; }
+                public boolean releaseStock(String i, String s, int q) { return true; }
+                public boolean chargePayment(String i, long a) { return true; }
+                public boolean refundPayment(String i, long a) { return true; }
+                public boolean createShipment(String i, String a) { return true; }
+                public boolean cancelShipment(String i) { return true; }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            eq(State.COMPLETED, saga.run("s1", req, svc));
+            List<StepResult> log = saga.getAuditLog();
+            eq(3, log.size());
+            eq("reserveStock", log.get(0).stepId());
+            eq(true, log.get(0).success());
+            eq("chargePayment", log.get(1).stepId());
+            eq(true, log.get(1).success());
+            eq("createShipment", log.get(2).stepId());
+            eq(true, log.get(2).success());
+        });
+
+        check("step3 fail compensates step2 then step1", () -> {
+            List<String> calls = new ArrayList<>();
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { calls.add("reserveStock"); return true; }
+                public boolean releaseStock(String i, String s, int q) { calls.add("releaseStock"); return true; }
+                public boolean chargePayment(String i, long a) { calls.add("chargePayment"); return true; }
+                public boolean refundPayment(String i, long a) { calls.add("refundPayment"); return true; }
+                public boolean createShipment(String i, String a) { calls.add("createShipment"); return false; }
+                public boolean cancelShipment(String i) { calls.add("cancelShipment"); return true; }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            eq(State.COMPENSATED, saga.run("s2", req, svc));
+            eq(List.of("reserveStock", "chargePayment", "createShipment", "refundPayment", "releaseStock"), calls);
+            List<StepResult> log = saga.getAuditLog();
+            eq(5, log.size());
+            eq(false, log.get(2).success());
+            eq("refundPayment", log.get(3).compensationAction());
+            eq(true, log.get(3).success());
+            eq("releaseStock", log.get(4).compensationAction());
+            eq(true, log.get(4).success());
+        });
+
+        check("step2 fail compensates step1 only", () -> {
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { return true; }
+                public boolean releaseStock(String i, String s, int q) { return true; }
+                public boolean chargePayment(String i, long a) { return false; }
+                public boolean refundPayment(String i, long a) { return true; }
+                public boolean createShipment(String i, String a) { return true; }
+                public boolean cancelShipment(String i) { return true; }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            eq(State.COMPENSATED, saga.run("s3", req, svc));
+            List<StepResult> log = saga.getAuditLog();
+            eq(3, log.size());
+            eq(false, log.get(1).success());
+            eq("releaseStock", log.get(2).compensationAction());
+            eq(true, log.get(2).success());
+        });
+
+        check("step1 fail no compensation", () -> {
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { return false; }
+                public boolean releaseStock(String i, String s, int q) { throw new AssertionError("must not call"); }
+                public boolean chargePayment(String i, long a) { throw new AssertionError(); }
+                public boolean refundPayment(String i, long a) { throw new AssertionError(); }
+                public boolean createShipment(String i, String a) { throw new AssertionError(); }
+                public boolean cancelShipment(String i) { throw new AssertionError(); }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            eq(State.FAILED, saga.run("s4", req, svc));
+            eq(1, saga.getAuditLog().size());
+            eq(false, saga.getAuditLog().get(0).success());
+        });
+
+        check("compensation is idempotent at saga level", () -> {
+            int[] releases = {0};
+            int[] refunds = {0};
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { return true; }
+                public boolean releaseStock(String i, String s, int q) { releases[0]++; return true; }
+                public boolean chargePayment(String i, long a) { return true; }
+                public boolean refundPayment(String i, long a) { refunds[0]++; return true; }
+                public boolean createShipment(String i, String a) { return false; }
+                public boolean cancelShipment(String i) { return true; }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            saga.run("s5", req, svc);
+            eq(1, releases[0]);
+            eq(1, refunds[0]);
+            saga.compensate(() -> svc.releaseStock("s5", "SKU1", 1), () -> svc.refundPayment("s5", 100000));
+            eq(1, releases[0]);
+            eq(1, refunds[0]);
+        });
+
+        check("audit log has duration and error", () -> {
+            Services svc = new Services() {
+                public boolean reserveStock(String i, String s, int q) { return true; }
+                public boolean releaseStock(String i, String s, int q) { return true; }
+                public boolean chargePayment(String i, long a) { return false; }
+                public boolean refundPayment(String i, long a) { return true; }
+                public boolean createShipment(String i, String a) { return true; }
+                public boolean cancelShipment(String i) { return true; }
+            };
+            OrderSaga saga = new OrderSaga();
+            OrderRequest req = new OrderRequest("SKU1", 1, 100000, "Address");
+            saga.run("s6", req, svc);
+            StepResult r = saga.getAuditLog().get(1);
+            eq(false, r.success());
+            yes(r.durationMs() >= 0, "duration missing");
+            yes(r.error() != null && !r.error().isEmpty(), "error missing");
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.*;
+
+record OrderRequest(String sku, int qty, long amount, String address) {}
+
+interface Services {
+    boolean reserveStock(String sagaId, String sku, int qty);
+    boolean releaseStock(String sagaId, String sku, int qty);
+    boolean chargePayment(String sagaId, long amount);
+    boolean refundPayment(String sagaId, long amount);
+    boolean createShipment(String sagaId, String address);
+    boolean cancelShipment(String sagaId);
+}
+
+enum State { STARTED, STEP1_DONE, STEP2_DONE, COMPLETED, COMPENSATING, COMPENSATED, FAILED }
+record StepResult(String stepId, boolean success, String compensationAction, long durationMs, String error) {}
+
+class OrderSaga {
+    private final List<StepResult> auditLog = new ArrayList<>();
+    private final List<String> completedStepActions = new ArrayList<>();
+    private final Set<String> compensatedActions = new HashSet<>();
+    private State state = State.STARTED;
+    private String sagaId;
+
+    State run(String sagaId, OrderRequest req, Services svc) {
+        this.sagaId = sagaId;
+        state = State.STARTED;
+        auditLog.clear();
+        completedStepActions.clear();
+        compensatedActions.clear();
+
+        StepResult r1 = executeStep("reserveStock", () -> svc.reserveStock(sagaId, req.sku(), req.qty()), "releaseStock");
+        if (!r1.success()) {
+            state = State.FAILED;
+            return state;
+        }
+        completedStepActions.add("releaseStock");
+        state = State.STEP1_DONE;
+
+        StepResult r2 = executeStep("chargePayment", () -> svc.chargePayment(sagaId, req.amount()), "refundPayment");
+        if (!r2.success()) {
+            state = State.COMPENSATING;
+            compensate(() -> svc.releaseStock(sagaId, req.sku(), req.qty()));
+            state = State.COMPENSATED;
+            return state;
+        }
+        completedStepActions.add("refundPayment");
+        state = State.STEP2_DONE;
+
+        StepResult r3 = executeStep("createShipment", () -> svc.createShipment(sagaId, req.address()), "cancelShipment");
+        if (!r3.success()) {
+            state = State.COMPENSATING;
+            compensate(() -> svc.releaseStock(sagaId, req.sku(), req.qty()), () -> svc.refundPayment(sagaId, req.amount()));
+            state = State.COMPENSATED;
+            return state;
+        }
+
+        state = State.COMPLETED;
+        return state;
+    }
+
+    StepResult executeStep(String stepId, java.util.function.Supplier<Boolean> forward, String compensateAction) {
+        long start = System.currentTimeMillis();
+        boolean success;
+        String error = "";
+        try {
+            success = forward.get();
+        } catch (Exception e) {
+            success = false;
+            error = e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        long dur = System.currentTimeMillis() - start;
+        if (!success && error.isEmpty()) {
+            error = "Step " + stepId + " returned false";
+        }
+        StepResult result = new StepResult(stepId, success, compensateAction, dur, error);
+        auditLog.add(result);
+        return result;
+    }
+
+    void compensate(java.util.function.Supplier<Boolean>... compensations) {
+        for (int i = compensations.length - 1; i >= 0; i--) {
+            String action = completedStepActions.get(i);
+            if (compensatedActions.contains(action)) {
+                auditLog.add(new StepResult("compensate", true, action, 0, "already compensated"));
+                continue;
+            }
+            long start = System.currentTimeMillis();
+            boolean ok = false;
+            String error = "";
+            try {
+                ok = compensations[i].get();
+            } catch (Exception e) {
+                error = e.getClass().getSimpleName() + ": " + e.getMessage();
+            }
+            long dur = System.currentTimeMillis() - start;
+            if (ok) compensatedActions.add(action);
+            auditLog.add(new StepResult("compensate", ok, action, dur, error));
+        }
+    }
+
+    List<StepResult> getAuditLog() {
+        return List.copyOf(auditLog);
+    }
+}`,
+    hints: [
+        'run(): lần lượt executeStep 3 bước. Nếu bước k fail, compensate ngược k-1..0 chỉ các bước success. Dùng state enum theo dõi.',
+        'executeStep(): đo duration = System.currentTimeMillis() trước/sau forward.get(). Bắt exception, ghi error. Thêm StepResult vào auditLog.',
+        'compensate(): duyệt ngược mảng compensations, bỏ qua action đã có trong compensatedActions, đo duration, gọi, ghi audit log với compensationAction.',
+        'Services stub trong test: forward trả true/false, compensation handler đếm số lần gọi để kiểm tra idempotency.',
+        'Audit log: forward entry có stepId = tên bước, compensationAction = tên hành động bù. Compensate entry có stepId=compensate, compensationAction = tên hành động bù.'
+    ],
+    explain: `OrderSaga demo saga 3 bước cụ thể: reserveStock -> chargePayment -> createShipment. Mỗi bước forward có compensationAction tương ứng. executeStep() đo duration, bắt exception, ghi audit log. compensate() duyệt ngược (reverse order) các compensations, cũng đo duration và ghi audit log.
+
+Idempotency ở tầng orchestrator: OrderSaga giữ Set compensatedActions; compensate bỏ qua action đã compensation, nên gọi compensation hai lần không double refund/release. Test compensation is idempotent at saga level chạy compensate 2 lần với fake không idempotent, kiểm tra mỗi handler chỉ bị gọi 1 lần.
+
+Audit log cho production: StepResult ghi stepId, success, compensationAction (tên hành động bù), durationMs, error. Forward entry: compensationAction = tên bù tương ứng. Compensate entry: stepId=compensate, compensationAction = tên bù. Log này cho phép truy vết: step nào fail, compensation có chạy không, bao lâu, error gì.
+
+Lỗi thường gặp: compensate sai thứ tự (xuôi thay vì ngược), compensate cả bước fail (double refund), không ghi duration/error trong audit log.`
+  }],
+  check: [
+    { q: 'Trong saga 3 bước (reserve → charge → shipment), nếu shipment fail thì compensate theo thứ tự nào?', options: ['reserve → charge', 'charge → reserve', 'shipment → charge → reserve', 'chỉ compensate shipment'], answer: 1, explain: 'Chỉ compensate các bước đã thành công, theo thứ tự ngược (charge refund trước, rồi reserve release). Shipment fail nên không compensation cho shipment.' },
+    { q: 'Vì sao compensation handler phải idempotent?', options: ['Để code ngắn hơn', 'Tránh gọi refund khi retry releaseStock gây double effect', 'Để database query nhanh hơn', 'Không cần idempotent'], answer: 1, explain: 'Orchestrator có thể gọi compensation nhiều lần (retry, duplicate event); idempotent đảm bảo gọi hai lần không double refund/release.' },
+    { q: 'Nếu bước 1 (reserveStock) fail, compensation như thế nào?', options: ['Compensate bước 1', 'Không có gì để compensate, state = FAILED', 'Compensate bước 2 và 3', 'Compensate tất cả'], answer: 1, explain: 'Bước 1 fail chưa có bước nào thành công nên không có compensation, state = FAILED.' },
+    { q: 'Audit log cần ghi gì để debug saga tiền trừ nhưng hàng không ship?', options: ['Chỉ ghi step nào fail', 'Ghi sagaId, stepId, state transition, durationMs, success/error, compensationAction', 'Chỉ ghi compensation có chạy không', 'Chỉ ghi timestamp'], answer: 1, explain: 'Grep theo sagaId thấy toàn bộ luồng: step nào fail, compensation có chạy không, duration bao lâu, error gì.' }
+  ],
+  related: ['microservices-048', 'microservices-050'],
+  tags: ['saga', 'orchestration', 'compensation', 'idempotent', '3-step', 'reverse order']
+}
 )
