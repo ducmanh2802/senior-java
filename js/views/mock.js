@@ -54,6 +54,33 @@
     },
   });
 
+  App.i18n.add({
+    vi: {
+      'mock.corp': 'Tập đoàn lớn',
+      'mock.roundQuiz': 'Vòng 1: Trắc nghiệm nhanh',
+      'mock.roundTech': 'Vòng 2: Kỹ thuật',
+      'mock.roundBehav': 'Vòng 3: Lãnh đạo và HR',
+      'mock.quizNext': 'Câu tiếp theo',
+      'mock.quizPick': 'Chọn một đáp án',
+      'mock.quizCorrect': 'Đúng!',
+      'mock.quizWrong': 'Chưa đúng',
+      'mock.quizCorrectAns': 'Đáp án đúng:',
+      'mock.quizRound': 'Vòng {n}'
+    },
+    en: {
+      'mock.corp': 'Large corporation',
+      'mock.roundQuiz': 'Round 1: Quick quiz',
+      'mock.roundTech': 'Round 2: Technical',
+      'mock.roundBehav': 'Round 3: Leadership & HR',
+      'mock.quizNext': 'Next question',
+      'mock.quizPick': 'Pick an answer',
+      'mock.quizCorrect': 'Correct!',
+      'mock.quizWrong': 'Not correct',
+      'mock.quizCorrectAns': 'Correct answer:',
+      'mock.quizRound': 'Round {n}'
+    }
+  });
+
 
   const PRESETS = [
     { id: 'java', icon: '☕', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
@@ -63,7 +90,8 @@
     { id: 'bank', icon: '🏦', label: 'Ngân hàng / Fintech', topics: ['banking', 'db', 'sql', 'concurrency', 'security', 'microservices', 'scenario'], coding: true, codingCount: 1 },
     { id: 'scenario', icon: '🔥', label: 'Tình huống thực tế', topics: ['scenario', 'db', 'design'], coding: false },
     { id: 'coding', icon: '💻', label: 'Coding round', topics: [], codingOnly: true, coding: true, codingCount: 3 },
-    { id: 'full', icon: '🔁', label: 'Full loop', topics: ['core', 'spring', 'jpa', 'db', 'scenario', 'behavioral'], coding: true, codingCount: 1 }
+    { id: 'full', icon: '🔁', label: 'Full loop', topics: ['core', 'spring', 'jpa', 'db', 'scenario', 'behavioral'], coding: true, codingCount: 1 },
+    { id: 'corp', icon: '🏢', label: 'Tập đoàn lớn', topics: ['core', 'spring', 'osnet', 'sql'], coding: false, corp: true, quizCount: 10 }
   ];
   const DIFF_LABEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
   const COUNTS = [5, 8, 10, 15];
@@ -215,7 +243,8 @@
       codingOnly: false,
       codingCount: 1,
       codingDiff: 'easy',
-      english: false
+      english: false,
+      corp: false
     },
     items: [],
     idx: 0,
@@ -305,6 +334,8 @@
     return App.t('mock.nTopics', { n: n });
   }
   function levelText() { return S.cfg.level === 'all' ? App.t('mock.anyLevel') : (App.LEVELS[S.cfg.level] || S.cfg.level); }
+
+  function roundLabel(r) { return r === 1 ? App.t('mock.roundQuiz') : r === 2 ? App.t('mock.roundTech') : r === 3 ? App.t('mock.roundBehav') : ''; }
 
   function renderSetup(root) {
     startGen++;
@@ -472,6 +503,37 @@
 
   function buildItems() {
     const items = [];
+    if (S.cfg.corp) {
+      // Quy trình tập đoàn lớn: 3 vòng - trắc nghiệm nhanh → kỹ thuật → lãnh đạo/HR.
+      const QUIZ_TOPICS = ['osnet', 'core', 'sql'];      // vòng 1: trắc nghiệm nhanh
+      const TECH_TOPICS = ['core', 'spring', 'osnet', 'sql']; // vòng 2: kỹ thuật
+      const BEHAVIOR_COUNT = 5;                         // vòng 3: lãnh đạo/HR
+
+      // --- Vòng 1: trắc nghiệm nhanh (quiz), lấy từ App.quiz() topic osnet/core/sql ---
+      const quizPool = (App.lite('quiz') || []).filter(q => QUIZ_TOPICS.indexOf(q.topic) !== -1);
+      const quizTake = Math.min(S.cfg.quizCount || 10, quizPool.length);
+      App.shuffle(quizPool).slice(0, quizTake).forEach(q =>
+        items.push({ kind: 'quiz', data: q, round: 1 })
+      );
+
+      // --- Vòng 2: kỹ thuật, câu hỏi core/spring/osnet/sql level mid ---
+      const techPool = availableQuestions().filter(q =>
+        TECH_TOPICS.indexOf(q.topic) !== -1 && q.level === 'mid'
+      );
+      const techTake = Math.min(S.cfg.count, techPool.length);
+      App.shuffle(techPool).slice(0, techTake).forEach(q =>
+        items.push({ kind: 'q', data: q, round: 2 })
+      );
+
+      // --- Vòng 3: lãnh đạo & HR (behavioral) ---
+      const behPool = (App.lite('questions') || []).filter(q => q.topic === 'behavioral');
+      const behTake = Math.min(BEHAVIOR_COUNT, behPool.length);
+      App.shuffle(behPool).slice(0, behTake).forEach(q =>
+        items.push({ kind: 'q', data: q, round: 3 })
+      );
+      return items;
+    }
+
     let pool = S.cfg.codingOnly ? [] : availableQuestions();
     // Shuffle trước để giữ ngẫu nhiên trong từng nhóm, sau đó mới ưu tiên câu chưa thuộc.
     pool = App.shuffle(pool);
@@ -516,7 +578,9 @@
     const picked = buildItems();
     if (!picked.length) { renderSetup(root); return; }
     const topics = [...new Set(picked.filter(x => x.kind === 'q').map(x => x.data.topic))];
-    const groups = picked.some(x => x.kind === 'algo') ? ['algos'] : [];
+    const groups = [];
+    if (picked.some(x => x.kind === 'algo')) groups.push('algos');
+    if (picked.some(x => x.kind === 'quiz')) groups.push('quiz');
     const gen = ++startGen;
     if (st) { st.disabled = true; st.setAttribute('aria-busy', 'true'); st.textContent = App.t('mock.loadingData'); }
     Promise.all([App.needTopics(topics), App.need(groups)]).then(() => {
@@ -524,6 +588,7 @@
       const byId = new Map();
       App.questions().forEach(q => byId.set(q.id, q));
       App.algos().forEach(a => byId.set(a.id, a));
+      if (picked.some(x => x.kind === 'quiz')) App.quiz().forEach(q => byId.set(q.id, q));
       const items = picked.map(x => byId.has(x.data.id) ? { kind: x.kind, data: byId.get(x.data.id) } : null).filter(Boolean);
       if (items.length < picked.length) {   // a data file failed to load: stay on setup and say so (in the bar)
         renderSetup(root);
@@ -579,6 +644,7 @@
     stopRecording();
     const it = current();
     const isAlgo = it.kind === 'algo';
+    const isQuiz = it.kind === 'quiz';
     const d = it.data;
     const n = S.items.length;
     const pos = S.idx + 1;
@@ -587,6 +653,8 @@
     const noteVal = S.notes[d.id] || '';
     const approachVal = S.approach[d.id] || '';
     const speechSupported = !!App.speech.supported;
+    const quizPicked = isQuiz ? S.notes[d.id] : undefined;
+    const quizAnswered = isQuiz ? quizPicked !== undefined : false;
 
     root.innerHTML =
       '<div class="mock-session">' +
@@ -596,6 +664,7 @@
               '<div class="mock-meta"><span class="badge">' + App.esc(tp.name) + '</span>' +
               '<span class="badge">' + App.esc(String(lvl)) + '</span>' +
               (isAlgo ? '<span class="badge accent">' + App.esc(App.t('mock.codingRound')) + '</span>' : '') +
+              (isQuiz ? '<span class="badge accent">' + App.esc(roundLabel(it.round)) + '</span>' : '') +
               '<span class="badge mock-step-badge" id="mockStep">' + App.esc(App.t('mock.stepQ')) + '</span></div></div>' +
             '<div class="mock-timer-wrap">' +
               '<div class="mock-timer" id="mockTimer" role="timer">--:--</div>' +
@@ -618,22 +687,24 @@
               '<p class="mock-editor-lock muted small">' + App.esc(App.t('mock.editorLock')) + '</p>' +
             '</label>' : '') +
 
-          '<label class="field mock-notes"><span>' + App.esc(isAlgo ? App.t('mock.editor') : App.t('mock.notes')) + '</span>' +
+          (isQuiz ? renderQuizPanel(d, L) :
+            '<label class="field mock-notes"><span>' + App.esc(isAlgo ? App.t('mock.editor') : App.t('mock.notes')) + '</span>' +
             '<textarea class="textarea' + (isAlgo ? ' mock-editor' : '') + '" id="mockNote" rows="6" placeholder="">' + App.esc(noteVal) + '</textarea>' +
-          '</label>' +
-          (isAlgo ? '' : '<p class="mock-voice-hint muted small">🎯 ' + App.esc(App.t('mock.voiceHint')) + '</p>') +
-          '<div class="row mock-tools">' +
+            '</label>' +
+            (isAlgo ? '' : '<p class="mock-voice-hint muted small">🎯 ' + App.esc(App.t('mock.voiceHint')) + '</p>') +
+            '<div class="row mock-tools">' +
             (isAlgo ? '<button type="button" class="btn sm" id="mockRunTest">' + App.esc(App.t('mock.runTest')) + '</button>' : '<button type="button" class="btn" id="mockAnswer" aria-label="' + App.esc(App.t('mock.showAnswer')) + '">' + App.esc(App.t('mock.showAnswer')) + ' <span class="mock-keyhint" aria-hidden="true">' + App.t('mock.showKeyKbd') + '</span></button>') +
-            '<button type="button" class="btn mic-btn" id="mockMic"' + (speechSupported ? '' : ' hidden') + '>🎤 ' + App.esc(isAlgo ? App.t('mock.mic') : App.t('mock.voice')) + '</button>' +
-            (isAlgo ? '' : '<button type="button" class="btn primary" id="mockAi" disabled>🤖 ' + App.esc(App.t('mock.gradeAI')) + '</button>') +
-          '</div>' +
+            (isQuiz ? '' : '<button type="button" class="btn mic-btn" id="mockMic"' + (speechSupported ? '' : ' hidden') + '>🎤 ' + App.esc(isAlgo ? App.t('mock.mic') : App.t('mock.voice')) + '</button>') +
+            (isAlgo || isQuiz ? '' : '<button type="button" class="btn primary" id="mockAi" disabled>🤖 ' + App.esc(App.t('mock.gradeAI')) + '</button>') +
+            '</div>'
+          ) +
           '<div id="mockSpeechBox" class="mock-speech"></div>' +
-          (isAlgo ? '' : '<div id="mockAiBox" class="mock-ai"></div><div id="mockFollowups" class="mock-followups"></div>') +
+          (isAlgo || isQuiz ? '' : '<div id="mockAiBox" class="mock-ai"></div><div id="mockFollowups" class="mock-followups"></div>') +
           '<div id="mockAnswerBox" class="mock-answer" hidden></div>' +
-        '</section>' +
-
-        renderRating(L) +
+          '</section>' +
+          (isQuiz ? '' : renderRating(L)) +
         '<div class="row mock-actions-row">' +
+          (isQuiz ? '<button type="button" class="btn primary" id="mockQuizNext"' + (quizAnswered ? '' : ' disabled') + '>' + App.esc(App.t('mock.quizNext')) + '</button>' : '') +
           '<button type="button" class="btn warn" id="mockSkip">' + App.esc(App.t('mock.skip')) + '</button>' +
           '<span class="spacer"></span>' +
           '<button type="button" class="btn bad" id="mockEnd">' + App.esc(App.t('mock.end')) + '</button>' +
@@ -657,6 +728,55 @@
       }
     }
     startTimer(root);
+  }
+
+  function quizPickedIndices(d) {
+    const v = S.notes[d.id];
+    if (v === undefined || v === '') return null;
+    return String(v).split(',').map(Number).filter(i => !isNaN(i));
+  }
+
+  /** Render các lựa chọn trắc nghiệm của vòng quiz (hiển thị phản hồi sau khi đã chọn). */
+  function renderQuizPanel(d, L) {
+    const correct = d.answer;
+    const multi = Array.isArray(correct);
+    const pickedIdx = quizPickedIndices(d);
+    const answered = pickedIdx !== null;
+    const opts = d.options.map((text, i) => {
+      let cls = 'quiz-opt';
+      let mark = '';
+      if (answered) {
+        const isCorrect = multi ? correct.indexOf(i) >= 0 : i === correct;
+        const isPicked = pickedIdx.indexOf(i) >= 0;
+        if (isCorrect) cls += ' correct';
+        else if (isPicked) cls += ' wrong';
+        mark = isCorrect ? ' <span class="badge ok">Đúng</span>' : (isPicked ? ' <span class="badge bad">Sai</span>' : '');
+      }
+      const ctrl = multi ? '<input type="checkbox" class="quiz-opt-input" data-qopt="' + i + '"' +
+        (answered ? ' disabled' : '') + (pickedIdx && pickedIdx.indexOf(i) >= 0 ? ' checked' : '') + '>' :
+        '<span class="quiz-opt-key">' + 'ABCD'[i] + '</span>';
+      return '<button type="button" class="btn' + cls + '" data-qopt="' + i + '"' +
+        (answered ? ' disabled' : '') + '>' +
+        ctrl + '<span class="quiz-opt-text">' + App.esc(text) + '</span>' + mark + '</button>';
+    }).join('');
+    let fb = '';
+    if (answered) {
+      const allCorrect = multi ?
+        (pickedIdx.slice().sort((a, b) => a - b).join(',') === correct.slice().sort((a, b) => a - b).join(',')) :
+        pickedIdx[0] === correct;
+      fb = '<div class="quiz-feedback ' + (allCorrect ? 'quiz-feedback-ok' : 'quiz-feedback-bad') + '" role="alert" aria-live="polite">' +
+        '<span class="quiz-feedback-mark">' + (allCorrect ? '✓' : '✗') + '</span>' +
+        '<strong>' + (allCorrect ? App.t('mock.quizCorrect') : App.t('mock.quizWrong')) + '</strong>' +
+        '<div class="quiz-feedback-ans"><strong>' + App.t('mock.quizCorrectAns') + '</strong> ' +
+        (multi ? correct.map(i => d.options[i]).join(' · ') : App.esc(d.options[correct])) + '</div>' +
+        (d.explain ? '<div class="quiz-feedback-explain"><div class="md">' + App.md(d.explain) + '</div></div>' : '') +
+        '</div>';
+    }
+    return '<div class="mock-quiz-wrap">' +
+      '<p class="small muted">' + App.t('mock.quizPick') + '</p>' +
+      '<div class="quiz-opts">' + opts + '</div>' +
+      fb +
+      '</div>';
   }
 
   function renderAlgoExtra(d, L) {
@@ -683,6 +803,22 @@
       '<span class="spacer"></span><span class="muted small" id="mockRateHelp">' + App.t('mock.rateKeys') + '</span></div>' +
       '<div class="mock-rate-row">' + btns + '</div>' +
       '<p class="mock-ai-suggest small" id="mockAiSuggest"></p></section>';
+  }
+
+  /** Lưu lựa chọn đáp án của vòng quiz (radio hoặc checkbox multi), rồi vẽ lại để hiện phản hồi. */
+  function quizPick(root, i) {
+    const it = current();
+    if (!it || it.kind !== 'quiz') return;
+    const d = it.data;
+    if (S.notes[d.id] !== undefined) return;
+    const multi = Array.isArray(d.answer);
+    let cur = quizPickedIndices(d) || [];
+    if (multi) {
+      const p = cur.indexOf(i);
+      if (p >= 0) cur.splice(p, 1); else cur.push(i);
+    } else cur = [i];
+    S.notes[d.id] = cur.join(',');
+    showQuestion(root);
   }
 
   // ---------- session events ----------
@@ -739,6 +875,15 @@
     const aiBtn = root.querySelector('#mockAi');
     if (aiBtn) aiBtn.addEventListener('click', () => gradeAnswer(root));
 
+    // Chọn đáp án vòng quiz (delegation trên root, container dựng lại mỗi câu).
+    root.addEventListener('click', e => {
+      const b = e.target.closest('[data-qopt]');
+      if (b) quizPick(root, Number(b.dataset.qopt));
+    });
+
+    const qNext = root.querySelector('#mockQuizNext');
+    if (qNext) qNext.addEventListener('click', () => rate(root, 0));
+
     // Vùng hỏi đào sâu: delegation (container được dựng lại mỗi câu) => không tích luỹ listener.
     const fuBox = root.querySelector('#mockFollowups');
     if (fuBox) {
@@ -781,8 +926,10 @@
       S.keyCleanup = App.onKey(e => {
         if (S.phase !== 'session') return;
         const k = e.key;
-        if (k >= '1' && k <= '5') { e.preventDefault(); rate(root, +k); }
-        else if (k === 's' || k === 'S') { e.preventDefault(); toggleAnswer(root); }
+        const it = current();
+        if (it && it.kind === 'quiz' && k >= '1' && k <= '4') { e.preventDefault(); quizPick(root, Number(k) - 1); }
+        else if (k >= '1' && k <= '5') { e.preventDefault(); rate(root, +k); }
+        else if ((k === 's' || k === 'S') && it.kind !== 'quiz') { e.preventDefault(); toggleAnswer(root); }
       });
     }
   }
@@ -1157,6 +1304,16 @@
     // Dừng ghi âm (nếu đang ghi) để lưu metrics trước khi chốt kết quả câu này.
     stopRecording();
     const it = current();
+    // Vòng quiz: điểm nhị phân (5 = chọn đúng toàn bộ đáp án, 0 = sai hoặc chưa chọn).
+    if (it.kind === 'quiz') {
+      const d = it.data;
+      const picked = quizPickedIndices(d);
+      const correct = d.answer;
+      const ok = picked ? (Array.isArray(correct)
+        ? picked.slice().sort((a, b) => a - b).join(',') === correct.slice().sort((a, b) => a - b).join(',')
+        : picked[0] === correct) : false;
+      score = ok ? 5 : 0;
+    }
     const spent = Math.round((Date.now() - S.qStart) / 1000);
     const st = aiStateFor(it.data.id);
     S.results.push({
@@ -1255,7 +1412,9 @@
     const rows = sum.res.map(r => {
       const d = r.kind === 'algo'
         ? App.algos().find(a => a.id === r.id)
-        : App.questions().find(q => q.id === r.id);
+        : r.kind === 'quiz'
+          ? App.quiz().find(q => q.id === r.id)
+          : App.questions().find(q => q.id === r.id);
       const tname = r.kind === 'algo' ? App.t('mock.codingName') : App.topic(r.topic).name;
       const badge = r.score >= 4 ? 'ok' : r.score === 3 ? 'warn' : r.score > 0 ? 'bad' : '';
       const aiBadge = (typeof r.aiScore === 'number')
