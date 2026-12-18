@@ -6968,6 +6968,646 @@ class TopReport {
   ],
   related: ['modern-001', 'modern-011'],
   tags: ['Stream', 'custom Collector', 'top-K', 'PriorityQueue', 'combiner', 'groupingBy', 'partitioningBy', 'teeing'],
+},
+{
+  id: 'lesson-modern-026',
+  track: 'modern',
+  order: 26,
+  title: 'Kết quả nghiệp vụ bằng sealed interface và record + pattern matching (Java 21): đơn vay thay cho ném exception',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Mô hình kết quả nghiệp vụ (duyệt, từ chối, chờ duyệt, điều chỉnh) bằng sealed interface và record thay vì ném exception',
+    'Viết switch pattern matching (Java 21) destructure mỗi biến thể và xử lý khác nhau, compiler kiểm tra exhaustive',
+    'Dùng guard when cho quy tắc thêm (số tiền lớn cần duyệt quản lý) và xử lý case null',
+    'Nhận biết khi nào sealed phù hợp (tập loại đóng) và khi nào tránh (cần mở rộng bởi plugin)'
+  ],
+  body: `**Tóm tắt:** Khi xử lý đơn vay, kết quả chỉ có một trong một số dạng xác định: được duyệt (có hạn mức, lãi suất, thời gian), bị từ chối (có lý do), đang chờ duyệt (thiếu hồ sơ), hoặc đề xuất điều chỉnh (gợi hạn mức/lãi khác). Đây là "một trong vài dạng, mỗi dạng mang dữ liệu khác nhau" — mô hình bằng sealed interface + record + pattern matching switch (Java 21) thay cho chuỗi if-else hay ném exception. Compiler kiểm tra exhaustive: thêm biến thể mới mà quên xử lý ở switch là lỗi biên dịch, không rơi vào bug runtime. Bài này viết mô hình đơn vay từng bước, rồi xử lý từng biến thể để xác định hành động kế tiếp (gửi hợp đồng, gửi email từ chối, yêu cầu bổ sung hồ sơ, trình bày đề xuất điều chỉnh).
+
+### Vì sao kết quả nghiệp vụ không nên là exception
+Exception dùng cho trường hợp bất ngờ, ngoài dự kiến (mất kết nối DB, file không tìm thấy, lỗi lập trình). Kết quả của một quy trình nghiệp vụ — được duyệt hay bị từ chối đơn — là kết quả dự kiến, có thể xảy ra thường xuyên. Ném exception cho "từ chối đơn" thì:
+- bắt exception phải lăn qua nhiều tầng, chậm và khó theo dõi;
+- người gọi dễ quên catch, khiến request crash;
+- tách rời logic nghiệp vụ và xử lý lỗi, mã khó đọc.
+
+Với sealed interface, hàm xử lý đơn trả về {{LoanDecision}} (một kiểu đóng), người gọi bắt buộc xử lý mọi biến thể nếu dùng switch exhaustive, hoặc dùng if-else. Không có exception ẩn, không có crash ngầm.
+
+### Mô hình bằng sealed interface và record
+Khai báo hiérarchie đóng:
+
+~~~java
+sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}
+
+record Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}
+
+record Rejected(List<String> reasons) implements LoanDecision {}
+
+record UnderReview(String missingDocument) implements LoanDecision {}
+
+record CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}
+~~~
+
+- {{sealed interface ... permits ...}}: chỉ các loại liệt kê được phép implements. Compiler biết danh sách đóng.
+- Mỗi biến thể là {{record}} bất biến, tự sinh equals/hashCode/toString, mang dữ liệu khác nhau: Approved có hạn mức/lãi/thời gian, Rejected có danh sách lý do, UnderReview có thiếu hồ sơ gì, CounterOffer có hạn mức/lãi đề xuất.
+- Record là {{final}} mặc định, thỏa mãn quy tắc subtype của sealed phải là final/sealed/non-sealed.
+
+### Switch pattern matching xử lý từng biến thể
+Java 21 cho phép switch destructure record và kiểm tra exhaustive:
+
+~~~java
+String nextAction(LoanDecision d) {
+    return switch (d) {
+        case Approved a when a.amountCents() >= 1_000_000_000 ->
+            "CẦN DUYỆT QUẢN LÝ: số tiền " + a.amountCents();
+        case Approved a ->
+            "GỬI HỢP ĐỒNG: số tiền " + a.amountCents() + ", lãi " + a.annualRatePercent() + "%, thời gian " + a.termMonths() + " tháng";
+        case Rejected r ->
+            "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", r.reasons());
+        case UnderReview u ->
+            "YÊU CẦU BỔ SUNG: " + u.missingDocument();
+        case CounterOffer c ->
+            "TRÌNH BẢY ĐỀ XUẤT: số tiền " + c.offeredAmountCents() + ", lãi " + c.offeredRatePercent() + "%";
+    };
+}
+~~~
+
+- {{case Approved a}} vừa kiểm tra kiểu vừa destructure field, không cần cast.
+- Guard {{a.amountCents() >= 1_000_000_000}} (một tỷ đồng) thêm điều kiện: số lớn cần duyệt quản lý. Nếu guard sai, Java xét nhánh {{Approved}} chung phía sau.
+- Vì {{LoanDecision}} sealed và các nhánh phủ hết 4 biến thể, không cần {{default}}. Thêm biến thể mới vào {{permits}} thì mọi switch thiếu case lỗi biên dịch — compiler dẫn đường sửa.
+
+### Guard when và case null
+Guard {{when}} gắn điều kiện boolean vào case, chỉ match khi đúng. Ví dụ tách nhỏ hơn:
+
+~~~java
+String nextAction(LoanDecision d) {
+    return switch (d) {
+        case Approved a when a.amountCents() >= 1_000_000_000 -> "CẦN DUYỆT QUẢN LÝ";
+        case Approved a -> "GỬI HỢP ĐỒNG THƯỜNG";
+        case Rejected r -> "TỪ CHOÍ: " + String.join(", ", r.reasons());
+        case UnderReview u -> "CHỜ DUYỆT: THIẾU " + u.missingDocument();
+        case CounterOffer c -> "ĐỀ XUẤT: " + c.offeredAmountCents();
+    };
+}
+~~~
+
+- Thứ tự case quan trọng: case có guard (số lớn) phải ở trước case {{Approved}} chung, nếu không nhánh sau bị dominated (lỗi biên dịch).
+- Nếu input có thể null, thêm {{case null -> "KHÔNG XÁC ĐỊNH"}} (Java 21) hoặc kiểm tra trước. Selector null không match case kiểu nào, ném {{NullPointerException}} nếu không có nhánh null.
+
+### Exhaustiveness: compiler là lưới an toàn
+Khi team thêm biến thể {{ManualReview}} vào {{permits}}, mọi switch thiếu case {{ManualReview}} lỗi build ngay. Không giống if-else có nhánh {{else}} chung nuốt im lặng — đó là cách lỗi lẹn vào production. Đây là lợi ích lớn nhất của sealed so với enum (không gắn dữ liệu linh hoạt) và Visitor pattern (nhiều boilerplate).
+
+### Khi nào DÙNG và KHÔNG dùng sealed
+- Dùng: tập biến thể cố định, do team kiểm soát (trạng thái đơn, kết quả xử lý, sự kiện domain), nhiều tầng cần xử lý khác nhau.
+- Không dùng: tập loại mở, plugin/bên thứ ba có thể thêm kiểu mới (sealed sẽ chặn mở rộng); cần thêm biến thể liên tục mà không muốn sửa switch.
+
+### Ví dụ đời thực: duyệt đơn vay tại chi nhánh ngân hàng
+Một chi nhánh công nhận khoảng 3.000 đơn vay/tháng. Cũ: service dùng chuỗi {{if (d instanceof Approved)}} ... {{else}} rải rác ở 4 module (tính phí, hiển thị, hoàn tiền, báo cáo). Thêm biến thể {{RequiresGuarantor}} (cần người bảo thệ) vào module tính phí nhưng quên cập nhật module hoàn tiền → 1.200 đơn bị gán nhánh else, hoàn tiền sai, đối soát lệch 200 triệu đồng trong 2 tuần. Sau refactor sang sealed + switch exhaustive: thêm {{RequiresGuarantor}} vào {{permits}}, 4 module đồng loạt lỗi build, dev phải bổ sung case. Sau khi deploy, số đơn xử lý sai nhánh giảm về 0, thời gian thêm biến thể mới từ nửa ngày dò tay xuống 20 phút theo gợi ý compiler.
+
+### Pitfall
+- Đặt {{default}} trên switch của sealed type kín: tắt kiểm tra exhaustive, biến thể mới lọt vào default im lặng.
+- Thứ tự case: pattern tổng quát đứng trước pattern cụ thể sẽ bị dominated (lỗi biên dịch).
+- Quên {{case null}}: input null ném {{NullPointerException}} nếu selector có thể null.
+- Sealed chỉ có giá trị khi mọi module biên dịch lại cùng nhau; ở ranh giới API/service khác vẫn cần xử lý giá trị lạ runtime.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: sealed interface là gì và permits làm gì; record và sealed khác nhau thế nào; switch pattern matching destructure ra sao; exhaustiveness đảm bảo gì và khi thêm biến thể mới thì sao; guard when dùng cho mục đích gì; case null xử lý thế nào; tại sao không đặt default trên sealed kín; khi nào dùng sealed và khi nào tránh; so sánh với enum, Visitor pattern, if-else. Bài tập 1 viết processor xử lý từng biến thể đơn vay (có guard số lớn và case null); bài tập 2 phân loại và tổng hợp danh sách đơn vay theo biến thể.`,
+  exercises: [
+    {
+      title: 'Xử lý từng biến thể kết quả đơn vay (guard số lớn và case null)',
+      prompt: 'Cho các record và sealed interface LoanDecision đã khai báo sẵn trong starter (Approved, Rejected, UnderReview, CounterOffer). Viết static String nextAction(LoanDecision d) trả về hành động kế tiếp:\n- Approved và amountCents >= 1_000_000_000: "CẦN DUYỆT QUẢN LÝ: số tiền " + amountCents.\n- Approved khác: "GỬI HỢP ĐỒNG: số tiền " + amountCents + ", lãi " + annualRatePercent + "%, thời gian " + termMonths + " tháng".\n- Rejected: "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", reasons).\n- UnderReview: "YÊU CẦU BỔ SUNG: " + missingDocument.\n- CounterOffer: "TRÌNH BẢY ĐỀ XUẤT: số tiền " + offeredAmountCents + ", lãi " + offeredRatePercent + "%".\n- null: ném NullPointerException.\nDùng switch pattern matching hoặc instanceof pattern matching (Java 17), xử lý đầy đủ 4 biến thể và null. Không dùng default nuốt case trên sealed kín.',
+      starter: `import java.util.List;
+
+sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}
+
+record Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}
+
+record Rejected(List<String> reasons) implements LoanDecision {}
+
+record UnderReview(String missingDocument) implements LoanDecision {}
+
+record CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}
+
+class LoanProcessor {
+    static String nextAction(LoanDecision d) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("approved du 1 ty can duyet quan ly", () -> {
+            eq("CẦN DUYỆT QUẢN LÝ: số tiền 1000000000",
+                LoanProcessor.nextAction(new Approved(1_000_000_000, 8.5, 24)));
+        });
+        check("approved duoi 1 ty gui hop dong", () -> {
+            eq("GỬI HỢP ĐỒNG: số tiền 500000000, lãi 7.0%, thời gian 12 tháng",
+                LoanProcessor.nextAction(new Approved(500_000_000, 7.0, 12)));
+        });
+        check("rejected gui email ly do", () -> {
+            eq("GỬI EMAIL TỪ CHOÍ: lý do Thu nhập không đủ, Lịch sử xấu",
+                LoanProcessor.nextAction(new Rejected(java.util.List.of("Thu nhập không đủ", "Lịch sử xấu"))));
+        });
+        check("under review yeu cau bo sung", () -> {
+            eq("YÊU CẦU BỔ SUNG: CMND",
+                LoanProcessor.nextAction(new UnderReview("CMND")));
+        });
+        check("counter offer trinh bay de xuat", () -> {
+            eq("TRÌNH BẢY ĐỀ XUẤT: số tiền 400000000, lãi 6.5%",
+                LoanProcessor.nextAction(new CounterOffer(400_000_000, 6.5)));
+        });
+        check("null nem NullPointerException", () -> {
+            try { LoanProcessor.nextAction(null); throw new AssertionError("mong doi NPE"); }
+            catch (NullPointerException expected) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.List;
+
+sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}
+
+record Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}
+
+record Rejected(List<String> reasons) implements LoanDecision {}
+
+record UnderReview(String missingDocument) implements LoanDecision {}
+
+record CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}
+
+class LoanProcessor {
+    static String nextAction(LoanDecision d) {
+        if (d == null) throw new NullPointerException("LoanDecision không được null");
+        if (d instanceof Approved a && a.amountCents() >= 1_000_000_000) {
+            return "CẦN DUYỆT QUẢN LÝ: số tiền " + a.amountCents();
+        }
+        if (d instanceof Approved a) {
+            return "GỬI HỢP ĐỒNG: số tiền " + a.amountCents() + ", lãi " + a.annualRatePercent() + "%, thời gian " + a.termMonths() + " tháng";
+        }
+        if (d instanceof Rejected r) {
+            return "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", r.reasons());
+        }
+        if (d instanceof UnderReview u) {
+            return "YÊU CẦU BỔ SUNG: " + u.missingDocument();
+        }
+        if (d instanceof CounterOffer c) {
+            return "TRÌNH BẢY ĐỀ XUẤT: số tiền " + c.offeredAmountCents() + ", lãi " + c.offeredRatePercent() + "%";
+        }
+        throw new AssertionError("Loại không được phép: " + d.getClass());
+    }
+}`,
+      hints: [
+        'Dùng instanceof pattern matching để vừa kiểm tra kiểu vừa destructure field; record là final nên thỏa mãn sealed.',
+        'Nhánh Approved có guard (số lớn) phải đặt trước nhánh Approved chung, nếu không bị dominated (lỗi biên dịch).',
+        'Kiểm tra d == null đầu tiên và ném NullPointerException vì selector null không match case kiểu nào.',
+      ],
+      explain: 'Instanceof pattern matching (Java 16, cho phép với --release 17) destructure mỗi biến thể mà không cần cast; guard when tách nhánh số lớn cần duyệt quản lý; thứ tự case cụ thể trước chung tránh dominated; case null được kiểm tra thủ công vì Java 21 switch selector null ném NullPointerException nếu không có nhánh null. Thân đề này dạy switch pattern matching Java 21 trong phần lý thuyết, còn bài tập viết bằng instanceof để biên dịch được trên JDK 17.',
+    },
+    {
+      title: 'Phân loại và tổng hợp danh sách đơn vay theo biến thể',
+      prompt: 'Viết static LoanSummary classify(List<LoanDecision> decisions) trả về record LoanSummary(long approvedCount, long rejectedCount, long underReviewCount, long counterOfferCount, long approvedTotalCents):\n- Đếm số lượng mỗi biến thể.\n- approvedTotalCents là tổng amountCents của mọi Approved.\n- Danh sách rỗng trả tất cả 0.\n- Null trong danh sách bỏ qua (không ném).\nDùng instanceof pattern matching, Java 17.',
+      starter: `import java.util.List;
+
+sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}
+
+record Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}
+
+record Rejected(List<String> reasons) implements LoanDecision {}
+
+record UnderReview(String missingDocument) implements LoanDecision {}
+
+record CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}
+
+record LoanSummary(long approvedCount, long rejectedCount, long underReviewCount, long counterOfferCount, long approvedTotalCents) {}
+
+class LoanClassifier {
+    static LoanSummary classify(List<LoanDecision> decisions) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("danh sach rong tat ca 0", () -> {
+            eq(new LoanSummary(0, 0, 0, 0, 0), LoanClassifier.classify(java.util.List.of()));
+        });
+        check("dem dung so luong va tong approved", () -> {
+            java.util.List<LoanDecision> ds = java.util.List.of(
+                new Approved(100, 8.0, 12), new Approved(200, 7.0, 24),
+                new Rejected(java.util.List.of("a")), new UnderReview("CMND"),
+                new CounterOffer(300, 6.5));
+            LoanSummary s = LoanClassifier.classify(ds);
+            eq(2L, s.approvedCount());
+            eq(1L, s.rejectedCount());
+            eq(1L, s.underReviewCount());
+            eq(1L, s.counterOfferCount());
+            eq(300L, s.approvedTotalCents());
+        });
+        check("null trong danh sach bo qua", () -> {
+            java.util.List<LoanDecision> ds = new java.util.ArrayList<>();
+            ds.add(new Approved(100, 8.0, 12));
+            ds.add(null);
+            ds.add(new Rejected(java.util.List.of("a")));
+            LoanSummary s = LoanClassifier.classify(ds);
+            eq(1L, s.approvedCount());
+            eq(1L, s.rejectedCount());
+            eq(0L, s.underReviewCount());
+            eq(100L, s.approvedTotalCents());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.List;
+
+sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}
+
+record Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}
+
+record Rejected(List<String> reasons) implements LoanDecision {}
+
+record UnderReview(String missingDocument) implements LoanDecision {}
+
+record CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}
+
+record LoanSummary(long approvedCount, long rejectedCount, long underReviewCount, long counterOfferCount, long approvedTotalCents) {}
+
+class LoanClassifier {
+    static LoanSummary classify(List<LoanDecision> decisions) {
+        long approved = 0, rejected = 0, underReview = 0, counterOffer = 0, approvedTotal = 0;
+        for (LoanDecision d : decisions) {
+            if (d == null) continue;
+            if (d instanceof Approved a) { approved++; approvedTotal += a.amountCents(); }
+            else if (d instanceof Rejected) { rejected++; }
+            else if (d instanceof UnderReview) { underReview++; }
+            else if (d instanceof CounterOffer) { counterOffer++; }
+        }
+        return new LoanSummary(approved, rejected, underReview, counterOffer, approvedTotal);
+    }
+}`,
+      hints: [
+        'Dùng instanceof pattern matching để destructure Approved và lấy amountCents; các biến thể không có field cần lấy chỉ đếm.',
+        'Bỏ qua phần tử null bằng continue để không ném ngoại lệ.',
+        'Tính tổng approvedTotalCents ngay trong vòng lặp khi gặp Approved.',
+      ],
+      explain: 'Vòng lặp for-each với instanceof pattern matching (Java 16+) chạy trên JDK 17, đếm mỗi biến thể và tích lũy tổng amountCents của Approved. Null được bỏ qua để danh sách có phần tử trống không làm crash. Kết quả đóng gói vào record LoanSummary bất biến.',
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao kết quả nghiệp vụ (duyệt/từ chối đơn vay) không nên dùng ném exception?',
+      options: [
+        'Vì exception chạy nhanh hơn switch',
+        'Vì đây là kết quả dự kiến, xảy ra thường xuyên; exception phải lăn qua nhiều tầng và dễ quên catch làm crash',
+        'Vì exception không thể mang dữ liệu lý do từ chối',
+        'Vì compiler không kiểm tra exception',
+      ],
+      answer: 1,
+      explain: 'Kết quả duyệt/từ chối là dự kiến, xảy ra thường xuyên. Ném exception buộc call stack lăn qua nhiều tầng để bắt, người gọi dễ quên catch gây crash, và làm code khó đọc. Sealed interface trả kết quả rõ ràng, người gọi xử lý mọi biến thể một cách tường minh.',
+    },
+    {
+      q: 'Với sealed interface + switch exhaustive, thêm biến thể mới vào permits thì điều gì xảy ra?',
+      options: [
+        'Chương trình vẫn chạy, biến thể mới rơi vào nhánh default',
+        'Mọi switch thiếu case biến thể mới đều lỗi biên dịch, buộc cập nhật trước khi deploy',
+        'Chỉ switch đầu tiên bị lỗi, các switch khác không ảnh hưởng',
+        'Compiler tự thêm case cho biến thể mới',
+      ],
+      answer: 1,
+      explain: 'Exhaustiveness nghĩa là compiler biết mọi subtype của sealed type. Thêm biến thể mới vào permits, mọi switch không có case cho nó (và không có default) sẽ lỗi biên dịch, nên lỗi được phát hiện sớm thay vì lẹn vào production.',
+    },
+    {
+      q: 'Guard when trong switch pattern matching dùng để làm gì?',
+      options: [
+        'Bắt exception khi case không khớp',
+        'Thêm điều kiện boolean vào case, chỉ match khi điều kiện đúng',
+        'Thay thế case default',
+        'Ép kiểu tự động cho record',
+      ],
+      answer: 1,
+      explain: 'Guard {{when}} gắn một biểu thức boolean vào case; case chỉ match khi kiểu khớp và guard đúng. Ví dụ case Approved a when amountCents >= 1 tỷ chỉ xử lý đơn lớn cần duyệt quản lý.',
+    },
+    {
+      q: 'Khi nào NÊN tránh dùng sealed interface?',
+      options: [
+        'Khi tập biến thể cố định do team kiểm soát',
+        'Khi tập loại mở, plugin/bên thứ ba có thể thêm kiểu mới',
+        'Khi nhiều tầng cần xử lý khác nhau',
+        'Khi muốn compiler kiểm tra exhaustive',
+      ],
+      answer: 1,
+      explain: 'Sealed chặn việc thêm subtype từ bên ngoài, nên không phù hợp khi domain mở cho plugin hoặc đối tác thứ ba thêm kiểu mới. Trong trường hợp đó hãy dùng interface thường (cân nhắc non-sealed nếu cần kiểm soát).',
+    },
+  ],
+  related: ['modern-004', 'modern-025', 'core-030'],
+  tags: ['sealed', 'record', 'pattern matching', 'switch', 'exhaustive', 'Java 21', 'domain model'],
+},
+{
+  id: 'lesson-modern-027',
+  track: 'modern',
+  order: 27,
+  title: 'Báo cáo doanh thu theo thương gia: groupingBy, partitioningBy, teeing một lượt, và khi stream thua vòng for',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Viết báo cáo theo thương gia bằng groupingBy với downstream teeing (đếm và tổng trong một lượt, không vật chất hoá danh sách trung gian)',
+    'Phân loại giao dịch đã chốt/chưa chốt bằng partitioningBy và lồng vào groupingBy theo thương gia',
+    'Phân tích khi stream chậm hơn vòng for: vật chất hoá trung gian, chi phí pipeline dữ liệu nhỏ, boxing đối tượng Long',
+    'Ưu tiên LongStream hoặc mảng long cho tổng tiền primitive trên đường nóng'
+  ],
+  body: `**Tóm tắt:** Hệ thống thanh toán thẻ sinh hàng triệu giao dịch/ngày, cần báo cáo mỗi thương gia: số giao dịch, tổng tiền, tách đã chốt/chưa chốt. groupingBy(merchantId, teeing(counting, summingLong(amountCents))) gom theo thương gia và tính hai chỉ số trong một lượt duyệt, không tạo danh sách trung gian cho mỗi nhóm. partitioningBy(Tx::settled) chia toàn bộ thành hai bên (cả hai key luôn có mặt). Lồng partitioningBy làm downstream của groupingBy cho ra thương gia → mỗi thương gia có bản đồ Boolean→MerchantStats (true: đã chốt, false: chưa chốt). Nhưng stream không phải lúc nào cũng nhanh: groupingBy(toList) rồi chạy lại stream trên mỗi danh sách nhóm vật chất hoá toàn bộ dữ liệu; dữ liệu nhỏ gọi liên tục trên đường nóng tốn chi phí dựng pipeline và đối tượng Long boxing; mảng long + vòng for thường nhanh hơn trên batch nhỏ. Bài này viết báo cáo thật, rồi so sánh chi phí với vòng for.
+
+### Gom theo thương gia và tính hai chỉ số một lượt
+Mỗi giao dịch:
+
+~~~java
+record Tx(String merchantId, long amountCents, boolean settled) {}
+record MerchantStats(long count, long totalCents) {}
+~~~
+
+Báo cáo theo thương gia:
+
+~~~java
+Map<String, MerchantStats> byMerchant(List<Tx> txs) {
+    return txs.stream().collect(Collectors.groupingBy(
+        Tx::merchantId,
+        Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+            (count, sum) -> new MerchantStats(count, sum))));
+}
+~~~
+
+- {{groupingBy(merchantId, downstream)}}: classifier gom giao dịch theo thương gia, downstream là teeing — mỗi phần tử chỉ đi vào classifier một lần rồi rẽ vào cả counting và summingLong. Không tạo danh sách trung gian cho mỗi nhóm (khác groupingBy(classifier) mặc định downstream toList).
+- {{teeing(counting, summingLong, merge)}}: hai collector lá chạy trên cùng một phần tử, merge kết quả thành MerchantStats. Một lượt duyệt, bộ nhớ O(số thương gia) thay vì O(số giao dịch).
+
+### Phân loại đã chốt/chưa chốt bằng partitioningBy
+partitioningBy luôn trả đủ hai key true và false:
+
+~~~java
+Map<Boolean, Long> settledVsPending = txs.stream().collect(Collectors.partitioningBy(
+    Tx::settled, Collectors.counting()));
+~~~
+
+Lồng vào groupingBy theo thương gia, mỗi thương gia có cả hai trạng thái:
+
+~~~java
+Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs) {
+    return txs.stream().collect(Collectors.groupingBy(
+        Tx::merchantId,
+        Collectors.partitioningBy(Tx::settled,
+            Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+                (count, sum) -> new MerchantStats(count, sum)))));
+}
+~~~
+
+Kết quả: {{map.get("M001").get(true)}} = thống kê giao dịch đã chốt của thương gia M001, {{.get(false)}} = chưa chốt. Mỗi phần tử duyệt một lần, classifier merchantId chạy một lần.
+
+### Khi nào stream chậm hơn vòng for
+1. Vật chất hoá trung gian: {{groupingBy(classifier)}} (mặc định downstream toList) tạo một List cho mỗi nhóm, rồi nếu bạn chạy lại stream trên mỗi danh sách nhóm để tính tổng, bạn đã duyệt dữ liệu hai lần và vật chất hoá O(n) đối tượng. Cách đúng: truyền teeing làm downstream trực tiếp, không tạo danh sách trung gian.
+2. Dữ liệu nhỏ, gọi liên tục trên đường nóng: Mỗi lần gọi stream() dựng đối tượng Stream, Spliterator, lambda, pipeline. Với vài trăm giao dịch gọi hàng ngàn lần/giây, chi phí cố định này lớn hơn phần tính toán; vòng for trên mảng hoặc ArrayList tránh được việc này.
+3. Boxing đối tượng Long: Tx.amountCents là primitive long, nhưng Collectors.summingLong nhận ToLongFunction, không boxing value. Nhưng nếu stream là {{Stream<Long>}} (danh sách Long đã boxing) thì mỗi phần tử là đối tượng Long, và HashMap<Long, ...> box key merchantId (merchantId là String, không boxing). Điểm boxing lớn nhất là khi dữ liệu gốc là List<Long> thay vì long[]. Với {{long[]}} + vòng for, không có đối tượng Long nào.
+
+Vòng for một lượt với HashMap:
+
+~~~java
+Map<String, long[]> tmp = new HashMap<>();
+for (Tx t : txs) {
+    long[] acc = tmp.computeIfAbsent(t.merchantId(), k -> new long[2]);
+    acc[0] += 1;
+    acc[1] += t.amountCents();
+}
+~~~
+
+Trên batch nhỏ (ví dụ 500 giao dịch) gọi lặp đi lặp lại, vòng for thường nhanh 2–5 lần so với stream vì không dựng pipeline và không cấp phát đối tượng trung gian. Trên dữ liệu lớn (triệu giao dịch) gọi một lần, stream với teeing dễ đọc và hiệu năng chấp nhận được, sự khác biệt ít rõ rệt.
+
+### Ưu tiên primitive trên đường nóng
+Nếu chỉ cần tổng tiền và giao dịch nằm trong {{long[] amounts}}, dùng {{LongStream.of(amounts).sum()}} hoặc vòng for cộng primitive {{long total = 0; for (long x : amounts) total += x;}} — không boxing, vector hóa tốt hơn. Stream của đối tượng {{Long}} thì mỗi phần tử đã là đối tượng, phử rác nhiều hơn.
+
+### Ví dụ đời thực: báo cáo doanh thu thương gia hàng ngày
+Hệ thống thẻ xử lý khoảng 2 triệu giao dịch/ngày, 50 nghìn thương gia. Bản đầu nhóm bằng groupingBy(toList) rồi chạy stream lại tính tổng mỗi nhóm: 2 triệu giao dịch được vật chất hoá vào 50 nghìn danh sách trung gian, GC chạy liên tục, task báo cáo tới 15 phút. Bản sau dùng groupingBy(merchantId, teeing(counting, summingLong)) một lượt: bộ nhớ trung gian chính xác 50 nghìn MerchantStats, thời gian tỉ lệ n (số giao dịch) thay vì n nhân log nhóm, task xong dưới 3 phút. Lỗi phát hiện khi sửa: một dev viết groupingBy(classifier) rồi foreach mỗi nhóm tính tổng — kết quả đúng trên dữ liệu thử (nhỏ), nhưng trên production memory vượt ngưỡng và OOM. Số liệu trên là để diễn giải chi phí, con số đo thật phải lấy bằng JMH.
+
+### Pitfall
+- {{groupingBy(classifier)}} mặc định tạo List mỗi nhóm; truyền teeing làm downstream để không vật chất hoá.
+- partitioningBy mà lấy chỉ một key (ví dụ get(true)) mà không kiểm tra get(false) có thể bỏ qua bên kia.
+- Dùng stream trên danh sách nhỏ gọi liên tục đường nóng: chi phí dựng pipeline thua vòng for.
+- Quên tie-break không liên quan ở đây (không sắp xếp), nhưng nếu sắp xếp key trong báo cáo thì dùng TreeMap làm map factory của groupingBy.
+- Boxing {{List<Long>}} / stream wrapper đối tượng trên đường nóng: ưu tiên {{long[]}} hoặc {{LongStream}}.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: groupingBy với downstream teeing hoạt động ra sao và lợi ích so với toList; partitioningBy trả đủ hai key hay không và so sánh với groupingBy boolean; lồng groupingBy + partitioningBy + teeing trong một lượt viết ra sao; khi nào stream chậm hơn vòng for (ba lý do trên); Boxing chi phí thế nào và ưu tiên primitive nào; khi nào chọn TreeMap làm map factory; groupingBy(toList) rồi chạy lại stream sai ở điểm nào. Bài tập 1 viết byMerchant dùng groupingBy + teeing; bài tập 2 viết byMerchantAndStatus dùng groupingBy + partitioningBy + teeing.`,
+  exercises: [
+    {
+      title: 'Báo cáo theo thương gia bằng groupingBy và teeing',
+      prompt: 'Cho {{record Tx(String merchantId, long amountCents, boolean settled)}} và {{record MerchantStats(long count, long totalCents)}} đã khai báo sẵn. Viết static Map<String, MerchantStats> byMerchant(List<Tx> txs) gom theo merchantId bằng {{groupingBy}}, tính số lượng và tổng tiền trong một lượt bằng {{teeing(counting, summingLong(Tx::amountCents), (count, sum) -> new MerchantStats(count, sum))}}.\n- Danh sách rỗng trả map rỗng.\n- Không tạo danh sách trung gian cho mỗi nhóm.',
+      starter: `import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String merchantId, long amountCents, boolean settled) {}
+record MerchantStats(long count, long totalCents) {}
+
+class MerchantReport {
+    static Map<String, MerchantStats> byMerchant(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("nhom theo thuong gia dem va tong tien", () -> {
+            List<Tx> txs = List.of(
+                new Tx("M1", 100_000, true),
+                new Tx("M1", 300_000, false),
+                new Tx("M2", 500_000, true));
+            Map<String, MerchantStats> r = MerchantReport.byMerchant(txs);
+            eq(new MerchantStats(2, 400_000), r.get("M1"));
+            eq(new MerchantStats(1, 500_000), r.get("M2"));
+            eq(2, r.size());
+        });
+        check("danh sach rong tra map rong", () -> {
+            eq(Map.of(), MerchantReport.byMerchant(List.of()));
+        });
+        check("thuong gia mot giao dich", () -> {
+            List<Tx> txs = List.of(new Tx("M1", 77_000, false));
+            Map<String, MerchantStats> r = MerchantReport.byMerchant(txs);
+            eq(new MerchantStats(1, 77_000), r.get("M1"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String merchantId, long amountCents, boolean settled) {}
+record MerchantStats(long count, long totalCents) {}
+
+class MerchantReport {
+    static Map<String, MerchantStats> byMerchant(List<Tx> txs) {
+        return txs.stream().collect(Collectors.groupingBy(
+            Tx::merchantId,
+            Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+                (count, sum) -> new MerchantStats(count, sum))));
+    }
+    static Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs) {
+        return txs.stream().collect(Collectors.groupingBy(
+            Tx::merchantId,
+            Collectors.partitioningBy(Tx::settled,
+                Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+                    (count, sum) -> new MerchantStats(count, sum)))));
+    }
+}`,
+      hints: [
+        'groupingBy(merchantId, teeing(...)): teeing làm downstream, mỗi phần tử được đếm và cộng tổng cùng lúc, không tạo List trung gian.',
+        'summingLong(Tx::amountCents) nhận ToLongFunction, không boxing giá trị tiền.',
+        'Danh sách rỗng: groupingBy trả map rỗng, kích thước 0.',
+      ],
+      explain: 'groupingBy(merchantId, teeing(counting, summingLong)) gom theo thương gia và tính hai chỉ số trong một lượt duyệt. Tearing không tạo List trung gian cho mỗi nhóm (khác groupingBy(classifier) mặc định downstream toList), nên bộ nhớ O(số thương gia) thay vì O(số giao dịch). Starter ném UnsupportedOperationException nên không pass test; reference hoàn thiện collector.',
+    },
+    {
+      title: 'Báo cáo theo thương gia và trạng thái đã chốt',
+      prompt: 'Dùng {{MerchantReport}} đã có sẵn từ bài trước (không viết lại). Viết static Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs):\n- Gom theo merchantId bằng {{groupingBy}}.\n- Downstream là {{partitioningBy(Tx::settled, teeing(counting, summingLong(Tx::amountCents), (count, sum) -> new MerchantStats(count, sum)))}}.\n- Mỗi thương gia có cả hai key true/false (counting trả 0 cho bên rỗng).\n- Danh sách rỗng trả map rỗng.',
+      starter: `import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String merchantId, long amountCents, boolean settled) {}
+record MerchantStats(long count, long totalCents) {}
+
+class MerchantReport {
+    static Map<String, MerchantStats> byMerchant(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("nhom theo thuong gia va trang thai da chot", () -> {
+            List<Tx> txs = List.of(
+                new Tx("M1", 100_000, true),
+                new Tx("M1", 300_000, false),
+                new Tx("M2", 500_000, true));
+            Map<String, Map<Boolean, MerchantStats>> r = MerchantReport.byMerchantAndStatus(txs);
+            eq(new MerchantStats(1, 100_000), r.get("M1").get(true));
+            eq(new MerchantStats(1, 300_000), r.get("M1").get(false));
+            eq(new MerchantStats(1, 500_000), r.get("M2").get(true));
+            eq(new MerchantStats(0, 0), r.get("M2").get(false));
+            eq(2, r.size());
+        });
+        check("danh sach rong tra map rong", () -> {
+            eq(Map.of(), MerchantReport.byMerchantAndStatus(List.of()));
+        });
+        check("thuong gia chi co giao dich chot van du hai key", () -> {
+            List<Tx> txs = List.of(new Tx("M1", 100_000, true));
+            Map<String, Map<Boolean, MerchantStats>> r = MerchantReport.byMerchantAndStatus(txs);
+            eq(new MerchantStats(1, 100_000), r.get("M1").get(true));
+            eq(new MerchantStats(0, 0), r.get("M1").get(false));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String merchantId, long amountCents, boolean settled) {}
+record MerchantStats(long count, long totalCents) {}
+
+class MerchantReport {
+    static Map<String, MerchantStats> byMerchant(List<Tx> txs) {
+        return txs.stream().collect(Collectors.groupingBy(
+            Tx::merchantId,
+            Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+                (count, sum) -> new MerchantStats(count, sum))));
+    }
+    static Map<String, Map<Boolean, MerchantStats>> byMerchantAndStatus(List<Tx> txs) {
+        return txs.stream().collect(Collectors.groupingBy(
+            Tx::merchantId,
+            Collectors.partitioningBy(Tx::settled,
+                Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+                    (count, sum) -> new MerchantStats(count, sum)))));
+    }
+}`,
+      hints: [
+        'partitioningBy luôn trả đủ hai key true và false, bên rỗng có counting bằng 0.',
+        'groupingBy(merchantId, partitioningBy(...)): mỗi phần tử được classifier merchantId một lần, rồi rẽ vào partitioningBy.',
+        'teeing trong partitioningBy tính count và sum cho mỗi bên (true/false) cùng lúc.',
+      ],
+      explain: 'Lồng groupingBy(merchantId) với partitioningBy(settled) và teeing(counting, summingLong) trong một lượt duyệt. Mỗi thương gia có hai nhánh true/false, bên rỗng có count 0 và sum 0 nhờ partitioningBy luôn đủ hai key. Starter ném UnsupportedOperationException nên không pass test.',
+    },
+  ],
+  check: [
+    {
+      q: 'groupingBy(classifier) mặc định sử dụng downstream gì, và tại sao sau đó chạy lại stream trên mỗi danh sách nhóm là sai?',
+      options: [
+        'toList, tạo danh sách trung gian mỗi nhóm và vật chất hoá O(n) dữ liệu',
+        'counting, chỉ đếm không tính tổng',
+        'summingLong, chỉ tính tổng không đếm',
+        'partitioningBy, chỉ trả hai key boolean',
+      ],
+      answer: 0,
+      explain: 'groupingBy(classifier) mặc định downstream là toList, tạo một List cho mỗi nhóm. Nếu chạy lại stream trên mỗi danh sách để tính tổng, dữ liệu được vật chất hoá O(n) và duyệt hai lần. Cách đúng là truyền teeing làm downstream để không tạo List trung gian.',
+    },
+    {
+      q: 'partitioningBy(Tx::settled, Collectors.counting()) trên danh sách rỗng trả kết quả gì?',
+      options: [
+        'Map chỉ có key false, key true vắng mặt',
+        'Ném NoSuchElementException khi lấy key true',
+        'Map đủ hai key, true bằng 0 và false bằng 0',
+        'Trả về null cho toàn bộ map',
+      ],
+      answer: 2,
+      explain: 'partitioningBy luôn trả đủ hai key true và false, khác groupingBy chỉ tạo key cho nhóm có phần tử. Nhờ vậy bên rỗng có counting bằng 0 và code sau không cần kiểm tra null.',
+    },
+    {
+      q: 'Trường hợp nào vòng for thắng hơn stream trên cùng dữ liệu?',
+      options: [
+        'Dữ liệu lớn (triệu giao dịch) gọi một lần',
+        'Dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí dựng pipeline thua stream',
+        'Dữ liệu nằm trong RAM',
+        'Chạy song song trên nhiều luồng',
+      ],
+      answer: 1,
+      explain: 'Với dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí cố định dựng Stream/Spliterator/lambda/pipeline của stream lớn hơn phần tính toán, nên vòng for trên mảng/ArrayList thường nhanh hơn. Trên dữ liệu lớn gọi một lần, stream dễ đọc và hiệu năng chấp nhận được.',
+    },
+  ],
+  related: ['modern-008', 'collections-056', 'core-063'],
+  tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'hiệu suất', 'vòng for', 'Java 17'],
 }
 );
 ;
