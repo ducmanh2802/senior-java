@@ -1159,7 +1159,7 @@ Hệ thống quản lý đơn hàng, 2000 nhân viên. JWT access token hết h�
 
 ### Trả lời mẫu khi phỏng vấn
 
-axios là thư viện gọi HTTP từ trình duyệt, trả về Promise (giống CompletableFuture Java), dùng gọi REST API trong SPA Vue. Tạo axios instance với baseURL và timeout, dùng chung mọi yêu cầu. Interceptor là hàm can thiệp trước khi gửi (request) và sau khi phản hồi (response), giống Servlet Filter trong Spring. Tôi dùng request interceptor gắn header Authorization: Bearer JWT vào mọi yêu cầu, tập trung một nơi. JWT (JSON Web Token) là mã thông báo đăng nhập do server ký, client đọc được nhưng không thể giả mạo. Khi server trả 401 Unauthorized (JWT hết hạn), response interceptor gọi POST /auth/refresh lấy JWT mới, lưu và gửi lại yêu cầu cũ; nếu refresh hết hạn, xóa token và chuyển về đăng nhập. Đánh dấu yêu cầu đã thử lại (_retry = true) tránh vòng lặp vô hạn. Về lưu trữ, ưu tiên biến JS hoặc cookie HttpOnly (XSS không đọc được), không lưu JWT trong localStorage. Phòng XSS: không dùng innerHTML với dữ liệu người dùng, dùng v-text của Vue. Cookie HttpOnly cần SameSite và CSRF token. Trong phỏng vấn: axios gắn JWT qua interceptor, 401 gọi /auth/refresh lấy token mới và gửi lại yêu cầu, luôn _retry, ưu tiên cookie HttpOnly, không lưu localStorage.
+axios là thư viện gọi HTTP từ trình duyệt, trả về Promise (giống CompletableFuture Java), dùng gọi REST API trong SPA Vue. Tạo axios instance với baseURL và timeout, dùng chung mọi yêu cầu. Interceptor là hàm can thiệp trước khi gửi (request) và sau khi phản hồi (response), giống Servlet Filter trong Spring. Tôi dùng request interceptor gắn header Authorization: Bearer JWT vào mọi yêu cầu, tập trung một nơi. JWT (JSON Web Token) là mã thông báo đăng nhập do server ký, client đọc được nhưng không thể giả mạo. Khi server trả 401 Unauthorized (JWT hết hạn), response interceptor gọi POST /auth/refresh lấy JWT mới, lưu và gửi lại yêu cầu cũ; nếu refresh hết hạn, xóa token và chuyển về đăng nhập. Đánh dấu yêu cầu đã thử lại (_retry = true) tránh vòng lặp vô hạn. Về lưu trữ, ưu tiên cookie HttpOnly (XSS không đọc được) hoặc biến JS trong bộ nhớ (mất khi F5, nhưng XSS chạy trong trang vẫn có thể đọc biến JS), không lưu JWT trong localStorage. Phòng XSS: không dùng innerHTML với dữ liệu người dùng, dùng v-text của Vue. Cookie HttpOnly cần SameSite và CSRF token. Trong phỏng vấn: axios gắn JWT qua interceptor, 401 gọi /auth/refresh lấy token mới và gửi lại yêu cầu, luôn _retry, ưu tiên cookie HttpOnly, không lưu localStorage.
 
 > Senior tip: JWT hết hạn ngắn (15 phút) giúp giảm nguy cơ nếu token bị mất, nhưng phải có refresh token để không phải nhập mật khẩu liên tục. CORS không thay thế Spring Security: CORS chỉ chuyên ở trình duyệt, an toàn thực sự ở server (kiểm tra JWT, phân quyền).`,
   tags: ['axios', 'jwt', 'refresh-token', 'xss', 'security'],
@@ -1258,9 +1258,9 @@ export default {
     function kiểmTra() {
       var loi = {};
       if (!form.hoTen || form.hoTen.trim().length < 2) loi.hoTen = 'Họ tên phải ít nhất 2 kí tự';
-      var emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      var emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
       if (!emailRegex.test(form.email)) loi.email = 'Email không hợp lệ';
-      if (!/^\d{10,11}$/.test(form.soDienThoai)) loi.soDienThoai = 'Số điện thoại phải 10-11 chữ số';
+      if (!/^\\d{10,11}$/.test(form.soDienThoai)) loi.soDienThoai = 'Số điện thoại phải 10-11 chữ số';
       form.loi = loi;
       return Object.keys(loi).length === 0;
     }
@@ -1294,7 +1294,7 @@ public class KhachHangDto {
   @Email(message = "Email không hợp lệ")
   private String email;
 
-  @Pattern(regexp = "\\d{10,11}", message = "Số điện thoại phải 10-11 chữ số")
+  @Pattern(regexp = "\\\\d{10,11}", message = "Số điện thoại phải 10-11 chữ số")
   private String soDienThoai;
 }
 
@@ -1836,7 +1836,7 @@ export const useWizardStore = defineStore('wizard', () => {
     },
     3: {
       cardNumber: [(v) => /^\\d{16}$/.test(v.replace(/\\s/g, '')) || 'Số thẻ 16 số'],
-      expiry: [(v) => /^(0[1-9]|1[0-2])\/\d{2}$/.test(v) || 'MM/YY'],
+      expiry: [(v) => /^(0[1-9]|1[0-2])\\/\\d{2}$/.test(v) || 'MM/YY'],
       cvv: [(v) => /^\\d{3}$/.test(v) || 'CVV 3 số']
     }
   }
@@ -3242,7 +3242,7 @@ public class DangKyDto {
   @Size(min = 2, max = 100)
   private String hoTen;
 
-  @Pattern(regexp = "\\d{9,12}", message = "CMND phải 9-12 chữ số")
+  @Pattern(regexp = "\\\\d{9,12}", message = "CMND phải 9-12 chữ số")
   private String cmnd;
 }
 
@@ -4281,7 +4281,7 @@ public Page<OrderDto> list(
 Bảng báo cáo 10.000 giao dịch ngân hàng. QA test accessibility (axe + NVDA) phát hiện: screen reader chỉ đọc 20 dòng viewport, không biết còn 9.980 dòng nữa; ArrowDown không hoạt động. Sau thêm role="grid", aria-rowcount, aria-rowindex, keyboard handler, và aria-live cho loading: NVDA đọc "Hàng 1 của 10.000", ArrowDown cuộn mượt, Home/End nhảy ngay. Thời gian test accessibility giảm từ 2 giờ xuống 15 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi làm virtual scroll accessible bằng cách gán role="grid" cho container, aria-rowcount tổng số dòng, mỗi dòng role="row" có aria-rowindex là chỉ số thực 1-based. Quản lý focus: chỉ dòng đang focus có tabIndex=0, các dòng khác tabIndex=-1. ArrowDown/ArrowUp di chuyển focus, nếu ra khỏi viewport thì scrollIntoView. Home/End nhảy đầu/cuối. aria-live="polite" thông báo loading. Server Spring Boot trả Page<OrderDto> cho pagination, client map vào viewport. Lỗi hay gặp: aria-rowindex sai (dùng viewport index), quên cập nhật tabIndex khi cuộn, thiếu aria-live cho loading. Với 10.000 dòng giao dịch, NVDA đọc đúng vị trí, bàn phím cuộn mượt, test axe đạt 0 vi phạm.
+Tôi làm virtual scroll accessible bằng cách gán role="grid" cho container, aria-rowcount tổng số dòng, mỗi dòng role="row" có aria-rowindex là chỉ số thực 1-based. Quản lý focus: chỉ dòng đang focus có tabIndex=0, các dòng khác tabIndex=-1. ArrowDown/ArrowUp di chuyển focus, nếu ra khỏi viewport thì scrollIntoView. Home/End nhảy đầu/cuối. aria-live="polite" thông báo loading. Server Spring Boot trả Page<OrderDto> cho pagination, client map vào viewport. Lỗi hay gặp: aria-rowindex sai (dùng viewport index), quên cập nhật tabIndex khi cuộn, thiếu aria-live cho loading. Với 10.000 dòng giao dịch, NVDA đọc đúng vị trí, bàn phím cuộn mượt, test axe đạt 0 vi phạm. Ngoài ra tôi kiểm tra hành vi bàn phím và luồng đọc với screen reader thật (NVDA trên Windows, VoiceOver trên macOS), vì axe-core chỉ phát hiện thiếu ARIA mà không bắt được cách bàn phím điều hướng hay thông báo khi dữ liệu thay đổi. Khi nạp thêm dữ liệu, tôi cập nhật aria-live để người dùng biết bảng đã mở rộng và giữ nguyên vị trí focus thay vì reset về đầu bảng.
 
 > Senior tip: Virtual scroll không chỉ là hiệu năng; nếu thiếu ARIA, ứng dụng vi phạm quy định accessibility (WCAG 2.1 AA). Luôn test bằng NVDA/JAWS và axe-core trong CI, không chỉ test bằng mắt.
 `,
@@ -4373,7 +4373,7 @@ public class GlobalHandler {
 Form bảo hiểm 3 bước, 50 trường. Cross-step: tuổi (từ birthDate step1) tính phí step2, phí > 50tr bắt buộc chuyển khoản step3. Trước đây validate chỉ step hiện tại: user sửa birthDate, fee step2 không cập nhật, submit bị từ chối server. Sau computed cross-step + error summary + aria-invalid: user sửa birthDate, step2 fee tự cập nhật, nếu fee > 50tr step3 tự chọn chuyển khoản. Tỷ lệ submit fail giảm từ 12% xuống 1.5%, ticket hỗ trợ giảm 80%.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế form multi-step với state tập trung Pinia, mỗi step là component con bind v-model vào formData. Validate chia 3 tầng: step computed (bắt buộc, định dạng), cross-step computed (tuổi -> phí, phí -> phương thức thanh toán), server Bean Validation @Valid + @AssertTrue + business rule. Nút "Tiếp" chỉ bật khi step hiện tại valid. Submit cuối chạy validateAll(), nếu cross-step fail thì focus step đó. Server trả ProblemDetail RFC 9457 map field->message, client set aria-invalid, aria-describedby, hiển error summary. Accessibility: error summary có role="alert", focus step lỗi, screen reader đọc ngay. Lỗi hay gặp: cross-step không chạy khi sửa step trước, thiếu ARIA, server trả lỗi chung chung. Với form 50 trường 3 bước, cross-step computed + ARIA làm submit fail giảm từ 12% xuống 1.5%.
+Tôi thiết kế form multi-step với state tập trung Pinia, mỗi step là component con bind v-model vào formData. Validate chia 3 tầng: step computed (bắt buộc, định dạng), cross-step computed (tuổi -> phí, phí -> phương thức thanh toán), server Bean Validation @Valid + @AssertTrue + business rule. Nút "Tiếp" chỉ bật khi step hiện tại valid. Submit cuối chạy validateAll(), nếu cross-step fail thì focus step đó. Server trả ProblemDetail RFC 9457 map field->message, client set aria-invalid, aria-describedby, hiển error summary. Accessibility: error summary có role="alert", focus step lỗi, screen reader đọc ngay. Lỗi hay gặp: cross-step không chạy khi sửa step trước, thiếu ARIA, server trả lỗi chung chung. Với form 50 trường 3 bước, cross-step computed + ARIA làm submit fail giảm từ 12% xuống 1.5%. Tôi cũng nhấn mạnh server luôn là nguồn sự thật cuối: nếu client validate sai hoặc bị bypass, business rule trên server vẫn chặn, và lỗi nghiệp vụ được map về field để client hiển thị đúng ô.
 
 > Senior tip: Cross-step validation phải reactive (computed), không phải watch thủ công, để sửa step trước tự động cập nhật step sau. Server business rule trả ProblemDetail map field->message, không hard-code chuỗi ở client. Accessibility không phải thêm sau, phải thiết kế ngay từ đầu: aria-invalid, aria-describedby, error summary role="alert".
 `,
