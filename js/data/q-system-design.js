@@ -16430,10 +16430,502 @@ Một phòng khám điện tử nhập file 500.000 dòng lịch khám của 50 
     'Khách hàng sửa 200 dòng trong file đã nhập rồi upload lại: bạn chỉ xử lý 200 dòng đó hay toàn bộ file?',
     'Khi nhập dữ liệu liên quan (ví dụ lịch khám tham chiếu bác sĩ), mã bác sĩ chưa tồn tại trong hệ thống: bạn chặn ngay hay tách sang bảng lỗi để xử lý sau?'
   ],
-  tags: ['import excel', 'streaming', 'batch', 'memory', 'checkpoint', 'clinic'],
+  tags: ['import excel', 'streaming', 'batch', 'memory', 'checkpoint', 'clinic'  ],
   refs: [
     { type: 'doc', title: 'Apache POI: Event Model', url: 'https://poi.apache.org/' },
     { type: 'doc', title: 'fastexcel: StreamingReader', url: 'https://github.com/dhatim/fastexcel' },
   ]
+},
+{
+  id: 'architecture-100',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Hệ thống Java của bạn đang tăng tải. Bạn thiết kế SLI, SLO và error budget thế nào để team biết khi nào dừng phát tính năng mới và tập trung ổn định?',
+  a: `**Tóm tắt:** SLI là chỉ số đo được (sẵn sẵn, độ trễ, tỷ lệ lỗi), SLO là mục tiêu cho SLI (ví dụ 99,9% request thành công trong 30 ngày), error budget là phần còn lại giữa thực tế và mục tiêu. Khi error budget cạn kiệt, team dừng release tính năng mới và tập trung sửa độ tin cậy. Đây là cách ra quyết định dựa trên số liệu, không dựa trên cảm tính.
+
+### Xây dựng SLI, SLO, error budget từng bước
+
+**Bước 1: Chọn SLI quan trọng.** Đối với hệ thống Java/Spring Boot, chọn SLI phản ánh trải nghiệm người dùng, không chỉ chỉ số máy:
+- Sẵn sẵn: tỷ lệ request thành công (status 2xx) trong tổng số request
+- Độ trễ: tỷ lệ request trả về dưới ngưỡng (ví dụ p99 dưới 500ms)
+- Tỷ lệ lỗi: tỷ lệ request trả về 5xx hoặc timeout
+
+**Bước 2: Đặt SLO.** Mỗi SLI cần một SLO rõ ràng với cửa sổ thời gian (rolling 30 ngày là phổ biến). Ví dụ:
+- p99 độ trễ API dưới 500ms trong 30 ngày
+- 99,9% request thành công trong 30 ngày
+
+**Bước 3: Tính error budget.** Nếu SLO là 99,9%, error budget là 0,1%. Trong 30 ngày (43.200 phút), 0,1% khoảng 43,2 phút downtime hoặc lỗi được phép. Mỗi request thất bại tiêu hao một phần budget.
+
+**Bước 4: Thiết lập alert.** Cảnh báo theo burn rate (tốc độ tiêu hao budget), không theo CPU spike. Ví dụ alert nếu tiêu hao 50% budget trong 6 giờ, hoặc 100% trong 24 giờ.
+
+**Bước 5: Chính sách dừng release.** Khi error budget dưới ngưỡng (ví dụ dưới 20%), dừng deploy tính năng mới, tập trung sửa bug, tối ưu hiệu năng, tăng monitoring. Khi budget hồi phục, tiếp tục release.
+
+### Mã Java ngắn: tính error budget còn lại
+
+~~~java
+public class ErrorBudget {
+    private final long totalRequests;
+    private final long failedRequests;
+    private final double slo; // 0.999 cho 99,9%
+
+    public ErrorBudget(long total, long failed, double slo) {
+        this.totalRequests = total;
+        this.failedRequests = failed;
+        this.slo = slo;
+    }
+
+    public double budgetRemaining() {
+        if (totalRequests == 0) return 1.0;
+        double successRate = 1.0 - (double) failedRequests / totalRequests;
+        return Math.max(0, successRate - slo) / (1.0 - slo);
+    }
+
+    public boolean canRelease() {
+        return budgetRemaining() > 0.2; // còn ít nhất 20% budget
+    }
+}
+~~~
+
+Tính toán: nếu totalRequests = 1.000.000, failedRequests = 500, slo = 0.999. Success rate = 99,95%. Budget remaining = (99,95% - 99,9%) / 0,1% = 0,5 = 50% còn lại. Có thể release.
+
+### Bảng trade-off
+
+| SLO cao (99,99%) | SLO trung (99,9%) | SLO thấp (99%) |
+|---|---|---|
+| Ít downtime, độ tin cậy cao | Cân bằng độ tin cậy và tốc độ phát triển | Phát triển nhanh, chấp nhận lỗi |
+| Chi phí vận hành cao | Chi phí vừa phải | Chi phí thấp |
+| Error budget nhỏ, ít được thử nghiệm | Error budget vừa phải | Error budget lớn |
+
+### Pitfall production
+
+- Quá nhiều SLO: team không biết theo dõi cái nào. Chọn 3–5 SLO quan trọng nhất.
+- Alert theo CPU thay vì theo SLO: CPU cao không nhất thiết ảnh hưởng người dùng.
+- Không có hành động khi budget cạn kiệt: chỉ xem dashboard mà không dừng release là vô nghĩa.
+- SLO đặt quá cao: error budget cạn kiệt ngay, team không thể deploy gì cả.
+- Không chia sẻ SLO giữa team dev và ops: mỗi bên hiểu độ tin cậy khác nhau.
+
+### Ví dụ đời thực
+
+Hệ thống đặt vé máy bay Java/Spring Boot, 50.000 request/giây vào giờ cao điểm. Triệu chứng: khách báo không thể thanh toán, p99 độ trễ tăng từ 200ms lên 8 giây. Điều tra: chỉ đo QPS tổng thể, không theo dõi lỗi từng endpoint. Xử lý: đặt SLI sẵn sẵn 99,9% cho API thanh toán, SLO p99 dưới 500ms, error budget 0,1%. Thêm alert burn rate và circuit breaker. Kết quả: p99 về 250ms, thời gian phát hiện sự cố từ 45 phút xuống 5 phút, không còn lỗi thanh toán trong 3 tháng. Khi error budget cạn kiệt trong một tuần, team dừng release tính năng mới và chỉ sửa bug, độ tin cậy trở lại ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi bắt đầu bằng việc xác định SLI phản ánh trải nghiệm người dùng, chẳng hạn tỷ lệ request thành công và p99 độ trễ, chứ không chỉ theo CPU hay RAM. Sau đó đặt SLO với cửa sổ thời gian rolling 30 ngày, ví dụ 99,9% request thành công cho API quan trọng. Error budget là phần sai được, ví dụ 0,1% bằng khoảng 43 phút downtime mỗi tháng. Tôi thiết lập alert theo burn rate: nếu tiêu hao 50% budget trong sáu giờ hoặc hết budget trong 24 giờ thì cảnh báo. Quy tắc quan trọng nhất của tôi là khi error budget dưới ngưỡng (ví dụ dưới 20%), team dừng deploy tính năng mới và tập trung sửa độ tin cậy. Tôi từng áp dụng mô hình này cho hệ thống thanh toán: sau khi đặt SLO p99 dưới 500ms và alert burn rate, thời gian phát hiện sự cố giảm từ 45 phút xuống 5 phút, và khi budget cạn kiệt chúng tôi tạm dừng release để ổn định hệ thống.
+
+> Senior tip: SLO không phải chỉ là con số trên slide. Nếu không có alert tự động và quy tắc dừng release khi budget cạn kiệt, SLO chỉ là tham phân văn phòng. Chọn 3–5 SLO quan trọng nhất, alert theo burn rate, và luôn có hành động rõ ràng khi budget gần cạn.`,
+  follow: [
+    'Làm sao chọn giữa nhiều SLO mâu thuẫn, ví dụ sẵn sẵn cao versus chi phí thấp?',
+    'Error budget cạn kiệt nhưng sếp vẫn ép deploy tính năng mới: bạn xử lý ra sao?',
+    'SLO khác SLA thế nào, và tại sao cần cả hai?'
+  ],
+  tags: ['SLO', 'SLI', 'error-budget', 'observability', 'reliability', 'senior'],
+  refs: [
+    { type: 'doc', title: 'Google SRE Book: Service Level Objectives', url: 'https://sre.google/sre-book/service-level-objectives/' },
+    { type: 'doc', title: 'Google SRE Book: Error Budgets', url: 'https://sre.google/sre-book/error-budgets/' },
+    { type: 'article', title: 'SLOs, SLIs, and SLAs (Google Cloud)', url: 'https://cloud.google.com/blog/products/devops-sre/slos-slis-and-slas-whats-the-difference' }
+  ]
+},
+{
+  id: 'architecture-101',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Bạn tham gia dự án Java microservices 6 service, team 12 người. Bạn chọn monorepo hay polyrepo? Làm sao quản lý build, deploy, versioning và CI/CD trong lựa chọn đó?',
+  a: `**Tóm tắt:** Monorepo là tất cả code nằm trong một khoGit, polyrepo là mỗi service một khoGit. Với 6 service và 12 người, monorepo thường phù hợp hơn vì dễ refactor, chia sẻ library, commit nguyên tử và quản lý dependency nhất quán. Polyrepo phù hợp khi team độc lập, chu kỳ release khác nhau hoặc cần cô अलग quyền truy cập. Quyết định dựa trên kích thước team, chu kỳ release, mức độ chia sẻ code và quyền sở hữu.
+
+### So sánh monorepo và polyrepo
+
+**Monorepo:**
+- Ưu: refactor dễ (thay đổi API thì sửa cả caller cùng commit), chia sẻ library nội bộ, versioning nhất quán, atomic commit, dễ thấy sự phụ thuộc.
+- Nhược: build toàn repo chậm, coupling cao, một service lỗi có thể làm fail build toàn bộ, cần CI thông minh (chỉ build service thay đổi).
+
+**Polyrepo:**
+- Ưu: team độc lập, build và deploy từng service, quyền truy cập tách biệt, repo nhỏ hơn.
+- Nhược: refactor khó (thay đổi shared library thì phải cập nhật mọi repo), versioning phức tạp, khó thấy sự phụ thuộc cross-repo, atomic commit không thể.
+
+### Quyết định cho 6 service, 12 người
+
+Với team 12 người và 6 service, tôi chọn **monorepo** vì:
+- 12 người là đủ nhỏ để giao tiếp trực tiếp, không cần tách repo để cô giải quyền.
+- 6 service thường chia sẻ library (mô hình dữ liệu, client, exception), monorepo giúp chia sẻ dễ dàng.
+- Commit nguyên tử: thay đổi API trong service A và cập nhật client trong service B cùng một PR.
+- CI/CD: chỉ build và deploy service có thay đổi, dùng Gradle/Maven multi-module hoặc changeset.
+
+### Mã Java ngắn: so sánh phiên bản service
+
+~~~java
+public class ServiceVersion {
+    private final String name;
+    private final int major;
+    private final int minor;
+    private final int patch;
+
+    public ServiceVersion(String name, int major, int minor, int patch) {
+        this.name = name;
+        this.major = major;
+        this.minor = minor;
+        this.patch = patch;
+    }
+
+    public boolean isBreakingChange(ServiceVersion other) {
+        return this.major != other.major; // thay đổi major = breaking
+    }
+
+    public String toString() {
+        return name + ' ' + major + '.' + minor + '.' + patch;
+    }
+}
+~~~
+
+### Bảng trade-off
+
+| Tiêu chí | Monorepo | Polyrepo |
+|---|---|---|
+| Refactor cross-service | Dùng, cùng commit | Khó, nhiều PR |
+| Chia sẻ library | Dễ, Import trực tiếp | Phức tạp, publish artifacts |
+| Versioning | Nhất quán, một version | Mỗi service một version |
+| Build time | Toàn repo (chậm nếu không tối ưu) | Từng repo (nhanh hơn) |
+| Quyền truy cập | Toàn bộ hoặc không | Tách theo repo |
+| Atomic commit | Có | Không |
+
+### Pitfall production
+
+- Build toàn repo mỗi commit: CI chậm, team chán nản. Phải dùng CI chỉ build service thay đổi (dựa trên changed files).
+- Coupling quá cao: một service thay đổi break cả repo, mọi người sợ deploy. Cần contract testing và consumer-driven contract.
+- Versioning blur: không biết service nào dùng version nào của shared library. Cần semver rõ ràng và changelog.
+- Mono-repo phets về kích thước: repo quá lớn, clone chậm, Git thao tác chậm. Cần shallow clone, sparse checkout.
+- Không có ownership rõ ràng: mọi người sửa mọi service, ai cũng chịu trách nhiệm, không ai chịu trách nhiệm. Cần CODEOWNERS và gắn team cho mỗi service.
+
+### Ví dụ đời thực
+
+Công ty fintech 12 backend, 6 microservice (order, payment, inventory, notification, user, report). Ban đầu polyrepo, mỗi service một repo. Vấn đề: thay đổi thư viện common (mô hình đơn hàng) thì phải update 6 repo, 6 PR, 6 build, deploy không đồng bộ dẫn đến runtime mismatch. Sau 3 tháng, chuyển sang monorepo với Gradle multi-module. CI chỉ build và deploy module có thay đổi (dùng git diff). Kết quả: refactor common library xuống còn 1 PR, deploy independence giữ nguyên (mỗi service deploy độc lập), thời gian refactor giảm từ 2 ngày xuống 2 giờ. Sau 6 tháng, 6 service vẫn deploy độc lập, không còn sự cố mismatch version.
+
+### Trả lời mẫu khi phỏng vấn
+
+Với 6 service và 12 người, tôi chọn monorepo vì team đủ nhỏ để giao tiếp trực tiếp, và các service thường chia sẻ library nội bộ. Monorepo giúp refactor dễ dàng (thay đổi API thì sửa cả caller cùng commit), versioning nhất quán, và atomic commit. Tôi dùng Gradle multi-module, CI chỉ build và deploy module có thay đổi dựa trên git diff, giữ deploy independence của mỗi service. CODEOWNERS gắn rõ team phụ trách từng service. Nếu team lớn hơn (trên 50 người) hoặc các service có chu kỳ release rất khác nhau (ví dụ một service deploy ngày mười lần, một service deploy tháng một lần), tôi sẽ xem xét polyrepo. Pitfall lớn nhất của monorepo là build toàn repo chậm, nên tôi phải đầu tư CI thông minh chỉ build service đã đổi. Tôi từng chuyển một dự án từ polyrepo sang monorepo: refactor thư viện chung giảm từ 2 ngày xuống 2 giờ, và không còn sự cố mismatch version giữa service.
+
+> Senior tip: Không chọn monorepo hay polyrepo vì xu hướng, mà chọn dựa trên kích thước team, chu kỳ release và mức độ chia sẻ code. Với team dưới 20 người và ít hơn 10 service, monorepo thường thắng. Với team lớn hoặc nhiều repo độc lập, polyrepo phù hợp hơn. Luôn có CI chỉ build.service đã thay đổi, không build toàn repo mỗi commit.`,
+  follow: [
+    'Khi nào polyrepo tốt hơn monorepo, và dấu hiệu nào cho thấy nên chuyển từ monorepo sang polyrepo?',
+    'Làm sao chỉ build và deploy service có thay đổi trong monorepo CI?',
+    'Quản lý versioning shared library trong monorepo thế nào để không break service khác?'
+  ],
+  tags: ['monorepo', 'polyrepo', 'microservices', 'CI-CD', 'versioning', 'lead', 'Gradle', 'Maven'],
+  refs: [
+    { type: 'doc', title: 'Monorepo vs Polyrepo (Martin Fowler)', url: 'https://martinfowler.com/bliki/Monorepo.html' },
+    { type: 'doc', title: 'Gradle Multi-project Builds', url: 'https://docs.gradle.org/current/userguide/multi_project_builds.html' },
+    { type: 'article', title: 'Monorepo vs Polyrepo (Atlassian)', url: 'https://www.atlassian.com/blog/git/monorepo-vs-polyrepo' }
+  ]
+},
+{
+  id: 'architecture-102',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Hệ thống microservices Java/Spring Boot của bạn có 10 service gọi nhau. Bạn thiết kế distributed tracing và correlation ID thế nào để theo dõi request xuyên service và chẩn đoán sự cố nhanh?',
+  a: `**Tóm tắt:** Distributed tracing gắn một correlation ID duy nhất vào mỗi request, truyền qua mọi service, và ghi log có cấu trúc để theo dõi toàn bộ vòng đời của request. Khi sự cố xảy ra, correlation ID giúp nối log qua các service, tìm xem request thất bại ở service nào và tại sao. Cần truyền correlation ID qua HTTP header, message header (Kafka), và ghi vào log, metric, trace.
+
+### Cơ chế distributed tracing từng bước
+
+**Bước 1: Tạo correlation ID.** entry point (API Gateway hoặc controller đầu tiên) tạo UUID duy nhất cho mỗi request incoming. Nếu request đã có correlation ID (từ client hoặc service trước) thì dùng lại, không tạo mới.
+
+**Bước 2: Truyền correlation ID.** Gắn correlation ID vào HTTP header (ví dụ X-Correlation-ID) cho mọi gọi giữa service. Với Kafka, gắn vào message header. Với RestTemplate/WebClient, thêm interceptor tự động gắn header.
+
+**Bước 3: Ghi log có cấu trúc.** Mỗi log dòng phải có correlation ID, service name, operation name, timestamp. Dùng JSON log để dễ tìm kiếm và correlation.
+
+**Bước 4: Distributed tracing.** Dùng tracing system (OpenTelemetry, Zipkin, Jaeger) để tạo span cho mỗi operation, gắn parent span ID để nối thành trace cây. Trace ID là correlation ID, span ID là mỗi operation.
+
+**Bước 5: Truy vấn và hiển thị.** Dùng tracing UI để xem toàn bộ trace: request đi qua service nào, mỗi service mất bao lâu, service nào lỗi, span nào chậm nhất.
+
+### Mã Java ngắn: RestTemplate interceptor gắn correlation ID
+
+~~~java
+public class CorrelationIdInterceptor implements ClientHttpRequestInterceptor {
+    private static final String HEADER = "X-Correlation-ID";
+
+    @Override
+    public ClientHttpResponse intercept(HttpRequest request, byte[] body, ClientHttpRequestExecution execution)
+            throws IOException {
+        String correlationId = MDC.get("correlationId");
+        if (correlationId != null) {
+            request.getHeaders().add(HEADER, correlationId);
+        }
+        return execution.execute(request, body);
+    }
+}
+~~~
+
+MDC (Mapped Diagnostic Context) của SLF4J lưu correlationId vào thread-local, sau đó logging pattern có thể thêm %X{correlationId} để ghi vào mỗi dòng log.
+
+### Sơ đồ sequence: request xuyên 3 service
+
+~~~seq
+title: Distributed tracing request flow
+actors: Client | Gateway | OrderService | PaymentService | TracingUI
+Client -> Gateway: request + X-Correlation-ID
+Gateway -> OrderService: forward + header
+OrderService -> PaymentService: charge + header
+PaymentService --> OrderService: result
+OrderService --> Gateway: response
+Gateway --> Client: response
+note Gateway..TracingUI: mỗi service gửi span đến tracing backend
+TracingUI -> TracingUI: hiển thị trace cây theo correlation ID
+~~~
+
+### Bảng trade-off
+
+| Tiêu chí | Correlation ID đơn giản | Distributed tracing đầy đủ |
+|---|---|---|
+| Chi phí triển khai | Thấp (thêm header + log) | Cao (cài tracing agent, backend) |
+| Thông tin | Log correlation, tìm được service lỗi | Xem toàn bộ trace, độ trễ từng span |
+| Hiệu năng | Gần như không ảnh hưởng | Có overhead nhỏ (tạo span, gửi trace) |
+| Phù hợp | Hệ thống nhỏ, ít service | Hệ thống lớn, nhiều service, sự cố phức tạp |
+
+### Pitfall production
+
+- Không truyền correlation ID qua Kafka/message queue: trace bị đoạn giữa các service async.
+- Tạo correlation ID mới ở mỗi service: không nối được log, mỗi service có ID khác nhau.
+- Log không có cấu trúc: không tìm được correlation ID trong hàng triệu dòng log.
+- Correlation ID rò rỉ vào response cho client: có thể bị khai thác. Chỉ dùng nội bộ, hoặc dùng header riêng cho internal.
+- Span quá nhiều: tracing backend quá tải, lưu lượng trace lớn. Cần sampling (chỉ trace 1–10% request).
+- Không dùng MDC/thread-local đúng cách: correlation ID bị mất khi tạo thread mới hoặc dùng CompletableFuture. Cần truyền MDC qua thread boundary.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán 10 service, giờ cao điểm 8.000 request/giây. Triệu chứng: 12% request thanh toán thất bại, không biết lỗi ở service nào. Điều tra: không có correlation ID, log mỗi service riêng lật, không thể nối luồng yêu cầu. Xử lý: thêm correlation ID vào header X-Correlation-ID, tạo tại API Gateway, truyền qua RestTemplate interceptor, ghi vào MDC và log JSON. Kết quả: tìm được lỗi ở PaymentService (timeout kết nối gateway bên ngoài), thời gian chẩn đoán giảm từ 45 phút xuống 5 phút. Sau khi thêm distributed tracing (OpenTelemetry), xem được trace cây, phát hiện OrderService gọi Inventory 3 lần tuần tự thay vì song song, tối ưu giảm p99 từ 2 giây xuống 300ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi gắn một correlation ID duy nhất (UUID) cho mỗi request tại API Gateway, và truyền qua mọi service thông qua HTTP header X-Correlation-ID. Với Kafka, tôi gắn vào message header. Mỗi service dùng MDC của SLF4J để lưu correlationId vào thread-local, và logging pattern ghi %X{correlationId} vào mỗi dòng log JSON. Khi có sự cố, tôi tìm kiếm correlation ID trong log tập trung (ELK/Loki) để nối luồng yêu cầu qua các service và xác định service nào thất bại. Tôi cũng dùng OpenTelemetry để tạo span cho mỗi operation, nối thành trace cây, xem độ trễ từng span và phát hiện bottleneck. Pitfall quan trọng: không quên truyền correlation ID qua Kafka và CompletableFuture thread boundary, và không để correlation ID rò rỉ vào response cho client. Tôi từng áp dụng mô hình này cho hệ thống thanh toán 10 service: thời gian chẩn đoán sự cố giảm từ 45 phút xuống 5 phút, và phát hiện được OrderService gọi Inventory tuần tự thay vì song song, tối ưu p99 từ 2 giây xuống 300ms.
+
+> Senior tip: Correlation ID là lớp cơ bản, distributed tracing là lớp nâng cao. Bắt đầu bằng correlation ID + log JSON có cấu trúc, sau khi hệ thống lớn hơn thì mới đầu tư distributed tracing. Luôn có sampling để tránh quá tải tracing backend, và niemals để correlation ID rò rỉ ra response cho client.`,
+  follow: [
+    'Làm sao truyền correlation ID qua Kafka và CompletableFuture mà không mất ngữ cảnh?',
+    'Sampling trong distributed tracing là gì, và tại sao cần nó?',
+    'Khác nhau giữa correlation ID, trace ID và span ID là gì?'
+  ],
+  tags: ['distributed-tracing', 'correlation-id', 'observability', 'microservices', 'OpenTelemetry', 'SLF4J', 'MDC', 'senior'],
+  refs: [
+    { type: 'doc', title: 'OpenTelemetry Distributed Tracing', url: 'https://opentelemetry.io/docs/' },
+    { type: 'doc', title: 'Distributed Tracing (Google)', url: 'https://cloud.google.com/blog/products/devops-sre/what-is-distributed-tracing' },
+    { type: 'doc', title: 'Zipkin Distributed Tracing', url: 'https://zipkin.io/' }
+  ]
+},
+{
+  id: 'architecture-103',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Modular monolith 8 người dùng một PostgreSQL chung, các module vẫn join bảng của nhau trong query. Làm sao biến ranh giới code thành ranh giới dữ liệu và tiến dần tới schema/database riêng mà không downtime?',
+  a: `**Tóm tắt:** Modular monolith chỉ bảo vệ ranh giới ở tầng code; dữ liệu thường vẫn chung, nên join chéo là sự phụ thuộc ngầm. Cần định nghĩa "data ownership": mỗi bảng có một module chủ, module khác truy cập qua API/event hoặc view, và dùng schema riêng cùng quyền database để buộc quy tắc. Chuyển dần bằng expand-contract: tạo schema/bảng mới, di chuyển dữ liệu theo batch, đổi đường đọc/ghi qua facade, sau đó bỏ bảng cũ. Chỉ tách database thật khi cần scale, ownership hoặc compliance; nếu chưa, schema chung trong cùng instance vẫn là bước trung gian đúng.
+
+### Cái gì → vì sao cần → hoạt động thế nào
+- **Data ownership (quyền sở hữu dữ liệu):** mỗi bảng/collection có một "chủ" chịu trách nhiệm schema, quy tắc và migration. Chủ được phép ghi; module khác không SELECT/UPDATE trực tiếp, mà gọi API công khai, nhận event, hoặc đọc qua view có kiểm soát. Ví dụ bảng {{orders}} thuộc module {{order}}; {{payment}} không được JOIN {{orders}} để lấy số tiền, mà gọi {{OrderApi.payableFor(orderId)}} hoặc nhận {{OrderPlaced}}.
+- **Vì sao cần:** ArchUnit thấy import và gọi hàm, nhưng không thấy câu SQL/JPQL. Một dev có thể thêm JOIN {{catalog.product}} trong repository mà không vi phạm quy ước code. Khi tách catalog thành service, JOIN đó mất khả năng chạy; khi tách database, JOIN chéo không thể thực hiện. Transaction nhiều module trong một database cũng che giấu phụ thuộc: hai module đang commit chung một connection, nên team tưởng không cần phối hợp. Khi tách, transaction phân tán (saga) sẽ lộ ra và yêu cầu bù trừ.
+- **Hoạt động thế nào (schema per module trong cùng PostgreSQL):** mỗi module có một schema, ví dụ {{order}}, {{catalog}}, {{payment}}. Bảng đặt trong schema của chủ: {{order.orders}}, {{catalog.product}}, {{payment.wallet}}. Role database riêng cho từng module ứng dụng; chỉ GRANT SELECT/INSERT/UPDATE/DELETE trên schema của nó. PostgreSQL 15+ đã thu hồi quyền CREATE trên schema {{public}} cho {{PUBLIC}} theo mặc định, nhưng grant và owner vẫn cần kiểm tra tay. Hibernate có thể map entity với schema qua annotation {{@Table(schema = "catalog")}}, hoặc cấu hình default schema theo persistence unit; cách sạch nhất là một DataSource/persistence unit cho từng module, nhưng phức tạp hơn, chỉ dùng khi cần cô lập thật.
+- **Phát hiện truy cập chéo:** ba lớp. (1) Code: ArchUnit cho import/gọi; (2) Database: bật log truy vấn hoặc mở rộng {{pg_stat_statements}} (extension thống kê truy vấn PostgreSQL) để tìm bảng ngoài schema của module; (3) Test chặn: chạy test integration dưới role không có quyền schema khác, bất kỳ query chéo nào cũng lỗi ngay trong CI. Cách này mạnh hơn review vì nó kiểm tra đúng hành vi, không phải quy ước.
+- **Chuyển dần (expand-contract):** Bước 1 expand: tạo schema/bảng mới; nếu cùng database thì có thể dùng {{ALTER TABLE ... SET SCHEMA}} (lệnh metadata PostgreSQL di chuyển table sang schema khác) nhưng phải xử lý index, sequence, constraint, view và FK tham chiếu; nếu bảng lớn hoặc có dependency, dùng dump/restore hoặc logical replication thay vì một câu lệnh khóa bảng. Bước 2 backfill theo batch (ví dụ 5.000 dòng/lần, giới hạn tốc độ I/O) và chạy song song đọc cũ/mới để so sánh. Bước 3 switch: đổi facade/điều khiển cấu hình sang bảng/schema mới, giữ cũ read-only để đối soát. Bước 4 contract: sau 1–2 tuần không lệch và không ai cần cũ, drop cũ. Nếu tách sang database khác, cần dual-write/outbox và CDC như architecture-082; nếu chỉ đổi schema trong cùng database, không cần dual-write, chỉ cần migration an toàn.
+
+### Code Java ngắn: API thay cho JOIN chéo
+~~~java
+// module order: entity chỉ biết bảng của mình
+@Entity
+@Table(name = "orders", schema = "order")
+public class OrderEntity {
+    @Id private Long id;
+    private Long customerId;
+    private BigDecimal total;
+    // getter/setter bỏ cho ngắn
+}
+
+// module payment: không JOIN order.orders, gọi API có công khai
+public interface OrderApi {
+    Payable payableFor(Long orderId); // trả về dữ liệu cần thanh toán, không lộ entity
+}
+
+record Payable(Long orderId, BigDecimal amount, String currency) {}
+~~~
+
+Với annotation {{@Table(schema = ...)}}, Hibernate vẫn có thể sinh query chéo nếu developer viết; quyền database là lớp chặn cuối. Đừng để {{ddl-auto=update}} trong production: nó có thể tạo/sửa bảng sai schema. Dùng Flyway/Liquibase theo từng module, migration riêng, review như code.
+
+### Bảng trade-off
+| Cách | Ranh giới code | Ranh giới dữ liệu | Chi phí | Khi nào dùng |
+|---|---|---|---|---|
+| Quy ước + ArchUnit | Mạnh | Yếu | Thấp | Bắt đầu, codebase nhỏ |
+| Schema per module + role DB | Mạnh | Mạnh (DB chặn) | Trung bình | Team 8 người, nhiều module, cùng database |
+| Database per module | Mạnh | Mạnh nhất | Cao (migration, saga, vận hành) | Khi scale/ownership/compliance thật sự cần |
+| Microservice + DB riêng | Mạnh nhất | Rất mạnh | Rất cao | Khi đã chứng minh cần phân tán |
+
+Khi KHÔNG nên tách: nếu {{order}} và {{payment}} là một aggregate/business process phải đồng bộ (ví dụ giữ tiền và đơn cùng lúc), tách database sẽ tạo distributed transaction/saga và tăng rủi ro. Giữ chung transaction, chỉ tách schema để chặn truy cập sai.
+
+### Pitfall production
+- Schema per module nhưng vẫn dùng một connection/{{EntityManagerFactory}} và {{ddl-auto=update}}: Hibernate có thể tạo bảng ở schema sai hoặc tự sửa schema production. Tắt auto DDL, dùng migration tool.
+- Quên owner/grant: schema owner vẫn đọc được; role app có quyền quá rộng; hoặc database user chung cho mọi module. Kiểm tra bằng query {{information_schema}} và test role.
+- View/trigger/FK chéo: view do module A đọc bảng B vẫn là coupling; FK giữa schema khác có thể tồn tại trong cùng database, nên permission phải chặn, không chỉ quy ước.
+- Backfill lớn làm chậm database: chạy batch nhỏ, tách off-peak, theo dõi replication lag/IO, có checkpoint và resume.
+- Đổi schema mà không đổi code/ORM: entity thiếu schema, query sai, hoặc cache ô nhiễm. Dùng feature flag/facade để switch, có rollback.
+- Đo sai: chỉ đếm số JOIN trong code, quên query động/truy vấn ad-hoc; cần log/observability thực tế.
+
+### Ví dụ đời thực
+Một sàn thương mại, team 8 dev, PostgreSQL một instance: {{order}} có 35 triệu đơn, {{catalog}} có 8 triệu SKU. Triệu chứng: dev order thêm tính "giá sale" và viết JOIN {{catalog.product}} trong repository; sáu tháng sau tách catalog thành service, 12 query chéo hỏng, downtime 20 phút, sửa khoảng 3 tuần. Điều tra: ArchUnit chỉ kiểm tra Java, không thấy SQL; không có role/schema. Xử lý: tạo schema {{catalog}} và role {{catalog_app}} chỉ được quyền schema đó; order đổi sang API {{CatalogPriceApi}} có cache 5 phút; backfill/đối soát giá; test CI chạy dưới role hạn chế. Kết quả: build fail 12 lần trong 2 tuần nhờ test, số join chéo còn 0, tách catalog sau 6 tuần; p99 đọc giá tăng 15ms nhờ cache nhưng lỗi 5xx giảm mạnh.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ bắt đầu bằng data ownership, không vội tách database. Mỗi bảng có một module chủ, module khác chỉ gọi API hoặc nhận event; schema riêng và quyền database là lớp chặn cứng. Tôi sẽ đo truy vấn chéo bằng log/{{pg_stat_statements}} và chạy test dưới role không có quyền schema khác, để vi phạm lỗi ở CI. Với hệ đang chạy, dùng expand-contract: tạo schema/bảng mới, backfill theo batch, so sánh, switch qua facade, rồi bỏ bảng cũ. Nếu chỉ đổi schema trong cùng PostgreSQL thì không cần dual-write; nếu tách database thì cần outbox/CDC và quy trình cutover như architecture-082. Tôi chỉ tách database khi có lý do đo được: scale, ownership, compliance hoặc deployment độc lập. Nếu hai module phải cùng transaction vì business invariant, tôi giữ chung và chỉ tách schema.
+
+> Senior tip: Ranh giới dữ liệu chỉ có giá trị khi database chặn, không phải khi README nói đã sạch. Bắt đầu bằng schema + role và test CI; tách database là chiến lược dài, không phải bước cutover một ngày.
+`,
+
+  follow: [
+    'Làm sao chọn giữa schema per module và database per module khi team 8 người?',
+    'PostgreSQL 15 thay đổi gì về quyền trên schema public và tác động thế nào?',
+    'Làm sao đối soát dữ liệu khi backfill và switch schema trong cùng database?'
+  ],
+  tags: ['data-ownership', 'modular-monolith', 'postgresql', 'schema', 'database-per-module', 'migration']
+},
+{
+  id: 'architecture-104',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Strangler Fig tăng dần traffic theo từng request nhưng một user đang ở giữa giao dịch có thể bị chia rẽ giữa hệ cũ và hệ mới. Làm sao giữ request đang dở và phiên/user đúng hệ, và khi nào hạ hệ cũ?',
+  a: `**Tóm tắt:** Routing theo từng request phù hợp cho read thuần, không đủ cho giao dịch có trạng thái. Cần định danh ổn định (user/session/order) và neo (pin) một journey vào một hệ đến khi xong; đợi (drain) request in-flight trước khi đổi; đảm bảo retry/idempotent; đo split-journey và in-flight; chỉ hạ hệ cũ khi không còn phiên/transaction nào dùng. Nếu trạng thái không thể chuyển, đừng tách journey đó — giữ nguyên hoặc snapshot trạng thái sang hệ mới ở điểm chuyển.
+
+### Cái gì → vì sao cần → hoạt động thế nào
+- **Vấn đề:** feature flag chọn hệ theo mỗi request. User thêm giỏ hàng ở hệ cũ, rồi checkout rơi vào hệ mới; hệ mới không có giỏ → lỗi, giỏ rỗng, hoặc tạo đơn trùng nếu cả hai hệ ghi. Request in-flight: request bắt đầu ở hệ cũ, routing đổi trước khi nó xong; WebSocket/SSE kết nối dài; job/worker xử lý theo event cũ.
+- **Định danh và neo:** dùng key ổn định của business, không phải IP (NAT, mobile, proxy đổi IP). Với read-only, có thể key theo ID công cụ; với journey, key theo {{user_id}}/{{session_id}} hoặc {{order_id}} sau khi tạo. Lưu pin trong store dùng chung (DB/config center), có TTL, không bộ nhớ local. Ví dụ: sau lần ghi đầu, session bị neo vào hệ mới trong 30 phút; hết thời gian hoặc hết journey thì mới tính lại.
+- **Drain in-flight:** trước khi chuyển hệ, không gửi request mới vào hệ cũ; đợi các request đang chạy kết thúc (ví dụ timeout 5–30 giây), rồi mới tắt/ngắt. Với load balancer, dùng graceful shutdown/draining; với Kafka, xử lý rebalance và consumer lag. Không "cắt" request giữa transaction: nếu cần, hoàn tác/compensate hoặc giữ hệ cũ cho lần đó.
+- **Đừng cắt transaction:** một business transaction (giỏ + checkout + thanh toán) phải nằm trong một hệ hoặc có orchestration rõ ràng. Cách thực dụng: khi checkout, client gửi snapshot giỏ (hoặc hệ mới đọc giỏ từ hệ cũ qua API một lần), tạo order idempotent ở hệ mới; sau đó giải phóng hệ cũ. Nếu giỏ phải ở hệ cũ, giữ nguyên journey đó cho đến khi migrate giỏ, đừng lộn xộn.
+- **Idempotency và retry:** mỗi checkout có idempotency key; retry không tạo đơn trùng; event có event_id và consumer dedupe; ordering theo key aggregate. Với async, đảm bảo consumer xử lý đúng một lần hiệu quả (at-least-once + dedupe), không giả định exactly-once.
+- **Đo:** split-journey rate (cùng user/session trong X phút gọi hai hệ), in-flight theo hệ, thời gian drain, số lần retry/duplicate, lỗi checkout. Cổng: 0 split-journey trong 24 giờ ở mức target, in-flight về 0 trước khi tắt cũ, duplicate order 0. Nếu chưa đạt, giảm tỷ lệ hoặc giữ pin, không tăng.
+
+### Code Java ngắn: neo theo session
+~~~java
+// pin doc tu store dung chung, co TTL; khong doc bo nho local cua instance
+String pin = routing.pin(sessionId(), Duration.ofMinutes(30));
+Route target = (pin != null) ? Route.of(pin) : Route.percent(flags.percent("checkout.v3"));
+return target;
+~~~
+
+~~~seq
+title: Checkout khi routing đổi giữa hệ cũ và hệ mới
+actors: User | Facade | Legacy | New
+User -> Facade: thêm vào giỏ ở hệ cũ
+Facade --> User: trả về giỏ hiện tại
+User -> Facade: bấm checkout
+Facade -> Facade: kiểm tra pin theo session
+Facade -> New: gửi checkout với snapshot giỏ và key
+New --> Facade: order đã tạo
+Facade -> Legacy: hết request cũ rồi drain
+note Facade..User: không cắt request giữa transaction
+~~~
+
+### Bảng trade-off
+| Cách | Tốt ở | Rủi ro | Khi nào |
+|---|---|---|---|
+| Neo theo session/user | Giữ journey liền mạch | Phải có store dùng chung, TTL, xử lý session mất | Mặc định cho có trạng thái |
+| Neo theo order/sự kiện | Rõ ràng khi đã tạo order | Chỉ áp dụng sau điểm tạo | Checkout/đơn hàng |
+| Routing theo từng request | Đơn giản, dễ tăng % | Chia rẽ journey, lỗi khó tái diễn | Chỉ read/stateless |
+| Giữ nguyên journey trên legacy | An toàn nhất | Chậm trễ tách, chi phí legacy | Khi trạng thái phức tạp/đồng bộ |
+
+Khi KHÔNG neo: read-only, stateless, hoặc không có trạng thái chung giữa hai hệ. Với read, routing theo request và shadow compare là đủ (xem architecture-079).
+
+### Pitfall production
+- Neo theo IP: proxy/NAT/mobile làm nhiều user chung IP, hoặc IP đổi giữa request → sai.
+- Pin trong bộ nhớ local của instance: instance chết/resize mất pin, user rơi hệ khác. Phải dùng store dùng chung.
+- Drain quá ngắn: request in-flight bị từ chối/cắt; drain quá dài: chi phí và rủi ro legacy kéo dài. Dùng timeout và đo.
+- Quên WebSocket/SSE/long polling: connection giữ state hệ cũ; cần reconnect theo session, hoặc tách kênh riêng.
+- Client lưu session/cache cũ: mobile app vẫn gọi endpoint cũ; cần version API/routing ở gateway, không chỉ server.
+- Idempotency key thiếu hoặc đổi giữa retry: tạo đơn/trừ tiền trùng. Khóa theo business action, không theo request retry.
+- Legacy vẫn còn consumer/job ghi âm thầm: metric thấy traffic 0 nhưng vẫn có ghi. Đo cả producer/consumer, không chỉ HTTP.
+
+### Ví dụ đời thực
+Sàn TMĐT, team 8, giỏ hàng ở hệ cũ, checkout mới. Ở 5% traffic, 40 lỗi checkout/giờ với thông báo "giỏ rỗng"; log cho thấy add-to-cart ở legacy, checkout ở new, new không có giỏ. Điều tra: routing theo từng request, không pin, không snapshot. Xử lý: pin session 30 phút sau lần ghi, checkout gửi snapshot giỏ + idempotency key, drain 20 giây trước khi tắt legacy cho session đó; thêm metric split-journey. Kết quả: split-journey 0,3% về 0, đơn trùng 0, lỗi checkout 40/giờ xuống dưới 2/giờ khi tăng 2%; hạ legacy sau 2 tuần ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không routing từng request cho journey có trạng thái. Tôi dùng key ổn định như user/session/order, lưu pin trong store dùng chung có TTL, và chỉ đổi hệ sau khi request in-flight đã xong. Checkout tôi gửi snapshot giỏ sang hệ mới kèm idempotency key để tránh đơn trùng, rồi mới dần dần migrate giỏ. Tôi đo split-journey, in-flight, retry và duplicate; cổng là không còn split-journey và in-flight về 0 trước khi hạ cũ. Nếu trạng thái không thể chuyển, tôi giữ nguyên journey đó chứ không cố tách. Điều quan trọng: routing là cơ chế tăng dần rủi ro, không phải cơ chế bảo toàn tính nhất quán.
+
+> Senior tip: Routing theo request là mẹo gia tốc, không phải chiến lược dữ liệu. Pin theo business key và drain in-flight; nếu không thể di chuyển trạng thái, đừng tách journey đó.
+`,
+
+  follow: [
+    'Làm sao chọn routing key khi một user có nhiều thiết bị và session?',
+    'Điều gì xảy ra với WebSocket/SSE khi hệ cũ bị drain?',
+    'Làm sao xử lý job/worker đang xử lý dữ liệu của hệ cũ khi tách?'
+  ],
+  tags: ['strangler-fig', 'routing', 'session', 'in-flight', 'idempotency', 'migration']
+},
+{
+  id: 'architecture-105',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Một ADR cũ đã dẫn tới quyết định đang gây hỏng hệ sau 6 tháng. Làm sao xử lý bằng ADR mới supersede, cập nhật code/README/dashboard, và đo giá trị của ADR? Khi nào nên hoãn quyết định thay vì chọn vội?',
+  a: `**Tóm tắt:** ADR là bản ghi bất biến, không phải tài liệu luôn đúng. Khi điều kiện thay đổi, viết ADR mới với trường Supersedes/Superseded by, nêu giả định cũ, bằng chứng mới, chi phí chuyển đổi và kế hoạch migration; không xóa/sửa ADR cũ, chỉ đổi trạng thái. Đồng thời tìm và cập nhật mọi người tiêu chí: code, cấu hình, IaC, README, runbook, dashboard, đào tạo. Nếu chưa đủ dữ liệu, ghi ADR "Deferred" có thời hạn, người phụ trách, tiêu chí quyết định và rủi ro chờ; không hoãn vô hạn.
+
+### Cái gì → vì sao cần → hoạt động thế nào
+- **Vòng đời ADR:** Proposed (đang bàn) → Accepted (đang áp dụng) → Deprecated (không còn khuyến nghị nhưng hệ vẫn dùng) → Superseded by ADR-xxx (đã bị thay thế). "Deprecated" khác "Superseded": deprecated là khuyến nghị thay đổi, superseded là đã có quyết định mới thay thế. ADR cũ giữ nguyên nội dung để lịch sử quyết định còn nguyên vẹn; trạng thái và đường link là phần thay đổi.
+- **ADR reversal (quyết định bị lỗi) phải gồm gì:** (1) giả định cũ và vì sao nó đúng lúc đó; (2) bằng chứng mới (số liệu, sự cố, chi phí, SLA); (3) quyết định mới và phương án bị loại; (4) hệ quả, gồm chi phí migration, downtime, dữ liệu, vận hành; (5) kế hoạch ngược nếu mới sai; (6) ai phê duyệt, ngày, review trigger. Không viết "sai rồi" chung chung; phải nói cái gì đổi và vì sao.
+- **Tìm người tiêu chí của ADR:** grep ADR id trong repo, README, runbook, IaC (Terraform/Kubernetes), cấu hình, dashboard, script migration, tài liệu đối tác. Cập nhật link trỏ ADR mới; ADR cũ giữ link "Superseded by". Code cũ thể hiện quyết định (dialect database, shard config, cache policy) phải sửa hoặc tắt qua flag; IaC/dashboard cũng là code. Nếu không tìm được, giả định còn người tiêu chí ngoài repo và phải trao đổi.
+- **Đo giá trị ADR:** không đo số lượng ADR (ADR theater). Đo nhẹ: số ADR được tham chiếu trong PR/README/docs, thời gian onboard mới giải thích quyết định, số lần tranh cãi lặp lại, phần trăm ADR có review trigger, thời gian xử lý khi reversal. Chỉ cần vài chỉ số; mục tiêu là ADR giúp quyết định nhanh và giải thích được, không phải tỏa sáng.
+- **Khi nên hoãn:** quyết định đảo ngược được (thay đổi nhẹ, chi phí thấp), thiếu dữ liệu then chốt, và chờ không tốn quá nhiều. Ghi ADR "Deferred": câu hỏi, phương án, dữ liệu cần, spike/timebox, người phụ trách, ngày quyết định, tiêu chí chọn, giả định tạm, rủi ro chờ, điều kiện phải quyết sớm. Ví dụ chọn cache: chạy spike 2 tuần, so sánh hit rate/chi phí/ops, quyết bằng bảng tiêu chí; giả định tạm là chưa cache hoặc cache đơn giản. Nếu chờ tốn nhiều (doanh thu, SLA), chọn phương án đảo ngược được ngay và gắn review trigger.
+
+~~~seq
+title: Xử lý reversal ADR
+actors: Team | Author | Reviewer | Repo
+Team -> Author: tín báo với dữ liệu và vì sao
+Author -> Author: viết ADR mới, Supersedes ADR cũ
+Author -> Reviewer: đưa PR để review
+Reviewer -> Author: yêu cầu sửa hoặc duyệt
+Author -> Repo: merge và cập nhật người tiêu chí
+note Author..Repo: không sửa nội dung ADR cũ
+~~~
+
+### ADR mẫu: supersede và migration
+~~~text
+# ADR-0043: Chuyển sang managed PostgreSQL cho 3 service
+Status: Accepted (2027-01-15)
+Deciders: Platform team, Lead, DBA
+Supersedes: ADR-0042 (self-hosted PostgreSQL)
+Superseded by: -
+
+## Context
+ADR-0042 chọn tự hosting vì chi phí ban đầu thấp và team đã có kinh nghiệm. 8 tháng sau: p99 1,2 s, restore 6 giờ, 20 giờ vận hành/tháng, team 8 người không đủ để chạy upgrade/backup an toàn.
+
+## Decision
+Chuyển sang managed PostgreSQL. Migrate 1,2 TB bằng logical replication, chạy song song đọc/ghi qua tunnel tạm, đối soát, rồi cutover với cửa sổ bảo trì. Giữ self-hosted 2 tuần read-only để rollback.
+
+## Consequences
+Du: restore 15 phút, p99 400 ms, vận hành 4 giờ/tháng. Trừ: chi phí tháng tăng, phụ thuộc vendor, cần làm quen VPC/network. Rủi ro: migration lỗi dữ liệu; giảm bằng đối soát định kỳ và rollback plan.
+
+## Review trigger
+Xem lại sau 3 tháng nếu chi phí vượt 20% ngân sách hoặc p99 trên 500 ms.
+~~~
+
+### Bảng: khi nào reversal, khi nào defer
+| Tình huống | Hành động | Lý do |
+|---|---|---|
+| Đã có bằng chứng quyết định cũ sai, chi phí chuyển đổi chấp nhận được | Viết ADR mới supersede | Lịch sử vẫn rõ, chuyển đổi có kế hoạch |
+| Chưa đủ dữ liệu, quyết định đảo ngược được | ADR Deferred + spike/timebox | Tránh chọn vội, giữ linh hoạt |
+| Chờ rất tốn kém, phải chọn sớm | Chọn phương án đảo ngược được, review trigger | Giữ động lượng, rủi ro có kiểm soát |
+| Quyết định khó đảo ngược (dữ liệu, khóa thị trường) | Phân tích sâu, PoC, nhiều bên review | Chi phí sai lớn hơn chi phí chờ |
+
+### Pitfall production
+- Sửa/xóa ADR cũ: mất lịch sử và người sau không biết vì sao đã chọn. Luôn supersede.
+- Chỉ viết ADR mới, không cập nhật code/IaC/dashboard/README: hệ vẫn chạy theo quyết định cũ, "giấy tờ đúng, hệ sai".
+- Không có kế hoạch migration/rollback: reversal thành sự cố thứ hai. Đo dữ liệu, backup, cửa sổ, đối soát.
+- Đo bằng số ADR: khuyến khích viết nhiều, không giá trị. Đo bằng hiệu quả quyết định và chi phí tranh cãi.
+- Hoãn vô hạn: ADR Deferred không có owner/ngày/tiêu chí thành nút thắt. Đặt deadline và người quyết.
+- Coi reversal là thất bại: reversal là học hỏi; điều tệ là quyết định sai mà không phát hiện.
+
+### Ví dụ đời thực
+Ngân hàng/fintech, team 8, ADR-0042 chọn self-hosted PostgreSQL cho 3 service vì chi phí ban đầu. Sau 8 tháng: p99 1,2 s khi cao điểm, restore 6 giờ trong thử nghiệm, 20 giờ vận hành/tháng, không ai đủ tin để làm upgrade. Điều tra: giả định "team có kinh nghiệm" đã hết, chi phí vận hành thực tế cao hơn dự toán 3 lần. Xử lý: ADR-0043 supersede, migrate 1,2 TB bằng logical replication, đối soát số dòng/checksum, cutover có cửa sổ, giữ cũ read-only 2 tuần. Kết quả: restore 15 phút, p99 400 ms, vận hành 4 giờ/tháng; chi phí tháng tăng 18% nhưng giảm 22 giờ vận hành và 1 sự cố restore/6 tháng. Đã cập nhật README/runbook/dashboard và tắt cấu hình self-hosted.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi ADR là bản ghi bất biến. Khi quyết định cũ sai, tôi viết ADR mới với Supersedes, nêu giả định cũ, bằng chứng mới, chi phí chuyển đổi và rollback; ADR cũ chỉ đổi trạng thái thành Superseded. Tôi tìm mọi người tiêu chí — code, IaC, runbook, dashboard, README — và cập nhật, vì nếu không hệ vẫn chạy theo quyết định cũ. Tôi đo giá trị bằng số lần tham chiếu, thời gian onboard và số tranh cãi lặp lại, không bằng số lượng ADR. Nếu chưa đủ dữ liệu và quyết định đảo ngược được, tôi ghi ADR Deferred có thời hạn, người phụ trách, tiêu chí và rủi ro chờ; nếu chờ quá đắt, tôi chọn phương án đảo ngược được ngay và gắn review trigger. Reversal là bình thường, điều tệ là quyết định sai mà không phát hiện.
+
+> Senior tip: ADR tốt không phải ADR nhiều, mà là ADR giải thích được quyết định cho người đọc 6 tháng sau. Khi reversal, tốc độ cập nhật người tiêu chí quan trọng như nội dung ADR mới.
+`,
+
+  follow: [
+    'Làm sao tìm hết người tiêu chí của một ADR trong hệ thống lớn?',
+    'Nếu team không đồng ý với ADR reversal, bạn xử lý thế nào?',
+    'Viết ADR Deferred cho quyết định cần dữ liệu: template và tiêu chí?'
+  ],
+  tags: ['adr', 'superseded', 'decision-reversal', 'lifecycle', 'deferred-decision']
 },
 );
