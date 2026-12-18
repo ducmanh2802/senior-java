@@ -14729,5 +14729,260 @@ MethodHandle signHandle = Linker.nativeLinker().downcallHandle(
     'Phòng ngừa: dependency audit native/JNI, JFR profiling pinned events trong CI, code review offload JNI, load test verify carrier count.'
   ],
   tags: ['virtual-thread', 'pinning', 'jni', 'ffm', 'foreign-function-memory', 'panama', 'native-method', 'carrier-thread', 'jfr', 'jdk21', 'crypto', 'hsm', 'bouncycastle', 'executor-offload']
+},
+{
+  id: 'lab-thread-079',
+  category: 'thread',
+  title: 'Scheduled task fixedRate lâu hơn chu kỳ, TaskScheduler mặc định 1 thread → job chậm dần',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Recon** (Spring Boot 3.4, Java 21, pod 2 vCPU) có job định kỳ {{@Scheduled(fixedRate = 60000)}} mỗi 1 phút tổng hợp đối soát giao dịch. Job {{reconcile()}} thường chạy 10-15 giây, nhưng vào lúc **09:00 ngày 12/12/2026** volume giao dịch tăng, job mất **90 giây** (quá chu kỳ 60s). Spring TaskScheduler mặc định chỉ có **1 thread** (mặc định {{ThreadPoolTaskScheduler}} poolSize = 1). Từ 09:00, các lần chạy job sau bị đẩy dần: lần 2 bắt đầu 09:01:30 (muộn 30s), lần 3 bắt đầu 09:03:00 (muộn 1 phút), lần 4 bắt đầu 09:04:30... metric gap biến thưa, alert "job chưa chạy quá 1 phút" bật lặp đi lặp lại. Không exception, job chạy xong hết, chỉ **muộn dần theo thời gian**.
+
+**Triệu chứng:** Job reconcile chạy ngày càng muộn, metric "last_success" cách nhau 90s+ thay vì 60s, alert "job chưa chạy quá 1 phút" bật lặp đi lặp lại. Không exception, job chạy xong hết, chỉ muộn dần.
+
+**Dữ liệu thu thập:** Log job, metric ScheduledTaskScheduler, code ReconcileJob.`,
+  artifacts: [
+    {
+      name: 'reconcile-job.log',
+      lang: 'text',
+      content: `2026-12-12 09:00:00.100  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : BẮT ĐẦU reconcile batch=1
+2026-12-12 09:01:30.200  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : KẾT THÚC reconcile batch=1, thời gian=90s
+2026-12-12 09:01:30.250  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : BẮT ĐẦU reconcile batch=2
+2026-12-12 09:03:00.400  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : KẾT THÚC reconcile batch=2, thời gian=90s
+2026-12-12 09:03:00.450  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : BẮT ĐẦU reconcile batch=3
+2026-12-12 09:04:30.600  INFO 1 --- [scheduling-1] vn.pay.recon.ReconcileJob : KẾT THÚC reconcile batch=3, thời gian=90s
+# Pattern: mỗi batch bắt đầu cách nhau 90s thay vì 60s, và thời điểm bắt đầu dịch chuyển dần (09:00, 09:01:30, 09:03:00, 09:04:30...)
+# alert.log: 09:05:31 WARN reconcile chưa chạy quá 1 phút (last_success=09:04:30)`
+    },
+    {
+      name: 'ReconcileJob.java',
+      lang: 'java',
+      content: `@Service
+public class ReconcileJob {
+    private final ReconcileRepository repo;
+
+    @Scheduled(fixedRate = 60000) // mỗi 1 phút, KHÔNG có executor tùy chỉnh -> TaskScheduler mặc định 1 thread
+    public void reconcile() {
+        List<Transaction> txns = repo.findUnreconciled(); // lâu hơn khi volume tăng
+        for (Transaction t : txns) {
+            repo.match(t);
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao job chạy xong hết nhưng lần sau càng bắt đầu muộn hơn (09:00, 09:01:30, 09:03:00...) thay vì mỗi 60s?',
+    'TaskScheduler mặc định của Spring Boot có bao nhiêu thread? Vì sao 1 thread gây ra "dịch chuyển" thời điểm chạy khi job lâu hơn chu kỳ?',
+    'Sửa thế nào: executor tùy chỉnh cho TaskScheduler, fixedDelay thay fixedRate, hay chia job nhỏ? So sánh trade-off.'
+  ],
+  hints: [
+    '{{@Scheduled(fixedRate = 60000)}} có nghĩa "bắt đầu lần sau cách 60s sau lần trước BẮT ĐẦU" (kể cả khi lần trước chưa xong). Nếu lần trước mất 90s, lần sau chỉ có thể bắt đầu sau 90s (đã quá 60s) → khoảng cách thực tế 90s, không phải 60s.',
+    'Spring Boot tạo {{ThreadPoolTaskScheduler}} mặc định với {{poolSize = 1}} (một thread duy nhất tên {{scheduling-1}}). Tất cả {{@Scheduled}} cùng chạy trên 1 thread này. Job đang chạy thì các job khác phải chờ.',
+    'jstack sẽ thấy 1 thread {{scheduling-1}} RUNNABLE trong reconcile, các task @Scheduled khác đang chờ trong hàng đợi của TaskScheduler (không có thread rảnh).'
+  ],
+  answer: `**Tóm tắt:** {{@Scheduled(fixedRate = 60000)}} trên job {{reconcile()}} mất 90s (> 60s chu kỳ), và Spring TaskScheduler mặc định chỉ **1 thread**. Lần chạy trước chưa xong thì lần sau không thể bắt đầu ngay; nó chờ đến khi thread rảnh. Vì fixedRate tính từ thời điểm bắt đầu lần trước, khoảng cách thực tế giữa 2 lần bắt đầu = max(60s, thời gian chạy) = 90s → job chạy ngày càng muộn, metric gap 90s, alert "chưa chạy quá 1 phút" bật lặp đi lặp lại. Không phải deadlock, không exception — chỉ **1 thread xử lý trọn bộ job định kỳ** nên job lâu chặn toàn bộ lịch trình. Sửa: cấu hình TaskScheduler với pool nhiều thread, hoặc dùng fixedDelay, hoặc chia job ngắn hơn.
+
+### Nguyên nhân gốc
+
+~~~java
+// ReconcileJob.java — phiên bản lỗi
+@Service
+public class ReconcileJob {
+    @Scheduled(fixedRate = 60000) // mặc định TaskScheduler 1 thread
+    public void reconcile() {
+        // mất 90s khi volume tăng > chu kỳ 60s
+    }
+}
+~~~
+
+1. **fixedRate vs thực tế**: {{fixedRate}} hứa hẹn "lần sau cách 60s kể từ lần trước bắt đầu". Nhưng nếu lần trước mất 90s, khi đến milestone 60s thread vẫn bận → lần sau được hoãn, bắt đầu ngay sau khi lần trước xong (90s). Khoảng cách giữa các lần bắt đầu biến thành 90s, và tiếp tục dịch chuyển.
+2. **TaskScheduler mặc định 1 thread**: Spring Boot tạo {{ThreadPoolTaskScheduler}} với {{poolSize = 1}}, tên thread {{scheduling-1}}. Tất cả {{@Scheduled}} trong ứng dụng chia sẻ 1 thread này. Job đang chạy = thread bị chiếm → các job khác chờ hàng đợi.
+3. **Không có exception**: Job vẫn chạy xong, chỉ muộn. Càng muộn thì metric "last_success" càng cũ, alert bật, nhưng ứng dụng không crash.
+
+### Dẫn chứng
+
+- Log reconcile-job.log: batch 1 bắt đầu 09:00:00 xong 09:01:30 (90s), batch 2 bắt đầu 09:01:30 (không phải 09:01:00), batch 3 bắt đầu 09:03:00. Khoảng cách 90s, điểm bắt đầu dịch chuyển.
+- TaskScheduler chỉ 1 thread {{scheduling-1}} (mặc định Spring Boot).
+- Alert: "job chưa chạy quá 1 phút" bật vì last_success cách nhau 90s > 1 phút ngưỡng.
+
+### Cách sửa
+
+**1. Cấu hình TaskScheduler nhiều thread (khuyên dùng):**
+
+~~~java
+@Configuration
+public class SchedulerConfig implements SchedulingConfigurer {
+    @Override
+    public void configureTasks(ScheduledTaskRegistrar taskRegistrar) {
+        taskRegistrar.setScheduler(taskExecutor());
+    }
+
+    @Bean(destroyMethod = "shutdown")
+    public ThreadPoolTaskScheduler taskExecutor() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(10);
+        scheduler.setThreadNamePrefix("scheduled-");
+        return scheduler;
+    }
+}
+~~~
+
+Mỗi {{@Scheduled}} chạy trên thread riêng của pool, job reconcile 90s không chặn các job khác.
+
+**2. Dùng {{fixedDelay}} thay {{fixedRate}} (nếu phù hợp):**
+
+~~~java
+@Scheduled(fixedDelay = 60000) // chờ 60s SAU KHI lần trước xong, rồi bắt đầu mới
+~~~
+
+fixedDelay tránh chồng chéo nhưng khoảng cách giữa các lần chạy lớn hơn (thời gian chạy + 60s). Phù hợp khi không cần chạy đúng theo lịch định sẵn.
+
+**3. Chia job ngắn hơn / chạy song song nội bộ:**
+
+Nếu reconcile phải chạy 90s, hãy chia thành các task nhỏ chạy song song bên trong executor riêng, để method {{@Scheduled}} trả về nhanh.
+
+### Phòng ngừa
+
+- **Quy tắc**: Mọi method {{@Scheduled}} phải chạy ngắn (dưới chu kỳ). Nếu lâu, hãy dùng executor riêng trong method hoặc chia nhỏ.
+- **Cấu hình TaskScheduler**: Không để mặc định 1 thread nếu có nhiều job hoặc job lâu. Đặt {{poolSize}} phù hợp.
+- **Giám sát**: Alert khi khoảng cách giữa 2 lần chạy {{@Scheduled}} > chu kỳ (ví dụ > 60s khi cấu hình 60s).
+- **Code review**: Kiểm tra {{@Scheduled(fixedRate)}} trên method có thể chạy lâu hơn chu kỳ.
+- **Load test**: Chạy job với volume cao, verify các lần sau vẫn bắt đầu đúng thời điểm.
+
+> Senior tip: {{@Scheduled(fixedRate)}} không bảo đảm chạy đúng giờ nếu job lâu hơn chu kỳ — nó chỉ bảo đảm "lần sau bắt đầu sau X ms kể từ lần trước bắt đầu, nếu thread rảnh". Với TaskScheduler mặc định 1 thread, 1 job lâu làm trễ cả hệ thống job định kỳ. Luôn đặt poolSize đủ lớn cho các job lâu, hoặc tách executor riêng.`,
+  rubric: [
+    'Xác định đúng: fixedRate + job lâu hơn chu kỳ (90s > 60s) + TaskScheduler 1 thread → lần sau bắt đầu chậm, khoảng cách 90s.',
+    'Giải thích vì sao 1 thread gây ra dịch chuyển: fixedRate tính từ thời điểm bắt đầu lần trước, thread vẫn bận nên lần sau hoãn, khoảng cách = max(chu kỳ, thời gian chạy).',
+    'Đề xuất sửa: cấu hình TaskScheduler poolSize > 1 (SchedulingConfigurer), hoặc fixedDelay, hoặc chia job ngắn. Nêu trade-off fixedRate vs fixedDelay.',
+    'Nêu phòng ngừa: quy tắc @Scheduled chạy ngắn, cấu hình poolSize, giám sát khoảng cách lần chạy, code review @Scheduled trên method lâu.'
+  ],
+  tags: ['scheduled', 'fixedrate', 'taskscheduler', 'threadpool', 'spring-boot', 'job-delay', 'single-thread', 'scheduling-1']
+},
+{
+  id: 'lab-thread-080',
+  category: 'thread',
+  title: 'ExecutorService với hàng đợi không giới hạn (LinkedBlockingQueue) → OOM heap dưới tải bursts',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notify** (Spring Boot 3.4, Java 21, pod 4 vCPU, -Xmx2g) gửi thông báo đẩy bằng executor tạo từ {{new ThreadPoolExecutor(16, 64, 60s, new LinkedBlockingQueue<>())}}. Queue là {{LinkedBlockingQueue}} không giới hạn (Integer.MAX_VALUE). Bình thường khoảng 50 req/s, queue ít phần tử. Lúc **10:00 ngày 10/12/2026** flash sale, tải vọt lên **2000 req/s** trong 5 phút, downstream chậm (mỗi task 500ms). Task sinh nhanh hơn xử lý → queue phình liên tục, mỗi task lưu objects lớn → heap tăng nhanh → {{java.lang.OutOfMemoryError: Java heap space}}, pod CrashLoopBackOff, toàn bộ dịch vụ notify ngừng.
+
+**Triệu chứng:** Pod restart lặp đi lặp lại, log có {{OutOfMemoryError: Java heap space}}, heap dump cho thấy hàng trăm nghìn {{NotifyTask}} và {{FutureTask}} đang chờ trong {{LinkedBlockingQueue}}. CPU thấp (~10%) vì task bị chờ trong queue, không chạy.
+
+**Dữ liệu thu thập:** Heap dump, log stdout có OOM, code NotifyService, metric executor queue size.`,
+  artifacts: [
+    {
+      name: 'heap-oom.log',
+      lang: 'text',
+      content: `2026-12-10 10:04:12.345 ERROR 1 --- [notify-pool-1] vn.pay.notify.NotifyService : heap usage 95%
+2026-12-10 10:04:15.678 ERROR 1 --- [main] : java.lang.OutOfMemoryError: Java heap space
+	at java.util.concurrent.LinkedBlockingQueue.offer(LinkedBlockingQueue.java:328)
+	at java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1373)
+	at vn.pay.notify.NotifyController.notify(NotifyController.java:31)
+2026-12-10 10:04:15.680 ERROR 1 --- [main] : Unhandled exception: java.lang.OutOfMemoryError: Java heap space
+# Heap dump: > 500.000 đối tượng NotifyTask/FutureTask trong LinkedBlockingQueue, chiếm 1.8GB/2GB heap`,
+    },
+    {
+      name: 'NotifyService.java',
+      lang: 'java',
+      content: `@Service
+public class NotifyService {
+    // LinkedBlockingQueue không giới hạn -> queue co giãn theo task sinh ra
+    private final ExecutorService executor = new ThreadPoolExecutor(
+        16, 64, 60, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>() // KHÔNG GIOI HAN -> OOM heap khi burst
+    );
+
+    public void notify(Order order) {
+        executor.execute(() -> providerClient.send(order));
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao executor với queue không giới hạn dẫn đến OOM heap thay từ chối task mới?',
+    'Heap dump cho thấy hàng trăm nghìn NotifyTask đang chờ trong LinkedBlockingQueue — liên dịch vụ downstream chậm như thế nào đến OOM?',
+    'Sửa thế nào: queue hữu hạn, rejection policy, hay rate-limit ở lớp gọi? Nêu trade-off và cách tính kích thước queue.'
+  ],
+  hints: [
+    '{{LinkedBlockingQueue<>()}} (không truyền capacity) dùng {{Integer.MAX_VALUE}} làm capacity. Task sinh nhanh hơn xử lý (downstream chậm) → queue co giãn liên tục, mỗi task giữ objects lớn trong heap.',
+    'Mỗi {{NotifyTask}} lưu order, payload, future... khoảng vài KB. 500.000 task ≈ vài GB heap, vượt {{-Xmx2g}} → OOM heap. CPU thấp vì task chờ trong queue, không chạy.',
+    'Dùng queue hữu hạn ({{ArrayBlockingQueue}} hoặc {{LinkedBlockingQueue}} với capacity) + rejection policy ({{AbortPolicy}} trả 503) để kiểm soát heap và fail fast khi quá tải.'
+  ],
+  answer: `**Tóm tắt:** {{ExecutorService}} với {{LinkedBlockingQueue}} không giới hạn (capacity Integer.MAX_VALUE). Dưới tải bursts 2000 req/s, task sinh nhanh hơn xử lý (downstream chậm 500ms) → queue phình liên tục, mỗi task giữ objects lớn trong heap → {{OutOfMemoryError: Java heap space}}, pod crash, dịch vụ notify ngừng. Không phải OOM native thread (như lab-thread-073), mà là **OOM heap do hàng đợi co giãn vô hạn**. Sửa: queue hữu hạn + rejection policy (fail fast 503), hoặc rate-limit ở lớp gọi.
+
+### Nguyên nhân gốc
+
+~~~java
+// NotifyService.java — phiên bản lỗi
+private final ExecutorService executor = new ThreadPoolExecutor(
+    16, 64, 60, TimeUnit.SECONDS,
+    new LinkedBlockingQueue<>() // KHÔNG GIOI HAN
+);
+~~~
+
+1. **Queue không giới hạn**: {{LinkedBlockingQueue}} không truyền capacity → {{Integer.MAX_VALUE}}. Executor không bao giờ từ chối nộp task do hết queue.
+2. **Task sinh nhanh hơn xử lý**: 2000 task/s sinh, mỗi task 500ms → 64 thread xử lý ~128 task/s. Chênh lệch ~1872 task/s vào queue. Trong 5 phút → hơn 500.000 task chờ.
+3. **Heap OOM**: Mỗi task giữ objects (order, payload, future) trong heap. 500.000 task × vài KB = vài GB, vượt {{-Xmx2g}} → OOM heap.
+4. **CPU thấp**: Task đang chờ trong queue không chạy, không tiêu CPU. Pod đang "nghiêng" vì queue phình, không vì tính toán.
+
+### Dẫn chứng
+
+- Heap dump: > 500.000 đối tượng {{NotifyTask}}/{{FutureTask}} trong {{LinkedBlockingQueue}}, chiếm 1.8GB/2GB heap.
+- Log stdout: {{java.lang.OutOfMemoryError: Java heap space}} tại {{LinkedBlockingQueue.offer}} → {{ThreadPoolExecutor.execute}}.
+- Metric executor: queue size tăng liên tục từ 0 đến > 500.000, active = 64/64, CPU 10%.
+- Khác lab-thread-073: đây là OOM **heap** (queue), không phải OOM **native thread** (số thread).
+
+### Cách sửa
+
+**1. Queue hữu hạn + AbortPolicy (khuyên dùng):**
+
+~~~java
+@Bean
+ExecutorService notifyExecutor() {
+    return new ThreadPoolExecutor(
+        16, 64, 60, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(2000), // queue hữu hạn, ~2 giây burst tại 1000 req/s
+        new ThreadFactoryBuilder().setNameFormat("notify-pool-%d").build(),
+        new ThreadPoolExecutor.AbortPolicy() // ném RejectedExecutionException khi đầy
+    );
+}
+// Controller bắt RejectedExecutionException -> trả 503 ngay
+~~~
+
+- Số task trong heap được giới hạn (2000 task × vài KB = vài MB, an toàn).
+- Khi queue đầy → {{AbortPolicy}} ném exception → controller trả 503 → client retry sau, bảo vệ pod.
+
+**2. Rate-limit ở lớp gọi:**
+
+Nếu downstream không chịu được 2000 req/s, hãy giới hạn số task gửi executor (ví dụ {{Semaphore}} trên lượng task đang xử lý) thay để để executor tự phình.
+
+**3. Kết hợp cả hai:**
+
+Queue hữu hạn cho burst vừa phải + rate-limit cho steady-state + AbortPolicy khi thật sự quá tải.
+
+### So sánh
+
+| Cách | Giới hạn heap? | Fail fast? | Khi nào |
+|---|---|---|---|
+| LinkedBlockingQueue không giới hạn | **Không** → OOM heap | Không | Tránh dùng |
+| LinkedBlockingQueue có capacity + AbortPolicy | Có | Có (503) | **Mặc định production** |
+| Rate-limit + queue hữu hạn | Có | Có | Downstream yếu, cần kiểm soát chặt |
+| newCachedThreadPool | Không → OOM native thread | Không | Tránh dùng (xem lab-thread-073) |
+
+### Phòng ngừa
+
+- **Quy tắc code review**: Cấm {{LinkedBlockingQueue<>()}} (không capacity) và {{newCachedThreadPool}} trong production. Bắt buộc dùng queue hữu hạn + rejection policy rõ ràng.
+- **Giám sát**: Metric executor queue size; alert khi queue > 80% capacity hoặc active == max kéo dài > 1 phút.
+- **Test tải**: Simulate burst downstream chậm, verify pod trả 503 có kiểm soát thay vì OOM crash.
+- **Sizing**: queue capacity × kích thước trung bình task phải vừa trong heap (-Xmx). Dự trù heap cho task đang chạy ngoài queue.
+- **Tài liệu**: Ghi rõ capacity và rejection policy cho mỗi executor trong architecture doc.
+
+> Senior tip: Queue không giới hạn nghe "linh hoạt" nhưng là bom mồi heap — dưới burst, task sinh ra nhanh hơn xử lý, hàng đợi co giãn terus mãi đến khi heap cạn. Mọi executor trong production phải có **queue hữu hạn** và **hành vi khi quá tải rõ ràng** (fail fast 503 là an toàn nhất). Không bao giờ để executor tự quyết định kích thước hàng đợi.`,
+  rubric: [
+    'Xác định đúng: LinkedBlockingQueue không capacity (Integer.MAX_VALUE) → task sinh nhanh hơn xử lý → queue phình → OOM heap (không phải OOM native thread như lab-thread-073).',
+    'Trích artifact: heap dump > 500.000 NotifyTask/FutureTask trong LinkedBlockingQueue, log OOM tại LinkedBlockingQueue.offer, CPU thấp.',
+    'Đề xuất sửa: queue hữu hạn (LinkedBlockingQueue có capacity) + AbortPolicy trả 503, hoặc rate-limit; tính kích thước queue phù hợp heap. So sánh trade-off.',
+    'Nêu phòng ngừa: quy tắc cấm queue không giới hạn, giám sát queue size, test tải burst, tài liệu capacity/rejection policy.'
+  ],
+  tags: ['executorservice', 'linkedblockingqueue', 'unbounded-queue', 'oom', 'heap', 'abortpolicy', 'rejection-policy', 'bounded-queue', 'thread-pool', 'burst']
 }
 );

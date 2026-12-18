@@ -4626,6 +4626,8 @@ window.DATA_INDEX = {
     ["lab-thread-076","thread","synchronized quanh gọi JDBC làm 200 thread Tomcat BLOCKED: 1 thread RUNNABLE socketRead","senior"],
     ["lab-thread-077","thread","Thread.interrupt() không dừng blocking I/O: Socket.read và FileChannel.read không kiểm tra interrupt","senior"],
     ["lab-thread-078","thread","Virtual thread pinning bởi JNI/FFM (Foreign Function & Memory API) — carrier thread cạn dù không dùng synchronized","senior"],
+    ["lab-thread-079","thread","Scheduled task fixedRate lâu hơn chu kỳ, TaskScheduler mặc định 1 thread → job chậm dần","senior"],
+    ["lab-thread-080","thread","ExecutorService với hàng đợi không giới hạn (LinkedBlockingQueue) → OOM heap dưới tải bursts","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
