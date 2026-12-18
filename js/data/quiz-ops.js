@@ -9985,4 +9985,255 @@ TTFT 800 ms, TPOT 50 token mỗi giay, câu trả lời 200 token -> thời gian
 - TPOT chỉ đo sau khi hoàn tất: sai, có thể đếm thời gian thực.
 
 > Senior tip: Giảm TTFT bằng cách rút ngắn prompt, dùng prompt caching cho phần cố định, và chọn model nhỏ cho yêu cầu đơn giản. TPOT quan trọng đối với trang đọc nhiều (báo cáo dài). Theo dõi cả hai chỉ số trên dashboard ứng dụng.` },
+{ id: 'qz-aws-144', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng thanh toán gửi sự kiện vào SQS FIFO với deduplication ID. Producer bị lỗi mạng nên gửi lại cùng một message vài lần trong vòng 5 phút. Nhiều dev nghĩ deduplication ID đã đảm bảo xử lý đúng một lần, vì thế không viết handler idempotent. Phát biểu nào đúng nhất?',
+  options: [
+    'Deduplication ID của SQS FIFO ngăn producer gửi trùng message trong 5 phút, nên consumer chỉ cần xử lý thường mà không bị xử lý nhiều lần',
+    'Deduplication ID chỉ ngăn trùng ở phía gửi trong 5 phút; nếu consumer nhận message rồi crash trước khi xóa, message sẽ hiện lại và được xử lý lần hai, nên handler vẫn phải idempotent',
+    'Deduplication ID không dùng được với FIFO, chỉ dùng cho standard queue',
+    'Deduplication ID giữ vĩnh viễn nên message không bao giờ bị xử lý lại'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Deduplication ID của SQS FIFO chỉ ngăn trùng gửi trong khoảng 5 phút; nó không thay thế việc viết consumer idempotent, vì message vẫn có thể được giao lại nếu consumer không xóa kịp trước khi hết visibility timeout.
+
+### Cơ chế deduplication ID
+- Producer gắn cùng deduplication ID cho các lần gửi lại message giống nhau.
+- SQS nhớ ID trong 5 phút; nếu ID trùng trong khoảng đó, bản gửi sau bị loại, chỉ xử lý bản đầu.
+- Sau 5 phút, ID bị quên; gửi lại ID cũ được coi là message mới.
+
+### Tại sao vẫn cần handler idempotent
+- Consumer nhận message, message bị ẩn trong visibility timeout (mặc định 30 giây).
+- Nếu consumer xử lý xong nhưng chưa kịp gọi {{DeleteMessage}} trước khi hết hạn, hoặc bị crash, message hiện lại trong queue và được consumer khác (hoặc chính nó) nhận lại, dẫn đến xử lý lần hai.
+- Deduplication ID không ngăn trường hợp này vì đó là lần giao lại của cùng một message đã được gửi duy nhất, không phải producer gửi trùng ID.
+
+### Vì sao các phương án còn lại sai
+- Chỉ cần deduplication ID, không idempotent: sai, deduplication chỉ ngăn producer gửi trùng; consumer crash hoặc xử lý quá hạn vẫn dẫn đến xử lý nhiều lần.
+- Deduplication ID không dùng được với FIFO: sai, đây là đặc điểm của FIFO (standard queue không có).
+- Giữ vĩnh viễn: sai, ID chỉ nhớ trong 5 phút.
+
+> Senior tip: deduplication ID là lớp chống producer gửi trùng do lỗi mạng/retry; lớp chống xử lý nhiều lần thực sự là handler idempotent (dùng deduplication ID của message hoặc kiểm tra đơn hàng đã xử lý trong DB). Hai lớp đi cùng nhau, không thay thế lẫn nhau.`
+},
+{ id: 'qz-aws-145', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng publish sự kiện đơn hàng lên SNS topic. Có 3 subscriber: email (chỉ nhận sự kiện ĐƠN HÀNG TẠO), SMS (chỉ nhận ĐƠN HÀNG THANH TOÁN), và Lambda analytics (nhận tất cả). Muốn mỗi subscriber chỉ nhận sự kiện mình quan tâm mà không phải lọc lại trong code. Tính năng SNS nào phù hợp?',
+  options: [
+    'Dùng SQS queue làm trung gian, rồi mỗi consumer tự lọc message trong code',
+    'Thiết lập subscription filter policy trên từng subscription, gắn thuộc tính eventType; SNS chỉ đẩy message khớp policy tới subscriber đó',
+    'Tạo 3 SNS topic riêng, publish 3 lần cho mỗi sự kiện',
+    'Dùng SNS FIFO thay vì SNS chuẩn'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SNS có subscription filter policy: mỗi subscription gắn một bộ lọc JSON dựa trên thuộc tính message; SNS chỉ gửi message tới subscriber khi message khớp policy, nên subscriber không cần lọc lại trong code và không nhận message rác.
+
+### Cơ chế filter policy
+- Publisher gửi message kèm thuộc tính (ví dụ eventType = ĐƠN HÀNG TẠO).
+- Mỗi subscription có filter policy (ví dụ email chỉ nhận eventType bằng ĐƠN HÀNG TẠO).
+- SNS đánh giá policy trước khi đẩy; message không khớp sẽ không tới subscription đó, và không tính là thất bại của publisher.
+- Lambda analytics có thể để trống policy hoặc policy khớp tất cả để nhận mọi sự kiện.
+
+### Vì sao các phương án còn lại sai
+- SQS trung gian + lọc trong code: hoạt động nhưng phức tạp hơn; mỗi consumer vẫn phải duyệt hết message mới biết message của mình, trong khi filter policy của SNS làm việc này ở phía AWS.
+- 3 topic riêng, publish 3 lần: publisher phải biết và gọi nhiều topic, khó bảo trì khi thêm subscriber, không phải ý nghĩa của pub/sub.
+- SNS FIFO: FIFO đảm bảo thứ tự và không trùng, không phải công cụ lọc nội dung cho từng subscriber.
+
+> Senior tip: filter policy giảm lượng message consumer nhận và giúp một topic phục vụ nhiều subscriber khác nhau. Lưu ý filter policy đánh giá thuộc tính message, không phải nội dung body; nếu cần lọc theo nội dung, hãy đưa trường đó lên thuộc tính hoặc để consumer tự lọc.`
+},
+{ id: 'qz-aws-146', topic: 'aws', level: 'senior', multi: true,
+  q: 'Hệ thống ghi sự kiện clickstream của người dùng vào Kinesis Data Streams. Yêu cầu: sự kiện của cùng một userId phải theo thứ tự, hai ứng dụng consumer (analytics và fraud) đọc độc lập theo tốc độ riêng, và cần phát lại (replay) sự kiện trong 24 giờ vừa qua khi logic fraud sai. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Dùng partition key là userId để sự kiện cùng user vào cùng một shard, đảm bảo thứ tự trong từng user; thứ tự toàn cục trên toàn stream không được đảm bảo',
+    'Kinesis xóa record ngay khi có consumer đọc lần đầu, nên không thể replay',
+    'Enhanced fan-out cấp cho mỗi consumer một luồng đọc riêng 2 MB/s, tránh các consumer chia sẻ băng thông và thích hợp khi nhiều ứng dụng đọc cùng stream',
+    'Chỉ một consumer được phép đọc một stream tại một thời điểm',
+    'Để đảm bảo thứ tự, tất cả sự kiện phải dùng cùng một partition key'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Kinesis Data Streams chia dữ liệu theo shard, ghi/đọc có trần cố định mỗi shard, giữ record theo thời gian để replay, và nhiều consumer có thể đọc độc lập. Partition key quyết định thứ tự chỉ trong cùng một key; enhanced fan-out tách băng thông đọc cho mỗi consumer.
+
+### Vì sao hai phát biểu đúng
+- Phát biểu 0: cùng partition key (userId) được hash vào cùng một shard, nên sự kiện của một user luôn ghi theo thứ tự vào shard đó. Nhưng thứ tự chỉ đảm bảo trong từng user/key, không phải toàn cục trên toàn stream.
+- Phát biểu 2: enhanced fan-out cấp cho mỗi consumer một luồng đọc riêng (2 MB/s mỗi shard). Không bật, nhiều consumer trên cùng shard chia sẻ 2 MB/s, dễ bị hạn chế băng thông.
+
+### Vì sao các phương án còn lại sai
+- Xóa record khi đọc lần đầu / không replay: sai, Kinesis không xóa record khi đọc; record được giữ theo retention (mặc định 24 giờ, tối đa 365 ngày), consumer theo dõi số thứ tự và có thể đọc lại.
+- Chỉ một consumer đọc stream: sai, nhiều consumer/application có thể đọc cùng stream, mỗi theo cursor riêng.
+- Tất cả sự kiện cùng partition key: sai, dồn hết vào một shard tạo hot shard, mất tính song song; cùng partition key chỉ đảm bảo thứ tự trong key đó.
+
+> Senior tip: partition key nên có độ phân tán cao (userId hoặc hash của userId). Nếu cần replay lâu hơn 24 giờ, kéo retention lên (tối đa 365 ngày) hoặc lưu trữ dữ liệu xuống S3. Quan sát metric {{GetRecords.IteratorAgeMilliseconds}} để biết consumer chậm hơn publisher bao nhiêu.`
+},
+{ id: 'qz-aws-147', topic: 'aws', level: 'mid',
+  q: 'Hệ thống production chạy RDS PostgreSQL Multi-AZ (một primary và một standby đồng bộ) trong một region. Đội muốn một bản sao đọc ở region khác để phục vụ báo cáo và làm dự phòng khẩn cấp (DR). Phát biểu nào đúng nhất?',
+  options: [
+    'Multi-AZ standby có thể đặt ở region khác và tự failover sang region đó khi region chính hỏng',
+    'Read replica có thể tạo ở region khác, nhưng là bản sao bất đồng bộ, chỉ dùng để đọc và không tự động failover; khi cần chuyển sang replica đó thì phải promote thủ công',
+    'Multi-AZ và read replica là cùng một thứ, chỉ khác tên tùy region',
+    'Read replica luôn ghi đồng bộ zero lag với primary, nên có thể dùng như primary ngay lập tức'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Multi-AZ chỉ hoạt động trong cùng một region (standby ở AZ khác cùng region), mục đích high availability, không đọc được (bản cổ điển) và không phục vụ DR cross-region. Read replica có thể tạo ở region khác, nhưng là bản sao bất đồng bộ (có độ trễ chênh lệnh), dùng để đọc/reporting, và khi dùng làm DR phải promote thủ công thành primary, không tự failover.
+
+### Multi-AZ (cùng region)
+- Primary và standby đồng bộ trong hai AZ khác nhau của cùng region.
+- Failover tự động khi AZ chính hỏng, endpoint của instance không đổi.
+- Standby cổ điển không phục vụ đọc, và không thể đặt standby ở region khác.
+
+### Read replica (có thể cross-region)
+- Replica nhận thay đổi từ primary qua replication bất đồng bộ, nên có replication lag (thời gian chênh lệnh), đọc có thể thấy dữ liệu hơi cũ.
+- Dùng để offload báo cáo, truy vấn đọc nặng, hoặc làm bản sao ở region khác.
+- Không tự failover; khi region chính hỏng, quản trị viên promote replica thành primary (có downtime ngắn và dữ liệu có thể mất phần chênh lệnh chưa được replica).
+
+### Vì sao các phương án còn lại sai
+- Multi-AZ standby ở region khác: sai, Multi-AZ giới hạn trong cùng region.
+- Cùng một thứ: sai, Multi-AZ là HA cùng region, read replica là bản sao đọc (có thể cross-region).
+- Replica zero lag như primary: sai, replica bất đồng bộ có lag, không thể thay thế primary ngay lập tức mà không mất dữ liệu chênh lệnh.
+
+> Senior tip: cần DR cross-region với RPO rất nhỏ và RTO ngắn hơn promote thủ công, hãy xem Aurora Global Database (dựa trên storage, replicate cross-region, secondary có thể đọc và failover nhanh hơn), thay vì read replica đơn lẻ.`
+},
+{ id: 'qz-aws-148', topic: 'aws', level: 'senior',
+  q: 'Bật SnapStart cho hàm Lambda Java và publish một phiên bản mới. Sau đó dev invoke hàm và thấy invoke đầu tiên trên phiên bản mới vẫn bị cold start, chứ không phải khởi động tức thì từ snapshot. Vì sao?',
+  options: [
+    'SnapStart không hỗ trợ Java, chỉ hỗ trợ Python',
+    'Snapshot của SnapStart được tạo cho từng phiên bản function đã publish; invoke đầu tiên trên phiên bản mới trước khi snapshot sẵn sàng vẫn chạy init đầy đủ (cold), và chỉ các invoke sau đó dùng snapshot',
+    'SnapStart tự động xóa snapshot sau mỗi invoke, nên invoke đầu tiên luôn cold',
+    'SnapStart khiến invoke đầu tiên chậm hơn bình thường vì phải ghi snapshot'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SnapStart chụp ảnh JVM sau khi init và gắn ảnh đó vào một phiên bản function đã publish, không phải vào bản nháp $LATEST. Khi publish phiên bản mới (sau khi sửa code), AWS tạo snapshot mới; invoke đầu tiên trên phiên bản mới có thể vẫn phải chạy init đầy đủ cho đến khi snapshot sẵn sàng, sau đó các invoke tiếp theo dùng snapshot để khởi động nhanh.
+
+### Cơ chế SnapStart với phiên bản
+- Chỉ phiên bản đã publish của hàm mới được áp dụng SnapStart; $LATEST không nhận snapshot.
+- Khi cập nhật code và publish phiên bản mới, Lambda khởi tạo hàm (init) để tạo snapshot mới. Lần invoke đầu tiên trên phiên bản mới này vẫn có thể trải qua init đầy đủ.
+- Các invoke sau đó khôi phục từ snapshot, bỏ qua phần init, nên cold start giảm đáng kể.
+
+### Ghi nhớ về giá trị trong init
+- Các giá trị tạo trong init (UUID, timestamp, Random, kết nối AWS client) bị đóng băng trong snapshot và giống nhau ở mọi invoke restore, nên phải sinh giá trị duy nhất bên trong handler.
+
+### Vì sao các phương án còn lại sai
+- Không hỗ trợ Java: sai, SnapStart hỗ trợ Java 11, 17, 21 (cùng một số runtime khác).
+- Xóa snapshot sau mỗi invoke: sai, snapshot được dùng lại cho nhiều invoke trên cùng phiên bản.
+- Invoke đầu tiên chậm hơn bình thường: sai, invoke đầu tiên chạy init như một hàm thường, không chậm hơn do SnapStart.
+
+> Senior tip: sau mỗi lần thay đổi code/hàm, hãy publish phiên bản mới để tạo snapshot SnapStart, và đo lường chỉ sau khi snapshot đã sẵn sàng. Kết hợp SnapStart với provisioned concurrency nếu muốn giữ instances ấm trong khoảng cao điểm.`
+},
+{ id: 'qz-aws-149', topic: 'aws', level: 'senior', multi: true,
+  q: 'Công ty lưu trữ hồ sơ khách hàng với quy tắc truy cập không đều: một số tháng bị truy xuất nhiều, một số tháng lại hầu hết không ai đọc, và không thể dự đoán trước. Muốn chọn storage class của S3 tự động di chuyển object giữa các tầng truy cập theo thực tế sử dụng, tối thiểu thay đổi code. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'STANDARD_IA là lựa chọn tối ưu vì rẻ nhất mọi trường hợp',
+    'S3 Intelligent-Tiering tự động di chuyển object giữa tầng truy cập thường xuyên và ít truy cập dựa trên mô hình sử dụng thực tế, không cần quy tắc lifecycle',
+    'Intelligent-Tiering không phí truy xuất khi lấy object, nhưng thu một phí nhỏ theo mỗi object mỗi tháng để theo dõi và tự động di chuyển tầng',
+    'DEEP_ARCHIVE là phù hợp nhất vì chi phí lưu trữ thấp nhất và truy xuất ngay lập tức',
+    'Khi truy cập pattern không duy nhất, nên để tất cả ở STANDARD để tránh phí chuyển lớp'
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** Khi mẫu truy cập không thể dự đoán, S3 Intelligent-Tiering là storage class phù hợp: nó tự động di chuyển object giữa tầng truy cập thường xuyên (Frequent Access) và ít truy cập (Infrequent Access) dựa trên việc thực tế, không cần quy tắc lifecycle, và không có phí retrieval khi lấy object (chỉ thu phí nhỏ theo object/tháng cho khả năng tự động phân cấp).
+
+### Cơ chế Intelligent-Tiering
+- Object mới đưa vào tầng Frequent Access.
+- Nếu object không được truy cập trong 30 ngày (mặc định), chuyển tự động xuống Infrequent Access (lưu rẻ hơn, vẫn lấy trong mili giây).
+- Nếu truy cập lại, tự động đưa về Frequent Access. Có thể bật thêm tầng Archive Access và Deep Archive Access cho object lâu không đọc.
+- Không có phí retrieval, chỉ có phí monitoring nhỏ mỗi object mỗi tháng.
+
+### Vì sao các phương án còn lại sai
+- STANDARD_IA rẻ nhất mọi trường hợp: sai, IA phù hợp dữ liệu ít truy cập nhưng có hạn lưu tối thiểu 30 ngày và có phí retrieval; nếu truy cập đột ngột nhiều, phí retrieval và lưu Standard cao hơn Intelligent-Tiering.
+- DEEP_ARCHIVE truy xuất ngay lập tức: sai, Deep Archive là lưu trữ dài hạn cực rẻ, nhưng truy xuất cần vài giờ (thường 12-48 giờ) và có phí retrieval cao, không dùng cho dữ liệu cần truy xuất thường.
+- Để tất cả STANDARD: sai, với dữ liệu lớn và truy cập không đều, Standard tốn phí lưu cao nhất; Intelligent-Tiering tự động tối thiểu hóa chi phí.
+
+> Senior tip: Intelligent-Tiering thu phí monitoring mỗi object, nên không hiệu quả với object rất nhỏ (vài KB) hoặc dữ liệu luôn truy cập hằng ngày (thì dùng STANDARD). Kiểm tra số lượng object trước khi bật.`
+},
+{ id: 'qz-aws-150', topic: 'aws', level: 'mid',
+  q: 'Task ECS Fargate chạy code Java cần gọi S3 và DynamoDB. Dev gắn cùng một IAM role cho execution role và task role, rồi hardcode Access Key vào biến môi trường container để chắc chắn. Cách đúng nhất theo least privilege là gì?',
+  options: [
+    'Gắn mọi quyền vào execution role, để task role trống, và hardcode Access Key trong image cho app dùng',
+    'Execution role dùng cho ECS agent/Fargate (pull image ECR, đẩy log CloudWatch, đọc secret khai báo trong task definition); task role dùng cho code ứng dụng gọi AWS API (S3, DynamoDB) với policy tối thiểu, lấy credential tạm qua metadata, không hardcode Access Key',
+    'Chỉ cần task role, execution role có thể bỏ trống vì agent không cần quyền',
+    'Hardcode Access Key trong biến môi trường an toàn vì container chỉ những người trong team mới vào được'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** ECS tách hai role: execution role dùng cho ECS agent/Fargate trong việc hạ tầng (pull image, ghi log, đọc secret trong task definition), và task role dùng cho code ứng dụng trong container để gọi AWS API. Code nên dùng task role với policy tối thiểu và lấy credential tạm thời qua metadata endpoint, không hardcode Access Key.
+
+### Phân quyền
+- Execution role: gắn chính sách như AmazonECSTaskExecutionRolePolicy, cho phép ECR pull image, CloudWatch Logs, và đọc secret tham chiếu trong task definition.
+- Task role: policy chỉ quyền app thực sự cần (ví dụ s3:GetObject trên đúng bucket, dynamodb:GetItem trên đúng bảng). Mọi container trong cùng task chia sẻ task role này.
+- Credential: AWS SDK trong container gọi metadata endpoint để lấy credential tạm thời của task role; không cần lưu Access Key dài hạn.
+
+### Vì sao các phương án còn lại sai
+- Mọi quyền vào execution role, task role trống: agent không thể pull image/ghi log, task không khởi động; đồng thời vi phạm least privilege vì code app dùng role của hạ tầng.
+- Execution role bỏ trống: task không khởi động được, vì ECS agent cần nó để chuẩn bị container.
+- Hardcode Access Key: credential dài hạn lộ trong image, biến môi trường và task definition; khó xoay và nguy cơ rò rỉ cao. Đúng chuẩn là role cấp tạm thời.
+
+> Senior tip: task role và execution role là hai đối tượng khác nhau; một task khởi động được nhưng app nhận AccessDenied khi gọi DynamoDB thường do task role thiếu policy hoặc code nhầm dùng execution role. Thay đổi task role phải triển khai lại task (không sửa trên task đang chạy).`
+},
+{ id: 'qz-aws-151', topic: 'aws', level: 'mid',
+  q: 'EC2 instance trong private subnet (không có NAT Gateway) cần gửi log ứng dụng Java lên CloudWatch Logs. Hiện instance không gọi được dịch vụ AWS nào ngoài VPC. Giải pháp giữ traffic trong mạng AWS, không ra internet và tiết kiệm chi phí nhất là gì?',
+  options: [
+    'Tạo NAT Gateway ở private subnet, rồi instance gọi endpoint công cộng của CloudWatch Logs qua internet',
+    'Tạo Interface VPC Endpoint (AWS PrivateLink) cho CloudWatch Logs trong private subnet, bật Private DNS, agent CloudWatch trên instance gọi qua endpoint riêng',
+    'Tắt CloudWatch agent và để instance ghi log vào file, sau đó sao chép file thủ công',
+    'Tạo Gateway VPC Endpoint cho CloudWatch Logs và thêm route vào route table'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** CloudWatch Logs là dịch vụ hỗ trợ Interface VPC Endpoint (AWS PrivateLink). Tạo interface endpoint trong private subnet, bật Private DNS, thì agent CloudWatch trên instance gọi tên dịch vụ (logs.<region>.amazonaws.com) và traffic đi qua ENI endpoint trong mạng AWS, không qua NAT/internet, không tốn phí NAT data processing.
+
+### Cơ chế Interface endpoint
+- Endpoint tạo một hoặc nhiều ENI (card mạng ảo) trong subnet được chọn, mỗi ENI có private IP.
+- Với Private DNS bật, tên dịch vụ AWS được phân giải về private IP của ENI endpoint thay vì địa chỉ công cộng.
+- Instance trong private subnet gửi log qua ENI này, giữ toàn bộ traffic trong mạng AWS.
+
+### Vì sao các phương án còn lại sai
+- NAT Gateway + endpoint công cộng: traffic ra internet, tốn phí NAT Gateway (giờ và data processing), và trái yêu cầu không ra internet.
+- Ghi file và sao chép thủ công: không tự động, không tích hợp CloudWatch Logs, và vẫn cần cách truyền file ra ngoài.
+- Gateway endpoint cho CloudWatch Logs: sai, gateway endpoint chỉ hỗ trợ S3 và DynamoDB; CloudWatch Logs dùng interface endpoint.
+
+> Senior tip: hãy đặt interface endpoint với subnet ở mỗi AZ có instance (tối đa một subnet mỗi AZ), giống quy tắc của interface endpoint khác; nếu chỉ tạo ENI ở một AZ, instance ở AZ khác phải đi chéo AZ và phụ thuộc AZ có ENI.`
+},
+{ id: 'qz-aws-152', topic: 'aws', level: 'lead', multi: true,
+  q: 'Ứng dụng Spring Boot ghi log exception ra CloudWatch Logs. Đội muốn tạo alarm khi số dòng log chứa từ ERROR vượt quá ngưỡng trong 5 phút, thay vì theo dõi CPU. Hai phát biểu nào đúng về cách dùng CloudWatch Logs metric filter và alarm? (Chọn 2)',
+  options: [
+    'Tạo metric filter với pattern liệt kê từ ERROR, CloudWatch biến mỗi sự kiện khớp thành một datapoint của metric tùy chỉnh, sau đó đặt alarm trên metric đó',
+    'Metric filter chỉ đếm được số lần xuất hiện từ ERROR trong một dòng log, không thể biến thành metric để đặt alarm',
+    'Khi không có dòng log nào khớp pattern trong khoảng đánh giá, metric không có datapoint; cần chọn TreatMissingData cho alarm để tránh trạng thái INSUFFICIENT_DATA gây nhiễu',
+    'Alarm trên log metric filter có thể báo động ngay khi có một dòng ERROR duy nhất, không thể đặt yêu cầu M trên N datapoint',
+    'Metric filter phải chạy trên EC2 instance và không thể dùng với log agent gửi lên CloudWatch Logs'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** CloudWatch Logs có metric filter: bạn định nghĩa pattern (ví dụ chứa từ ERROR), CloudWatch quét log stream và biến mỗi sự kiện khớp thành datapoint của một metric tùy chỉnh; sau đó đặt alarm trên metric đó. Khi không có log khớp trong khoảng đánh giá, metric thiếu datapoint, nên cần tuỳ chọn TreatMissingData để alarm không rơi vào INSUFFICIENT_DATA gây nhiễu.
+
+### Cơ chế metric filter + alarm
+- Metric filter quét log đã gửi lên CloudWatch Logs (bằng CloudWatch agent hoặc SDK), không cần cài đặt gì trên EC2 ngoài agent gửi log.
+- Mỗi sự kiện log khớp pattern tạo một datapoint (ví dụ giá trị 1); CloudWatch tổng hợp theo khoảng thời gian của alarm.
+- Đặt alarm trên metric này với ngưỡng (ví dụ hơn 5 lỗi trong 5 phút) và số datapoint yêu cầu (M trên N).
+
+### Xử lý dữ liệu thiếu
+- Nếu không có dòng log ERROR nào trong khoảng đánh giá, metric không có datapoint. Mặc định alarm chuyển sang INSUFFICIENT_DATA, có thể gây thông báo nhiễu.
+- Đặt TreatMissingData = notBreaching để chỉ báo khi có dữ liệu thật vượt ngưỡng; hoặc dùng missing/breaching tùy ý nghĩa nghiệp vụ (ví dụ không có log thành công là hỏng thì dùng breaching).
+
+### Vì sao các phương án còn lại sai
+- Chỉ đếm trong một dòng, không thành metric: sai, metric filter biến sự kiện khớp thành datapoint của metric tùy chỉnh, có thể đặt alarm.
+- Báo ngay khi một dòng ERROR, không thể M trên N: sai, alarm hỗ trợ Datapoints to alarm (M trên N) và ngưỡng, không bắt buộc phải báo ngay lập tức.
+- Phải chạy trên EC2, không dùng được với agent: sai, metric filter chạy trên dịch vụ CloudWatch Logs về phía AWS; EC2 chỉ cần agent để gửi log lên.
+
+> Senior tip: đặt ngưỡng lỗi dựa trên baseline bình thường (ví dụ số lỗi mỗi giờ bình thường) và dùng M trên N để tránh báo do nhảy số đột xuất; kết hợp với alarm trên sự có mặt của log để biết agent đã ngừng gửi log hay không.`
+},
+{ id: 'qz-aws-153', topic: 'aws', level: 'mid',
+  q: 'Đội cần chạy một hàm Lambda xuất báo cáo hàng tuần vào lúc 20:00 thứ Sáu theo múi giờ Việt Nam, không có sự kiện từ dịch vụ AWS nào kích hoạt. Dịch vụ AWS nào phù hợp nhất và ít thay đổi code nhất?',
+  options: [
+    'EventBridge Rule với event pattern từ EC2 state change',
+    'EventBridge Schedule (cron) gọi Lambda theo lịch, cấu hình múi giờ và cron expression',
+    'Kinesis Data Streams với producer ghi sự kiện định kỳ',
+    'SNS topic với subscription là Lambda và publish theo tay'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Khi cần gọi một target (ví dụ Lambda) theo lịch định kỳ mà không có sự kiện từ dịch vụ AWS, dùng EventBridge Schedule (cron-based schedule). Bạn cấu hình cron expression và múi giờ (ví dụ Asia/Ho_Chi_Minh), EventBridge gọi Lambda đúng giờ, không cần viết producer hay publisher theo tay.
+
+### Cơ chế EventBridge Schedule
+- Tạo schedule với cron expression (ví dụ 0 20 ? * 6 * cho 20:00 mỗi thứ Sáu) và múi giờ.
+- Chọn target là Lambda function (hoặc Step Functions, API Gateway, v.v.).
+- EventBridge quản lý việc gọi đúng giờ, xử lý lại khi thất bại (retry policy) và có thể bật/tắt schedule.
+
+### Vì sao các phương án còn lại sai
+- EventBridge Rule với event pattern EC2: rule phản ứng sự kiện từ dịch vụ AWS, không phải chạy theo lịch đồng hồ.
+- Kinesis Data Streams: Kinesis là stream sự kiện thời gian thực, cần producer ghi liên tục, không phải công cụ chạy theo lịch.
+- SNS topic publish theo tay: SNS cần publisher gọi Publish, không có cơ chế lịch thời gian trong mình.
+
+> Senior tip: Cron expression trong EventBridge Schedule dùng múi giờ bạn chọn (ví dụ Asia/Ho_Chi_Minh), nên không phải tính toán sai lệch UTC theo tay. Kiểm tra lại cron khi đổi múi giờ hoặc khi có giờ mùa hè nếu múi giờ áp dụng.`
+},
 );
