@@ -10493,5 +10493,400 @@ spring:
     'Phòng ngừa: code review bắt buộc TTL cho mọi SET, default TTL ở client, load test flash sale, chaos test eviction, runbook Redis memory pressure.'
   ],
   tags: ['redis', 'oom', 'maxmemory', 'volatile-lru', 'ttl', 'eviction', 'session', 'lettuce', 'cache']
+},
+{
+  id: 'lab-incident-066',
+  category: 'incident',
+  title: 'Thundering herd khi hot cache key hết hạn: 5.000 request/giây cùng miss, PostgreSQL cạn connection, p99 vọt 12 giây',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn **ShopVN** chạy **price-service** (Spring Boot 3.3, Spring Cache + Redis Lettuce 6.2, 8 pod, Tomcat 200 thread, Hikari 20 connection/pod) phục vụ giá realtime cho **10 mã chứng khoán hot**. Mỗi mã dùng một key cache theo mẫu {{price:stock:VCB}}, {{price:stock:VIC}}... (TTL **5 giây**). Khi cache miss, service chạy truy vấn join 3 bảng trên PostgreSQL 15 (khoảng 45 ms khi DB rảnh). Lúc **09:30:00** (giờ mở cửa), TTL của 10 key hot cùng hết hạn.
+  
+**Triệu chứng:** Từ 09:30:00, p99 của API giá vọt từ 50 ms lên **12 giây**, CPU DB lên 98%, Hikari pool cạn (active 20, idle 0, waiting 160 trên mỗi pod), hit ratio Redis từ 99.8% rơi xuống 0.5% trong 1 giây. 5.000 request/giây vào 10 key (khoảng 500 req/s/key) cùng miss và truy vấn DB. Các API khác dùng chung DB (portfolio, order) cũng chậm theo. Một bạn đề xuất "tăng TTL lên 30 giây" và một bạn khác "thêm synchronized lock ở Java".
+  
+**Dữ liệu thu thập:** Metric Prometheus 100ms quanh 09:30, Redis MONITOR sample, log ứng dụng, pg_stat_activity và mã nguồn cache.`,
+  artifacts: [
+    {
+      name: 'grafana-09h30.txt',
+      lang: 'text',
+      content: `# hit_ratio = sum(rate(cache_gets_total{cache="price",result="hit"}[100ms])) / sum(rate(cache_gets_total{cache="price"}[100ms]))
+# miss/s    = so lan cache khong co moi 100ms
+# db_query  = so truy van loadPrice HOAN TAT cho 10 ma hot moi 100ms (delta)
+# tomcat    = tong thread ban cua price-service (max 8 x 200 = 1600)
+# hikari    = tong connection DB dang su dung / dang cho (max active 160)
+# db_cpu    = rate(process_cpu_seconds_total{service="postgres"}[100ms]) / 16 * 100
+  
+time       req/s  hit_ratio  miss/s  db_query  price_p99  tomcat  hikari(act/pend)  db_cpu
+09:29:59.9   5,020     99.8%      10       0        52 ms      180          45/0         28%
+09:30:00.0   5,010     99.8%      12       0        50 ms      175          42/0         29%
+09:30:00.1   5,000      0.5%   4,975      340      2.1 s     1,450         160/1,320      82%
+09:30:00.2   4,980      0.0%   4,980      355      5.8 s     1,600         160/1,480      95%
+09:30:00.3   5,010      0.0%   5,010      350      9.4 s     1,600         160/1,520      98%
+09:30:00.4   5,020      0.0%   5,020      360     11.8 s     1,600         160/1,540      98%
+09:30:00.5   5,010      0.0%   5,010      355     12.1 s     1,600         160/1,560      98%
+09:30:00.6   4,990     12.0%   4,390      345      8.5 s     1,400         160/1,280      90%
+09:30:00.7   5,000     48.0%   2,600      320      3.2 s      800          150/650        62%
+09:30:00.8   5,020     85.0%      750      280      650 ms      300           80/20         38%
+09:30:00.9   5,010     97.0%      150      120      120 ms       80           45/0         30%
+09:30:01.0   5,000     99.8%       10       0        53 ms       75           42/0         28%
+
+# Key het han luc 09:30:00.000 chac chan (TTL 5s). 10 key hot cung het han cung mot luc.
+# db_query = so truy van HOAN TAT (completed) moi 100ms. Max throughput ~160 conn / 0.045s = ~3.5k qps = ~350/100ms.
+# p99 binh thuong 50 ms -> vung 12 giay khi stampede.`,
+    },
+    {
+      name: 'redis-monitor-09h30.txt',
+      lang: 'text',
+      content: `$ redis-cli -h redis-price MONITOR | grep "price:stock:"   (sample 09:30:00.1 - 09:30:00.9)
+1792646400.102114 [0 10.42.6.14:51022] "GET" "price:stock:VCB"
+1792646400.102131 [0 10.42.7.33:40418] "GET" "price:stock:VCB"
+... (hang chuc GET cung key tra ve nil trong 100ms dau) ...
+1792646400.218006 [0 10.42.7.33:40418] "SET" "price:stock:VCB" "123450" "PX" "5000"
+1792646400.220410 [0 10.42.6.14:51022] "SET" "price:stock:VCB" "123450" "PX" "5000"
+... (tong ~180 lenh SET cung key VCB, cung gia tri, tu 09:30:00.2 den 09:30:00.5) ...
+1792646400.512233 [0 10.42.6.21:52944] "SET" "price:stock:VCB" "123450" "PX" "5000"
+  
+# Tuong tu 10 key: VCB, VIC, VHM, FPT, MWG, HPG, TCB, VPB, BID, MSN. Moi key ~150-200 SET.
+# Tong SET 10 key: ~1.800 lenh trong 0.9 giay, thay vi 10 lenh (moi key 1 lan).
+# So SET lon hon so request hoan tat do @Cacheable khong co sync: nhieu thread cung chay query va SET, nhung chi request dau tien co ket qua tra ve client.`,
+    },
+    {
+      name: 'postgres-and-code.txt',
+      lang: 'text',
+      content: `-- pg_stat_activity luc 09:30:00.3
+shop=# SELECT state, coalesce(wait_event_type,'CPU') AS wait, count(*), left(query, 60) AS q
+     FROM pg_stat_activity WHERE datname = 'shopvn' GROUP BY 1, 2, 4 ORDER BY 3 DESC LIMIT 4;
+ state  |  wait  | count |                              q
+--------+--------+-------+--------------------------------------------------------------
+ active | CPU    |   148 | SELECT p.symbol, p.price, p.volume, p.ts FROM price p JOIN ...
+ active | LWLock |    12 | SELECT p.symbol, p.price, p.volume, p.ts FROM price p JOIN ...
+ idle   | Client |    20 | COMMIT
+ (3 rows)
+ -- Tong 160 session = Hikari 20 connection x 8 pod, toan bo chay cung truy van loadPrice.
+ 
+ // ===== PriceService.java =====
+ @Cacheable(cacheNames = "price", key = "'stock:' + #symbol")
+ public StockPrice getPrice(String symbol) {
+     log.debug("cache miss price:stock:{} -> loading", symbol);
+     long t0 = System.nanoTime();
+     StockPrice price = repo.loadPrice(symbol);   // join 3 bang, ~45 ms khi DB rong
+     log.info("loaded symbol={} price={} in {} ms", symbol, price.getPrice(), (System.nanoTime() - t0) / 1_000_000);
+     return price;
+ }
+ 
+ // ===== CacheConfig.java =====
+ @Bean
+ RedisCacheManager cacheManager(RedisConnectionFactory cf) {
+     RedisCacheConfiguration cfg = RedisCacheConfiguration.defaultCacheConfig()
+             .entryTtl(Duration.ofSeconds(5))
+             .serializeValuesWith(RedisSerializationContext.SerializationPair
+                     .fromSerializer(new GenericJackson2JsonRedisSerializer()));
+     return RedisCacheManager.builder(cf).cacheDefaults(cfg).enableStatistics().build();
+ }`,
+    }
+  ],
+  questions: [
+    'Giải thích cơ chế gây ra thundering herd (cache stampede). Vì sao 5.000 request/giây chỉ mất 0.9 giây để tạo ra ~12.500 truy vấn DB thay vì 10?',
+    'Dùng số liệu: hit ratio rơi từ 99.8% xuống 0%, db_query từ 0 lên 2.010/100ms, Hikari waiting 1.560. Tại sao CPU DB 98% dù truy vấn chỉ 45 ms bình thường?',
+    'Đánh giá hai đề xuất: "tăng TTL 30 giây" và "thêm synchronized lock ở Java". Bạn sẽ sửa thế nào ngay và dài hạn?'
+  ],
+  hints: [
+    '10 key hot cùng hết hạn lúc 09:30:00.000. @Cacheable mặc định không khoá: ai miss đều tự chạy truy vấn. 500 req/s/key × 10 key = 5.000 req/s cùng miss.',
+    'Mỗi pod Hikari 20 connection, 8 pod = 160 connection tối đa. 5.000 req/s × ~0.4s (query chậm do tranh CPU) = 2.000 connection đồng thời cần, vượt 160. PostgreSQL context switch và LWLock làm 45 ms thành 12 giây.',
+    'Tăng TTL chỉ giảm tần suất (5s -> 30s), mỗi lần stampede vẫn sập DB. synchronized lock chỉ bảo vệ trong một JVM; 8 pod → 8 lock riêng biệt, không ngăn stampede phân tán.',
+    'Sửa: @Cacheable(sync=true) khoá trong JVM; refresh-ahead (job @Scheduled 1s nạp lại trước khi hết TTL); stale-while-revalidate với khoá phân tán (SET NX); bulkhead DB (pool riêng nhỏ cho price); statement_timeout 500ms.'
+  ],
+  answer: `**Tóm tắt:** Đây là **thundering herd (cache stampede)** trên **10 hot key** cùng hết hạn lúc **09:30:00.000** (TTL 5 giây). Khi 10 key giá chứng khoán hot mất hết, 5.000 request/giây (500 req/s/key) cùng miss cache. Vì {{@Cacheable}} không có cơ chế gộp request, mỗi request tự chạy truy vấn DB. ~1.800 truy vấn DB hoàn tất trong 0.9 giây (thay vì 10) làm CPU DB 98%, Hikari pool 160 connection cạn, p99 vọt từ 50 ms lên 12 giây. Các API khác dùng chung DB cũng chậm theo.
+  
+### Cơ chế
+
+1. **09:30:00.000**: 10 key {{price:stock:VCB}}, {{price:stock:VIC}}... hết hạn TTL 5 giây cùng lúc (do warm-up job nạp lúc 09:29:55).
+2. Lúc 5.000 request/giây, chỉ trong vài mili giây hàng trăm request/key thấy miss. {{@Cacheable}} mặc định **không khoá** → mỗi request tự gọi {{repo.loadPrice()}}.
+3. Hikari giới hạn 20 connection/pod × 8 pod = **160 connection**. 5.000 truy vấn cùng lúc xếp hàng: {{waiting}} lên 1.560, {{active}} 160. {{pg_stat_activity}} cho thấy **148 + 12 = 160** session chạy cùng truy vấn (148 CPU, 12 LWLock).
+4. Truy vấn 45 ms trở thành 12 giây vì 160 truy vấn tranh CPU, context switch, LWLock. Tomcat 1.600 thread bận chờ connection.
+5. Truy vấn đầu xong ~09:30:00.2 SET Redis, hit ratio tăng dần. Nhưng các loader đã khởi động trước vẫn tiếp tục chạy và SET (~180 lần/key), làm TTL trôi theo SET cuối.
+
+### Bằng chứng định lượng
+
+- Redis MONITOR: **~1.800 lệnh SET** cho 10 key (mỗi key ~180 SET) từ 09:30:00.2 đến 09:30:00.9, thay vì 10 SET (mỗi key 1 lần).
+- Metric: {{miss/s}} 10 → 5.010, {{db_query}} 0 → 360/100ms (gần giới hạn throughput 160 conn), {{hit_ratio}} 99.8% → 0%, {{hikari waiting}} 0 → 1.560, {{db_cpu}} 29% → 98%.
+- {{pg_stat_activity}}: 160 session chạy cùng 1 truy vấn, CPU 148, LWLock 12.
+- p99 50 ms → 12.1 giây (09:30:00.5), hồi phục 09:30:01.0 khi cache nạp xong.
+
+### Đánh giá các đề xuất
+
+- **Tăng TTL lên 30 giây**: chỉ giảm tần suất stampede từ 20 lần/phút xuống 3 lần/phút, mỗi lần vẫn sập DB 1 giây. Dữ liệu giá chứng khoán realtime không chấp nhận được độ trễ 30 giây.
+- **synchronized lock ở Java**: chỉ khoá trong **một JVM**. 8 pod có 8 lock riêng biệt → mỗi pod vẫn có 500 req/s/key cùng miss. Không ngăn stampede phân tán.
+
+### Cách sửa
+
+**Ngắn hạn (deploy trong giờ):**
+1. **{{@Cacheable(sync = true)}}**: trong một JVM chỉ 1 thread nạp mỗi key, các thread khác chờ. 8 pod → tối đa 8 truy vấn/key thay vì 500. DB chịu được 80 truy vấn đồng thời.
+2. **Refresh-ahead**: job {{@Scheduled(fixedRate = 1000)}} (1 giây) gọi {{@CachePut}} cho 10 key hot. TTL vẫn 5s làm lưới an toàn. Key không bao giờ hết hạn trong giờ giao dịch.
+
+**Dài hạn:**
+
+- **Stale-while-revalidate (logical expiry)**: lưu {{softExpireAt}} trong value, TTL vật lý 15 giây. Khi quá {{softExpireAt}}, 1 request giành khoá {{SET lock:price:stock:VCB NX PX 2000}} và refresh async; các request khác trả dữ liệu cũ vài giây.
+
+~~~java
+CachedValue<StockPrice> v = redis.get(key);
+if (v != null && v.softExpireAt().isAfter(Instant.now())) return v.data();
+if (v != null && lock.tryAcquire("lock:" + key, Duration.ofSeconds(2))) refreshAsync(symbol);
+return v != null ? v.data() : loadWithLock(symbol);
+~~~
+
+- **Cache 2 tầng**: Caffeine trong pod ({{refreshAfterWrite(500ms)}}, {{expireAfterWrite(10s)}}) + Redis tầng 2. Giảm 5.000 GET/giây vào 1 key Redis (hot key shard).
+- **Bảo vệ DB**: pool connection riêng cho price-service (bulkhead 10 connection), {{statement_timeout = 500ms}}, tối ưu index truy vấn. DB portfolio/order không bị chiếm dụng.
+
+### Phòng ngừa và alert
+
+- Alert {{miss/s}} tăng > 100 lần mức nền hoặc hit ratio < 90% trong 500ms.
+- Alert {{db_query}} của loadPrice vượt 50/100ms (bình thường ~0).
+- Load test: xoá 10 key hot ({{DEL}}) lúc 5.000 req/s, quan sát p99.
+- Dashboard chu kỳ 5 giây: stampede thường có chu kỳ gần bằng TTL.
+
+> Senior tip: Với dữ liệu realtime (giá chứng khoán, tỷ giá), TTL ngắn là bắt buộc. Câu hỏi quan trọng: "Khi 10 key hot cùng mất ở giờ cao điểm thì sao?" Cách duy nhất an toàn: **refresh-ahead** (key không bao giờ hết hạn) + **khoá khi nạp** (sync=true hoặc khoá phân tán). TTL là lưới an toàn, không phải cơ chế làm mới chính.`,
+  rubric: [
+    'Nhận diện stampede 10 hot key cùng hết hạn TTL 5s: @Cacheable không khoá → 500 req/s/key tự chạy truy vấn; 1.800 truy vấn DB hoàn tất (MONITOR ~180 SET/key) thay vì 10.',
+    'Dẫn chứng: hit_ratio 99.8% → 0%, db_query 0 → 360/100ms (gần giới hạn 160 conn), Hikari waiting 1.560, pg_stat_activity 160 session cùng truy vấn, p99 50ms → 12.1s.',
+    'Giải thích CPU DB 98%: 160 truy vấn tranh CPU/LWLock làm 45ms thành 12s; Little law 5.000 req/s × 0.4s = 2.000 connection cần > 160.',
+    'Phản biện đúng: tăng TTL chỉ giảm tần suất, dữ liệu cũ hơn; synchronized lock chỉ bảo vệ 1 JVM, 8 pod vẫn stampede.',
+    'Đề xuất: sync=true (khoá JVM), refresh-ahead 1s, stale-while-revalidate + khoá phân tán, cache 2 tầng (Caffeine), bulkhead DB pool riêng + statement_timeout; alert miss/s, hit_ratio, db_query.'
+  ],
+  tags: ['cache-stampede', 'redis', 'hot-key', 'spring-cache', 'postgresql', 'stock-trading', 'refresh-ahead', 'thundering-herd', 'sync', 'stale-while-revalidate']
+},
+{
+  id: 'lab-incident-067',
+  category: 'incident',
+  title: 'Mobile client retry không idempotent tạo đơn trùng: 3 retry/sự kiện, 12% đơn trùng, khách khiếu nại bị trừ tiền 2-3 lần',
+  level: 'senior',
+  scenario: `**Bối cảnh (giải thích thuật ngữ):**
+- **Mobile app** (React Native) gọi API đặt hàng **{{POST /api/v1/orders}}** của **order-service** (Spring Boot 3.3, PostgreSQL 15, 6 pod, Tomcat 200 thread, Hikari 20 connection/pod).
+- **Retry** là cơ chế client tự gửi lại request khi không nhận được phản hồi (timeout, network error, 5xx). **Exponential backoff** là chờ lâu dần giữa các lần retry (ví dụ 1s, 2s, 4s).
+- **Idempotency key** là khoá định danh duy nhất cho một phép toán, giúp hệ thống nhận diện yêu cầu trùng lặp và chỉ xử lý một lần (ví dụ {{Idempotency-Key: order-uuid}}).
+- **Kind/Unkind retry**: Retry **kind** (hiền lành) chỉ retry khi chắc chắn request chưa được xử lý (network error trước khi gửi, timeout client). Retry **unkind** (không hiền) retry cả khi server đã xử lý xong nhưng response mất (timeout server, 5xx) → dễ tạo trùng.
+
+Traffic bình thường **800 request/giây** đặt hàng. p99 API **180 ms**. Mobile app config retry: **max 3 lần**, **exponential backoff 1s/2s/4s**, retry mọi lỗi **network error, timeout, 5xx**. Không truyền **Idempotency-Key**. Order-service sinh orderId bằng UUID ngẫu nhiên tại server.
+
+**Triệu chứng:** Ngày 12/12/2026 lúc 14:00, CDN có sự cố khiến **5% request mobile bị timeout 10 giây** (client timeout 10s, server xử lý xong 200ms). Mobile app retry 3 lần cho từng timeout. Kết quả: **12% đơn hàng bị trùng** (cùng user, cùng sản phẩm, cùng thời điểm ±2 giây). Khách khiếu nại bị trừ tiền 2-3 lần. Log order-service cho thấy các request trùng đến cách nhau 1-4 giây, mỗi request sinh orderId khác nhau, đều INSERT thành công. Payment-service (gọi sau khi tạo đơn) cũng bị gọi trùng, trừ tiền trùng.
+
+**Dữ liệu thu thập:** Log mobile app (Charles proxy), log order-service (correlationId), metric Prometheus, cấu hình retry mobile, mã order-service tạo đơn.`,
+  artifacts: [
+    {
+      name: 'charles-proxy-mobile.log',
+      lang: 'text',
+      content: `# Charles Proxy, ShopVN app v3.2.1, user U-100234, 12/12/2026 14:00:12 - 14:00:25
+# Request 1: timeout sau 10 giây (CDN drop response)
+POST https://api.shopvn.com/api/v1/orders  ->  [10.002s] timeout (khong nhan response)
+# Request 2: retry 1 (sau 1 giây)
+POST https://api.shopvn.com/api/v1/orders  -> 201 Created  210 ms  {"orderId":"ORD-20261212-0088123","status":"CONFIRMED"}
+# Request 3: retry 2 (sau 2 giây)
+POST https://api.shopvn.com/api/v1/orders  -> 201 Created  195 ms  {"orderId":"ORD-20261212-0088456","status":"CONFIRMED"}
+# Request 4: retry 3 (sau 4 giây)
+POST https://api.shopvn.com/api/v1/orders  -> 201 Created  205 ms  {"orderId":"ORD-20261212-0088789","status":"CONFIRMED"}
+# 3 don hang duoc tao cho 1 yeu cau cua khach. Tong tien tru 3 lan.
+# Tuong tu 400+ khach khac trong 5 phut (5% timeout rate x 800 req/s x 300s = 12.000 request timeout -> 36.000 don tao).`,
+    },
+    {
+      name: 'order-service-correlation.log',
+      lang: 'text',
+      content: `2026-12-12T14:00:12.104+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-88] v.s.o.OrderController : POST /api/v1/orders correlationId=mobile-U-100234-1765497612104 user=U-100234
+2026-12-12T14:00:12.305+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-88] v.s.o.OrderService : created order ORD-20261212-0088123 user=U-100234 items=[SKU-88123] amount=1250000
+2026-12-12T14:00:12.312+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-88] v.s.o.PaymentClient : charge order=ORD-20261212-0088123 amount=1250000 -> 200 OK
+2026-12-12T14:00:12.315+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-88] v.s.o.OrderController : response 201 Created orderId=ORD-20261212-0088123
+# Response mat do CDN timeout, client khong nhan duoc
+2026-12-12T14:00:13.110+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-89] v.s.o.OrderController : POST /api/v1/orders correlationId=mobile-U-100234-1765497613110 user=U-100234
+2026-12-12T14:00:13.312+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-89] v.s.o.OrderService : created order ORD-20261212-0088456 user=U-100234 items=[SKU-88123] amount=1250000
+2026-12-12T14:00:13.318+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-89] v.s.o.PaymentClient : charge order=ORD-20261212-0088456 amount=1250000 -> 200 OK
+2026-12-12T14:00:13.320+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-89] v.s.o.OrderController : response 201 Created orderId=ORD-20261212-0088456
+2026-12-12T14:00:15.115+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-90] v.s.o.OrderController : POST /api/v1/orders correlationId=mobile-U-100234-1765497615115 user=U-100234
+2026-12-12T14:00:15.318+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-90] v.s.o.OrderService : created order ORD-20261212-0088789 user=U-100234 items=[SKU-88123] amount=1250000
+2026-12-12T14:00:15.324+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-90] v.s.o.PaymentClient : charge order=ORD-20261212-0088789 amount=1250000 -> 200 OK
+2026-12-12T14:00:15.326+07:00  INFO 1 --- [order-service] [http-nio-8080-exec-90] v.s.o.OrderController : response 201 Created orderId=ORD-20261212-0088789
+# 3 request khac correlationId (client sinh moi moi lan), sinh 3 orderId khac nhau, deu INSERT thanh cong.`,
+    },
+    {
+      name: 'prometheus-14h00-14h05.txt',
+      lang: 'text',
+      content: `# order-service, 14:00-14:05
+# req = rate(http_server_requests_seconds_count{service="order-service",uri="/api/v1/orders"}[10s])
+# dup_order = rate(order_created_total{duplicate="true"}[10s]) (custom metric tu code kiem tra trung)
+# p99 = histogram_quantile(0.99, http_server_requests_seconds_bucket{service="order-service",uri="/api/v1/orders"})
+# payment_charge = rate(payment_charge_total[10s])
+# cdn_timeout = rate(cdn_response_timeout_total[10s])
+
+time       req/s  dup_order/s  dup_rate  p99     payment_charge/s  cdn_timeout/s
+13:55       810       0           0.0%      180 ms     810               0
+14:00       805       0           0.0%      185 ms     805               0
+14:00:30  1,120    95           8.5%      195 ms     1,120            42
+14:01:00  1,280    180          14.1%     205 ms     1,280            40
+14:02:00  1,350    210          15.6%     210 ms     1,350            38
+14:03:00  1,380    220          15.9%     215 ms     1,380            37
+14:04:00  1,400    225          16.1%     220 ms     1,400            36
+14:05:00  1,410    230          16.3%     225 ms     1,410            35
+# req/s vung len 1.410 (goc 800 + 3 retry x 40 timeout/s x 3 = 1.120 them).
+# dup_rate 16% tai dinh. payment_charge = req/s (goi trung).`,
+    },
+    {
+      name: 'mobile-retry-config-and-order-code.txt',
+      lang: 'text',
+      content: `// Mobile app retry config (axios-retry / custom) - CO BUG
+const api = axios.create({ timeout: 10000 });  // 10s timeout
+api.interceptors.response.use(null, async (error) => {
+    const config = error.config;
+    if (!config || !config.__retryCount) config.__retryCount = 0;
+    // Retry tat ca loi: network error, timeout, 5xx
+    // BUG: dieu kien sai logic - retry khi retryCount >= 3 (nên la < 3) HOAC khong co response
+    if (config.__retryCount >= 3 || !error.response) {
+        // Neu la network error (error.response undefined) HOAC timeout/5xx -> retry
+        config.__retryCount++;
+        const delay = Math.pow(2, config.__retryCount - 1) * 1000; // 1s, 2s, 4s
+        await new Promise(r => setTimeout(r, delay));
+        return api(config);
+    }
+    return Promise.reject(error);
+});
+
+// OrderController.java
+@PostMapping("/api/v1/orders")
+public ResponseEntity<OrderResponse> create(@RequestBody CreateOrderRequest req) {
+    Order order = orderService.create(req);   // INSERT order (sinh UUID ngau nhien)
+    paymentClient.charge(order.getId(), order.getAmount()); // goi payment
+    return ResponseEntity.status(201).body(new OrderResponse(order.getId()));
+}
+
+// OrderService.java
+@Transactional
+public Order create(CreateOrderRequest req) {
+    Order order = new Order();
+    order.setId(UUID.randomUUID().toString());  // KHONG co idempotency key tu client
+    order.setUserId(req.getUserId());
+    order.setItems(req.getItems());
+    order.setAmount(req.getAmount());
+    order.setStatus(OrderStatus.CONFIRMED);
+    return orderRepo.save(order);  // INSERT, khong kiem tra trung
+}
+
+// PaymentClient.java
+public ChargeResponse charge(String orderId, long amount) {
+    return restTemplate.postForObject(paymentUrl + "/v1/charges", 
+        new ChargeRequest(orderId, amount), ChargeResponse.class);
+}
+
+// KHONG CO: Idempotency-Key header, KHONG CO: kiem tra trung user+item+time, KHONG CO: unique constraint DB.`,
+    }
+  ],
+  questions: [
+    'Tại sao 5% timeout lại dẫn đến 16% đơn trùng? Tính toán: 800 req/s gốc, 5% timeout = 40 timeout/s, mỗi timeout retry 3 lần = 120 request thêm/s, tổng 920 req/s. Trong 5 phút tạo 276.000 đơn thay vì 240.000. Dẫn chứng từ metric Prometheus.',
+    'Giải thích vì sao retry "unkind" (retry cả timeout/5xx khi server đã xử lý xong) tạo đơn trùng. Mobile app retry logic sai ở đâu? Dẫn chứng từ correlationId khác nhau mỗi lần retry.',
+    'Thiết kế lại: Idempotency-Key header (client sinh UUID, server kiểm tra), unique constraint DB (user_id, item_hash, created_at window), payment idempotency, retry chỉ network error (kind retry), circuit breaker.'
+  ],
+  hints: [
+    'Mỗi timeout tạo 3 request retry. 40 timeout/s × 3 = 120 retry/s. Tổng request 800 + 120 = 920 req/s. Trong 300 giây: 276.000 đơn thay vì 240.000. dup_rate 16% khớp metric.',
+    'Mobile app sinh correlationId mới mỗi lần retry (timestamp trong tên) → server coi là request mới. Server sinh orderId UUID ngẫu nhiên → không phát hiện trùng. Payment cũng không idempotent.',
+    'Retry logic: chỉ retry khi error.response === undefined VÀ error.code !== "ECONNABORTED" (network error thuần túy trước khi gửi). Timeout (error.code === ECONNABORTED) và 5xx (có response) là unkind retry → KHÔNG retry. Idempotency-Key: client sinh UUID một lần cho cả chuỗi retry, server lưu key đã xử lý (Redis SET NX EX 24h), trùng thì trả đơn cũ.',
+  ],
+  answer: `**Tóm tắt:** Mobile app retry **unkind** (retry cả timeout/5xx) khi server đã xử lý xong nhưng response bị CDN drop. 5% request timeout → 40 timeout/s → 120 retry/s (3 lần mỗi timeout). Server không có **Idempotency-Key**, sinh **orderId UUID ngẫu nhiên** mỗi request, **không kiểm tra trùng** user+sản phẩm+thời gian. Kết quả: **12-16% đơn trùng**, khách bị trừ tiền 2-3 lần. Sửa: client truyền **Idempotency-Key** (UUID cố định cho cả chuỗi retry), server kiểm tra Redis SET NX, **chỉ retry network error** (kind retry), payment idempotent, unique constraint DB.
+  
+### Cơ chế: tại sao 5% timeout thành 16% đơn trùng
+
+1. **Timeout không có nghĩa là thất bại.** Server xử lý request trong 200 ms, trả 201 Created. CDN drop response → client timeout 10 giây. Server **đã tạo đơn và gọi payment thành công**.
+2. **Retry unkind.** Mobile app config retry: *bất kỳ lỗi nào* (network error, timeout, 5xx) đều retry 3 lần, backoff 1s/2s/4s. Đây là **retry unkind** — retry khi server có thể đã xử lý xong.
+3. **Không có Idempotency-Key.** Mỗi lần retry, mobile app sinh {{correlationId}} mới (dùng timestamp) → server coi là request mới. Server sinh {{orderId}} UUID ngẫu nhiên → 3 đơn khác nhau cho cùng một ý định mua.
+4. **Payment cũng không idempotent.** Mỗi đơn mới gọi {{paymentClient.charge(orderId, amount)}} với {{orderId}} khác nhau → payment xử lý 3 lần, trừ tiền 3 lần.
+
+### Định lượng
+
+- Bình thường: 800 req/s, p99 180 ms, 0% trùng.
+- Sự cố: 5% timeout = 40 req/s timeout. Mỗi timeout retry 3 lần = 120 retry/s. Tổng request thực tế cơ bản = 800 + 120 = **920 req/s**.
+- Tuy nhiên metric Prometheus cho thấy **req/s vọt 1.410** — cao hơn 920 do **retry cascading**: các request retry (lần 2, 3) cũng bị timeout do hệ thống quá tải, sinh thêm retry nữa (mobile retry max 3 lần cho từng request gốc, nhưng timeout lặp lại tạo hiệu ứng nhân đôi).
+- 5 phút (300s): khoảng 276.000–300.000 đơn được tạo, thay vì 240.000. **36.000–40.000 đơn trùng** (13–16%).
+- Metric: req/s 1.410, dup_rate 16%, payment_charge = req/s (gọi trùng).
+
+### Dẫn chứng
+
+- **Charles proxy**: 1 request timeout 10s → 3 retry 1s/2s/4s → 3 đơn {{ORD-20261212-0088123}}, {{0088456}}, {{0088789}} đều 201 Created.
+- **Order-service log**: 3 request correlationId khác nhau ({{mobile-U-100234-1765497612104}}, {{...13110}}, {{...15115}}), 3 {{orderId}} khác nhau, 3 lần {{paymentClient.charge}} thành công.
+- **Prometheus**: req/s 800 → 1.410, dup_order/s 230 (16%), cdn_timeout/s 35-42, payment_charge/s = req/s.
+- **Code**: retry interceptor không phân biệt kind/unkind, không truyền Idempotency-Key, server {{UUID.randomUUID()}}, không unique constraint, payment không idempotent.
+
+### Cách sửa
+
+**Ngắn hạn (deploy mobile + backend trong giờ):**
+
+1. **Mobile: Chỉ retry kind (network error).**
+~~~javascript
+api.interceptors.response.use(null, async (error) => {
+    const config = error.config;
+    if (!config || !config.__retryCount) config.__retryCount = 0;
+    // CHỈ retry network error (error.response undefined VA error.code khac ECONNABORTED)
+    // Timeout (error.code === 'ECONNABORTED') va 5xx (error.response ton tai) -> KHÔNG retry
+    const isNetworkError = !error.response && error.code !== 'ECONNABORTED';
+    if (config.__retryCount < 3 && isNetworkError) {
+        config.__retryCount++;
+        const delay = Math.pow(2, config.__retryCount) * 1000; // 1s, 2s, 4s
+        await new Promise(r => setTimeout(r, delay));
+        return api(config);
+    }
+    return Promise.reject(error);
+});
+~~~
+2. **Backend: Idempotency-Key header bắt buộc (atomic SET NX).**
+~~~java
+@PostMapping("/api/v1/orders")
+public ResponseEntity<OrderResponse> create(
+        @RequestHeader(value = "Idempotency-Key", required = false) String idemKey,
+        @RequestBody CreateOrderRequest req) {
+    if (idemKey != null) {
+        // Atomic check-and-set: SET NX EX 24h
+        Boolean acquired = redisTemplate.opsForValue()
+                .setIfAbsent("idem:" + idemKey, "PROCESSING", Duration.ofHours(24));
+        if (!acquired) {
+            // Đang xử lý hoặc đã xong: đợi kết quả hoặc trả cached
+            String existing = redisTemplate.opsForValue().get("idem:" + idemKey);
+            if (existing != null && !existing.equals("PROCESSING")) {
+                return ResponseEntity.ok().body(fromJson(existing));
+            }
+            // Đang xử lý: polling hoặc trả 409
+            return ResponseEntity.status(409).body(new OrderResponse("DUPLICATE_REQUEST"));
+        }
+    }
+    Order order = orderService.create(req);
+    if (idemKey != null) {
+        // Lưu kết quả (ghi đè PROCESSING)
+        redisTemplate.opsForValue().set("idem:" + idemKey, toJson(new OrderResponse(order.getId())), Duration.ofHours(24));
+    }
+    return ResponseEntity.status(201).body(new OrderResponse(order.getId()));
+}
+~~~
+3. **Mobile: Sinh Idempotency-Key UUID một lần cho cả chuỗi retry.**
+~~~javascript
+const idemKey = uuidv4();  // sinh 1 lần khi user bấm nút đặt hàng
+config.headers['Idempotency-Key'] = idemKey;  // truyền cho request gốc và TẤT CẢ retry
+~~~
+
+**Dài hạn:**
+
+- **Unique constraint DB:** {{CREATE UNIQUE INDEX idx_order_user_item_time ON orders (user_id, item_hash, created_at_window)}} — {{created_at_window}} là bucket 5 giây ({{date_trunc('second', created_at) / 5 * 5}}). Ngăn INSERT trùng ở mức DB.
+- **Payment idempotent:** {{charge}} nhận {{idempotency_key}} = {{orderId}} hoặc key riêng, payment lưu key đã xử lý, trùng thì trả kết quả cũ.
+- **Circuit breaker** cho payment: nếu payment chậm/lỗi, fail fast, không giữ thread order-service.
+- **Outbox pattern** cho payment: ghi việc charge vào bảng outbox cùng transaction tạo đơn, worker riêng xử lý (idempotent).
+- **Observability:** metric {{dup_order_rate}}, {{retry_rate_by_kind}}, alert {{dup_order_rate > 1%}}.
+
+### Phòng ngừa
+
+- **Code review:** Mọi API ghi (POST/PUT/PATCH) phải có Idempotency-Key design. Cấm {{UUID.randomUUID()}} ở controller cho business key.
+- **Mobile guideline:** Retry chỉ {{!error.response && error.code !== 'ECONNABORTED'}} (network error thuần túy). Timeout/5xx -> hiển thị "Đang xử lý, vui lòng đợi" + nút "Kiểm tra đơn hàng".
+- **Load test:** inject 5% timeout vào CDN staging, verify dup_rate = 0%.
+- **Runbook:** "Đơn trùng" -> check Idempotency-Key header, Redis idem store, payment idempotency, refund tự động đơn trùng.
+
+> Senior tip: **Retry unkind là nguyên nhân số 1 tạo dữ liệu trùng trong hệ thống phân tán.** Nguyên tắc: chỉ retry khi **chắc chắn request chưa đến server** (network error trước khi gửi). Timeout, 5xx, 409 -> KHÔNG retry tự động. Idempotency-Key là "chìa khóa" để biến retry unkind thành an toàn: client sinh 1 key, server {{SET NX}}, trùng thì trả kết quả cũ. Không có Idempotency-Key, mọi retry đều là rủi ro trùng.`,
+  rubric: [
+    'Xác định đúng: 5% timeout -> 40 timeout/s x 3 retry = 120 retry/s. Tổng 920 req/s vs 800 gốc. 5 phút tạo 276k đơn, 36k trùng (13-16%). Dẫn chứng Prometheus req/s 1.410, dup_rate 16%, payment_charge = req/s.',
+    'Giải thích retry unkind: timeout không có nghĩa là thất bại (server đã xử lý 200ms). Mobile retry timeout/5xx là unkind. Không Idempotency-Key, correlationId mới mỗi retry, server UUID ngẫu nhiên -> 3 đơn trùng.',
+    'Dẫn chứng: Charles 1 timeout -> 3 retry -> 3 orderId khác nhau. Log order-service 3 correlationId khác, 3 payment charge. Code retry interceptor không phân biệt kind/unkind.',
+    'Đề xuất sửa: Mobile chỉ retry network error (kind). Idempotency-Key header (client sinh 1 lần, server Redis SET NX). Unique constraint DB (user+item+time window). Payment idempotent. Circuit breaker payment. Outbox pattern.',
+    'Phòng ngừa: code review bắt Idempotency-Key cho API ghi, mobile guideline retry kind-only, load test inject timeout, runbook refund đơn trùng.'
+  ],
+  tags: ['mobile', 'retry', 'idempotency', 'duplicate-order', 'payment', 'kind-retry', 'unkind-retry', 'axios', 'react-native', 'circuit-breaker', 'outbox']
 }
 );
