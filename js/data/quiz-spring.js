@@ -18007,7 +18007,332 @@ Công thức: {{mean_exec_time * calls = total_exec_time}} (kiểm tra: 500 * 10
 - **10%**: chia sai.
 
 > Senior tip: Luôn sort by {{total_exec_time DESC}} (không phải mean) để tìm "top contributor" đến load DB. Kết hợp với {{rows}}, {{shared_blks_read}}, {{shared_blks_hit}} để biết query I/O-bound hay CPU-bound. Reset stats định kỳ ({{pg_stat_statements_reset()}}) sau deploy lớn để thống kê phản ánh workload hiện tại.`,
-}
+},
+{
+  id: 'qz-jpa-931',
+  topic: 'jpa', level: 'senior',
+  q: `Trong một method {{ @Transactional }}, bạn load {{ Order }}, sửa {{ status }}, rồi gọi {{ em.flush() }} và gặp {{ DataIntegrityViolationException }} do unique constraint. Bạn catch lỗi trong cùng method, chỉ log và return. Khi method kết thúc, transaction có thể commit được không?`,
+  options: [
+    'Commit bình thường: các thay đổi khác trong transaction được lưu, chỉ dòng lỗi bị bỏ',
+    'Hibernate tự retry statement và commit nếu lần sau không lỗi',
+    'Transaction bị đánh dấu rollback-only; commit ném UnexpectedRollbackException và không gì được commit',
+    'Chỉ dòng lỗi bị rollback; phần còn lại của transaction commit'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: transaction bị đánh dấu rollback-only; commit ném UnexpectedRollbackException và không gì được commit.**
+
+### Vì sao đúng
+{{ em.flush() }} ép Hibernate đẩy các câu SQL còn chờ (INSERT/UPDATE/DELETE) xuống DB ngay, trong chính transaction hiện tại. Nếu một ràng buộc UNIQUE/FK bị vi phạm, DB từ chối câu lệnh và Hibernate ném ra exception (ví dụ {{ DataIntegrityViolationException }} khi bọc qua Spring, hoặc {{ ConstraintViolationException }} ở tầng JPA/JDBC). Lỗi này xảy ra ở {{ flush }}, không nhất thiết ở commit.
+
+Điểm quan trọng: khi một lỗi persistence xảy ra, JPA quy định transaction bị đánh dấu rollback-only. Đây không phải "bỏ qua câu lệnh lỗi và tiếp tục": toàn bộ transaction trở nên bất khả thi vì trạng thái persistence context và DB không còn nhất quán với transaction. Bạn catch exception trong Java chỉ giữ được quyền kiểm soát luồng, nhưng không hủy được cờ rollback-only mà Hibernate/JPA đã đặt.
+
+Khi method return, Spring TransactionInterceptor gọi commit. Commit thấy transaction đã rollback-only nên không ghi gì và ném {{ UnexpectedRollbackException }} (tùy cấu hình/cây exception có thể là {{ TransactionSystemException }}). Kết quả: không INSERT/UPDATE/DELETE nào của transaction này được lưu, kể cả các thay đổi khác bạn nghĩ là "an toàn".
+
+### Vì sao các phương án còn lại sai
+- **Commit bình thường, chỉ dòng lỗi bị bỏ**: sai vì transaction là đơn vị nguyên tử (ACID). DB không "bỏ một dòng rồi commit phần còn lại" của cùng một transaction; và Hibernate/JPA đã đánh dấu rollback-only.
+- **Hibernate tự retry**: Hibernate không tự retry transaction khi gặp lỗi ràng buộc. Retry phải do ứng dụng làm, và chỉ an toàn khi bắt đầu transaction mới (không phải tiếp tục transaction đã rollback-only).
+- **Chỉ dòng lỗi rollback, phần còn lại commit**: sai với lý do trên; đây là hành vi của một câu lệnh standalone, không phải transaction nhiều lệnh.
+
+### Ví dụ đời thực
+Đăng ký tài khoản: bảng {{users}} có UNIQUE trên {{email}}. Hai request gần như đồng thời tạo hai user cùng email. Request A commit trước; request B gọi {{ flush() }} và bị lỗi duplicate key. Nếu B catch lỗi, log "email đã tồn tại" rồi return 200, người dùng vẫn thấy thành công nhưng không có user; nếu B tiếp tục ghi hàng khác (ví dụ audit log) trong cùng transaction, tất cả bị rollback. Cách xử lý đúng: kiểm tra trùng trước (không thay thế được kiểm tra đa luồng), hoặc dùng upsert/INSERT ... ON CONFLICT, hoặc bắt lỗi ở ngoài @Transactional và trả 409 Conflict, rồi xử lý ở tầng ứng dụng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi nghĩ lỗi ràng buộc khi flush là điểm cần cẩn thận vì nó xảy ra trong transaction, không chỉ là lỗi một câu SQL. Hibernate đẩy SQL xuống DB, DB từ chối, JPA đánh dấu transaction rollback-only. Nếu tôi catch lỗi trong method và return, Spring vẫn sẽ cố commit nhưng thấy transaction rollback-only nên ném UnexpectedRollbackException và không lưu gì. Vì vậy tôi không catch rồi tiếp tục ghi trong cùng transaction. Tôi sẽ xử lý lỗi ở biên: kiểm tra điều kiện, dùng upsert khi phù hợp, hoặc để exception thoát ra và map thành 409/500 có ý nghĩa. Nếu cần thử lại, tôi mở transaction mới trong một method khác, không retry trong transaction đã chết."
+`,
+},
+
+{
+  id: 'qz-jpa-932',
+  topic: 'jpa', level: 'mid',
+  q: `Một method KHÔNG có {{ @Transactional }} (hoặc transaction đã kết thúc). Bạn có entity {{ Order }} vừa load từ DB, bị detach, sau đó sửa {{ status }} và gọi {{ orderRepository.save(order) }}. Điều gì xảy ra?`,
+  options: [
+    'Spring Data gọi merge: Hibernate tải row hiện từ DB, copy trạng thái, UPDATE; save trả về instance managed mới, entity gốc vẫn detached',
+    'Hibernate INSERT một row mới với id cũ, có thể lỗi duplicate key',
+    'Hibernate UPDATE ngay trên entity gốc mà không cần load từ DB',
+    'Ném IllegalArgumentException vì entity detached'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Spring Data gọi merge; Hibernate tải row hiện, copy trạng thái, UPDATE và trả về instance managed mới; entity gốc vẫn detached.**
+
+### Vì sao đúng
+{{ save() }} của Spring Data JPA không phải lệnh INSERT cố định. {{ SimpleJpaRepository.save(entity) }} quyết định dựa trên {{ entityInformation.isNew(entity) }}: nếu entity mới (thường id null, hoặc có {{ @Version }} chưa có giá trị) thì gọi {{ persist }}; nếu không mới thì gọi {{ merge }}.
+
+Entity detach sau transaction, id vẫn non-null (ví dụ 10); nếu không có @Version hoặc @Version đã có giá trị → coi là không mới → merge. Merge làm việc như sau: Hibernate tìm row theo id (SELECT), tạo/sử dụng một instance managed, copy trạng thái từ entity detached vào instance managed, rồi trả về instance managed đó. Khi commit, Hibernate sinh UPDATE cho entity managed nếu có thay đổi. Instance detached gốc không được biến thành managed và không được cập nhật; nếu bạn vẫn giữ tham chiếu cũ, nó vẫn detached.
+
+Vì vậy câu trả lời không phải "INSERT với id cũ" (id non-null và row tồn tại thì merge, không insert), cũng không phải "UPDATE trên entity gốc mà không load" (merge phải đọc row hiện tại để biết entity có tồn tại và để copy trạng thái đúng), và không phải exception chỉ vì detached.
+
+### Vì sao các phương án còn lại sai
+- **INSERT với id cũ**: sai cho trường hợp id non-null, row tồn tại. Nếu id null thì mới là persist/INSERT; nếu row không tồn tại, hành vi merge có thể phức tạp và phụ thuộc id generation — đừng giả định insert an toàn.
+- **UPDATE trên entity gốc mà không load**: sai vì merge cần đọc row hiện tại; nó không "quay ngược" thời gian trên instance detached.
+- **IllegalArgumentException vì detached**: sai, merge được thiết kế cho detached entity.
+
+### Ví dụ đời thực
+Admin sửa đơn hàng id 10 từ NEW sang CONFIRMED. Service chạy ngoài transaction (hoặc sau khi transaction đóng), có entity đã load trước đó, sửa {{ status }}, gọi save. Hibernate SELECT row 10, copy CONFIRMED vào managed entity, UPDATE ... WHERE id = 10. Trả về managed order; nếu code dùng biến cũ để log, bạn thấy trạng thái cũ trong object cũ dù DB đã sửa. Vì vậy sau save/merge nên dùng instance trả về, đặc biệt khi cần id/version/timestamp mới.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi phân biệt persist và merge. save của Spring Data kiểm tra entity có mới không: id null hoặc version null thì persist, còn lại thường merge. Với entity detached có id, save sẽ merge: Hibernate đọc row, copy trạng thái, trả về instance managed. Entity gốc không được quản lý, nên tôi dùng instance trả về và không giả định object cũ đã cập nhật. Nếu entity mới (id null) thì save là persist và sinh INSERT. Trong cùng transaction mà entity đã managed, save thường không cần thiết vì dirty checking đã lo."
+`,
+},
+
+{
+  id: 'qz-jpa-933',
+  topic: 'jpa', level: 'senior',
+  q: `Trong một {{ @Transactional }}, bạn load 1.000 {{ Order }} vào một List, gọi {{ entityManager.clear() }}, sau đó sửa {{ status }} của {{ list.get(0) }} và commit. Điều gì xảy ra với thay đổi đó?`,
+  options: [
+    'Hibernate vẫn quản lý list.get(0) và sinh UPDATE ở commit',
+    'Hibernate ném LazyInitializationException ngay khi bạn sửa field',
+    'Hibernate nạp lại toàn bộ 1.000 row từ DB rồi áp thay đổi',
+    'clear() detach toàn bộ entity; list.get(0) không còn managed, thay đổi không bị flush, commit thành công nhưng thay đổi mất'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: clear() detach toàn bộ entity; list.get(0) không còn managed, thay đổi không bị flush, commit thành công nhưng thay đổi mất.**
+
+### Vì sao đúng
+Persistence context (first-level cache) là nơi Hibernate giữ các entity managed và snapshot để dirty checking. {{ entityManager.clear() }} xóa sạch persistence context: mọi entity đang managed trở thành detached, cache bị làm trống. Instance đối tượng vẫn tồn tại trong List, nhưng nó không còn được Hibernate theo dõi.
+
+Dirty checking chỉ chạy cho entity managed. Khi commit/flush, Hibernate duyệt các entity managed trong context, so sánh với snapshot và sinh UPDATE cho entity khác snapshot. Vì list.get(0) đã bị detach, nó không nằm trong danh sách đó; thay đổi {{ status }} không được so sánh, không sinh UPDATE. Commit có thể thành công vì transaction hợp lệ, chỉ là thay đổi của entity detached bị bỏ qua. Đây là dạng data loss "im lặng", nguy hiểm hơn exception.
+
+Nếu sau đó bạn gọi {{ repository.save(list.get(0)) }} hoặc {{ merge }}, Hibernate có thể tải lại row và cập nhật (merge), nhưng đó là hành vi tường minh, không phải dirty checking tự động. Nếu bạn cần giữ entity managed, đừng clear; nếu cần giải phóng memory sau bulk update, hãy chấp nhận rằng các instance cũ detached và không sửa chúng mà không reattach/merge.
+
+### Vì sao các phương án còn lại sai
+- **Vẫn quản lý và UPDATE**: sai, clear() có tác dụng rõ ràng là detach tất cả.
+- **LazyInitializationException khi sửa field**: sai, sửa field trên detached entity không truy cập lazy; lỗi chỉ xảy ra khi truy cập trạng thái lazy chưa khởi tạo mà session đã đóng.
+- **Reload toàn bộ 1.000 row**: sai, clear() không tự nạp lại; nếu có SELECT mới thì đó do code gọi repository, không do clear.
+
+### Ví dụ đời thực
+Một batch xử lý 1.000 đơn: load hết vào List để lặp, gọi clear() để giảm memory, rồi vẫn giữ List và sửa đơn đầu tiên. Commit xong, log báo "đã xử lý" nhưng đơn đầu chưa đổi trong DB. Nếu List được trả cho client hoặc dùng cho báo cáo, người dùng thấy dữ liệu cũ. Cách an toàn: chia lặp nhỏ, mỗi lượt load/sửa/clear trong transaction riêng; hoặc giữ entity managed trong transaction và không clear giữa lúc cần dirty checking; nếu phải clear, hãy load lại hoặc merge từng entity cần sửa.
+
+### Trả lời mẫu khi phỏng vấn
+"clear() làm trống persistence context và detach toàn bộ entity. Dirty checking chỉ áp cho entity managed, nên sửa một entity trong List sau clear sẽ không sinh UPDATE; commit có thể thành công mà thay đổi mất. Tôi sẽ không dùng clear() như một công cụ 'xóa memory' rồi vẫn giữ nguyên List để sửa. Nếu cần làm việc với entity cũ, tôi sẽ merge/save tường minh hoặc load lại trong transaction mới. clear() hữu ích sau bulk update để tránh entity stale, nhưng phải hiểu toàn bộ entity trong context trở nên detached."
+`,
+},
+
+{
+  id: 'qz-jpa-934',
+  topic: 'jpa', level: 'senior',
+  multi: true,
+  q: `Về Open Session in View (OSIV) mặc định trong Spring Boot, phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    'Giữ EntityManager/Session mở suốt request, nên truy cập lazy sau khi service trả về vẫn thường không ném LazyInitializationException',
+    'Mở một transaction duy nhất cho toàn bộ request, nên mọi ghi trong view đều atomic',
+    'Có thể giữ connection DB trong suốt thời gian render view; view chậm có thể chiếm connection pool',
+    'Tắt lazy loading mặc định để tránh N+1',
+    'Chỉ hoạt động với @Transactional(readOnly = true)'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 0 và 2.**
+
+### Vì sao 0 đúng
+OSIV (Open Session in View) là cơ chế của Spring Boot: một interceptor mở EntityManager/Session cho mỗi request và gắn vào thread, đóng sau khi request xong. Mục đích lịch sử là cho các view/server-side rendering truy cập quan hệ lazy sau khi service method đã kết thúc. Vì Session còn mở, truy cập lazy trong controller/Jackson serialization thường không ném {{ LazyInitializationException }}, dù nghiệp vụ không bọc transaction quanh phần đó.
+
+### Vì sao 2 đúng
+Session mở kéo theo EntityManager và kết nối DB (qua {{ EntityManagerFactory }}) trong suốt request. Nếu view/serialization chậm, kết nối có thể bị giữ lâu, làm giảm connection pool trống (HikariCP). Nhiều request chậm hoặc nhiều request đồng thời có thể gây pending connections/ thời gian chờ, không chỉ vì query nặng mà vì kết nối bị giữ dù không có gì chạy. OSIV không "tối ưu" điều này; nó có thể làm rõ vấn đề thiết kế load dữ liệu.
+
+### Vì sao 1, 3, 4 sai
+- **1 (một transaction duy nhất cho toàn bộ request)**: sai. OSIV không tạo transaction cho toàn bộ request. Mỗi method {{ @Transactional }} có transaction boundary riêng; ngoài transaction, lazy loading vẫn có thể chạy nhờ Session mở, nhưng không có atomicity/isolation của một transaction xuyên suốt. Vì vậy nhiều ghi trong view không nhất thiết atomic.
+- **3 (tắt lazy loading mặc định)**: sai, ngược lại; OSIV giúp lazy loading vẫn hoạt động.
+- **4 (chỉ với readOnly)**: sai; OSIV độc lập với {{ readOnly }}, áp cho request/EntityManager nói chung.
+
+### Ví dụ đời thực
+API trả về {{ Order }} có collection {{ items }} lazy. Controller gọi service (transaction ngắn), rồi Jackson serialize entity; mỗi {{ item }} trigger một SELECT nếu không fetch. Với OSIV bật, serialization vẫn chạy và không ném lỗi, nhưng có thể 100 SELECT cho 100 order (N+1) và connection bị giữ trong lúc serialize. Tắt OSIV để buộc phải nạp dữ liệu đủ trong transaction (DTO/projection/fetch join/@BatchSize), đổi lại sẽ có {{ LazyInitializationException }} nếu quên — đây là công cụ phát hiện lỗi thiết kế, không phải lỗi cần che.
+
+### Trả lời mẫu khi phỏng vấn
+"OSIV mặc định trong Spring Boot giữ EntityManager/Session mở cho toàn bộ request, nên lazy loading sau service thường vẫn chạy. Nhưng đó không phải transaction: không có atomicity xuyên suốt, và connection DB có thể bị giữ trong lúc render/serialize, ảnh hưởng connection pool. Với API, tôi khuyến nghị tắt OSIV, trả DTO/projection và nạp quan hệ cần thiết trong transaction, dùng fetch join/@EntityGraph/@BatchSize có kiểm soát. OSIV hợp với một số app server-rendering cũ, nhưng che giấu N+1 và kéo dài connection; nếu bật, cần theo dõi pool và số query."
+`,
+},
+
+{
+  id: 'qz-jpa-935',
+  topic: 'jpa', level: 'senior',
+  q: `Trong một {{ @Transactional }}, bạn load {{ Order }} và truy cập toàn bộ {{ order.getItems() }} (ví dụ gọi {{ size() }} hoặc lặp) để khởi tạo collection. Commit transaction. Ngoài transaction, bạn lặp lại {{ order.getItems() }} và in ra. Điều gì xảy ra?`,
+  options: [
+    'Luôn ném LazyInitializationException vì collection là lazy',
+    'Không ném; collection đã được khởi tạo, đây là snapshot dữ liệu lúc load; sửa collection detached và commit không ghi vào DB',
+    'Trả về null vì transaction đã kết thúc',
+    'Hibernate query lại DB live mỗi lần lặp'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không ném; collection đã được khởi tạo, đây là snapshot dữ liệu lúc load; sửa collection detached và commit không ghi vào DB.**
+
+### Vì sao đúng
+Collection {{ @OneToMany }} lazy được biểu diễn bằng proxy/collection lười. Truy cập lần đầu (ví dụ {{ size() }}, lặp, hoặc fetch) sẽ nạp dữ liệu và khởi tạo collection. Sau khi collection đã khởi tạo, entity/collection đó chứa dữ liệu đã nạp; khi transaction/session đóng, trạng thái này vẫn dùng được trong memory. Lỗi {{ LazyInitializationException }} chỉ xảy ra khi truy cập trạng thái lazy CHƯA khởi tạo mà không còn session/EntityManager để nạp.
+
+Điều quan trọng: đây là snapshot, không phải kết nối sống. Nếu DB thay đổi sau đó (item được thêm/xoá bởi transaction khác), collection trong memory vẫn giữ bộ item đã load. Sửa collection (thêm/xoá) trên entity detached không đánh dấu parent modified theo cách mà dirty checking thấy; nếu không merge/reattach, commit không ghi thay đổi đó. Nếu bạn merge lại cha, Hibernate có thể áp collection đã sửa, nhưng đó là hành vi tường minh.
+
+### Vì sao các phương án còn lại sai
+- **Luôn ném LazyInitializationException**: sai, vì collection đã khởi tạo; lỗi chỉ với trạng thái lazy chưa nạp.
+- **Trả về null**: sai, collection đã khởi tạo trả về collection (có thể rỗng nếu không có item), không null.
+- **Query lại DB live mỗi lần lặp**: sai, collection khởi tạo không tự refresh; cần refresh/ clear/ reload mới thấy dữ liệu mới.
+
+### Ví dụ đời thực
+Trang admin load 1.000 đơn, khởi tạo items trong transaction để tính tổng, commit. Sau đó một job khác thêm item cho đơn đó. Khi admin mở lại trang (một request mới), nếu không load/khởi tạo lại, dữ liệu là snapshot cũ; nếu vẫn giữ entity trong session/OSIV, collection có thể vẫn là snapshot cũ và hiển thị thiếu item. Ngược lại, nếu bạn sửa collection trong memory và gọi merge, có thể xóa/ thêm item theo cách Hibernate hiểu collection — cần cẩn thận để không xoá nhầm item do khác biệt snapshot.
+
+### Trả lời mẫu khi phỏng vấn
+"Collection lazy chỉ ném LazyInitializationException khi chưa khởi tạo và session đã đóng. Nếu đã truy cập size/lặp trong transaction, collection được khởi tạo và vẫn dùng được ngoài transaction; nhưng đó là snapshot. Sửa collection detached rồi commit không ghi vào DB; muốn thay đổi thật, cần merge/reattach hoặc làm việc trong transaction mới. Tôi sẽ không dựa vào collection còn sống để hiển thị dữ liệu mới, và sẽ rõ ràng khi nào dữ liệu được nạp."
+`,
+},
+
+{
+  id: 'qz-jpa-936',
+  topic: 'jpa', level: 'mid',
+  q: `Có 100 {{ Order }}, mỗi {{ Order }} có một {{ @ManyToOne Customer }} LAZY. Cấu hình {{ hibernate.default_batch_fetch_size = 25 }}. Bạn load 100 {{ Order }} bằng 1 câu SELECT, sau đó lặp và truy cập {{ order.getCustomer() }} cho cả 100 (100 khách khác nhau). Bao nhiêu câu SELECT tối thiểu?`,
+  options: [
+    '1',
+    '101',
+    '100',
+    '5'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 5 câu SELECT (1 câu load Order + 4 câu load batch Customer).**
+
+### Vì sao đúng
+Lần đầu là query chính: SELECT ... FROM orders (1 câu) trả về 100 Order. Khi lặp và gọi {{ order.getCustomer() }}, mỗi {{ @ManyToOne }} lazy là proxy/association chưa khởi tạo. Không batching, Hibernate sẽ nạp customer cho từng Order riêng lẻ: 100 câu SELECT thêm → tổng 101. Đây là N+1.
+
+Với {{ hibernate.default_batch_fetch_size = 25 }} (hoặc {{ @BatchSize(size = 25) }} trên association), Hibernate gom các proxy Customer chưa khởi tạo và nạp theo lô tối đa 25 id mỗi câu, thường dạng WHERE id IN (?, ?, ...). 100 khách / 25 = 4 lô → 4 câu SELECT phụ. Tổng 1 + 4 = 5.
+
+Batch size giới hạn số entity mỗi câu phụ, không phải tổng số câu; N+1 giảm nhưng không mất. Nếu batch = 50 thì 1 + 2 = 3; nếu batch = 100 thì 1 + 1 = 2 (nhưng một câu IN 100 id có thể tốn bộ nhớ/rows). Nếu nhiều Order chung cùng Customer, Hibernate vẫn theo số entity/proxy cần nạp, không phải số dòng DB; trong ví dụ giả định 100 khách khác nhau nên tính 4 lô.
+
+### Vì sao các phương án còn lại sai
+- **1**: sai, chỉ query chính; lazy associations chưa nạp.
+- **101**: sai, đó là không batching (N+1 cơ bản), không có batch size 25.
+- **100**: sai, 100 là số Order/association, không phải số câu phụ; thiếu query chính và không phản ánh batching.
+
+### Ví dụ đời thực
+API danh sách đơn: 100 order, mỗi order hiển thị tên khách. Không batching: 101 query, DB làm 101 round trip; p95 tăng rõ khi số order tăng tuyến tính. Batch 25: 5 query, vẫn tăng theo ceil(N/25) nhưng chậm hơn nhiều. Batch 50: 3 query, nhưng mỗi câu trả về nhiều hơn; cần cân nhắc bộ nhớ và độ rộng row. Với trang cần chi tiết nhiều association, dùng DTO projection hoặc fetch join to-one, và chỉ batch khi cần lazy.
+
+### Trả lời mẫu khi phỏng vấn
+"Với 100 Order và lazy ManyToOne Customer, mặc định có N+1: 1 query chính + 100 query customer = 101. Nếu bật batch fetch size 25, Hibernate nạp customer theo lô 25, nên 4 query phụ, tổng 5. Batch size là số entity mỗi query phụ, không xóa N+1 hoàn toàn; tôi chọn 16-64 tùy độ rộng row và bộ nhớ, và vẫn ưu tiên DTO/fetch join khi chỉ cần đọc. Với collection, batch gom cha theo lô, không có nghĩa một collection lớn chỉ một câu; cần phân biệt to-one và to-many."
+`,
+},
+
+{
+  id: 'qz-jpa-937',
+  topic: 'jpa', level: 'senior',
+  multi: true,
+  q: `Về JPQL join fetch giữa quan hệ {{ customer }} ({{ @ManyToOne }}) và {{ items }} ({{ @OneToMany }}) trên {{ Order }}, phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    'join fetch customer (to-one) thường không nhân dòng Order; mỗi Order thường vẫn một dòng kết quả',
+    'join fetch items (to-many) nhân dòng Order theo số item; có thể làm hỏng paging LIMIT/OFFSET',
+    'Cả to-one và to-many đều luôn nhân dòng, nên không nên dùng fetch join cho bất kỳ quan hệ nào',
+    'fetch join chỉ dùng được cho to-one; to-many phải dùng @EntityGraph',
+    'Thêm DISTINCT vào query với to-many luôn khắc phục hoàn toàn vấn đề paging'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: 0 và 1.**
+
+### Vì sao 0 đúng
+join fetch trên quan hệ to-one ({{ @ManyToOne }}/{{ @OneToOne }}) nối một hàng con duy nhất (khóa ngoại unique). Vì vậy mỗi Order thường vẫn chỉ một dòng kết quả; không nhân bản như to-many. (Lưu ý: nếu quan hệ là OneToOne không unique hoặc join inner loại bỏ hàng null, có thể khác; với mapping chuẩn ManyToOne thì điều này đúng.)
+
+### Vì sao 1 đúng
+join fetch trên {{ @OneToMany }} nối nhiều item cho mỗi Order, nên mỗi item tạo một dòng; số dòng SQL gần bằng tổng item (có thể trùng Order). Hibernate có thể dedupe entity trong kết quả Java, nhưng SQL vẫn có nhiều dòng. Khi kèm {{ Pageable }}, Hibernate/JPA áp LIMIT/OFFSET trên tập dòng đã join (hoặc cảnh báo và paginate in-memory), nên một page có thể chứa ít Order hơn page size, hoặc thứ tự/duy nhất bị lệch. Đây là lý do fetch join to-many kèm phân trang là anti-pattern.
+
+### Vì sao 2, 3, 4 sai
+- **2 (cả hai luôn nhân)**: sai, to-one không nhân (với mapping chuẩn); nếu nói luôn thì không chính xác.
+- **3 (fetch join chỉ to-one, to-many bắt buộc EntityGraph)**: sai, EntityGraph cũng fetch to-many và vẫn có fan-out; không phải "bắt buộc". Cách khác là @BatchSize, hai truy vấn (page id rồi load detail), hoặc DTO.
+- **4 (DISTINCT khắc phục hoàn toàn paging)**: sai, DISTINCT có thể gộp trùng dòng SQL nhưng không đảm bảo pagination đúng/Hibernate vẫn có thể xử lý in-memory; chi phí và ngữ cảnh phức tạp, không phải công thức an toàn.
+
+### Ví dụ đời thực
+Trang danh sách 20 đơn, mỗi đơn 5 item. Nếu join fetch items, SQL có ~100 dòng; LIMIT 20 chỉ lấy 20 dòng, có thể chỉ 4-5 đơn duy nhất. Nếu không phân trang hoặc chỉ to-one, join fetch ổn. Cách an toàn: paginate id Order, rồi query detail với fetch join items cho các id đó; hoặc @BatchSize cho items và paginate Order riêng.
+
+### Trả lời mẫu khi phỏng vấn
+"Fetch join to-one thường không nhân dòng vì mỗi Order có một customer; join fetch to-many nhân dòng theo số item. Với phân trang, tôi tránh join fetch collection to-many, vì LIMIT/OFFSET áp trên dòng đã nhân. Tôi sẽ paginate id, rồi load chi tiết; hoặc dùng @BatchSize nếu cần lazy; EntityGraph cũng có fan-out nên không phải lời giải độc. DISTINCT không phải chìa khóa an toàn cho paging."
+`,
+},
+
+{
+  id: 'qz-jpa-938',
+  topic: 'jpa', level: 'senior',
+  q: `{{ Order }} có {{ @OneToMany(mappedBy = "order", cascade = CascadeType.REMOVE, orphanRemoval = true) }} items. Bạn xóa 10.000 {{ Order }} bằng bulk @Modifying @Query delete. Điều gì xảy ra với items?`,
+  options: [
+    'Hibernate load từng Order và cascade delete tất cả items',
+    'Bulk delete bypass cascade/orphanRemoval; nếu items.order_id NOT NULL và không có ON DELETE CASCADE trên DB, câu DELETE Order có thể lỗi ràng buộc FK; nếu DB cho phép, items có thể còn sót (orphan)',
+    'Chỉ những items đã orphan mới bị xóa; items còn lại được giữ',
+    'Hibernate ném exception ngay khi gọi executeUpdate(), trước khi DELETE'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: bulk delete bypass cascade/orphanRemoval; theo ràng buộc FK hoặc cấu hình DB, câu DELETE Order có thể lỗi, hoặc items còn sót.**
+
+### Vì sao đúng
+{{ @Modifying }} + {{ @Query }} với câu DELETE JPQL sinh ra một câu DML trực tiếp trên DB (thường là DELETE FROM orders WHERE ...), không load entity và không lặp lifecycle. {{ cascade = CascadeType.REMOVE }} và {{ orphanRemoval = true }} là cơ chế của Hibernate/OR M khi quản lý vòng đời entity: chúng kích hoạt khi bạn gọi remove(entity)/flush trên entity managed, hoặc khi con bị gỡ khỏi collection. Bulk delete không đi qua luồng đó, nên Hibernate không cascade và không orphan-delete items.
+
+Hệ quả phụ thuộc ràng buộc DB. Nếu {{ items.order_id }} NOT NULL có FK trỏ về {{ orders }} và FK là RESTRICT/NO ACTION (mặc định nhiều DB), DELETE orders sẽ bị chặn bằng lỗi ràng buộc, transaction rollback. Nếu DB có {{ ON DELETE CASCADE }} thì DB tự xóa items (đây là cascade của DB, không phải Hibernate). Nếu không có FK hoặc FK nullable/ không enforce, items có thể còn sót và thành orphan trong DB. Đừng giả định cascade JPA có tác dụng với bulk.
+
+### Vì sao các phương án còn lại sai
+- **Hibernate load từng Order và cascade**: sai, bulk update/delete không load entity; nếu load từng cái thì không còn là bulk và rất chậm.
+- **Chỉ items orphan bị xóa**: sai, bulk delete không tính orphan; và cả items liên quan Order cũng không được xóa qua ORM.
+- **Exception ngay tại executeUpdate() trước khi DELETE**: sai, exception (nếu có) đến từ DB khi thực thi câu DELETE, không phải Hibernate kiểm tra trước bằng load.
+
+### Ví dụ đời thực
+10.000 order, 50.000 item. Job dọn order đã đóng dùng bulk delete để nhanh. Nếu FK không cascade, DB báo violation và toàn bộ transaction rollback (các lệnh trước trong cùng transaction cũng không commit). Nếu job commit theo từng lô, các lô trước đã commit có thể còn, lô sau lỗi — nên cần thiết kế idempotent và kiểm tra số dòng. Nếu schema thiếu FK, job chạy xong nhưng item mồ côi còn, báo cáo sai số. Cách đúng: xóa children trước (bulk hoặc JPA) rồi parents, hoặc dùng ON DELETE CASCADE có kiểm soát ở DB, hoặc soft delete với trạng thái và query lọc. Nếu dùng bulk, hãy flush/clear persistence context xung quanh và đảm bảo không entity managed stale.
+
+### Trả lời mẫu khi phỏng vấn
+"Bulk JPQL delete là DML trực tiếp, Hibernate không load entity nên cascade và orphanRemoval không chạy. Nếu items có FK NOT NULL và không ON DELETE CASCADE, lệnh xóa order sẽ vi phạm FK và rollback; nếu không FK, item có thể còn sót. Tôi sẽ xóa children trước hoặc dùng cascade ở DB, và kiểm tra schema; với bulk cũng cần flush/clear persistence context vì entity trong context có thể stale. Cascade JPA chỉ an toàn khi xóa qua entity managed, không phải qua bulk."
+`,
+},
+
+{
+  id: 'qz-jpa-939',
+  topic: 'jpa', level: 'lead',
+  q: `Hai transaction cùng đọc {{ Order }} version 3. T1 sửa entity (version tăng lên 4) và commit. T2 chạy {{ @Modifying @Query("update Order o set o.status = :s where o.id = :id") }} không tham gia version. Điều gì xảy ra?`,
+  options: [
+    'Bulk update không kiểm tra version và không tăng version; T2 ghi đè/thay đổi dù T1 vừa commit. Muốn giữ optimistic lock phải thêm điều kiện version và tự tăng version trong câu UPDATE, hoặc cập nhật bằng entity.',
+    'Hibernate từ chối T2 vì @Version, ném OptimisticLockException.',
+    'T2 bị chặn cho đến T1 commit, rồi tự động dùng version mới.',
+    'Hibernate rollback toàn bộ T2 vì persistence context stale.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: bulk update không kiểm tra version và không tăng version; T2 có thể ghi đè thay đổi của T1. Muốn giữ optimistic lock phải thêm điều kiện version và tự tăng version, hoặc cập nhật bằng entity.**
+
+### Vì sao đúng
+{{ @Version }} hoạt động trên UPDATE do Hibernate sinh cho entity managed: câu lệnh thường có dạng UPDATE orders SET status = ?, version = version + 1 WHERE id = ? AND version = ?. Nếu version cũ, số dòng ảnh hưởng là 0 và Hibernate ném {{ OptimisticLockException }}. Cơ chế này gắn với việc Hibernate kiểm soát UPDATE/INSERT/DELETE của entity.
+
+Câu bulk JPQL là DML trực tiếp. Hibernate không bọc nó vào logic version, không thêm {{ AND version = ? }}, không tự tăng cột version. Vì vậy T2 chạy UPDATE ... WHERE id = ? sẽ thành công dù T1 vừa commit và version hiện là 4. Nếu T2 ghi cùng cột/status, có thể ghi đè (lost update); cột version vẫn là 4 (không tăng thêm), nên bản đồ version không phản ánh lần ghi của T2. Bulk update cũng không đồng bộ persistence context: entity managed trong T2 (nếu có) vẫn stale, và lifecycle callback/auditing/cascade không chạy.
+
+Cách giữ optimistic locking với bulk: thêm điều kiện version vào WHERE và tăng version trong chính câu UPDATE, ví dụ ... WHERE id = :id AND version = :expectedVersion, rồi SET version = version + 1. Nếu affected rows = 0, coi là xung đột và xử lý (409/retry với version mới). Hoặc tải entity và cập nhật managed (chậm hơn với hàng nghìn dòng). Cần lưu ý nếu tự tăng version, phải clear persistence context sau đó để entity stale không bị ghi đè.
+
+### Vì sao các phương án còn lại sai
+- **Hibernate từ chối vì @Version**: sai, bulk update không đi qua kiểm tra version của entity; chỉ câu UPDATE do Hibernate sinh mới thêm điều kiện version.
+- **T2 bị chặn đến T1 commit rồi dùng version mới**: sai, bulk update không wait/version mới; nó chạy độc lập và có thể ghi đè.
+- **Rollback toàn bộ T2 vì persistence context stale**: sai, stale context không tự gây rollback; lỗi chỉ xảy ra nếu bạn ghi entity managed stale hoặc có ràng buộc DB.
+
+### Ví dụ đời thực
+Job bulk cập nhật trạng thái 10.000 đơn sau sự kiện; trong lúc đó admin sửa đơn 123. Bulk không kiểm tra version, ghi đè thay đổi của admin hoặc để version không khớp. Muốn an toàn, bulk phải nhận version kỳ vọng cho từng dòng (hoặc tải entity), hoặc chấp nhận rằng bulk là thao tác toàn bộ và không tranh chấp từng đơn. Với batch lớn, thường tách: bulk cho cột độc lập, entity update cho dòng cần optimistic lock.
+
+### Trả lời mẫu khi phỏng vấn
+"@Version chỉ bảo vệ UPDATE do Hibernate sinh cho entity; bulk JPQL bypass nên không tự tăng/kiểm tra version. T2 có thể ghi đè T1. Nếu cần optimistic lock, tôi thêm AND version = :expectedVersion và SET version = version + 1, rồi xử lý affected rows = 0 là conflict; hoặc dùng entity update. Bulk còn bỏ qua persistence context và lifecycle callback, nên phải clear/flush cẩn thận. Với batch lớn, tôi cân nhắc bulk cho thao tác không tranh chấp từng dòng."
+`,
+},
+
+{
+  id: 'qz-jpa-940',
+  topic: 'jpa', level: 'mid',
+  q: `Entity {{ Order }} có {{ id }} (non-null sau persist) và {{ updatedAt }} mutable. equals/hashCode dùng cả hai. Bạn put {{ Order }} vào HashMap khi {{ updatedAt }} = T1, sau đó update entity ({{ updatedAt }} = T2, cùng id) và lấy ra bằng chính instance đó. Điều gì xảy ra?`,
+  options: [
+    'Vẫn tìm được vì id không đổi.',
+    'HashMap tự rehash toàn bộ entry và cập nhật bucket, nên tìm được.',
+    'equals tự động cập nhật bucket, nên tìm được.',
+    'Không tìm được: hashCode đổi khi updatedAt đổi, entry nằm ở bucket cũ; HashMap tra theo hashCode hiện tại nên không thấy. Đây là lỗi contract của HashMap/HashSet với key mutable.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: không tìm được; hashCode đổi khi updatedAt đổi, entry nằm ở bucket cũ, HashMap tra theo hashCode hiện tại nên không thấy.**
+
+### Vì sao đúng
+HashMap lưu entry theo bucket tính từ hash của key lúc insert. Khi bạn gọi {{ map.get(key) }}, nó tính lại hashCode của key hiện tại và tìm ở bucket tương ứng. Nó không theo dõi việc key đã bị mutate. Nếu equals/hashCode bao gồm {{ updatedAt }}, cập nhật {{ updatedAt }} từ T1 sang T2 làm hashCode thay đổi; key nằm ở bucket cũ nhưng tra ở bucket mới, nên không tìm thấy (kể cả id không đổi). Entry vẫn nằm trong map nhưng không truy cập được bằng instance đó, dẫn tới memory leak/dữ liệu mồ côi trong map.
+
+Đây là vi phạm kỳ vọng của contract Map: key phải ổn định trong suốt thời gian là key, và objects equal phải có hashCode bằng nhau. Nếu hashCode/equals dùng field mutable, hai trạng thái của cùng entity có thể có hashCode khác nhau dù id giống; đồng thời equals cũng đổi, nên so sánh với bản sao có thể sai. Cách đúng: dùng khóa nghiệp vụ bất biến (ví dụ mã SKU, email nếu không đổi) hoặc id sau persist (nhưng nhớ vấn đề id null trước persist), và tuyệt đối không đưa field mutable như updatedAt/trạng thái vào hashCode/equals. Với entity làm key, cân nhắc DTO/external key thay vì entity.
+
+### Vì sao các phương án còn lại sai
+- **Vẫn tìm được vì id không đổi**: sai, HashMap dùng hashCode để chọn bucket, không so id trực tiếp; hashCode đổi là đủ để mất entry.
+- **HashMap tự rehash toàn bộ entry**: sai, rehash xảy ra khi resize do số entry vượt capacity, không tự phát hiện key bị mutate.
+- **equals tự động cập nhật bucket**: sai, equals chỉ dùng để so sánh trong bucket đã chọn; không có cơ chế cập nhật bucket.
+
+### Ví dụ đời thực
+Cache trong memory keyed by Order: put khi updatedAt T1, sau khi cập nhật trạng thái/updatedAt, get bằng cùng instance trả null. Nếu code tưởng cache có value, nó ghi đè/tạo entry mới, map phình và dữ liệu cũ vẫn nằm đó. Cách đúng: key bằng id/SKU ổn định, hoặc xóa/cập nhật cache qua khoá chính, hoặc không dùng entity làm key.
+
+### Trả lời mẫu khi phỏng vấn
+"HashMap chọn bucket bằng hashCode lúc insert và lúc lookup; nếu hashCode đổi do field mutable, entry nằm bucket cũ và get trả null dù id giống. Đây là lỗi contract với key mutable. Tôi chỉ dùng khóa bất biến (id sau persist hoặc business key) trong equals/hashCode, không dùng updatedAt/trạng thái; nếu cần cache entity, dùng key ổn định hoặc quản lý cache rõ ràng. Với entity transient id null, cũng phải có fallback để không hai entity mới bị coi equals."
+`,
+},
 );
 
 
