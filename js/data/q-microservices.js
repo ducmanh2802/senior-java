@@ -14513,7 +14513,7 @@ Hãy hình dung một nhà hàng giao nhận có hai loại khách hàng: ngư�
 7. **Degrade từng module**: nếu ưu đãi-service lỗi, module ưu đãi hiển thị "Tạm thời không có dữ liệu" còn số dư và giao dịch vẫn hiển thị bình thường; không để toàn màn hình trắng.
 
 ~~~seq
-title: BFF-mobile aggregate man hinh tong quan
+title: BFF-mobile aggregate màn hình tổng quan
 actors: Mobile | Gateway | BFF-mobile | Account | Offer
 Mobile -> Gateway: GET /home (token)
 Gateway -> BFF-mobile: forward /home
@@ -14524,13 +14524,13 @@ Offer --> BFF-mobile: lỗi 503
 BFF-mobile --> Mobile: số dư + ưu đãi degrade
 ~~~
 
-### Vi du ma Java (BFF-mobile)
+### Ví dụ mã Java (BFF-mobile)
 ~~~java
 @RestController
 class HomeController {
     @GetMapping("/home")
     public HomeDto home(@RequestHeader("X-User-Id") String userId) {
-        // Mỗi client có timeout riêng, gọi song song nhanh hơn gọi tuần tự
+        // Mỗi client có timeout riêng; production nên gọi song song để không chờ nhau
         var balance = accountClient.balance(userId);         // timeout 300ms, fallback cache cũ
         var recent  = txClient.recent(userId, 5);            // timeout 400ms, fallback danh sách rỗng
         var offers  = offerClient.offers(userId);            // timeout 300ms, lỗi thì trả danh sách rỗng
@@ -14538,8 +14538,8 @@ class HomeController {
     }
 }
 ~~~
-- accountClient va offerClient dung RestClient/WebClient da cau hinh connect + read timeout.
-- Fallback KHONG duoc goi mang khac (tranh lan truyen loi).
+- accountClient và offerClient dùng RestClient/WebClient đã cấu hình connect + read timeout.
+- Fallback không được gọi mạng khác (tránh lan truyền lỗi).
 
 ### Bảng trade-off
 | Tiêu chí | Gateway duy nhất | BFF theo loại khách hàng |
@@ -14602,11 +14602,11 @@ Hãy hình dung 15 service như 15 khách sạn, mỗi khách sạn có một l�
 2. **Sidecar đã đồng bộ cấu hình chưa?** istioctl proxy-status xem sidecar nào đã kết nối istiod, sidecar nào bị trì hoãn nhận cấu hình mới.
 3. **Lỗi Envoy là gì?** kubectl logs <pod> -c istio-proxy xem lỗi SSL handshake failed, upstream connect error, circuit breaker mở.
 4. **Route có đúng không?** istioctl proxy-config endpoints/routes/clusters xem sidecar của order-service biết route đến payment-service không, cluster có healthy endpoint nào không.
-5. **mTLS có khớp không?** Xem PeerAuthentication của namespace (STRICT hay PERMISSIVE); service Java cũ không gửi certificate sẽ bị từ chối handshake.
+5. **mTLS có khớp không?** Xem PeerAuthentication của namespace (STRICT hay PERMISSIVE); sidecar không có/không nhận được chứng chỉ workload thì kết nối bị từ chối.
 6. **VirtualService/DestinationRule có sai không?** Xem traffic được route đến phiên bản mới hay cũ, timeout/pool có quá nhỏ không.
 
 ### Xử lý mTLS STRICT làm hỏng service cũ
-Khi bật STRICT, mọi kết nối giữa service phải mã hóa. Service Java cũ (ví dụ Java 11, không cấu hình SSL/TLS, không tin chứng chỉ của Istio) bị lỗi handshake: SSLHandshakeException hoặc connection rejected từ sidecar. Cách xử lý:
+Khi bật STRICT, mọi kết nối giữa service phải mã hóa. Service Java cũ (ví dụ Java 11) thường chỉ nói HTTP nội bộ, không dùng TLS; sidecar của nó không có chứng chỉ workload thì connection bị từ chối, và nếu app tự bật TLS mà không tin CA của Istio thì có thể gặp SSLHandshakeException. Cách xử lý:
 - Bắt đầu ở chế độ PERMISSIVE để phía cũ vẫn kết nối được.
 - Theo dõi metric mTLS (tỷ lệ kết nối chưa mã hóa) để biết service nào chưa mã hóa.
 - Cập nhật service cũ hoặc thêm PeerAuthentication ngoại lệ cho namespace đó.
