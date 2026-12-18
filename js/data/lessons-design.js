@@ -7456,6 +7456,381 @@ Yêu cầu: kiểm chứng transition hợp lệ, trạng thái không hợp l�
   related: ['design-001'],
   tags: ['state-pattern', 'behavioral-pattern', 'state-machine', 'order-lifecycle'],
 }
+    ,{
+      id: 'lesson-design-031', track: 'design', order: 31,
+      title: 'CQRS + Event Sourcing: tách đọc/ghi, lưu toàn bộ thay đổi dưới dạng event',
+      level: 'senior', minutes: 40,
+      goals: [
+        'Giải thích được CQRS: tách model đọc (query) và ghi (command)',
+        'Giải thích được Event Sourcing: lưu state dưới dạng chuỗi event thay vì state hiện tại',
+        'Mô phỏng được aggregate, event store, projection, replay để xây dựng read model',
+      ],
+      body: `**Tóm tắt:** CQRS (Command Query Responsibility Segregation) tách model ghi (command) và model đọc (query) thành hai mô hình riêng biệt. Event Sourcing lưu mọi thay đổi state dưới dạng chuỗi event bất biến, cho phép rebuild state bất kỳ lúc nào. Kết hợp cả hai: command phát event, event store lưu event, projection đọc event để xây dựng read model. Bài này mô phỏng bằng Java thuần: aggregate Order, event store, projection đơn giản.
+ 
+### Thuật ngữ trong bài
+- **Command** (lệnh): ý định thay đổi state (PlaceOrder, PayOrder, ShipOrder).
+- **Event** (sự kiện): sự việc đã xảy ra (OrderPlaced, OrderPaid, OrderShipped), bất biến.
+- **Aggregate** (tập hợp): gốc nhất quán, nhận command, validate, phát event.
+- **Event Store** (kho sự kiện): lưu event theo aggregate ID, hỗ trợ append và read.
+- **Projection** (hình chiếu): đọc event từ event store, xây dựng read model (bảng, cache, search index).
+- **Replay** (phát lại): đọc toàn bộ event từ đầu để rebuild read model mới.
+- **Snapshot** (ảnh chụp): lưu state định kỳ để replay nhanh hơn.
+ 
+### Vì sao tách đọc/ghi
+Model truyền thống dùng cùng một entity cho cả ghi và đọc: ghi cần validation, lock, transaction; đọc cần denormalization, join, cache, index. CQRS tách biệt: command model tối ưu cho ghi (validation, business rule), query model tối ưu cho đọc (denormalized view, materialized view). Khi scale, command side ít request hơn, query side nhiều hơn, scale riêng nhau.
+ 
+### Event Sourcing thay vì lưu state hiện tại
+Thay vì lưu Order với status=PAID, lưu chuỗi: OrderPlaced → OrderPaid. Lợi ích: audit trail đầy đủ, time-travel (xem state tại bất kỳ thời điểm), rebuild read model mới khi thêm query pattern, debug bằng replay event. Chi phí: event schema migration phức tạp, event store cần xử lý concurrency (optimistic locking bằng version).
+ 
+### Cài đặt aggregate
+~~~java
+interface Command {}
+interface Event { String aggregateId(); long version(); }
+ 
+class OrderPlaced implements Event {
+    final String orderId; final String customerId; final long amount;
+    OrderPlaced(String o, String c, long a) { orderId=o; customerId=c; amount=a; }
+    public String aggregateId() { return orderId; }
+    public long version() { return 1; }
+}
+class OrderPaid implements Event {
+    final String orderId; final String paymentId;
+    OrderPaid(String o, String p) { orderId=o; paymentId=p; }
+    public String aggregateId() { return orderId; }
+    public long version() { return 2; }
+}
+ 
+class OrderAggregate {
+    private String id; private String customerId; private long amount;
+    private String status; private long version;
+    private final List<Event> uncommitted = new ArrayList<>();
+ 
+    static OrderAggregate create(String id, String customerId, long amount) {
+        OrderAggregate a = new OrderAggregate();
+        a.uncommitted.add(new OrderPlaced(id, customerId, amount));
+        return a;
+    }
+ 
+    void pay(String paymentId) {
+        if (!"PLACED".equals(status)) throw new IllegalStateException("Chua dat hang");
+        uncommitted.add(new OrderPaid(id, paymentId));
+    }
+ 
+    void apply(Event e) {
+        if (e instanceof OrderPlaced p) { id=p.orderId; customerId=p.customerId; amount=p.amount; status="PLACED"; version=1; }
+        else if (e instanceof OrderPaid p) { status="PAID"; version=2; }
+    }
+ 
+    List<Event> getUncommitted() { return new ArrayList<>(uncommitted); }
+    void markCommitted() { uncommitted.clear(); }
+    long getVersion() { return version; }
+}
+~~~
+ 
+### Event Store
+~~~java
+class EventStore {
+    Map<String, List<Event>> store = new ConcurrentHashMap<>();
+    private final Map<String, Long> versions = new ConcurrentHashMap<>();
+ 
+    void append(String aggregateId, List<Event> events, long expectedVersion) {
+        Long v = versions.get(aggregateId);
+        if (v != null && v != expectedVersion) throw new OptimisticLockException("Version conflict");
+        List<Event> list = store.computeIfAbsent(aggregateId, k -> new ArrayList<>());
+        synchronized (list) {
+            Long v2 = versions.get(aggregateId);
+            if (v2 != null && v2 != expectedVersion) throw new OptimisticLockException("Version conflict");
+            list.addAll(events);
+            versions.put(aggregateId, expectedVersion + events.size());
+        }
+    }
+ 
+    List<Event> read(String aggregateId) {
+        return new ArrayList<>(store.getOrDefault(aggregateId, Collections.emptyList()));
+    }
+
+    List<List<Event>> allEvents() {
+        return new ArrayList<>(store.values());
+    }
+}
+~~~
+ 
+### Projection (read model)
+Projection đọc event từ event store, cập nhật view. Ví dụ OrderView: id, customerId, amount, status.
+~~~java
+class OrderView {
+    String id, customerId, status; long amount;
+}
+ 
+class OrderProjection {
+    private final Map<String, OrderView> views = new ConcurrentHashMap<>();
+    private final EventStore store;
+ 
+    OrderProjection(EventStore store) { this.store = store; }
+ 
+    void project(String aggregateId) {
+        for (Event e : store.read(aggregateId)) apply(e);
+    }
+ 
+    void apply(Event e) {
+        if (e instanceof OrderPlaced p) {
+            OrderView v = new OrderView(); v.id=p.orderId; v.customerId=p.customerId; v.amount=p.amount; v.status="PLACED";
+            views.put(v.id, v);
+        } else if (e instanceof OrderPaid p) {
+            OrderView v = views.get(p.orderId); if (v != null) v.status = "PAID";
+        }
+    }
+ 
+    OrderView get(String id) { return views.get(id); }
+ 
+    void replayAll() {
+        views.clear();
+        for (List<Event> events : store.allEvents()) for (Event e : events) apply(e);
+    }
+}
+~~~
+ 
+### Snapshot
+Khi event nhiều, replay chậm. Snapshot lưu state định kỳ (mỗi 100 event). Replay: load snapshot gần nhất + event sau snapshot.
+ 
+### Ví dụ đời thực
+Hệ thống ngân hàng: command side xử lý chuyển tiền, phát event TransferInitiated, TransferCompleted. Query side có view: số dư tài khoản (denormalized), lịch sử giao dịch (materialized), báo cáo fraud (projection riêng). Thêm báo cáo mới chỉ tạo projection mới, replay event, không chạm command side.
+ 
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng CQRS tách command model (validate, phát event) và query model (denormalized view). Event Sourcing lưu toàn bộ thay đổi dưới dạng event bất biến, cho phép audit, time-travel, rebuild view mới. Aggregate nhận command, validate business rule, phát event. Event store append với optimistic locking. Projection đọc event xây dựng read model. Snapshot giúp replay nhanh. Consumer dùng eventId khử trùng vì at-least-once delivery.
+ 
+### So sánh với CRUD truyền thống
+| Điểm | CRUD | CQRS + Event Sourcing |
+|---|---|---|
+| Lưu trữ | State hiện tại | Chuỗi event |
+| Audit | Cần bảng log riêng | Tự có sẵn |
+| Rebuild view | Khó, cần migration dữ liệu | Replay event |
+| Complexity | Thấp | Cao (schema migration, eventual consistency) |
+| Phù hợp | Đơn giản, ít audit | Phức tạp, cần audit, nhiều read model |
+ 
+### Pitfall thực tế
+- Event schema thay đổi: cần upcaster hoặc versioning event.
+- Eventual consistency: read model trễ command, UI phải chấp nhận hoặc dùng read-your-writes.
+- Optimistic lock conflict khi concurrency cao: retry command.
+- Event store phình to: cần archive/compact.
+- Snapshot không đồng bộ với event: rebuild sai.
+### Liên hệ phỏng vấn
+Khi hỏi "làm sao để audit mọi thay đổi đơn hàng", "làm sao thêm báo cáo mới không sửa code ghi", "time-travel debug thế nào": CQRS + Event Sourcing. Nêu rõ: command phát event, event store append, projection build read model, replay cho view mới, snapshot tối ưu.`,
+      exercises: [{
+        title: 'CQRS + Event Sourcing: aggregate, event store, projection',
+        prompt: `Cài mô phỏng CQRS + Event Sourcing chỉ dùng JDK chuẩn:
+- Command interface (rỗng), Event interface: String aggregateId(), long version().
+- OrderPlaced event: orderId, customerId, amount. version = 1.
+- OrderPaid event: orderId, paymentId. version = 2.
+- OrderAggregate: static create(id, customerId, amount) -> aggregate với OrderPlaced trong uncommitted. pay(paymentId) thêm OrderPaid nếu status=PLACED. apply(Event) cập nhật state từ event. getUncommitted() trả list uncommitted. markCommitted() xóa uncommitted. getVersion().
+- EventStore: append(aggregateId, events, expectedVersion) -> ném OptimisticLockException nếu version conflict. read(aggregateId) -> list event.
+- OrderView: id, customerId, amount, status.
+- OrderProjection: project(aggregateId) đọc event từ store và apply. apply(Event) cập nhật view. get(id) trả view. replayAll() xóa view và rebuild từ store.
+- OptimisticLockException extends RuntimeException.
+Yêu cầu: tạo aggregate, append event store, project view, replayAll rebuild đúng.`,
+        starter: 'interface Command {}\ninterface Event { String aggregateId(); long version(); }\n\nclass OrderPlaced implements Event {\n    final String orderId; final String customerId; final long amount;\n    OrderPlaced(String o, String c, long a) { orderId=o; customerId=c; amount=a; }\n    public String aggregateId() { return orderId; }\n    public long version() { return 1; }\n}\n\nclass OrderPaid implements Event {\n    final String orderId; final String paymentId;\n    OrderPaid(String o, String p) { orderId=o; paymentId=p; }\n    public String aggregateId() { return orderId; }\n    public long version() { return 2; }\n}\n\nclass OrderAggregate {\n    private String id; private String customerId; private long amount;\n    private String status; private long version;\n    private final List<Event> uncommitted = new ArrayList<>();\n\n    static OrderAggregate create(String id, String customerId, long amount) { throw new UnsupportedOperationException("TODO"); }\n    void pay(String paymentId) { throw new UnsupportedOperationException("TODO"); }\n    void apply(Event e) { throw new UnsupportedOperationException("TODO"); }\n    List<Event> getUncommitted() { throw new UnsupportedOperationException("TODO"); }\n    void markCommitted() { throw new UnsupportedOperationException("TODO"); }\n    long getVersion() { return version; }\n}\n\nclass OptimisticLockException extends RuntimeException { OptimisticLockException(String m) { super(m); } }\n\nclass EventStore {\n    Map<String, List<Event>> store = new ConcurrentHashMap<>();\n    private final Map<String, Long> versions = new ConcurrentHashMap<>();\n    void append(String aggregateId, List<Event> events, long expectedVersion) { throw new UnsupportedOperationException("TODO"); }\n    List<Event> read(String aggregateId) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass OrderView {\n    String id, customerId, status; long amount;\n}\n\nclass OrderProjection {\n    private final Map<String, OrderView> views = new ConcurrentHashMap<>();\n    private final EventStore store;\n    OrderProjection(EventStore store) { this.store = store; }\n    void project(String aggregateId) { throw new UnsupportedOperationException("TODO"); }\n    void apply(Event e) { throw new UnsupportedOperationException("TODO"); }\n    OrderView get(String id) { return views.get(id); }\n    void replayAll() { throw new UnsupportedOperationException("TODO"); }\n}',
+        tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        EventStore store = new EventStore();\n        OrderProjection proj = new OrderProjection(store);\n\n        OrderAggregate agg = OrderAggregate.create("o-1", "cust-1", 1000);\n        store.append("o-1", agg.getUncommitted(), 0);\n        agg.markCommitted();\n        proj.project("o-1");\n        OrderView v1 = proj.get("o-1");\n        c("view sau place", v1 != null && v1.id.equals("o-1") && v1.status.equals("PLACED") && v1.amount == 1000);\n\n        OrderAggregate agg2 = new OrderAggregate();\n        for (Event e : store.read("o-1")) agg2.apply(e);\n        agg2.pay("pay-1");\n        store.append("o-1", agg2.getUncommitted(), agg2.getVersion());\n        agg2.markCommitted();\n        proj.project("o-1");\n        OrderView v2 = proj.get("o-1");\n        c("view sau pay", v2 != null && v2.status.equals("PAID"));\n\n        try {\n            OrderAggregate agg3 = new OrderAggregate();\n            for (Event e : store.read("o-1")) agg3.apply(e);\n            \n            store.append("o-1", agg3.getUncommitted(), agg3.getVersion() - 1);\n            c("optimistic lock", false);\n        } catch (OptimisticLockException e) { c("optimistic lock ném exception", true); }\n\n        proj.replayAll();\n        OrderView v3 = proj.get("o-1");\n        c("replayAll rebuild view", v3 != null && v3.status.equals("PAID"));\n\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+        reference: 'interface Command {}\ninterface Event { String aggregateId(); long version(); }\n\nclass OrderPlaced implements Event {\n    final String orderId; final String customerId; final long amount;\n    OrderPlaced(String o, String c, long a) { orderId=o; customerId=c; amount=a; }\n    public String aggregateId() { return orderId; }\n    public long version() { return 1; }\n}\n\nclass OrderPaid implements Event {\n    final String orderId; final String paymentId;\n    OrderPaid(String o, String p) { orderId=o; paymentId=p; }\n    public String aggregateId() { return orderId; }\n    public long version() { return 2; }\n}\n\nclass OrderAggregate {\n    private String id; private String customerId; private long amount;\n    private String status; private long version;\n    private final List<Event> uncommitted = new ArrayList<>();\n\n    static OrderAggregate create(String id, String customerId, long amount) {\n        OrderAggregate a = new OrderAggregate();\n        a.uncommitted.add(new OrderPlaced(id, customerId, amount));\n        return a;\n    }\n\n    void pay(String paymentId) {\n        if (!"PLACED".equals(status)) throw new IllegalStateException("Chua dat hang");\n        uncommitted.add(new OrderPaid(id, paymentId));\n    }\n\n    void apply(Event e) {\n        if (e instanceof OrderPlaced p) { id=p.orderId; customerId=p.customerId; amount=p.amount; status="PLACED"; version=1; }\n        else if (e instanceof OrderPaid p) { status="PAID"; version=2; }\n    }\n\n    List<Event> getUncommitted() { return new ArrayList<>(uncommitted); }\n    void markCommitted() { uncommitted.clear(); }\n    long getVersion() { return version; }\n}\n\nclass OptimisticLockException extends RuntimeException { OptimisticLockException(String m) { super(m); } }\n\nclass EventStore {\n    Map<String, List<Event>> store = new ConcurrentHashMap<>();\n    private final Map<String, Long> versions = new ConcurrentHashMap<>();\n\n    void append(String aggregateId, List<Event> events, long expectedVersion) {\n        Long v = versions.get(aggregateId);\n        if (v != null && v != expectedVersion) throw new OptimisticLockException("Version conflict");\n        List<Event> list = store.computeIfAbsent(aggregateId, k -> new ArrayList<>());\n        synchronized (list) {\n            Long v2 = versions.get(aggregateId);\n            if (v2 != null && v2 != expectedVersion) throw new OptimisticLockException("Version conflict");\n            list.addAll(events);\n            versions.put(aggregateId, expectedVersion + events.size());\n        }\n    }\n\n    List<Event> read(String aggregateId) {\n        return new ArrayList<>(store.getOrDefault(aggregateId, Collections.emptyList()));\n    }\n}\n\nclass OrderView {\n    String id, customerId, status; long amount;\n}\n\nclass OrderProjection {\n    private final Map<String, OrderView> views = new ConcurrentHashMap<>();\n    private final EventStore store;\n    OrderProjection(EventStore store) { this.store = store; }\n\n    void project(String aggregateId) {\n        for (Event e : store.read(aggregateId)) apply(e);\n    }\n\n    void apply(Event e) {\n        if (e instanceof OrderPlaced p) {\n            OrderView v = new OrderView(); v.id=p.orderId; v.customerId=p.customerId; v.amount=p.amount; v.status="PLACED";\n            views.put(v.id, v);\n        } else if (e instanceof OrderPaid p) {\n            OrderView v = views.get(p.orderId); if (v != null) v.status = "PAID";\n        }\n    }\n\n    OrderView get(String id) { return views.get(id); }\n\n    void replayAll() {\n        views.clear();\n        for (List<Event> events : store.store.values()) for (Event e : events) apply(e);\n    }\n}',
+        hints: [
+          'OrderAggregate.create tạo OrderPlaced vào uncommitted. pay() validate status rồi thêm OrderPaid.',
+          'apply(Event) dùng instanceof để cập nhật field và version.',
+          'EventStore.append kiểm tra expectedVersion với versions map, đồng bộ bằng synchronized trên list.',
+          'OrderProjection.apply xử lý OrderPlaced (tạo view mới) và OrderPaid (cập nhật status).',
+          'replayAll xóa views và duyệt store.allEvents() để rebuild.',
+        ],
+        explain: `CQRS tách command (OrderAggregate) và query (OrderProjection). Aggregate nhận command, validate, phát event. EventStore append với optimistic locking (expectedVersion). Projection đọc event build read model. ReplayAll rebuild từ đầu. OptimisticLockException ném khi version conflict. Lỗi hay gặp: quên synchronized trong append dẫn race condition, quên clear uncommitted sau append, apply không cập nhật version.`,
+      }],
+      check: [
+        { q: 'CQRS tách hai mô hình nào?', options: ['Command và Query', 'Read và Write', 'Entity và DTO', 'Service và Repository'], answer: 0, explain: 'CQRS = Command Query Responsibility Segregation, tách model ghi (command) và model đọc (query).' },
+        { q: 'Event Sourcing lưu gì thay vì state hiện tại?', options: ['Chuỗi event bất biến', 'Snapshot cuối cùng', 'Log thay đổi', 'Diff giữa các version'], answer: 0, explain: 'Event Sourcing lưu toàn bộ thay đổi dưới dạng chuỗi event (OrderPlaced, OrderPaid...), không lưu state hiện tại.' },
+        { q: 'Projection làm gì?', options: ['Ghi event vào store', 'Validate command', 'Đọc event xây dựng read model', 'Tạo snapshot'], answer: 2, explain: 'Projection đọc event từ event store và cập nhật view (read model) như OrderView.' },
+        { q: 'Optimistic locking trong Event Store dùng gì?', options: ['Version của aggregate', 'Timestamp', 'UUID', 'Sequence number'], answer: 0, explain: 'append(expectedVersion) so sánh với version hiện tại trong store, conflict thì ném OptimisticLockException.' },
+      ],
+      related: ['design-001', 'design-028'],
+      tags: ['cqrs', 'event-sourcing', 'aggregate', 'projection', 'event-store', 'optimistic-locking'],
+    }
+    ,{
+      id: 'lesson-design-032', track: 'design', order: 32,
+      title: 'API Gateway + BFF: đơn giản hóa client, tách backend cho từng frontend',
+      level: 'senior', minutes: 35,
+      goals: [
+        'Giải thích được API Gateway: single entry point, routing, auth, rate limit, transformation',
+        'Giải thích được BFF (Backend for Frontend): backend riêng cho mỗi client (web, mobile, partner)',
+        'Mô phỏng được gateway routing, BFF aggregation, circuit breaker, fallback',
+      ],
+      body: `**Tóm tắt:** API Gateway là cổng vào duy nhất cho client, xử lý routing, authentication, rate limiting, request/response transformation, logging. BFF (Backend for Frontend) là pattern tạo backend chuyên biệt cho từng loại client (web, mobile, partner API) thay vì một backend chung. Gateway route request đến BFF phù hợp, BFF aggregate nhiều service nội bộ trả về dữ liệu đúng shape cho client. Bài này mô phỏng routing, aggregation, circuit breaker, fallback bằng Java thuần.
+ 
+### Thuật ngữ trong bài
+- **API Gateway** (cổng API): single entry point, cross-cutting concerns (auth, rate limit, logging, routing).
+- **BFF** (Backend for Frontend): backend service dành riêng cho một loại client, aggregate downstream service, trả response shape phù hợp client.
+- **Downstream service** (dịch vụ hạ lưu): microservice nội bộ (UserService, OrderService, ProductService...).
+- **Aggregation** (tổng hợp): BFF gọi nhiều downstream, gom kết quả thành một response.
+- **Circuit Breaker** (cầu dao): khi downstream lỗi liên tục, ngắt mạch, trả fallback ngay, tránh cascade failure.
+- **Fallback** (dự phòng): response mặc định hoặc cache khi downstream down.
+- **Request/Response Transformation**: gateway chuyển đổi protocol, format, header cho client.
+ 
+### Vì sao cần Gateway + BFF
+Không có gateway: client gọi trực tiếp nhiều service -> client biết topology nội bộ, khó đổi service, auth/rate limit lặp ở mỗi service. Gateway tập trung cross-cutting concerns. Không có BFF: mobile và web dùng cùng API -> mobile tải dữ liệu thừa (over-fetching), web thiếu dữ liệu (under-fetching), một API thay đổi làm vỡ cả hai. BFF tách biệt: mobile BFF trả ít field, web BFF trả đầy đủ, partner BFF trả DTO theo contract.
+ 
+### Gateway Routing
+Gateway nhận request, tra routing table, forward đến BFF/service.
+~~~java
+interface Route { String path(); String target(); }
+ 
+class Gateway {
+    private final List<Route> routes = new ArrayList<>();
+    private final Map<String, HttpHandler> handlers = new HashMap<>();
+ 
+    void addRoute(String path, String target) { routes.add(new Route() { public String path() { return path; } public String target() { return target; } }); }
+    void registerHandler(String target, HttpHandler h) { handlers.put(target, h); }
+ 
+    Response handle(Request req) {
+        Route best = null;
+        for (Route r : routes) {
+            if (req.path.startsWith(r.path())) {
+                if (best == null || r.path().length() > best.path().length()) best = r;
+            }
+        }
+        if (best == null) return new Response(404, "Not found");
+        HttpHandler h = handlers.get(best.target());
+        if (h == null) return new Response(502, "Bad gateway");
+        return h.handle(req);
+    }
+}
+ 
+interface HttpHandler { Response handle(Request req); }
+class Request { String path; Map<String,String> headers = new HashMap<>(); String body; }
+class Response { int status; String body; Map<String,String> headers = new HashMap<>(); Response(int s, String b) { status=s; body=b; } }
+~~~
+ 
+### BFF Aggregation
+MobileBFF gọi UserService + OrderService, gom thành MobileDashboardResponse.
+~~~java
+class MobileBffHandler implements HttpHandler {
+    private final UserClient userClient; private final OrderClient orderClient;
+    public Response handle(Request req) {
+        String userId = req.headers.get("X-User-Id");
+        User u = userClient.get(userId);
+        List<Order> orders = orderClient.listByUser(userId);
+        long total = orders.stream().mapToLong(o -> o.amount).sum();
+        String json = String.format("{\"userName\":\"%s\",\"orderCount\":%d,\"totalSpent\":%d}", u.name, orders.size(), total);
+        return new Response(200, json);
+    }
+}
+
+class WebBffHandler implements HttpHandler {
+    private final UserClient userClient; private final OrderClient orderClient; private final ProductClient productClient;
+    public Response handle(Request req) {
+        String userId = req.headers.get("X-User-Id");
+        User u = userClient.get(userId);
+        List<Order> orders = orderClient.listByUser(userId);
+        List<Product> recs = productClient.recommend(u.preferences);
+        String ordersJson = orders.stream().map(o -> String.format("{\"id\":\"%s\",\"amount\":%d}", o.id, o.amount)).collect(Collectors.joining(",", "[", "]"));
+        String recsJson = recs.stream().map(p -> String.format("{\"id\":\"%s\",\"name\":\"%s\"}", p.id, p.name)).collect(Collectors.joining(",", "[", "]"));
+        String json = String.format("{\"user\":{\"id\":\"%s\",\"name\":\"%s\"},\"orders\":%s,\"recommendations\":%s}", u.id, u.name, ordersJson, recsJson);
+        return new Response(200, json);
+    }
+}
+~~~
+ 
+### Circuit Breaker + Fallback
+Circuit breaker trạng thái: CLOSED (bình thường), OPEN (ngắt, trả fallback), HALF_OPEN (thử lại).
+~~~java
+class CircuitBreaker {
+    private final int failureThreshold; private final long resetTimeoutMs;
+    private int failures; private long lastFailure; State state = State.CLOSED;
+    enum State { CLOSED, OPEN, HALF_OPEN }
+
+    <T> T execute(Supplier<T> op, Supplier<T> fallback) {
+        if (state == State.OPEN) {
+            if (System.currentTimeMillis() - lastFailure > resetTimeoutMs) state = State.HALF_OPEN;
+            else return fallback.get();
+        }
+        try {
+            T result = op.get();
+            onSuccess(); return result;
+        } catch (Exception e) {
+            onFailure(); return fallback.get();
+        }
+    }
+    void onSuccess() { failures = 0; state = State.CLOSED; }
+    void onFailure() { failures++; lastFailure = System.currentTimeMillis(); if (state == State.HALF_OPEN || failures >= failureThreshold) state = State.OPEN; }
+}
+ 
+// Usage trong BFF
+CircuitBreaker cb = new CircuitBreaker(3, 5000);
+User u = cb.execute(() -> userClient.get(id), () -> User.anonymous());
+~~~
+ 
+### Request/Response Transformation
+Gateway thêm header, chuyển đổi body, strip field nhạy cảm.
+~~~java
+class TransformFilter {
+    Response apply(Request req, Response res) {
+        res.headers.put("X-Gateway", "v1");
+        if (res.headers.containsKey("X-Internal")) res.headers.remove("X-Internal");
+        return res;
+    }
+}
+~~~
+ 
+### Ví dụ đời thực
+E-commerce: Mobile app dùng MobileBFF (/api/mobile/dashboard) trả {userName, orderCount, totalSpent}. Web dùng WebBFF (/api/web/dashboard) trả full user, orders, recommendations. Partner API dùng PartnerBFF (/api/partner/orders) trả DTO theo contract OpenAPI. Gateway route theo path prefix, thêm auth JWT, rate limit 100req/s, circuit breaker cho từng downstream. Khi OrderService down, MobileBFF fallback trả orderCount=0, totalSpent=0 thay vì 500.
+ 
+### Trả lời mẫu khi phỏng vấn
+Gateway là single entry point: routing, auth, rate limit, logging. BFF tạo backend riêng cho mobile, web, partner: mobile BFF aggregate user+order trả ít field, web BFF trả đầy đủ, partner BFF theo contract. Circuit breaker bảo vệ downstream: failure threshold 3, reset 5s, OPEN trả fallback (anonymous user, empty list). Transformation strip header nhạy cảm. Không BFF thì mobile over-fetch, web under-fetch, một API change vỡ tất cả client.
+ 
+### So sánh Gateway vs BFF vs Service Mesh
+| Điểm | API Gateway | BFF | Service Mesh (Istio/Linkerd) |
+|---|---|---|---|
+| Layer | L7 (HTTP) | L7 (Application) | L4/L7 (Sidecar) |
+| Scope | North-south (client→service) | North-south (client→BFF→service) | East-west (service↔service) |
+| Logic | Cross-cutting (auth, rate limit) | Business aggregation, shaping | Retry, mTLS, observability |
+| Thay thế nhau | Không | Không | Không, bổ sung nhau |
+ 
+### Pitfall thực tế
+- Gateway thành chokepoint: phải stateless, scale ngang, không logic nghiệp vụ phức tạp.
+- BFF quá nhiều: n BFF cho n client -> duplicate code, dùng shared library cho aggregation logic.
+- Circuit breaker threshold quá thấp -> flapping, quá cao -> cascade failure.
+- Fallback trả dữ liệu cũ (stale) -> client hiển thị sai, cần TTL hoặc version.
+- Gateway transformation làm mất type safety -> test contract.
+### Liên hệ phỏng vấn
+Khi hỏi "mobile và web dùng API khác nhau thế nào", "gateway làm gì", "circuit breaker pattern": API Gateway + BFF. Nêu rõ: Gateway single entry, cross-cutting. BFF per client, aggregate downstream, shape response. Circuit breaker: CLOSED/OPEN/HALF_OPEN, fallback. Service mesh cho east-west, gateway+BFF cho north-south.`,
+      exercises: [{
+        title: 'API Gateway + BFF: routing, aggregation, circuit breaker',
+        prompt: `Cài mô phỏng API Gateway + BFF chỉ dùng JDK chuẩn:
+- Request: path, headers (Map), body.
+- Response: status, body, headers.
+- HttpHandler interface: Response handle(Request req).
+- Gateway: addRoute(pathPrefix, target), registerHandler(target, HttpHandler), handle(Request) -> tìm route khớp prefix dài nhất, gọi handler, 404 nếu không route, 502 nếu không handler.
+- MobileBffHandler: HttpHandler, constructor(UserClient, OrderClient). handle: lấy X-User-Id từ header, gọi userClient.get(id), orderClient.listByUser(id), trả Response 200 JSON: {"userName":..., "orderCount":..., "totalSpent":...}.
+- WebBffHandler: HttpHandler, constructor(UserClient, OrderClient, ProductClient). handle: lấy X-User-Id, gọi userClient.get, orderClient.listByUser, productClient.recommend(preferences), trả Response 200 JSON: {"user":..., "orders":[...], "recommendations":[...]}.
+- UserClient: get(id) -> User(id, name, preferences).
+- OrderClient: listByUser(id) -> List<Order(id, amount)}.
+- ProductClient: recommend(prefs) -> List<Product(id, name)}.
+- CircuitBreaker: failureThreshold, resetTimeoutMs. execute(Supplier<T>, Supplier<T> fallback) -> CLOSED: chạy op, success reset failures, failure++ nếu >= threshold OPEN. OPEN: nếu timeout reset -> HALF_OPEN, thử op, success -> CLOSED, fail -> OPEN. fallback khi OPEN hoặc op ném exception.
+Yêu cầu: Gateway route /api/mobile/* -> MobileBffHandler, /api/web/* -> WebBffHandler. Circuit breaker bảo vệ OrderClient, fallback trả list rỗng.`,
+        starter: 'class Request { String path; Map<String,String> headers = new HashMap<>(); String body; }\nclass Response { int status; String body; Map<String,String> headers = new HashMap<>(); Response(int s, String b) { status=s; body=b; } }\ninterface HttpHandler { Response handle(Request req); }\n\nclass Gateway {\n    private final List<Route> routes = new ArrayList<>();\n    private final Map<String, HttpHandler> handlers = new HashMap<>();\n    void addRoute(String pathPrefix, String target) { throw new UnsupportedOperationException("TODO"); }\n    void registerHandler(String target, HttpHandler h) { handlers.put(target, h); }\n    Response handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n    static class Route { String pathPrefix; String target; Route(String p, String t) { pathPrefix=p; target=t; } }\n}\n\nclass MobileBffHandler implements HttpHandler {\n    private final UserClient userClient; private final OrderClient orderClient;\n    MobileBffHandler(UserClient u, OrderClient o) { userClient=u; orderClient=o; }\n    public Response handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass WebBffHandler implements HttpHandler {\n    private final UserClient userClient; private final OrderClient orderClient; private final ProductClient productClient;\n    WebBffHandler(UserClient u, OrderClient o, ProductClient p) { userClient=u; orderClient=o; productClient=p; }\n    public Response handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass UserClient { User get(String id) { return new User(id, "User-" + id, "tech"); } }\nclass OrderClient { List<Order> listByUser(String id) { return List.of(new Order("o1", 100), new Order("o2", 200)); } }\nclass ProductClient { List<Product> recommend(String prefs) { return List.of(new Product("p1", "Laptop")); } }\n\nclass User { String id, name, preferences; User(String i, String n, String p) { id=i; name=n; preferences=p; } }\nclass Order { String id; long amount; Order(String i, long a) { id=i; amount=a; } }\nclass Product { String id, name; Product(String i, String n) { id=i; name=n; } }\n\nclass CircuitBreaker {\n    private final int failureThreshold; private final long resetTimeoutMs;\n    private int failures; private long lastFailure; State state = State.CLOSED;\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    CircuitBreaker(int threshold, long resetMs) { failureThreshold=threshold; resetTimeoutMs=resetMs; }\n    <T> T execute(java.util.function.Supplier<T> op, java.util.function.Supplier<T> fallback) { throw new UnsupportedOperationException("TODO"); }\n    void onSuccess() { failures = 0; state = State.CLOSED; }\n    void onFailure() { failures++; lastFailure = System.currentTimeMillis(); if (failures >= failureThreshold) state = State.OPEN; }\n}',
+        tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        UserClient uc = new UserClient();\n        OrderClient oc = new OrderClient();\n        ProductClient pc = new ProductClient();\n        CircuitBreaker cb = new CircuitBreaker(2, 1000);\n\n        MobileBffHandler mobile = new MobileBffHandler(uc, oc);\n        WebBffHandler web = new WebBffHandler(uc, oc, pc);\n\n        Gateway gw = new Gateway();\n        gw.addRoute("/api/mobile", "mobile");\n        gw.addRoute("/api/web", "web");\n        gw.registerHandler("mobile", mobile);\n        gw.registerHandler("web", web);\n\n        Request r1 = new Request(); r1.path = "/api/mobile/dashboard"; r1.headers.put("X-User-Id", "u1");\n        Response res1 = gw.handle(r1);\n        c("mobile route", res1.status == 200 && res1.body.contains("userName") && res1.body.contains("orderCount") && res1.body.contains("totalSpent"));\n\n        Request r2 = new Request(); r2.path = "/api/web/dashboard"; r2.headers.put("X-User-Id", "u1");\n        Response res2 = gw.handle(r2);\n        c("web route", res2.status == 200 && res2.body.contains("user") && res2.body.contains("orders") && res2.body.contains("recommendations"));\n\n        Request r3 = new Request(); r3.path = "/api/unknown";\n        Response res3 = gw.handle(r3);\n        c("404 unknown", res3.status == 404);\n\n        CircuitBreaker cb2 = new CircuitBreaker(2, 5000);\n        OrderClient failingOc = new OrderClient() { public List<Order> listByUser(String id) { throw new RuntimeException("down"); } };\n        MobileBffHandler mobile2 = new MobileBffHandler(uc, failingOc);\n        Response r4 = cb2.execute(() -> mobile2.handle(new Request() {{ path="/api/mobile/dashboard"; headers.put("X-User-Id", "u1"); }}), () -> new Response(200, "{\\"userName\\":\\"User-u1\\",\\"orderCount\\":0,\\"totalSpent\\":0}"));\n        Response r5 = cb2.execute(() -> mobile2.handle(new Request() {{ path="/api/mobile/dashboard"; headers.put("X-User-Id", "u1"); }}), () -> new Response(200, "{\\"userName\\":\\"User-u1\\",\\"orderCount\\":0,\\"totalSpent\\":0}"));\n        c("circuit open fallback", cb2.state == CircuitBreaker.State.OPEN);\n        Response r6 = cb2.execute(() -> mobile2.handle(new Request() {{ path="/api/mobile/dashboard"; headers.put("X-User-Id", "u1"); }}), () -> new Response(200, "{\\"userName\\":\\"User-u1\\",\\"orderCount\\":0,\\"totalSpent\\":0}"));\n        c("fallback returned", r6.body.contains("orderCount\\":0"));\n\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+        reference: 'class Request { String path; Map<String,String> headers = new HashMap<>(); String body; }\nclass Response { int status; String body; Map<String,String> headers = new HashMap<>(); Response(int s, String b) { status=s; body=b; } }\ninterface HttpHandler { Response handle(Request req); }\n\nclass Gateway {\n    private final List<Route> routes = new ArrayList<>();\n    private final Map<String, HttpHandler> handlers = new HashMap<>();\n    void addRoute(String pathPrefix, String target) { routes.add(new Route(pathPrefix, target)); }\n    void registerHandler(String target, HttpHandler h) { handlers.put(target, h); }\n    Response handle(Request req) {\n        Route best = null;\n        for (Route r : routes) {\n            if (req.path.startsWith(r.pathPrefix)) {\n                if (best == null || r.pathPrefix.length() > best.pathPrefix.length()) best = r;\n            }\n        }\n        if (best == null) return new Response(404, "Not found");\n        HttpHandler h = handlers.get(best.target);\n        if (h == null) return new Response(502, "Bad gateway");\n        return h.handle(req);\n    }\n    static class Route { String pathPrefix; String target; Route(String p, String t) { pathPrefix=p; target=t; } }\n}\n\nclass MobileBffHandler implements HttpHandler {\n    private final UserClient userClient; private final OrderClient orderClient;\n    MobileBffHandler(UserClient u, OrderClient o) { userClient=u; orderClient=o; }\n    public Response handle(Request req) {\n        String userId = req.headers.get("X-User-Id");\n        User u = userClient.get(userId);\n        List<Order> orders = orderClient.listByUser(userId);\n        long total = orders.stream().mapToLong(o -> o.amount).sum();\n        String json = String.format("{\\\"userName\\\":\\\"%s\\\",\\\"orderCount\\\":%d,\\\"totalSpent\\\":%d}", u.name, orders.size(), total);\n        return new Response(200, json);\n    }\n}\n\nclass WebBffHandler implements HttpHandler {\n    private final UserClient userClient; private final OrderClient orderClient; private final ProductClient productClient;\n    WebBffHandler(UserClient u, OrderClient o, ProductClient p) { userClient=u; orderClient=o; productClient=p; }\n    public Response handle(Request req) {\n        String userId = req.headers.get("X-User-Id");\n        User u = userClient.get(userId);\n        List<Order> orders = orderClient.listByUser(userId);\n        List<Product> recs = productClient.recommend(u.preferences);\n        String ordersJson = orders.stream().map(o -> String.format("{\\\"id\\\":\\\"%s\\\",\\\"amount\\\":%d}", o.id, o.amount)).collect(java.util.stream.Collectors.joining(",", "[", "]"));\n        String recsJson = recs.stream().map(p -> String.format("{\\\"id\\\":\\\"%s\\\",\\\"name\\\":\\\"%s\\\"}", p.id, p.name)).collect(java.util.stream.Collectors.joining(",", "[", "]"));\n        String json = String.format("{\\\"user\\\":{\\\"id\\\":\\\"%s\\\",\\\"name\\\":\\\"%s\\\"},\\\"orders\\\":%s,\\\"recommendations\\\":%s}", u.id, u.name, ordersJson, recsJson);\n        return new Response(200, json);\n    }\n}\n\nclass UserClient { User get(String id) { return new User(id, "User-" + id, "tech"); } }\nclass OrderClient { List<Order> listByUser(String id) { return List.of(new Order("o1", 100), new Order("o2", 200)); } }\nclass ProductClient { List<Product> recommend(String prefs) { return List.of(new Product("p1", "Laptop")); } }\n\nclass User { String id, name, preferences; User(String i, String n, String p) { id=i; name=n; preferences=p; } }\nclass Order { String id; long amount; Order(String i, long a) { id=i; amount=a; } }\nclass Product { String id, name; Product(String i, String n) { id=i; name=n; } }\n\nclass CircuitBreaker {\n    private final int failureThreshold; private final long resetTimeoutMs;\n    private int failures; private long lastFailure; State state = State.CLOSED;\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    CircuitBreaker(int threshold, long resetMs) { failureThreshold=threshold; resetTimeoutMs=resetMs; }\n    <T> T execute(java.util.function.Supplier<T> op, java.util.function.Supplier<T> fallback) {\n        if (state == State.OPEN) {\n            if (System.currentTimeMillis() - lastFailure > resetTimeoutMs) state = State.HALF_OPEN;\n            else return fallback.get();\n        }\n        try {\n            T result = op.get();\n            onSuccess();\n            return result;\n        } catch (Exception e) {\n            onFailure();\n            return fallback.get();\n        }\n    }\n    void onSuccess() { failures = 0; state = State.CLOSED; }\n    void onFailure() { failures++; lastFailure = System.currentTimeMillis(); if (state == State.HALF_OPEN || failures >= failureThreshold) state = State.OPEN; }\n}',
+        hints: [
+          'Gateway.handle: tìm route có pathPrefix khớp và dài nhất (longest prefix match).',
+          'MobileBffHandler: gọi userClient.get + orderClient.listByUser, format JSON String.format.',
+          'WebBffHandler: thêm productClient.recommend.',
+          'CircuitBreaker.execute: state OPEN kiểm tra timeout reset -> HALF_OPEN, thử op, success -> CLOSED, fail -> OPEN. Exception -> onFailure -> fallback.',
+          'Test circuit breaker: gọi 2 lần fail -> OPEN, lần 3 fallback.',
+        ],
+        explain: `Gateway route theo longest prefix match. MobileBFF aggregate user+order trả shape gọn cho mobile. WebBFF aggregate user+order+product trả đầy đủ cho web. CircuitBreaker: CLOSED chạy bình thường, failure >= threshold -> OPEN. OPEN: timeout reset -> HALF_OPEN thử lại, success -> CLOSED, fail -> OPEN. Fallback trả dữ liệu mặc định (orderCount=0). Lỗi hay gặp: quên longest prefix match (route /api/mobile khớp trước /api/mobile/dashboard), circuit breaker không reset failures khi success, fallback không trả shape đúng.`,
+      }],
+      check: [
+        { q: 'API Gateway xử lý cross-cutting concerns nào?', options: ['Auth, rate limit, logging, routing', 'Business logic, validation', 'Database migration', 'Code generation'], answer: 0, explain: 'Gateway tập trung auth, rate limit, logging, routing, transformation - không chứa business logic.' },
+        { q: 'BFF (Backend for Frontend) giải quyết vấn đề gì?', options: ['Mobile over-fetch, web under-fetch', 'Database connection pool', 'GC tuning', 'Thread pool sizing'], answer: 0, explain: 'Mobile và web cần shape response khác nhau. BFF tạo backend riêng cho từng client, aggregate downstream trả đúng shape.' },
+        { q: 'Circuit Breaker có mấy trạng thái?', options: ['2 (OPEN/CLOSED)', '3 (CLOSED/OPEN/HALF_OPEN)', '4', '1'], answer: 1, explain: 'CLOSED (bình thường), OPEN (ngắt, trả fallback), HALF_OPEN (thử lại sau timeout).' },
+        { q: 'Gateway route /api/mobile/* và /api/mobile/dashboard, request /api/mobile/dashboard khớp route nào?', options: ['/api/mobile/*', '/api/mobile/dashboard', 'Cả hai', 'Không khớp'], answer: 1, explain: 'Longest prefix match: /api/mobile/dashboard dài hơn nên khớp route cụ thể hơn.' },
+      ],
+      related: ['design-001'],
+      tags: ['api-gateway', 'bff', 'backend-for-frontend', 'circuit-breaker', 'routing', 'aggregation', 'fallback'],
+    }
 
 );
 
