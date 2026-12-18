@@ -4117,5 +4117,267 @@ Validation 2 phía nghĩa là kiểm tra ở client và ở server, nhưng clien
 `,
   tags: ['form', 'validation', 'spring-boot', 'axios', 'bean-validation', 'race-condition'],
   follow: ['Jakarta Bean Validation', 'BindingResult', 'hiển thị lỗi từng trường', 'cross-field validation', 'AbortController']
+},
+{
+  id: 'frontend-050',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Khi ứng dụng Vue lớn có nhiều Pinia store (giỏ hàng, thanh toán, đơn hàng), bạn đồng bộ state giữa các store như thế nào? Optimistic update và rollback khi server lỗi hoạt động ra sao?',
+  a: `**Tóm tắt:** Các Pinia store là singleton nên store A có thể gọi store B bằng useOtherStore() trong action. Optimistic update cập nhật UI ngay trước khi server phản hồi; nếu server lỗi, rollback về snapshot state trước đó để UI không hiển thị dữ liệu sai.
+
+### Cơ chế đồng bộ cross-store, từng bước
+1. Cart store giữ danh sách sản phẩm (lines), checkout store đọc tổng tiền từ cart qua getter, không nhân bản state riêng.
+2. Khi người dùng thêm vào giỏ, cart store gọi thêm vào lines ngay (optimistic), đồng thời gửi API /cart/lines.
+3. Nếu server thành công (201), giữ state mới. Nếu server lỗi (500), rollback lines về snapshot đã lưu trước khi thay đổi.
+4. Checkout store luôn thấy tổng mới nhất vì đọc getter total của cart, không cần event hay pub/sub.
+5. Tránh gọi store khác ở top-level module (circular import), chỉ gọi trong action khi đã có active pinia.
+
+### Ví dụ code: optimistic add vào giỏ (Vue/Pinia)
+~~~text
+export const useCartStore = defineStore('cart', () => {
+  const lines = ref([]);
+  const pending = ref(null); // snapshot trước khi optimistic
+
+  async function addOptimistic(sku, qty) {
+    pending.value = lines.value.map(l => ({ ...l })); // snapshot
+    const line = lines.value.find(l => l.sku === sku);
+    if (line) line.qty += qty;
+    else lines.value.push({ sku, qty, price: 0 });
+    try {
+      await api.post('/cart/lines', { sku, qty });
+    } catch (e) {
+      lines.value = pending.value; // rollback khi server lỗi
+      throw e;
+    } finally {
+      pending.value = null;
+    }
+  }
+  return { lines, addOptimistic };
+});
+~~~
+
+### Ví dụ code: server Spring Boot xử lý thêm vào giỏ
+~~~java
+@PostMapping("/cart/lines")
+ResponseEntity<Void> addLine(@RequestBody CartLineReq req, Principal p) {
+  if (!productService.exists(req.sku())) {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).build(); // SKU không tồn tại
+  }
+  cartService.addLine(p.getName(), req.sku(), req.qty());
+  return ResponseEntity.status(HttpStatus.CREATED).build();
+}
+~~~
+
+### Bảng trade-off
+| Cách | Ưu điểm | Nhược điểm | Khi dùng |
+|---|---|---|---|
+| Optimistic update | UX mượt, phản hồi ngay | Cần rollback, phức tạp | Thao tác ít lỗi (thêm vào giỏ, like bài viết) |
+| Pessimistic (chờ server) | Dữ liệu luôn chính xác | UX chậm, hiển spinner | Thao tác quan trọng (thanh toán, chuyển tiền) |
+| Cross-store getter | Luôn đồng bộ, không nhân bản | Store dễ bị phụ thuộc chặt chẽ nếu lạm dụng | State chia sẻ giữa nhiều store |
+
+### Lỗi hay gặp (production)
+- Circular import: store A import store B ở top-level, store B import store A, module không khởi tạo được.
+- Không rollback khi server lỗi: UI hiển thị dữ liệu giả, người dùng bấm thanh toán thấy giỏ sai.
+- Dùng optimistic cho giao dịch tiền tệ: nếu server từ chối, người dùng bị lừa rằng đã chuyển tiền thành công.
+- Gọi useStore() ở module scope ngoài setup: chưa có active pinia, ném lỗi.
+- Quên snapshot state: rollback không có dữ liệu để quay về.
+
+### Ví dụ đời thực
+Hệ thống thương mại điện tử, 10.000 đơn/ngày. Khi bấm "Thêm vào giỏ", cart store cập nhật badge số lượng ngay (optimistic). Server trả 500 do hết hàng, cart rollback về số cũ và hiển thị toast "Hết hàng". Trước đây không rollback, badge hiển thị sai, khách hàng bấm thanh toán thấy giỏ trống, phàn nàn 50 lượt mỗi tháng. Sau rollback, phàn nàn giảm xuống 0.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi quản lý cross-store state bằng cách gọi useOtherStore() bên trong action, không import ở top-level để tránh vòng tròn module. Khi cần optimistic update, tôi lưu snapshot state trước khi thay đổi, gửi API, và rollback nếu server trả lỗi. Checkout store đọc tổng tiền từ cart store qua getter, không nhân bản state riêng tránh dữ liệu lệch. Tôi chỉ dùng optimistic cho thao tác ít lỗi (thêm vào giỏ, like bài viết), cho thao tác quan trọng (thanh toán, chuyển tiền) thì chờ server phản hồi mới cập nhật UI. Lỗi hay gặp là circular import khi hai store import lẫn nhau ở module scope, và quên rollback khiến UI hiển thị dữ liệu sai so với server. Với hệ thống 10.000 đơn/ngày, thêm vào giỏ optimistic làm UX mượt, nhưng tôi vẫn rollback khi server báo hết hàng để không lừa khách hàng. Tôi cũng luôn có action $reset() cho mỗi store để logout sạch sẽ, không để state người dùng cũ rò sang phiên sau.
+
+> Senior tip: Optimistic update không thay thế validation server. Nếu server từ chối, phải rollback hoàn toàn và thông báo người dùng. Đối với giao dịch tiền tệ, đừng dùng optimistic vì chi phí sai lệch quá cao.
+`,
+  tags: ['vue3', 'pinia', 'cross-store', 'optimistic-update', 'rollback'],
+  follow: ['storeToRefs giữ reactive khi destructure', 'circular import giữa hai store tránh như thế nào', 'optimistic update khi nào không nên dùng']
+},
+{
+  id: 'frontend-051',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng 10.000 dòng dùng virtual scroll cần hỗ trợ điều hướng bàn phím, screen reader và focus management. Bạn triển khai accessibility (ARIA) như thế nào để người khuyết tật vẫn thao tác được?',
+  a: `**Tóm tắt:** Virtual scroll chỉ render dòng trong viewport, nhưng nếu thiếu ARIA và keyboard navigation, screen reader không đọc được dữ liệu ẩn, bàn phím không cuộn được, focus bị mất khi cuộn. Giải pháp: dùng role="grid", aria-rowindex, aria-rowcount, quản lý focus bằng tabIndex=-1, và announce loading qua aria-live.
+
+### Cơ chế accessibility virtual scroll, từng bước
+1. Container có role="grid" hoặc role="treegrid", aria-rowcount="10000" báo tổng số dòng.
+2. Mỗi dòng (role="row") có aria-rowindex="i" (theo chỉ số thực 1-based), cells có role="gridcell".
+3. Khi cuộn, cập nhật aria-rowindex cho dòng hiển thị, thêm tabIndex=0 cho dòng đang focus, các dòng khác tabIndex=-1.
+4. Bắt phím ArrowDown/ArrowUp: di chuyển focus đến dòng trước/sau, nếu ra khỏi viewport thì cuộn container (scrollIntoView).
+5. Home/End: nhảy về dòng đầu/cuối, cập nhật scrollTop tương ứng.
+6. aria-live="polite" region cho thông báo "Đang tải thêm..." khi fetch dữ liệu mới.
+
+### Ví dụ code: virtual scroll có ARIA + keyboard
+~~~text
+<template>
+  <div class="vs-container" role="grid" :aria-rowcount="totalRows" @keydown="onKeyDown" ref="gridRef">
+    <div class="vs-content" :style="{ height: totalHeight + 'px' }">
+      <div class="vs-buffer" :style="{ height: bufferTop + 'px' }" />
+      <div v-for="(row, i) in visibleRows"
+           :key="row.id"
+           role="row"
+           :aria-rowindex="row.realIndex"
+           :tabindex="focusedId === row.id ? 0 : -1"
+           @focus="focusedId = row.id"
+           @click="selectRow(row.id)">
+        <div role="gridcell">{{ row.code }}</div>
+        <div role="gridcell">{{ row.name }}</div>
+        <div role="gridcell">{{ row.price }}</div>
+      </div>
+      <div class="vs-buffer" :style="{ height: bufferBottom + 'px' }" />
+    </div>
+  </div>
+  <div aria-live="polite" class="sr-only">{{ liveMsg }}</div>
+</template>
+
+<script>
+export default {
+  setup() {
+    const focusedId = ref(null);
+    const liveMsg = ref('');
+    function onKeyDown(e) {
+      if (e.key === 'ArrowDown') moveFocus(1);
+      else if (e.key === 'ArrowUp') moveFocus(-1);
+      else if (e.key === 'Home') moveFocus(-Infinity);
+      else if (e.key === 'End') moveFocus(Infinity);
+    }
+    function moveFocus(dir) { /* tìm dòng kế tiếp, focus, scrollIntoViewIfNeeded */ }
+    return { focusedId, liveMsg, onKeyDown };
+  }
+};
+</script>
+~~~
+
+### Ví dụ code: server Spring Boot phục vụ paginated data cho virtual scroll
+~~~java
+@GetMapping("/orders")
+public Page<OrderDto> list(
+    @RequestParam int page,
+    @RequestParam int size,
+    @RequestParam(required = false) String q) {
+  Sort sort = Sort.by(Sort.Direction.DESC, "createdAt");
+  Pageable p = PageRequest.of(page, size, sort);
+  return orderRepository.search(q, p); // content, totalElements, totalPages
+}
+~~~
+
+### Bảng trade-off
+| Tính năng | Có ARIA/keyboard | Không có |
+|---|---|---|
+| Screen reader | Đọc được hàng, vị trí, tổng | Chỉ đọc viewport hiện tại |
+| Keyboard | Arrow/Home/End cuộn & focus | Chỉ dùng chuột |
+| Focus management | Giữ focus khi cuộn | Mất focus, người dùng bị lạc hướng |
+
+### Lỗi hay gặp (production)
+- Quên aria-rowcount: screen reader không biết tổng số dòng.
+- aria-rowindex sai (dùng chỉ số viewport thay vì chỉ số thực): screen reader báo dòng 1, 2, 3 cho mọi trang.
+- Không cập nhật tabIndex khi cuộn: dòng focus mất khỏi DOM, bàn phím kẹt.
+- Không bắt Home/End: người dùng không nhảy được đầu/cuối nhanh.
+- Thiếu aria-live cho loading: screen reader im lặng khi fetch, người dùng không biết đang tải.
+- focus() mà không scrollIntoView: focus ra khỏi viewport, người dùng không thấy dòng đang chọn.
+
+### Ví dụ đời thực
+Bảng báo cáo 10.000 giao dịch ngân hàng. QA test accessibility (axe + NVDA) phát hiện: screen reader chỉ đọc 20 dòng viewport, không biết còn 9.980 dòng nữa; ArrowDown không hoạt động. Sau thêm role="grid", aria-rowcount, aria-rowindex, keyboard handler, và aria-live cho loading: NVDA đọc "Hàng 1 của 10.000", ArrowDown cuộn mượt, Home/End nhảy ngay. Thời gian test accessibility giảm từ 2 giờ xuống 15 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi làm virtual scroll accessible bằng cách gán role="grid" cho container, aria-rowcount tổng số dòng, mỗi dòng role="row" có aria-rowindex là chỉ số thực 1-based. Quản lý focus: chỉ dòng đang focus có tabIndex=0, các dòng khác tabIndex=-1. ArrowDown/ArrowUp di chuyển focus, nếu ra khỏi viewport thì scrollIntoView. Home/End nhảy đầu/cuối. aria-live="polite" thông báo loading. Server Spring Boot trả Page<OrderDto> cho pagination, client map vào viewport. Lỗi hay gặp: aria-rowindex sai (dùng viewport index), quên cập nhật tabIndex khi cuộn, thiếu aria-live cho loading. Với 10.000 dòng giao dịch, NVDA đọc đúng vị trí, bàn phím cuộn mượt, test axe đạt 0 vi phạm.
+
+> Senior tip: Virtual scroll không chỉ là hiệu năng; nếu thiếu ARIA, ứng dụng vi phạm quy định accessibility (WCAG 2.1 AA). Luôn test bằng NVDA/JAWS và axe-core trong CI, không chỉ test bằng mắt.
+`,
+  tags: ['vue3', 'virtual-scroll', 'accessibility', 'aria', 'keyboard-navigation'],
+  follow: ['aria-rowindex khác row index viewport thế nào', 'scrollIntoViewIfNeeded hoạt động ra sao', 'virtual scroll kết hợp server pagination']
+},
+{
+  id: 'frontend-052',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Form đăng ký bảo hiểm 3 bước (thông tin cá nhân, nội dung bảo hiểm, thanh toán) có validate cross-step (ngày sinh quyết định phí, tổng phí quyết định phương thức thanh toán). Server Bean Validation trả lỗi nghiệp vụ theo từng field. Bạn thiết kế validate thế nào?',
+  a: `**Tóm tắt:** Form multi-step cần validate ở 3 tầng: client-step (bắt buộc, định dạng), cross-step (ngày sinh -> phí, phí -> phương thức thanh toán), server (Bean Validation @Valid + business rule trong service). Dùng Pinia store tập trung state, computed cho cross-step validation, server trả ProblemDetail RFC 9457 map field->message. Accessibility: aria-invalid, aria-describedby, error summary trên mỗi step.
+
+### Cơ chế validate cross-step, từng bước
+1. State tập trung Pinia: formData (3 step), currentStep, errors object key = step.field.
+2. Step component chỉ render, bind v-model vào formData, emit blur để trigger validate.
+3. Computed validateStep(step): kiểm tra trường trong step, cộng cross-step rule phụ thuộc step trước (ví dụ step2 fee phụ thuộc step1 birthDate).
+4. Nút "Tiếp" chỉ enable khi validateStep(currentStep) === true.
+5. Trước submit cuối, chạy validateAll() (3 step). Nếu có cross-step rule fail, focus step đó.
+6. Server: DTO có @Valid, @AssertTrue cho cross-field, service throw BusinessException -> @ExceptionHandler map thành ProblemDetail { field: message }.
+
+### Ví dụ code: Pinia store multi-step validation
+~~~text
+export const useInsuranceStore = defineStore('insurance', () => {
+  const formData = ref({ step1: { birthDate: '', fullName: '' }, step2: { coverage: '', fee: 0 }, step3: { paymentMethod: '' } });
+  const currentStep = ref(1);
+  const errors = ref({});
+
+  const validateStep1 = computed(() => {
+    const e = {};
+    if (!formData.value.step1.fullName?.trim()) e.fullName = 'Bắt buộc';
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(formData.value.step1.birthDate)) e.birthDate = 'Sai định dạng YYYY-MM-DD';
+    return e;
+  });
+
+  const validateStep2 = computed(() => {
+    const e = { ...validateStep1.value }; // cross-step: birthDate -> fee
+    const age = calcAge(formData.value.step1.birthDate);
+    const fee = calcFee(age, formData.value.step2.coverage);
+    formData.value.step2.fee = fee;
+    if (!formData.value.step2.coverage) e.coverage = 'Chọn gói';
+    return e;
+  });
+
+  const isStepValid = (step) => Object.keys(step === 1 ? validateStep1.value : validateStep2.value).length === 0;
+
+  return { formData, currentStep, errors, validateStep1, validateStep2, isStepValid };
+});
+~~~
+
+### Ví dụ code: server Spring Boot ProblemDetail
+~~~java
+@RestController
+@RequestMapping("/api/insurance")
+public class InsuranceController {
+  @PostMapping("/register")
+  public ResponseEntity<?> register(@Valid @RequestBody RegisterDto dto) {
+    return ResponseEntity.status(201).body(service.register(dto));
+  }
+}
+
+@ControllerAdvice
+public class GlobalHandler {
+  @ExceptionHandler(BusinessException.class)
+  public ProblemDetail biz(BusinessException ex) {
+    ProblemDetail pd = ProblemDetail.forStatus(HttpStatus.UNPROCESSABLE_ENTITY);
+    pd.setTitle("Vi phạm quy tắc nghiệp vụ");
+    pd.setProperty("errors", ex.getFieldErrors()); // Map<String, String>
+    return pd;
+  }
+}
+~~~
+
+### Bảng trade-off
+| Validate layer | Phạm vi | UX | Bảo mật |
+|---|---|---|---|
+| Client step | Trường trong step | Phản hồi ngay | Không tin cậy |
+| Cross-step computed | Phụ thuộc step trước | Hiện lỗi step trước | Không tin cậy |
+| Server Bean Validation | Toàn bộ + business rule | Sau submit | Quyết định cuối |
+
+### Lỗi hay gặp (production)
+- Cross-step rule chỉ chạy ở step sau: người dùng quay lại sửa step trước, step sau vẫn hiển valid nhưng thực ra invalid.
+- Không focus step lỗi khi submit: người dùng không biết sửa ở đâu.
+- Server trả 400 chung chung không map field: client không biết hiển lỗi ô nào.
+- Thiếu aria-invalid/aria-describedby: screen reader không báo lỗi.
+- Error summary ở đầu form nhưng không scroll tới: người dùng mobile không thấy.
+
+### Ví dụ đời thực
+Form bảo hiểm 3 bước, 50 trường. Cross-step: tuổi (từ birthDate step1) tính phí step2, phí > 50tr bắt buộc chuyển khoản step3. Trước đây validate chỉ step hiện tại: user sửa birthDate, fee step2 không cập nhật, submit bị từ chối server. Sau computed cross-step + error summary + aria-invalid: user sửa birthDate, step2 fee tự cập nhật, nếu fee > 50tr step3 tự chọn chuyển khoản. Tỷ lệ submit fail giảm từ 12% xuống 1.5%, ticket hỗ trợ giảm 80%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế form multi-step với state tập trung Pinia, mỗi step là component con bind v-model vào formData. Validate chia 3 tầng: step computed (bắt buộc, định dạng), cross-step computed (tuổi -> phí, phí -> phương thức thanh toán), server Bean Validation @Valid + @AssertTrue + business rule. Nút "Tiếp" chỉ bật khi step hiện tại valid. Submit cuối chạy validateAll(), nếu cross-step fail thì focus step đó. Server trả ProblemDetail RFC 9457 map field->message, client set aria-invalid, aria-describedby, hiển error summary. Accessibility: error summary có role="alert", focus step lỗi, screen reader đọc ngay. Lỗi hay gặp: cross-step không chạy khi sửa step trước, thiếu ARIA, server trả lỗi chung chung. Với form 50 trường 3 bước, cross-step computed + ARIA làm submit fail giảm từ 12% xuống 1.5%.
+
+> Senior tip: Cross-step validation phải reactive (computed), không phải watch thủ công, để sửa step trước tự động cập nhật step sau. Server business rule trả ProblemDetail map field->message, không hard-code chuỗi ở client. Accessibility không phải thêm sau, phải thiết kế ngay từ đầu: aria-invalid, aria-describedby, error summary role="alert".
+`,
+  tags: ['form', 'multi-step', 'validation', 'cross-step', 'bean-validation', 'accessibility', 'problem-detail'],
+  follow: ['@AssertTrue validate cross-field như thế nào', 'ProblemDetail RFC 9457 map field->message', 'aria-invalid aria-describedby dùng cho form lỗi']
 }
 );
