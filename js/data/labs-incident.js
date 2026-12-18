@@ -981,37 +981,369 @@ Trong lúc chờ deploy: tạm dừng gửi webhook tới M-0042 (circuit breake
   ],
   tags: ['close-wait', 'file-descriptor', 'httpclient', 'connection-leak', 'webhook', 'linux']
 }
-,{id:'lab-incident-006',category:'incident',title:'Hikari pool cạn do transaction chờ HTTP',level:'senior',scenario:`@Transactional cập nhật tồn kho rồi gọi risk API chậm 28 giây. Hikari pool 20 connection cạn, cả endpoint đọc cũng lỗi dù DB CPU 18%.`,artifacts:[{name:'app.log',lang:'text',content:`14:00:01.108 INFO [http-nio-8080-exec-17] UPDATE stock sku=A-17; 14:00:01.111 POST risk /score; 14:00:29.113 timeout 28000ms; 14:03 Hikari total=20 active=20 idle=0 waiting=31; 17 PostgreSQL sessions idle in transaction wait_event=Client; request rate=1.8/s; risk p99=28s; CPU=18%.`}],questions:['Vì sao pool cạn dù DB CPU thấp?','Đề xuất sửa luồng và ứng phó.'],hints:['HTTP nằm trong transaction.','Little law: 1.8×28≈50 connection.'],answer:`**Tóm tắt:** Transaction giữ connection suốt lời gọi risk API; 20 request chờ lâu làm pool cạn và 31 request xếp hàng.
-### Bằng chứng
-Log ghi UPDATE rồi HTTP, PostgreSQL idle in transaction; Hikari active 20, idle 0. Theo Little law 1.8 req/s × 28s cần khoảng 50 connection.
-### Sửa
-- Tách transaction: ghi PENDING/outbox rồi commit, gọi risk ngoài transaction, transaction mới chốt kết quả; dùng saga/bù tồn kho.
-- Giới hạn tải, timeout, circuit breaker và bulkhead; xử lý idempotent.
-- Theo dõi connection hold time, pending và transaction age.
-> Senior tip: Query time thấp nhưng connection hold time cao thường là I/O ngoài DB trong transaction.`,rubric:['Nêu transaction giữ connection và idle in transaction','Tính ~50 nhu cầu so với pool 20','Đề xuất transaction ngắn/outbox','Nêu idempotency và timeout/breaker','Nêu metrics pending/hold time'],tags:['hikari','transaction']},
-{id:'lab-incident-007',category:'incident',title:'Kafka rebalance do batch vượt max poll interval',level:'senior',scenario:`Kafka consumer xử lý tuần tự batch 500 record, mỗi record có thể chờ tax API 30 giây. Lag tăng và group rebalance liên tục.`,artifacts:[{name:'consumer.log',lang:'text',content:`09:14:02 poll returned 500 records; 09:14:32 timeout INV-8801; 09:15:02 timeout INV-8802; 09:17:02 poll interval exceeded; revoked invoice-0,invoice-1; 09:17:04 assigned invoice-2,invoice-3; lag=184220; max.poll.records=500 max.poll.interval.ms=300000 session.timeout.ms=45000 heartbeat.interval.ms=15000.`}],questions:['Giải thích rebalance và phân biệt heartbeat.','Sửa batch, offset, lỗi downstream.'],hints:['500×30s vượt 300s.','Heartbeat không thay thế poll.'],answer:`**Tóm tắt:** Batch có thể mất 15.000 giây giữa hai poll, vượt max.poll.interval.ms 300 giây. Consumer bị loại, partition revoke và rebalance; record chưa commit có thể phát lại.
-### Phân tích
-Log thể hiện poll 500 record, timeout rồi cảnh báo interval. Heartbeat giữ session sống; max poll interval giới hạn thời gian ứng dụng không poll.
-### Sửa
-- Giảm batch theo p99, giới hạn timeout/retry.
-- Worker bounded có backpressure; commit offset theo thứ tự partition.
-- Side effect idempotent, lỗi dai dẳng chuyển retry topic/DLQ; tăng interval chỉ sau đo đạc.
-- Theo dõi poll interval, rebalance, lag và offset chưa commit.
-> Senior tip: Định cỡ batch theo worst case, không chỉ latency trung bình.`,rubric:['Tính 500×30s vượt 300s','Phân biệt heartbeat/max poll','Nêu replay do offset chưa commit','Giảm batch/worker bounded/commit đúng thứ tự','Idempotency và retry topic'],tags:['kafka','rebalance']},
-{id:'lab-incident-008',category:'incident',title:'ThreadLocal MDC giữ payload trên worker pool',level:'senior',scenario:`Heap tăng sau deploy, log mang requestId cũ. Filter đặt MDC và RequestContext ThreadLocal nhưng không dọn ở mọi nhánh.`,artifacts:[{name:'heap.log',lang:'text',content:`After Full GC: dominator Thread -> threadLocals -> Entry -> RequestContext retained=612MiB entries=184 body=2.8MiB; 16:19:55 [http-nio-8080-exec-7] requestId=R-9812 /upload; 16:19:56 same thread /health header absent but requestId=R-9812; filter has try chain.doFilter catch rethrow and no finally.`}],questions:['Giải thích leak và requestId cũ.','Sửa exception và async thế nào?'],hints:['Worker thread sống lâu hơn request.','Dọn trong finally.'],answer:`**Tóm tắt:** ThreadLocal value gắn với worker sống lâu; thiếu cleanup giữ payload và MDC rò requestId qua request kế tiếp.
-### Bằng chứng
-MAT chỉ đường Thread→threadLocals→RequestContext, retained 612MiB/184 entries; cùng worker ghi requestId cũ dù header vắng mặt.
-### Sửa
-Đặt {{MDC.clear()}} và {{RequestContextHolder.reset()}} trong finally, không lưu body/credential. Async cần truyền context tường minh hoặc capture/restore/clear bằng executor decorator. Test exception rồi request mới trên worker tái sử dụng.
-> Senior tip: Context thread pool cần quy ước capture, restore, clear; MDC contamination có thể rò dữ liệu.`,rubric:['Nêu lifecycle ThreadLocal và thiếu finally','Dẫn heap dump và log cũ cùng worker','Cleanup finally','Async propagation an toàn, tránh PII','Đề xuất worker reuse test'],tags:['threadlocal','mdc']},
-{id:'lab-incident-009',category:'incident',title:'Retry storm khuếch đại lỗi catalog',level:'lead',scenario:`Order, pricing và DB proxy cho phép tối đa ba attempts mỗi tầng, tính cả lần gọi đầu. Catalog chậm; attempts tăng mạnh dù user traffic không đổi.`,artifacts:[{name:'retry-metrics.txt',lang:'text',content:`max attempts per layer=3 (including initial attempt); no jitter/budget/breaker; 14:00 user=100/s catalog=100/s p99=80ms errors=.2%; 14:02 user=101/s catalog=901/s p99=1500ms errors=31%; 14:03 user=98/s catalog=1044/s p99=1800ms errors=42%; 14:06 user=100/s catalog=109/s.`}],questions:['Tính retry amplification.','Thiết kế lại retry và bảo vệ downstream.'],hints:['Ba tầng, tối đa 3 attempts mỗi tầng: 3×3×3=27 downstream calls cho một logical request nếu mọi lần đều retry.','Ingress ổn định, downstream tăng >10 lần; số đo thực tế không nhất thiết đạt worst case.'],answer:`**Tóm tắt:** Ba tầng cho phép tối đa 3 attempts mỗi tầng, tính cả lần đầu, nên một logical request có thể tạo tới 27 downstream calls. Khi catalog chậm, retry không có jitter/budget góp phần đẩy catalog từ 100 lên 1.044 attempts/s dù user traffic ổn định.
-### Phân tích
-P99 tăng 80ms lên 1.8s, lỗi 42%; retry chồng request làm concurrency và queue tăng.
-### Sửa
-- Chỉ một tầng retry, tối đa 2–3 attempt, exponential backoff full jitter, lỗi transient và thao tác idempotent.
-- Truyền deadline, retry budget, bulkhead, circuit breaker và load shedding.
-- Dùng idempotency key; dashboard tách logical request khỏi physical attempt.
-> Senior tip: Theo dõi amplification ratio để phát hiện retry storm sớm.`,rubric:['Tính 27 attempts','Dẫn user traffic ổn định/cat 1044/s','Một tầng retry, jitter, giới hạn','Deadline/budget/bulkhead/breaker','Idempotency và metrics logical/physical'],tags:['retry-storm','circuit-breaker']},
+,{id:'lab-incident-006',category:'incident',title:'Hikari pool cạn do transaction giữ kết nối DB khi gọi HTTP',level:'senior',scenario:`**Bối cảnh:** Hệ thống bán hàng **ShopVN** có service **order-service** (Spring Boot 3.2, Tomcat 200 thread). Khi khách hàng đặt hàng, phương thức {{createOrder}} được gắn {{@Transactional}}: trước hết nó **UPDATE** hàng trong bảng tồn kho (stock), giữ kết nối DB, rồi gọi **risk-service** qua HTTP để tính điểm rủi ro ({{GET /risk/score}}). risk-service đôi khi chậm khoảng 28 giây. HikariCP được cấu hình pool tối đa **20 connection**. Ngoài tạo đơn, order-service còn phục vụ endpoint đọc {{GET /orders}} (xem danh sách đơn) dùng chung pool.
+
+**Triệu chứng:** Ngày 25/10/2026 lúc 14:00, risk-service chậm (p99 28 giây). Sau vài phút, toàn bộ endpoint của order-service bị lỗi, kể cả {{GET /orders}} không gọi risk-service. CPU PostgreSQL chỉ khoảng 18%, không cao. Dashboard Hikari cho thấy total=20, active=20, idle=0, waiting=31. PostgreSQL có 17 phiên làm việc trạng thái idle in transaction (wait_event trống, đang chờ client), wait_event_type cũng trống. Tốc độ request khoảng 1.8 request/giây.
+
+**Dữ liệu thu thập:** log ứng dụng (app.log), cấu hình pool và snapshot pg_stat_activity.`,artifacts:[{name:'app.log',lang:'text',content:`14:00:01.108 INFO  [http-nio-8080-exec-17] vn.shopvn.order.OrderService : createOrder order=ORD-101 sku=A-17 action=UPDATE_STOCK
+14:00:01.111 INFO  [http-nio-8080-exec-17] vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-101
+14:00:01.112 DEBUG [http-nio-8080-exec-17] c.z.hikari.HikariPool        : order-service-pool - connection acquired conn=HikariConn-3 thread=http-nio-8080-exec-17
+14:00:05.000 INFO  [http-nio-8080-exec-18] vn.shopvn.order.OrderService : createOrder order=ORD-102 sku=B-22 action=UPDATE_STOCK
+14:00:05.003 INFO  [http-nio-8080-exec-18] vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-102
+14:00:05.004 DEBUG [http-nio-8080-exec-18] c.z.hikari.HikariPool        : order-service-pool - connection acquired conn=HikariConn-7 thread=http-nio-8080-exec-18
+14:00:09.000 INFO  [http-nio-8080-exec-21] vn.shopvn.order.OrderService : createOrder order=ORD-103 sku=A-17 action=UPDATE_STOCK
+14:00:09.002 INFO  [http-nio-8080-exec-21] vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-103
+14:00:09.003 DEBUG [http-nio-8080-exec-21] c.z.hikari.HikariPool        : order-service-pool - connection acquired conn=HikariConn-11 thread=http-nio-8080-exec-21
+14:00:13.000 INFO  [http-nio-8080-exec-5]  vn.shopvn.order.OrderService : createOrder order=ORD-104 sku=C-33 action=UPDATE_STOCK
+14:00:13.002 INFO  [http-nio-8080-exec-5]  vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-104
+14:00:13.003 DEBUG [http-nio-8080-exec-5]  c.z.hikari.HikariPool        : order-service-pool - connection acquired conn=HikariConn-14 thread=http-nio-8080-exec-5
+14:00:17.000 INFO  [http-nio-8080-exec-9]  vn.shopvn.order.OrderService : createOrder order=ORD-105 sku=A-17 action=UPDATE_STOCK
+14:00:17.002 INFO  [http-nio-8080-exec-9]  vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-105
+14:00:17.003 DEBUG [http-nio-8080-exec-9]  c.z.hikari.HikariPool        : order-service-pool - connection acquired conn=HikariConn-18 thread=http-nio-8080-exec-9
+14:00:21.000 INFO  [http-nio-8080-exec-12] vn.shopvn.order.OrderService : createOrder order=ORD-106 sku=D-44 action=UPDATE_STOCK
+14:00:21.002 INFO  [http-nio-8080-exec-12] vn.shopvn.order.RiskClient     : calling risk-service GET /risk/score order=ORD-106
+14:00:21.003 WARN  [http-nio-8080-exec-12] c.z.hikari.HikariPool        : order-service-pool - connection not available, waiting for 12000ms
+14:00:25.000 INFO  [http-nio-8080-exec-15] vn.shopvn.order.OrderService : GET /orders user=U-5512 read-only
+14:00:25.002 WARN  [http-nio-8080-exec-15] c.z.hikari.HikariPool        : order-service-pool - connection not available, waiting for 12000ms
+14:00:29.113 INFO  [http-nio-8080-exec-17] vn.shopvn.order.RiskClient     : GET /risk/score order=ORD-101 timeout after 28000ms
+14:00:29.114 ERROR [http-nio-8080-exec-17] vn.shopvn.order.OrderService : createOrder order=ORD-101 failed, rolling back transaction
+14:00:29.200 DEBUG [http-nio-8080-exec-17] c.z.hikari.HikariPool        : order-service-pool - connection released conn=HikariConn-3
+14:00:33.000 INFO  [http-nio-8080-exec-18] vn.shopvn.order.RiskClient     : GET /risk/score order=ORD-102 timeout after 28000ms
+14:00:33.001 ERROR [http-nio-8080-exec-18] vn.shopvn.order.OrderService : createOrder order=ORD-102 failed, rolling back transaction
+14:00:33.100 DEBUG [http-nio-8080-exec-18] c.z.hikari.HikariPool        : order-service-pool - connection released conn=HikariConn-7
+14:00:37.000 INFO  [http-nio-8080-exec-21] vn.shopvn.order.RiskClient     : GET /risk/score order=ORD-103 timeout after 28000ms
+14:00:37.001 ERROR [http-nio-8080-exec-21] vn.shopvn.order.OrderService : createOrder order=ORD-103 failed, rolling back transaction
+14:00:37.100 DEBUG [http-nio-8080-exec-21] c.z.hikari.HikariPool        : order-service-pool - connection released conn=HikariConn-11
+14:00:41.000 INFO  [http-nio-8080-exec-5]  vn.shopvn.order.RiskClient     : GET /risk/score order=ORD-104 timeout after 28000ms
+14:00:41.001 ERROR [http-nio-8080-exec-5]  vn.shopvn.order.OrderService : createOrder order=ORD-104 failed, rolling back transaction
+14:00:41.100 DEBUG [http-nio-8080-exec-5]  c.z.hikari.HikariPool        : order-service-pool - connection released conn=HikariConn-14
+14:00:45.000 INFO  [http-nio-8080-exec-9]  vn.shopvn.order.RiskClient     : GET /risk/score order=ORD-105 timeout after 28000ms
+14:00:45.001 ERROR [http-nio-8080-exec-9]  vn.shopvn.order.OrderService : createOrder order=ORD-105 failed, rolling back transaction
+14:00:45.100 DEBUG [http-nio-8080-exec-9]  c.z.hikari.HikariPool        : order-service-pool - connection released conn=HikariConn-18
+14:03:00.000 WARN  [HikariPool-pool-housekeeper] c.z.hikari.HikariPool        : order-service-pool - stats: total=20 active=20 idle=0 waiting=31`},{name:'pg-stat-activity.txt',lang:'text',content:`$ psql -U shopvn -d shopvn -c "SELECT pid, state, wait_event_type, wait_event, query, query_start FROM pg_stat_activity WHERE datname='shopvn';"
+     pid   |   state   | wait_event_type |   wait_event   |                     query                     |        query_start
+-----------+-----------+-----------------+----------------+-----------------------------------------------+----------------------------
+   31102   | active    |                 |                | BEGIN                                         | 2026-10-25 14:00:01.108+07
+   31103   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'A-17'; | 2026-10-25 14:00:01.111+07
+   31104   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'B-22'; | 2026-10-25 14:00:05.003+07
+   31105   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'A-17'; | 2026-10-25 14:00:09.002+07
+   31106   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'C-33'; | 2026-10-25 14:00:13.002+07
+   31107   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'A-17'; | 2026-10-25 14:00:17.002+07
+   31108   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'D-44'; | 2026-10-25 14:00:21.002+07
+   31109   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'E-55'; | 2026-10-25 14:00:25.002+07
+   31110   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'F-66'; | 2026-10-25 14:00:29.002+07
+   31111   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'G-77'; | 2026-10-25 14:00:33.002+07
+   31112   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'H-88'; | 2026-10-25 14:00:37.002+07
+   31113   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'I-99'; | 2026-10-25 14:00:41.002+07
+   31114   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'J-00'; | 2026-10-25 14:00:45.002+07
+   31115   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'K-11'; | 2026-10-25 14:00:49.002+07
+   31116   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'L-22'; | 2026-10-25 14:00:53.002+07
+   31117   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'M-33'; | 2026-10-25 14:00:57.002+07
+   31118   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'N-44'; | 2026-10-25 14:01:01.002+07
+   31119   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'O-55'; | 2026-10-25 14:01:05.002+07
+   31120   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'P-66'; | 2026-10-25 14:01:09.002+07
+   31121   | idle in transaction |                |                | UPDATE stock SET qty = qty - 1 WHERE sku = 'Q-77'; | 2026-10-25 14:01:13.002+07
+(17 rows)`}],questions:['Vì sao Hikari pool cạn (active=20, idle=0, waiting=31) ngay cả khi CPU PostgreSQL chỉ 18%?','Tại sao endpoint đọc {{GET /orders}} không gọi risk-service vẫn bị lỗi?','Đề xuất sửa luồng xử lý và cách ứng phó ngay khi sự cố xảy ra.'],hints:['Lệnh HTTP được gọi bên trong transaction, nên kết nối DB được giữ cho đến khi HTTP trả về hoặc transaction commit/rollback.','Little law: số kết nối cần ≈ tốc độ request (1.8/giây) × thời gian giữ kết nối (khoảng 28 giây) ≈ 50, vượt nhiều so với pool 20.','PostgreSQL idle in transaction có nghĩa phiên đã BEGIN, chạy xong UPDATE, nhưng chưa COMMIT/ROLLBACK vì đang chờ HTTP.'],answer:`**Tóm tắt:** Transaction giữ một kết nối HikariCP trong suốt thời gian gọi HTTP sang risk-service (khoảng 28 giây). Với 1,8 request/giây, mỗi request chiếm kết nối 28 giây, cần khoảng 50 kết nối theo Little law, trong khi pool chỉ 20. Pool cạn sau vài phút, thread mới xếp hàng (waiting=31). Endpoint đọc {{GET /orders}} không gọi risk-service nhưng dùng chung pool, nên cũng chờ kết nối và timeout. CPU PostgreSQL thấp (18%) vì DB hầu hết đợi client (idle in transaction), chứ không phải tính toán nặng.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**Transaction là gì:** một đơn vị làm việc trong cơ sở dữ liệu. Các thay đổi (UPDATE, INSERT…) chỉ lưu vĩnh viễn khi COMMIT; nếu xảy ra lỗi, ROLLBACK hoàn tác lại. Trước khi COMMIT/ROLLBACK, các hàng bị UPDATE được PostgreSQL giữ khóa, và kết nối DB dành cho transaction đó không được trả về pool.
+
+**Kết nối DB trong pool (HikariCP):** ứng dụng không mở/mở kết nối mới mỗi request, mà mượn một kết nối từ pool, dùng xong trả lại. Pool có số lượng giới hạn (tối đa 20). Nếu tất cả 20 kết nối đều đang được mượn và chưa trả lại, request mới phải chờ (waiting) đến khi hết thời gian chờ (connection timeout).
+
+**Tại sao pool cạn:** Mỗi lần {{createOrder}} chạy:
+1. BEGIN transaction → mượn 1 kết nối Hikari.
+2. UPDATE tồn kho → PostgreSQL khóa hàng, kết nối vẫn được giữ.
+3. Gọi HTTP risk-service (chậm 28 giây) → **transaction vẫn chưa kết thúc, kết nối vẫn được giữ, không trả về pool.**
+4. HTTP trả về (hoặc timeout) → COMMIT/ROLLBACK → kết nối trả về pool.
+
+Trong 28 giây mà một kết nối bị "kẹt", có thêm khoảng 1.8 × 28 ≈ 50 request đến, mỗi request cũng cần một kết nối. Pool 20 không đủ, nên request thứ 21 trở đi phải xếp hàng. Khi request đọc {{GET /orders}} đến, nó cũng cần một kết nối từ cùng pool, pool đang cạn → nó cũng bị chờ và timeout. Đây là hiện tượng **liền-liên kết (cascade)**: một thành phần chậm (risk-service) làm cạn tài nguyên dùng chung, ảnh hưởng các chức năng không liên quan.
+
+### Dẫn chứng từ artifact
+
+- app.log: 5 kết nối được mượn liên tiếp (ORD-101 đến ORD-105), mỗi kết nối giữ từ lúc UPDATE đến khi risk-service timeout sau 28 giây (14:00:01 → 14:00:29). Các kết nối này không bao giờ trả về pool trong khoảng đó.
+- Lúc 14:00:25, request đọc {{GET /orders}} (không gọi risk) cũng nhận "connection not available" vì pool đang cạn.
+- pg-stat-activity.txt: 17 phiên trạng thái **idle in transaction**, query là UPDATE stock .... "Idle in transaction" có nghĩa phiên đã BEGIN, chạy xong câu lệnh, đang chờ (ở đây là chờ HTTP/kết thúc transaction) nhưng chưa COMMIT/ROLLBACK — khớp với hình ảnh transaction giữ kết nối không trả về pool.
+- Hikari stats lúc 14:03: total=20 active=20 idle=0 waiting=31 — pool đủ 20, tất cả đang dùng, 31 request xếp hàng.
+
+### Lỗi hay gặp
+
+- **Gọi HTTP (hoặc bất kỳ I/O bên ngoài) bên trong transaction:** đây là nguyên nhân phổ biến của pool cạn. Timeout HTTP ngắn không giúp nếu transaction vẫn giữ kết nối đến hết.
+- **Falsely assuming "DB CPU thấp thì DB không phải lý do":** ở đây DB CPU thấp chính là do các phiên đang idle in transaction (đợi client), không phải do DB chạy query nặng.
+- **Dùng chung pool cho đọc và viết:** endpoint đọc bị vắt nhẹn cùng pool với luồng viết chậm.
+
+### Cách sửa
+
+**Ngay khi sự cố:**
+- Tăng tạm thời maximumPoolSize (ví dụ 20 → 60) để giảm áp lực, đồng thời chặn/tắt gọi risk-service (circuit breaker thủ công) để transaction ngắn lại.
+- Kill các phiên idle in transaction trên PostgreSQL (pg_terminate_backend) chỉ khi cần khẩn cấp, sau đó restart order-service để giải phóng pool.
+
+**Dài hạn (ngăn gốc):**
+1. **Tách transaction ra khỏi HTTP:** {{createOrder}} chỉ giao dịch trong DB (BEGIN → UPDATE tồn kho → COMMIT), sau khi commit mới gọi risk-service. Nếu risk-service thất bại, ghi trạng thái PENDING và có job xử lý lại sau (outbox/saga).
+2. **Giảm transaction hold time:** chỉ thực hiện các thao tác DB trong transaction, không gọi HTTP, không gửi email, không ghi log nặng trong transaction.
+3. **Bulkhead:** tách pool cho endpoint đọc và endpoint viết (hoặc chạy đọc trên instance/replica riêng), để pool viết cạn không làm chết endpoint đọc.
+4. **Timeout & circuit breaker:** đặt connect-timeout/read-timeout ngắn cho risk-service, circuit breaker mở khi tỷ lệ timeout vượt ngưỡng, fail fast và trả trạng thái rõ ràng cho khách.
+5. **Giám sát:** theo dõi hikaricp_connections_active, pending, connection hold time, và số phiên idle in transaction trên PostgreSQL; cảnh báo khi active gần max hoặc pending > 0 liên tục.
+
+> Senior tip: Query time thấp nhưng connection hold time cao là dấu hiệu kinh điển của "I/O ngoài DB trong transaction". Khi review code, cứ thấy @Transactional bao quanh một RestTemplate/WebClient gọi HTTP là hãy đánh dấu là cao rủi ro. Giải pháp chuẩn là transaction ngắn, commit xong mới gọi phía ngoài, và dùng outbox hoặc saga để xử lý kết quả không đồng bộ.`,rubric:['Nêu transaction giữ kết nối DB trong suốt lời gọi HTTP, dẫn đến PostgreSQL idle in transaction và pool cạn.','Tính nhu cầu kết nối theo Little law (1,8 req/s × 28 s ≈ 50) vượt pool 20.','Giải thích vì sao endpoint đọc không gọi risk cũng bị lỗi (dùng chung pool).','Đề xuất tách transaction ngắn, commit xong mới gọi HTTP, outbox/saga; timeout, circuit breaker, bulkhead; giám sát pending/hold time/idle in transaction.'],tags:['hikari', 'transaction', 'connection-pool', 'postgresql', 'idle-in-transaction']},
+{id:'lab-incident-007',category:'incident',title:'Kafka consumer rebalance liên tục vì batch xử lý lâu vượt max.poll.interval.ms',level:'senior',scenario:`**Bối cảnh:** Hệ thống thanh toán **ShopVN** có service **invoice-service** (Spring Boot 3.2, Spring Kafka 3.1) tiêu thụ topic {{payment-events}} (24 phân vùng, Kafka 3.6, 3 broker) bằng một consumer group với concurrency 4 (4 luồng lắng nghe, mỗi luồng xử lý một số phân vùng). Mỗi bản ghi trong topic là một hóa đơn cần gọi **tax API** để tính thuế trước khi ghi vào cơ sở dữ liệu. Consumer được cấu hình lấy batch 500 bản ghi mỗi lần {{poll()}}. Tax API đôi khi chậm khoảng 30 giây cho một bản ghi.
+
+**Triệu chứng:** Ngày 22/10/2026, từ 09:14, lượng bản ghi chờ xử lý (lag) tăng liên tục, dashboard cho thấy consumer group đang rebalance (chuyển phân vùng giữa các luồng) liên tục, nhưng không có pod nào restart, CPU thấp. Lúc 09:17 lag đạt hơn 184.000 bản ghi. Một thành viên đội đề xuất tăng số pod/consumer.
+
+**Dữ liệu thu thập:** log của một consumer (consumer.log), và lệnh kafka-consumer-groups.sh --describe.`,artifacts:[{name:'consumer.log',lang:'text',content:`2026-10-22T09:14:02.100+07:00 INFO  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.InvoiceListener   : poll returned 500 records, partition=payment-events-0, firstOffset=7180013
+2026-10-22T09:14:02.105+07:00 INFO  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.TaxClient         : processing record offset=7180013 invoice=INV-8801 call tax API
+2026-10-22T09:14:32.110+07:00 WARN  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.TaxClient         : tax API timeout invoice=INV-8801 after 30000ms
+2026-10-22T09:14:32.115+07:00 INFO  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.InvoiceListener   : processing record offset=7180014 invoice=INV-8802 call tax API
+2026-10-22T09:15:02.120+07:00 WARN  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.TaxClient         : tax API timeout invoice=INV-8802 after 30000ms
+2026-10-22T09:15:02.125+07:00 INFO  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.InvoiceListener   : processing record offset=7180015 invoice=INV-8803 call tax API
+2026-10-22T09:15:32.130+07:00 WARN  [invoice-service] [consumer-0-C-1] v.shopvn.invoice.TaxClient         : tax API timeout invoice=INV-8803 after 30000ms
+2026-10-22T09:17:02.200+07:00 WARN  [invoice-service] [consumer-0-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : [Consumer clientId=consumer-invoice-1, groupId=invoice-service] consumer poll timeout has expired. Time between subsequent calls to poll() was longer than max.poll.interval.ms (300000 ms)
+2026-10-22T09:17:02.205+07:00 INFO  [invoice-service] [consumer-0-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : Member consumer-invoice-1-abc123 sending LeaveGroup request to coordinator kafka-2:9092 due to consumer poll timeout has expired
+2026-10-22T09:17:02.210+07:00 INFO  [invoice-service] [consumer-0-C-1] o.s.k.l.KafkaMessageListenerContainer    : partitions revoked: [payment-events-0, payment-events-1]
+2026-10-22T09:17:02.215+07:00 INFO  [invoice-service] [consumer-0-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : Resetting generation and member id due to: consumer pro-actively leaving the group
+2026-10-22T09:17:02.220+07:00 INFO  [invoice-service] [consumer-0-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : Request joining group due to: consumer pro-actively leaving the group
+2026-10-22T09:17:04.300+07:00 INFO  [invoice-service] [consumer-2-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : (Re-)joining group
+2026-10-22T09:17:04.305+07:00 INFO  [invoice-service] [consumer-2-C-1] o.s.k.l.KafkaMessageListenerContainer    : partitions assigned: [payment-events-2, payment-events-3]
+2026-10-22T09:17:04.310+07:00 INFO  [invoice-service] [consumer-2-C-1] v.shopvn.invoice.InvoiceListener   : poll returned 500 records, partition=payment-events-2, firstOffset=7259034
+2026-10-22T09:17:34.315+07:00 WARN  [invoice-service] [consumer-2-C-1] v.shopvn.invoice.TaxClient         : tax API timeout invoice=INV-8901 after 30000ms
+2026-10-22T09:18:04.320+07:00 WARN  [invoice-service] [consumer-2-C-1] o.a.k.c.c.internals.ConsumerCoordinator   : [Consumer clientId=consumer-invoice-2, groupId=invoice-service] consumer poll timeout has expired
+... (lặp lại chu kỳ revoke/assign, không tiến độ xử lý) ...`},{name:'kafka-consumer-groups.txt',lang:'text',content:`$ kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group invoice-service
+Thu Oct 22 09:17:05 +07 2026
+
+Warning: Consumer group 'invoice-service' is rebalancing.
+
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID     HOST            CLIENT-ID
+invoice-service payment-events  0          7180013         7236271         56258           -               -               -
+invoice-service payment-events  1          7230532         7286385         55853           -               -               -
+invoice-service payment-events  2          7259034         7314835         55801           -               -               -
+invoice-service payment-events  3          7310284         7366025         55741           -               -               -
+invoice-service payment-events  4          7376021         7431159         55138           -               -               -
+invoice-service payment-events  5          7349896         7405891         55995           -               -               -
+invoice-service payment-events  6          7344138         7399418         55280           -               -               -
+invoice-service payment-events  7          7373778         7428669         54891           -               -               -
+invoice-service payment-events  8          7401560         7457304         55744           -               -               -
+invoice-service payment-events  9          7318583         7374579         55996           -               -               -
+invoice-service payment-events  10         7269338         7324440         55102           -               -               -
+invoice-service payment-events  11         7259740         7314765         55025           -               -               -
+invoice-service payment-events  12         7282832         7337829         54997           -               -               -
+invoice-service payment-events  13         7313768         7369483         55715           -               -               -
+invoice-service payment-events  14         7194069         7249182         55113           -               -               -
+invoice-service payment-events  15         7302112         7357609         55497           -               -               -
+invoice-service payment-events  16         7398152         7452993         54841           -               -               -
+invoice-service payment-events  17         7262589         7318183         55594           -               -               -
+invoice-service payment-events  18         7303565         7358567         55002           -               -               -
+invoice-service payment-events  19         7248062         7303376         55314           -               -               -
+invoice-service payment-events  20         7259817         7315322         55505           -               -               -
+invoice-service payment-events  21         7235975         7292142         56167           -               -               -
+invoice-service payment-events  22         7387122         7442785         55663           -               -               -
+invoice-service payment-events  23         7303898         7359330         55432           -               -               -
+
+$ kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group invoice-service --state
+GROUP                     COORDINATOR (ID)          ASSIGNMENT-STRATEGY  STATE                #MEMBERS
+invoice-service           kafka-2:9092 (2)          range                PreparingRebalance   3`}],questions:['Vì sao consumer group bị rebalance liên tục dù không pod nào restart?','Phân biệt heartbeat và max.poll.interval.ms: mỗi cái đảm bảo điều gì?','Đề xuất sửa batch, commit offset và xử lý lỗi downstream (tax API) ngắn hạn và dài hạn.'],hints:['500 bản ghi × khoảng 30 giây thuế mỗi bản ghi ≈ 15.000 giây giữa hai lần poll(), vượt xa max.poll.interval.ms 300 giây (5 phút).','Heartbeat chỉ được gửi khi consumer vẫn gọi poll(). Nếu xử lý batch quá lâu, không gọi poll(), coordinator coi member đã chết → rebalance.'],answer:`**Tóm tắt:** Consumer xử lý batch 500 bản ghi tuần tự, mỗi bản ghi gọi tax API chậm khoảng 30 giây, nên một batch có thể mất hàng nghìn giây giữa hai lần gọi {{poll()}}. Điều này vượt quá {{max.poll.interval.ms = 300.000 ms (5 phút)}}: coordinator Kafka coi consumer đã chết, loại nó khỏi nhóm, thu hồi phân vùng (revoke) và gán lại cho consumer khác (rebalance). Offset chưa được commit nên các bản ghi đã xử lý một phần có thể được xử lý lại, và lag tăng vì consumer không kịp commit tiến độ.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**Kafka consumer group:** một nhóm consumer chia sẻ cùng một tên group, mỗi phân vùng (partition) của topic được gán cho đúng một consumer trong nhóm. Các consumer cùng group phối hợp để xử lý toàn bộ topic mà không trùng phân vùng.
+
+**Rebalance:** khi một consumer tham gia, rời nhóm, hoặc bị coi là chết, Kafka phân phối lại phân vùng giữa các consumer còn sống. Trong thời gian rebalance, consumer tạm ngừng xử lý, gây gián đoạn.
+
+**max.poll.interval.ms:** khoảng thời gian tối đa giữa hai lần gọi {{poll()}}. Nếu ứng dụng không gọi poll() trong khoảng này (ví dụ đang bận xử lý một batch lớn), coordinator coi consumer đã mất liên lạc, loại consumer khỏi nhóm và kích hoạt rebalance. Đây không phải là thời gian chờ xử lý một bản ghi đơn lẻ.
+
+**Heartbeat:** là tín hiệu ngắn gửi từ consumer tới coordinator trên một luồng mạng riêng, nhằm bảo cho coordinator biết consumer còn sống. Heartbeat chỉ được gửi khi consumer đang thực hiện vòng lặp poll(). Nếu vòng lặp poll() bị kẹt trong việc xử lý batch, heartbeat cũng kẹt theo, nhưng coordinator trước hết theo dõi max.poll.interval.ms (khoảng cách giữa các lần poll).
+
+**Offset (vị trí đọc):** số thứ tự của bản ghi trong phân vùng. Consumer commit offset để đánh dấu đã xử lý đến đâu. Nếu rebalance xảy ra trước khi commit, phân vùng được gán cho consumer khác, và consumer mới bắt đầu từ offset cuối cùng đã commit → các bản ghi giữa offset commit và offset hiện tại sẽ được xử lý lại.
+
+**Tại sao lag tăng:** Mỗi lần rebalance, consumer dừng xử lý, partition được chuyển qua consumer khác, nhưng consumer mới cũng bị kẹt trong batch 500 bản ghi × 30 giây, lại rebalance. Lặp lại vô với, offset không kịp commit, bản ghi chờ (lag) dồn lên 184.000.
+
+### Tính toán
+
+Một batch 500 bản ghi, mỗi bản ghi tax API 30 giây → 500 × 30 = 15.000 giây giữa hai lần poll(). max.poll.interval.ms = 300 giây. 15.000 >> 300, nên consumer chắc chắn bị loại trước khi xong batch đầu tiên. Ngay cả khi giảm bản ghi còn 100, 100 × 30 = 3.000 giây vẫn vượt 300 giây.
+
+### Dẫn chứng từ artifact
+
+- consumer.log: poll lúc 09:14:02, sau đó xử lý các bản ghi liên tiếp, mỗi bản ghi tax API timeout sau 30 giây, và lúc 09:17:02 xuất hiện "consumer poll timeout has expired" (vài phút sau lần poll đầu) → "LeaveGroup" → "partitions revoked" → "partitions assigned" cho consumer khác. Chu kỳ này lặp lại.
+- kafka-consumer-groups.txt: CURRENT-OFFSET không di chuyển (ví dụ partition 0 vẫn ở 7180013), LAG lớn (56.258 trên partition 0), STATE là PreparingRebalance và CONSUMER-ID trống (-) — chứng minh group không có member đang hoạt động tích cực.
+
+### Lỗi hay gặp
+
+- **Nhầm heartbeat với max.poll.interval.ms:** heartbeat giữ session sống, nhưng max.poll.interval.ms giới hạn thời gian ứng dụng không poll(). Xử lý đồng bộ lâu trong vòng lặp poll() vẫn gây rebalance kể cả heartbeat vẫn gửi (vì heartbeat không chạy nếu vòng lặp poll() bị kẹt).
+- **Tăng blindly max.poll.interval.ms:** chỉ làm trễ việc phát hiện sự cố, không giải quyết gốc (batch quá lớn, xử lý downstream chậm).
+- **Không xử lý idempotent:** sau rebalance, bản ghi bị xử lý lại → dữ liệu trùng nếu không có khóa idempotent.
+
+### Cách sửa
+
+**Ngắn hạn:**
+- Giảm {{max.poll.records}} từ 500 xuống 50–100 để batch nhỏ, vòng lặp poll() ngắn hơn.
+- Tăng {{max.poll.interval.ms}} lên 5–10 phút (300.000–600.000 ms) làm lớp bảo vệ tạm thời, sau khi đã đo được thời gian xử lý thực tế (p99) của một batch.
+- Tắt tax API trong critical path hoặc dùng fallback giá mặc định để batch xử lý nhanh, kèm theo đánh dấu các bản ghi cần xử lý lại sau.
+
+**Dài hạn:**
+- **Không gọi HTTP đồng bộ trong vòng lặp poll():** tách xử lý. Consumer chỉ poll và ghi bản ghi vào hàng đợi nội bộ (hoặc topic trung gian), một luồng worker riêng gọi tax API và ghi DB. Vòng lặp poll() chạy liên tục, gọi poll() thường xuyên, không bị max.poll.interval.ms hạn chế.
+- **Commit offset thủ công (enable.auto.commit=false)** sau khi xử lý xong một batch, commit theo thứ tự phân vùng để không bỏ mất tiến độ.
+- **Lỗi downstream idempotent:** tax API và ghi DB phải idempotent (theo invoiceId), hoặc chuyển lỗi dai dẳng sang retry topic / dead letter queue (DLQ) để không chặn toàn bộ partition.
+- **Backpressure:** giới hạn số bản ghi đang xử lý song song, không đục vào hàng chờ vô hạn.
+- **Giám sát:** rebalance rate, consumer lag, thời gian giữa hai lần poll(), thời gian xử lý batch p99; cảnh báo khi lag tăng hoặc rebalance thường xuyên.
+
+> Senior tip: Định cỡ batch theo trường hợp xấu nhất (worst case: tax API chậm 30 giây), chứ không chỉ theo thời gian trung bình. Nếu xử lý một batch kéo dài hơn 1 phút, hãy tách xử lý ra khỏi luồng poll() của Kafka. Luôn thiết kế consumer idempotent vì rebalance là điều không tránh khỏi trong hệ thống phân tán.`,rubric:['Giải thích rebalance: xử lý batch lâu hơn max.poll.interval.ms → coordinator loại consumer → thu hồi và gán lại phân vùng, offset chưa commit gây xử lý lại.','Phân biệt heartbeat (tín hiệu còn sống trên luồng mạng, gửi khi poll) với max.poll.interval.ms (khoảng cách tối đa giữa hai lần poll).','Tính 500 × 30 s = 15.000 s >> 300 s, dẫn chứng rebalance chắc chắn xảy ra.','Đề xuất giảm max.poll.records, tách HTTP ra khỏi vòng lặp poll(), commit thủ công, idempotent/retry topic, giám sát lag và rebalance rate.'],tags:['kafka', 'rebalance', 'max-poll-interval', 'consumer-group', 'offset']},
+{id:'lab-incident-008',category:'incident',title:'ThreadLocal MDC giữ payload và requestId cũ trên worker pool tái sử dụng',level:'senior',scenario:`**Bối cảnh:** Hệ thống quản lý đơn hàng **ShopVN** (Spring Boot 3.2, Tomcat) dùng **ThreadLocal** để lưu ngữ cảnh yêu cầu: các filter đặt {{MDC}} (Mapped Diagnostic Context, ngữ cảnh chẩn đoán ánh xạ — dùng để gắn requestId vào mỗi dòng log để dễ theo dõi) và {{RequestContextHolder}} (lưu thông tin request hiện tại trên thread). Các worker thread trong pool Tomcat được tái sử dụng cho nhiều request liên tiếp. Sau một bản deploy mới, heap tăng liên tục và các dòng log sau đó mang requestId của request trước đó.
+
+**Triệu chứng:** Ngày 25/10/2026 lúc 16:19, heap của pod tăng đáng kể sau khi deploy. Log cho thấy cùng một worker thread ({{http-nio-8080-exec-7}}) xử lý request /upload mang requestId=R-9812, rồi xử lý request /health không có header requestId nhưng log vẫn ghi requestId=R-9812 — ý nghĩa ngữ cảnh cũ bị rò vào request mới. Một số log thậm chí in toàn bộ body payload (có thể chứa thông tin khách nhạy cảm).
+
+**Dữ liệu thu thập:** heap dump phân tích (MAT) và log ứng dụng.`,artifacts:[{name:'heap-histogram.txt',lang:'text',content:`$ jmap -histo:live <pid> | head -20
+     num     #instances         #bytes  class name
+----------------------------------------------
+   1:         38,204      642,108,416  [C (char[])
+   2:           1,840      612,300,000  vn.shopvn.context.RequestContext
+   3:           1,840      147,200,000  java.lang.ThreadLocal$ThreadLocalMap$Entry
+   4:           1,840       88,320,000  java.lang.ThreadLocal$ThreadLocalMap
+   5:            200       12,800,000  java.lang.Thread
+... (các dòng khác) ...
+# MAT dominator tree: Thread -> threadLocals -> Entry -> RequestContext
+# retained heap của RequestContext = 612 MiB, entries = 1.840, mỗi entry giữ body ≈ 2,8 MiB`},{name:'app.log',lang:'text',content:`16:19:54.123 [http-nio-8080-exec-7] INFO  v.s.order.UploadController  : requestId=R-9812 path=/upload user=U-7712 body={"orderId":"ORD-5512","items":[...]} payloadSize=2.8MiB
+16:19:55.123 [http-nio-8080-exec-7] INFO  v.s.order.UploadController  : requestId=R-9812 path=/upload status=200
+16:19:55.450 [http-nio-8080-exec-7] INFO  v.s.order.HealthController    : requestId=R-9812 path=/health (không có header X-Request-Id)
+16:19:56.010 [http-nio-8080-exec-7] INFO  v.s.order.HealthController    : requestId=R-9812 status=200
+16:19:56.500 [http-nio-8080-exec-12] INFO  v.s.order.UploadController  : requestId=R-9813 path=/upload user=U-7713
+16:19:57.100 [http-nio-8080-exec-12] INFO  v.s.order.UploadController  : requestId=R-9813 status=200
+16:19:57.500 [http-nio-8080-exec-12] INFO  v.s.order.HealthController    : requestId=R-9813 path=/health
+... (có thể thấy http-nio-8080-exec-7 xử lý /upload (R-9812) rồi ngay sau đó xử lý /health nhưng log vẫn mang requestId=R-9812 — ngữ cảnh cũ không được dọn.)`}],questions:['Vì sao heap tăng sau khi deploy và tại sao request mới lại mang requestId của request cũ?','Sửa thế nào cho cả trường hợp bình thường và trường hợp ném exception, bao gồm cả xử lý không đồng bộ (async)?'],hints:['Giá trị ThreadLocal gắn liền với vòng đời worker thread, không phải vòng đời request. Worker thread sống lâu hơn một request, nên nếu không dọn, giá trị cũ giữ mãi và rót ra request kế tiếp.','Phải dọn trong khối finally (hoặc try-with-resources) để đảm bảo chạy kể cả khi có exception.'],answer:`**Tóm tắt:** Giá trị đặt vào ThreadLocal (MDC, RequestContext) gắn với worker thread, không tự bị xóa khi request xong. Worker thread trong pool Tomcat được tái sử dụng cho nhiều request, nên nếu filter không dọn ngữ cảnh trong mọi nhánh (đặc biệt là nhánh exception), giá trị cũ — kèm cả payload lớn — giữ ở heap và rót ra request mới. Điều này gây rò rỉ heap (612 MiB do 1.840 entry RequestContext) và làm log sai requestId, khó theo dõi sự cố, thậm chí rò thông tin nhạy cảm.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**ThreadLocal:** là một biến có giá trị riêng cho mỗi thread. Mọi thread truy cập cùng một đối tượng ThreadLocal sẽ nhận giá trị khác nhau, không ảnh hưởng lẫn nhau. Thường dùng để lưu ngữ cảnh yêu cầu (requestId, userId…) sao các lớp sâu hơn có thể lấy ra mà không phải truyền tham số qua từng hàm.
+
+**MDC (Mapped Diagnostic Context):** là một Map dạng ThreadLocal của thư viện logging (SLF4J/Logback). Khi đặt MDC.put("requestId", "R-9812"), mọi dòng log sau đó trên cùng một thread tự động kèm requestId này, giúp nhóm các dòng log thuộc cùng một yêu cầu khi tập trung log từ nhiều instance.
+
+**RequestContextHolder (Spring):** lưu HttpRequest hiện tại trên ThreadLocal, giúp code bên controller lấy request thông qua RequestContextHolder.currentRequestAttributes() mà không cần truyền đối tượng request xuống từng lớp.
+
+**Vòng đời worker pool:** Tomcat tạo một số lượng thread cố định (pool). Một thread xử lý xong request A không bị tiêu hủy, mà được trả về pool và xử lý request B, C, … tiếp theo. Giá trị ThreadLocal đặt trong request A nếu không được xóa, sẽ còn ở thread khi xử lý request B.
+
+**Tại sao heap tăng:** Mỗi request đặt một RequestContext chứa body (khoảng 2,8 MiB) vào ThreadLocal. Nếu không xóa, 1.840 request tương đương 1.840 entry × 2,8 MiB ≈ 5 GiB, nhưng sau Full GC chỉ những entry còn được tham chiếu (vẫn gắn với thread) mới tồn tại → retained 612 MiB. Heap tăng vì các entry cũ không bao giờ bị thu gom rác (GC) miễn là thread còn sống và tham chiếu chúng.
+
+**Tại sao requestId cũ:** Thread exec-7 xử lý /upload (R-9812), đặt MDC requestId=R-9812. Xong request, thread trả về pool. Tiếp theo exec-7 xử lý /health, filter đặt MDC... nhưng vì có exception hoặc nhánh không đặt lại requestId, giá trị cũ R-9812 vẫn còn, nên log /health ghi requestId=R-9812.
+
+### Dẫn chứng từ artifact
+
+- heap-histogram.txt: lớp RequestContext có 1.840 instance, retained 612 MiB; dominator path Thread → threadLocals → Entry → RequestContext cho thấy giá trị được giữ bởi thread (ThreadLocal), không phải bởi đối tượng request ngắn hạn.
+- app.log: cùng thread {{http-nio-8080-exec-7}} xử lý /upload (R-9812) rồi /health nhưng log /health vẫn ghi requestId=R-9812 mặc dù không có header X-Request-Id → ngữ cảnh cũ bị rót ra.
+
+### Lỗi hay gặp
+
+- **Chỉ dọn trong nhánh thành công, quên nhánh exception:** nếu filter đặt MDC rồi gọi chain.doFilter() và exception xảy ra, code sau doFilter() không chạy, MDC không bị xóa.
+- **Lưu đối tượng lớn (body, credential) vào ThreadLocal:** giữ heap, gây rò rỉ, thậm chí rò dữ liệu nhạy cảm sang request khác.
+- **Quên xử lý async:** với @Async, CompletableFuture, hoặc ExecutorService, thread xử lý khác thread gốc, ThreadLocal không truyền tự động; nếu không capture/restore/clear, ngữ cảnh mất hoặc rót ra giữa các tác vụ.
+
+### Cách sửa
+
+**Sửa ngay (filter):** bọc toàn bộ logic xử lý trong try/finally, gọi {{MDC.clear()}} và {{RequestContextHolder.resetRequestAttributes()}} trong finally:
+
+~~~java
+public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws IOException, ServletException {
+    String requestId = extractRequestId(request);
+    MDC.put("requestId", requestId);
+    try {
+        chain.doFilter(request, response);
+    } finally {
+        MDC.clear();                      // xóa toàn bộ ngữ cảnh, chạy kể cả exception
+        RequestContextHolder.resetRequestAttributes();
+    }
+}
+~~~
+
+Nếu muốn an toàn hơn, lưu giá trị cũ, đặt giá trị mới, khôi phục giá trị cũ trong finally (để hỗ trợ nested context).
+
+**Không lưu body/credential vào MDC:** chỉ lưu chuỗi ngắn (requestId, userId, traceId). Nếu cần log body, hãy làm trong nhóm xử lý request và không để trong ThreadLocal dài hạn.
+
+**Xử lý async an toàn:** trước khi chuyển tác vụ sang thread khác, lấy giá trị ThreadLocal cần thiết, truyền tham số rõ ràng vào tác vụ, hoặc dùng executor decorator capture/restore/clear. Sau khi tác vụ xong, clear ThreadLocal trên thread worker.
+
+**Kiểm thử:** viết test gửi request có exception trên một worker thread, rồi gửi request mới trên cùng worker, xác nhận log request mới không mang requestId cũ; đo heap không tăng sau nhiều request.
+
+> Senior tip: ThreadLocal là "biến toàn cục của thread" — tiện lợi nhưng nguy hiểm nếu không quy tắc dọn dẹp. Mọi giá trị đặt vào ThreadLocal phải có một cặp clear() trong finally. Trong review code, cứ thấy MDC.put/RequestContextHolder.set mà không có finally kèm là hãy yêu cầu sửa. Và đừng bao giờ lưu đối tượng lớn (body, file, credential) vào ThreadLocal.`,rubric:['Giải thích vòng đời ThreadLocal gắn với worker thread, không tự xóa khi request kết thúc, nên giá trị cũ rót ra request mới.','Dẫn chứng heap dump (RequestContext 612 MiB, 1.840 entry, path Thread→threadLocals) và log cùng thread ghi requestId cũ.','Đề xuất dọn MDC/RequestContextHolder trong finally (kể cả exception), không lưu body/credential, xử lý async capture/restore/clear.','Đề xuất kiểm thử: request exception rồi request mới trên cùng worker không mang requestId cũ.'],tags:['threadlocal', 'mdc', 'memory-leak', 'request-context', 'heap']},
+{id:'lab-incident-009',category:'incident',title:'Retry storm khuếch đại tải từ lỗi catalog (3 tầng, 3 attempts)',level:'lead',scenario:`**Bối cảnh:** Hệ thống bán hàng **ShopVN** có ba tầng gọi nhau khi hiển thị chi tiết sản phẩm: **gateway** → **order-service** → **pricing-service** → **catalog-service**, và cả ba đều dùng một **DB proxy** chung để đọc dữ liệu. Mỗi tầng được cấu hình tối đa 3 lần attempts (tính cả lần gọi đầu) cho các lệnh gọi xuống tầng dưới, không có jitter (khoảng thời gian chờ ngẫu nhiên), không có retry budget (giới hạn số lần retry), không có circuit breaker (mạch ngắt tự động khi lỗi nhiều). Catalog-service đôi khi chậm do truy vấn SQL không tối ưu.
+
+**Triệu chứng:** Ngày 25/10/2026 lúc 14:00, traffic người dùng ổn định khoảng 100 request/giây. Lúc 14:02 catalog-service chậm (p99 từ 80 ms lên 1.500 ms, lỗi 31%), số request xuống catalog-service vọt từ 100 lên 901 attempts/giây. Lúc 14:03 p99 1,8 giây, lỗi 42%, catalog-service nhận 1.044 attempts/giây. Lúc 14:06 sau khi giảm tải, catalog-service giảm lại 109 attempts/giây. Traffic người dùng không đổi trong toàn bộ sự cố.
+
+**Dữ liệu thu thập:** metric retry theo thời gian và cấu hình retry.`,artifacts:[{name:'retry-metrics.txt',lang:'text',content:`# Cấu hình retry (mỗi tầng): max attempts=3 (tính cả lần gọi đầu), wait=0 ms, không jitter, không retry budget, không circuit breaker
+# retry_attempts_total{layer="gateway"}   300
+# retry_attempts_total{layer="order"}     300
+# retry_attempts_total{layer="pricing"}   300
+# retry_attempts_total{layer="catalog"}   300    (bình thường, 1 attempt mỗi logical request)
+
+time      user_rps  catalog_attempts/s  catalog_p99   catalog_errors
+14:00         100              100            80 ms        0.2%
+14:01         100              180           320 ms        3.0%
+14:02         101              901         1,500 ms       31.0%
+14:03          98           1,044         1,800 ms       42.0%
+14:04         100            1,120         2,100 ms       55.0%
+14:05         100            1,180         2,300 ms       61.0%
+14:06         100             109           90 ms         0.5%
+... (sau khi áp rate limit và tắt retry ở một tầng)`},{name:'trace-log.txt',lang:'text',content:`[trace=TRC-7712] logical request GET /products/9987 từ người dùng
+  [gateway] attempt 1 -> order-service GET /products/9987 (200)
+  [order-service] attempt 1 -> pricing-service GET /products/9987/price (503 chậm)
+  [order-service] attempt 2 -> pricing-service GET /products/9987/price (503 chậm)
+  [order-service] attempt 3 -> pricing-service GET /products/9987/price (503 chậm) -> gateway trả 502
+  [gateway] attempt 2 -> order-service GET /products/9987 (lần gọi logic thứ 2)
+    [order-service] attempt 1 -> pricing-service ... (503)
+    [order-service] attempt 2 -> pricing-service ... (503)
+    [order-service] attempt 3 -> pricing-service ... (503)
+  [gateway] attempt 3 -> order-service ...
+    [order-service] attempt 1 -> pricing-service ... (503)
+    [order-service] attempt 2 -> pricing-service ... (503)
+    [order-service] attempt 3 -> pricing-service ... (503)
+# Một logical request có thể sinh tới 3 (gateway) × 3 (order) × 3 (pricing) = 27 calls xuống catalog-service/DB proxy nếu mọi tầng đều retry.`}],questions:['Tính hệ số khuếch đại tải (amplification): một logical request có thể sinh bao nhiêu request xuống catalog-service?','Vì sao catalog-service nhận >1.000 attempts/giây trong khi traffic người dùng chỉ 100/giây?','Thiết kế lại retry và bảo vệ downstream (catalog-service) ngắn hạn và dài hạn.'],hints:['Ba tầng, mỗi tầng tối đa 3 attempts (tính cả lần đầu): worst case 3 × 3 × 3 = 27 request xuống dưới cho một logical request.','Traffic người dùng ổn định (100–101/giây) nhưng attempts xuống catalog-service tăng >10 lần (100 → 1.044), chứng minh tải được sinh ra bởi retry bên trong hệ thống, không phải do người dùng tăng.'],answer:`**Tóm tắt:** Ba tầng (gateway, order-service, pricing-service) đều cho phép tối đa 3 attempts cho mỗi lời gọi xuống tầng dưới, tính cả lần gọi đầu, và không có jitter, retry budget, circuit breaker. Một logical request từ người dùng có thể sinh tới 3 × 3 × 3 = 27 request xuống catalog-service/DB proxy. Khi catalog-service chậm, các tầng trên retry lại, tải lên catalog-service tăng từ 100 lên hơn 1.000 attempts/giây dù traffic người dùng ổn định. Đây là **retry storm**: retry không kiểm soát làm tình trạng quá tải thêm dữ dội.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**Retry (thử lại):** khi một lệnh gọi thất bại (timeout, lỗi mạng), client gửi lại cùng lệnh gọi. Retry hữu ích cho lỗi tạm thời (mạng giật), nhưng có thể gặp phải vấn đề nếu được dùng lạm dụng.
+
+**Amplification (khuếch đại tải):** một yêu cầu của người dùng, sau khi đi qua nhiều tầng và mỗi tầng retry, sinh ra nhiều yêu cầu hơn nhiều so với ban đầu. Ở đây 1 yêu cầu người dùng → tối đa 27 request xuống catalog-service.
+
+**Jitter (chờ ngẫu nhiên):** khi nhiều client cùng retry vào cùng một thời điểm (ví dụ sau mỗi 1 giây), chúng tạo ra "sóng" tải đồng bộ. Jitter là làm cho mỗi client chờ một thời gian ngẫu nhiên khác nhau trước khi retry, đập nhỏ sóng tải.
+
+**Retry budget (ngân sách retry):** giới hạn số lần retry trong một khoảng thời gian (ví dụ không quá 10% số request thành công), để retry không thành nguồn tải lớn hơn traffic thật.
+
+**Circuit breaker (mạch ngắt):** khi tỷ lệ lỗi của một dịch vụ vượt ngưỡng (ví dụ 50%), circuit breaker "mở", các yêu cầu tiếp theo bị từ chối ngay (fail fast) mà không gọi dịch vụ đó, giúp dịch vụ quá tải có thời gian hồi phục.
+
+**Load shedding (giảm tải):** khi hệ thống quá tải, từ chối một phần yêu cầu mới (trả 503 nhanh) thay vì xếp hàng và xử lý hết, bảo vệ dịch vụ khỏi sập hoàn toàn.
+
+**Logical request vs physical attempt:** logical request là một yêu cầu của người dùng; physical attempt là mỗi lần gọi thực tế xuống dịch vụ dưới (bao gồm cả retry). Dashboard cần tách hai con số này để nhận thấy retry storm.
+
+### Tính toán hệ số khuếch đại
+
+Worst case: 1 logical request → gateway 3 attempts → mỗi attempt order-service 3 attempts → mỗi attempt pricing-service 3 attempts → 3 × 3 × 3 = 27 physical calls xuống catalog-service. Thực tế không phải mọi lần đều đạt worst case (một số thành công ở lần đầu), nhưng hệ số thực vẫn trên 1.
+
+Từ metric: lúc 14:03 user=98 rps, catalog_attempts=1.044/s → hệ số thực ≈ 1.044/98 ≈ 10.6 lần. Lúc 14:02 hệ số ≈ 901/101 ≈ 8.9 lần. Tăng >10 lần so với traffic người dùng, chứng minh tải do retry sinh ra.
+
+### Dẫn chứng từ artifact
+
+- retry-metrics.txt: user_rps ổn định 98–101, nhưng catalog_attempts/s tăng từ 100 (14:00) lên 1.044 (14:03), catalog_p99 từ 80 ms lên 1.800 giây, lỗi từ 0.2% lên 42%. Lúc 14:06 sau khi giảm tải, catalog_attempts giảm lại 109 và p99 về 90 ms → chứng minh nguyên nhân là retry bên trong, không phải người dùng tăng.
+- trace-log.txt: một logical request TRC-7712 sinh nhiều attempts ở mỗi tầng (gateway 3, order 3, pricing 3), minh họa worst case 27 calls xuống catalog-service.
+
+### Lỗi hay gặp
+
+- **Retry lặp tại nhiều tầng:** mỗi tầng tự retry, nhân tải lên nhau. Nguyên tắc: chỉ retry ở một tầng (thường là tầng gần người dùng nhất hoặc tầng có đủ ngữ cảnh).
+- **Không có jitter:** tất cả client cùng retry vào cùng một thời điểm (sau timeout cố định), tạo sóng tải đồng bộ, gây thundering herd.
+- **Retry khi server báo quá tải (503/429):** retry vào dịch vụ đang quá tải càng làm nó chậm hơn. Nên tôn trọng header Retry-After hoặc không retry 503/429.
+- **Không có retry budget:** retry có thể sinh ra tải lớn hơn traffic thật.
+
+### Cách sửa
+
+**Ngắn hạn (khi đang xảy ra sự cố):**
+- Tắt retry ở một tầng (ví dụ remote config đặt maxAttempts=1) để giảm hệ số khuếch đại ngay.
+- Áp rate limit ở gateway và circuit breaker cho catalog-service, fail fast thay vì xếp hàng.
+- Nếu có thể, đưa catalog-service vào chế độ đọc cache hoặc trả dữ liệu cũ (stale cache) để giảm tải DB proxy.
+
+**Dài hạn:**
+- **Chỉ retry ở một tầng**, tối đa 2–3 attempts, dùng exponential backoff full jitter (khoảng chờ tăng theo mũ và thêm ngẫu nhiên).
+- **Chỉ retry lỗi xảy ra trước khi gửi request** (lỗi kết nối, connect timeout). Không retry read timeout hay 503/429 (có thể request đã đến server và đang xử lý).
+- **Truyền deadline** (thời điểm hết hạn) qua header, mỗi tầng tự tính thời gian còn lại và từ chối ngay khi quá hạn.
+- **Retry budget:** giới hạn retry không quá 10% số request thành công trong một cửa sổ thời gian.
+- **Circuit breaker + bulkhead + load shedding** cho catalog-service và DB proxy.
+- **Dùng idempotency key** để việc xử lý lại do retry không gây dữ liệu trùng.
+- **Dashboard tách logical request khỏi physical attempt**, theo dõi hệ số khuếch đại (attempts / logical requests) và cảnh báo khi vượt 1.5 trong 2 phút.
+
+> Senior tip: Khi thấy latency tăng, bản năng đầu tiên là "retry để chắc chắn". Nhưng retry khi dịch vụ dưới đang chậm là nổ thêm tải vào chính dịch vụ đó. Nguyên tắc vàng: chỉ retry lỗi có thể tự khôi phục (lỗi kết nối), chỉ retry ở một lớp, luôn có jitter, retry budget và circuit breaker. Theo dõi hệ số khuếch đại để phát hiện retry storm sớm.`,rubric:['Tính hệ số khuếch đại: worst case 3 × 3 × 3 = 27 physical calls cho 1 logical request.','Dẫn chứng: traffic người dùng ổn định 98–101 rps nhưng catalog_attempts/s lên 1.044, p99 1.8s, lỗi 42%; sau khi giảm tải mọi thứ về bình thường.','Đề xuất chỉ retry một tầng, exponential backoff full jitter, không retry 503/429, retry budget, circuit breaker, deadline.','Đề xuất idempotency key, dashboard tách logical/physical, cảnh báo hệ số khuếch đại.'],tags:['retry-storm', 'circuit-breaker', 'backoff', 'jitter', 'amplification']},
 {
   id: 'lab-incident-010',
   category: 'incident',
@@ -2388,19 +2720,78 @@ Repository dùng {{@Query}} trả về projection (không phải entity, không 
 **Triệu chứng:** Ngày **23/10/2026 lúc 15:00**, ShopVN triển khai phiên bản mới của checkout-service. Trong quá trình rolling update, khách hàng nhận hàng loạt lỗi **502 Bad Gateway** trong khoảng 2-3 phút. 502 là mã HTTP có nghĩa "máy trung gian (gateway, ví dụ ingress/nginx) không nhận được phản hồi hợp lệ từ server phía sau" — ở đây là pod checkout đã bị tắt hoặc chưa sẵn sàng chấp nhận kết nối. Tổng cộng khoảng **1.840 request** bị lỗi 502. Pod cũ đang trạng thái **Terminating** (đang tắt) vẫn nhận request; pod mới nhận traffic khi chưa sẵn sàng.
 
 **Dữ liệu thu thập:** bản cấu hình Deployment của checkout-service (xem artifact deployment.yaml).`,
-  artifacts: [ { name: 'deployment.yaml', lang: 'yaml', content: `apiVersion: apps/v1
+  artifacts: [
+    {
+      name: 'deployment.yaml',
+      lang: 'yaml',
+      content: `apiVersion: apps/v1
 kind: Deployment
-metadata: { name: checkout-service }
+metadata:
+  name: checkout-service
+  namespace: shopvn
 spec:
   replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   template:
+    metadata:
+      labels:
+        app: checkout-service
     spec:
       terminationGracePeriodSeconds: 30
       containers:
       - name: checkout-service
+        image: shopvn/checkout-service:2.4.0
+        ports:
+        - containerPort: 8080
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
         readinessProbe:
-          httpGet: { path: /actuator/health, port: 8080 }
-          initialDelaySeconds: 5` } ],
+          httpGet:
+            path: /actuator/health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 3`
+    },
+    {
+      name: 'kubectl-events.txt',
+      lang: 'text',
+      content: `$ kubectl -n shopvn get events --sort-by='.lastTimestamp' --field-selector involvedObject.name=checkout-service-7f4a2-abc12
+LAST SEEN   TYPE     REASON              OBJECT                              MESSAGE
+15:00:12    Normal   Scheduled           pod/checkout-service-7f4a2-abc12    Successfully assigned shopvn/checkout-service-7f4a2-abc12 to node-5
+15:00:15    Normal   Pulled              pod/checkout-service-7f4a2-abc12    Container image "shopvn/checkout-service:2.4.0" already present on machine
+15:00:16    Normal   Created             pod/checkout-service-7f4a2-abc12    Created container checkout-service
+15:00:16    Normal   Started             pod/checkout-service-7f4a2-abc12    Started container checkout-service
+15:00:20    Warning  Unhealthy           pod/checkout-service-7f4a2-abc12    Liveness probe failed: HTTP probe failed with statuscode: 404
+15:00:22    Normal   Started             pod/checkout-service-7f4a2-abc12    Started container checkout-service (restart count 1)
+15:00:25    Normal   Killing             pod/checkout-service-7f4a2-abc12    Stopping container checkout-service
+15:00:55    Warning  Unhealthy           pod/checkout-service-7f4a2-def34    Readiness probe failed: HTTP probe failed with statuscode: 404
+15:01:00    Warning  Unhealthy           pod/checkout-service-7f4a2-def34    Readiness probe failed: connection refused 10.42.8.21:8080
+15:01:05    Normal   Killing             pod/checkout-service-7f4a2-abc12    (old pod) container checkout-service terminated with SIGKILL after grace period
+15:01:30  Warning  Unhealthy           pod/checkout-service-7f4a2-ghi56    Readiness probe failed: HTTP probe failed with statuscode: 404
+...
+$ kubectl -n shopvn logs deployment/checkout-service --previous | tail -5
+15:00:50.100 INFO  o.s.b.w.e.tomcat.TomcatWebServer   : Tomcat started on port(s): 8080 (http) with context path ''
+15:00:50.200 INFO  v.s.checkout.CheckoutApplication   : Started CheckoutApplication in 2.451 seconds
+15:00:51.000 WARN  o.a.coyote.http11.Http11InputBuffer   : [http-nio-8080-exec-1] Error processing request (connection reset by peer)`
+    }
+  ],
   questions: [ 'Tại sao trong rolling update, khách hàng vẫn nhận 502 từ pod cũ đang tắt và từ pod mới chưa sẵn sàng?', 'Thiết kế lại readiness probe, startup probe, preStop và graceful shutdown để không rơi request khi triển khai.' ],
   hints: [ 'Readiness probe quyết định pod được đưa vào danh sách nhận traffic (Endpoints) hay không. Probe sớm quá hoặc kiểm tra sai endpoint khiến pod được đánh sẵn sàng trước khi Tomcat đã lắng nghe cổng 8080.', 'Khi xóa pod, Kubernetes gửi tín hiệu SIGTERM (yêu cầu tắt nhẹ nhàng), chờ terminationGracePeriodSeconds, rồi mới gửi SIGKILL (é bắt buộc tắt ngay). Nếu không có preStop (lệnh chạy trước khi tắt, ví dụ sleep để chờ request đang xử lý xong), ingress có thể đổ request vào pod ngay khi nó bắt đầu tắt.' ],
   answer: `**Tóm tắt:** Lỗi 502 trong lần triển khai do hai nguyên nhân cùng xảy ra: (1) readiness probe quá sớm (initialDelaySeconds 5) và kiểm tra {{/actuator/health}} chỉ báo ngữ cảnh đã nạp, chưa chắc Tomcat đã lắng nghe cổng 8080, nên pod mới được đưa vào nhận traffic trước khi thật sự sẵn sàng; (2) pod cũ bị tắt mà không có preStop, grace period ngắn 30 giây, nên ingress vẫn chuyển request vào pod đang Terminating và cắt giữa chừng request đang xử lý. Kết quả: khách hàng nhận hàng loạt 502 Bad Gateway trong 2-3 phút, khoảng 1.840 request.
@@ -2448,13 +2839,43 @@ Xác minh sau khi sửa: triển khai lại, theo dõi pod mới không vào End
 **Triệu chứng:** Ngày **24/10/2026**, từ 10:00, traffic tăng. HPA mở rộng liên tục từ 2 pod lên 10 pod trong 15 phút, nhưng độ trễ p99 (thời gian chậm nhất trong 10% request chậm nhất) tăng từ 120 ms lên 1.8 s. Mỗi pod dùng CPU thực tế chỉ khoảng 300m, dưới limit 500m, nhưng tỷ lệ thời gian bị hạn chế (throttled periods) rất cao.
 
 **Dữ liệu thu thập:** lệnh kubectl top pod và thông số HPA (xem artifact kubectl-top.txt).`,
-  artifacts: [ { name: 'kubectl-top.txt', lang: 'text', content: `NAME                            CPU(cores)   MEMORY(bytes)
+  artifacts: [
+    {
+      name: 'kubectl-top.txt',
+      lang: 'text',
+      content: `NAME                            CPU(cores)   MEMORY(bytes)
 search-6f4a2-abc12              320m         612Mi
 search-6f4a2-def34              310m         598Mi
+search-6f4a2-ghi56              325m         605Mi
+search-6f4a2-jkl78              315m         620Mi
+search-6f4a2-mno90              322m         590Mi
+search-6f4a2-pqr34              318m         608Mi
+search-6f4a2-stu56              321m         615Mi
+search-6f4a2-vwx78              319m         600Mi
+search-6f4a2-yza90              323m         595Mi
+search-6f4a2-bcd12              317m         603Mi
 # HPA
 NAME           REFERENCE                 TARGETS   MINPODS   MAXPODS   REPLICAS   AGE
-search-service Deployment/search-service  180%/70%  2         10        10         15m
-# cfs throttling ratio ~0.9, gc pause 40ms mỗi 1.3s, p99 1.8s` } ],
+search-service Deployment/search-service  128%/70%  2         10        10         15m
+# cfs throttling ratio ~0.9 (90%), gc pause 40 ms mỗi 1,3 s, p99 phản ứng 1,8 s`
+    },
+    {
+      name: 'prometheus-cfs.txt',
+      lang: 'text',
+      content: `# container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total (tỷ lệ thời gian bị throttled)
+# pod=search-service, namespace=shopvn, container=search-service
+pod                          throttled_ratio  throttled_seconds_last5m  cpu_limit
+search-6f4a2-abc12           0.88             245 s                     500m
+search-6f4a2-def34           0.91             268 s                     500m
+search-6f4a2-ghi56           0.89             254 s                     500m
+search-6f4a2-jkl78           0.90             260 s                     500m
+search-6f4a2-mno90           0.87             240 s                     500m
+...
+# container_cpu_usage_seconds_total (trung bình) ≈ 320m, dưới limit 500m
+# availableProcessors() của JVM trong pod = 1 (do limit 500m làm tròn lên 1 CPU)
+# GC pause p99 = 40 ms mỗi 1,3 s; p99 phản ứng của search-service từ 120 ms lên 1,8 s`
+    }
+  ],
   questions: [ 'Vì sao HPA mở rộng liên tục từ 2 lên 10 pod nhưng p99 lại tăng thay vì giảm?', 'Giải thích CFS quota, CFS throttling và tác động của chúng lên JVM (Java 17) chạy trong container.' ],
   hints: [ 'HPA tính mức sử dụng CPU so với request (250m): 320m / 250m = 128%, vượt ngưỡng 70%, nên điều khiển mở rộng liên tục.', 'Limit 500m có nghĩa là CFS quota 50 ms trên mỗi chu kỳ 100 ms. Khi JVM bùng nổ (GC, biên dịch JIT), vượt 50 ms trong chu kỳ thì bị throttled (dựng lại) cho đến hết chu kỳ. p99 tăng vì các lần bùng này.' ],
   answer: `**Tóm tắt:** HPA mở rộng vì nó tính {{usage / request}} (320m / 250m = 128% > 70%), chứ không so với limit. Mặt cao, limit 500m làm kernel áp dụng CFS quota 50 ms mỗi 100 ms; JVM bùng nổ (gom rác, biên dịch JIT) vượt mức này trong một chu kỳ thì bị throttled — treo lại cho đến hết chu kỳ. JDK 17 nhận container chỉ có 0.5 CPU nên {{availableProcessors()}} = 1, luồng GC và JIT chỉ còn 1, làm GC pause lâu (40 ms mỗi 1.3 s) và p99 tăng từ 120 ms lên 1.8 s. Thêm pod không khắc phục vì mỗi pod vẫn bị throttle và xử lý chậm hơn.
@@ -4690,14 +5111,38 @@ public void onEvent(OrderEvent e) { notificationService.send(e); }
 Cả hai service dùng transaction với isolation level Read Committed. Trong ca Rush Hour, khách hàng đặt hàng và hoàn tiền cùng lúc đối với cùng một sản phẩm. PostgreSQL báo lỗi deadlock cho một trong hai giao dịch.
 
 Log lỗi và pg_stat_activity xem trong artifact pg-deadlock.txt.`,
-  artifacts: [ { name: 'pg-deadlock.txt', lang: 'text', content: `2026-10-25 14:02:15.123 [pid 8912] ERROR: deadlock detected
-2026-10-25 14:02:15.123 [pid 8912] DETAIL: Process 8912 waits for ShareLock on transaction 0x1A4B; blocked by process 8945.
-Process 8912: UPDATE products SET stock = stock - 1 WHERE id = 101;
-Process 8945 waits for ShareLock on transaction 0x1A4C; blocked by process 8912.
-Process 8945: UPDATE wallets SET balance = balance + 500000 WHERE id = 55;
-2026-10-25 14:02:15.123 [pid 8912] HINT: See server log for query details.
-2026-10-25 14:02:15.123 [pid 8912] STATEMENT: UPDATE products SET stock = stock - 1 WHERE id = 101;
-2026-10-25 14:02:15.123 [pid 8945] STATEMENT: UPDATE wallets SET balance = balance + 500000 WHERE id = 55;` } ],
+  artifacts: [
+    {
+      name: 'pg-deadlock.txt',
+      lang: 'text',
+      content: `2026-10-25 14:02:15.123 +07 [pid 8912] ERROR:  deadlock detected
+2026-10-25 14:02:15.123 +07 [pid 8912] DETAIL:  Process 8912 waits for ShareLock on transaction 0x1A4B; blocked by process 8945.
+2026-10-25 14:02:15.123 +07 [pid 8912] DETAIL:  Process 8912: UPDATE products SET stock = stock - 1 WHERE id = 101;
+2026-10-25 14:02:15.123 +07 [pid 8912] DETAIL:  Process 8945 waits for ShareLock on transaction 0x1A4C; blocked by process 8912.
+2026-10-25 14:02:15.123 +07 [pid 8912] DETAIL:  Process 8945: UPDATE wallets SET balance = balance + 500000 WHERE id = 55;
+2026-10-25 14:02:15.123 +07 [pid 8912] HINT:  See server log for query details.
+2026-10-25 14:02:15.123 +07 [pid 8912] STATEMENT:  UPDATE products SET stock = stock - 1 WHERE id = 101;
+2026-10-25 14:02:15.123 +07 [pid 8912] LOG:  process 8912 detected deadlock while waiting for ShareLock on transaction 0x1A4B, blocking process 8945
+2026-10-25 14:02:15.123 +07 [pid 8912] LOG:  server process (PID 8912) was terminated by signal 6 (SIGABRT)
+2026-10-25 14:02:15.123 +07 [pid 8912] FATAL:  deadlock detected
+2026-10-25 14:02:15.123 +07 [pid 8945] LOG:  process 8945 acquired ShareLock on transaction 0x1A4B after process 8912 aborted
+2026-10-25 14:02:15.123 +07 [pid 8945] STATEMENT:  UPDATE wallets SET balance = balance + 500000 WHERE id = 55;  -- sau khi 8912 bị hủy, 8945 tiếp tục và COMMIT`
+    },
+    {
+      name: 'pg-stat-activity.txt',
+      lang: 'text',
+      content: `$ psql -U shopvn -d shopvn -c "SELECT pid, usename, state, wait_event_type, wait_event, query, xact_start FROM pg_stat_activity WHERE datname='shopvn' AND state <> 'idle';"
+     pid  | usename  |   state   | wait_event_type |   wait_event   |                     query                     |        xact_start
+---------+----------+-----------+-----------------+----------------+-----------------------------------------------+----------------------------
+   8912  | shopapp  | active    | Lock            | transactionid  | UPDATE products SET stock = stock - 1 WHERE id = 101; | 2026-10-25 14:02:10.100+07
+   8945  | shopapp  | active    | Lock            | transactionid  | UPDATE wallets SET balance = balance + 500000 WHERE id = 55; | 2026-10-25 14:02:10.200+07
+(2 rows)
+
+# 8912 giữ khóa products#101, chờ wallets#55 (được 8945 giữ)
+# 8945 giữ khóa wallets#55, chờ products#101 (được 8912 giữ)
+# => chéo chờ (wait-for cycle) => deadlock, PostgreSQL hủy process 8912 (mã 40P01)`
+    }
+  ],
   questions: [ 'Vì sao hai giao dịch đơn giản như cập nhật hai bảng lại bị deadlock?', 'Dẫn chứng từ artifact nào cho thấy đây là deadlock chứ không phải treo do khác lý?', 'Sửa thế nào để không deadlock lại, ngắn hạn và dài hạn?' ],
   hints: [ 'Deadlock xảy ra khi giao dịch A khóa tài nguyên 1 rồi chờ tài nguyên 2, đồng thời giao dịch B khóa tài nguyên 2 rồi chờ tài nguyên 1. Xem thứ tự khóa hàng trong order-service và refund-service.', 'Artifact ghi Process 8912 chờ lock mà bị block bởi Process 8945, và ngược lại — đây là dấu hiệu chéo chờ của deadlock, không phải timeout hay treo do network.', 'Đặt quy tắc khóa hàng theo thứ tự cố định toàn hệ thống (ví dụ luôn products trước wallets), hoặc dùng advisory lock / retry giao dịch khi nhận deadlock.' ],
   answer: `**Tóm tắt:** Deadlock PostgreSQL xảy ra khi hai giao dịch khóa các tài nguyên theo thứ tự ngược nhau và mỗi giao dịch chờ kia mở khóa. Trong sự cố, order-service khóa products rồi wallets, còn refund-service khóa wallets rồi products; hai giao dịch chạy song song trên cùng một sản phẩm → chéo chờ → PostgreSQL hủy một giao dịch và báo lỗi deadlock. Sửa ngắn hạn: retry giao dịch khi nhận lỗi deadlock (mã 40P01). Sửa dài hạn: bắt buộc tất cả service khóa hàng theo thứ tự nhất quán (luôn products trước wallets), hoặc dùng advisory lock để tuần tự hóa truy cập cùng một sản phẩm.
@@ -4789,20 +5234,61 @@ Bắt SQLException với SQLState 40P01, retry toàn bộ transaction 3–5 lầ
 Khi khóa Redis hết hạn (TTL = 0), hàng ngàn request cùng lúc miss cache và truy vấn PostgreSQL để lấy thông tin sản phẩm, rồi ghi lại vào Redis. PostgreSQL nhận mở tens of thousands kết nối đồng thời, CPU 100%, connection pool cạn kiệt, thời gian phản hồi tăng từ 20 ms lên 8 giây. Nhiều request bị timeout và khách hàng không thấy trang sản phẩm.
 
 Dữ liệu Redis, PostgreSQL và log xem trong artifact redis-stampede.txt.`,
-  artifacts: [ { name: 'redis-stampede.txt', lang: 'text', content: `2026-10-26 19:15:00 Redis INFO keyspace:
-db0:keys=124503,expires=124490,avg_ttl=245
-2026-10-26 19:15:01 Redis SLOWLOG entry 1: GET product:detail:9987, duration=4200us
-2026-10-26 19:15:01 Redis SLOWLOG entry 2: SET product:detail:9987, duration=3800us
+  artifacts: [
+    {
+      name: 'redis-stampede.txt',
+      lang: 'text',
+      content: `2026-10-26 19:14:58 Redis INFO keyspace:
+db0:keys=124503,expires=124490,avg_ttl=298
+2026-10-26 19:14:59 Redis INFO keyspace:
+db0:keys=124502,expires=124489,avg_ttl=297
+2026-10-26 19:15:00 Redis INFO keyspace:
+db0:keys=124501,expires=124488,avg_ttl=296   <-- key product:detail:9987 hết TTL (300 giây) vào thời điểm này
+2026-10-26 19:15:00 Redis SLOWLOG entry 1: GET product:detail:9987, duration=4200us
+2026-10-26 19:15:00 Redis SLOWLOG entry 2: GET product:detail:9987, duration=3900us
+2026-10-26 19:15:01 Redis SLOWLOG entry 3: SET product:detail:9987, duration=3800us
 2026-10-26 19:15:00 PostgreSQL pg_stat_activity:
-  14200 connections active, 13800 in state 'active' running SELECT * FROM products WHERE id = 9987
+  14200 connections active
+  13800 in state 'active' running SELECT * FROM products WHERE id = 9987
+  400 in state 'idle in transaction'
   CPU: 100% (all 16 cores)
 2026-10-26 19:15:00 Application log:
   Request-12345: cache MISS for product:detail:9987, querying DB...
   Request-12346: cache MISS for product:detail:9987, querying DB...
   Request-12347: cache MISS for product:detail:9987, querying DB...
-  (lặp lại hàng nghìn lần trong 1 giây)
+  Request-12348: cache MISS for product:detail:9987, querying DB...
+  Request-12349: cache MISS for product:detail:9987, querying DB...
+  ... (hàng nghìn dòng tương tự trong khoảng 1 giây)
+  Request-12398: DB connection timeout after 5000ms
+  Request-12399: DB connection timeout after 5000ms
   Request-12400: DB connection timeout after 5000ms
-  Request-12401: DB connection timeout after 5000ms` } ],
+2026-10-26 19:15:05 Redis INFO keyspace:
+db0:keys=124502,expires=124489,avg_ttl=294   <-- key đã được ghi lại (SET), TTL mới 300 giây`
+    },
+    {
+      name: 'app-thread-dump.txt',
+      lang: 'text',
+      content: `"http-nio-8080-exec-142" #142 prio=5 os_prio=31 tid=0x1234 nid=0x5678 waiting on condition [0x7000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base:Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base:LockSupport.java:194)
+        at com.zaxxer.hikari.pool.PoolBase.quietlyWait(PoolBase.java:292)
+        at com.zaxxer.hikari.pool.PoolBase.wait(PoolBase.java:275)
+        at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:278)
+        at vn.shopvn.product.ProductController.getProduct(ProductController.java:42)
+   Locked ownable synchronizers: - None
+
+"http-nio-8080-exec-143" #143 prio=5 os_prio=31 tid=0x1235 nid=0x5679 waiting on condition [0x7001]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base:Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base:LockSupport.java:194)
+        at com.zaxxer.hikari.pool.PoolBase.quietlyWait(PoolBase.java:292)
+        at com.zaxxer.hikari.pool.PoolBase.wait(PoolBase.java:275)
+        at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:278)
+        at vn.shopvn.product.ProductController.getProduct(ProductController.java:42)
+... (14.200 thread tương tự, toàn bộ đang chờ kết nối DB)`
+    }
+  ],
   questions: [ 'Vì sao khóa cache hết hạn ở một sản phẩm đơn lẻ lại làm downtime toàn hệ thống?', 'Dẫn chứng từ artifact nào cho thấy đây là cache stampede chứ không phải lỗi khác?', 'Sửa thế nào để ngăn cache stampede, ngắn hạn và dài hạn?' ],
   hints: [ 'Cache stampede (thủng đổ bộ cache) xảy ra khi khóa hot hết hạn và hàng trăm nghìn request cùng miss cache, đồng loạt đổ vào DB.', 'Artifact ghi 14.200 kết nối PostgreSQL đang active, cùng truy vấn SELECT * FROM products WHERE id = 9987, CPU 100% — đây là dấu hiệu điển hình của cache stampede.', 'Dùng single-flight (chỉ một request truy vấn DB, các request khác chờ kết quả), thêm độ tin cậy cho TTL (jitter), hoặc làm mới cache trước khi hết hạn (refresh-ahead).' ],
   answer: `**Tóm tắt:** Cache stampede (còn gọi thundering herd) xảy ra khi một khóa cache hot hết hạn và số lượng lớn request cùng lúc miss cache, đồng loạt truy vấn cơ sở dữ liệu. Trong sự cố, khóa {{product:detail:9987}} (TTL 300 giây) được truy cập 50.000 lần/giây; khi hết hạn, hàng nghìn request cùng query PostgreSQL, làm CPU 100%, connection pool cạn kiệt, phản hồi từ 20 ms lên 8 giây. Sửa ngắn hạn: dùng single-flight/khóa mỗi cache key để chỉ một request truy vấn DB, các request khác chờ và reuse kết quả. Sửa dài hạn: thêm jitter vào TTL để các khóa không hết hạn cùng lúc, dùng refresh-ahead (làm mới cache trước khi hết hạn), và giới hạn số kết nối DB.
@@ -7586,17 +8072,51 @@ CREATE INDEX CONCURRENTLY idx_transactions_risk_correlation ON transactions (ris
       lang: 'text',
       content: `# Chrome DevTools Network, trang /admin/customers, 12/11/2026 10:14:22
 # Throttle: No throttling. Cache: disabled.
-# Request 1:
-GET /api/customers?page=0&size=50  -> 200 OK  118 ms  (payload 12 KB, 50 items, mỗi item chỉ có id,name,email)
-# Request 2..51 (phát sinh từ CustomerList.vue onMounted -> fetchStats(id)):
-GET /api/customers/C-10001/stats  -> 200 OK  121 ms
-GET /api/customers/C-10002/stats  -> 200 OK  119 ms
-GET /api/customers/C-10003/stats  -> 200 OK  124 ms
-...
-GET /api/customers/C-10050/stats  -> 200 OK  120 ms
+# Request 1 (list):
+GET /api/customers?page=0&size=50  -> 200 OK  118 ms  (payload 12 KB, 50 items, mỗi item chỉ có id, name, email)
+# Request 2..51 (phát sinh từ CustomerList.vue onMounted -> fetchStats(id), chạy tuần tự vì chỉ mở 6 kết nối):
+GET /api/customers/C-10001/stats  -> 200 OK  121 ms  [start 118 ms, end 239 ms]
+GET /api/customers/C-10002/stats  -> 200 OK  119 ms  [start 239 ms, end 358 ms]
+GET /api/customers/C-10003/stats  -> 200 OK  124 ms  [start 358 ms, end 482 ms]
+GET /api/customers/C-10004/stats  -> 200 OK  118 ms  [start 482 ms, end 600 ms]
+GET /api/customers/C-10005/stats  -> 200 OK  122 ms  [start 600 ms, end 722 ms]
+GET /api/customers/C-10006/stats  -> 200 OK  120 ms  [start 722 ms, end 842 ms]
+... (44 request tương tự, mỗi request bắt đầu sau request trước xong do giới hạn 6 kết nối)
+GET /api/customers/C-10050/stats  -> 200 OK  120 ms  [start 6058 ms, end 6178 ms]
 # Tổng thời gian từ request đầu đến request cuối: 6180 ms
 # Concurrent connections tới origin: 6 (HTTP/1.1 limit của trình duyệt)
-# Backend log: không có query > 50 ms; hikari_pending = 0`
+# Backend log: không có query > 50 ms; hikari_pending = 0
+# CPU frontend: thấp; Backend CPU: thấp; DB: không slow query`,
+    },
+    {
+      name: 'CustomerList.vue',
+      lang: 'text',
+      content: `<template>
+  <table>
+    <tr v-for="customer in customers" :key="customer.id">
+      <td>{{ customer.name }}</td>
+      <td>{{ customer.email }}</td>
+      <td>{{ stats[customer.id]?.orderCount }}</td>   <-- gọi API riêng cho từng hàng
+      <td>{{ stats[customer.id]?.totalSpent }}</td>
+    </tr>
+  </table>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue'
+import { fetchCustomers, fetchStats } from '@/api/customer'
+
+const customers = ref([])
+const stats = ref({})
+
+onMounted(async () => {
+  customers.value = await fetchCustomers({ page: 0, size: 50 })   // 1 request list
+  for (const c of customers.value) {                              // N+1: 50 request detail
+    const s = await fetchStats(c.id)                             // chạy tuần tự (await trong vòng lặp)
+    stats.value[c.id] = s
+  }
+})
+</script>`
     }
   ],
   questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
@@ -7642,16 +8162,46 @@ Dài hạn: pagination server-side đã có; thêm {{fields}} param để client
       name: 'charles-proxy-log.txt',
       lang: 'text',
       content: `# Charles Proxy, ShopVN app v2.4.0, order ORD-26110500912, 05/11/2026 15:22:10
+# Throttle: None. Cache: Disabled. Connection pool: 6 (mobile HTTP client)
 GET /api/orders/ORD-26110500912  -> 200 OK  95 ms  (40 items, fields: sellerId, productId, qty, price)
-# Sau đó client gọi cho từng sellerId (có trùng lặp, không dedupe):
-GET /api/users/U-SELLER-001  -> 200 OK  108 ms
-GET /api/users/U-SELLER-002  -> 200 OK  112 ms
-...
-GET /api/users/U-SELLER-040  -> 200 OK  109 ms
-# Tổng thời gian: 4760 ms
-# Concurrent connections tới origin: 6 (mobile HTTP client pool)
+GET /api/users/U-SELLER-001  -> 200 OK  108 ms  [start 95 ms, end 203 ms]
+GET /api/users/U-SELLER-002  -> 200 OK  112 ms  [start 95 ms, end 207 ms]
+GET /api/users/U-SELLER-003  -> 200 OK  110 ms  [start 95 ms, end 205 ms]
+GET /api/users/U-SELLER-004  -> 200 OK  109 ms  [start 95 ms, end 204 ms]
+GET /api/users/U-SELLER-005  -> 200 OK  111 ms  [start 95 ms, end 206 ms]
+GET /api/users/U-SELLER-006  -> 200 OK  108 ms  [start 95 ms, end 203 ms]
+GET /api/users/U-SELLER-001  -> 200 OK  107 ms  [start 203 ms, end 310 ms]  <-- trùng sellerId, gọi lại không cần thiết
+GET /api/users/U-SELLER-007  -> 200 OK  110 ms  [start 203 ms, end 313 ms]
+GET /api/users/U-SELLER-008  -> 200 OK  109 ms  [start 204 ms, end 313 ms]
+... (tổng 40 request /api/users, chỉ 12 sellerId duy nhất, 28 request thừa)
+GET /api/users/U-SELLER-040  -> 200 OK  109 ms  [start 4650 ms, end 4759 ms]
+# Tổng thời gian từ request đầu đến request cuối: 4760 ms
+# Concurrent connections tới origin: 6 (giới hạn pool HTTP client của mobile)
 # Số sellerId duy nhất: 12 (trùng lặp không được dedupe)
-# Backend: không có query > 30 ms`
+# Backend: không có query > 30 ms`,
+    },
+    {
+      name: 'OrderController.java',
+      lang: 'java',
+      content: `@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+    @GetMapping("/{orderId}")
+    public OrderDto getOrder(@PathVariable String orderId) {
+        Order order = orderRepository.findById(orderId);   // chỉ truy vấn bảng orders
+        return OrderDto.builder()
+                .id(order.getId())
+                .items(order.getItems().stream()           // mỗi item chỉ có sellerId, productId
+                        .map(i -> ItemDto.builder()
+                                .productId(i.getProductId())
+                                .sellerId(i.getSellerId())   <-- client phải gọi thêm user-service
+                                .qty(i.getQty())
+                                .price(i.getPrice())
+                                .build())
+                        .collect(Collectors.toList()))
+                .build();
+    }
+}`
     }
   ],
   questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
