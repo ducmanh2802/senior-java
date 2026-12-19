@@ -12185,6 +12185,508 @@ Diem de sai: khong hieu chieu phan anh (so thang so tien khong dao chieu), su du
     ],
     related: ['banking-002', 'banking-005'],
     tags: ['reconciliation', 'nostro', 'vostro', 'correspondent-banking', 'banking']
+  },
+  {
+    id: 'lesson-banking-049',
+    track: 'banking',
+    order: 49,
+    title: 'Sổ cái kép multi-account: phân bổ phí vào nhiều tài khoản, kiểm tra cân bằng và tài khoản treo suspense',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Viết bút toán kép nhiều dòng: một tài khoản bị Nợ tổng số tiền, nhiều tài khoản bị Có theo tiền phân bổ',
+      'Kiểm tra tổng Nợ bằng đúng tổng Có trước khi ghi, và chặn tài khoản khách về âm',
+      'Dùng tài khoản treo suspense cho khoản chưa rõ chủ, và txId idempotency để retry không ghi trùng'
+    ],
+    body: `**Tóm tắt:** Một giao dịch thực tế thường chạm nhiều tài khoản cùng lúc: khách hàng bị trừ tổng tiền, nền tảng nhận một phần, đối tác nhận một phần, và phần tiền chưa rõ chủ sở hữu rơi vào tài khoản treo (suspense account). Mọi bút toán đó phải cân bằng (tổng Nợ = tổng Có) và tài khoản khách không được bị âm.
+
+### Bút toán kép nhiều dòng (multi-entry ledger entry)
+Sơ đồ dưới minh họa luồng ghi một bút toán phân bổ: validate từng dòng, cộng tổng Nợ và Có, chỉ khi cân bằng mới ghi append-only vào sổ.
+
+~~~flow
+title: Ghi bút toán phân bổ multi-account
+dir: TB
+start[Bat dau postAllocation] -> validate{txId chua co? amount hop le?}
+validate -> simulate[Cong tong No/Co, tinh delta]
+simulate -> check{Tong No = tong Co? va CA khong am?}
+check -> commit[Ap dung vao balances, ghi txLog]: co
+check -> reject[Tu choi nguyen atom, khong gi luu]: khong
+reject --> end[Tra false hoac nganh loi]
+commit --> end
+~~~
+
+Mỗi bút toán gồm các dòng: mỗi dòng có tài khoản, số tiền (dương), và chiều (Nợ = tiền đi ra, Có = tiền vào). Bất biến cốt lõi: tổng tiền chiều Nợ phải bằng đúng tổng tiền chiều Có. Nếu lệch ngay 1 đồng, hệ thống phải **từ chối nguyên tử** — không được ghi một nửa rồi báo lỗi phần còn lại.
+
+### Phân bổ phí (fee splitting): ví dụ thực
+Cho khách hàng đã nạp 2.000.000đ vào ví. Giao dịch T1: trừ CA/khach 1.100.000đ (Nợ), cộng CA/shop 1.000.000đ (Có), cộng SYS/fee 50.000đ (Có), cộng SYS/suspense 50.000đ (Có — phần phí chưa xác định chủ sở hữu).
+
+| txId | Tài khoản | Nợ | Có |
+|---|---|---|---|
+| T1 | CA/khach | 1.100.000 | |
+| T1 | CA/shop | | 1.000.000 |
+| T1 | SYS/fee | | 50.000 |
+| T1 | SYS/suspense | | 50.000 |
+| Tổng | | 1.100.000 | 1.100.000 |
+
+Tổng Nợ = Tổng Có ⇒ cân bằng ⇒ chấp nhận ghi. Số dư sau: CA/khach 900.000, CA/shop 1.000.000, SYS/fee 50.000, SYS/suspense 50.000.
+
+### Tài khoản treo suspense là gì
+Suspense (tài khoản treo) là tài khoản nội bộ chứa tiền **chưa rõ phải giao cho ai** (ví dụ phí chưa phân bổ xong, giao dịch đối tác chưa rõ mã khách hàng). Nó được ghi Có khi tiền vào chưa biết đích, và bị Nợ khi đã xác định chủ rồi chuyển đi. Mỗi khoản trong suspense phải được giải quyết trong SLA (ví dụ 24 giờ), không được để mãi vì làm sổ kém minh bạch.
+
+### Tại sao phải kiểm tra cân bằng trước khi ghi
+Nếu chỉ ghi dòng Nợ CA/khach 1.100.000đ nhưng quên ghi dòng Có cho shop/fee, hệ thống tự tạo ra 1.100.000đ từ không. Sau hàng nghìn giao dịch, sai số lũy thành tỷ đồng và đối soát cuối ngày sẽ phát hiện "sổ không khớp" mà không biết nguyên nhân. Kiểm tra cân bằng ngay tại thời điểm ghi ngăn lỗi ngay lúc sinh ra.
+
+### Không cho tài khoản khách về âm
+Tài khoản khách (tiền tố CA/) không được bị âm — đó chính là tiền khách gửi, hệ thống không được chi quá số tiền khách có. Trước khi áp dụng delta, hệ thống mô phỏng số dư sau; nếu bất kỳ tài khoản CA/ nào về âm ⇒ ném IllegalStateException và **không ghi gì cả**. Tài khoản nội bộ SYS/ được phép âm (ví dụ SYS/opening khi khởi động sổ).
+
+### txId idempotency và append-only
+Mỗi bút toán có mã duy nhất txId. Retry do timeout với cùng txId ⇒ no-op, trả false, không ghi thêm. Sổ chỉ ghi thêm (append-only); sửa sai bằng bút toán đảo mới (txId + ":R"), không xoá hoặc sửa dòng cũ.
+
+### Ví dụ đời thực
+Triệu chứng: 9:00 khách thanh toán đơn 1.100.000đ, app timeout, tài khoản khách bị trừ nhưng shop chưa nhận tiền. Điều tra: tra sổ theo txId thấy T1 đã post cân bằng (Nợ CA/khach 1.100.000, Có CA/shop 1.000.000, Có SYS/fee 50.000, Có SYS/suspense 50.000). Số tiền đang treo tại suspense chờ xác định đơn hàng bị lỗi. Xử lý: sau khi xác nhận đơn hàng thành công, chuyển 50.000đ từ suspense sang SYS/fee bằng bút toán mới; số dư cuối khớp với tổng bút toán, đối soát sạch.
+
+### Lỗi hay gặp
+1. Ghi một nửa bút toán (chỉ Nợ quên Có) → tiền "sinh ra" từ không.
+2. Không kiểm tra CA âm → cho vay ngoài ý muốn.
+3. Không có txId idempotency → retry ghi hai lần, chi tiền hai lần.
+4. Dùng Map(ref → amount đơn) khi ref trùng → mất dòng (xem bài nostro/vostro).
+> Senior tip: Luôn chạy kiểm tra cân bằng trên toàn bộ sổ (trial balance: tổng mọi tài khoản phải bằng 0) cuối ngày; bất kỳ sai lệch nào là dấu hiệu bug hoặc lỗi thủ tục, chứ không bao giờ "can thiệp tay số dư".`,
+    exercises: [{
+      title: 'FeeAllocationLedger: postAllocation và reverse',
+      prompt: `Viết class {{FeeAllocationLedger}}:
+- {{postAllocation(String txId, String source, long total, List<Target> targets, String suspense)}}: ghi bút toán phân bổ. Nợ {{source}} số {{total}}; Có mỗi {{target}} theo {{share}}; phần còn lại {{total - sum(shares)}} ghi Có vào {{suspense}}. Trả {{true}} nếu thành công.
+- {{reverse(String txId)}}: ghi bút toán đảo {{txId + ":R"}} với chiều Nợ/Có ngược lại của mọi dòng gốc.
+- {{balance(String account)}}: trả số dư, tài khoản chưa có bút toán ⇒ 0.
+- {{txCount()}}: đã có sẵn.
+
+Quy tắc bắt buộc: txId rỗng ⇒ ném {{IllegalArgumentException}}; txId đã ghi ⇒ no-op trả {{false}}; {{total <= 0}} hoặc {{targets}} rỗng ⇒ ném {{IllegalArgumentException}}; mỗi {{share}} phải > 0 và không được trùng {{source}}; tổng {{share}} không được vượt quá {{total}} (ngược lại ném {{IllegalArgumentException}}); tổng Nợ phải bằng tổng Có (ngược lại ném {{IllegalArgumentException}}); trước khi ghi, mô phỏng số dư sau — nếu bất kỳ tài khoản {{CA/}} nào về âm ⇒ ném {{IllegalStateException}} và không ghi gì; {{reverse}} txId chưa tồn tại ⇒ ném {{IllegalArgumentException}}; đã đảo rồi ⇒ no-op trả {{false}}; reversal có thể ném {{IllegalStateException}} nếu tài khoản khách về âm.`,
+      starter: `import java.util.*;
+
+class Target {
+    final String account;
+    final long share;
+    Target(String account, long share) { this.account = account; this.share = share; }
+}
+
+class FeeAllocationLedger {
+    private final Map<String, Long> balances = new HashMap<>();
+    private final Map<String, List<String[]>> txLog = new LinkedHashMap<>();
+    private final Set<String> done = new HashSet<>();
+    private final Set<String> reversed = new HashSet<>();
+
+    boolean postAllocation(String txId, String source, long total, List<Target> targets, String suspense) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String account) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean reverse(String txId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int txCount() {
+        return txLog.size();
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static boolean expect(Class<? extends Exception> type, Runnable r) {
+        try { r.run(); return false; }
+        catch (Exception ex) { return type.isInstance(ex); }
+    }
+    public static void main(String[] args) {
+        FeeAllocationLedger l = new FeeAllocationLedger();
+        List<Target> targets = List.of(new Target("CA/shop", 1_000_000), new Target("SYS/fee", 50_000));
+        check("fund customer", l.postAllocation("F0", "SYS/opening", 2_000_000, List.of(new Target("CA/khach", 2_000_000)), "SYS/suspense"), "");
+        check("balance after fund", l.balance("CA/khach") == 2_000_000, "da=" + l.balance("CA/khach"));
+        check("allocation ok", l.postAllocation("T1", "CA/khach", 1_100_000, targets, "SYS/suspense"), "");
+        check("khach con 900.000", l.balance("CA/khach") == 900_000, "da=" + l.balance("CA/khach"));
+        check("shop nhan 1.000.000", l.balance("CA/shop") == 1_000_000, "da=" + l.balance("CA/shop"));
+        check("fee nhan 50.000", l.balance("SYS/fee") == 50_000, "da=" + l.balance("SYS/fee"));
+        check("suspense nhan 50.000", l.balance("SYS/suspense") == 50_000, "da=" + l.balance("SYS/suspense"));
+        check("tx count", l.txCount() == 2, "da=" + l.txCount());
+        check("duplicate txId", !l.postAllocation("T1", "CA/khach", 1, targets, "SYS/suspense"), "");
+        check("duplicate changes nothing", l.balance("CA/khach") == 900_000 && l.txCount() == 2, "");
+        check("share overflow rejected", expect(IllegalArgumentException.class, () -> l.postAllocation("T2", "CA/khach", 100, List.of(new Target("CA/shop", 200)), "SYS/suspense")), "");
+        check("zero share rejected", expect(IllegalArgumentException.class, () -> l.postAllocation("T3", "CA/khach", 100, List.of(new Target("CA/shop", 0)), "SYS/suspense")), "");
+        check("customer overdraft rejected", expect(IllegalStateException.class, () -> l.postAllocation("T4", "CA/khach", 1_000_000, List.of(new Target("CA/shop", 1_000_000)), "SYS/suspense")), "");
+        check("overdraft atomic", l.balance("CA/khach") == 900_000 && l.txCount() == 2, "");
+        check("reverse ok", l.reverse("T1"), "");
+        check("balance after reverse", l.balance("CA/khach") == 2_000_000 && l.balance("CA/shop") == 0 && l.balance("SYS/fee") == 0 && l.balance("SYS/suspense") == 0, "da khach=" + l.balance("CA/khach"));
+        check("reverse adds tx", l.txCount() == 3, "da=" + l.txCount());
+        check("reverse twice", !l.reverse("T1"), "");
+        check("reverse twice nothing", l.txCount() == 3, "");
+        check("reverse unknown throws", expect(IllegalArgumentException.class, () -> l.reverse("NOPE")), "");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Target {
+    final String account;
+    final long share;
+    Target(String account, long share) { this.account = account; this.share = share; }
+}
+
+class FeeAllocationLedger {
+    private final Map<String, Long> balances = new HashMap<>();
+    private final Map<String, List<String[]>> txLog = new LinkedHashMap<>();
+    private final Set<String> done = new HashSet<>();
+    private final Set<String> reversed = new HashSet<>();
+
+    boolean postAllocation(String txId, String source, long total, List<Target> targets, String suspense) {
+        if (txId == null || txId.isEmpty()) throw new IllegalArgumentException("txId rong");
+        if (done.contains(txId)) return false;
+        if (total <= 0) throw new IllegalArgumentException("total phai > 0");
+        if (targets == null || targets.isEmpty()) throw new IllegalArgumentException("can thieu tai khoan nhan");
+        long sumShare = 0;
+        for (Target t : targets) {
+            if (t.account == null || t.account.isEmpty() || t.share <= 0) throw new IllegalArgumentException("share phai > 0");
+            if (t.account.equals(source)) throw new IllegalArgumentException("tai khoan nhan khong duoc trung source");
+            sumShare += t.share;
+        }
+        if (sumShare > total) throw new IllegalArgumentException("tong share vuot qua total");
+
+        long suspenseShare = total - sumShare;
+        Map<String, Long> delta = new LinkedHashMap<>();
+        delta.merge(source, -total, Long::sum);
+        for (Target t : targets) delta.merge(t.account, t.share, Long::sum);
+        delta.merge(suspense, suspenseShare, Long::sum);
+
+        long checkSum = 0;
+        for (long v : delta.values()) checkSum += v;
+        if (checkSum != 0) throw new IllegalArgumentException("khong can bang: tong delta = " + checkSum);
+
+        for (Map.Entry<String, Long> e : delta.entrySet()) {
+            if (e.getKey().startsWith("CA/")) {
+                long after = balance(e.getKey()) + e.getValue();
+                if (after < 0) throw new IllegalStateException("tai khoan khach am: " + e.getKey() + " sau = " + after);
+            }
+        }
+
+        for (Map.Entry<String, Long> e : delta.entrySet()) balances.merge(e.getKey(), e.getValue(), Long::sum);
+        List<String[]> entries = new ArrayList<>();
+        entries.add(new String[]{source, String.valueOf(total), "debit"});
+        for (Target t : targets) entries.add(new String[]{t.account, String.valueOf(t.share), "credit"});
+        entries.add(new String[]{suspense, String.valueOf(suspenseShare), "credit"});
+        txLog.put(txId, entries);
+        done.add(txId);
+        return true;
+    }
+
+    long balance(String account) { return balances.getOrDefault(account, 0L); }
+
+    boolean reverse(String txId) {
+        List<String[]> original = txLog.get(txId);
+        if (original == null) throw new IllegalArgumentException("tx khong ton tai: " + txId);
+        if (reversed.contains(txId)) return false;
+        String revTxId = txId + ":R";
+        if (done.contains(revTxId)) { reversed.add(txId); return false; }
+        Map<String, Long> rDelta = new LinkedHashMap<>();
+        for (String[] e : original) {
+            long amt = Long.parseLong(e[1]);
+            if ("debit".equals(e[2])) rDelta.merge(e[0], amt, Long::sum);
+            else rDelta.merge(e[0], -amt, Long::sum);
+        }
+        long rCheck = 0;
+        for (long v : rDelta.values()) rCheck += v;
+        if (rCheck != 0) throw new IllegalStateException("reversal khong can bang");
+        for (Map.Entry<String, Long> e : rDelta.entrySet()) {
+            if (e.getKey().startsWith("CA/")) {
+                long after = balance(e.getKey()) + e.getValue();
+                if (after < 0) throw new IllegalStateException("tai khoan khach am khi dao: " + e.getKey());
+            }
+        }
+        List<String[]> flip = new ArrayList<>();
+        for (String[] e : original) flip.add(new String[]{e[0], e[1], "debit".equals(e[2]) ? "credit" : "debit"});
+        for (Map.Entry<String, Long> e : rDelta.entrySet()) balances.merge(e.getKey(), e.getValue(), Long::sum);
+        txLog.put(revTxId, flip);
+        reversed.add(txId);
+        done.add(revTxId);
+        return true;
+    }
+
+    int txCount() { return txLog.size(); }
+}`,
+      hints: ['Cộng tổng share, phải ≤ total', 'Trước khi ghi, kiểm tra tài khoản CA sau khi áp delta không được âm', 'Đảo ngược: đổi chiều debit/credit của mỗi dòng gốc'],
+      explain: `Phần bước: (1) validate input, (2) tính delta từng tài khoản (Nợ = số âm, Có = số dương), (3) kiểm tra tổng delta = 0 (cân bằng), (4) kiểm tra CA/ không âm, (5) chỉ khi đúng tiền mới ghi balances và txLog. Reversal đổi chiều của mỗi dòng và post txId mới. Lỗi hay sai: kiểm tra số dư trong vòng lặp ghi thì sẽ bỏ lưu nửa bo nếu dòng sau bị từ chối.`,
+    }],
+    check: [
+      { q: 'Trong bút toán phân bổ phí, tổng chiều Nợ và tổng chiều Có phải là gì?', options: ['Nợ lớn hơn Có', 'Nợ bằng Có (không sai 1 đồng)', 'Có lớn hơn Nợ', 'Không quan trọng'], answer: 1, explain: 'Đúng (B): bắt buộc tổng Nợ = tổng Có. Sai (A), (C): lệch là tạo tiền xóa mất tiền. Sai (D): cân bằng là bắt buộc của kế toán kép.' },
+      { q: 'Tài khoản treo suspense dùng làm gì?', options: ['Lưu mật khẩu khách hàng', 'Chứa tiền chưa rõ chủ sở hữu / chưa phân bổ xong', 'Giảm số dư tài khoản', 'Thay thế txId'], answer: 1, explain: 'Đúng (B): suspense chứa khoản chưa rõ chủ, được giải quyết trong SLA. Sai (A): mật khẩu không lưu ở sổ cái. Sai (C): giảm số dư là thao tác Nợ, không liên quan. Sai (D): txId là mã idempotency.' },
+      { q: 'App timeout và gửi lại cùng txId, sổ cái phải làm gì?', options: ['Ghi thêm bút toán mới', 'No-op và trả false', 'Ném lỗi runtime', 'Xóa bút toán cũ ghi mới'], answer: 1, explain: 'Đúng (B): txId là khóa idempotency; gửi lại cùng txId bỏ qua, không ghi thêm. Sai (A): chi tiền hai lần. Sai (C), (D): vi phạm append-only.' },
+      { q: 'Trước khi ghi bút toán, nếu tài khoản CA/ sẽ về âm, hệ thống phải?', options: ['Cho vay thêm cho khách tự động', 'Từ chối nguyên toàn bộ bút toán, không ghi gì', 'Ghi nửa bộ và báo lỗi sau', 'Bỏ qua kiểm tra âm'], answer: 1, explain: 'Đúng (B): tài khoản khách không được âm; từ chối nguyên tử. Sai (A): không cho vay ngoài ý muốn. Sai (C): nửa bộ mất tiền. Sai (D): vi phạm quy tắc.' }
+    ],
+    related: ['banking-002'],
+    tags: ['ledger','double-entry','allocation','suspense','banking']
+  },
+  {
+    id: 'lesson-banking-050',
+    track: 'banking',
+    order: 50,
+    title: 'Đối soát giao dịch theo lịch trình vs đã thanh toán: cửa sổ T+1, sớm/chậm, thiếu một bên, ref trùng',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Khác biệt giao dịch theo lịch trình (scheduled) vs đã thanh toán (settled) và cửa sổ T+1',
+      'Phân loại MATCHED / AMOUNT_MISMATCH / MISSING_INTERNAL / MISSING_PARTNER / LATE_SETTLED / SETTLED_EARLY / DUPLICATE_REF',
+      'Viết code đối soát theo ref và ngày, báo cáo chi tiết từng loại, không tự động chỉnh sửa'
+    ],
+    body: `**Tóm tắt:** Hệ thống thanh toán có hai loại giao dịch cần đối soát: giao dịch theo lịch trình (lương tháng, tiền điện nước, tiền thuế…) với ngày hẹn (dueDate), và giao dịch đã thanh toán thực tế (settled) với ngày thanh toán (settledDate). Mỗi loại có mã tham chiếu ref. Đối soát khớp theo ref trong cửa sổ T+1 (ngay hẹn hoặc ngay hẹn + 1), và phân loại từng ca: khớp, lệch số tiền, thiếu một bên, thanh toán sớm/chậm, ref trùng.
+
+### Hai luồng dữ liệu
+- Lịch trình: {ref, amount, dueDate} — giao dịch dự kiến xảy ra.
+- Đã thanh toán: {ref, amount, settledDate} — giao dịch thực tế đã qua công ty thanh toán/ngân hàng đối tác.
+
+### Cửa sổ T+1
+Giao dịch có ngày hẹn dueDate phải được thanh toán trong khoảng [dueDate, dueDate + 24 giờ]. Thanh toán trước dueDate = sớm (SETTLED_EARLY), sau cửa sổ = chậm (LATE_SETTLED). Khoảng gian này cho phép trạng thái xử lý (batch chưa chốt, file chưa gửi đến) nhưng không được cho phép chậm hạn vì làm cho khách tụt tiền.
+
+### Các loại kết quả đối soát
+- MATCHED: cùng ref, cùng số tiền, thanh toán trong cửa sổ T+1.
+- AMOUNT_MISMATCH: cùng ref, khác số tiền — có thể do phí xử lý, lỗi làm tròn, hoặc nhập sai.
+- MISSING_INTERNAL: có ở lịch trình, chưa có ở đã thanh toán — giao dịch bị mất, timeout, hoặc file thanh toán chưa gửi đến.
+- MISSING_PARTNER: có ở đã thanh toán, không có ở lịch trình — giao dịch "ma" (phantom), cần hủy hoặc điều chỉnh.
+- LATE_SETTLED / SETTLED_EARLY: cùng ref, cùng số tiền, nhưng thanh toán ngoài cửa sổ (chậm hoặc sớm).
+- DUPLICATE_REF: cùng ref được thanh toán hơn một lần — thanh toán trùng lặp do retry.
+
+### Vì sao phải theo từng ref và ngày
+Tổng tiền hai bên bằng nhau không chứng nghĩa tất cả giao dịch khớp. Ví dụ: thiếu 10 triệu ở giao dịch A và thừa 10 triệu ở giao dịch B — tổng bằng nhau nhưng cả hai giao dịch đều sai. Chỉ đối soát theo ref và ngày mới phát hiện được. Lệch bổ trừ là nguyên nhân thường gặp của "sổ không khớp" (break) trong doanh nghiệp tài chính.
+
+### Cơ chế chi tiết
+1. Nhóm giao dịch đã thanh toán theo ref.
+2. Duyệt từng giao dịch lịch trình theo thứ tự: tìm settled cùng ref.
+3. Nếu không có settled ⇒ MISSING_INTERNAL.
+4. Nếu có settled cùng ref và cùng số tiền trong cửa sổ T+1 ⇒ MATCHED, đánh dấu settled đó đã sử dụng.
+5. Nếu cùng số tiền nhưng thanh toán trước dueDate ⇒ SETTLED_EARLY; sau cửa sổ ⇒ LATE_SETTLED.
+6. Nếu cùng ref nhưng số tiền khác ⇒ AMOUNT_MISMATCH.
+7. Sau khi xong lịch trình, settled còn lại chưa sử dụng và ref không ở lịch trình ⇒ MISSING_PARTNER.
+8. Ref có hơn một settled ⇒ DUPLICATE_REF (đếm số lần thừa).
+
+### Ví dụ đời thực
+Công ty có 50 nhân viên, tổng lương 1.000.000.000đ, ngày hẹn 25 tháng một. File thanh toán đến muộn 2 giờ, giao dịch NV07 (50.000.000đ) bị bỏ trong file. Đối soát: 49 giao dịch MATCHED, NV07 là MISSING_INTERNAL. Kế nhân gửi file bổ sung, NV07 thanh toán lúc 27 tháng một (ngày hẹn + 2 ngày) ⇒ LATE_SETTLED, cảnh báo nhân sự. Có thể thêm giao dịch lạ MX999 (10.000đ) không có ở lịch trình ⇒ MISSING_PARTNER, hủy bỏ. Kết quả: số dư kết thúc ngày khớp, tất cả break được giải quyết trong SLA 24 giờ.
+
+### Lỗi hay gặp
+1. Đối soát tổng tiền thay từng dòng: che được lỗi bổ trừ.
+2. Bỏ qua ngày thanh toán: giao dịch chậm hạn vẫn được coi khớp nếu cùng ref.
+3. Tự động chỉnh sửa số dư khi thấy break: vi phạm kế toán, che lỗi gốc; break phải vào suspense và nhân viên tra soát.
+4. Không phát hiện ref trùng: thanh toán retry được cộng hai lần.
+> Senior tip: Báo cáo đối soát phải lưu để kiểm tra (audit trail), có cảnh báo khi tỷ lệ lệch vượt ngưỡng (ví dụ > 0.1%), và không bao giờ được tự can thiệp số dư để "làm đẹp" số cuối ngày.`,
+    exercises: [{
+      title: 'ScheduledReconciler.reconcile',
+      prompt: `Viết class {{ScheduledReconciler}}:
+- static class {{Scheduled}} có {{String ref}}, {{long amount}}, {{long dueDate}}.
+- static class {{Settled}} có {{String ref}}, {{long amount}}, {{long settledDate}}.
+- static class {{Result}} có các trường công: {{matched}}, {{amountMismatch}}, {{missingInternal}}, {{missingPartner}}, {{lateSettled}}, {{settledEarly}}, {{duplicateRef}} (kiểu int), và các danh sách ref theo từng loại.
+- static {{Result reconcile(List<Scheduled> scheduled, List<Settled> settled)}}: đối soát theo ref và ngày, cửa sổ T+1 = 24 giờ.
+
+Quy tắc: cửa sổ T+1 là [dueDate, dueDate + 24*3600*1000]; cùng ref và cùng số tiền trong cửa sổ ⇒ MATCHED; cùng số tiền nhưng settledDate < dueDate ⇒ SETTLED_EARLY; > dueDate + 24 giờ ⇒ LATE_SETTLED; cùng ref khác số tiền ⇒ AMOUNT_MISMATCH; lịch trình không có settled ⇒ MISSING_INTERNAL; settled không có lịch trình ⇒ MISSING_PARTNER; ref có hơn một settled ⇒ DUPLICATE_REF (đếm lần thừa). Không tự động chỉnh số dư.`,
+      starter: `import java.util.*;
+
+class Scheduled {
+    String ref;
+    long amount;
+    long dueDate;
+    Scheduled(String ref, long amount, long dueDate) { this.ref = ref; this.amount = amount; this.dueDate = dueDate; }
+}
+
+class Settled {
+    String ref;
+    long amount;
+    long settledDate;
+    Settled(String ref, long amount, long settledDate) { this.ref = ref; this.amount = amount; this.settledDate = settledDate; }
+}
+
+class Result {
+    int matched, amountMismatch, missingInternal, missingPartner, lateSettled, settledEarly, duplicateRef;
+    List<String> matchedRefs = new ArrayList<>();
+    List<String> mismatchRefs = new ArrayList<>();
+    List<String> missingInternalRefs = new ArrayList<>();
+    List<String> missingPartnerRefs = new ArrayList<>();
+    List<String> lateRefs = new ArrayList<>();
+    List<String> earlyRefs = new ArrayList<>();
+    List<String> duplicateRefs = new ArrayList<>();
+}
+
+class ScheduledReconciler {
+    static Result reconcile(List<Scheduled> scheduled, List<Settled> settled) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static long ms(int h) { return (long) h * 3600_000L; }
+    public static void main(String[] args) {
+        long D = ms(0); // 00:00 ngày hẹn
+        ScheduledReconciler r = new ScheduledReconciler();
+
+        // 1. khớp trong cửa sổ T+1
+        Result a = r.reconcile(List.of(new Scheduled("R1", 100, D)), List.of(new Settled("R1", 100, D + ms(2))));
+        check("matched", a.matched == 1 && a.matchedRefs.contains("R1"), "m=" + a.matched);
+
+        // 2. lệch số tiền
+        Result b = r.reconcile(List.of(new Scheduled("R2", 200, D)), List.of(new Settled("R2", 250, D + ms(1))));
+        check("amount mismatch", b.amountMismatch == 1 && b.mismatchRefs.contains("R2"), "am=" + b.amountMismatch);
+
+        // 3. thiếu nội bộ (lịch trình chưa thanh toán)
+        Result c = r.reconcile(List.of(new Scheduled("R3", 300, D)), List.of());
+        check("missing internal", c.missingInternal == 1 && c.missingInternalRefs.contains("R3"), "mi=" + c.missingInternal);
+
+        // 4. thiếu đối tác (thanh toán mà không có lịch trình)
+        Result d = r.reconcile(List.of(), List.of(new Settled("R4", 400, D)));
+        check("missing partner", d.missingPartner == 1 && d.missingPartnerRefs.contains("R4"), "mp=" + d.missingPartner);
+
+        // 5. thanh toán sớm
+        Result e = r.reconcile(List.of(new Scheduled("R5", 500, D)), List.of(new Settled("R5", 500, D - ms(1))));
+        check("settled early", e.settledEarly == 1 && e.earlyRefs.contains("R5"), "se=" + e.settledEarly);
+
+        // 6. thanh toán chậm quá cửa sổ (30h > 24h)
+        Result f = r.reconcile(List.of(new Scheduled("R6", 600, D)), List.of(new Settled("R6", 600, D + ms(30))));
+        check("late settled", f.lateSettled == 1 && f.lateRefs.contains("R6"), "ls=" + f.lateSettled);
+
+        // 7. ref trùng (hai settled cùng ref)
+        Result g = r.reconcile(List.of(new Scheduled("R7", 700, D)), List.of(new Settled("R7", 700, D + ms(1)), new Settled("R7", 700, D + ms(2))));
+        check("duplicate ref", g.matched == 1 && g.duplicateRef == 1 && g.duplicateRefs.contains("R7"), "match=" + g.matched + " dup=" + g.duplicateRef);
+
+        // 8. nhiều loại trong một lần chạy
+        Result h = r.reconcile(
+            List.of(new Scheduled("A", 100, D), new Scheduled("B", 200, D), new Scheduled("C", 300, D)),
+            List.of(new Settled("A", 100, D + ms(1)), new Settled("B", 250, D + ms(1)), new Settled("D", 400, D))
+        );
+        check("mix counts", h.matched == 1 && h.amountMismatch == 1 && h.missingInternal == 1 && h.missingPartner == 1,
+            "m=" + h.matched + " am=" + h.amountMismatch + " mi=" + h.missingInternal + " mp=" + h.missingPartner);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Scheduled {
+    String ref;
+    long amount;
+    long dueDate;
+    Scheduled(String ref, long amount, long dueDate) { this.ref = ref; this.amount = amount; this.dueDate = dueDate; }
+}
+
+class Settled {
+    String ref;
+    long amount;
+    long settledDate;
+    Settled(String ref, long amount, long settledDate) { this.ref = ref; this.amount = amount; this.settledDate = settledDate; }
+}
+
+class Result {
+    int matched, amountMismatch, missingInternal, missingPartner, lateSettled, settledEarly, duplicateRef;
+    List<String> matchedRefs = new ArrayList<>();
+    List<String> mismatchRefs = new ArrayList<>();
+    List<String> missingInternalRefs = new ArrayList<>();
+    List<String> missingPartnerRefs = new ArrayList<>();
+    List<String> lateRefs = new ArrayList<>();
+    List<String> earlyRefs = new ArrayList<>();
+    List<String> duplicateRefs = new ArrayList<>();
+}
+
+class ScheduledReconciler {
+    private static final long WINDOW = 24 * 3600 * 1000L;
+
+    static Result reconcile(List<Scheduled> scheduled, List<Settled> settled) {
+        Result res = new Result();
+        if (scheduled == null) scheduled = List.of();
+        if (settled == null) settled = List.of();
+
+        Map<String, List<Integer>> byRef = new HashMap<>();
+        for (int i = 0; i < settled.size(); i++) {
+            byRef.computeIfAbsent(settled.get(i).ref, k -> new ArrayList<>()).add(i);
+        }
+        boolean[] consumed = new boolean[settled.size()];
+        Set<String> schedRefs = new HashSet<>();
+        for (Scheduled s : scheduled) schedRefs.add(s.ref);
+
+        for (Scheduled s : scheduled) {
+            List<Integer> list = byRef.get(s.ref);
+            if (list == null || list.isEmpty()) {
+                res.missingInternal++;
+                res.missingInternalRefs.add(s.ref);
+                continue;
+            }
+            long lo = s.dueDate;
+            long hi = s.dueDate + WINDOW;
+            Integer pick = null;
+            for (int i : list) {
+                Settled p = settled.get(i);
+                if (consumed[i]) continue;
+                if (p.amount == s.amount && p.settledDate >= lo && p.settledDate <= hi) { pick = i; break; }
+            }
+            if (pick != null) {
+                consumed[pick] = true;
+                res.matched++;
+                res.matchedRefs.add(s.ref);
+                continue;
+            }
+            for (int i : list) {
+                Settled p = settled.get(i);
+                if (consumed[i]) continue;
+                if (p.amount == s.amount && p.settledDate < s.dueDate) { consumed[i] = true; res.settledEarly++; res.earlyRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick != null) continue;
+            for (int i : list) {
+                Settled p = settled.get(i);
+                if (consumed[i]) continue;
+                if (p.amount == s.amount && p.settledDate > hi) { consumed[i] = true; res.lateSettled++; res.lateRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick != null) continue;
+            for (int i : list) {
+                Settled p = settled.get(i);
+                if (consumed[i]) continue;
+                if (p.amount != s.amount) { consumed[i] = true; res.amountMismatch++; res.mismatchRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick == null) {
+                res.missingInternal++;
+                res.missingInternalRefs.add(s.ref);
+            }
+        }
+
+        Set<String> reportedPartner = new HashSet<>();
+        for (int i = 0; i < settled.size(); i++) {
+            Settled p = settled.get(i);
+            if (consumed[i]) continue;
+            if (!schedRefs.contains(p.ref) && reportedPartner.add(p.ref)) {
+                res.missingPartner++;
+                res.missingPartnerRefs.add(p.ref);
+            }
+        }
+
+        for (Map.Entry<String, List<Integer>> e : byRef.entrySet()) {
+            if (e.getValue().size() > 1) {
+                res.duplicateRef += e.getValue().size() - 1;
+                res.duplicateRefs.add(e.getKey());
+            }
+        }
+        return res;
+    }
+}`,
+      hints: ['Nhóm settled theo ref và duyệt theo index để đánh dấu đã sử dụng', 'Cửa sổ T+1 = dueDate .. dueDate + 24 giờ', 'Settled còn lại và ref không ở lịch trình = MISSING_PARTNER'],
+      explain: `Thứ tự kiểm tra quan trọng: MATCHED trước, rồi sớm/chám, sau đó lệch số tiền. Mỗi settled chỉ được sử dụng một lần (mảng consumed). Lệch bổ trừ che mất lỗi nên phải kiểm tra từng ref chứ không chỉ tổng số tiền. Lỗi hay gặp: chưa đánh dấu settled đã sử dụng sẽ đếm nhiều lần; quên duplicateRef khi ref có nhiều settled.`,
+    }],
+    check: [
+      { q: 'Cửa sổ T+1 trong đối soát thanh toán nghĩa là gì?', options: ['Thanh toán ngay lúc dueDate', 'Thanh toán trong [dueDate, dueDate + 24 giờ]', 'Thanh toán bất kỳ lúc nào cũng được', 'Chưa cần thanh toán'], answer: 1, explain: 'Đúng (B): cửa sổ cho phép thanh toán ngày hẹn hoặc ngày hẹn + 1. Sai (A): quá cứng, không cho phép batch chưa chốt. Sai (C): không có hạn thì không phát hiện được giao dịch chậm. Sai (D): giao dịch lịch trình phải được thanh toán.' },
+      { q: 'Tổng tiền hai bên bằng nhau có chứng nghĩa tất cả giao dịch khớp?', options: ['Có', 'Không, có thể lệch bổ trừ theo từng dòng', 'Chỉ khi số lượng giao dịch bằng nhau', 'Chỉ khi ref trùng'], answer: 1, explain: 'Đúng (B): thiếu 10 triệu ở A và thừa 10 triệu ở B cho tổng bằng nhau nhưng cả hai sai. Phải đối soát theo ref từng dòng. Sai (A): tổng bằng che được lỗi. Sai (C), (D): không đủ chính xác.' },
+      { q: 'Thanh toán có ở hệ thống đối tác nhưng không có ở lịch trình của chúng ta phân loại gì?', options: ['MATCHED', 'MISSING_PARTNER', 'LATE_SETTLED', 'DUPLICATE_REF'], answer: 1, explain: 'Đúng (B): thanh toán mà không có lịch trình = giao dịch ma/phantom (MISSING_PARTNER), cần hủy hoặc điều chỉnh. Sai (A): MATCHED cần cùng ref và cùng số tiền. Sai (C): cần cùng ref. Sai (D): cần ref xuất hiện hơn một lần.' },
+      { q: 'Cùng ref được thanh toán hai lần (retry) xử lý như thế nào?', options: ['Không làm gì', 'DUPLICATE_REF, cần điều tra không tự động khớp', 'Tăng matched thêm 1', 'Xóa settled cũ'], answer: 1, explain: 'Đúng (B): ref trùng cộng vào DUPLICATE_REF, nhân viên điều tra, không tự động khớp để tránh cộng tiền. Sai (A): để bỏ qua rủi ro. Sai (C): cộng tiền. Sai (D): xóa dữ liệu vi phạm audit.' }
+    ],
+    related: ['banking-002'],
+    tags: ['reconciliation','settlement','scheduled','banking']
   }
 );
 
