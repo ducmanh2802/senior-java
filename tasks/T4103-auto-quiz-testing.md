@@ -46,4 +46,6 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 2 câu `multi: true` (115, 119) theo quy tắc "(Chọn 2)", đáp án rải vị trí 0-3. Không backtick/`${` trong nội dung.
 
 Kết quả kiểm tra: `node --check js/data/quiz-spring.js` OK; `node scripts/check-owned.js tasks/T4103-auto-quiz-testing.md` → `check-owned: OK`; `node scripts/build-light-index.js` → ghi `js/data/index-light.js`; `node scripts/validate.js` → `OK — không có lỗi.` (Giữa chừng validate bận lỗi cú pháp/trùng id trong `js/data/q-microservices.js` do task khác đang edit, không phải file của tôi; sau khi file đó ổn định, validate OK.) Không commit/push.
+
+Kiểm tra cô lập: tạo bản sao `git archive HEAD` + đúng `js/data/quiz-spring.js` của tôi, chạy `node scripts/build-light-index.js` và `node scripts/validate.js` → `OK — không có lỗi.` (không lỗi nào từ file này). Lưu ý: trong worktree chung, các task khác đang sửa file dữ liệu làm build/validate toàn cục tạm lỗi — hiện `js/data/lessons-modern.js:7709` có SyntaxError (task T4101 Status: TODO), không phải file tôi sở hữu và tôi không sửa file đó. `js/data/index-light.js` đã được regenerate nhưng sẽ stale cho tới khi T4101 sửa lessons-modern và chạy lại build-light-index.
 Reviewed-by: kilo (T4103R)
