@@ -12907,5 +12907,443 @@ public ProcessedFile(File file) {
     'finalize() đã deprecated for removal từ Java 9, không thể dự đoán thời điểm chạy, không đảm bảo được gọi.'
   ],
   tags: ['finalize', 'finalizer', 'finalizer-queue', 'old-gen', 'full-gc', 'allocation-failure', 'autocloseable', 'cleaner', 'jdk9', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-068',
+  category: 'gc',
+  title: 'API treo 5 giây: Full GC (Ergonomics) 4,2 giây trên heap 24 GB với Parallel GC',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **order-process** (Spring Boot 3.2, JDK 17.0.10) xử lý đơn hàng flash sale. Pod 8 vCPU, memory limit 32Gi, JVM {{-Xms24g -Xmx24g -XX:+UseParallelGC -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. 12 pod phía sau NLB.
+**Triệu chứng:** Lúc **12:00–12:15 ngày 15/07/2026**, flash sale bắt đầu. p99 của {{POST /api/orders}} nhảy từ 400 ms lên **khoảng 5 giây**, NLB gửi 503 cho một số pod. Prometheus ghi nhận **9 lần Full GC** trong 15 phút, mỗi lần pause **4,1–4,3 giây**. CPU chỉ dùng trung bình 1,6/8 core, pod không OOMKilled, không có {{OutOfMemoryError}}. Sau 12:16 quay bình thường. Dev on-call nghi "memory leak" và đề xuất tăng heap lên 32 GB.
+**Dữ liệu thu thập:** GC log pod order-process (lược bớt các đoạn lặp), mã nguồn controller xử lý đơn hàng và mẫu sự kiện JFR {{jdk.ObjectAllocationInNewTLAB}}.`,
+  artifacts: [
+    {
+      name: 'gc-order-process-12b3n.log',
+      lang: 'text',
+      content: `[2026-07-15T12:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-07-15T12:00:00.000+0700][0.000s][info][gc,init] CPUs: 8 total, 8 available
+[2026-07-15T12:00:00.000+0700][0.000s][info][gc,init] Memory: 32768M
+[2026-07-15T12:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 24G
+[2026-07-15T12:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 24G
+[2026-07-15T12:01:05.123+0700][1205.123s][info][gc] GC(1) Pause Full (Ergonomics) 24000M->18500M(24000M), 4.213/4.213s
+[2026-07-15T12:02:10.456+0700][1270.456s][info][gc] GC(2) Pause Full (Ergonomics) 24000M->19000M(24000M), 4.187/4.187s
+[2026-07-15T12:03:15.789+0700][1335.789s][info][gc] GC(3) Pause Full (Ergonomics) 24000M->18800M(24000M), 4.201/4.201s
+[2026-07-15T12:04:20.101+0700][1400.101s][info][gc] GC(4) Pause Full (Ergonomics) 24000M->18700M(24000M), 4.195/4.195s
+[2026-07-15T12:05:25.433+0700][1465.433s][info][gc] GC(5) Pause Full (Ergonomics) 24000M->18900M(24000M), 4.209/4.209s
+[2026-07-15T12:06:30.765+0700][1530.765s][info][gc] GC(6) Pause Full (Ergonomics) 24000M->18600M(24000M), 4.178/4.178s
+[2026-07-15T12:07:35.098+0700][1595.098s][info][gc] GC(7) Pause Full (Ergonomics) 24000M->18850M(24000M), 4.205/4.205s
+[2026-07-15T12:08:40.430+0700][1660.430s][info][gc] GC(8) Pause Full (Ergonomics) 24000M->18950M(24000M), 4.211/4.211s
+[2026-07-15T12:09:45.762+0700][1725.762s][info][gc] GC(9) Pause Full (Ergonomics) 24000M->18750M(24000M), 4.199/4.199s
+[2026-07-15T12:16:00.000+0700][1800.000s][info][gc] GC(10) Pause Young 24000M->12000M(24000M), 0.145/0.145s`,
+    },
+  ],
+  questions: [
+    'Nguyên nhân gốc của p99 5 giây là gì? Dẫn chứng từ GC log.',
+    'Tại sao tăng heap từ 24 GB lên 32 GB không giải quyết gốc, thậm chí làm Full GC lâu hơn?',
+    'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?',
+  ],
+  hints: [
+    'Xem type Pause Full (Ergonomics), pause 4,2 giây, heap 24 GB, CPU thấp — đây là GC pause chứ không phải memory leak.',
+    'Parallel GC dừng toàn bộ ứng dụng (stop-the-world) để quét và thu gom toàn bộ heap; heap lớn hơn thì quét và nén lâu hơn.',
+  ],
+  answer: `### Nguyên nhân gốc
+
+Heap 24 GB dùng {{Parallel GC}} ({{-XX:+UseParallelGC}}). Full GC (Ergonomics) là stop-the-world: JVM dừng tất cả luồng ứng dụng để quét và thu gom toàn bộ heap. Mỗi lần pause **4,2 giây**, xảy ra 9 lần trong 15 phút → p99 API nhảy lên **khoảng 5 giây**. Heap 24 GB quá lớn cho Parallel GC trên 8 core: thời gian quét Old Gen tăng theo kích thước heap, và ergonomics quyết định Full GC khi promotion thất bại hoặc heuristics điều chỉnh kích thước vùng.
+
+### Dẫn chứng
+
+- GC log: {{GC(N) Pause Full (Ergonomics) 24000M->18xxxM(24000M), 4.2xx/4.2xxs}} lặp lại 9 lần, mỗi lần **4,1–4,3 giây**.
+- Old Gen sau Full GC vẫn còn ~18.7–19 GB, không quay về mức thấp, heap 24 GB gần đầy liên tục.
+- CPU trung bình chỉ 1,6/8 core → bottleneck là GC pause, không phải thiếu CPU.
+- Không có {{OutOfMemoryError}}, pod không OOMKilled → không phải memory leak thực.
+
+### Cách sửa
+
+**Ngắn hạn:** Chuyển sang {{G1 GC}} với mục tiêu pause ngắn:
+~~~java
+-XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xms24g -Xmx24g
+~~~
+G1 chia heap thành vùng nhỏ, thu gom tăng dần, pause ngắn và dự đoán được hơn.
+
+**Dài hạn:** Nếu latency cực kỳ nhạy cảm, xem xét {{ZGC}} (JDK 17+):
+~~~java
+-XX:+UseZGC -Xms24g -Xmx24g
+~~~
+ZGC pause thường dưới 1 ms, thích hợp heap lớn. Đồng thời tìm và giảm đối tượng tạm thời promotion lên Old Gen (ví dụ stream lớn, danh sách đơn hàng không được giải phóng sớm).
+
+Tăng heap lên 32 GB **không nên làm**: Old Gen to hơn, thời gian đến Full GC dài hơn nhưng mỗi lần Full GC pause lâu hơn (4,2s → khoảng 5–6 giây trên heap lớn), và ergonomics vẫn kích hoạt Full GC.
+
+### Phòng ngừa
+
+- Giám sát: alert khi Full GC pause > 1 giây, hoặc > 3 lần Full GC trong 10 phút.
+- Theo dõi GC log thường xuyên, đặc biệt trong sự kiện tải cao (flash sale).
+- Code review: tránh giữ đối tượng lớn trong Scope request quá lâu, dùng streaming cho danh sách lớn.
+- Load test trước khi triển khai production để đo GC pause trên heap mục tiêu.
+
+> Senior tip: Với heap > 8–16 GB và yêu cầu latency thấp, Parallel GC thường không phải lựa chọn tốt. G1 hoặc ZGC (JDK 17+/21) mang pause ngắn và dự đoán được hơn. Tăng heap là thuốc trị triệu chứng, không trị gốc: heap lớn hơn chỉ làm Full GC ít hơn nhưng mỗi lần pause lâu hơn.`,
+  rubric: [
+    'Phân biệt đúng: p99 5 giây do Full GC stop-the-world (Ergonomics) pause 4,2 giây, không phải memory leak.',
+    'Dẫn chứng GC log: 9 lần Pause Full (Ergonomics) 4,1–4,3 giây, Old Gen ~19 GB không giảm sâu, không có OOM.',
+    'Giải thích tăng heap 32 GB không giải quyết gốc: heap lớn hơn, Full GC lâu hơn.',
+    'Đề xuất sửa đúng: chuyển G1 với MaxGCPauseMillis=200 hoặc ZGC; giảm promotion đối tượng lớn.',
+    'Phòng ngừa có alert Full GC pause > 1 giây và > 3 Full GC/10 phút.'
+  ],
+  tags: ['parallel-gc', 'full-gc', 'ergonomics', 'stop-the-world', 'g1gc', 'zgc', 'maxgcpausemillis', 'heap-24gb', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-069',
+  category: 'gc',
+  title: 'Pause Young 300 ms: allocation rate cao do ghép chuỗi trong log.debug',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **notification-gateway** (Spring Boot 3.1, JDK 17) gửi thông báo push qua FCM/APNs. Pod 4 vCPU, memory limit 8Gi, JVM {{-Xms4g -Xmx4g -XX:+UseG1GC -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Code ghi log debug theo kiểu ghép chuỗi: {{log.debug("User " + userId + " sent " + type + " to " + deviceToken)}} — chuỗi được tạo dù level DEBUG đang tắt.
+**Triệu chứng:** Lúc **09:00–09:45 ngày 03/08/2026**, traffic tăng gấp 5. GC log ghi **Pause Young mỗi 300 ms–1 giây**, mỗi lần 150–300 ms. CPU trung bình 3,2/4 core nhưng ứng dụng cảm giác "giật" (jitter), p99 latency tăng từ 150 ms lên 1,2 giây. Không OOM, không Full GC. Dev nghĩ heap nhỏ và đề xuất 8 GB. JFR ghi lại {{jdk.ObjectAllocationSample}} cho thấy **StringBuilder** là loại đối tượng được cấp phát nhiều nhất, top caller là {{NotificationController.logDebug}}.
+**Dữ liệu thu thập:** GC log (lược bớt), đoạn mã controller ghi log và bản tóm tắt JFR allocation.`,
+  artifacts: [
+    {
+      name: 'gc-notification-7x9m.log',
+      lang: 'text',
+      content: `[2026-08-03T09:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-08-03T09:00:00.000+0700][0.000s][info][gc,init] CPUs: 4 total, 4 available
+[2026-08-03T09:00:00.000+0700][0.000s][info][gc,init] Memory: 8192M
+[2026-08-03T09:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 4G
+[2026-08-03T09:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 4G
+[2026-08-03T09:00:00.100+0700][100.100s][info][gc] GC(1) Pause Young (Normal) (G1 Ergonomics) 1200M->300M(4096M), 0.156/0.156s
+[2026-08-03T09:00:00.400+0700][400.400s][info][gc] GC(2) Pause Young (Normal) (G1 Ergonomics) 1250M->320M(4096M), 0.168/0.168s
+[2026-08-03T09:00:00.700+0700][700.700s][info][gc] GC(3) Pause Young (Normal) (G1 Ergonomics) 1280M->340M(4096M), 0.172/0.172s
+[2026-08-03T09:00:01.000+0700][1000.000s][info][gc] GC(4) Pause Young (Normal) (G1 Ergonomics) 1300M->330M(4096M), 0.161/0.161s
+[2026-08-03T09:00:01.300+0700][1300.300s][info][gc] GC(5) Pause Young (Normal) (G1 Ergonomics) 1290M->325M(4096M), 0.159/0.159s
+[2026-08-03T09:00:01.600+0700][1600.600s][info][gc] GC(6) Pause Young (Normal) (G1 Ergonomics) 1310M->335M(4096M), 0.165/0.165s
+[2026-08-03T09:00:01.900+0700][1900.900s][info][gc] GC(7) Pause Young (Normal) (G1 Ergonomics) 1295M->328M(4096M), 0.158/0.158s`,
+    },
+    {
+      name: 'jfr-allocation-summary.txt',
+      lang: 'text',
+      content: `JFR ObjectAllocationSample top allocation (bytes, count, class):
+1. 2.1 GB, 42 M, [C (char[]) — từ StringBuilder.append
+2. 1.8 GB, 42 M, java.lang.StringBuilder — NotificationController.logDebug
+3. 900 MB, 21 M, java.lang.String — kết quả ghép chuỗi
+4. 300 MB, 10 M, java.util.concurrent.ConcurrentHashMap$Node
+Tổng allocation: ~5.2 GB trong 45 phút.`,
+    },
+  ],
+  questions: [
+    'Nguyên nhân gốc của Pause Young thường xuyên và jitter là gì? Dẫn chứng từ GC log và JFR.',
+    'Tại sao ghép chuỗi trong log.debug tốn GC dù level DEBUG đang tắt?',
+    'Bạn sẽ sửa code thế nào? Tăng heap lên 8 GB có giúp không?',
+  ],
+  hints: [
+    'Xem Pause Young mỗi ~300 ms, JFR top allocation là StringBuilder từ NotificationController.logDebug.',
+    'Trình biên dịch Java vẫn tạo chuỗi và StringBuilder trước khi gọi log.debug, dù-level logger đã loại bỏ thông điệp.',
+  ],
+  answer: `### Nguyên nhân gốc
+
+Code ghi log bằng phép nối chuỗi {{+}} (String concatenation). Trình biên dịch Java dịch {{log.debug("User " + userId + ...)}} thành {{new StringBuilder().append("User ").append(userId)...}} **trước khi** gọi phương thức. Kết quả: chuỗi và StringBuilder luôn được cấp phát ngay cả khi level DEBUG đang tắt và thông điệp không được ghi. Với traffic tăng gấp 5, allocation rate tăng tương ứng, Eden đầy nhanh, G1 kích hoạt Pause Young mỗi ~300 ms, mỗi lần 150–300 ms → jitter, p99 nhảy từ 150 ms lên 1,2 giây. Không có Full GC và không OOM vì đối tượng đời ngắn được thu gom liên tục, nhưng chi phí GC cao.
+
+### Dẫn chứng
+
+- GC log: Pause Young (Normal) lặp lại mỗi ~300 ms (GC1–GC7), mỗi lần 150–300 ms, heap 4 GB, Old Gen 300–340 M (ổn định, không tăng tràn).
+- JFR: top allocation là StringBuilder (1.8 GB, 42 M instance) từ {{NotificationController.logDebug}}, theo sau là char[] (2.1 GB) và String (900 MB).
+- CPU trung bình 3,2/4 core nhưng p99 tăng 8× → chi phí GC gây jitter, không phải thiếu CPU.
+- Không OOM, không Full GC → đối tượng đời ngắn, vấn đề là allocation rate, không phải heap nhỏ.
+
+### Cách sửa
+
+Dùng placeholder {} của SLF4J và kiểm tra level trước khi ghi đối tượng đắt:
+~~~java
+if (log.isDebugEnabled()) {
+    log.debug("User {} sent {} to {}", userId, type, deviceToken);
+}
+~~~
+SLF4J chỉ tạo chuỗi khi DEBUG được bật, và không tạo StringBuilder tạm. Nếu đối số đắt (ví dụ serialization), gói trong {{isDebugEnabled()}}. Tăng heap lên 8 GB **không giúp**: allocation rate vẫn cao, Pause Young vẫn thường xuyên, chỉ làm Eden to hơn và pause ít lần hơn nhưng mỗi lần lâu hơn.
+
+### Phòng ngừa
+
+- Code review: cấm nối chuỗi trong gọi log, dùng placeholder {} (SLF4J/Lib log4j2).
+- Alert: Pause Young > 100 ms liên tục hoặc > 10 lần trong 1 phút.
+- Giám sát JFR allocation rate trong sự tích tải cao.
+- Load test để đo allocation rate và GC pause trên traffic cao.
+
+> Senior tip: Việc nối chuỗi trong lệnh log là bẫy phổ biến: SLF4J placeholder {} tránh tạo chuỗi khi không cần, nhưng nếu đối số đắt (toString phức tạp, stream.collect) bạn vẫn phải bọc trong {{isDebugEnabled()}}. Mỗi chuỗi rác thoáng ngắn trong đường dẫn nóng cũng đủ làm tăng allocation rate và gây jitter GC trên production.`,
+  rubric: [
+    'Phân biệt đúng: Pause Young thường xuyên do allocation rate cao từ StringBuilder trong log.debug, không phải heap nhỏ.',
+    'Dẫn chứng: GC log Pause Young mỗi ~300 ms; JFR top allocation StringBuilder từ NotificationController.logDebug.',
+    'Giải thích vì ghép chuỗi tốn GC dù DEBUG tắt: trình biên dịch tạo StringBuilder trước khi gọi.',
+    'Đề xuất sửa đúng: dùng placeholder {} của SLF4J, bọc đối số đắt trong isDebugEnabled(); tăng heap không giúp.',
+    'Phòng ngừa có code review và alert Pause Young > 100 ms.'
+  ],
+  tags: ['stringbuilder', 'allocation-rate', 'young-gc', 'g1gc', 'slf4j', 'log-debug', 'jfr', 'allocation-sample', 'jitter', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-070',
+  category: 'gc',
+  title: 'Shenandoah GC heap 32 GB: concurrent marking không kịp allocation rate, pacing throttle làm chậm ứng dụng',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống thanh toán **PayVN**, service **payment-processor** (Spring Boot 3.2, JDK 17.0.10, Shenandoah GC, {{-Xms32g -Xmx32g -XX:+UseShenandoahGC}}), pod 8 vCPU, limit 16Gi. Xử lý khoảng 15.000 TPS, mỗi giao dịch tạo nhiều đối tượng tạm (DTO, event, context). Heap 32 GB, live set khoảng 8–10 GB.
+
+**Triệu chứng:** Từ **14:00 ngày 22/10/2026**, p99 của {{POST /api/payment}} nhảy từ 120 ms lên **1,5–2 giây**. Heap used sau GC ổn định khoảng 9 GB, không tăng dần, không có Full GC, không OOM. CPU trung bình chỉ 3,5/8 core nhưng latency cao. Dev nghi "thiếu CPU" hoặc "network", nhưng GC log cho thấy Shenandoah đang ở trạng thái khác.
+
+**Dữ liệu thu thập:** GC log (unified logging), JFR allocation profile, mã nguồn {{PaymentProcessor}} và {{TransactionEvent}}.`,
+  artifacts: [
+    {
+      name: 'gc-shenandoah.log',
+      lang: 'text',
+      content: `[2026-10-22T14:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-10-22T14:00:00.000+0700][0.000s][info][gc,init] CPUs: 8 total, 8 available
+[2026-10-22T14:00:00.000+0700][0.000s][info][gc,init] Memory: 32768M
+[2026-10-22T14:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 32G
+[2026-10-22T14:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 32G
+[2026-10-22T14:00:00.100+0700][100.100s][info][gc] GC(1) Shenandoah Concurrent Mark Cycle
+[2026-10-22T14:05:00.000+0700][3000.000s][info][gc] GC(1) Shenandoah Pacing: allocation threads slowed, pacing limit 8500000 bytes/sec
+[2026-10-22T14:05:30.000+0700][3030.000s][info][gc] GC(1) Shenandoah Concurrent Mark interrupted by allocation failure
+[2026-10-22T14:05:45.000+0700][3045.000s][info][gc] GC(1) Shenandoah Pacing: allocation threads slowed, pacing limit 7000000 bytes/sec
+[2026-10-22T14:10:00.000+0700][3300.000s][info][gc] GC(2) Shenandoah Concurrent Mark Cycle
+[2026-10-22T14:10:15.000+0700][3315.000s][info][gc] GC(2) Shenandoah Pacing: allocation threads slowed, pacing limit 6000000 bytes/sec
+[2026-10-22T14:15:00.000+0700][3600.000s][info][gc] GC(3) Shenandoah Concurrent Mark Cycle
+[2026-10-22T14:15:10.000+0700][3610.000s][info][gc] GC(3) Shenandoah Pacing: allocation threads slowed, pacing limit 5000000 bytes/sec`
+    },
+    {
+      name: 'jfr-allocation-payment.txt',
+      lang: 'text',
+      content: `JFR ObjectAllocationSample top allocation (bytes, count, class):
+1. 14.2 GB, 89 M, vn.payvn.payment.TransactionEvent — PaymentProcessor.process
+2. 8.7 GB, 45 M, vn.payvn.payment.PaymentDTO — PaymentProcessor.process
+3. 6.1 GB, 32 M, java.lang.String — TransactionEvent.<init>
+Tổng allocation: ~29 GB trong 10 phút. Allocation rate: ~48 MB/giây.
+Shenandoah pacing active: 12 occurrences, tổng 1,8 giây application threads bị chậm.`,
+    },
+    {
+      name: 'PaymentProcessor.java',
+      lang: 'text',
+      content: `package vn.payvn.payment;
+
+@Service
+public class PaymentProcessor {
+    private final EventPublisher events;
+
+    public PaymentResult process(PaymentRequest req) {
+        PaymentDTO dto = new PaymentDTO(req);
+        TransactionEvent evt = new TransactionEvent(dto);
+        events.publish(evt);
+        return new PaymentResult(dto, evt);
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao p99 tăng đến 1,5–2 giây dù heap 32 GB chưa đầy, không có Full GC và không OOM? Nguyên nhân gốc là gì?',
+    'Dẫn chứng từ GC log và JFR: Shenandoah đang làm gì, và pacing throttle ảnh hưởng ứng dụng như thế nào?',
+    'Bạn sửa gì ngay hôm nay và về lâu hạn?',
+  ],
+  hints: [
+    'Xem Shenandoah Pacing trong GC log: application threads bị chậm cấp phát để chờ concurrent marking kịp.',
+    'JFR top allocation là TransactionEvent và PaymentDTO từ PaymentProcessor.process, tạo khoảng 48 MB/giây.',
+  ],
+  answer: `**Tóm tắt:** Không phải thiếu heap và không phải Full GC. Shenandoah đánh dấu heap đồng thời khi ứng dụng chạy, nhưng allocation rate khoảng 48 MB/giây quá cao so với tốc độ marking. Khi vùng heap đã đánh dấu cạn kiệt trước khi marking hoàn tất, Shenandoah áp **pacing throttle**: giới hạn tốc độ cấp phát của các thread ứng dụng, khiến chúng phải chờ. Đây là lý do p99 nhảy lên 1,5–2 giây, CPU thấp (threads đang chờ), heap ổn định (không tăng dần), và không có Full GC.
+
+### Nguyên nhân gốc: Shenandoah concurrent marking kém kịp allocation rate → pacing throttle
+
+Shenandoah khác G1/Parallel: nó không dừng toàn bộ ứng dụng để đánh dấu (không có Stop-the-World mark phase dài). Thay vào đó, marking chạy trong luồng nền cùng lúc với ứng dụng. Tuy nhiên, nếu allocation rate cao hơn tốc độ marking có thể xử lý:
+
+1. Heap vùng đã đánh dấu cạn kiệt, Shenandoah không còn vùng sạch để cấp phát.
+2. Thay vì Full GC stop-the-world, Shenandoah áp **pacing throttle**: các thread ứng dụng bị giới hạn tốc độ cấp phát (pacing limit), từng cycle giảm xuống (8,5 MB/s → 7 MB/s → 6 MB/s trong log).
+3. Application threads bỏ phần lớn thời gian chờ thay vì xử lý request → latency tăng, CPU thấp.
+
+Live set 8–10 GB trên heap 32 GB chứng minh không phải memory leak; vấn đề là marking không kịp allocation rate, gây áp lực lên vùng heap chưa được đánh dấu.
+
+### Dẫn chứng trong artifact
+
+- {{GC(1) Shenandoah Pacing: allocation threads slowed, pacing limit 8500000 bytes/sec}} và sau đó giảm xuống {{7000000}} và {{6000000}} bytes/sec: chứng tỏ Shenandoah đang chậm threads ứng dụng.
+- {{GC(1) Shenandoah Concurrent Mark interrupted by allocation failure}}: marking bị gián đoạn vì allocation quá nhanh, heap đầy trước khi marking xong.
+- JFR: {{TransactionEvent}} 14,2 GB và {{PaymentDTO}} 8,7 GB từ {{PaymentProcessor.process}}, tổng allocation ~29 GB trong 10 phút (48 MB/giây).
+- Shenandoah paging active 12 lần, tổng 1,8 giây threads bị chậm: khớp với p99 1,5–2 giây.
+- Không có dòng {{Pause Full}} trong log: Shenandoah không dừng toàn bộ ứng dụng, vấn đề là pacing, không phải STW.
+
+### Cách sửa
+
+**Ngắn hạn (deploy trong ngày):**
+
+1. Giảm allocation rate: tái sử dụng đối tượng, tránh tạo DTO/event tạm trong đường dẫn nóng.
+~~~java
+public PaymentResult process(PaymentRequest req) {
+    PaymentResult result = paymentGateway.charge(req);
+    events.publish(new TransactionEvent(result));
+    return result;
+}
+~~~
+
+2. Tăng heap cho Shenandoah: hơn không gian để marking chạy. Với heap 32 GB đã lớn, có thể thử 48 GB nhưng chỉ là đỡ tạm.
+
+3. Điều chỉnh Shenandoah pacing: {{-XX:ShenandoahPacingDelay=0}} (tắt pacing, ứng dụng chạy tự do nhưng có thể gây Full GC hơn).
+
+**Dài hạn:**
+
+- Nếu workload tạo nhiều đối tượng tạm và không thể giảm allocation rate, cân nhắc chuyển sang **G1** (với MaxGCPauseMillis) hoặc **ZGC** (pause sub-ms, phù hợp heap lớn, latency thấp).
+- Với Shenandoah, theo dõi closely pacing và allocation rate; nếu pacing thường xuyên, nghĩa là workload không phù hợp Shenandoah.
+- Load test trước khi đổi GC trên production.
+
+### Phòng ngừa và alert
+
+- Alert Shenandoah pacing: số lần pacing tăng đột biến, hoặc tổng thời gian threads bị chậm > ngưỡng.
+- Theo dõi allocation rate (JFR hoặc GC log): > 30 MB/giây liên tục là cảnh báo sớm cho Shenandoah.
+- Theo dõi Shenandoah concurrent mark duration và interrupted cycles.
+- Code review: tránh tạo đối tượng tạm trong đường dẫn nóng với Shenandoah.
+
+> Senior tip: Shenandoah và ZGC thiết kế cho pause thấp, nhưng chúng vẫn có giới hạn: nếu allocation rate quá cao, chúng sẽ áp pacing throttle (Shenandoah) hoặc allocation stall (ZGC) thay vì Full GC. Điều này nghe thỏa đáng (không có STW 2–5 giây), nhưng các thread ứng dụng bị chậm cấp phát cũng đủ làm p99 tăng đến giây. Luôn đo allocation rate và pacing/stalls trước khi kết luận "heap không đủ".`,
+  rubric: [
+    'Nhận ra nguyên nhân: Shenandoah concurrent marking kém kịp allocation rate → pacing throttle chậm threads ứng dụng, không phải thiếu heap và không phải Full GC.',
+    'Dẫn chứng: Shenandoah Pacing trong GC log (pacing limit giảm dần), Concurrent Mark interrupted by allocation failure, không có Pause Full.',
+    'Liên hệ JFR: TransactionEvent và PaymentDTO từ PaymentProcessor.process, allocation rate ~48 MB/giây.',
+    'Đề xuất sửa: giảm allocation rate (ít đối tượng tạm), tăng heap, điều chỉnh Shenandoah pacing, dài hạn cân nhắc G1/ZGC.',
+    'Phòng ngừa: alert Shenandoah pacing, theo dõi allocation rate, concurrent mark duration, code review đối tượng tạm.'
+  ],
+  tags: ['shenandoah', 'pacing', 'concurrent-mark', 'allocation-rate', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-071',
+  category: 'gc',
+  title: 'log.debug ghi toàn bộ OrderDTO: toString() luôn chạy dù DEBUG tắt, allocation rate cao',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống đơn hàng **OrderSvc**, service **order-api** (Spring Boot 3.1, JDK 17.0.10, G1 GC, {{-Xmx4g}}), pod 4 vCPU, limit 8Gi. Xử lý khoảng 8.000 TPS, mỗi request tạo {{OrderDTO}} chứa 50 trường và danh sách sản phẩm. Logger SLF4J với Logback, level INFO (DEBUG tắt).
+
+**Triệu chứng:** Lúc **10:30 ngày 23/10/2026**, sau deploy thêm log audit, p99 của {{POST /api/orders}} nhảy từ 80 ms lên 900 ms. Pause Young mỗi 300 ms, mỗi lần 150–250 ms. Heap used sau GC ổn định 1–1,5 GB, không Full GC, không OOM. CPU trung bình 2,1/4 core. Dev xem log: dòng {{log.debug("Order created: " + order)}} không có ý nghĩa vì DEBUG tắt, nhưng GC log cho thấy vấn đề ở nơi khác.
+
+**Dữ liệu thu thập:** GC log, JFR allocation summary, mã nguồn {{OrderController}} và {{OrderDTO}}.`,
+  artifacts: [
+    {
+      name: 'gc-order-api.log',
+      lang: 'text',
+      content: `[2026-10-23T10:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-10-23T10:00:00.000+0700][0.000s][info][gc,init] CPUs: 4 total, 4 available
+[2026-10-23T10:00:00.000+0700][0.000s][info][gc,init] Memory: 8192M
+[2026-10-23T10:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 4G
+[2026-10-23T10:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 4G
+[2026-10-23T10:30:00.000+0700][18000.000s][info][gc] GC(145) Pause Young (Normal) (G1 Evacuation Pause) 1250M->320M(4096M), 0.185/0.185s
+[2026-10-23T10:30:00.300+0700][18000.300s][info][gc] GC(146) Pause Young (Normal) (G1 Evacuation Pause) 1300M->330M(4096M), 0.192/0.192s
+[2026-10-23T10:30:00.600+0700][18000.600s][info][gc] GC(147) Pause Young (Normal) (G1 Evacuation Pause) 1320M->325M(4096M), 0.210/0.210s
+[2026-10-23T10:30:00.900+0700][18000.900s][info][gc] GC(148) Pause Young (Normal) (G1 Evacuation Pause) 1310M->328M(4096M), 0.205/0.205s
+[2026-10-23T10:30:01.200+0700][18001.200s][info][gc] GC(149) Pause Young (Normal) (G1 Evacuation Pause) 1330M->322M(4096M), 0.198/0.198s`,
+    },
+    {
+      name: 'jfr-allocation-order.txt',
+      lang: 'text',
+      content: `JFR ObjectAllocationSample top allocation (bytes, count, class):
+1. 3.8 GB, 80 M, java.lang.StringBuilder — OrderDTO.toString
+2. 2.9 GB, 40 M, java.lang.String — OrderDTO.toString
+3. 1.1 GB, 20 M, char[] — String.toString
+Tổng allocation: ~7,8 GB trong 15 phút. Allocation rate: ~8,7 MB/giây.
+Top thread: http-nio-8080-exec-* gọi OrderController.createOrder.`,
+    },
+    {
+      name: 'OrderController.java',
+      lang: 'text',
+      content: `package vn.ordersvc.api;
+
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+    private static final Logger log = LoggerFactory.getLogger(OrderController.class);
+
+    @PostMapping
+    public OrderResponse createOrder(@RequestBody OrderRequest req) {
+        OrderDTO order = orderService.create(req);
+        log.debug("Order created: " + order);
+        return OrderResponse.from(order);
+    }
+}`,
+    },
+    {
+      name: 'OrderDTO.java',
+      lang: 'text',
+      content: `package vn.ordersvc.api;
+
+public class OrderDTO {
+    private String orderId;
+    private String customerId;
+    private List<OrderItem> items;
+    private String shippingAddress;
+    private String billingAddress;
+    // ... 50 trường khác
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("OrderDTO{orderId='").append(orderId).append("'");
+        sb.append(", customerId='").append(customerId).append("'");
+        sb.append(", items=").append(items);          // toString() toàn bộ danh sách sản phẩm
+        sb.append(", shippingAddress='").append(shippingAddress).append("'");
+        sb.append(", billingAddress='").append(billingAddress).append("'");
+        // ... 50 trường
+        sb.append('}');
+        return sb.toString();
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao p99 tăng và Pause Young mỗi 300 ms dù level DEBUG đang tắt và heap không đầy? Nguyên nhân gốc là gì?',
+    'Vì sao toString() của OrderDTO vẫn được gọi dù log.debug không ghi thông điệp? Trình biên dịch và runtime xử lý như thế nào?',
+    'Bạn sửa code thế nào? Tăng heap lên 8 GB có giúp không?',
+  ],
+  hints: [
+    'Java đánh giá tất cả đối số trước khi gọi phương thức, nên order.toString() luôn chạy dù SLF4J sau đó loại bỏ thông điệp.',
+    'JFR top allocation là StringBuilder và String từ OrderDTO.toString, gọi từ OrderController.createOrder.',
+  ],
+  answer: `**Tóm tắt:** Nguyên nhân là gọi {{order.toString()}} trong đối số của {{log.debug}}. Java đánh giá tất cả đối số trước khi truyền vào phương thức, nên {{toString()}} luôn chạy dù level DEBUG tắt và SLF4J không ghi thông điệp. toString() xây dựng chuỗi lớn từ 50 trường và toàn bộ danh sách sản phẩm, tạo StringBuilder và String tạm nhiều MB mỗi request. Với 8.000 TPS, allocation rate ~8,7 MB/giây, Eden đầy nhanh, G1 kích hoạt Pause Young mỗi 300 ms. Không Full GC và không OOM vì đối tượng ngắn đời được thu gom liên tục, nhưng chi phí GC cao gây jitter.
+
+### Nguyên nhân gốc: toString() luôn được tính toán trước khi gọi log.debug
+
+Trong Java, các đối số của phương thức được tính toán **trước khi** phương thức được gọi. Khi viết {{log.debug("Order created: " + order)}}:
+
+1. {{order.toString()}} được gọi → xây dựng chuỗi lớn từ 50 trường + danh sách sản phẩm.
+2. Chuỗi kết quả được ghép với "Order created: " → tạo StringBuilder và String thêm.
+3. Kết quả cuối cùng được truyền vào {{log.debug}}.
+4. SLF4J kiểm tra level: DEBUG tắt → loại bỏ thông điệp, không ghi ra file.
+
+Nhưng bước 1–3 đã xảy ra, đã cấp phát bộ nhheap và tạo rác. Với 8.000 TPS và mỗi toString() tạo khoảng 1 KB rác, mỗi giây tạo 8 MB rác. JFR xác nhận: StringBuilder (3,8 GB) và String (2,9 GB) từ {{OrderDTO.toString}} là top allocation.
+
+Heap used sau GC ổn định 1–1,5 GB chứng minh không phải memory leak. Vấn đề là allocation rate cao từ toString() vô ích, khiến Eden đầy nhanh và G1 phải Pause Young thường xuyên.
+
+### Dẫn chứng trong artifact
+
+- GC log: Pause Young (Normal) lặp lại mỗi 300 ms (GC145–GC149), mỗi lần 185–210 ms, heap 4 GB, Old Gen 320–330 M (ổn định, không tăng tràn).
+- JFR: top allocation StringBuilder (3,8 GB, 80 M instance) từ {{OrderDTO.toString}}, theo sau là String (2,9 GB) và char[] (1,1 GB).
+- CPU trung bình 2,1/4 core nhưng p99 tăng từ 80 ms lên 900 ms → chi phí GC gây jitter, không phải thiếu CPU.
+- Không OOM, không Full GC → đối tượng ngắn đời, vấn đề là allocation rate, không phải heap nhỏ.
+
+### Cách sửa
+
+Dùng placeholder {} của SLF4J và không truyền đối tượng có toString() đắt vào log:
+
+~~~java
+log.debug("Order created: orderId={}", order.getOrderId());
+~~~
+
+Hoặc gói trong kiểm tra level nếu đối số đắt:
+
+~~~java
+if (log.isDebugEnabled()) {
+    log.debug("Order created: " + order);
+}
+~~~
+
+Tốt nhất là không log toàn bộ DTO trong đường dẫn nóng, chỉ log các trường cần thiết (orderId, customerId, totalAmount). Tăng heap lên 8 GB **không giúp**: allocation rate vẫn cao, Pause Young vẫn thường xuyên, chỉ làm Eden to hơn và pause ít lần hơn nhưng mỗi lần lâu hơn.
+
+### Phòng ngừa
+
+- Code review: cám truyền đối tượng có toString() phức tạp vào gọi log, dùng placeholder {} và chỉ log trường cần thiết.
+- Nếu bắt buộc log đối tượng, bọc trong {{isDebugEnabled()}}.
+- Alert: Pause Young > 100 ms liên tục hoặc > 10 lần trong 1 phút.
+- Giám sát JFR allocation rate trong sự tích tải cao.
+- Load test để đo allocation rate và GC pause trên traffic cao.
+
+> Senior tip: Việc log toàn bộ DTO hoặc collection trong đường dẫn nóng là bẫy phổ biến: toString() luôn được tính toán trước khi SLF4J kiểm tra level. Mỗi chuỗi rác thoáng ngắn trong đường dẫn nóng cũng đủ làm tăng allocation rate và gây jitter GC trên production. Luôn chỉ log những trường thực sự cần, dùng placeholder {} của SLF4J.`,
+  rubric: [
+    'Phân biệt đúng: Pause Young thường xuyên do allocation rate cao từ toString() trong log.debug, không phải heap nhỏ.',
+    'Dẫn chứng: GC log Pause Young mỗi 300 ms; JFR top allocation StringBuilder/String từ OrderDTO.toString.',
+    'Giải thích vì toString() chạy dù DEBUG tắt: Java đánh giá đối số trước khi gọi phương thức.',
+    'Đề xuất sửa đúng: dùng placeholder {} của SLF4J, chỉ log trường cần thiết, bọc trong isDebugEnabled() nếu bắt buộc; tăng heap không giúp.',
+    'Phòng ngừa có code review và alert Pause Young > 100 ms.'
+  ],
+  tags: ['tostring', 'allocation-rate', 'young-gc', 'g1gc', 'slf4j', 'log-debug', 'jfr', 'allocation-sample', 'jitter', 'jdk17', 'gc-tuning']
 }
 )
