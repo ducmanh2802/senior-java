@@ -2946,6 +2946,7 @@
     if (keyCleanup) { keyCleanup(); keyCleanup = null; }
   };
 
+  render();   // initial paint (was missing: view stayed blank)
   return cleanup;
 }
 
@@ -3150,6 +3151,7 @@ function mountRace(root) {
     if (keyCleanup) { keyCleanup(); keyCleanup = null; }
   };
 
+  render();   // initial paint (was missing: view stayed blank)
   return cleanup;
 }
 
@@ -3529,6 +3531,7 @@ function mountPaging(root) {
     if (keyCleanup) { keyCleanup(); keyCleanup = null; }
   };
 
+  render();   // initial paint (was missing: view stayed blank)
   return cleanup;
 }
 
