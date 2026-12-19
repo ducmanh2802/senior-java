@@ -77,7 +77,7 @@
       'interview.questionsToAsk': 'Câu nên hỏi nhà tuyển dụng',
       'interview.minutesOpt': '{n} phút',
       'interview.personaFriendly': 'Thân thiện',
-      'interview.personaStrict': 'Khó tính, hỏi dồn',
+      'interview.personaStrict': 'Khó tính, hỏi dồn', 'interview.personaBrutal': '🔥 Siêu khó', 'interview.brutalHint': 'Siêu khó: hỏi dồn tới giới hạn, bắt đưa số liệu, thêm áp lực quy mô/sự cố, không gợi ý, chấm khắt khe. Ưu tiên câu level Lead.',
       'interview.resumeMeta': '{n} câu trả lời, bắt đầu {date}',
       'interview.signIn': 'đăng nhập',
       'interview.intent.question': 'Câu hỏi',
@@ -195,7 +195,7 @@
       'interview.questionsToAsk': 'Questions to ask the employer',
       'interview.minutesOpt': '{n} min',
       'interview.personaFriendly': 'Friendly',
-      'interview.personaStrict': 'Tough, drills deep',
+      'interview.personaStrict': 'Tough, drills deep', 'interview.personaBrutal': '🔥 Brutal', 'interview.brutalHint': 'Brutal: drills to your limit, demands numbers, adds scale/failure pressure, no hints, strict scoring. Prefers Lead-level questions.',
       'interview.resumeMeta': '{n} answers, started {date}',
       'interview.signIn': 'sign in',
       'interview.intent.question': 'Question',
@@ -307,14 +307,14 @@
   }
 
   /** ≤ 12 seed questions: the company's reported questions first, then due / weak / unseen bank questions. */
-  function pickSeeds(topics, company, lang) {
+  function pickSeeds(topics, company, lang, persona) {
     const seeds = [];
     if (company) (company.questions || []).slice(0, 4).forEach(q => seeds.push({ topic: company.name, q, ref: '' }));
     const ts = new Set(topics);
     if (lang === 'en') ts.add('english');
     const rank = q => App.store.isDue(q.id) ? 0 : ({ unknown: 1, review: 2 }[App.store.getStatus(q.id)] ?? (App.store.getStatus(q.id) ? 4 : 3));
     App.shuffle(App.questions().filter(q => ts.has(q.topic)))
-      .sort((a, b) => rank(a) - rank(b))
+      .sort((a, b) => (persona === 'brutal' ? ({ lead: 0, senior: 1, mid: 2 }[a.level] ?? 1) - ({ lead: 0, senior: 1, mid: 2 }[b.level] ?? 1) : 0) || rank(a) - rank(b))
       .slice(0, 12 - seeds.length)
       .forEach(q => seeds.push({ topic: q.topic, q: q.q.replace(/\{\{|\}\}/g, ''), ref: gist(q.a) }));
     return seeds;
@@ -409,7 +409,7 @@
             <div class="iv-field"><label>${App.t('interview.langLabel')}</label>${chips('lang', { vi: 'Tiếng Việt', en: 'English' }, pref.lang)}</div>
             <div class="iv-field"><label>${App.t('interview.levelLabel')}</label>${chips('level', App.LEVELS, pref.level)}</div>
             <div class="iv-field"><label>${App.t('interview.durationLabel')}</label>${chips('minutes', { 10: App.t('interview.minutesOpt', { n: 10 }), 20: App.t('interview.minutesOpt', { n: 20 }), 30: App.t('interview.minutesOpt', { n: 30 }), 45: App.t('interview.minutesOpt', { n: 45 }) }, pref.minutes)}</div>
-            <div class="iv-field"><label>${App.t('interview.personaLabel')}</label>${chips('persona', { friendly: App.t('interview.personaFriendly'), strict: App.t('interview.personaStrict') }, pref.persona)}</div>
+            <div class="iv-field"><label>${App.t('interview.personaLabel')}</label>${chips('persona', { friendly: App.t('interview.personaFriendly'), strict: App.t('interview.personaStrict'), brutal: App.t('interview.personaBrutal') }, pref.persona)}${pref.persona === 'brutal' ? '<small class="muted">' + App.t('interview.brutalHint') + '</small>' : ''}</div>
             <div class="iv-field"><label>${App.t('interview.focusLabel')}</label>${chips('mode', { topics: App.t('interview.modeTopics'), company: App.t('interview.modeCompany'), jd: App.t('interview.modeJd') }, pref.mode)}
               ${pref.mode === 'company' && companies.length
                 ? `<select class="select iv-company" aria-label="${App.t('interview.companyLabel')}">${companies.map(c => `<option value="${esc(c.id)}"${c.id === pref.company ? ' selected' : ''}>${esc((c.icon || '') + ' ' + c.name)}</option>`).join('')}</select>`
@@ -474,7 +474,7 @@
         const must = (r.must_have || []).map(x => x.skill).filter(Boolean);
         s = { config: { lang: pref.lang, level: App.LEVELS[r.level] ? r.level : 'senior', minutes: Number(pref.minutes), persona: pref.persona,
           focus: (r.company ? r.company + ' — ' : '') + (r.role || App.t('interview.defaultRole')) + ' (' + (r.domain || App.t('interview.unknownDomain')) + '): ' + must.join(', '),
-          seeds: [...(r.likely_questions || []).slice(0, 6).map(x => ({ topic: x.topic || '', q: x.q || '', ref: '' })), ...pickSeeds(topics, null, pref.lang)].slice(0, 12) },
+          seeds: [...(r.likely_questions || []).slice(0, 6).map(x => ({ topic: x.topic || '', q: x.q || '', ref: '' })), ...pickSeeds(topics, null, pref.lang, pref.persona)].slice(0, 12) },
           topics, companyId: null, transcript: [], token: null, startedAt: Date.now(), scores: [], done: false };
         save(s); session(); next();
       }
@@ -490,7 +490,7 @@
           config: {
             lang: pref.lang, level: pref.level, minutes: Number(pref.minutes), persona: pref.persona,
             focus: company ? company.name + ' (' + (company.type === 'bank' ? App.t('interview.bankTopic') : App.t('interview.techCompany')) + ') — ' + names : names,
-            seeds: pickSeeds(topics, company, pref.lang),
+            seeds: pickSeeds(topics, company, pref.lang, pref.persona),
           },
           topics, companyId: company ? company.id : null,
           transcript: [], token: null, startedAt: Date.now(), scores: [], done: false,
