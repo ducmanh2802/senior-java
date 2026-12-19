@@ -10059,6 +10059,222 @@ Cot {{payload}} kieu {{jsonb}} luu du lieu ban cau truc, nhung bang orders **kho
       'Co phong ngua: danh gia jsonb_ops vs jsonb_path_ops, theo doi idx_scan, xac minh EXPLAIN sau tao chi muc'
     ],
     tags: ['postgresql', 'jsonb', 'gin-index', 'jsonb-path-ops', 'expression-index', 'seq-scan', 'performance', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-116',
+    category: 'sql',
+    title: 'Join bang lon thieu chi muc tren cot khoa ngoai: Nested Loop quet nhieu lan',
+    level: 'senior',
+    scenario: `### Bo canh
+He thong **ShopFast** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 tren RDS, 8 vCPU / 64 GB RAM). Bang {{order_items}} luu chi tiet don hang: **30 trieu dong** (~9 GB). Bang co chi muc chinh {{order_items_pkey}} tren cot {{id}}, nhung **khong co chi muc tren cot {{order_id}}** (khoa ngoai tham chieu den {{orders}}). Bang {{orders}} co 5 trieu dong, co chi muc {{idx_orders_customer}} tren {{customer_id}}.
+
+### Trieu chung (10/12/2026, 09:30)
+API "chi tiet don hang cua khach hang" chay **8 giay**, CPU RDS nhay 90%. Truy van:
+~~~sql
+SELECT oi.id, oi.product_id, oi.quantity, oi.price
+FROM order_items oi
+JOIN orders o ON oi.order_id = o.id
+WHERE o.customer_id = 7731;
+~~~
+EXPLAIN ANALYZE cho hien thi **Nested Loop**: Index Scan tren {{idx_orders_customer}} tim don cua khach 7731 (khoang 1.200 don), sau moi don do PostgreSQL **Seq Scan toan bang {{order_items}}** (30 trieu dong) de tim hang co {{order_id}} khop. 1.200 don x 30 trieu dong = 3,6 ty dong duoc doc trong bo nho dem.
+
+### So lieu
+- order_items: 30.000.000 hang, ~9 GB, chi muc chi co order_items_pkey (id)
+- orders: 5.000.000 hang, chi muc idx_orders_customer (customer_id)
+- Khach 7731 co khoang 1.200 don hang
+- Mỗi don hang trung binh co 3 hang trong order_items
+
+**Việc bạn làm.** Hai artifact: EXPLAIN ANALYZE truoc khi them chi muc, va EXPLAIN ANALYZE sau khi them chi muc. Hay giai vien sao thieu chi muc tren khoa ngoai lam query cham, va chi muc nao can them.`,
+    artifacts: [
+      {
+        name: 'explain-before.txt',
+        lang: 'text',
+        content: `QUERY PLAN
+--------------------------------------------------------------------------------
+Nested Loop  (cost=0.43..10500000.00 rows=3600 width=48) (actual time=0.052..8123.456 rows=3600 loops=1)
+  ->  Index Scan using idx_orders_customer on orders o  (cost=0.43..168.43 rows=1200 width=8) (actual time=0.023..1.543 rows=1200 loops=1)
+        Index Cond: (customer_id = 7731)
+  ->  Seq Scan on order_items oi  (cost=0.00..8750.00 rows=3 width=40) (actual time=3.200..6.700 rows=3 loops=1200)
+        Filter: (order_id = o.id)
+        Rows Removed by Filter: 29999997
+Planning Time: 0.234 ms
+Execution Time: 8123.890 ms`,
+      },
+      {
+        name: 'explain-after.txt',
+        lang: 'text',
+        content: `-- Sau them chi muc: CREATE INDEX idx_order_items_order_id ON order_items (order_id);
+QUERY PLAN
+--------------------------------------------------------------------------------
+Nested Loop  (cost=0.43..1240.43 rows=3600 width=48) (actual time=0.045..8.234 rows=3600 loops=1)
+  ->  Index Scan using idx_orders_customer on orders o  (cost=0.43..168.43 rows=1200 width=8) (actual time=0.023..1.543 rows=1200 loops=1)
+        Index Cond: (customer_id = 7731)
+  ->  Index Scan using idx_order_items_order_id on order_items oi  (cost=0.43..0.85 rows=3 width=40) (actual time=0.004..0.005 rows=3 loops=1200)
+        Index Cond: (order_id = o.id)
+Planning Time: 0.210 ms
+Execution Time: 8.567 ms`,
+      },
+    ],
+    questions: [
+      'Tai sao query join 2 bang co chi muc chinh van chay 8 giay? Dan chung tu EXPLAIN ANALYZE.',
+      'Tai sao Nested Loop lap 1.200 lan, moi lan Seq Scan toan bang order_items (30 trieu dong)?',
+      'Chi muc nao can them de query chay duoi 10 ms, va tai sao chi muc chinh order_items_pkey khong giup?',
+    ],
+    hints: [
+      'Chi muc chinh order_items_pkey tren cot id ho tro tim kiem theo id, khong ho tro tim kiem theo order_id. Join can tim order_items theo order_id, nen can chi muc tren cot do.',
+      'Nested Loop lap qua 1.200 don cua khach 7731, moi vong lap can tim hang trong order_items co order_id khop. Khong co chi muc tren order_id thi moi vong lap phai Seq Scan toan bang 30 trieu dong.',
+    ],
+    answer: `**Tom tat:** Query join {{order_items}} va {{orders}} chay 8 giay vi bang {{order_items}} **khong co chi muc tren cot khoa ngoai {{order_id}}**. Planner dung Nested Loop: lay 1.200 don cua khach 7731 qua index {{idx_orders_customer}}, sau moi don do Seq Scan toan bang {{order_items}} (30 trieu dong) de tim hang co {{order_id}} khop. 1.200 vong lap x 30 trieu dong doc = 3,6 ty dong, thoi gian 8 giay. Them chi muc {{CREATE INDEX idx_order_items_order_id ON order_items (order_id);}} cho phep planner dung Index Scan tren {{order_items}} moi vong lap -> thoi gian giam con 8,5 ms (nhan it hon 1.000 lan).
+
+### Nguyen nhan goc, buoc buoc
+1. Bang {{order_items}} 30 trieu dong, chi co chi muc chinh {{order_items_pkey}} tren cot {{id}}. Cot {{order_id}} (khoa ngoai den {{orders}}) **khong co chi muc**.
+2. Query co join {{oi.order_id = o.id}} va filter {{o.customer_id = 7731}}. Planner chon Nested Loop: duong ngoai (outer) la Index Scan lay 1.200 don cua khach 7731, duong trong (inner) la tim hang {{order_items}} theo {{order_id}}.
+3. Vi khong co chi muc tren {{order_items.order_id}}, moi vong lap Nested Loop phai **Seq Scan toan bang 30 trieu dong** de tim cac hang co {{order_id}} khop. 1.200 don x 30 trieu dong = 3,6 ty dong duoc doc va loc.
+4. Chi muc chinh {{order_items_pkey}} tren {{id}} khong giup vi join khong tim kiem theo {{id}}, ma tim kiem theo {{order_id}}.
+
+### Dan chung
+- Artifact explain-before.txt: **Nested Loop**, duong trong **Seq Scan on order_items**, {{Rows Removed by Filter: 29999997}}, loops=1200, **Execution Time: 8123.890 ms** (8 giay).
+- Artifact explain-after.txt: sau them chi muc, duong trong la **Index Scan using idx_order_items_order_id**, loops=1200 nhung moi vong chi doc 3 hang, **Execution Time: 8.567 ms**.
+- So lieu: 1.200 don cua khach 7731, moi don trung binh 3 hang order_items -> 3.600 hang ket qua.
+
+### Cach sua
+Them chi muc tren cot khoa ngoai:
+~~~sql
+CREATE INDEX idx_order_items_order_id ON order_items (order_id);
+~~~
+Sau khi them, planner dung Index Scan tren {{order_items}} cho moi don hang, khong can Seq Scan toan bang. Thoi gian giam tu 8 giay con ~8 ms.
+Tren production bang 30 trieu dong, dung CREATE INDEX CONCURRENTLY de tranh lock ghi; lenh nay khong chay duoc trong transaction block, va neu that bai con lai chi muc invalid can DROP va tao lai.
+
+### Phong ngua
+- Mỗi cot khoa ngoai (FK) su dung trong JOIN, WHERE hoac ORDER BY can co chi muc. Chi muc chinh (PK) khong du.
+- Kiem tra EXPLAIN ANALYZE moi query join bang lon, theo doi vong lap Nested Loop voi inner la Seq Scan.
+- Canh bao khi so loops cua Nested Loop lon (tren 100) va inner la Seq Scan tren bang lon.
+- Code review: query join bang lon phai co chi muc tren tat ca cot tham chieu trong dieu kien join.
+
+> Senior tip: **Chi muc chinh (PK) chi giup tim kiem theo cot chinh, khong giup join theo khoa ngoai.** Nhieu su co "join cham" tren bang lon nguyen nhan la thieu chi muc tren cot khoa ngoai. Luon them chi muc cho cot FK duoc su dung trong JOIN, WHERE, ORDER BY. Neu can join theo nhieu cot, xem xet chi muc hop le.`,
+    rubric: [
+      'Chi dung nguyen nhan: order_items khong co chi muc tren cot khoa ngoai order_id, planner chon Nested Loop voi inner la Seq Scan toan bang',
+      'Dan chung dung: Nested Loop loops=1200, inner Seq Scan on order_items, Rows Removed by Filter 29999997, Execution Time 8 giay',
+      'Giai thich dung co che: chi muc chinh tren id khong giup tim kiem theo order_id, moi vong lap Nested Loop phai quet toan bang',
+      'De xuat sua dung: CREATE INDEX idx_order_items_order_id ON order_items (order_id), thoi gian giam con 8 ms',
+      'Co phong ngua: chi muc cho tat ca cot FK trong JOIN/WHERE/ORDER BY, theo doi loops Nested Loop, canh bao Seq Scan inner'
+    ],
+    tags: ['postgresql', 'foreign-key', 'index', 'nested-loop', 'join', 'seq-scan', 'query-optimization', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-117',
+    category: 'sql',
+    title: 'Prepared statement cham sau 5 lan chay: planner chon generic plan',
+    level: 'senior',
+    scenario: `### Bo canh
+He thong **CashFlow** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 tren RDS, 4 vCPU / 16 GB RAM). Bang {{transactions}} luu giao dich tien: **20 trieu dong** (~6 GB), co chi muc {{idx_transactions_account}} tren cot {{account_id}} va chi muc {{idx_transactions_date}} tren cot {{created_at}}. Ung dung dung Hibernate, Hibernate tu dong dung **prepared statement** cho cac query co tham so.
+
+### Trieu chung (15/12/2026, 14:00)
+Query lay giao dich cua mot tai khoan trong mot ngay:
+~~~sql
+SELECT t.id, t.amount, t.created_at
+FROM transactions t
+WHERE t.account_id = ? AND t.created_at >= ? AND t.created_at < ?;
+~~~
+Lan chay dau tien (tai khoan co it giao dich, ~100 hang) chay **40 ms** — planner dung Index Scan. Nhung sau **5 lan chay** cung cau truy van, thoi gian nhay len **2,5 giay** — planner chuyen sang **Seq Scan**. Khong ai doi code, khong them index, khong doi du lieu.
+
+### So lieu
+- transactions: 20.000.000 hang, ~6 GB
+- Chi muc: idx_transactions_account (account_id), idx_transactions_date (created_at)
+- Tai khoan co it giao dich: ~100 hang/ngay; tai khoan nhieu giao dich: ~200.000 hang/ngay
+- Thoi gian chay: 40 ms (lan dau) -> 2,5 giay (sau 5 lan chay)
+
+**Việc bạn làm.** Hai artifact: log pg_stat_statements hien thi 2 plan cho cung query (custom plan va generic plan), ke EXPLAIN cua hai plan. Hay giai vien sao query cham don doi sau 5 lan chay, va sua the nao.`,
+    artifacts: [
+      {
+        name: 'pg-stat-statements.txt',
+        lang: 'text',
+        content: `-- pg_stat_statements, 2026-12-15 14:00 (PostgreSQL 15)
+queryid |      query       | calls | total_exec_time | mean_exec_time | rows
+--------+------------------+-------+-----------------+----------------+-------
+1234567 | SELECT ... WHERE account_id = $1 AND created_at >= $2 AND created_at < $3 | 150 | 362700.00 | 2418.00 | 15000000
+
+-- 150 goi: 5 lan dau 40 ms, 145 lan sau 2,5 giay -> tong 362,7 giay, trung binh 2,418 giay/goi.
+-- Dong o ben duoi la custom plan (lan dau, 40 ms) va generic plan (sau 5 lan, 2,5 giay).`,
+      },
+      {
+        name: 'explain-custom-vs-generic.txt',
+        lang: 'text',
+        content: `-- Custom plan (lan chay dau, tham so biet gia tri $1 = 55321, it giao dich)
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT ... WHERE account_id = $1 AND created_at >= $2 AND created_at < $3;
+                                                              QUERY PLAN
+--------------------------------------------------------------------------------------------
+Index Scan using idx_transactions_account on transactions t  (cost=0.43..45.20 rows=100 width=48) (actual time=0.023..39.876 rows=100 loops=1)
+   Index Cond: (account_id = $1)
+   Filter: (created_at >= $2 AND created_at < $3)
+   Rows Removed by Filter: 0
+Execution Time: 40.123 ms
+
+-- Generic plan (sau 5 lan chay, planner khong biet gia tri tham so, chon Seq Scan)
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT ... WHERE account_id = $1 AND created_at >= $2 AND created_at < $3;
+                                                              QUERY PLAN
+--------------------------------------------------------------------------------------------
+Seq Scan on transactions t  (cost=0.00..1850000.00 rows=1200000 width=48) (actual time=120.456..2480.789 rows=100 loops=1)
+   Filter: ((account_id = $1) AND (created_at >= $2) AND (created_at < $3))
+   Rows Removed by Filter: 19999900
+Execution Time: 2480.987 ms`,
+      },
+    ],
+    questions: [
+      'Tai sao cung query chay 40 ms lan dau nhung 2,5 giay sau 5 lan chay? Dan chung tu pg_stat_statements.',
+      'Generic plan la gi, va tai sao planner chon Seq Scan cho generic plan?',
+      'Sua the nao de planner luon dung custom plan (biet gia tri tham so) cho query nay?',
+    ],
+    hints: [
+      'PostgreSQL mac dinh luu custom plan cho 5 lan chay dau, sau do xet chuyen sang generic plan (khong biet gia tri tham so). Tham so plan_cache_mode = auto mac dinh.',
+      'Generic plan phai duoc chon nghiem chung cho tat ca gia tri tham so co the, nen planner uu tien Seq Scan neu du lieu phan bo lan toan. Custom plan biet gia tri tham so nen chon Index Scan cho tai khoan it giao dich.',
+    ],
+    answer: `**Tom tat:** Query co tham so qua prepared statement chay 40 ms lan dau, sau **5 lan chay** planner chuyen sang **generic plan** va chon Seq Scan -> 2,5 giay. Nguyen nhan: PostgreSQL mac dinh luu custom plan (biet gia tri tham so) cho 5 lan chay dau, sau do xem su dung generic plan (khong biet gia tri tham so, phai chon plan tot cho tat ca gia tri co the). Voi generic plan, planner ko biet account_id nao chon duoc, du lieu tai khoan phan bo lan toan nen chon Seq Scan toan bang 20 trieu dong. Sua: ep planner luon dung custom plan bang {{SET plan_cache_mode = 'force_custom_plan';}} hoac DEALLOCATE va PREPARE lai cau lenh de tao plan moi theo gia tri tham so hien tai.
+
+### Kien thuc nen: custom plan vs generic plan
+Khi PostgreSQL chay prepared statement, no luu mot **custom plan** cho 5 lan chay dau, trong do plan duoc tien ich theo gia tri tham so cu the (biet account_id = 55321 co it giao dich -> Index Scan). Sau 5 lan chay, PostgreSQL xem su dung mot **generic plan** (khong biet gia tri tham so, phai tot cho tat ca gia tri co the). Tham so {{plan_cache_mode}} mac dinh la {{auto}}: tu dong chuyen sang generic plan sau 5 lan chay neu planner xac dinh generic plan khong te hon custom plan qua chung.
+
+Generic plan phai chon mot plan lam tot nhat cho tat ca gia tri tham so co the. Neu du lieu phan bo lan toan (tai khoan co it giao dich, tai khoan co nhieu giao dich), generic plan thue chon Seq Scan vi no ko biet tai khoan nao duoc truy van -> chua tai khoan co 200.000 hang/ngay se cham neu dung Index Scan. Custom plan biet gia tri tham so nen chon Index Scan cho tai khoan it giao dich.
+
+### Nguyen nhan goc, buoc buoc
+1. Ung dung dung Hibernate, Hibernate tao prepared statement cho query co tham so.
+2. Lan chay dau tien: custom plan, biet account_id = 55321 (it giao dich), planner chon Index Scan tren {{idx_transactions_account}}, 40 ms.
+3. Sau 5 lan chay: PostgreSQL chuyen sang generic plan (plan_cache_mode = auto mac dinh). Generic plan ko biet gia tri account_id, du lieu tai khoan phan bo lan toan, planner chon Seq Scan toan bang 20 trieu dong.
+4. Thoi gian nhay tu 40 ms len 2,5 giay. Cang nhieu goi cung query, cang toi te vi generic plan duoc dung cho tat ca.
+
+### Dan chung
+- Artifact pg-stat-statements.txt: 150 goi (5 lan 40 ms, 145 lan 2,5 giay), tong thoi gian 362,7 giay, trung binh 2,418 giay/goi — cho thay query cham lien tuc.
+- Artifact explain-custom-vs-generic.txt: custom plan Index Scan (40 ms), generic plan Seq Scan (2,4 giay, Rows Removed by Filter 19,999,900).
+- So lieu: 20 trieu hang, tai khoan it giao dich 100 hang/ngay, tai khoan nhieu 200.000 hang/ngay.
+
+### Cach sua
+1. **Ep custom plan cho session/ung dung:**
+~~~sql
+SET plan_cache_mode = 'force_custom_plan';
+~~~
+Hoac dat plan_cache_mode = 'force_custom_plan' o cau hinh connection/session (hoac qua JDBC connection property plan_cache_mode) thay vi thu cong SET moi luc.
+
+2. **Dung DEALLOCATE va PREPARE lai:** neu can cap nhat plan theo tham so moi, DEALLOCATE va PREPARE lai cau lenh thay lua chon tu dong cua PostgreSQL.
+
+3. **Xem xoa tham so hoac dung literal** cho query co phan bo du lieu lan toan va can Index Scan voi gia tri chon loc.
+
+### Phong ngua
+- Theo doi pg_stat_statements de phat hien query co mean_time tang dan sau cac lan chay dau.
+- Canh bao khi mean_time cua query lech qua 5 lan so voi lan chay dau (dau hieu generic plan).
+- Cho query co du lieu phan bo lan toan can Index Scan, ep {{plan_cache_mode = 'force_custom_plan'}}.
+- Code review: prepared statement voi tham so co phan bo lan toan can kiem tra plan sau 5 lan chay.
+
+> Senior tip: **Prepared statement lam cham sau 5 lan chay khong phai loi du lieu hoac index — la planner chon generic plan khong biet gia tri tham so.** Voi du lieu phan bo lan toan, generic plan thue chon Seq Scan vi no phai tot cho tat ca gia tri. Luon theo doi pg_stat_statements, neu mean_time tang gap dan sau 5 lan chay la dau hieu generic plan. Ep {{force_custom_plan}} cho cac query can Index Scan voi gia tri chon loc, hoac DEALLOCATE va PREPARE lai cau lenh.`,
+    rubric: [
+      'Chi dung nguyen nhan: prepared statement sau 5 lan chay chuyen tu custom plan sang generic plan, planner chon Seq Scan',
+      'Dan chung dung: lan dau 40 ms Index Scan, sau 5 lan 2,5 giay Seq Scan, pg_stat_statements hien thi mean_time tang',
+      'Giai thich dung co che: custom plan biet gia tri tham so, generic plan khong; plan_cache_mode = auto chuyen sau 5 lan chay',
+      'De xuat sua dung: SET plan_cache_mode = force_custom_plan, hoac DEALLOCATE/PREPARE lai, hoac xoa tham so cho query can Index Scan',
+      'Co phong ngua: theo doi pg_stat_statements, canh bao mean_time tang, ep custom plan cho query phan bo lan toan'
+    ],
+    tags: ['postgresql', 'prepared-statement', 'generic-plan', 'plan-cache', 'plan-cache-mode', 'query-optimization', 'explain-analyze'],
   }
 );
 

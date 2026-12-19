@@ -4835,6 +4835,8 @@ window.DATA_INDEX = {
     ["lab-sql-113","sql","Deadlock giữa 2 transaction cập nhật số dư theo thứ tự ngược","senior"],
     ["lab-sql-114","sql","Báo cáo doanh thu hôm nay chậm 28 giây: work_mem quá thấp khiến SORT tràn ra đĩa (temp file)","senior"],
     ["lab-sql-115","sql","Tim don theo trang thai trong cot JSONB cham 12 giay: thieu chi muc GIN","senior"],
+    ["lab-sql-116","sql","Join bang lon thieu chi muc tren cot khoa ngoai: Nested Loop quet nhieu lan","senior"],
+    ["lab-sql-117","sql","Prepared statement cham sau 5 lan chay: planner chon generic plan","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
