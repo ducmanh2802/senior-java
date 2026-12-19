@@ -14984,5 +14984,324 @@ Queue hữu hạn cho burst vừa phải + rate-limit cho steady-state + AbortPo
     'Nêu phòng ngừa: quy tắc cấm queue không giới hạn, giám sát queue size, test tải burst, tài liệu capacity/rejection policy.'
   ],
   tags: ['executorservice', 'linkedblockingqueue', 'unbounded-queue', 'oom', 'heap', 'abortpolicy', 'rejection-policy', 'bounded-queue', 'thread-pool', 'burst']
+},
+{
+  id: 'lab-thread-081',
+  category: 'thread',
+  title: 'parallelStream gọi HTTP trong lambda: commonPool worker bị chiếm bởi socket read, request khác chờ',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Report** (Spring Boot 3.4, Java 21, pod 4 vCPU, Tomcat 200 thread) có endpoint {{GET /api/report/daily}} tổng hợp chi tiết từng đơn hàng. Code dùng {{orders.parallelStream().map(order -> orderClient.getDetail(order.getId())).toList()}} để gọi order service lấy chi tiết mỗi đơn hàng (HTTP, khoảng 200ms/call). Mỗi lambda chạy trên {{ForkJoinPool.commonPool()}} và tự thực hiện blocking I/O đọc socket.
+
+**Triệu chứng:** Lúc **14:30 ngày 18/12/2026** flash sale, orderClient phản hồi chậm (p99 8 giây do DB lock ở order service). Ngay lập tức p99 {{/api/report/daily}} vọt từ 300ms lên **>30 giây**, các endpoint khác dùng {{parallelStream}} hoặc {{CompletableFuture.supplyAsync}} cũng bị treo theo. CPU pod **~10%**, không deadlock, không OOM, HikariCP rảnh (report service không gọi DB trực tiếp).
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 14:31:10, metric {{ForkJoinPool.commonPool}} từ Micrometer, code {{ReportService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-report-parallelstream.txt',
+      lang: 'text',
+      content: `2026-12-18 14:31:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #22 daemon prio=5 os_prio=0 cpu=12450.33ms elapsed=312.40s tid=0x00007f8b9a1f4800 nid=0x5e runnable  [0x00007f8b74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:186)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:290)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:966)
+        at org.apache.hc.client5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at vn.pay.report.OrderClient.getDetail(OrderClient.java:41)
+        at vn.pay.report.ReportService.lambda$buildDaily$1(ReportService.java:52)
+        at java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+        at java.util.stream.ArrayListPipeline...  (giống worker-2, worker-3: TẤT CẢ RUNNABLE tại Net.poll, chờ orderClient)
+
+"http-nio-8080-exec-44" #166 daemon prio=5 os_prio=0 cpu=980.11ms elapsed=42111.02s tid=0x00007f3a70128000 nid=166 waiting on condition  [0x00007f3a9bff0000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000076b1e2210> (a java.util.concurrent.ForkJoinPool)
+        at java.util.concurrent.ForkJoinPool.awaitQuiescence(ForkJoinPool.java:2903)
+        at java.util.concurrent.ForkJoinTask.doJoin(ForkJoinTask.java:411)
+        at java.util.concurrent.ForkJoinTask.join(ForkJoinTask.java:720)
+        at java.util.stream.ReduceOps$ReduceTask.doLeaf(ReduceOps.java:960)
+        at java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+        at java.util.stream.ReferencePipeline.collect(ReferencePipeline.java:682)
+        at vn.pay.report.ReportService.buildDaily(ReportService.java:48)
+        at vn.pay.report.ReportController.daily(ReportController.java:28)
+
+... (tổng 40 thread http-nio-8080-exec-* WAITING chờ parallelStream hoàn thành) ...
+Không thread RUNNABLE nào gọi orderClient ngoài 3 worker commonPool: task enrichment đang starve trong hàng đợi.`,
+    }
+  ],
+  questions: [
+    'Tại sao 3 worker commonPool đều RUNNABLE tại Net.poll chờ orderClient, và sao request khác không có worker để chạy lambda?',
+    'Trong jstack, 40 thread Tomcat WAITING tại awaitQuiescence chờ parallelStream, nhưng lúc dump không thread nào gọi orderClient. Giải thích luồng sự kiện.',
+    'Sửa thế nào: bỏ parallelStream cho I/O, dùng executor riêng có timeout cho orderClient, hay virtual thread? So sánh trade-off.'
+  ],
+  hints: [
+    'Pod 4 vCPU → commonPool parallelism = 3 (worker-1, worker-2, worker-3). Mỗi lambda của parallelStream chạy trực tiếp trên worker và tự đọc socket HTTP, không qua CompletableFuture.',
+    'Khi orderClient chậm 8 giây, 3 worker bị kẹt ở {{Net.poll}} (socket read) trong suốt thời gian đó. Lambda khác của cùng request (và lambda của request khác) xếp hàng trong commonPool, không có worker rảnh.',
+    'Thread Tomcat WAITING tại {{ForkJoinPool.awaitQuiescence}} ← {{ForkJoinTask.join}} ← {{ReduceOps$ReduceTask.doLeaf}} là signature của {{parallelStream(...).toList()}} chờ worker hoàn thành tất cả lambda.'
+  ],
+  answer: `**Tóm tắt:** {{GET /api/report/daily}} dùng {{orders.parallelStream().map(order -> orderClient.getDetail(...)).toList()}}. Mỗi lambda chạy trực tiếp trên {{ForkJoinPool.commonPool()}} và tự thực hiện blocking HTTP đọc socket. Khi order service chậm 8 giây, 3 worker commonPool (4 vCPU - 1) toàn bộ RUNNABLE tại {{Net.poll}} chờ socket read, không còn worker cho lambda khác. Request Tomcat gọi {{toList()}} → {{awaitQuiescence}} → chờ worker. p99 >30s, CPU 10%. Sửa gốc: **bỏ parallelStream cho I/O**, dùng executor riêng có timeout cho orderClient (hoặc gọi tuần tự/virtual thread), không để commonPool làm bể chung cho blocking I/O.
+
+### Nguyên nhân gốc
+
+~~~java
+// ReportService.java — phiên bản lỗi
+public List<OrderDetail> buildDaily(List<Order> orders) {
+    return orders.parallelStream()                       // chạy trên commonPool
+        .map(order -> orderClient.getDetail(order.getId())) // lambda tự đọc socket HTTP (blocking)
+        .toList();
+}
+~~~
+
+1. **commonPool là tài nguyên dùng chung toàn JVM**: parallelism = {{availableProcessors() - 1}} = 3 (pod 4 vCPU). Mọi {{supplyAsync()}} không executor, {{parallelStream()}}, {{CompletableFuture}} stage không executor chung 3 worker.
+2. **Lambda của parallelStream tự làm blocking I/O**: Mỗi lambda gọi {{orderClient.getDetail()}} (HTTP, đọc socket) trực tiếp trên worker commonPool. Không có CompletableFuture, không có .join() lồng — worker chính là người đọc socket, bị kẹt ở {{Net.poll}} suốt 8 giây.
+3. **Toàn bộ 3 worker bị chiếm**: Trong dump, worker-1, worker-2, worker-3 đều {{RUNNABLE}} tại {{Net.poll}} ← {{SocketInputStream.read}} ← {{OrderClient.getDetail}}. Không còn worker cho lambda còn lại → các lambda xếp hàng trong hàng đợi commonPool.
+4. **Request Tomcat chờ mãi**: Thread Tomcat gọi {{parallelStream(...).toList()}} → {{awaitQuiescence}} → {{ForkJoinTask.join}} → {{WAITING}} chờ worker hoàn thành tất cả lambda. 40 thread Tomcat WAITING, p99 >30s.
+5. **Không deadlock, không OOM**: Worker đang chờ I/O (RUNNABLE native), Tomcat thread park (WAITING). CPU thấp vì chờ socket, không tính toán.
+
+### Dẫn chứng
+
+- 3 worker {{ForkJoinPool.commonPool-worker-1..3}} {{RUNNABLE}} tại {{Net.poll}} ← {{SocketInputStream.read}} ← {{OrderClient.getDetail:41}} ← lambda {{ReportService.java:52}}.
+- 40 thread {{http-nio-8080-exec-*}} {{WAITING}} tại {{awaitQuiescence}} ← {{ReduceOps$ReduceTask.doLeaf}} (signature {{parallelStream()...toList()}}).
+- Metric: {{jvm.commonPool.active = 3}}, {{jvm.commonPool.idle = 0}}, {{jvm.commonPool.queued}} tăng (lambda đang chờ hàng đợi).
+- Không thread RUNNABLE gọi orderClient ngoài 3 worker: các lambda khác đang starve trong hàng đợi commonPool.
+
+### Cách sửa
+
+**1. Bỏ parallelStream cho I/O, gọi tuần tự hoặc executor riêng (khuyên dùng):**
+
+~~~java
+public List<OrderDetail> buildDaily(List<Order> orders) {
+    // Cách A: tuần tự (an toàn, đơn giản, không tập trung commonPool)
+    List<OrderDetail> result = new ArrayList<>();
+    for (Order order : orders) {
+        result.add(orderClient.getDetail(order.getId())); // gọi trên Tomcat thread, không chiếm commonPool
+    }
+    return result;
+}
+~~~
+
+Hoặc executor riêng có timeout cho orderClient (không để chồng lên commonPool):
+
+~~~java
+private final ExecutorService orderIoExecutor = new ThreadPoolExecutor(
+    8, 16, 60, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(200),
+    new ThreadPoolExecutor.AbortPolicy());
+
+public List<OrderDetail> buildDaily(List<Order> orders) throws Exception {
+    List<CompletableFuture<OrderDetail>> futures = orders.stream()
+        .map(order -> CompletableFuture.supplyAsync(
+            () -> orderClient.getDetail(order.getId()), orderIoExecutor)
+            .orTimeout(3, TimeUnit.SECONDS))
+        .toList();
+    CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    return futures.stream().map(CompletableFuture::join).toList();
+}
+~~~
+
+**2. Virtual thread (Java 21) nếu đồng ý đổi mô hình:** Virtual thread unmount khi blocking I/O, không chiếm carrier. Nhưng vẫn cần rate-limit downstream (order service đã chậm 8 giây).
+
+### So sánh
+
+| Cách | commonPool bị chiếm? | OrderClient chạy ngoài commonPool? | Có timeout? | Phức tạp |
+|---|---|---|---|---|
+| parallelStream lambda đọc socket (lỗi) | Có (worker đọc socket) | Không | Không | Thấp (nhưng sai) |
+| Gọi tuần tự trên Tomcat thread | Không | Không (trực tiếp Tomcat) | Cần config HttpClient | Thấp |
+| CompletableFuture + executor riêng | Không | Có | Có (orTimeout) | Trung bình |
+| Virtual thread | Không (unmount khi I/O) | Có (nếu cấu hình HttpClient) | Có | Trung bình (đổi mô hình) |
+
+### Phòng ngừa
+
+- **Quy tắc code review:** Cấm dùng {{parallelStream}} (hoặc {{supplyAsync}} không executor) cho blocking I/O (HTTP, DB, file). Chỉ dùng parallelStream cho CPU-bound ngắn trong bộ nhớ (sort, map, filter).
+- **Executor riêng:** Mọi chiamata HTTP/DB từ lambda phải dùng executor riêng, có queue hữu hạn, có timeout.
+- **Giám sát:** Alert {{jvm.commonPool.active == parallelism}} kéo dài > 30s kèm {{jvm.commonPool.queued}} tăng.
+- **Load test:** Giả tạo downstream chậm, verify commonPool không bị kẹt và các endpoint khác vẫn phản hồi.
+
+> Senior tip: parallelStream nghe "miễn phí" nhưng lambda chạy trên commonPool — nếu lambda làm blocking I/O, worker bị chiếm và toàn bộ hệ thống dùng chung commonPool (health check, job nền, aggregation) cùng treo. Nguyên tắc: **parallelStream chỉ cho công việc CPU-bound ngắn trong RAM; I/O cần executor riêng, có timeout, không để chung bể commonPool**.`,
+  rubric: [
+    'Chỉ ra đúng: 3 commonPool worker RUNNABLE tại Net.poll/Socket.read chờ orderClient, không còn worker cho lambda khác; 40 thread Tomcat WAITING awaitQuiescence chờ parallelStream.',
+    'Giải thích vì sao request khác (supplyAsync, parallelStream, job nền) cũng treo: tất cả dùng chung 3 worker commonPool, không có executor riêng.',
+    'Đề xuất sửa: bỏ parallelStream cho I/O (gọi tuần tự hoặc CompletableFuture + executor riêng có orTimeout), không để commonPool làm bể chung cho blocking I/O. So sánh trade-off bảng.',
+    'Nêu phòng ngừa: quy tắc cấm parallelStream/supplyAsync cho blocking I/O, giám sát commonPool active/queued, load test downstream chậm.'
+  ],
+  tags: ['parallelstream', 'commonpool', 'forkjoinpool', 'blocking-io', 'http-client', 'socket-read', 'thread-starvation', 'executorservice', 'or-timeout']
+},
+{
+  id: 'lab-thread-082',
+  category: 'thread',
+  title: 'Deadlock trộn ReentrantLock (tài khoản) và synchronized (cache): khóa theo thứ tự khác nhau',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Transfer** (Spring Boot 3.4, Java 21, pod 4 vCPU) dịch vụ chuyển tiền dùng {{ReentrantLock}} theo từng {{accountId}} để serialize biến động tài khoản, cộng với một block {{synchronized}} trên {{RateLimitCache}} (cache toàn hệ thống) để giới hạn tần suất chuyển tiền của một khách hàng. Hai luồng thực hiện hai thao tác khác nhau nhưng khóa hai tài nguyên theo **thứ tự ngược lại** → deadlock.
+
+**Triệu chứng:** Lúc **10:15 ngày 21/12/2026**, p99 {{POST /api/transfer}} và {{POST /api/refund}} đều treo vĩnh viễn. Thread dump lúc 10:15:30 in {{Found one Java-level deadlock:}} giữa hai luồng: một luồng đang giữ {{ReentrantLock}} của tài khoản A và chờ monitor {{RateLimitCache}}, luồng kia đang giữ monitor {{RateLimitCache}} và chờ {{ReentrantLock}} của tài khoản B. Không exception, không OOM, CPU thấp.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 10:15:30, code {{TransferService}} và {{RateLimitCache}}.`,
+  artifacts: [
+    {
+      name: 'jstack-transfer-deadlock.txt',
+      lang: 'text',
+      content: `2026-12-21 10:15:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+Found one Java-level deadlock:
+=============================
+"transfer-thread-1":
+  waiting to lock <0x000000076ac00418> (a vn.pay.transfer.RateLimitCache)
+  which is held by "transfer-thread-2"
+  at vn.pay.transfer.TransferService.transfer(TransferService.java:55)
+  - locked <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+  at vn.pay.transfer.TransferController.transfer(TransferController.java:30)
+
+"transfer-thread-2":
+  waiting to lock <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+  which is held by "transfer-thread-1"
+  at vn.pay.transfer.TransferService.refund(TransferService.java:82)
+  - locked <0x000000076ac00418> (a vn.pay.transfer.RateLimitCache)
+  at vn.pay.transfer.TransferController.refund(TransferController.java:42)
+
+=============================
+No other deadlocks.
+
+"transfer-thread-1" #31 daemon prio=5 os_prio=0 tid=0x00007f8b9a1f4800 nid=0x5e waiting on condition  [0x00007f8b74cfd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.transfer.TransferService.transfer(TransferService.java:55)
+        - locked <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+
+"transfer-thread-2" #32 daemon prio=5 os_prio=0 tid=0x00007f8b9a1f6800 nid=0x5f waiting on condition  [0x00007f8b74bfc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.transfer.TransferService.refund(TransferService.java:82)
+        - locked <0x000000076ac00418> (a vn.pay.transfer.RateLimitCache)
+`,
+    }
+  ],
+  questions: [
+    'Tại sao jstack báo {{Found one Java-level deadlock}} giữa hai luồng, trong khi không có vòng chờ monitor đơn giản (synchronized A rồi B)?',
+    'Giải thích vì sao một luồng giữ {{ReentrantLock}} (tài khoản) và chờ {{synchronized}} (RateLimitCache), luồng kia giữ {{synchronized}} và chờ {{ReentrantLock}} — tình huống này khác gì deadlock hai synchronized thông thường.',
+    'Sửa thế nào: khóa theo thứ tự cố định toàn hệ thống, hay dùng {{tryLock}} với timeout, hay tránh trộn hai loại khóa? So sánh trade-off.'
+  ],
+  hints: [
+    'Deadlock ở đây là vòng chờ **trộn hai loại khóa**: ReentrantLock (tài khoản) và monitor synchronized (RateLimitCache). Thread-1 khóa tài khoản trước rồi đến cache; thread-2 khóa cache trước rồi đến tài khoản.',
+    'ReentrantLock không hiển thị trong jstack như monitor synchronized thông thường, nhưng HotSpot deadlock detector vẫn nhận diện được vòng chờ khi một thread đang chờ lock được held bởi thread khác.',
+    'Cách sửa chuẩn: sắp xếp thứ tự khóa toàn hệ thống (luôn lấy RateLimitCache trước, sau đó mới lấy ReentrantLock tài khoản), hoặc dùng {{tryLock(timeout)}} + backoff, hoặc không trộn hai loại khóa trong cùng đường đi.'
+  ],
+  answer: `**Tóm tắt:** {{TransferService.transfer}} giữ {{ReentrantLock}} của tài khoản nguồn rồi chờ {{synchronized}} trên {{RateLimitCache}}; {{TransferService.refund}} giữ {{synchronized}} trên {{RateLimitCache}} rồi chờ {{ReentrantLock}} của tài khoản đích. Hai luồng khóa hai tài nguyên theo thứ tự ngược lại → vòng chờ → jstack in {{Found one Java-level deadlock}}. p99 transfer/refund treo vĩnh viễn, CPU thấp. Sửa: **khóa theo thứ tự cố định toàn hệ thống** (luôn lấy RateLimitCache trước, sau đó ReentrantLock), hoặc dùng {{tryLock}} với timeout + backoff, hoặc tránh trộn hai loại khóa trong cùng đường xử lý.
+
+### Nguyên nhân gốc
+
+~~~java
+// TransferService.java — phiên bản lỗi
+public class TransferService {
+    private final Map<Long, ReentrantLock> accountLocks = new ConcurrentHashMap<>();
+    private final RateLimitCache rateLimit = new RateLimitCache();
+
+    public void transfer(Transfer t) {
+        ReentrantLock lock = accountLocks.computeIfAbsent(t.getFromAccountId(), k -> new ReentrantLock());
+        lock.lock();                                                    // (1) khóa tài khoản trước
+        try {
+            synchronized (rateLimit) {                                 // (2) rồi đến cache
+                // kiểm tra giới hạn, rồi thực hiện chuyển tiền
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void refund(Refund r) {
+        synchronized (rateLimit) {                                     // (A) khóa cache trước
+            ReentrantLock lock = accountLocks.computeIfAbsent(r.getToAccountId(), k -> new ReentrantLock());
+            lock.lock();                                               // (B) rồi đến tài khoản
+            try {
+                // hoàn hoàn tiền
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+}
+~~~
+
+1. **Hai tài nguyên, hai loại khóa**: {{ReentrantLock}} bảo vệ từng tài khoản, {{synchronized}} trên {{RateLimitCache}} bảo vệ giới hạn tần suất toàn hệ thống.
+2. **Thứ tự khóa ngược nhau**: {{transfer}} khóa tài khoản (1) rồi cache (2); {{refund}} khóa cache (A) rồi tài khoản (B). Khi hai luồng chạy song song trên hai tài khoản khác nhau, mỗi luồng giữ một phần và chờ phần kia → deadlock.
+3. **Thread-1 giữ ReentrantLock tài khoản A**, chờ monitor {{RateLimitCache}}. **Thread-2 giữ monitor {{RateLimitCache}}**, chờ ReentrantLock tài khoản B. Cả hai WAITING mãi, không ai nhả lock.
+4. **Không exception, không OOM**: Hai luồng park mãi tại {{Unsafe.park}}, các request khác gửi đến cùng endpoint cũng xếp hàng chờ lock → throughput giảm gần về không, CPU thấp.
+5. **Khác lab-thread-038**: lab-thread-038 là deadlock hai {{synchronized}} trên hai tài khoản (transfer A↔B). Ở đây là vòng chờ **trộn ReentrantLock và synchronized monitor** — nguyên nhân phổ biến khi équipe thêm {{synchronized}} vào code đã dùng {{ReentrantLock}} hoặc ngược lại, không thống nhất thứ tự khóa.
+
+### Dẫn chứng
+
+- Jstack in {{Found one Java-level deadlock:}} với hai luồng {{transfer-thread-1}} và {{transfer-thread-2}}.
+- {{transfer-thread-1}}: **waiting to lock <0x000000076ac00418> (RateLimitCache)**, **- locked <0x000000076ab2d0a0> (ReentrantLock$NonfairSync)** tại {{TransferService.transfer:55}}.
+- {{transfer-thread-2}}: **waiting to lock <0x000000076ab2d0a0> (ReentrantLock$NonfairSync)**, **- locked <0x000000076ac00418> (RateLimitCache)** tại {{TransferService.refund:82}}.
+- Lock id {{<0x...>}} khớp nhau giữa phần waiting và phần held của hai luồng — xác nhận vòng chờ thực sự, không phải trùng tình cờ.
+
+### Cách sửa
+
+**1. Khóa theo thứ tự cố định toàn hệ thống (khuyên dùng):**
+
+~~~java
+public void transfer(Transfer t) {
+    // LUÔN lấy RateLimitCache TRƯỚC, sau đó mới lấy ReentrantLock tài khoản
+    synchronized (rateLimit) {
+        ReentrantLock lock = accountLocks.computeIfAbsent(t.getFromAccountId(), k -> new ReentrantLock());
+        lock.lock();
+        try {
+            // thực hiện chuyển tiền
+        } finally {
+            lock.unlock();
+        }
+    }
+}
+
+public void refund(Refund r) {
+    synchronized (rateLimit) {
+        ReentrantLock lock = accountLocks.computeIfAbsent(r.getToAccountId(), k -> new ReentrantLock());
+        lock.lock();
+        try {
+            // hoàn tiền
+        } finally {
+            lock.unlock();
+        }
+    }
+}
+~~~
+
+Cả hai đường đi lấy khóa theo cùng thứ tự (cache → tài khoản) → không còn vòng chờ. Trade-off: critical section dài hơn (cache giữ lâu hơn), nhưng tránh deadlock.
+
+**2. Dùng tryLock với timeout + backoff:**
+
+~~~java
+ReentrantLock lock = accountLocks.computeIfAbsent(t.getFromAccountId(), k -> new ReentrantLock());
+if (lock.tryLock(2, TimeUnit.SECONDS)) {
+    try { /* ... */ } finally { lock.unlock(); }
+} else {
+    // không nhận được kịp: log, backoff, thử lại hoặc báo 503
+}
+~~~
+
+Không chờ vĩnh viễn; khi không giành được kịp, hủy và retry. Trade-off: độ phức tạp retry, có thể livelock nếu retry liên tục.
+
+**3. Không trộn hai loại khóa trong cùng đường xử lý:** Chọn một loại khóa duy nhất (ví dụ chỉ ReentrantLock cho cả tài khoản và cache, hoặc chỉ synchronized). Tránh để hai luồng giữ loại khóa khác nhau và chờ lẫn nhau.
+
+### Phòng ngừa
+
+- **Quy tắc code review:** Nếu code đã dùng {{ReentrantLock}}, cấm thêm {{synchronized}} vào cùng đường xử lý trừ khi thống nhất thứ tự khóa và ghi nhận trong tài liệu.
+- **Thứ tự khóa toàn hệ thống:** Ghi danh sách tất cả lock (monitor + ReentrantLock) và thứ tự lấy khóa bắt buộc; mọi developer phải tuân theo.
+- **Ưu tiên {{tryLock(timeout)}}:** Không bao giờ dùng lock không thời hạn trong đường xử lý request.
+- **Giám sát:** Alert số thread WAITING trên ReentrantLock/synchronized kéo dài > 10 giây; jstack định kỳ khi nghi ngờ ứng dụng bị treo.
+- **Thử nghiệm:** Chạy load test song song transfer + refund trên cùng khách hàng, verify không deadlock.
+
+> Senior tip: Trộn {{synchronized}} và {{ReentrantLock}} trong cùng đoạn mã là nấm nấm deadlock kinh điển. HotSpot deadlock detector vẫn tìm được vòng chobei (không chỉ vòng monitor thuần), nhưng rất dễ bỏ sót khi code được viết bởi hai người khác nhau. Luôn trả lời câu hỏi "nếu thêm một lock mới vào đường này, thứ tự khóa có bị đảo ngược không?" và ghi rõ thứ tự khóa trong comment hoặc tài liệu thiết kế.`,
+  rubric: [
+    'Chỉ ra đúng: vòng chờ trộn ReentrantLock (tài khoản) và synchronized (RateLimitCache), thread-1 giữ ReentrantLock chờ monitor, thread-2 giữ monitor chờ ReentrantLock, jstack báo Found one Java-level deadlock.',
+    'Giải thích vì sao khác deadlock hai synchronized thông thường: hai loại khóa khác nhau, thứ tự lấy khóa ngược nhau giữa transfer và refund.',
+    'Đề xuất sửa: khóa theo thứ tự cố định toàn hệ thống (cache trước, tài khoản sau), hoặc tryLock với timeout + backoff, hoặc không trộn hai loại khóa. So sánh trade-off.',
+    'Phòng ngừa: quy tắc không trộn synchronized/ReentrantLock cùng đường, ghi thứ tự khóa, ưu tiên tryLock timeout, giám sát thread WAITING, load test song song.'
+  ],
+  tags: ['deadlock', 'reentrantlock', 'synchronized', 'mixed-lock', 'lock-ordering', 'transfer', 'jstack', 'found-deadlock', 'try-lock']
 }
 );
