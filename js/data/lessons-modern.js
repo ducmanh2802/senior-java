@@ -7608,6 +7608,502 @@ class MerchantReport {
   ],
   related: ['modern-008', 'collections-056', 'core-063'],
   tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'hiệu suất', 'vòng for', 'Java 17'],
+},
+{
+  id: 'lesson-modern-028',
+  track: 'modern',
+  order: 28,
+  title: 'Tính giảm giá đơn hàng bằng sealed interface + record pattern (Java 21), thay vì ném exception',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Mô hình hoá loại khách hàng bằng sealed interface + record, mỗi tier là một record có cấu trúc khác nhau',
+    'Dùng record pattern bóc component ngay trong case, và guard when thêm điều kiện theo giá trị',
+    'Viết switch expression exhaustive (Java 21) trên hierarchy sealed, không cần default, không ném exception cho lỗi nghiệp vụ'
+  ],
+  body: `**Tóm tắt:** Thay vì ném exception khi loại khách hàng không xác định hoặc quy tắc giảm giá sai, ta mô hình hoá loại khách hàng bằng sealed interface + record (mỗi tier là một record có cấu trúc khác nhau), rồi dùng switch expression pattern matching (Java 21) với record pattern lồng và guard {{when}} để thêm điều kiện (VIP đơn lớn → giảm thêm). Compiler bắt buộc xử lý mọi tier (exhaustive), không còn nhánh default nuốt lặng loại mới, và không tốn chi phí stack trace cho lỗi nghiệp vụ có thể dự đoán.
+
+### sealed interface: nhóm hợp lệ mà compiler biết hết
+{{sealed interface}} (interface niêm phong) là interface chỉ cho phép các class/record liệt kê trong mệnh đề {{permits}} implements. Class lạ muốn kế thừa sẽ bị compiler chặn ngay lúc biên dịch. Vì compiler biết toàn bộ subtype, nó có thể kiểm tra một switch đã xử lý đủ mọi loại hay chưa — điều if-else bằng {{instanceof}} không làm được.
+
+~~~java
+sealed interface CustomerTier permits Regular, Vip, Wholesale {}
+
+record Regular(String id) implements CustomerTier {}
+record Vip(String id, int joinYear) implements CustomerTier {}
+record Wholesale(String id, long monthlyVolumeCents) implements CustomerTier {}
+~~~
+
+Mỗi record tự sinh constructor, accessor ({{id()}}, {{joinYear()}}...), {{equals}}/{{hashCode}}/{{toString}}; record ngầm định là {{final}}, nên tập tier là hữu hạn và đóng.
+
+### Record pattern: bóc component ngay trong case (Java 21)
+{{instanceof}} pattern (Java 16) chỉ kiểm tra kiểu và gán biến đã ép kiểu: {{if (t instanceof Vip v)}}. Record pattern (Java 21, JEP 440) đi thêm: vừa kiểm tra kiểu vừa bóc **tất cả component** của record ngay trong mẫu {{case}}.
+
+~~~java
+// Java 21 — chỉ để đọc hiểu; bài tập dưới compile bằng Java 17
+case Vip(String id, int year) -> ...
+~~~
+
+Bạn không cần gọi {{v.id()}} hay {{v.joinYear()}} nữa. Nếu component là record khác, pattern có thể **lồng** nhiều tầng, bóc sâu chỉ trong một dòng.
+
+### Guard when: điều kiện phụ cho một nhánh
+Một nhánh {{case}} có thể kèm guard — biểu thức boolean viết sau từ khoá {{when}}. Nếu pattern khớp nhưng guard sai, Java bỏ qua nhánh đó và tìm nhánh khác. Dùng khi cùng một tier cần xử lý khác nhau theo giá trị (ví dụ VIP đơn trên 100 tỷ giảm 5%, còn lại giảm 3%).
+
+~~~java
+case Vip(var id, var y) when orderCents >= 100_000_000_000L ->
+    new Applied(orderCents * 5 / 100, "VIP đơn lớn giảm 5%");
+case Vip(var id, var y) ->
+    new Applied(orderCents * 3 / 100, "VIP giảm 3%");
+~~~
+
+Quy tắc: nhánh có guard phải đứng **trước** nhánh cùng kiểu không guard, nếu không case sau không tới được (unreachable) và compiler báo lỗi. Guard không phá exhaustiveness — hai nhánh cùng tier vẫn được tính là đã xử lý hết tier đó.
+
+### PricingResult: kết quả nghiệp vụ thay exception
+~~~java
+sealed interface PricingResult permits Applied, Rejected {}
+record Applied(long discountCents, String reason) implements PricingResult {}
+record Rejected(String reason) implements PricingResult {}
+~~~
+
+Hàm tính giảm giá trả về PricingResult. Caller xử lý cả hai nhánh qua switch; không ném exception cho "tier không xác định" — đó là kết quả nghiệp vụ có thể dự đoán, caller phải xử lý (hiển thị thông báo, ghi log nghiệp vụ). Exception chỉ dành cho lỗi kỹ thuật bất thường (I/O, bug).
+
+### Switch expression exhaustive (Java 21)
+~~~java
+static PricingResult price(CustomerTier tier, long orderCents) {
+    return switch (tier) {
+        case Regular(var id) when orderCents < 50_000_000 ->
+            new Rejected("REG_MIN: đơn Regular dưới 50 triệu không giảm");
+        case Regular(var id) -> new Applied(0, "REGULAR: khách thường, không giảm");
+        case Vip(var id, var y) when orderCents >= 100_000_000_000L ->
+            new Applied(orderCents * 5 / 100, "VIP_BIG: đơn lớn giảm 5%");
+        case Vip(var id, var y) -> new Applied(orderCents * 3 / 100, "VIP: giảm 3%");
+        case Wholesale(var id, var v) ->
+            new Applied(orderCents * 7 / 100, "WHOLESALE: đại lý giảm 7%");
+    };
+}
+~~~
+
+- Không cần {{default}}: compiler biết {{CustomerTier}} chỉ 3 subtype, thiếu nhánh là **lỗi biên dịch**.
+- Thêm tier mới ({{Corporate}}) vào {{permits}}: mọi switch cũ thiếu nhánh lỗi biên dịch, bạn phải xử lý. Đây là giá trị thật của exhaustiveness.
+- Nếu lỡ thêm {{default}}, tier mới rơi vào default im lặng — mất lợi ích.
+
+### Xử lý null
+Switch pattern trên giá trị null ném {{NullPointerException}} trừ khi có {{case null}}. Tốt nhất: **không bao giờ trả null** từ hàm trả về PricingResult; dùng subtype {{Rejected}} để biểu đạt "không hợp lệ". Trong bài tập compile Java 17, kiểm tra {{null}} đầu tiên vì {{instanceof}} với null luôn trả {{false}}.
+
+### Ví dụ đời thực
+Hệ thống bán lẻ xử lý 50.000 đơn/ngày. Ban đầu tính giảm giá bằng if-else lồng và ném {{IllegalArgumentException}} khi tier lạ; log production ngập stack trace "tier không xác định" hàng nghìn dòng mỗi ngày, che mất lỗi thật và CPU tăng. Sửa: đổi sang sealed {{CustomerTier}} + {{PricingResult}}, controller dùng switch để ánh xạ Applied→200, Rejected→400. CPU quay lại mức ổn định, và khi thêm tier {{Corporate}} compiler chỉ ra đúng các chỗ cần cập nhật.
+
+### Pitfall
+- Thêm {{default}} "cho an toàn": mất exhaustiveness.
+- Dùng {{instanceof}} chain thay switch: compiler không kiểm tra thiếu/thừa nhánh.
+- Ném exception cho tier không xác định: caller quên catch, tốn stack trace.
+- Lạm dụng PricingResult cho lỗi kỹ thuật (DB timeout): lỗi hạ tầng vẫn ném exception.
+
+> Senior tip: sealed + record + switch expression tạo **contract tĩnh** giữa caller và callee. Thêm tier mới = compiler chỉ ra hết chỗ cần sửa, không phải tìm thử trong runtime.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: tại sao không ném exception cho tier không xác định, sealed interface giúp gì, record pattern khác {{instanceof}} ở chỗ nào, guard {{when}} dùng khi nào và tại sao phải đặt trước nhánh tổng quát, exhaustiveness đảm bảo gì, null xử lý thế nào, PricingResult vs Optional vs Exception chọn cái nào. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết hàm tính giảm giá theo loại khách hàng bằng {{instanceof}} pattern.`,
+  exercises: [
+    {
+      title: 'Tính giảm giá theo loại khách hàng (sealed + instanceof pattern)',
+      prompt: `Cho sealed interface {{CustomerTier}} với các record {{Regular(id)}}, {{Vip(id, joinYear)}}, {{Wholesale(id, monthlyVolumeCents)}}; và sealed {{PricingResult}} với {{Applied(discountCents, reason)}}, {{Rejected(reason)}} (tất cả record). Viết {{PricingEngine.price(CustomerTier tier, long orderCents)}} theo quy tắc short-circuit sau, **không ném exception** cho lỗi nghiệp vụ:\n- tier null → {{Rejected("TIER_NULL")}}\n- Regular: order < 50.000.000 → {{Rejected("REG_MIN")}}; >= 50.000.000 → {{Applied(0, "REGULAR")}}\n- Vip: order >= 100.000.000.000 → {{Applied(orderCents * 5 / 100, "VIP_BIG")}}; order >= 50.000.000.000 → {{Applied(orderCents * 3 / 100, "VIP")}}; dưới 50 tỷ → {{Rejected("VIP_MIN")}}\n- Wholesale: order >= 10.000.000.000 → {{Applied(orderCents * 7 / 100, "WHOLESALE")}}; dưới → {{Rejected("WHOLESALE_MIN")}}\nDùng {{instanceof}} pattern (Java 16+), không dùng switch expression (cần Java 21).`,
+      starter: `sealed interface CustomerTier permits Regular, Vip, Wholesale {}
+record Regular(String id) implements CustomerTier {}
+record Vip(String id, int joinYear) implements CustomerTier {}
+record Wholesale(String id, long monthlyVolumeCents) implements CustomerTier {}
+
+sealed interface PricingResult permits Applied, Rejected {}
+record Applied(long discountCents, String reason) implements PricingResult {}
+record Rejected(String reason) implements PricingResult {}
+
+class PricingEngine {
+    static PricingResult price(CustomerTier tier, long orderCents) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("regular duoi 50tr -> REG_MIN", () -> {
+            PricingResult r = PricingEngine.price(new Regular("K1"), 40_000_000L);
+            eq(true, r instanceof Rejected);
+            eq("REG_MIN", ((Rejected) r).reason());
+        });
+        check("regular 50tr -> Applied 0 REGULAR", () -> {
+            PricingResult r = PricingEngine.price(new Regular("K1"), 50_000_000L);
+            eq(true, r instanceof Applied);
+            eq(0L, ((Applied) r).discountCents());
+            eq("REGULAR", ((Applied) r).reason());
+        });
+        check("vip 120 ty -> VIP_BIG 5%", () -> {
+            PricingResult r = PricingEngine.price(new Vip("K2", 2020), 120_000_000_000L);
+            eq(true, r instanceof Applied);
+            eq(6_000_000_000L, ((Applied) r).discountCents());
+            eq("VIP_BIG", ((Applied) r).reason());
+        });
+        check("vip 60 ty -> VIP 3%", () -> {
+            PricingResult r = PricingEngine.price(new Vip("K2", 2020), 60_000_000_000L);
+            eq(true, r instanceof Applied);
+            eq(1_800_000_000L, ((Applied) r).discountCents());
+            eq("VIP", ((Applied) r).reason());
+        });
+        check("vip duoi 50 ty -> VIP_MIN", () -> {
+            PricingResult r = PricingEngine.price(new Vip("K2", 2020), 30_000_000_000L);
+            eq(true, r instanceof Rejected);
+            eq("VIP_MIN", ((Rejected) r).reason());
+        });
+        check("wholesale 15 ty -> WHOLESALE 7%", () -> {
+            PricingResult r = PricingEngine.price(new Wholesale("K3", 200_000_000_000L), 15_000_000_000L);
+            eq(true, r instanceof Applied);
+            eq(1_050_000_000L, ((Applied) r).discountCents());
+            eq("WHOLESALE", ((Applied) r).reason());
+        });
+        check("wholesale duoi 10 ty -> WHOLESALE_MIN", () -> {
+            PricingResult r = PricingEngine.price(new Wholesale("K3", 200_000_000_000L), 5_000_000_000L);
+            eq(true, r instanceof Rejected);
+            eq("WHOLESALE_MIN", ((Rejected) r).reason());
+        });
+        check("tier null -> TIER_NULL, khong nem exception", () -> {
+            PricingResult r = PricingEngine.price(null, 100_000_000_000L);
+            eq(true, r instanceof Rejected);
+            eq("TIER_NULL", ((Rejected) r).reason());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface CustomerTier permits Regular, Vip, Wholesale {}
+record Regular(String id) implements CustomerTier {}
+record Vip(String id, int joinYear) implements CustomerTier {}
+record Wholesale(String id, long monthlyVolumeCents) implements CustomerTier {}
+
+sealed interface PricingResult permits Applied, Rejected {}
+record Applied(long discountCents, String reason) implements PricingResult {}
+record Rejected(String reason) implements PricingResult {}
+
+class PricingEngine {
+    static PricingResult price(CustomerTier tier, long orderCents) {
+        if (tier == null) return new Rejected("TIER_NULL");
+        if (tier instanceof Regular r) {
+            if (orderCents < 50_000_000) return new Rejected("REG_MIN");
+            return new Applied(0, "REGULAR");
+        }
+        if (tier instanceof Vip v) {
+            if (orderCents >= 100_000_000_000L)
+                return new Applied(orderCents * 5 / 100, "VIP_BIG");
+            if (orderCents >= 50_000_000_000L)
+                return new Applied(orderCents * 3 / 100, "VIP");
+            return new Rejected("VIP_MIN");
+        }
+        if (tier instanceof Wholesale w) {
+            if (orderCents >= 10_000_000_000L)
+                return new Applied(orderCents * 7 / 100, "WHOLESALE");
+            return new Rejected("WHOLESALE_MIN");
+        }
+        return new Rejected("UNKNOWN_TIER");
+    }
+}`,
+      hints: [
+       'Kiểm tra {{tier == null}} đầu tiên vì {{instanceof}} với null luôn trả false.',
+       'Dùng instanceof pattern: {{if (tier instanceof Vip)}} đã ép kiểu, không cần cast.',
+       'Vip có hai mức giảm: đơn >= 100 tỷ giảm 5%, đơn >= 50 tỷ giảm 3%, dưới 50 tỷ từ chối.',
+       'Wholesale giảm 7% khi đơn >= 10 tỷ, dưới đó từ chối.'
+      ],
+      explain: `Sealed interface + record biến tập loại khách hàng thành hữu hạn và đóng, nên hàm tính giảm giá chỉ cần rẽ nhánh theo từng tier. {{instanceof}} pattern (Java 16+) vừa kiểm tra kiểu vừa tạo biến đã ép kiểu, không cần cast thủ công. Null kiểm tra đầu vì {{instanceof}} với null luôn false — nếu không, {{price(null, ...)}} sẽ rơi xuống nhánh cuối và trả UNKNOWN_TIER thay vì TIER_NULL. Mỗi tier chỉ chấp nhận các mức đơn phù hợp; tổ hợp còn lại trả {{Rejected}} với lý do. Nhờ vậy caller xử lý kết quả bằng dữ liệu ({{Applied}}/{{Rejected}}) thay vì try/catch, và không tốn stack trace cho lỗi nghiệp vụ thường gặp.\n\nLỗi hay gặp: ném exception cho tier không xác định (mất lợi ích của Result); quên kiểm tra null; dùng switch expression (cần Java 21) trong khi bài compile Java 17; quên rẽ nhánh Vip theo mức đơn.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Sealed interface {{CustomerTier permits Regular, Vip, Wholesale}} giúp gì?',
+      options: ['Cho phép mọi class implements', 'Giới hạn subtype, compiler biết toàn bộ loại tier', 'Tự động sinh record', 'Chỉ dùng cho class abstract'],
+      answer: 1,
+      explain: '{{sealed interface X permits A, B, C}} chỉ cho phép A, B, C implements X; compiler biết toàn bộ subtype. "Cho phép mọi class" là ngược lại với sealed; sealed không tự sinh record; và nó không chỉ dùng cho abstract class.'
+    },
+    {
+      q: 'Record pattern (Java 21) trong switch giúp gì?',
+      options: ['Chỉ kiểm tra kiểu', 'Kiểm tra kiểu và bóc component, không cần cast/getter', 'Ném exception nếu sai kiểu', 'Chỉ dùng với record lồng'],
+      answer: 1,
+      explain: '{{case Vip(var id, var y)}} vừa kiểm tra kiểu vừa tạo biến đã ép kiểu, không cần cast. "Chỉ kiểm tra kiểu" là instanceof cũ; record pattern dùng cho mọi record chứ không riêng record lồng; và sai kiểu trả false, không ném exception.'
+    },
+    {
+      q: 'Vì sao case {{Vip var when orderCents >= 100_000_000_000L}} phải đặt trước case {{Vip}} không guard?',
+      options: ['Để compiler chạy nhanh hơn', 'Vì case tổng quát đứng trước nuốt hết, khiến case guard không tới được và compiler báo lỗi unreachable', 'Vì guard chỉ được dùng một lần', 'Không bắt buộc, đặt đâu cũng được'],
+      answer: 1,
+      explain: 'Switch pattern xét case theo thứ tự: case {{Vip}} không guard khớp mọi Vip, nên case guard phía sau không bao giờ tới được và Java báo lỗi unreachable pattern. Ngược lại guard trước, tổng quát sau là hợp lệ.'
+    },
+    {
+      q: 'Khi nào nên dùng {{PricingResult}} thay vì ném exception?',
+      options: ['Lỗi I/O và bug', 'Lỗi nghiệp vụ caller phải xử lý (tier không xác định, đơn không đủ mức)', 'Mọi lỗi trong chương trình', 'Không bao giờ'],
+      answer: 1,
+      explain: '{{PricingResult}} dùng cho lỗi nghiệp vụ có thể dự đoán và caller phải xử lý (tier không xác định, đơn không đủ mức giảm). Exception dành cho điều kiện bất thường (I/O, bug). "Mọi lỗi" và "không bao giờ" đều sai vì mỗi công cụ có chỗ đứng.'
+    },
+  ],
+  related: ['modern-008', 'modern-010'],
+  tags: ['sealed', 'record', 'pattern matching', 'switch', 'guard when', 'PricingResult'],
+},
+{
+  id: 'lesson-modern-029',
+  track: 'modern',
+  order: 29,
+  title: 'Báo cáo doanh thu theo ngày: groupingBy + partitioningBy + teeing một lượt, và tìm top-N bằng vòng for khi stream sorted chậm hơn',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Nhóm giao dịch theo ngày và tính số đơn + tổng tiền trong một lượt bằng groupingBy + teeing, không tạo danh sách trung gian',
+    'Tách giao dịch thành công/lỗi bằng partitioningBy (cả hai key luôn có mặt) và lồng vào groupingBy theo ngày',
+    'Tìm top-N ngày doanh thu cao nhất bằng vòng for + PriorityQueue, và giải thích khi stream sorted toàn bộ chậm hơn vòng for'
+  ],
+  body: `**Tóm tắt:** Báo cáo doanh thu theo ngày cần (1) nhóm giao dịch theo ngày và tính số đơn + tổng tiền trong một lượt duyệt, (2) tách giao dịch thành công/lỗi, (3) tìm top-N ngày bán chạy nhất. Phần (1)–(2) chỉ là áp dụng lại {{Collectors.groupingBy}} + {{teeing}} + {{partitioningBy}} đã học ở bài 027; câu hỏi mới của bài này là (3): lấy N phần tử đầu **không sắp xếp cả tập**, và khi nào stream thật sự chậm hơn vòng for. Cách stream sorted+limit sắp xếp toàn bộ (O(n log n)) còn vòng for giữ {{PriorityQueue}} kích thước N (O(n log N), gần O(n) khi N << n). Bài cũng giải thích chi phí cố định của stream trên dữ liệu nhỏ gọi lặp.
+
+### Nhóm theo ngày và tách thành công/lỗi: nền tảng cho phần top-N
+Đây là cùng kỹ thuật bài 027, áp vào dữ liệu theo ngày. Mỗi giao dịch: {{record Tx(String id, java.time.LocalDate date, long amountCents, boolean ok)}}.
+
+~~~java
+Map<LocalDate, DayStats> byDay = txs.stream().collect(Collectors.groupingBy(
+    Tx::date,
+    Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+        (count, sum) -> new DayStats(count, sum))));
+~~~
+
+{{groupingBy(date, downstream)}}: classifier gom giao dịch theo ngày, downstream {{teeing}} gộp {{counting}} và {{summingLong}} trong một lượt, không tạo danh sách trung gian cho mỗi ngày. {{partitioningBy(Tx::ok)}} bọc bên dưới luôn sinh cả key {{true}}/{{false}}, nhóm rỗng vẫn có giá trị 0 với counting/summingLong:
+
+~~~java
+Map<LocalDate, Map<Boolean, DayStats>> byDayAndStatus = txs.stream().collect(Collectors.groupingBy(
+    Tx::date,
+    Collectors.partitioningBy(Tx::ok,
+        Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),
+            (count, sum) -> new DayStats(count, sum)))));
+~~~
+
+{{map.get(ngay).get(true)}} = stats thành công, {{.get(false)}} = stats lỗi. Phần này chỉ là "nền": bài 027 đã giải thích chi phí và cách tránh vật chất hoá, ở đây ta dùng nó để có bảng tổng theo ngày, rồi trả lời câu hỏi khó hơn: lấy N ngày cao nhất mà không sắp xếp toàn bộ.
+
+### Tìm top-N ngày: stream sorted vs vòng for + heap
+Muốn lấy 3 ngày doanh thu cao nhất. Cách stream: {{entrySet().stream().sorted(Map.Entry.comparingByValue(Comparator.reverseOrder())).limit(3)}} — sắp xếp **toàn bộ** bản ghi (O(n log n)), rồi lấy 3 phần tử đầu. Với n ngày lớn, đây là việc thừa thãi: nếu chỉ cần 3 trong 30.000 ngày, bạn vẫn so sánh hàng nghìn cặp để chọn 3.
+
+Cách vòng for: duyệt từng entry, giữ một {{PriorityQueue<Entry<LocalDate,Long>>}} kiểu min-heap kích thước 3. Nếu heap chưa đầy, thêm; nếu đầy và entry mới lớn hơn đỉnh heap, xoá đỉnh thêm entry mới. Chi phí O(n log 3), gần O(n), và không sắp xếp toàn bộ.
+
+~~~java
+PriorityQueue<Map.Entry<LocalDate, Long>> heap = new PriorityQueue<>(
+    Comparator.comparingLong(Map.Entry::getValue));
+for (Map.Entry<LocalDate, Long> e : dayTotals.entrySet()) {
+    if (heap.size() < 3) heap.offer(e);
+    else if (e.getValue() > heap.peek().getValue()) { heap.poll(); heap.offer(e); }
+}
+~~~
+
+Vì sao min-heap: đỉnh heap là phần tử **nhỏ nhất** trong N phần tử hiện tại. Chỉ cần so entry mới với đỉnh: nếu entry mới nhỏ hơn hoặc bằng đỉnh, nó chắc chắn không thuộc top-N, bỏ qua; nếu lớn hơn, đỉnh bị đẩy ra và entry mới vào. Bộ nhớ luôn O(N), không O(n), và không cần giữ danh sách đã sắp xếp.
+
+Làm rõ khi bằng nhau: code trên chỉ thay thế khi entry mới **lớn hơn** đỉnh, nên entry bằng đỉnh không thay thế — top-N vẫn hợp lệ nếu dữ liệu không trùng ngày. Nếu cần kết quả ổn định với bằng điểm, thêm tie-breaker vào comparator (ví dụ ưu tiên ngày cũ) và viết test có bằng điểm; nếu không, thứ tự giữa các bằng điểm là chi tiết triển khai.
+
+Bảng chi phí (n = số ngày, N = số phần tử cần):
+
+| Cách | Thời gian | Bộ nhớ | Khi nào chọn |
+|---|---|---|---|
+| stream sorted().limit(N) | O(n log n) | O(n) nếu vật chất hoá toàn bộ | n nhỏ, hoặc cần cả thứ tự/phân phối |
+| vòng for + min-heap | O(n log N) | O(N) | N << n, hot path, không được sắp xếp cả tập |
+| vòng for + mảng + sắp xếp mảng con | O(n + N log N) | O(N) | N nhỏ, dữ liệu đã ở mảng, cần code đơn giản |
+
+Khi stream sorted() + limit() vẫn hợp lý: n không lớn (vài nghìn ngày), bạn cần cả thứ tự giảm dần để vẽ đồ thị, hoặc input đã sắp xếp sẵn. Với dữ liệu triệu giao dịch/ngày và chỉ cần top 10, heap thắng rõ.
+
+Khi nào stream chậm hơn vòng for:
+1. Dữ liệu nhỏ gọi liên tục trên đường nóng: mỗi lần {{stream()}} dựng Stream, Spliterator, lambda, pipeline — chi phí cố định lớn hơn phép tính trên vài phần tử.
+2. Chỉ cần top-N nhỏ: sorted toàn bộ vật chất hoá/sắp xếp hết, vòng for + heap chỉ giữ N phần tử.
+3. Boxing: {{Stream<Long>}} mỗi phần tử là đối tượng Long; {{long[]}} + vòng for không boxing.
+
+### Ví dụ đời thực
+Báo cáo top 3 ngày bán chạy của tháng, hệ thống 2 triệu giao dịch/ngày. Bản đầu dùng stream sorted toàn bộ để lấy top 10: mỗi ngày sắp xếp hàng triệu bản ghi, CPU cao, job chạy chậm. Đổi sang vòng for + heap kích thước 10: thời gian giảm còn một phần nhỏ, bộ nhớ O(10) thay vì O(n). Phần nhóm theo ngày vẫn giữ stream + teeing vì dữ liệu vừa và đọc dễ.
+
+### Pitfall
+- {{groupingBy(classifier)}} mặc định tạo List mỗi ngày; truyền {{teeing}} làm downstream để không vật chất hoá.
+- {{partitioningBy}} lấy một key mà quên kiểm tra key kia có thể bỏ qua bên lỗi.
+- {{sorted().limit(N)}} trên dữ liệu lớn: sắp xếp hết chỉ để lấy N phần tử đầu, vòng for + heap nhanh hơn.
+- Dùng {{double}} cho tiền: sai số làm tròn; tiền thật dùng {{long}} xu hoặc {{BigDecimal}}.
+
+> Senior tip: stream cho báo cáo vừa và đọc dễ; vòng for + cấu trúc dữ liệu nhỏ (heap, mảng primitive) cho hot path cần top-N hoặc tính toán lặp đi lặp lại. Luôn đo bằng JMH trước khi kết luận.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: groupingBy + teeing tính hai chỉ số một lượt như thế nào, partitioningBy khác groupingBy boolean ở điểm hữu ích gì, top-N bằng stream sorted so với vòng for + heap thì cách nào nhanh hơn và khi nào, stream chậm hơn vòng for khi nào (ba lý do trên), boxing chi phí thế nào, PriorityQueue min-heap giữ top-N ra sao. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết báo cáo theo ngày và top-N ngày bằng vòng for.`,
+  exercises: [
+    {
+      title: 'Báo cáo theo ngày và top-N: groupingBy + partitioningBy + teeing + vòng for heap',
+      prompt: `Cho {{record Tx(String id, java.time.LocalDate date, long amountCents, boolean ok)}} và {{record DayStats(long count, long totalCents)}}. Viết {{DailyReport.byDay(List<Tx> txs)}} trả về {{Map<java.time.LocalDate, Map<Boolean, DayStats>>}}: ngày → (ok → stats, !ok → stats).\n- Giao dịch ok=true tính vào key true, ok=false vào key false.\n- Mỗi ngày phải có **cả hai key** true và false (count 0, total 0 nếu bên đó rỗng).\n- Dùng một stream với {{groupingBy}} + {{partitioningBy}} + {{teeing}}.\n- {{topNDays(List<Tx> txs, int n)}} trả về {{List<Map.Entry<LocalDate, Long>>}}: tổng tiền các giao dịch **ok=true** theo ngày, xếp giảm dần theo tổng, tối đa n phần tử; n <= 0 → danh sách rỗng. Giao dịch ok=false không tính vào tổng; các ngày bằng tổng có thể ở thứ tự bất kỳ.\n- Danh sách rỗng → map rỗng.`,
+      starter: `import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String id, LocalDate date, long amountCents, boolean ok) {}
+record DayStats(long count, long totalCents) {}
+
+class DailyReport {
+    static Map<LocalDate, Map<Boolean, DayStats>> byDay(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static java.util.List<Map.Entry<LocalDate, Long>> topNDays(List<Tx> txs, int n) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Tx t(String id, int y, int m, int d, long amt, boolean ok) {
+        return new Tx(id, java.time.LocalDate.of(y, m, d), amt, ok);
+    }
+    public static void main(String[] args) {
+        check("danh sach rong -> map rong", () -> {
+            eq(true, DailyReport.byDay(java.util.List.of()).isEmpty());
+        });
+        check("mot giao dich thanh cong", () -> {
+            Map<java.time.LocalDate, Map<Boolean, DayStats>> r = DailyReport.byDay(java.util.List.of(t("G1", 2024, 1, 5, 1000, true)));
+            Map<Boolean, DayStats> inner = r.get(java.time.LocalDate.of(2024, 1, 5));
+            eq(1L, inner.get(true).count());
+            eq(1000L, inner.get(true).totalCents());
+            eq(0L, inner.get(false).count());
+            eq(0L, inner.get(false).totalCents());
+        });
+        check("mot giao dich that bai", () -> {
+            Map<java.time.LocalDate, Map<Boolean, DayStats>> r = DailyReport.byDay(java.util.List.of(t("G1", 2024, 1, 5, 1000, false)));
+            eq(0L, r.get(java.time.LocalDate.of(2024, 1, 5)).get(true).count());
+            eq(1L, r.get(java.time.LocalDate.of(2024, 1, 5)).get(false).count());
+            eq(1000L, r.get(java.time.LocalDate.of(2024, 1, 5)).get(false).totalCents());
+        });
+        check("ca hai key luon co mat", () -> {
+            Map<java.time.LocalDate, Map<Boolean, DayStats>> r = DailyReport.byDay(java.util.List.of(t("G1", 2024, 1, 5, 1000, true)));
+            eq(true, r.get(java.time.LocalDate.of(2024, 1, 5)).containsKey(true));
+            eq(true, r.get(java.time.LocalDate.of(2024, 1, 5)).containsKey(false));
+        });
+        check("nhieu giao dich cung ngay", () -> {
+            Map<java.time.LocalDate, Map<Boolean, DayStats>> r = DailyReport.byDay(java.util.List.of(
+                t("G1", 2024, 1, 5, 1000, true), t("G2", 2024, 1, 5, 2500, false), t("G3", 2024, 1, 5, 500, true)));
+            DayStats ok = r.get(java.time.LocalDate.of(2024, 1, 5)).get(true);
+            eq(2L, ok.count());
+            eq(1500L, ok.totalCents());
+            DayStats notOk = r.get(java.time.LocalDate.of(2024, 1, 5)).get(false);
+            eq(1L, notOk.count());
+            eq(2500L, notOk.totalCents());
+        });
+        check("nhieu ngay tach map", () -> {
+            Map<java.time.LocalDate, Map<Boolean, DayStats>> r = DailyReport.byDay(java.util.List.of(
+                t("G1", 2024, 1, 5, 1000, true), t("G2", 2024, 1, 6, 2000, true)));
+            eq(2, r.size());
+        });
+        check("topN lay 2 ngay lon nhat", () -> {
+            List<Map.Entry<LocalDate, Long>> r = DailyReport.topNDays(java.util.List.of(
+                t("G1", 2024, 1, 5, 1000, true),
+                t("G2", 2024, 1, 6, 3000, true),
+                t("G3", 2024, 1, 7, 2000, true)), 2);
+            eq(2, r.size());
+            eq(java.time.LocalDate.of(2024, 1, 6), r.get(0).getKey());
+            eq(3000L, r.get(0).getValue());
+            eq(java.time.LocalDate.of(2024, 1, 7), r.get(1).getKey());
+            eq(2000L, r.get(1).getValue());
+        });
+        check("topN bo qua giao dich that bai", () -> {
+            List<Map.Entry<LocalDate, Long>> r = DailyReport.topNDays(java.util.List.of(
+                t("G1", 2024, 1, 8, 999999, false),
+                t("G2", 2024, 1, 8, 500, true),
+                t("G3", 2024, 1, 9, 700, true)), 2);
+            eq(2, r.size());
+            eq(java.time.LocalDate.of(2024, 1, 9), r.get(0).getKey());
+            eq(700L, r.get(0).getValue());
+            eq(java.time.LocalDate.of(2024, 1, 8), r.get(1).getKey());
+            eq(500L, r.get(1).getValue());
+        });
+        check("topN n <= 0 -> danh sach rong", () -> {
+            eq(true, DailyReport.topNDays(java.util.List.of(t("G1", 2024, 1, 5, 1000, true)), 0).isEmpty());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+record Tx(String id, LocalDate date, long amountCents, boolean ok) {}
+record DayStats(long count, long totalCents) {}
+
+class DailyReport {
+    static Map<LocalDate, Map<Boolean, DayStats>> byDay(List<Tx> txs) {
+        return txs.stream().collect(Collectors.groupingBy(
+            Tx::date,
+            Collectors.partitioningBy(Tx::ok,
+                Collectors.teeing(Collectors.counting(),
+                    Collectors.summingLong(Tx::amountCents),
+                    (count, sum) -> new DayStats(count, sum)))));
+    }
+
+    static java.util.List<Map.Entry<LocalDate, Long>> topNDays(List<Tx> txs, int n) {
+        if (n <= 0) return java.util.List.of();
+        Map<LocalDate, Long> totals = new java.util.HashMap<>();
+        for (Tx t : txs) {
+            if (t.ok()) totals.merge(t.date(), t.amountCents(), Long::sum);
+        }
+        java.util.PriorityQueue<Map.Entry<LocalDate, Long>> heap =
+            new java.util.PriorityQueue<>(java.util.Comparator.comparingLong(Map.Entry::getValue));
+        for (Map.Entry<LocalDate, Long> e : totals.entrySet()) {
+            if (heap.size() < n) heap.offer(e);
+            else if (e.getValue() > heap.peek().getValue()) {
+                heap.poll();
+                heap.offer(e);
+            }
+        }
+        java.util.List<Map.Entry<LocalDate, Long>> result = new java.util.ArrayList<>(heap);
+        result.sort(Map.Entry.<LocalDate, Long>comparingByValue().reversed());
+        return result;
+    }
+}`,
+      hints: [
+       'Cấp ngoài: {{groupingBy(Tx::date, ...)}}; cấp giữa: {{partitioningBy(Tx::ok, ...)}} tự sinh cả hai key true/false.',
+       '{{teeing(counting(), summingLong(amountCents), (count, sum) -> new DayStats(count, sum))}} gom hai chỉ số trong một lượt.',
+       'topNDays: duyệt totals, giữ min-heap kích thước n, sau đó sắp xếp giảm dần để trả về.',
+       'topNDays chỉ tính giao dịch ok=true (ok=false không vào tổng), rồi duyệt với min-heap kích thước n và sắp xếp giảm dần.',
+      ],
+      explain: `groupingBy + partitioningBy + teeing cho báo cáo theo ngày **một lượt duyệt**: groupingBy chia theo ngày, partitioningBy chia thành công/lỗi (luôn đủ hai key true/false, bên rỗng là 0), teeing gộp số đơn và tổng tiền. Vì {{teeing}} chỉ nhận hai collector, lớp trong gộp counting và summingLong thành cặp (count, sum); lớp ngoài dựng {{DayStats}}.\n\nTop-N ngày: vòng for duy trì min-heap kích thước n. Mỗi entry mới so với đỉnh heap (phần tử nhỏ nhất trong top-n hiện tại); nếu lớn hơn thì xoá đỉnh thêm entry mới. Cuối cùng sắp xếp heap (chỉ n phần tử) giảm dần. Khi N << n (top nhỏ so với số ngày), chi phí O(n log N) gần O(n), nhanh hơn stream sorted toàn bộ O(n log n).\n\nLỗi hay gặp: quên khởi tạo key false (khác partitioningBy không tự sinh); dùng double cho tiền gây sai số làm tròn; sorted().limit(N) trên dữ liệu lớn sắp xếp thừa; dùng stream() trong vòng lặp lồng trên danh sách nhỏ (chi phí dựng pipeline áp đảo).`,
+    },
+  ],
+  check: [
+    {
+      q: '{{Collectors.teeing(counting(), summingLong(...), merge)}} tính gì trong một lượt duyệt?',
+      options: ['Chỉ đếm phần tử', 'Đếm số phần tử và tổng giá trị, rồi gộp bằng merge', 'Sắp xếp rồi lấy phần tử lớn nhất', 'Chia thành hai nhóm đúng/sai'],
+      answer: 1,
+      explain: '{{teeing}} gửi cùng một phần tử cho hai collector (counting và summingLong) rồi gọi merge để gộp hai kết quả. Đếm là chỉ một phần của teeing; sắp xếp là sorted; chia đúng/sai là partitioningBy.'
+    },
+    {
+      q: 'Điểm khác biệt hữu ích của {{partitioningBy}} so với {{groupingBy}} theo cùng một predicate?',
+      options: ['Nhanh hơn', 'Chỉ chia được 3 nhóm', 'Luôn có cả key true và false trong map', 'Trả về List thay vì Map'],
+      answer: 2,
+      explain: '{{partitioningBy}} luôn chứa cả hai khóa Boolean; nhóm không có phần tử vẫn có giá trị downstream (0 với counting/summingLong), nên không cần getOrDefault. Nó chỉ chia được đúng 2 nhóm.'
+    },
+    {
+      q: 'Vì sao vòng for + PriorityQueue tìm top-N nhanh hơn stream sorted() trên dữ liệu lớn?',
+      options: ['Vòng for luôn nhanh hơn stream', 'Stream sorted sắp xếp toàn bộ O(n log n) chỉ để lấy N phần tử đầu, heap chỉ giữ N phần tử O(n log N)', 'PriorityQueue không cần comparator', 'Stream không thể dùng limit()'],
+      answer: 1,
+      explain: '{{stream().sorted(...).limit(N)}} sắp xếp hết n phần tử rồi cắt N phần tử đầu. Vòng for + min-heap kích thước N chỉ duy trì N phần tử lớn nhất, chi phí O(n log N) gần O(n) khi N << n, và không vật chất hoá toàn bộ danh sách đã sắp xếp.'
+    },
+    {
+      q: 'Khi nào stream thường chậm hơn vòng for trên cùng dữ liệu?',
+      options: ['Dữ liệu lớn gọi một lần', 'Dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí dựng pipeline áp đảo phép tính', 'Dữ liệu nằm trong RAM', 'Chạy song song trên nhiều luồng'],
+      answer: 1,
+      explain: 'Với dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí cố định dựng Stream/Spliterator/lambda/pipeline lớn hơn phép tính trên vài phần tử. Trên dữ liệu lớn gọi một lần, stream dễ đọc và hiệu năng chấp nhận được.'
+    },
+  ],
+  related: ['modern-001', 'modern-027'],
+  tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'PriorityQueue', 'top-N', 'hiệu suất'],
 }
 );
 ;

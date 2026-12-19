@@ -4022,6 +4022,8 @@ window.DATA_INDEX = {
     {"id":"lesson-modern-025","track":"modern","order":25,"title":"Top-K theo nhóm bằng custom Collector: combiner phải cắt lại K, characteristics và vì sao heap giới hạn thắng sorted toàn cục","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-modern-026","track":"modern","order":26,"title":"Kết quả nghiệp vụ bằng sealed interface và record + pattern matching (Java 21): đơn vay thay cho ném exception","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-modern-027","track":"modern","order":27,"title":"Báo cáo doanh thu theo thương gia: groupingBy, partitioningBy, teeing một lượt, và khi stream thua vòng for","level":"senior","minutes":40,"ex":2},
+    {"id":"lesson-modern-028","track":"modern","order":28,"title":"Tính giảm giá đơn hàng bằng sealed interface + record pattern (Java 21), thay vì ném exception","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-modern-029","track":"modern","order":29,"title":"Báo cáo doanh thu theo ngày: groupingBy + partitioningBy + teeing một lượt, và tìm top-N bằng vòng for khi stream sorted chậm hơn","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-concurrency-001","track":"concurrency","order":1,"title":"Java Memory Model: visibility, volatile và happens-before","level":"mid","minutes":30,"ex":2},
     {"id":"lesson-concurrency-002","track":"concurrency","order":2,"title":"synchronized, ReentrantLock và Atomic: chọn đúng công cụ, tránh deadlock","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-003","track":"concurrency","order":3,"title":"ExecutorService và ThreadPoolExecutor: thứ tự core → queue → max → reject, sizing và shutdown","level":"senior","minutes":35,"ex":2},
