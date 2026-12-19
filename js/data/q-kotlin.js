@@ -4065,5 +4065,231 @@ Hệ thống nhập đơn hàng bulk (Spring Boot 3, Hibernate 6, Kotlin): tính
 > Senior tip: id do ứng dụng gán + {{save()}} là cặp trả {{merge}} (SELECT+INSERT); dùng {{Persistable.isNew()}} để ép {{persist}} (chỉ INSERT). Data class dành cho DTO/value object, entity dùng {{open class}} + {{var}} + validation trong constructor nghiệp vụ, không để validation chỉ ở {{init}} vì Hibernate không chạy {{init}} khi sinh no-arg constructor.`,
   follow: ['Vì sao id ứng dụng gán khác null khiến save() gọi merge (SELECT + INSERT)?', 'Persistable.isNew() thay đổi hành vi save() như thế nào?', 'No-arg constructor kotlin-jpa có chạy init block không, và validation đặt ở đâu?'],
   tags: ['JPA', 'Hibernate', 'Spring Data JPA', 'Persistable', 'merge', 'persist', 'data class', 'entity', 'kotlin-jpa', 'all-open']
+},
+{
+  id: 'kotlin-069', topic: 'kotlin', level: 'senior',
+  q: 'Ban viet ham kiem tra null bang require roi dung bien sau do, nhung Kotlin bao khong the smart cast va bat buoc dung !!. Vi sao smart cast bi tu choi, va ban viet contract rieng cho ham validation nhu the nao?',
+  a: `**Tom tat:** Smart cast la Kotlin tu hiep kieu bien thanh khong-null sau khi kiem tra null trong if, when hoac require, giup dung bien khong can {{!!}}. Nhung smart cast chi tin voi bien {{val}} cuc bo hoac thuoc tinh read-only khong bi doi boi luong khac. Voi {{var}}, thuoc tinh {{open}}, hoac bien dung trong lambda, compiler tu choi vi gia tri co the thay doi giua luc kiem tra va luc dung. Khi smart cast tu choi, hay tach bien {{val}} cuc bo, hoac viet ham validation co contract ({{returns() implies (giaTri != null)}}) de compiler biet ham tra ve ng am gia tri khong-null, sau do dung truc tiep khong can {{!!}}.
+
+### Co che smart cast
+Khi Kotlin thay if (ten != null) va sau do dung ten.length trong nhanh do, compiler ghi "ten la khong-null" trong nhanh do, goi la smart cast: compiler tu hiep kieu theo luong dieu khien, khong can ghi kieu lai. Dieu nay hoat dong vi Kotlin phan tich luong dieu khien, moi duong di vao nhanh deu da qua kiem tra null.
+
+~~~kotlin
+fun printLength(name: String?) {
+    if (name != null) {
+        println(name.length) // smart cast: name la String o day
+    }
 }
+~~~
+
+### Vi sao compiler tu choi smart cast
+- Bien {{var}}: luong khac co the gan null vao bien giua luc kiem tra va luc dung, nen Kotlin khong tin.
+- Thuoc tinh {{open}} hoac co getter: getter co the tra gia tri khac nhau moi lan goi.
+- Bien dung trong lambda: lambda co the chay lai hoac chay o luong khac.
+
+Ma minh hoa bi tu choi:
+~~~kotlin
+var name: String? = null
+if (name != null) {
+    println(name.length) // LOI: chi smart cast duoc val, khong phai var
+}
+~~~
+
+Sua bang bien cuc bo val:
+~~~kotlin
+val cucBo = name
+if (cucBo != null) {
+    println(cucBo.length) // OK
+}
+~~~
+
+### Viet contract rieng cho ham validation
+Neu co ham {{fun requireNotNull(value: String?, message: String): String}} nem khi null, compiler khong tu biet sau khi goi xong {{value}} la non-null, tru khi khai bao contract:
+
+~~~kotlin
+fun requireNotNull(value: String?, message: String): String {
+    contract {
+        returns() implies (value != null)
+    }
+    require(value != null) { message }
+    return value
+}
+~~~
+
+contract returns() implies (value != null) noi voi compiler: neu ham tra ve binh thuong (khong nem), thi {{value}} chac chan khac null, nen bien truyen vao duoc smart cast ngay sau khi goi. Ham phai duoc goi ngay khi khai bao bien {{val}} thi smart cast moi ap dung:
+
+~~~kotlin
+val name = requireNotNull(request.name, "thieu ten")
+println(name.length) // OK, nhi contract
+~~~
+
+Neu khong dung contract, ban phai dung {{value ?: throw IllegalArgumentException(message)}} hoac {{require(value != null)}} roi {{value!!}} — va {{!!}} la duong lop ngan nhung mat nghia context loi.
+
+### Pitfall production
+- Contract khong lam che bien neu nam o module khac va khong co metadata Kotlin day du; dat ham validation chung o module Kotlin duoc ca hai ben su dung.
+- Contract khong thay the validation runtime: {{require}} van phai chay, contract giup compiler chi.
+- Alao viet contract sai (bang contract noi ham khong nem ma ham lai nem) — compiler se tin va tao loi kho tim.
+
+### Vi du doi thuc
+Dich vu xac nhan don hang nhan {{orderId: String?}} tu header. Ban dau code viet:
+~~~kotlin
+require(orderId != null) { "Thieu orderId" }
+repo.find(orderId!!) // !! van can, kho doc va thieu nghia context
+~~~
+
+Sau khi viet ham validation chung:
+~~~kotlin
+fun requireOrderId(id: String?): String {
+    contract { returns() implies (id != null) }
+    require(id.isNotBlank()) { "Thieu ma don hang" }
+    return id
+}
+~~~
+
+va goi {{val id = requireOrderId(header)}} thi compiler smart cast {{id}} thanh {{String}}, khong can {{!!}}. Trong 3 thang sau dich vu nay, so NPE do {{!!}} quen kiem tra giam tu 4 ve 0, va cac ham validation duoc tai dung o 6 module.
+
+### Tra loi mau khi phong van
+Smart cast la Kotlin tu hiep kieu bien thanh khong-null sau khi kiem tra null trong if, when hoac require, nhung chi tin voi bien val cuc bo hoac thuoc tinh read-only khong bi doi boi luong khac. Voi var, thuoc tinh open, hoac bien trong lambda, compiler tu choi vi gia tri co the thay doi giua luc kiem tra va luc dung. Khi do tach bien val cuc bo, hoac viet ham validation co contract returns() implies de compiler biet tra ve ng am gia tri khong null, sau do dung truc tiep khong can !!. Troi !! vi no nem NPE khong co nghia context neu invariant sai. Contract giup compiler, khong thay the validation runtime — require van phai chay. Trong du an, ham validation chung co contract giup lo bo !! o 6 module va so NPE lien quan giam ve khong.
+
+> Senior tip: smart cast va contract la cong cu compiler, khong phai bao ve runtime; van can require o bien gui, va dat ham validation co contract o module chung de toan tai dung thay tung nguoi viet !! theo cach rieng.`,
+  follow: ['Bien var vi sao khong duoc smart cast sau kiem tra null?', 'Contract returns() implies co nghia la gi va khi nao can viet?', 'Khi nao nen dung !! thay vi contract hoac val tach ra?'],
+  tags: ['smart cast', 'contract', 'require', 'null safety']
+},
+{
+  id: 'kotlin-070', topic: 'kotlin', level: 'senior',
+  q: 'Ban muon them xu ly truoc sau cac phuong thuc cua mot interface khong sua class hien tai, va class cua lai final hoac khong the ke thua. Interface delegation by trong Kotlin giup gi, va cam bat nao khi dung?',
+  a: `**Tom tat:** Interface delegation (class Wrapper by delegate) la Kotlin tu sinh toan bo phuong thuc cua interface goi sang doi tuong delegate, giut viet mau Thiet ke Tranh trang (Decorator) va chuyen tien (forwarding) ngan gan khong can ke thua. Dung khi muon them xu ly truoc sau, dong bo class final, hoac ket hop nhieu hanh vi vao mot doi tuong. Han che: khong thay duoc hanh vi delegate tru khi viet lai tung phuong thuc, this trong delegate tham chieu doi tuong delegate khong phai wrapper, va delegation khong tu dong mang annotation hoac access modifier cua wrapper.
+
+### Co che delegation
+Khi viet {{class OrderLogger(val order: Order) : Order by order}}, compiler sinh cac phuong thuc {{getId()}}, {{place()}}, … cua {{Order}} trong {{OrderLogger}}, moi phuong thuc goi ngam sang {{order}}. Ban chi can override phuong thuc muon thay doi; con lai chuyen tien tu dong.
+
+~~~kotlin
+interface Order {
+    fun place()
+    fun cancel()
+}
+
+class OrderLogger(private val order: Order, private val logger: Logger) : Order by order {
+    override fun place() {
+        logger.info("Dang dat don") // xu ly truoc
+        order.place()                  // goi delegate
+        logger.info("Da dat don")    // xu ly sau
+    }
+    // cancel() duoc sinh tu dong: goi order.cancel()
+}
+~~~
+
+### Khi dung delegation so voi ke thua
+| Tinh huong | Chon |
+|---|---|
+| Them log, kiem tra quyen, do thoi gian cho nhieu phuong thuc | Delegation |
+| Dich dich la final, khong the mo | Delegation |
+| Muon thay doi hanh vi nhieu phuong thuc, khong chi them xu ly truoc sau | Ke thua hoac viet lai |
+| Can this tro ve wrapper trong luong goi | Ke thua |
+
+### Cam bat khi dung
+- this trong delegation: khi {{order.place()}} noi bo goi {{this.khac()}}, this la doi tuong order (delegate), khong phai OrderLogger. Neu delegate goi lai phuong thuc wrapper da override, lenh goi do khong di qua wrapper — vong lap hoac hanh vi khong mong muon.
+- Override mot phan: neu override {{place()}} nhung qu bo {{order.place()}}, delegate khong duoc chay cho phuong thuc do — phai goi ro rang.
+- Khoi tao vong: {{class A by B()}} va {{class B by A()}} gay vong lap khoi tao, StackOverflowError.
+- Serialization va equals: wrapper khong tu dong bang delegate; neu phep data class wrapper, equals so sanh ca delegate reference.
+- Annotation: {{@Transactional}} dat tren wrapper method co the khong hoat dong nhu mong muon neu Spring proxy nhin class wrapper thay delegate — dat annotation tren service chua wrapper, khong chi tren method duoc forward.
+
+### Vi du doi thuc
+He thong thanh toan co interface {{PaymentGateway}} voi 12 phuong thuc. Can them log moi loi goi va do thoi gian, nhung class hien tai la final do thu vien cung cap. Ban dau ke thua va viet lai het 12 phuong thuc — doan dai, de bo sot khi thu vien them method moi. Sau do chuyen sang delegation:
+
+~~~kotlin
+class PaymentGatewayLogger(
+    private val gateway: PaymentGateway,
+    private val metrics: Metrics
+) : PaymentGateway by gateway {
+    override fun charge(request: ChargeRequest): ChargeResult {
+        val batDau = System.currentTimeMillis()
+        return try {
+            gateway.charge(request)
+        } finally {
+            metrics.record("charge", System.currentTimeMillis() - batDau)
+        }
+    }
+}
+~~~
+
+Khi thu vien nap cap them phuong thuc {{refund()}}, {{PaymentGatewayLogger}} tu dong co {{refund()}} chuyen tien — khong can sua wrapper. So phuong thuc phai du toi giam tu 12 xuong 1, va khi them method moi khong con loi quên implement.
+
+### Tra loi mau khi phong van
+Interface delegation by trong Kotlin cho compiler sinh toan bo phuong thuc cua mot interface va goi ngam sang doi tuong delegate, nen viet Decorator ngan gan khong ke thua — co ich khi class dich la final hoac chi muon them xu ly truoc sau nhu log, do luan, kiem tra quyen. Chi override phuong thuc can thay doi, con lai chuyen tien tu dong. Nhung nho this trong delegate tro toi doi tuong delegate khong phai wrapper, nen lenh goi noi bo cua delegate khong di qua wrapper; neu can thay doi hanh vi nhieu method, ke thua hoac viet lai ro rang hon. Tranh delegation vong va dat annotation nhu @Transactional tren service chua wrapper neu Spring proxy can nhin wrapper. Trong du an thanh toan, delegation giam 12 method xuong 1 khi them log, va tu dong nhan method moi khi thu vien nap cap.
+
+> Senior tip: delegation thay ke thua khi muc dich la them xu ly xung quanh, khong phai lam lai tu dau; neu wrapper phai thay doi hon ba phan tu method cua interface, hay xem co nen thiet ke lai interface khong phai goi boc.`,
+  follow: ['this trong delegation tro toi doi tuong nao, va sao do quan trong?', 'Khi nao ke thua phu hop hon delegation?', 'Them method moi vao interface thi wrapper delegation can sua khong?'],
+  tags: ['interface delegation', 'mau tranh trang', 'ke thua hop', 'ke thua']
+},
+{
+  id: 'kotlin-071', topic: 'kotlin', level: 'lead',
+  q: 'Ban can goi SDK Java su dung callback (listener hoac completion handler) tu code Kotlin coroutine Flow. Lam sao bien callback thanh Flow an toan, xu ly backpressure, don dep resource khi collector huy, va tranh lot roi listener trong SDK?',
+  a: `**Tom tat:** {{callbackFlow}} chuyen API callback Java thanh Kotlin Flow lan: moi lan thu nhan (collect) dang ky callback rieng, day phan tu qua {{channel.send}}, va trong {{awaitClose}} go bo listener hoac dong resource. Neu API Java chi goi callback mot lan (vi du kieu future-style), dung {{suspendCancellableCoroutine}} thay vi {{callbackFlow}}. Khi can gioi han so phan tu dang cho (backpressure), dung {{channelFlow}} voi {{SendChannel}} co kich thuoc. Huy Flow chay {{awaitClose}}, go bo listener, khong de listener lot roi trong SDK.
+
+### Co che callbackFlow
+{{callbackFlow}} nhan mot khoi khoi tao. Ben trong, dang ky listener/callback cua SDK Java, roi goi {{channel.send(event)}} moi lan callback chay. {{channel.send}} la ham cho (suspend) — neu collector chua, no cho den khi co cho, day chinh la chat lieu backpressure don gian. {{awaitClose}} chua ma don dep (go bo listener, dong ket noi) va chay khi Flow bi thu het hoac collector huy.
+
+~~~kotlin
+fun trackEvents(orderId: String): Flow<TrackingEvent> = callbackFlow {
+    val listener = object : TrackingListener {
+        override fun onEvent(event: TrackingEvent) {
+            try {
+                channel.send(event) // day su kien cho collector
+            } catch (e: Exception) {
+                // channel da bi dong hoac collector huy
+            }
+        }
+    }
+    sdk.registerListener(orderId, listener)
+    awaitClose {
+        sdk.unregisterListener(orderId, listener) // don dep khi huy
+    }
+}
+~~~
+
+### Backpressure voi channelFlow
+Neu collector chua hon SDK sinh su kien, {{channel.send}} trong {{callbackFlow}} (mac dinh channel khong gioi han) co the lam bo nhom tang. Dung {{channelFlow}} de co {{SendChannel}} co kich thuoc gioi han:
+
+~~~kotlin
+fun trackEventsBounded(orderId: String): Flow<TrackingEvent> = channelFlow {
+    val listener = object : TrackingListener {
+        override fun onEvent(event: TrackingEvent) {
+            offer(event) // gui khong chan, bo neu channel day
+        }
+    }
+    sdk.registerListener(orderId, listener)
+    awaitClose { sdk.unregisterListener(orderId, listener) }
+}
+~~~
+
+{{offer}} gui khong chan: neu channel day, phan tu bi bo thay cho lam cham producer. Tuy chon {{BufferOverflow.DROP_OLDEST}} neu chi quan tam su kien moi nhat.
+
+### Vong quy va cancellation
+Khi collector goi collect { … } sau do huy (vi du HTTP client ngat ket noi), Kotlin huy coroutine thu nhan, {{callbackFlow}} nhan tin hieu huy va chay khoi {{awaitClose}}. Neu quen {{awaitClose}} hoac go bo listener sai cho, listener con dan trong SDK, callback van chay va gui vao channel khong ai doc -> lot roi bo nhom va CPU.
+
+### Pitfall production
+- Callback chay tren luong cua SDK (vi du luong pool HTTP), {{channel.send}} suspend co the doan luong do; bung {{withContext(Dispatchers.Default)}} hoac {{Dispatchers.IO}} xung quanh {{send}} neu can chuyen dispatcher.
+- Dang ky listener nhieu lan neu {{callbackFlow}} duoc goi lai khong gung cu — kiem tra SDK co phep nhieu listener khong.
+- Khong dung {{callbackFlow}} cho API goi mot lan: moi collect tao callback moi, nhung API Java chi ho tro mot callback -> sai thiet ke, dung {{suspendCancellableCoroutine}}.
+- {{channel.send}} nem {{ClosedSendChannelException}} neu collector da huy; bat exception trong callback hoac kiem tra {{isClosedForSend}}.
+
+### Vi du doi thuc
+Dich vu Kotlin goi SDK logistik Java cung cap {{registerTrackingListener(orderId, listener)}} voi listener goi nhieu lan moi khi trang thai chuyen hang doi. Ban dau team viet vong lap polling moi 5 giay -> 1.200 request/gio x 5 giay lam chan ket noi HTTP cua SDK. Chuyen sang {{callbackFlow}}:
+
+~~~kotlin
+val events = trackingEvents(orderId).collect { event ->
+    updateUi(event) // chi chay khi co su kien thuc su
+}
+~~~
+
+So request SDK giam tu 1.200 xuong 45/gio (chi khi co su kien moi), latency hien thi trang thai tu 5 giay xuong duoi 200ms. Mot ngay collector bi huy som (app dong man hinh) nhung team quen {{awaitClose}} -> listener con dang ky trong SDK, 30 phut sau metrics SDK bao 5.000 listener rac, CPU SDK tang 18%. Sau bo sung {{awaitClose}} go bo listener, listener rac ve khong, CPU SDK on dinh.
+
+### Tra loi mau khi phong van
+callbackFlow bien API callback Java thanh Flow Kotlan: moi collect dang ky mot callback, day su kien qua channel.send, va awaitClose go bo listener khi collector bi huy, nen khong lot roi listener. Neu collector chua, channel.send cho (backpressure); dung channelFlow voi channel co kich thuoc va offer() de bo phan tu neu day, hoac DROP_OLDEST neu chi can su kien moi nhat. Khong dung callbackFlow cho API chi goi mot lan — suspendCancellableCoroutine phu hop hon. Callback thong thuong chay tren luong cua SDK, nen can chuyen dispatcher neu gui vao channel phai cho. Trong du an logistik, chuyen tu polling 5 giay sang callbackFlow lam request SDK giam tu 1.200 xuong 45 moi gio va latency trang thai tu 5 giay xuong duoi 200ms; sau bo sung awaitClose go bo listener, listener rac va CPU SDK on dinh.
+
+> Senior tip: callbackFlow la mot callback cho mot collect; neu SDK Java chi chap nhat mot listener chung, hien da luong ben trong (mot callback, nhieu collector qua SharedFlow/StateFlow) khong phai dang ky lai listener cho moi collect.`,
+  follow: ['callbackFlow va channelFlow khac nhau ve backpressure nhu the nao?', 'awaitClose chay khi nao, va sao khong duoc bo qua?', 'API Java chi chap nhat mot listener thi lam sao ho tro nhieu collector?'],
+  tags: ['callbackFlow', 'channelFlow', 'Flow', 'coroutines', 'Java interop', 'backpressure']
+},
 );
