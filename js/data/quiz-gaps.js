@@ -10081,6 +10081,243 @@ Vấn đề kỹ thuật cũ vẫn ảnh hưởng production hiện tại, nên 
 > Senior tip: khi kế thừa hệ thống legacy, hãy tập trung vào "hiện tại ra sao" và "đến đâu từ đây" thay vì "ai đã làm sai"; người trước cũng từng ra quyết định dựa trên thông tin họ có lúc đó.`
 },
 {
+  id: 'qz-behavioral-110',
+  topic: 'behavioral', level: 'senior',
+  q: 'Trong một buổi sáng, ba người khác nhau cùng giao cho bạn ba việc "gấp": một sự cố production đang làm gián đoạn thanh toán, một yêu cầu thay đổi logic nghiệp vụ từ khách hàng lớn (key account), và một báo cáo cần trình bày cho hội đồng quản trị lúc 14h. Bạn chưa kịp làm gì. Cách ưu tiên đúng nhất là gì?',
+  options: [
+    'Làm theo thứ tự ai nói to nhất hoặc cấp cao nhất, vì người có quyền lực quyết định lương thưởng của bạn.',
+    'Làm báo cáo hội đồng quản trị trước vì có deadline cứng 14h, sau đó xử lý sự cố production, cuối cùng mới làm yêu cầu khách hàng lớn.',
+    'Đánh giá tác động: sự cố production đang mất tiền thực tế mỗi phút -> xử lý ngay; báo cáo hội đồng quản trị deadline cứng 14h -> chuẩn bị bản thảo nhanh; yêu cầu khách hàng lớn -> hỏi deadline thực và severity, hẹn phản hồi sau khi ổn định hai việc trên.',
+    'Chia thời gian làm cả ba song song: 30 phút cho từng việc luân phiên để không ai phải chờ, dù chuyển ngữ cảnh làm giảm hiệu suất và dễ sai sót.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Đánh giá tác động và deadline thực, xử lý theo thứ tự: sự cố production mất tiền -> báo cáo deadline cứng -> yêu cầu khách hàng hỏi deadline thực.**
+
+### Vì sao đúng
+Khi nhiều việc cùng "gấp", tiêu chí không phải là ai giao hay ai to tiếng, mà là **tác động kinh doanh** (mất tiền, mất dữ liệu, ảnh hưởng người dùng) và **deadline cứng** (thời gian bất di bất dịch). Sự cố production thanh toán đang mất tiền thực tế -> ưu tiên tuyệt đối. Báo cáo hội đồng quản trị có deadline cứng 14h (không thể lùi) -> chuẩn bị bản thảo xương sống trước. Yêu cầu khách hàng lớn thường là "nguyện vọng" chứ không phải deadline cứng -> hỏi rõ "khi nào thực sự cần?" và "tác động gì nếu trễ?" để định vị đúng. Sau khi xác định thứ tự, **báo lại cho các bên liên quan** việc nào sẽ trễ và trễ bao lâu — im lặng mới giết chết niềm tin.
+
+### Vì sao các phương án khác sai
+- **Làm theo ai to tiếng/cấp cao**: quyền lực không bằng bằng chứng tác động. Việc cấp cao giao không nhất thiết quan trọng hơn sự cố đang mất tiền.
+- **Làm báo cáo trước vì deadline 14h**: sự cố production mất tiền mỗi phút, để sau 14h thì thiệt hại đã lớn. Deadline cứng của báo cáo là 14h, còn sự cố production là "ngay lập tức".
+- **Làm song song luân phiên**: chuyển ngữ cảnh (context switching) tốn 15-20 phút mỗi lần để tìm lại trạng thái, làm cả ba đều chậm và dễ sai. Làm tuần tự theo ưu tiên nhanh hơn.
+
+> Senior tip: khi bị quá tải, đừng hỏi "việc nào gấp nhất" mà hỏi "việc nào có tác động lớn nhất nếu KHÔNG làm ngay". Sau đó luôn báo lại cho các bên — im lặng mới là thủ phạm phá hủy niềm tin.`
+},
+{
+  id: 'qz-behavioral-111',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn vô tình deploy một thay đổi cấu hình sai (giảm connection pool size từ 50 xuống 5) khiến API thanh toán bị timeout hàng loạt trong 20 phút giờ cao điểm, gây mất ước tính 200 đơn hàng. Interviewer hỏi về sự cố này. Câu trả lời thể hiện tư duy Senior nhất là gì?',
+  options: [
+    'Lỗi do hệ thống CI/CD không có canary deploy, không phải lỗi của bạn. Nếu có canary thì sự cố sẽ không xảy ra, nên bạn không cần nhận trách nhiệm cá nhân.',
+    'Bạn nhận lỗi: đã thay đổi cấu hình connection pool không kiểm tra trên staging, không có rollback plan. Khi sự cố xảy ra, bạn rollback ngay, cùng on-call giám sát, sau đó viết postmortem có root cause (thiếu integration test cho config, thiếu alert connection pool exhaustion), và thêm quy trình: config change phải qua staging + load test + canary 5% + alert trước khi 100%.',
+    'Sự cố do team vận hành không bật alert connection pool sớm, nếu họ bật thì bạn sẽ biết và rollback nhanh hơn. Bạn đã sửa cấu hình lại ngay nên đã khắc phục xong.',
+    'Bạn luôn kiểm tra kỹ trước khi deploy nên sự cố này không thể do bạn gây ra. Có lẽ là ai đó khác đã sửa lại cấu hình sau khi bạn review.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Nhận lỗi, nêu hành động khắc phục ngay (rollback, giám sát), viết postmortem có root cause và hành động phòng ngừa hệ thống (staging test, canary, alert).**
+
+### Vì sao đúng
+Câu trả lời này thể hiện **ownership** rõ ràng ("tôi nhận lỗi"), chi tiết kỹ thuật chính xác (giảm connection pool size từ 50 xuống 5 không test trên staging), xử lý incident bài bản (rollback ngay, giám sát cùng on-call), và quan trọng nhất là **phòng ngừa hệ thống** (postmortem, root cause: thiếu integration test cho config change, thiếu alert; hành động: config change phải qua staging + load test + canary + alert). Đây là dấu hiệu của kỹ sư Senior chịu trách nhiệm end-to-end, không chỉ sửa bug mà sửa quy trình.
+
+### Vì sao các phương án khác sai
+- **Đổ lỗi cho CI/CD không có canary**: phủ nhận trách nhiệm cá nhân. Dù quy trình chưa tốt, người deploy vẫn chịu trách nhiệm kiểm tra trước khi bấm nút. Senior không nói "quy trình sai nên tôi không có lỗi".
+- **Đổ lỗi cho team vận hành không bật alert**: đẩy trách nhiệm sang người khác. Alert là lớp bảo vệ thứ hai, lớp đầu tiên là không deploy sai. Nếu bạn deploy đúng thì không cần alert cứu.
+- **Khẳng định không bao giờ gây sự cố**: thiếu thực tế và trung thực. Mọi kỹ sư production đủ lâu đều từng gây sự cố. Nói "tôi không bao giờ sai" làm interviewer nghi ngờ bạn che giấu hoặc thiếu kinh nghiệm thực chiến.
+
+> Senior tip: kể sự cố theo khung postmortem: tác động (số đơn hàng, tiền, thời gian) -> phát hiện -> giảm thiểu (rollback) -> nguyên nhân gốc (5 Whys) -> hành động phòng ngừa (systemic fix, không phải "cố gắng cẩn thận hơn"). Blameless có nghĩa là không quy tội cá nhân, không có nghĩa là không ai sở hữu vấn đề.`
+},
+{
+  id: 'qz-behavioral-112',
+  topic: 'behavioral', level: 'mid',
+  multi: true,
+  q: 'Một reviewer để lại bình luận code review: "Đoạn này viết thật tệ, logic rối rắm, ai review merge được à?" bạn cảm thấy bị xúc phạm. Đâu là 2 cách phản hồi đúng? (Chọn 2)',
+  options: [
+    'Trả lời ngay: "Bạn mới nói gì? Code tôi đúng chuẩn, bạn đọc không hiểu thì đừng comment", để bảo vệ cái tôi và đáp trả lại giọng điệu.',
+    'Hít một nhịp, bỏ qua phần cảm xúc ("tệ", "ai merge được"), chỉ tập trung vào phần kỹ thuật: hỏi lại "Cụ thể chỗ nào rối? Bạn mong đợi pattern nào?"; cảm ơn góp ý; sửa phần hợp lý, giải thích ngắn phần bạn có lý do.',
+    'Im lặng, merge luôn cho xong việc, không xử lý comment, vì không muốn cãi nhau và cho rằng reviewer chỉ đang giận dữ.',
+    'Báo cáo reviewer với lead vì dùng lời lẽ thiếu tôn trọng, ngay lần đầu mà không trao đổi trực tiếp trước.',
+    'Đặt câu hỏi làm rõ: "Bạn có thể chỉ dòng cụ thể và pattern mong muốn không? Tôi muốn hiểu để sửa đúng." Sau khi rõ, sửa hoặc bàn trade-off, và đề xuất team thống nhất convention để lần sau review tập trung vào logic, không phải style.'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: (1) Tách cảm xúc, chỉ xử lý phần kỹ thuật, hỏi cụ thể, cảm ơn, sửa phần hợp lý. (4) Đặt câu hỏi làm rõ cụ thể, sau khi hiểu thì sửa/bàn, và đề xuất convention để review sau tập trung vào logic.**
+
+### Vì sao đúng
+Bình luận khó chịu thường trộn **cảm xúc** (giọng điệu, từ ngữ) với **thông tin kỹ thuật** (logic rối ở đâu, mong đợi pattern gì). Phản ứng trưởng thành có hai lớp: (1) **Tại thời điểm review**: bỏ qua phần cảm xúc, chỉ trả lời phần kỹ thuật — hỏi cụ thể chỗ nào rối, pattern mong muốn gì, cảm ơn vì đã chỉ ra, sửa những gì hợp lý và giải thích ngắn gọn khi có lý do chính đáng. (2) **Dài hạn**: nếu kiểu review này lặp lại, đề xuất team thống nhất convention (naming, structure, lint rule) để review tập trung vào logic nghiệp vụ thay vì tranh cãi style. Điều này biến xung đột thành cải tiến quy trình.
+
+### Vì sao các phương án khác sai
+- **Trả lời gay gắt bảo vệ cái tôi**: biến review kỹ thuật thành xung đột cá nhân, làm hỏng quan hệ và kéo team vào căng thẳng. Code không được cải thiện.
+- **Im lặng merge luôn**: merge code có vấn đề chỉ vì né tránh xung đột là đánh đổi chất lượng lấy sự im lặng. Lỗi sẽ quay lại gây sự cố, và reviewer mất niềm tin vào quy trình review.
+- **Báo cáo lead ngay lần đầu**: leo thang (escalate) thái quá cho một lần. Nếu giọng điệu lặp lại nhiều lần mới là vấn đề quy trình; bước đầu phải là trao đổi trực tiếp.
+
+> Senior tip: quy tắc "hard on the problem, soft on the person". Khi đọc comment khó chịu, hít một nhịp rồi chỉ trả lời phần kỹ thuật. Nếu giọng điệu lặp lại, mới nói riêng 1-1 về cách góp ý xây dựng.`
+},
+{
+  id: 'qz-behavioral-113',
+  topic: 'behavioral', level: 'senior',
+  q: 'Manager yêu cầu hoàn thành tính năng mới trong 2 tuần, nhưng bạn ước lượng cần 5 tuần vì phụ thuộc hệ thống bên thứ ba chưa có tài liệu tích hợp. Cách đàm phán deadline tốt nhất là gì?',
+  options: [
+    'Nhận deadline 2 tuần và làm thêm giờ đêm cuối tuần để cố gắng kịp, không báo trước rủi ro, hy vọng tài liệu bên thứ ba sẽ có kịp.',
+    'Từ chối thẳng: "2 tuần không thể, tôi cần 5 tuần" và không làm gì cho đến khi manager đồng ý, không đưa ra giải pháp thay thế.',
+    'Báo sớm ước lượng 5 tuần kèm nguyên nhân (thiếu tài liệu hệ thống bên thứ ba), đưa ra 3 lựa chọn có trade-off: (1) lùi deadline 3 tuần, (2) cắt phạm vi làm MVP tích hợp đơn giản trước 2 tuần, nâng cấp sau, (3) tạm thời mock hệ thống bên thứ ba để unblock dev, tích hợp thật khi có tài liệu. Xin manager chọn.',
+    'Làm theo 2 tuần và cam kết sẽ "tối ưu sau", viết code nhanh, bỏ qua test và validation, để sau này team khác dọn dẹp.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Báo sớm ước lượng thực, nêu nguyên nhân khách quan, đưa 3 lựa chọn có trade-off (lùi deadline, cắt phạm vi MVP, mock tạm thời) để manager quyết định.**
+
+### Vì sao đúng
+Cách xử lý này thể hiện tư duy Senior khi deadline không thực tế: (1) **Báo sớm** (không đợi đến ngày cuối), (2) **Nêu nguyên nhân khách quan** (thiếu tài liệu hệ thống bên thứ ba) không đổ lỗi, (3) **Đưa lựa chọn có trade-off** thay vì chỉ nói "không được". Ba lựa chọn: lùi deadline (giữ chất lượng), MVP tích hợp đơn giản (giao giá trị sớm, technical debt có chủ đích), mock tạm thời (unblock dev ngay, tích hợp thật sau). Manager chọn dựa trên ưu tiên business. Cách này biến bạn từ "người cản trở" thành "người cung cấp lựa chọn có dữ liệu".
+
+### Vì sao các phương án khác sai
+- **Nhận 2 tuần làm thêm giờ**: hy vọng không phải chiến thuật. Làm thêm giờ không bền vững, chất lượng giảm, và che giấu capacity issue với manager. Nếu tài liệu không có kịp -> trễ và lỗi.
+- **Từ chối thẳng không giải pháp**: manager không có dữ liệu để quyết định. Senior không chỉ nói "không", mà nói "không được nếu làm cách A, nhưng được nếu làm cách B hoặc C".
+- **Làm nhanh bỏ qua test**: "quick and dirty" tạo technical debt gấp nhiều lần effort sau này. Code không có test và validation là mồi lửa cho sự cố production.
+
+> Senior tip: công thức đàm phán: "Tôi ước lượng X tuần vì [nguyên nhân]. Đây là 3 lựa chọn: A (lùi), B (cắt phạm vi MVP), C (mock tạm thời). Anh/chị ưu tiên cái nào?" — biến từ "người nói không" thành "partner đưa ra lựa chọn".`
+},
+{
+  id: 'qz-behavioral-114',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn được giao mentor cho một bạn junior mới vào team (0 năm kinh nghiệm). Trong tháng đầu, đâu là cách onboard hiệu quả nhất?',
+  options: [
+    'Giao ngay một task thực tế phức tạp để "ném xuống nước học bơi", bạn chỉ hỗ trợ khi được hỏi, vì nghĩ áp lực lớn khiến người ta tiến bộ nhanh.',
+    'Chuẩn bị sẵn môi trường dev, tài liệu chạy dự án, checklist onboard tuần đầu. Hàng ngày dành 30 phút sync: hỏi vướng mắc, review code nhỏ, giải thích "tại sao" quyết định thiết kế. Giao task nhỏ có ý nghĩa (không phải hello world) để commit đầu tuần thứ 2. Đặt kỳ vọng rõ: mục tiêu tuần, ai support phần nào.',
+    'Cho bạn ấy tự đọc toàn bộ codebase trong 2 tuần đầu, không giao task thật, bạn chỉ trả lời khi được hỏi. Khi họ đọc xong mới bắt đầu làm việc thực.',
+    'Làm thay phần khó của task cho bạn ấy để họ không stress, chỉ giao phần dễ, và review code rất chặt để không có lỗi nào lọt qua.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chuẩn bị sẵn môi trường/tài liệu, daily sync 30 phút, giao task nhỏ có ý nghĩa tuần thứ 2, đặt kỳ vọng rõ ràng.**
+
+### Vì sao đúng
+Onboard hiệu quả = **giảm ma sát** + **đặt kỳ vọng** + **thực hành có hướng dẫn**. (1) Chuẩn bị sẵn môi trường và tài liệu giúp người mới không mất 1-2 tuần chỉ để cài đặt. (2) Daily sync ngắn (30 phút) giúp bạn phát hiện sớm chỗ họ kẹt, review code nhỏ, giải thích "tại sao" quyết định thiết kế — đây chính là tacit knowledge (kiến thức ngầm) không có trong tài liệu. (3) Giao task nhỏ có ý nghĩa (ví dụ thêm một field validation, sửa một bug nhỏ) để họ có **commit đầu tiên trong tuần thứ 2** — time-to-first-commit là chỉ số tốt nhất đo onboard. (4) Đặt kỳ vọng rõ: mục tiêu tuần, ai support phần nào, giúp họ không đoán mò.
+
+### Vì sao các phương án khác sai
+- **Ném task phức tạp "học bơi"**: người mới chưa hiểu domain/codebase, task phức tạp dễ bế tắc, mất động lực, ấn tượng team không hỗ trợ. Burnout risk cao.
+- **Tự đọc codebase 2 tuần**: codebase lớn, đọc một mình không định hướng dễ nản và hiểu sai. Thiếu tương tác bạn không biết họ hiểu đúng hay sai. Không giao việc thực -> không có ownership.
+- **Làm thay phần khó, chỉ giao phần dễ**: tước đi cơ hội học hỏi. Junior không bao giờ lên senior nếu chỉ làm phần dễ và được che chở. Review chặt không thay thế coaching.
+
+> Senior tip: đo lường onboard bằng "time-to-first-commit" và "time-to-first-production-deploy". Người mới có commit nhỏ trong tuần đầu, deploy production trong tháng đầu thường gắn bó và tin team hơn hẳn.`
+},
+{
+  id: 'qz-behavioral-115',
+  topic: 'behavioral', level: 'lead',
+  multi: true,
+  q: 'Team có 8 người, velocity giảm 30% trong 3 sprint liên tiếp do nợ kỹ thuật (technical debt) tích lũy: coupling cao, thiếu test, deploy thủ công. Business ép đẩy feature mới. Bạn là Tech Lead. Đâu là 2 hành động pragmatic? (Chọn 2)',
+  options: [
+    'Dừng hẳn feature mới 2 sprint để team tập trung trả nợ kỹ thuật hoàn toàn, sau đó mới tiếp tục feature.',
+    'Đề xuất reserve 25% capacity mỗi sprint cho tech debt (refactor, thêm test, CI/CD), kèm metric đo lường (cycle time, bug rate, deploy time) để business thấy ROI. Chọn module đau nhất làm spike 1 tuần chứng minh refactor giảm effort feature sau.',
+    'Viết tài liệu chỉ trích codebase cũ gửi business để họ hiểu tại sao chậm, và yêu cầu business chấp nhận chậm hơn.',
+    'Cam kết feature mới nhưng làm "quick and dirty" (bỏ test, hardcode) để kịp deadline, nợ sẽ tăng nhưng business hài lòng nhất thời.',
+    'Thành lập "tiger team" 2 người chuyên xử lý tech debt, 6 người còn lại làm feature, để song song hai luồng.'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: (1) Reserve 25% capacity/sprint cho tech debt kèm metric đo ROI (cycle time, bug rate...). (2) Spike module đau nhất 1 tuần chứng minh refactor giảm effort feature sau.**
+
+### Vì sao đúng
+Technical debt không trả xong một lần (waterfall) cũng không bỏ qua được. Cách Lead pragmatic: (1) **Budget thường xuyên**: reserve 20-30% capacity cho debt, theo dõi metric (cycle time giảm, bug rate giảm, deploy time giảm) để business thấy ROI — biến debt từ "chi phí vô hình" thành "đầu tư có số liệu". (2) **Spike có số liệu**: thay vì nói chung "cần refactor", chọn module gây đau nhất (ví dụ module thanh toán coupling cao), spike 1-2 tuần, đo effort thêm feature trước/sau refactor, trình bày với PM: "refactor module X giảm 40% effort thêm feature Y". Số liệu thuyết phục hơn cảm xúc.
+
+### Vì sao các phương án khác sai
+- **Dừng feature 2 sprint**: không thực tế, business vẫn phải chạy. Lead phải cân bằng, không veto đơn phương.
+- **Chỉ trích codebase gửi business**: phàn nàn không giải quyết vấn đề, business không hiểu kỹ thuật sâu để hành động.
+- **Làm "quick and dirty"**: short-termism, nợ tăng gấp đôi, sau này chậm hơn nữa. Con đường chết chóc.
+- **Tiger team tách biệt**: 2 người sửa debt không hiểu context feature, 6 người làm feature tiếp tục tạo debt mới. Debt phải trả bởi chính người tạo ra nó, trong luồng làm việc hàng ngày.
+
+> Senior tip: luôn gắn debt với business impact. "Module payment coupling cao -> mỗi promotion tốn 3 tuần -> refactor 2 tuần giảm xuống 1 tuần" — PM hiểu ngay.`
+},
+{
+  id: 'qz-behavioral-116',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện một quyết định kiến trúc của team 2 năm trước (chuyển từ monolith sang microservices nhưng dùng shared database thay vì database per service) đang gây deadlock thường xuyên và không scale được. Người đưa ra quyết định đã nghỉ việc. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Tố cáo quyết định cũ trong meeting toàn công ty để mọi người biết ai chịu trách nhiệm, rồi yêu cầu rewrite toàn bộ.',
+    'Bỏ qua vì quyết định không do bạn, và bạn không muốn gây mâu thuẫn với đồng nghiệp cũ đã nghỉ.',
+    'Nêu vấn đề bằng số liệu (deadlock frequency, latency p99, cost scale), không nhắc đến người cũ, đề xuất kế hoạch di dọn an toàn: tách database theo bounded context, dùng strangler fig pattern route dần traffic, có fallback, review trước khi thực hiện.',
+    'Sửa code lẻ tẻ theo ý mình (thêm index, tăng timeout) và deploy lén production mà không review, hy vọng giảm deadlock.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Nêu vấn đề bằng số liệu, không đổ lỗi người cũ, đề xuất kế hoạch di dọn an toàn (tách DB theo bounded context, strangler fig, fallback, review trước).**
+
+### Vì sao đúng
+Vấn đề kỹ thuật cũ vẫn ảnh hưởng production hiện tại, việc quan trọng là giải quyết chứ không phải tìm người phạm sai. (1) **Nêu bằng số liệu**: deadlock 50 lần/ngày, latency p99 5s, cost scale lên 3x — giúp team hiểu mức độ nghiêm trọng mà không cần cảm xúc. (2) **Không nhắc người cũ**: quyết định 2 năm trước có thể hợp lý bối cảnh lúc đó (team nhỏ, load thấp, deadline gấp). Tố cáo người đã nghỉ chỉ làm team chia rẽ, không giải quyết deadlock. (3) **Kế hoạch an toàn**: tách database theo bounded context (domain-driven), strangler fig pattern route dần traffic sang service mới có DB riêng, có fallback tức thì về shared DB nếu lỗi, mọi bước được review trước khi deploy. Đây là tư duy Senior: ownership kết quả, không ownership cái tôi.
+
+### Vì sao các phương án khác sai
+- **Tố cáo người cũ meeting toàn công ty**: phá vỡ an toàn tâm lý, người còn lại sợ ra quyết định vì lo bị tố cáo sau này. Không giải quyết deadlock.
+- **Bỏ qua vì không do mình**: deadlock tiếp tục xảy ra, cost tăng, team mất niềm tin vào kiến trúc. Senior không bỏ qua vấn đề chỉ vì "không phải việc của tôi".
+- **Sửa lẻ tẻ deploy lén**: thêm index/tăng timeout là băng cao su, không giải quyết root cause (shared DB). Deploy lén bỏ qua review rủi ro gây sự cố mới. Không có fallback = không an toàn.
+
+> Senior tip: khi kế thừa hệ thống legacy, hãy tập trung vào "hiện tại ra sao (data)" và "đến đâu từ đây (plan)" thay vì "ai đã làm sai". Người trước cũng từng ra quyết định dựa trên thông tin họ có lúc đó.`
+},
+{
+  id: 'qz-behavioral-117',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn review PR của một đồng nghiệp mid-level và thấy: biến đặt tên {{x}}, {{data}}, {{temp}}; logic lồng 4 cấp if/else; không có test; comment "// fix bug" không giải thích bug gì. Cách viết comment review tốt nhất là gì?',
+  options: [
+    'Viết: "Code này rất tệ, biến x/data/temp không hiểu gì, logic lồng 4 cấp không đọc được, thiếu test, comment vô nghĩa. Làm lại hoàn toàn."',
+    'Không comment gì, tự refactor xong push lên PR thay cho họ, merge để nhanh, vì giải thích mất thời gian hơn sửa.',
+    'Viết comment cụ thể, phân loại blocking/non-blocking: (blocking) "Biến {{x}} ở dòng 15 nên đặt {{userId}} để dễ đọc. Logic lồng 4 cấp (dòng 20-50) hãy tách thành method riêng {{calculateDiscount}}, {{validateInput}} để giảm cognitive load. Thêm test cho happy path và 2 edge case." (non-blocking) "Comment // fix bug dòng 60 hãy ghi ticket ID (JIRA-123) và mô tả bug 1 dòng."',
+    'Viết: "Đoạn này cần cải thiện nhiều. Bạn tự suy nghĩ xem sao cho tốt hơn rồi update PR nhé."'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Comment cụ thể, phân loại blocking/non-blocking, nêu rõ chỗ nào, tại sao, gợi ý tên method/biến, yêu cầu test và ticket ID.**
+
+### Vì sao đúng
+Review tốt = **cụ thể + có lý do + có gợi ý + phân loại mức độ**. (1) Nêu rõ **chỗ nào** (dòng 15, dòng 20-50), **tại sao sai** (biến {{x}} không truyền đạt ý định, lồng 4 cấp tăng cognitive load), **gợi ý cụ thể** ({{userId}}, tách method {{calculateDiscount}}, {{validateInput}}). (2) Phân loại **blocking** (phải sửa trước khi merge: naming, structure, test) và **non-blocking** (nên cải thiện: comment có ticket ID). (3) Giọng tôn trọng, không đánh giá cá nhân ("code tệ") mà đánh giá code ("biến {{x}} nên đặt {{userId}}"). Người viết học được nhiều nhất từ review kiểu này.
+
+### Vì sao các phương án khác sai
+- **Viết "code tệ, làm lại"**: chung chung, xúc phạm, không chỉ ra chỗ cụ thể, không gợi ý sửa. Tác giả không biết sửa gì, mất động lực.
+- **Tự refactor hộ merge**: tác giả không học, bạn thành bottleneck, tác giả không cảm thấy ownership code. Review không phải để bạn viết code cho người khác.
+- **Viết "cần cải thiện, tự suy nghĩ"**: lười biếng, đẩy trách nhiệm cho tác giả. Nếu họ biết sửa sao cho tốt thì đã làm rồi. Reviewer có trách nhiệm chỉ ra hướng đi.
+
+> Senior tip: dùng "blocking" và "non-blocking" rõ ràng, luôn kèm lý do kỹ thuật. Review sỉ nhục làm người ta giấu code; review tử tế làm người ta muốn code tốt hơn.`
+},
+{
+  id: 'qz-behavioral-118',
+  topic: 'behavioral', level: 'lead',
+  multi: true,
+  q: 'Một sự cố production P1 đang diễn ra (API thanh toán trả 500, mất ~500 đơn/phút). Bạn là Incident Commander. Trong lúc xử lý, đâu là 2 hành động bắt buộc? (Chọn 2)',
+  options: [
+    'Tự debug code production trực tiếp trên server để tìm root cause ngay, không phân quyền cho ai khác.',
+    'Ưu tiên khôi phục dịch vụ (mitigation) trước: rollback version trước, hoặc tắt feature flag thanh toán mới, hoặc scale-up tạm thời. Chỉ tìm root cause SAU khi dịch vụ ổn định.',
+    'Cập nhật trạng thái cho stakeholder (business, support, management) theo mốc thời gian cố định (ví dụ 15 phút/lần), kể cả khi chưa fix xong: "Đang rollback, dự kiến 14:15 xong, sẽ báo lại".',
+    'Yêu cầu toàn team dừng việc đang làm và hội họp ngay để cùng debug, dù chỉ 1-2 người cần thiết.',
+    'Chờ root cause tìm xong mới thông báo cho business, để tránh báo sai thông tin.'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: (1) Ưu tiên mitigation (rollback, feature flag off, scale-up) trước, tìm root cause sau khi ổn định. (2) Cập nhật trạng thái cho stakeholder theo mốc cố định (15 phút/lần), kể cả khi chưa fix xong.**
+
+### Vì sao đúng
+Trong sự cố P1, mục tiêu số 1 là **giảm MTTR (Mean Time To Recovery)** — thời gian người dùng chịu ảnh hưởng. (1) **Mitigation first, root cause later**: rollback version trước, tắt feature flag gây lỗi, hoặc scale-up tạm thời để chặn dòng máu. Tìm root cause khi đang cháy dễ gây thêm sự cố mới (thay đổi nhiều thứ cùng lúc). (2) **Communication cadence**: stakeholder cần biết tiến trình để điều chỉnh kế hoạch (support chuẩn bị script xin lỗi, business tạm dừng campaign marketing). Cập nhật mỗi 15 phút: "Đang làm gì, dự kiến khi nào xong, rủi ro gì". Im lặng 1 tiếng khiến business hoang mang và can thiệp lộn xộn.
+
+### Vì sao các phương án khác sai
+- **Tự debug trực tiếp trên production**: dangerous. Debug trên prod làm thay đổi state, khó rollback, và chỉ 1 người làm -> bottleneck. Phân quyền: 1 người mitigation, 1 người communication, 1-2 người investigation.
+- **Toàn team dừng việc họp debug**: resource waste. Chỉ cần 1-2 người investigation. Người khác tiếp tục việc bình thường hoặc support communication.
+- **Chờ root cause mới báo**: "no news is bad news". Business không biết tình hình sẽ tự tưởng tượng xấu nhất và can thiệp lộn xộn.
+
+> Senior tip: chuẩn bị sẵn runbook P1: ai là IC, mitigation steps (rollback command, feature flag key), communication template, escalation path. Tabletop exercise hàng quý.`
+},
+{
+  id: 'qz-behavioral-119',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn nhận ra mình sẽ trễ deadline một tính năng đã cam kết giao cho team khác phụ thuộc (họ cần API của bạn để làm frontend). Hiện tại đã làm xong 60%, còn 2 tuần deadline. Cách xử lý chuyên nghiệp nhất là gì?',
+  options: [
+    'Im lặng, cố làm thêm giờ hy vọng kịp, không báo cho team frontend. Nếu trễ thì nói "khó khăn kỹ thuật không lường trước được".',
+    'Báo ngay cho team frontend và lead: "Tôi sẽ trễ 1 tuần so với deadline (ngày X thay vì ngày Y). Nguyên nhân: phần tích hợp bên thứ ba phức tạp hơn ước lượng. Đề xuất: (1) giao API mock/schema xác định ngay hôm nay để frontend dev song song, (2) API thật giao ngày X, (3) tôi cam kết không trễ thêm. Xin ý kiến."',
+    'Yêu cầu team frontend chờ, đừng làm gì cả cho tới khi bạn xong, vì làm dựa trên giả định dễ sai và phải làm lại.',
+    'Nghiêm túc xin lỗi và nói "tôi sẽ cố gắng hết sức", nhưng không đưa ra ngày mới cụ thể cũng không phương án giảm thiểu tác động cho team frontend.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo sớm, nêu ngày mới cụ thể, nguyên nhân, và đưa phương án giảm thiểu (API mock/schema ngay hôm nay để frontend unblock, API thật sau).**
+
+### Vì sao đúng
+Deadline là cam kết. Khi biết sẽ trễ, **báo sớm** là bắt buộc: tin xấu đến sớm vẫn còn lựa chọn, tin xấu đến muộn chỉ còn hậu quả. Câu trả lời này: (1) **Báo ngay** (không im lặng tới hạn), (2) **Nêu ngày mới cụ thể** (ngày X), (3) **Nêu nguyên nhân khách quan** (tích hợp bên thứ ba phức tạp hơn ước lượng — không đổ lỗi, không biện minh chung chung), (4) **Đưa phương án giảm thiểu tác động cho người phụ thuộc**: giao API mock/schema ngay hôm nay để frontend dev song song (unblock họ), API thật giao ngày X. (5) **Cam kết không trễ thêm**. Team frontend quyết định dựa trên dữ liệu này: có thể dev với mock, hoặc chuyển sang việc khác. Cách này giữ niềm tin và giảm thiệt hại hệ thống.
+
+### Vì sao các phương án khác sai
+- **Im lặng làm thêm giờ**: im lặng làm team frontend không kịp điều chỉnh kế hoạch; "cố gắng" không phải kế hoạch. Nếu trễ, biện minh "khó khăn không lường trước" nghe như trốn trách nhiệm.
+- **Yêu cầu team frontend chờ**: single point of failure. Team frontend ngồi chờ là lãng phí resource lớn. Hãy unblock họ bằng mock/schema.
+- **Xin lỗi không có ngày mới/phương án**: "xin lỗi" không giải quyết vấn đề. Không có ngày mới = team frontend không biết khi nào tiếp tục. Không có phương án giảm thiểu = họ bị chặn hoàn toàn.
+
+> Senior tip: công thức báo trễ: "Tôi trễ, nguyên nhân X, ngày mới Y, đây là cách unblock người phụ thuộc (mock/schema), đây là cách tôi đảm bảo không lặp lại". Người báo sớm được coi là đáng tin; người giấu mới là người bị đánh giá thấp.`
+},
+{
   id: 'qz-frontend-163',
   topic: 'frontend', level: 'mid',
   q: `Trong Vue 3 Composition API, dev khai báo trạng thái hai cách sau. Những dòng nào trigger re-render, và tại sao thay thế object bằng ref khác reactive?
