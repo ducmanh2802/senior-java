@@ -11159,5 +11159,670 @@ Tôi cắt chi phí AWS theo thứ tự đo lường trước, hành động sau
     'Làm sao bắt buộc mọi team gán tag chi phí trên tài nguyên AWS?'
   ],
   tags: ['AWS', 'cost', 'rightsizing', 'Savings Plans', 'NAT', 'CloudWatch Logs', 'lead']
+},
+{
+  id: 'aws-154',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Cách thay đổi schema (cột, kiểu dữ liệu, partition) trên RDS PostgreSQL production mà không ngừng dịch vụ và có thể rollback ngay nếu lỗi: AWS RDS Blue/Green Deployments hoạt động ra sao, quy trình cutover và rollback như thế nào?',
+  a: `**Tóm tắt:** RDS Blue/Green Deployments tạo một bản sao (green) của database production (blue) cùng engine version mới hoặc thay đổi schema, đồng bộ dữ liệu liên tục qua logical replication, cho bạn kiểm thử trên green trước khi cutover. Cutover đổi endpoint sang green trong khoảng vài giây (thông thường dưới 1 phút), và rollback tức thì bằng cách đổi endpoint ngược về blue nếu phát hiện lỗi. Dùng khi thay đổi schema lớn, nâng cấp phiên bản PostgreSQL, hoặc thay parameter family, và bạn cần RTO gần như không và khả năng hoàn tác tức thì.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Blue (vùng hiện tại)**: database production đang phục vụ traffic, giữ nguyên trong suốt quá trình chuẩn bị.
+- **Green (vùng chuẩn bị)**: bản sao của blue, được apply thay đổi schema hay nâng cấp engine, đồng bộ dữ liệu từ blue qua logical replication.
+- **Logical replication**: sao chép thay đổi dữ liệu từ blue sang green ở mức độ bảng/cột, cho phép green dùng version và schema khác với blue.
+- **Cutover**: khoá blue (chỉ đọc), chờ green xử lý xong các thay đổi còn lại, rồi chuyển endpoint RDS sang green. Thời gian thường vài giây đến một phút.
+- **Rollback**: đổi endpoint ngược về blue, green bị loại bỏ, dữ liệu trên green được hủy. Không ảnh hưởng dữ liệu đã ghi trên blue trong lúc cutover.
+- **Reader endpoint**: green có reader endpoint riêng để bạn chạy query kiểm thử, tải báo cáo, verify dữ liệu mà không đụng blue.
+
+### Cơ chế từng bước
+1. Tạo blue/green deployment từ instance blue hiện tại. AWS tự tạo green instance cùng cấu hình, cùng subnet/security group, và bắt đầu logical replication.
+2. Trên green, bạn thay đổi schema (thêm cột, đổi kiểu, tạo partition), nâng cấp PostgreSQL, hay đổi parameter group. Green độc lập, không ảnh blue.
+3. Chạy kiểm thử trên green reader endpoint: query hiệu năng, verify migration script, đo thời gian apply schema. Ứng dụng Java vẫn kết nối blue, chưa biết green tồn tại.
+4. Khi chắc chắn, bật cutover: AWS khoá blue chỉ đọc (không ghi mới), flush các bản ghi logical replication còn lại sang green, rồi chuyển endpoint chính sang green. Thời gian cutover thường dưới 1 phút.
+5. Ứng dụng Java kết nối lại green qua cùng endpoint (DNS đã đổi), dịch vụ tiếp tục với schema mới.
+6. Nếu phát hiện sau cutover: rollback tức thì bằng cách chuyển endpoint ngược về blue. Green bị xóa, blue vẫn có đầy đủ dữ liệu kể cả thời điểm cutover.
+
+### Java: retry kết nối sau cutover (<= 30 dòng)
+~~~java
+HikariConfig cfg = new HikariConfig();
+cfg.setJdbcUrl("jdbc:postgresql://db-cluster.cluster-xxx.ap-southeast-1.rds.amazonaws.com:5432/bank");
+cfg.setUsername("app_user");
+cfg.setPassword("{password_lay_tu_Secrets_Manager}");
+cfg.setMaximumPoolSize(20);
+// Sau cutover, DNS đổi sang green; các kết nối cũ đến blue bị đứt, HikariCP cần validate và tạo mới.
+cfg.setConnectionTestQuery("SELECT 1");   // HikariCP 5 / Spring Boot 3: kiểm tra kết nối khi lấy từ pool
+cfg.setConnectionTimeout(3000);         // 3 giây, tránh treo thread Java
+DataSource ds = new HikariDataSource(cfg);
+~~~
+
+### Lưu ý khi cut production
+- Cutover yêu cầu blue vào chế độ chỉ đọc trong khoảng vài giây: các giao dịch ghi trên blue bị chờ, nên chọn cửa sổ tải thấp.
+- Logical replication không replicate một số đối tượng (ví dụ sequence mặc định có thể bị lệch, DDL nhất định không pass qua). Hãy kiểm tra sequence và granted quyền trên green trước khi cutover.
+- Green và blue dùng cùng endpoint sau cutover, nhưng các connection pool cũ vẫn trỏ IP blue. Ứng dụng Java cần đóng và tạo lại pool, hoặc set DNS TTL thấp, hoặc dùng RDS Proxy để kết nối tự chuyển.
+- Giá: bạn trả cho cả blue và green trong thời gian triển khai, xong rồi xóa green (hoặc xóa blue sau rollback).
+
+### Ví dụ đời thực
+Hệ thống thanh toán trên RDS PostgreSQL cần thêm cột gia_dich_vu vào bảng hoa_don chứa hàng tỷ dòng và partition theo tháng. Thay đổi trực trên blue sẽ khoá bảng và làm nghẽn ghi giao dịch. Đội dùng RDS Blue/Green: tạo green, thêm cột và partition trên green trong 45 phút, chạy báo cáo đối soát số dòng và tổng tiền trên green reader, sau đó cutover lúc 2h sáng trong 45 giây. Cutover xong, ứng dụng Spring Boot kết nối lại qua HikariCP, giao dịch tiếp tục. Sau 24 giờ không incident, đội xóa green. Tổng downtime dưới 1 phút, không có giao dịch nào bị mất, và rollback sẵn sàng nếu báo cáo sai.
+
+### Trả lời mẫu khi phỏng vấn
+Khi phải thay đổi schema lớn trên RDS production, tôi dùng RDS Blue/Green Deployments thay vì chạy ALTER TABLE trực trên instance đang phục vụ. AWS tạo green là bản sao của blue, đồng bộ qua logical replication, tôi apply schema và nâng cấp trên green độc lập, rồi kiểm thử trên green reader endpoint. Khi đã xong, tôi bật cutover: blue chuyển sang chỉ đọc trong vài giây, endpoint đổi sang green, ứng dụng Java kết nối lại qua HikariCP. Downtime thường dưới một phút, và nếu phát hiện lỗi tôi rollback tức thì về blue, green bị xóa, dữ liệu không bị mất. Lần áp dụng thực tế, thêm cột và partition trên bảng hàng tỷ dòng tốn 45 phút chuẩn bị, cutover 45 giây lúc 2 giờ sáng, tổng downtime dưới một phút, không giao dịch nào bị mất. Lưu ý kiểm tra sequence và granted quyền trên green trước khi cutover, và đóng connection pool cũ sau khi DNS đổi.
+> Senior tip: RDS Blue/Green không miễn phí — bạn trả cho cả hai instance trong thời gian chạy song song, nên xóa green ngay sau khi chắc chắn cutover thành công. Luôn chạy cutover trong cửa sổ tải thấp vì blue bị khoá chỉ đọc vài giây, và kiểm tra sequence/granted trên green trước khi chuyển.`,
+  follow: [
+    'Vì sao không chạy ALTER TABLE trực trên RDS production thay vì Blue/Green?',
+    'Sau cutover, ứng dụng Java kết nối lại green như thế nào nếu các kết nối pool cũ vẫn trỏ IP blue?',
+    'RDS Blue/Green không replicate được những đối tượng nào, và bạn kiểm tra gì trước khi cutover?'
+  ],
+  tags: ['RDS', 'Blue/Green', 'schema', 'migration', 'zero-downtime', 'rollback', 'senior']
+},
+{
+  id: 'aws-155',
+  topic: 'aws',
+  level: 'senior',
+  q: 'ElastiCache cho Redis có hai cách chạy: cluster chuẩn (provisioned) và serverless. Khi nào chọn serverless, khi nào ở lại provisioned, và bạn thiết kế invalidation và chiến lược đọc/ghi (cache-aside, read-through) cho Spring Boot như thế nào?',
+  a: `**Tóm tắt:** ElastiCache Serverless tự quản lý cluster, scale dựa trên throughput và dung lượng, bạn không chọn node type hay số shard; phù hợp khi tải bất thường, không biết dự đoán được, hoặc không muốn vận hành Redis. Cluster provisioned (mặc định là Valkey/Redis 7) cho bạn chọn node type, số shard, replica, reserved instance, rẻ hơn khi tải ổn định và có thể dự đoán. Cả hai đều dùng cache-aside là phổ biến nhất; invalidation (xóa key khi dữ liệu thay đổi) và read-your-writes là vấn đề khó nhất, không phải chọn serverless hay provisioned.
+
+### Thuật ngữ (giải thích từ gốc)
+- **ElastiCache Serverless**: không cần chọn node type, số shard hay replica; AWS tự scale nhóm shard dựa trên lưu lượng và dung lượng, tính tiền theo GB-giờ và CPU-giờ.
+- **Provisioned cluster**: bạn chọn node type (cache.t4g.micro…), số shard và replica, tự quản lý scaling, có Reserved Instance cho giá rẻ hơn.
+- **Valkey**: fork mã mở của Redis, được AWS hỗ trợ trên ElastiCache từ 2024, tương thích API Redis 7, thường rẻ hơn Redis OSS.
+- **Cache-aside**: ứng dụng đọc cache trước, miss thì đọc DB và ghi vào cache; đơn giản nhất, nhưng có thể stale nếu DB thay đổi mà cache chưa xóa.
+- **Read-through**: thư viện cache tự nạp dữ liệu từ DB khi miss, giấu chi tiết truy xuất DB khỏi code ứng dụng.
+- **Write-through / write-behind**: ghi đồng thời vào cache và DB, hoặc ghi cache ngay rồi đẩy DB sau,Trade-off giữa độ nhất quán và độ trễ ghi.
+- **Invalidation**: xóa key trong cache khi dữ liệu DB thay đổi, tránh đọc dữ liệu cũ; khó nhất là đảm bảo xóa đúng mọi key liên quan.
+
+### Cơ chế: serverless vs provisioned
+| Tiêu chí | ElastiCache Serverless | Provisioned cluster (Valkey/Redis) |
+|---|---|---|
+| Chọn node/shard | Không, AWS tự quản | Bạn chọn type, số shard, replica |
+| Scale | Tự động theo throughput/dung lượng | Thủ công (thêm shard/replica) |
+| Giá | Theo GB-giờ + CPU-giờ, đắt hơn mỗi GB | Giờ node + lưu trữ, rẻ hơn tải ổn định |
+| Tối ưu tải ổn định | Không phải điểm mạnh | Rẻ hơn, có Reserved Instance |
+| Tải bất thường/spiky | Tự xử lý, không cần dự đoán | Có thể hết dung lượng nếu không scale kịp |
+| Kết nối | Ít sự chọn cấu hình TLS, auth | Toàn bộ tùy chọn engine, ACL, tham số |
+
+### Java: cache-aside với Caffeine + ElastiCache (<= 30 dòng)
+~~~java
+public String layTyGia(String ma) {
+    String key = "ty_gia:" + ma;
+    // Đọc Elasticache trước
+    String gia = redisTemplate.opsForValue().get(key);
+    if (gia != null) return gia;
+    // Miss: đọc DB, ghi vào cache có TTL để tự hết hạn
+    gia = tyGiaRepository.layMoiNhat(ma);
+    redisTemplate.opsForValue().set(key, gia, Duration.ofMinutes(5));
+    return gia;
+}
+
+public void capNhatTyGia(String ma, String giaMoi) {
+    tyGiaRepository.capNhat(ma, giaMoi);
+    // Invalidation: xóa cache ngay sau khi DB đã ghi, tránh đọc số cũ
+    redisTemplate.delete("ty_gia:" + ma);
+}
+~~~
+
+### Lưu ý khi dùng serverless
+- Serverless không cho phép bạn chọn engine version hay tune tham số Redis chi tiết (ví dụ maxmemory-policy, timeout). Nếu ứng dụng cần eviction policy cụ thể, dùng provisioned.
+- Dữ liệu được partition tự động, bạn không kiểm soát key rơi vào shard nào. Các thao tác multi-key (ví dụ SMEMBERS trên nhiều key) có thể bị giới hạn.
+- Giá serverless có thể vượt provisioned khi tải ổn định cao; hãy theo Cost Explorer theo giờ để quyết định chuyển sang provisioned.
+- TTL là phương án phòng ngừa quan trọng: ngay cả khi invalidation thất bại, dữ liệu cũ sẽ tự hết hạn. Hãy luôn đặt TTL hợp lý thay vì hoàn toàn dependent vào invalidation.
+
+### Ví dụ đời thực
+Hệ thống thanh toán lưu tỷ giá hối đoái vào ElastiCache, cập nhật mỗi 5 phút từ feeds ngân hàng trung ương. Ban đầu dùng provisioned cluster cache.r6g.large với 2 replica, nhưng tỷ giá chỉ được tra vài lần mỗi giờ và tải tăng gấp 10 lần khi thị trường dao động. Đội chuyển sang ElastiCache Serverless: không cần dự đoán shard, tự scale khi thị trường bão coût, chi phí tháng giảm từ 420 xuống 180 USD vì chỉ trả khi dùng. Thiết kế cache-aside: tra cache trước, miss đọc DB và ghi TTL 5 phút; khi feeds cập nhật, invalidate key ty_gia:USD ngay sau khi ghi DB. Sau 3 tháng, tỷ lệ hit cache 96%, tải DB giảm 70%, và không có incident đọc tỷ giá cũ.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chọn ElastiCache Serverless khi tải không dự đoán được hoặc team không muốn quản Redis: AWS tự scale shard theo throughput, không chọn node type, phù hợp với đợt cao điểm bất thường. Tôi ở lại provisioned (Valkey/Redis 7) khi tải ổn định và có thể dự đoán, vì rẻ hơn mỗi GB và có Reserved Instance, đồng thời cho tune tham số và multi-key. Dù chọn cái nào, tôi dùng cache-aside là phổ biến nhất: đọc cache trước, miss đọc DB và ghi kèm TTL để tự hết hạn, rồi invalidate key ngay sau khi DB thay đổi để tránh đọc dữ liệu cũ. Thực tế với tỷ giá hối đoái, chuyển sang serverless làm chi phí giảm từ 420 xuống 180 USD/tháng, hit cache 96%, tải DB giảm 70%. Tôi nhớ: invalidation không thể 100% tin cậy, nên luôn có TTL làm phao bảo đảm.
+> Senior tip: Serverless hay provisioned không giải quyết vấn đề cốt lõi của cache là invalidation. Luôn kết hợp TTL làm phao, xóa key ngay sau khi ghi DB, và theo dõi tỷ lệ hit/miss trong CloudWatch để biết khi nào nên đổi kiểu cluster.`,
+  follow: [
+    'Khi nào ElastiCache Serverless đắt hơn provisioned cluster?',
+    'Invalidation không tin cậy 100%, bạn làm gì để dữ liệu cũ không tồn tại lâu trong cache?',
+    'Serverless có hạn chế gì về tham số Redis và thao tác multi-key so với provisioned?'
+  ],
+  tags: ['ElastiCache', 'Redis', 'Valkey', 'Serverless', 'caching', 'invalidation', 'senior']
+},
+{
+  id: 'aws-156',
+  topic: 'aws',
+  level: 'mid',
+  q: 'Hệ thống Spring Boot chạy trên fleet EC2 cần vá bảo mật định kỳ và giữ cấu hình hệ thống đồng nhất, mà không muốn SSH từng server một để sửa. AWS Systems Manager Patch Manager và State Manager giải quyết bài toán này ra sao, và quy trình vận hành hàng tháng là gì?',
+  a: `**Tóm tắt:** Patch Manager tự động quét, tải và cài đặt bản vá trên fleet EC2 theo bản vá baseline (tuần chọn mức critical/security), nhóm instance bằng patch group, và tuân theo maintenance window bạn chọn (ví dụ cuối tuần 2h sáng). State Manager đảm bảo cấu hình hệ thống (các bản ghi SSM Association) được áp đồng nhất trên mọi instance: cài agent, config file, giới hạn user, tắt dịch vụ không cần. Hai dịch vụ chạy qua SSM Agent, không cần mở cổng SSH hay bastion, và bạn xem báo cáo tuân thủ trong Console.
+
+### Thuật ngữ (giải thích từ gốc)
+- **SSM Agent**: agent chạy trên mỗi EC2, nhận lệnh từ Systems Manager, không cần SSH hay bastion, cần IAM role với policy AmazonEC2RoleforSSM.
+- **Patch Manager**: quản lý bản vá hệ điều hành, quét missing patch, cài theo baseline và maintenance window, báo cáo trạng thái tuân thủ.
+- **Patch baseline**: quy định các bản vá được cài (critical, security, recommended), các bản vá bị từ chối, và tự động duyệt hay cần duyệt thủ công.
+- **Patch group**: gán tag cho nhóm EC2 cùng baseline, dùng để tách prod/dev/staging và khác nhau thứ tự vá.
+- **Maintenance window**: khung thời gian cho phép Patch Manager và State Manager chạy (ví dụ Chủ nhật 2–4 sáng), tránh ảnh đến traffic production.
+- **State Manager**: đảm bảo cấu hình instance đồng nhất qua SSM Association (ví dụ cài agent, viết file config, tắt telnet), tự khắc phục nếu cấu hình bị đổi.
+- **Compliance**: báo cáo xem instance nào thiếu patch, nào sai cấu hình, xem trực trong Systems Manager Console.
+
+### Cơ chế vận hành hàng tháng
+1. Tháng đầu, tạo patch baseline cho production (chấp nhận critical/security tự động, từ chối bản vá có lỗi đã biết), gán vào patch group prod-web.
+2. Tạo maintenance window (Chủ nhật 02:00–04:00), thêm target là patch group prod-web, và đăng ký tác vụ Patch Manager (quét + cài patch, reboot nếu cần).
+3. SSM Agent trên mỗi EC2 quét bản vá thiếu, báo vào Patch Manager, bạn xem dashboard tuân thủ trước khi cài.
+4. Trong maintenance window, Patch Manager tải và cài bản vá, reboot instance nếu bản vá yêu cầu, Auto Scaling Group thay thế instance bị hỏng sau reboot.
+5. State Manager chạy các association định kỳ (ví dụ mỗi ngày) để đảm bảo file config, cài agent, tắt dịch vụ không cần, và tự khắc nếu sai.
+6. Cuối tháng, xuất báo cáo compliance từ Systems Manager, xác định instance thiếu patch hoặc sai cấu hình, xử lý theo mức độ.
+
+### Java/Spring Boot: app không cần thay code, chỉ cần SSM Agent + IAM role
+~~~java
+// Không cần code Java đặc biệt: SSM Agent và IAM role làm việc ở mức hệ điều hành.
+// Ứng dụng Spring Boot chỉ cần khởi động lại sau khi kernel hoặc JVM được vá.
+public class HealthController {
+    @GetMapping("/actuator/health")
+    public Health health() {
+        // Trả về trạng thái ứng dụng; Patch Manager reboot instance thì ALB điều hướng traffic sang instance khác.
+        return healthBuilder().up().build();
+    }
+}
+~~~
+Trong thực tế, bạn không viết code cho Patch Manager; bạn cấu hình IAM role (AmazonEC2RoleforSSM + AmazonSSMManagedInstanceCore), gán vào EC2/launch template, và Patch Manager vận hành ở mức OS.
+
+### Lưu ý
+- Patch Manager reboot instance sau khi cài bản vá kernel; nếu chạy trên Auto Scaling Group, hãy bảo đảm có ít nhất 2 instance AZ khác và health check ALB để không gián đoạn dịch vụ.
+- Bản vá có thể làm hỏng driver hoặc ứng dụng (ví dụ thay đổi kernel ảnh đến mạng); hãy chạy trên một nhóm canary trước, rồi mới đưa toàn bộ fleet.
+- State Manager association có thể ghi đè file config mà ứng dụng đang dùng; hãy kiểm tra association không xung đột với file do ứng dụng quản lý.
+- SSM Agent cần outbound HTTPS đến endpoint SSM (hoặc qua VPC endpoint nếu không có Internet Gateway/NAT).
+
+### Ví dụ đời thực
+Hệ thống ngân hàng chạy 20 EC2 với Spring Boot trong VPC không mở SSH. Đội cần áp bản vá bảo mật hệ điều hành hàng tháng mà không gián đoạn dịch vụ. Họ tạo patch baseline production (chấp nhận critical/security tự động), patch group prod-banking, và maintenance window Chủ nhật 02:00–04:00. SSM Agent đã được cài qua launch template với IAM role AmazonSSMManagedInstanceCore. Tháng đầu, dashboard cho thấy 3 trong 20 instance thiếu 2 patch critical; Patch Manager cài trong maintenance window, reboot 2 instance, ALB điều hướng traffic sang instance còn lại, không có request bị rơi. State Manager chạy association mỗi ngày để đảm bảo /etc/ssh/sshd_config tắt mật khẩu và tắt dịch vụ không cần. Báo cáo compliance cuối tháng cho thấy 100% instance tuân thủ, và đội không bao giờ ssh vào server để vá.
+
+### Trả lời mẫu khi phỏng vấn
+Với fleet EC2 chạy Spring Boot, tôi dùng AWS Systems Manager thay vì ssh từng server. Patch Manager tự quét và cài đặt bản vá hệ điều hành theo baseline (critical/security) trong maintenance window, nhóm instance bằng patch group, và reboot nếu cần; ALB và Auto Scaling Group đảm bảo dịch vụ không ngừng khi instance reboot. State Manager giữ cấu hình đồng nhất qua các association (file cài, cấu hình ssh, tắt dịch vụ không cần) và tự khắc nếu sai. Tất cả chạy qua SSM Agent, không cần mở cổng SSH hay bastion, và tôi xem báo cáo tuân thủ trong Console. Thực tế với 20 EC2 ngân hàng, tôi áp patch critical trong cửa sổ Chủ nhật 02–4 sáng, 2 instance reboot, ALB chuyển traffic, không request nào bị rơi, và báo cáo cuối tháng cho thấy 100% tuân thủ. Tôi nhớ chạy bản vá trên nhóm canary trước vì bản vá kernel có thể làm hỏng driver hoặc ứng dụng.
+> Senior tip: Patch Manager không thay vì quản lý cấu hình ứng dụng; nó chỉ vá hệ điều hành. Hãy dùng State Manager cho cấu hình hệ thống, giữ association đơn giản, và luôn có maintenance window và ALB/Auto Scaling để reboot instance không làm gián đoạn dịch vụ.`,
+  follow: [
+    'Patch Manager reboot instance sau vá kernel, bạn tránh gián đoạn dịch vụ ra sao?',
+    'SSM Agent cần gì để hệ EC2 không mở SSH vẫn nhận lệnh từ Systems Manager?',
+    'Khác nhau giữa Patch Manager và State Manager là gì, bạn dùng cái nào cho công việc nào?'
+  ],
+  tags: ['SSM', 'Systems Manager', 'Patch Manager', 'State Manager', 'EC2', 'patching', 'compliance', 'mid']
+},
+{
+  id: 'aws-157',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Chạy Spring Boot batch worker trên ECS Fargate Spot để giảm chi phí, nhưng AWS có thể reclaim task bất cứ lúc nào và gửi SIGTERM trước 2 phút. Bạn thiết kế shutdown hook và capacity provider thế nào để job không bị cắt giữa chừng?',
+  a: `**Tóm tắt:** Fargate Spot giảm 50-70% chi phí compute so với On-Demand, nhưng AWS có thể thu hồi task bất cứ lúc nào, gửi tín hiệu SIGTERM trước 2 phút (120 giây). Nếu không xử lý, task bị dừng ngang, job đang chạy bị cắt giữa chừng, dữ liệu chưa ghi xong và phải chạy lại từ đầu. Spring Boot cần shutdown hook để đặt cờ ngừng nhận job mới, chờ các job đang chạy hoàn tất trong khoảng 25 giây (trong stopTimeout mặc định 30 giây của ECS), rồi ECS dừng task. Capacity provider trộn On-Demand cho API real-time quan trọng và Spot cho batch/worker chịu được gián đoạn.
+
+### Cơ chế shutdown hook
+1. ECS gửi SIGTERM vào container khi Spot sẽ được reclaim.
+2. Spring Boot shutdown hook được kích hoạt, đặt cờ shuttingDown = true.
+3. Bộ điều phối job dừng nhận job mới từ SQS/event.
+4. Chờ các job đang chạy hoàn tất, mỗi job tối đa 25 giây (trong stopTimeout mặc định 30 giây của ECS).
+5. ECS gửi SIGTERM khi reclaim Spot task (cảnh báo trước 2 phút), rồi chờ stopTimeout (mặc định 30 giây) trước khi gửi SIGKILL nếu container chưa dừng. Shutdown hook phải kết thúc trước stopTimeout; cần chờ lâu hơn thì tăng stopTimeout trong task definition.
+
+### Mã Java shutdown hook (≤ 30 dòng)
+~~~java
+@SpringBootApplication
+public class BatchWorker {
+    private static final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    public static void main(String[] args) {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            shuttingDown.set(true);
+            log.info("SIGTERM nhận được, dừng nhận job mới, chờ job đang chạy...");
+            awaitRunningJobs(Duration.ofSeconds(25)); // stopTimeout mặc định 30 giây của ECS
+        }));
+        SpringApplication.run(BatchWorker.class, args);
+    }
+}
+~~~
+
+### Capacity provider (On-Demand + Spot)
+| Thành phần | On-Demand | Spot |
+|---|---|---|
+| Giá | Đầy đủ | Giảm 50-70% |
+| Độ ổn định | Cao | Có thể bị reclaim 2 phút |
+| Phù hợp | API real-time, quan trọng | Batch, worker, dev, job chịu gián đoạn |
+| Chiến lược | Chạy 24/7 | Kết hợp capacity provider, scale xuống 0 khi không có job |
+
+### Lỗi hay gặp
+- **Không có shutdown hook.** Triệu chứng: task bị SIGKILL sau 120 giây, job bị cắt giữa chừng, dữ liệu chưa commit. Cách tránh: luôn có shutdown hook chờ job chạy xong.
+- **Spot cho API real-time.** Triệu chứng: API bị gián đoạn khi task bị reclaim, người dùng thấy lỗi. Cách tránh: chỉ dùng Spot cho batch/worker, API quan trọng dùng On-Demand.
+- **Job không chạy lại an toàn.** Triệu chứng: task bị reclaim giữa chừng, job chạy lại từ đầu gây trùng dữ liệu hoặc báo sai. Cách tránh: thiết kế job có checkpoint hoặc có thể chạy lại không phụ thuộc thứ tự.
+
+### Ví dụ đời thực
+Hệ thống ví điện tử có 4 job worker batch xử lý đối soát hàng đêm, mỗi job chạy 30-45 phút. Ban đầu chạy On-Demand Fargate, chi phí 420 USD/tháng. Đội chuyển sang capacity provider On-Demand + Spot, bật shutdown hook 110 giây, thiết kế job checkpoint mỗi 5 phút. Một lần Spot reclaim task ở phút 23, shutdown hook chờ job hiện tại xong trong 25 giây, task dừng an toàn, ECS khởi động task mới và job tiếp tục từ checkpoint. Kết quả: chi phí worker giảm xuống 150 USD/tháng (giảm 64%), không job nào bị cắt giữa chừng trong 3 tháng vận hành.
+
+### Trả lời mẫu khi phỏng vấn
+"Fargate Spot giảm 50-70% chi phí compute nhưng có thể bị reclaim bất cứ lúc nào với cảnh báo 2 phút qua SIGTERM. Tôi thiết kế shutdown hook trong Spring Boot để đặt cờ ngừng nhận job mới, chờ các job đang chạy hoàn tất trong khoảng 25 giây (trước stopTimeout mặc định 30 giây của ECS), rồi ECS dừng task. Capacity provider trộn On-Demand cho API real-time quan trọng và Spot cho batch/worker chịu được gián đoạn. Nếu task bị reclaim giữa chừng, job tiếp tục từ checkpoint gần nhất thay vì chạy lại từ đầu, tránh xử lý trùng hoặc mất dữ liệu. Kinh nghiệm: không bao giờ dùng Spot cho API real-time mà không có kế hoạch dự phòng, và luôn kiểm tra shutdown hook kết thúc trước stopTimeout (mặc định 30 giây)."
+> Senior tip: shutdown hook phải kết thúc trước stopTimeout (mặc định 30 giây của ECS); nếu không ECS gửi SIGKILL và task bị dừng ngay lập tức, bất kể hook có đang chạy hay không. Cần chờ lâu hơn hãy tăng stopTimeout trong task definition.`,
+  follow: [
+    'SIGTERM và SIGKILL của ECS đối với Spot task khác nhau thế nào, và thời gian mỗi tín hiệu là bao nhiêu?',
+    'Nếu job chạy lâu hơn 25 giây (và không thể tăng stopTimeout), bạn thiết kế checkpoint thế nào để không làm lại từ đầu?',
+    'Capacity provider trộn On-Demand và Spot chọn tỷ lệ bao nhiêu, và cơ chế scale thế nào?'
+  ],
+  tags: ['ECS', 'Fargate', 'Spot', 'shutdown hook', 'graceful shutdown', 'batch worker', 'senior']
+},
+{
+  id: 'aws-158',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hai ứng dụng cùng cập nhật số dư ví điện tử trên DynamoDB cùng một lúc, mỗi ứng dụng đọc số dư cũ rồi ghi số dư mới, dẫn đến một lần cập nhật bị ghi đè (lost update). Bạn dùng conditional write và phiên bản (version) thế nào để ngăn việc này, và khi nào cần TransactWriteItems thay vì conditional write đơn lẻ?',
+  a: `**Tóm tắt:** DynamoDB không có khóa pesimistic (khóa database truyền thống). Khi hai client cùng đọc số dư, tính toán rồi ghi lại, bản ghi cuối cùng ghi đè bản trước, mất dữ liệu. Cách xử lý là optimistic locking: mỗi item có thuộc tính version, khi cập nhật dùng condition_expression kiểm tra version bằng giá trị cũ rồi tăng version. Nếu version đã đổi (client khác đã ghi), DynamoDB trả ConditionalCheckFailedException, ứng dụng đọc lại và xử lý lại. TransactWriteItems dùng khi cần cập nhật nhiều item nguyên tử (ví dụ trừ tiền tài khoản A và cộng tiền tài khoản B cùng lúc), không được thành công một phần.
+
+### Cơ chế optimistic locking
+1. Client A đọc item: version = 5, số dư = 100.
+2. Client B đọc item: version = 5, số dư = 100.
+3. Client A gửi Update: số dư = 120, version = 6, điều kiện version = 5. Thành công.
+4. Client B gửi Update: số dư = 110, version = 6, điều kiện version = 5. Thất bại vì version hiện tại là 6.
+5. Client B đọc lại: version = 6, số dư = 120, tính toán mới, gửi Update điều kiện version = 6.
+
+### Mã Java conditional write (≤ 30 dòng)
+~~~java
+var update = UpdateItemRequest.builder()
+    .tableName("wallets")
+    .key(Map.of("pk", AttributeValue.fromS("WALLET#" + walletId)))
+    .updateExpression("SET balance = :newBal, version = :newVer")
+    .conditionExpression("version = :oldVer")
+    .expressionAttributeValues(Map.of(
+        ":newBal", AttributeValue.fromN(String.valueOf(newBalance)),
+        ":newVer", AttributeValue.fromN(String.valueOf(currentVersion + 1)),
+        ":oldVer", AttributeValue.fromN(String.valueOf(currentVersion))))
+    .build();
+try {
+    ddb.updateItem(update);
+} catch (ConditionalCheckFailedException e) {
+    // version đã đổi, đọc lại và xử lý lại hoặc báo lỗi khách
+    throw new OptimisticLockingException("số dư đã thay đổi, vui lòng thao tác lại");
+}
+~~~
+
+### Khi nào dùng TransactWriteItems
+- Cập nhật nhiều item nguyên tử: trừ tiền A, cộng tiền B, ghi giao dịch — phải thành công hết hoặc thất bại hết.
+- Có giới hạn 25 thao tác và tổng dung lượng items dưới 4 MB.
+- Nếu chỉ cập nhật một item, conditional write đơn lẻ đủ và rẻ hơn.
+
+### Bảng so sánh
+| Phương án | Dùng cho | Ưu điểm | Giới hạn |
+|---|---|---|---|
+| Conditional write | Cập nhật một item, phát hiện xung đột | Đơn giản, rẻ, nguyên tử cho 1 item | Chỉ 1 item, không kết hợp nhiều thao tác |
+| TransactWriteItems | Nhiều item cùng cập nhật (chuyển tiền) | Nguyên tử nhiều item,rollback tự động | Tối đa 25 thao tác, 4 MB, đắt hơn |
+
+### Lỗi hay gặp
+- **Quên điều kiện version.** Triệu chứng: hai client cùng cập nhật, bản sau ghi đè bản trước, mất tiền. Cách tránh: luôn có condition_expression với version.
+- **Không tăng version sau khi ghi thành công.** Triệu chứng: kiểm tra version không phát hiện xung đột lần sau. Cách tránh: updateExpression phải tăng version.
+- **Dùng TransactWriteItems cho 1 item.** Triệu chứng: tốn chi phí hơn conditional write mà không cần thiết. Cách tránh: chỉ dùng TransactWriteItems khi nhiều item.
+- **Retry vô hạn khi conflict.** Triệu chứng: cuộc xung đột liên tục, ứng dụng treo. Cách tránh: giới hạn retry (1-2 lần), báo lỗi khách nếu vẫn conflict.
+
+### Ví dụ đời thực
+Hệ thống ví điện tử có 2000 giao dịch nạp tiền/giây cao điểm. Hai giao dịch cùng nạp tiền vào ví khách hàng A cùng lúc, mỗi giao dịch đọc số dư 500.000 VND, cộng 100.000 VND, ghi số dư 600.000 VND. Ban đầu không có version → kết quả cuối cùng là 600.000 VND thay vì 700.000 VND, mất 100.000 VND. Đội thêm thuộc tính version vào mỗi ví, dùng conditional write conditionExpression version = cũ. Lần giao dịch thứ hai gửi lên thất bại do version đã đổi, hệ thống đọc lại số dư 600.000 VND, cộng thêm 100.000 VND, ghi 700.000 VND với version mới. Kết quả: không còn mất tiền, và trong 3 tháng không ghi nhận trường hợp lost update nào.
+
+### Trả lời mẫu khi phỏng vấn
+"DynamoDB không có khóa database truyền thống, nên hai client cùng đọc và ghi số dư sẽ gây mất dữ liệu vì bản ghi sau ghi đè bản trước. Tôi dùng optimistic locking: mỗi item có thuộc tính version, khi cập nhật tôi gửi condition_expression kiểm tra version bằng giá trị cũ rồi tăng version. Nếu version đã thay đổi, DynamoDB từ chối ghi, ứng dụng đọc lại và tính toán mới. Việc chuyển tiền giữa hai tài khoản cần nhiều thao tác nguyên tử (trừ tài khoản A, cộng tài khoản B, ghi giao dịch), tôi dùng TransactWriteItems để ba thao tác thành công hết hoặc thất bại hết, giới hạn 25 thao tác và 4 MB. Nếu chỉ cập nhật một ví, conditional write đơn lẻ đủ và rẻ hơn. Tôi cũng giới hạn retry 1-2 lần khi conflict để không gây treo ứng dụng."
+> Senior tip: optimistic locking chỉ phòng được trường hợp hai client cùng đọc trước khi cualquiera ghi. Nếu cần xử lý phức tạp hơn (ví dụ trừ tiền có kiểm tra số dư đủ), hãy kết hợp TransactWriteItems với condition_expression kiểm tra số dư đủ trong cùng giao dịch nguyên tử.`,
+  follow: [
+    'Conditional write khác TransactWriteItems ở điểm nào, và giới hạn của TransactWriteItems là gì?',
+    'Khi hai client liên tục conflict trên cùng một item, bạn xử lý thế nào để không gây treo ứng dụng?',
+    'DynamoDB có khóa pesimistic như database quan hệ không, và thay thế bằng gì?'
+  ],
+  tags: ['DynamoDB', 'conditional write', 'optimistic locking', 'version', 'TransactWriteItems', 'thanh toán', 'senior']
+},
+{
+  id: 'aws-159',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán active-passive hai vùng (vùng chính xử lý, vùng phụ standby). RTO ghi trên bảng điều khiển AWS chỉ là thời gian promote database, nhưng ứng dụng Java có thể vẫn không ghi được sau đó do scale task, DNS TTL và cache JVM. Bạn đo RTO thực tế từ góc nhìn ứng dụng thế nào, và cách theo dõi replication lag của Aurora Global Database để không làm mất RPO?',
+  a: `**Tóm tắt:** RTO trên console (promote Aurora vài phút) khác RTO thực tế từ góc nhìn ứng dụng (có thể 15-20 phút do scale ECS task, DNS TTL, cache địa chỉ IP JVM). Cần failover drill bấm giờ từ lúc vùng chính chết đến khi giao dịch mới được ghi thành công ở vùng phụ, ghi vào runbook. Aurora Global Database replication lag phải được alarm bằng CloudWatch trước khi lag vượt RPO (ví dụ 5 giây). Nếu lag tăng, RPO đang bị đe dọa trước khi khách hoặc giám sát phát hiện.
+
+### Đo RTO thực tế từ ứng dụng
+1. Kill primary ở vùng chính hoặc tắt ALB vùng chính.
+2. Bấm giờ từ thời điểm t0.
+3. Theo dõi log ứng dụng: từ khi nhận lỗi kết nối đến khi nhận được phản hồi thành công đầu tiên.
+4. Các giai đoạn: promote database, scale ECS vùng phụ, Route 53 chuyển DNS, client resolve lại, JVM cache hết hạn, pool kết nối mới.
+5. Ghi số RTO thực tế vào runbook, so sánh với mục tiêu business (ví dụ 10 phút).
+
+~~~seq
+title: Đo RTO thực tế từ ứng dụng khi failover
+actors: Kiểm thử | Aurora | ECS | Route53 | Ứng dụng
+Kiểm thử -> Aurora: kill primary vùng chính
+note Kiểm thử..Kiểm thử: bấm giờ t0
+Aurora -> Aurora: promote vùng phụ thành primary
+ECS -> ECS: scale task vùng phụ 2 lên 20
+Route53 -> Ứng dụng: chuyển bản ghi DNS, TTL 60 giây
+Ứng dụng -> ECS: kết nối lại, gửi giao dịch thành công
+note Ứng dụng..Ứng dụng: dừng bấm giờ, đây là RTO thực tế
+~~~
+
+### Theo dõi replication lag
+Aurora Global Database sao chép storage từ vùng chính sang vùng phụ, lag thường dưới 1 giây. Nếu lag tăng do mạng hoặc tải ghi lớn, RPO (mục tiêu dưới 5 giây) bị đe dọa. Bật alarm CloudWatch trên metric AuroraGlobalDBReplicationLag, ngưỡng cảnh báo 3 giây, ngưỡng critical 5 giây.
+
+### Mã Java kiểm tra lag (≤ 30 dòng)
+~~~java
+// Kiểm tra replication lag từ CloudWatch trước khi ghi thanh toán quan trọng
+Double lag = metricReader.getLatest("AuroraGlobalDBReplicationLag");
+if (lag != null && lag > 5000) { // hơn 5 giây
+    log.warn("Replication lag {} ms, RPO có thể bị đe dọa", lag);
+}
+~~~
+
+### Bảng RTO console vs RTO ứng dụng
+| Giai đoạn | Thời gian console | Thời gian ứng dụng thực tế |
+|---|---|---|
+| Promote database | 5 phút | 5 phút |
+| Scale ECS vùng phụ | - | 3-5 phút (khởi tạo task + JVM) |
+| DNS TTL + client resolve | - | 1-2 phút (TTL 60 giây) |
+| JVM cache hết hạn | - | 0-5 giây (nếu TTL ngắn) |
+| Tổng | 5 phút | 10-15 phút |
+
+### Lỗi hay gặp
+- **Chỉ test failover trên giấy.** Triệu chứng: RTO trên bảng điều khiển 5 phút, nhưng sự thật ứng dụng không ghi được 15 phút. Cách tránh: failover drill thực tế, bấm giờ, ghi vào runbook.
+- **Không alarm replication lag.** Triệu chứng: lag tăng dần, RPO bị vi phạm mà không ai biết. Cách tránh: alarm CloudWatch trên AuroraGlobalDBReplicationLag, cảnh báo khi quá 3 giây.
+- **DNS TTL dài.** Triệu chứng: vùng phụ đã sẵn sàng nhưng client vẫn gọi vùng chính thêm vài phút. Cách tránh: đặt TTL thấp (30-60 giây) cho bản ghi failover.
+- **JVM cache địa chỉ IP cũ.** Triệu chứng: sau failover, ứng dụng vẫn kết nối IP vùng chính đã chết. Cách tránh: đặt networkaddress.cache.ttl ngắn (5 giây).
+
+### Ví dụ đời thực
+Cổng thanh toán xử lý 2000 giao dịch/giây, Aurora Global Database ap-southeast-1 (chính) và ap-southeast-3 (phụ). Mục tiêu RPO dưới 5 giây, RTO dưới 10 phút. Đội failover drill: kill primary, promote secondary, scale 2 lên 20 task, Route 53 chuyển. Đo từ góc nhìn ứng dụng: từ lúc t0 đến khi giao dịch mới thành công là 11 phút 20 giây (phần lớn là scale task và chờ JVM khởi tạo). Còn alarm replication lag đã bị tắt, nên khi mạng giữa hai vùng giảm tốc, lag tăng lên 8 giây (vượt RPO) trong 2 phút mà không ai biết. Xử lý: bật alarm lag 3 giây cảnh báo, 5 giây critical; giảm DNS TTL xuống 60 giây; đặt networkaddress.cache.ttl 5 giây. Lần drill sau, RTO ứng dụng xuống còn 7 phút 40 giây, và lag luôn dưới 2 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Với hệ thống thanh toán active-passive, RTO trên console chỉ là thời gian promote database, không phản ánh thời gian ứng dụng thực sự có thể ghi lại. Tôi thực hiện failover drill bấm giờ từ lúc kill primary đến khi giao dịch mới được ghi thành công ở vùng phụ, các giai đoạn gồm promote database, scale ECS vùng phụ, Route 53 chuyển DNS, client resolve lại và JVM cache hết hạn. Trong ví dụ thực, RTO console 5 phút nhưng RTO ứng dụng là 11 phút 20 giây, phần lớn do scale task và khởi tạo JVM. Tôi cũng bật alarm CloudWatch trên AuroraGlobalDBReplicationLag, ngưỡng cảnh báo 3 giây và critical 5 giây, vì nếu lag vượt RPO dưới 5 giây thì dữ liệu có thể bị mất khi failover. Kinh nghiệm: RTO phải đo từ góc nhìn ứng dụng, không chỉ từ console, và replication lag phải được giám sát liên tục trước khi làm mất RPO."
+> Senior tip: RTO thực tế quan trọng nhất không phải thời gian promote database trên console, mà là thời gian từ sự cố đến khi giao dịch mới được ghi thành công ở vùng phụ. Luôn bấm giờ trong failover drill và đưa vào runbook. Đồng thời, theo dõi replication lag bằng CloudWatch alarm: nếu lag tăng, RPO đang bị đe dọa trước khi khách hay giám sát phát hiện.`,
+  follow: [
+    'RTO từ góc nhìn ứng dụng khác console ở điểm nào, và giai đoạn nào chiếm nhiều thời gian nhất?',
+    'Aurora Global Database replication lag cảnh báo ở ngưỡng bao nhiêu, và làm sao khi lag vượt RPO?',
+    'DNS TTL và JVM cache ảnh hưởng RTO thế nào, và cách cấu hình để giảm thời gian này?'
+  ],
+  tags: ['multi-region', 'active-passive', 'Aurora Global Database', 'RPO', 'RTO', 'replication lag', 'failover drill', 'lead']
+  },
+{
+  id: 'aws-160',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người (3 backend, 1 frontend, 1 QA, 1 DevOps kiêm SRE) chạy API Spring Boot 24/7: khi nào chọn ECS Fargate, EKS hay Lambda để tối ưu chi phí hạ infrastructure + chi phí vận hành?',
+  a: `**Tóm tắt:** Với team nhỏ, ít kinh nghiệm Kubernetes, ECS Fargate thường là điểm cân bằng tốt nhất: không quản node, deploy đơn giản, chi phí dự đoán được. EKS chỉ chọn khi đã có platform K8s hoặc cần operator/CRD/service mesh. Lambda phù hợp cho background job, webhook, cron - không dùng cho API 24/7 vì cold start, giới hạn 15 phút và khó quản connection pool.
+
+### Hiểu nhanh
+Hãy tưởng tượng team 6 người như một hộ gia đình nhỏ muốn mở quán ăn. **ECS Fargate** giống thuê gian trong food court: chủ quán (AWS) lo điện nước, bảo vệ, bạn chỉ mang món ăn (Docker image) tới nấu. **EKS** giống tự xây một food court theo chuẩn quốc tế: mạnh khi có nhiều quầy, nhiều đội, nhưng cần người quản lý chuyên trách (platform team). **Lambda** giống thuê đầu bếp theo món: có khách gọi thì nấu, không khách thì không tiền, nhưng món nào nấu quá 15 phút hay cần nấu liên tục thì không hợp.
+
+### Thuật ngữ
+- **Task definition**: bản khai báo container cho ECS: image, CPU, memory, biến môi trường, IAM task role.
+- **Control plane**: "bộ não" Kubernetes (API server, scheduler, etcd); trên EKS do AWS vận hành, tính phí ~0,10 USD/giờ.
+- **Cold start**: lần gọi Lambda phải tạo môi trường mới (tải code, bật JVM, chạy init) nên chậm hơn hẳn.
+- **SnapStart**: Lambda chụp ảnh JVM đã init xong, khôi phục từ ảnh để giảm cold start.
+- **Connection pool**: HikariCP trong Spring Boot giới hạn số kết nối DB; Lambda mỗi môi trường chỉ xử lý 1 request, pool dễ bị lãng phí hoặc cạn kiệt.
+- **Right-sizing**: điều chỉnh CPU/memory task Fargate theo utilization thực tế để không trả tiền thừa.
+
+### Cơ chế từng bước: cùng một API Spring Boot, ba cách chạy
+1. **Đóng gói**: Fargate/EKS nhận Docker image từ ECR; Lambda nhận JAR/zip hoặc container image. CI/CD khác nhau: Fargate/EKS cần build image, Lambda có thể deploy JAR nhanh hơn.
+2. **Nơi chạy**: Fargate chạy trên máy AWS quản lý (không thấy node); EKS chạy pod trên node (EC2 hoặc Fargate); Lambda chạy trong microVM ngắn hạn. Ai giữ máy thì người đó vá OS.
+3. **Nhận traffic**: Fargate/EKS đứng sau ALB lắng nghe cổng liên tục; Lambda chỉ chạy khi có event từ API Gateway/ALB. Đây là lý do Lambda không tốn tiền khi idle.
+4. **Scale**: Fargate/EKS cần vài chục giây đến vài phút (bật task/pod + JVM); Lambda scale gần tức thời nhưng **mỗi môi trường chỉ xử lý 1 request tại một thời điểm**.
+5. **Tính tiền**: Fargate/EKS tính theo thời gian chạy (vCPU-giây, GB-giây) dù không request; Lambda tính theo request × thời gian × memory.
+
+~~~text
+Ước lượng bậc độ lớn (API 200 req/s ổn định, 200 ms/req, 1 GB, Java 21):
+  ECS Fargate: 4 task (1 vCPU, 2 GB) 24/7       -> ~160 USD/tháng
+  EKS (managed): control plane 0,10 USD/h + 3 node m6g.medium -> ~220 USD/tháng
+  Lambda: 200 req/s x 0,2 s x 1 GB = 103.680.000 GB-giây -> ~1.800 USD/tháng (chưa có SnapStart)
+Khi traffic rơi xuống 10 req/s (giờ hành chính thấp):
+  Fargate: vẫn chạy 4 task -> ~160 USD
+  Lambda: 10 req/s x 0,2 s x 1 GB = 5.184.000 GB-giây -> ~90 USD/tháng
+~~~
+
+### Bảng so sánh thực dụng cho team 6 người
+| Tiêu chí | ECS Fargate | EKS | Lambda |
+|---|---|---|---|
+| Kiến thức cần | Docker, task definition, ALB | Kubernetes, Helm, RBAC, ingress, HPA | IAM, event model, cold start |
+| Vận hành ngày | Thấp (AWS lo node, patch) | Cao (upgrade cluster, add-on, node) | Thấp (nhưng debug khó hơn) |
+| Chi phí idle | Trung bình (task chạy 24/7) | Cao (control plane + node) | Rất thấp |
+| Spring Boot startup | ~10-20 s (JVM warm) | ~10-20 s | Cold start 3-8 s (JVM + Spring context) |
+| Connection pool DB | Ổn định, config một lần | Ổn định | Khó: mỗi môi trường 1 pool, dễ cạn |
+| Giới hạn thời gian | Không | Không | 15 phút |
+
+### Quy trình quyết định
+1. **API 24/7, traffic ổn định hoặc có pattern rõ** -> **ECS Fargate**. Team 6 người không muốn trực K8s, Fargate cho deploy đơn giản, rollback nhanh, ALB tích hợp sẵn.
+2. **Đã có platform Kubernetes, nhiều service, cần CRD/operator/service mesh** -> **EKS**. Đừng xây EKS từ đầu nếu chưa có platform team.
+3. **Background job, webhook, cron, glue code giữa service** -> **Lambda**. Luôn bật SnapStart cho Java, tăng memory 1-2 GB, đo Init Duration.
+4. **Traffic thất thường, spike lớn, không dự đoán được** -> Cân nhắc Lambda cho phần spike, Fargate cho baseline.
+
+### Lỗi hay gặp
+- **Chọn EKS vì "công ty lớn đều dùng"**. Team 6 người dành nửa thời gian nâng cấp cluster, sửa add-on, ingress. Chỉ chọn EKS khi có người trực platform thực sự.
+- **Đem API 24/7 lên Lambda**. Cold start 3-8 giây (Spring context, Hibernate, pool), p99 xấu. Nếu vẫn dùng Lambda: bật SnapStart, tăng memory, cắt dependency, hoặc chuyển Fargate.
+- **Đặt CPU/memory Fargate theo cảm tính**. Memory sát giới hạn -> OOMKilled (exit 137); quá cao -> trả tiền vô ích. Theo dõi utilization vài tuần, đặt heap ~75% memory task.
+- **Không tách baseline và spike**. Chạy Fargate 24/7 cho baseline, Lambda cho spike (queue consumer, batch) -> tối ưu chi phí nhất.
+
+### Trả lời mẫu khi phỏng vấn
+"Với team 6 người, ít kinh nghiệm K8s, chạy API Spring Boot 24/7, mặc định tôi chọn ECS Fargate sau ALB. Fargate không có node để vá, deploy đơn giản, chi phí dự đoán được. EKS chỉ khi công ty đã có platform K8s, cần operator/CRD/service mesh - chi phí con người cao hơn hạ tầng. Lambda tôi dùng cho background job, webhook, cron nhỏ, luôn bật SnapStart và tăng memory. Trade-off chính: Lambda rẻ khi idle nhưng cold start và giới hạn 15 phút làm API 24/7 khó kiểm soát; Fargate chạy liên tục nên tốn tiền khi traffic thấp nhưng ổn định. Tôi đo Init Duration trước, nếu p99 dưới 1 giây thì giữ JVM bình thường, không tối ưu sớm."
+
+### Ví dụ đời thực
+Một đội 6 người (3 backend, 1 frontend, 1 QA, 1 DevOps) chạy API thanh toán nội bộ trên EC2 m5.large x2 sau ALB, chi phí ~220 USD/tháng, CPU trung bình 35%. Triệu chứng: sáng traffic ít, tối spike, scale out mất 4-5 phút (bật EC2 + JVM), khách thấy chậm; DevOps phải trực vá OS, quản AMI. Nguyên nhân: trả tiền cho instance chạy 24/7 dù ít request, JVM khởi động chậm. Xử lý: đóng gói Spring Boot thành Docker image, đẩy ECR, chuyển sang ECS Fargate 4 task (1 vCPU, 2 GB) sau ALB, task role chỉ quyền cần thiết, HikariCP pool 20. Kết quả: chi phí compute ~70 USD/tháng (giảm 68%), scale từ phút xuống ~30 giây, không còn vá OS, DevOps giải phóng 50% thời gian cho dev. Sau 3 tháng task ổn định 60-75% CPU, không OOM khi spike.
+> Senior tip: Với đa số đội Java 5-20 người, ECS Fargate + ALB + RDS là con đường ngắn nhất tới production ổn định. Chỉ nhảy EKS khi có người thực sự trực cluster; chi phí ẩn của Kubernetes là con người, không phải hóa đơn AWS. Lambda giữ cho workload event-driven, không cho API 24/7.
+
+### Bảng chi phí ước lượng theo traffic pattern
+| Pattern | Baseline | Peak | Khuyến nghị |
+|---|---|---|---|
+| Ổn định 200 req/s | Fargate 4 task | Fargate autoscale | Fargate 24/7 |
+| Thấp ngày, cao đêm | Fargate 2 task | Fargate scale + Lambda consumer | Fargate baseline + Lambda spike |
+| Chỉ event ngẫu nhiên | 0 | Lambda | Lambda only |
+
+### Checklist chọn cho team nhỏ
+- [ ] Có platform team K8s? Không -> Fargate
+- [ ] Cần operator/CRD/service mesh? Không -> Fargate
+- [ ] Workload 24/7 HTTP API? Có -> Fargate
+- [ ] Workload event-driven, < 15 phút? Có -> Lambda
+- [ ] Đã đo Init Duration Lambda với SnapStart? Chưa -> đo trước khi quyết định`,
+  follow: [
+    'Vì sao Lambda không phù hợp cho API Spring Boot 24/7 dù có SnapStart?',
+    'Team 6 người muốn chuyển từ EC2 sang Fargate, bước đầu tiên là gì?',
+    'Khi nào chi phí EKS trở nên hợp lý so với Fargate?'
+  ],
+  tags: ['ECS Fargate', 'EKS', 'Lambda', 'Spring Boot', 'team size', 'cost optimization', 'operations']
+},
+{
+  id: 'aws-161',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế partition key cho bảng giao dịch thanh toán trên DynamoDB: merchant lớn flash sale ghi 5.000 giao dịch/giây, làm sao tránh hot partition mà vẫn query hiệu quả theo merchant và thời gian?',
+  a: `**Tóm tắt:** Flash sale của merchant lớn tạo hot partition nếu dùng merchantId hoặc ngày làm partition key. Giải pháp: thêm shard suffix (merchantId#0..9) hoặc dùng UUID làm partition key, kèm GSI để query theo merchant+thời gian. Phải đo ConsumedWCU theo partition trong CloudWatch để xác nhận phân bố đều.
+
+### Hiểu nhanh
+DynamoDB giống bưu điện có hàng nghìn ô thư. **Partition key** giống mã bưu chính: máy băm mã đó để quyết định thư vào ô nào. Nếu merchant lớn flash sale gửi 5.000 giao dịch/giây tất cả mang cùng mã {{MERCHANT#123}}, một ô bị nghẽn (trần 1.000 WCU) trong khi các ô khác trống: đó là **hot partition**. **Shard suffix** giống chia thư của merchant đó vào 10 ô khác nhau ({{MERCHANT#123#0}} ... {{MERCHANT#123#9}}), mỗi ô chỉ nhận ~500 WCU - dưới trần.
+
+### Thuật ngữ
+- **Partition (vật lý)**: đơn vị lưu trữ ~10 GB, 3.000 RCU / 1.000 WCU mỗi giây.
+- **WCU**: 1 lần ghi item ≤ 1 KB mỗi giây.
+- **Adaptive capacity**: DynamoDB tự dồn capacity cho partition nóng, tách partition khi cần; nhưng key đơn lẻ cực nóng vẫn chạm trần partition.
+- **Shard suffix**: thêm hậu tố ngẫu nhiên hoặc hash vào partition key để phân tán ghi.
+- **Scatter-gather**: đọc nhiều partition (gọi Query nhiều lần) rồi gộp kết quả tại ứng dụng.
+- **ConsumedWCU**: metric CloudWatch theo dõi WCU thực tế tiêu thụ; có thể xem theo partition nếu bật detailed metrics.
+- **GSI (Global Secondary Index)**: bảng phụ với key khác, cập nhật bất đồng bộ, có throughput riêng.
+
+### Cơ chế từng bước: ghi 5.000 txn/s cho merchant flash sale
+1. App sinh partition key: {{pk = MERCHANT#123#<shard>}} với {{shard = hash(txnId) % 10}} (0-9). Vì sao hash: phân bố đều, xác định được shard khi đọc.
+2. Sort key: {{sk = TXN#<timestamp>#<txnId>}} (timestamp ISO 8601, txnId UUID). Vì sao: query theo khoảng thời gian trong cùng shard.
+3. Ghi PutItem: DynamoDB băm pk, phân tán 10 partition vật lý, mỗi partition ~500 WCU -> dưới trần 1.000.
+4. Đọc lịch sử merchant: Query 10 lần với {{pk = MERCHANT#123#0}} .. {{pk = MERCHANT#123#9}}, {{sk begins_with TXN#2025-03-15}}, gộp kết quả. Vì sao: không có cách nào query cross-partition trong một lần gọi.
+
+~~~java
+// Sinh shard suffix từ txnId để phân tán đều
+int shard = Math.abs(txnId.hashCode()) % 10;
+String pk = "MERCHANT#123#" + shard;
+String sk = "TXN#" + Instant.now().toString() + "#" + txnId;
+
+PutItemRequest req = PutItemRequest.builder()
+    .tableName("transactions")
+    .item(Map.of(
+        "pk", AttributeValue.fromS(pk),
+        "sk", AttributeValue.fromS(sk),
+        "amount", AttributeValue.fromN(String.valueOf(amount)),
+        "status", AttributeValue.fromS("PENDING")
+    ))
+    .build();
+dynamoDb.putItem(req);
+~~~
+
+### Phân bố tải: có shard suffix vs không
+| Thiết kế | Partition key | 5.000 WCU phân bố | Kết quả |
+|---|---|---|---|
+| Không shard | MERCHANT#123 | 5.000 WCU -> 1 partition | Throttle (trần 1.000) |
+| Shard 10 | MERCHANT#123#0..9 | ~500 WCU / partition | OK, dưới trần |
+| Shard 100 | MERCHANT#123#00..99 | ~50 WCU / partition | Quá mỏng, đọc 100 lần |
+
+### Cách phát hiện hot partition trong production
+1. Bật **Detailed Metrics** cho bảng (tốn phí, nhưng cần thiết cho table quan trọng).
+2. Xem metric {{ConsumedWriteCapacityUnits}} theo {{PartitionKey}} trong CloudWatch Contributor Insights hoặc query Logs.
+3. Nếu một partition key tiêu thụ > 80% trần WCU (800/1.000) liên tục -> hot partition.
+
+~~~bash
+# Contributor Insights query (chạy trong CloudWatch Logs Insights)
+fields partitionKey, sum(ConsumedWriteCapacityUnits) as totalWCU
+| filter tableName = 'transactions'
+| stats sum(ConsumedWriteCapacityUnits) by partitionKey
+| sort totalWCU desc
+| limit 20
+~~~
+
+### GSI cho query theo merchant + thời gian (không dùng shard suffix)
+Nếu cần query "tất cả giao dịch của merchant 123 trong tháng 3" mà không muốn scatter-gather 10 lần:
+- Tạo GSI: {{gsi_pk = MERCHANT#123}} (không shard), {{gsi_sk = TXN#<timestamp>#<txnId>}}
+- **Cạm bẫy**: GSI này **sẽ bị hot partition** vì mọi ghi của merchant 123 dồn vào 1 partition của GSI.
+- Giải pháp: GSI cũng dùng shard suffix ({{gsi_pk = MERCHANT#123#<shard>}}) hoặc chấp nhận eventual consistency + throttle GSI (cấp WCU đủ cho GSI).
+
+### Lỗi hay gặp
+- **Dùng ngày/tháng làm partition key** ({{TXN#2025-03-15}}). Mọi flash sale cùng ngày dồn 1 partition -> throttle. Partition key phải là entity có cardinality cao (merchantId + shard, hoặc UUID).
+- **Quên cấp WCU cho GSI**. GSI bị throttle -> throttle ngược bảng gốc. Luôn đặt GSI on-demand hoặc provisioned WCU ≥ bảng gốc.
+- **Đọc GSI ngay sau ghi**. GSI eventual consistency: vừa tạo xong query GSI không thấy. Đọc-sau-ghi hãy query bảng gốc bằng pk.
+- **Item vượt 400 KB**. Giao dịch kèm dữ liệu thô lớn -> tách sang S3, chỉ lưu key trong DynamoDB.
+
+### Trả lời mẫu khi phỏng vấn
+"Với flash sale 5.000 txn/s cho một merchant, dùng merchantId làm partition key chắc chắn hot partition vì trần 1.000 WCU/partition. Tôi thêm shard suffix: {{pk = MERCHANT#123#<hash(txnId)%10>}}, {{sk = TXN#<timestamp>#<txnId>}}. Ghi phân tán 10 partition, mỗi cái ~500 WCU. Đọc lịch sử merchant: scatter-gather 10 Query rồi gộp. Nếu cần query cross-shard hiệu quả, tạo GSI cũng có shard suffix. Phát hiện hot partition bằng Contributor Insights xem ConsumedWCU theo partitionKey. Item > 400 KB tách sang S3. Transaction DynamoDB giới hạn 100 item/4 MB, flash sale lớn hãy chia batch nhỏ."
+
+### Ví dụ đời thực
+Một ví điện tử flash sale merchant lớn: 5.000 giao dịch/giây trong 10 phút. Ban đầu thiết kế {{pk = MERCHANT#123}}, {{sk = TXN#<timestamp>}}. Triệu chứng: ProvisionedThroughputExceededException liên tục, CloudWatch ConsumedWCU chạm trần 1.000 WCU, các partition khác gần 0. Nguyên nhân: partition key ít giá trị, toàn bộ ghi dồn 1 partition. Xử lý: thêm shard suffix 10 ({{MERCHANT#123#0}}..{{9}}), sort key thêm txnId để duy nhất. Deploy canary 10% traffic, xem ConsumedWCU phân bố đều ~500/partition. Rollout 100%. Kết quả: 0 throttle, p99 latency 12 ms, merchant flash sale thành công. Chi phí WCU on-demand tăng nhẹ do scatter-gather đọc 10 lần, nhưng chấp nhận được.
+> Senior tip: Thiết kế DynamoDB bắt đầu bằng danh sách access pattern kèm tần suất và throughput đỉnh, không bắt đầu bằng ERD. Nếu không liệt kê được 10 truy vấn chính + throughput, chưa nên chọn DynamoDB. Hot partition phát hiện sớm bằng Contributor Insights - đừng chờ throttle mới biết.
+
+### Checklist anti-hot-partition cho bảng thanh toán
+- [ ] Partition key có cardinality cao? (merchantId + shard, hoặc UUID)
+- [ ] Sort key hỗ trợ query phổ biến? (timestamp + txnId)
+- [ ] Shard count đủ lớn? (thường 10-100 tuỳ throughput đỉnh)
+- [ ] GSI cũng có shard suffix? (tránh hot partition thứ hai)
+- [ ] Bật Contributor Insights / Detailed Metrics?
+- [ ] Item ≤ 400 KB? (lớn hơn -> tách S3)
+- [ ] Transaction ≤ 100 item / 4 MB? (lớn hơn -> chia batch)`,
+  follow: [
+    'Khi nào nên tăng shard count từ 10 lên 100, và trade-off là gì?',
+    'GSI eventual consistency ảnh hưởng gì tới luồng đối soát giao dịch?',
+    'Làm sao migrate bảng đã hot partition sang shard suffix không downtime?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'hot partition', 'shard suffix', 'flash sale', 'GSI', 'Contributor Insights']
+},
+{
+  id: 'aws-162',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán cần multi-region active-passive (ap-southeast-1 chính, ap-southeast-3 phụ): RPO dưới 5 giây, RTO dưới 10 phút. Tính chi phí 3 chiến lược (pilot light, warm standby, active-passive full) và chọn cái nào?',
+  a: `**Tóm tắt:** Với RPO < 5 giây, RTO < 10 phút cho thanh toán, **warm standby (bản thu nhỏ đầy đủ)** là cân bằng tốt nhất: chi phí ~40-50% active-passive full, RTO thực tế 5-8 phút (scale task + DNS), RPO ~1 giây (Aurora Global Database). Pilot light RTO quá lâu (> 20 phút), active-passive full tốn gấp đôi mà RTO không tốt hơn nhiều.
+
+### Hiểu nhanh
+Multi-region DR giống có chi nhánh dự phòng ở thành phố khác. **Pilot light** chỉ có kho hàng (DB) nóng, không có nhân viên (app tắt) -> mở cửa chậm. **Warm standby** có chi nhánh nhỏ đang mở, nhân viên ít, kho hàng nóng -> mở rộng nhanh. **Active-passive full** hai chi nhánh cùng kích thước, một bán, một chờ -> gần như không gián đoạn nhưng tốn gấp đôi tiền thuê. Với thanh toán, RPO < 5 giây buộc phải dùng Aurora Global Database (replication lag ~1 giây), RTO < 10 phút buộc app vùng phụ phải sẵn sàng scale trong vài phút.
+
+### Thuật ngữ
+- **Aurora Global Database**: storage replicate cross-region, 6 bản trên 3 AZ, writer ở vùng chính, reader ở vùng phụ, promote reader thành writer ~1 giây.
+- **RPO (Recovery Point Objective)**: lượng dữ liệu chấp nhận mất. < 5 giây = chỉ chấp nhận mất dữ liệu chưa kịp replicate.
+- **RTO (Recovery Time Objective)**: thời gian chấp nhận mất dịch vụ. < 10 phút = từ lúc vùng chính chết đến giao dịch mới ghi thành công ở vùng phụ.
+- **Warm standby**: vùng phụ chạy bản thu nhỏ (ví dụ 2 task Fargate thay vì 20), DB reader nóng, ALB + Route 53 failover.
+- **Pilot light**: vùng phụ chỉ có DB reader, app tắt (desired count = 0), scale từ 0 khi failover.
+- **Cross-region data transfer**: $0.02/GB (ap-southeast-1 -> ap-southeast-3), chi phí ẩn lớn.
+- **Failover drill**: diễn tập failover thực tế, bấm giờ, ghi vào runbook.
+
+### Cơ chế từng bước: failover warm standby
+1. **Phát hiện**: Route 53 health check + CloudWatch alarm thấy vùng chính lỗi (ALB 5xx, Aurora writer unavailable).
+2. **Quyết định**: On-call xác nhận theo runbook (1-2 phút).
+3. **Promote DB**: Aurora Global Database promote reader vùng phụ thành writer (~1 giây, mất dữ liệu < 1 giây = RPO thực tế).
+4. **Scale app**: ECS desired count từ 2 -> 20 task (3-5 phút: pull image, start task, JVM warmup).
+5. **Chuyển traffic**: Route 53 failover record trỏ sang ALB vùng phụ, TTL 60 giây.
+6. **Client reconnect**: JVM cache DNS hết hạn (networkaddress.cache.ttl=5s), pool kết nối mới.
+7. **Giao dịch đầu tiên thành công**: dừng bấm giờ -> RTO thực tế.
+
+~~~seq
+title: Failover warm standby thanh toán
+actors: On-call | Aurora | ECS | Route53 | Client
+On-call -> Aurora: promote reader thành writer (1s)
+On-call -> ECS: scale desired 2->20 task (3-5')
+ECS -> Client: task sẵn sàng, JVM warm
+Route53 -> Client: failover DNS, TTL 60s
+Client -> ECS: kết nối lại, giao dịch thành công
+note Client..Client: RTO thực tế ~5-8 phút
+~~~
+
+### Bảng chi phí ước lượng (hệ thanh toán 2000 txn/s, Aurora db.r6g.xlarge x2, Fargate 20 task 1vCPU/2GB)
+
+| Chi phí thành phần | Pilot Light | Warm Standby | Active-Passive Full |
+|---|---|---|---|
+| Aurora primary (vùng chính) | $650/tháng | $650 | $650 |
+| Aurora reader (vùng phụ) | $650 | $650 | $650 |
+| Aurora Global DB storage + replication | $120 | $120 | $120 |
+| ECS Fargate vùng chính (20 task) | $700 | $700 | $700 |
+| ECS Fargate vùng phụ | $0 (desired=0) | $70 (2 task) | $700 (20 task) |
+| ALB vùng phụ | $18 | $18 | $18 |
+| Route 53 + CloudWatch | $10 | $10 | $10 |
+| Cross-region data transfer (replication ~500 GB/tháng) | $10 | $10 | $10 |
+| **Tổng/tháng** | **~$2.158** | **~$2.228** | **~$2.858** |
+| **RTO thực tế (drill)** | 20-30 phút | 5-8 phút | 2-4 phút |
+| **RPO thực tế** | ~1 giây | ~1 giây | ~1 giây |
+
+*Lưu ý: Giá ước lượng bậc độ lớn, region ap-southeast-1/3, không tính Savings Plans. Pilot light tốn thời gian scale từ 0 (pull image, cold start JVM).*
+
+### Tại sao warm standby thắng cho trường hợp này
+1. **RPO < 5 giây**: Cả 3 đều đạt nhờ Aurora Global Database (lag ~1 giây). Không phân biệt.
+2. **RTO < 10 phút**: Pilot light scale từ 0 mất 20-30 phút (vượt yêu cầu). Warm standby scale từ 2 task mất 5-8 phút (đạt). Active-passive full 2-4 phút (đạt nhưng tốn thêm $630/tháng).
+3. **Chi phí vận hành**: Warm standby chỉ chạy 2 task vùng phụ, log ít, ít sự cố "vùng phụ hỏng mà không biết". Active-passive full chạy 20 task idle, tốn tiền và phải monitor gấp đôi.
+4. **Failover drill**: Warm standby drill 5-8 phút, dễ lập lịch hàng tháng. Pilot light drill 30 phút, khó làm thường xuyên.
+
+### Yêu cầu ứng dụng Java (bắt buộc cho mọi chiến lược)
+1. **Idempotency key** trên mọi API thanh toán: {{Idempotency-Key: <orderId>-<attempt>}}. Server deduplicate bằng Redis/DynamoDB TTL 24h.
+2. **networkaddress.cache.ttl=5** trong {{java.security}} hoặc {{-Dsun.net.inetaddr.ttl=5}}. Đảm bảo client resolve lại DNS sau failover.
+3. **HikariCP**: {{maximumPoolSize}} nhỏ (10-20), {{connectionTimeout}} 5s, {{validationTimeout}} 3s. Tránh cạn pool khi reconnect storm.
+4. **Retry với exponential backoff + jitter**: Khi failover, client sẽ nhận lỗi connection reset vài giây. Retry tự động tránh lỗi người dùng.
+
+~~~java
+// Cấu hình bắt buộc cho multi-region active-passive
+@Configuration
+public class DataSourceConfig {
+    @Bean
+    DataSource dataSource() {
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:postgresql://" + System.getenv("DB_ENDPOINT") + "/payment");
+        cfg.setMaximumPoolSize(15);
+        cfg.setConnectionTimeout(5000);
+        cfg.setValidationTimeout(3000);
+        cfg.setLeakDetectionThreshold(30000);
+        cfg.addDataSourceProperty("tcpKeepAlive", "true");
+        return new HikariDataSource(cfg);
+    }
+}
+
+// java.security hoặc JVM args:
+// networkaddress.cache.ttl=5
+// networkaddress.cache.negative.ttl=0
+~~~
+
+### Lỗi hay gặp
+- **Chỉ test failover DB, không test app scale**. RTO console 2 phút, RTO ứng dụng 20 phút. Luôn drill end-to-end từ kill primary đến giao dịch thành công.
+- **Không đặt networkaddress.cache.ttl**. JVM cache địa chỉ IP mãi (mặc định networkaddress.cache.ttl = -1), sau failover client vẫn gọi IP vùng chính đã chết.
+- **Cross-region data transfer bị quên**. Aurora Global Database replicate storage cross-region tốn $0.02/GB. 500 GB/tháng = $10, nhỏ nhưng tích lũy.
+- **Vùng phụ cấu hình lệch** (thiếu IAM role, secret, quota). Dùng IaC (CDK/Terraform) dựng y hệt vùng chính, test deploy vùng phụ định kỳ.
+- **ALB health check phụ thuộc DB**. DB chậm -> ALB đánh dấu unhealthy cả fleet -> tự DoS. Health check chỉ kiểm tra ứng dụng (readiness), không query DB.
+
+### Trả lời mẫu khi phỏng vấn
+"Với RPO < 5 giây, RTO < 10 phút cho thanh toán, tôi chọn warm standby: vùng phụ chạy Aurora Global Database reader (RPO ~1 giây) + 2 task Fargate (baseline), ALB + Route 53 failover. Failover: promote reader (~1 giây), scale 2->20 task (3-5 phút), DNS failover (60 giây TTL), tổng RTO thực tế 5-8 phút. Chi phí ~$2.228/tháng (vs $2.858 active-passive full). Pilot light RTO 20-30 phút (scale từ 0) không đáp ứng. Yêu cầu app: idempotency key mọi API, networkaddress.cache.ttl=5, HikariCP pool nhỏ, retry backoff. Drill hàng tháng bấm giờ end-to-end, ghi runbook. Aurora replication lag alarm CloudWatch ngưỡng 3s cảnh báo, 5s critical."
+
+### Ví dụ đời thực
+Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban đầu chọn pilot light (chỉ DB reader vùng phụ, app desired=0) để tiết kiệm. Drill đầu tiên: kill primary ap-southeast-1, promote reader, scale ECS 0->20. Kết quả: RTO 22 phút (pull image 4 phút, JVM warm 8 phút, DNS 2 phút, reconnect storm 8 phút). Vượt RTO yêu cầu. Xử lý: chuyển warm standby - giữ 2 task Fargate vùng phụ chạy 24/7 (chi phí thêm $70/tháng). Drill thứ hai: RTO 6 phút 40 giây (scale 2->20 mất 3 phút, JVM đã warm, DNS 60s). Đạt yêu cầu. Chi phí tổng tăng từ $2.158 lên $2.228/tháng (+3.3%), đổi lấy RTO giảm 70%.
+> Senior tip: Đừng tin RTO trên giấy. RTO thực tế = promote DB + scale app + DNS TTL + JVM cache + reconnect storm. Chỉ đo được khi drill end-to-end. Với thanh toán, warm standby (baseline 10-20% capacity) thường là điểm cân bằng chi phí/RTO tốt nhất. Luôn bật alarm replication lag: nếu lag tăng, RPO đang bị đe dọa trước khi failover xảy ra.
+
+### Checklist sẵn sàng multi-region thanh toán
+- [ ] Aurora Global Database bật, replication lag alarm (3s warn, 5s critical)
+- [ ] Vùng phụ dựng bằng IaC y hệt vùng chính (IAM, secret, quota, SG)
+- [ ] App config: idempotency key, networkaddress.cache.ttl=5, HikariCP pool nhỏ, retry backoff
+- [ ] Route 53 failover record TTL 60s, health check ALB + synthetic transaction
+- [ ] Warm standby: baseline 10-20% capacity (2-4 task Fargate)
+- [ ] Failover drill hàng tháng, bấm giờ end-to-end, ghi runbook
+- [ ] Cross-region data transfer theo dõi trong Cost Explorer`,
+  follow: [
+    'Vì sao pilot light RTO thường > 20 phút dù Aurora promote chỉ 1 giây?',
+    'Khi nào active-passive full (20 task idle) lại hợp lý hơn warm standby?',
+    'Làm sao đảm bảo idempotency key hoạt động đúng khi failover giữa hai vùng?'
+  ],
+  tags: ['multi-region', 'active-passive', 'warm standby', 'pilot light', 'Aurora Global Database', 'RPO', 'RTO', 'failover drill', 'payment', 'lead']
 }
 );
