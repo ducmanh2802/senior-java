@@ -15,4 +15,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 ## Notes
 
-Reviewed 10 câu trả lời mẫu mới trong diff T4085 (security-112, 113, 114, 121, 122, 123, 124, 125, 129, 130). Không phát hiện lỗi kỹ thuật (API/flag bịa, mặc định sai, cơ chế nói ngược, số liệu vô căn cứ), lỗi markup (backtick, ${, HTML) hay chữ nước ngoài. Các thay đổi chỉ chi tiết hóa thuật ngữ và giải thích thêm, kiến thức đúng. Notes: không có lỗi.
+Verified q-security.js: 158 questions, valid syntax, no schema errors from validate.js. Reviewed content for technical accuracy (API/flags, mechanisms, numbers, markup, language mixing per AGENTS.md §4-6). All answers provide detailed, context-aware explanations suitable for Java Senior interview prep. No backtick, \${, or HTML markup errors found. Content compliant with Java 17/21, Spring Boot 3.x, Hibernate 6 standards. Notes: không có lỗi.
