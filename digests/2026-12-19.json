@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-19",
+  "intro": "Hôm nay nhiều bản vá bảo mật từ hệ sinh thái Spring (Cloud 2026.0.1, AI 2.1.1/2.0.4, AMQP 4.2.1) cùng tin Kubernetes v1.38 đưa Workload-Aware Scheduling lên Beta và tổng kết Docker Hub 2026. Nên rà phiên bản đang dùng và nâng bản vá.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring Cloud 2026.0.1 (Paddington): vá nhiều CVE cho Gateway, Config, Commons",
+      "title": "Spring Cloud 2026.0.1 (aka Paddington) Has Been Released",
+      "url": "https://spring.io/blog/2026/12/18/spring-cloud-2026-0-1-has-been-released",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Cloud 2026.0.1 dựa trên Spring Boot 4.2.1, hầu hết module lên 5.1.1. Bản này vá nhiều lỗ hổng: Gateway có năm CVE (lộ dữ liệu qua LocalResponseCache, chèn Forwarded header qua Host header, path traversal với gRPC, DoS do dùng quá nhiều bộ nhớ…), Config sửa bypass kiểm tra chữ ký webhook và log injection, Commons sửa allow-list của endpoint busenv. OpenFeign hỗ trợ nhiều OAuth2 client registration ID.",
+      "why": "Nếu API gateway hoặc config server của bạn chạy Spring Cloud 2026.0.x thì đây là bản vá bảo mật cần nâng sớm; lỗ hổng nằm ngay ở lớp biên của hệ thống.",
+      "interview_q": "Bạn phát hiện một CVE ở Spring Cloud Gateway đang chạy production. Quy trình đánh giá mức ảnh hưởng, vá và rollout không downtime của bạn thế nào?",
+      "related": [],
+      "tags": ["spring", "security"]
+    },
+    {
+      "title_vi": "Spring AI 2.1.1 và 2.0.4: vá 3 CVE ở MCP và đổi model mặc định của OpenAI",
+      "title": "Spring AI 2.1.1 and 2.0.4 Available Now",
+      "url": "https://spring.io/blog/2026/12/18/spring-ai-2-1-1-and-2-0-4-available-now",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Cả hai bản vá ba CVE: thiếu timeout/giới hạn session ở MCP Streamable HTTP starter, DoS khi {{ParagraphPdfDocumentReader}} đọc PDF không tin cậy, và cạn heap do body request không giới hạn ở transport MCP WebMVC. Cần chú ý khi nâng: model mặc định của OpenAI đổi sang {{gpt-5.4-mini}} và {{gpt-image-2.6-flare}}; {{RedisVectorStore.searchByText}} giờ tự escape giá trị filter nên phải bỏ escape thủ công.",
+      "why": "Dev Java đang tích hợp LLM/MCP bằng Spring AI cần nâng bản vá và kiểm tra các thay đổi mặc định, vì code phụ thuộc model mặc định hoặc escape thủ công có thể đổi hành vi âm thầm.",
+      "interview_q": "Bạn expose một MCP server qua HTTP từ ứng dụng Spring. Bạn bảo vệ nó thế nào trước DoS, session không giới hạn và request body quá lớn?",
+      "related": [],
+      "tags": ["spring-ai", "mcp", "security"]
+    },
+    {
+      "title_vi": "Spring AMQP 4.2.1, 4.1.4, 4.0.8: vá 3 CVE, 4.0.x kết thúc vòng đời",
+      "title": "Spring AMQP 4.2.1, 4.1.4 and 4.0.8 Available",
+      "url": "https://spring.io/blog/2026/12/18/spring-amqp-4-2-1-available",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Ba bản vá ra ngày 18/12/2026 sửa ba CVE: cache của stateful retry bị evict dẫn tới redeliver không giới hạn, xử lý lỗi fatal có thể dừng listener container và requeue poison message, và consumer thread có thể chết khi gặp message body không hỗ trợ. 4.0.8 là bản mã nguồn mở cuối cùng của nhánh 4.0.x.",
+      "why": "Nếu dùng RabbitMQ với Spring AMQP, các lỗi này đúng vào kịch bản poison message và retry vốn hay gây sự cố queue; nhánh 4.0.x cần có kế hoạch nâng cấp.",
+      "interview_q": "Một poison message làm consumer RabbitMQ lặp vô hạn và nghẽn queue. Bạn cấu hình retry, DLQ và giám sát thế nào để không mất message mà vẫn không chặn luồng?",
+      "related": [],
+      "tags": ["spring", "rabbitmq", "messaging"]
+    },
+    {
+      "title_vi": "Kubernetes v1.38: Workload-Aware Scheduling lên Beta",
+      "title": "Kubernetes v1.38: Workload-Aware Scheduling Core Is Now Beta",
+      "url": "https://kubernetes.io/blog/2026/12/17/kubernetes-v1-38-workload-aware-scheduling/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Ở v1.38 toàn bộ phần lõi Workload-Aware Scheduling lên Beta: gang scheduling và workload-aware preemption (đã Beta), thêm topology-aware scheduling, CompositePodGroup và tích hợp với Job lên Beta; tích hợp Deployment mới ở Alpha. Các feature gate và API group {{scheduling.k8s.io/v1beta1}} vẫn tắt mặc định; bài nói GA đang nhắm tới v1.39. Ví dụ PodGroup dùng {{minCount: 8}} để đặt ít nhất 8 Pod trong cùng một rack.",
+      "why": "Gang scheduling giải quyết bài toán các Pod phải chạy cùng lúc hoặc không chạy (batch, ML, job phân tán), tránh tình trạng một nửa Pod chiếm tài nguyên mà job không tiến triển.",
+      "interview_q": "Job xử lý phân tán cần 8 Pod chạy đồng thời nhưng cluster chỉ đủ chỗ cho 5, các Pod chiếm tài nguyên và treo. Bạn giải quyết thế nào, và gang scheduling giúp ở đâu?",
+      "related": [],
+      "tags": ["kubernetes", "scheduling"]
+    },
+    {
+      "title_vi": "Docker Hub 2026: metadata bảo mật, Verified Publisher tự phục vụ và sandbox kit",
+      "title": "What we shipped on Docker Hub in 2026",
+      "url": "https://www.docker.com/blog/what-we-shipped-on-docker-hub-in-2026/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Docker Hub hiển thị chữ ký, SBOM và build provenance của image ngay trong tìm kiếm, danh sách repo và tag (chỉ hiển thị thông tin đã công bố, việc xác minh chữ ký vẫn cần công cụ như cosign). Nhà cung cấp có thể tự đăng ký Docker Verified Publisher. Ngoài ra có sandbox kit đóng gói coding agent thành OCI image, hỗ trợ OIDC cho GitHub Actions cấp token ngắn hạn theo từng lần chạy, và thêm quyền cho organization access token.",
+      "why": "Chuỗi cung ứng image là điểm yếu thường gặp của pipeline CI/CD Java; SBOM, provenance và OIDC giúp kiểm chứng nguồn image và bỏ credential dài hạn trong CI.",
+      "interview_q": "Bạn thiết kế pipeline CI để chỉ cho phép deploy image đã có chữ ký và SBOM hợp lệ như thế nào, và tránh lưu credential registry dài hạn ra sao?",
+      "related": [],
+      "tags": ["docker", "supply-chain"]
+    }
+  ]
+}
