@@ -18623,5 +18623,221 @@ Dịch vụ xem chi tiết đơn hàng: cache miss đối với orderId "HOT-123
     'SingleFlight khác cache ở điểm nào, và khi nào dùng cái nào?'
   ],
   tags: ['live-coding', 'single-flight', 'request collapsing', 'ConcurrentHashMap', 'wait notify']
+},
+{
+  id: 'jvm-124',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'G1 vs ZGC generational (JDK 21): chọn GC nào cho service latency thấp, và khi nào ZGC lại làm latency tồi hơn?',
+  a: `**Tóm tắt:** {{G1}} là GC phân vùng, chia heap thành các vùng có thể là young hoặc old, pause aim cho mục tiêu milliseconds qua cờ {{-XX:MaxGCPauseMillis}}; phù hợp heap lớn (4-64 GB) và latency trung bình. {{ZGC}} generational (chính thức từ JDK 21) chia heap thành young generation và old generation, pause dưới 1 ms hầu hết mọi heap size (thậm chí hàng TB), chạy concurrent hầu hết pha. Chọn ZGC khi yêu cầu p99 dưới 100 ms với heap lớn; chọn G1 khi heap vừa (dưới 8 GB), latency mục tiêu 200-500 ms, hoặc CPU thật chật (ZGC tốn nhiều CPU hơn vì barrier và concurrent phase). ZGC làm latency kém hơn khi CPU bị tranh chấp (phép barrier chậm cả mutator), khi allocation rate cực cao gây GC liên tục (CPU dành quá nhiều cho GC), và khi heap quá nhỏ (overhead ZGC không xứng đáng).
+
+### Cơ chế bên trong và Vì sao
+
+G1 (Garbage First): chia heap thành vùng bằng nhau (region), mỗi vùng có thể là young hoặc old. Young GC dọn Eden và Survivor (stop-the-world ngắn), old GC (concurrent marking + mixed cleanup) chạy song song với ứng dụng. Cờ {{-XX:MaxGCPauseMillis}} nói mục tiêu pause, G1 cố gắng đạt bằng cách chọn đúng số region để dọn (garbage first = dọn vùng rác nhiều trước). Nhưng G1 vẫn có pause stop-the-world khi young GC và khi mixed GC dọn old region.
+
+ZGC generational (JDK 21): heap chia thành young generation và old generation, mỗi thế hệ có khu vực riêng. Cùng dùng colored pointer và load barrier như ZGC không phân génération, nhưng young generation được dọn thường xuyên và nhanh (pause sub-ms), old generation dọn ít hơn. Hầu hết công việc (marking, relocating) chạy concurrent, ứng dụng gần như không bị dừng. Colored pointer dùng bit trong reference để đánh dấu trạng thái, load barrier kiểm tra bit này mỗi khi đọc reference. Chi phí là barrier thêm nhiều lệnh CPU vào mỗi lần đọc reference, và ZGC cần nhiều CPU cho các luồng concurrent.
+
+Vì sao ZGC pause thấp: không dừng ứng dụng để dọn rác, dùng barrier để ứng dụng và GC cùng chạy; khi di chuyển object, ZGC cập nhật reference qua barrier nên ứng dụng không thấy object di chuyển.
+
+### Bảng so sánh
+
+| Tiêu chí | G1 | ZGC generational (JDK 21) |
+|---|---|---|
+| Heap size | 1-16 GB (tốt), có thể lên 64 GB | 2 GB đến TB |
+| Pause mục tiêu | 200-500 ms (tùy {{-XX:MaxGCPauseMillis}}) | Dưới 1 ms hầu hết mọi heap |
+| Tốn CPU | Trung bình | Cao hơn (barrier + concurrent thread) |
+| Throughput | Rất tốt | Tốt, nhưng giảm khi CPU chật |
+| Cấu hình | {{-XX:+UseG1GC}} | {{-XX:+UseZGC -XX:+ZGenerational}} |
+
+### Cách bật và theo dõi
+
+~~~text
+# G1 (mặc định JDK 17+):
+java -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xmx8g -jar app.jar
+# ZGC generational (JDK 21):
+java -XX:+UseZGC -XX:+ZGenerational -Xmx16g -jar app.jar
+# Theo dõi GC pause:
+java -Xlog:gc*:file=gc.log:time,uptime,level,tags -jar app.jar
+~~~
+
+### Pitfall production
+
+- ZGC trên CPU chật: barrier trên mỗi đọc reference làm mutator chậm, throughput rơi, p99 không cải thiện. Đo CPU trước khi chọn ZGC.
+- ZGC với allocation rate cực cao: GC chạy liên tục, CPU dành 30-50% cho GC, latency không giảm.
+- Heap quá nhỏ (dưới 2 GB): overhead ZGC không xứng đáng, G1 nhanh hơn.
+- {{-XX:MaxGCPauseMillis}} của G1 chỉ là mục tiêu, không phải cam kết; pause vẫn có thể vượt.
+
+### Ví dụ đời thực
+
+Service thanh toán heap 16 GB, yêu cầu p99 dưới 100 ms. Ban đầu dùng G1 với {{-XX:MaxGCPauseMillis=200}}, trong giờ cao điểm young GC 30 ms x 20 lần/phút, mixed GC dừng 150 ms, p99 280 ms. Chuyển sang ZGC generational JDK 21: pause dưới 2 ms, p99 85 ms, CPU tăng từ 40% lên 55% (barrier). Sau đó deploy thêm một service cùng pod (CPU chật, 2 vCPU cho 2 service): ZGC barrier khiến cả hai service chậm, p99 nhảy lên 400 ms. Quay lại G1, heap 8 GB cho mỗi service, p99 220 ms nhưng CPU ổn định 65%. Quyết định: ZGC khi heap lớn và CPU dư, G1 khi CPU chật hoặc heap vừa.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi chọn GC dựa trên heap size, latency mục tiêu và CPU sẵn có. ZGC generational JDK 21 pause dưới 1 ms, phù hợp heap lớn (8 GB trở lên) và yêu cầu p99 dưới 100 ms, nhưng tốn nhiều CPU hơn vì barrier trên mỗi đọc reference và các luồng concurrent. G1 pause 200-500 ms, phù hợp heap vừa (dưới 8 GB) hoặc CPU chật. ZGC làm latency kém hơn khi CPU tranh chấp (barrier chậm mutator), allocation rate cực cao gây GC liên tục, hoặc heap quá nhỏ. Ví dụ thực: heap 16 GB, chuyển G1 sang ZGC giúp p99 280 ms xuống 85 ms, nhưng khi thêm service cùng pod CPU chật thì quay về G1. Luôn theo dõi GC log và CPU trước khi quyết định.
+
+> Senior tip: không chọn GC theo brochure — chạy thử trên staging với tải thật, đo p99 và CPU. ZGC cần ít nhất 2-4 core cho các luồng concurrent; nếu pod chỉ 1-2 vCPU, G1 thường ổn định hơn. Khi heap tăng từ 8 GB lên 32 GB là thời điểm xem xét ZGC nghiêm túc.`,
+  follow: [
+    'Vì sao ZGC cần barrier và barrier làm chậm mutator ở điểm nào?',
+    '{{-XX:MaxGCPauseMillis}} của G1 là cam kết hay chỉ mục tiêu?'
+  ],
+  tags: ['G1', 'ZGC', 'GC', 'latency', 'JDK 21', 'decision']
+},
+{
+  id: 'jvm-125',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Pod bị OOMKilled dù heap JVM chưa đầy: nguyên nhân ở vùng nhớ nào, và chẩn đoán bằng NMT ra sao?',
+  a: `**Tóm tắt:** JVM không chỉ dùng heap ({{-Xmx}}). Nhiều vùng native memory nằm ngoài heap: metaspace (metadata class), stack từng thread (mỗi thread {{-Xss}}, ví dụ 1 MB), code cache (máy mã JIT), direct memory ({{ByteBuffer.allocateDirect}}, NIO), và native heap của thư viện. Pod Kubernetes có giới hạn memory (limit); khi tổng RSS vượt limit thì OOMKilled ngay cả khi heap chỉ dùng 60%. Chẩn đoán bằng NMT (Native Memory Tracking) với lệnh {{jcmd <pid> VM.native_memory summary.diff}} để xem vùng nào tăng.
+
+### Cơ chế bên trong và Vì sao
+
+Heap ({{-Xmx}}) chỉ là vùng chứa object Java, được GC quản lý. Vùng native memory nằm ngoài heap, GC không chạm:
+
+1. **Metaspace**: lưu class metadata (đối tượng Class, method, constant pool). Mỗi lần load class mới (thư viện, proxy, dynamic class) metaspace tăng. Không giới hạn mặc định (dù {{-XX:MaxMetaspaceSize}} có thể set), classloader leak khiến metaspace tăng mãi.
+2. **Thread stack**: mỗi thread Java có stack riêng, mặc định {{-Xss}} 1 MB (có thể 256 KB-1 MB). 200 thread = 200 MB chỉ cho stack. Stack chứa các frame method, biến cục bộ. Thread nhiều thì stack chiếm nhiều RAM.
+3. **Code cache**: JIT compile method thành mã máy, lưu ở code cache (mặc định 240 MB, có thể lên 1 GB). Code cache đầy thì JIT tắt, ứng dụng chạy phần dịch (interpreted) chậm hơn.
+4. **Direct memory**: {{ByteBuffer.allocateDirect}} cấp phát ngoài heap, dùng cho NIO (Netty, gRPC, file channel). Không bị GC quản lý, chỉ dọn khi GC chạy hoặc Cleaner. Giới hạn mặc định bằng kích thước heap max ({{-XX:MaxDirectMemorySize}}, mặc định 0 = dùng -Xmx), nhưng vì nó nằm ngoài heap nên RSS vẫn tăng. Buffer lớn và nhiều thì RAM native tăng nhanh.
+5. **Native heap của thư viện**: thư viện native (JDBC driver, compression, crypto) cấp phát qua malloc, không tính vào {{-Xmx}}.
+
+Tổng RSS (Resident Set Size) = heap đã dùng + metaspace + stack + code cache + direct memory + native thư viện + JVM overhead. Kubelet so sánh RSS với memory limit, không phải {{-Xmx}}. Ví dụ: heap dùng 60% ({{-Xmx}} 4g, dùng 2.4 g) nhưng RSS 7.5 g vì metaspace 1 g + stack 1.2 g (1200 thread × 1 MB) + direct 1.2 g + code cache 500 m + overhead 1.2 g = 7.5 g → vượt limit 8 g → OOMKilled.
+
+### NMT chẩn đoán
+
+NMT theo dõi phân bổ native memory của JDK. Bật khi khởi động:
+
+~~~text
+-XX:NativeMemoryTracking=summary (hoặc detail)
+~~~
+
+Lệnh:
+
+~~~text
+jcmd <pid> VM.native_memory baseline
+# sau một khoảng thời gian, hoặc sau sự cố:
+jcmd <pid> VM.native_memory summary.diff
+~~~
+
+summary.diff so sánh giữa baseline và hiện tại, xem vùng nào tăng bao nhiêu. Output có các nhóm như Java Heap, Class (metaspace), Thread (stack), Code (code cache), GC (cấu trúc native của GC), Compiler, Internal (direct memory/buffer), Symbol, Argument, Module, Safepoint, Other. Nếu Thread tăng nhiều → stack thread quá nhiều; nếu Internal tăng → direct memory / buffers; nếu Code tăng → code cache đầy; nếu Class tăng → metaspace/classloader leak.
+
+### Pitfall production
+
+- Chỉ theo dõi heap dùng ({{-Xmx}}) mà quên native memory → OOMKilled bất ngờ.
+- Direct memory nằm ngoài heap và mặc định chỉ giới hạn bằng {-Xmx} ({{-XX:MaxDirectMemorySize}}, mặc định 0 = dùng max heap size), nên nó vẫn cộng vào RSS; Netty allocator mặc định có thể chiếm nhiều RAM.
+- Thread pool lớn (mỗi thread 1 MB stack) → 1000 thread là 1 GB chỉ cho stack.
+- Metaspace không giới hạn → classloader leak khi redeploy nhiều lần làm metaspace tăng.
+
+### Ví dụ đời thực
+
+Pod Java với {{-Xmx4g}}, memory limit 8g. Heap dùng tối đa 2.5 g, nhưng pod bị OOMKilled với RSS 8.9 g. Điều tra: NMT summary.diff cho thấy Thread stack 1.2 g (1200 thread pool × ~1 MB), direct memory 900 m (Netty ByteBuffer), metaspace 400 m, code cache 300 m. Tổng native khoảng 2.8 g + heap 2.5 g = 5.3 g, cộng JVM overhead khoảng 1 g = 6.3 g. Trong giờ cao điểm thread pool tăng lên 2000 (stack 2.0 g, +0.8 g), direct buffer tăng lên 1.8 g (+0.9 g), heap tăng lên 3.4 g (+0.9 g) → RSS 8.9 g → OOMKilled. Sửa: giảm thread pool xuống 400 (stack 0.4 g), đặt {{-XX:MaxDirectMemorySize=1g}}, giữ {{-Xmx3g}} (để chừa chỗ cho native), limit pod 6g. Sau đó OOMKilled biến mất, RSS ổn định 5.2 g (heap ~2.2 g + native ~2.0 g + overhead 1 g).
+
+### Trả lời mẫu khi phỏng vấn
+
+Pod OOMKilled không phải heap đầy, mà là tổng RSS vượt limit Kubernetes. Heap ({{-Xmx}}) chỉ một phần; native memory gồm metaspace (class metadata), stack mỗi thread (mặc định 1 MB), code cache (mã JIT), direct memory (NIO buffer), và native heap của thư viện. Tôi chẩn đoán bằng NMT: bật {{-XX:NativeMemoryTracking=summary}} khi khởi động, rồi dùng {{jcmd VM.native_memory summary.diff}} xem vùng nào tăng. Ví dụ thực: heap chỉ dùng 2.5 g nhưng pod limit 8g bị OOMKilled do 1200 thread (stack 1.2 g) + direct buffer 900 m + metaspace/code cache + overhead, tổng RSS 8.9 g. Sửa bằng giảm thread pool, giới hạn direct memory, giảm {{-Xmx}} để chừa RAM cho native, và set memory limit phù hợp. Luôn để {{-Xmx}} nhỏ hơn limit khoảng 30-50% để chừa chỗ cho native memory.
+
+> Senior tip: quy ước deploy là {{-Xmx}} tối đa 50-70% memory limit (ví dụ limit 8g thì {{-Xmx}} 4-5g), phần còn lại cho metaspace, stack, direct memory và JVM overhead. Theo dõi RSS (không chỉ heap) và set alert khi RSS vượt 80% limit. NMT detail có overhead, chỉ bật summary trên production, bật detail khi cần điều tra.`,
+  follow: [
+    'Vì sao {{-Xmx}} 4g nhưng pod limit 8g vẫn OOMKilled?',
+    'NMT summary.diff hiện trường nào tăng, và làm sao lấy baseline?'
+  ],
+  tags: ['OOMKilled', 'native memory', 'NMT', 'metaspace', 'direct memory', 'stack', 'Kubernetes']
+},
+{
+  id: 'jvm-126',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Dùng JFR tìm allocation hotspot mà không mở JMC: event nào quan trọng, liên hệ allocation rate với pause GC ra sao, và dùng jfr CLI như thế nào?',
+  a: `**Tóm tắt:** Bật JFR recording trong 5-10 phút giờ cao điểm, thu sự kiện {{jdk.ObjectAllocationSample}} (lấy mẫu cấp phát, overhead thấp hơn event ghi mọi cấp phát), xuất ra file .jfr rồi đọc bằng {{jfr}} CLI ({{jfr print}}) không cần JMC GUI. Xem top class/method cấp phát nhiều nhất, rồi liên hệ allocation rate với số lần young GC và thời gian pause: nếu allocation rate cao và young GC dày đỏ thì hotspot cấp phát là nguyên nhân pause. Tối ưu theo thứ tự: tránh boxing, giảm string concat, reuse buffer, escape analysis.
+
+### Cơ chế bên trong và Vì sao
+
+JFR (Java Flight Recorder) lấy mẫu sự kiện trong JDK với overhead khoảng 1-2% (settings=profile). Về allocation, có hai sự kiện chính:
+
+- {{jdk.ObjectAllocationInNewTLAB}} / {{jdk.ObjectAllocationOutsideTLAB}}: ghi **mọi lần** cấp phát object vào TLAB hoặc ngoài TLAB. Dữ liệu chi tiết nhưng overhead cao, không nên bật liên tục production.
+- {{jdk.ObjectAllocationSample}}: lấy **mẫu** các lần cấp phát (ví dụ mỗi N byte), gắn stack trace, overhead thấp hơn. Hợp production để tìm hotspot.
+
+Mỗi lần cấp phát object trong Eden (young region) làm Eden đầy nhanh hơn → young GC được kích hoạt thường hơn → pause stop-the-world dày hơn. Mối liên hệ: allocation rate cao (MB/s) ↔ young GC tần suất cao ↔ pause tổng cộng lớn. Nếu allocation rate giảm 70%, young GC tần suất giảm tương ứng, p99 cải thiện.
+
+{{jfr}} CLI:
+
+~~~text
+# In ra tóm tắt recording
+jfr summary alloc.jfr
+# In các sự kiện allocation, xếp theo byte
+jfr print --events jdk.ObjectAllocationSample alloc.jfr | head -50
+# In tóm tắt theo class (bytes allocated)
+jfr print --events jdk.ObjectAllocationSample --json alloc.jfr
+~~~
+
+### Cách làm từng bước
+
+1. Bật recording 10 phút giờ cao điểm:
+
+~~~text
+jcmd <pid> JFR.start name=alloc settings=profile duration=10m filename=alloc.jfr
+~~~
+
+2. Đọc bằng {{jfr}} CLI:
+
+~~~text
+jfr summary alloc.jfr
+jfr print --events jdk.ObjectAllocationSample alloc.jfr --stack-depth 64
+~~~
+
+3. Xem top class cấp phát: class nào có "Bytes allocated" cao nhất là hotspot.
+
+4. Liên hệ với GC: xem sự kiện {{jdk.GCPhasePause}} cùng khoảng thời gian, so sánh allocation rate trước và sau khi tối ưu.
+
+### Ví dụ code gây allocation và cách sửa
+
+~~~java
+// Gây allocation nhiều: String concat trong vòng lặp
+String result = "";
+for (Item item : items) {
+    result = result + item.getCode() + ":" + item.getValue() + "|";
+}
+// Mỗi lần concat tạo StringBuilder mới + String mới, allocation GB/s
+
+// Sửa: StringBuilder reuse
+StringBuilder sb = new StringBuilder();
+for (Item item : items) {
+    sb.setLength(0);
+    sb.append(item.getCode()).append(':').append(item.getValue()).append('|');
+    process(sb.toString());
+}
+
+// Gây boxing: List<Integer>
+List<Integer> ids = new ArrayList<>();
+for (Item item : items) ids.add(item.getId()); // mỗi int boxing thành Integer
+
+// Sửa: int[] primitive
+int[] ids = new int[items.size()];
+for (int i = 0; i < items.size(); i++) ids[i] = items.get(i).getId();
+~~~
+
+### Pitfall production
+
+- {{jdk.ObjectAllocationInNewTLAB}} ghi mọi cấp phát, overhead cao, không bật liên tục production. Dùng {{jdk.ObjectAllocationSample}}.
+- {{jfr print}} có thể xuất rất nhiều dòng, dùng head / filter.
+- Allocation rate cao không phải lúc nào cũng là vấn đề: nếu pause GC không ảnh hưởng p99, không cần tối ưu allocation.
+- So sánh before/after phải dùng cùng JFR settings và cùng workload.
+
+### Ví dụ đời thực
+
+API /search allocation rate 1,5 GB/s, young GC 30 lần/phút, p99 120 ms. Bật JFR 10 phút settings=profile, dùng {{jfr print --events jdk.ObjectAllocationSample alloc.jfr}}:
+1. Top 1: ArrayList + Integer boxing trong SearchService.buildFilter() — 45% allocation (675 MB/s). Sửa: List<Integer> → int[] + primitive loop. Giảm 650 MB/s.
+2. Top 2: String concat trong RequestLogger.logRequest() — 20% allocation (300 MB/s). Sửa: StringBuilder thread-local + setLength(0). Giảm 300 MB/s.
+3. Top 3: JsonSerializer tạo ObjectNode tree — 15% allocation (225 MB/s). Sửa: Jackson streaming JsonGenerator viết trực tiếp OutputStream. Giảm 200 MB/s.
+Kết quả: allocation 1,5 GB/s → 350 MB/s (-77%), young GC 30 → 8 lần/phút, p99 120 ms → 35 ms. So sánh before/after bằng cùng JFR settings.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi bật JFR recording 5-10 phút giờ cao điểm bằng {{jcmd JFR.start}} với settings=profile, thu sự kiện {{jdk.ObjectAllocationSample}} (lấy mẫu, overhead thấp hơn ghi mọi cấp phát), xuất file .jfr. Đọc bằng {{jfr}} CLI ({{jfr print --events jdk.ObjectAllocationSample}}) không cần mở JMC, xem top class/method cấp phát nhiều nhất. Sau đó liên hệ allocation rate với young GC: allocation cao dẫn Eden đầy nhanh, young GC dày, pause lớn. Ví dụ thực: allocation 1,5 GB/s, young GC 30 lần/phút, p99 120 ms; tối ưu boxing, string concat, Jackson streaming → allocation 350 MB/s (-77%), young GC 8 lần/phút, p99 35 ms. Luôn so sánh before/after bằng cùng JFR settings.
+
+> Senior tip: {{jdk.ObjectAllocationSample}} là sự kiện lấy mẫu, an toàn cho production (overhead thấp). Nên bật recording 5-10 phút mỗi lần cần điều tra, không bật liên tục 24/7. {{jfr}} CLI ({{jfr print}}) đủ để đọc file .jfr, không cần cài JMC trên server production.`,
+  follow: [
+    '{{jdk.ObjectAllocationSample}} khác {{jdk.ObjectAllocationInNewTLAB}} ở điểm nào, và nên dùng cái nào trên production?',
+    'Làm sao biết allocation rate cao là nguyên nhân pause GC chứ không phải nguyên nhân khác?'
+  ],
+  tags: ['JFR', 'ObjectAllocationSample', 'allocation', 'GC pause', 'jfr CLI', 'profiling']
 }
 );
