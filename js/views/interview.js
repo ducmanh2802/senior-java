@@ -983,7 +983,14 @@ case 'handsfree': handsFree = !handsFree; session(); if (handsFree && !busy) lis
       cleanups.push(() => { tts._onChange = null; root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); root.removeEventListener('keydown', onKeydown); root.removeEventListener('input', onInput); });
       if (tts.ok) {
         speechSynthesis.getVoices();   // warm up the voice list (loads async in Chrome)
-        const onVoices = () => { if (!s && root.querySelector('.iv-setup') && root.querySelectorAll('[data-voice] option').length <= 2) setup(); };
+        // Edge loads its Online (Natural) voices a few seconds after the local ones: redraw whenever the count changes.
+        let voiceCount = speechSynthesis.getVoices().length;
+        const onVoices = () => {
+          const n = speechSynthesis.getVoices().length;
+          if (n === voiceCount) return;
+          voiceCount = n;
+          if (!s && root.querySelector('.iv-setup') && !root.contains(document.activeElement && document.activeElement.matches('textarea, input[type="text"]') ? document.activeElement : null)) setup();
+        };
         speechSynthesis.addEventListener('voiceschanged', onVoices);
         cleanups.push(() => speechSynthesis.removeEventListener('voiceschanged', onVoices));
       }
