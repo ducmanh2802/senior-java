@@ -4755,6 +4755,8 @@ window.DATA_INDEX = {
     ["lab-gc-069","gc","Pause Young 300 ms: allocation rate cao do ghép chuỗi trong log.debug","senior"],
     ["lab-gc-070","gc","Shenandoah GC heap 32 GB: concurrent marking không kịp allocation rate, pacing throttle làm chậm ứng dụng","senior"],
     ["lab-gc-071","gc","log.debug ghi toàn bộ OrderDTO: toString() luôn chạy dù DEBUG tắt, allocation rate cao","senior"],
+    ["lab-gc-072","gc","gRPC unary trả về byte[] toàn bộ hóa đơn: đối tượng humongous vùng G1 4MB gây Full GC lặp đi lặp lại","senior"],
+    ["lab-gc-073","gc","XSLT biên dịch lại mẫu mỗi request: Metaspace tăng liên tục, Full GC cấp phát Metaspace","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],

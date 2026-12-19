@@ -13345,5 +13345,268 @@ Tốt nhất là không log toàn bộ DTO trong đường dẫn nóng, chỉ lo
     'Phòng ngừa có code review và alert Pause Young > 100 ms.'
   ],
   tags: ['tostring', 'allocation-rate', 'young-gc', 'g1gc', 'slf4j', 'log-debug', 'jfr', 'allocation-sample', 'jitter', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-072',
+  category: 'gc',
+  title: 'gRPC unary trả về byte[] toàn bộ hóa đơn: đối tượng humongous vùng G1 4MB gây Full GC lặp đi lặp lại',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống thanh toán **PaySvc**, service **statement-api** (Spring Boot 3.1, JDK 17, G1 GC, {{-Xmx8g -XX:G1HeapRegionSize=4m}}), pod 4 vCPU, limit 16Gi. API gRPC unary {{GetStatement}} trả về toàn bộ hóa đơn tháng của khách hàng dưới dạng byte[] (PDF đã render). Khách hàng doanh nghiệp có đơn hàng hàng nghìn dòng, file PDF khoảng 3–5 MB. Xử lý khoảng 150 TPS.
+
+**Triệu chứng:** Lúc 14:00 ngày 15/11/2026, sau triển khai tính năng xuất báo cáo tháng, p99 của {{GetStatement}} nhảy từ 120 ms lên 4–6 giây. Heap used sau GC tăng từ 2 GB lên 6–7 GB rồi giảm nhẹ, không ổn định. Full GC (Concurrent Cycle Failure / System GC) xảy ra mỗi 2–3 phút, mỗi lần STW 1–2 giây. Không OOM ngay lập tức, nhưng sau 30 phút pod bị OOMKill do memory limit 16Gi. Dev xem log GC: nhiều vùng humongous, allocation failure trong vùng humongous.
+
+**Dữ liệu thu thập:** GC log, JFR heap summary, mã nguồn {{StatementService}} và {{PdfRenderer}}.`,
+  artifacts: [
+    {
+      name: 'gc-statement.log',
+      lang: 'text',
+      content: `[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] CPUs: 4 total, 4 available
+[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] Memory: 16384M
+[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 8G
+[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 8G
+[2026-11-15T14:00:00.000+0700][0.000s][info][gc,init] GC Region Size: 4M
+[2026-11-15T14:01:00.000+0700][60000.000s][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 2500M->2400M(8192M), 0.040/0.040s
+[2026-11-15T14:02:00.000+0700][120000.000s][info][gc] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 2550M->2450M(8192M), 0.045/0.045s
+[2026-11-15T14:03:00.000+0700][180000.000s][info][gc] GC(3) Humongous Allocation Failure: 3700K->3700K(8192M), 0.010/0.010s
+[2026-11-15T14:03:30.000+0700][210000.000s][info][gc] GC(4) Pause Full (Concurrent Cycle Failure) 6900M->2400M(8192M), 1.300/1.300s
+[2026-11-15T14:06:00.000+0700][360000.000s][info][gc] GC(5) Pause Full (System GC) 7100M->2450M(8192M), 1.450/1.450s`,
+    },
+    {
+      name: 'jfr-heap-statement.txt',
+      lang: 'text',
+      content: `JFR Heap Summary top instance by retained size:
+1. 6.2 GB, 1 instance, byte[] — PdfRenderer.renderStatement
+2. 1.1 GB, 420 K instance, char[] — String
+3. 400 MB, 80 K instance, String — pdf text
+Top thread: grpc-default-executor-* gọi StatementService.getStatement.
+Humongous regions: 1,200 vùng (4,8 GB), 85% sử dụng bởi byte[] lớn.`,
+    },
+    {
+      name: 'StatementService.java',
+      lang: 'text',
+      content: `package vn.paysvc.statement;
+
+@Service
+public class StatementService {
+    @Autowired private PdfRenderer pdfRenderer;
+    @Autowired private OrderRepository orderRepo;
+
+    public GetStatementResponse getStatement(GetStatementRequest req) {
+        List<Order> orders = orderRepo.findByCustomerAndMonth(req.getCustomerId(), req.getMonth());
+        byte[] pdf = pdfRenderer.renderStatement(orders);   // đọc toàn bộ PDF vào byte[]
+        return GetStatementResponse.newBuilder().setPdf(ByteString.copyFrom(pdf)).build();
+    }
+}`,
+    },
+    {
+      name: 'PdfRenderer.java',
+      lang: 'text',
+      content: `package vn.paysvc.statement;
+
+public class PdfRenderer {
+    public byte[] renderStatement(List<Order> orders) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        PdfDocument pdf = new PdfDocument(new PdfWriter(baos));
+        // ... render toàn bộ hóa đơn vào baos
+        pdf.close();
+        return baos.toByteArray();   // mảng 3–5 MB, đối tượng humongous với vùng 4 MB
+    }
+}`,
+    }
+  ],
+  questions: [
+    'Tại sao p99 tăng lên 4–6 giây và Full GC xảy ra liên tục dù heap 8 GB chưa đầy?',
+    'Vì sao byte[] 3–5 MB gây vấn đề với vùng G1 4 MB? Điều này gọi là gì?',
+    'Bạn sửa code thế nào? Tăng heap hay đổi G1HeapRegionSize có giúp không?',
+  ],
+  hints: [
+    'Vùng G1 là 4 MB, đối tượng lớn hơn nửa vùng (2 MB) được cấp phát trong vùng humongous, chỉ thu gom khi concurrent marking hoặc Full GC.',
+    'JFR cho thấy byte[] 6,2 GB giữ bởi PdfRenderer.renderStatement, humongous regions chiếm 85%.',
+  ],
+  answer: `**Tóm tắt:** PDF 3–5 MB được đọc toàn bộ vào byte[] rồi trả về qua gRPC unary. Vùng G1 là 4 MB, nên byte[] lớn hơn nửa vùng được cấp phát trong **vùng humongous**. Đối tượng humongous chỉ được thu gom trong concurrent marking hoặc Full GC, không phải Young GC. Việc liên tục cấp phát byte[] lớn làm heap cũ đầy nhanh, gây Humongous Allocation Failure và Full GC (Concurrent Cycle Failure / System GC) mỗi 2–3 phút, STW 1–2 giây, p99 tăng lên 4–6 giây. Không OOM ngay vì heap 8 GB, nhưng pod bị OOMKill ở limit 16Gi sau 30 phút.
+
+### Nguyên nhân gốc: đối tượng humongous không thể thu gom bởi Young GC
+
+Vùng G1 là 4 MB, ngưỡng humongous là nửa vùng = 2 MB. byte[] 3–5 MB vượt ngưỡng này, vì vậy G1 cấp phát các vùng humongous liên tiếp cho mỗi PDF. Các đặc điểm của vùng humongous:
+
+- Chỉ được thu gom khi concurrent marking kết thúc hoặc trong Full GC, không phải trong Pause Young.
+- Nếu không tìm đủ vùng humongous liên tiếp, G1 ném Humongous Allocation Failure và kích hoạt Full GC.
+- Mỗi PDF 3–5 MB chiếm 1–2 vùng humongous, 150 TPS → hàng trăm MB/giây cấp phát humongous, heap cũ đầy rất nhanh.
+
+GC log xác nhận: GC(3) Humongous Allocation Failure, sau đó GC(4) Pause Full (Concurrent Cycle Failure) 1,3 giây, GC(5) Pause Full (System GC) 1,45 giây. Heap used sau GC không giảm về mức ổn định vì humongous objects tồn tại lâu.
+
+### Dẫn chứng trong artifact
+
+- GC log: GC(3) Humongous Allocation Failure, GC(4)/GC(5) Pause Full STW 1,3–1,45 giây, heap 6,9–7,1 GB trước Full GC.
+- JFR: byte[] 6,2 GB giữ bởi {{PdfRenderer.renderStatement}}, humongous regions 1,200 vùng (4,8 GB), 85% bởi byte[] lớn.
+- p99 tăng từ 120 ms lên 4–6 giây khớp với STW Full GC 1–2 giây mỗi 2–3 phút.
+
+### Cách sửa
+
+Không đọc toàn bộ PDF vào bộ nhớ, mà stream trực tiếp phản hồi:
+
+~~~java
+public void getStatement(GetStatementRequest req, StreamObserver<GetStatementResponse> observer) {
+    List<Order> orders = orderRepo.findByCustomerAndMonth(req.getCustomerId(), req.getMonth());
+    try (OutputStream out = new PdfOutputStream(observer)) {
+        pdfRenderer.renderStatement(orders, out);   // ghi trực tiếp vào stream, không đệm byte[]
+    }
+    observer.onCompleted();
+}
+~~~
+
+Hoặc nếu gRPC bắt buộc unary, chia nhỏ PDF thành các trang và trả về qua server-side streaming, client ghép lại. Tăng heap **không giúp**: humongous objects vẫn tồn tại đến Full GC, pause ít hơn nhưng mỗi lần lâu hơn. Đổi {{G1HeapRegionSize}} lớn hơn (ví dụ 16 MB) làm byte[] không humongous nữa, nhưng các đối tượng lớn khác sẽ thành humongous và vấn đề chưa được triệt tiêu tận gốc — nguyên nhân là đệm toàn bộ PDF vào bộ nhớ.
+
+### Phòng ngừa
+
+- Không đệm toàn bộ file lớn vào byte[] trong đường dẫn nóng, dùng stream/pagination.
+- Giới hạn kích thước phản hồi, chia nhỏ lớn thành các trang.
+- Theo dõi humongous regions và Humongous Allocation Failure trong GC log.
+- Alert Full GC > 1 giây hoặc Humongous Allocation Failure liên tục.
+- Load test với file PDF lớn để bắt sớm vấn đề humongous.
+
+> Senior tip: Đối tượng lớn hơn nửa vùng G1 nằm trong vùng humongous, chỉ thu gom khi concurrent marking hoặc Full GC. Việc đệm toàn bộ file lớn vào byte[] là nguyên nhân phổ biến của Full GC lặp đi lặp lại trên production. Luôn stream dữ liệu lớn thay vì đệm vào bộ nhớ.`,
+  rubric: [
+    'Nhận ra nguyên nhân: byte[] lớn hơn nửa vùng G1 thành đối tượng humongous, chỉ thu gom bởi concurrent marking/Full GC, gây Full GC liên tục.',
+    'Dẫn chứng: GC log Humongous Allocation Failure và Pause Full; JFR byte[] lớn giữ bởi PdfRenderer, humongous regions chiếm phần lớn heap.',
+    'Giải thích humongous: vùng G1 4 MB, ngưỡng 2 MB, byte[] 3–5 MB vượt ngưỡng.',
+    'Đề xuất sửa đúng: stream PDF trực tiếp thay vì đệm byte[], hoặc server-side streaming/chia trang; tăng heap không giúp.',
+    'Phòng ngừa có theo dõi humongous regions và giới hạn kích thước phản hồi.'
+  ],
+  tags: ['humongous', 'g1gc', 'full-gc', 'byte-array', 'grpc', 'streaming', 'allocation-failure', 'jdk17', 'gc-tuning', 'oom']
+},
+{
+  id: 'lab-gc-073',
+  category: 'gc',
+  title: 'XSLT biên dịch lại mẫu mỗi request: Metaspace tăng liên tục, Full GC cấp phát Metaspace',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống báo cáo **ReportSvc**, service **report-api** (Spring Boot 3.1, JDK 17, G1 GC, {{-Xmx6g -XX:MaxMetaspaceSize=256m}}), pod 2 vCPU, limit 4Gi. API tạo báo cáo PDF/HTML bằng XSLT: mỗi request gọi {{TransformerFactory.newInstance().newTemplates(source)}} để biên dịch mẫu XSL từ string, sau đó áp vào dữ liệu. Không lưu mẫu đã biên dịch vào cache. Xử lý khoảng 300 TPS, mỗi mẫu khác nhau (đủ mã khách hàng, mã đơn hàng).
+
+**Triệu chứng:** Lúc 09:00 ngày 05/12/2026, sau triển khai tính năng báo cáo tùy chỉnh, Metaspace used tăng từ 60 MB lên 200 MB rồi 256 MB (giới hạn). Full GC cấp phát Metaspace (Metadata GC Threshold) xảy ra liên tục, mỗi lần STW 300–500 ms, p99 của {{POST /api/reports}} từ 150 ms lên 3–5 giây. Sau 1 giờ, pods bị OOMKill với lỗi {{java.lang.OutOfMemoryError: Metaspace}}. Dev thấy log: {{newTemplates}} được gọi mỗi request.
+
+**Dữ liệu thu thập:** GC log, JFR class loading, mã nguồn {{ReportGenerator}}.`,
+  artifacts: [
+    {
+      name: 'gc-report.log',
+      lang: 'text',
+      content: `[2026-12-05T09:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-12-05T09:00:00.000+0700][0.000s][info][gc,init] CPUs: 2 total, 2 available
+[2026-12-05T09:00:00.000+0700][0.000s][info][gc,init] Memory: 4096M
+[2026-12-05T09:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 6G
+[2026-12-05T09:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 6G
+[2026-12-05T09:05:00.000+0700][300000.000s][info][gc] GC(10) Pause Full (Metadata GC Threshold) 120M->115M(6144M), 0.400/0.400s
+[2026-12-05T09:10:00.000+0700][600000.000s][info][gc] GC(15) Pause Full (Metadata GC Threshold) 130M->125M(6144M), 0.450/0.450s
+[2026-12-05T09:15:00.000+0700][900000.000s][info][gc] GC(20) Pause Full (Metadata GC Threshold) 140M->135M(6144M), 0.500/0.500s
+[2026-12-05T09:20:00.000+0700][1200000.000s][info][gc] GC(25) Pause Full (Metadata GC Threshold) 150M->145M(6144M), 0.550/0.550s`,
+    },
+    {
+      name: 'jfr-class-loading.txt',
+      lang: 'text',
+      content: `JFR Class Loading top loaded classes:
+1. 45 000 class, jdk.internal.org.jcp.utils... (XSLT compiled class)
+2. 45 000 class, com.sun.org.apache.xalan.internal... (XSLT compiled class)
+Metaspace used: 256 MB (giới hạn MaxMetaspaceSize).
+Top thread: http-nio-8080-exec-* gọi ReportGenerator.generate.
+Classes được tải mỗi request và không được unload vì classloader cha giữ chúng.`,
+    },
+    {
+      name: 'ReportGenerator.java',
+      lang: 'text',
+      content: `package vn.reportsvc.api;
+
+@Service
+public class ReportGenerator {
+    private final TransformerFactory factory = TransformerFactory.newInstance();
+    private final Cache<String, Templates> templateCache = CacheBuilder.newBuilder().build();
+
+    public byte[] generate(String xsl, Object data) {
+        Templates templates = templateCache.getIfPresent(xsl);
+        if (templates == null) {
+            templates = factory.newTemplates(new StreamSource(new StringReader(xsl)));
+            templateCache.put(xsl, templates);
+        }
+        Transformer transformer = templates.newTransformer();
+        // ... áp transformer vào data, xuất ra byte[]
+        return result;
+    }
+}`,
+    }
+  ],
+  questions: [
+    'Tại sao Metaspace tăng liên tục và Full GC Metadata GC Threshold xảy ra liên tục?',
+    'Vì sao gọi {{newTemplates}} mỗi request gây rò rỉ Metaspace? Class bị unload không?',
+    'Bạn sửa code thế nào? Tăng MaxMetaspaceSize có giúp không?',
+  ],
+  hints: [
+    'Mỗi lần newTemplates biên dịch XSL thành các lớp bytecode mới, nạp vào Metaspace. Lớp không được unload vì classloader cha giữ chúng.',
+    'JFR cho thấy 45.000 lớp XSLT được tải, Metaspace đạt giới hạn 256 MB.',
+  ],
+  answer: `**Tóm tắt:** Mỗi request gọi {{TransformerFactory.newInstance().newTemplates(source)}} để biên dịch mẫu XSL từ string, tạo ra các lớp bytecode mới được nạp vào Metaspace. Vì mẫu khác nhau mỗi request (đủ mã khách hàng, mã đơn hàng) và không được cache, Metaspace tăng liên tục lên đến giới hạn 256 MB. Khi đạt ngưỡng Metadata GC Threshold, JVM kích hoạt Full GC cấp phát Metaspace để thu gom các lớp không dùng, nhưng các lớp XSLT được classloader cha giữ nên không bị unload, Full GC không giải phóng đủ, lặp lại liên tục. STW 300–500 ms mỗi lần, p99 tăng lên 3–5 giây, sau 1 giờ pod bị OOMKill với {{java.lang.OutOfMemoryError: Metaspace}}.
+
+### Nguyên nhân gốc: newTemplates mỗi request nạp lớp mới vào Metaspace, không unload
+
+{{TransformerFactory.newTemplates(source)}} biên dịch mã XSL thành các lớp bytecode nội bộ (trong JDK, thường là com.sun.org.apache.xalan.internal... hoặc jdk.internal.org.jcp.utils...), các lớp này được nạp vào Metaspace thông qua classloader của ứng dụng. Mỗi request với mẫu XSL khác nhau → tạo lớp mới → nạp Metaspace. Lớp chỉ có thể unload khi classloader mà định nghĩa lớp đó không còn được referencia và JVM chạy Full GC. Ở đây:
+
+- Mẫu XSL khác nhau mỗi request (mã khách hàng, mã đơn hàng khác nhau) → không tái sử dụng được lớp cũ.
+- Không cache {{Templates}} → mỗi request đều newTemplates.
+- Classloader cha giữ các lớp, không bị unload.
+
+Khi Metaspace đạt {{MaxMetaspaceSize=256m}}, JVM ném {{OutOfMemoryError: Metaspace}}. Trước đó, Full GC Metadata GC Threshold liên tục nhưng không giải phóng đủ vì các lớp XSLT vẫn được referencia.
+
+### Dẫn chứng trong artifact
+
+- GC log: Pause Full (Metadata GC Threshold) mỗi 5 phút, STW 400–550 ms, heap 6 GB không đổi (vấn đề ở Metaspace, không phải heap).
+- JFR: 45.000 lớp XSLT được tải, Metaspace used đạt 256 MB giới hạn.
+- p99 tăng từ 150 ms lên 3–5 giây khớp với Full GC STW liên tục.
+- OOMKill sau 1 giờ với {{java.lang.OutOfMemoryError: Metaspace}}.
+
+### Cách sửa
+
+Lưu mẫu đã biên dịch vào cache và tái sử dụng:
+
+~~~java
+@Service
+public class ReportGenerator {
+    private final TransformerFactory factory = TransformerFactory.newInstance();
+    private final Cache<String, Templates> templateCache = CacheBuilder.newBuilder().build();
+
+    public byte[] generate(String xsl, Object data) {
+        Templates templates = templateCache.getIfPresent(xsl);
+        if (templates == null) {
+            templates = factory.newTemplates(new StreamSource(new StringReader(xsl)));
+            templateCache.put(xsl, templates);
+        }
+        Transformer transformer = templates.newTransformer();
+        // ... áp transformer vào data, xuất ra byte[]
+        return result;
+    }
+}
+~~~
+
+Nếu mẫu XSL thực sự thay đổi mỗi request (không thể cache), cân nhắc:
+- Giữ một pool của {{Transformer}} và reset/reuse.
+- Tăng {{MaxMetaspaceSize}} chỉ là biện pháp tạm thời, không triệt tiêu nguyên nhân vì lớp mới vẫn được nạp vô hạn.
+- Sử dụng XSLT processor tách biệt hoặc pre-compile mẫu tại thời điểm build.
+
+Tăng {{MaxMetaspaceSize}} **không giúp triệt tiêu**: số lớp mới được nạp mỗi giờ cố định, đi đến giới hạn mới càng lâu hơn thôi. Cần cache mẫu để không nạp lớp mới mỗi request.
+
+### Phòng ngừa
+
+- Cache {{Templates}} theo nội dung XSL, không gọi {{newTemplates}} mỗi request.
+- Giới hạn số lượng mẫu XSL khác nhau được phép (tránh tấn công Metaspace bằng mẫu nhiều).
+- Theo dõi Metaspace used và số lớp đã nạp (JFR Class Loading).
+- Alert Metaspace > 80% giới hạn hoặc Full GC Metadata GC Threshold liên tục.
+- Code review: không nạp lớp động liên tục trong đường dẫn nóng (XSLT, Groovy, Nashorn, Proxy, dynamic classloader).
+
+> Senior tip: Việc nạp lớp động không có giới hạn (XSLT, Groovy, dynamic classloader) là nguyên nhân phổ biến của Metaspace OOM. Luôn cache kết quả biên dịch và theo dõi số lớp đã nạp. Tăng MaxMetaspaceSize chỉ trễ hoá sự cố, không giải quyết.`,
+  rubric: [
+    'Nhận ra nguyên nhân: newTemplates mỗi request nạp lớp XSL mới vào Metaspace, không unload do classloader giữ, gây Metaspace OOM.',
+    'Dẫn chứng: GC log Pause Full Metadata GC Threshold; JFR 45.000 lớp XSLT, Metaspace 256 MB.',
+    'Giải thích vì lớp không unload: classloader cha giữ các lớp, chỉ unload khi classloader không còn referencia và Full GC.',
+    'Đề xuất sửa đúng: cache Templates theo nội dung XSL, tái sử dụng; tăng MaxMetaspaceSize không giúp triệt tiêu.',
+    'Phòng ngừa có theo dõi Metaspace, giới hạn mẫu XSL, code review nạp lớp động.'
+  ],
+  tags: ['metaspace', 'xslt', 'newtemplates', 'class-loading', 'full-gc', 'oom', 'jdk17', 'gc-tuning', 'caching']
 }
 )
