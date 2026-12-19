@@ -321,24 +321,66 @@
   }
 
   // ---------- text to speech ----------
+  // Vietnamese replies mix in English terms ("read replica", "Spring"). A vi-VN voice mangles them,
+  // so split the text into vi / en runs and speak each run with a voice of its own language.
+  const VI_ONSET = '(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnprstvx])?';
+  const VI_NUCLEUS = '(?:uye|uya|oai|oay|uoi|uou|ieu|yeu|oeo|uay|uyu|ai|ao|au|ay|eo|eu|ia|iu|oa|oe|oi|ua|ue|ui|uo|uy|ye|a|e|i|o|u|y)';
+  const VI_CODA = '(?:ch|ng|nh|c|m|n|p|t)?';
+  const VI_SYL = new RegExp('^' + VI_ONSET + VI_NUCLEUS + VI_CODA + '$');
+  /** true = speak this token with an English voice. */
+  function isEnglishWord(tok) {
+    const w = tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    if (!w || !/[A-Za-z]/.test(w)) return false;          // punctuation / pure numbers: follow neighbours
+    if (/[^\x00-\x7F]/.test(w)) return false;              // has Vietnamese diacritics
+    if (/[0-9]/.test(w) || /[-_/.]/.test(w)) return true;  // p99, read-your-writes, Spring/JPA
+    if (/[A-Z]/.test(w.slice(1))) return true;             // AI, QPS, JavaScript
+    return !VI_SYL.test(w.toLowerCase());                   // "ra", "sao", "trong" stay Vietnamese
+  }
+  /** Split mixed text into [{lang, text}] runs; neutral tokens (numbers, punctuation) join the current run. */
+  function splitLang(text) {
+    const runs = [];
+    text.split(/(\s+)/).forEach(tok => {
+      if (!tok) return;
+      const neutral = /^\s+$/.test(tok) || !/[A-Za-z\u00C0-\u1EF9]/.test(tok);
+      const lang = neutral ? (runs.length ? runs[runs.length - 1].lang : 'vi') : (isEnglishWord(tok) ? 'en' : 'vi');
+      const last = runs[runs.length - 1];
+      if (last && last.lang === lang) last.text += tok; else runs.push({ lang, text: tok });
+    });
+    return runs.filter(r => r.text.trim());
+  }
+  const voiceFor = lang => speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(lang));
+
   const tts = {
     ok: 'speechSynthesis' in window,
     muted: false,
     speaking: false,
     _onChange: null,
+    _run: 0,
     _notify() { if (this._onChange) try { this._onChange(); } catch (e) { /* ignore */ } },
     speak(text, lang, onEnd) {
       if (!this.ok || this.muted) { this.speaking = false; this._notify(); if (onEnd) onEnd(); return; }
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = lang === 'en' ? 'en-US' : 'vi-VN';
-      const voice = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(lang === 'en' ? 'en' : 'vi'));
-      if (voice) u.voice = voice;
-      u.rate = 1.02;
-      u.onstart = () => { this.speaking = true; this._notify(); };
-      const done = () => { this.speaking = false; this._notify(); if (onEnd) onEnd(); };
-      u.onend = done; u.onerror = done;
-      speechSynthesis.speak(u);
+      const run = ++this._run;                              // a newer speak() or cancel() ends this one
+      const enVoice = voiceFor('en');
+      // English sessions: one utterance. Vietnamese: split only when an English voice exists.
+      const parts = lang === 'en' || !enVoice ? [{ lang: lang === 'en' ? 'en' : 'vi', text }] : splitLang(text);
+      let finished = false;
+      const done = () => {
+        if (finished || run !== this._run) return;
+        finished = true; this.speaking = false; this._notify(); if (onEnd) onEnd();
+      };
+      if (!parts.length) { done(); return; }
+      parts.forEach((p, i) => {
+        const u = new SpeechSynthesisUtterance(p.text);
+        u.lang = p.lang === 'en' ? 'en-US' : 'vi-VN';
+        const voice = p.lang === 'en' ? enVoice : voiceFor('vi');
+        if (voice) u.voice = voice;
+        u.rate = 1.02;
+        if (i === 0) u.onstart = () => { if (run === this._run) { this.speaking = true; this._notify(); } };
+        if (i === parts.length - 1) u.onend = done;
+        u.onerror = done;                                   // stop() → interrupted → done (onEnd fires, as before)
+        speechSynthesis.speak(u);                           // queued: plays in order
+      });
     },
     stop() { if (this.ok) speechSynthesis.cancel(); this.speaking = false; this._notify(); },
   };
