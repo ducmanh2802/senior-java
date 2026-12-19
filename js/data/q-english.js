@@ -19616,4 +19616,310 @@ CTO chose Option B. We cut analytics dashboard and bulk ops to Sprint 9. Remedia
   tags: ['pushback', 'deadline', 'client-pressure', 'risk-management', 'security', 'chaos-engineering', 'leadership'],
   lang: 'en',
 },
+{
+  id: 'english-343',
+  topic: 'english',
+  level: 'senior',
+  q: 'You use a custom Java object as a HashMap key in a production cache. After a deploy, lookups return null for keys that exist, and heap grows. How does HashMap use hashCode and equals, what breaks, and how do you fix it?',
+  a: `**Tóm tắt:** HashMap tra cứu khóa bằng hai bước: hashCode chọn bucket, equals khớp entry trong bucket. Nếu hợp đồng hashCode/equals bị vi phạm — ví dụ hai object bằng nhau nhưng hash khác, hoặc hash thay đổi sau khi đã nhập vào map — tra cứu trả null lặng lẽ và entry không bao giờ bị xóa, gây rò rỉ bộ nhớ. Senior giải thích từng bước, cho ví dụ key mutable, và cách sửa bằng khóa immutable hoặc ghi đè contract đúng.
+
+### Cơ chế tra cứu HashMap
+
+1. Tính hashCode của khóa, trộn bit cao (Java 8+: h ^ (h >>> 16)).
+2. Tính chỉ số bucket: hash & (capacity - 1).
+3. Duyệt danh sách/cây trong bucket, dùng equals để tìm khóa trùng.
+4. Nếu không tìm thấy → trả null.
+
+### Hợp đồng hashCode/equals
+
+- Hai object bằng nhau (equals true) phải có cùng hashCode.
+- hashCode phải ổn định trong vòng đời object (không đổi dựa trên trường mutable).
+- equals phải reflexive, symmetric, transitive, consistent.
+
+### Code ví dụ: key mutable gây hỏng
+
+~~~java
+// Key có trường mutable dùng trong hashCode/equals
+public class ProductKey {
+    private String sku;
+    private int version; // có thể thay đổi sau khi đã vào map
+
+    public ProductKey(String sku, int version) { this.sku = sku; this.version = version; }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof ProductKey)) return false;
+        ProductKey other = (ProductKey) o;
+        return version == other.version && Objects.equals(sku, other.sku);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(sku, version); // version thay đổi -> hash thay đổi
+    }
+}
+~~~
+
+### Cách sửa: key immutable
+
+~~~java
+public class ProductKey {
+    private final String sku; // final, không đổi sau khi tạo
+    private final int version;
+
+    public ProductKey(String sku, int version) { this.sku = sku; this.version = version; }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof ProductKey)) return false;
+        ProductKey other = (ProductKey) o;
+        return version == other.version && Objects.equals(sku, other.sku);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(sku, version);
+    }
+}
+~~~
+
+### Bảng trade-off
+
+| Lựa chọn | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| Key mutable, ghi đè hashCode/equals | Đơn giản | Tra cứu null lặng lẽ, rò rỉ bộ nhớ | Không dùng cho key HashMap |
+| Key immutable, contract đúng | Tra cứu ổn định, an toàn | Phải tạo object mới khi thay đổi | Key cache, map chung |
+| Không ghi đè (dùng default identity) | Không cần code | Hai object khác nhau luôn khác nhau ngay cả khi content giống | Key là đối tượng duy nhất, không cần tra cứu theo giá trị |
+
+### Pitfall production
+
+- Trường mutable dùng trong hashCode: sửa field sau khi put → entry đứng ở bucket sai, get trả null, entry cũ không bị xóa → rò rỉ.
+- equals không đối xứng/tự chuyển tiếp: hành vi không nhất quán giữa các bucket.
+- HashCode bị thiên vị (tất cả cùng giá trị): mọi khóa dồn một bucket, get từ O(1) xuống O(n).
+
+### Ví dụ đời thực
+
+Hệ thống đặt hàng dùng ProductKey (sku, version) làm key trong HashMap cache giá. Sau deploy, team thêm field version vào hashCode nhưng quên làm final. Một job cập nhật version trực tiếp trên object đã nằm trong cache. Kết quả: 12.000 lookup trả null dù sản phẩm còn hàng, hệ thống đánh giá hết hàng và từ chối đơn. Heap tăng từ 2 GB lên 5 GB vì entry cũ không bao giờ bị xóa (bucket cũ vẫn trỏ đến object, không ai xóa). Sửa: làm ProductKey immutable, version chỉ gán trong constructor. Sau fix, tỷ lệ lookup trả null giảm về 0, heap ổn định 2,1 GB.
+
+### Trả lời mẫu khi phỏng vấn
+
+HashMap looks up a key by first computing its hash code to pick a bucket, then using equals to match entries inside that bucket. If two equal objects return different hash codes, or if the hash code changes after the object is already in the map, lookups silently return null and the old entry can never be removed, leaking memory. I once saw this with a mutable cache key: a background job changed a field used in hashCode after the key was put into the map. Twelve thousand lookups returned null even though the product existed, and heap grew from two to five gigabytes because stale entries were never evicted. The fix is to make the key immutable and honor the contract: equal objects must share a hash code, and the hash code must stay stable for the object's lifetime. I also avoid mutable fields in hashCode and equals, and I watch bucket skew because a bad hash function collapses all keys into one bucket, turning O(1) into O(n).
+
+> Senior tip: Khi tra cứu HashMap trả null lặng lẽ, hãy nghi ngờ hợp đồng hashCode/equals trước khi đổ lỗi database hoặc cache. Luôn làm key immutable, ghi đè hashCode và equals cùng lúc, và viết unit test kiểm tra: hai key bằng nhau phải cùng hashCode, hashCode không đổi trong vòng đời object. Đây là một trong những bug khó tìm nhất vì không ném exception, chỉ sai kết quả.
+`,
+  follow: [
+    'What happens if you store a mutable object as a HashMap key and change a field used in hashCode?',
+    'Why must equal objects have the same hashCode, but not the other way around?',
+    'How do you detect bucket skew in a production HashMap cache?'
+  ],
+  tags: ['HashMap', 'hashcode', 'equals', 'contract', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-344',
+  topic: 'english',
+  level: 'senior',
+  q: 'Describe your system architecture in two minutes by tracing one customer request end to end. Where does data get transformed, where can it be lost or corrupted, and what would you instrument?',
+  a: `**Tóm tắt:** Thay vì vẽ toàn bộ hệ thống, hãy theo dõi một request từ client đến DB và về: nơi dữ liệu bị biến đổi, nơi có thể mất hoặc hỏng, và chỉ số cần theo dõi. Cách này cho thấy bạn hiểu luồng dữ liệu thật, không chỉ biết tên công nghệ.
+
+### Sơ đồ luồng dữ liệu (một đơn hàng)
+
+~~~seq
+title: Luồng dữ liệu đơn hàng qua hệ thống
+actors: Khách | API Gateway | OrderService | Postgres | Kafka | EmailSvc
+Khách -> API Gateway: đặt hàng (HTTPS)
+API Gateway -> OrderService: forward request
+OrderService -> Postgres: ghi đơn hàng (single source of truth)
+OrderService -> Kafka: sự kiện OrderPlaced
+Kafka -> EmailSvc: gửi email xác nhận
+EmailSvc --> OrderService: acknowledgment
+note OrderService..Postgres: đơn hàng có thể bị thiếu nếu ghi fail giữa chừng
+note Kafka..EmailSvc: email có thể bị bỏ qua nếu consumer crash
+~~~
+
+### Điểm biến đổi và rủi ro mất hỏng dữ liệu
+
+| Giai đoạn | Biến đổi dữ liệu | Rủi ro mất/hỏng | Chỉ số theo dõi |
+|---|---|---|---|
+| API Gateway | validate, chuyển request sang DTO | request bị từ chối, mất body | error rate 4xx/5xx, latency |
+| OrderService | business logic, tính tổng tiền | tính sai, đơn bị đánh lỗi thời | business metric exception, revenue |
+| Postgres | ghi đơn hàng, sinh ID | transaction rollback, mất kết nối | commit latency, connection pool |
+| Kafka | publish sự kiện | producer fail, message bị truncate | producer send error, lag |
+| EmailSvc | chuyển event sang email | consumer crash, xử lý hai lần | consumer lag, DLQ size, duplicate |
+
+### Bảng trade-off: mức độ theo dõi
+
+| Mức độ | Ưu điểm | Chi phí | Khi nào dùng |
+|---|---|---|---|
+| Chỉ theo dõi API (error rate, latency) | Nhẹ, triển khai nhanh | Không biết dữ liệu bị hỏng ở đâu | Hệ thống nhỏ, ít thành phần |
+| Theo dõi luồng dữ liệu end-to-end (correlation ID) | Biết chính xác điểm mất hỏng | Cần truyền correlation ID qua mọi service | Hệ thống phân tán, nhiều service |
+| Lưu snapshot dữ liệu tại mỗi giai đoạn | Có thể phục hồi, kiểm toán | Tốn lưu trữ, chi phí cao | Dữ liệu tài chính, thanh toán |
+
+### Pitfall production
+
+- Chỉ vẽ luồng thành công, không vẽ luồng thất bại: khi sự cố xảy ra, không biết dữ liệu bị hỏng ở đâu.
+- Quên hàng đợi và batch job: dữ liệu có thể bị mất trong consumer crash, không chỉ trong API.
+- Không truyền correlation ID: không thể nối log giữa các service để tìm điểm mất hỏng.
+- Giả sử DB ghi thì dữ liệu an toàn: transaction có thể rollback, replica lag có thể mất dữ liệu đọc.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán có 50.000 đơn hàng/ngày. Sau một sự cố, team phát hiện 234 đơn hàng bị đánh là PAID nhưng không có bản ghi thanh toán tương ứng. Nguyên nhân: OrderService ghi đơn vào Postgres, rồi publish sự kiện vào Kafka; nếu publish crash sau khi commit DB, đơn hàng không có event đi tới EmailSvc và reconciliation job không tìm thấy thanh toán. Heap và DB không báo lỗi vì cả hai hoạt động bình thường. Sửa: thêm correlation ID trên toàn luồng, viết reconciliation job so sánh Postgres orders với Kafka event log mỗi giờ, alert nếu mismatch hơn 0,05%. Sau fix, mismatch giảm từ 234 xuống 0 trong đợt sale kế tiếp.
+
+### Trả lời mẫu khi phỏng vấn
+
+I would describe the architecture by tracing a single order end to end. The customer sends an HTTPS request through the API gateway, which validates and forwards it to the order service. The order service writes the order to PostgreSQL as the single source of truth, then publishes an OrderPlaced event to Kafka for the email service. At each stage data is transformed: HTTP request to DTO, DTO to database row, row to Kafka event. Data can be lost if the database write rolls back, if Kafka publish fails after the DB commit, or if the email consumer crashes. I would instrument every stage with correlation IDs so I can follow one order across service logs, plus error rates, commit latency, producer send errors, and consumer lag. In a real incident, 234 orders were marked paid with no payment record because Kafka publish failed after the DB commit. We fixed it by adding a reconciliation job comparing the orders table with the Kafka event log, and the mismatch dropped to zero.
+
+> Senior tip: Không cần vẽ toàn bộ hệ thống trong hai phút — hãy chọn một luồng quan trọng (ví dụ một đơn hàng) và theo dõi nó từ đầu đến cuối. Nói rõ nơi dữ liệu biến đổi và nơi có thể bị mất, rồi chỉ chỉ số theo dõi tại mỗi điểm. Điều này cho thấy bạn vận hành hệ thống thật, không chỉ biết tên công nghệ.
+`,
+  follow: [
+    'How do you make sure correlation IDs are passed across every service?',
+    'What do you do if the reconciliation job finds a mismatch?',
+    'Which stage of the data flow is most likely to lose data in your system?'
+  ],
+  tags: ['architecture', 'data-flow', 'observability', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-345',
+  topic: 'english',
+  level: 'lead',
+  q: 'A deployment goes out at peak and the new code already charged customers cards before failing. You cannot roll back because those charges are irreversible. How do you contain, recover, and prevent recurrence?',
+  a: `**Tóm tắt:** Khi bản phát hành đã tạo tác dụng không đảo ngược (thẻ đã trừ tiền), rollback không được. Triage: khử tiếp tục tác dụng ngay, đệm giao dịch chưa xử lý, bù đâm giao dịch đã ảnh hưởng, sửa gốc. Không đổ lỗi, chỉ số liệu và quyết định có căn cứ.
+
+### Tại sao rollback không được dùng
+
+Khi code mới đã gọi cổng thanh toán và trừ tiền thành công, rồi mới gặp lỗi, việc quay lại phiên bản cũ sẽ không hoàn tiền đã trừ. Giao dịch đã đẩy tới hệ thống bên ngoài, không thể rút lại bằng cách redeploy code cũ. Do đó phải dùng chiến lược bù đâm (compensating transaction) thay vì rollback.
+
+### Quy trình xử lý 4 bước
+
+1. **Khử tác dụng (0-2 phút):** Tắt feature flag hoặc dừng consumer Kafka đối với đường dẫn thanh toán mới, ngăn thêm giao dịch mới bị ảnh hưởng.
+2. **Đệm giao dịch (2-5 phút):** Chuyển giao dịch chưa xử lý vào hàng đợi chờ (queue), không bỏ qua.
+3. **Bù đâm (5-30 phút):** Viết script đệm so sánh giao dịch trong hệ thống với bản ghi cổng thanh toán, hoàn tiền hoặc điều chỉnh đơn hàng bị sai.
+4. **Sửa gốc (sau khi ổn định):** Sửa code, thêm kiểm thử, quay lại phát hành theo canary.
+
+### Code ví dụ: giao dịch đệm
+
+~~~java
+// So sánh đơn hàng nội bộ với bản ghi cổng thanh toán, hoàn tiền nếu sai
+public void reconcilePayment(Order order, PaymentGatewayRecord gateway) {
+    if (order.getStatus().equals(OrderStatus.PAID)
+            && gateway.getStatus() != PaymentStatus.SUCCESS) {
+        // Bù đâm: hoàn tiền và đánh đơn là CANCELLED
+        refundGateway(order.getTransactionId(), order.getAmount());
+        order.setStatus(OrderStatus.CANCELLED);
+        orderRepository.save(order);
+        logReconciliation(order.getId(), "REFUNDED", gateway.getStatus());
+    }
+}
+~~~
+
+### Bảng trade-off: lựa chọn khi sự cố
+
+| Lựa chọn | Khi dùng | Rủi ro khi đã có tác dụng không đảo ngược |
+|---|---|---|
+| Rollback về phiên bản cũ | Không có tác dụng bên ngoài hoặc tác dụng có thể đảo ngược | Hoàn tiền không tự động, tiền khách hàng đã mất |
+| Fix-forward (sửa code, phát hành lại) | Lỗi nhỏ, sửa nhanh, chưa ảnh hưởng nhiều khách | Có thể gây lỗi mới, mất thời gian kiểm thử |
+| Bù đâm (compensating) | Đã trừ tiền, không thể rollback | Phải viết script đệm, dễ sai sót nếu không có kiểm thử |
+
+### Pitfall production
+
+- Rollback khi đã thu tiền: không hoàn tiền, khách hàng phàn nàn, mất uy tín.
+- Sửa code và phát hành lại mà không bù đâm giao dịch cũ: lỗi mới, dữ liệu cũ vẫn sai.
+- Không có bản ghi cổng thanh toán để đối soát: không biết giao dịch nào bị ảnh hưởng.
+- Đổ lỗi cho người deploy: phải tập trung vào quy trình cho phép lỗi lọt qua, không phải cá nhân.
+
+### Ví dụ đời thực
+
+Flash sale Black Friday, 15.000 giao dịch thanh toán trong 10 phút. Bản phát hành mới gọi cổng thanh toán, trừ tiền thành công, rồi lỗi khi cập nhật đơn hàng nội bộ. Rollback không được vì 3.200 giao dịch đã trừ tiền. Triage: tắt feature flag thanh toán mới trong 90 giây, chuyển 12.800 giao dịch chưa xử lý vào hàng đợi. Viết script đệm so sánh đơn hàng nội bộ với bản ghi cổng thanh toán, hoàn tiền 3.200 giao dịch đã trừ nhưng đơn lỗi, đánh 12.800 giao dịch đợi là PENDING để xử lý lại. Sau 45 phút, lỗi toàn cục về mức nền. Cộng thêm kiểm thử tích hợp cho cổng thanh toán và reconciliation job hàng ngày so sánh đơn với cổng thanh toán, alert nếu mismatch hơn 0,1%. Đợt sale kế tiếp: 0 giao dịch bị mất tiền.
+
+### Trả lời mẫu khi phỏng vấn
+
+When a deployment charges customers cards before failing, rollback is not an option because those charges are irreversible. I would contain the incident first by turning off the feature flag or pausing the Kafka consumer for the new payment path, stopping any new charges within ninety seconds. Then I would buffer unprocessed transactions into a queue instead of dropping them. Next, I would run a compensating script comparing internal orders against the payment gateway records, refunding any charge that has no matching successful order, and marking the rest as pending for reprocessing. In a real Black Friday incident, 3,200 charges had already gone through when the deploy failed. We stopped new charges, queued 12,800 pending transactions, and refunded the 3,200 mismatches within forty-five minutes. To prevent recurrence, we added integration tests for the gateway and a daily reconciliation job comparing orders with gateway records, alerting if mismatch exceeds 0.1 percent. The next sale had zero lost transactions.
+
+> Senior tip: Khi đã có tác dụng không đảo ngược (thu tiền, gửi email xác nhận), rollback không đủ — bạn cần bù đâm (compensating transaction) và đối soát với hệ thống bên ngoài. Luôn có bản ghi không thay đổi (immutable log) từ cổng thanh toán để biết giao dịch nào đã thành công. Sau sự cố, hãy viết reconciliation job tự động để phát hiện sai sớm, chứ không chờ khách hàng phàn nàn.
+`,
+  follow: [
+    'How do you know which charges are irreversible and need compensation?',
+    'What if the compensating script itself fails partway through?',
+    'How do you prevent the same deployment from causing irreversible charges again?'
+  ],
+  tags: ['deployment', 'incident', 'compensating-transaction', 'payment', 'leadership'],
+  lang: 'en'
+},
+{
+  id: 'english-346',
+  topic: 'english',
+  level: 'senior',
+  q: 'Tell me about a time you reduced GC pauses or allocation pressure in a high-throughput Java service. How did you profile, what did you change, and how did you prove it?',
+  a: `**Tóm tắt:** Giảm pausa GC bằng cách giảm suất cấp phát bộ nhớ (allocation rate), dùng JFR hoặc async-profiler để tìm allocation hot spot, thay đổi code, rồi đo trước/sau. Mục tiêu là giảm thời gian ứng dụng bị dừng vì GC, không chỉ làm code chạy nhanh hơn.
+
+### Cơ chế GC và áp lực cấp phát
+
+JVM chia heap thành young generation và old generation. Ứng dụng cấp phát nhiều object tạm thời → young GC xảy ra thường xuyên, mỗi lần dừng ứng dụng (stop-the-world) vài đến vài chục mili giây. Nếu object sống lâu đủ move sang old generation, old GC dừng lâu hơn. Allocation rate cao là dấu hiệu của object churn: tạo đối tượng rồi nhanh chóng đánh dấu rác.
+
+### Công cụ xác định allocation hot spot
+
+- **JDK Flight Recorder (JFR):** ghi lại sự kiện GC, allocation, old object sample, overhead thấp (~1-2%), có thể chạy production.
+- **async-profiler:** lấy mẫu stack và allocation, hiển thị flame graph, chưa chạy production thường.
+- **GC log (Xlog:gc):** xem thời gian pausa young/old GC, tỷ lệ dung lượng heap trước/sau GC.
+
+### Code ví dụ: giảm allocation trong vòng lặp
+
+~~~java
+// Nối chuỗi trong vòng lặp tạo nhiều String trung gian
+public String buildCsv(List<Order> orders) {
+    String result = "";
+    for (Order o : orders) {
+        result = result + o.getId() + "," + o.getTotal(); // mỗi lần tạo String mới
+    }
+    return result;
+}
+
+// SỬA: dùng StringBuilder, tạo ít đối tượng trung gian hơn
+public String buildCsv(List<Order> orders) {
+    StringBuilder sb = new StringBuilder();
+    for (Order o : orders) {
+        sb.append(o.getId()).append(',').append(o.getTotal());
+    }
+    return sb.toString();
+}
+~~~
+
+### Bảng trade-off: thay đổi giảm allocation
+
+| Thay đổi | Giảm allocation | Độ phức tạp code | Khi nào dùng |
+|---|---|---|---|
+| StringBuilder thay vì nối chuỗi trong vòng lặp | Cao | Thấp | Xây dựng chuỗi lớn từ nhiều phần |
+| Primitive collection (thay vì Boxing Integer) | Trung bình | Trung bình | Cache lớn, cấu trúc dữ liệu nhiều số |
+| Tái dùng buffer thay vì tạo mảng mới mỗi request | Cao | Trung bình | Xử lý file, stream dữ liệu lớn |
+| Tăng heap size | Không giảm allocation | Rất thấp | Chỉ tạm thời, không khắc phục gốc |
+
+### Pitfall production
+
+- Đo trên JIT chưa nóng: số đo đầu sai, kết quả không tái lập.
+- Micro-benchmark không đại diện production: data size, traffic pattern khác nhau.
+- Tối ưu sai chỗ: giảm allocation ở đoạn ít gọi, không ảnh hưởng tổng thể.
+- Tăng heap mà không giảm allocation rate: pauses GC ít hơn nhưng dài hơn, không giải quyết gốc.
+
+### Ví dụ đời thực
+
+Dịch vụ xuất báo cáo tài chính xử lý 200.000 dòng mỗi lần chạy. JFR cho thấy allocation rate 1,2 GB/giây, hầu hết là String trung gian từ nối chuỗi CSV trong vòng lặp. Young GC chạy mỗi 3 giây, mỗi lần dừng 180 mili giây, tổng thời gian dừng 40%. Sửa: dùng StringBuilder và tái dùng buffer, allocation rate giảm xuống 150 MB/giây. Young GC chạy mỗi 30 giây, mỗi lần dừng 40 mili giây, tổng thời gian dừng xuống 5%. Thời gian xuất báo cáo từ 22 giây xuống 9 giây, CPU giảm 25%. Sau khi deploy, thêm kiểm thử assert allocation rate dưới ngưỡng trong CI để không quay lại.
+
+### Trả lời mẫu khi phỏng vấn
+
+I reduced GC pauses in a financial reporting service that processed 200,000 lines per run. JDK Flight Recorder showed an allocation rate of 1.2 gigabytes per second, mostly from temporary String objects created by concatenating CSV rows inside a loop. Young GC ran every three seconds, pausing the application for 180 milliseconds each time, so about 40 percent of wall-clock time was spent in GC. I changed the code to use a StringBuilder and reuse a buffer instead of creating new strings each iteration. Allocation rate dropped to 150 megabytes per second, young GC ran every thirty seconds with 40 millisecond pauses, and total GC time fell to 5 percent. Report generation went from 22 seconds to 9 seconds, and CPU usage fell 25 percent. To prove the change held, I added a CI test asserting allocation rate stays below the threshold so the improvement cannot silently regress.
+
+> Senior tip: Giảm pausa GC không phải lúc nào cũng bằng tăng heap — đôi khi heap lớn hơn làm GC ít lần nhưng mỗi lần dừng lâu hơn. Hãy đo allocation rate và thời gian dừng thực tế bằng JFR hoặc GC log trước khi quyết định. Luôn có kiểm thử assert chỉ số quan trọng trong CI, nếu không tối ưu hóa sẽ biến mất lặng lẽ sau vài thay đổi code.
+`,
+  follow: [
+    'How do you measure allocation rate without slowing down production?',
+    'What is the difference between young GC and old GC pauses?',
+    'When would increasing heap size be the right fix instead of reducing allocation?'
+  ],
+  tags: ['performance', 'gc', 'allocation', 'jfr', 'profiling', 'english'],
+  lang: 'en'
+}
 );
