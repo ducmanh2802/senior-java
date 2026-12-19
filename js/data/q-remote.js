@@ -8265,5 +8265,252 @@ Next: Chạy thử local khi có secret, triển khai thứ Năm.
     { type: 'doc', title: 'GitLab Handbook - Public company handbook', url: 'https://handbook.gitlab.com' },
     { type: 'doc', title: 'Doist Handbook - Async-first company handbook', url: 'https://doist.com/blog/doist-handbook/' }
   ]
+},
+{
+  id: 'remote-088',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote cho công ty EU, bạn VN UTC+7 cần chạy một công việc backfill lớn trên dữ liệu đơn hàng lúc 2 giờ sáng và phải có team DBA ở Đức UTC+1 review design doc trước khi thực hiện. Bạn viết doc và quản lý quy trình review bất đồng bộ thế nào để chốt quyết định kịp, không làm ảnh hưởng dịch vụ, và team EU có thể verify ngay sáng hôm sau?',
+  a: `**Tóm tắt:** Backfill là thao tác ghi lớn trên dữ liệu đã có (ví dụ điền giá trị cột mới cho hàng triệu đơn hàng cũ). Nếu chạy sai, có thể khóa bảng, làm chậm dịch vụ hoặc ghi sai dữ liệu. Với team lệch múi giờ, bạn không đợi họp chung mà viết design doc đủ ngữ cảnh, gắn hạn chót review, nêu quy tắc mặc định (tiếp tục nếu không có phản đối) và kế hoạch rollback, để team DBA ở Đức review khi thức dậy và verify ngay sáng hôm sau.
+
+### 1. Vì sao backfill cần design doc trước khi chạy
+Backfill khác code feature vì nó tác động trực tiếp đến dữ liệu sản xuất đang chạy. Design doc phải trả lời: dữ liệu nào bị thay đổi, bao nhiêu bản ghi, chạy vào lúc nào, cách kiểm tra sau khi chạy, và cách hoàn tác nếu lỗi. Với remote, doc là cách duy nhất để team DBA ở múi giờ khác phê duyệt dựa trên bằng chứng, không dựa vào lời hứa.
+
+### 2. Cấu trúc design doc cho backfill (tối giản)
+| Phần | Nội dung |
+|---|---|
+| Mục tiêu | Dữ liệu cần backfill, ví dụ thêm cột total_amount_cents cho 5 triệu đơn hàng cũ |
+| Phạm vi | Bảng nào, cột nào, điều kiện lọc (created_at trong khoảng thời gian) |
+| Kế hoạch chạy | Chạy batch nhỏ, mỗi batch bao nhiêu dòng, nghỉ bao nhiêu giây giữa các batch |
+| Rủi ro | Khóa bảng, làm chậm dịch vụ, ghi sai dữ liệu, hết dung lượng undo/redo log |
+| Cách kiểm tra | Query đếm bản ghi đã backfill, so sánh tổng tiền trước/sau |
+| Rollback | Cách hoàn tác (drop cột mới, restore từ backup, hoặc chạy script ngược) |
+| Hạn chót review | Ngày và giờ UTC + giờ Đức, quy tắc mặc định nếu không phản đối |
+
+### 3. Quy trình review bất đồng bộ giữa VN và Đức (~~~seq)
+~~~seq
+title: Review design doc backfill bất đồng bộ VN - Đức
+actors: Bạn | DBA Đức | Manager
+Bạn -> DBA Đức: Gửi design doc kèm hạn chót review
+DBA Đức --> Bạn: Comment và phê duyệt hoặc yêu cầu sửa (khi thức dậy)
+Bạn -> Bạn: Sửa doc, ghi quy tắc mặc định và kế hoạch rollback
+Bạn -> Manager: Báo cáo đã có phê duyệt, chuẩn bị chạy
+Manager --> Bạn: Xác nhận hoặc yêu cầu chờ
+Bạn -> Bạn: Chạy backfill lúc 2 giờ sáng VN, ghi log
+DBA Đức -> DBA Đức: Verify dữ liệu sáng hôm sau theo giờ Đức
+note Bạn..DBA Đức: Quyết định và rollback plan ghi bằng văn bản trên doc
+~~~
+
+### 4. Quy tắc mặc định và hạn chót
+- Ghi rõ: "Nếu DBA Đức không phản hồi trước 2026-12-05 10:00 UTC (17:00 VN / 11:00 Đức), tôi sẽ thực hiện phương án mặc định: chạy backfill batch 1000 dòng, nghỉ 1 giây giữa các batch, vào lúc 2 giờ sáng VN."
+- Quy tắc mặc định giúp bạn không đứng chờ vô thời hạn, nhưng chỉ áp dụng khi rủi ro thấp và đã có kế hoạch rollback rõ ràng.
+- Mọi ý kiến và quyết định được ghi vào doc, không dựa vào tin nhắn Slack rải rác.
+
+### 5. Bảng trade-off: review backfill async vs sync
+| Tiêu chí | Review bất đồng bộ (async) | Họp đồng bộ (sync) |
+|---|---|---|
+| Thời gian chờ | Mỗi người review khi thức dậy, nhanh hơn | Phải tìm giờ chung, dễ chậm 1-2 ngày do lệch 6 tiếng |
+| Bản ghi | Có dấu vết trên doc, dễ tra cứu sau | Dễ quên, phải viết tóm tắt sau họp |
+| Chất lượng ý kiến | Mọi người có thời gian suy nghĩ | Một số người im lặng, nhất là ở giờ bất tiện |
+| Hạn chế | Không thay thế thảo luận mâu thuẫn sâu | Khó với múi giờ lệch > 6 tiếng |
+
+Khi nào dùng: async cho design doc backfill; sync (họp 15-30 phút) khi DBA có ý kiến mâu thuẫn mạnh về rollback.
+
+### 6. Pitfall production
+- Chạy backfill toàn bộ bảng hàng triệu dòng cùng một lúc: khóa bảng, dịch vụ chậm. Phải chạy batch nhỏ và theo thời gian.
+- Không có kế hoạch rollback: nếu backfill ghi sai, bạn không biết hoàn tác như thế nào.
+- Chạy vào giờ cao nhất của dịch vụ: ảnh hưởng người dùng thật. Chọn giờ thấp nhất (2 giờ sáng VN).
+- Không giao kết quả chạy cho team DBA verify: họ không biết dữ liệu đã đúng hay chưa.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn cần thêm cột total_amount_cents (BIGINT) vào bảng orders (5 triệu bản ghi) và backfill từ cột total_amount (VARCHAR). Team DBA ở Đức phải review trước khi chạy lúc 2 giờ sáng VN.
+
+**Triệu chứng:** Nếu chạy backfill không kiểm soát, bảng bị khóa, API đặt hàng trả timeout, khách hàng không thanh toán được.
+
+**Điều tra:** Bạn viết design doc: backfill batch 1000 dòng, nghỉ 1 giây, ước tính chạy 2 tiếng, query kiểm tra COUNT và SUM trước/sau. Gửi doc kèm hạn chót review 10:00 UTC hôm nay. DBA Đức review sáng hôm sau theo giờ Đức, comment về index và giới hạn kết nối. Bạn sửa doc, ghi quy tắc mặc định, và chạy lúc 2 giờ sáng VN.
+
+**Nguyên nhân gốc:** Thiếu design doc và quy trình review dẫn tới chạy mù quáng, không có kế hoạch khi lỗi.
+
+**Cách xử lý:** Chạy backfill theo batch, ghi log mỗi batch, sau khi xong thông báo DBA Đức verify. DBA chạy query kiểm tra tổng tiền khớp, xác nhận không có bản ghi sai. Bạn ghi lại kết quả vào doc.
+
+**Kết quả đo được:** Backfill 5 triệu bản ghi hoàn thành trong 1 tiếng 45 phút, không có timeout API, DBA xác nhận dữ liệu chính xác 100%. Thời gian từ gửi doc đến chốt quyết định giảm từ 2 ngày xuống 6 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi cần chạy backfill lớn trên dữ liệu đơn hàng lúc 2 sáng giờ VN và team DBA ở Đức phải review trước, tôi viết design doc đủ ngữ cảnh: mục tiêu, phạm vi, kế hoạch chạy theo batch nhỏ, rủi ro, cách kiểm tra và kế hoạch rollback. Tôi gửi doc kèm hạn chót review rõ ràng (UTC và giờ Đức) và nêu quy tắc mặc định: nếu không có phản đối trước hạn, tôi sẽ chạy theo phương án đã đề xuất. Mọi ý kiến và quyết định được ghi bằng văn bản trên doc. Sau khi chốt, tôi chạy backfill theo batch nhỏ, ghi log, rồi thông báo DBA Đức verify vào sáng hôm sau theo giờ Đức. Cách này giúp team review kịp khi thức dậy, không làm ảnh hưởng dịch vụ, và quyết định có dấu vết. Trong thực tế, thời gian chốt quyết định giảm từ 2 ngày xuống vài giờ, và dữ liệu backfill được verify chính xác."
+
+> Senior tip: Design doc cho backfill không phải để "có tài liệu" — nó là để **ghi nhận kế hoạch rollback và quy tắc mặc định** trước khi bạn chạm vào dữ liệu sản xuất. Nếu một quyết định về dữ liệu chỉ tồn tại trong tin nhắn Slack, team múi giờ khác không tin tưởng và bạn sẽ đứng chờ vô thời hạn.`,
+  follow: [
+    'DBA Đức phản hồi sau hạn chót nhưng bạn đã chạy backfill xong. Bạn xử lý thế nào?',
+    'Hai reviewer ở hai múi giờ khác nhau có ý kiến mâu thuẫn về cách rollback. Bạn chốt quyết định ra sao?',
+    'Làm sao viết hạn chót review sao cho người ở múi giờ khác không cảm thấy bị ép vào giờ bất tiện?'
+  ],
+  tags: ['remote', 'design-doc', 'async', 'backfill', 'database', 'timezone', 'senior'],
+},
+{
+  id: 'remote-089',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote, việc tích hợp cổng thanh toán mới bị chặn vì nhà cung cấp ngoài (vendor) chưa cấp thông tin xác thực sandbox và kích hoạt webhook, và bạn không thể leo thang nội bộ như với team DevOps. Bạn báo cáo tiến độ và xử lý thế nào để không trễ hạn, vẫn làm được phần code, và chủ động điều phối với vendor?',
+  a: `**Tóm tắt:** Khi bị chặn bởi bên ngoài (vendor) chứ không phải team nội bộ, bạn không thể leo thang qua quản lý của vendor theo cách đơn giản. Thay vào đó, bạn vẫn báo cáo tiến độ hàng ngày theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ vendor và hạn tác động, dựng bản giả lập (stub) theo hợp đồng giao diện đã chốt để code và test tiếp, và mời customer success / quản lý tài khoản vendor hỗ trợ khi quá hạn. Mục tiêu là không đứng yên chờ và không để deadline bất ngờ trượt.
+
+### 1. Vì sao bị chặn bởi vendor khác với bị chặn bởi team nội bộ
+Với team nội bộ, bạn có quản lý chung để leo thang. Với vendor, mối quan hệ là khách hàng - nhà cung cấp, bạn không có thẩm quyền trực tiếp. Nếu vendor không phản hồi, bạn không thể bắt họ làm. Điều bạn kiểm soát được là: dựng bản giả lập để code trước, báo cáo tiến độ cho manager của bạn kèm hạn tác động, và lên án vấn đề qua kênh hỗ trợ của vendor. Bạn không bị chặn hoàn toàn, chỉ bị chặn phần tích hợp thực tế.
+
+### 2. Mẫu báo cáo tiến độ khi bị chặn bởi vendor (gửi hàng ngày)
+~~~text
+Daily update - [Tên bạn] - [YYYY-MM-DD] (UTC+7)
+- Done: Viết logic xử lý webhook thanh toán, viết unit test cho phần đã có stub (commit abc123).
+- Doing: Chuẩn bị tích hợp sandbox sau khi có thông tin xác thực.
+- Blocked: Cần vendor cấp thông tin xác thực sandbox và kích hoạt webhook (đã gửi ticket support vào [ngày]).
+- Needs from others: Vendor trả thông tin xác thực. Nếu không nhận phản hồi trước [ngày/giờ UTC], tôi sẽ triển khai trên stub và chỉ verify trên sandbox thực khi có thông tin.
+- Next: Hoàn thành code trên stub, sẵn sàng PR khi có thông tin vendor.
+- Link: PR #45 (draft), ticket vendor #123
+~~~
+
+Quy tắc vàng: Khi có blocker, hãy đưa **lựa chọn mặc định có thời hạn** ("Tôi sẽ triển khai trên stub nếu vendor không phản hồi trước [giờ UTC]") trừ khi quyết định rủi ro cao. Điều này giúp bạn không đứng chờ mà vẫn trong ý thức manager và vendor.
+
+### 3. Dựng bản giả lập (stub) theo hợp đồng giao diện
+Ngay khi nhận task, bạn chốt hợp đồng giao diện với vendor: endpoint webhook, định dạng payload, mã trạng thái, cách xác thực. Dựa trên hợp đồng đó, bạn viết stub trả dữ liệu mẫu đúng định dạng. Toàn bộ luồng nghiệp vụ và test chạy trên stub. Khi vendor cấp thông tin thực, bạn chỉ thay phần gọi API sau interface, không đổi logic nghiệp vụ.
+
+~~~java
+public interface PaymentGateway {
+    PaymentResponse charge(PaymentRequest req);
+    boolean verifyWebhook(String payload, String signature);
+}
+
+// Bản giả lập dùng trong lúc chờ thông tin xác thực sandbox từ vendor
+public class StubPaymentGateway implements PaymentGateway {
+    @Override
+    public PaymentResponse charge(PaymentRequest req) {
+        return PaymentResponse.success("stub_tx_" + System.currentTimeMillis());
+    }
+
+    @Override
+    public boolean verifyWebhook(String payload, String signature) {
+        return true; // stub chấp nhận mọi webhook để test luồng phía sau
+    }
+}
+~~~
+
+### 4. Bảng trade-off: cách xử lý bị chặn bởi vendor
+| Tùy chọn | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| Chờ vendor cấp thông tin | Tích hợp thực từ đầu | Đứng yên, dễ trễ hạn | Chỉ khi rủi ro cao, không thể stub |
+| Dùng stub theo hợp đồng | Code và test tiếp, không trễ | Phải verify lại khi có thông tin thực | Mặc định, khi hợp đồng giao diện đã chốt |
+| Leo thang qua customer success vendor | Có thể đẩy vendor phản hồi nhanh hơn | Phụ thuộc mức dịch vụ của vendor | Sau 1-2 ngày không phản hồi |
+
+### 5. Pitfall production
+- Không chốt hợp đồng giao diện trước: bạn và vendor hiểu khác nhau về payload, tích hợp lại mất ngày.
+- Dùng stub nhưng không ghi rõ "đây là giả lập": sau khi tích hợp thực, người khác tưởng stub là code thật.
+- Không báo cáo hạn tác động cho manager: manager không biết tại sao trễ, không có lý do để ưu tiên giải quyết với vendor.
+- Quên verify trên sandbox thực sau khi có thông tin: stub có thể đúng nhưng API thực sai (ví dụ mã trạng thái khác).
+
+### Ví dụ đời thực
+**Tình huống:** Bạn tích hợp cổng thanh toán mới cho hệ thống đặt hàng, deadline phát hành cuối tuần sau. Vendor chưa cấp thông tin xác thực sandbox và kích hoạt webhook sau 3 ngày gửi yêu cầu.
+
+**Triệu chứng:** Bạn không thể chạy thử thanh toán thực, phần tích hợp đứng yên, manager hỏi tiến độ và bạn không có gì để báo.
+
+**Điều tra:** Bạn thấy vấn đề là (1) bạn chưa chốt hợp đồng giao diện rõ ràng với vendor, (2) bạn không dựng stub để code tiếp, (3) bạn không báo cáo hạn tác động cho manager.
+
+**Nguyên nhân gốc:** Thiếu thói quen báo cáo tiến độ khi bị chặn bên ngoài và không có bản giả lập để giữ tiến độ code.
+
+**Cách xử lý:**
+1. Chốt hợp đồng giao diện (endpoint, payload, mã trạng thái) và gửi vendor xác nhận.
+2. Dùng stub theo hợp đồng để viết logic và unit test, toàn bộ luồng chạy trên stub.
+3. Báo cáo Done/Doing/Blocker/Next hàng ngày, nêu rõ cần vendor cấp thông tin vào ngày nào, tác động nếu trễ.
+4. Sau 1-2 ngày không phản hồi, gửi tin nhắn customer success vendor kèm ticket và hạn tác động.
+5. Khi có thông tin thực, thay stub bằng gọi API thực, verify trên sandbox, rồi merge PR.
+
+**Kết quả đo được:** Sau áp dụng, bạn hoàn thành logic trên stub trong 2 ngày, không trễ code. Khi vendor cấp thông tin, tích hợp thực chỉ mất nửa giờ vì stub đã kiểm tra logic. Manager luôn nắm rõ tình trạng qua báo cáo hàng ngày, không bất ngờ về trễ hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi tích hợp cổng thanh toán bị chặn vì vendor chưa cấp thông tin xác thực sandbox, tôi không đứng yên chờ. Tôi chốt hợp đồng giao diện với vendor ngay, dựng bản giả lập (stub) trả dữ liệu mẫu đúng định dạng để code và test tiếp, và viết unit test toàn bộ luồng trên stub. Tôi báo cáo tiến độ hàng ngày theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ vendor, hạn tác động, và lựa chọn mặc định nếu vendor không phản hồi. Sau 1-2 ngày không có hồi đáp, tôi gửi tin nhắn customer success vendor kèm ticket và hạn tác động. Khi có thông tin thực, tôi thay stub bằng gọi API thực và verify trên sandbox. Cách này giúp tôi không trễ code, manager không bất ngờ về tiến độ, và tích hợp thực chỉ mất nửa giờ khi thông tin đến."
+
+> Senior tip: Bị chặn bởi vendor không phải là lý do để dừng code. Hãy dựng stub theo hợp đồng giao diện, giữ tiến độ phần bạn kiểm soát được, và báo cáo hạn tác động rõ ràng để manager có cơ sở điều phối với vendor. Không bao giờ để vendor quyết định xem bạn có làm được phần code của mình hay không.`,
+  follow: [
+    'Vendor khôi phục sandbox nhưng trả payload sai định dạng so với hợp đồng đã chốt. Bạn xử lý ra sao mà không làm hỏng hệ thống của mình?',
+    'Bạn muốn vendor ưu tiên yêu cầu của mình nhưng họ có nhiều khách hàng. Bạn thương lượng và leo thang ra sao mà vẫn duy trì quan hệ tốt?',
+    'Làm sao ghi rõ "tác động" của việc bị chặn bởi vendor vào số (giờ, ngày, tác động kinh doanh) để manager dễ quyết định?'
+  ],
+  tags: ['remote', 'blocked', 'vendor', 'third-party', 'stub', 'escalation', 'integration', 'senior'],
+},
+{
+  id: 'remote-090',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Bạn là người on-call duy nhất lúc 2 giờ sáng giờ VN khi công việc batch đêm (ETL) tạo báo cáo doanh thu cho sáng hôm sau thất bại. Bạn xử lý thế nào: chạy lại hay sửa dữ liệu trước, thông báo ai, và bàn giao cho team Data ở múi giờ khác bắt đầu sáng ra sao?',
+  a: `**Tóm tắt:** Sự cố batch đêm không phải là lỗi 5xx ảnh hưởng người dùng ngay lập tức, nhưng nếu không xử lý, báo cáo doanh thu sáng hôm sau sẽ sai, ảnh hưởng quyết định kinh doanh. Ưu tiên đầu tiên là khôi phục dữ liệu đúng (chạy lại hoặc sửa dữ liệu) và thông báo team Data / stakeholder có ETA, không để họ phát hiện sáng hôm sau. Đồng thời bảo vệ sức khỏe, không on-call liên tục nhiều đêm.
+
+### 1. Vì sao sự cố batch đêm khác sự cố API xuống cấp
+API xuống cấp có alert đỏ ngay lập tức và người dùng khiếu nại. Batch đêm thường chạy y hệt, thất bại lặng lẽ, và chỉ phát hiện sáng hôm sau khi team Data vào làm việc hoặc stakeholder xem báo cáo sai. Điều này có nghĩa: bạn có thời gian xử lý ban đêm, nhưng phải chủ động thông báo trước khi họ phát hiện, và phải quyết định chạy lại hay sửa dữ liệu dựa trên bằng chứng không đầy đủ.
+
+### 2. Quy trình xử lý sự cố batch đêm (6 bước)
+~~~text
+Bước 1 — Xác nhận sự cố: Nhận alert từ công cụ quản lý batch (Airflow, cron log, hoặc job scheduling) hoặc phát hiện qua metric dữ liệu không cập nhật. Xác nhận (ack) alert.
+Bước 2 — Đánh giá ảnh hưởng: Báo cáo doanh thu nào bị thiếu? Dữ liệu đến từ bảng nào, khoảng thời gian nào? Mức P1/P2/P3.
+Bước 3 — Quyết định chạy lại hay sửa dữ liệu: Nếu lỗi do cấu hình/environment (ví dụ sai thông tin kết nối DB), chạy lại job. Nếu lỗi do dữ liệu nguồn sai, sửa dữ liệu rồi chạy lại.
+Bước 4 — Thông báo stakeholder: Gửi tin nhắn ngắn cho team Data và manager: gì xảy ra, ảnh hưởng báo cáo nào, ETA khôi phục, thời gian cập nhật tiếp theo.
+Bước 5 — Thực hiện khôi phục: Chạy lại batch hoặc chạy script sửa dữ liệu, có log và audit.
+Bước 6 — Bàn giao sáng hôm sau: Ghi dòng thời gian sự cố, trạng thái hiện tại, việc còn dang dở cho team Data khi bắt đầu làm việc.
+~~~
+
+### 3. Bảng quyết định: chạy lại hay sửa dữ liệu
+| Dấu hiệu quan sát | Biện pháp ưu tiên | Lý do |
+|---|---|---|
+| Lỗi do cấu hình/environment (sai thông tin kết nối, thiếu file đầu vào) | Chạy lại job sau khi sửa cấu hình | Dữ liệu nguồn chưa thay đổi, chỉ cần chạy lại |
+| Lỗi do dữ liệu nguồn sai (ví dụ file CSV bị thiếu cột) | Sửa dữ liệu nguồn, sau đó chạy lại | Chạy lại trên dữ liệu sai sẽ tạo báo cáo sai |
+| Lỗi do script batch (bug code) | Sửa code, chạy lại trên staging, rồi production | Không chạy lại trên production với code chưa sửa |
+| Không chắc nguyên nhân, batch sắp bắt đầu lại vào giờ sắp tới | Theo dõi lần chạy tiếp theo, thông báo team Data | Tránh chạy lại nhiều lần làm trùng dữ liệu |
+
+### 4. Sơ đồ luồng xử lý (~~~seq)
+~~~seq
+title: Xử lý sự cố batch đêm lúc 2 sáng giờ VN
+actors: Mon | OnCall | DataTeam | Stk
+Mon -> OnCall: Alert batch tạo báo cáo doanh thu thất bại
+OnCall -> OnCall: Xác nhận, đánh giá ảnh hưởng báo cáo nào
+OnCall -> OnCall: Quyết định chạy lại hay sửa dữ liệu
+OnCall -> Stk: Thông báo ngắn (gì xảy ra, ảnh hưởng báo cáo, ETA)
+OnCall -> OnCall: Thực hiện khôi phục (chạy lại hoặc sửa dữ liệu)
+OnCall -> Stk: Thông báo khôi phục xong, gửi bản tóm tắt sáng
+OnCall -> DataTeam: Bàn giao dòng thời gian sự cố khi Data bắt đầu làm việc sáng
+note OnCall..Stk: Thông báo kèm ETA, thời gian cập nhật tiếp theo
+~~~
+
+### 5. Pitfall production
+- Chạy lại job nhiều lần mà không kiểm tra trùng: tạo báo cáo trùng, team Data phải đối soát lại.
+- Sửa dữ liệu nguồn mà không có audit log: sau này không biết dữ liệu đã bị thay đổi bởi ai/lúc nào.
+- Không thông báo team Data: họ phát hiện báo cáo sáng hôm sau, tin tưởng giảm sút.
+- Không ghi dòng thời gian sự cố: buổi sáng không thể phân tích nguyên nhân dựa trên bằng chứng.
+- On-call xử lý liên tục đến kiệt sức: quyết định sai lúc 4-5 sáng sau sự cố dài.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn on-call duy nhất lúc 2 giờ sáng VN. Job batch đêm tạo báo cáo doanh thu cho sắp hôm sau thất bại do lỗi kết nối database nguồn. Team Data ở Mỹ bắt đầu làm việc lúc 9 giờ sáng giờ VN.
+
+**Triệu chứng:** Báo cáo doanh thu không cập nhật, stakeholder sẽ xem báo cáo sai vào 8 giờ sáng.
+
+**Điều tra:** Bạn xác nhận: (1) lỗi do kết nối database nguồn tạm thời ngắt, (2) dữ liệu nguồn chưa thay đổi, (3) job có thể chạy lại an toàn (idempotent). Ước lượng ảnh hưởng: báo cáo doanh thu thiếu dữ liệu từ 20:00 đến 02:00.
+
+**Nguyên nhân gốc:** Kết nối database nguồn bất ổn, job batch không có retry tự động, không có alert sớm khi job thất bại.
+
+**Cách xử lý:**
+1. Xác nhận alert, đánh giá P2 (báo cáo sai nhưng dịch vụ chính vẫn chạy).
+2. Quyết định chạy lại job vì lỗi do cấu hình kết nối, không phải dữ liệu sai.
+3. Thông báo team Data và manager: batch thất bại, ảnh hưởng báo cáo doanh thu, ETA khôi phục 30 phút.
+4. Chạy lại job sau khi kết nối khôi phục, kiểm tra báo cáo tạo đúng.
+5. Thông báo khôi phục xong, gửi bản tóm tắt kèm dòng thời gian sự cố.
+6. Bàn giao cho team Data khi họ bắt đầu sáng: trạng thái hiện tại, việc còn dang dở (thêm retry tự động cho job).
+
+**Kết quả đo được:** Báo cáo doanh thu sửa đúng trước 6 giờ sáng, stakeholder nhận thông báo trước khi xem báo cáo. Job batch có thêm retry tự động sau sự cố, không tái diễn trong 2 tháng. Bạn nghỉ bù nửa ngày sau sự cố nửa đêm.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi công việc batch đêm tạo báo cáo doanh thu thất bại lúc 2 sáng và tôi là on-call duy nhất, tôi không để team Data phát hiện sáng hôm sau. Tôi xác nhận sự cố, đánh giá ảnh hưởng báo cáo nào, rồi quyết định chạy lại hay sửa dữ liệu dựa trên bằng chứng: nếu lỗi do kết nối thì chạy lại, nếu dữ liệu nguồn sai thì sửa trước. Tôi thông báo team Data và manager có ETA và thời gian cập nhật tiếp theo. Sau khi khôi phục, tôi thông báo xong và bàn giao dòng thời gian sự cố cho team Data khi họ bắt đầu sáng. Tôi cũng bảo vệ sức khỏe: không on-call nhiều đêm liên tiếp, nghỉ bù sau sự cố nửa đêm. Cách này giúp báo cáo đúng hôm sau, stakeholder tin tưởng, và sự cố không tái diễn."
+
+> Senior tip: Sự cố batch đêm là "đặc vụ lặng" — không có alert đỏ ngay, nhưng ảnh hưởng báo cáo sáng hôm sau. Hãy chủ động thông báo trước khi stakeholder phát hiện, và luôn có audit log khi sửa dữ liệu để sau này có bằng chứng tra cứu.`,
+  follow: [
+    'Job batch không idempotent, chạy lại sẽ tạo dữ liệu trùng. Bạn xử lý ra sao mà không làm hỏng báo cáo?',
+    'Team Data yêu cầu bạn sửa dữ liệu nguồn trực tiếp trên production, nhưng bạn không chắc nguyên nhân. Bạn trả lời ra sao?',
+    'Làm sao thiết kế alert cho job batch đêm để phát hiện thất bại sớm, không phải chờ đến sáng hôm sau?'
+  ],
+  tags: ['remote', 'on-call', 'batch', 'etl', 'data-pipeline', 'incident', 'lead'],
 }
 );
