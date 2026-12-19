@@ -11824,5 +11824,327 @@ Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban 
     'Làm sao đảm bảo idempotency key hoạt động đúng khi failover giữa hai vùng?'
   ],
   tags: ['multi-region', 'active-passive', 'warm standby', 'pilot light', 'Aurora Global Database', 'RPO', 'RTO', 'failover drill', 'payment', 'lead']
+},
+{
+  id: 'aws-163',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế VPC cho hệ thống ngân hàng: subnet private, NAT, VPC endpoint cho S3 và Secrets Manager — bảo vệ thế nào, phân tầng ra sao và các bẫy hay gặp?',
+  a: `**Tóm tắt:** Dùng một VPC riêng cho ngân hàng, 3 AZ, public subnet cho ALB và NAT Gateway, private subnet cho ứng dụng và subnet riêng cho cơ sở dữ liệu. Một AZ một NAT Gateway, VPC endpoint gateway cho S3 (sao lưu, log kiểm toán) và interface endpoint với private DNS cho Secrets Manager (mật khẩu không qua Internet). Kiểm soát bằng Security Group phân tầng, VPC Flow Logs ghi lại mọi gói tin.
+
+### Hiểu nhanh
+VPC giống tòa ngân hàng có tường bao ngoài. **Public subnet** là kiosk ở mặt đường (ALB, NAT Gateway) — mọi người thấy và vào được qua Internet Gateway. **Private subnet** là phòng làm việc nội bộ (ứng dụng, cơ sở dữ liệu) — không ai từ ngoài về được trực tiếp. **NAT Gateway** giống cổng ra một chiều: nhân viên nội bộ gọi ra ngoài được, người ngoài không tự vào được. **VPC endpoint** giống hầm ngầm trực tiếp tới kho của AWS (S3, Secrets Manager) — không ra phố, không tốn phí NAT và không bị lộ qua Internet. **Security Group** giống vé vào từng tầng: chỉ người được phép mới lên phòng kế toán, và nó nhớ khách đã vào thì tự cho đi ra.
+
+### Thuật ngữ
+- **VPC**: mạng riêng ảo trên AWS, bạn kiểm soát đầy đủ dải IP, subnet và bảng định tuyến.
+- **CIDR /16**: dải IP ví dụ 10.0.0.0/16 khoảng 65.000 địa chỉ; mỗi subnet thường /24 (256 địa chỉ, AWS giữ 5 địa chỉ).
+- **Availability Zone (AZ)**: một hoặc nhiều trung tâm dữ liệu tách biệt điện và mạng trong một region.
+- **Public subnet / private subnet**: subnet có route ra Internet Gateway gọi là public, không có route đó là private.
+- **Internet Gateway (IGW)**: cổng hai chiều giữa VPC và Internet.
+- **NAT Gateway**: cho máy trong private subnet đi ra Internet bằng IP public, chặn kết nối khởi tạo từ ngoài vào.
+- **Route table**: bảng chỉ đường của subnet; route cụ thể hơn (prefix dài hơn) thắng.
+- **Security Group**: tường lửa stateful gắn vào card mạng ảo (ENI), nhớ kết nối nên tự cho chiều trả lời.
+- **VPC endpoint gateway**: S3 và DynamoDB, miễn phí, gắn vào route table, traffic không ra Internet.
+- **VPC endpoint interface (PrivateLink)**: tạo ENI trong subnet, tính phí theo giờ + GB, dùng cho Secrets Manager, CloudWatch Logs, ECR; cần bật private DNS.
+- **Private DNS**: tên miền dịch vụ AWS (ví dụ secretsmanager.region.amazonaws.com) phân giải về địa chỉ private bên trong VPC.
+- **enableDnsSupport / enableDnsHostnames**: hai cờ VPC phải bật cả hai để private DNS hoạt động.
+- **VPC Flow Logs**: ghi lại thông tin mỗi gói tin đi vào/ra ENI, gửi CloudWatch hoặc S3, dùng cho kiểm toán.
+- **NACL**: tường lửa stateless ở tầng subnet, kiểm tra cả hai chiều, thực tế để mặc định allow và kiểm soát chính bằng Security Group.
+
+### Cơ chế từng bước: khách truy cập ứng dụng ngân hàng và ứng dụng gọi S3, Secrets Manager
+1. Client gọi HTTPS 443 tới tên miền ứng dụng, Internet Gateway đưa vào ALB ở public subnet. Security Group của ALB chỉ cho 443 từ Internet. Vì sao: ứng dụng không lộ trực tiếp, ALB kết thúc TLS và kiểm soát đầu vào.
+2. ALB chuyển request đến ứng dụng ở private subnet qua port 8080. Security Group của ứng dụng chỉ cho phép 8080 từ Security Group của ALB (tham chiếu SG, không phải IP), không cho 0.0.0.0/0. Vì sao: chỉ ALB mới nói chuyện trực tiếp với ứng dụng.
+3. Ứng dụng gọi S3 để ghi log kiểm toán hoặc sao lưu. Route table của private subnet có route prefix list S3 trỏ vào gateway endpoint, route này cụ thể hơn 0.0.0.0/0 nên thắng. Traffic **không đi qua NAT**, không tốn phí NAT theo GB, không qua Internet. Vì sao: dữ liệu nhạy cảm của ngân hàng không lướt qua mạng công cộng.
+4. Ứng dụng lấy mật khẩu cơ sở dữ liệu từ Secrets Manager. Route table có route đến interface endpoint Secrets Manager, private DNS bật nên tên miền secretsmanager.region.amazonaws.com phân giải về IP endpoint bên trong VPC. SDK gọi qua endpoint, traffic không ra Internet. Vì sao: credential không lướt qua Internet, giảm bề mặt tấn công và đáp chuẩn kiểm toán.
+5. Ứng dụng gọi RDS PostgreSQL. Security Group của cơ sở dữ liệu chỉ cho 5432 từ Security Group của ứng dụng. Vì sao: chỉ ứng dụng mới được kết nối cơ sở dữ liệu, không phải mọi máy trong subnet.
+6. Ứng dụng gọi ra Internet (cập nhật hệ thống, gọi API đối tác) qua NAT Gateway của chính AZ đó. Route table private của AZ-a trỏ NAT-A, private của AZ-b trỏ NAT-B. Vì sao: tránh điểm chết chung, không phát sinh phí dữ liệu đi lại giữa AZ, và mỗi AZ một NAT cũng tránh một NAT nghẽn khi deploy kéo image lớn.
+
+~~~flow
+title: VPC hệ thống ngân hàng, 2 AZ, endpoint S3 và Secrets Manager
+dir: TB
+internet((Internet))
+igw[IGW]
+alb[ALB public]
+natA[NAT-A (EIP)]
+natB[NAT-B (EIP)]
+appA[App private AZ-a]
+appB[App private AZ-b]
+dbA[RDS primary AZ-a]
+dbB[RDS standby AZ-b]
+s3Ep[Gateway endpoint S3]
+smEp[Interface endpoint Secrets Manager]
+flowlog[VPC Flow Logs]
+internet -> igw
+igw -> alb: HTTPS 443
+alb -> appA: 8080 từ ALB SG
+alb -> appB: 8080 từ ALB SG
+appA -> natA: ra Internet cùng AZ
+natA -> igw
+appB -> natB: ra Internet cùng AZ
+natB -> igw
+appA -> s3Ep: S3 không qua NAT
+appB -> s3Ep: S3 không qua NAT
+appA -> smEp: Secrets Manager không qua Internet
+appB -> smEp: Secrets Manager không qua Internet
+appA -> dbA: 5432 từ app SG
+appB -> dbA: 5432 từ app SG
+dbA -> dbB: đồng bộ Multi-AZ
+flowlog -> appA: ghi gói tin
+flowlog -> appB: ghi gói tin
+group Public: igw, alb, natA, natB
+group App-private: appA, appB
+group DB-private: dbA, dbB
+~~~
+
+### Bố cục tham khảo cho ngân hàng
+- 3 AZ, mỗi AZ một public subnet (/24) cho ALB và NAT, một private subnet (/24) cho ứng dụng, một subnet riêng (/24) cho cơ sở dữ liệu. VPC dùng CIDR /16, mỗi subnet /24. RDS dùng DB subnet group tối thiểu 2 AZ.
+- Mỗi AZ một NAT Gateway, route table private của AZ nào trỏ NAT của AZ đó. NAT tính phí theo giờ + GB xử lý, đây là khoản dễ bị bỏ qua.
+- Gateway endpoint cho S3 và DynamoDB (miễn phí) gắn vào route table private. Interface endpoint cho Secrets Manager, CloudWatch Logs, ECR, bật private DNS.
+- Bật cả enableDnsSupport và enableDnsHostnames trên VPC, nếu không interface endpoint không phân giải tên miền đúng.
+- VPC Flow Logs gửi S3 hoặc CloudWatch, lưu ít nhất 1 năm cho nhu cầu kiểm toán của ngân hàng.
+- Môi trường dev và prod nên dùng VPC khác hoặc AWS account khác, không dùng default VPC.
+
+### Security Group so với NACL
+| Tiêu chí | Security Group | Network ACL |
+|---|---|---|
+| Gắn vào | ENI / tài nguyên | Subnet |
+| Stateful | Có, chiều trả lời tự động | Không, phải mở cả hai chiều |
+| Quy tắc | Chỉ allow | Allow và deny |
+| Đánh giá | Mọi quy tắc trước khi quyết định | Theo thứ tự số, dừng ở khớp đầu |
+| Dùng khi | Kiểm soát chính từng tầng | Chặn dải IP thô nếu cần |
+
+Thực tế hơn 95% kiểm soát nên nằm ở Security Group. Không bao giờ mở 5432 hoặc 6379 cho 0.0.0.0/0.
+
+### Ví dụ mã Java: SDK v2 tạo client Secrets Manager (dùng credential của task qua IAM role, không hard-code)
+~~~java
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+
+SecretsManagerClient sm = SecretsManagerClient.builder()
+    .region(Region.of("ap-southeast-1"))
+    .build();
+// Tên miền secretsmanager.ap-southeast-1.amazonaws.com sẽ phân giải riêng
+// bên trong VPC khi bật private DNS cho interface endpoint; không cần override endpoint.
+String value = sm.getSecretValue(b -> b.secretId("ngan-hang/db-prod")).secretString();
+~~~
+
+### Lỗi hay gặp
+- **Một NAT Gateway cho cả hệ thống.** Triệu chứng: AZ chứa NAT gặp sự cố là toàn hệ mất kết nối ra Internet; ngày thường cũng phát sinh phí cross-AZ dữ liệu đi qua AZ khác. Cách tránh: một NAT mỗi AZ, route table private-AZ trỏ NAT-AZ.
+- **Thiếu VPC endpoint cho Secrets Manager.** Triệu chứng: mật khẩu đi qua Internet hoặc NAT, tốn phí NAT theo GB và bề mặt tấn công lớn hơn, khó đáp chuẩn kiểm toán. Cách tránh: tạo interface endpoint Secrets Manager với private DNS, tất cả ứng dụng gọi qua VPC.
+- **Tắt private DNS.** Triệu chứng: SDK vẫn gọi endpoint công khai, traffic ra Internet, interface endpoint không được dùng. Cách tránh: bật private DNS và cả hai cờ DNS của VPC.
+- **Đặt ứng dụng trong public subnet.** Triệu chứng: cơ sở dữ liệu lộ ra Internet nếu nhầm cấu hình. Cách tránh: ứng dụng và cơ sở dữ liệu luôn private, chỉ ALB ở public.
+- **Mở 5432 cho 0.0.0.0/0 hoặc dùng IP thay vì tham chiếu Security Group.** Triệu chứng: mọi máy biết IP có thể nối cơ sở dữ liệu. Cách tránh: Security Group cơ sở dữ liệu chỉ cho Security Group ứng dụng trên port 5432.
+- **Quên VPC Flow Logs.** Triệu chứng: khi bị tấn công hoặc sai cấu hình route, không có bằng chứng để điều tra, mất điểm kiểm toán. Cách tránh: bật Flow Logs cho subnet ứng dụng và cơ sở dữ liệu, gửi S3.
+- **CIDR trùng với mạng nội bộ.** Triệu chứng: không thể kết nối Direct Connect hoặc VPN từ sở vụ, phải đổi địa chỉ toàn hệ. Cách tránh: quy hoạch dải /16 không trùng ngay từ đầu.
+
+### Ví dụ đời thực
+Một ngân hàng digital chạy 3 ứng dụng Spring Boot trên ECS Fargate, cơ sở dữ liệu RDS PostgreSQL, sao lưu và log kiểm toán lên S3. Ban đầu team để tất cả trong 1 public subnet, dùng 1 NAT Gateway chung cho 3 AZ, lấy Secrets Manager qua Internet Gateway. Triệu chứng: mỗi lần CI/CD deploy 20 lần/ngày, runner kéo image Docker 600 MB qua NAT, hóa đơn NAT Gateway nhảy từ 400 lên 2.100 USD/tháng; kiểm toán ghi nhận việc truyền mật khẩu qua Internet không đáp tiêu chuẩn. Đội tra VPC Flow Logs và bill Cost Explorer: traffic NAT lớn nhất là pull image ECR và gọi Secrets Manager. Nguyên nhân gốc: thiếu endpoint, NAT đơn điểm, ứng dụng không cô lập. Xử lý: tạo 3 AZ, mỗi AZ một NAT, thêm gateway endpoint S3 (miễn phí), thêm interface endpoint Secrets Manager và CloudWatch Logs bật private DNS, chuyển ứng dụng vào private subnet, ALB ở public subnet, Security Group phân tầng (Internet→ALB 443, ALB SG→ứng dụng SG 8080, ứng dụng SG→RDS SG 5432). Kết quả: chi phí NAT giảm từ 2.100 xuống 400 USD/tháng (khoảng 81%), mật khẩu và log sao lưu không qua Internet, mất một AZ không làm ngắt kết nối ra Internet của các AZ còn lại.
+
+> Senior tip: vẽ bảng định tuyến trước khi vẽ diagram. Hầu hết sự cố "không gọi được S3/Secrets Manager" là do thiếu endpoint hoặc sai route, không phải do code. Bật VPC Flow Logs ngay từ đầu để có bằng chứng kiểm tra khi xảy ra sự cố bảo mật.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế VPC cho ngân hàng riêng biệt, 3 Availability Zone: public subnet chứa ALB và NAT Gateway, private subnet chứa ứng dụng, subnet riêng chứa cơ sở dữ liệu. Mỗi AZ có một NAT Gateway, route table của AZ nào trỏ NAT của AZ đó, tránh điểm chết và phí cross-AZ. Kiểm soát truy cập dồn vào Security Group phân tầng: Internet vào ALB cổng 443, ALB vào ứng dụng cổng 8080, ứng dụng vào cơ sở dữ liệu cổng 5432, không mở cơ sở dữ liệu cho toàn Internet. Để giảm chi phí NAT và không để credential lướt qua Internet, tôi luôn tạo gateway endpoint cho S3 và interface endpoint với private DNS cho Secrets Manager, CloudWatch Logs, ECR; cả hai cờ DNS của VPC phải bật. VPC Flow Logs gửi S3 lưu một năm cho kiểm toán. Kinh nghiệm của tôi là vẽ bảng định tuyến trước khi vẽ diagram — phần lớn sự cố "không gọi được S3" là do thiếu endpoint hoặc sai route, không phải do code."`,
+
+  follow: [
+    'Vì sao NAT Gateway nên đặt một AZ một cái dù tốn thêm tiền?',
+    'Private DNS của VPC endpoint hoạt động ra sao và sao lại bắt buộc bật?',
+    'Security Group tham chiếu Security Group khác khác biệt so với cho phép cả dải IP ở điểm nào?'
+  ],
+  tags: ['VPC', 'subnet', 'NAT Gateway', 'VPC endpoint', 'Secrets Manager', 'Security Group', 'ngan hang']
+},
+{
+  id: 'aws-164',
+  topic: 'aws',
+  level: 'senior',
+  q: 'RDS PostgreSQL Multi-AZ, read replica và Aurora khác nhau về thời gian failover và cách ứng dụng Java (DNS TTL, HikariCP) cần xử lý như thế nào? Khi nào dùng read replica cho báo cáo và xử lý replica lag thế nào?',
+  a: `**Tóm tắt:** RDS Multi-AZ là bản standby đồng bộ trong AZ khác, failover tự động khoảng 60–120 giây và bản standby không đọc được. Read replica là bản sao bất đồng bộ dùng để scale đọc và chạy báo cáo, có độ trễ replication, không tự động lên thay primary khi hỏng. Aurora PostgreSQL lưu dữ liệu trên 6 bản trong 3 AZ, commit cần 4/6 bản xác nhận, failover thường dưới 30 giây, tối đa 15 reader dùng chung kho lưu trữ. Ứng dụng Java phải đặt TTL DNS khoảng 5 giây, cấu hình HikariCP max-lifetime và timeout ngắn, loại bỏ kết nối hỏng, retry giao dịch, và kiểm tra độ trễ replica trước khi gửi truy vấn báo cáo.
+
+### Hiểu nhanh
+Cơ sở dữ liệu ngân hàng giống sổ sách kế toán. **RDS Multi-AZ** là có một bản sao sổ sách ở phòng an toàn khác, ghi vào chính rồi đồng bộ sang bản an toàn; phòng chính cháy thì phòng an toàn lên làm chính, mất khoảng 1–2 phút. **Read replica** là sao chép sổ sách cho phòng báo cáo đọc, sao chép không đồng bộ nên phòng báo cáo có thể thấy số cũ vài giây, và nó không tự động trở thành phòng chính khi phòng chính hỏng. **Aurora PostgreSQL** khác: kho dữ liệu chung được chép sáu bản trên ba phòng, nhiều phòng ghi đọc cùng kho, chuyển phòng chính nhanh (dưới ba mươi giây) và tối đa mười lăm phòng đọc. Ứng dụng Java giống khách hàng của quầy giao dịch: nếu quầy chính đổi nhưng khách vẫn nhớ địa chỉ cũ (DNS cache) và vẫn giữ chờ cũ trong tay (kết nối pool), giao dịch ghi sẽ bị lỗi "chỉ đọc".
+
+### Thuật ngữ
+- **Multi-AZ (RDS instance)**: bản standby đồng bộ ở AZ khác, commit thành công khi cả primary và standby đã ghi, failover tự động, standby không phục vụ đọc.
+- **Read replica**: bản sao chỉ đọc, nhận dữ liệu bất đồng bộ từ primary, có độ trễ replication, dùng để scale đọc và báo cáo, không tự động promote.
+- **Replica lag**: khoảng thời gian giữa lúc ghi trên primary và lúc replica nhìn thấy dữ liệu đó.
+- **Cluster endpoint (writer endpoint)**: tên DNS luôn trỏ tới writer hiện tại của Aurora cluster.
+- **Reader endpoint**: tên DNS cân bằng tải giữa các reader của Aurora.
+- **Failover / promote**: chuyển reader hoặc standby trở thành writer khi primary hỏng.
+- **Quorum 4/6 (Aurora)**: ghi được coi thành công khi bốn trong sáu bản lưu trữ xác nhận.
+- **networkaddress.cache.ttl**: thời gian JVM cache kết quả phân giải tên miền.
+- **HikariCP max-lifetime**: thời gian sống tối đa của một kết nối trong pool trước khi thay mới.
+- **connection-timeout / socketTimeout**: thời gian driver chờ lấy kết nối và chờ dữ liệu trên socket.
+- **Read-only transaction**: lỗi cannot execute INSERT in a read-only transaction khi ghi vào instance đã trở thành reader sau failover.
+- **AbstractRoutingDataSource**: lớp Spring chọn nguồn dữ liệu khác nhau cho ghi và đọc (ví dụ writer và replica).
+- **pg_is_in_recovery() / pg_last_wal_replay_lag()**: hàm PostgreSQL kiểm tra instance đang ở chế độ phục hồi (replica) và độ trễ replication.
+
+### Cơ chế từng bước
+**Failover RDS Multi-AZ instance:**
+1. Primary hỏng; RDS phát hiện qua health check, promote standby thành primary.
+2. RDS cập nhật DNS của instance endpoint sang địa chỉ standby (thường 60–120 giây).
+3. Ứng dụng Java chưa biết: JVM vẫn cache IP cũ, pool vẫn giữ kết nối tới instance cũ, các kết nối bị ngắt khi instance cũ thay thế.
+
+**Failover Aurora:**
+1. Writer chết, RDS promote reader thành writer trong vài giây.
+2. Cluster endpoint DNS (TTL 5 giây) trỏ sang writer mới.
+3. Ứng dụng Java: JVM cache IP cũ tối đa theo networkaddress.cache.ttl; pool giữ kết nối cũ tới instance cũ; nếu instance cũ restart thành reader, câu lệnh ghi bị lỗi read-only.
+
+**Cấu hình Java để hồi phục nhanh:**
+1. Đặt Security.setProperty("networkaddress.cache.ttl", "5") lúc khởi động, trước lần phân giải đầu tiên.
+2. HikariCP: max-lifetime vài phút (ví dụ 300 giây), connection-timeout ngắn (3 giây), socketTimeout của PostgreSQL driver ngắn (5 giây), validationTimeout ngắn để loại kết nối hỏng khi lấy ra.
+3. Dùng cluster endpoint (writer) cho ghi, không hard-code IP instance.
+4. Lớp retry giao dịch 1–2 lần, chỉ khi toàn bộ giao dịch được chạy lại từ đầu và an toàn (idempotent hoặc kiểm tra idempotency key trước khi chạy lại, nhất là giao dịch tiền).
+5. Bắt lỗi cannot execute INSERT in a read-only transaction → coi như failover, đóng kết nối cũ và retry.
+
+**Read/write splitting cho báo cáo (Spring Boot):**
+~~~java
+import javax.sql.DataSource;
+import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
+import java.util.HashMap;
+import java.util.Map;
+
+public class RoutingDataSource extends AbstractRoutingDataSource {
+    @Override
+    protected Object determineCurrentLookupKey() {
+        boolean readOnly = org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        return readOnly ? "replica" : "writer";
+    }
+}
+
+// Cấu hình Spring: writer cho giao dịch ghi, replica cho @Transactional(readOnly = true)
+Map<Object, Object> dsMap = new HashMap<>();
+dsMap.put("writer", writerDataSource());   // cluster endpoint, ghi
+dsMap.put("replica", replicaDataSource()); // reader endpoint, chỉ đọc, kiểm tra lag trước
+routingDataSource.setTargetDataSources(dsMap);
+routingDataSource.setDefaultTargetDataSource(writerDataSource());
+~~~
+
+**Xử lý replica lag:**
+- Trước khi đọc báo cáo, gọi SELECT pg_last_wal_replay_lag() hoặc kiểm tra pg_is_in_recovery(); nếu lag vượt ngưỡng (ví dụ 5 giây), đọc từ writer hoặc chờ.
+- Không dùng replica cho dữ liệu cần vừa ghi vừa đọc (số dư ví, giao dịch chờ xác nhận).
+- Replica không auto-promote; nếu primary hỏng và cần replica làm chính, phải promote thủ công và sửa connection string — là lý do chọn Aurora khi cần HA tự động.
+
+### Bảng so sánh
+| | RDS Multi-AZ instance | Read replica | Aurora PostgreSQL |
+|---|---|---|---|
+| Failover | Tự động 60–120 giây | Không tự động, promote thủ công | Thường dưới 30 giây |
+| Đọc từ bản dự phòng | Không | Có, chỉ đọc | Có, tối đa 15 reader |
+| Độ trễ dữ liệu | Gần 0 (đồng bộ) | Có (asynchronous) | Réplica thường dưới 100 ms |
+| Dùng khi | Cần HA đơn giản, PostgreSQL/MySQL | Scale đọc, báo cáo | HA cao, đọc nhiều, failover nhanh |
+
+### Lỗi hay gặp
+- **Ghi vào replica sau khi replica được promote hoặc nhầm connection string.** Triệu chứng: mọi câu lệnh INSERT/UPDATE bị lỗi read-only. Cách tránh: luôn ghi qua cluster endpoint (writer), replica chỉ cho truy vấn báo cáo read-only.
+- **JVM cache DNS 30 giây.** Triệu chứng: failover xong nhưng ứng dụng vẫn gửi ghi đến IP cũ, lỗi kéo dài 2–3 phút. Cách tránh: đặt networkaddress.cache.ttl khoảng 5 giây.
+- **Pool giữ kết nối cũ tới instance cũ.** Triệu chứng: kết nối treo, lệnh mới fail. Cách tránh: max-lifetime vài phút, socket-timeout ngắn, loại kết nối lỗi.
+- **Dùng replica cho dữ liệu vừa ghi vừa đọc.** Triệu chứng: khách vừa tạo đơn mà trang lịch sử không thấy đơn (replica lag 10–30 giây). Cách tránh: trang sau khi tạo đọc từ writer; báo cáo chờ lag thấp hoặc đọc writer.
+- **Retry giao dịch không idempotent.** Triệu chứng: lỗi ở commit, chạy lại làm trừ tiền hai lần. Cách tránh: kiểm tra idempotency key trước khi chạy lại, hoặc chạy lại toàn bộ giao dịch từ đầu.
+- **Chọn read replica để thay thế HA.** Triệu chứng: primary hỏng, replica không tự động lên, downtime dài. Cách tránh: cần HA tự động thì chọn Multi-AZ hoặc Aurora.
+
+### Ví dụ đời thực
+Một hệ thống thanh toán ngân hàng chạy Spring Boot trên ECS kết nối RDS PostgreSQL primary (Multi-AZ) và một read replica phục vụ báo cáo cuối ngày. Ban đầu team ghi qua instance endpoint cố định, không đặt TTL DNS, pool max-lifetime 8 giờ, và báo cáo đọc replica luôn. Triệu chứng: khi failover dự phòng, ứng dụng báo lỗi cannot execute INSERT in a read-only transaction trong 2–3 phút, dù RDS console cho failover xong sau 1 phút; báo cáo cuối ngày sai số vì replica lag khoảng 45 giây trong giờ cao điểm. Đội tra log ứng dụng: lỗi read-only, và CloudWatch RDS metric ReplicaLag cao. Nguyên nhân gốc: DNS cache của JVM, pool giữ kết nối cũ, và báo cáo đọc replica không kiểm tra lag. Xử lý: ghi qua cluster endpoint, đặt networkaddress.cache.ttl=5, HikariCP max-lifetime 300 giây, connection-timeout 3 giây, socketTimeout 5 giây; báo cáo trước khi đọc replica gọi SELECT pg_last_wal_replay_lag(), nếu vượt 5 giây thì đọc từ writer hoặc hiển thị "dữ liệu đang cập nhật". Kết quả: thời gian không ghi được sau failover từ 2–3 phút xuống dưới 1 phút, báo cáo không còn sai số do lag, và đội diễn tập failover hàng tháng để giữ runbook đúng.
+
+> Senior tip: mục tiêu đo được nên là "thời gian không ghi được" từ góc nhìn ứng dụng, không phải thời gian failover trên console AWS. Mặc định con số này thường là vài phút; sau khi chỉnh DNS TTL, pool và retry, nhiều đội đưa về dưới một phút. Diễn tập failover hằng quý và ghi số liệu vào runbook.
+
+### Trả lời mẫu khi phỏng vấn
+"RDS Multi-AZ là bản standby đồng bộ ở AZ khác, failover tự động khoảng một đến hai phút, bản standby không đọc được. Read replica là bản sao bất đồng bộ dùng cho báo cáo và scale đọc, có độ trễ replication, không tự động làm chủ khi primary hỏng. Aurora PostgreSQL lưu kho dữ liệu trên sáu bản trong ba AZ, commit cần bốn sáu xác nhận, failover thường dưới ba mươi giây và tối đa mười lăm reader dùng chung kho. Từ phía ứng dụng Java, tôi xử lý ba lớp: đặt TTL DNS JVM khoảng năm giây, HikariCP max-lifetime vài phút và socket-timeout ngắn để fail nhanh, luôn ghi qua cluster endpoint (writer) chứ không phải IP cứng. Dù cấu hình tốt thế nào, giao dịch đang chạy vẫn mất khi failover, nên ứng dụng retry có giới hạn và kiểm tra idempotency key trước khi chạy lại, nhất là giao dịch tiền. Cho báo cáo, tôi kiểm tra pg_last_wal_replay_lag() trước khi đọc replica; nếu lag quá ngưỡng thì đọc từ writer. Mục tiêu tôi đo là thời gian không ghi được từ góc nhìn ứng dụng, và diễn tập failover hằng quý."`,
+
+  follow: [
+    'RDS Multi-AZ instance failover mất bao lâu và bản standby có đọc được không?',
+    'Vì sao không nên dùng read replica cho dữ liệu vừa ghi vừa đọc?',
+    'Làm sao ứng dụng Java biết kịp failover mà không chờ DNS?'
+  ],
+  tags: ['RDS', 'Aurora', 'Multi-AZ', 'read replica', 'failover', 'HikariCP', 'DNS', 'JDBC', 'PostgreSQL']
+},
+{
+  id: 'aws-165',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hóa đơn AWS của hệ thống Java tăng dường chỗ, bạn tìm và cắt 30% chi phí ra sao, theo thứ tự nào, và đo lường như thế nào để chi phí không quay ngược?',
+  a: `**Tóm tắt:** Cắt 30% hoá đơn AWS bằng chương trình lặp lại hàng tháng: gắn tag bắt buộc, lấy top 5 dòng tốn nhất và tăng nhanh nhất bằng Cost Explorer, rightsizing theo p95 chứ không phải trung bình, dịch chuyển Java sang Graviton, cam kết Savings Plans chỉ cho phần nền ổn định, dùng Spot cho workload chịu gián đoạn, cắt chi phí NAT bằng VPC endpoint, quy định lifecycle S3, tắt dev/staging ngoài giờ, và theo dõi hàng tuần bằng AWS Budgets để chi phí không quay ngược.
+
+### Hiểu nhanh
+Hóa đơn AWS giống tiền điện nước của một tòa văn phòng lớn: nếu không có đồng hồ từng phòng (tag), không ai biết ai dùng nhiều và không ai chịu tiết kiệm. **Rightsizing** là thay máy tính quá cấu bằng máy vừa vặn. **Savings Plans** giống đóng tiền trước một năm để được giảm giá, chỉ nên trả trước phần chắc chắn dùng. **Spot** là dung lượng dư của AWS, rẻ hơn nhiều nhưng có thể bị thu hồi với 2 phút báo trước. **Graviton** là chip ARM của AWS, giá trên hiệu năng tốt hơn x86 cùng thế hệ. Việc cắt 30% không phải từ một nút tắt, mà từ chín đòn bẩy thực hiện theo thứ tự đúng.
+
+### Thuật ngữ
+- **Cost allocation tag**: thẻ (team, môi trường, dịch vụ, chi phí trung tâm) bật trong Billing để chia chi phí theo nhóm.
+- **Cost Explorer**: dịch vụ xem và phân tích hoá đơn AWS theo dịch vụ, tài khoản, thẻ.
+- **AWS Budgets**: đặt ngưỡng chi phí và gửi cảnh báo khi vượt hoặc dự báo vượt.
+- **CUR (Cost and Usage Report)**: báo cáo chi phí chi tiết nhất, đẩy ra S3, truy vấn bằng Athena.
+- **Rightsizing**: chỉnh kích thước tài nguyên khớp với mức sử dụng thật.
+- **Compute Optimizer**: dịch vụ phân tích metric và gợi ý kích thước EC2, ECS, Lambda, EBS.
+- **Savings Plans / Reserved Instances**: cam kết chi cố định mỗi giờ trong 1–3 năm để được giảm giá.
+- **Spot**: dung lượng EC2/Fargate dư, rẻ hơn nhiều, có thể bị thu hồi 2 phút trước.
+- **Graviton**: CPU ARM do AWS thiết kế, chạy Java tốt, giá trên hiệu năng tốt hơn x86 cùng thế hệ.
+- **NAT Gateway phí xử lý**: tính theo giờ + mỗi GB dữ liệu đi qua, dễ bị bỏ qua.
+- **Cross-AZ transfer**: phí mỗi GB đi giữa hai AZ, tính cả hai chiều.
+- **S3 Intelligent-Tiering / lifecycle**: tự chuyển tầng lưu trữ hoặc chuyển sang IA/Glacier theo quy định, xoá multipart upload dở dang.
+- **Scheduled scaling**: tự thay đổi số lượng instance theo lịch (ví dụ về 0 ngoài giờ).
+
+### Cơ chế từng bước: chương trình cắt 30% hoá đơn
+1. **Gắn tag bắt buộc** (team, môi trường, dịch vụ, cost-center) cho mọi tài nguyên, bật trong Billing. Không có tag thì không biết ai chịu chi phí.
+2. **Xem Cost Explorer**: lấy top 5 dòng tốn nhất và top 5 dòng tăng nhanh nhất so với tháng trước. Thông thường 80% tiền nằm ở vài dòng.
+3. **Rightsizing**: xem p95 CPU/memory 2–4 tuần qua Compute Optimizer, giảm kích thước từng bậc nhỏ, theo dõi p99 latency. Đừng cắt theo trung bình vì trung bình che mất giờ cao điểm.
+4. **Dịch chuyển Java sang Graviton**: xây dựng image ARM64, kiểm tra thư viện native và agent, thường rẻ hơn 20–40% mà gần như không sửa code.
+5. **Cam kết Savings Plans**: chỉ sau khi rightsizing, mua 1 năm không trả trước cho phần compute nền ổn định, giảm khoảng 20–30% chi phí compute.
+6. **Dùng Spot cho batch và worker**: thêm checkpoint, xử lý thông báo 2 phút, giảm 60–90% chi phí compute cho workload chịu gián đoạn.
+7. **Cắt chi phí NAT**: thêm gateway endpoint cho S3 và DynamoDB, interface endpoint cho ECR, CloudWatch Logs, Secrets Manager; traffic AWS không qua NAT Gateway tính phí theo GB.
+8. **Quy định S3**: Intelligent-Tiering cho dữ liệu không đoán được tần suất, lifecycle chuyển IA/Glacier, quy định huỷ multipart upload dở dang.
+9. **Tắt dev/staging ngoài giờ**: scheduled scaling về 0, instance nhỏ hơn prod, chụp snapshot RDS thay để để environment dài ngày (RDS có thể dừng tối đa 7 ngày, sau đó chụp snapshot và xoá instance).
+10. **Kiểm soát log**: retention 7–30 ngày, chỉ gửi WARN/ERROR ở production, dùng metric filter để đếm lỗi thay vì lưu mọi dòng.
+
+### Ví dụ số liệu (minh hoạ, không phải bảng giá chính xác)
+Trước: 40.000 USD/tháng
+- EC2/Fargate 12.000 → rightsizing -20% và Graviton -30% phần còn lại → 6.700 (tiết kiệm 5.300)
+- RDS 10.000 → rightsizing, tắt dev ngoài giờ, chọn I/O-Optimized khi I/O lớn → 7.500 (tiết kiệm 2.500)
+- NAT + cross-AZ 2.500 → VPC endpoint → 600 (tiết kiệm 1.900)
+- CloudWatch logs 1.500 → retention và lọc debug → 600 (tiết kiệm 900)
+- S3 1.000 → lifecycle và Intelligent-Tiering → 700 (tiết kiệm 300)
+- Spot batch 3.000 → Spot với checkpoint → 1.200 (tiết kiệm 1.800)
+- Savings Plans phần nền → giảm 1.000
+Sau: khoảng 28.500 USD/tháng, giảm hơn 28% (khoảng 30%) mà không đổi chức năng.
+
+### Đo lường và không quay ngược
+- Đặt AWS Budgets theo team với cảnh báo ngưỡng thực tế và dự báo.
+- Review top 5 dòng tăng chi phí mỗi giờ tháng (một buổi review một giờ thường hiệu quả hơn mọi công cụ đắt tiền).
+- Truy vấn CUR qua Athena khi cần chi tiết.
+- Kiểm tra tag chaque sprint; tài nguyên không tag không được cấp prod.
+- Alarm chi phí hàng tuần, không chỉ chờ cuối tháng.
+
+### Lỗi hay gặp
+- **Cắt quá tay sau khi rightsizing.** Triệu chứng: ứng dụng chậm, Auto Scaling bật thêm instance, tổng tiền tăng trong khi người dùng vẫn thấy tệ. Cách tránh: giảm từng bậc, theo dõi p99 latency và số instance sau mỗi bước.
+- **Mua Savings Plans trước khi rightsizing.** Triệu chứng: trả tiền trước cho phần thừa, sau đó workload thay đổi và cam kết thành tiền chết. Cách tránh: rightsizing trước, cam kết phần nền chắc chắn, ưu tiên Compute Savings Plans linh hoạt (instance family, region, Fargate/Lambda).
+- **Dùng Spot cho workload có trạng thái mà không checkpoint.** Triệu chứng: bị thu hồi giữa chừng, chạy lại từ đầu, tốn gấp đôi. Cách tránh: checkpoint định kỳ, xử lý thông báo 2 phút, trộn nhiều loại instance.
+- **Xoá hoàn toàn NAT Gateway.** Triệu chứng: subnet private mất kết nối ra Internet, người ta mở subnet public cho ứng dụng, bảo mật giảm. Cách tránh: giữ NAT, giảm traffic qua NAT bằng VPC endpoint.
+- **Quên môi trường dev/staging chạy 24/7.** Triệu chứng: instance lớn chỉ dùng giờ hành chính vẫn tính phí hết tháng. Cách tránh: scheduled scaling về 0 ngoài giờ, instance nhỏ hơn prod.
+- **Aurora I/O lớn không theo dõi.** Triệu chứng: workload nhiều cập nhật nhỏ khiến phí I/O lớn hơn phí instance. Cách tránh: đo trước, cân nhắc Aurora I/O-Optimized khi I/O vượt 25% tổng chi phí Aurora.
+- **Không gắn tag.** Triệu chứng: không biết ai tiêu chi phí, không ai chịu trách nhiệm tiết kiệm. Cách tránh: tag bắt buộc từ ngày đầu.
+
+### Ví dụ mã Java: gửi metric tùy chỉnh lên CloudWatch bằng định dạng EMF (không cần gọi API, CloudWatch tự tách log thành metric)
+~~~java
+import java.time.Instant;
+
+public class EmfMetric {
+    public static void emit(String metricName, double value, String unit) {
+        String log = """
+            {"_aws":{"Timestamp":%d,"CloudWatchMetrics":[{"Dimensions":[["team","env"]],"Metrics":[{"Name":"%s","Unit":"%s"}]}}],"%s":%f}
+            """.formatted(Instant.now().toEpochMilli(), metricName, unit, metricName, value);
+        System.out.println(log);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Một hệ thống Java trên AWS hóa đơn nhảy từ 35.000 lên 42.000 USD/tháng. Điều tra qua Cost Explorer theo tag env=prod thấy dòng EC2/Fargate tăng 5.000 USD và NAT Gateway tăng 1.800 USD. Nguyên nhân: team chạy instance m5.large lớn hơn cần (CPU trung bình 25% nhưng p95 85% giờ cao điểm), pull image Docker qua NAT mỗi build, và môi trường staging chạy 24/7 với instance lớn như production. Xử lý: rightsizing theo p95 giảm một bậc instance, chuyển image Java sang Graviton, thêm gateway endpoint S3 và interface endpoint ECR/CloudWatch Logs, scheduled scaling staging về 0 từ 18h đến 6h và cuối tuần, mua Savings Plans 1 năm cho phần ổn định sau khi đã rightsizing. Kết quả: hóa đơn tháng sau về 29.500 USD (giảm gần 30%), p99 latency không thay đổi đáng kể, và team đặt budget cảnh báo khi chi phí tuần tăng quá 5%.
+
+> Senior tip: Tối ưu hoá đơn là bài toán lặp lại hàng tháng, không phải chiến dịch một lần. Gắn tag bắt buộc ngay từ đầu, đặt AWS Budgets theo team, và review top 5 dịch vụ tăng chi phí mỗi tháng. Một buổi review một giờ/tháng thường tiết kiệm hơn nhiều so với mọi công cụ đắt tiền. Luôn rightsizing trước khi cam kết Savings Plans, không ngược lại.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi hoá đơn AWS tăng bất thường, tôi bắt đầu bằng đo lường: gắn tag bắt buộc (team, môi trường, dịch vụ), dùng Cost Explorer lấy top 5 dòng tốn nhất và top 5 dòng tăng nhanh nhất. Sau đó thực hiện theo thứ tự: rightsizing theo p95 chứ không phải trung bình, dịch chuyển Java sang Graviton (rẻ hơn 20–40%, gần như không sửa code), dùng Spot cho batch và worker có checkpoint, cam kết Savings Plans chỉ cho phần nền ổn định sau khi đã rightsizing, cắt chi phí NAT bằng VPC endpoint cho S3 và ECR, quy định lifecycle S3, và tắt dev/staging ngoài giờ. Để không quay ngược, tôi đặt AWS Budgets theo team, alarm chi phí hàng tuần, và review top 5 dịch vụ tăng mỗi tháng. Kinh nghiệm của tôi là luôn rightsizing trước khi mua cam kết, và không bao giờ xoá hoàn toàn NAT Gateway vì sẽ làm hỏng kết nối ra Internet của subnet private."`,
+
+  follow: [
+    'Vì sao rightsizing theo p95 chứ không phải theo CPU trung bình?',
+    'Khi nào Savings Plans không nên mua?',
+    'Làm sao cắt chi phí NAT Gateway mà không làm hỏng subnet private?'
+  ],
+  tags: ['cost', 'Savings Plans', 'Spot', 'Graviton', 'rightsizing', 'NAT Gateway', 'budget', 'Cost Explorer']
 }
 );
