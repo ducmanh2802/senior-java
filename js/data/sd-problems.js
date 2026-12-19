@@ -20420,6 +20420,397 @@ Ngày 11.11, 10 triệu đơn, peak 50.000 event/s. Một bưu cục vùng sâu 
     'Nếu cần tính ETA real-time dựa trên vị trí xe và traffic, bạn tích hợp service nào và cache thế nào?'
   ],
   related: ['logistics-001', 'microservices-006']
+},
+{
+  id: 'sd-128',
+  title: 'Hệ thống tích điểm loyalty chuỗi bán lẻ 3.000 cửa hàng: cộng/trừ điểm, hết hạn theo lô, đổi quà, chống gian lận',
+  kind: 'retail',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống tích điểm loyalty cho một chuỗi bán lẻ có 3.000 cửa hàng, 5 triệu khách hàng thành viên, quy mô 50 triệu giao dịch tích điểm/ngày (cộng điểm khi mua hàng, trừ điểm khi đổi quà hoặc hoàn hàng). Yêu cầu: cộng điểm ngay sau khi đơn hàng hoàn tất, trừ điểm khi đổi quà và hoàn hàng, hết hạn điểm theo lô (ví dụ điểm tích vào tháng 1 năm 2025 hết hạn ngày 31 tháng 12 năm 2026), đổi quà từ catalog, chống gian lận (nhân viên cộng điểm ảo, khách tạo đơn giả để tích điểm), và báo cáo số dư điểm theo cửa hàng/khách. Latency cộng điểm dưới 200ms p99, không bị trừ thiếu điểm (độ chính xác tài chính), lưu lịch sử 7 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: cộng điểm sau đơn hàng hoàn tất, trừ điểm khi đổi quà/hoàn hàng, hết hạn điểm theo lô, đổi quà từ catalog, xem số dư điểm, báo cáo theo cửa hàng/khách. Non-functional: latency cộng điểm < 200ms p99, độ chính xác tài chính (không bị trừ thiếu điểm), khả năng phục hồi sau sự cố, lưu lịch sử 7 năm. Hỏi: điểm có giá trị tiền tệ không (ví dụ 1.000 điểm = 1.000 đồng), điểm thưởng sinh nhật có tự động cộng không, đơn hàng hoàn hàng thì trừ điểm ngay hay chờ kho nhận hàng. Out-of-scope: chương trình khuyến mãi giảm giá, thẻ thành viên vật lý, tích điểm qua đối tác ngoài hệ thống.` },
+    { name: 'Estimation', minutes: 5, guide: `50 triệu giao dịch/ngày = 579 giao dịch/giây trung bình, peak giờ cao điểm gấp 5-10 = khoảng 3.000-5.000 giao dịch/giây. Mỗi giao dịch tích điểm ~200 byte, lưu 7 năm: 50 triệu x 365 x 7 x 200 byte ~ 25 TB. Số dư điểm: 5 triệu khách x 100 byte = 500 MB, cache Redis. Đổi quà: 5% giao dịch tạo yêu cầu đổi quà = 2,5 triệu yêu cầu/ngày. Hết hạn theo lô: chạy job hàng ngày xử lý hết hạn cho hàng triệu dòng điểm. Kết luận: ghi cao (cộng/trừ điểm), cần sharding theo khách hàng, cache số dư, job hết hạn chạy batch.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loyalty/earn {order_id, customer_id, store_id, amount, points_earned} -> transaction_id; POST /loyalty/redeem {customer_id, reward_id, qty} -> transaction_id; POST /loyalty/reverse {order_id, reason} hoàn điểm khi hoàn hàng; GET /loyalty/balance {customer_id} xem số dư; GET /loyalty/transactions?customer_id=&from=&to= xem lịch sử. Bảng: customer (customer_id, name, phone, tier, total_points, updated_at), points_transaction (id, customer_id, store_id, order_id, type: EARN|REDEEM|REVERSE|EXPIRE, points, balance_after, created_at, reference_id), points_expiry_batch (batch_id, earn_date, expire_date, status, processed_at, points_expired), reward (reward_id, name, points_cost, stock, active), reward_redemption (id, customer_id, reward_id, qty, points_spent, status, created_at). Idempotency: UNIQUE (order_id, type) tránh cộng điểm trùng khi đơn hàng retry.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: POS tại cửa hàng -> Order Service -> Loyalty Service (cộng điểm, trừ điểm) -> Kafka -> Points Ledger Service (ghi sổ cái thanh toán, idempotent) -> DB (customer, points_transaction) -> Redis cache số dư. Job hết hạn chạy mỗi đêm: quét points_expiry_batch đến hạn, tạo transaction loại EXPIRE, giảm total_points. Job đối soát: so sánh tổng điểm trong points_transaction với total_points của customer, mismatch alert. Vẽ ~~~seq cho luồng cộng điểm từ đơn hàng. Tách Loyalty Service ra microservice riêng để sự cố không làm sập POS.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) cộng điểm idempotent: cùng order_id chỉ cộng một lần, lưu reference_id, retry trả transaction cũ; (2) trừ điểm đổi quà: kiểm tra số dư đủ trước khi trừ, conditional UPDATE total_points = total_points - points WHERE customer_id = ? AND total_points >= points, nếu thất bại trả lỗi không đủ điểm; (3) hết hạn theo lô: điểm tích tháng X hết hạn ngày 31/12 sau 24 tháng, job hàng ngày tạo points_expiry_batch, xử lý theo batch_size để không khóa bảng; (4) chống gian lận: phát hiện anomaly (nhân viên cộng điểm cho đơn không tồn tại, khách tạo nhiều đơn nhỏ cùng ngày, đổi quà bất thường), cảnh báo và điều tra thủ công; (5) số dư cache Redis: write-through, khi cộng/trừ điểm cập nhật cache và DB cùng lúc, TTL ngắn hoặc invalidate khi giao dịch; (6) reports: tổng điểm theo cửa hàng hàng ngày, top khách hàng tích điểm, điểm hết hạn sắp tới.` }
+  ],
+  rubric: [
+    'Cộng điểm idempotent: cùng order_id chỉ cộng một lần, UNIQUE (order_id, type), retry trả transaction cũ',
+    'Trừ điểm đổi quà: kiểm tra số dư đủ trước khi trừ, conditional UPDATE, không bị trừ thiếu điểm',
+    'Hết hạn điểm theo lô: job hàng ngày tạo points_expiry_batch, xử lý batch_size không khóa bảng',
+    'Số dư điểm cache Redis: write-through, invalidate khi giao dịch, TTL ngắn',
+    'Báo cáo: tổng điểm theo cửa hàng, lịch sử giao dịch 7 năm, sharding theo customer_id',
+    'Chống gian lận: anomaly detection, cảnh báo khi nhân viên hoặc khách hàng có hành vi bất thường',
+    'Khôi phục sau sự cố: job đối soát so sánh points_transaction với total_points, mismatch alert',
+    'Latency cộng điểm < 200ms p99: cache số dư, xử lý song song, không chờ job batch'
+  ],
+  reference: `**Tóm tắt:** Hệ thống tích điểm loyalty là bài toán sổ cái thanh toán điểm với yêu cầu độ chính xác tài chính. Ba trụ cột: (1) cộng điểm idempotent sau đơn hàng hoàn tất, cùng order_id chỉ cộng một lần; (2) trừ điểm đổi quà với kiểm tra số dư đủ trước khi trừ, conditional UPDATE; (3) hết hạn điểm theo lô qua job hàng ngày tạo points_expiry_batch. Số dư điểm cache Redis write-through, sharding theo customer_id, job đối soát hàng ngày so sánh sổ cái với tổng số dư, mismatch alert. Lưu lịch sử 7 năm, phân vùng theo tháng.`,
+  followups: [
+    'Khách hoàn hàng một phần, bạn tính và trừ điểm theo tỉ lệ hoàn ra sao?',
+    'Nhân viên cửa hàng tự cộng điểm cho bạn bè, bạn phát hiện anomaly ra sao và xử lý thế nào?',
+    'Điểm hết hạn theo lô hàng triệu dòng, bạn chạy job hết hạn mà không làm chậm hệ thống ra sao?',
+    'Số dư điểm trong Redis và DB bị lệch, bạn đối soát và khôi phục ra sao?'
+  ],
+  related: ['ecommerce-001', 'payment-001']
+},
+{
+  id: 'sd-129',
+  title: 'Hệ thống thu hộ hoá đơn: tra cứu hoá đơn từ nhà cung cấp, gạch nợ, đối soát cuối ngày, xử lý timeout đối tác chậm',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống thu hộ hoá đơn (điện, nước, học phí, thông tin viễn thông) cho một công ty thanh toán intermediary. Khách thanh toán qua app, hệ thống tra cứu hoá đơn từ nhà cung cấp (utility company, trường học), gạch nợ từ ví/tài khoản khách, chuyển tiền đến nhà cung cấp, và đối soát cuối ngày với mỗi đối tác. Yêu cầu: tra cứu hoá đơn dưới 2 giây, gạch nợ xác nhận dưới 5 giây p99, xử lý timeout khi đối tác chậm phản hồi (retry có giới hạn, không chốt hai lần), đối soát cuối ngày phát hiện chênh lệch, lưu lịch sử giao dịch 7 năm. Quy mô: 2 triệu giao dịch thu hộ/ngày, 10 nhà cung cấp đối tác, mỗi đối tác có API và SLA khác nhau. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: tra cứu hoá đơn từ đối tác, gạch nợ từ khách, chuyển tiền đến đối tác, thông báo khách và merchant, đối soát cuối ngày, lịch sử giao dịch. Non-functional: tra cứu < 2 giây, gạch nợ < 5 giây p99, không chốt hai lần, xử lý timeout đối tác, đối soát cuối ngày, availability 99.9%. Hỏi: phí thu hộ ai chịu, hỗ trợ refund một phần không, đối tác hỗ trợ webhook hay chỉ polling, hạn mức giao dịch mỗi ngày. Out-of-scope: ví điện tử nội bộ, thẻ tín dụng, vay người tiêu dùng.` },
+    { name: 'Estimation', minutes: 5, guide: `2 triệu giao dịch/ngày = 23 giao dịch/giây trung bình, peak giờ cao điểm gấp 5-10 = khoảng 100-200 giao dịch/giây. Mỗi giao dịch ~400 byte, lưu 7 năm: 2 triệu x 365 x 7 x 400 byte ~ 2 TB. Tra cứu hoá đơn: 5 triệu tra cứu/ngày (khách xem trước khi thanh toán), mỗi tra cứu gọi API đối tác, cần cache hoá đơn TTL 5-10 phút. Đối soát cuối ngày: 10 đối tác x 1 file đối soát/ngày, mỗi file hàng nghìn dòng. Kết luận: tra cứu cao đọc (cache hoá đơn), gạch nợ ghi ít nhưng chặt ch độ chính xác, đối soát batch hàng ngày.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bill/inquiry {partner_code, bill_code, customer_id} -> bill_info; POST /bill/pay {bill_code, customer_id, amount, payment_method, idempotency_key} -> transaction_id; GET /bill/transaction/{id} xem trạng thái; GET /bill/history?customer_id=&from=&to= xem lịch sử. Bảng: partner (partner_code, name, api_base_url, timeout_ms, retry_count, status), bill (bill_code, partner_code, customer_id, amount, due_date, status, inquiry_at, inquiry_response), transaction (id, bill_code, partner_code, customer_id, amount, status: PENDING|SUCCESS|FAILED|REFUNDED, paid_at, partner_response_code, partner_response_msg, created_at), settlement (id, partner_code, settle_date, gross_amount, fee, net_amount, status, file_ref), settlement_line (settlement_id, transaction_id, amount, status). UNIQUE (bill_code, partner_code, idempotency_key) tránh gạch nợ trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách app -> Bill Service -> Partner Adapter (gọi API đối tác tra cứu/gạch nợ) -> Kafka -> Settlement Service (đối soát cuối ngày) -> DB (bill, transaction, settlement) -> Redis cache hoá đơn. Mỗi đối tác có adapter riêng với timeout và retry riêng. Khi đối tác timeout, Bill Service đánh transaction PENDING, retry sau với backoff, nếu hết retry thì đánh FAILED và thông báo khách. Job đối soát chạy mỗi đêm: đọc file đối soát từ mỗi đối tác, so sánh với transaction trong DB, chênh lệch alert. Vẽ ~~~seq cho luồng gạch nợ với timeout đối tác.` },
+    { name: 'Deep dive', minutes: 5, guide: `Đào sâu: (1) tra cứu hoá đơn: gọi API đối tác, cache kết quả TTL 5-10 phút, nếu đối tác lỗi trả lỗi tra cứu không bị chặn; (2) gạch nợ: tạo transaction PENDING, gọi đối tác gạch nợ, nếu thành công chuyển SUCCESS, nếu thất bại chuyển FAILED, không chốt hai lần qua idempotency key; (3) timeout đối tác: set timeout theo từng đối tác (ví dụ 3 giây), nếu timeout đánh PENDING, background job kiểm tra trạng thái với đối tác sau 1, 5, 15 phút; (4) đối soát cuối ngày: đọc file đối soát, so sánh transaction_id và amount, chênh lệch tạo settlement_line trạng thái MISMATCH, đội vận hành xử lý thủ công; (5) refund: tạo transaction loại REFUND liên kết với transaction gốc, không vượt quá số tiền đã thu; (6) bảo mật: mã hóa thông tin khách hàng, không lưu mã OTP/pin, audit log mọi thay đổi trạng thái.` }
+  ],
+  rubric: [
+    'Tra cứu hoá đơn: gọi API đối tác, cache TTL 5-10 phút, lỗi đối tác không chặn tra cứu',
+    'Gạch nợ: tạo transaction PENDING, gọi đối tác, chuyển SUCCESS/FAILED, idempotency key không chốt hai lần',
+    'Timeout đối tác: timeout theo từng đối tác, PENDING khi timeout, background job kiểm tra lại sau 1/5/15 phút',
+    'Đối soát cuối ngày: đọc file đối soát từng đối tác, so sánh với DB, chênh lệch alert và xử lý thủ công',
+    'Refund: tạo transaction REFUND liên kết với transaction gốc, không vượt quá số tiền gốc',
+    'Bảo mật: mã hóa thông tin khách hàng, không lưu OTP/pin, audit log đầy đủ',
+    'Latency: tra cứu < 2 giây, gạch nợ < 5 giây p99, cache hoá đơn',
+    'Lưu lịch sử 7 năm, phân vùng theo tháng, archiving dữ liệu cũ'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thu hộ hoá đơn là bài toán giao dịch giữa khách, đối tác và hệ thống trung gian với yêu cầu không chốt hai lần và xử lý timeout đối tác. Ba trụ cột: (1) tra cứu hoá đơn từ đối tác với cache và fallback khi đối tác lỗi; (2) gạch nợ idempotent với transaction PENDING/SUCCESS/FAILED, xử lý timeout đối tác qua background job kiểm tra lại; (3) đối soát cuối ngày đọc file đối soát từng đối tác, so sánh với DB, chênh lệch alert. Cache hoá đơn TTL ngắn, lưu lịch sử 7 năm, phân vùng theo tháng.`,
+  followups: [
+    'Đối tác phản hồi thành công nhưng tiền chưa vào tài khoản đối tác, bạn xử lý ra sao?',
+    'Khách gạch nợ nhưng đối tác trả lỗi sau 5 giây (timeout rồi thành công), bạn tránh trừ tiền hai lần ra sao?',
+    'Đối soát cuối ngày phát hiện chênh lệch 100 triệu đồng, bạn điều tra và xử lý ra sao?',
+    'Thêm đối tác mới có API khác hoàn toàn, bạn thiết kế adapter ra sao để không sửa core system?'
+  ],
+  related: ['payment-001', 'fintech-001', 'bank-005']
+},
+{
+  id: 'sd-130',
+  title: 'Hệ thống đặt chỗ nhà hàng online: bàn, khung giờ, waitlist, xử lý no-show, kết nối POS',
+  kind: 'ecommerce',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống đặt chỗ nhà hàng cho một chuỗi nhà hàng có 200 chi nhánh, mỗi chi nhánh 50-100 bàn. Khách đặt chỗ qua app hoặc website, chọn ngày, khung giờ, số khách, khu vực (bàn trong nhà, ban công, kín). Hệ thống phải quản lý tồn bàn theo từng khung giờ, hỗ trợ đặt trước (đến 30 ngày), vào direkten (walk-in), danh sách chờ (waitlist) khi hết bàn, và xử lý khách không đến (no-show) để giải phóng bàn. Kết nối POS để khi khách đã ngồi, status bàn chuyển thành "đang phục vụ". Latency đặt chỗ dưới 200ms p99, không được đặt trùng cùng bàn cùng khung giờ, lưu lịch sử 2 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem tồn bàn theo ngày/khung giờ, đặt chỗ trước, vào direkten, waitlist, xác nhận nhắc nhắc, xử lý no-show, kết nối POS thay đổi trạng thái bàn. Non-functional: đặt chỗ dưới 200ms p99, không đặt trùng bàn cùng slot, availability cao cho hệ thống POS, lưu lịch sử 2 năm. Hỏi: đặt chỗ tối đa bao nhiêu ngày trước, grace period no-show bao lâu, khách có thể sửa số khách không, tiền đặt chỗ (deposit) có không. Out-of-scope: gọi món, thanh toán tại bàn, chương trình khuyến mãi.` },
+    { name: 'Estimation', minutes: 5, guide: `200 chi nhánh x trung bình 75 bàn = 15.000 bàn. Mỗi bàn có 32 slot/ngày (30 phút/slot, 6h-22h) -> 480.000 slot/ngày. Đặt chỗ 50.000 lượt/ngày = 0,6 lượt/giây trung bình, peak buổi trưa/tối gấp 10 = 6 lượt/giây. Walk-in không qua hệ thống đặt chỗ. Waitlist ít hơn đặt chỗ. Kết luận: tải ghi thấp nhưng đọc cao (xem tồn bàn), cần cache slot trong Redis.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /availability?restaurant_id&date&party_size&area -> slot[]; POST /reservations {restaurant_id, slot_id, party_size, area, customer_id, contact} -> reservation_id; POST /walk-in {restaurant_id, table_id, party_size} -> seating; POST /waitlist {restaurant_id, slot_id, party_size, customer_id} -> waitlist_id; POST /pos/table-status {table_id, status}. Bảng: restaurant (id, name, address, open_time, close_time), table_ (id, restaurant_id, area, capacity), table_slot (table_id, slot_start, slot_end, status, version), reservation (id, restaurant_id, table_id, slot_start, customer_id, party_size, status, created_at), waitlist (id, restaurant_id, slot_start, party_size, customer_id, status, created_at), pos_event (id, table_id, status, created_at). Tránh đặt chỗ trùng: UNIQUE (restaurant_id, slot_start, customer_id).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách app -> API Gateway -> Reservation Service (xem slot, đặt chỗ) -> Table Service (quản lý slot, optimistic lock) -> Waitlist Service (khuất chờ, khuyến mãi khi bàn tự do) -> POS Service (status bàn). Cache tồn bàn trong Redis, DB PostgreSQL lưu lịch sử. Vẽ ~~~seq cho luồng đặt chỗ từ chọn bàn đến xác nhận. Tách Reservation Service ra microservice để sự cố không làm sập POS.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) tồn bàn theo slot: mỗi bàn chia thành slot 30 phút, status available/reserved/blocked. (2) không đặt trùng: optimistic lock trên table_slot (version), conditional UPDATE chỉ khi status = available và version khớp. (3) waitlist: khi bàn tự do (khách huỷ hoặc no-show giải phóng), tự khuyến mãi cho khách đầu waitlist theo FIFO + ưu tiên (thành viên VIP trước). (4) no-show: grace period 15 phút sau slot bắt đầu, nếu khách chưa check-in qua POS thì giải phóng bàn, chuyển status reservation = NO_SHOW. (5) POS kết nối: bàn chuyển available -> reserved (khi đặt chỗ) -> occupied (khi khách ngồi, POS bấm) -> cleaning (khi khách về) -> available. (6) sửa lịch: khách thay đổi slot -> giải phóng slot cũ, giữ chỗ slot mới, không bị trùng.` }
+  ],
+  rubric: [
+    'Quản lý tồn bàn theo slot 30-60 phút, mỗi bàn một slot độc lập',
+    'Không đặt trùng: optimistic lock trên table_slot, conditional UPDATE',
+    'Waitlist: FIFO + ưu tiên, tự khuyến mãi khi bàn tự do',
+    'No-show: grace period 15 phút, giải phóng bàn tự động',
+    'POS kết nối: máy trạng thái bàn available -> reserved -> occupied -> cleaning -> available',
+    'Latency < 200ms p99: cache slot trong Redis, ghi DB khi xác nhận',
+    'Sửa lịch: giải phóng slot cũ, giữ slot mới, không bị trùng',
+    'Lưu lịch sử 2 năm, phân vùng theo tháng, báo cáo tỷ lệ no-show'
+  ],
+  reference: `**Tóm tắt:** Hệ thống đặt chỗ nhà hàng quản lý tồn bàn theo khung giờ (slot), dùng optimistic lock để không đặt trùng bàn, có waitlist tự động khuyến mãi khi bàn tự do, xử lý no-show bằng grace period, và kết nối POS để theo dõi trạng thái bàn thực tế. Latency dưới 200ms nhờ cache slot trong Redis.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Slot (khung giờ):** khoảng thời gian 30-60 phút mà một bàn có thể được đặt, ví dụ 18h30-19h00.
+- **Tồn bàn (table inventory):** số lượng bàn còn trống trong mỗi slot, lưu trong table_slot với status available/reserved/blocked.
+- **Optimistic lock:** kiểm tra version trước khi cập nhật, nếu version đã thay đổi (bàn bị người khác đặt) thì từ chối đặt chỗ.
+- **Waitlist (danh sách chờ):** khách đăng ký khi hết bàn, hệ thống tự thông báo khi bàn tự do.
+- **No-show (không đến):** khách đặt chỗ mà không đến mà không huỷ, sau grace period bàn được giải phóng.
+- **POS (point of sale):** hệ thống quản lý bán hàng tại nhà hàng, dùng để bấm trạng thái bàn (ngồi, hoàn món, tính tiền).
+- **Grace period:** thời gian chờ cho khách đến sau giờ đặt chỗ trước khi giải phóng bàn.
+
+### Yêu cầu và quy mô
+- 200 chi nhánh, mỗi chi nhánh 50-100 bàn, trung bình 75 bàn -> 15.000 bàn.
+- Mỗi bàn 32 slot/ngày (6h-22h, 30 phút/slot) -> 480.000 slot/ngày.
+- Đặt chỗ 50.000 lượt/ngày trung bình, peak gấp 10 -> 6 lượt/giây.
+- Latency đặt chỗ dưới 200ms p99, không đặt trùng bàn cùng slot.
+- Lưu lịch sử 2 năm, phân vùng theo tháng.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Tổng bàn | 200 chi nhánh x 75 bàn | 15.000 bàn |
+| Slot/ngày | 15.000 bàn x 32 slot | 480.000 slot |
+| Đặt chỗ/trung bình | 50.000 / 86.400 | 0,6 lượt/giây |
+| Đặt chỗ/peak | 0,6 x 10 | 6 lượt/giây |
+| Redis cache slot | 480.000 slot x 100 byte | 48 MB |
+
+Kết luận: tải ghi thấp nhưng đọc cao, cache toàn bộ slot trong Redis đủ bộ nhớ.
+
+### Luồng đặt chỗ
+1. Khách chọn nhà hàng, ngày, số khách, khu vực.
+2. Reservation Service lấy tồn bàn từ Redis cache cho các slot phù hợp.
+3. Khách chọn slot và bàn, bấm đặt chỗ.
+4. Table Service dùng optimistic lock: UPDATE table_slot SET status = 'reserved', version = version + 1 WHERE table_id = :table_id AND slot_start = :slot_start AND status = 'available' AND version = :expected_version.
+5. Nếu affected_rows = 1 thành công, tạo reservation status = CONFIRMED, cập nhật Redis. Nếu 0, từ chối (bàn đã bị đặt) và yêu cầu khách chọn slot khác.
+6. Gửi thông báo xác nhận cho khách qua email/push.
+7. Grace period 15 phút: nếu POS không bấm check-in, giải phóng bàn, status = NO_SHOW.
+8. Waitlist: khi bàn tự do, tự khuyến mãi cho khách đầu waitlist.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE restaurant (
+  id        BIGINT PRIMARY KEY,
+  name      VARCHAR(200) NOT NULL,
+  address   VARCHAR(500),
+  open_time TIME NOT NULL,
+  close_time TIME NOT NULL
+);
+CREATE TABLE table_ (
+  id            BIGINT PRIMARY KEY,
+  restaurant_id BIGINT NOT NULL,
+  area          VARCHAR(50) NOT NULL,
+  capacity      INT NOT NULL
+);
+CREATE TABLE table_slot (
+  table_id   BIGINT NOT NULL,
+  slot_start TIMESTAMP NOT NULL,
+  slot_end   TIMESTAMP NOT NULL,
+  status     VARCHAR(20) NOT NULL DEFAULT 'available',
+  version    INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (table_id, slot_start)
+);
+CREATE TABLE reservation (
+  id           BIGSERIAL PRIMARY KEY,
+  restaurant_id BIGINT NOT NULL,
+  table_id     BIGINT NOT NULL,
+  slot_start   TIMESTAMP NOT NULL,
+  customer_id  BIGINT NOT NULL,
+  party_size   INT NOT NULL,
+  status       VARCHAR(20) NOT NULL,
+  created_at   TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE waitlist (
+  id           BIGSERIAL PRIMARY KEY,
+  restaurant_id BIGINT NOT NULL,
+  slot_start   TIMESTAMP NOT NULL,
+  party_size   INT NOT NULL,
+  customer_id  BIGINT NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'waiting',
+  created_at   TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE pos_event (
+  id        BIGSERIAL PRIMARY KEY,
+  table_id  BIGINT NOT NULL,
+  status    VARCHAR(20) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT now()
+);
+~~~
+
+### Không đặt trùng bằng optimistic lock
+Khi đặt chỗ, chạy SQL có điều kiện:
+UPDATE table_slot
+SET status = 'reserved', version = version + 1
+WHERE table_id = :table_id
+  AND slot_start = :slot_start
+  AND status = 'available'
+  AND version = :expected_version;
+Nếu affected_rows = 1 thành công. Nếu 0 nghĩa là bàn đã bị đặt hoặc version đã đổi, từ chối đặt chỗ và yêu cầu khách chọn slot khác.
+
+### Waitlist và khuyến mãi tự động
+Waitlist lưu theo FIFO, có thể thêm ưu tiên (thành viên VIP trước). Khi bàn tự do (khách huỷ, no-show grace period hết, hoặc khách về sớm), hệ thống:
+1. Lấy khách đầu waitlist cho slot/bàn đó.
+2. Gửi thông báo khuyến mãi (có hạn chấp nhận, ví dụ 10 phút).
+3. Nếu khách chấp nhận, tạo reservation cho khách đó, xóa waitlist.
+4. Nếu hết hạn hoặc từ chối, chuyển qua khách tiếp theo trong waitlist.
+
+### Xử lý no-show
+Mỗi reservation có grace period (ví dụ 15 phút sau slot_start). Job kiểm tra mỗi phút: reservation status = CONFIRMED, slot_start đã qua 15 phút, và chưa có POS check-in cho bàn đó -> chuyển status = NO_SHOW, giải phóng bàn (table_slot về available), tự khuyến mãi cho waitlist. Nhận sự kiện check-in từ POS để tránh giải phóng bàn khi khách đã đến.
+
+### Kết nối POS (máy trạng thái bàn)
+available -> reserved: khi khách đặt chỗ thành công.
+reserved -> occupied: khi nhân viên POS bấm "khách đã ngồi".
+occupied -> cleaning: khi khách thanh toán xong, bàn cần dọn.
+cleaning -> available: khi dọn xong, bàn sẵn sàng cho khách mới.
+POS gửi sự kiện qua webhook/message queue tới Reservation Service để cập nhật table_slot và giải phóng reservation nếu cần.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Redis cache lỗi | Xem tồn bàn chậm, fallback DB | Fallback sang PostgreSQL, cảnh báo Redis |
+| Hai khách đặt cùng bàn cùng lúc | Đặt trùng risk | Optimistic lock từ chối lần thứ hai |
+| POS không bấm check-in | Bàn bị giải phóng do no-show grace period | Nhận sự kiện POS, nếu khách đang ngồi thì không giải phóng |
+| Waitlist khuyến mãi không được trả lời | Bàn bị treo | Hết hạn 10 phút, chuyển khách tiếp theo |
+| DB ghi chậm | Xác nhận đặt chỗ chậm | Ghi async, xác nhận ngay khi optimistic lock thành công |
+
+### Giám sát
+- Tỷ lệ đặt chỗ thành công vs bị từ chối do hết bàn.
+- Latency đặt chỗ p99 (phải dưới 200ms).
+- Tỷ lệ no-show (đặt chỗ không đến).
+- Tỷ lệ waitlist được khuyến mãi và chấp nhận.
+- Trạng thái bàn trong POS vs hệ thống đặt chỗ có lệch không.
+
+### Ví dụ thực tế
+Nhà hàng có 50 bàn, buổi tối 18h-21h có 6 slot 30 phút. 300 khách cùng lúc bấm đặt chỗ cho slot 19h00-19h30. Chỉ có 20 bàn trống. 20 đặt chỗ đầu thành công qua optimistic lock, 280 lượt còn lại bị từ chối và được gợi ý waitlist hoặc slot khác. Một khách đặt chỗ 19h30 nhưng đến 19h50 (quá grace period 15 phút), bàn được giải phóng và tự khuyến mãi cho khách đầu waitlist. Kết quả: không đặt trùng bàn, latency xác nhận dưới 200ms, tỉ lệ no-show thấp nhờ grace period.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi quản lý tồn bàn theo slot 30 phút, mỗi bàn là một dòng trong table_slot với status available/reserved/blocked. Đặt chỗ dùng optimistic lock: conditional UPDATE chỉ khi status = available và version khớp, tránh đặt trùng bàn. Waitlist FIFO tự khuyến mãi khi bàn tự do. No-show có grace period 15 phút, sau đó giải phóng bàn và chuyển trạng thái. Kết nối POS để bàn chuyển available -> reserved -> occupied -> cleaning -> available. Cache toàn bộ slot trong Redis để latency dưới 200ms p99. Lưu lịch sử 2 năm, phân vùng theo tháng. Metric quan trọng: tỷ lệ đặt chỗ thành công, latency p99, tỷ lệ no-show, tỷ lệ waitlist chấp nhận.
+
+> Senior tip: đừng lưu trạng thái bàn chỉ trong hệ thống đặt chỗ. POS là nguồn sự thật về khách đã ngồi hay chưa. Nếu chỉ dựa vào reservation status, khách đặt chỗ nhưng không đến sẽ khóa bàn vô thời hạn. Luôn có grace period và nhận sự kiện check-in từ POS để giải phóng bàn kịp thời cho khách khác.`,
+  followups: [
+    'Khách đặt chỗ cho 10 người nhưng chỉ đến 6 người, bạn xử lý bàn và số khách ra sao?',
+    'Nhà hàng muốn đặt chỗ tối đa 30 ngày trước, bạn lưu và quét slot hết hạn ra sao?',
+    'Nếu khách sửa giờ đặt chỗ (ví dụ từ 19h sang 20h), bạn giải phóng slot cũ và giữ slot mới ra sao?',
+    'Waitlist có 50 khách cho một slot, bạn ưu tiên ai trước và thông báo như thế nào?',
+    'POS bị mất kết nối, nhân viên không bấm check-in được, bạn xử lý no-show ra sao?'
+  ],
+  related: ['sd-102', 'sd-120']
+},
+{
+  id: 'sd-131',
+  title: 'Hệ thống gửi thông báo push đa kênh: FCM, APNS, HMS, theo dõi trạng thái gửi, retry',
+  kind: 'ecommerce',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống gửi thông báo push đa kênh (Firebase FCM, APNS, Huawei HMS) cho một ứng dụng có 10 triệu thiết bị aktif. Hỗ trợ gửi ngay, gửi theo lịch, gửi theo nhóm (segment), dùng template thông báo. Yêu cầu: throughput cao, theo dõi trạng thái gửi (sent, delivered, read, failed), retry khi đối tác lỗi, xử lý gửi lại an toàn, quản lý từ chối nhận thông báo (opt-out), latency gửi dưới 1 giây p99. Quy mô: 100 triệu thông báo/ngày, peak 5.000 thông báo/giây. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: gửi thông báo ngay, gửi theo lịch, gửi theo segment, template thông báo, theo dõi trạng thái gửi, retry đối tác lỗi, opt-out. Non-functional: throughput cao, latency gửi dưới 1 giây p99, không mất thông báo, availability 99.9%. Hỏi: thông báo có nội dung đa ngôn ngữ không, giới hạn số thông báo mỗi người mỗi ngày không, có hỗ trợ ảnh/video trong thông báo không. Out-of-scope: gửi SMS, email, trong ứng dụng (in-app) đã có bài riêng.` },
+    { name: 'Estimation', minutes: 5, guide: `100 triệu thông báo/ngày = 1.157 thông báo/giây trung bình, peak 5.000 thông báo/giây. Mỗi thông báo ~300 byte (message_id, device_id, title, body, channel, status, created_at). Lưu 1 năm: 100 triệu x 365 x 300 byte ~ 11 TB. Thiết bị aktif: 10 triệu x 200 byte = 2 GB, cache Redis. Kết luận: ghi cao (tạo thông báo), đọc cao (tra cứu trạng thái), cần hàng đợi gửi và worker nhiều luồng.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /notifications/send {device_ids[], template_id, variables, channel, scheduled_at} -> notification_id; GET /notifications/{id}/status xem trạng thái; GET /notifications?device_id=&from=&to= xem lịch sử; POST /devices/register {device_id, channel, token, app_version} đăng ký thiết bị; POST /devices/opt-out {device_id} từ chối nhận. Bảng: device (device_id, channel, token, app_version, opt_out, created_at), notification (id, title, body, channel, status, scheduled_at, created_at), notification_device (notification_id, device_id, status, sent_at, delivered_at, read_at, error_code), template (id, name, title_template, body_template, language, variables).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client/API -> Notification Service -> hàng đợi gửi (Kafka/RabbitMQ) -> Worker nhiều luồng -> Channel Adapter (FCM/APNS/HMS) -> đối tác push -> callback trạng thái -> Notification Service cập nhật notification_device. Tách Channel Adapter theo kênh để sự cố FCM không chặn APNS. Vẽ ~~~seq cho luồng gửi thông báo từ tạo đến cập nhật trạng thái. Cache thiết bị trong Redis để tra cứu token nhanh.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) adapter đa kênh: mỗi kênh có adapter riêng với API, giới hạn throughput, và xử lý lỗi riêng. (2) hàng đợi gửi: thông báo vào hàng đợi, worker lấy và gửi, không làm chậm API. (3) trạng thái gửi: sent (đã gửi đến đối tác), delivered (đã đến thiết bị), read (khách mở), failed (lỗi đối tác hoặc thiết bị), cập nhật từ callback hoặc tra cứu định kỳ. (4) retry: khi đối tác lỗi, thông báo về hàng đợi retry với backoff exponential, giới hạn số lần retry. (5) gửi theo lịch: job định kỳ quét notification có scheduled_at <= now, đưa vào hàng đợi gửi. (6) opt-out: thiết bị hoặc người dùng bật opt-out thì không gửi nữa, kiểm tra trước khi gửi. (7) template: lưu mẫu thông báo, thay biến số khi gửi, hỗ trợ đa ngôn ngữ.` }
+  ],
+  rubric: [
+    'Adapter đa kênh: FCM, APNS, HMS, mỗi kênh có API và giới hạn throughput riêng',
+    'Hàng đợi gửi: thông báo vào hàng đợi, worker nhiều luồng, không làm chậm API',
+    'Trạng thái gửi: sent, delivered, read, failed, cập nhật từ callback đối tác',
+    'Retry có backoff khi đối tác lỗi, giới hạn số lần retry, không quên thông báo',
+    'Gửi theo lịch: job định kỳ quét scheduled_at, đưa vào hàng đợi gửi',
+    'Opt-out: thiết bị hoặc người dùng từ chối nhận, kiểm tra trước khi gửi',
+    'Template: lưu mẫu thông báo, thay biến số, hỗ trợ đa ngôn ngữ',
+    'Throughput cao: latency gửi dưới 1 giây p99, cache thiết bị trong Redis'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thông báo push đa kênh dùng adapter riêng cho FCM/APNS/HMS, hàng đợi gửi và worker nhiều luồng để đạt throughput cao, theo dõi trạng thái gửi từ sent đến delivered/read/failed, retry khi đối tác lỗi, và tôn trọng opt-out của người dùng. Latency dưới 1 giây p99 nhờ hàng đợi và cache thiết bị trong Redis.
+
+### Giải thích thuật ngữ (đọc trước)
+- **FCM (Firebase Cloud Messaging):** dịch vụ push của Google cho Android và iOS.
+- **APNS (Apple Push Notification service):** dịch vụ push của Apple cho iOS/macOS.
+- **HMS (Huawei Push Kit):** dịch vụ push của Huawei cho thiết bị Huawei.
+- **Channel adapter:** thành phần chuyển đổi thông báo nội bộ thành định dạng của từng kênh push.
+- **Sent:** thông báo đã gửi đến đối tác push, đối tác nhận được.
+- **Delivered:** thông báo đã đến thiết bị của khách.
+- **Read:** khách đã mở thông báo.
+- **Opt-out:** khách hoặc thiết bị từ chối nhận thông báo, hệ thống không gửi nữa.
+- **Segment (nhóm):** nhóm thiết bị theo tiêu chí (phiên bản app, khu vực, hành vi) để gửi thông báo mục tiêu.
+
+### Yêu cầu và quy mô
+- 10 triệu thiết bị aktif, 100 triệu thông báo/ngày.
+- Peak 5.000 thông báo/giây.
+- Hỗ trợ FCM, APNS, HMS, mỗi kênh có API và giới hạn riêng.
+- Trạng thái gửi: sent, delivered, read, failed.
+- Latency gửi dưới 1 giây p99, retry khi đối tác lỗi.
+- Opt-out: không gửi cho thiết bị/người dùng đã từ chối.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Thông báo/trung bình | 100 triệu / 86.400 | 1.157 thông báo/giây |
+| Thông báo/peak | cho sẵn | 5.000 thông báo/giây |
+| Thiết bị aktif | cho sẵn | 10 triệu thiết bị |
+| Redis cache thiết bị | 10 triệu x 200 byte | 2 GB |
+| Lưu trữ 1 năm | 100 triệu x 365 x 300 byte | 11 TB |
+
+Kết luận: ghi cao (tạo thông báo), cần hàng đợi gửi và worker nhiều luồng để xử lý peak.
+
+### Luồng gửi thông báo
+1. Client hoặc API gọi POST /notifications/send với danh sách thiết bị, template, biến số.
+2. Notification Service xác thực, kiểm tra opt-out của từng thiết bị, loại bỏ thiết bị đã opt-out.
+3. Tạo bản ghi notification status = PENDING, và notification_device cho từng thiết bị status = QUEUED.
+4. Đưa thông báo vào hàng đợi gửi (Kafka/RabbitMQ) phân vùng theo channel.
+5. Worker lấy từ hàng đợi, gọi channel adapter tương ứng (FCM/APNS/HMS).
+6. Adapter gửi đến đối tác push, nhận phản hồi, cập nhật status = SENT hoặc FAILED.
+7. Đối tác push gửi callback khi thông báo đã đến thiết bị (delivered) hoặc khách mở (read).
+8. Notification Service cập nhật notification_device với sent_at, delivered_at, read_at.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE device (
+  device_id   VARCHAR(100) PRIMARY KEY,
+  channel     VARCHAR(20) NOT NULL,
+  token       VARCHAR(500) NOT NULL,
+  app_version VARCHAR(20),
+  opt_out     BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE notification (
+  id           BIGSERIAL PRIMARY KEY,
+  title        VARCHAR(200) NOT NULL,
+  body         TEXT NOT NULL,
+  channel      VARCHAR(20) NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  scheduled_at TIMESTAMP,
+  created_at   TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE notification_device (
+  notification_id BIGINT NOT NULL,
+  device_id       VARCHAR(100) NOT NULL,
+  status          VARCHAR(20) NOT NULL DEFAULT 'QUEUED',
+  sent_at         TIMESTAMP,
+  delivered_at    TIMESTAMP,
+  read_at         TIMESTAMP,
+  error_code      VARCHAR(50),
+  PRIMARY KEY (notification_id, device_id)
+);
+CREATE TABLE template (
+  id             BIGSERIAL PRIMARY KEY,
+  name           VARCHAR(100) NOT NULL,
+  title_template VARCHAR(200) NOT NULL,
+  body_template  TEXT NOT NULL,
+  language       VARCHAR(10) NOT NULL,
+  variables      JSONB NOT NULL DEFAULT '[]'
+);
+~~~
+
+### Hàng đợi gửi và worker
+Thông báo không được gửi trực tiếp trong API gọi để tránh làm chậm phản hồi. Thay vào đó:
+- API tạo bản ghi PENDING, đưa vào hàng đợi gửi.
+- Worker nhiều luồng lấy từ hàng đợi, gọi channel adapter.
+- Mỗi channel (FCM, APNS, HMS) có hàng đợi và worker riêng, sự cố một kênh không chặn kênh khác.
+- Cache thiết bị trong Redis (device_id -> token, channel, opt_out) để tra cứu nhanh trước khi gửi.
+
+### Trạng thái gửi và callback
+Mỗi thông báo trên từng thiết bị có status riêng: QUEUED (trong hàng đợi), SENT (đã gửi đến đối tác), DELIVERED (đã đến thiết bị), READ (khách mở), FAILED (lỗi). Đối tác push gửi callback (webhook) khi trạng thái thay đổi. Nếu không có callback trong khoảng thời gian quy định, job tra cứu định kỳ để cập nhật trạng thái.
+
+### Retry khi đối tác lỗi
+Khi channel adapter nhận lỗi từ đối tác push (ví dụ FCM quá tải, token không hợp lệ), thông báo về hàng đợi retry với backoff exponential (1 giây, 5 giây, 30 giây, 2 phút...). Giới hạn số lần retry (ví dụ 5 lần), sau đó đánh FAILED và không retry nữa. Lỗi token không hợp lệ (unregister) đánh FAILED ngay và gợi ý xóa thiết bị.
+
+### Gửi theo lịch và template
+- Gửi theo lịch: job định kỳ (mỗi giây hoặc mỗi 5 giây) quét notification có scheduled_at <= now và status = PENDING, đưa vào hàng đợi gửi.
+- Template: lưu mẫu thông báo (tiêu đề, nội dung, biến số, ngôn ngữ). Khi gửi, thay biến số bằng giá trị thực (ví dụ tên khách, đơn hàng) trước khi đưa vào hàng đợi.
+
+### Opt-out
+Thiết bị hoặc người dùng có thể bật opt-out (không nhận thông báo). Trước khi gửi, Notification Service kiểm tra device.opt_out. Nếu true, không đưa vào hàng đợi gửi, đánh status = OPT_OUT. Opt-out có thể theo thiết bị hoặc theo chủ đề (topic) thông báo.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| FCM/APNS/HMS lỗi | Thông báo không gửi được | Retry với backoff, chuyển kênh khác nếu có, cảnh báo |
+| Thiết bị opt-out | Vẫn gửi thông báo | Kiểm tra opt-out trước khi gửi, không gửi |
+| Hàng đợi gửi đầy | Thông báo mới không vào hàng đợi | Scale worker, tăng số partition, cảnh báo |
+| Token thiết bị không hợp lệ | Gửi liên tục thất bại | Đánh FAILED, gợi ý xóa thiết bị, không retry |
+| Callback trạng thái không về | Không biết thông báo đã đến chưa | Job tra cứu định kỳ, cập nhật trạng thái |
+
+### Giám sát
+- Tỷ lệ thông báo gửi thành công vs thất bại theo kênh.
+- Latency gửi p99 (phải dưới 1 giây).
+- Số thông báo trong hàng đợi gửi, consumer lag.
+- Tỷ lệ delivered/read, tỷ lệ thất bại theo mã lỗi.
+- Số thiết bị opt-out, tỷ lệ opt-out theo ngày.
+
+### Ví dụ thực tế
+Ứng dụng có 10 triệu thiết bị, buổi khuyến mãi gửi 1 triệu thông báo trong 5 phút (peak 3.300 thông báo/giây). Notification Service tạo 1 triệu bản ghi PENDING, đưa vào hàng đợi theo 3 kênh (FCM, APNS, HMS). Worker nhiều luồng gửi song song, FCM xử lý 70%, APNS 25%, HMS 5%. Lỗi token không hợp lệ 2% được đánh FAILED ngay, không retry lại. Sau 10 phút, 95% thông báo status = DELIVERED, 4% = READ, 1% = FAILED. Latency gửi trung bình 400ms, p99 dưới 1 giây. Kết quả: thông báo đến khách kịp thời cho khuyến mãi, không làm chậm API chính.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi thiết kế thông báo push quanh ba thành phần: adapter đa kênh (FCM, APNS, HMS) mỗi kênh độc lập, hàng đợi gửi và worker nhiều luồng để đạt throughput cao, và theo dõi trạng thái gửi từ QUEUED đến SENT/DELIVERED/READ/FAILED qua callback đối tác. Thông báo không gửi trực tiếp trong API gọi khách, mà vào hàng đợi để không làm chậm phản hồi. Retry có backoff khi đối tác lỗi, giới hạn số lần retry. Kiểm tra opt-out trước khi gửi, không gửi cho thiết bị đã từ chối. Gửi theo lịch qua job định kỳ, template để thay biến số. Cache thiết bị trong Redis để tra cứu token nhanh. Metric quan trọng: tỷ lệ gửi thành công, latency p99 dưới 1 giây, tỷ lệ delivered/read, tỷ lệ thất bại theo kênh.
+
+> Senior tip: đừng gửi thông báo trực tiếp trong API gọi khách. Nếu đối tác push chậm (FCM đáp ứng 5 giây), API khách cũng bị kẹt 5 giây. Luôn đưa thông báo vào hàng đợi, trả phản hồi ngay cho khách, và để worker xử lý gửi ngầm. Càng quan trọng, mỗi kênh push phải có hàng đợi và worker riêng — nếu FCM lỗi, APNS và HMS vẫn gửi bình thường.`,
+  followups: [
+    'Nếu một kênh push (FCM) bị chậm, bạn chuyển thông báo sang kênh khác hay giữ nguyên kênh?',
+    'Khách cài app trên nhiều thiết bị, bạn gửi thông báo đến tất cả thiết bị hay chỉ thiết bị gần đây?',
+    'Thông báo có nội dung đa ngôn ngữ, bạn lưu và chọn ngôn ngữ ra sao?',
+    'Nếu cần gửi 10 triệu thông báo trong 1 phút (flash sale), bạn mở rộng hàng đợi và worker ra sao?',
+    'Lỗi token thiết bị không hợp lệ liên tục, bạn dọn thiết bị cũ ra sao mà không mất thiết bị thật?'
+  ],
+  related: []
 }
 ];
 

@@ -5104,6 +5104,10 @@ window.DATA_INDEX = {
     {"id":"sd-125","title":"Livestream bán hàng: giỏ hàng + mã giảm giá, 100.000 xem, đặt hàng đồng thời, chống oversell"},
     {"id":"sd-126","title":"Dịch vụ gửi OTP qua SMS cho nhà mạng: rate limit, TTL, chống brute-force, retry provider, idempotency"},
     {"id":"sd-127","title":"Theo dõi trạng thái vận đơn cho công ty logistics: event từ bưu cục, Kafka, cập nhật thứ tự, API tra cứu, cache"},
+    {"id":"sd-128","title":"Hệ thống tích điểm loyalty chuỗi bán lẻ 3.000 cửa hàng: cộng/trừ điểm, hết hạn theo lô, đổi quà, chống gian lận"},
+    {"id":"sd-129","title":"Hệ thống thu hộ hoá đơn: tra cứu hoá đơn từ nhà cung cấp, gạch nợ, đối soát cuối ngày, xử lý timeout đối tác chậm"},
+    {"id":"sd-130","title":"Hệ thống đặt chỗ nhà hàng online: bàn, khung giờ, waitlist, xử lý no-show, kết nối POS"},
+    {"id":"sd-131","title":"Hệ thống gửi thông báo push đa kênh: FCM, APNS, HMS, theo dõi trạng thái gửi, retry"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
