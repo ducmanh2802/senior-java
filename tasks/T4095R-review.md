@@ -35,6 +35,7 @@ Không có lỗi kỹ thuật, markup (không backtick/`${`/~~~ hở), hay chữ
 Không cần sửa `js/data/q-scenario.js`.
 
 `node --check js/data/q-scenario.js` → OK.
-`node scripts/validate.js` → OK — không có lỗi. (Có 2 warning index cũ liên quan `js/data/related-index.js` và
-`search-index.js` do dữ liệu khác, không thuộc file tôi sở hữu; không sửa theo luật chỉ sửa file own.)
+`node scripts/validate.js` → OK — không có lỗi. (Có warning có sẵn không lỗi: 75 bài học chưa nằm trong PATH,
+2 area assess thiếu câu lead, và related-index/search-index cũ so với dữ liệu khác — không thuộc file tôi sở hữu;
+không sửa theo luật chỉ sửa file own.)
 `node scripts/check-owned.js tasks/T4095R-review.md` → check-owned: OK
