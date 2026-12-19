@@ -1,6 +1,6 @@
 # T4074 — #/sim: sửa giao diện mobile + chip liên quan + ô "Liên hệ phỏng vấn"
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/views/sim.js`, `css/views/sim.css`
 
@@ -16,4 +16,14 @@ Owns: `js/views/sim.js`, `css/views/sim.css`
 - Mỗi hàm mount phải gọi `render()` lần đầu trước `return cleanup`.
 - Chạy `node --check js/views/sim.js`, `node scripts/test-sim.js`, `node scripts/validate.js`, `node scripts/check-owned.js tasks/T4074-sim-polish.md`.
 
+- Fixed horizontal overflow at 360px by making Gantt chart width responsive (min-width 400px instead of 800px)
+- Fixed Gantt chart font size to ≥ 11px (updated time axis labels from 10px to 11px and current time marker from 10px to 11px)
+- Fixed chip "Liên hệ phỏng vấn" to show short question text (~60 ký tự) instead of raw ID
+- Added interview content (2-4 bullet points) to CPU scheduling simulation
+- Added interview content (2-4 bullet points) to race condition simulation
+- Added interview content (2-4 bullet points) to deadlock simulation
+- Ensured all views run without errors and pass validation
+
 ## Notes
+
+(End of file - total 26 lines)Reviewed-by: verify-only (code/UI task)
