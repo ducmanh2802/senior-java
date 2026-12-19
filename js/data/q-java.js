@@ -20775,4 +20775,200 @@ processRecent(uniqueEvents);
   ],
   tags: ['SequencedCollection', 'SequencedSet', 'SequencedMap', 'Java 21', 'JEP 431', 'LinkedHashSet', 'ArrayDeque', 'reversed', 'API design']
 },
+{
+  id: 'core-138',
+  topic: 'core',
+  level: 'mid',
+  q: 'Một service parse hàng triệu dòng JSON, mỗi dòng có trường status lấy ít giá trị (PENDING, APPROVED, REJECTED). Bạn sẽ chọn enum, String.intern() hay để nguyên String để tiết kiệm heap, và tại sao intern() trên mã giao dịch duy nhất mỗi lần lại là ý tưởng tồi?',
+  a: `**Tóm tắt:** String là final và bất biến: nội dung không đổi sau khi tạo, hashCode được cache, nên dùng an toàn làm key HashMap và chia sẻ qua string pool. {{intern()}} đưa chuỗi runtime vào pool (mảng băm nội bộ của JVM) để các chuỗi nội dung giống nhau dùng chung instance. String Deduplication của G1 (khi bật -XX:+UseStringDeduplication) chia sẻ mảng byte của các String trùng nội dung; người dùng không phải sửa code, nhưng phải bật cờ JVM. Quy tắc chọn: enum cho tập giá trị cố định nhỏ, {{intern()}} cho giá trị lặp lại nhiều từ nguồn ngoài (mã trạng thái, mã quốc gia), G1 dedup cho tình huống chung; KHÔNG {{intern()}} mã duy nhất (requestId, transactionId) vì làm pool phình và gây Full GC.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **String bất biến là gì?** Class {{public final class String}}, dữ liệu trong {{private final byte[] value}} (Java 9+: Compact Strings, chuỗi Latin-1 dùng 1 byte, chuỗi có ký tự ngoài Latin-1 dùng UTF-16), không có setter, mọi thao tác như concat/replace đều tạo object mới. Class final để không ai kế thừa phá tính bất biến.
+- **Vì sao bất biến quan trọng?** Thread-safe miễn phí: nhiều thread đọc cùng object mà không cần lock vì trạng thái không đổi. An toàn làm key HashMap: hashCode được tính một lần và cache, nếu nội dung string thay đổi thì entry trong HashMap sẽ "mất tích". Bảo mật: đường dẫn file hay câu SQL đã kiểm tra không thể bị đổi nội dung sau đó (tránh lỗ hổng TOCTOU).
+- **String pool hoạt động thế nào?** Pool là StringTable — một bảng băm trong native memory của JVM — nhưng các String object trong pool nằm trên heap (từ Java 7, không phải PermGen) và có thể bị GC. Số bucket ban đầu do {{-XX:StringTableSize}} đặt (mặc định 65.536), và bảng tự mở rộng khi cần. Literal {{"PENDING"}} được đưa vào pool khi load class. {{intern()}} tra pool: tìm thấy nội dung giống → trả về instance trong pool; chưa có → thêm vào pool và trả về chính nó. Từ Java 7, chuỗi trong pool có thể bị GC khi không còn ai tham chiếu.
+- **String Deduplication (G1):** Garbage Collector chạy nền phát hiện các String có mảng {{byte[]}} giống nhau và cho chúng dùng chung mảng (object String vẫn riêng). Bật bằng {{-XX:+UseStringDeduplication}}, không cần sửa code, có chi phí CPU của GC, phù hợp khi heap có rất nhiều chuỗi trùng lặp.
+
+~~~seq
+title: String pool vs heap
+actors: Code | Pool | Heap
+Code -> Pool: literal ACTIVE luu vao pool
+Code -> Heap: new String tao object moi
+Pool -> Code: intern() tra ve instance chuan
+~~~
+
+### Bảng so sánh
+| Cách | Khi dùng | Chi phí | Lưu ý |
+|---|---|---|---|
+| enum | tập giá trị cố định, biết trước khi viết code (status, loại giao dịch) | không có instance dư | nhất quán, typesafe, nhanh nhất |
+| intern() | giá trị từ nguồn ngoài lặp lại nhiều (mã trạng thái, mã quốc gia, mã ngân hàng) | StringTable native, có lock nội bộ, GC phải quét bảng | KHÔNG dùng với giá trị duy nhất (ID, UUID) |
+| G1 dedup | heap có nhiều chuỗi trùng, không muốn sửa code | CPU của GC, không đồng bộ ngay | chỉ G1, mức độ ưu tiên thấp |
+
+### Pitfall production
+- **{{intern()}} giá trị duy nhất:** mỗi requestId duy nhất được {{intern()}} vào pool → StringTable chứa hàng triệu entry, mỗi lần {{intern()}} phải quét bucket, Full GC thường hơn vì GC phải quét StringTable, heap native phình.
+- **{{intern()}} không phải cơ chế lưu trữ dài hạn:** nó chỉ giúp dùng chung instance khi giá trị lặp lại nhiều; {{intern()}} chuỗi duy nhất là lãng memory.
+- **String và mật khẩu:** vì String bất biến, bạn không thể overwrite nội dung ngay khi dùng xong; mật khẩu/token nằm trong heap cho đến khi GC, heap dump có thể lộ. Dùng {{char[]}} và xóa mảng sau khi dùng, hoặc SecretKey, tuỳ ngữ cảnh.
+
+### Ví dụ đời thực (production)
+API gateway {{intern()}} mỗi requestId với lý-do "tiết kiệm bộ nhớ" khi ghi log. Tải: 5.000 request/giây, mỗi requestId là chuỗi duy nhất 16 ký tự. Sau 2 giờ, StringTable chứa khoảng 36 triệu entry (vài GB), Full GC từ 1 lần/giờ lên 1 lần/30 giây, mỗi lần pause khoảng 1,5 giây, p99 latency nhảy từ 80ms lên 2,5 giây. Điều tra bằng heap dump và {{-XX:+PrintStringTableStatistics}} thấy StringTable bất thường lớn. Sửa: bỏ {{intern()}} requestId, chỉ {{intern()}} mã trạng thái HTTP (khoảng 20 giá trị) và mã lỗi nghiệp vụ. Kết quả: StringTable trở lại dưới 50MB, Full GC về 1 lần/giờ, p99 ổn định 90ms. Cùng service: trường {{statusCode}} lặp lại hàng triệu lần → dùng enum thay vì tạo String mới mỗi request, heap giảm vài trăm MB.
+
+### Trả lời mẫu khi phỏng vấn
+"String là final và bất biến: nội dung không đổi sau khi tạo, nên nhiều thread có thể chia sẻ an toàn mà không cần lock, và String dùng làm key HashMap rất an toàn vì hashCode được cache. String có string pool, một bảng băm nội bộ của JVM, lưu các literal giống nhau để dùng chung instance. intern() đưa chuỗi tạo tại runtime vào pool: nếu pool đã có nội dung giống thì trả về instance cũ, chưa có thì thêm vào. Tôi chỉ dùng intern() cho giá trị lặp lại nhiều và hữu hạn, ví dụ mã trạng thái hay mã tiền tệ; không dùng với mã duy nhất như requestId vì mỗi intern() phải tra pool, pool sẽ phình, GC quét nhiều hơn và gây Full GC. Với tập giá trị cố định nhỏ tôi ưu tiên enum. Nếu heap có nhiều chuỗi trùng và không muốn sửa code, tôi bật String Deduplication của G1 (-XX:+UseStringDeduplication), GC tự chia sẻ mảng byte của các chuỗi giống nhau. Một lần tôi gặp service intern() requestId duy nhất của hàng triệu request: StringTable phình tới vài GB, Full GC mỗi 30 giây, p99 nhảy lên giây; bỏ intern() requestId là tình huống bình phục ngay. Mật khẩu không nên giữ lâu bằng String vì nội dung nằm trong heap cho đến khi GC, không xóa được ngay lập tức."
+
+> Senior tip: theo dõi -XX:+PrintStringTableStatistics hoặc JMX (kích thước StringTable) khi dùng intern(); nếu kích thước tăng không ngừng, bạn đang intern() giá trị duy nhất — hãy gỡ ngay. Enum là mặc định cho tập giá trị cố định, intern() là tối ưu hóa có điều kiện, không phải quy tắc mặc định.`,
+  follow: [
+    'Vì sao intern() chuỗi duy nhất (requestId, UUID) lại gây Full GC?',
+    'Enum so với intern() cho trường status: cái nào tốt hơn, tại sao?',
+    'String Deduplication của G1 khác intern() ở điểm nào, và khi nào chọn cái nào?'
+  ],
+  tags: ['String', 'immutability', 'string pool', 'intern', 'String Deduplication', 'G1', 'heap'],
+  refs: [
+    { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' }
+  ]
+},
+{
+  id: 'core-139',
+  topic: 'core',
+  level: 'mid',
+  q: 'Service của bạn gọi repository ném SQLException, và xử lý luồng sự kiện bằng lambda stream. Bạn sẽ thiết kế xử lý lỗi ở tầng service thế nào: checked hay unchecked, khi nào wrap lỗi, và làm sao để lỗi không biến mất im lặng, đặc biệt là trong CompletableFuture và stream?',
+  a: `**Tóm tắt:** Ở tầng service, lỗi nghiệp vụ dùng base unchecked {{BusinessException}} mang {{errorCode}}; lỗi hệ thống ({{SQLException}}, {{IOException}}) wrap thành {{RepositoryException}} kèm {{cause}} để giữ nguyên vết stacktrace. Tránh {{catch (Exception e)}} rỗng và log-then-rethrow ở mọi tầng — chỉ log một lần ở biên kèm correlation ID. Với lambda/Stream/CompletableFuture không khai báo checked exception, phải xử lý hoặc wrap vào unchecked; lỗi trong CompletableFuture nếu không {{exceptionally()}}/{{handle}} sẽ biến mất im lặng.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Checked vs unchecked:** Checked (extends {{Exception}}, ví dụ {{SQLException}}, {{IOException}}) ép compiler bắt xử lý, dùng cho lỗi do hoàn cảnh ngoài mà caller cần biết và phải quyết định (mạng timeout, đọc file hỏng). Unchecked (extends {{RuntimeException}}, ví dụ {{NullPointerException}}, {{IllegalArgumentException}}) dùng cho lỗi lập trình và lỗi nghiệp vụ không phục hồi tại chỗ (không tìm thấy đơn hàng). {{Error}} (ví dụ {{OutOfMemoryError}}) không bắt, không khai báo, JVM đang ở trạng thái không đáng tin.
+- **Vì sao service chọn unchecked cho lỗi nghiệp vụ:** signature gọn, dùng được trong lambda và stream, và quan trọng: Spring {{@Transactional}} mặc định **rollback với unchecked**, không rollback với checked trừ khi khai báo {{rollbackFor}}.
+- **Khi nào wrap:** bắt {{SQLException}} rồi ném {{new RepositoryException("ORDER_READ_FAILED", "Không đọc được đơn hàng", e)}} — thêm ngữ cảnh và **giữ nguyên cause**. Không wrap nếu không thêm thông tin. Không viết {{throw new RuntimeException(e.getMessage())}} vì mất stacktrace gốc, debug cực kỳ khó.
+- **Không nuốt lỗi:** {{catch (Exception e)}} rỗng là anti-pattern. Tối thiểu phải log kèm context và quyết định rõ (bỏ qua, retry, fallback). Tránh log rồi ném lại ở mỗi tầng — cùng lỗi bị log 3-4 lần làm nhiễu log và tốn I/O. Chọn một nơi log duy nhất: {{@RestControllerAdvice}} hoặc biên consumer.
+
+~~~seq
+title: Loi trong CompletableFuture bi mat neu khong xu ly
+actors: Caller | Service | CompletableFuture
+Caller -> Service: goi supplyAsync
+Service -> CompletableFuture: tra ve future, loi o trong
+CompletableFuture --> Caller: tra ve ngay chua biet loi
+note Service..CompletableFuture: can exceptionally/handle neu khong loi bi mat
+~~~
+
+- **Async/CompletableFuture:** lỗi nằm bên trong future, không ném ra luồng gọi ngay lập tức. Nếu không gọi {{exceptionally()}}/{{handle()}} hoặc log ở {{whenComplete()}}, lỗi biến mất im lặng, monitoring không thấy, và chưa kể retry nào sẽ chạy. Với Stream, checked exception không thể ném trực tiếp trong lambda — phải wrap hoặc dùng try/catch bên trong lambda.
+
+### Bảng so sánh
+| Loại | Ví dụ | Dùng khi | Cách xử lý |
+|---|---|---|---|
+| Checked | SQLException, IOException | lỗi hệ thống do hoàn cảnh ngoài, caller phải quyết định | bắt, wrap thêm ngữ cảnh, hoặc khai báo throws |
+| Unchecked | BusinessException, NullPointerException | lỗi nghiệp vụ, lỗi lập trình | ném, không bắt rỗng, @RestControllerAdvice tập trung map sang HTTP |
+| Error | OutOfMemoryError | JVM không đáng tin | không bắt |
+
+### Pitfall production
+- {{catch (Exception e)}} rỗng và log-then-rethrow ở mọi tầng: cùng lỗi log 3-4 lần, khó định vị, tốn chi phí ghi log.
+- {{throw new RuntimeException(e.getMessage())}}: mất stacktrace gốc, nguyên nhân gốc cực kỳ khó truy tìm.
+- CompletableFuture không xử lý lỗi: nếu không ai quan sát future, lỗi nằm bên trong future mà không ai biết; dữ liệu có thể bị dùng khi vẫn tưởng thành công.
+- Checked exception trong Stream lambda: gây lỗi biên dịch, phải wrap hoặc xử lý trong lambda.
+- {{@Transactional}}: checked exception **không** rollback mặc định; nếu lỗi nghiệp vụ là checked mà quên {{rollbackFor}}, dữ liệu bị nửa vời.
+
+### Ví dụ đời thực (production)
+Service thanh toán bắt {{SQLException}} ở repository rồi ném {{RuntimeException(e.getMessage())}} qua ba tầng. Controller trả 500 cho mọi lỗi, kể cả "thẻ hết hạn" (nên 402) và "hết kết nối DB" (nên 503). App mobile không phân biệt được, người dùng bấm lại nhiều lần → đơn trùng khoảng 120 đơn/ngày. Log không có stacktrace gốc, dev mất 4 ngày để khôi phục. Thiết kế lại: {{BusinessException}} unchecked có {{errorCode}} ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_SYSTEM_ERROR}}), một {{@RestControllerAdvice}} duy nhất map code sang HTTP status và ProblemDetail, chỉ log một lần ở advice kèm {{traceId}}, CompletableFuture dùng {{exceptionally()}} log và trả fallback. Kết quả: lỗi 500 giảm 90% (phần còn lại là lỗi thật), đơn trùng về 0, thời gian debug sự cố từ 4 ngày xuống 30 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia lỗi thành ba nhóm. Lỗi hệ thống như SQLException, IOException là checked — tôi bắt tại repository, wrap thành unchecked RepositoryException kèm cause để giữ stacktrace gốc và thêm ngữ cảnh nghiệp vụ. Lỗi nghiệp vụ như không tìm thấy đơn hàng tôi dùng unchecked BusinessException mang errorCode ổn định: signature gọn, dùng được trong lambda, và Spring rollback transaction mặc định với unchecked. Ở controller, một @RestControllerAdvice duy nhất map errorCode sang HTTP status và ProblemDetail, không lộ stacktrace hay tên bảng ra client, và chỉ log một lần kèm traceId — tránh log-then-rethrow ở mọi tầng khiến cùng lỗi xuất hiện 3-4 lần trong log. Với CompletableFuture, lỗi nằm trong future nên tôi luôn gọi exceptionally() hoặc handle(), nếu không lỗi sẽ biến mất im lặng và monitoring không thấy. Trong Stream/lambda không khai báo checked exception, nên tôi wrap hoặc xử lý bên trong lambda. Pitfall tôi hay gặp: throw new RuntimeException(e.getMessage()) làm mất stacktrace, và catch (Exception e) rỗng nuốt lỗi."
+
+> Senior tip: errorCode nên là enum/constant ổn định và không đổi nghĩa theo thời gian vì client và monitoring thường parse mã này. Với lỗi 5xx, log kèm correlation ID và đừng log toàn bộ payload nếu có dữ liệu cá nhân (PCI, PII).`,
+  follow: [
+    'Vì sao lỗi nghiệp vụ nên là unchecked trong service Spring?',
+    'Làm sao giữ nguyên cause khi wrap SQLException, và sai lầm thường gặp là gì?',
+    'Lỗi trong CompletableFuture không xử lý sẽ ra sao, và cách khắc phục?'
+  ],
+  tags: ['exception', 'checked', 'unchecked', 'cause', 'CompletableFuture', 'error handling', 'service layer', 'transaction'],
+  refs: [
+    { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' }
+  ]
+},
+{
+  id: 'core-140',
+  topic: 'core',
+  level: 'lead',
+  q: 'Bạn thiết kế event bus nội bộ: handler đăng ký cho sự kiện cha (Notification) cũng phải xử lý được sự kiện con (EmailNotification), và có handler nhận mọi loại sự kiện. Dùng generic wildcard PECS thiết kế API này, giải thích vì sao List<EmailNotification> không gán cho List<Notification>, và khi nào KHÔNG dùng wildcard ở kiểu trả về.',
+  a: `**Tóm tắt:** Generic trong Java là invariant: {{List<EmailNotification>}} **không phải** là subtype của {{List<Notification>}} mặc dù {{EmailNotification}} là subtype của {{Notification}} — nếu gán được, ta có thể thêm {{SMSNotification}} vào danh sách {{EmailNotification}} và phá an toàn kiểu. Wildcard mở rộng theo một chiều an toàn theo quy tắc PECS: **Producer Extends** ({{? extends T}}, chỉ đọc ra), **Consumer Super** ({{? super T}}, chỉ ghi vào). Trong event bus, handler đăng ký dùng {{Consumer<? super T>}} (contravariance: handler của {{Notification}} có thể xử lý {{EmailNotification}}), và tham số nhận danh sách để đọc dùng {{List<? extends Event>}} (covariance); kiểu trả về nên cụ thể, không dùng wildcard vì gây khó xử lý cho caller.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Invariant:** {{List<Dog>}} không gán cho {{List<Animal>}}. Java chọn invariant để an toàn: nếu cho phép, {{list.add(new Cat())}} vào biến kiểu {{List<Animal>}} trỏ đến {{List<Dog>}} sẽ gây {{ClassCastException}} ở nơi khác, xa chỗ gây lỗi.
+- **{{? extends T}} (Producer Extends):** đọc được {{T}} (hoặc subtype), **không ghi** (trừ {{null}}) vì compiler không biết subtype cụ thể. Dùng cho nguồn dữ liệu: {{List<? extends Event>}} đọc được {{Event}}.
+- **{{? super T}} (Consumer Super):** ghi được {{T}}, đọc ra chỉ {{Object}}. Dùng cho đích: {{Consumer<? super Notification>}} nhận handler của {{Notification}} hoặc {{Object}} — handler cha xử lý được sự kiện con.
+- **Type erasure:** {{List<EmailNotification>}} và {{List<Notification>}} cùng là {{List}} tại runtime; wildcard chỉ tồn tại compile-time. Không dùng {{instanceof List<EmailNotification>}}.
+
+~~~seq
+title: Event bus handler cha nhan su kien con
+actors: Publisher | Bus | HandlerCha | HandlerCon
+Publisher -> Bus: publish(EmailNotification)
+Bus -> HandlerCha: callback (dang ky cho Notification)
+Bus -> HandlerCon: callback (dang ky cho EmailNotification)
+note Publisher..Bus: tim handler theo lop sach va cac lop cha
+~~~
+
+### Bảng so sánh PECS
+| Vai trò | Wildcard | Ý nghĩa | Ví dụ |
+|---|---|---|---|
+| Producer (nguồn) | {{? extends Event}} | đọc ra Event, không ghi | {{List<? extends Event>}}, {{Function<? super T, ? extends R>}} |
+| Consumer (đích) | {{? super T}} | ghi được T, đọc ra Object | {{Consumer<? super Notification>}}, {{Comparator<? super T>}} |
+| Trả về | kiểu cụ thể | tránh {{?}} để caller dễ dùng | {{List<Event>}}, không phải {{List<? extends Event>}} |
+
+### Code minh hoạ event bus
+~~~java
+public class EventBus {
+    private final Map<Class<? extends Event>, List<Consumer<?>>> handlers = new ConcurrentHashMap<>();
+    private final List<Event> history = new CopyOnWriteArrayList<>();
+
+    // handler cha (Consumer<Notification>) co the xu ly su kien con (EmailNotification)
+    public <T extends Event> void subscribe(Class<T> eventType, Consumer<? super T> handler) {
+        handlers.computeIfAbsent(eventType, k -> new CopyOnWriteArrayList<>()).add(handler);
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T extends Event> void publish(T event) {
+        history.add(event);
+        Class<?> type = event.getClass();
+        while (type != null && type != Object.class) {
+            List<Consumer<?>> list = handlers.get(type);
+            if (list != null) {
+                for (Consumer<?> h : list) {
+                    ((Consumer<T>) h).accept(event);   // an tai: handler dang ky cho lop hoac lop cha
+                }
+            }
+            type = type.getSuperclass();
+        }
+    }
+
+    // KHONG tra List<? extends Event> — caller bi van vo i
+    public List<Event> getHistory() { return history; }
+}
+
+// Dung:
+bus.subscribe(Notification.class, (Notification n) -> log.info("cha: {}", n));   // nhan EmailNotification
+bus.subscribe(EmailNotification.class, (EmailNotification e) -> ...);               // chi Email
+bus.publish(new EmailNotification("order-1", "thanh toan thanh cong"));
+~~~
+
+Lưu ý: publish nên tìm handler theo lớp sự kiện **và các lớp cha** (isAssignableFrom) cho handler đăng ký cho supertype nhận được sự kiện con.
+
+### Pitfall production
+- **Trả kiểu wildcard** ({{List<? extends Event>}}) làm caller phải xử lý {{?}}, gần như không làm gì được ngoài đọc → trả kiểu cụ thể ({{List<Event>}}).
+- **{{? super}} chỉ an toàn khi chỉ ghi vào;** đọc ra chỉ được {{Object}}.
+- **Không lạm dụng wildcard ở mọi chỗ:** nếu caller chỉ cần đọc và biết kiểu, dùng kiểu cụ thể.
+- **Cast unchecked** trong publish cần chú ý: chỉ an toàn vì handler được đăng ký kèm class tương ứng, và publish duyet các lớp cha.
+- Ép {{List<EmailNotification>}} sang {{List<Notification>}} không được; phải dùng {{List<? extends Notification>}} nếu chỉ đọc.
+
+### Ví dụ đời thực (production)
+Hệ thống thông báo nội bộ: 5 loại sự kiện ({{EmailNotification}}, {{SMSNotification}}, {{PushNotification}} kế thừa {{Notification}}). Ban đầu team viết {{subscribe(Class<Notification>, Consumer<Notification>)}} — mỗi loại sự kiện phải đăng ký riêng, handler SMS không nhận được sự kiện Email. Thiết kế lại theo PECS: {{subscribe(Class<T>, Consumer<? super T>)}} — handler đăng ký cho {{Notification}} tự động nhận tất cả subtype, handler đăng ký cho {{EmailNotification}} chỉ nhận Email. Một handler chung ({{Consumer<Object>}}) xử lý logging và metric cho mọi sự kiện. Sau 3 tháng, thêm loại sự kiện {{WhatsAppNotification}} không cần sửa event bus. Một lần dev trả {{List<? extends Event>}} từ hàm lọc, caller không thể thêm vào danh sách và phải cast lửng — refactor thành trả {{List<Event>}} cụ thể.
+
+### Trả lời mẫu khi phỏng vấn
+"Generic trong Java là invariant: List<EmailNotification> không gán cho List<Notification>, mặc dù EmailNotification là subtype của Notification — nếu không, ta có thể thêm SMSNotification vào danh sách EmailNotification và phá an toàn kiểu. Wildcard mở rộng theo một chiều an toàn: quy tắc PECS, nguồn chỉ để đọc thì ? extends Event, đích chỉ để ghi thì ? super T. Trong event bus, tôi viết subscribe(Class<T>, Consumer<? super T>): handler đăng ký cho Notification (cha) có thể xử lý EmailNotification (con) vì Consumer<? super Notification> chấp nhận subtype; publish duyet lớp sự kiện và các lớp cha để gọi handler phù hợp. Tham số chỉ đọc danh sách sự kiện thì tôi dùng List<? extends Event>; kiểu trả về tôi luôn cụ thể (List<Event>), không trả List<? extends Event> vì caller sẽ bị van vo i voi dau hoi va kho deu. Type erasure nghĩa wildcard chi ton tai compile-time, List<EmailNotification> va List<Notification> cung la List tai runtime, khong su dung instanceof voi kieu generic. Pitfall: ? super chi an toan khi ghi, doc ra chi duoc Object; va khong tra kieu wildcard o API public."
+
+> Senior tip: thiết kế thư viện, dùng wildcard ở **input** để người dùng truyền nhiều loại hơn; kiểu trả về để cụ thể. Wildcard chỉ tồn tại compile-time (type erasure), runtime không biết — đừng dựa vào nó cho kiểm tra kiểu runtime.`,
+  follow: [
+    'Vì sao List<EmailNotification> không gán cho List<Notification>?',
+    'Consumer<? super Notification> có nghĩa là gì và handler cha xử lý sự kiện con được không?',
+    'Tại sao không nên trả List<? extends Event> từ API public?'
+  ],
+  tags: ['generics', 'PECS', 'wildcard', 'invariant', 'event bus', 'type erasure', 'covariance', 'contravariance', 'lead'],
+  refs: [
+    { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' }
+  ]
+},
 );
