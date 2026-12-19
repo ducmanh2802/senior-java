@@ -18666,6 +18666,299 @@ SET work_mem = '64MB';  -- tăng cho phiên làm việc, sau đó chạy lại E
 Nếu Disk giảm xuống 0 và Sort Method thành "in-memory" là vấn đề đã cải thiện.
 
 > Senior tip: work_mem là **mỗi phép sắp xếp/hash trong một truy vấn**, không phải tổng cho toàn câu. Một join có nhiều Sort/Hash có thể dùng nhiều lần work_mem. Tăng quá cao với nhiều kết nối đồng thời có thể làm tràn RAM server. Ưu tiên tạo index phù hợp để loại bỏ Sort trước khi tăng work_mem.`
+  },
+  {
+    id: 'qz-testing-111',
+    topic: 'testing', level: 'mid',
+    q: `Bạn có class test OrderServiceTest với @BeforeAll static và một lớp @Nested DiscountTest bên trong. Phát biểu nào đúng về @Nested và lifecycle?`,
+    options: [
+      '@Nested phải là lớp static và không thể truy cập field instance của lớp cha, nên @BeforeAll luôn cần static.',
+      '@BeforeAll của lớp @Nested chạy trước @BeforeAll của lớp cha, nên khởi tạo luôn được trước khi khởi tạo lớp cha.',
+      '@Nested mặc định là inner class không static và giữ tham chiếu lớp cha nên có thể đọc field instance của lớp cha; với lifecycle mặc định PER_METHOD, @BeforeAll trong @Nested vẫn phải static.',
+      '@Nested chỉ được chứa @Test, không được chứa @BeforeEach hay @BeforeAll.'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: @Nested mặc định là inner class không static, giữ tham chiếu lớp cha, nên đọc được field instance của lớp cha; với lifecycle mặc định PER_METHOD, @BeforeAll trong @Nested vẫn phải static.**
+
+### Vì sao đúng
+@Nested đánh dấu một lớp test lồng bên trong lớp test cha. Mặc định nó là inner class (không static). Inner class có tham chiếu tới instance của lớp cha, nên field khai báo ở lớp cha (ví dụ một repository fake hoặc client test) vẫn đọc được từ trong @Nested.
+
+JUnit 5 mặc định dùng lifecycle PER_METHOD: mỗi test method (kể cả method trong @Nested) có một instance mới của lớp test tương ứng. @BeforeAll chạy trước mọi method trong class hoặc lớp lồng và lúc đó chưa có instance để gọi, nên nó phải static, trừ khi bật PER_CLASS cho class đó. Vì vậy @BeforeAll trong @Nested cũng phải static theo mặc định.
+
+Thứ tự vòng đời khi có cả lớp cha và lớp lồng (định hướng): @BeforeAll của lớp cha, rồi @BeforeAll của lớp @Nested, rồi với từng test là @BeforeEach của lớp cha, @BeforeEach của lớp @Nested, test, @AfterEach của lớp lồng, @AfterEach của lớp cha. Điều này giúp khởi tạo chung ở lớp cha và khởi tạo riêng ở từng nhóm lồng.
+
+### Vì sao các phương án còn lại sai
+- **Phải là static**: @Nested được thiết kế cho inner class không static để truy cập state của lớp cha; static nested class không có tham chiếu lớp cha và không dùng như @Nested thông thường.
+- **@BeforeAll lồng chạy trước lớp cha**: sai, khởi tạo của lớp cha phải xong trước; lớp lồng phụ thuộc trạng thái của lớp cha.
+- **Chỉ được chứa @Test**: sai, @Nested có thể chứa @BeforeEach, @AfterEach, @BeforeAll, @AfterAll, @Test và cả @Nested lồng nữa.
+
+### Đi từng bước cho người mới
+Hãy hình dung lớp cha là tổ và @Nested là nhóm con trong cùng tổ. Nhóm con dùng chung người đại diện (instance) của tổ nên thấy được sổ tay (field) của tổ. Nhưng nhóm con phải khởi tạo sau tổ; và bước khởi tạo toàn cục (@BeforeAll) phải chạy trước khi có nhóm con nào, nên nó là static, không gắn với một nhóm con cụ thể.
+
+> Senior tip: đừng dùng @Nested chỉ để gom tên test; hãy dùng khi nhóm test có state hoặc setup riêng. Nhớ reset state trong @BeforeEach, vì nếu bật PER_CLASS thì instance được chia sẻ và dễ rò rỉ.`
+  },
+  {
+    id: 'qz-testing-112',
+    topic: 'testing', level: 'senior',
+    q: `Hàm label(String name) trả về "mặc định" nếu name là null, ngược lại trả về ngoặc vuông quanh name: "[" + name + "]". Bạn dùng @ParameterizedTest với @CsvSource, dòng dữ liệu ",100" (ô đầu rỗng). Kết quả đúng là gì?`,
+    options: [
+      '@CsvSource mặc định coi ô rỗng là null, nên label nhận null và trả "mặc định"; nếu không khớp thì do cách khai báo @CsvSource.',
+      '@CsvSource mặc định biến ô rỗng thành chuỗi rỗng "" chứ không phải null, nên label nhận "" và trả "[]"; muốn null phải đặt nullValues hoặc dùng @MethodSource với Arguments.of((String) null, ...).',
+      '@CsvSource không cho phép ô rỗng, JUnit báo lỗi ngay khi parse dòng dữ liệu.',
+      'Ô rỗng trong @CsvSource được bỏ qua hoàn toàn, nên method không được gọi cho dòng đó.'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: @CsvSource mặc định biến ô rỗng thành chuỗi rỗng "", không phải null; muốn null phải cấu hình nullValues hoặc dùng @MethodSource.**
+
+### Vì sao đúng
+@CsvSource đọc từng dòng CSV và tách theo delimiter. Mỗi ô là một chuỗi text. Giá trị "rỗng" (ô trống giữa hai dấu phẩy, ví dụ ",100") theo mặc định được map sang emptyValue, mà mặc định là chuỗi rỗng "". Nó không tự biến thành null, vì null và "" là hai thứ khác nhau trong Java: null là không có tham chiếu, "" là một chuỗi có độ dài 0.
+
+Với label(String name), name = "" thì biểu thức name == null là false, nên kết quả là "[]" (ngoặc vuông quanh chuỗi rỗng), không phải "mặc định". Đó là lý do test kỳ vọng "mặc định" nhưng nhận "[]".
+
+Nếu muốn một chuỗi cụ thể biểu thị null, khai báo attribute nullValues, ví dụ @CsvSource(value = {"NULL,100"}, nullValues = "NULL") thì ô "NULL" được đổi thành null. Hoặc dùng @MethodSource trả Stream<Arguments> với Arguments.of((String) null, 100) để truyền null trực tiếp.
+
+### Vì sao các phương án còn lại sai
+- **Ô rỗng là null**: sai theo mặc định; cần nullValues.
+- **@CsvSource không cho ô rỗng**: sai, nó chấp nhận và map theo emptyValue.
+- **Bỏ qua dòng**: sai, mỗi dòng là một invocation, kể cả dòng có ô rỗng.
+
+### Đi từng bước cho người mới
+Hãy nhớ: dữ liệu test là text, còn Java có null. Việc chuyển text sang Java do annotation làm. @CsvSource là một lớp chuyển đổi; mặc định nó không có quy tắc "ô trống = null", nên bạn phải nói rõ nếu muốn. Khi test fail, hãy in ra giá trị thực nhận (log hoặc assert so sánh) để thấy nó là "" hay null.
+
+> Senior tip: với dữ liệu biên, dùng @MethodSource khi cần null hoặc object phức tạp; @CsvSource phù hợp giá trị đơn giản, dễ đọc. Và luôn kiểm tra cả null, "" và khoảng trắng nếu business phân biệt.`
+  },
+  {
+    id: 'qz-testing-113',
+    topic: 'testing', level: 'mid',
+    q: `Test dùng @ExtendWith(MockitoExtension.class) với mặc định strict stubs. Bạn stub gateway.charge(100) = true nhưng code đang test nhánh đơn không hợp lệ nên không gọi charge. Mọi assertion đều pass, nhưng Mockito báo lỗi. Nguyên nhân và cách xử lý đúng nhất?`,
+    options: [
+      'Strict stubs chỉ in warning, không bao giờ làm test fail; lỗi phải do assertion khác.',
+      'UnnecessaryStubbingException chỉ xảy ra khi assertion fail, nên phải sửa assertion.',
+      'Phải tắt strict stubs toàn dự án bằng @MockitoSettings(strictness = Strictness.LENIENT) vì stub thừa luôn là lỗi.',
+      'Stub không được dùng nào gây UnnecessaryStubbingException và làm test fail dù assertion pass; cách đúng là dùng stub đó, bỏ nó, hoặc đánh dấu lenient() cho stub thừa (bật LENIENT toàn cục ít khuyến nghị vì che lỗi).'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: stub không được dùng gây UnnecessaryStubbingException và làm test fail dù assertion pass; cách đúng là dùng stub, bỏ stub, hoặc đánh dấu lenient() cho stub thừa.**
+
+### Vì sao đúng
+Khi dùng @ExtendWith(MockitoExtension.class), Mockito mặc định bật strict stubs (Strictness.STRICT_STUBS). Strict stubs theo dõi mọi stub khai báo và kiểm tra sau khi test: nếu một stub không bao giờ khớp bất kỳ lần gọi nào (stub thừa, hoặc stub sai đối số/điều kiện), Mockito báo UnnecessaryStubbingException và kết thúc test ở trạng thái fail. Lỗi này không phụ thuộc assertion: cả nếu mọi assertion đều pass, test vẫn đỏ vì stub chết.
+
+Lợi ích: stub thừa thường là dấu hiệu bạn sửa code nhưng quên cập nhật test, hoặc stub một đường không còn chạy; strict stubs giúp phát hiện sớm thay vì để stub chết làm test nhầm.
+
+Cách xử lý: một nếu stub thực sự cần, đảm bảo code test đi qua đúng đối số; hai nếu không cần, xóa stub; ba nếu cố ý không dùng (ví dụ stub cho nhánh không chạy ở test này), dùng lenient() trên stub đó: lenient().when(...). Khi đó stub không bị tính là thừa. Bật LENIENT toàn cục bằng @MockitoSettings(strictness = Strictness.LENIENT) là ít khuyến nghị vì nó che lỗi cho toàn bộ test class.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ warning**: sai, mặc định là lỗi fail, trừ khi bạn tắt strict.
+- **Chỉ khi assertion fail**: sai, lý do fail là stub thừa, không phải assertion.
+- **Tắt strict toàn cục**: sai, làm mất lợi ích kiểm soát; nên xử lý cục bộ.
+
+### Đi từng bước cho người mới
+Hãy coi stub như hợp đồng dự định: bạn nói cho mock trả gì khi được gọi. Nếu sau khi chạy test không ai gọi đúng ca đó, Mockito hỏi: tại sao bạn vẫn khai báo? Câu trả lời hợp lý là dùng nó hoặc xóa nó. lenient() là cách nói cái này cố ý chưa dùng.
+
+> Senior tip: khi refactor, chạy test với strict stubs (mặc định) trước khi xóa; nếu thấy UnnecessaryStubbing, hãy kiểm tra xem đó là stub sai chỗ hay test không đi nhánh nào. Đừng vội bật LENIENT.`
+  },
+  {
+    id: 'qz-testing-114',
+    topic: 'testing', level: 'senior',
+    q: `Bạn có spy PaymentService (đóng gói object thật) muốn giả lập validate(order) = false để place không gọi repository. Cách stub nào đúng?`,
+    options: [
+      'when(spy.validate(any(Order.class))).thenReturn(false) là đúng và an toàn, vì spy chỉ là mock có thể stub bất kỳ method nào.',
+      'doReturn(false).when(spy).validate(any(Order.class)) và when(spy.validate(any(Order.class))).thenReturn(false) tương đương tuyệt đối với spy.',
+      'when(spy.validate(any(Order.class))).thenReturn(false) sẽ gọi method thật validate trong lúc stub (spy mặc định CALLS_REAL_METHODS), có thể thao tác repository hoặc side effect; dùng doReturn(false).when(spy).validate(any(Order.class)) để stub không gọi thật.',
+      'spy không thể stub phương thức nào, phải tạo mock thuần.'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: khi() gọi method thật của spy trong lúc stub; dùng doReturn().when(spy).method() để stub mà không gọi thật. Chính xác hơn: when(spy.validate(any())) sẽ gọi validate thật; doReturn(false).when(spy).validate(any(...)) là cách đúng.**
+
+### Vì sao đúng
+Spy là mock phần lớn: nó wraps object thật và mặc định gọi thật khi method không bị stub (CALLS_REAL_METHODS). Khi viết when(spy.validate(any())), Mockito phải gọi spy.validate(...) như một biểu số để biết stub cho method nào và đối số nào. Với spy, lệnh gọi này đi tới method thật, nên logic bên trong validate chạy (ví dụ query repository, ghi log, tính giá). Nếu validate có side effect hoặc ném lỗi, stubbing có thể fail hoặc gây thay đổi state ngoài ý muốn.
+
+doReturn(false).when(spy).validate(any(Order.class)) là cách stub không kích hoạt method thật: Mockito cài stub trực tiếp mà không thực thi invocation đó. Vì vậy với spy, đặc biệt khi method có side effect hoặc không nên chạy trong test, dùng doReturn.
+
+Với mock thuần (không spy), when() là chuẩn và an toàn vì mock không gọi real method; doReturn cũng dùng được nhưng khi thường ít cần.
+
+### Vì sao các phương án còn lại sai
+- **when là an toàn với spy**: sai, đó chính là cái bẫy; spy gọi real.
+- **Hai cách tương đương**: sai, khác ở chỗ có hoặc không gọi real method.
+- **doReturn chỉ cho void**: sai, doReturn dùng cho method trả giá trị; method void dùng doNothing, doThrow hoặc doAnswer.
+- **spy không stub được**: sai, spy stub được method; chỉ là cần cẩn thận.
+
+### Đi từng bước cho người mới
+Hãy nhớ ba thứ: object thật, spy (bọc object thật, gọi thật nếu chưa stub), và stub (đổi hành vi cho một số lần gọi). when() hoạt động như gọi method để xem nó trả gì, rồi ghi nhớ câu trả lời đó. Với spy, lần gọi đó là thật nên có thể chạy code. doReturn là ghi nhớ trả lời mà không gọi.
+
+> Senior tip: với spy, hãy kiểm tra xem method bị stub có side effect hay không. Nếu có, ưu tiên refactor để tách logic khỏi side effect và inject dependency, thay vì spy toàn bộ service.`
+  },
+  {
+    id: 'qz-testing-115',
+    topic: 'testing', level: 'lead', multi: true,
+    q: `Spring Boot 3.1+ dùng Testcontainers với PostgreSQL. Bạn đang viết @DynamicPropertySource để gán spring.datasource.url, username và password từ container. Phát biểu nào đúng? (Chọn 2)`,
+    options: [
+      '@ServiceConnection trên bean container (ví dụ @Bean @ServiceConnection PostgreSQLContainer<?> pg) cho Spring Boot tự suy ra connection details (jdbc url, user, password, driver) và cấu hình DataSource, không cần @DynamicPropertySource thủ công.',
+      '@ServiceConnection cần bạn tự khai báo spring.datasource.url và password trong application.yml, vì nó chỉ log thông tin container.',
+      '@ServiceConnection thay thế Docker: nó chạy database trong RAM của JVM nên không cần Docker Engine.',
+      '@ServiceConnection hỗ trợ nhiều container phổ biến (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle...) qua cơ chế ContainerConnectionDetailsFactory, nên thường không phải map thủ công từng loại.',
+      '@ServiceConnection chỉ dùng được cho PostgreSQL, không hỗ trợ MySQL hay MariaDB.'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng: @ServiceConnection tự cấu hình DataSource từ container và hỗ trợ nhiều loại container qua ContainerConnectionDetailsFactory.**
+
+### Vì sao đúng
+@ServiceConnection là tính năng của Spring Boot (từ 3.1) phối hợp với Testcontainers. Bạn khai báo một bean container (ví dụ PostgreSQLContainer) và gắn @ServiceConnection. Spring Boot tìm ra loại container và cung cấp connection details (jdbc url, username, password, driver) để DataSource hoặc JdbcTemplate dùng tự động. Nhờ vậy không phải viết @DynamicPropertySource để gán tay spring.datasource.url, username, password, và không phải tự gọi getJdbcUrl()...
+
+Hệ quả: test gọn hơn, ít lỗi cấu hình, và cùng một bộ code chạy với nhiều loại DB nếu container tương ứng. Vẫn cần dependency Testcontainers cho DB đó và spring-boot-testcontainers (đối chiếu version). @ServiceConnection không thay thế Docker: container vẫn chạy trong Docker hoặc môi trường tương thích.
+
+Ngoài ra, Spring Boot có factory cho nhiều container phổ biến, nên bạn thường không phải tự viết map connection details cho từng loại. Nếu dùng loại lạ, có thể tự viết ConnectionDetailsFactory.
+
+### Vì sao các phương án còn lại sai
+- **Phải khai báo url và password**: sai, đó là việc @ServiceConnection làm thay.
+- **Chạy trong RAM không cần Docker**: sai, Testcontainers cần Docker hoặc môi trường tương thích; nó không chạy DB in-memory trong JVM.
+- **Chỉ PostgreSQL**: sai, có hỗ trợ nhiều loại qua factory; danh sách cụ thể phụ thuộc phiên bản dependency.
+
+### Đi từng bước cho người mới
+Hãy hình dung @ServiceConnection như một người chuyển tiếp: bạn đưa container, nó đọc loại container và chuẩn bị thông tin kết nối cho DataSource. @DynamicPropertySource là cách làm tay việc đó. Cả hai đều hợp lệ; @ServiceConnection giảm công và lỗi, @DynamicPropertySource linh hoạt khi cần ghi đè phức tạp.
+
+> Senior tip: khi dùng nhiều container (ví cả Postgres cho test và Redis cho cache), kiểm tra lại thứ tự khởi động và tên bean để DataSource không lấy nhầm connection details; @ServiceConnection gắn đúng bean container tương ứng.`
+  },
+  {
+    id: 'qz-testing-116',
+    topic: 'testing', level: 'mid',
+    q: `Dự án Spring Boot 3.3 dùng @MockBean trong @WebMvcTest. Team nâng lên Spring Boot 3.4 (Spring Framework 6.2). Phát biểu nào đúng?`,
+    options: [
+      '@MockBean bị xoá hoàn toàn từ 3.4, code cũ không biên dịch được, phải viết lại từ đầu.',
+      '@MockBean bị deprecated từ Spring Boot 3.4 và được thay bằng @MockitoBean (có sẵn từ Spring Framework 6.2); trên 3.4 @MockBean vẫn chạy nhưng đã deprecated, @MockitoBean là cách mới được khuyến nghị.',
+      '@MockitoBean chỉ dùng cho @SpringBootTest, không dùng được trong @WebMvcTest hay slice test.',
+      '@MockBean và @MockitoBean hoàn toàn khác mục đích: @MockBean mock bean trong context, @MockitoBean chỉ mock static method.'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: @MockBean bị deprecated từ Spring Boot 3.4 và thay bằng @MockitoBean có sẵn từ Spring Framework 6.2; trên 3.4 @MockBean vẫn chạy nhưng deprecated.**
+
+### Vì sao đúng
+Spring Framework 6.2 (đi kèm Spring Boot 3.4) giới thiệu @MockitoBean và @SpyBean trong spring-test, thay cho @MockBean và @SpyBean của Spring Boot. Mục tiêu là gom annotation mock vào Spring Test (framework) thay vì phụ thuộc module test của Boot, và chuẩn hóa cách thay bean trong context. @MockBean vẫn tồn tại trên 3.4 để tương thích, nhưng đã deprecated; dự án mới nên dùng @MockitoBean và @SpyBean.
+
+Chuyển đổi chủ yếu là đổi tên annotation, ngữ cảnh sửa tương tự: đặt trên field trong test và Spring thay bean cùng loại hoặc cùng tên trong test context. Vì là thay thế trực tiếp, code @WebMvcTest hoặc @SpringBootTest thường chỉ cần đổi tên, nhưng phải kiểm tra version: @MockitoBean cần Spring Framework 6.2 trở lên (Boot 3.4 trở lên), nên không dùng được trên Boot 3.3 nếu framework cũ.
+
+### Vì sao các phương án còn lại sai
+- **Xoá ngay từ 3.4**: sai, 3.4 deprecated và giữ tương thích; thường bỏ ở version sau.
+- **@MockitoBean chỉ cho @SpringBootTest**: sai, nó dùng được trong slice test như @WebMvcTest vì nó là cơ chế thay bean trong test context.
+- **Khác mục đích (mock hay static)**: sai, cả hai đều thay bean trong test; @MockitoBean không chỉ mock static.
+
+### Đi từng bước cho người mới
+Hãy nghĩ đến annotation như cái áo của một cơ chế. Cơ chế thay bean trong test context vẫn vậy, nhưng áo được làm mới và đặt đúng chỗ (Spring Test). Khi upgrade, hãy đọc release note của Boot và Framework, rồi thay annotation và chạy test; đừng kết luận lỗi chỉ vì warning deprecated.
+
+> Senior tip: trong dự án nhiều module, chọn một annotation theo version framework tối thiểu, tránh trộn @MockBean và @MockitoBean trong cùng test để giảm ma sát. Ghi chú version trong README nếu team còn giữ 3.3.`
+  },
+  {
+    id: 'qz-testing-117',
+    topic: 'testing', level: 'mid',
+    q: `PaymentService.calculateTotal(List<Order> orders) có 12 dòng (vòng lặp, cộng dồn, nhánh giảm giá). Test chỉ gọi method với 2 đơn và không assert gì. JaCoCo báo 100% line coverage cho method. Phát biểu nào đúng?`,
+    options: [
+      '100% coverage đảm bảo kết quả đúng vì mọi dòng đã chạy; không cần thêm assertion.',
+      'JaCoCo kiểm tra giá trị trả về nên nếu total sai sẽ báo coverage không đạt.',
+      'Coverage 100% nghĩa là mọi nhánh if/else đã chạy, nên logic chắc chắn đúng.',
+      'Coverage chỉ đo dòng đã thực hiện, không đo assertion hay giá trị; test có thể pass 100% dù return sai, nên phải assert kết quả và cân nhắc branch coverage hoặc mutation testing.'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: coverage chỉ đo dòng đã thực hiện, không đo assertion hay giá trị; test có thể 100% line coverage dù kết quả sai.**
+
+### Vì sao đúng
+Line coverage (JaCoCo) thống kê những dòng code đã được thực hiện ít nhất một lần. Nếu test gọi calculateTotal với 2 đơn, cả vòng lặp, phép cộng và nhánh giảm giá (nếu đi vào) đều chạy, nên các dòng được đánh covered. Nhưng coverage không quan tâm kết quả cuối cùng có đúng hay không; test không assert nên sai số vẫn "qua" dòng. Ví dụ nếu code cộng sai một đơn (nhân 2 thay vì 100) nhưng test chỉ gọi, JaCoCo vẫn 100% dòng và test vẫn xanh.
+
+Đây là lý do coverage là chỉ báo "đã bao phủ code", không phải "đã kiểm chứng logic". Muốn phát hiện lỗi, cần assert giá trị hoặc phản hồi (hoặc side effect). Branch coverage bổ sung: kiểm cả nhánh true và false của if; JaCoCo báo branch riêng, nhưng cũng không thay assertion.
+
+### Vì sao các phương án còn lại sai
+- **100% đảm bảo đúng**: sai, coverage không đo giá trị.
+- **JaCoCo kiểm tra giá trị**: sai, nó chỉ instrument việc thực thi dòng hoặc branch.
+- **100% nghĩa là mọi nhánh**: sai, line coverage không đảm bảo branch; cần đọc report branch.
+
+### Đi từng bước cho người mới
+Hãy hình dung coverage là đã đi qua từng bước đường. Test không assert giống như bạn chạy đủ các bước nhưng không kiểm tra kết quả cuối có đúng không. Thêm assert (ví dụ assertEquals(expectedTotal, actualTotal)) là bước quan trọng nhất, không phải thêm test cho nhiều dòng.
+
+> Senior tip: hãy dùng coverage làm màng lọc theo package hoặc rủi ro, và đọc branch coverage; 100% line với 0 assertion là dấu hiệu test vô nghĩa. Kết hợp review code và mutation testing để đánh giá chất lượng.`
+  },
+  {
+    id: 'qz-testing-118',
+    topic: 'testing', level: 'senior',
+    q: `OrderService.place(Order) gọi orderRepo.save(order) trong @Transactional. Unit test mock OrderRepository và verify save được gọi; test xanh. Bug thật ở production: một lỗi constraint hoặc transaction khiến save không commit hoặc ném lỗi ở tầng DB, unit test không bắt. Cách tiếp cận tốt nhất?`,
+    options: [
+      'Xóa unit test mock, chỉ giữ test mock vì nhanh và không cần DB.',
+      'Giữ unit test cho logic và service, thêm @DataJpaTest hoặc test tích hợp Testcontainers PostgreSQL để chạy repository, mapping và transaction với DB thật (hoặc DB giống production), vì mock bỏ qua biên persistence.',
+      'Tăng số mock cho repository trong unit test để bao phủ mọi trường hợp DB; bug sẽ tự hiện ở unit test.',
+      '@SpringBootTest với H2 in-memory luôn đủ thay Testcontainers, kể cả SQL dialect riêng của PostgreSQL.'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: giữ unit test mock cho logic, thêm @DataJpaTest hoặc Testcontainers PostgreSQL để kiểm repository, mapping và transaction với DB thật; mock bỏ qua biên persistence.**
+
+### Vì sao đúng
+Unit test mock OrderRepository: OrderService nhận một đối tượng giả, gọi save(...), Mockito ghi nhận. Lớp persistence (Spring Data JPA, Hibernate, SQL, transaction) không chạy. Vì vậy lỗi như SQL sai dialect, mapping entity với cột sai, unique constraint, flush hoặc commit hoặc rollback, cascade, dirty checking không xuất hiện. Bug production mà save không commit có thể do transaction hoặc propagation hoặc từ chối của DB, mà unit test không thấy.
+
+@DataJpaTest là slice test cho JPA: cấu hình EntityManager, repositories và transaction, mặc định rollback sau test, nạp auto-config JPA; thường dùng database nhúng, có thể thay bằng Testcontainers (replace = NONE) để dùng PostgreSQL thật. Testcontainers chạy container DB giống production, phù hợp khi cần dialect hoặc extension (JSONB, index, hàm cửa sổ) hoặc xác nhận SQL thật.
+
+### Vì sao các phương án còn lại sai
+- **Xóa unit test**: sai, mất kiểm tra logic nhanh; cần cả hai tầng.
+- **Tăng mock**: sai, mock càng nhiều càng xa DB, không bắt được lỗi persistence.
+- **H2 luôn đủ**: sai, H2 khác PostgreSQL ở SQL, dialect và extension; query hợp lệ trên H2 có thể lỗi trên PostgreSQL, hoặc ngược lại.
+
+### Đi từng bước cho người mới
+Hãy chia việc cần kiểm theo biên: logic nghiệp vụ dùng unit test với mock; tương tác DB và JPA dùng slice hoặc integration với DB; luồng end-to-end dùng e2e ít. Mock là người chơi giả cho biên; nếu bug nằm ở chính người chơi thật, phải dùng người thật hoặc giống thật.
+
+> Senior tip: chọn DB test theo rủi ro: PostgreSQL thật hoặc Testcontainers cho query phức tạp, migration, constraint; H2 cho nhanh ở test đơn giản nếu chấp nhận khác biệt. Giữ test integration ít nhưng có giá trị và chạy ở CI.`
+  },
+  {
+    id: 'qz-testing-119',
+    topic: 'testing', level: 'senior', multi: true,
+    q: `Service gửi sự kiện qua @Async trên executor của Spring. Test dùng Thread.sleep(1000) rồi assert kích thước queue; test xanh một mình nhưng flaky trong suite. Phát biểu nào đúng? (Chọn 2)`,
+    options: [
+      'Tăng Thread.sleep thành 10 giây là cách đúng, vì flaky chỉ do thời gian chờ ngắn.',
+      'Thay sleep bằng chờ chủ động theo điều kiện: CountDownLatch hoặc Awaitility hoặc join với callback và timeout, để test phụ thuộc sự kiện chứ không giây ngẫu nhiên.',
+      'Phải bỏ @Async khỏi production để test ổn định; test không cần kiểm tra bất đồng bộ.',
+      '@DirtiesContext giữa các test là đủ, vì lỗi do context dùng chung chứ không phải timing.',
+      'Có thể thay executor trong test bằng executor chạy đồng bộ (ví dụ SyncTaskExecutor) khi mục tiêu là kiểm logic để assert ngay; nhưng khi cần kiểm tra scheduling, parallelism hoặc ordering thật thì phải giữ async và chờ kết quả có timeout.'
+    ],
+    answer: [1, 4],
+    explain: `**Đáp án đúng: chờ chủ động theo điều kiện (CountDownLatch, Awaitility, join với timeout), hoặc thay executor bằng executor đồng bộ khi mục tiêu là logic.**
+
+### Vì sao đúng
+Thread.sleep(1000) là đợi bằng may rủi: test chỉ xanh khi task async hoàn tất trong 1 giây. Máy chậm, CI tải cao, scheduler khác thì fail flaky. Cách đúng là xác định kết quả nào chứng minh task đã chạy rồi chờ đúng kết quả đó: CountDownLatch cho callback, Awaitility poll trạng thái có timeout, CompletableFuture.join hoặc get với timeout, hoặc một sink hoặc test double nhận event và verify sau khi nhận. Timeout ngắn nhưng đủ giúp test fail nhanh khi treo thay vì chờ vô hạn.
+
+Thay executor bằng executor đồng bộ (ví dụ SyncTaskExecutor, hoặc executor một luồng chạy trực tiếp) khi mục tiêu là kiểm logic nghiệp vụ: task chạy trong call stack, assert ngay. Đánh đổi là không kiểm tra được scheduler, thread pool, ordering hay parallelism thật; nếu bug nằm ở tầng async, phải giữ async và chờ kết quả.
+
+### Vì sao các phương án còn lại sai
+- **Tăng sleep 10s**: sai, chỉ làm test chậm và vẫn có thể flaky; không xử lý gốc.
+- **Bỏ @Async khỏi production**: sai, thay đổi hành vi sản phẩm; test không nên định hình production để tự dễ.
+- **@DirtiesContext**: sai, reset context không sửa timing; flaky do async không phải context, trừ khi dùng chung state (trong trường hợp này là timing).
+
+### Đi từng bước cho người mới
+Hãy nghĩ chờ gì trước khi chờ bao lâu. Nếu event được đẩy vào queue, chờ queue hoặc processor báo xử lý xong; nếu chỉ cần kết quả, chờ CompletableFuture. Luôn có timeout để test fail rõ ràng thay vì treo.
+
+> Senior tip: đặt timeout theo p95 của môi trường CI, không theo máy dev; log event id để debug flaky. Tránh kiểm tra số phần tử trong queue nếu thứ tự hoặc kích thước không quan trọng; assert điều kiện nghiệp vụ.`
+  },
+  {
+    id: 'qz-testing-120',
+    topic: 'testing', level: 'mid',
+    q: `Test viết verify(orderRepo).save("SKU-1", anyInt()); orderRepo.save(String sku, int qty). Kết quả là gì?`,
+    options: [
+      'Không lỗi: Mockito tự xử lý, giá trị thô được so sánh trước matcher.',
+      'Lỗi ngay: "SKU-1" là giá trị thô nên Mockito không cho dùng; phải bỏ hết matcher và truyền giá trị thật.',
+      'Lỗi InvalidUseOfMatchersException: khi đã dùng một matcher thì mọi đối số phải là matcher; dùng eq("SKU-1") cho đối số đầu và anyInt() cho đối số sau.',
+      'Lỗi vì save có 2 tham số nên verify chỉ nhận một argument matcher.'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: lỗi InvalidUseOfMatchersException; khi dùng matcher thì mọi đối số phải là matcher, nên dùng eq("SKU-1") và anyInt().**
+
+### Vì sao đúng
+Mockito dùng argument matcher (any, anyInt, eq, nullable...) để khớp giá trị linh hoạt khi verify hoặc stub. Các matcher được đăng ký vào một bảng tạm theo thread. Nếu bạn trộn giá trị thô với matcher trong cùng một lần gọi, Mockito không biết giá trị thô là matcher hay dữ liệu thật, và báo lỗi InvalidUseOfMatchersException (thường có thông điệp rằng argument matchers chỉ dùng một lần per method parameter). Quy tắc: trong một lời gọi verify hoặc stub, nếu có matcher thì tất cả đối số phải là matcher.
+
+Cách đúng: verify(orderRepo).save(eq("SKU-1"), anyInt()); eq() bọc giá trị thành matcher, anyInt() là matcher cho int. Hoặc dùng ArgumentCaptor nếu cần đối tượng phức tạp. Nếu tất cả đối số đều là giá trị thô (không matcher) thì cũng hợp lệ, vì Mockito so sánh bằng equals; lỗi chỉ khi trộn.
+
+### Vì sao các phương án còn lại sai
+- **Tự xử lý, thô so sánh trước**: sai, Mockito không tự trộn; gặp trộn là lỗi.
+- **Phải bỏ hết matcher**: sai, không cần bỏ; dùng eq() cho đối số thô để thành matcher.
+- **Chỉ một matcher do 2 tham số**: sai, verify nhận mọi đối số, mỗi đối số một matcher.
+
+### Đi từng bước cho người mới
+Hãy nhớ: matcher là "câu điều kiện khớp", giá trị thô là "giá trị cụ thể". Trong cùng một lời gọi, Mockito cần một kiểu thống nhất. Nếu bạn muốn khớp một giá trị cụ thể, bọc nó bằng eq(); nếu muốn khớp bất kỳ, dùng anyInt() hoặc any(). Đừng trộn.
+
+> Senior tip: dùng matcher tường minh (eq, anyInt) cho rõ ràng, và tránh any() cho đối số quan trọng vì nó khớp mọi giá trị, có thể che bug. Nếu cần kiểm tra đối tượng phức tạp, dùng ArgumentCaptor hoặc custom ArgumentMatcher.`
   }
 );
 
