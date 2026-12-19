@@ -3,7 +3,15 @@
  * Run with: node scripts/test-sim.js
  * Exits with code 1 on failure.
  */
-const SimCore = require('../js/core/simcore.js');
+// SimCore lives at the top of js/views/sim.js (views load as ONE lazy file); evaluate that file with a stub App.
+const SimCore = (() => {
+  const noop = new Proxy(function () {}, { get: () => noop, apply: () => noop });
+  const ctx = { App: noop, console };
+  ctx.window = ctx; ctx.globalThis = ctx;
+  require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '../js/views/sim.js'), 'utf8'), ctx);
+  if (!ctx.SimCore) throw new Error('window.SimCore not defined by js/views/sim.js');
+  return ctx.SimCore;
+})();
 
 let passed = 0;
 let failed = 0;

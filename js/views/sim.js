@@ -1,3 +1,2015 @@
+/*
+ * SimCore — pure simulation logic for OS visualizations.
+ * Exported as window.SimCore and module.exports for Node tests.
+ * No DOM dependencies, no side effects.
+ */
+(function (root) {
+  'use strict';
+
+  const SimCore = {};
+
+  // ============================================================================
+  // CPU SCHEDULING
+  // ============================================================================
+
+  /**
+   * Process input for CPU scheduling.
+   * @typedef {Object} CpuProcess
+   * @property {string} name - Process name (e.g., "P1")
+   * @property {number} arrival - Arrival time (>= 0)
+   * @property {number} burst - CPU burst time (> 0)
+   * @property {number} priority - Priority (lower = higher priority, for Priority scheduling)
+   */
+
+  /**
+   * Scheduling algorithm types.
+   * @typedef {'fcfs'|'sjf'|'srtf'|'rr'|'priority'} SchedAlgorithm
+   */
+
+  /**
+   * A single timeline entry in the Gantt chart.
+   * @typedef {Object} GanttEntry
+   * @property {string} pid - Process name
+   * @property {number} start - Start time
+   * @property {number} end - End time
+   * @property {number} [queueIndex] - Index in ready queue at this moment (for visualization)
+   */
+
+  /**
+   * Result of a scheduling simulation.
+   * @typedef {Object} SchedResult
+   * @property {GanttEntry[]} timeline - Gantt chart entries
+   * @property {Object.<string, {waiting: number, turnaround: number, response: number}>} metrics - Per-process metrics
+   * @property {Object} avg - Average metrics {waiting, turnaround, response}
+   * @property {number} contextSwitches - Number of context switches
+   */
+
+  /**
+   * Default sample processes for the CPU scheduling demo.
+   * @type {CpuProcess[]}
+   */
+  SimCore.CPU_SAMPLE_PROCESSES = [
+    { name: 'P1', arrival: 0, burst: 8, priority: 3 },
+    { name: 'P2', arrival: 1, burst: 4, priority: 1 },
+    { name: 'P3', arrival: 2, burst: 9, priority: 4 },
+    { name: 'P4', arrival: 3, burst: 5, priority: 2 },
+  ];
+
+  /**
+   * Run FCFS (First-Come, First-Served) scheduling.
+   * @param {CpuProcess[]} processes
+   * @returns {SchedResult}
+   */
+  SimCore.runFCFS = function (processes) {
+    if (!processes || processes.length === 0) throw new Error('Empty process list');
+    const procs = processes.map(p => ({ ...p, remaining: p.burst, started: false, response: null }));
+    procs.sort((a, b) => a.arrival - b.arrival || a.name.localeCompare(b.name));
+
+    const timeline = [];
+    let time = 0;
+    let contextSwitches = 0;
+    let lastPid = null;
+
+    for (const p of procs) {
+      if (time < p.arrival) {
+        time = p.arrival;
+      }
+      if (!p.started) {
+        p.response = time - p.arrival;
+        p.started = true;
+      }
+      if (lastPid !== null && lastPid !== p.name) contextSwitches++;
+      lastPid = p.name;
+      timeline.push({ pid: p.name, start: time, end: time + p.burst });
+      time += p.burst;
+      p.remaining = 0;
+    }
+
+    return SimCore.computeMetrics(procs, timeline, contextSwitches);
+  };
+
+  /**
+   * Run SJF (Shortest Job First, non-preemptive) scheduling.
+   * @param {CpuProcess[]} processes
+   * @returns {SchedResult}
+   */
+  SimCore.runSJF = function (processes) {
+    const procs = processes.map(p => ({ ...p, remaining: p.burst, started: false, response: null, done: false }));
+    const timeline = [];
+    let time = 0;
+    let contextSwitches = 0;
+    let lastPid = null;
+    let completed = 0;
+    const n = procs.length;
+
+    while (completed < n) {
+      const available = procs.filter(p => !p.done && p.arrival <= time);
+      if (available.length === 0) {
+        time = Math.min(...procs.filter(p => !p.done).map(p => p.arrival));
+        continue;
+      }
+      available.sort((a, b) => a.burst - b.burst || a.arrival - b.arrival || a.name.localeCompare(b.name));
+      const p = available[0];
+      if (!p.started) {
+        p.response = time - p.arrival;
+        p.started = true;
+      }
+      if (lastPid !== null && lastPid !== p.name) contextSwitches++;
+      lastPid = p.name;
+      timeline.push({ pid: p.name, start: time, end: time + p.burst });
+      time += p.burst;
+      p.remaining = 0;
+      p.done = true;
+      completed++;
+    }
+
+    return SimCore.computeMetrics(procs, timeline, contextSwitches);
+  };
+
+  /**
+   * Run SRTF (Shortest Remaining Time First, preemptive) scheduling.
+   * @param {CpuProcess[]} processes
+   * @returns {SchedResult}
+   */
+  SimCore.runSRTF = function (processes) {
+    const procs = processes.map(p => ({ ...p, remaining: p.burst, started: false, response: null, done: false }));
+    const timeline = [];
+    let time = 0;
+    let contextSwitches = 0;
+    let lastPid = null;
+    let currentEntry = null;
+    let completed = 0;
+    const n = procs.length;
+
+    while (completed < n) {
+      const available = procs.filter(p => !p.done && p.arrival <= time);
+      if (available.length === 0) {
+        if (currentEntry) {
+          currentEntry.end = time;
+          currentEntry = null;
+        }
+        time = Math.min(...procs.filter(p => !p.done).map(p => p.arrival));
+        continue;
+      }
+      available.sort((a, b) => a.remaining - b.remaining || a.arrival - b.arrival || a.name.localeCompare(b.name));
+      const p = available[0];
+
+      if (lastPid !== null && lastPid !== p.name) {
+        contextSwitches++;
+      }
+      lastPid = p.name;
+
+      if (currentEntry && currentEntry.pid !== p.name) {
+        currentEntry.end = time;
+        currentEntry = null;
+      }
+
+      if (!currentEntry || currentEntry.pid !== p.name) {
+        currentEntry = { pid: p.name, start: time, end: time };
+        timeline.push(currentEntry);
+      }
+      if (!p.started) {
+        p.response = time - p.arrival;
+        p.started = true;
+      }
+
+      currentEntry.end = time + 1;
+      p.remaining--;
+      time++;
+
+      if (p.remaining === 0) {
+        p.done = true;
+        completed++;
+        currentEntry = null;
+        // Do NOT reset lastPid here - context switches should count when switching to next process
+      }
+    }
+
+    return SimCore.computeMetrics(procs, timeline, contextSwitches);
+  };
+
+  /**
+   * Run Round Robin scheduling.
+   * @param {CpuProcess[]} processes
+   * @param {number} quantum - Time quantum (> 0)
+   * @returns {SchedResult}
+   */
+  SimCore.runRR = function (processes, quantum) {
+    if (quantum <= 0) quantum = 1;
+    const procs = processes.map(p => ({ ...p, remaining: p.burst, started: false, response: null, done: false }));
+    const timeline = [];
+    let time = 0;
+    let contextSwitches = 0;
+    let lastPid = null;
+    let queue = [];
+    let completed = 0;
+    const n = procs.length;
+
+    // Initialize queue with processes that have arrived at time 0
+    procs.filter(p => p.arrival === 0).sort((a, b) => a.name.localeCompare(b.name)).forEach(p => queue.push(p));
+    // Other processes will be added when they arrive
+
+    while (completed < n) {
+      // Add newly arrived processes to queue
+      const newArrivals = procs.filter(p => !p.done && !queue.includes(p) && p.arrival <= time && p.arrival > 0);
+      newArrivals.sort((a, b) => a.arrival - b.arrival || a.name.localeCompare(b.name));
+      queue.push(...newArrivals);
+
+      if (queue.length === 0) {
+        // No process ready, jump to next arrival
+        const nextArrival = Math.min(...procs.filter(p => !p.done && p.arrival > time).map(p => p.arrival));
+        time = nextArrival;
+        continue;
+      }
+
+      const p = queue.shift();
+
+      if (lastPid !== null && lastPid !== p.name) contextSwitches++;
+      lastPid = p.name;
+
+      if (!p.started) {
+        p.response = time - p.arrival;
+        p.started = true;
+      }
+
+      const execTime = Math.min(quantum, p.remaining);
+      timeline.push({ pid: p.name, start: time, end: time + execTime });
+      time += execTime;
+      p.remaining -= execTime;
+
+      // Add processes that arrived during this time slice
+      const duringArrivals = procs.filter(p2 => !p2.done && !queue.includes(p2) && p2.arrival <= time && p2.arrival > time - execTime);
+      duringArrivals.sort((a, b) => a.arrival - b.arrival || a.name.localeCompare(b.name));
+      queue.push(...duringArrivals);
+
+      if (p.remaining === 0) {
+        p.done = true;
+        completed++;
+        // Do not reset lastPid - context switch to next process will be counted
+      } else {
+        queue.push(p);
+      }
+    }
+
+    return SimCore.computeMetrics(procs, timeline, contextSwitches);
+  };
+
+  /**
+   * Run Priority scheduling (non-preemptive, lower number = higher priority).
+   * @param {CpuProcess[]} processes
+   * @returns {SchedResult}
+   */
+  SimCore.runPriority = function (processes) {
+    const procs = processes.map(p => ({ ...p, remaining: p.burst, started: false, response: null, done: false }));
+    const timeline = [];
+    let time = 0;
+    let contextSwitches = 0;
+    let lastPid = null;
+    let completed = 0;
+    const n = procs.length;
+
+    while (completed < n) {
+      const available = procs.filter(p => !p.done && p.arrival <= time);
+      if (available.length === 0) {
+        time = Math.min(...procs.filter(p => !p.done).map(p => p.arrival));
+        continue;
+      }
+      available.sort((a, b) => a.priority - b.priority || a.arrival - b.arrival || a.name.localeCompare(b.name));
+      const p = available[0];
+      if (!p.started) {
+        p.response = time - p.arrival;
+        p.started = true;
+      }
+      if (lastPid !== null && lastPid !== p.name) contextSwitches++;
+      lastPid = p.name;
+      timeline.push({ pid: p.name, start: time, end: time + p.burst });
+      time += p.burst;
+      p.remaining = 0;
+      p.done = true;
+      completed++;
+    }
+
+    return SimCore.computeMetrics(procs, timeline, contextSwitches);
+  };
+
+  /**
+   * Compute metrics from timeline and process data.
+   * @param {Array} procs - Process array with arrival, burst, response, etc.
+   * @param {GanttEntry[]} timeline
+   * @param {number} contextSwitches
+   * @returns {SchedResult}
+   */
+  SimCore.computeMetrics = function (procs, timeline, contextSwitches) {
+    const metrics = {};
+    let totalWaiting = 0, totalTurnaround = 0, totalResponse = 0;
+
+    for (const p of procs) {
+      const completion = timeline.filter(e => e.pid === p.name).reduce((max, e) => Math.max(max, e.end), 0);
+      const turnaround = completion - p.arrival;
+      const waiting = turnaround - p.burst;
+      const response = p.response ?? 0;
+      metrics[p.name] = { waiting, turnaround, response };
+      totalWaiting += waiting;
+      totalTurnaround += turnaround;
+      totalResponse += response;
+    }
+
+    const n = procs.length;
+    return {
+      timeline,
+      metrics,
+      avg: {
+        waiting: n ? totalWaiting / n : 0,
+        turnaround: n ? totalTurnaround / n : 0,
+        response: n ? totalResponse / n : 0,
+      },
+      contextSwitches,
+    };
+  };
+
+  /**
+   * Run a scheduling algorithm by name.
+   * @param {SchedAlgorithm} algo
+   * @param {CpuProcess[]} processes
+   * @param {Object} [opts] - Options (e.g., { quantum } for RR)
+   * @returns {SchedResult}
+   */
+  SimCore.runScheduling = function (algo, processes, opts = {}) {
+    switch (algo) {
+      case 'fcfs': return SimCore.runFCFS(processes);
+      case 'sjf': return SimCore.runSJF(processes);
+      case 'srtf': return SimCore.runSRTF(processes);
+      case 'rr': return SimCore.runRR(processes, opts.quantum || 2);
+      case 'priority': return SimCore.runPriority(processes);
+      default: throw new Error('Unknown algorithm: ' + algo);
+    }
+  };
+
+  // ============================================================================
+  // RACE CONDITION
+  // ============================================================================
+
+  /**
+   * Race condition simulation modes.
+   * @typedef {'none'|'synchronized'|'atomic'} RaceMode
+   */
+
+  /**
+   * A single step in the race condition simulation.
+   * @typedef {Object} RaceStep
+   * @property {number} thread - Thread index (0 or 1)
+   * @property {string} action - 'LOAD' | 'ADD' | 'STORE' | 'BLOCKED' | 'CAS_SUCCESS' | 'CAS_RETRY'
+   * @property {number} value - Current counter value after this step
+   * @property {number} expected - Expected value if no race (for comparison)
+   * @property {string} [note] - Optional note
+   */
+
+  /**
+   * Result of a race condition simulation.
+   * @typedef {Object} RaceResult
+   * @property {RaceStep[]} steps - Sequence of steps
+   * @property {number} finalValue - Final counter value
+   * @property {number} expectedValue - Expected value (2 * increments)
+   * @property {boolean} lostUpdate - Whether a lost update occurred
+   */
+
+  /**
+   * Default increments per thread for race simulation.
+   */
+  SimCore.RACE_DEFAULT_INCREMENTS = 5;
+
+  /**
+   * Run race condition simulation without locking.
+   * @param {number} incrementsPerThread - Number of increments each thread performs
+   * @param {number} seed - Random seed for interleaving (for reproducible results)
+   * @returns {RaceResult}
+   */
+  SimCore.runRaceNone = function (incrementsPerThread, seed = 42) {
+    const rng = SimCore.mulberry32(seed);
+    const steps = [];
+    let counter = 0;
+    let expected = 0;
+    const totalIncrements = incrementsPerThread * 2;
+
+    // Each thread has its own register
+    const threads = [
+      { id: 0, pc: 0, reg: 0, remaining: incrementsPerThread }, // pc: 0=LOAD, 1=ADD, 2=STORE
+      { id: 1, pc: 0, reg: 0, remaining: incrementsPerThread },
+    ];
+
+    // Generate a random interleaving of 3 * totalIncrements steps
+    const totalSteps = totalIncrements * 3;
+    const schedule = [];
+    for (let i = 0; i < totalIncrements; i++) {
+      schedule.push(0, 0, 0, 1, 1, 1); // Each thread does LOAD, ADD, STORE per increment
+    }
+    // Shuffle with seed
+    for (let i = schedule.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [schedule[i], schedule[j]] = [schedule[j], schedule[i]];
+    }
+
+    for (const tid of schedule) {
+      const t = threads[tid];
+      if (t.remaining <= 0) continue;
+
+      const actions = ['LOAD', 'ADD', 'STORE'];
+      const action = actions[t.pc];
+
+      if (action === 'LOAD') {
+        t.reg = counter;
+        steps.push({ thread: tid, action: 'LOAD', value: counter, expected: expected, note: `Thread ${tid} loads ${counter}` });
+      } else if (action === 'ADD') {
+        t.reg = t.reg + 1;
+        steps.push({ thread: tid, action: 'ADD', value: counter, expected: expected, note: `Thread ${tid} adds 1 → register = ${t.reg}` });
+      } else if (action === 'STORE') {
+        counter = t.reg;
+        expected++;
+        steps.push({ thread: tid, action: 'STORE', value: counter, expected: expected, note: `Thread ${tid} stores ${counter}` });
+        t.remaining--;
+        t.pc = -1; // Will reset to 0 below
+      }
+      t.pc = (t.pc + 1) % 3;
+    }
+
+    return {
+      steps,
+      finalValue: counter,
+      expectedValue: expected,
+      lostUpdate: counter < expected,
+    };
+  };
+
+  /**
+   * Run race condition simulation with synchronized (mutex) locking.
+   * @param {number} incrementsPerThread
+   * @returns {RaceResult}
+   */
+  SimCore.runRaceSynchronized = function (incrementsPerThread) {
+    const steps = [];
+    let counter = 0;
+    let expected = 0;
+    const totalIncrements = incrementsPerThread * 2;
+
+    // With synchronized, each thread completes LOAD-ADD-STORE atomically
+    // We'll interleave at the increment level (each increment is atomic)
+    for (let i = 0; i < totalIncrements; i++) {
+      const tid = i % 2; // Alternate threads for fairness
+      // LOAD
+      steps.push({ thread: tid, action: 'LOAD', value: counter, expected: expected, note: `Thread ${tid} loads ${counter} (synchronized)` });
+      // ADD
+      steps.push({ thread: tid, action: 'ADD', value: counter, expected: expected, note: `Thread ${tid} adds 1 → register = ${counter + 1}` });
+      // STORE
+      counter++;
+      expected++;
+      steps.push({ thread: tid, action: 'STORE', value: counter, expected: expected, note: `Thread ${tid} stores ${counter} (synchronized)` });
+    }
+
+    return {
+      steps,
+      finalValue: counter,
+      expectedValue: expected,
+      lostUpdate: false,
+    };
+  };
+
+  /**
+   * Run race condition simulation with AtomicInteger (CAS).
+   * @param {number} incrementsPerThread
+   * @param {number} seed - Random seed for CAS failures
+   * @returns {RaceResult}
+   */
+  SimCore.runRaceAtomic = function (incrementsPerThread, seed = 42) {
+    const rng = SimCore.mulberry32(seed);
+    const steps = [];
+    let counter = 0;
+    let expected = 0;
+    const totalIncrements = incrementsPerThread * 2;
+    let completed = 0;
+
+    // Simulate CAS: each thread tries to update, may fail and retry
+    // We'll simulate a simple interleaving where CAS sometimes fails
+    const threads = [
+      { id: 0, remaining: incrementsPerThread },
+      { id: 1, remaining: incrementsPerThread },
+    ];
+
+    while (completed < totalIncrements) {
+      for (const t of threads) {
+        if (t.remaining <= 0) continue;
+        if (completed >= totalIncrements) break;
+
+        // LOAD (read current value)
+        const observed = counter;
+        steps.push({ thread: t.id, action: 'LOAD', value: counter, expected: expected, note: `Thread ${t.id} reads ${observed}` });
+
+        // CAS attempt
+        const success = rng() > 0.3; // 70% success rate for demo
+        if (success) {
+          counter = observed + 1;
+          expected++;
+          steps.push({ thread: t.id, action: 'CAS_SUCCESS', value: counter, expected: expected, note: `Thread ${t.id} CAS success: ${observed} → ${counter}` });
+          t.remaining--;
+          completed++;
+        } else {
+          steps.push({ thread: t.id, action: 'CAS_RETRY', value: counter, expected: expected, note: `Thread ${t.id} CAS failed (value changed), retrying` });
+          // Thread will retry in next iteration
+        }
+      }
+    }
+
+    return {
+      steps,
+      finalValue: counter,
+      expectedValue: expected,
+      lostUpdate: false,
+    };
+  };
+
+  /**
+   * Run race condition simulation by mode.
+   * @param {RaceMode} mode
+   * @param {number} incrementsPerThread
+   * @param {Object} [opts] - Options (e.g., { seed })
+   * @returns {RaceResult}
+   */
+  SimCore.runRace = function (mode, incrementsPerThread, opts = {}) {
+    switch (mode) {
+      case 'none': return SimCore.runRaceNone(incrementsPerThread, opts.seed);
+      case 'synchronized': return SimCore.runRaceSynchronized(incrementsPerThread);
+      case 'atomic': return SimCore.runRaceAtomic(incrementsPerThread, opts.seed);
+      default: throw new Error('Unknown race mode: ' + mode);
+    }
+  };
+
+  // ============================================================================
+  // DEADLOCK DETECTION (resource allocation graph)
+  // ============================================================================
+
+  /**
+   * Resource allocation graph node.
+   * @typedef {Object} RAGNode
+   * @property {string} id - Node id (e.g. "T1", "L2")
+   * @property {'thread'|'lock'} type
+   * @property {string} label - Display label
+   */
+
+  /**
+   * Resource allocation graph edge.
+   * @typedef {Object} RAGEdge
+   * @property {string} from - source node id
+   * @property {string} to - target node id
+   * @property {'assign'|'request'} type
+   *   assign: lock -> thread (lock held by thread)
+   *   request: thread -> lock (thread waiting for lock)
+   */
+
+  /**
+   * Deadlock detection result.
+   * @typedef {Object} DeadlockResult
+   * @property {boolean} deadlock - true when a cycle exists
+   * @property {string[]} cycle - node ids forming the cycle, first===last to show closure, null if none
+   */
+
+  /**
+   * Detect deadlock = cycle in the resource allocation graph (single-instance locks).
+   * DFS with white/gray/black coloring; on a back edge to a gray node, reconstruct the cycle.
+   * @param {Object} graph
+   * @param {RAGNode[]} graph.nodes
+   * @param {RAGEdge[]} graph.edges
+   * @returns {DeadlockResult}
+   */
+  SimCore.detectDeadlock = function ({ nodes, edges }) {
+    const adj = new Map();
+    for (const n of nodes) adj.set(n.id, []);
+    for (const e of edges) {
+      if (!adj.has(e.from)) adj.set(e.from, []);
+      adj.get(e.from).push(e.to);
+    }
+
+    const WHITE = 0, GRAY = 1, BLACK = 2;
+    const color = new Map();
+    const parent = new Map(); // node id -> parent node id
+    for (const n of nodes) color.set(n.id, WHITE);
+
+    let cycle = null;
+
+    const dfs = function (u) {
+      if (cycle) return;
+      color.set(u, GRAY);
+      for (const v of adj.get(u) || []) {
+        if (cycle) return;
+        const c = color.get(v);
+        if (c === GRAY) {
+          // back edge u -> v closes a cycle: reconstruct v ... u then append v for closure
+          const path = [u];
+          let cur = u;
+          while (cur !== v) {
+            cur = parent.get(cur);
+            if (cur === undefined) break;
+            path.push(cur);
+          }
+          path.reverse(); // v ... u
+          path.push(v);   // v ... u v (closure)
+          cycle = path;
+          return;
+        }
+        if (c === WHITE) {
+          parent.set(v, u);
+          dfs(v);
+        }
+      }
+      color.set(u, BLACK);
+    };
+
+    for (const n of nodes) {
+      if (color.get(n.id) === WHITE) {
+        dfs(n.id);
+        if (cycle) break;
+      }
+    }
+
+    return { deadlock: !!cycle, cycle: cycle || null };
+  };
+
+  /**
+   * Apply a deadlock-prevention fix to a graph, returning a new graph (original untouched).
+   * @param {Object} graph - {nodes, edges}
+   * @param {'lock-ordering'|'trylock'} fixType
+   * @returns {{nodes: RAGNode[], edges: RAGEdge[]}}
+   */
+  SimCore.applyFix = function (graph, fixType) {
+    const nodes = graph.nodes.map(n => ({ ...n }));
+    let edges = graph.edges.map(e => ({ ...e }));
+    const lockNum = (id) => { const m = /^L(\d+)$/.exec(String(id)); return m ? +m[1] : Infinity; };
+
+    if (fixType === 'lock-ordering') {
+      // A thread violates lock ordering when it holds lock H but waits for lock W with H > W.
+      // Fix: that thread releases the higher-id held lock (must re-acquire in ascending order).
+      const requests = edges.filter(e => e.type === 'request');
+      for (const r of requests) {
+        const thread = r.from;
+        const waitLock = r.to;
+        const held = edges.filter(e => e.type === 'assign' && e.to === thread).map(e => e.from);
+        const viol = held.find(h => lockNum(h) > lockNum(waitLock));
+        if (viol !== undefined) {
+          edges = edges.filter(e => !(e.type === 'assign' && e.from === viol && e.to === thread));
+          break;
+        }
+      }
+    } else if (fixType === 'trylock') {
+      // tryLock(timeout): thread waiting too long releases the lock it holds and backs off.
+      const idx = edges.findIndex(e => e.type === 'assign');
+      if (idx >= 0) edges.splice(idx, 1);
+    }
+
+    return { nodes, edges };
+  };
+
+  /**
+   * Build jstack-like text from a detected deadlock cycle.
+   * @param {Object} opts
+   * @param {string[]} opts.cycle - node ids from detectDeadlock (first===last)
+   * @param {RAGNode[]} opts.nodes
+   * @param {RAGEdge[]} opts.edges
+   * @param {Function} [opts.lockAddress] - lock id -> address string, default 0x1001, 0x1002…
+   * @returns {string}
+   */
+  SimCore.formatJstack = function ({ cycle, nodes, edges, lockAddress }) {
+    if (!cycle || cycle.length < 2) return '';
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const addr = lockAddress || function (id) {
+      const n = parseInt(String(id).replace(/^L/, ''), 10) || 1;
+      return '0x' + (0x1000 + n).toString(16);
+    };
+    const lines = ['Found one Java-level deadlock:', '=============================='];
+    for (let i = 0; i < cycle.length - 1; i++) {
+      const a = cycle[i];
+      const b = cycle[i + 1];
+      const req = edges.find(e => e.from === a && e.to === b && e.type === 'request');
+      if (!req) continue;
+      const thread = byId.get(a);
+      const lock = byId.get(b);
+      const holderE = edges.find(e => e.from === b && e.type === 'assign');
+      const holder = holderE ? byId.get(holderE.to) : null;
+      lines.push('"' + (thread && thread.label ? thread.label : a) + '":');
+      lines.push('  waiting to lock <' + addr(b) + '> (a java.lang.Object)');
+      if (holder) lines.push('    held by "' + (holder.label || holder.id) + '"');
+    }
+    lines.push('');
+    return lines.join('\n');
+  };
+
+  /**
+   * Built-in deadlock scenarios (single-instance locks).
+   */
+  SimCore.DEADLOCK_SCENARIOS = {
+    transfer: {
+      id: 'transfer',
+      title: 'Chuyển tiền hai chiều (lock ngược thứ tự)',
+      desc: 'Thread-A chuyển W-1001 → W-2002, Thread-B chuyển W-2002 → W-1001. Mỗi thread khoá ví nguồn trước, rồi khoá ví đích → vòng chờ.',
+      nodes: [
+        { id: 'T1', type: 'thread', label: 'Thread-A (W-1001 → W-2002)' },
+        { id: 'T2', type: 'thread', label: 'Thread-B (W-2002 → W-1001)' },
+        { id: 'L1', type: 'lock', label: 'Lock ví W-1001' },
+        { id: 'L2', type: 'lock', label: 'Lock ví W-2002' },
+      ],
+      edges: [
+        { from: 'L1', to: 'T1', type: 'assign' },
+        { from: 'T1', to: 'L2', type: 'request' },
+        { from: 'L2', to: 'T2', type: 'assign' },
+        { from: 'T2', to: 'L1', type: 'request' },
+      ],
+    },
+    dining: {
+      id: 'dining',
+      title: '5 triết gia ăn tối',
+      desc: '5 triết gia ngồi tròn, giữa mỗi cặp một đĩa. Mỗi người cầm đĩa trái rồi chờ đĩa bên phải; tất cả cầm đĩa trái cùng lúc → không ai có đĩa bên phải → deadlock.',
+      nodes: [
+        { id: 'P0', type: 'thread', label: 'Triết gia 0' },
+        { id: 'P1', type: 'thread', label: 'Triết gia 1' },
+        { id: 'P2', type: 'thread', label: 'Triết gia 2' },
+        { id: 'P3', type: 'thread', label: 'Triết gia 3' },
+        { id: 'P4', type: 'thread', label: 'Triết gia 4' },
+        { id: 'F0', type: 'lock', label: 'Đĩa 0' },
+        { id: 'F1', type: 'lock', label: 'Đĩa 1' },
+        { id: 'F2', type: 'lock', label: 'Đĩa 2' },
+        { id: 'F3', type: 'lock', label: 'Đĩa 3' },
+        { id: 'F4', type: 'lock', label: 'Đĩa 4' },
+      ],
+      edges: [
+        { from: 'F0', to: 'P0', type: 'assign' },
+        { from: 'P0', to: 'F1', type: 'request' },
+        { from: 'F1', to: 'P1', type: 'assign' },
+        { from: 'P1', to: 'F2', type: 'request' },
+        { from: 'F2', to: 'P2', type: 'assign' },
+        { from: 'P2', to: 'F3', type: 'request' },
+        { from: 'F3', to: 'P3', type: 'assign' },
+        { from: 'P3', to: 'F4', type: 'request' },
+        { from: 'F4', to: 'P4', type: 'assign' },
+        { from: 'P4', to: 'F0', type: 'request' },
+      ],
+    },
+  };
+
+  /**
+   * Mulberry32 PRNG for reproducible randomness.
+   * @param {number} seed
+   * @returns {Function} Random function returning [0, 1)
+   */
+  SimCore.mulberry32 = function (seed) {
+    let t = seed >>> 0;
+    return function () {
+      t += 0x6D2B79F5;
+      let r = Math.imul(t ^ (t >>> 15), 1 | t);
+      r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  // ============================================================================
+  // PAGE REPLACEMENT (PAGING)
+  // ============================================================================
+
+  /**
+   * Page replacement algorithms.
+   * @typedef {'fifo'|'lru'|'clock'|'opt'} PageAlgorithm
+   */
+
+  /**
+   * A single step in the page replacement simulation.
+   * @typedef {Object} PageStep
+   * @property {number} step - Step index (0-based)
+   * @property {number} page - Referenced page
+   * @property {number[]} frames - Frame contents after this step (empty slots = -1)
+   * @property {boolean} hit - Whether it was a page hit
+   * @property {number} victimIndex - Index of replaced frame (-1 if hit or empty slot used)
+   * @property {number} pageFaults - Cumulative page faults
+   */
+
+  /**
+   * Result of a page replacement simulation.
+   * @typedef {Object} PageResult
+   * @property {PageStep[]} steps - Sequence of steps
+   * @property {number} totalFaults - Total page faults
+   * @property {number} totalHits - Total page hits
+   * @property {number} totalRefs - Total references
+   * @property {number} faultRate - Page fault rate (0-1)
+   */
+
+  /**
+   * Default sample reference strings for paging demo.
+   * @type {Object.<string, {refs: number[], frames: number, name: string}>}
+   */
+  SimCore.PAGE_SAMPLES = {
+    belady: {
+      name: "Belady Anomaly (FIFO)",
+      refs: [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5],
+      frames: 3,
+    },
+    belady4: {
+      name: "Belady Anomaly (FIFO, 4 frames)",
+      refs: [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5],
+      frames: 4,
+    },
+    standard: {
+      name: "Standard Example",
+      refs: [7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2, 1, 2, 0, 1, 7, 0, 1],
+      frames: 3,
+    },
+    simple: {
+      name: "Simple (1,2,3,4,1,2,5,1,2,3,4,5)",
+      refs: [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5],
+      frames: 3,
+    },
+  };
+
+  /**
+   * Run FIFO (First-In-First-Out) page replacement.
+   * @param {number[]} refs - Page reference string
+   * @param {number} numFrames - Number of frames (> 0)
+   * @returns {PageResult}
+   */
+  SimCore.runFIFO = function (refs, numFrames) {
+    if (numFrames <= 0) throw new Error('Number of frames must be > 0');
+    const frames = new Array(numFrames).fill(-1);
+    const queue = []; // Tracks insertion order for FIFO
+    const steps = [];
+    let pageFaults = 0;
+    let pageHits = 0;
+
+    for (let i = 0; i < refs.length; i++) {
+      const page = refs[i];
+      const hitIndex = frames.indexOf(page);
+      let hit = false;
+      let victimIndex = -1;
+
+      if (hitIndex !== -1) {
+        hit = true;
+        pageHits++;
+      } else {
+        pageFaults++;
+        // Find empty slot or replace oldest
+        const emptyIndex = frames.indexOf(-1);
+        if (emptyIndex !== -1) {
+          victimIndex = emptyIndex;
+          frames[emptyIndex] = page;
+          queue.push(emptyIndex);
+        } else {
+          // Replace oldest (front of queue)
+          victimIndex = queue.shift();
+          frames[victimIndex] = page;
+          queue.push(victimIndex);
+        }
+      }
+
+      steps.push({
+        step: i,
+        page: page,
+        frames: [...frames],
+        hit: hit,
+        victimIndex: victimIndex,
+        pageFaults: pageFaults,
+      });
+    }
+
+    return {
+      steps,
+      totalFaults: pageFaults,
+      totalHits: pageHits,
+      totalRefs: refs.length,
+      faultRate: refs.length > 0 ? pageFaults / refs.length : 0,
+    };
+  };
+
+  /**
+   * Run LRU (Least Recently Used) page replacement.
+   * @param {number[]} refs - Page reference string
+   * @param {number} numFrames - Number of frames (> 0)
+   * @returns {PageResult}
+   */
+  SimCore.runLRU = function (refs, numFrames) {
+    if (numFrames <= 0) throw new Error('Number of frames must be > 0');
+    const frames = new Array(numFrames).fill(-1);
+    const recency = new Map(); // page -> last access step
+    const steps = [];
+    let pageFaults = 0;
+    let pageHits = 0;
+
+    for (let i = 0; i < refs.length; i++) {
+      const page = refs[i];
+      const hitIndex = frames.indexOf(page);
+      let hit = false;
+      let victimIndex = -1;
+
+      if (hitIndex !== -1) {
+        hit = true;
+        pageHits++;
+        recency.set(page, i);
+      } else {
+        pageFaults++;
+        const emptyIndex = frames.indexOf(-1);
+        if (emptyIndex !== -1) {
+          victimIndex = emptyIndex;
+          frames[emptyIndex] = page;
+        } else {
+          // Find least recently used
+          let lruPage = frames[0];
+          let lruTime = recency.get(lruPage) ?? -1;
+          victimIndex = 0;
+          for (let j = 1; j < frames.length; j++) {
+            const t = recency.get(frames[j]) ?? -1;
+            if (t < lruTime) {
+              lruTime = t;
+              lruPage = frames[j];
+              victimIndex = j;
+            }
+          }
+          frames[victimIndex] = page;
+        }
+        recency.set(page, i);
+      }
+
+      steps.push({
+        step: i,
+        page: page,
+        frames: [...frames],
+        hit: hit,
+        victimIndex: victimIndex,
+        pageFaults: pageFaults,
+      });
+    }
+
+    return {
+      steps,
+      totalFaults: pageFaults,
+      totalHits: pageHits,
+      totalRefs: refs.length,
+      faultRate: refs.length > 0 ? pageFaults / refs.length : 0,
+    };
+  };
+
+  /**
+   * Run Clock (Second Chance) page replacement.
+   * @param {number[]} refs - Page reference string
+   * @param {number} numFrames - Number of frames (> 0)
+   * @returns {PageResult}
+   */
+  SimCore.runClock = function (refs, numFrames) {
+    if (numFrames <= 0) throw new Error('Number of frames must be > 0');
+    const frames = new Array(numFrames).fill(-1);
+    const refBits = new Array(numFrames).fill(0); // Reference bits
+    const steps = [];
+    let pageFaults = 0;
+    let pageHits = 0;
+    let hand = 0; // Clock hand position
+
+    for (let i = 0; i < refs.length; i++) {
+      const page = refs[i];
+      const hitIndex = frames.indexOf(page);
+      let hit = false;
+      let victimIndex = -1;
+
+      if (hitIndex !== -1) {
+        hit = true;
+        pageHits++;
+        refBits[hitIndex] = 1; // Set reference bit on hit
+      } else {
+        pageFaults++;
+        const emptyIndex = frames.indexOf(-1);
+        if (emptyIndex !== -1) {
+          victimIndex = emptyIndex;
+          frames[emptyIndex] = page;
+          refBits[emptyIndex] = 1;
+        } else {
+          // Clock algorithm: find frame with ref bit = 0
+          while (true) {
+            if (refBits[hand] === 0) {
+              victimIndex = hand;
+              frames[hand] = page;
+              refBits[hand] = 1;
+              hand = (hand + 1) % numFrames;
+              break;
+            } else {
+              // Give second chance: clear ref bit and move hand
+              refBits[hand] = 0;
+              hand = (hand + 1) % numFrames;
+            }
+          }
+        }
+      }
+
+      steps.push({
+        step: i,
+        page: page,
+        frames: [...frames],
+        hit: hit,
+        victimIndex: victimIndex,
+        pageFaults: pageFaults,
+        refBits: [...refBits], // For visualization
+        hand: hand,
+      });
+    }
+
+    return {
+      steps,
+      totalFaults: pageFaults,
+      totalHits: pageHits,
+      totalRefs: refs.length,
+      faultRate: refs.length > 0 ? pageFaults / refs.length : 0,
+    };
+  };
+
+  /**
+   * Run OPT (Optimal / MIN) page replacement.
+   * @param {number[]} refs - Page reference string
+   * @param {number} numFrames - Number of frames (> 0)
+   * @returns {PageResult}
+   */
+  SimCore.runOPT = function (refs, numFrames) {
+    if (numFrames <= 0) throw new Error('Number of frames must be > 0');
+    const frames = new Array(numFrames).fill(-1);
+    const steps = [];
+    let pageFaults = 0;
+    let pageHits = 0;
+
+    // Precompute next occurrence for each position
+    const nextOccurrence = new Array(refs.length);
+    const lastSeen = new Map();
+    for (let i = refs.length - 1; i >= 0; i--) {
+      const page = refs[i];
+      nextOccurrence[i] = lastSeen.has(page) ? lastSeen.get(page) : Infinity;
+      lastSeen.set(page, i);
+    }
+
+    for (let i = 0; i < refs.length; i++) {
+      const page = refs[i];
+      const hitIndex = frames.indexOf(page);
+      let hit = false;
+      let victimIndex = -1;
+
+      if (hitIndex !== -1) {
+        hit = true;
+        pageHits++;
+      } else {
+        pageFaults++;
+        const emptyIndex = frames.indexOf(-1);
+        if (emptyIndex !== -1) {
+          victimIndex = emptyIndex;
+          frames[emptyIndex] = page;
+        } else {
+          // Replace page with farthest next use (or never used again)
+          let farthest = -1;
+          victimIndex = 0;
+          for (let j = 0; j < frames.length; j++) {
+            const framePage = frames[j];
+            // Find next occurrence of this frame's page after current position
+            let nextUse = Infinity;
+            for (let k = i + 1; k < refs.length; k++) {
+              if (refs[k] === framePage) {
+                nextUse = k;
+                break;
+              }
+            }
+            if (nextUse > farthest) {
+              farthest = nextUse;
+              victimIndex = j;
+            }
+          }
+          frames[victimIndex] = page;
+        }
+      }
+
+      steps.push({
+        step: i,
+        page: page,
+        frames: [...frames],
+        hit: hit,
+        victimIndex: victimIndex,
+        pageFaults: pageFaults,
+      });
+    }
+
+    return {
+      steps,
+      totalFaults: pageFaults,
+      totalHits: pageHits,
+      totalRefs: refs.length,
+      faultRate: refs.length > 0 ? pageFaults / refs.length : 0,
+    };
+  };
+
+  /**
+   * Run page replacement simulation by algorithm name.
+   * @param {PageAlgorithm} algo
+   * @param {number[]} refs
+   * @param {number} numFrames
+   * @returns {PageResult}
+   */
+  SimCore.runPaging = function (algo, refs, numFrames) {
+    switch (algo) {
+      case 'fifo': return SimCore.runFIFO(refs, numFrames);
+      case 'lru': return SimCore.runLRU(refs, numFrames);
+      case 'clock': return SimCore.runClock(refs, numFrames);
+      case 'opt': return SimCore.runOPT(refs, numFrames);
+      default: throw new Error('Unknown paging algorithm: ' + algo);
+    }
+  };
+
+  /**
+   * Run all four algorithms for comparison.
+   * @param {number[]} refs
+   * @param {number} numFrames
+   * @returns {Object.<PageAlgorithm, PageResult>}
+   */
+  SimCore.runAllPaging = function (refs, numFrames) {
+    return {
+      fifo: SimCore.runFIFO(refs, numFrames),
+      lru: SimCore.runLRU(refs, numFrames),
+      clock: SimCore.runClock(refs, numFrames),
+      opt: SimCore.runOPT(refs, numFrames),
+    };
+  };
+
+  // ============================================================================
+  // TCP HANDSHAKE & CONNECTION SIMULATION
+  // ============================================================================
+
+  /**
+   * TCP segment flags.
+   * @typedef {Object} TcpFlags
+   * @property {boolean} SYN
+   * @property {boolean} ACK
+   * @property {boolean} FIN
+   * @property {boolean} RST
+   * @property {boolean} PSH
+   * @property {boolean} URG
+   */
+
+  /**
+   * A TCP segment in the simulation.
+   * @typedef {Object} TcpSegment
+   * @property {string} id - Unique segment ID
+   * @property {'client'|'server'} from - Sender
+   * @property {'client'|'server'} to - Receiver
+   * @property {TcpFlags} flags
+   * @property {number} seq - Sequence number
+   * @property {number} ack - Acknowledgment number
+   * @property {number} dataLen - Data length (0 for control segments)
+   * @property {string} label - Human-readable label
+   */
+
+  /**
+   * TCP connection state.
+   * @typedef {'CLOSED'|'LISTEN'|'SYN_SENT'|'SYN_RECEIVED'|'ESTABLISHED'|'FIN_WAIT_1'|'FIN_WAIT_2'|'CLOSE_WAIT'|'LAST_ACK'|'TIME_WAIT'|'CLOSING'} TcpState
+   */
+
+  /**
+   * State of one endpoint during simulation.
+   * @typedef {Object} TcpEndpointState
+   * @property {TcpState} state
+   * @property {number} iss - Initial Send Sequence number
+   * @property {number} sndUna - Send Unacknowledged
+   * @property {number} sndNxt - Send Next
+   * @property {number} rcvNxt - Receive Next
+   * @property {number} irs - Initial Receive Sequence number
+   */
+
+  /**
+   * A step in the TCP state machine simulation.
+   * @typedef {Object} TcpStep
+   * @property {number} step - Step index
+   * @property {'client'|'server'} actor - Which endpoint acts
+   * @property {string} action - Description of action
+   * @property {TcpSegment} segment - The segment sent/received
+   * @property {TcpEndpointState} clientState - Client state after this step
+   * @property {TcpEndpointState} serverState - Server state after this step
+   * @property {string} note - Explanation
+   */
+
+  /**
+   * Result of a full TCP connection simulation.
+   * @typedef {Object} TcpSimulationResult
+   * @property {TcpStep[]} steps - All steps
+   * @property {TcpEndpointState} clientFinal - Final client state
+   * @property {TcpEndpointState} serverFinal - Final server state
+   * @property {number} totalSegments - Total segments exchanged
+   * @property {number} timeWaitDuration - TIME_WAIT duration in MSL units (2)
+   */
+
+  /**
+   * Default Initial Sequence Numbers for deterministic simulation.
+   * In real TCP, these are random (RFC 6528). Here we use fixed values for reproducibility.
+   */
+  SimCore.TCP_DEFAULT_CLIENT_ISN = 1000;
+  SimCore.TCP_DEFAULT_SERVER_ISN = 5000;
+
+  /**
+   * TCP state machine: returns next state given current state and event.
+   * Events: 'APP_SEND_SYN', 'APP_SEND_FIN', 'APP_CLOSE', 'RCV_SYN', 'RCV_SYN_ACK', 'RCV_ACK', 'RCV_FIN', 'RCV_FIN_ACK', 'TIMEOUT_2MSL'
+   * @param {TcpState} state
+   * @param {string} event
+   * @param {boolean} [isServer] - Whether this is server endpoint
+   * @returns {TcpState}
+   */
+  SimCore.tcpNextState = function (state, event, isServer = false) {
+    const transitions = {
+      CLOSED: {
+        APP_SEND_SYN: 'SYN_SENT',
+        APP_LISTEN: 'LISTEN',
+      },
+      LISTEN: {
+        RCV_SYN: 'SYN_RECEIVED',
+        APP_SEND_SYN: 'SYN_SENT', // Simultaneous open
+      },
+      SYN_SENT: {
+        RCV_SYN: 'SYN_RECEIVED', // Simultaneous open
+        RCV_SYN_ACK: 'ESTABLISHED',
+        RCV_ACK: 'ESTABLISHED', // For simultaneous open
+      },
+      SYN_RECEIVED: {
+        RCV_ACK: 'ESTABLISHED',
+        APP_SEND_FIN: 'FIN_WAIT_1',
+      },
+      ESTABLISHED: {
+        APP_SEND_FIN: 'FIN_WAIT_1',
+        RCV_FIN: 'CLOSE_WAIT',
+        APP_CLOSE: 'FIN_WAIT_1', // App initiates close
+      },
+      FIN_WAIT_1: {
+        RCV_ACK: 'FIN_WAIT_2',
+        RCV_FIN: 'CLOSING',
+        RCV_FIN_ACK: 'TIME_WAIT', // Simultaneous FIN+ACK
+      },
+      FIN_WAIT_2: {
+        RCV_FIN: 'TIME_WAIT',
+      },
+      CLOSE_WAIT: {
+        APP_SEND_FIN: 'LAST_ACK',
+      },
+      CLOSING: {
+        RCV_ACK: 'TIME_WAIT',
+      },
+      LAST_ACK: {
+        RCV_ACK: 'CLOSED',
+      },
+      TIME_WAIT: {
+        TIMEOUT_2MSL: 'CLOSED',
+      },
+    };
+
+    const t = transitions[state];
+    if (!t) return state;
+    return t[event] || state;
+  };
+
+  /**
+   * Parse TCP flags from a segment into a human-readable string.
+   * @param {TcpFlags} flags
+   * @returns {string}
+   */
+  SimCore.tcpFlagsToString = function (flags) {
+    const parts = [];
+    if (flags.SYN) parts.push('SYN');
+    if (flags.ACK) parts.push('ACK');
+    if (flags.FIN) parts.push('FIN');
+    if (flags.RST) parts.push('RST');
+    if (flags.PSH) parts.push('PSH');
+    if (flags.URG) parts.push('URG');
+    return parts.join(',') || '—';
+  };
+
+  /**
+   * Create a TCP segment object.
+   * @param {Object} opts
+   * @returns {TcpSegment}
+   */
+  SimCore.tcpMakeSegment = function ({ from, to, flags, seq, ack, dataLen = 0 }) {
+    const id = from + '-' + to + '-' + SimCore.tcpFlagsToString(flags).replace(',', '') + '-' + seq;
+    let label = SimCore.tcpFlagsToString(flags);
+    if (dataLen > 0) label += ' len=' + dataLen;
+    return { id, from, to, flags, seq, ack, dataLen, label };
+  };
+
+  /**
+   * Run a complete TCP connection simulation (3-way handshake + data + 4-way close).
+   * @param {Object} opts
+   * @param {number} [opts.clientIsn=1000] - Client Initial Sequence Number
+   * @param {number} [opts.serverIsn=5000] - Server Initial Sequence Number
+   * @param {number} [opts.dataBytes=0] - Bytes of data to send (simulated as one segment)
+   * @param {boolean} [opts.simultaneousClose=false] - Both sides close simultaneously
+   * @returns {TcpSimulationResult}
+   */
+  SimCore.runTcpConnection = function (opts = {}) {
+    const clientIsn = opts.clientIsn ?? SimCore.TCP_DEFAULT_CLIENT_ISN;
+    const serverIsn = opts.serverIsn ?? SimCore.TCP_DEFAULT_SERVER_ISN;
+    const dataBytes = opts.dataBytes ?? 0;
+    const simultaneousClose = opts.simultaneousClose ?? false;
+
+    const steps = [];
+    let stepIdx = 0;
+
+    // Initial endpoint states
+    const client = {
+      state: 'CLOSED',
+      iss: clientIsn,
+      sndUna: clientIsn,
+      sndNxt: clientIsn,
+      rcvNxt: 0,
+      irs: 0,
+    };
+    const server = {
+      state: 'CLOSED',
+      iss: serverIsn,
+      sndUna: serverIsn,
+      sndNxt: serverIsn,
+      rcvNxt: 0,
+      irs: 0,
+    };
+
+    function cloneState(ep) {
+      return { ...ep };
+    }
+
+    function recordStep(actor, action, segment, note) {
+      steps.push({
+        step: stepIdx++,
+        actor,
+        action,
+        segment,
+        clientState: cloneState(client),
+        serverState: cloneState(server),
+        note,
+      });
+    }
+
+    // ===== 1. THREE-WAY HANDSHAKE =====
+
+    // Server: LISTEN
+    server.state = 'LISTEN';
+    recordStep('server', 'APP_LISTEN', null, 'Server calls listen(), enters LISTEN state');
+
+    // Client: SYN_SENT, sends SYN
+    client.state = 'SYN_SENT';
+    const synSeg = SimCore.tcpMakeSegment({
+      from: 'client', to: 'server',
+      flags: { SYN: true, ACK: false, FIN: false, RST: false, PSH: false, URG: false },
+      seq: client.sndNxt, ack: 0,
+    });
+    client.sndNxt++; // SYN consumes 1 sequence number
+    recordStep('client', 'SEND_SYN', synSeg, 'Client sends SYN (seq=' + synSeg.seq + '), enters SYN_SENT');
+
+    // Server: receives SYN, sends SYN-ACK, enters SYN_RECEIVED
+    server.state = 'SYN_RECEIVED';
+    server.irs = synSeg.seq;
+    server.rcvNxt = synSeg.seq + 1;
+    const synAckSeg = SimCore.tcpMakeSegment({
+      from: 'server', to: 'client',
+      flags: { SYN: true, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+      seq: server.sndNxt, ack: server.rcvNxt,
+    });
+    server.sndNxt++; // SYN consumes 1
+    recordStep('server', 'SEND_SYN_ACK', synAckSeg, 'Server receives SYN, sends SYN+ACK (seq=' + synAckSeg.seq + ', ack=' + synAckSeg.ack + '), enters SYN_RECEIVED');
+
+    // Client: receives SYN-ACK, sends ACK, enters ESTABLISHED
+    client.state = 'ESTABLISHED';
+    client.irs = synAckSeg.seq;
+    client.rcvNxt = synAckSeg.seq + 1;
+    client.sndUna = synAckSeg.ack; // SYN acknowledged
+    client.sndNxt = synAckSeg.ack;
+    const ackSeg = SimCore.tcpMakeSegment({
+      from: 'client', to: 'server',
+      flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+      seq: client.sndNxt, ack: client.rcvNxt,
+    });
+    recordStep('client', 'SEND_ACK', ackSeg, 'Client receives SYN+ACK, sends ACK (ack=' + ackSeg.ack + '), enters ESTABLISHED');
+
+    // Server: receives ACK, enters ESTABLISHED
+    server.state = 'ESTABLISHED';
+    server.sndUna = ackSeg.ack; // SYN acknowledged
+    server.sndNxt = ackSeg.ack;
+    recordStep('server', 'RCV_ACK', ackSeg, 'Server receives ACK, enters ESTABLISHED');
+
+    // ===== 2. DATA TRANSFER (optional) =====
+    if (dataBytes > 0) {
+      // Client sends data
+      const dataSeg = SimCore.tcpMakeSegment({
+        from: 'client', to: 'server',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: true, URG: false },
+        seq: client.sndNxt, ack: client.rcvNxt,
+        dataLen: dataBytes,
+      });
+      client.sndNxt += dataBytes;
+      recordStep('client', 'SEND_DATA', dataSeg, 'Client sends ' + dataBytes + ' bytes of data (seq=' + dataSeg.seq + ', len=' + dataBytes + ')');
+
+      // Server ACKs data
+      server.rcvNxt = dataSeg.seq + dataBytes;
+      const dataAckSeg = SimCore.tcpMakeSegment({
+        from: 'server', to: 'client',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+        seq: server.sndNxt, ack: server.rcvNxt,
+      });
+      server.sndUna = dataAckSeg.ack;
+      recordStep('server', 'SEND_DATA_ACK', dataAckSeg, 'Server acknowledges data (ack=' + dataAckSeg.ack + ')');
+
+      client.sndUna = dataAckSeg.ack;
+    }
+
+    // ===== 3. FOUR-WAY CONNECTION CLOSE =====
+    if (simultaneousClose) {
+      // Both sides send FIN at the same time (rare but possible)
+      // Client sends FIN
+      client.state = 'FIN_WAIT_1';
+      const fin1 = SimCore.tcpMakeSegment({
+        from: 'client', to: 'server',
+        flags: { SYN: false, ACK: true, FIN: true, RST: false, PSH: false, URG: false },
+        seq: client.sndNxt, ack: client.rcvNxt,
+      });
+      client.sndNxt++; // FIN consumes 1
+      recordStep('client', 'SEND_FIN', fin1, 'Client sends FIN (seq=' + fin1.seq + '), enters FIN_WAIT_1');
+
+      // Server sends FIN simultaneously (before receiving client's FIN)
+      server.state = 'FIN_WAIT_1';
+      const fin2 = SimCore.tcpMakeSegment({
+        from: 'server', to: 'client',
+        flags: { SYN: false, ACK: true, FIN: true, RST: false, PSH: false, URG: false },
+        seq: server.sndNxt, ack: server.rcvNxt,
+      });
+      server.sndNxt++;
+      recordStep('server', 'SEND_FIN_SIMUL', fin2, 'Server simultaneously sends FIN (seq=' + fin2.seq + '), enters FIN_WAIT_1');
+
+      // Client receives server's FIN, sends ACK, enters CLOSING
+      client.state = 'CLOSING';
+      client.rcvNxt = fin2.seq + 1;
+      const ackFin2 = SimCore.tcpMakeSegment({
+        from: 'client', to: 'server',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+        seq: client.sndNxt, ack: client.rcvNxt,
+      });
+      recordStep('client', 'SEND_ACK_FOR_FIN', ackFin2, 'Client receives FIN, sends ACK (ack=' + ackFin2.ack + '), enters CLOSING');
+
+      // Server receives client's FIN, sends ACK, enters CLOSING
+      server.state = 'CLOSING';
+      server.rcvNxt = fin1.seq + 1;
+      const ackFin1 = SimCore.tcpMakeSegment({
+        from: 'server', to: 'client',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+        seq: server.sndNxt, ack: server.rcvNxt,
+      });
+      recordStep('server', 'SEND_ACK_FOR_FIN', ackFin1, 'Server receives FIN, sends ACK (ack=' + ackFin1.ack + '), enters CLOSING');
+
+      // Client receives ACK for its FIN, enters TIME_WAIT
+      client.state = 'TIME_WAIT';
+      client.sndUna = ackFin1.ack;
+      recordStep('client', 'RCV_ACK_FOR_FIN', ackFin1, 'Client receives ACK for its FIN, enters TIME_WAIT (2×MSL)');
+
+      // Server receives ACK for its FIN, enters TIME_WAIT
+      server.state = 'TIME_WAIT';
+      server.sndUna = ackFin2.ack;
+      recordStep('server', 'RCV_ACK_FOR_FIN', ackFin2, 'Server receives ACK for its FIN, enters TIME_WAIT (2×MSL)');
+
+      // Both timeout after 2×MSL
+      recordStep('client', 'TIMEOUT_2MSL', null, 'Client TIME_WAIT expires (2×MSL), enters CLOSED');
+      client.state = 'CLOSED';
+      recordStep('server', 'TIMEOUT_2MSL', null, 'Server TIME_WAIT expires (2×MSL), enters CLOSED');
+      server.state = 'CLOSED';
+
+    } else {
+      // Normal close: Client initiates close
+      // Client sends FIN
+      client.state = 'FIN_WAIT_1';
+      const fin1 = SimCore.tcpMakeSegment({
+        from: 'client', to: 'server',
+        flags: { SYN: false, ACK: true, FIN: true, RST: false, PSH: false, URG: false },
+        seq: client.sndNxt, ack: client.rcvNxt,
+      });
+      client.sndNxt++; // FIN consumes 1
+      recordStep('client', 'SEND_FIN', fin1, 'Client sends FIN (seq=' + fin1.seq + '), enters FIN_WAIT_1');
+
+      // Server receives FIN, sends ACK, enters CLOSE_WAIT
+      server.state = 'CLOSE_WAIT';
+      server.rcvNxt = fin1.seq + 1;
+      const ackFin1 = SimCore.tcpMakeSegment({
+        from: 'server', to: 'client',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+        seq: server.sndNxt, ack: server.rcvNxt,
+      });
+      recordStep('server', 'SEND_ACK_FOR_FIN', ackFin1, 'Server receives FIN, sends ACK (ack=' + ackFin1.ack + '), enters CLOSE_WAIT (app can still send data)');
+
+      // Client receives ACK, enters FIN_WAIT_2
+      client.state = 'FIN_WAIT_2';
+      client.sndUna = ackFin1.ack;
+      recordStep('client', 'RCV_ACK_FOR_FIN', ackFin1, 'Client receives ACK for FIN, enters FIN_WAIT_2');
+
+      // Server sends its FIN (app closes)
+      server.state = 'LAST_ACK';
+      const fin2 = SimCore.tcpMakeSegment({
+        from: 'server', to: 'client',
+        flags: { SYN: false, ACK: true, FIN: true, RST: false, PSH: false, URG: false },
+        seq: server.sndNxt, ack: server.rcvNxt,
+      });
+      server.sndNxt++;
+      recordStep('server', 'SEND_FIN', fin2, 'Server app closes, sends FIN (seq=' + fin2.seq + '), enters LAST_ACK');
+
+      // Client receives FIN, sends ACK, enters TIME_WAIT
+      client.state = 'TIME_WAIT';
+      client.rcvNxt = fin2.seq + 1;
+      const ackFin2 = SimCore.tcpMakeSegment({
+        from: 'client', to: 'server',
+        flags: { SYN: false, ACK: true, FIN: false, RST: false, PSH: false, URG: false },
+        seq: client.sndNxt, ack: client.rcvNxt,
+      });
+      recordStep('client', 'SEND_ACK_FOR_FIN', ackFin2, 'Client receives FIN, sends ACK (ack=' + ackFin2.ack + '), enters TIME_WAIT (2×MSL)');
+
+      // Server receives ACK, enters CLOSED
+      server.state = 'CLOSED';
+      server.sndUna = ackFin2.ack;
+      recordStep('server', 'RCV_ACK_FOR_FIN', ackFin2, 'Server receives ACK for its FIN, enters CLOSED');
+
+      // Client TIME_WAIT expires
+      recordStep('client', 'TIMEOUT_2MSL', null, 'Client TIME_WAIT expires (2×MSL = typically 60s), enters CLOSED');
+      client.state = 'CLOSED';
+    }
+
+    return {
+      steps,
+      clientFinal: client,
+      serverFinal: server,
+      totalSegments: steps.filter(s => s.segment).length,
+      timeWaitDuration: 2, // 2×MSL
+    };
+  };
+
+  /**
+   * Simulate multiple short-lived connections without connection pooling.
+   * Demonstrates TIME_WAIT accumulation and ephemeral port exhaustion.
+   * @param {Object} opts
+   * @param {number} [opts.numConnections=10] - Number of short connections to simulate
+   * @param {number} [opts.ephemeralStart=32768] - Start of ephemeral port range
+   * @param {number} [opts.ephemeralEnd=60999] - End of ephemeral port range
+   * @param {number} [opts.mslSeconds=30] - MSL in seconds (typical 30-60s)
+   * @param {number} [opts.connectionIntervalMs=10] - Time between connection attempts in ms
+   * @returns {Object} { timeWaitCount: number[], portExhausted: boolean, connections: Object[] }
+   */
+  SimCore.simulateShortConnections = function (opts = {}) {
+    const numConnections = opts.numConnections ?? 10;
+    const ephemeralStart = opts.ephemeralStart ?? 32768;
+    const ephemeralEnd = opts.ephemeralEnd ?? 60999;
+    const mslSeconds = opts.mslSeconds ?? 30;
+    const timeWaitDurationMs = mslSeconds * 2 * 1000; // 2×MSL in ms
+    const connectionIntervalMs = opts.connectionIntervalMs ?? 10;
+
+    const ephemeralPorts = ephemeralEnd - ephemeralStart + 1;
+    const timeWaits = []; // { port, expiresAt }
+    const connections = [];
+
+    for (let i = 0; i < numConnections; i++) {
+      const now = i * connectionIntervalMs;
+      // Clean expired TIME_WAIT entries
+      for (let j = timeWaits.length - 1; j >= 0; j--) {
+        if (timeWaits[j].expiresAt <= now) {
+          timeWaits.splice(j, 1);
+        }
+      }
+
+      // Find available port (simple sequential allocation, skipping TIME_WAIT ports)
+      let port = ephemeralStart + (i % ephemeralPorts);
+      const portInTimeWait = timeWaits.some(tw => tw.port === port);
+      if (portInTimeWait) {
+        // Try next available port
+        let attempts = 0;
+        while (timeWaits.some(tw => tw.port === port) && attempts < ephemeralPorts) {
+          port = (port === ephemeralEnd) ? ephemeralStart : port + 1;
+          attempts++;
+        }
+        if (attempts >= ephemeralPorts) {
+          // All ports in TIME_WAIT!
+          connections.push({
+            index: i,
+            port: null,
+            success: false,
+            reason: 'All ephemeral ports in TIME_WAIT',
+            timeWaitCount: timeWaits.length,
+          });
+          continue;
+        }
+      }
+
+      // Connection succeeds
+      const expiresAt = now + timeWaitDurationMs;
+      timeWaits.push({ port, expiresAt });
+      connections.push({
+        index: i,
+        port,
+        success: true,
+        timeWaitCount: timeWaits.length,
+        timeWaitExpiresAt: expiresAt,
+      });
+    }
+
+    const maxTimeWait = Math.max(...connections.map(c => c.timeWaitCount || 0), 0);
+    const portExhausted = connections.some(c => !c.success);
+
+    return {
+      connections,
+      timeWaitCount: connections.map(c => c.timeWaitCount || 0),
+      maxTimeWait,
+      portExhausted,
+      ephemeralPorts,
+      mslSeconds,
+      timeWaitDurationMs,
+    };
+  };
+
+  /**
+   * Simulate connections with keep-alive / connection pooling.
+   * Reuses the same port for multiple requests.
+   * @param {Object} opts
+   * @param {number} [opts.numRequests=10] - Number of requests
+   * @param {number} [opts.numConnections=1] - Number of pooled connections
+   * @returns {Object}
+   */
+  SimCore.simulatePooledConnections = function (opts = {}) {
+    const numRequests = opts.numRequests ?? 10;
+    const numConnections = opts.numConnections ?? 1;
+
+    const connections = [];
+    for (let i = 0; i < numRequests; i++) {
+      const connIdx = i % numConnections;
+      connections.push({
+        requestIndex: i,
+        connectionId: connIdx,
+        port: 32768 + connIdx,
+        reused: i >= numConnections,
+        timeWaitCount: 0, // No TIME_WAIT accumulation with keep-alive
+      });
+    }
+
+    return {
+      connections,
+      totalConnections: numConnections,
+      timeWaitCount: Array(numRequests).fill(0),
+      maxTimeWait: 0,
+      portExhausted: false,
+    };
+  };
+
+  // ============================================================================
+  // GENERATIONAL HEAP / GC SIMULATION (simplified; not a replica of G1/ZGC)
+  // ============================================================================
+
+  SimCore.GC_DEFAULT = Object.freeze({
+    edenSize: 256,
+    survivorSize: 128,
+    oldSize: 512,
+    tenuringThreshold: 15,
+    minorBaseMs: 2,
+    minorPerObjectMs: 0.5,
+    minorPerMbMs: 0.2,
+    fullBaseMs: 20,
+    fullPerObjectMs: 1,
+    fullPerMbMs: 1,
+  });
+
+  function gcSum(list) {
+    let total = 0;
+    for (const o of list) total += o.size;
+    return total;
+  }
+
+  function gcAllObjects(state) {
+    return state.eden.concat(state.survivorA, state.survivorB, state.old);
+  }
+
+  function gcLiveSet(state, includeOldAsRoots) {
+    const index = new Map();
+    for (const o of gcAllObjects(state)) index.set(o.id, o);
+    const live = new Set();
+    const stack = [];
+    const addRoot = o => {
+      if (o && o.root && !live.has(o.id)) stack.push(o.id);
+    };
+    if (includeOldAsRoots) for (const o of state.old) addRoot(o);
+    else for (const o of state.old) if (o.root) addRoot(o);
+    for (const o of state.eden) addRoot(o);
+    for (const o of state.survivorA) addRoot(o);
+    for (const o of state.survivorB) addRoot(o);
+    while (stack.length) {
+      const id = stack.pop();
+      if (live.has(id)) continue;
+      const o = index.get(id);
+      if (!o) continue;
+      live.add(id);
+      for (const ref of o.refs || []) if (!live.has(ref)) stack.push(ref);
+    }
+    return live;
+  }
+
+  function gcEventBase(state, type) {
+    return {
+      type,
+      edenUsed: gcSum(state.eden),
+      survivorUsed: gcSum(state.survivorA) + gcSum(state.survivorB),
+      oldUsed: gcSum(state.old),
+    };
+  }
+
+  function gcOutOfMemory(state, size, kind, message) {
+    const event = Object.assign(gcEventBase(state, 'oom'), {
+      size,
+      kind,
+      message: message || ('Không đủ heap để cấp phát ' + size + 'MB (' + kind + ').'),
+    });
+    return {
+      state: Object.assign({}, state, {oom: true, events: state.events.concat(event)}),
+      event,
+    };
+  }
+
+  SimCore.createGcState = function (opts = {}) {
+    const o = Object.assign({}, SimCore.GC_DEFAULT, opts);
+    return {
+      edenSize: o.edenSize,
+      survivorSize: o.survivorSize,
+      oldSize: o.oldSize,
+      tenuringThreshold: o.tenuringThreshold,
+      pause: {
+        minorBaseMs: o.minorBaseMs,
+        minorPerObjectMs: o.minorPerObjectMs,
+        minorPerMbMs: o.minorPerMbMs,
+        fullBaseMs: o.fullBaseMs,
+        fullPerObjectMs: o.fullPerObjectMs,
+        fullPerMbMs: o.fullPerMbMs,
+      },
+      eden: [],
+      survivorA: [],
+      survivorB: [],
+      survivorActive: 'A',
+      old: [],
+      nextId: 1,
+      allocations: 0,
+      gcCount: 0,
+      minorGcCalls: 0,
+      fullGcCalls: 0,
+      totalPauseMs: 0,
+      oom: false,
+      events: [],
+    };
+  };
+
+  SimCore.gcSnapshot = function (state) {
+    const edenUsed = gcSum(state.eden);
+    const survivorUsed = gcSum(state.survivorA) + gcSum(state.survivorB);
+    const oldUsed = gcSum(state.old);
+    return {
+      edenUsed,
+      survivorUsed,
+      oldUsed,
+      totalUsed: edenUsed + survivorUsed + oldUsed,
+      edenSize: state.edenSize,
+      survivorSize: state.survivorSize,
+      oldSize: state.oldSize,
+      edenObjects: state.eden.length,
+      survivorObjects: state.survivorA.length + state.survivorB.length,
+      oldObjects: state.old.length,
+      gcCount: state.gcCount,
+      minorGcCalls: state.minorGcCalls,
+      fullGcCalls: state.fullGcCalls,
+      totalPauseMs: state.totalPauseMs,
+      oom: state.oom,
+    };
+  };
+
+  SimCore.gcMinor = function (state) {
+    if (state.oom) return {state, event: gcEventBase(state, 'oom')};
+
+    const from = state.survivorActive === 'A' ? 'A' : 'B';
+    const to = from === 'A' ? 'B' : 'A';
+    const fromList = from === 'A' ? state.survivorA : state.survivorB;
+    const sources = state.eden.concat(fromList);
+    const base = gcEventBase(state, 'minor-gc');
+
+    if (sources.length === 0) {
+      return {state, event: Object.assign({}, base, {noop: true, copied: [], promoted: [], freed: 0, pauseMs: 0})};
+    }
+
+    const live = gcLiveSet(state, true);
+    const newTo = [];
+    const newOld = state.old.slice();
+    let survUsed = 0;
+    let oldUsed = gcSum(newOld);
+    const copied = [];
+    const promoted = [];
+    let needsFull = false;
+
+    for (const obj of sources) {
+      if (!live.has(obj.id)) continue;
+      const age = obj.age + 1;
+      if (age >= state.tenuringThreshold) {
+        if (oldUsed + obj.size <= state.oldSize) {
+          newOld.push(Object.assign({}, obj, {age, region: 'Old'}));
+          oldUsed += obj.size;
+          promoted.push({id: obj.id, size: obj.size, age});
+        } else {
+          needsFull = true;
+          break;
+        }
+      } else if (survUsed + obj.size <= state.survivorSize) {
+        newTo.push(Object.assign({}, obj, {age, region: 'Survivor'}));
+        survUsed += obj.size;
+        copied.push({id: obj.id, size: obj.size, age});
+      } else if (oldUsed + obj.size <= state.oldSize) {
+        newOld.push(Object.assign({}, obj, {age, region: 'Old'}));
+        oldUsed += obj.size;
+        promoted.push({id: obj.id, size: obj.size, age});
+      } else {
+        needsFull = true;
+        break;
+      }
+    }
+
+    if (needsFull) {
+      return {
+        state,
+        event: Object.assign({}, base, {
+          deferred: true,
+          reason: 'Không đủ chỗ trong survivor hoặc Old cho object sống',
+          copied: [],
+          promoted: [],
+          freed: 0,
+          pauseMs: 0,
+        }),
+      };
+    }
+
+    const moved = copied.concat(promoted);
+    const movedMb = moved.reduce((sum, m) => sum + m.size, 0);
+    const pause = state.pause.minorBaseMs
+      + moved.length * state.pause.minorPerObjectMs
+      + movedMb * state.pause.minorPerMbMs;
+    const event = Object.assign({}, base, {
+      copied,
+      promoted,
+      freed: sources.length - live.size,
+      pauseMs: Math.round(pause * 100) / 100,
+      edenUsed: 0,
+      survivorUsed: survUsed,
+      oldUsed,
+      tenuringThreshold: state.tenuringThreshold,
+    });
+
+    const newState = Object.assign({}, state, {
+      eden: [],
+      survivorA: from === 'A' ? [] : newTo,
+      survivorB: from === 'A' ? newTo : [],
+      survivorActive: to,
+      old: newOld,
+      minorGcCalls: state.minorGcCalls + 1,
+      gcCount: state.gcCount + 1,
+      totalPauseMs: Math.round((state.totalPauseMs + pause) * 100) / 100,
+      events: state.events.concat(event),
+    });
+    return {state: newState, event};
+  };
+
+  SimCore.gcFull = function (state) {
+    if (state.oom) return {state, event: gcEventBase(state, 'oom')};
+
+    const all = gcAllObjects(state);
+    if (all.length === 0) {
+      const base = gcEventBase(state, 'full-gc');
+      return {state, event: Object.assign({}, base, {noop: true, copied: [], promoted: [], freed: 0, pauseMs: 0})};
+    }
+
+    const live = gcLiveSet(state, false);
+    const liveObjs = all.filter(o => live.has(o.id));
+    const liveMb = liveObjs.reduce((sum, o) => sum + o.size, 0);
+    const base = gcEventBase(state, 'full-gc');
+
+    if (liveMb > state.oldSize) {
+      const event = Object.assign({}, base, {
+        oom: true,
+        copied: [],
+        promoted: [],
+        freed: all.length - liveObjs.length,
+        pauseMs: 0,
+        liveMb,
+        message: 'Full GC không đủ chỗ Old để gom ' + liveMb + 'MB object sống (Old chỉ ' + state.oldSize + 'MB).',
+      });
+      return {state: Object.assign({}, state, {oom: true, events: state.events.concat(event)}), event};
+    }
+
+    const newOld = liveObjs.map(o => Object.assign({}, o, {region: 'Old'}));
+    const pause = state.pause.fullBaseMs
+      + liveObjs.length * state.pause.fullPerObjectMs
+      + liveMb * state.pause.fullPerMbMs;
+    const event = Object.assign({}, base, {
+      copied: liveObjs.map(o => ({id: o.id, size: o.size, age: o.age})),
+      promoted: [],
+      freed: all.length - liveObjs.length,
+      pauseMs: Math.round(pause * 100) / 100,
+      edenUsed: 0,
+      survivorUsed: 0,
+      oldUsed: liveMb,
+      liveMb,
+    });
+
+    const newState = Object.assign({}, state, {
+      eden: [],
+      survivorA: [],
+      survivorB: [],
+      survivorActive: 'A',
+      old: newOld,
+      fullGcCalls: state.fullGcCalls + 1,
+      gcCount: state.gcCount + 1,
+      totalPauseMs: Math.round((state.totalPauseMs + pause) * 100) / 100,
+      events: state.events.concat(event),
+    });
+    return {state: newState, event};
+  };
+
+  SimCore.gcAllocate = function (state, req) {
+    if (state.oom) return {state, event: gcEventBase(state, 'oom')};
+
+    const size = Math.floor(Number(req && req.size));
+    if (!Number.isFinite(size) || size <= 0) throw new Error('Allocation size phải là số > 0');
+    const kind = (req && req.kind) || 'short';
+    if (kind !== 'short' && kind !== 'long' && kind !== 'large') throw new Error('Unknown allocation kind: ' + kind);
+    const root = req && req.root !== undefined ? !!req.root : kind !== 'short';
+    const refs = req && Array.isArray(req.refs) ? req.refs.slice() : [];
+
+    const directOld = kind === 'large' || size > state.edenSize / 2;
+    let s = state;
+
+    if (!directOld && s.eden.length > 0 && gcSum(s.eden) + size > s.edenSize) {
+      const minor = SimCore.gcMinor(s);
+      if (minor.event.deferred) {
+        const full = SimCore.gcFull(minor.state);
+        if (full.event.oom) return full;
+        s = full.state;
+      } else {
+        s = minor.state;
+      }
+      if (gcSum(s.eden) + size > s.edenSize) return gcOutOfMemory(s, size, kind);
+    }
+
+    if (!directOld && gcSum(s.eden) + size > s.edenSize) return gcOutOfMemory(s, size, kind);
+
+    if (directOld) {
+      if (gcSum(s.old) + size > s.oldSize) {
+        const full = SimCore.gcFull(s);
+        if (full.event.oom) return full;
+        s = full.state;
+        if (gcSum(s.old) + size > s.oldSize) return gcOutOfMemory(s, size, kind);
+      }
+      const obj = {id: s.nextId, size, kind, age: 0, root, refs, region: 'Old'};
+      const added = Object.assign({}, s, {
+        old: s.old.concat(obj),
+        nextId: s.nextId + 1,
+        allocations: s.allocations + 1,
+      });
+      const event = Object.assign({}, gcEventBase(added, 'allocate'), {
+        objectId: obj.id, size, kind, root, region: 'Old',
+      });
+      s = Object.assign({}, added, {events: added.events.concat(event)});
+      return {state: s, event};
+    }
+
+    const obj = {id: s.nextId, size, kind, age: 0, root, refs, region: 'Eden'};
+    const added = Object.assign({}, s, {
+      eden: s.eden.concat(obj),
+      nextId: s.nextId + 1,
+      allocations: s.allocations + 1,
+    });
+    const event = Object.assign({}, gcEventBase(added, 'allocate'), {
+      objectId: obj.id, size, kind, root, region: 'Eden',
+    });
+    s = Object.assign({}, added, {events: added.events.concat(event)});
+    return {state: s, event};
+  };
+
+  SimCore.gcRun = function (state, requests) {
+    let s = state;
+    const events = [];
+    for (const req of requests || []) {
+      const r = SimCore.gcAllocate(s, req);
+      s = r.state;
+      events.push(r.event);
+      if (s.oom) break;
+    }
+    return {state: s, events};
+  };
+
+  // ============================================================================
+  // EXPORT
+  // ============================================================================
+
+  root.SimCore = SimCore;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = SimCore;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
+
 /* View "sim" — owner: task T4027. Contract: see AGENTS.md "Views". */
 (function () {
   'use strict';
@@ -14,6 +2026,8 @@
       'sim.card.pagingDesc': 'FIFO, LRU, Clock (Second Chance), OPT. Lưới frame, hit/miss, đếm page fault, demo Belady anomaly.',
       'sim.listTitle': 'Chọn một mô phỏng',
       'sim.back': '← Danh sách',
+      'sim.notFoundTitle': 'Không tìm thấy mô phỏng',
+      'sim.notFoundHint': 'Không có mô phỏng "{id}". Chọn một mô phỏng trong danh sách.',
       'sim.controls.play': '▶ Chạy',
       'sim.controls.pause': '⏸ Tạm dừng',
       'sim.controls.step': 'Bước →',
@@ -175,6 +2189,8 @@
       'sim.card.pagingDesc': 'FIFO, LRU, Clock (Second Chance), OPT. Frame grid, hit/miss, fault count, Belady anomaly demo.',
       'sim.listTitle': 'Choose a simulation',
       'sim.back': '← List',
+      'sim.notFoundTitle': 'Simulation not found',
+      'sim.notFoundHint': 'There is no simulation "{id}". Pick one from the list.',
       'sim.controls.play': '▶ Play',
       'sim.controls.pause': '⏸ Pause',
       'sim.controls.step': 'Step →',
@@ -495,6 +2511,13 @@
       descKey: 'sim.card.raceDesc',
       related: ['concurrency-001', 'concurrency-002', 'concurrency-003', 'concurrency-004', 'concurrency-005'],
       mount: mountRace,
+    },
+    {
+      id: 'paging',
+      titleKey: 'sim.card.paging',
+      descKey: 'sim.card.pagingDesc',
+      related: ['osnet-024', 'osnet-025', 'osnet-030', 'collections-005', 'core-132'],
+      mount: mountPaging,
     },
     {
       id: 'deadlock',
