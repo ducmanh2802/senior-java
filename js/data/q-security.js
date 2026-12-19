@@ -8830,7 +8830,7 @@ policies:
 - **Kết quả**: Bot traffic giảm 99%; 0 downtime do scraping trong 6 tháng; tất cả API có schema validation và rate limiting.
 
 ### Trả lời mẫu khi phỏng vấn
-"API Gateway/WAF là lớp bảo vệ đầu tiên nhưng không phải lớp duy nhất. Tôi sẽ dùng gateway để làm bot management, shadow API discovery, schema validation và rate limiting ở edge. Nhưng quan trọng nhất là không tạo cảm giác an toàn giả: backend services vẫn phải tự validate input, kiểm tra authorization, và rate limit. Tôi cũng sẽ chặn truy cập trực tiếp đến origin IP, chỉ cho phép traffic qua gateway. Shadow API cần được phát hiện và đưa vào spec để không bỏ sót bảo vệ."
+"API Gateway/WAF là lớp đầu tiên nhưng không phải lớp duy nhất. Tôi sẽ cấu hình gateway để làm bot management, phát hiện shadow API, schema validation và rate limiting ở edge. Nhưng quan trọng nhất là không tạo cảm giác an toàn giả: các backend service vẫn phải tự validate input, kiểm tra authorization, và rate limit riêng, vì attacker có thể bypass WAF hoặc gọi trực tiếp origin IP. Tôi cũng sẽ chặn truy cập trực tiếp đến origin IP, chỉ cho phép traffic qua gateway. Shadow API cần được phát hiện tự động và đưa vào OpenAPI spec để không bỏ sót bảo vệ. Ngoài ra, tôi sẽ kết hợp logging và monitoring ở cả gateway lẫn backend để phát hiện anomali sớm, và chạy penetration test định kỳ để kiểm tra hiệu quả của từng lớp phòng thủ. Tôi cũng sẽ đặt alert khi rate limit bị chạm hoặc WAF chặn nhiều request, để phản ứng nhanh khi có cuộc tấn công."
 
 > Senior tip: Gateway là lớp lọc coarse-grained, backend là fine-grained. Không bao giờ tin traffic chỉ vì đã qua WAF. Mọi service vẫn phải tự bảo vệ mình như thể không có gateway ở trước.`,
   follow: [
@@ -8880,11 +8880,11 @@ public class TxnAuthManager implements AuthorizationManager<MethodInvocation> {
         Long id = (Long) mi.getArguments()[0];
         Txn tx = repo.findById(id).orElseThrow();
         var au = a.get();
-        if (String.valueOf(tx.getMakerId()).equals(au.getName())) return AuthorizationDecision.denied();     // SoD
+        if (String.valueOf(tx.getMakerId()).equals(au.getName())) return new AuthorizationDecision(false);     // SoD
         if (tx.getAmount().compareTo(new BigDecimal("500000000")) > 0)
             return au.getAuthorities().contains(new SimpleGrantedAuthority("ROLE_SENIOR_CHECKER"))
-                && hasAnotherApproval(id) ? AuthorizationDecision.allowed() : AuthorizationDecision.denied();         // dual approval
-        return allow();                                             // mặc định cho phép
+                && hasAnotherApproval(id) ? new AuthorizationDecision(true) : new AuthorizationDecision(false);         // dual approval
+        return new AuthorizationDecision(true);                                             // mặc định cho phép
     }
 }
 ~~~
@@ -8944,7 +8944,7 @@ public class TxnAuthManager implements AuthorizationManager<MethodInvocation> {
 ### 3. Blind index để vẫn tìm kiếm được
 ~~~java
 // Tìm exact-match SĐT mà không giải mã toàn bộ bảng
-String blind = hmac(pepper + customerId, phone);  // HMAC-SHA256, có pepper
+String blind = hmac(pepperGlobal, phone);  // HMAC-SHA256 với pepper global, không dùng DEK của khách
 Customer c = repo.findByPhoneBlind(blind);         // index DB trên cột blind
 ~~~
 
@@ -8973,7 +8973,7 @@ public void eraseCustomer(Long customerId) {
 
 ### 7. Ví dụ đời thực
 - **Triệu chứng**: 5 triệu khách, PII mã hoá AES-GCM; marketing cần tìm theo SĐT, compliance yêu cầu xoá PII khi khách đóng tài khoản; hiện không search được, xoá phải UPDATE hàng triệu record.
-- **Cách xử lý**: (1) blind index HMAC per-customer DEK cho SĐT/CMND/email; (2) dual-key rotation, background re-encrypt 1000 record/phút; (3) crypto-shredding; (4) backup chỉ ciphertext.
+- **Cách xử lý**: (1) blind index HMAC với pepper global cho SĐT/CMND/email; (2) dual-key rotation, background re-encrypt ~14.000 record/phút (nhiều worker); (3) crypto-shredding; (4) backup chỉ ciphertext.
 - **Kết quả đo được**: search SĐT exact < 5 ms; rotation 5 triệu record hoàn tất 6 giờ nền, 0 downtime; yêu cầu xoá PII (DSAR) xử lý < 30 giây.
 
 ### 8. Trả lời mẫu khi phỏng vấn
@@ -8982,7 +8982,7 @@ public void eraseCustomer(Long customerId) {
 > Senior tip: blind index không thay thế mã hoá ngẫu nhiên — luôn lưu cả hai: ciphertext ngẫu nhiên cho storage, blind index cho search. Crypto-shredding chỉ hiệu quả khi DEK thực sự bị huỷ ở mọi nơi (production, DR, backup), nên hãy kiểm tra kỹ chiến lược backup trước khi hứa với compliance.`,
   follow: [
     'AES-SIV deterministic encryption khác gì AES-GCM, và khi nào chọn cái nào?',
-    'Blind index per-customer DEK vs global DEK: trade-off bảo mật và hiệu năng thế nào?',
+    'Blind index dùng pepper global hay key per-customer (chỉ tìm trong phạm vi 1 khách): trade-off bảo mật và hiệu năng thế nào?',
     'Làm sao xử lý quyền được truy cập (GDPR Article 15) khi PII đã crypto-shredded?'
   ],
   tags: ['PII', 'Envelope Encryption', 'Blind Index', 'Crypto-Shredding', 'GDPR', 'KMS', 'Key Rotation']
@@ -9063,8 +9063,7 @@ Orchestrator -> Slack: alert kèm runbook
 ### 8. Trả lời mẫu khi phỏng vấn
 "Phòng thủ secret không có vũ khí bạc, cần defense in depth 5 lớp. Lớp một là pre-commit hook với gitleaks và trufflehog chặn ở máy dev. Lớp hai là GitHub Push Protection bật toàn org, không cho bypass. Lớp ba là CI secret scan làm required check, quét cả history và artifact. Nhưng lớp quan trọng nhất là lớp bốn: loại bỏ secret dài hạn bằng short-lived credentials — AWS IRSA, Vault dynamic DB creds, GCP WIF — vì khi không còn secret dài hạn thì leak không còn là sự cố cấp bách. Lớp năm là auto-response playbook chạy dưới 60 giây: revoke, query blast radius, alert. Em đã làm cho org 50 repo: migration IRSA loại 100% AWS key, CI bắt 3 PR leak mỗi tháng, auto-response 18 giây, Push Protection chặn 12 lần trong 6 tháng."
 
-### Trả lời mẫu khi phỏng vấn
-Secret leak response: revoke, rotate, audit usage, scan history, notify, prevent recurrence. Senior tip: automate secret scanning in CI.
+
 > Senior tip: đừng tin "developer sẽ không bypass" — Push Protection bypass cần approval security team và CI scan là required check không skip được. Quan trọng nhất là loại bỏ secret dài hạn: short-lived credentials biến secret leak từ "sự cố khẩn cấp" thành "không có secret để leak". Hãy đo mean-time-to-revoke và đặt mục tiêu dưới 60 giây.`,
   follow: [
     'AWS IRSA, GCP WIF, Azure Workload Identity khác nhau thế nào về cơ chế token exchange?',
@@ -9098,7 +9097,7 @@ spring:
       region:
         static: ap-southeast-1
 ~~~
-Secret JSON trong Secrets Manager (ví dụ {{username}}, {{password}}, {{host}}) tự map thành {{spring.datasource.*}}. Không dùng {{optional:}} cho secret bắt buộc — app phải fail-fast nếu không đọc được.
+Secret JSON trong Secrets Manager (ví dụ {{username}}, {{password}}, {{host}}) tạo property cùng tên ({{username}}, {{password}}, {{host}}); muốn dùng cho datasource, đặt key là {{spring.datasource.username}}... hoặc map bằng @ConfigurationProperties/placeholder. Không dùng {{optional:}} cho secret bắt buộc — app phải fail-fast nếu không đọc được.
 
 ### 3. Xoay vòng mật khẩu DB không downtime (dual-user + JDBC driver)
 Vấn đề: HikariCP tạo connection với password tại thời điểm tạo; connection pool không tự đọc lại secret. Khi Lambda rotation đổi password (single-user), password cũ chết ngay — mọi connection mới fail cho đến khi app restart hoặc reload DataSource.
@@ -9143,7 +9142,7 @@ Kết hợp dual-user + driver tự refresh = app tự phục hồi < 30 giây k
 
 ### Ví dụ đời thực
 - **Triệu chứng**: Hệ thống thanh toán core ngân hàng (Spring Boot 3, PostgreSQL trên RDS, 12 microservice) sau khi rotation mật khẩu DB qua AWS Secrets Manager (chu kỳ 30 ngày, single-user rotation) gặp lỗi "FATAL: password authentication failed" trên 40% connection pool trong 20 phút. Các alert PagerDuty nổ liên tục, người dùng không thanh toán được.
-- **Điều tra**: CloudTrail xác nhận Lambda rotation chạy thành công lúc 02:00, {{AWSCURRENT}} đã chuyển sang version mới. Tuy nhiên HikariCP {{maxLifetime=30 phút}} (mặc định) vẫn tạo connection mới bằng mật khẩu đã cache; Spring Cloud AWS import secret lúc startup, không tự refresh. Env var {{SPRING_DATASOURCE_PASSWORD}} vẫn giữ giá trị cũ.
+- **Điều tra**: CloudTrail xác nhận Lambda rotation chạy thành công lúc 02:00, {{AWSCURRENT}} đã chuyển sang version mới. Tuy nhiên HikariCP {{maxLifetime=30 phút}} (mặc định) vẫn tạo connection mới bằng mật khẩu đã cache; Spring Cloud AWS có thể reload property nhưng HikariCP/DataSource không hứng refresh, và env var {{SPRING_DATASOURCE_PASSWORD}} vẫn giữ giá trị cũ.
 - **Nguyên nhân gốc**: Ứng dụng đọc secret một lần lúc khởi động và cache vô hạn; HikariCP không biết secret đã đổi. {{optional:}} config khiến app dùng giá trị cache cũ thay vì fail-fast.
 - **Cách xử lý**: (1) Bật **alternating users** ({{app_user}} / {{app_user_clone}}) trong Lambda rotation. (2) Triển khai **AWS Secrets Manager JDBC driver** tự intercept lỗi authentication, fetch secret mới và retry. (3) Bỏ {{optional:}} cho secret bắt buộc, thêm health check đọc secret mỗi 5 phút.
 - **Kết quả đo được**: Lần rotation sau 0 connection fail, metrics HikariCP ổn định. Thử nghiệm chaos: kill pod ngẫu nhiên khi rotation, app tự phục hồi < 30 giây. MTTD từ 8 phút xuống < 1 phút nhờ alert {{hikaricp.connections.creation}} spike.
@@ -9476,7 +9475,7 @@ public class OrderService {
 - {{POST /oauth2/revoke}}: thu hồi token (RFC 7009) — client gửi token + client_auth.
 ### 3. Lưu client và consent
 - {{RegisteredClient}}: {{client_id}}, {{client_secret}} (băm BCrypt), {{redirect_uris}}, {{scopes}}, {{authorization_grant_types}}, {{client_authentication_method}} ({{none}}, {{client_secret_basic}}, {{private_key_jwt}}, {{tls_client_auth}}), {{require_proof_key}} (PKCE), {{token_settings}} (TTL, reuse refresh).
-- Lưu trong DB qua {{JdbcRegisteredClientRepository}}: bảng {{oauth2_registered_client}}, {{oauth2_client_settings}}, {{oauth2_token_settings}}.
+- Lưu trong DB qua {{JdbcRegisteredClientRepository}}: bảng {{oauth2_registered_client}} (cột {{client_settings}} và {{token_settings}} lưu JSON) và bảng {{oauth2_authorization_consent}}.
 - Consent: {{oauth2_authorization_consent}} lưu {{registered_client_id}}, {{principal_name}}, {{authorities}} (scopes đã đồng ý). User có thể thu hồi consent qua UI.
 ### 4. Xoay vòng JWK (Key Rotation) — không downtime
 1. Sinh cặp key mới (RSA/EC), gán {{kid}} mới (ví dụ {{key-2026-11}}).
@@ -9496,7 +9495,7 @@ public class OrderService {
 - **Triệu chứng**: Ngân hàng dùng SAS (Spring Boot 3, PostgreSQL HA) cho 200k user. Lúc 02:00 rotation JWK tự động chạy, nhưng resource server (10 service) vẫn cache JWKS cũ 10 phút → 12% request 401 trong 8 phút. Cùng lúc, DB consent gặp deadlock khi user đồng loạt đồng ý scope mới → {{/oauth2/authorize}} timeout 30s.
 - **Điều tra**: Rotation script sinh key mới, ký token ngay, nhưng **gỡ key cũ khỏi JWKS ngay lập tức** (không overlap). Resource server cấu hình JWKS cache 10 phút (mặc định Nimbus cũ). Deadlock do index thiếu trên {{oauth2_authorization_consent(principal_name, registered_client_id)}}.
 - **Nguyên nhân gốc**: (1) Rotation script thiếu overlap TTL. (2) JWKS cache TTL quá dài ở resource server. (3) Thiếu index cho consent lookup.
-- **Cách xử lý**: (1) Sửa rotation: giữ key cũ trong JWKS ≥ access_token_ttl + jwks_cache_ttl + buffer (tổng ~20 phút). (2) Resource server: {{NimbusJwtDecoder.withJwkSetUri(uri).jwkSetCache(ttl(Duration.ofMinutes(5))).build()}}. (3) Thêm index {{CREATE INDEX ON oauth2_authorization_consent (principal_name, registered_client_id)}}. (4) Thêm metric {{jwks_key_count}}, {{rotation_overlap_remaining_seconds}}.
+- **Cách xử lý**: (1) Sửa rotation: giữ key cũ trong JWKS ≥ access_token_ttl + jwks_cache_ttl + buffer (tổng ~20 phút). (2) Resource server: bật cache JWKS TTL 5 phút — {{NimbusJwtDecoder.withJwkSetUri(uri).cache(jwkSetCache).build()}} với {{jwkSetCache}} là Caffeine Cache có expireAfterWrite(Duration.ofMinutes(5)). (3) Thêm index {{CREATE INDEX ON oauth2_authorization_consent (principal_name, registered_client_id)}}. (4) Thêm metric {{jwks_key_count}}, {{rotation_overlap_remaining_seconds}}.
 - **Kết quả đo được**: Rotation sau đó 0 lỗi 401; consent latency p99 từ 800ms xuống 45ms; DR drill khôi phục SAS trong 12 phút (RTO 15 phút).
 ### Trả lời mẫu khi phỏng vấn
 "Em chọn Spring Authorization Server khi ngân hàng yêu cầu data residency on-prem, logic consent/custom claim phức tạp, và có team DevOps đủ mạnh để vận hành HA/DR/backup/patch. Nếu team nhỏ, time-to-market quan trọng, em dùng Keycloak (self-hosted nhưng standalone) hoặc Auth0/Cognito. Các endpoint cốt lõi: discovery, authorize, token, jwks, introspect, revoke. Client/consent lưu JdbcRegisteredClientRepository. JWK rotation quan trọng nhất là **overlap**: thêm key mới vào JWKS, ký token mới, giữ key cũ ≥ TTL access token + cache JWKS, rồi mới gỡ. Rủi ro vận hành lớn: HA cho DB stateful, backup consent/token, patch CVE kịp thời, monitoring jwks/token error, key ceremony M-of-N. Em từng xử lý sự cố rotation gỡ key cũ sớm gây 12% 401; fix bằng overlap 20 phút và giảm JWKS cache xuống 5 phút."
