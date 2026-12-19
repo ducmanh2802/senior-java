@@ -16928,4 +16928,251 @@ Tôi coi ADR là bản ghi bất biến. Khi quyết định cũ sai, tôi viế
   ],
   tags: ['adr', 'superseded', 'decision-reversal', 'lifecycle', 'deferred-decision']
 },
+{
+  id: 'design-113',
+  topic: 'design',
+  level: 'mid',
+  q: 'Bệnh nhân đặt chuỗi khám lặp lại (ví dụ 8 buổi điều trị mỗi tuần, tiêm định kỳ mỗi tháng, hoặc một chuỗi kiểm tra theo hồ sơ). Làm sao mở rộng chuỗi thành từng slot cụ thể, sửa một buổi hay cả chuỗi, và xử lý khi một slot trong chuỗi bị bác sĩ nghỉ hoặc hết chỗ?',
+  a: `**Tóm tắt:** Một chuỗi hẹn là một kế hoạch lặp: bệnh nhân, bác sĩ, phòng khám, loại khám, ngày bắt đầu, tần suất và số buổi hoặc ngày kết thúc. Từng lần hẹn là một slot cụ thể đã được giữ hoặc đặt, có trạng thái riêng. Hệ thống mở rộng chuỗi thành các lần hẹn, cho phép sửa một lần hẹn bằng ngoại lệ hoặc sửa cả chuỗi bằng phiên bản mới cho phần tương lai, và khi một buổi trùng nghỉ bác sĩ hoặc không có slot thì không bỏ im lặng mà tạo trạng thái cần xử lý, đề xuất phương án và thông báo bệnh nhân.
+
+### Cái gì → vì sao cần
+- **Chuỗi hẹn (recurrence series):** kế hoạch lặp, ví dụ 8 buổi mỗi thứ Hai lúc 9h00, mỗi buổi 30 phút, từ 6/1/2027 đến 27/2/2027. Nó là một cam kết tổng thể, không phải một hẹn đơn lẻ.
+- **Lần hẹn (occurrence):** một buổi cụ thể, ví dụ buổi thứ 3 ngày 20/1/2027, có mã, thời gian, bác sĩ, phòng khám, trạng thái và slot gắn với nó.
+- **Ngoại lệ (exception):** thay đổi riêng cho một lần hẹn: đổi giờ, đổi bác sĩ, đổi phòng khám, hủy buổi. Ngoại lệ không làm thay đổi các buổi khác.
+- **Phiên bản chuỗi (series revision):** bản kế hoạch mới khi tần suất, số buổi hoặc bác sĩ thay đổi. Mỗi lần hẹn lưu phiên bản kế hoạch tại thời điểm tạo để truy vết.
+- **Vì sao cần lưu riêng:** lịch lâm sàng, nhắc lịch từng buổi, thanh toán từng buổi, báo cáo tỷ lệ không đến, và việc bác sĩ nghỉ. Nếu chỉ lưu mỗi thứ Hai 8 buổi rồi tính lại mỗi lần hiển thị thì không có slot để khoá, không biết buổi nào đã hủy hoặc đã trả tiền, và không thể báo cáo từng buổi.
+
+### Mô hình dữ liệu
+~~~text
+appointment_series: (id, patient_id, doctor_id, clinic_id, visit_type, starts_at, ends_at, pattern, revision, status)
+appointment: (id, series_id, occurrence_no, starts_at, ends_at, status, series_revision, slot_id)
+-- UNIQUE(series_id, occurrence_no)
+-- UNIQUE(slot_id) khi slot đã được dùng cho một lần hẹn
+~~~
+occurrence_no là số thứ tự trong chuỗi (1, 2, 3), không phải ngày. Khóa duy nhất này làm job mở rộng chạy lại an toàn.
+
+### Mở rộng chuỗi
+1. Khi tạo chuỗi, hệ thống kiểm tra khung giờ, loại khám, lịch bác sĩ và lịch bệnh nhân; nếu xung đột ngay từ đầu thì từ chối hoặc đề xuất.
+2. Job mở rộng tạo lần hẹn cho các buổi trong cửa sổ hiển thị (ví dụ 8 tuần) và mỗi tuần thêm một lớp mới. Mỗi lần chạy dùng upsert theo (series_id, occurrence_no); chỉ tạo occurrence còn thiếu, không xoá occurrence đã có.
+3. Mỗi lần hẹn gắn với một slot theo cùng quy tắc giữ chỗ đã dùng cho hẹn đơn lẻ. Nếu slot không còn trống, lần hẹn được tạo với trạng thái NEEDS_REVIEW và lý do NO_SLOT, không tạo slot trùng.
+4. Sửa một buổi: thêm ngoại lệ cho ngày hoặc buổi đó (giờ mới, bác sĩ mới, hoặc hủy với lý do). Các buổi khác giữ nguyên.
+5. Sửa cả chuỗi: chọn mốc hiệu lực, tăng revision, mở rộng các lần hẹn tương lai theo bản mới; lần hẹn đã qua không sửa hoặc xoá. Nếu thay đổi toàn bộ chuỗi từ đầu và chưa có lịch nào đã qua, có thể tạo bản mới và chuyển, nhưng phải có cửa sổ an toàn và báo cáo.
+6. Hủy một buổi: đặt CANCELLED với lý do (bệnh nhân, bác sĩ, phòng khám), giải phóng slot, và cập nhật trạng thái thanh toán hoặc hoàn tiền nếu buổi đó đã trả.
+7. Hủy cả chuỗi: hủy các lần hẹn tương lai, giữ đã qua; thông báo và xử lý thanh toán tương ứng.
+
+### Mã Java (giản diện)
+~~~java
+public void expand(Series s, LocalDate from, LocalDate to) {
+    for (int i = 1; i <= s.count(); i++) {
+        LocalDate day = s.dateOf(i);
+        if (day.isBefore(from) || day.isAfter(to)) continue;
+        Exception ex = s.exceptionFor(i);
+        if (ex != null) { upsertException(s, i, ex); continue; }
+        Optional<Slot> slot = slotRepository.findAvailable(s.doctorId(), s.clinicId(), day, s.visitType());
+        if (slot.isEmpty()) { markNeedsReview(s, i, "NO_SLOT"); continue; }
+        occurrenceRepository.upsert(s, i, slot.get().id(), s.revision());
+    }
+}
+~~~
+{{dateOf(i)}} tính ngày theo pattern và múi giờ của phòng khám; {{upsert}} chỉ insert khi chưa có cặp chuỗi và số thứ tự buổi.
+
+### Bảng trade-off
+| Cách làm | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| Mở rộng tất cả ngay khi tạo | Đơn giản, có slot sẵn để khoá và hiển thị | Nhiều dòng, khó khi chuỗi dài | Chuỗi ngắn, từ 2 đến 20 buổi |
+| Mở rộng theo cửa sổ | Ít dòng, linh hoạt khi lịch thay đổi | Job phải chạy đúng, có lúc chưa có slot | Chuỗi dài hoặc kết thúc xa |
+| Tính slot lúc cần từ chuỗi | Không lưu lần hẹn | Không khoá được từng buổi, không báo cáo từng buổi | Chỉ hiển thị lịch, không đặt |
+| Sửa cả chuỗi khi một buổi sai | Dễ hiểu cho người dùng | Làm lại nhiều lịch, nguy hiểm với lịch đã qua | Hiếm, chuỗi ngắn, chưa có lịch |
+
+### Lỗi hay gặp trên production
+- Job mở rộng chạy lại rồi xoá và tạo lại occurrence: lịch đã đặt mất. Phải upsert theo (series_id, occurrence_no) và không xoá occurrence đã BOOKED hoặc CANCELLED.
+- Sửa chuỗi mà âm thầm đổi lịch đã qua: bệnh nhân bất ngờ, có khi đã thanh toán. Chỉ đổi phần tương lai, có mốc hiệu lực.
+- Hủy chuỗi nhưng không hủy lần hẹn tương lai hoặc không giải phóng slot: slot kẹt và bác sĩ không thấy trống.
+- Không có ngoại lệ: nghỉ phép bác sĩ làm hỏng cả chuỗi, bệnh nhân không được báo.
+- Đếm buổi sai: dùng số buổi mà không có ngày kết thúc, hoặc nhầm múi giờ hoặc giờ chuyển mùa, dẫn đến thiếu hoặc thừa buổi.
+- Bệnh nhân có nhiều chuỗi chồng nhau: không kiểm tra xung đột, tạo hai lịch cùng lúc.
+- Thanh toán gắn với chuỗi chứ không gắn từng lần hẹn: không biết buổi nào đã trả, hoàn tiền sai.
+- Nhắc lịch chỉ cho chuỗi, không cho từng lần hẹn: buổi bị đổi hoặc bị hủy vẫn nhận nhắc, hoặc buổi mới không được nhắc.
+- Đổi bác sĩ giữa chuỗi mà không cập nhật slot và thông báo: lịch hiển thị sai.
+- Không lưu phiên bản chuỗi: sau này không giải thích được vì sao lịch cũ khác lịch hiện tại.
+
+### Ví dụ đời thực
+Chuỗi 50 phòng khám, khoảng 1.200 chuỗi điều trị, mỗi chuỗi 8 buổi mỗi tuần, tức khoảng 9.600 lần hẹn mỗi tuần. **Triệu chứng:** job mở rộng chạy lại ba lần trong một ngày và xoá occurrence đã đặt; 140 lịch hẹn quá khứ biến mất khỏi ứng dụng, bệnh nhân gọi hỏi. **Điều tra:** job dùng xoá theo series_id rồi insert lại, không kiểm tra trạng thái đã BOOKED. **Nguyên nhân gốc:** chưa phân biệt mở rộng với tái tạo chuỗi. **Xử lý:** upsert theo (series_id, occurrence_no), bỏ qua occurrence đã BOOKED hoặc CANCELLED, chỉ tạo occurrence còn thiếu, lưu revision và ghi log khi bỏ qua. **Kết quả đo được:** 140 lịch quá khứ được khôi phục từ nhật ký và audit, job chạy lại 20 lần mỗi ngày không làm mất dữ liệu, và không có lần hẹn quá khứ nào bị xoá.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách chuỗi hẹn thành kế hoạch lặp và từng lần hẹn. Chuỗi lưu bệnh nhân, bác sĩ, phòng khám, loại khám, ngày bắt đầu, tần suất, số buổi và phiên bản; lần hẹn là slot cụ thể có trạng thái riêng. Job mở rộng theo cửa sổ, idempotent theo cặp chuỗi và số thứ tự buổi, chỉ tạo occurrence còn thiếu và không xoá occurrence đã đặt. Sửa một buổi là ngoại lệ riêng; sửa cả chuỗi là phiên bản mới cho phần tương lai, lịch đã qua giữ nguyên. Khi bác sĩ nghỉ hoặc hết slot, occurrence chuyển cần xử lý và đề xuất phương án, không bỏ im lặng. Tôi từng gặp job xoá và tạo lại chuỗi làm 140 lịch quá khứ mất; sửa bằng upsert và không bao giờ tái tạo lịch đã qua. Trade-off: mở rộng tất cả ngay dễ tìm nhưng nhiều dòng, mở rộng theo cửa sổ linh hoạt hơn nhưng cần job chạy đúng."
+
+> Senior tip: đơn vị sự thật của lịch là lần hẹn, còn chuỗi chỉ là kế hoạch. Mọi lệnh mở rộng, sửa hoặc hủy đều phải dựa trên lần hẹn đã tồn tại, không bao giờ tái tạo lịch đã qua; nếu không, một job chạy lại có thể xoá hàng trăm hẹn của bệnh nhân.`,
+
+  follow: [
+    'Bệnh nhân muốn đổi toàn bộ chuỗi sang bác sĩ khác nhưng lịch đã qua đã có thanh toán: bạn xử lý thế nào?',
+    'Chuỗi có 100 buổi và chỉ mở rộng 8 tuần: làm sao đảm bảo buổi cuối vẫn được nhắc và tránh xung đột?',
+    'Nếu một lần hẹn nằm trong chuỗi nhưng bị hủy bởi bác sĩ, bệnh nhân có được tự đặt lại buổi đó không?'
+  ],
+  tags: ['recurrence', 'appointment series', 'exception', 'scheduling']
+},
+{
+  id: 'design-114',
+  topic: 'design',
+  level: 'mid',
+  q: 'Bạn đã đọc và validate file Excel 500.000 dòng bằng cách streaming. Cách nào ghi vào PostgreSQL mà không làm treo ứng dụng và không làm chậm người dùng khác: COPY hay INSERT batch, transaction, index, lock, và chạy lại an toàn?',
+  a: `**Tóm tắt:** Ghi theo lô, không mở một transaction 500.000 dòng. Ưu tiên COPY vào bảng staging thường là UNLOGGED để tận dụng tải nhanh của PostgreSQL, rồi INSERT ... SELECT từ staging vào bảng thật với chèn hoặc bổ sung theo khóa nghiệp vụ và bỏ qua dòng trùng. COPY nhanh hơn JDBC batch nhưng không hỗ trợ ON CONFLICT và chiếm lock mạnh hơn, nên phải qua staging. Commit mỗi lô 1.000–5.000 dòng, ghi checkpoint, và chạy lại bằng idempotency để không tạo trùng.
+
+### Cái gì → vì sao cần
+- **COPY (COPY FROM):** lệnh PostgreSQL đọc dữ liệu dạng văn bản hoặc CSV theo lô ở tầng C, nhanh hơn JDBC batch nhiều vì không lặp qua protocol và parse từng hàng bằng JDBC. COPY vẫn kiểm tra ràng buộc và kích hoạt trigger, nhưng không hỗ trợ ON CONFLICT.
+- **Bảng staging (bảng trung gian):** bảng tạm nhận dữ liệu thô, ít index phụ và không có khóa ngoại nặng, có thể là bảng UNLOGGED để không ghi WAL; bảng này chỉ là trung gian và có thể mất khi crash. Dữ liệu thật vẫn nằm ở bảng đích.
+- **INSERT batch:** JDBC batch 1.000–5.000 hàng, dùng prepared statement và tính năng replay batch nếu driver hỗ trợ; phù hợp khi cần ON CONFLICT hoặc upsert, nhưng chậm hơn COPY.
+- **Transaction và commit:** một transaction 500.000 dòng giữ lock lâu, sinh WAL lớn, lỗi giữa chừng làm mất toàn bộ công. Commit theo lô để có tiến độ và khả năng tiếp tục.
+- **Index và ràng buộc:** mỗi index, khóa chính, unique và khóa ngoại được cập nhật theo từng hàng. Ghi 500.000 hàng vào bảng đã có nhiều index chậm hơn nhiều so với bảng mới. Nếu bảng mới có thể tạo index sau khi load; nếu bảng đang chạy thì dùng CREATE INDEX CONCURRENTLY hoặc chấp nhận thời gian và ảnh hưởng.
+- **Lock:** COPY FROM bảng thật chiếm lock mạnh hơn INSERT thường và có thể chặn ghi, trong khi đọc vẫn thường được. Staging tách bảng ra khỏi lúc load, nên bảng đích không bị khóa suốt quá trình đọc file.
+- **Idempotency:** mã băm file, checkpoint và khóa nghiệp vụ. Chạy lại cùng file phải bỏ qua hoặc cập nhật đúng phần đã có, không tạo bản ghi trùng.
+
+### Luồng xử lý
+1. API nhận file, lưu vào object storage, tạo ImportJob và trả 202 kèm jobId; phần đọc và validate đã làm ở câu trước, ở đây chỉ tập trung ghi.
+2. Worker tạo bảng staging riêng cho job hoặc TRUNCATE bảng staging của job, rồi COPY file vào staging với định dạng CSV và hàng tiêu đề. Nếu file có nhiều sheet, xử lý từng sheet với bảng staging riêng.
+3. Validate staging: đếm dòng, kiểm tra bắt buộc, trùng trong file, tham chiếu khóa ngoại theo lô, và ghi các dòng lỗi vào bảng import_error kèm số dòng.
+4. Chuyển sang bảng thật theo lô: INSERT ... SELECT từ staging với ON CONFLICT trên khóa nghiệp vụ, hoặc NOT EXISTS khi chỉ chèn; mỗi lô 1.000–5.000 hàng là một transaction, commit, rồi ghi checkpoint. Dòng trùng hoặc lỗi nghiệp vụ được xử lý theo chính sách, không làm hỏng cả lô nếu có thể.
+5. Sau khi hết, tạo index và ràng buộc còn thiếu nếu bảng mới; nếu bảng đang chạy thì dùng CREATE INDEX CONCURRENTLY và theo dõi thời gian. Cập nhật tiến độ và báo cáo tổng hợp.
+6. Chạy lại: COPY không đọc theo offset nên không thể bắt đầu từ dòng 100.000 trực tiếp. Có hai cách: COPY lại toàn bộ file vào staging mới rồi upsert, an toàn nhưng tốn thời gian; hoặc đọc streaming từ checkpoint và ghi bằng INSERT batch theo lô. Nếu dùng staging, xóa staging của job cũ trước khi tạo mới để tránh đụng độ.
+
+### Mã SQL (giản diện)
+~~~sql
+CREATE UNLOGGED TABLE staging_visits (LIKE target_visits INCLUDING DEFAULTS);
+-- tải nhanh vào bảng trung gian, không ghi WAL
+COPY staging_visits (patient_code, visit_date, doctor_code, amount)
+FROM STDIN WITH (FORMAT csv, HEADER true);
+
+-- chèn phần còn thiếu theo lô; ON CONFLICT nếu cần cập nhật
+INSERT INTO target_visits (patient_code, visit_date, doctor_code, amount)
+SELECT s.patient_code, s.visit_date, s.doctor_code, s.amount
+FROM staging_visits s
+WHERE NOT EXISTS (
+  SELECT 1 FROM target_visits t
+  WHERE t.patient_code = s.patient_code AND t.visit_date = s.visit_date
+)
+LIMIT 5000;
+~~~
+Ví dụ dùng NOT EXISTS để chèn phần còn thiếu; nếu cần cập nhật thay vì chỉ chèn, dùng ON CONFLICT trên khóa nghiệp vụ. LIMIT giúp chia lô nhưng cần ORDER BY ổn định nếu muốn theo thứ tự xác định.
+
+### Bảng trade-off
+| Cách làm | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| COPY staging rồi INSERT SELECT | Nhanh, tách load, upsert được | Hai bước, tốn thêm disk staging | 500.000 dòng, bảng đang chạy |
+| JDBC batch trực tiếp | Đơn giản, hỗ trợ ON CONFLICT | Chậm hơn, nhiều lượt giao tiếp | Dòng ít hoặc cần upsert ngay |
+| Một transaction toàn bộ | Atomic, dễ hiểu | Khoá và WAL lớn, lỗi mất hết | Dòng rất ít, dưới khoảng 1.000 |
+| Xóa bảng rồi load lại | Đơn giản cho bảng chỉ dùng để nhập | Mất dữ liệu cũ, chặn người dùng | Bảng không dùng cho vận hành |
+
+### Lỗi hay gặp trên production
+- COPY vào bảng thật có trigger hoặc bảng audit: trigger chạy từng hàng, có thể chậm hoặc ghi sai; tạm tắt trigger phải hiểu hệ quả và bật lại đúng.
+- COPY không hỗ trợ ON CONFLICT: dữ liệu trùng làm lỗi cả câu lệnh hoặc buộc phải qua staging.
+- Nhiều index và khóa ngoại mỗi hàng: ghi chậm hơn nhiều; cân nhắc index sau load hoặc bảng mới.
+- Một transaction lớn: WAL phình, replica tăng trễ, rollback nặng nếu lỗi.
+- Staging không dọn hoặc dùng chung giữa nhiều job: tốn disk và đụng dữ liệu; dùng bảng hoặc schema theo job.
+- Bảng UNLOGGED mất khi crash và không bù đẩy tới replica: chỉ dùng staging, không dùng làm nguồn sự thật.
+- Chạy lại không idempotency: tạo trùng dữ liệu, báo cáo sai.
+- Load trong giờ cao điểm: chặn người dùng, tăng replica lag; nên chọn khung giờ, giới hạn tải và theo dõi lock.
+- Dùng TRUNCATE để reset giữa job: dễ xoá nhầm dữ liệu; dùng staging riêng và xóa staging sau khi hoàn tất.
+
+### Ví dụ đời thực
+Chuỗi 50 phòng khám import 500.000 lịch khám từ file đối tác. Bản cũ dùng JDBC batch 500 trong một transaction: 18 phút, sinh 12 GB WAL, replica trễ 4 phút, p95 của API đặt khám tăng từ 180ms lên 650ms. **Điều tra:** một transaction, 12 index, kiểm tra khóa ngoại từng hàng, chạy lúc 22h nhưng vẫn giữ lock. **Xử lý:** staging UNLOGGED và COPY trong 2,5 phút, validate staging, rồi INSERT ... ON CONFLICT theo lô 2.000 và commit mỗi lô, khoảng 6 phút, tạo index sau khi load hoặc dùng CONCURRENTLY nếu cần. **Kết quả đo được:** tổng 9 phút, WAL 4 GB, replica trễ 30 giây, p95 API 210ms; 500.000 dòng, 0 bản ghi trùng, 482 dòng lỗi nằm trong import_error.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không ghi 500.000 dòng trong một transaction. Tôi dùng COPY vào bảng staging UNLOGGED để tận dụng tải nhanh, validate staging, rồi INSERT ... SELECT hoặc ON CONFLICT vào bảng thật theo lô 2.000 và commit mỗi lô. COPY nhanh hơn JDBC batch nhưng không hỗ trợ ON CONFLICT và chiếm lock mạnh, nên phải qua staging; bảng đang chạy thì tạo index bằng CONCURRENTLY hoặc tạo sau khi load nếu bảng mới. Tôi checkpoint theo lô và dùng khóa nghiệp vụ để chạy lại không trùng; COPY không đọc theo offset nên nếu cần resume tôi COPY lại toàn bộ vào staging mới rồi upsert, hoặc đọc streaming từ checkpoint bằng đường INSERT. Tôi từng thấy một transaction 500.000 dòng làm replica trễ 4 phút và p95 API tăng lên 650ms; tách staging và commit theo lô đưa trễ về 30 giây. Trade-off: staging tốn thêm disk và hai bước, đổi lại không khóa bảng thật lâu và an toàn hơn."
+
+> Senior tip: tốc độ ghi và độ trễ của hệ thống khác nhau là hai chỉ số. Load nhanh bằng một transaction có thể làm chậm tất cả người dùng khác vì giữ lock và sinh WAL; đo cả thời gian load, thời gian chờ lock, lượng WAL và trễ replica trước khi chọn cách ghi.`,
+
+  follow: [
+    'Nếu bảng đích có trigger ghi audit, bạn có còn dùng COPY staging không, và xử lý trigger thế nào?',
+    'Import 500.000 dòng vào bảng đang có người đọc và ghi cùng lúc: bạn bảo đảm không chặn người dùng lâu quá bao lâu?',
+    'Chạy lại job sau khi đã ghi một phần: bạn dùng checkpoint, upsert hay cả hai, và vì sao?'
+  ],
+  tags: ['bulk load', 'postgres', 'copy', 'batch insert', 'idempotency']
+},
+{
+  id: 'design-115',
+  topic: 'design',
+  level: 'lead',
+  q: 'Hoá đơn điện tử đã phát hành và cơ quan thuế đã nhận, nhưng kế toán và ngân hàng không khớp: có hoá đơn đã phát mà không có giao dịch thu, có giao dịch thu mà không có hoá đơn, và một lần thanh toán có thể xuất hiện ở hai nơi. Làm sao thiết kế đối soát hai chiều để khép kín sổ, xử lý chênh lệch và hoàn tiền mà không ghi hai lần cho một khoản?',
+  a: `**Tóm tắt:** Hoá đơn và thanh toán là hai sự kiện khác nhau, không phải hai cột của cùng một bảng. Đối soát khớp theo tham chiếu ổn định của cổng thanh toán hoặc ngân hàng, cho phép một thanh toán chia cho nhiều hoá đơn và một hoá đơn nhận nhiều thanh toán, phân biệt chênh lệch do thời điểm với chênh lệch thật, và đưa mọi khoản chưa khớp thành một mục đối soát có người xử lý và thời hạn. Chỉ một bên ghi bút toán cho mỗi khoản và mỗi bút toán được ghi đúng một lần nhờ khoá duy nhất; đối soát là công cụ kiểm soát, không phải nơi sửa trực tiếp hoá đơn hoặc số dư.
+
+### Cái gì → vì sao cần
+- **Đối soát (reconciliation):** so sánh hai nguồn dữ liệu, ví dụ hoá đơn trong hệ thống và giao dịch từ ngân hàng hoặc cổng thanh toán, để tìm khoản có ở một bên nhưng chưa có ở bên kia, hoặc số tiền, ngày, người mua khác nhau.
+- **Hoá đơn (invoice):** chứng từ bán hàng đã được cấp mã, ghi giá trị, thuế và người mua. **Thanh toán (payment):** dòng tiền thực nhận từ khách, có mã của cổng hoặc ngân hàng, có thể được chia cho nhiều hoá đơn.
+- **Phân bổ (allocation):** gán một phần số tiền thanh toán cho một hoá đơn. Một thanh toán 1.000.000 có thể trả 600.000 cho hoá đơn A và 400.000 cho hoá đơn B; một hoá đơn 1.000.000 có thể nhận 400.000 rồi 600.000.
+- **Chênh lệch thời điểm (timing difference):** ngân hàng ghi nhận vào ngày khác, hoá đơn đã phát nhưng khoản tiền chưa chuyển, hoặc cổng chậm gửi webhook. Đây không phải lỗi nhưng phải theo dõi đến hết hạn.
+- **Chênh lệch thật:** tiền thiếu hoặc thừa, trùng giao dịch, hoàn tiền, phí, tỷ giá, sai người mua. Phải xử lý có chủ đích; không tự ý sửa hoá đơn để khớp.
+- **Sổ kép (double-entry):** mỗi nghiệp vụ ghi hai phía, ví dụ phải thu và tiền mặt hoặc doanh thu, để tổng cân và truy vết. Đối soát là kiểm soát, không phải nơi ghi bút toán lặp.
+
+Vì sao cần: nếu webhook và job đối soát cùng cập nhật số dư hoá đơn, một webhook retry sẽ ghi hai lần. Nếu khớp chỉ bằng số tiền và ngày, dễ ghép sai khi có nhiều khoản trong cùng ngày. Nếu không có phân bổ, không biết phần nào của thanh toán đã áp cho hoá đơn nào. Nếu hoàn tiền không làm giảm số đã trả, sổ sẽ lệch và kế toán không giải thích được.
+
+### Mô hình dữ liệu
+~~~text
+invoice: (id, invoice_no, buyer_tax_code, total, paid_amount, status, version)
+payment: (id, provider, provider_ref, amount, currency, method, status, created_at)
+-- UNIQUE(provider, provider_ref) để webhook trùng không tạo payment trùng
+allocation: (id, payment_id, invoice_id, amount, created_at)
+-- UNIQUE(payment_id, invoice_id), CHECK(amount > 0)
+reconciliation_item: (id, payment_id NULL, invoice_id NULL, amount, reason, status, owner, due_at, resolved_at)
+journal_entry: (id, reconciliation_item_id UNIQUE, ...)
+~~~
+paid_amount của hoá đơn là tổng phân bổ, không phải cột sửa tay. Nếu có cột paid_amount thì cập nhật trong cùng transaction với phân bổ và kiểm tra tổng; nguồn sự thật là bảng allocation.
+
+### Luồng xử lý
+1. Nhận nguồn: webhook theo thời gian thực và file đối soát ngân hàng, cổng thanh toán theo ngày. Chuẩn hoá vào payment và allocation; dùng provider_ref làm khoá duy nhất, webhook trùng trả kết quả cũ thay vì tạo mới.
+2. Khớp: ưu tiên provider_ref kèm mã hoá đơn nếu có; sau đó mã hoá đơn, số tiền và cửa sổ ngày; cuối cùng chỉ để người xử lý. Một thanh toán có thể chia cho nhiều hoá đơn, một hoá đơn có thể nhận nhiều thanh toán.
+3. Tính tiền đã trả là tổng phân bổ. Bằng tổng thì hoá đơn đã trả, dư thì dư hoặc trả quá, chưa thì chưa trả. Không dùng paid_amount để khớp, dùng allocation.
+4. Khoản không khớp tạo reconciliation_item với lý do: ORPHAN_PAYMENT, ORPHAN_INVOICE, AMOUNT_MISMATCH, DUPLICATE, TIMING, REFUND. Gán người xử lý và hạn xử lý.
+5. Xử lý: tự động khi an toàn, ví dụ bổ sung phân bổ còn thiếu, hủy payment trùng, hoàn tiền theo chính sách; thủ công khi mơ hồ. Mỗi hành động ghi một bút toán duy nhất qua journal_entry có khoá unique theo item.
+6. Hoàn tiền: tạo dòng hoàn hoặc phân bổ âm, giảm số đã trả hoặc phân bổ, không sửa hoá đơn gốc. Nếu hoá đơn đã điều chỉnh, đối soát cả chuỗi điều chỉnh, không chỉ bản cuối.
+7. Báo cáo theo ngày, chi nhánh và kênh: số mục còn mở, tuổi mục, tỷ lệ tự động giải quyết, số tiền chờ, và các khoản cần ưu tiên.
+
+### Mã SQL (giản diện)
+~~~sql
+INSERT INTO allocation(payment_id, invoice_id, amount)
+VALUES (?, ?, ?)
+ON CONFLICT (payment_id, invoice_id) DO NOTHING;
+-- unique theo cặp thanh toán và hoá đơn, không phân bổ trùng
+
+UPDATE invoice i
+SET paid_amount = i.paid_amount + ?
+WHERE i.id = ?
+  AND i.paid_amount + ? <= i.total;
+~~~
+Nếu 0 dòng được cập nhật thì có thể là phân bổ trùng hoặc vượt tổng, cần kiểm tra và báo cáo; không được cố ép ghi để khớp.
+
+### Bảng trade-off
+| Cách khớp | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| Theo provider_ref và mã hoá đơn | Chính xác, tự động | Cần dữ liệu tham chiếu đầy đủ | Cổng thanh toán và ngân hàng gửi ref |
+| Theo số tiền và ngày | Không cần ref | Ghép sai khi nhiều khoản cùng ngày và cùng số tiền | Phương án dự phòng, cần người duyệt nếu mơ hồ |
+| Tự động 100 phần trăm | Nhanh, ít công sức | Rủi ro ghép sai, khó kiểm soát | Khoản rõ ràng theo luật |
+| Toàn bộ thủ công | An toàn, người dùng quyết | Chậm, tốn nhân sự | Số lượng nhỏ hoặc mùa cao điểm |
+
+### Lỗi hay gặp trên production
+- Webhook retry tạo payment trùng: thiếu unique theo provider_ref; phải nhận trùng và trả kết quả cũ.
+- Khớp bằng số tiền và ngày khi có nhiều giao dịch: ghép sai và ghi bút toán sai.
+- Một thanh toán chia nhiều hoá đơn nhưng chỉ lưu một mã hoá đơn: mất phần còn, tiền đã trả sai.
+- Hoàn tiền không giảm số đã trả hoặc tạo payment hoàn bị khớp lặp với hoá đơn gốc.
+- Đối soát ghi bút toán mỗi lần chạy: không idempotent; phải unique theo item hoặc theo đợt.
+- Chênh lệch thời điểm bị coi là lỗi và tự ý sửa hoá đơn hoặc thanh toán.
+- Phí, lãi và tỷ giá không tách riêng: số tiền khớp nhưng bản chất chưa cùng, cần dòng phí riêng.
+- Hoá đơn điều chỉnh sau khi đã thu: chỉ đối soát bản cuối là thiếu phần điều chỉnh.
+- Nhiều ngân hàng và cổng cho cùng một khách: cùng một khoản có thể đến hai nơi, cần định danh giao dịch ở tầng ứng dụng.
+- Đối soát cuối ngày quá muộn: tiền treo, khách hỏi, mất niềm tin; cần cảnh báo sớm và mục có hạn.
+
+### Ví dụ đời thực
+Chuỗi 50 phòng khám phát 1,2 triệu hoá đơn mỗi tháng, kết nối 3 cổng thanh toán và 2 ngân hàng. **Triệu chứng:** tháng đầu có 842 khoản chưa khớp, trong đó 120 khoản trùng do webhook retry và 35 triệu đồng tiền thu không có hoá đơn; kế toán mất thêm 60 giờ. **Điều tra:** webhook không có unique theo provider_ref, job đối soát ghi bút toán mỗi lần chạy, và một thanh toán 1,2 triệu chỉ gán cho một hoá đơn 1,5 triệu. **Xử lý:** thêm unique theo provider_ref, bảng allocation cho nhiều dòng, reconciliation_item unique theo payment, invoice và đợt, journal_entry unique theo item, và luật khớp ưu tiên ref. **Kết quả đo được:** sau hai tháng còn 11 khoản mở, 120 khoản trùng biến mất, 92 phần trăm khoản tự động giải quyết, thời gian xử lý giảm từ 60 giờ xuống 8 giờ mỗi tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi hoá đơn và thanh toán là hai nguồn, và đối soát là công cụ tìm khoản chưa khớp, không phải nơi sửa sổ. Tôi lưu payment với unique theo mã của cổng hoặc ngân hàng, rồi allocation nhiều dòng để một thanh toán chia cho nhiều hoá đơn và ngược lại; tiền đã trả của hoá đơn là tổng allocation, không phải cột sửa tay. Khớp theo ref trước, số tiền và ngày chỉ là phương án dự phòng, mơ hồ thì đưa cho người xử lý. Mỗi khoản chưa khớp là một reconciliation_item có lý do, người xử lý và hạn; bút toán chỉ ghi một lần nhờ khoá unique theo item. Hoàn tiền và điều chỉnh tạo dòng riêng, không sửa hoá đơn gốc. Tôi từng bị webhook retry tạo 120 khoản trùng và job đối soát ghi bút toán lặp; thêm unique và idempotency đưa 842 khoản còn mở xuống còn 11. Nguyên tắc: mọi chênh lệch, kể cả do thời điểm, đều là dữ liệu có chủ đích, không im lặng."
+
+> Senior tip: đối soát là một kiểm soát nội bộ, không phải một báo cáo đẹp. Mọi chênh lệch, kể cả chênh lệch thời điểm, phải là một mục có người chịu trách nhiệm và thời hạn; nếu không, số liệu có thể trông đúng trong khi sổ đang thiếu khoản.`,
+
+  follow: [
+    'Một thanh toán 1,2 triệu trả cho ba hoá đơn và có phí giao dịch: bạn phân bổ thế nào và ai chịu phí?',
+    'Webhook đến trước file đối soát và sau đó file có khoản trùng: bạn xử lý thứ tự và khoá duy nhất ra sao?',
+    'Hoá đơn đã điều chỉnh sau khi đã thu đủ: đối soát cả chuỗi thế nào để không đếm hai lần phần điều chỉnh?'
+  ],
+  tags: ['reconciliation', 'e-invoice', 'payments', 'double-entry', 'controls']
+},
 );
