@@ -26895,4 +26895,558 @@ Tôi dùng một image Spring Boot duy nhất cho DEV, SIT, UAT, PROD, môi trư
   ],
   tags: ['Kubernetes', 'ConfigMap', 'Secret', 'Sealed Secret', 'External Secrets Operator', 'Spring Boot profiles', 'GitOps']
 },
+  {
+    id: 'devops-293',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Monorepo Java 40 module, CI mất 25 phút. Lỗi logic mới phát hiện sau 10 phút vì job đầu tiên là build toàn bộ rồi mới chạy unit test; integration test chạy lại cả module dù chỉ sửa một class. Bạn thiết kế pipeline sao cho phản hồi nhanh, chỉ build module thay đổi, test song song và cache đúng, tổng thời gian dưới 10 phút, mà không bỏ test?',
+    a: `**Tóm tắt:** Áp dụng fail-fast: chạy unit test của module thay đổi trước, chỉ các test class liên quan; sau đó build và chạy integration test chỉ cho module thay đổi cộng module phụ thuộc; dùng cache Maven/Gradle với key chứa hash lockfile; chia test ra nhiều runner song song. Kết quả: biết lỗi logic trong 2 phút, tổng CI từ 25 phút xuống dưới 10 phút, main vẫn xanh vì không merge khi unit test đỏ.
+
+### Hiểu nhanh
+Hình dung một nhóm biên tập kiểm tra bản in 40 trang trước khi phát hành. Nếu mỗi lần sửa một trang lại in lại cả 40 trang và đọc từ đầu đến cuối, người kiểm tra mới phát hiện lỗi chữ sai ở trang 3 sau 20 phút. Cách làm đúng là đọc lại trang vừa sửa ngay lập tức, chỉ in lại trang đó và các trang trích dẫn nó, rồi chia các trang khác cho nhiều người kiểm tra cùng lúc.
+
+### Thuật ngữ
+- **Fail-fast**: pipeline dừng sớm khi phát hiện lỗi nghiêm trọng, không chờ job chậm chạy xong mới biết kết quả.
+- **Affected build**: chỉ build và test module đã thay đổi cộng các module phụ thuộc vào nó, thay vì build toàn bộ monorepo.
+- **Test selection**: chỉ chạy các test class hoặc method liên quan đến class mã nguồn đã đổi, thay vì chạy toàn bộ test suite của module.
+- **Testcontainers reuse mode**: giữ container database hoặc Kafka sống giữa các lớp test để không khởi động lại container mỗi lần (testcontainers.reuse.enable=true).
+- **Cache key**: chuỗi băm dùng để quyết định cache có thể tái sử dụng không; nếu key chứa hash của pom.xml hoặc gradle.lockfile thì cache miss khi dependency thay đổi.
+- **Sharding**: chia test thành các phần chạy trên nhiều máy (runner) song song; tổng thời gian bằng phần chậm nhất.
+- **Merge queue**: hàng đợi hợp nhất chỉ nhấn commit vào main khi toàn bộ check của chính commit đó đã xanh.
+
+### Thứ tự pipeline đề xuất
+~~~text
+Job 1 (fail-fast, chạy trước):
+  - git diff so với main -> xác định module đã đổi
+  - mvn -pl <module> -Dtest=<class liên quan> test   (unit test, không cần DB, nhanh)
+  - Nếu đỏ -> dừng ngay, không chạy job sau
+
+Job 2 (chỉ module đã đổi + module phụ thuộc):
+  - mvn -pl <module> -am test                         (-am = also make, build module phụ thuộc)
+  - Testcontainers reuse mode cho integration test
+  - Chia integration test thành các shard theo thời lượng lịch sử, chạy trên 3 runner
+
+Job 3 (build image, chỉ khi Job 1 và 2 xanh):
+  - mvn -pl <module> -am -DskipTests package
+  - Build image, đẩy registry
+
+Trên main: merge queue chạy toàn bộ check trên chính commit sắp hợp nhất trước khi cho phép hợp nhất.
+~~~
+
+### Cache Maven/Gradle dùng đúng
+- Key cache chứa hash của pom.xml hoặc gradle.lockfile: dependency thay đổi thì cache miss, build lại đúng.
+- Dùng mvnw dependency:go-offline với RUN --mount=type=cache,target=/root/.m2 trong Dockerfile để runner lạnh vẫn tái sử dụng dependency.
+- Không cache theo tên nhánh hay run id: hit rate gần 0 vì mỗi PR có nhánh khác nhau.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Đánh đổi |
+|---|---|---|
+| Unit test trước, build sau | Biết lỗi logic sớm, không chờ 10 phút | Phải tách unit test ra job riêng |
+| Chỉ build module đã đổi + module phụ thuộc | Giảm 30 module xuống 1-2 module | Cần xác định đúng dependency graph |
+| Test selection theo class đã đổi | Test suite module 40p chạy xuống 2p | Phải cấu hình surefire hoặc Gradle --tests |
+| Testcontainers reuse | Không khởi động lại container mỗi test | Cần dọn dẹp trạng thái container giữa các lần chạy |
+| Sharding theo thời lượng | Ít runner hoàn thành cùng lúc | Phải lưu thời lượng chạy của từng test |
+
+### Câu trả lời sai phổ biến
+- "Chỉ chia shard là đủ": nếu mỗi shard tự build lại thì song song bị lãng phí; phải build-once và chỉ build module đã đổi.
+- "Bỏ integration test để nhanh": vi phạm chất lượng; phải giữ test, chỉ chạy ít hơn và chọn lọc.
+- "Cache theo tên nhánh": mỗi PR nhánh khác nhau, cache miss 100 phần trăm, chẳng khác nào không cache.
+
+### Lỗi hay gặp
+1. **Chỉ build module đã đổi mà quên module phụ thuộc**: module service-order dùng core-api mới nhưng chưa build lại core-api → lỗi runtime sau khi merge. Cách tránh: dùng -am (also make) hoặc Gradle task graph để lấy module phụ thuộc.
+2. **Git diff so với commit trước (HEAD~1) thay vì so với main**: sau khi rebase, diff bỏ sót thay đổi đã có trên main. Cách tránh: diff origin/main...HEAD.
+3. **Cache bị invalidate vì key không có lockfile**: bump version dependency nhưng cache vẫn hit → build sai, test xanh giả. Cách tránh: key chứa hash lockfile.
+4. **Chạy test song song quá nhiều fork trên một runner**: tranh CPU với container Testcontainers, test chậm hơn và timeout giả. Cách tránh: thực nghiệm forkCount 1, 2, 4 trên runner thật, chọn mốc nhanh nhất.
+
+### Trả lời miệng 1 phút
+Thiết kế CI theo nguyên tắc fail-fast và chỉ xử lý module đã thay đổi. Job đầu tiên chạy unit test của module đã đổi (chỉ các class liên quan) bằng Maven -pl và -Dtest, nếu đỏ thì dừng ngay mà không mất thời gian build image. Job sau cùng build module đã đổi cộng các module phụ thuộc (-am), chạy integration test với Testcontainers reuse mode và chia shard theo thời lượng lịch sử trên nhiều runner. Cache Maven dùng key có hash pom.xml/gradle.lockfile để runner lạnh vẫn hit. Kết quả: lỗi logic phát hiện trong 2 phút thay vì 10 phút, tổng CI từ 25 phút xuống dưới 10 phút, và merge queue đảm bảo main chỉ nhận commit đã qua toàn bộ check. Không bỏ test, không chỉ tăng runner mù quáng.
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 40 module (core, api, ledger, risk, notification...), CI GitHub Actions trung bình 25 phút. Mỗi PR chờ 25 phút, lập trình viên gộp nhiều commit thành một PR lớn để đỡ chờ, phản hồi chậm.
+
+Điều tra: log CI cho thấy 10 phút đầu là mvn compile toàn bộ cộng cold start Maven, integration test khởi động container PostgreSQL và Kafka mới (khoảng 12 phút cho 40 module), cache hit Maven chỉ 40% vì key cache dùng tên nhánh. Git diff giữa PR và main chỉ thay đổi 2 module (core, risk) nhưng CI build tất cả 40 module.
+
+Nguyên nhân gốc: không fail-fast, build lại module không đổi, không cache đúng, không chia việc.
+
+Cách xử lý: (1) job fail-fast: mvn -pl core,risk -Dtest='*Test' test chạy trước; (2) mvn -pl core,risk -am test cho integration test của module đã đổi và module phụ thuộc; (3) Testcontainers testcontainers.reuse.enable=true; (4) cache key chứa hash pom.xml/gradle.lockfile; (5) chia integration test thành 3 shard theo thời lượng, chạy song song.
+
+Kết quả đo được: lỗi logic phát hiện trong khoảng 2 phút, tổng CI trung bình 8 phút (p95 dưới 11 phút), cache hit Maven 92%, lập trình viên gửi PR nhỏ hơn vì phản hồi nhanh, main không đỏ do bỏ sót module phụ thuộc.
+
+### Trả lời mẫu khi phỏng vấn
+Với monorepo 40 module và CI 25 phút, tôi áp dụng fail-fast: job đầu tiên chỉ chạy unit test của module đã thay đổi (các class liên quan) bằng Maven -pl và -Dtest, đỏ thì dừng ngay. Job thứ hai chỉ build module đã đổi cộng các module phụ thuộc (-am) và chạy integration test với Testcontainers reuse mode, chia shard theo thời lượng lịch sử trên nhiều runner. Cache Maven dùng key chứa hash pom.xml/gradle.lockfile. Tôi cũng dùng merge queue trên main để chỉ nhận commit đã qua toàn bộ check. Không bỏ test, không chỉ tăng runner. Thực tế: lỗi logic phát hiện trong 2 phút thay vì 10 phút, tổng CI từ 25 xuống 8 phút, cache hit Maven 92%, main không đỏ do bỏ sót module phụ thuộc. Đây là câu trả lời khoảng 170 từ.
+
+> Senior tip: Luôn đo thời gian từng job trước khi tối ưu; thường chokepoint là test hoặc cold start của build tool chứ không phải compile. Sửa theo thứ tự: fail-fast unit test, chỉ build module đã đổi, test song song, rồi mới cân nhắc tăng runner hoặc phần cứng đắt tiền.`,
+    follow: [
+      'Maven -am và Gradle task graph khác nhau thế nào khi xác định module phụ thuộc?',
+      'Testcontainers reuse mode có rủi ro gì khi test ghi dữ liệu vào database, và cách giảm rủi ro là gì?',
+      'Merge queue làm chậm quá trình hợp nhất, bạn thuyết phục team như thế nào?'
+    ],
+    tags: ['CI', 'Maven', 'Gradle', 'Monorepo', 'Cache', 'Fail-fast', 'Test selection'],
+  },
+  {
+    id: 'devops-294',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Image Spring Boot distroless chạy user non-root (UID 10001), build xong quay lên OpenShift/Kubernetes thì Pod bị Permission denied khi ghi log, upload file hoặc đọc certificate từ volume mount. Nguyên nhân là nền tảng gán UID ngẫu nhiên hoặc volume do user khác sở hữu. Bạn thiết kế Dockerfile và securityContext như nào để image vẫn an toàn, chạy được với bất kỳ UID nào, và quét CVE mỗi build?',
+    a: `**Tóm tắt:** Không hard-code UID quan trọng; làm cho thư mục cần ghi group-writable (group riêng, chmod g+w); dùng securityContext runAsNonRoot: true, fsGroup/supplementalGroups để Kubernetes chỉnh quyền volume, readOnlyRootFilesystem kết hợp emptyDir có sizeLimit cho /tmp và cache, drop ALL capabilities, log ra stdout, quét CVE mỗi build (Trivy) chặn CRITICAL và HIGH. Kết quả: Pod chạy được với bất kỳ UID do nền tảng cấp, vẫn non-root, image nhỏ, 0 CVE nghiêm trọng.
+
+### Hiểu nhanh
+Hình dung bạn thuê một căn hộ ở chung cư đã có sẵn tủ áo do chủ nhà sắp xếp. Nếu bạn cố gắng đặt khoá riêng vào tủ (hard-code UID 10001) nhưng chủ nhà gán cho bạn một người ở khác (UID ngẫu nhiên do nền tảng cấp), bạn không mở được tủ. Cách làm đúng là để tủ mở cho nhóm người ở cùng chung cư (group-writable), và bạn chỉ cần là thành viên nhóm đó (fsGroup) là dùng được, dù mã số cá nhân của bạn đổi mỗi lần vào ở.
+
+### Thuật ngữ
+- **Distroless**: image chỉ chứa runtime và ứng dụng, không có shell, trình quản lý gói hay công cụ quản trị.
+- **Non-root**: chạy container dưới user không phải root (UID khác 0).
+- **UID / GID**: số nhận dạng user và group trong Linux; kernel kiểm tra quyền theo số, không theo tên.
+- **runAsNonRoot**: bắt buộc container không chạy dưới root.
+- **fsGroup / supplementalGroups**: group mà Kubernetes gán cho volume mount và các nhóm bổ sung, giúp user non-root đọc ghi volume.
+- **readOnlyRootFilesystem**: hệ thống tệp gốc của container chỉ đọc; ứng dụng chỉ ghi vào volume mount riêng.
+- **capabilities.drop: ["ALL"]**: bỏ tất cả đặc quyền Linux của container (ví dụ NET_RAW, SYS_ADMIN).
+- **emptyDir**: ổ đĩa tạm thời gắn theo Pod, biến mất khi Pod xoá.
+- **CVE (Common Vulnerabilities and Exposures)**: danh sách lỗ hổng bảo mật công khai, mỗi lỗ hổng có mức độ nghiêm trọng (CVSS).
+- **Restricted SCC (OpenShift)**: chế độ bảo mật hạn chế, nền tảng phân bổ UID ngẫu nhiên cho Pod và có thể ghi đè USER trong Dockerfile.
+
+### Cơ chế chạy non-root trên nền tảng phân bổ UID ngẫu nhiên
+Linux kiểm tra quyền file theo số UID/GID, không theo tên user. Nếu Dockerfile cứng USER 10001 và chown thư mục /app/logs cho 10001, nhưng OpenShift restricted SCC cấp UID ngẫu nhiên (ví dụ 1000650000) và ghi đè USER, thì process mới không ghi được vào /app/logs nếu thư mục không mở quyền ghi cho group. Tương tự, Secret volume mặc định tạo file với chế độ 0644 (mọi user trong container đọc được), nhưng nếu chỉnh 0400 mà không có fsGroup thì user non-root không đọc được; khi có fsGroup, kubelet thêm quyền đọc cho group (0440).
+
+Vì vậy thiết kế phải thỏa mãn ba điều kiện: (1) không giả định UID cố định là duy nhất, (2) thư mục cần ghi được sở hữu bởi group có quyền ghi (g+w), (3) Kubernetes gán group đó cho Pod qua fsGroup hoặc supplementalGroups.
+
+### Ví dụ Dockerfile
+~~~dockerfile
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /src
+COPY . .
+RUN ./mvnw -q package -DskipTests
+
+FROM gcr.io/distroless/java21-debian12
+WORKDIR /app
+COPY --from=build --chown=10001:10001 /src/target/*.jar /app/app.jar
+USER 10001
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
+~~~
+
+Distroless không có shell và không có groupadd/useradd, nên không thể tạo hay đổi user trong image; dùng COPY --chown với UID/GID số và USER 10001. Các thư mục ghi (/app/logs, /app/uploads, /tmp) được mount bằng emptyDir nên không cần tạo trong image. Khi nền tảng phân bổ UID ngẫu nhiên thì USER bị ghi đè, nhưng fsGroup gán group cho volume và emptyDir ghi được.
+
+### Ví dụ securityContext
+~~~yaml
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    fsGroup: 10001
+    supplementalGroups: [10001]
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+  - name: app
+    image: registry.bank.local/payment:2.4.0@sha256:abcd1234
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities: { drop: ["ALL"] }
+      readOnlyRootFilesystem: true
+    volumeMounts:
+    - { name: logs, mountPath: /app/logs }
+    - { name: uploads, mountPath: /app/uploads }
+    - { name: tmp, mountPath: /tmp }
+    - { name: db-cert, mountPath: /etc/certs, readOnly: true }
+  volumes:
+  - name: logs
+    emptyDir: { sizeLimit: 256Mi }
+  - name: uploads
+    emptyDir: { sizeLimit: 1Gi }
+  - name: tmp
+    emptyDir: { sizeLimit: 256Mi }
+  - name: db-cert
+    secret:
+      secretName: db-certificate
+      defaultMode: 0440
+~~~
+
+defaultMode: 0440 và fsGroup giúp user non-root đọc được file certificate từ Secret. Log ghi ra stdout (không ghi file trong read-only rootfs).
+
+### Quét CVE mỗi build
+- Chạy Trivy (hoặc Grype) trong pipeline ngay sau khi build image, fail build nếu có CVE CRITICAL hoặc HIGH có bản vá.
+- Sinh SBOM (Syft) để biết chính xác library nào trong image bị ảnh hưởng khi CVE mới công bố.
+- Pin base image theo version hoặc digest, không dùng latest.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Đánh đổi |
+|---|---|---|
+| Thư mục ghi group-writable + fsGroup | Chạy được với bất kỳ UID do nền tảng cấp | Phải quản lý group đúng trên mọi đường dẫn ghi |
+| readOnlyRootFilesystem + emptyDir | Giảm bề mặt tấn công, chặn ghi mã độc | Cần khai báo rõ mọi đường dẫn ứng dụng phải ghi |
+| drop ALL capabilities | Container gần như không có đặc quyền | Một số ứng dụng cần NET_BIND_SERVICE để bind cổng < 1024 |
+| Distroless non-root | Image nhỏ, ít CVE, khó khai thác | Khó debug, không có shell (dùng kubectl debug) |
+
+### Câu trả lời sai phổ biến
+- "Chmod 777 vào /app/logs là xong": mở cửa mọi user trên hệ thống ghi file, tương đương phá vỡ mô hình non-root.
+- "Chạy root trong container thì đơn giản nhất": nếu container bị thoát ra (container escape), attacker có quyền root trên host.
+- "Distroless đã nhỏ nên không cần quét CVE": distroless chỉ giảm bề mặt tấn công, vẫn có thể chứa library Java hoặc OS package có CVE.
+
+### Lỗi hay gặp
+1. **Quên emptyDir cho /tmp và cache**: ứng dụng ghi log tạm hoặc upload file báo FileNotFoundException vì read-only rootfs. Cách tránh: mount emptyDir có giới hạn kích thước vào /tmp và thư mục cache.
+2. **Secret volume mode 0400**: user non-root không đọc được certificate, ứng dụng khởi động thất bại. Cách tránh: defaultMode: 0440 và đặt fsGroup trong spec.securityContext.
+3. **Hard-code USER 10001 mà nền tảng cấp UID ngẫu nhiên**: Pod khởi động nhưng không ghi được volume mount. Cách tránh: làm thư mục ghi group-writable và dùng fsGroup.
+4. **Log ghi vào file trong image**: read-only rootfs chặn ghi, và log không được thu thập tập trung. Cách tránh: log ra stdout, để sidecar hoặc agent thu thập.
+
+### Trả lời miệng 1 phút
+Tôi không hard-code UID trong Dockerfile; thay vào đó làm cho thư mục cần ghi (log, upload, tạm) group-writable và dùng securityContext fsGroup/supplementalGroups để Kubernetes chỉnh quyền volume, vì nền tảng như OpenShift có thể cấp UID ngẫu nhiên và ghi đè USER. Image dùng distroless non-root, readOnlyRootFilesystem kết hợp emptyDir có giới hạn kích thước cho /tmp và cache, drop ALL capabilities, log ra stdout, và quét CVE bằng Trivy mỗi build chặn CRITICAL và HIGH. Kết quả: Pod chạy được với bất kỳ UID nào nền tảng cấp, vẫn non-root, image nhỏ, 0 CVE nghiêm trọng. Việc debug distroless dùng kubectl debug gắn container có JDK thay vì cài shell vào image chính.
+
+### Ví dụ đời thực
+Triệu chứng: dịch vụ thanh toán build image distroless non-root (UID 10001) thành công trên máy dev, nhưng quay lên staging trên OpenShift thì Pod khởi động và lập tức bị CrashLoopBackOff với lỗi Permission denied khi ghi log và khi đọc file certificate từ volume mount.
+
+Điều tra: kubectl describe pod thấy sự kiện MountPermissionDenied; UID thực của Pod là 1000650000 do OpenShift restricted SCC phân bổ, khác UID 10001 trong Dockerfile. Thư mục /app/logs thuộc UID 10001 không group-writable, và file certificate trong Secret volume có chế độ 0400 chỉ root đọc.
+
+Nguyên nhân gốc: giả định UID cố định trong Dockerfile và Secret volume không mở quyền đọc cho group.
+
+Cách xử lý: bỏ các lệnh tạo user/group trong image distroless, dùng COPY --chown=10001:10001 và USER 10001; Pod đặt securityContext fsGroup: 10001, supplementalGroups: [10001], mount emptyDir có sizeLimit cho /app/logs, /app/uploads và /tmp, Secret volume defaultMode: 0440. Sau thay đổi, Pod khởi động bình thường với UID ngẫu nhiên, vẫn non-root, và quét CVE mỗi build cho 0 CVE nghiêm trọng.
+
+Kết quả đo được: không còn sự cố Permission denied sau khi triển khai lên OpenShift, image distroless dưới 150 MB, 0 CVE CRITICAL/HIGH, và team on-call không phải rebuild image để sửa quyền nữa.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không hard-code UID trong Dockerfile; thay vào đó làm cho thư mục cần ghi (log, upload, tạm) group-writable và dùng securityContext fsGroup/supplementalGroups để Kubernetes chỉnh quyền volume, vì nền tảng như OpenShift có thể cấp UID ngẫu nhiên và ghi đè USER. Image dùng distroless non-root, readOnlyRootFilesystem kết hợp emptyDir có giới hạn kích thước cho /tmp và cache, drop ALL capabilities, log ra stdout, và quét CVE bằng Trivy mỗi build chặn CRITICAL và HIGH. Kết quả: Pod chạy được với bất kỳ UID nào nền tảng cấp, vẫn non-root, image nhỏ, 0 CVE nghiêm trọng. Việc debug distroless dùng kubectl debug gắn container có JDK thay vì cài shell vào image chính. Đây là câu trả lời khoảng 175 từ.
+
+> Senior tip: Lỗi quyền non-root gần như luôn lộ ở staging nếu bạn test đúng ba việc: upload file thật, đọc volume gắn từ ngoài và ghi log. Đừng tắt readOnlyRootFilesystem để chữa cháy lâu dài; hãy khai báo đúng đường dẫn ghi rồi đóng lại, nếu không lần kiểm toán bảo mật sau sẽ tính cả giai đoạn bạn mở toang.`,
+    follow: [
+      'OpenShift restricted SCC phân bổ UID ngẫu nhiên, thì Dockerfile cần USER gì hay không cần USER?',
+      'Secret gắn qua volume mount vs biến môi trường: cách nào an toàn hơn với image non-root?',
+      'Ephemeral container debug distroless khác kubectl exec ở điểm nào, và khi nào dùng cái nào?'
+    ],
+    tags: ['Docker', 'Distroless', 'Non-root', 'OpenShift', 'SecurityContext', 'CVE', 'Volume permissions'],
+  },
+  {
+    id: 'devops-295',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Team platform vận hành CI/CD runner, registry Harbor và cluster Kubernetes cho 20 service dev. Dev phàn nàn CI chụm, pull registry lỗi, nhưng team platform trước giờ alert theo CPU runner > 80% và disk > 85% (nhiều báo giả, sự cố thật như build fail 30% hoặc registry down không page kịp). Bạn đặt SLO burn-rate cho nền tảng của chính mình như nào, alert ít gây mệt mỏi, và khi nào dừng nhận PR (freeze merge) để sửa pipeline?',
+    a: `**Tóm tắt:** Đặt SLO cho nền tảng DevOps (SLI = tỷ lệ build CI thành công, thời gian build p99 dưới 10 phút, tỷ lệ pull registry thành công, tính sẵn sàng của API server Kubernetes), error budget 30 ngày, alert burn-rate multi-window (page nếu burn-rate ≥ 14.4x trong 1 giờ kèm 5 phút; ticket nếu ≥ 1x trong 3 ngày kèm 6 giờ), không alert theo CPU hay disk. Khi burn-rate cao (tỷ lệ build thất bại đốt budget nhanh) → freeze merge (không nhận PR mới) để team dev và platform cùng sửa pipeline. Kết quả: sự cố nền tảng phát hiện sau 5 phút thay vì dev báo, page giảm từ 20 xuống 3-4 mỗi tuần, dev tin cậy nền tảng.
+
+### Hiểu nhanh
+Hình dung một nhà hàng không chỉ chờ khách phàn nàn món ăn mới khắc phục bếp, mà tự đặt đồng hồ đo tốc độ bếp làm sai món (ti lệ build thất bại) và tốc độ bếp nấu (thời gian build p99). Khi đồng hồ báo bếp đang "đốt ngân sách lỗi" quá nhanh, nhà hàng tạm ngừng nhận đơn mới (freeze merge) để sửa bếp, thay vì chỉ cảnh báo khi bếp nóng quá (CPU) — điều không liên quan nhiều đến trải nghiệm khách.
+
+### Thuật ngữ
+- **Platform SLO**: mục tiêu độ tin cậy của nền tảng nội bộ (CI/CD, registry, cluster) mà các team dev sử dụng.
+- **SLI (Service Level Indicator)**: chỉ số đo được, ví dụ tỷ lệ build thành công, tỷ lệ pull registry thành công.
+- **Error budget (ngân sách lỗi)**: phần lỗi được phép trong một cửa sổ SLO, ví dụ SLO 99.5% cho phép 0.5% build thất bại trong 30 ngày.
+- **Burn rate (tốc độ đốt)**: tỷ lệ lỗi hiện tại so với tỷ lệ lỗi cho phép; burn-rate 14.4x nghĩa là đang tiêu ngân sách nhanh gấp 14,4 lần mức bình thường.
+- **Multi-window**: dùng nhiều cửa sổ thời gian (ngắn và dài) để vừa phát hiện sự cố nhanh, vừa không báo giả khi giật ngẫu nhiên.
+- **Freeze merge**: tạm dừng nhận PR mới vào main để tập trung sửa sự cố nền tảng.
+- **CI pipeline success rate**: tỷ lệ pipeline CI hoàn thành thành công.
+- **Registry pull success**: tỷ lệ kéo image từ registry thành công.
+
+### Tại sao không alert theo CPU hay disk
+CPU runner > 80% hoặc disk > 85% là nguyên nhân, không phải triệu chứng mà dev cảm nhận. Runner CPU cao nhưng build vẫn thành công trong thời gian cho phép thì không cần đánh thức on-call. Ngược lại, registry down hoặc tỷ lệ build thất bại 30% thì dev đang bị ảnh hưởng ngay. Burn-rate gắn alert trực tiếp với trải nghiệm dev qua SLI, nên ít báo giả và page chỉ khi thực sự cần hành động.
+
+### Multi-window burn-rate
+| Cửa sổ | Burn-rate ngưỡng | Nghĩa | Hành động |
+|---|---|---|---|
+| Nhanh (1h + xác nhận 5m) | ≥ 14.4x | Tiêu khoảng 2% ngân sách lỗi trong 1 giờ | Page on-call ngay |
+| Chậm (3d + xác nhận 6h) | ≥ 1x | Tiêu đúng mức bình thường, nghi ngờ suy giảm dần | Ticket có hạn xử lý |
+| Dự phóng cạn | budget còn lại / tốc độ tiêu 7 ngày | Dự kiến cạn ngân sách trước hết tháng | Léo thang lên freeze merge |
+
+Cửa sổ dài lắng đỡ spike ngắn tự hết; cửa sổ ngắn phát hiện sự cố dữ dội. Cả hai phải vượt ngưỡng mới page, giúp giảm báo giả.
+
+### Ví dụ recording rule (Prometheus)
+~~~yaml
+groups:
+- name: platform-slo
+  rules:
+  - alert: PlatformCIHighBurnRate
+    expr: |
+      (1 - sum(rate(ci_pipeline_builds_total{result="success"}[1h])) /
+       sum(rate(ci_pipeline_builds_total[1h]))) / (1 - 0.995) > 14.4
+    for: 5m
+    labels: { severity: "page", team: "platform" }
+    annotations:
+      summary: "CI build failure burn-rate >= 14.4x (1h + 5m)"
+  - alert: PlatformCISlowBurnRate
+    expr: |
+      (1 - sum(rate(ci_pipeline_builds_total{result="success"}[3d])) /
+       sum(rate(ci_pipeline_builds_total[3d]))) / (1 - 0.995) > 1
+    for: 6h
+    labels: { severity: "ticket", team: "platform" }
+~~~
+
+SLO 99.5% nghĩa cho phép 0.5% build thất bại; burn-rate = tỷ lệ thất bại hiện tại chia 0.005. Tương tự cho registry pull success và API server availability.
+
+### Error budget policy và freeze merge
+~~~text
+ERROR BUDGET POLICY - NỀN TẢNG CI/CD
+1. SLO: build thành công 99.5%, p99 thời gian build < 10 phút, registry pull thành công 99.9% (30 ngày cuộn)
+2. Error budget: 0.5% build thất bại trong tháng
+3. Alert burn-rate: page nếu ≥ 14.4x (1h + 5m); ticket nếu ≥ 1x (3d + 6h)
+4. Khi budget dưới 50% hoặc dự phóng cạn trước hết tháng: freeze merge (không nhận PR mới), ưu tiên sửa pipeline
+5. Khi budget cạn (100%): hard freeze, product lead phải phê duyệt để tiếp tục release
+6. Mọi sự cố page phải có postmortem blameless trong 5 ngày làm việc
+~~~
+
+Freeze merge không phải trừng phạt team dev; nó là cách bảo vệ trải nghiệm dev và buộc platform sửa pipeline trước khi tình trạng nặng hơn.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Đánh đổi |
+|---|---|---|
+| Alert theo burn-rate SLO | Gắn với trải nghiệm dev, ít báo giả | Phải định nghĩa SLI/SLO rõ ràng trước |
+| Không alert CPU/disk | Giảm page không cần hành động | Có thể bỏ sót sự cố hạ tầng thực sự ảnh hưởng build |
+| Freeze merge khi budget cạn | Buộc sửa pipeline, bảo vệ dev velocity | Treo tính năng mới, cần product lead đồng ý |
+| Multi-window | Giảm báo giả do spike ngắn | Phải cấu hình hai cửa sổ cho từng alert |
+
+### Câu trả lời sai phổ biến
+- "Alert CPU runner > 80% là đủ": CPU cao không nhất thiết ảnh hưởng dev; build có thể vẫn thành công.
+- "Freeze merge vĩnh viễn khi sự cố": freeze là tạm thời, phải có kế hoạch sửa và mở lại.
+- "Alert mọi metric Kubernetes": tạo ra hàng trăm báo, team platform mệt mỏi và bỏ qua báo thật.
+
+### Lỗi hay gặp
+1. **SLI do platform tự định mà không hỏi dev**: platform theo dõi API server availability nhưng dev quan tâm build thành công và thời gian build. Cách tránh: workshop với dev để chọn SLI.
+2. **Burn-rate chỉ theo một cửa sổ**: spike 5 phút gây page rồi tự hết -> on-call mệt mỏi. Cách tránh: luôn dùng multi-window (ngắn + dài).
+3. **Freeze merge không có thời hạn hoặc không có owner**: team không biết khi nào mở lại. Cách tránh: ghi rõ điều kiện mở freeze và người phụ trách.
+4. **Không đo page precision**: không biết alert nào dẫn tới hành động thật, không thể cải thiện. Cách tránh: đo tỷ lệ page có hành động hàng tháng.
+
+### Trả lời miệng 1 phút
+Tôi đặt SLO cho nền tảng DevOps của chính team: SLI là tỷ lệ build CI thành công, thời gian build p99 dưới 10 phút, tỷ lệ pull registry thành công, và tính sẵn sàng của API server Kubernetes. Error budget là 0.5% build thất bại trong 30 ngày. Alert dùng burn-rate multi-window: page nếu burn-rate ≥ 14.4x trong 1 giờ kèm xác nhận 5 phút, ticket nếu ≥ 1x trong 3 ngày kèm 6 giờ; không alert theo CPU hay disk vì đó là nguyên nhân, không phải triệu chứng dev cảm nhận. Khi burn-rate cao (tỷ lệ build thất bại đốt budget nhanh), tôi freeze merge (không nhận PR mới) để team dev và platform cùng sửa pipeline. Kết quả: sự cố nền tảng phát hiện sau 5 phút thay vì dev báo, page giảm từ 20 xuống 3-4 mỗi tuần, dev tin cậy nền tảng hơn. Đây là câu trả lời khoảng 165 từ.
+
+### Ví dụ đời thực
+Triệu chứng: team platform nhận khoảng 20 alert mỗi tuần (CPU runner > 80%, disk > 85%), phần lớn báo giả; sự cố thật như registry Harbor down hoặc tỷ lệ build thất bại 30% thì dev là người báo trước, team platform phản hồi chậm.
+
+Điều tra: alert dựa trên metric hạ tầng (CPU, disk) thay vì SLI mà dev cảm nhận; không có SLO/error budget cho nền tảng; không biết ngưỡng nào đáng page. Khi registry down, CPU runner vẫn bình thường nên không có alert fire.
+
+Nguyên nhân gốc: thiếu framework SLO/error budget cho nền tảng nội bộ, alert theo nguyên nhân thay vì triệu chứng.
+
+Cách xử lý: (1) workshop với dev xác định SLI: build success rate, build p99 time, registry pull success, API server availability. (2) Đặt SLO 99.5% build thành công, error budget 0.5% trong 30 ngày. (3) Alert burn-rate multi-window qua Prometheus recording rule. (4) Khi budget dưới 50% hoặc dự phóng cạn, freeze merge và ưu tiên sửa pipeline. (5) Dashboard hiển thị mức tiêu thụ error budget theo thời gian thực.
+
+Kết quả đo được: sự cố nền tảng phát hiện trong khoảng 5 phút thay vì dev báo sau 30 phút; page từ 20 xuống 3-4 mỗi tuần; 95% page dẫn tới hành động thật; change failure rate của pipeline giảm từ 15% xuống 4% trong hai tháng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt SLO cho nền tảng DevOps của chính team: SLI là tỷ lệ build CI thành công, thời gian build p99 dưới 10 phút, tỷ lệ pull registry thành công, và tính sẵn sàng của API server Kubernetes. Error budget là 0.5% build thất bại trong 30 ngày. Alert dùng burn-rate multi-window: page nếu burn-rate ≥ 14.4x trong 1 giờ kèm xác nhận 5 phút, ticket nếu ≥ 1x trong 3 ngày kèm 6 giờ; không alert theo CPU hay disk vì đó là nguyên nhân, không phải triệu chứng dev cảm nhận. Khi burn-rate cao, tôi freeze merge (không nhận PR mới) để team dev và platform cùng sửa pipeline. Kết quả: sự cố nền tảng phát hiện sau 5 phút thay vì dev báo, page giảm từ 20 xuống 3-4 mỗi tuần, dev tin cậy nền tảng hơn. Đây là câu trả lời khoảng 165 từ.
+
+> Senior tip: SLO của nền tảng phải do dev định nghĩa cùng platform, không do platform tự một mình đặt. Nếu dev không quan tâm API server availability thì không nên page vì nó; hãy chọn SLI mà dev thực sự cảm nhận, và freeze merge là công cụ bảo vệ trải nghiệm dev, không phải hình phạt.`,
+    follow: [
+      'Dev không quan tâm availability của API server Kubernetes thì SLI nền tảng nên đo gì thay thế?',
+      'Freeze merge làm chậm team dev, bạn thuyết phục product lead như thế nào khi budget cạn?',
+      'Recording rule burn-rate cho registry pull success viết ra sao, và query trả về NaN khi registry mới khởi động xử lý thế nào?'
+    ],
+    tags: ['SRE', 'SLO', 'SLI', 'Error Budget', 'Burn Rate', 'Platform Engineering', 'CI/CD', 'Alerting'],
+  },
+{
+  id: 'devops-296',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Monorepo Java 40 module, pipeline CI mất 25 phút. Bạn sẽ làm gì để giảm xuống dưới 10 phút và giữ main luôn xanh?',
+  a: `**Tóm tắt:** Đo thời gian từng job, chia thành test đơn lẻ chạy nhanh và test tích hợp chạy chậm, chỉ build module đã sửa, chỉ chạy test bị ảnh hưởng (test selection), và dừng sớm khi có lỗi (fail-fast). Kết quả: CI monorepo 40 module từ 25 phút xuống dưới 10 phút, main ít đỏ hơn.
+
+### Vì sao CI chậm — cơ chế bên trong
+Mỗi lần một lập trình viên push code, pipeline tự động chạy build, test và quét bảo mật. Nếu mỗi job tự build lại từ đầu, cùng một commit được compile 4–5 lần. Với monorepo 40 module, việc tải dependency và khởi động JVM của Maven/Gradle có thể chiếm 10–15 phút, còn test thực sự chỉ tốn khoảng 6 phút. "Thời gian ẩn" này (khởi động nguội, tải dependency, cấu hình project) nằm trên đường găng — chuỗi công việc quyết định tổng thời gian pipeline.
+
+### Các bước cụ thể
+1. **Đo từng job**: ghi thời gian chờ runner, khởi tạo, tải cache, chạy test, đóng gói. Tách thời gian chờ vào hàng đợi runner ra khỏi thời gian chạy thực, mới biết chokepoint thực sự là ở đâu.
+2. **Chỉ build module đã sửa**: dùng {{git diff}} liệt kê file đã đổi, ánh xạ sang module Maven, rồi chạy {{mvnw -pl module-sua -am}} (cờ {{-am}} là also make: build thêm các module mà module đó phụ thuộc). Quên {{-am}} là nguyên nhân phổ biến làm main đỏ vì module dùng chung chưa được biên dịch lại.
+3. **Chỉ chạy test bị ảnh hưởng (test selection)**: sửa class {{AccountService}} thì chỉ chạy test của class đó và các module gọi đến, chứ không chạy cả 3000 test. Có thể thu thập danh sách class ảnh hưởng từ git diff rồi cấu hình surefire chỉ chạy những class đó.
+4. **Tách test đơn lẻ và test tích hợp**: test đơn lẻ không cần cơ sở dữ liệu, chạy trong 1–2 phút trên mọi push. Test tích hợp cần PostgreSQL qua Testcontainers, chia thành nhiều shard chạy song song, mỗi shard một cơ sở dữ liệu container riêng để không giẫm dữ liệu nhau.
+5. **Fail-fast**: job đầu tiên là test đơn lẻ; nếu có lỗi, dừng pipeline ngay, không lãng phí 10 phút chạy test tích hợp. Dev biết kết quả sớm và sửa sớm.
+
+~~~seq
+title: Luồng CI nhanh cho monorepo Java
+actors: Dev | CI Job 1 | CI Job 2 | Registry
+Dev -> CI Job 1:push code
+CI Job 1 -> CI Job 1:chạy test đơn lẻ (fail-fast)
+CI Job 1 --> Dev:kết quả trong 2 phút
+CI Job 1 -> CI Job 2:chỉ module đổi + test tích hợp shard
+CI Job 2 -> Registry:ảnh đã build
+~~~
+
+### Bảng quyết định và trade-off
+| Quyết định | Lợi ích | Trade-off |
+|---|---|---|
+| Chỉ build module đã đổi | Gộm 30 phút compile xuống 1–2 phút | Phải xác định đúng module phụ thuộc ({{-am}}), sai là build thiếu |
+| Chỉ chạy test bị ảnh hưởng | Phản hồi trong vài phút | Dễ bỏ sót test nếu ánh xạ file sang test không chính xác |
+| Fail-fast | Dừng sớm, không tốn 10 phút test tích hợp | Một test đơn lẻ lỗi làm dừng toàn bộ pipeline |
+
+### Lỗi hay gặp
+1. **Cache key không chứa bản mã của dependency**: cache hit sai, máy dùng dependency cũ, test xanh nhưng sai kết quả. Cache key phải bao gồm checksum của pom.xml hoặc lockfile.
+2. **Test flaky chia sẻ cùng cơ sở dữ liệu container**: test A ghi dữ liệu, test B đọc bị sai, main đỏ ngẫu nhiên. Mỗi shard phải có cơ sở dữ liệu riêng.
+3. **Chỉ build module đã đổi quên {{-am}}**: module A dùng module B, sửa B thì A không build lại, main đỏ.
+4. **Test đơn lẻ chạy lâu (một class mất 3 phút)**: làm mất ý nghĩa fail-fast. Tách class khổng lồ thành các class nhỏ hơn.
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 40 module Java, mỗi PR chạy CI 25–30 phút, lập trình viên chờ lâu, retry liên tục, main thỉnh thoảng đỏ vì bỏ sót module phụ thuộc.
+
+Điều tra: đo từng job thấy 14 phút là tải dependency và khởi động JVM (khởi động nguội), chỉ 6 phút là chạy test. Xem {{git diff}}: mỗi PR chỉ sửa 1–2 module trong 40 module.
+
+Nguyên nhân gốc: mỗi job tự build toàn bộ monorepo, chạy cả 3000 test dù chỉ sửa 1 file, và không dừng sớm khi test đơn lẻ đã lỗi.
+
+Cách xử lý: build-once (build một lần ra artifact, các job sau dùng lại), cache Maven theo module, chỉ build module thay đổi với {{-pl}} và {{-am}}, chạy test selection kèm fail-fast, test tích hợp chia 4 shard song song mỗi shard một cơ sở dữ liệu riêng.
+
+Kết quả đo được: CI từ 25 phút xuống 8 phút, test đơn lẻ phản hồi dưới 2 phút, số lần main đỏ do bỏ sót module giảm 90%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng đo thời gian từng job để biết chokepoint thực sự. Với monorepo 40 module, phần lớn thời gian nằm ở khởi động JVM và tải dependency, chứ không phải test. Tôi áp dụng build-once: build một lần ra artifact, mọi stage sau dùng lại; chỉ build module đã sửa bằng {{git diff}} cộng {{-pl}} và {{-am}} để không bỏ sót module phụ thuộc; chỉ chạy test bị ảnh hưởng (test selection); tách test đơn lẻ chạy nhanh trên mọi push và test tích hợp chia shard song song, mỗi shard một cơ sở dữ liệu riêng; và dùng fail-fast để dừng ngay khi test đơn lẻ lỗi. Thực tế CI từ 25 phút xuống dưới 10 phút, và main ít đỏ hơn vì không bỏ sót module liên quan. Đây là câu trả lời khoảng 170 từ.
+
+> Senior tip: Cache Maven chỉ có ích nếu cache key chứa bản mã của lockfile (checksum của pom.xml); không thì runner nạp dependency cũ, test xanh sai và lỗi bùng phát sau khi deploy. Luôn đo "thời gian chờ runner" riêng biệt: p95 cao thường do hết máy trống chứ không phải code chậm.`,
+  follow: [
+    'Chỉ build module đã đổi có thể bỏ module phụ thuộc, bạn xử lý thế nào?',
+    'Test selection ánh xạ file Java sang class test như thế nào mà không có công cụ riêng?',
+    'Fail-fast dừng sớm thì làm sao biết toàn bộ test vẫn ổn trước khi merge?'
+  ],
+  tags: ['CI', 'CD', 'Maven', 'Test selection', 'Fail-fast', 'Monorepo']
+},
+{
+  id: 'devops-297',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Image Spring Boot chạy production trên Kubernetes cần vừa nhỏ vừa an toàn. Bạn thiết kế image và quy trình release thế nào?',
+  a: `**Tóm tắt:** Dùng multi-stage build: stage build có JDK, stage runtime chỉ có distroless hoặc JRE-minimal, chạy user non-root có UID số, filesystem chỉ đọc và tmpfs cho /tmp, hủy các quyền Linux không cần (drop capabilities). Mỗi build quét CVE cả gói hệ điều hành lẫn thư viện Java (SCA), sinh SBOM, ký image (cosign), và production chỉ chạy image đã ký và quét sạch. Debug distroless bằng {{kubectl debug}} container tạm, không bao giờ cài shell vào image chạy production.
+
+### Thuật ngữ giải thích từ đầu
+- **Image**: gói chỉ đọc chứa hệ điều hành tối thiểu, JVM/JRE và ứng dụng; container là một lần chạy của image.
+- **Distroless**: image chỉ chứa runtime cần thiết, không có shell (bash), không có {{curl}} hay trình quản lý gói. Bé và ít lỗ hổng, nhưng khó debug hơn.
+- **Non-root**: chạy container dưới user có UID số (ví dụ 10001), không phải root (UID 0). Giảm nguy hiểm nếu container bị thoát ra host (container escape).
+- **Read-only rootfs**: ổ chứa image được gắn chỉ đọc; ứng dụng không ghi được gì vào ổ. Spring Boot cần ghi file tạm vào /tmp, nên gắn thêm tmpfs (bộ nhớ RAM đóng vai trò ổ) tại /tmp.
+- **Drop capabilities**: Linux chia quyền root thành các "khả năng" nhỏ; hủy những quyền không cần (ví dụ chép file hệ thống, mạng thô).
+- **CVE**: danh sách lỗ hổng bảo mật công khai, mỗi cái có mức độ nghiêm trọng (CVSS).
+- **SCA (Software Composition Analysis)**: quét thư viện bên thứ ba trong jar (ví dụ lỗ hổng Log4Shell) để tìm lỗ hổng.
+- **SBOM (Software Bill of Materials)**: danh sách mọi thành phần và phiên bản trong image, dùng cho tra cứu lỗ hổng sau này.
+- **Cosign**: công cụ ký image, chứng thực image nào được build bởi pipeline đáng tin.
+- **Admission controller**: thành phần Kubernetes chặn Pod nếu image không đủ điều kiện (chưa ký, chưa quét).
+
+### Dockerfile minh hoạ
+~~~text
+# syntax=docker/dockerfile:1
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /src
+COPY pom.xml ./
+COPY mvnw .mvn ./
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -q dependency:go-offline
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -q package -DskipTests
+
+FROM gcr.io/distroless/java21-debian12
+WORKDIR /app
+COPY --from=build --chown=10001:10001 /src/target/*.jar app.jar
+USER 10001
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
+~~~
+
+securityContext của Kubernetes (chuẩn hoá):
+~~~yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  fsGroup: 10001
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile: { type: RuntimeDefault }
+~~~
+Với read-only rootfs, thêm readOnlyRootFilesystem: true và mount tmpfs tại /tmp (dung lượng nhỏ, ví dụ 64 MiB) để Spring Boot ghi file tạm và embedded Tomcat hoạt động. Distroless không có shell/groupadd/useradd nên không thể tạo user trong image; nếu cần tên user, dùng nonroot có sẵn (UID 65532) hoặc COPY --chown với UID/GID số như trên.
+
+### Quy trình release an toàn
+1. Build image, gắn tag bằng git SHA (không dùng {{latest}}).
+2. Quét CVE: Trivy/Snyk quét gói hệ điều hành; SCA quét dependency Java. Chặn lỗ hổng Critical có bản vá trước khi push registry.
+3. Sinh SBOM (định dạng CycloneDX), lưu kèm image.
+4. Ký image bằng cosign; lưu chữ ký trong registry.
+5. Production: admission controller (ví dụ Kyverno hoặc OPA Gatekeeper) chỉ cho chạy image đã ký và có SBOM, chặn image chưa quét.
+6. Triển khai: rolling update, probe đúng nghĩa, graceful shutdown.
+
+### Bảng lựa chọn base image
+| Base image | Kích thước | Có shell | Mức độ an toàn | Debug |
+|---|---|---|---|---|
+| eclipse-temurin:21-jdk | khoảng 300–500 MB | Có | Thấp | Dễ |
+| eclipse-temurin:21-jre | khoảng 100–150 MB | Có | Trung bình | Dễ |
+| distroless/java | khoảng 40–50 MB | Không | Cao | Khó (dùng kubectl debug) |
+
+### Câu trả lời sai phổ biến
+- "Distroless khó debug nên không dùng": có thể attach container tạm bằng {{kubectl debug}} hoặc chạy sidecar có shell tạm khi cần, rồi xóa sau đó.
+- "Chạy root đơn giản hơn": attacker chiếm được container root có thể cài công cụ tấn công host; non-root là bước đầu tiên bắt buộc.
+- "Quét CVE chỉ image hệ điều hành": quên thư viện Java trong jar; lỗ hổng Log4Shell nằm trong dependency, không phải gói hệ điều hành.
+
+### Lỗi hay gặp
+1. **Read-only rootfs mà không mount /tmp**: Spring Boot không ghi file tạm, embedded Tomcat khởi động thất bại. Cách sửa: readOnlyRootFilesystem: true + tmpfs tại /tmp.
+2. **Non-root không ghi được file log vào /var/log**: user 10001 không có quyền. Cách sửa: ghi log ra stdout (cách khuyến nghị trong container) hoặc mount volume với quyền đúng.
+3. **CVE scan chỉ chạy một lần/tuần**: lỗ hổng mới công bố mỗi ngày; phải scan mỗi build và khi có CVE mới công bố (dựa trên SBOM) mà không cần rebuild.
+4. **Tag latest thì rollback không biết đang chạy bản nào**: luôn dùng tag không đổi được (git SHA hoặc digest).
+
+### Ví dụ đời thực
+Triệu chứng: dịch vụ Spring Boot đóng gói từ image eclipse-temurin:21-jdk đầy đủ nặng khoảng 450 MB, mỗi lần quét Trivy báo hàng chục CVE, attacker nếu chiếm container có shell và curl để khai thác thêm.
+
+Điều tra: Docker history thấy image chứa bash, curl, trình quản lý gói của Debian; toàn bộ jar được copy thành một layer, nên sửa một dòng code chỉ đẩy lại layer jar thay đổi, không phải cả image 450 MB.
+
+Nguyên nhân gốc: dùng image JDK đầy đủ làm runtime, có shell và công cụ thừa, không có quy trình chặn CVE.
+
+Cách xử lý: chuyển sang distroless/java 21, user non-root UID 10001, ENTRYPOINT dạng mảng, mỗi build quét CVE gói hệ điều hành + Java dependency, sinh SBOM, ký cosign, production admission chặn image chưa ký. Thêm tmpfs 64 MiB tại /tmp vì read-only rootfs.
+
+Kết quả đo được: image từ 450 MB xuống dưới 60 MB, số CVE Critical từ hàng chục xuống 0, mỗi lần deploy chỉ push layer thay đổi vài trăm KB, và team không bao giờ cài shell vào image production.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng multi-stage build: stage đầu có JDK để build, stage cuối dùng distroless Java 21, chạy user non-root với UID số, ENTRYPOINT dạng mảng để Java là PID 1. Mỗi build pipeline quét CVE cả gói hệ điều hành và thư viện Java (SCA), sinh SBOM, ký image bằng cosign; production chỉ cho chạy image đã ký và quét sạch qua admission controller. Với distroless không có shell, tôi debug bằng {{kubectl debug}} container tạm, không thêm shell vào image chạy production. Thêm read-only rootfs và tmpfs tại /tmp vì Spring Boot cần ghi file tạm. Kết quả: image từ 450 MB xuống dưới 60 MB, CVE Critical về 0, và mỗi deploy chỉ đẩy vài trăm KB thay vì cả trăm MB. Đây là câu trả lời khoảng 170 từ.
+
+> Senior tip: Không bao giờ cài curl hoặc shell vào image distroless "để debug dễ"; attacker sẽ tận dụng chúng. Nếu cần debug production, hãy dùng {{kubectl debug}} với ephemeral container hoặc sidecar có shell chạy tạm thời, rồi xoá ngay sau khi xong.`,
+  follow: [
+    'Distroless không có shell thì làm sao biết lỗi nằm ở JVM hay ở ứng dụng?',
+    'Admission controller chặn image chưa ký có thể làm nhà phát triển bị kẹt khi chạy thử local, bạn xử lý ra sao?',
+    'CVE mới công bố hôm nay mà image đã chạy production hai tuần. Bạn làm gì mà không phải rebuild tất cả ngay lập tức?'
+  ],
+  tags: ['Docker', 'Distroless', 'CVE', 'SBOM', 'Cosign', 'Kubernetes', 'Security']
+},
+{
+  id: 'devops-298',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Service của bạn gọi API thanh toán của đối tác bên ngoài. Lỗi do đối tác không phải do code bạn nhưng ảnh hưởng khách hàng. Bạn đặt SLO và viết alert burn-rate như thế nào mà không mệt mỏi on-call?',
+  a: `**Tóm tắt:** Đặt SLO từ phía khách hàng của chúng ta (client-side SLO): tỷ lệ gọi API đối tác thành công và latency p99 của cuộc gọi xuất, chứ không chỉ đo lỗi bên trong hệ thống mình. Error budget tính trong cửa sổ cuộn 30 ngày. Alert burn-rate multi-window: page nếu đốt budget rất nhanh trong 1 giờ (để escala lại đối tác), ticket nếu đốt chậm trong 3 ngày; không alert theo CPU/disk của bản thân vì đó là nguyên nhân, không phải triệu chứng khách hàng cảm nhận. Khi budget cạn, ngừng gửi traffic không khẩn cấp đến đối tác và escala theo hợp đồng cấp độ dịch vụ (SLA) của họ.
+
+### Giải thích từ gốc
+- **SLI (Service Level Indicator)**: con số đo được. Ví dụ: "99,9% cuộc gọi API đối tác trả về thành công trong 5 phút qua" và "p99 latency của cuộc gọi xuất dưới 2 giây".
+- **SLO (Service Level Objective)**: mục tiêu nội bộ, ví dụ "tỷ lệ thành công >= 99,9% trong 30 ngày".
+- **Error budget (ngân sách lỗi)**: phần được phép sai = 1 - SLO. Với SLO 99,9% trong 30 ngày, budget là 0,1% khoảng 43 phút gọi lỗi được phép trong tháng.
+- **Burn rate (tốc độ đốt ngân sách)**: lỗi hiện tại chia cho ngân sách lỗi. Burn rate 14,4 nghĩa là đốt 14,4 lần nhanh hơn mức cho phép, budget cạn sau khoảng 2 ngày.
+- **Third-party API (API đối tác bên ngoài)**: API do đơn vị khác vận hành (gateway thanh toán, cổng SMS, đối chiếu core banking ngoài), chúng ta không kiểm soát code hay hạ tầng của họ.
+- **Client-side SLO**: SLO đo từ phía khách gọi (chúng ta), khác với server-side SLO đo ở phía đối tác. Lỗi do mạng public internet giữa hai bên vẫn tính vào budget của chúng ta vì ảnh hưởng khách hàng.
+- **SLA (Service Level Agreement)**: cam kết viết trong hợp đồng với đối tác, vi phạm có thể được bồi thường hoặc hạ cấp dịch vụ.
+- **Multi-window**: nhiều cửa sổ thời gian (1 giờ và 3 ngày) để vừa bắt sự cố dữ dội, vừa không báo ồn do sự cố nhỏ tự hết.
+
+### Cách tính từng bước
+1. Chọn SLI: good = cuộc gọi API đối tác nhận phản hồi 2xx/3xx trong thời gian chờ; total = tất cả cuộc gọi xuất (loại gọi kiểm tra sức khỏe nếu có).
+2. Đặt SLO 99,9%/30 ngày → error budget = 0,1%.
+3. Theo dõi error rate trong cửa sổ 1 giờ: nếu 0,72% cuộc gọi lỗi → burn rate = 0,72 / 0,1 = 7,2x.
+4. Ngưỡng alert (theo khuyến nghị Google SRE Workbook):
+   - Page ngay: burn rate >= 14,4x trong cửa sổ 1 giờ, xác nhận thêm 5 phút (đang cháy thật, cạn budget khoảng 2 ngày).
+   - Ticket: burn rate >= 6x trong 6 giờ (xử lý trong giờ làm việc).
+   - Ticket thấp: burn rate >= 1x trong 3 ngày (xu hướng xấu kéo dài).
+5. Khi burn-rate cao: escala lại đối tác theo thông tin liên hệ khẩn cấp trong hợp đồng; nếu có nhiều đối tác, chuyển phần traffic sang đối tác khỏe mạnh tạm thời, và giảm gửi traffic không khẩn cấp (ví dụ đẩy thông báo không gấp sang hàng đợi xử lý sau).
+
+### Bảng hành động theo mức budget còn lại
+| Budget còn lại | Hành động |
+|---|---|
+| Trên 50% | Kinh doanh bình thường, chỉ theo dõi |
+| 20–50% | Ưu tiên sửa lỗi gọi đối tác, hạn chế deploy tính năng mới liên quan |
+| Dưới 20% | Chỉ deploy hotfix, freeze tính năng mới |
+| Cạn (0%) | Freeze merge, toàn bộ team ưu tiên độ tin cậy, báo cáo product lead |
+
+### Câu trả lời sai phổ biến
+- "Chỉ alert khi hệ thống của mình lỗi 5xx": sai, lỗi do mạng internet hoặc đối tác cũng làm khách hàng gặp phải sự cố, phải tính vào budget của chúng ta.
+- "Alert mỗi khi CPU trên 80%": CPU là nguyên nhân, không phải triệu chứng; gây báo ồn mà khách hàng chưa hề biết.
+- "Đặt SLO 100%": không có budget, không biết khi nào cần hành động, và đối tác bên ngoài không bao giờ đảm bảo 100%.
+
+### Lỗi hay gặp
+1. **Tính error budget theo thời gian (30 ngày) cho API ít gọi**: ví dụ chỉ gọi 10 lần/ngày, một cuộc gọi lỗi làm error rate nổi loạn. Cách sửa: dùng cửa sổ dựa trên số cuộc gọi (ví dụ mỗi 1000 cuộc gọi) hoặc gọi kiểm tra định kỳ (synthetic probe).
+2. **Không phân biệt lỗi do đối tác và lỗi do chính mình**: hai loại cùng làm khách hàng khó chịu, nên cùng tính vào client-side SLO; sau đó tra cứu log để biết ai chịu trách nhiệm.
+3. **Quên hợp đồng SLA của đối tác**: khi budget cạn, cần biết đối tác cam kết gì để yêu cầu bồi thường hoặc cấp độ hỗ trợ cao hơn.
+
+### Ví dụ đời thực
+Triệu chứng: ứng dụng dịch vụ thanh toán gọi gateway của ngân hàng đối tác. Lúc cao điểm, 3% cuộc gọi thất bại hoặc chờ hơn 5 giây, khách hàng không thể nạp tiền, nhưng dashboard hệ thống của chúng ta đều xanh vì lỗi nằm ở phía đối tác.
+
+Điều tra: log outbound cho thấy 3% phản hồi 502/504 từ gateway đối tác; CPU, heap, disk của hệ thống chúng ta đều bình thường.
+
+Nguyên nhân gốc: chỉ alert dựa trên metric hệ thống nội bộ (CPU, heap), không có SLO cho cuộc gọi xuất đến đối tác, nên sự cố bên ngoài không phát sinh alert.
+
+Cách xử lý: đặt client-side SLO (tỷ lệ thành công cuộc gọi xuất >= 99,9%, latency p99 < 2 giây), alert burn-rate multi-window qua Prometheus, khi page gọi ngay bộ phận vận hành đối tác theo SLA, và tạm thời giảm gửi traffic không khẩn cấp (ví dụ đẩy thông báo không gấp sang hàng đợi xử lý sau).
+
+Kết quả đo được: sự cố đối tác được phát hiện trong 5 phút thay vì khách hàng báo sau 30 phút; số call khẩn cấp đến đối tác giảm từ 20 xuống 3–4 mỗi tuần; on-call không còn bị đánh thức bởi alert CPU bất thường.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt SLO từ phía khách hàng của chúng ta: tỷ lệ cuộc gọi API đối tác thành công và latency p99 của cuộc gọi xuất, vì lỗi do mạng hoặc đối tác cũng làm khách hàng khó chịu dù hệ thống chúng ta vẫn xanh. Error budget 0,1% trong 30 ngày (khoảng 43 phút gọi lỗi được phép). Alert burn-rate multi-window: page nếu burn-rate >= 14,4x trong 1 giờ kèm xác nhận 5 phút để escala lại đối tác, ticket nếu >= 6x trong 6 giờ và >= 1x trong 3 ngày. Không alert theo CPU hay disk vì đó là nguyên nhân, không phải triệu chứng khách hàng cảm nhận. Khi budget cạn, tôi freeze tính năng mới, chỉ deploy hotfix, và ngừng gửi traffic không khẩn cấp đến đối tác. Sự cố bên ngoài được phát hiện trong 5 phút thay vì chờ khách hàng báo. Đây là câu trả lời khoảng 170 từ.
+
+> Senior tip: SLO của API đối tác phải phù hợp với SLA họ cam kết trong hợp đồng; nếu đối tác chỉ cam kết 99%, đặt SLO chúng ta 99,9% là vô nghĩa vì budget sẽ luôn cạn do lỗi của đối tác. Luôn có danh sách liên hệ khẩn cấp của đối tác và runbook xử lý khi họ gián đoạn dịch vụ.`,
+  follow: [
+    'API đối tác chỉ cam kết 99% nhưng bạn muốn SLO 99,9% của hệ thống mình. Vấn đề là gì?',
+    'Budget cạn giữa tháng, product vẫn muốn deploy tính năng mới. Bạn quyết định như thế nào?',
+    'Gọi đối tác ít (mười lần mỗi ngày). Cửa sổ 30 ngày không hợp lý, bạn thay bằng gì?'
+  ],
+  tags: ['SLO', 'SLI', 'Error Budget', 'Burn Rate', 'Third-party API', 'SLA', 'Alerting']
+},
 );
