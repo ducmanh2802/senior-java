@@ -17175,4 +17175,190 @@ Chuỗi 50 phòng khám phát 1,2 triệu hoá đơn mỗi tháng, kết nối 3
   ],
   tags: ['reconciliation', 'e-invoice', 'payments', 'double-entry', 'controls']
 },
+{
+  id: 'architecture-106',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Trong modular monolith, module Order cần thông báo module Notification khi đơn đặt thành công: gọi trực tiếp service hay dùng sự kiện trong-process? Làm sao chọn và kiểm ranh giới module?',
+  a: `**Tóm tắt:** Trong modular monolith (một codebase, một lần deploy), khi module Order cần báo module Notification về đơn mới, lựa chọn là gọi trực tiếp service của Notification hay sự kiện trong-process (ApplicationEvent / Spring Modulith channel). Quy tắc: dùng gọi trực tiếp cho nghiệp vụ phải thành công cùng lúc trong cùng giao dịch; dùng sự kiện cho tác vụ phụ có thể hoàn thành sau; và luôn kiểm ranh giới bằng ArchUnit để module không đụng vào phần nội bộ của module khác.
+
+### Cái gì → vì sao cần
+- **Gọi trực tiếp:** OrderService gọi NotificationService.notifyOrderPlaced(). Cùng giao dịch với đơn — thành công hoặc thất bại cùng lúc. Nhược điểm: module Order phải biết interface của Notification (phụ thuộc compile-time); nếu Notification chậm (ví dụ SMTP chậm), luồng đặt đơn cũng chờ theo.
+- **Sự kiện trong-process:** Order thêm sự kiện OrderPlaced vào domain, sau khi commit giao dịch thì module Notification xử lý. Đặt đơn trả về ngay, không block chờ email. Nhược điểm: khó theo dõi luồng, sự kiện có thể mất nếu process crash trước khi xử lý, và gỡ lỗi phức tạp hơn.
+- **Kiểm ranh giới:** module không được truy cập repository hoặc class nội bộ của module khác; chỉ gọi qua port/interface công khai. ArchUnit trong CI chặn vi phạm ngay khi gửi PR.
+
+### Java: hai cách gọi
+~~~java
+// Cách 1: gọi trực tiếp — cùng giao dịch, thành công hoặc thất bại cùng lúc
+@Transactional
+public OrderId place(OrderCommand cmd) {
+    Order order = orderRepository.save(newOrder(cmd));
+    notificationService.notifyOrderPlaced(order.id()); // Order biết interface của Notification
+    return order.id();
+}
+
+// Cách 2: sự kiện trong-process — sau khi commit, không block luồng đặt đơn
+@Transactional
+public OrderId place(OrderCommand cmd) {
+    Order order = orderRepository.save(newOrder(cmd));
+    order.addEvent(new OrderPlaced(order.id())); // sự kiện nằm trong domain, cùng giao dịch
+    orderRepository.save(order);
+    return order.id();
+}
+// @TransactionalEventListener(phase = AFTER_COMMIT) ở module Notification xử lý sự kiện
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Gọi trực tiếp | Sự kiện trong-process |
+|---|---|---|
+| Giao dịch | Cùng giao dịch với đơn | Sau khi commit, riêng |
+| Phụ thuộc module | Order phải biết interface Notification | Chỉ biết sự kiện, không biết người nghe |
+| Độ trễ đặt đơn | Chờ thông báo xong | Trả về ngay |
+| Tách thành service sau | Khó, phải viết lại thành gọi mạng | Dễ, sự kiện đã là hợp đồng |
+| Gỡ lỗi | Luồng rõ ràng | Khó theo dõi, sự kiện có thể bị bỏ |
+
+### Khi nào dùng
+- Gọi trực tiếp: thông báo là bắt buộc của đơn (ví dụ giữ chỗ khám phải gửi xác nhận ngay).
+- Sự kiện trong-process: tác vụ phụ có thể chậm hoặc thất bại không làm đơn hàng thất bại (email, thống kê, gợi ý sản phẩm).
+
+### Pitfall production
+- Sự kiện trong-process mất nếu process crash sau khi commit đơn nhưng trước khi xử lý sự kiện → dùng outbox (lưu sự kiện trong cùng giao dịch) hoặc chấp nhận mất và khôi phục hằng ngày.
+- Vòng phụ thuộc tròn: Order gọi Notification, Notification gọi Order → cần đảo chiều sự kiện hoặc giới thiệu module sự kiện riêng.
+- Không kiểm ranh giới → module bắt đầu truy cập repository của module khác trực tiếp → monolith mục dần.
+- Gọi trực tiếp chậm làm p99 đặt đơn tăng.
+
+### Ví dụ đời thực
+Một nền tảng đặt lịch khám 50 phòng, team 8 backend. Module Order đặt slot và gọi trực tiếp NotificationService gửi email xác nhận. Giờ cao điểm, SMTP provider chậm 2 giây → p99 đặt đơn tăng từ 300 ms lên 2,3 giây, khách phàn nàn "đặt xong mà trang vẫn quay vòng". Điều tra: gọi trực tiếp block giao dịch và chờ SMTP. Xử lý: chuyển sang sự kiện trong-process (OrderPlaced → module Notification), đặt đơn trả về ngay, email gửi sau vài giây; thêm ArchUnit vào CI chặn module Order truy cập nội bộ Notification. Kết quả đo được: p99 đặt đơn lại khoảng 320 ms, email xác nhận gửi được 99% trong 30 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi module Order cần thông báo module Notification trong modular monolith, em chọn giữa gọi trực tiếp và sự kiện trong-process theo một nguyên tắc: nếu thông báo phải thành công cùng với đơn trong cùng giao dịch (ví dụ giữ chỗ khám phải gửi xác nhận ngay), em gọi trực tiếp; nếu tác vụ phụ có thể hoàn thành sau (email, thống kê, gợi ý), em dùng sự kiện trong-process và chỉ xử lý sau khi giao dịch commit. Em luôn đặt ranh giới bằng ArchUnit trong CI để module không truy cập vào phần nội bộ của module khác, tránh monolith mục dần. Nhược điểm của sự kiện trong-process là nếu process crash sau khi commit đơn nhưng trước khi xử lý sự kiện, sự kiện mất — em dùng outbox lưu sự kiện trong cùng giao dịch hoặc có job khôi phục hằng ngày. Em từng gặp trường hợp gọi trực tiếp SMTP chậm làm p99 đặt đơn từ 300 ms lên 2,3 giây; chuyển sang sự kiện trong-process đưa p99 lại khoảng 320 ms và email vẫn đến trong 30 giây."
+> Senior tip: sự kiện trong-process không phải magic: nếu process chết, sự kiện chưa xử lý sẽ mất. Luôn có kế hoạch khôi phục (outbox hoặc job đồng bộ hằng ngày) trước khi chọn sự kiện.
+`,
+  follow: [
+    'Nếu module Notification cũng cần gọi lại module Order (ví dụ cập nhật trạng thái đơn sau khi gửi email), bạn tránh vòng phụ thuộc tròn ra sao?',
+    'Làm sao biết ranh giới module đang bị xâm phạm nếu team chưa viết ArchUnit?',
+    'Sự kiện trong-process thất bại lặng lẽ — bạn phát hiện và xử lý lại thế nào?'
+  ],
+  tags: ['modular monolith', 'domain event', 'ArchUnit', 'module boundary', 'core']
+},
+{
+  id: 'architecture-107',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Sau khi Strangler Fig chuyển 100% traffic sang hệ thống mới, bạn dọn dẹp mã hệ cũ và cờ điều hướng ra sao? Thứ tự làm gì trước, theo dõi metric gì, và có kế hoạch rollback nếu hệ mới thiếu dữ liệu?',
+  a: `**Tóm tắt:** Cutover xong không phải xong hết. Việc dọn dẹp (xóa mã hệ cũ, tắt cờ điều hướng, xóa bảng cũ) phải có thứ tự: tắt ghi hệ cũ trước, giữ đọc hệ cũ làm bản an toàn, theo dõi metric trong hai tuần, rồi mới xóa mã. Luôn giữ kế hoạch rollback tức thì (đổi cờ về hệ cũ) nếu hệ mới thiếu trường hoặc sai dữ liệu.
+
+### Thứ tự dọn dẹp
+1. Freeze ghi hệ cũ: hệ mới là đơn vị ghi chính, hệ cũ chỉ đọc (hoặc tắt hoàn toàn).
+2. Giữ cờ routing trong vài ngày, mặc định hệ mới, có thể đổi ngược bằng một lệnh.
+3. Theo dõi: error rate, p99 latency, diff giữa hai hệ (nếu vẫn chạy shadow).
+4. Sau hai tuần ổn định → xóa mã legacy, xóa cờ, xóa bảng/cột cũ (phase contract của expand/contract).
+5. Rollback: nếu phát hiện thiếu trường, đổi cờ quay lại hệ cũ ngay; dữ liệu ghi trong khoảng thời gian đó phải được backfill lại sau khi rollback.
+
+### Java: trước và sau dọn dẹp cờ
+~~~java
+// Trước dọn dẹp: routing theo cờ
+OrderView read(String id) {
+    if (flags.percent("orders.read.v2") == 100) {
+        return fresh.read(id);
+    }
+    return legacy.read(id);
+}
+
+// Sau dọn dẹp: chỉ còn hệ mới, xóa hệ cũ và cờ
+OrderView read(String id) {
+    return fresh.read(id);
+}
+~~~
+
+### Bảng trade-off
+| Hành động | Ưu | Nhược |
+|---|---|---|
+| Xóa ngay sau cutover | Giết nợ kỹ thuật sớm | Không có bản an toàn nếu hệ mới lỗi |
+| Giữ hệ cũ chỉ đọc hai tuần | Rollback tức thì, an toàn | Chi phí lưu một chút, nợ mã tạm |
+| Tắt cờ trước khi xóa mã | Xác nhận hệ mới độc lập | Cờ còn trong code ít nữa |
+
+### Pitfall production
+- Xóa mã legacy trước khi chắc hệ mới xử lý mọi trường hợp edge (ví dụ đơn hàng cũ thiếu trường mới).
+- Không có metric diff → không biết hệ mới sai nhẹ.
+- Dữ liệu ghi trong thời gian rollback không được backfill lại → mất dữ liệu.
+- Xóa bảng cũ mà hệ cũ (báo cáo) vẫn đọc → báo cáo hỏng.
+
+### Ví dụ đời thực
+Monolith đặt hàng, team 8 backend, Strangler Fig chuyển đọc đơn sang hệ mới qua cờ orders.read.v2. Cutover đạt 100% và ổn định mười ngày. Triệu chứng: dev muốn xóa ngay mã legacy để code sạch. Điều tra: hệ mới không có trường ghi chú khách hàng (khách VIP) do field mapping bỏ sót; 15% đơn mới thiếu ghi chú. Nguyên nhân gốc: xóa legacy quá sớm trước khi mapping đầy đủ. Xử lý: giữ hệ cũ chỉ đọc thêm hai tuần, diff shadow liên tục, thêm trường vào hệ mới, backfill dữ liệu ghi chú, rồi xóa mã legacy và cờ. Kết quả: không downtime, không mất dữ liệu, rollback chưa từng phải dùng.
+
+### Trả lời mẫu khi phỏng vấn
+"Sau khi Strangler Fig chuyển đủ 100% traffic sang hệ mới, em không vội xóa mã hệ cũ. Em làm theo thứ tự: tắt ghi hệ cũ, giữ hệ cũ ở chế độ chỉ đọc làm bản an toàn, và giữ cờ điều hướng có thể đổi ngược trong vài ngày. Em theo dõi error rate, p99 latency và diff giữa hai hệ; chỉ khi hai tuần ổn định thì xóa mã legacy, tắt cờ và xóa bảng cũ. Nếu phát hiện hệ mới thiếu trường, em đổi cờ quay lại hệ cũ ngay và backfill dữ liệu sau. Em từng thấy dev xóa legacy ngay sau cutover, rồi mới phát hiện hệ mới thiếu trường ghi chú khách hàng làm 15% đơn bị thiếu dữ liệu; sau đó em giữ hệ cũ chỉ đọc hai tuần, diff liên tục, rồi mới xóa sạch. Không downtime, không mất dữ liệu."
+> Senior tip: luôn giữ hệ cũ ở chế độ chỉ đọc ít nhất hai tuần sau cutover; cờ điều hướng chỉ xóa sau khi metric diff và error rate ổn định. Xóa mã là bước cuối, không phải bước đầu.
+`,
+  follow: [
+    'Nếu hệ mới thiếu một trường quan trọng phát hiện sau ba ngày cutover, bạn rollback hay sửa hệ mới?',
+    'Làm sao đo diff giữa hai hệ khi hệ mới trả dữ liệu phong thức khác?',
+    'Bạn để cờ điều hướng trong code bao lâu thì tối thiểu để dọn dẹp?'
+  ],
+  tags: ['strangler fig', 'feature flag', 'cutover', 'migration', 'legacy', 'core']
+},
+{
+  id: 'architecture-108',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Bạn viết ADR để chốt KHÔNG áp dụng một công nghệ phổ biến (ví dụ Kafka, Elasticsearch hoặc Kubernetes) cho dự án. Template dùng ra sao, và làm sao giữ quyết định có thể kiểm tra được khi thành viên mới lại đề xuất sáu tháng sau?',
+  a: `**Tóm tắt:** ADR không chỉ chốt việc "làm gì", còn chốt việc "không làm gì" và tại sao. Khi từ chối công nghệ phổ biến, ghi rõ ràng ràng buộc của team (8 người, không ai vận hành Kafka trước đây), tài nguyên, và điều kiện xem lại (ví dụ team trên 12 người hoặc lưu lượng trên 10.000 sự kiện mỗi giây). Sáu tháng sau khi thành viên mới đề xuất lại, dẫn dắt dựa trên ADR và số liệu, không dựa trên cảm tính.
+
+### Template ADR cho quyết định từ chối
+- **Status:** Accepted.
+- **Context:** bài toán, lựa chọn đang xét, ràng buộc của team (nhân sự, kỹ năng, chi phí vận hành).
+- **Decision:** từ chối công nghệ X, chọn thay thế Y.
+- **Consequences:** tích cực (tiết kiệm vận hành), tiêu cực (độ trễ cao hơn, thiếu tính năng), trade-off.
+- **Review trigger:** điều kiện số liệu để xem lại (ví dụ team tăng, lưu lượng vượt ngưỡng).
+
+### Ví dụ ADR: từ chối Kafka, dùng PostgreSQL outbox
+~~~text
+# ADR-0052: Từ chối Kafka cho sự kiện nội bộ; dùng PostgreSQL outbox + polling
+
+Status: Accepted (2026-11-10)
+Deciders: Backend team (8 người), Lead
+
+## Context
+- Hệ thống cần phát sự kiện đơn hàng sang module notification, email, báo cáo.
+- Lựa chọn: (a) Kafka, (b) PostgreSQL outbox + LISTEN-NOTIFY/polling mỗi 5 giây.
+- Ràng buộc: 8 người, không ai vận hành Kafka trước đây, không muốn thêm cụm cần trực 24/7.
+
+## Decision
+Từ chối Kafka. Dùng PostgreSQL outbox + polling mỗi 5 giây cho sự kiện nội bộ.
+
+## Consequences
+Du(+): không thêm hạ tầng, không cần trực Kafka, sự kiện dùng cùng giao dịch với đơn.
+Trừ(-): sự kiện trễ tối đa 5 giây, throughput thấp hơn Kafka, không replay lịch sử dễ dàng.
+Review trigger: xem lại nếu team trên 12 người HOẶC sự kiện trên 10.000 mỗi giây HOẶC cần replay lịch sử.
+~~~
+
+### Bảng trade-off: Kafka so với PostgreSQL outbox cho team nhỏ
+| Tiêu chí | Kafka | PostgreSQL outbox (đã chọn) |
+|---|---|---|
+| Hạ tầng | Cụm riêng, vận hành 24/7 | Không thêm |
+| Độ trễ sự kiện | ms | Tối đa 5 giây |
+| Replay lịch sử | Có | Không dễ |
+| Phù hợp team 8 | Không (gánh vận hành) | Có |
+
+### Pitfall production
+- Viết ADR sau khi quyết định đã thực hiện → chỉ là chữ ký rồi đính, không học hỏi.
+- Không ghi review trigger → sáu tháng sau không ai biết khi nào nên xem lại.
+- Khi thành viên mới đề xuất lại, lead cãi bởi cảm tính thay dẫn đến con số trong ADR.
+- Từ chối công nghệ vì "không ai biết" nhưng không có kế hoạch học tập sau này.
+
+### Ví dụ đời thực
+Một nền tảng logistics, 8 backend, cần sự kiện đơn hàng. Lead đề xuất Kafka như công ty lớn. Triệu chứng: nếu dựng Kafka, team phải trực thêm, chưa có runbook. Điều tra: sự kiện nội bộ chỉ khoảng 2.000 mỗi giây, PostgreSQL outbox xử lý được, khách chưa yêu cầu replay. Nguyên nhân gốc: theo xu hướng công nghệ mà không đo ràng buộc team. Xử lý: viết ADR-0052 từ chối Kafka, chọn PostgreSQL outbox, trigger xem lại khi team trên 12 người hoặc sự kiện trên 10.000 mỗi giây. Sáu tháng sau, một thành viên mới đề xuất Kafka lại; lead chỉ dẫn đọc ADR, điều kiện chưa đổi, giữ quyết định. Kết quả: không cụm Kafka cần trực, sự kiện nội bộ ổn định; ba năm sau, team 20 người, sự kiện 15.000 mỗi giây → đạt trigger, viết ADR mới thay thế và đưa Kafka vào.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi từ chối một công nghệ phổ biến, em viết ADR ghi rõ tại sao không làm, không chỉ tại sao làm. Ví dụ từ chối Kafka cho sự kiện nội bộ với team 8 người: context là cần phát sự kiện đơn hàng, lựa chọn là Kafka hay PostgreSQL outbox, ràng buộc là không ai vận hành Kafka và không muốn thêm cụm cần trực. Em quyết định từ chối Kafka, dùng PostgreSQL outbox polling mỗi 5 giây, và ghi review trigger: xem lại nếu team trên 12 người hoặc sự kiện trên 10.000 mỗi giây. Sáu tháng sau thành viên mới đề xuất Kafka lại, em chỉ dẫn đọc ADR, điều kiện chưa đổi nên giữ quyết định. Nếu điều kiện đã đổi (đạt trigger), em viết ADR mới thay thế ADR cũ, không sửa ADR cũ, và ghi bài học. Trade-off của việc từ chối là sự kiện trễ tối đa 5 giây và không replay dễ dàng, nhưng chấp nhận được với quy mô hiện tại."
+> Senior tip: ADR giá trị nhất là ADR ghi trước điều kiện mình sẽ bị thay đổi. Khi thành viên mới muốn đảo quyết định, hỏi họ xem điều kiện đã đổi chưa — nếu chưa, giữ; nếu đã, viết ADR mới thay vì cãi vã.
+`,
+  follow: [
+    'Khi nào chốt "không dùng" lại là sai và bạn phải đổi sau này?',
+    'Làm sao thuyết phục thành viên mới không lặp lại nghiên cứu đã làm?',
+    'Bạn ghi review trigger cho quyết định khó đảo khác quyết định dễ đảo ra sao?'
+  ],
+  tags: ['ADR', 'build vs buy', 'technology selection', 'decision record', 'leadership']
+}
 );
