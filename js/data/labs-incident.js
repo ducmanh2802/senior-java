@@ -11438,5 +11438,304 @@ config.headers['Idempotency-Key'] = idemKey;  // truyền cho request gốc và 
     'Phòng ngừa: code review bắt Idempotency-Key cho API ghi, mobile guideline retry kind-only, load test inject timeout, runbook refund đơn trùng.'
   ],
   tags: ['mobile', 'retry', 'idempotency', 'duplicate-order', 'payment', 'kind-retry', 'unkind-retry', 'axios', 'react-native', 'circuit-breaker', 'outbox']
+},
+{
+  id: 'lab-incident-068',
+  category: 'incident',
+  title: 'Ổ đĩa đầy vì log không xoay vòng — logback thiếu RollingPolicy, "No space left on device"',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN chạy **order-service** (Spring Boot 3.2, Java 17) trên một EC2 instance trung bình, root {{/}} mounted với phân vùng duy nhất chứa cả hệ điều hành, ứng dụng và thư mục log {{/var/log/order-service}}. Ứng dụng cho phép khách hàng upload ảnh chứng minh đơn hàng (multipart) vào thư mục {{/app/uploads}}. Cấu hình Logback dùng {{FileAppender}} đơn thuần ghi vào {{/var/log/order-service/order-service.log}} **không có RollingPolicy** và **không có totalSizeCap**.
+
+**Tình huống:** Ngay 10/12/2026 lúc 23:00, monitoring báo đĩa 100%. Từ 23:15, khách hàng báo không upload được ảnh đơn hàng, API trả 500. Log ứng dụng không ghi thêm được (Logback ghi file thất bại). Kỹ thuật vẫn SSH vào máy thì thấy lệnh {{df -h}} hiển thị 100% dung lượng, và file log order-service.log đạt 15 GB trong khi đĩa tổng dung lượng 20 GB.
+
+**Dữ liệu thu thập:** Lệnh {{df -h}}, {{du -sh}}, file logback-spring.xml, stderr/stdout của ứng dụng, metric disk Prometheus.`,
+  artifacts: [
+    {
+      name: 'df-h-output.txt',
+      lang: 'text',
+      content: '$ df -h\nFilesystem      Size  Used Avail Use% Mounted on\n/dev/xvda1       20G   20G     0 100% /\ntmpfs           7.8G     0  7.8G   0% /dev/shm\n/dev/xvdf        50G   12G   38G  24% /data\n\n# /dev/xvda1: 20 GB, đã hết 0 byte còn trống, Use% = 100%.\n# /data (50 GB) còn 38 GB nhưng ứng dụng không dùng thư mục này để log hay upload.',
+    },
+    {
+      name: 'du-log.txt',
+      lang: 'text',
+      content: '$ sudo du -sh /var/log/order-service/* /app/uploads/* 2>/dev/null | sort -rh | head -20\n15G    /var/log/order-service/order-service.log\n850M    /var/log/order-service/order-service.log.1\n120M    /app/uploads/order-attachments\n 45M    /var/log/order-service/audit.log\n\n# order-service.log luôn 15 GB, không có file cũ bị xoá hay nén (không có rotation).\n# Phần còn lại của đĩa (khoảng 3.9 GB) nằm ngoài hai đường dẫn này: hệ điều hành, JAR ứng dụng và file khác.',
+    },
+    {
+      name: 'logback-spring.xml',
+      lang: 'xml',
+      content: '<?xml version="1.0" encoding="UTF-8"?>\n<configuration>\n  <appender name="FILE" class="ch.qos.logback.core.FileAppender">\n    <file>/var/log/order-service/order-service.log</file>\n    <append>true</append>\n    <encoder>\n      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>\n    </encoder>\n  </appender>\n\n  <root level="INFO">\n    <appender-ref ref="FILE" />\n  </root>\n</configuration>\n\n# BUG: Không có RollingPolicy -> FileAppender ghi vào một file duy nhất, tăng không giới hạn.\n# Không có totalSizeCap, không có maxHistory, không có maxFileSize.',
+    },
+    {
+      name: 'app-stderr.txt',
+      lang: 'text',
+      content: '2026-12-10T23:15:42.103+07:00  ERROR 1 --- [http-nio-8080-exec-45] o.s.web.servlet.DispatcherServlet    : Servlet.service() for servlet [dispatcherServlet] threw exception\njava.io.IOException: No space left on device\n\tat java.base/java.io.FileOutputStream.writeBytes(Native Method)\n\tat java.base/java.io.FileOutputStream.write(FileOutputStream.java:326)\n\tat org.springframework.web.multipart.support.StandardMultipartHttpServletRequest$StandardMultipartFile.transferTo(StandardMultipartHttpServletRequest.java:...)\n2026-12-10T23:15:42.105+07:00  ERROR 1 --- [http-nio-8080-exec-45] o.a.c.c.C.[.[.[/].[dispatcherServlet]    : Servlet.service() for servlet [dispatcherServlet] threw exception\norg.springframework.web.multipart.MultipartException: Failed to process multipart request; nested exception is java.io.IOException: No space left on device\n2026-12-10T23:15:42.110+07:00  WARN  1 --- [order-service-logback] c.q.l.core.FileAppender    : openFile(/var/log/order-service/order-service.log) call failed. java.io.IOException: No space left on device\n# Logback không ghi được log nữa, ứng dụng vẫn chạy nhưng không ghi được file upload và log bị mất.',
+    },
+    {
+      name: 'node-disk-metric.txt',
+      lang: 'text',
+      content: '# node_exporter, instance=ec2-shopvn-order-01:9100\n# node_filesystem_avail_bytes{mountpoint="/",fstype="xfs"}\n2026-12-10T23:00:00Z  104857600       # ~100 MB còn lại\n2026-12-10T23:05:00Z  52428800        # ~50 MB\n2026-12-10T23:10:00Z  10485760        # ~10 MB\n2026-12-10T23:15:00Z  0               # 0 byte -> 100%\n\n# node_filesystem_size_bytes{mountpoint="/",fstype="xfs"}  21474836480  # 20 GB\n# Đang sắp hết trong 15 phút nếu không can thiệp.',
+    }
+  ],
+  questions: [
+    'Tại sao đĩa 100% làm ứng dụng không ghi được file upload và Logback không ghi log, trong khi ứng dụng vẫn nhận request?',
+    'Logback FileAppender mà không có RollingPolicy hoạt động thế nào? Vì sao thiếu RollingPolicy và totalSizeCap dẫn đến đĩa đầy?',
+    'Sửa ngay (23:15) và dài hạn: cấu hình Logback RollingPolicy, totalSizeCap, maxHistory, cảnh báo đĩa, log rotate, central logging.'
+  ],
+  hints: [
+    'FileAppender luôn ghi vào một file, không tạo file mới khi file quá lớn, không xoá file cũ. order-service.log 15 GB trong đĩa 20 GB -> đĩa đầy.',
+    'Cấu hình SizeAndTimeBasedRollingPolicy với maxFileSize (ví dụ: 100 MB), maxHistory (ví dụ: 30 ngày), totalSizeCap (ví dụ: 5 GB) để Logback tự xoay vòng và xoá file cũ.',
+    'Thêm cảnh báo Prometheus node_filesystem_avail_bytes / node_filesystem_size_bytes < 10% và nhận thông báo trước khi đĩa đầy (ví dụ: còn dưới 15%).',
+  ],
+  answer: `**Tóm tắt:** Đĩa chứa phân vùng {{/}} (20 GB) đã **100%** dung lượng vì file log {{order-service.log}} tăng tới 15 GB. Logback dùng {{FileAppender}} đơn thuần **không có RollingPolicy** và **không có totalSizeCap**, nên file log không bao giờ được xoay vòng hay xoá file cũ. Khi đĩa đầy, ứng dụng không ghi được file upload (multipart {{transferTo}} ném {{java.io.IOException: No space left on device}}) và Logback không mở được file log, mất log chính là dấu hiệu cần điều tra.
+
+### Nguyên nhân gốc
+
+**1. FileAppender không có RollingPolicy -> file log tăng không giới hạn.** Cấu hình Logback chỉ có <appender name="FILE" class="ch.qos.logback.core.FileAppender"> ghi vào một file duy nhất, dùng <append>true</append>. Không có <rollingPolicy>, nên Logback không đóng file cũ, không mở file mới, không xoá file cũ. Mỗi ngày log thêm vài trăm MB, sau một tháng file đạt 15 GB.
+
+**2. Phân vùng chung không có quota.** Ở {{/dev/xvda1}} 20 GB chứa cả hệ điều hành, ứng dụng, log và (về lý thuyết) upload. Không có phân vùng riêng cho {{/var/log}} hay {{/app/uploads}}, nên khi log đạt 15 GB, toàn bộ đĩa bị ảnh hưởng, kể cả việc ghi file upload.
+
+**3. Không có monitoring/cảnh báo đĩa.** node_exporter có metric nhưng không có cảnh báo khi đĩa dưới 15% dung lượng trống. Chỉ kỹ thuật phát hiện khi đĩa đã 100% và sự cố đã xảy ra.
+
+### Dẫn chứng (trích dẫn cụ thể)
+
+- **df-h-output.txt:** {{/dev/xvda1 20G 20G 0 100% /}} — 0 byte Available, Use% = 100%.
+- **du-log.txt:** {{15G /var/log/order-service/order-service.log}} — file log chiếm 15 GB trên đĩa 20 GB.
+- **logback-spring.xml:** Chỉ có {{FileAppender}}, **không có** {{RollingPolicy}}, {{SizeAndTimeBasedRollingPolicy}}, {{totalSizeCap}}, {{maxHistory}}, {{maxFileSize}}.
+- **app-stderr.txt:** {{java.io.IOException: No space left on device}} tại {{StandardMultipartHttpServletRequest$StandardMultipartFile.transferTo}} (ghi file upload thất bại) và {{FileAppender.openFile(...): No space left on device}} (Logback không ghi được log).
+- **node-disk-metric.txt:** {{node_filesystem_avail_bytes}} giảm từ 100 MB xuống 0 trong 15 phút (23:00 -> 23:15), xác nhận tốc độ tăng log nhanh.
+
+### Cách sửa
+
+**Ngắn hạn (23:15, khôi phục dịch vụ):**
+
+1. **Giải phóng dung lượng ngay bằng cách truncate file log đang ghi.**
+~~~bash
+# Kiểm tra file log lớn nhất
+sudo du -sh /var/log/order-service/* | sort -rh | head -5
+
+# Truncate file log đang ghi: giải phóng block ngay, không cần restart
+sudo truncate -s 0 /var/log/order-service/order-service.log
+~~~
+Sau truncate, đĩa được giải phóng ngay và Logback (vẫn giữ file descriptor) tiếp tục ghi ở offset cũ; file có thể hiển thị rất lớn với vùng rỗng (sparse) nhưng ứng dụng ghi lại được file upload và log. Nếu cần giữ lịch sử, copy log ra chỗ khác trước khi truncate.
+
+2. **Xoá file log đã xoay (không đang bị ghi) nếu không cần.**
+~~~bash
+sudo rm /var/log/order-service/order-service.log.1
+~~~
+File .log.1 không đang được Logback ghi nên xoá trực tiếp an toàn.
+
+> Lưu ý: nếu dùng {{sudo rm}} trên file đang Logback ghi (file active), Logback vẫn giữ inode đã xoá, dung lượng không được giải phóng và log không thấy được; khi đó phải restart order-service để Logback mở lại file. Vì vậy cách an toàn là truncate file active.
+
+**Dài hạn (triển khai trong tuần):**
+
+1. **Cấu hình Logback RollingPolicy với SizeAndTimeBasedRollingPolicy.**
+~~~xml
+<configuration>
+  <property name="LOG_PATH" value="/var/log/order-service" />
+  <property name="LOG_FILE" value="order-service.log" />
+
+  <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>/var/log/order-service/order-service.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+      <fileNamePattern>/var/log/order-service/order-service.%d{yyyy-MM-dd}.%i.log</fileNamePattern>
+      <maxFileSize>100MB</maxFileSize>
+      <maxHistory>30</maxHistory>
+      <totalSizeCap>5GB</totalSizeCap>
+    </rollingPolicy>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <root level="INFO">
+    <appender-ref ref="FILE" />
+  </root>
+</configuration>
+~~~
+- {{maxFileSize=100MB}}: mỗi file log tối đa 100 MB, sau đó xoay sang file mới (với pattern ngày thì có thêm chỉ số {{%i}} cho nhiều file trong cùng một ngày).
+- {{maxHistory=30}}: giữ tối đa 30 kỳ (ngày) lịch sử; với pattern ngày, một ngày có thể có nhiều file {{%i}}, nên con số này tính theo ngày chứ không phải đúng 30 file.
+- {{totalSizeCap=5GB}}: tổng dung lượng tất cả file log không vượt 5 GB; khi vượt, file cũ nhất bị xoá.
+- Kết quả: 30 ngày x 100 MB xấp xỉ 3 GB, nằm dưới ngưỡng 5 GB, không làm đầy đĩa 20 GB. Sau khi sửa cấu hình, restart order-service để Logback nạp lại và tạo file mới.
+
+2. **Tách phân vùng / Mount riêng cho log và upload.**
+- Mount phân vùng riêng cho {{/var/log}} (ví dụ 10 GB) và {{/app/uploads}} (ví dụ 20 GB), tách biệt với phân vùng hệ thống {{/}}. Khi log đầy, hệ điều hành và ứng dụng vẫn chạy bình thường.
+
+3. **Thêm cảnh báo đĩa qua Prometheus + Alertmanager.**
+~~~yaml
+groups:
+  - name: disk-alerts
+    rules:
+      - alert: DiskSpaceLow
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} * 100) < 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Đĩa {{ $labels.instance }} còn dưới 15% dung lượng trống"
+      - alert: DiskSpaceCritical
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} * 100) < 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Đĩa {{ $labels.instance }} còn dưới 5% dung lượng trống, sắp đầy"
+~~~
+
+4. **Gửi log về trung tâm (ELK / Loki / CloudWatch Logs).** Không chỉ dựa vào file log local làm nguồn chính; log được đẩy ra ngoài, file local chỉ giữ ngắn hạn.
+
+### Phòng ngừa
+
+- **Code review Logback:** Mọi service production phải có {{RollingFileAppender}} + {{SizeAndTimeBasedRollingPolicy}} với {{maxFileSize}}, {{maxHistory}}, {{totalSizeCap}}. Cấm {{FileAppender}} đơn thuần trong production.
+- **Infrastructure as Code:** Terraform/CloudFormation tạo phân vùng riêng cho log và upload, không để chung với đĩa hệ thống.
+- **Monitoring:** Cảnh báo ở < 15% (warning) và < 5% (critical), dashboard hiển thị dung lượng đĩa theo thời gian.
+- **Log rotation bên ngoài:** Nếu không thể cấu hình Logback, dùng {{logrotate}} (Linux) để xoay file log hằng ngày và nén/xoá file cũ.
+- **Runbook:** "Đĩa 100%" -> {{df -h}}, {{du -sh}} tìm file lớn, truncate file log đang ghi (hoặc copy ra rồi xoá và restart), kiểm tra ứng dụng có ghi được lại không, sửa cấu hình Logback.
+
+> Senior tip: File log là nguồn chẩn đoán quan trọng nhất trong sự cố, nên chính nó dễ trở thành nguyên nhân sự cố nếu không xoay vòng. Luôn giới hạn tổng dung lượng log ({{totalSizeCap}}) và tách đĩa log ra khỏi đĩa hệ thống. Khi thấy {{No space left on device}}, nguyên nhân đầu tiên là giải phóng đĩa (truncate log/xoá file tạm) **trước khi** nghiên cứu bug — vì nếu đĩa vẫn đầy, bạn không ghi được log, không ghi được file upload và không triển khai được hotfix.`,
+  rubric: [
+    'Xác định đúng: FileAppender không RollingPolicy/totalSizeCap -> order-service.log 15 GB trong đĩa 20 GB -> đĩa 100% -> No space left on device, ứng dụng không ghi được file upload và log.',
+    'Dẫn chứng: df-h (20G/20G/0/100%), du-log (order-service.log 15G), logback-spring.xml (không có RollingPolicy), app-stderr (IOException: No space left on device tại transferTo và FileAppender.openFile), node-disk-metric (avail bytes giảm về 0).',
+    'Giải thích nguyên nhân: FileAppender ghi một file duy nhất, không xoay, không xoá cũ; totalSizeCap/maxFileSize/maxHistory để kiểm soát kích thước log.',
+    'Xử lý ngay: truncate file log đang ghi để giải phóng đĩa (hoặc copy ra rồi xoá và restart vì rm file active mà không restart không giải phóng dung lượng). Dài hạn: RollingFileAppender + SizeAndTimeBasedRollingPolicy, phân vùng riêng cho log/upload, cảnh báo Prometheus <15% và <5%, gửi log trung tâm.',
+    'Phòng ngừa: code review bắt buộc RollingFileAppender trong production, IaC phân vùng riêng, monitoring đĩa, logrotate, runbook khi đĩa đầy.'
+  ],
+  tags: ['disk-full', 'log-rotation', 'logback', 'rolling-policy', 'total-size-cap', 'no-space-left-on-device', 'file-upload', 'prometheus', 'alert', 'filesystem']
+},
+{
+  id: 'lab-incident-069',
+  category: 'incident',
+  title: 'Đổi package lớp sự kiện Kafka khiến consumer cũ không deserialize được message, log ClassNotFoundException sau deploy',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN có **order-service** và **inventory-service** trao đổi qua Kafka. Topic {{order.created}}. Lớp sự kiện {{OrderCreatedEvent}} nằm ở package {{vn.shopvn.order.event}}. Sau khi refactor, package đổi thành {{vn.shopvn.order.event.v2}}. Producer mới (đã deploy) gửi message với lớp ở package mới. Consumer cũ (chưa deploy) chỉ có lớp ở package cũ trong classpath và dùng JsonDeserializer đọc header {{__TypeId__}} để tạo đối tượng, nên gặp lỗi không tìm thấy lớp.
+
+**Tình huống:** Ngay 15/12/2026 lúc 14:30, triển khai order-service phiên bản mới (package event đã đổi). Sau deploy, consumer inventory-service bắt đầu log lỗi {{org.springframework.kafka.support.serializer.DeserializationException}} kèm {{java.lang.ClassNotFoundException: vn.shopvn.order.event.v2.OrderCreatedEvent}}. Message trong topic {{order.created}} tích tụ, consumer không xử lý được, inventory không cập nhật, đơn hàng bị treo.
+
+**Dữ liệu thu thập:** Log consumer lỗi, log producer gửi message, mã lớp sự kiện cũ và mới, cấu hình consumer Spring Kafka.`,
+  artifacts: [
+    {
+      name: 'consumer-error.log',
+      lang: 'text',
+      content: '2026-12-15T14:30:12.103+07:00  ERROR 1 --- [inventory-service] [org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1] o.s.kafka.listener.ErrorHandler    : Error processing message\norg.springframework.kafka.support.serializer.DeserializationException: failed to deserialize; nested exception is org.apache.kafka.common.errors.SerializationException: Error deserializing JSON\n\tat org.springframework.kafka.support.serializer.JsonDeserializer.deserialize(JsonDeserializer.java:136)\nCaused by: java.lang.ClassNotFoundException: vn.shopvn.order.event.v2.OrderCreatedEvent\n\tat java.base/java.lang.Class.forName0(Native Method)\n\tat java.base/java.lang.Class.forName(Class.java:398)\n\tat org.springframework.kafka.support.serializer.JsonDeserializer$TypeResolver.resolve(JsonDeserializer.java:...)\n\n# Consumer cũ chỉ có lớp OrderCreatedEvent ở package cũ, nhưng message gửi có header __TypeId__ = vn.shopvn.order.event.v2.OrderCreatedEvent; Class.forName không tìm thấy lớp mới trong classpath consumer.',
+    },
+    {
+      name: 'producer-log.txt',
+      lang: 'text',
+      content: '2026-12-15T14:30:11.500+07:00  INFO 1 --- [order-service] [kafka-producer-network-thread | order-created] v.s.o.OrderEventProducer    : Sent order.created event orderId=ORD-261215001 key=ORD-261215001\n2026-12-15T14:30:11.500+07:00  DEBUG 1 --- [order-service] [kafka-producer-network-thread | order-created] o.s.kafka.support.serializer.JsonSerializer    : Serializing class vn.shopvn.order.event.v2.OrderCreatedEvent\n2026-12-15T14:30:11.501+07:00  DEBUG 1 --- [order-service] [kafka-producer-network-thread | order-created] o.s.kafka.support.serializer.JsonSerializer    : Header __TypeId__ = vn.shopvn.order.event.v2.OrderCreatedEvent\n\n# Producer mới sử dụng lớp ở package mới, header __TypeId__ chứa tên lớp đầy đủ ở package mới.',
+    },
+    {
+      name: 'order-created-event-old.java',
+      lang: 'java',
+      content: 'package vn.shopvn.order.event;\n\npublic class OrderCreatedEvent {\n    private String orderId;\n    private String customerId;\n    private long amount;\n    private String status;\n    // getters, setters, constructors\n}\n\n# Lớp cũ ở package cũ, vẫn được consumer dùng.',
+    },
+    {
+      name: 'order-created-event-new.java',
+      lang: 'java',
+      content: 'package vn.shopvn.order.event.v2;\n\npublic class OrderCreatedEvent {\n    private String orderId;\n    private String customerId;\n    private long amount;\n    private String status;\n    private String correlationId;   // trường mới thêm sau refactor\n    // getters, setters, constructors\n}\n\n# Lớp mới ở package mới, thêm trường correlationId.',
+    },
+    {
+      name: 'kafka-consumer-config.properties',
+      lang: 'text',
+      content: 'spring.kafka.consumer.group-id=inventory-service\nspring.kafka.consumer.auto-offset-reset=earliest\nspring.kafka.consumer.key-deserializer=org.apache.kafka.common.serialization.StringDeserializer\nspring.kafka.consumer.value-deserializer=org.springframework.kafka.support.serializer.JsonDeserializer\nspring.kafka.consumer.properties.spring.json.trusted.packages=vn.shopvn.order.event\n\n# trusted.packages chỉ cho phép lớp ở package cũ.\n# Lớp v2 không có trong classpath consumer, nên Class.forName ném ClassNotFoundException.\n# Không có spring.json.value.default.type và không có type mapping.',
+    }
+  ],
+  questions: [
+    'Giải thích cơ chế Spring Kafka JsonSerializer ghi type header, JsonDeserializer đọc type header để tạo instance lớp. Vì sao đổi package làm consumer cũ hỏng?',
+    'Dẫn chứng từ consumer log, producer log, mã lớp cũ và mới. Header __TypeId__ chứa gì và consumer tìm lớp ở đâu?',
+    'Sửa ngay và dài hạn: schema tương thích ngược, type mapping, trusted.packages, rollback an toàn, kể lại để nhân viên mới.'
+  ],
+  hints: [
+    'Spring Kafka JsonSerializer ghi header {{__TypeId__}} chứa tên lớp đầy đủ (fully qualified class name).',
+    'JsonDeserializer đọc header này, dùng {{Class.forName()}} để tạo instance. Nếu lớp mới không có trong classpath consumer, {{Class.forName("vn.shopvn.order.event.v2.OrderCreatedEvent")}} ném {{ClassNotFoundException}} — không phải lớp cũ.',
+    'Sửa: thêm package mới vào trusted.packages (khi lớp v2 có trên classpath) hoặc dùng type mapping/default type, giữ lớp cũ cho tương thích ngược, hoặc dùng schema registry (Avro/Protobuf).',
+  ],
+  answer: `**Tóm tắt:** Producer order-service đã đổi package lớp sự kiện từ {{vn.shopvn.order.event.OrderCreatedEvent}} sang {{vn.shopvn.order.event.v2.OrderCreatedEvent}} và triển khai. Consumer inventory-service cũ vẫn chỉ có lớp ở package cũ. Message Kafka có header {{__TypeId__}} = {{vn.shopvn.order.event.v2.OrderCreatedEvent}}, consumer đọc header, gọi {{Class.forName("vn.shopvn.order.event.v2.OrderCreatedEvent")}}, không tìm thấy lớp -> {{ClassNotFoundException}} -> {{DeserializationException}}. Message tích tụ, inventory không cập nhật.
+
+### Nguyên nhân gốc
+
+**1. JsonSerializer ghi tên lớp đầy đủ vào header Kafka.** Spring Kafka {{JsonSerializer}} khi serialize lớp Java, thêm header {{__TypeId__}} chứa tên lớp kèm package (fully qualified class name). Header này được lưu trong message Kafka và đi theo consumer.
+
+**2. JsonDeserializer dùng header để quyết định lớp cần tạo.** Consumer cũ có cấu hình JsonDeserializer, đọc header {{__TypeId__}} = {{vn.shopvn.order.event.v2.OrderCreatedEvent}}. Nhưng classpath của consumer chỉ có lớp ở package {{vn.shopvn.order.event}} (package cũ). Nó gọi {{Class.forName()}} với tên lớp **mới** trong header, không tìm thấy -> {{ClassNotFoundException}}. Lỗi không phải lớp cũ bị thiếu, mà là lớp v2 chưa có trong classpath consumer.
+
+**3. trusted.packages chỉ cho package cũ.** Cấu hình {{spring.json.trusted.packages=vn.shopvn.order.event}} chỉ cho phép deserialize lớp ở package cũ. Nếu lớp v2 có trên classpath nhưng không được liệt kê, Spring Kafka cũng từ chối ("not in trusted packages"). Với tình huống này, lớp v2 không có trong classpath nên lỗi gặp là ClassNotFoundException; cấu hình này là lý do phải thêm package mới khi sửa dài hạn.
+
+**4. Không có type mapping / default type.** Không cấu hình {{spring.json.value.default.type}} hay custom type resolver để ánh xạ tên lớp cũ sang lớp mới, nên consumer không biết dùng lớp nào cho message có header lớp mới.
+
+### Dẫn chứng (trích dẫn cụ thể)
+
+- **consumer-error.log:** {{java.lang.ClassNotFoundException: vn.shopvn.order.event.v2.OrderCreatedEvent}} tại {{JsonDeserializer$TypeResolver.resolve}} — consumer tìm lớp ở package mới, không có trong classpath.
+- **producer-log.txt:** {{Header __TypeId__ = vn.shopvn.order.event.v2.OrderCreatedEvent}} — producer gửi header lớp ở package mới.
+- **order-created-event-old.java:** package {{vn.shopvn.order.event}} — lớp cũ vẫn được consumer dùng.
+- **order-created-event-new.java:** package {{vn.shopvn.order.event.v2}}, thêm trường {{correlationId}} — lớp mới ở package mới.
+- **kafka-consumer-config.properties:** {{spring.json.trusted.packages=vn.shopvn.order.event}} — chỉ cho phép package cũ, không có type mapping.
+
+### Cách sửa
+
+**Ngắn hạn (14:30, khôi phục consumer):**
+
+1. **Rollback producer về phiên bản cũ HOẶC deploy consumer mới cùng lớp v2.**
+~~~bash
+# Rollback order-service về phiên bản trước khi đổi package
+# HOẶC triển khai inventory-service phiên bản mới cùng lớp v2
+~~~
+Chọn một trong hai để lớp producer và consumer khớp nhau. Nếu rollback producer, consumer cũ xử lý được message cũ; nếu deploy consumer v2, producer mới và consumer mới khớp nhau.
+
+2. **Thêm package mới vào trusted.packages và restart consumer (khi lớp v2 có trên classpath).**
+~~~properties
+spring.kafka.consumer.properties.spring.json.trusted.packages=vn.shopvn.order.event,vn.shopvn.order.event.v2
+~~~
+Sau restart, consumer có thể deserialize lớp ở package mới. Nếu lớp v2 chưa có trong classpath, chỉ thêm trusted packages chưa đủ — vẫn cần có lớp v2 hoặc dùng giải pháp dài hạn bên dưới.
+
+**Dài hạn (triển khai trong tuần):**
+
+1. **Giữ lớp cũ cho tương thích ngược.**
+~~~java
+package vn.shopvn.order.event;
+
+public class OrderCreatedEvent {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    // Lớp cũ được giữ lại, có thể chứa các trường mới nếu producer gửi thêm
+    private String orderId;
+    private String customerId;
+    private long amount;
+    private String status;
+    // Constructor, getters, setters
+}
+~~~
+Producer tạm thời gửi lớp cũ, consumer cũ vẫn hoạt động. Lớp mới thêm trường cho cần thiết; chỉ dùng khi cả producer và consumer đã ở v2.
+
+2. **Dùng type mapping/default type trong JsonDeserializer.**
+~~~properties
+spring.kafka.consumer.properties.spring.json.value.default.type=vn.shopvn.order.event.OrderCreatedEvent
+spring.kafka.consumer.properties.spring.json.trusted.packages=vn.shopvn.order.event,vn.shopvn.order.event.v2
+~~~
+Default type là lớp dùng khi message không có header (hoặc header không khớp); nó không thay thế được việc tin tưởng package v2. Với message có header lớp v2, cần trusted packages chứa v2 (và lớp v2 có trên classpath) hoặc type mapping ánh xạ tên cũ sang lớp mới.
+
+3. **Dùng schema registry (Avro/Protobuf) thay cho JSON type header.**
+- Schema registry lưu schema có phiên bản, consumer tự resolve schema khớp với message.
+- Tương thích ngược: thêm trường mới ở cuối, có default value, không xoá trường cũ.
+- Nhờ đó tránh ClassNotFoundException hoàn toàn.
+
+4. **Rollback an toàn (blue-green / canary).**
+- Triển khai consumer mới một nhóm pod ít, quan sát lỗi deserialize.
+- Nếu lỗi, rollback ngay lập tức; consumer cũ vẫn xử lý được message cũ.
+- Không triển khai producer mới và consumer cũ cùng lúc khi package đã đổi.
+
+### Phòng ngừa
+
+- **Quy định package event:** Không đổi package lớp sự kiện Kafka sau khi đã có consumer trong sản xuất. Nếu cần đổi, phải có kế hoạch migration (giữ lớp cũ, type mapping, schema registry).
+- **Code review Kafka:** Mọi thay đổi lớp sự kiện phải kiểm tra header __TypeId__, trusted.packages và khả năng tương thích ngược với consumer cũ.
+- **Schema registry:** Dùng Avro/Protobuf + Confluent Schema Registry cho các topic quan trọng, bắt buộc kiểm tra compatibility (BACKWARD, FORWARD, FULL).
+- **Monitoring:** Cảnh báo lỗi deserialize Kafka (DeserializationException, ClassNotFoundException), dashboard consumer lag.
+- **Runbook:** "Kafka consumer deserialize lỗi" -> kiểm tra header __TypeId__, trusted.packages, package lớp, rollback consumer/producer.
+
+> Senior tip: Header {{__TypeId__}} của Spring Kafka là điểm rất dễ gây lỗi nếu bạn đổi package lớp sự kiện. Luôn coi lớp sự kiện Kafka như API công khai: không đổi package, không xoá trường, thêm trường mới có default value. Nếu cần đổi package, phải triển khai consumer mới trước hoặc cùng lúc với producer, và giữ lớp cũ để tương thích ngược.`,
+  rubric: [
+    'Xác định đúng: JsonSerializer ghi header __TypeId__ với tên lớp đầy đủ, JsonDeserializer đọc header và gọi Class.forName, đổi package khiến consumer cũ không tìm thấy lớp mới -> ClassNotFoundException -> DeserializationException.',
+    'Dẫn chứng: consumer-error.log (ClassNotFoundException cho lớp mới tại TypeResolver.resolve), producer-log.txt (__TypeId__ = package mới), order-created-event-old/new.java (package cũ vs mới), kafka-consumer-config.properties (trusted.packages chỉ package cũ, không có type mapping).',
+    'Giải thích nguyên nhân: Header __TypeId__ chứa FQCN, Class.forName với tên lớp mới không tìm thấy, trusted.packages chỉ package cũ; lớp v2 không có trong classpath consumer.',
+    'Xử lý ngay: rollback producer hoặc deploy consumer mới, thêm package mới vào trusted.packages (khi lớp v2 có trên classpath). Dài hạn: giữ lớp cũ cho tương thích ngược, type mapping/default type, schema registry, rollback an toàn blue-green/canary.',
+    'Phòng ngừa: không đổi package lớp sự kiện Kafka, code review khi thay đổi event, schema registry + compatibility check, cảnh báo lỗi deserialize, runbook.'
+  ],
+  tags: ['kafka', 'deserialization', 'classnotfoundexception', 'package-change', 'json-serializer', 'type-header', 'trusted-packages', 'backward-compatible', 'schema-registry', 'rollback']
 }
 );
