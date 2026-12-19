@@ -4949,6 +4949,8 @@ window.DATA_INDEX = {
     ["lab-review-019","review","PR \"API đặt hàng công khai cho app mobile không có khóa idempotency\"","senior"],
     ["lab-review-020","review","PR \"Thêm thư viện báo cáo PDF all-in-one vào order-service\"","lead"],
     ["lab-review-021","review","PR \"Đổi tên và xóa cột khách hàng trong một migration Flyway\"","lead"],
+    ["lab-review-022","review","PR \"Thêm cache Redis cho trang chi tiết sản phẩm\"","senior"],
+    ["lab-review-023","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
