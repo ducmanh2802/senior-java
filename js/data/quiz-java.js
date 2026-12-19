@@ -883,5 +883,384 @@ Khi chạy đến dòng in, kết quả là gì?`,
 - **D sai**: Ngược lại, {{lateinit}} yêu cầu kiểu **không nullable** và phải là {{var}}.
 
 > Senior tip: Dùng {{lateinit}} chỉ khi thật sự cần (tiêm field, kiểm thử). Nếu có thể, hãy khai báo {{val}} và gán ngay trong constructor — code rõ ràng hơn và không rủi ro đọc trước khi khởi tạo.`
+},
+
+{
+  id: 'qz-collections-007', topic: 'collections', level: 'mid',
+  q: `~~~java
+List<String> list = List.of("a", "b");
+list.set(0, "c");
+~~~
+Dòng {{list.set(0, "c")}} trên ra sao khi chạy?`,
+  options: [
+    'Thay đổi phần tử đầu thành "c"',
+    'Ném NullPointerException',
+    'Lỗi biên dịch',
+    'Ném UnsupportedOperationException vì danh sách từ List.of là bất biến'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: D.**
+
+### Vì sao đúng
+- {{List.of}} (Java 9+) trả về danh sách **bất biến** (immutable). Gọi {{add}}, {{remove}}, {{set}}, {{clear}} đều ném ngay {{UnsupportedOperationException}}. Ngoài ra, {{List.of}} không chấp nhận phần tử null (ném {{NullPointerException}}).
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Danh sách bất biến không cho thay đổi phần tử.
+- **B sai**: Không có null ở đây, nên không ném NullPointerException; lỗi là UnsupportedOperationException do cố gắng sửa danh sách bất biến.
+- **C sai**: Code biên dịch bình thường; lỗi chỉ xuất hiện khi chạy.
+
+> Senior tip: Dùng {{List.of}} khi muốn tạo danh sách hằng số an toàn (ví dụ cấu hình, danh sách mã trạng thái). Nếu cần danh sách có thể sửa, hãy dùng {{new ArrayList<>(List.of(...))}} hoặc {{Arrays.asList(...)}} (chú ý {{Arrays.asList}} là có thể sửa phần tử nhưng không thay đổi kích thước).`
+},
+{
+  id: 'qz-collections-008', topic: 'collections', level: 'mid',
+  q: `~~~java
+List<String> list = new ArrayList<>(List.of("a", "b", "c"));
+for (String x : list) {
+    list.add("d");
+}
+~~~
+Đoạn code trên xảy ra gì khi chạy?`,
+  options: [
+    'Chạy bình thường, in ra a, b, c',
+    'Phần tử "d" xuất hiện ngay trong vòng lặp đang chạy',
+    'Ném ConcurrentModificationException vì sửa bản sở hữu trong khi đang lặp',
+    'Bỏ qua phần tử mới và chỉ lặp qua phần tử cũ'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- Iterator của ArrayList (mà vòng lặp for-each dùng trong suốt quá trình chạy) là **fail-fast**: nó ghi nhớ {{modCount}} (số lần sửa cấu trúc) khi bắt đầu lặp. Nếu {{modCount}} thay đổi do {{list.add}} bên ngoài iterator, lần tiếp theo gọi {{next()}} ném ngay {{ConcurrentModificationException}}. Đây là phòng lỗi phát hiện sớm thay vì để hành vi khó dự đoán.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Code không chạy bình thường; ném exception ngay khi thử lấy phần tử tiếp theo sau khi add.
+- **B sai**: Phần tử mới không xuất hiện trong vòng lặp đang chạy; iterator ném exception trước.
+- **D sai**: Iterator không "bỏ qua" một cách an toàn; nó ném exception để báo lỗi lập trình viên.
+
+> Senior tip: Nếu cần xóa phần tử trong khi lặp, hãy dùng {{iterator.remove()}} (phương thức của iterator, không phải {{list.remove}}). Nếu cần thêm phần tử, hãy lặp qua một bản sao ({{new ArrayList<>(list)}}) hoặc thu thập vào danh sách mới rồi gán lại. ConcurrentModificationException cũng có thể xảy ra ở single-thread nếu sửa danh sách trong vòng lặp, như ví dụ trên.`
+},
+{
+  id: 'qz-collections-009', topic: 'collections', level: 'senior',
+  q: 'PriorityQueue<Integer> đã thêm các số 5, 1, 9, 3. Gọi poll() hai lần. Kết quả lần đầu và lần thứ hai là gì?',
+  options: [
+    '1, 3',
+    '5, 1',
+    '1, 5',
+    '5, 9'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- PriorityQueue là hàng đợi ưu tiên dựa trên **min-heap** theo thứ tự tự nhiên (số nhỏ nhất ưu tiên cao nhất) theo mặc định. {{poll()}} lấy và xóa phần tử nhỏ nhất. Lần đầu lấy 1 (phần tử nhỏ nhất). Sau khi xóa 1, heap điều chỉnh lại và phần tử nhỏ nhất còn lại là 3. Lần thứ hai lấy 3. Kết quả: 1, 3.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: 5 là phần tử lớn nhất, không phải được poll đầu tiên.
+- **C sai**: Sau khi poll 1, phần tử nhỏ nhất còn lại là 3 (không phải 5).
+- **D sai**: 5 và 9 là hai phần tử lớn nhất, poll lấy phần tử nhỏ nhất trước.
+
+> Senior tip: Duyệt PriorityQueue bằng for-each hoặc iterator **không đảm bảo thứ tự đã sắp xếp**; chỉ {{poll}}/{{peek}} đảm bảo lấy phần tử nhỏ nhất đầu tiên. Nếu cần duyệt theo thứ tự, hãy sao chép rồi sắp xếp, hoặc dùng TreeSet.`
+},
+{
+  id: 'qz-collections-010', topic: 'collections', level: 'senior',
+  q: `~~~java
+class KhachHang {
+    String ma;
+    KhachHang(String ma) { this.ma = ma; }
+    @Override public boolean equals(Object o) { ... so sánh theo ma ... }
+    @Override public int hashCode() { ... tính theo ma ... }
+}
+Map<KhachHang, String> map = new HashMap<>();
+KhachHang k = new KhachHang("KH01");
+map.put(k, "Nguyen Van A");
+k.ma = "KH02"; // thay đổi trường dùng trong equals/hashCode sau khi đã put
+map.get(k);
+~~~
+Gọi {{map.get(k)}} sau khi đổi {{k.ma}} trả về gì, và tại sao?`,
+  options: [
+    'Trả về "Nguyen Van A" bình thường',
+    'Ném IllegalStateException vì key đã bị thay đổi',
+    'HashMap tự động di chuyển k sang bucket mới phù hợp',
+    'Trả về null vì hashCode của k thay đổi, tìm ở bucket khác, key bị lạc'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: D.**
+
+### Vì sao đúng
+- HashMap chọn bucket theo {{hashCode()}} của key khi put. Sau khi {{k.ma}} thay đổi, {{hashCode()}} của k cũng thay đổi (vì tính theo ma). Lúc {{map.get(k)}}, HashMap tính hash mới, đi đến bucket khác, không tìm thấy k (k vẫn nằm ở bucket cũ) → trả về null, mặc dù key vẫn có mặt trong bản đồ. Đây là lỗi im lặng, cực kỳ khó debug.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Key đã bị "lạc" bucket, get không tìm thấy.
+- **C sai**: HashMap không ném exception khi key thay đổi; lỗi là im lặng (get trả về null).
+- **D sai**: HashMap không tự động theo dõi hay di chuyển key khi trường bên trong thay đổi.
+
+> Senior tip: Đừng dùng đối tượng có thể thay đổi làm key trong HashMap/HashSet. Nếu bắt buộc, hãy tạo bản sao immutable hoặc đảm bảo key không thay đổi sau khi đã đưa vào bản đồ. String, Integer, record là ví dụ điển hình làm key an toàn.`
+},
+{
+  id: 'qz-collections-011', topic: 'collections', level: 'senior',
+  q: `~~~java
+Map<String, String> map = new HashMap<>(7);
+for (int i = 0; i < 11; i++) {
+    map.put("key" + i, String.valueOf(i));
+}
+~~~
+Sau khi thêm 11 phần tử vào HashMap trên (constructor nhận số 7), dung lượng của bảng băm bên trong là bao nhiêu?`,
+  options: [
+    '7 (HashMap giữ nguyên con số truyền vào)',
+    '8 (dung lượng được làm tròn lên lũy thừa của 2 gần nhất)',
+    '11 (tăng theo đúng số phần tử đã thêm)',
+    '16 (bảng đã co một lần từ 8 lên 16 khi vượt ngưỡng)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: D.**
+
+### Vì sao đúng
+- Constructor {{new HashMap<>(7)}} không tạo bảng 7 ô. HashMap chuẩn hóa bằng {{tableSizeFor(7)}} = 8 (lũy thừa của 2 gần nhất lớn hơn hoặc bằng 7). Bảng thực sự được cấp phát khi phần tử đầu tiên được put vào, với capacity 8.
+- Vị trí bucket tính bằng {{(n - 1) & hashCode(key)}}, phép AND này chỉ phân bổ đều khi {{n}} là lũy thừa của 2 — đó là lý do HashMap luôn làm tròn lên lũy thừa 2.
+- Load factor mặc định 0.75 nên ngưỡng resize = 8 × 0.75 = 6. Phần tử thứ 7 làm size vượt 6, kích hoạt co gấp đôi 8 → 16. Phần tử thứ 8–11 vẫn vừa trong bảng 16 (ngưỡng tiếp theo là 12), nên sau 11 phần tử dung lượng là 16.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: 7 chỉ là tham số gợi ý ban đầu, không phải capacity thực tế.
+- **B sai**: 8 là capacity ngay sau khi khởi tạo; sau 11 phần tử bảng đã co thêm một lần.
+- **C sai**: HashMap không tăng capacity theo từng phần tử, nó cấp mảng theo lũy thừa 2.
+
+> Senior tip: Nếu biết trước khoảng 1000 phần tử, hãy dùng {{new HashMap<>(1500)}} để tránh nhiều lần co và rehash trên đường dẫn quan trọng.`
+},
+{
+  id: 'qz-collections-012', topic: 'collections', level: 'senior',
+  q: `~~~java
+class LuuTruNguoiDung<K, V> extends LinkedHashMap<K, V> {
+    private final int toiDa = 3;
+    LuuTruNguoiDung() { super(16, 0.75f, true); } // accessOrder = true
+    @Override protected boolean removeEldestEntry(Map.Entry<K, V> cu) {
+        return size() > toiDa;
+    }
+}
+LuuTruNguoiDung<String, String> cache = new LuuTruNguoiDung<>();
+cache.put("a", "1");
+cache.put("b", "2");
+cache.put("c", "3");
+cache.get("a"); // truy cập "a"
+cache.put("d", "4"); // vượt mức tối đa
+~~~
+Sau lệnh {{put("d", "4")}}, entry nào bị xoá khỏi cache?`,
+  options: [
+    'Entry "b" (ít được truy cập gần đây nhất trong danh sách theo thứ tự truy cập)',
+    'Entry "a"',
+    'Entry "c"',
+    'Không entry nào bị xoá'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- LinkedHashMap giữ một danh sách liên kết kép nối tất cả entry, bên cạnh bảng băm như HashMap. Constructor tham số thứ ba {{accessOrder = true}} làm cho mỗi {{get}}/{{put}} di chuyển entry đó về cuối danh sách; đầu danh sách luôn là entry lâu không được dùng nhất.
+- Thứ tự sau {{cache.get("a")}} là: b → c → a. Lúc {{put("d")}} thì size thành 4 > 3, {{removeEldestEntry}} trả về true, entry đầu danh sách ("b") bị xoá. Cache còn lại: c, a, d.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: "a" vừa được get nên được đưa về cuối danh sách, không phải entry lâu nhất.
+- **C sai**: "c" vẫn mới hơn "b", chưa tới lượt bị xoá.
+- **D sai**: {{removeEldestEntry}} được gọi sau mỗi lệnh put; khi size vượt ngưỡng sẽ xoá entry đầu.
+
+> Senior tip: Đây là cách cài LRU đơn giản, phù hợp cache nhỏ trong một đơn vị. Trên production đa luồng, LinkedHashMap không thread-safe: phải bọc {{Collections.synchronizedMap}} và khoá bên ngoài khi duyệt, hoặc dùng thư viện chuyên dụng như Caffeine.`
+},
+{
+  id: 'qz-collections-013', topic: 'collections', level: 'senior', multi: true,
+  q: 'Hai luồng thao tác cùng lúc trên một ConcurrentHashMap đã có dữ liệu: luồng A duyệt bằng for-each, luồng B liên tục put/xoá các phần tử khác. Phát biểu nào sau đây đúng? (Chọn 2)',
+  options: [
+    'Iterator của ConcurrentHashMap là weakly consistent: nó phản ánh trạng thái bản đồ tại hoặc sau thời điểm tạo iterator, và không ném ConcurrentModificationException khi bản đồ được sửa trong lúc duyệt',
+    'Sửa ConcurrentHashMap trong khi đang dùng iterator của nó luôn ném ConcurrentModificationException ngay lập tức',
+    'size() trả về chính xác số phần tử ngay cả khi có luồng khác đang cập nhật, vì toàn bộ bản đồ bị khoá khi đếm',
+    'size() là ước lượng: tổng baseCount cộng các counterCell (giống LongAdder), không khoá toàn bản đồ, nên con số có thể chênh lệch một ít dưới tải cao'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: A và D.**
+
+### Vì sao đúng
+- **A**: Iterator của ConcurrentHashMap được thiết kế "weakly consistent": nó có thể thấy một phần, toàn bộ, hoặc không thấy những thay đổi diễn ra sau khi iterator bắt đầu; quan trọng là không ném ConcurrentModificationException khi bản đồ được sửa song song.
+- **D**: ConcurrentHashMap không khoá toàn bản đồ khi đếm. Nó giữ baseCount cộng thêm mảng counterCell (ý tưởng giống LongAdder, mỗi luồng cập nhật ô riêng). {{size()}} tổng hợp các ô này; một đọc có thể thấy giá trị chưa cập nhật xong, nên kết quả là ước lượng, không chính xác tuyệt đối dưới tải cao.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Khác ArrayList fail-fast, iterator của ConcurrentHashMap chủ đích không ném ConcurrentModificationException, để việc duyệt không chặn các luồng khác ghi.
+- **C sai**: Không có khoá toàn bản đồ khi {{size()}}; vì là ước lượng, đừng dùng size() để ra quyết định đòi hỏi chính xác (ví dụ "nếu size == 0 thì xoá dữ liệu").
+
+> Senior tip: Khi cần thao tác nguyên tử theo điều kiện dưới tải cao, hãy dùng {{compute}}, {{merge}}, {{putIfAbsent}} thay vì đọc {{size()}} hoặc {{containsKey}} rồi mới put — tránh race giữa bước kiểm tra và bước hành động.`
+},
+{
+  id: 'qz-collections-014', topic: 'collections', level: 'senior',
+  q: 'Trong hệ thống thanh toán, hai luồng cùng gọi {{map.computeIfAbsent("don-hang-101", ma -> goiApiThanhToan(ma))}} khi key "don-hang-101" chưa có. Hàm goiApiThanhToan mất khoảng 2 giây. Phát biểu nào chính xác nhất về ConcurrentHashMap?',
+  options: [
+    'Chỉ một luồng được gọi goiApiThanhToan; luồng còn lại đợi và nhận luôn giá trị đã lưu',
+    'Cả hai luồng đều có thể gọi goiApiThanhToan, nhưng chỉ giá trị của luồng hoàn thành trước được lưu; trong lúc tính toán, các luồng khác thao tác với key cùng bin sẽ bị chặn',
+    'Hàm mapping không bao giờ bị gọi hai lần vì ConcurrentHashMap dùng khoá toàn bản đồ cho computeIfAbsent',
+    'ConcurrentHashMap ném IllegalStateException vì không cho phép hàm mapping chạy lâu'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{computeIfAbsent}} nguyên tử ở khâu "kiểm tra rồi ghi" trên mỗi bin, nhưng khoá bin được giữ trong suốt thời gian hàm mapping chạy. Hai luồng tranh chấp cùng key chưa có thì hàm mapping có thể chạy hai lần; chỉ giá trị của luồng hoàn thành trước được giữ lại.
+- Trong 2 giây gọi API, các luồng khác muốn put/get/compute các key rơi vào cùng bin sẽ bị chặn: độ trễ tăng đột biến trên những key trông có vẻ không liên quan, rất khó đoán nguyên nhân khi chưa hiểu cơ chế khoá theo bin.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: ConcurrentHashMap không đảm bảo hàm mapping chỉ chạy một lần cho mỗi key (đây không phải "ensure-once" như LoadingCache).
+- **C sai**: Không khoá toàn bản đồ, chỉ khoá bin chứa key đang tính toán.
+- **D sai**: Không có exception cho hàm mapping chạy lâu; hậu quả là các luồng khác trên cùng bin bị chặn, không phải lỗi.
+
+> Senior tip: Giữ hàm mapping trong computeIfAbsent ngắn, chỉ thao tác trong bộ nhớ. Việc gọi API/database nên thực hiện bên ngoài khoá: tính trước rồi putIfAbsent, hoặc dùng Caffeine LoadingCache nạp bất đồng bộ.`
+},
+{
+  id: 'qz-collections-015', topic: 'collections', level: 'mid',
+  q: `~~~java
+Set<String> cacMa = Set.of("KH01", "KH02", "KH01");
+~~~
+Lệnh trên xảy ra gì khi chạy?`,
+  options: [
+    'Tạo set có 2 phần tử "KH01", "KH02" (bỏ phần tử trùng im lặng)',
+    'Ném IllegalArgumentException vì có phần tử trùng "KH01"',
+    'Lỗi biên dịch vì Set là interface nên không gọi được phương thức tĩnh',
+    'Ném NullPointerException vì phần tử trùng'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{Set.of}} (Java 9+) là static factory tạo set bất biến (immutable). Nó từ chối phần tử trùng và ném ngay {{IllegalArgumentException}} ("duplicate element: KH01") tại thời điểm tạo, không bỏ qua im lặng. Phần tử null cũng bị từ chối với {{NullPointerException}}.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Set.of không lọc trùng một cách im lặng; trùng là lỗi lập trình nên nó ném exception ngay.
+- **C sai**: Interface từ Java 8 có phương thức tĩnh, code biên dịch bình thường; lỗi chỉ xuất hiện lúc chạy.
+- **D sai**: Phần tử trùng gây IllegalArgumentException; NullPointerException chỉ xảy ra khi truyền phần tử null.
+
+> Senior tip: List.of chấp nhận phần tử trùng, còn Set.of và Map.of từ chối trùng (Map.of trùng key). Nếu cần set có thể sửa, hãy dùng {{new HashSet<>(Arrays.asList(...))}} hoặc {{Collectors.toSet()}}.`
+},
+{
+  id: 'qz-collections-016', topic: 'collections', level: 'senior',
+  q: 'Cần xây dựng {{PriorityQueue<Integer>}} chứa 1 triệu số ngẫu nhiên đã có sẵn trong một List. Cách nào nhanh hơn và tại sao?',
+  options: [
+    'new PriorityQueue<>(danhSach) nhanh hơn: constructor dùng heapify từ dưới lên (bottom-up sift-down) tổng cộng O(n), còn gọi offer() một triệu lần là O(log n) mỗi lần, tổng O(n log n)',
+    'Giống nhau, vì cả hai đều phải đi qua một triệu phần tử',
+    'Gọi offer() lặp nhanh hơn, vì offer chỉ tốn O(1) mỗi phần tử',
+    'Không thể so sánh, vì PriorityQueue luôn tự sắp xếp phần tử ngay khi thêm'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- Constructor nhận Collection gọi {{heapify}}: sift-down từ chỉ số n/2 - 1 ngược về 0. Tổng chi phí là O(n) vì các nút gần đáy cần dịch chuyển rất ít bước, khác hẳn O(n log n) của cách chèn từng phần tử.
+- Gọi {{offer()}} một triệu lần: mỗi lần là O(log n) trong trường hợp xấu (sift-up từ lá về gốc), tổng O(n log n), chậm hơn rõ rệt khi dữ liệu đã có sẵn.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: O(n) và O(n log n) khác nhau đáng kể ở quy mô lớn.
+- **C sai**: offer không phải O(1); chèn vào heap phải điều chỉnh cấu trúc để phần tử nhỏ nhất luôn ở gốc.
+- **D sai**: "Tự sắp xếp" nghĩa là giữ thuộc tính heap (min ở gốc), mảng bên trong không hề được sort hoàn toàn; hai cách vẫn so sánh được.
+
+> Senior tip: Dữ liệu đã có sẵn thì truyền Collection vào constructor thay vì offer lặp. Nhớ thêm: duyệt PriorityQueue bằng for-each hoặc iterator không đảm bảo thứ tự tăng dần; chỉ poll/peek đảm bảo phần tử nhỏ nhất được lấy ra trước.`
+},
+{
+  id: 'qz-collections-017', topic: 'collections', level: 'senior',
+  q: `~~~java
+TreeMap<String, Integer> bang = new TreeMap<>();
+bang.put("a", 1); bang.put("b", 2); bang.put("c", 3); bang.put("d", 4);
+SortedMap<String, Integer> view = bang.subMap("b", true, "d", true);
+bang.put("f", 6);      // thêm key ngoài phạm vi view
+view.put("g", 7);      // cố thêm key "g" qua view
+~~~
+Lệnh {{view.put("g", 7)}} xảy ra gì?`,
+  options: [
+    'Thành công; "g" xuất hiện cả trong view lẫn trong bảng gốc',
+    'Thành công trong view nhưng không hiển thị khi duyệt vì "g" nằm ngoài phạm vi',
+    'Ném IllegalArgumentException vì "g" nằm ngoài phạm vi ["b", "d"] của view',
+    'Ném ConcurrentModificationException vì bảng gốc vừa bị sửa'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- {{subMap(from, fromInclusive, to, toInclusive)}} trả về một view sống (backed view): thay đổi trên bảng gốc được phản ánh vào view nếu key nằm trong khoảng, và thao tác trên view cũng ảnh hưởng ngược lại bảng gốc.
+- Nhưng mọi thao tác ghi qua view phải nằm trong khoảng đã khai báo. Key "g" lớn hơn "d" (ngoài khoảng ["b", "d"]) nên {{IllegalArgumentException}} được ném ra ngay.
+- Lệnh {{bang.put("f", 6)}} vẫn thành công vì "f" chỉ cần hợp lệ với bảng gốc; view vẫn chỉ thấy b, c, d.
+
+### Vì sao các phương án còn lại sai
+- **A và B sai**: View không bao giờ chấp nhận key ngoài phạm vi, cũng không "chèn rồi ẩn đi".
+- **D sai**: Sửa bảng gốc không làm hỏng view đã tạo; ConcurrentModificationException chỉ có thể xảy ra nếu sửa cấu trúc bảng gốc trong khi đang duyệt view bằng iterator/for-each.
+
+> Senior tip: View phạm vi của TreeMap rất tiện cho truy vấn kiểu "đơn hàng từ ngày A đến ngày B" (subMap/headMap/tailMap), nhưng hãy nhớ đây là view sống, không phải bản sao độc lập.`
+},
+{
+  id: 'qz-collections-018', topic: 'collections', level: 'mid',
+  q: `~~~java
+List<Integer> diem = new ArrayList<>(List.of(5, 1, 20, 8));
+diem.remove(20); // lập trình viên muốn xoá phần tử có giá trị 20
+~~~
+Lệnh trên xảy ra gì khi chạy?`,
+  options: [
+    'Ném IndexOutOfBoundsException: remove(20) được hiểu là chỉ số 20, vượt quá kích thước 4 của danh sách',
+    'Xoá phần tử có giá trị 20, danh sách còn [5, 1, 8]',
+    'Lỗi biên dịch vì remove(int) và remove(Object) bị mập mờ khi gọi với số 20',
+    'Ném ClassCastException vì 20 không khớp kiểu phần tử'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- Quy tắc chọn phương thức nạp chồng (overload resolution) của Java: literal 20 có kiểu int khớp chính xác với {{remove(int index)}} mà không cần boxing, nên được ưu tiên hơn {{remove(Object)}} (cần autoboxing thành Integer). Vì vậy {{remove(20)}} xoá chỉ số 20, trong khi danh sách chỉ có 4 phần tử → {{IndexOutOfBoundsException}}.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Muốn xoá theo giá trị phải gọi {{remove(Integer.valueOf(20))}} hoặc {{removeIf(x -> x == 20)}}; literal int luôn được hiểu là chỉ số.
+- **C sai**: Không mập mờ khi biên dịch; int nguyên thủy khớp remove(int) chính xác hơn, code vẫn compile bình thường.
+- **D sai**: Không liên quan đến ép kiểu; exception là do chỉ số ngoài phạm vi.
+
+> Senior tip: Với List<Integer> hoặc List<Long>, hãy luôn nghĩ kỹ trước khi gọi remove với một số: nó là chỉ số, không phải giá trị. Đây là lỗi rất dễ gặp khi refactor code từ List<String> sang List<Integer>.`
+},
+{
+  id: 'qz-collections-019', topic: 'collections', level: 'senior', multi: true,
+  q: 'Muốn xoá mọi phần tử bắt đầu bằng "an" trong ArrayList chứa ["an", "anh", "ba", "ca"] trong khi đang duyệt. Cách nào an toàn (không ném ConcurrentModificationException và không bỏ sót phần tử)? (Chọn 2)',
+  options: [
+    'Dùng Iterator: while (it.hasNext()) { if (it.next().startsWith("an")) it.remove(); }',
+    'Gọi ds.removeIf(x -> x.startsWith("an")) một lần',
+    'Dùng for-each (for (String x : ds)) và gọi ds.remove(x) ngay khi khớp',
+    'Dùng for (int i = 0; i < ds.size(); i++) nếu ds.get(i).startsWith("an") thì ds.remove(i) rồi vẫn i++'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A**: {{it.remove()}} xoá đúng phần tử iterator đang trỏ tới và cập nhật lại {{expectedModCount}} bên trong iterator, nên {{modCount}} không lệch, không ném ConcurrentModificationException.
+- **B**: ArrayList ghi đè {{removeIf}}: duyệt một lượt trong nội bộ, xoá mọi phần tử thỏa điều kiện bằng cơ chế tương tự iterator, không ném ConcurrentModificationException, lại gọn code.
+
+### Vì sao các phương án còn lại sai
+- **C sai**: for-each dùng iterator ẩn; gọi {{ds.remove(x)}} ngoài iterator làm {{modCount}} tăng, lần kế tiếp iterator gọi {{next()}} ném ngay ConcurrentModificationException.
+- **D sai**: Sau {{ds.remove(i)}}, các phần tử phía sau dịch về trước, nhưng i++ vẫn chạy nên phần tử vừa dịch vào vị trí i bị bỏ qua: "anh" nằm ngay sau "an" sẽ không bao giờ được kiểm tra (không ném exception nhưng kết quả sai).
+
+> Senior tip: Fail-fast chỉ là best effort, không bảo đảm luôn phát hiện sửa đổi. Nguyên tắc: khi đang duyệt, chỉ được thay đổi cấu trúc qua {{iterator.remove()}} hoặc {{removeIf()}}, còn lại hãy duyệt bản sao hoặc thu thập danh sách xoá rồi xử lý sau.`
+},
+{
+  id: 'qz-collections-020', topic: 'collections', level: 'senior',
+  q: `~~~java
+ArrayList<String> ds = new ArrayList<>();
+// add 11 phần tử, chưa gọi ensureCapacity trước
+~~~
+Sau khi thêm 11 phần tử, dung lượng của mảng bên trong là bao nhiêu?`,
+  options: [
+    '11 (tăng đúng bằng số phần tử)',
+    '16 (co gấp đôi kiểu HashMap từ 16)',
+    '20 (mặc định 10 rồi cộng thêm 10)',
+    '15 (mặc định 10, mỗi lần co thêm một nửa: 10 + 5 = 15)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: D.**
+
+### Vì sao đúng
+- ArrayList khởi tạo mảng rỗng (DEFAULTCAPACITY_EMPTY_ELEMENTDATA); phần tử đầu tiên được thêm thì cấp phát mảng dung lượng 10.
+- Khi phần tử thứ 11 vượt quá capacity, phương thức grow() tính: newCapacity = oldCapacity + (oldCapacity >> 1) = 10 + 5 = 15, rồi sao chép mảng cũ sang. Với 11 phần tử, chưa chạm ngưỡng 15 nên chưa co lần thứ hai: dung lượng cuối là 15.
+- Nhân số học hình học giúp chi phí thêm vào cuối là O(1) amortized: mỗi phần tử trung bình chỉ bị sao chép một hằng số lần.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: ArrayList không cấp phát lại theo từng phần tử, sẽ tốn O(n) mỗi lần nếu vậy.
+- **B sai**: Co gấp đôi (16, 32...) là chiến lược của HashMap, không phải ArrayList.
+- **C sai**: 10 là dung lượng lần đầu; các lần sau cộng thêm một nửa (10 + 5 = 15, rồi 15 + 7 = 22...), không cộng thêm 10.
+
+> Senior tip: Nếu biết trước sẽ thêm hàng nghìn phần tử, hãy gọi ensureCapacity(n) một lần để tránh nhiều lần sao chép mảng; sau khi thêm xong, trimToSize() cắt mảng về đúng số phần tử để tiết kiệm bộ nhớ.`
 }
 );
