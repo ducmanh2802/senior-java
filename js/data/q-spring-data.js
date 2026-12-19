@@ -10033,7 +10033,7 @@ Sau khi scale lên 60 pod cho đợt khuyến mãi, PostgreSQL báo "too many co
 | statement_timeout | Câu lệnh chạy quá lâu (quét cả bảng, báo cáo nặng trên DB chính) | API: 2–5 giây; báo cáo: vài phút trên replica |
 | lock_timeout | Chờ khoá vô hạn, đặc biệt DDL xếp hàng chặn mọi truy vấn sau nó | 2–5 giây cho migration; ngắn cho API |
 | idle_in_transaction_session_timeout | Ứng dụng mở transaction rồi quên (lỗi code, debug) — giữ khoá, chặn vacuum | 30–60 giây |
-| transaction_timeout (PG 17+, chưa phát hành) | Tổng thời gian một transaction | Theo nhu cầu |
+| transaction_timeout (PostgreSQL 17+) | Tổng thời gian một transaction | Theo nhu cầu |
 
 ### Đặt ở đâu
 ~~~sql
@@ -16789,8 +16789,7 @@ Hệ thống flash sale 10k request/giây. Rate limit dùng Redis INCR với TTL
 Trang sản phẩm hot 5000 req/s, cache TTL 60s. Khi hết TTL, 5000 request cùng query DB → DB CPU 100%, latency tăng từ 20ms lên 2s. Sửa: dùng single-flight với Caffeine (loading cache) hoặc Redis lock per key; chỉ một request query DB, các request khác chờ 50ms rồi read cache. Kết quả: DB CPU xuống 5%, latency ổn định 25ms. Thêm probabilistic early expiration để refresh trước khi hết TTL, tránh spike.
 
 ### Trả lời mẫu khi phỏng vấn
-"Cache-aside là lazy: miss thì đọc DB rồi ghi cache, đơn giản và phổ biến. Write-through ghi DB và cache cùng lúc, consistency tốt hơn nhưng write chậm hơn. Cache stampede xảy ra khi key hot hết TTL và nhiều request cùng miss, cùng query DB. Tôi xử lý bằng single-flight: chỉ một request query DB, các request khác chờ rồi đọc cache. Hoặc dùng probabilistic early expiration để refresh trước TTL. Production tôi cũng invalidate cache khi update DB, và có fallback khi cache down. Quan trọng là monitor cache hit rate và DB load khi TTL expire."
-
+Cache-aside là đọc từ cache, miss thì đọc DB và ghi vào cache trước khi trả về; đơn giản, chỉ lưu dữ liệu thực sự được dùng. Write-through ghi DB và cache cùng lúc, tính nhất quán cao hơn nhưng ghi chậm hơn vì phải đợi cache viết xong. Cache stampede xảy ra khi một key hot hết TTL, hàng trăm request cùng miss và cùng truy vấn DB, làm DB quá tải. Tôi xử lý bằng single-flight: chỉ một request truy vấn DB, các request khác chờ rồi đọc cache; hoặc probabilistic early expiration làm mới cache trước khi hết TTL. Ngoài ra, invalidate cache ngay khi update DB để tránh dữ liệu cũ, và có fallback khi cache down. Tôi cũng đặt TTL ngẫu nhiên khác nhau cho các key cùng nhóm để tránh chúng hết TTL cùng lúc. Production tôi theo dõi cache hit rate và DB load vào thời điểm TTL hết hạn để phát hiện kịp stampede.
 > Senior tip: cache stampede không phải bug code mà là bug timing. Monitor cache expiry events và DB load spikes để phát hiện sớm.
 `,
   follow: [
@@ -16854,8 +16853,7 @@ Trang sản phẩm hot 5000 req/s, cache TTL 60s. Khi hết TTL, 5000 request c�
 Hệ thống catalog sản phẩm với 10 triệu SKU, thuộc tính khác nhau theo ngành hàng (điện thoại có RAM, quần áo có size). Dùng MongoDB: mỗi document là một sản phẩm với attributes lồng nhau, index trên category + price. Query filter theo category, price range, tags dùng compound index. Transaction chỉ cần cho cập nhật tồn kho trong một document (atomic). Báo cáo doanh thu chuyển sang PostgreSQL với ETL. Một lần team dùng $lookup để join orders với products → latency 2s; sửa: denormalize product name vào order document.
 
 ### Trả lời mẫu khi phỏng vấn
-"MongoDB phù hợp khi schema linh hoạt, dữ liệu lồng nhau, và cần scale horizontal. Document model cho phép mỗi bản ghi khác field, index compound/multikey giúp query nhanh. Transaction multi-document có từ 4.0 nhưng hiệu năng thấp hơn single-document và không cross-shard hiệu quả, nên tôi chỉ dùng cho cập nhật nhiều document liên quan trong cùng replica set. RDBMS vẫn tốt hơn cho quan hệ chặt, join phức tạp, và transaction ACID mạnh. Production tôi thường hybrid: MongoDB cho catalog/event, PostgreSQL cho transactional data, và ETL sang warehouse cho analytics."
-
+MongoDB lưu document dạng BSON, schema linh hoạt, phù hợp dữ liệu thay đổi thường xuyên, đọc ghi lớn và scale ngang. RDBMS phù hợp dữ liệu có quan hệ chặt, nhiều join và transaction ACID phức tạp. MongoDB hỗ trợ transaction multi-document từ phiên bản 4.0 (replica set) và 4.2 (sharded), nhưng hiệu năng thấp hơn transaction trên một document và không hiệu quả cross-shard, nên tôi chỉ dùng khi thực sự cần cập nhật nhiều document liên quan. Index có single field, compound, multikey trên mảng, text và địa lý; thiếu index dẫn collection scan trên triệu document. Production tôi thường hybrid: MongoDB cho catalog sản phẩm và sự kiện, PostgreSQL cho dữ liệu giao dịch, ETL sang kho dữ liệu cho báo cáo. Khi chọn MongoDB, tôi thiết kế shard key cẩn thận để dữ liệu phân tán đều, tránh điểm nóng trên một shard. Lưu ý schema vẫn tồn tại ở lớp ứng dụng, thiếu validation sẽ dẫn đến dữ liệu bẩn khó sửa sau.
 > Senior tip: MongoDB không phải "SQL không cần schema" — schema vẫn tồn tại ở application layer. Thiếu validation ở app sẽ dẫn đến dữ liệu bẩn khó sửa sau.
 `,
   follow: [
@@ -16909,8 +16907,7 @@ Hệ thống catalog sản phẩm với 10 triệu SKU, thuộc tính khác nhau
 Redis cluster 8GB cho cache session + product catalog. Ban đầu noeviction → khi đầy RAM, write fail, session mất, user bị logout. Sửa: maxmemory 6GB, policy allkeys-lru, TTL session 30 phút, product 1 giờ. Monitor: {{INFO memory}} → used_memory_rss vs used_memory, {{INFO stats}} → evicted_keys. Alert khi evicted_keys > 1000/min hoặc memory fragmentation > 1.5. Sau tuning, eviction rate < 10/min, hit rate 95%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Eviction policy chọn theo use case: cache tổng quát dùng allkeys-lru, mix cache và dữ liệu bền dùng volatile-lru, không được mất dùng noeviction nhưng phải set maxmemory hợp lý. TTL đặt theo tần suất thay đổi dữ liệu. Production tôi luôn set maxmemory và monitor evicted_keys, memory fragmentation, key count. Eviction rate cao là dấu hiệu cache quá nhỏ hoặc TTL sai. Fragmentation cao thì cần restart hoặc điều chỉnh allocator. Quan trọng: Redis không tự giới hạn RAM, nếu không set maxmemory thì OS sẽ kill process."
-
+Eviction policy quyết định cách Redis xoá key khi đầy RAM: noeviction trả lỗi không xoá, allkeys-lru xoá key ít dùng gần đây nhất, volatile-lru chỉ xoá key có TTL, allkeys-lfu xoá key ít dùng nhất, volatile-ttl ưu tiên xoá key sắp hết hạn. TTL đặt thời gian tự hết hạn qua EXPIRE hoặc SET ... EX, tránh RAM đầy và tự dọn dữ liệu cũ. Production luôn set maxmemory để Redis không bị OS kill vì OOM, rồi theo dõi eviction rate, memory fragmentation và key count qua INFO memory và INFO stats. Eviction rate cao là dấu hiệu cache quá nhỏ hoặc TTL sai; fragmentation cao có thể cần restart. TTL quá dài làm RAM đầy, quá ngắn làm dữ liệu mất sớm. Tôi cân bằng TTL theo tần suất thay đổi dữ liệu và alert khi evicted_keys vượt ngưỡng. Tôi cũng định kỳ chạy redis-cli --bigkeys để phát hiện key lớn và điều chỉnh schema trước khi chúng gây nên sự cố.
 > Senior tip: eviction rate là metric quan trọng nhất của cache. Nếu eviction rate cao mà hit rate thấp, cache đang làm việc vô ích — tăng RAM hoặc giảm TTL.
 `,
   follow: [
@@ -16973,8 +16970,7 @@ Redis cluster 8GB cho cache session + product catalog. Ban đầu noeviction →
 Hệ thống cache 50GB, 100k ops/s. Sentinel với một master 50GB → RAM một node lớn, write bottleneck. Chuyển sang Cluster 6 master × 8GB, mỗi master có 1 replica → scale write 6×, failover per shard. Một lần master shard-3 down, replica promote trong 2s, client retry → không mất request. Nhưng multi-key MGET across slot cần hash tag user:{123}:profile để cùng slot. Monitoring: {{CLUSTER INFO}}, {{CLUSTER NODES}}, per-node memory.
 
 ### Trả lời mẫu khi phỏng vấn
-"Sentinel cho HA đơn giản với một master, phù hợp dữ liệu nhỏ. Cluster sharding across nhiều master, scale write và read, phù hợp dữ liệu lớn. Failover Sentinel: quorum phát hiện, bầu leader, promote replica. Failover Cluster: per-master promote. Production tôi chọn Cluster khi data > RAM một node hoặc write > 50k/s. Lưu ý Cluster multi-key chỉ cùng slot, cần hash tag. Replication async nên failover có thể mất dữ liệu chưa sync. Client library phải cluster-aware."
-
+Sentinel cung cấp high availability cho một master: 3+ Sentinel giám sát, khi master down họ bầu leader và replica được promote làm master mới; phù hợp dữ liệu nhỏ cần HA, không scale ghi. Redis Cluster chia dữ liệu thành 16384 hash slot phân tán trên nhiều master, mỗi master có replica, failover theo từng shard, scale cả ghi và đọc, phù hợp dữ liệu lớn. Chọn Sentinel khi dữ liệu nhỏ và chỉ cần HA; chọn Cluster khi dữ liệu lớn hơn RAM một node hoặc ghi vượt ngưỡng. Lưu ý Cluster chỉ hỗ trợ multi-key cùng slot (cần hash tag), replication bất đồng bộ nên failover có thể mất dữ liệu chưa đồng bộ, và client phải hỗ trợ chế độ cluster. Production tôi theo dõi CLUSTER INFO, CLUSTER NODES và bộ nhớ mỗi node để phát hiện sớm sự cố. Tôi cũng tránh để logic nghiệp vụ phụ thuộc vào việc replica đã đồng bộ hoàn toàn, vì replication là bất đồng bộ.
 > Senior tip: đừng chọn Cluster chỉ vì "scale" nếu dữ liệu nhỏ — complexity của cluster (resharding, slot migration) không đáng. Sentinel + replica thường đủ cho 90% use case.
 `,
   follow: [
