@@ -5135,6 +5135,10 @@ window.DATA_INDEX = {
     {"id":"sd-131","title":"Hệ thống gửi thông báo push đa kênh: FCM, APNS, HMS, theo dõi trạng thái gửi, retry"},
     {"id":"sd-132","title":"Hệ thống đặt lịch khám bệnh tại bệnh viện: lịch bác sĩ, đặt hẹn, danh sách chờ, huỷ và nhắc nhắc"},
     {"id":"sd-133","title":"Hệ thống flash sale sàn TMĐT: sự kiện giảm giá sâu, hàng đợi ảo, giới hạn mua mỗi khách, chống bot"},
+    {"id":"sd-134","title":"Hệ thống chấm công đa cơ sở nhà máy (vân tay, ca đêm, khiếu nại, xuất lương)"},
+    {"id":"sd-135","title":"Hệ thống QR thanh toán merchant VietQR (onboarding, vòng đời QR, đối soát ngân hàng, giải ngân)"},
+    {"id":"sd-136","title":"Hệ thống quản lý ca làm việc linh hoạt và tuân thủ quy định lao động cho nhà máy 20.000 công nhân"},
+    {"id":"sd-137","title":"Hệ thống QR động tích hợp thanh toán trả góp (installment) tại điểm bán"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

@@ -21137,6 +21137,283 @@ Tôi thiết kế flash sale quanh ba thành phần: hàng đợi ảo dùng Red
     'Bạn tích hợp flash sale với hệ thống khuyến mãi và điểm thưởng ra sao?'
   ],
   related: ['sd-125', 'ecommerce-001']
+},
+{
+  id: 'sd-134',
+  title: 'Hệ thống chấm công đa cơ sở nhà máy (vân tay, ca đêm, khiếu nại, xuất lương)',
+  kind: 'enterprise',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống chấm công cho tập đoàn sản xuất 5 nhà máy, 20.000 công nhân, mỗi nhà máy 3-4 ca (sáng, chiều, đêm), ca đêm chạy qua nửa đêm. Thiết bị chấm công là máy vân tay/khuôn mặt, có thể mất mạng và lưu cục bộ. Yêu cầu: đồng bộ dữ liệu chấm khi có mạng, tính công theo ca, ca đêm gán cho ngày làm việc đúng, phát hiện chấm hộ, xử lý khiếu nại điều chỉnh công, xuất dữ liệu chốt lương hằng tháng. Peak 5.000 lượt chấm/giây lúc giờ vào ca sáng. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: chấm vào/ra bằng vân tay/khuôn mặt, lưu offline khi mất mạng, đồng bộ khi lấy mạng, tính công theo ca, ca đêm qua nửa đêm gán cho ngày đúng, phát hiện chấm hộ, khiếu nại điều chỉnh (phòng nhân sự duyệt), xuất file chốt lương. Non-functional: 20.000 công nhân, 5 nhà máy, peak 5.000 lượt/giây, không mất punch, tính công đúng, audit khiếu nại. Hỏi: máy chấm công ở mỗi nhà máy hay tập trung, ca đêm thuộc ngày nào, độ lệch đồng hồ máy, chấm hộ phát hiện ra sao. Out-of-scope: lương thực tế (chỉ xuất file), kiểm soát xuất nhập cửa.` },
+    { name: 'Estimation', minutes: 5, guide: `20.000 công nhân x 2 lượt/ngày = 40.000 punch/ngày. Peak giờ vào ca sáng 6-7h: 5.000 lượt/giây (burst ngắn, không duy trì 30 phút). 40.000 x 30 ngày = 1,2 triệu punch/tháng, 14,4 triệu/năm, giữ 5 năm ~ 72 triệu punch. Mỗi punch ~200 byte => ~2,9 GB/năm, 5 năm ≈ 14 GB. Đồng bộ mỗi máy 5 phút/lần, 5 nhà máy x 50 máy = 250 máy.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /punches/batch {device_id, punches[]}, GET /attendance/{employee_id}, POST /disputes, GET /payroll-export/{month}. Bảng punch (id, device_id, employee_id, ts_device, ts_server, type, offline_id UNIQUE), employee (id, code, factory_id, shift_group), shift (id, name, start_time, end_time, crosses_midnight), attendance_day (employee_id, work_date, shift_id, in_time, out_time, hours, status), dispute (id, employee_id, punch_id, reason, status, approver_id), audit_log.` },
+    { name: 'High-level design', minutes: 15, guide: `Máy chấm công lưu punch cục bộ khi mất mạng; mỗi 5 phút đẩy batch lên Sync service qua HTTPS. Sync service ghi punch vào Kafka partition theo employee_id. Attendance service consume, gán ca theo shift crosses_midnight, tính attendance_day. Biometric service so vân tay/khuôn mặt, phát hiện chấm hộ. Dispute service quản lý khiếu nại. Payroll export đọc attendance_day đã chốt, xuất file cho bộ phận lương.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: offline-first và idempotent theo offline_id (máy retry không tạo trùng); clock skew giữa máy và server (lưu cả hai timestamp, dùng ts_device nếu lệch dưới 5 phút); ca đêm crosses_midnight (IN 22:30 ngày D, OUT 05:45 ngày D+1 => ca D); chấm hộ (cùng vân tay chấm 2 máy khác nhau cùng lúc, hoặc di chuyển không thể nào); khiếu nại có evidence (ảnh/GPS), duyệt 2 lớp; xuất lương chỉ dùng attendance_day status = CONFIRMED; failure modes (máy hỏng flash đầy, đồng hồ sai, punch thiếu).` }
+  ],
+  rubric: [
+    'Offline-first: máy lưu cục bộ, đẩy batch khi có mạng, không mất punch',
+    'Idempotent theo offline_id: máy gửi lại punch trùng không tạo bản ghi mới',
+    'Clock skew: lưu ts_device và ts_server, dùng ts_device khi lệch dưới ngưỡng',
+    'Ca đêm crosses_midnight: IN/OUT qua nửa đêm gán cho ngày làm việc đúng',
+    'Tính công theo ca: in_time/out_time từ punch đầu IN và cuối OUT, thiếu punch đánh MISSING',
+    'Phát hiện chấm hộ: cùng vân tay ở 2 máy cùng lúc, hoặc di chuyển không hợp lý',
+    'Khiếu nại: evidence ảnh/GPS, duyệt 2 lớp, audit trail bất biến',
+    'Xuất lương: chỉ dùng attendance_day CONFIRMED, không đọc punch thô',
+    'Giám sát: punch chưa đồng bộ, độ lệch đồng hồ, ca thiếu punch, dispute pending'
+  ],
+  reference: `**Tóm tắt:** Chấm công đa cơ sở là bài toán không mất punch, tính đúng ca kể cả ca đêm qua nửa đêm, và điều chỉnh có dấu vết. Ba trụ cột: máy chấm công lưu offline và đồng bộ idempotent theo offline_id; ca được mô hình bằng shift có cờ crosses_midnight để ca đêm gán đúng ngày; khiếu nại và chốt lương đều qua duyệt với audit trail, xuất lương chỉ từ attendance_day đã xác nhận.
+
+### Đồng bộ offline và idempotent
+Máy chấm công mất mạng vẫn nhận punch, lưu vào bộ nhớ cục bộ. Khi lấy mạng lại, đẩy batch lên server. Nếu gửi lại cùng punch, server không tạo trùng nhờ UNIQUE offline_id. Đây là idempotency: cùng thao tác nhiều lần chỉ có hiệu lực một lần.
+
+### Clock skew
+Đồng hồ máy chấm có thể sai vài phút so với server. Server lưu cả ts_device (thời gian máy ghi) và ts_server (thời gian server nhận). Khi tính công, nếu ts_device lệch dưới 5 phút so với ts_server thì dùng ts_device; nếu lệch lớn hơn, dùng ts_server và đánh dấu punch cần xem xét.
+
+### Ca đêm qua nửa đêm
+Ca đêm từ 22:00 đến 06:00 hôm sau. shift có crosses_midnight = true. Punch IN lúc 22:30 ngày D và punch OUT lúc 05:45 ngày D+1 đều thuộc ca đêm của ngày D. Giờ làm = từ 22:00 đến 06:00, không bị tách thành hai ngày.
+
+### Tính công theo ca
+in_time lấy từ punch IN đầu tiên trong khoảng ca, out_time lấy từ punch OUT cuối cùng. hours = out_time - in_time trừ thời gian nghỉ. status: OK, MISSING_IN, MISSING_OUT, LATE, EARLY_LEAVE. Nếu punch OUT thiếu, đánh MISSING_OUT và chờ điều chỉnh, không được đoán số giờ.
+
+### Phát hiện chấm hộ
+Buddy punching là công nhân A chấm thay công nhân B. Phát hiện: cùng vân tay hoặc khuôn mặt chấm ở hai máy khác nhau trong cùng thời gian => không thể; chấm vào tại nhà máy A sau 5 phút chấm ra tại nhà máy B cách nhau 50 km => không thể di chuyển; khuôn mặt không khớp foto hồ sơ. Khi phát hiện, tạo dispute và ghi audit.
+
+### Khiếu nại và điều chỉnh
+Công nhân hoặc phòng nhân sự tạo dispute với lý do và evidence (ảnh, GPS). Đang PENDING, quản lý duyệt hai lớp. Khi approve, cập nhật attendance_day và ghi audit_log. Không sửa punch thô, chỉ ghi adjustment riêng để truy vết.
+
+### Xuất dữ liệu lương
+Chốt attendance_day cuối tháng, chỉ xuất các ngày status = CONFIRMED. Ngày còn PENDING hoặc MISSING_OUT không vào lương, thông báo phòng nhân sự xử lý trước. File xuất có mã kiểm tra để phòng lương đối chiếu.
+
+### Lỗi hay gặp
+| Sự cố | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Máy mất mạng 3 ngày | Flash cục bộ đầy | Xoá punch cũ nhất đã đồng bộ, giữ punch chưa gửi |
+| Đồng hồ máy sai 10 phút | Pin CMOS yếu | Lưu ts_device + ts_server, dùng ts_server khi lệch lớn |
+| Ca đêm bị tính hai ngày | Không xử lý crosses_midnight | Shift có cờ crosses_midnight, gán cả ca cho ngày D |
+| Punch OUT thiếu do máy hỏng | Thiết bị lỗi | Đánh MISSING_OUT, tạo dispute điều chỉnh thủ công |
+| Hai punch cùng employee_id cùng giờ | Máy retry hoặc chấm hộ | UNIQUE offline_id chặn trùng máy; chấm hộ qua quy tắc phát hiện |
+
+### Giám sát
+Số punch chưa đồng bộ, độ trễ sync, độ lệch đồng hồ theo thiết bị, ca thiếu punch, dispute pending, xuất lương thành công.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi làm máy chấm công lưu punch offline và đồng bộ idempotent theo offline_id, mỗi 5 phút đẩy batch khi có mạng. Ca được mô hình bằng shift có cờ crosses_midnight để ca đêm qua nửa đêm tính giờ về đúng ngày. Tính công lấy punch IN đầu và OUT cuối, thiếu punch đánh MISSING và chờ điều chỉnh. Phát hiện chấm hộ qua cùng vân tay ở hai máy cùng lúc hoặc di chuyển không thể. Khiếu nại có evidence, duyệt hai lớp, audit trail bất biến. Xuất lương chỉ dùng attendance_day CONFIRMED, không đọc punch thô. Giám sát punch chưa đồng bộ, lệch đồng hồ, ca thiếu punch.
+
+> Senior tip: interviewer hay hỏi đồng hồ máy sai 5 phút, tính công theo giờ nào. Câu trả lời tốt là lưu cả thời gian máy và thời gian server nhận, kiểm tra độ lệch, nếu lệch dưới ngưỡng dùng thời gian máy, nếu lệch lớn dùng thời gian server và đánh dấu cần xem xét. Không bao giờ tin một nguồn thời gian duy nhất.
+`,
+  followups: [
+    'Nếu một công nhân làm ca đêm và tăng ca sau 06:00, tính giờ tăng ca vào ngày nào?',
+    'Hai nhà máy cùng dùng một mã vân tay do lỗi nhập liệu, bạn phát hiện và xử lý ra sao?',
+    'Máy chấm công bị mất điện liên tục, punch bị mất: bạn thiết kế sao để giảm thiểu mất dữ liệu?',
+    'Phòng lương yêu cầu xuất file chốt lương đúng 0 giờ ngày 1 hàng tháng, bạn đảm bảo dữ liệu đã chốt kịp không?'
+  ],
+  related: ['sd-059', 'scenario-031', 'api-067']
+},
+{
+  id: 'sd-135',
+  title: 'Hệ thống QR thanh toán merchant VietQR (onboarding, vòng đời QR, đối soát ngân hàng, giải ngân)',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống QR thanh toán cho merchant sử dụng VietQR: merchant đăng ký và nhận QR tĩnh/động, khách quét QR bằng app ngân hàng, hệ thống nhận thông báo biến động số dư từ ngân hàng, khớp giao dịch với đơn hàng, xử lý chuyển thiếu/thừa/sai nội dung, giải ngân tiền cho merchant theo kỳ, và đối soát với sao kê ngân hàng. Peak 2.000 giao dịch/giây. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: merchant đăng ký và được duyệt KYC, tạo QR tĩnh (không có số tiền) hoặc QR động (có số tiền và mã đơn), khách quét bằng app ngân hàng, ngân hàng gửi webhook biến động số dư, hệ thống khớp giao dịch với đơn, xử lý chuyển thiếu/thừa/sai nội dung, giải ngân tiền cho merchant theo kỳ (T+1/T+2) sau khi trừ MDR, đối soát với sao kê ngân hàng. Non-functional: peak 2.000 giao dịch/giây, khớp dưới 5 giây, availability 99,9%, không mất giao dịch, audit cho nhà regulators. Hỏi: QR động hết hạn bao lâu, merchant nhận tiền khi nào, xử lý chuyển sai mã đơn ra sao. Out-of-scope: ví điện tử nội bộ, thanh toán thẻ quốc tế.` },
+    { name: 'Estimation', minutes: 5, guide: `100.000 merchant x 50 đơn/ngày = 5 triệu đơn/ngày. Peak 2.000 giao dịch/giây. Webhook từ ngân hàng ~ 2.000/giây peak. 5 triệu x 365 = 1,8 tỷ đơn/năm; giữ 1 năm, partition theo tháng. Mỗi giao dịch ~500 byte => 900 GB/năm. Đối soát hằng ngày đọc sao kê ngân hàng ~ vài trăm MB/ngày.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /merchants (đăng ký), POST /qr/dynamic {merchant_id, amount, order_id}, POST /qr/static {merchant_id}, GET /transactions/{id}, POST /webhooks/bank {account_no, amount, add_info, transaction_id, timestamp, signature}, GET /settlements/{merchant_id}. Bảng merchant (id, code, name, status, mdr_rate, settlement_cycle), qr_code (id, merchant_id, type, amount, order_id, status, expires_at), transaction (id, bank_txn_id UNIQUE, merchant_id, amount, add_info, matched_order_id, status), settlement_batch (id, merchant_id, period_start, period_end, gross, mdr, net, status), dispute (id, transaction_id, reason, status, resolution).` },
+    { name: 'High-level design', minutes: 15, guide: `Merchant app -> QR service sinh QR theo chuẩn VietQR/EMVCo -> Khách quét -> Ngân hàng xử lý -> Webhook bank -> Webhook receiver verify signature -> Kafka -> Matching service -> Order service -> Notification. Đối soát: job hàng ngày đọc sao kê ngân hàng (CAMT.053/MT940), so khớp với transaction, sinh settlement_batch, giải ngân cho merchant. Giải thích tại sao webhook verify signature bắt buộc, tại sao đối soát là lưới an toàn cuối.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: QR động chứa amount và add_info theo chuẩn VietQR, hết hạn sau 15 phút; QR tĩnh không chứa amount, khách nhập tiền, dễ sai. Webhook verify HMAC signature, idempotent theo bank_txn_id. Matching parse add_info lấy mã đơn, kiểm tra amount: đủ MATCHED, thiếu PARTIAL, thừa OVERPAID, sai nội dung UNMATCHED. Chuyển thiếu: thông báo merchant và khách, có thể thanh toán phần còn lại. Chuyển thừa: tự động hoàn lại phần thừa hoặc tạo credit note. giải ngân: trừ MDR, giải ngân net_amount, idempotent theo batch. Đối soát: parse sao kê, so khớp theo amount+ngày+mã giao dịch, lệch tạo dispute.` }
+  ],
+  rubric: [
+    'QR tĩnh vs QR động: khác biệt và khi nào dùng',
+    'Sinh QR động theo chuẩn VietQR/EMVCo, chứa amount và mã đơn',
+    'Webhook verify signature HMAC bắt buộc, idempotent theo bank_txn_id',
+    'Matching parse add_info, kiểm tra amount, phân loại MATCHED/PARTIAL/OVERPAID/UNMATCHED',
+    'Xử lý chuyển thiếu/thừa/sai nội dung: thông báo, hoàn lại, credit note',
+    'QR động hết hạn, QR tĩnh khớp theo amount + thời gian + merchant',
+    'Đối soát với sao kê ngân hàng CAMT.053/MT940, lệch tạo dispute',
+    'giải ngân theo kỳ, trừ MDR, idempotent theo batch',
+    'Retry webhook, dead letter queue, không mất giao dịch',
+    'Giám sát: unmatched, độ trễ khớp, tỷ lệ partial/overpaid, webhook signature sai'
+  ],
+  reference: `**Tóm tắt:** QR thanh toán merchant VietQR là bài toán sinh QR đúng chuẩn, nhận webhook đáng tin cậy, khớp giao dịch với đơn kể cả khi chuyển thiếu/thừa/sai nội dung, và giải ngân tiền cho merchant. Ba trụ cột: QR động chứa amount và mã đơn theo chuẩn VietQR, webhook verify signature HMAC và idempotent theo bank_txn_id, matching service phân loại giao dịch và xử lý ngoại lệ, đối soát hàng ngày với sao kê ngân hàng là lưới an toàn.
+
+### QR tĩnh và QR động
+QR tĩnh không chứa số tiền, khách tự nhập số tiền khi quét, dễ sai số tiền, dùng cho quầy bán lẻ nhỏ. QR động chứa số tiền và mã đơn (add_info), khách chỉ quét và xác nhận, dùng cho đơn hàng online. VietQR dựa trên chuẩn EMVCo.
+
+### Sinh QR động
+QR động chứa: số tài khoản merchant + mã ngân hàng, số tiền, add_info (chứa mã đơn), checksum CRC. QR động hết hạn sau 15 phút, sau đó không thể quét nữa.
+
+### Nhận webhook từ ngân hàng
+Ngân hàng gửi webhook khi có biến động số dư. Webhook receiver verify signature bằng HMAC với secret key; nếu sai, từ chối. Idempotent theo bank_txn_id: ngân hàng có thể gửi lại cùng giao dịch, server UNIQUE bank_txn_id. Nếu verify OK, ghi transaction PENDING và đẩy vào Kafka.
+
+### Khớp giao dịch
+Matching service parse add_info lấy mã đơn. amount == so với đơn: MATCHED. amount < đơn: PARTIAL. amount > đơn: OVERPAID. add_info không parse được: UNMATCHED.
+
+### Xử lý chuyển thiếu/thừa/sai nội dung
+Chuyển thiếu: thông báo merchant và khách về số tiền còn thiếu, khách có thể thanh toán phần còn lại qua QR mới. Chuyển thừa: tự động hoàn lại phần thừa về tài khoản khách hoặc tạo credit note cho merchant. Sai nội dung (không ghi mã đơn): fuzzy match theo amount + thời gian + merchant; nếu chỉ một đơn khớp, tự động khớp và đánh dấu để merchant xác nhận.
+
+### giải ngân merchant
+Mỗi tối hoặc theo chu kỳ T+1/T+2, job tính toán gross_amount (tổng giao dịch thành công), trừ mdr_amount, giải ngân net_amount cho merchant. giải ngân idempotent theo settlement_batch id, không giải ngân hai lần cùng kỳ.
+
+### Đối soát với sao kê ngân hàng
+Job hàng ngày đọc sao kê ngân hàng (định dạng CAMT.053 hoặc MT940), so khớp với transaction theo amount + ngày + mã giao dịch. Lệch (có ở ta không có ở ngân hàng hoặc ngược lại) tạo dispute, phòng nhân sự điều tra. Đối soát là lưới an toàn cuối, không bao giờ bỏ qua.
+
+### Lỗi hay gặp
+| Sự cố | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Khách chuyển thiếu | Nhập sai số tiền | PARTIAL, thông báo merchant và khách |
+| Sai nội dung | Quên ghi mã đơn | Fuzzy match theo amount + thời gian, merchant xác nhận |
+| Webhook trùng | Mạng chập chờn | Idempotent theo bank_txn_id |
+| Webhook giả mạo | Không verify signature | Verify HMAC signature bắt buộc |
+| giải ngân thiếu | MDR tính sai | Đối soát hằng ngày, điều chỉnh batch sau |
+| Sao kê ngân hàng trễ | Ngân hàng gửi muộn | Đối soát ngày hôm sau, dispute pending |
+
+### Giám sát
+Số transaction UNMATCHED, độ trễ khớp, tỷ lệ partial/overpaid, số webhook signature sai, số dispute pending.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi làm QR động chứa amount và mã đơn theo chuẩn VietQR/EMVCo. Ngân hàng gửi webhook; webhook receiver verify signature HMAC và idempotent theo bank_txn_id, đẩy transaction vào Kafka. Matching service parse add_info, kiểm tra amount: đủ MATCHED, thiếu PARTIAL, thừa OVERPAID, sai nội dung UNMATCHED. Chuyển thiếu thông báo merchant và khách, chuyển thừa hoàn lại hoặc credit note. giải ngân theo kỳ trừ MDR, idempotent theo batch. Đối soát hằng ngày với sao kê ngân hàng CAMT.053/MT940, lệch tạo dispute. Dead letter queue và retry để không mất giao dịch.
+
+> Senior tip: interviewer hay hỏi khách chuyển tiền nhưng quên ghi mã đơn, bạn khớp thế nào. Câu trả lời tốt là fuzzy match theo amount + thời gian + merchant; nếu chỉ một đơn khớp, tự động khớp và đánh dấu để merchant xác nhận. Và webhook signature là bắt buộc, không bao giờ tin webhook không có chữ ký.
+`,
+  followups: [
+    'Khách quét QR tĩnh và nhập số tiền sai: bạn xử lý thế nào?',
+    'Ngân hàng gửi webhook trễ 10 phút: merchant đã huỷ đơn, bạn xử lý thế nào?',
+    'Một mã đơn bị hai giao dịch khớp: bạn xử lý thế nào?',
+    'Làm sao đối soát giao dịch với sao kê ngân hàng cuối ngày?'
+  ],
+  related: ['sd-060', 'banking-012', 'banking-014']
+},
+{
+  id: 'sd-136',
+  title: 'Hệ thống quản lý ca làm việc linh hoạt và tuân thủ quy định lao động cho nhà máy 20.000 công nhân',
+  kind: 'enterprise',
+  level: 'lead',
+  prompt: `Bạn thiết kế hệ thống quản lý ca làm việc linh hoạt và tuân thủ quy định lao động cho nhà máy 20.000 công nhân. Quy mô: 20.000 công nhân, đa ca (sáng, chiều, đêm, xoay tuần), theo quy định Luật Lao động Việt Nam (tối đa 48h/tuần, ít nhất 12h nghỉ giữa 2 ca, tăng ca 150% ngày thường, 200% cuối tuần, 300% ngày lễ). Công nhân có thể xin đổi ca, xin nghỉ, hoặc xin tăng ca. Hệ thống phải đảm bảo không vi phạm luật lao động và cung cấp báo cáo tự động cho phòng nhân sự. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: định nghĩa ca (fixed, rotating, flexible), quy tắc xoay tuần, xác định tăng ca, tự động tính OT theo luật, xuất báo cáo tuân thủ, quản lý Xin ca/Nghỉ ngơi. Non-functional: 20.000 công nhân, OT tính đúng theo luật, báo cáo hàng ngày, availability 99,9%. Hỏi: ca xoay chuyển quy định thế nào, OT tính theo ngày hay theo tuần, giờ tối đa OT/tuần, quy trình duyệt xin tăng ca. Out-of-scope: thanh toán lương thực tế (chỉ xuất file báo cáo).` },
+    { name: 'Estimation', minutes: 5, guide: `20.000 công nhân x 2 ca/ngày = 40.000 ca/ngày. Mỗi ca cần xếp lịch 3-5 ngày trước. Rule engine OT: tối đa 40h OT/tháng, 200h/năm cho ca ngày thường; lưu đồ họa weekly trends. Storage: 20.000 x 365 x 500 byte ≈ 3,6 GB/năm (3 năm ≈ 11 GB). Kết luận: rule engine trong bộ nhớ + lịch xuất bản hàng ngày.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /shifts (tạo ca), POST /shift-requests {employeeId, type: change|off|overtime, reason, dateRange} -> shiftId + status, GET /shifts/{employeeId}?from=&to=, POST /ot-requests {employeeId, hours, dateRange}, GET /compliance/report?month=. Bảng shift(id, name, start_time, end_time, crosses_midnight, max_daily_hours, min_rest_hours); shift_roster(employee_id, shift_id, date, effective_from, effective_to); shift_request(id, employee_id, type, reason, status, created_at, processed_by, processed_at); ot_record(id, employee_id, hours, date, rate_multiplier, status, approved_by, approved_at); compliance_report(month, total_ot_hours, violation_count, generated_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: HR system -> Rule engine (schedules & OT compliance) -> Shift service (assign shifts, process requests) -> DB (shift roster, requests, OT records). Payroll export đọc attendance_day + ot_record. Explain: tại sao rule engine tách biệt, cách đảm bảo real-time compliance check, và fallback khi DB offline.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: thuật toán xếp ca phân bổ công nhân theo kỹ năng/sở thích kèm ràng buộc (12h nghỉ, 48h/tuần); OT tự động tính theo quy định Lao động (ngày thường 150%, ngày lễ 300%, tối đa 40h/tháng); quy trình Xin ca: tự phục vụ kèm duyệt quản lý, ghi audit trail; Báo cáo tuân thủ: tổng OT, vi phạm (ít hơn 12h nghỉ), giờ OT vượt ngưỡng, tự động cảnh báo Phòng Nhân lực. Xử lý ca đêm liên tục: cấm làm quá N ngày liên tiếp, bắt buộc nghỉ.` }
+  ],
+  rubric: [
+    'Thuật toán xếp ca phân bổ công nhân kèm ràng buộc (12h nghỉ, 48h/tuần)',
+    'Tự động tính OT theo quy định Lao động (ngày thường 150%, ngày lễ 300%)',
+    'Giới hạn OT tối đa/tháng và cảnh báo khi vượt',
+    'Quy trình Xin ca tự phục vụ kèm duyệt quản lý và audit trail',
+    'Báo cáo tuân thủ: tổng OT, vi phạm, giờ OT vượt ngưỡng',
+    'Xử lý ca đêm liên tục: cấm làm quá N ngày liên tiếp, bắt buộc nghỉ',
+    'Xoay ca công bằng giữa các ca (sáng/chiều/đêm)',
+    'Cảnh báo sớm trước khi vi phạm luật lao động sẽ xảy ra',
+    'Tích hợp với bảng lương: xuất dữ liệu chính xác cho tính lương',
+    'Suy giảm an toàn: rule engine offline, dự phòng xếp ca thủ công'
+  ],
+  reference: `**Tóm tắt:** Hệ thống quản lý ca linh hoạt là bài toán **scheduling với compliance luật lao động**. Ba trụ cột: (1) Rule engine tính OT và kiểm tra constraint (12h nghỉ, 48h/tuần) theo quy định Lao động Việt Nam; (2) Shift scheduling algorithm phân công công nhân theo preference kèm constraint; (3) Báo cáo tuân compliance tự động cho Phòng NH, không ai sửa punch/raw data sau khi tính lương. Tách rule engine khỏi shift service để cập luật lao động thay đổi không cần deploy code.
+
+### 1. Yêu cầu và quy mô
+- 20.000 công nhân, đa ca (sáng, chiều, đêm, xoay tuần).
+- Theo quy định Luật Lao động Việt Nam: tối đa 48h/tuần, ít nhất 12h nghỉ giữa 2 ca, tăng ca 1.5x/2x, ngày lễ 3x.
+- Tối đa 40h OT/tháng (200h/năm) cho ca ngày thường; tăng ca không được vượt 200h/năm (trừ ngành/nghề được 300h/năm theo Điều 107.3).
+- Báo cáo tuân thủ hàng ngày/tuần cho Phòng Nhân sự.
+
+### 2. Algorithm xếp ca
+- Mỗi công nhân ranking preference ca (sáng/chiều/đêm).
+- Rule engine thực thi ràng buộc: nghỉ 12h sau ca trước, tối đa 48h/tuần, tối đa OT/tháng.
+- Công nhân có thể xếp hạng ca cho tuần sau; rule engine cố gắng thỏa mãn nhiều yêu cầu nhất có thể.
+- Nếu xung đột (quá nhiều yêu cầu cùng ca), ưu tiên theo thâm niên hoặc FIFO.
+
+### 3. Tính OT và compliance
+- OT tự động tính dựa trên giờ công thực tế trong ca.
+- Đánh dấu violation khi: OT vượt ngưỡng, nghỉ giữa 2 ca < 12h, ca đêm liên tục > N ngày.
+- Báo cáo tự động: tổng OT mỗi nhân, vi phạm nào, nhân nào cần can thiệp.
+- Khóa tháng trước khi tính lương, không sửa dữ liệu đã khóa.
+
+### 4. Xin ca/Nghỉ ca
+- Self-service qua app: công nhân chọn ca muốn đổi/nghỉ, rule engine kiểm tra ràng buộc.
+- Duyệt quản lý: quản lý phê duyệt/từ chối, ghi lý do.
+- Audit trail: ai duyệt, lúc nào, kết quả gì.
+
+### 5. Failure modes
+- Rule engine offline: fallback scheduling thủ công, ghi lý do vắng rule engine.
+- Yêu cầu xung đột: hệ thống chọn công bằng (FIFO/thâm niên) và cảnh báo cho cả hai phía.
+- Clock skew: lưu device_ts + synced_at như chấm công thông thường.
+`,
+  followups: [
+    'Cách hệ thống xử lý khi một công nhân xin đổi ca cùng lúc với nhiều người khác?: ',
+    'Nếu rule engine lỗi 2 giờ vào ca hiện tại: fallback là gì và ai chịu trách nhiệm?: ',
+    'Cảnh báo vi phạm lao động xảy ra thực tế: Phòng Nhân lực xử lý như thế nào?: ',
+    'Công nhân làm ca đêm liên tục 6 ngày rồi nghỉ 2 ngày: quy định và hệ thống xử lý ra sao?: '
+  ],
+  related: ['sd-070', 'sd-134', 'design-107']
+},
+{
+  id: 'sd-137',
+  title: 'Hệ thống QR động tích hợp thanh toán trả góp (installment) tại điểm bán',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống QR động tích hợp thanh toán trả góp (installment) tại điểm bán cho merchant. Quy mô: 500.000 merchant, peak 5.000 giao dịch/giây, mỗi giao dịch có thể chọn trả góp 3-12 kỳ. QR chứa amount và mã đơn, khách quét trả góp tức thì, hệ thống phê duyệt/rút gọn hạn chế, và theo dõi trả nợ định kỳ. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: merchant tạo QR động có amount và addInfo (mã đơn); khách quét chọn số kỳ trả góp (3-12); hệ thống phê duyệt tích hợp hạn chế tín dụng tức thì (instant credit check); trả hàng hóa ngay; trả nợ định kỳ qua app/web. Non-functional: peak 5.000 giao dịch/giây, p99 phê duyệt dưới 3 giây, availability 99,9%, không mất giao dịch, audit 7 năm. Hỏi: hạn chế tín dụng tức thì là gì, kỳ trả góp có bao nhiêu, phí (MDR/liên suất), có bảo lãnh không. Out-of-scope: tích hợp ngân hàng trả nợ sau này (chỉ tập trung phê duyệt tại điểm bán).` },
+    { name: 'Estimation', minutes: 5, guide: `500.000 merchant x 10 giao dịch/ngày = 5 triệu giao dịch/ngày. Peak 5.000 giao dịch/giây. Mỗi giao dịch có thể tạo 1 record trả góp + n records trả nợ = ~12 record/giao dịch. Storage: 5M x 12 x 500 byte ≈ 30 GB/tháng. Kết luận: bottleneck là instant credit check latency, không phải storage.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /qr/dynamic {merchantId, amount, orderId, installmentCount?} -> {qrCode, txnId}; POST /installments/{txnId}/pay {installmentId, payment} -> status; GET /installments/{txnId}/schedule -> {dueDate, amount, status}. Bảng qr_code(id, merchant_id, type, amount, order_id, status, expires_at, installment_count); installment(id, txn_id, installment_number, total_count, amount_principal, amount_fee, amount_total, status, due_date, created_at); installment_payment(id, installment_id, payment_amount, payment_date, status, receipt_url); merchant_credit_limit(merchant_id, limit_amount, used_amount, last_check_at, check_cycle).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Merchant app -> QR service sinh QR động theo chuẩn EMVCo + thêm cặp (txnId, installmentCount) -> Khách quét -> Fraud & Credit Check service (in-memory rule engine + cached score) -> Decision: approve/decline → SMS/App notify → Merchant giữ hàng → Kafka → Installment service (track payments). Explain: tại sao credit check ở layer QR service (stateless) chứ không ở DB transaction, và circuit breaker khi provider tin dùng.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: instant credit check algorithm (rule-based scoring: merchant tier, transaction history, customer profile, past repayment); QR động chứa amount + addInfo + (txnId, installmentCount) + checksum; vòng đời: QR.active → Purchase.approved → Installment.created → Customer pays theo kỳ → Closed; failed payment: retry 3 lần, then mark expired, reverse authorization; idempotency theo txnId đảm bảo không tạo giao dịch đôi; kết quả phê duyệt lưu kèm reason codes để giải thích cho khách.` }
+  ],
+  rubric: [
+    'QR động chứa amount + addInfo + (txnId, installmentCount) + checksum theo chuẩn EMVCo',
+    'Algorithm instant credit check (rule-based: merchant tier, txn history, customer profile)',
+    'Vòng đời: QR.active → Purchase.approved → Installment.created → Customer pays theo kỳ → Closed',
+    'Xử lý failed payment: retry 3 lần, mark expired, reverse authorization kèm receipt',
+    'Idempotency theo txnId đảm bảo không tạo giao dịch đôi hoặc double-charge',
+    'MDR/fee structure: chia tỷ lệ giữa merchant, nhà tài trợ, quốc gia',
+    'Circuit breaker khi provider tin dùng, fallback rule-based decline',
+    'Lưu kết quả phê duyệt kèm reason codes để giải thích cho khách tại sao chốt không',
+    'Audit trail 7 năm: ai duyệt, lúc nào, kết quả gì',
+    'Tách layer credit check khỏi DB transaction chính, circuit breaker an toàn'
+  ],
+  reference: `**Tóm tắt:** QR động tích hợp trả góp là bài toán **phê duyệt instant credit tại điểm bán** mà không block giao dịch. Ba trụ cột: (1) QR code chứa amount + addInfo + cặp (txnId, installmentCount) + checksum; (2) Instant credit check bằng rule-based scoring ở layer stateless trước khi approve; (3) Vòng đời thanh toán trả góp kèm idempotency, reason codes và audit trail 7 năm. Tách lớp phê duyệt khỏi transaction service để thay đổi quy tắc lãi suất/khấu giảm nhanh mà không ảnh hưởng luồng core.
+
+### 1. Yêu cầu và quy mô
+- 500.000 merchant, peak 5.000 giao dịch/giây.
+- Mỗi giao dịch có thể chọn trả góp 3-12 kỳ tại điểm bán.
+- p99 phê duyệt < 3 giây, availability 99,9%, audit 7 năm.
+- Không block giao dịch chính; credit check layer stateless.
+
+### 2. QR động design
+- QR chứa: merchant account + amount + addInfo (mã đơn) + cặp (txnId, installmentCount) + CRC checksum.
+- QR động có TTL 15 phút, sau khi quét thành công chuyển sang trạng thái PENDING_APPROVAL.
+- QR idempotent: scan cùng txnId nhiều lần trả response giống nhau.
+
+### 3. Instant credit check (rule-based)
+- Merchant tier (VIP/Regular/Start-up) quyết định giới hạn tối đa.
+- Transaction history: tổng giao dịch qua merchant, thành công/trượt, avg amount.
+- Customer profile (nếu có card/tài khoản lưu): lịch sử trả nợ, thời gian trung bình giữa các kỳ.
+- Rule engine trong bộ nhớ: nếu đáp ứng đáp thì APPROVE, ngược lại DECLINE kèm reason code.
+- Thời gian: p99 < 3 giây, cơ chế cache result 30s để tránh tính lại.
+
+### 4. Vòng đời thanh toán trả góp
+- QR.active → Customer scan → Purchase.approved (txnId, installmentCount) → Installment.created (lập n installment với due_date) → Customer pays theo kỳ → Closed.
+- Mỗi kỳ có hạn thanh toán 3 ngày; hết hạn → reminder SMS/app → failed payment → retry 3 lần → mark expired → reverse authorization.
+
+### 5. Xử lý failed payment
+- Lần 1: reminder 3 ngày trước hạn.
+- Lần 2: reminder 1 ngày trước hạn + gọi điện tự động.
+- Lần 3: reverse authorization, merchant hoàn hàng theo policy.
+- Sau 3 lần thất bại: giao dịch chuyển sang DLQ, merchant có thể thủ công extend kỳ trả nợ.
+
+### 6. Audit và tuân thủ
+- Mọi quyết định phê duyệt kèm reason code, ai thực hiện, lúc nào.
+- Lưu 7 năm để kiểm toán: ai duyệt giao dịch, kết quả, lý do chối.
+- Không lưu dữ liệu cá nhân khách thanh toán chi tiết (chỉ mã giao dịch, số kỳ, trạng thái).
+`,
+  followups: [
+    'Nếu khách không trả kỳ thứ 1 đúng hạn: hệ thống xử lý thế nào (reminder, reverse,extend)?: ',
+    'Nếu provider tin dùng lúc peak: circuit breaker fallback ra sao?: ',
+    'Làm sao bảo đảm idempotency nếu customer bấm "pay" kép 2 lần liên tục?: ',
+    'MDR/fee chia tỷ lệ ra sao giữa merchant, nhà tài trợ và nước phát hành?: '
+  ],
+  related: ['sd-060', 'sd-135', 'scenario-083']
 }
 ];
 
