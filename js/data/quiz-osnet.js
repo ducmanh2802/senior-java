@@ -1634,4 +1634,235 @@ Một /24 được chia thành bốn /26: .0-.63, .64-.127, .128-.191, .192-.255
 - **B (SAI):** L4 không đọc body HTTP/path; L7 không chỉ xem IP.
 - **C (SAI):** L7 thường có thể terminate TLS; HTTP xử lý ở L7, L4 chỉ transport.`
   }
+  ,
+  {
+    id: 'qz-osnet-076',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'TCP Fast Open (TFO) cho phép gửi data ngay trong gói SYN, giảm 1 RTT cho handshake. Production bật TFO (tcp_fastopen=3) nhưng thấy tỷ lệ retransmit SYN tăng và đôi khi client bị "Connection reset". Nguyên nhân phổ biến nhất và cách giảm thiểu?',
+    options: [
+      'TFO yêu cầu server cache cookie (TCP Fast Open cookie) từ handshake trước. Cookie gắn với secret key của server trong RAM (xem {{tcp_fastopen_key_rotate}}). Server restart, deploy mới, hoặc quay key -> cookie hết hạn/mất -> server từ chối SYN+data, rơi về 1-RTT handshake. Client không xử lý fallback -> reset. Cần client retry không có data khi nhận RST/ACK',
+      'TFO chỉ hoạt động trên IPv6, IPv4 không hỗ trợ -> client IPv4 bị reset',
+      'Kernel parameter tcp_fastopen=3 bật cả client và server, nhưng client Java không set TCP_FASTOPEN socket option -> kernel không gắn data vào SYN',
+      'TFO data bị giới hạn 1460 byte (MSS), request lớn hơn bị fragment -> middlebox drop'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **TCP Fast Open (TFO)** dùng **cookie** do server cấp sau full handshake thành công. Client lưu cookie, lần sau gửi **SYN + data + cookie** trong 1 gói. Server verify cookie -> chấp nhận data ngay, không chờ handshake xong.
+**Vấn đề production:** Cookie gắn với **secret key** của server trong RAM; **server restart**, deploy mới, hoặc **quay key** ({{tcp_fastopen_key_rotate}}) -> cookie mất/hết hạn. Server nhận SYN+data với cookie sai/hết hạn -> **từ chối TFO** (trả SYN-ACK không xác nhận data, hoặc RST từ middlebox). Client không xử lý fallback (retry SYN không data) -> thấy **Connection reset**.
+**Giảm thiểu:** Client **luôn** implement fallback: nhận RST/ACK sau SYN+data -> **retry SYN không data** (full handshake). Kernel **tự fallback** khi TFO cookie bị từ chối (không cần tham số bit nào). {{tcp_fastopen=3}} bật TFO client+server ở cấp kernel; Java 11+ {{jdk.net.ExtendedSocketOptions.TCP_FASTOPEN}} bật/tắt per-socket, nhưng không tạo được cookie nếu server chưa có key hợp lệ.
+**Tại sao các đáp án sai:**
+- **B:** TFO hoạt động **cả IPv4 và IPv6**.
+- **C:** {{tcp_fastopen=3}} bật **kernel-level** TFO cho socket passive (server) và active (client). Java 11+ {{jdk.net.ExtendedSocketOptions.TCP_FASTOPEN}} cho phép bật/tắt per-socket, nhưng kernel **tự gắn data** nếu socket option bật và có cookie. Không phải "client không set option".
+- **D:** TFO data giới hạn **1 gói SYN** (thường ≤ MSS - option space ~1440 byte). Request lớn hơn **không được gửi qua TFO**, client phải fallback full handshake — không gây fragment/drop.`
+  }
+  ,
+  {
+    id: 'qz-osnet-077',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'HTTP/3 (QUIC) flow control so với HTTP/2. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'HTTP/2 flow control chạy ở **connection level** (SETTINGS_INITIAL_WINDOW_SIZE) và **stream level** (WINDOW_UPDATE frame). HTTP/3 tách biệt: **connection-level** cho control stream, **stream-level** cho data stream — nhưng cơ chế credit-based giống nhau',
+      'HTTP/3 dùng **MAX_DATA** (connection) và **MAX_STREAM_DATA** (stream) frame thay cho WINDOW_UPDATE. Credit tăng thêm khi receiver xử lý xong data, sender không được vượt credit',
+      'HTTP/3 ưu tiên stream (priority) dùng **PRIORITY frame** giống HTTP/2, server bắt buộc tuân thủ',
+      'QUIC flow control **bỏ qua packet loss**: sender vẫn gửi data mới miễn trong window, không cần chờ ACK của gói mất'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+**A:** HTTP/2: {{SETTINGS_INITIAL_WINDOW_SIZE}} (mặc định 65535) cho **cả connection và stream**; {{WINDOW_UPDATE}} tăng window cho connection hoặc stream cụ thể. HTTP/3 (QUIC RFC 9000): tách rõ **connection-level flow control** ({{MAX_DATA}} frame, limit tổng byte trên connection) và **stream-level** ({{MAX_STREAM_DATA}} frame, limit byte trên 1 stream). Cơ chế **credit-based** giống nhau: receiver quảng cáo credit, sender không vượt.
+**B:** HTTP/3 **không dùng WINDOW_UPDATE**. Dùng **MAX_DATA** (connection) và **MAX_STREAM_DATA** (stream) — language rõ ràng hơn: "tăng credit tối đa cho phép". Sender theo dõi **offset** byte đã gửi, không được vượt credit. Receiver gửi frame này khi buffer rảnh.
+**Tại sao các đáp án sai:**
+- **C (SAI):** HTTP/3 **không dùng PRIORITY frame** của HTTP/2. HTTP/2 priority (deprecated RFC 9218) phức tạp, implementation ít. HTTP/3 dùng **Extensible Priority (RFC 9218)** — header {{priority}} trong {{HEADERS}} frame + {{PRIORITY_UPDATE}} frame. **Server không bắt buộc tuân thủ** (cùng HTTP/2).
+- **D (SAI):** Flow control **chỉ quản lý buffer receiver**, không quản lý retransmission. **Packet loss** vẫn khiến sender **retransmit** (QUIC ACK frame báo nhận). Sender **không gửi data mới vượt credit** — credit chỉ tăng khi receiver xử lý xong (gửi MAX_DATA/MAX_STREAM_DATA). Loss làm RTT tăng, throughput giảm, nhưng không bypass flow control.`
+  }
+  ,
+  {
+    id: 'qz-osnet-078',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Container Java trên Kubernetes (cgroups v2) bị **IO throttle**: latency ghi file nhảy vọt, {{iowait}} tăng, nhưng CPU usage thấp. {{/sys/fs/cgroup/io.stat}} cho thấy {{rbytes}}, {{wbytes}} tăng, {{dbytes}} = 0. Cgroups v2 IO controller dùng metric gì để throttle và cách quan sát?',
+    options: [
+      'IO controller dùng **weight** ({{io.weight}}, mặc định 100) để chia bandwidth đĩa theo tỷ lệ. Throttle khi cgroup vượt weight share. Quan sát {{io.weight}} trong {{io.stat}}',
+      'IO controller dùng **io.max** (bandwidth limit: {{rbps}}, {{wbps}}, {{riops}}, {{wiops}}). Vượt limit -> **throttle** (delay submit bio). Quan sát {{io.stat}} cột **dbytes** (delayed bytes) > 0 nghĩa là đang throttle',
+      'IO controller dùng **io.cost_qos** (cost model). Throttle khi cost vượt ngưỡng. Quan sát {{io.cost_qos}}',
+      'cgroups v2 **không có IO controller**, IO throttle do kernel CFQ scheduler, không namespace'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** cgroups v2 **IO controller** ({{io.max}}) cho phép set **bandwidth limit** trên block device:
+- {{rbps}} / {{wbps}}: read/write bytes per second
+- {{riops}} / {{wiops}}: read/write IOPS
+Format: {{<major>:<minor> rbps wbps riops wiops}} (vd {{8:0 10485760 0 0 0}} = limit write 10MB/s trên disk 8:0).
+Khi cgroup vượt limit, kernel **throttle**: delay submit bio (I/O request) trong {{throttle_charge}} -> task sleep, **iowait tăng**, latency spike.
+**Quan sát:** {{/sys/fs/cgroup/io.stat}} cột **dbytes** (delayed bytes) — **> 0 = đang throttle**. Cột **dbps** (delayed bytes per second) cho thấy mức độ. Prometheus: {{container_io_throttle_bytes_total}} (cadvisor).
+**Giải pháp:** Tăng {{io.max}} limit, hoặc dùng **IO priority class** ({{io.weight}} cho proportional share, không hard limit). Workload write-heavy (Kafka, DB) cần set limit cao hoặc không limit ({{max}}).
+**Tại sao các đáp án sai:**
+- **A:** {{io.weight}} là **proportional share** (relative weight), không gây hard throttle (dbytes=0 khi chỉ dùng weight). Weight chỉ quyết định phân bổ khi cạnh tranh, không giới hạn tuyệt đối.
+- **C:** {{io.cost_qos}} là **cost-based QoS** (kernel 5.14+), model phức tạp hơn, ít dùng trực tiếp. Không phải metric throttle chính.
+- **D:** cgroups v2 **CÓ IO controller** ({{io.max}}, {{io.weight}}, {{io.stat}}, {{io.pressure}}). Chỉ v1 dùng {{blkio.throttle.*}}, {{blkio.weight}}.`
+  }
+  ,
+  {
+    id: 'qz-osnet-079',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java (Netty) xử lý 50k connection đồng thời. Dưới burst, **conntrack table** (nf_conntrack) đầy: {{nf_conntrack_count}} chạm {{nf_conntrack_max}}, log "nf_conntrack: table full, dropping packet". Service bị drop connection mới ngẫu nhiên. Nguyên nhân root cause và fix triệt để?',
+    options: [
+      'Connection tracking (conntrack) stateful firewall theo dõi **mỗi 4-tuple**. Burst tạo quá nhiều connection ngắn hạn (TIME_WAIT, ESTABLISHED) -> chạm max entries. Fix: **tăng nf_conntrack_max** (vd 1M) và **giảm timeout** ({{nf_conntrack_tcp_timeout_time_wait=30}}, {{nf_conntrack_tcp_timeout_established=300}})',
+      'conntrack chỉ track connection **inbound**, outbound không tính. Fix: bật {{nf_conntrack_tcp_loose=0}}',
+      'Java Netty không tái sử dụng connection (không keep-alive) -> mỗi request tạo conntrack entry mới. Fix: bật HTTP keep-alive pool',
+      'conntrack table full do **hash collision** (hashsize quá nhỏ). Fix: tăng {{nf_conntrack_buckets}} (hash table size) bằng {{nf_conntrack_max / 4}}'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **conntrack** (Netfilter connection tracking) lưu state cho **mỗi connection 4-tuple** (IP/port src/dst, protocol) để NAT, stateful firewall, {{ct}} match hoạt động. Mỗi entry tốn ~300-400 byte RAM.
+**Root cause:** Burst traffic tạo **hàng chục ngàn connection ngắn** (short-lived HTTP, health check, TLS handshake). Mỗi connection qua các state: {{SYN_SENT}} -> {{SYN_RECV}} -> {{ESTABLISHED}} -> {{FIN_WAIT}} -> {{TIME_WAIT}} -> {{CLOSE}}. Mặc định timeout: {{ESTABLISHED=5 days}}, {{TIME_WAIT=120s}}. Connection ngắnaccumulate -> chạm {{nf_conntrack_max}} (mặc định 65536 hoặc 262144 tuỳ RAM) -> kernel **drop packet mới** (SYN) -> connection fail ngẫu nhiên.
+**Fix triệt để:**
+1. **Tăng {{nf_conntrack_max}}**: {{sysctl -w net.netfilter.nf_conntrack_max=1000000}} (1M entries ~300-400MB RAM).
+2. **Giảm timeout** cho workload ngắn: {{nf_conntrack_tcp_timeout_time_wait=30}} (TIME_WAIT 30s thay 120s), {{nf_conntrack_tcp_timeout_established=300}} (5 phút thay 5 ngày), {{nf_conntrack_tcp_timeout_close_wait=30}}.
+3. **Tăng hash buckets**: {{nf_conntrack_buckets}} = {{nf_conntrack_max / 4}} (mặc định max/4) để giảm collision lookup.
+4. **Tắt conntrack cho traffic không cần** (raw table {{NOTRACK}} target) — vd health check internal, metadata server.
+**Tại sao các đáp án sai:**
+- **B:** conntrack track **cả inbound và outbound** (nếu qua netfilter). {{nf_conntrack_tcp_loose=0}} chỉ bỏ qua picking up connection mid-stream (loose mode), không giảm entry count.
+- **C:** Keep-alive **giúp giảm** connection count, nhưng **không phải root cause** ở đây. Dù có keep-alive, burst ngắn vẫn tạo nhiều connection. Cần tune kernel param.
+- **D:** Hash collision làm **tra cứu chậm** (O(n) bucket), không gây "table full, dropping packet". Tăng buckets giúp performance, không giải quyết entry limit.`
+  }
+  ,
+  {
+    id: 'qz-osnet-080',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java gọi API đối tác qua Internet (RTT 80ms, băng thông 1Gbps). Throughput một connection TCP chỉ ~50Mbps. {{ss -i}} cho thấy {{cwnd}} nhỏ, {{rtt}} ổn định. Kernel param nào cần tune để tăng throughput single connection?',
+    options: [
+      'Tăng {{tcp_rmem}} / {{tcp_wmem}} (min, default, max) để **receiver/sender window** mở rộng đủ **BDP = Bandwidth × RTT ≈ 10MB**, cho phép cwnd tăng',
+      'Bật {{tcp_slow_start_after_idle=0}} để cwnd không reset sau idle',
+      'Giảm {{tcp_retrans_collapse}} để tránh cwnd collapse khi loss',
+      'Bật {{tcp_mtu_probing=1}} để tự động tìm PMTU'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** Throughput 1 connection TCP ≈ **min(cwnd, rwnd) / RTT**.
+- **BDP (Bandwidth-Delay Product)** = 1Gbps × 80ms = **10 MB** (10,000,000 byte).
+- Window scale cho phép window tối đa 1GB (scale factor 14), **NHƯNG** window thực tế bị giới hạn bởi **socket buffer size** ({{tcp_rmem}}, {{tcp_wmem}}).
+- Linux **tcp_rmem/tcp_wmem** = 3 giá trị: **min, default, max** (byte). Mặc định thường: min=4KB, default=87KB, max=4-6 MB (tùy distro; tcp_wmem thường 4MB, tcp_rmem thường 6MB). **max < BDP 10MB** -> rwnd bị chặn ở max -> throughput lý thuyết max/0.08s, nhưng cwnd cũng cần buffer để tăng -> thực tế ~50Mbps.
+**Fix:** Tăng **max** lên ≥ BDP (có margin): {{net.ipv4.tcp_rmem='4096 87380 16777216'}}, {{net.ipv4.tcp_wmem='4096 65536 16777216'}} (16MB). Hoặc dùng **auto-tuning** (mặc định bật {{tcp_moderate_rcvbuf=1}}) nhưng max vẫn là trần.
+**Kiểm tra:** {{ss -i}} xem **rwnd** (receiver window advertised) và **cwnd**. Nếu rwnd < BDP -> tăng tcp_rmem max.
+**Tại sao các đáp án sai:**
+- **B:** {{tcp_slow_start_after_idle=0}} giúp giữ cwnd sau idle, không giải quyết trần buffer.
+- **C:** {{tcp_retrans_collapse}} (đã deprecated, thay bằng {{tcp_retrans_collapse}} logic trong TCP repair) liên quan retransmit, không giới hạn throughput steady-state.
+- **D:** {{tcp_mtu_probing}} tìm PMTU (Path MTU), không liên quan window size.`
+  }
+  ,
+  {
+    id: 'qz-osnet-081',
+    topic: 'osnet',
+    level: 'lead',
+    multi: true,
+    q: 'TLS 1.3 **Key Update** (post-handshake rekeying) và **Post-Handshake Client Authentication**. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Key Update: một bên gửi **KeyUpdate** message ({{update_requested=0/1}}). Cả hai bên **derive mới traffic secret** từ secret hiện tại (HKDF-Expand-Label "traffic key update"). **Không cần round-trip** nếu update_requested=0 (unidirectional); =1 thì peer cũng phải gửi KeyUpdate',
+      'Post-Handshake Client Auth: server gửi **CertificateRequest** sau handshake xong. Client trả **Certificate + CertificateVerify** (chứng chỉ + chữ ký trên transcript). Cho phép **đề xuất client cert khi cần** (vd upgrade quyền truy cập admin), không ép buộc lúc đầu',
+      'Key Update **reset sequence number** về 0 cho record layer mới, tránh IV reuse',
+      'Post-Handshake Client Auth **chỉ có trong TLS 1.3**, TLS 1.2 không hỗ trợ renegotiation client cert sau handshake'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+**A:** **Key Update (RFC 8446 §4.6.3)**: Mỗi bên có thể khởi động rekey bất cứ lúc nào. Gửi **KeyUpdate** message (content type handshake) với {{update_requested}}:
+- **0 (unidirectional)**: Chỉ sender derive key mới, receiver **cũng derive key mới** (để decrypt) nhưng **không bắt buộc gửi KeyUpdate ngược lại**. Dùng cho forward secrecy định kỳ (vd mỗi 1GB data hoặc 1 giờ).
+- **1 (bidirectional)**: Receiver **phải** gửi KeyUpdate ngược lại. Derive: {{HKDF-Expand-Label(current_secret, "traffic key update", "", Hash.length)}}. **Sequence number KHÔNG reset** (tiếp tục tăng), record layer dùng key mới cho record tiếp theo. IV = sequence number XOR static_iv (key mới).
+**B:** **Post-Handshake Client Auth (RFC 8446 §4.6.2)**: Server gửi **CertificateRequest** (có {{certificate_request_context}}, {{extensions}}) sau handshake. Client xác minh context, trả **Certificate** + **CertificateVerify** (chữ ký trên transcript handshake + context). Cho phép **step-up auth**: user login bằng password -> sau đó truy cập admin API -> server yêu cầu client cert (mTLS) -> client gửi cert smartcard/TPM. TLS 1.2 dùng **renegotiation** (RFC 5746) phức tạp, dễ bị attack; TLS 1.3 tách riêng, an toàn hơn.
+**Tại sao các đáp án sai:**
+- **C (SAI):** Key Update **KHÔNG reset sequence number**. Sequence number **tiếp tục tăng** trọn đời connection (64-bit, không bao giờ wrap). IV = seq_num XOR static_iv (derive từ key mới). Reset seq_num sẽ phá vỡ anti-replay và record layer logic.
+- **D (SAI):** TLS 1.2 **HỖ TRỢ renegotiation** (RFC 5746 secure renegotiation) cho phép server yêu cầu client cert sau handshake. TLS 1.3 **thay thế** bằng Post-Handshake Auth đơn giản, an toàn hơn — không phải "chỉ có trong 1.3".`
+  }
+  ,
+  {
+    id: 'qz-osnet-082',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'HTTP/2 connection trên network RTT 100ms. Client set {{SETTINGS_INITIAL_WINDOW_SIZE=1MB}} (mặc định 64KB). Server gửi response 5MB. Không có WINDOW_UPDATE từ client. Bao nhiêu data server có thể gửi trước khi bị block?',
+    options: [
+      '64KB (mặc định), client phải gửi WINDOW_UPDATE mới gửi tiếp',
+      '1MB (client advertised window). Server gửi 1MB rồi **block** chờ client gửi WINDOW_UPDATE (client đọc data, giải phóng buffer, gửi WINDOW_UPDATE tăng window)',
+      '5MB (toàn bộ response), flow control chỉ áp dụng cho request body, không áp dụng response',
+      '0 byte, server phải chờ client gửi WINDOW_UPDATE trước khi gửi byte nào'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** HTTP/2 **flow control** là **credit-based, receiver-driven**.
+- Mỗi endpoint (client/server) maintain **send window** cho **mỗi stream** và **connection**. Window khởi tạo bằng **SETTINGS_INITIAL_WINDOW_SIZE** của **peer** (người nhận).
+- Câu hỏi: **Client** set {{SETTINGS_INITIAL_WINDOW_SIZE=1MB}} -> **Server** (sender) có **credit 1MB** cho stream đó.
+- Server gửi response 5MB -> **gửi được 1MB** (window exhausted) -> **block** (không gửi DATA frame thêm).
+- Client nhận data, ứng dụng **đọc/process** -> buffer rảnh -> client gửi **WINDOW_UPDATE** (stream hoặc connection) tăng credit -> server tiếp tục gửi.
+- **Connection-level window** (mặc định 64KB, có thể set lớn hơn qua SETTINGS) cũng áp dụng song song: tổng data trên tất cả stream không vượt connection window.
+**Số liệu:** RTT 100ms. Nếu client xử lý chậm (vd 200ms/block), server gửi 1MB -> chờ 200ms -> gửi 1MB tiếp -> throughput hiệu dụng ≈ 1MB / 300ms ≈ **27 Mbps** (thấp hơn line rate). Tăng INITIAL_WINDOW_SIZE (vd 16MB) + client đọc nhanh (async, không block event loop) -> throughput cao.
+**Tại sao các đáp án sai:**
+- **A:** Mặc định 64KB chỉ áp dụng khi **client không set SETTINGS**. Câu hỏi client set 1MB.
+- **C:** Flow control áp dụng **cả request VÀ response** (bidirectional). Stream data frame đều chịu flow control.
+- **D:** Server **có** credit ban đầu (1MB), không cần chờ WINDOW_UPDATE trước khi gửi byte đầu.`
+  }
+  ,
+  {
+    id: 'qz-osnet-083',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Java Netty server dùng native epoll transport (EpollEventLoopGroup). Dưới load cao, CPU usage không đều: 1 thread 100%, các thread khác 10-20%. Tham số nào cần tune để cân bằng load?',
+    options: [
+      '{{ioRatio}} (mặc định 50): % thời gian event loop dành cho I/O vs task queue. Giảm ioRatio (vd 30) để event loop kiểm tra I/O nhiều hơn, giảm độ trễ, nhưng tăng CPU overhead',
+      '{{selectorStrategy}}: chọn SelectorProvider. Đổi sang NIO selector để cân bằng',
+      '{{taskQueue}}: dùng MpscQueue thay SingleThreadQueue',
+      '{{childOption(ChannelOption.SO_REUSEPORT)}}: bật SO_REUSEPORT cho server socket để kernel phân phối connection'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** Netty **Event Loop** (1 thread mỗi loop) chạy vòng lặp: **I/O (selector.select)** -> **xử lý key đã chọn** -> **chạy task queue**. {{ioRatio}} (mặc định **50**) chia thời gian mỗi vòng giữa I/O và task: budget task ≈ thời gian I/O x ioRatio / (100 - ioRatio). ioRatio=50 -> chia 50/50. 1 thread 100% nghĩa event loop đó bị kiệt (nhiều kết nối sẵn sàng I/O hoặc hàng task đổ vào loop đó). Giảm ioRatio (vd 30) -> chạy ít task mỗi vòng, quay lại select sớm hơn -> kiểm tra I/O nhiều lại, giảm độ trễ, trade-off là wakeup/CPU overhead cao hơn. Tăng ioRatio -> xử lý nhiều task mỗi vòng.
+{{ioRatio}} **không** chia connection giữa các thread (mỗi connection gắn với event loop trọn đời sau khi accept). Nếu 1 thread nóng vì 1 channel/chuỗi kết nối quá nóng, ioRatio không đủ: cần tăng số worker thread (vd {{new EpollEventLoopGroup(Runtime.getRuntime().availableProcessors() * 2)}}) hoặc chia shard kết nối. Netty mặc định số thread = availableProcessors x 2 (không phải 1 thread), boss group round-robin connection đã accept đến các worker.
+**Tại sao các đáp án sai:**
+- **B:** {{selectorStrategy}} chỉ chọn Selector implementation, không ảnh hưởng phân phối connection.
+- **C:** Task queue type (Mpsc/SingleThread) ảnh hưởng enqueue/dequeue performance, không cân bằng load giữa thread.
+- **D:** {{SO_REUSEPORT}} giúp kernel **chia accept** giữa nhiều socket listen cùng cổng (boss side) — cần boss group nhiều thread và dùng {{option(...)}} trên server socket, không phải {{childOption(...)}} (đặt trên channel đã accept). Worker quản lý socket đã accept trọn đời, nên SO_REUSEPORT không cân bằng carga giữa worker thread.`
+  }
+  ,
+  {
+    id: 'qz-osnet-084',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'JVM chạy trong container cgroups v2. App dùng **DNS over HTTPS (DoH)** qua {{java.net.http.HttpClient}} để resolve hostname, bypass system resolver (glibc). Cấu hình JVM nào KHÔNG ảnh hưởng đến DoH resolution?',
+    options: [
+      '{{networkaddress.cache.ttl}} / {{networkaddress.cache.negative.ttl}}',
+      '{{sun.net.spi.nameservice.provider.1}} (custom NameService SPI)',
+      '{{jdk.net.useSystemProxies}} / {{https.proxyHost}}',
+      '{{/etc/resolv.conf}} (search domain, ndots, nameserver)'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng (D):** **DNS over HTTPS (DoH)** gửi query DNS qua **HTTPS request** đến DoH server (vd Cloudflare 1.1.1.1, Google 8.8.8.8). Resolution **không qua system resolver (glibc)** -> **không đọc {{/etc/resolv.conf}}**, không dùng {{search}}, {{ndots}}, {{nameserver}}.
+**Các cấu hình KHẢNH HƯỞNG DoH:**
+- **A:** {{networkaddress.cache.ttl/negative.ttl}} — **JVM cache** InetAddress.getByName() kết quả. DoH client (HttpClient) **trả InetAddress** -> cache JVM **vẫn áp dụng**. Set ttl=0 hoặc thấp để tôn trọng TTL từ DoH response.
+- **B:** {{sun.net.spi.nameservice.provider.1}} — **NameService SPI** cho phép plug custom resolver. Nếu provider dùng DoH, thì SPI config quyết định **hành vi**. JVM built-in provider ({{sun.net.spi.nameservice.dns.DNSNameService}}) dùng glibc, **không** dùng DoH. Custom provider có thể dùng DoH.
+- **C:** {{jdk.net.useSystemProxies}}, {{https.proxyHost}} — DoH là **HTTPS request**. Nếu container cần proxy để ra Internet -> **proxy config ảnh hưởng** đến DoH request.
+**Kết luận:** Chỉ **{{/etc/resolv.conf}}** (system resolver config) **KHÔNG ảnh hưởng** DoH, vì DoH bypass hẳn system resolver.
+**Tại sao các đáp án sai:**
+- **A, B, C** đều có khả năng ảnh hưởng (cache, SPI provider, proxy cho HTTPS request).`
+  }
+  ,
+  {
+    id: 'qz-osnet-085',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'Certificate Transparency (CT) logs và SCT (Signed Certificate Timestamp). Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'CT log là **append-only public log** (Merkle tree) lưu chứng chỉ TLS đã cấp. CA **bắt buộc** submit chứng chỉ vào ≥ 2 CT log (Chrome/Apple policy). Log server ký **SCT** (timestamp + signature) trả cho CA',
+      'SCT được nhúng vào chứng chỉ (extension {{1.3.6.1.4.1.11129.2.4.2}}), hoặc gửi qua **TLS extension (signed_certificate_timestamp)** trong handshake, hoặc **OCSP stapling**. Browser verify SCT signature bằng public key của log',
+      'CT log **mã hoá** chứng chỉ để bảo vệ privacy. Chỉ CA và log operator xem được nội dung',
+      'SCT **thay thế** OCSP/CRL: browser chỉ check SCT, không cần check revocation'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+**A:** **Certificate Transparency (RFC 6962, RFC 9162)**: Mục đích **phát hiện mis-issuance** (CA cấp cert sai/độc hại). **CT log** = **append-only**, **public**, **Merkle tree** (tamper-evident). CA submit **precertificate** hoặc certificate -> log trả **SCT** (Signed Certificate Timestamp: timestamp + signature của log). **Chrome/Apple/Firefox policy**: chứng chỉ công khai (public TLS) **bắt buộc** có SCT từ **≥ 2 log** khác nhau (diversity) mới tin cậy. Log operator độc lập (Google, Cloudflare, DigiCert, v.v.).
+**B:** SCT **delivery** 3 cách (RFC 6962 §3.3 / RFC 8446):
+1. **X.509v3 extension** (OID {{1.3.6.1.4.1.11129.2.4.2}}) nhúng trong cert — CA nhúng SCT khi ký cert.
+2. **TLS extension** {{signed_certificate_timestamp}} (RFC 8446 §4.2.10) gửi trong handshake — server gửi SCT cùng cert (OCSP stapling style).
+3. **OCSP stapling** — SCT trong OCSP response (ít dùng).
+Browser **verify SCT signature** bằng **public key của CT log** (danh sách log tin cậy nhúng trong browser/OS). SCT hợp lệ = log đã thấy cert tại timestamp đó.
+**Tại sao các đáp án sai:**
+- **C (SAI):** CT log **KHÔNG mã hoá** chứng chỉ. Log **public**, ai cũng có thể query (vd {{curl https://ct.googleapis.com/logs/argon2024/ct/v1/get-entries}}). Transparency = **minh bạch**, không phải privacy.
+- **D (SAI):** SCT **KHÔNG thay thế** revocation checking (OCSP/CRL). SCT chỉ chứng minh **cert từng được log** (existential proof). Cert vẫn có thể **bị revoke** sau (private key lộ, domain chuyển chủ). Browser **vẫn check OCSP/CRL** (hoặc CRLite, OCSP stapling) **bên cạnh** SCT.`
+  }
 );
