@@ -18332,7 +18332,341 @@ Cache trong memory keyed by Order: put khi updatedAt T1, sau khi cập nhật tr
 ### Trả lời mẫu khi phỏng vấn
 "HashMap chọn bucket bằng hashCode lúc insert và lúc lookup; nếu hashCode đổi do field mutable, entry nằm bucket cũ và get trả null dù id giống. Đây là lỗi contract với key mutable. Tôi chỉ dùng khóa bất biến (id sau persist hoặc business key) trong equals/hashCode, không dùng updatedAt/trạng thái; nếu cần cache entity, dùng key ổn định hoặc quản lý cache rõ ràng. Với entity transient id null, cũng phải có fallback để không hai entity mới bị coi equals."
 `,
-},
+  },
+  {
+    id: 'qz-sql-087',
+    topic: 'sql', level: 'mid',
+    q: `Bảng {{orders}} có cột {{user_id}} cho phép NULL (đơn của khách vãng lai). Cần liệt kê mỗi đơn kèm tên khách:
+~~~sql
+SELECT o.id, o.amount, u.name
+FROM orders o
+JOIN users u ON u.id = o.user_id;
+~~~
+Có tổng 150 đơn, trong đó 20 đơn có {{user_id}} là NULL. Kết quả trả về bao nhiêu dòng?`,
+    options: [
+      '150 dòng, đơn NULL user_id vẫn hiện kèm tên khách NULL',
+      '130 dòng, 20 đơn có user_id NULL bị loại bỏ',
+      'Báo lỗi "cột không cho phép NULL khi JOIN"',
+      '150 dòng, SQL coi NULL khớp NULL nên không mất đơn nào'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: 130 dòng, 20 đơn có user_id NULL bị loại bỏ.**
+
+### Vì sao đúng
+INNER JOIN chỉ giữ hàng khi điều kiện ON trả về TRUE. Trong SQL, so sánh bất kỳ giá trị nào với NULL (kể cả NULL = NULL) cho UNKNOWN, không phải TRUE. Vì vậy 20 đơn có {{user_id}} NULL không khớp hàng users nào, bị loại khỏi kết quả, còn 130 đơn có user_id hợp lệ. INNER JOIN trên khoá ngoại nullable làm mất dữ liệu âm thầm.
+
+### Vì sao các phương án còn lại sai
+- **150 dòng, tên khách NULL**: đó là LEFT JOIN (giữ bảng trái), không phải INNER JOIN.
+- **Báo lỗi**: SQL cho phép JOIN trên cột nullable, chỉ cho kết quả khác mong đợi.
+- **NULL khớp NULL**: theo logic ba giá trị của SQL, NULL = NULL là UNKNOWN chứ không phải TRUE.
+
+> Senior tip: nếu mọi đơn phải thuộc một khách, hãy đặt {{user_id}} NOT NULL ở schema để lỗi bị bắt ngay tại thiết kế thay vì vào lúc truy vấn.`
+  },
+  {
+    id: 'qz-sql-088',
+    topic: 'sql', level: 'mid',
+    q: `Bảng {{orders}} có cột {{status}} cho phép NULL (một số đơn chưa xác định trạng thái). Chạy:
+~~~sql
+SELECT status, COUNT(*) AS so_lan
+FROM orders
+GROUP BY status;
+~~~
+Có tổng 1.000 đơn, trong đó 30 đơn có {{status}} NULL. Phát biểu nào đúng về kết quả?`,
+    options: [
+      '30 đơn NULL bị loại, chỉ còn 970 đơn được đếm',
+      'Mỗi đơn NULL thành một nhóm riêng, tạo ra 30 nhóm NULL',
+      'Báo lỗi vì cột dùng GROUP BY chứa NULL',
+      'Tất cả 30 đơn NULL gom thành một nhóm, cột status hiển thị NULL và COUNT = 30'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: 30 đơn NULL gom thành một nhóm, status hiển thị NULL và COUNT = 30.**
+
+### Vì sao đúng
+GROUP BY gom các hàng có giá trị bằng nhau. Trong SQL, tất cả các giá trị NULL được coi là cùng một nhóm cho mục đích GROUP BY (khác với phép so sánh bằng trong WHERE). Vì vậy 30 đơn có status NULL tạo thành một nhóm duy nhất, dòng kết quả có status = NULL và COUNT(*) = 30. Tổng số nhóm bằng các giá trị status khác nhau cộng thêm một nhóm NULL.
+
+### Vì sao các phương án còn lại sai
+- **30 đơn NULL bị loại**: GROUP BY không bỏ dòng do giá trị NULL, chỉ điều kiện WHERE cột IS NULL mới loại.
+- **Mỗi NULL một nhóm**: tất cả NULL được gộp vào cùng một nhóm, không tách riêng.
+- **Báo lỗi**: SQL cho phép GROUP BY trên cột nullable.
+
+### Ví dụ số liệu
+~~~text
+status  | so_lan
+NEW     | 400
+PAID    | 570
+NULL    | 30
+~~~
+
+> Senior tip: nếu báo cáo không muốn nhóm NULL, hãy thêm {{WHERE status IS NOT NULL}} trước GROUP BY, hoặc gán nhãn cho NULL bằng {{COALESCE(status, 'CHUA_XAC_DINH')}}.
+`
+  },
+  {
+    id: 'qz-sql-089',
+    topic: 'sql', level: 'senior',
+    q: `Cần báo cáo: mỗi ngày, số đơn hàng và chênh lệch so với ngày hôm trước. Lần đầu viết:
+~~~sql
+SELECT order_date, COUNT(*) AS so_don,
+       so_don - LAG(so_don) OVER (ORDER BY order_date) AS chenh_lech
+FROM orders
+GROUP BY order_date;
+~~~
+Query báo lỗi. Vì sao?`,
+    options: [
+      'LAG không được dùng kèm ORDER BY trong cửa sổ',
+      'Không thể dùng alias {{so_don}} trong cùng lệnh SELECT với hàm cửa sổ; hàm cửa sổ chạy sau GROUP BY, nên cần truy vấn con hoặc CTE',
+      'ORDER BY cuối lệnh đã sắp xếp rồi nên hàm cửa sổ không cần ORDER BY thêm',
+      'COUNT(*) không thể kết hợp với hàm cửa sổ, chỉ dùng với GROUP BY'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: không thể dùng alias trong cùng mức SELECT; hàm cửa sổ chạy sau GROUP BY.**
+
+### Vì sao đúng
+Thứ tự xử lý logic của SQL: FROM → WHERE → GROUP BY → hàm cửa sổ → SELECT (alias được đặt ở đây) → ORDER BY. {{so_don}} là alias của COUNT(*) nằm trong SELECT, khi hàm cửa sổ LAG chạy alias đó chưa tồn tại. Ngoài ra, hàm cửa sổ không thể lồng ngay sau hàm tổng hợp cùng cấp. Cách viết đúng cần một cấp truy vấn khác:
+
+~~~sql
+WITH daily AS (
+  SELECT order_date, COUNT(*) AS so_don
+  FROM orders
+  GROUP BY order_date
+)
+SELECT order_date, so_don,
+       so_don - LAG(so_don) OVER (ORDER BY order_date) AS chenh_lech
+FROM daily;
+~~~
+
+### Vì sao các phương án còn lại sai
+- **LAG không dùng ORDER BY**: sai, ORDER BY trong OVER() là bắt buộc khi muốn sắp xếp cửa sổ (xếp hạng, chạy giữ).
+- **ORDER BY cuối lệnh đã xong**: ORDER BY cuối chỉ sắp xếp kết quả hiển thị, không tạo dữ liệu cho hàm cửa sổ.
+- **COUNT(*) không kết hợp được**: sai, COUNT(*) hoàn toàn dùng trong cửa sổ (ví dụ COUNT(*) OVER ()), chỉ không được lồng trực tiếp sau GROUP BY cùng cấp.
+
+> Senior tip: nhớ "hàm cửa sổ sau GROUP BY". Muốn sắp xếp theo cột vừa tính tổng, hãy bọc vào CTE hoặc truy vấn con, sau đó mới gọi LAG/LEAD/FIRST_VALUE.`
+  },
+  {
+    id: 'qz-sql-090',
+    topic: 'sql', level: 'senior',
+    q: `Bảng {{orders}} có cột {{status}} cho phép NULL. Chạy:
+~~~sql
+SELECT * FROM orders
+WHERE status IN ('NEW', NULL);
+~~~
+Có tổng 100 đơn: 40 đơn status NEW, 30 đơn PAID, 30 đơn status NULL. Kết quả trả về bao nhiêu dòng?`,
+    options: [
+      '40 dòng, chỉ đơn status NEW',
+      '70 dòng, đơn NEW và đơn NULL',
+      '0 dòng',
+      'Báo lỗi vì IN không cho phép NULL'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: 40 dòng, chỉ đơn status NEW.**
+
+### Vì sao đúng
+{{status IN ('NEW', NULL)}} hiểu là {{status = 'NEW' OR status = NULL}}.
+- Đơn NEW: TRUE hoặc ... = TRUE → giữ.
+- Đơn PAID: FALSE OR UNKNOWN = UNKNOWN, WHERE chỉ giữ TRUE → loại.
+- Đơn NULL: UNKNOWN OR UNKNOWN = UNKNOWN → loại.
+Kết quả chỉ còn 40 đơn NEW. Điểm khác biệt so với NOT IN: NOT IN gặp một NULL trong tập con làm toàn bộ kết quả rỗng (xem câu qz-sql-060), còn IN chỉ UNKNOWN cho các dòng không khớp.
+
+### Vì sao các phương án còn lại sai
+- **70 dòng NEW và NULL**: NULL so với NULL là UNKNOWN, không phải TRUE, nên đơn NULL không vào kết quả.
+- **0 dòng**: đó là hành vi của NOT IN khi tập con có NULL, không phải IN.
+- **Báo lỗi**: SQL cho phép NULL trong danh sách IN, chỉ cho kết quả khác mong đợi.
+
+> Senior tip: khi dùng IN, hãy đảm bảo danh sách không chứa NULL nếu không muốn xử lý logic ba giá trị; cần bao gồm cả đơn NULL thì viết rõ {{status = 'NEW' OR status IS NULL}}.
+`
+  },
+  {
+    id: 'qz-sql-091',
+    topic: 'sql', level: 'lead',
+    multi: true,
+    q: `Bảng {{events}} 50 triệu dòng. Hai truy vấn phổ biến:
+1. {{WHERE tenant_id = 5}}
+2. {{WHERE tenant_id = 5 AND created_at > '2026-01-01'}}
+Chọn 2 thiết kế index phù hợp nhất. (Chọn 2)`,
+    options: [
+      '{{CREATE INDEX ON events (tenant_id, created_at)}} — tiền tố trái khớp cả hai truy vấn',
+      '{{CREATE INDEX ON events (created_at, tenant_id)}} — cột có nhiều giá trị khác nhau nên đặt đầu để chọn lọc tốt hơn',
+      '{{CREATE INDEX ON events (tenant_id)}} — đủ cho truy vấn 1, và truy vấn 2 dùng được cột đầu để lọc tenant rồi mới kiểm tra ngày',
+      'Tăng {{shared_buffers}} lên 90% RAM để toàn bộ index nằm trong bộ nhớ'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: (tenant_id, created_at) và (tenant_id).**
+
+### Vì sao 0 đúng
+Index composite hoạt động theo quy tắc tiền tố trái: các cột đầu dùng cho điều kiện bằng, cột sau dùng cho khoảng hoặc sắp xếp. Index (tenant_id, created_at) phục vụ truy vấn 1 qua cột tenant_id, và phục vụ truy vấn 2 qua cả hai: định vị tenant_id = 5 rồi quét created_at liên tiếp. ORDER BY created_at nếu có cũng được index hỗ trợ.
+
+### Vì sao 2 đúng
+Truy vấn 1 chỉ cần cột tenant_id, nên index (tenant_id) đã đủ. Với truy vấn 2, index (tenant_id) định vị nhóm tenant_id = 5, sau đó kiểm tra created_at trên các dòng đó — vẫn dùng index, dù không tối ưu bằng index hai cột khi mỗi tenant có rất nhiều dòng.
+
+### Vì sao 1 và 3 sai
+- **(created_at, tenant_id)**: cột range created_at đứng trước làm hỏng tiền tố trái; truy vấn tenant_id = 5 đơn lẻ không dùng được phần tenant_id của index, planner gần như quét toàn bộ index.
+- **shared_buffers 90%**: mức này quá cao (thường khuyên 25% RAM), và bộ nhớ đệm không thay đổi việc index cần khớp tiền tố trái với câu truy vấn.
+
+> Senior tip: huyền thoại "cột chọn lọc cao nhất đặt đầu" là sai. Thứ tự cột phải tuân theo cách truy vấn lọc: cột bằng trước, cột khoảng/sắp xếp sau. Kiểm chứng bằng EXPLAIN: nếu thấy Index Scan trên tiền tố trái là đạt, Seq Scan trên index lớn là sai thiết kế.`
+  },
+  {
+    id: 'qz-sql-092',
+    topic: 'sql', level: 'senior',
+    q: `EXPLAIN ANALYZE của một truy vấn join cho: dự kiến {{rows=100}} nhưng thực tế {{actual rows=100.000}} trên cùng một nút. Planner chọn Nested Loop và truy vấn chạy chậm. Nguyên nhân và cách sửa?`,
+    options: [
+      'Thiếu index trên cột join → tạo index',
+      'Bảng quá lớn so với bộ nhớ → tăng {{shared_buffers}}',
+      'Thống kê kế hoạch cũ (stale statistics) → chạy {{ANALYZE}} hoặc {{VACUUM ANALYZE}} để làm mới {{pg_stats}}',
+      'Truy vấn viết sai cách → viết lại thành truy vấn con'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: thống kê cũ, chạy ANALYZE để làm mới pg_stats.**
+
+### Vì sao đúng
+Planner PostgreSQL ước lượng số hàng từ thống kê trong {{pg_stats}} (thu thập bởi ANALYZE/autovacuum). Sau khi bulk load, xóa hoặc cập nhật lượng lớn dữ liệu, thống kê trở nên cũ, planner ước lượng sai: tưởng 100 hàng nhưng thực tế 100.000, nên chọn Nested Loop (tốt cho tập nhỏ) thay vì Hash Join, gây random I/O khủng khiếp. Chạy {{ANALYZE}} (hoặc {{VACUUM ANALYZE}}) làm mới thống kê, planner chọn kế hoạch phù hợp lại.
+
+### Vì sao các phương án còn lại sai
+- **Thiếu index tạo index**: vấn đề ở đây là kế hoạch chọn sai do ước lượng sai, không phải thiếu index.
+- **shared_buffers**: bộ nhớ đệm không liên quan đến sai số estimated vs actual rows.
+- **Viết lại truy vấn**: câu lệnh không sai, chỉ cần thống kê chính xác.
+
+### Kiểu phân biệt
+~~~text
+Estimated rows ≪ actual rows trên cùng node  -> thống kê cũ -> ANALYZE
+Estimated rows chuẩn nhưng vẫn chậm          -> xem Sort/Hash spill, thiếu index, lock
+~~~
+
+> Senior tip: sau mỗi batch import lớn hoặc xóa hàng triệu dòng, hãy chạy {{ANALYZE}} trên bảng affected. Theo dõi {{last_analyze}} trong {{pg_stat_all_tables}} để biết bảng nào cần làm mới thống kê.`
+  },
+  {
+    id: 'qz-sql-093',
+    topic: 'sql', level: 'mid',
+    q: `Cần xóa khách chưa từng đặt hàng. Kiểm tra trên một khách với hai điều kiện:
+(A) {{WHERE id NOT IN (SELECT order_id FROM orders WHERE 1 = 0)}}  (tập con rỗng)
+(B) {{WHERE id NOT IN (SELECT user_id FROM orders)}}  (tập con có vài giá trị NULL)
+Phát biểu nào đúng?`,
+    options: [
+      'Cả hai đều xóa toàn bộ khách',
+      'Cả hai đều không xóa ai',
+      '(A) xóa tất cả khách; (B) không xóa ai vì NULL làm mọi phép NOT IN thành UNKNOWN',
+      '(A) không xóa ai; (B) xóa tất cả khách'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: (A) xóa tất cả khách; (B) không xóa ai.**
+
+### Vì sao đúng
+NOT IN được viết lại thành chuỗi AND các phép "không bằng".
+- (A) tập con rỗng: không có giá trị NULL, và không có giá trị nào làm phép sai → điều kiện TRUE cho mọi khách → xóa tất cả.
+- (B) tập con có NULL: {{id NOT IN (a, b, NULL)}} nghĩa là {{id <> a AND id <> b AND id <> NULL}}. Mà {{id <> NULL}} luôn UNKNOWN, và TRUE AND UNKNOWN = UNKNOWN. WHERE chỉ giữ điều kiện TRUE, nên không khách nào thỏa → không xóa ai.
+Chỉ cần **một** NULL trong tập con là NOT IN "hủy" toàn bộ kết quả — bẫy này cực kỳ nguy hiểm trên production vì dữ liệu test ban đầu có thể không có NULL.
+
+### Vì sao các phương án còn lại sai
+- **Cả hai xóa hết**: (B) bị NULL phá hủy.
+- **Cả hai không xóa**: (A) tập con rỗng không ảnh hưởng, tất cả điều kiện TRUE.
+- **Ngược (A) không xóa, (B) xóa hết**: ngược hoàn toàn với thực tế.
+
+### Cách an toàn
+Dùng NOT EXISTS, không bị ảnh hưởng bởi NULL:
+~~~sql
+DELETE FROM customers c
+WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = c.id);
+~~~
+
+> Senior tip: quy tắc riêng cho DELETE/UPDATE — NOT IN với tập con có thể NULL là lỗi nghiêm trọng; review code nên coi đây là lỗi tự động. Mặc định dùng NOT EXISTS hoặc LEFT JOIN ... IS NULL cho bài toán "không tồn tại".`
+  },
+  {
+    id: 'qz-sql-094',
+    topic: 'sql', level: 'lead',
+    multi: true,
+    q: `Về {{INSERT ... ON CONFLICT}} trên PostgreSQL 15, phát biểu nào đúng? (Chọn 2)`,
+    options: [
+      'Conflict target (ví dụ {{ON CONFLICT (email)}}) phải trùng với một ràng buộc UNIQUE hoặc PK đã tồn tại',
+      '{{DO NOTHING}} có thể bỏ qua conflict target, lúc đó áp dụng cho mọi loại xung đột',
+      '{{DO UPDATE}} không cần khai báo conflict target, PostgreSQL tự suy ra cột trùng',
+      '{{EXCLUDED}} chứa bản ghi cũ đang có trong bảng trước khi xung đột'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: conflict target phải khớp ràng buộc; DO NOTHING có thể không khai báo target.**
+
+### Vì sao 0 đúng
+{{ON CONFLICT (email)}} yêu cầu cột (email) có ràng buộc UNIQUE hoặc là PK. PostgreSQL cần biết xung đột xảy ra ở đâu để quyết định xử lý conflict. Nếu không có ràng buộc phù hợp, câu lệnh báo lỗi.
+
+### Vì sao 1 đúng
+Khi chỉ viết {{ON CONFLICT DO NOTHING}} mà không liệt kê cột, PostgreSQL áp dụng cho **mọi** xung đột ràng buộc (UNIQUE/PK/exclusion) trên bảng. Hữu ích khi chỉ muốn chèn nếu chưa tồn tại, không quan tâm xung đột ở cột nào.
+
+### Vì sao 2 và 3 sai
+- **DO UPDATE không cần target**: sai, {{DO UPDATE}} bắt buộc phải có conflict target để PostgreSQL biết cột nào bị xung đột và áp cập nhật cho đúng hàng.
+- **EXCLUDED chứa bản ghi cũ**: sai, EXCLUDED là **dòng đề xuất chèn** (giá trị mới), bản ghi cũ là hàng hiện có trong bảng, truy cập trực tiếp bằng tên bảng.
+
+### Ví dụ
+~~~sql
+-- Chèn, nếu email trùng thì bỏ qua (bất kỳ ràng buộc nào cũng bị bỏ qua)
+INSERT INTO users (email, name) VALUES ('a@x.com', 'Lan') ON CONFLICT DO NOTHING;
+
+-- Chèn, nếu email trùng thì cập nhật tên (phải có UNIQUE (email))
+INSERT INTO users (email, name) VALUES ('a@x.com', 'Lan Mới')
+ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name;
+~~~
+
+> Senior tip: DO NOTHING không cần target nhưng cũng không báo cho bạn biết chèn thành công hay bị bỏ qua; cần biết thì dùng {{RETURNING id}} hoặc kiểm tra số hàng bị ảnh hưởng. DO UPDATE luôn kèm target và dùng EXCLUDED để lấy giá trị mới.`
+  },
+  {
+    id: 'qz-sql-095',
+    topic: 'sql', level: 'senior',
+    q: `Cần tìm khách hàng có tổng tiền tất cả đơn lớn hơn 10 triệu VÀ đơn hàng lớn nhất của họ lớn hơn 5 triệu. Câu SQL nào đúng?`,
+    options: [
+      '{{SELECT customer_id FROM orders GROUP BY customer_id HAVING SUM(amount) > 10000000 AND MAX(amount) > 5000000}}',
+      '{{SELECT customer_id FROM orders WHERE SUM(amount) > 10000000 AND MAX(amount) > 5000000 GROUP BY customer_id}}',
+      '{{SELECT customer_id FROM orders GROUP BY customer_id WHERE SUM(amount) > 10000000 AND MAX(amount) > 5000000}}',
+      '{{HAVING}} có thể viết trước {{GROUP BY}} để lọc sớm hơn'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: GROUP BY rồi HAVING với hai hàm tổng hợp.**
+
+### Vì sao đúng
+Thứ tự logic: FROM → WHERE → GROUP BY → HAVING → SELECT. HAVING chạy sau khi đã gom nhóm, nên có thể dùng {{SUM(amount)}} (tổng từng nhóm) và {{MAX(amount)}} (đơn lớn nhất trong nhóm) cùng lúc. Câu trả về customer_id chỉ những nhóm thỏa cả hai điều kiện.
+
+### Vì sao các phương án còn lại sai
+- **WHERE với SUM/MAX**: WHERE chạy trước GROUP BY, trên từng hàng lẻ, không thấy hàm tổng hợp của nhóm → lỗi cú pháp.
+- **GROUP BY ... WHERE**: thứ tự từ khóa sai, WHERE phải đứng trước GROUP BY.
+- **HAVING trước GROUP BY**: sai thứ tự, HAVING cần nhóm đã tồn tại.
+
+### Ví dụ số liệu
+~~~text
+customer_id | amount
+1           | 6.000.000
+1           | 5.000.000   -> SUM = 11M > 10M, MAX = 6M > 5M => giữ
+2           | 9.000.000   -> SUM = 9M < 10M => loại
+3           | 7.000.000
+3           | 2.000.000   -> SUM = 9M => loại
+~~~
+
+> Senior tip: khi cần nhiều tiêu chí tổng hợp khác nhau trên cùng nhóm (tổng, lớn nhất, nhỏ nhất, số lần), hãy viết tất cả vào một HAVING thay vì truy vấn nhiều lần.`
+  },
+  {
+    id: 'qz-sql-096',
+    topic: 'sql', level: 'senior',
+    q: `EXPLAIN ANALYZE hiển thị node {{Sort}} với chi tiết "Sort Method: external merge Disk: 12.500kB". Nghĩa là gì và xử lý sao cho đúng?`,
+    options: [
+      'Ổ cứng DB hết trống → mua ổ mới',
+      'Index bị hỏng → chạy {{REINDEX}}',
+      'Truy vấn viết sai cú pháp → viết lại câu lệnh',
+      '{{work_mem}} quá nhỏ nên PostgreSQL không xếp hết trong bộ nhớ, viết tạm ra disk → tăng {{work_mem}} hoặc tạo index để tránh bước sắp xếp'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: work_mem quá nhỏ, sort ghi tạm ra disk.**
+
+### Vì sao đúng
+Khi ORDER BY, GROUP BY, DISTINCT hoặc Merge Join cần sắp xếp lượng lớn dữ liệu, PostgreSQL dùng work_mem để xếp trong bộ nhớ. Nếu dữ liệu vượt work_mem, nó dùng "external merge": viết chuỗi dữ liệu ra các tệp tạm trên disk rồi hợp nhất. Disk chậm hơn RAM nhiều lần, nên truy vấn chậm rõ rệt (thấy qua actual time tăng trong EXPLAIN ANALYZE). Cách xử lý: tăng {{work_mem}} cho session/truy vấn, hoặc tạo index để PostgreSQL đọc đã có thứ tự và bỏ qua node Sort.
+
+### Vì sao các phương án còn lại sai
+- **Ổ cứng hết trống**: external merge dùng tệp tạm nhưng không có nghĩa hệ thống hết ổ; đây là cấu hình bộ nhớ, không phải thiếu ổ cứng.
+- **REINDEX**: index hỏng không tạo ra node Sort; REINDEX không cải thiện việc sắp xếp dữ liệu truy vấn.
+- **Viết sai cú pháp**: truy vấn chạy được và có node Sort, rõ ràng cú pháp hợp lệ.
+
+### Kiểm tra
+~~~text
+SHOW work_mem;          -- xem giới hạn hiện tại (mặc định thường 4MB)
+SET work_mem = '64MB';  -- tăng cho phiên làm việc, sau đó chạy lại EXPLAIN ANALYZE
+~~~
+Nếu Disk giảm xuống 0 và Sort Method thành "in-memory" là vấn đề đã cải thiện.
+
+> Senior tip: work_mem là **mỗi phép sắp xếp/hash trong một truy vấn**, không phải tổng cho toàn câu. Một join có nhiều Sort/Hash có thể dùng nhiều lần work_mem. Tăng quá cao với nhiều kết nối đồng thời có thể làm tràn RAM server. Ưu tiên tạo index phù hợp để loại bỏ Sort trước khi tăng work_mem.`
+  }
 );
 
 
