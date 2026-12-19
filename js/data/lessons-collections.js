@@ -7346,4 +7346,397 @@ class Solution {
     'ArrayList'
   ]
 },
+{
+  id: 'lesson-collections-028',
+  track: 'collections',
+  order: 28,
+  title: 'NavigableMap: tra cuu hai chieu va view khoang, bat trai IllegalArgumentException',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Dung {{floorEntry}}/{{ceilingEntry}}/{{lowerEntry}}/{{higherEntry}} de tra cuu phan tu gan nhat theo ca hai chieu',
+    'Dung {{subMap}}/{{headMap}}/{{tailMap}} de truy van doan key, hieu ran gioi inclusive/exclusive',
+    'Nhan ra view khong phai ban sao: sua qua view sua ban goc, va put key ngoai ran gioi nem {{IllegalArgumentException}}',
+    'Phan biet TreeMap (O(log n), co thu tu) voi HashMap (O(1), khong thu tu) va chon dung truong hop'
+  ],
+  body: `**Tom tat:** {{NavigableMap}} (trien khai pho bien la {{TreeMap}}) khong chi tra cuu chinh xac theo key, ma con do lan can theo ca hai chieu: {{floorEntry}} tra entry co key lon nhat khong vuot qua key cho san, {{ceilingEntry}} tra entry co key nho nhat khong thap hon key cho san, cung {{lowerEntry}} va {{higherEntry}}. Kem cac view doan key {{subMap}}, {{headMap}}, {{tailMap}} giup truy van khoang ma khong sao chep du lieu. Bài tap tap trung tra cuu hai chieu de tim "phan tu gan nhat ph hop yeu cau" va neu ro bat trai {{IllegalArgumentException}} khi chen key ngoai ran gioi cua mot view khoang.
+
+### Tra cuu hai chieu: floor, ceiling, lower, higher
+
+{{TreeMap}} giu key theo thu tu tang dan, nen ngoai {{get}}/{{put}} O(log n) ta co them bon phuong thuc do lan can:
+
+- {{floorEntry(key)}}: entry co key lon nhat <= key, hoac null neu khong co key nao <= key.
+- {{ceilingEntry(key)}}: entry co key nho nhat >= key, hoac null neu khong co key nao >= key.
+- {{lowerEntry(key)}}: entry co key lon nhat < key.
+- {{higherEntry(key)}}: entry co key nho nhat > key.
+
+Moi method O(log n) vi di tu goc cay xuong lac, moi buoc loai bo mot nhanh. Dung khi can "tim khung gio som nhat khong truoc bay gio" (ceilingEntry), "muc phi bac lon nhat khong vuot so tien" (floorEntry), hoac "ma ghe san co nho nhat lon hon hoac bang ma yeu cau" (ceilingEntry).
+
+~~~java
+TreeMap<Integer, String> ghe = new TreeMap<>();
+ghe.put(1, "da dat");
+ghe.put(3, "trong");
+ghe.put(5, "trong");
+ghe.put(8, "da dat");
+
+// ghe san co nho nhat >= 4: key 5
+Map.Entry<Integer, String> e = ghe.ceilingEntry(4); // 5=trong
+
+// ghe lon nhat <= 6: key 5
+Map.Entry<Integer, String> f = ghe.floorEntry(6); // 5=trong
+
+// ghe lon nhat < 5: key 3
+Map.Entry<Integer, String> h = ghe.lowerEntry(5); // 3=trong
+
+// ghe nho nhat > 3: key 5
+Map.Entry<Integer, String> k = ghe.higherEntry(3); // 5=trong
+~~~
+
+Luu kiem: voi {{TreeMap}}, entry tra ve tu cac method nay la **node truc tiep tren cay**, khong phai anh chup: goi {{setValue}} cap nhat gia tri trong map goc. Luon kiem tra null truoc khi truy cap {{getKey}}/{{getValue}} de tranh {{NullPointerException}}.
+
+### View doan key: subMap, headMap, tailMap
+
+Ba view nay tra ve mot "cua so" nhin vao doan key cua ban goc, **khong sao chep**:
+
+- {{subMap(from, fromInclusive, to, toInclusive)}}: entry co key trong doan [from, to] tu ran gioi.
+- {{headMap(to, inclusive)}}: entry co key < to (hoac <= to neu inclusive).
+- {{tailMap(from, inclusive)}}: entry co key >= from.
+
+~~~java
+TreeMap<Integer, Integer> giaSoLuong = new TreeMap<>();
+giaSoLuong.put(0, 5000);
+giaSoLuong.put(101, 4000);
+giaSoLuong.put(501, 3000);
+giaSoLuong.put(1001, 2500);
+
+// don co gia trong [100, 500): key 101
+SortedMap<Integer, Integer> khoang = giaSoLuong.subMap(100, true, 500, false);
+// khoang co mot entry: 101=4000
+
+// tat ca bac tu 501 tro len
+SortedMap<Integer, Integer> tren501 = giaSoLuong.tailMap(501, true);
+// 501=3000, 1001=2500
+~~~
+
+subMap mac dinh neu dung hai tham so {{subMap(from, to)}} la nua mo [from, to) (from inclusive, to exclusive). Muon inclusive ca hai dau phai goi {{subMap(from, true, to, true)}}.
+
+### Bat trai: view khong phai ban sao, va put ngoai ran gioi
+
+Sua qua view sua ngay ban goc, va nguoc lai. Quan trong hon: **chen key ngoai ran gioi cua view nem {{IllegalArgumentException}}**, ngay khi key do hop le voi ban goc.
+
+~~~java
+SortedMap<Integer, Integer> view = giaSoLuong.subMap(100, true, 500, false);
+view.put(700, 3500); // IllegalArgumentException: 700 nam ngoai [100, 500)
+~~~
+
+Day la loi hay bo qua khi code nhan mot view duoi tham so roi bat dau put key tu do. Nguoc lai, put key nam trong ran gioi qua view cap nhat ban goc.
+
+### Vi du doi thuc
+
+He thuan dat ghe teatro: khach yeu cau ghe so >= X, he thuan can gan ghe san co nho nhat tho ma n. Dung {{ceilingEntry(X)}} tim ghe dau tien >= X, roi neu ghe do da ban (gia tri "da dat") dung {{higherEntry}} nhay sang ghe ke tiep cho den khi gap "trong" hoac het ghe. Neu can in danh sach ghe trong mot khu vuc (ma 100 den 500), dung {{subMap(100, true, 500, true)}} roi duyet. TreeMap duy tri thu tu ma ghe tu dong, khong can sort lai moi lan tra cuu.
+
+### Loi hay gap
+
+- Quen kiem tra null tu {{floorEntry}}/{{ceilingEntry}} khi gia tri nam ngoai pham vi key -> {{NullPointerException}} khi unboxing hoac truy cap {{getKey}}.
+- Dung {{subMap}} hai tham so nham ran gioi: mac dinh la [from, to), off-by-one neu muon bao ca hai dau.
+- Put key ngoai ran gioi cua view -> {{IllegalArgumentException}}, khong phai insert thanh cong im lang.
+- Suy nghia view la ban sao: sua qua view sua ban goc, gay surprend cho doan code khac dang doc ban goc.
+- Chon TreeMap chi de tra cuu chinh xac theo key: chua hon HashMap va tuc bo nho hon, chi nen dung khi can thu tu hoac tra cuu lan can.
+
+### Tra loi sample khi phong vien
+
+"Khi can tim phan tu gan nhat theo key thay lai chinh xac, em dung TreeMap (NavigableMap): {{ceilingEntry}} tim phan tu nho nhat khong nho hon key, {{floorEntry}} tim lon nhat khong vuot qua, moi thao tac O(log n) tren cay do-den. Neu can xem mot doan key, dung {{subMap}}/{{headMap}}/{{tailMap}} — day la view, khong sao chep, nen sua qua view sua ban goc va chen key ngoai ran gioi nem {{IllegalArgumentException}}. Em luon kiem tra null truoc khi lay entry va chi chon TreeMap khi thuc su can thu tu hoac truy van khoang; tra cuu chinh xac don thuan em dung HashMap. Voi da luong can thu tu, em dung {{ConcurrentSkipListMap}} thay vi boc TreeMap bang lock."
+
+> Senior tip: TreeMap khong thong tu; neu nhieu thread doc/ghi va can con thu tu, dung {{ConcurrentSkipListMap}} (skip list, O(log n) ky vang, doc khong khoa). Thran {{Collections.synchronizedSortedMap}} vi khoa toan bo ban tren moi thao tac, de gay bo that.
+
+### Lien he phong vien
+`,
+  exercises: [
+    {
+      title: 'Tim ghe san co nho nhat >= yeu cau bang ceilingEntry',
+      prompt: 'Viet phuong thuc findAvailableSeat(TreeMap<Integer, String> seats, int requestedSeat) tra ve ma ghe san co (gia tri "trong") nho nhat lon hon hoac bang requestedSeat. Neu ghe ceilingEntry(requestedSeat) da ban ("da dat"), dung higherEntry nhay sang ghe ke tiep cho den khi tim duoc "trong" hoac het ghe, thi tra ve -1. Khong sao chep map, chi doc.',
+      starter: `import java.util.*;
+
+class Solution {
+    static int findAvailableSeat(TreeMap<Integer, String> seats, int requestedSeat) {
+        // TODO: dung ceilingEntry va higherEntry de tim ghe trong >= requestedSeat, tra ve -1 neu khong co
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, int expected, int actual) {
+        check(name, expected == actual);
+    }
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        TreeMap<Integer, String> ghe = new TreeMap<>();
+        ghe.put(1, "da dat");
+        ghe.put(3, "trong");
+        ghe.put(5, "trong");
+        ghe.put(8, "da dat");
+        eq("yeu cau 4 -> ghe 5 trong", 5, s.findAvailableSeat(ghe, 4));
+        eq("yeu cau 3 -> ghe 3 trong", 3, s.findAvailableSeat(ghe, 3));
+        eq("yeu cau 6 -> khong co (8 da dat, het)", -1, s.findAvailableSeat(ghe, 6));
+        eq("yeu cau 9 -> khong co", -1, s.findAvailableSeat(ghe, 9));
+        eq("yeu cau 0 -> ghe 3 trong", 3, s.findAvailableSeat(ghe, 0));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Solution {
+    static int findAvailableSeat(TreeMap<Integer, String> seats, int requestedSeat) {
+        Map.Entry<Integer, String> e = seats.ceilingEntry(requestedSeat);
+        while (e != null && !"trong".equals(e.getValue())) {
+            e = seats.higherEntry(e.getKey());
+        }
+        return e == null ? -1 : e.getKey();
+    }
+}`,
+      hints: [
+        'Dung seats.ceilingEntry(requestedSeat) de lay ghe dau tien >= yeu cau.',
+        'Neu gia tri cua entry do la "da dat", goi seats.higherEntry(e.getKey()) de nhay sang ghe ke tiep, lap cho den khi gap "trong" hoac e null.',
+        'Tra ve -1 khi e null (khong con ghe nao).'
+      ],
+      explain: `Starter throw TODO nen khong pass. Reference dung ceilingEntry de dinh vi ghe dau tien >= yeu cau, roi vong lap while dung higherEntry de vuot qua cac ghe da ban cho den khi gap "trong" hoac het ghe (e null), tra ve -1. Khong sao chep map, chi doc va duyet theo thu tu key cua TreeMap.`
+    }
+  ],
+  check: [
+    {
+      q: 'TreeMap co key 10, 50, 200. {{ceilingEntry(30)}} tra ve entry key nao?',
+      options: ['10', '30', '50', 'null'],
+      answer: 2,
+      explain: 'ceilingEntry tra entry co key nho nhat >= 30, tuc key 50. floorEntry(30) moi tra key 10.'
+    },
+    {
+      q: '{{subMap(100, true, 500, false)}} tren TreeMap bao gom key nao?',
+      options: ['key >= 100 va key < 500', 'key > 100 va key <= 500', 'key >= 100 va key <= 500', 'key > 100 va key < 500'],
+      answer: 0,
+      explain: 'Tham so thu tu la inclusive cho ran gioi cuoi. false co nghia key < 500, con true cho tham so thu ba co nghia key >= 100. Vay doan la [100, 500).'
+    },
+    {
+      q: 'Goi {{view.put(700, ...)}} no view la {{subMap(100, true, 500, false)}} thi sao?',
+      options: ['Them thanh cong va cap nhat ban goc', 'Nem IllegalArgumentException vi 700 ngoai ran gioi cua view', 'Tao mot map moi chua 700', 'Chi them vao view khong su dung ban goc'],
+      answer: 1,
+      explain: 'View co ran gioi [100, 500), chen key 700 ngoai ran gioi nem IllegalArgumentException. Chi chen duoc key trong [100, 500).'
+    },
+    {
+      q: '{{descendingMap()}} cua TreeMap dung lam gi?',
+      options: ['Sao chep map dao nguoc tra ve map moi', 'Tra ve view duyet tu key lon ve nho, khong sao chep', 'Xoa het entry va tra ve danh sach da xoa', 'Chi dung duoc voi HashMap'],
+      answer: 1,
+      explain: 'descendingMap() tra ve view hien thi cac entry theo thuoc nghich, khong sao chep du lieu; sua view sua ban goc.'
+    }
+  ],
+  related: [
+    'collections-006',
+    'collections-043'
+  ],
+  tags: [
+    'TreeMap',
+    'NavigableMap',
+    'ceilingEntry',
+    'floorEntry',
+    'subMap',
+    'NavigableMap view'
+  ]
+},
+{
+  id: 'lesson-collections-029',
+  track: 'collections',
+  order: 29,
+  title: 'Fail-fast tren Map: xoa entry qua iterator, iterator.remove vs Collect, ConcurrentHashMap khong nem CME',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Giai thich HashMap fail-fast qua modCount/expectedModCount khi lap entrySet',
+    'Xoa entry dung dung iterator.remove() o entrySet iterator, khong goi map.remove() trong for-each',
+    'Phan biet HashMap (fail-fast, co the nem CME) voi ConcurrentHashMap (weakly consistent, khong nem CME)',
+    'Biet CME la heuristic, khong bao dong, khong duoc duoc dung de dong bo'
+  ],
+  body: `**Tom tat:** Viec xoa phan tu trong luc duyet Map la nguyen nhan pho bien cua {{ConcurrentModificationException}}. HashMap (va it nhat cac collection JDK) la fail-fast: iterator chep {{modCount}} vao {{expectedModCount}} khi tao, roi so hai gia tri o moi buoc; sua cau truc bang duong dan khac (map.remove, put key moi...) lam tre chenh va next() nem CME. Cach an toan la lap qua {{entrySet().iterator()}} va goi {{iterator.remove()}} (cap nhat expectedModCount), hoac thu tap key can xoa roi xoa sau khi lap xong. {{ConcurrentHashMap}} khac: weakly consistent, khong nem CME khi co thread khac sua, nhung ket qua duyet co the thay hoac khong thay phan tu moi.
+
+### Fail-fast cua HashMap khi lap entrySet
+
+HashMap co truong {{modCount}} tang moi lan thay doi cau truc (put key moi, remove, clear). Khi goi {{entrySet().iterator()}}, iterator chep gia tri nay vao {{expectedModCount}} cua minh. Moi buoc {{next()}}, so sanh; neu lech nem {{ConcurrentModificationException}}.
+
+~~~java
+Map<String, Long> sanPham = new HashMap<>();
+sanPham.put("a", 100L);
+sanPham.put("b", 200L);
+sanPham.put("c", 50L);
+
+// SAI: goi map.remove trong for-each
+for (Map.Entry<String, Long> e : sanPham.entrySet()) {
+    if (e.getValue() < 150) sanPham.remove(e.getKey()); // co the nem ConcurrentModificationException
+}
+~~~
+
+Vong lap for-each tao iterator an, goi {{next()}} moi vong; sau khi {{sanPham.remove}} thay {{modCount}} ma iterator giu {{expectedModCount}} cu, {{next()}} tiep theo nem CME. Con phan tu cuoi co the bo qua vi {{hasNext}} cua mot so implementation khong kiem tra modCount (tuong tu ArrayList, xem bai 027).
+
+### Cach xoa dung dung: iterator.remove()
+
+~~~java
+static int removeExpired(Map<String, Long> sessions, long now) {
+    int count = 0;
+    Iterator<Map.Entry<String, Long>> it = sessions.entrySet().iterator();
+    while (it.hasNext()) {
+        Map.Entry<String, Long> e = it.next();
+        if (e.getValue() < now) {
+            it.remove(); // cap nhat expectedModCount, an toan
+            count++;
+        }
+    }
+    return count;
+}
+~~~
+
+{{iterator.remove()}} xoa entry vua tra ve tu {{next()}} va cap nhat lai {{expectedModCount}} = {{modCount}}, nen tuc tuc lap an toan. Chi duoc goi sau mot {{next()}} thanh cong va toi da mot lan cho moi phan tu; goi hai lan lien tiep hoac truoc {{next()}} nem {{IllegalStateException}}.
+
+Cach khac: thu tap key can xoa vao danh sach, roi xoa sau khi lap xong (dung khi logic phuc hoac can xoa nhieu lan):
+
+~~~java
+List<String> canXoa = new ArrayList<>();
+for (Map.Entry<String, Long> e : sessions.entrySet()) {
+    if (e.getValue() < now) canXoa.add(e.getKey());
+}
+for (String k : canXoa) sessions.remove(k);
+~~~
+
+### ConcurrentHashMap: khong nem CME nhung weakly consistent
+
+{{ConcurrentHashMap}} cho phep nhieu thread doc/ghi khong khoa toan bo. Iterator cua no weakly consistent: **khong nem CME** ngay khi thread khac sua ban do trong luc duyet, nhung ket qua co the thay hoac khong thay phan tu duoc them/xoa sau khi iterator bat dau, va khong chuc tham thay moi thay doi. Khong dung khi can xem anh chup nhat qua; muon nhat qua thi sao chep ra danh sach moi hoac dong hoa ro rang.
+
+### CME la heuristic, khong bao dong
+
+Fail-fast chi la "nen nem khi phat hien", khong phai hop dong "luong nem". Khong duoc duong vao viec CME co xuat phat hay khong de quyet dinh code dung/sai. Vi sao, da luong doc/ghi Map thuong la undefined behaviour; dung {{ConcurrentHashMap}} hoac khoa ro rang, khong duong vao CME de phat hien loi da luong.
+
+### Vi du doi thuc
+
+Cache phien lam viec: {{Map<String, Long> session -> thoi gian het han}}. Moi phút Job don dep xoa phien het han (gia tri < now). Ban dau dung for-each + map.remove, hay gap CME khi so phien nhieu va Job chay songong voi thread them/xoa session. Doi sang iterator.remove() trong entrySet iterator: xoa an toan, khong CME, tra ve so luong da xoa. Neu can duyet danh sach nhieu lan trong mot ca, sao chep entrySet ra ArrayList moi xu ly ngoai de tranh tranh lap giua cac lan duyet.
+
+### Loi hay gap
+
+- Goi {{map.remove(key)}} trong for-each qua entrySet/keySet: CME hoac bo qua phan tu cuoi.
+- Goi {{iterator.remove()}} hai lan lien tiep hoac truoc {{next()}}: {{IllegalStateException}}.
+- Suy nghia CME luon xay ra khi co sua doi: fail-fast chi co the nem, khong bao dong.
+- Dung HashMap cho du lieu duoc nhieu thread doc/ghi cung luc: undefined behaviour, can ConcurrentHashMap hoac khoa.
+- Dung iterator.remove() tren entrySet cua map khong support remove (hiem): UnsupportedOperationException.
+
+### Tra loi sample khi phong vien
+
+"Khi can xoa entry trong Map trong luc duyet, khong goi map.remove() trong for-each: modCount cua HashMap tang thay iterator giu expectedModCount cu, tiep tuc next() nem ConcurrentModificationException. Cai an toan la lap qua entrySet().iterator() va goi iterator.remove() ngay sau next() khi phan tu thoa dieu kien; iterator.remove() cap nhat expectedModCount nen tiep tuc lap an toan. Hoac thu nhap key can xoa vao danh sach, xoa sau khi lap xong. Neu can nhieu thread sua cung luc, dung ConcurrentHashMap: no khong nem CME (weakly consistent) nhung ket qua duyet co the thay hoac khong thay thay doi moi. CME chi la heuristic, khong bao dong, khong duoc dung de dong bo da luong."
+
+> Senior tip: Code review thay for-each + map.remove() trong Map, khuyen nghich iterator.remove() hoac collect key can xoa roi xoa sau. Neu can nhieu thread, doi sang ConcurrentHashMap thay HashMap; khong dam bao vao vi CME khong xuat phat.
+
+### Lien he phong vien
+`,
+  exercises: [
+    {
+      title: 'Xoa phien het han trong Map bang entrySet iterator',
+      prompt: 'Viet phuong thuc removeExpired(Map<String, Long> sessions, long now) xoa tat ca entry co gia tri (thoi gian het han) nho hon now, dung entrySet().iterator() va iterator.remove(); tra ve so luong entry da xoa. Sua chinh map truyen vao, khong tao map moi.',
+      starter: `import java.util.*;
+
+class Solution {
+    static int removeExpired(Map<String, Long> sessions, long now) {
+        // TODO: lap qua entrySet().iterator(), xoa entry co getValue() < now bang iterator.remove(), tra ve so da xoa
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, int expected, int actual) {
+        check(name, expected == actual);
+    }
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        Map<String, Long> m1 = new HashMap<>();
+        m1.put("a", 100L); m1.put("b", 200L); m1.put("c", 50L);
+        eq("het han a va c, tra ve 2", 2, s.removeExpired(m1, 150L));
+        check("con lai chi b=200", m1.size() == 1 && m1.get("b") == 200L);
+        Map<String, Long> m2 = new HashMap<>();
+        m2.put("x", 10L); m2.put("y", 20L);
+        eq("tat ca het han, tra ve 2", 2, s.removeExpired(m2, 100L));
+        check("map trong", m2.isEmpty());
+        Map<String, Long> m3 = new HashMap<>();
+        m3.put("p", 500L);
+        eq("khong co het han, tra ve 0", 0, s.removeExpired(m3, 100L));
+        check("map khong doi", m3.size() == 1 && m3.get("p") == 500L);
+        Map<String, Long> m4 = new HashMap<>();
+        eq("map rong, tra ve 0", 0, s.removeExpired(m4, 100L));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Solution {
+    static int removeExpired(Map<String, Long> sessions, long now) {
+        int count = 0;
+        Iterator<Map.Entry<String, Long>> it = sessions.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> e = it.next();
+            if (e.getValue() < now) {
+                it.remove();
+                count++;
+            }
+        }
+        return count;
+    }
+}`,
+      hints: [
+        'Dung sessions.entrySet().iterator() de lap.',
+        'Khi e.getValue() < now goi it.remove() de xoa an toan va tang bien dem.',
+        'Tra ve so luong da xoa cuoi cung.'
+      ],
+      explain: `Starter throw TODO nen khong pass. Reference lap qua entrySet iterator, xoa entry het han bang iterator.remove() (cap nhat expectedModCount, an toan) va tra bo dem. Test kiem tra map chua chinh xac sau khi xoa.`
+    }
+  ],
+  check: [
+    {
+      q: 'Lap qua HashMap qua entrySet().iterator() va goi map.remove(key) trong vong lap thi sao?',
+      options: ['An toan, xoa thanh cong', 'Co the nem ConcurrentModificationException hoac bo qua phan tu', 'Tu dong tao map moi', 'Chi xoa duoc phan tu dau tien'],
+      answer: 1,
+      explain: 'map.remove thay doi modCount trong khi iterator giu expectedModCount cu, tiep tuc next() nem CME; phan tu cuoi con co the bo qua.'
+    },
+    {
+      q: 'Goi iterator.remove() hai lan lien tiep (hoac truoc next()) thi sao?',
+      options: ['Xoa hai phan tu lien tiep', 'Nem IllegalStateException', 'Khong xao gi ca', 'Nem ConcurrentModificationException'],
+      answer: 1,
+      explain: 'iterator.remove() chi duoc goi sau mot next() thanh cong va toi da mot lan cho moi phan tu; hai lan lan tiep nem IllegalStateException.'
+    },
+    {
+      q: 'ConcurrentHashMap khi co thread khac sua map trong luc duyet thi sao?',
+      options: ['Nem ConcurrentModificationException', 'Khong nem CME, ket qua duyet co the thay hoac khong thay thay doi (weakly consistent)', 'Dong khoa toan bo map', 'Tu dong sao chep map roi moi duyet'],
+      answer: 1,
+      explain: 'ConcurrentHashMap la weakly consistent: khong nem CME nhung ket qua co the thay hoac khong thay phan tu duoc them/xoa sau khi iterator bat dau.'
+    },
+    {
+      q: 'Fail-fast (ConcurrentModificationException) la gi?',
+      options: ['Luong dong bo hoan toan', 'Co che phat hien sua doi kieu cau truc trong luc lap, chi co the nem khong bao dong', 'Buoc phai xay ra khi co it nhat hai thread sua cung luc', 'Chua xay ra voi HashMap'],
+      answer: 1,
+      explain: 'Fail-fast la heuristic "nen nem khi phat hien", khong phai hop dong luong nem. Khong duoc duong vao CME de chinh sua/code dong bo.'
+    }
+  ],
+  related: [
+    'collections-006',
+    'collections-012',
+    'collections-019'
+  ],
+  tags: [
+    'HashMap',
+    'ConcurrentModificationException',
+    'fail-fast',
+    'iterator.remove',
+    'entrySet',
+    'ConcurrentHashMap'
+  ]
+}
 );
