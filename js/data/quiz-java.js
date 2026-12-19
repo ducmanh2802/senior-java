@@ -579,5 +579,309 @@ Dòng {{hop.add("x")}} có bị lỗi biên dịch không, và tại sao?`,
 - **C sai**: HashMap không ném ngoại lệ khi key thay đổi; lỗi là im lặng (get trả về null), rất khó phát hiện.
 
 > Senior tip: Đừng dùng đối tượng có thể thay đổi làm key trong HashMap/HashSet. Nếu bắt buộc, hãy tạo bản sao immutable hoặc thiết kế lại để key không thay đổi sau khi đã đưa vào map.`
+},
+{
+  id: 'qz-kotlin-021', topic: 'kotlin', level: 'mid',
+  q: `Một API Kotlin trả về {{user: User?}} (biến có thể giữ null). Một lập trình viên chuyển từ Java sang Kotlin viết hàm lấy tên như sau:
+
+~~~java
+fun tenCuaUser(user: User?): String {
+    return user!!.name
+}
+~~~
+
+Gọi {{tenCuaUser(null)}} xảy ra gì?`,
+  options: [
+    'Trả về chuỗi rỗng ""',
+    'Ném KotlinNullPointerException vì {{!!}} buộc coi giá trị không null, bỏ qua kiểm tra tại runtime',
+    'Trả về chuỗi "null"',
+    'Lỗi biên dịch vì {{user}} có kiểu nullable'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Kiểu nullable {{User?}} có nghĩa là biến có thể lưu null hoặc một tham chiếu tới User.
+- {{!!}} là toán tử "not-null assertion": nó yêu cầu compiler tin lời lập trình viên, bỏ qua kiểm tra null và sinh mã kiểm tra tại runtime. Nếu giá trị thực tế là null, Kotlin ném {{KotlinNullPointerException}} ngay tại dòng {{user!!.name}}.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Kotlin không tự biến null thành chuỗi rỗng.
+- **C sai**: Kotlin không ép null thành chuỗi "null".
+- **D sai**: Code biên dịch được; {{!!}} chính là cách lập trình viên khai báo "đã tự kiểm tra". Lỗi chỉ xuất hiện khi chạy, rất khó phát hiện nếu không có test.
+
+> Senior tip: Hạn chế dùng {{!!}} trong code server. Nếu dữ liệu từ bên ngoài có thể null, hãy dùng safe call {{?.}} kết hợp Elvis {{?:}}, ví dụ {{user?.name ?: "Chưa có"}}; chỉ dùng {{!!}} khi thực sự chắc chắn giá trị không null.`
+},
+{
+  id: 'qz-kotlin-022', topic: 'kotlin', level: 'mid',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+data class SanPham(val id: Int) {
+    var ten: String = ""
+}
+val a = SanPham(1).apply { ten = "May" }
+val b = SanPham(1).apply { ten = "Ao" }
+println(a == b)
+~~~
+In ra gì?`,
+  options: [
+    'false',
+    'Lỗi biên dịch vì data class không được khai báo property trong thân class',
+    'true',
+    'Ném IllegalArgumentException'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: true.**
+
+### Vì sao đúng
+- Data class tự sinh {{equals()}}, {{hashCode()}}, {{toString()}}, {{copy()}} và các hàm {{componentN()}} chỉ dùng các property trong **constructor chính** (ngoặc ngay sau tên class). Ở đây chỉ có {{id}}.
+- {{ten}} khai báo trong **thân class**, nên bị bỏ qua: hai object cùng {{id}} nhưng {{ten}} khác vẫn được coi là bằng nhau.
+- {{apply}} là scope function: trả về chính đối tượng sau khi cấu hình, nên {{a}} và {{b}} là hai instance khác nhau nhưng {{a == b}} trả về true.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: equals chỉ so sánh {{id}}, cùng là 1 nên true.
+- **B sai**: Kotlin cho phép khai báo property thêm trong thân data class; chúng chỉ không tham gia các hàm sinh sẵn.
+- **D sai**: Không có ngoại lệ nào được ném ra.
+
+> Senior tip: Nếu dùng data class làm key trong HashMap/HashSet, nhớ chỉ constructor chính tham gia hashCode — thay đổi property trong thân class không làm key "bị lạc", nhưng equals cũng không phản ánh property đó, dễ gây sai lầm nghiệp vụ.`
+},
+{
+  id: 'qz-kotlin-023', topic: 'kotlin', level: 'senior',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+fun String?.hienThi(): String = this ?: "(chưa có)"
+val x: String? = null
+println(x.hienThi())
+~~~
+In ra gì?`,
+  options: [
+    'null',
+    'Ném NullPointerException',
+    'Lỗi biên dịch vì extension không được khai báo cho kiểu nullable',
+    '(chưa có)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: (chưa có).**
+
+### Vì sao đúng
+- Extension function **không thêm method thật vào class**; compiler dịch nó thành hàm tĩnh nhận đối tượng làm tham số đầu (receiver). Do đó không cần instance thật để gọi, và tham số kiểu {{String?}} cho phép truyền null.
+- Khi {{x}} là null, {{this}} trong extension là null, biểu thức {{this ?: "(chưa có)"}} trả về giá trị mặc định. Không có NullPointerException vì code không truy cập thành viên qua tham chiếu null.
+- Nếu {{hienThi}} là phương thức thành viên gọi trên chuỗi null thì mới ném lỗi.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Elvis {{?:}} trả về chuỗi mặc định, không phải null.
+- **B sai**: Extension gọi trên null được phép; chỉ phương thức thành viên gọi trên null mới ném NullPointerException.
+- **C sai**: Kotlin cho phép khai báo extension trên kiểu nullable (receiver kiểu {{String?}}).
+
+> Senior tip: Extension trên kiểu nullable rất hữu ích cho hàm tiện ích (ví dụ kiểm tra rỗng/null); nhưng đừng khai báo nhiều extension cùng tên cho receiver khác nhau — dễ gây nhầm khi giải quyết overload tại thời điểm biên dịch.`
+},
+{
+  id: 'qz-kotlin-024', topic: 'kotlin', level: 'mid',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+data class KetQua(val ma: Int, var thongBao: String = "")
+val k = KetQua(100).apply {
+    thongBao = "Hoàn thành"
+}
+println(k.thongBao)
+~~~
+In ra gì?`,
+  options: [
+    'Hoàn thành',
+    '',
+    'null',
+    'Lỗi biên dịch'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Hoàn thành.**
+
+### Vì sao đúng
+- Scope function là hàm Kotlin giúp thực thi một khối lệnh trong bối cảnh của một đối tượng. Bốn hàm phổ biến: {{let}} (trả về kết quả khối lambda, tham chiếu là {{it}}), {{also}} (trả về đối tượng gốc, dùng cho side effect), {{apply}} (trả về đối tượng gốc, dùng để cấu hình, tham chiếu là {{this}}), {{run}} (trả về kết quả khối lambda, tham chiếu là {{this}}).
+- {{apply}} trả về chính đối tượng {{KetQua}} sau khi gán {{thongBao}}, nên {{k}} giữ đối tượng đã cấu hình và in ra "Hoàn thành".
+
+### Vì sao các phương án còn lại sai
+- **B, C sai**: {{apply}} không trả về chuỗi hay null, mà trả về đối tượng đang được cấu hình.
+- **D sai**: {{thongBao}} là {{var}} nên được gán lại trong {{apply}}; code hợp lệ.
+
+> Senior tip: Dùng {{apply}} khi muốn cấu hình nhiều thành viên rồi dùng tiếp đối tượng; dùng {{let}} khi muốn biến đổi đối tượng thành một giá trị khác. Không lẫn lộn: {{apply}} trả về đối tượng, còn {{let}} trả về cái khối lambda trả ra.`
+},
+{
+  id: 'qz-kotlin-025', topic: 'kotlin', level: 'senior',
+  q: `Xét đoạn Kotlin sau trong hai module khác nhau:
+
+~~~java
+// module thư viện
+sealed class TrangThaiDonHang
+class DaGiao : TrangThaiDonHang()
+
+// module ứng dụng (khác module thư viện)
+class DaHuy : TrangThaiDonHang()   // <-- dòng này
+~~~
+Dòng trên xảy ra gì khi biên dịch module ứng dụng?`,
+  options: [
+    'Biên dịch bình thường',
+    'Lỗi biên dịch: lớp con của sealed class phải nằm cùng module (trước Kotlin 1.5 là cùng package)',
+    'Biên dịch được nhưng khi dùng {{when}} sẽ ném lỗi runtime',
+    'Chỉ lỗi khi lớp con thêm thuộc tính mới'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Lỗi biên dịch.**
+
+### Vì sao đúng
+- {{sealed}} class/interface đóng cửa hệ phân loại: compiler biết **toàn bộ** các lớp con, và chúng phải nằm cùng module (Kotlin 1.5+; bản cũ hơn yêu cầu cùng package). Nhờ đó biểu thức {{when}} có thể bỏ {{else}} vì compiler kiểm tra exhaustiveness (đã xử lý đủ mọi kiểu con).
+- Vì lớp con phải được compiler thấy tại thời điểm biên dịch, module ứng dụng **không được** kế thừa sealed class từ module thư viện khác → báo lỗi ngay khi biên dịch.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: ràng buộc cùng module là bắt buộc, không phải khuyến khích.
+- **C, D sai**: Lỗi xảy ra ngay lúc biên dịch, trước khi đến khi chạy hay dùng {{when}}.
+
+> Senior tip: sealed phù hợp cho hệ phân loại kiểm soát được (trạng thái đơn hàng, kết quả API…). Nếu cần mở rộng từ bên ngoài thư viện, hãy dùng interface thường thay vì sealed.`
+},
+{
+  id: 'qz-kotlin-026', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Về {{launch}} và {{async}} trong Kotlin Coroutines, phát biểu nào sau đây đúng? (Chọn 2)`,
+  options: [
+    '{{launch}} trả về {{Job}}, không mang giá trị kết quả của khối lệnh',
+    '{{async}} trả về {{Deferred<T>>}}, lấy kết quả bằng {{.await()}}',
+    '{{launch}} và {{async}} luôn tạo luồng hệ thống mới riêng biệt so với luồng gọi',
+    '{{async}} không cần {{.await()}}, lấy kết quả ngay sau khi gọi'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A**: {{launch}} là "chạy và quên", trả về {{Job}} dùng để huỷ hoặc đợi hoàn thành; khối lệnh không trả giá trị ra ngoài. Phù hợp tác vụ phía sau (ghi log, gửi thông báo).
+- **B**: {{async}} tính toán và trả về {{Deferred<T>>}} (hứa hẹn giá trị kiểu {{T}}). Gọi {{.await()}} là suspension point: coroutine hiện tại tạm dừng chờ kết quả mà không block luồng.
+
+### Vì sao các phương án còn lại sai
+- **C sai**: Coroutine không bằng thread. {{launch}} và {{async}} lên lịch tác vụ trên dispatcher, có thể chạy trên luồng hiện tại hoặc pool chung, không tự tạo luồng mới. Để chuyển luồng dùng {{Dispatchers.Default}} hoặc {{Dispatchers.IO}}.
+- **D sai**: Deferred chưa chứa giá trị khi gọi {{async}}, phải gọi {{.await()}} (hoặc đợi hoàn thành) mới lấy được.
+
+Cả hai kế thừa coroutine context của scope cha. Structured concurrency: coroutine con nằm trong scope, thất bại của con lan tới cha (trừ khi dùng {{supervisorScope}}).
+
+> Senior tip: trong API server, tránh dùng {{launch}} "mang nhào" không theo dõi Job. Nếu request bị hủy, coroutine con vẫn chạy rồi thất bại vì client đã ngắt kết nối. Luôn gắn {{launch}} vào scope của request và huỷ khi request kết thúc.`
+},
+{
+  id: 'qz-kotlin-027', topic: 'kotlin', level: 'mid',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+suspend fun layDuLieu(): String {
+    delay(1000)   // tạm dừng không block luồng
+    return "ket qua"
+}
+
+fun main() = runBlocking {
+    println(layDuLieu())
+}
+~~~
+Phát biểu nào đúng về {{suspend}}?`,
+  options: [
+    '{{suspend}} hàm tự chạy trên luồng riêng, không cần coroutine',
+    '{{suspend}} là từ khóa của Java',
+    '{{suspend}} chỉ đánh dấu hàm có thể tạm dừng (suspension point), phải được gọi từ coroutine hoặc hàm suspend khác',
+    'Hàm suspend không được ném ngoại lệ'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- {{suspend}} (xắn-pend) là từ khóa đánh dấu hàm **có thể tạm dừng** thực thi tại các suspension point (như {{delay}}), rồi sau đó tiếp tục. Nó **không** có nghĩa là chạy trên luồng mới hay chạy nền.
+- Hàm suspend chỉ được gọi từ coroutine (ví dụ trong {{launch}}, {{async}}, {{runBlocking}}) hoặc từ hàm suspend khác. Gọi từ hàm thường không phải coroutine sẽ lỗi biên dịch.
+- Hàm suspend vẫn chạy trên luồng của coroutine đó, trừ khi dùng {{withContext(Dispatchers...)}} để chuyển dispatcher.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: {{suspend}} không tự tạo luồng.
+- **B sai**: {{suspend}} là từ khóa Kotlin, Java không có.
+- **D sai**: Hàm suspend hoàn toàn có thể ném ngoại lệ, caller dùng try/catch như thường.
+
+> Senior tip: Khi mentee nói "suspend function chạy riêng thread", hãy sửa ngay: suspend chỉ là "có thể tạm dừng và chờ", không phải "biến thành đa luồng". Cần dispatcher mới chuyển luồng.`
+},
+{
+  id: 'qz-kotlin-028', topic: 'kotlin', level: 'lead', multi: true,
+  q: `Module Kotlin có file {{Network.kt}} chứa hàm top-level:
+
+~~~java
+@file:JvmName("Mang")
+fun layDuLieu(): String = "ok"
+~~~
+
+Code Java cũ gọi hàm này thế nào, và nếu bỏ annotation thì Java gọi bằng tên gì? (Chọn 2)`,
+  options: [
+    'Không annotation: Java gọi {{NetworkKt.layDuLieu()}}',
+    'Có {{@file:JvmName("Mang")}}: Java gọi {{Mang.layDuLieu()}}',
+    '{{@JvmStatic}} dùng để đổi tên hàm top-level',
+    'Java bắt buộc phải dùng {{@file:JvmName}}'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A**: Hàm top-level trong Kotlin được compiler đóng gói vào một class mang tên file cộng {{Kt}}. File {{Network.kt}} → class {{NetworkKt}}, nên Java gọi {{NetworkKt.layDuLieu()}}.
+- **B**: Annotation {{@file:JvmName("Mang")}} đặt ở đầu file thay đổi tên class Java thành {{Mang}}, giúp Java gọi {{Mang.layDuLieu()}} gọn hơn, tránh tên {{...Kt}} kỳ cục trong API công khai.
+
+### Vì sao các phương án còn lại sai
+- **C sai**: {{@JvmStatic}} dùng để sinh method static cho thành viên trong companion object, **không** dùng để đổi tên hàm top-level.
+- **D sai**: Annotation tuỳ chọn; nếu bỏ thì Java vẫn gọi được qua tên mặc định {{NetworkKt}}.
+
+> Senior tip: Khi chia sẻ thư viện Kotlin với team Java, hãy đặt tên Java thân thiện bằng {{@file:JvmName}} và viết test Java gọi API công khai để phát hiện sớm tên kỳ lạ hoặc chữ kỳ bị type erasure ảnh hưởng.`
+},
+{
+  id: 'qz-kotlin-029', topic: 'kotlin', level: 'mid',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+data class DonHang
+~~~
+Dòng này xảy ra gì?`,
+  options: [
+    'Biên dịch được, tạo object không có thuộc tính',
+    'Chỉ lỗi khi dùng equals hoặc hashCode',
+    'Tự sinh một tham số ẩn',
+    'Lỗi biên dịch: data class bắt buộc có ít nhất 1 tham số trong constructor chính'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Lỗi biên dịch.**
+
+### Vì sao đúng
+- Data class yêu cầu constructor chính có **ít nhất 1 tham số**, vì các hàm sinh sẵn ({{equals}}, {{hashCode}}, {{toString}}, {{copy}}, {{componentN}}) cần căn cứ vào thuộc tính. Không có tham số → compiler báo lỗi "Parameterless data class is not allowed".
+- Nếu thực sự cần một object đánh dấu không dữ liệu, hãy dùng {{object}} (singleton) hoặc class thường.
+
+### Vì sao các phương án còn lại sai
+- **A, C sai**: Kotlin không tự thêm tham số và không cho data class không tham số.
+- **B sai**: Lỗi là lúc biên dịch, không chờ đến khi dùng.
+
+> Senior tip: Data class thiết kế để chứa dữ liệu (value object), không dùng làm dấu hiệu hay danh sách rỗng. Muốn singleton hãy dùng {{object}}.`
+},
+{
+  id: 'qz-kotlin-030', topic: 'kotlin', level: 'senior',
+  q: `Xét đoạn Kotlin sau:
+
+~~~java
+lateinit var cauHinh: CauHinh
+println(cauHinh.ten)   // chưa gán giá trị
+~~~
+Khi chạy đến dòng in, kết quả là gì?`,
+  options: [
+    'In ra null',
+    'Tự chờ cho đến khi có giá trị',
+    'Ném UninitializedPropertyAccessException',
+    'Lỗi biên dịch vì {{lateinit}} phải dùng với kiểu nullable'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Ném UninitializedPropertyAccessException.**
+
+### Vì sao đúng
+- {{lateinit}} (khởi tạo muộn) dùng cho thuộc tính {{var}} **không nullable**, khi không thể gán giá trị ngay khi khai báo (ví dụ tiêm dependency, khởi tạo trong ciclo vòng đời framework). Compiler bỏ qua kiểm tra khởi tạo, nhưng đọc trước khi gán → ném {{UninitializedPropertyAccessException}} với thông báo biến chưa được khởi tạo.
+- Kiểm tra trước khi đọc bằng {{::cauHinh.isInitialized}} (trả về boolean).
+- {{lateinit}} **không được** dùng với kiểu nullable ({{String?}}), với {{val}}, hoặc với kiểu primitive ({{Int}}, {{Long}}…).
+
+### Vì sao các phương án còn lại sai
+- **A, B sai**: Kotlin không tự trả null và không tự chờ; đọc chậm thành exception ngay lập tức.
+- **D sai**: Ngược lại, {{lateinit}} yêu cầu kiểu **không nullable** và phải là {{var}}.
+
+> Senior tip: Dùng {{lateinit}} chỉ khi thật sự cần (tiêm field, kiểm thử). Nếu có thể, hãy khai báo {{val}} và gán ngay trong constructor — code rõ ràng hơn và không rủi ro đọc trước khi khởi tạo.`
 }
 );
