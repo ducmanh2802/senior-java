@@ -10275,6 +10275,187 @@ Hoac dat plan_cache_mode = 'force_custom_plan' o cau hinh connection/session (ho
       'Co phong ngua: theo doi pg_stat_statements, canh bao mean_time tang, ep custom plan cho query phan bo lan toan'
     ],
     tags: ['postgresql', 'prepared-statement', 'generic-plan', 'plan-cache', 'plan-cache-mode', 'query-optimization', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-118',
+    category: 'sql',
+    title: 'Truy van tracking_id khong su duoc chi muc vi ep kieu ngam',
+    level: 'senior',
+    scenario: `### Bo canh
+He thong **VanDon** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 tren RDS). Bang {{shipments}} luu van don: **8 trieu dong** (~2.2 GB). Cot {{tracking_id}} kieu {{integer}} luu ma van don (so nguyen). Co chi muc {{idx_shipments_tracking}} tren cot {{tracking_id}}.
+
+### Trieu chung (20/12/2026, 09:45)
+API tra cuu van don theo ma chay **7 giay**, CPU nhay. Mau cau truy van:
+~~~sql
+SELECT id, order_id, tracking_id, status FROM shipments WHERE tracking_id = $1;
+~~~
+Ung dung goi qua Hibernate, tham so $1 duoc truyen la kieu **bigint** (numeric) tu field trackingId la **Long** o Java, nhung cot database la {{integer}}. PostgreSQL can so sanh hai kieu khac nhau, nen ep cot {{integer}} ve kieu {{bigint}}: {{(tracking_id)::bigint = $1}}. Phep ep o ben trai toan tu bang lam chi muc B-tree tren {{tracking_id}} bo danh, vi chi muc luu gia tri nguyen nguyen goc, khong phai gia tri sau khi ep. Do do planner chon **Seq Scan toan bang 8 trieu hang**, thoi gian 7 giay.
+
+### So lieu
+- shipments: 8.000.000 hang, ~2.2 GB
+- Cot tracking_id: integer, co chi muc idx_shipments_tracking
+- Tham so $1: kieu bigint/Long tu Java (khong phai integer)
+- Thoi gian chay: 7 giay (Seq Scan), duoi 10 ms neu dung chi muc
+
+**Viec ban lam.** Hai artifact: EXPLAIN truoc va sau khi sua kieu tham so. Hay giai vien sao tham so bigint lam chi muc bo danh, va sua the nao de chi muc duoc su dung.`,
+    artifacts: [
+      {
+        name: 'explain-before.txt',
+        lang: 'text',
+        content: `QUERY PLAN
+Seq Scan on shipments  (cost=0.00..175000.00 rows=1 width=40) (actual time=0.015..6987.321 rows=1 loops=1)
+  Filter: ((tracking_id)::bigint = $1)
+  Rows Removed by Filter: 7999999
+Planning Time: 0.267 ms
+Execution Time: 6987.543 ms`,
+      },
+      {
+        name: 'explain-after.txt',
+        lang: 'text',
+        content: `-- Sua tham so sang kieu integer: WHERE tracking_id = $1
+QUERY PLAN
+Index Only Scan using idx_shipments_tracking on shipments  (cost=0.43..8.45 rows=1 width=40) (actual time=0.009..1.890 rows=1 loops=1)
+  Index Cond: (tracking_id = $1)
+Planning Time: 0.210 ms
+Execution Time: 2.123 ms`,
+      },
+    ],
+    questions: [
+      'Tai sao chi muc tren cot tracking_id khong duoc su dung, xuat hien Filter voi phep ep kieu cot?',
+      'Sao phep ep kieu ngam tu integer sang bigint lam bo danh chi muc B-tree?',
+      'Sua the nao de planner dung Index Scan va thoi gian chay duoi 10 ms?',
+    ],
+    hints: [
+      'Khi cot integer so sanh voi tham so bigint, PostgreSQL ep cot ve kieu bigint: (tracking_id)::bigint = $1. Phep ep tren cot lam chi muc B-tree bo danh vi chi muc luu gia tri nguyen nguyen goc.',
+      'Truyen tham so kieu integer tu Java (field trackingId la Integer khong phai Long), hoac ep tham so trong SQL: WHERE tracking_id = $1::integer. Cot khong bi ep kieu, chi muc B-tree duoc su dung dung.',
+    ],
+    answer: `### Nguyen nhan goc
+Cot {{tracking_id}} la {{integer}}, nhung ung dung truyen tham so $1 kieu **bigint/Long** (tu field trackingId la Long o Java). PostgreSQL can so sanh hai kieu khac nhau, nen ep cot integer ve bigint: {{(tracking_id)::bigint = $1}}. Phep ep o ben trai toan tu bang lam chi muc B-tree tren {{tracking_id}} bo danh, vi chi muc luu gia tri nguyen nguyen goc, khong phai gia tri sau khi ep thanh bigint. Do do planner chon **Seq Scan toan bang 8 trieu hang**, danh gia dieu kien cho moi hang, thoi gian 7 giay.
+
+### Dan chung
+- Artifact explain-before.txt: **Seq Scan on shipments**, Filter kieu ep cot, {{Rows Removed by Filter: 7999999}}, **Execution Time: 6987.543 ms** (7 giay). Khong co chi muc duoc su dung.
+- Artifact explain-after.txt: sau sua tham so sang kieu integer, **Index Only Scan using idx_shipments_tracking**, Index Cond {{(tracking_id = $1)}}, **Execution Time: 2.123 ms**.
+- So lieu: 8 trieu hang, chi muc idx_shipments_tracking bo qua vi phep ep kieu tren cot.
+
+### Cach sua
+1. **Truyen tham so kieu integer tu Java:** dat field trackingId la Integer (khong phai Long), Hibernate gui tham so integer khop cot database -> chi muc duoc su dung.
+2. **Hoac ep tham so trong SQL:** WHERE tracking_id = $1::integer dam bao cot khong bi ep kieu, chi muc B-tree duoc su dung dung.
+~~~sql
+-- Sai: tham so bigint, cot bi ep
+SELECT id, order_id, tracking_id, status FROM shipments WHERE tracking_id = $1;
+-- Dung: tham so integer, chi muc duoc su dung
+SELECT id, order_id, tracking_id, status FROM shipments WHERE tracking_id = $1::integer;
+~~~
+
+### Phong ngua
+- Kieu tham so tu Java phai khop kieu cot database: integer -> Integer, khong phai Long/bigint.
+- Kiem tra EXPLAIN ANALYZE moi truy van co tham so, canh bao neu co Filter voi phep ep kieu tren cot.
+- Code review: query cot nguyen so so sanh tham so kieu lon hon la dau hieu nguy co bo chi muc.
+- Su dung parameterized query dung kieu, tranh liet ke gia tri thuan tu de tranh SQL injection va ke hoach cau thuong xuyen.
+
+> Senior tip: **Phep ep kieu tren cot trong WHERE bo danh tat ca chi muc B-tree tren cot do.** Neu cot integer so sanh tham so bigint, PostgreSQL ep cot ve bigint, chi muc bo danh. Luon dam bao kieu tham so khop kieu cot, hoac ep tham so (khong ep cot) de giu chi muc duoc su dung.`,
+    rubric: [
+      'Chi dung nguyen nhan: tham so bigint lam cot integer bi ep kieu cot, chi muc bo danh',
+      'Dan chung dung: Seq Scan, Filter phep ep kieu cot, Rows Removed 8 trieu, Execution Time 7 giay',
+      'Giai thich dung co che: phep ep tren cot lam chi muc B-tree bo danh vi chi muc luu gia tri nguyen nguyen goc',
+      'De xuat sua dung: truyen tham so integer tu Java hoac $1::integer, thoi gian giam con 2 ms',
+      'Co phong ngua: kieu tham so khop kieu cot, kiem tra EXPLAIN Filter phep ep kieu, code review'
+    ],
+    tags: ['postgresql', 'implicit-cast', 'index', 'integer', 'bigint', 'seq-scan', 'query-optimization', 'explain-analyze'],
+  },
+  {
+    id: 'lab-sql-119',
+    category: 'sql',
+    title: 'Deadlock hai batch job tinh lai suat xu ly tai khoan theo thu tu nguoc nhau',
+    level: 'senior',
+    scenario: `### Bo canh
+He thong **LaiSuat** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 15.6 tren RDS). Bang {{accounts}} luu tai khoan: cot {{id}} (bigint, primary key), cot {{balance}} (numeric). Hai batch job chay song song tinh lai suat hang thang cho cac tai khoan nhung **xuly tai khoan theo thu tu id nguoc nhau**.
+
+### Trieu chung (21/12/2026, 02:00)
+Batch job tinh lai suat hang dem that bai ngau nhien voi loi:
+~~~text
+ERROR: deadlock detected
+DETAIL:  Process 24567 waits for ShareLock on transaction 168430201; blocked by process 24568.
+Process 24568 waits for ShareLock on transaction 168430202; blocked by process 24567.
+~~~
+PostgreSQL huy mot transaction, rollback tinh lai suat. Khong co loi code, chi loi thu tu khoa dong.
+
+### So lieu
+- accounts: cot id, balance; tai khoan id=101, 102, 103...
+- Job A: xuly tai khoan theo thu tu id tang dan (101, 102, 103...)
+- Job B: xuly tai khoan theo thu tu id giam dan (103, 102, 101...)
+- Khoi dong cung luc -> deadlock tai tai khoan 102 va 103
+
+**Viec ban lam.** Hai artifact: log deadlock tu PostgreSQL, va log sau khi sua (ca 2 job xuly theo thu tu id tang dan). Hay giai vien sao thu tu xuly nguoc nhau gay deadlock, va sua the nao.`,
+    artifacts: [
+      {
+        name: 'postgresql-deadlock.log',
+        lang: 'text',
+        content: `2026-12-21 02:00:01.123 UTC [24567] LOG:  process 24567 waits for ShareLock on transaction 168430201; blocked by process 24568.
+2026-12-21 02:00:01.123 UTC [24567] DETAIL:  Process 24567 holding lock on relation 16634 of database 16384. Waiting for lock on transaction 168430201.
+2026-12-21 02:00:01.123 UTC [24568] LOG:  process 24568 waits for ShareLock on transaction 168430202; blocked by process 24567.
+2026-12-21 02:00:01.123 UTC [24568] DETAIL:  Process 24568 holding lock on relation 16634 of database 16384. Waiting for lock on transaction 168430202.
+2026-12-21 02:00:01.124 UTC [24567] LOG:  deadlock detected
+2026-12-21 02:00:01.124 UTC [24567] DETAIL:  Process 24567 waits for ShareLock on transaction 168430201; blocked by process 24568.
+Process 24568 waits for ShareLock on transaction 168430202; blocked by process 24567.
+2026-12-21 02:00:01.124 UTC [24567] HINT:  See server log for query details.
+2026-12-21 02:00:01.125 UTC [24567] LOG:  process 24567: deadlock victim`,
+      },
+      {
+        name: 'postgresql-after-fix.log',
+        lang: 'text',
+        content: `-- Sau sua: ca 2 job xuly tai khoan theo thu tu id tang dan
+2026-12-21 02:15:00.000 UTC [25001] LOG:  duration: 35.234 ms statement: SELECT id, balance FROM accounts WHERE id = 101 FOR UPDATE;
+2026-12-21 02:15:00.001 UTC [25001] LOG:  duration: 32.110 ms statement: SELECT id, balance FROM accounts WHERE id = 102 FOR UPDATE;
+2026-12-21 02:15:00.500 UTC [25002] LOG:  duration: 38.890 ms statement: SELECT id, balance FROM accounts WHERE id = 101 FOR UPDATE;
+2026-12-21 02:15:00.501 UTC [25002] LOG:  duration: 34.320 ms statement: SELECT id, balance FROM accounts WHERE id = 102 FOR UPDATE;
+-- Khong co deadlock, ca 2 job xuly tuan tu tu id nho den lon`,
+      },
+    ],
+    questions: [
+      'Tai sao hai batch job tinh lai suat cho cung cac tai khoan nhung bi deadlock? Dan chung tu log.',
+      'Process 24567 va 24568 dang cho khoa cua nhau nao, xac dinh tu log deadlock.',
+      'Sua the nao de khong con deadlock, va sao cach sua hoat dong?',
+    ],
+    hints: [
+      'Deadlock xay ra khi Job A khoa tai khoan 102 roi cho khoa 103, cung luc Job B khoa tai khoan 103 roi cho khoa 102. Hai job cho nhau cho vong vo han.',
+      'Sua: luon xuly (khoa) tai khoan theo thu tu id tang dan trong tat ca batch job. Khi ca 2 deu khoa 101 truoc roi moi den 102, mot job doi kia hoan tat, khong con vong cho.',
+    ],
+    answer: `### Nguyen nhan goc
+Hai batch job tinh lai suat hang thang cho cung nhung cac tai khoan nhung **thu tu id nguoc nhau**: Job A xuly id tang dan (101, 102, 103...), Job B xuly id giam dan (103, 102, 101...). PostgreSQL khoa tung dong (row-level lock) lenh SELECT FOR UPDATE. Job A khoa dong id=102, Job B khoa dong id=103. Job A can khoa dong id=103 (duoc Job B uu), Job B can khoa dong id=102 (duoc Job A uu) -> vong cho vo han. PostgreSQL phat hien deadlock, huy mot transaction, rollback tinh lai suat.
+
+### Dan chung
+- Artifact postgresql-deadlock.log: Process 24567 cho transaction 168430201, bi block boi Process 24568; Process 24568 cho transaction 168430202, bi block boi Process 24567; **deadlock detected**, process 24567 la deadlock victim.
+- Xac dinh: Process 24567 dang de gi lock va dang cho lock cua transaction 168430201 (cua Process 24568); Process 24568 deu tuong tu, tao vong cho hai huong.
+- So lieu: tai khoan id=101, 102, 103; Job A xuly tang dan, Job B xuly giam dan.
+
+### Cach sua
+**Luon xuly (khoa) tai khoan theo thu tu id tang dan** trong tat ca batch job. Xuly id nho hon truoc, id lon hon sau. Khi ca 2 job deu khoa 101 truoc roi moi den 102, mot job se hoan tat va khoi phong khoa, job kia tiep tuc, khong con vong cho.
+
+~~~sql
+-- Job A va Job B deu xuly theo thu tu id tang dan
+SELECT id, balance FROM accounts WHERE id = 101 FOR UPDATE;  -- id nho truoc
+SELECT id, balance FROM accounts WHERE id = 102 FOR UPDATE;  -- id lon sau
+SELECT id, balance FROM accounts WHERE id = 103 FOR UPDATE;  -- id lon nhat
+~~~
+
+O Java, sap xep danh sach id can xuly tang dan truoc khi chay loop hoac transaction.
+
+### Phong ngua
+- Dat quy tac luon xuly/khoa tai khoan theo thu tu id tang dan trong tat ca batch job.
+- Xem xoa cac batch job cap nhat nhieu tai khoan, kiem tra thu tu id co dung nhau khong.
+- Su dung SELECT FOR UPDATE voi thu tu id tang dan can cung neu can khoa truoc khi cap nhat.
+- Theo doi pg_stat_activity va log deadlock de phat hien som, them retry voi backoff cho giao dich bi huy bo deadlock.
+
+> Senior tip: **Deadlock hai batch job xuly cung nhung tai khoan thu tu nguoc nhau la loi lap chung.** Phuong phap sua co dieu: luon khoa cac hang theo cung mot thu tu (id tang dan) trong tat ca transaction. Neu can xuly nhieu hang, sap xep id truoc khi loop. Luon co mecanisme retry voi exponential backoff cho transaction bi deadlock victim.`,
+    rubric: [
+      'Chi dung nguyen nhan: 2 batch job xuly cung nhung tai khoan theo thu tu id nguoc nhau, tao vong cho khoa dong',
+      'Dan chung dung: log deadlock detected, Process 24567/24568 cho nhau, deadlock victim, transaction 168430201/168430202',
+      'Giai thich dung co che: row-level lock, Job A khoa 102 cho 103, Job B khoa 103 cho 102, vong cho vo han',
+      'De xuat sua dung: xuly theo thu tu id tang dan, sap xep id truoc khi batch job',
+      'Co phong ngua: quy tac thu tu id, SELECT FOR UPDATE, retry voi backoff, theo doi log deadlock'
+    ],
+    tags: ['postgresql', 'deadlock', 'transaction', 'row-lock', 'concurrency', 'ordering', 'retry', 'batch'],
   }
 );
 

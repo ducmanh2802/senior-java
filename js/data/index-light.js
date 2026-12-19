@@ -4884,6 +4884,8 @@ window.DATA_INDEX = {
     ["lab-sql-115","sql","Tim don theo trang thai trong cot JSONB cham 12 giay: thieu chi muc GIN","senior"],
     ["lab-sql-116","sql","Join bang lon thieu chi muc tren cot khoa ngoai: Nested Loop quet nhieu lan","senior"],
     ["lab-sql-117","sql","Prepared statement cham sau 5 lan chay: planner chon generic plan","senior"],
+    ["lab-sql-118","sql","Truy van tracking_id khong su duoc chi muc vi ep kieu ngam","senior"],
+    ["lab-sql-119","sql","Deadlock hai batch job tinh lai suat xu ly tai khoan theo thu tu nguoc nhau","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
