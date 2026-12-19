@@ -14,8 +14,8 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
-Review toàn bộ diff mới của T4072 trong js/data/q-security.js (các hunk: security-102 SoD AuthorizationDecision, security-104 blind index pepper, security-105 secret JSON mapping/HikariCP, security-106 JdbcRegisteredClientRepository, security-107 NimbusJwtDecoder .cache()). Kết quả: toàn bộ kỹ thuật đúng — không có lỗi kiến thức cần sửa.
-- `new AuthorizationDecision(false/true)` đúng (constructor boolean; `denied()`/`allowed()` không tồn tại trong Spring Security).
+Review toàn bộ diff mới của T4072 trong js/data/q-security.js (các hunk: security-102 SoD AuthorizationDecision, security-104 blind index pepper, security-105 secret JSON mapping/HikariCP, security-106 JdbcRegisteredClientRepository, security-108 NimbusJwtDecoder .cache()). Kết quả: toàn bộ kỹ thuật đúng — không có lỗi kiến thức cần sửa.
+- `new AuthorizationDecision(false/true)` đúng (constructor boolean); `denied()`/`allowed()` CŨNG tồn tại trong Spring Security — T4072 dùng constructor là tương đương, không phải lỗi.
 - Blind index `hmac(pepperGlobal, phone)` hợp lý cho search exact-match (key per-customer sẽ tra cứu không được).
 - Đã xóa trùng heading `### Trả lời mẫu khi phỏng vấn` và câu trả lời ngắn bằng tiếng Anh (lỗi markup).
 - Secret JSON trong Secrets Manager tạo property theo tên key, không tự map `spring.datasource.*`; HikariCP không tự refresh secret mới.
