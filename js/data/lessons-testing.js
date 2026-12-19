@@ -10815,4 +10815,763 @@ static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
   related: ['testing-002', 'testing-009', 'testing-028'],
   tags: ['clock', 'billing', 'proration', 'grace period', 'trial', 'subscription', 'chronoUnit', 'fixed clock'],
 },
+{
+  id: 'lesson-testing-031',
+  track: 'testing',
+  order: 31,
+  title: 'Test data builder: xây đối tượng test phức tạp bằng builder fluency, tránh magic value và constructor dài',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu tại sao constructor dài với nhiều tham số làm test dễ vỡ và khó đọc: mỗi khi thêm trường, phải sửa mọi dòng new trong suite',
+    'Viết builder fluency (method chaining) để xây đối tượng test, mỗi method đặt một trường, trả về builder, có giá trị mặc định hợp lý',
+    'Dùng Object Mother (phương thức tĩnh trả đối tượng mẫu) cho các tình huống phổ biến, mỗi test chỉ ghi đè trường cần thiết',
+  ],
+  body: `**Tóm tắt:** Constructor dài với nhiều tham số là kẻ thù của test dễ đọc: mỗi lần thêm trường, phải sửa mọi dòng {{new DonHang(...)}} trong toàn bộ suite. Test data builder giải quyết bằng method chaining — mỗi method đặt một trường, trả về builder, và {{build()}} tạo đối tượng. Giá trị mặc định hợp lý giúp test chỉ ghi đè trường liên quan đến tình huống đang kiểm tra. Object Mother đi một bước xa hơn: phương thức tĩnh trả đối tượng mẫu cho tình huống phổ biến (ví dụ {{donHangDaThanhToan()}}, {{khachVip()}}), test chỉ cần gọi và ghi đè trường cần kiểm tra.
+
+### Vấn đề: constructor dài và magic value
+Hãy tưởng tượng class {{DonHang}} có mười trường: id, mã đơn, khách hàng, tổng tiền, trạng thái, phương thức thanh toán, địa chỉ giao hàng, ngày tạo, ghi chú, khuyến mãi, phí ship... Với constructor dài:
+
+~~~java
+DonHang d = new DonHang(1, "DH-100", khach, 500_000L, "CHUA_THANH_TOAN", "TIEN_MAT", "123 Nguyen Hue", null, null, 0L, 25_000L);
+~~~
+
+Ba vấn đề ngay lập tức:
+
+1. **Tham số trùng kiểu dễ nhầm vị trí**: {{500_000L}} là tổng tiền hay phí ship? {{25_000L}} là khuyến mãi hay phí ship? Không ai biết nếu không mở định nghĩa constructor. Test đọc như mã máy, không phải như tiếng người.
+2. **Magic value lùng quanh**: cùng chuỗi {{"CHUA_THANH_TOAN"}} xuất hiện ở mười chỗ test, đổi tên trạng thái là sửa mười chỗ.
+3. **Thêm trường = sửa toàn bộ suite**: thêm trường {{ghiChu}} vào constructor nghĩa là mọi dòng {{new}} cũ đều sai, dù test nào cũng không quan tâm đến ghi chú.
+
+Và vấn đề lớn nhất: test không nói ra **tình huống** nó đang kiểm tra. Một dòng {{new DonHang(...)}} với mười con số không trả lời câu hỏi "đơn này đang ở trạng thái gì, khách là ai, thanh toán như thế nào".
+
+### Test data builder: method chaining, giá trị mặc định
+Builder fluency giải quyết bằng cách mỗi method đặt một trường, trả về chính builder, và {{build()}} tạo đối tượng cuối cùng:
+
+~~~java
+class DonHangBuilder {
+    private int id = 1;
+    private String maDon = "DH-000";
+    private String khachHang = "Khach mac dinh";
+    private long tongTien = 0L;
+    private String trangThai = "CHUA_THANH_TOAN";
+    private String phuongThucThanhToan = "TIEN_MAT";
+    private String diaChiGiaoHang = "";
+    private Instant ngayTao = Instant.now();
+    private String ghiChu = "";
+    private long khuyenMai = 0L;
+    private long phiShip = 0L;
+
+    DonHangBuilder id(int id) { this.id = id; return this; }
+    DonHangBuilder maDon(String maDon) { this.maDon = maDon; return this; }
+    DonHangBuilder khachHang(String khachHang) { this.khachHang = khachHang; return this; }
+    DonHangBuilder tongTien(long tongTien) { this.tongTien = tongTien; return this; }
+    DonHangBuilder trangThai(String trangThai) { this.trangThai = trangThai; return this; }
+    DonHangBuilder phuongThucThanhToan(String pt) { this.phuongThucThanhToan = pt; return this; }
+    DonHangBuilder diaChiGiaoHang(String dc) { this.diaChiGiaoHang = dc; return this; }
+    DonHangBuilder ngayTao(Instant ngayTao) { this.ngayTao = ngayTao; return this; }
+    DonHangBuilder ghiChu(String ghiChu) { this.ghiChu = ghiChu; return this; }
+    DonHangBuilder khuyenMai(long khuyenMai) { this.khuyenMai = khuyenMai; return this; }
+    DonHangBuilder phiShip(long phiShip) { this.phiShip = phiShip; return this; }
+
+    DonHang build() { return new DonHang(id, maDon, khachHang, tongTien, trangThai, phuongThucThanhToan, diaChiGiaoHang, ngayTao, ghiChu, khuyenMai, phiShip); }
+}
+~~~
+
+Test giờ đọc như câu tiếng Việt:
+
+~~~java
+DonHang don = new DonHangBuilder()
+    .maDon("DH-100")
+    .khachHang("Lan")
+    .tongTien(500_000L)
+    .trangThai("DA_THANH_TOAN")
+    .phuongThucThanhToan("THE_TIN_DUNG")
+    .build();
+~~~
+
+Mỗi method đặt một trường, không còn lo nhầm vị trí tham số. Giá trị mặc định (id = 1, mã đơn = {{DH-000}}, trạng thái = {{CHUA_THANH_TOAN}}...) có sẵn, nên test chỉ ghi đè những thứ liên quan đến tình huống. Nếu thêm trường mới vào {{DonHang}}, chỉ cần thêm method vào builder, **không sửa dòng build cũ nào**.
+
+### Object Mother: mẫu dữ liệu cho tình huống phổ biến
+Builder chưa đủ khi cùng một tình huống xuất hiện ở mười test. Object Mother là tập hợp phương thức tĩnh trả đối tượng mẫu, đặt tên theo tình huống nghiệp vụ:
+
+~~~java
+class DonHangMother {
+    static DonHang donHangMoi() {
+        return new DonHangBuilder()
+            .maDon("DH-MOI")
+            .khachHang("Khach moi")
+            .tongTien(100_000L)
+            .trangThai("CHUA_THANH_TOAN")
+            .phuongThucThanhToan("TIEN_MAT")
+            .build();
+    }
+
+    static DonHang donHangDaThanhToan() {
+        return new DonHangBuilder()
+            .maDon("DH-DA-TT")
+            .khachHang("Khach cu")
+            .tongTien(500_000L)
+            .trangThai("DA_THANH_TOAN")
+            .phuongThucThanhToan("THE_TIN_DUNG")
+            .build();
+    }
+
+    static DonHang donHangBiHuy() {
+        return new DonHangBuilder()
+            .maDon("DH-HUY")
+            .khachHang("Khach huỷ")
+            .tongTien(200_000L)
+            .trangThai("DA_HUY")
+            .phuongThucThanhToan("TIEN_MAT")
+            .build();
+    }
+}
+~~~
+
+Test giờ viết ngắn gọn và rõ ý:
+
+~~~java
+DonHang don = DonHangMother.donHangDaThanhToan();
+// chỉ ghi đè trường cần kiểm tra
+don = new DonHangBuilder(don).tongTien(999_000L).build();
+~~~
+
+Một quy tắc quan trọng: Object Mother trả **đối tượng mới mỗi lần gọi**, không dùng biến tĩnh chia sẻ. Nếu không, test A sửa đối tượng mẫu thì test B đọc bị sai — đây là nguyên nhân flaky kinh điển.
+
+### Khi nào dùng builder, khi nào dùng Object Mother
+| Tình huống | Dùng gì | Vì sao |
+|---|---|---|
+| Test chỉ quan tâm 1-2 trường, còn lại mặc định | Builder fluency | Ngắn gọn, chỉ ghi đè trường cần thiết |
+| Cùng tình huống xuất hiện ở nhiều test | Object Mother | Tên phương thức nói rõ tình huống, không lặp code |
+| Tùy chỉnh đối tượng từ mẫu sẵn | Builder nhận đối tượng cũ | Giữ nguyên trường không liên quan, chỉ thay đổi cần thiết |
+
+### Bẫy production hay gặp
+- **Builder trả cùng một đối tượng**: mỗi {{build()}} phải tạo đối tượng mới. Nếu giữ một field và đổi tên, test cũ bị ảnh hưởng.
+- **Object Mother dùng biến tĩnh**: đối tượng mẫu chia sẻ giữa các test, sửa ở test này là hỏng ở test khác. Mỗi gọi phải trả bản sao mới.
+- **Giá trị mặc định ẩn hàm ý**: trạng thái mặc định {{CHUA_THANH_TOAN}} có thể làm test vô tình kiểm tra tình huống sai. Luôn ghi rõ trạng thái trong tên test.
+- **Builder để lộ các trường nhạy cảm**: nếu builder cho phép set trực tiếp trường như {{tongTien}} mà không kiểm tra, test có thể tạo đối tượng không hợp lệ vượt qua quy tắc nghiệp vụ.
+
+### Ví dụ đời thực: thêm trường ghi chú làm hỏng 47 dòng new
+Một hệ thống đặt hàng có class {{DonHang}} với constructor 10 tham số. Suite có 47 dòng {{new DonHang(...)}}. Một hôm PM yêu cầu thêm trường {{ghiChu}}. Developer thêm tham số vào constructor, chạy build: 47 dòng sai hết. Sửa từng dòng mất nửa ngày, và có 3 dòng được sửa nhầm thứ tự tham số (tổng tiền và phí ship bị hoán đổi) — bug chỉ phát hiện sau khi lên staging vì test đó không kiểm tra tổng tiền. Nếu dùng builder, thêm method {{ghiChu(String)}} vào builder là xong, 47 dòng cũ không động một lần.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi được hỏi 'test class có nhiều trường viết sao cho dễ đọc', tôi nói: tránh constructor dài với nhiều tham số, đặc biệt các tham số cùng kiểu dễ nhầm vị trí. Tôi dùng test data builder với method chaining — mỗi method đặt một trường, trả về builder, build() tạo đối tượng. Giá trị mặc định hợp lý nên test chỉ ghi đè trường liên quan đến tình huống. Nếu cùng tình huống xuất hiện ở nhiều test, tôi dùng Object Mother: phương thức tĩnh đặt tên theo nghiệp vụ như {{donHangDaThanhToan()}}, trả đối tượng mới mỗi lần gọi để không gây flaky. Kết quả là test đọc như câu tiếng Việt, thêm trường mới không làm hỏng test cũ."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Constructor dài và builder khác nhau ở điểm nào cho test?", "Object Mother có thể gây flaky không, tại sao?", "Khi nào nên dùng builder, khi nào nên dùng Object Mother?", và cho một class constructor 10 tham số rồi hỏi cách refactor test. Câu trả lời tốt: builder tách việc thiết lập từng trường ra khỏi constructor, giá trị mặc định giảm code lặp, Object Mother gói tình huống nghiệp vụ nhưng phải trả đối tượng mới mỗi lần. Bài tập dưới đây bắt bạn tự viết builder và Object Mother cho class đơn hàng.`,
+  exercises: [
+    {
+      title: 'DonHangBuilder và DonHangMother cho class đơn hàng',
+      prompt: `Cho sẵn class {{DonHang}} với constructor đầy đủ 11 trường: id, maDon, khachHang, tongTien, trangThai, phuongThucThanhToan, diaChiGiaoHang, ngayTao, ghiChu, khuyenMai, phiShip. Hãy hoàn thiện:\n\n1. {{DonHangBuilder}}: class builder với method fluent cho từng trường (trả về {{this}}), giá trị mặc định hợp lý (id=1, maDon="DH-000", khachHang="Khach mac dinh", tongTien=0, trangThai="CHUA_THANH_TOAN", phuongThucThanhToan="TIEN_MAT", diaChiGiaoHang="", ngayTao=Instant.now(), ghiChu="", khuyenMai=0, phiShip=0), và method {{build()}} tạo {{DonHang}} mới mỗi lần gọi.\n2. {{DonHangMother}}: class chứa các phương thức tĩnh {{donHangMoi()}}, {{donHangDaThanhToan()}}, {{donHangBiHuy()}} trả đối tượng mẫu theo tình huống, mỗi lần gọi tạo đối tượng mới (không dùng biến tĩnh).\n3. {{DonHangBuilder(DonHang)}}: constructor bản sao nhận đối tượng cũ, cho phép ghi đè một số trường và giữ nguyên các trường còn lại.`,
+      starter: `import java.time.Instant;
+
+class DonHang {
+    int id;
+    String maDon;
+    String khachHang;
+    long tongTien;
+    String trangThai;
+    String phuongThucThanhToan;
+    String diaChiGiaoHang;
+    Instant ngayTao;
+    String ghiChu;
+    long khuyenMai;
+    long phiShip;
+
+    DonHang(int id, String maDon, String khachHang, long tongTien, String trangThai,
+            String phuongThucThanhToan, String diaChiGiaoHang, Instant ngayTao,
+            String ghiChu, long khuyenMai, long phiShip) {
+        this.id = id;
+        this.maDon = maDon;
+        this.khachHang = khachHang;
+        this.tongTien = tongTien;
+        this.trangThai = trangThai;
+        this.phuongThucThanhToan = phuongThucThanhToan;
+        this.diaChiGiaoHang = diaChiGiaoHang;
+        this.ngayTao = ngayTao;
+        this.ghiChu = ghiChu;
+        this.khuyenMai = khuyenMai;
+        this.phiShip = phiShip;
+    }
+}
+
+class DonHangBuilder {
+    private int id = 1;
+    private String maDon = "DH-000";
+    private String khachHang = "Khach mac dinh";
+    private long tongTien = 0L;
+    private String trangThai = "CHUA_THANH_TOAN";
+    private String phuongThucThanhToan = "TIEN_MAT";
+    private String diaChiGiaoHang = "";
+    private Instant ngayTao = Instant.now();
+    private String ghiChu = "";
+    private long khuyenMai = 0L;
+    private long phiShip = 0L;
+
+    DonHangBuilder id(int id) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder maDon(String maDon) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder khachHang(String khachHang) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder tongTien(long tongTien) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder trangThai(String trangThai) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder phuongThucThanhToan(String pt) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder diaChiGiaoHang(String dc) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder ngayTao(Instant ngayTao) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder ghiChu(String ghiChu) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder khuyenMai(long khuyenMai) { throw new UnsupportedOperationException("TODO"); }
+    DonHangBuilder phiShip(long phiShip) { throw new UnsupportedOperationException("TODO"); }
+
+    DonHang build() { throw new UnsupportedOperationException("TODO"); }
+
+    DonHangBuilder() {}
+
+    DonHangBuilder(DonHang original) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class DonHangMother {
+    static DonHang donHangMoi() { throw new UnsupportedOperationException("TODO"); }
+    static DonHang donHangDaThanhToan() { throw new UnsupportedOperationException("TODO"); }
+    static DonHang donHangBiHuy() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.time.Instant;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("builder defaults are applied when not overridden", () -> {
+            DonHang d = new DonHangBuilder().build();
+            eq(1, d.id);
+            eq("DH-000", d.maDon);
+            eq("Khach mac dinh", d.khachHang);
+            eq(0L, d.tongTien);
+            eq("CHUA_THANH_TOAN", d.trangThai);
+            eq("TIEN_MAT", d.phuongThucThanhToan);
+        });
+        check("fluent setters override individual fields", () -> {
+            DonHang d = new DonHangBuilder()
+                .maDon("DH-100")
+                .khachHang("Lan")
+                .tongTien(500_000L)
+                .trangThai("DA_THANH_TOAN")
+                .phuongThucThanhToan("THE_TIN_DUNG")
+                .build();
+            eq("DH-100", d.maDon);
+            eq("Lan", d.khachHang);
+            eq(500_000L, d.tongTien);
+            eq("DA_THANH_TOAN", d.trangThai);
+            eq("THE_TIN_DUNG", d.phuongThucThanhToan);
+            eq(1, d.id); // unchanged default
+        });
+        check("build returns a new instance each time", () -> {
+            DonHangBuilder b = new DonHangBuilder().maDon("DH-1");
+            DonHang a = b.build();
+            DonHang c = b.build();
+            eq(false, a == c);
+            eq("DH-1", a.maDon);
+            eq("DH-1", c.maDon);
+        });
+        check("donHangMoi returns fresh instance with expected values", () -> {
+            DonHang d = DonHangMother.donHangMoi();
+            eq("CHUA_THANH_TOAN", d.trangThai);
+            eq("TIEN_MAT", d.phuongThucThanhToan);
+        });
+        check("donHangDaThanhToan returns fresh instance", () -> {
+            DonHang d = DonHangMother.donHangDaThanhToan();
+            eq("DA_THANH_TOAN", d.trangThai);
+            eq("THE_TIN_DUNG", d.phuongThucThanhToan);
+        });
+        check("mother instances are independent (no shared static state)", () -> {
+            DonHang a = DonHangMother.donHangMoi();
+            DonHang b = DonHangMother.donHangMoi();
+            eq(false, a == b);
+        });
+        check("copy constructor preserves unchanged fields and overrides specified ones", () -> {
+            DonHang original = DonHangMother.donHangDaThanhToan();
+            DonHang modified = new DonHangBuilder(original).tongTien(999_000L).build();
+            eq(999_000L, modified.tongTien);
+            eq("DA_THANH_TOAN", modified.trangThai); // preserved from original
+            eq("THE_TIN_DUNG", modified.phuongThucThanhToan); // preserved from original
+            eq("DH-DA-TT", modified.maDon); // preserved from original
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.Instant;
+
+class DonHang {
+    int id;
+    String maDon;
+    String khachHang;
+    long tongTien;
+    String trangThai;
+    String phuongThucThanhToan;
+    String diaChiGiaoHang;
+    Instant ngayTao;
+    String ghiChu;
+    long khuyenMai;
+    long phiShip;
+
+    DonHang(int id, String maDon, String khachHang, long tongTien, String trangThai,
+            String phuongThucThanhToan, String diaChiGiaoHang, Instant ngayTao,
+            String ghiChu, long khuyenMai, long phiShip) {
+        this.id = id;
+        this.maDon = maDon;
+        this.khachHang = khachHang;
+        this.tongTien = tongTien;
+        this.trangThai = trangThai;
+        this.phuongThucThanhToan = phuongThucThanhToan;
+        this.diaChiGiaoHang = diaChiGiaoHang;
+        this.ngayTao = ngayTao;
+        this.ghiChu = ghiChu;
+        this.khuyenMai = khuyenMai;
+        this.phiShip = phiShip;
+    }
+}
+
+class DonHangBuilder {
+    private int id = 1;
+    private String maDon = "DH-000";
+    private String khachHang = "Khach mac dinh";
+    private long tongTien = 0L;
+    private String trangThai = "CHUA_THANH_TOAN";
+    private String phuongThucThanhToan = "TIEN_MAT";
+    private String diaChiGiaoHang = "";
+    private Instant ngayTao = Instant.now();
+    private String ghiChu = "";
+    private long khuyenMai = 0L;
+    private long phiShip = 0L;
+
+    DonHangBuilder() {}
+
+    DonHangBuilder(DonHang original) {
+        this.id = original.id;
+        this.maDon = original.maDon;
+        this.khachHang = original.khachHang;
+        this.tongTien = original.tongTien;
+        this.trangThai = original.trangThai;
+        this.phuongThucThanhToan = original.phuongThucThanhToan;
+        this.diaChiGiaoHang = original.diaChiGiaoHang;
+        this.ngayTao = original.ngayTao;
+        this.ghiChu = original.ghiChu;
+        this.khuyenMai = original.khuyenMai;
+        this.phiShip = original.phiShip;
+    }
+
+    DonHangBuilder id(int id) { this.id = id; return this; }
+    DonHangBuilder maDon(String maDon) { this.maDon = maDon; return this; }
+    DonHangBuilder khachHang(String khachHang) { this.khachHang = khachHang; return this; }
+    DonHangBuilder tongTien(long tongTien) { this.tongTien = tongTien; return this; }
+    DonHangBuilder trangThai(String trangThai) { this.trangThai = trangThai; return this; }
+    DonHangBuilder phuongThucThanhToan(String pt) { this.phuongThucThanhToan = pt; return this; }
+    DonHangBuilder diaChiGiaoHang(String dc) { this.diaChiGiaoHang = dc; return this; }
+    DonHangBuilder ngayTao(Instant ngayTao) { this.ngayTao = ngayTao; return this; }
+    DonHangBuilder ghiChu(String ghiChu) { this.ghiChu = ghiChu; return this; }
+    DonHangBuilder khuyenMai(long khuyenMai) { this.khuyenMai = khuyenMai; return this; }
+    DonHangBuilder phiShip(long phiShip) { this.phiShip = phiShip; return this; }
+
+    DonHang build() {
+        return new DonHang(id, maDon, khachHang, tongTien, trangThai, phuongThucThanhToan,
+            diaChiGiaoHang, ngayTao, ghiChu, khuyenMai, phiShip);
+    }
+}
+
+class DonHangMother {
+    static DonHang donHangMoi() {
+        return new DonHangBuilder()
+            .maDon("DH-MOI")
+            .khachHang("Khach moi")
+            .tongTien(100_000L)
+            .trangThai("CHUA_THANH_TOAN")
+            .phuongThucThanhToan("TIEN_MAT")
+            .build();
+    }
+
+    static DonHang donHangDaThanhToan() {
+        return new DonHangBuilder()
+            .maDon("DH-DA-TT")
+            .khachHang("Khach cu")
+            .tongTien(500_000L)
+            .trangThai("DA_THANH_TOAN")
+            .phuongThucThanhToan("THE_TIN_DUNG")
+            .build();
+    }
+
+    static DonHang donHangBiHuy() {
+        return new DonHangBuilder()
+            .maDon("DH-HUY")
+            .khachHang("Khach huỷ")
+            .tongTien(200_000L)
+            .trangThai("DA_HUY")
+            .phuongThucThanhToan("TIEN_MAT")
+            .build();
+    }
+}`,
+      hints: [
+        'Mỗi method setter trong builder gán giá trị vào trường rồi trả về {{this}} để cho phép gọi chuỗi.',
+        'Giá trị mặc định được khai báo khi khai báo trường, ví dụ {{private String trangThai = "CHUA_THANH_TOAN"}}.',
+        '{{build()}} tạo đối tượng {{DonHang}} mới bằng constructor đầy đủ, sử dụng tất cả trường của builder.',
+        'Object Mother trả bản mới mỗi lần gọi bằng cách gọi {{new DonHangBuilder()...build()}}, không lưu đối tượng vào biến tĩnh.',
+        'Constructor bản sao nhận {{DonHang}} cũ, sao chép mọi trường vào builder, rồi cho phép ghi đè trước khi {{build()}}.',
+      ],
+      explain: `Bài tập này chốt ba thói quen viết test dễ đọc và dễ bảo trì:
+
+- **Builder fluency tách thiết lập từng trường khỏi constructor**: test đọc như câu tiếng Việt, không còn lo nhầm vị trí tham số hoặc magic value lùng quanh.
+- **Giá trị mặc định hợp lý**: test chỉ ghi đè trường liên quan đến tình huống, ít code lặp hơn, dễ đọc hơn.
+- **Object Mother trả đối tượng mới mỗi lần**: tránh trạng thái dùng chung giữa các test, nguyên nhân flaky phổ biến khi test A sửa đối tượng mẫu mà test B đọc bị sai.
+
+Trong dự án thật, builder và Object Mother thường sống cùng nhau: builder cho sự linh hoạt, Object Mother cho các tình huống phổ biến xuất hiện nhiều lần. Khi thêm trường mới, chỉ cần bổ sung method vào builder, không đụng đến các dòng build cũ.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao constructor dài với nhiều tham số cùng kiểu là vấn đề trong test?',
+      options: [
+        'Vì constructor dài chạy chậm hơn builder',
+        'Vì dễ nhầm vị trí tham số và khó biết từng giá trị đại diện cho trường nào',
+        'Vì Java không cho phép constructor nhiều hơn 5 tham số',
+        'Vì constructor dài không thể có giá trị mặc định',
+      ],
+      answer: 1,
+      explain: `Khi nhiều tham số cùng kiểu (ví dụ nhiều trường long), người đọc test không biết giá trị thứ 3 là tổng tiền hay phí ship nếu không mở định nghĩa constructor. Builder đặt tên rõ ràng cho mỗi trường, giải quyết vấn đề này. (A) sai vì tốc độ không phải vấn đề chính; (C) sai vì Java không giới hạn số tham số constructor; (D) sai vì constructor có thể có giá trị mặc định qua overload, nhưng đó không phải điểm mấu chốt.`,
+    },
+    {
+      q: 'Object Mother khác builder fluency ở điểm nào?',
+      options: [
+        'Object Mother chạy nhanh hơn builder',
+        'Object Mother gói một tình huống nghiệp vụ hoàn chỉnh vào phương thức tên đọc được, builder chỉ thiết lập từng trường',
+        'Object Mother chỉ dùng cho đối tượng đơn giản, builder dùng cho đối tượng phức tạp',
+        'Không có khác biệt, hai cách hoàn toàn giống nhau',
+      ],
+      answer: 1,
+      explain: `Object Mother trả đối tượng mẫu cho tình huống cụ thể (ví dụ {{donHangDaThanhToan()}}), tên phương thức nói rõ tình huống. Builder chỉ thiết lập từng trường, test tự ghép thành tình huống. (A) sai vì tốc độ không phải yếu tố phân biệt; (C) sai vì cả hai đều dùng cho đối tượng phức tạp; (D) sai vì chúng phục vụ mục đích khác nhau.`,
+    },
+    {
+      q: 'Object Mother trả đối tượng mới mỗi lần gọi. Điều gì sẽ xảy ra nếu dùng biến tĩnh chia sẻ?',
+      options: [
+        'Test chạy nhanh hơn vì không tạo đối tượng mới',
+        'Test A sửa đối tượng mẫu sẽ làm test B đọc sai, gây flaky theo thứ tự chạy',
+        'Java ném exception vì không cho phép biến tĩnh trong test',
+        'Không có hậu quả gì, tất cả test vẫn xanh',
+      ],
+      answer: 1,
+      explain: `Nếu Object Mother lưu đối tượng mẫu trong biến tĩnh, mọi test chia sẻ cùng một đối tượng. Test A thay đổi một trường thì test B đọc thấy giá trị đã đổi — kết quả phụ thuộc thứ tự chạy, đây là nguyên nhân flaky kinh điển. Mỗi gọi phải trả bản mới.`,
+    },
+  ],
+  related: ['testing-013', 'testing-026'],
+  tags: ['test data builder', 'object mother', 'fluent builder', 'test readability', 'fixture', 'default values'],
+},
+{
+  id: 'lesson-testing-032',
+  track: 'testing',
+  order: 32,
+  title: 'Test code bất đồng bộ xác định: CompletableFuture, CountDownLatch và polling không dùng Thread.sleep',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu tại sao Thread.sleep làm test chậm và flaky khi test code bất đồng bộ: thời gian chờ cố định không khớp với thời gian thực tế của tác vụ',
+    'Dùng CountDownLatch để chờ tác vụ bất đồng bộ hoàn thành với timeout, không chờ vô thời hạn',
+    'Dùng CompletableFuture.get(timeout, unit) để lấy kết quả hoặc ném lỗi khi tác vụ quá lâu',
+    'Viết helper pollUntil với khoảng polls cố định thay vì sleep một lần dài, kiểm tra điều kiện đến khi đúng hoặc hết thời gian',
+  ],
+  body: `**Tóm tắt:** Code bất đồng bộ (CompletableFuture, ExecutorService, listener, callback) là nguồn flaky hàng đầu khi test bằng Thread.sleep: sleep quá ngắn thì tác vụ chưa xong test đã khẳng định, sleep quá dài thì suite chậm thêm vài giây mỗi lần chạy. Cách làm đúng là dùng CountDownLatch để chờ tác vụ báo completion, CompletableFuture.get(timeout, unit) để lấy kết quả với giới hạn thời gian, và pollUntil để kiểm tra điều kiện lặp lại với khoảng cố định cho đến khi đúng hoặc hết hạn. Mọi chờ đều có timeout, test kết quả xác định trong mili giây, không phụ thuộc tốc độ máy.
+
+### Vấn đề: Thread.sleep là kẻ thù của test bất đồng bộ
+Giả sử dịch vụ xử lý đơn hàng gửi yêu cầu đến cổng thanh toán trên một luồng khác, rồi callback khi có kết quả. Test tự nhiên viết như sau:
+
+~~~java
+processor.xuLyDonHang("DH-1");
+Thread.sleep(2000); // hy vọng 2 giây là đủ
+eq("DA_XU_LY", processor.trangThai("DH-1"));
+~~~
+
+Ba vấn đề:
+
+1. **Sleep quá ngắn**: tác vụ chưa hoàn thành nhưng test đã khẳng định → test đỏ dù code đúng. Đây là flaky difficult to reproduce vì đôi khi máy nhanh, đôi khi máy chậm.
+2. **Sleep quá dài**: tác vụ xong sau 200 milliseconds nhưng test vẫn chờ 2 giây. Với 100 test như vậy, suite chậm thêm 200 giây mỗi lần chạy.
+3. **Không rõ tác vụ xong hay chưa**: sau khi sleep, test không biết tác vụ đã hoàn thành hay vẫn đang chạy. Nếu tác vụ ném exception bên trong luồng khác, test vẫn xanh vì exception bị nuốt.
+
+Thread.sleep cũng không deterministic: trên máy dev có CPU nhiều core thì 2 giây đủ, trên CI có ít CPU hơn thì 2 giây không đủ. Cùng code, máy khác, kết quả khác — định nghĩa của flaky.
+
+### CountDownLatch: chờ tác vụ báo completion
+CountDownLatch là bộ đếm ngược: luồng chính gọi {{await()}} để chờ, luồng worker gọi {{countDown()}} khi xong. Có thể đặt timeout để không chờ vô thời hạn:
+
+~~~java
+CountDownLatch latch = new CountDownLatch(1);
+processor.xuLyDonHang("DH-1", () -> {
+    // callback khi xong
+    latch.countDown();
+});
+boolean done = latch.await(5, TimeUnit.SECONDS);
+eq(true, done); // tác vụ đã báo xong trong 5 giây
+eq("DA_XU_LY", processor.trangThai("DH-1"));
+~~~
+
+Nếu tác vụ không gọi {{countDown()}} trong 5 giây, {{await()}} trả false, test biết ngay tác vụ treo thay vì chờ vô thời hạn. Đây là cách chờ có giới hạn, rõ ràng và deterministic.
+
+### CompletableFuture.get(timeout, unit): lấy kết quả hoặc ném lỗi
+Nếu tác vụ trả kết quả qua {{CompletableFuture}}, dùng {{get(timeout, unit)}} để nhận kết quả hoặc ném exception khi quá lâu:
+
+~~~java
+CompletableFuture<String> future = processor.xuLyDonHangAsync("DH-1");
+String ketQua = future.get(5, TimeUnit.SECONDS);
+eq("DA_XU_LY", ketQua);
+~~~
+
+{{get()}} ném {{TimeoutException}} nếu quá hạn, {{ExecutionException}} nếu tác vụ ném exception bên trong, và {{InterruptedException}} nếu luồng chờ bị ngắt. Test bắt các exception này để khẳng định tác vụ thất bại đúng cách, thay vì để exception lênh láng crash toàn bộ suite.
+
+### PollUntil: kiểm tra điều kiện lặp lại với khoảng cố định
+Đôi khi không có callback và không có Future, chỉ có thể kiểm tra trạng thái qua method. Thay vì sleep một lần dài rồi kiểm tra một lần, dùng pollUntil: kiểm tra điều kiện mỗi {{interval}}, tối đa {{timeout}}:
+
+~~~java
+static boolean pollUntil(Supplier<Boolean> condition, long timeoutMillis, long intervalMillis) {
+    long end = System.currentTimeMillis() + timeoutMillis;
+    while (System.currentTimeMillis() < end) {
+        if (condition.get()) return true;
+        try { Thread.sleep(intervalMillis); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+    }
+    return condition.get();
+}
+~~~
+
+Test dùng:
+
+~~~java
+boolean ok = pollUntil(() => "DA_XU_LY".equals(processor.trangThai("DH-1")), 5000, 100);
+eq(true, ok);
+~~~
+
+Polling mỗi 100 milliseconds, tối đa 5 giây: nếu tác vụ xong sau 300 milliseconds, test tiếp tục ngay lập tức, không cần chờ đến 5 giây. Nếu không bao giờ xong, test dừng sau 5 giây và báo thất bại. Cách này kết hợp được tốt nhất của hai thế giới: nhanh khi tác vụ xong sớm, có giới hạn khi tác vụ treo.
+
+### Các pattern chờ và khi nào dùng
+| Pattern | Dùng khi | Ưu điểm |
+|---|---|---|
+| CountDownLatch.await(timeout) | Có callback hoặc signal khi tác vụ xong | Chờ ngay khi có tín hiệu, có timeout |
+| CompletableFuture.get(timeout, unit) | Tác vụ trả kết quả qua Future | Lấy kết quả trực tiếp, ném exception nếu lỗi |
+| pollUntil(condition, timeout, interval) | Chỉ có thể kiểm tra trạng thái qua method | Linh hoạt, kiểm tra liên tục, có timeout |
+| Thread.sleep(fixed) | Không bao giờ dùng trong test | Không có, chỉ gây chậm và flaky |
+
+### Bẫy production hay gặp
+- **CountDownLatch không timeout**: {{await()}} không tham số sẽ chờ vô thời hạn nếu tác vụ không bao giờ gọi {{countDown()}}, treo cả suite. Luôn dùng overload có timeout.
+- **CompletableFuture.get() không timeout**: cùng vấn đề, chờ vô thời hạn. Dùng {{get(timeout, unit)}}.
+- **Exception trong luồng worker bị nuốt**: nếu tác vụ ném exception nhưng không ghi vào Future, test không biết. Luôn kiểm tra {{isCompletedExceptionally()}} hoặc bắt {{ExecutionException}}.
+- **Thread.sleep làm test phụ thuộc tốc độ máy**: xanh trên máy dev, đỏ trên CI. Thay bằng CountDownLatch hoặc pollUntil với timeout.
+- **Chờ quá lâu trong pollUntil**: interval quá lớn hoặc timeout quá lớn làm test chậm. Interval 100-200ms, timeout 5-10s là đủ cho hầu hết trường hợp.
+
+### Ví dụ đời thực: sleep 5 giây làm suite tăng 500 giây
+Một hệ thống xử lý thanh toán có 100 test bất đồng bộ, mỗi test dùng {{Thread.sleep(5000)}} để chờ cổng trả lời. Trung bình tác vụ xong sau 300 milliseconds, nhưng mỗi test vẫn chờ 5 giây → 500 giây chỉ để chờ. Sau khi đổi sang CountDownLatch với timeout 5 giây, mỗi test tiếp tục ngay khi tác vụ báo xong, suite giảm từ 500 giây xuống còn dưới 30 giây. Đồng thời bắt được 3 trường hợp tác vụ treo không bao giờ gọi callback — lỗi trước đây bị che bởi sleep 5 giây rồi test vẫn xanh vì không kiểm tra xem tác vụ có thực sự hoàn thành không.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi được hỏi 'test code bất đồng bộ sao cho không flaky', tôi nói: không bao giờ dùng Thread.sleep với thời gian cố định, vì nó hoặc ngắn dẫn đến test đỏ vô cớ, hoặc dài làm suite chậm. Tôi dùng CountDownLatch khi có callback signal, CompletableFuture.get(timeout, unit) khi tác vụ trả kết quả, và pollUntil khi chỉ có thể kiểm tra trạng thái. Mọi chờ đều có timeout để không chờ vô thời hạn, và test bắt các exception như TimeoutException hoặc ExecutionException để biết tác vụ thất bại đúng cách. Cách này test chạy xác định, nhanh khi tác vụ xong sớm, và vẫn phát hiện được tác vụ treo."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Thread.sleep trong test bất đồng bộ sai ở đâu?", "CountDownLatch và CompletableFuture.get khác nhau ở điểm nào?", "Nếu tác vụ không bao giờ gọi countDown thì test sẽ ra sao?", và cho một đoạn code dùng CompletableFuture rồi hỏi cách test không flaky. Câu trả lời tốt: nêu ba pattern chờ (CountDownLatch, Future.get với timeout, pollUntil), nhấn mạnh mọi chờ đều có timeout, và kể ví dụ sleep làm suite chậm hoặc che lỗi tác vụ treo. Bài tập dưới đây bắt bạn tự viết processor bất đồng bộ và test bằng các pattern này.`,
+  exercises: [
+    {
+      title: 'DonHangProcessor bất đồng bộ và test bằng CountDownLatch, CompletableFuture, pollUntil',
+      prompt: `Cho sẵn interface {{DonHangProcessor}} có method {{xuLyDonHangAsync(String maDon)}} trả {{CompletableFuture<String>}} và method {{trangThai(String maDon)}} trả trạng thái đơn hàng (ban đầu null). Hãy hoàn thiện:\n\n1. {{DonHangProcessorImpl}}: xử lý đơn hàng trên luồng riêng (dùng {{ExecutorService}} một luồng), sau khoảng thời gian xử lý (ví dụ 100-300ms) đặt trạng thái là {{DA_XU_LY}} và hoàn tất CompletableFuture. Nếu mã đơn bắt đầu bằng {{LOI-}}, CompletableFuture hoàn tấtExceptional với {{RuntimeException}}.\n2. {{TestHelper.pollUntil(Supplier<Boolean>, long, long)}}: kiểm tra điều kiện mỗi {{intervalMillis}}, tối đa {{timeoutMillis}}, trả true nếu điều kiện đúng trước khi hết thời gian.\n\nTest sẽ dùng CountDownLatch để chờ callback, CompletableFuture.get(timeout, unit) để lấy kết quả, và pollUntil để kiểm tra trạng thái.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+interface DonHangProcessor {
+    CompletableFuture<String> xuLyDonHangAsync(String maDon);
+    String trangThai(String maDon);
+}
+
+class TestHelper {
+    static boolean pollUntil(Supplier<Boolean> condition, long timeoutMillis, long intervalMillis) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class DonHangProcessorImpl implements DonHangProcessor {
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Map<String, String> status = new ConcurrentHashMap<>();
+
+    @Override public CompletableFuture<String> xuLyDonHangAsync(String maDon) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    @Override public String trangThai(String maDon) {
+        return status.get(maDon);
+    }
+
+    void shutdown() { executor.shutdown(); }
+}`,
+      tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        DonHangProcessor processor = new DonHangProcessorImpl();
+        try {
+            check("CompletableFuture.get tra ket qua duoc trong timeout", () -> {
+                CompletableFuture<String> future = processor.xuLyDonHangAsync("DH-1");
+                try { eq("DA_XU_LY", future.get(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+                catch (ExecutionException e) { throw new RuntimeException(e); }
+                catch (TimeoutException e) { throw new RuntimeException(e); }
+            });
+            check("trang thai da duoc cap nhat sau khi future hoan tat", () -> {
+                CompletableFuture<String> future = processor.xuLyDonHangAsync("DH-2");
+                try { future.get(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+                catch (ExecutionException e) { throw new RuntimeException(e); }
+                catch (TimeoutException e) { throw new RuntimeException(e); }
+                eq("DA_XU_LY", processor.trangThai("DH-2"));
+            });
+            check("ma don bat dau boi LOI- gay exception tren future", () -> {
+                CompletableFuture<String> future = processor.xuLyDonHangAsync("LOI-DH-3");
+                boolean threw = false;
+                try { future.get(5, TimeUnit.SECONDS); }
+                catch (ExecutionException e) { threw = true; }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); threw = true; }
+                catch (TimeoutException e) { threw = true; }
+                eq(true, threw);
+            });
+            check("pollUntil tra true khi dieu kiện dung trước khi het thoi gian", () -> {
+                boolean ok = TestHelper.pollUntil(() -> "DA_XU_LY".equals(processor.trangThai("DH-4")), 5000, 100);
+                processor.xuLyDonHangAsync("DH-4");
+                ok = TestHelper.pollUntil(() -> "DA_XU_LY".equals(processor.trangThai("DH-4")), 5000, 100);
+                eq(true, ok);
+            });
+            check("pollUntil tra false khi het thoi gian va dieu kiện van sai", () -> {
+                boolean ok = TestHelper.pollUntil(() -> "DA_XU_LY".equals(processor.trangThai("KHONG-GI-DAU")), 500, 100);
+                eq(false, ok);
+            });
+            check("CountDownLatch cho phep cho callback voi timeout", () -> {
+                CountDownLatch latch = new CountDownLatch(1);
+                CompletableFuture<String> future = processor.xuLyDonHangAsync("DH-5");
+                future.thenAccept(r -> latch.countDown());
+                boolean done;
+                try { done = latch.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); done = false; }
+                eq(true, done);
+            });
+        } finally {
+            ((DonHangProcessorImpl) processor).shutdown();
+        }
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+interface DonHangProcessor {
+    CompletableFuture<String> xuLyDonHangAsync(String maDon);
+    String trangThai(String maDon);
+}
+
+class TestHelper {
+    static boolean pollUntil(Supplier<Boolean> condition, long timeoutMillis, long intervalMillis) {
+        long end = System.currentTimeMillis() + timeoutMillis;
+        while (System.currentTimeMillis() < end) {
+            if (condition.get()) return true;
+            try { Thread.sleep(intervalMillis); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        }
+        return condition.get();
+    }
+}
+
+class DonHangProcessorImpl implements DonHangProcessor {
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Map<String, String> status = new ConcurrentHashMap<>();
+
+    @Override public CompletableFuture<String> xuLyDonHangAsync(String maDon) {
+        CompletableFuture<String> future = new CompletableFuture<>();
+        executor.submit(() -> {
+            try {
+                Thread.sleep(100 + (long)(Math.random() * 200)); // 100-300ms
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.completeExceptionally(e);
+                return;
+            }
+            if (maDon.startsWith("LOI-")) {
+                future.completeExceptionally(new RuntimeException("loi xu ly " + maDon));
+            } else {
+                status.put(maDon, "DA_XU_LY");
+                future.complete("DA_XU_LY");
+            }
+        });
+        return future;
+    }
+
+    @Override public String trangThai(String maDon) {
+        return status.get(maDon);
+    }
+
+    void shutdown() { executor.shutdown(); }
+}`,
+      hints: [
+        'Dùng executor.submit(() -> { ... }) để chạy xử lý trên luồng riêng, trong lambda đặt status và complete future.',
+        'Nếu maDon.startsWith("LOI-") gọi future.completeExceptionally(new RuntimeException(...)), ngược lại future.complete("DA_XU_LY").',
+        'pollUntil: tính end = System.currentTimeMillis() + timeoutMillis, lặp khi chưa hết hạn, kiểm tra condition(), sleep intervalMillis, cuối cùng kiểm tra lại một lần.',
+        'CountDownLatch: tạo với số 1, gọi countDown() trong thenAccept của future, await(timeout, unit) trên luồng chính.',
+      ],
+      explain: `Bài tập này chốt ba pattern test code bất đồng bộ không flaky:
+
+- **CompletableFuture.get(timeout, unit)**: lấy kết quả trực tiếp, ném TimeoutException nếu quá lâu hoặc ExecutionException nếu tác vụ lỗi. Không chờ vô thời hạn.
+- **CountDownLatch**: chờ tín hiệu completion từ callback, có timeout để phát hiện tác vụ treo.
+- **pollUntil**: kiểm tra điều kiện lặp lại với interval cố định, trả ngay khi đúng, dừng khi hết timeout. Không dùng Thread.sleep với thời gian cố định lớn.
+
+Mọi pattern đều có timeout, test kết quả xác định và không phụ thuộc tốc độ máy. Đây là mẫu mà mọi hệ thống Java xử lý bất đồng bộ nên áp dụng từ ngày đầu.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao Thread.sleep(5000) là lựa chọn xấu trong test code bất đồng bộ?',
+      options: [
+        'Vì sleep chạy nhanh hơn CountDownLatch',
+        'Vì sleep quá ngắn làm test đỏ vô cớ, quá dài làm suite chậm, và không biết tác vụ có thật sự xong không',
+        'Vì Java không cho phép sleep trong test',
+        'Vì sleep chỉ dùng được trên luồng chính',
+      ],
+      answer: 1,
+      explain: `Thread.sleep cố định không khớp với thời gian thực tế của tác vụ: ngắn thì test khẳng định trước khi xong (đỏ flaky), dài thì suite chậm. Thêm quan trọng, sau khi sleep test không biết tác vụ có hoàn thành hay vẫn đang chạy. CountDownLatch, Future.get(timeout) và pollUntil đều có timeout và biết được tác vụ xong hay chưa.`,
+    },
+    {
+      q: 'CompletableFuture.get(5, TimeUnit.SECONDS) ném exception gì nếu tác vụ chưa xong sau 5 giây?',
+      options: [
+        'InterruptedException',
+        'ExecutionException',
+        'TimeoutException',
+        'CompletionException',
+      ],
+      answer: 2,
+      explain: `get(timeout, unit) ném TimeoutException nếu chưa hoàn thành trong khoảng thời gian cho phép. ExecutionException ném khi tác vụ ném exception bên trong, InterruptedException khi luồng chờ bị ngắt.`,
+    },
+    {
+      q: 'pollUntil với timeout 500ms và interval 100ms, điều kiện không bao giờ đúng. Kết quả là gì?',
+      options: [
+        'Chờ vô thời hạn',
+        'Trả true sau 500ms',
+        'Trả false sau 500ms',
+        'Ném TimeoutException',
+      ],
+      answer: 2,
+      explain: `PollUntil kiểm tra đến khi hết timeout (500ms), nếu điều kiện vẫn sai thì trả false. Không chờ vô thời hạn và không ném exception.`,
+    },
+  ],
+  related: ['testing-026', 'testing-027'],
+  tags: ['async testing', 'completablefuture', 'countdownlatch', 'polluntil', 'deterministic', 'no thread sleep', 'timeout'],
+},
 );
