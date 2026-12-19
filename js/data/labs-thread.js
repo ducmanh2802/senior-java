@@ -15303,5 +15303,313 @@ Không chờ vĩnh viễn; khi không giành được kịp, hủy và retry. Tr
     'Phòng ngừa: quy tắc không trộn synchronized/ReentrantLock cùng đường, ghi thứ tự khóa, ưu tiên tryLock timeout, giám sát thread WAITING, load test song song.'
   ],
   tags: ['deadlock', 'reentrantlock', 'synchronized', 'mixed-lock', 'lock-ordering', 'transfer', 'jstack', 'found-deadlock', 'try-lock']
+},
+{
+  id: 'lab-thread-083',
+  category: 'thread',
+  title: 'CompletableFuture.supplyAsync không executor trong Spring controller gọi API bên ngoài: commonPool worker ch.socket read, Tomcat thread bị chặn bởi join()',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Invoice** (Spring Boot 3.4, Java 21, pod 4 vCPU, Tomcat 200 thread). Endpoint GET /api/invoices/{id}/summary gọi API chi tiết hóa đơn bên ngoài bằng {{CompletableFuture.supplyAsync(() -> invoiceClient.getDetail(id))}} **không truyền executor** (dùng mặc định {{ForkJoinPool.commonPool()}}), rồi gọi {{.join()}} để chờ kết quả và trả response. Khi dịch vụ Invoice bị chậm (DB lock, p99 8 giây), toàn bộ 3 worker commonPool kẹt ở socket read, thread Tomcat gọi {{.join()}} WAITING, các endpoint khác dùng {{supplyAsync}} hoặc {{parallelStream}} cũng treo theo.
+
+**Triệu chứng:** Lúc **14:45 ngày 19/12/2026**, p99 GET /api/invoices/{id}/summary vọt từ 200ms lên **>30 giây**, endpoint {{/api/health}} cũng chậm (dùng {{supplyAsync}} kiểm tra downstream). CPU pod **~10%**, không deadlock, không OOM, HikariCP rảnh (Invoice service không gọi DB trực tiếp).
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 14:46:10, metric {{ForkJoinPool.commonPool}} từ Micrometer, code {{InvoiceController}} và {{InvoiceService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-invoice-controller.txt',
+      lang: 'text',
+      content: `2026-12-19 14:46:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-1" #22 daemon prio=5 os_prio=0 cpu=12450.33ms elapsed=312.40s tid=0x00007f8b9a1f4800 nid=0x5e runnable  [0x00007f8b74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:186)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:290)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:966)
+        at org.apache.hc.client5.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:149)
+        at vn.pay.invoice.InvoiceClient.getDetail(InvoiceClient.java:41)
+        at vn.pay.invoice.InvoiceController.lambda$summary$0(InvoiceController.java:38)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768)
+        at java.util.concurrent.ForkJoinPool$WorkQueue.runTask(ForkJoinPool.java:1608)
+        at java.util.concurrent.ForkJoinPool.runWorker(ForkJoinPool.java:1622)
+        at java.util.concurrent.ForkJoinWorkerThread.run(ForkJoinWorkerThread.java:188)
+
+"ForkJoinPool.commonPool-worker-2" #23 daemon prio=5 os_prio=0 cpu=11870.11ms elapsed=311.90s tid=0x00007f8b9a1f6800 nid=0x5f runnable  [0x00007f8b74bfc000]
+   java.lang.Thread.State: RUNNABLE
+        ... (giống worker-1, đang gọi InvoiceClient.getDetail) ...
+
+"ForkJoinPool.commonPool-worker-3" #24 daemon prio=5 os_prio=0 cpu=12120.44ms elapsed=311.80s tid=0x00007f8b9a1f8800 nid=0x60 runnable  [0x00007f8b74afb000]
+   java.lang.Thread.State: RUNNABLE
+        ... (giống worker-1, đang gọi InvoiceClient.getDetail) ...
+
+# Ghi chú on-call:
+#   commonPool parallelism = availableProcessors - 1 = 3 (pod 4 vCPU)
+#   Tất cả 3 worker RUNNABLE tại Net.poll (socket read InvoiceClient)
+#   Không còn worker cho task mới
+
+"http-nio-8080-exec-44" #166 daemon prio=5 os_prio=0 cpu=980.11ms elapsed=42111.02s tid=0x00007f3a70128000 nid=166 waiting on condition  [0x00007f3a9bff0000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x000000076b1e2210> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.4/CompletableFuture.java:1865)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.4/CompletableFuture.java:1905)
+        at java.util.concurrent.CompletableFuture.join(java.base@21.0.4/CompletableFuture.java:2117)
+        at vn.pay.invoice.InvoiceController.summary(InvoiceController.java:42)
+        at org.apache.tomcat.util.threads.TaskThread$WrappingRunnable.run(TaskThread.java:63)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+... (tổng 40 thread http-nio-8080-exec-* WAITING chờ CompletableFuture.join) ...
+# Không thread RUNNABLE nào gọi InvoiceClient ngoài 3 worker commonPool: các task supplyAsync mới đang starve trong hàng đợi.`,
+    }
+  ],
+  questions: [
+    'Tại sao 3 worker commonPool đều RUNNABLE tại Net.poll chờ InvoiceClient, và sao request khác không có worker để chạy lambda?',
+    'Trong jstack, 40 thread Tomcat WAITING chờ CompletableFuture.join, nhưng lúc dump không thread nào gọi InvoiceClient. Giải thích luồng sự kiện.',
+    'Sửa thế nào: truyền executor riêng vào supplyAsync, hay bỏ join() và trả CompletableFuture trực tiếp cho Spring MVC? So sánh trade-off.'
+  ],
+  hints: [
+    'Pod 4 vCPU -> commonPool parallelism = 3 (worker-1, worker-2, worker-3). Mỗi lambda của supplyAsync chạy trực tiếp trên worker và tự đọc socket HTTP.',
+    'Khi InvoiceClient chậm 8 giây, 3 worker bị kẹt ở {{Net.poll}} (socket read) trong suốt thời gian đó. Các task supplyAsync mới xếp hàng trong commonPool, không có worker rảnh.',
+    'Thread Tomcat WAITING tại {{CompletableFuture.waitingGet}} ← {{CompletableFuture.join}} là signature của controller gọi {{.join()}} để chờ CompletableFuture hoàn thành.'
+  ],
+  answer: `**Tóm tắt:** GET /api/invoices/{id}/summary dùng {{CompletableFuture.supplyAsync(() -> invoiceClient.getDetail(id))}} không truyền executor (dùng {{ForkJoinPool.commonPool()}}), rồi {{.join()}} để chờ. Khi Invoice service chậm 8 giây, 3 worker commonPool (4 vCPU - 1) toàn bộ {{RUNNABLE}} tại {{Net.poll}} chờ socket read, không còn worker cho task mới. Thread Tomcat gọi {{.join()}} → {{WAITING}} chờ CompletableFuture. p99 >30s, CPU 10%. Sửa gốc: **truyền executor riêng có bound vào supplyAsync** (hoặc trả CompletableFuture trực tiếp cho Spring MVC, không join() trong controller), không để commonPool làm bể chung cho blocking I/O.
+
+### Nguyên nhân gốc
+
+~~~java
+// InvoiceController.java — phiên bản lỗi
+@RestController
+public class InvoiceController {
+    private final InvoiceClient invoiceClient;
+
+    @GetMapping("/api/invoices/{id}/summary")
+    public InvoiceSummary summary(@PathVariable Long id) {
+        CompletableFuture<InvoiceDetail> future = CompletableFuture.supplyAsync(
+            () -> invoiceClient.getDetail(id)); // KHÔNG truyền executor -> commonPool
+        return future.join(); // block Tomcat thread, chờ worker commonPool
+    }
+}
+~~~
+
+1. **commonPool là tài nguyên dùng chung toàn JVM**: {{availableProcessors() - 1}} = 3 worker (pod 4 vCPU). Mọi {{supplyAsync()}} không executor, {{parallelStream()}} dùng chung 3 worker.
+2. **Lambda supplyAsync tự làm blocking I/O**: Mỗi task gọi {{invoiceClient.getDetail()}} (HTTP, đọc socket) trực tiếp trên worker commonPool. Không có CompletableFuture lồng, không có .join() trong lambda — worker chính là người đọc socket, bị kẹt ở {{Net.poll}} suốt 8 giây.
+3. **Toàn bộ 3 worker bị chiếm**: Worker-1, worker-2, worker-3 đều {{RUNNABLE}} tại {{Net.poll}} ← {{SocketInputStream.read}} ← {{InvoiceClient.getDetail}}. Không còn worker cho task mới → task supplyAsync xếp hàng trong commonPool.
+4. **Thread Tomcat chờ mãi**: Controller gọi {{.join()}} → {{CompletableFuture.waitingGet}} → {{WAITING}} chờ Signaller. 40 thread Tomcat WAITING, p99 >30s.
+5. **Không deadlock, không OOM**: Worker đang chờ I/O (RUNNABLE native), Tomcat thread park (WAITING). CPU thấp vì chờ socket, không tính toán.
+
+### Dẫn chứng
+
+- 3 worker {{ForkJoinPool.commonPool-worker-1..3}} {{RUNNABLE}} tại {{Net.poll}} ← {{SocketInputStream.read}} ← {{InvoiceClient.getDetail:41}} ← lambda {{InvoiceController.java:38}}.
+- 40 thread {{http-nio-8080-exec-*}} {{WAITING}} tại {{CompletableFuture.join}} ← {{waitingGet}} (signature controller gọi {{.join()}}).
+- Metric: {{jvm.commonPool.active = 3}}, {{jvm.commonPool.idle = 0}}, {{jvm.commonPool.queued}} tăng (task supplyAsync đang chờ hàng đợi).
+- Không thread RUNNABLE gọi InvoiceClient ngoài 3 worker: các task mới đang starve trong hàng đợi commonPool.
+
+### Cách sửa
+
+**1. Truyền executor riêng có bound vào supplyAsync (khuyên dùng):**
+
+~~~java
+private final ExecutorService invoiceIoExecutor = new ThreadPoolExecutor(
+    8, 16, 60, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(200),
+    new ThreadPoolExecutor.AbortPolicy());
+
+@GetMapping("/api/invoices/{id}/summary")
+public CompletableFuture<InvoiceSummary> summary(@PathVariable Long id) {
+    return CompletableFuture.supplyAsync(
+        () -> invoiceClient.getDetail(id), invoiceIoExecutor)
+        .orTimeout(3, TimeUnit.SECONDS) // timeout cực kỳ quan trọng
+        .thenApply(InvoiceSummary::new);
+}
+~~~
+
+- Controller trả CompletableFuture cho Spring MVC, không gọi {{.join()}} → Tomcat thread không bị chặn.
+- supplyAsync chạy trên executor riêng, không chiếm commonPool.
+- {{orTimeout(3s)}} fail fast khi Invoice client chậm, không để request treo vĩnh viễn.
+
+**2. Trả CompletableFuture trực tiếp cho Spring MVC (không join trong controller):**
+
+Spring MVC hỗ trợ trả {{CompletableFuture}} từ controller → xử lý async trên container thread, Tomcat thread được giải phóng ngay. Cùng cần executor riêng cho supplyAsync.
+
+**3. Virtual thread (Java 21) nếu đồng ý đổi mô hình:** Virtual thread unmount khi blocking I/O, không chiếm carrier. Nhưng vẫn cần rate-limit downstream (Invoice service đã chậm 8 giây).
+
+### So sánh
+
+| Cách | commonPool bị chiếm? | InvoiceClient chạy ngoài commonPool? | Tomcat thread bị chặn? | Có timeout? | Phức tạp |
+|---|---|---|---|---|---|
+| supplyAsync không executor + join() (lỗi) | Có (worker đọc socket) | Không | Có (.join()) | Không | Thấp (nhưng sai) |
+| supplyAsync + executor riêng + orTimeout | Không | Có | Không (trả CF cho Spring) | Có | Trung bình |
+| Virtual thread | Không (unmount khi I/O) | Có | Không | Có | Trung bình (đổi mô hình) |
+
+### Phòng ngừa
+
+- **Quy tắc code review:** Cấm {{supplyAsync()}} / {{runAsync()}} không executor cho blocking I/O (HTTP, DB, file). Chỉ dùng commonPool cho CPU-bound ngắn trong bộ nhớ.
+- **Executor riêng:** Mọi chiamata HTTP/DB từ CompletableFuture phải dùng executor riêng, có queue hữu hạn, có timeout.
+- **Không .join() trong controller:** Trả {{CompletableFuture}} cho Spring MVC, để container quản lý async.
+- **Giám sát:** Alert {{jvm.commonPool.active == parallelism}} kéo dài > 30s kèm {{jvm.commonPool.queued}} tăng.
+- **Load test:** Giả tạo downstream chậm, verify commonPool không bị kẹt và các endpoint khác vẫn phản hồi.
+
+> Senior tip: CompletableFuture.supplyAsync() không executor nghe "tiện" nhưng chạy trên commonPool — nếu lambda làm blocking I/O, worker bị chiếm và toàn bộ hệ thống dùng chung commonPool (health check, job nền, aggregation) cùng treo. Nguyên tắc: **mọi blocking I/O trong CompletableFuture phải có executor riêng với timeout**, không để chung bể commonPool.`,
+  rubric: [
+    'Chỉ ra đúng: 3 commonPool worker RUNNABLE tại Net.poll/Socket.read chờ InvoiceClient, không còn worker cho task mới; 40 thread Tomcat WAITING CompletableFuture.join.',
+    'Giải thích vì sao request khác (supplyAsync, parallelStream, job nền) cũng treo: tất cả dùng chung 3 worker commonPool, không có executor riêng.',
+    'Đề xuất sửa: truyền executor riêng có bound vào supplyAsync (hoặc trả CompletableFuture trực tiếp cho Spring MVC, không join() trong controller), thêm orTimeout. So sánh trade-off bảng.',
+    'Nêu phòng ngừa: quy tắc cấm supplyAsync không executor cho blocking I/O, không join() trong controller, giám sát commonPool active/queued, load test downstream chậm.'
+  ],
+  tags: ['completablefuture', 'supplyasync', 'forkjoinpool', 'commonpool', 'blocking-io', 'http-client', 'socket-read', 'thread-starvation', 'executorservice', 'or-timeout', 'spring-mvc']
+},
+{
+  id: 'lab-thread-084',
+  category: 'thread',
+  title: 'synchronized static method quanh JPA repository.findById(): 200 thread BLOCKED trên class monitor',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Catalog** (Spring Boot 3.4, Java 21, PostgreSQL 15, HikariCP 20 connection, Tomcat 200 thread, pod 4 vCPU). Một utility class {{CacheLoader}} có method {{public static synchronized Product load(String id)}}: kiểm tra {{ConcurrentHashMap}} bộ nhớ, nếu miss thì gọi {{productRepository.findById(id)}} (JPA, SELECT khoảng 60ms). Tất cả request chia sẻ **một monitor duy nhất** (Class object của {{CacheLoader}} vì method static synchronized). Khi cache cold (sau restart pod), 200 thread cùng gọi load() → 199 thread BLOCKED trên class monitor, 1 thread RUNNABLE trong socketRead (PostgreSQL).
+
+**Triệu chứng:** Lúc **16:20 ngày 20/12/2026** sau restart pod xóa cache, p99 GET /products/{id} vọt từ 30ms lên **2.5 giây**, CPU pod **~8%**, PostgreSQL **~5% CPU**, HikariCP {{active=1/20 idle=19 pending=0}}. Không exception, GC bình thường. Thread dump lúc 16:20:25: **199 thread {{http-nio-8080-exec-*}} BLOCKED** trên **một monitor duy nhất** {{<0x000000071a2c3f20>}} (a java.lang.Class for {{vn.pay.catalog.CacheLoader}}), **1 thread {{exec-1}} RUNNABLE** tại {{SocketInputStream.read}} (PostgreSQL) VÀ giữ monitor đó. {{Found 0 deadlock}}.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 16:20:25, metric Prometheus, code {{CacheLoader}} và {{ProductController}}.`,
+  artifacts: [
+    {
+      name: 'jstack-catalog-static-lock.txt',
+      lang: 'text',
+      content: `2026-12-20 16:20:25
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-1" #28 [24081] prio=5 os_prio=0 cpu=1240.55ms elapsed=611.88s tid=0x00007f2c8c1a1000 nid=24081 runnable  [0x00007f2c3d7f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.4/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:280)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:465)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2132)
+        at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:361)
+        at org.postgresql.jdbc.PgPreparedStatement.executeQuery(PgPreparedStatement.java:142)
+        at com.zaxxer.hikari.pool.ProxyPreparedStatement.executeQuery(ProxyPreparedStatement.java:52)
+        at vn.pay.catalog.ProductRepository.findById(ProductRepository.java:38)
+        at vn.pay.catalog.CacheLoader.load(CacheLoader.java:44)
+        - locked <0x000000071a2c3f20> (a java.lang.Class for vn.pay.catalog.CacheLoader)
+        at vn.pay.catalog.ProductController.get(ProductController.java:22)
+
+   Locked ownable synchronizers:
+        - None
+
+"http-nio-8080-exec-2" #29 [24082] prio=5 os_prio=0 cpu=38.11ms elapsed=611.90s tid=0x00007f2c8c1a2000 nid=24082 waiting for monitor entry  [0x00007f2c3d8f7000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.catalog.CacheLoader.load(CacheLoader.java:42)
+        - waiting to lock <0x000000071a2c3f20> (a java.lang.Class for vn.pay.catalog.CacheLoader)
+        at vn.pay.catalog.ProductController.get(ProductController.java:22)
+
+"http-nio-8080-exec-3" #30 [24083] prio=5 os_prio=0 cpu=35.22ms elapsed=611.85s tid=0x00007f2c8c1a3000 nid=24083 waiting for monitor entry  [0x00007f2c3d9f8000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        ... waiting to lock <0x000000071a2c3f20> (a java.lang.Class for vn.pay.catalog.CacheLoader) ...
+
+... exec-4 đến exec-200: TẤT CẢ BLOCKED waiting to lock <0x000000071a2c3f20> (a java.lang.Class for vn.pay.catalog.CacheLoader) ...
+(tổng 199 thread BLOCKED trên 1 class monitor, 1 thread RUNNABLE giữ lock)
+
+"Found 0 deadlock."`,
+    }
+  ],
+  questions: [
+    'Tại sao 199 thread BLOCKED trên **một class monitor duy nhất**, ngay cả khi các sản phẩm khác nhau (không liên quan)?',
+    'Thread {{exec-1}} RUNNABLE tại {{SocketInputStream.read}} (PostgreSQL) VÀ giữ class monitor {{<0x...>}} — điều này có ý nghĩa gì đối với HikariCP?',
+    'Sửa thế nào: bỏ synchronized static, dùng {{ConcurrentHashMap.computeIfAbsent}}, hay lock theo key (Striped<Lock>)? So sánh trade-off.'
+  ],
+  hints: [
+    '{{public static synchronized}} trên class {{CacheLoader}} = **1 monitor chung cho toàn bộ class** (Class object). 200 request cùng method → 199 thread BLOCKED chờ class monitor, chỉ 1 thread đang chạy DB.',
+    'Thread RUNNABLE tại native {{SocketInputStream.read}} đang chờ PostgreSQL response, nhưng JVM vẫn coi là RUNNABLE và nó **vẫn giữ Java class monitor** ({{- locked <0x...>}}). Các thread khác BLOCKED chờ lock này và chưa chạm tới {{findById()}} nên chưa giữ connection nào — HikariCP gần như rảnh (chỉ 1 connection đang SELECT), CPU thấp.',
+    'Phương án sửa: (1) bỏ synchronized static, dùng {{ConcurrentHashMap.computeIfAbsent(key, k -> repository.findById(k))}} — atomic per key, không cần synchronized; (2) lock theo key ({{Striped<Lock>}}) nếu cần serialize per-product-id.'
+  ],
+  answer: `**Tóm tắt:** {{CacheLoader.load}} dùng {{public static synchronized}} (monitor Class object của {{CacheLoader}}). Spring bean là singleton nhưng static synchronized dùng **Class-level monitor** {{<0x000000071a2c3f20>}}. 200 request đồng thời → 199 thread BLOCKED trên class monitor, 1 thread RUNNABLE chờ PostgreSQL nhưng giữ class monitor. Mọi request serialize (chỉ ~1 SELECT/s), HikariCP gần như rảnh, p99 2.5s, CPU 8%. Không phải deadlock JVM, là **blocked convoy trên 1 class monitor chung**.
+
+### Nguyên nhân gốc
+
+~~~java
+// CacheLoader.java — phiên bản lỗi
+public class CacheLoader {
+    private static final Map<String, Product> cache = new ConcurrentHashMap<>();
+    private static final ProductRepository repository;
+
+    public static synchronized Product load(String id) {        // class-level monitor
+        Product p = cache.get(id);
+        if (p != null) return p;
+        p = repository.findById(id);                            // DB call ~60ms, GIỮ CLASS LOCK
+        cache.put(id, p);
+        return p;
+    }
+}
+~~~
+
+1. **static synchronized = 1 class-level monitor**: Tất cả thread gọi {{load()}} (bất kể productId) tranh chấp **cùng 1 monitor** (Class object của {{CacheLoader}}). Không phân biệt sản phẩm, tất cả request cùng method chờ cùng 1 lock.
+2. **Lock bao hàm DB call**: Thread đầu acquires class lock, gọi findById() khoảng 60ms, giữ class lock toàn thời gian chờ DB. 199 thread khác BLOCKED trước khi gọi {{findById()}} nên chưa dùng connection nào.
+3. **Throughput bị serialize**: Chỉ 1 SELECT chạy tại một thời điểm (~60ms → tối đa ~16 SELECT/s) dù PostgreSQL và HikariCP đều rảnh; 199 thread còn lại xếp hàng trên class monitor, request đến sau xếp hàng tiếp ở Tomcat.
+4. **CPU thấp**: Thread BLOCKED không tiêu CPU; thread RUNNABLE chờ native socket read (PostgreSQL).
+5. **Không phải synchronized(this)**: Nếu dùng {{synchronized (this)}} trên instance thì mỗi instance có 1 monitor. Nhưng static synchronized dùng Class object → chỉ 1 monitor cho cả JVM (với class đó), thậm chí nghiêm trọng hơn.
+
+### Dẫn chứng
+
+- {{exec-1}} {{RUNNABLE}} tại {{SocketInputStream.read}} ← {{PGStream.receiveChar}} ← {{ProductRepository.findById}} ← {{CacheLoader.load:44}}, **- locked <0x000000071a2c3f20> (a java.lang.Class for vn.pay.catalog.CacheLoader)**.
+- {{exec-2}}..{{exec-200}} {{BLOCKED}} tại {{CacheLoader.load:42}}, **- waiting to lock <0x000000071a2c3f20>**.
+- {{Found 0 deadlock}}: không phải deadlock, 199 thread chờ 1 thread, thread đó chờ DB.
+- Metric: HikariCP {{active=1 idle=19 pending=0}}, PostgreSQL 1 active SELECT (đúng bằng số thread giữ class lock), cache miss 99%.
+- 199 thread BLOCKED trên class monitor **CHƯA kịp** mượn connection HikariCP (pending=0 vì chúng kẹt ở class monitor Java, chưa gọi getConnection).
+
+### Cách sửa
+
+**1. Bỏ synchronized static, dùng ConcurrentHashMap.computeIfAbsent (khuyên dùng):**
+
+~~~java
+public class CacheLoader {
+    private static final Map<String, Product> cache = new ConcurrentHashMap<>();
+    private final ProductRepository repository;
+
+    public Product load(String id) {
+        return cache.computeIfAbsent(id, repository::findById);
+    }
+}
+~~~
+
+- {{computeIfAbsent}} **atomic per key**: CHM khóa bin chứa key trong lúc chạy mapping function → chỉ serialize các thread cùng key (hoặc khác key nhưng trùng bin), khác key thường chạy song song. Không cần synchronized, không class-level monitor, không convoy.
+- Trade-off: Nếu {{findById}} ném exception, key không được put (tốt: retry được). Nếu load chậm, các thread cùng key vẫn serialize (nhưng chỉ cùng key).
+
+**2. Lock theo key (Striped<Lock>) nếu cần kiểm soát chặt:**
+
+~~~java
+private final Striped<Lock> locks = Striped.lazyWeakLock(64);
+
+public Product load(String id) {
+    Lock lock = locks.get(id);
+    lock.lock();
+    try {
+        return cache.computeIfAbsent(id, repository::findById);
+    } finally {
+        lock.unlock();
+    }
+}
+~~~
+
+- Chỉ lock từng productId, các sản phẩm khác chạy song song. Save/load vẫn trong lock nhưng chỉ per-key.
+
+**3. Cache riêng bằng Caffeine (production):**
+
+Dùng Caffeine {{get(key, k -> repository.findById(k))}} với TTL/eviction/metrics, không cần viết cache thủ công.
+
+### Phòng ngừa
+
+- **Quy tắc vàng**: {{synchronized static}} / {{synchronized}} KHÔNG bao quanh I/O, DB call, hay network. Lock chỉ bao thao tác bộ nhớ ngay.
+- Critical section phải hẹp nhất có thể.
+- Code review: mọi {{static synchronized}} hoặc {{synchronized}} trên method gọi repository cần kiểm tra critical section bao hàm gì.
+- Metric: thread {{BLOCKED}} > 5 → alert; thời gian chờ monitor kéo dài → alert.
+
+> Senior tip: {{static synchronized}} quanh DB call là anti-pattern nguy h trọng hơn {{synchronized(this)}} vì chỉ có 1 class-level monitor cho cả JVM — 200 thread từ mọi nơi trong ứng dụng đều xếp hàng chờ cùng 1 lock. Khi DB chậm, toàn bộ thread pool Tomcat chết chờ class monitor. Sửa bằng cách bỏ lock quanh DB call, dùng {{ConcurrentHashMap.computeIfAbsent}} hoặc Caffeine. Luôn nhìn thread dump: 1 thread RUNNABLE tại SocketInputStream.read GIỮ CLASS LOCK + 199 thread BLOCKED trên cùng class monitor = smoking gun của coarse-grained static lock.`,
+  rubric: [
+    'Chỉ ra đúng: 199 thread BLOCKED trên 1 class monitor duy nhất (Class object của CacheLoader), 1 RUNNABLE tại SocketInputStream.read giữ class lock, Found 0 deadlock.',
+    'Giải thích: static synchronized = class-level monitor, lock bao hàm repository.findById() (khoảng 60ms) → serialize tất cả request (~16 SELECT/s); thread BLOCKED chưa gọi findById() nên HikariCP/PostgreSQL vẫn rảnh.',
+    'Đề xuất sửa: bỏ synchronized static, dùng ConcurrentHashMap.computeIfAbsent (đơn giản), hoặc StripedLock per productId, hoặc Caffeine. So sánh trade-off.',
+    'Nêu phòng ngừa: quy tắc không synchronized static/instance quanh I/O/DB, critical section hẹp nhất, alert thread BLOCKED kéo dài.'
+  ],
+  tags: ['synchronized-static', 'class-monitor', 'jpa', 'repository', 'blocked-convoy', 'hikaricp', 'computeifabsent', 'concurrenthashmap', 'caffeine', 'static-lock', 'critical-section']
 }
 );

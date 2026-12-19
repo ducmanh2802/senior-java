@@ -4679,6 +4679,8 @@ window.DATA_INDEX = {
     ["lab-thread-080","thread","ExecutorService với hàng đợi không giới hạn (LinkedBlockingQueue) → OOM heap dưới tải bursts","senior"],
     ["lab-thread-081","thread","parallelStream gọi HTTP trong lambda: commonPool worker bị chiếm bởi socket read, request khác chờ","senior"],
     ["lab-thread-082","thread","Deadlock trộn ReentrantLock (tài khoản) và synchronized (cache): khóa theo thứ tự khác nhau","senior"],
+    ["lab-thread-083","thread","CompletableFuture.supplyAsync không executor trong Spring controller gọi API bên ngoài: commonPool worker ch.socket read, Tomcat thread bị chặn bởi join()","senior"],
+    ["lab-thread-084","thread","synchronized static method quanh JPA repository.findById(): 200 thread BLOCKED trên class monitor","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
