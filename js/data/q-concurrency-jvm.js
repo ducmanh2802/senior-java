@@ -18342,4 +18342,286 @@ Nếu mỗi bước trong chain CompletableFuture đặt orTimeout riêng mà kh
   ],
   tags: ['CompletableFuture', 'timeout', 'deadline', 'testing']
 },
+{
+  id: 'concurrency-122',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết class {{SimpleLatch}} của riêng bạn bằng {{wait}}/{{notify}}: constructor nhận số lần đếm, method {{await()}} chặn cho đến khi đếm về 0, method {{countDown()}} giảm đếm 1 và đánh thức các thread đang chờ. Nêu invariant, race khi nhiều thread cùng gọi {{countDown()}}, và cách test bằng nhiều thread xác định (không dùng {{Thread.sleep}} để đoán). Class này có thể thay thế {{java.util.concurrent.CountDownLatch}} trong production hay không?',
+  a: `**Tóm tắt:** {{SimpleLatch}} giữ một biến đếm {{count}}. {{await()}} chặn thread gọi cho đến khi {{count}} về 0; {{countDown()}} giảm 1 và, nếu đạt 0, gọi {{notifyAll()}} để đánh thức mọi thread đang chờ. Tất cả đọc/ghi {{count}} diễn ra trong một khối {{synchronized}}, nên chỉ một thread thao tác vào biến đếm tại một thời điểm. Bất biến: 0 <= {{count}}; {{await()}} chỉ trả về khi {{count}} đã về 0 (hoặc thread bị ngắt). Luôn chờ trong vòng lặp {{while (count > 0) wait()}} chứ không phải {{if}}: thread có thể tỉnh dậy khi điều kiện vẫn chưa đúng (spurious wakeup), hoặc thread khác đã chen lấy điều kiện trước khi nó giành lại khoá.
+
+### Thuật ngữ cần nắm
+- **CountDownLatch**: bộ đồng bộ cho một thread chờ N tác vụ khác hoàn thành.
+- **Bất biến (invariant)**: điều kiện luôn đúng tại mọi điểm ngoài vùng khoá; ở đây {{0 <= count}}.
+- **Spurious wakeup**: thread gọi {{wait()}} tỉnh dậy dù không ai gọi {{notify()}}; đặc tả Java cho phép điều này.
+- **notifyAll()**: đánh thức tất cả thread đang chờ trên khoá đó; cần khi nhiều thread cùng chờ một điều kiện chung.
+
+### Mã Java (JDK thuần)
+~~~java
+class SimpleLatch {
+    private int count;
+
+    SimpleLatch(int count) {
+        if (count < 0) throw new IllegalArgumentException("count < 0");
+        this.count = count;
+    }
+
+    public synchronized void await() throws InterruptedException {
+        while (count > 0) {
+            wait();                      // nhả khoá, ngủ; tỉnh dậy thì kiểm tra lại
+        }
+    }
+
+    public synchronized void countDown() {
+        if (count > 0) {
+            count--;
+            if (count == 0) notifyAll(); // đánh thức tất cả đang chờ
+        }
+    }
+
+    public int getCount() { return count; }
+}
+~~~
+
+### Vì sao từng bước như vậy
+1. **{{synchronized}} bao quanh cả đọc và ghi.** Cái gì: chỉ một thread vào khối tại một thời điểm. Vì sao: nếu không khoá, hai thread cùng đọc {{count = 2}} rồi cùng ghi {{1}} → một lần countDown bị mất, latch chưa mở mà {{await()}} vẫn chờ mãi.
+2. **{{while}} thay vì {{if}}.** Sau khi {{wait()}} tỉnh dậy, thread phải kiểm tra lại từ đầu: có thể tỉnh dậy nhầm (spurious wakeup) hoặc thread khác vừa lấy mất điều kiện. Dùng {{if}} sẽ bỏ qua kiểm tra và trả về sai khi {{count}} vẫn > 0.
+3. **{{notifyAll()}} chứ không phải {{notify()}}.** Có thể nhiều thread cùng gọi {{await()}}; khi {{count}} về 0 tất cả đều cần được đánh thức. {{notify()}} chỉ đánh thức một thread tuỳ ý, phần còn lại tiếp tục ngủ → treo hệ thống.
+
+### Race có thể xảy ra và cách chặn
+| Race | Hậu quả nếu sai | Cách chặn |
+|---|---|---|
+| Hai thread cùng countDown khi count = 2 | Cả hai cùng đọc 2, cùng ghi 1 → một lần countDown bị mất, latch không bao giờ mở | Một khoá duy nhất, chỉ một thread thay đổi count mỗi lần |
+| await dùng if thay while | Thread tỉnh dậy spurious mà count vẫn > 0, trả về sớm khi chưa nên | Luôn while (count > 0) wait() |
+| Bỏ qua InterruptedException | await bị ngắt mà caller không biết, thread tiếp tục chờ sai trạng thái | Khai báo throws InterruptedException, ném lên caller |
+
+### Test bằng nhiều thread (không ngủ đoán mò)
+Dùng {{java.util.concurrent.CountDownLatch}} làm cổng xuất phát để tất cả worker bắt đầu cùng lúc, và dùng {{Future.get(timeout)}} để đọc kết quả, không dùng {{Thread.sleep}}.
+1. **Đồng bộ khởi động**: cổng CountDownLatch(1); 5 worker thread lần lượt await cổng, mỗi worker làm việc ngắn rồi gọi finishedCount.incrementAndGet() trước khi gọi simpleLatch.countDown(). Thread chính gọi simpleLatch.await() (trong test thật bọc trong Future.get có timeout để không treo vĩnh viễn). Kết quả: await trả về và finishedCount == 5, chứng minh tất cả worker đã hoàn thành trước khi latch mở.
+2. **Số lần countDown đúng bằng số worker**: simpleLatch khởi tạo count = 3, 3 worker countDown, thread chính await phải trả về đúng sau countDown thứ 3, không sớm hơn và không muộn hơn.
+3. **count không vượt 0**: gọi countDown thêm lần thứ 4 khi count đã 0 → getCount() vẫn bằng 0, không exception, không bị âm.
+
+### Khi nào dùng, khi nào không
+- Dùng: cần chờ N tác vụ con hoàn thành mới tổng hợp kết quả, ví dụ fan-out gọi nhiều dịch vụ rồi gom lại.
+- Không dùng: cần reset và dùng lại qua nhiều vòng (latch không reset) → dùng CyclicBarrier hoặc Phaser; cần giới hạn số tác vụ cùng lúc → Semaphore. Trong production hãy dùng {{java.util.concurrent.CountDownLatch}} đã được thử nghiệm, chỉ viết tay SimpleLatch để hiểu cơ chế trong phỏng vấn.
+
+### Ví dụ đời thực
+Batch đối soát 10.000 đơn hàng chia thành 8 phần, mỗi phần chạy trên một worker thread. Worker xong phân đoạn của mình thì gọi simpleLatch.countDown(); thread chính gọi simpleLatch.await(60, TimeUnit.SECONDS) rồi tổng hợp. Bản cũ thiếu latch: thread chính tổng hợp ngay khi số worker **hiện tại** đã xong, bỏ qua những đơn hàng đang chạy → thiếu khoảng 0,3% đơn mỗi đợt, phát hiện sau khi đối soát tổng tiền không khớp. Sau khi thêm latch: 10.000/10.000 đơn đều được xử lý, đợt batch p99 4,2 giây, chạy xác định 20 lần liên tiếp không bỏ đơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Em viết SimpleLatch bằng một biến count và synchronized: await() chờ trong while (count > 0) wait(), countDown() giảm count và gọi notifyAll() khi count về 0. synchronized đảm bảo chỉ một thread đọc/ghi count, ngăn mất lần đếm khi nhiều thread countDown đồng thời; while ngăn spurious wakeup và thread khác chen mất điều kiện; notifyAll đánh thức tất cả khi latch mở. Test em dùng CountDownLatch có sẵn làm cổng xuất phát để 5 worker bắt đầu cùng lúc, Future.get có timeout đọc kết quả, không dùng Thread.sleep, và kiểm tra finishedCount đúng bằng số worker. Trong production em sẽ dùng java.util.concurrent.CountDownLatch đã có sẵn, chỉ viết tay để chứng minh hiểu cơ chế khoá và wait/notify."
+
+> Senior tip: nếu phỏng vấn viên hỏi "notify() là đủ không?" — với latch, một lượt notify có thể đánh thức nhầm thread hoặc bỏ qua thread khác, nên notifyAll an toàn hơn; chi phí đánh thức thừa nhỏ so với rủi ro treo hệ thống khi một thread bị bỏ quên.`,
+  follow: [
+    'notify() vs notifyAll(): với latch tại sao notify() không đủ?',
+    'Spurious wakeup là gì, và tại sao await phải nằm trong while chứ không phải if?',
+    'InterruptedException bị bỏ qua thì graceful shutdown hư như thế nào?'
+  ],
+  tags: ['live-coding', 'CountDownLatch', 'wait notify', 'synchronizer']
+},
+{
+  id: 'concurrency-123',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết bộ giới hạn tốc độ kiểu cửa sổ trượt (sliding-window rate limiter): constructor nhận số lần gọi tối đa trong một cửa sổ thời gian (ví dụ 100 lần/giây), method {{tryAcquire()}} trả true nếu được gọi, false nếu vượt hạn. Sử dụng đồng hồ tiêm vào (ví dụ {{LongSupplier}}) để test không cần chờ thật. Nêu invariant, race khi nhiều thread cùng gọi, và cách test đa luồng xác định bằng đồng hồ giả.',
+  a: `**Tóm tắt:** {{SlidingWindowLimiter}} lưu mốc thời gian của mỗi lần gọi được phép trong một hàng đợi. Mỗi lần {{tryAcquire()}}: lấy thời gian hiện tại từ đồng hồ tiêm vào, xóa mọi mốc cũ hơn {{now - window}}, nếu số mốc còn lại đã bằng {{limit}} thì trả false, ngược lại thêm mốc {{now}} và trả true. Như vậy số lần gọi trong bất kỳ khoảng {{window}} nào cũng không vượt {{limit}}. Tất cả thao tác trên hàng đợi nằm trong một khối {{synchronized}} nên an toàn khi nhiều thread cùng gọi. Bất biến: mọi mốc còn lại nằm trong cửa sổ [now - window, now] và số lượng không vượt {{limit}}.
+
+### Thuật ngữ cần nắm
+- **Rate limiter**: bộ hạn chế số request đi qua trong một khoảng thời gian, bảo vệ tài nguyên chung (DB, API đối tác).
+- **Sliding window (cửa sổ trượt)**: đếm các sự kiện trong khoảng thời gian kết thúc tại hiện tại, cửa sổ trượt liên tục theo thời gian.
+- **Fixed window (cửa sổ cố định)**: đếm trong các khung cố định (0–1 giây, 1–2 giây); có burst gấp hai giới hạn ở ranh giới hai khung.
+- **LongSupplier**: hàm cung cấp thời gian hiện tại, tiêm vào constructor để test dùng đồng hồ giả không chờ thật.
+
+### Mã Java (JDK thuần)
+~~~java
+class SlidingWindowLimiter {
+    private final long windowMs;
+    private final int limit;
+    private final LongSupplier nowMs;
+    private final Deque<Long> stamps = new ArrayDeque<>(); // mốc mỗi lần được phép
+
+    SlidingWindowLimiter(int limit, long windowMs, LongSupplier nowMs) {
+        if (limit <= 0) throw new IllegalArgumentException("limit > 0");
+        if (windowMs <= 0) throw new IllegalArgumentException("windowMs > 0");
+        this.limit = limit;
+        this.windowMs = windowMs;
+        this.nowMs = nowMs;
+    }
+
+    synchronized boolean tryAcquire() {
+        long now = nowMs.getAsLong();
+        long cutoff = now - windowMs;
+        while (!stamps.isEmpty() && stamps.peekFirst() <= cutoff) {
+            stamps.pollFirst();                 // xóa mốc đã hết hạn
+        }
+        if (stamps.size() >= limit) {
+            return false;                       // cửa sổ đầy, từ chối
+        }
+        stamps.addLast(now);
+        return true;
+    }
+}
+~~~
+
+### Vì sao từng bước như vậy
+1. **Đồng hồ tiêm vào (LongSupplier).** Cái gì: test truyền hàm giả trả về thời gian kiểm soát thay vì System.currentTimeMillis(). Vì sao: test không chờ thật, không flaky, và kiểm soát chính xác khi nào mốc hết hạn.
+2. **Xóa mốc cũ trước khi kiểm tra.** Cái gì: chỉ giữ các lần gọi nằm trong cửa sổ hiện tại. Vì sao: nếu không xóa, cửa sổ lấp đầy bằng mốc cũ và tryAcquire luôn false sau khi từng đạt limit.
+3. **{{synchronized}} bao quanh toàn bộ thao tác.** Vì sao: peek/poll/add trên ArrayDeque không nguyên tử riêng lẻ. Hai thread cùng thấy size < limit thì cùng thêm → size vượt limit.
+4. **Trả true/false thay vì block.** Cái gì: caller tự xử lý khi bị từ chối (thử lại sau, trả 429). Vì sao: limiter không biết caller có thể chờ hay không.
+
+### Race có thể xảy ra và cách chặn
+| Race | Hậu quả nếu sai | Cách chặn |
+|---|---|---|
+| Hai thread cùng gọi khi size = limit - 1 | Cả hai đều thấy size < limit, cùng add → size = limit + 1, vượt hạn | synchronized bao quanh peek/poll/add |
+| Không xóa mốc cũ | Cửa sổ lấp đầy bằng mốc cũ, tryAcquire luôn false sau lần đầu đạt limit | while xóa mốc <= cutoff mỗi lần gọi |
+| Đồng hồ hệ thống bị lùi (NTP) | now nhỏ hơn mốc gần nhất, mốc không bị xóa đúng hoặc cutoff sai | Lưu ý trong pitfall; test bằng đồng hồ giả kiểm soát |
+
+### Test bằng nhiều thread xác định (đồng hồ giả, không Thread.sleep)
+Dùng LongSupplier giả bắt đầu tại mốc 0, chỉ tiến khi test gọi (ví dụ AtomicLong công cộng). Các worker đồng bộ bắt đầu bằng {{java.util.concurrent.CountDownLatch}} để tất cả gọi tryAcquire cùng một thời điểm.
+1. **Giới hạn đúng trong một cửa sổ**: limit = 3, window = 1000 ms, đồng hồ ở t = 0. 8 worker cùng gọi tryAcquire → đúng 3 lần trả true, 5 lần trả false, bất kể thứ tự thread chạy. Đồng hồ tiến sang t = 1000, mốc t = 0 hết hạn, gọi tiếp → true. Không cần Thread.sleep, kết quả giống hệt mọi lần chạy.
+2. **Cửa sổ thực sự trượt**: limit 2, window 1000 ms; gọi lúc t = 0 (2 lần true), t = 400 (2 lần false vì 2 mốc t = 0 vẫn nằm trong [-600, 400]), t = 1001 (mốc t = 0 bị xóa, 2 lần true). Chứng minh cửa sổ trượt, không reset lại mỗi 1000 ms cố định.
+3. **Đa luồng liên tiếp**: 10 worker mỗi worker gọi 10 lần ở t = 0, limit = 50 → tổng số true = 50 (không nhiều hơn, không ít hơn) nếu limiter đúng.
+
+### Khi nào dùng, khi nào không
+- Dùng: giới hạn API công khai (100 lần/giây), chặn brute-force trên endpoint đăng nhập/OTP, bảo vệ DB khỏi burst client.
+- Không dùng: cần phân phối mượt mà theo thời gian thực (token bucket mượt hơn cho burst ngắn), hoặc giới hạn cực cao với độ trễ nano giây (deque lớn tốn bộ nhớ, cân nhắc fixed window hoặc counter theo khoảng ngắn).
+
+### Bảng so sánh
+| | Fixed window | Sliding window (bài này) |
+|---|---|---|
+| Cách đếm | Đếm trong khung cố định (0–1 giây, 1–2 giây) | Đếm mốc trong [now - window, now] |
+| Burst ở ranh giới | Có: 2 × limit trong 1 giây hai khung liền kề | Không: giới hạn không đổi trong mọi khoảng |
+| Chi phí | O(1), một counter | O(số lần gọi trong cửa sổ), xóa mốc cũ |
+
+### Lỗi hay gặp
+- **Quên xóa mốc cũ**: triệu chứng là limiter chặn vĩnh viễn sau khi từng đạt limit. Cách tránh: xóa mốc <= now - window mỗi lần gọi.
+- **Dùng System.currentTimeMillis() cứng trong code và test**: triệu chứng là test flaky, phụ thuộc thời gian thật. Cách tránh: tiêm LongSupplier vào constructor.
+- **Cho caller block vô hạn khi bị từ chối**: limiter này trả false ngay; caller cần tự retry có backoff hoặc trả 429/503.
+
+### Ví dụ đời thực
+API gửi mã OTP: giới hạn 5 lần trên mỗi số điện thoại trong bất kỳ khoảng 60 giây nào (limit = 5, window = 60 000 ms). Lúc 10:00:00 gửi 5 lần thành công, lần thứ 6 bị từ chối ngay. Lúc 10:00:30, 5 mốc 10:00:00 vẫn nằm trong cửa sổ [09:59:30, 10:00:30], nên vẫn bị chặn; chỉ đến 10:00:01 mốc đầu hết hạn. Bản cũ dùng fixed window: attacker gửi 5 lần lúc 09:59:59 và 5 lần lúc 10:00:01 → 10 OTP trong 2 giây. Sau sliding window: tối đa 5 OTP trong bất kỳ khoảng 60 giây nào, số OTP bị lạm dụng giảm khoảng 83% trong tháng đầu theo log gửi lại. p99 của tryAcquire dưới 0,1 ms với limit 1 000 (deque ngắn).
+
+### Trả lời mẫu khi phỏng vấn
+"Em lưu mốc thời gian của mỗi lần được phép trong một deque. tryAcquire() lấy thời gian từ một LongSupplier tiêm vào, xóa mọi mốc cũ hơn now − window, nếu deque đã đầy limit thì trả false, ngược lại thêm mốc now và trả true. Tất cả thao tác nằm trong synchronized nên an toàn khi nhiều thread cùng gọi; nếu không đồng bộ, hai thread có thể cùng thấy size < limit và cùng thêm, vượt hạn. Test em dùng đồng hồ giả bắt đầu tại 0 và chỉ tiến khi test gọi, đồng bộ 8 worker bằng CountDownLatch, assert đúng 3/8 lần gọi nhận true trong cùng một cửa sổ — không cần Thread.sleep nên không flaky. Fixed window dễ bị burst gấp hai giới hạn ở ranh giới, sliding window không; trade-off là deque tốn bộ nhớ theo số lần gọi trong cửa sổ, nên với limit lớn và window dài cân nhắc fixed window hoặc counter theo khoảng ngắn."
+
+> Senior tip: với window dài (ví dụ một ngày) và limit lớn, deque có thể lên hàng trăm nghìn mốc và tốn RAM; ở quy mô đó hãy dùng fixed window ngắn chồng lên nhau (mỗi khoảng 1 giây một counter, cuộn mảng) hoặc token bucket chỉ lưu một số nguyên, không phải lưu từng mốc.`,
+  follow: [
+    'Fixed window và sliding window burst ở ranh giới khác nhau thế nào?',
+    'Đồng hồ hệ thống bị lùi (NTP) làm sai limiter như thế nào, phòng tránh thế nào?',
+    'Nếu window dài (một ngày) và limit lớn, deque tốn quá nhiều RAM — thay bằng gì?'
+  ],
+  tags: ['live-coding', 'rate limiter', 'sliding window', 'synchronized', 'testing']
+},
+{
+  id: 'concurrency-124',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Live-coding: viết class {{SingleFlight<K, V>}}: method {{execute(key, fn)}} chạy hàm {{fn}} cho key; nhiều thread cùng gọi cùng một key thì chỉ một thread thực thi {{fn}}, các thread khác đợi và nhận cùng kết quả (request collapsing); các key khác chạy độc lập song song. Nêu invariant, race, và cách test đa luồng xác định. Dùng để tránh làm quá tải DB hoặc API đối tác khi nhiều request cùng miss cache cho cùng một khóa.',
+  a: `**Tóm tắt:** {{SingleFlight}} giữ một map từ key sang đối tượng {{Call}} đang thực thi. {{execute(key, fn)}}: nếu map đã có {{Call}} cho key thì đợi và lấy kết quả của nó; nếu chưa có thì tạo {{Call}}, gọi {{putIfAbsent}}; thread thắng thực thi {{fn}}, lưu kết quả hoặc lỗi, đánh thức các thread đợi, rồi xóa {{Call}} khỏi map. Bất biến: tại một thời điểm chỉ tối đa một {{Call}} đang chạy cho mỗi key; mọi thread cùng key nhận cùng đối tượng {{Call}} và cùng kết quả (thành công hay lỗi). Các key khác hoàn toàn độc lập, chạy song song.
+
+### Thuật ngữ cần nắm
+- **Single-flight / request collapsing**: gộp nhiều yêu cầu giống nhau thành một lần thực thi, các yêu cầu khác nhận kết quả của lần đầu.
+- **Thundering herd**: nhiều request cùng miss cache và cùng đập vào DB/đối tác, làm tăng tải gấp nhiều lần.
+- **putIfAbsent**: thêm vào map chỉ khi key chưa có, nguyên tử; trả về giá trị cũ nếu key đã tồn tại.
+- **Bất biến**: điều luôn đúng; ở đây tại một thời điểm chỉ một Call chạy cho mỗi key.
+
+### Mã Java (JDK thuần)
+~~~java
+class SingleFlight<K, V> {
+    private final ConcurrentHashMap<K, Call> calls = new ConcurrentHashMap<>();
+
+    V execute(K key, ThrowingSupplier<V> fn) throws Exception {
+        Call call = calls.get(key);
+        if (call != null) {
+            return call.get();                       // cùng đợi lần gọi đang chạy
+        }
+        Call newCall = new Call();
+        Call existing = calls.putIfAbsent(key, newCall);
+        if (existing != null) {
+            return existing.get();                   // thread khác thắng, đợi kết quả của nó
+        }
+        try {
+            newCall.response = fn.get();
+        } catch (Throwable t) {                      // bắt Throwable: Error cũng đánh thức waiter
+            newCall.exception = t;
+        } finally {
+            newCall.done = true;                     // luôn đánh dấu xong, kể cả khi fn ném lỗi
+            calls.remove(key, newCall);              // chỉ xóa bản mà chính mình vừa put
+            synchronized (newCall) {
+                newCall.notifyAll();
+            }
+        }
+        if (newCall.exception != null) {
+            throw new Exception(newCall.exception);  // trỏ lại kiểu Exception cho chữ ký method
+        }
+        return newCall.response;
+    }
+
+    static final class Call {
+        volatile boolean done;
+        V response;
+        Throwable exception;
+
+        V get() throws Exception {
+            synchronized (this) {
+                while (!done) {
+                    this.wait();                     // nhả khoá của Call, ngủ tới khi notifyAll
+                }
+            }
+            if (exception != null) {
+                throw new Exception(exception);
+            }
+            return response;
+        }
+    }
+}
+
+@FunctionalInterface
+interface ThrowingSupplier<V> {
+    V get() throws Exception;
+}
+~~~
+
+### Vì sao từng bước như vậy
+1. **putIfAbsent thay vì get rồi put.** Cái gì: get() rồi put() không nguyên tử. Vì sao: hai thread cùng thấy key chưa có, cả hai tạo Call và cả hai chạy fn → fn chạy 2 lần cho cùng key, thất bại mục đích request collapsing. putIfAbsent đảm bảo chỉ một thread thắng.
+2. **Bắt Throwable, không chỉ Exception.** Cái gì: Error (ví dụ OutOfMemoryError) cũng là Throwable. Vì sao: nếu chỉ bắt Exception thì Error lọt ra, done không bao giờ true, các thread gọi get() chờ mãi trên wait(). Bắt Throwable đảm bảo notifyAll luôn được gọi.
+3. **remove(key, newCall) trong finally.** Cái gì: xóa bản mà chính thread vừa put (conditional remove). Vì sao: nếu Call khác (mới hơn) đã thay thế, không xóa nhầm bản mới; bản cũ đã hoàn thành thì xóa để key có thể chạy lại lần sau (không ghi nhớ vĩnh viễn).
+
+### Race có thể xảy ra và cách chặn
+| Race | Hậu quả nếu sai | Cách chặn |
+|---|---|---|
+| get() rồi put() không nguyên tử | Hai thread cùng tạo Call, fn chạy 2 lần cùng key | putIfAbsent nguyên tử |
+| Chỉ bắt Exception, Error lọt ra | done không bao giờ true, get() chờ mãi | Bắt Throwable |
+| Xóa nhầm Call mới | Key mới tạo không thể chạy | remove(key, newCall) chỉ xóa bản cũ của mình |
+
+### Test bằng nhiều thread xác định
+Không dùng Thread.sleep; đồng bộ worker bằng {{java.util.concurrent.CountDownLatch}}, đọc kết quả bằng {{Future.get(timeout)}}.
+1. **Cùng key chỉ chạy một lần**: 10 worker đồng bộ gọi execute("K", fn) cùng lúc; fn tăng AtomicInteger invocationCount rồi trả một đối tượng marker mới. Kết quả: invocationCount == 1, và 10 thread nhận **cùng một instance** kết quả (==), cho thấy chúng đợi lần gọi chung thay vì chạy riêng lẻ.
+2. **Key khác chạy độc lập**: key "A" và "B", mỗi key gọi bởi 5 worker song song → invocationCount == 2 (mỗi key một lần), các thread cùng key nhận cùng kết quả, hai key nhận kết quả riêng biệt.
+3. **Lỗi lan truyền đúng**: fn ném Exception cho key "E" → execute ném cùng loại exception; mọi thread đợi key "E" đều nhận exception đó, không ai chờ mãi.
+
+### Khi nào dùng, khi nào không
+- Dùng: cache miss protection (nhiều request cùng miss cùng khóa → chỉ query DB một lần), gọi API đối tác theo mã đơn hàng, hợp nhất các yêu cầu identical.
+- Không dùng: kết quả khác nhau theo caller (ví dụ fn trả thông tin cá nhân), hoặc fn có side-effect cần chạy cho mỗi caller (ghi log chi tiết mỗi request). Lưu ý: SingleFlight không ghi nhớ vĩnh viễn — sau khi xóa khỏi map, key mới chạy lại fn từ đầu (không phải cache).
+
+### Bảng so sánh
+| | Không SingleFlight | Với SingleFlight |
+|---|---|---|
+| 10 request cùng miss key "HOT" | fn chạy 10 lần | fn chạy 1 lần, 9 request đợi kết quả chung |
+| Tải DB/đối tác | gấp 10 lần tại mỗi miss | 1 lần |
+| Latency | mỗi request tự xử lý | 9 request chờ thêm thời gian thực thi chung |
+
+### Ví dụ đời thực
+Dịch vụ xem chi tiết đơn hàng: cache miss đối với orderId "HOT-123" lúc flash sale → 5.000 request cùng lúc gọi getOrder("HOT-123") vào DB. Trước khi có SingleFlight: 5.000 query DB trong chớp nhoáng, CPU DB 90%, p95 request 320 ms. Sau khi bọc getOrder bằng SingleFlight<String, Order>: 1 query DB, 4.999 request đợi và nhận cùng đối tượng Order, query DB cho key nóng giảm 99%, p95 request khoảng 150 ms (bao gồm thời gian chờ ~10 ms). Metric "số lần thực thi fn" và "số lần waiter nhận kết quả dùng lại" giúp thấy rõ hiệu quả.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng ConcurrentHashMap lưu key → đối tượng Call đang chạy. execute(key, fn) lấy Call của key; nếu có thì gọi get() để đợi và nhận kết quả của lần gọi đang chạy; nếu chưa có thì putIfAbsent, chỉ thread thắng mới thực thi fn, sau đó lưu kết quả hoặc lỗi, xóa Call khỏi map và notifyAll các thread đang đợi. Bất biến: tại một thời điểm chỉ một Call chạy cho mỗi key, mọi thread cùng key nhận cùng kết quả. Race nếu dùng get() rồi put() không nguyên tử là hai thread cùng tạo Call và fn chạy hai lần; putIfAbsent ngăn điều này. Bắt Throwable (không chỉ Exception) để Error cũng đánh thức waiter, không phải chờ mãi. Test: 10 worker cùng key xác định invocationCount == 1 và 10 thread nhận cùng instance kết quả; hai key khác chạy độc lập invocationCount == 2; fn ném exception thì waiter đều nhận exception đó. Dùng cho cache miss protection, không dùng khi kết quả phụ thuộc vào mỗi caller."
+
+> Senior tip: nếu fn chạy lâu và caller hủy request (ví dụ HTTP client ngắt kết nối), Call vẫn chạy đến hết và kết quả bị bỏ — SingleFlight không hủy tác vụ nền. Nếu cần hủy, hãy thay Call bằng CompletableFuture và truyền token huỷ vào fn; đồng thời ghi metric số waiter để biết key nào đang gây thundering herd.`,
+  follow: [
+    'Nếu fn chạy lâu và caller hủy request, Call có bị hủy không?',
+    'Sai lầm nếu dùng get() rồi put() thay vì putIfAbsent là gì?',
+    'SingleFlight khác cache ở điểm nào, và khi nào dùng cái nào?'
+  ],
+  tags: ['live-coding', 'single-flight', 'request collapsing', 'ConcurrentHashMap', 'wait notify']
+}
 );
