@@ -12402,5 +12402,467 @@ class EventLoop {
     ],
     related: ['spring-010', 'spring-011'],
     tags: ['WebFlux', 'R2DBC', 'MVC', 'virtual thread', 'event loop', 'blocking', 'Java 21']
-  }
+  },
+{
+  id: 'lesson-spring-038',
+  track: 'spring',
+  order: 38,
+  title: 'Vòng đời bean: khởi tạo, hủy, thứ tự destroy và bài toán prototype',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Nêu đúng thứ tự khởi tạo (@PostConstruct → afterPropertiesSet → init-method → proxy AOP) và hủy (@PreDestroy → DisposableBean → destroy-method)',
+    'Giải thích tại sao container hủy singleton theo thứ tự ngược với thứ tự tạo, và @DependsOn kiểm soát cả tạo lẫn hủy',
+    'Phân biệt singleton (container gọi destroy) và prototype (container không gọi destroy → rò rỉ tài nguyên nếu giữ connection/thread)',
+    'Giải thích tại sao @PostConstruct không gọi được method có @Transactional (proxy chưa sẵn sàng), và dùng SmartInitializingSingleton/ApplicationReadyEvent để warm-up'
+  ],
+  body: `**Tóm tắt:** vòng đời bean không dừng khi container khởi động xong. Mỗi bean singleton trải qua khởi tạo (constructor → inject dependency → callback init → proxy AOP) rồi được lưu trong context cho tới khi ứng dụng đóng. Khi shutdown, container gọi các callback hủy theo thứ tự **ngược** với thứ tự tạo. Hiểu rõ chu kỳ này giúp tránh lỗi "hủy sớm chưa xong công việc", "hủy muộn rò rỉ kết nối", và sai lầm gọi method có transaction từ @PostConstruct (lúc đó proxy chưa tồn tại).
+
+### Chu kỳ khởi tạo của singleton
+Khi Spring tạo một bean singleton, trình tự cố định là:
+
+1. **Instantiate**: gọi constructor để tạo object thô.
+2. **Populate**: inject dependency qua constructor, setter hoặc field.
+3. **Aware callbacks**: ví dụ {{ApplicationContextAware}}, {{EnvironmentAware}} nếu bean cài các giao diện này.
+4. **BeanPostProcessor trước init**: chạy {{postProcessBeforeInitialization}}. Đây là lúc {{CommonAnnotationBeanPostProcessor}} chuẩn bị {{@PostConstruct}}.
+5. **Init callback**: {{@PostConstruct}} → {{InitializingBean.afterPropertiesSet}} → init-method (tùy chọn, khai báo bằng {{@Bean(initMethod = ...)}}).
+6. **BeanPostProcessor sau init**: chạy {{postProcessAfterInitialization}}. Đây là lúc các BeanPostProcessor infrastructure bọc bean bằng proxy AOP ({{@Transactional}}, {{@Cacheable}}); riêng {{@Async}} do {{AsyncAnnotationBeanPostProcessor}} xử lý. Sau bước này bean đã sẵn sàng phục vụ.
+
+Hệ quả quan trọng: trong bước 5 ({{@PostConstruct}}), bean **chưa** được bọc proxy (proxy tạo ở bước 6). Vì vậy gọi {{this.methodCoTransaction()}} từ {{@PostConstruct}} là self-call, transaction không chạy. Đây là cùng cái bẫy đã học ở AOP, nhưng nhìn từ góc vòng đời. Nếu cần khởi tạo nặng sau khi mọi singleton non-lazy đã tạo (nhưng còn trong quá trình refresh), dùng {{SmartInitializingSingleton}}; nếu cần sau khi application sẵn sàng hoàn toàn (sau finishRefresh và các {{ApplicationRunner}}), lắng nghe {{ApplicationReadyEvent}}. Cả hai đều tốt hơn {{@PostConstruct}} cho warm-up.
+
+### Chu kỳ hủy và thứ tự ngược
+Khi {{ApplicationContext}} đóng, Spring hủy các bean singleton theo thứ tự **ngược** với thứ tự chúng đã được tạo. Nếu bean A tạo trước bean B, thì B bị hủy trước A. Điều này quan trọng khi A giữ tài nguyên mà B cần: ví dụ B ghi log vào file do A mở, thì B phải xong việc ghi trước khi A đóng file.
+
+Mỗi bean có ba cách khai báo callback hủy, chạy theo thứ tự:
+- {{@PreDestroy}} (annotation, chạy đầu tiên)
+- {{DisposableBean.destroy()}} (giao diện Spring)
+- destroy-method (khai báo rõ bằng {{@Bean(destroyMethod = ...)}})
+
+Ba cách này cùng tồn tại thì đều được gọi theo đúng thứ tự trên; không trộn lẫn để tránh thứ tự khó đoán và hành vi không như mong đợi.
+
+### @DependsOn kiểm soát cả tạo lẫn hủy
+{{@DependsOn("beanKhac")}} trên bean X nghĩa là beanKhac được tạo **trước** X. Hệ quả đối nghịch: khi shutdown, X bị hủy **trước** beanKhac. Vì vậy @DependsOn đồng thời kiểm soát thứ tự tạo và thứ tự hủy, giúp bạn tuỳ chỉnh đường đi khi thứ tự mặc định (ngược tạo) không phù hợp.
+
+### Singleton versus prototype
+Container quản lý vòng đời đầy đủ của singleton: tạo, init, lưu cache, và **gọi destroy khi close**. Với prototype, container tạo object mới mỗi lần {{getBean}}, chạy BPP và init, rồi **giao object đó cho caller và quên đi**. Container không giữ prototype, nên **không gọi destroy** cho nó. Nếu prototype giữ kết nối DB, thread, hoặc file handle, caller phải tự đóng; nếu không, sẽ rò rỉ tài nguyên.
+
+Ví dụ: một prototype {{ReportGenerator}} mở kết nối DB để xuất file. Mỗi lần gọi {{getBean}} tạo một generator và một kết nối. Nếu caller không gọi {{generator.close()}}, sau hàng nghìn báo cáo, connection pool cạn và ứng dụng lỗi "unable to obtain connection". Cách sửa: caller tự dùng try-with-resources, hoặc không dùng prototype cho tài nguyên cần dọn dẹp — dùng singleton có vòng đời rõ ràng.
+
+### Ví dụ đời thực
+Một dịch vụ xuất hóa đơn dùng singleton {{InvoiceExporter}} giữ một {{HttpClient}} đã khởi tạo ở {{@PostConstruct}}, và prototype {{ReportTask}} tạo mỗi khi user nhấn "xuất PDF". Ban đầu team quên gọi {{reportTask.close()}} sau khi xuất xong. Lúc bình thường không thấy gì, nhưng mùa giảm giá có một đợt khuyến mãi dồn 5.000 lượt xuất trong vài giờ → 5.000 connection HTTP mở không được đóng → pool cạn, mọi request exporter mới đều thất bại. Team sửa bằng cách prototypes tự đóng kết nối trong finally, và exporter dùng {{@PreDestroy}} để đóng {{HttpClient}} khi context shutdown. Lỗi biến mất.
+
+### Liên hệ phỏng vấn
+1. **Thứ tự khởi tạo và hủy của bean singleton là gì?** — Khởi tạo: constructor → inject → Aware → BPP trước init → @PostConstruct → afterPropertiesSet → init-method → BPP sau init (tạo proxy) → sẵn sàng. Hủy: @PreDestroy → DisposableBean.destroy → destroy-method, theo thứ tự ngược với thứ tự tạo.
+2. **Tại sao không gọi method có @Transactional từ @PostConstruct?** — Lúc @PostConstruct chạy, bean chưa được bọc proxy AOP (proxy tạo ở bước sau init). Lời gọi this.method() đi thẳng vào target, bỏ qua interceptor, transaction không chạy. Dùng SmartInitializingSingleton sau khi mọi singleton đã tạo, hoặc ApplicationReadyEvent sau khi application sẵn sàng, cho warm-up.
+3. **Prototype có bị container destroy khi close không?** — Không. Container chỉ quản lý destroy của singleton. Prototype được giao cho caller sau khi tạo, container quên đi, nên caller phải tự dọn dẹp tài nguyên (try-with-resources).
+4. **@DependsOn ảnh hưởng đến destroy thế nào?** — Bean X có @DependsOn("Y") nghĩa Y tạo trước X; khi shutdown, X bị hủy trước Y. Cùng một chú thích kiểm soát cả thứ tự tạo và hủy.`,
+  exercises: [{
+    title: 'LifeCycleContainer: init/destroy, destroy theo thứ tự ngược, prototype không destroy',
+    prompt: `Hoàn thiện {{LifeCycleContainer}} — một container tối giản mô phỏng vòng đời singleton và prototype của Spring.
+
+API:
+- {{register(name, factory)}}: đăng ký singleton. {{factory}} nhận container để resolve dependency.
+- {{registerPrototype(name, factory)}}: đăng ký prototype. Mỗi lần {{getBean}} tạo object mới, chạy init, không lưu cache, không destroy khi close.
+- {{init(name, runnable)}} / {{destroy(name, runnable)}}: callback khởi tạo và hủy cho một bean đã đăng ký.
+- {{getBean(name)}}: nếu singleton đã tạo thì trả cache; nếu đang tạo mà bị gọi lại → ném {{IllegalStateException}} có chữ "circular dependency"; tạo bằng factory, chạy init, lưu singleton. Prototype tạo mới mỗi lần, chạy init, không cache.
+- {{close()}}: gọi destroy của **tất cả singleton theo thứ tự ngược với thứ tự tạo**; gọi lần hai không làm gì; sau khi close, {{getBean}} ném {{IllegalStateException}} có chữ "closed".
+
+Ghi sự kiện vào {{container.events}} theo định dạng:
+- {{create:<name>}} sau factory trả về (singleton và prototype),
+- {{init:<name>}} sau callback init,
+- {{ready:<name>}} sau khi lưu singleton (prototype không có ready),
+- {{destroy:<name>}} khi gọi destroy singleton.
+
+Test sẽ kiểm tra: destroy chạy theo thứ tự ngược tạo; prototype tạo mới mỗi lần và không có destroy; close idempotent; getBean sau close ném lỗi; init lỗi không cache bean (lần sau thử lại).`,
+    starter: `import java.util.*;
+import java.util.function.*;
+
+interface LifeCycleContainer {
+    LifeCycleContainer register(String name, Function<LifeCycleContainer, Object> factory);
+    LifeCycleContainer registerPrototype(String name, Function<LifeCycleContainer, Object> factory);
+    LifeCycleContainer init(String name, Runnable init);
+    LifeCycleContainer destroy(String name, Runnable destroy);
+    Object getBean(String name);
+    void close();
+    List<String> events();
+}
+
+class LifeCycleContainerImpl implements LifeCycleContainer {
+    final List<String> events = new ArrayList<>();
+    @Override public LifeCycleContainer register(String name, Function<LifeCycleContainer, Object> factory) { throw new UnsupportedOperationException("TODO"); }
+    @Override public LifeCycleContainer registerPrototype(String name, Function<LifeCycleContainer, Object> factory) { throw new UnsupportedOperationException("TODO"); }
+    @Override public LifeCycleContainer init(String name, Runnable init) { throw new UnsupportedOperationException("TODO"); }
+    @Override public LifeCycleContainer destroy(String name, Runnable destroy) { throw new UnsupportedOperationException("TODO"); }
+    @Override public Object getBean(String name) { throw new UnsupportedOperationException("TODO"); }
+    @Override public void close() { throw new UnsupportedOperationException("TODO"); }
+    @Override public List<String> events() { return events; }
+}`,
+    tests: `import java.util.*;
+import java.util.function.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, ThrowableRunnable body) { total++; try { body.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected [" + b + "] but was [" + a + "]"); }
+    interface ThrowableRunnable { void run() throws Throwable; }
+
+    static LifeCycleContainer newC() { return new LifeCycleContainerImpl(); }
+
+    public static void main(String[] args) {
+        LifeCycleContainer c = newC();
+        c.register("a", x -> { return "A"; });
+        c.register("b", x -> { return "B"; });
+        c.init("a", () -> { });
+        c.init("b", () -> { });
+        c.destroy("a", () -> { });
+        c.destroy("b", () -> { });
+        c.getBean("a");
+        c.getBean("b");
+        c.close();
+        check("init chay truoc destroy va destroy theo thu tu ngược", () -> {
+            List<String> ev = c.events();
+            eq(ev.indexOf("init:a") < ev.indexOf("init:b"), true);
+            eq(ev.indexOf("destroy:b") < ev.indexOf("destroy:a"), true);
+        });
+        check("prototype tao moi va khong destroy", () -> {
+            LifeCycleContainer c2 = newC();
+            int[] n = {0};
+            c2.registerPrototype("p", x -> { n[0]++; return "P" + n[0]; });
+            eq(c2.getBean("p"), "P1");
+            eq(c2.getBean("p"), "P2");
+            c2.close();
+            boolean hasDestroyP = false;
+            for (String e : c2.events()) if (e.startsWith("destroy:p")) hasDestroyP = true;
+            eq(hasDestroyP, false);
+        });
+        check("close idempotent va getBean sau close nem loi", () -> {
+            LifeCycleContainer c3 = newC();
+            c3.register("s", x -> "S");
+            c3.destroy("s", () -> {});
+            c3.getBean("s");
+            c3.close();
+            c3.close();
+            try { c3.getBean("s"); throw new AssertionError("phai nem"); }
+            catch (IllegalStateException ex) { eq(ex.getMessage().contains("closed"), true); }
+        });
+        check("init loi khong cache bean", () -> {
+            LifeCycleContainer c4 = newC();
+            int[] calls = {0};
+            c4.register("bad", x -> { calls[0]++; return "BAD"; });
+            c4.init("bad", () -> { throw new IllegalStateException("init failed"); });
+            try { c4.getBean("bad"); throw new AssertionError("phai nem"); }
+            catch (IllegalStateException e) { eq(e.getMessage(), "init failed"); }
+            try { c4.getBean("bad"); throw new AssertionError("phai nem lan hai"); }
+            catch (IllegalStateException e) { eq(e.getMessage(), "init failed"); }
+            eq(calls[0], 2);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.*;
+import java.util.function.*;
+
+interface LifeCycleContainer {
+    LifeCycleContainer register(String name, Function<LifeCycleContainer, Object> factory);
+    LifeCycleContainer registerPrototype(String name, Function<LifeCycleContainer, Object> factory);
+    LifeCycleContainer init(String name, Runnable init);
+    LifeCycleContainer destroy(String name, Runnable destroy);
+    Object getBean(String name);
+    void close();
+    List<String> events();
+}
+
+class LifeCycleContainerImpl implements LifeCycleContainer {
+    final List<String> events = new ArrayList<>();
+    private final Map<String, BeanDef> defs = new LinkedHashMap<>();
+    private final Map<String, Object> singletons = new LinkedHashMap<>();
+    private final Set<String> creating = new HashSet<>();
+    private boolean closed;
+
+    private static class BeanDef {
+        final Function<LifeCycleContainer, Object> factory;
+        final boolean prototype;
+        Runnable init;
+        Runnable destroy;
+        BeanDef(Function<LifeCycleContainer, Object> factory, boolean prototype) {
+            this.factory = factory;
+            this.prototype = prototype;
+        }
+    }
+
+    @Override public LifeCycleContainer register(String name, Function<LifeCycleContainer, Object> factory) {
+        defs.put(name, new BeanDef(factory, false));
+        return this;
+    }
+
+    @Override public LifeCycleContainer registerPrototype(String name, Function<LifeCycleContainer, Object> factory) {
+        defs.put(name, new BeanDef(factory, true));
+        return this;
+    }
+
+    @Override public LifeCycleContainer init(String name, Runnable init) { defs.get(name).init = init; return this; }
+    @Override public LifeCycleContainer destroy(String name, Runnable destroy) { defs.get(name).destroy = destroy; return this; }
+
+    @Override public Object getBean(String name) {
+        if (closed) throw new IllegalStateException("container closed");
+        BeanDef d = defs.get(name);
+        if (d == null) throw new IllegalArgumentException("no bean " + name);
+        if (!d.prototype) {
+            Object cached = singletons.get(name);
+            if (cached != null) return cached;
+            if (!creating.add(name)) throw new IllegalStateException("circular dependency detected at " + name);
+        }
+        try {
+            Object bean = d.factory.apply(this);
+            events.add("create:" + name);
+            if (d.init != null) { d.init.run(); events.add("init:" + name); }
+            if (!d.prototype) { singletons.put(name, bean); events.add("ready:" + name); }
+            return bean;
+        } finally { if (!d.prototype) creating.remove(name); }
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        List<String> names = new ArrayList<>(singletons.keySet());
+        Collections.reverse(names);
+        for (String name : names) {
+            BeanDef d = defs.get(name);
+            if (d != null && d.destroy != null) { d.destroy.run(); events.add("destroy:" + name); }
+        }
+        singletons.clear();
+    }
+
+    @Override public List<String> events() { return events; }
+}`,
+    hints: [
+      'Dùng {{LinkedHashMap}} lưu định dạng bean để nhớ thứ tự tạo; {{singletons}} là cache cho singleton.',
+      'Trước khi gọi factory, thêm tên vào tập {{creating}}; nếu tên đã có thì là vòng phụ thuộc. Xoá tên trong {{finally}} để lần sau còn thử lại.',
+      '{{close}} duyệt danh sách tên singleton theo thứ tự ngược (Collections.reverse) và gọi destroy; đánh dấu closed để getBean sau đó ném lỗi.',
+      'Prototype không vào {{singletons}}, không có {{ready}}, và không bị destroy khi close.'
+    ],
+    explain: `Bài tập dựng lại vòng đời bean ở mức tối giản, đủ để thấy ba điều quan trọng.
+
+**Destroy theo thứ tự ngược tạo.** Vì singleton lưu vào cache theo thứ tự tạo (LinkedHashMap giữ thứ tự chèn), close chỉ cần đảo ngược danh sách tên và gọi destroy. Đây là lý do bean tạo sau bị hủy trước — quan trọng khi bean sau giữ tài nguyên mà bean trước cần.
+
+**Prototype không được quản lý vòng đời bởi container.** Mỗi getBean tạo mới, chạy init, giao cho caller, container quên đi. Không có ready, không có destroy khi close. Nếu prototype giữ kết nối, caller phải tự đóng (try-with-resources), nếu không sẽ rò rỉ.
+
+**Lỗi phải thất bại sớm và rõ ràng.** Vòng phụ thuộc bị phát hiện bằng tập creating trước khi đệ quy vô hạn; init lỗi không được cache, lần gọi sau thử lại. Container đóng thì getBean phải ném IllegalStateException để gọi sau shutdown không bị lỗi lặng.
+
+Mở rộng để gần Spring hơn: thêm {{@DependsOn}} để tạo bean khác trước, và thêm {{@PreDestroy}}/DisposableBean/destroy-method cùng chạy theo thứ tự đúng.`,
+  }],
+  check: [
+    { q: 'Thứ tự khởi tạo bean singleton theo đúng chuẩn là gì?', options: ['constructor → inject → @PostConstruct → proxy → init-method → destroy-method', 'constructor → inject → Aware → BPP trước init → @PostConstruct → afterPropertiesSet → init-method → BPP sau init (tạo proxy)', '@PostConstruct → constructor → inject → proxy → afterPropertiesSet', 'inject → constructor → @PostConstruct → BPP sau init → destroy-method'], answer: 1, explain: 'Thứ tự cố định: tạo instance bằng constructor, inject dependency, gọi các callback Aware, chạy BPP trước init, rồi @PostConstruct, afterPropertiesSet, init-method, cuối cùng là BPP sau init (nơi tạo AOP proxy). Vì proxy nằm ở bước cuối, @PostConstruct không có proxy và self-call trong đó không có transaction.' },
+    { q: 'Khi ApplicationContext đóng, Spring hủy bean singleton theo thứ tự nào?', options: ['Cùng thứ tự tạo', 'Ngược thứ tự tạo', 'Theo tên bean alphabet', 'Theo thứ tự bean đăng ký @DependsOn'], answer: 1, explain: 'Container hủy các bean singleton theo thứ tự ngược với thứ tự chúng đã được tạo. Nếu bean A tạo trước bean B, thì B bị hủy trước A. @DependsOn có thể tuỳ chỉnh: Y tạo trước X và X bị hủy trước Y.' },
+    { q: 'Container có gọi destroy cho bean prototype khi close không?', options: ['Có, destroy mỗi prototype đã tạo', 'Không, container quên prototype sau khi giao cho caller', 'Chỉ destroy prototype có annotation @PreDestroy', 'Có nhưng chỉ gọi destroy-method, không gọi @PreDestroy'], answer: 1, explain: 'Container chỉ quản lý vòng đời đầy đủ của singleton. Prototype được tạo mới mỗi getBean, giao cho caller, và container không giữ tham chiếu nên không gọi destroy. Caller phải tự dọn dẹp tài nguyên (try-with-resources).' },
+    { q: 'Tại sao không nên gọi method có @Transactional từ @PostConstruct?', options: ['Vì @PostConstruct chạy sau khi transaction kết thúc', 'Vì lúc @PostConstruct chạy, bean chưa được bọc proxy AOP, nên self-call bỏ qua interceptor', 'Vì @Transactional không chạy trong phase khởi tạo', 'Vì @PostConstruct chỉ chạy cho prototype'], answer: 1, explain: 'Proxy AOP được tạo ở bước BPP sau init, còn @PostConstruct chạy ở bước init (trước proxy). Lời gọi this.method() đi thẳng vào target, bỏ qua interceptor, transaction không áp dụng. Dùng SmartInitializingSingleton sau khi mọi singleton đã tạo, hoặc ApplicationReadyEvent sau khi application sẵn sàng, cho warm-up.' }
+  ],
+  related: ['spring-002', 'spring-039'],
+  tags: ['bean lifecycle', '@PostConstruct', '@PreDestroy', 'destroy-method', 'prototype', '@DependsOn', 'shutdown']
+},
+{
+  id: 'lesson-spring-039',
+  track: 'spring',
+  order: 39,
+  title: '@Async và thread pool: proxy chạy method trên executor riêng, lỗi khi gọi nội bộ',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích @Async dựa trên proxy nên bị self-invocation (this.x() chạy đồng bộ) và method private/final/static không chạy async với proxy CGLIB',
+    'Nêu ba cái bẫy: exception bị nuốt, transaction không truyền sang thread mới, ThreadLocal (MDC, SecurityContext) không truyền',
+    'Phân biệt SimpleAsyncTaskExecutor (mỗi task một thread mới, không giới hạn) và ThreadPoolTaskExecutor (bounded, queue, rejection policy)',
+    'Cấu hình executor riêng và dùng TaskDecorator để copy context (MDC, trace id) sang thread async'
+  ],
+  body: `**Tóm tắt:** {{@Async}} cho phép chạy một method trên luồng khác để không block request gọi đến, nhưng nó **không phải magic**: dựa trên proxy AOP nên thừa nhận mọi hạn chế của proxy — gọi nội bộ this.x() bỏ qua proxy và chạy đồng bộ, method private/final/static không áp dụng advice với proxy CGLIB. Nếu không khai báo executor, Spring Boot 3 dùng bean applicationTaskExecutor (ThreadPoolTaskExecutor, core 8, queue rất lớn); nếu không dùng auto-config Boot thì có thể rơi về SimpleAsyncTaskExecutor (mỗi task một thread mới, không giới hạn) — cả hai có nguy cơ hàng chờ khổng lồ hoặc sinh hàng ngàn thread dưới tải cao. Ba cái bẫy thực tế: exception bị nuốt, transaction không truyền sang thread mới, ThreadLocal (MDC, SecurityContext) mất.
+
+### @Async dựa trên proxy
+{{@Async}} không tự biến method thành chạy nền. Spring tạo một proxy bọc bean; caller gọi method qua proxy, interceptor lấy TaskExecutor, submit task vào executor, rồi trả về ngay (hoặc CompletableFuture). Như vậy luồng gọi không bị đợi.
+
+Vì dựa trên proxy, {{@Async}} thừa nhận các hạn chế của AOP:
+- **Self-invocation**: method trong bean gọi method khác của chính nó qua {{this.x()}} → lời gọi đi thẳng vào target, bỏ qua proxy, chạy đồng bộ trên luồng caller, không báo lỗi.
+- Với proxy CGLIB (mặc định khi bean không implement interface), method {{private}}/{{final}}/{{static}} không thể bị override nên advice không áp dụng, chạy đồng bộ; với JDK proxy chỉ method được khai báo trong interface mới bị intercept.
+
+### Executor mặc định và cái bẫy của SimpleAsyncTaskExecutor
+Spring Boot 3 chọn executor cho {{@Async}} theo thứ tự:
+1. Nếu có bean {{TaskExecutor}} (đặc biệt là đúng một bean), Spring dùng bean đó.
+2. Nếu không có bean {{TaskExecutor}} và auto-config của Boot vẫn bật, Boot tự cấu hình bean {{applicationTaskExecutor}} (ThreadPoolTaskExecutor, core 8, queue rất lớn, prefix {{task-}}).
+3. Nếu không có bean {{TaskExecutor}} nào (ví dụ tắt auto-config của Boot hoặc dùng Spring thuần), Spring rơi về {{SimpleAsyncTaskExecutor}}: **mỗi task sinh một thread mới, không giới hạn**.
+
+Cái bẫy lớn nhất là case 3. Dưới tải cao, hàng nghìn task {{@Async}} tạo hàng nghìn thread, CPU và memory hoạt động liên tục, ứng dụng bị chán hoặc OOM. Ngay cả với ThreadPoolTaskExecutor, nếu queue không giới hạn thì hàng chờ phình to heap; nếu giới hạn nhưng không có chính sách từ chối, task bị từ chối gây lỗi. Luôn khai báo executor tường minh với core size, max size, queue giới hạn và rejection policy (ví dụ {{CallerRunsPolicy}} tạo áp lực ngược về caller).
+
+### Ba cái bẫy thực tế
+1. **Exception bị nuốt**: task chạy nền, lỗi không trả về caller. Method {{void}} chỉ ném vào {{AsyncUncaughtExceptionHandler}} (mặc định chỉ log); method trả {{CompletableFuture}} thì lỗi nằm trong future, nếu không ai đọc thì mất. Luôn có handler hoặc đọc future.
+2. **Transaction không truyền sang thread mới**: {{TransactionSynchronizationManager}} gắn với luồng, thread mới không có transaction. Phải đặt {{@Transactional}} ngay trên chính method async để có transaction riêng.
+3. **ThreadLocal không truyền**: MDC (mã vết yêu cầu) và {{SecurityContext}} không tự sang thread mới. Dùng {{TaskDecorator}} để copy context sang thread async.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng dùng {{@Async}} trên {{EmailService.sendConfirmation}} để không làm chậm response. App chạy tốt trên 1 instance, nhưng scale lên 10 pod, mỗi pod nhận hàng trăm email mỗi phút. Đây là ứng dụng Spring thuần (không dùng auto-config của Boot) và không khai báo bean {{TaskExecutor}}, nên {{@Async}} rơi về {{SimpleAsyncTaskExecutor}} → mỗi email một thread mới. Khi SMTP chậm, thread dồn lại hơn 2.000 thread trên một pod, CPU 80%, GC liên tục, một số email bị mất khi pod scale down. Thread dump thấy hàng nghìn thread {{SimpleAsyncTaskExecutor-1}}, {{SimpleAsyncTaskExecutor-2}}. Sửa: khai báo {{ThreadPoolTaskExecutor}} core 4, max 8, queue 500, rejection {{CallerRunsPolicy}}; thêm metrics đếm task chờ và task lỗi; với email quan trọng, chuyển sang RabbitMQ + retry/dead-letter. Kết quả: CPU xuống 20%, không còn thread bùng nổ, email không bị mất khi scale down.
+
+### Liên hệ phỏng vấn
+1. **{{@Async}} chạy method trên luồng nào, và tại sao gọi nội bộ this.x() không chạy async?** — @Async chạy method trên thread do TaskExecutor quản lý, qua proxy AOP. Gọi this.x() trong cùng bean bỏ qua proxy, đi thẳng vào target, chạy đồng bộ trên luồng caller, không báo lỗi.
+2. **Ba cái bẫy lớn của {{@Async}} là gì?** — Exception bị nuốt (chỉ vào AsyncUncaughtExceptionHandler hoặc nằm trong CompletableFuture không ai đọc); transaction không truyền sang thread mới (TransactionSynchronizationManager gắn với luồng); ThreadLocal (MDC, SecurityContext) không truyền (dùng TaskDecorator để copy).
+3. **Nếu không khai báo executor, Spring Boot 3 dùng executor gì, và rủi ro là gì?** — Nếu có bean TaskExecutor (đặc biệt là đúng một) dùng nó; nếu không có bean mà auto-config Boot bật, Boot tự cấu hình applicationTaskExecutor (core 8, queue lớn); nếu không có bean nào (tắt auto-config hoặc Spring thuần) thì rơi về SimpleAsyncTaskExecutor (mỗi task một thread mới, không giới hạn) → dưới tải cao sinh hàng ngàn thread, có thể OOM. Luôn khai báo executor tường minh.
+4. **Làm sao truyền MDC/trace id sang thread async?** — Dùng {{TaskDecorator}} bọc Runnable, copy MDC/SecurityContext từ luồng caller sang luồng executor trước khi chạy task.`,
+  exercises: [{
+    title: 'AsyncProxy: proxy chạy @Async trên executor riêng, gọi nội bộ chạy đồng bộ',
+    prompt: `Hoàn thiện {{AsyncProxy}} — một proxy tối giản mô phỏng cách Spring áp dụng {{@Async}} qua proxy và TaskExecutor.
+
+API:
+- {{interface Async}}: chú thích đánh dấu method chạy nền.
+- {{interface Service}}: có method {{@Async CompletableFuture<String> process(String)}} và method {{String syncWork(String)}}.
+- {{class ServiceImpl implements Service}}: cài đặt hai method, ghi tên luồng đang chạy vào {{ServiceImpl.lastThread}}.
+- {{class AsyncProxy implements Service}}: bọc {{Service}} và một {{Executor}}.
+  - {{process(String)}}: method có {{@Async}} → submit task vào {{executor}} (chạy trên luồng executor), trả về {{CompletableFuture}}; lỗi trong task phải được chuyển vào future ({{completeExceptionally}}).
+  - {{syncWork(String)}}: method không có {{@Async}} → gọi thẳng vào target, chạy đồng bộ trên luồng caller.
+
+Test sẽ kiểm tra: proxy.process chạy trên luồng executor (không phải luồng caller); gọi {{impl.process()}} trực tiếp (bỏ qua proxy, mô phỏng self-invocation) chạy đồng bộ trên luồng caller; lỗi trong task async chuyển thành {{CompletionException}} khi gọi {{future.join()}}; method không có {{@Async}} qua proxy chạy đồng bộ trên luồng caller.`,
+    starter: `import java.lang.annotation.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+@Target(java.lang.annotation.ElementType.METHOD)
+@Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@interface Async {}
+
+interface Service {
+    @Async CompletableFuture<String> process(String input);
+    String syncWork(String input);
+}
+
+class ServiceImpl implements Service {
+    static volatile String lastThread = "";
+    public CompletableFuture<String> process(String input) {
+        lastThread = Thread.currentThread().getName();
+        return CompletableFuture.completedFuture("result:" + input);
+    }
+    public String syncWork(String input) {
+        lastThread = Thread.currentThread().getName();
+        return "sync:" + input;
+    }
+}
+
+class AsyncProxy implements Service {
+    final Service target;
+    final Executor executor;
+    AsyncProxy(Service target, Executor executor) { this.target = target; this.executor = executor; }
+    @Override public CompletableFuture<String> process(String input) { throw new UnsupportedOperationException("TODO"); }
+    @Override public String syncWork(String input) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, ThrowableRunnable body) { total++; try { body.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected [" + b + "] but was [" + a + "]"); }
+    interface ThrowableRunnable { void run() throws Throwable; }
+
+    public static void main(String[] args) {
+        ExecutorService es = Executors.newFixedThreadPool(2);
+        Executor executor = es;
+        ServiceImpl impl = new ServiceImpl();
+        AsyncProxy proxy = new AsyncProxy(impl, executor);
+
+        check("proxy process chay tren luong executor khong phai caller", () -> {
+            String caller = Thread.currentThread().getName();
+            proxy.process("x").join();
+            eq(!impl.lastThread.equals(caller), true);
+        });
+
+        check("goi noi bo this.x chay dong bo tren luong caller", () -> {
+            String caller = Thread.currentThread().getName();
+            impl.process("x");
+            eq(impl.lastThread.equals(caller), true);
+        });
+
+        check("loi trong task async chuyen thanh CompletionException", () -> {
+            ServiceImpl bad = new ServiceImpl() {
+                @Override public CompletableFuture<String> process(String input) {
+                    throw new IllegalStateException("boom");
+                }
+            };
+            AsyncProxy badProxy = new AsyncProxy(bad, executor);
+            CompletableFuture<String> f = badProxy.process("x");
+            try { f.join(); throw new AssertionError("phai nem"); }
+            catch (CompletionException e) { /* expected */ }
+        });
+
+        check("method khong co Async qua proxy chay dong bo tren luong caller", () -> {
+            String caller = Thread.currentThread().getName();
+            proxy.syncWork("x");
+            eq(impl.lastThread.equals(caller), true);
+        });
+
+        es.shutdown();
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.lang.annotation.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+@Target(java.lang.annotation.ElementType.METHOD)
+@Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@interface Async {}
+
+interface Service {
+    @Async CompletableFuture<String> process(String input);
+    String syncWork(String input);
+}
+
+class ServiceImpl implements Service {
+    static volatile String lastThread = "";
+    public CompletableFuture<String> process(String input) {
+        lastThread = Thread.currentThread().getName();
+        return CompletableFuture.completedFuture("result:" + input);
+    }
+    public String syncWork(String input) {
+        lastThread = Thread.currentThread().getName();
+        return "sync:" + input;
+    }
+}
+
+class AsyncProxy implements Service {
+    final Service target;
+    final Executor executor;
+    AsyncProxy(Service target, Executor executor) { this.target = target; this.executor = executor; }
+
+    @Override public CompletableFuture<String> process(String input) {
+        CompletableFuture<String> f = new CompletableFuture<>();
+        executor.execute(() -> {
+            try { f.complete(target.process(input).join()); }
+            catch (Throwable t) { f.completeExceptionally(t); }
+        });
+        return f;
+    }
+
+    @Override public String syncWork(String input) {
+        return target.syncWork(input);
+    }
+}`,
+    hints: [
+      '{{process}} có {{@Async}} nên phải submit task vào {{executor}} qua {{executor.execute(...)}}, trả về {{CompletableFuture}} mới tạo.',
+      'Lỗi trong task phải bị bắt và gọi {{f.completeExceptionally(t)}} để caller đọc được qua {{future.join()}}.',
+      '{{syncWork}} không có {{@Async}} nên gọi thẳng {{target.syncWork(input)}}, chạy trên luồng caller.',
+      'Gọi {{impl.process()}} trực tiếp (bỏ qua proxy) mô phỏng self-invocation: chạy đồng bộ trên luồng caller.'
+    ],
+    explain: `Bài tập mô phỏng cơ chế {{@Async}} của Spring ở mức tối giản.
+
+**Proxy route method có annotation đến executor.** {{AsyncProxy.process}} submit task vào executor, nên task chạy trên luồng pool, không phải luồng caller. Đây là cách Spring áp dụng {{@Async}}: interceptor lấy TaskExecutor, submit task, trả về ngay.
+
+**Self-invocation chạy đồng bộ.** Gọi {{impl.process()}} trực tiếp bỏ qua proxy, đi thẳng vào target, chạy trên luồng caller. Đây là lý do gọi method có {{@Async}} từ method khác trong cùng bean qua {{this.x()}} không chạy async và không báo lỗi.
+
+**Lỗi được truyền qua future.** Task ném lỗi bên trong executor lambda được bắt và gọi {{f.completeExceptionally(t)}}; caller gọi {{f.join()}} sẽ ném {{CompletionException}}. Nếu không đọc future, lỗi bị nuốt (giống {{AsyncUncaughtExceptionHandler}} chỉ log).
+
+**Method không có annotation gọi thẳng.** {{syncWork}} không có {{@Async}} nên proxy gọi thẳng target, chạy đồng bộ. Điều này khớp với Spring: chỉ method được đánh dấu (và qua proxy) mới chạy async.`,
+  }],
+  check: [
+    { q: 'Tại sao gọi method có @Async từ method khác trong cùng bean qua this.x() không chạy async?', options: ['Vì @Async chỉ chạy trên luồng main', 'Vì this.x() bỏ qua proxy AOP, đi thẳng vào target, chạy đồng bộ trên luồng caller', 'Vì @Async chỉ có effect cho method trả void', 'Vì executor mặc định luôn chạy đồng bộ'], answer: 1, explain: '@Async áp dụng qua proxy AOP. Lời gọi this.x() trong cùng bean đi thẳng vào target, bỏ qua interceptor, nên chạy đồng bộ trên luồng caller và không báo lỗi.' },
+    { q: 'Nếu không khai báo bean TaskExecutor mà auto-config của Boot vẫn bật, Spring Boot 3 dùng executor nào?', options: ['Không chạy được @Async', 'applicationTaskExecutor: ThreadPoolTaskExecutor có core mặc định 8 và queue rất lớn', 'SimpleAsyncTaskExecutor: mỗi task một thread mới', 'FixedThreadPool core 1 an toàn'], answer: 1, explain: 'Boot auto-config tạo bean applicationTaskExecutor (ThreadPoolTaskExecutor, core mặc định 8, queue rất lớn). Nếu tắt auto-config hoặc dùng Spring thuần mà không có bean TaskExecutor, mới rơi về SimpleAsyncTaskExecutor: mỗi task một thread mới, không giới hạn, dưới tải cao có thể OOM. Luôn khai báo executor tường minh.' },
+    { q: 'Làm sao truyền MDC/trace id sang thread chạy @Async?', options: ['MDC tự động truyền sang mọi thread', 'Dùng TaskDecorator để copy MDC/SecurityContext từ luồng caller sang luồng executor trước khi chạy task', 'Chỉ cần đặt @Transactional trên method async', 'MDC không cần truyền vì thread chia sẻ bộ nhớ'], answer: 1, explain: 'ThreadLocal (MDC, SecurityContext) không tự truyền sang thread mới. Dùng TaskDecorator bọc Runnable, copy context từ luồng caller vào luồng executor trước khi chạy task.' },
+    { q: 'Exception ném bên trong task @Async void xảy ra điều gì?', options: ['Lỗi trả về ngay cho caller', 'Lỗi được ném vào AsyncUncaughtExceptionHandler (mặc định chỉ log), caller không nhận được', 'Task tự retry lại mãi', 'Lỗi làm toàn bộ ứng dụng crash'], answer: 1, explain: 'Với method @Async void, exception không có future để chứa nên chỉ gửi vào AsyncUncaughtExceptionHandler (mặc định chỉ log). Với method trả CompletableFuture, lỗi nằm trong future và caller có thể đọc qua join/get.' }
+  ],
+  related: ['spring-006', 'spring-042'],
+  tags: ['@Async', 'executor', 'ThreadPoolTaskExecutor', 'self-invocation', 'AOP proxy', 'TaskDecorator', 'SimpleAsyncTaskExecutor']
+},
 )
