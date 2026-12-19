@@ -9724,6 +9724,285 @@ groups:
 > Senior tip: Bắt đầu bằng NetworkPolicy default deny ingress cho namespace quan trọng, rồi thêm từng quy tắc cho phép duyệt traffic cần thiết (ví dụ chỉ frontend gọi backend, backend gọi database) để không vô tình cắt kết nối hệ thống.`
 },
 {
+  id: 'qz-devops-246', topic: 'devops', level: 'senior',
+  q: 'Dockerfile của service Spring Boot có dòng {{COPY target/*.jar /app/app.jar}} (dùng fat jar, build mặc định của spring-boot-maven-plugin). Mỗi khi dev sửa một dòng code rồi push, pipeline build lại image từ layer này trở đi, cả layer chứa thư viện Maven không được cache lại, build kéo hơn 10 phút. Nguyên nhân và cách sửa đúng là gì?',
+  options: [
+    'Fat jar gộp classpath, thư viện và mã của bạn vào một tệp duy nhất. Docker lưu image dưới các layer bất biến; khi {{target/*.jar}} thay đổi, layer {{COPY}} đó và mọi layer sau đều bị invalidate, nên thư viện không được cache giữa các bản build. Dùng Spring Boot layered jar (các layer {{dependencies}}, {{spring-boot-loader}}, {{snapshot-dependencies}}, {{application}}) và {{COPY}} từng layer riêng biệt từ layer ít thay đổi nhất sang layer thay đổi nhất nhất, để layer thư viện được cache lại khi chỉ sửa mã ứng dụng',
+    'Dùng tag {{latest}} cho base image để luôn có bản mới nhất',
+    'Copy toàn bộ thư mục {{target/}} vào image để layer đầy đủ',
+    'Tăng bộ nhớ cho Docker daemon khi build'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Fat jar đóng gói classpath, thư viện và mã ứng dụng vào **một tệp duy nhất**. Docker lưu image dưới dạng các layer bất biến; khi {{target/*.jar}} thay đổi, layer {{COPY}} đó và tất cả layer sau đó phải xây dựng lại, nên thư viện không được cache giữa các lần build.
+
+### Layered jar hoạt động thế nào
+Spring Boot có thể đóng gói jar ở chế độ layered (bật trong cấu hình build plugin). Lệnh sau tách jar thành 4 thư mục; từ Spring Boot 3.3+ dùng {{tools}}, bản cũ dùng {{layertools}}:
+~~~bash
+java -Djarmode=tools -jar app.jar extract --layers
+~~~
+Kết quả là {{dependencies}}, {{spring-boot-loader}}, {{snapshot-dependencies}} và {{application}}. Dockerfile mẫu (mỗi COPY đưa nội dung layer lên gốc ảnh để tái tạo lại cấu trúc jar):
+~~~dockerfile
+FROM eclipse-temurin:21-jre AS runtime
+WORKDIR /app
+COPY dependencies ./
+COPY spring-boot-loader ./
+COPY snapshot-dependencies ./
+COPY application ./
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
+~~~
+Layer nào ít thay đổi (thư viện, loader) đặt lên trên, layer mã ứng dụng đặt ở dưới. Chỉ sửa mã thì chỉ layer {{application}} rebuild lại, các layer phía trên dùng lại từ cache.
+
+### Vì sao các phương án còn lại sai
+- **Tag latest**: không liên quan vấn đề cache layer, lại làm bản dựng không tái lập được.
+- **Copy toàn bộ {{target/}}**: càng độc hại, còn nhiều tệp rác hơn.
+- **Tăng bộ nhớ daemon**: ảnh hưởng tốc độ build, không ảnh hưởng cấu trúc layer.
+
+> Senior tip: layered jar không chỉ làm build nhanh; khi rollout, node chỉ phải pull layer có thay đổi thay vì toàn bộ image, tiết kiệm băng thông registry và thời gian khởi tạo Pod.`
+},
+{
+  id: 'qz-devops-247', topic: 'devops', level: 'mid',
+  q: 'Pod Spring Boot cần 60–90 giây để khởi động (chạy migration cơ sở dữ liệu, làm nóng cache). Liveness probe đặt {{initialDelaySeconds: 30}} và gọi {{/actuator/health/liveness}} mỗi 10 giây. Vì ứng dụng vẫn chưa khỏe trong 30 giây đầu, kubelet coi Pod không khỏe và khởi động lại, lặp lại mãi không ổn định. Nguyên nhân và cách sửa đúng là gì?',
+  options: [
+    'Tăng {{initialDelaySeconds}} của liveness lên 300 giây',
+    'Thêm startup probe gọi cùng đường dẫn, với {{failureThreshold}} × {{periodSeconds}} đủ lớn (ví dụ 12 × 10 = 120 giây); trong lúc startup probe chưa thành công, liveness và readiness bị tắt',
+    'Tắt liveness probe vĩnh viễn',
+    'Liveness kiểm tra kết nối cơ sở dữ liệu để biết ứng dụng đã sẵn sàng'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Liveness probe trả lời câu hỏi "process này còn sống không?" và khi fail kubelet **khởi động lại container**. Nếu dùng liveness làm cờ khởi động, ứng dụng khởi động chậm sẽ bị coi là hỏng và restart lại liên tục, không bao giờ ổn định.
+
+### Startup probe là gì
+Startup probe trả lời câu hỏi "container đã khởi động xong chưa?". Trong khi startup probe chưa thành công, Kubernetes **tắt liveness và readiness** để không ảnh hưởng ứng dụng đang khởi động. Khi startup probe thành công lần đầu, liveness và readiness mới bắt đầu hoạt động.
+
+### Cách cấu hình
+~~~yaml
+livenessProbe:
+  httpGet: { path: /actuator/health/liveness, port: 8081 }
+  initialDelaySeconds: 30
+  periodSeconds: 10
+startupProbe:
+  httpGet: { path: /actuator/health/liveness, port: 8081 }
+  periodSeconds: 10
+  failureThreshold: 12   # cho tối đa 120 giây khởi động
+~~~
+Ứng dụng cần 60–90 giây, nên 12 × 10 = 120 giây là đủ, còn dư khoảng 30 giây phòng khi khởi động hơi chậm.
+
+### Vì sao các phương án còn lại sai
+- **Tăng initialDelaySeconds của liveness**: chỉ trì hoá lần kiểm tra đầu tiên; sau đó ứng dụng khởi động chậm vẫn bị restart, và liveness không phải cờ khởi động.
+- **Tắt liveness vĩnh viễn**: mất khả năng tự phục hồi khi process thật sự kẹt hoặc hỏng.
+- **Liveness kiểm tra CSDL**: liveness không nên phụ thuộc vào hệ thống bên ngoài, vì restart container không chữa được lỗi hệ thống đó.
+
+> Senior tip: dùng startup probe cho ứng dụng khởi động chậm (Spring Boot với migration, ứng dụng lớn), dùng readiness probe để chặn traffic đến Pod chưa xử lý được request, dùng liveness chỉ cho process mình có thể tự khởi động lại được.`
+},
+{
+  id: 'qz-devops-248', topic: 'devops', level: 'senior', multi: true,
+  q: 'Service Spring Boot chạy trong container có {{limits.memory: 1Gi}} mà không đặt {{requests.memory}}. Dev đặt {{-Xmx768m}} qua {{JAVA_TOOL_OPTIONS}}. Xem lại các phát biểu sau, chọn 2 phát biểu đúng: (Chọn 2)',
+  options: [
+    'Memory limit là ngưỡng cứng: nếu tổng bộ nhớ container (heap + metaspace + stack từng thread + bộ nhớ ngoài heap) vượt 1Gi, kernel sẽ OOM kill container (OOMKilled), nên {{-Xmx}} phải để thấp hơn limit và để chỗ cho phần không heap',
+    'CPU request không ảnh hưởng việc Kubernetes đặt Pod lên node nào; chỉ CPU limit mới dùng để xếp lịch',
+    'Khi không thiết lập cờ heap, JDK 17 chạy trong container đọc giới hạn bộ nhớ từ cgroup và {{MaxHeapSize}} mặc định là 25% giới hạn (theo {{MaxRAMPercentage}})',
+    'CPU limit 1 vCPU có nghĩa JVM luôn có sẵn 1 lõi xử lý và container sẽ không bao giờ bị CPU throttling'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Giới hạn bộ nhớ là cứng (hard limit): tổng bộ nhớ container vượt mức đó → kernel OOM kill container, trạng thái {{OOMKilled}}. Heap chỉ là một phần bộ nhớ JVM; còn lại là metaspace, stack của từng thread, code cache, direct buffer. Vì vậy {{-Xmx}} phải để thấp hơn limit, để lại khoảng trống cho phần không heap.
+
+### Bộ nhớ JVM trong container
+Từ JDK 10 (và Java 8u191), JVM nhận diện container: đọc giới hạn bộ nhớ từ cgroup và coi đó như RAM vật lý. Khi không đặt cờ heap, {{MaxHeapSize}} mặc định là 25% giới hạn theo {{MaxRAMPercentage}}. Với limit 1Gi mà không đặt heap, heap tối đa chỉ khoảng 256 MiB, còn phần lớn limit bị bỏ trống.
+
+### CPU request vs limit
+CPU request dùng cho scheduler khi đặt Pod lên node và để chia sẻ công bằng khi node tranh chấp. CPU limit là ngưỡng throttling (cfs quota): container dùng vượt limit sẽ bị chậm, không bị kill. Không có nghĩa JVM luôn có sẵn 1 lõi và không bao giờ bị throttling.
+
+### Vì sao các phương án còn lại sai
+- **CPU request không ảnh xếp lịch**: sai, request chính là yếu tố xếp lịch và chia sẻ.
+- **CPU limit 1 vCPU không bao giờ throttling**: sai, limit 1 vCPU có cfs quota, dùng vượt sẽ bị throttle.
+
+> Senior tip: với service Java, đặt memory request = limit (Guaranteed QoS) và để {{-XX:MaxRAMPercentage}} khoảng 65–75% thay vì hard-code {{-Xmx}}, giúp heap tự co giãn theo limit và tránh lệch khi team thay đổi limit sau này.`
+},
+{
+  id: 'qz-devops-249', topic: 'devops', level: 'lead',
+  q: 'Team muốn triển khai bản build mới của API thanh toán. Yêu cầu: chỉ một phần nhỏ khách hàng (ví dụ 5%) nhận bản mới đầu tiên, theo dõi số lỗi và độ trễ, nếu khỏe thì tăng dần lên 100%; nếu có vấn đề thì dừng và quay lại bản cũ. Chiến lược nào phù hợp nhất?',
+  options: [
+    'Rolling update: thay thế Pod cũ bằng Pod mới từng chút, không có khái niệm phần trăm traffic',
+    'Blue-green: chạy hai phiên bản và chuyển toàn bộ traffic qua Service trong một lần cutover',
+    'Canary: chạy bản mới song song bản cũ, gửi một phần traffic (5%) sang bản mới, theo dõi sức khỏe trước khi tăng dần lên 100%',
+    'Recreate: tắt toàn bộ Pod cũ rồi mới chạy Pod mới'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Canary triển khai bản mới cùng bản cũ, gửi một phần nhỏ traffic sang bản mới, theo dõi metric sức khỏe trước khi mở rộng. Phù hợp khi muốn giảm rủi ro và có sẵn monitoring.
+
+### Ba chiến lược phổ biến
+- **Rolling update**: Deployment thay Pod cũ bằng Pod mới từng chút theo {{maxSurge}} và {{maxUnavailable}}, readiness probe quyết định Pod mới nhận traffic. Không có khái niệm phần trăm traffic tùy ý, và nếu bản mới lỗi thì client vẫn nhận lỗi cho tới khi bạn rollback tay.
+- **Blue-green**: chạy hai phiên bản hoàn toàn (mới và cũ) song song, chuyển toàn bộ traffic qua Service trong một lần cutover, có thể đảo ngược nhanh nếu lỗi.
+- **Canary**: gửi một phần traffic (ví dụ 5%, 20%, 50%, 100%) sang bản mới theo các bước, theo dõi lỗi/latency/metric nghiệp vụ, dừng hoặc quay về bản cũ nếu chỉ số xấu. Cần monitoring đáng tin cậy (Prometheus, Argo Rollouts AnalysisTemplate…).
+
+### Vì sao các phương án còn lại sai
+- **Rolling update**: không gửi "5% traffic" theo ý muốn; chỉ thay Pod dần dần dựa trên readiness.
+- **Blue-green**: chuyển 100% traffic một lần, không đúng yêu cầu "chỉ một phần nhỏ khách hàng đầu tiên".
+- **Recreate**: tắt hết Pod cũ mới chạy mới → có downtime, không phù hợp API thanh toán cần liên tục.
+
+> Senior tip: Canary chỉ an toàn khi có metric đáng tin cậy và SLO rõ ràng (error rate, latency p95, metric nghiệp vụ). Chưa có monitoring tốt thì hãy bắt đầu bằng blue-green hoặc rolling update thủ công.`
+},
+{
+  id: 'qz-devops-250', topic: 'devops', level: 'mid',
+  q: 'Chart Helm có {{values.yaml}} với {{replicaCount: 2}} và {{image.tag: 1.0.0}}. Muốn môi trường production dùng {{replicaCount: 5}} và {{image.tag: 2.3.1}} mà không sửa file {{values.yaml}} (giữ nguyên dùng cho môi trường dev). Cách làm đúng nhất theo quy ước Helm là gì?',
+  options: [
+    'Sửa cứng giá trị trực tiếp trong file mẫu {{templates/deployment.yaml}}',
+    'Chỉ dùng {{--set replicaCount=5 --set image.tag=2.3.1}} cho mọi lần deploy production, vì nhanh và không cần file thêm',
+    'Sao chép toàn bộ chart sang thư mục riêng cho production',
+    'Tạo file {{values-production.yaml}} chứa {{replicaCount: 5}} và {{image.tag: 2.3.1}}, rồi chạy {{helm upgrade --install -f values-production.yaml}}'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Helm dùng tệp giá trị để phân biệt môi trường. Mỗi môi trường có tệp {{values-*.yaml}} riêng, cùng chart, và triển khai với cờ {{-f}}. Giá trị trong tệp ghi đè giá trị mặc định trong {{values.yaml}}.
+
+### Tại sao dùng tệp giá trị cho production
+Cấu hình production được kiểm soát phiên bản trong Git cùng chart, dễ đánh giá trong PR và tái lập. Cờ {{--set}} chỉ nên dùng cho thử nghiệm nhanh; giá trị truyền qua {{--set}} không được lưu lại, sau này ai nhìn vào lịch sử deploy sẽ không biết production dùng tag nào.
+
+### Vì sao các phương án còn lại sai
+- **Sửa cứng trong mẫu**: mỗi môi trường phải sửa bản mẫu riêng, khó bảo trì và dễ bị lỗi khi cập nhật chart.
+- **Chỉ dùng {{--set}}**: không lưu được cấu hình, khó theo dõi và kiểm toán.
+- **Sao chép chart**: trùng lặp code chart, khi sửa bản mẫu phải sửa ở nhiều chỗ.
+
+> Senior tip: ưu tiên tệp giá trị khác nhau theo môi trường; dùng {{--set}} chỉ để ghi đè tạm thời trong thử nghiệm. Khi nhiều môi trường, dùng Helmfile hoặc Kustomize để quản lý tập tệp giá trị.`
+},
+{
+  id: 'qz-devops-251', topic: 'devops', level: 'mid',
+  q: 'Workflow Java dùng action {{actions/cache}} để lưu thư mục {{~/.m2/repository}}. Key của cache là {{maven-linux-build}}. Lần build thứ hai lại miss cache và tải lại toàn bộ thư viện. Nguyên nhân và cách sửa đúng là gì?',
+  options: [
+    'Key không chứa băm của file {{pom.xml}}, nên mọi thay đổi dependency tạo key mới và miss cache. Nên đặt key gồm tiền tố {{maven-linux-}} và băm của {{pom.xml}} (dùng {{hashFiles}} với mẫu **/pom.xml), rồi thêm {{restore-keys: | maven-linux-}} để khôi phục phần cache cũ khi {{pom.xml}} chỉ thay đổi nhẹ',
+    'Cache chỉ được sử dụng một lần rồi bị xóa',
+    'Nên dùng {{actions/upload-artifact}} thay vì cache',
+    'GitHub Actions cache không hỗ trợ dự án Maven'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Cache của GitHub Actions được khôi phục theo key khớp chính xác. Nếu key không thay đổi khi dependency thay đổi, bạn sẽ dùng cache cũ (thiếu thư viện mới); nếu key thay đổi mỗi lần (ví dụ chứa timestamp), cache luôn miss. Cần băm nội dung {{pom.xml}} vào key để cache khớp với tập dependency thực tế.
+
+### Cách cấu hình
+~~~yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.m2/repository
+    key: maven-linux-\${{ hashFiles('**/pom.xml') }}
+    restore-keys: |
+      maven-linux-
+~~~
+{{hashFiles}} tính băm của các file khớp mẫu. Chỉ sửa mã Java thì {{pom.xml}} không đổi → cùng key → cache được dùng lại. Thêm thư viện thì {{pom.xml}} đổi → key mới → miss và tải lại; {{restore-keys}} cho phép khôi phiên cache cũ gần nhất có tiền tố {{maven-linux-}} làm bộ khởi đầu, tải ít hơn so với bắt đầu từ không có gì.
+
+### Vì sao các phương án còn lại sai
+- **Cache dùng một lần rồi xóa**: sai, cache được giữ và dùng lại nhiều lần cho đến khi hết hạn hoặc bị xóa do dung lượng.
+- **Upload artifact**: artifact dùng để truyền file giữa các job trong cùng workflow, không dùng để cache dependency giữa các lần chạy workflow.
+- **Cache không hỗ trợ Maven**: sai, cache là lưu thư mục tùy ý, hoàn toàn hỗ trợ {{~/.m2/repository}}.
+
+> Senior tip: cache key nên ngắn gọn và xác định (deterministic); tránh đưa timestamp hoặc commit SHA vào key chính nếu bạn muốn dùng lại cache. Theo dõi dung lượng cache trong cài đặt repository để không bị xóa sớm.`
+},
+{
+  id: 'qz-devops-252', topic: 'devops', level: 'senior', multi: true,
+  q: 'Hệ thống thu thập các chỉ số sau. Chọn 2 phát biểu đúng về loại chỉ số trong Prometheus và cách dùng: (Chọn 2)',
+  options: [
+    'Counter dùng để đo độ trễ (latency) của request, vì giá trị counter tăng tiếp theo thời gian',
+    'Gauge là chỉ số có thể tăng hoặc giảm theo thời gian, ví dụ bộ nhớ heap đang dùng, số Pod Ready, số request đang xử lý',
+    'Histogram chia các quan sát vào các bucket (ví dụ latency < 10ms, < 100ms, < 1s), dùng để tính phân vị như p95 hay p99',
+    'Counter có giá trị giảm dần theo thời gian, nên phù hợp để đo "số lượng người dùng đang online"'
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** Prometheus có bốn loại chính, hai loại phổ biến là counter và gauge (cùng histogram và summary). Chọn loại sai sẽ dẫn đến truy vấn sai và ý nghĩa metrics hệ sai.
+
+### Counter
+Counter chỉ tăng theo thời gian, dùng để đếm số lần sự kiện (ví dụ tổng số request, tổng số lỗi). Khi container restart, counter đặt lại về 0, nên truy vấn dùng {{rate()}} để tính tốc độ thay đổi và tự xử lý việc đặt lại. Không dùng counter cho giá trị có thể giảm.
+
+### Gauge
+Gauge là số có thể tăng hoặc giảm, đo giá trị tại một thời điểm (ví dụ bộ nhớ heap đang dùng, số Pod Ready, số request đang xử lý). Dùng cho "số lượng người dùng đang online".
+
+### Histogram
+Histogram chia quan sát vào các bucket (ví dụ latency < 10ms, < 100ms, < 1s), sau đó dùng {{histogram_quantile()}} để tính phân vị như p95 hay p99 latency. Dùng cho độ trễ request.
+
+### Vì sao các phương án còn lại sai
+- **Counter đo latency**: sai, latency dùng histogram (hoặc summary).
+- **Counter giảm dần / đo người dùng online**: sai, counter chỉ tăng; người dùng online tăng được cũng giảm được → dùng gauge.
+
+> Senior tip: khi mount giữ latency, hãy chọn các bucket phù hợp với SLO (ví dụ 10ms, 50ms, 100ms, 500ms), nếu không p95 tính từ histogram sẽ không chính xác.`
+},
+{
+  id: 'qz-devops-253', topic: 'devops', level: 'mid',
+  q: 'Dockerfile có dòng {{COPY . .}} trước dòng {{RUN mvn package}}. Mỗi khi sửa mã nguồn, Docker invalidate layer {{COPY}} và phải rebuild lại tất cả layer sau đó, bao gồm cả phần tải thư viện, làm build chậm. Cách sửa đúng là gì?',
+  options: [
+    'Gộp mọi thứ vào một layer duy nhất để không bị invalidate',
+    'Thứ tự COPY từ layer ít thay đổi nhất sang layer thay đổi nhất nhất: trước hết COPY {{pom.xml}} (hoặc {{build.gradle}}), chạy lệnh tải thư viện (ví dụ {{mvn dependency:go-offline}}), sau đó mới COPY mã nguồn và chạy {{mvn package}}; dùng {{.dockerignore}} để loại {{target/}}, {{.git}}, thư mục build ra khỏi ngữ cảnh gửi đến Docker',
+    'Dùng image JDK đầy đủ làm image chạy để không cần multi-stage',
+    'Tắt BuildKit để Docker không kiểm tra thay đổi layer'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Docker xử lý Dockerfile từ trên xuống dưới và lưu mỗi lệnh thành một layer. Nếu một layer thay đổi, mọi layer sau đó phải build lại. {{COPY . .}} sao chép toàn bộ mã nguồn, nên mỗi sửa mã là layer này thay đổi, invalidate cả phần tải thư viện sau nó.
+
+### Cách sắp xếp layer
+Đặt layer ít thay đổi nhất lên trên:
+1. {{COPY pom.xml}} (hoặc {{build.gradle}})
+2. {{RUN mvn dependency:go-offline}} (tải thư viện, layer này cache lâu)
+3. {{COPY . .}} (mã nguồn, layer thay đổi thường xuyên)
+4. {{RUN mvn package}} (build)
+
+Khi chỉ sửa mã Java, layer 1 và 2 dùng lại từ cache, chỉ rebuild layer 3 và 4.
+
+### {{.dockerignore}}
+Tệp này loại các tệp/thư mục ra khỏi ngữ cảnh gửi đến Docker daemon (ví dụ {{target/}}, {{.git}}, {{node_modules/}}), làm giảm dung lượng ngữ cảnh và ngăn các tệp rác thay đổi invalidate layer.
+
+### Vì sao các phương án còn lại sai
+- **Gộp một layer**: mất lợi ích cache của Docker, build lại toàn bộ mỗi lần.
+- **JDK đầy đủ làm image chạy**: image to, nhiều lỗ hổng hơn, không giải quyết vấn đề cache layer.
+- **Tắt BuildKit**: BuildKit là công cụ build hiện đại của Docker, tắt nó không giúp cache layer.
+
+> Senior tip: kết hợp layered jar (câu trước) với sắp xếp layer và {{.dockerignore}} để build image nhanh nhất: dependency layer cache được dùng lại nhiều lần, chỉ layer mã ứng dụng rebuild mỗi lần deploy.`
+},
+{
+  id: 'qz-devops-254', topic: 'devops', level: 'senior',
+  q: 'Deployment chạy 2 replica, mỗi Pod đặt {{requests.cpu: 200m}}. HPA đặt mục tiêu {{targetAverageUtilization: 50%}} trên CPU. Hiện mỗi Pod dùng trung bình {{300m}} CPU. HPA sẽ đặt số replica mong muốn là bao nhiêu?',
+  options: [
+    '2',
+    '3',
+    '4',
+    '6'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** HPA tính số replica bằng công thức: desiredReplicas = ceil(currentReplicas × utilization hiện tại / mục tiêu). Ở đây utilization hiện tại = 300m / 200m = 150%, mục tiêu = 50%, nên desiredReplicas = ceil(2 × 150% / 50%) = ceil(6) = 6.
+
+### Cách HPA làm việc
+HPA lấy metric từ Metrics Server, tính tỷ lệ giữa giá trị hiện tại và mục tiêu, nhân với số replica hiện tại, rồi làm tròn lên số nguyên gần nhất. Nếu tỷ lệ bằng 1 thì giữ nguyên replica.
+
+### Lưu ý
+- HPA tính dựa trên **CPU request** (không phải limit). Nếu không đặt request, HPA không thể tính utilization CPU.
+- Cần cài Metrics Server trong cluster, nếu không HPA không có dữ liệu và không scale.
+- HPA chỉ escala Deployment/ReplicaSet/StatefulSet có các controller hỗ trợ, và không escala dưới 0.
+
+### Vì sao các phương án còn lại sai
+- **2, 3, 4**: sai công thức hoặc quên làm tròn lên. Đúng là nhân số replica hiện tại với tỷ lệ utilization hiện tại so với mục tiêu.
+
+> Senior tip: HPA trên CPU request có thể phản ứng chậm hoặc nhạy quá nếu request đặt sai. Nhiều đội kết hợp HPA (scale theo CPU) với metric tùy chỉnh (ví dụ số request giây từ Prometheus qua Prometheus Adapter) để scale chính xác hơn theo tải thực tế.`
+},
+{
+  id: 'qz-devops-255', topic: 'devops', level: 'mid',
+  q: 'Dev tạo Deployment mà không thiết lập {{resources.requests}} và {{resources.limits}} cho container. Namespace có {{LimitRange}} với {{defaultRequest: cpu 100m, memory 128Mi}} và {{default: cpu 500m, memory 256Mi}}. Điều gì xảy ra khi Pod được tạo?',
+  options: [
+    'Pod bị từ chối tạo vì container thiếu khai báo resources',
+    'LimitRange chỉ áp dụng cho ổ lưu trữ (PVC), không ảnh hưởng container/Pod',
+    'API server (admission controller LimitRanger) tiêm {{defaultRequest}} làm request và {{default}} làm limit cho container, nên Pod nhận request 100m CPU/128Mi và limit 500m CPU/256Mi',
+    'LimitRange tự nâng limit lên mức tối đa cho phép của namespace'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** LimitRange là đối tượng của Kubernetes đặt ràng buộc và giá trị mặc định cho resources của container trong một namespace. Khi container không khai báo requests/limits, API server (admission controller LimitRanger) tiêm giá trị mặc định từ LimitRange.
+
+### LimitRange làm gì
+- {{defaultRequest}}: giá trị mặc định cho request khi container không khai báo.
+- {{default}}: giá trị mặc định cho limit khi container không khai báo.
+- {{min}} / {{max}}: ranh giới cho request và limit; nếu container khai báo nằm ngoài khoảng, Pod bị từ chối.
+- Ngoài ra LimitRange có thể áp dụng cho PVC (ý lưu trữ), nhưng trường hợp này là container nên ảnh hưởng Pod.
+
+### Vì sao các phương án còn lại sai
+- **Từ chối tạo Pod**: sai, LimitRange chỉ từ chối khi giá trị khai báo vi phạm min/max, không từ chối vì thiếu khai báo (nó tiêm mặc định thay vì từ chối).
+- **Chỉ áp PVC**: sai, LimitRange có kiểu Container và Pod ảnh hưởng container; ảnh phải đúng loại.
+- **Nâng limit lên tối đa namespace**: sai, LimitRange dùng giá trị {{default}} (không phải max) làm limit mặc định.
+
+> Senior tip: team platform thường đặt LimitRange cho mỗi namespace để các service của dev không quên khai báo resources, tránh một Pod ăn hết bộ nhớ node và gây ảnh hưởng dịch vụ khác (noisy neighbor). Hãy kiểm tra LimitRange của namespace trước khi déploi service mới.`
+},
+{
   id: 'qz-ai-101', topic: 'ai', level: 'mid',
   q: 'Khi model LLM sinh chữ theo từng token (token là đơn vị nhỏ nhất mà model đọc và ghi, tương đương một từ hoặc mảnh từ), tham số top-p (nucleus sampling) được dùng để làm gì?',
   options: [
