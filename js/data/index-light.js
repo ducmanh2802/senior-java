@@ -4179,6 +4179,8 @@ window.DATA_INDEX = {
     {"id":"lesson-design-030","track":"design","order":30,"title":"State pattern: máy trạng thái đơn hàng, mỗi trạng thái tự xử lý chuyển tiếp","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-design-031","track":"design","order":31,"title":"CQRS + Event Sourcing: tách đọc/ghi, lưu toàn bộ thay đổi dưới dạng event","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-design-032","track":"design","order":32,"title":"API Gateway + BFF: đơn giản hóa client, tách backend cho từng frontend","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-design-033","track":"design","order":33,"title":"Observer pattern: subject thông báo cho nhiều listener khi trạng thái thay đổi","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-design-034","track":"design","order":34,"title":"Saga pattern: transaction phân tán với bước bù trừ","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-microservices-001","track":"microservices","order":1,"title":"Transactional outbox: không mất event giữa database và broker","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-microservices-002","track":"microservices","order":2,"title":"Idempotent consumer: chống duplicate và sự kiện cũ","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-microservices-003","track":"microservices","order":3,"title":"Saga orchestration: bù trừ khi quy trình nhiều service thất bại","level":"lead","minutes":30,"ex":1},

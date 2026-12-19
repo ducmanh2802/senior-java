@@ -7831,7 +7831,318 @@ Yêu cầu: Gateway route /api/mobile/* -> MobileBffHandler, /api/web/* -> WebBf
       related: ['design-001'],
       tags: ['api-gateway', 'bff', 'backend-for-frontend', 'circuit-breaker', 'routing', 'aggregation', 'fallback'],
     }
+    ,{
+id: 'lesson-design-033', track: 'design', order: 33,
+      title: 'Observer pattern: subject thông báo cho nhiều listener khi trạng thái thay đổi',
+      level: 'senior', minutes: 30,
+      goals: [
+        'Nêu được cấu trúc Observer: subject giữ danh sách observer, gọi tất cả khi trạng thái đổi',
+        'Giải thích được ưu nhược điểm so với gọi trực tiếp method: tách b subject và observer, nhưng không bảo đảm thứ tự và độ tin cậy',
+        'Cài được WeatherData làm subject, CurrentConditionsDisplay làm observer, observer tự đăng ký/hủy đăng ký',
+      ],
+      body: `**Tóm tắt:** Observer là mẫu hành vi trong đó một đối tượng (subject) giữ danh sách các đối tượng phụ thuộc (observers) và tự thông báo cho tất cả khi trạng thái thay đổi. Subject không cần biết mỗi observer làm gì, chỉ gọi method update() trên mỗi observer đã đăng ký. Bài này dùng trạm khí tượng làm ví dụ: WeatherData là subject, CurrentConditionsDisplay là observer hiển thị nhiệt độ và độ ẩm. Khi WeatherData cập nhật chỉ số mới, nó gọi notifyObservers() để thông báo cho tất cả observer đã đăng ký.
 
+### Thuật ngữ trong bài
+- **Subject** (chủ đề): đối tượng giữ danh sách observer và gọi notify khi trạng thái thay đổi.
+- **Observer** (người quan sát): interface định nghĩa method update() mà subject gọi khi có thay đổi.
+- **Concrete subject** (chủ đề cụ thể): WeatherData, lưu dữ liệu và gọi notifyObservers() khi dữ liệu đổi.
+- **Concrete observer** (người quan sát cụ thể): CurrentConditionsDisplay, nhận update từ WeatherData và hiển thị.
+- **Register/Hủy đăng ký**: observer gọi registerObserver() để theo dõi, removeObserver() để bỏ theo dõi.
+
+### Vì sao gọi trực tiếp method không đủ
+Giả sử trạm khí tượng có ba màn hình hiển thị: hiện tại, thống kê, dự báo. Mỗi lần chỉ số thay đổi, WeatherData phải gọi display() trên mỗi màn hình. Nếu WeatherData giữ tham chiếu trực tiếp tới mỗi màn hình, nó phụ thuộc vào class cụ thể của màn hình — thêm màn hình mới phải sửa WeatherData, vi phạm Open/Closed Principle. Nếu một màn hình không muốn theo dõi nữa, WeatherData phải có cách để xoá nó ra.
+
+Observer giải quyết bằng cách WeatherData chỉ biết interface Observer, không biết class cụ thể. Mỗi màn hình tự đăng ký và tự hủy đăng ký. Thêm màn hình mới chỉ tạo class mới implements Observer, không đụng WeatherData.
+
+### Cài đặt
+~~~java
+interface Subject {
+    void registerObserver(Observer o);
+    void removeObserver(Observer o);
+    void notifyObservers();
+}
+
+interface Observer {
+    void update(float temp, float humidity, float pressure);
+}
+
+class WeatherData implements Subject {
+    private final List<Observer> observers = new ArrayList<>();
+    private float temperature;
+    private float humidity;
+    private float pressure;
+
+    public void registerObserver(Observer o) { observers.add(o); }
+    public void removeObserver(Observer o) { observers.remove(o); }
+
+    public void notifyObservers() {
+        for (Observer o : observers) {
+            o.update(temperature, humidity, pressure);
+        }
+    }
+
+    public void setMeasurements(float temp, float hum, float pres) {
+        this.temperature = temp;
+        this.humidity = hum;
+        this.pressure = pres;
+        notifyObservers();
+    }
+}
+
+class CurrentConditionsDisplay implements Observer {
+    private float temperature;
+    private float humidity;
+
+    public void update(float temp, float humidity, float pressure) {
+        this.temperature = temp;
+        this.humidity = humidity;
+        display();
+    }
+
+    public void display() {
+        System.out.println("Current conditions: " + temperature + "C, " + humidity + "% humidity");
+    }
+}
+~~~
+
+WeatherData giữ danh sách Observer, không biết CurrentConditionsDisplay là class gì. Khi setMeasurements() được gọi, nó cập nhật trạng thái rồi gọi notifyObservers() — mỗi observer nhận update() và tự xử lý.
+
+### Đăng ký và hủy đăng ký
+Observer có thể đăng ký sau khi subject đã chạy, và có thể hủy đăng ký sau. Ví dụ:
+
+~~~java
+WeatherData weatherData = new WeatherData();
+CurrentConditionsDisplay display = new CurrentConditionsDisplay(weatherData);
+weatherData.setMeasurements(25, 70, 1013); // display nhận update
+weatherData.removeObserver(display); // display ngừng nhận update
+weatherData.setMeasurements(26, 65, 1012); // display không nhận gì
+~~~
+
+Hủy đăng ký quan trọng khi observer có vòng đời ngắn hơn subject, nếu không observer bị giữ tham chiếu và không bị garbage collection — gây rò rỉ bộ nhớ.
+
+### Observer trong Java và Spring
+- **java.util.Observer / Observable**: đã deprecated từ Java 9, không dùng cho code mới.
+- **PropertyChangeSupport / PropertyChangeListener**: cách chuẩn JDK để theo dõi thay đổi thuộc tính.
+- **Spring ApplicationEvent / @EventListener**: Observer trong cùng tiến trình, publishEvent gọi listener đồng bộ. Tiến trình sập thì mất sự kiện, chỉ listener trong cùng instance nhận.
+
+### Observer vs Message Broker (Kafka)
+| Điểm | Observer / ApplicationEvent | Kafka (message broker) |
+|---|---|---|
+| Nơi thông điệp sống | Trong bộ nhớ, cùng tiến trình | Bền vững trên đĩa, độc lập tiến trình |
+| Độ tin cậy | Mất khi process restart | Sống sót qua restart, replay được |
+| Coupling | Observer biết subject (cùng app) | Producer không biết consumer |
+| Scale | Một instance | Nhiều consumer group |
+
+Dùng Observer khi mọi bên nghe cùng một service và mất việc chấp nhận được. Dùng Kafka/outbox khi cần tin cậy qua nhiều service hoặc phát lại sự kiện cũ.
+
+### Bẫy hay gặp
+- **ConcurrentModificationException**: observer hủy đăng ký trong khi subject đang duyệt danh sách. Sửa: snapshot danh sách trước khi duyệt.
+- **Một observer ném lỗi**: chặn các observer sau. Sửa: try/catch quanh mỗi observer.
+- **Thứ tự không đảm bảo**: nếu observer B phụ thuộc observer A chạy trước, Observer không phù hợp — dùng pipeline.
+- **Rò rỉ bộ nhớ**: observer không hủy đăng ký, subject giữ tham chiếu mãi.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng có 12 listener khi đơn thay đổi trạng thái: ghi audit, xóa cache, gửi email, cập nhật dashboard, log hiệu suất. Một batch analytics tự đăng ký listener tạm rồi xoá trong khi luồng cập nhật đang chạy. Triệu chứng: ConcurrentModificationException, một số sự kiện bị bỏ sót, dashboard trễ. Xử lý: snapshot danh sách trước khi duyệt, cô lập lỗi từng listener, xoá listener trong finally của batch, dùng CopyOnWriteArrayList nếu add/xoá xuyên luồng. Kết quả: 5.000 đơn/giờ không còn exception, không mất sự kiện trong cửa sổ 15 phút.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "pattern nào dùng để một đối tượng thông báo cho nhiều đối tượng khác khi trạng thái thay đổi mà không phụ thuộc vào class cụ thể của chúng?", trả lời: Observer. Nêu rõ: subject giữ danh sách observer, gọi update() khi trạng thái đổi, observer tự đăng ký/hủy. So sánh với message broker: Observer trong bộ nhớ, mất khi process crash; Kafka bền vững, replay được. Java: PropertyChangeSupport, Spring ApplicationEvent. Bẫy: ConcurrentModificationException, một observer lỗi chặn các observer khác, rò rỉ bộ nhớ nếu không hủy đăng ký.`,
+  exercises: [{
+    title: 'Cài WeatherData Observer: nhiều CurrentConditionsDisplay nhận update khi chỉ số thay đổi',
+    prompt: `Cài mô phỏng trạm khí tượng chỉ dùng JDK chuẩn:
+- Subject interface: registerObserver(Observer), removeObserver(Observer), notifyObservers().
+- Observer interface: update(float temp, float humidity, float pressure).
+- WeatherData implements Subject: giữ List<Observer>, trường temperature/humidity/pressure, setMeasurements() cập nhật rồi gọi notifyObservers().
+- CurrentConditionsDisplay implements Observer: constructor nhận Subject và tự registerObserver(this), update() lưu temp/humidity rồi in "Current conditions: X C, Y% humidity".
+Yêu cầu: đăng ký 2 display, setMeasurements() thì 2 display đều in đúng; removeObserver(1 display) thì chỉ 1 display còn in; WeatherData không biết class cụ thể của display.`,
+    starter: 'import java.util.*;\n\ninterface Subject {\n    void registerObserver(Observer o);\n    void removeObserver(Observer o);\n    void notifyObservers();\n}\n\ninterface Observer {\n    void update(float temp, float humidity, float pressure);\n}\n\nclass WeatherData implements Subject {\n    private float temperature;\n    private float humidity;\n    private float pressure;\n\n    public void registerObserver(Observer o) { throw new UnsupportedOperationException("TODO"); }\n    public void removeObserver(Observer o) { throw new UnsupportedOperationException("TODO"); }\n    public void notifyObservers() { throw new UnsupportedOperationException("TODO"); }\n    public void setMeasurements(float temp, float hum, float pres) {\n        this.temperature = temp;\n        this.humidity = hum;\n        this.pressure = pres;\n        throw new UnsupportedOperationException("TODO");\n    }\n}\n\nclass CurrentConditionsDisplay implements Observer {\n    private float temperature;\n    private float humidity;\n    public CurrentConditionsDisplay(Subject weatherData) { throw new UnsupportedOperationException("TODO"); }\n    public void update(float temp, float humidity, float pressure) { throw new UnsupportedOperationException("TODO"); }\n    public void display() { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'import java.util.*;\npublic class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        WeatherData wd = new WeatherData();\n        StringBuilder out1 = new StringBuilder();\n        StringBuilder out2 = new StringBuilder();\n        Observer obs1 = new Observer() {\n            public void update(float t, float h, float p) { out1.append(t).append(",").append(h).append("|"); }\n        };\n        Observer obs2 = new Observer() {\n            public void update(float t, float h, float p) { out2.append(t).append(",").append(h).append("|"); }\n        };\n        wd.registerObserver(obs1);\n        wd.registerObserver(obs2);\n        wd.setMeasurements(25, 70, 1013);\n        c("2 observer nhan update", out1.toString().equals("25.0,70.0|") && out2.toString().equals("25.0,70.0|"));\n        wd.removeObserver(obs2);\n        out1.setLength(0);\n        wd.setMeasurements(26, 65, 1012);\n        c("chi con 1 observer sau remove", out1.toString().equals("26.0,65.0|"));\n        wd.registerObserver(obs2);\n        out1.setLength(0); out2.setLength(0);\n        wd.setMeasurements(27, 60, 1011);\n        c("re-register observer nhan update", out1.toString().equals("27.0,60.0|") && out2.toString().equals("27.0,60.0|"));\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'import java.util.*;\n\ninterface Subject {\n    void registerObserver(Observer o);\n    void removeObserver(Observer o);\n    void notifyObservers();\n}\n\ninterface Observer {\n    void update(float temp, float humidity, float pressure);\n}\n\nclass WeatherData implements Subject {\n    private final List<Observer> observers = new ArrayList<>();\n    private float temperature;\n    private float humidity;\n    private float pressure;\n\n    public void registerObserver(Observer o) { observers.add(o); }\n    public void removeObserver(Observer o) { observers.remove(o); }\n\n    public void notifyObservers() {\n        for (Observer o : observers) {\n            o.update(temperature, humidity, pressure);\n        }\n    }\n\n    public void setMeasurements(float temp, float hum, float pres) {\n        this.temperature = temp;\n        this.humidity = hum;\n        this.pressure = pres;\n        notifyObservers();\n    }\n}\n\nclass CurrentConditionsDisplay implements Observer {\n    private float temperature;\n    private float humidity;\n    public CurrentConditionsDisplay(Subject weatherData) {\n        weatherData.registerObserver(this);\n    }\n    public void update(float temp, float humidity, float pressure) {\n        this.temperature = temp;\n        this.humidity = humidity;\n        display();\n    }\n    public void display() {\n        System.out.println("Current conditions: " + temperature + "C, " + humidity + "% humidity");\n    }\n}',
+    hints: [
+      'WeatherData ghi danh sách Observer vào ArrayList, notifyObservers() duyệt và gọi update() trên mỗi observer.',
+      'CurrentConditionsDisplay constructor tự gọi weatherData.registerObserver(this).',
+      'removeObserver() xoá observer khỏi danh sách, sau đó không nhận update nữa.',
+    ],
+    explain: `Observer pattern tách subject và observer bằng interface. WeatherData giữ danh sách Observer, không biết class cụ thể. setMeasurements() cập nhật trạng thái rồi gọi notifyObservers() — mỗi observer nhận update() và tự xử lý. removeObserver() xoá khỏi danh sách. Lỗi hay gặp: quên gọi notifyObservers() trong setMeasurements(), hoặc WeatherData giữ tham chiếu trực tiếp tới CurrentConditionsDisplay thay vì interface Observer.`,
+  }],
+  check: [
+    {
+      q: 'Observer pattern khác gọi trực tiếp method ở điểm nào?',
+      options: [
+        'Gọi trực tiếp nhanh hơn, Observer chậm hơn',
+        'Subject không biết class cụ thể của observer, chỉ biết interface',
+        'Observer chỉ dùng cho một listener',
+        'Không có khác biệt',
+      ],
+      answer: 1,
+      explain: 'Subject chỉ giữ danh sách Observer (interface), không biết class cụ thể. Điều này cho phép thêm observer mới mà không sửa subject, đúng Open/Closed Principle.',
+    },
+    {
+      q: 'Vì sao cần hủy đăng ký observer khi không cần nữa?',
+      options: [
+        'Để subject không giữ tham chiếu nữa, tránh rò rỉ bộ nhớ',
+        'Để observer chạy nhanh hơn',
+        'Để subject không còn gọi update',
+        'Cả A và C',
+      ],
+      answer: 3,
+      explain: 'Nếu không hủy đăng ký, subject giữ tham chiếu mạnh đến observer, observer không bị garbage collection -> rò rỉ bộ nhớ. Cùng lúc đó subject cũng không gọi update cho observer đã không cần.',
+    },
+    {
+      q: 'Observer trong Java/Spring không phù hợp khi nào?',
+      options: [
+        'Khi cần độ tin cậy xuyên process restart',
+        'Khi có một listener duy nhất',
+        'Khi thứ tự observer không quan trọng',
+        'Khi observer cùng package',
+      ],
+      answer: 0,
+      explain: 'Observer trong bộ nhớ (ApplicationEvent, PropertyChangeListener) mất sự kiện khi process restart và không bảo đảm thứ tự. Cần độ tin cậy xuyên process hoặc replay thì dùng message broker/outbox.',
+    },
+  ],
+  related: ['patterns-010', 'patterns-015'],
+  tags: ['observer', 'behavioral-pattern', 'listener', 'event', 'property-change'],
+}
+    ,{
+      id: 'lesson-design-034', track: 'design', order: 34,
+      title: 'Saga pattern: transaction phân tán với bước bù trừ',
+      level: 'senior', minutes: 35,
+      goals: [
+        'Giải thích được Saga: chuỗi transaction cục bộ, mỗi bước có compensation khi bước sau thất bại',
+        'Phân biệt choreography và orchestration: khi nào dùng cái nào',
+        'Mô phỏng được OrderSaga: chạy các bước, nếu một bước fail thì bù các bước đã hoàn thành theo thứ tự ngược',
+      ],
+      body: `**Tóm tắt:** Saga là mẫu xử lý transaction phân tán: thay vì dùng 2PC (two-phase commit) khóa dữ liệu ở nhiều service, mỗi service commit transaction cục bộ rồi phát sự kiện để kích hoạt bước sau. Nếu một bước thất bại, Saga chạy các hành động bù (compensation) để hoàn tác các bước đã thành công, đưa hệ thống về trạng thái nhất quán về nghiệp vụ. Có hai kiểu: choreography (service.publish event, service khác lắng nghe) và orchestration (một orchestrator điều phối). Bài này mô phỏng bằng Java thuần: OrderSaga với các bước ReserveStock → ChargePayment → CreateShipment, mỗi bước có compensation.
+
+### Thuật ngữ trong bài
+- **Saga**: chuỗi transaction cục bộ, mỗi bước commit riêng; nếu bước sau fail, chạy compensation cho các bước trước.
+- **Compensation** (hành động bù): hành động đảo ngược tác nghiệp vụ của một bước đã hoàn thành, ví dụ refund tiền, release kho, huỷ vận đơn.
+- **Choreography**: mỗi service publish event, service khác lắng nghe và thực hiện bước của mình, không có trung tâm điều phối.
+- **Orchestration**: một orchestrator gọi từng bước, lưu trạng thái saga, chạy compensation khi cần.
+- **Pivot transaction**: bước không thể bù (ví dụ đã gửi email xác nhận cho khách); sau bước này saga chỉ có thể đi tiếp, không quay lui.
+- **2PC** (two-phase commit): coordinator bảo mọi participant giữ lock và chờ quyết định commit/rollback; coordinator chết giữa chừng khiến participant bị kẹt lock.
+
+### Vì sao không dùng 2PC
+2PC bắt mọi participant giữ lock và chờ coordinator quyết định. Khi mạng có sự cố hoặc coordinator chết, participant bị kẹt lock vô thời hạn. 2PC đánh đổi availability và throughput để lấy nhất quán tức thời — quá đắt cho workload online, và nhiều broker/DB (Kafka, REST API) không tham gia XA transaction.
+
+Saga thay thế: mỗi service commit local transaction rồi phát event. Nếu bước sau fail, orchestrator chạy compensation cho các bước trước. Không có lock giữ lâu, không có điểm kẹt đơn.
+
+### Hai kiểu Saga
+| Điểm | Choreography | Orchestration |
+|---|---|---|
+| Điều phối | Không có trung tâm, service lắng nghe event | Có orchestrator gọi từng bước |
+| Phù hợp | Luồng ngắn, ít bước, cùng team | Luồng dài, nhiều bước, cross-team |
+| Debug | Khó, không ai biết trạng thái tổng thể | Dễ, orchestrator lưu trạng thái từng bước |
+| SPOF | Không có | Orchestrator có thể trở thành SPOF |
+
+Dùng choreography khi flow ngắn (2-3 bước), cùng một đội. Dùng orchestration khi flow dài, nhiều đội, cần theo dõi trạng thái và retry/compensation rõ ràng. Orchestrator cần resilient và observable.
+
+### Cài đặt mô phỏng
+~~~java
+interface Step {
+    String name();
+    boolean execute();   // true nếu thành công, false nếu thất bại
+    void compensate();   // hoàn tác tác nghiệp vụ của bước này
+}
+
+class OrderSaga {
+    private final List<Step> steps = new ArrayList<>();
+    private final List<Step> completed = new ArrayList<>();
+
+    void addStep(Step step) { steps.add(step); }
+
+    boolean run() {
+        for (Step step : steps) {
+            if (!step.execute()) {
+                compensate();
+                return false;
+            }
+            completed.add(step);
+        }
+        return true;
+    }
+
+    private void compensate() {
+        for (int i = completed.size() - 1; i >= 0; i--) {
+            completed.get(i).compensate();
+        }
+        completed.clear();
+    }
+}
+~~~
+
+OrderSaga chạy các bước theo thứ tự. Nếu bước N thất bại, nó gọi compensate() trên các bước 0..N-1 theo thứ tự ngược (bước N-1 trước, bước 0 sau cùng), rồi trả false. Tất cả bước thành công thì trả true.
+
+### Ví dụ đời thực
+Công ty bán hàng đa kênh (Order, Payment, Inventory) chạy Saga cho đơn hàng: ReserveStock → ChargePayment → CreateShipment. Năm 2023, trong Black Friday, Payment Service chậm 5s do connection pool cạn, và 10% payment fail. Saga orchestrator (Temporal) retry 3 lần rồi compensation: CancelShipment → RefundPayment → ReleaseStock. Triệu chứng: khách nhận 2 email "đơn hàng đã tạo" và 1 email "đơn hàng đã hủy", nhưng DB đơn ở trạng thái CANCELLED dù kho đã gửi. Điều tra: Temporal workflow log thấy RefundPayment chạy 2 lần (retry + compensation overlap) vì payment service không idempotent; CancelShipment chạy trước khi CreateShipment hoàn thành (thứ tự compensation bị reverse do retry). Nguyên gốc: compensation không idempotent và thứ tự compensation sai. Xử lý: (1) payment API thêm idempotency key (UUID client-side), (2) compensation enforce thứ tự: chỉ chạy sau step trước đã hoàn tất, (3) saga log lưu trong DB cùng transaction với orchestrator. Kết quả: sau 1 tuần, không còn double-refund; ticket customer service giảm từ 500 xuống 50/tuần.
+
+### Bẫy hay gặp
+- **Compensation không idempotent**: retry refund hai lần, khách nhận tiền gấp đôi. Mỗi hành động bù phải có idempotency key.
+- **Compensate khi chỉ timeout**: payment thật ra thành công nhưng saga đã refund/hủy. Query trạng thái downstream trước khi quyết định bù.
+- **Không lưu saga log**: orchestrator restart, không biết đơn ở bước nào. Ghi trạng thái từng bước trong DB cùng transaction.
+- **Bước không thể bù ở giữa luồng**: đã gửi email, không thể "bù" email. Đặt bước này ở cuối cùng, hoặc tách thành tác vụ phụ không chặn saga.
+- **Thứ tự compensation bị reverse**: bù theo thứ tự ngược của các bước đã hoàn tất, không theo thứ tự ban đầu.
+
+### Pivot transaction
+Một số bước không thể bù (đã gửi email, đã in nhãn vận đơn). Đặt bước này ở cuối cùng, hoặc tách thành tác vụ phụ không chặn saga. Nếu pivot fail, saga phải đi tiếp hoặc chuyển sang xử lý tay, không quay lui.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "làm sao xử lý transaction xuyên nhiều service mà không dùng 2PC?", trả lời: Saga. Nêu rõ: mỗi service commit local transaction, phát event cho bước sau, nếu bước fail thì chạy compensation cho các bước trước theo thứ tự ngược. So sánh choreography và orchestration: choreography cho flow ngắn, orchestration cho flow dài và cross-team. Nhấn mạnh: compensation phải idempotent, có idempotency key, timeout, retry budget, DLQ; luôn lưu saga log trong DB. 2PC không dùng vì kẹt lock khi coordinator chết.`,
+  exercises: [{
+    title: 'Cài OrderSaga: các bước thực thi, bước fail thì bù theo thứ tự ngược',
+    prompt: `Cài mô phỏng Saga chỉ dùng JDK chuẩn:
+- Step interface: String name(), boolean execute(), void compensate().
+- OrderSaga class: addStep(Step) thêm bước, run() thực thi các bước theo thứ tự, nếu một bước execute() trả false thì gọi compensate() trên các bước đã hoàn thành theo thứ tự ngược và trả false; tất cả thành công thì trả true.
+- Mỗi bước có tên duy nhất, execute() mô phỏng thành công/thất bại, compensate() ghi lại tên bước đã bù.
+Yêu cầu: happy path (tất cả thành công) trả true; bước thứ 2 fail thì bước 1 được bù; bước thứ 3 fail thì bước 2 và 1 được bù theo thứ tự ngược; compensation chỉ gọi cho bước đã hoàn thành.`,
+    starter: 'import java.util.*;\n\ninterface Step {\n    String name();\n    boolean execute();\n    void compensate();\n}\n\nclass OrderSaga {\n    private final List<Step> steps = new ArrayList<>();\n    private final List<Step> completed = new ArrayList<>();\n\n    void addStep(Step step) { throw new UnsupportedOperationException("TODO"); }\n    boolean run() { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'import java.util.*;\npublic class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        List<String> compensated = new ArrayList<>();\n        Step step1 = new Step() {\n            public String name() { return "ReserveStock"; }\n            public boolean execute() { return true; }\n            public void compensate() { compensated.add("ReserveStock"); }\n        };\n        Step step2 = new Step() {\n            public String name() { return "ChargePayment"; }\n            public boolean execute() { return false; }\n            public void compensate() { compensated.add("ChargePayment"); }\n        };\n        Step step3 = new Step() {\n            public String name() { return "CreateShipment"; }\n            public boolean execute() { return true; }\n            public void compensate() { compensated.add("CreateShipment"); }\n        };\n\n        OrderSaga saga = new OrderSaga();\n        saga.addStep(step1);\n        saga.addStep(step2);\n        saga.addStep(step3);\n        boolean result = saga.run();\n        c("saga fail khi step2 fail", !result);\n        c("chi step1 duoc bu", compensated.size() == 1 && compensated.get(0).equals("ReserveStock"));\n\n        compensated.clear();\n        OrderSaga saga2 = new OrderSaga();\n        Step ok1 = new Step() {\n            public String name() { return "Step1"; }\n            public boolean execute() { return true; }\n            public void compensate() { compensated.add("Step1"); }\n        };\n        Step ok2 = new Step() {\n            public String name() { return "Step2"; }\n            public boolean execute() { return true; }\n            public void compensate() { compensated.add("Step2"); }\n        };\n        Step fail3 = new Step() {\n            public String name() { return "Step3"; }\n            public boolean execute() { return false; }\n            public void compensate() { compensated.add("Step3"); }\n        };\n        saga2.addStep(ok1);\n        saga2.addStep(ok2);\n        saga2.addStep(fail3);\n        boolean result2 = saga2.run();\n        c("saga2 fail khi step3 fail", !result2);\n        c("bu theo thu tu nguoc: Step2 truoc Step1", compensated.size() == 2 && compensated.get(0).equals("Step2") && compensated.get(1).equals("Step1"));\n\n        compensated.clear();\n        OrderSaga saga3 = new OrderSaga();\n        Step allOk = new Step() {\n            public String name() { return "AllOk"; }\n            public boolean execute() { return true; }\n            public void compensate() { compensated.add("AllOk"); }\n        };\n        saga3.addStep(allOk);\n        boolean result3 = saga3.run();\n        c("saga3 all ok tra true", result3);\n        c("khong bu khi all ok", compensated.isEmpty());\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'import java.util.*;\n\ninterface Step {\n    String name();\n    boolean execute();\n    void compensate();\n}\n\nclass OrderSaga {\n    private final List<Step> steps = new ArrayList<>();\n    private final List<Step> completed = new ArrayList<>();\n\n    void addStep(Step step) { steps.add(step); }\n\n    boolean run() {\n        for (Step step : steps) {\n            if (!step.execute()) {\n                compensate();\n                return false;\n            }\n            completed.add(step);\n        }\n        return true;\n    }\n\n    private void compensate() {\n        for (int i = completed.size() - 1; i >= 0; i--) {\n            completed.get(i).compensate();\n        }\n        completed.clear();\n    }\n}',
+    hints: [
+      'addStep() thêm vào danh sách steps.',
+      'run() duyệt steps, nếu execute() trả false thì gọi compensate() rồi return false.',
+      'compensate() duyệt completed theo thứ tự ngược (từ cuối về đầu), gọi compensate() trên mỗi step.',
+      'Sau compensate() xóa completed để saga có thể chạy lại.',
+    ],
+    explain: `OrderSaga chạy các bước theo thứ tự. Nếu bước N thất bại, gọi compensate() trên các bước 0..N-1 theo thứ tự ngược (bước N-1 trước), rồi trả false. Tất cả thành công trả true. Compensation chỉ gọi cho bước đã hoàn thành (trong danh sách completed). Lỗi hay gặp: bù theo thứ tự đúng (không ngược), hoặc bù bước chưa chạy, hoặc không xóa completed sau khi bù.`,
+  }],
+  check: [
+    {
+      q: 'Saga khác 2PC ở điểm nào?',
+      options: [
+        '2PC nhanh hơn Saga',
+        'Saga không giữ lock lâu, mỗi bước commit cục bộ rồi phát event',
+        'Saga chỉ dùng cho một service',
+        '2PC không có coordinator',
+      ],
+      answer: 1,
+      explain: '2PC giữ lock và chờ coordinator, coordinator chết gây kẹt lock. Saga mỗi bước commit cục bộ, không giữ lock lâu, nếu bước fail thì chạy compensation.',
+    },
+    {
+      q: 'Trong Saga, compensation chạy theo thứ tự nào?',
+      options: [
+        'Cùng thứ tự các bước thực thi',
+        'Thứ tự ngược của các bước đã hoàn thành',
+        'Ngẫu nhiên',
+        'Chỉ bù bước cuối cùng',
+      ],
+      answer: 1,
+      explain: 'Compensation chạy theo thứ tự ngược của các bước đã hoàn thành: bước cuối cùng hoàn thành được bù đầu tiên, bước đầu tiên được bù cuối cùng.',
+    },
+    {
+      q: 'Vì sao compensation phải idempotent?',
+      options: [
+        'Để chạy nhanh hơn',
+        'Vì retry hoặc overlap có thể gây chạy compensation nhiều lần',
+        'Để giảm code',
+        'Không cần idempotent',
+      ],
+      answer: 1,
+      explain: 'Retry hoặc overlap giữa compensation và retry có thể khiến cùng một hành động bù chạy nhiều lần. Idempotent đảm bảo chạy lại không gây sai dữ liệu (ví dụ refund hai lần).',
+    },
+  ],
+  related: ['microservices-004', 'microservices-018'],
+  tags: ['saga', 'microservices', 'distributed-transaction', 'compensation', 'choreography', 'orchestration'],
+}
 );
 
 })();
