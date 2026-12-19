@@ -78,6 +78,12 @@
       'interview.minutesOpt': '{n} phút',
       'interview.personaFriendly': 'Thân thiện',
       'interview.personaStrict': 'Khó tính, hỏi dồn', 'interview.personaBrutal': '🔥 Siêu khó', 'interview.brutalHint': 'Siêu khó: hỏi dồn tới giới hạn, bắt đưa số liệu, thêm áp lực quy mô/sự cố, không gợi ý, chấm khắt khe. Ưu tiên câu level Lead.',
+      'interview.voiceLabel': 'Giọng interviewer', 'interview.voiceAuto': 'Tự động', 'interview.voiceFemale': '♀ Nữ', 'interview.voiceMale': '♂ Nam',
+      'interview.voiceBest': 'Tự chọn giọng tốt nhất', 'interview.voiceVi': 'Giọng tiếng Việt', 'interview.voiceEn': 'Giọng đọc thuật ngữ tiếng Anh', 'interview.voiceEnOnly': 'Giọng tiếng Anh',
+      'interview.voiceTest': '🔊 Nghe thử', 'interview.voiceNone': 'Trình duyệt không có giọng đọc, interviewer chỉ hiện chữ.',
+      'interview.voiceEdgeHint': 'Mẹo: mở bằng Microsoft Edge để có giọng Natural (HoaiMy, NamMinh) nghe như người thật; Chrome chỉ có giọng máy.',
+      'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
+      'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} câu trả lời, bắt đầu {date}',
       'interview.signIn': 'đăng nhập',
       'interview.intent.question': 'Câu hỏi',
@@ -196,6 +202,12 @@
       'interview.minutesOpt': '{n} min',
       'interview.personaFriendly': 'Friendly',
       'interview.personaStrict': 'Tough, drills deep', 'interview.personaBrutal': '🔥 Brutal', 'interview.brutalHint': 'Brutal: drills to your limit, demands numbers, adds scale/failure pressure, no hints, strict scoring. Prefers Lead-level questions.',
+      'interview.voiceLabel': 'Interviewer voice', 'interview.voiceAuto': 'Auto', 'interview.voiceFemale': '♀ Female', 'interview.voiceMale': '♂ Male',
+      'interview.voiceBest': 'Best available voice', 'interview.voiceVi': 'Vietnamese voice', 'interview.voiceEn': 'Voice for English terms', 'interview.voiceEnOnly': 'English voice',
+      'interview.voiceTest': '🔊 Preview', 'interview.voiceNone': 'Your browser has no speech voices; the interviewer is shown as text only.',
+      'interview.voiceEdgeHint': 'Tip: open in Microsoft Edge for Natural voices that sound human; Chrome only has robotic ones.',
+      'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
+      'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} answers, started {date}',
       'interview.signIn': 'sign in',
       'interview.intent.question': 'Question',
@@ -348,7 +360,31 @@
     });
     return runs.filter(r => r.text.trim());
   }
-  const voiceFor = lang => speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(lang));
+  // Voice choice: { gender: 'auto'|'female'|'male', vi: voiceName, en: voiceName }, kept in localStorage.
+  const VOICE_KEY = 'interview.voice';
+  const vpref = (() => { try { return JSON.parse(localStorage.getItem(VOICE_KEY)) || {}; } catch (e) { return {}; } })();
+  const saveVoice = () => { try { localStorage.setItem(VOICE_KEY, JSON.stringify(vpref)); } catch (e) { /* private mode */ } };
+  // The Web Speech API has no gender field: guess from well-known voice names (Edge Natural, Google, Windows, macOS).
+  const FEMALE_RE = /\b(hoaimy|an|linh|aria|jenny|ava|emma|michelle|ana|sonia|libby|maisie|natasha|neerja|zira|susan|hazel|heera|linda|catherine|clara|jane|nancy|sara|amber|ashley|cora|elizabeth|monica|female|samantha|karen|moira|tessa|fiona|victoria|allison|emily|olivia|us english)\b/i;
+  const MALE_RE = /\b(namminh|guy|andrew|brian|christopher|eric|roger|steffan|ryan|thomas|davis|tony|jason|william|prabhat|david|mark|george|richard|james|male|daniel|alex|fred|tom|aaron|arthur|ravi|liam|connor|william)\b/i;
+  const genderOf = v => { const n = v.name.replace(/multilingual/i, ' '); return MALE_RE.test(n) ? 'male' : FEMALE_RE.test(n) ? 'female' : ''; };
+  // Edge "…Multilingual Online (Natural)" voices read Vietnamese AND English in one human voice: best for mixed text.
+  const isMulti = v => /multilingual/i.test(v.name);
+  const voiceRank = v => isMulti(v) ? -1 : /natural|online|neural/i.test(v.name) ? 0 : /google/i.test(v.name) ? 1 : 2;
+  const voicesFor = lang => (window.speechSynthesis ? speechSynthesis.getVoices() : [])
+    .filter(v => v.lang && v.lang.toLowerCase().startsWith(lang) && !(lang === 'en' && isMulti(v)) || lang === 'vi' && isMulti(v))
+    .sort((a, b) => voiceRank(a) - voiceRank(b) || a.name.localeCompare(b.name));
+  function voiceFor(lang) {
+    const all = voicesFor(lang);
+    const named = vpref[lang] && all.find(v => v.name === vpref[lang]);
+    if (named) return named;
+    let g = vpref.gender;
+    // English terms inside a Vietnamese reply: same gender as the Vietnamese voice, so it sounds like one person.
+    if (lang === 'en' && g !== 'female' && g !== 'male') { const vi = voiceFor('vi'); g = vi ? genderOf(vi) : ''; }
+    return (g === 'female' || g === 'male') && all.find(v => genderOf(v) === g) || all[0];
+  }
+  const voiceLabel = v => (genderOf(v) === 'female' ? '♀ ' : genderOf(v) === 'male' ? '♂ ' : '') +
+    (isMulti(v) ? '🌐 ' : '') + v.name.replace(/^(Microsoft|Google)\s+/, '').replace(/\s+-\s+.*$/, '') + ' · ' + v.lang;
 
   const tts = {
     ok: 'speechSynthesis' in window,
@@ -361,9 +397,10 @@
       if (!this.ok || this.muted) { this.speaking = false; this._notify(); if (onEnd) onEnd(); return; }
       speechSynthesis.cancel();
       const run = ++this._run;                              // a newer speak() or cancel() ends this one
-      const enVoice = voiceFor('en');
-      // English sessions: one utterance. Vietnamese: split only when an English voice exists.
-      const parts = lang === 'en' || !enVoice ? [{ lang: lang === 'en' ? 'en' : 'vi', text }] : splitLang(text);
+      const enVoice = voiceFor('en'), viVoice = voiceFor('vi');
+      // English sessions, a multilingual voice, or no English voice: one utterance. Otherwise split vi / en runs.
+      const single = lang === 'en' || !enVoice || viVoice && isMulti(viVoice);
+      const parts = single ? [{ lang: lang === 'en' ? 'en' : 'vi', text }] : splitLang(text);
       let finished = false;
       const done = () => {
         if (finished || run !== this._run) return;
@@ -373,7 +410,7 @@
       parts.forEach((p, i) => {
         const u = new SpeechSynthesisUtterance(p.text);
         u.lang = p.lang === 'en' ? 'en-US' : 'vi-VN';
-        const voice = p.lang === 'en' ? enVoice : voiceFor('vi');
+        const voice = p.lang === 'en' ? enVoice : viVoice;
         if (voice) u.voice = voice;
         u.rate = 1.02;
         if (i === 0) u.onstart = () => { if (run === this._run) { this.speaking = true; this._notify(); } };
@@ -394,6 +431,28 @@
 
       // ---------- setup ----------
       const pref = { lang: 'vi', level: 'senior', minutes: 20, persona: 'friendly', mode: 'topics', topics: ['core', 'spring', 'db'], company: '' };
+
+      function voiceField() {
+        if (!tts.ok) return '';
+        const g = vpref.gender || 'auto';
+        const select = (lang, label) => {
+          const list = voicesFor(lang).filter(v => g === 'auto' || genderOf(v) === g || !genderOf(v));
+          return '<label class="iv-voice-pick"><small class="muted">' + esc(label) + '</small><select class="select" data-voice="' + lang + '" aria-label="' + esc(label) + '">' +
+            '<option value="">' + esc(App.t('interview.voiceBest')) + '</option>' +
+            list.map(v => '<option value="' + esc(v.name) + '"' + (v.name === vpref[lang] ? ' selected' : '') + '>' + esc(voiceLabel(v)) + '</option>').join('') + '</select></label>';
+        };
+        const all = speechSynthesis.getVoices();
+        const natural = voicesFor(pref.lang).some(v => voiceRank(v) === 0);
+        return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' +
+          '<div class="chips" data-voice-gender>' + [['auto', 'voiceAuto'], ['female', 'voiceFemale'], ['male', 'voiceMale']].map(([v, k]) =>
+            '<button type="button" class="chip' + (g === v ? ' active' : '') + '" data-v="' + v + '">' + esc(App.t('interview.' + k)) + '</button>').join('') + '</div>' +
+          (all.length ? '<div class="row iv-voice-row">' +
+            (pref.lang === 'en' ? select('en', App.t('interview.voiceEnOnly')) : select('vi', App.t('interview.voiceVi')) + select('en', App.t('interview.voiceEn'))) +
+            '<button type="button" class="btn sm" data-act="voice-test">' + esc(App.t('interview.voiceTest')) + '</button></div>' : '') +
+          (!all.length ? '<small class="muted">' + esc(App.t('interview.voiceNone')) + '</small>'
+            : !natural ? '<small class="muted">' + esc(App.t('interview.voiceEdgeHint')) + '</small>' : '') +
+          '</div>';
+      }
 
       function flagAnswer(obj) {
         if (!App.store) return;
@@ -452,6 +511,7 @@
             <div class="iv-field"><label>${App.t('interview.levelLabel')}</label>${chips('level', App.LEVELS, pref.level)}</div>
             <div class="iv-field"><label>${App.t('interview.durationLabel')}</label>${chips('minutes', { 10: App.t('interview.minutesOpt', { n: 10 }), 20: App.t('interview.minutesOpt', { n: 20 }), 30: App.t('interview.minutesOpt', { n: 30 }), 45: App.t('interview.minutesOpt', { n: 45 }) }, pref.minutes)}</div>
             <div class="iv-field"><label>${App.t('interview.personaLabel')}</label>${chips('persona', { friendly: App.t('interview.personaFriendly'), strict: App.t('interview.personaStrict'), brutal: App.t('interview.personaBrutal') }, pref.persona)}${pref.persona === 'brutal' ? '<small class="muted">' + App.t('interview.brutalHint') + '</small>' : ''}</div>
+            ${voiceField()}
             <div class="iv-field"><label>${App.t('interview.focusLabel')}</label>${chips('mode', { topics: App.t('interview.modeTopics'), company: App.t('interview.modeCompany'), jd: App.t('interview.modeJd') }, pref.mode)}
               ${pref.mode === 'company' && companies.length
                 ? `<select class="select iv-company" aria-label="${App.t('interview.companyLabel')}">${companies.map(c => `<option value="${esc(c.id)}"${c.id === pref.company ? ' selected' : ''}>${esc((c.icon || '') + ' ' + c.name)}</option>`).join('')}</select>`
@@ -788,6 +848,13 @@ saveSession(s);
 
       // ---------- events ----------
       function onClick(e) {
+        const vg = e.target.closest('[data-voice-gender] .chip');
+        if (vg) { vpref.gender = vg.dataset.v; vpref.vi = ''; vpref.en = ''; saveVoice(); setup(); return; }
+        if (e.target.closest('[data-act="voice-test"]')) {
+          const m = tts.muted; tts.muted = false;
+          tts.speak(App.t(pref.lang === 'en' ? 'interview.voiceSampleEn' : 'interview.voiceSampleVi'), pref.lang);
+          tts.muted = m; return;
+        }
         const chip = e.target.closest('[data-pref] .chip');
         if (chip) {
           const key = chip.parentElement.dataset.pref;
@@ -882,7 +949,10 @@ case 'handsfree': handsFree = !handsFree; session(); if (handsFree && !busy) lis
         const message = root.querySelector('.iv-jd-status');
         if (message) message.textContent = App.t('interview.jdChanged');
       }
-      function onChange(e) { if (e.target.matches('.iv-company')) pref.company = e.target.value; }
+      function onChange(e) {
+        if (e.target.matches('.iv-company')) pref.company = e.target.value;
+        if (e.target.matches('[data-voice]')) { vpref[e.target.dataset.voice] = e.target.value; saveVoice(); }
+      }
       function onKeydown(e) {
         if (e.key === 'Escape') { tts.stop(); return; }
         if (e.key === ' ' && !e.target.matches('textarea, input, select')) { e.preventDefault(); const b = root.querySelector('[data-act="mic"]'); if (b) { if (mic) stopMic(); else listen(); } return; }
@@ -895,7 +965,12 @@ case 'handsfree': handsFree = !handsFree; session(); if (handsFree && !busy) lis
       root.addEventListener('input', onInput);
       tts._onChange = updateState;
       cleanups.push(() => { tts._onChange = null; root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); root.removeEventListener('keydown', onKeydown); root.removeEventListener('input', onInput); });
-      if (tts.ok) speechSynthesis.getVoices();   // warm up the voice list (loads async in Chrome)
+      if (tts.ok) {
+        speechSynthesis.getVoices();   // warm up the voice list (loads async in Chrome)
+        const onVoices = () => { if (!s && root.querySelector('.iv-setup') && root.querySelectorAll('[data-voice] option').length <= 2) setup(); };
+        speechSynthesis.addEventListener('voiceschanged', onVoices);
+        cleanups.push(() => speechSynthesis.removeEventListener('voiceschanged', onVoices));
+      }
 
       setup();
       return () => { alive = false; stopAll(); cleanups.forEach(f => f()); };
