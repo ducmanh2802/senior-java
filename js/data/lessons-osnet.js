@@ -9006,5 +9006,666 @@ Về thread-safety thật: bản mô phỏng chạy đơn luồng để test xá
   ],
   related: ['osnet-027', 'osnet-033', 'osnet-021'],
   tags: ['event loop', 'boss/worker', 'channel affinity', 'Netty', 'reactor', 'SO_REUSEPORT', 'round-robin', 'hot loop', 'I/O multiplexing']
+},
+{
+  id: 'lesson-osnet-018',
+  track: 'osnet',
+  order: 18,
+  title: 'Connection pool nhìn từ TCP: giới hạn, timeout khi mượn, trả kết nối hỏng và kiểm tra sức khỏe',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích chi phí tạo kết nối TCP mới và vì sao pool tái sử dụng kết nối giảm latency xuống microsecond',
+    'Mô phỏng pool có giới hạn: mượn kết nối, chờ có timeout khi hết slot, trả kết nối và tái sử dụng',
+    'Biết khi trả kết nối hỏng (half-open) phải loại bỏ và tạo thay thế, không tái sử dụng',
+    'Phát hiện kết nối bị mượn mà không trả (leak) bằng việc theo dõi thời gian mượn'
+  ],
+  body: `### Tóm tắt
+Một connection pool giữ sẵn một số kết nối TCP đã hoàn thành handshake để ứng dụng mượn và trả lại thay vì tạo mới mỗi lần. Tạo một kết nối TCP tới dịch vụ xa gồm: giải DNS, TCP handshake (1 RTT), có thể TLS (1-2 RTT), rồi xác thực và cấp phiên. Tổng cộng thường 5-30 ms. Nếu mỗi request đều tạo mới, 1000 request/giây sẽ tạo 1000 kết nối/giây → phía kia kẹt ở bước xác thực và hệ điều hành cạn cổng ephemeral. Pool giữ sẵn N kết nối đã sẵn sàng, request chỉ mượn trong microsecond rồi trả về.
+
+Nhưng pool không phải miễn phí: số kết nối bị giới hạn bởi cổng ephemeral của hệ điều hành và số kết nối mà phía kia chịu được. Khi pool hết chỗ, thread muốn mượn phải chờ có timeout; nếu quá nhiều thread chờ cùng lúc, latency tăng theo cấp số nhân. Kết nối hỏng (half-open: phía kia đã đóng nhưng ứng dụng này vẫn nghĩ kết nối sống) nếu được trả về pool và tái sử dụng sẽ định mệnh request sau đó thành lỗi. Vì vậy khi trả về phải kiểm tra sức khỏe, loại bỏ nếu hỏng, và tạo kết nối thay thế. Bài này mô phỏng pool TCP bằng Java thuần, không dùng socket thật, tập trung vào giới hạn, timeout khi mượn, trả kết nối hỏng và phát hiện kết nối bị bỏ quên.
+
+### Vì sao tạo kết nối TCP mới lại đắt
+Một kết nối TCP mới không chỉ là lệnh connect. Trên đường dây:
+- Giải DNS (nếu chưa có trong cache): thêm vài đến vài trăm ms.
+- TCP 3-way handshake: 1 RTT.
+- TLS handshake (nếu dùng HTTPS/gRPC qua TLS): 1-2 RTT thêm.
+- Xác thực và cấp phiên ở phía dịch vụ: vài đến vài trăm ms.
+
+Một request đơn giản có thể tốn 20-50 ms chỉ để thiết lập kết nối, trước khi gửi được một byte dữ liệu. Pool loại bỏ chi phí này: kết nối đã handshake được giữ sẵn, ứng dụng chỉ mượn (microsecond), dùng, rồi trả về pool để request tiếp theo tái sử dụng. Đây là lý do connection pool là thành phần bắt buộc trong hầu hết ứng dụng Java truy cập cơ sở dữ liệu hay dịch vụ xa.
+
+### Giới hạn của pool
+Pool không tạo được kết nối vĩnh viễn mà không chi phí. Mỗi kết nối TCP tiêu thụ:
+- Một cổng ephemeral trên máy khách (mặc định khoảng 28.000 cổng dùng được, chia cho tất cả ứng dụng).
+- Một file descriptor và bộ đệm gửi/nhận trong nhân hệ điều hành.
+- Một kết nối đồng thời ở phía dịch vụ (cơ sở dữ liệu hoặc dịch vụ xa), tiêu thụ RAM và CPU cho mỗi kết nối.
+
+Do đó pool có maximumPoolSize — số kết nối tối đa. Đặt quá lớn: phía dịch vụ bị quá tải, tranh chấp khóa, chuyển ngữ cảnh, chậm hơn pool nhỏ. Đặt quá nhỏ: hàng chờ mượn dài, latency tăng, timeout. Một cách bắt đầu phổ biến là ước lượng từ số request đồng thời mục tiêu và thời gian xử lý trung bình, rồi điều chỉnh theo số liệu thực (số kết nối đang chờ, latency p99, sai số kết nối).
+
+### Luồng mượn và trả với timeout
+Khi một request cần kết nối:
+1. Mượn từ pool: nếu có kết nối sẵn sàng, lấy ngay; nếu chưa đạt giới hạn, tạo mới; nếu đã đạt giới hạn, chờ trong một khoảng thời gian tối đa connectionTimeout.
+2. Hết thời gian chờ mà vẫn không có kết nối: ném lỗi timeout, request thất bại thay vì chờ vĩnh viễn.
+3. Dùng kết nối để gửi yêu cầu.
+4. Trả về pool: nếu kết nối vẫn khỏe, đặt lại vào danh sách sẵn sàng để tái sử dụng; nếu kết nối hỏng, loại bỏ và tạo kết nối mới bù lại.
+
+Việc chờ có timeout là quan trọng: nếu không timeout, một số request bị kẹt sẽ kéo theo toàn bộ hàng chờ, làm đơ ứng dụng. Timeout giúp lỗi thất bại nhanh fail-fast, dễ theo dõi và xử lý.
+
+### Trả kết nối hỏng half-open
+Kết nối half-open là kết nối mà phía kia đã đóng (máy chủ khởi động lại, mạng ngắt, firewall idle-timeout) nhưng ứng dụng này chưa biết và vẫn đánh dấu là kết nối tốt. Nếu kết nối này được trả về pool và tái sử dụng, request đầu tiên dùng nó sẽ nhận lỗi Connection is closed hoặc timeout lạ.
+
+Để phòng ngừa:
+- Kiểm tra sức khỏe khi trả về pool returnConn với cờ broken, hoặc chạy câu truy vấn đơn giản.
+- Nếu kiểm tra thất bại hoặc cờ broken là true: đóng kết nối cũ, loại bỏ khỏi pool, tạo kết nối mới thay thế để giữ đủ sức chứa.
+- Không bao giờ đưa kết nối hỏng trở lại danh sách sẵn sàng.
+
+### Phát hiện kết nối bị bỏ quên leak
+Kết nối rò rỉ là kết nối được mượn từ pool nhưng không bao giờ được trả quên đóng trong finally, lỗi code làm bỏ qua trả về. Se pool cạn dần, mọi request sau đó chờ timeout và thất bại.
+
+Cách phát hiện:
+- Ghi nhận thời điểm mượn borrowAt cho mỗi kết nối.
+- Định kỳ quét các kết nối đang được mượn; nếu bây giờ trừ borrowAt vượt quá ngưỡng rò rỉ, coi là rò rỉ, in stack trace nơi mượn để lập trình viên sửa.
+- Chỉ nên bật ngưỡng rò rỉ trên môi trường phát triển staging vì việc quét và in stack trace có chi phí.
+
+### Ví dụ đời thực
+Một dịch vụ Java gọi API thanh toán qua TCP. Số lượng yêu cầu tăng từ 500 lên 5000 mỗi giây trong khuyến mãi lớn. Ban đầu mỗi request tạo kết nối mới: thời gian phản hồi p99 nhảy từ 100 ms lên 3 giây, cơ sở dữ liệu phía sau báo quá tải xác thực. Đội ngũ đưa vào connection pool với maximumPoolSize 20, connectionTimeout 5000 ms, maxLifetime 30 phút nhỏ hơn timeout firewall 30 phút vài phút. Kết quả: p99 giảm lại dưới 150 ms, số kết nối đồng thời ổn định ở 20. Sau một thời gian, người vận hành thấy lỗi Connection is closed ngẫu nhiên — nguyên nhân là kết nối half-open do firewall đóng idle sau 5 phút mà pool không kiểm tra. Thêm kiểm tra sức khỏe khi trả về và đặt maxLifetime nhỏ hơn timeout firewall khắc phục triệt để.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: Tại sao không tạo kết nối mới mỗi request?, Pool size nên đặt bao nhiêu?, Kết nối half-open là gì và xử lý thế nào?, Làm sao phát hiện connection leak?. Trả lời senior: nêu chi phí handshake TLS/TCP, công thức khởi tạo pool size và điều chỉnh theo số liệu, giải thích half-open và kiểm tra sức khỏe khi trả về, nêu cách theo dõi thời gian mượn để phát hiện rò rỉ. Bài tập dưới đây bắt bạn tự mô phỏng một pool TCP bằng Java thuần: giới hạn số kết nối, mượn có trừng timeout khi hết slot, trả kết nối hỏng thì loại bỏ và tạo thay thế, và quét kết nối bị bỏ quên.`,
+  exercises: [
+    {
+      title: 'Mô phỏng pool TCP có giới hạn, mượn có timeout và trả kết nối hỏng',
+      prompt: `Viết class TcpConnectionPool mô phỏng một pool kết nối TCP bằng Java thuần không dùng socket thật. Mỗi kết nối đại diện bởi class TcpConnection có id, trạng thái kết nối và sức khỏe, thời điểm mượn:
+
+- Constructor TcpConnectionPool(int maxConnections): số kết nối tối đa, phải dương, ngược lại ném IllegalArgumentException. Ban đầu pool không tạo kết nối nào, tạo lazily khi mượn.
+- TcpConnection borrow(long now): mượn một kết nối. Nếu có kết nối sẵn sàng đã trả về trước thì lấy nó; nếu chưa đạt maxConnections thì tạo mới; nếu đã đạt giới hạn thì trả null mô phỏng hết thời gian chờ timeout. Ghi nhận thời điểm mượn now vào kết nối. Trả về kết nối hoặc null.
+- void returnConn(TcpConnection c, boolean broken): trả kết nối về pool. Nếu kết nối không đang được mượn thì không làm gì. Nếu broken là true hoặc kết nối không khỏe đã đóng, thì hủy kết nối cũ đóng kết nối TCP, tạo kết nối mới thay thế và đặt vào danh sách sẵn sàng để giữ đủ sức chứa. Nếu kết nối khỏe thì trả lại danh sách sẵn sàng để tái sử dụng.
+- List<Integer> leakedConnectionIds(long now, long ttlMillis): trả về danh sách id các kết nối đang được mượn mà thời gian từ lúc mượn đến now vượt quá ttlMillis kết nối bị bỏ quên.
+- int availableSize(): số kết nối sẵn sàng trong pool.
+- int inUseSize(): số kết nối đang được mượn.
+- int totalCreated(): tổng số kết nối đã tạo kể từ khi khởi tạo.
+- int totalDestroyed(): tổng số kết nối đã hủy.
+- void shutdown(): xóa sẵn tất cả kết nối sẵn sàng và đang dùng.`,
+      starter: `import java.util.*;
+
+class TcpConnection {
+    final int id;
+    boolean connected = true;
+    boolean healthy = true;
+    long borrowAt = -1;
+    TcpConnection(int id) { this.id = id; }
+}
+
+class TcpConnectionPool {
+    TcpConnectionPool(int maxConnections) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    TcpConnection borrow(long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void returnConn(TcpConnection c, boolean broken) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Integer> leakedConnectionIds(long now, long ttlMillis) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int availableSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int inUseSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int totalCreated() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int totalDestroyed() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        long now = 1000;
+        check("borrow up to capacity then exhausted", () -> {
+            TcpConnectionPool p = new TcpConnectionPool(3);
+            TcpConnection a = p.borrow(now);
+            TcpConnection b = p.borrow(now);
+            TcpConnection c = p.borrow(now);
+            eq(3, p.inUseSize());
+            eq(0, p.availableSize());
+            eq(3, p.totalCreated());
+            TcpConnection d = p.borrow(now);
+            eq(null, d);
+            eq(3, p.inUseSize());
+        });
+        check("return healthy recycles to available", () -> {
+            TcpConnectionPool p = new TcpConnectionPool(3);
+            TcpConnection a = p.borrow(now);
+            int idA = a.id;
+            p.returnConn(a, false);
+            eq(1, p.availableSize());
+            eq(0, p.inUseSize());
+            TcpConnection a2 = p.borrow(now);
+            eq(idA, a2.id);
+        });
+        check("broken connection destroyed and replaced", () -> {
+            TcpConnectionPool p = new TcpConnectionPool(3);
+            TcpConnection a = p.borrow(now);
+            int idA = a.id;
+            p.returnConn(a, true);
+            eq(0, p.inUseSize());
+            eq(1, p.availableSize());
+            eq(1, p.totalDestroyed());
+            eq(2, p.totalCreated()); // 1 ban dau + 1 thay the (tao lazily)
+            TcpConnection b = p.borrow(now);
+            if (b.id == idA) throw new AssertionError("ket noi moi phai khac id cu");
+        });
+        check("leak detection", () -> {
+            TcpConnectionPool p = new TcpConnectionPool(3);
+            TcpConnection a = p.borrow(now);
+            List<Integer> leaked = p.leakedConnectionIds(now + 1001, 1000);
+            eq(List.of(a.id), leaked);
+            List<Integer> notLeaked = p.leakedConnectionIds(now + 500, 1000);
+            eq(List.of(), notLeaked);
+        });
+        check("shutdown clears all", () -> {
+            TcpConnectionPool p = new TcpConnectionPool(3);
+            p.borrow(now);
+            p.shutdown();
+            eq(0, p.availableSize());
+            eq(0, p.inUseSize());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class TcpConnection {
+    final int id;
+    boolean connected = true;
+    boolean healthy = true;
+    long borrowAt = -1;
+    TcpConnection(int id) { this.id = id; }
+}
+
+class TcpConnectionPool {
+    private final int maxConnections;
+    private final ArrayDeque<TcpConnection> available = new ArrayDeque<>();
+    private final HashSet<TcpConnection> inUse = new HashSet<>();
+    private int nextId = 1;
+    private int totalCreated = 0;
+    private int totalDestroyed = 0;
+
+    TcpConnectionPool(int maxConnections) {
+        if (maxConnections <= 0) throw new IllegalArgumentException("maxConnections phai duong");
+        this.maxConnections = maxConnections;
+    }
+
+    private TcpConnection createConnection() {
+        TcpConnection c = new TcpConnection(nextId++);
+        totalCreated++;
+        return c;
+    }
+
+    private void destroyConnection(TcpConnection c) {
+        c.connected = false;
+        c.healthy = false;
+        totalDestroyed++;
+    }
+
+    TcpConnection borrow(long now) {
+        TcpConnection c = available.pollFirst();
+        if (c != null) {
+            c.borrowAt = now;
+            inUse.add(c);
+            return c;
+        }
+        if (inUse.size() < maxConnections) {
+            c = createConnection();
+            c.borrowAt = now;
+            inUse.add(c);
+            return c;
+        }
+        return null;
+    }
+
+    void returnConn(TcpConnection c, boolean broken) {
+        if (!inUse.remove(c)) return;
+        c.borrowAt = -1;
+        if (broken || !c.healthy || !c.connected) {
+            destroyConnection(c);
+            TcpConnection replacement = createConnection();
+            available.addLast(replacement);
+        } else {
+            available.addLast(c);
+        }
+    }
+
+    List<Integer> leakedConnectionIds(long now, long ttlMillis) {
+        List<Integer> leaked = new ArrayList<>();
+        for (TcpConnection c : inUse) {
+            if (c.borrowAt >= 0 && now - c.borrowAt > ttlMillis) {
+                leaked.add(c.id);
+            }
+        }
+        return leaked;
+    }
+
+    int availableSize() { return available.size(); }
+    int inUseSize() { return inUse.size(); }
+    int totalCreated() { return totalCreated; }
+    int totalDestroyed() { return totalDestroyed; }
+    void shutdown() {
+        available.clear();
+        inUse.clear();
+    }
+}`,
+      hints: [
+        'Dung mot hang doi available cho cac ket noi san sang va mot tap hop inUse cho cac ket noi dang duoc muon.',
+        'borrow: lay tu available truoc; neu trong va chua dat maxConnections thi tao moi; neu da du gioi han thi tra null mo phong het thoi gian cho timeout.',
+        'returnConn: neu broken hoac ket noi khong khoe da dang, huy va tao thay the dat vao available; neu khong thi tra lai available de tai su dung.',
+        'leakedConnectionIds: quet inUse, lay nhung ket noi co borrowAt >= 0 va chenh lech thoi gian vuot qua ttlMillis.'
+      ],
+      explain: `Bai tap mo phong ba tinh chat cot lua cua connection pool tren TCP khong can socket that:
+
+- Gioi han va tao lazily: pool khong tao san tat ca ket noi, ma tao khi can den khi dat maxConnections. Sau do borrow tra null, mo phong viec cho het timeout trong pool thiet HikariCP nem TimeoutException sau connectionTimeout.
+- Tra ket noi khoe tai su dung: ket noi khong hong duoc tra lai danh sach san sang, request tiep theo muon lai ngay khong tốn chi phi handshake TCP TLS.
+- Tra ket noi hong loai bo va thay the: ket noi half-open phia kia da dong neu duoc tra lai pool ma khong kiem tra se gap loi cho request sau. Khi broken la true hoac ket noi khong khoe, pool huy ket noi cu va tao ket noi moi bu lai, giu du so luong trong suc chua.
+- Phat dich ro ri: theo doi thoi diem muon, quet cac ket noi dang duoc muon qua nguong de tim noi muon quang tra.
+
+Ve production thuc: pool thuc HikariCP con kiem tra ket noi truoc khi cap validationQuery, dong ket noi idle sau idleTimeout, va gioi han tuoi tho maxLifetime nho hon timeout cua firewall giua ung ung va co so du lieu. Neu maxLifetime lon hon timeout firewall, se am tham dong ket noi gay loi Connection is closed ngau nhien.`
+    }
+  ],
+  check: [
+    {
+      q: 'Tao mot ket noi TCP moi den dich vu xa thuong ton khoang bao nhiêu thoi gian truoc khi gui duoc du lieu?',
+      options: [
+        'Khoang 0 ms, TCP noi tuc thoi',
+        '5-30 ms DNS, TCP handshake, co the TLS, xac thuc',
+        'Luon dung 1 giay do giao thuc TCP',
+        'Khong the tuoc luong duoc'
+      ],
+      answer: 1,
+      explain: 'Thiet lap ket noi TCP bao gồm giai DNS neu chua cache, TCP 3-way handshake 1 RTT, co the TLS 1-2 RTT, roi xac thuc cap phien. Tong cong thuong 5-30 ms, nen pool tai su dung ket noi de giam chi phi nay xuong microsecond.'
+    },
+    {
+      q: 'Khi pool da dat so ket toi da va mot request moi muon muon, dieu gi xay ra neu pool co thoi gian cho muon?',
+      options: [
+        'Pool tu dong tao them ket noi vuot qua gioi han',
+        'Request cho vinh vien den khi co ket noi trong',
+        'Request cho trong mot khoang thoi gian toi da, sau that bai gap loi timeout fail-fast',
+        'Toan bo ung ung bi do cho den khi admin khoi dong lai'
+      ],
+      answer: 2,
+      explain: 'Pool co gioi han cung. Khi het slot, thread muon cho toi da connectionTimeout; neu het thoi gian van khong co ket noi, nem loi timeout ngay lap tuc thay cho cho vinh vien. Dieu nay giup loi that bai nhanh, de theo doi, khong keo do toan bo ung ung.'
+    },
+    {
+      q: 'Ket noi half-open la gi, va xu ly the nao khi tra ve pool?',
+      options: [
+        'Ket moi vua tao, chua dung',
+        'Ket noi phia kia da dong nhung ung ung nay van nghĩ no song; khi tra ve phai kiem tra suc khoe, neu hong thi huy va tao thay the, khong tai su dung',
+        'Ket noi dang truyen du lieu lon, khong duoc phep dong',
+        'Ket noi duoc ma hoa TLS, khong can kiem tra suc khoe'
+      ],
+      answer: 1,
+      explain: 'Half-open la ket noi bi ngat o phia kia may chu khoi dong lai, mang ngat, firewall idle-timeout nhung phia ung ung chua biet. Neu tra lai pool va tai su dung, request dau tien se bi loi. Xu ly: kiem tra suc khoe khi tra ve, neu hong thi dong ket noi cu, loai bo khoi pool va tao ket moi thay the.'
+    },
+    {
+      q: 'Connection leak ket noi ro ri la gi va cach phat dich pho bien nhat?',
+      options: [
+        'Ket noi bi hacker tan cong, phat dich bang tuong lua',
+        'Ket noi duoc muon tu pool nhung khong bao gai tra ve quon dong trong finally; phat dich bang ghi nhan thoi diem muon va quet cac ket noi giu qua nguong',
+        'Ket noi bi giua chuan do mang, phat dich bang ping',
+        'Ket noi TLS het han chung chi, phat dich bang chung chi SSL'
+      ],
+      answer: 1,
+      explain: 'Ro ri ket noi la muon tu pool nhung quon tra thieu dong trong finally try-with-resources. Pool can dan dan, moi request sau do cho timeout. Cach phat dich pho bien: ghi nhan borrowAt cho moi ket noi, dinh ky quet cac ket noi dang muon qua nguong leakDetectionThreshold va in stack trace noi muon de sua code.'
+    }
+  ],
+  related: ['osnet-004', 'osnet-021', 'osnet-024'],
+  tags: ['connection pool', 'TCP', 'borrow timeout', 'broken connection', 'half-open', 'leak detection', 'health check', 'ephemeral port']
+},
+{
+  id: 'lesson-osnet-019',
+  track: 'osnet',
+  order: 19,
+  title: 'I/O multiplexing: mot event loop phuc vu nhieu ket noi khong chan so voi thread-per-connection',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giai thich mo hinh event loop: mot thread duy dung selector hoac hang doi su kien de phuc vu hang nghin ket noi khong chan',
+    'Mo phong vong lap su kien: dang ky quan tam doc/ghi, danh dau san sang, xu ly theo thu tu FIFO, ghi mot phan va giu quan tam ghi',
+    'So sanh event loop voi thread-per-connection ve bo nho, chuyen ng canh, throughput khi co nhieu ket noi, va khi nao nao mo hinh nao phu hop'
+  ],
+  body: `### Tom tat
+Mot event loop la mot thread duy chay vong lap vo tan: cho su kien I/O san sang co du lieu de doc, co the ghi, ket noi moi, roi gui su kien den handler tuong ung. Mot event loop co the phuc vu hang nghin ket noi dong thoi vi moi ket noi chi chiem mot Entry trong bang quan tam, khong can mot thread rien. Day la co so cua I/O multiplexing epoll tren Linux, kqueue tren BSD macOS, Selector trong Java NIO.
+
+Trai khong niem la thread-per-connection: moi ket noi duoc gan mot thread rien, thread doc/ghi chan blocking den khi xong. Mo hinh nay don gian va de lap trinh, nhung moi thread tốn kilobyte den megabyte cho stack va chuyen ng canh tốn CPU, nen khong mo rong duoc den hang nghin ket noi. Bai nay mo phong mot event loop bang Java thuan khong dung socket that, tap trung vao hang doi su kien, dang ky quan tam, xu ly FIFO va ghi mot phan, roi so sanh voi thread-per-connection.
+
+### Event loop hoat dong nhu the nao
+Vong lap su kien gom ba thanh component chinh:
+
+1. Bang quan tam interest set: moi ket noi dang ky su kien minh quan tam: doc co du lieu den, ghi da co cho trong bo dem gui, hoac ca hai.
+2. Hang doi su kien ready queue: khi he dieu hanh bao hieu mot ket noi san sang qua epoll kqueue Selector, ket noi do duoc xep vao hang doi theo thu tu den.
+3. Vong lap xu ly: thread lay tung su kien tu hang doi, goi handler doc hoac tuong ung, roi quay dau lay su kien tiep theo.
+
+Vi chi mot thread xu ly, khong can khoa lock cho trang thai cua tung ket noi, va thu tu su kien cua moi ket noi duoc giu nguyen. Nhuoc diem la mot handler chan gap co so du lieu chan ngay trong event loop se chan vong lap va lam tat ca ket noi tren loop do bi tre. Vi sao moi hoat dong chan phai duoc day sang mot luong worker rien, ket qua gui ve event loop qua hang doi cong viec.
+
+### Ghi mot phan partial write
+Mot diem quan trong trong event loop la ghi khong chan: khi goi ghi, he dieu hanh co the chi nhan mot phan du lieu vi bo dem gui day. Su kien ghi se duoc bao lai khi bo dem co cho, va event loop tiep tuc gui phan con lai. Vi sao handler ghi phai:
+- Gui nhieu nhat co the vao bo dem gui.
+- Neu chua het, giu quan tam su kien ghi va doi su kien ghi tiep theo thay vì chan thread.
+- Khi du lieu da gui het, bo quan tam su kien ghi.
+
+Bai tap duoi day mo phong chinh viec nay: ghi mot phan, giu quan tam ghi, va su kien ghi tiep theo gui phan con lai.
+
+### Event loop so voi thread-per-connection
+
+| Tieu chi | Event loop mot thread | Thread-per-connection |
+|---|---|---|
+| Thread | 1 thread phuc vu nhieu ket noi | 1 thread cho moi ket noi |
+| Bo nho moi ket noi | Mot entry trong bang quan tam, rat it | Mot stack thread kilobyte den megabyte |
+| Chuyen ng canh | It, chi mot thread | Nhieu, luỹ thua voi so ket noi |
+| Mot handler chan | Chan tat ca ket noi tren loop do | Chi chan ket noi cua thread do |
+| Khả năng mo rong | Hang nghin ket noi tren mot may | Han gio boi so thread he thong cho phep |
+| Do phức tap lap trinh | Cao: phai viet khong chan, xu ly su kien | Thap: code tuan tu, de hieu |
+
+Sua lua chon trong thuc thien khong phai mot hay khac. Nhieu he thong hien dai dung event loop cho ket noi khach hang hang nghin ket noi ngan han va dung mot nhom thread worker cho cong viec chan truy van co so du lieu. Thread-per-connection con phu hop khi so ket noi it va moi ket noi song lau, vi ma xu ly don gian hon.
+
+### Vi du doi thuc
+Mot may chu chat WebSocket phuc vu 60.000 ket noi. Neu dung thread-per-connection voi stack 1 MB moi thread, chi 60.000 thread can khoang 60 GB RAM cho stack, khong tinh bo dem va chi phi chuyen ng canh khong the trien khai tren mot may. Dung event loop, 60.000 ket noi chi chiem mot entry trong bang quan tam, mot so thread event loop theo so co the phuc vu het. Trong dot cao diem, mot handler goi API chan trong event loop lam tat ca phong chat bi tre; doi nguuyen chuyen lenh goi API sang executor rien va ket qua ve event loop qua hang doi, tat ca ket noi khac van hoat dong binh thuong.
+
+### Lien he phong van
+Interviewer hay hoi: Event loop phuc vu duoc bao nhieu ket noi?, Su khac biet event loop va thread-per-connection la gi?, Mot handler chan trong event loop thi sao?, Ghi mot phan xu ly the nao?. Tra loi senior: nge mo hinh event loop voi bang quan tam va hang doi su kien, so sanh so luong thread, bo nho, chuyen ng canh, giai thich viec chan cua mot handler anh huong toan bo loop va phai offload sang executor, mo phong ghi mot phan bang cach giu quan tam ghi den khi du lieu het. Bai tap duoi day bat ban tu mo phong mot event loop bang Java thuan: dang ky quan tam doc/ghi, danh dau san sang, xu ly theo thu tu FIFO va xu ly ghi mot phan.`,
+  exercises: [
+    {
+      title: 'Mo phong event loop: dang ky quan tam, hang doi su kien, xu ly FIFO va ghi mot phan',
+      prompt: `Viet class EventLoop va class Connection mo phong mot event loop phuc vu nhieu ket noi khong chan khong dung socket that:
+
+- Connection(int id): constructor nhan id. Moi ket noi co co quan tam doc readInterest, co quan tam ghi writeInterest, trang thai dong closed, so byte da doc readBytes, so byte da ghi writeBytes, so lan su kien doc readEvents, so lan su kien ghi writeEvents, va so byte muc tieu ghi writeTarget 0 neu khong co ghi dang cho.
+- EventLoop(): constructor khong tham so.
+- void register(int connId): dang ky mot ket moi moi vao event loop tao neu chua co.
+- void registerRead(int connId): dang ky va danh dau ket noi quan tam su kien doc.
+- void registerWrite(int connId, int targetBytes): dang ky va danh dau ket noi quan tam su kien ghi, voi targetBytes la tong byte can ghi.
+- void markReady(int connId): he dieu hanh bao hieu ket noi connId san sang, xep vao cuoi hang doi su kien.
+- List<String> processEvents(): xu ly tat ca su kien dang cho trong hang doi theo thu tu FIFO. Voi moi ket noi:
+  - Neu quan tam doc: tang readEvents, cong 1024 vao readBytes, them chuoi read id vao nhat ky.
+  - Neu quan tam ghi va van con byte muc tieu: tang writeEvents, gui toi da 512 byte lay min(512, muc tieu da ghi), them chuoi write id +chunk vao nhat ky. Neu da gui du muc tieu, xoa khoi tap quan tam ghi va dat muc tieu ve 0.
+  - Ket noi da dong hoac khong ton tai thi bo qua.
+  Sau khi xu ly, xoa sach hang doi su kien. Tra ve danh sach chuoi nhat ky theo thu tu xu ly.
+- int processedCount(): tong so su kien da xu ly ke tu khoi tao.
+- Connection connection(int id): tra ve doi tuong ket noi theo id, hoac null neu khong co.
+- int readyQueueSize(): so su kien dang cho trong hang doi.`,
+      starter: `import java.util.*;
+
+class Connection {
+    final int id;
+    boolean readInterest = false;
+    boolean writeInterest = false;
+    boolean closed = false;
+    int readBytes = 0;
+    int writeBytes = 0;
+    int writeTarget = 0;
+    int readEvents = 0;
+    int writeEvents = 0;
+    Connection(int id) { this.id = id; }
+}
+
+class EventLoop {
+    EventLoop() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void register(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void registerRead(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void registerWrite(int connId, int targetBytes) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void markReady(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> processEvents() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int processedCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Connection connection(int id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int readyQueueSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("read events processed in FIFO order", () -> {
+            EventLoop loop = new EventLoop();
+            loop.registerRead(1);
+            loop.registerRead(2);
+            loop.markReady(1);
+            loop.markReady(2);
+            List<String> log = loop.processEvents();
+            eq(List.of("read 1", "read 2"), log);
+            eq(1024, loop.connection(1).readBytes);
+            eq(1024, loop.connection(2).readBytes);
+            eq(0, loop.readyQueueSize());
+        });
+        check("write with target writes first chunk", () -> {
+            EventLoop loop = new EventLoop();
+            loop.registerWrite(3, 1000);
+            loop.markReady(3);
+            List<String> log = loop.processEvents();
+            eq(List.of("write 3 +512"), log);
+            eq(512, loop.connection(3).writeBytes);
+            eq(1, loop.connection(3).writeEvents);
+            eq(true, loop.connection(3).writeInterest);
+            eq(1000, loop.connection(3).writeTarget);
+        });
+        check("partial write completes on second ready event", () -> {
+            EventLoop loop = new EventLoop();
+            loop.registerWrite(3, 1000);
+            loop.markReady(3);
+            loop.processEvents();
+            loop.markReady(3);
+            List<String> log2 = loop.processEvents();
+            eq(List.of("write 3 +488"), log2);
+            eq(1000, loop.connection(3).writeBytes);
+            eq(2, loop.connection(3).writeEvents);
+            eq(false, loop.connection(3).writeInterest);
+            eq(0, loop.connection(3).writeTarget);
+        });
+        check("connection without interest is ignored when ready", () -> {
+            EventLoop loop = new EventLoop();
+            loop.register(4);
+            loop.markReady(4);
+            List<String> log = loop.processEvents();
+            eq(List.of(), log);
+            eq(0, loop.connection(4).readEvents);
+            eq(0, loop.connection(4).writeEvents);
+        });
+        check("closed connection is skipped", () -> {
+            EventLoop loop = new EventLoop();
+            loop.registerRead(5);
+            loop.connection(5).closed = true;
+            loop.markReady(5);
+            List<String> log = loop.processEvents();
+            eq(List.of(), log);
+            eq(0, loop.connection(5).readEvents);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Connection {
+    final int id;
+    boolean readInterest = false;
+    boolean writeInterest = false;
+    boolean closed = false;
+    int readBytes = 0;
+    int writeBytes = 0;
+    int writeTarget = 0;
+    int readEvents = 0;
+    int writeEvents = 0;
+    Connection(int id) { this.id = id; }
+}
+
+class EventLoop {
+    private final HashMap<Integer, Connection> connections = new HashMap<>();
+    private final HashSet<Integer> readInterest = new HashSet<>();
+    private final HashSet<Integer> writeInterest = new HashSet<>();
+    private final ArrayList<Integer> readyQueue = new ArrayList<>();
+    private int processed = 0;
+
+    EventLoop() {}
+
+    void register(int connId) {
+        connections.putIfAbsent(connId, new Connection(connId));
+    }
+
+    void registerRead(int connId) {
+        register(connId);
+        this.readInterest.add(connId);
+        connections.get(connId).readInterest = true;
+    }
+
+    void registerWrite(int connId, int targetBytes) {
+        register(connId);
+        this.writeInterest.add(connId);
+        connections.get(connId).writeInterest = true;
+        connections.get(connId).writeTarget = targetBytes;
+    }
+
+    void markReady(int connId) {
+        readyQueue.add(connId);
+    }
+
+    List<String> processEvents() {
+        List<String> log = new ArrayList<>();
+        for (int i = 0; i < readyQueue.size(); i++) {
+            int id = readyQueue.get(i);
+            Connection c = connections.get(id);
+            if (c == null || c.closed) continue;
+            if (readInterest.contains(id)) {
+                c.readEvents++;
+                c.readBytes += 1024;
+                log.add("read " + id);
+            }
+            if (writeInterest.contains(id) && c.writeTarget > 0) {
+                c.writeEvents++;
+                int chunk = Math.min(512, c.writeTarget - c.writeBytes);
+                c.writeBytes += chunk;
+                log.add("write " + id + " +" + chunk);
+                if (c.writeBytes >= c.writeTarget) {
+                    writeInterest.remove(id);
+                    c.writeInterest = false;
+                    c.writeTarget = 0;
+                }
+            }
+            processed++;
+        }
+        readyQueue.clear();
+        return log;
+    }
+
+    int processedCount() { return processed; }
+
+    Connection connection(int id) { return connections.get(id); }
+
+    int readyQueueSize() { return readyQueue.size(); }
+}`,
+      hints: [
+        'Dung mot ban anh xah connId Connection de luu cac ket noi va hai tap hop rieng de theo doi quan tam doc va ghi.',
+        'markReady xep ket noi vao cuoi hang doi; processEvents duyet hang doi theo FIFO, xu ly doc va ghi roi xoa sach hang doi.',
+        'Ghi mot phan: moi lan gui toi da 512 byte; neu chua dat muc tieu, giu quan tam ghi de vong lap tiep theo gui phan con lai.',
+        'Ket noi da dong hoac khong ton tai thi bo qua trong processEvents de khong xu ly su kien vo ihie.'
+      ],
+      explain: `Bai tap mo phong ba tinh chat cot lua cua event loop khong can socket that:
+
+- Dang ky quan tam: moi ket noi khai bao min quan tam su kien doc, ghi, hoac ca hai. Day tuong duong viec goi Selector.register voi SelectionKey.OP_READ OP_WRITE trong Java NIO.
+- Hang doi su kien FIFO: khi he dieu hanh bao hieu san sang epoll kqueue Selector.select, ket noi xep vao hang doi va duoc xu ly theo thu tu den. Dieu nay dam bao su kien cua moi ket noi duoc xu ly tuan tu, khong can khoa vi chi mot thread event loop cham vao.
+- Ghi mot phan: ghi khong chan co the chi nhan mot phan du lieu. Sau moi su kien ghi, neu chua dat muc tieu, giu quan tam ghi de vong lap tiep theo gui phan con lai. Day la ly do server thuc phai dung bo dem gui va khong giac dinh mot lenh gui la da gui het tat ca.
+- So sanh voi thread-per-connection: event loop dung mot thread cho hang nghin ket noi tiet kiem bo nho stack va chuyen ng canh, nhung mot handler chan lam tre toan bo loop; thread-per-connection dung mot thread cho moi ket noi de lap trinh, moi handler chan chi anh huong mot ket noi nhung khong mo rong duoc den hang nghin ket noi do chi phi stack va chuyen ng canh.`
+    }
+  ],
+  check: [
+    {
+      q: 'Event loop mot thread co the phuc vu khoang bao nhieu ket noi dong thoi so voi thread-per-connection?',
+      options: [
+        'Cung nhau, chi voi tram ket noi',
+        'Event loop phuc vu hang nghin ket noi tren mot thread; thread-per-connection han gio boi so thread he thong va bo nho stack',
+        'Thread-per-connection phuc vu nhieu hon vi moi ket noi mot thread',
+        'Hai mo hinh chi khac ve cach viet code, khong khac ve so ket noi'
+      ],
+      answer: 1,
+      explain: 'Event loop chi can mot entry trong bang quan tam moi ket nen co the phuc vu hang nghin ket noi tren mot thread. Thread-per-connection can mot stack thread kilobyte megabyte moi ket noi va chuyen ng canh nhat, nen bi gioi han boi so thread he thong cho phep.'
+    },
+    {
+      q: 'Mot handler goi co so du lieu chan blocking ngay trong event loop thi anh huong nhu the nao?',
+      options: [
+        'Chi anh huong ket noi cua handler do',
+        'JVM tu dong chuyen handler sang thread khac',
+        'Chan vong lap event loop, tat ca cac ket noi tren loop do deu bi tre',
+        'Khong co anh huong vi event loop chay song song'
+      ],
+      answer: 2,
+      explain: 'Event loop chi co mot thread xu ly tuan tu. Mot handler chan giu thread do, moi su kien sau trong hang doi cua tat ca ket noi cung loop phai cho. Day la ly do moi hoat dong chan phai offload sang executor rien, ket qua gui ve event loop qua hang doi cong viec.'
+    },
+    {
+      q: 'Trong event loop, ghi khong chan chi gui mot phan du lieu thi nen lam gi?',
+      options: [
+        'Chan thread den khi gui het toan bo du lieu',
+        'Gui phan duoc, giu quan tam su kien ghi, doi su kien gui tiep theo de gui phan con lai',
+        'Bo qua phan du lieu con lai',
+        'Tao mot thread moi chi de gui phan con lai'
+      ],
+      answer: 1,
+      explain: 'Ghi khong chan co the chi gui mot phan do bo dem gui day. Handler gui phai gui nhieu nhat co the, giu quan tam su kien ghi, va khi he dieu hanh bao co cho su kien gui tiep theo thi gui phan con lai. Khong duoc chan thread event loop.'
+    }
+  ],
+  related: ['osnet-005', 'osnet-012', 'osnet-021'],
+  tags: ['I/O multiplexing', 'event loop', 'thread-per-connection', 'selector', 'partial write', 'non-blocking', 'context switch']
 }
 );
