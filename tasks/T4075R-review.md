@@ -34,3 +34,8 @@ Lỗi ngoài phạm vi (không sửa, không sở hữu):
 - `js/data/index-light.js`, `related-index.js`, `search-index.js` stale do dữ liệu agent khác đổi sau lần build cuối; không tự regenerate vì không thuộc file tôi sở hữu (index-light đã có đủ 10 id mới).
 
 Không git commit/push, không sửa file khác, không kill process, không mở browser.
+
+Xác thực lại (lần chạy hiện tại):
+- `node --check js/data/quiz-ops.js` → OK
+- `node scripts/check-owned.js tasks/T4075R-review.md` → `check-owned: OK (js/data/quiz-ops.js)`
+- `node scripts/validate.js` → 0 lỗi thuộc `quiz-ops.js` (grep "quiz-ops"/"devops-2" = 0); lỗi còn lại là `lessons-jvm.js` (thuộc T4082, không sở hữu) và `index-light.js` stale (dữ liệu agent khác đổi, không regenerate vì không sở hữu file này)
