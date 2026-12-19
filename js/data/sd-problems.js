@@ -20811,6 +20811,332 @@ Tôi thiết kế thông báo push quanh ba thành phần: adapter đa kênh (FC
     'Lỗi token thiết bị không hợp lệ liên tục, bạn dọn thiết bị cũ ra sao mà không mất thiết bị thật?'
   ],
   related: []
+},
+{
+  id: 'sd-132',
+  title: 'Hệ thống đặt lịch khám bệnh tại bệnh viện: lịch bác sĩ, đặt hẹn, danh sách chờ, huỷ và nhắc nhắc',
+  kind: 'healthcare',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống đặt lịch khám bệnh cho một hệ thống bệnh viện có 50 khoa, 1.000 bác sĩ, 200 phòng khám. Bệnh nhân đặt lịch qua app hoặc website, chọn bác sĩ, phòng khám, ngày và khung giờ. Yêu cầu: quản lý lịch làm việc của bác sĩ (ca khám, nghỉ phép, shifts), đặt hẹn theo từng khung giờ 30 phút, danh sách chờ khi bác sĩ hết lịch, huỷ lịch và tự động khuyến mãi cho bệnh nhân đầu danh sách chờ, gửi nhắc nhắc trước lịch khám 24 giờ. Không được đặt trùng cùng bác sĩ cùng khung giờ. Latency đặt lịch dưới 200ms p99. Lưu lịch sử 2 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem lịch bác sĩ theo ngày, đặt lịch khám, huỷ lịch, danh sách chờ, nhắc nhắc, quản lý shifts bác sĩ. Non-functional: đặt lịch dưới 200ms p99, không đặt trùng bác sĩ cùng slot, availability cao cho hệ thống khám, lưu lịch sử 2 năm. Hỏi: đặt lịch tối đa bao nhiêu ngày trước, grace period khi bệnh nhân không đến bao lâu, cho phép đổi lịch không, khám lại miễn phí trong bao nhiêu ngày. Out-of-scope: hồ sơ bệnh án, thuốc, thanh toán bảo hiểm.` },
+    { name: 'Estimation', minutes: 5, guide: `1.000 bác sĩ x trung bình 20 khung giờ/ngày = 20.000 slot/ngày. Đặt lịch 50.000 lượt/ngày = 0,58 lượt/giây trung bình, peak sáng sớm gấp 10 = 5,8 lượt/giây. Mỗi slot ~100 byte cache -> 2 MB. Lịch sử 2 năm: 50.000 x 365 x 2 x 200 byte ~ 7,3 GB. Kết luận: tải ghi thấp, đọc cao (xem lịch), cache toàn bộ slot trong Redis.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /doctors/{id}/schedule?date= xem lịch bác sĩ; POST /appointments {doctor_id, slot_id, patient_id, reason} -> appointment_id; POST /appointments/{id}/cancel huỷ lịch; POST /waitlist {doctor_id, slot_id, patient_id} danh sách chờ; GET /appointments?patient_id=&from=&to= xem lịch hẹn. Bảng: doctor (id, name, department, status), doctor_slot (doctor_id, slot_start, slot_end, status, version), appointment (id, doctor_id, slot_start, patient_id, status, created_at), waitlist (id, doctor_id, slot_start, patient_id, status, created_at), notification (id, appointment_id, type, sent_at, status). UNIQUE (doctor_id, slot_start) tránh đặt trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Bệnh nhân app -> API Gateway -> Appointment Service (xem slot, đặt lịch) -> Doctor Schedule Service (quản lý slot, optimistic lock) -> Waitlist Service (danh sách chờ, khuyến mãi tự động) -> Notification Service (nhắc nhắc 24h trước, xác nhận đặt lịch). Cache slot trong Redis, DB PostgreSQL lưu lịch sử. Vẽ ~~~seq cho luồng đặt lịch từ chọn bác sĩ đến xác nhận. Tách Appointment Service ra microservice riêng.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) quản lý lịch bác sĩ: mỗi bác sĩ có shifts lặp lại theo tuần, slot 30 phút sinh từ shifts, nghỉ phép chặn slot. (2) không đặt trùng: optimistic lock trên doctor_slot, conditional UPDATE chỉ khi status = available. (3) waitlist: FIFO, khi bác sĩ huỷ lịch hoặc nghỉ phép, tự khuyến mãi cho bệnh nhân đầu danh sách chờ. (4) nhắc nhắc: job mỗi sáng quét lịch hẹn trong 24h tới, gửi push/email/SMS. (5) huỷ lịch: giải phóng slot, khuyến mãi waitlist, nếu huỷ quá số lần quy định thì chặn đặt lịch tạm thời. (6) độ trễ dưới 200ms: cache slot Redis, ghi DB async sau khi xác nhận optimistic lock.` }
+  ],
+  rubric: [
+    'Quản lý lịch bác sĩ: shifts lặp lại theo tuần, sinh slot 30 phút từ shifts, nghỉ phép chặn slot',
+    'Không đặt trùng: optimistic lock trên doctor_slot, conditional UPDATE',
+    'Waitlist: FIFO, tự khuyến mãi khi slot tự do (bác sĩ huỷ hoặc nghỉ phép)',
+    'Nhắc nhắc 24h trước: job quét lịch hẹn, gửi push/email/SMS',
+    'Huỷ lịch: giải phóng slot, khuyến mãi waitlist, chặn bệnh nhân huỷ quá nhiều lần',
+    'Latency < 200ms p99: cache slot trong Redis, ghi DB khi xác nhận',
+    'Đặt lịch tối đa 30 ngày trước, quét slot hết hạn',
+    'Lưu lịch sử 2 năm, phân vùng theo tháng, báo cáo tỷ lệ không đến (no-show)'
+  ],
+  reference: `**Tóm tắt:** Hệ thống đặt lịch khám bệnh quản lý slot khám theo từng khung giờ 30 phút, dùng optimistic lock để không đặt trùng bác sĩ, có waitlist tự động khuyến mãi khi slot tự do, và gửi nhắc nhắc 24 giờ trước lịch khám. Latency dưới 200ms nhờ cache toàn bộ slot trong Redis.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Slot (khung giờ khám):** khoảng thời gian 30 phút mà một bác sĩ có thể khám cho một bệnh nhân.
+- **Shift (ca làm việc):** khung giờ làm việc lặp lại của bác sĩ theo tuần, ví dụ thứ Hai 8h-12h.
+- **Optimistic lock:** kiểm tra version trước khi cập nhật, nếu version đã đổi (bác sĩ bị người khác đặt) thì từ chối đặt lịch.
+- **Waitlist (danh sách chờ):** bệnh nhân đăng ký khi bác sĩ hết lịch, hệ thống tự thông báo khi slot tự do.
+- **No-show (không đến):** bệnh nhân đặt lịch mà không đến mà không huỷ, sau grace period slot được giải phóng.
+
+### Yêu cầu và quy mô
+- 50 khoa, 1.000 bác sĩ, 200 phòng khám.
+- Mỗi bác sĩ trung bình 20 slot/ngày (6h-20h, 30 phút/slot) -> 20.000 slot/ngày.
+- Đặt lịch 50.000 lượt/ngày trung bình, peak gấp 10 -> 5,8 lượt/giây.
+- Latency đặt lịch dưới 200ms p99, không đặt trùng bác sĩ cùng slot.
+- Lưu lịch sử 2 năm, phân vùng theo tháng.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Tổng slot/ngày | 1.000 bác sĩ x 20 slot | 20.000 slot |
+| Đặt lịch/trung bình | 50.000 / 86.400 | 0,58 lượt/giây |
+| Đặt lịch/peak | 0,58 x 10 | 5,8 lượt/giây |
+| Redis cache slot | 20.000 slot x 100 byte | 2 MB |
+| Lịch sử 2 năm | 50.000 x 365 x 2 x 200 byte | 7,3 GB |
+
+Kết luận: tải ghi thấp nhưng đọc cao, cache toàn bộ slot trong Redis đủ bộ nhớ.
+
+### Luồng đặt lịch
+1. Bệnh nhân chọn bác sĩ, khoa, ngày.
+2. Appointment Service lấy tồn slot từ Redis cache cho các slot phù hợp.
+3. Bệnh nhân chọn slot và bác sĩ, bấm đặt lịch.
+4. Doctor Schedule Service dùng optimistic lock: UPDATE doctor_slot SET status = 'booked', version = version + 1 WHERE doctor_id = :doctor_id AND slot_start = :slot_start AND status = 'available' AND version = :expected_version.
+5. Nếu affected_rows = 1 thành công, tạo appointment status = CONFIRMED, cập nhật Redis, gửi thông báo xác nhận. Nếu 0, từ chối và gợi ý slot khác.
+6. Job nhắc nhắc mỗi sáng: quét appointment trong 24h tới, gửi push/email/SMS.
+7. Waitlist: khi slot tự do (bác sĩ huỷ, nghỉ phép), tự khuyến mãi cho bệnh nhân đầu waitlist.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE doctor (
+  id          BIGINT PRIMARY KEY,
+  name        VARCHAR(100) NOT NULL,
+  department  VARCHAR(50) NOT NULL,
+  status      VARCHAR(20) NOT NULL
+);
+CREATE TABLE doctor_slot (
+  doctor_id   BIGINT NOT NULL,
+  slot_start  TIMESTAMP NOT NULL,
+  slot_end    TIMESTAMP NOT NULL,
+  status      VARCHAR(20) NOT NULL DEFAULT 'available',
+  version     INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (doctor_id, slot_start)
+);
+CREATE TABLE appointment (
+  id          BIGSERIAL PRIMARY KEY,
+  doctor_id   BIGINT NOT NULL,
+  slot_start  TIMESTAMP NOT NULL,
+  patient_id  BIGINT NOT NULL,
+  status      VARCHAR(20) NOT NULL,
+  created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE waitlist (
+  id          BIGSERIAL PRIMARY KEY,
+  doctor_id   BIGINT NOT NULL,
+  slot_start  TIMESTAMP NOT NULL,
+  patient_id  BIGINT NOT NULL,
+  status      VARCHAR(20) NOT NULL DEFAULT 'waiting',
+  created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+~~~
+
+### Không đặt trùng bằng optimistic lock
+Khi đặt lịch, chạy SQL có điều kiện:
+UPDATE doctor_slot
+SET status = 'booked', version = version + 1
+WHERE doctor_id = :doctor_id
+  AND slot_start = :slot_start
+  AND status = 'available'
+  AND version = :expected_version;
+Nếu affected_rows = 1 thành công. Nếu 0 nghĩa là slot đã bị đặt hoặc version đã đổi, từ chối đặt lịch.
+
+### Waitlist và khuyến mãi tự động
+Waitlist lưu theo FIFO. Khi slot tự do (bác sĩ huỷ lịch, nghỉ phép, hoặc bệnh nhân khác huỷ), hệ thống:
+1. Lấy bệnh nhân đầu waitlist cho bác sĩ/slot đó.
+2. Gửi thông báo khuyến mãi (có hạn chấp nhận, ví dụ 30 phút).
+3. Nếu bệnh nhân chấp nhận, tạo appointment cho bệnh nhân đó, xóa waitlist.
+4. Nếu hết hạn hoặc từ chối, chuyển qua bệnh nhân tiếp theo.
+
+### Nhắc nhắc trước lịch khám
+Job chạy mỗi sáng (ví dụ 6h), quét tất cả appointment có slot_start trong vòng 24 giờ tới và status = CONFIRMED. Gửi thông báo nhắc nhắc qua push notification, email, hoặc SMS. Mỗi appointment chỉ nhắc một lần, đánh dấu đã nhắc để không gửi trùng.
+
+### Xử lý huỷ lịch
+Bệnh nhân huỷ lịch: POST /appointments/{id}/cancel -> giải phóng slot (doctor_slot về available), tạo thông báo cho waitlist, nếu bệnh nhân huỷ quá 3 lần trong tháng thì chặn đặt lịch mới trong 7 ngày.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Redis cache lỗi | Xem lịch chậm, fallback DB | Fallback sang PostgreSQL, cảnh báo Redis |
+| Hai bệnh nhân đặt cùng slot | Đặt trùng risk | Optimistic lock từ chối lần thứ hai |
+| Bác sĩ nghỉ phép đột ngột | Slot bị chặn, bệnh nhân đã đặt | Giải phóng slot, khuyến mãi waitlist, thông báo bệnh nhân |
+| Job nhắc nhắc không chạy | Bệnh nhân không biết lịch khám | Cảnh báo ops, chạy lại job, gửi nhắc nhắc khẩn |
+| Waitlist không phản hồi | Slot bị treo | Hết hạn 30 phút, chuyển bệnh nhân tiếp theo |
+
+### Giám sát
+- Tỷ lệ đặt lịch thành công vs bị từ chối do hết slot.
+- Latency đặt lịch p99 (phải dưới 200ms).
+- Tỷ lệ no-show (đặt lịch không đến).
+- Tỷ lệ waitlist được khuyến mãi và chấp nhận.
+- Số lượng slot bị chặn do bác sĩ nghỉ phép.
+
+### Ví dụ thực tế
+Bệnh viện có 50 bác sĩ khoa Nội, buổi sáng 8h-11h có 6 slot 30 phút. 200 bệnh nhân cùng lúc bấm đặt lịch cho slot 9h00-9h30 với bác sĩ A. Chỉ có 1 slot. 1 đặt lịch đầu thành công qua optimistic lock, 199 lượt còn lại bị từ chối và được gợi ý waitlist hoặc bác sĩ khác. Một bệnh nhân đặt lịch 9h30 nhưng không đến, sau grace period 15 phút slot được giải phóng và tự khuyến mãi cho bệnh nhân đầu waitlist. Kết quả: không đặt trùng slot, latency xác nhận dưới 200ms, tỉ lệ no-show thấp nhờ nhắc nhắc 24h.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi quản lý slot khám theo khung giờ 30 phút, mỗi bác sĩ có shifts lặp lại theo tuần sinh ra các slot. Đặt lịch dùng optimistic lock: conditional UPDATE chỉ khi status = available và version khớp, tránh đặt trùng bác sĩ. Waitlist FIFO tự khuyến mãi khi slot tự do. Job nhắc nhắc mỗi sáng gửi thông báo cho lịch hẹn trong 24h tới. Huỷ lịch giải phóng slot và khuyến mãi waitlist. Cache toàn bộ slot trong Redis để latency dưới 200ms p99. Lưu lịch sử 2 năm, phân vùng theo tháng. Metric quan trọng: tỷ lệ đặt lịch thành công, latency p99, tỷ lệ no-show, tỷ lệ waitlist chấp nhận.
+
+> Senior tip: đừng để bệnh nhân đặt lịch quá xa trong tương lai (ví dụ hơn 30 ngày) vì lịch bác sĩ có thể thay đổi (nghỉ phép, ca làm mới). Luôn có quy trình quét và chốt slot theo tuần, và thông báo bệnh nhân nếu bác sĩ thay đổi lịch sau khi bệnh nhân đã đặt. Và luôn có grace period cho bệnh nhân không đến, nếu không bác sĩ sẽ ngồi chờ trong phòng khám trống.`,
+  followups: [
+    'Bệnh nhân đặt lịch cho nhiều bác sĩ cùng một khung giờ, bạn xử lý ra sao?',
+    'Bác sĩ muốn chặn toàn bộ ngày để nghỉ, bạn xóa tất cả slot của ngày đó ra sao?',
+    'Nếu bệnh nhân đổi lịch (từ slot này sang slot khác), bạn giải phóng slot cũ và giữ slot mới ra sao?',
+    'Waitlist có 50 bệnh nhân cho một bác sĩ, bạn ưu tiên ai trước và thông báo như thế nào?',
+    'Bạn tích hợp hệ thống đặt lịch với hệ thống quản lý bệnh án (EMR) ra sao?'
+  ],
+  related: ['sd-130', 'sd-120']
+},
+{
+  id: 'sd-133',
+  title: 'Hệ thống flash sale sàn TMĐT: sự kiện giảm giá sâu, hàng đợi ảo, giới hạn mua mỗi khách, chống bot',
+  kind: 'ecommerce',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống flash sale cho một sàn thương mại điện tử. Sự kiện giảm giá sâu (giảm 70-90%) trong khoảng thời gian ngắn (1-2 giờ), lượng truy cập gấp 10-50 lần so với bình thường. Yêu cầu: hàng đợi ảo (virtual queue) để điều phối lượt truy cập, giới hạn số lượng sản phẩm mỗi khách (ví dụ tối đa 2 sản phẩm/khách), chống bot (tự động mua), tồn kho flash sale tách biệt với tồn kho thường, thanh toán nhanh và xác nhận đơn dưới 3 giây. Không oversell. Lưu lịch sử 1 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: tạo sự kiện flash sale, hàng đợi ảo điều phối lượt truy cập, mua sản phẩm với giới hạn mỗi khách, tồn kho flash sale tách biệt, thanh toán nhanh, xác nhận đơn. Non-functional: xác nhận đơn dưới 3 giây p99, không oversell, xử lý 10-50x tải bình thường, availability cao trong sự kiện. Hỏi: thời gian sự kiện bao lâu, giới hạn mua mỗi khách bao nhiêu, có mã giảm giá flash sale không, hỗ trợ thanh toán khi nhận hàng (COD) không. Out-of-scope: chương trình khuyến mãi thường ngày, điểm thưởng, review.` },
+    { name: 'Estimation', minutes: 5, guide: `Trafic bình thường 1.000 lượt/giây, flash sale gấp 50 = 50.000 lượt/giây. Mỗi sự kiện 10.000 sản phẩm, giới hạn 2 sản phẩm/khách -> tối đa 5.000 khách mua thành công. Tồn kho flash sale: 10.000 SKU x 10 kho = 100.000 bản ghi. Hàng đợi ảo: 50.000 lượt/giây x 10 phút = 30 triệu lượt trong hàng đợi. Kết luận: đọc rất cao (xem sản phẩm), ghi burst (mua hàng), cần hàng đợi ảo và cache mạnh.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /flash-sale/{id} xem sự kiện; POST /flash-sale/{id}/join vào hàng đợi ảo -> queue_position; POST /flash-sale/purchase {queue_token, product_id, qty} -> order_id; GET /flash-sale/order/{id}/status xem trạng thái. Bảng: flash_sale_event (id, name, start_time, end_time, status), flash_sale_product (event_id, product_id, qty_total, qty_sold, qty_limit_per_customer, version), queue_entry (id, event_id, customer_id, queue_token, position, status, created_at), order_ (id, event_id, customer_id, product_id, qty, status, created_at), customer_purchase (event_id, customer_id, qty_bought). UNIQUE (event_id, customer_id) trong customer_purchase.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách app -> API Gateway -> Flash Sale Service (hàng đợi ảo, kiểm tra giới hạn) -> Inventory Service (tồn kho flash sale, optimistic lock) -> Order Service (tạo đơn PENDING, thanh toán xác nhận SUCCESS) -> Payment Service. Hàng đợi ảo dùng Redis sorted set, tồn kho flash sale dùng Redis Lua script, DB PostgreSQL lưu đơn hàng. Vẽ ~~~seq cho luồng mua từ vào hàng đợi đến xác nhận đơn. Tách Flash Sale Service ra microservice riêng để sự kiện không làm sập sàn TMĐT.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) hàng đợi ảo: khách vào sự kiện nhận queue_token, xếp hàng theo thứ tự vào, chỉ cho số lượng khách tương ứng với tồn kho vào trang mua. (2) tồn kho flash sale: tách biệt tồn kho thường, dùng Redis Lua script check qty_sold < qty_total và qty_limit_per_customer, incr qty_sold nguyên tử. (3) giới hạn mỗi khách: bảng customer_purchase, kiểm tra qty_bought + qty <= qty_limit_per_customer. (4) chống bot: CAPTCHA, kiểm tra thiết bị, rate limit theo IP và customer_id. (5) thanh toán nhanh: tạo đơn PENDING, giữ tồn kho TTL 5 phút, thanh toán thành công -> SUCCESS, hết hạn -> hủy và giải phóng tồn kho. (6) không oversell: optimistic lock hoặc Lua script nguyên tử, không cho mua quá tồn kho.` }
+  ],
+  rubric: [
+    'Hàng đợi ảo: Redis sorted set xếp khách theo thứ tự vào sự kiện, chỉ cho đủ lượng khách vào trang mua',
+    'Tồn kho flash sale tách biệt: Redis Lua script check qty_sold < qty_total, incr qty_sold nguyên tử',
+    'Giới hạn mua mỗi khách: bảng customer_purchase, kiểm tra tổng qty đã mua không vượt quá giới hạn',
+    'Chống bot: CAPTCHA, kiểm tra thiết bị, rate limit theo IP và customer_id',
+    'Không oversell: Lua script hoặc optimistic lock nguyên tử, không mua quá tồn kho',
+    'Thanh toán nhanh: đơn PENDING, tồn kho giữ TTL 5 phút, SUCCESS khi thanh toán, hủy khi hết hạn',
+    'Latency xác nhận đơn < 3 giây p99: cache sản phẩm, xử lý song song, không chờ job batch',
+    'Giám sát: oversell attempts, hàng đợi độ dài, latency mua hàng, tỷ lệ thành công'
+  ],
+  reference: `**Tóm tắt:** Hệ thống flash sale dùng hàng đợi ảo (virtual queue) để điều phối lượt truy cập, tồn kho flash sale tách biệt với tồn kho thường, Lua script nguyên tử để không oversell, và giới hạn mua mỗi khách qua bảng customer_purchase. Xác nhận đơn dưới 3 giây nhờ cache sản phẩm và xử lý song song.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Flash sale (giảm giá flash):** sự kiện giảm giá sâu trong khoảng thời gian ngắn, lượng truy cập rất cao.
+- **Hàng đợi ảo (virtual queue):** hệ thống xếp khách vào hàng chờ trước khi vào trang mua, kiểm soát số lượng khách cùng lúc.
+- **Queue token:** mã nhận dạng khách trong hàng đợi ảo, dùng để kiểm tra lượt mua.
+- **Tồn kho flash sale:** tồn kho riêng biệt cho sự kiện giảm giá, không trộn lẫn với tồn kho thường.
+- **Oversell:** bán vượt số lượng tồn kho thực tế.
+- **Rate limit:** giới hạn số lượng yêu cầu từ một khách hoặc IP trong khoảng thời gian.
+
+### Yêu cầu và quy mô
+- Sự kiện giảm giá 70-90% trong 1-2 giờ.
+- Lượt truy cập gấp 10-50 lần so với bình thường (từ 1.000 lên 50.000 lượt/giây).
+- Hàng đợi ảo điều phối lượt truy cập.
+- Giới hạn mua mỗi khách (ví dụ tối đa 2 sản phẩm/khách).
+- Tồn kho flash sale tách biệt với tồn kho thường.
+- Xác nhận đơn dưới 3 giây p99, không oversell.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Trafic bình thường | ước tính | 1.000 lượt/giây |
+| Trafic flash sale | 1.000 x 50 | 50.000 lượt/giây |
+| Sản phẩm sự kiện | cho sẵn | 10.000 sản phẩm |
+| Khách mua thành công | 10.000 / 2 sản phẩm/khách | 5.000 khách |
+| Hàng đợi 10 phút | 50.000 x 600 giây | 30 triệu lượt |
+| Tồn kho flash sale | 10.000 SKU x 10 kho | 100.000 bản ghi |
+
+Kết luận: đọc rất cao (xem sản phẩm), ghi burst (mua hàng), cần hàng đợi ảo và cache mạnh.
+
+### Luồng mua flash sale
+1. Sự kiện bắt đầu, khách truy cập trang flash sale.
+2. Flash Sale Service đặt khách vào hàng đợi ảo (Redis sorted set), trả queue_token và vị trí trong hàng.
+3. Khi đến lượt khách, Flash Sale Service kiểm tra queue_token còn hiệu lực, cho vào trang mua.
+4. Khách chọn sản phẩm, bấm mua: Flash Sale Service kiểm tra giới hạn mỗi khách (customer_purchase).
+5. Gọi Inventory Service dùng Redis Lua script: kiểm tra qty_sold < qty_total, incr qty_sold. Nếu đủ, giảm tồn kho, tạo order status = PENDING. Nếu không đủ, từ chối (hết hàng).
+6. Khách thanh toán trong 5 phút: thành công -> order SUCCESS, giải phóng giữ tồn kho. Hết hạn -> order CANCELLED, hoàn trả tồn kho.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE flash_sale_event (
+  id          BIGINT PRIMARY KEY,
+  name        VARCHAR(200) NOT NULL,
+  start_time  TIMESTAMP NOT NULL,
+  end_time    TIMESTAMP NOT NULL,
+  status      VARCHAR(20) NOT NULL
+);
+CREATE TABLE flash_sale_product (
+  event_id            BIGINT NOT NULL,
+  product_id          BIGINT NOT NULL,
+  qty_total           INT NOT NULL,
+  qty_sold            INT NOT NULL DEFAULT 0,
+  qty_limit_per_customer INT NOT NULL DEFAULT 2,
+  version             INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (event_id, product_id)
+);
+CREATE TABLE queue_entry (
+  id          BIGSERIAL PRIMARY KEY,
+  event_id    BIGINT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  queue_token VARCHAR(100) NOT NULL UNIQUE,
+  position    INT NOT NULL,
+  status      VARCHAR(20) NOT NULL,
+  created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE TABLE customer_purchase (
+  event_id    BIGINT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  qty_bought  INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (event_id, customer_id)
+);
+CREATE TABLE order_ (
+  id          BIGSERIAL PRIMARY KEY,
+  event_id    BIGINT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  product_id  BIGINT NOT NULL,
+  qty         INT NOT NULL,
+  status      VARCHAR(20) NOT NULL,
+  created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+~~~
+
+### Hàng đợi ảo (virtual queue)
+Khách vào sự kiện trước giờ bắt đầu hoặc trong sự kiện được đặt vào hàng đợi ảo:
+- Tạo queue_token (UUID), lưu vào Redis sorted set với score = thời gian vào hàng.
+- Khách tra cứu vị trí trong hàng qua GET /flash-sale/{id}/position?queue_token=.
+- Khi đến lượt (position <= số lượng khách cho phép mua cùng lúc), Flash Sale Service cho vào trang mua.
+- Queue_token hết hạn sau 10 phút nếu không mua, khách phải vào hàng lại.
+
+### Tồn kho flash sale và Lua script
+Tồn kho flash sale lưu trong Redis (key: fs:inventory:{event_id}:{product_id} = {qty_total, qty_sold, version}).
+Khi khách mua, chạy Lua script:
+~~~lua
+local key = KEYS[1]
+local qty = tonumber(ARGV[1])
+local limit_per_customer = tonumber(ARGV[2])
+local data = redis.call('HMGET', key, 'qty_total', 'qty_sold')
+local qty_total = tonumber(data[1])
+local qty_sold = tonumber(data[2])
+if qty_sold + qty > qty_total then
+    return {0, 'SOLD_OUT'}
+end
+redis.call('HINCRBY', key, 'qty_sold', qty)
+return {1, qty_sold + qty}
+~~~
+Script nguyên tử: không yêu cầu khác xen giữa check và incr, tránh oversell.
+
+### Giới hạn mua mỗi khách
+Bảng customer_purchase (event_id, customer_id, qty_bought). Trước khi mua, kiểm tra qty_bought + qty <= qty_limit_per_customer. Nếu vượt, từ chối. Sau khi mua thành công, cập nhật qty_bought.
+
+### Chống bot
+- CAPTCHA trước khi vào hàng đợi ảo.
+- Kiểm tra thiết bị (device fingerprint), không cho cùng một thiết bị vào hàng nhiều lần.
+- Rate limit theo IP và customer_id (số lượng request vào hàng đợi mỗi phút).
+- Phát hiện mẫu mua bất thường (mua quá nhanh, nhiều tài khoản cùng IP).
+- Chặn IP nghi ngờ.
+
+### Thanh toán nhanh và xác nhận đơn
+Tạo order status = PENDING khi khách bấm mua, giữ tồn kho TTL 5 phút. Khách thanh toán trong 5 phút:
+- Thành công: order SUCCESS, giao hàng.
+- Thất bại hoặc hết hạn: order CANCELLED, hoàn trả tồn kho (giảm qty_sold trong flash_sale_product).
+Cách này đảm bảo tồn kho không bị giữ vĩnh viễn khi khách không thanh toán.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Hàng đợi quá dài | Khách chờ lâu, thoát trang | Tăng số lượng khách vào trang mua từng đợt, thông báo thời gian chờ dự kiến |
+| Hết hàng khi nhiều khách cùng mua | Oversell risk | Lua script từ chối khi qty_sold + qty > qty_total, thông báo hết hàng |
+| Khách mua rồi không thanh toán | Tồn kho bị giữ | TTL 5 phút tự động giải phóng tồn kho |
+| Bot mua tự động | Hết hàng trong giây, khách thật không mua được | CAPTCHA, kiểm tra thiết bị, chặn IP nghi ngờ |
+| Redis failover mất tồn kho | Oversell risk | DB là nguồn sự thật, reconciliation sau sự kiện |
+
+### Giám sát
+- Số lượng khách trong hàng đợi ảo, thời gian chờ trung bình.
+- Tỷ lệ oversell attempts (đơn bị từ chối do hết hàng).
+- Latency mua hàng đến xác nhận đơn p99 (phải dưới 3 giây).
+- Tỷ lệ khách mua thành công vs vào hàng đợi.
+- Số lần CAPTCHA thất bại, số IP bị chặn.
+
+### Ví dụ thực tế
+Sàn TMĐT flash sale áo phông giá 50.000 đồng (giảm 80%), 10.000 sản phẩm, sự kiện 2 giờ. 50.000 khách cùng truy cập vào lúc 0h. Hàng đợi ảo đặt tất cả khách vào hàng, mỗi đợt cho 1.000 khách vào trang mua. Tồn kho flash sale 10.000 sản phẩm, Lua script check qty_sold < qty_total. 5.000 khách mua thành công (giới hạn 2 sản phẩm/khách), 45.000 khách còn lại vào hàng nhưng hết hàng. Kết quả: không oversell, latency xác nhận dưới 3 giây, khách thật có cơ hội mua qua hàng đợi ảo.
+
+### Trả lời mẫu khi phỏng vấn (90 giây)
+Tôi thiết kế flash sale quanh ba thành phần: hàng đợi ảo dùng Redis sorted set để điều phối lượt truy cập, tồn kho flash sale tách biệt dùng Lua script nguyên tử để không oversell, và giới hạn mua mỗi khách qua bảng customer_purchase. Khách vào sự kiện nhận queue_token, xếp hàng, khi đến lượt được vào trang mua. Mua hàng tạo đơn PENDING, giữ tồn kho TTL 5 phút, thanh toán thành công -> SUCCESS, hết hạn -> hủy và giải phóng. Chống bot bằng CAPTCHA, kiểm tra thiết bị, rate limit theo IP. Metric quan trọng: tỷ lệ oversell, latency xác nhận dưới 3 giây, tỷ lệ khách mua thành công.
+
+> Senior tip: đừng để khách gọi trực tiếp API mua hàng mà không qua hàng đợi ảo. Nếu không có hàng đợi, 50.000 khách cùng gọi API mua trong giây đầu sẽ làm sập hệ thống và chỉ một số nhỏ mua được. Hàng đợi ảo không chỉ bảo vệ hệ thống mà còn tạo cảm giác công bằng (fairness) cho khách: ai vào trước thì mua trước. Và luôn tách tồn kho flash sale khỏi tồn kho thường, nếu không sự kiện giảm giá sẽ làm ảnh hưởng mua sắm bình thường.`,
+  followups: [
+    'Nếu khách dùng nhiều tài khoản để mua vượt giới hạn, bạn phát hiện và xử lý ra sao?',
+    'Sự kiện flash sale kéo dài 2 giờ nhưng hàng hết trong 1 phút, bạn xử lý thời gian còn lại ra sao?',
+    'Nếu cần hỗ trợ 1 triệu lượt truy cập thay vì 50.000, bạn mở rộng hàng đợi ảo và Lua script ra sao?',
+    'Khách vào hàng đợi nhưng mạng bị ngắt, queue_token có còn hiệu lực không?',
+    'Bạn tích hợp flash sale với hệ thống khuyến mãi và điểm thưởng ra sao?'
+  ],
+  related: ['sd-125', 'ecommerce-001']
 }
 ];
 

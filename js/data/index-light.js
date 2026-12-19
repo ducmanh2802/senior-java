@@ -5117,6 +5117,8 @@ window.DATA_INDEX = {
     {"id":"sd-129","title":"Hệ thống thu hộ hoá đơn: tra cứu hoá đơn từ nhà cung cấp, gạch nợ, đối soát cuối ngày, xử lý timeout đối tác chậm"},
     {"id":"sd-130","title":"Hệ thống đặt chỗ nhà hàng online: bàn, khung giờ, waitlist, xử lý no-show, kết nối POS"},
     {"id":"sd-131","title":"Hệ thống gửi thông báo push đa kênh: FCM, APNS, HMS, theo dõi trạng thái gửi, retry"},
+    {"id":"sd-132","title":"Hệ thống đặt lịch khám bệnh tại bệnh viện: lịch bác sĩ, đặt hẹn, danh sách chờ, huỷ và nhắc nhắc"},
+    {"id":"sd-133","title":"Hệ thống flash sale sàn TMĐT: sự kiện giảm giá sâu, hàng đợi ảo, giới hạn mua mỗi khách, chống bot"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
