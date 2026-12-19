@@ -14692,4 +14692,3 @@ Tôi dùng Micrometer Tracing trong Spring Boot 3: nó tự động tạo span c
   tags: ['OpenTelemetry', 'Micrometer Tracing', 'Kafka', 'distributed tracing', 'incident', 'senior']
 }
 );
-
