@@ -10380,5 +10380,232 @@ Ngoài ra, hãy trừu interceptor cho các URL công khai (ví dụ {{/auth/log
 
 > Senior tip: interceptor chạy cho mọi yêu cầu; hãy bảo vệ bằng điều kiện và giữ danh sách URL công khai không cần token. Gửi header "Bearer undefined" giống như viết thư với dòng "From: undefined", bưu cục từ chối nhận.`
 },
+{
+  id: 'qz-remote-041',
+  topic: 'remote', level: 'mid',
+  q: `Bạn cần đồng nghiệp ở múi giờ khác làm một việc mới (ví dụ sửa lỗi hoặc thêm trường vào form), và họ sẽ đọc yêu cầu vào sáng hôm sau vì lệch múi giờ khoảng 12 giờ. Nội dung nào trong ticket giúp họ bắt tay làm ngay mà không phải nhắn hỏi bạn lại?`,
+  options: [
+    'Chỉ viết tiêu đề ngắn "Sửa lỗi form liên hệ" và gán task cho họ, vì chi tiết họ sẽ tự mò trong code',
+    'Gửi tin nhắn ngẫu nhiên qua chat cá nhân rồi ngủ, đồng nghiệp tự đọc tin nhắn sáng hôm sau',
+    'Viết đủ bối cảnh (tại sao cần làm), mục tiêu rõ ràng, tiêu chí nghiệm thu kiểm chứng được, cách tự kiểm thử (bước thực hiện), liên kết tài liệu hoặc ảnh chụp màn hình, và hạn cần xong theo giờ của cả hai múi giờ',
+    'Để trống phần mô tả, chỉ đính kèm toàn bộ mã nguồn dự án để họ tự xem'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Viết đủ bối cảnh, mục tiêu, tiêu chí nghiệm thu, cách kiểm thử, liên kết tài liệu hoặc ảnh, hạn theo cả hai múi giờ.**
+
+### Vì sao đúng
+Giao tiếp async (bất đồng bộ: không cần cùng lúc online) thành công khi mỗi tin nhắn tự chứa đủ ngữ cảnh. Người đọc ở múi giờ khác chỉ có vài phút sáng để hiểu và làm. Bốn thành phần cần có: (1) bối cảnh tại sao cần làm, (2) mục tiêu rõ ràng (ra sao là xong), (3) tiêu chí nghiệm thu kiểm chứng được, ví dụ sau khi gửi form thì thấy thông báo thành công và dữ liệu có trong bảng don_hang, (4) cách tự kiểm thử và liên kết tài liệu hoặc ảnh chụp màn hình, (5) hạn rõ ràng tính theo giờ cả hai bên. Ví dụ đời thường: giống để lại sổ bàn giao ghi rõ máy đang chạy dở và việc tiếp theo, người ca sáng đọc là làm được ngay, không phải gọi lại người ca đêm.
+
+### Vì sao các phương án khác sai
+- **Tiêu đề ngắn, tự mò**: "Sửa lỗi form liên hệ" không nói rõ lỗi nào, trên form nào, điều kiện nào để gọi là xong. Đồng nghiệp mò một vòng rồi mới nhắn hỏi, mất một vòng chờ 12 giờ.
+- **Tin nhắn cá nhân ngẫu nhiên**: tin nhắn trôi giữa hàng trăm tin khác, không có liên kết ticket, thiếu bối cảnh và hạn; đồng nghiệp đọc rồi vẫn phải hỏi lại ticket nào, làm gì.
+- **Để trống mô tả, đính kèm toàn bộ mã nguồn**: mã nguồn không phải ngữ cảnh yêu cầu; đồng nghiệp vẫn không biết phải sửa chỗ nào, và file lớn khó mở qua chat.
+
+> Senior tip: quy tắc thực hành là ticket nào gửi cho người khác làm phải đọc được trong hai phút là bắt tay được; nếu đọc xong vẫn phải hỏi lại "làm gì, xong ra sao", ticket đó chưa đủ.`
+},
+{
+  id: 'qz-remote-042',
+  topic: 'remote', level: 'senior',
+  q: `Bạn muốn giải thích cho đồng nghiệp ở múi giờ khác cách dùng một PR mà bạn vừa gửi, và cuộc họp video sẽ mất 30 phút nhưng đều phải tìm giờ trùng khó khăn. Cách hiệu quả nhất là gì?`,
+  options: [
+    'Gửi tin nhắn văn bản dài mười dòng giải thích từng bước, đồng nghiệp đọc xong vẫn có thể hiểu lầm và phải nhắn hỏi lại',
+    'Gọi video trực tiếp ngay cả khi đồng nghiệp đang ngủ, vì nói chuyện nhanh hơn viết',
+    'Gửi toàn bộ mã nguồn qua email và bảo họ tự đọc code để hiểu',
+    'Quay video màn hình 2-3 phút (screencast: quay màn hình máy tính kèm giọng nói giải thích) chỉ việc nhấn nút nào, chọn menu nào, rồi gửi link video kèm tóm tắt một câu; đồng nghiệp xem được vào giờ của họ, dừng lại và xem lại'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Quay video màn hình 2-3 phút kèm tóm tắt, gửi link video để đồng nghiệp xem bất đồng bộ.**
+
+### Vì sao đúng
+Screencast (quay màn hình kèm giọng nói) biến một khoản khó diễn tả bằng chữ thành thứ dễ theo dõi: đồng nghiệp có thể dừng, quay lại phần chưa hiểu, và xem vào đúng giờ làm việc của mình mà không cần chờ giờ trùng. Video kèm tóm tắt một câu ("Xem từ phút 0:45 để thấy cách nhấn nút duyệt") giúp người khác nắm trọng tâm nhanh. Kết quả là giảm cuộc họp sync (đồng bộ: cùng lúc online) mà vẫn truyền được đủ ý, và link video lưu lại làm bằng chứng tra cứu sau.
+
+### Vì sao các phương án khác sai
+- **Tin nhắn văn bản dài mười dòng**: chữ dễ hiểu lầm, đặc biệt là thao tác bấm chuột, menu; người đọc không bắt được ý và phải nhắn hỏi thêm, tạo thêm vòng chờ 12 giờ.
+- **Gọi video ngay khi đối phương ngủ**: đòi người ở múi giờ khác làm ngoài giờ, xâm phạm quyền ngắt kết nối (quyền không bị liên hệ ngoài giờ làm việc); đồng nghiệp cũng khó tập trung lúc nửa đêm.
+- **Gửi mã nguồn qua email**: mã nguồn không tự giải thích được luồng thao tác; đồng nghiệp vẫn không biết bấm nút nào, và email dễ bị chìm trong hộp thư.
+
+> Senior tip: video thay cho họp khi nội dung là hướng dẫn thao tác hoặc trình bày PR ngắn; nếu nội dung cần tranh luận và chốt quyết định, vẫn nên gọi video ngắn trong giờ trùng.`
+},
+{
+  id: 'qz-remote-043',
+  topic: 'remote', level: 'senior', multi: true,
+  q: `Thông tin dự án của bạn đang rải rác: quyết định kiến trúc trong luồng Slack, yêu cầu trong email, hướng dẫn cài đặt trong tài liệu Google Docs riêng, và README cũ không khớp với code thật. Những nhận định nào đúng về việc đặt thông tin ở đúng nơi? (Chọn 2)`,
+  options: [
+    'Quyết định kiến trúc (tại sao chọn cách này) ghi vào ADR/RFC, yêu cầu và tiêu chí nghiệm thu ghi vào ticket, hướng dẫn cài đặt và chạy test ghi vào README của kho mã; mỗi loại thông tin chỉ có một nơi chủ chốt',
+    'Sao chép cùng một thông tin vào Slack, email và Google Docs để chắc chắn mọi người đều thấy',
+    'Khi thông tin thay đổi, cập nhật tại nơi chủ chốt và ghi ngày cập nhật; người khác tham khảo chỗ đó thay vì tin vào bản sao cũ',
+    'README chỉ ghi lệnh cài đặt, các quyết định và yêu cầu để trong đầu các thành viên team, không cần viết'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Quyết định kiến trúc vào ADR/RFC, yêu cầu và tiêu chí nghiệm thu vào ticket, hướng dẫn cài đặt vào README, mỗi loại một nơi; khi thay đổi thì cập nhật tại nơi chủ chốt và ghi ngày.**
+
+### Vì sao đúng
+Single source of truth (nguồn sự thật duy nhất: mỗi thông tin quan trọng chỉ được lưu ở một nơi chính thức) giúp nhóm lệch múi giờ không phải đoán tài liệu nào mới nhất. Quyết định kiến trúc (tại sao chọn cách này, đánh đổi gì) thuộc ADR/RFC (tài liệu đề xuất gửi cả nhóm ý kiến trước khi làm); yêu cầu và tiêu chí nghiệm thu thuộc ticket; hướng dẫn cài đặt, chạy test thuộc README trong kho mã. Khi thông tin thay đổi (ví dụ endpoint API đổi), chỉ cần sửa ở nơi chủ chốt và ghi ngày cập nhật; người khác đọc chỗ đó là đã biết mới nhất, không phải mò qua ba nơi.
+
+### Vì sao các phương án khác sai
+- **Sao chép vào nhiều nơi**: mỗi bản sao là một cơ hội tạo ra thông tin cũ mâu thuẫn; ai đọc Slack sai bản cũ sẽ làm sai việc, và ai cũng không biết bản nào đúng.
+- **README chỉ ghi lệnh cài đặt, quyết định để trong đầu**: kiến thức chỉ có trong đầu thành viên (tribal knowledge) sẽ mất khi người đó nghỉ việc hoặc đang ngủ vì lệch múi giờ; nhóm mới vào không biết gì cả.
+
+> Senior tip: ghim liên kết đến ADR, ticket yêu cầu và README vào kênh chính của nhóm; ai cần thông tin nào bấm vào liên kết đó, không tự tạo bản sao riêng.`
+},
+{
+  id: 'qz-remote-044',
+  topic: 'remote', level: 'lead',
+  q: `Nhóm remote của bạn có thành viên ở ba múi giờ, và ca on-call (trực xử lý sự cố ngoài giờ làm việc) luôn rơi vào cùng một người vì người khác nói "không quen sử dụng hệ thống". Sau vài tháng người đó bắt đầu kiệt suy. Cách lập lịch trực nào bền vững và công bằng nhất?`,
+  options: [
+    'Xoay phiên trực công bằng giữa mọi thành viên (ví dụ mỗi người một tuần), không ai trực đêm quá hai tuần liên tiếp, và công bố lịch trực cho cả nhóm trước',
+    'Giữ nguyên người trực hiện tại vì anh ấy làm quen nhất, còn người khác mới được hỗ trợ từ xa khi có sự cố',
+    'Chỉ trực trong giờ văn phòng của mỗi khu vực, nên đêm và cuối tuần không ai trực',
+    'Người trực phải fix mọi sự cố một mình và không cần ghi nhật ký vì ca sau sẽ tự xem hệ thống'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Xoay phiên công bằng, không ai trực đêm quá hai tuần liên tiếp, công bố lịch trước.**
+
+### Vì sao đúng
+On-call xuyên múi giờ chỉ bền vữn nếu trách nhiệm được chia đều và mọi người đều có thời gian nghỉ thực sự. Xoay phiên (ví dụ mỗi người một tuần, hoặc tuần này người Việt Nam trực đêm, tuần tới người Mỹ trực đêm) chia đều gánh nặng. Không ai trực đêm quá hai tuần liên tiếp để tránh kiệt suy (trạng thái mệt mỏi cảm xúc và thể chất do stress kéo dài). Công bố lịch trực trước giúp mọi người sắp xếp cuộc sống, biết mình trực khi nào và ai là người leo thang (chuyển sự cố lên cấp cao hơn) nếu trực chính không liên lạc được. Ví dụ đời thường: giống lịch trực giữ-an của tòa nhà, mỗi căn hộ giữ một tuần rồi sang hộ kế tiếp, không ai giữ cả năm.
+
+### Vì sao các phương án khác sai
+- **Giữ nguyên người hiện tại**: công thức chắc chắn dẫn đến kiệt suy; khi người đó nghỉ hoặc lỗi hệ thống, không ai khác biết xử lý.
+- **Chỉ trực giờ văn phòng**: đêm và cuối tuần là lúc sự cố vẫn có thể xảy ra, để trống nghĩa là không ai xử lý, khách hàng và người dùng bị ảnh hưởng.
+- **Fix mọi thứ một mình không ghi nhật ký**: ca sau không biết đã thử gì, dễ lặp lại sai lầm và mất ngữ cảnh khi viết bản phân tích sau sự cố (postmortem).
+
+> Senior tip: sự kiện trực cần có primary (người trực chính) và secondary (người trực dự phòng) rõ ràng, mỗi người biết mình trực khi nào và ai là mục tiêu leo thang nếu primary không liên lạc được.`
+},
+{
+  id: 'qz-remote-045',
+  topic: 'remote', level: 'mid',
+  q: `Bạn nhận việc freelancer từ khách nước ngoài với khoản tiền 1.000 đô la. Trước khi viết dòng code đầu tiên, việc nào giúp bảo đảm bạn được trả tiền và tránh hiểu lầm về thanh toán?`,
+  options: [
+    'Bắt đầu làm ngay, sau khi xong mới gửi hóa đơn và chờ khách tự động chuyển tiền',
+    'Gửi hóa đơn (invoice: bản yêu cầu thanh toán ghi rõ số tiền, mục đích, hạn thanh toán) rõ ràng: họ tên, địa chỉ, mã số thuế nếu có, số tài khoản/SWIFT, mục đích thanh toán, hạn thanh toán (ví dụ net-15: thanh toán trong 15 ngày), và trên nền tảng như Upwork chờ tiền được giữ trong escrow (tiền khách đã nộp vào tài khoản trung gian, chỉ giải phóng khi việc hoàn thành) — nghĩa là bảo vệ cả hai bên, hoặc milestone được duyệt tiền trước khi bắt đầu',
+    'Chỉ nhắn tin ("về sau thanh toán") mà không ghi hóa đơn, vì uy tín cá nhân là đủ',
+    'Yêu cầu khách chuyển toàn bộ tiền trước và không cần ghi lại gì'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Gửi hóa đơn rõ ràng kèm hạn thanh toán, và chờ escrow/milestone được duyệt tiền trước khi bắt đầu.**
+
+### Vì sao đúng
+Hợp đồng freelancer nước ngoài có nguy cơ khách quên thanh toán, disput (tranh chấp) về chất lượng, hoặc không phản hồi sau khi xong việc. Hóa đơn (invoice) ghi rõ số tiền, mục đích, hạn thanh toán (net-15 nghĩa là thanh toán trong 15 ngày), số tài khoản/SWIFT, mã số thuế nếu có, biến số tiền thành yêu cầu cụ thể có thể đối chiếu. Trên nền tảng như Upwork, escrow là tiền khách đã nộp vào tài khoản trung gian; contractor chỉ bắt đầu làm khi tiền nằm trong escrow, và tiền được giải phóng khi việc hoàn thành — nghĩa là bảo vệ cả hai bên. Milestone (cột mốc bàn giao được duyệt và thanh toán từng phần) tương tự: chia công việc thành từng mốc, tiền được duyệt trước cho mốc đó.
+
+### Vì sao các phương án khác sai
+- **Làm xong mới gửi hóa đơn chờ khách tự chuyển**: khách có thể quên, tránh chủ động, hoặc phản hồi chậm; bạn không có bằng chứng viết về hạn thanh toán.
+- **Chỉ nhắn tin không ghi hóa đơn**: lời nói không có giá trị bằng chứng khi tranh chấp; cũng không có hạn rõ ràng để hai bên tuân thủ.
+- **Yêu cầu toàn bộ tiền trước và không ghi lại**: khách ít ai đồng ý trả toàn bộ trước chưa thấy kết quả; không ghi lại đồng nghĩa không có quy trình nếu vấn đề phát sinh.
+
+> Senior tip: trong hợp đồng, hãy viết rõ "giờ chưa dùng trong tháng có chuyển sang tháng sau không" và "thời gian phản hồi lỗi khẩn cấp bao nhiêu giờ" để hai bên không tranh cãi sau — điều này cũng đúng với hợp đồng retainer (đặt giờ trước theo tháng).`
+},
+{
+  id: 'qz-remote-046',
+  topic: 'remote', level: 'lead', multi: true,
+  q: `Khách hàng nước ngoài đã ba ngày không phản hồi tin nhắn của bạn về một yêu cầu cần họ xác nhận, còn dự án của bạn sắp hết thời gian. Những hành động nào vừa bảo vệ tiến độ, vừa giữ quan hệ khách hàng? (Chọn 2)`,
+  options: [
+    'Nhắc nhẹ một lần kèm liên kết ticket và nói rõ nếu không nhận được phản hồi đến ngày X, yêu cầu sẽ được xem là tạm dừng và bạn có thể nhận việc khác',
+    'Làm tiếp tính năng theo ý bạn đoán để không bị trễ, sau đó yêu cầu khách thanh toán thêm',
+    'Ngừng làm việc với khách vĩnh viễn và báo là khách không chuyên nghiệp',
+    'Không làm thêm bất kỳ việc mới nào cho khách đó cho đến khi có phản hồi, và ghi lại trong ticket ngày bạn đã nhắc lần cuối'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: Nhắc nhẹ kèm liên kết ticket và nêu ngày tự động tạm dừng; không làm thêm việc mới cho khách đó cho đến khi có phản hồi, ghi lại ngày nhắc trong ticket.**
+
+### Vì sao đúng
+Khách nước ngoài phản hồi chậm là tình huống phổ biến (người họ bận, nghỉ lễ ở nước họ, hoặc cần phê duyệt nội bộ lâu). Việc đúng là: (1) nhắc nhẹ một lần, kèm liên kết ticket để khách không phải tìm lại, nêu rõ ngày X ("nếu đến ngày X không có phản hồi, mình xem yêu cầu này tạm dừng và sẽ nhận việc khác") — điều này tạo mốc rõ ràng mà không đòi hỏi khách phải trả lời ngay; (2) không làm thêm việc mới cho khách đó cho đến khi có phản hồi, tránh bộ công việc không xác định (đầu việc không rõ ràng); (3) ghi lại ngày đã nhắc vào ticket làm bằng chứng nếu sau này tranh cãi về tiến độ. Cách này bảo vệ thời gian bạn và vẫn để cửa mở cho khách.
+
+### Vì sao các phương án khác sai
+- **Làm tiếp theo ý đoán, sau đó yêu cầu thanh toán thêm**: việc làm có thể không đúng ý khách, rồi khách từ chối thanh toán; đây là cách nhanh nhất để bị disput (tranh chấp thanh toán).
+- **Ngừng làm việc vĩnh viễn và cáo buộc khách**: phản ứng quá mức, phá hoại quan hệ có thể vẫn có giá trị sau này.
+
+> Senior tip: khi khách nói "chỉ nhỏ thôi" nhưng vẫn chưa phản hồi yêu cầu lớn, hãy trả lời "Chắc chắn làm được, mình ghi vào danh sách yêu cầu nhỏ tuần này và sẽ báo giờ cần thêm trước khi bắt đầu" — vừa chuyên nghiệp, vừa không làm khách cảm thấy bị chối trả thô lỗ.`
+},
+{
+  id: 'qz-remote-047',
+  topic: 'remote', level: 'senior',
+  q: `Bạn gửi commit vào tối hôm nay, và người review ở múi giờ khác sẽ đọc vào sáng hôm sau. Nội dung commit message nào giúp họ hiểu được thay đổi mà không phải nhắn hỏi bạn lại?`,
+  options: [
+    'Viết chỉ một từ "fix" hoặc "update" trong commit message, vì diff trong code đã nói hết',
+    'Gửi commit message bằng tiếng Việt không dấu và viết tắt mạnh, vì người review cũng là người Việt Nam',
+    'Viết chủ đề ngắn gọn (ví dụ "Sửa lỗi tính tổng tiền khi giảm giá âm"), phần body giải thích tại sao thay đổi, ảnh hưởng đến phần nào, và liên kết mã ticket; không viết các từ chung chung như "stuff"',
+    'Không viết commit message, chỉ đẩy code lên và bảo reviewer tự đọc diff'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Chủ đề ngắn gọn, body giải thích tại sao, ảnh hưởng, liên kết ticket, tránh từ chung chung.**
+
+### Vì sao đúng
+Commit message là phần của tài liệu kỹ thuật, đặc biệt quan trọng trong nhóm remote lệch múi giờ vì reviewer đọc vào một lúc khác, không thể nhắn hỏi ngay. Một commit message đạt chuẩn gồm: (1) chủ đề (subject) ngắn gọn mô tả nội dung thay đổi (ví dụ "Sửa lỗi tính tổng tiền khi giảm giá âm"); (2) body giải thích tại sao thay đổi, ảnh hưởng đến phần nào, có ảnh hưởng ngầm chỗ nào không; (3) liên kết mã ticket (ví dụ "Refs #412") để reviewer bấm vào xem yêu cầu gốc. Ví dụ đời thường: giống ghi chú trên hộp hàng nói rõ nội dung là gì, ai đóng, ngày đóng, người nhận mở hộp là biết ngay không phải mở mỗi cái xem.
+
+### Vì sao các phương án khác sai
+- **Chỉ một từ "fix"/"update"**: diff chỉ nói code đổi gì, không nói tại sao; reviewer phải tự mò ý đồ, dễ bỏ sót mục đích.
+- **Tiếng Việt không dấu viết tắt mạnh**: dễ hiểu lầm, và nếu reviewer sau này không phải người Việt (hoặc bạn rời nhóm) thì không hiểu; viết tắt mạnh cũng làm tài liệu khó tìm kiếm.
+- **Không viết commit message**: reviewer phải tự đọc hàng trăm dòng diff để đoán ý, tốn gấp nhiều lần so với viết commit message trước.
+
+> Senior tip: đặt mẫu commit message cho nhóm (ví dụ loại-thay đổi(mục-đích): mô tả ngắn) và bắt buộc liên kết ticket; reviewer đọc chéo nhanh gấp nhiều lần.`
+},
+{
+  id: 'qz-remote-048',
+  topic: 'remote', level: 'lead',
+  q: `Sắp đến Tết Nguyên Đán, nhóm của bạn ít người trực hơn bình thường và phần lớn sẽ nghỉ liên hai tuần. Quản lý vẫn muốn đưa một tính năng mới vào production trước ngày nghỉ. Cách xử lý nào giảm rủi ro sự cố không ai xử lý kịp?`,
+  options: [
+    'Đẩy tính năng mới lên production trước nghỉ vì tính năng đã hoàn thành code, sau đó nghỉ đi và hy vọng không có lỗi',
+    'Hủy tất cả nghỉ và yêu cầu toàn bộ nhóm làm việc liên tục để phát hành tính năng',
+    'Đẩy tính năng mới lên production trong ngày cuối cùng trước nghỉ, vì sau đó sẽ có thời gian sửa lỗi',
+    'Áp dụng code freeze (ngưng cập nhật tính năng mới): chỉ chấp nhận hotfix lỗi khẩn cấp, ghi lỗi không khẩn cấp vào danh sách xử lý sau nghỉ, và thông báo khách/hội đồng quản trị về hạn mức hỗ trợ trong kỳ nghỉ'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Code freeze: chỉ hotfix lỗi khẩn cấp, ghi lỗi không khẩn cấp vào danh sách sau nghỉ, thông báo hạn mức hỗ trợ.**
+
+### Vì sao đúng
+Code freeze (ngưng cập nhật tính năng mới trong một khoảng thời gian) là quy trình chuẩn trước kỳ nghỉ dài (Tết, Giáng sinh, năm mới). Lý do: sau khi đưa tính năng mới, lỗi thường xuất hiện trong 24-48 giờ đầu; nếu toàn bộ nhóm nghỉ thì không ai sửa kịp, khách hàng và người dùng bị ảnh hưởng suốt cả kỳ nghỉ. Trong freeze, chỉ chấp nhận hotfix (sửa lỗi khẩn cấp ngay lập tức) và cần có người trực chịu trách nhiệm. Lỗi không khẩn cấp ghi vào danh sách xử lý sau nghỉ. Thông báo trước cho khách/hội đồng quản trị về hạn mức hỗ trợ trong kỳ nghỉ (ví dụ "lỗi P1 được xử lý trong 4 giờ, lỗi P2 xử lý sau nghỉ") để họ không mong chờ phản hồi ngay lập tức.
+
+### Vì sao các phương án khác sai
+- **Đẩy tính năng mới trước nghỉ và hy vọng không lỗi**: hy vọng không phải kế hoạch; lỗi xuất hiện lúc nửa đêm ngày nghỉ đầu thì không ai sửa.
+- **Hủy tất cả nghỉ**: không bền vững, làm kiệt suy toàn bộ nhóm, và cũng không đảm bảo bạn có người đủ kinh nghiệm sửa lỗi mới.
+- **Đẩy vào ngày cuối cùng trước nghỉ**: đúng là thời điểm nguy hiểm nhất, vì lỗi vừa mới xuất hiện khi mọi người đã bắt đầu nghỉ.
+
+> Senior tip: code freeze không phải "không làm gì cả", mà là "chỉ chấp nhận thay đổi cần thiết và có người trực rõ ràng"; hãy ghi lịch freeze vào calendar nhóm ít nhất một tháng trước.`
+},
+{
+  id: 'qz-remote-049',
+  topic: 'remote', level: 'mid', multi: true,
+  q: `Nhóm remote của bạn gồm thành viên ở ba múi giờ khác nhau. Muốn giữ được thời gian làm việc cùng nhau mà không gây kiệt suy, cách sắp xếp nào hợp lý? (Chọn 2)`,
+  options: [
+    'Yêu cầu mọi người luôn online 24/7 và trả lời tin nhắn ngay lập tức bất kể giờ',
+    'Thiết lập khung giờ trọng tâm (core hours: khoảng giờ tất cả thành viên đồng ý còn online để họp hoặc trả lời nhanh, ví dụ 20:00-22:00 giờ Việt Nam); ngoài khung giờ này làm việc bất đồng bộ',
+    'Không cần sắp xếp gì, cứ nhắn tin kèm theo "@everyone" mỗi khi cần phản hồi nhanh',
+    'Chia sẻ lịch công khai (calendar) cho tất cả thành viên, block thời gian làm sâu (focus time: thời gian không bị gián đoạn để làm việc tập trung) và đánh dấu giờ nghỉ, để người khác biết khi nào liên hệ được'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: Thiết lập core hours với giờ trùng rõ ràng; ngoài khung giờ làm async; chia sẻ calendar công khai kèm focus time và giờ nghỉ.**
+
+### Vì sao đúng
+Nhóm remote ba múi giờ không thể mong đợi ai cũng online toàn thời gian. Core hours là khoảng giờ trùng tất cả đồng ý còn online (ví dụ 20:00-22:00 UTC+7 tương ứng sáng sớm ở Mỹ/Australia) để họp hoặc trả lời nhanh; ngoài core hours, giao tiếp async (bất đồng bộ) và mọi người tự quản lý thời gian. Chia sẻ calendar công khai giúp mọi người biết ai đang rảnh, ai đang focus time (thời gian làm sâu không bị gián đoạn), ai đang nghỉ, từ đó không nhắn sai giờ. Ví dụ đời thường: giống lịch gia đình ghi rõ ai đi làm mấy giờ, ai đang ngủ, để không gọi điện vào đêm khuya.
+
+### Vì sao các phương án khác sai
+- **Luôn online 24/7**: trả lời ngay bất kể giờ dẫn đến kiệt suy và mất ranh giới giữa làm việc và nghỉ ngơi; cũng không thực tế vì mỗi người vẫn cần ngủ.
+- **Nhắn "@everyone" mỗi khi cần**: làm bão thông báo, mọi người đều phải ngừng việc để xem tin nhắn có phải mình không; khi nào cũng khẩn cấp thì chưa gì là khẩn cấp.
+
+> Senior tip: đặt trạng thái "Đang tập trung" ngoài core hours và cập nhật lịch công khai; ai cần trả lời nhanh thì chỉ gọi trong core hours, ngoài đó ghi tin nhắn và chờ.`
+},
+{
+  id: 'qz-remote-050',
+  topic: 'remote', level: 'senior',
+  q: `Sau mỗi sprint hai tuần, nhóm remote của bạn thường gọi họp video một giờ để bình ý (retrospective: cuộc họp xem xét lại sprint để cải thiện quá trình làm việc). Nhiều thành viên cảm thấy mệt mỏi và ít tham gia vì cuộc họp diễn ra vào giờ khuya của họ và kết quả ít được ghi lại. Cách thay đổi nào giúp nhóm cải thiện quá trình một cách hiệu quả và không mất thông tin?`,
+  options: [
+    'Viết retrospective vào tài liệu dùng chung (ví dụ Notion/Confluence): mọi thành viên ghi "gì tốt, gì cần cải thiện, đề xuất hành động" bất đồng bộ trong ba ngày, sau đó chốt các hành động cụ thể kèm người phụ trách và hạn chỉ trong những mâu thuẫn lớn mới gọi video ngắn',
+    'Giữ nguyên họp video một giờ, vì đó là thời điểm duy nhất toàn bộ nhóm gặp mặt trực tiếp',
+    'Bỏ hẳn retrospective, chỉ viết email tóm tắt một câu',
+    'Chỉ leader viết retrospective và thông báo cho mọi người thực hiện'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Viết retrospective vào tài liệu dùng chung bất đồng bộ, chốt hành động có người phụ trách và hạn, chỉ gọi video ngắn khi mâu thuẫn lớn.**
+
+### Vì sao đúng
+Retrospective (cuộc họp xem xét lại sprint để cải thiện) không bắt buộc phải là họp video. Viết vào tài liệu dùng chung (Notion, Confluence, hoặc GitHub discussion) trong ba ngày để mọi thành viên viết vào đúng giờ của mình: "gì tốt, gì cần cải thiện, đề xuất hành động". Sau ba ngày, leader hoặc DRI (directly responsible individual: người cụ thể chịu trách nhiệm) tổng hợp và chốt các hành động cụ thể, mỗi hành động có người phụ trách và hạn. Chỉ gọi video ngắn (ví dụ 15-20 phút) khi có mâu thuẫn lớn cần thảo luận trực tiếp. Kết quả: không ai phải thức khuya, và tất cả ý kiến đều được ghi lại bằng văn bản để tra cứu sau. Ví dụ đời thường: giống sổ phản hồi của khách sạn, mỗi khách viết vào sổ, quản lý đọc xong tổng hợp rồi xử lý, không phải gọi tất cả khách cùng một giờ về một chỗ.
+
+### Vì sao các phương án khác sai
+- **Giữ nguyên họp video một giờ**: thành viên ở múi giờ khác phải thức khuya, dễ buồn ngủ và ít tham gia; hơn nữa kết quả họp nếu không ghi lại sẽ bị quên.
+- **Bỏ hẳn retrospective**: nhóm không có cơ hội cải thiện, các sai lặp lại mãi.
+- **Chỉ leader viết**: bỏ qua kinh nghiệm của các thành viên khác, leader không biết hết những gì đang xảy ra trên thực tế.
+
+> Senior tip: retrospective async nên có mẫu đơn ba cột (Tốt / Cần cải thiện / Hành động đề xuất) và hạn ba ngày; hành động được chốt phải có người phụ trách và hạn, không thì chỉ là danh sách hy vọng.`
+},
 );
 
