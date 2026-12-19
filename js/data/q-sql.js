@@ -13214,7 +13214,7 @@ EXPLAIN SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id;
 work_mem xác định bộ nhớ cho mỗi phép sort/hash. Nếu bảng băm lớn hơn work_mem, PostgreSQL spill ra đĩa (temporary file) ⇒ chậm gấp 10-100 lần. Xem trong EXPLAIN: "Disk: XXXkB" nghĩa là đã tràn.
 ### Lỗi hay gặp
 1. **Tắt enable_nestloop hoặc enable_hashjoin để buộc planner**: chỉ dùng để test, không để production (ảnh hưởng toàn bộ truy vấn khác).
-2. **work_mem quá thấp trên bảng lớn**: hash join spill ra đĩa, query ch đột ngột.
+2. **work_mem quá thấp trên bảng lớn**: hash join spill ra đĩa, query chậm đột ngột.
 3. **Thiếu index trên cột join**: nested loop phải quét toàn bộ bảng trong cho mỗi dòng ngoài.
 ### Trả lời mẫu khi phỏng vấn
 "PostgreSQL có ba loại join: nested loop, hash join, merge join. Nested loop lấy từng dòng bảng ngoài, tra bảng trong — tốt khi bảng nhỏ hoặc có index trên cột join. Hash join đọc bảng nhỏ vào bảng băm trong bộ nhớ, quét bảng lớn — thắng khi bảng lớn không có index, nhưng cần work_mem đủ lớn, nếu không spill ra đĩa và chậm gấp nhiều lần. Merge join yêu cầu cả hai bảng đã sắp xếp theo cột join, sau đó trộn hai dòng — phù hợp khi đã có index sắp xếp. Planner chọn dựa trên kích thước bảng, index, và work_mem. Trên production tôi từng gặp báo cáo chậm do work_mem quá thấp khiến hash join spill ra đĩa; sau khi tăng work_mem cho session đó, query từ 8 giây xuống 600 ms. Luôn dùng EXPLAIN (ANALYZE, BUFFERS) để xem planner chọn loại join nào và có spill ra đĩa không."
