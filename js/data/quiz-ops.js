@@ -10515,4 +10515,232 @@ TTFT 800 ms, TPOT 50 token mỗi giay, câu trả lời 200 token -> thời gian
 
 > Senior tip: Cron expression trong EventBridge Schedule dùng múi giờ bạn chọn (ví dụ Asia/Ho_Chi_Minh), nên không phải tính toán sai lệch UTC theo tay. Kiểm tra lại cron khi đổi múi giờ hoặc khi có giờ mùa hè nếu múi giờ áp dụng.`
 },
+{ id: 'qz-aws-154', topic: 'aws', level: 'mid',
+  q: 'Dịch vụ đặt hàng publish sự kiện {{OrderPlaced}} lên một SNS topic. Ba hệ thống phía sau cần mỗi hệ thống một bản sao sự kiện, nhưng mỗi hệ thống chỉ quan tâm một phần: kho hàng nhận mọi đơn hàng, email chỉ đơn hàng có tùy chọn quà, báo cáo chỉ đơn hàng trên 10 triệu VND. Thiết kế nào phù hợp nhất và ít thay đổi code nhất?',
+  options: [
+    'Tạo 3 SNS topic riêng biệt, dịch vụ đặt hàng publish 3 lần (một lần cho mỗi topic), mỗi topic gắn một SQS queue',
+    'Tạo 1 SNS topic, đăng ký 3 SQS queue, mỗi queue gắn filter policy theo thuộc tính tin nhắn để chỉ nhận sự kiện liên quan',
+    'Tạo 1 SNS topic, đăng ký 3 SQS queue không có filter policy, mỗi consumer tự đọc mọi sự kiện rồi bỏ qua những gì không cần',
+    'Dùng Kinesis Data Streams, 3 consumer đọc cùng stream và mỗi consumer lọc riêng sự kiện của mình'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dùng **một SNS topic kết hợp ba subscription SQS, mỗi subscription gắn filter policy**. SNS fan-out gửi mỗi sự kiện đến mọi subscription, còn filter policy quyết định queue nào nhận tin nhắn dựa trên thuộc tính (ví dụ có quà hay không, giá trị đơn hàng). Dịch vụ đặt hàng chỉ publish một lần, không cần sửa code khi thêm hệ thống mới.
+
+### Cơ chế
+- Publish kèm message attribute (ví dụ {{hasGift=true}}, {{orderValue}}).
+- Mỗi SQS subscription có filter policy; SNS chỉ đẩy tin nhắn đến subscription mà thuộc tính khớp policy.
+- Mỗi queue nhận một bản sao riêng của những sự kiện nó được phép nhận, xử lý độc lập.
+- Sự kiện không khớp policy của subscription nào bị SNS loại bỏ, không gửi vào queue nào.
+
+### Vì sao các phương án còn lại sai
+- **3 SNS topic, publish 3 lần**: publisher phải biết từng topic và publish nhiều lần; mỗi khi thêm hệ thống mới phải sửa code publisher, khó bảo trì.
+- **Không filter policy, mỗi consumer bỏ qua**: mọi queue nhận mọi tin nhắn, consumer phải đọc rồi xóa tin nhắn không cần → tốn chi phí yêu cầu SQS và xử lý rác.
+- **Kinesis**: Kinesis là stream thời gian thực cho nhiều consumer đọc lại record, không phải mô hình pub/sub đẩy từng bản sao vào hàng đợi độc lập có bộ lọc mỗi queue như SNS; quá phức tạp với tình huống này.
+
+> Senior tip: filter policy dùng để phân phối sự kiện đến nhiều downstream độc lập. Nếu cần lưu sự kiện để replay sau này, hãy kết hợp SNS với EventBridge Archive hoặc ghi sự kiện vào S3/event store.`,
+},
+{ id: 'qz-aws-155', topic: 'aws', level: 'senior',
+  q: 'Hàm Lambda được gọi bất đồng bộ khi có object mới được tải lên S3 (tạo ảnh thu nhỏ). Không có người dùng đợi kết quả, nên cold start không quan trọng đối với trải nghiệm người dùng, nhưng đội muốn giảm chi phí và không trả phí giữ instance ấm. Lựa chọn nào phù hợp nhất?',
+  options: [
+    'Bật Provisioned Concurrency để giữ nhiều instance sẵn sàng, trả phí theo giờ cho thời gian giữ ấm',
+    'Bật SnapStart cho Java: khôi phục ảnh JVM sau init, giảm thời gian khởi động, chỉ trả phí khi invoke, không có phí giữ ấm',
+    'Tăng bộ nhớ Lambda lên tối đa để JVM khởi động nhanh hơn, không cần SnapStart',
+    'Gọi hàm Lambda đồng bộ từ ứng dụng web để người dùng thấy cold start ngay và tự ấm lên'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Với xử lý bất đồng bộ (không ai đợi), cold start không ảnh hưởng người dùng, nên không nên trả phí giữ instance ấm. **SnapStart** khôi phục ảnh JVM đã khởi tạo, giảm thời gian init, chỉ tính phí mỗi lần invoke, không có phí giữ ấm — phù hợp và rẻ nhất cho tình huống này.
+
+### Cơ chế
+- Provisioned Concurrency giữ số instance đã khởi tạo sẵn sàng, trả phí theo giờ kể cả khi không có invoke — hợp cho API đồng bộ cần độ trễ ổn định từ request đầu, không hợp cho task nền không ai đợi.
+- SnapStart chụp ảnh JVM sau khi init (cho phiên bản đã publish), invoke tiếp theo khôi phục ảnh ngay, bỏ qua phần lớn init. Java 11+ được hỗ trợ.
+- Vì S3 sự kiện gọi Lambda bất đồng bộ, caller không bị chờ, nên chờ một chút khởi động lần đầu không quan trọng.
+
+### Vì sao các phương án còn lại sai
+- **Provisioned Concurrency**: trả phí giữ ấm theo giờ, cho task nền không ai đợi là lãng phí.
+- **Tăng bộ nhớ tối đa**: JVM khởi động nhanh hơn một chút nhưng vẫn phải init đầy đủ mỗi environment mới, và trả phí cao hơn mỗi invoke; không khắc phục gốc vấn đề chi phí giữ ấm.
+- **Gọi đồng bộ**: làm người dùng phải chờ cold start, ngược lại với yêu cầu, và không giúp giảm chi phí.
+
+> Senior tip: SnapStart chỉ áp dụng cho phiên bản đã publish (alias/phiên bản), không phải bản nháp. Nên publish phiên bản và gọi qua alias.`,
+},
+{ id: 'qz-aws-156', topic: 'aws', level: 'senior', multi: true,
+  q: 'Hệ thống cần dự phòng đối kháng (DR): nếu khu vực chính (ap-southeast-1) bị sự cố lớn, chuyển sang khu vực phụ (ap-northeast-1). So sánh RDS Multi-AZ và Read Replica nằm khu vực khác, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Multi-AZ là dự phòng khu vực, tự động failover sang standby ở khu vực phụ khi khu vực chính mất',
+    'Read Replica cross-region là sao chép bất đồng bộ, có thể bị chậm (replication lag), khi promote thành primary mới có thể mất ít dữ liệu (RPO lớn hơn 0)',
+    'Read Replica tự động failover như Multi-AZ khi primary hỏng, ứng dụng không cần thay đổi endpoint',
+    'Khi khu vực chính mất, promote Read Replica ở khu vực phụ thành primary độc lập rồi trỏ ứng dụng đến endpoint mới'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** Multi-AZ chỉ bảo mật trong **một khu vực** (standby đồng bộ ở AZ khác, failover tự động khi AZ hỏng), không chống sự cố mất toàn khu vực. Read Replica cross-region sao chép bất đồng bộ sang khu vực phụ; khi khẩn cấp, cần **promote replica thành primary độc lập** rồi trỏ ứng dụng đến endpoint mới. Vì sao chép bất đồng bộ, có thể mất ít dữ liệu (RPO lớn hơn không).
+
+### Cơ chế
+- Multi-AZ: primary và standby ở AZ khác nhau cùng khu vực, sao chép đồng bộ, failover tự động khi AZ chính thất bại. Không bảo vệ khi toàn khu vực bị ngắt.
+- Read Replica cross-region: replica ở khu vực khác nhận logs từ primary bất đồng bộ, có lag. Replica **không tự động failover**; khi cần dùng, bạn promote replica thành primary mới (replication ngắt), ứng dụng kết nối endpoint mới.
+
+### Vì sao các phương án còn lại sai
+- **Multi-AZ dự phòng khu vực**: sai, Multi-AZ chỉ dự phòng AZ trong cùng một khu vực.
+- **Read Replica tự động failover**: sai, Read Replica không tự động trở thành primary khi primary hỏng; đó là vai trò của Multi-AZ.
+
+> Senior tip: Multi-AZ giảm RPO gần như không (standby đồng bộ) nhưng chỉ trong khu vực. Đối với DR cross-region, Read Replica + promote thủ công là cách phổ biến, chấp nhận RPO nhỏ do lag sao chép bất đồng bộ. Lập kế hoạch runbook promote và test định kỳ.`,
+},
+{ id: 'qz-aws-157', topic: 'aws', level: 'senior',
+  q: 'Bucket S3 mới tạo, PUT một object thành công. Sau đó ứng dụng **ghi đè (overwrite PUT)** cùng object với nội dung mới và ngay lập tức GET object đó. Khẳng định nào đúng về tính nhất quán đọc-sau-ghi (read-after-write consistency) của S3?',
+  options: [
+    'Không đảm bảo, S3 chỉ strong consistency cho object vừa tạo lần đầu, ghi đè là eventual consistency',
+    'Đảm bảo, S3 có strong read-after-write consistency cho PUT (tạo mới và ghi đè) và DELETE ở mọi vùng AWS, nên GET ngay sẽ thấy nội dung mới',
+    'Chỉ đảm bảo khi bật versioning, chưa bật versioning thì ghi đè là eventual consistency',
+    'Chỉ đảm bảo khi dùng S3 Standard-IA, các tầng lưu trữ khác là eventual consistency'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Từ cuối năm 2020, S3 cung cấp **strong read-after-write consistency cho PUT (tạo mới và ghi đè) và DELETE ở mọi vùng AWS**. Sau khi overwrite PUT thành công, GET ngay lập tức sẽ nhận nội dung mới. Điều này áp dụng cho tất cả tầng lưu trữ (Standard, Standard-IA, Glacier…), không phụ thuộc versioning.
+
+### Cơ chế
+- Khi PUT hoàn tất, bản mới là bản chính thức; mọi GET sau đó tại cùng bucket trả về bản mới (read-your-writes).
+- Trước năm 2020, S3 chỉ eventual consistency cho overwrite PUT và DELETE, nhưng hiện đã được nâng cấp thành strong consistency trên toàn hệ thống.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ object tạo lần đầu strong, ghi đè eventual**: đây là thông tin cũ, không còn đúng từ năm 2020.
+- **Cần bật versioning**: versioning giúp lưu lịch sử và bảo vệ xoá nhầm, không phải điều kiện để strong consistency hoạt động.
+- **Phụ thuộc tầng lưu trữ**: tính nhất quán đọc-sau-ghi là đặc điểm của dịch vụ S3, không gắn với tầng lưu trữ nào.
+
+> Senior tip: dù strong consistency, nếu nhiều ứng dụng cùng ghi đè cùng một object, bản ghi sau cùng sẽ thắng (last write wins) và có thể làm mất dữ liệu của ghi trước. Nên thiết kế khóa đối tượng duy nhất hoặc dùng xử lý xung đột (conditional Put, If-Match) khi cần.`,
+},
+{ id: 'qz-aws-158', topic: 'aws', level: 'mid',
+  q: 'Đội muốn lưu bản sao lưu cơ sở dữ liệu hàng ngày lên S3, giữ 1 năm, hiếm khi khôi phục, nhưng khi khôi phục chấp nhận mất vài giờ. Tầng lưu trữ nào phù hợp nhất và chi phí nào cần lưu ý?',
+  options: [
+    'S3 Intelligent-Tiering, vì tự động di chuyển object giữa các tầng mà không cần quy tắc lifecycle',
+    'S3 Glacier Flexible Retrieval, lưu rẻ, khôi phục trong vài phút đến vài giờ, nhưng có thời gian lưu tối thiểu 90 ngày (xoá trước 90 ngày vẫn tính phí đầy đủ 90 ngày)',
+    'S3 Standard-IA, vì là tầng rẻ nhất cho dữ liệu ít truy cập',
+    'S3 Glacier Deep Archive, vì lưu rẻ nhất và khôi phục ngay lập tức'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dữ liệu sao lưu ít truy cập, giữ lâu, chấp nhận khôi phục trong vài giờ → **S3 Glacier Flexible Retrieval**. Nó hỗ trợ khôi phục nhanh (Expedited vài phút, Standard vài giờ, Bulk vài mười giờ) với chi phí lưu thấp. Lưu ý **thời gian lưu tối thiểu 90 ngày**: nếu xóa hoặc chuyển tier object trước 90 ngày, AWS vẫn tính phí đầy đủ cho 90 ngày.
+
+### Cơ chế
+- Flexible Retrieval: giá lưu thấp hơn Standard-IA, có phí yêu cầu khôi phục, phù hợp dữ liệu truy cập ít (ít nhất một lần mỗi quý).
+- Standard retrieval khoảng 3–5 giờ, phù hợp yêu cầu "vài giờ" trong câu hỏi.
+- Nếu cần milliseconds thì dùng Glacier Instant Retrieval; nếu chấp nhận 12–48 giờ và muốn rẻ nhất thì Deep Archive.
+
+### Vì sao các phương án còn lại sai
+- **Intelligent-Tiering**: phù hợp mẫu truy cập không thể dự đoán, nhưng thu phí theo mỗi object mỗi tháng, không tối hợp cho object sao lưu lớn ít truy cập.
+- **Standard-IA**: thời gian lưu tối thiểu 30 ngày và có phí lấyback, không rẻ bằng Flexible cho dữ liệu lưu lâu hiếm truy cập.
+- **Deep Archive**: lưu rẻ nhất nhưng khôi phục thường 12–48 giờ, quá chậm so với yêu cầu vài giờ, và không phải "khôi phục ngay lập tức".
+
+> Senior tip: trước khi chuyển tier hoặc xóa bản sao lưu, hãy kiểm tra thời gian lưu tối thiểu của tầng đó (Standard-IA 30 ngày, Glacier Flexible 90 ngày, Deep Archive 180 ngày) để không bị tính phí bất ngờ.`,
+},
+{ id: 'qz-aws-159', topic: 'aws', level: 'lead',
+  q: 'Ứng dụng Java chạy ở tài khoản AWS A cần truy cập bucket S3 ở tài khoản AWS B. Không được lưu access key dài hạn của tài khoản B trong ứng dụng. Thiết kế đúng theo least privilege là gì?',
+  options: [
+    'Tạo IAM user ở tài khoản B, lấy access key, lưu vào biến môi trường của ứng dụng ở tài khoản A',
+    'Tạo IAM role ở tài khoản B, đặt trust policy cho phép tài khoản A assume role, ứng dụng gọi {{sts:AssumeRole}} để lấy credentials tạm thời rồi gọi S3',
+    'Gắn AmazonS3FullAccess vào role của instance/task ở tài khoản A, vì role cross-account tự động truy cập mọi bucket',
+    'Làm public bucket S3 ở tài khoản B để ứng dụng ở tài khoản A truy cập không cần credential'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dùng **IAM role cross-account**: tạo role ở tài khoản B, trust policy cho phép tài khoản A assume, ứng dụng gọi {{sts:AssumeRole}} để lấy credentials tạm thời, sau đó dùng credential đó gọi S3 ở tài khoản B. Không lưu access key dài hạn.
+
+### Cơ chế
+- Role ở tài khoản B có trust policy: Principal là tài khoản A (hoặc root ARN của A), Action {{sts:AssumeRole}}.
+- Role cũng cần policy cho phép truy cập bucket S3 mục tiêu (s3:GetObject… trên đúng bucket).
+- Ứng dụng ở tài khoản A gọi AssumeRole, nhận credentials tạm (thường 1 giờ), dùng AWS SDK với credential đó.
+- Bucket policy ở tài khoản B cũng cần cho phép role/account A truy cập (nếu bucket có bucket policy hạn chế).
+
+### Vì sao các phương án còn lại sai
+- **Access key dài hạn của tài khoản B**: vi phạm least privilege, khó xoay, rủi ro rò rỉ nếu ứng dụng bị xâm nhập.
+- **Gắn S3FullAccess vào role tài khoản A**: role của tài khoản A không tự động có quyền vào bucket của tài khoản B; cần role cross-account và bucket policy.
+- **Bucket public**: bất kỳ ai trên internet cũng có thể truy cập, vi phạm bảo mật nghiêm trọng.
+
+> Senior tip: kiểm tra cả ba lớp khi cross-account: trust policy của role (B), permission policy của role (B), và bucket policy của bucket (B). Thiếu một lớp là request bị chặn.`,
+},
+{ id: 'qz-aws-160', topic: 'aws', level: 'mid',
+  q: 'Task AWS Fargate chạy ở private subnet không có NAT Gateway cần pull image Docker từ Amazon ECR (registry riêng của tài khoản). Thiết kế nào giữ traffic trong mạng AWS, không qua internet và không lưu access key trong container?',
+  options: [
+    'Tạo Gateway VPC Endpoint cho S3, vì image layer được tải từ S3',
+    'Tạo Interface VPC Endpoint (AWS PrivateLink) cho ECR: {{com.amazonaws.region.ecr.dkr}} và {{com.amazonaws.region.ecr.api}}, bật Private DNS, Fargate pull qua ENI endpoint trong VPC',
+    'Tạo NAT Gateway ở private subnet, task gọi endpoint công cộng của ECR qua internet',
+    'Để image công khai trên Docker Hub và pull không cần xác thực'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** ECR hỗ trợ **Interface VPC Endpoint (AWS PrivateLink)**. Tạo hai endpoint {{com.amazonaws.region.ecr.dkr}} (tải layer image) và {{com.amazonaws.region.ecr.api}} (gọi API quản lý), bật Private DNS, đặt tại private subnet. Fargate pull image qua ENI endpoint, traffic giữ trong mạng AWS, không qua NAT/internet, không cần access key (dùng task role qua credential tạm thời).
+
+### Cơ chế
+- Endpoint tạo ENI (card mạng ảo) có private IP trong subnet được chọn.
+- Với Private DNS, tên dịch vụ ECR được giải quyết về private IP của ENI endpoint.
+- Task role cấp quyền pulls (ecr:BatchGetImage, ecr:GetDownloadUrlForLayer…) qua credentials tạm thời từ metadata.
+
+### Vì sao các phương án còn lại sai
+- **Gateway Endpoint cho S3**: Gateway endpoint chỉ hỗ trợ S3 và DynamoDB, không phải ECR; dù image layer lưu đằng sau, gọi điều khiển ECR cần interface endpoint.
+- **NAT Gateway**: traffic ra internet, tốn phí NAT Gateway và trái yêu cầu không qua internet.
+- **Docker Hub công khai**: không phù hợp image riêng, không kiểm soát truy cập và lưu trữ image bên ngoài tài khoản.
+
+> Senior tip: Cần cả hai endpoint ECR (dkr + api). Nếu chỉ tạo ecr.dkr thì API quản lý (ví dụ liệt kê image) vẫn không đi qua endpoint được.`,
+},
+{ id: 'qz-aws-161', topic: 'aws', level: 'senior',
+  q: 'API Java có lưu lượng theo mùa rõ rệt: ban đêm 100 request/phút, giờ cao điểm 5000 request/phút, lặp lại mỗi ngày. Alarm ngưỡng tĩnh {{request > 3000/phút}} báo nhầm mỗi trưa dù hệ thống khỏe. Cách đặt alarm hợp lý nhất là gì?',
+  options: [
+    'Tăng số evaluation periods thật dài, vì ngưỡng tĩnh sẽ chính xác khi đánh giá đủ lâu bất cứ giờ nào',
+    'Đặt ngưỡng tĩnh cao hơn đỉnh cao điểm (ví dụ 6000/phút), để alarm không báo nhầm giờ cao điểm',
+    'Dùng CloudWatch Anomaly Detection: alarm trên dải băng học từ lịch sử theo mùa vụ, chỉ báo khi lưu lượng lệch khỏi dải đã học thay vì ngưỡng cố định mọi giờ',
+    'Tắt alarm ban ngày và chỉ bật ban đêm bằng cron, vì nhịp hệ thống cố định theo lịch'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Lưu lượng có **tính mùa vụ** (lặp lại theo giờ trong ngày), ngưỡng cố định luôn sai ở một đầu: đặt thấp báo nhầm giờ cao điểm, đặt cao bỏ sót bất thường ban đêm. **CloudWatch Anomaly Detection** học dải lưu lượng bình thường từ lịch sử và chỉ báo khi giá trị thực ra ngoài dải đó.
+
+### Cơ chế
+- CloudWatch xây dựng mô hình từ dữ liệu lịch sử (khoảng hai tuần để học nhịp ngày và nhịp tuần) và suy ra dải băng (band) kỳ vọng tại mỗi thời điểm, rộng hẹp theo số độ lệch chuẩn cấu hình.
+- Biểu thức metric math {{ANOMALY_DETECTION_BAND(m1, 2)}} tạo biên trên và dưới quanh metric {{m1}}. Alarm vào ALARM khi metric thực ra ngoài dải ở số datapoint yêu cầu.
+- Giờ cao điểm 5000 request/phút nằm trong dải khung giờ cao điểm nên không báo nhầm; ban đêm spike bất thường vẫn phát hiện được.
+
+### Vì sao các phương án còn lại sai
+- **Tăng dài evaluation periods**: chỉ làm alarm chậm và mượt nhiễu, ngưỡng 3000 vẫn tĩnh, giữa trưa mọi datapoint đều trên 3000 nên vẫn báo.
+- **Đặt ngưỡng cao hơn đỉnh cao điểm**: hết báo nhầm buổi trưa nhưng mất khả năng phát hiện: ban đêm tăng gấp 20 lần vẫn dưới ngưỡng 6000 không ai biết.
+- **Tắt alarm theo lịch cố định**: lịch cứng dễ lệch khi ngày lễ, chiến dịch, thay đổi múi giờ; đồng thời tắt khả năng phát hiện bất thường trong khung giờ cao điểm khi cần canh chừng nhất.
+
+> Senior tip: Anomaly Detection cần giai đoạn học lịch sử và có thể báo nhầm vài tuần đầu hoặc khi hệ thống thay đổi quy mô thật sự. Theo dõi và chỉnh độ rộng dải (số độ lệch chuẩn) thay vì tắt tính năng sau vài báo nhầm đầu tiên.`,
+},
+{ id: 'qz-aws-162', topic: 'aws', level: 'senior', multi: true,
+  q: 'Private subnet cần gọi S3 và SQS mà không qua internet/NAT, đồng thời muốn tối ưu chi phí. So sánh Gateway VPC Endpoint và Interface VPC Endpoint, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Gateway Endpoint (hỗ trợ S3 và DynamoDB) thêm route vào route table trỏ tới prefix list, traffic đi qua AWS backbone và **không tính phí sử dụng endpoint**',
+    'Interface Endpoint (PrivateLink) tạo ENI mỗi subnet, có Security Group riêng, tính phí theo giờ cho mỗi AZ và phí xử lý dữ liệu',
+    'Interface Endpoint cũng thêm route vào route table trỏ tới prefix list như Gateway Endpoint',
+    'Gateway Endpoint hỗ trợ mọi dịch vụ AWS (S3, SQS, DynamoDB, CloudWatch…)'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Gateway Endpoint chỉ hỗ trợ **S3 và DynamoDB**: thêm route vào route table, traffic xử lý qua AWS backbone, **miễn phí không tính phí endpoint**. Interface Endpoint (PrivateLink) hỗ trợ phần lớn dịch vụ AWS (SQS, CloudWatch Logs, ECR…): tạo ENI mỗi subnet, có Security Group, tính phí theo giờ cho mỗi AZ và phí xử lý dữ liệu. Với S3 dùng Gateway (miễn phí), với SQS dùng Interface.
+
+### Cơ chế
+- Gateway Endpoint: không có ENI, chỉ thêm route vào route table của subnet; S3/DynamoDB traffic đi qua AWS backbone, không qua internet gateway/NAT.
+- Interface Endpoint: tạo ENI có private IP trong subnet, dùng Private DNS, traffic đi qua ENI endpoint; bảo vệ bằng Security Group của endpoint.
+- Chi phí: Gateway miễn phí; Interface tính mỗi giờ mỗi AZ + phí xử lý dữ liệuGB.
+
+### Vì sao các phương án còn lại sai
+- **Interface thêm route vào route table**: sai, Interface dùng ENI và Private DNS, không thêm route endpoint vào route table.
+- **Gateway hỗ trợ mọi dịch vụ**: sai, Gateway chỉ hỗ trợ S3 và DynamoDB; SQS, CloudWatch Logs, ECR dùng Interface.
+
+> Senior tip: nhớ công thức: request qua VPC endpoint được phép khi **mọi** lớp chính sách liên quan (IAM, endpoint policy, bucket policy, Security Group, NACL) đều cho phép. Thiếu một lớp là AccessDenied.`,
+},
+{ id: 'qz-aws-163', topic: 'aws', level: 'lead',
+  q: 'Stream Kinesis Data Streams hiện có 4 shard, lưu lượng tăng gấp mười lần và thường xuyên nhận lỗi {{ProvisionedThroughputExceededException}}. Cách scale đúng là gì?',
+  options: [
+    'Tăng số shard trực tiếp trên stream đang chạy bằng Console, không cần can thiệp dữ liệu hiện có',
+    'Split shard (reshard): mỗi shard cha chia thành hai shard con, tăng tổng số shard và throughput; stream hiện có không cho thay đổi số shard trực tiếp, phải reshard hoặc tạo stream mới',
+    'Tăng retention period lên 365 ngày để stream chứa nhiều dữ liệu hơn, từ đó tăng throughput',
+    'Dùng một consumer duy nhất đọc toàn bộ stream để không bị chia shard'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Mỗi shard Kinesis có throughput cố định (ghi khoảng 1 MB/s và 1000 bản ghi/giây, đọc 2 MB/s). Khi vượt ngưỡng, stream bị giới hạn throughput (throttled). Cách scale là **reshard**: split shard cha thành hai shard con để tăng tổng số shard và throughput. Không thể thay đổi số shard trực tiếp trên stream đang chạy; phải reshard (split/merge) hoặc tạo stream mới.
+
+### Cơ chế
+- Mỗi shard độc lập: ghi 1 MB/s, 1000 records/s; đọc 2 MB/s tổng cho tất cả consumer của shard đó.
+- Split shard tăng số shard, chia khoảng khóa hash (hash key range) giữa hai shard con, dữ liệu cũ vẫn còn, producer ghi vào shard mới theo khóa partition.
+- Nếu có nhiều consumer đọc độc lập với throughput cao, dùng **Enhanced Fan-out** (mỗi consumer được 2 MB/s đọc riêng) thay vì chung quota 2 MB/s của shard.
+
+### Vì sao các phương án còn lại sai
+- **Tăng shard trực tiếp trên Console**: không có chức năng thay đổi số shard của stream đang chạy; phải reshard.
+- **Tăng retention**: chỉ ảnh hưởng thời gian lưu record (mặc định 24h, tối đa 365 ngày), không ảnh hưởng throughput ghi/đọc.
+- **Một consumer đọc toàn bộ stream**: không giúp tăng throughput shard, còn nếu nhiều consumer thì chia sẻ 2 MB/s của shard (trừ khi dùng Enhanced Fan-out).
+
+> Senior tip: reshard có thể tạm thời làm giảm hiệu năng khi đang Split; hãy lập kế hoạch và theo dõi metric {{ProvisionedThroughputExceededException}} và số shard qua CloudWatch. Đối với nhiều consumer đọc cùng stream, Enhanced Fan-out tránh tranh chấp quota đọc của shard.`,
+}
 );
