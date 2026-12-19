@@ -4379,5 +4379,295 @@ Tôi thiết kế form multi-step với state tập trung Pinia, mỗi step là 
 `,
   tags: ['form', 'multi-step', 'validation', 'cross-step', 'bean-validation', 'accessibility', 'problem-detail'],
   follow: ['@AssertTrue validate cross-field như thế nào', 'ProblemDetail RFC 9457 map field->message', 'aria-invalid aria-describedby dùng cho form lỗi']
+},
+{
+  id: 'frontend-053',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Trang tìm kiếm đơn hàng lớn có nhiều bộ lọc (trang, kích thước trang, ngày, trạng thái). Bạn quản lý bộ lọc ở đâu: trong Pinia state, trên URL query params, hay cả hai? Tại sao F5 và share link phải giữ nguyên bộ lọc?',
+  a: `**Tóm tắt:** Bộ lọc của trang tìm kiếm là một loại state. Pinia state chỉ tồn tại trong phiên trình duyệt (biến mất khi F5 hoặc đóng tab), còn URL query params (đoạn sau dấu ? trong URL, ví dụ /don-hang?trang=2&kichThuoc=20&trangThai=CHO_XU_LY) tồn tại lâu hơn: F5 giữ nguyên, sao chép link gửi cho đồng nghiệp mở được cùng trang, nút Quay lại của trình duyệt hoạt động đúng. Với trang tìm kiếm lớn, nên giữ cả hai: Pinia state dùng để component đọc và hiển thị nhanh, URL query params dùng làm nguồn sự thật duy nhất (source of truth) để chia sẻ và khôi phục sau F5.
+
+### Bộ lọc là state, và URL là nơi lưu state dài hạn
+Query params là cặp khóa-giá trị gắn sau dấu ? trong URL, ngăn cách bằng &, ví dụ ?trang=2&kichThuoc=20. Nó là một phần của địa chỉ trang, nên:
+- Nếu sao chép link và gửi cho đồng nghiệp, họ mở trình duyệt và thấy ngay cùng danh sách đã lọc.
+- Nếu bấm F5, trình duyệt gửi lại cùng URL, code đọc URL và khôi phục bộ lọc, người dùng không phải chọn lại từ đầu.
+- Nút Quay lại (back) của trình duyệt đi theo lịch sử URL, nên bộ lọc trước đó vẫn còn.
+
+Pinia state khác URL ở chỗ chỉ sống trong bộ nhớ trình duyệt tab hiện tại. Đóng tab hoặc F5 (nếu không đọc URL) thì Pinia mất hết. Do đó Pinia dùng cho việc đọc/ghi nhanh trong component, URL dùng cho việc chia sẻ và khôi phục.
+
+### Hai chiều đồng bộ Pinia với URL, từng bước
+1. Khi trang khởi tạo (component mount): đọc query params từ URL, ghi vào Pinia state, rồi gọi API tải dữ liệu theo bộ lọc đó. Đây là chiều URL -> Pinia.
+2. Khi người dùng thay đổi bộ lọc trên giao diện (chọn trạng thái, đổi số dòng mỗi trang): cập nhật Pinia state ngay, đồng thời ghi giá trị mới lên URL bằng history.replaceState (ghi đè entry hiện tại, không tải lại trang và không thêm mục mới vào lịch sử). Đây là chiều Pinia -> URL.
+3. Khi người dùng bấm nút Quay lại hoặc Trang tiếp của trình duyệt: URL thay đổi, code lắng nghe sự kiện popstate, đọc query params mới, ghi vào Pinia, gọi API lại. Đây là chiều URL -> Pinia lần nữa.
+
+Tránh vòng lặp vô hạn: chỉ ghi URL khi giá trị thực sự thay đổi, và chỉ đọc URL vào Pinia khi sự kiện popstate hoặc mount, không đọc liên tục mỗi khi Pinia đổi.
+
+### Ví dụ code (Vue 3 + Pinia + Vue Router)
+~~~text
+// stores/orderFilter.js
+import { defineStore } from 'pinia';
+import { ref } from 'vue';
+import { useRouter } from 'vue-router';
+
+export const useOrderFilterStore = defineStore('orderFilter', () => {
+  const router = useRouter();
+  const trang = ref(1);
+  const kichThuoc = ref(20);
+  const trangThai = ref('');
+
+  // Chiều URL -> Pinia: đọc bộ lọc từ URL khi khởi tạo trang
+  function init() {
+    const query = router.currentRoute.value.query;
+    trang.value = Number(query.trang) || 1;
+    kichThuoc.value = Number(query.kichThuoc) || 20;
+    trangThai.value = query.trangThai || '';
+  }
+
+  // Chiều Pinia -> URL: ghi bộ lọc lên URL, không tải lại trang
+  function setTrang(moi) {
+    trang.value = moi;
+    router.replace({
+      query: { ...router.currentRoute.value.query, trang: String(moi) }
+    });
+  }
+
+  function setTrangThai(moi) {
+    trangThai.value = moi;
+    trang.value = 1; // về trang đầu khi đổi bộ lọc
+    router.replace({
+      query: { ...router.currentRoute.value.query, trangThai: moi, trang: '1' }
+    });
+  }
+
+  return { trang, kichThuoc, trangThai, init, setTrang, setTrangThai };
+});
+~~~
+
+Trong component, gọi store.init() trong onMounted, và gọi store.setTrangThai(...) khi người dùng chọn trạng thái mới. history.replaceState thay cho history.pushState để mỗi lần đổi bộ lọc không thêm một mục mới vào lịch trình trình duyệt; nếu không, người dùng phải bấm Quay lại nhiều lần mới thoát khỏi trang.
+
+### Khi nào dùng URL, khi nào dùng Pinia
+| Tình huống | Nên dùng | Lý do |
+|---|---|---|
+| Bộ lọc tìm kiếm, phân trang, sắp xếp | URL query params | F5 giữ bộ lọc, share link được, nút back dùng |
+| UI state tạm (modal đang mở, đang nhập nháp) | Pinia hoặc ref cục bộ | Không cần chia sẻ, không cần lưu URL |
+| Cần cả hai (bộ lọc tối ưu UX và chia sẻ) | Pinia đọc hiển thị, URL lưu nguyên thông tin | Tất cả lợi ích hai bên |
+
+### Lỗi hay gặp
+- Cập nhật URL xong component đọc lại URL, ghi lại Pinia, Pinia xong ghi lại URL: vòng lặp vô hạn. Cần kiểm tra giá trị cũ và giá trị mới để chỉ ghi khi thực sự thay đổi.
+- Dùng history.pushState thay vì replaceState cho từng lần đổi bộ lọc: mỗi lần nhập là một mục lịch sử, nút Quay lại bị mét nhiều lần. Dùng replaceState.
+- Quên encodeURIComponent khi xây dựng query params thủ công: ký tự khoảng trắng, dấu & và dấu = trong giá trị sẽ hỏng URL.
+- Chỉ lưu bộ lọc ở Pinia: F5 mất bộ lọc, share link không được, nút back không hoạt động, khách hàng phàn nàn.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng có 200.000 đơn, nhân viên kho hàng lọc theo trạng thái CHO_GIAO và trang 5, cửa sổ hiển thị 20 đơn/trang. Ban đầu bộ lọc chỉ lưu ở Pinia. Nhân viên sửa lỗi nhập liệu, bấm F5 để tải lại trang, bộ lọc bị mất, phải chọn lại trạng thái và đánh về trang 5. Khoảng 15 lần mỗi ngày. Sau khi bỏ bộ lọc lên URL (don-hang?trang=5&kichThuoc=20&trangThai=CHO_GIAO), F5 vẫn giữ bộ lọc, nhân viên sao chép liên link thành phần giao cấp để trưởng phòng xem cùng một danh sách, tổng thời gian chọn bộ lọc giảm xuống dưới 10 giây mỗi lần.
+
+### Trả lời mẫu khi phỏng vấn
+Bộ lọc của trang tìm kiếm lớn là một loại state, và ta nên quản lý nó theo hai chiều: Pinia state để component đọc hiển thị nhanh, URL query params để lưu nguyên thông tin, chia sẻ và khôi phục sau F5. Khi trang khởi tạo, ta đọc query params từ URL vào Pinia (chiều URL đến Pinia). Khi người dùng thay đổi bộ lọc, ta cập nhật Pinia và ghi lên URL bằng history.replaceState, không tải lại trang (chiều Pinia đến URL). Nút Quay lại của trình duyệt kích sự kiện popstate, ta đọc URL mới và tải dữ liệu lại. Để tránh vòng lặp vô hạn, chỉ ghi URL khi giá trị thực sự thay đổi. history.pushState thêm mục lịch sử mới mỗi lần, nên cho bộ lọc ta dùng replaceState để nút Quay lại không bị mét. Ví dụ trong hệ thống đơn hàng, bỏ bộ lọc lên URL giảm thời gian chọn bộ lọc xuống dưới 10 giây mỗi lần và cho phép share link xem cùng danh sách.
+
+> Senior tip: Query params lành lạnh, có thể đọc được bởi các công cụ khác (logs, proxy, user share link), nên không lưu thông tin nhạy cảm (mã số thẻ, CMND, token) vào URL. Lưu chỉ mã số đơn hàng hoặc mã trạng thái với giá trị ít nhất.
+`,
+  tags: ['vue3', 'pinia', 'url', 'query-params', 'state-management', 'router'],
+  follow: ['history.pushState và replaceState khác nhau thế nào', 'URL query params là gì', 'bộ lọc lưu Pinia còn URL', 'xử lý sự kiện popstate của trình duyệt']
+},
+{
+  id: 'frontend-054',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng hiển thị 10.000 dòng trở lên và dữ liệu vẫn tiếp tục tăng (ví dụ log hệ thống, lịch sử giao dịch). Bạn kết hợp virtual scroll với tải thêm trang khi cuộn gần cuối như thế nào, để người dùng cuộn liên tục mà không cần biết tổng số trang trước?',
+  a: `**Tóm tắt:** Virtual scroll chỉ render các dòng đang nằm trong khung nhìn (viewport), giúp bảng hàng nghìn dòng vẫn mượt. Nhược điểm của virtual scroll thuần là cần biết tổng số dòng để tính chiều cao của khung ảo. Khi dữ liệu vẫn tiếp tục tăng và ta chưa biết tổng số, ta kết hợp với infinite scroll: khi người dùng cuộn gần cuối màn hình, gọi API lấy trang tiếp theo, gộp vào danh sách hiện tại, chiều cao khung ảo tự tăng, người dùng cuộn liên tục không thấy ngắt và không cần biết tổng số trang trước.
+
+### Virtual scroll là gì, và tại sao cần thêm tải thêm trang
+Virtual scroll dùng một khung ngoài có chiều cao cố định (ví dụ 500px), và một phần nội dung trong đó cao bằng tổng chiều cao tất cả các dòng. Khi cuộn, chỉ render đoạn dòng đang nhìn thấy plus hai dòng đệm trên và dưới, DOM luôn ít (hàng nghìn dòng còn chục dòng). Nhưng để tính tổng chiều cao của khung ảo, cần biết tổng số dòng.
+
+Infinite scroll giải quyết nhược điểm này: không cần biết tổng số trước. Khi cuộn đến mức giới hạn (ví dụ còn 300px đến cuối), gọi API lấy trang tiếp theo, thêm vào danh sách hiện tại. Tổng chiều cao khung tăng dần, cuộn tiếp tục được.
+
+### Kết hợp hai cái, từng bước
+1. Khởi tạo: gọi API trang 1, nhận 50 dòng, hiển thị bằng virtual scroll.
+2. Người dùng cuộn: khi scrollTop đạt ngưỡng (còn 300px đến cuối khung), bắt sự kiện cuộn.
+3. Gọi API trang tiếp theo: nếu đang tải (loading) hoặc đã hết dữ liệu (hasMore = false) thì bỏ qua, tránh gọi trùng.
+4. Gộp dữ liệu: mảng cũ nhận thêm mảng mới (concat), không thay thế toàn bộ mảng. Tổng chiều cao của khung ảo tăng theo số dòng mới.
+5. Giữ vị trí cuộn: sau khi thêm dòng, không reset scrollTop. Màn hình không nhảy lên trên, người dùng tiếp tục cuộn ở vị trí cũ.
+6. Khi dừng: API trả ít hơn kích thước trang, hoặc có trường hasMore = false, hiện Thông báo Hết dữ liệu.
+
+### Ví dụ code
+~~~text
+import { ref } from 'vue';
+
+export function useInfiniteVirtualScroll(fetchPage, pageSize = 50) {
+  const rows = ref([]);           // tất cả dòng đã tải
+  const page = ref(1);            // trang hiện tại của API
+  const hasMore = ref(true);
+  const loading = ref(false);
+  let nearBottomFired = false;    // tránh gọi trùng khi cuộn nhanh
+
+  async function loadMore() {
+    if (loading.value || !hasMore.value) return;
+    loading.value = true;
+    try {
+      const res = await fetchPage({ page: page.value, size: pageSize });
+      const moi = res.data.rows;
+      rows.value = rows.value.concat(moi); // gộp vào cuối, không thay thế
+      page.value = page.value + 1;
+      hasMore.value = moi.length === pageSize;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  function onScroll(event) {
+    const el = event.target;
+    const conLai = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (conLai < 300 && !nearBottomFired) {
+      nearBottomFired = true;
+      loadMore().finally(() => { nearBottomFired = false; });
+    }
+  }
+
+  return { rows, loading, hasMore, onScroll };
+}
+~~~
+
+Trong template, gắn onScroll sự kiện cuộn vào khung ngoài, và dùng v-for qua rows với :key là id của từng dòng (không dùng chỉ số, xem câu frontend-031).
+
+### Virtual scroll thuần vs kết hợp tải thêm trang
+| Tính năng | Dùng khi | Không dùng khi |
+|---|---|---|
+| Virtual scroll thuần | Đã biết tổng số dòng, dữ liệu ít biến đổi | Chưa biết tổng số, dữ liệu tiếp tục tăng |
+| Kết hợp virtual scroll + tải thêm trang | Log, lịch sử giao dịch mới tiếp tục thêm | Cần nhảy tới trang cụ thể, cần tổng số trang |
+| Phân trang server | Cần sắp xếp, lọc, truy vấn CSDL, tổng ít hơn | Muốn cuộn liên tục không chia trang |
+
+### Lỗi hay gặp
+- Cuộn nhanh gọi nhiều API cùng lúc: bị trùng dữ liệu, cần có cờ đang tải và biến lập đầu (nearBottomFired) để gọi một lần duy nhất.
+- Không giữ scrollTop sau khi thêm dòng: màn hình nhảy lên trên, người dùng bị bỏ lỡ luồng.
+- Tổng chiều cao khung sai sau khi thêm dữ liệu: cuộn bị giật, vị trí không khớp nội dung.
+- Không giới hạn tổng số dòng trong bộ nhớ: RAM tăng dần theo thời gian. Nếu không cần dữ liệu cũ, xóa dòng cũ hoặc chỉ giữ N trang gần nhất.
+- Thiếu dòng đệm (buffer): cuộn đến cuối màn hình sẽ thay hết dữ liệu cùng lúc, hình ảnh nhấp nháy.
+
+### Ví dụ đời thực
+Bảng lịch sử giao dịch ngân hàng 10.000 giao dịch và mỗi ngày thêm 2.000 giao dịch mới. Ban đầu render hết: trình duyệt treo khoảng 3 giây. Dùng virtual scroll chỉ render 20-25 dòng: render dưới 50 miligiay. Người dùng cuộn đến cuối trang 1, hệ thống tự động gọi lấy trang 2, thêm 50 giao dịch vào cuối danh sách, chiều cao khung tăng, cuộn liên tục không cần biết tổng số. Lượt gọi API giảm vì có cờ đang tải, ít nhất những lần gọi trùng khi cuộn nhanh.
+
+### Trả lời mẫu khi phỏng vấn
+Virtual scroll chỉ render dòng ở trong khung nhìn được, dùng một khung ngoài có chiều cao bằng tổng chiều cao tất cả dòng và dịch nội dung theo vị trí cuộn, nên bảng 10.000 dòng vẫn mượt. Nhưng virtual scroll thuần cần biết tổng số dòng trước để tính chiều cao khung. Với dữ liệu tiếp tục tăng (log, lịch sử giao dịch), ta kết hợp với infinite scroll: khi cuộn gần cuối màn hình (còn 300px), gọi API lấy trang tiếp, gộp vào danh sách hiện tại bằng concat, chiều cao khung tự tăng, không reset scrollTop nên màn hình không nhay. Có cờ đang tải và biến lập đầu tránh gọi trùng khi cuộn nhanh. API trả ít hơn kích thước trang thì hiện Hết dữ liệu. Với bảng lịch sử 10.000 giao dịch thêm 2.000 mỗi ngày, render giảm từ 3 giây xuống dưới 50 miligiay và cuộn liên tục mượt.
+
+> Senior tip: Nếu cần nhảy tới trang cụ thể (trang 57) hoặc biết tổng số trang, dùng phân trang server thay vì tải thêm trang. Nếu chỉ cần cuộn liên tục, kết hợp virtual scroll + infinite scroll là lựa chọn tốt, nhưng nhớ trong bộ nhớ chỉ giữ số liệu cần thiết để tránh RAM tăng dần.
+`,
+  tags: ['vue3', 'virtual-scroll', 'infinite-scroll', 'pagination', 'table', 'performance'],
+  follow: ['virtual scroll và infinite scroll khác nhau thế nào', 'giữ vị trí cuộn khi thêm dữ liệu', 'giới hạn bộ nhớ cho danh sách dài']
+},
+{
+  id: 'frontend-055',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Form đặt hàng có trường Phương thức thanh toán (thẻ tín dụng / chuyển khoản). Nếu chọn thẻ tín dụng, các trường số thẻ, ngày hết hạn, CVV trở nên bắt buộc; nếu chọn chuyển khoản, các trường này không cần và lỗi cũ phải bị mất. Bạn validate điều kiện này đồng bộ ở client và ở server (Jakarta Bean Validation) như thế nào?',
+  a: `**Tóm tắt:** Validate điều kiện (conditional validation) là quy tắc: trường A bắt buộc chỉ khi trường B có giá trị X, ví dụ số thẻ bắt buộc khi phương thức thanh toán là thẻ tín dụng. Ở client, theo dõi thay đổi của trường điều kiện, bật tắt quy tắc, và xóa lỗi cũ của trường không còn cần. Ở server, dùng Jakarta Bean Validation (@AssertTrue hoặc kiểm tra trong service) và trả HTTP 400 kèm map lỗi theo từng trường, không trả lời chung chung. Client chỉ hỗ trợ trải nghiệm người dùng, server là quyết định cuối cùng.
+
+### Điều kiện validate là gì
+Trong form đặt hàng, số thẻ, ngày hết hạn, CVV chỉ cần khi người dùng chọn thẻ tín dụng. Nếu chọn chuyển khoản, ba trường này bỏ trống, không báo lỗi. Nếu chọn thẻ tín dụng nhưng để trống số thẻ, báo lỗi Số thẻ bắt buộc. Điều kiện này phải kiểm tra ở hai bên: client báo lỗi ngay để người dùng sửa, server kiểm tra lại vì client có thể bỏ qua (gọi API trực tiếp bằng Postman).
+
+### Ở client: theo dõi, bật tắt, xóa lỗi cũ
+1. Tạo biến form chứa phuongThuc, soThe, ngayHetHan, cvv, và biến lỗi chứa lỗi từng trường.
+2. Khi người dùng đổi phuongThuc (chọn thẻ tín dụng hay chuyển khoản), chạy lại validate cho các trường liên quan:
+   - Nếu phuongThuc = THE_TIN_DUNG: soThe, ngayHetHan, cvv bắt buộc. Thiếu thì lỗi ở từng trường.
+   - Nếu phuongThuc = CHUYEN_KHOAN: xóa lỗi cũ của soThe, ngayHetHan, cvv (vì trường này không còn cần), cho phép trống.
+3. Chỉ gửi form khi toàn bộ hợp lệ.
+
+### Ở server: Jakarta Bean Validation
+Dùng @AssertTrue trên phương thức kiểm tra điều kiện, hoặc kiểm tra trong @Service và ném BusinessException được @ExceptionHandler chuyển thành ProblemDetail có map field -> message.
+
+~~~text
+// Client (Vue 3 Composition API)
+export default {
+  setup() {
+    const form = reactive({ phuongThuc: '', soThe: '', ngayHetHan: '', cvv: '' });
+    const errors = ref({});
+
+    function kiemTra() {
+      const loi = {};
+      if (!form.phuongThuc) loi.phuongThuc = 'Chọn phương thức thanh toán';
+      if (form.phuongThuc === 'THE_TIN_DUNG') {
+        if (!form.soThe || form.soThe.trim().length < 13) loi.soThe = 'Số thẻ bắt buộc';
+        if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(form.ngayHetHan)) loi.ngayHetHan = 'Định dạng MM/YY';
+        if (!/^\d{3}$/.test(form.cvv)) loi.cvv = 'CVV phải 3 chữ số';
+      } else {
+        // Chuyển khoản: xóa lỗi cũ của trường không còn cần
+        delete loi.soThe;
+        delete loi.ngayHetHan;
+        delete loi.cvv;
+      }
+      errors.value = loi;
+      return Object.keys(loi).length === 0;
+    }
+
+    // Gọi khi người dùng đổi phương thức
+    function doiPhuongThuc(moi) {
+      form.phuongThuc = moi;
+      kiemTra();
+    }
+
+    return { form, errors, kiemTra, doiPhuongThuc };
+  }
+};
+~~~
+
+~~~java
+// Server (Spring Boot 3.x, Jakarta Bean Validation)
+public class OrderDto {
+  @NotBlank(message = "Chọn phương thức thanh toán")
+  private String phuongThuc;
+
+  private String soThe;
+  private String ngayHetHan;
+  private String cvv;
+
+  @AssertTrue(message = "Số thẻ bắt buộc khi chọn thẻ tín dụng")
+  public boolean isCardFieldsValid() {
+    if (!"THE_TIN_DUNG".equals(phuongThuc)) {
+      return true; // chuyển khoản: không cần kiểm tra thẻ
+    }
+    return soThe != null && soThe.trim().length() >= 13
+        && ngayHetHan != null && ngayHetHan.matches("(0[1-9]|1[0-2])/\\d{2}")
+        && cvv != null && cvv.matches("\\d{3}");
+  }
+}
+
+@RestController
+@RequestMapping("/api")
+public class OrderController {
+  @PostMapping("/orders")
+  public ResponseEntity<?> datHang(@Valid @RequestBody OrderDto dto, BindingResult result) {
+    if (result.hasErrors()) {
+      Map<String, String> loi = result.getFieldErrors().stream().collect(
+        Collectors.toMap(fe -> fe.getField(), fe -> fe.getDefaultMessage(), (a, b) -> a));
+      return ResponseEntity.badRequest().body(loi);
+    }
+    return ResponseEntity.status(201).build();
+  }
+}
+~~~
+
+### Bảng trade-off
+| Tính năng | Client | Server |
+|---|---|---|
+| Kiểm tra bắt buộc, định dạng | Ngay lập tức, không mạng | Sau bấm gửi, có mạng |
+| Điều kiện (thẻ tín dụng => số thẻ bắt buộc) | Bật tắt theo phương thức chọn | @AssertTrue hoặc business rule |
+| Quan trọng | UX, người dùng sửa ngay | Quyết định cuối, không bỏ qua được |
+
+### Lỗi hay gặp
+- Đổi phương thức thanh toán nhưng không xóa lỗi cũ: người dùng chọn chuyển khoản vẫn coi lỗi Số thẻ bắt buộc, khó hiểu sai tại sao.
+- Chỉ validate client: người dùng sửa JSON gửi trực tiếp đến server, bỏ qua quy tắc điều kiện, dữ liệu rác vào CSDL.
+- Server trả lời chung chung (Có lỗi xảy ra): client không biết highlight ô nào.
+- Map lỗi theo tên trường nhưng client đã đổi tên trường: lỗi hiển thị sai ô, hoặc không hiển.
+- Xóa form khi lỗi server: người dùng nhập lại từ đầu.
+
+### Ví dụ đời thực
+Form đặt hàng 25 trường, 500 đơn/ngày. Ban đầu chỉ validate client, 3% đơn thiếu số thẻ do công cụ gọi API trực tiếp. Sau thêm @AssertTrue ở server và lỗi theo từng trường, tỷ lệ đơn thiếu thông tin giảm xuống dưới 0.2%. Them xóa lỗi cũ khi đổi phương thức: người dùng chọn chuyển khoản, lỗi số thẻ cũ mất, không báo lỗi sai ô, tổng thời gian xử lý thu công giảm 10 giờ mỗi tháng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi validate điều kiện ở hai bên. Ở client, form chứa phuongThuc, soThe, ngayHetHan, cvv. Khi người dùng đổi phương thức, ta chạy kiểmTra(): nếu chọn THE_TIN_DUNG, số thẻ, ngày hết hạn, CVV bắt buộc, lỗi ở từng trường; nếu chọn CHUYEN_KHOAN, xóa lỗi cũ của ba trường này bằng delete, bỏ trống. Chỉ gửi form khi toàn bộ hợp lệ. Ở server, Dto có @AssertTrue isCardFieldsValid: nếu phương thuc khác THE_TIN_DUNG thì trả true, ngược lại kiểm tra số thẻ, ngày hết hạn (MM/YY), CVV (3 chữ số). Thua sai, controller trả HTTP 400 kèm map field -> message bằng BindingResult. Client map lỗi theo tên trường camelCase, hiển thị dưới ô tương ứng, focus ô đầu tiên, không xóa form. Lỗi hay gặp là đổi phương thức không xóa lỗi cũ, chỉ validate client để bị bỏ qua, và lỗi chung chung không biết ô nào. Với 500 đơn/ngày, @AssertTrue giảm đơn thiếu từ 3% xuống dưới 0.2%.
+
+> Senior tip: Điều kiện validate ở server phải có trong mọi entry point (controller hoặc service), chỉ ở client là không đủ. Nếu có nhiều quy tắc điều kiện phức hợp (thẻ, chuyển khoản, tiền mặt), xem xét tách thành class validator riêng, không đè tất cả vào một @AssertTrue dài, để test và bảo trì dễ dàng.
+`,
+  tags: ['form', 'validation', 'conditional-validation', 'spring-boot', 'bean-validation', 'asserttrue'],
+  follow: ['@AssertTrue kiểm tra điều kiện thế nào', 'xóa lỗi cũ khi đổi điều kiện', 'validate ở client còn ở server']
 }
 );
