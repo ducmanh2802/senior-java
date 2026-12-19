@@ -83,6 +83,7 @@
       'interview.voiceTest': '🔊 Nghe thử', 'interview.voiceNone': 'Trình duyệt không có giọng đọc, interviewer chỉ hiện chữ.',
       'interview.voiceEdgeHint': 'Mẹo: mở bằng Microsoft Edge để có giọng Natural (HoaiMy, NamMinh) nghe như người thật; Chrome chỉ có giọng máy.',
       'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
+      'interview.voicePitch': 'Trầm ↔ Trong', 'interview.voiceRate': 'Chậm ↔ Nhanh', 'interview.voiceReset': 'Mặc định', 'interview.voiceUsing': 'Đang dùng: {v} ({n} giọng trên máy)',
       'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} câu trả lời, bắt đầu {date}',
       'interview.signIn': 'đăng nhập',
@@ -207,6 +208,7 @@
       'interview.voiceTest': '🔊 Preview', 'interview.voiceNone': 'Your browser has no speech voices; the interviewer is shown as text only.',
       'interview.voiceEdgeHint': 'Tip: open in Microsoft Edge for Natural voices that sound human; Chrome only has robotic ones.',
       'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
+      'interview.voicePitch': 'Deep ↔ Bright', 'interview.voiceRate': 'Slow ↔ Fast', 'interview.voiceReset': 'Default', 'interview.voiceUsing': 'Using: {v} ({n} voices on this device)',
       'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} answers, started {date}',
       'interview.signIn': 'sign in',
@@ -412,7 +414,8 @@
         u.lang = p.lang === 'en' ? 'en-US' : 'vi-VN';
         const voice = p.lang === 'en' ? enVoice : viVoice;
         if (voice) u.voice = voice;
-        u.rate = 1.02;
+        u.rate = vpref.rate || 1.02;
+        u.pitch = vpref.pitch || 1;
         if (i === 0) u.onstart = () => { if (run === this._run) { this.speaking = true; this._notify(); } };
         if (i === parts.length - 1) u.onend = done;
         u.onerror = done;                                   // stop() → interrupted → done (onEnd fires, as before)
@@ -441,6 +444,9 @@
             '<option value="">' + esc(App.t('interview.voiceBest')) + '</option>' +
             list.map(v => '<option value="' + esc(v.name) + '"' + (v.name === vpref[lang] ? ' selected' : '') + '>' + esc(voiceLabel(v)) + '</option>').join('') + '</select></label>';
         };
+        const slider = (key, label, min, max, val) => '<label class="iv-voice-pick"><small class="muted">' + esc(App.t('interview.' + label)) +
+          ' <b data-voice-val="' + key + '">' + Number(val).toFixed(2) + '×</b></small><input type="range" data-voice-num="' + key + '" min="' + min + '" max="' + max +
+          '" step="0.05" value="' + val + '" aria-label="' + esc(App.t('interview.' + label)) + '"></label>';
         const all = speechSynthesis.getVoices();
         const natural = voicesFor(pref.lang).some(v => voiceRank(v) === 0);
         return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' +
@@ -448,7 +454,10 @@
             '<button type="button" class="chip' + (g === v ? ' active' : '') + '" data-v="' + v + '">' + esc(App.t('interview.' + k)) + '</button>').join('') + '</div>' +
           (all.length ? '<div class="row iv-voice-row">' +
             (pref.lang === 'en' ? select('en', App.t('interview.voiceEnOnly')) : select('vi', App.t('interview.voiceVi')) + select('en', App.t('interview.voiceEn'))) +
-            '<button type="button" class="btn sm" data-act="voice-test">' + esc(App.t('interview.voiceTest')) + '</button></div>' : '') +
+            '<button type="button" class="btn sm" data-act="voice-test">' + esc(App.t('interview.voiceTest')) + '</button></div>' +
+            '<div class="row iv-voice-row">' + slider('pitch', 'voicePitch', 0.5, 1.5, vpref.pitch || 1) + slider('rate', 'voiceRate', 0.7, 1.6, vpref.rate || 1.02) +
+            '<button type="button" class="btn sm" data-act="voice-reset">' + esc(App.t('interview.voiceReset')) + '</button></div>' : '') +
+          (all.length ? '<small class="muted">' + esc(App.t('interview.voiceUsing', { v: (voiceFor(pref.lang === 'en' ? 'en' : 'vi') || { name: '—' }).name, n: all.length })) + '</small>' : '') +
           (!all.length ? '<small class="muted">' + esc(App.t('interview.voiceNone')) + '</small>'
             : !natural ? '<small class="muted">' + esc(App.t('interview.voiceEdgeHint')) + '</small>' : '') +
           '</div>';
@@ -850,6 +859,7 @@ saveSession(s);
       function onClick(e) {
         const vg = e.target.closest('[data-voice-gender] .chip');
         if (vg) { vpref.gender = vg.dataset.v; vpref.vi = ''; vpref.en = ''; saveVoice(); setup(); return; }
+        if (e.target.closest('[data-act="voice-reset"]')) { delete vpref.pitch; delete vpref.rate; saveVoice(); setup(); return; }
         if (e.target.closest('[data-act="voice-test"]')) {
           const m = tts.muted; tts.muted = false;
           tts.speak(App.t(pref.lang === 'en' ? 'interview.voiceSampleEn' : 'interview.voiceSampleVi'), pref.lang);
@@ -940,6 +950,12 @@ case 'handsfree': handsFree = !handsFree; session(); if (handsFree && !busy) lis
         }
       }
       function onInput(e) {
+        const num = e.target.closest('[data-voice-num]');
+        if (num) {
+          const key = num.dataset.voiceNum; vpref[key] = Number(num.value); saveVoice();
+          const out = root.querySelector('[data-voice-val="' + key + '"]'); if (out) out.textContent = vpref[key].toFixed(2) + '×';
+          return;
+        }
         if (!e.target.matches('#iv-jd-text')) return;
         try { localStorage.setItem(JD_KEY, e.target.value); localStorage.removeItem(JD_RESULT_KEY); } catch (err) { /* storage unavailable */ }
         const result = root.querySelector('.iv-jd-result');
