@@ -19255,7 +19255,319 @@ Theo RFC 9110, **POST không idempotent**: mỗi lần gọi ý định tạo m�
 - **Gửi lại bằng GET**: GET là đọc dữ liệu, không thể dùng để tạo đơn hàng; thay đổi method là thay đổi ý nghĩa nghiệp vụ.
 
 > Senior tip: mọi API tạo tài nguyên (POST) hoặc tác vụ ghi dữ liệu có thể bị retry do mạng lỗi phải thiết kế idempotency (Idempotency-Key hay kiểm tra business key trùng). Đừng tin rằng "mạng stall hiếm" thì bỏ qua, vì trên production với hàng triệu yêu cầu, stall hiển nhiên sẽ xảy ra.`
-  }
+  },
+{
+  id: 'qz-sql-097',
+  topic: 'sql', level: 'mid',
+  q: `Bảng {{customers}} có 100 khách. Mỗi khách có tối đa một đơn: 10 khách chưa từng đặt hàng, 15 khách có một đơn nhưng status không phải {{'PAID'}}, còn 75 khách có một đơn {{PAID}}. Chạy:
+~~~sql
+SELECT c.id, c.name, o.id AS order_id, o.amount
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE o.status = 'PAID';
+~~~
+Số dòng trả về và điều gì xảy ra với 15 khách có đơn không PAID?`,
+  options: [
+    '100 dòng: LEFT JOIN giữ mọi khách, khách không có đơn PAID hiện với các cột orders là NULL',
+    '75 dòng: WHERE chạy sau khi đã nối bảng nên lọc cả dòng NULL mở rộng; hiệu quả là INNER JOIN, 10 khách không đơn và 15 khách có đơn không PAID đều mất',
+    'Báo lỗi vì không đặt điều kiện status trong ON như chuẩn cho LEFT JOIN',
+    '100 dòng nhưng 25 dòng có o.status = NULL và vẫn được trả vì LEFT JOIN'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 75 dòng; WHERE lọc sau khi JOIN nên khách không có đơn PAID (10 không đơn và 15 có đơn không PAID) bị loại, kết quả hiệu quả như INNER JOIN.**
+
+### Vì sao đúng
+LEFT JOIN bảo toàn mọi dòng của bảng trái (customers). Với khách không khớp đơn nào, PostgreSQL vẫn tạo một dòng kết quả và điền NULL cho tất cả cột của orders. Nhưng WHERE được đánh giá sau khi JOIN xong; thứ tự logic là FROM → ON/JOIN → WHERE → GROUP BY → HAVING → SELECT. Vì vậy điều kiện o.status = 'PAID' áp lên cả dòng mở rộng. So sánh NULL với 'PAID' cho UNKNOWN (không phải TRUE), nên dòng đó bị lọc. Kết quả chỉ còn khách có đơn PAID: 75 dòng (mỗi khách một đơn PAID). Đây là INNER JOIN với thêm điều kiện status.
+
+### Vì sao các phương án còn lại sai
+- **100 dòng**: sai, LEFT JOIN chỉ bảo toàn bảng trái cho đến khi WHERE lọc; dòng không đạt TRUE vẫn bị loại.
+- **Báo lỗi**: sai, đặt điều kiện của bảng phải join trong WHERE là hợp lệ cú pháp; nó chỉ đổi ngữ nghĩa so với đặt trong ON.
+- **100 dòng với o.status NULL**: sai, dòng NULL có o.status = NULL, so sánh cho UNKNOWN nên không được trả.
+
+### Ví dụ số liệu
+100 khách, mỗi khách tối đa một đơn. JOIN cho đúng 100 dòng: 10 dòng orders toàn NULL (khách không đơn), 15 dòng có đơn không PAID, 75 dòng có đơn PAID. WHERE o.status = 'PAID' giữ 75 dòng và bỏ 25 dòng còn lại.
+
+> Senior tip: điều kiện lọc trên bảng phải join nên đặt trong ON nếu muốn giữ hết dòng trái: LEFT JOIN ... ON o.customer_id = c.id AND o.status = 'PAID'. Khi đó 100 khách vẫn hiện, 25 khách có cột orders NULL. Đây là khác biệt dễ gây bug khi viết báo cáo.`
+  },
+  {
+    id: 'qz-sql-098',
+    topic: 'sql', level: 'senior',
+    q: `Bảng {{customers}} có 100 khách (id là PK, không NULL). Bảng {{orders}} có 200 đơn; 10 khách chưa từng đặt hàng, 90 khách còn lại có ít nhất một đơn. Chạy:
+~~~sql
+SELECT c.id, COUNT(*) AS so_don, COUNT(o.id) AS so_don_co_id
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+GROUP BY c.id;
+~~~
+Kết quả cho một khách chưa có đơn là gì?`,
+    options: [
+      'COUNT(*) = 0 và COUNT(o.id) = 0 vì LEFT JOIN không tạo dòng cho khách không có đơn',
+      'COUNT(*) = 1 (một dòng với orders toàn NULL sau khi mở rộng) và COUNT(o.id) = 0; khách có đơn thì hai cột bằng số đơn vì o.id là PK không NULL',
+      'COUNT(*) = 0 và COUNT(o.id) = 1',
+      'COUNT(*) báo lỗi vì o.id có thể là NULL'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: COUNT(*) = 1 và COUNT(o.id) = 0 cho khách chưa có đơn; khách có đơn thì cả hai bằng số đơn.**
+
+### Vì sao đúng
+LEFT JOIN tạo một dòng kết quả cho mọi khách, kể cả khách không khớp. Với khách không có đơn, PostgreSQL vẫn sinh một dòng và điền NULL cho các cột của orders. COUNT(*) đếm **số dòng**, nên dòng mở rộng đó được tính là 1. COUNT(o.id) đếm **số giá trị không NULL** của o.id; vì o.id là NULL trong dòng mở rộng này nên kết quả là 0. Đây là lý do khi đếm số bản ghi của bảng phải join, nên dùng COUNT(cột khoá/bắt buộc) thay vì COUNT(*).
+
+Với khách có đơn, mỗi đơn tạo một dòng và o.id không NULL (PK), nên COUNT(*) và COUNT(o.id) đều bằng số đơn. Nếu o.id có thể NULL (không phải PK), hai cột có thể khác nhau; nhưng trong thiết kế tốt, khoá đơn luôn không NULL.
+
+### Vì sao các phương án còn lại sai
+- **Cả hai 0**: sai, LEFT JOIN có dòng mở rộng nên COUNT(*) = 1; chỉ COUNT(o.id) mới 0.
+- **COUNT(*) = 0, COUNT(o.id) = 1**: sai, ngược hoàn toàn với cách đếm của hai hàm.
+- **Báo lỗi**: sai, COUNT chấp nhận cột có NULL; nó tự bỏ qua giá trị NULL.
+
+### Ví dụ đời thực
+Bảng khách 100, đơn 200, 10 khách không đơn. Nếu dùng COUNT(*) để báo "số đơn", 10 khách sẽ bị báo 1 đơn dù thực tế 0. Dùng COUNT(o.id) cho đúng. Trong báo cáo doanh thu, đếm đơn bằng COUNT(*) sau LEFT JOIN là lỗi âm thầm rất hay gặp.
+
+> Senior tip: quy tắc nhanh — sau LEFT JOIN, đếm bảng phải dùng bằng COUNT(BK.primaryKey) hoặc COUNT(BK.col_not_null); COUNT(*) chỉ dùng khi bạn muốn đếm cả dòng không khớp. Và nhớ DISTINCT nếu một khách có nhiều đơn và bạn chỉ muốn đếm khách.`
+  },
+  {
+    id: 'qz-sql-099',
+    topic: 'sql', level: 'senior',
+    multi: true,
+    q: `Về window function trong PostgreSQL, phát biểu nào đúng? (Chọn 2)`,
+    options: [
+      'Window function được đánh giá sau WHERE, GROUP BY và HAVING nên không thể gọi trực tiếp trong WHERE; muốn lọc theo giá trị window thì bọc truy vấn trong subquery/CTE.',
+      'Window function có thể dùng trong SELECT và ORDER BY và trả về từng dòng gốc kèm giá trị tính theo cửa sổ, nên không buộc phải gộp nhóm như GROUP BY.',
+      'Trong cùng một câu lệnh không thể dùng cả GROUP BY và window function.',
+      'Mọi window function phải có OVER (PARTITION BY ... ORDER BY ...) mới hợp lệ; OVER () là sai.'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: window function chạy sau WHERE/GROUP BY/HAVING nên không dùng được trực tiếp trong WHERE (phải bọc subquery/CTE), và nó có thể dùng trong SELECT/ORDER BY để giữ từng dòng gốc kèm giá trị cửa sổ, không bắt buộc gộp nhóm.**
+
+### Vì sao 0 đúng
+SQL đánh giá các lớp theo thứ tự logic: FROM/JOIN → WHERE → GROUP BY → HAVING → SELECT/window → ORDER BY → LIMIT. Window function được tính ở lớp sau SELECT, sau khi các dòng đã được lọc và gom nhóm. Vì vậy bạn không thể viết {{SUM(amount) OVER ()}} > 100 trong WHERE: cửa sổ chưa tồn tại lúc đó. Cách đúng là bọc: SELECT * FROM (SELECT ..., SUM(amount) OVER () AS tong FROM orders) t WHERE t.tong > 100, hoặc dùng CTE.
+
+### Vì sao 1 đúng
+Window function khác GROUP BY ở chỗ nó không gộp dòng. GROUP BY trả một dòng mỗi nhóm; window function trả nhiều dòng, mỗi dòng gốc vẫn hiện và thêm cột tính theo cửa sổ (ví dụ tổng cả nhóm). Nó có thể đặt trong SELECT và ORDER BY, nên dùng được khi bạn cần cả chi tiết lẫn tổng/tiền lẻ.
+
+### Vì sao 2 và 3 sai
+- **Không thể dùng cả GROUP BY và window**: sai, hai khái niệm bổ sung; bạn có GROUP BY để gom và window trên kết quả (hoặc window trước khi GROUP BY ở lớp ngoài) trong cùng truy vấn.
+- **Bắt buộc PARTITION BY và ORDER BY**: sai, OVER có thể để trống (OVER ()) cho toàn bộ kết quả; PARTITION BY và ORDER BY đều tuỳ chọn, chỉ ORDER BY mới ảnh hưởng thứ tự và frame. OVER (PARTITION BY dept) vẫn hợp lệ khi không ORDER BY.
+
+### Đi từng bước cho người mới
+Hãy hình dung cửa sổ là một "khuôn" tính giá trị cho từng dòng mà không xóa dòng khác. WHERE là cái lọc danh sách trước khi tính; nên không thể dùng kết quả của cái khuôn để lọc danh sách ngay. Bọc lại là tạo một bảng trung gian rồi lọc ở lớp ngoài, như hai bước làm việc.
+
+> Senior tip: khi cần lọc theo giá trị window, hãy tách thành subquery/CTE và lọc ở lớp ngoài; đừng cố đặt window trong WHERE. Với truy vấn phức tạp, CTE giúp đọc rõ nhưng nên đo EXPLAIN vì PostgreSQL có thể tối ưu thế nào cho từng phiên bản.`
+  },
+  {
+    id: 'qz-sql-100',
+    topic: 'sql', level: 'senior',
+    q: `Bảng {{products}} có id từ 1 đến 10. Chạy:
+~~~sql
+SELECT id FROM products WHERE id IN (1, 2, NULL);
+~~~
+Có bao nhiêu dòng trả về và vì sao?`,
+    options: [
+      'Trả 1, 2 và thêm một dòng id NULL nếu bảng có id NULL',
+      'Trả 1 và 2; các id còn lại không khớp vì so sánh với NULL cho UNKNOWN và bị lọc, câu lệnh vẫn chạy không lỗi',
+      'Trả cả 10 id vì NULL trong IN được coi là khớp mọi giá trị',
+      'Báo lỗi vì IN không cho phép NULL trong danh sách'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: trả 1 và 2; các id còn lại không khớp vì so sánh với NULL cho UNKNOWN và bị lọc, câu lệnh vẫn chạy không lỗi.**
+
+### Vì sao đúng
+{{x IN (a, b, c)}} tương đương với {{x = a OR x = b OR x = c}}. Khi một phần tử là NULL, biểu thức trở thành {{x = 1 OR x = 2 OR x = NULL}}. Nếu x = 1 hoặc x = 2 thì TRUE, dòng được trả. Nếu x là 3..10, hai so sánh đầu là FALSE và so sánh với NULL là UNKNOWN; FALSE OR FALSE OR UNKNOWN = UNKNOWN. WHERE chỉ giữ TRUE, nên các dòng 3..10 bị lọc. Không có lỗi cú pháp, và NULL không tự khớp.
+
+### Vì sao các phương án còn lại sai
+- **Thêm dòng id NULL**: sai, id là PK nên không NULL; hơn nữa NULL IN (...) cũng không TRUE. Nếu cột có NULL, dòng NULL vẫn không được trả bởi IN chứa NULL.
+- **Trả cả 10 id**: sai, NULL không khớp mọi thứ trong IN; logic ba giá trị giữ nó thành UNKNOWN.
+- **Báo lỗi**: sai, IN chấp nhận NULL trong danh sách; chỉ là kết quả lọc, không lỗi.
+
+### Ví dụ số liệu
+products id 1..10. IN (1,2,NULL) trả id 1 và 2. Nếu muốn "id là 1, 2, hoặc NULL" một cách rõ ràng, viết {{WHERE id = 1 OR id = 2 OR id IS NULL}}. Đừng trông vào IN để biểu thị NULL.
+
+> Senior tip: NULL trong danh sách IN/NOT IN thường là bug ngầm. Khi dữ liệu dễ có NULL (cột nullable), hãy kiểm tra dữ liệu đầu vào hoặc viết điều kiện tường minh với {{IS NULL}}. Với IN lấy từ subquery có cột nullable, hãy lọc {{IS NOT NULL}} hoặc chuyển sang NOT EXISTS/LEFT JOIN ... IS NULL tuỳ ngữ nghĩa.`
+  },
+  {
+    id: 'qz-sql-101',
+    topic: 'sql', level: 'lead',
+    q: `Có index {{CREATE INDEX idx_orders_created_status ON orders (created_at, status);}}. Truy vấn:
+~~~sql
+SELECT id FROM orders WHERE status = 'PAID' AND created_at >= '2026-01-01';
+~~~
+Vì sao index này thường không tối ưu bằng index tạo theo thứ tự (status, created_at)?`,
+    options: [
+      'Index không dùng được vì có hai điều kiện và một điều kiện là khoảng',
+      'Index bắt đầu bằng created_at nên chỉ dùng được để tìm vùng created_at từ mốc bắt đầu; status nằm sau cột khoảng nên thường không dùng để thu hẹp phạm vi seek, PostgreSQL phải quét nhiều hơn rồi lọc status. Đặt cột equality trước (status, created_at) mới seek được cả hai',
+      'Index chỉ dùng được nếu cả hai điều kiện là so sánh bằng; có khoảng thì bỏ qua index',
+      'Index (created_at, status) luôn tốt hơn vì created_at là cột thời gian'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: index (created_at, status) chỉ seek được phần created_at; status sau cột khoảng thường không dùng để thu hẹp phạm vi, nên (status, created_at) phù hợp hơn khi query có equality trên status và range trên created_at.**
+
+### Vì sao đúng
+B-tree index sắp xếp theo khóa kép: trước hết created_at, các bản ghi cùng created_at thì theo status. Với điều kiện khoảng trên created_at, PostgreSQL tìm được điểm bắt đầu (created_at >= mốc) rồi quét các entry theo thứ tự created_at. Vì created_at là cột đầu và có range, status nằm sau nó trong khóa; PostgreSQL thường không dùng status để "nhảy" qua các entry mà phải đọc và lọc trong vùng đã quét. Vẫn có thể dùng status như điều kiện lọc trên index, nhưng phạm vi scan rộng hơn. Với index (status, created_at), nó seek status = 'PAID' (một đoạn liên tục) rồi trong đoạn đó seek created_at >= mốc, thường ít entry hơn.
+
+Đây là nguyên tắc: cột equality nên đứng trước cột range; cột sau range không giúp thu hẹp phạm vi seek (dù có thể dùng để lọc). Index cũng có thể dùng cho truy vấn chỉ có created_at hoặc có cả hai, nhưng thứ tự quyết định hiệu quả.
+
+### Vì sao các phương án còn lại sai
+- **Không dùng được**: sai, index vẫn có thể dùng cho created_at (và lọc status), chỉ là hiệu quả kém hơn.
+- **Cả hai phải bằng**: sai, index hỗ trợ range trên cột sau các cột equality; có range không làm mất index.
+- **Luôn tốt hơn**: sai, thứ tự phụ thuộc truy vấn; index (created_at, status) tốt cho query chỉ lọc theo thời gian hoặc range trước.
+
+### Ví dụ số liệu
+Giả sử 10 triệu đơn, 1 triệu là PAID, mốc thời gian phủ 20% bảng. Index (created_at, status): quét khoảng 2 triệu dòng theo thời gian rồi lọc status, có thể đọc ~2 triệu entry. Index (status, created_at): seek PAID (1 triệu entry) rồi trong đó lọc thời gian, thường ít hơn. Số liệu minh hoạ, thực tế phụ thuộc phân bố.
+
+> Senior tip: khi thiết kế composite index, hãy xếp cột theo mẫu truy vấn: equality trước, range sau, cột chọn lọc cao và dùng thường xuyên lên đầu. Đừng tối ưu theo cảm tính; chạy EXPLAIN (ANALYZE, BUFFERS) so sánh cả hai index. Cũng nhớ index nhiều cột có chi tiết ghi/ cập nhật; thêm index không phải miễn phí.`
+  },
+  {
+    id: 'qz-sql-102',
+    topic: 'sql', level: 'senior',
+    multi: true,
+    q: `EXPLAIN (ANALYZE, BUFFERS) cho thấy {{Bitmap Heap Scan on orders}} với {{Recheck Cond: (status = 'PAID')}} và {{Rows Removed by Filter: 90000}}. Phát biểu nào đúng? (Chọn 2)`,
+    options: [
+      'Bitmap thường được chọn khi ước lượng nhiều hàng/selectivity thấp: nó gom vị trí các row vào bitmap rồi đọc heap theo thứ tự page, giảm I/O ngẫu nhiên; với rất ít hàng, Index Scan thường nhanh hơn',
+      'Rows Removed by Filter lớn nghĩa là PostgreSQL đọc nhiều hàng/page nhưng bỏ qua vì điều kiện không khớp (hoặc recheck); dấu hiệu selectivity thấp/condition chưa nằm trong index, nên cân nhắc index/partial index/ANALYZE',
+      'Bitmap Heap Scan luôn nhanh hơn Index Scan vì đọc ít page hơn',
+      'Bitmap Index Scan dùng được cho mọi truy vấn, kể cả truy vấn chỉ trả một hàng, và luôn thay Index Scan'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: Bitmap hợp cho trường hợp nhiều hàng/selectivity thấp và giảm I/O ngẫu nhiên, còn Rows Removed by Filter lớn cho thấy đọc nhiều mà lọc nhiều, cần xem lại selectivity/index.**
+
+### Vì sao 0 đúng
+PostgreSQL có nhiều cách truy cập: Index Scan (đọc index rồi heap theo từng row, có thể ngẫu nhiên), Bitmap Index Scan (xây bitmap các page/row khớp) rồi Bitmap Heap Scan (đọc các page đó theo thứ tự vật lý). Khi ước lượng trả nhiều hàng, việc nhảy lung tung qua heap có thể tốn I/O; bitmap cho phép đọc page gần nhau một lần, có thể nhanh hơn. Ngược lại, nếu chỉ một vài hàng, Index Scan đọc ít row và thường nhanh hơn. Lựa chọn do planner dựa cost/statistics, không phải luật cứng.
+
+### Vì sao 1 đúng
+Rows Removed by Filter là số row đọc nhưng bị loại bởi điều kiện lọc (có thể là điều kiện không có trong index, hoặc recheck của bitmap lossy). Số lớn nghĩa là truy vấn đọc nhiều dữ liệu nhưng chỉ giữ ít, dấu hiệu selectivity kém: index chưa đủ chọn lọc, hoặc điều kiện lọc nằm ngoài index, hoặc statistics cũ. Cách xử lý: tạo index/partial index cho điều kiện lọc, chạy ANALYZE cập nhật statistics, hoặc đổi query (ví dụ lọc sớm hơn). Cần xem cả Buffers để biết page đọc bao nhiêu.
+
+### Vì sao 2 và 3 sai
+- **Luôn nhanh hơn**: sai, với rất ít hàng Index Scan thường tốt hơn; bitmap có overhead dựng bitmap và đọc heap.
+- **Dùng được cho mọi truy vấn và luôn thay Index Scan**: sai, planner chọn theo cost; bitmap không phải mặc định, và truy vấn trả một hàng thường dùng Index Scan.
+
+### Đi từng bước cho người mới
+Hãy nhớ ba node: Bitmap Index Scan xây danh sách vị trí, Bitmap Heap Scan đọc page theo thứ tự, và Filter/Recheck loại row. Nếu Rows Removed lớn, vấn đề thường nằm ở chọn lọc dữ liệu hoặc index, không chỉ ở cách đọc. So sánh với Index Scan bằng EXPLAIN (ANALYZE, BUFFERS) và nhìn actual rows/loops.
+
+> Senior tip: bitmap lossy (khi work_mem không đủ) có thể phải recheck, làm tăng Rows Removed và thời gian; nếu thấy vậy, tăng work_mem cho query hoặc xem lại index/partial index. Đừng tối ưu dựa chỉ vào cost ước lượng; luôn dùng ANALYZE và số liệu thực tế.`
+  },
+  {
+    id: 'qz-sql-103',
+    topic: 'sql', level: 'senior',
+    q: `Bảng {{customers}} có 1.000 dòng, cột {{country}} cho phép NULL và có 40 dòng country = NULL. Chạy:
+~~~sql
+SELECT id FROM customers WHERE country NOT IN ('VN', 'US');
+~~~
+Kết quả trả về như thế nào?`,
+    options: [
+      'Trả 1.000 dòng, vì NULL được coi là không nằm trong danh sách nên vẫn được trả',
+      'Trả các country không rỗng và không nằm trong (VN, US); 40 dòng country NULL bị loại vì NULL NOT IN (...) là UNKNOWN chứ không phải TRUE',
+      'Báo lỗi vì NOT IN không chấp nhận cột có NULL',
+      'Trả 960 dòng: 40 dòng NULL được thêm vào vì NULL được coi là giá trị khác mọi giá trị'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: trả các country không rỗng và không nằm trong (VN, US); 40 dòng country NULL bị loại vì NULL NOT IN (...) là UNKNOWN.**
+
+### Vì sao đúng
+NOT IN là danh sách các so sánh !=. Với country = NULL, mỗi so sánh NULL != 'VN' và NULL != 'US' đều UNKNOWN. Toán tử AND/OR giữ UNKNOWN, và WHERE chỉ giữ TRUE. Nên 40 dòng NULL bị loại. Đây là cùng nguyên tắc với NOT IN subquery có NULL, nhưng ở đây NULL nằm ở cột bên trái (dữ liệu người dùng), không phải trong danh sách.
+
+### Vì sao các phương án còn lại sai
+- **Trả 1.000**: sai, NULL không tự được coi là khớp/không khớp theo nghĩa TRUE; nó UNKNOWN và bị lọc.
+- **Báo lỗi**: sai, NOT IN chấp nhận cột nullable; chỉ là ngữ nghĩa.
+- **Thêm 40 dòng NULL**: sai, NULL không thành TRUE cho NOT IN.
+
+### Ví dụ số liệu
+1.000 khách, 40 country NULL, 960 có giá trị. Nếu 900 có country khác VN/US và 60 là VN/US, kết quả trả 900 dòng, không gồm 40 NULL. Nếu muốn bao gồm cả khách chưa biết quốc gia, viết rõ: {{WHERE country NOT IN ('VN','US') OR country IS NULL}}.
+
+### Đi từng bước cho người mới
+Hãy nhớ: NULL là "không biết", không phải một giá trị. So sánh bất kỳ gì với NULL cho UNKNOWN. WHERE chỉ giữ TRUE. Vì vậy mọi điều kiện có cột NULL cần nghĩ tới trường hợp "không biết" có nên được lấy hay không, và viết tường minh nếu có.
+
+> Senior tip: khi đọc code có NOT IN/NOT EXISTS/<> trên cột nullable, hãy tự hỏi: cột này có NULL không? Nếu có, kết quả có thể âm thầm thiếu dòng. Trong review, đây là checklist nhanh.`
+  },
+  {
+    id: 'qz-sql-104',
+    topic: 'sql', level: 'senior',
+    q: `Về {{INSERT ... ON CONFLICT DO NOTHING ... RETURNING}} trên PostgreSQL, phát biểu nào đúng?`,
+    options: [
+      'RETURNING luôn trả đúng một dòng cho mỗi dòng trong câu INSERT, kể cả khi DO NOTHING bỏ qua do xung đột',
+      'RETURNING chỉ trả hàng đã thực sự chèn hoặc cập nhật; với DO NOTHING và xung đột, không có dòng nào được trả cho dòng đó, nên client có thể nhận 0 dòng dù lệnh thành công',
+      'RETURNING báo lỗi khi DO NOTHING bỏ qua một dòng',
+      'DO NOTHING tự động trả lại bản ghi cũ đang có trong bảng thay vì không trả gì'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: RETURNING chỉ trả hàng đã thực sự chèn hoặc cập nhật; với DO NOTHING và xung đột, không có dòng nào được trả cho dòng đó, nên client có thể nhận 0 dòng dù lệnh thành công.**
+
+### Vì sao đúng
+ON CONFLICT DO NOTHING bỏ qua dòng xung đột và không thay đổi dữ liệu. RETURNING trả về các dòng do lệnh INSERT tạo ra (và với DO UPDATE, dòng bị cập nhật). Dòng bị bỏ qua không tạo dòng mới, nên không có gì để RETURNING. Với nhiều dòng trong VALUES, kết quả có thể một phần được trả, một phần không; client phải dựa vào số dòng trả về hoặc logic riêng, không được giả định luôn đúng một dòng. Nếu cần id/giá trị cả hai trường hợp, dùng DO UPDATE (kèm RETURNING) hoặc query lại sau đó.
+
+### Vì sao các phương án còn lại sai
+- **Luôn một dòng mỗi input**: sai, DO NOTHING có thể bỏ qua dòng xung đột.
+- **Báo lỗi**: sai, đây là hành vi bình thường, không lỗi.
+- **Trả bản ghi cũ**: sai, DO NOTHING không trả lại hàng cũ; nếu cần thì phải SELECT riêng hoặc dùng DO UPDATE.
+
+### Ví dụ
+INSERT ... ON CONFLICT (email) DO NOTHING RETURNING id với một dòng trùng email → 0 dòng trả về. Với 2 dòng, 1 trùng 1 mới → 1 dòng trả về. Client dùng số dòng để biết có được tạo không; nếu cần chắc chắn id, dùng DO UPDATE SET email = EXCLUDED.email RETURNING id (cẩn thận vì luôn cập nhật).
+
+> Senior tip: với UPSERT, hãy thiết kế API rõ: "trả về dòng sau khi ensure tồn tại" thường cần DO UPDATE hoặc query lại; DO NOTHING + RETURNING phù hợp khi chỉ cần biết đã tạo. Đừng để client hiểu nhầm 0 dòng là lỗi hệ thống; có thể phân biệt bằng logic/rowcount.`
+  },
+  {
+    id: 'qz-sql-105',
+    topic: 'sql', level: 'mid',
+    q: `Bảng {{orders}} có {{customer_id}}, {{id}} (PK) và {{amount}}. Chạy:
+~~~sql
+SELECT customer_id, id, SUM(amount)
+FROM orders
+GROUP BY customer_id;
+~~~
+trên PostgreSQL. Điều gì xảy ra và cách sửa đúng nếu muốn tổng theo khách?`,
+    options: [
+      'Chạy được, PostgreSQL chọn ngẫu nhiên một id trong mỗi nhóm',
+      'Lỗi: id phải nằm trong GROUP BY hoặc dùng hàm tổng hợp (ví dụ MIN(id)/MAX(id)) vì mỗi nhóm có nhiều id; nếu thêm id vào GROUP BY thì nhóm thành (customer_id, id) nên SUM không còn là tổng theo khách',
+      'Lỗi cú pháp vì thiếu HAVING',
+      'Chạy được nhưng id luôn NULL vì chưa gom nhóm'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: lỗi vì id không nằm trong GROUP BY và không phải hàm tổng hợp; thêm id vào GROUP BY làm thành nhóm theo (customer_id, id), nên SUM không còn tổng theo khách.**
+
+### Vì sao đúng
+Khi dùng GROUP BY, mỗi cột trong SELECT phải là một cột nhóm hoặc nằm trong hàm tổng hợp. customer_id là nhóm, nhưng id không thuộc nhóm và không có aggregate, nên PostgreSQL báo lỗi kiểu "column must appear in the GROUP BY clause or be used in an aggregate function". Đây là quy tắc để kết quả không mơ hồ: một nhóm có nhiều id, không biết chọn id nào.
+
+Nếu sửa thành GROUP BY customer_id, id thì mỗi dòng đơn thành một nhóm (customer_id, id), và SUM(amount) chỉ là amount của đơn đó, không phải tổng theo khách. Nếu chỉ cần một giá trị đại diện cho nhóm, dùng MIN(id)/MAX(id) (hoặc ANY_VALUE ở một số hệ, nhưng PostgreSQL không có ANY_VALUE; dùng aggregate rõ ràng). Nếu thật cần chi tiết đơn kèm tổng khách, hãy dùng window function (SUM OVER PARTITION BY customer_id) hoặc join tổng với bảng đơn.
+
+### Vì sao các phương án còn lại sai
+- **Chọn ngẫu nhiên id**: sai, PostgreSQL không chọn ngẫu nhiên; báo lỗi (trừ các hệ khác có hành vi khác, nhưng câu hỏi nói PostgreSQL).
+- **Thiếu HAVING**: sai, HAVING không giải quyết vấn đề cột không nhóm.
+- **id luôn NULL**: sai, lỗi trước khi trả kết quả; không có dòng NULL.
+
+### Ví dụ số liệu
+Khách 1 có 2 đơn amount 100 và 200. Query sai báo lỗi. Sửa GROUP BY customer_id, SUM(amount) → 300. Thêm id vào GROUP BY → 2 dòng với SUM 100 và 200. Dùng SUM(amount) OVER (PARTITION BY customer_id) trên mỗi dòng → 2 dòng với 300.
+
+> Senior tip: khi cần cả chi tiết và tổng nhóm, hãy chọn rõ: GROUP BY trả tổng (mất chi tiết), window trả chi tiết kèm tổng. Đừng thêm cột vào GROUP BY chỉ để "qua lỗi" nếu ý định là tổng theo khách; đó là đổi ngữ cảnh báo cáo.`
+  },
+  {
+    id: 'qz-sql-106',
+    topic: 'sql', level: 'lead',
+    q: `Bảng {{daily}} có nhiều dòng theo cùng một {{day}} (các giao dịch trong ngày). Chạy:
+~~~sql
+SELECT day, amount, SUM(amount) OVER (ORDER BY day) AS running_total
+FROM daily;
+~~~
+Với cách chạy mặc định, running_total của các dòng cùng ngày ra sao và muốn cộng từng dòng thì làm gì?`,
+    options: [
+      'Mặc định là ROWS nên mỗi dòng cộng đúng amount của nó, không phụ thuộc các dòng cùng ngày',
+      'Mặc định là RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW: các dòng cùng giá trị ORDER BY (peer) được tính cùng lúc nên running_total của cả nhóm bằng nhau; muốn cộng từng dòng dùng ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW hoặc thêm tiebreaker vào ORDER BY',
+      'Window function không có frame mặc định, buộc phải viết ROWS/BETWEEN, nếu không thì lỗi',
+      'RANGE chỉ dùng được cho ORDER BY kiểu số, không dùng được cho ngày'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: frame mặc định khi có ORDER BY là RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW; các dòng cùng day (peer) tính cùng lúc nên running_total của cả nhóm bằng nhau; muốn cộng từng dòng dùng ROWS hoặc thêm tiebreaker.**
+
+### Vì sao đúng
+Khi window có ORDER BY, frame mặc định là RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. RANGE dựa trên giá trị ORDER BY, không dựa trên số dòng. Các dòng có day giống nhau là peer và cùng nằm trong frame của nhau, nên khi tính SUM chúng cộng tất cả giao dịch của ngày đó cùng lúc: mọi dòng cùng ngày có running_total bằng tổng lũy kế đến hết ngày đó. Nếu muốn cộng từng dòng theo thứ tự vật lý/từng dòng, dùng frame ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW; nhưng khi có tie (cùng day), thứ tự giữa các dòng cùng day chưa xác định nên kết quả từng dòng có thể không ổn định. Cách chắc chắn: thêm cột tiebreaker vào ORDER BY (ví dụ id) hoặc dùng ROWS với thứ tự duy nhất.
+
+### Vì sao các phương án còn lại sai
+- **Mặc định ROWS**: sai, mặc định khi có ORDER BY là RANGE, không phải ROWS.
+- **Không có frame mặc định**: sai, có frame mặc định; không lỗi.
+- **RANGE chỉ cho số**: sai, RANGE dùng cho kiểu có thứ tự (date, numeric, text tuỳ CSDL), ngày hợp lệ.
+
+### Ví dụ số liệu
+Ngày 2026-01-01 có hai giao dịch 100 và 200; ngày 01-02 có 50. Với mặc định RANGE, cả hai dòng 01-01 có running_total 300, dòng 01-02 có 350. Với ROWS và thứ tự ổn định (day, id), dòng 100 có 100, dòng 200 có 300, 01-02 có 350. Nếu chỉ ORDER BY day và dùng ROWS, thứ tự hai dòng cùng ngày có thể đổi, nên kết quả từng dòng không ổn định dù tổng cuối cùng cùng.
+
+> Senior tip: phân biệt RANGE (theo giá trị, gộp peer) và ROWS (theo số dòng). Khi báo cáo "tổng lũy kế theo ngày" thường muốn RANGE/gộp ngày; khi muốn "từng giao dịch" cần khóa thứ tự đầy đủ. Hãy ghi rõ frame trong code để tránh phụ thuộc mặc định.`
+  },
 );
 
 
