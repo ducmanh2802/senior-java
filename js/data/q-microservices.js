@@ -13353,10 +13353,10 @@ spring:
   kafka:
     producer:
       properties:
-        interceptor.classes: io.micrometer.tracing.kafka.TracingProducerInterceptor
+        interceptor.classes: io.micrometer.tracing.kafka.TracingKafkaProducerInterceptor
     consumer:
       properties:
-        interceptor.classes: io.micrometer.tracing.kafka.TracingConsumerInterceptor
+        interceptor.classes: io.micrometer.tracing.kafka.TracingKafkaConsumerInterceptor
 ~~~
 ### Tạo span nghiệp vụ + baggage (Java)
 ~~~java
@@ -14858,7 +14858,7 @@ POST chuyển tiền chỉ retry khi có idempotency key và server hiểu key; 
 3. **Retry POST không idempotent**. Triệu chứng: đôi đơn/trùng refund. Cách tránh: idempotency key, hoặc không retry, hoặc compensation.
 4. **Nhờ mesh sửa lỗi thiết kế**. Triệu chứng: shared DB, chatty call, distributed monolith vẫn chậm; Istio không đổi quan hệ dữ liệu. Cách tránh: sửa boundary/API composition/CQRS (xem câu 027), không kỳ vọng mesh giải quyết.
 5. **Sidecar resource/limit sai**. Triệu chứng: Envoy OOM/restart, pod startup chậm, latency tăng. Cách tránh: requests/limits riêng, đo, tránh đặt app limit = toàn pod; JVM heap không bằng container memory.
-6. **STRICT mTLS khi pod chưa có sidecar**. Triệu chứng: 503 hàng loạt sau khi đổi cấu hình. Cách tránh: PERMISSIVE trước, kiểm tra injection/restart, STRICT từng namespace; (155 đã kể chi tiết).
+6. **STRICT mTLS khi pod chưa có sidecar**. Triệu chứng: 503 hàng loạt sau khi đổi cấu hình. Cách tránh: PERMISSIVE trước, kiểm tra injection/restart, STRICT từng namespace.
 7. **Probe/liveness phụ thuộc downstream**. Triệu chứng: DB chậm làm pod restart loạt, thành sập. Cách tránh: liveness local, readiness kiểm tra dependency thận trọng, timeout/retry hợp lý.
 8. **Retry đồng bộ khi scale**. Triệu chứng: autoscale xong cả cluster retry cùng lúc, thundering herd. Cách tránh: jitter, retry budget, circuit breaker, tính retry trong capacity planning.
 
