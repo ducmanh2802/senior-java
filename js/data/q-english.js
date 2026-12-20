@@ -20096,6 +20096,363 @@ I would not agree to build against a fixed legal deadline when the schema is unk
     'When would manual entry be the right interim solution?'
   ],
   tags: ['regulatory', 'compliance', 'deadline', 'leadership', 'schema-driven', 'english'],
+  lang: 'en',
+},
+{
+  id: 'english-351',
+  topic: 'english',
+  level: 'senior',
+  q: 'Explain how a HashMap works internally in Java. Walk me through it step by step, as if I were a junior developer who has never used it before.',
+  a: `**Tóm tắt:** HashMap là một cấu trúc dữ liệu lưu theo cặp khóa-giá trị (key-value). Khi bạn tra cứu một giá trị, HashMap tính toán vị trí lưu bằng hàm băm (hash) của khóa, nên nó đi thẳng đến đúng "kệ" chứa kết quả thay vì duyệt qua tất cả. Độ phức tạp trung bình là O(1), tức thời gian tra cứu không tăng theo số phần tử.
+
+### Cách HashMap lưu và tìm dữ liệu (từng bước)
+
+HashMap bên trong là một mảng các "bucket" (kệ). Mỗi bucket chứa một danh sách các mục. Khi bạn gọi put:
+
+- Bước 1: Băm khóa. Java gọi phương thức {{hashCode()}} của khóa để nhận một con số.
+- Bước 2: Trộn bit (spread). Java lấy các bit cao của con số băm trộn vào bit thấp, để các khóa khác nhau không tập trung vào cùng một kệ.
+- Bước 3: Tính chỉ số bucket. Vì độ dài mảng luôn là lũy thừa của hai (16, 32, 64…), Java tính chỉ số bằng hash AND (độ dài mảng trừ một). Phép AND này rẻ hơn phép chia lấy dư (modulo) nhiều.
+- Bước 4: Lưu hoặc tra cứu trong bucket đó. Nếu bucket trống, tạo mục mới. Nếu bucket đã có mục, kiểm tra khóa bằng {{equals()}}.
+
+Khi hai khóa khác nhau rơi vào cùng một bucket, gọi là **xung đột (collision)**. Java 8 trở lên lưu xung đột trước dưới dạng danh sách liên kết. Khi một bucket đạt tám mục **và** bảng có ít nhất sáu mươi bốn bucket, Java chuyển bucket đó thành cây đỏ-đen (red-black tree), nên tra cứu giảm từ O(n) xuống O(log n). Nếu bảng nhỏ hơn sáu mươi bốn bucket, Java chọn resize thay vì chuyển cây, vì resize rẻ hơn ở kích thước nhỏ.
+
+### Cơ chế resize và load factor
+
+Mặc định, HashMap tăng dung lượng khi bảng đầy bảy mươi lăm phần trăm (load factor 0.75). Khi đạt ngưỡng này, dung lượng gấp đôi và mọi mục được phân bổ lại. Trong Java 8, mỗi mục hoặc ở chỉ số cũ, hoặc chỉ số cũ cộng với dung lượng cũ, nên không cần tính lại hàm băm.
+
+Trường hợp xấu nhất vẫn là O(n) nếu tất cả khóa có cùng giá trị băm và không triển khai {{Comparable}}, vì cây không thể sắp xếp và tra cứu có thể phải duyệt cả hai nhánh.
+
+### Ví dụ code minimal
+
+~~~java
+import java.util.LinkedList;
+class MinimalHashMap<K, V> {
+    private static final int CAPACITY = 16;
+    private LinkedList<Entry<K, V>>[] buckets = new LinkedList[CAPACITY];
+    private int index(K key) {
+        return (key.hashCode() & 0x7FFFFFFF) % CAPACITY;
+    }
+    V put(K key, V value) {
+        int i = index(key);
+        if (buckets[i] == null) { buckets[i] = new LinkedList<>(); }
+        for (Entry<K, V> e : buckets[i]) {
+            if (e.key.equals(key)) {
+                V old = e.value;
+                e.value = value;
+                return old;
+            }
+        }
+        buckets[i].add(new Entry<>(key, value));
+        return null;
+    }
+    static class Entry<K, V> {
+        K key;
+        V value;
+        Entry(K key, V value) { this.key = key; this.value = value; }
+    }
+}
+~~~java
+
+Lưu ý: code trên để minh hoá ý tưởng, không dùng trong production. HashMap của JDK tối ưu hơn nhiều về hiệu năng và an toàn luồng.
+
+### Bảng so sánh (trade-off)
+
+| Cấu trúc | Tra cứu theo khóa | Sắp xếp | Khi dùng |
+| HashMap | O(1) trung bình | Không | Dùng khi cần tra cứu nhanh, không quan tâm thứ tự |
+| TreeMap | O(log n) | Có theo khóa | Dùng khi cần duyệt theo thứ tự khóa |
+| LinkedHashMap | O(1) | Có theo thứ tự chèn | Dùng khi cần nhớ thứ tự thêm vào |
+
+### Pitfall production
+
+- Không ghi đè đúng {{equals()}} và {{hashCode()}} cùng lúc: hai đối tượng "bằng nhau" nhưng khác hashCode sẽ rơi vào kệ khác, dẫn đến không tìm lại được giá trị.
+- Dùng đối tượng có thể thay đổi (mutable) làm key: nếu bạn thay đổi trường của key sau khi đã put, hashCode thay đổi, HashMap sẽ tìm key ở kệ sai và dữ liệu chính thức "biến mất".
+- Không set dung lượng ban đầu: {{new HashMap<>()}} mặc định 16 bucket, resize nhiều lần tốn kém. Nếu biết trước khoảng một trăm nghìn mục, hãy dùng {{new HashMap<>(kichThuoc * 4 / 3)}}.
+
+### Ví dụ đời thực
+
+Hệ thống áp mã giảm giá (voucher) có một triệu mã đang hoạt động. Mỗi khi khách hàng nhập mã, hệ thống tra cứu HashMap để kiểm tra mã còn hiệu lực không. Với HashMap, mỗi lần tra cứu trung bình chỉ cần vào đúng một bucket (khoảng một thao tác), p99 dưới một mili giây. Nếu dùng danh sách (ArrayList), mỗi lần tra cứu có thể phải quét đến một triệu mục, p99 có thể lên tới nhiều trăm mili giây. Sau khi chuyển sang HashMap với load factor 0.75 và dung lượng ban đầu phù hợp, hệ thống xử lý ngàn lượt tra cứu mỗi giây mà không bị chậm.
+
+### Trả lời mẫu khi phỏng vấn
+
+A HashMap is like a library with many labeled shelves, called buckets. When you put a key-value pair, Java calls hashCode() on the key, mixes the high bits into the low bits with a spread function, and computes the bucket index as hash AND (length minus one). Because the table length is always a power of two, this AND operation is just a cheap modulo — that is the O(1) path: compute the index and look inside one bucket.
+
+If two different keys land in the same bucket, that is a collision. Java 8 and later store collisions first in a linked list. When a bucket reaches eight entries and the table has at least sixty-four buckets, Java converts that bucket into a red-black tree, so lookup degrades to O(log n) instead of O(n). If the table is smaller than sixty-four, it resizes instead.
+
+Resizing happens at the default load factor of 0.75: when the map is three-quarters full, capacity doubles and entries are redistributed. In Java 8, each entry either stays at its old index or moves to index plus the old capacity, so no hash recomputation is needed.
+
+One pitfall: never use a mutable object as a key, and always override both equals() and hashCode() together, or you will lose entries.
+
+### Useful phrases
+
+- **bucket**: kệ / khu vực chứa trong mảng băm
+- **collision**: hai khóa khác nhau rơi vào cùng một bucket
+- **load factor**: tỷ số tải, ngưỡng kích hoạt resize
+- **red-black tree**: cây đỏ-đen, cấu trúc tìm kiếm tự cân bằng
+- **mutable object**: đối tượng có thể thay đổi trạng thái sau khi tạo
+- **equals and hashCode contract**: thỏa thuận hai phương thức này phải đi cùng nhau
+
+### Lỗi người Việt hay mắc
+
+- **Phát âm "hash"**: đọc /hæʃ/ (ngắn, như "hét"), không phải "hát" hay "héc".
+- **Phát âm "collision"**: nhấn âm thứ hai /kəˈlɪʒn/, phần "sion" đọc /ʒn/ như trong "vision". Nhiều bạn đọc "co-li-sion" nghe lạ.
+- **Nói "HashMap dùng hashCode để tìm index" rồi dừng**: thiếu hàm trộn bit (spread) và lũy thừa của hai là mất điểm lớn.
+- **Nhầm load factor với capacity**: load factor (0.75) là ngưỡng tải, capacity là dung lượng mảng. "Load factor is 16" là sai hoàn toàn.
+- **Quên ghi đè equals**: chỉ ghi đè hashCode không đủ, phải ghi đè cả equals.
+
+> Senior tip: Đừng chỉ liệt kê thuật ngữ. Hãy giải thích theo thứ tự: băm → trộn bit → chỉ số bucket → xung đột → cây đỏ-đen → resize. Nếu được hỏi thêm về ConcurrentHashMap, nhấn mạnh: Java 8+ không lock toàn bộ bảng, chỉ lock hoặc dùng CAS trên đầu bucket bị xung đột. Luôn nhắc nhở rằng đối tượng làm key nên là bất biến (immutable), ví dụ String hoặc Integer, để tránh lỗi khóa biến mất.
+`,
+  follow: [
+    'What happens if two keys have the same hashCode but are not equal?',
+    'Why is the initial capacity of a HashMap not just set to the expected size?',
+    'Why should the object used as a HashMap key be immutable?',
+  ],
+  tags: ['java', 'collections', 'hashmap', 'english', 'explain-internals'],
+  lang: 'en',
+},
+{
+  id: 'english-352',
+  topic: 'english',
+  level: 'lead',
+  q: 'Describe your current system architecture in two minutes. Imagine I am a backend engineer joining your team.',
+  a: `**Tóm tắt:** Trả lời câu này bằng hình ảnh hệ thống: dữ liệu ở đâu, một request di chuyển như thế nào, và từng thành phần chịu trách nhiệm gì. Trong hai phút, hãy nói theo thứ tự: vấn đề kinh doanh → luồng request → dữ liệu và hạ tầng → quy mô và điểm đau. Đừng chỉ liệt kê tên công nghệ.
+
+### Luồng một request (có sơ đồ)
+
+~~~seq
+actors: Client | API | DB
+Client -> API: place order
+API -> DB: check balance and save order
+DB --> API: result
+API --> Client: confirm order
+~~~seq
+
+### Giải thích từng thành phần
+
+- **Khách hàng (client)**: ứng dụng hoặc trình duyệt gửi yêu cầu, ví dụ nhấn nút "Thanh toán".
+- **Request / yêu cầu**: thông tin khách hàng gửi lên server, bao gồm địa chỉ và nội dung đơn hàng.
+- **Dịch vụ API (API service)**: chương trình Java (Spring Boot) chạy trên server, nhận request, xử lý nghiệp vụ và trả lời. Nó giống một nhân viên tiếp đón gelen yêu cầu.
+- **Cơ sở dữ liệu (database)**: nơi lưu dữ liệu dài hạn, ví dụ PostgreSQL. Mỗi bảng lưu một loại đối tượng: bảng đơn hàng lưu mã đơn, mã khách hàng, số tiền, trạng thái.
+- **Response / phản hồi**: kết quả server gửi về client, ví dụ "đặt đơn thành công".
+- **Latency / độ trễ**: thời gian từ khi client gửi request đến khi nhận response.
+- **p99**: trong một trăm request, chín mươi chín request nhanh nhất hoàn thành trong khoảng thời gian này. p99 cao nghĩa là có ít phần requests bị chậm rất nhiều.
+
+### Quy mô và điểm đau
+
+Trong ví dụ thực tế, hệ thống xử lý khoảng bốn trăm request mỗi giây ở giờ cao điểm, và p99 của đường đặt đơn là một trăm tám mươi mili giây. Nghĩa là chín mươi chín phần trăm đơn hàng được xác nhận trong vòng một trăm tám mươi mili giây.
+
+Điểm đau lớn nhất hiện nay là truy vấn chậm khi dữ liệu tăng. Ví dụ, liệt kê đơn hàng của một khách hàng từng phải quét toàn bộ bảng cho đến khi chúng tôi thêm chỉ mục (index) trên cột mã khách hàng, giúp p99 giảm từ hai giây xuống sáu mươi mili giây.
+
+### Bảng so sánh (trade-off)
+
+| Quyết định | Lợi | Hạn |
+| Một cơ sở dữ liệu duy nhất | Dễ quản lý, dữ liệu nhất quán | Khi dữ liệu quá lớn, một máy sẽ không đủ |
+| Nhiều cơ sở dữ liệu chia theo khách hàng | Mỗi máy tải nhẹ, scale dễ hơn | Phức tạp khi truy vấn dữ liệu của nhiều khách hàng cùng lúc |
+| Xử lý đồng bộ (sync) | Khách hàng nhận kết quả ngay | Một thành phần chậm sẽ kéo chậm cả request |
+| Xử lý bất đồng bộ (async) | Hệ thống không bị chặn, chịu tải tốt hơn | Khách hàng không nhận kết quả ngay, cần theo dõi trạng thái |
+
+### Pitfall production
+
+- Vẽ kiến trúc phức tạp nhưng không có số liệu: interviewer không biết hệ thống lớn đến mức nào.
+- Chỉ nói tên công nghệ mà không giải thích chúng giải quyết vấn đề gì cho nghiệp vụ của bạn.
+- Không nhắc đến điểm đau hoặc điều bạn sẽ cải thiện: nghe như bạn chỉ vận hành, không tư duy thiết kế.
+- Quên phân biệt đường đọc (read path) và đường ghi (write path): chúng thường có yêu cầu khác nhau.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán của một công ty tài chính xử lý bốn trăm request mỗi giây ở giờ cao điểm, p99 một trăm tám mươi mili giây. Sau khi thêm chỉ mục vào bảng đơn hàng và viết lại truy vấn liệt kê đơn hàng, p99 giảm xuống sáu mươi mili giây, và tỷ lệ khách hàng bỏ giỏ hàng giảm khoảng hai phần trăm. Số liệu được lấy từ dashboard giám sát trong tháng sau khi thay đổi.
+
+### Trả lời mẫu khi phỏng vấn
+
+Our system is a Spring Boot API service backed by a PostgreSQL database. A customer places an order through the API. The service validates the request, checks the customer balance in the database, writes an order row with status PENDING, and returns a confirmation. All of this happens synchronously, so the customer waits for the response.
+
+Data lives in one database. The orders table stores order id, customer id, amount, and status. The payments table links each order to a payment record. We run around four hundred requests per second at peak, and the p99 latency of the order path is about one hundred eighty milliseconds. The p99 means ninety-nine percent of requests finish within that time.
+
+The main pain point today is slow queries as the data grows. For example, listing orders for a customer used to scan the whole table until we added an index on customer id, which cut the p99 from two seconds to sixty milliseconds.
+
+I own the API layer. My next improvement is to add connection pooling monitoring so we notice before the database runs out of connections under load.
+
+### Useful phrases
+
+- **backed by**: sử dụng làm phần phụ trợ
+- **order row**: dòng dữ liệu đơn hàng trong bảng
+- **status PENDING**: trạng thái đang chờ xử lý
+- **customer balance**: số dư của khách hàng
+- **connection pooling**: nhóm kết nối sẵn sàng sử dụng, không phải mở lại mỗi lần
+- **under load**: khi hệ thống đang chịu tải
+
+### Lỗi người Việt hay mắc
+
+- **Phát âm "architecture"**: /ˈɑːrkɪtektʃər/, nhấn âm đầu "AR", không phải "ar-chi-téc-tơ".
+- **Phát âm "latency"**: /ˈleɪtənsi/, nhấn "LAY", không phải "la-tên-si".
+- **Phát âm "p99"**: đọc "p chín mươi chín", không phải "p-tám mươi chín".
+- **Chỉ liệt kê công nghệ mà không có vấn đề kinh doanh**: hãy nói "chúng tôi chọn PostgreSQL vì dữ liệu thanh toán cần nhất quán" thay vì chỉ "chúng tôi dùng PostgreSQL".
+- **Nói quá dài quá hai phút**: luyện với đồng hồ, mỗi ý khoảng ba mươi đến bốn mươi năm giây.
+
+> Senior tip: Hai phút là rất ngắn. Hãy chọn một luồng request quan trọng nhất (ví dụ đặt đơn hoặc thanh toán) và theo dõi nó từ đầu đến cuối. Kết thúc bằng một điểm đau và một kế hoạch cải thiện cụ thể — điều đó phân biệt senior (tư duy thiết kế) với developer chỉ biết vận hành. Nếu người hỏi không kỹ thuật, hãy dùng phép so sánh đời thường (kho ngân hàng, bưu điện) và gắn con số thực tế.
+`,
+  follow: [
+    'How does data flow from the customer to the database in your system?',
+    'Which component would break first if traffic grew ten times?',
+    'What is one thing you would change about your current architecture?',
+  ],
+  tags: ['architecture', 'system-design', 'english', 'explain-architecture'],
+  lang: 'en',
+},
+{
+  id: 'english-353',
+  topic: 'english',
+  level: 'senior',
+  q: 'What would you do right now if a deployment you released breaks production?',
+  a: `**Tóm tắt:** Khi bản deploy mới làm hệ thống bị lỗi, bước đầu tiên là dừng bleeding (cầm máu) bằng cách quay lại phiên bản cũ (rollback) nếu có thể, sau đó điều tra nguyên nhân, sửa và triển khai lại an toàn. Không bao giờ để hệ thống lỗi terus chạy khi đang tìm lỗi.
+
+### Quy trình xử lý từ giây đầu tiên
+
+**Bước 1: Xác nhận sự cố.** Nhìn bảng điều khiển (dashboard): tỉ lệ lỗi (error rate) và độ trễ p99. Nếu lỗi bắt đầu ngay sau khi deploy, đó là dấu hiệu rõ ràng.
+
+**Bước 2: Quyết định rollback hay sửa tiến (fix-forward).** Dùng bảng dưới đây.
+
+| Tình huống | Hành động khuyên dùng |
+| Lỗi bắt đầu ngay sau deploy, nguyên nhân chưa rõ | Rollback ngay, điều tra sau |
+| Rollback mất nhiều giờ, lỗi chỉ ảnh hưởng một phần nhỏ | Sửa tiến (fix-forward) nếu có bản sửa ngay |
+| Cơ sở dữ liệu đã bị thay đổi (migration đã chạy) | Không thể rollback code một cách an toàn, phải sửa tiến |
+| Không biết nguyên nhân sau ba mươi phút | Rollback để bảo vệ doanh thu |
+
+**Bước 3: Rollback.** Sử dụng git revert. Lệnh này tạo một commit mới đảo ngược thay đổi của commit lỗi, không xóa lịch sử. Sau đó build và triển khai lại phiên bản cũ. Rollback thường mất vài phút, nhanh hơn gỡ lỗi trên hệ thống đang mất tiền mỗi phút.
+
+**Bước 4: Thông báo.** Cập nhật người liên quan mỗi mười lăm phút, để không ai bị bất ngờ. Nói rõ hệ thống đang bị ảnh hưởng như thế nào và khi nào dự kiến khôi phục.
+
+**Bước 5: Điều tra sau khi khôi phục.** Khi lỗi đã dừng, dùng log và thread dump để tìm nguyên nhân. Viết bản sửa, kiểm tra trong môi trường staging, rồi triển khai lại.
+
+### Pitfall production
+
+- Gỡ lỗi trực tiếp trên hệ thống production đang lỗi: có thể làm thêm hỏng và gây mất nhiều dữ liệu hơn.
+- Không thông báo người liên quan: các đội khác sẽ bị ảnh hưởng và không biết làm gì.
+- Rollback code khi cơ sở dữ liệu đã thay đổi: dữ liệu có thể đã được ghi theo schema mới, rollback code sẽ không khôi phục dữ liệu. Trong trường hợp này phải sửa tiến.
+- Quên viết postmortem (bản phân tích sau sự cố): cùng lỗi sẽ xảy ra lại lần sau.
+
+### Ví dụ đời thực
+
+Một bản deploy mới làm lỗi thanh toán: tỉ lệ lỗi từ không phần trăm lên năm phần trăm, khoảng mười hai nghìn giao dịch thất bại trong hai mươi phút. Chúng tôi rollback trong bốn phút và tỉ lệ lỗi về bình thường. Sau đó mới tìm ra nguyên nhân: một quy tắc định tuyến mới khớp trường tiền tệ trống, khiến đơn hàng bị gửi đến đối tác thanh toán đã bị ngừng hoạt động. Chúng tôi thêm kiểm tra cho mọi quy tắc định tuyến và triển khai lại vào sáng hôm sau. Không merchant nào mất tiền vì chúng tôi xử lý lại các giao dịch thất bại từ bản sao lưu hôm trước.
+
+### Trả lời mẫu khi phỏng vấn
+
+If a deployment I released breaks production, my first move is to stop the bleeding. I check the dashboard: error rate and p99 latency. If the problem started right after the deploy, I roll back immediately using git revert, which creates a new commit that undoes the change without rewriting history. Rollback is faster than debugging a live system that is losing money every minute.
+
+While the system recovers, I update stakeholders every fifteen minutes so nobody is surprised. Once error rate is back to normal, I investigate the root cause using logs and thread dumps, write a fix, test it in staging, and redeploy behind a feature flag if possible.
+
+One important rule: if a database migration already ran, I cannot simply roll back the code, because the data may have changed. In that case I fix forward instead.
+
+A deployment is not done when it ships; it is done when it is stable and the team knows what happened.
+
+### Useful phrases
+
+- **stop the bleeding**: cầm máu / dừng việc hệ thống mất tiền hoặc dữ liệu mỗi phút
+- **rollback**: quay lại phiên bản trước
+- **fix forward**: sửa lỗi và triển khai tiếp, không quay lại
+- **git revert**: tạo commit mới đảo ngược thay đổi, không xóa lịch sử
+- **stakeholder**: người liên quan, bao gồm Quản lý sản phẩm và khách hàng
+- **thread dump**: ảnh chụp nhanh trạng thái tất cả các luồng Java tại một thời điểm
+
+### Lỗi người Việt hay mắc
+
+- **Phát âm "rollback"**: /ˈrəʊlbæk/, nhấn âm đầu "ROLL", không phải "rô-léc".
+- **Phát âm "stakeholder"**: /ˈsteɪkhəʊldər/, nhấn "STAY", không phải "stê-kê-hô-ldê".
+- **Nói "rollback code" khi migration đã chạy**: dữ liệu đã thay đổi, rollback code không đủ, phải sửa tiến.
+- **Debug trực tiếp trên production**: nguy hiểm, nên rollback trước, điều tra sau.
+- **Thiếu thông báo**: người liên quan không biết hệ thống bị lỗi, sẽ cho rằng server hỏng.
+
+> Senior tip: Khi hệ thống đang mất tiền mỗi phút, quy tắc vàng là rollback trước, hỏi sau. Không ngại quyết định rollback ngay cả khi bạn chưa biết nguyên nhân, vì một phiên bản cũ ổn định luôn tốt hơn phiên bản mới lỗi. Luôn có quy tắc an toàn: đọc log chỉ (read-only), không restart dịch vụ trừ khi đã hiểu rủi ro, và cập nhật người liên quan định kỳ. Sau khi khôi phục, viết postmortem và chia sẻ cho toàn team để cùng học.
+`,
+  follow: [
+    'How do you decide between rolling back and fixing forward?',
+    'What do you do if a database migration has already run?',
+    'How do you keep stakeholders informed during an incident?',
+  ],
+  tags: ['deployment', 'incident', 'rollback', 'production', 'english'],
+  lang: 'en',
+},
+{
+  id: 'english-354',
+  topic: 'english',
+  level: 'senior',
+  q: 'Tell me about a time you improved the performance of a slow system. What was slow, what did you measure, and what changed?',
+  a: `**Tóm tắt:** Kể một câu chuyện thật theo STAR: hệ thống chậm ở đâu, bạn đo gì (số liệu), đổi gì, và kết quả trước/sau. Nếu bạn chưa có câu chuyện thật, hãy lấy ví dụ phổ biến: API chậm do vấn đề truy vấn N+1, khi mỗi mục trong danh sách gây ra thêm một truy vấn cơ sở dữ liệu.
+
+### Vấn đề truy vấn N+1 giải thích từ đầu
+
+Giả sử bạn hiển thị danh sách một trăm đơn hàng, và với mỗi đơn hàng bạn cần tên khách hàng. Code ban đầu:
+
+~~~java
+for (Order order : orders) {
+    Customer customer = customerRepository.findById(order.getCustomerId());
+    System.out.println(order.getId() + " - " + customer.getName());
+}
+~~~java
+
+Với một trăm đơn hàng, chương trình chạy một truy vấn để lấy danh sách đơn hàng, rồi thêm một trăm truy vấn để lấy từng khách hàng. Tổng cộng một trăm một truy vấn. Điều này gọi là **N+1**: một truy vấn chính, rồi N truy vấn thêm cho mỗi mục. Càng nhiều đơn hàng, hệ thống càng chậm.
+
+Cách sửa là tải tất cả khách hàng liên quan trong một truy vấn duy nhất, ví dụ bằng câu lệnh JOIN trong SQL hoặc {{JOIN FETCH}} trong JPA, sau đó ghép dữ liệu trong bộ nhớ.
+
+### Số liệu trước và sau
+
+- Trước: độ trễ p99 khoảng hai giây, một trăm đơn hàng gây ra một trăm một truy vấn.
+- Sau: độ trễ p99 xuống sáu trăm năm mươi mili giây, chỉ có hai truy vấn (một cho đơn hàng, một cho khách hàng).
+- p99 có nghĩa là trong một trăm request, chín mươi chín request hoàn thành trong khoảng thời gian đó; p99 cao cho thấy có ít phần request bị chậm rất nhiều.
+
+### Bảng so sánh (trade-off)
+
+| Cách làm | Lợi | Hạn |
+| Lấy từng mục một (N+1) | Code đơn giản, dễ viết | Chậm rất nhiều khi danh sách dài, thêm tải cho cơ sở dữ liệu |
+| Lấy tất cả một lần (JOIN) | Nhanh, ít tải cơ sở dữ liệu | Code phức tạp hơn, có thể lấy nhiều dữ liệu hơn cần thiết |
+| Thêm cache | Nhanh hơn cho request sau | Dữ liệu có thể cũ, cần xử lý khi dữ liệu thay đổi |
+
+### Pitfall production
+
+- Tối ưu theo đoán mà không đo trước: bạn có thể bỏ giờ sửa cái không phải chokepoint thực sự.
+- Chỉ cải thiện p50 (trung bình) và bỏ qua p99: khách hàng vẫn bị một phần request chậm cực nhiều.
+- Thêm cache mà không xử lý tính chính xác: khách hàng có thể thấy giá hoặc trạng thái cũ.
+- Quên kiểm tra sau khi triển khai: hiệu năng có thể tốt trong staging nhưng chậm trong production do dữ liệu lớn hơn.
+
+### Ví dụ đời thực
+
+API thanh toán (checkout) của một hệ thống bán hàng có độ trễ p99 khoảng hai giây ở giờ cao điểm, và khách hàng thường bỏ giỏ hàng. Tôi dùng Java Flight Recorder (công cụ đi kèm JDK để theo dõi hiệu năng) và thấy hầu hết thời gian bị bỏ vào ba lần gọi tiếp theo nhau: kiểm tra giá, kiểm tra tồn kho và lấy quy định khuyến mãi.
+
+Tôi phát hiện vấn đề N+1: với mỗi sản phẩm trong giỏ hàng, code chạy một truy vấn riêng để lấy giá. Một giỏ hàng năm mươi sản phẩm gây ra năm mươi truy vấn thêm. Tôi thay đổi thành tải tất cả giá trong một truy vấn duy nhất, và cache quy định khuyến mãi trong sáu mươi giây vì chúng hiếm khi thay đổi.
+
+Chúng tôi triển khai thay đổi sau cờ tính năng (feature flag) trong hai tuần. p99 giảm từ hai giây xuống sáu trăm năm mươi mili giây, và tỷ lệ thanh toán thành công tăng khoảng hai phần trăm trong tháng sau. Để công bằng, bộ marketing cũng chạy campaign cùng lúc, nên tôi tự tin về phần giảm độ trễ nhưng chỉ nhận một phần về phần tăng tỷ lệ thanh toán.
+
+### Trả lời mẫu khi phỏng vấn
+
+Last year our checkout API had a p99 latency of about two seconds at peak, and customers were abandoning their carts. I owned the investigation. Profiling with Java Flight Recorder showed that most of the time went into three sequential calls: pricing, inventory, and promotions.
+
+I found an N+1 query problem. For every product in the cart, the code ran a separate database query to load its price. A cart with fifty products caused fifty extra queries. I changed it to load all prices in a single query, and I cached promotion rules for sixty seconds because they rarely change.
+
+We rolled it out behind a feature flag over two weeks. p99 dropped from two seconds to six hundred fifty milliseconds, and checkout conversion went up by roughly two percent the following month. To be fair, marketing ran a campaign at the same time, so I am confident about the latency gain but only claim part of the conversion gain.
+
+### Useful phrases
+
+- **N+1 query problem**: vấn đề một truy vấn chính rồi N truy vấn thêm cho mỗi mục
+- **p99 latency**: độ trễ mà chín mươi chín phần trăm request hoàn thành bên trong
+- **feature flag**: cờ tính năng, bật/tắt tính năng mà không phải triển khai lại code
+- **Java Flight Recorder**: công cụ đi kèm JDK để ghi lại sự kiện hiệu năng của ứng dụng Java
+- **checkout conversion**: tỷ lệ khách hàng hoàn thành thanh toán sau khi bắt đầu đặt hàng
+
+### Lỗi người Việt hay mắc
+
+- **Phát âm "latency"**: /ˈleɪtənsi/, nhấn "LAY", không phải "la-tên-si".
+- **Phát âm "conversion"**: /kənˈvɜːrʃn/, nhấn "VUR", không phải "côn-vér-sion".
+- **Nói "I improved performance a lot" mà không có số liệu**: phải nói rõ "từ hai giây xuống sáu trăm năm mươi mili giây".
+- **Chỉ nói "we" cho mọi thứ**: interviewer không biết bạn làm gì. Dùng "I" cho phần bạn làm, "we" cho phần cả đội.
+- **Quên nhắc yếu tố khác có thể ảnh hưởng**: ví dụ campaign marketing cũng tăng tỷ lệ thanh toán.
+
+> Senior tip: Interviewer thường hỏi tiếp "Bạn đo bằng công cụ gì?" và "Có thể có yếu tố nào khác giải thích sự thay đổi?". Chủ động nói trước yếu tố khác (như campaign marketing) khiến bạn đáng tin cậy hơn hẳn so với khi khoe con số lớn. Luôn chuẩn bị hai đến ba câu chuyện có số liệu thật và ghi lại nguồn (dashboard nào, khoảng thời gian nào).
+`,
+  follow: [
+    'How did you measure the performance problem, and what tool did you use?',
+    'What was the biggest trade-off you made when fixing it?',
+    'How do you know the improvement actually helped the business metric?',
+  ],
+  tags: ['performance', 'optimization', 'sql', 'n-plus-1', 'english'],
   lang: 'en'
 }
 );
