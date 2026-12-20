@@ -1561,5 +1561,293 @@ class Dv {
 - **D sai**: ReentrantLock cũng hỗ trợ reentrant, nhưng synchronized bản thân đã hỗ trợ.
 
 > Senior tip: Reentrancy giúp tránh self-deadlock khi các method synchronized gọi nhau, nhưng không thoát được khỏi deadlock giữa hai thread và hai khoá khác nhau. Vẫn cần thống nhất thứ tự khoá để phòng deadlock.`
+},
+{
+  id: 'qz-core-075', topic: 'core', level: 'mid', multi: true,
+  q: `~~~java
+class MaSanPham {
+    String ma;
+    MaSanPham(String ma) { this.ma = ma; }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof MaSanPham)) return false;
+        return ma.equals(((MaSanPham) o).ma);
+    }
+    @Override public int hashCode() {
+        return (int) (System.currentTimeMillis() % 1000); // hashCode thay đổi theo thời gian
+    }
 }
+Map<MaSanPham, String> map = new HashMap<>();
+MaSanPham key = new MaSanPham("SP01");
+map.put(key, "May tinh");
+map.get(key); // có thể trả về null?
+~~~
+Vì sao get có thể trả về null, và phát biểu nào đúng về hợp đồng equals/hashCode? (Chọn 2)`,
+  options: [
+    'map.get(key) có thể trả về null: hashCode của key thay đổi giữa lúc put và get, nên tìm ở bucket khác và key bị "lạc"',
+    'hashCode() phải trả về cùng một giá trị mỗi khi gọi trên cùng một object, miễn rằng các trường dùng trong equals không bị thay đổi',
+    'equals trả về true nhưng hashCode khác nhau là không sao, HashMap vẫn tìm đúng vì sau đó dùng equals',
+    'HashMap ném IllegalArgumentException nếu hashCode của key thay đổi sau khi put'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A**: HashMap chọn bucket theo {{hashCode()}} của key khi {{put}}. Lúc {{get(key)}}, hashCode mới (milli giây khác) nên đi đến bucket khác; key vẫn nằm ở bucket cũ, không được so sánh bằng {{equals}} → trả về null. Đây là lỗi im lặng: dữ liệu chưa mất nhưng truy cập không được.
+- **B**: Hợp đồng Java yêu cầu {{hashCode()}} nhất quán trong suốt một lần chạy JVM, miễn rằng các trường dùng trong {{equals()}} không bị thay đổi. Nếu hashCode phụ thuộc vào thời gian hoặc số ngẫu nhiên, put/get sẽ thất bại bất ngờ ngay cả với cùng một object.
+
+### Vì sao các phương án còn lại sai
+- **C sai**: HashMap dùng hashCode để chọn bucket; hai object hashCode khác nhau sẽ không tới bước so sánh {{equals}}, được coi là nằm bucket khác.
+- **D sai**: HashMap không ném ngoại lệ khi hashCode thay đổi; lỗi là im lặng (get trả về null), rất khó phát hiện trên production.
+
+> Senior tip: Không bao giờ để hashCode phụ thuộc vào thời gian, số ngẫu nhiên, hay trạng thái có thể thay đổi. Tính hashCode từ chính các trường mà equals dùng, và lớp dùng làm key trong HashMap/HashSet nên immutable (String, Integer, record).`
+},
+{
+  id: 'qz-core-076', topic: 'core', level: 'mid',
+  q: `~~~java
+String ten = "Nguyen Van ";
+ten.concat("A");
+ten.trim();
+System.out.println(ten);
+~~~
+In ra gì?`,
+  options: [
+    'Nguyen Van A',
+    'Nguyen Van  (gốc chưa đổi, vẫn có dấu cách cuối)',
+    'NguyenVanA',
+    'Lỗi biên dịch'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{String}} là immutable: {{concat}} và {{trim}} trả về **một đối tượng String mới**, không sửa đối tượng cũ. Lệnh {{ten.concat("A")}} tạo chuỗi mới rồi bỏ đi; biến {{ten}} vẫn giữ "Nguyen Van ". Lỗi phổ biến là bỏ qua giá trị trả về của các method String. Phải viết {{ten = ten.concat("A");}} (cả hai method đều trả về String).
+
+### Vì sao các phương án còn lại sai
+- **A, C sai**: concat/trim không sửa chuỗi gốc, nên kết quả in ra vẫn là "Nguyen Van ".
+- **D sai**: Code biên dịch bình thường; không có exception vì không sửa chuỗi.
+
+> Senior tip: Tất cả method của String (concat, trim, toUpperCase, replace, substring…) không bao giờ sửa đối tượng cũ; luôn nhận kết quả gán lại biến. Nếu cần sửa chuỗi nhiều lần, dùng {{StringBuilder}}.`
+},
+{
+  id: 'qz-core-077', topic: 'core', level: 'senior',
+  q: `~~~java
+int so = 200;
+Integer hop = 200;
+System.out.println(so == hop);
+
+Integer a = 200;
+Integer b = 200;
+System.out.println(a == b);
+~~~
+Kết quả in ra là gì?`,
+  options: [
+    'true, true',
+    'true, false',
+    'false, true',
+    'false, false'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{so == hop}}: một vế là {{int}} (primitive), vế kia {{Integer}} → Java tự **unboxing** {{hop}} thành int, rồi so sánh giá trị → in ra {{true}}.
+- {{a == b}}: cả hai là {{Integer}} → so sánh **tham chiếu** (địa chỉ trên heap). 200 nằm ngoài cache mặc định (-128 đến 127), mỗi lần boxing tạo object mới → in ra {{false}}.
+
+### Vì sao các phương án còn lại sai
+- **A, C, D sai**: {{==}} giữa primitive và wrapper ép về so sánh giá trị; {{==}} giữa hai wrapper so sánh địa chỉ, không phải giá trị.
+
+> Senior tip: Unboxing wrapper null sẽ ném {{NullPointerException}} (ví dụ {{Integer null}} so với {{int}}). Dùng primitive khi không cần null, và dùng {{Objects.equals()}} khi so sánh wrapper an toàn.`
+},
+{
+  id: 'qz-core-078', topic: 'core', level: 'senior',
+  q: `~~~java
+class DocFile {
+    void read() throws java.io.IOException { ... }
+}
+class DocFileNhanh extends DocFile {
+    @Override
+    void read() throws java.lang.Exception { ... } // dòng này
+}
+~~~
+Dòng ghi đè read trong DocFileNhanh có lỗi không?`,
+  options: [
+    'Lỗi biên dịch: method ghi đè không được ném checked exception rộng hơn (Exception) so với method cha (IOException)',
+    'Chạy bình thường, Exception là cha của IOException nên được phép',
+    'Lỗi chỉ khi gọi read',
+    'Không lỗi vì Exception là unchecked'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- Luật ghi đè: method con ném checked exception phải cùng loại hoặc **hẹp hơn** (là subclass của) exception trong khai báo của method cha. {{Exception}} là cha của {{IOException}} (rộng hơn) → compile error. Unchecked exception ({{RuntimeException}} và các subclass) thì ném thoải mái, không cần khai báo {{throws}}.
+- Cách sửa: khai báo {{throws IOException}}, bắt {{IOException}} bên trong method, hoặc không ném checked exception.
+
+### Vì sao các phương án còn lại sai
+- **B, D sai**: Exception không phải unchecked, và việc ném exception rộng hơn khi ghi đè không được phép.
+- **C sai**: Lỗi được compiler phát hiện ngay, không phải lúc chạy.
+
+> Senior tip: Thiết kế API chỉ khai báo checked exception thực sự cần caller xử lý. Tránh {{throws Exception}} rộng vì làm mất thông tin và buộc caller xử lý những lỗi không liên quan.`
+},
+{
+  id: 'qz-core-079', topic: 'core', level: 'mid',
+  q: `~~~java
+try (InputStream in = Files.newInputStream(Path.of("du-lieu.txt"))) {
+    in = Files.newInputStream(Path.of("khac.txt")); // dòng này
+    in.read();
+} catch (IOException e) { ... }
+~~~
+Dòng gán lại in bên trong try có lỗi không?`,
+  options: [
+    'Không lỗi, gán lại bình thường',
+    'Lỗi biên dịch: biến resource trong try-with-resources là final ngầm định, không thể gán lại',
+    'Lỗi runtime vì không được khai báo hai resource cùng kiểu',
+    'Lỗi vì InputStream không implements AutoCloseable'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Biến resource khai báo trong ngoặc của try-with-resources là **final ngầm định** (effectively final), không được gán lại. Mỗi resource được khởi tạo một lần và {{close()}} tự động gọi khi ra khỏi khối try, dù thành công hay ném exception.
+- Muốn dùng hai stream, hãy khai báo hai biến resource trong ngoặc, hoặc dùng một biến mới.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Gán lại biến final ngầm định bị compiler chặn.
+- **C, D sai**: InputStream implements AutoCloseable, và khai báo nhiều resource cùng kiểu là được phép.
+
+> Senior tip: Resource trong try-with-resources là final ngầm định — quy tắc này ngăn việc gán nhầm vào một resource khác sau khi đã gán vào try (vì close() vẫn đóng bản cũ, dễ gây rò rỉ connection/file).`
+},
+{
+  id: 'qz-core-080', topic: 'core', level: 'senior',
+  q: `~~~java
+List<String>[] danhSach = new ArrayList<String>[10];
+~~~
+Dòng này có lỗi không?`,
+  options: [
+    'Không lỗi, tạo mảng 10 danh sách String',
+    'Lỗi runtime ClassCastException khi truy cập phần tử',
+    'Lỗi biên dịch: không thể tạo mảng của kiểu tham số (parameterized type) vì type erasure',
+    'Lỗi chỉ khi dùng raw type List[]'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- Type erasure xóa thông tin tham số kiểu sau khi biên dịch; tại runtime JVM không biết mảng chứa {{ArrayList<String>}} hay {{ArrayList<Integer>}}, nên không thể kiểm tra kiểu phần tử khi đưa vào mảng. Compiler từ chối tạo mảng parameterized type.
+- Có thể dùng {{List<String>[] danhSach = new ArrayList[10];}} (raw type) kèm {{@SuppressWarnings("unchecked")}}, nhưng không an toàn. Tốt hơn là dùng {{List<List<String>>>}}.
+
+### Vì sao các phương án còn lại sai
+- **A, B sai**: Lỗi xảy ra tại compile time, không chạy đến runtime được.
+- **D sai**: Raw type mảng bị cảnh báo unchecked, không phải lỗi cứng như parameterized type.
+
+> Senior tip: Không tạo mảng generic ({{new List<String>[N]}} là lỗi biên dịch). Thay vào đó dùng {{List<List<T>>}}, hoặc mảng raw type nếu thực sự bắt buộc và hiểu rủi ro {{ClassCastException}} khi lưu type sai.`
+},
+{
+  id: 'qz-core-081', topic: 'core', level: 'mid',
+  q: `~~~java
+final class BangMa {
+    final String layMa() { return "M01"; }
+}
+class BangMaMoi extends BangMa { // dòng 1
+    @Override String layMa() { return "M02"; } // dòng 2
+}
+~~~
+Dòng nào bị lỗi?`,
+  options: [
+    'Cả hai dòng đều lỗi: final class không thể được kế thừa, final method không thể được override',
+    'Chỉ dòng 1 lỗi',
+    'Chỉ dòng 2 lỗi',
+    'Không lỗi nào'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{final class}} không thể được kế thừa → dòng 1 lỗi biên dịch. {{final method}} không thể được override (dù class con không phải final) → dòng 2 cũng lỗi. {{final}} dùng để khóa thiết kế, ngăn thay đổi hành vi hoặc hợp đồng của class.
+
+### Vì sao các phương án còn lại sai
+- **B, C, D sai**: Cả final class và final method đều bị compiler chặn ngay; không liên quan đến access modifier public/private.
+
+> Senior tip: Dùng final cho class/method khi muốn ngăn người dùng mở rộng theo cách phá vỡ không biến đổi (immutable) hoặc hợp đồng của class. Nếu cần mở rộng, hãy thiết kế để mở được (ví dụ interface, method không final) thay vì dùng final cả clase.`
+},
+{
+  id: 'qz-core-082', topic: 'core', level: 'senior',
+  q: `~~~java
+void tang(Integer x) {
+    x = x + 1; // autoboxing/unboxing
+}
+Integer n = 10;
+tang(n);
+System.out.println(n);
+~~~
+In ra gì?`,
+  options: [
+    '11',
+    '10',
+    'Lỗi biên dịch',
+    'NullPointerException'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Java truyền tham số theo giá trị: {{x}} là bản sao của tham chiếu {{n}}. {{x = x + 1}} unbox {{x}} (lấy 10), cộng 1 → 11, boxing tạo một object Integer mới, gán vào biến cục bộ {{x}}. Tham chiếu {{n}} bên ngoài vẫn trỏ object Integer 10 cũ → in ra {{10}}.
+- {{Integer}} là immutable: không thể thay đổi giá trị bên trong object Integer đã tạo. Ngược lại với {{StringBuilder}} (xem qz-core-062): gọi {{append}} trên StringBuilder chia sẻ thì caller thấy thay đổi, vì nội dung object bị đổi, không phải tham chiếu bị gán lại.
+
+### Vì sao các phương án còn lại sai
+- **A, C, D sai**: Code biên dịch và chạy bình thường, n không đổi giá trị.
+
+> Senior tip: Để method "trả về" giá trị mới cho caller, hãy dùng {{return}} kết quả, không cố gắng gán lại tham số. Integer là immutable có nghĩa {{x = x + 1}} luôn tạo object mới, tăng chi phí GC nếu dùng nhiều trong vòng lặp — dùng {{int}} primitive nếu không cần null.`
+},
+{
+  id: 'qz-core-083', topic: 'core', level: 'senior', multi: true,
+  q: `~~~java
+List<String> tenFile = List.of("a.txt", "b.txt");
+tenFile.stream()
+    .map(ten -> Files.readAllLines(Path.of(ten))) // dòng này
+    .forEach(lines -> System.out.println(lines.size()));
+~~~
+Vì sao dòng map không biên dịch, và cách sửa nào đúng? (Chọn 2)`,
+  options: [
+    'Lỗi biên dịch: lambda trong map không được ném checked exception (IOException) vì Function không khai báo ném exception',
+    'Sửa bằng viết throws IOException trên dấu mũi tên lambda',
+    'Sửa bằng bọc try/catch bên trong lambda, hoặc trích ra một method riêng đã xử lý IOException',
+    'Stream tự động chuyển checked exception thành unchecked, không cần xử lý'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- **A**: {{Function}} (dùng bởi {{map}}) và các functional interface chuẩn không ném checked exception. Lambda ném {{IOException}} trong thân → compile error. Lambda cũng không được khai báo {{throws}}.
+- **C**: Sửa bằng cách bọc try/catch bên trong lambda (ví dụ trả về danh sách rỗng khi lỗi), hoặc trích ra một method riêng đã bắt/xử lý {{IOException}}. Nếu muốn ép thành runtime, có thể dùng {{UncheckedIOException}}.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Lambda không có mệnh đề {{throws}}.
+- **D sai**: Stream không tự động chuyển checked exception thành unchecked; vẫn phải xử lý.
+
+> Senior tip: Stream/lambda không thân thiết với checked exception. Hãy xử lý checked exception ngay bên trong lambda, hoặc thiết kế method helper ném unchecked exception nếu caller không cần biết chi tiết I/O.`
+},
+{
+  id: 'qz-core-084', topic: 'core', level: 'lead', multi: true,
+  q: 'Về final và static trong Java, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'final class không thể được kế thừa; final method không thể được override',
+    'Biến final tham chiếu không thể gán lại, đồng thời đối tượng được trỏ tới cũng không thể thay đổi nội dung',
+    'Static method chỉ truy cập trực tiếp được biến static; biến instance phải thông qua đối tượng',
+    'Static block chạy sau mỗi lần tạo object, giống constructor'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- **A**: {{final class}} không thể được kế thừa; {{final method}} không thể được override. Dùng để khóa thiết kế.
+- **C**: Static method không có {{this}}, nên không truy cập trực tiếp biến hay method instance; phải thông qua đối tượng.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: {{final}} chỉ khóa **tham chiếu** (không gán lại biến); nội dung object vẫn có thể thay đổi nếu object mutable (xem qz-core-064).
+- **D sai**: Static block chạy khi class được tải JVM (lần đầu, một lần), trước main; constructor chạy mỗi lần {{new}} object.
+
+> Senior tip: Dùng static cho thành viên thuộc về class (hằng số, utility method); dùng final khi muốn khóa thiết kế. Không nhẫn lẫn "final reference" với "immutable object".`
+},
 );
