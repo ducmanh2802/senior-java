@@ -30,6 +30,13 @@ jobs:
         with:
           node-version: 20
 
+      # claude/digest is not kept in sync with main, so its js/data/topics.js lacked topic "patterns" and every
+      # job digest using it failed validation (2026-12-15/18/20). Validate against main's current data instead.
+      - name: Use main's data for validation
+        run: |
+          git fetch --depth=1 origin main
+          git checkout FETCH_HEAD -- js/data js/core/data-manifest.js api/_feeds.js
+
       - name: Publish changed digests
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://nmzqgokntdkikfussphh.supabase.co' }}   # public (already in the browser code)
