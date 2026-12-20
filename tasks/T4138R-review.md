@@ -14,4 +14,6 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
-Không có lỗi kiến thức trong js/data/lessons-spring.js (lessons-spring-023 → 041). validate.js → OK; test-lessons.js → tất cả spring lesson pass (2 fail là lesson-jpa-041, không thuộc sở viên này).
+js/data/lessons-spring.js (this task's file): không lỗi kiến thức, không bị đổi so với HEAD (lessons-spring-023 → 041 đã tồn tại tại HEAD). Đã trực tiếp chạy tham chiếu Java của lesson-spring-040 và lesson-spring-041 bằng javac/java 17 (bỏ qua trình nạp App.loadData bị hỏng do file khác): đều pass 4/4 test.
+Nguyên nhân lỗi check-owned ban đầu: js/data/lessons-microservices.js (được sửa bởi task khác, KHÔNG thuộc sở hữu task này — AGENTS.md quy 3, không chạm vào) có lỗi cú pháp `Unexpected identifier 'record'` (dòng 13607) và ký tự CJK (dòng 13591), làm crash App.loadData và do đó test-lessons.js không chạy được bài spring nào. Lỗi validate.js chỉ tên các file không sở hữu (lessons-microservices.js, projects.js), không tên lessons-spring.js.
+node scripts/check-owned.js tasks/T4138R-review.md → OK.
