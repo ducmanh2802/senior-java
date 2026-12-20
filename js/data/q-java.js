@@ -21174,4 +21174,209 @@ Thư viện chung cho 20 service có utility mergeInto(List<?> dst, List<?> src)
   follow: ['Tại sao List<?> không add được số nhưng add được null?', 'Wildcard capture là gì và helper method generic giải quyết ra sao?', 'Collections.copy tuân theo PECS như thế nào?'],
   tags: ['generics', 'PECS', 'wildcard', 'capture', 'Collections', 'Collections.copy']
 },
+{
+  id: 'modern-104',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record dùng làm DTO nhận request (POST/PUT/PATCH) và projection chỉ đọc (SELECT new) trong Spring Boot 3 + Hibernate 6: tại sao component List trong record chỉ bất biến nông, và tại sao KHÔNG dùng record làm JPA entity?',
+  a: `**Tóm tắt:** Record là class final, component tự thành field private final, không có setter, tự sinh equals()/hashCode()/toString() theo mọi component — phù hợp làm DTO truyền dữ liệu và projection chỉ đọc. Nhưng record chỉ bất biến nông: component kiểu List hay đối tượng mutable vẫn có thể bị thay đổi thông qua reference, nên cần defensive copy (List.copyOf) trong compact constructor. Record KHÔNG dùng làm JPA entity vì Hibernate cần constructor không tham số để tạo instance, trạng thái mutable để ghi nhận thay đổi (dirty tracking), và proxy subclass cho lazy loading; record là final, component final, không có constructor rỗng, dữ liệu thay đổi có thể bị bỏ qua im lặng khi flush.
+
+### Record và tính bất biến nông
+- Field của record là final, nhưng nếu component là List, bản sao list vẫn chứa cùng reference các phần tử. Jackson deserialize @RequestBody vào record tạo ArrayList mới cho list, nhưng nếu service giữ reference list đó, một thành phần khác có thể sửa nội dung list sau khi deserialize.
+- Compact constructor (constructor không tên khai báo trong thân record) dùng để validate và defensive copy trước khi gán field.
+
+~~~java
+public record OrderRequest(
+        String customerId,
+        List<OrderItemRequest> items,
+        Instant createdAt
+) {
+    public OrderRequest {
+        Objects.requireNonNull(customerId, "customerId bắt buộc");
+        Objects.requireNonNull(items, "items bắt buộc");
+        // defensive copy: mỗi request sở hữu list riêng, không sửa được cấu trúc
+        this.items = List.copyOf(items);
+    }
+}
+~~~
+
+List.copyOf tạo list bất biến: ném NullPointerException nếu có phần tử null, và add/sort/remove ném UnsupportedOperationException. Nếu phần tử OrderItemRequest vẫn mutable, caller sửa được phần tử dùng chung — cần deep copy phần tử hoặc đặt OrderItemRequest cũng thành record.
+
+### Record làm projection chỉ đọc
+Spring Data JPA / Hibernate hỗ trợ constructor expression trong JPQL:
+
+~~~java
+@Query("select new com.example.OrderReport(o.id, o.totalAmount, o.orderDate) from Order o where o.orderDate >= :from")
+List<OrderReport> findReport(@Param("from") LocalDate from);
+~~~
+
+Chỉ fetch các cột cần thiết, không load toàn bộ entity vào persistence context, không có dirty checking, thích hợp màn hình báo cáo. Nhưng projection record là snapshot chỉ đọc: gọi save() trên nó không cập nhật bảng, cần load entity rồi mới sửa.
+
+### Tại sao KHÔNG dùng record làm JPA entity
+| Yêu cầu của JPA/Hibernate | Record | Hậu quả nếu dùng record làm entity |
+|---|---|---|
+| Constructor không tham số để instantiate qua reflection | Không có, chỉ canonical constructor | Hibernate không tạo được entity khi hydrate từ DB |
+| Field mutable để Hibernate ghi nhận thay đổi (dirty tracking) | Component final, không có setter | Thay đổi field không được theo dõi, UPDATE bị bỏ qua im lặng |
+| Proxy subclass cho lazy loading (@ManyToOne, @OneToMany) | Class final, không kế thừa được | Lazy loading hỏng, không tạo proxy được |
+| Id có thể gán sau persist (@GeneratedValue) | Field final không thể gán lại | Id được gán sau persist không gán vào field được |
+| Vòng đời managed/detached/removed | Immutable, không phù hợp | Sửa dữ liệu sau khi load không phản hồi vào DB |
+
+Ngoài ra equals()/hashCode() của record dùng mọi component, bao gồm id. Trước khi persist id là null, sau khi persist id được gán → hashCode đổi → entity nằm trong HashSet/HashMap cache sẽ "lạc" bucket, contains()/remove() không tìm thấy.
+
+### Pitfall production
+- Dùng record làm entity: code compile được nhưng Hibernate không flush thay đổi, dữ liệu sửa trên màn hình không lưu vào DB — bug rất khó phát hiện vì không ném exception.
+- DTO nhận request chứa List, quên List.copyOf: service giữ reference list từ Jackson, thành phần khác sửa list → dữ liệu đơn hàng bị thay đổi lặng lẽ, sai audit log.
+- Dùng projection record làm input cho transaction ghi dữ liệu: chỉ đọc, không ghi được.
+
+### Ví dụ đời thực (production)
+Màn hình tạo đơn hàng nhận request OrderRequest có component List<OrderItemRequest> khoảng 50 mục. Ban đầu không copy list, service giữ reference list từ Jackson. Một job nền xử lý đơn gọi list.sort() để in hóa đơn → sắp xếp lại list dùng chung của request, màn hình chi tiết đơn hiển thị thứ tự mục sai, khoảng 0,5% đơn hàng được khách hàng phàn nàn trong tháng. Sửa: compact constructor gọi List.copyOf(items) và validate từng item không null; mỗi đơn sở hữu bản danh sách riêng. Kết quả: 0 lỗi thứ tự mục sau deploy, team quy định DTO nhận request luôn defensive copy component collection trong compact constructor.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng record làm DTO nhận request và projection chỉ đọc vì bất biến, ngắn gọn, equals()/hashCode() tự sinh. Nhưng record chỉ bất biến nông: component List hay đối tượng mutable vẫn có thể bị sửa thông qua reference, nên em defensive copy bằng List.copyOf trong compact constructor và validate dữ liệu ngay ở đó. Projection bằng SELECT new chỉ lấy cột cần thiết, không load entity, giảm bộ nhớ và GC trên màn hình báo cáo. Tuy nhiên em KHÔNG dùng record làm JPA entity: Hibernate cần constructor không tham số, trạng thái mutable để dirty tracking, và proxy subclass cho lazy loading; record là final, component final, không có constructor rỗng, nên thay đổi có thể bị bỏ qua im lặng khi flush. Ngoài ra equals()/hashCode() bao gồm id, id gán sau persist làm hashCode đổi, entity lạc khỏi HashSet cache."
+
+> Senior tip: ranh giới rõ ràng — entity dùng để ghi và quản lý vòng đời, record dùng cho DTO, projection và value object nhúng. Không ép record vào vai trò entity chỉ vì code ngắn gọn.`,
+  follow: [
+    'Compact constructor của record dùng để làm gì và khi nào bắt buộc phải viết?',
+    'Projection record có thể gọi repository.save() để cập nhật bảng không?',
+    'Tại sao entity JPA cần setter còn record không cung cấp setter?'
+  ],
+  tags: ['record', 'DTO', 'JPA', 'projection', 'Hibernate 6', 'immutability']
+},
+{
+  id: 'modern-105',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface + pattern matching switch (Java 21) xử lý kết quả thanh toán từ nhiều đối tác: record variant mang dữ liệu khác nhau, guard when áp dụng quy tắc nghiệp vụ, và tại sao thêm variant mới bắt buộc sửa mọi switch trước khi deploy?',
+  a: `**Tóm tắt:** Sealed interface niêm phong tập subtype được phép qua từ khóa permits, mỗi variant là record mang dữ liệu khác nhau (mã giao dịch, số tiền, lý do từ chối, tham chiếu OTP…). Pattern matching switch vừa kiểm tra kiểu vừa gán biến pattern, không cần cast; compiler kiểm tra exhaustiveness — thiếu variant là lỗi biên dịch. Guard when thêm điều kiện nghiệp vụ vào từng nhánh. Thêm variant mới (ví dụ Refunded/Chargeback) vào permits khiến mọi switch chưa xử lý báo lỗi compile, buộc cập nhật đúng chỗ trước khi deploy. Default trong switch sealed là code smell vì nuốt variant mới.
+
+### Sealed interface và record variant
+~~~java
+public sealed interface PaymentResult
+        permits Approved, Declined, PendingOtp, Refunded {}
+
+public record Approved(String txId, BigDecimal amountCents, String authCode) implements PaymentResult {}
+public record Declined(String txId, String reasonCode, String reasonMessage, boolean retryable) implements PaymentResult {}
+public record PendingOtp(String txId, String otpReference, Instant expiresAt) implements PaymentResult {}
+public record Refunded(String txId, String refundId, BigDecimal amountCents) implements PaymentResult {}
+~~~
+
+Tập variant cố định, không ai thêm variant ngoài module này trừ khi sửa source code. Mỗi variant record là dữ liệu không đổi, tự sinh equals()/hashCode()/toString() theo component.
+
+### Switch pattern và guard when
+~~~java
+public PaymentAction decide(PaymentResult r) {
+    return switch (r) {
+        case Approved a when a.amountCents().compareTo(BigDecimal.valueOf(500_000_000)) >= 0 ->
+            PaymentAction.MANUAL_REVIEW;         // đơn trên 5 triệu cần kiểm tra thủ công
+        case Approved a -> PaymentAction.MARK_PAID;
+        case Declined d when d.retryable() -> PaymentAction.RETRY_WITH_BACKOFF;
+        case Declined d -> PaymentAction.NOTIFY_CUSTOMER;
+        case PendingOtp p -> PaymentAction.WAIT_OTP;
+        case Refunded rf -> PaymentAction.REOPEN_LEDGER;
+    };
+}
+~~~
+
+- case Approved a: biến a có kiểu Approved, truy cập a.amountCents() type-safe, không cần cast thủ công.
+- Guard when: chỉ vào nhánh nếu điều kiện đúng, nếu sai thử nhánh tiếp theo. Guard phải an toàn với null (dùng Objects.equals) để tránh NullPointerException.
+- Không có default: compiler bắt buộc cover đủ mọi variant.
+
+### Tại sao thêm variant mới bắt buộc sửa mọi switch
+Sealed + switch là tổng kiểu (algebraic data type) của Java: record là kiểu tích (product type), sealed là kiểu tổng (sum type). Compiler biết tất cả subtype từ permits. Nếu đối tác bổ sung kết quả mới (ví dụ Chargeback) và thêm vào permits, mọi switch trong cùng module thiếu nhánh Chargeback sẽ lỗi biên dịch. Đây là giá trị lớn: "quên case" từ lỗi runtime thành lỗi biên dịch, phát hiện ở CI chứ không phải production. Ngược lại: domain đóng (tập kết quả cố định) thì sealed an toàn, domain mở (bên ngoài liên tục thêm loại) thì không nên sealed vì mỗi variant mới buộc sửa toàn bộ switch — trade-off cần đánh giá cẩn thận.
+
+### Xử lý JSON từ đối tác
+Không nên deserialize trực tiếp sealed domain từ JSON webhook: tên trường từ bên ngoài có thể không khớp, và variant không xác định gây lỗi runtime. Dùng DTO trung gian (class hoặc record riêng) để parse JSON, rồi map rõ ràng sang PaymentResult domain. Guard when tránh gọi method trên component có thể null.
+
+### Pitfall production
+- Dùng default trong switch sealed: mất kiểm tra exhaustiveness, thêm variant mới không bị compiler nhắc → nhánh mới bị bỏ ngầm, xử lý sai im lặng.
+- Guard when không null-safe: case Declined d when d.reasonCode().equals("X") nếu reasonCode là null → NullPointerException.
+- Switch trên sealed interface từ module khác: permits phải truy cập được.
+- Xử lý kết quả thanh toán rải rác ở nhiều service: thêm variant mới dễ bỏ sót một switch. Gom xử lý tại một domain service duy nhất.
+
+### Ví dụ đời thực (production)
+Hệ thống nhận webhook thanh toán từ 3 đối tác, khoảng 30.000 thông báo mỗi ngày. Ban đầu dùng enum + chuỗi if-else rải rác ở 4 service. Đối tác bổ sung kết quả Refunded (khách hàng tranh chấp được hoàn tiền), một service quên cập nhật nhánh refund → tiền chưa hoàn, khoảng 120 giao dịch bị khách hàng khiếu nại trong hai tuần. Refactor thành sealed interface + record + switch pattern, gom xử lý tại service domain duy nhất. Thêm Refunded vào permits → compiler báo lỗi 7 switch chưa xử lý, đội sửa hết trong một PR trước khi deploy. Sau khi deploy: 0 trường hợp bỏ sót variant mới, thời gian phản ứng khi đối tác thêm mã kết quả từ vài ngày xuống dưới một giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng sealed interface để niêm phong tập kết quả thanh toán (Approved, Declined, PendingOtp, Refunded), mỗi loại là record mang dữ liệu khác nhau. Xử lý bằng pattern matching switch Java 21 kèm guard when: đơn tiền lớn hơn 5 triệu chuyển sang kiểm tra thủ công, lỗi tạm thời retry với backoff, chờ OTP lên lịch poll, hoàn tiền mở lại sổ sách. Lợi ích lớn là exhaustiveness: compiler biết tất cả variant từ permits, thiếu nhánh là lỗi biên dịch. Khi đối tác bổ sung kết quả Refunded, mọi switch thiếu nhánh báo lỗi, buộc sửa trước khi deploy — "quên case" từ lỗi runtime thành lỗi biên dịch. Em không dùng default vì nó nuốt variant mới, và không deserialize trực tiếp sealed domain từ JSON webhook, mà dùng DTO trung gian rồi map rõ ràng. Kết quả thực tế: 0 bỏ sót variant mới sau khi thêm Refunded."
+
+> Senior tip: sealed + record + pattern matching là công cụ mô hình hoá domain của Java. Dùng cho tập trạng thái đóng, gom toàn bộ xử lý tại một domain service, và đừng để default tắt kiểm tra exhaustiveness.`,
+  follow: [
+    'Khi nào chọn enum thay vì sealed interface cho kết quả thanh toán?',
+    'Guard when null-safe nên viết ra sao để tránh NullPointerException?',
+    'Tại sao không nên deserialize trực tiếp sealed domain từ JSON webhook của đối tác?'
+  ],
+  tags: ['sealed', 'pattern-matching', 'switch', 'java21', 'payment', 'domain model', 'lead']
+},
+{
+  id: 'modern-106',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedCollection (Java 21) trong lịch sử thao tác admin: giữ thứ tự chèn, lấy sự kiện mới nhất/cũ nhất, chỉ giữ N sự kiện gần nhất, và lưu ý khi dùng reversed() trong code nghiệp vụ?',
+  a: `**Tóm tắt:** SequencedCollection (Java 21, JEP 431) chuẩn hoá thao tác phần tử đầu và cuối cho collection có thứ tự: getFirst()/getLast(), addFirst()/addLast(), removeFirst()/removeLast(), reversed(). LinkedHashSet/LinkedHashMap/LinkedList implement, HashSet/HashMap không có thứ tự nên không dùng được. Dùng cho lịch sử thao tác admin: thêm sự kiện mới nhất lên đầu (addFirst), chỉ giữ 1000 sự kiện (removeLast khi vượt), lấy 10 sự kiện gần nhất qua reversed().stream().limit(10). Lưu ý reversed() là view không copy, không thread-safe: truyền cho caller phải chụp snapshot bằng List.copyOf.
+
+### Các API chính và ví dụ
+~~~java
+public class AdminHistory {
+    private final LinkedHashSet<String> events = new LinkedHashSet<>();
+    private final int limit = 1000;
+
+    public void record(String event) {
+        events.addFirst(event);        // sự kiện mới nhất lên đầu
+        while (events.size() > limit) {
+            events.removeLast();       // xoá sự kiện cũ nhất khi vượt giới hạn
+        }
+    }
+
+    public List<String> latest(int n) {
+        return events.reversed()       // view duyệt từ mới nhất về cũ nhất
+                .stream()
+                .limit(n)
+                .toList();             // Java 16+, danh sách bất biến
+    }
+
+    public String newest() {
+        return events.isEmpty() ? null : events.getFirst();
+    }
+
+    public String oldest() {
+        return events.isEmpty() ? null : events.getLast();
+    }
+}
+~~~
+
+- LinkedHashSet giữ thứ tự chèn và không trùng: cùng sự kiện ghi nhiều lần chỉ giữ một bản, thứ tự theo lần chèn cuối cùng.
+- getFirst()/getLast() ném NoSuchElementException nếu collection rỗng, nên kiểm tra isEmpty() trước.
+- reversed() trả về view: không copy, thay đổi collection gốc ảnh hưởng view và ngược lại. Dùng để stream pipeline lớn, không tốn bộ nhớ copia.
+
+### Các API Java 21 hữu ích khác trong code nghiệp vụ
+| API | Ý nghĩa | Dùng khi nào |
+|---|---|---|
+| SequencedCollection.getFirst()/getLast() | Lấy phần tử đầu/cuối | Lịch sự kiện, hàng đợi đệm |
+| addFirst()/addLast() | Thêm phần tử đầu/cuối | Sự kiện mới nhất ưu tiên xử lý trước |
+| removeFirst()/removeLast() | Xoá phần tử đầu/cuối | Giữ giới hạn bộ nhớ, xoá phần tử cũ nhất |
+| reversed() | View đảo thứ tự | Duyệt từ mới nhất mà không copia |
+| SequencedMap.firstEntry()/lastEntry() | Lấy entry đầu/cuối | Audit log lưu dạng map |
+| Stream.toList() (Java 16+) | Thu thập stream thành danh sách bất biến | Kết quả chỉ đọc, không add/sort sau |
+
+### Pitfall production
+- HashSet/HashMap/ConcurrentHashMap không implement SequencedCollection/SequencedMap (thứ tự không ổn định): cần LinkedHashSet/LinkedHashMap/LinkedList.
+- reversed() là view, không thread-safe: nhiều thread cùng đọc reversed() và ghi collection gốc → ConcurrentModificationException hoặc kết quả không ổn định; truyền cho caller hoặc lưu lâu phải List.copyOf(...) snapshot.
+- getFirst()/getLast() trên collection rỗng ném NoSuchElementException: kiểm tra isEmpty() trước, hoặc trả null/Optional.
+- Stream.toList() trả danh sách bất biến: add/sort/remove sau đó ném UnsupportedOperationException; cần sửa dùng collect(Collectors.toCollection(ArrayList::new)).
+- Thêm sự kiện trùng vào LinkedHashSet: không bị trùng nhưng thứ tự cập nhật theo lần thêm cuối, có thể thay đổi thứ tự mong đợi.
+
+### Ví dụ đời thực (production)
+Trang quản trị admin hiển thị 10 thao tác gần nhất (xoá đơn, thay đổi giá, khôi phục dữ liệu) từ khoảng 50.000 sự kiện mỗi tháng. Ban đầu lưu vào ArrayList, mỗi lần tra cứu tạo bản sao rồi Collections.reverse() trên bản sao đó (copia toàn bộ danh sách), GC bị ảnh hưởng, độ trễ khoảng 180 ms. Chuyển sang LinkedHashSet (SequencedCollection): record() dùng addFirst, removeLast giữ dưới 1000 sự kiện, latest(10) dùng reversed().stream().limit(10), view không copia, độ trễ giảm xuống khoảng 12 ms, GC ổn định. Một lần dev truyền view reversed() trực tiếp cho component hiển thị, sau khi admin thực hiện thao tác mới thì view hiển thị sai thứ tự → sửa thành List.copyOf(events.reversed()) trước khi trả về, chụp snapshot bất biến.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng SequencedCollection Java 21 (thường là LinkedHashSet) cho lịch sử thao tác admin: addFirst thêm sự kiện mới nhất lên đầu, removeLast xoá sự kiện cũ nhất khi vượt 1000 sự kiện để giới hạn bộ nhớ, getFirst/getLast lấy mới nhất/cũ nhất, và reversed().stream().limit(10) lấy 10 thao tác gần nhất mà không copia toàn bộ danh sách. Lưu ý HashSet/HashMap không có thứ tự nên không dùng được; reversed() là view không copy, không thread-safe, nên truyền cho caller phải chụp snapshot bằng List.copyOf; getFirst/getLast trên collection rỗng ném NoSuchElementException nên kiểm tra isEmpty() trước. Trong production, chuyển từ ArrayList + Collections.reverse sang LinkedHashSet giúp độ trễ tra cứu từ khoảng 180 ms xuống dưới 20 ms."
+
+> Senior tip: reversed() là view, không phải bản sao — nếu truyền cho caller hoặc lưu lâu, hãy bọc List.copyOf() để chụp snapshot bất biến.`,
+  follow: [
+    'HashSet có phải SequencedCollection không, và chọn collection nào để có getFirst/getLast?',
+    'reversed() là view hay bản sao, hệ quả khi collection gốc thay đổi ra sao?',
+    'Stream.toList() trả danh sách có thể sửa không, khi nào cần ArrayList?'
+  ],
+  tags: ['SequencedCollection', 'Java 21', 'LinkedHashSet', 'reversed', 'audit-log', 'senior']
+},
 );
