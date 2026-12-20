@@ -1864,5 +1864,229 @@ Browser **verify SCT signature** bằng **public key của CT log** (danh sách 
 **Tại sao các đáp án sai:**
 - **C (SAI):** CT log **KHÔNG mã hoá** chứng chỉ. Log **public**, ai cũng có thể query (vd {{curl https://ct.googleapis.com/logs/argon2024/ct/v1/get-entries}}). Transparency = **minh bạch**, không phải privacy.
 - **D (SAI):** SCT **KHÔNG thay thế** revocation checking (OCSP/CRL). SCT chỉ chứng minh **cert từng được log** (existential proof). Cert vẫn có thể **bị revoke** sau (private key lộ, domain chuyển chủ). Browser **vẫn check OCSP/CRL** (hoặc CRLite, OCSP stapling) **bên cạnh** SCT.`
+  },
+  {
+    id: 'qz-osnet-086',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Client tải file 10MB qua TCP, chia thành nhiều segment. Mạng mất gói thứ 3 (gói giữa), các gói thứ 4,5,... vẫn đến an toàn. Điều nào đúng về ACK và Selective ACK (SACK)?',
+    options: [
+      'SACK thay thế fast retransmit: khi bật SACK, sender đợi RTO (Retransmission Timeout) hết rồi mới truyền lại, không dùng duplicate ACK',
+      'ACK là cumulative: ACK n nghĩa là "tất cả byte đến n-1 đã nhận". Mất gói thứ 3 -> receiver gửi lại ACK cùng giá trị (duplicate ACK) cho mỗi gói sau. Đủ 3 duplicate ACK -> fast retransmit: truyền lại gói bị mất ngay, không đợi RTO',
+      'SACK không cần thương lượng; sender cứ gửi SACK block là peer hiểu, không cần cả hai bên hỗ trợ',
+      'SACK block báo các đoạn còn thiếu và sender phải truyền lại TẤT CẢ segment từ gói bị mất trở đi'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** **ACK cumulative**: ACK n có ý nghĩa "tất cả byte đến n-1 đều đã nhận". Gói thứ 3 bị mất -> các gói thứ 4,5,... đến nhưng receiver không thể ACK qua byte của gói 3 -> tiếp tục gửi ACK cùng giá trị cuối cùng liên tiếp (đây là **duplicate ACK**). Đủ 3 duplicate ACK -> sender giả định gói bị mất và thực hiện **fast retransmit**: truyền lại gói bị mất ngay, không đợi RTO hết.
+
+**SACK (Selective ACK, RFC 2018)** cung cấp thông tin chính xác hơn: trong SYN hai bên thương lượng tuỳ chọn **SACK-permitted**. Nếu đồng ý, receiver gửi **SACK block** liệt kê các đoạn đã nhận an toàn (ví dụ: đoạn 4000-5999 đã nhận dù đoạn 3000-3999 còn thiếu). Sender biết chính xác đoạn nào thiếu và chỉ truyền lại đoạn đó (**selective retransmit**), tránh truyền lại các đoạn sau đã đến an toàn. Nếu không có SACK, sau fast retransmit sender không biết các gói sau đã đến hay chưa -> dễ truyền lại thêm nhiều hơn cần thiết.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** SACK **KHÔNG** thay thế fast retransmit. SACK chỉ làm cho việc chọn đoạn truyền lại chính xác hơn; kích hoạt vẫn là 3 duplicate ACK, không phải đợi RTO.
+- **C (SAI):** SACK **cần cả hai bên** thương lượng SACK-permitted trong SYN. Nếu peer không hỗ trợ, connection dùng ACK cumulative thuần.
+- **D (SAI):** Truyền lại tất cả segment từ gói bị mất là hành vi khi **không** có SACK. SACK block báo các đoạn **đã nhận**, giúp chỉ truyền lại đoạn thực sự thiếu.
+
+> Senior tip: Mất gói lẻ (isolated loss) trên mạng ổn định thì SACK giúp tránh giảm throughput không cần thiết. Nếu mất nhiều gói liên tiếp (burst loss), SACK vẫn hữu ích nhưng recovery phức tạp hơn; hãy dùng tcpdump/Wireshark để phân biệt.`
+  },
+  {
+    id: 'qz-osnet-087',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'tcpdump trên server Java thấy gói outbound có "bad checksum", nhưng server chạy bình thường và CPU thấp. Nguyên nhân là gì?',
+    options: [
+      'Checksum sai nghĩa là packet hỏng trên dây truyền, phải thay card mạng ngay',
+      'GRO/LRO (làm ghép gói nhận) gây checksum sai gói đi; cách duy nhất khắc phục là tắt GRO bằng ethtool -K eth0 gro off',
+      'Checksum offload (tx-checksum-*): TCP stack giao gói đi chưa tính checksum, NIC tính toán khi xuất ra dây. tcpdump bắt gói ở kernel stack trước khi NIC xử lý -> thấy "bad checksum". Đây là bình thường, không cần tắt; chỉ tắt bằng ethtool -K eth0 tx off khi cần debug (tốn CPU hơn)',
+      'tcpdump tính toán lại checksum sai; dùng Wireshark sẽ thấy checksum đúng'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng (C):** Card mạng hiện đại **offload** (chuyển giao) một phần công việc xử lý gói từ CPU sang card mạng (NIC): **TSO** (TCP Segmentation Offload: NIC chia buffer lớn thành nhiều segment), **GRO/LRO** (Large Receive/Generic Receive Offload: NIC làm ghép nhiều gói nhận thành ít gói lớn hơn trước khi đưa vào stack), và **checksum offload** (NIC tính/kiểm tra checksum). Với checksum offload, TCP stack gửi gói đi **chưa tính checksum**, NIC tính toán khi xuất ra dây. tcpdump bắt gói ở kernel stack **trước** khi NIC xử lý -> thấy "bad checksum" (tx checksum offload). Gói ra dây thực tế vẫn đúng checksum.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Bad checksum trong tcpdump do offload không phải packet hỏng; không cần thay card.
+- **B (SAI):** GRO/LRO chỉ ảnh hưởng gói **nhập** (rx), không gây checksum sai gói đi; tắt GRO làm CPU tăng nhiều, không phải cách fix checksum.
+- **D (SAI):** tcpdump không tính lại checksum; Wireshark cũng có thể hiển thị cảnh báo tương tự khi capture trước khi NIC offload.
+
+> Senior tip: Nếu cần debug gói raw (xem chính xác payload), tắt tso/gro/tx-checksum bằng ethtool -K eth0 tso off gro off tx off; trên production hãy để bật để tiết kiệm CPU, đừng ngạc nhiên khi tcpdump báo bad checksum trên gói đi.`
+  },
+  {
+    id: 'qz-osnet-088',
+    topic: 'osnet',
+    level: 'mid',
+    multi: true,
+    q: 'Bạn thêm hostname api.internal vào /etc/hosts trỏ về IP mới, nhưng app Java chạy liền vẫn gọi IP cũ. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'glibc getaddrinfo theo /etc/nsswitch.conf (hosts: files dns): kiểm tra /etc/hosts TRƯỚC DNS. IP mới có hiệu lực ngay cho lookup mới, không chờ TTL DNS',
+      '/etc/hosts chỉ dùng cho localhost; hostname khác phải qua DNS, TTL DNS quyết định',
+      'JVM InetAddress cache kết quả getaddrinfo (networkaddress.cache.ttl, mặc định -1/vĩnh viễn nếu không có Security Manager). JVM đang chạy không nắm bắt /etc/hosts mới cho đến khi cache hết TTL hoặc restart',
+      'TTL DNS điều khiển thời gian cache /etc/hosts; /etc/hosts không có TTL nên JVM không cần cache'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A (ĐÚNG):** glibc giải quyết hostname theo thứ tự trong /etc/nsswitch.conf (mặc định hosts: files dns): tra **/etc/hosts TRƯỚC** DNS. Thêm/sửa dòng trong /etc/hosts có hiệu lực ngay với các lookup mới, không cần chờ TTL của bản ghi DNS. Đây là cách hotfix DNS nhanh mà không đợi TTL hết.
+
+**C (ĐÚNG):** JVM cache kết quả getaddrinfo trong InetAddress. Thời gian cache do **networkaddress.cache.ttl** (mặc định -1 = vĩnh viễn khi không có Security Manager, tương tự networkaddress.cache.negative.ttl cho NXDOMAIN). JVM đang chạy sẽ vẫn dùng IP cũ từ cache cho đến khi cache hết TTL hoặc restart process. Để tôn trọng thay đổi /etc/hosts nhanh hãy đặt networkaddress.cache.ttl=0 (tắt cache) hoặc giá trị nhỏ, hoặc restart JVM.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** /etc/hosts dùng cho mọi hostname, không chỉ localhost.
+- **D (SAI):** TTL DNS điều khiển cache của bản ghi DNS trên resolver, không liên quan đến /etc/hosts (file cục bộ không có TTL), và JVM vẫn cache kết quả getaddrinfo theo networkaddress.cache.ttl.
+
+> Senior tip: /etc/hosts hữu ích cho dev local và service mesh sidecar, nhưng không thay thế service discovery/K8s DNS trong production; hãy monitor networkaddress.cache.ttl để tránh gọi IP lỗi thời.` 
+  },
+  {
+    id: 'qz-osnet-089',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server HTTP/2 cần rolling restart mà không làm thất bại request đang chạy. Dùng khung GOAWAY thế nào đúng?',
+    options: [
+      'GOAWAY ngắt ngay mọi stream kể cả đang chạy -> request thất bại',
+      'Chỉ client được gửi GOAWAY; server không được gửi',
+      'Sau GOAWAY server đóng connection ngay lập tức, không chờ in-flight',
+      'Server gửi GOAWAY với last-stream-id bằng ID stream cuối đã chấp nhận -> ngừng chấp nhận stream mới, stream đang chạy hoàn thành, rồi mới đóng connection. Client nhận GOAWAY -> không mở stream mới trên connection này, mở connection mới cho request mới (kèm connection preface PRI * HTTP/2.0 và SETTINGS khi mở connection mới)'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng (D):** **GOAWAY** (type 0x7) là cơ chế gracefully shutdown connection HTTP/2. Sender (server) gửi GOAWAY kèm **last-stream-id**: khẳng định không tạo stream mới có id lớn hơn last-stream-id. Receiver **phải** không mở stream mới vượt quá id đó; các stream đang chạy được hoàn thành bình thường; sau khi hết stream, connection được đóng. Đó là cách chuẩn để rolling restart server mà không vỡ request đang xử lý. Client nhận GOAWAY ngừng mở stream mới trên connection cũ và mở connection mới cho request mới. Mở connection HTTP/2 mới bắt đầu bằng **connection preface** (client gửi chuỗi PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n rồi SETTINGS; server trả SETTINGS).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** GOAWAY **KHÔNG** ngắt stream đang chạy; chỉ chặn stream mới.
+- **B (SAI):** Cả client lẫn server đều có thể gửi GOAWAY.
+- **C (SAI):** Server phải đợi các stream in-flight hoàn thành trước khi đóng, nếu muốn không làm thất bại request.
+
+> Senior tip: Kết hợp GOAWAY với client-side retry idempotent và connection pool healthy check; tránh đóng kết nối đột ngột (abort) vì sẽ gây lỗi request ở phía client.` 
+  },
+  {
+    id: 'qz-osnet-090',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Hai Pod cùng Node Kubernetes, IP nằm trong subnet khác, gọi nhau không qua mạng vật lý ngoài. Nguyên nhân là gì?',
+    options: [
+      'Mọi traffic Pod phải qua physical NIC ra ngoài rồi mới về',
+      'Mỗi Pod có network namespace riêng (stack, route table, iptables độc lập). veth pair: một đầu eth0 trong Pod, đầu khác trong root namespace gắn Linux bridge (cni0). Bridge chuyển L2 theo MAC; bảng routing của Node có route đến subnet Pod qua cni0 -> cùng Node không ra ngoài mạng vật lý',
+      'Pod chia chung network namespace của Node (trừ trường hợp hostNetwork)',
+      'Cần External IP/Load Balancer để Pod gọi Pod'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** Môi trường container/Kubernetes dùng **network namespace**: mỗi Pod (hoặc container) có stack mạng riêng (giao diện, bảng routing, iptables, conntrack, socket) được cô lập. Trên một Node, một **veth pair** (cặp Ethernet ảo) kết nối namespace Pod với namespace gốc: một đầu là eth0 trong Pod, đầu khác trong root namespace được gắn vào Linux bridge (ví dụ cni0). Bridge chuyển frame L2 theo MAC; bảng routing của Node có route đến subnet Pod qua cni0. Nên hai Pod cùng Node, nếu IP cùng subnet hoặc khác subnet, giao tiếp qua bridge trong Node không cần ra mạng vật lý ngoài. Giao tiếp Pod qua Node khác sử dụng overlay (VXLAN, Geneve) qua CNI (Flannel, Calico, Cilium...).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Cùng Node traffic không cần ra physical NIC; chỉ cần bridge/routing trong Node.
+- **C (SAI):** Mỗi Pod có netns riêng; chỉ chung khi dùng hostNetwork: true.
+- **D (SAI):** Pod gọi Pod trung qua ClusterIP (hảo ảo, kube-proxy/IPVS) hoặc IP Pod trực tiếp; không cần External IP/LoadBalancer.
+
+> Senior tip: Xem netns của Pod bằng ip netns exec <ns> ip addr; sử dụng ip route và bridge trong root namespace để debug routing/L2; conntrack và iptables của Node cũng ảnh hưởng traffic Pod.` 
+  },
+  {
+    id: 'qz-osnet-091',
+    topic: 'osnet',
+    level: 'lead',
+    multi: true,
+    q: 'TCP Reno trong truyền tải mất gói. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Slow start: cwnd tăng xấp xỉ (gấp đôi) mỗi RTT đến ssthresh hoặc mất gói; sau đó congestion avoidance tăng tuyến tính (AIMD, khoảng 1 MSS mỗi RTT)',
+      'Mất gói luôn reset cwnd về 1 và bắt đầu lại slow start từ đầu',
+      'Nhận 3 duplicate ACK -> fast retransmit: truyền lại gói bị mất ngay, không đợi RTO; fast recovery điều chỉnh cwnd/ssthresh (ssthresh = cwnd/2) thay vì slow start toàn bộ',
+      'Mất gói -> ssthresh = cwnd * 2'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A (ĐÚNG):** TCP **congestion control** chia giai đoạn: **slow start** (cwnd tăng xấp xỉ gấp đôi mỗi RTT, mở cửa sổ nhanh) đến ngưỡng **ssthresh**, sau đó **congestion avoidance** tăng tuyến tính (**AIMD**: Additive Increase Multiplicative Decrease, cộng khoảng 1 MSS mỗi RTT; khi mất gói chia cwnd/ssthresh nửa). Mục đích đòi bandwidth mà không làm quá tải mạng.
+
+**C (ĐÚNG):** Nhận **3 duplicate ACK** -> **fast retransmit**: truyền lại gói bị mất ngay, không đợi RTO hết. Sau đó vào **fast recovery**: điều chỉnh cwnd và ssthresh (ssthresh = cwnd/2), tránh bắt đầu lại slow start từ đầu (đó là hành vi của TCP Tahoe cũ).
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Reset cwnd về 1 và slow start từ đầu là TCP Tahoe. TCP Reno/NewReno dùng fast recovery để giảm thiểu tác động mất gói.
+- **D (SAI):** Khi mất gói, **ssthresh = cwnd/2** (giảm nửa), không phải nhân 2.
+
+> Senior tip: Loss là tín hiệu báo mạng quá tải. Nếu thấy tỷ lệ loss cao, hãy kiểm tra buffer router (bufferbloat) và xem xét BBR/CUBIC thay vì chỉ tăng cwnd.`
+  },
+  {
+    id: 'qz-osnet-092',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'API Java trả stream sinh động, không biết tổng kích thước trước, dùng keep-alive. Cách nào đúng để client biết response kết thúc và có thể tái dùng connection cho response kế tiếp?',
+    options: [
+      'Gán Content-Length ước lượng lớn, server cắt hết khi hết',
+      'Dùng chunked nhưng bỏ qua chunk size, đọc đến khi server đóng TCP',
+      'Transfer-Encoding: chunked: chia body thành các chunk, mỗi chunk có độ dài hex, kết thúc bằng chunk kích thước 0. Client đọc đến chunk 0 biết ranh giới response -> tái dùng connection cho response kế tiếp. Không cùng dùng Content-Length cùng message',
+      'Cùng dùng Content-Length và chunked, chunked ưu tiên'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng (C):** HTTP/1.1 keep-alive tái dùng connection cho nhiều response -> mỗi response cần biết ranh giới. Nếu biết tổng kích thước, dùng **Content-Length: N**. Nếu không biết (stream sinh động), dùng **Transfer-Encoding: chunked**: body chia thành các chunk, mỗi chunk có kiểu: <độ dài hex>\r\n <data>\r\n, kết thúc bằng chunk kích thước 0 (có thể kèm trailer) \r\n\r\n. Client đọc các độ dài cho đến gặp chunk 0 -> biết kết thúc response -> tái dùng connection. Không cùng dùng Content-Length và Transfer-Encoding: chunked cùng một message (xung đột).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Content-Length sai -> client đọc thiếu hoặc thừa, lỗi phân frames, connection phải đóng.
+- **B (SAI):** Bỏ qua chunk size và đọc đến server đóng TCP -> connection đóng sau mỗi response, không được lợi ích keep-alive.
+- **D (SAI):** Content-Length và chunked cùng một message là xung đột; server/proxy trả 400 hoặc làm lỡ frames.
+
+> Senior tip: Spring Boot ResponseEntity sinh động (StreamingResponseBody/SseEmitter) mặc định dùng chunked nếu không set Content-Length; hãy lưu ý để client không bị lỗi phân frames.` 
+  },
+  {
+    id: 'qz-osnet-093',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Client Java giữ connection dài đến server, server mất điện không gửi FIN. Client biết kết nối chết lúc nào?',
+    options: [
+      'TCP chỉ biết khi có gửi dữ liệu: gửi lại đến hết RTO/retry (tcp_retries2) hoặc TCP_USER_TIMEOUT -> báo lỗi kết nối. Nếu chỉ đọc không gửi và server im lặng vĩnh viễn -> client không biết (half-open connection). SO_KEEPALIVE giúp: sau idle tcp_keepalive_time gửi probe, hết tcp_keepalive_probes probe không có ACK -> kernel báo lỗi socket. Mặc định hệ điều hành khoảng 2 giờ (tcp_keepalive_time = 7200s) -> chậm nên nên dùng heartbeat lớp app (ping định kỳ) để phát hiện nhanh và có ý nghĩa nghiệp vụ',
+      'Server mất điện -> TCP tự động gửi FIN ngay -> client biết ngay',
+      'Chỉ cần đọc: read trả -1 ngay khi server mất điện',
+      'SO_KEEPALIVE mặc định bật trong Java và phát hiện trong giây'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** TCP full-duplex, hai chiều độc lập. Nếu server mất điện (mất điện/mạng đến im lặng) không gửi FIN, client không có cách biết ngay cả khi chỉ đọc: read() sẽ block vì chưa có FIN/RST đến. Chỉ khi client **gửi dữ liệu** (hỏi kiểm tra) mới lỗi phát hiện: kernel gửi lại đến hết RTO/retry (tcp_retries2) hoặc ngạch giới **TCP_USER_TIMEOUT** (nếu đặt) -> báo ETIMEDOUT/ECONNRESET. **SO_KEEPALIVE** (Socket.setKeepAlive(true)) giúp kernel phát hiện: sau idle tcp_keepalive_time gửi probe, hết tcp_keepalive_probes probe không ACK -> kernel đóng socket và báo lỗi. Mặc định hệ điều hành khoảng 2 giờ (tcp_keepalive_time = 7200s) -> chậm. Nên dùng **heartbeat lớp app** (gửi ping định kỳ) để phát hiện nhanh và có ý nghĩa nghiệp vụ (phân biệt chết máy vs đến chậm).
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** Mất điện không gửi FIN được (máy đã chết).
+- **C (SAI):** Read() không trả -1 nếu không có FIN/RST đến; sẽ block.
+- **D (SAI):** SO_KEEPALIVE mặc định **TẤT** trong Java, và thời gian phát hiện mặc định hệ điều hành khoảng 2 giờ, không phải trong giây.
+
+> Senior tip: Phát hiện half-open cần kết hợp: SO_KEEPALIVE (cấp kernel, bảo vệ đường truyền mất đi im lặng) + heartbeat lớp app (nhanh, có ý nghĩa nghiệp vụ) + TCP_USER_TIMEOUT (fail-fast nhất yêu cầu).` 
+  },
+  {
+    id: 'qz-osnet-094',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'App Java (Netty) gửi file bằng sendfile + header nhỏ. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'TCP_NODELAY: tắt Nagle -> mỗi write (thứ hoặc ít giữa bytes) gửi ngay -> phù hợp RPC thấp latency. Gửi file lớn sẽ tạo nhiều packet nhỏ, tốn header/CPU',
+      'TCP_CORK và NODELAY bật cùng lúc -> NODELAY thắng, gửi ngay, không cần uncork',
+      'TCP_CORK là tiêu chuẩn POSIX, dùng được trên mọi hệ điều hành (Windows/Mac/Linux)',
+      'TCP_CORK (Linux): kernel giữ các write nhỏ, chỉ gửi khi đầy MSS hoặc khi uncork. Dùng cùng sendfile: gửi header, cork, stream file, sau cùng uncork để flush phần cuối -> ít packet, hiệu quả bulk transfer. Quên uncork -> gói cuối bị giữ trễ'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng: A, D**
+
+**A (ĐÚNG):** **TCP_NODELAY** tắt **Nagle** (thuật toán gộp các byte nhỏ để gom gói, giảm số lượng packet nhưng tăng latency). Tắt Nagle -> mỗi write gửi ngay -> phù hợp RPC/giao tiếp nhỏ yêu cầu thấp latency. Nhưng gửi file lớn với các write nhỏ sẽ tạo nhiều packet nhỏ, tốn bộ header và CPU.
+
+**D (ĐÚNG):** **TCP_CORK** (Linux-specific) là **TCP cork**: kernel giữ các write nhỏ, chỉ gửi khi đầy MSS hoặc khi gọi **uncork**. Dùng cùng **sendfile**: gửi header, bật cork, stream file dữ liệu, sau cùng gọi **uncork** để flush phần cuối (nếu có). Kết quả: ít packet lớn, hiệu quả cao cho bulk transfer. **Quên uncork** -> gói cuối bị giữ (trễ khoảng 200ms kiểu Nagle-like) cho đến khi uncork hoặc đủ MSS.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** TCP_CORK chỉ điều khiển; khi bật cork, write được giữ, không gửi ngay theo NODELAY. Phải gọi uncork để flush.
+- **C (SAI):** TCP_CORK **KHÔNG** là tiêu chuẩn POSIX; chỉ có trên Linux. Windows/Mac không hỗ trợ.
+
+> Senior tip: TCP_CORK + sendfile là cách kinh điển để gửi file/phần header+body với ít packet nhất; nhưng luôn nhớ gọi uncork cuối cùng, và chỉ dùng cork với traffic bulk (file), không dùng cho RPC yêu cầu thấp latency.` 
+  },
+  {
+    id: 'qz-osnet-095',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Traceroute từ client Java đến server thấy dòng thứ 3 là "3  10.0.0.5  *  *  *" rồi mới có dòng hop sau. Vì sao và ICMP type nào liên quan?',
+    options: [
+      '* (dấu sao) nghĩa là gói bị mất vĩnh viễn, traceroute dừng lại ngay',
+      'Traceroute gửi gói TTL tăng dần (1,2,3...); mỗi router giảm TTL, TTL=0 -> router vứt gói và gửi ICMP Time Exceeded (type 11) về nguồn kèm IP router -> traceroute vẽ từng hop. Dấu * = router đó không gửi ICMP Time Exceeded (firewall chặn ICMP hoặc không hỗ trợ) -> traceroute không biết thời gian hop đó nhưng vẫn thử TTL tiếp theo',
+      'Traceroute dùng TCP SYN và port để vẽ route, không dùng ICMP',
+      'ICMP Echo Reply (ping, type 0) là type traceroute dùng chính xác mỗi hop'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** **ICMP** (Internet Control Message Protocol, protocol số 1 trên IP) dùng để thông báo lỗi/kiểm tra, không mang dữ liệu ứng dụng. **Traceroute** gửi gói với **TTL tăng dần** (1, 2, 3...): mỗi router giảm TTL một đơn vị; khi TTL = 0, router **vứt gói** và gửi tin **ICMP Time Exceeded (type 11)** về nguồn gửi, kèm IP của mình. Traceroute lấy IP từng hop và thời gian khoảng cách từ đó. Dấu * = router đó không gửi ICMP Time Exceeded (firewall chặn ICMP hoặc router không hỗ trợ) -> traceroute không biết thời gian hop nhưng vẫn thử TTL tiếp theo.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** * không nghĩa là mất vĩnh viễn; traceroute thử TTL tiếp đến gặp server hoặc hết giới hạn hop.
+- **C (SAI):** Traceroute có nhiều triển khai (UDP có port có thể khoảng, ICMP echo, TCP SYN), không chỉ là TCP SYN và port.
+- **D (SAI):** ICMP Echo Reply (type 0) là trả lời ping; traceroute dùng chính xác là ICMP Time Exceeded (type 11) từ từng hop trung gian.
+
+> Senior tip: Nhiều firewall chặn ICMP -> traceroute bị '*'; hãy kết hợp ping, mtr và tcpdump để biết chỗ ở đâu. ICMP không có port (trong mã "port unreachable" trong Destination Unreachable type 3 chỉ cho thông báo lỗi).` 
   }
 );
