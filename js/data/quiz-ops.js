@@ -10742,5 +10742,300 @@ TTFT 800 ms, TPOT 50 token mỗi giay, câu trả lời 200 token -> thời gian
 - **Một consumer đọc toàn bộ stream**: không giúp tăng throughput shard, còn nếu nhiều consumer thì chia sẻ 2 MB/s của shard (trừ khi dùng Enhanced Fan-out).
 
 > Senior tip: reshard có thể tạm thời làm giảm hiệu năng khi đang Split; hãy lập kế hoạch và theo dõi metric {{ProvisionedThroughputExceededException}} và số shard qua CloudWatch. Đối với nhiều consumer đọc cùng stream, Enhanced Fan-out tránh tranh chấp quota đọc của shard.`,
-}
+},
+{
+  id: 'qz-devops-256', topic: 'devops', level: 'mid',
+  q: 'Spring Boot Actuator hiển thị hai endpoint /actuator/health/liveness và /actuator/health/readiness. Bạn cấu hình cả hai probe cho Deployment. Nhiệm vụ chính của readiness probe là gì, khác liveness probe như thế nào?',
+  options: [
+    'Readiness probe quyết định container có khởi động lại không khi không khỏe; liveness probe quyết định Pod có nhận traffic hay không',
+    'Readiness probe quyết định Pod có nhận traffic qua Service hay không (Ready hay không); liveness probe quyết định kubelet có khởi động lại container khi process hỏng hay không',
+    'Cả hai đều chỉ dùng để khởi động lại container, không khác biệt về việc nhận traffic',
+    'Readiness probe chỉ dùng trong lúc khởi động (startup), sau đó tắt đi; liveness probe chạy suốt vòng đời Pod'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Readiness probe trả lời "Pod có sẵn sàng nhận traffic không?" — kubelet dùng nó để thêm/bớt Pod khỏi EndpointSlice của Service. Liveness probe trả lời "Container còn sống không?" — kubelet dùng nó để khởi động lại container khi probe thất bại.
+
+### Readiness probe
+- Kubelet gọi readiness probe định kỳ. Nếu thành công, Pod được đánh dấu Ready và có địa chỉ IP trong EndpointSlice của Service, nên nhận traffic. Nếu thất bại, Pod bị gỡ khỏi EndpointSlice (không nhận traffic mới) nhưng container **không bị khởi động lại**.
+- Phù hợp kiểm tra ứng dụng đã nạp xong cache, kết nối CSDL sẵn sàng, chưa quá tải để nhận request mới.
+
+### Liveness probe
+- Nếu thất bại đủ lần theo failureThreshold, kubelet khởi động lại container (gửi SIGTERM rồi SIGKILL). Pod giữ địa chỉ IP, không tạo Deployment mới.
+- Phù hợp kiểm tra process còn phản hồi, deadlock, sự cố bên trong container mà restart có thể chữa được.
+
+### Vì sao các phương án khác sai
+- **Readiness quyết định restart, liveness quyết định traffic**: ngược với đúng; readiness không restart, liveness không gỡ khỏi Service.
+- **Cả hai khởi động lại container**: sai, chỉ liveness mới khởi động lại.
+- **Readiness chỉ dùng lúc khởi động**: sai, readiness chạy suốt vòng đời Pod; startup probe mới chỉ dùng trong giai đoạn khởi động.
+
+> Senior tip: Không dùng liveness probe kiểm tra hệ thống bên ngoài (CSDL, Redis) — khi hệ thống đó bị lỗi, kubelet restart container không chữa được vấn đề và có thể gây bão restart. Dùng readiness probe cho phụ thuộc bên ngoài, dùng liveness chỉ cho sự cố tự phục hồi được bằng cách restart container.`,
+},
+{
+  id: 'qz-devops-257', topic: 'devops', level: 'mid',
+  q: 'Dự án Java cần chạy test trên cả JDK 17 và JDK 21, trên Ubuntu và Windows, trước khi merge PR. Tính năng nào của GitHub Actions giúp chạy các tổ hợp này mà không viết nhiều job gần giống nhau?',
+  options: [
+    'Needs: khai báo job phụ thuộc vào nhau, mỗi job chạy trên một JDK khác nhau',
+    'Cache: lưu kết quả test của JDK này để dùng cho JDK khác',
+    'Matrix strategy: khai báo một mảng các phiên bản JDK và hệ điều hành, Actions tự sinh job cho mỗi tổ hợp',
+    'Reusable workflow: trích xuất bước test ra workflow riêng, gọi lại cho mỗi JDK'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Matrix strategy cho phép khai báo nhiều biến (ví dụ java-version: [17, 21], os: [ubuntu-latest, windows-latest]) và Actions tự động sinh một job cho mỗi tổ hợp (2 × 2 = 4 job), chạy song song.
+
+### Cách dùng
+~~~yaml
+jobs:
+  test:
+    runs-on: \${{ matrix.os }}
+    strategy:
+      matrix:
+        java-version: [17, 21]
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: \${{ matrix.java-version }}
+          distribution: temurin
+      - run: mvn test
+~~~
+
+### Lưu ý
+- Mỗi tổ hợp là một job độc lập, chạy trên runner riêng, có thể song song.
+- Nếu một tổ hợp fail, các tổ hợp khác bị huỷ theo mặc định (fail-fast: true); đặt fail-fast: false để các tổ hợp còn lại vẫn chạy.
+- Có thể dùng exclude để loại bỏ tổ hợp không muốn (ví dụ JDK 21 trên Windows nếu chưa hỗ trợ).
+
+### Vì sao các phương án khác sai
+- **Needs**: dùng để tạo liên kết phụ thuộc giữa job (job B chạy sau job A xong), không để sinh nhiều tổ hợp JDK/OS.
+- **Reusable workflow**: dùng để trích xuất logic dùng lại giữa nhiều workflow, không để sinh ma trận tổ hợp trong một workflow.
+- **Cache**: dùng để lưu dependency giữa các lần chạy, không liên quan đến chạy test trên nhiều JDK/OS.
+
+> Senior tip: Kết hợp matrix với fail-fast: false nếu bạn muốn xem kết quả của tất cả tổ hợp dù có tổ hợp nào fail; dùng include để thêm trường hợp đặc biệt (ví dụ JDK 21 trên macOS); chỉ đặt fail-fast: true khi một lỗi khiến toàn bộ ma trận trở nên vô nghĩa.`,
+},
+{
+  id: 'qz-devops-258', topic: 'devops', level: 'senior',
+  q: 'Cluster chạy cơ sở dữ liệu PostgreSQL với 3 replica. Bạn tạo PodDisruptionBudget (PDB) với minAvailable: 2. Khi admin cordon node và drain để bảo trì, điều gì xảy ra và PDB giúp gì?',
+  options: [
+    'PDB ngăn hệ thống evict Pod nếu số Pod sẵn sàng sẽ xuống dưới 2, drain sẽ chờ hoặc thất bại cho tới khi có Pod khác sẵn sàng',
+    'PDB tự động tạo thêm Pod mới để đảm bảo luôn có 3 Pod, ngay cả khi node bị drain',
+    'PDB chỉ áp dụng cho Pod bị terminate do lỗi, không ảnh hưởng đến drain do admin chủ động',
+    'PDB cắt trực tiếp kết nối CSDL khi có thể mất Pod, để tránh dữ liệu bị hỏng'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** PodDisruptionBudget (PDB) giới hạn số lượng Pod của một workload có thể bị unavailable do voluntary disruption (drain, cordon, node bảo trì). Với minAvailable: 2 trên 3 replica, hệ thống sẽ không evict Pod nếu việc đó làm số Pod sẵn sàng xuống dưới 2.
+
+### Cách PDB hoạt động
+- Khi admin chạy kubectl drain trên node, hệ thống gửi yêu cầu evict cho từng Pod trên node đó.
+- Trước khi evict thành công, hệ thống kiểm tra PDB của Pod. Nếu evict vi phạm minAvailable (số Ready < 2), yêu cầu bị từ chối ở thời điểm đó, drain bị chờ hoặc thất bại.
+- Khi có Pod mới sẵn sàng (ví dụ replica khác khởi động), hệ thống lại cho phép evict. Như vậy CSDL luôn có ít nhất 2 replica phục vụ đọc/ghi trong suốt bảo trì.
+
+### Vì sao các phương án khác sai
+- **Tự tạo thêm Pod**: PDB không tạo Pod; nó chỉ hạn chế evict. ReplicaSet/Deployment mới tạo Pod nếu số replica giảm, nhưng PDB kiểm soát khi nào được phép evict.
+- **Chỉ áp Pod bị lỗi**: PDB áp cho voluntary disruption do admin (drain/cordon), không chỉ Pod hỏng.
+- **Cắt kết nối CSDL**: PDB không can thiệp kết nối mạng hay dữ liệu; nó chỉ cho phép hoặc từ chối yêu cầu evict.
+
+> Senior tip: PDB chỉ bảo vệ voluntary disruption. Nếu node hỏng hoàn toàn (involuntary disruption), PDB không ngăn Pod bị mất — Deployment sẽ tạo Pod mới trên node khác. Luôn kết hợp PDB với readiness probe để chỉ evict khi Pod thay thế đã sẵn sàng.`,
+},
+{
+  id: 'qz-devops-259', topic: 'devops', level: 'senior',
+  q: 'Dockerfile multi-stage của Spring Boot: stage build dùng Maven để tạo jar, stage runtime dùng image distroless (chỉ chứa runtime tối thiểu, không có shell, không có trình quản lý gói). Lợi ích bảo mật chính của distroless so với image Debian/Ubuntu đầy đủ là gì?',
+  options: [
+    'Distroless có sẵn trình quản lý gói (apt/apk) để cài thêm công cụ bảo mật khi cần',
+    'Distroless giảm bề mặt tấn công vì không có shell, trình quản lý gói, và các tiện ích Unix không cần thiết; attacker có quyền exec vào container sẽ ít công cụ hơn để khai thác',
+    'Distroless tự động mã hóa toàn bộ dữ liệu trong container khi lưu trữ',
+    'Distroless chạy container với quyền root tự động, giảm lỗi phân quyền'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Image distroless chỉ chứa runtime cần thiết (ví dụ JRE) và ứng dụng, loại bỏ shell (sh/bash), trình quản lý gói (apt/apk), và các tiện ích Unix không cần thiết. Điều này giảm bề mặt tấn công: attacker có quyền exec vào container sẽ ít công cụ hơn để khai thác, dịch chuyển ngang, hoặc cài thêm công cụ tấn công.
+
+### Cách distroless giúp bảo mật
+- Không có shell: attacker không thể chạy /bin/sh hoặc /bin/bash để thám hiểm hệ thống.
+- Không có trình quản lý gói: không thể apt-get install thêm công cụ (netcat, curl, wget, gcc…) để khai thác.
+- Kích thước nhỏ: ít layer, ít thành phần có thể chứa lỗ hổng bảo mật (CVE), ít việc quét và vá.
+- Các biến thể nonroot (ví dụ tag nonroot) chạy với USER nonroot, tránh chạy container với quyền root.
+
+### Vì sao các phương án khác sai
+- **Có trình quản lý gói**: sai, distroless loại bỏ trình quản lý gói để giảm bề mặt tấn công.
+- **Tự động mã hóa dữ liệu**: distroless không liên quan đến mã hóa dữ liệu ở trạng thái nghỉ ngơi; đó là cấu hình lưu trữ riêng.
+- **Chạy root tự động**: sai, distroless khuyến khích chạy không root; quyền root là yếu điểm bảo mật, không phải lợi ích.
+
+> Senior tip: Kết hợp distroless với multi-stage build (chỉ copy jar từ stage build) và chạy container không root (USER nonroot). Mặc dù không có shell làm gỡ lỗi khó hơn, hãy debug qua sidecar container hoặc lấy logs thay vì cài shell vào image production.`,
+},
+{
+  id: 'qz-devops-260', topic: 'devops', level: 'senior',
+  q: 'Workflow GitHub Actions cần triển khai tài nguyên lên AWS (S3, EC2…). Hiện dev lưu AWS Access Key và Secret Key làm secret trong repository để SDK gọi AWS. Cách an toàn hơn, không lưu khóa dài hạn, là gì?',
+  options: [
+    'Tạo IAM user với Access Key dài hạn, lưu vào GitHub secret, quay khóa mỗi 90 ngày',
+    'Lưu Access Key trong GitHub Actions variable (mã hóa), sau đó đọc trong workflow',
+    'Tạo access key cho mỗi lần chạy workflow và xóa sau khi xong',
+    'Dùng OIDC (OpenID Connect): GitHub Actions xác thực với AWS qua OIDC provider, AWS vai trò (role) cấp credential tạm thời cho mỗi lần chạy workflow'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** OIDC cho phép GitHub Actions xác thực với AWS mà không cần lưu Access Key/Secret Key dài hạn. GitHub hoạt động như OIDC issuer, AWS tin tưởng token OIDC từ GitHub, và vai trò IAM (role) cấp credential tạm thời (thường 1 giờ) cho mỗi lần chạy workflow.
+
+### Cách OIDC hoạt động
+1. Tạo OIDC provider trong AWS, trỏ tới token.actions.githubusercontent.com.
+2. Tạo IAM role trong tài khoản AWS, trust policy cho phép GitHub Actions (repo cụ thể, branch cụ thể) assume role.
+3. Workflow dùng aws-actions/configure-aws-credentials@v4 với role-to-assume, AWS cấp credential tạm thời qua OIDC token.
+4. SDK trong workflow dùng credential tạm thời gọi AWS API, sau đó credential hết hạn.
+
+### Vì sao các phương án khác sai
+- **Access Key dài hạn + quay 90 ngày**: khóa vẫn dài hạn, rủi ro rò rỉ nếu secret bị lộ, và quay khóa không triệt tiêu rủi ro trong khoảng 90 ngày.
+- **Lưu trong variable**: variable cũng mã hóa nhưng vẫn là khóa dài hạn; nếu workflow bị xâm nhập, attacker lấy được khóa và dùng được bên ngoài GitHub.
+- **Tạo/xóa key mỗi lần**: hoạt động nhưng phức tạp, cần quản lý vòng đời key, và AWS IAM user với access key vẫn là mô hình dài hạn kém an toàn hơn OIDC.
+
+> Senior tip: OIDC là tiêu chuẩn cho CI/CD liên kết với AWS. Kết hợp với IAM role có policy tối thiểu (least privilege) chỉ quyền cần thiết cho tài nguyên mà workflow cần triển khai, và giới hạn role chỉ cho nhánh/release cụ thể qua trust policy.`,
+},
+{
+  id: 'qz-devops-261', topic: 'devops', level: 'lead',
+  q: 'Sau helm upgrade, ứng dụng bị lỗi do bản mới có regression. Bạn muốn quay lại phiên bản trước nhanh chóng mà không sửa chart. Lệnh và cơ chế nào phù hợp nhất?',
+  options: [
+    'helm uninstall rồi helm install lại phiên bản cũ, xóa và tạo lại mọi resource',
+    'Sửa values.yaml quay tag image về cũ rồi helm upgrade, không cần lệnh rollback đặc biệt',
+    'helm rollback <tên-release> <phiên-bản>: Helm quay lại manifest của bản trước, áp dụng sự khác biệt (diff), không xóa toàn bộ release',
+    'helm install cùng tên release với version chart cũ, Helm tự hiểu là rollback'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** helm rollback quay lại một phiên bản trước của release. Helm lưu lịch sử revision (mỗi helm install/upgrade tạo một revision mới), rollback áp dụng manifest của revision mục tiêu thông qua sự khác biệt (diff) giữa bản hiện tại và bản cũ, không xóa và tạo lại toàn bộ release.
+
+### Cơ chế helm rollback
+- Helm lưu mỗi revision là một bản snapshot manifest (tùy vào lưu trữ secret/configmap trong namespace).
+- helm rollback <release> <revision> so sánh manifest hiện tại với manifest revision mục tiêu, tạo ra các thao tác tạo/cập nhật/xóa resource cần thiết để khôi phục trạng thái cũ.
+- Ví dụ: bản mới đổi image tag từ 1.0.0 sang 2.0.0 gây lỗi; rollback về revision trước đổi ngược lại image tag, Deployment được cập nhật và Pod cũ chạy trở lại.
+
+### Vì sao các phương án khác sai
+- **Uninstall rồi install lại**: xóa toàn bộ resource (Deployment, Service, v.v.) rồi tạo mới → có downtime, mất trạng thái (PVC có thể bị xóa tùy chính sách), và chậm hơn rollback.
+- **helm install cùng tên**: tên release đã tồn tại, helm install báo lỗi; phải dùng helm upgrade hoặc helm rollback.
+- **Sửa values rồi upgrade**: cũng hoạt động nhưng là một bản upgrade mới (tạo revision mới), không trực tiếp quay lại manifest đã biết tốt của bản trước; tốn thời gian sửa và kiểm tra lại values.
+
+> Senior tip: Hãy dùng helm history <release> để xem danh sách revision và chọn revision cần rollback. Rollback tạo một revision mới (lịch sử không bị xóa), nên bạn có thể rollback lại rollback nếu cần. Kiểm tra lại CRD (CustomResourceDefinition) không bị rollback vì CRD không nằm trong quy trình Helm release thông thường.`,
+},
+{
+  id: 'qz-devops-262', topic: 'devops', level: 'mid',
+  q: 'Bạn cần expose một Service Spring Boot cho các trường hợp khác nhau: (1) chỉ các Pod khác trong cluster gọi, (2) truy cập từ bên ngoài cluster qua IP node và cổng cố định, (3) truy cập từ internet qua load balancer của cloud provider. Loại Service Kubernetes tương ứng lần lượt là gì?',
+  options: [
+    'NodePort, ClusterIP, LoadBalancer',
+    'LoadBalancer, NodePort, ClusterIP',
+    'ClusterIP, LoadBalancer, NodePort',
+    'ClusterIP, NodePort, LoadBalancer'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Kubernetes có ba loại Service chính phù hợp ba trường hợp trên: ClusterIP (chỉ trong cluster), NodePort (bên ngoài qua IP node + cổng), LoadBalancer (bên ngoài internet qua load balancer của cloud provider).
+
+### Từng loại Service
+- **ClusterIP**: gán IP cluster nội bộ, chỉ Pod trong cluster mới truy cập được. Mặc định khi không chỉ định loại. Dùng cho backend database, API nội bộ không cần internet vào.
+- **NodePort**: mở một cổng trên mọi node (ví dụ 30000-32767), traffic đến node:cổng được forward tới Pod. Truy cập từ bên ngoài qua <IP-node>:<NodePort>. Phù hợp dev/test hoặc khi chưa có load balancer.
+- **LoadBalancer**: cloud provider (AWS, GCP, Azure…) tạo load balancer bên ngoài với IP công khai, forward traffic tới Service. Phù hợp ứng dụng cần nhận traffic từ internet (API công khai, frontend).
+
+### Vì sao các phương án khác sai
+- Các bộ xáo trộn thứ tự gán nhầm loại Service cho trường hợp sử dụng: NodePort không phải mặc định chỉ trong cluster, LoadBalancer không dùng cho traffic chỉ trong cluster, v.v.
+
+> Senior tip: NodePort cổng nằm trong khoảng 30000-32767 mặc định và không có TLS ở cấp Service (traffic không được mã hóa bởi Kubernetes). Cho production nhận traffic internet, ưu tiên LoadBalancer kết hợp Ingress (NGINX, Traefik) để quản lý TLS, domain, và route nhiều service qua một load balancer.`,
+},
+{
+  id: 'qz-devops-263', topic: 'devops', level: 'senior',
+  q: 'Cơ sở dữ liệu cần chạy migration trước khi ứng dụng Spring Boot khởi động, đồng thời cần một process shipper log chạy cùng container ứng dụng để gửi log về hệ thống tập trung. Mẫu Kubernetes nào dùng cho từng việc?',
+  options: [
+    'Cả hai đều dùng initContainer: migration và shipper log đều chạy trước ứng dụng',
+    'Migration dùng initContainer (chạy trước ứng dụng, phải thành công trước khi container chính khởi động); shipper log dùng sidecar (container khác trong cùng Pod, chạy cùng lúc với ứng dụng)',
+    'Migration dùng sidecar (chạy cùng ứng dụng); shipper log dùng initContainer (chạy trước ứng dụng)',
+    'Cả hai đều dùng container chính, không cần initContainer hay sidecar'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** InitContainer chạy trước container chính và phải hoàn thành thành công trước khi container chính khởi động — phù hợp cho migration database. Sidecar là container độc lập chạy cùng container chính trong suốt vòng đời Pod — phù hợp cho shipper log, proxy, hoặc agent giám sát.
+
+### initContainer (migration)
+- Chạy theo thứ tự khai báo, mỗi initContainer phải thành công (exit code 0) trước khi initContainer tiếp theo hoặc container chính khởi động.
+- Nếu initContainer thất bại, Kubernetes khởi động lại nó theo restartPolicy (hoặc Pod không về Ready).
+- Ứng dụng chỉ khởi động sau khi migration xong, tránh lỗi "bảng chưa tồn tại" khi ứng dụng truy vấn.
+
+### Sidecar (shipper log)
+- Chạy cùng lúc với container chính, cùng vòng đời, cùng network namespace và storage volume.
+- Ví dụ: container chính ghi log ra file /var/log/app.log, sidecar (Fluent Bit, Filebeat) đọc file đó và gửi về ELK/Loki.
+- Nếu sidecar crash, container chính vẫn chạy (trừ khi cấu hình khác); nếu container chính crash, sidecar cũng dừng.
+
+### Vì sao các phương án khác sai
+- **Cả hai initContainer**: shipper log không cần chạy trước ứng dụng và không nên chặn khởi động ứng dụng nếu shipper chưa sẵn sàng.
+- **Migration là sidecar**: migration chạy cùng ứng dụng có thể gây race condition (ứng dụng truy vấn trước khi migration xong) và migration chạy lại mỗi khi sidecar restart.
+- **Không dùng mẫu nào**: migration trước ứng dụng và log shipper cùng chạy là hai trường hợp điển hình mà Kubernetes cung cấp mẫu riêng.
+
+> Senior tip: InitContainer không có quyền truy cập vào filesystem của container chính trừ khi chia sẻ emptyDir volume; dùng emptyDir để truyền file cấu hình hoặc script migration từ initContainer sang container chính nếu cần.`,
+},
+{
+  id: 'qz-devops-264', topic: 'devops', level: 'senior',
+  q: 'Cấu hình 5 workflow khác nhau (build, deploy-staging, deploy-prod, scan-security, release) đều cần cùng một nhóm bước: setup Java, cache Maven, login Docker registry. Cách giảm trùng lặp code và dễ bảo trì nhất là gì?',
+  options: [
+    'Copy-paste các bước vào mỗi workflow, sửa riêng cho mỗi workflow',
+    'Tạo một workflow lớn chứa tất cả việc, chạy tuần tự',
+    'Dùng actions/cache để lưu các bước làm lại giữa các workflow',
+    'Tạo reusable workflow chứa các bước dùng lại, các workflow khác gọi bằng jobs.<job_id>.uses với đường dẫn đến workflow reusable'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Reusable workflow trích xuất các bước dùng lại vào một workflow riêng (ví dụ .github/workflows/reusable.yml), các workflow khác gọi nó qua jobs.<job_id>.uses. Giúp giảm trùng lặp, tập trung cập nhật (sửa ở một chỗ áp dụng cho tất cả), và dễ bảo trì.
+
+### Cách dùng reusable workflow
+~~~yaml
+# .github/workflows/reusable.yml (workflow được gọi)
+name: Reusable CI
+on:
+  workflow_call:
+    inputs:
+      java-version:
+        required: false
+        type: string
+        default: '17'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: \${{ inputs.java-version }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-\${{ hashFiles('**/pom.xml') }}
+
+# .github/workflows/deploy.yml (workflow gọi reusable)
+jobs:
+  ci:
+    uses: ./.github/workflows/reusable.yml
+    with:
+      java-version: '21'
+~~~
+
+### Vì sao các phương án khác sai
+- **Copy-paste**: mỗi khi thay đổi bước (ví dụ nâng JDK 17 lên 21) phải sửa 5 chỗ, dễ bị bỏ sót và không đồng nhất.
+- **Một workflow lớn**: mất khả năng kích hoạt riêng lẻ (push, PR, schedule), khó kiểm soát và khó debug.
+- **actions/cache**: dùng để lưu dependency giữa các lần chạy, không dùng để chia sẻ bước công việc giữa các workflow.
+
+> Senior tip: Reusable workflow chỉ có thể gọi các workflow trong cùng repository (hoặc repository công cộng với on: workflow_call). Inputs và secrets được truyền rõ ràng, giúp workflow gọi biết chính xác cần cung cấp gì. Kết hợp với matrix nếu reusable workflow cần chạy trên nhiều trường hợp.`,
+},
+{
+  id: 'qz-devops-265', topic: 'devops', level: 'lead',
+  q: 'Namespace có ResourceQuota (giới hạn tổng CPU 8 core, bộ nhớ 16 Gi) và LimitRange (mặc định request 100m CPU/128Mi, limit 500m CPU/256Mi cho mỗi container). Dev tạo Deployment không khai báo resources. Điều gì xảy ra và ResourceQuota/LimitRange tương tác như thế nào?',
+  options: [
+    'LimitRange tiêm defaultRequest (100m CPU/128Mi) và default limit (500m CPU/256Mi) vào container, sau đó ResourceQuota kiểm tra tổng request/limit của tất cả Pod trong namespace không vượt 8 core/16 Gi',
+    'ResourceQuota tự động tăng limit của container cho đủ 8 core/16 Gi, LimitRange không có tác dụng',
+    'Pod bị từ chối tạo vì không khai báo resources, mặc dù có LimitRange',
+    'LimitRange chỉ áp dụng cho ổ lưu trữ PVC, ResourceQuota chỉ áp dụng cho Pod, hai thứ không liên quan'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** LimitRange tiêm giá trị mặc định vào container khi không khai báo resources (defaultRequest làm request, default làm limit). ResourceQuota sau đó kiểm tra tổng các request/limit của tất cả container/Pod trong namespace, từ chối tạo Pod nếu vượt quota (8 core CPU, 16 Gi bộ nhớ).
+
+### Tương tác hai đối tượng
+- **LimitRange**: áp dụng ở cấp container, thiết lập giá trị mặc định và ranh giới min/max. Khi container không khai báo, LimitRanger admission controller tiêm defaultRequest và default vào container.
+- **ResourceQuota**: áp dụng ở cấp namespace, kiểm tra tổng nguyên vật liệu (tổng request CPU, tổng limit memory, tổng số Pod, số Service…). Nếu tạo Pod mới làm tổng vượt quota, API server từ chối tạo Pod.
+
+### Ví dụ số liệu
+- Có 5 Pod, mỗi Pod 1 container không khai báo resources → LimitRange tiêm request 100m CPU + limit 500m CPU cho mỗi container.
+- Tổng request CPU = 5 × 100m = 500m (0.5 core), dưới quota 8 core → được tạo.
+- Nếu tiếp tục tạo thêm 20 Pod tương tự: tổng request CPU = 25 × 100m = 2500m (2.5 core), vẫn dưới 8 core. Nhưng nếu mỗi Pod request 1 core, chỉ được tạo 8 Pod (8 core / 1 core = 8), Pod thứ 9 bị từ chối.
+
+### Vì sao các phương án khác sai
+- **ResourceQuota tăng limit**: sai, quota không thay đổi giá trị container; nó chỉ từ chối nếu tổng vượt giới hạn.
+- **Từ chối vì không khai báo**: sai, LimitRange tiêm mặc định thay vì từ chối (trừ khi khai báo vi phạm min/max).
+- **LimitRange chỉ PVC, ResourceQuota chỉ Pod, không liên quan**: sai, LimitRange có kiểu Container ảnh hưởng Pod, và hai đối tượng liên quan: LimitRange cung cấp giá trị mặc định mà ResourceQuota sau đó kiểm tra tổng.
+
+> Senior tip: Hãy đặt LimitRange trước ResourceQuota (hoặc cùng lúc) để dev không cần khai báo resources mà namespace vẫn được kiểm soát. Theo dõi utilization quota qua kubectl describe quota hoặc metric kube_resourcequota; khi quota sắp hết, ưu tiên tối ưu request của các service trước khi tăng quota.`,
+},
 );
