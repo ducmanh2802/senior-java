@@ -12369,8 +12369,7 @@ Vấn đề: đổi password ngay lập tức → instance đang giữ HikariCP 
 - **ESO refreshInterval quá lâu** (đặt 1h thay vì 1 phút mặc định) → secret mới trong AWS SM chưa kịp đồng bộ xuống K8s → pod mới đọc secret cũ. **Fix**: {{refreshInterval: 15m}} hoặc event-driven ({{EventBridge}} → ESO webhook).
 ### 7. Trả lời mẫu khi phỏng vấn
 "Em quản lý secret trên EKS bằng AWS Secrets Manager làm kho trung tâm, External Secrets Operator (ESO) đồng bộ sang Kubernetes Secret qua IRSA (không access key tĩnh). Spring Boot đọc qua Spring Cloud Kubernetes Config ({{spring.config.import=k8s:secret/...}}) — ứng dụng không biết secret từ đâu. Xoay vòng không downtime: **dual credential** — tạo credential mới song song trong AWS SM, rolling restart pod ({{maxSurge=1, maxUnavailable=0}}) để mỗi pod nạp secret mới và tạo HikariCP pool mới, health check pass rồi mới chuyển traffic, xác nhận {{pg_stat_activity}} không còn kết nối cũ rồi drop credential cũ. Em cũng dùng **RDS IAM Auth** (token 15p) cho các service mới — không password, không rotation, zero-downtime triệt để. Em từng xử lý mật khẩu DB lộ trong repo: rotate ngay, chuyển sang AWS SM + ESO, thêm gitleaks chặn tái diễn."
-### Trả lời mẫu khi phỏng vấn
-Secret management EKS: AWS Secrets Manager, ESO, IRSA, Spring Cloud Kubernetes, dual credential rotation. Senior tip: IAM role thay access key.
+
 > Senior tip: **Giả định mọi secret từng commit vào Git đều đã lộ** — ưu tiên rotate trước, dọn lịch sử sau. Thiết kế rotation (dual credential + pool refresh) từ đầu; nếu ứng dụng không chịu được đổi secret lúc chạy thì bạn không có đường thoát khi sự cố. Dùng IAM role/identity thay vì access key tĩnh ở đâu được. CSI driver mount file trực tiếp từ AWS SM bỏ qua Kubernetes Secret giảm thêm một lớp rủi ro.
 `,
   follow: [
@@ -12507,8 +12506,7 @@ record RateLimitResult(boolean allowed, boolean softLock, boolean hardLock, int 
 - **Kết quả đo được**: Password spraying giảm 99.8%; legitimate user bị ảnh hưởng < 0.05% (chỉ user thực sự bị brute-force); SOC response time từ 45p xuống < 5p nhờ alert tự động.
 ### 8. Trả lời mẫu khi phỏng vấn
 "Em thiết kế rate limit login theo 4 lớp: Edge/WAF token bucket per IP, API Gateway sliding window per IP, Application per-user sliding window log trên Redis sorted set có account lockout mềm/đứng, OTP rate limit per kênh. Per-user dùng ZADD/ZREMRANGEBYSCORE/ZCARD chính xác, tự dọn qua TTL. Lockout: soft lock (5 lần/15p) yêu cầu CAPTCHA + exponential backoff; hard lock (20 lần/1h) chỉ mở qua OOB (link SMS/email/app push token một lần), **không tự mở sau timeout**. Phát hiện tấn công phân tán: fingerprint JA3, correlation username-IP, behavioral; block tại WAF. Em từng dừng password spraying 12k IP bằng cách thêm per-user lockout + fingerprint correlation tại WAF, giảm 99.8% attack traffic."
-### Trả lời mẫu khi phỏng vấn
-Rate limiting login/OTP: token bucket per IP+account, lockout progressive, CAPTCHA, OTP expiry short. Senior tip: kết hợp IP và account key để tránh bypass.
+
 > Senior tip: **Rate limit per-IP không đủ** chống credential stuffing/password spraying — attacker có botnet hàng nghìn IP. Bắt buộc có **per-user lockout + OOB unlock**. Đừng tự mở khóa tài khoản sau timeout — attacker sẽ đồng hồ bấm giờ. Log mọi lần lock/unlock kèm fingerprint/IP để SOC điều tra. CAPTCHA v3 score-based giảm ma sát user tốt hơn checkbox. Device fingerprint (FPJS) + JA3 TLS fingerprint nhận diện botnet tốt hơn IP đơn lẻ.
 `,
   follow: [
@@ -12623,8 +12621,7 @@ GDPR --> PIIVault
 - **Kết quả đo được**: 0 record audit log mất/mất sequence trong 2 năm; verify {{hash chain}} hàng ngày < 30s cho 50M record; GDPR erasure request xử lý < 5 phút ({{crypto-shred}} key per-customer), audit chain intact.
 ### 8. Trả lời mẫu khi phỏng vấn
 "Em thiết kế audit log bất biến bằng {{outbox pattern}} (ghi cùng transaction nghiệp vụ), {{hash chain}} tuyến tính + {{Merkle tree}} cho batch, {{WORM storage}} ({{S3 Object Lock Compliance}}, {{Kafka compacted}}), neo hàng ngày bằng HSM ký {{checkpointHash}} lên {{QLDB}}/{{blockchain}}. {{GDPR conflict}}: tách {{PII}} ra {{Vault}} riêng ({{crypto-shredding}} per-customer key), audit log chỉ lưu metadata + {{payloadHash}} — xoá PII không làm gãy {{hash chain}}. Em từng xử lý ca DBA xoá nhầm 3 record audit: {{hash chain}} detect ngay, sau đó bật {{WORM}} + anchor hàng ngày + tách {{PII Vault}}, 2 năm không còn incident."
-### Trả lời mẫu khi phỏng vấn
-Audit log tài chính: outbox pattern, hash chain, Merkle tree, WORM, anchor, GDPR separation. Senior tip: never log raw PII in audit.
+
 > Senior tip: **Đừng gọi hệ audit bên ngoài transaction nghiệp vụ** và đừng tin log file xoay vòng. Quy tắc vàng: **cùng commit với nghiệp vụ ({{outbox}}), append-only + {{hash chain}}/{{WORM}}, verify định kỳ**, và luôn mask dữ liệu nhạy cảm — audit log cũng có thể trở thành điểm rò rỉ. {{Hash chain}} tuyến tính verify O(N) chậm ở scale lớn — **bắt buộc {{Merkle tree}}** (verify O(log N)) cho batch hàng triệu record. {{Anchor}} ({{neo}}) không phải optional — nếu không có, attacker truncate đuôi chuỗi và bạn không bao giờ biết.
 `,
   follow: [
@@ -12954,6 +12951,7 @@ List<PolicyRule> rules = List.of(
 ### Trả lời mẫu khi phỏng vấn
 "Passkey (FIDO2 discoverable credential) dùng cặp khóa bất đối xứng, private key nằm trong TPM/Secure Enclave/cloud keychain, không bao giờ rời thiết bị. Đăng ký: server gửi challenge, authenticator ký attestation object chứa public key. Xác thực: server gửi challenge (allowCredentials rỗng), user chọn passkey từ autofill, authenticator ký assertion. Em kết hợp **adaptive RBA**: Device Intel SDK thu thập fingerprint (canvas, WebGL, font, battery), network (IP, ASN, geo), behavioral (keystroke, mouse, touch). Engine tính risk score: known device + low risk → ALLOW (passkey only); impossible travel → DENY; new device + high risk IP → STEP_UP (push); anomalous behavior → CHALLENGE. Passkey sync qua iCloud/Google Password Manager → signCount không đơn điệu, không dùng để detect clone. Em từng triển khai cho ngân hàng: ATO giảm 99%, login 2.3s, OTP SMS cost giảm 78%."
 
+Luôn đăng ký ít nhất 2 passkey (điện thoại + máy tính) và mã khôi phục, để user không bị khóa khi mất thiết bị. Passkey chứng minh "người này sở hữu thiết bị", còn RBA chứng minh "thiết bị này bình thường" — hai lớp cùng cần, không thay thế lẫn nhau.
 > Senior tip: **Passkey không phải "mật khẩu mạnh hơn" — là "không có mật khẩu"**. Private key không bao giờ rời authenticator, không bị phishing (origin binding), không bị credential stuffing. RBA là lớp bổ sung: passkey chứng minh **"người này có thiết bị"**, RBA chứng minh **"thiết bị này bình thường không"**. Luôn cho phép ≥ 2 passkey + recovery code — user mất điện thoại vẫn vào được. Đừng bắt buộc UV=1 (user verification) cho mọi request — dùng {{userVerification: 'preferred'}} để UX mượt, RBA quyết định khi nào bắt UV=1.
 
 `,
@@ -13172,6 +13170,7 @@ public class PciComplianceReporter {
 ### Trả lời mẫu khi phỏng vấn
 "PCI DSS 4.0 + NHNN yêu cầu audit log real-time, bất biến, có timestamp chứng minh (RFC 3161), PAN masking, auto-report cho QSA. Em thiết kế: Outbox pattern ghi audit cùng transaction (không mất/ảo) → Kafka compacted 10yr → Flink enrich + hash chain per correlationId + Merkle tree 1 phút → Private TSA (Vault PKI + HSM) ký RFC 3161 token cho Merkle root → S3 Object Lock Compliance + QLDB WORM tiered retention (90d hot, 1yr warm, 10yr cold). PAN token hóa FPE, chỉ log first6/last4, PII Vault tách biệt. Reporter tự động sinh evidence package hàng ngày (events, chain verify, TSA tokens, anomalies) upload portal QSA. Em từng triển khai cho payment gateway: QSA pass 0 finding, anomaly detect 3 insider threat/tháng, storage cost giảm 40%."
 
+Correlation ID xuyên suốt từ API Gateway giúp nối log giữa các microservice. Verify job chạy hằng đêm, kết quả luôn alert kể cả khi OK, và 24 giờ không heartbeat là incident P2 — detector chết âm thầm nguy hiểm hơn không có detector.
 > Senior tip: **PCI DSS 4.0 Requirement 10.4 bắt buộc cryptographic timestamp** — NTP/local clock không đủ. Dùng RFC 3161 TSA (public hoặc private HSM) ký Merkle root batch. **Correlation ID xuyên suốt** (API Gateway sinh, header truyền qua mọi service) là chìa khóa correlate log phân tán. **Private TSA** (Vault PKI + HSM) tốt hơn public TSA: latency < 50ms, throughput không giới hạn, policy tự định nghĩa, không phụ thuộc internet. **Automated evidence package** cho QSA biến audit từ "chạy theo auditor" thành "auditor chạy theo evidence" — QSA verify độc lập bằng script bạn cung cấp. Luôn test {{chain verify}} + {{TSA verify}} trong CI/CD gate — một record gãy chain = pipeline fail.
 
 `,
