@@ -18959,6 +18959,302 @@ Cách đúng: verify(orderRepo).save(eq("SKU-1"), anyInt()); eq() bọc giá tr�
 Hãy nhớ: matcher là "câu điều kiện khớp", giá trị thô là "giá trị cụ thể". Trong cùng một lời gọi, Mockito cần một kiểu thống nhất. Nếu bạn muốn khớp một giá trị cụ thể, bọc nó bằng eq(); nếu muốn khớp bất kỳ, dùng anyInt() hoặc any(). Đừng trộn.
 
 > Senior tip: dùng matcher tường minh (eq, anyInt) cho rõ ràng, và tránh any() cho đối số quan trọng vì nó khớp mọi giá trị, có thể che bug. Nếu cần kiểm tra đối tượng phức tạp, dùng ArgumentCaptor hoặc custom ArgumentMatcher.`
+  },
+  {
+    id: 'qz-api-126',
+    topic: 'api', level: 'mid',
+    q: 'Client gọi API tạo đơn hàng, xử lý mất vài phút (kiểm tra kho hàng, gọi nhà vận chuyển, thanh toán...). Server chọn trả {{202 Accepted}} kèm body JSON có trạng thái {{"status": "processing"}} và URL tra cứu {{"/orders/123/status"}}. Phát biểu nào đúng về ý nghĩa của 202?',
+    options: [
+      '202 có nghĩa server đã **hoàn tất** tạo đơn hàng và lưu vào cơ sở dữ liệu, client có thể xem đơn ngay',
+      '202 có nghĩa server đã **nhận được yêu cầu nhưng chưa hoàn tất xử lý**, client nên tra cứu trạng thái qua URL được cung cấp',
+      '202 bắt buộc client phải chờ và tự động gọi lại cùng API mỗi 5 giây cho đến khi nhận 200',
+      '202 chỉ dùng cho yêu cầu GET, không dùng cho POST tạo đơn hàng'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: 202 Accepted = server đã nhận yêu cầu nhưng chưa hoàn tất xử lý; client tra cứu trạng thái qua URL được cung cấp.**
+
+### Tóm tắt
+{{202 Accepted}} (RFC 9110) dùng cho yêu cầu được chấp nhận để xử lý, nhưng xử lý **chưa diễn ra ngay tại thời điểm phản hồi**. Thường dùng cho tác vụ dài (import file, tạo hóa đơn phức tạp, gửi email hàng loạt...) mà client không nên đợi chặn trên HTTP.
+
+### Vì sao đúng
+- Server trả 202 kèm thông tin client cần để theo dõi: trạng thái hiện tại (processing) và URL để tra cứu kết quả sau ({{/orders/123/status}}). Client gọi URL đó sau vài giây/phút, khi server xử lý xong sẽ trả 200 kèm đơn hàng hoặc 202 nếu vẫn đang xử lý.
+- Ví dụ luồng: POST {{/orders}} → 202 + {status: processing, statusUrl: /orders/123/status} → client GET {{/orders/123/status}} sau 10 giây → 200 + đơn hàng đã tạo.
+
+### Vì sao các phương án còn lại sai
+- **Hoàn tất ngay**: sai, đó là ý nghĩa của 200/201. 202 rõ ràng là "chưa hoàn tất".
+- **Bắt buộc chờ và gọi lại mỗi 5 giây**: sai, HTTP không bắt buộc client làm gì; việc polling (gọi lại định kỳ) là lựa chọn của client, có thể chậm hay nhanh. Polling quá dồn dập gây tải cho server.
+- **Chỉ dùng cho GET**: sai, mã trạng thái HTTP không gắn chặt với method; 202 hoàn toàn hợp lệ với POST tạo tài nguyên khi xử lý bất đồng bộ.
+
+> Senior tip: khi trả 202, hãy luôn đưa client một cách để biết kết quả (URL status, webhook callback, hoặc polling endpoint). Đừng để client chờ vô thời hạn mà không biết kết quả ra sao. Nếu tác vụ có thể thất bại, API status cũng phải bao tràn cả trạng thái lỗi và lý do.`
+  },
+  {
+    id: 'qz-api-127',
+    topic: 'api', level: 'senior',
+    q: 'API đăng ký tài khoản. Client gửi email đã tồn tại trong hệ thống, cùng yêu cầu mật khẩu ngắn hơn 6 ký tự (vi phạm quy tắc). Theo RFC 9110 và thực tế API, server nên trả mã nào?',
+    options: [
+      '400 Bad Request, vì email trùng là lỗi cú pháp của yêu cầu',
+      '409 Conflict, vì email đã tồn tại là xung đột trạng thái tài khoản; lỗi mật khẩu ngắn là 422 Unprocessable Content',
+      '422 Unprocessable Content, vì cả hai đều là yêu cầu cú pháp đúng nhưng ngữ nghĩa không thể xử lý',
+      '403 Forbidden, vì hệ thống từ chối tạo tài khoản trùng email'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: 422 Unprocessable Content, vì email trùng và mật khẩu ngắn đều là "cú pháp đúng nhưng ngữ nghĩa không thể xử lý".**
+
+### Tóm tắt
+- {{400 Bad Request}}: yêu cầu bị sai cú pháp hoặc không thể hiểu (JSON sai định dạng, thiếu trường bắt buộc, định dạng trường rõ ràng sai như email "abc" không có @).
+- {{409 Conflict}}: yêu cầu hiểu được nhưng xung đột với **trạng thái hiện tại** của tài nguyên (ví dụ tạo đơn hàng khi sản phẩm đã hết hàng, email đã đăng ký và client cố ghi đè).
+- {{422 Unprocessable Content}} (RFC 9110, trước đây gọi 422 Unprocessable Entity): cú pháp yêu cầu hợp lệ nhưng server không thể xử lý do **ngữ nghĩa** sai (giá trị ngoài quy tắc nghiệp vụ, mật khẩu quá ngắn, số lượng âm).
+
+### Vì sao đúng
+Cả hai lỗi ở đây (email tồn tại, mật khẩu ngắn) không phải sai cú pháp JSON — yêu cầu vẫn đọc được, struct đúng. Chúng là vấn đề ngữ nghĩa nghiệp vụ nên 422 là phù hợp nhất. Nếu muốn, server có thể trả body Problem Details liệt kê từng lỗi trường (xem qz-api-121).
+
+### Vì sao các phương án còn lại sai
+- **400**: sai, 400 dành cho lỗi cú pháp (JSON hỏng, thiếu trường), không phải logic nghiệp vụ như mật khẩu ngắn.
+- **409 Conflict**: đúng cho "email đã tồn tại" trong một số thiết kế, nhưng không bao quát được lỗi mật khẩu ngắn (mật khẩu ngắn không phải xung đột trạng thái tài nguyên). Và câu hỏi hỏi "mã nào" duy nhất cho cả hai, nên 422 khoác hơn.
+- **403 Forbidden**: 403 là client đã xác thực nhưng không có quyền truy cập tài nguyên, không phải do dữ liệu gửi lên sai.
+
+> Senior tip: tránh trả 400 cho mọi lỗi validation. Phân biệt rõ: 400 = cú pháp hỏng, 422 = ngữ nghĩa sai, 409 = xung đột trạng thái. Điều này giúp client xử lý đúng (hiển thị thông báo campo vs thông báo "tài khoản đã tồn tại" vs thông báo "bạn không được phép").`
+  },
+  {
+    id: 'qz-api-128',
+    topic: 'api', level: 'mid',
+    multi: true,
+    q: 'So sánh tính chất idempotent (gọi nhiều lần như gọi một lần) của các method HTTP PUT, POST, PATCH theo đặc tả. Phát biểu nào đúng? (Chọn 2)',
+    options: [
+      'PUT là idempotent: gọi PUT cùng URL với cùng body nhiều lần cho kết quả giống một lần (ví dụ cập nhật hoặc tạo tài nguyên với id chỉ định)',
+      'POST là idempotent: gọi POST cùng URL nhiều lần chỉ tạo một tài nguyên',
+      'PATCH không đảm bảo idempotent: gọi PATCH cùng thao tác "cộng 1000 điểm" nhiều lần sẽ cộng lũy',
+      'PUT, POST, PATCH đều idempotent vì chúng đều ghi dữ liệu lên server'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: PUT là idempotent; PATCH không đảm bảo idempotent (phụ thuộc thao tác); POST không idempotent.**
+
+### Tóm tắt
+Theo RFC 9110, một method là **idempotent** nếu gọi nhiều lần với các yêu cầu giống nhau cho kết quả side-effect giống như gọi một lần. Điều này quan trọng khi mạng lỗi và client tự động retry.
+
+### Vì sao đúng
+- **PUT idempotent**: PUT {{/products/100}} với body "{...}" gọi 10 lần cũng chỉ tạo/cập nhật sản phẩm id 100 một lần, kết quả cuối cùng giống nhau. PUT dùng khi client biết chính xác URL/tài nguyên muốn đặt.
+- **PATCH không đảm bảo idempotent**: PATCH áp dụng một chỉnh sửa (ví dụ cộng 1000 điểm vào tài khoản). Gọi 3 lần → cộng 3000 điểm, khác với gọi 1 lần. Tuy nhiên nếu PATCH chỉ gán giá trị cố định (set status = "active") thì gọi nhiều lần cũng giống một lần — nên PATCH **không đảm bảo** (không phải tuyệt đối không).
+- **POST không idempotent**: POST {{/orders}} tạo đơn hàng mới; gọi 3 lần → 3 đơn hàng. Đây là lý do client cần Idempotency-Key (xem qz-api-023) khi retry POST sau timeout.
+
+### Vì sao các phương án còn lại sai
+- **POST idempotent**: sai, POST ý định là "tạo mới" nên mỗi lần gọi tạo một tài nguyên mới.
+- **Tất cả đều idempotent**: sai, POST và PATCH (trong trường hợp cộng/lũy) không idempotent.
+
+> Senior tip: khi thiết kế API, ưu tiên PUT cho tài nguyên có id rõ ràng (idempotent, an toàn retry). Nếu phải dùng POST cho tác vụ tạo, hãy bắt client gửi Idempotency-Key để server tránh tạo trùng khi retry. Luôn ghi rõ trong tài liệu API method nào idempotent, method nào không.`
+  },
+  {
+    id: 'qz-api-129',
+    topic: 'api', level: 'senior',
+    q: 'Hai thanh toán viên A và B cùng sửa đơn hàng số 100 (hiện phiên bản {{etag: "v5"}}). A đọc đơn hàng (nhận ETag v5), B đọc đơn hàng (nhận ETag v5). A gửi {{PUT /orders/100}} kèm header {{If-Match: "v5"}} thành công, đơn hàng thành phiên bản v6. Sau đó B gửi {{PUT /orders/100}} kèm header {{If-Match: "v5"}}. Server trả về mã nào và ý nghĩa là gì?',
+    options: [
+      '200 OK, vì If-Match chỉ kiểm tra tài nguyên có tồn tại, không kiểm tra phiên bản',
+      '412 Precondition Failed, vì ETag của B (v5) không còn khớp với phiên bản hiện tại trên server (v6), cập nhật bị bác để tránh ghi đè mất dữ liệu của A',
+      '409 Conflict, vì hai người cùng sửa một tài nguyên',
+      '404 Not Found, vì phiên bản v5 đã không còn tồn tại'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: 412 Precondition Failed, vì ETag v5 của B đã lỗi thời (server hiện v6), cập nhật bị từ chối để tránh "mất cập nhật" (lost update).**
+
+### Tóm tắt
+{{ETag}} là mã phiên bản của tài nguyên do server gán. {{If-Match}} là header điều kiện: "chỉ thực hiện nếu ETag hiện tại của tài nguyên khớp với giá trị tôi gửi". Nếu không khớp → 412 Precondition Failed. Đây là cơ sở của **optimistic concurrency control** trên HTTP.
+
+### Vì sao đúng
+- A đọc v5 → PUT If-Match v5 thành công → đơn hàng v6, server cập nhật ETag thành v6.
+- B đọc v5 (trước khi A ghi) → B gửi PUT If-Match v5 → server thấy hiện tại là v6 ≠ v5 → điều kiện thất bại → trả **412 Precondition Failed**, không ghi đè đơn hàng của A.
+- Kết quả: thay đổi của A được giữ, B phải đọc lại đơn hàng mới (v6), sửa trên cơ sở đó và gửi lại với If-Match v6.
+
+### Vì sao các phương án còn lại sai
+- **200 OK**: sai, If-Match kiểm tra phiên bản, không chỉ tồn tại. Nếu chỉ cần tài nguyên phải tồn tại mà không so phiên bản, dùng If-Match: *.
+- **409 Conflict**: 409 là xung đột trạng thái nghiệp vụ, không phải do ETag phiên bản không khớp; RFC gán 412 cho trường hợp điều kiện tiên quyết thất bại.
+- **404 Not Found**: tài nguyên vẫn tồn tại (v6), chỉ là ETag không khớp nên là 412 chứ không phải 404.
+
+> Senior tip: luôn dùng **strong ETag** (không bắt đầu bằng W/) cho If-Match khi ghi, vì weak ETag chỉ cho biết nội dung tương đồng, không đủ để đảm bảo không ghi đè. Kết hợp 412 với hướng dẫn client đọc lại và sửa lại để tránh lost update trong chỉnh sửa đồng thời.`
+  },
+  {
+    id: 'qz-api-130',
+    topic: 'api', level: 'mid',
+    q: 'API trả lỗi theo chuẩn {{ProblemDetail}} (RFC 9457). Một phản hồi lỗi có body như sau. Phát biểu nào đúng về cách đọc và dùng body này?',
+    options: [
+      'Phải dùng trường type để hiển thị lỗi cho người dùng cuối, vì type chứa thông điệp giải thích lỗi',
+      'Trường status là mã HTTP, title là tóm tắt lỗi, detail là mô tả chi tiết; client có thể dùng type để tra cứu tài liệu giải quyết lỗi',
+      'Problem Detail chỉ trả được 5 trường chuẩn (type, title, status, detail, instance), không được thêm trường nào khác',
+      'Nếu không có trường instance, client không biết gọi API nào bị lỗi nên phải bỏ qua toàn bộ phản hồi'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: status = mã HTTP, title = tóm tắt, detail = chi tiết; type dùng để tra cứu tài liệu; có thể thêm trường mở rộng.**
+
+### Tóm tắt
+{{Problem Detail}} (RFC 9457) là định dạng chuẩn để trả lỗi trong HTTP API, giúp client hiểu lỗi và xử lý thích hợp thay vì chỉ nhìn mã số. 5 trường chuẩn là: {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}} — **mọi trường đều tuỳ chọn**.
+
+### Vì sao đúng
+Ví dụ body:
+~~~json
+{
+  "type": "https://api.shop.vn/problems/email-taken",
+  "title": "Email đã được sử dụng",
+  "status": 409,
+  "detail": "Email customer@example.com đã đăng ký tài khoản khác",
+  "instance": "/register"
+}
+~~~
+- {{status}}: mã HTTP (409) dùng để lập trình xử lý (retry hay không, hiển thị gì).
+- {{title}}: tóm tắt ngắn gọn đọc được.
+- {{detail}}: mô tả chi tiết hơn (trường email, giá trị nào bị trùng).
+- {{type}}: URL dẫn tới trang giải thích lỗi và cách khắc phục (client có thể mở hoặc dùng làm khóa tra cứu tài liệu nội bộ).
+- {{instance}}: URI xác định bản ghi lỗi cụ thể (tuỳ chọn, dùng để liên kết log).
+
+### Vì sao các phương án còn lại sai
+- **Dùng type hiển thị người dùng**: sai, type là URL/máy đọc; nên hiển thị title/detail cho người dùng, dùng type cho lập trình viên/tra cứu tài liệu.
+- **Chỉ 5 trường, không thêm được**: sai, RFC cho phép **extension member** (ví dụ errors, traceId) để mở rộng (xem qz-api-121).
+- **Bỏ qua nếu không có instance**: sai, instance tuỳ chọn; lỗi vẫn có giá trị qua status, title, detail.
+
+> Senior tip: Spring Boot 3 (ControllerAdvice) có thể trả Problem Detail tự động qua {{ResponseEntity.status(...).body(ProblemDetail)}} hoặc {{@ExceptionHandler}}. Đặt type là URL cố định cho mỗi loại lỗi để client làm bản đồ (mapping) thông điệp hướng dẫn người dùng.`
+  },
+  {
+    id: 'qz-api-131',
+    topic: 'api', level: 'senior',
+    multi: true,
+    q: 'API sản phẩm dùng header HTTP cho bộ nhớ đệm (caching). Client đã lưu bản sao sản phẩm id 100. Phát biểu nào đúng về {{Cache-Control}} và {{ETag}} khi client muốn kiểm tra xem bản sao còn mới hay không? (Chọn 2)',
+    options: [
+      'Cache-Control: max-age=3600 có nghĩa bản sao được coi là tươi (fresh) trong 3600 giây, client không cần gọi server trong khoảng này',
+      'ETag là mã phiên bản do server gán; client gửi ETag cũ qua header If-None-Match, nếu nội dung không đổi server trả 304 Not Modified kèm không có body',
+      'Cache-Control: no-cache có nghĩa "không được lưu vào cache ở bất kỳ nơi nào", bao gồm cả trình duyệt của người dùng',
+      'ETag chỉ dùng cho response 200, không dùng cho response 304'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: max-age cho biết bản sao tươi bao lâu; ETag + If-None-Match dùng để xác nhận lại bản sao, nếu không đổi server trả 304 không body.**
+
+### Tóm tắt
+HTTP caching cho phép client (trình duyệt, proxy, CDN) lưu bản sao phản hồi và tái dùng, giảm lần gọi server và làm nhanh ứng dụng. Hai cơ chế chính: **thời hạn tươi** (Cache-Control) và **xác nhận lại** (validation bằng ETag/Last-Modified).
+
+### Vì sao đúng
+- **Cache-Control: max-age=3600**: trong 3600 giây kể từ khi nhận response, bản sao được coi là **fresh** (tươi), client dùng ngay mà không gọi server. Hết 3600 giây thì bản sao trở thành stale (hết hạn), client phải kiểm tra lại.
+- **ETag + If-None-Match**: khi bản sao stale, client gửi ETag cũ trong header {{If-None-Match}}. Nếu nội dung trên server không đổi (ETag khớp), server trả {{304 Not Modified}} **không có body**, client tiếp tục dùng bản sao cũ. Nếu nội dung đổi, server trả 200 kèm nội dung mới và ETag mới.
+
+### Vì sao các phương án còn lại sai
+- **no-cache = không lưu nơi nào**: sai, no-cache nghĩa là "phải xác nhận lại với server trước khi dùng bản sao", bản sao vẫn có thể được lưu (cache), chỉ không được dùng trực tiếp mà không kiểm tra. Muốn cấm lưu hoàn toàn dùng {{Cache-Control: no-store}}.
+- **ETag chỉ dùng cho 200**: sai, ETag gắn cả trên 200 (để client lưu và kiểm tra sau) lẫn 304 (để client biết bản sao cũ vẫn còn hiệu lực).
+
+> Senior tip: dữ liệu cá nhân (hồ sơ, đơn hàng) hãy đặt {{Cache-Control: private}} để chỉ trình duyệt của người dùng được lưu, tránh proxy/CDN dùng chung lưu và rò rỉ dữ liệu giữa các khách. Dữ liệu công khai (danh mục sản phẩm) có thể {{public, max-age=...}}.`
+  },
+  {
+    id: 'qz-api-132',
+    topic: 'api', level: 'mid',
+    q: 'Đội ngũ thiết kế API nội bộ giữa các microservice. Họ thắc mắc nên dùng REST (JSON qua HTTP/1.1 hay HTTP/2) hay gRPC. Phát biểu nào đúng về khi nào chọn gRPC thay cho REST?',
+    options: [
+      'gRPC luôn nhanh hơn REST vì dùng JSON, nên chọn gRPC cho mọi API nội bộ',
+      'REST thích hợp cho API công khai và khách không tin cậy (trình duyệt, app di động, đối tác ngoài), gRPC thích hợp cho liên lạc nội bộ service-to-service cần hiệu năng cao và streaming',
+      'gRPC không thể chạy trên HTTP/2, chỉ chạy trên HTTP/1.1',
+      'REST không hỗ trợ streaming, nên mọi trường hợp streaming đều phải dùng gRPC'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: REST cho API công khai/khách ngoài; gRPC cho liên lạc nội bộ service-to-service cần hiệu năng cao và streaming.**
+
+### Tóm tắt
+- **REST**: dựa trên HTTP, thường dùng JSON, dễ gọi từ trình duyệt và mọi công cụ (curl, Postman), tự mô tả, phù hợp API công khai và khách không tin cậy.
+- **gRPC**: framework của Google dùng **Protocol Buffers (protobuf)** serialize nhị phân, chạy trên **HTTP/2**, hỗ trợ streaming (server-streaming, client-streaming, bidirectional), mạnh typing qua file .proto. Phù hợp microservice nội bộ và truyền dữ liệu lớn/thuần.
+
+### Vì sao đúng
+- REST là lựa chọn mặc định khi khách là trình duyệt, app di động, hoặc đối tác ngoài vì không yêu cầu cài đặt thư viện gRPC đặc biệt và công cụ debug phổ biến.
+- gRPC (tối ưu) trong môi trường nội bộ: protobuf nhỏ hơn JSON nhiều lần, HTTP/2 cho multiplexing (nhiều yêu cầu trên một kết nối), streaming hiệu quả (ví dụ stream giá cổ phiếu, stream log real-time), và contract .proto ràng buộc cả client lẫn server.
+
+### Vì sao các phương án còn lại sai
+- **gRPC luôn nhanh hơn vì JSON**: sai, gRPC **không dùng JSON**, dùng protobuf nhị phân. Và "luôn nhanh hơn" là tuyệt đối (absolute); REST với HTTP/2 cũng nhanh, chỉ khác về trường hợp sử dụng.
+- **gRPC không chạy HTTP/2**: sai, gRPC đòi hỏi HTTP/2 (trừ gRPC-Web đặc biệt cho trình duyệt).
+- **REST không hỗ trợ streaming**: sai, REST có thể stream qua HTTP (chunked transfer, Server-Sent Events), chỉ không tự nhiên và mạnh bằng gRPC streaming.
+
+> Senior tip: không phải chọn một hay một. Nhiều hệ thống dùng **REST cho API công khai** (khách ngoài, partner) và **gRPC cho service-to-service nội bộ** (tra cứu hàng kho, kiểm tra tồn kho giữa kho và đơn hàng). Nếu dùng gRPC, nhớ thêm gateway (gRPC-Web hoặc API gateway chuyển gRPC→REST) để khách ngoài có thể gọi.`
+  },
+  {
+    id: 'qz-api-133',
+    topic: 'api', level: 'lead',
+    q: 'API cập nhật tồn kho sản phẩm. Warehouse service gửi {{PATCH /products/100/stock}} kèm body {"delta": 5} (cộng thêm 5) nhưng **không gửi ETag/If-Match**. Cùng lúc, đơn hàng service cũng trừ 3 sản phẩm id 100. Kết quả cuối cùng có thể sai (lost update). Phát biểu nào đúng về cách ngăn chặn?',
+    options: [
+      'Sử dụng 409 Conflict mỗi khi có hai yêu cầu cùng lúc',
+      'Yêu cầu client gửi phiên bản tồn kho hiện tại (ví dụ If-Match với ETag hoặc trường version trong body), server từ chối (412 với If-Match/ETag, hoặc 409 với trường version trong body) nếu phiên bản đã đổi, client đọc lại và thử lại',
+      'Chuyển PATCH sang POST để server tự khóa hàng tồn kho',
+      'Bật bảng ghi log truy cập (access log) rồi nhân viên kiểm tra thủ công hàng tuần'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: dùng phiên bản (ETag/If-Match hoặc version trong body), server từ chối 412 (với If-Match/ETag) hoặc 409 (với trường version trong body) nếu phiên bản đã đổi, client đọc lại và thử lại (optimistic locking).**
+
+### Tóm tắt
+Khi hai client cùng đọc cùng một tài nguyên rồi cùng ghi, cập nhật sau có thể ghi đè mất thay đổi của cập nhật đầu — gọi là **lost update** (mất cập nhật). Ví dụ: tồn kho 10, warehouse cộng 5 (→ 15), đơn hàng trừ 3 (→ 7) nhưng nếu đơn hàng đọc khi còn 10 thì ghi 7, làm mất 5 đơn hàng warehouse vừa cộng.
+
+### Vì sao đúng
+Optimistic locking: client kèm phiên bản đã đọc (ETag qua If-Match, hoặc field version trong body). Server so sánh với phiên bản hiện tại:
+- Nếu khớp → thực hiện cập nhật, tăng phiên bản.
+- Không khớp (ai đó đã đổi) → trả 412 (với If-Match/ETag) hoặc 409 (với trường version trong body).
+Client nhận 412/409 → đọc lại tài nguyên mới → áp dụng thay đổi trên cơ sở mới → gửi lại.
+
+Ví dụ: tồn kho v5 (=10). Warehouse đọc v5, đơn hàng đọc v5. Warehouse ghi thành 15, phiên bản v6. Đơn hàng gửi If-Match v5 → server thấy v6 → trả 412. Đơn hàng đọc lại v6 (15), trừ 3 → 12, gửi If-Match v6 → thành công v7.
+
+### Vì sao các phương án còn lại sai
+- **409 mỗi khi cùng lúc**: 409 là mã báo xung đột nhưng không cung cấp cơ chế client biết phải làm gì hay phiên bản nào mới; không ngăn được lost update một cách có hệ thống.
+- **Chuyển sang POST**: POST không giúp khóa hay quản lý phiên bản; POST thậm chí không idempotent, dễ tạo tác vụ trùng khi retry.
+- **Access log kiểm tra thủ công**: quá chậm, chỉ phát hiện sau khi mất dữ liệu, không ngăn chặn thực tế.
+
+> Senior tip: optimistic locking phù hợp khi xung đột hiếm (đọc nhiều ghi ít). Nếu xung đột thường (hàng tồn kho bán flash sale), hãy dùng pessimistic locking (SELECT ... FOR UPDATE) hoặc hàng đợi tác vụ (message queue) để xử lý tuần tự, tránh nhiều client cùng ghi.`
+  },
+  {
+    id: 'qz-api-134',
+    topic: 'api', level: 'lead',
+    multi: true,
+    q: 'Tác vụ tạo hóa đơn mất vài phút, API chọn trả {{202 Accepted}} và client cần biết khi nào xong. Client có thể polling GET /invoice/{id}/status hoặc chờ server đẩy thông báo qua webhook. Phát biểu nào đúng về hai cách? (Chọn 2)',
+    options: [
+      'Polling đơn giản triển khai trên client, nhưng nếu nhiều client hỏi liên tục sẽ gây tải không cần thiết cho server (thậm chí khi chưa có kết quả mới)',
+      'Webhook luôn hiệu quả hơn polling ở mọi trường hợp vì server chỉ gửi khi có kết quả, không tốn băng thông',
+      'Polling cần client tự đặt thời gian chờ giữa các lần hỏi (ví dụ 5 giây) để tránh dồn dập quá tải server',
+      'Webhook không cần client cung cấp URL nhận kết quả, server tự biết client đang ở đâu để đẩy'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: polling đơn giản nhưng cần khoảng thời gian hợp lý để tránh quá tải; webhook hiệu quả nhưng yêu cầu client cung cấp URL callback.**
+
+### Tóm tắt
+Khi tác vụ bất đồng bộ (trả 202), client cần cơ chế biết kết quả. Hai cách phổ biến: **polling** (client hỏi lại định kỳ) và **webhook** (server đẩy kết quả đến URL client đăng ký).
+
+### Vì sao đúng
+- **Polling đơn giản, nhưng có thể gây tải**: client không cần cấu hình gì đặc biệt, chỉ gọi lại endpoint status. Nhưng nếu hàng nghìn client hỏi mỗi giây, server phải xử lý hàng nghìn câu trả vấn đề "chưa xong", gây tải vô ích. Vậy nên polling cần **backoff** (khoảng cách tăng dần) hoặc khoảng chờ hợp lý (ví dụ 5–10 giây).
+- **Webhook hiệu quả nhưng yêu cầu URL**: server chỉ gửi khi có kết quả (tiết kiệm băng thông, cập nhật real-time). Nhưng client phải đăng ký một URL công khai để nhận callback, và phải xử lý việc server gửi thất bại (retry, idempotency — xem qz-api-123).
+
+### Vì sao các phương án còn lại sai
+- **Webhook luôn hiệu quả hơn mọi trường hợp**: sai, webhook phức tạp hơn (cần URL, xử lý lỗi truyền, bảo mật HMAC). Với ít client hoặc tác vụ hiếm, polling đơn giản hơn và đủ dùng.
+- **Webhook tự biết client ở đâu**: sai, HTTP là client khởi tạo kết nối; server không thể "đẩy" đến client nếu không có URL đăng ký trước (trừ khi duy trì kết nối dài như SSE/WebSocket, khác webhook).
+
+> Senior tip: kết hợp cả hai — polling làm phương án dự phòng (fallback) khi webhook không được cấu hình hoặc truyền thất bại; webhook làm đường dẫn chính. Luôn có timeout và trạng thái "failed" trong API status để client không chờ vô hạn.`
+  },
+  {
+    id: 'qz-api-135',
+    topic: 'api', level: 'senior',
+    q: 'API tạo đơn hàng dùng {{POST /orders}}. Client gửi yêu cầu, mạng bị timeout trước khi nhận phản hồi, client không biết đơn hàng đã được tạo chưa. Client tự động gửi lại POST /orders với cùng nội dung. Điều gì có thể xảy ra và cách xử lý đúng?',
+    options: [
+      'POST là idempotent nên gửi lại an toàn, chỉ tạo một đơn hàng',
+      'POST không idempotent: gửi lại có thể tạo **hai đơn hàng trùng**; cần Idempotency-Key hoặc client dùng PUT nếu muốn an toàn retry',
+      'Server HTTP tự động phát hiện yêu cầu trùng và bỏ qua lần thứ hai',
+      'Gửi lại bằng GET /orders thay vì POST để tránh tạo trùng'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: POST không idempotent, gửi lại có thể tạo hai đơn hàng trùng; cần Idempotency-Key hoặc dùng PUT cho tài nguyên có id rõ ràng.**
+
+### Tóm tắt
+Theo RFC 9110, **POST không idempotent**: mỗi lần gọi ý định tạo một tài nguyên mới hoặc thực hiện một tác vụ. Nếu mạng timeout và client gửi lại cùng yêu cầu POST /orders, server có thể xử lý hai lần → tạo hai đơn hàng với cùng nội dung (duplicate). Đây là lỗi kinh điển trên hệ thống phân tán.
+
+### Vì sao đúng
+- GET, HEAD, PUT, DELETE là idempotent (gọi nhiều lần như gọi một lần).
+- POST, PATCH (trong một số trường hợp) **không đảm bảo idempotent**.
+- Ví dụ: POST /orders gửi lần 1 tạo đơn #100 nhưng response bị mất (timeout). Client gửi lại POST /orders → server tạo đơn #101 trùng nội dung. Khách bị tính hai đơn hàng.
+
+### Cách xử lý đúng
+1. **Idempotency-Key**: client gửi header {{Idempotency-Key}} (UUID duy nhất cho mỗi đơn hàng). Server lưu key + kết quả; retry cùng key trả lại kết quả cũ (xem qz-api-023, qz-api-039).
+2. **Dùng PUT nếu có id rõ ràng**: PUT /orders/100 (idempotent) thay vì POST /orders khi client tự quy định id đơn hàng.
+
+### Vì sao các phương án còn lại sai
+- **POST idempotent**: sai, đây là hiểu lầm phổ biến; POST không idempotent theo đặc tả.
+- **Server tự phát hiện trùng**: server HTTP cơ bản không biết hai yêu cầu là "cùng một ý định"; chỉ có application logic với Idempotency-Key mới làm được.
+- **Gửi lại bằng GET**: GET là đọc dữ liệu, không thể dùng để tạo đơn hàng; thay đổi method là thay đổi ý nghĩa nghiệp vụ.
+
+> Senior tip: mọi API tạo tài nguyên (POST) hoặc tác vụ ghi dữ liệu có thể bị retry do mạng lỗi phải thiết kế idempotency (Idempotency-Key hay kiểm tra business key trùng). Đừng tin rằng "mạng stall hiếm" thì bỏ qua, vì trên production với hàng triệu yêu cầu, stall hiển nhiên sẽ xảy ra.`
   }
 );
 
