@@ -1,6 +1,6 @@
 # T3941R — Fact-check nội dung mới của T3941
 
-Status: TODO
+Status: CANCELLED
 Agent: kilo
 Owns: `js/data/q-banking.js`
 
@@ -14,3 +14,6 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+## Notes
+- CANCELLED (integrator): nội dung gốc đã commit từ lâu, không còn diff để fact-check.
