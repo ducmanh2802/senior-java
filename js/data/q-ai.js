@@ -12962,4 +12962,197 @@ Nền tảng nội bộ cho năm team. Tháng tư hoá đơn 24.000 USD, request
   ],
   tags: ['cost', 'model router', 'quota', 'cache', 'anomaly detection', 'FinOps'],
 },
+{
+  id: 'ai-190',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Vector search lấy top-k đoạn nhưng kết quả vẫn có nhiều nhiễu, đoạn quan trọng bị xếp dưới. Bạn dùng re-ranking (cross-encoder) sau vector search như thế nào, và đánh giá xem re-ranking có đáng giá không?',
+  a: `**Tóm tắt:** Vector search dùng embedding để lấy top-k đoạn liên quan, nhưng embedding có thể trả đoạn gần về mặt ngữ nghĩa chứ không nhất quán trả lời đúng câu hỏi. Re-ranking dùng mô hình cross-encoder lớn hơn để đánh giá lại cặp (câu hỏi, đoạn) và xếp lại thứ tự, đưa đoạn chính xác nhất lên đầu. Cách này cải thiện recall và precision nhưng tăng latency và chi phí, nên chỉ áp dụng khi vector search vẫn để đoạn quan trọng ở vị trí thấp và chi phí latency chấp nhận được.
+
+### Cơ chế hoạt động
+1. Vector search lấy top-N đoạn (ví dụ N=50) từ vector store, nhanh và rẻ.
+2. Re-ranking model (cross-encoder) nhận câu hỏi cùng mỗi đoạn, đưa vào cùng một sequence, tính điểm liên quan chính xác hơn embedding.
+3. Xếp lại 50 đoạn theo điểm cross-encoder, giữ top-K (ví dụ K=5) đưa vào prompt cho LLM.
+4. Đo trước và sau re-ranking trên golden set: recall@K, faithfulness, latency p95, chi phí thêm.
+
+### Mã minh họa (giản diện)
+~~~java
+class RerankedRetriever {
+    private final VectorStore store;
+    private final CrossEncoder rerank;
+
+    List<Chunk> retrieve(String question, int topK) {
+        List<Chunk> candidates = store.search(question, 50); // vector search nhanh
+        List<ScoredChunk> scored = new ArrayList<>();
+        for (Chunk c : candidates) {
+            double score = rerank.score(question, c.text()); // cross-encoder, chậm hơn
+            scored.add(new ScoredChunk(c, score));
+        }
+        scored.sort((a, b) -> Double.compare(b.score, a.score));
+        return scored.stream().limit(topK).map(ScoredChunk::chunk).toList();
+    }
+}
+~~~
+
+### Bảng trade-off
+| Thành phần | Lợi ích | Rủi ro |
+|---|---|---|
+| Vector search duy nhất | Nhanh, rẻ, mở rộng tốt | Có thể để đoạn quan trọng ở vị trí thấp |
+| Thêm re-ranking | Đoán chính xác hơn đoạn liên quan | Latency tăng, tốn thêm token/chi phí mô hình |
+| Re-ranking chỉ top-N | Giữ latency trong ngưỡng | Nếu N quá ít thì đoạn đúng có thể bị loại ở bước vector search |
+
+### Cạm bẫy production
+- Re-ranking mọi đoạn thay vì chỉ top-N: latency tăng gấp nhiều lần, không đáng giá với truy vấn đơn giản.
+- Dùng cross-encoder lớn cho mọi câu hỏi: chi phí re-ranking có thể vượt quá chi phí gọi LLM.
+- Không đo recall trước/sau re-ranking: không biết re-ranking có thực sự cải thiện chất lượng hay không.
+- Re-ranking model và embedding model không tương thích: đoạn vector search không lấy được thì re-ranking cũng không cứu được.
+- Quên đánh giá trên câu hỏi khó: re-ranking giúp câu dễ nhưng không giúp câu cần suy luận nhiều bước.
+
+### Ví dụ đời thực
+Một nền tảng trợ lý pháp lý nội bộ có 100.000 đoạn điều khoản. Vector search top-5 đưa đúng đoạn vào chỉ 68% lần, luật sư phàn nàn bot trích dẫn sai điều. Đội thêm cross-encoder re-ranking top-50→top-5. Kết quả trên golden set 300 câu: recall@5 tăng từ 68% lên 89%, faithfulness từ 0,82 lên 0,94. Nhưng latency p95 tăng từ 1,2 giây lên 3,8 giây vì cross-encoder chạy trên CPU và xử lý 50 cặp mỗi lần. Đội tối ưu: chỉ dùng re-ranking khi câu hỏi dài hơn 20 từ (dấu hiệu cần suy luận), và chạy cross-encoder trên GPU nhỏ. Latency p95 xuống 2,1 giây, recall@5 giữ ở 87%. Chi phí re-ranking là 15% tổng chi phí LLM, chấp nhận được vì chất lượng tăng rõ rệt.
+
+### Trả lời mẫu khi phỏng vấn
+"Vector search lấy đoạn gần về mặt vectơ chứ không nhất quán trả lời đúng, nên đoạn quan trọng có thể bị xếp dưới. Tôi thêm re-ranking bằng cross-encoder sau vector search: lấy top-50 nhanh rồi xếp lại theo điểm liên quan của cặp câu hỏi-đoạn, chỉ giữ top-5 đưa vào prompt. Trước khi triển khai, tôi đo recall@K và faithfulness trên golden set trước và sau re-ranking để biết chất lượng có thực sự tăng hay không, đồng thời theo dõi latency p95 vì cross-encoder chậm hơn embedding. Không re-ranking mọi đoạn, chỉ top-N, và chỉ bật cho câu hỏi phức tạp để kiểm soát chi phí. Ở dự án trước, re-ranking giúp recall@5 tăng từ 68% lên 89% và faithfulness từ 0,82 lên 0,94, latency tăng nhưng vẫn trong ngưỡng chấp nhận được sau khi chỉ chạy re-ranking cho câu hỏi dài."
+
+> Senior tip: Chỉ bật re-ranking khi recall@K chưa đạt ngưỡng và latency còn trong giới hạn; đừng dùng re-ranking che bụi cho embedding kém, hãy sửa embedding trước.
+`,
+  follow: [
+    'Bạn quyết định dùng re-ranking cho mọi truy vấn hay chỉ truy vấn phức tạp, tại sao?',
+    'Làm sao đo re-ranking có đáng giá so với chi phí latency và tiền thêm?',
+    'Nếu vector search đã không lấy được đoạn đúng, re-ranking có cứu được không, tại sao?'
+  ],
+  tags: ['re-ranking', 'cross-encoder', 'RAG', 'recall', 'vector search', 'latency']
+},
+{
+  id: 'ai-191',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Một câu hỏi thường có nhiều khía cạnh, vector search với truy vấn gốc có thể bỏ sót đoạn trả lời một phần. Bạn dùng multi-query retrieval để cải thiện recall như thế nào, và kết hợp với re-ranking ra sao?',
+  a: `**Tóm tắt:** Multi-query retrieval sinh ra nhiều truy vấn liên quan từ một câu hỏi gốc (ví dụ bằng LLM nhỏ hoặc quy tắc), chạy vector search cho mỗi truy vấn, gộp kết quả và loại trùng. Cách này cải thiện recall vì câu hỏi gốc có thể quá hẹp hoặc mơ hồ, trong khi các truy vấn sinh ra đề cập đến khía cạnh khác nhau của cùng vấn đề. Sau đó kết hợp với re-ranking để xếp lại đoạn tốt nhất, cân bằng giữa recall cao và latency chấp nhận được.
+
+### Cơ chế hoạt động
+1. Nhận câu hỏi gốc từ người dùng.
+2. Dùng LLM nhỏ hoặc quy tắc để sinh 3-5 truy vấn biến thể, mỗi truy vấn tập trung vào một khía cạnh (ví dụ: "làm sao đặt lại mật khẩu", "quên mật khẩu tài khoản", "khôi phục truy cập khi bị khóa").
+3. Chạy vector search cho mỗi truy biến thể, lấy top-N đoạn.
+4. Gộp tất cả đoạn, loại trùng theo chunk id, giữ đoạn có điểm cao nhất nếu cùng đoạn xuất hiện nhiều lần.
+5. (Tuỳ chọn) Chạy re-ranking trên danh sách gộp để xếp lại theo độ liên quan với câu hỏi gốc.
+6. Đưa top-K vào prompt cho LLM.
+
+### Mã minh họa (giản diện)
+~~~java
+class MultiQueryRetriever {
+    private final VectorStore store;
+    private final QueryGenerator generator;
+    private final Reranker rerank;
+
+    List<Chunk> retrieve(String question, int topK) {
+        List<String> queries = generator.generate(question); // 3-5 truy vấn biến thể
+        Map<String, Chunk> best = new LinkedHashMap<>();
+        for (String q : queries) {
+            for (Chunk c : store.search(q, 20)) {
+                best.merge(c.id(), c, (old, neu) -> neu.score() > old.score() ? neu : old);
+            }
+        }
+        List<Chunk> merged = new ArrayList<>(best.values());
+        if (rerank != null) {
+            merged = rerank.rerank(question, merged);
+        }
+        return merged.subList(0, Math.min(topK, merged.size()));
+    }
+}
+~~~
+
+### Bảng trade-off
+| Thành phần | Lợi ích | Rủi ro |
+|---|---|---|
+| Truy vấn gốc duy nhất | Nhanh, rẻ | Có thể bỏ sót đoạn trả lời một phần |
+| Multi-query (3-5 truy vấn) | Recall cao hơn, tìm được khía cạnh khác nhau | Lệnh gọi vector search gấp 3-5 lần, latency tăng |
+| Multi-query + re-ranking | Chất lượng tốt nhất | Latency và chi phí cao nhất, cần tối ưu |
+
+### Cạm bẫy production
+- Sinh quá nhiều truy vấn (trên 5): vector search gọi quá nhiều lần, latency và chi phí không chấp nhận được.
+- Truy vấn biến thể không liên quan: làm nhiễm kết quả, re-ranking không cứu được nếu nhiễu quá nhiều.
+- Gộp kết quả không loại trùng: cùng đoạn xuất hiện nhiều lần, chiếm chỗ trong top-K.
+- Dùng LLM lớn để sinh truy vấn: chi phí sinh truy vấn có thể bằng chi phí gọi LLM chính.
+- Quên đánh giá recall trên câu hỏi đa khía cạnh: không biết multi-query có thực sự giúp hay không.
+
+### Ví dụ đời thực
+Một hệ thống hỗ trợ kỹ thuật nội bộ nhận câu hỏi "Tại sao API thanh toán chậm và làm sao sửa?". Vector search với truy vấn gốc chỉ lấy đoạn về cấu hình timeout, bỏ sót đoạn về query cơ sở dữ liệu chậm. Đội dùng multi-query sinh 4 truy vấn: "API thanh toán chậm nguyên nhân", "làm sao tối ưu query cơ sở dữ liệu", "cấu hình timeout API thanh toán", "giám sát latency API thanh toán". Kết quả gộp có 68 đoạn duy nhất, sau re-ranking lấy top-5: 2 đoạn về timeout, 2 đoạn về query cơ sở dữ liệu, 1 đoạn về giám sát. Bot trả lời đầy đủ cả hai nguyên nhân. Trên golden set 400 câu, multi-query giúp recall@5 tăng từ 74% lên 89%. Latency tăng từ 1,5 giây lên 2,8 giây (gấp gần hai lần do 4 lệnh vector search), nhưng đội chấp nhận vì chất lượng câu trả lời kỹ thuật quan trọng hơn tốc độ.
+
+### Trả lời mẫu khi phỏng vấn
+"Một câu hỏi thường có nhiều khía cạnh, truy vấn gốc có thể quá hẹp và bỏ sót đoạn quan trọng. Tôi dùng multi-query: từ câu hỏi gốc, sinh 3 đến 5 truy vấn biến thể bằng LLM nhỏ hoặc quy tắc, mỗi truy vấn tập trung vào một khía cạnh khác nhau. Chạy vector search cho mỗi truy vấn, gộp kết quả, loại đoạn trùng theo chunk id, giữ đoạn có điểm cao nhất. Sau đó có thể chạy re-ranking trên danh sách gộp để xếp lại theo độ liên quan với câu hỏi gốc, chỉ giữ top-K đưa vào prompt. Không sinh quá nhiều truy vấn vì mỗi truy vấn là một lần gọi vector search, latency và chi phí tăng tuyến tính. Ở dự án trước, multi-query giúp recall@5 tăng từ 74% lên 89% trên câu hỏi kỹ thuật đa khía cạnh, latency tăng nhưng chấp nhận được vì chất lượng quan trọng hơn."
+
+> Senior tip: Multi-query chỉ đáng giá khi câu hỏi thật sự đa khía cạnh; với câu hỏi đơn giản, một truy vấn tốt hơn là sinh ra nhiều truy vấn nhiễm kết quả và kéo latency.
+`,
+  follow: [
+    'Bạn sinh bao nhiêu truy vấn biến thể, làm sao quyết định số lượng này?',
+    'Làm sao xử lý đoạn trùng xuất hiện trong nhiều kết quả tìm kiếm?',
+    'Multi-query có giúp câu hỏi đơn giản không, hay chỉ câu hỏi phức tạp?'
+  ],
+  tags: ['multi-query', 'query expansion', 'RAG', 'recall', 're-ranking', 'vector search']
+},
+{
+  id: 'ai-192',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Nhiều cuộc hội thoại chia sẻ cùng system prompt và tài liệu ngữ cảnh dài, nhưng mỗi lượt gọi lại gửi toàn bộ prompt khiến chi phí và latency tăng. Bạn dùng prompt prefix caching (context caching) của nhà cung cấp để giảm chi phí như thế nào?',
+  a: `**Tóm tắt:** Prompt prefix caching (vẫn gọi context caching) là tính năng nhà cung cấp lưu bộ nhớ đệm cho phần đầu của prompt (system prompt, tài liệu ngữ cảnh dài) không đổi giữa các lượt gọi. Lượt gọi tiếp theo chỉ gửi phần mới (câu hỏi của người dùng), nhà cung cấp dùng phần đã cache, không tính tiền và không xử lý lại token prefix. Cách này giảm chi phí và latency cho hội thoại dài, nhưng chỉ hiệu quả khi prefix thật sự dài và không đổi, và cần quản lý invalidation khi system prompt hoặc tài liệu thay đổi.
+
+### Cơ chế hoạt động
+1. Phân tách prompt thành phần cố định (prefix: system prompt, hướng dẫn, tài liệu ngữ cảnh) và phần thay đổi (suffix: câu hỏi người dùng, lịch sử mới).
+2. Gửi prefix đến nhà cung cấp lần đầu, nhận cache key (ví dụ: ID context đã cache).
+3. Lượt gọi sau: gửi cache key + phần suffix mới, nhà cung cấp lấy prefix từ cache, chỉ xử lý suffix.
+4. Chi phí tính theo token suffix mới, không tính lại token prefix. Latency giảm vì nhà cung cấp không encode lại prefix.
+5. Khi system prompt hoặc tài liệu ngữ cảnh thay đổi, tạo cache key mới, invalidation cache cũ.
+
+### Mã minh họa (giản diện)
+~~~java
+class CachedLLMClient {
+    private final LlmProvider provider;
+    private String cacheKey;
+    private final String systemPrompt;
+    private final String documentContext;
+
+    String ask(String userQuestion) {
+        if (cacheKey == null) {
+            cacheKey = provider.createContextCache(systemPrompt + documentContext);
+        }
+        return provider.generateWithCache(cacheKey, userQuestion);
+    }
+
+    void invalidate() {
+        cacheKey = null; // tạo cache mới ở lượt gọi sau
+    }
+}
+~~~
+
+### Bảng trade-off
+| Cách tiếp cận | Lợi ích | Rủi ro |
+|---|---|---|
+| Gửi toàn bộ prompt mỗi lần | Đơn giản, không phụ thuộc tính năng nhà cung cấp | Chi phí và latency cao khi prefix dài |
+| Prompt prefix caching | Giảm chi phí và latency cho prefix dài | Chỉ chạy được với nhà cung cấp hỗ trợ, cần quản lý cache key |
+| Caching kết quả hoàn toàn | Rẻ nhất cho câu hỏi trùng | Chỉ giúp câu hỏi identical, không giúp câu hỏi mới |
+
+### Cạm bẫy production
+- Prefix quá ngắn (dưới 1.024 token): overhead quản lý cache lớn hơn lợi ích, không đáng giá.
+- Không invalidation khi system prompt thay đổi: lượt gọi mới dùng prefix cũ, trả lời sai hướng dẫn.
+- Cache key rò rỉ giữa tenant: tenant A thấy context của tenant B (nhất là khi tài liệu ngữ cảnh chứa dữ liệu nhạy cảm).
+- Gửi lịch sử hội thoại trong prefix: cache bị invalidation mỗi lượt vì lịch sử thay đổi, mất lợi ích.
+- Không đo tỷ lệ cache hit: không biết tính năng này thực sự tiết kiệm bao nhiêu.
+
+### Ví dụ đời thực
+Một trợ lý pháp lý nội bộ dùng system prompt 2.000 token kèm tài liệu quy định 8.000 token, tổng 10.000 token prefix không đổi. Mỗi lượt hỏi gửi lại toàn bộ 10.000 token, 50.000 lượt mỗi tháng, chi phí prefix khoảng 500 triệu token. Đội bật prompt prefix caching: gửi prefix một lần, nhận cache key, mỗi lượt chỉ gửi câu hỏi (trung bình 200 token). Kết quả: chi phí prefix giảm 99% (chỉ tính một lần), latency trung bình giảm từ 3,2 giây xuống 1,1 giây vì nhà cung cấp không encode lại 10.000 token prefix. Hai tháng sau, nội bộ cập nhật quy định, đội quên invalidation cache: bot vẫn trả lời theo quy định cũ trên 200 lượt trước khi phát hiện. Đội thêm phiên bản system prompt vào cache key, invalidation tự động khi nội dung thay đổi. Sau đó, tỷ lệ cache hit 98%, chi phí tháng tiếp theo giảm 60% so với trước.
+
+### Trả lời mẫu khi phỏng vấn
+"Prompt prefix caching lưu phần đầu prompt không đổi (system prompt, tài liệu ngữ cảnh) ở nhà cung cấp, lượt gọi sau chỉ gửi câu hỏi mới, nhà cung cấp dùng phần đã cache không tính tiền và không xử lý lại. Tôi phân tách prefix cố định và suffix thay đổi, tạo cache key một lần, gửi kèm cache key ở mỗi lượt. Khi system prompt hoặc tài liệu thay đổi, tôi tạo cache key mới để invalidation. Không dùng với prefix quá ngắn vì overhead lớn hơn lợi ích, và không đưa lịch sử hội thoại vào prefix vì lịch sử thay đổi mỗi lượt. Ở dự án trước, prefix 10.000 token, 50.000 lượt mỗi tháng, bật caching kéo chi phí prefix xuống gần không và latency từ 3,2 giây xuống 1,1 giây, tỷ lệ cache hit 98%."
+
+> Senior tip: Prefix caching chỉ đáng tiền khi prefix dài (trên nghìn token) và ổn định; đừng đặt lịch sử hội thoại vào prefix vì mỗi lượt thì cache cũ mất hết lợi ích.
+`,
+  follow: [
+    'Bạn invalidation cache khi nào, và làm sao đảm bảo không dùng prefix cũ sau khi system prompt thay đổi?',
+    'Prefix caching có giúp cuộc hội thoại ngắn không, hay chỉ hội thoại dài?',
+    'Làm sao ngăn cache key rò rỉ giữa các tenant trong hệ thống dùng chung?'
+  ],
+  tags: ['prompt caching', 'context caching', 'LLM cost', 'prefix cache', 'invalidation', 'multi-tenant']
+},
 );
