@@ -12865,4 +12865,759 @@ class AsyncProxy implements Service {
   related: ['spring-006', 'spring-042'],
   tags: ['@Async', 'executor', 'ThreadPoolTaskExecutor', 'self-invocation', 'AOP proxy', 'TaskDecorator', 'SimpleAsyncTaskExecutor']
 },
+  {
+    id: 'lesson-spring-040', track: 'spring', order: 40,
+    title: 'Vòng đời bean khi tắt app: graceful shutdown, thứ tự destroy và rò rỉ executor/connection pool',
+    level: 'senior', minutes: 45,
+    goals: [
+      'Mô tả trình tự khi app nhận SIGTERM: web server drain, lifecycle stop theo phase, destroy bean ngược dependency và các callback destroy',
+      'Giải thích vì sao @PreDestroy chỉ best-effort (SIGKILL/crash/timeout) và prototype bean không bị destroy',
+      'Viết container nhỏ gọi init/destroy đúng thứ tự, post-processor bọc proxy log thời gian, và close có drain/timeout/idempotent'
+    ],
+    body: `**Tóm tắt:** Khi app nhận SIGTERM, JVM chạy shutdown hook và Spring đóng context: web server ngừng nhận request mới và drain request đang chạy theo {{server.shutdown=graceful}} (Boot 3.4 trở đi mặc định graceful, bản cũ mặc định {{immediate}}), sau đó {{SmartLifecycle.stop}} chạy theo phase (phase cao dừng trước), rồi destroy bean theo thứ tự ngược dependency: {{@PreDestroy}} → {{DisposableBean.destroy}} → {{destroy-method}}. {{@PreDestroy}} chỉ best-effort: SIGKILL, crash JVM hoặc hết thời gian drain đều làm callback không kịp; prototype bean không bị container destroy. Vì vậy shutdown phải dùng đúng tín hiệu, drain có timeout, và dữ liệu quan trọng không được để "cứu" trong callback.
+
+### Tín hiệu, phase và trình tự khi tắt
+{{kill <pid>}} mặc định gửi SIGTERM. JVM chạy các shutdown hook đã đăng ký; Spring Boot đăng ký hook để đóng {{ApplicationContext}} ({{close()}}). SIGKILL không chạy hook nào, nên dữ liệu chỉ nằm trong bộ nhớ sẽ mất.
+
+Trình tự đại diện khi đóng context:
+1. Web server ngừng accept connection mới và chờ request đang xử lý (graceful drain) trong giới hạn cấu hình.
+2. {{LifecycleProcessor}} stop các bean implement {{Lifecycle}}/{{SmartLifecycle}}, theo phase giảm dần: phase cao dừng trước. Web server thường có phase gần {{Integer.MAX_VALUE}}, nên nó dừng trước bean nghiệp vụ.
+3. Destroy singleton theo thứ tự ngược dependency graph: bean A phụ thuộc B thì A được tạo sau B, nên A destroy trước B. Consumer dọn trước dependency.
+4. Mỗi bean: {{@PreDestroy}} → {{DisposableBean.destroy()}} → {{destroy-method}} khai báo. Các {{DestructionAwareBeanPostProcessor}} có hook dọn dẹp riêng, nhưng đừng dựa vào thứ tự chi tiết của hook này cho nghiệp vụ quan trọng.
+
+| Bước | Ai chạy | Ghi chú |
+|---|---|---|
+| Dừng accept | Web server (graceful) | request mới có thể bị từ chối hoặc chờ; in-flight được drain |
+| Stop lifecycle | {{SmartLifecycle.stop}} theo phase | phase cao trước; thường web server trước |
+| Destroy bean | {{@PreDestroy}} → {{DisposableBean}} → {{destroy-method}} | ngược dependency: consumer trước dependency |
+| Process exit | JVM | chỉ khi không còn thread non-daemon; orchestrator có thể SIGKILL sau grace period |
+
+{{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30s) là timeout cho mỗi phase lifecycle, không phải một timeout toàn cục cho mọi callback destroy. Hãy tự đặt timeout trong callback ({{ExecutorService.awaitTermination}}, {{CompletableFuture.orTimeout}}) và coi callback là best-effort.
+
+### Vì sao thứ tự destroy quan trọng
+Nếu {{OrderService}} (A) dùng {{ReportExecutor}} (B) và {{DataSource}} (C), thứ tự tạo là C → B → A, destroy là A → B → C. A dọn executor/queue của mình trước khi B/C đóng; nếu B/C đóng trước, A destroy có thể gọi resource đã đóng và ném lỗi hoặc treo.
+
+Nhưng thứ tự chỉ chắc chắn giữa những bean có dependency rõ. Hai bean không quan hệ dependency không được đảm bảo thứ tự; nếu cần, khai báo dependency ({{@DependsOn}}) hoặc dùng phase lifecycle. Đừng giả định bean khai báo trước thì destroy trước.
+
+Prototype bean: container chỉ destroy singleton. Mỗi lần tạo prototype mới không được destroy; nếu prototype mở connection/file/thread, người dùng phải đóng (try-with-resources, {{AutoCloseable}}) hoặc dùng scope ngắn hơn có lifecycle. Đây là nguồn rò rỉ kinh điển.
+
+### Ba cái bẫy production
+1. {{SIGKILL}}/crash: orchestrator hết grace period, OOM kill, host mất điện → không có shutdown hook. Dữ liệu trong bộ nhớ (queue in-memory, buffer chưa ghi) mất. Cách: durable outbox/DB transaction, ack sau khi commit; graceful chỉ cho best-effort.
+2. Callback treo: {{@PreDestroy}} gọi HTTP/DB không timeout, hoặc {{shutdownNow()}} mà không {{awaitTermination}} → shutdown treo; orchestrator SIGKILL giữa chừng, resource còn treo và thứ tự destroy hỏng. Cách: mọi gọi ra ngoài có timeout, {{shutdown()}} + {{awaitTermination(timeout)}}, log khi quá hạn.
+3. Executor/connection pool không đóng: bean {{ExecutorService}}/{{ThreadPoolExecutor}} thường không tự bị Spring đóng (không phải {{DisposableBean}}/lifecycle theo mặc định); nếu không có {{@PreDestroy}}/{{destroy-method}}, thread non-daemon có thể giữ JVM sống và app không exit sạch. Cách: đóng rõ trong callback, dùng executor có lifecycle nếu phù hợp, và kiểm tra thread dump/đo số thread khi restart.
+
+> Lưu ý: đừng dùng {{@PreDestroy}} để viết dữ liệu quan trọng qua API không bền. Nó là điểm dọn dẹp, không phải điểm đảm bảo giao.
+
+### Ví dụ đời thực
+Một service đơn hàng chạy 10 pod, mỗi pod có {{ReportWorker}} (fixed pool 16) và HikariCP 30. Cấu hình cũ: {{server.shutdown=immediate}} (mặc định của các bản cũ), không có {{preStop}}, {{terminationGracePeriodSeconds=20}}. Mỗi lần deploy 10 pod, khoảng 1,2% request đang chạy bị cắt (khoảng 40 request/lần deploy), p95 tăng tạm 8s và vài request trả 502; log cho thấy {{ThreadPoolExecutor}} không shutdown, thread {{pool-1-thread-*}} còn khi pod sắp chết.
+
+Sau khi sửa: {{server.shutdown=graceful}}, {{spring.lifecycle.timeout-per-shutdown-phase=25s}}, {{terminationGracePeriodSeconds=40s}}, {{preStop}} sleep 5s để load balancer bỏ pod; {{ReportWorker}} gọi {{shutdown()}} rồi {{awaitTermination(10s)}}, Hikari đóng qua bean destroy. Kết quả: trong 20 deploy tiếp theo không 502 do shutdown, p95 quay về 180ms, thread còn sau shutdown bằng 0 (đo bằng endpoint threaddump trước khi exit). Số liệu là ví dụ minh hoạ; tỷ lệ và thời gian cần đo lại trên môi trường thật.
+
+### Pitfall production
+- Timeout drain quá ngắn so với p99 request → vẫn cắt request; quá dài → rollout treo và vượt grace period. Đo p99/p999 và đặt grace lớn hơn drain + cleanup + buffer.
+- Readiness: phải chuyển readiness FAILED sớm để load balancer ngừng gửi traffic; nếu chỉ dựa vào SIGTERM, traffic có thể vẫn đến trong lúc drain. {{preStop}} giúp bằng cách chờ propagation, không thay thế drain.
+- {{@Async}}/scheduler chạy nền: web server drain không đợi chúng. Tách lifecycle cho worker, dừng nhận công việc mới, làm hết hoặc bỏ qua có logging, rồi mới destroy.
+- Destroy callback ném lỗi: framework log lỗi nhưng không rollback những gì đã dọn; callback phải idempotent và ngắn, và báo lỗi về monitoring.
+- Bean giữ state mutable/thread pool tự tạo: có thể gây race hoặc thread treo; đóng resource ở nơi sở hữu.
+
+### Liên hệ phỏng vấn
+1. **Khi app nhận SIGTERM, framework làm gì theo thứ tự?** — Web server drain request (nếu graceful) → {{SmartLifecycle.stop}} theo phase (cao trước) → destroy singleton ngược dependency, mỗi bean {{@PreDestroy}} → {{DisposableBean.destroy}} → {{destroy-method}} → JVM exit nếu không còn thread non-daemon; orchestrator có thể SIGKILL sau grace period.
+2. **{{@PreDestroy}} có đảm bảo chạy không?** — Không. SIGKILL, crash, OOM kill hoặc hết timeout đều bỏ qua. Chỉ best-effort; dữ liệu quan trọng phải nằm trong DB transaction/outbox hoặc message broker ack.
+3. **Prototype bean có được destroy không?** — Không, container chỉ destroy singleton. Người dùng phải đóng resource (try-with-resources/AutoCloseable) hoặc dùng scope có lifecycle; nếu không, connection/file/thread sẽ rò rỉ.
+4. **Trên Kubernetes cần gì thêm?** — {{preStop}} ngắn để load balancer bỏ pod, {{terminationGracePeriodSeconds}} lớn hơn tổng thời gian drain + cleanup, readiness FALSE sớm; và app tự timeout cleanup để không phụ thuộc vào SIGKILL.
+
+> Senior tip: Đo thời gian drain và số request/worker còn khi bắt đầu shutdown; nếu p99 request gần với timeout, giảm phạm vi việc hoặc tăng grace có kiểm soát, đừng mặc định tăng vô hạn. Và luôn có một kịch bản kill -TERM để thấy thứ tự destroy và việc đóng executor.`,
+    exercises: [
+      {
+        title: 'Container có init/destroy, post-processor bọc proxy log thời gian và close có drain/timeout',
+        prompt: `Hoàn thiện {{DrainContainer}} — container tối giản mô phỏng vòng đời bean và shutdown graceful. Fixture {{Repo}}, {{Service}}, {{WorkBean}}, annotation {{@Init}}/{{@Destroy}}, interface {{PostProcessor}}, {{Work}}, {{Inflight}} và record {{ShutdownReport}} đã có trong starter; chỉ điền các method của {{DrainContainer}}.
+
+API và quy tắc:
+- {{register(Class<T>)}}: đăng ký loại bean (mỗi loại một định nghĩa).
+- {{addPostProcessor(PostProcessor)}}: thêm processor; thứ tự thêm = thứ tự chạy.
+- {{get(Class<T>)}}: nếu chưa có thì tạo instance bằng constructor duy nhất, resolve tham số bằng {{get}} đệ quy; rồi chạy tất cả {{beforeInit}} (theo thứ tự thêm, kết quả processor trước truyền cho processor sau), gọi method {{@Init}} no-arg, rồi chạy tất cả {{afterInit}}. {{afterInit}} có thể trả proxy JDK cho interface (test có processor bọc proxy) — hãy cache object cuối để {{get}} trả về, nhưng giữ target để destroy. Lần sau {{get}} trả cached. Ghi loại bean vào thứ tự tạo. Sau {{close}} ném {{IllegalStateException}}; loại không đăng ký ném {{IllegalStateException}}.
+- {{close(long timeoutMillis)}}: đánh dấu closed ({{get}} sau này ném lỗi). Chờ mọi bean implement {{Inflight}} có {{pending() == 0}}, tối đa {{timeoutMillis}} ms (poll ngắn). Nếu hết hạn mà vẫn còn pending: vẫn destroy nhưng báo {{timedOut() == true}}. Destroy theo thứ tự ngược tạo, gọi {{@Destroy}} no-arg trên target (không phải proxy), bắt lỗi từng bean và ghi vào {{errors()}}; bean destroy thành công thêm vào {{destroyed()}}. Trả {{ShutdownReport}} ({{destroyed()}}, {{timedOut()}}, {{errors()}}, {{millis()}}). Lần close thứ hai trả report rỗng: {{destroyed()}} rỗng, {{timedOut()}} false, không destroy lại.
+- Fixture có helper cho test: {{Repo.hold()}}/{{release()}} giữ pending, {{Repo.slowWork()}} tăng pending rồi làm việc 150ms; không sửa fixture.`,
+        starter: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+interface Work { String work(String input); }
+
+interface Inflight { int pending(); }
+
+class BeanDef<T> {
+    final Class<T> type;
+    BeanDef(Class<T> type) { this.type = type; }
+}
+
+class Repo implements Inflight {
+    final List<String> events = new ArrayList<>();
+    final AtomicInteger pending = new AtomicInteger();
+    final CountDownLatch hold = new CountDownLatch(1);
+    final CountDownLatch holdStarted = new CountDownLatch(1);
+    final CountDownLatch started = new CountDownLatch(1);
+
+    Repo() { }
+
+    public int pending() { return pending.get(); }
+
+    void hold() {
+        pending.incrementAndGet();
+        holdStarted.countDown();
+        try { hold.await(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally { pending.decrementAndGet(); }
+    }
+
+    void release() { hold.countDown(); }
+
+    void slowWork() throws InterruptedException {
+        pending.incrementAndGet();
+        started.countDown();
+        events.add("repo.start");
+        try { Thread.sleep(150); }
+        finally { pending.decrementAndGet(); events.add("repo.done"); }
+    }
+
+    @Init void init() { events.add("repo.init"); }
+    @Destroy void destroy() { events.add("repo.destroy"); }
+}
+
+class Service {
+    final Repo repo;
+    Service(Repo repo) { this.repo = repo; }
+    @Init void init() { repo.events.add("service.init"); }
+    @Destroy void destroy() { repo.events.add("service.destroy"); }
+}
+
+class WorkBean implements Work {
+    final List<String> events = new ArrayList<>();
+    WorkBean() { }
+    public String work(String input) { events.add("workbean.work"); return "work:" + input; }
+    @Init void init() { events.add("workbean.init"); }
+    @Destroy void destroy() { events.add("workbean.destroy"); }
+}
+
+record ShutdownReport(List<String> destroyed, boolean timedOut, List<String> errors, long millis) { }
+
+class DrainContainer {
+    private final Map<Class<?>, BeanDef<?>> defs = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void addPostProcessor(PostProcessor pp) { throw new UnsupportedOperationException("TODO"); }
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    ShutdownReport close(long timeoutMillis) { throw new UnsupportedOperationException("TODO"); }
+}`,
+        tests: `import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    interface ThrowableRunnable { void run() throws Throwable; }
+
+    static void check(String name, ThrowableRunnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object a, Object b) {
+        if (!Objects.equals(a, b)) throw new AssertionError("expected [" + b + "] but was [" + a + "]");
+    }
+
+    static void assertTrue(boolean b, String msg) {
+        if (!b) throw new AssertionError(msg);
+    }
+
+    static void same(Object a, Object b) {
+        if (a != b) throw new AssertionError("not same instance");
+    }
+
+    static void await(CountDownLatch latch, long ms) throws InterruptedException {
+        if (!latch.await(ms, TimeUnit.MILLISECONDS)) throw new AssertionError("timeout waiting latch");
+    }
+
+    static class TimingPostProcessor implements PostProcessor {
+        private final List<String> log;
+        TimingPostProcessor(List<String> log) { this.log = log; }
+        public Object beforeInit(Object bean, String name) { return bean; }
+        public Object afterInit(Object bean, String name) {
+            if (!(bean instanceof Work)) return bean;
+            return Proxy.newProxyInstance(
+                bean.getClass().getClassLoader(),
+                new Class<?>[]{Work.class},
+                (proxy, method, args) -> {
+                    long start = System.nanoTime();
+                    try { return method.invoke(bean, args); }
+                    finally { log.add(name + "." + method.getName() + "=" + (System.nanoTime() - start) + "ns"); }
+                });
+        }
+    }
+
+    public static void main(String[] args) {
+        check("proxy wraps Work, init before proxy, destroy reverse order", () -> {
+            List<String> events = new ArrayList<>();
+            DrainContainer c = new DrainContainer();
+            c.register(Repo.class);
+            c.register(WorkBean.class);
+            c.register(Service.class);
+            c.addPostProcessor(new TimingPostProcessor(events));
+            Service s = c.get(Service.class);
+            same(s.repo, c.get(Repo.class));
+            Work w = c.get(WorkBean.class);
+            assertTrue(Proxy.isProxyClass(w.getClass()), "WorkBean must be proxied");
+            eq("work:x", w.work("x"));
+            assertTrue(events.stream().anyMatch(e -> e.startsWith("WorkBean.work=")), "proxy did not log: " + events);
+            ShutdownReport r = c.close(1000);
+            eq(List.of("WorkBean", "Service", "Repo"), r.destroyed());
+            assertTrue(r.errors().isEmpty(), "errors: " + r.errors());
+            Repo repo = s.repo;
+            assertTrue(repo.events.indexOf("repo.init") < repo.events.indexOf("service.init"), "init order: " + repo.events);
+            assertTrue(repo.events.indexOf("service.destroy") < repo.events.indexOf("repo.destroy"), "destroy order: " + repo.events);
+        });
+
+        check("close waits for in-flight work before destroy", () -> {
+            List<String> events = new ArrayList<>();
+            DrainContainer c = new DrainContainer();
+            c.register(Repo.class);
+            c.addPostProcessor(new TimingPostProcessor(events));
+            Repo repo = c.get(Repo.class);
+            ExecutorService pool = Executors.newSingleThreadExecutor();
+            Thread worker = new Thread(() -> {
+                try { repo.slowWork(); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            worker.start();
+            await(repo.started, 2000);
+            Future<ShutdownReport> closeFuture = pool.submit(() -> c.close(5000));
+            try {
+                Thread.sleep(200);
+                assertTrue(!events.contains("repo.destroy"), "destroyed while work pending: " + events);
+                ShutdownReport r = closeFuture.get(5, TimeUnit.SECONDS);
+                worker.join(2000);
+                assertTrue(!worker.isAlive(), "worker still running");
+                eq(List.of("Repo"), r.destroyed());
+                int done = repo.events.indexOf("repo.done");
+                int destroyed = repo.events.indexOf("repo.destroy");
+                assertTrue(done >= 0 && destroyed > done, "work must finish before destroy: " + repo.events);
+            }
+            finally {
+                pool.shutdownNow();
+            }
+        });
+
+        check("close timeout reports timedOut but still destroys", () -> {
+            DrainContainer c = new DrainContainer();
+            c.register(Repo.class);
+            Repo repo = c.get(Repo.class);
+            Thread holder = new Thread(repo::hold);
+            holder.start();
+            await(repo.holdStarted, 2000);
+            long start = System.currentTimeMillis();
+            ShutdownReport r = c.close(200);
+            long elapsed = System.currentTimeMillis() - start;
+            assertTrue(r.timedOut(), "expected timedOut, report=" + r);
+            assertTrue(r.destroyed().contains("Repo"), "destroy must still run: " + r.destroyed());
+            assertTrue(elapsed >= 150, "returned too early: " + elapsed);
+            assertTrue(elapsed < 3000, "took too long: " + elapsed);
+            repo.release();
+            holder.join(1000);
+        });
+
+        check("close idempotent and get after close throws", () -> {
+            DrainContainer c = new DrainContainer();
+            c.register(Repo.class);
+            c.get(Repo.class);
+            ShutdownReport first = c.close(500);
+            assertTrue(first.destroyed().contains("Repo"), "first close: " + first);
+            ShutdownReport second = c.close(500);
+            eq(List.of(), second.destroyed());
+            assertTrue(!second.timedOut(), "second close should not report timeout");
+            try {
+                c.get(Repo.class);
+                throw new AssertionError("expected IllegalStateException");
+            }
+            catch (IllegalStateException expected) { }
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+interface Work { String work(String input); }
+
+interface Inflight { int pending(); }
+
+class BeanDef<T> {
+    final Class<T> type;
+    BeanDef(Class<T> type) { this.type = type; }
+}
+
+class Repo implements Inflight {
+    final List<String> events = new ArrayList<>();
+    final AtomicInteger pending = new AtomicInteger();
+    final CountDownLatch hold = new CountDownLatch(1);
+    final CountDownLatch holdStarted = new CountDownLatch(1);
+    final CountDownLatch started = new CountDownLatch(1);
+
+    Repo() { }
+
+    public int pending() { return pending.get(); }
+
+    void hold() {
+        pending.incrementAndGet();
+        holdStarted.countDown();
+        try { hold.await(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally { pending.decrementAndGet(); }
+    }
+
+    void release() { hold.countDown(); }
+
+    void slowWork() throws InterruptedException {
+        pending.incrementAndGet();
+        started.countDown();
+        events.add("repo.start");
+        try { Thread.sleep(150); }
+        finally { pending.decrementAndGet(); events.add("repo.done"); }
+    }
+
+    @Init void init() { events.add("repo.init"); }
+    @Destroy void destroy() { events.add("repo.destroy"); }
+}
+
+class Service {
+    final Repo repo;
+    Service(Repo repo) { this.repo = repo; }
+    @Init void init() { repo.events.add("service.init"); }
+    @Destroy void destroy() { repo.events.add("service.destroy"); }
+}
+
+class WorkBean implements Work {
+    final List<String> events = new ArrayList<>();
+    WorkBean() { }
+    public String work(String input) { events.add("workbean.work"); return "work:" + input; }
+    @Init void init() { events.add("workbean.init"); }
+    @Destroy void destroy() { events.add("workbean.destroy"); }
+}
+
+record ShutdownReport(List<String> destroyed, boolean timedOut, List<String> errors, long millis) { }
+
+class DrainContainer {
+    private final Map<Class<?>, BeanDef<?>> defs = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { defs.put(type, new BeanDef<>(type)); }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+
+    @SuppressWarnings("unchecked")
+    <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        if (singletons.containsKey(type)) return (T) singletons.get(type);
+        BeanDef<?> def = defs.get(type);
+        if (def == null) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        Constructor<?> ctor = type.getDeclaredConstructors()[0];
+        Object[] args = Arrays.stream(ctor.getParameterTypes()).map(this::get).toArray();
+        ctor.setAccessible(true);
+        Object bean;
+        try { bean = ctor.newInstance(args); }
+        catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+        String name = type.getSimpleName();
+        for (PostProcessor pp : processors) bean = pp.beforeInit(bean, name);
+        for (Method m : type.getDeclaredMethods()) {
+            if (m.isAnnotationPresent(Init.class) && m.getParameterCount() == 0) {
+                m.setAccessible(true);
+                try { m.invoke(bean); }
+                catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+                break;
+            }
+        }
+        Object target = bean;
+        for (PostProcessor pp : processors) bean = pp.afterInit(bean, name);
+        targets.put(type, target);
+        singletons.put(type, bean);
+        creationOrder.add(type);
+        return (T) bean;
+    }
+
+    ShutdownReport close(long timeoutMillis) {
+        if (closed) return new ShutdownReport(List.of(), false, List.of(), 0L);
+        closed = true;
+        long start = System.currentTimeMillis();
+        long deadline = start + Math.max(0, timeoutMillis);
+        boolean drained = false;
+        while (true) {
+            boolean anyPending = false;
+            for (Object target : targets.values()) {
+                if (target instanceof Inflight inflight && inflight.pending() > 0) { anyPending = true; break; }
+            }
+            if (!anyPending) { drained = true; break; }
+            if (System.currentTimeMillis() >= deadline) break;
+            try { Thread.sleep(1); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        List<String> destroyed = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        List<Class<?>> reversed = new ArrayList<>(creationOrder);
+        Collections.reverse(reversed);
+        for (Class<?> type : reversed) {
+            Object target = targets.get(type);
+            if (target == null) continue;
+            for (Method m : type.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(Destroy.class) && m.getParameterCount() == 0) {
+                    m.setAccessible(true);
+                    try { m.invoke(target); destroyed.add(type.getSimpleName()); }
+                    catch (Throwable t) { errors.add(type.getSimpleName() + ": " + t); }
+                    break;
+                }
+            }
+        }
+        return new ShutdownReport(List.copyOf(destroyed), !drained, List.copyOf(errors), System.currentTimeMillis() - start);
+    }
+}`,
+        hints: [
+          'Tạo instance bằng constructor duy nhất và resolve tham số bằng get() đệ quy; cache target riêng và object cuối sau chuỗi afterInit.',
+          'beforeInit chạy trước @Init, afterInit chạy sau @Init; nếu afterInit trả proxy thì get() trả proxy nhưng destroy phải dùng target.',
+          'close() đặt closed trước, chờ pending()==0 đến hạn, rồi destroy ngược creationOrder; bắt lỗi từng @Destroy và đưa vào errors().',
+          'Lần close thứ hai trả report rỗng; get() sau close ném IllegalStateException.'
+        ],
+        explain: `Bài tập tái hiện ba quyết định của vòng đời bean ở mức tối giản, và thêm phần mà lesson lifecycle thường bỏ qua: shutdown phải drain trước destroy, không phải destroy ngay.
+
+1. Thứ tự callback: {{beforeInit}} → {{@Init}} → {{afterInit}}. Processor là chuỗi: kết quả processor trước truyền cho processor sau; nếu processor bọc proxy, object cuối được cache cho {{get}} nhưng target vẫn cần cho destroy. Test "proxy wraps Work..." xác nhận proxy được tạo sau init (nên init không thấy proxy) và destroy vẫn gọi trên target (nếu destroy proxy, method {{@Destroy}} không lộ qua interface {{Work}} và sẽ mất).
+2. Thứ tự destroy: ngược thứ tự tạo. Bean tạo sau (consumer) destroy trước dependency. Fixture {{Service}} phụ thuộc {{Repo}} nên destroy phải là Service trước Repo; nếu destroy ngược, resource của Repo đã đóng khi Service dọn.
+3. Drain: {{close}} chờ {{Inflight.pending() == 0}} trước khi destroy. Test "close waits..." bắt lỗi nếu destroy còn khi work đang chạy; test timeout xác nhận khi quá hạn vẫn destroy nhưng báo {{timedOut}}, để không treo cả process. Idempotent và {{get}} sau close là hai rào chắn chống destroy hai lần/ dùng resource đã đóng.
+
+Lỗi hay gặp:
+- Cache object cuối cho cả get và destroy → destroy trên proxy, mất @Destroy hoặc gọi sai target.
+- Không lưu creationOrder (dùng HashMap) → destroy sai thứ tự; bean phụ thuộc có thể destroy trước dependency.
+- Chờ bằng sleep cố định thay vì pending/ latching → flaky trên CI; hoặc không có timeout → close treo vô hạn khi worker hang.
+- Không đặt closed trước khi chờ → destroy callback gọi get gây đệ quy hoặc dùng bean đã đóng.
+- Bỏ lỗi destroy: một bean ném lỗi không được làm hỏng việc dọn của bean khác; thu thập vào errors rồi trả report.
+
+> Senior tip: Với mock container, hãy test cả happy path, drain, timeout và idempotent; thứ tự destroy nên là assertion cụ thể (danh sách), không chỉ "không throw". Và hãy phân biệt rõ target/proxy: proxy cho gọi qua interface, target cho resource/destroy.`,
+      }
+    ],
+    check: [
+      { q: 'Khi app nhận SIGTERM, điều gì đúng?', options: ['JVM chạy shutdown hook, Spring đóng context và @PreDestroy có thể chạy (nhưng không đảm bảo)', 'SIGKILL chạy shutdown hook', '@PreDestroy luôn chạy xong trước khi process exit', 'JVM không chạy shutdown hook nào'], answer: 0, explain: 'SIGTERM làm JVM chạy shutdown hook; Spring đóng context và gọi callback destroy nếu kịp. SIGKILL không chạy hook. @PreDestroy là best-effort, không bảo đảm hoàn thành.' },
+      { q: 'Bean A phụ thuộc B. Khi đóng context, destroy theo thứ tự nào?', options: ['A trước B', 'B trước A', 'Không có thứ tự nào', 'A và B đồng thời'], answer: 0, explain: 'Spring destroy singleton theo thứ tự ngược dependency: A tạo sau B, nên A destroy trước B. Hai bean không dependency thì không có thứ tự đảm bảo.' },
+      { q: 'Thứ tự callbacks destroy trong một bean?', options: ['@PreDestroy → DisposableBean.destroy() → destroy-method', 'destroy-method → @PreDestroy → DisposableBean.destroy()', '@PreDestroy sau destroy-method', 'Không có thứ tự cố định'], answer: 0, explain: 'Spring gọi @PreDestroy (qua CommonAnnotationBeanPostProcessor), rồi DisposableBean.destroy(), rồi destroy-method khai báo. Hook của DestructionAwareBeanPostProcessor có thể can thiệp nhưng đừng thiết kế nghiệp vụ vào thứ tự chi tiết đó.' },
+      { q: 'Prototype bean được tạo bằng getBean() thì điều gì đúng?', options: ['Container destroy khi context đóng', 'Container không destroy; người dùng phải đóng resource (AutoCloseable/try-with-resources)', 'Container destroy một lần duy nhất', 'Prototype chỉ destroy nếu cũng là singleton'], answer: 1, explain: 'Container chỉ destroy singleton. Prototype không có lifecycle destroy; nếu mở connection/file/thread, người dùng phải tự đóng, hoặc dùng scope có lifecycle.' }
+    ],
+    related: ['spring-004', 'spring-033'],
+    tags: ['shutdown', 'graceful-shutdown', 'bean-lifecycle', 'BeanPostProcessor', 'destroy']
+  },
+  {
+    id: 'lesson-spring-041', track: 'spring', order: 41,
+    title: '@Async fan-out: giới hạn độ rộng chạy, tail latency và khi async không giúp',
+    level: 'lead', minutes: 50,
+    goals: [
+      'Giải thích fan-out N job độc lập và vì sao latency tổng gần bằng job chậm nhất, nhưng chỉ khi caller không join tuần tự và có đủ độ rộng chạy',
+      'Tính độ rộng chạy từ thông lượng/latency, phân biệt giới hạn executor với giới hạn DB/API và rejection/queue',
+      'Thiết kế fan-out có timeout, thu thập kết quả/lỗi từng job, observability và biết khi nào cần message broker thay vì @Async in-memory'
+    ],
+    body: `**Tóm tắt:** Fan-out là chạy nhiều task độc lập song song để thời gian tổng gần bằng task chậm nhất thay vì tổng độ trễ. {{@Async}} chỉ đẩy task sang executor; độ rộng chạy thực tế do pool/queue và tài nguyên downstream (DB, API ngoài) quyết định. Nếu caller submit xong rồi join tất cả, task chồng lấn; nếu submit rồi join từng cái trong vòng lặp, hoặc pool/queue không đủ, công việc trở nên tuần tự hoặc bị từ chối. Fan-out nên có timeout, thu thập kết quả/lỗi từng job, giới hạn concurrency theo từng phụ thuộc và có metric; tác vụ phải sống sót khi pod chết thì cần message broker bền vững, không phải {{@Async}} in-memory.
+
+### Fan-out: vì sao song song nhanh hơn
+Ba việc độc lập mất 100ms, 200ms, 300ms. Tuần tự: 100 + 200 + 300 = 600ms. Song song với đủ độ rộng: khoảng 300ms (thêm overhead). Sơ đồ:
+
+Tuần tự:   A(100ms) -> B(200ms) -> C(300ms) = 600ms
+Song song: [A][B][C] chạy cùng lúc       = ~300ms
+
+"Song song" không phải do {{@Async}} tạo ra, mà do có đủ thread/permits để các job chạy cùng lúc. Nếu executor chỉ 1 thread, ba job vẫn tuần tự và tổng vẫn 600ms. Vì vậy câu hỏi không chỉ "có async không" mà "độ rộng chạy là bao nhiêu và nó khớp với downstream nào".
+
+### @Async và độ rộng chạy
+{{@Async}} trên method: proxy AOP nhận lời gọi, lấy {{TaskExecutor}}, submit task, trả về {{CompletableFuture}} (hoặc {{void}} không future). Caller có vài cách dùng:
+- Submit nhiều job rồi {{CompletableFuture.allOf(...)}}/join tất cả: các job chạy chồng lấn lên tới độ rộng executor.
+- Submit một job rồi join ngay, lặp trong vòng lặp: mỗi vòng chờ job trước, nên tổng gần bằng tổng; {{@Async}} ở đây không tạo lợi thế (trừ khi job ngay được chạy song song bằng thread khác, nhưng join chặn caller).
+- Join trên luồng request: luồng request bị chặn, tiêu một thread web trong lúc chờ; nhiều request đồng thời có thể đầy thread pool web dù công việc downstream không nặng.
+
+Ví dụ timeline với pool 4 và vòng "submit/join":
+vòng 1: submit A (chạy), join A (chờ 100ms)
+vòng 2: submit B, join B (200ms)
+vòng 3: submit C, join C (300ms) -> tổng 600ms
+
+Nếu submit A,B,C trước rồi join tất cả, 3 job chạy song song (pool 4) -> ~300ms. Khác biệt nằm ở thứ tự submit/join, không ở annotation.
+
+### Độ rộng là hai tầng: executor và downstream
+Executor thread chỉ chạy code của bạn; kết quả cuối cùng còn phụ thuộc HikariCP (ví dụ 30 connection), quota API ngoài, disk. Công thức Little: số job đang chạy cần thiết = thông lượng × thời gian phản hồi. Ví dụ 200 job/s, mỗi job chờ downstream 200ms -> cần ~40 job đồng thời. Pool 20 -> hàng đợi phình, p99 tăng; pool 80 -> 30 connection hết, DB chậm thêm, có thể worse. Nên giới hạn theo resource chặt nhất, và có thể giới hạn độ rộng theo từng phụ thuộc (bulkhead) thay vì một pool chung cho tất cả.
+
+Queue và rejection:
+- Queue không giới hạn: producer nhanh hơn consumer -> heap tăng, latency tăng vô hạn, không có backpressure.
+- Queue có giới hạn + {{AbortPolicy}}: lời gọi qua proxy có thể ném {{TaskRejectedException}} đồng bộ; caller phải xử lý (lỗi hoặc chỗ khác). Fail-fast tốt cho tác vụ quan trọng nếu caller biết xử lý.
+- {{CallerRunsPolicy}}: caller chạy task -> backpressure nhưng luồng request làm việc, latency có thể tăng; phù hợp khi chấp nhận chậm thay vì từ chối.
+- {{DiscardPolicy}}/{{DiscardOldestPolicy}}: bỏ việc; chỉ an toàn cho tác vụ có thể mất/ lặp lại an toàn, không cho công việc cần đảm bảo.
+Với {{@Async void}}, rejection/lỗi không có future; cần handler/metrics, và không được giả định task luôn chạy.
+
+### Timeout, lỗi và aggregation
+- {{CompletableFuture.orTimeout}} (Java 9+) hoàn thành future với {{TimeoutException}}, nhưng **không** interrupt task đang chạy; job vẫn chạy trong background. Muốn dừng thật cần cơ chế huỷ được hỗ trợ bởi executor/task hoặc thiết kế task tự kiểm tra trạng thái; CompletableFuture trên Java 17 không có huỷ cưỡng bức. Trên Java 17, hãy đặt timeout ở phía caller và chấp nhận task có thể chạy tiếp; log/metric để phát hiện.
+- {{CompletableFuture.allOf}} hoàn thành ngoại lệ khi bất kỳ future nào ngoại lệ (fail-fast), nhưng các task khác **vẫn chạy**; kết quả của chúng vẫn truy cập được qua từng future. Nếu cần tất cả kết quả/lỗi, bọc mỗi job bằng {{handle}}/{{whenComplete}} chuyển lỗi thành đối tượng kết quả, rồi {{allOf}} và join từng cái. Đây chính là bài tập dưới.
+- Lỗi trong job {{void}} {{@Async}} chỉ vào {{AsyncUncaughtExceptionHandler}} (mặc định log); không có ai đọc là mất. Luôn có handler/alert và metric lỗi theo job/loại.
+- Checked exception: {{Callable}} được, {{Supplier}} không; khi bọc job, chọn loại phản ánh API.
+
+### Khi async không giúp / khi cần broker
+- Tác vụ phải sống sót khi app/pod chết hoặc restart: {{@Async}} in-memory mất task. Dùng message broker bền vững (Kafka/RabbitMQ/SQS), consumer có concurrency riêng, retry/dead-letter; web không giữ thread cho tác vụ này.
+- Công việc CPU-bound: thêm thread/async không thêm core; pool ~ số core (và tốn context switch), không phải cách tăng throughput CPU.
+- Fan-out nhiều lần cho mỗi request làm tổng công việc nhân lên: N request × 20 call = 20N call; nếu downstream chỉ chịu 200 rps, fan-out thành công có thể làm nó quá tải. Giới hạn concurrency, batch, hoặc cache kết quả.
+- Tail latency: p99 thường do dependency chậm nhất; fan-out không sửa được dependency chậm nếu bạn vẫn chờ nó. Dùng timeout per call, trả kết quả degrade/partial, đo p95/p99 theo dependency; đừng chờ tất cả cả khi một cái không cần cho response.
+- Nested async + join: task chạy trên async pool gọi method {{@Async}} khác rồi join; nếu pool hết thread vì nhiều task đang chờ nhau, có thể starvation/kill-like deadlock (không phải deadlock kinh điển nhưng treo). Tránh join chéo giữa các task cùng pool; dùng independent futures hoặc pool riêng.
+
+### Ví dụ đời thực
+Service trang đơn hàng cần 12 đọc độc lập (giá, tồn kho, vận chuyển, khuyến mãi, gợi ý...). Pool 16, p50 120ms, p99 3,1s vì một dịch vụ giá chậm 2,8s và cả 12 việc đều chờ nó. Sửa: timeout 800ms cho từng call, giới hạn 4 job/dịch vụ theo từng dependency, chạy 11 cái nhanh song song, giá dùng cache/giá degrade sau 800ms; tổng p99 ~900ms, tỷ lệ trả giá degrade 0,4%, CPU ổn. Một ví dụ khác: job export 5000 dòng, từng dòng {{@Async}} với pool 8 và queue không giới hạn -> 5000 task trong queue, heap tăng ~300MB, p99 2 phút; sửa theo chunk 200, pool 8, queue 64, metric tiến độ; ~200 dòng/s, bộ nhớ phẳng. (Số liệu minh hoạ; phải đo lại.)
+
+### Pitfall production
+- Queue không giới hạn/{{SimpleAsyncTaskExecutor}} (mỗi task một thread) dưới tải cao: thread/heap bùng nổ; luôn có bounded executor + rejection policy.
+- Tạo executor mới mỗi request: tốn thread/startup, không tái sử dụng; inject bean dùng chung.
+- Không đo: queue depth, active threads, rejection, thời gian job theo dependency, lỗi. Không có metric thì không biết fan-out đang làm gì.
+- Fire-and-forget không log correlation id: lỗi khó truy vết; luôn kèm trace id/job id.
+- {{orTimeout}} không interrupt; tưởng task đã dừng nhưng vẫn chạy và chiếu downstream.
+- Fan-out trong {{@Async}} rồi join chéo gây starvation; giới hạn cấp bậc gọi.
+- Dùng {{@Async}} cho tác vụ cần đảm bảo giao: mất khi pod chết; dùng broker.
+
+### Liên hệ phỏng vấn
+1. **Khi nào fan-out bằng {{@Async}} giúp?** — Khi các task độc lập, caller cần gộp kết quả hoặc trả response sau khi đủ, độ rộng executor/downstream đủ, và không phụ thuộc thứ tự. Không giúp khi phụ thuộc tuần tự, caller join từng job trong vòng lặp, hoặc downstream đã đầy.
+2. **Làm sao giới hạn độ rộng chạy?** — Pool size = độ rộng executor; giới hạn độ rộng theo dependency cho resource phía sau; queue có giới hạn + rejection; dùng Little's law để tính; đo queue depth/latency.
+3. **{{allOf}} khác thu thập từng kết quả thế nào?** — {{allOf}} fail-fast khi có lỗi (các task khác vẫn chạy); muốn toàn bộ kết quả/lỗi thì bọc mỗi job bằng {{handle}} chuyển lỗi thành result rồi {{allOf}}/join từng cái.
+4. **{{orTimeout}} có dừng task không?** — Không, chỉ hoàn thành future lỗi; task vẫn chạy. Muốn dừng cần cơ chế huỷ được hỗ trợ hoặc task tự kiểm tra; trên Java 17 phải chấp nhận và đo.
+
+> Senior tip: Fan-out là về **độ rộng và điểm nghẽn**, không phải về số thread. Vẽ sơ đồ request -> các dependency, ghi p50/p99 từng dependency, tính concurrency cần theo Little, rồi đặt giới hạn ở resource chặt nhất; đo lại sau khi thêm timeout/limit.`,
+    exercises: [
+      {
+        title: 'Fan-out có độ rộng giới hạn và thu thập lỗi từng job',
+        prompt: `Hoàn thiện {{Fanout.runAll(List<Callable<String>> jobs, ExecutorService pool)}} — fan-out nhiều job độc lập với một executor có độ rộng giới hạn (số thread của pool). API:
+- Nhận danh sách job độc lập và một {{ExecutorService}} do người gọi tạo; không tạo executor mới bên trong. Số thread của pool là độ rộng chạy tối đa.
+- Trả về {{CompletableFuture<List<Outcome>>}} ngay, không block caller khi job đang chạy. Kết quả là list đúng thứ tự input; mỗi phần tử là {{Outcome.ok(value)}} hoặc {{Outcome.fail(message)}}.
+- Mỗi job độc lập: lỗi của một job không làm fail-fast/ hủy các job khác. Tất cả job vẫn chạy, và lỗi được thu thập trong kết quả.
+- Có thể dùng {{CompletableFuture.supplyAsync(..., pool)}} cho từng job, bọc lỗi bằng try/catch (hoặc {{handle}}) trả {{Outcome}}, rồi {{CompletableFuture.allOf}} và join từng future theo thứ tự. {{allOf}} của Java fail-fast khi có future ngoại lệ, nên hãy đảm bảo từng future không ngoại lệ (chuyển lỗi thành {{Outcome}}).
+- Fixture/helper đã có: {{Fanout.Outcome}} với {{value}} và {{error}}; không sửa test. Starter ném {{UnsupportedOperationException}}; reference phải pass 4/4.`,
+        starter: `import java.util.*;
+import java.util.concurrent.*;
+
+class Fanout {
+    public static final class Outcome {
+        public final String value;
+        public final String error;
+        Outcome(String value, String error) { this.value = value; this.error = error; }
+        static Outcome ok(String value) { return new Outcome(value, null); }
+        static Outcome fail(Throwable t) { return new Outcome(null, String.valueOf(t.getMessage())); }
+    }
+
+    static CompletableFuture<List<Outcome>> runAll(List<Callable<String>> jobs, ExecutorService pool) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    interface ThrowableRunnable { void run() throws Throwable; }
+
+    static void check(String name, ThrowableRunnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object a, Object b) {
+        if (!Objects.equals(a, b)) throw new AssertionError("expected [" + b + "] but was [" + a + "]");
+    }
+
+    static void assertTrue(boolean b, String msg) {
+        if (!b) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        check("ket qua dung thu tu cau hoi", () -> {
+            CountDownLatch started0 = new CountDownLatch(1);
+            CountDownLatch release0 = new CountDownLatch(1);
+            List<Callable<String>> jobs = List.of(
+                () -> { started0.countDown(); release0.await(2, TimeUnit.SECONDS); return "0"; },
+                () -> "1",
+                () -> "2"
+            );
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            try {
+                CompletableFuture<List<Fanout.Outcome>> f = Fanout.runAll(jobs, pool);
+                assertTrue(started0.await(2, TimeUnit.SECONDS), "job0 did not start");
+                release0.countDown();
+                List<Fanout.Outcome> out = f.get(3, TimeUnit.SECONDS);
+                List<String> values = new ArrayList<>();
+                for (Fanout.Outcome o : out) values.add(o.value);
+                eq(List.of("0", "1", "2"), values);
+                for (Fanout.Outcome o : out) assertTrue(o.error == null, "unexpected error: " + o.error);
+            }
+            finally { pool.shutdownNow(); }
+        });
+
+        check("chi chay maxConcurrent task cung luc", () -> {
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            CountDownLatch releaseHolders = new CountDownLatch(1);
+            AtomicInteger running = new AtomicInteger();
+            AtomicInteger maxRunning = new AtomicInteger();
+            AtomicInteger started = new AtomicInteger();
+            try {
+                List<Callable<String>> jobs = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    final int idx = i;
+                    jobs.add(() -> {
+                        int r = running.incrementAndGet();
+                        maxRunning.accumulateAndGet(r, Math::max);
+                        started.incrementAndGet();
+                        try {
+                            if (idx < 2) releaseHolders.await(5, TimeUnit.SECONDS);
+                            return "j" + idx;
+                        }
+                        finally { running.decrementAndGet(); }
+                    });
+                }
+                CompletableFuture<List<Fanout.Outcome>> f = Fanout.runAll(jobs, pool);
+                for (int i = 0; i < 2000 && running.get() < 2; i++) Thread.sleep(1);
+                eq(2, running.get());
+                Thread.sleep(200);
+                eq(2, started.get());
+                releaseHolders.countDown();
+                List<Fanout.Outcome> out = f.get(5, TimeUnit.SECONDS);
+                eq(4, out.size());
+                assertTrue(maxRunning.get() <= 2, "maxRunning=" + maxRunning.get());
+                for (Fanout.Outcome o : out) assertTrue(o.error == null, "errors: " + o);
+            }
+            finally { pool.shutdownNow(); }
+        });
+
+        check("loi bi thu thap thay vi fail-fast", () -> {
+            List<Callable<String>> jobs = List.of(
+                () -> "ok0",
+                () -> { throw new IllegalStateException("boom"); },
+                () -> "ok2"
+            );
+            ExecutorService pool = Executors.newFixedThreadPool(3);
+            try {
+                List<Fanout.Outcome> out = Fanout.runAll(jobs, pool).get(3, TimeUnit.SECONDS);
+                eq(3, out.size());
+                eq("ok0", out.get(0).value);
+                eq(null, out.get(1).value);
+                assertTrue(out.get(1).error != null && out.get(1).error.contains("boom"), "error=" + out.get(1).error);
+                eq("ok2", out.get(2).value);
+            }
+            finally { pool.shutdownNow(); }
+        });
+
+        check("fanout khong block caller khi job dang cho", () -> {
+            CountDownLatch release = new CountDownLatch(1);
+            List<Callable<String>> jobs = List.of(
+                () -> { release.await(2, TimeUnit.SECONDS); return "slow"; },
+                () -> "fast"
+            );
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                CompletableFuture<List<Fanout.Outcome>> f = Fanout.runAll(jobs, pool);
+                Thread.sleep(100);
+                assertTrue(!f.isDone(), "future completed too early");
+                release.countDown();
+                List<Fanout.Outcome> out = f.get(3, TimeUnit.SECONDS);
+                eq("slow", out.get(0).value);
+                eq("fast", out.get(1).value);
+            }
+            finally { pool.shutdownNow(); }
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.*;
+
+class Fanout {
+    public static final class Outcome {
+        public final String value;
+        public final String error;
+        Outcome(String value, String error) { this.value = value; this.error = error; }
+        static Outcome ok(String value) { return new Outcome(value, null); }
+        static Outcome fail(Throwable t) { return new Outcome(null, String.valueOf(t.getMessage())); }
+    }
+
+    static CompletableFuture<List<Outcome>> runAll(List<Callable<String>> jobs, ExecutorService pool) {
+        List<CompletableFuture<Outcome>> futures = new ArrayList<>();
+        for (Callable<String> job : jobs) {
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                try { return Outcome.ok(job.call()); }
+                catch (Throwable t) { return Outcome.fail(t); }
+            }, pool));
+        }
+        CompletableFuture<Void> all = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+        return all.thenApply(v -> futures.stream()
+            .map(CompletableFuture::join)
+            .collect(Collectors.toList()));
+    }
+}`,
+        hints: [
+          'Bọc mỗi job trong một CompletableFuture.supplyAsync(..., pool) và try/catch (hoặc handle) để trả Outcome; đừng để future ngoại lệ.',
+          'Dùng allOf trên các future không ngoại lệ, rồi join theo danh sách futures để giữ đúng thứ tự input.',
+          'Đừng join bên trong runAll; trả future ngay để caller không bị block, và để pool quyết định độ rộng chạy.'
+        ],
+        explain: `Bài tập mô phỏng fan-out có độ rộng giới hạn và thu thập lỗi, hai điểm mà {{@Async}} thường làm sai khi triển khai công ty.
+
+1. Độ rộng chạy do pool quyết định: pool 2 thì tối đa 2 job chạy cùng lúc, các job khác nằm trong queue của pool. Test "chi chay maxConcurrent..." dùng 2 thread và 4 job, hai job đầu giữ thread cho đến khi release; job thứ ba/không thể start. Nếu bạn tạo pool mới mỗi job hoặc bỏ queue giới hạn, giới hạn này mất.
+2. Thứ tự kết quả: không dựa vào thứ tự hoàn thành. Mỗi future gắn với vị trí input; sau khi tất cả xong, join theo danh sách gốc. Test "ket qua dung thu tu..." cho job0 chậm nhất nhưng kết quả vẫn ở vị trí 0.
+3. Lỗi không fail-fast: {{allOf}} hoàn thành ngoại lệ khi một future ngoại lệ, nhưng job khác vẫn chạy; nếu bạn chỉ {{allOf(...).join()}} rồi coi là lỗi, bạn mất kết quả các job khác. Bọc mỗi job bằng try/catch (hoặc {{handle}}) trả {{Outcome}}, để future không ngoại lệ; {{allOf}} rồi join từng cái là an toàn. Test "loi bi thu thap..." xác nhận job giữa lỗi nhưng hai job khác vẫn có kết quả và thứ tự đúng.
+4. Không block caller: {{runAll}} submit tất cả và trả future; job chờ (test "fanout khong block caller...") không làm caller block. Nếu bạn {{join}} ngay trong {{runAll}}, bạn tự serialized/ chặn caller và mất lợi thế async.
+
+Lỗi hay gặp:
+- Dùng {{allOf}} trực tiếp trên futures có thể ném lỗi, rồi {{join}} các future khác vẫn ném lỗi; cần {{handle}}/try-catch từng cái.
+- Tạo executor mới trong {{runAll}} và không shutdown/ dùng lại: tốn thread, khó kiểm soát độ rộng; pool nên do application quản lý (bean {{TaskExecutor}}).
+- Thu thập theo thứ tự hoàn thành (dùng list và {{add}}) → kết quả sai vị trí; phải gắn index.
+- {{orTimeout}}/timeout chỉ hỏng future, không interrupt job; job vẫn chạy và có thể chiếm downstream. (Đây là giới hạn của Java 17; timeout của future không dừng job.)
+- Đếm độ rộng bằng thread pool nhưng downstream (DB/API) có giới hạn riêng; pool 20 có thể vẫn quá nhiều cho connection pool 30 khi có nhiều request.
+
+> Senior tip: Khi thiết kế fan-out, viết ra bốn con số: số job, độ rộng chạy, thời gian phản hồi downstream, và giới hạn resource phía sau; rồi kiểm tra bằng Little's law. Đo queue depth, active thread, lỗi theo job; timeout là của future, không phải lời hứa rằng task đã dừng.`,
+      }
+    ],
+    check: [
+      { q: 'Có 3 job 100ms/200ms/300ms. Nếu submit xong rồi join từng cái trong vòng lặp, tổng thời gian gần bằng bao nhiêu?', options: ['~600ms', '~300ms', '~100ms', 'Không đo được'], answer: 0, explain: 'Vòng submit/join khiến caller chờ từng job, nên tổng gần bằng tổng độ trễ. Nếu submit tất cả rồi join tất cả (đủ độ rộng), tổng gần bằng job chậm nhất ~300ms.' },
+      { q: '{{CompletableFuture.allOf}} khi một trong các future hoàn thành ngoại lệ?', options: ['Hủy tất cả job khác', 'Hoàn thành ngoại lệ, nhưng các job khác vẫn chạy', 'Bỏ qua lỗi và gom kết quả', 'Block vô hạn'], answer: 1, explain: '{{allOf}} fail-fast về future (completes exceptionally) nhưng task khác đã submit vẫn chạy. Kết quả của chúng truy cập được qua từng future; muốn gom hết thì bọc mỗi job bằng {{handle}}/try-catch.' },
+      { q: '{{CompletableFuture.orTimeout}} có interrupt task đang chạy không?', options: ['Có, interrupt ngay', 'Không, chỉ hoàn thành future lỗi; task vẫn chạy', 'Trả kết quả cũ', 'Kill process'], answer: 1, explain: '{{orTimeout}} hoàn thành future với {{TimeoutException}} nhưng không interrupt executor thread/task. Muốn dừng thật cần cơ chế huỷ được hỗ trợ hoặc task tự kiểm tra; trên Java 17 phải chấp nhận và đo.' },
+      { q: 'Tác vụ phải sống sót khi pod chết/restart. Cách phù hợp?', options: ['Dùng {{@Async}} in-memory', 'Dùng message broker bền vững kèm retry/dead-letter và consumer riêng', 'Tăng pool size', 'Dùng {{CompletableFuture}} bình thường'], answer: 1, explain: '{{@Async}} in-memory mất task khi pod chết/restart. Với giao cần đảm bảo, dùng message broker bền vững (Kafka/RabbitMQ/SQS), consumer riêng, retry/dead-letter; web không giữ thread.' }
+    ],
+    related: ['spring-010'],
+    tags: ['@Async', 'fan-out', 'executor', 'bounded-concurrency', 'CompletableFuture', 'tail-latency']
+  }
 )
