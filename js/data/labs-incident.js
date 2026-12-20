@@ -12069,5 +12069,331 @@ org.apache.catalina.connector.ClientAbortException: java.io.IOException: Broken 
     'Phòng ngừa: quy tắc lock ordering toàn hệ thống, code review synchronized lồng nhau, ReentrantLock tryLock, test deadlock đa luồng.'
   ],
   tags: ['deadlock', 'java', 'thread', 'jstack', 'synchronized', 'lock-ordering', 'tryLock', 'tomcat', '504-timeout', 'concurrency']
+},
+{
+  id: 'lab-incident-072',
+  category: 'incident',
+  title: 'HikariCP pool cạn kết nối — truy vấn báo cáo lâu khóa hết 20 kết nối, API mới trả 503',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN order-service (Spring Boot 3.3, HikariCP 20 kết nối, Tomcat 200 thread, PostgreSQL 15) trên 4 pod. Mỗi pod có Hikari pool 20 kết nối (tổng 80 kết nối DB). Lúc 14:00, đội ngũ marketing kích hoạt endpoint báo cáo {{GET /api/v1/reports/daily-sales}} — truy vấn join 5 bảng trên bảng đơn hàng 10 triệu dòng, **không LIMIT, không index phù hợp**, mất 30–45 giây mỗi lần. Nhiều người dùng cùng nhấn báo cáo, nhanh cạn hết 20 kết nối của mỗi pod. Các request mới đến {{POST /api/v1/orders}} đợi lấy kết nối từ HikariCP, vượt {{connectionTimeout=30000ms}} (30 giây), trả 503. Đơn hàng mới không tạo được, khách hàng thấy "Hệ thống bận".
+
+**Triệu chứng:** API báo cáo và API đặt hàng đều trả 503 sau 30 giây. pg_stat_activity hiển thị 20 session active, toàn bộ chạy truy vấn báo cáo. Hikari metric activeConnections=20, pendingConnections tăng, threads Tomcat BLOCKED chờ getConnection. CPU DB 95% do truy vấn báo cáo quét đầy bảng.
+
+**Dữ liệu thu thập:** pg_stat_activity, log ứng dụng (stderr), jstack order-service, cấu hình HikariCP, metric Prometheus pool.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity.txt',
+      lang: 'text',
+      content: `-- pg_stat_activity lúc 14:05, database=shopvn
+shop=# SELECT state, wait_event_type, count(*), left(query, 80) AS q
+     FROM pg_stat_activity WHERE datname = 'shopvn' GROUP BY 1, 2, 4 ORDER BY 3 DESC LIMIT 5;
+ state   | wait_event_type | count |                              q
+---------+-----------------+-------+--------------------------------------------------------------
+ active  | CPU             |    20 | SELECT d.id, d.total, i.name FROM orders d JOIN items i ... JOIN users u ... GROUP BY d.id ORDER BY d.created_at DESC
+ idle    | Client          |     0 | 
+ (2 rows)
+# 20 session active, toàn bộ chạy cùng truy vấn báo cáo. Không session idle sẵn sàng cho request đặt hàng mới.
+# HikariCP mỗi pod 20 kết nối, 4 pod = 80 kết nối, toàn bộ bị chiếm bởi truy vấn báo cáo.`,
+    },
+    {
+      name: 'app-stderr.txt',
+      lang: 'text',
+      content: `2026-12-20T14:05:12.103+07:00  ERROR 1 --- [http-nio-8080-exec-55] o.h.engine.jdbc.spi.SqlExceptionHelper   : HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-12-20T14:05:12.105+07:00  ERROR 1 --- [http-nio-8080-exec-56] o.a.c.c.C.[Tomcat].[localhost].[/] : Servlet.service() for servlet [dispatcherServlet] threw exception
+org.springframework.web.server.ResponseStatusException: 503 SERVICE_UNAVAILABLE
+\tat vn.shopvn.order.OrderController.createOrder(OrderController.java:42)
+# Request đặt hàng mới không lấy được kết nối DB trong 30 giây -> 503.`,
+    },
+    {
+      name: 'jstack-order-service.txt',
+      lang: 'text',
+      content: `2026-12-20 14:06:00
+Full thread dump Java HotSpot(TM) 64-Bit Server VM (17.0.12+7-LTS-150):
+
+"http-nio-8080-exec-55" #55 prio=5 os_prio=31 tid=0x00007f8a... nid=0x1234 runnable [0x00007fff...]
+   java.lang.Thread.State: RUNNABLE
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:...)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:...)
+	at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:...)
+	at vn.shopvn.order.OrderRepository.save(OrderRepository.java:...)
+	at vn.shopvn.order.OrderService.createOrder(OrderService.java:30)
+# 20 thread http-nio-8080-exec-* đều RUNNABLE/WAITING tại HikariPool.getConnection, chờ kết nối DB được giải phóng.`,
+    },
+    {
+      name: 'hikari-config.properties',
+      lang: 'text',
+      content: `spring.datasource.hikari.maximum-pool-size=20
+spring.datasource.hikari.minimum-idle=5
+spring.datasource.hikari.connection-timeout=30000
+spring.datasource.hikari.idle-timeout=600000
+spring.datasource.hikari.max-lifetime=1800000
+
+# maximum-pool-size=20: mỗi pod chỉ 20 kết nối.
+# connection-timeout=30000ms: request đợi kết nối tối đa 30 giây, sau đó ném SQLException -> 503.
+# Không có statement-timeout -> truy vấn báo cáo chạy mãi khi DB không hủy.`,
+    },
+    {
+      name: 'prometheus-pool.txt',
+      lang: 'text',
+      content: `# HikariCP metrics, order-service pod-01
+2026-12-20T14:00:00Z  active_connections=5  pending_connections=0  usage=25%
+2026-12-20T14:02:00Z  active_connections=20  pending_connections=12  usage=100%
+2026-12-20T14:04:00Z  active_connections=20  pending_connections=45  usage=100%
+2026-12-20T14:05:00Z  active_connections=20  pending_connections=120  usage=100%
+# active_connections dính 20, pending_connections tăng liên tục -> pool cạn, request mới không lấy được kết nối.`,
+    },
+  ],
+  questions: [
+    'Tại sao API đặt hàng (không liên quan báo cáo) cũng trả 503 khi truy vấn báo cáo chạy? HikariCP pool có vai trò gì?',
+    'Dẫn chứng từ pg_stat_activity, app-stderr, jstack, hikari-config, prometheus. Lỗi "Connection is not available, request timed out after 30000ms" nghĩa là gì?',
+    'Sửa ngay và dài hạn: tách pool cho báo cáo, statement_timeout, connection_timeout, cancel truy vấn dài, read replica, index cho truy vấn báo cáo.'
+  ],
+  hints: [
+    'HikariCP maximum-pool-size=20 nghĩa là mỗi pod chỉ có 20 kết nối DB. Khi 20 kết nối đều đang chạy truy vấn báo cáo 45 giây, request mới không còn kết nối để dùng.',
+    'connection-timeout=30000ms: request đợi lấy kết nối từ pool tối đa 30 giây. Vượt ngưỡng -> Hikari ném SQLException -> Spring chuyển thành 503.',
+    'Sửa: tách pool riêng cho endpoint báo cáo (ví dụ 4 kết nối), đặt statement_timeout hủy truy vấn quá lâu, giảm connection-timeout, thêm index, dùng read replica cho báo cáo.'
+  ],
+  answer: `**Tóm tắt:** Endpoint báo cáo chạy truy vấn nặng (join 5 bảng, 10 triệu dòng, không LIMIT) chiếm hết 20 kết nối HikariCP của mỗi pod. Request đặt hàng mới không lấy được kết nối trong {{connectionTimeout=30000ms}} -> Hikari ném SQLException -> API trả 503. pg_stat_activity cho thấy 20 session active toàn chạy truy vấn báo cáo, không còn kết nối idle. Sửa: tách pool riêng cho báo cáo, đặt {{statement_timeout}} hủy truy vấn dài, giảm {{connection_timeout}}, thêm index, chạy báo cáo trên read replica.
+
+### Nguyên nhân gốc
+
+**1. Pool kết nối được chia sẻ giữa tất cả endpoint.** HikariCP maximum-pool-size=20 là tổng số kết nối DB mà mỗi pod có. Tất cả endpoint (đặt hàng, báo cáo, xem đơn) dùng chung pool. Khi 20 kết nối đều bị chiếm bởi truy vấn báo cáo, không còn kết nối cho yêu cầu mới.
+
+**2. Truy vấn báo cáo chạy lâu và không bị hủy.** Truy vấn join 5 bảng trên 10 triệu dòng mất 30–45 giây, không có LIMIT, không index. Không có {{statement_timeout}} ở DB hay Spring, nên truy vấn chạy mãi, giữ kết nối trong toàn bộ thời gian đó.
+
+**3. connection-timeout quá dài so với trải nghiệm người dùng.** {{connection-timeout=30000ms}} nghĩa là request đợi lấy kết nối 30 giây mới báo lỗi. Trong 30 giây đó, thread Tomcat bị treo, số request đồng thời tăng, làm tình huống nặng hơn.
+
+**4. Không có cơ chế phân loại tải.** Báo cáo (tải nặng, chạy lâu) và giao dịch (tải nhẹ, cần phản hồi nhanh) dùng chung pool. Không có giới hạn kết nối cho báo cáo, không có read replica, nên báo cáo "ăn cắp" hết kết nối giao dịch.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **pg-stat-activity.txt:** 20 session {{state=active}}, toàn bộ chạy truy vấn báo cáo (join 5 bảng, GROUP BY, ORDER BY), 0 session idle. Xác nhận pool cạn.
+- **app-stderr.txt:** {{HikariPool-1 - Connection is not available, request timed out after 30000ms}} -> {{503 SERVICE_UNAVAILABLE}} tại OrderController.createOrder.
+- **jstack-order-service.txt:** 20 thread {{http-nio-8080-exec-*}} tại {{HikariPool.getConnection}}, chờ kết nối DB giải phóng.
+- **hikari-config.properties:** {{maximum-pool-size=20}}, {{connection-timeout=30000}}, không có {{statement-timeout}}.
+- **prometheus-pool.txt:** {{active_connections=20}} (100%), {{pending_connections}} tăng 0 -> 120, {{usage=100%}}.
+
+### Cách sửa
+
+**Ngắn hạn (triển khai ngay):**
+
+1. **Hủy truy vấn báo cáo đang chạy và tăng connection-timeout ngắn hơn.**
+   ~~~bash
+   psql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%daily-sales%';"
+   ~~~
+   Giải phóng kết nối, request đặt hàng mới lấy được kết nối ngay.
+
+2. **Tắt tạm endpoint báo cáo hoặc giới hạn concurrent.**
+   ~~~yaml
+   spring.datasource.hikari.maximum-pool-size=20
+   # Giảm connection-timeout xuống 5 giây để fail fast, không để thread Tomcat treo 30 giây
+   spring.datasource.hikari.connection-timeout=5000
+   ~~~
+
+**Dài hạn:**
+
+1. **Tách pool riêng cho endpoint báo cáo.**
+   ~~~java
+   @Bean(name = "reportDataSource")
+   @ConfigurationProperties(prefix = "spring.datasource.report-hikari")
+   DataSource reportDataSource() { return DataSourceBuilder.create().build(); }
+   ~~~
+   Báo cáo dùng 4 kết nối, giao dịch dùng 20 kết nối riêng. Báo cáo cạn pool của nó không ảnh hưởng đặt hàng.
+
+2. **Đặt statement_timeout ở PostgreSQL.**
+   ~~~sql
+   ALTER DATABASE shopvn SET statement_timeout = '10s';
+   -- HOẶC ở session cho user báo cáo
+   ALTER ROLE report_user SET statement_timeout = '10s';
+   ~~~
+   Truy vấn chạy quá 10 giây bị PostgreSQL hủy, không giữ kết nối mãi.
+
+3. **Thêm index cho truy vấn báo cáo.**
+   ~~~sql
+   CREATE INDEX idx_orders_created_at_total ON orders (created_at DESC, total);
+   ~~~
+   Giúp truy vấn GROUP BY/Order BY created_at chạy nhanh hơn, không seq scan toàn bộ 10 triệu dòng.
+
+4. **Chạy báo cáo trên read replica.**
+   Report query không ghi DB, nên chạy trên read replica, không ảnh hưởng master ghi đơn hàng.
+
+5. **Giám sát pool.**
+   Alert khi {{active_connections / maximum_pool_size > 0.9}} trong 5 phút hoặc {{pending_connections > 10}}.
+
+### Phòng ngừa
+
+- **Quy tắc pool:** Không dùng chung Hikari pool cho giao dịch OLTP và báo cáo OLAP. Tách pool hoặc dùng read replica.
+- **Luôn có statement_timeout:** Truy vấn ad-hoc/báo cáo phải có timeout, không để chạy vô thời hạn.
+- **Code review SQL:** Mọi truy vấn mới trên bảng lớn (>1 triệu dòng) phải có EXPLAIN, kiểm tra index, không thiếu LIMIT.
+- **Runbook:** "API 503, pool cạn" -> pg_stat_activity tìm session actifs lâu, pg_terminate_backend, kiểm tra Hikari metric, restart pool nếu cần.
+- **Load test:** Mô phỏng 50 người cùng chạy báo cáo, verify API đặt hàng vẫn 200.
+
+> Senior tip: Hikari pool cạn là dấu hiệu điển hình của "một truy vấn nặng chiếm hết kết nối". Nguyên tắc: **giao dịch và báo cáo không bao giờ chia sẻ pool kết nối**. Nếu phải dùng chung, hãy đặt statement_timeout ngắn và connection-timeout ngắn để fail fast, không để thread ứng dụng treo chờ 30 giây.`,
+  rubric: [
+    'Xác định đúng: truy vấn báo cáo nặng chiếm hết 20 kết nối HikariCP, request đặt hàng mới không lấy được kết nối trong connection-timeout 30s -> 503.',
+    'Dẫn chứng: pg_stat_activity (20 session active toàn truy vấn báo cáo), app-stderr (Connection is not available, request timed out after 30000ms -> 503), jstack (thread tại HikariPool.getConnection), hikari-config (maximum-pool-size=20, không statement-timeout), prometheus (active=20/20, pending tăng).',
+    'Giải thích nguyên nhân: pool chia sẻ giữa tất cả endpoint, truy vấn báo cáo không bị hủy (không statement_timeout), connection-timeout 30s quá dài, không có phân loại tải báo cáo vs giao dịch.',
+    'Đề xuất sửa: tách pool riêng cho báo cáo, statement_timeout hủy truy vấn dài, connection-timeout ngắn (fail fast), thêm index, chạy báo cáo trên read replica, giám sát active/pending connections.',
+    'Phòng ngừa: quy tắc tách pool giao dịch/báo cáo, luôn statement_timeout, code review SQL+EXPLAIN, runbook pool cạn, load test báo cáo.'
+  ],
+  tags: ['hikaricp', 'connection-pool', 'postgresql', '503', 'pool-exhaustion', 'statement-timeout', 'connection-timeout', 'read-replica', 'index', 'olap-vs-oltp']
+},
+{
+  id: 'lab-incident-073',
+  category: 'incident',
+  title: 'Thiếu index trên bảng lớn — truy vấn ORDER BY created_at seq scan 10 triệu dòng, CPU 100%, p99 API 8 giây',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN order-service (Spring Boot 3.3, PostgreSQL 15, 4 pod, HikariCP 20 kết nối/pod) lưu bảng {{orders}} khoảng 10 triệu dòng. Endpoint {{GET /api/v1/orders?status=CONFIRMED&sort=created_at,desc}} lấy đơn hàng mới nhất theo trạng thái. Trước đây bảng chỉ 100.000 dòng nên truy vấn nhanh. Sau flash sale, bảng tăng lên 10 triệu dòng, truy vấn chậm dần, cuối cùng p99 API vọt từ 45 ms lên 8 giây. CPU DB nhảy từ 30% lên 100% và giữ nguyên. Không có index trên {{created_at}} hay composite index trên {{(status, created_at)}}.
+
+**Triệu chứng:** Từ 10:00, p99 API lấy đơn hàng tăng từ 45 ms lên 8 giây. CPU DB 100%, pg_stat_activity hiển thị một số session chạy truy vấn lấy đơn hàng mất 6–8 giây. EXPLAIN ANALYZE cho thấy Seq Scan trên bảng orders (10 triệu dòng) thay vì Index Scan. Các API khác (tạo đơn, thanh toán) cũng chậm vì CPU DB bị nghẽn.
+
+**Dữ liệu thu thập:** pg_stat_activity, EXPLAIN ANALYZE, log chậm PostgreSQL, schema bảng orders, metric CPU DB Prometheus.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-orders.txt',
+      lang: 'text',
+      content: `-- pg_stat_activity lúc 10:15, database=shopvn
+shop=# SELECT pid, state, left(query, 100) AS q, now() - query_start AS duration
+     FROM pg_stat_activity WHERE datname = 'shopvn' AND state = 'active';
+  pid  | state  |                              q                              | duration
+-------+--------+-------------------------------------------------------------+----------
+  3421 | active | SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20 | 00:00:07
+  3422 | active | SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20 | 00:00:08
+  3423 | active | SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20 | 00:00:07
+# 3 session chạy cùng truy vấn, mỗi session 7–8 giây. CPU DB 100% do 3 seq scan đồng thời trên 10 triệu dòng.`,
+    },
+    {
+      name: 'explain-analyze.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20;
+                                                                 QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.43..45.22 rows=20 width=24) (actual time=6812.345..6812.370 rows=20 loops=1)
+   ->  Sort  (cost=0.43..1458723.45 rows=2500000 width=24) (actual time=6812.330..6812.350 rows=20 loops=1)
+         Sort Key: created_at DESC
+         Sort Method: quicksort  Memory: 25kB
+         ->  Seq Scan on orders o  (cost=0.00..1408723.45 rows=2500000 width=24) (actual time=0.023..6799.123 rows=2500000 loops=1)
+               Filter: (status = 'CONFIRMED')
+               Rows Removed by Filter: 7500000
+ Planning Time: 0.234 ms
+ Execution Time: 6812.401 ms
+# Seq Scan quét toàn bộ 10 triệu dòng, lọc 2.5 triệu dòng CONFIRMED, sort, rồi LIMIT 20. Thực thi 6.8 giây. Không có index được dùng.`,
+    },
+    {
+      name: 'postgres-slow-log.txt',
+      lang: 'text',
+      content: `2026-12-20 10:15:32.103+07:00 [3421] LOG:  duration: 6812.401 ms  statement: SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20
+2026-12-20 10:15:35.200+07:00 [3422] LOG:  duration: 6799.123 ms  statement: SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20
+# slow_query_log=1, log_min_duration_statement=1000. Truy vấn lấy đơn hàng chậm hơn ngưỡng 1 giây, được ghi log.`,
+    },
+    {
+      name: 'schema-orders.sql',
+      lang: 'sql',
+      content: `CREATE TABLE orders (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    total DECIMAL(12,2) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- INDEX: chỉ có PRIMARY KEY (id). Không có index trên status, created_at, hoặc composite (status, created_at).
+-- Với 10 triệu dòng, WHERE status = 'CONFIRMED' ORDER BY created_at DESC phải Seq Scan toàn bộ bảng.`,
+    },
+    {
+      name: 'prometheus-db-cpu.txt',
+      lang: 'text',
+      content: `# node_exporter, instance=db-shopvn-01:9100
+2026-12-20 09:55:00Z  cpu_usage=32%
+2026-12-20 10:00:00Z  cpu_usage=98%
+2026-12-20 10:05:00Z  cpu_usage=100%
+2026-12-20 10:10:00Z  cpu_usage=100%
+# CPU DB nhảy từ 32% lên 100% lúc 10:00 khi traffic lấy đơn hàng tăng, giữ nguyên 100%.`,
+    },
+  ],
+  questions: [
+    'Tại sao truy vấn lấy đơn hàng mới nhất (WHERE status = ... ORDER BY created_at DESC LIMIT 20) chậm từ 45 ms lên 8 giây khi bảng tăng từ 100.000 lên 10 triệu dòng?',
+    'Dẫn chứng từ pg_stat_activity, EXPLAIN ANALYZE, slow log, schema. EXPLAIN cho thấy gì và tại sao Seq Scan là nguyên nhân?',
+    'Sửa ngay và dài hạn: thêm index, ANALYZE bảng, kiểm tra query plan, phân cụm index, tránh SELECT *.'
+  ],
+  hints: [
+    'WHERE status = \'CONFIRMED\' ORDER BY created_at DESC LIMIT 20 cần index composite trên {{(status, created_at DESC)}} để PostgreSQL dùng Index Scan thay vì Seq Scan.',
+    'EXPLAIN ANALYZE cho thấy Seq Scan trên orders, quét 10 triệu dòng, lọc 7.5 triệu dòng không CONFIRMED, sort 2.5 triệu dòng, rồi LIMIT 20 -> 6.8 giây.',
+    'Sửa: CREATE INDEX idx_orders_status_created_at ON orders (status, created_at DESC); sau đó ANALYZE orders; kiểm tra EXPLAIN lại dùng Index Scan.',
+  ],
+  answer: `**Tóm tắt:** Bảng {{orders}} tăng từ 100.000 lên 10 triệu dòng sau flash sale, nhưng chỉ có PRIMARY KEY (id), thiếu index trên {{created_at}} và composite index trên {{(status, created_at)}}. Truy vấn {{WHERE status = 'CONFIRMED' ORDER BY created_at DESC LIMIT 20}} phải **Seq Scan** toàn bộ 10 triệu dòng, lọc và sort, thực thi 6–8 giây. CPU DB 100%, p99 API từ 45 ms lên 8 giây. Sửa: thêm index composite, ANALYZE bảng, kiểm tra EXPLAIN, theo dõi slow query log.
+
+### Nguyên nhân gốc
+
+**1. Thiếu index cho cột lọc và sắp xếp.** Truy vấn dùng {{WHERE status = ...}} và {{ORDER BY created_at DESC}}. Không có index trên {{status}} hay {{created_at}}, PostgreSQL không thể dùng Index Scan, phải đọc toàn bộ bảng từ ổ đĩa (Seq Scan).
+
+**2. Bảng tăng gấp 100 lần mà không điều chỉnh index.** Với 100.000 dòng, Seq Scan nhanh (vài chục ms), không cần index. Với 10 triệu dòng, Seq Scan đọc hết bảng, lọc hàng triệu dòng, sort, mới LIMIT 20 -> vài giây. Index không được thêm kịp thời khi dữ liệu tăng.
+
+**3. Nhiều session cùng chạy truy vấn nặng.** 3–5 session đồng thời Seq Scan 10 triệu dòng -> CPU DB 100%, các truy vấn khác (tạo đơn, thanh toán) cũng chờ CPU, toàn bộ hệ thống chậm theo.
+
+**4. Không có slow query monitoring sớm.** log_min_duration_statement chỉ ghi sau khi chậm hơn 1 giây, nhưng không có cảnh báo trước khi CPU đạt 100%. Người dùng đã cảm nhận chậm mới phát hiện.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **pg-stat-activity-orders.txt:** 3 session active, mỗi session chạy truy vấn lấy đơn hàng 7–8 giây. Xác nhận truy vấn chậm và cùng mẫu.
+- **EXPLAIN ANALYZE:** {{Seq Scan on orders o}}, {{Rows Removed by Filter: 7500000}} (quét 10 triệu, lọc bỏ 7.5 triệu), {{Execution Time: 6812.401 ms}}. Không index được dùng.
+- **postgres-slow-log.txt:** {{duration: 6812.401 ms}} cho truy vấn lấy đơn hàng, vượt ngưỡng {{log_min_duration_statement=1000ms}}.
+- **schema-orders.sql:** Chỉ có {{PRIMARY KEY (id)}}, **không có index** trên {{status}}, {{created_at}}, hoặc composite {{(status, created_at)}}.
+- **prometheus-db-cpu.txt:** CPU DB 32% -> 100% lúc 10:00, giữ nguyên, khớp với thời điểm truy vấn chậm bắt đầu.
+
+### Cách sửa
+
+**Ngắn hạn (triển khai ngay):**
+
+1. **Thêm index composite cho truy vấn.**
+   ~~~sql
+   CREATE INDEX idx_orders_status_created_at ON orders (status, created_at DESC);
+   ~~~
+   PostgreSQL dùng Index Scan: tìm các dòng status='CONFIRMED' theo index, đã sắp xếp theo created_at DESC, lấy 20 dòng đầu rồi dừng. Thời gian từ 6.8 giây xuống dưới 10 ms.
+
+2. **ANALYZE bảng để planner cập nhật thống kê.**
+   ~~~sql
+   ANALYZE orders;
+   ~~~
+   Không analyze, planner có thể vẫn chọn Seq Scan vì thống kê cũ (bảng 100.000 dòng).
+
+3. **Xác nhận EXPLAIN dùng Index Scan.**
+   ~~~sql
+   EXPLAIN (ANALYZE, BUFFERS) SELECT o.id, o.status, o.created_at FROM orders o WHERE o.status = 'CONFIRMED' ORDER BY o.created_at DESC LIMIT 20;
+   ~~~
+   Kết quả mong muốn: {{Index Scan using idx_orders_status_created_at on orders}}, {{Execution Time: < 5 ms}}.
+
+**Dài hạn:**
+
+1. **Theo dõi slow query và thêm index theo workload thực.**
+   - log_min_duration_statement=500ms (giảm từ 1000ms) để bắt truy vấn chậm sớm.
+   - Hàng tuần kiểm tra pg_stat_statements, tìm truy vấn có total_time cao, thêm index thích hợp.
+
+2. **Phân cụm index nếu cần (index only scan).**
+   Nếu truy vấn chỉ cần {{id, status, created_at}}, có thể dùng index only scan (index chứa đủ cột, không đọc heap).
+
+3. **Partition bảng theo thời gian nếu tiếp tục tăng.**
+   Ví dụ partition theo tháng (orders_2026_12, orders_2027_01...), mỗi partition nhỏ hơn, query theo khoảng thời gian chỉ quét partition liên quan.
+
+4. **Runbook:** "API chậm, CPU DB 100%" -> pg_stat_activity tìm truy vấn lâu, EXPLAIN ANALYZE, kiểm tra thiếu index, thêm index, ANALYZE.
+
+### Phòng ngừa
+
+- **Quy tắc index:** Mọi cột dùng trong WHERE, JOIN, ORDER BY, GROUP BY trên bảng lớn (>100.000 dòng) phải có index. Composite index theo thứ tự cột: cột bằng trước, cột range/sort sau.
+- **Code review SQL:** Mọi truy vấn mới trên bảng lớn phải có EXPLAIN, kiểm tra không Seq Scan, có LIMIT nếu phân trang.
+- **Monitoring:** Alert CPU DB > 80% trong 10 phút, slow query > 1s, pg_stat_statements top queries.
+- **Thiết kế schema dự báo:** Khi bảng dự kiến tăng >1 triệu dòng, lập sẵn index cho truy vấn thường dùng trước khi gặp sự cố.
+- **Load test:** Mô phỏng 10 triệu dòng, verify p99 API lấy đơn hàng < 100 ms.
+
+> Senior tip: Index không miễn phí — mỗi index làm chậm INSERT/UPDATE/DELETE một chút và ocupar dung lượng. Tuy nhiên, với bảng đọc nhiều ghi ít (như đơn hàng), lợi ích Index Scan lớn hơn chi phí-maintenance. Luôn bắt đầu bằng EXPLAIN ANALYZE trước khi thêm index: đôi khi vấn đề không phải thiếu index mà là planner chọn sai do thống kê cũ (ANALYZE giải quyết) hoặc query viết kém (SELECT *, hàm trong WHERE).`,
+  rubric: [
+    'Xác định đúng: bảng orders 10 triệu dòng chỉ có PRIMARY KEY, thiếu index trên (status, created_at), truy vấn WHERE status=... ORDER BY created_at DESC LIMIT 20 phải Seq Scan -> 6-8 giây, CPU DB 100%.',
+    'Dẫn chứng: pg_stat_activity (3 session 7-8 giây cùng truy vấn), EXPLAIN ANALYZE (Seq Scan, Rows Removed by Filter 7.5 triệu, Execution Time 6812 ms), slow log (duration > 1s), schema (chỉ PK id, không index status/created_at), prometheus CPU 100%.',
+    'Giải thích nguyên nhân: Seq Scan đọc toàn bộ 10 triệu dòng, lọc 7.5 triệu không CONFIRMED, sort 2.5 triệu, LIMIT 20; nhiều session đồng thời làm CPU 100%.',
+    'Đề xuất sửa: CREATE INDEX (status, created_at DESC), ANALYZE, kiểm tra EXPLAIN dùng Index Scan, giảm log_min_duration_statement, pg_stat_statements, partition nếu tiếp tục tăng.',
+    'Phòng ngừa: quy tắc index cho WHERE/JOIN/ORDER BY, code review SQL+EXPLAIN, monitoring CPU/slow query, thiết kế schema dự báo, load test.'
+  ],
+  tags: ['postgresql', 'index', 'seq-scan', 'missing-index', 'cpu-100', 'slow-query', 'explain-analyze', 'composite-index', 'analyze', 'orders-table']
 }
 );

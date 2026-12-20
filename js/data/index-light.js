@@ -5011,6 +5011,8 @@ window.DATA_INDEX = {
     ["lab-incident-069","incident","Đổi package lớp sự kiện Kafka khiến consumer cũ không deserialize được message, log ClassNotFoundException sau deploy","senior"],
     ["lab-incident-070","incident","Consumer Kafka lag tăng do rebalance liên tục: xử lý batch chậm vượt max.poll.interval.ms, consumer bị kick khỏi group, offset không commit","senior"],
     ["lab-incident-071","incident","Deadlock Java sau deploy: hai luồng chờ lẫn nhau lock đơn hàng và tồn kho, jstack thấy BLOCKED, đơn hàng treo vĩnh viễn","senior"],
+    ["lab-incident-072","incident","HikariCP pool cạn kết nối — truy vấn báo cáo lâu khóa hết 20 kết nối, API mới trả 503","senior"],
+    ["lab-incident-073","incident","Thiếu index trên bảng lớn — truy vấn ORDER BY created_at seq scan 10 triệu dòng, CPU 100%, p99 API 8 giây","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
