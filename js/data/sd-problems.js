@@ -21554,6 +21554,367 @@ Tôi làm QR động chứa amount và mã đơn theo chuẩn VietQR/EMVCo. Ngâ
     'Dữ liệu ảnh hết hạn 5 năm: xoá ngay hay anonymous hóa, ảnh hưởng như thế nào đến kiểm toán?: '
   ],
   related: ['sd-137', 'sd-060', 'scenario-083']
+},
+{
+  id: 'sd-138',
+  title: 'Tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho chuỗi bán lẻ có 3.000 cửa hàng. Thiết kế hệ thống tích điểm loyalty: khi khách mua hàng thì cộng điểm, trả hàng thì trừ điểm, điểm được cấp theo lô và hết hạn theo lô (ví dụ điểm tích vào tháng 1 hết hạn vào ngày 31/12 của năm sau), khách dùng điểm đổi quà hoặc mã giảm giá (mỗi quà có số lượng giới hạn), và hệ thống phải báo cáo điểm tồn, điểm đã dùng, điểm hết hạn theo cửa hàng mỗi ngày. Cộng điểm phải chính xác tuyệt đối (không cộng thiếu, không cộng thêm), hỗ trợ cao điểm buổi tối. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: cộng điểm khi mua hàng (theo tiền thực hoặc theo đơn), trừ điểm khi trả hàng, xem số điểm tồn, đổi quà (giảm điểm + cấp mã quà), hết hạn điểm theo lô, báo cáo điểm tồn/đã dùng/hết hạn theo cửa hàng/ngày/tháng, hỗ trợ nhiều cấp thành viên (bạc/đồng/vàng/kim cương) với hệ số cộng khác nhau. Non-functional: không cộng/trừ điểm sai, không đổi quà vượt điểm tồn, một mã quà chỉ cấp một lần, p99 phản hồi dưới 1 giây, cao điểm buổi tối gấp 5 lần so với trung bình, lưu lịch sử 2 năm. Hỏi: điểm tính theo giá trị đơn hay số lượng sản phẩm, hạng thành viên được gán như thế nào, đổi quà có ship giao hàng không, hết hạn điểm tính theo ngày trong năm hay theo ngày cấp điểm. Out-of-scope: kết nối trực tiếp cổng thanh toán (chỉ tính điểm sau khi đơn đã thanh toán), vận chuyển quà vật lý.` },
+    { name: 'Estimation', minutes: 5, guide: `3.000 cửa hàng x trung bình 500 giao dịch/ngày = 1,5 triệu giao dịch/ngày, khoảng 17 TPS trung bình; cao điểm buổi tối x5 khoảng 85 TPS. Mỗi giao dịch sinh 1-2 entry điểm (cộng khi mua, trừ khi đổi/trả) => khoảng 3 triệu entry/ngày. Mỗi entry khoảng 200 byte => 600 MB/ngày, khoảng 220 GB/năm, 2 năm khoảng 440 GB. Cần partition theo tháng và archive dữ liệu cũ. Giả sử 10 triệu khách tích cực, mỗi khách khoảng 50 entry trong 2 năm = 500 triệu dòng ledger. Redis cache số điểm tồn: 10 triệu x 100 byte = 1 GB, vừa một instance.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /points/earn {orderId, customerId, amount, storeId} kèm Idempotency-Key -> {pointsEarned, newBalance}; POST /points/redeem {orderId, customerId, rewardId, points} -> {redemptionId, voucherCode, newBalance}; POST /points/reverse {orderId, reason} (trả hàng); GET /points/balance?customerId; GET /reports/points?storeId&from&to. Bảng: customers (id, phone, tier_id, created_at), tiers (id, name, earn_multiplier), point_ledger (id, customer_id, order_id, type EARN/REDE/REVERSE/EXPIRE, points, balance_after, created_at), point_batch (id, expired_date, points_remaining, status), point_expiry (batch_id, customer_id, points, expired_at), rewards (id, code, cost_points, stock, status), redemptions (id, customer_id, reward_id, points_used, status), stores. Số điểm lưu bằng số nguyên đơn vị nhỏ nhất, không dùng float. orderId là khoá duy nhất để yêu cầu lại không tạo điểm trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách/POS -> API gateway -> Loyalty service -> DB chính (phân vùng theo customer_id) + Redis cache số điểm tồn. Job hết hạn điểm theo lô chạy hằng ngày (02:00): quét các batch đến hạn hôm nay, tính điểm còn tồn của từng khách trong batch, trừ điểm hết hạn, ghi ledger EXPIRE. Job đổi quà: kiểm tra điểm tồn, trừ điểm, cấp mã quà từ kho rewards, ghi ledger REDE. Báo cáo đọc từ replica/kho dữ liệu, không đọc DB chính. Giải thích luồng ghi và đọc khác nhau. Nêu vì sao job hết hạn chạy vào đêm khi tải thấp.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: hết hạn điểm theo lô (batch là nhóm điểm cùng ngày cấp, cùng ngày hết hạn), job hằng ngày chỉ trừ phần điểm khách vẫn còn, đổi quà nguyên tại (kiểm tra điểm tồn, trừ điểm, cấp mã từ kho trong một thao tác), chống gian lận (log audit, xác thực số điện thoại, quy tắc điểm bất thường), báo cáo đọc từ replica, đối soát ledger với Redis cache hằng ngày, trade-off Redis cache vs DB.` }
+  ],
+  rubric: [
+    'Yêu cầu chức năng và phi chức năng, chốt out-of-scope (không kết nối cổng thanh toán trực tiếp)',
+    'Ước lượng TPS trung bình và cao điểm, dung lượng lưu 2 năm có phép tính',
+    'Mô hình ledger: mỗi thay đổi điểm là một dòng, không cập nhật số dư trực tiếp',
+    'Số điểm lưu bằng số nguyên, không dùng float',
+    'Hết hạn điểm theo lô (batch expiry) với job hằng ngày, chỉ trừ phần chưa dùng',
+    'Đổi quà nguyên tại: kiểm tra điểm tồn, trừ điểm, cấp mã từ kho trong một thao tác',
+    'orderId làm khoá duy nhất tránh cộng/trừ hai lần khi gọi lại',
+    'Chống gian lận: log audit, xác thực số điện thoại, quy tắc điểm bất thường',
+    'Báo cáo đọc từ replica, đối soát ledger với Redis cache hằng ngày',
+    'Trade-off Redis cache vs DB và Senior tip'
+  ],
+  reference: `**Tóm tắt:** Hệ thống tích điểm loyalty là bài toán tính toán điểm đúng cho mỗi giao dịch và truy vết từng điểm. Ba trụ cột: ledger điểm append-only (mỗi thay đổi là một dòng, không cập nhật số dư trực tiếp), hết hạn điểm theo lô (điểm cùng ngày cấp hết hạn cùng ngày, job hằng ngày xử lý), và đổi quà nguyên tại (kiểm tra điểm tồn, trừ điểm, cấp mã từ kho trong một thao tác). Số điểm là tiền của khách hàng — sai một chút cũng gây khiếu nại lớn, nên có đối soát hằng ngày.
+
+Thuật ngữ cần nắm:
+- Điểm tồn (available points): điểm khách vẫn có thể dùng.
+- Hết hạn theo lô (batch expiry): điểm được nhóm theo ngày cấp, hết hạn cùng ngày (ví dụ điểm tháng 1 hết hạn 31/12 năm sau).
+- Đổi quà (reward redemption): khách dùng điểm đổi mã giảm giá hoặc quà tặng; mỗi mã có số lượng trong kho.
+
+### 1. Yêu cầu
+- 3.000 cửa hàng, ~1,5 triệu giao dịch/ngày, cao điểm buổi tối ~85 TPS.
+- Cộng điểm khi mua hàng, trừ điểm khi trả hàng, xem số điểm tồn.
+- Đổi quà: giảm điểm và cấp mã quà, mỗi mã chỉ cấp một lần.
+- Hết hạn điểm theo lô, báo cáo điểm tồn/đã dùng/hết hạn theo cửa hàng mỗi ngày.
+- Không cộng/trừ điểm sai, lưu lịch sử 2 năm.
+
+### 2. Ước lượng (có phép tính)
+- 3.000 x 500 = 1,5 triệu GD/ngày ~ 17 TPS TB, cao điểm x5 ~ 85 TPS.
+- Mỗi GD sinh 1-2 entry điểm => ~3 triệu entry/ngày, ~1 tỷ entry/năm, 2 năm ~ 2 tỷ entry.
+- Mỗi entry ~200 byte => 600 MB/ngày, ~220 GB/năm, 2 năm ~ 440 GB. Partition theo tháng, archive cũ.
+- Redis cache số điểm tồn: 10 triệu khách x 100 byte = 1 GB.
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE customers (
+  id         BIGINT PRIMARY KEY,
+  phone      VARCHAR(20) NOT NULL UNIQUE,
+  tier_id    BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE tiers (
+  id               BIGINT PRIMARY KEY,
+  name             VARCHAR(20) NOT NULL,
+  earn_multiplier  NUMERIC(3,2) NOT NULL DEFAULT 1.00
+);
+CREATE TABLE point_ledger (
+  id          BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  order_id    VARCHAR(64) NOT NULL,
+  store_id    BIGINT NOT NULL,
+  type        VARCHAR(10) NOT NULL CHECK (type IN ('EARN','REDE','REVERSE','EXPIRE')),
+  points      BIGINT NOT NULL,
+  balance_after BIGINT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_ledger_customer_time ON point_ledger (customer_id, created_at);
+CREATE INDEX idx_ledger_store_time ON point_ledger (store_id, created_at);
+CREATE TABLE point_batch (
+  id                BIGSERIAL PRIMARY KEY,
+  expired_date      DATE NOT NULL,
+  points_remaining  BIGINT NOT NULL DEFAULT 0,
+  status            VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE point_expiry (
+  id          BIGSERIAL PRIMARY KEY,
+  batch_id    BIGINT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  points      BIGINT NOT NULL,
+  expired_at  TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE rewards (
+  id          BIGSERIAL PRIMARY KEY,
+  code        VARCHAR(32) NOT NULL UNIQUE,
+  cost_points BIGINT NOT NULL CHECK (cost_points > 0),
+  stock       INT NOT NULL CHECK (stock >= 0),
+  status      VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE redemptions (
+  id          BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  reward_id   BIGINT NOT NULL,
+  points_used BIGINT NOT NULL,
+  status      VARCHAR(20) NOT NULL DEFAULT 'COMPLETED',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+- Mỗi thay đổi điểm là một dòng ledger kèm balance_after; không bao giờ cập nhật số dư trực tiếp.
+- Số điểm lưu bằng số nguyên (đơn vị nhỏ nhất, ví dụ 1 điểm = 100 đồng), không dùng float vì sai số làm lệch tiền.
+- order_id là khoá duy nhất: cùng đơn gọi lại không tạo điểm trùng.
+
+### 4. Kiến trúc
+~~~text
+Khach/POS --(mua/tra hang)--> API gateway --> Loyalty service
+                                        |             |
+                                        v             v
+                                  DB chinh (phan vung theo customer_id)   Redis (cache so diem ton)
+                                        |
+                                        v
+                                  Kafka (su kien diem) --> Reporting worker --> Kho du lieu --> Bao cao
+                                        ^
+                                        |
+                        Job het han diem theo lo (hang ngay 02:00)
+~~~
+POS là máy thu tiền tại quầy của cửa hàng. Loyalty service stateless, scale ngang qua nhiều pod. Ghi ledger và cập nhật Redis cùng transaction (hoặc ghi ledger trước, cập nhật Redis sau, job đối soát sửa lệch).
+
+~~~seq
+title: Mua hang cong diem
+actors: Khach | POS | Loyalty service | DB | Redis
+Khach -> POS: quet ma, thanh toan
+POS -> Loyalty service: earn (orderId, amount)
+Loyalty service -> DB: kiem tra orderId da xu ly
+DB --> Loyalty service: chua co
+Loyalty service -> Redis: cong diem, cap nhat so ton
+Loyalty service -> DB: ghi ledger EARN trong cung transaction
+DB --> Loyalty service: OK
+Loyalty service --> POS: tra so diem moi
+POS --> Khach: hien thi diem
+~~~
+
+### 5. Het han diem theo lo
+Batch là nhóm điểm được cấp cùng ngày, hết hạn cùng ngày (ví dụ điểm cấp ngày 15/01 hết hạn 31/12 của năm sau, khoảng 715 ngày). Job hằng ngày chạy 02:00:
+1. Quét các point_batch có expired_date = hôm nay và status ACTIVE.
+2. Với mỗi batch, tính tổng điểm của từng khách trong batch đó còn chưa dùng (điểm tồn của batch), trừ số điểm hết hạn, ghi point_expiry và ledger EXPIRE.
+3. Nếu khách đã dùng phần điểm của batch này (qua redemptions) thì chỉ trừ phần còn lại — không làm điểm âm.
+4. Đánh dấu batch EXPIRED.
+
+Vì sao theo lô: dễ tính toán, dễ báo cáo (điểm tháng 1 hết hạn hết), và khách dễ hiểu. Không cần theo dõi từng điểm riêng lẻ.
+
+### 6. Doi qua nguyen tai
+Khi khách đổi quà:
+1. Kiểm tra điểm tồn >= cost_points của quà.
+2. Trừ điểm của khách, ghi ledger REDE.
+3. Cấp mã quà từ kho: UPDATE rewards SET stock = stock - 1 WHERE id = ? AND stock > 0. Nếu ảnh hưởng 0 dòng => hàng hết, từ chối và hoàn điểm.
+4. Ghi redemptions COMPLETED.
+
+Ba bước này nên nằm trong cùng transaction để không xảy ra trường hợp trừ điểm xong nhưng hết hàng. Mã quà chỉ cấp một lần (code UNIQUE).
+
+### 7. Chong gian lan
+- Nhân viên chỉnh điểm bằng tay: mọi thay đổi điểm phải qua API có order_id/redemption_id, ghi log audit (ai, khi nào, lý do), không cho UPDATE trực tiếp DB.
+- Khách tạo nhiều tài khoản để nhận khuyến mãi lần đầu: gắn tài khoản với số điện thoại đã xác thực OTP, một tài khoản cho mỗi số điện thoại, phát hiện cùng thiết bị tạo nhiều tài khoản.
+- Điểm bất thường: quy tắc (cộng > 10.000 điểm một đơn, trừ > 50% số điểm trong 1 giờ) => cảnh báo, yêu cầu duyệt của quản lý trước khi thực hiện.
+
+### 8. Bao cao va doi soat
+- Điểm tồn theo cửa hàng: sum ledger group by store/ngày (đọc từ replica, không chạm DB chính).
+- Điểm hết hạn hôm nay và tháng tới: từ bảng point_expiry.
+- Đã dùng: từ redemptions.
+- Lệch điểm: tổng ledger phải khớp với tổng Redis balance trong sai số cho phép. Job đối soát hằng ngày, alert khi lệch > 0.
+
+### 9. Trade-off
+| Lựa chọn | Uu | Nhuoc |
+|---|---|---|
+| Redis cache so diem ton | Nhan, giam tai DB | Co the that mat khi failover, can doi soat |
+| Chi DB (khong cache) | Du lieu chinh xac luon | 85 TPS co the bang het connection pool |
+| Job het hang ngay | Duan dau, khong can tracking tuyet tinh | Diem het han co the hien thi chua chinh xac toi khi chay job |
+
+Thuc tat: Redis cache + DB chinh xac + doi soat hang ngay.
+
+### 10. Tra loi sample 1 phut
+Toi xay dung quanh ba tru: ledger diem, het han theo lo, va doi qua nguyen tai. Moi thay doi diem (cong khi mua, tru khi doi/tra hang) la mot dong trong bang point_ledger ke theo so du sau khi thay doi; toi khong cap nhat so du truc tiep, vi ledger append-only co the day lai va kiem tra. So diem luu bang so nguyen don vi nho nhat, khong dung float. Moi giao dich dung order_id lam khoa duyien, nen khi ung dung retry do mang mat, diem khong duoc cong hai lan. Het han diem toi nhom theo lo (diem cung ngay cap het han cung ngay); job hang ngay quet batch den han, chi tru phan diem khach con lai, ghi ledger EXPIRE. Doi qua kiem tra diem ton, tru diem, cap ma tu kho trong mot thao tac, hang het thi tu choi. Bao cao doc tu replica, va toi doi soat hang ngay tong ledger voi Redis cache de phat hien leak som.
+
+> Senior tip: diem loyalty doi voi khach hang giong tien: sai mot chut cua cung giai khieu nai lon. Toi luon dat bao cao lech tong diem ledger so voi Redis cache > 0 va job doi soat hang ngay, thay cho doi khach goi tong dai.`,
+  followups: [
+    'Nếu muốn xếp hạng thành viên tự động (bạc/đồng/vàng/kim cương) theo tổng điểm trong năm, bạn thiết kế lại báo cáo ra sao?',
+    'Một cửa hàng riêng lẻ muốn quy tắc cộng điểm khác (ví dụ 10.000 đồng = 1 điểm thay vì 100.000 đồng = 1 điểm), bạn hỗ trợ sao mà không đổi mã chung?',
+    'Nếu hệ thống mất điện đúng lúc job hết hạn điểm chạy, điểm hôm nay có thể hết hạn trễ: khách phàn nàn gì và bạn xử lý thế nào?',
+    'Khách đổi quà rồi không nhận mã, bấm lại nhiều lần: bạn chặn cấp mã trùng ra sao?'
+  ],
+  related: []
+},
+{
+  id: 'sd-139',
+  title: 'Thu hoi thanh toan hoa don (dien, nuoc, hoc phi)',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống thu hộ thanh toán hoá đơn cho một ví điện tử: khách chọn nhà cung cấp (điện, nước, học phí…), tra cứu hoá đơn chưa thanh toán, chọn số tiền và gạch nợ từ ví, rồi hệ thống thông báo kết quả. Nhà cung cấp hoá đơn đôi khi phản hồi chậm hoặc không phản hồi; hệ thống không được gạch nợ hai lần cho cùng một hoá đơn, và phải đối soát hằng ngày với file thanh toán của nhà cung cấp. Quy mô: 500.000 hoá đơn/ngày, cao điểm 300 TPS. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tra cứu hoá đơn từ nhiều nhà cung cấp (biller) qua API, hiển thị số tiền/trạng thái hoá đơn, gạch nợ từ ví khách, xác nhận thanh toán cho nhà cung cấp, lịch sử thanh toán. Non-functional: không gạch nợ hai lần cho cùng hoá đơn, không khách bị trừ tiền mà đơn báo thất bại, đối soát hằng ngày với file đối tác, p99 phản hồi dưới 1 giây, cao điểm 300 TPS, lưu lịch sử 2 năm. Hỏi: hỗ trợ tiền tệ nào, hoá đơn có nhiều khoản không, khách có thể thanh toán một phần không, thời gian chờ nhà cung cấp phản hồi. Out-of-scope: ví khách nạp tiền (luồng riêng), hóa điện tử thuế (có thể nhắc).` },
+    { name: 'Estimation', minutes: 5, guide: `500.000 hoá đơn/ngày khoảng 6 TPS trung bình, cao điểm buổi tối x50 khoảng 300 TPS. Mỗi gạch nợ sinh 1-3 entry (trừ tiền ví, ghi giao dịch, ghi outbox) => khoảng 1,5 triệu entry/ngày. Mỗi entry ~200 byte => 300 MB/ngày, ~110 GB/năm, 2 năm ~ 220 GB. Partition theo tháng. Cache thông tin hoá đơn từ nhà cung cấp: 100.000 hoá đơn phổ biến x 500 byte = 50 MB Redis.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills/inquiry {billerId, customerRef} -> {billId, amount, dueDate, status}; POST /bills/pay {billId, customerId, amount, paymentMethod} kèm Idempotency-Key -> {paymentId, status}; GET /bills/payment/{id}; GET /reports/daily?date. Bảng: billers (id, name, api_endpoint, status), bills (id, biller_id, customer_ref, amount, due_date, status, inquired_at), payments (id, customer_id, bill_id, amount, status PENDING/SUCCEEDED/FAILED/UNKNOWN, provider_ref, created_at), payment_ledger (append-only: id, customer_id, type, amount, balance_after, created_at), outbox (id, aggregate_id, type, payload, created_at, published_at), daily_reconciliation (id, biller_id, date, total_ours, total_theirs, diff). Số tiền lưu bằng số nguyên đơn vị nhỏ nhất, không float.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách/app -> API gateway -> Bill service -> nhà cung cấp qua adapter (API tra cứu + thanh toán) -> DB chính (phân vùng theo customer_id) + Redis cache hoá đơn. Outbox -> Kafka -> Reconciliation worker đọc file đối tác hằng ngày, so sánh với hệ thống nội bộ, ghi lệch. Xử lý timeout: khi gọi nhà cung cấp không phản hồi, chuyển payment sang UNKNOWN, tra cứu lại theo mã tham chiếu với backoff, không gạch lại. Giải thích luồng ghi và đọc khác nhau.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: adapter riêng cho mỗi nhà cung cấp (giao diện chung inquiry + pay), cache tra cứu ngắn hạn, gạch nợ nhất quán trong cùng transaction, trạng thái UNKNOWN khi nhà cung cấp chậm + tra cứu theo mã tham chiếu, không gọi thanh toán lại mù quáng, đối soát cuối ngày, hoá đơn cũ/stale, báo cáo thu hộ, trade-off cache vs kiểm tra lại.` }
+  ],
+  rubric: [
+    'Yêu cầu và quy mô, chốt out-of-scope',
+    'Ước lượng TPS cao điểm và dung lượng lưu có phép tính',
+    'Mỗi nhà cung cấp có adapter riêng, giao diện chung, cache tra cứu ngắn hạn',
+    'Gạch nợ trong cùng transaction với ghi payment PENDING + outbox (không dual-write)',
+    'Xử lý timeout nhà cung cấp: trạng thái UNKNOWN + tra cứu theo mã tham chiếu, không gọi lại mù quáng',
+    'Đối soát hằng ngày với file đối tác, xử lý từng loại lệch',
+    'Số tiền lưu bằng số nguyên, không float',
+    'Báo cáo thu hộ theo nhà cung cấp/ngày, cảnh báo lệch',
+    'Tránh hiển thị hoá đơn stale (đã thanh toán ở nơi khác) hoặc xử lý khi xảy ra',
+    'Senior tip và metric vận hành'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thu hộ là bài toán thanh toán giữa ba bên (khách, ví, nhà cung cấp) mà không làm mất tiền và không gạch hai lần. Ba trụ cột: adapter riêng cho mỗi nhà cung cấp (giao diện chung tra cứu + thanh toán), gạch nợ nhất quán (trừ tiền ví và ghi payment PENDING cùng outbox trong một transaction), và xử lý không rõ khi nhà cung cấp chậm (trạng thái UNKNOWN + tra cứu theo mã tham chiếu, không gọi lại mù quáng). Cuối cùng, đối soát hằng ngày với file thanh toán của nhà cung cấp là lưới an toàn bắt mọi lệch.
+
+Thuật ngữ cần nắm:
+- Thu hộ (bill payment aggregation): hệ thống thu tiền hoá đơn thay cho nhà cung cấp (điện, nước, học phí…) qua ví điện tử.
+- Nhà cung cấp hoá đơn (biller): đơn vị phát hành hoá đơn (công ty điện, nước, trường học…).
+- Gạch nợ (deduct): trừ tiền từ ví khách để thanh toán hoá đơn.
+- Đối soát (reconciliation): so sánh số liệu hai bên để phát hiện lệch.
+- Hoá đơn cũ (stale bill): hoá đơn đã được thanh toán ở nơi khác nhưng hệ thống còn hiển thị chưa nợ.
+- Tham chiếu giao dịch (reference ID): mã nhà cung cấp sinh để theo dõi một thanh toán.
+
+### 1. Yêu cầu
+- 500.000 hoá đơn/ngày, cao điểm 300 TPS, p99 phản hồi dưới 1 giây.
+- Không gạch nợ hai lần cho cùng hoá đơn; không khách bị trừ tiền mà đơn báo thất bại.
+- Đối soát hằng ngày với file thanh toán của nhà cung cấp; lưu lịch sử 2 năm.
+
+### 2. Ước lượng (có phép tính)
+- 500.000 / 86.400 ≈ 6 TPS trung bình; cao điểm x50 ≈ 300 TPS.
+- Mỗi gạch nợ sinh 1-3 entry => ~1,5 triệu entry/ngày; ~220 GB cho 2 năm. Partition theo tháng.
+- Cache hoá đơn: 100.000 hoá đơn phổ biến x 500 byte = 50 MB Redis.
+
+### 3. Mô hình dữ liệu
+~~~sql
+CREATE TABLE billers (
+  id          BIGSERIAL PRIMARY KEY,
+  name        VARCHAR(100) NOT NULL,
+  api_endpoint VARCHAR(256) NOT NULL,
+  status      VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE bills (
+  id           BIGSERIAL PRIMARY KEY,
+  biller_id    BIGINT NOT NULL,
+  customer_ref VARCHAR(64) NOT NULL,
+  amount       BIGINT NOT NULL CHECK (amount > 0),
+  due_date     DATE NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'UNPAID',
+  inquired_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE payments (
+  id          BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  bill_id     BIGINT NOT NULL,
+  amount      BIGINT NOT NULL CHECK (amount > 0),
+  status      VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  provider_ref VARCHAR(64),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE payment_ledger (
+  id           BIGSERIAL PRIMARY KEY,
+  customer_id  BIGINT NOT NULL,
+  type         VARCHAR(10) NOT NULL CHECK (type IN ('DEDUCT','REFUND')),
+  amount       BIGINT NOT NULL,
+  balance_after BIGINT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE outbox (
+  id           BIGSERIAL PRIMARY KEY,
+  aggregate_id UUID NOT NULL,
+  type         VARCHAR(50) NOT NULL,
+  payload      JSONB NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  published_at TIMESTAMPTZ
+);
+CREATE TABLE daily_reconciliation (
+  id             BIGSERIAL PRIMARY KEY,
+  biller_id      BIGINT NOT NULL,
+  reconcile_date DATE NOT NULL,
+  total_ours     BIGINT NOT NULL,
+  total_theirs   BIGINT NOT NULL,
+  diff           BIGINT NOT NULL
+);
+~~~
+- Số tiền lưu bằng số nguyên đơn vị nhỏ nhất (ví dụ đồng), không dùng float.
+- payments.status có UNKNOWN cho trường hợp gọi nhà cung cấp hết thời gian mà chưa biết kết quả.
+
+### 4. Kiến trúc
+~~~text
+Khach/app --> API gateway --> Bill service --> adapter nha cung cap (tra cuu + thanh toan)
+                                               |              |
+                                               v              v
+                                         DB chinh (phan vung theo customer_id)   Redis (cache hoa don)
+                                               |
+                                               v
+                                         Outbox --> Kafka --> Reconciliation worker --> File doi tac --> Bao cao lech
+~~~
+Mỗi nhà cung cấp có adapter riêng với giao diện chung: inquiry(billRef) -> hoá đơn, pay(payment) -> kết quả. Bill service stateless, scale ngang.
+
+~~~seq
+title: Tra cuu va thanh toan hoa don
+actors: Khach | Bill service | Nha cung cap | DB | Redis
+Khach -> Bill service: tra cuu hoa don (ma khach)
+Bill service -> Redis: cache hoa don
+Redis --> Bill service: ho tro hoac miss
+Bill service -> Nha cung cap: inquiry qua adapter
+Nha cung cap --> Bill service: so tien, ngay het han
+Bill service --> Khach: hien thi hoa don
+Khach -> Bill service: thanh toan tu vi
+Bill service -> DB: ghi payment PENDING + outbox (1 transaction)
+DB --> Bill service: OK
+Bill service -> Nha cung cap: gui thanh toan
+Nha cung cap --> Bill service: ket qua thanh toan
+Bill service -> DB: cap nhat SUCCEEDED/FAILED
+DB --> Bill service: OK
+Bill service --> Khach: thong bao ket qua
+~~~
+
+### 5. Gach no nhat quan
+Khi khách thanh toán:
+1. Trừ tiền từ ví khách.
+2. Ghi payment ở trạng thái PENDING và ghi outbox, cùng một transaction.
+3. Gửi yêu cầu thanh toán đến nhà cung cấp qua adapter.
+
+Nhà cung cấp xác nhận thành công => chuyển payment SUCCEEDED. Thất bại => FAILED và hoàn tiền vào ví. Callback hoặc tra cứu chủ động cập nhật trạng thái cuối cùng; trạng thái cuối không bị ghi đè ngược lại.
+
+### 6. Xu ly nha cung cap cham (UNKNOWN)
+Khi gọi nhà cung cấp hết thời gian mà chưa có phản hồi, có ba khả năng: yêu cầu chưa tới, nhà cung cấp đã gạch nhưng phản hồi bị mất, hoặc nhà cung cấp đang xử lý. Cách đúng:
+1. Chuyển payment sang UNKNOWN, báo khách dang xu ly (không báo thất bại, không gạch lại).
+2. Tra cứu lại theo provider_ref với khoảng cách tăng dần: 10 giây, 30 giây, 2 phút, 10 phút.
+3. Vẫn không rõ sau ngưỡng => để job đối soát cuối ngày quyết định, kèm cảnh báo vận hành.
+Không bao giờ gọi thanh toán lại với cùng hoá đơn trước khi biết kết quả cũ — tránh gạch hai lần.
+
+### 7. Doi soat cuoi ngay
+Tải file thanh toán của mỗi nhà cung cấp, so từng dòng với bảng payments (theo provider_ref, số tiền, ngày):
+| Trạng thái hệ thống | Trạng thái đối tác | Xử lý |
+|---|---|---|
+| FAILED/UNKNOWN | Thành công | Refund tự động hoặc chuyển SUCCEEDED theo chính sách |
+| SUCCEEDED | Không có | Điều tra, chặn quyết toán cho merchant |
+| Lệch số tiền | Sai cấu hình phí | Bút toán điều chỉnh trong ledger |
+
+Báo cáo thu hộ theo nhà cung cấp/ngày; lệch > 0,1% cảnh báo điều tra.
+
+### 8. Hoa don cu (stale bill)
+Hoá đơn có thể đã được khách thanh toán ở nơi khác (tại quầy, app khác) sau khi hệ thống tra cứu. Khi gạch nợ, kiểm tra lại trạng thái hoá đơn tại nhà cung cấp trước khi trừ tiền, hoặc chấp nhận lỗi từ nhà cung cấp và hoàn tiền. Không hiển thị số tiền cũ quá lâu: cache tra cứu ngắn hạn (1-5 phút).
+
+### 9. Trade-off
+| Lựa chọn | Uu | Nhuoc |
+|---|---|---|
+| Cache hoa don | Tra cuu nhanh, giam tai nha cung cap | Co the hien thi hoa don da no o khac |
+| Khong cache, luon goi nha cung cap | Du lieu moi nhat | Cham, bi han che cua nha cung cap |
+| Job doi soat hang ngay | Bat tat ca lech | Phat hien lech muon (sau dem) |
+
+Thuc tat: cache ngan han + kiem tra lai luc gach no + doi soat hang ngay.
+
+### 10. Tra loi sample 1 phut
+Toi xay he thong thu ho quanh ba quy tuc: thanh toan nhat quan, khong gach lai mu quang, va doi soat hang ngay. Moi nha cung cap hoa don co adapter rieng voi giao dien chung: tra cuu hoa don va gui thanh toan. Khi khach thanh toan, toi tru tien vi va ghi payment o trang thai PENDING cung outbox trong mot transaction, roi gui yeu cau thanh toan den nha cung cap. Neu nha cung cap khong tra loi kip, toi chuyen payment sang UNKNOWN, bao khach dang xu ly, va tra cuu lai theo ma tham chieu voi khoang cach tang dan (10 giay, 30 giay, 2 phut…), khong bao goi thanh toan lai truoc khi biet ket qua cu. Ket qua cuoi cung duoc xac nhan qua callback hoac tra cuu chu dong, roi ghi vao ledger. Hang toi, toi tai file thanh toan cua moi nha cung cap, so tung dong voi he thong noi bo: neu doi tac thanh luc ma toi ghi that bai, thi refund tu dong hoac chuyen trang thai theo chinh sach. So tien luu bang so nguyen don vi nho nhat, khong dung float. Metric quan tun la so payment ket UNKNOWN qua 10 phut.
+
+> Senior tip: tinh huong nguy hiem nhat trong thu ho khong phai nha cung cap cham, ma la ban khong biet da gach no hay chua. Toi theo doi hang ngay so payment ket UNKNOWN qua 10 phut va coi do la SLO, vi day dau hieu som cua tien bi mat hoac khach bi tru hai lan.`,
+  followups: [
+    'Nếu nhà cung cấp chỉ cung cấp file đối soát theo ngày (không có API tra cứu theo từng giao dịch), bạn xử lý UNKNOWN thế nào?',
+    'Khách muốn thanh toán một phần hoá đơn (ví dụ trả 50% học phí): schema và luồng thay đổi ra sao?',
+    'Một hoá đơn được khách thanh toán tại quầy ngay sau khi hệ thống tra cứu (stale bill): bạn phát hiện và xử lý thế nào?',
+    'Nếu cần hỗ trợ đa tiền tệ (VND, USD) và tỷ giá đổi liên tục: bạn thiết kế schema thanh toán ra sao?'
+  ],
+  related: []
 }
 ];
 
