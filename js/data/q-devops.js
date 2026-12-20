@@ -27751,4 +27751,512 @@ Tôi xem rotation là quy trình ba bước: phát hành credential mới, chuy�
   ],
   tags: ['Secrets', 'Rotation', 'External Secrets Operator', 'AWS Secrets Manager', 'Kubernetes', 'Security', 'Zero-downtime']
 },
+{
+  id: 'devops-302',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Bạn đã bật cache Maven/Gradle, chỉ build module đổi và chia test song song nhưng CI monorepo Java 40 module vẫn p50 9 phút, p95 35 phút, dev chờ lâu. Bạn truy tìm bottleneck ở runner fleet, remote cache, điều phối build và artifact rồi thiết kế lại hạ tầng CI để p95 dưới 10 phút, giữ main xanh và chi phí chấp nhận được?',
+  a: `**Tóm tắt:** p50 9 phút không nói lên p95 35 phút: 5% lần chạy bị chờ lâu, thường do runner không đủ hoặc không đủ nhanh, image phải pull nguội, cache miss hàng loạt, shard test mất cân bằng, hoặc queue và artifact chặn. Tôi đo từng giai đoạn, tách thời gian chờ khỏi thời gian chạy, thiết kế runner ephemeral tự chịu lịch sử trên Kubernetes, remote cache có khóa đúng, build-once rồi test nhiều shard, và hạn mức/độ ưu tiên của queue. Mục tiêu p95 dưới 10 phút, main xanh, chi phí runner chấp nhận được.
+### Vì sao p95 chậm khi p50 đã tốt
+p50 là trung vị: 50% lần chạy nhanh hơn con số đó, 50% chậm hơn. p95 là mốc mà 95% lần chạy nhanh hơn; cứ 20 lần gửi code thì 1 lần nằm ở đuôi. Với 200 PR/ngày, 5% là 10 PR/ngày chờ 35 phút, dù trung bình vẫn 9 phút. Dev cảm nhận "CI chậm" vì đúng những lần chờ đó, không phải trung bình. Phải tách: thời gian chờ runner, khởi động agent, pull image, checkout, restore cache, build, test, upload artifact, report. Một giai đoạn chậm có thể không nằm trên đường găng nếu chạy song song; đo timeline từng job, không chỉ tổng pipeline. Nếu queue 14 phút thì tối ưu Gradle/Maven không giúp p95; nếu shard 14 phút thì chia lại test; nếu image pull 4 phút thì dùng registry local hoặc cache layer.
+### Luồng một lần chạy (mốc minh hoạ)
+~~~text
+commit -> queue (0-15 phút) -> agent start (30 giây-2 phút) -> image pull (1-4 phút nếu nguội)
+-> checkout (0,5-2 phút) -> restore cache (1-3 phút) -> build (6-10 phút)
+-> test shard (6-12 phút) -> upload artifact (2-4 phút) -> report (dưới 1 phút)
+~~~
+Con số chỉ để hình dung; phải thay bằng số của mình. Mỗi mốc nên có timestamp từ runner/CI, kèm trạng thái cache hit/miss và số job đang chạy. Một lần chạy chậm có thể là cùng code nhưng khác runner, khác lịch sử cache, hoặc khác thời điểm trong ngày.
+### Runner fleet: máy làm việc, không chỉ cấu hình build
+- Runner/agent là process lấy job từ hàng đợi, chạy trong môi trường tạm, báo kết quả. Hosted (máy của nền tảng vận hành) triển khai nhanh, chi phí theo phút, ít kiểm soát mạng/licence; self-hosted (máy của mình) kiểm soát tốt, nhưng phải bảo trì, cập nhật, bảo mật.
+- Ephemeral: một job một máy/container/pod rồi huỷ. Trạng thái sạch, không giữ secret/file bẩn giữa các job; chi phí khởi động và pull image tăng. Persistent: nhanh hơn, cache sẵn, nhưng rủi ro state bẩn, credential còn lại, job không tin cậy ghi vào máy.
+- Khuyến nghị: ephemeral cho PR/branch không tin cậy; persistent hoặc pool ấm cho deploy/job nội bộ; không dùng chung runner cho PR fork và deploy có secret.
+- Autoscale: trên Kubernetes, dùng runner controller kèm Cluster Autoscaler/Karpenter hoặc runner scale set; scale-up mất 1-3 phút vì khởi động VM/định nghĩa pod/pull image. Giữ pool ấm theo tải trung bình/peak, không scale chỉ vì một phút căng.
+- Nhãn/labels và concurrency: runner chỉ nhận job khớp label; giới hạn concurrency theo runner/repo/môi trường; tránh 40 job cùng lúc trên một runner. Hàng đợi có ưu tiên: merge queue trước, PR thường sau; huỷ run cũ khi commit mới trên cùng nhánh, nhưng không huỷ job đang chạy quan trọng nếu cần dữ liệu.
+- Mạng: runner phải gần registry/cache/database; pull image qua registry local hoặc cache layer; tránh tải lại vài GB qua internet; DNS/TLS/VPC và chi phí egress. Disk: workspace, cache build, layer Docker; ephemeral disk đủ lớn, dọn giữa các job nếu persistent.
+- Bảo mật: ephemeral, OIDC ngắn hạn để gọi cloud, không lưu secret dài hạn trên runner; PR fork không có quyền deploy; quét image runner; giới hạn mount/docker socket.
+### Cache và build-once: nhanh mà không xanh giả
+- Hai loại cache: dependency (thư viện tải về) và output (class/jar/kết quả test). Dependency sai thường chỉ tải lại; output sai là xanh giả. Tách chính sách: output cache chỉ ghi trên branch bảo vệ hoặc trusted, PR chỉ đọc; dependency cache key theo lockfile/checksum.
+- Khóa cache phải gồm mọi đầu input: source liên quan, build logic/plugin, phiên bản JDK, wrapper Maven/Gradle, lockfile, OS/arch, cờ build. Thiếu một thành phần là hai build khác nhau bị coi là cùng.
+- Build-once-test-many: compile/upload artifact một lần, test shard tải artifact và chạy; tiết kiệm compile lặp, nhưng artifact lớn hoặc integration cần service thì đánh đổi. Dùng registry artifact, checksum, retention; không để artifact sai commit.
+- Shard test theo thời lượng lịch sử, không theo số test; một class 14 phút làm cả shard chậm. Chia theo baseline, cân bằng tải, tách riêng shard nặng; flaky quarantine, retry có hạn chế và không che bug thật. Test integration cần DB/Redis/Kafka per shard; khởi động service có thể là phần lớn thời gian, nên dùng template/start nhanh hoặc service dùng chung có cô lập dữ liệu.
+- Song song có giới hạn: Gradle parallel/-T, Maven parallel build, JVM fork; quá nhiều process tranh CPU/IO/disk/file descriptor; cgroup limit mỗi pod; -Xmx mỗi fork; đo CPU/IO trước khi tăng parallelism. Amdahl: pha tuần tự không song song được, thêm runner có trần.
+### Bảng trade-off
+| Lựa chọn | Ưu | Nhược | Khi nào |
+|---|---|---|---|
+| Hosted runner | Nhanh dựng, không bảo trì | Chi phí/giới hạn, mạng/licence | Ít job, cần nhanh |
+| Self-hosted ephemeral | Kiểm soát, tối ưu chi phí | Phải vận hành, scale-up | Nhiều job, nhạy mạng |
+| Persistent runner | Nhanh, cache sẵn | State bẩn, bảo mật | Job nội bộ tin cậy |
+| Cache local | Nhanh, đơn giản | Mỗi runner một kho | Máy ít/động |
+| Remote cache | Chia sẻ, hit cao | Phải bảo mật/khóa, phức tạp | Nhiều runner |
+| Build-once | Giảm compile lặp | Artifact lớn, phụ thuộc | Test nhiều trên cùng build |
+| Build mỗi job | Đơn giản, tươi | Chậm, tái lập kém | Job độc lập, ít dùng |
+| Shard theo số lượng | Đơn giản | Mất cân bằng | Test đồng đều |
+| Shard theo thời lượng | Cân bằng hơn | Cần baseline, có thể lỗi | Test không đồng đều |
+### Pitfall production
+- Autoscale quá chậm: p95 là hàng chờ, không phải build; giữ pool ấm hoặc runner lớn hơn.
+- Cache xanh giả: khóa thiếu build logic/JDK/wrapper, PR ghi output cache, mirror/regenerate cache; chạy clean build định kỳ và so sánh.
+- Runner state bẩn: workspace không dọn, credential còn lại, job fork ghi file; ephemeral và giới hạn quyền.
+- Artifact sai commit/upload trước khi hết shard; checksum/commit ID; không deploy artifact từ run chưa đủ điều kiện.
+- Shard mất cân bằng/flaky retry che lỗi; theo dõi thời lượng từng shard, retry có lý do, quarantine có owner/hạn.
+- Song song quá mức tranh tài; testcontainers/service start chậm; disk/IO; CPU steal.
+- Merge queue không dùng, main đỏ do flaky; freeze merge khi nền tảng cháy.
+- Cost: runner-minute tăng khi thêm runner; tối ưu p95 và chi phí trên lần phản hồi thành công, không tối ưu trung bình.
+### Ví dụ đời thực
+Bank monorepo 40 module, 200 PR/ngày, p50 9 phút, p95 35 phút. Timeline: queue 14 phút (8 runner, 42 job chờ), agent cold 2,5 phút, pull image 3,5 phút (không registry local), build 8 phút, test 9 phút nhưng một shard 14 phút do 3 class nặng, upload artifact 3 phút, overhead 1 phút. Tối ưu: 24 runner ephemeral trên Kubernetes, image bake sẵn JDK 21/Maven/Gradle, registry local/cache layer, remote cache với khóa đủ, build-once, 6 shard theo thời lượng, merge queue, huỷ run cũ, pool ấm 6 runner. Kết quả p50 6 phút, p95 8,5 phút, 210 PR/ngày; chi phí runner tăng khoảng 20% nhưng tiết kiệm hơn 1,5 giờ dev/ngày, build fail giảm từ 3% xuống 1,2%, main xanh hơn nhờ merge queue; nightly clean build phát hiện cache xanh giả. Con số là ví dụ; phải thay bằng số thật và kiểm tra lại chi phí.
+### Code Java: chia shard theo thời lượng
+~~~java
+import java.util.*;
+
+/** Chia test theo thời lượng lịch sử, không theo số lượng test. */
+public class ShardPlanner {
+    record Test(String name, long seconds) {}
+
+    static int[] plan(List<Test> tests, int shardCount, long budgetSeconds) {
+        int[] loads = new int[shardCount];
+        List<List<Test>> shards = new ArrayList<>();
+        for (int i = 0; i < shardCount; i++) shards.add(new ArrayList<>());
+        // Xếp từ nặng xuống nhẹ để đuôi test không làm một shard quá tải.
+        List<Test> sorted = new ArrayList<>(tests);
+        sorted.sort((a, b) -> Long.compare(b.seconds(), a.seconds()));
+        for (Test t : sorted) {
+            int target = 0;
+            for (int i = 1; i < shardCount; i++) {
+                if (loads[i] < loads[target]) target = i;
+            }
+            shards.get(target).add(t);
+            loads[target] += t.seconds();
+        }
+        if (Arrays.stream(loads).max().orElse(0) > budgetSeconds) {
+            throw new IllegalArgumentException("shard vượt budget: " + Arrays.toString(loads));
+        }
+        return loads;
+    }
+}
+~~~
+Thuật toán xếp từ nặng xuống nhẹ vào shard nhẹ nhất thường giảm được đuôi so với chia đều theo số test; trong thực tế cần baseline nhiều lần, có test dài bất thường và shard integration cần service riêng.
+### Trả lời mẫu khi phỏng vấn
+Tôi không bắt đầu từ Gradle hay Maven, tôi bắt đầu từ timeline của vài lần chạy chậm nhất. Tôi tách queue, khởi động agent, pull image, checkout, restore cache, build, test, upload và report; nếu p95 nằm ở queue thì vấn đề là runner fleet, không phải build tool. Tôi dùng runner ephemeral cho PR, giữ pool ấm cho đỉnh, registry local để tránh pull nguội, remote cache có khóa gồm build logic/JDK/wrapper/lockfile, build-once rồi chia test theo thời lượng lịch sử. Tôi thêm merge queue và huỷ run cũ để main không đỏ do run cũ. Tôi đo p95 và chi phí runner trên mỗi lần phản hồi thành công, không chỉ p50, và chạy clean build định kỳ để phát hiện cache xanh giả. Tôi cũng kiểm tra shard mất cân bằng và retry flaky, vì hai thứ này làm p95 tệ mà trung bình vẫn đẹp. Cuối cùng tôi đặt ngân sách thời gian cho từng stage và một ngưỡng freeze merge khi nền tảng không ổn định. Đây là câu trả lời khoảng 180 từ.
+> Senior tip: Khi CI p95 cao mà p50 tốt, hãy in ra timeline từng job và số job đang chạy trước khi đổi cấu hình build. Nhiều lần "chậm do Maven" thực ra là runner không đủ máy hoặc image pull nguội; sửa sai chỗ sẽ tốn tiền và không cải thiện p95.`,
+  follow: [
+    'Bạn tính bao nhiêu runner ephemeral và pool ấm để p95 dưới 10 phút, và xử lý scale-up lag trong burst?',
+    'Làm sao biết remote cache đang xanh giả mà không chạy clean build mỗi lần PR?',
+    'Khi chi phí runner tăng, bạn tối ưu theo p95, chi phí trên lần phản hồi thành công, hay cả ba?'
+  ],
+  tags: ['CI', 'Monorepo', 'Build performance', 'Runner', 'Remote cache', 'Kubernetes', 'Developer experience']
+},
+{
+  id: 'devops-303',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Bạn đã có image distroless non-root, quét CVE và SBOM trong CI, nhưng sau deploy phát hiện CVE mới trong base image hoặc JAR đang chạy; tag image là mutable và không rõ Pod nào chạy digest nào. Bạn đảm bảo image đang chạy khớp image đã quét/ký và xử lý CVE mới trong production thế nào?',
+  a: `**Tóm tắt:** Tag mutable khiến image đã quét có thể không phải image đang chạy; phải deploy theo digest, ký/attest, chặn admission khi không hợp lệ và kiểm tra runtime. Khi CVE mới xuất hiện, map digest -> SBOM -> workload, đánh giá khả năng khai thác, rồi rebuild/patch, canary, rollout; nếu không sửa được ngay thì virtual patch/giới hạn tiếp cận có hạn và owner, không exception vô thời hạn.
+### Thuật ngữ từ đầu
+Digest là hash nội dung image, ví dụ sha256:...; hai image cùng digest thì cùng nhị phân, còn tag như latest hay 1.2.3 có thể trỏ tới digest khác lúc khác. SBOM (bill of materials) là danh sách thành phần/thư viện trong image. Attestation là metadata kèm theo chứng minh build đã chạy từ source/commit nào, có thể kèm chữ ký. Signature bằng cosign giúp người nhận kiểm tra ai tạo image. Admission controller là thành phần Kubernetes chặn Pod/Workload trước khi tạo. CVE là lỗ hổng đã được ghi nhận; base image là hình nền chứa OS/hạ tầng; transitive dependency là thư viện đến từ thư viện khác. VEX là tài liệu nói "không bị ảnh hưởng vì lý do gì"; virtual patch là vá bằng cấu hình/tường lửa thay vì sửa code.
+### Vì sao tag và quét trong CI không đủ
+CI quét tag latest hoặc 1.2.3, nhưng deploy engine pull lại tag lúc deploy và nhận digest khác; registry mirror có thể rebuild/retag; node cache có thể dùng layer cũ; image build xong nhưng không redeploy; SBOM không gắn với digest nên không biết Pod nào chạy bản có CVE. Quét trong CI chỉ nói về ảnh tại thời điểm quét, không phải ảnh đang chạy. Cần deploy theo digest đầy đủ (repo@sha256:...), tag chỉ để con người đọc, và kiểm tra digest thực tế trong Pod. Dùng digest không tránh được node cache layer, nhưng nội dung image đã cố định; nếu cần chắc, bật pull khi khởi động và kiểm tra imageID.
+### Luồng tin cậy từ build tới runtime
+~~~seq
+title: Chuỗi tin cậy image từ build tới runtime
+actors: Build | Registry | Admission | Pod
+Build -> Registry: đẩy image theo digest
+Registry -> Scanner: quét và gắn SBOM
+Scanner -> Build: kết quả quét và attestation
+Build -> Registry: ký image và attestation
+Admission -> Pod: chỉ chạy image đã ký và đúng digest
+Pod -> Pod: kiểm tra user, rootfs và version
+~~~
+Điểm cốt lõi: mỗi mắt xích phải kiểm tra được bằng dữ liệu, không bằng niềm tin vào tag. Admission có từ chối image không ký, không có attestation, dùng latest, hoặc không thỏa securityContext; registry bật tag immutable và quét liên tục; Pod hiển thị digest để đối chiếu.
+### Kiểm tra runtime, không chỉ cấu hình
+- Đối chiếu: {{kubectl get pod -o jsonpath}} để xem image và imageID, so với digest đã duyệt; danh sách Pod theo workload/clúster và môi trường. Nếu nhiều registry/mirror, xác nhận digest cùng bản gốc.
+- User/rootfs: distroless thường không có shell; dùng ephemeral container/share process namespace hoặc sidecar debug cùng image để chạy {{id}}, kiểm tra UID thật (không chỉ tin {{runAsNonRoot}}), kiểm tra đường ghi cần thiết ({{/tmp}}, thư mục app) và capability. read-only rootfs có thể làm app chết nếu không có tmpfs/đường ghi đã khai báo.
+- Phiên bản/build ID: health endpoint hoặc env/banner ghi build ID/digest; so với bản mong đợi. SBOM gắn theo digest để tra component/CVE.
+- Admission policy: yêu cầu chữ ký/attestation, chặn latest, yêu cầu non-root/read-only/capability drop phù hợp; dùng Kyverno/OPA hoặc admission webhook. Kiểm tra cả image pull secret và registry mirror; policy không kiểm soát được cache layer thì vẫn cần digest.
+### Xử lý CVE mới trong production
+1. Phát hiện và phạm vi: quét liên tục/registry/advisory; lấy SBOM theo digest, map digest -> Pod/workload/clúster/môi trường; xác nhận component có thật trong image chạy, không chỉ trong SBOM của bản build khác.
+2. Đánh giá: severity CVSS, khả năng khai thác thực tế (kèm danh sách lý do bị exploit nếu có), reachability (code/path có dùng không), mạng/đường tiếp cận, dữ liệu/nhạy cảm, thời gian sửa. CVE trong thư viện không dùng vẫn có thể làm gate đỏ; cần VEX/justification nhưng có hạn và owner.
+3. Chọn cách: rebuild/patch là ưu tiên (base image mới, dependency upgrade); nếu không fix ngay, tắt tính năng/đường gọi, giới hạn mạng, virtual patch bằng WAF/IPS/network policy; accept chỉ khi có điều kiện, hạn ngắn, owner và theo dõi. Có khai thác thực tế thì xử lý khẩn, không chờ kế hoạch.
+4. Sửa và phát hành: build lại từ base/dependency đã patch, build tái lập nếu được, sinh SBOM, quét, ký/attest, canary 1-5% theo metric lỗi/độ trễ/khởi động, tiếp tục hoặc rollback, deploy bằng digest cho mọi Pod, giữ image cũ để rollback, kiểm tra runtime/user/rootfs/digest. Đừng bỏ qua ký/scan ở đường khẩn; nếu buộc phải nhanh, ghi rõ ngoại lệ và xử lý ngay sau.
+5. Đóng sự cố: thông báo theo quy trình, cập nhật VEX/exception có hạn, hậu kiểm, thêm test/regression, điều chỉnh gate và continuous scan.
+### Bảng quyết định
+| Tình huống | Hành động mặc định | Lý do |
+|---|---|---|
+| CVE Critical có fix, đang khai thác | Rebuild/patch, canary, rollout nhanh | Giảm rủi ro thực tế |
+| CVE High có fix nhưng chưa khai thác | Lên kế hoạch trong hạn chính sách, canary | Cân bằng rủi ro/độ ổn định |
+| CVE không fix, không reachability | VEX/accept có hạn, theo dõi | Tránh sửa vô ích, vẫn có kiểm soát |
+| Không fix, reachability cao | Virtual patch/tắt tính năng/giới hạn mạng | Hạ đường tiếp cận ngay |
+| Image không ký/không SBOM | Chặn hoặc tín hiệu bất thường | Không tin được nguồn gốc |
+### Pitfall production
+- Tag mutable/mirror: image đã quét không phải image chạy; deploy theo digest.
+- Chỉ quét CI, không quét registry/liên tục; CVE xuất hiện sau deploy không ai biết.
+- SBOM thiếu base OS hoặc không gắn digest; không map được Pod.
+- Scanner báo false positive/negative; exception permanent; "no fix" vô thời hạn.
+- Emergency rebuild bỏ qua ký/scan/SBOM, rồi không cập nhật catalog.
+- Runtime vẫn root hoặc rootfs ghi được dù securityContext tưởng chặt; distroless không shell nên khó debug nếu không có ephemeral container.
+- Build xong nhưng không redeploy, hoặc redeploy tag khác digest; multi-cluster/menu/architecture khác.
+- Rebuild xong nhưng digest thay đổi, admission/chính xác vẫn trỏ bản cũ; kiểm tra imageID.
+- Secret/entropy trong image, cache layer chứa file nhạy, SBOM không cập nhật.
+### Ví dụ đời thực
+Service thanh toán 12 Pod trên 3 clúster. Một CVE Critical trong JAR JSON parser có bản vá; SBOM cho thấy 9 Pod chạy digest cũ, 3 Pod đã chạy bản mới. Ba bản mới thoát; chín bản cũ cần xử lý. Hành động: xác nhận component có dùng, mức độ tiếp cận, rebuild 20 phút, quét 3 phút, ký 2 phút, canary 2/9 trong 10 phút, metric lỗi/độ trễ/startup tốt, rollout 9 Pod theo digest, tổng khoảng 55 phút, 0 downtime, 0 giao dịch lỗi do CVE; 2 request retry do rollout Pod không phải lỗi dữ liệu. Một service khác có CVE OS trong base image không fix nhanh, dùng virtual patch/giới hạn mạng trong 24 giờ và lập rebuild khẩn. Sau đó gắn SBOM theo digest, bật quét registry, admission yêu cầu digest/ký, và game day thử tình huống này. Con số là ví dụ; phải thay bằng số thật.
+### Code Java: kiểm tra UID thật khi distroless không có shell
+~~~java
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** In UID thật của process; distroless không có shell nên dùng container tạm để kiểm tra. */
+public class RuntimeIdentityCheck {
+    public static void main(String[] args) throws IOException {
+        String status = Files.readString(Path.of("/proc/self/status"));
+        String uid = status.lines().filter(l -> l.startsWith("Uid:")).findFirst().orElse("Uid: ?");
+        System.out.println(uid.trim()); // Uid: 10001 10001 10001 10001 -> non-root
+    }
+}
+~~~
+{{/proc/self/status}} là tệp hệ thống mô tả tiến trình; dòng {{Uid:}} có UID thật, UID hiệu lực, UID lưu và UID suid. Nếu không phải 0 thì process không chạy root; nhưng quyền ghi/rootfs vẫn phải kiểm tra qua cấu hình và đường dùng.
+### Trả lời mẫu khi phỏng vấn
+Tôi không tin tag, tôi deploy theo digest và dùng SBOM gắn digest để biết ai chạy gì. CI quét thì chưa đủ, tôi bật quét liên tục, ký/attest và chặn admission nếu không hợp lệ; runtime tôi kiểm tra digest, UID thật, rootfs và build ID. Khi CVE mới, tôi map digest tới Pod và môi trường, xác nhận component có thật trong image đang chạy, rồi đánh giá khả năng khai thác và reachability. Ưu tiên rebuild/patch, canary rồi rollout; nếu không fix ngay thì virtual patch/giới hạn mạng, có hạn và owner. Đường khẩn vẫn ký/scan nếu có thể, ghi ngoại lệ và hậu kiểm. Tôi cũng chuẩn bị quy trình cho nhiều clúster/mirror và kiểm tra lại imageID sau deploy. Tôi cũng phân biệt CVE trong base OS và JAR: OS cần rebuild base, JAR có thể upgrade dependency, và tôi không gộp hai loại vào một mốc deploy nếu làm chậm xử lý khẩn. Đây là câu trả lời khoảng 165 từ.
+> Senior tip: Image an toàn là chuỗi, không phải một bước quét. Nếu tag, SBOM, signature và digest runtime không khớp nhau, bạn đang bảo vệ một ảnh mà production không chạy.`,
+  follow: [
+    'Bạn làm gì khi CVE chỉ có trong base OS và không có bản vá base image trong vài giờ?',
+    'Làm sao admission chặn image không ký mà vẫn không làm triển khai khẩn chậm?',
+    'Khi rebuild xong, bạn xác minh thế nào là image chạy đúng là image vừa build?'
+  ],
+  tags: ['Container image', 'CVE', 'SBOM', 'Supply chain', 'Digest', 'Distroless', 'Production incident']
+},
+{
+  id: 'devops-304',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn vận hành API thanh toán, consumer Kafka, batch đối soát đêm và báo cáo tự động. SLO theo HTTP không bao phủ được hệ thống bất đồng bộ và batch: bạn đặt SLI/SLO/error budget cho từng lớp, cảnh báo theo burn-rate tương ứng (freshness, completeness, lag) và làm sao page hiếm mà vẫn bắt lỗi âm ỉ, kèm game day?',
+  a: `**Tóm tắt:** HTTP chỉ đo request; hệ thống bất đồng bộ và batch thất bại bằng dữ liệu trễ, thiếu, sai hoặc không đến đúng hạn. Tôi đặt SLI riêng cho từng lớp: API thành công/độ trễ, consumer theo độ tuổi event và tỉ lệ xử lý lỗi, batch theo đúng hạn, độ đầy đủ và đối soát. Error budget tính bằng đơn vị lỗi có ý nghĩa (request lỗi, phút trễ, bản ghi thiếu); burn rate là tốc độ đốt budget so với mức cho phép. Page chỉ khi ảnh hưởng khách hàng/ngân hàng hoặc cháy nhanh; phần bão hòa/capacity đi ticket. Kèm runbook và game day để kiểm tra ngưỡng, phát hiện và quy trình.
+### Vì sao SLO HTTP không đủ
+Batch không có request để đếm; nó chạy theo lịch, có thể mất vài giờ mới biết lỗi. Consumer Kafka không có "request người dùng"; lag có thể tăng cố ý khi backpressure hoặc khi tải thấp; exit code 0 của job không có nghĩa dữ liệu đúng/đủ. Đếm lỗi HTTP hoặc lỗi consumer rời rạc có thể bỏ sót dữ liệu trễ/sai. Cần SLI đo kết quả cuối mà người/business quan tâm: dữ liệu đến hạn, đủ, đúng, và độ tuổi của dữ liệu. SLO là cam kết nội bộ cho SLI trong cửa sổ; error budget là phần lỗi/trễ được phép; burn rate là tốc độ đốt so với bình thường.
+### Đo từng lớp
+- API: tỉ lệ request tốt (2xx/3xx và nhanh hơn ngưỡng) trên tổng request; lỗi nghiệp vụ riêng; latency qua histogram, không chỉ trung bình. Cửa sổ 5m/1h/6h/3d tùy ngưỡng.
+- Kafka: độ tuổi event (thời điểm từ lúc tạo đến lúc xử lý/xong) là SLI freshness; tỉ lệ event đã xử lý trong ngưỡng trên tổng event. Lag là tín hiệu bão hòa, không nên chỉ lag tuyệt đối: lag có thể tăng khi tải cao là bình thường; xem tốc độ tăng, tỉ lệ event quá ngưỡng, tốc độ consume/produce, lỗi/DLQ, rebalance phân vùng. Với nhiều partition, dùng phân bố/max/percentile và tốc độ tăng, không cộng trung bình vô căn cứ.
+- Batch: completion đúng hạn (bài chạy xong trước deadline), completeness (bản ghi/amount xử lý được trên tổng dự kiến), đối soát (chênh lệch/số dư), freshness dữ liệu xuống downstream. Đo progress/ETA theo thời lượng, không chỉ cuối job; job một lần nên dùng ngân sách theo lần chạy và tổng hợp theo tháng. Xử lý partial success/retry/idempotent; đừng coi "job chạy" là thành công.
+### Burn-rate cho batch/async
+Với SLI tỉ lệ, burn rate = tỉ lệ lỗi quan sát / tỉ lệ lỗi cho phép (1 - SLO). Ví dụ SLO freshness 99,5% event xử lý trong 5 phút, 5% event quá 5 phút -> burn 10x. Với batch lateness: đặt ngân sách trễ cho phép (ví dụ 2 phút/lần) và burn = trễ thực tế / trễ cho phép; 30 phút trễ với 2 phút cho phép -> 15x. Với completeness: SLO 99,9% bản ghi, 19,9/20 triệu -> 0,5% thiếu -> burn 5x; 19,5/20 triệu -> 2,5% thiếu -> burn 25x. Lag tuyệt đối không phải tỉ lệ: dùng "tỉ lệ event quá tuổi ngưỡng" hoặc "số phút vượt freshness" như SLI; lag chỉ là cảnh báo bão hòa/capacity.
+Dùng nhiều cửa sổ: 1h/5m cho sự cố lớn (page), 6h/30m cho cháy chậm, 3d/6h cho ticket. Với batch, chọn cửa sổ khớp lịch chạy (một lần chạy, một shift) thay vì arbitrary; cửa sổ quá ngắn với số event ít cho nhiễu thống kê, dùng cửa sổ dài/ngưỡng tuyệt đối. Kết hợp ETA/deadline: nếu ETA vượt deadline hoặc downstream cần dữ liệu trước đó, page; nếu chỉ lag/capacity, ticket.
+### Tầng cảnh báo
+Page: ảnh hưởng khách hàng/ngân hàng, thanh toán lỗi, đối soát trễ quá hạn, báo cáo không có dữ liệu đúng khi cần, cháy budget nhanh. Ticket: capacity, lag tăng, DLQ tăng, một partition, cảnh báo bão hòa trước khi ảnh hưởng. Gắn owner/runbook theo lớp; inhibit/gộp cảnh báo cùng nguyên nhân; escalation rõ; không page cả việc scale CPU. Runbook gồm cách kiểm tra, cách scale/retry/rerun, khi nào escalate, dữ liệu cần lấy. Game day: ngắt consumer, tăng tải, làm chậm dependency, rebalance phân vùng, retry storm, chạy batch lại; kiểm tra ngưỡng fire đúng tầng, runbook dùng được, đo thời gian phát hiện/số page; lặp định kỳ và sau thay đổi lớn.
+### Bảng SLI/SLO
+| Lớp | SLI | SLO gợi ý | Đơn vị budget | Page | Ticket |
+|---|---|---|---|---|---|
+| API thanh toán | Request tốt/tổng | 99,95% | Request lỗi | Burn cao + ảnh hưởng | Burn chậm/capacity |
+| Kafka | Event trong tuổi ngưỡng/tổng | 99,5% | Event lỗi/trễ | Burn cao, DLQ tăng | Lag/capacity |
+| Batch đối soát | Chạy đúng hạn/trần chạy | 99% | Lần trễ/phút trễ | Trễ quá hạn/ảnh hưởng báo cáo | ETA/rate giảm |
+| Báo cáo | Dữ liệu đủ/đúng khi cần | 99% | Lần thiếu/sai | Thiếu dữ liệu khi cần | Chạy lại/repair |
+### Pitfall production
+- Alert lag tuyệt đối: lag tăng là bình thường khi tải cao; page vì lag là bão hòa/capacity, không phải lỗi người dùng.
+- Đếm lỗi rời rạc, bỏ sót dữ liệu trễ/sai; exit 0 nhưng completeness/đối soát sai.
+- Window quá ngắn với ít event -> alert giả; window quá dài -> trễ phát hiện; chọn theo tải và mức chấp nhận.
+- Retry/duplicate làm nhiễu SLI; DLQ im lặng; rebalance phân vùng làm lag nhảy tạm.
+- Đổi timezone/DST, métrik thiếu cho job cũ, batch chồng lấn, nhiều lần chạy.
+- Burn rate trên tỉ lệ gần 100% rất nhạy; budget chia chung nhiều service không có owner.
+- Không có game day/runbook; on-call không biết nên scale, retry hay rerun.
+### Ví dụ đời thực
+Đối soát đêm 20 triệu bản ghi, chạy 01:00, hạn 05:00, báo cáo cần 06:00. Ở 03:30 mới xong 12 triệu, tốc độ 60k/phút, ETA khoảng 05:43 (43 phút trễ). Hệ thống tạo ticket vì ETA vượt hạn; 04:10 vẫn dự trễ 30 phút và báo cáo có nguy cơ, nên page. On-call thêm consumer/tối ưu, tốc độ lên khoảng 100k/phút, hoàn tất khoảng 05:30, tức 30 phút trễ; completeness 19,98/20 triệu (99,9%), thiếu 20 nghìn bản ghi, đối soát thấy 18 nghìn chênh lệch, chạy lại idempotent. Freshness burn khoảng 15x (30 phút trễ / 2 phút cho phép), completeness burn khoảng 1x. Sự cố kéo dài khoảng 2,5 giờ, có sửa dữ liệu; sau đó thêm metric progress/ETA, cảnh báo ETA vượt hạn, và game day thử ngắt consumer/tăng tải. Con số là ví dụ; phải thay bằng số thật và kiểm tra ngân sách.
+### Code Java: tính burn rate từ tỉ lệ lỗi
+~~~java
+import java.util.*;
+
+/** Tính burn rate từ tỉ lệ lỗi quan sát và tỉ lệ lỗi cho phép. */
+public class BurnRate {
+    record Window(String name, long bad, long total, double allowedFraction) {}
+
+    static double burn(Window w) {
+        if (w.total() <= 0) throw new IllegalArgumentException("total phải > 0");
+        double observed = (double) w.bad() / w.total();
+        return observed / w.allowedFraction();
+    }
+
+    public static void main(String[] args) {
+        Window kafka = new Window("kafka-5m", 2000, 10_000, 0.005); // 0,5% lỗi cho phép
+        System.out.printf("burn=%.1fx%n", burn(kafka)); // 40,0x -> page
+    }
+}
+~~~
+Ví dụ 2000/10000 là 20% event lỗi/trễ, cho phép 0,5%, nên burn 40x. Với batch, cùng công thức nhưng đơn vị là lần chạy/phút trễ/bản ghi; đừng áp máy móc cho lag tuyệt đối.
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt SLI theo lớp, không dùng một SLO HTTP cho tất cả: API đo request tốt, consumer đo độ tuổi event và lỗi, batch đo đúng hạn, completeness và đối soát. Error budget tính bằng đơn vị lỗi có ý nghĩa; burn rate là tỉ lệ lỗi quan sát chia cho mức cho phép, dùng nhiều cửa sổ khớp lịch chạy. Với batch, tôi dùng ngân sách trễ cho phép thay vì lag tuyệt đối; với Kafka, đo tỉ lệ event quá tuổi ngưỡng. Page chỉ khi ảnh hưởng khách hàng/ngân hàng hoặc cháy nhanh; lag/capacity đi ticket và có runbook. Tôi kèm game day để kiểm tra ngưỡng, phát hiện và quy trình, và đo thời gian phát hiện/số page. Tôi cũng thống nhất với business đơn vị lỗi và mức trễ chấp nhận trước khi bật alert. Tôi cũng đo thời gian phát hiện và thời gian phản hồi, không chỉ số page. Đây là câu trả lời khoảng 164 từ.
+> Senior tip: SLO cho hệ thống bất đồng bộ phải đo "kết quả có đến đúng hạn, đủ, đúng", không phải "có request hay không". Nếu chỉ alert lag, bạn sẽ báo động khi backpressure bình thường và im lặng khi dữ liệu trễ nhưng lag chưa vượt ngưỡng.`,
+  follow: [
+    'Bạn đặt ngưỡng page/ticket cho freshness khi batch chạy theo lịch mỗi đêm và lag tăng vào giờ cao điểm?',
+    'Làm sao tránh burn rate giả do ít event/retry/duplicate khi cửa sổ ngắn?',
+    'Game day nào cho batch/consumer và bạn đo thành công bằng chỉ số nào?'
+  ],
+  tags: ['SLO', 'SLI', 'Error budget', 'Burn rate', 'Batch', 'Kafka', 'Freshness']
+},
+  {
+    id: 'devops-305',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Team chia test chạy song song trên CI (forkCount, chia shard) để giảm CI từ 25 phút xuống dưới 10 phút, nhưng test lại fail ngẫu nhiên chỉ ở CI, chạy lại thì pass, chạy local theo thứ tự thì pass. Bạn chẩn đoán và sửa thế nào?',
+    a: `**Tóm tắt:** Test fail ngẫu nhiên chỉ khi chạy song song trên CI thường do các test chia sẻ trạng thái (cùng cơ sở dữ liệu test, cùng cổng, biến static mutable) hoặc phụ thuộc thứ tự chạy. Sửa bằng cách tách trạng thái cho mỗi shard (cơ sở dữ liệu/schema riêng, cổng tự do), không dùng biến static chia sẻ, determin thi thứ tự và dọn dẹp sau mỗi test.
+
+### Hiểu nhanh
+Hãy hình dung nhiều người thi cùng một phòng nhưng dùng chung một tờ giấy scratch. Người A viết đáp án lên tờ, người B xóa và viết đáp án của mình, kết quả mỗi người chỉ thấy nửa chừng và sai khác nhau khi cùng lúc viết. Test song song cũng vậy: nếu hai test cùng ghi vào cùng một bảng test hoặc cùng một cổng, chúng đâm vào nhau và fail ngẫu nhiên, dù chạy riêng lẻ mỗi test đều pass.
+
+### Thuật ngữ
+- **forkCount / maxParallelForks**: số JVM con chạy test song song trong Surefire (Maven) hay Gradle.
+- **Test sharding**: chia bộ test thành từng phần chạy trên nhiều job/runner, tổng thời gian bằng phần chậm nhất.
+- **Test isolation**: mỗi test chạy độc lập, không phụ thuộc trạng thái từ test khác và không để lại trạng thái ảnh hưởng test khác.
+- **Shared mutable state**: biến static, singleton, file tạm chung, cổng cố định được nhiều test cùng đọc/ghi.
+- **Deterministic ordering**: thứ tự chạy test cố định, có thể dự đoán trước.
+- **Testcontainers**: thư viện chạy database/broker thực trong container cho test integration, có thể dùng lại (reuse) giữa các class.
+
+### Vì sao test chỉ fail ở CI khi chạy song song
+Local chạy test thường tuần tự trên một JVM, một cơ sở dữ liệu test, một cổng. CI chạy nhiều JVM song song (forkCount lớn hơn 1) và nhiều job (shard). Nếu hai test:
+- cùng ghi vào bảng {{accounts}} trong cùng một cơ sở dữ liệu test → test sau đọc thấy dữ liệu của test trước, fail ngẫu nhiên tùy thứ tự hoàn thành.
+- cùng lắng nghe cổng 8080 → test thứ hai bind cổng thất bại.
+- cùng đọc/ghi biến static {{counter}} → giá trị bị nhiễu.
+- dùng file tạm {{/tmp/test-report.json}} chung → ghi đè lẫn nhau.
+CI failure lúc này không phải bug nghiệp vụ, mà là bug trạng thái dùng chung. Chạy lại pass vì thứ tự/shard thay đổi, có thể tránh va chạm.
+
+### Sửa: tách trạng thái cho mỗi shard
+~~~java
+// Sai: cổng cố định, trạng thái dùng chung
+int port = 8080;
+static int counter;
+
+// Đúng: cổng tự do, mỗi test tự quản lý
+int port = SocketUtils.findAvailableTcpPort();
+AtomicLong counter = new AtomicLong();
+~~~
+- Cơ sở dữ liệu: mỗi shard dùng schema riêng hoặc cơ sở dữ liệu Testcontainers riêng, dọn schema sau khi xong (drop schema / truncate bảng).
+- Không dùng biến static để truyền dữ liệu giữa test; mỗi test tự tạo dữ liệu của mình (fixture riêng).
+- Thứ tự chạy: ép deterministic nếu thực sự cần, hoặc thiết kế test không phụ thuộc thứ tự.
+- Testcontainers: dùng reuse.enable=true cho database nặng nhưng mỗi shard vẫn cần schema riêng để không ghi đè dữ liệu lẫn nhau.
+- Timeout cho mỗi class test: một test treo không giữ runner đến hết hạn job.
+
+### Bảng triệu chứng và sửa
+| Triệu chứng | Nguyên nhân | Sửa |
+|---|---|---|
+| Fail ngẫu nhiên ở CI, pass local | Cùng DB test, cùng cổng, static mutable | Tách DB/schema, cổng tự do, xóa static chia sẻ |
+| Fail tùy thứ tự chạy | Test A ghi dữ liệu Test B đọc | Mỗi test tự tạo fixture, không phụ thuộc thứ tự |
+| Một test treo giữ runner | Không có timeout | Đặt timeout cho class/method test |
+| Cache test kết quả cũ | Không xóa cache khi thay đổi | Cache key chứa hash source, invalidate đúng |
+
+### Câu trả lời sai phổ biến
+- "Chạy lại test flaky đủ nhiều lần sẽ pass": che bug, không sửa trạng thái dùng chung.
+- "Tăng forkCount càng nhanh": quá nhiều JVM trên runner ít CPU làm tranh chấp, test chậm hơn và timeout giả.
+- "Chỉ chạy test đơn lẻ, bỏ qua integration": bỏ lỗi tích hợp thực tế.
+
+### Lỗi hay gặp
+1. **Quên dọn schema Testcontainers sau mỗi shard**: dữ liệu tích lũy làm test sau fail. Cách xử lý: truncate hoặc drop schema trong {{@AfterAll}}.
+2. **Dùng cổng cố định cho server test**: shard khác đang dùng cổng → bind fail. Cách xử lý: {{SocketUtils.findAvailableTcpPort()}} hoặc random port.
+3. **Biến static giữ trạng thái giữa test**: JUnit tạo instance test mới nhưng static vẫn chia sẻ. Cách xử lý: dùng instance field, khởi tạo trong {{@BeforeEach}}.
+
+### Trả lời miệng 1 phút
+Test chỉ fail ở CI khi chạy song song thường do các test chia sẻ trạng thái: cùng cơ sở dữ liệu test, cùng cổng, biến static mutable, hoặc phụ thuộc thứ tự chạy. Local chạy tuần tự nên không gặp. Tôi sửa bằng cách tách trạng thái cho mỗi shard: mỗi shard dùng cơ sở dữ liệu/schema Testcontainers riêng và dọn sau khi xong, cổng tự do qua {{SocketUtils.findAvailableTcpPort()}}, không dùng biến static chia sẻ, mỗi test tự tạo fixture, và ép thứ tự deterministic nếu thực sự cần. Đồng thời đặt timeout cho từng class test để test treo không giữ runner. Kết quả là CI ổn định, song song thật sự giảm thời gian mà không che bug thật.
+
+### Ví dụ đời thực
+Triệu chứng: CI monorepo giảm từ 25 phút xuống 8 phút sau khi bật forkCount 8 và chia 4 shard, nhưng cứ 5 lần chạy thì có 1 test {{PaymentServiceIT}} fail ngẫu nhiên, chạy lại thì pass.
+
+Điều tra: log thấy hai test cùng ghi vào bảng {{payments_test}} trong cùng cơ sở dữ liệu Testcontainers, test sau đọc thấy hàng của test trước và assert sai. Cùng lúc, hai shard cố gắng bind cổng 9090 cho embedded server, thứ hai thất bại.
+
+Nguyên nhân gốc: trạng thái dùng chung giữa test song song (cùng DB, cùng cổng, static counter).
+
+Cách xử lý: mỗi shard dùng schema Testcontainers riêng, truncate bảng trong {{@AfterAll}}, cổng tự do, xóa static counter sang instance field.
+
+Kết quả đo được: 20 lần chạy CI liên tiếp không còn flaky, thời gian giữ ở 8-9 phút, feedback merge tin cậy.
+
+### Trả lời mẫu khi phỏng vấn
+Test chỉ fail ở CI khi chạy song song thường do các test chia sẻ trạng thái: cùng cơ sở dữ liệu test, cùng cổng, biến static mutable, hoặc phụ thuộc thứ tự chạy. Local chạy tuần tự nên không gặp. Tôi sửa bằng cách tách trạng thái cho mỗi shard: mỗi shard dùng cơ sở dữ liệu/schema Testcontainers riêng và dọn sau khi xong, cổng tự do qua {{SocketUtils.findAvailableTcpPort()}}, không dùng biến static chia sẻ, mỗi test tự tạo fixture, và ép thứ tự deterministic nếu thực sự cần. Đồng thời đặt timeout cho từng class test để test treo không giữ runner. Kết quả là CI ổn định, song song thật sự giảm thời gian mà không che bug thật. Đây là câu trả lời khoảng 150 từ.
+
+> Senior tip: Không chỉ bật song song và hy vọng nhanh. Hãy đo compile time, test time, cache hit và tỉ lệ flaky; flaky test quarantine là quick win tốt nhất (không tốn license, tác động lớn). Test không độc lập thì chạy song song càng nhanh càng fail càng nhiều.
+`,
+    follow: [
+      'Test flaky vì chia sẻ database: bạn chạy mỗi shard một database hay dùng schema riêng, và dọn dẹp như thế nào?',
+      'forkCount quá cao trên runner ít CPU có hại thế nào, và bạn chọn số fork như thế nào?',
+      'Test tuỳ thứ tự chạy: bạn ép thứ tự hay thiết kế test không phụ thuộc thứ tự? Vì sao?'
+    ],
+    tags: ['CI', 'Test', 'Parallel', 'Isolation', 'Flaky', 'JUnit', 'Testcontainers']
+  },
+  {
+    id: 'devops-306',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Team chuyển sang image distroless non-root read-only rootfs để nhỏ và an toàn. Lúc 2 sáng sự cố, on-call không thể {{kubectl exec}} (không shell), thiếu jcmd/jstack, Spring Boot không ghi được file temp/work, gọi HTTPS ra ngoài lỗi (thiếu CA cert). Bạn vận hành và debug như thế nào mà không phải rebuild image debug rồi deploy lại?',
+    a: `**Tóm tắt:** Image distroless non-root read-only rootfs bớt shell, công cụ và quyền ghi, nên khi sự cố on-call không thể {{kubectl exec}} hay chạy jcmd/jstack, và Spring Boot có thể crash vì cần ghi vào /tmp, thư mục work hoặc cache. Phải chuẩn bị trước: mount tmpfs/emptyDir cho đường dẫn cần ghi, đưa CA cert vào image, bật Actuator/JFR, và dùng ephemeral container có JDK cùng process namespace để chẩn đoán JVM.
+
+### Hiểu nhanh
+Hãy hình dung một căn hộ cao cấp đã khoá mọi cửa và cửa sổ (distroless, non-root, read-only rootfs): an toàn, nhưng khi có hỏa hoạn lúc nửa đêm, bao nhân viên không có chìa khoá (không shell), không có máy phát cháy (không jcmd), và không thể ghi ngày vào sổ nhật ký (không ghi /tmp). Vì vậy phải chuẩn bị trước: để một chìa khoá gấp (ephemeral container), cài camera báo (Actuator/JFR), và cho phép ghi vào một hộp tạm (tmpfs/emptyDir).
+
+### Thuật ngữ
+- **Distroless**: image chỉ chứa runtime cần thiết, không shell, không package manager, ít CVE hệ điều hành nhưng khó debug.
+- **Non-root**: process chạy với UID không phải 0, giảm thiệt hại nếu bị lỗ hổng RCE.
+- **Read-only rootfs**: filesystem gốc chỉ đọc, ngăn ghi mã độc, nhưng ứng dụng cần đường dẫn ghi tạm.
+- **tmpfs / emptyDir**: filesystem trong RAM hoặc ổ tạm của Pod, dùng cho /tmp, cache, JFR.
+- **Ephemeral container**: container debug gắn tạm vào Pod đang chạy, không sửa spec Pod.
+- **shareProcessNamespace**: Pod chia sẻ process namespace để ephemeral container thấy process của container chính.
+- **CA cert**: chứng chỉ CA dùng để xác thực kết nối HTTPS ra ngoài; distroless thường không có sẵn.
+- **JFR (Java Flight Recorder)**: ghi sự kiện JVM, có thể xuất ra file để phân tích sau.
+
+### Cấu hình Kubernetes cho image đã cứng
+~~~yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  allowPrivilegeEscalation: false
+volumeMounts:
+  - name: tmp
+    mountPath: /tmp
+  - name: work
+    mountPath: /app/work
+  - name: jfr
+    mountPath: /app/jfr
+volumes:
+  - name: tmp
+    emptyDir: {}
+  - name: work
+    emptyDir: {}
+  - name: jfr
+    emptyDir:
+      sizeLimit: 256Mi
+~~~
+- {{/tmp}}: Spring Boot và thư viện cần ghi file tạm; dùng emptyDir.
+- {{/app/work}}: embedded Tomcat work directory; dùng emptyDir.
+- {{/app/jfr}}: JFR ghi ra đây, giới hạn kích thước để không đầy ổ.
+- Không dùng {{hostPath}} vì nguy hiểm và không di động.
+
+### CA cert
+Distroless thường không chứa gói {{ca-certificates}}, nên ứng dụng gọi HTTPS ra ngoài (gọi API đối tác, S3, Vault) báo lỗi PKIX. Cách xử lý: copy file CA cert (cacerts của JDK hoặc bundle PEM) vào image trong multi-stage build, và đặt {{javax.net.ssl.trustStore}} hoặc {{SSL_CERT_FILE}} trỏ tới file đó. Không cài {{curl}}/{{openssl}} vào image production.
+
+### Debug không shell
+- **Actuator**: bật endpoint {{/actuator/threaddump}}, {{/actuator/heapdump}}, {{/actuator/mappings}} trên port quản lý riêng, bảo vệ bằng auth. Đây là cách nhanh nhất lấy thread dump và heap dump mà không cần shell.
+- **JFR**: bật {{JFR.start}} trong ứng dụng hoặc tham số JVM, ghi ra {{/app/jfr}} (emptyDir), sau đó tải file về phân tích bằng JMC.
+- **Ephemeral container JDK**: gắn container có JDK (ví dụ {{eclipse-temurin:21-jdk}}) cùng process namespace, dùng {{jcmd 1 Thread.print}} hoặc {{jcmd 1 GC.heap_dump}}. Lưu ý jcmd chỉ attach được khi chạy cùng UID với process ứng dụng, nên đặt {{runAsUser}} trùng và có thể cần {{shareProcessNamespace: true}}.
+- {{/proc/1/root}}: từ ephemeral container, đọc filesystem của container chính qua {{/proc/1/root}} (PID 1 là ứng dụng).
+
+~~~bash
+kubectl debug -it payment-7d9f8 -n payments \\
+  --image=eclipse-temurin:21-jdk --target=app -- sh
+# trong container debug, cùng PID namespace:
+jcmd 1 Thread.print -f /app/jfr/dump.txt
+jcmd 1 GC.heap_dump /app/jfr/heap.hprof
+~~~
+
+### Câu trả lời sai phổ biến
+- "Cài shell và jcmd vào image production cho tiện debug": vi phạm nguyên tắc image tối giản, tăng bề mặt tấn công.
+- "Không cần {{/tmp}} vì Spring Boot chạy từ JAR": embedded Tomcat và một số thư viện vẫn ghi vào {{/tmp}}, crash khi read-only rootfs.
+- "Debug bằng rebuild image và deploy lại": quá chậm, và sự cố lúc 2 sáng không đợi được.
+
+### Lỗi hay gặp
+1. **readOnlyRootFilesystem bật mà không mount {{/tmp}}**: Spring Boot crash khi khởi động (embedded Tomcat không tạo work dir). Cách xử lý: mount emptyDir vào {{/tmp}} và work dir.
+2. **jcmd attach fail vì khác UID**: ephemeral container chạy root nhưng ứng dụng chạy UID 10001, jcmd báo không thể attach. Cách xử lý: đặt ephemeral container cùng UID hoặc dùng Actuator.
+3. **Thiếu CA cert**: gọi HTTPS ra ngoài lỗi PKIX, nghi ngờ mạng hay đối tác. Cách xử lý: đưa CA cert vào image và thiết lập trustStore.
+4. **JFR ghi đè file cũ hoặc đầy ổ**: đặt sizeLimit và tên file có timestamp.
+
+### Trả lời miệng 1 phút
+Image distroless non-root read-only rootfs an toàn nhưng khó debug: không có shell để {{kubectl exec}}, thiếu jcmd/jstack, và Spring Boot cần ghi vào {{/tmp}}, work directory và có thể cần CA cert để gọi HTTPS. Tôi chuẩn bị trước bằng cách mount emptyDir vào {{/tmp}}, work dir và thư mục JFR, đưa CA cert vào image, bật Actuator (threaddump/heapdump) và JFR. Khi sự cố, tôi dùng ephemeral container có JDK cùng process namespace để chạy jcmd vào PID 1 (cần cùng UID), hoặc lấy thread dump qua Actuator. Không rebuild image debug rồi deploy lại, vì quá chậm. Trade-off là cần chuẩn bị runbook và các endpoint debug trước khi sự cố xảy ra.
+
+### Ví dụ đời thực
+Triệu chứng: sau khi chuyển service thanh toán sang image distroless non-root read-only rootfs, lúc 2 sáng on-call không {{kubectl exec}} được (không shell), jcmd thiếu, và service vừa crash vì không ghi vào {{/tmp}} (read-only rootfs); đồng thời gọi API đối tác HTTPS lỗi PKIX.
+
+Điều tra: log ứng dụng báo {{java.nio.file.AccessDeniedException: /tmp}} và {{PKIX path building failed}}. Kiểm tra Pod spec có {{readOnlyRootFilesystem: true}} và không có volumeMount {{/tmp}}; image distroless không có {{cacerts}}.
+
+Nguyên nhân gốc: image quá cứng không cho phép ghi tạm và thiếu CA cert; không có phương án debug trước.
+
+Cách xử lý: rebuild image với CA cert, thêm volumeMount emptyDir vào {{/tmp}} và work dir, bật Actuator threaddump/heapdump và JFR. Lần sau sự cố, dùng ephemeral container JDK lấy thread dump qua {{/proc/1/root}}, không cần shell trong image gốc.
+
+Kết quả đo được: không còn crash do read-only rootfs, gọi HTTPS OK, on-call lấy thread dump trong 5 phút qua ephemeral container thay vì rebuild image (tiết kiệm khoảng 20 phút).
+
+### Trả lời mẫu khi phỏng vấn
+Image distroless non-root read-only rootfs an toàn nhưng khó debug: không có shell để {{kubectl exec}}, thiếu jcmd/jstack, và Spring Boot cần ghi vào {{/tmp}}, work directory và có thể cần CA cert để gọi HTTPS. Tôi chuẩn bị trước bằng cách mount emptyDir vào {{/tmp}}, work dir và thư mục JFR, đưa CA cert vào image, bật Actuator (threaddump/heapdump) và JFR. Khi sự cố, tôi dùng ephemeral container có JDK cùng process namespace để chạy jcmd vào PID 1 (cần cùng UID), hoặc lấy thread dump qua Actuator. Không rebuild image debug rồi deploy lại, vì quá chậm. Trade-off là cần chuẩn bị runbook và các endpoint debug trước khi sự cố xảy ra. Đây là câu trả lời khoảng 155 từ.
+
+> Senior tip: An toàn và khả năng chẩn đoán không phải trade-off nếu thiết kế trước: để {{/tmp}} có giới hạn, đóng gói CA cert, và tập cho on-call ba lệnh {{kubectl debug}} + Actuator. Viết runbook vào tài liệu vì lúc 2 sáng không ai nhớ cú pháp.
+`,
+    follow: [
+      'readOnlyRootFilesystem bật mà Spring Boot crash khởi động, bạn mount đường dẫn nào và dùng volume loại gì?',
+      'jcmd attach fail vì khác UID, bạn xử lý thế nào và alternativa là gì?',
+      'Distroless gọi HTTPS ra ngoài lỗi PKIX, gốc rễ là gì và bạn sửa không cài curl vào image?'
+    ],
+    tags: ['Docker', 'Distroless', 'Security', 'Kubernetes', 'kubectl debug', 'JFR']
+  },
+  {
+    id: 'devops-307',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Hệ thống phục vụ nhiều phân khúc khách hàng (VIP, thường) và có nhiều SLO cùng lúc. Bạn viết alert theo burn-rate theo từng tier, page sớm khi burn rate tier cao cao dù tổng thể ổn, và không gây mệt mỏi với tổng thể; kèm error budget policy và game day.',
+    a: `**Tóm tắt:** Không dùng một SLO chung cho toàn hệ thống. Mỗi tier khách hàng (VIP, thường) và mỗi journey quan trọng (thanh toán, đối soát) có SLI/SLO riêng. Burn-rate được tính theo từng tier, page khi burn rate tier cao vượt ngưỡng (dù tổng hệ thống ổn), còn spike nhỏ của tổng thể chỉ tickets. Error budget hết thì ưu tiên ổn định hơn tính năng (đóng băng feature), và có runbook + game day để kiểm tra.
+
+### Hiểu nhanh
+Hãy hình dung ngân hàng có hai loại khách hàng: khách VIP được hẹn giờ trước và dịch vụ nhanh, khách thường xếp hàng thường. Nếu chỉ đếm tổng số khách được phục vụ, lúc cao điểm tổng thể nhìn ổn nhưng nhóm VIP đã chờ lâu quá hạn. Burn-rate theo tier giống có đồng hồ riêng cho mỗi nhóm: nhóm nào đốt ngân sách lỗi nhanh thì cảnh báo nhóm đó, không làm toàn bộ hệ thống báo động.
+
+### Thuật ngữ
+- **SLI (Service Level Indicator)**: chỉ số đo trải nghiệm, ví dụ tỉ lệ request thành công và nhanh hơn ngưỡng.
+- **SLO (Service Level Objective)**: mục tiêu cho SLI trong cửa sổ thời gian, ví dụ 99,9% trong 30 ngày.
+- **Error budget**: phần lỗi được phép (1 − SLO), ví dụ 0,1% tương đương khoảng 43 phút mỗi 30 ngày.
+- **Burn rate**: tốc độ đốt error budget so với tốc độ bình thường, burn = tỉ lệ lỗi quan sát / tỉ lệ lỗi cho phép.
+- **Tier khách hàng**: phân nhóm (VIP, doanh nghiệp, thường) có SLO khác nhau.
+- **Multi-window burn rate**: dùng nhiều cửa sổ (1 giờ + 5 phút, 6 giờ + 30 phút) vừa bắt sự cố lớn vừa bắt lỗi âm ỉ.
+- **Error budget policy**: quy định khi hết budget (ví dụ đóng băng phát hành tính năng mới, ưu tiên sửa lỗi).
+- **Inhibit / gộp cảnh báo**: khi nguyên nhân gốc cùng (ví dụ DB chết) thì chỉ gửi một cảnh báo, không spam.
+
+### Xây SLI/SLO theo tier
+~~~text
+Tier VIP (thanh toán): SLI = request tốt / tổng, SLO 99,99% 30 ngày, budget 0,01% (~4,3 phút/30 ngày)
+Tier thường: SLI = request tốt / tổng, SLO 99,9% 30 ngày, budget 0,1% (~43 phút/30 ngày)
+Journey đối soát đêm: SLI = bản ghi khớp / tổng, SLO 99,99%, budget nhỏ
+~~~
+- Không gộp tier khác nhau vào một SLI chung: lỗi của 1% khách VIP có thể ngập ngầm trong 99% khách thường, tổng SLI vẫn đẹp nhưng VIP đã chịu ảnh hưởng.
+- Mỗi tier có dashboard riêng và burn-rate riêng.
+
+### Burn-rate và ngưỡng page/ticket
+~~~text
+Cửa sổ 1h + 5m: burn ≥ 14,4x -> page (tiêu 2% budget trong 1 giờ)
+Cửa sổ 6h + 30m: burn ≥ 6x -> page ( cháy chậm)
+Cửa sổ 3d + 6h: burn ≥ 1x -> ticket (tiêu budget đều đặn)
+~~~
+- Tier VIP dùng ngưỡng thấp hơn (page sớm hơn) vì SLO chặt hơn.
+- Tổng hệ thống (tất cả tier) chỉ ticket khi burn chậm, không page mỗi spike nhỏ, tránh mệt mỏi.
+- Page khi ảnh hưởng khách hàng/ngân hàng hoặc cháy budget nhanh; ticket khi capacity, lag, DLQ tăng.
+
+### Error budget policy
+- Hết budget trong tháng → đóng băng phát hành tính năng mới, ưu tiên sửa lỗi và ổn định.
+- Quyết định do engineering + product ký trước, không bàn cãi mỗi lần sự cố.
+- Báo cáo hàng tháng: số budget còn lại, số page, MTTD, hành động cải thiện.
+
+### Câu trả lời sai phổ biến
+- "Một SLO chung cho toàn hệ thống đủ": bỏ sót nhóm nhỏ bị ảnh hưởng.
+- "Page mỗi khi có lỗi 5xx": gây mệt mỏi, phần lớn là nhiễu.
+- "Hết budget thì vẫn phát hành bình thường": lờ đi cam kết SLO.
+
+### Lỗi hay gặp
+1. **Ngưỡng burn rate giống nhau cho mọi tier**: tier thường có traffic lớn, burn rate thấp dù nhiều lỗi tuyệt đối; tier VIP traffic nhỏ, burn rate nhạy. Phải điều chỉnh theo tier.
+2. **Window quá ngắn với ít event**: notify giả do nhiễu thống kê, dùng cửa sổ dài hoặc ngưỡng tuyệt đối cho tier ít traffic.
+3. **Không có runbook**: page rồi on-call không biết làm gì. Mỗi alert phải kèm runbook và đường escalation.
+4. **Gộp inhibition sai**: khi DB chết, không inhibits được cảnh báo API, on-call nhận hàng chục cảnh báo cùng nguyên nhân.
+
+### Trả lời miệng 1 phút
+Tôi không dùng một SLO chung cho toàn hệ thống. Mỗi tier khách hàng (VIP, thường) và mỗi journey quan trọng (thanh toán, đối soát) có SLI/SLO riêng. Burn-rate tính theo từng tier, page khi burn rate tier cao vượt ngưỡng dù tổng hệ thống ổn; spike nhỏ của tổng thể chỉ tickets. Multi-window (1 giờ+5 phút, 6 giờ+30 phút, 3 ngày+6 giờ) vừa bắt sự cố lớn vừa bắt lỗi âm ỉ. Error budget hết thì đóng băng phát hành tính năng, ưu tiên ổn định, quy định được ký trước với product. Mỗi alert có runbook và escalation; dùng inhibit/gộp để không spam cùng nguyên nhân. Kết quả là page hiếm, chỉ page khi thật sự ảnh hưởng khách hàng, và có quy trình kiểm tra qua game day.
+
+### Ví dụ đời thực
+Triệu chứng: on-call nhận 40 cảnh báo/tuần (CPU > 80%, heap > 85%, 5xx đơn lẻ), phần lớn tự hết; sự cố thật (thanh toán VIP p99 tăng 5 giây) lại do khách báo vì tổng hệ thống ổn.
+
+Điều tra: SLI chung 99,95% nhìn đẹp, nhưng nhóm VIP (5% traffic) có tỉ lệ lỗi 2%, burn rate cao; tổng hệ thống bị ngập bởi traffic thường.
+
+Nguyên nhân gốc: không có SLO theo tier, alert dựa trên metric nền tảng chứ không phải trải nghiệm khách hàng.
+
+Cách xử lý: tách SLI theo tier, SLO VIP 99,99%, burn-rate riêng, page khi burn VIP ≥ 14,4x; chuyển CPU/heap sang dashboard; error budget hết thì đóng băng feature.
+
+Kết quả đo được: page giảm từ 40 xuống 3-4/tuần, 95% page dẫn hành công, phát hiện sự cố VIP trong 3 phút thay vì do khách báo.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không dùng một SLO chung cho toàn hệ thống. Mỗi tier khách hàng (VIP, thường) và mỗi journey quan trọng (thanh toán, đối soát) có SLI/SLO riêng. Burn-rate tính theo từng tier, page khi burn rate tier cao vượt ngưỡng dù tổng hệ thống ổn; spike nhỏ của tổng thể chỉ tickets. Multi-window (1 giờ+5 phút, 6 giờ+30 phút, 3 ngày+6 giờ) vừa bắt sự cố lớn vừa bắt lỗi âm ỉ. Error budget hết thì đóng băng phát hành tính năng, ưu tiên ổn định, quy định được ký trước với product. Mỗi alert có runbook và escalation; dùng inhibit/gộp để không spam cùng nguyên nhân. Kết quả là page hiếm, chỉ page khi thật sự ảnh hưởng khách hàng, và có quy trình kiểm tra qua game day. Đây là câu trả lời khoảng 165 từ.
+
+> Senior tip: Đo burn-rate theo tier không phải để page nhiều hơn, mà để page đúng nhóm bị ảnh hưởng và không làm mệt mỏi toàn bộ on-call khi chỉ một nhóm nhỏ có vấn đề. Game day định kỳ kiểm tra ngưỡng fire đúng tier và runbook dùng được.
+`,
+    follow: [
+      'Tier VIP traffic ít, burn-rate nhạy và dễ page giả, bạn xử lý thế nào?',
+      'Error budget hết: bạn đóng băng tính năng và ai quyết định?',
+      'Game day kiểm tra burn-rate alert theo tier như thế nào, đo thành công bằng chỉ số nào?'
+    ],
+    tags: ['SLO', 'SLI', 'Error budget', 'Burn rate', 'Alerting', 'Tier', 'On-call']
+  },
 );
