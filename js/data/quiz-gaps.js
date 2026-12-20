@@ -11107,5 +11107,235 @@ Request axios chưa hoàn thành: gán {{AbortController}} mỗi request, gọi 
 
 > Senior tip: luôn cặp {{addEventListener}} / {{removeEventListener}}; mỗi request axios dùng một {{AbortController}} và gọi {{abort()}} trong {{onUnmounted}}; thư viện thứ ba có hàm {{destroy()}} thì gọi nó trong {{onUnmounted}}.`
 },
+{
+  id: 'qz-remote-051',
+  topic: 'remote', level: 'mid',
+  q: `Bạn ở Việt Nam cần đồng nghiệp ở Mỹ cung cấp tài liệu kết nối API, họ sẽ đọc vào sáng hôm sau vì lệch múi giờ khoảng 12 giờ. Cách gửi yêu cầu nào giúp đồng nghiệp xử lý ngay mà không phải nhắn hỏi bạn lại?`,
+  options: [
+    'Gửi tin nhắn riêng (direct message) cho đồng nghiệp và bảo anh ấy xem khi tỉnh dậy',
+    'Đưa yêu cầu vào kênh công khai của nhóm: viết rõ bối cảnh tại sao cần, mục tiêu ra sao là xong, liên kết ticket hoặc tài liệu liên quan, và hạn cần xong tính theo giờ của cả hai bên',
+    'Gửi email riêng cho đồng nghiệp, không ghi liên kết ticket, hy vọng anh ấy tự tìm tài liệu',
+    'Chờ đến sáng hôm sau theo giờ Việt Nam mới gửi, để tránh làm phiền đồng nghiệp ngoài giờ'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Đưa yêu cầu vào kênh công khai của nhóm, viết rõ bối cảnh, mục tiêu, liên kết ticket/tài liệu, hạn tính theo cả hai múi giờ.**
+
+### Vì sao đúng
+**Kênh công khai** (public channel) là nơi mọi thành viên nhóm có thể xem và tìm kiếm lại sau, khác với tin nhắn riêng (direct message/DM) chỉ hai người thấy. Khi đồng nghiệp ở Mỹ đọc vào sáng hôm sau, anh ấy có đầy đủ ngữ cảnh: tại sao cần tài liệu API (ví dụ tích hợp cổng thanh toán đối tác), mục tiêu là gì (ra sao là gọi được API và nhận phản hồi), liên kết trực tiếp đến ticket hoặc tài liệu API liên quan, và hạn cần xong ghi rõ theo giờ của cả hai bên (ví dụ "trước 10:00 sáng thứ Ba theo giờ Việt Nam UTC+7, tương đương 22:00 thứ Hai theo giờ Mỹ Đông UTC-5"). Người nào trong nhóm cũng có thể trả lời nếu đồng nghiệp chính đang bận, và sau này ai cần tìm lại yêu cầu này đều dùng được công cụ tìm kiếm của kênh. Đây là bản chất của giao tiếp **async** (bất đồng bộ: không cần hai bên cùng online, mỗi tin nhắn phải tự chứa đủ thông tin để người đọc xử lý một lần mà không hỏi lại).
+
+### Vì sao các phương án khác sai
+- **Tin nhắn riêng (DM)**: chỉ hai người thấy, nếu đồng nghiệp chính bận hoặc nghỉ thì yêu cầu kẹt; đồng thời không ai khác có thể thay lời, và sau này không ai tìm được lại nếu cần đối chiếu.
+- **Email riêng không liên kết ticket**: người nhận phải tự mò tìm ticket nào, tài liệu nào, dễ bỏ lỡ hoặc nhầm; email cũng dễ chìm trong hộp thư hàng trăm thông điệp.
+- **Chờ sáng Việt Nam mới gửi**: thông tin đến muộn làm nhóm mất một vòng phản hồi khoảng 12 giờ, đúng thứ mà làm việc lệch múi giờ muốn tránh.
+
+> Senior tip: mỗi yêu cầu gửi cho người khác nên đọc được trong hai phút là bắt tay được; nếu đọc xong vẫn phải hỏi lại "làm gì, xong ra sao, gửi đến khi nào" thì yêu cầu chưa đủ.`
+},
+{
+  id: 'qz-remote-052',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm bạn vừa kết thúc cuộc gọi video chốt quyết định thay đổi cách lưu trữ file upload (từ đĩa máy chủ sang dịch vụ đám mây của đối tác). Cuộc gọi chỉ có ba người, còn ba thành viên ở múi giờ khác đang ngủ. Sau cuộc gọi, người chủ trì nên làm gì để quyết định có giá trị với toàn bộ nhóm?`,
+  options: [
+    'Không làm gì thêm, ai cần biết sẽ hỏi trong cuộc gọi lần sau',
+    'Ghi lại cuộc gọi video và gửi link ghi hình cho ba người còn lại',
+    'Viết tóm tắt vào ticket hoặc ADR: quyết định, lý do chính, các phương án đã cân nhắc và lý do loại, ai là người chốt, và hạn để mọi người phản đối (ví dụ 24 giờ làm việc); sau hạn mà không có phản đối chặn thì quyết định được coi là đã chốt',
+    'Gửi tin nhắn cá nhân cho ba người còn lại nói "đã chốt dịch vụ đám mây"'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Viết tóm tắt vào ticket/ADR: quyết định, lý do, phương án bị loại, người chốt, hạn phản đối; sau hạn mà không phản đối chặn thì coi là đã chốt.**
+
+### Vì sao đúng
+Một quyết định chỉ nói qua cuộc gọi video vẫn là **"lời nói bay"**: ba thành viên ở múi giờ khác đang ngủ sẽ không biết lý do, và sau này khi có thành viên mới hoặc khi cần đối chiếu, không ai tìm được bằng chứng tại sao chọn cách này. Ghi tóm tắt vào ticket hoặc **ADR** (Architecture Decision Record: bản ghi chép quyết định kiến trúc) biến quyết định thành nguồn sự thật dùng chung. Tóm tắt đạt chuẩn gồm: quyết định chính (ví dụ "chọn dịch vụ đám mây của đối tác X để lưu file upload"), lý do chính (tính khả dụng, chi phí, team đã dùng qua), các phương án đã cân nhắc và lý do loại từng phương án (ví dụ lưu trên đĩa máy chủ đơn giản nhưng khó mở rộng khi lưu lượng tăng), ai là người chốt (**DRI** - directly responsible individual: người cụ thể chịu trách nhiệm quyết định), và hạn để mọi người phản đối (ví dụ 24 giờ làm việc). Nếu đến hạn không có phản đối chặn mới (phản đối phải kèm bằng chứng phương án sẽ hỏng), quyết định được coi là đã chốt. Cách này tôn trọng thành viên vắng mặt vì họ vẫn có thời gian đọc và phản hồi theo giờ của mình.
+
+### Vì sao các phương án khác sai
+- **Không làm gì**: quyết định bị quên, mỗi lần cần lại tranh luận từ đầu.
+- **Gửi link ghi hình video**: video rất khó tìm kiếm, không ai muốn xem lại một giờ video chỉ để tra cứu một quyết định, và người vắng mặt vì sự cố thời gian vẫn bỏ lỡ.
+- **Tin nhắn cá nhân**: chỉ ba người thấy, không có bằng chứng viết cho toàn bộ nhóm, sau này không tra được.
+
+> Senior tip: sau khi viết tóm tắt, hãy gắn liên kết đến ticket gốc trong bản ghi và nhắc nhẹ nhóm trong kênh chung ("đã chốt quyết định lưu file, xem tóm tắt ở ticket #412"); ai cũng biết nơi tra cứu.`
+},
+{
+  id: 'qz-remote-053',
+  topic: 'remote', level: 'mid',
+  q: `Bạn gửi tin nhắn hỏi đồng nghiệp ở múi giờ khác vào lúc 23 giờ giờ Việt Nam, tương đương 9 giờ sáng hôm qua của họ. Bạn cần câu trả lời để nối đuôi công việc. Cách đặt kỳ vọng chuyên nghiệp là gì?`,
+  options: [
+    'Mong đợi đồng nghiệp trả lời ngay khi thức dậy, vì tin nhắn đã nằm đó cả đêm',
+    'Viết rõ "không khẩn cấp, cần phản hồi trước [giờ của cả hai bên]" hoặc mặc định khoảng 24 giờ làm việc; chỉ dùng @mention hoặc gọi điện cho sự cố khẩn cấp thực sự; tôn trọng quyền ngắt kết nối ngoài giờ làm việc',
+    'Gọi điện thoại ngay để đồng nghiệp biết có tin nhắn mới',
+    'Gửi lại tin nhắn mỗi hai giờ cho đến khi có phản hồi'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Viết rõ "không khẩn cấp, cần phản hồi trước [giờ của cả hai bên]" hoặc mặc định khoảng 24 giờ làm việc; chỉ @mention/ gọi điện cho sự cố khẩn cấp thực sự.**
+
+### Vì sao đúng
+Trong nhóm làm việc **async** (bất đồng bộ: không cần cùng online), mỗi người có giờ làm việc khác nhau, nên không ai có nghĩa vụ trả lời tin nhắn ngay lập tức, đặc biệt là tin nhắn gửi vào nửa đêm của bên kia. **Quyền ngắt kết nối** (right to disconnect: quyền không bị liên hệ ngoài giờ làm việc) là quy tắc cần tôn trọng để đồng nghiệp không cảm thấy bắt buộc phải online 24/7, tránh kiệt suy. Cách đúng: gửi tin nhắn kèm ý định rõ ràng, ví dụ "không khẩn cấp, mình cần câu trả lời trước 10:00 sáng thứ Ba theo giờ hai bên", hoặc nếu không có hạn thì mặc định mong đợi phản hồi trong khoảng 24 giờ làm việc. Chỉ dùng @mention (gọi nhắc một người cụ thể trong tin nhắn nhóm) hoặc gọi điện khi sự cố thực sự khẩn cấp (ví dụ dịch vụ ngừng hoạt động). Đồng nghiệp đọc tin nhắn vào giờ làm việc của mình, trả lời có chất lượng, và không ai cảm bị ép buộc.
+
+### Vì sao các phương án khác sai
+- **Mong đợi phản hồi ngay**: tạo áp lực ngầm, giống như kỳ vọng làm việc 24/7; đồng nghiệp ở múi giờ khác phải thức thức hoặc trả lời vội vào buổi sáng để không bị coi là lờn.
+- **Gọi điện ngay**: xâm phạm thời gian nghỉ ngơi, và kết quả cuộc gọi không được lưu bằng chứng viết cho người khác tra cứu sau.
+- **Gửi lại mỗi hai giờ**: spam tin nhắn, làm bão thông báo, đồng nghiệp phải ngừng việc làm sâu để xem tin nhắn có phải mình không.
+
+> Senior tip: nếu bạn thường gửi tin nhắn ngoài giờ làm việc của đối phương, hãy dùng tính năng lên lịch gửi (schedule send) để tin nhắn đi vào đầu giờ làm việc của họ, kèm dòng "không cần trả lời ngay".`
+},
+{
+  id: 'qz-remote-054',
+  topic: 'remote', level: 'senior',
+  q: `Tính năng tích hợp API đối tác sẽ trễ ba ngày vì đối tác cung cấp API chậm hơn hẹn. Bạn cần thông báo trễ cho khách hàng nước ngoài. Cách thông báo chuyên nghiệp nhất là gì?`,
+  options: [
+    'Không báo cho đến ngày hẹn giao, rồi xin lỗi và nói đang khắc phục',
+    'Báo ngay, kèm nguyên nhân cụ thể (đối tác thông báo API chậm bao nhiêu, endpoint đã thử, mã lỗi), bằng chứng, ngày giao mới, và những gì bạn đang làm để giảm thiểu (ví dụ giảm phạm vi, dùng bản giả lập, hoặc chấp nhận trễ ba ngày)',
+    'Báo trễ nhưng chỉ nói "do bên thứ ba", không kèm chi tiết, để khách tự giải quyết',
+    'Làm thêm giờ cuối tuần để bù ba ngày mà không báo ai, hy vọng không ai phát hiện'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo ngay, kèm nguyên nhân cụ thể, bằng chứng, ngày mới, và những gì đang làm để giảm thiểu.**
+
+### Vì sao đúng
+Tin xấu báo sớm kèm bằng chứng và phương án là dấu hiệu chuyên nghiệp trong làm việc remote, vì khách hàng ở múi giờ khác đọc tin của bạn vào một lúc khác, không thể nhắn hỏi ngay. Báo cáo nên có: **nguyên nhân cụ thể** (không nói mơ hồ "bên thứ ba chậm", mà nói "đối tác cung cấp API chậm hơn hẹn hai ngày, phản hồi trung bình từ 200 ms lên 3 giây"), **bằng chứng** (thời điểm đối tác thông báo, endpoint đã thử, mã lỗi nhận được), **ngày giao mới** (ví dụ "dự kiến giao vào thứ Năm thay vì thứ Ba"), và **những gì đang làm để giảm thiểu** (giảm phạm vi tính năng, dùng bản giả lập/mock để tiếp tục kiểm thử, hoặc chấp nhận trễ ba ngày). Như vậy khách chỉ cần chọn một phương án thay vì phải hỏi lại bạn nhiều câu, và khách còn thời gian điều chỉnh kế hoạch kinh doanh của họ.
+
+### Vì sao các phương án khác sai
+- **Chờ đến ngày hẹn giao mới báo**: khách mất cơ hội điều chỉnh kế hoạch, và tin trễ hạn bị coi là che giấu, không phải báo sớm chuyên nghiệp.
+- **Báo trễ không chi tiết**: "do bên thứ ba chậm" là lý do mơ hồ, khách không biết phải can thiệp thế nào (liên hệ đối tác? đổi đối tác? gia hạn hợp đồng?).
+- **Làm thêm giờ không báo**: che mất vấn đề hệ thống, bạn kiệt suy, và nếu vẫn trễ thì khách bất ngờ vì không có tín hiệu cảnh báo trước đó.
+
+> Senior tip: quy tắc thực hành là báo rủi ro khi mới tiêu tốn khoảng một phần ba thời gian ước lượng, không phải khi trễ đã chắc chắn. Có bằng chứng và có lựa chọn thì tin xấu cũng được đánh giá cao.`
+},
+{
+  id: 'qz-remote-055',
+  topic: 'remote', level: 'lead', multi: true,
+  q: `Trước khi viết dòng code đầu tiên cho khách nước ngoài, bạn cần ký một bản thỏa thuận làm việc (statement of work). Những nội dung nào **phải** có trong bản thỏa thuận này? (Chọn 3)`,
+  options: [
+    'Phạm vi công việc và tiêu chí nghiệm thu kiểm chứng được (ra sao là xong, sẽ kiểm tra thế nào)',
+    'Điều khoản thanh toán: số tiền, hình thức (tiền đặt trước, thanh toán theo mốc, hoặc net-15: thanh toán trong 15 ngày), và tài khoản/SWIFT',
+    'Bắt đầu làm ngay, sau khi xong mới họp lại để thống nhất giá và hạn',
+    'Quy trình thay đổi phạm vi: mọi yêu cầu mới phải qua bản thay đổi hợp đồng (change order) kèm giá mới và hạn mới',
+    'Mọi điều khoản có thể thỏa thuận bằng lời nói sau này, không cần viết'
+  ],
+  answer: [0, 1, 3],
+  explain: `**Đáp án đúng: Phạm vi công việc và tiêu chí nghiệm thu kiểm chứng được · Điều khoản thanh toán: số tiền, hình thức, tài khoản/SWIFT · Quy trình thay đổi phạm vi qua change order kèm giá mới và hạn mới.**
+
+### Vì sao đúng
+**Statement of work** (SOW: bản mô tả công việc) là giấy tệ kết hợp giữa hợp đồng và kế hoạch, dùng để hai bên không hiểu sai về phải làm gì và trả tiền thế nào. Ba nội dung trên là cốt lõi: (1) **phạm vi và tiêu chí nghiệm thu** ghi rõ ra sao là xong (ví dụ "API trả về danh sách đơn hàng, kiểm thử bằng 20 trường hợp") để không bị tranh cãi sau; (2) **điều khoản thanh toán** ghi số tiền, hình thức (tiền đặt trước/deposit, thanh toán theo mốc/milestone, hoặc net-15 nghĩa là thanh toán trong 15 ngày), và tài khoản/SWIFT (mã nhận diện chuyển tiền quốc tế) để khách biết phải trả bao nhiêu, khi nào, vào tài khoản nào; (3) **quy trình thay đổi phạm vi** (change order) để yêu cầu mới không được làm miễn phí lầm đất, mà phải có giá mới và hạn mới, hai bên ký chấp nhận. Ba nội dung này chia rủi ro công bằng và tạo bằng chứng nếu sau này xảy ra tranh chấp.
+
+### Vì sao các phương án khác sai
+- **Bắt đầu làm ngay, thống nhất giá sau**: đây là cách nhanh nhất dẫn đến tranh chấp thanh toán; khách có thể cho giá thấp hơn mong đợi của bạn, hoặc bạn phải làm nhiều hơn giá đã nhận.
+- **Mọi điều khoản thỏa thuận bằng lời nói**: lời nói không có giá trị bằng chứng khi xảy ra tranh chấp; nếu không ghi vào bản thỏa thuận, mỗi bên có một hiểu biết khác nhau.
+
+> Senior tip: trước khi ký, hãy làm rõ "định nghĩa xong" (Definition of Done) của từng mốc: tài liệu yêu cầu, thiết kế, tiêu chí nghiệm thu và báo giá phần tiếp theo. Khách duyệt gói này mới chuyển sang giai đoạn làm việc chính.`
+},
+{
+  id: 'qz-remote-056',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm bạn viết xong cẩm nang xử lý sự cố (runbook) cho dịch vụ thanh toán, nhưng chưa bao giờ có người khác thực hành theo nó. Trước khi cho người mới vào ca trực, điều gì cần làm để runbook thực sự hữu ích khi sự cố xảy ra lúc 3 giờ sáng?`,
+  options: [
+    'Tin vào runbook vì nó đã được viết kỹ và kiểm tra chính tả',
+    'Chạy thử runbook bằng một người **không phải người viết ra nó** (fire drill / thử nghiệm chạy cầm tay), sửa các bước sai hoặc thiếu trước khi dùng thật',
+    'In runbook ra giấy và treo lên tường văn phòng',
+    'Gửi runbook qua email cho tất cả mọi người và yêu cầu họ đọc'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chạy thử runbook bằng người không phải người viết ra nó (fire drill), sửa bước sai/thiếu trước khi dùng thật.**
+
+### Vì sao đúng
+**Runbook** (cẩm nang xử lý sự cố) là danh sách các bước đã được viết và thử trước để xử lý sự cố (ví dụ dịch vụ thanh toán lỗi: xem máy chủ nào bị lỗi, kiểm tra kết nối cơ sở dữ liệu, mức dùng tài nguyên). Nhưng runbook chỉ hữu ích khi nó **khớp với thực tế**. Người viết runbook thường quen biết hệ thống nên vô tình bỏ qua bước mà người mới không biết (ví dụ quên viết đường dẫn đến file cấu hình, hoặc bước "kiểm tra email thông báo" mà tài khoản email của người mới không có quyền xem). **Fire drill** (thử nghiệm chạy cầm tay như một sự kiện giả lập) bằng một người không viết runbook giúp phát hiện những bước bỏ sót, mất mịch, hoặc sai lệch so với hệ thống thật. Sửa lại runbook dựa trên kết quả thử nghiệm trước khi đặt vào ca trực thật, giúp người trực lúc 3 giờ sáng không phải mò mẫm.
+
+### Vì sao các phương án khác sai
+- **Tin vào runbook vì viết kỹ**: viết kỹ không nghĩa là đúng; bước nào thiếu thì runbook đúng cũng không giúp.
+- **In ra giấy treo tường**: runbook cần cập nhật liên tục khi hệ thống thay đổi; bản giấy cũ nhanh chóng trở thành tài liệu lỗi thời và nguy hiểm hơn là không có.
+- **Gửi email yêu cầu đọc**: đọc không bằng thực hành; nhiều bước chỉ lộ ra khi làm thật.
+
+> Senior tip: chạy fire drill mỗi lần có thay đổi lớn trong hệ thống, và đánh dấu runbook với "ngày kiểm tra lần cuối" để mọi người biết bản này còn tin cậy hay chưa.`
+},
+{
+  id: 'qz-remote-057',
+  topic: 'remote', level: 'mid',
+  q: `Bạn đang xử lý một lỗi trên hệ thống và đã bị chặn hai ngày vì chưa nhận được API key từ đối tác, đã nhắc email hai lần chưa có phản hồi. Sáng hôm sau bạn viết báo cáo tiến độ cho quản lý ở múi giờ khác. Nội dung cần ghi về phần bị chặn là gì?`,
+  options: [
+    'Chỉ ghi "đang chờ đối tác" và chuyển sang viết phần khác',
+    'Ghi rõ bị chặn từ ngày nào, tác động cụ thể (tính năng nào không thể kiểm thử), những gì đã làm (nhắc email hai lần), cần gì (API key trước ngày/giờ nào) và yêu cầu quản lý hỗ trợ liên hệ đối tác',
+    'Ghi cảm xúc bực bội vì đối tác không trả email',
+    'Không ghi phần bị chặn, chỉ ghi phần đã làm để báo cáo trông xứng hơn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Ghi rõ bị chặn từ ngày nào, tác động cụ thể, đã làm gì, cần gì + khi nào, và yêu cầu quản lý hỗ trợ liên hệ đối tác.**
+
+### Vì sao đúng
+Trong báo cáo tiến độ dạng **async** (đọc bất đồng bộ, không cùng online), phần bị chặn phải ghi đủ để quản lý có thể hành động ngay mà không cần hỏi lại bạn. Bốn thành phần: (1) **bị chặn từ khi nào** (ví dụ "từ thứ Ba 14:00 UTC+7"); (2) **tác động cụ thể** (ví dụ "không thể kiểm thử tính năng tích hợp API đối tác, do đó tính năng này chưa thể demo"); (3) **những gì đã làm** (ví dụ "đã gửi email nhắc đối tác hai lần, lúc 10:00 và 16:00 thứ Tư"); (4) **cần gì và khi nào** (ví dụ "cần API key trước 10:00 sáng thứ Năm UTC+7 để kịp kiểm thử") và **yêu cầu quản lý hỗ trợ** (ví dụ "yêu cầu quản lý gọi lại đối tác hoặc cấp API key dự phòng"). Quản lý đọc vào sáng hôm sau của họ biết ngay phải làm gì, không phải mò "chờ cái gì, đến khi nào".
+
+### Vì sao các phương án khác sai
+- **Chỉ ghi "đang chờ đối tác"**: thiếu thời điểm, tác động, và yêu cầu hành động; quản lý không biết mức độ nghiêm trọng hay phải làm gì.
+- **Ghi cảm xúc bực bội**: báo cáo progres là nơi chia sẻ fact (thực tế) và yêu cầu, không phải nơi thở phồng; cảm xúc không giúp giải quyết vấn đề.
+- **Không ghi phần bị chặn**: báo cáo trông xứng nhưng che mất rủi ro; quản lý tưởng mọi thứ ổn cho đến ngày hẹn giao mới phát hiện trễ.
+
+> Senior tip: nếu bị chặn quá bốn tiếng, hãy đăng vào kênh #blockers (kênh chuyên về việc bị chặn) của nhóm thay vì im lặng; remote team không thấy bạn đang ngồi mệt nên bạn phải chủ động báo.`
+},
+{
+  id: 'qz-remote-058',
+  topic: 'remote', level: 'senior',
+  q: `Cẩm nang xử lý sự cố (runbook) được lưu trong công cụ giám sát của chính hệ thống thanh toán. Một sự cố P1 làm hệ thống ngừng hoạt động lúc 3 giờ sáng. Vấn đề lớn nhất của cách lưu này là gì?`,
+  options: [
+    'Runbook bị mã hóa, người trực không đọc được',
+    'Khi hệ thống bị gián đoạn, người trực có thể **không truy cập được runbook** nếu nó nằm trong chính hệ thống bị lỗi; cần bản lưu bên ngoài (trang wiki độc lập, file pdf in, hoặc tài liệu trong kho mã riêng) để vẫn tra cứu được',
+    'Runbook quá dài, người trực không đọc hết trong 3 phút',
+    'Runbook không được viết bằng tiếng Anh, nên người nước ngoài không đọc được'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Khi hệ thống bị gián đoạn, người trực có thể không truy cập được runbook nếu nó nằm trong chính hệ thống bị lỗi; cần bản lưu bên ngoài.**
+
+### Vì sao đúng
+Runbook chứa các bước xử lý sự cố (xem máy chủ nào lỗi, khởi động lại dịch vụ, liên hệ ai). Nếu runbook được lưu **trong chính hệ thống đang bị sự cố** (ví dụ trong công cụ giám sát, wiki nội bộ, hoặc cơ sở dữ liệu của chính dịch vụ bị lỗi), thì khi hệ thống ngừng hoạt động lúc 3 giờ sáng, người trực mở runbook ra cũng không đọc được. Điều này tạo ra tình trạng **"mất cẩm nang đúng lúc cần nhất"**. Cách an toàn là giữ bản lưu của runbook ở nơi độc lập: trang wiki hosted bên ngoài, file PDF in ra, hoặc tài liệu trong kho mã riêng biệt mà không phụ thuộc hệ thống bị lỗi. Như vậy ngay cả khi hệ thống chính ngừng hoạt động, người trực vẫn tra cứu được bước xử lý và liên hệ người leo thang.
+
+### Vì sao các phương án khác sai
+- **Runbook bị mã hóa**: không phải vấn đề điển hình của cách lưu này; vấn đề cốt lõi là khả năng truy cập khi hệ thống lỗi.
+- **Runbook quá dài**: đó là vấn đề viết runbook, không liên quan đến nơi lưu trữ; runbook ngắn gọn nhưng nằm trong hệ thống lỗi vẫn bị mất khả năng truy cập.
+- **Không viết bằng tiếng Anh**: ngôn ngữ không phải vấn đề cốt lõi của câu này; runbook bằng tiếng Việt cũng phải được lưu ở nơi độc lập để truy cập khi hệ thống lỗi.
+
+> Senior tip: runbook nên có bản "giấy Rescue" in ra hoặc lưu trong kho mã riêng, và kiểm tra định kỳ xem bản này vẫn mở được khi các dịch vụ chính của hệ thống đang bị giảm diện.`
+},
+{
+  id: 'qz-remote-059',
+  topic: 'remote', level: 'mid',
+  q: `Nhóm bạn đang lên lịch triển khai phiên bản mới của tính năng thanh toán vào ngày nghỉ lễ lớn của phía khách hàng nước ngoài (ví dụ Noel hoặc Tết, tùy bên nào nghỉ). Lý do chính không nên triển khai vào ngày nghỉ lớn là gì?`,
+  options: [
+    'Khách hàng không duyệt code vào ngày nghỉ',
+    'Sau khi triển khai, lỗi thường xuất hiện trong 24-48 giờ đầu; nếu toàn bộ nhóm nghỉ thì không ai xử lý kịp, khách hàng bị ảnh hưởng suốt cả kỳ nghỉ',
+    'Máy chủ không hoạt động vào ngày nghỉ lễ',
+    'Triển khai vào ngày nghỉ sẽ bị tính phí gấp đôi bởi nhà cung cấp đám mây'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Sau khi triển khai, lỗi thường xuất hiện trong 24-48 giờ đầu; nếu toàn bộ nhóm nghỉ thì không ai xử lý kịp.**
+
+### Vì sao đúng
+Khi triển khai phiên bản mới, lỗi mới thường lộ ra ngay sau khi code chạy trên hệ thống thật, thường trong vòng 24-48 giờ đầu. Nếu bạn triển khai vào đúng ngày nghỉ lớn của phía khách (ví dụ Noel, Tết, hoặc ngày quốc gia của họ) thì trong suốt cả kỳ nghỉ không có developer và không có người trực đủ quyền hạn để sửa lỗi. Khách hàng và người dùng cuối bị ảnh hưởng liên tiếp nhiều ngày mà không ai khắc phục. Cách đúng là phối hợp lịch triển khai với lịch nghỉ lễ của mọi bên; nếu thực sự phải triển khai vào ngày nghỉ, phải có người trực rõ ràng, có quyền hạn và biết cách xử lý sự cố, và kế hoạch quay lại (rollback: khôi phục phiên bản cũ) sẵn sàng.
+
+### Vì sao các phương án khác sai
+- **Khách hàng không duyệt code vào ngày nghỉ**: không phải quy tắc chung; vấn đề cốt lõi là không ai sửa lỗi sau khi triển khai, không phải việc duyệt code.
+- **Máy chủ không hoạt động vào ngày nghỉ**: sai, máy chủ và dịch vụ đám mây vẫn chạy bình thường vào ngày nghỉ.
+- **Phí gấp đôi nhà cung cấp đám mây**: không đúng, các nhà cung cấp đám mây không tính phí triển khai gấp đôi vào ngày nghỉ.
+
+> Senior tip: áp dụng **code freeze** (ngưng cập nhật tính năng mới) trước kỳ nghỉ dài; chỉ chấp nhận sửa lỗi khẩn cấp (hotfix) và phải có người trực rõ ràng.`
+},
+{
+  id: 'qz-remote-060',
+  topic: 'remote', level: 'lead', multi: true,
+  q: `Bạn làm freelancer cho khách nước ngoài và muốn tạo niềm tin về cả công việc lẫn thanh toán. Những thực hành nào đúng? (Chọn 3)`,
+  options: [
+    'Gửi báo cáo tiến độ định kỳ kèm bằng chứng kiểm chứng được (liên kết pull request, bản chạy thử, số bài kiểm tra đạt)',
+    'Gửi hóa đơn rõ ràng: số tiền, mục đích thanh toán, tài khoản/SWIFT, hạn thanh toán (ví dụ net-15), và chờ tiền được đặt trước (escrow) hoặc duyệt tiền theo mốc trước khi bắt đầu',
+    'Làm thêm yêu cầu "chút nhỏ" của khách miễn phí để khách hài lòng, không cần ghi hóa đơn',
+    'Mọi thay đổi phạm vi phải qua bản thay đổi hợp đồng (change order) kèm giá mới và hạn mới, không chấp nhận lời nói "chỉ nhỏ thôi"',
+    'Chỉ nêu giá và hạn thanh toán sau khi xong việc, trước đó không cần hóa đơn'
+  ],
+  answer: [0, 1, 3],
+  explain: `**Đáp án đúng: Báo cáo tiến độ định kỳ kèm bằng chứng · Hóa đơn rõ ràng kèm hạn thanh toán và escrow/mốc · Mọi thay đổi phạm vi qua change order kèm giá mới và hạn mới.**
+
+### Vì sao đúng
+Làm freelancer cho khách nước ngoài, bạn không gặp khách trực tiếp nên niềm trust (niềm tin) được xây bằng bằng chứng viết và quy trình rõ ràng. Ba thực hành trên: (1) **báo cáo tiến độ định kỳ kèm bằng chứng** (liên kết pull request: đề xuất đưa code vào kho chung để được duyệt, bản chạy thử/demo, số bài kiểm tra đạt) biến lời hứa thành thứ kiểm chứng được; (2) **hóa đơn rõ ràng** (số tiền, mục đích thanh toán, tài khoản/SWIFT, hạn thanh toán như net-15 nghĩa là thanh toán trong 15 ngày) và **chờ tiền đặt trước (escrow: tiền khách đã nộp vào tài khoản trung gian, chỉ giải phóng khi việc hoàn thành) hoặc duyệt tiền theo mốc trước khi bắt đầu**, biến yêu cầu thanh toán thành điều cụ thể đối chiếu được; (3) **change order** (bản thay đổi hợp đồng) cho mọi yêu cầu mới kèm giá mới và hạn mới, không chấp nhận lời nói "chỉ nhỏ thôi", ngăn chặn **scope creep** (phạm vi trượt dần: mỗi việc nhỏ cộng lại thành khối việc lớn mà không ai ra quyết định rõ ràng).
+
+### Vì sao các phương án khác sai
+- **Làm thêm yêu cầu "chút nhỏ" miễn phí**: dạy khách rằng mọi yêu cầu sau này đều miễn phí, tiến độ tính năng chính bị ăn mòn âm thầm, và sau này khách sẽ không đồng ý trả cho các yêu cầu tương tự.
+- **Chỉ nêu giá và hạn sau khi xong việc**: khách không có cơ bản để lập ngân sách, và sau này dễ tranh chấp về số tiền.
+
+> Senior tip: khi khách nói "chỉ nhỏ thôi", hãy trả lời "Chắc chắn làm được, mình ghi vào danh sách yêu cầu nhỏ và sẽ báo giờ cần thêm trước khi bắt đầu"; vừa chuyên nghiệp, vừa không làm khách cảm thấy bị chối trả thô lỗ.`
+},
 );
 
