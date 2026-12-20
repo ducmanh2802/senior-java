@@ -238,3 +238,8 @@
   .view-sim .sim-frames-wrap { min-width: 0; width: 100%; }
   .view-sim .sim-summary-table th, .view-sim .sim-summary-table td { padding: 10px 8px; font-size: .8rem; }
 }
+/* 360px: a 1fr grid track grows to its widest child (Gantt/steps min-width) — clamp tracks and cards so wide
+   content scrolls inside its own *-wrap instead of widening the page */
+.view-sim .sim-layout { grid-template-columns: minmax(0, 1fr); }
+.view-sim .sim-layout > *, .view-sim .sim-mount .card { min-width: 0; max-width: 100%; }
+.view-sim .sim-paging-grid { overflow-x: auto; }
