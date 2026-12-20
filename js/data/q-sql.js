@@ -13274,5 +13274,213 @@ API tìm đơn hàng theo mã thuế trên bảng 30 triệu dòng. Chuẩn bị
     'Prepared statement có giúp phòng SQL injection không, và giới hạn là gì?'
   ],
   tags: ['prepared statement', 'plan cache', 'generic plan', 'custom plan', 'prepareThreshold', 'JDBC', 'PostgreSQL', 'SQL injection']
+},
+{
+  id: 'sql-154',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng orders(customer_id, amount, order_date): lấy top 10 khách hàng chi tiêu cao nhất theo tháng để tặng thưởng. Nếu khách hàng thứ 10 và 11 cùng chi tiêu, dùng ROW_NUMBER, RANK hay DENSE_RANK? Giải thích sự khác biệt và trường hợp nào dùng cái nào, kèm ví dụ phân trang khi có hàng bằng điểm (tie) ở ranh giới top 10.',
+  a: `**Tóm tắt:** ROW_NUMBER gán thứ tự 1, 2, 3... khác nhau cho mỗi dòng cho dù số liệu bằng nhau (tùy thứ tự vật lý, không deterministic nếu thiếu tie-break). RANK gán cùng thứ tự cho các dòng bằng nhau, nhưng bỏ lại khoảng trống (1, 2, 2, 4). DENSE_RANK gán cùng thứ tự cho các dòng bằng nhau và không bỏ khoảng trống (1, 2, 2, 3). Cho top-N thưởng, nếu muốn "cùng điểm thì cùng thưởng" dùng RANK hoặc DENSE_RANK; nếu muốn chính xác N người không thêm không trừ dùng ROW_NUMBER kèm tie-break. Phân trang với tie ở ranh giới: ROW_NUMBER có thể cắt giữa một nhóm bằng điểm ⇒ một trang có người bằng điểm nhưng trang sau không, hoặc ngược lại.
+
+### Hiểu nhanh
+Hãy tưởng tượng bảng xếp hạng chạyathon. Ba người cùng chạm đích giây thứ 10.0 → cùng hạng nhất. ROW_NUMBER gán họ là 1, 2, 3 (một người bất lực được xếp sau chỉ vì chân chạm trước một chút, tùy camera). RANK gán ba người đều hạng 1, người tiếp theo là hạng 4 (bỏ hạng 2, 3). DENSE_RANK gán ba người hạng 1, người tiếp theo hạng 2. Tie-break bằng id thì ROW_NUMBER deterministic, nhưng vẫn "giale" người cùng điểm vào các hạng khác nhau.
+
+### Thuật ngữ
+- **ROW_NUMBER**: đánh số liên tiếp 1, 2, 3... trong partition, mỗi dòng một số khác nhau.
+- **RANK**: các dòng bằng giá trị ORDER BY cùng hạng, hạng tiếp theo bỏ qua số lượng dòng trùng (có khoảng trống).
+- **DENSE_RANK**: các dòng bằng giá trị ORDER BY cùng hạng, hạng tiếp theo liên tiếp (không khoảng trống).
+- **Tie / tie**: nhiều dòng có cùng giá trị sắp xếp.
+- **Deterministic**: cùng input cho cùng output mọi lần chạy; cần thêm cột tie-break (id) vào ORDER BY.
+
+### Ví dụ số liệu
+Dữ liệu tháng 6/2026 (tổng chi tiêu):
+| customer_id | total |
+|---|---|
+| C1 | 1000 |
+| C2 | 900 |
+| C3 | 900 |
+| C4 | 900 |
+| C5 | 800 |
+
+ROW_NUMBER (ORDER BY total DESC, customer_id): C1=1, C2=2, C3=3, C4=4, C5=5. Top 3 → C1, C2, C3 (C4 bị bỏ dù bằng điểm C2, C3).
+RANK: C1=1, C2=2, C3=2, C4=2, C5=5. Top 3 (rn<=3) → C1, C2, C3, C4 (4 người bằng điểm top 3).
+DENSE_RANK: C1=1, C2=2, C3=2, C4=2, C5=3. Top 3 (rn<=3) → C1, C2, C3, C4, C5 (tất cả vì chỉ có 3 hạng).
+
+~~~sql
+WITH monthly AS (
+    SELECT customer_id, SUM(amount) AS total
+    FROM orders
+    WHERE order_date >= DATE '2026-06-01' AND order_date < DATE '2026-07-01'
+    GROUP BY customer_id
+),
+ranked AS (
+    SELECT *,
+        ROW_NUMBER() OVER (ORDER BY total DESC, customer_id) AS rn,
+        RANK()        OVER (ORDER BY total DESC)             AS rnk,
+        DENSE_RANK()  OVER (ORDER BY total DESC)             AS drnk
+    FROM monthly
+)
+SELECT customer_id, total, rn, rnk, drnk
+FROM ranked
+WHERE rnk <= 10
+ORDER BY rnk, customer_id;
+~~~
+- WHERE rnk <= 10 lấy tất cả khách hàng vào top 10 hạng, bao gồm cả người cùng điểm ở ranh giới (có thể > 10 dòng).
+- Thêm customer_id vào ORDER BY của ROW_NUMBER để deterministic.
+
+### Khi nào dùng cái nào
+| Hàm | Hành vi với tie | Dùng khi |
+|---|---|---|
+| ROW_NUMBER | Mỗi dòng khác số (tùy tie-break) | Chính xác N dòng, phân trang, cần deterministic |
+| RANK | Cùng hạng, có khoảng trống | "Cùng điểm cùng thưởng", hạng sau bị nhảy |
+| DENSE_RANK | Cùng hạng, không khoảng trống | Xếp hạng phân cấp, không chấp nhận hạng bị bỏ |
+
+### Lỗi hay gặp
+1. **ROW_NUMBER thiếu tie-break**: hai khách cùng total → thứ tự không deterministic, chạy lại có thể hoán đổi.
+2. **Dùng ROW_NUMBER để top-N thưởng**: khách bằng điểm ở ranh giới có thể bị chia người này vào trang này, người kia vào trang khác ⇒ không công bằng. Đổi RANK/DENSE_RANK.
+3. **WHERE ROW_NUMBER <= 10 trong cùng câu**: báo lỗi "window functions are not allowed in WHERE", phải bọc CTE.
+4. **Phân trang dùng RANK/DENSE_RANK**: trang tiếp theo phải bắt đầu từ hạng sau, không phải offset đơn giản; cần con trỏ là (hạng, total) hoặc (rank, customer_id).
+
+### Ví dụ đời thực
+Chương trình thưởng "top 10 khách hàng chi tiêu tháng" có 50.000 khách, ranh giới top 10 có 3 khách cùng chi tiêu 5.000.000 VND. Ban đầu dùng ROW_NUMBER → chỉ tặng 2 trong 3, khách thứ 3 khiếu nại. Đổi RANK → tặng đủ 3 khách cùng hạng 10 (ra 12 người thưởng vì có khách chung hạng ở các hạng cao hơn). Sau đó team đổi quy tắc: "top 10 hạng, cùng hạng cùng thưởng", dùng RANK và công bố trước điều kiện để khách nắm rõ. Query chạy trên bảng orders 1 tỷ dòng, partition theo tháng, GROUP BY customer_id rồi window function → 3,2 giây, với index (order_date, customer_id) INCLUDE (amount) → 180 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Ba hàm này đều xếp hạng nhưng xử lý tie khác nhau. ROW_NUMBER gán mỗi dòng một số khác nhau, nên cần thêm cột tie-break như id để deterministic, phù hợp khi cần chính xác N dòng hoặc phân trang. RANK gán cùng hạng cho dòng bằng điểm nhưng hạng tiếp theo bị nhảy (1, 2, 2, 4), phù hợp khi muốn 'cùng điểm cùng thưởng' và chấp nhận hạng bị bỏ. DENSE_RANK cũng cùng hạng nhưng hạng tiếp theo liên tiếp (1, 2, 2, 3), phù hợp xếp hạng phân cấp không chấp nhận hạng trống. Với bài toán top 10 thưởng, tôi dùng RANK để không bỏ khách bằng điểm ở ranh giới, và luôn bọc window function vào CTE rồi lọc ở lớp ngoài vì không dùng được window function trực tiếp trong WHERE. Nếu cần phân trang kèm theo, con trỏ phải mang cả hạng và giá trị sắp xếp để không bỏ sót hoặc trùng khách ở ranh giới."
+
+> Senior tip: Tie-break là điều thường bị quên. Mọi window function có ORDER BY cần thêm cột duy nhất (id) làm tie-break nếu yêu cầu deterministic, khác thì kết quả phụ thuộc thứ tự vật lý trên trang và có thể thay đổi sau mỗi VACUUM FULL. Với top-N thưởng, hãy xác định với sản phẩm trước: "chính xác N người" (ROW_NUMBER) hay "cùng điểm cùng thưởng" (RANK/DENSE_RANK), đừng để code quyết định ngầm.
+
+`,
+  follow: [
+    'Vì sao ROW_NUMBER cần tie-break (id) để deterministic, và điều này liên quan gì đến thứ tự vật lý trên trang?',
+    'RANK và DENSE_RANK khác nhau ở điểm nào khi có nhiều dòng bằng điểm, và hạng tiếp theo tính thế nào?',
+    'Phân trang top-N khi có tie ở ranh giới: con trỏ phân trang phải chứa những thông tin nào để không bỏ sót hay trùng khách?'
+  ],
+  tags: ['window function', 'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'tie-break', 'leaderboard', 'top-N', 'pagination', 'deterministic']
+},
+{
+  id: 'sql-155',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Bảng transaction 2 tỷ dòng đã partition RANGE theo tháng trên created_at được 2 năm. Hiện tại team phân tích báo cáo chủ yếu lọc theo account_id (khách hàng tra lịch sử), còn created_at chỉ dùng đôi khi. Bạn có thể ALTER TABLE để đổi partition key sang account_id không? Nếu không, các phương án migration và trade-off là gì?',
+  a: `**Tóm tắt:** PostgreSQL **không hỗ trợ ALTER TABLE ... SET PARTITION KEY** hoặc đổi khóa phân vùng trên bảng đã partition. Khi truy vấn chính chuyển từ created_at sang account_id, partition theo created_at không giúp pruning cho truy vấn account_id (mỗi truy vấn account_id quét mọi partition tháng). Các phương án: (1) xây bảng mới partition theo account_id, backfill, cutover; (2) giữ bảng cũ, thêm bảng tóm tắt/materialized view theo account_id cho báo cáo; (3) sub-partition thêm account_id làm khóa thứ hai (chỉ hữu ích nếu truy vấn vẫn có created_at); (4) chấp nhận quét toàn bộ partition nếu truy vấn account_id hiếm. Mỗi phương án có đánh đổi về downtime, độ phức tạp và hiệu năng.
+
+### Hiểu nhanh
+Partition key giống cách sắp xếp kho hàng: kho chia kệ theo tháng (created_at). Nếu mở quản giờ chủ yếu tìm theo mã khách hàng (account_id), thì sắp xếp theo tháng không giúp — quản phải đi qua mọi kệ mỗi tháng để tìm hàng của một khách. Đổi cách sắp xếp kho (partition key) không thể làm "vừa lòng" bằng một lệnh sửa; phải nhét hàng vào kho mới theo cách sắp xếp khác.
+
+### Tại sao không đổi partition key
+PostgreSQL chỉ cho ADD/DROP/ATTACH/DETACH partition, không cho thay đổi cột khóa phân vùng của bảng đã tạo. Mệnh đề PARTITION BY được baked vào siêu dữ liệu bảng, mỗi partition con kiểm tra bound theo cột đó. Đổi khóa = rebuild toàn bộ bảng.
+
+### Ba phương án migration
+
+#### 1. Xây bảng mới partition theo account_id, backfill, cutover
+Tạo bảng transaction_new PARTITION BY LIST (account_id) hoặc RANGE (account_id), backfill dữ liệu bằng lô keyset (ví dụ 100.000 dòng/lô), chạy trigger CDC để đồng bộ ghi mới, rồi cutover rename với lock_timeout ngắn.
+- Ưu: truy vấn account_id pruning đúng 1 partition, hiệu năng tối ưu.
+- Nhược: downtime cutover (dù ngắn), backfill dữ liệu 2 tỷ dòng tốn thời gian, cần dung lượng gấp đôi trong quá trình migration.
+
+#### 2. Giữ bảng cũ, thêm bảng tóm tắt / materialized view theo account_id
+Tạo bảng summary(account_id, month, total_amount, ...) phân vùng theo account_id, người dùng truy vấn báo cáo từ bảng này.
+- Ưu: không downtime bảng chính, không backfill 2 tỷ dòng.
+- Nhược: dữ liệu tóm tắt có thể cũ (cần refresh), không thay thế được truy vấn chi tiết giao dịch.
+
+#### 3. Chấp nhận quét toàn bộ partition (truy vấn hiếm)
+Nếu truy vấn account_id chỉ chạy đôi khi (báo cáo tháng), không cần migration. Thêm index (account_id) trên mỗi partition, planner Merge Append quét mọi partition nhưng Index Scan mỗi partition.
+- Ưu: không thay đổi gì.
+- Nhược: truy vấn account_id chậm (quét 24 partition), không thay đổi được bằng index vì partition key là created_at.
+
+### Bảng trade-off
+| Phương án | Downtime | Dung lượng thêm | Truy vấn account_id | Dữ liệu chi tiết |
+|---|---|---|---|---|
+| Bảng mới partition theo account_id | Cutover ngắn | Gấp đôi trong migration | Nhanh (prune 1 partition) | Có |
+| Bảng tóm tắt theo account_id | Không | Nhỏ | Nhanh (bảng nhỏ) | Không (chỉ tóm tắt) |
+| Chấp nhận quét toàn bộ | Không | Không | Chậm (quét mọi partition) | Có |
+
+### Ví dụ đời thực
+Hệ thống thanh toán 2 tỷ dòng, partition theo tháng (24 partition). Report khách hàng tra lịch sử 6 tháng chạy 45 giây vì quét 24 partition, mỗi partition Index Scan (account_id) ≈ 2 giây. Team quyết định migration sang bảng mới partition theo LIST account_id (tách nhóm account_id theo khoảng), backfill 2 tỷ dòng trong 3 tuần (keyset 100k/lô, sleep 20ms), CDC trigger đồng bộ, cutover rename 3 giây downtime. Sau cutover, report khách hàng chạy 1,2 giây (prune đúng partition chứa account_id đó). Dung lượng tạm gấp đôi trong 3 tuần đã được dự phòng trên cluster staging rồi failover.
+
+### Trả lời mẫu khi phỏng vấn
+"PostgreSQL không cho đổi partition key trên bảng đã phân vùng — mệnh đề PARTITION BY baked vào siêu dữ liệu, mỗi partition con ràng buộc theo cột khóa đó. Khi truy vấn chính chuyển từ created_at sang account_id, bảng partition theo created_at không pruning được cho account_id, mỗi truy vấn quét mọi partition tháng. Tôi có ba hướng: (1) xây bảng mới partition theo account_id, backfill keyset lô, CDC đồng bộ, cutover rename — tối ưu cho truy vấn mới nhưng tốn dung lượng và downtime ngắn; (2) giữ bảng chính, thêm bảng tóm tắt/materialized view theo account_id cho báo cáo — không downtime nhưng dữ liệu tóm tắt có thể cũ và không thay thế truy vấn chi tiết; (3) chấp nhận quét toàn bộ partition nếu truy vấn hiếm. Tôi từng migration 2 tỷ dòng sang partition theo account_id trong 3 tuần, cutover 3 giây, report khách hàng từ 45 giây xuống 1,2 giây. Quyết định giữa các phương án phụ thuộc tần suất truy vấn, dung lượng khả dụng và khả năng chấp nhận downtime."
+
+> Senior tip: Chọn partition key là quyết định dài hạn, không phải dễ thay đổi. Trước khi partition, hãy đi sâu vào truy vấn chính (hot path) và truy vấn reports; nếu hai truy vấn chính lọc theo hai cột khác nhau, hãy cân nhắc sub-partition (khóa thứ hai) hoặc bảng tóm tắt thay vì hy vọng đổi partition key sau này — việc đó khốn khổ và tốn downtime.
+
+`,
+  follow: [
+    'Tại sao PostgreSQL không cho đổi partition key trên bảng đã tạo, và điều này ảnh hưởng thế nào đến thiết kế ban đầu?',
+    'Backfill 2 tỷ dòng bằng keyset lô như thế nào để không khóa bảng và không làm gián đoạn traffic?',
+    'Khi nào nên chấp nhận quét toàn bộ partition thay vì migration sang bảng mới?'
+  ],
+  tags: ['partition key', 'migration', 'ALTER TABLE', 'backfill', 'CDC', 'cutover', 'materialized view', 'pruning', 'lead']
+},
+{
+  id: 'sql-156',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Hệ thống SaaS đa lõi, bảng events(tenant_id, event_type, event_ts, payload): 90% query lọc theo tenant_id, 10% báo cáo tổng thể qua mọi tenant. Bạn nên partition theo tenant_id (LIST) hay theo event_ts (RANGE)? Giải thích trade-off, đặc biệt là việc xóa dữ liệu một tenant theo quy định xóa bỏ dữ liệu (GDPR) và vấn đề quá nhiều partition.',
+  a: `**Tóm tắt:** Nếu tác vụ phổ biến là xóa hết dữ liệu một tenant (GDPR "quên tôi") và truy vấn chủ yếu lọc theo tenant_id, partition theo tenant_id (LIST) là xứng đáng: DROP/DETACH partition của tenant đó xóa dữ liệu ngay, không quét toàn bảng. Nhược điểm: quá nhiều tenant ⇒ quá nhiều partition ⇒ planner chậm, bộ nhớ tăng, mỗi partition tốn overhead; báo cáo tổng thể qua mọi tenant phải quét tất cả partition (Merge Append). Partition theo event_ts (RANGE) ngược lại: tốt cho time-series, nhưng xóa một tenant phải DELETE qua mọi partition tháng (chậm) và không có cách nào isolate tenant nào. Quyết định dựa trên tần suất xóa tenant so với truy vấn time-series, và giới hạn số partition (dưới vài trăm).
+
+### Hiểu nhanh
+Hệ thống SaaS như một tòa chung cư: mỗi tenant là một căn hộ. Partition theo tenant_id (LIST) giống mỗi căn hộ có cửa riêng — muốn dọn một người (xóa tenant theo GDPR) chỉ khoá cửa căn hộ đó, không ảnh hưởng căn hộ khác. Nhưng căn hộ quá nhiều → quan lý toà mệt mỏi (planner chậm). Partition theo event_ts (RANGE) giống sắp xếp hàng hóa theo ngày sản xuất — dễ tìm hàng trong khoảng ngày, nhưng muốn xóa hết hàng của một nhà cung cấp phải đi qua mọi kệ ngày.
+
+### Thuật ngữ
+- **LIST partition**: partition theo danh sách giá trị rời rạc (ví dụ tenant_id = 1, 2, 3), mỗi giá trị một partition.
+- **RANGE partition**: partition theo khoảng giá trị liên tục (ví dụ event_ts theo tháng).
+- **DROP PARTITION**: xóa partition hoàn toàn, dữ liệu không thể khôi phục, siêu nhanh (chỉ metadata).
+- **Merge Append**: node plan quét nhiều partition và ghép kết quả, xảy ra khi query không có điều kiện partition key.
+- **Overhead partition**: mỗi partition tốn bộ nhớ siêu dữ liệu và thời gian lập kế hoạch; quá nhiều partition làm planner chậm.
+
+### Ví dụ số liệu
+Hệ thống 500 tenant, mỗi tenant trung bình 2 triệu sự kiện. Partition theo tenant_id LIST → 500 partition. Báo cáo tổng thể quét 500 partition (Merge Append), mỗi partition Index Scan nhỏ. Nếu tăng thành 5.000 tenant → 5.000 partition, planning time tăng từ 50 ms lên 2 giây, vượt ngưỡng chấp nhận được.
+
+~~~sql
+-- Partition theo tenant_id (LIST)
+CREATE TABLE events (
+    id         bigint NOT NULL,
+    tenant_id  int    NOT NULL,
+    event_type text   NOT NULL,
+    event_ts   timestamptz NOT NULL,
+    payload    jsonb,
+    PRIMARY KEY (id, tenant_id)
+) PARTITION BY LIST (tenant_id);
+
+CREATE TABLE events_tenant_1 PARTITION OF events FOR VALUES IN (1);
+CREATE TABLE events_tenant_2 PARTITION OF events FOR VALUES IN (2);
+-- Xóa toàn bộ dữ liệu tenant 1 theo GDPR: siêu nhanh, không quét bảng khác
+ALTER TABLE events DROP PARTITION events_tenant_1;
+
+-- (Tuỳ chọn) Giữ dữ liệu dùng cho kiểm toán trước khi xóa vĩnh viễn:
+-- ALTER TABLE events DETACH PARTITION events_tenant_1;
+~~~
+- PRIMARY KEY phải chứa partition key (tenant_id), nên PK = (id, tenant_id).
+- Với tenant_id không dự đoán trước được (mới đăng ký), dùng DEFAULT partition cho các giá trị chưa có partition, sau đó ATTACH partition mới khi cần.
+
+### Trade-off LIST vs RANGE
+| Tiêu chí | Partition theo tenant_id (LIST) | Partition theo event_ts (RANGE) |
+|---|---|---|
+| Xóa dữ liệu một tenant (GDPR) | DROP/DETACH partition tenant đó, nhanh | DELETE qua mọi partition tháng, chậm |
+| Truy vấn lọc theo tenant_id | Pruning đúng 1 partition | Quét mọi partition tháng |
+| Báo cáo time-series (khoảng ngày) | Quét mọi partition tenant | Pruning đúng 1–2 partition tháng |
+| Quá nhiều partition | 500-5.000 tenant = 500-5.000 partition, planner chậm | 24-60 partition tháng, nhẹ |
+| Thêm tenant mới | CREATE partition mới (metadata) | Không cần, insert vào partition tháng tương ứng |
+
+### Lỗi hay gặp
+1. **Quá nhiều tenant (partition)**: > 1.000 partition làm planning time tăng, bộ nhớ siêu dữ liệu phình. Gộp tenant nhỏ vào một partition hoặc dùng sharding thay vì partition mỗi tenant.
+2. **Partition theo RANGE event_ts rồi xóa tenant theo GDPR**: phải DELETE trong mọi partition tháng, chậm và có thể bỏ sót nếu có partition mới tạo sau.
+3. **Quên DEFAULT partition**: tenant mới đăng ký, INSERT vào bảng partitioned không có partition khớp ⇒ lỗi "no partition of relation found for row".
+4. **PK thiếu tenant_id**: lỗi "partition key must be part of primary key".
+
+### Ví dụ đời thực
+SaaS quảng cáo 1.200 tenant, bảng events 800 triệu dòng. Ban đầu partition theo RANGE event_ts (tháng). Yêu cầu GDPR: xóa toàn bộ dữ liệu của một tenant khi họ huỷ dịch vụ → DELETE qua 24 partition tháng, mỗi lần 40 giây, và có rủi bo sót nếu event_ts null. Chuyển sang partition theo LIST tenant_id (1.200 partition, mỗi tenant 1 partition). Xóa tenant = DROP PARTITION < 1 giây. Trade-off: báo cáo tổng thể qua mọi tenant từ 2 giây lên 12 giây (Merge Append 1.200 partition) nhưng chỉ chạy một tuần một lần, chấp nhận được. Planning time 300 ms, vẫn trong ngưỡng an toàn. Thêm tenant mới = CREATE partition mới, metadata-only, không downtime.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn partition theo tenant_id (LIST) khi truy vấn chủ yếu lọc theo tenant_id và yêu cầu xóa toàn bộ dữ liệu một tenant theo GDPR — DROP/DETACH partition của tenant đó xóa dữ liệu ngay, không quét toàn bảng, là ưu thế lớn của LIST so với RANGE. Nhược điểm là quá nhiều tenant làm quá nhiều partition, planner chậm và bộ nhớ siêu dữ liệu tăng; tôi giữ dưới vài trăm partition, gộp tenant nhỏ nếu vượt ngưỡng. Partition theo RANGE event_ts ngược lại tốt cho báo cáo time-series, nhưng xóa một tenant phải DELETE qua mọi partition tháng, chậm và dễ bỏ sót. Bảng events 800 triệu dòng, 1.200 tenant: chuyển từ RANGE sang LIST tenant_id giúp xóa GDPR từ 40 giây xuống dưới 1 giây, báo cáo tổng thể từ 2 giây lên 12 giây (chạy tuần một lần, chấp nhận được). Lưu ý PRIMARY KEY phải chứa tenant_id, và cần DEFAULT partition cho tenant mới chưa có partition."
+
+> Senior tip: Partition theo LIST mỗi tenant là "mũi hai" — xóa GDPR nhanh nhưng quá nhiều partition làm planner khóc. Hãy đặt giới hạn số partition (ví dụ dưới 1.000), gộp tenant nhỏ, và coi DEFAULT partition là nơi tạm thời cho tenant mới chứ không phải thùng rác vĩnh viễn.
+
+`,
+  follow: [
+    'Vì sao DROP partition theo tenant_id nhanh hơn DELETE dữ liệu của tenant qua mọi partition tháng?',
+    'Quá nhiều partition (LIST mỗi tenant) làm planner chậm ở đâu, và giới hạn an toàn là bao nhiêu?',
+    'DEFAULT partition trong LIST partition dùng cho gì, và tại sao không để nó trở thành thùng rác?'
+  ],
+  tags: ['partitioning', 'LIST', 'RANGE', 'multi-tenant', 'GDPR', 'DROP PARTITION', 'DEFAULT partition', 'Merge Append', 'planning overhead']
 }
 );
