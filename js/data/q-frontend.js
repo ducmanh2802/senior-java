@@ -4467,7 +4467,7 @@ Bộ lọc của trang tìm kiếm lớn là một loại state, và ta nên qu�
 > Senior tip: Query params lành lạnh, có thể đọc được bởi các công cụ khác (logs, proxy, user share link), nên không lưu thông tin nhạy cảm (mã số thẻ, CMND, token) vào URL. Lưu chỉ mã số đơn hàng hoặc mã trạng thái với giá trị ít nhất.
 `,
   tags: ['vue3', 'pinia', 'url', 'query-params', 'state-management', 'router'],
-  follow: ['history.pushState và replaceState khác nhau thế nào', 'URL query params là gì', 'bộ lọc lưu Pinia còn URL', 'xử lý sự kiện popstate của trình duyệt']
+  follow: ['history.pushState và replaceState khác nhau thế nào', 'URL query params là gì', 'bộ lọc lưu Pinia còn URL']
 },
 {
   id: 'frontend-054',
