@@ -21414,6 +21414,146 @@ Tôi làm QR động chứa amount và mã đơn theo chuẩn VietQR/EMVCo. Ngâ
     'MDR/fee chia tỷ lệ ra sao giữa merchant, nhà tài trợ và nước phát hành?: '
   ],
   related: ['sd-060', 'sd-135', 'scenario-083']
+},
+{
+  id: 'sd-040',
+  title: 'Hệ thống trả góp (BNPL): duyệt hạn mức 3 giây, lịch trả nợ, đối soát merchant',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống trả góp (Buy Now Pay Later) cho nền tảng bán lẻ. Quy mô: 5 triệu khách hàng, peak 10.000 yêu cầu duyệt hạn mức/giây, mỗi khoản vay chia 1-24 kỳ. Yêu cầu: duyệt hạn mức dưới 3 giây (p99), sinh lịch trả nợ tự động, nhắc nợ trước hạn và phạt trễ hạn, đối soát tiền với merchant hàng ngày. Availability 99,9%, không mất khoản thanh toán, lưu log duyệt 7 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: khách vay tín dụng trả góp tại merchant; hệ thống duyệt hạn mức tức thì dựa trên quy tắc rủi ro; sinh lịch trả nợ kỳ hạn; gửi nhắc nợ trước hạn; tính phạt trễ hạn theo ngày; đối soát tiền merchant. Non-functional: peak 10.000 duyệt hạn mức/giây, p99 < 3 giây, availability 99,9%, không mất giao dịch, audit 7 năm. Hỏi: hạn mức tối đa mỗi khách, lãi suất và phí phạt, grace period bao nhiêu ngày, merchant nhận tiền khi nào (T+0 hay T+1). Out-of-scope: thẻ tín dụng quốc tế, nắm quỹ ngân hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `5 triệu khách x trung bình 2 lần duyệt hạn mức/tháng = 10 triệu kiểm tra/tháng. Peak 10.000 duyệt hạn mức/giây. Mỗi khoản vay tạo 1 bản ghi vay + 1-24 bản ghi lịch trả = trung bình ~12 bản ghi/khoản. 1 triệu khoản vay/tháng → khoảng 12 triệu bản ghi lịch trả/tháng. Storage: 12M x 200 byte ≈ 2,4 GB/tháng, gần 30 GB/năm. Kết luận: bottleneck là latency duyệt hạn mức (rule engine + tra cứu bureau), không phải storage.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /limit/check {customerId, amount, termMonths} -> {approved, limitAmount, termMonths, monthlyRate}; GET /limit/{customerId} -> {limit, used, available}; POST /repayments/{loanId}/pay {repaymentId, amount} -> status; GET /repayments/{customerId}?status=due -> danh sách kỳ đến hạn. Bảng credit_limit(customer_id, total_limit, used_limit, updated_at); loan(id, customer_id, principal, term_months, monthly_rate, status, created_at); repayment(loan_id, term_number, due_date, amount_due, amount_paid, status, paid_at); late_fee(repayment_id, days_late, fee_amount).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> API Gateway -> Limit Check Service (stateless, quy tắc rủi ro, tra cứu bureau qua adapter) -> Loan Service tạo khoản vay và lịch trả nợ -> Kafka (repayment.created) -> Notification Service gửi nhắc nợ; Payment Service thu tiền theo kỳ -> Late Fee Engine tính phạt hàng ngày -> Merchant Settlement Service đối soát T+1. Giải thích: tại sao duyệt hạn mức ở service stateless không nằm trong transaction DB chính, và tại sao dùng PostgreSQL cho khoản vay/thanh toán (cần ACID khi cập nhật số dư và trạng thái kỳ).` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Scoring hạn mức dựa quy tắc: thu nhập, tỷ lệ nợ nhập tức/thu nhập, lịch sử trả nợ quá khứ, thời gian làm khách. (2) Lịch trả nợ annuity: khoản trả hàng tháng bằng nhau, mỗi kỳ gồm gốc + lãi. (3) Phạt trễ hạn: grace period 3 ngày, sau đó tính lãi phạt 0,05%/ngày trên số nợ kỳ. (4) Đối soát merchant: hàng đêm đọc file giao dịch merchant, khớp theo mã giao dịch duy nhất, sai lệch đưa vào hàng chờ xử lý thủ công. (5) Audit: mỗi quyết định duyệt/chối lưu lý do, ai thực hiện, lúc nào, giữ 7 năm.` }
+  ],
+  rubric: [
+    'Scoring hạn mức dựa quy tắc rủi ro (thu nhập, tỷ lệ nợ/thu nhập, lịch sử trả nợ)',
+    'Sinh lịch trả nợ annuity (gốc + lãi mỗi kỳ, ngày đến hạn rõ ràng)',
+    'Nhắc nợ trước hạn và tính phạt trễ hạn theo ngày (grace period 3 ngày)',
+    'Đối soát merchant hàng đêm qua mã giao dịch duy nhất, sai lệch vào hàng chờ thủ công',
+    'Audit trail 7 năm: quyết định duyệt/chối, lý do, thời gian, người thực hiện',
+    'Duyệt hạn mức ở service stateless, PostgreSQL cho khoản vay/thanh toán (ACID)',
+    'Thông báo nhắc nợ qua Kafka bất đồng bộ, không block luồng duyệt hạn mức'
+  ],
+  reference: `**Tóm tắt:** Hệ thống BNPL là bộ phận phê duyệt tín dụng tức thì, sinh lịch trả nợ kỳ hạn và thu nợ tự động. Ba trụ cột: (1) duyệt hạn mức dưới 3 giây bằng quy tắc rủi ro ở service stateless; (2) lịch trả nợ annuity lưu PostgreSQL với ACID khi cập nhật số dư và trạng thái kỳ; (3) nhắc nợ và phạt trễ hạn qua Kafka bất đồng bộ, đối soát merchant T+1 qua mã giao dịch duy nhất.
+
+### 1. Yêu cầu và quy mô
+- 5 triệu khách hàng, peak 10.000 duyệt hạn mức/giây.
+- Khoản vay 1-24 kỳ, duyệt hạn mức p99 < 3 giây.
+- Availability 99,9%, không mất thanh toán, audit 7 năm.
+- Grace period 3 ngày, lãi phạt 0,05%/ngày trên số nợ kỳ.
+
+### 2. API và mô hình dữ liệu
+- {{POST /limit/check}}: đầu vào customerId, số tiền vay, số kỳ; đầu ra duyệt/chối, hạn mức, lãi suất tháng.
+- credit_limit(customer_id, total_limit, used_limit, updated_at).
+- loan(id, customer_id, principal, term_months, monthly_rate, status, created_at).
+- repayment(loan_id, term_number, due_date, amount_due, amount_paid, status, paid_at).
+- late_fee(repayment_id, days_late, fee_amount).
+
+### 3. Scoring hạn mức (quy tắc rủi ro)
+- Thu nhập tháng, tỷ lệ nợ nhập tức/thu nhập, lịch sử trả nợ quá khứ, thời gian làm khách.
+- Quy tắc trong bộ nhớ: đạt ngưỡng thì duyệt, ngược lại chối kèm lý do.
+- Cache quyết định ngắn hạn (phút) để tránh tính lại cho cùng khách trong khoảng thời gian ngắn.
+
+### 4. Lịch trả nợ annuity
+- Khoản trả hàng tháng bằng nhau, mỗi kỳ gồm phần gốc và phần lãi.
+- due_date tính từ ngày vay, cách nhau 1 tháng.
+- amount_paid ban đầu null, cập nhật khi khách thanh toán thành công.
+
+### 5. Nhắc nợ và phạt trễ hạn
+- Gửi nhắc nợ 3 ngày và 1 ngày trước due_date qua Kafka -> Notification Service.
+- Hết grace period 3 ngày: tính lãi phạt 0,05%/ngày, đánh dấu kỳ trễ hạn.
+- Khách thanh toán lại kỳ trễ: cập nhật amount_paid, paid_at, status.
+
+### 6. Đối soát merchant
+- Hàng đêm đọc file giao dịch merchant, khớp theo mã giao dịch duy nhất.
+- Sai lệch (số tiền khác, giao dịch thiếu) đưa vào hàng chờ, nhân viên xử lý thủ công.
+- Merchant nhận tiền T+1 sau khi đối soát xong.
+
+### 7. Audit và tuân thủ
+- Mỗi quyết định duyệt/chối lưu lý do, ai thực hiện, lúc nào, giữ 7 năm.
+- Không lưu dữ liệu thẻ chi tiết của khách (chỉ mã giao dịch, số kỳ, trạng thái).
+`,
+  followups: [
+    'Nếu bureau tín dụng chậm phản hồi: hệ thống duyệt hạn mức xử lý ra sao?: ',
+    'Khách thanh toán kỳ trễ hạn nhưng số tiền không đủ: xử lý phần còn lại ra sao?: ',
+    'Sai lệch số tiền đối soát merchant: ai chịu trách nhiệm và xử lý như thế nào?: ',
+    'Lãi suất thay đổi theo thời gian: ảnh hưởng như thế nào đến khoản vay cũ?: '
+  ],
+  related: ['sd-137', 'sd-060', 'design-107']
+},
+{
+  id: 'sd-041',
+  title: 'Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, duyệt thủ công, lưu ảnh an toàn',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống eKYC mở tài khoản online cho ngân hàng điện tử. Quy mô: 50.000 hồ sơ/ngày. Mỗi khách chụp ảnh CCCD mặt trước/sau + selfie, tùy chọn đọc chip NFC CCCD. Hệ thống OCR trích xuất thông tin, đối chiếu selfie (face match), ca không tự động được xếp vào hàng đợi nhân viên duyệt. Lưu ảnh an toàn (mã hóa, quyền truy cập, access log), giữ 5 năm theo quy định. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: khách mở tài khoản qua app, chụp CCCD + selfie, đọc chip NFC (tùy chọn); OCR trích xuất số CCCD, họ tên, ngày sinh, quê quán, ngày hết hạn; face match selfie vs ảnh CCCD; ca khớp rõ duyệt tự động, ca mờ/không khớp vào hàng đợi nhân viên; lưu ảnh mã hóa, thông báo kết quả. Non-functional: 50.000 hồ sơ/ngày, độ chính xác OCR/face match cao, bảo mật ảnh (mã hóa, access log), tuân thủ bảo mật thông tin cá nhân, lưu 5 năm. Hỏi: ngưỡng tự động duyệt bao nhiêu, chip NFC bắt buộc hay tùy chọn, ảnh lưu bao lâu, ai được xem ảnh. Out-of-scope: ký số từ xa, video gọi đối diện.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 hồ sơ/ngày x 3 ảnh/hồ sơ = 150.000 ảnh/ngày, mỗi ảnh ~500KB → 75 GB/ngày, ~2,2 TB/tháng. Peak giờ cao gấp 5x trung bình → ~10.000 hồ sơ/giờ. Bottleneck là OCR và face match (CPU/GPU), không phải storage.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /kyc/application {customerId, idFrontImage, idBackImage, selfieImage, nfcData} -> {applicationId, status}; GET /kyc/application/{id} -> status, verificationResult; POST /kyc/review {applicationId, decision, note} -> status (nhân viên duyệt). Bảng application(id, customer_id, id_number, full_name, dob, address, id_expiry, status, created_at, reviewed_at, reviewer_id); document(id, application_id, type, url_encrypted, hash, uploaded_at); verification(id, application_id, check_type, result, confidence, detail).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> upload ảnh -> API Gateway -> KYC Service -> OCR trích xuất CCCD -> Face Match (selfie vs ảnh CCCD) -> đọc chip NFC đối chiếu -> Auto-decision (khớp rõ) -> Duyệt tự động hoặc Hàng đợi nhân viên duyệt -> Nhân viên duyệt -> Lưu ảnh mã hóa object storage -> Thông báo kết quả. Ảnh mã hóa khi lưu, presigned URL hết hạn, access log. Kafka: ung_dung.tao -> pipeline xác thực; duyet.gan -> thông báo.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) OCR CCCD: trích xuất số CCCD, họ tên, ngày sinh, quê quán, ngày hết hạn. (2) Face match: selfie vs ảnh người trên CCCD, confidence score; ngưỡng tự động duyệt (ví dụ >= 0,9). (3) Đọc chip NFC CCCD: đối chiếu dữ liệu chip vs OCR, phát hiện đi mạo/giấy tờ giả. (4) Ca low confidence hoặc ảnh mờ: chuyển hàng đợi duyệt thủ công. (5) Lưu ảnh an toàn: mã hóa AES-256, khóa quản lý riêng, presigned URL, access log (ai tải, lúc nào), giữ 5 năm rồi xoá hoặc anonymous.` }
+  ],
+  rubric: [
+    'OCR trích xuất thông tin CCCD (số, họ tên, ngày sinh, địa chỉ, ngày hết hạn)',
+    'Face match selfie vs ảnh CCCD với confidence score và ngưỡng tự động duyệt',
+    'Đọc chip NFC CCCD đối chiếu dữ liệu OCR, phát hiện giấy tờ giả',
+    'Hàng đợi duyệt thủ công cho ca không tự động được (ảnh mờ, confidence thấp)',
+    'Lưu ảnh an toàn: mã hóa, presigned URL, access log, quyền truy cập',
+    'Tuân thủ bảo mật thông tin cá nhân, lưu 5 năm rồi xoá/anonymous hóa',
+    'Throughput 50.000 hồ sơ/ngày, pipeline xác thực bất đồng bộ qua Kafka'
+  ],
+  reference: `**Tóm tắt:** Hệ thống eKYC mở tài khoản online thu thập CCCD + selfie, đọc chip NFC, tự động xác thực và xếp ca cần duyệt thủ công, lưu ảnh mã hóa. Ba trụ cột: (1) OCR trích xuất CCCD + face match selfie ảnh CCCD với confidence score; (2) Đọc chip NFC đối chiếu dữ liệu OCR, ca khớp rõ duyệt tự động, ca mờ vào hàng đợi nhân viên; (3) Ảnh lưu mã hóa, presigned URL, access log, giữ 5 năm theo quy định. Xử lý 50.000 hồ sơ/ngày bằng pipeline bất đồng bộ.
+
+### 1. Yêu cầu và quy mô
+- 50.000 hồ sơ eKYC/ngày (~2.083/giờ, peak cao hơn).
+- Hồ sơ: chụp CCCD mặt trước/sau + selfie, tùy chọn đọc chip NFC.
+- Tự động duyệt nếu khớp rõ, ngược lại vào hàng đợi nhân viên.
+- Lưu ảnh mã hóa, giữ 5 năm, access log.
+
+### 2. Ước lượng tải
+- 50.000 hồ sơ x 3 ảnh = 150.000 ảnh/ngày, mỗi ảnh ~500KB → 75 GB/ngày, ~2,2 TB/tháng.
+- Peak giờ cao gấp 5x trung bình → ~10.000 hồ sơ/giờ.
+- Bottleneck là OCR và face match (CPU/GPU), không phải storage.
+
+### 3. API và mô hình dữ liệu
+- {{POST /kyc/application}}: customerId, ảnh CCCD trước/sau, selfie, dữ liệu NFC (tùy chọn) -> applicationId, status.
+- GET /kyc/application/{id}: status, kết quả xác thực.
+- {{POST /kyc/review}}: applicationId, quyết định, ghi chú (nhân viên duyệt).
+- application(id, customer_id, id_number, full_name, dob, address, id_expiry, status, created_at, reviewed_at, reviewer_id).
+- document(id, application_id, type, url_encrypted, hash, uploaded_at).
+- verification(id, application_id, check_type, result, confidence, detail).
+
+### 4. Pipeline xác thực
+- OCR CCCD: trích xuất số CCCD, họ tên, ngày sinh, quê quán, ngày hết hạn.
+- Face match: selfie vs ảnh người trên CCCD, confidence score; ngưỡng tự động duyệt (ví dụ >= 0,9).
+- Đọc chip NFC CCCD: đối chiếu dữ liệu chip vs OCR, phát hiện đi mạo/giấy tờ giả.
+- Ca low confidence hoặc ảnh mờ: chuyển hàng đợi duyệt thủ công.
+
+### 5. Hàng đợi duyệt thủ công
+- Nhân viên lấy hồ sơ theo độ ưu tiên, xem ảnh, quyết định duyệt/từ chối.
+- Mỗi quyết định kèm ghi chú, lưu reviewed_at, reviewer_id.
+- Thông báo kết quả cho khách qua email/SMS.
+
+### 6. Lưu ảnh an toàn
+- Mã hóa ảnh khi lưu (AES-256), khóa quản lý riêng biệt.
+- Truy cập qua presigned URL hết hạn, ghi access log (ai tải, lúc nào).
+- Giữ 5 năm theo quy định, sau đó xoá hoặc anonymous hóa dữ liệu.
+
+### 7. Audit và tuân thủ
+- Mỗi quyết định duyệt/chối lưu lý do, ai thực hiện, lúc nào.
+- Không lưu dữ liệu sinh trắc lí chi tiết (chỉ kết quả xác thực, mã hồ sơ, trạng thái).
+`,
+  followups: [
+    'Ảnh CCCD mờ hoặc quét sai góc: hệ thống xử lý ra sao?: ',
+    'Khách không có chip NFC trên CCCD: quy trình duyệt thay đổi như thế nào?: ',
+    'Nhân viên duyệt sai quyết định (không phát hiện giấy tờ giả): khắc phục ra sao?: ',
+    'Dữ liệu ảnh hết hạn 5 năm: xoá ngay hay anonymous hóa, ảnh hưởng như thế nào đến kiểm toán?: '
+  ],
+  related: ['sd-137', 'sd-060', 'scenario-083']
 }
 ];
 

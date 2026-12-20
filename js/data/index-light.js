@@ -5195,6 +5195,8 @@ window.DATA_INDEX = {
     {"id":"sd-135","title":"Hệ thống QR thanh toán merchant VietQR (onboarding, vòng đời QR, đối soát ngân hàng, giải ngân)"},
     {"id":"sd-136","title":"Hệ thống quản lý ca làm việc linh hoạt và tuân thủ quy định lao động cho nhà máy 20.000 công nhân"},
     {"id":"sd-137","title":"Hệ thống QR động tích hợp thanh toán trả góp (installment) tại điểm bán"},
+    {"id":"sd-040","title":"Hệ thống trả góp (BNPL): duyệt hạn mức 3 giây, lịch trả nợ, đối soát merchant"},
+    {"id":"sd-041","title":"Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, duyệt thủ công, lưu ảnh an toàn"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
