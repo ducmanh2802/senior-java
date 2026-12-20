@@ -11737,5 +11737,337 @@ Default type là lớp dùng khi message không có header (hoặc header không
     'Phòng ngừa: không đổi package lớp sự kiện Kafka, code review khi thay đổi event, schema registry + compatibility check, cảnh báo lỗi deserialize, runbook.'
   ],
   tags: ['kafka', 'deserialization', 'classnotfoundexception', 'package-change', 'json-serializer', 'type-header', 'trusted-packages', 'backward-compatible', 'schema-registry', 'rollback']
+},
+{
+  id: 'lab-incident-070',
+  category: 'incident',
+  title: 'Consumer Kafka lag tăng do rebalance liên tục: xử lý batch chậm vượt max.poll.interval.ms, consumer bị kick khỏi group, offset không commit',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN có **order-service** tiêu dùng topic Kafka {{order.events}} bằng consumer group {{order-processor}} (Spring Boot 3.4, Spring Kafka 3.3, Kafka 3.8). Cấu hình: {{max.poll.interval.ms=300000}} (5 phút), {{max.poll.records=500}}. Mỗi lần poll lấy 500 bản ghi đơn hàng, xử lý bằng cách ghi vào PostgreSQL (INSERT từng bản ghi, gọi DB 500 lần) mất khoảng 6 phút (360 giây) — vượt ngưỡng 5 phút. Kafka coi consumer đã chết, kick khỏi group, bắt đầu rebalance. Consumer mới tham gia, đọc từ offset đã commit, xử lý cùng 500 bản ghi chậm, lại bị kick. Vòng lặp rebalance vô hạn, consumer lag tăng lên hàng trăm ngàn message, đơn hàng không xử lý được.
+
+**Triệu chứng:** Lúc 14:00, dashboard consumer lag của group {{order-processor}} tăng từ 0 lên 200.000+ trong 30 phút. Log consumer in liên tục lỗi {{Consumer poll timeout has expired}} và {{LeaveGroupRequest}}. Đơn hàng tạo mới ở order-service không đi qua giai đoạn xử lý, khách hàng thấy đơn hàng treo ở trạng thái PENDING.
+
+**Dữ liệu thu thập:** Log consumer stderr, thread dump jstack của order-service, cấu hình consumer Kafka, metric consumer lag Prometheus.`,
+  artifacts: [
+    {
+      name: 'consumer-stderr.log',
+      lang: 'text',
+      content: `2026-12-18T14:00:12.103+07:00  WARN 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.ConsumerCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] Commit offsets failed for group order-processor: org.apache.kafka.clients.consumer.CommitFailedException: Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment; it is likely that the consumer was kicked out of the group
+2026-12-18T14:00:15.200+07:00  WARN 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.ConsumerCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] (Re-)joining group
+2026-12-18T14:00:20.300+07:00  INFO 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.ConsumerCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] Successfully joined group order-processor with generation 42
+2026-12-18T14:00:21.400+07:00  INFO 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.ConsumerCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] (Re-)joining group due to consumer poll timeout has expired. The time between calls to poll() was 365123 ms which exceeds max.poll.interval.ms 300000
+2026-12-18T14:00:22.100+07:00  WARN 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.AbstractCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] (Re-)joining group
+2026-12-18T14:00:25.200+07:00  INFO 1 --- [order-processor] [org.apache.kafka.clients.consumer.internals.ConsumerCoordinator] : [Consumer clientId=consumer-order-1, groupId=order-processor] Successfully joined group order-processor with generation 43
+...
+# Lặp lại mỗi 5-6 phút: poll timeout -> kick ra group -> rebalance -> đọc lại 500 bản ghi cũ -> xử lý chậm -> poll timeout.
+# Consumer lag tăng 200.000 message trong 30 phút. Offset commit thất bại vì consumer bị kick trước khi commit xong.`,
+    },
+    {
+      name: 'jstack-order-processor.txt',
+      lang: 'text',
+      content: `2026-12-18 14:05:00
+Full thread dump Java HotSpot(TM) 64-Bit Server VM (17.0.12+7-LTS-150):
+
+"Consumer order-processor-0-C-1" #48 prio=5 os_prio=31 tid=0x00007f8a... nid=0x1234 runnable [0x00007fff...]
+   java.lang.Thread.State: RUNNABLE
+	at java.base/java.net.SocketInputStream.socketRead0(Native Method)
+	at java.base/java.net.SocketInputStream.socketRead(SocketInputStream.java:...)
+	at java.base/java.net.SocketInputStream.read(SocketInputStream.java:...)
+	at java.base/java.net.SocketInputStream.read(SocketInputStream.java:...)
+	at org.apache.kafka.common.network.NetworkReceive.readFromReadableChannel(NetworkReceive.java:...)
+	at org.apache.kafka.common.network.NetworkReceive.readFrom(NetworkReceive.java:...)
+	at org.apache.kafka.common.network.KafkaChannel.receive(KafkaChannel.java:...)
+	at org.apache.kafka.common.network.KafkaChannel.read(KafkaChannel.java:...)
+	at org.apache.kafka.clients.Metadata$DefaultMetadataUpdater.fetch(Metadata.java:...)
+	at org.apache.kafka.clients.Metadata$DefaultMetadataUpdater.maybeUpdate(Metadata.java:...)
+	at org.apache.kafka.clients.Metadata$DefaultMetadataUpdater.run(Metadata.java:...)
+	at java.base/java.lang.Thread.run(Thread.java:...)
+
+"order-processor-listener" #52 prio=5 os_prio=31 tid=0x00007f8b... nid=0x5678 runnable [0x00007fff...]
+   java.lang.Thread.State: RUNNABLE
+	at java.net.SocketInputStream.socketRead0(Native Method)
+	at java.net.SocketInputStream.socketRead(SocketInputStream.java:...)
+	at java.net.SocketInputStream.read(SocketInputStream.java:...)
+	at java.sql.PreparedStatement.executeUpdate(PreparedStatement.java:...)
+	at vn.shopvn.order.OrderRepository.insertOrder(OrderRepository.java:88)
+	at vn.shopvn.order.OrderListener.onOrderEvent(OrderListener.java:64)
+	at org.springframework.kafka.listener.KafkaMessageListenerContainer$ListenerConsumer.doRun(KafkaMessageListenerContainer.java:...)
+	at java.base/java.lang.Thread.run(Thread.java:...)
+
+# Luồng xử lý đang block ở JDBC INSERT 6 phút nên không gọi poll() -> poll timeout 365 giây.`,
+    },
+    {
+      name: 'consumer-config.properties',
+      lang: 'text',
+      content: `spring.kafka.consumer.group-id=order-processor
+spring.kafka.consumer.auto-offset-reset=earliest
+spring.kafka.consumer.key-deserializer=org.apache.kafka.common.serialization.StringDeserializer
+spring.kafka.consumer.value-deserializer=org.springframework.kafka.support.serializer.JsonDeserializer
+spring.kafka.consumer.properties.max.poll.interval.ms=300000
+spring.kafka.consumer.properties.max.poll.records=500
+spring.kafka.consumer.properties.enable.auto.commit=false
+
+# max.poll.interval.ms 300000 (5 phút) < thời gian xử lý 500 bản ghi 360 giây (6 phút)
+# max.poll.records 500 -> mỗi lần pull quá nhiều, xử lý vượt timeout
+# enable.auto.commit false -> commit thủ công, nhưng consumer bị kick trước khi commit xong`,
+    },
+    {
+      name: 'prometheus-consumer-lag.txt',
+      lang: 'text',
+      content: `# kafka_consumer_lag, group=order-processor, topic=order.events
+2026-12-18T14:00:00Z  0
+2026-12-18T14:05:00Z  15000
+2026-12-18T14:10:00Z  45000
+2026-12-18T14:15:00Z  90000
+2026-12-18T14:20:00Z  150000
+2026-12-18T14:30:00Z  220000
+# Lag tăng tuyến tính do rebalance liên tục, consumer không hoàn thành xử lý batch nào.`,
+    }
+  ],
+  questions: [
+    'Giải thích vì sao consumer lag tăng khi max.poll.records=500 và xử lý 500 bản ghi mất 6 phút, trong khi max.poll.interval.ms chỉ 5 phút. Luồng nào bị ảnh hưởng?',
+    'Dẫn chứng từ consumer-stderr.log, jstack, consumer-config.properties. Lỗi "consumer poll timeout has expired" nghĩa là gì?',
+    'Sửa ngay và dài hạn: giảm max.poll.records, xử lý song song/batch, tăng max.poll.interval.ms, cooperative rebalancing, commit offset đúng lúc.'
+  ],
+  hints: [
+    'max.poll.interval.ms = khoảng thời gian tối đa giữa hai lần gọi poll(). Nếu xử lý 500 bản ghi mất 360 giây > 300 giây, Kafka coi consumer đã chết, kick khỏi group.',
+    'max.poll.records = 500 là số lượng bản ghi tối đa mỗi lần poll. Giảm xuống 50 hoặc 100 giúp xử lý xong nhanh hơn, gọi poll() thường hơn, không bị kick.',
+    'Cooperative rebalancing (Kafka 2.4+) chỉ rebalance phân vùng bị ảnh hưởng thay vì toàn bộ group, giảm thời gian dừng.',
+    'Sửa: giảm max.poll.records xuống 100, xử lý song song với ExecutorService, tăng max.poll.interval.ms lên 600000 (10 phút), commit offset sau mỗi batch nhỏ.'
+  ],
+  answer: `**Tóm tắt:** Consumer group {{order-processor}} bị **rebalance liên tục** vì xử lý batch 500 bản ghi mất 6 phút (360 giây) vượt {{max.poll.interval.ms=300000}} (5 phút). Kafka kick consumer khỏi group trước khi poll lần tiếp theo, consumer mới đọc lại offset cũ, xử lý lại chậm, bị kick lại. Vòng lặp này khiến consumer lag tăng từ 0 lên 220.000+ message, đơn hàng treo PENDING. Sửa: giảm {{max.poll.records}} xuống 100, xử lý song song, tăng {{max.poll.interval.ms}} lên 10 phút, dùng cooperative rebalancing, commit offset thường xuyên.
+
+### Nguyên nhân gốc
+
+**1. Thời gian xử lý batch vượt max.poll.interval.ms.** Kafka consumer phải gọi {{poll()}} định kỳ. Nếu khoảng thời gian giữa hai lần {{poll()}} vượt {{max.poll.interval.ms}} (300 giây), Kafka coi consumer đã chết; consumer gửi {{LeaveGroupRequest}} rồi rejoin để nhận lại phân vùng. Ở đây, xử lý 500 bản ghi (INSERT PostgreSQL từng bản) mất 360 giây > 300 giây, nên consumer bị kick trước khi gọi {{poll()}} lần tiếp theo.
+
+**2. max.poll.records quá lớn.** {{max.poll.records=500}} nghĩa là mỗi lần {{poll()}} có thể trả về đến 500 bản ghi. Với xử lý chậm (JDBC INSERT tuần tự), 500 bản ghi cần 6 phút, quá lâu so với ngưỡng 5 phút. Giảm số lượng bản ghi mỗi lần giúp vòng xử lý ngắn hơn.
+
+**3. Không commit offset kịp thời.** {{enable.auto.commit=false}} và commit thủ công sau khi xử lý xong toàn bộ batch. Nhưng consumer bị kick trong lúc xử lý, nên offset chưa commit. Khi rebalance xong, consumer mới đọc từ offset cũ, xử lý lại những bản ghi cũ đã xử lý nhưng chưa commit (hoặc bỏ qua nếu đã commit phần nào).
+
+**4. Rebalance toàn bộ group (eager rebalancing).** Mặc định Kafka dùng eager rebalancing: khi một consumer bị kick, toàn bộ group dừng và rebalance lại phân vùng. Mỗi lần rebalance tốn vài giây, trong đó không consumer nào xử lý message, làm lag tăng thêm.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **consumer-stderr.txt:** {{The time between calls to poll() was 365123 ms which exceeds max.poll.interval.ms 300000}} — xác nhận poll timeout 365 giây > 300 giây. {{Commit offsets failed for group order-processor: CommitFailedException: Offset commit cannot be completed since the consumer is not part of an active group ... kicked out of the group}} — commit thất bại vì consumer bị kick.
+- **jstack-order-processor.txt:** Luồng {{order-processor-listener}} đang {{RUNNABLE}} trong {{PreparedStatement.executeUpdate}} (JDBC INSERT) trên 6 phút nên không bao giờ gọi {{poll()}}; luồng {{Consumer order-processor-0-C-1}} rảnh ở {{Metadata fetch}}.
+- **consumer-config.properties:** {{max.poll.interval.ms=300000}} (5 phút), {{max.poll.records=500}} — xử lý 500 bản ghi mất 360 giây > 300 giây.
+- **prometheus-consumer-lag.txt:** Lag tăng 0 → 220.000 trong 30 phút, đường cong tuyến tính khớp với chu kỳ rebalance 5-6 phút.
+
+### Cách sửa
+
+**Ngắn hạn (triển khai ngay):**
+
+1. **Giảm max.poll.records xuống 100.**
+   ~~~properties
+   spring.kafka.consumer.properties.max.poll.records=100
+   ~~~
+   100 bản ghi xử lý khoảng 72 giây (tỉ lệ-linear), còn ít hơn 300 giây, consumer gọi {{poll()}} kịp thời.
+
+2. **Tăng max.poll.interval.ms lên 600000 (10 phút) làm lưới an toàn.**
+   ~~~properties
+   spring.kafka.consumer.properties.max.poll.interval.ms=600000
+   ~~~
+   Cho consumer đủ thời gian xử lý batch lớn mà không bị kick.
+
+3. **Commit offset thường xuyên (mỗi 10-20 bản ghi) thay vì sau toàn bộ batch.**
+   ~~~java
+   // Trong KafkaListener, dùng Acknowledgment.acknowledge() sau mỗi bản ghi hoặc mỗi lô nhỏ
+   @KafkaListener(topics = "order.events", groupId = "order-processor")
+   public void listen(ConsumerRecord<String, OrderEvent> record, Acknowledgment ack) {
+       processOrder(record.value());
+       ack.acknowledge();  // commit offset ngay sau bản ghi này
+   }
+   ~~~
+
+**Dài hạn:**
+
+- **Xử lý song song batch:** Nhận 100 bản ghi, gửi vào ExecutorService (ví dụ 8 thread) xử lý song song, giảm thời gian xử lý từ 72 giây xuống ~10 giây.
+- **Cooperative rebalancing:** Kích hoạt cooperative rebalancing (Kafka 2.4+) để chỉ rebalance phân vùng bị ảnh hưởng, không dừng toàn bộ group.
+- **Batch insert PostgreSQL:** Thay vì INSERT từng bản ghi, dùng INSERT nhiều hàng (PreparedStatement batch) hoặc COPY, giảm lượt gọi DB.
+- **Giám sát consumer lag:** Alert khi {{kafka_consumer_lag}} > 5000 trong 5 phút, dashboard hiển thị lag theo group và topic.
+
+### Phòng ngừa
+
+- **Quy tắc consumer Kafka:** Thời gian xử lý giữa hai lần {{poll()}} phải luôn nhỏ hơn {{max.poll.interval.ms}}. Nếu xử lý lâu, giảm {{max.poll.records}} hoặc tăng {{max.poll.interval.ms}}.
+- **Không xử lý đồng bộ nặng trong KafkaListener:** Chuyển xử lý nặng sang worker pool, listener chỉ nhận message và đẩy vào hàng đợi xử lý.
+- **Code review Kafka:** Mọi thay đổi {{max.poll.records}}, {{max.poll.interval.ms}} phải tính toán lại thời gian xử lý worst-case.
+- **Runbook:** "Consumer lag tăng" -> kiểm tra log poll timeout, jstack thread state, metric lag, giảm max.poll.records, restart consumer group.`,
+  rubric: [
+    'Xác định đúng: xử lý 500 bản ghi mất 360 giây > max.poll.interval.ms 300 giây -> Kafka kick consumer -> rebalance liên tục -> consumer lag tăng, đơn hàng treo.',
+    'Dẫn chứng: consumer-stderr.log (poll timeout 365123 ms > 300000 ms, CommitFailedException), jstack (listener RUNNABLE trong JDBC INSERT 6 phút, không gọi poll), consumer-config.properties (max.poll.records=500, max.poll.interval.ms=300000), prometheus lag 0 -> 220.000.',
+    'Giải thích nguyên nhân: poll() không được gọi kịp thời vì xử lý block, Kafka coi consumer chết, consumer gửi LeaveGroupRequest/rejoin, offset không commit, đọc lại bản ghi cũ.',
+    'Đề xuất sửa: giảm max.poll.records (100), xử lý song song, tăng max.poll.interval.ms (600000), commit offset thường xuyên, cooperative rebalancing, batch insert PostgreSQL.',
+    'Phòng ngừa: quy tắc xử lý giữa hai poll() < max.poll.interval.ms, không xử lý đồng bộ nặng trong listener, code review config Kafka, runbook consumer lag.'
+  ],
+  tags: ['kafka', 'consumer-lag', 'rebalance', 'max-poll-interval-ms', 'max-poll-records', 'consumer-group', 'offset-commit', 'spring-kafka', 'poll-timeout', 'cooperative-rebalancing']
+},
+{
+  id: 'lab-incident-071',
+  category: 'incident',
+  title: 'Deadlock Java sau deploy: hai luồng chờ lẫn nhau lock đơn hàng và tồn kho, jstack thấy BLOCKED, đơn hàng treo vĩnh viễn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN order-service có hai đường dẫn code khóa tài nguyên theo thứ tự ngược nhau. Đường dẫn A (tạo đơn hàng) khóa đối tượng {{Order}} trước rồi khóa {{Inventory}}. Đường dẫn B (hoàn trả/hủy đơn) khóa {{Inventory}} trước rồi khóa {{Order}}. Khi nhiều yêu cầu chạy song song, hai luồng có thể khóa mỗi tài nguyên một rồi chờ lấy tài nguyên của đối phương -> deadlock. Sau deploy phiên bản mới thêm tính năng hoàn trả, deadlock xuất hiện, đơn hàng treo, API trả timeout.
+
+**Triệu chứng:** Lúc 10:30, API {{POST /api/v1/orders}} và {{POST /api/v1/returns}} trả timeout 504 sau 30 giây. Các thread Tomcat {{http-nio-8080-exec-*}} bị treo trạng thái BLOCKED. jstack báo {{Found one Java-level deadlock}}. Số request đang xử lý tăng vọt, CPU thấp (thread chờ không dùng CPU).
+
+**Dữ liệu thu thập:** jstack của order-service, mã nguồn hai đường dẫn khóa, log stderr, thread dump khi deadlock.`,
+  artifacts: [
+    {
+      name: 'jstack-deadlock.txt',
+      lang: 'text',
+      content: `2026-12-19 10:35:00
+Full thread dump Java HotSpot(TM) 64-Bit Server VM (17.0.12+7-LTS-150):
+
+Found one Java-level deadlock:
+=============================
+"http-nio-8080-exec-10":
+  at vn.shopvn.order.OrderService.createOrder(OrderService.java:45)
+  - waiting to lock <0x0000000080001234> (a vn.shopvn.order.Inventory)
+  - locked <0x0000000080005678> (a vn.shopvn.order.Order)
+"http-nio-8080-exec-11":
+  at vn.shopvn.order.OrderService.processReturn(OrderService.java:78)
+  - waiting to lock <0x0000000080005678> (a vn.shopvn.order.Order)
+  - locked <0x0000000080001234> (a vn.shopvn.order.Inventory)
+
+   =============================
+
+   Threads holding locks and waiting:
+   Thread http-nio-8080-exec-10 holds lock <0x0000000080005678> (Order) and waits for lock <0x0000000080001234> (Inventory)
+   Thread http-nio-8080-exec-11 holds lock <0x0000000080001234> (Inventory) and waits for lock <0x0000000080005678> (Order)
+
+   Deadlock cycle: exec-10 -> Inventory(0x1234) held by exec-11 -> Order(0x5678) held by exec-10 -> back to exec-10.`,
+    },
+    {
+      name: 'order-service-code.java',
+      lang: 'java',
+      content: `// OrderService.java
+public class OrderService {
+    private final Map<String, Order> orders = new ConcurrentHashMap<>();
+    private final Map<String, Inventory> inventories = new ConcurrentHashMap<>();
+
+    // Đường dẫn A: tạo đơn hàng - khóa Order trước, Inventory sau
+    public Order createOrder(String orderId, String productId, int qty) {
+        Order order = orders.get(orderId);
+        synchronized (order) {        // khóa Order
+            // ... validate ...
+            Inventory inv = inventories.get(productId);
+            synchronized (inv) {      // khóa Inventory
+                inv.reserve(qty);
+                order.setStatus(CONFIRMED);
+                return order;
+            }
+        }
+    }
+
+    // Đường dẫn B: hoàn trả - khóa Inventory trước, Order sau (THỨ TỰ NGƯỢC)
+    public void processReturn(String orderId, String productId, int qty) {
+        Order order = orders.get(orderId);
+        Inventory inv = inventories.get(productId);
+        synchronized (inv) {            // khóa Inventory trước
+            inv.release(qty);
+            synchronized (order) {    // khóa Order sau
+                order.setStatus(RETURNED);
+            }
+        }
+    }
+}
+
+// BUG: hai đường dẫn khóa tài nguyên theo thứ tự ngược nhau -> deadlock khi chạy song song.`,
+    },
+    {
+      name: 'app-stderr.txt',
+      lang: 'text',
+      content: `2026-12-19T10:30:12.103+07:00  ERROR 1 --- [http-nio-8080-exec-10] o.a.c.c.C.[Tomcat].[localhost].[/] : Servlet.service() for servlet [dispatcherServlet] threw exception
+org.apache.catalina.connector.ClientAbortException: java.io.IOException: Broken pipe
+\tat org.apache.catalina.connector.OutputBuffer.realWriteBytes(OutputBuffer.java:...)
+2026-12-19T10:30:15.200+07:00  WARN  1 --- [http-nio-8080-exec-10] o.s.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver : Resolved [org.springframework.web.server.ResponseStatusException: 504 GATEWAY_TIMEOUT]
+# Các request đến /api/v1/orders và /api/v1/returns trả 504 sau 30 giây (timeout Tomcat).
+# CPU thấp (2-5%) vì thread đang BLOCKED chờ lock, không tính toán.`,
+    }
+  ],
+  questions: [
+    'Giải thích cơ chế deadlock Java: hai luồng giữ một lock và chờ lock của đối phương. Tại sao thứ tự khóa ngược lại gây deadlock?',
+    'Dẫn chứng từ jstack-deadlock.txt: thread nào giữ lock nào, thread nào chờ lock nào, chu kỳ deadlock là gì?',
+    'Sửa ngay và dài hạn: khóa theo thứ tự cố định, dùng tryLock với timeout, tránh nested synchronized, phân tách lock.'
+  ],
+  hints: [
+    'Deadlock cần 4 điều kiện: mutual exclusion, hold and wait, no preemption, circular wait. Ở đây exec-10 giữ Order chờ Inventory, exec-11 giữ Inventory chờ Order -> circular wait.',
+    'jstack in ra "Found one Java-level deadlock" cùng chi tiết thread, lock id <0x...>, và chu kỳ deadlock cycle.',
+    'Sửa: luôn khóa theo thứ tự cố định (ví dụ: luôn khóa Order trước Inventory), hoặc dùng tryLock() với timeout để tránh chờ vĩnh viễn.',
+    'Tránh nested synchronized trong code nghiệp vụ. Dùng một lock chung hoặc phân tách tài nguyên để không cần khóa hai đối tượng cùng lúc.'
+  ],
+  answer: `**Tóm tắt:** Sau deploy tính năng hoàn trả, order-service gặp **deadlock Java** vì hai đường dẫn code khóa tài nguyên theo thứ tự ngược nhau: tạo đơn khóa {{Order}} rồi {{Inventory}}, hoàn trả khóa {{Inventory}} rồi {{Order}}. Hai luồng Tomcat giữ mỗi lock một và chờ lấy lock của đối phương -> chu kỳ chờ vĩnh viễn. jstack báo {{Found one Java-level deadlock}}, các thread {{http-nio-8080-exec-*}} trạng thái {{BLOCKED}}, API trả 504 timeout. Sửa: khóa theo thứ tự cố định, dùng {{tryLock()}} với timeout, tránh nested synchronized.
+
+### Nguyên nhân gốc
+
+**1. Thứ tự khóa ngược nhau (lock ordering violation).** Đường dẫn {{createOrder()}} khóa {{Order}} trước rồi {{Inventory}}. Đường dẫn {{processReturn()}} khóa {{Inventory}} trước rồi {{Order}}. Khi hai luồng chạy song song, exec-10 giữ Order chờ Inventory, exec-11 giữ Inventory chờ Order -> deadlock.
+
+**2. Nested synchronized block.** Cả hai phương án dùng {{synchronized}} lồng nhau, giữ lock trong suốt thời gian xử lý DB/khai báo. Nếu một luồng bị treo, lock không được giải phóng, các luồng khác chờ vĩnh viễn.
+
+**3. Không có timeout trên lock.** {{synchronized}} không có timeout: nếu lock không bao giờ được giải phóng (do deadlock), thread chờ mãi. API Tomcat treo cho đến khi connection timeout 30 giây, trả 504.
+
+**4. Bốn điều kiện deadlock đều thỏa mãn.** Mutual exclusion (synchronized), hold and wait (giữ lock một, chờ lock hai), no preemption (không ai có thể cưỡng lại lock), circular wait (exec-10 -> Inventory -> exec-11 -> Order -> exec-11) -> deadlock chắc chắn xảy ra khi đáp ứng thời điểm.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **jstack-deadlock.txt:** {{Found one Java-level deadlock}}. exec-10: {{- waiting to lock <0x0000000080001234> (a vn.shopvn.order.Inventory)}} và {{- locked <0x0000000080005678> (a vn.shopvn.order.Order)}}. exec-11: {{- waiting to lock <0x0000000080005678> (a vn.shopvn.order.Order)}} và {{- locked <0x0000000080001234> (a vn.shopvn.order.Inventory)}}. Chu kỳ: exec-10 -> Inventory(0x1234) held by exec-11 -> Order(0x5678) held by exec-10 -> quay lại exec-10.
+- **order-service-code.java:** {{createOrder()}} khóa {{Order}} (dòng 45) rồi {{Inventory}} (dòng 48). {{processReturn()}} khóa {{Inventory}} (dòng 75) rồi {{Order}} (dòng 78) -> thứ tự ngược nhau.
+- **app-stderr.txt:** {{504 GATEWAY_TIMEOUT}} sau 30 giây, CPU thấp (thread BLOCKED không dùng CPU).
+
+### Cách sửa
+
+**Ngắn hạn (triển khai ngay):**
+
+1. **Dùng quy tắc khóa theo thứ tự cố định.** Luôn khóa {{Order}} trước rồi {{Inventory}} trong cả hai phương án:
+   ~~~java
+   public void processReturn(String orderId, String productId, int qty) {
+       Order order = orders.get(orderId);
+       synchronized (order) {        // luôn khóa Order TRƯỚC
+           Inventory inv = inventories.get(productId);
+           synchronized (inv) {      // sau đó mới khóa Inventory
+               inv.release(qty);
+               order.setStatus(RETURNED);
+           }
+       }
+   }
+   ~~~
+
+2. **Hoặc dùng tryLock với timeout để tránh chờ vĩnh viễn:**
+   ~~~java
+   Lock orderLock = new ReentrantLock();
+   Lock invLock = new ReentrantLock();
+   if (orderLock.tryLock(2, TimeUnit.SECONDS)) {
+       try {
+           if (invLock.tryLock(2, TimeUnit.SECONDS)) {
+               try {
+                   // xử lý
+               } finally { invLock.unlock(); }
+           }
+       } finally { orderLock.unlock(); }
+   }
+   ~~~
+
+**Dài hạn:**
+
+- **Tránh nested synchronized:** Thiết kế code để mỗi phương án chỉ cần khóa một tài nguyên, hoặc dùng một lock chung cho đơn hàng và tồn kho của cùng sản phẩm.
+- **Phân tách lock theo tài nguyên:** Thay vì khóa đối tượng Order/Inventory (có thể bị thay thế), dùng lock đối tượng riêng (private final Object) hoặc striped lock (mã hash của id).
+- **Giám sát deadlock:** Thêm JVM flag {{-XX:+PrintConcurrentLocks}} hoặc dùng JMX {{ThreadMXBean.findMonitorDeadlockedThreads()}} để phát hiện deadlock sớm.
+- **Runbook:** "API 504 timeout, CPU thấp" -> lấy jstack, tìm "Found one Java-level deadlock", xác định thread và lock, sửa thứ tự khóa, restart service.
+
+### Phòng ngừa
+
+- **Quy tắc lock ordering:** Định nghĩa thứ tự khóa toàn hệ thống (ví dụ: theo tên class, theo id), tất cả code phải tuân thủ. Không bao giờ khóa theo thứ tự ngược nhau.
+- **Code review:** Mọi {{synchronized}} lồng nhau phải được kiểm tra xem có vi phạm thứ tự khóa không. Ưu tiên dùng một lock đơn giản thay vì nhiều lock lồng nhau.
+- **Sử dụng java.util.concurrent.locks.ReentrantLock với tryLock:** Có timeout, tránh thread chờ vĩnh viễn.
+- **Testing:** Viết test nhiều thread gọi createOrder và processReturn cùng lúc, dùng jstack hoặc ThreadMXBean để verify không deadlock.`,
+  rubric: [
+    'Xác định đúng: hai đường dẫn khóa tài nguyên thứ tự ngược nhau (createOrder: Order->Inventory, processReturn: Inventory->Order) gây deadlock, thread BLOCKED, API 504 timeout.',
+    'Dẫn chứng: jstack-deadlock.txt (Found one Java-level deadlock, exec-10 giữ Order chờ Inventory, exec-11 giữ Inventory chờ Order, chu kỳ deadlock), order-service-code.java (thứ tự khóa ngược nhau), app-stderr.txt (504 timeout, CPU thấp).',
+    'Giải thích nguyên nhân: circular wait (exec-10 -> Inventory held by exec-11 -> Order held by exec-10), synchronized không có timeout, 4 điều kiện deadlock đều đủ.',
+    'Đề xuất sửa: khóa theo thứ tự cố định (Order trước Inventory), tryLock với timeout, tránh nested synchronized, phân tách lock, giám sát deadlock qua JMX/JFR.',
+    'Phòng ngừa: quy tắc lock ordering toàn hệ thống, code review synchronized lồng nhau, ReentrantLock tryLock, test deadlock đa luồng.'
+  ],
+  tags: ['deadlock', 'java', 'thread', 'jstack', 'synchronized', 'lock-ordering', 'tryLock', 'tomcat', '504-timeout', 'concurrency']
 }
 );

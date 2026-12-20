@@ -4989,6 +4989,8 @@ window.DATA_INDEX = {
     ["lab-incident-067","incident","Mobile client retry không idempotent tạo đơn trùng: 3 retry/sự kiện, 12% đơn trùng, khách khiếu nại bị trừ tiền 2-3 lần","senior"],
     ["lab-incident-068","incident","Ổ đĩa đầy vì log không xoay vòng — logback thiếu RollingPolicy, \"No space left on device\"","senior"],
     ["lab-incident-069","incident","Đổi package lớp sự kiện Kafka khiến consumer cũ không deserialize được message, log ClassNotFoundException sau deploy","senior"],
+    ["lab-incident-070","incident","Consumer Kafka lag tăng do rebalance liên tục: xử lý batch chậm vượt max.poll.interval.ms, consumer bị kick khỏi group, offset không commit","senior"],
+    ["lab-incident-071","incident","Deadlock Java sau deploy: hai luồng chờ lẫn nhau lock đơn hàng và tồn kho, jstack thấy BLOCKED, đơn hàng treo vĩnh viễn","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
