@@ -16193,5 +16193,281 @@ Mỗi thread giữ counter cục bộ, tổng hợp định kỳ. Sai số cao (
     'Nêu phòng ngừa: quy tắc không dùng AtomicLong làm counter shared tải cao, code review AtomicLong/AtomicInteger, giám sát CPU CAS, load test 400+ thread.'
   ],
   tags: ['atomiclong', 'longadder', 'cas', 'compareandswap', 'contention', 'counter', 'metrics', 'spin', 'cpu', 'micrometer', 'concurrent']
+},
+{
+  id: 'lab-thread-089',
+  category: 'thread',
+  title: 'parallelStream đọc file trong batch job chiếm dụng ForkJoinPool.commonPool',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN LogProcessor** (Spring Boot 3.4, Java 21) chạy batch job mỗi đêm xử lý hàng nghìn file log. Code dùng {{Files.lines(path).parallel().forEach(...)}} để đọc và phân tích mỗi file song song, mục tiêu tăng tốc. File I/O là blocking (đọc từ disk/EBS). commonPool mặc định có parallelism bằng {{availableProcessors() - 1}}.
+
+**Triệu chứng:** Lúc 02:00 batch job bắt đầu, các thread {{ForkJoinPool.commonPool-worker-*}} đều RUNNABLE trên {{java.io.FileInputStream.readBytes}} (đọc file chặn). Health check {{GET /actuator/health}} timeout vì một số tác vụ Spring (@Async, @Scheduled) cũng dùng commonPool. Job gửi email định kỳ không chạy đúng giờ. CPU pod thấp (10-15%) vì thread đợi I/O disk, không tính toán. Restart pod tạm thời khắc phục, sau vài phút tái diễn.
+
+**Dữ liệu thu thập:** jstack lúc batch đang chạy, code BatchLogJob.`,
+  artifacts: [
+    {
+      name: 'jstack-batch-logprocessor.txt',
+      lang: 'text',
+      content: `2026-12-20 02:05:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.2+13-LTS mixed mode, sharing):
+
+"ForkJoinPool.commonPool-worker-0" #42 daemon prio=5 os_prio=0 cpu=120.45ms elapsed=300.50s tid=0x00007f8b1c001000 nid=0x2a51 runnable [0x00007f8a9c7f0000]
+   java.lang.Thread.State: RUNNABLE
+        at java.io.FileInputStream.readBytes(java.base@21.0.2/Native Method)
+        at java.io.FileInputStream.read(java.base@21.0.2/FileInputStream.java:253)
+        at java.io.BufferedInputStream.fill(java.base@21.0.2/BufferedInputStream.java:252)
+        at java.io.BufferedInputStream.read1(java.base@21.0.2/BufferedInputStream.java:292)
+        at java.io.BufferedInputStream.read(java.base@21.0.2/BufferedInputStream.java:351)
+        at sun.nio.cs.StreamDecoder.readBytes(java.base@21.0.2/StreamDecoder.java:284)
+        at sun.nio.cs.StreamDecoder.implRead(java.base@21.0.2/StreamDecoder.java:326)
+        at sun.nio.cs.StreamDecoder.read(java.base@21.0.2/StreamDecoder.java:178)
+        at java.io.InputStreamReader.read(java.base@21.0.2/InputStreamReader.java:194)
+        at java.io.BufferedReader.read(java.base@21.0.2/BufferedReader.java:219)
+        at java.nio.file.Files$1.read(java.base@21.0.2/Files.java:2756)
+        at vn.pay.log.BatchLogJob.lambda$process$0(BatchLogJob.java:48)
+        at java.util.stream.ReferencePipeline$3$1.accept(java.base@21.0.2/ReferencePipeline.java:197)
+        at java.util.stream.ReferencePipeline$Head.forEach(java.base@21.0.2/ReferencePipeline.java:632)
+        at vn.pay.log.BatchLogJob.process(BatchLogJob.java:45)
+
+"ForkJoinPool.commonPool-worker-1" #43 daemon prio=5 os_prio=0 cpu=118.32ms elapsed=299.80s tid=0x00007f8b1c002000 nid=0x2a52 runnable [0x00007f8a9c6f0000]
+   java.lang.Thread.State: RUNNABLE
+        at java.io.FileInputStream.readBytes(java.base@21.0.2/Native Method)
+        ... (giống worker-0) ...
+        at vn.pay.log.BatchLogJob.lambda$process$0(BatchLogJob.java:48)
+
+... (tương tự worker-2 đến worker-31, tất cả RUNNABLE trên FileInputStream.readBytes) ...
+
+"http-nio-8080-exec-10" #80 prio=5 os_prio=0 cpu=5.20ms elapsed=300.00s tid=0x00007f8b1c050000 nid=0x2c10 waiting on condition [0x00007f8a9bff0000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.2/Unsafe.java:1234)
+        - parking to wait for <0x00000000e0a1b2c0> (a java.util.concurrent.ForkJoinPool)
+        at java.util.concurrent.locks.LockSupport.park(LockSupport.java:341)
+        at java.util.concurrent.ForkJoinPool.awaitJoin(java.base@21.0.2/ForkJoinPool.java:2455)
+        at vn.pay.log.BatchLogJob.lambda$asyncTask$1(BatchLogJob.java:72)
+`,
+    },
+    {
+      name: 'batch-logprocessor.log',
+      lang: 'text',
+      content: `2026-12-20 02:00:01.102  INFO 1 --- [scheduling-1]            vn.pay.log.BatchLogJob           : batch start files=5000
+2026-12-20 02:00:05.110  INFO 1 --- [ForkJoinPool.commonPool-worker-0] vn.pay.log.BatchLogJob           : processing file server-001.log
+2026-12-20 02:00:08.120  WARN 1 --- [ForkJoinPool.commonPool-worker-0] vn.pay.log.BatchLogJob           : file server-001.log read slow 3000ms
+2026-12-20 02:00:10.130  WARN 1 --- [nio-8080-exec-10]            vn.pay.log.BatchLogJob           : async task awaitJoin blocked 5s (no file processing involved)
+2026-12-20 02:02:00.001  WARN 1 --- [scheduling-1]            vn.pay.log.EmailDigestJob          : email digest delayed, last run was 2min ago (expected 1min)
+`,
+    }
+  ],
+  questions: [
+    'Tại sao parallelStream đọc file khiến health check và job email cũng bị chậm, mặc dù chúng không đọc file?',
+    'Trong jstack, tại sao commonPool-worker-* báo RUNNABLE chứ không phải BLOCKED/WAITING?',
+    'Sửa thế nào để batch job đọc file không ảnh hưởng đến các tác vụ khác dùng commonPool?'
+  ],
+  hints: [
+    '{{Files.lines().parallel()}} chạy trên {{ForkJoinPool.commonPool}}. File I/O (FileInputStream.readBytes) là blocking, nhưng JVM vẫn báo trạng thái RUNNABLE cho thread đang đọc socket/file.',
+    'commonPool là tài nguyên dùng chung toàn JVM: @Async, @Scheduled, và parallelStream không chỉ định executor đều dùng chung pool.',
+    'Giải pháp: tách executor riêng cho batch job đọc file, không để blocking I/O chạy trên commonPool.'
+  ],
+  answer: `### Nguyên gốc
+
+Batch job dùng {{Files.lines(path).parallel().forEach(...)}} để đọc hàng nghìn file song song. {{parallelStream()}} chạy trên {{ForkJoinPool.commonPool}}, và mỗi task đọc file là **blocking I/O** ({{FileInputStream.readBytes}}). commonPool mặc định parallelism = {{availableProcessors() - 1}} (ví dụ 7 trên 8 vCPU). Khi 5000 file được xử lý song song, hàng nghìn task blocking I/O chèn chung pool, ForkJoinPool tạo thêm worker (compensatory threads) vì detect worker bị block lâu.
+
+Hệ quả: **Toàn bộ ứng dụng dùng commonPool** (@Async, @Scheduled, parallelStream không chỉ định executor) đều bị chặn vì không có worker rảnh. Health check và job email dùng cùng commonPool → timeout/trễ. CPU thấp (10-15%) xác nhận workload là I/O-bound, không phải CPU-bound.
+
+### Dẫn chứng
+
+1. **commonPool worker đọc file blocking**: {{"ForkJoinPool.commonPool-worker-0" ... RUNNABLE ... at java.io.FileInputStream.readBytes ... at vn.pay.log.BatchLogJob.lambda$process$0}} — worker thread đang đọc file disk, không chạy bytecode Java thực sự.
+
+2. **Tác vụ khác chờ commonPool**: {{"http-nio-8080-exec-10" ... WAITING (parking) ... parking to wait for <0x...> (a java.util.concurrent.ForkJoinPool) ... at ForkJoinPool.awaitJoin}} — tác vụ async chờ kết quả nhưng commonPool không có worker rảnh.
+
+3. **Log xác nhận**: {{batch-logprocessor.log}} có dòng {{file server-001.log read slow 3000ms}} lặp lại trên nhiều worker, và {{EmailDigestJob}} (không liên quan batch) bị {{email digest delayed}}. Bằng chứng I/O đọc file làm nghẽn cả tác vụ khác.
+
+### Cách sửa
+
+**Ngắn hạn:** Tắt parallelStream trong batch job, dùng {{stream()}} tuần tự hoặc giới hạn số file xử lý đồng thời.
+
+**Dài hạn:** Tạo dedicated executor cho batch job đọc file, không dùng commonPool cho blocking I/O:
+
+~~~java
+@Bean
+public ExecutorService batchFileExecutor() {
+    return new ThreadPoolExecutor(
+        8, 32, 60L, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(500),
+        new ThreadFactoryBuilder().setNameFormat("batch-file-%d").build(),
+        new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+}
+
+@Service
+public class BatchLogJob {
+    private final ExecutorService batchFileExecutor;
+
+    public void process(List<Path> files) {
+        List<CompletableFuture<Void>> futures = files.stream()
+            .map(file -> CompletableFuture.runAsync(() -> processFile(file), batchFileExecutor))
+            .toList();
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    }
+}
+~~~
+
+- Chỉ dùng {{parallelStream()}} cho workload CPU-bound, ngắn (ví dụ sắp xếp, map-reduce thuần tính toán).
+- Mọi blocking I/O (đọc file, HTTP, DB) phải chạy trên dedicated executor.
+- Giám sát: alert khi {{ForkJoinPool.commonPool.getPoolSize()}} vượt ngưỡng.
+
+### Phòng ngừa
+
+- Code review: bắt buộc flag mọi {{parallelStream()}} và {{CompletableFuture.supplyAsync()}} không có executor tùy chỉnh.
+- Quy định kiến trúc: commonPool **chỉ** dùng cho CPU-bound, short-lived task. I/O-bound phải có dedicated executor.
+- Dependency audit: quét thư viện bên thứ ba dùng ForkJoinPool/parallelStream.
+- Chaos engineering: inject latency disk/file, quan sát ảnh hưởng đến health check và job khác.
+
+> Senior tip: parallelStream đọc file là một trong những sai lầm phổ biến nhất trong Java — nhìn nhanh là "tăng tốc", thực tế là chiếm dụng tài nguyên dùng chung toàn JVM và làm sập các tác vụ khác. Luôn hỏi: "workload này là CPU-bound hay I/O-bound?" Nếu I/O-bound, không bao giờ để chạy trên commonPool.`,
+  rubric: [
+    'Xác định đúng: parallelStream đọc file trên commonPool, blocking I/O chiếm dụng pool, làm chặn các tác vụ khác dùng chung commonPool.',
+    'Trích dẫn artifact: commonPool-worker-* RUNNABLE trên FileInputStream.readBytes; exec-10 WAITING trên ForkJoinPool.awaitJoin chờ commonPool.',
+    'Giải thích mechanism: ForkJoinPool tạo compensatory threads khi worker block, CPU thấp xác nhận I/O-bound.',
+    'Đề xuất sửa: dedicated executor cho batch job đọc file, không cho blocking I/O vào commonPool.',
+    'Phòng ngừa: code review flag parallelStream/CompletableFuture không có executor, quy định kiến trúc, monitoring pool size.'
+  ],
+  tags: ['parallelstream', 'forkjoinpool', 'commonpool', 'blocking-io', 'file-io', 'batch', 'thread-starvation', 'spring-boot']
+},
+{
+  id: 'lab-thread-090',
+  category: 'thread',
+  title: 'Deadlock giữa lock khách hàng và lock đơn hàng do thứ tự khóa không nhất quán',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Refund** (Java 17, không framework) xử lý hoàn tiền đơn hàng. Dùng {{ReentrantLock}} để khóa khách hàng và khóa đơn hàng (tránh xử lý trùng). Hai luồng xử lý khác nhau khóa hai tài nguyên theo thứ tự ngược nhau:
+
+~~~java
+// Luồng A: tạo refund
+public void createRefund(Customer customer, Order order) {
+    customer.lock.lock();
+    order.lock.lock();
+    try { ... }
+    finally { order.lock.unlock(); customer.lock.unlock(); }
+}
+
+// Luồng B: cập nhật khách hàng từ đơn hàng
+public void updateCustomerFromOrder(Order order, Customer customer) {
+    order.lock.lock();
+    customer.lock.lock();
+    try { ... }
+    finally { customer.lock.unlock(); order.lock.unlock(); }
+}
+~~~
+
+Luồng A giữ customer lock chờ order lock. Luồng B giữ order lock chờ customer lock → deadlock, hai giao dịch treo.
+
+**Dữ liệu thu thập:** jstack có hai thread BLOCKED trên ReentrantLock, mã nguồn RefundService.`,
+  artifacts: [
+    {
+      name: 'jstack-refund-deadlock.txt',
+      lang: 'text',
+      content: `2026-12-20 14:05:12
+Full thread dump OpenJDK 64-Bit Server VM (17.0.11+9-LTS-166 mixed mode, sharing):
+
+"refund-thread-1" #101 prio=5 os_prio=0 tid=0x00007f8b9a123000 nid=0x41a1 waiting on condition [0x00007f8b3affc000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at java.util.concurrent.locks.LockSupport.park(java.base@17.0.11/LockSupport.java:175)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.parkAndCheckInterrupt(AbstractQueuedSynchronizer.java:862)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(AbstractQueuedSynchronizer.java:690)
+        at java.util.concurrent.locks.ReentrantLock$NonfairSync.lock(ReentrantLock.java:194)
+        at java.util.concurrent.locks.ReentrantLock.lock(ReentrantLock.java:324)
+        at vn.pay.refund.RefundService.createRefund(RefundService.java:15)
+        - locked <0x00000007c0aa2220> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+        at vn.pay.refund.RefundThreadA.run(RefundThreadA.java:12)
+
+"refund-thread-2" #102 prio=5 os_prio=0 tid=0x00007f8b9a156000 nid=0x41a2 waiting on condition [0x00007f8b372fc000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at java.util.concurrent.locks.LockSupport.park(java.base@17.0.11/LockSupport.java:175)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.parkAndCheckInterrupt(AbstractQueuedSynchronizer.java:862)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(AbstractQueuedSynchronizer.java:690)
+        at java.util.concurrent.locks.ReentrantLock$NonfairSync.lock(ReentrantLock.java:194)
+        at java.util.concurrent.locks.ReentrantLock.lock(ReentrantLock.java:324)
+        at vn.pay.refund.RefundService.updateCustomerFromOrder(RefundService.java:28)
+        - locked <0x00000007c0aa1110> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+        at vn.pay.refund.RefundThreadB.run(RefundThreadB.java:12)
+`,
+    },
+    {
+      name: 'refund-service.log',
+      lang: 'text',
+      content: `2026-12-20 14:02:11.102  INFO 1 --- [refund-thread-1] vn.pay.refund.RefundThreadA        : refund-100 start lock customer C1
+2026-12-20 14:02:11.103  INFO 1 --- [refund-thread-1] vn.pay.refund.RefundService        : lock customer C1 <0x00000007c0aa2220> acquired, waiting order O1 <0x00000007c0aa1110>
+2026-12-20 14:02:11.108  INFO 1 --- [refund-thread-2] vn.pay.refund.RefundThreadB        : update-200 start lock order O1
+2026-12-20 14:02:11.109  INFO 1 --- [refund-thread-2] vn.pay.refund.RefundService        : lock order O1 <0x00000007c0aa1110> acquired, waiting customer C1 <0x00000007c0aa2220>
+2026-12-20 14:03:11.110  WARN 1 --- [refund-thread-1] vn.pay.refund.RefundThreadA        : refund-100 still pending after 60000ms
+2026-12-20 14:04:11.111  WARN 1 --- [refund-thread-2] vn.pay.refund.RefundThreadB        : update-200 still pending after 60000ms
+`,
+    }
+  ],
+  questions: [
+    'Tại sao 2 luồng xử lý khác nhau khóa khách hàng và đơn hàng theo thứ tự ngược gây deadlock?',
+    'Trong jstack, thread nào giữ lock nào, thread nào chờ lock nào?',
+    'Sửa thế nào theo nguyên tắc nào để tránh deadlock này?'
+  ],
+  hints: [
+    'Deadlock cần 4 điều kiện: bảo toàn tài nguyên, giữ và chờ, không chiếm lại, vòng chờ. Xem thread nào giữ lock nào, thread nào chờ lock nào.',
+    'Mỗi thread gọi {{lock.lock()}} thứ tự khác nhau: luồng A khóa customer→order, luồng B khóa order→customer.',
+    'ReentrantLock.lock() không có timeout, nếu không khóa được thì chờ vĩnh viễn (giống synchronized).'
+  ],
+  answer: `### Nguyên gốc
+
+**Deadlock** xảy ra khi 2 (hoặc nhiều) thread mỗi thread giữ một khóa và chờ khóa mà kia đang giữ, tạo thành vòng chờ không thể thoát. Ở đây:
+
+- Luồng A (refund-100): {{customer.lock.lock()}} cho C1 → giữ lock customer, chờ {{order.lock.lock()}} cho O1.
+- Luồng B (update-200): {{order.lock.lock()}} cho O1 → giữ lock order, chờ {{customer.lock.lock()}} cho C1.
+
+Luồng A giữ customer chờ order, Luồng B giữ order chờ customer → vòng chờ customer→order→customer, hai thread treo vĩnh viễn. Nguyên nhân cốt lõi là **thứ tự khóa không nhất quán** (inconsistent lock ordering): luồng A khóa customer trước order, luồng B khóa order trước customer.
+
+### Dẫn chứng từ artifact
+
+- {{refund-thread-1}} BLOCKED, đang chờ lock <0x00000007c0aa1110> (order O1), đã lock <0x00000007c0aa2220> (customer C1).
+- {{refund-thread-2}} BLOCKED, đang chờ lock <0x00000007c0aa2220> (customer C1), đã lock <0x00000007c0aa1110> (order O1).
+- {{refund-service.log}}: {{refund-100}} giữ customer C1 {{<0x00000007c0aa2220>}} chờ order O1 {{<0x00000007c0aa1110>}} lúc 14:02:11, {{update-200}} giữ order O1 chờ customer C1 — hai lệnh ngược chiều cùng thời điểm, khớp với jstack.
+- Số liệu: 2 giao dịch treo, throughput hoàn tiền giảm 100%.
+
+### Cách sửa
+
+**Quy tắc vàng: luôn khóa theo thứ tự nhất quán (consistent lock ordering).** Sắp xếp tài nguyên theo id trước khi khóa, đảm bảo mọi thread khóa theo cùng thứ tự:
+
+~~~java
+public void createRefund(Customer customer, Order order) {
+    ReentrantLock first = customer.getId().compareTo(order.getId()) < 0 ? customer.lock : order.lock;
+    ReentrantLock second = customer.getId().compareTo(order.getId()) < 0 ? order.lock : customer.lock;
+    first.lock();
+    second.lock();
+    try { ... }
+    finally { second.unlock(); first.unlock(); }
+}
+
+public void updateCustomerFromOrder(Order order, Customer customer) {
+    ReentrantLock first = customer.getId().compareTo(order.getId()) < 0 ? customer.lock : order.lock;
+    ReentrantLock second = customer.getId().compareTo(order.getId()) < 0 ? order.lock : customer.lock;
+    first.lock();
+    second.lock();
+    try { ... }
+    finally { second.unlock(); first.unlock(); }
+}
+~~~
+
+**Cách khác:** Dùng {{ReentrantLock.tryLock(timeout, TimeUnit)}} với retry, hoặc khóa theo id trong centralized lock manager. Thứ tự khóa nhất quán là cách đơn giản nhất.
+
+### Phòng ngừa
+
+- Code review: bắt buộc đánh dấu mọi nơi dùng khóa lồng nhau, kiểm tra thứ tự khóa.
+- Sử dụng {{ReentrantLock.tryLock(timeout)}} để không chờ vĩnh viễn, sau đó log cảnh báo nếu không khóa được.
+- Tránh gọi phương thức khác có thể khóa thêm bên trong khối khóa.
+- Theo dõi jstack định kỳ khi nghi ngờ deadlock; tìm các thread BLOCKED trên ReentrantLock.
+
+> Senior tip: Deadlock dễ sinh khi code viết "khóa tài nguyên A rồi khóa tài nguyên B" mà không suy nghĩ đến hướng ngược. Trong production, deadlock thường không tái hiện được trên môi trường dev vì tải thấp, thread chạy nhanh không chồng chéo. Luôn áp dụng thứ tự khóa nhất quán ngay từ thiết kế, và thêm timeout cho mọi khóa để deadlock tự giải thay vì treo vĩnh viễn.`,
+  rubric: [
+    'Xác định đúng deadlock: 2 thread mỗi thread giữ một tài nguyên và chờ tài nguyên kia, tạo vòng chờ customer→order→customer.',
+    'Trích dẫn artifact: refund-thread-1 giữ 0x...2220 chờ 0x...1110, refund-thread-2 giữ 0x...1110 chờ 0x...2220.',
+    'Nguyên nhân gốc: thứ tự khóa không nhất quán (customer→order vs order→customer), không phải lỗi JVM.',
+    'Đề xuất sửa đúng: sắp xếp tài nguyên theo id trước khi khóa (consistent lock ordering), hoặc dùng tryLock với timeout.'
+  ],
+  tags: ['deadlock', 'reentrantlock', 'lock-ordering', 'concurrency', 'refund', 'customer', 'order']
 }
 );
