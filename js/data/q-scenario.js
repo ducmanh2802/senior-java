@@ -7601,14 +7601,14 @@ Quyết định phụ thuộc vào **thông tin không công khai** (hợp đồ
 Nguyên tắc: hành động **rẻ và đảo ngược được** thì làm ngay khi có dấu hiệu, không chờ chắc chắn 100%.
 
 ### 25–60 phút: quyết định và xác nhận
-Trong ví dụ này: lỗi tăng từ 20:47 (không khớp 20:30) và chỉ ở bước ghi giao dịch; lock wait tăng mạnh; job "VACUUM FULL" bảng giao dịch được một DBA bật nhầm thay cho bảng log. Quyết định: dừng job (DBA xác nhận an toàn), không rollback deploy. 21:31 tỉ lệ lỗi về 0,6%. Tiếp tục theo dõi 30 phút trước khi đóng sự cố; giao dịch thất bại trong khung giờ được liệt kê để CSKH chủ động liên hệ.
+Trong ví dụ này: lỗi tăng từ 20:57 (không khớp 20:30) và chỉ ở bước ghi giao dịch; lock wait tăng mạnh; một kỹ sư bật nhầm feature flag payment_retry_strict=true ở production lúc 20:58 để thử ở staging nhưng chọn nhầm môi trường. Quyết định: tắt flag lúc 21:22 (rollback cấu hình), không rollback deploy. 21:31 tỉ lệ lỗi về 0,6%. Tiếp tục theo dõi 30 phút trước khi đóng sự cố; giao dịch thất bại trong khung giờ được liệt kê để CSKH chủ động liên hệ.
 
 ### Giao tiếp
 - Cập nhật mỗi 15 phút theo mẫu: **ảnh hưởng — đang làm gì — lần cập nhật tiếp theo lúc mấy giờ**. Không đoán nguyên nhân khi chưa xác nhận.
 - CSKH nhận câu trả lời mẫu cho khách; quản lý nhận ước lượng ảnh hưởng (số giao dịch, số tiền).
 
 ### Sau sự cố
-Postmortem không đổ lỗi trong 3 ngày: tại sao lệnh nặng có thể chạy trên bảng giao dịch giờ cao điểm mà không có cảnh báo? Hành động: lịch bảo trì phải qua phê duyệt, chặn lệnh khoá bảng lớn bằng quyền, cảnh báo lock wait.
+Postmortem không đổ lỗi trong 3 ngày: tại sao một thay đổi cấu hình tay ở production có thể bật mà không qua phê duyệt và không có cảnh báo? Hành động: chặn thay đổi cấu hình trực tiếp trên production, bắt buộc mọi thay đổi cấu hình qua pipeline và audit, cảnh báo khi flag liên quan thanh toán bị đổi.
 
 ### Vì sao đây là kỹ năng AI khó thay thế
 Thông tin rời rạc giữa con người và hệ thống, cần **quyết định dưới áp lực khi chưa đủ dữ liệu**, cần **thẩm quyền** để dừng việc của đội khác, và cần **giao tiếp** với khách hàng, đối tác, lãnh đạo.
@@ -7621,7 +7621,7 @@ Thông tin rời rạc giữa con người và hệ thống, cần **quyết đ�
 - **Điều tra:** IC mở kênh sự cố, dừng deploy đang treo, giao tiếp nội bộ mỗi 10 phút. Song song kiểm tra: (1) deploy 20:30 — diff chỉ thay UI, metric lỗi đã tăng trước khi pod mới nhận traffic; (2) DB — {{pg_stat_activity}} cho thấy kết nối chờ lock tăng mạnh, p99 truy vấn tăng từ 40 ms lên 600 ms, pool gần cạn; (3) cổng thanh toán (payment gateway, dịch vụ bên thứ ba xử lý thẻ) — trang trạng thái và log tích hợp đều 200 OK, tỉ lệ timeout không đổi. IC hỏi "2 giờ qua ai vừa chạy lệnh nặng?" và rà audit log.
 - **Nguyên nhân gốc:** một kỹ sư vận hành bật nhầm feature flag {{payment_retry_strict=true}} trên console lúc 20:58 để thử ở staging nhưng chọn nhầm môi trường production; cờ này từ chối mọi giao dịch cần retry mềm, đúng với nhánh lỗi {{RETRY_REQUIRED}} tăng vọt.
 - **Xử lý:** 21:22 tắt flag về {{false}} (rollback cấu hình), xác nhận tỉ lệ lỗi giảm còn 0,7% sau 3 phút; theo dõi thêm 30 phút, thông báo khách hàng thử lại.
-- **Kết quả đo được:** thời gian ảnh hưởng 24 phút, thiệt hại ước tính ~2.100 giao dịch; postmortem bổ sung chặn chọn nhầm môi trường, bắt buộc ghi audit + liên kết thay đổi thủ công vào timeline sự cố.
+- **Kết quả đo được:** thời gian ảnh hưởng 24 phút, thiệt hại ước tính ~720 giao dịch; postmortem bổ sung chặn chọn nhầm môi trường, bắt buộc ghi audit + liên kết thay đổi thủ công vào timeline sự cố.
 
 > Senior tip: hỏi **"điều gì đã thay đổi trong 2 giờ qua?"** ngay phút đầu, và hỏi cả con người (ai vừa chạy gì, bật gì) chứ không chỉ xem lịch deploy. Rất nhiều sự cố lớn bắt nguồn từ một thao tác tay không nằm trong bất kỳ hệ thống theo dõi nào.`,
   follow: [
@@ -7721,7 +7721,7 @@ Sau 3 tháng áp dụng: số sự cố giảm 55% so với đỉnh (thấp hơn
 AI làm tăng lượng code cần kiểm soát; người có kinh nghiệm production biết **chỗ nào code trông đúng mà sai** và thiết kế được hệ thống kiểm soát cho cả team.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi không cấm AI mà bắt đầu từ dữ liệu: gắn nhãn các sự cố theo loại lỗi. Thường phần lớn là lỗi code trông đúng nhưng sai ở ranh giới: race condition, transaction qua proxy, retry không idempotent, thiếu kiểm tra quyền sở hữu, log dữ liệu nhạy cảm, N+1. Rồi tôi đặt lưới an toàn tự động cho đúng các loại đó: test tích hợp thật và test đồng thời, static analysis, ArchUnit cấm các mẫu nguy hiểm, test bảo mật kiểu user A truy cập dữ liệu user B, đếm query. Review được làm theo rủi ro: PR nhỏ, PR chạm tiền, quyền hay dữ liệu cá nhân cần reviewer senior với checklist, và tác giả phải giải thích được mọi dòng. Rồi đo lại tỉ lệ sự cố trên số deploy để biết quy trình có hiệu quả không."
+"Tôi không cấm AI mà bắt đầu từ dữ liệu: gắn nhãn các sự cố theo loại lỗi. Thường phần lớn là lỗi code trông đúng nhưng sai ở ranh giới: race condition, transaction qua proxy, retry không idempotent, thiếu kiểm tra quyền sở hữu, log dữ liệu nhạy cảm, N+1. Rồi tôi đặt lưới an toàn tự động cho đúng các loại đó: test tích hợp thật và test đồng thời, static analysis, ArchUnit cấm các mẫu nguy hiểm, test bảo mật kiểu user A truy cập dữ liệu user B, đếm query. Review được làm theo rủi ro: PR nhỏ, PR chạm tiền, quyền hay dữ liệu cá nhân cần reviewer senior với checklist, và tác giả phải giải thích được mọi dòng. Rồi đo lại tỉ lệ sự cố trên số deploy để biết quy trình có hiệu quả không. Việc quan trọng là con người vẫn phải hiểu code AI sinh ra, không chỉ chấp nhận gợi ý, và đánh giá lại quy trình thường xuyên để biết nó đang giúp hay làm gián đoạn."
 
 > Senior tip: thêm vào template PR ba câu hỏi bắt buộc cho thay đổi có trạng thái: "Hai request cùng lúc thì sao? Retry thì sao? Lỗi ở giữa thì sao?". Ba câu này bắt được phần lớn lỗi mà cả người lẫn AI hay bỏ sót.`,
   follow: [
