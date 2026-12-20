@@ -7737,6 +7737,390 @@ class Solution {
     'iterator.remove',
     'entrySet',
     'ConcurrentHashMap'
+  ],
+},
+{
+  id: 'lesson-collections-030',
+  track: 'collections',
+  order: 30,
+  title: 'TreeMap/NavigableMap: tra cứu khoảng, floorEntry cho bậc phí và tìm khung giờ trống',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được TreeMap/NavigableMap hoạt động thế nào và các method truy vấn gần đúng (floorEntry, ceilingKey, subMap…)',
+    'Áp dụng floorEntry để tra cứu bậc phí O(log n) và dùng lowerKey/higherKey để tìm khung giờ trống giữa các đặt chỗ',
+    'Biết subMap/headMap/tailMap là view, comparator phải nhất quán với equals, và BigDecimal là bẫy làm key TreeMap'
+  ],
+  body: `### TreeMap và NavigableMap: cây đỏ-đen, truy vấn O(log n)
+
+{{TreeMap}} triển khai {{NavigableMap}} và {{SortedMap}}, dựa trên cây đỏ-đen. Mọi thao tác {{put}}/{{get}}/{{remove}} là O(log n), và key luôn được giữ theo thứ tự (theo {{Comparable}} tự nhiên hoặc {{Comparator}} truyền vào). Vì có thứ tự, TreeMap hỗ trợ các truy vấn "gần đúng" mà HashMap không làm được:
+
+- {{floorEntry(k)}} / {{floorKey(k)}}: entry lớn nhất có key ≤ k
+- {{ceilingEntry(k)}} / {{ceilingKey(k)}}: entry nhỏ nhất có key ≥ k
+- {{lowerEntry(k)}} / {{lowerKey(k)}}: entry lớn nhất có key < k
+- {{higherEntry(k)}} / {{higherKey(k)}}: entry nhỏ nhất có key > k
+- {{firstEntry}} / {{lastEntry}}, {{pollFirstEntry}} / {{pollLastEntry}}: phần tử đầu/cuối, poll sẽ xoá
+- {{subMap(from, to)}}, {{headMap(k)}}, {{tailMap(k)}}: view của khoảng key
+
+### Use case 1: tra cứu bậc phí bằng floorEntry
+
+Hệ thống thu phí giao dịch có bảng bậc: dưới 1 triệu → 0,5%, 1–5 triệu → 0,3%, trên 5 triệu → 0,1%. Lưu vào {{TreeMap<BigDecimal, FeeTier>}} với key là ngưỡng dưới của mỗi bậc. Khi tính phí cho số tiền {{amount}}, gọi {{tierMap.floorEntry(amount)}} để tìm bậc phù hợp:
+
+~~~java
+TreeMap<BigDecimal, FeeTier> tiers = new TreeMap<>();
+tiers.put(new BigDecimal("0"), new FeeTier("Dưới 1 triệu", new BigDecimal("0.005")));
+tiers.put(new BigDecimal("1_000_000"), new FeeTier("1–5 triệu", new BigDecimal("0.003")));
+tiers.put(new BigDecimal("5_000_000"), new FeeTier("Trên 5 triệu", new BigDecimal("0.001")));
+
+BigDecimal amount = new BigDecimal("3_500_000");
+FeeTier tier = tiers.floorEntry(amount).getValue(); // 1–5 triệu, 0,3%
+~~~
+
+Lưu ý: {{new BigDecimal("1.0")}} và {{new BigDecimal("1.00")}} có {{compareTo}} bằng 0 nhưng {{equals}} khác nhau, nên nếu làm key TreeMap sẽ bị gộp thành một key. Luôn chuẩn hoá scale trước khi put (xem thêm câu hỏi collections-006).
+
+### Use case 2: tìm khung giờ trống giữa các đặt chỗ
+
+Ứng dụng đặt lịch hẹn lưu các khoảng đã đặt vào {{TreeMap<Long, String>}} (key = timestamp bắt đầu, value = mã khách hàng). Khách muốn đặt khung 30 phút, cần tìm khoảng trống dài đủ giữa hai đặt chỗ liền nhau. Dùng {{lowerKey(now)}} và {{higherKey(now)}} hoặc lặp qua {{entrySet()}} để tìm khoảng trống:
+
+~~~java
+TreeMap<Long, String> bookings = new TreeMap<>();
+bookings.put(32_400_000L, "KH001");   // 09:00
+bookings.put(36_000_000L, "KH002");  // 10:00
+bookings.put(50_400_000L, "KH003");  // 14:00
+
+// Tìm khung trống trước 10:00: lowerKey(10_00) = 09:00, khoảng trống 09:00–10:00
+Long start = bookings.lowerKey(10_00L); // 09:00
+Long end = bookings.higherKey(start);   // 10:00
+long gapMinutes = (end - start) / 60_000; // 60 phút
+~~~
+
+Nếu cần tìm tất cả khoảng trống, lặp adjacent pairs trong {{entrySet()}}: entry hiện tại là cuối của khoảng trước, entry kế tiếp là đầu của khoảng sau.
+
+### View, không phải bản sao
+
+{{subMap}}, {{headMap}}, {{tailMap}} trả về **view**: sửa qua view ảnh hưởng map gốc, và ngược lại. Thêm key ngoài phạm vi của view qua view sẽ ném {{IllegalArgumentException}}. Đây là lợi ích khi muốn lọc và thay đổi tại chỗ, nhưng cẩn thận khi truyền view ra ngoài module.
+
+### Comparator phải nhất quán với equals
+
+TreeMap không dùng {{equals}}/{{hashCode}}, chỉ dùng comparator. Nếu comparator trả 0 cho hai object mà {{equals}} cho là khác, TreeMap coi là cùng một key: {{put}} sau ghi đè {{put}} trước, {{size()}} không tăng, không ném exception — lỗi mất dữ liệu âm thầm. Luôn đảm bảo {{compare(a,b)==0 ⇔ a.equals(b)}}.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán hàng tuần xử lý 2 triệu giao dịch. Ban đầu tính phí bằng if-else chain dài, mỗi giao dịch duyệt 10 điều kiện → CPU cao. Đổi sang {{TreeMap<BigDecimal, FeeTier>}} + {{floorEntry}}: mỗi tra cứu O(log 3) ≈ 2 lần so sánh, CPU giảm rõ rệt. Thêm yêu cầu mới: người dùng muốn xem "khung giờ giao dịch cao nhất" trong ngày (khoảng có nhiều giao dịch nhất). Lưu timestamp giao dịch vào TreeMap, dùng {{subMap(startOfDay, endOfDay)}} để lọc, rồi duyệt adjacent pairs tìm khoảng trống dài nhất → gợi ý khung giờ khuyến mãi.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi dùng TreeMap/NavigableMap khi cần tra cứu theo khoảng hoặc tìm phần tử gần nhất. Ví dụ bậc phí: lưu ngưỡng dưới làm key trong TreeMap, gọi floorEntry(amount) để lấy bậc phù hợp, O(log n). Và khi tìm khung giờ trống giữa các đặt chỗ: lưu timestamp bắt đầu làm key, dùng lowerKey/higherKey để tìm entry liền kề, khoảng trống là khoảng giữa chúng. Lưu ý quan trọng là TreeMap dùng comparator chứ không phải equals/hashCode, nên comparator phải nhất quán với equals để tránh mất dữ liệu âm thầm. Các method subMap/headMap/tailMap là view, sửa qua view ảnh hưởng map gốc."
+
+### Liên hệ phỏng vấn
+
+Câu hỏi có thể gặp: "TreeMap vs HashMap: khi nào chọn cái nào?", "Comparator không nhất quán với equals gây hậu quả gì?", "subMap là view hay bản sao, và điều đó ảnh hưởng gì trong code đa luồng?"
+`,
+  exercises: [
+    {
+      title: 'Tra cứu bậc phí bằng TreeMap.floorEntry',
+      prompt: 'Viết phương thức findTier(TreeMap<BigDecimal, FeeTier> tiers, BigDecimal amount) trả về FeeTier phù hợp nhất có ngưỡng dưới ≤ amount bằng floorEntry. Trả về null nếu amount nhỏ hơn ngưỡng thấp nhất trong bảng.',
+      starter: `import java.math.BigDecimal;
+import java.util.*;
+
+class FeeTier {
+    String name;
+    BigDecimal rate;
+    FeeTier(String name, BigDecimal rate) { this.name = name; this.rate = rate; }
+}
+
+class Solution {
+    static FeeTier findTier(TreeMap<BigDecimal, FeeTier> tiers, BigDecimal amount) {
+        // TODO: tra cứu bậc phí bằng floorEntry(amount), trả về null nếu amount nhỏ hơn ngưỡng thấp nhất
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, int expected, int actual) {
+        check(name, expected == actual);
+    }
+    public static void main(String[] args) {
+        TreeMap<BigDecimal, FeeTier> tiers = new TreeMap<>();
+        tiers.put(new BigDecimal("0"), new FeeTier("Mien phi", BigDecimal.ZERO));
+        tiers.put(new BigDecimal("1000000"), new FeeTier("Bac 1", new BigDecimal("0.005")));
+        tiers.put(new BigDecimal("5000000"), new FeeTier("Bac 2", new BigDecimal("0.003")));
+        Solution s = new Solution();
+        check("duoi nguong dau, tra ve null", s.findTier(tiers, new BigDecimal("-100")) == null);
+        check("nguong dau bang 0, tra ve Mien phi", s.findTier(tiers, new BigDecimal("0")).name.equals("Mien phi"));
+        check("500 nghin, tra ve Mien phi", s.findTier(tiers, new BigDecimal("500000")).name.equals("Mien phi"));
+        check("1 trieu, tra ve Bac 1", s.findTier(tiers, new BigDecimal("1000000")).name.equals("Bac 1"));
+        check("3 trieu 5, tra ve Bac 1", s.findTier(tiers, new BigDecimal("3500000")).name.equals("Bac 1"));
+        check("5 trieu, tra ve Bac 2", s.findTier(tiers, new BigDecimal("5000000")).name.equals("Bac 2"));
+        check("10 trieu, tra ve Bac 2", s.findTier(tiers, new BigDecimal("10000000")).name.equals("Bac 2"));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.math.BigDecimal;
+import java.util.*;
+
+class FeeTier {
+    String name;
+    BigDecimal rate;
+    FeeTier(String name, BigDecimal rate) { this.name = name; this.rate = rate; }
+}
+
+class Solution {
+    static FeeTier findTier(TreeMap<BigDecimal, FeeTier> tiers, BigDecimal amount) {
+        Map.Entry<BigDecimal, FeeTier> e = tiers.floorEntry(amount);
+        return e == null ? null : e.getValue();
+    }
+}`,
+      hints: [
+        'Goi tiers.floorEntry(amount) de lay entry co key lon nhat <= amount.',
+        'Neu floorEntry tra ve null (amount nho hon tat ca key), tra ve null.',
+        'Nguoc lai tra ve e.getValue().'
+      ],
+      explain: `Starter throw TODO nen khong pass. Reference goi floorEntry(amount) de tra cuc bậc phí, tra ve null neu khong co entry nao thoa. Test kiem tra cac truong hop: duoi nguong dau, bang nguong, giua hai nguong, tren nguong cao nhat.`
+    }
+  ],
+  check: [
+    {
+      q: 'TreeMap.floorEntry(k) tra ve gi khi khong co key nao <= k?',
+      options: ['null', 'Nem NoSuchElementException', 'Tra ve entry nho nhat', 'Tra ve entry lon nhat'],
+      answer: 0,
+      explain: 'floorEntry tra ve entry co key lon nhat <= k, hoac null neu khong co key nao thoa man. Khong nem exception.'
+    },
+    {
+      q: 'subMap/headMap/tailMap cua TreeMap la gi?',
+      options: ['Ban sao doc lap', 'View, sua qua view anh huong map goc', 'Chi doc hoan toan', 'Tu dong sap xep nguoc'],
+      answer: 1,
+      explain: 'subMap/headMap/tailMap tra ve view: sua qua view anh huong map goc, va them key ngoai pham vi qua view nem IllegalArgumentException.'
+    },
+    {
+      q: 'Vi sao comparator cua TreeMap phai nhat quan voi equals?',
+      options: ['De tranh nem exception', 'De tranh mat du lieu am tham khi comparator tra 0 nhung equals khac', 'De tang toc do', 'De ho tro null key'],
+      answer: 1,
+      explain: 'TreeMap dung comparator ch khong dung equals/hashCode. Neu comparator tra 0 cho hai object nhung equals cho la khac, TreeMap coi cung mot key: put sau ghi de put truoc, size khong tang, khong nem exception.'
+    },
+    {
+      q: 'floorEntry vs lowerEntry khac nhau the nao?',
+      options: ['floorEntry tra key <= k, lowerEntry tra key < k', 'Nguoc lai', 'Giong nhau', 'floorEntry chi dung voi Integer'],
+      answer: 0,
+      explain: 'floorEntry(k): key lon nhat <= k; lowerEntry(k): key lon nhat < k. ceilingEntry(k): key nho nhat >= k; higherEntry(k): key nho nhat > k.'
+    }
+  ],
+  related: [
+    'collections-006'
+  ],
+  tags: [
+    'TreeMap',
+    'NavigableMap',
+    'floorEntry',
+    'BigDecimal',
+    'bieu phi',
+    'khung gio'
+  ]
+},
+{
+  id: 'lesson-collections-031',
+  track: 'collections',
+  order: 31,
+  title: 'Iterator fail-fast, ConcurrentModificationException va modCount: xoa an toan ke nhat ky truoc khi xoa',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Biet nguyen han ConcurrentModificationException va tai sao for-each + remove() sai',
+    'Ap dung iterator.remove() de xoa an toan ke ghi log truoc khi xoa, va removeIf() khi khong can audit',
+    'Giai thich modCount ben trong, tai sao CME la best-effort khong dung cho da luong, va dung collection concurrent khi nao'
+  ],
+  body: `### Iterator fail-fast va ConcurrentModificationException
+
+Java collection nhu {{ArrayList}}, {{HashMap}}, {{HashSet}} co field {{modCount}} (int, khong volatile) tang moi khi cau truc thay doi (them/xoa/resize). Iterator luu {{expectedModCount}} khi tao. Moi lan {{next()}} hay {{remove()}} so sanh: neu lech -> nem {{ConcurrentModificationException}}. Day la best-effort detection (chi co the nem, khong bao dam), xay ra ca voi mot thread:
+
+~~~java
+List<String> orders = new ArrayList<>(List.of("A", "B", "C"));
+for (String o : orders) {       // compiler dich thanh Iterator
+    if (o.equals("B")) orders.remove(o); // CME khi next() lan sau
+}
+~~~
+
+Cach dung: {{Iterator.remove()}} xoa phan tu vua tra ve tu {{next()}} va cap nhat {{expectedModCount}}:
+
+~~~java
+Iterator<String> it = orders.iterator();
+while (it.hasNext()) {
+    String o = it.next();
+    if (o.equals("B")) it.remove(); // an toan
+}
+~~~
+
+Hoac g hon hon voi {{removeIf}} (Java 8+):
+
+~~~java
+orders.removeIf(o -> o.equals("B")); // O(n) tong, chi dich mang mot lan
+~~~
+
+### removeIf vs iterator.remove: khi nao chon cai nao?
+
+| Tieu chi | iterator.remove() | removeIf() |
+|---|---|---|
+| Can xem gia tri truoc khi xoa | Co (giu bien tham chieu) | Khong truc tiep |
+| Nhieu lan xoa trong mot vong lap | Moi lan O(1) nhung dich mang -> O(n2) tong | O(n) tong, dich mang mot lan |
+| Ghi log audit truoc khi xoa | De: log truoc khi goi it.remove() | Kho hon: can stream/peek truoc |
+| Map | entrySet().iterator().remove() | entrySet().removeIf() |
+
+### Use case: kho hang xoa san product het hang ke nhat ky
+
+He thong kho hang giu {{List<Product> products}}. Moi dem batch xoa san product het hang (stock == 0) va ghi log ma san product truoc khi xoa de doi soat. Can capture data truoc khi xoa:
+
+~~~java
+class Product {
+    String code; int stock;
+    Product(String code, int stock) { this.code = code; this.stock = stock; }
+}
+
+List<Product> products = new ArrayList<>();
+// ... them du lieu
+
+List<String> daXoa = new ArrayList<>();
+Iterator<Product> it = products.iterator();
+while (it.hasNext()) {
+    Product p = it.next();
+    if (p.stock == 0) {
+        daXoa.add(p.code);   // lay truoc khi xoa
+        it.remove();          // xoa an toan
+    }
+}
+// ghi log daXoa
+~~~
+
+Voi {{removeIf}}, khong the lay gia tri truoc khi xoa truc tiep. Neu chi can xoa ma khong can audit, removeIf nhanh hon va gon hon. Neu can audit, iterator.remove() la lua chon phu hop.
+
+### modCount ben trong
+
+{{modCount}} la field {{int}} thuong trong {{AbstractList}} va {{HashMap}}, tang khi cau truc thay doi. Khong phai {{volatile}}: trong da luong, thread khac co the khong thay gia tri moi => CME khong duoc bao dam, du lieu co the hONG lag silence. Vi sao:
+- Khong dung CME lam co che dong bo
+- Da luong: dung {{ConcurrentHashMap}} (iterator weakly consistent, khong nem CME) hoac {{CopyOnWriteArrayList}} (iterator tren snapshot)
+- {{Collections.synchronizedList}}: iterator van fail-fast, phai tu {{synchronized(list)}} quanh ca vong lap
+
+### Vi du doi thuc
+
+Batch phuc hoi don hang het hang chay moi nua dem xoa 300.000 don trong {{ArrayList}}. Code cu dung for-each + {{list.remove(order)}} => CME o lan next() sau, batch dung giua chuan, bo sot nhieu don. Dev bat exception va bo qua => van bo sot. Sua bang {{orders.removeIf(Order::isExpired)}}: O(n) tong, thoi gian giam ro riet. Sau do them yeu cau audit: ghi ma don truoc khi xoa. Doi sang iterator.remove() de capture ma don truoc khi xoa, thoi gian tang nhẹ (van O(n2) do dich mang moi lan nhung ban ghi it) va du lieu audit chinh xac.
+
+### Tra loi sample khi phong vien
+
+"Khi can xoa phan tu trong luc duyet collection, khong dung collection.remove() trong for-each vi compiler dich for-each thanh Iterator, va remove ngoai iterator lam modCount lech, lan next() sau nem ConcurrentModificationException. Cach an toan: dung iterator.remove() sau next() de xoa phan tu vua duyet va cap nhat expectedModCount, hoac removeIf() cho ArrayList (O(n) tong, dich mang mot lan). Neu can lay du lieu truoc khi xoa (như audit log), iterator.remove() thich hop hon. modCount khong volatile nen CME chi la best-effort, khong dung de dong bo da luong; da luong dung ConcurrentHashMap hoac CopyOnWriteArrayList."
+
+### Lien he phong vien
+
+Cau hoi co the gap: "removeIf cua ArrayList dat O(n) the nao?", "iterator.remove() goi hai lan lien tiep thi sao?", "ConcurrentHashMap iterator co nem CME khong, va thay du lieu nao?"
+`,
+  exercises: [
+    {
+      title: 'Xoa phien het han trong Map ke nhat ky truoc khi xoa',
+      prompt: 'Viet phuong thuc removeExpiredAndLog(Map<String, Long> sessions, long now, List<String> log) xoa tat ca entry co gia tri (thoi gian het han) nho hon now, dung entrySet().iterator() va iterator.remove(); them key vao log truoc khi xoa; tra ve so luong entry da xoa.',
+      starter: `import java.util.*;
+
+class Solution {
+    static int removeExpiredAndLog(Map<String, Long> sessions, long now, List<String> log) {
+        // TODO: lap qua entrySet().iterator(), neu getValue() < now thi them key vao log, goi it.remove(), tra ve so da xoa
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static void eq(String name, int expected, int actual) {
+        check(name, expected == actual);
+    }
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        Map<String, Long> m1 = new HashMap<>();
+        m1.put("a", 100L); m1.put("b", 200L); m1.put("c", 50L);
+        List<String> log1 = new ArrayList<>();
+        eq("xoa a va c, tra ve 2", 2, s.removeExpiredAndLog(m1, 150L, log1));
+        check("con lai chi b", m1.size() == 1 && m1.get("b") == 200L);
+        check("log co a va c", log1.contains("a") && log1.contains("c") && log1.size() == 2);
+        Map<String, Long> m2 = new HashMap<>();
+        m2.put("x", 10L); m2.put("y", 20L);
+        List<String> log2 = new ArrayList<>();
+        eq("tat ca het han", 2, s.removeExpiredAndLog(m2, 100L, log2));
+        check("map trong", m2.isEmpty());
+        check("log co x va y", log2.contains("x") && log2.contains("y"));
+        Map<String, Long> m3 = new HashMap<>();
+        m3.put("p", 500L);
+        List<String> log3 = new ArrayList<>();
+        eq("khong het han", 0, s.removeExpiredAndLog(m3, 100L, log3));
+        check("map khong doi", m3.size() == 1 && m3.get("p") == 500L);
+        check("log trong", log3.isEmpty());
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Solution {
+    static int removeExpiredAndLog(Map<String, Long> sessions, long now, List<String> log) {
+        int count = 0;
+        Iterator<Map.Entry<String, Long>> it = sessions.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> e = it.next();
+            if (e.getValue() < now) {
+                log.add(e.getKey());
+                it.remove();
+                count++;
+            }
+        }
+        return count;
+    }
+}`,
+      hints: [
+        'Dung sessions.entrySet().iterator() de lap.',
+        'Khi e.getValue() < now: them e.getKey() vao log truoc, sau do goi it.remove() de xoa an toan.',
+        'Tra ve so luong da xoa cuoi cung.'
+      ],
+      explain: `Starter throw TODO nen khong pass. Reference lap qua entrySet iterator, neu entry het han thi them key vao log truoc, goi it.remove() (cap nhat expectedModCount, an toan) va tra bo dem. Test kiem tra map chua chinh xac sau khi xoa va log chua cac key da xoa.`
+    }
+  ],
+  check: [
+    {
+      q: 'Goi list.remove() truc tiep trong for-each thi sao?',
+      options: ['An toan, xoa thanh cong', 'Co the nem ConcurrentModificationException', 'Tu dong tao list moi', 'Chi xoa duoc phan tu dau tien'],
+      answer: 1,
+      explain: 'For-each duoc compiler dich thanh Iterator. Goi list.remove() ngoai iterator lam modCount lech, lan next() sau nem ConcurrentModificationException.'
+    },
+    {
+      q: 'iterator.remove() co the goi khi nao?',
+      options: ['Truoc next()', 'Sau mot next() thanh cong, toi da mot lan cho moi phan tu', 'Bat cu luc nao', 'Chi sau khi hasNext() tra ve false'],
+      answer: 1,
+      explain: 'iterator.remove() chi duoc goi sau mot next() thanh cong va toi da mot lan cho moi phan tu; goi hai lan lien tiep hoac truoc next() nem IllegalStateException.'
+    },
+    {
+      q: 'removeIf() cua ArrayList co do phuc tap tong the la?',
+      options: ['O(n2)', 'O(n)', 'O(1)', 'O(log n)'],
+      answer: 1,
+      explain: 'removeIf dit cac phan tu can giu ve dau mang va dich mang mot lan, O(n) tong. Voi ArrayList, nhanh hon iterator.remove() nhieu lan khi xoa nhieu phan tu.'
+    },
+    {
+      q: 'modCount la gi va tai sao khong volatile?',
+      options: ['Field tang khi cau truc thay doi, khong volatile nen da luong co the khong thay gia tri moi', 'Field giam khi xoa', 'Chi dung trong HashMap', 'Luon chinh xac trong da luong'],
+      answer: 0,
+      explain: 'modCount la field int trong AbstractList/HashMap, tang khi them/xoa/resize. Khong volatile: thread khac co the khong thay gia tri moi, CME khong bao dam phat hien, du lieu co the hONG lag silence.'
+    }
+  ],
+  related: [
+    'collections-004'
+  ],
+  tags: [
+    'Iterator',
+    'ConcurrentModificationException',
+    'fail-fast',
+    'removeIf',
+    'iterator.remove',
+    'modCount',
+    'audit'
   ]
 }
 );

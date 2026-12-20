@@ -4032,6 +4032,8 @@ window.DATA_INDEX = {
     {"id":"lesson-collections-027","track":"collections","order":27,"title":"Iterator fail-fast và modCount: xoá đúng cách, stream không xoá, chi phí thật","level":"senior","minutes":25,"ex":2},
     {"id":"lesson-collections-028","track":"collections","order":28,"title":"NavigableMap: tra cuu hai chieu va view khoang, bat trai IllegalArgumentException","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-collections-029","track":"collections","order":29,"title":"Fail-fast tren Map: xoa entry qua iterator, iterator.remove vs Collect, ConcurrentHashMap khong nem CME","level":"senior","minutes":25,"ex":1},
+    {"id":"lesson-collections-030","track":"collections","order":30,"title":"TreeMap/NavigableMap: tra cứu khoảng, floorEntry cho bậc phí và tìm khung giờ trống","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-collections-031","track":"collections","order":31,"title":"Iterator fail-fast, ConcurrentModificationException va modCount: xoa an toan ke nhat ky truoc khi xoa","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-core-001","track":"core","order":1,"title":"Exception: ranh giới lỗi, tài nguyên và suppressed exception","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-002","track":"core","order":2,"title":"Generics và PECS: variance an toàn ở compile time","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-003","track":"core","order":3,"title":"Immutable object và defensive copy","level":"senior","minutes":25,"ex":1},
