@@ -15611,5 +15611,587 @@ Dùng Caffeine {{get(key, k -> repository.findById(k))}} với TTL/eviction/metr
     'Nêu phòng ngừa: quy tắc không synchronized static/instance quanh I/O/DB, critical section hẹp nhất, alert thread BLOCKED kéo dài.'
   ],
   tags: ['synchronized-static', 'class-monitor', 'jpa', 'repository', 'blocked-convoy', 'hikaricp', 'computeifabsent', 'concurrenthashmap', 'caffeine', 'static-lock', 'critical-section']
+},
+{
+  id: 'lab-thread-085',
+  category: 'thread',
+  title: 'ScheduledExecutorService task ném exception → hủy yên lặng tất cả lần chạy sau',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Settlement** (Spring Boot 3.4, Java 21, pod 2 vCPU) có tác vụ đối soát cuối ngày dùng {{ScheduledExecutorService.scheduleAtFixedRate}} mỗi 1 giờ để khớp giao dịch với ngân hàng đối tác. Job {{reconcile()}} thường chạy 5-10 giây. Lúc **03:00 ngày 05/12/2026**, kết nối đến API ngân hàng đối tác bị từ chối (server bảo trì), task ném {{ConnectException}}. Sau đó, **không có lần chạy nào ở 04:00, 05:00, 06:00…** — task bị hủy yên lặng, không log lỗi nào nữa, không exception mới. Khởi động lại pod mới làm task chạy lại được. Không deadlock, không OOM, CPU thấp.
+
+**Triệu chứng:** Task chạy lúc 03:00 ném exception, rồi im lặng vĩnh viễn. Các lần định kỳ sau không chạy. Metric "last_success" dừng ở 03:00, alert "job không chạy quá 2 giờ" bật.
+
+**Dữ liệu thu thập:** Log ứng dụng, code {{SettlementJob}}, stack trace exception từ API ngân hàng.`,
+  artifacts: [
+    {
+      name: 'settlement-job.log',
+      lang: 'text',
+      content: `2026-12-05 03:00:00.123  INFO 1 --- [pool-1-thread-1] vn.pay.settlement.SettlementJob : BẮT ĐẦU đối soát batch=101
+2026-12-05 03:00:08.456 ERROR 1 --- [pool-1-thread-1] vn.pay.settlement.SettlementJob : Lỗi gọi API ngân hàng đối tác: java.net.ConnectException: Connection refused (ngân hàng bảo trì)
+# sau đó: không log nào từ SettlementJob nữa ở 04:00, 05:00, 06:00…
+# 07:00: alert "job không chạy quá 2 giờ" bật`,
+    },
+    {
+      name: 'SettlementJob.java',
+      lang: 'java',
+      content: `@Service
+public class SettlementJob {
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final BankClient bankClient;
+
+    @PostConstruct
+    public void init() {
+        scheduler.scheduleAtFixedRate(this::reconcile, 0, 1, TimeUnit.HOURS);
+    }
+
+    public void reconcile() {
+        List<Transaction> txns = bankClient.fetchUnreconciled(); // ném ConnectException khi ngân hàng bảo trì
+        for (Transaction t : txns) {
+            repo.match(t);
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao task ném exception một lần thì tất cả lần chạy sau bị hủy yên lặng, không chạy nữa?',
+    'ScheduledExecutorService xử lý exception từ task như thế nào? Và tại sao không có exception mới bị ném ra?',
+    'Sửa thế nào: bắt exception trong task, dùng ScheduledFuture với xử lý lỗi, hay cách khác để đảm bảo job vẫn chạy định kỳ dù lần trước lỗi?'
+  ],
+  hints: [
+    'JDK spec: nếu task của {{ScheduledExecutorService}} ném bất kỳ exception nào (không phải {{CancellationException}}), tất cả lần chạy sau bị hủy (cancel), không ném exception ra ngoài, không log thêm.',
+    'Task chạy trên một luồng duy nhất (single-thread scheduler). Khi {{reconcile()}} ném {{ConnectException}}, luồng đó thoát ra do exception không được catch, executor coi task đã thất bại và hủy periodic task.',
+    'Sửa: bọc toàn bộ nội dung task trong {{try/catch}} để không để exception thoát ra ngoài scheduler; hoặc dùng {{ScheduledFuture}} + kiểm tra trạng thái; hoặc dùng Spring {{@Scheduled}} có xử lý lỗi riêng (Spring sẽ log nhưng không dừng job).'
+  ],
+  answer: `**Tóm tắt:** {{ScheduledExecutorService.scheduleAtFixedRate}} hủy yên lặng tất cả lần chạy sau nếu task ném exception. Lúc 03:00, {{reconcile()}} ném {{ConnectException}} do ngân hàng đối tác bảo trì, exception thoát ra khỏi task → scheduler coi task thất bại, hủy periodic task, không chạy nữa vào 04:00, 05:00, 06:00. Không exception mới, không log, chỉ im lặng. Sửa gốc: **bắt tất cả exception trong task (try/catch bao toàn bộ nội dung)** để exception không thoát ra ngoài scheduler.
+
+### Nguyên gốc
+
+~~~java
+// SettlementJob.java — phiên bản lỗi
+public void reconcile() {
+    List<Transaction> txns = bankClient.fetchUnreconciled(); // ném ConnectException
+    for (Transaction t : txns) {
+        repo.match(t);
+    }
+}
+~~~
+
+1. **Spec của JDK**: {{ScheduledExecutorService.scheduleAtFixedRate}} / {{scheduleWithFixedDelay}} — nếu task ném exception, **tất cả lần chạy sau bị hủy**, không ném exception thêm, không log lại. Đây là hành vi mặc định, thiết kế để lỗi lặp lại không làm choáng hệ thống.
+2. **Luồng thoát do exception không catch**: Task chạy trên luồng duy nhất của single-thread scheduler. Khi {{reconcile()}} ném {{ConnectException}}, luồng đó thoát ra (không có try/catch trong task), executor phát hiện task thất bại và hủy periodic task.
+3. **Không exception mới**: Vì periodic task đã bị hủy, không có task mới được submit, do đó không có exception mới được ném ra. Chỉ im lặng.
+4. **Không phải deadlock/OOM**: Chỉ là task bị cancel, luồng rảnh, CPU thấp.
+
+### Dẫn chứng
+
+- Log: 03:00 có exception {{ConnectException}}, sau đó không log nào từ {{SettlementJob}} ở 04:00, 05:00, 06:00.
+- Code: {{reconcile()}} không có try/catch, exception thoát ra ngoài scheduler.
+- Metric: {{last_success}} dừng ở 03:00, alert "job không chạy quá 2 giờ" bật.
+
+### Cách sửa
+
+**1. Bọc toàn bộ task trong try/catch (khuyên dùng):**
+
+~~~java
+public void reconcile() {
+    try {
+        List<Transaction> txns = bankClient.fetchUnreconciled();
+        for (Transaction t : txns) {
+            repo.match(t);
+        }
+    } catch (Exception e) {
+        log.error("Lỗi đối soát, sẽ thử lại vào chu kỳ sau", e);
+        // không để exception thoát ra ngoài scheduler
+    }
+}
+~~~
+
+- Exception được catch trong task, không thoát ra ngoài → scheduler không hủy periodic task → lần chạy sau vẫn chạy đúng lịch.
+- Trade-off: Lỗi bị nuốt, cần log rõ để team nhận biết và xử lý.
+
+**2. Dùng Spring @Scheduled (nếu dùng Spring Boot):**
+
+~~~java
+@Scheduled(fixedDelay = 3600_000)
+public void reconcile() {
+    try { /* ... */ } catch (Exception e) { log.error("…", e); }
+}
+~~~
+
+- Spring Boot dùng {{ScheduledAnnotationBeanPostProcessor}} + {{TaskScheduler}}, xử lý exception qua {{AsyncUncaughtExceptionHandler}} (log lỗi) nhưng **không dừng job định kỳ** khác với {{ScheduledExecutorService}} thuần.
+
+**3. Xử lý lỗi chi tiết hơn:**
+
+~~~java
+public void reconcile() {
+    try {
+        // ...
+    } catch (BankUnavailableException e) {
+        log.warn("Ngân hàng đối tác bảo trì, bỏ qua chu kỳ này", e);
+    } catch (Exception e) {
+        log.error("Lỗi không mong muốn", e);
+    }
+}
+~~~
+
+### Phòng ngừa
+
+- **Quy tắc code review**: Mọi task nộp cho {{ScheduledExecutorService}} phải bọc try/catch toàn bộ nội dung, không để exception thoát ra ngoài scheduler.
+- **Giám sát**: Alert khi {{last_success}} của job định kỳ quá ngưỡng (ví dụ > 2 lần chu kỳ).
+- **Test**: Gửi exception từ downstream trong test, verify job vẫn chạy ở chu kỳ sau.
+- **Tài liệu**: Ghi rõ "ScheduledExecutorService hủy task nếu exception thoát ra" trong arquitectura doc.
+
+> Senior tip: ScheduledExecutorService là "bẫy im lặng" — task ném exception một lần thì toàn bộ lịch định kỳ bị hủy mà không có exception mới, không log. Luôn bọc try/catch trong task, hoặc dùng Spring @Scheduled (Spring xử lý lỗi và không dừng job). Không bao giờ để exception thoát ra khỏi task định kỳ.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi một task do ScheduledExecutorService.scheduleAtFixedRate ném exception, JDK sẽ hủy tất cả lần chạy sau, không ném exception thêm, không log lại. Tại 03:00, reconcile() ném ConnectException do ngân hàng bảo trì, exception thoát ra khỏi task, scheduler hủy periodic task, nên 04:00, 05:00, 06:00 không chạy nữa. Sửa của tôi là bọc toàn bộ nội dung task trong try/catch, log lỗi và không để exception thoát ra ngoài scheduler, để lần chạy sau vẫn chạy đúng lịch. Nếu dùng Spring Boot, @Scheduled cũng xử lý lỗi qua AsyncUncaughtExceptionHandler và không dừng job."
+  `,
+  rubric: [
+    'Chỉ ra đúng: ScheduledExecutorService hủy tất cả lần chạy sau nếu task ném exception, không ném exception mới, không log lại.',
+    'Giải thích: exception thoát ra khỏi task → luồng thoát → scheduler coi task thất bại → hủy periodic task.',
+    'Đề xuất sửa: bọc try/catch toàn bộ nội dung task (không để exception thoát ra), hoặc dùng Spring @Scheduled. Nêu trade-off (nuốt lỗi cần log rõ).',
+    'Nêu phòng ngừa: quy tắc try/catch trong task định kỳ, giám sát last_success, test gửi exception verify vẫn chạy chu kỳ sau.'
+  ],
+  tags: ['scheduledexecutorservice', 'scheduleatfixedrate', 'exception', 'silent-cancellation', 'try-catch', 'spring-scheduled']
+},
+{
+  id: 'lab-thread-086',
+  category: 'thread',
+  title: 'ThreadFactory tạo non-daemon thread → JVM không thoát khi main xong / pod không shutdown',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN ReportExport** (Spring Boot 3.4, Java 21, pod 4 vCPU) xuất báo cáo Excel/pdf bằng executor tạo thread qua {{ThreadFactory}} tùy chỉnh. Mỗi request xuất báo cáo nộp task vào executor. Executor dùng {{Executors.defaultThreadFactory()}} tạo thread **non-daemon** (mặc định). Khi pod nhận {{SIGTERM}} để shutdown, Spring gọi {{executor.shutdown()}} rồi {{awaitTermination(30, SECONDS)}}. Nhưng **pod không thoát sau 30 giây**, k8s ép {{SIGKILL}}. Log chỉ thấy: {{WARN awaitTermination timed out, N threads still running}}. Các thread worker vẫn đang sống (non-daemon), JVM không cho phép thoát finché tất cả non-daemon thread chưa kết thúc.
+
+**Triệu chứng:** Pod nhận SIGTERM, Spring bắt đầu shutdown, nhưng executor có thread non-daemon còn sống → JVM không thoát → pod bị SIGKILL sau 30 giây → dữ liệu báo cáo đang xuất bị mất, restart không graceful.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc shutdown, log shutdown, code {{ReportExportService}} và {{ThreadFactory}}.`,
+  artifacts: [
+    {
+      name: 'jstack-shutdown-nondaemon.txt',
+      lang: 'text',
+      content: `2026-12-10 22:15:45
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"report-export-1" #45 daemon=false prio=5 os_prio=0 tid=0x00007f8b9a1f4800 nid=0x2b1 runnable  [0x00007f8b74cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ...
+        at vn.pay.report.ExportTask.run(ExportTask.java:30)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:1583)
+
+"report-export-2" ... (tương tự, daemon=false)
+# Nhiều thread report-export-* có daemon=false, vẫn RUNNABLE hoặc WAITING trên queue
+# main thread TIMED_WAITING tại awaitTermination
+# JVM không thoát vì còn non-daemon thread`,
+    },
+    {
+      name: 'shutdown.log',
+      lang: 'text',
+      content: `2026-12-10 22:15:10.001  INFO 1 --- [main] vn.pay.report.ReportExportService : Received SIGTERM, initiating graceful shutdown...
+2026-12-10 22:15:10.005  INFO 1 --- [main] vn.pay.report.ReportExportService : executor.shutdown() called, active=8, queue=0
+2026-12-10 22:15:10.006  INFO 1 --- [main] vn.pay.report.ReportExportService : Calling executor.shutdownNow() to interrupt workers
+2026-12-10 22:15:40.020  WARN 1 --- [main] vn.pay.report.ReportExportService : awaitTermination timeout, 8 threads still running
+2026-12-10 22:15:40.025 ERROR 1 --- [main] vn.pay.report.ReportExportService : FORCE shutdown, data loss possible
+2026-12-10 22:15:40.030  INFO 1 --- [main] : Pod terminating (SIGKILL received)`,
+    }
+  ],
+  questions: [
+    'Tại sao executor.shutdownNow() (gọi interrupt()) không làm JVM thoát ngay sau khi main thread xong?',
+    'Thread non-daemon là gì, và tại sao chúng cản JVM thoát ngay cả khi main thread đã kết thúc?',
+    'Sửa thế nào: đặt thread là daemon, dùng executor có destroyMethod, hay shutdown hook đóng executor?'
+  ],
+  hints: [
+    'Thread daemon=false (non-daemon) cản JVM thoát: JVM chỉ thoát khi **tất cả** non-daemon thread kết thúc. main thread xong không đủ — nếu còn non-daemon thread (worker executor), JVM vẫn sống.',
+    'Executor tạo từ {{Executors.defaultThreadFactory()}} tạo thread non-daemon. Với {{ThreadPoolExecutor}}, worker thread cũng non-daemon trừ khi ThreadFactory đặt daemon=true.',
+    'Sửa: (a) ThreadFactory đặt {{thread.setDaemon(true)}}; (b) executor bean có {{destroyMethod="shutdown"}} để Spring shutdown executor khi context đóng; (c) shutdown hook gọi {{executor.shutdown()}} + {{awaitTermination}} với timeout hợp lý.'
+  ],
+  answer: `**Tóm tắt:** Executor tạo thread non-daemon (mặc định). Khi pod nhận SIGTERM, main thread chạy shutdown hook, gọi executor.shutdown() + awaitTermination(30s), nhưng worker thread non-daemon vẫn còn sống → JVM không cho phép thoát (JVM chỉ thoát khi tất cả non-daemon thread kết thúc) → k8s ép SIGKILL sau 30 giây, dữ liệu báo cáo bị mất. Sửa gốc: **tạo thread là daemon** (ThreadFactory.setDaemon(true)) và/hoặc **executor bean có destroyMethod="shutdown"** để Spring quản lý vòng đời.
+
+### Nguyên gốc
+
+~~~java
+// ReportExportService.java — phiên bản lỗi
+private final ExecutorService executor = Executors.newFixedThreadPool(8);
+// Executors.defaultThreadFactory() tạo thread daemon=false (non-daemon)
+~~~
+
+1. **Non-daemon thread cản JVM thoát**: JVM mô hình: thrão thrão... JVM thoát khi (a) tất cả non-daemon thread kết thúc, hoặc (b) {{Runtime.exit()}}/{{System.exit()}} được gọi. main thread kết thúc không đủ nếu còn non-daemon thread.
+2. **Executor worker là non-daemon**: {{Executors.defaultThreadFactory()}} tạo thread {{daemon=false}}. Worker thread của {{ThreadPoolExecutor}} cũng non-daemon. Khi main/shutdown hook gọi {{shutdownNow()}}, các worker đang chạy task không thể bị dừng cưỡng chế (interrupt chỉ đặt cờ, task đang blocking I/O không respone), các worker idle đang chờ queue cũng vẫn sống → JVM không thoát.
+3. **Pod không graceful shutdown**: k8s gửi SIGTERM, Spring shutdown hook chạy, {{awaitTermination(30s)}} timeout vì worker non-daemon vẫn sống → k8s gửi SIGKILL → dữ liệu bị mất.
+4. **Không phải deadlock**: Worker không deadlock, chỉ là non-daemon nên JVM không thoát.
+
+### Dẫn chứng
+
+- Jstack: thread {{report-export-1..8}} có {{daemon=false}}, vẫn RUNNABLE/WAITING.
+- Log: {{awaitTermination timeout, 8 threads still running}}, sau đó {{FORCE shutdown}}, {{SIGKILL received}}.
+- main thread TIMED_WAITING tại {{awaitTermination}}.
+
+### Cách sửa
+
+**1. ThreadFactory tạo daemon thread (khuyên dùng nhanh nhất):**
+
+~~~java
+ThreadFactory daemonFactory = r -> {
+    Thread t = new Thread(r);
+    t.setDaemon(true);  // quan trọng: JVM không chờ daemon thread khi thoát
+    t.setName("report-export-" + t.getId());
+    return t;
+};
+private final ExecutorService executor = new ThreadPoolExecutor(8, 16, 60, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(200), daemonFactory);
+~~~
+
+- Khi main thread/shutdown hook xong, JVM thoát ngay cả daemon thread vẫn chạy. Không cản shutdown.
+- Trade-off: Task đang chạy có thể bị cortes khi JVM thoát (không graceful hoàn toàn). Dùng cho task background không quan trọng dữ liệu.
+
+**2. Executor bean với destroyMethod="shutdown" (Spring quản lý vòng đời):**
+
+~~~java
+@Bean(destroyMethod = "shutdown")
+public ExecutorService reportExportExecutor() {
+    return new ThreadPoolExecutor(8, 16, 60, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(200));
+}
+~~~
+
+- Spring gọi {{executor.shutdown()}} khi {{ApplicationContext}} đóng (pod nhận SIGTERM). Kết hợp awaitTermination trong shutdown hook để chờ task xong.
+- Cần shutdown hook chính thức (SmartLifecycle hoặc {{@PreDestroy}}) để chờ.
+
+**3. Shutdown hook chờ executor:**
+
+~~~java
+@PreDestroy
+public void shutdown() {
+    executor.shutdown();
+    try {
+        if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+            executor.shutdownNow();
+        }
+    } catch (InterruptedException e) {
+        executor.shutdownNow();
+        Thread.currentThread().interrupt();
+    }
+}
+~~~
+
+- Kết hợp với daemon thread hoặc destroyMethod cho an toàn.
+
+### Phòng ngừa
+
+- **Quy tắc code review**: Mọi {{ThreadFactory}} tùy chỉnh trong production phải xem xét {{setDaemon(true)}} (trừ khi task phải chạy xong mới cho JVM thoát).
+- **Executor bean**: Luôn có {{destroyMethod="shutdown"}} hoặc {{@PreDestroy}} shutdown executor khi Spring context đóng.
+- **Giám sát**: Alert khi pod shutdown > 30s (k8s SIGKILL), hoặc non-daemon thread còn sau shutdown.
+- **Test**: Tích hợp test SIGTERM trong CI, verify pod thoát < 30s.
+
+> Senior tip: Non-daemon thread là "bom mồi shutdown" kinh điển — JVM không thoát finché tất cả non-daemon thread không kết thúc, dù main thread đã xong. Executor từ {{Executors.*}} tạo non-daemon thread, nên pod nhận SIGTERM sẽ bị kẹt đến SIGKILL. Luôn đặt {{setDaemon(true)}} cho thread background, và cấu hình executor bean với {{destroyMethod="shutdown"}} để Spring dọn dẹp khi context đóng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"JVM chỉ thoát khi tất cả non-daemon thread kết thúc, không phải khi main thread xong. Executor từ Executors.newFixedThreadPool dùng defaultThreadFactory tạo thread daemon=false, nên worker thread vẫn sống sau khi main/shutdown hook xong. Khi pod nhận SIGTERM, Spring gọi executor.shutdown() + awaitTermination(30s), nhưng worker non-daemon chưa kết thúc (đang chạy task hoặc chờ queue) → JVM không thoát → k8s gửi SIGKILL, dữ liệu bị mất. Sửa của tôi là ThreadFactory đặt setDaemon(true), và executor bean có destroyMethod=\"shutdown\" để Spring quản lý vòng đời. Nếu task quan trọng, kết hợp shutdown hook chờ awaitTermination trước khi cho JVM thoát."
+  `,
+  rubric: [
+    'Chỉ ra đúng: non-daemon thread cản JVM thoát, Executors.defaultThreadFactory tạo non-daemon, worker executor non-daemon, JVM không thoát sau SIGTERM → SIGKILL.',
+    'Giải thích: JVM thoát khi tất cả non-daemon thread kết thúc; main thread xong không đủ; interrupt không dừng cưỡng chế task blocking.',
+    'Đề xuất sửa: ThreadFactory setDaemon(true), executor bean destroyMethod=\"shutdown\", hoặc shutdown hook chờ awaitTermination. Nêu trade-off daemon thread có thể cortes task.',
+    'Nêu phòng ngừa: quy tắc xem xét daemon cho ThreadFactory, executor bean có destroyMethod, giám sát shutdown time, test SIGTERM.'
+  ],
+  tags: ['threadfactory', 'daemon-thread', 'non-daemon', 'jvm-exit', 'shutdown', 'sigkill', 'executor', 'predestroy', 'destroymethod', 'graceful-shutdown']
+},
+{
+  id: 'lab-thread-087',
+  category: 'thread',
+  title: 'ReentrantReadWriteLock: write lock giữ lâu trong DB call chặn toàn bộ reader',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Catalog** (Spring Boot 3.4, Java 21, Tomcat 200 thread, PostgreSQL 15, pod 4 vCPU) dùng {{ReentrantReadWriteLock}} để bảo vệ cache sản phẩm trong memory. Method {{getProduct(id)}} lấy {{readLock()}} để đọc cache, method {{refreshProduct(id)}} lấy {{writeLock()}} để gọi DB rồi cập nhật cache. Lúc **14:30 ngày 22/12/2026** job refresh cache chạy cho 5000 sản phẩm, mỗi sản phẩm gọi DB ~800ms và giữ {{writeLock}} toàn thời gian DB call. Ngay lập tức, **200 thread Tomcat** gọi {{getProduct}} chuyển sang {{BLOCKED}} chờ {{readLock}}, không ai đọc được cache. CPU pod ~5%, PostgreSQL chỉ 1 connection đang query, HikariCP rảnh. Không exception, không deadlock.
+
+**Triệu chứng:** p99 GET /products/{id} vọt từ 10ms lên **5 giây**, toàn bộ endpoint đọc sản phẩm treo. Thread dump thấy 1 thread {{RUNNABLE}} tại {{SocketInputStream.read}} (PostgreSQL) VÀ giữ {{writeLock}}, 199 thread {{BLOCKED}} chờ {{readLock}} tại {{ReentrantReadWriteLock$ReadLock.lock}}.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 14:30:15, code {{ProductCacheService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-rwlock-write-block.txt',
+      lang: 'text',
+      content: `2026-12-22 14:30:15
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-1" #28 daemon prio=5 os_prio=0 tid=0x00007f8b9a1f4800 nid=0x5e waiting on condition  [0x00007f8b74cfd000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at java.util.concurrent.locks.ReentrantReadWriteLock$ReadLock.lock(java.base@21.0.4/ReentrantReadWriteLock.java:745)
+        at vn.pay.catalog.ProductCacheService.getProduct(ProductCacheService.java:44)
+        at vn.pay.catalog.ProductController.get(ProductController.java:22)
+
+... exec-2 đến exec-200: TẤT CẢ BLOCKED tại ReentrantReadWriteLock$ReadLock.lock (cùng writeLock) ...
+
+"http-nio-8080-exec-12" #39 daemon prio=5 os_prio=0 tid=0x00007f8b9a1f8800 nid=0x6a runnable  [0x00007f8b74afb000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.4/NioSocketImpl.java:290)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.4/Socket.java:1099)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:465)
+        at vn.pay.catalog.ProductRepository.findById(ProductRepository.java:38)
+        at vn.pay.catalog.ProductCacheService.refreshProduct(ProductCacheService.java:68)
+        - locked <0x000000076ab2d0a0> (a java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock)
+        at vn.pay.catalog.JobController.refresh(JobController.java:30)
+
+Found 0 deadlock.
+# Ghi chú: 1 thread giữ writeLock đang chờ DB (Socket.read), 199 thread BLOCKED chờ readLock — không ai đọc cache được.`,
+    }
+  ],
+  questions: [
+    'Tại sao 199 thread BLOCKED chờ readLock ngay cả khi mỗi thread đọc sản phẩm khác nhau (không xung đột dữ liệu)?',
+    'Thread giữ writeLock đang RUNNABLE tại Socket.read (chờ DB) — tại sao readLock không thể được cấp cho reader khác trong thời gian đó?',
+    'Sửa thế nào: không giữ writeLock khi gọi DB, hay tách refresh ra executor riêng, hay dùng Caffeine cache? So sánh trade-off.'
+  ],
+  hints: [
+    '{{ReentrantReadWriteLock}} cho phép nhiều reader cùng lúc, nhưng **writeLock là exclusive**: khi 1 thread giữ writeLock, **không reader nào** có thể lấy readLock — kể cả đọc sản phẩm khác hẳn.',
+    'Thread giữ writeLock đang chờ DB (Socket.read) → writeLock bị giữ ~800ms → tất cả reader xếp hàng chờ readLock → throughput đọc giảm gần về không.',
+    'Sửa: tính toán giá trị mới NGOÀI writeLock, chỉ giữ writeLock trong thời gian tối thiểu để swap cache; hoặc dùng Caffeine (không cần lock thủ công).'
+  ],
+  answer: `**Tóm tắt:** {{ProductCacheService.refreshProduct}} lấy {{writeLock}} rồi gọi DB (~800ms) trước khi cập nhật cache. writeLock là **exclusive**: trong toàn bộ thời gian giữ writeLock, không thread nào có thể lấy {{readLock}}. 200 thread Tomcat gọi {{getProduct}} → BLOCKED chờ readLock. p99 đọc sản phẩm từ 10ms lên 5s, CPU thấp vì reader park chờ lock. Không deadlock (1 thread giữ lock, 199 chờ), chỉ **write lock tràn qua đường đọc**.
+
+### Nguyên gốc
+
+~~~java
+// ProductCacheService.java — phiên bản lỗi
+public class ProductCacheService {
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Map<String, Product> cache = new ConcurrentHashMap<>();
+
+    public Product getProduct(String id) {
+        lock.readLock().lock();   // BLOCKED khi writeLock đang được giữ
+        try {
+            return cache.get(id);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    public void refreshProduct(String id) {
+        lock.writeLock().lock();   // GUARD toàn bộ DB call
+        try {
+            Product p = repository.findById(id); // ~800ms, GIỮ WRITE LOCK
+            cache.put(id, p);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+}
+~~~
+
+1. **Write lock exclusive**: khi 1 thread giữ writeLock, không reader nào lấy readLock được. Không quan trọng reader đọc sản phẩm nào — tất cả chờ cùng writeLock.
+2. **Write lock giữ lâu (I/O)**: refreshProduct giữ writeLock trong suốt DB call ~800ms. Trong khoảng này, 200 reader thread BLOCKED chờ readLock.
+3. **Không reader chạy được**: throughput đọc giảm về gần 0 trong khoảng refresh. PostgreSQL chỉ 1 connection đang query (thread giữ writeLock), HikariCP rảnh — nghẽn ở writeLock Java, không ở DB.
+4. **CPU thấp**: 199 thread park (BLOCKED), không tính toán. 1 thread chờ I/O (RUNNABLE native).
+
+### Dẫn chứng
+
+- Jstack: 1 thread {{RUNNABLE}} tại {{SocketInputStream.read}} ← {{ProductRepository.findById}} ← {{refreshProduct}}, **- locked <0x...> (WriteLock)**.
+- 199 thread {{BLOCKED}} tại {{ReentrantReadWriteLock$ReadLock.lock}} ← {{getProduct:44}}.
+- Found 0 deadlock: không phải chu trình chờ, là 1 thread giữ write lock + 199 chờ read lock.
+- Metric: HikariCP active=1/idle=19, PostgreSQL 1 query, CPU ~5%.
+
+### Cách sửa
+
+**1. Tính toán ngoài writeLock, chỉ giữ lock khi swap cache (khuyên dùng):**
+
+~~~java
+public void refreshProduct(String id) {
+    // Tính toán NGOÀI writeLock: gọi DB mà không giữ lock
+    Product p = repository.findById(id); // ~800ms, không giữ writeLock
+
+    // Chỉ giữ writeLock trong thời gian tối thiểu để cập nhật cache
+    lock.writeLock().lock();
+    try {
+        cache.put(id, p);
+    } finally {
+        lock.writeLock().unlock();
+    }
+}
+~~~
+
+- Write lock chỉ giữ vài micro giây (put vào map). Reader hầu như không bị chặn.
+- Trade-off: có thể có race condition (hai refresh cùng id cùng lúc), nhưng dữ liệu cuối cùng vẫn chính xác (last write wins). Nếu cần, thêm phiên bản/timestamp.
+
+**2. Dùng Caffeine cache (khuyên dùng production):**
+
+~~~java
+private final Cache<String, Product> cache = Caffeine.newBuilder()
+    .maximumSize(10_000)
+    .expireAfterWrite(10, TimeUnit.MINUTES)
+    .build();
+
+public Product getProduct(String id) {
+    return cache.get(id, repository::findById); // atomic, không lock thủ công
+}
+~~~
+
+- Caffeine xử lý đồng bộ nội bộ, không cần ReentrantReadWriteLock.
+- Có TTL, eviction, metrics, async refresh.
+
+**3. Tách refresh ra executor riêng (nếu phải giữ writeLock lâu):**
+
+Chạy refresh trên executor riêng, không chặn Tomcat reader thread. Nhưng reader vẫn chờ writeLock → không giải quyết gốc nếu writeLock vẫn giữ lâu.
+
+### Phòng ngừa
+
+- **Quy tắc vàng**: Không giữ writeLock (hay bất kỳ lock nào) khi gọi I/O (DB, HTTP, file). Tính toán trước, lock chỉ khi cần cập nhật trạng thái shared.
+- **Critical section hẹp nhất**: Giữ writeLock chỉ trong thời gian cần thiết để swap dữ liệu.
+- **Code review**: Mọi chỗ dùng {{ReentrantReadWriteLock}} kiểm tra write lock bao hàm I/O không.
+- **Giám sát**: Alert thread BLOCKED trên readLock/writeLock > 5 giây.
+- **Thay thế**: Ưu tiên Caffeine/ConcurrentHashMap thay vì viết cache lock thủ công.
+
+> Senior tip: ReentrantReadWriteLock không tự động "nhanh hơn synchronized" — writeLock vẫn là 1 monitor exclusive. Lỗi kinh điển là giữ writeLock lâu (I/O) khiến toàn bộ reader treo, ngay cả khi reader đọc dữ liệu khác hẳn. Luôn giữ critical section hẹp, và đừng bao giờ gọi DB/HTTP bên trong writeLock.`,
+  rubric: [
+    'Chỉ ra đúng: writeLock exclusive chặn tất cả readLock, 1 thread giữ writeLock trong DB call (Socket.read) + 199 reader BLOCKED chờ readLock, Found 0 deadlock.',
+    'Giải thích vì sao reader khác sản phẩm cũng chờ: writeLock không phân biệt dữ liệu, chỉ 1 thread có thể giữ tại một thời điểm.',
+    'Đề xuất sửa: tính toán ngoài writeLock (chỉ giữ khi swap cache), hoặc dùng Caffeine; nêu trade-off race condition vs tính chính xác.',
+    'Nêu phòng ngừa: quy tắc không giữ lock khi I/O, critical section hẹp, code review ReentrantReadWriteLock, giám sát thread BLOCKED.'
+  ],
+  tags: ['reentrantreadwritelock', 'readlock', 'writelock', 'exclusive-lock', 'reader-starvation', 'db-call', 'cache', 'concurrenthashmap', 'caffeine', 'critical-section']
+},
+{
+  id: 'lab-thread-088',
+  category: 'thread',
+  title: 'AtomicLong tranh chấp cao dưới tải nhiều luồng, LongAdder giảm tranh chấp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Metrics** (Spring Boot 3.4, Java 21, pod 8 vCPU, Tomcat 400 thread) dùng {{AtomicLong}} để đếm số request đã xử lý (counter toàn hệ thống). Mỗi request tăng counter bằng {{counter.incrementAndGet()}}. Bình thường 500 req/s, CPU ổn định. Lúc **10:00 ngày 23/12/2026** flash sale, tải vọt lên **20.000 req/s**. 400 thread Tomcat cùng tăng {{AtomicLong}} → tất cả cạnh tranh trên cùng một biến {{volatile long value}} qua CAS (compareAndSwap). Nhiều thread thất bại CAS, lặp lại → CPU pod vọt lên **95%**, throughput giảm, latency tăng.
+
+**Triệu chứng:** CPU pod 95% nhưng throughput không tăng theo, p99 request từ 50ms lên **2 giây**. JFR / async-profiler thấy nhiều mẫu stack tại {{AtomicLong.incrementAndGet}} → {{Unsafe.compareAndSwapLong}}. Không deadlock, không OOM, không I/O chậm.
+
+**Dữ liệu thu thập:** JFR recording (CPU profil), thread dump, code {{MetricsService}}.`,
+  artifacts: [
+    {
+      name: 'jfr-cpu-atomiclong.txt',
+      lang: 'text',
+      content: `# JFR CPU profiling (10:00 - 10:02, 2 phút)
+# Event: jdk.ThreadCPULoad
+# Top stack: vn.pay.metrics.MetricsService.recordRequest -> java.util.concurrent.atomic.AtomicLong.incrementAndGet -> sun.misc.Unsafe.compareAndSwapLong (Native Method)
+
+Sample #1: 45% CPU at Unsafe.compareAndSwapLong (native)
+  at vn.pay.metrics.MetricsService.recordRequest(MetricsService.java:38)
+  at vn.pay.metrics.RequestFilter.doFilter(RequestFilter.java:25)
+
+Sample #2: 38% CPU at Unsafe.compareAndSwapLong (native)
+  at vn.pay.metrics.MetricsService.recordRequest(MetricsService.java:38)
+  ...
+
+# Tổng: > 80% mẫu CPU tại compareAndSwapLong → AtomicLong incrementAndGet
+# 400 thread Tomcat cùng tăng 1 biến AtomicLong → CAS thất bại nhiều, lặp lại, CPU tiêu hao vào spin/retry.
+# Không thread BLOCKED/WAITING: tất cả RUNNABLE, đang tính toán (spin CAS).`,
+    }
+  ],
+  questions: [
+    'Tại sao 400 thread cùng tăng 1 biến AtomicLong làm CPU vọt 95% nhưng throughput không tăng?',
+    'CAS (compareAndSwap) trong AtomicLong hoạt động như thế nào, và tại sao nhiều thread cùng CAS trên 1 biến gây spin/retry tiêu tốn CPU?',
+    'Sửa thế nào: LongAdder, @MetricRegistry (Dropwizard/Micrometer), hay chia counter theo thread? So sánh trade-off.'
+  ],
+  hints: [
+    '{{AtomicLong}} dùng **1 biến {{value}} chung** cho tất cả thread. {{incrementAndGet}} làm CAS trên biến này: nếu 2 thread cùng đọc giá trị cũ, 1 thread thành công, thread khác phải đọc lại và thử lại → spin, tiêu CPU.',
+    'Dưới tải cao (400 thread), ý nghĩa collision CAS rất cao → phần lớn CPU tiêu vào retry CAS, không phải làm việc nghiệp vụ.',
+    '{{LongAdder}} chia counter thành nhiều ô ({{Cell[]}}) phân tán theo thread, mỗi thread tăng ô của riêng mình, chỉ tổng hợp khi đọc → giảm tranh chấp CAS gần về 0.'
+  ],
+  answer: `**Tóm tắt:** {{MetricsService}} dùng {{AtomicLong}} làm counter toàn hệ thống. 400 thread Tomcat cùng gọi {{incrementAndGet()}} → tất cả cạnh tranh CAS trên cùng 1 biến {{volatile long value}}. Nhiều thread thất bại CAS, phải đọc lại và thử lại → CPU 95% tiêu vào spin/retry, throughput giảm, p99 2s. Không deadlock/I/O — chỉ **tranh chấp CAS trên 1 biến shared**. Sửa: dùng {{LongAdder}} (chia counter thành nhiều Cell, giảm tranh chấp) hoặc Micrometer counter (đã dùng LongAdder bên trong).
+
+### Nguyên gốc
+
+~~~java
+// MetricsService.java — phiên bản lỗi
+public class MetricsService {
+    private final AtomicLong requestCount = new AtomicLong(0);
+
+    public void recordRequest() {
+        requestCount.incrementAndGet(); // CAS trên 1 biến shared, 400 thread cạnh tranh
+    }
+}
+~~~
+
+1. **1 biến shared cho tất cả thread**: {{AtomicLong.value}} là 1 biến volatile long. Mọi thread tăng counter đều CAS trên cùng 1 địa chỉ bộ nhớ.
+2. **CAS collision**: Thread A đọc value=100, thread B cũng đọc value=100. A CAS thành công (value=101), B CAS thất bại (value đã là 101 ≠ 100), B phải đọc lại (value=101) và thử lại (value=102). Dưới 400 thread, collision cực cao.
+3. **CPU tiêu vào spin/retry**: Thread thất bại CAS lặp lại vòng đọc-CAS-thất bại-đọc lại. Mỗi vòng tiêu vài chục nanosecond, nhưng 400 thread × hàng nghìn vòng/giây → CPU 95%.
+4. **Throughput không tăng**: CPU đang chạy CAS spin, không xử lý request nghiệp vụ. p99 tăng vì thread bị chiếm bởi CAS.
+
+### Dẫn chứng
+
+- JFR: > 80% mẫu CPU tại {{Unsafe.compareAndSwapLong}} ← {{AtomicLong.incrementAndGet}} ← {{MetricsService.recordRequest:38}}.
+- Thread dump: tất cả thread {{RUNNABLE}}, không có BLOCKED/WAITING → không phải chờ lock/I/O, là CPU spin.
+- JFR ThreadCPULoad: 95% CPU, nhưng logic nghiệp vụ không chạy.
+- Không deadlock, không OOM, không I/O chậm.
+
+### Cách sửa
+
+**1. Dùng LongAdder (khuyên dùng):**
+
+~~~java
+import java.util.concurrent.atomic.LongAdder;
+
+public class MetricsService {
+    private final LongAdder requestCount = new LongAdder();
+
+    public void recordRequest() {
+        requestCount.increment(); // chia counter thành các Cell, giảm CAS collision
+    }
+
+    public long getCount() {
+        return requestCount.sum(); // tổng hợp tất cả Cell
+    }
+}
+~~~
+
+- {{LongAdder}} chia counter thành mảng {{Cell[]}} (1 Cell per thread nhịp). Mỗi thread tăng Cell của mình → giảm CAS collision gần về 0.
+- {{sum()}} tổng hợp tất cả Cell khi đọc (hơi chậm, nhưng đọc hiếm so với ghi).
+- Tối ưu cho workload ghi nhiều, đọc ít (counter, statistics).
+
+**2. Dùng Micrometer Counter (khuyên dùng production):**
+
+~~~java
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
+public class MetricsService {
+    private final Counter requestCounter;
+
+    public MetricsService(MeterRegistry registry) {
+        this.requestCounter = registry.counter("app.requests.total");
+    }
+
+    public void recordRequest() {
+        requestCounter.increment(); // Micrometer dùng LongAdder bên trong
+    }
+}
+~~~
+
+- Micrometer Counter dùng LongAdder bên trong, tự động xử lý tranh chấp.
+- Có tag, dimensi, xuất ra Prometheus/Graphana.
+
+**3. Chia counter theo thread (ThreadLocalLong, nếu chỉ cần ước lượng):**
+
+Mỗi thread giữ counter cục bộ, tổng hợp định kỳ. Sai số cao (thread có thể chưa flush), chỉ dùng khi không cần chính xác tuyệt đối.
+
+### So sánh
+
+| Cách | Tranh chấp CAS | Độ chính xác | Chi phí đọc | Phù hợp |
+|---|---|---|---|---|
+| AtomicLong (1 biến) | Cao (cùng 1 biến) | Chính xác | Nhanh | Lượng ít, ít thread |
+| LongAdder (Cell[]) | Thấp (Cell per thread) | Chính xác | Chậm hơn (tổng hợp Cell) | **Ghi nhiều, đọc ít, nhiều thread** |
+| Micrometer Counter | Thấp (dùng LongAdder) | Chính xác | Trung bình | Production, metrics |
+| ThreadLocal cục bộ | Rất thấp | Ước lượng (sai số) | Nhanh | Chỉ cần ước lượng |
+
+### Phòng ngừa
+
+- **Quy tắc**: Không dùng {{AtomicLong}} / {{AtomicInteger}} làm counter toàn hệ thống dưới tải nhiều luồng cao. Dùng {{LongAdder}} hoặc Micrometer.
+- **Code review**: Tìm {{new AtomicLong}} / {{new AtomicInteger}} dùng làm counter shared, yêu cầu thay bằng LongAdder/Micrometer.
+- **Giám sát**: Alert CPU cao mà throughput không tăng; JFR profil thấy compareAndSwapLong chiếm nhiều CPU.
+- **Load test**: Chạy counter với 400+ thread đồng thời, verify CPU không vọt do CAS.
+
+> Senior tip: AtomicLong đọc "không có lock" nhưng CAS trên 1 biến shared vẫn là tranh chấp — dưới tải cao, phần lớn CPU tiêu vào spin/retry, không phải làm việc. LongAdder chia tranh chấp ra nhiều Cell, phù hợp counter ghi nhiều đọc ít. Luôn hỏi "counter này được ghi bao nhiêu lần so với đọc?" nếu ghi nhiều đọc ít → LongAdder, nếu bằng nhau → AtomicLong hoặc volatile long (nếu không cần atomic tuyệt đối).`,
+  rubric: [
+    'Chỉ ra đúng: 400 thread cùng CAS trên 1 biến AtomicLong.shared → collision cao, CPU 95% vào spin/retry, không deadlock/I/O.',
+    'Giải thích cơ chế CAS của AtomicLong: đọc giá trị cũ, CAS thay thế, thất bại thì đọc lại và thử lại; nhiều thread cùng đọc cùng giá trị → chỉ 1 thành công, phần còn lại retry.',
+    'Đề xuất sửa: LongAdder (chia Cell giảm tranh chấp) hoặc Micrometer Counter; so sánh bảng AtomicLong vs LongAdder vs Micrometer.',
+    'Nêu phòng ngừa: quy tắc không dùng AtomicLong làm counter shared tải cao, code review AtomicLong/AtomicInteger, giám sát CPU CAS, load test 400+ thread.'
+  ],
+  tags: ['atomiclong', 'longadder', 'cas', 'compareandswap', 'contention', 'counter', 'metrics', 'spin', 'cpu', 'micrometer', 'concurrent']
 }
 );
