@@ -13491,5 +13491,746 @@ Lỗi thường gặp: compensate sai thứ tự (xuôi thay vì ngược), comp
   ],
   related: ['microservices-048', 'microservices-050'],
   tags: ['saga', 'orchestration', 'compensation', 'idempotent', '3-step', 'reverse order']
+},
+{
+  id: 'lesson-microservices-053',
+  track: 'microservices',
+  order: 53,
+  title: 'Circuit breaker nhiều thread: một probe duy nhất trong HALF_OPEN',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích vì sao hai thread cùng thấy OPEN hết timeout có thể cùng gửi probe và làm dependency quá tải',
+    'Tự cài breaker thread-safe với một probe duy nhất, sliding window theo thời gian và Clock giả',
+    'Phân biệt nơi phải khoá (đổi trạng thái) và nơi không được khoá (gọi action)'
+  ],
+  body: `**Tóm tắt:** Circuit breaker nhiều thread là cùng một breaker bảo vệ nhiều lời gọi song song tới một dependency. Rủi ro không nằm ở công thức đếm lỗi mà ở chỗ nhiều thread cùng thấy mạch đã mở và đã hết thời gian chờ rồi cùng gửi probe. Nếu không có một vòng khoá đúng chỗ, hai thread có thể cùng gọi dependency ngay sau khi nó vừa hồi phục, khiến sự cố lặp lại. Bài này cài breaker 3 trạng thái với Clock giả, sliding window theo thời gian, và quy tắc chỉ một probe trong HALF_OPEN.
+
+### Vì sao bản đơn-thread vẫn sai khi thật
+Bài trước cài logic đúng một thread: kiểm tra OPEN, hết timeout thì chuyển HALF_OPEN, cho một probe, thành công thì CLOSED. Khi 200 thread cùng gọi, đoạn kiểm tra trạng thái và đoạn chuyển trạng thái không phải là một thao tác không chia được. Thread A đọc state = OPEN, thấy đã hết 30 giây, đang chuẩn bị chuyển HALF_OPEN; trước khi A cập nhật, thread B cũng đọc OPEN và cũng thấy hết timeout. Cả hai đều cho một probe đi, nên dependency nhận hai request đồng thời đúng lúc đang mong được tải giảm. Đây là race check-then-act: quyết định và thay đổi trạng thái phải nằm trong cùng một vùng khoá, hoặc phải dùng một cơ chế chỉ cho một bên thắng.
+
+Ví dụ thời gian: t = 0 breaker mở vì 4 lỗi/4 gọi. t = 30 giây hết openTimeout. A và B cùng gọi. Nếu không khoá: A chuyển HALF_OPEN, B thấy HALF_OPEN nhưng chưa có biến đếm probe, cả hai gọi action. Dependency vừa trả lời xong probe A thì nhận probe B ngay sau đó, p99 tăng vọt và có thể mở lại mạch oan.
+
+### Một probe duy nhất: khoá ở chỗ đổi trạng thái, không khoá khi gọi action
+Quy tắc triển khai:
+1. Mọi thay đổi state, openedAt, bộ cửa sổ và biến số probe nằm trong synchronized trên chính breaker.
+2. Khi vào call, khoá lại và làm một việc duy nhất: nếu OPEN và chưa hết timeout thì ném CircuitBreakerOpenException; nếu OPEN và hết timeout thì chuyển HALF_OPEN và đánh dấu một probe đang đi (probes = 1); nếu HALF_OPEN và probes > 0 thì ném exception; nếu HALF_OPEN và probes = 0 thì đặt probes = 1; nếu CLOSED thì cho đi bình thường.
+3. Nhả kho rồi mới gọi action. Không giữ lock khi gọi dependency, vì action có thể chậm vài giây; giữ lock sẽ làm mọi lời gọi khác chờ và breaker không bảo vệ được gì.
+4. Khi action xong (thành công hoặc lỗi), khoá lại và hoàn tất probe: probe thành công thì CLOSED và xóa cửa sổ cũ; probe thất bại thì OPEN, openedAt = giờ hiện tại, xóa cửa sổ; đặt probes = 0.
+
+Vì sao đặt probes = 1 trước khi gọi action: để các thread khác thấy đã có probe ngay, không chờ action xong. Nếu chỉ đếm sau action, một thread khác có thể chen vào giữa và cũng được probe. Cũng không nên khoá toàn bộ quá trình gọi action: lock giữ trong vài giây sẽ biến breaker thành điểm nghẽn.
+
+### Sliding window và Clock giả (phần liên quan)
+Breaker lưu mỗi lần gọi (thành công hay lỗi) kèm dấu thời gian. Trước khi tính tỉ lệ, loại các mục cũ hơn now - windowMillis. Ví dụ window 10 giây, minCalls 4, ngưỡng 50 phần trăm: 2 lỗi/4 gọi = 50 phần trăm thì OPEN; 1 lỗi/2 gọi = 50 phần trăm nhưng tổng 2 < minCalls thì không mở, tránh mở oan khi traffic thấp. Clock giả cho phép advance(30000) thay vì Thread.sleep, nên test xác định và nhanh. Điểm dễ sai: rejection do breaker mở không phải lỗi của dependency, nên không được ghi vào cửa sổ; nếu ghi, lúc traffic cao breaker sẽ tự mở thêm oan.
+
+### Hai lỗi production hay gặp
+- Chuyển trạng thái ngoài khoá: nếu viết if (state == OPEN && now - openedAt >= timeout) state = HALF_OPEN; rồi một chỗ khác kiểm tra HALF_OPEN, hai thread có thể qua cửa sổ kiểm tra trước khi trạng thái đổi.
+- Gọi action trong khi giữ lock: thread probe chậm làm tắc toàn bộ breaker, và nếu action lại gọi breaker cùng dependency thì có thể deadlock.
+- Xóa cửa sổ không nhất quán: probe thành công đóng mạch nhưng còn lỗi cũ thì tỉ lệ lỗi vượt ngưỡng ngay lập tức và mở lại. Phải xóa cửa sổ khi chuyển CLOSED từ HALF_OPEN và khi mở lại từ HALF_OPEN.
+- Dùng System.currentTimeMillis() trực tiếp: test phải sleep, flaky do máy chậm; clock hệ thống có thể nhảy khi đồng bộ NTP làm cửa sổ sai.
+
+### Ví dụ đời thực
+Payment gateway p99 200ms, 120 thread Order gọi đồng thời. Gateway chết, 4 lỗi/4 gọi trong 10 giây thì breaker mở. Order trả lỗi ngay, thread pool không cạn. 30 giây sau gateway bắt đầu trả lời chậm 1500ms. Nếu hai probe đồng thời: hai request mới, cả hai có thể chậm, gateway vẫn quá tải, breaker mở lại và Order không hồi phục. Với một probe: gateway nhận 1 request, phản hồi 300ms, breaker CLOSED, cửa sổ mới chỉ có 1 gọi thành công; các request sau được cho đi bình thường. Số liệu minh hoạ: 120 thread phải chờ 30 giây mà 0 request rơi vào gateway trong khi mạch mở; sau đó 1 probe mỗi 30 giây; p99 Order từ 5 giây xuống 400ms sau khi gateway hồi phục.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi breaker của mình có an toàn với nhiều thread không, tôi nói breaker có một khoá cho mọi thay đổi trạng thái và một cờ probe được đặt trước khi gọi action, không phải sau. Nhờ vậy chỉ một thread được chuyển HALF_OPEN và gọi probe; các thread khác nhận CircuitBreakerOpenException ngay. Action được gọi ngoài khoá để không làm tắc các lời gọi khác; khi action xong, tôi khoá lại để đóng hoặc mở mạch và cập nhật cửa sổ. Tôi cũng không đếm rejection vào thống kê lỗi, vì đó là quyết định của breaker chứ không phải lỗi của dependency. Nếu nhiều instance ứng dụng chạy, mỗi instance có breaker riêng; chúng không tự đồng bộ, nên ngưỡng phải chọn an toàn cho tổng tải hoặc dùng công cụ phân tán nếu thật cần.
+
+### Liên hệ phỏng vấn
+- Hỏi: Vì sao phải đặt cờ probe trước khi gọi action? Trả lời ngắn: Để các thread khác biết đã có probe và không cùng gọi, tránh hai probe đồng thời.
+- Hỏi: Có nên giữ lock khi gọi action không? Trả lời ngắn: Không; action có thể chậm, giữ lock sẽ chặn toàn bộ breaker. Chỉ khoá khi cập nhật trạng thái và cửa sổ.
+- Hỏi: Rejection có phải lỗi không? Trả lời ngắn: Không; rejection do breaker mở, không ghi vào cửa sổ lỗi để không tự mở oan.
+- Hỏi: Nhiều instance thì breaker có chung không? Trả lời ngắn: Mỗi instance có breaker riêng; không có đồng bộ giữa các pod, nên ngưỡng phải tính cho tổng tải hoặc dùng công cụ phân tán nếu thật cần.`,
+
+  exercises: [{
+    title: 'CircuitBreaker: một probe duy nhất trong HALF_OPEN, sliding window và Clock giả',
+    prompt: 'Cài CircuitBreaker bảo vệ một dependency, dùng được cho nhiều thread song song.\n\nYêu cầu:\n- Enum State: CLOSED, OPEN, HALF_OPEN.\n- Interface Clock { long now(); } và class FakeClock (advance(ms)) đã khai báo trong starter.\n- Constructor CircuitBreaker(Clock clock, int minCalls, long windowMillis, long openTimeoutMillis, double failureRateThreshold).\n  Validate: clock != null, minCalls >= 1, windowMillis > 0, openTimeoutMillis > 0, 0 < failureRateThreshold <= 1; sai ném IllegalArgumentException.\n- CircuitBreakerOpenException là RuntimeException.\n- <T> T call(Supplier<T> action):\n  * CLOSED: gọi action ngoài khoá; ghi kết quả vào sliding window (dấu thời gian + success/fail); prune các mục cũ hơn now - windowMillis; nếu tổng >= minCalls và tỉ lệ lỗi >= failureRateThreshold thì OPEN, openedAt = now.\n  * OPEN: nếu now - openedAt < openTimeoutMillis thì ném CircuitBreakerOpenException và KHÔNG gọi action, KHÔNG ghi cửa sổ. Nếu hết timeout thì chuyển HALF_OPEN, đánh dấu probes = 1, gọi action ngoài khoá.\n  * HALF_OPEN: nếu probes > 0 thì ném CircuitBreakerOpenException, không gọi action. Nếu probes = 0 thì đặt probes = 1 và gọi action.\n- Khi action xong, khoá lại và hoàn tất probe: probe thành công thì CLOSED, xóa cửa sổ; probe thất bại thì OPEN, openedAt = now, xóa cửa sổ; probes = 0.\n- state(): trả CLOSED/OPEN/HALF_OPEN; nếu OPEN đã hết timeout thì tự chuyển HALF_OPEN và đặt probes = 0 (chưa gọi action).\n- errorCount(): số lỗi còn trong cửa sổ sau prune; không tính rejection.\n- Tất cả cập nhật trạng thái phải thread-safe; không giữ lock trong khi gọi action.\n- Không dùng thư viện ngoài JDK chuẩn.\n\nStarter đã khai báo Clock, FakeClock, CircuitBreakerOpenException và khung CircuitBreaker.',
+    starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now() { return t; }
+    public void advance(long ms) { t += ms; }
 }
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int minCalls;
+    private final long windowMillis;
+    private final long openTimeoutMillis;
+    private final double failureRateThreshold;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int probes = 0;
+    private static final class Call { final long at; final boolean ok; Call(long a, boolean o) { at = a; ok = o; } }
+    private final Deque<Call> window = new ArrayDeque<>();
+
+    CircuitBreaker(Clock clock, int minCalls, long windowMillis, long openTimeoutMillis, double failureRateThreshold) {
+        this.clock = clock;
+        this.minCalls = minCalls;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+        this.failureRateThreshold = failureRateThreshold;
+    }
+
+    public <T> T call(Supplier<T> action) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public State state() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public int errorCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.Supplier;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    static void yes(boolean v, String m) { if (!v) throw new AssertionError(m); }
+    static boolean iae(Runnable r) { try { r.run(); return false; } catch (IllegalArgumentException e) { return true; } catch (Throwable t) { return false; } }
+
+    public static void main(String[] args) {
+        FakeClock c = new FakeClock();
+        CircuitBreaker cb = new CircuitBreaker(c, 4, 10000, 30000, 0.5);
+        cb.call(() -> "ok");
+        cb.call(() -> "ok");
+        try { cb.call(() -> { throw new RuntimeException("fail"); }); } catch (RuntimeException ignored) { }
+        try { cb.call(() -> { throw new RuntimeException("fail"); }); } catch (RuntimeException ignored) { }
+        check("opens at 50 percent with minCalls 4", cb.state() == CircuitBreaker.State.OPEN, "state=" + cb.state());
+
+        int actionCalls = 0;
+        AtomicInteger actionCallsAtomic = new AtomicInteger();
+        boolean rejected = false;
+        try { cb.call(() -> { actionCallsAtomic.incrementAndGet(); return "ok"; }); }
+        catch (CircuitBreakerOpenException e) { rejected = true; }
+        check("OPEN rejects without calling action", rejected && actionCallsAtomic.get() == 0, "rejected=" + rejected + " calls=" + actionCallsAtomic.get());
+        check("rejection not counted in window", cb.errorCount() == 2, "errors=" + cb.errorCount());
+
+        c.advance(30000);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        CountDownLatch probeStarted = new CountDownLatch(1);
+        CountDownLatch releaseProbe = new CountDownLatch(1);
+        CountDownLatch allDone = new CountDownLatch(8);
+        CountDownLatch allRejected = new CountDownLatch(1);
+        AtomicInteger probes = new AtomicInteger();
+        AtomicInteger rejections = new AtomicInteger();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            futures.add(pool.submit(() -> {
+                try {
+                    cb.call(() -> {
+                        probes.incrementAndGet();
+                        probeStarted.countDown();
+                        try { releaseProbe.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                        return "ok";
+                    });
+                } catch (CircuitBreakerOpenException e) {
+                    if (rejections.incrementAndGet() == 7) allRejected.countDown();
+                } catch (Throwable t) {
+                    // unexpected
+                } finally { allDone.countDown(); }
+            }));
+        }
+        boolean started;
+        try { started = probeStarted.await(3, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); started = false; }
+        check("one probe starts", started, "probe did not start");
+        boolean rejectedAll;
+        try { rejectedAll = allRejected.await(3, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); rejectedAll = false; }
+        check("other seven workers rejected", rejectedAll, "rejections=" + rejections.get());
+        releaseProbe.countDown();
+        boolean finished;
+        try { finished = allDone.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); finished = false; }
+        check("all workers finish", finished, "workers hung");
+        for (Future<?> f : futures) { try { f.get(5, TimeUnit.SECONDS); } catch (Exception ignored) { } }
+        pool.shutdown();
+        check("exactly one probe reached the action", probes.get() == 1, "probes=" + probes.get());
+        check("probe success closes breaker", cb.state() == CircuitBreaker.State.CLOSED, "state=" + cb.state());
+        check("window cleared after probe success", cb.errorCount() == 0, "errors=" + cb.errorCount());
+
+        FakeClock c2 = new FakeClock();
+        CircuitBreaker cb2 = new CircuitBreaker(c2, 2, 10000, 30000, 0.5);
+        try { cb2.call(() -> { throw new RuntimeException("x"); }); } catch (RuntimeException ignored) { }
+        try { cb2.call(() -> { throw new RuntimeException("x"); }); } catch (RuntimeException ignored) { }
+        check("open after two failures", cb2.state() == CircuitBreaker.State.OPEN, "state=" + cb2.state());
+        c2.advance(30000);
+        boolean probeFailed = false;
+        try { cb2.call(() -> { throw new RuntimeException("still down"); }); }
+        catch (RuntimeException e) { probeFailed = true; }
+        check("probe failure reopens", probeFailed && cb2.state() == CircuitBreaker.State.OPEN, "probeFailed=" + probeFailed + " state=" + cb2.state());
+        check("window cleared on probe failure", cb2.errorCount() == 0, "errors=" + cb2.errorCount());
+
+        FakeClock c3 = new FakeClock();
+        CircuitBreaker cb3 = new CircuitBreaker(c3, 5, 10000, 30000, 0.5);
+        for (int i = 0; i < 4; i++) { try { cb3.call(() -> { throw new RuntimeException("f"); }); } catch (RuntimeException ignored) { } }
+        c3.advance(10001);
+        cb3.call(() -> "ok");
+        check("old failures pruned after window", cb3.errorCount() == 0, "errors=" + cb3.errorCount());
+        check("not open before minCalls after expiry", cb3.state() == CircuitBreaker.State.CLOSED, "state=" + cb3.state());
+
+        check("rejects null clock", iae(() -> new CircuitBreaker(null, 2, 1000, 1000, 0.5)), "null clock accepted");
+        check("rejects minCalls 0", iae(() -> new CircuitBreaker(new FakeClock(), 0, 1000, 1000, 0.5)), "minCalls 0 accepted");
+        check("rejects threshold 0", iae(() -> new CircuitBreaker(new FakeClock(), 2, 1000, 1000, 0)), "threshold 0 accepted");
+        check("rejects threshold greater than 1", iae(() -> new CircuitBreaker(new FakeClock(), 2, 1000, 1000, 1.1)), "threshold > 1 accepted");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now() { return t; }
+    public void advance(long ms) { t += ms; }
+}
+
+class CircuitBreakerOpenException extends RuntimeException {
+    CircuitBreakerOpenException(String msg) { super(msg); }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int minCalls;
+    private final long windowMillis;
+    private final long openTimeoutMillis;
+    private final double failureRateThreshold;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int probes = 0;
+    private static final class Call { final long at; final boolean ok; Call(long a, boolean o) { at = a; ok = o; } }
+    private final Deque<Call> window = new ArrayDeque<>();
+
+    CircuitBreaker(Clock clock, int minCalls, long windowMillis, long openTimeoutMillis, double failureRateThreshold) {
+        if (clock == null) throw new IllegalArgumentException("clock");
+        if (minCalls < 1) throw new IllegalArgumentException("minCalls");
+        if (windowMillis <= 0) throw new IllegalArgumentException("windowMillis");
+        if (openTimeoutMillis <= 0) throw new IllegalArgumentException("openTimeoutMillis");
+        if (failureRateThreshold <= 0 || failureRateThreshold > 1) throw new IllegalArgumentException("failureRateThreshold");
+        this.clock = clock;
+        this.minCalls = minCalls;
+        this.windowMillis = windowMillis;
+        this.openTimeoutMillis = openTimeoutMillis;
+        this.failureRateThreshold = failureRateThreshold;
+    }
+
+    public <T> T call(Supplier<T> action) {
+        long now = clock.now();
+        boolean probe = false;
+        synchronized (this) {
+            if (state == State.OPEN) {
+                if (now - openedAt < openTimeoutMillis) {
+                    throw new CircuitBreakerOpenException("circuit OPEN");
+                }
+                state = State.HALF_OPEN;
+                probes = 1;
+                probe = true;
+            } else if (state == State.HALF_OPEN) {
+                if (probes > 0) {
+                    throw new CircuitBreakerOpenException("probe in flight");
+                }
+                probes = 1;
+                probe = true;
+            }
+        }
+        try {
+            T result = action.get();
+            record(now, true, probe);
+            return result;
+        } catch (Exception e) {
+            record(now, false, probe);
+            throw e;
+        }
+    }
+
+    private synchronized void prune(long now) {
+        while (!window.isEmpty() && now - window.peekFirst().at > windowMillis) {
+            window.pollFirst();
+        }
+    }
+
+    private synchronized void record(long now, boolean ok, boolean probe) {
+        if (probe) {
+            probes = 0;
+            if (ok) {
+                state = State.CLOSED;
+                window.clear();
+            } else {
+                state = State.OPEN;
+                openedAt = now;
+                window.clear();
+            }
+            return;
+        }
+        prune(now);
+        window.addLast(new Call(now, ok));
+        maybeOpen(now);
+    }
+
+    private synchronized void maybeOpen(long now) {
+        prune(now);
+        if (window.size() < minCalls) return;
+        int fails = 0;
+        for (Call call : window) if (!call.ok) fails++;
+        if ((double) fails / window.size() >= failureRateThreshold) {
+            state = State.OPEN;
+            openedAt = now;
+        }
+    }
+
+    public synchronized State state() {
+        long now = clock.now();
+        if (state == State.OPEN && now - openedAt >= openTimeoutMillis) {
+            state = State.HALF_OPEN;
+            probes = 0;
+        }
+        return state;
+    }
+
+    public synchronized int errorCount() {
+        prune(clock.now());
+        int fails = 0;
+        for (Call call : window) if (!call.ok) fails++;
+        return fails;
+    }
+}`,
+    hints: [
+      'call(): khoá, duy nhất một lần để chuyển OPEN/HALF_OPEN và đặt probes = 1, rồi nhả kho trước khi gọi action.',
+      'record(): nếu là probe thì probes = 0, thành công chuyển CLOSED và xóa cửa sổ, thất bại chuyển OPEN, openedAt = now và xóa cửa sổ. Nếu không phải probe thì thêm vào cửa sổ và kiểm tra mở mạch.',
+      'maybeOpen(): chỉ mở khi tổng >= minCalls và tỉ lệ lỗi >= failureRateThreshold, sau khi đã prune cửa sổ.',
+      'state(): nếu OPEN đã hết timeout thì tự chuyển HALF_OPEN và đặt probes = 0, chưa gọi action.',
+      'Rejection do breaker mở không ghi vào cửa sổ, không tính vào errorCount.'
+    ],
+    explain: `Reference triển khai circuit breaker 3 trạng thái với Clock giả và sliding window theo thời gian. Mọi thay đổi trạng thái nằm trong synchronized; action được gọi ngoài khoá để không làm tắc các lời gọi khác. Cờ probes = 1 được đặt trước khi gọi action, nên chỉ một thread được probe khi mạch vừa mở lại; các thread khác nhận CircuitBreakerOpenException ngay. Probe thành công chuyển CLOSED và xóa cửa sổ cũ để lỗi cũ không làm mở lại ngay; probe thất bại chuyển OPEN với openedAt mới và xóa cửa sổ. Rejection do breaker mở không được ghi vào cửa sổ vì đó không phải lỗi của dependency. Sliding window prune các mục cũ hơn now - windowMillis trước khi tính tỉ lệ lỗi, và minCalls tránh mở oan khi traffic thấp. Lỗi hay gặp: kiểm tra OPEN trước khoá rồi chuyển sau khoá (hai thread cùng qua), giữ lock khi gọi action (tắc toàn bộ breaker), không xóa cửa sổ khi về CLOSED hoặc mở lại từ HALF_OPEN, và đếm rejection như lỗi của dependency.`
+
+  }],
+  check: [
+    {
+      q: 'Trong circuit breaker nhiều thread, nếu hai thread cùng thấy OPEN và hết timeout, thứ tự đúng để chỉ một probe là gì?',
+      options: ['Hai thread cùng chuyển HALF_OPEN và cùng gọi action',
+        'Khoá, chuyển HALF_OPEN và đặt cờ probes = 1 trước khi gọi action, các thread khác nhận CircuitBreakerOpenException',
+        'Không khoá, cho mỗi thread gọi action rồi chọn kết quả nhanh nhất',
+        'Giữ lock khi gọi action để chỉ một thread chạy lúc một'],
+      answer: 1,
+      explain: 'Chuyển trạng thái và đặt cờ probe phải nguyên tử trong khoá trước khi gọi action, để các thread khác thấy đã có probe và không cùng gọi.'
+    },
+    {
+      q: 'Vì sao không giữ lock khi gọi action trong circuit breaker?',
+      options: ['Để code ngắn hơn',
+        'Action có thể chậm, giữ lock sẽ làm chặn toàn bộ breaker và các lời gọi khác',
+        'Vì Java không cho gọi phương thức khác trong synchronized',
+        'Để action chạy nhiều lần'],
+      answer: 1,
+      explain: 'Lock chỉ dùng khi cập nhật trạng thái và cửa sổ; gọi action bên ngoài khoá để breaker vẫn trả lời ngay các lời gọi khác.'
+    },
+    {
+      q: 'Rejection do breaker mở có được ghi vào cửa sổ lỗi khi tính tỉ lệ lỗi không?',
+      options: ['Có, rejection là lỗi',
+        'Không, rejection là quyết định của breaker chứ không phải lỗi của dependency',
+        'Chỉ ghi khi traffic cao',
+        'Ghi nếu rejection nhiều hơn 5 phần trăm'],
+      answer: 1,
+      explain: 'Nếu ghi rejection vào cửa sổ, lúc traffic cao breaker sẽ tự mở thêm oan dù dependency vẫn tốt.'
+    },
+    {
+      q: 'Khi probe trong HALF_OPEN thành công thì breaker ra sao và cửa sổ xử lý thế nào?',
+      options: ['Vẫn OPEN và giữ cửa sổ',
+        'Chuyển CLOSED và xóa cửa sổ cũ',
+        'Chuyển CLOSED nhưng giữ lỗi cũ',
+        'Mở lại ngay'],
+      answer: 1,
+      explain: 'Probe thành công đánh dấu dependency đã hồi phục, chuyển CLOSED và xóa cửa sổ để lỗi cũ không làm mở lại ngay.'
+    }
+  ],
+  related: ['microservices-051', 'microservices-049'],
+  tags: ['circuit-breaker', 'concurrency', 'half-open', 'probe', 'thread-safe', 'sliding-window', 'fake-clock']
+},
+{
+  id: 'lesson-microservices-054',
+  track: 'microservices',
+  order: 54,
+  title: 'Saga có bước không hoàn tác được: compensation bằng hành động thuận',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Phân biệt compensation UNDO (hoàn tác) và FORWARD (hành động thuận) khi bước không hoàn tác được',
+    'Saga 3 bước đặt hàng reserveStock, sendConfirmationEmail, createShipment; bước 3 lỗi thì bù bước 2 bằng email hủy rồi bước 1 bằng releaseStock',
+    'Giới hạn compensation chỉ các bước đã thành công và đảm bảo idempotent theo sagaId + stepId'
+  ],
+  body: `**Tóm tắt:** Không phải mọi bước trong saga đều hoàn tác được. Gửi email xác nhận đã đi qua gateway thì không có API huỷ email; compensation đúng là một hành động thuận (forward remediation): gửi email hủy, ghi credit note, chặn đơn. Bài này saga 3 bước reserveStock, sendConfirmationEmail, createShipment; bước 3 lỗi thì compensate bước 2 bằng email hủy (không phải huỷ email) rồi bước 1 bằng releaseStock; mỗi compensation idempotent theo sagaId + stepId, và chỉ compensate bước đã thành công.
+
+### Hai loại compensation: UNDO và FORWARD
+- UNDO (hoàn tác): nghịch đảo nghiệp vụ, ví dụ releaseStock nhả kho, cancelShipment hủy đơn vận chuyển. Chỉ dùng khi có thao tác đảo rõ ràng và an toàn.
+- FORWARD (thuận): không đảo ngược được, tạo trạng thái mới để sửa hệ quả, ví dụ sendCancellationEmail gửi thông báo huỷ, tạo credit note cho hóa đơn đã xuất, đánh dấu order CANCELLED. Forward action phải idempotent và dùng key riêng.
+
+| Bước | Hành động forward | Compensation | Loại |
+|---|---|---|---|
+| 1 | reserveStock: giữ kho | releaseStock: nhả kho | UNDO |
+| 2 | sendConfirmationEmail: gửi xác nhận | sendCancellationEmail: gửi email hủy | FORWARD |
+| 3 | createShipment: tạo đơn vận chuyển | cancelShipment: hủy đơn vận chuyển | UNDO |
+
+Email đã gửi không thể lấy lại; gửi email hủy là hành động mới, không phải undo. Nếu gateway không cho gửi lại quá nhiều, dùng idempotency key sagaId:step2:comp để chỉ một email hủy. Cùng một nguyên tắc cho hóa đơn: không xóa hóa đơn đã xuất, mà tạo credit note hoặc cập nhật trạng thái đã thanh toán.
+
+### Vì sao chỉ compensate bước đã thành công
+Bước 2 fail (gateway email lỗi) thì chưa có email xác nhận; gửi email hủy sẽ nói đơn huỷ cho một đơn chưa được xác nhận, khách bối rối và có thể gọi lại. Chỉ compensate bước 2 khi bước 2 đã thành công. Bước 3 fail thì bước 2 đã thành công nên gửi email hủy. Bước 1 fail thì chưa có gì để bù, state = FAILED. Quy tắc chung: duyệt ngược các bước đã thành công, không bao giờ compensate bước vừa lỗi.
+
+### Idempotency hai tầng
+Tầng orchestrator: một Set compensated theo sagaId + stepId. compensateStep gọi hai lần cho cùng bước thì lần hai bỏ qua, không gọi gateway lần hai. Tầng phía nhận: mỗi hành động có idempotency key. Confirmation dùng sagaId:step2; cancellation dùng sagaId:step2:comp. Không dùng chung key, vì nếu cùng key gateway có thể trả cache của email xác nhận thay vì email hủy. Khi engine retry sau crash, cùng key khiến gateway trả kết quả cũ thay vì gửi hai email.
+
+Audit log nên ghi từng transition: bước forward thành công, bước lỗi, compensation bắt đầu và kết thúc. Nếu compensation thất bại, saga không được báo COMPLETED hay COMPENSATED sạch; cần trạng thái COMPENSATION_FAILED, alert và một người/runbook xử lý. Các compensation còn lại vẫn nên chạy nếu độc lập (ví dụ vẫn nhả kho dù email hủy lỗi), nhưng trạng thái cuối phải phản ánh còn việc chưa xong.
+
+### Ví dụ đời thực
+Đơn 1.000.000 đồng, email xác nhận đã gửi lúc 10:00. 10:01 carrier downtime, createShipment fail. Orchestrator: bước 3 lỗi → compensate bước 2 sendCancellationEmail (gateway 200ms, key saga-42:step2:comp) → compensate bước 1 releaseStock (SKU còn 10, nhả 2) → COMPENSATED. Khách nhận email hủy, kho nhả, đơn không vào vòng giao. Nếu email hủy lỗi do gateway down, state COMPENSATION_FAILED, vẫn chạy releaseStock nếu chưa chạy, alert theo tuổi saga; khi gateway hồi phục, retry cùng key saga-42:step2:comp nên không gửi email hủy lần hai.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi saga của bạn xử lý bước không hoàn tác được thế nào, tôi phân loại compensation thành UNDO và FORWARD. UNDO là thao tác đảo rõ ràng như nhả kho hoặc hủy đơn vận chuyển. FORWARD là hành động mới khi không thể đảo, như gửi email hủy hoặc tạo credit note. Với saga ba bước giữ kho, gửi email xác nhận rồi tạo đơn vận chuyển, nếu tạo đơn lỗi thì tôi hoàn tác bước hai bằng email hủy, không cố huỷ email, rồi hoàn tác bước một bằng nhả kho. Mỗi bước chỉ compensate khi đã thành công, và mỗi compensation dùng key idempotency riêng theo sagaId và stepId, nên retry sau crash không gửi trùng. Nếu compensation lỗi, tôi không báo thành công; saga rơi về trạng thái cần xử lý, vẫn bù các bước độc lập và có alert.
+
+### Liên hệ phỏng vấn
+- Hỏi: Email đã gửi thì compensation là gì? Trả lời ngắn: Không huỷ được email, nên compensation là hành động thuận: gửi email hủy hoặc thông báo huỷ, idempotent theo key riêng.
+- Hỏi: Vì sao không compensate bước 2 khi bước 2 fail? Trả lời ngắn: Vì chưa có email xác nhận; gửi email hủy sẽ gây hiểu sai cho khách.
+- Hỏi: Retry compensation hai lần có gửi hai email hủy không? Trả lời ngắn: Không nếu engine đã đánh dấu compensated theo sagaId:stepId và gateway dùng idempotency key riêng cho hành động thuận.
+- Hỏi: Compensation lỗi thì saga thành công hay không? Trả lời ngắn: Không; trạng thái phải là cần xử lý, vẫn bù các bước độc lập và có alert/runbook.`,
+
+  exercises: [{
+    title: 'OrderSaga: 3 bước, bước 3 lỗi bù ngược, compensation idempotent',
+    prompt: 'Cài OrderSaga điều phối 3 bước đặt hàng: reserveStock (UNDO releaseStock), sendConfirmationEmail (FORWARD sendCancellationEmail), createShipment (UNDO cancelShipment).\n\nYêu cầu:\n- record OrderRequest(String orderId, String sku, int qty, String email, String address).\n- Interfaces Inventory, Email, Shipping với method tương ứng, mỗi method trả boolean.\n- Enum SagaState { STARTED, COMPLETED, COMPENSATED, COMPENSATION_FAILED, FAILED }.\n- Class OrderSaga(String sagaId, OrderRequest req, Inventory inv, Email email, Shipping ship):\n  * SagaState run(): nếu state khác STARTED thì trả ngay state (idempotent toàn saga). Bước 1 reserveStock: nếu fail thì ghi audit, state = FAILED, không compensate. Bước 2 sendConfirmationEmail: nếu fail thì ghi audit, compensate bước 1, state = COMPENSATED (hoặc COMPENSATION_FAILED nếu compensation lỗi). Bước 3 createShipment: nếu fail thì ghi audit, compensate bước 2 rồi bước 1 theo thứ tự ngược, state = COMPENSATED (hoặc COMPENSATION_FAILED). Tất cả thành công thì COMPLETED.\n  * boolean compensateStep(String stepId): chỉ compensate nếu stepId đã trong completed và chưa có trong compensated; gọi tương ứng releaseStock / sendCancellationEmail / cancelShipment; nếu action trả false thì ghi audit và trả false; trả true nếu đã compensate trước đó hoặc bước không áp dụng. Đánh dấu compensated trước khi gọi để không gọi lại.\n  * SagaState state() trả trạng thái hiện tại.\n  * List<String> auditLog() trả bản copy audit.\n- Không dùng thư viện ngoài JDK chuẩn.\n\nKhai báo giao dịch, record, enum và khung OrderSaga đã có trong starter.',
+    starter: `import java.util.*;
+
+record OrderRequest(String orderId, String sku, int qty, String email, String address) {}
+
+interface Inventory {
+    boolean reserveStock(String sagaId, String sku, int qty);
+    boolean releaseStock(String sagaId, String sku, int qty);
+}
+
+interface Email {
+    boolean sendConfirmation(String sagaId, String orderId, String email);
+    boolean sendCancellation(String sagaId, String orderId, String email);
+}
+
+interface Shipping {
+    boolean createShipment(String sagaId, String orderId, String address);
+    boolean cancelShipment(String sagaId, String orderId);
+}
+
+enum SagaState { STARTED, COMPLETED, COMPENSATED, COMPENSATION_FAILED, FAILED }
+
+class OrderSaga {
+    private final String sagaId;
+    private final OrderRequest req;
+    private final Inventory inv;
+    private final Email email;
+    private final Shipping ship;
+    private final Set<String> completed = new HashSet<>();
+    private final Set<String> compensated = new HashSet<>();
+    private final List<String> audit = new ArrayList<>();
+    private SagaState state = SagaState.STARTED;
+
+    OrderSaga(String sagaId, OrderRequest req, Inventory inv, Email email, Shipping ship) {
+        this.sagaId = sagaId;
+        this.req = req;
+        this.inv = inv;
+        this.email = email;
+        this.ship = ship;
+    }
+
+    SagaState run() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean compensateStep(String stepId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    SagaState state() {
+        return state;
+    }
+
+    List<String> auditLog() {
+        return List.copyOf(audit);
+    }
+}`,
+    tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    static void yes(boolean v, String m) { if (!v) throw new AssertionError(m); }
+
+    static class Inv implements Inventory {
+        boolean failReserve = false, failRelease = false;
+        int reserve = 0, release = 0;
+        public boolean reserveStock(String sagaId, String sku, int qty) { reserve++; return !failReserve; }
+        public boolean releaseStock(String sagaId, String sku, int qty) { release++; return !failRelease; }
+    }
+    static class Mail implements Email {
+        boolean failConfirm = false, failCancel = false;
+        int confirm = 0, cancel = 0;
+        public boolean sendConfirmation(String sagaId, String orderId, String email) { confirm++; return !failConfirm; }
+        public boolean sendCancellation(String sagaId, String orderId, String email) { cancel++; return !failCancel; }
+    }
+    static class Ship implements Shipping {
+        boolean failCreate = false, failCancel = false;
+        int create = 0, cancel = 0;
+        public boolean createShipment(String sagaId, String orderId, String address) { create++; return !failCreate; }
+        public boolean cancelShipment(String sagaId, String orderId) { cancel++; return !failCancel; }
+    }
+
+    public static void main(String[] args) {
+        OrderRequest req = new OrderRequest("O1", "SKU1", 2, "a@b.com", "Addr");
+        check("all succeed -> COMPLETED, no compensation", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            OrderSaga saga = new OrderSaga("s1", req, inv, mail, ship);
+            eq(SagaState.COMPLETED, saga.run());
+            eq(1, inv.reserve);
+            eq(1, mail.confirm);
+            eq(1, ship.create);
+            eq(0, inv.release);
+            eq(0, mail.cancel);
+            eq(0, ship.cancel);
+        });
+        check("step3 fail compensates step2 forward then step1", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            ship.failCreate = true;
+            OrderSaga saga = new OrderSaga("s2", req, inv, mail, ship);
+            eq(SagaState.COMPENSATED, saga.run());
+            eq(1, inv.reserve);
+            eq(1, mail.confirm);
+            eq(1, ship.create);
+            eq(1, mail.cancel);
+            eq(1, inv.release);
+            eq(0, ship.cancel);
+            List<String> log = saga.auditLog();
+            yes(log.contains("createShipment:fail"), "missing createShipment:fail");
+            yes(log.contains("sendCancellationEmail"), "missing sendCancellationEmail");
+            yes(log.contains("releaseStock"), "missing releaseStock");
+            yes(log.indexOf("sendCancellationEmail") > log.indexOf("sendConfirmationEmail"), "compensation order wrong");
+            yes(log.indexOf("releaseStock") > log.indexOf("sendCancellationEmail"), "reverse order wrong");
+        });
+        check("step2 fail compensates step1 only, no cancellation email", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            mail.failConfirm = true;
+            OrderSaga saga = new OrderSaga("s3", req, inv, mail, ship);
+            eq(SagaState.COMPENSATED, saga.run());
+            eq(1, inv.reserve);
+            eq(1, mail.confirm);
+            eq(0, ship.create);
+            eq(1, inv.release);
+            eq(0, mail.cancel);
+            eq(0, ship.cancel);
+            List<String> log = saga.auditLog();
+            yes(!log.contains("sendCancellationEmail"), "should not send cancellation for unconfirmed order");
+        });
+        check("step1 fail -> FAILED, no compensation", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            inv.failReserve = true;
+            OrderSaga saga = new OrderSaga("s4", req, inv, mail, ship);
+            eq(SagaState.FAILED, saga.run());
+            eq(1, inv.reserve);
+            eq(0, mail.confirm);
+            eq(0, ship.create);
+            eq(0, inv.release);
+            eq(0, mail.cancel);
+            eq(0, ship.cancel);
+        });
+        check("compensation idempotent: retry does not double send", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            ship.failCreate = true;
+            OrderSaga saga = new OrderSaga("s5", req, inv, mail, ship);
+            eq(SagaState.COMPENSATED, saga.run());
+            yes(saga.compensateStep("sendConfirmationEmail"), "second compensate should be no-op true");
+            yes(saga.compensateStep("reserveStock"), "second compensate should be no-op true");
+            eq(1, mail.cancel);
+            eq(1, inv.release);
+            eq(SagaState.COMPENSATED, saga.run());
+            eq(1, mail.cancel);
+            eq(1, inv.release);
+        });
+        check("compensation failure sets COMPENSATION_FAILED but still compensates other steps", () -> {
+            Inv inv = new Inv(); Mail mail = new Mail(); Ship ship = new Ship();
+            ship.failCreate = true;
+            mail.failCancel = true;
+            OrderSaga saga = new OrderSaga("s6", req, inv, mail, ship);
+            eq(SagaState.COMPENSATION_FAILED, saga.run());
+            eq(1, mail.cancel);
+            eq(1, inv.release);
+            yes(saga.auditLog().contains("sendCancellationEmail:failed"), "missing compensation failure audit");
+            yes(saga.compensateStep("sendConfirmationEmail"), "retry should be no-op true");
+            eq(1, mail.cancel);
+            eq(1, inv.release);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.util.*;
+
+record OrderRequest(String orderId, String sku, int qty, String email, String address) {}
+
+interface Inventory {
+    boolean reserveStock(String sagaId, String sku, int qty);
+    boolean releaseStock(String sagaId, String sku, int qty);
+}
+
+interface Email {
+    boolean sendConfirmation(String sagaId, String orderId, String email);
+    boolean sendCancellation(String sagaId, String orderId, String email);
+}
+
+interface Shipping {
+    boolean createShipment(String sagaId, String orderId, String address);
+    boolean cancelShipment(String sagaId, String orderId);
+}
+
+enum SagaState { STARTED, COMPLETED, COMPENSATED, COMPENSATION_FAILED, FAILED }
+
+class OrderSaga {
+    private final String sagaId;
+    private final OrderRequest req;
+    private final Inventory inv;
+    private final Email email;
+    private final Shipping ship;
+    private final Set<String> completed = new HashSet<>();
+    private final Set<String> compensated = new HashSet<>();
+    private final List<String> audit = new ArrayList<>();
+    private SagaState state = SagaState.STARTED;
+
+    OrderSaga(String sagaId, OrderRequest req, Inventory inv, Email email, Shipping ship) {
+        this.sagaId = sagaId;
+        this.req = req;
+        this.inv = inv;
+        this.email = email;
+        this.ship = ship;
+    }
+
+    SagaState run() {
+        if (state != SagaState.STARTED) {
+            return state;
+        }
+        if (!inv.reserveStock(sagaId, req.sku(), req.qty())) {
+            audit.add("reserveStock:fail");
+            state = SagaState.FAILED;
+            return state;
+        }
+        completed.add("reserveStock");
+        audit.add("reserveStock");
+
+        if (!email.sendConfirmation(sagaId, req.orderId(), req.email())) {
+            audit.add("sendConfirmationEmail:fail");
+            boolean ok = compensateStep("reserveStock");
+            state = ok ? SagaState.COMPENSATED : SagaState.COMPENSATION_FAILED;
+            return state;
+        }
+        completed.add("sendConfirmationEmail");
+        audit.add("sendConfirmationEmail");
+
+        if (!ship.createShipment(sagaId, req.orderId(), req.address())) {
+            audit.add("createShipment:fail");
+            boolean ok2 = compensateStep("sendConfirmationEmail");
+            boolean ok1 = compensateStep("reserveStock");
+            state = ok2 && ok1 ? SagaState.COMPENSATED : SagaState.COMPENSATION_FAILED;
+            return state;
+        }
+        completed.add("createShipment");
+        audit.add("createShipment");
+        state = SagaState.COMPLETED;
+        return state;
+    }
+
+    boolean compensateStep(String stepId) {
+        if (!completed.contains(stepId) || compensated.contains(stepId)) {
+            return true;
+        }
+        compensated.add(stepId);
+        String action;
+        boolean ok;
+        switch (stepId) {
+            case "reserveStock": action = "releaseStock"; ok = inv.releaseStock(sagaId, req.sku(), req.qty()); break;
+            case "sendConfirmationEmail": action = "sendCancellationEmail"; ok = email.sendCancellation(sagaId, req.orderId(), req.email()); break;
+            case "createShipment": action = "cancelShipment"; ok = ship.cancelShipment(sagaId, req.orderId()); break;
+            default: audit.add("unknown:" + stepId); return true;
+        }
+        audit.add(ok ? action : action + ":failed");
+        return ok;
+    }
+
+    SagaState state() {
+        return state;
+    }
+
+    List<String> auditLog() {
+        return List.copyOf(audit);
+    }
+}`,
+    hints: [
+      'run(): nếu state khác STARTED thì trả ngay (idempotent toàn saga). Bước 1 fail thì FAILED và không compensate.',
+      'Khi bước k fail, duyệt ngược các bước đã hoàn thành từ k-1 về 0 và chỉ compensate những bước trong completed.',
+      'compensateStep: nếu bước chưa hoàn thành hoặc đã compensate thì trả true không gọi; nếu gọi thì đánh dấu compensated trước khi gọi action để tránh gọi lại.',
+      'Bước 2 là FORWARD: compensation là sendCancellationEmail, không phải huỷ email. Key idempotency của forward phải riêng so với key email xác nhận.',
+      'Nếu compensation trả false, vẫn chạy các bước còn lại nhưng trạng thái cuối là COMPENSATION_FAILED để có alert sau.'
+    ],
+    explain: `Reference triển khai saga 3 bước với compensation idempotent và phân loại UNDO/FORWARD. run() chỉ chạy khi state là STARTED, nên gọi lại không làm trùng toàn bộ saga. Thứ tự forward: reserveStock, sendConfirmationEmail, createShipment. Nếu bước 3 fail, compensateStep("sendConfirmationEmail") rồi compensateStep("reserveStock"), ngược thứ tự. Bước 2 dùng hành động thuận: sendCancellationEmail (không huỷ email), và các bước chỉ được compensate khi đã nằm trong completed, nên bước 2 fail không gửi email hủy. compensateStep đánh dấu compensated trước khi gọi action, nên gọi hai lần không gọi gateway lần hai. Nếu một compensation trả false, các compensation còn lại vẫn chạy nhưng trạng thái cuối là COMPENSATION_FAILED để có alert. Lỗi hay gặp: compensate bước chưa thành công, dùng cùng idempotency key cho xác nhận và hủy, bỏ qua lỗi compensation và báo COMPLETED, dùng DELETE thay vì credit note cho hóa đơn đã xuất.`
+
+  }],
+  check: [
+    {
+      q: 'Trong saga 3 bước (reserve, gửi xác nhận, tạo đơn), nếu tạo đơn lỗi thì compensation theo thứ tự nào?',
+      options: ['bước 1 rồi bước 2', 'bước 2 rồi bước 1', 'chỉ tạo đơn', 'tạo đơn rồi gửi xác nhận rồi giữ kho'],
+      answer: 1,
+      explain: 'Chỉ compensate các bước đã thành công theo thứ tự ngược: bước 2 gửi xác nhận trước (email hủy), rồi bước 1 releaseStock. Tạo đơn fail nên không compensation cho bước 3.'
+    },
+    {
+      q: 'Vì sao email xác nhận là bước FORWARD thay vì UNDO?',
+      options: ['Vì email ngắn gọn',
+        'Vì email đã gửi không thể lấy lại, nên compensation là hành động mới (gửi email hủy) chứ không phải undo',
+        'Vì email không cần idempotency',
+        'Vì email không ảnh hưởng đến đơn hàng'],
+      answer: 1,
+      explain: 'Không có API huỷ email; compensation phải tạo trạng thái mới (email hủy) thay vì đảo ngược hành động cũ.'
+    },
+    {
+      q: 'Idempotency key của email hủy nên là gì?',
+      options: ['Cùng key với email xác nhận',
+        'sagaId:step2:comp, riêng so với key email xác nhận sagaId:step2',
+        'Chỉ dùng orderId',
+        'Không cần key'],
+      answer: 1,
+      explain: 'Cùng key làm gateway có thể trả lại kết quả email xác nhận đã gửi thay vì gửi email hủy; key riêng đảm bảo gửi đúng hành động thuận và không gửi trùng khi retry.'
+    },
+    {
+      q: 'Nếu bước 2 (gửi xác nhận) fail, compensation như thế nào?',
+      options: ['Gửi email hủy cho đơn chưa xác nhận',
+        'Chỉ bù bước 1 (nhả kho), không gửi email hủy vì bước 2 chưa thành công',
+        'Bù bước 3',
+        'Không làm gì cả'],
+      answer: 1,
+      explain: 'Bước 2 chưa thành công nên không có email xác nhận để huỷ; chỉ compensate bước 1 releaseStock, state = COMPENSATED.'
+    }
+  ],
+  related: ['microservices-008', 'microservices-050'],
+  tags: ['saga', 'compensation', 'forward-action', 'idempotent', '3-step', 'irreversible']
+},
 )
