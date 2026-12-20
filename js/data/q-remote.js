@@ -8512,5 +8512,192 @@ note OnCall..Stk: Thông báo kèm ETA, thời gian cập nhật tiếp theo
     'Làm sao thiết kế alert cho job batch đêm để phát hiện thất bại sớm, không phải chờ đến sáng hôm sau?'
   ],
   tags: ['remote', 'on-call', 'batch', 'etl', 'data-pipeline', 'incident', 'lead'],
+},
+{
+  id: 'remote-091',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Khách remote yêu cầu thêm tính năng ngoài hợp đồng mà không muốn trả thêm tiền, và bảo "lại nhỏ thôi". Bạn xử lý thế nào để không làm việc miễn phí mà vẫn giữ quan hệ tốt?',
+  a: `**Tóm tắt:** Scope creep là khách thêm yêu cầu nhỏ dần dần ngoài phạm vi đã chốt, thường nói "lại nhỏ thôi". Quy trình đúng là so sánh yêu cầu với scope hợp đồng, nếu ngoài scope thì không đồng ý ngay, ước lượng thời gian/tiền, gửi change request cần khách chấp nhận bằng văn bản, và chỉ code sau khi có YES. Nếu khách từ chối trả thêm, đưa lựa chọn cắt scope cũ hoặc dời hạn. Mục tiêu là bảo vệ thời gian của bạn mà không tổn hại quan hệ.
+
+### 1. Bước xử lý scope creep
+1. **So sánh với scope đã chốt**: mở hợp đồng/SOW, xem tính năng yêu cầu có nằm trong danh sách đã đồng ý không.
+2. **Không nói "ok" ngay**: trả lời "đã nhận, tôi sẽ kiểm tra và hồi âm trong [x] giờ/ngày" — có thời gian suy nghĩ và tính toán.
+3. **Ước lượng**: số giờ cần thêm, tác động lên hạn phát hành hiện tại, chi phí nếu phải thuê thêm hoặc dời công việc khác.
+4. **Gửi change request**: mô tả việc thêm, chi phí thêm, hạn mới, cần khách ký/chấp nhận bằng văn bản (email hoặc ticket).
+5. **Nếu khách từ chối trả thêm**: đưa 2–3 lựa chọn (a) cắt một tính năng cũ tương đương để bổ sung việc mới, (b) dời hạn phát hành, (c) khách trả thêm theo rate đã thống nhất.
+6. **Chỉ code sau khi có YES bằng văn bản**: không bắt đầu dựa trên lời nói miệng hoặc tin nhắn Slack.
+
+### 2. Vì sao phải là văn bản, không phải lời miệng
+Lời "lại nhỏ thôi, làm xong nên" dễ khiến khách học được rằng bạn làm miễn phí. Mỗi yêu cầu nhỏ tích lũy thành 15–20% thời gian không được trả tiền, làm effective hourly rate giảm sâu. Văn bản tạo bằng chứng, khiến khách cân nhắc kỹ trước khi yêu cầu thêm, và bạn có cơ sở để từ chối sau này nếu cần.
+
+~~~java
+public class ScopeChange {
+    public record Request(String feature, String source, double extraHours, boolean clientApprovedInWriting) {}
+
+    // Chỉ bắt đầu làm khi khách đã chấp nhận bằng văn bản và số giờ đã được ghi vào change request
+    public boolean shouldStart(Request r) {
+        return r.clientApprovedInWriting();
+    }
+}
+~~~
+
+### 3. Bảng trade-off: nói "ok" ngay vs change request
+| Hành động | Lợi ích ngắn hạn | Rủi ro dài hạn |
+|---|---|---|
+| Nói "ok" ngay, làm miễn phí | Khách hài lòng ngay, không bị Conflict | Khách cứ thêm, bạn làm miễn phí, rate giảm, kẹt deadline |
+| Change request cần YES văn bản | Được trả công xứng đáng, khách trân trọng thời gian bạn | Có thể khách không đồng ý, cần đàm phán thêm 1–2 vòng |
+
+### Ví dụ đời thực
+**Triệu chứng:** Khách Upwork yêu cầu thêm "tính năng xuất báo cáo PDF" vào hợp đồng đã chốt chỉ có API đặt hàng, bảo "lại nhỏ thôi, thêm mấy tiếng thôi". Bạn đồng ý miễn phí, sau 3 tuần khách lại yêu cầu thêm "gửi email thông báo" và "dashboard admin". Tổng cộng bạn làm thêm 40 giờ không được tiền; giả sử trước đó bạn đã thu tiền cho 80 giờ ở $50 ($4.000), thì hiệu dụng còn khoảng $33/giờ, và đợt phát hành chính trễ 5 ngày.
+
+**Điều tra:** Bạn mở lại hợp đồng, thấy xuất báo cáo PDF và email thông báo không nằm trong scope đã ký. Bạn tính 40 giờ × $50 = $2.000 công việc không được trả tiền.
+
+**Nguyên nhân gốc:** Không có quy trình change request, đồng ý theo lời miệng, không ước lượng trước khi commit.
+
+**Cách xử lý (lần sau):** Với yêu cầu "lần sau", bạn gửi email: "Đã nhận yêu cầu xuất báo cáo PDF. Tính năng này ngoài hợp đồng hiện tại. Tôi ước lượng 8 giờ, thêm $400, và sẽ dời hạn phát hành chính 3 ngày. Nếu bạn đồng ý, vui lòng trả lời email này để tôi bắt đầu." Khách trả lời YES bằng email, bạn mới code và xuất hóa đơn thêm.
+
+**Kết quả đo được:** Sau áp dụng change request, 0 giờ làm miễn phí trong 3 tháng tiếp theo, effective hourly rate giữ ổn định ở $55–60, và khách vẫn hài lòng vì rõ ràng chi phí trước.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi khách yêu cầu thêm tính năng ngoài hợp đồng và bảo 'lại nhỏ thôi', tôi không đồng ý ngay. Tôi trả lời đã nhận và sẽ kiểm tra, rồi so sánh với scope hợp đồng. Nếu nằm ngoài scope, tôi ước lượng số giờ và tác động lên hạn phát hành, gửi change request bằng email kèm chi phí thêm và hạn mới, yêu cầu khách chấp nhận bằng văn bản trước khi bắt đầu. Nếu khách từ chối trả thêm, tôi đưa lựa chọn cắt một tính năng cũ tương đương, dời hạn, hoặc khách trả thêm theo rate đã thống nhất. Chỉ code khi có YES văn bản. Cách này bảo vệ thời gian, không làm miễn phí, và vẫn giữ quan hệ tốt vì mọi thứ rõ ràng trước."
+
+> Senior tip: Change request không phải để cản trở khách, mà để làm rõ giá trị của thời gian bạn. Khách chuyên nghiệp sẽ tôn trọng quy trình này; khách cấm change request và đòi làm miễn phí thường là dấu hiệu rủi ro sau này.`,
+  follow: [
+    'Khách nói "chỉ thêm 30 phút" và không muốn ký change request. Bạn xử lý thế nào?',
+    'Bạn đã làm thêm 20 giờ miễn phí rồi mới nhận ra ngoài scope. Bạn hồi phục tiền và đổi quy trình ra sao?',
+    'Làm sao ước lượng "số giờ thêm" chính xác để không tự thua mình trong change request?'
+  ],
+  tags: ['scope-creep', 'change-request', 'freelance', 'contract', 'negotiation', 'senior']
+},
+{
+  id: 'remote-092',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Team remote lệch múi giờ gửi pull request nhưng reviewer phản hồi chậm, bạn đang đợi feedback để merge. Bạn tổ chức quy trình review code bất đồng bộ thế nào để không chặn nhau, feedback có chất lượng, và merge kịp hạn?',
+  a: `**Tóm tắt:** Async code review là review PR không phải cùng lúc, phù hợp team lệch múi giờ. Quy trình đúng là tác giả mô tả PR rõ (tại sao, thay đổi gì, cách kiểm thử), gắn reviewer thích hợp, ghi hạn chót review theo múi giờ, reviewer comment inline và phân loại blocking vs gợi ý, tác giả xử lý rồi re-request review. Mục tiêu là không ai đợi cả đêm để merge, và phản hồi là ý kiến kỹ thuật không phải phán xét cá nhân.
+
+### 1. Quy trình async PR review
+1. **PR nhỏ, mô tả rõ**: dưới 300 dòng, ghi vấn đề giải quyết, thay đổi chính, cách kiểm thử, và screenshot nếu thay đổi giao diện. PR lớn khó review, reviewer thường bỏ sót lỗi.
+2. **Gắn reviewer + hạn chót**: ghi cả UTC và giờ địa phương reviewer, ví dụ "review trước 14:00 UTC / 21:00 VN".
+3. **Reviewer comment inline**: comment đúng dòng code, phân loại rõ "blocking" (phải sửa mới merge) vs "nit" (gợi ý, không bắt buộc). Tránh chỉ viết "LGTM" không kiểm tra.
+4. **Tác giả xử lý và giải thích**: sửa code, trả lời từng comment trong thread, rồi re-request review reviewer đó.
+5. **Merge khi đủ điều kiện**: CI xanh, review approved, không còn comment blocking.
+6. **Nếu reviewer không phản hồi trước hạn**: tác giả có thể merge PR low-risk với thông báo, hoặc escalate lên tech lead nếu PR rủi ro cao.
+
+### 2. Vì sao async review không phải "bình luận lẻ tẻ"
+Review async thành công khi mỗi comment mang thông tin đủ để tác giả hiểu và sửa mà không phải hỏi lại. Comment "tại sao dòng này lại như vậy" kèm lý do và đề xuất sửa tốt hơn comment "sai". Tác giả không nhất thiết phải đồng ý mọi gợi ý, nhưng phải giải thích lý do trong thread để reviewer và team sau này hiểu quyết định.
+
+~~~java
+public enum ReviewVerdict {
+    APPROVE,         // có thể merge
+    REQUEST_CHANGES, // phải sửa mới merge
+    COMMENT,         // gợi ý, không chặn merge
+    PENDING;         // chưa review
+
+    public boolean blocksMerge() {
+        return this == REQUEST_CHANGES;
+    }
+}
+
+record PullRequestReview(String prId, String reviewer, ReviewVerdict verdict, boolean ciPassed) {
+    public boolean readyToMerge() {
+        return verdict == ReviewVerdict.APPROVE && ciPassed;
+    }
+}
+~~~
+
+### 3. Bảng trade-off: sync review vs async review
+| Tiêu chí | Review đồng bộ (họp cùng xem code) | Review bất đồng bộ (PR comment) |
+|---|---|---|
+| Thời gian chờ | Phải tìm giờ chung, dễ chậm 1–2 ngày do lệch múi giờ | Mỗi người review khi thức dậy, nhanh hơn |
+| Chất lượng | Dễ bị ảnh hưởng bởi người nói to nhất | Mọi người có thời gian suy nghĩ, comment chi tiết hơn |
+| Bản ghi | Dễ quên, phải viết tóm tắt sau | Có vết trên PR, dễ tra cứu sau |
+| Hạn chế | Không cho múi giờ lệch > 6 tiếng | Không thay thế thảo luận thiết kế sâu |
+
+Khi nào dùng: async cho PR code hàng ngày; sync (họp 30–45 phút) khi thiết kế phức tạp hoặc ý kiến mâu thuẫn mạnh.
+
+### Ví dụ đời thực
+**Triệu chứng:** Bạn gửi PR sửa lỗi thanh toán lúc 20:00 VN, reviewer ở Mỹ (UTC-7) mới bắt đầu làm việc lúc 08:00 hôm sau (22:00 VN). Reviewer chỉ comment "LGTM" mà không kiểm tra logic, bạn merge, sau đó lỗi production vì trường edge case không được xử lý.
+
+**Điều tra:** Bạn thấy PR 450 dòng không có mô tả, reviewer không biết trường edge case nào, và không có hạn chót nên reviewer xem lướt qua.
+
+**Nguyên nhân gốc:** PR lớn, mô tả thiếu, không phân loại comment, không có hạn chót, reviewer không kiểm tra kỹ.
+
+**Cách xử lý (lần sau):** Viết PR dưới 200 dòng kèm mô tả "edge case: thanh toán lại khi mạng chập chờn", gắn reviewer kèm hạn 12 giờ, yêu cầu reviewer phân loại comment blocking/nit. Reviewer tìm được 1 lỗi logic và comment blocking. Bạn sửa, re-request review, reviewer approve, merge. CI xanh.
+
+**Kết quả đo được:** Sau áp dụng, thời gian từ gửi PR đến merge giảm từ 36 giờ xuống 10 giờ, số lỗi phát sinh trên production do review bỏ sót giảm 60% trong 2 tháng, và reviewer ít comment "LGTM" trống rỗng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi team remote lệch múi giờ gửi PR và reviewer phản hồi chậm, tôi tổ chức async review theo quy trình cố định. PR phải nhỏ (dưới 300 dòng), mô tả rõ vấn đề/thay đổi/cách kiểm thử, gắn reviewer thích hợp kèm hạn chót theo cả UTC và giờ địa phương. Reviewer comment inline trực trên dòng code và phân loại rõ blocking (phải sửa) hay nit (gợi ý), tránh chỉ viết 'LGTM'. Tác giả xử lý, trả lời từng comment, rồi re-request review. Merge chỉ khi CI xanh và review approved. Nếu reviewer không phản hồi trước hạn, tôi merge PR low-risk với thông báo hoặc escalate lên tech lead nếu rủi ro cao. Cách này giúp không ai đợi cả đêm, feedback có chất lượng, và merge kịp hạn."
+
+> Senior tip: Async review không phải để "có ai đó ký tên", mà là để tìm lỗi trước khi code lên production. Comment tốt phải dạy được tác giả hiểu tại sao, không chỉ chỉ sai. Nếu 2 reviewer mâu thuẫn, tech lead chốt và ghi vào PR để team sau này không tranh lại.`,
+  follow: [
+    'Hai reviewer comment mâu thuẫn (một yêu cầu sửa, một bảo không cần). Bạn chốt thế nào?',
+    'Reviewer không phản hồi trước hạn nhưng PR là sửa lỗi production khẩn cấp. Bạn merge luôn hay chờ?',
+    'Làm sao ghi nhận quyết định trên PR để sau 6 tháng ai đọc cũng hiểu lý do chọn cách này?'
+  ],
+  tags: ['code-review', 'pull-request', 'async', 'remote', 'merge', 'senior']
+},
+{
+  id: 'remote-093',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Khách remote không phản hồi tin nhắn, trễ thanh toán hóa đơn, hoặc "ghosting" sau khi bạn gửi deliverable. Bạn xử lý thế nào để giữ dòng tiền, làm rõ trạng thái, và bảo vệ quyền lợi mà không mất khách?',
+  a: `**Tóm tắt:** Khách ghosting hoặc trễ thanh toán là tình huống phổ biến freelance remote. Quy trình đúng là gửi hóa đơn rõ ràng (số tiền, hạn thanh toán, phương thức, chi tiết công việc), nhắc nhẹ theo lịch trình cố định (ngày 3, 7, 14 sau hạn), bằng văn bản (email/ticket, không chỉ chat) kèm bằng chứng đã giao. Nếu vẫn không phản hồi, dừng công việc mới, đề xuất kế hoạch thanh toán, và cuối cùng tính đến việc chấm dứt hoặc escalate. Mục tiêu là giữ dòng tiền và không làm việc miễn phí.
+
+### 1. Lịch trình follow-up thanh toán
+1. **Hóa đơn rõ ràng ngay khi giao**: số tiền, hạn thanh toán (ví dụ 7–14 ngày), phương thức (Wise/Payoneer/ngân hàng), chi tiết công việc và link PR/deliverable.
+2. **Nhắc trước hạn 3 ngày**: "Hóa đơn #XXX đến hạn ngày [ngày], vui lòng xử lý khi có thể."
+3. **Sau hạn 3 ngày**: email nhẹ nhàng "Hóa đơn #XXX đã quá hạn 3 ngày, bạn đã nhận deliverable chưa? Cần tôi gửi lại hóa đơn không?"
+4. **Sau hạn 7 ngày**: email nghiêm trọng hơn, nêu rõ "nếu không thanh toán hoặc phản hồi trong 3 ngày nữa, tôi sẽ dừng công việc mới kể từ [ngày]".
+5. **Sau hạn 14 ngày**: dừng tất cả công việc mới, chỉ duy trì hệ thống hiện tại, xin cuộc gọi để làm rõ. Ghi lại mọi tương tác bằng văn bản.
+6. **Có clause late fee trong hợp đồng** (phí trễ 1–1.5%/tháng) nếu đã thống nhất, nêu rõ trong follow-up.
+
+### 2. Vì sao phải bằng văn bản, không chỉ chat
+Tin nhắn Slack/Telegram dễ bị cuộn mất, không có bằng chứng khi cần giải quyết tranh chấp. Email/ticket có dấu vết thời gian, nội dung, và người nhận. Nếu sau này phải escalate hoặc chấm dứt hợp đồng, bạn cần bằng chứng đã thông báo và khách không phản hồi. Điều này cũng tạo áp lực nhẹ — khách biết bạn theo dõi nghiêm túc.
+
+~~~java
+public class InvoiceTracker {
+    public record Invoice(String id, double amount, java.time.LocalDate dueDate, boolean paid) {}
+
+    // Hóa đơn quá hạn nếu chưa thanh toán và hôm nay sau ngày đến hạn
+    public boolean isOverdue(Invoice inv, java.time.LocalDate today) {
+        return !inv.paid() && today.isAfter(inv.dueDate());
+    }
+
+    public long daysOverdue(Invoice inv, java.time.LocalDate today) {
+        return java.time.temporal.ChronoUnit.DAYS.between(inv.dueDate(), today);
+    }
+}
+~~~
+
+### 3. Bảng trade-off: dừng công việc vs tiếp tục làm hy vọng khách trả
+| Hành động | Lợi ích ngắn hạn | Rủi ro dài hạn |
+|---|---|---|
+| Tiếp tục làm, hy vọng khách trả sau | Giữ khách, không làm tổn hại quan hệ ngay | Làm thêm miễn phí, khách càng trễ, bạn mất niềm tin vào mình |
+| Dừng công việc mới sau 14 ngày, yêu cầu làm rõ | Bảo vệ dòng tiền, khách tôn trọng quy trình | Có thể mất khách, nhưng khách không trả thường không đáng giữ |
+
+### Ví dụ đời thực
+**Triệu chứng:** Khách Upwork đặt làm tính năng thanh toán, bạn giao xong PR và xuất hóa đơn $1.200 hạn 14 ngày. Khách đọc tin nhắn nhưng không trả, không phản hồi. Đến ngày 21 khách vẫn im lặng, bạn đã sẵn sàng bắt đầu tính năng tiếp theo mà khách chưa trả hóa đơn cũ.
+
+**Điều tra:** Bạn kiểm tra email đã gửi hóa đơn ngày giao, khách đã mở email nhưng không phản hồi. Deliverable đã merge vào repo khách, họ đang dùng tính năng.
+
+**Nguyên nhân gốc:** Không có lịch trình follow-up cố định, không nêu hậu quả của việc trễ thanh toán, và tiếp tục làm việc mới dù hóa đơn cũ chưa trả.
+
+**Cách xử lý:** Ngày 17 (quá hạn 3 ngày): gửi email nhắc nhẹ kèm lại hóa đơn và link PR. Ngày 21 (quá hạn 7 ngày): gửi email nghiêm trọng "nếu không thanh toán hoặc phản hồi trong 3 ngày, tôi dừng công việc mới từ ngày 25". Ngày 25 khách vẫn im lặng: bạn dừng công việc mới, chỉ duy trì hệ thống hiện tại, và gửi email cuối xin cuộc gọi. Khách phản hồi ngày 27, thanh toán toàn bộ $1.200 và ký hợp đồng mới cho tính năng tiếp theo với tiền đặt trước 50%.
+
+**Kết quả đo được:** Sau áp dụng lịch trình follow-up, tỷ lệ hóa đơn trả đúng hạn từ 60% lên 90%, thời gian chờ trung bình từ 21 ngày xuống 9 ngày, và 0 công việc làm miễn phí trong 6 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi khách không phản hồi hoặc trễ thanh toán, tôi gửi hóa đơn rõ ràng ngay khi giao (số tiền, hạn, phương thức, chi tiết công việc), rồi nhắc nhẹ theo lịch trình cố định: trước hạn 3 ngày, sau hạn 3 ngày, sau hạn 7 ngày với cảnh báo dừng công việc, và sau hạn 14 ngày dừng tất cả công việc mới. Tất cả bằng email/ticket kèm bằng chứng đã giao, không chỉ chat. Nếu khách vẫn im lặng, tôi dừng công việc mới và xin cuộc gọi để làm rõ. Mục tiêu là giữ dòng tiền và không làm việc miễn phí, đồng thời vẫn giữ chuyên nghiệp để khách có thể quay lại thanh toán."
+
+> Senior tip: Đừng để khách "đọc tin nhắn không trả" thành thói quen. Khách không trả hóa đơn cũ thường không đáng làm thêm, dù họ hứa sẽ trả sau. Luôn có bằng chứng văn bản và biết khi nào từ bỏ khách để bảo vệ thời gian và tâm lý của mình.`,
+  follow: [
+    'Khách đọc tin nhắn nhưng không trả và không phản hồi sau 14 ngày. Bạn chấm dứt hợp đồng hay tiếp tục nhắc?',
+    'Hóa đơn lớn ($5.000+) trễ thanh toán, bạn cần tiền gấp. Bạn thương lượng trả từng đợt ra sao?',
+    'Làm sao viết clause thanh toán (hạn, late fee) vào hợp đồng freelance trước khi bắt đầu?'
+  ],
+  tags: ['payment', 'invoice', 'follow-up', 'ghosting', 'freelance', 'contract', 'lead']
 }
 );
