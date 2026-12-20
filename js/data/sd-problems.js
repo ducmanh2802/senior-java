@@ -21915,6 +21915,72 @@ Toi xay he thong thu ho quanh ba quy tuc: thanh toan nhat quan, khong gach lai m
     'Nếu cần hỗ trợ đa tiền tệ (VND, USD) và tỷ giá đổi liên tục: bạn thiết kế schema thanh toán ra sao?'
   ],
   related: []
-}
+},
+  {
+    id: 'sd-140',
+    title: 'He thong gui webhook tin cay',
+    kind: 'bigtech',
+    level: 'senior',
+    prompt: `Ban thiet ke he thong gui webhook tin cay: khach hang dang ky webhook su kien (don hang moi, thanh toan thanh cong…), he thong phai gui HTTP POST den URL cua khach hang, dam bao giao hang it nhat mot lan (at-least-once), thuc hien lai khi that bai voi khoang cach tang dan, va duyet thu tu su kien cung mot tai khoan khach hang. Quy mo: 10 trieu su kien/ngay, cao diem 5.000 TPS, phan hoi duoi 500 ms. Ban co 45 phut. Hay trinh bay.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Lam rua functional: dang ky webhook (su kien, URL, mat ma ky), gui su kien den URL, xu ly lai loi, ghi lich su giao hang. Non-functional: giao hang it nhat mot lan, duyet thu tu su kien cung tai khoan, thoi gian timeout va so lan thu lai, p99 duoi 500 ms, luu lich su 30 ngay, ho tro nhieu nhom khach cung cap. Hoi: webhook co timeout bao nhieu, su duoc gui lai bao nhieu lan, co can dam bao duoc thu tu khong, mat ma ky webhook luu o dau. Out-of-scope: tai khoan khach hang (luong rieng), bao cao su dung (co the nhac).` },
+      { name: 'Estimation', minutes: 5, guide: `10 trieu su kien/ngay khoang 116 TPS trung binh, cao diem x43 khoang 5.000 TPS. Moi su kien sinh 1-3 lan thu lai => khoang 30 trieu lan gui/ngay. Moi lan gui ~500 byte => 15 GB/ngay, ~450 GB/thang, luu 30 ngay ~ 450 GB. Phan vung theo customer_id. Queue su kien can chiu 5.000 TPS.` },
+      { name: 'API & data model', minutes: 5, guide: `API: POST /webhooks {events[], url, secret} -> {webhookId}; GET /webhooks/{id}/deliveries. Bang: webhooks (id, customer_id, url, secret, status, created_at), events (id, customer_id, type, payload, created_at), deliveries (id, event_id, webhook_id, attempt, status PENDING/DELIVERED/FAILED, http_status, response_body, tried_at, next_try_at), delivery_logs.` },
+      { name: 'High-level design', minutes: 15, guide: `Ve: Su kien suat hien -> API ghi su kien vao DB/ Kafka -> Worker lay su kien, sinh delivery cho tung webhook cua khach hang -> Dispatcher gui HTTP POST -> neu 2xx ghi DELIVERED, neu that hai thanh FAILED va lich su thu lai voi backoff. Dead letter queue cho su kien duoc thu lai qua han. Dung idempotency-key trong header de khach hang phat hien trang thai lap. Rate limit theo customer de tranh overload.` },
+      { name: 'Deep dive', minutes: 15, guide: `Dao sau: duck thu tu su kien cung customer_id bang cach partition queue theo customer_id va mot worker xu ly tung partition. Dung exponential backoff (1s, 5s, 30s, 2 phut…) voi jitter. Gui webhook ke mat ma ky (HMAC) de khach hang xac thuc. Luu response body va ma status de de bug. Co circuit breaker tat webhook URL neu that bai lien tiep. Metric: ty le giao hang thanh cong, do tre p99, so lan thu lai.` }
+    ],
+    rubric: [
+      'Yeu cau va quy mo, chot out-of-scope',
+      'Uoc luong TPS cao diem va dung luong luu',
+      'Partition theo customer_id de duyet thu tu su kien',
+      'Gui giao hang it nhat mot lan, xu ly lai loi voi backoff',
+      'Dead letter queue cho su kien qua han thu lai',
+      'Idempotency-key va mat ma ky HMAC de xac thuc',
+      'Rate limit va circuit breaker theo khach hang',
+      'Metric: ty le thanh cong, p99, so lan thu lai',
+      'Senior tip va metric van hanh'
+    ],
+    reference: `Tom tat: He thong webhook la nghep gui su kien tu he thong den URL cua khach hang, phai dam bao giao hang it nhat mot lan va khong gui nham lan. Ba tru cot: phan vung queue theo customer_id de duyet thu tu, gui HTTP POST voi idempotency-key va HMAC de khach hang xac thuc, va xu ly that bai voi exponential backoff + dead letter queue. Metric chuan la ty le giao hang thanh cong va do tre p99.`,
+    followups: [
+      'Neu khach hang nhan webhook trung lap (redelivery) chung minh chung minh?',
+      'Webhook URL that bai lien tiep: ban tat URL hay bo qua, chon cai nao va sao?',
+      'Can dam bao duoc thu tu tuyet doi tat ca su kien khong chi cung mot khach hang? Thiet ke thay doi ra sao?',
+      'Su kien co kich thuoc lon (tren 1 MB): ban luu o dau va gui nhu the nao?'
+    ],
+    related: []
+  },
+  {
+    id: 'sd-141',
+    title: 'He thong len lich cong viec dinh ky quy mo lon',
+    kind: 'bigtech',
+    level: 'senior',
+    prompt: `Ban thiet ke he thong len lich cong viec dinh ky (distributed cron) cho hang trieu task: nguoi dung dat lich chay lenh/script theo cron expression, he thong phai kich hoat dung gio, chay lai khi that bai, tranh chay trung cung mot task, va hien thi lich su chay. Quy mo: 5 trieu task dinh ky, kich hoat 50.000 lan/giay cao diem, tre duoi 1 giay so voi lich dinh. Ban co 45 phut. Hay trinh bay.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Lam rua functional: dang ky task (cron expression, lenh, tai khoan), kich hoat dung gio, chay lai loi, tranh chay trung, lich su chay. Non-functional: chay dung gio tre duoi 1 giay, khong chay trung cung mot task, so lan thu lai, p99 tre duoi 1 giay, luu lich su 90 ngay, ho tro nhieu nhom nguoi dung. Hoi: cron expression co phuc tap bao nhieu, task chay bao nhieu giay toi da, co can chay song song cung mot task khong, thong bao khi that bai nhu the nao. Out-of-scope: tai khoan nguoi dung (luong rieng), bao cao su dung (co the nhac).` },
+      { name: 'Estimation', minutes: 5, guide: `5 trieu task dinh ky, trung binh moi task chay 1 lan/ngay => 58 TPS trung binh, cao diem x860 khoang 50.000 TPS. Moi kich hoat sinh 1-3 entry lich su => 15 trieu entry/ngay. Moi entry ~300 byte => 4.5 GB/ngay, ~135 GB/thang, luu 90 ngay ~ 400 GB. Phan vung theo task_id. Can chiu 50.000 kich hoat/giay.` },
+      { name: 'API & data model', minutes: 5, guide: `API: POST /tasks {cron, command, owner} -> {taskId}; GET /tasks/{id}/runs; POST /tasks/{id}/pause. Bang: tasks (id, owner_id, cron_expression, command, status, next_run_at, created_at), task_runs (id, task_id, attempt, status PENDING/RUNNING/SUCCEEDED/FAILED, started_at, finished_at, exit_code, output), schedules (id, task_id, run_at, claimed_by, claimed_at, status).` },
+      { name: 'High-level design', minutes: 15, guide: `Ve: Sinh lich: service duyet tasks, tinh next_run_at, ghi vao schedules bang theo run_at. Kich hoat: worker lay schedule sap den, dua vao queue chua thuc thi (min-heap theo run_at). Thuc thi: worker lay task tu queue, chay lenh, cap nhat task_runs, tinh next_run_at moi. Dung distributed lock (task_id) de tranh chay trung. Dung DB shard hoac Redis de luu schedules.` },
+      { name: 'Deep dive', minutes: 15, guide: `Dao sau: lock task_id trong thoi gian chay de tranh hai worker chay cung mot task. Dung fencing token va timeout lock, neu task qua thoi gian mo khoa thi worker khac lay over. Chay lai voi exponential backoff va gioi so lan toi da. Thi het han task (kill process) neu qua thoi gian toi da. Dung leader election (Raft/Zookeeper) de chi mot scheduler sinh lich luc nao. Metric: ti le chay dung gio, ti le that bai, thoi gian tre.` }
+    ],
+    rubric: [
+      'Yeu cau va quy mo, chot out-of-scope',
+      'Uoc luong TPS kich hoat cao diem va dung luong luu',
+      'Tinh next_run_at va luu schedules de kich hoat dung gio',
+      'Distributed lock task_id de tranh chay trung cung mot task',
+      'Chay lai loi voi exponential backoff va gioi han so lan',
+      'Leader election de chi mot scheduler sinh lich',
+      'Thi het han task qua thoi gian toi da, fencing token',
+      'Metric: ti le chay dung gio, ti le that hai, thoi gian tre',
+      'Senior tip va metric van hanh'
+    ],
+    reference: `Tom tat: He thong len lich dinh ky phai kich hoat task dung gio va khong chay trung. Ba tru cot: sinh schedules theo next_run_at va luu theo thoi gian kich hoat, distributed lock task_id de tranh chay trung, va chay lai loi voi exponential backoff. Dung leader election de chi mot node sinh lich, tranh sinh trung lich. Metric chuan la ti le chay dung gio va thoi gian tre.`,
+    followups: [
+      'Task chay qua thoi gian toi da: ban kill process hay cho chay het, chon cai nao va sao?',
+      'Hai scheduler sinh trung cung mot lich: ban phat hien va xu ly nhu the nao?',
+      'Can ho tro chay cung nhieu task cung luc (burst 10x khoi luong binh thuong)? Thiet ke thay doi ra sao?',
+      'Nguoi dung sua cron expression cua task dang chay: lich cu va lich moi xu ly nhu the nao?'
+    ],
+    related: []
+  }
 ];
 

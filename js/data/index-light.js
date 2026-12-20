@@ -5231,6 +5231,8 @@ window.DATA_INDEX = {
     {"id":"sd-041","title":"Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, duyệt thủ công, lưu ảnh an toàn"},
     {"id":"sd-138","title":"Tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng"},
     {"id":"sd-139","title":"Thu hoi thanh toan hoa don (dien, nuoc, hoc phi)"},
+    {"id":"sd-140","title":"He thong gui webhook tin cay"},
+    {"id":"sd-141","title":"He thong len lich cong viec dinh ky quy mo lon"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
