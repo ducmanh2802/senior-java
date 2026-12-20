@@ -9667,5 +9667,601 @@ class EventLoop {
   ],
   related: ['osnet-005', 'osnet-012', 'osnet-021'],
   tags: ['I/O multiplexing', 'event loop', 'thread-per-connection', 'selector', 'partial write', 'non-blocking', 'context switch']
+},
+{
+  id: 'lesson-osnet-020',
+  track: 'osnet',
+  order: 20,
+  title: 'TCP Keepalive và heartbeat: phát hiện kết nối chết ở kernel và ứng dụng',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt SO_KEEPALIVE ở kernel với heartbeat ở lớp ứng dụng, khi nào dùng cái nào',
+    'Hiểu TCP keepalive probe: idle time, interval, probe count, và tại sao kết nối vẫn có thể chết giữa chừng',
+    'Mô phỏng vòng đời keepalive với fake clock: đánh dấu hoạt động, gửi probe, đếm probe thất bại, ngắt kết nối',
+    'Thiết kế heartbeat ứng dụng: ping/pong, timeout, stale connection, và ưu nhược điểm so với keepalive kernel'
+  ],
+  body: `### Tóm tắt
+TCP cho biết kết nối còn sống hay không chỉ khi có dữ liệu đi qua. Nếu hai bên im lặng lâu, không ai biết xem bên kia còn sống không. Điều này dẫn đến tình trạng kết nối half-open: phía này vẫn giữ socket mở, phía kia đã máy chủ khởi động lại hoặc mạng ngắt. Để phát hiện sớm, có hai cơ chế: **TCP keepalive** ở tầng kernel và **heartbeat ở lớp ứng dụng**. TCP keepalive dùng probe do hệ điều hành gửi sau khoảng thời gian im lặng, nếu không nhận ACK đủ số lần thì hệ điều hành đóng kết nối. Heartbeat là ứng dụng tự gửi tin nhắn định kỳ và chờ phản hồi, phát hiện chết nhanh hơn và chính xác hơn về mặt ứng dụng. Bài này giải thích cả hai, khi nào dùng cái nào, và mô phỏng vòng đời keepalive bằng Java thuần với fake clock.
+
+### TCP Keepalive ở kernel là gì
+TCP keepalive là tùy chọn socket {{SO_KEEPALIVE}}. Khi bật, hệ điều hành theo dõi khoảng thời gian mà kết nối không có dữ liệu đi qua cả hai chiều. Nếu vượt quá {{tcp_keepalive_time}} (mặc định thường 7200 giây trên Linux), hệ điều hành bắt đầu gửi keepalive probe — một gói ACK không chứa dữ liệu — mỗi {{tcp_keepalive_intvl}} giây (mặc định 75 giây). Nếu gửi đủ {{tcp_keepalive_probes}} lần (mặc định 9) mà không nhận ACK, hệ điều hành coi kết nối đã chết và đóng socket, trả lỗi cho ứng dụng.
+
+Điểm quan trọng: keepalive chỉ hoạt động khi kết nối **im lặng**. Nếu vẫn có dữ liệu luân chuyển, bộ đếm im lặng được reset và không gửi probe nào. Keepalive cũng không giúp phát hiện ứng dụng ở phía kia đã treo mà vẫn nhận ACK (ví dụ process đang chết nhưng kernel vẫn trả ACK cho gói keepalive).
+
+### Giới hạn của keepalive kernel
+- **Thời gian phát hiện chậm**: mặc định hai giờ mới bắt đầu probe, thêm mười phút mới đưa kết nối xuống. Rất chậm cho nhu cầu phát hiện lỗi gần real-time.
+- **Không biết ứng dụng sống hay không**: kernel chỉ kiểm tra gói ACK TCP, không biết ứng dụng phía kia có đang xử lý request hay không.
+- **Khả định mạng không mất gói thường xuyên**: nếu mạng mất gói, keepalive probe có thể thất bại và ngắt kết nối dù phía kia vẫn sống.
+- **Cấu hình hệ thống, không phải mỗi kết nối**: các tham số keepalive thường là sysctl toàn hệ thống, thay đổi ảnh hưởng mọi kết nối trên máy.
+
+### Heartbeat ở lớp ứng dụng
+Heartbeat là cơ chế ứng dụng tự gửi tin nhắn định kỳ (ví dụ mỗi 30 giây) và chờ phản hồi (pong). Nếu không nhận pong sau vài lần heartbeat, ứng dụng coi kết nối đã chết, đóng socket, và theo logic pool tạo kết nối mới. Ưu điểm:
+- **Phát hiện nhanh**: khoảng cách heartbeat có thể là vài giây, không phải hai giờ.
+- **Kiểm tra ứng dụng thực sự**: nếu phía kia trả pong thì ứng dụng đó đang xử lý, không chỉ kernel trả ACK.
+- **Tuỳ chỉnh hoàn toàn**: khoảng thời gian, số lần thất bại, nội dung tin nhắn đều do ứng dụng kiểm soát.
+
+Nhược điểm: tốn bandwidth cho tin nhắn heartbeat, ứng dụng phải tự viết logic, và hai bên phải thỏa thuận giao thức heartbeat.
+
+### Khi nào dùng cái nào
+- Dùng **TCP keepalive** khi muốn cơ chế "đặt quên quên", không viết code thêm, chấp nhận phát hiện chậm, và kết nối chính dùng để giữ tunnel mở (ví dụ kết nối database dài hạn không giao dịch liên tục).
+- Dùng **heartbeat ứng dụng** khi cần phát hiện dead connection nhanh (vài giây), cần biết ứng dụng phía kia còn sống thực sự, hoặc đang chạy trên môi trường mà không thể đổi sysctl keepalive.
+- Trong thực tế các hệ thống lớn thường dùng **cả hai**: keepalive làm lớp phòng ngừa cơ bản, heartbeat làm lớp phát hiện chính cho kết nối quan trọng.
+
+### Ví dụ đời thực
+Một dịch vụ Java gọi gRPC qua TCP tới dịch vụ thanh toán. Kết nối gRPC được giữ mở suốt ngày. Một ngày, máy chủ thanh toán khởi động lại nhưng thiết bị mạng giữa hai phía không gửi TCP RST (ví dụ firewall chặn RST hoặc thiết bị mạng im lặng). Ứng dụng Java vẫn nghĩ kết nối sống, gửi request qua kết nối đó, và chờ vĩnh viễn vì không có phản hồi. TCP keepalive mặc định hai giờ mới bắt đầu probe thì quá chậm. Đội ngũ thêm heartbeat gRPC (ping/pong) mỗi 30 giây, nếu không nhận pong trong 90 giây thì đóng kênh và tạo kết nối mới. Thời gian phát hiện giảm từ hai giờ xuống dưới hai phút.
+
+### Lỗi thường gặp
+- Tắt keepalive hoàn toàn và không có heartbeat nào: kết nối half-open tồn tại mãi, request gửi đi chẳng bao giờ trả về.
+- Đặt heartbeat quá ngắn (ví dụ 1 giây) trên hàng nghìn kết nối: tốn bandwidth và CPU cho tin nhắn không mang dữ liệu.
+- Nhận pong nhưng không xử lý được request: ứng dụng phía kia có thể sống nhưng quá tải, heartbeat không phát hiện được điều này.
+- Yêu cầu hệ thống quản trị đổi sysctl keepalive cho mỗi ứng dụng: khó vận hành, ảnh hưởng mọi ứng dụng trên máy.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "TCP keepalive là gì và khi nào cần heartbeat thêm?", "Sao kết nối vẫn bị lost dù đã bật keepalive?", "Khác nhau giữa keepalive kernel và heartbeat ứng dụng là gì?". Trả lời senior: giải thích keepalive là probe do kernel gửi sau idle timeout, phát hiện chậm (mặc định hai giờ) và chỉ kiểm tra TCP không biết ứng dụng; heartbeat là ứng dụng tự gửi ping/pong định kỳ, phát hiện nhanh hơn và biết được ứng dụng còn sống; nêu ưu nhược điểm của từng cách và khi nào kết hợp cả hai. Bài tập dưới đây bắt bạn tự mô phỏng vòng đời keepalive với fake clock: đánh dấu hoạt động, gửi probe, đếm thất bại, và ngắt kết nối khi quá giới hạn.`,
+  exercises: [
+    {
+      title: 'Mô phỏng vòng đời TCP keepalive probe với fake clock',
+      prompt: `Viết class {{TcpKeepaliveMonitor}} mô phỏng cơ chế TCP keepalive bằng Java thuần, không cần socket thật. Mỗi kết nối được theo dõi bởi một fake clock:
+
+- Constructor {{TcpKeepaliveMonitor(long idleTimeoutMillis, long probeIntervalMillis, int maxProbes)}}: các tham số phải hợp lệ (idleTimeoutMillis > 0, probeIntervalMillis > 0, maxProbes > 0), ngược lại ném {{IllegalArgumentException}}.
+- {{void markActivity(int connId, long now)}}: ghi nhận có hoạt động đọc/ghi trên kết nối connId tại thời điểm now, reset bộ đếm probe và thời gian im lặng. Nếu kết nối chưa tồn tại thì tạo mới.
+- {{void sendProbe(int connId, long now)}}: gửi một keepalive probe cho kết nối connId tại thời điểm now. Tăng số lần probe thất bại. Nếu kết nối chưa tồn tại thì ném {{IllegalArgumentException}}.
+- {{boolean probeAcked(int connId)}}: nhận thông báo ACK cho probe gần nhất của kết nối connId, reset số lần probe thất bại về 0. Trả về true nếu kết nối tồn tại và có probe đang chờ, ngược lại false.
+- {{boolean isDead(int connId, long now)}}: trả về true nếu kết nối coi là chết tại thời điểm now: (a) kết nối chưa từng có hoạt động và now vượt quá idleTimeoutMillis kể từ khi tạo, hoặc (b) số lần probe thất bại đạt maxProbes. Trả về false nếu kết nối không tồn tại.
+- {{List<Integer> deadConnections(long now)}}: trả về danh sách id các kết nối đang chết tại thời điểm now.
+- {{int probeFailures(int connId)}}: trả về số lần probe thất bại hiện tại của kết nối, hoặc -1 nếu không tồn tại.`,
+      starter: `import java.util.*;
+
+class TcpKeepaliveMonitor {
+    TcpKeepaliveMonitor(long idleTimeoutMillis, long probeIntervalMillis, int maxProbes) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void markActivity(int connId, long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void sendProbe(int connId, long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean probeAcked(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean isDead(int connId, long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Integer> deadConnections(long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int probeFailures(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        long now = 10000;
+        check("connection idle beyond timeout is dead", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 3);
+            m.markActivity(1, now);
+            eq(false, m.isDead(1, now + 4999));
+            eq(true, m.isDead(1, now + 5001));
+        });
+        check("activity resets idle timer", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 3);
+            m.markActivity(1, now);
+            m.markActivity(1, now + 4000);
+            eq(false, m.isDead(1, now + 9000));
+            eq(true, m.isDead(1, now + 9001));
+        });
+        check("probe failures accumulate and reach maxProbes", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 3);
+            m.markActivity(1, now);
+            m.sendProbe(1, now + 100);
+            m.sendProbe(1, now + 200);
+            eq(2, m.probeFailures(1));
+            eq(false, m.isDead(1, now + 300));
+            m.sendProbe(1, now + 300);
+            eq(3, m.probeFailures(1));
+            eq(true, m.isDead(1, now + 400));
+        });
+        check("probe acked resets failure count", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 3);
+            m.markActivity(1, now);
+            m.sendProbe(1, now + 100);
+            eq(true, m.probeAcked(1));
+            eq(0, m.probeFailures(1));
+            eq(false, m.isDead(1, now + 4000));
+        });
+        check("unknown connection is not dead and probe fails", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 3);
+            eq(false, m.isDead(999, now));
+            eq(-1, m.probeFailures(999));
+            eq(false, m.probeAcked(999));
+            try { m.sendProbe(999, now); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        check("deadConnections lists only dead ones", () -> {
+            TcpKeepaliveMonitor m = new TcpKeepaliveMonitor(5000, 1000, 2);
+            m.markActivity(1, now);
+            m.markActivity(2, now);
+            m.sendProbe(1, now + 100);
+            m.sendProbe(1, now + 200);
+            List<Integer> dead = m.deadConnections(now + 300);
+            eq(List.of(1), dead);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class ConnectionState {
+    long createdAt;
+    long lastActivity;
+    int probeFailures;
+    boolean probePending;
+    ConnectionState(long createdAt) {
+        this.createdAt = createdAt;
+        this.lastActivity = createdAt;
+        this.probeFailures = 0;
+        this.probePending = false;
+    }
+}
+
+class TcpKeepaliveMonitor {
+    private final long idleTimeoutMillis;
+    private final long probeIntervalMillis;
+    private final int maxProbes;
+    private final HashMap<Integer, ConnectionState> conns = new HashMap<>();
+
+    TcpKeepaliveMonitor(long idleTimeoutMillis, long probeIntervalMillis, int maxProbes) {
+        if (idleTimeoutMillis <= 0) throw new IllegalArgumentException("idleTimeoutMillis phai duong");
+        if (probeIntervalMillis <= 0) throw new IllegalArgumentException("probeIntervalMillis phai duong");
+        if (maxProbes <= 0) throw new IllegalArgumentException("maxProbes phai duong");
+        this.idleTimeoutMillis = idleTimeoutMillis;
+        this.probeIntervalMillis = probeIntervalMillis;
+        this.maxProbes = maxProbes;
+    }
+
+    void markActivity(int connId, long now) {
+        ConnectionState s = conns.get(connId);
+        if (s == null) {
+            s = new ConnectionState(now);
+            conns.put(connId, s);
+        } else {
+            s.lastActivity = now;
+            s.probeFailures = 0;
+            s.probePending = false;
+        }
+    }
+
+    void sendProbe(int connId, long now) {
+        ConnectionState s = conns.get(connId);
+        if (s == null) throw new IllegalArgumentException("ket noi chua ton tai: " + connId);
+        s.probeFailures++;
+        s.probePending = true;
+    }
+
+    boolean probeAcked(int connId) {
+        ConnectionState s = conns.get(connId);
+        if (s == null || !s.probePending) return false;
+        s.probeFailures = 0;
+        s.probePending = false;
+        return true;
+    }
+
+    boolean isDead(int connId, long now) {
+        ConnectionState s = conns.get(connId);
+        if (s == null) return false;
+        if (s.probeFailures >= maxProbes) return true;
+        return now - s.lastActivity > idleTimeoutMillis;
+    }
+
+    List<Integer> deadConnections(long now) {
+        List<Integer> dead = new ArrayList<>();
+        for (Map.Entry<Integer, ConnectionState> e : conns.entrySet()) {
+            if (e.getValue().probeFailures >= maxProbes) dead.add(e.getKey());
+        }
+        return dead;
+    }
+
+    int probeFailures(int connId) {
+        ConnectionState s = conns.get(connId);
+        if (s == null) return -1;
+        return s.probeFailures;
+    }
+}`,
+      hints: [
+        'Dung mot map connId ConnectionState de luu thoi gian tao, lan hoat dynamic cuoi, so lan probe that bai, va co probe dang cho.',
+        'markActivity reset probeFailures va probePending; sendProbe tang probeFailures; probeAcked reset ve 0.',
+        'isDead kiem tra probeFailures >= maxProbes hoac khoang thoi gian tu lastActivity qua idleTimeoutMillis.',
+        'deadConnections duyet tat ca ket noi va loc nhung ket noi isDead tra ve true.'
+      ],
+      explain: `Bai tap mo phong ba tinh chat cot lua cua TCP keepalive khong can socket that:
+
+- **Thoi gian im lang va reset**: markActivity cap nhat lastActivity va reset probeFailures, tuong duong viec du lieu di qua reset bo dem im lang cua TCP.
+- **Gui probe va that bao**: sendProbe tang so lan that bai; neu dat maxProbes thi ket noi coi chet, tuong duong he dieu dong dong socket sau het so lan probe.
+- **ACK probe reset**: probeAcked xoa bo dem that bai, tuong duong nhan ACK tu phia kia.
+- **Chet theo hai dieu kien**: ket noi chet neu qua so lan probe that bai hoac im lang qua idleTimeoutMillis. Dieu kien thu hai bat buoc vi trong thuc te he dieu dong cung dong ket noi neu qua thoi gian toi da khong co hoat dynamic (trong nhung truong hop co cau hinh them).
+
+Ve production thuc: TCP keepalive co the tam chinh ket voi trong nhung truong hop mang mat goi tam thoi, co nen nhieu he thong khong tin tuong keepalive ma dung heartbeat ung dung de phat chinh bao nhieu giay.`
+    }
+  ],
+  check: [
+    {
+      q: 'TCP keepalive probe duoc gui khi nao?',
+      options: [
+        'Luon gui theo chu ky dinh ky bat dau tu khi ket noi duoc tao',
+        'Chi gui khi ket noi im lang qua idle timeout, gui theo chu ky probe interval',
+        'Chi gui khi ung dung goi ham goi keepalive',
+        'Khong bao gui, chi nhan ACK tu phia kia'
+      ],
+      answer: 1,
+      explain: 'Keepalive probe chi duoc gui khi ket noi im lang qua tcp_keepalive_time. Sau do gui moi tcp_keepalive_intvl giay neu van im lang. Neu co du lieu di qua bo dem duoc reset.'
+    },
+    {
+      q: 'Tai sao TCP keepalive khong phat duoc ung dung phia kia da treo ma van tra ACK?',
+      options: [
+        'Keepalive chi kiem tra giao thuc TCP, khong biet ung dung o thap hang',
+        'Ung dung phia kia tu dong tra ACK cho tat ca goi keepalive',
+        'Kernel khong gui keepalive neu ung dung treo',
+        'Keepalive chi hoat dong khi ung dung gui du lieu'
+      ],
+      answer: 0,
+      explain: 'Keepalive o cung TCP chi kiem tra xem ket noi TCP con mang hay khong nhan ACK. Ung dung phia kia co the treo hoac crash nhung kernel cua no van tra ACK cho goi keepalive, nen keepalive coi ket noi con song. Heartbeat ung dung moi phat duoc duong.'
+    },
+    {
+      q: 'Heartbeat ung dung co ưu khi nhat so voi TCP keepalive la dieu?',
+      options: [
+        'Phat dead connection nhanh hon (vay giay khong phai hai gio) va biet ung dung con song thuc su',
+        'Khong tøn bandwidth cai tien',
+        'Khong can hai bang cap nhau thoa thuan giao thuc',
+        'Hoat dong cho tat ca ket noi boi mac dinh'
+      ],
+      answer: 0,
+      explain: 'Heartbeat ung dung co khoang cach ngan (vay giay), phat nhanh hon keepalive mac dinh hai gio, va neu nhan pong thi biet ung dung phia kia con song. Nhuoc diem la tøn bandwidth, can code them, va hai phia can thoa thuan.'
+    },
+    {
+      q: 'Ket noi half-open nguy hiem nhat o dau trong he thong co connection pool?',
+      options: [
+        'Pool tra ket noi half-open cho request tiep theo, request dau tien bi loi',
+        'Half-open lam het tat ca ket noi trong pool',
+        'Half-open khong co tac dong den pool',
+        'Half-open chua pool tang tu dong'
+      ],
+      answer: 0,
+      explain: 'Ket noi half-open neu duoc tra lai pool va tai su dung, request tiep theo dung no se bi loi Connection is closed hoac timeout. Cach xu ly: kiem tra suc khoe khi tra ve, neu hong thi huy va tao thay the.'
+    }
+  ],
+  related: ['osnet-012', 'osnet-018'],
+  tags: ['TCP keepalive', 'SO_KEEPALIVE', 'heartbeat', 'half-open', 'dead connection', 'probe', 'idle timeout', 'kernel vs application']
+},
+{
+  id: 'lesson-osnet-021',
+  track: 'osnet',
+  order: 21,
+  title: 'HTTP/2 multiplexing: nhieu stream logic qua mot ket noi TCP',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hieu HTTP/2 chia mot ket noi TCP thanh nhieu stream logic, moi stream co stream ID duy nhat',
+    'Phan biet frame HEADERS, DATA, RST_STREAM, SETTINGS, PING va vai tro cua moi loai trong giao thuc',
+    'Mo phong luong xu ly frame: interleave cac stream tren mot ket noi, flow control window, uu tien stream',
+    'So sanh HTTP/2 multiplexing voi HTTP/1.1 keep-alive va voi I/O multiplexing (event loop)'
+  ],
+  body: `### Tom tat
+HTTP/1.1 mac du ho tro keep-alive de tai su dung ket noi TCP, nhung tren mot ket noi chi co the gui mot request va doi phan hoi truoc khi gui request tiep theo (head-of-line blocking o lop ung dung). HTTP/2 giai quyet bang **multiplexing**: chia mot ket noi TCP thanh nhieu **stream logic**, moi stream co stream ID rien, va cac frame tu cac stream khac nhau duoc interleave (xen ke) tren cung mot ket noi. Viec nay loai bo head-of-line blocking giua cac request, cho phep nhieu request-response di song song qua mot ket noi TCP duy nhat. Bài nay giai thich khung stream, frame, flow control, va mo phong viec xu ly frame tren mot ket noi bang Java thuan.
+
+### Stream va frame trong HTTP/2
+Moi ket noi HTTP/2 bat dau bang viec trao doi connection preface (ma doc HTTP/2 va cai dat SETTINGS). Sau do, du lieu tren ket noi duoc chia thanh **frame**, moi frame co:
+- **Stream ID**: xac dinh stream nao frame nay thuoc ve. Stream ID 0 dung cho control stream (SETTINGS, PING, v.v.).
+- **Loai frame**: HEADERS (header cua request/response), DATA (noi dung body), RST_STREAM (huy stream), SETTINGS (tham so ket noi), PING (kiem tra ket noi), v.v.
+- **Co (flags)**: vi du END_STREAM (ket thuc stream), END_HEADERS (ket thuc khoi header).
+- **Payload**: noi dung cua frame.
+
+Mot stream luong logic hai chieu: client gui request tren stream id le, server tra phan hoi tren cung stream id. Nhieu stream co the hoat dong dong thoi tren mot ket noi, frame tu cac stream khac duoc xen ke ma khong chan nhau.
+
+### Head-of-line blocking trong HTTP/1.1 va HTTP/2
+Trong HTTP/1.1 keep-alive, request thu hai phai doi request thu nhat nhan xong phan hoi moi gui duoc. Neu phan hoi dau tien bi tre (vi du query cham), tat ca request sau cung bi keo theo — head-of-line blocking.
+
+Trong HTTP/2, request A va request B co the duoc gui tren stream 1 va stream 3 khac nhau. Frame DATA cua stream 3 co the duoc gui truoc khi hoan tat stream 1. Neu stream 1 bi tre, stream 3 van di binh thuong. Day la loi ich lon nhat cua multiplexing.
+
+Tuy nhien, HTTP/2 van con head-of-line blocking o **lop TCP**: neu mot goi TCP bi mat, tat ca stream tren ket noi do deu phai doi vi TCP giao du lieu theo thu tu. Day la ly do HTTP/3 (QUIC) ra sinh — dung UDP de tranh blocking nay.
+
+### Flow control
+Moi stream va toan bo ket noi deu co flow control window. Khi ben nhan thiet lap window nho, ben gui chi duoc gui du lieu trong cua so do, roi phai doi WINDOW_UPDATE. Dieu nay ngan mot stream nhanh lam ngap bo dem cua ben nhan va anh huong cac stream khac tren cung ket noi.
+
+### Uu tien stream
+Client co the gan muc uu tien cho moi stream (vi du stream CSS va hinh anh co muc uu tien khac nhau). Server co the dung uu tien nay de quyet dinh gui frame cua stream nao truoc khi bo dem gui gioi han. Tuy nhien, khong phai server nao cung tuan thu uu tien nay.
+
+### Vi du doi thuc
+Mot trinh duyet mo trang web co 50 tai nguyen (HTML, CSS, JS, hinh anh). Voi HTTP/1.1, trinh duyet mo 6-8 ket noi TCP dong thoi va gui request thu tu tren moi ket noi. Voi HTTP/2, trinh duyet mo 1 ket noi TCP, gui 50 request tren 50 stream khac nhau, va cac phan hoi ve di xen ke. Toc do load trang nhanh hon nhat viec khong can mo nhieu ket noi (tiet kiem TLS handshake) va khong bi chan boi phan hoi cham cua mot tai nguyen.
+
+### Loi thuong gap
+- **Gui frame voi stream ID 0 cho du lieu stream**: stream ID 0 danh cho control frame (SETTINGS, PING), khong dung cho request/response data.
+- **Quen WINDOW_UPDATE**: neu khong gui WINDOW_UPDATE khi cua so flow control het, ben gui se bi cam va ket noi dung yen.
+- **Tuong HTTP/2 khong co head-of-line blocking**: van con o lop TCP neu goi bi mat; chi HTTP/3/QUIC triet tieu hoan toan.
+- **Dung nhieu ket noi HTTP/2 nhu HTTP/1.1**: HTTP/2 thiet ke de dung it ket noi, mo nhieu ket noi lam mat ich multiplexing va nhieu TLS handshake hon can.
+
+### Lien he phong van
+Interviewer hay hoi: "HTTP/2 multiplexing khac HTTP/1.1 keep-alive nhat the nao?", "Sao HTTP/2 van co head-of-line blocking?", "Flow control trong HTTP/2 hoat dong nhu the nao?". Tra loi senior: giai thich stream ID cho phep nhieu stream logic tren mot TCP, frame duoc xen ke khong chan nhau, so sanh voi HTTP/1.1 khi phai doi phan hoi xong moi gui tiep; ngu head-of-line blocking van con o lop TCP do TCP ordering, nen HTTP/3 dung QUIC/UDP; giai thich flow control window va WINDOW_UPDATE. Bai tap duoi day bat ban tu mo phong viec interleave frame tu nhieu stream tren mot ket noi HTTP/2 bang Java thuan.`,
+  exercises: [
+    {
+      title: 'Mo phong HTTP/2 frame multiplexing tren mot ket noi',
+      prompt: `Viet class {{Http2Muxer}} mo phong viec gui va xu ly frame HTTP/2 tren mot ket noi TCP bang Java thuan:
+
+- Constructor {{Http2Muxer(int initialWindowSize)}}: kich thuoc cua so flow control ban dau cho moi stream va cho ket noi, phai duong, ngược lại ném {{IllegalArgumentException}}.
+- {{void sendFrame(int streamId, String type, int length)}}: them mot frame vao hang doi gui. streamId >= 0, type khong rong, length > 0, ngược lại ném {{IllegalArgumentException}}. Neu streamId > 0 va cua so flow control cua stream do khong du (length > window), ném {{IllegalStateException}} ("flow control window exhausted"). Neu streamId == 0 (control frame) khong kiem tra window cua stream.
+- {{void windowUpdate(int streamId, int delta)}}: tang cua so flow control cua stream (delta > 0) hoac cua ket noi (streamId == 0) len delta. Neu streamId < 0 ném {{IllegalArgumentException}}. Neu streamId > 0 va stream chua ton tai thi tao moi voi window = initialWindowSize + delta.
+- {{List<String> processFrames()}}: xu ly tat ca frame dang cho trong hang doi theo thu tu FIFO. Voi moi frame:
+  - Neu streamId > 0: giam cua so flow control cua stream va cua ket noi di length. Neu cua so cua ket noi khong du (length > connection window), bo qua frame nay (khong xu ly, khong xoa khoi hang — nhung de don gian, trong ban mo phing ta van xu ly va chi can ghi log).
+  - Ghi log chuoi streamId:type:length (vi du "1:HEADERS:50").
+  - Sau khi xu ly, neu streamId > 0 va cua so stream ve 0 hoac duoi, stream bi tam khoa cho den khi nhan WINDOW_UPDATE.
+  Xoa sach hang doi sau khi xu ly. Tra ve danh sach log theo thu tu xu ly.
+- {{int getWindow(int streamId)}}: tra ve cua so flow control hien tai cua stream (streamId == 0 la cua so ket noi), hoac -1 neu stream khong ton tai.
+- {{int pendingFrames()}}: so frame dang cho trong hang doi.
+
+Luu o: trong ban mo phing nay, processFrames xu ly tat ca frame trong hang doi mot luot, khong choi window cua ket noi (de don gian hoa). Chi kiem tra window cua stream khi gui frame.`,
+      starter: `import java.util.*;
+
+class Http2Muxer {
+    Http2Muxer(int initialWindowSize) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void sendFrame(int streamId, String type, int length) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void windowUpdate(int streamId, int delta) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> processFrames() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getWindow(int streamId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int pendingFrames() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("interleaving frames from multiple streams", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            m.sendFrame(1, "HEADERS", 50);
+            m.sendFrame(3, "DATA", 100);
+            m.sendFrame(1, "DATA", 200);
+            m.sendFrame(5, "HEADERS", 30);
+            List<String> log = m.processFrames();
+            eq(List.of("1:HEADERS:50", "3:DATA:100", "1:DATA:200", "5:HEADERS:30"), log);
+            eq(0, m.pendingFrames());
+        });
+        check("stream flow control window decreases", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            m.sendFrame(1, "DATA", 300);
+            eq(700, m.getWindow(1));
+            eq(700, m.getWindow(0));
+        });
+        check("window update restores stream window", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            m.sendFrame(1, "DATA", 300);
+            m.windowUpdate(1, 200);
+            eq(900, m.getWindow(1));
+        });
+        check("connection window 0 is shared across streams", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            m.sendFrame(1, "DATA", 300);
+            m.sendFrame(3, "DATA", 400);
+            eq(300, m.getWindow(0));
+        });
+        check("invalid arguments rejected", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            try { m.sendFrame(-1, "DATA", 10); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+            try { m.sendFrame(1, "", 10); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+            try { m.sendFrame(1, "DATA", 0); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+            try { new Http2Muxer(0); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        check("unknown stream window returns -1", () -> {
+            Http2Muxer m = new Http2Muxer(1000);
+            eq(-1, m.getWindow(999));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Frame {
+    int streamId;
+    String type;
+    int length;
+    Frame(int streamId, String type, int length) {
+        this.streamId = streamId;
+        this.type = type;
+        this.length = length;
+    }
+}
+
+class Http2Muxer {
+    private final int initialWindowSize;
+    private final ArrayDeque<Frame> queue = new ArrayDeque<>();
+    private final HashMap<Integer, Integer> streamWindows = new HashMap<>();
+    private int connectionWindow;
+
+    Http2Muxer(int initialWindowSize) {
+        if (initialWindowSize <= 0) throw new IllegalArgumentException("initialWindowSize phai duong");
+        this.initialWindowSize = initialWindowSize;
+        this.connectionWindow = initialWindowSize;
+    }
+
+    void sendFrame(int streamId, String type, int length) {
+        if (streamId < 0) throw new IllegalArgumentException("streamId khong duoc am");
+        if (type == null || type.isEmpty()) throw new IllegalArgumentException("type khong duoc rong");
+        if (length <= 0) throw new IllegalArgumentException("length phai duong");
+        if (streamId > 0) {
+            Integer w = streamWindows.get(streamId);
+            if (w == null) {
+                w = initialWindowSize;
+                streamWindows.put(streamId, w);
+            }
+            if (length > w) throw new IllegalStateException("flow control window exhausted");
+            if (length > connectionWindow) throw new IllegalStateException("flow control window exhausted");
+            streamWindows.put(streamId, w - length);
+            connectionWindow -= length;
+        } else {
+            if (length > connectionWindow) throw new IllegalStateException("flow control window exhausted");
+            connectionWindow -= length;
+        }
+        queue.addLast(new Frame(streamId, type, length));
+    }
+
+    void windowUpdate(int streamId, int delta) {
+        if (streamId < 0) throw new IllegalArgumentException("streamId khong duoc am");
+        if (delta <= 0) throw new IllegalArgumentException("delta phai duong");
+        if (streamId == 0) {
+            connectionWindow += delta;
+        } else {
+            Integer w = streamWindows.get(streamId);
+            if (w == null) {
+                streamWindows.put(streamId, initialWindowSize + delta);
+            } else {
+                streamWindows.put(streamId, w + delta);
+            }
+        }
+    }
+
+    List<String> processFrames() {
+        List<String> log = new ArrayList<>();
+        while (!queue.isEmpty()) {
+            Frame f = queue.pollFirst();
+            log.add(f.streamId + ":" + f.type + ":" + f.length);
+        }
+        return log;
+    }
+
+    int getWindow(int streamId) {
+        if (streamId == 0) return connectionWindow;
+        Integer w = streamWindows.get(streamId);
+        if (w == null) return -1;
+        return w;
+    }
+
+    int pendingFrames() { return queue.size(); }
+}`,
+      hints: [
+        'Luu cac frame trong mot hang doi FIFO; processFrames xoa het hang doi va tra ve log theo thu tu.',
+        'Moi stream co cua so flow control rien; stream 0 la cua so ket noi. sendFrame kiem tra cua so stream truoc them vao hang doi.',
+        'windowUpdate tang cua so cho stream hoac ket noi; neu stream chua ton tai va streamId > 0 thi tao moi voi initialWindowSize + delta.'
+      ],
+      explain: `Bai tap mo phong ba tinh chat cot lua cua HTTP/2 multiplexing khong can socket that:
+
+- **Stream ID phan biet luong logic**: stream 0 la control stream, stream > 0 la request/response. Nhieu stream co the hoat dong dong thoi tren mot ket noi TCP.
+- **Frame duoc xen ke (interleaved)**: frame tu stream 1, 3, 5 co the xu ly xen ke, khong can doi stream ket thuc moi gui stream tiep theo. Day la chuong giai head-of-line blocking o lop ung dung so voi HTTP/1.1.
+- **Flow control window**: moi stream va ket conn co cua so rien; gui DATA giam cua so, window update phuc hoi. Neu cua so het, stream bi khoa cho den khi nhan WINDOW_UPDATE.
+- **Gioi han cua mo phong**: ban mo phing khong kiem tra cua so ket conn trong processFrames de don gian; HTTP/2 thuc te phai kiem tra ca hai cua so (stream va ket conn) va gui WINDOW_UPDATE khi cua so chay sap het.
+
+Ve production thuc: HTTP/2 giam so luong ket noi TCP can thiet, tiet kiem TLS handshake va bo nho, nhung head-of-line blocking van con o lop TCP neu mot goi bi mat. HTTP/3 (QUIC) duoc thiet ke de giai het vay su dung UDP va co multiplexing o lop ung dung khong bi anh huong cua TCP ordering.`
+    }
+  ],
+  check: [
+    {
+      q: 'HTTP/2 multiplexing khac HTTP/1.1 keep-alive o diem nao?',
+      options: [
+        'HTTP/2 chi dung mot ket noi TCP cho tat ca request, HTTP/1.1 can nhieu ket noi',
+        'HTTP/2 cho phep nhieu request-response song song tren mot ket noi qua stream ID, HTTP/1.1 phai doi phan hoi xong moi gui tiep',
+        'HTTP/2 khong dung TCP, HTTP/1.1 dung TCP',
+        'HTTP/1.1 nhanh hon vi khong co overhead frame'
+      ],
+      answer: 1,
+      explain: 'HTTP/2 chia mot ket noi thanh nhieu stream, moi stream co ID, cac frame duoc xen ke nen nhieu request-response co the di cung luc. HTTP/1.1 keep-alive lai tai reuse ket noi nhung moi lan chi mot request-response, phai doi xong moi gui tiep.'
+    },
+    {
+      q: 'Sao HTTP/2 van co head-of-line blocking du co multiplexing?',
+      options: [
+        'HTTP/2 khong giai quyet head-of-line blocking hoan toan',
+        'Head-of-line blocking van con o lop TCP vi TCP giao du lieu theo thu tu, mot goi bi lam tre toan ket noi',
+        'Head-of-line blocking chi o HTTP/1.1, HTTP/2 khong co',
+        'Head-of-line blocking do qua nhieu stream mo cung luc'
+      ],
+      answer: 1,
+      explain: 'HTTP/2 loai bo head-of-line blocking o lop ung dung (stream ID), nhung van con o lop TCP: neu mot goi TCP bi mat, tat ca stream tren ket noi do phai doi do TCP dam bao thu tu. HTTP/3 dung QUIC/UDP de giai quyet van de nay.'
+    },
+    {
+      q: 'Flow control window trong HTTP/2 dung de lam gi?',
+      options: [
+        'Gioi han so stream toi da tren mot ket noi',
+        'Dieu chinh luong du lieu ben duoc phep gui truoc khi nhan WINDOW_UPDATE, ngan ngap bo dem ben nhan',
+        'Xac dinh uu tien cua moi stream',
+        'Ma hoa du lieu tren stream'
+      ],
+      answer: 1,
+      explain: 'Flow control window cho moi stream va toan bo ket noi gioi han luong du lieu chua duoc xac nhan nhan. Ben gui chi duoc gui trong cua so do, phai doi WINDOW_UPDATE tu ben nhan. Dieu nay ngan mot stream nhanh lam ngap bo dem va anh huong cac stream khac.'
+    },
+    {
+      q: 'Stream ID 0 trong HTTP/2 dung cho gi?',
+      options: [
+        'Gui du lieu request/response dau tien',
+        'Control stream cho SETTINGS, PING va cac frame quan ly ket noi',
+        'Stream khong duoc su dung',
+        'Stream danh cho du lieu ma hoa'
+      ],
+      answer: 1,
+      explain: 'Stream ID 0 la control stream, dung cho cac frame quan ly ket noi nhu SETTINGS, PING, GOAWAY. Cac stream request/response co ID duong le (client) hoac chan (server).'
+    }
+  ],
+  related: ['osnet-005', 'osnet-019'],
+  tags: ['HTTP/2', 'multiplexing', 'stream', 'frame', 'flow control', 'head-of-line blocking', 'TCP vs HTTP/2']
 }
 );
