@@ -243,3 +243,4 @@
 .view-sim .sim-layout { grid-template-columns: minmax(0, 1fr); }
 .view-sim .sim-layout > *, .view-sim .sim-mount .card { min-width: 0; max-width: 100%; }
 .view-sim .sim-paging-grid { overflow-x: auto; }
+.view-sim .sim-gc-log-table { display: block; max-width: 100%; overflow-x: auto; }
