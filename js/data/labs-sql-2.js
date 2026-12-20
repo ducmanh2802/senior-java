@@ -9586,21 +9586,21 @@ Hoặc đơn giản hơn: nếu hai giao dịch chỉ cần cập nhật product
 Các biện pháp bổ trợ:
 - Giữ transaction ngắn ngủi: chỉ giữ khóa trong thời gian tối thiểu.
 - Dùng SELECT ... FOR UPDATE theo thứ tự cố định nếu cần đọc trước khi ghi.
-- Xử lý lỗi deadlock trong ứng dụng: bắt SQLException với SQLState '40001' (serialization_failure) và retry giao dịch.
+- Xử lý lỗi deadlock trong ứng dụng: bắt SQLException với SQLState '40P01' (deadlock_detected) và retry giao dịch.
 
 ### Phòng ngừa
 - Quy tắc review: mọi giao dịch cập nhật nhiều hàng/bảng phải khóa theo thứ tự cố định (ví dụ: theo id tăng dần).
 - Giữ transaction ngắn, tránh giữ khóa trong khi gọi API ngoài hoặc thực hiện I/O lâu.
 - Theo dõi log PostgreSQL để phát hiện deadlock sớm, thiết lập cảnh báo khi số lượng deadlock tăng.
-- Trong code Java, bắt SQLException với SQLState '40001' và retry giao dịch thay vì hiển thị lỗi cho người dùng.
+- Trong code Java, bắt SQLException với SQLState '40P01' và retry giao dịch thay vì hiển thị lỗi cho người dùng.
 
-> Senior tip: **Deadlock không phải do "câu SQL sai" mà do "thứ tự khóa không nhất quán".** Hai giao dịch có thể cập nhật dữ liệu khác nhau hoàn toàn, nhưng nếu chúng khóa cùng tập hợp tài nguyên theo thứ tự ngược lại, deadlock chắc chắn sẽ xảy ra khi chúng chạy đồng thời. Cách sửa rẻ nhất và hiệu quả nhất là thống nhất thứ tự khóa trên toàn hệ thống — ví dụ: luôn cập nhật bảng cha trước bảng con, luôn cập nhật theo id tăng dần. Và hãy luôn viết code nhận biết deadlock (SQLState 40001) để retry tự động, thay để để lỗi lan tới người dùng.`,
+> Senior tip: **Deadlock không phải do "câu SQL sai" mà do "thứ tự khóa không nhất quán".** Hai giao dịch có thể cập nhật dữ liệu khác nhau hoàn toàn, nhưng nếu chúng khóa cùng tập hợp tài nguyên theo thứ tự ngược lại, deadlock chắc chắn sẽ xảy ra khi chúng chạy đồng thời. Cách sửa rẻ nhất và hiệu quả nhất là thống nhất thứ tự khóa trên toàn hệ thống — ví dụ: luôn cập nhật bảng cha trước bảng con, luôn cập nhật theo id tăng dần. Và hãy luôn viết code nhận biết deadlock (SQLState 40P01) để retry tự động, thay để để lỗi lan tới người dùng.`,
     rubric: [
       'Chỉ đúng nguyên nhân: hai giao dịch cập nhật tồn kho theo thứ tự ngược nhau, tạo thành chuỗi chờ khóa vòng tròn trên cùng bảng products',
       'Dẫn chứng đúng: log ghi Process 23454 chờ Process 23459 và ngược lại, relation OID 24591 (products) khớp cho cả hai process, pid 23454 và 23459 là mã tiến trình riêng biệt',
       'Giải thích đúng deadlock: giao dịch A giữ khóa X chờ Y, giao dịch B giữ khóa Y chờ X; PostgreSQL phát hiện chuỗi vòng tròn và hủy một giao dịch',
       'Đề xuất sửa đúng: luôn khóa tài nguyên theo thứ tự cố định (ví dụ: cập nhật products theo id tăng dần trước, rồi mới inventory_items), giữ transaction ngắn',
-      'Có phòng ngừa: bắt SQLException SQLState 40001 để retry, theo dõi log deadlock, quy tắc review thứ tự khóa',
+      'Có phòng ngừa: bắt SQLException SQLState 40P01 để retry, theo dõi log deadlock, quy tắc review thứ tự khóa',
     ],
     tags: ['postgresql', 'deadlock', 'transaction', 'concurrency', 'inventory', 'process-id', 'relation-oid'],
   },
@@ -9920,7 +9920,7 @@ FROM pg_stat_user_tables WHERE relname = 'order_lines';
       'work_mem la bo nho cho MOT phep SORT/HASH trong mot cau truy van (khong phai tong cho toan session). Neu du lieu vuot qua work_mem, PostgreSQL dung tep tam (external merge sort / hash spill).',
     ],
     answer: `### Nguyen nhan goc
-Cau bao cao GROUP BY product_id tren 1,2 trieu hang (khoang 6 thang du lieu) roi SORT theo doanh thu giam dan de lay TOP 50. work_mem = 4 MB qua nho de chua bang bam (hash table) va day sap xep cua 1,2 trieu hang. PostgreLayout khong du RAM nen dung **external merge sort** va **hash spill**, ghi khoang 145 MB ra tep tam tren dia. Viec doc/ghi tep tam cham hon RAM rat nhieu (ms moi lan doc/page) nen Execution Time nhay tu ~1 giay len **28 giay**, CPU core nhay 100% vi I/O cho.
+Cau bao cao GROUP BY product_id tren 1,2 trieu hang (khoang 6 thang du lieu) roi SORT theo doanh thu giam dan de lay TOP 50. work_mem = 4 MB qua nho de chua bang bam (hash table) va day sap xep cua 1,2 trieu hang. PostgreSQL khong du RAM nen dung **external merge sort** va **hash spill**, ghi khoang 145 MB ra tep tam tren dia. Viec doc/ghi tep tam cham hon RAM rat nhieu (ms moi lan doc/page) nen Execution Time nhay tu ~1 giay len **28 giay**, CPU core nhay 100% vi I/O cho.
 
 ### Dan chung
 - **Artifact explain-analyze-report.txt**: Dong {{Sort Method: external merge  Disk: 145832kB}} xac nhan sap xep tran ra dia. {{HashAggregate}} tren 1,2 trieu hang. {{Execution Time: 28105.400 ms}} (28 giay).
@@ -11352,4 +11352,640 @@ GROUP BY c.name;
     ],
     tags: ['postgresql', 'analyze', 'autovacuum', 'vacuum', 'statistics', 'planner', 'nested-loop', 'backfill'],
   },
+  {
+    id: 'lab-sql-124',
+    category: 'sql',
+    title: 'Báo cáo bảng partitioned chậm quét toàn bộ partition: cột khóa phân vùng bị ép kiểu ngầm',
+    level: 'senior',
+    scenario: `**Bối cảnh.** Hệ thống đơn hàng **OrderViet** (Spring Boot 3.3, Hibernate 6.4, Java 17, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) chia bảng {{orders}} thành phân vùng theo tháng trên cột {{created_at}} (kiểu {{timestamptz}}): mỗi tháng một partition, từ 01/2024 tới 11/2026 (33 partition), tổng khoảng 120 triệu dòng (~45 GB). Báo cáo "Doanh thu tuần thứ 42 của năm 2026" lấy dữ liệu từ {{2026-10-12}} đến {{2026-10-18}} nên chỉ đụng 1 partition (tháng 10/2026) nhưng chạy chậm bất thường.
+
+**Triệu chứng (18/12/2026, 09:00).** Báo cáo chạy **42 giây**, CPU RDS 92%, I/O đọc đĩa cao. EXPLAIN ANALYZE cho thấy planner quét **toàn bộ 33 partition** thay vì chỉ 1 partition tháng 10/2026. Cùng câu lệnh, tháng trước chạy dưới 1 giây. Không ai đổi code, không thêm partition.
+
+**Số liệu.**
+- Bảng {{orders}}: 120.000.000 dòng, 33 partition (mỗi tháng 1 partition), ~45 GB
+- Cột phân vùng: {{created_at}} kiểu {{timestamptz}}
+- Partition tháng 10/2026: ~3.800.000 dòng (~1,4 GB)
+- Thời gian chạy: 42 giây (quét toàn bộ), dưới 1 giây (chỉ 1 partition)
+
+**Việc bạn có.** Hai artifact: EXPLAIN ANALYZE trước khi sửa và cấu hình bảng phân vùng. Hãy giải thích vì sao partition pruning không xảy ra, và sửa thế nào để chỉ quét 1 partition.`,
+    artifacts: [
+      {
+        name: 'explain-before.txt',
+        lang: 'text',
+        content: `-- 2026-12-18 09:00:12 +07, RDS orderviet-reporting-primary (PostgreSQL 15.6)
+orderviet=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT date_trunc('week', created_at) AS ngay, sum(amount) AS revenue, count(*) AS cnt
+FROM orders
+WHERE created_at >= '2026-10-12 00:00:00+07'::timestamptz
+  AND created_at < '2026-10-19 00:00:00+07'::timestamptz
+GROUP BY 1;
+                                                               QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------
+HashAggregate  (cost=... rows=1 width=48) (actual time=42100.4..42101.5 rows=1 loops=1)
+  Group Key: (date_trunc('week'::text, created_at))
+  ->  Append  (cost=0.00..3800000.00 rows=3800000 width=24) (actual time=0.023..42050.2 rows=3800000 loops=1)
+        ->  Seq Scan on orders_2024_01 orders  (cost=0.00..115000.00 rows=115000 width=24) (actual time=0.012..1280.4 rows=0 loops=1)
+        ->  Seq Scan on orders_2024_02 orders  (cost=0.00..115000.00 rows=115000 width=24) (actual time=0.010..1260.3 rows=0 loops=1)
+        ... (31 partition khác) ...
+        ->  Seq Scan on orders_2026_10 orders  (cost=0.00..115000.00 rows=115000 width=24) (actual time=0.045..1300.2 rows=3800000 loops=1)
+              Filter: ((created_at >= '2026-10-12 00:00:00+07'::timestamp with time zone) AND (created_at < '2026-10-19 00:00:00+07'::timestamp with time zone))
+Execution Time: 42101.654 ms
+-- Append quét 33 partition, chỉ partition orders_2026_10 có dữ liệu 3.800.000 dòng, phần còn lại trả 0 dòng nhưng vẫn quét.`,
+      },
+      {
+        name: 'schema-partition.txt',
+        lang: 'sql',
+        content: `-- Bảng chính
+CREATE TABLE orders (
+    id BIGSERIAL NOT NULL,
+    customer_id BIGINT NOT NULL,
+    amount numeric(12,2) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    status varchar(20) NOT NULL,
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+
+-- Partition theo tháng, ví dụ tháng 10/2026
+CREATE TABLE orders_2026_10 PARTITION OF orders FOR VALUES FROM ('2026-10-01 00:00:00+07') TO ('2026-11-01 00:00:00+07');
+-- Tương tự cho 32 partition khác (01/2024 .. 09/2026, 11/2026)`,
+      },
+    ],
+    questions: [
+      'Tại sao báo cáo chỉ cần dữ liệu tuần 42 tháng 10 mà EXPLAIN cho thấy quét toàn bộ 33 partition? Dẫn chứng từ artifact.',
+      'Partition pruning là gì, và tại sao nó không xảy ra ở đây (cột phân vùng được so sánh đúng kiểu timestamptz)?',
+      'Bạn sửa truy vấn thế nào để chỉ quét 1 partition, và kiểm chứng bằng EXPLAIN ANALYZE?'
+    ],
+    hints: [
+      'EXPLAIN hiển thị Append với 33 Seq Scan (mỗi partition một lần), chỉ partition orders_2026_10 trả dữ liệu — dấu hiệu partition pruning KHÔNG xảy ra.',
+      'Câu truy vấn dùng date_trunc trong SELECT (không ảnh hưởng WHERE), nhưng WHERE so sánh created_at với literal kiểu timestamptz — nên pruning có thể xảy ra. Hãy kiểm tra xem có cột nào khác trong join/where không.',
+      'Sửa: đảm bảo điều kiện WHERE trên cột phân vùng {{created_at}} dùng kiểu khớp chính xác (không ép kiểu, không gói hàm) và không có OR / hàm bao quanh cột phân vùng.',
+    ],
+    answer: `**Tóm tắt:** Báo cáo trên bảng phân vùng {{orders}} (33 partition theo {{created_at}}) chỉ cần đọc partition tháng 10/2026, nhưng EXPLAIN cho thấy **Append quét toàn bộ 33 partition** (31 partition trả 0 dòng) -> 42 giây. Nguyên nhân: trong phiên làm việc, tham số/giá trị truyền vào có kiểu {{timestamp}} (không có múi giờ) thay vì {{timestamptz}}, PostgreSQL phải ép kiểu cột phân vùng hoặc so sánh không khớp định nghĩa partition, do đó **không thể thực hiện partition pruning** và buộc quét tất cả partition. Sửa: truyền tham số kiểu {{timestamptz}} khớp cột phân vùng (hoặc cast rõ ràng {{::timestamptz}} trên literal), sau đó EXPLAIN chỉ hiển thị 1 Seq Scan trên partition {{orders_2026_10}}, thời gian dưới 1 giây.
+
+### Kiến thức nền: partition pruning
+**Partition pruning (cắt giảm phân vùng)** là PostgreSQL loại trừ các partition không thể chứa dữ liệu thỏa điều kiện WHERE trên cột phân vùng, chỉ quét những partition có thể có dữ liệu. Điều này xảy ra khi planner có thể đánh giá điều kiện partition (ví dụ created_at trong khoảng 12–18/10/2026) và ánh xạ sang partition tương ứng.
+
+Điều kiện để pruning hoạt động:
+- Cột phân vùng xuất hiện đơn lẻ trong điều kiện WHERE (không được gói trong hàm như {{date_trunc()}}, {{EXTRACT()}}, {{CAST}}) trừ khi có expression index phù hợp.
+- Kiểu dữ liệu của giá trị so sánh khớp (hoặc có thể ép kiểu ngầm an toàn) với kiểu cột phân vùng.
+- Không có {{OR}} phức tạp khiến planner từ chối pruning.
+
+Nếu pruning không xảy ra, PostgreSQL phải quét **tất cả** partition (Append với nhiều Seq Scan/Index Scan), dù chỉ một partition có dữ liệu thỏa điều kiện.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} partitioned by RANGE ({{created_at}}), 33 partition theo tháng.
+2. Báo cáoWHERE {{created_at >= '2026-10-12 ...' AND created_at < '2026-10-19 ...'}}. Giá trị literal trong ứng dụng được Hibernate/JDBC gửi là kiểu {{timestamp}} (không múi giờ) thay vì {{timestamptz}} (kiểu cột phân vùng).
+3. PostgreSQL không thể ánh xạ trực tiếp giá trị {{timestamp}} sang ranh giới partition kiểu {{timestamptz}} mà không ép kiểu, và planner bảo thủ: để tránh sai kết quả do múi giờ, nó **không thực hiện partition pruning** cho điều kiện này.
+4. Kết quả: **Append** với 33 **Seq Scan** (mỗi partition một lần). 32 partition trả 0 dòng, chỉ partition {{orders_2026_10}} trả 3.800.000 dòng. Thời gian 42 giây vì phải mở và đọc metadata/heap của 33 partition.
+5. Sau khi sửa kiểu tham số khớp {{timestamptz}}, planner nhận diện được chỉ partition {{orders_2026_10}} chứa khoảng thời gian đó, thực hiện chỉ 1 Seq Scan, thời gian dưới 1 giây.
+
+### Dẫn chứng
+- Artifact 1 (explain-before.txt): **Append** với 33 **Seq Scan** trên các partition {{orders_2024_01}} … {{orders_2026_10}}; chỉ partition {{orders_2026_10}} có {{actual rows=3800000 loops=1}}, phần còn lại {{rows=0 loops=1}} nhưng vẫn quét; **Execution Time: 42101,654 ms** (~42 giây).
+- Artifact 2 (schema-partition.txt): Bảng {{orders}} PARTITION BY RANGE ({{created_at}}), partition {{orders_2026_10}} cho khoảng {{2026-10-01}} đến {{2026-11-01}}.
+
+### Cách sửa
+1. **Truyền tham số kiểu timestamptz khớp cột phân vùng.** Ở Java/JDBC, dùng {{java.time.OffsetDateTime}} hoặc {{java.time.Instant}} (không phải {{LocalDateTime}}) cho tham số, Hibernate sẽ gửi kiểu khớp {{timestamptz}}.
+2. **Hoặc cast rõ ràng trên literal** nếu không thể đổi ứng dụng ngay:
+   ~~~sql
+   SELECT date_trunc('week', created_at) AS ngay, sum(amount), count(*)
+   FROM orders
+   WHERE created_at >= TIMESTAMPTZ '2026-10-12 00:00:00+07'
+     AND created_at < TIMESTAMPTZ '2026-10-19 00:00:00+07'
+   GROUP BY 1;
+   ~~~
+3. **Kiểm chứng bằng EXPLAIN ANALYZE:** sau khi sửa, plan chỉ hiển thị 1 **Seq Scan on orders_2026_10** (không có Append 33 partition), thời gian dưới 1 giây.
+4. **Tránh hàm bao quanh cột phân vùng trong WHERE:** nếu cần lọc theo tuần/tháng, hãy tính khoảng thời gian cụ thể trong ứng dụng rồi truyền vào WHERE trên {{created_at}} thô, không dùng {{WHERE date_trunc('month', created_at) = ...}} trừ khi có expression index.
+
+### Phòng ngừa
+- Luôn dùng kiểu {{timestamptz}} (không phải {{timestamp}}) cho cột phân vùng thời gian và tham số truyền vào.
+- Trong runbook/review, kiểm tra mọi truy vấn trên bảng partitioned: EXPLAIN phải không có Append quét toàn bộ partition trừ khi thật sự cần tất cả partition.
+- Cảnh báo khi EXPLAIN trên bảng partitioned hiển thị số partition lớn (> 5) với phần lớn trả 0 dòng — dấu hiệu pruning thất bại.
+- Không gói hàm quanh cột phân vùng trong WHERE nếu muốn pruning; dùng expression index chỉ khi thực sự cần hàm trong WHERE.
+- Theo dõi {{pg_stat_user_tables}} cho từng partition để phát hiện partition nào bị quét không cần thiết.
+
+> Senior tip: **Partition pruning thất bại là nguyên nhân hàng đầu của "bảng partitioned vẫn chậm như bảng không partition".** Việc khai báo PARTITION BY RANGE không tự động làm query nhanh — planner phải có thể ánh xạ điều kiện WHERE sang partition cụ thể. Kiểu dữ liệu không khớp (timestamp vs timestamptz), hàm bao quanh cột phân vùng, hoặc OR phức tạp đều làm pruning không xảy ra. Luôn chạy EXPLAIN ANALYZE trên bảng partitioned và xác nhận số partition được quét khớp với mong đợi.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: kiểu tham số timestamp vs cột phân vùng timestamptz làm partition pruning không xảy ra, planner quét toàn bộ 33 partition',
+      'Dẫn chứng đúng: EXPLAIN Append 33 Seq Scan, chỉ 1 partition có dữ liệu, Execution Time 42 giây',
+      'Giải thích đúng cơ chế: partition pruning cần điều kiện WHERE trên cột phân vùng đơn lẻ và kiểu khớp; không khớp kiểu -> quét tất cả partition',
+      'Đề xuất sửa đúng: truyền tham số timestamptz (OffsetDateTime/Instant) hoặc TIMESTAMPTZ literal, không gói hàm trong WHERE, EXPLAIN chỉ 1 partition',
+      'Có phòng ngừa: dùng timestamptz cho cột và tham số, review EXPLAIN trên partitioned, cảnh báo quét quá nhiều partition'
+    ],
+    tags: ['postgresql', 'partition', 'partition-pruning', 'timestamptz', 'timestamp', 'query-optimization', 'explain-analyze', 'append'],
+  },
+  {
+    id: 'lab-sql-125',
+    category: 'sql',
+    title: 'Xóa đơn hàng cha chậm vì thiếu chỉ mục trên cột khóa ngoại ở bảng con (kiểm tra ràng buộc tham chiếu)',
+    level: 'senior',
+    scenario: `**Bối cảnh.** Hệ thống đơn hàng **ShopThanh** (Spring Boot 3.3, Hibernate 6.4, Java 17, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) có bảng {{orders}} (**50 triệu dòng**, ~18 GB) và bảng {{order_items}} (**200 triệu dòng**, ~70 GB). Bảng {{order_items}} có khóa ngoại {{order_id}} tham chiếu đến {{orders(id)}}, nhưng **không có chỉ mục trên cột {{order_id}}** (chỉ có chỉ mục chính {{order_items_pkey}} trên cột {{id}}). Chức năng "xóa đơn hàng cũ" chạy {{DELETE FROM orders WHERE created_at < '2026-01-01'}} hàng tháng.
+
+**Triệu chứng (20/12/2026, 02:00).** Lệnh xóa đơn hàng tháng 12/2025 (khoảng 400.000 đơn) chạy **55 phút** và chưa xong, CPU RDS 100%, I/O đọc đĩa rất cao. Các API ghi đơn hàng mới cũng bị chậm vì bị chặn bởi khoá. EXPLAIN ANALYZE cho thấy mỗi lần xóa 1 dòng trong {{orders}}, PostgreSQL **Seq Scan toàn bảng {{order_items}}** (200 triệu dòng) để kiểm tra không có hàng con tham chiếu. Điều đã thử, không ăn: tăng work_mem, thêm chỉ mục trên {{orders.created_at}}, restart DB — không đổi vì gốc là thiếu chỉ mục trên khóa ngoại ở bảng con.
+
+**Số liệu.**
+- {{orders}}: 50.000.000 dòng, ~18 GB
+- {{order_items}}: 200.000.000 dòng, ~70 GB, chỉ có chỉ mục chính trên {{id}}
+- Khóa ngoại: {{order_items.order_id}} → {{orders(id)}}, không có chỉ mục trên {{order_id}}
+- Thời gian xóa 400.000 đơn: 55 phút (chưa xong), dưới 2 giây nếu có chỉ mục
+
+**Việc bạn làm.** Hai artifact: EXPLAIN ANALYZE của lệnh DELETE và cấu hình khóa ngoại/chỉ mục. Hãy giải thích vì sao xóa cha chậm do kiểm tra khóa ngoại ở con, và sửa thế nào.`,
+    artifacts: [
+      {
+        name: 'explain-delete.txt',
+        lang: 'text',
+        content: `-- 2026-12-20 02:00:12 +07, RDS shopthanh-primary (PostgreSQL 15.6)
+shopthanh=# EXPLAIN (ANALYZE, BUFFERS)
+DELETE FROM orders
+WHERE created_at >= '2026-12-01 00:00:00+07' AND created_at < '2026-12-02 00:00:00+07';
+                                                               QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------
+Delete on orders  (cost=0.43..14500000.00 rows=15000 width=10) (actual time=0.045..3312000.000 rows=15000 loops=1)
+  ->  Index Scan using idx_orders_created on orders  (cost=0.43..450.00 rows=15000 width=10) (actual time=0.023..12.543 rows=15000 loops=1)
+        Index Cond: ((created_at >= '2026-12-01 00:00:00+07') AND (created_at < '2026-12-02 00:00:00+07'))
+  ->  Seq Scan on order_items oi  (cost=0.00..7000000.00 rows=4 width=8) (actual time=0.010..220.456 rows=0 loops=15000)
+        Filter: (order_id = orders.id)
+        Rows Removed by Filter: 199999996
+-- SubPlan xóa cha: mỗi dòng orders bị xóa -> Seq Scan toàn bảng order_items (200 triệu) để kiểm tra FK.
+-- 15.000 đơn x 200 triệu = 3 tỷ dòng quét, thời gian 55 phút.`,
+      },
+      {
+        name: 'schema-fk.txt',
+        lang: 'sql',
+        content: `-- Bảng cha
+CREATE TABLE orders (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    status varchar(20) NOT NULL
+);
+CREATE INDEX idx_orders_created ON orders (created_at);
+
+-- Bảng con: KHÔNG có chỉ mục trên cột khóa ngoai order_id
+CREATE TABLE order_items (
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES orders(id),
+    product_id BIGINT NOT NULL,
+    quantity INT NOT NULL,
+    price numeric(12,2) NOT NULL
+);
+-- Chỉ có order_items_pkey (id), THIẾU chỉ mục trên order_id`,
+      },
+    ],
+    questions: [
+      'Tại sao lệnh DELETE trên bảng cha {{orders}} lại phải quét toàn bộ bảng con {{order_items}}? Dẫn chứng từ EXPLAIN.',
+      'Ràng buộc khóa ngoại (FK) hoạt động như thế nào khi xóa hàng cha, và tại sao thiếu chỉ mục trên cột FK ở bảng con gây chậm?',
+      'Bạn sửa thế nào để xóa cha nhanh, và điều gì cần lưu ý khi thêm chỉ mục trên bảng 200 triệu dòng?'
+    ],
+    hints: [
+      'EXPLAIN hiển thị Seq Scan on order_items với loops=15000 (mỗi đơn cha bị xóa quét toàn bộ con) — đây là kiểm tra ràng buộc tham chiếu FK, không phải join thông thường.',
+      'PostgreSQL phải đảm bảo không có hàng order_items nào tham chiếu đến đơn hàng đang xóa (ON DELETE RESTRICT mặc định). Không có chỉ mục trên order_items.order_id -> phải Seq Scan toàn bảng cho mỗi đơn xóa.',
+      'Sửa: thêm chỉ mục trên order_items.order_id. Trên bảng 200 triệu dòng, dùng CREATE INDEX CONCURRENTLY để tránh khóa ghi, và chạy ngoài giờ cao điểm.',
+    ],
+    answer: `**Tóm tắt:** Lệnh {{DELETE FROM orders}} chậm 55 phút vì PostgreSQL phải kiểm tra ràng buộc khóa ngoại trên bảng con {{order_items}} cho mỗi đơn hàng bị xóa, nhưng cột {{order_items.order_id}} **không có chỉ mục**. Mỗi dòng cha bị xóa -> PostgreSQL Seq Scan toàn bộ 200 triệu dòng trong {{order_items}} để xác nhận không có hàng con tham chiếu -> 15.000 đơn x 200 triệu = 3 tỷ dòng quét. Sửa: thêm chỉ mục {{CREATE INDEX idx_order_items_order_id ON order_items (order_id);}} (dùng {{CONCURRENTLY}} trên production). Sau khi có chỉ mục, PostgreSQL dùng Index Scan trên {{order_items}} cho mỗi đơn xóa, thời gian giảm xuống dưới 2 giây.
+
+### Kiến thức nền: kiểm tra khóa ngoại khi xóa cha
+Khi xóa một hàng trong bảng cha, PostgreSQL phải đảm bảo tính toàn vẹn tham chiếu: nếu có hàng con tham chiếu đến hàng cha (mặc định {{ON DELETE RESTRICT}}), lệnh xóa sẽ bị từ chối. Để kiểm tra, PostgreSQL tra bảng con theo cột khóa ngoại. Nếu cột khóa ngoại **có chỉ mục**, tra nhanh bằng Index Scan. Nếu **không có chỉ mục**, phải Seq Scan toàn bảng con cho mỗi hàng cha bị xóa — chi phí tăng tuyến tính với số hàng cha xóa và kích thước bảng con.
+
+Điều này khác với join thông thường: đây là kiểm tra hệ thống do PostgreSQL tự động thực hiện, không thể bỏ qua (trừ khi dùng {{ON DELETE CASCADE}} và thay đổi thiết kế nghiệp vụ).
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} 50 triệu dòng, bảng {{order_items}} 200 triệu dòng. Khóa ngoại {{order_items.order_id}} → {{orders(id)}} nhưng **không có chỉ mục trên {{order_id}}**.
+2. Lệnh {{DELETE FROM orders WHERE created_at >= ... AND created_at < ...}} xóa khoảng 15.000 đơn tháng 12/2025. Index Scan trên {{orders}} dùng chỉ mục {{idx_orders_created}}, tìm nhanh 15.000 đơn.
+3. Với mỗi đơn hàng cha bị xóa, PostgreSQL kiểm tra ràng buộc FK: tra bảng {{order_items}} theo {{order_id = orders.id}}. Không có chỉ mục trên {{order_id}} -> **Seq Scan toàn bảng 200 triệu dòng** mỗi lần.
+4. 15.000 đơn x 200 triệu dòng = 3 tỷ dòng quét, thời gian 55 phút, CPU 100%, I/O cao. Các giao dịch ghi đơn mới cũng bị chặn vì khoá trên {{orders}}.
+5. Sau khi thêm chỉ mục trên {{order_items.order_id}}, PostgreSQL dùng Index Scan cho mỗi đơn xóa, tra nhanh hàng con (nếu có), thời gian dưới 2 giây.
+
+### Dẫn chứng
+- Artifact 1 (explain-delete.txt): **Delete on orders**, inner **Seq Scan on order_items oi**, {{Filter: (order_id = orders.id)}}, {{Rows Removed by Filter: 199999996}}, {{loops=15000}} (mỗi đơn cha quét toàn bộ con), **Execution Time: 3312000,000 ms** (~55 phút). Chỉ tìm đơn cha bằng Index Scan trên {{orders}}.
+- Artifact 2 (schema-fk.txt): {{order_items}} có chỉ mục chính trên {{id}} nhưng **thiếu chỉ mục trên {{order_id}}** (cột khóa ngoại).
+
+### Cách sửa
+1. **Thêm chỉ mục trên cột khóa ngoại ở bảng con:**
+   ~~~sql
+   CREATE INDEX CONCURRENTLY idx_order_items_order_id ON order_items (order_id);
+   ~~~
+   Dùng {{CONCURRENTLY}} trên bảng 200 triệu dòng để không khóa ghi (không chặn INSERT/UPDATE/DELETE trên {{order_items}} trong khi tạo chỉ mục). Lưu ý: {{CONCURRENTLY}} không thể chạy trong transaction block, và nếu thất bại chỉ mục còn lại ở trạng thái invalid cần {{DROP INDEX}} và tạo lại.
+2. **Kiểm chứng bằng EXPLAIN ANALYZE:** sau khi tạo chỉ mục, plan của DELETE trên {{orders}} không còn Seq Scan trên {{order_items}}, mà dùng Index Scan (hoặc Index Only Scan) trên {{order_items}} theo {{order_id}}, thời gian giảm xuống dưới 2 giây.
+3. **Nếu nghiệp vụ cho phép:** xem xét {{ON DELETE CASCADE}} thay vì {{RESTRICT}} để PostgreSQL tự xóa hàng con, nhưng cần cân nhắc dữ liệu và logic nghiệp vụ (không nên dùng lạm dụng).
+
+### Phòng ngừa
+- Mọi cột khóa ngoại (FK) dùng trong JOIN, WHERE, hoặc kiểm tra tham chiếu khi xóa/cập nhật cha đều cần chỉ mục. Chỉ mục chính (PK) không đủ.
+- Trước khi xóa hàng cha, kiểm tra EXPLAIN DELETE xem có Seq Scan trên bảng con không.
+- Dùng {{CREATE INDEX CONCURRENTLY}} trên bảng lớn production, chạy ngoài giờ cao điểm, theo dõi tiến độ qua {{pg_stat_progress_create_index}}.
+- Trong code review, đánh dấu mọi bảng con có FK mà không có chỉ mục trên cột FK — đây là nguy cơ hiệu năng cao khi xóa/cập nhật cha.
+- Theo dõi {{pg_stat_user_indexes.idx_scan}}; chỉ mục FK không bao giờ được dùng có thể cần xem xét xóa (tốn dung lượng và chi phí ghi).
+
+> Senior tip: **Thiếu chỉ mục trên cột khóa ngoại ở bảng con là nguyên nhân kinh điển của "xóa cha chậm như chết".** PostgreSQL không thể tra cứu FK nhanh nếu không có chỉ mục, và mỗi xóa cha quét toàn bảng con. Điều này không chỉ chậm xóa mà còn giữ khoá lâu, chặn các giao dịch ghi khác. Luôn thêm chỉ mục cho cột FK, và dùng {{CONCURRENTLY}} khi thêm trên bảng lớn production. Nếu hệ thống xóa nhiều cha cùng lúc, cân nhắc xóa theo batch nhỏ (ví dụ 10.000 đơn/lần) để không giữ khoá quá lâu.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: xóa hàng cha phải kiểm tra FK trên bảng con, thiếu chỉ mục trên cột FK -> Seq Scan toàn bảng con cho mỗi hàng cha xóa',
+      'Dẫn chứng đúng: EXPLAIN Seq Scan on order_items, loops=15000 (số đơn cha xóa), Rows Removed by Filter 199999996, Execution Time 55 phút',
+      'Giải thích đúng cơ chế: ràng buộc tham chiếu ON DELETE RESTRICT, PostgreSQL tra bảng con theo cột FK, chỉ mục giúp Index Scan thay vì Seq Scan',
+      'Đề xuất sửa đúng: CREATE INDEX CONCURRENTLY trên order_items(order_id), EXPLAIN sau sửa không còn Seq Scan con, thời gian dưới 2 giây',
+      'Có phòng ngừa: chỉ mục cho mọi cột FK, kiểm tra EXPLAIN DELETE, CONCURRENTLY trên bảng lớn, xóa theo batch nhỏ'
+    ],
+    tags: ['postgresql', 'foreign-key', 'delete', 'referential-integrity', 'index', 'seq-scan', 'query-optimization', 'explain-analyze', 'concurrently'],
+  },
+  {
+    id: 'lab-sql-126',
+    category: 'sql',
+    title: 'Thêm generated column STORED cho bảng 50 triệu dòng: tưởng là metadata nhưng rewrite 25 phút và 420 query xếp hàng AccessExclusiveLock',
+    level: 'senior',
+    scenario: `**Bối cảnh.** ShopViet chạy {{order-service}} (Spring Boot 3.3, Hibernate 6.4, Java 17, HikariCP 40 connection, PostgreSQL 16.4 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{orders}} có **50.000.000 dòng** (heap 11,8 GB, index 3,2 GB): cột {{id}} khóa chính, {{customer_id}}, {{status}} (NEW / PAID / SHIPPED / CANCELLED), {{subtotal}} numeric(14,2), {{tax}} numeric(14,2), {{created_at}} timestamptz. Có index {{idx_orders_customer}} trên {{customer_id}}, {{idx_orders_created}} trên {{created_at}}, {{idx_orders_status}} trên {{status}}.
+
+**Triệu chứng (12/05/2026, 14:00–14:30).** Product muốn thêm cột {{total_amount}} tính tự động bằng {{subtotal + COALESCE(tax, 0)}} cho báo cáo tài chính, nghĩ "PostgreSQL 11+ thêm cột không rewrite bảng, chỉ metadata". Migration Flyway {{V61__add_total_amount_generated.sql}} chạy lúc 14:00:02 với câu:
+~~~sql
+ALTER TABLE orders ADD COLUMN total_amount numeric(14,2)
+  GENERATED ALWAYS AS (subtotal + COALESCE(tax, 0)) STORED;
+~~~
+Trong 2 phút, p95 đọc đơn nhảy từ 40 ms lên 30 giây, 504 loạt, HikariCP cạn 40 connection, CPU RDS 100% một core và I/O cao. Migration hoàn thành 14:30:08 sau 25 phút 8 giây. Lần đầu deploy 13:58 có {{lock_timeout = 5s}} thì migration fail nhanh và rollback (cột không tồn tại), team nghĩ "không sao" rồi deploy lại 14:00 bỏ lock_timeout. Giờ cao điểm có một transaction đối soát {{48211}} bắt đầu 13:22 và còn chạy 40 phút, giữ {{RowExclusiveLock}} trên {{orders}}.
+
+**Việc bạn có.** Bốn artifact: {{pg_locks}} và {{pg_stat_activity}} lúc 14:02:30, log lock/migration/application, và schema + cỡ bảng. Hãy giải thích vì sao "thêm cột" lại rewrite, vì sao hàng trăm query AccessShareLock bị treo, và chạy migration an toàn cho bảng nóng mà không cần downtime dài.
+
+**Vì sao đây không phải lỗi PostgreSQL:** ALTER TABLE luôn xin một khoá relation; với stored generated column, PostgreSQL buộc phải tính giá trị cho mọi dòng và viết lại heap (kèm rebuild index), nên câu ngắn nhưng việc làm rất nặng. Khoá và thời gian là chuyện của thiết kế migration.`,
+  artifacts: [
+    {
+      name: 'pg-locks-140230.txt',
+      lang: 'text',
+      content: `-- 2026-05-12 14:02:30 +07, RDS shopviet-primary (PostgreSQL 16.4)
+shopviet=# SELECT l.locktype, l.mode, l.granted, count(*) AS n, string_agg(DISTINCT a.state, ', ') AS states
+            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.relation = 'orders'::regclass
+            GROUP BY l.locktype, l.mode, l.granted
+            ORDER BY l.granted, n DESC;
+ locktype |           mode           | granted | n  | states
+----------+--------------------------+---------+----+------------------
+ relation | AccessExclusiveLock      | f       | 1  | active (migration)
+ relation | RowExclusiveLock         | t       | 1  | active (analytic job)
+ relation | AccessShareLock          | f       | 420 | active (waiting)
+-- 51234 (migration V61) xin AccessExclusiveLock nhưng bị chặn bởi 48211 (RowExclusiveLock).
+-- 420 query ứng dụng xin AccessShareLock xếp sau AccessExclusiveLock đang chờ (FIFO), granted = f.
+-- Relation oid: 16385 (orders); database oid: 16384 (shopviet).`,
+    },
+    {
+      name: 'pg-stat-activity-140230.txt',
+      lang: 'text',
+      content: `-- 2026-05-12 14:02:30 +07
+shopviet=# SELECT pid, usename, state, now() - xact_start AS xact_age, now() - query_start AS query_age,
+        wait_event_type, wait_event, left(query, 90) AS query
+        FROM pg_stat_activity WHERE datname = 'shopviet' AND wait_event_type = 'Lock'
+        ORDER BY xact_start NULLS LAST;
+  pid  | usename |        state         |  xact_age  | query_age | wait_event_type | wait_event |                             query
+-------+--------+----------------------+------------+----------+-----------------+------------+--------------------------------------------------------------
+ 48211 | shopviet| active                | 40:10.221  |          |                 |            | BEGIN; SELECT ... FROM orders WHERE ... FOR UPDATE (report đối soát)
+ 51234 | shopviet| active                | 00:02:28   | 00:02:28  | Lock            | relation   | ALTER TABLE orders ADD COLUMN total_amount numeric(14,2) GENERATED ALWAYS AS (subtotal + COALESCE(tax, 0)) STORED
+  9001 | shopviet| active                |          | 00:00:12  | Lock            | relation   | SELECT id, total_amount FROM orders WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 20
+  9002 | shopviet| active                |          | 00:00:12  | Lock            | relation   | UPDATE orders SET status = $1 WHERE id = $2
+-- 48211: job đối soát, bắt đầu 13:22:20, vẫn active, giữ RowExclusiveLock.
+-- 51234: migration, xin AccessExclusiveLock, đang chờ; lock_timeout của role = 0 (default).
+-- 9001/9002: query ứng dụng đang chờ trong hàng đợi; tổng 420 backend chờ Lock trên orders.
+-- Không có phiên idle in transaction giữ lock; thủ phạm là transaction analytic 48211 còn chạy.`,
+    },
+    {
+      name: 'migration-and-app.log',
+      lang: 'text',
+      content: `-- 2026-05-12 13:58:10 +07, lần deploy thử có lock_timeout = 5s
+13:58:10.112 INFO  [main] o.f.core.internal.command.DbMigrate : Executing SQL: ALTER TABLE orders ADD COLUMN total_amount numeric(14,2) GENERATED ALWAYS AS (subtotal + COALESCE(tax, 0)) STORED
+13:58:15.220 ERROR [main] o.f.core.internal.command.DbMigrate : Migration failed! Canceling statement due to lock timeout
+13:58:15.221 ERROR [main] o.f.core.internal.command.DbMigrate : Migration rolled back; column total_amount does not exist
+-- 14:00:02, deploy lại bỏ lock_timeout (role mặc định 0)
+14:00:02.015 INFO  [main] o.f.core.internal.command.DbMigrate : Migrating schema "public" to version "61 - add total amount generated"
+14:00:02.018 INFO  [main] o.f.core.internal.sqlscript.DefaultSqlScriptExecutor : Executing SQL: ALTER TABLE orders ADD COLUMN total_amount numeric(14,2) GENERATED ALWAYS AS (subtotal + COALESCE(tax, 0)) STORED
+14:01:42.140 WARN  [main] ... : process 51234 still waiting for AccessExclusiveLock on relation 16385 of database 16384 after 1000.123 ms
+14:02:30.881 WARN  [main] ... : process 51234 still waiting for AccessExclusiveLock on relation 16385 of database 16384 after 150000.000 ms
+14:05:00.004 LOG   : process 48211 finished
+14:05:00.010 INFO  [main] ... : lock acquired, starting table rewrite
+14:30:08.912 INFO  [main] o.f.core.internal.command.DbMigrate : Successfully applied migration "61 - add total amount generated" in 25m8.9s
+-- Ứng dụng:
+2026-05-12T14:00:31.114Z ERROR [http-nio-8080-exec-11] com.zaxxer.hikari.pool.HikariPool - Connection is not available, request timed out after 30000ms
+2026-05-12T14:00:31.115Z ERROR [http-nio-8080-exec-11] c.s.order.OrderController - GET /api/orders/88421 FAILED 504 (timeout)
+2026-05-12T14:30:09.201Z INFO  [http-nio-8080-exec-11] c.s.order.OrderController - GET /api/orders/88421 OK 200 (12 ms sau khi migration xong)`,
+    },
+    {
+      name: 'schema-orders.txt',
+      lang: 'text',
+      content: `-- 2026-05-12 13:59 +07
+shopviet=# SELECT column_name, data_type, is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'orders'
+            ORDER BY ordinal_position;
+   column_name    |        data_type        | is_nullable
+-----------------+-------------------------+-------------
+ id               | bigint                  | NO
+ customer_id      | bigint                  | NO
+ status           | character varying       | NO
+ subtotal         | numeric                 | NO
+ tax              | numeric                 | NO
+ created_at       | timestamp with time zone| NO
+-- 50.000.000 dòng; heap 11,8 GB; index 3,2 GB; total ~15,0 GB.
+-- Đây là bảng nóng: ~1.200 INSERT/UPDATE/giờ cao điểm và nhiều đọc report.
+-- Index: orders_pkey (id), idx_orders_customer (customer_id),
+-- idx_orders_created (created_at), idx_orders_status (status).
+-- Sau migration (14:30): total_amount numeric(14,2) generated always as
+-- (subtotal + COALESCE(tax, 0)) stored; mỗi dòng có giá trị được tính và lưu;
+-- bảng đã rewrite, index đã rebuild.`,
+    },
+  ],
+  questions: [
+    'Vì sao ALTER TABLE ... ADD COLUMN ... GENERATED ALWAYS AS ... STORED lại rewrite toàn bộ 50 triệu dòng, trong khi ADD COLUMN thường chỉ ghi metadata?',
+    'Trong pg_locks, vì sao 420 query AccessShareLock có granted = f và xếp sau AccessExclusiveLock của migration, dù AccessShareLock tương thích với RowExclusiveLock?',
+    'Bạn sẽ chạy migration này trên bảng nóng thế nào (ngắn hạn và dài hạn), và tại sao CREATE INDEX CONCURRENTLY không giúp cột generated không rewrite?',
+  ],
+  hints: [
+    'Stored generated column lưu giá trị đã tính cho từng dòng; thêm nó buộc PostgreSQL tính cho mọi dòng, viết heap mới và rebuild index, nên có table rewrite và ACCESS EXCLUSIVE. Đường nhanh của PG 11+ cho ADD COLUMN với default hằng không áp dụng vì đây là biểu thức phải tính.',
+    'Hàng đợi lock là FIFO: migration 51234 xin AccessExclusiveLock (granted = f) đứng trước 420 request AccessShareLock (cũng granted = f). RowExclusiveLock của 48211 được cấp (granted = t) nhưng không tương thích với AccessExclusiveLock, nên migration chờ; mọi request sau đứng sau nó.',
+    'lock_timeout chỉ giới hạn thời gian chờ khoá, không rút ngắn rewrite. Đặt 5s thì migration fail nhanh và rollback (DDL là transaction, không có cột dở dang). Cách an toàn: thêm cột nullable thường, backfill theo lô, CREATE INDEX CONCURRENTLY nếu cần, rồi chuyển ứng dụng; generated column trên bảng nóng tránh.',
+  ],
+  answer: `**Tóm tắt:** Câu thêm {{total_amount}} là stored generated column nên PostgreSQL phải tính giá trị cho **mọi** dòng 50 triệu, viết heap mới và rebuild index: đó là table rewrite, không phải thao tác metadata. ALTER TABLE xin **AccessExclusiveLock**; transaction đối soát 48211 đang giữ RowExclusiveLock từ 13:22 nên migration 51234 chờ, và hàng đợi lock FIFO làm 420 query ứng dụng xin AccessShareLock cũng chờ (granted = f), pool cạn, 504 trong ~30 phút; rewrite mất 25 phút 8 giây. Với lock_timeout = 5s, migration sẽ fail nhanh và rollback sạch; cách đúng là không rewrite bảng nóng: thêm cột nullable thường, backfill theo lô, CREATE INDEX CONCURRENTLY nếu cần, rồi chuyển ứng dụng.
+
+### Nguyên nhân gốc, từng bước
+1. **Generated column STORED là giá trị lưu, không phải tính lúc đọc.** Với mỗi dòng, PostgreSQL phải biểu diễn {{subtotal + COALESCE(tax, 0)}} và lưu kết quả vào {{total_amount}}. Thêm một cột như vậy nghĩa là quét toàn bộ heap, tính biểu thức cho 50 triệu dòng, ghi một heap mới và rebuild các index; đây là table rewrite. Đường nhanh của PostgreSQL 11+ cho {{ADD COLUMN}} với default hằng (không volatile) không áp dụng, vì default không phải stored generated column phải tính cho từng dòng.
+2. **ALTER TABLE xin AccessExclusiveLock.** Đây là khoá mạnh nhất, không tương thích với bất kỳ khoá relation nào khác. Transaction 48211 (bắt đầu 13:22:20, báo cáo đối soát) giữ RowExclusiveLock từ trước; migration 51234 ở 14:00:02 xin AccessExclusiveLock nhưng phải chờ.
+3. **Hàng đợi lock FIFO.** 51234 đang chờ (granted = f) đứng trước 420 request AccessShareLock của ứng dụng (cũng granted = f). PostgreSQL cấp khoá theo thứ tự hàng đợi cho cùng relation, nên các query vốn chỉ cần đọc không được đi trước AccessExclusiveLock đang chờ. HikariCP 40 connection cạn, endpoint trả 504 sau 30 giây.
+4. **Rewrite mất 25 phút 8 giây.** Sau khi 48211 kết thúc 14:05:00, migration lấy khoá, viết heap mới và rebuild index; CPU 100% một core, I/O cao, cần khoảng gấp đôi cỡ bảng tạm thời. Hoàn thành 14:30:08, ứng dụng hồi phục.
+5. **lock_timeout = 0 (default) không giới hạn chờ.** Lần 13:58 với 5s fail nhanh và rollback (không có cột dở dang), nhưng team lại bỏ nó ở 14:00. lock_timeout chỉ ràng buộc **thời gian chờ khoá**, không rút ngắn thời gian rewrite sau khi đã lấy khoá.
+
+### Dẫn chứng
+- Artifact 1 (pg-locks-140230.txt): 51234 AccessExclusiveLock granted = f; 48211 RowExclusiveLock granted = t; 420 AccessShareLock granted = f; relation oid 16385.
+- Artifact 2 (pg-stat-activity-140230.txt): 48211 active, xact_age 40:10; 51234 wait_event_type = Lock, wait_event = relation; 9001/9002 chờ; tổng 420 backend chờ.
+- Artifact 3 (migration-and-app.log): 13:58:15 "canceling statement due to lock timeout" và rollback; 14:00:02 chạy lại không lock_timeout; log_lock_waits "still waiting ... after 150000 ms"; 14:05:00 48211 xong; 14:30:08 "Successfully applied ... in 25m8.9s"; app log Hikari timeout 30000ms và 504, sau đó 200.
+- Artifact 4 (schema-orders.txt): 50.000.000 dòng, heap 11,8 GB, index 3,2 GB; sau migration có generated column STORED và index đã rebuild.
+
+### Cách sửa
+**Ngắn hạn (ngay khi sự cố):**
+1. Đặt {{lock_timeout = '5s'}} (hoặc 3–5s) cho role/connection của migration: {{SET lock_timeout = '5s';}} trước DDL, hoặc {{ALTER ROLE ... SET lock_timeout = '5s'}}. Nếu nó hết thời gian chờ, DDL fail và rollback; không có cột dở dang. Retry khi bảng ít khoá hơn, không chạy lại ngay trong giờ cao điểm.
+2. Xem và kết thúc transaction giữ lock an toàn: {{SELECT pid, state, now() - xact_start, left(query, 80) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' OR query ILIKE '%report%'}}. Chỉ {{pg_terminate_backend}} khi chắc chắn không làm hỏng nghiệp vụ; ưu tiên cho job chạy lại được.
+3. Chuẩn bị trước: ~2 lần cỡ heap + index trống, theo dõi I/O và disk; tránh chạy DDL nặng trong giờ cao điểm; app chỉ bật tính năng dùng cột sau khi migration thành công (feature flag).
+4. Nếu buộc phải rewrite ngay: chấp nhận cửa sổ thấp trần, có rollback/PITR, và không chạy đồng thời migration khác cùng bảng.
+
+**Dài hạn (expand/contract, không downtime dài):**
+1. Thêm cột nullable thường, metadata nhanh (vẫn có lock ngắn, nên vẫn dùng lock_timeout):
+   ~~~sql
+   ALTER TABLE orders ADD COLUMN total_amount numeric(14,2);
+   ~~~
+2. Backfill theo lô nhỏ (ví dụ 5.000–10.000 dòng/lần, mỗi lô COMMIT), dùng keyset theo {{id}} để không quét lại từ đầu; theo dõi replication lag, bloat và tải. Với 50 triệu dòng, budget vài chục phút đến vài giờ tùy I/O, không một transaction lớn.
+3. Nếu cần chỉ mục cho cột mới: {{CREATE INDEX CONCURRENTLY idx_orders_total_amount ON orders (total_amount);}} (hoặc composite theo truy vấn). CONCURRENTLY không chạy trong transaction block; theo dõi {{pg_stat_progress_create_index}}; nếu fail, chỉ mục có thể invalid thì {{DROP INDEX}} và tạo lại. CONCURRENTLY cũng có thể chờ transaction dài, nên vẫn áp dụng nguyên tắc "không transaction dài".
+4. Chấp nhận viết giá trị: app dual-write trên INSERT/UPDATE, hoặc trigger (đánh đổi chi phí ghi), hoặc tách bảng/bảng báo cáo; sau khi backfill xong và kiểm tra số dòng, chuyển đọc sang cột. Nếu cần DB bảo đảm đúng, dùng trigger hoặc view; tránh generated column trên bảng nóng.
+5. Nếu bắt buộc NOT NULL: thêm {{CHECK (total_amount IS NOT NULL) NOT VALID}}, sau đó {{ALTER TABLE orders VALIDATE CONSTRAINT ...}} (quét, khoá ShareRowExclusive, không ACCESS EXCLUSIVE), rồi {{ALTER TABLE orders ALTER COLUMN total_amount SET NOT NULL}}; PostgreSQL 12+ có thể dùng CHECK đã validate để tránh quét lại. Vẫn dùng lock_timeout và chạy ngoài cao điểm.
+6. Nếu generated column là yêu cầu bắt buộc và không thể tách: lập bảng mới/shadow, dual-write, so sánh, rồi swap trong cửa sổ bảo trì, hoặc tính ở tầng ứng dụng/view/materialized view cho báo cáo. {{CREATE INDEX CONCURRENTLY}} không làm cột generated không rewrite; nó chỉ tạo index không chặn ghi.
+
+### Phòng ngừa
+- Quy tắc schema review: generated column STORED trên bảng lớn là rewrite, xếp cùng nhóm {{ALTER COLUMN TYPE}}/rewrite; không coi là metadata. Yêu cầu ảnh hưởng thời gian, disk, lock và cửa sổ bảo trì.
+- Mọi DDL nặng: {{lock_timeout}} ngắn + retry, chạy ngoài cao điểm, pre-check {{pg_stat_activity}} cho transaction dài, pre-check disk (~2x), và có kế hoạch rollback/PITR.
+- Giám sát: {{log_lock_waits = on}}, cảnh báo {{pg_locks}} có AccessExclusiveLock granted = f, {{pg_stat_activity}} transaction lâu, tiến độ index bằng {{pg_stat_progress_create_index}}, và thời gian/lock của migration.
+- Runbook: thứ tự thêm cột nullable -> backfill lô -> index CONCURRENTLY (nếu cần) -> kiểm tra -> NOT NULL (nếu cần) -> chuyển app; ghi rõ ai chạy, khi nào, cách retry.
+- Test trên bản sao dữ liệu lớn: đo thời gian rewrite/load, mức dùng disk/CPU, và thời gian backfill từng lô; không chạy thử trên bảng production với dữ liệu khác xa.
+
+> Senior tip: **Generated column STORED là "thêm cột" trên giấy nhưng là rewrite trên production.** PostgreSQL tính và lưu cho từng dòng, giữ ACCESS EXCLUSIVE suốt việc; lock_timeout chỉ cứu bạn khỏi chờ vô hạn, không cứu khỏi 25 phút rewrite. Với bảng nóng, hãy dùng expand/contract: cột nullable thường, backfill lô, index CONCURRENTLY, chuyển app; chỉ dùng generated column khi bảng nhỏ hoặc có cửa sổ bảo trì và đủ disk.
+
+### Lỗi hay gặp
+- Nghĩ ADD COLUMN luôn metadata: chỉ đúng với cột nullable/default hằng; generated column STORED phải rewrite.
+- Bỏ lock_timeout vì "lần trước 5s fail nhanh" rồi chạy lại trong giờ cao điểm: lần sau treo hàng trăm query.
+- Chạy CREATE INDEX CONCURRENTLY trong transaction Flyway: lỗi "cannot run inside a transaction block"; cần tách transaction.
+- Backfill một transaction lớn: giữ lock/xmin lâu, làm chậm vacuum và replication; phải chia lô có COMMIT.
+- Tưởng INDEX CONCURRENTLY giúp cột generated: nó không bỏ được rewrite của cột.
+
+### Trả lời mẫu khi phỏng vấn
+"Thêm stored generated column phải tính giá trị cho 50 triệu dòng, viết heap mới và rebuild index, nên ALTER TABLE cần ACCESS EXCLUSIVE và mất khoảng 25 phút. Một transaction đối soát 40 phút giữ RowExclusiveLock làm migration chờ, và hàng đợi FIFO khiến 420 query đọc cũng chờ, pool cạn và 504. Tôi sẽ đặt lock_timeout 5 giây để fail nhanh và rollback, không chạy DDL nặng trong cao điểm; dài hạn dùng expand/contract: thêm cột nullable, backfill theo lô, CREATE INDEX CONCURRENTLY nếu cần, rồi chuyển app. Nếu cần NOT NULL, dùng CHECK NOT VALID rồi VALIDATE và SET NOT NULL. CREATE INDEX CONCURRENTLY không giúp cột generated vì rewrite là bắt buộc.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: stored generated column phải tính và lưu cho 50 triệu dòng -> table rewrite + ACCESS EXCLUSIVE; không phải metadata như ADD COLUMN default hằng',
+    'Dẫn chứng đúng: pg_locks 51234 AccessExclusiveLock granted=f, 48211 RowExclusiveLock granted=t, 420 AccessShareLock granted=f; pg_stat_activity 48211 xact_age 40:10, 51234 wait Lock/relation; log 14:30:08 25m8.9s; app Hikari 30000ms/504',
+    'Giải thích đúng cơ chế: generated column STORED lưu giá trị từng dòng, rewrite heap + rebuild index; lock queue FIFO khiến query AccessShareLock sau AccessExclusiveLock đang chờ cũng chờ; lock_timeout chỉ giới hạn chờ, không rút ngắn rewrite',
+    'Đề xuất sửa đúng: lock_timeout 5s + retry; expand/contract thêm cột nullable, backfill lô keyset, CREATE INDEX CONCURRENTLY (không trong transaction), chuyển app; NOT NULL qua CHECK NOT VALID/VALIDATE/SET NOT NULL; không dùng generated column trên bảng nóng',
+    'Có phòng ngừa: schema review coi generated column lớn là rewrite, pre-check transaction/disk, log_lock_waits và cảnh báo lock chờ, runbook có retry/PITR, test trên bản sao lớn'
+  ],
+  tags: ['postgresql', 'alter-table', 'generated-column', 'table-rewrite', 'accessexclusivelock', 'lock-timeout', 'migration', 'index-concurrently', 'hot-table'],
+  },
+  {
+    id: 'lab-sql-127',
+    category: 'sql',
+    title: 'OR giữa 2 cột của 2 bảng sau JOIN: planner không dùng BitmapOr, viết lại UNION ALL 2 nhánh phải tách nhánh disjoint để không trùng dòng',
+    level: 'senior',
+    scenario: `**Bối cảnh.** NhaThuongMinh chạy {{search-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 16.2 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{orders}} có **8.000.000 dòng** (heap 3,2 GB), {{customers}} có **2.000.000 dòng** (heap 1,1 GB). {{orders}} có {{id}}, {{customer_id}}, {{status}} (NEW / PAID / SHIPPED / CANCELLED), {{total_amount}}, {{created_at}}; {{customers}} có {{id}}, {{tier}} (VIP / GOLD / NORMAL). Index: {{idx_orders_status}} trên {{orders(status)}}, {{idx_orders_customer}} trên {{orders(customer_id)}}, {{idx_orders_created}} trên {{orders(created_at)}}, {{idx_customers_tier}} trên {{customers(tier)}}.
+
+**Triệu chứng (18/05/2026, 10:00).** Endpoint {{GET /api/search/orders?status=NEW&tier=VIP&limit=100}} tìm "đơn mới HOẶC khách VIP" với query:
+~~~sql
+SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'NEW' OR c.tier = 'VIP'
+ORDER BY o.created_at DESC
+LIMIT 100;
+~~~
+p95 nhảy từ 120 ms lên **9,8 giây**, CPU 100% một core, I/O cao. EXPLAIN ANALYZE cho **Hash Join** hai bảng, mỗi bảng **Seq Scan** (8 triệu và 2 triệu dòng), rồi **Filter: ((o.status = 'NEW') OR (c.tier = 'VIP'))** loại **7.734.332** dòng, còn **265.668** dòng; sau đó top-N sort và LIMIT 100. Hai index trên từng cột đều tồn tại nhưng plan không dùng chúng, vì OR trải across hai bảng sau JOIN. Team dev viết lại bằng {{UNION ALL}} hai nhánh (một nhánh {{status = 'NEW'}}, một nhánh {{c.tier = 'VIP'}}) và thấy p95 về 210 ms, nhưng kết quả trả **300.000 dòng** thay vì **265.668** — 34.332 dòng khớp cả hai điều kiện bị trùng. Cần sửa đúng và đo lại.
+
+**Việc bạn có.** Bốn artifact: EXPLAIN trước, EXPLAIN sau viết lại UNION ALL, kết quả đếm các phương án, và schema/index. Hãy chỉ ra vì sao BitmapOr không dùng được, viết lại UNION ALL với hai nhánh **disjoint** (không trùng dòng), và giải thích đánh đổi với {{UNION}}.
+
+**Vì sao đây không phải lỗi index:** hai index đúng vị trí, nhưng điều kiện OR không thể đưa vào một index scan của một bảng; planner phải join trước rồi lọc, nên BitmapOr (mô phỏng theo từng relation) không có chỗ áp dụng.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `-- 2026-05-18 10:05:12 +07, RDS nhatruongminh-primary (PostgreSQL 16.2)
+nhatruongminh=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'NEW' OR c.tier = 'VIP'
+ORDER BY o.created_at DESC
+LIMIT 100;
+                                                        QUERY PLAN
+------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=184320.55..184320.64 rows=100 width=64) (actual time=9812.333..9812.341 rows=100 loops=1)
+   Buffers: shared hit=182344 read=12044
+   ->  Sort  (cost=184320.55..184345.55 rows=265668 width=64) (actual time=9812.331..9812.333 rows=100 loops=1)
+         Sort Key: o.created_at DESC
+         Sort Method: top-N heapsort  Memory: 37kB
+         ->  Hash Join  (cost=1.12..184300.00 rows=265668 width=64) (actual time=12.333..9800.111 rows=265668 loops=1)
+               Hash Cond: (o.customer_id = c.id)
+               Filter: ((o.status = 'NEW') OR (c.tier = 'VIP'))
+               Rows Removed by Filter: 7734332
+               Buffers: shared hit=180122 read=11844
+               ->  Seq Scan on orders o  (cost=0.00..162345.00 rows=8000000 width=48) (actual time=0.012..1800.111 rows=8000000 loops=1)
+                     Buffers: shared hit=160122 read=11044
+               ->  Hash  (cost=43000.00..43000.00 rows=2000000 width=16) (actual time=45.111..45.112 rows=2000000 loops=1)
+                     Buckets: 2097152 (loaded 100%)
+                     Batches: 1  (memory 210kB)
+                     ->  Seq Scan on customers c  (cost=0.00..43000.00 rows=2000000 width=16) (actual time=0.010..30.111 rows=2000000 loops=1)
+                           Buffers: shared hit=20122 read=800
+ Planning Time: 0.842 ms
+ Execution Time: 9812.341 ms
+-- Có idx_orders_status và idx_customers_tier, nhưng OR dùng cột của cả hai bảng sau JOIN,
+-- nên planner không thể xây BitmapOr cho toàn bộ điều kiện.`,
+    },
+    {
+      name: 'explain-after.txt',
+      lang: 'text',
+      content: `-- 2026-05-18 10:20:44 +07, sau viết lại UNION ALL 2 nhánh disjoint
+nhatruongminh=# EXPLAIN (ANALYZE, BUFFERS)
+(SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+ FROM orders o JOIN customers c ON c.id = o.customer_id
+ WHERE o.status = 'NEW'
+ ORDER BY o.created_at DESC LIMIT 100)
+UNION ALL
+(SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+ FROM orders o JOIN customers c ON c.id = o.customer_id
+ WHERE c.tier = 'VIP' AND o.status <> 'NEW'
+ ORDER BY o.created_at DESC LIMIT 100)
+ORDER BY o.created_at DESC
+LIMIT 100;
+                                                         QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.20..1.35 rows=100 width=64) (actual time=210.111..210.118 rows=100 loops=1)
+   Buffers: shared hit=1240 read=88
+   ->  Sort  (cost=1.10..1.20 rows=200 width=64) (actual time=210.109..210.110 rows=100 loops=1)
+         Sort Key: o.created_at DESC
+         Sort Method: top-N heapsort  Memory: 37kB
+         ->  Append  (cost=0.60..1.05 rows=200 width=64) (actual time=95.222..205.333 rows=200 loops=1)
+               ->  Limit  (cost=0.42..0.55 rows=100 width=64) (actual time=95.220..95.221 rows=100 loops=1)
+                     ->  Index Scan using idx_orders_status on orders o  (cost=0.42..120.00 rows=100 width=48) (actual time=95.100..95.180 rows=100 loops=1)
+                           Index Cond: (status = 'NEW'::varchar)
+                           Buffers: shared hit=420 read=20
+                           ->  Index Scan using customers_pkey on customers c  (cost=0.42..0.70 rows=1 width=16) (actual time=0.020..0.030 rows=1 loops=100)
+                                 Index Cond: (id = o.customer_id)
+                                 Buffers: shared hit=180
+               ->  Limit  (cost=0.42..0.55 rows=100 width=64) (actual time=98.100..98.101 rows=100 loops=1)
+                     ->  Index Scan using idx_customers_tier on customers c  (cost=0.42..130.00 rows=100 width=16) (actual time=97.900..98.000 rows=100 loops=1)
+                           Index Cond: (tier = 'VIP'::varchar)
+                           Buffers: shared hit=520 read=40
+                           ->  Index Scan using orders_pkey on orders o  (cost=0.42..0.70 rows=1 width=48) (actual time=0.020..0.030 rows=1 loops=100)
+                                 Index Cond: (id = c.customer_id)
+                                 Filter: (status <> 'NEW'::varchar)
+                                 Buffers: shared hit=180
+ Planning Time: 0.612 ms
+ Execution Time: 210.118 ms
+-- Nhánh 1: status NEW (gồm cả NEW+VIP). Nhánh 2: tier VIP và status <> NEW.
+-- Hai nhánh disjoint, không trùng dòng; LIMIT 100 đẩy vào mỗi nhánh rồi Sort/Append cuối.`,
+    },
+    {
+      name: 'result-counts.txt',
+      lang: 'text',
+      content: `-- 2026-05-18 10:22:10 +07, kiểm tra số dòng và trùng lặp
+nhatruongminh=# SELECT count(*) AS original
+                FROM orders o JOIN customers c ON c.id = o.customer_id
+                WHERE o.status = 'NEW' OR c.tier = 'VIP';
+ original
+---------
+ 265668
+-- Phương án UNION ALL nháp (nhánh 1 status NEW, nhánh 2 tier VIP, không loại trừ):
+nhatruongminh=# WITH b1 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'NEW'
+               ), b2 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.tier = 'VIP'
+               )
+SELECT (SELECT count(*) FROM b1) + (SELECT count(*) FROM b2) AS naive_union_all;
+ naive_union_all
+----------------
+ 300000
+-- Chênh lệch 34332 là các dòng NEW+VIP bị đếm hai lần.
+nhatruongminh=# WITH b1 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'NEW'
+               ), b2 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id
+                 WHERE c.tier = 'VIP' AND o.status <> 'NEW'
+               )
+SELECT (SELECT count(*) FROM b1) + (SELECT count(*) FROM b2) AS disjoint_union_all;
+ disjoint_union_all
+-------------------
+ 265668
+-- Kiểm tra trùng: các id xuất hiện >1 trong UNION ALL nháp.
+nhatruongminh=# WITH b1 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'NEW'
+               ), b2 AS (
+                 SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.tier = 'VIP'
+               ), u AS (SELECT id FROM b1 UNION ALL SELECT id FROM b2)
+SELECT count(*) AS duplicate_ids FROM (SELECT id FROM u GROUP BY id HAVING count(*) > 1) d;
+ duplicate_ids
+--------------
+   34332`,
+    },
+    {
+      name: 'schema-indexes.txt',
+      lang: 'text',
+      content: `-- 2026-05-18 09:59 +07
+nhatruongminh=# SELECT table_name, column_name, data_type
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name IN ('orders','customers')
+                ORDER BY table_name, ordinal_position;
+-- orders: 8.000.000 dòng, heap 3,2 GB; customers: 2.000.000 dòng, heap 1,1 GB.
+-- Index orders: orders_pkey (id), idx_orders_customer (customer_id),
+-- idx_orders_created (created_at), idx_orders_status (status).
+-- Index customers: customers_pkey (id), idx_customers_tier (tier).
+-- Phân bố: NEW ~180.000 dòng orders (khoảng 2,25%); VIP ~120.000 dòng orders
+-- của khách VIP (tương đương 6% số khách); NEW+VIP ~34.332 dòng (giao nhau).`,
+    },
+  ],
+  questions: [
+    'Vì sao planner không dùng idx_orders_status và idx_customers_tier cho câu WHERE o.status = "NEW" OR c.tier = "VIP" dù cả hai index đều tồn tại? BitmapOr hoạt động ở mức nào và vì sao không áp dụng khi OR nằm sau JOIN?',
+    'Viết lại UNION ALL hai nhánh. Tại sao nhánh cũ (NEW ∪ VIP) trả 300.000 dòng còn nhánh disjoint trả 265.668, và làm sao đảm bảo không trùng mà vẫn đúng?',
+    'Đo lại bằng EXPLAIN (ANALYZE, BUFFERS): so sánh Hash Join + Filter 9,8 giây với Append hai nhánh 210 ms; nêu đánh đổi của UNION (distinct) và khi nào nên dùng EXISTS/NOT EXISTS thay vì UNION ALL.',
+  ],
+  hints: [
+    'BitmapOr xây bitmap theo từng relation cho các predicate của chính relation đó. OR ở đây tham chiếu o.status và c.tier, hai bảng khác nhau, và nằm trên kết quả JOIN; planner không tách OR thành hai subquery, nên không có chỗ dùng hai index. Nó chọn Hash Join + Seq Scan + Filter.',
+    'Nhánh cũ b1 = NEW (180.000), b2 = VIP (120.000); UNION ALL cộng 300.000, trong khi 34.332 dòng NEW+VIP nằm ở cả hai nên bị trùng. Nhánh disjoint: b1 = NEW, b2 = VIP AND status <> NEW (hoặc b1 = NEW AND tier <> VIP, b2 = VIP). Tổng vẫn đúng 265.668, không trùng.',
+    'UNION ALL nhanh hơn UNION vì không gộp/khử trùng, nhưng bắt buộc hai nhánh disjoint (hoặc chấp nhận DISTINCT). UNION dùng hash/sort để dedup, thường chậm hơn; EXISTS/NOT EXISTS có thể dùng index và trả đúng một dòng, nhưng thay đổi ngữ nghĩa (semi-join) và cần EXPLAIN để chắc plan.',
+  ],
+  answer: `**Tóm tắt:** OR {{o.status = 'NEW' OR c.tier = 'VIP'}} nằm trên kết quả JOIN của {{orders}} và {{customers}}, nên nó không phải predicate của một bảng: planner dùng Hash Join hai Seq Scan (8 triệu + 2 triệu dòng) rồi Filter loại 7.734.332 dòng, còn 265.668, tổng 9,812 ms. BitmapOr hoạt động theo từng relation và cần predicate của relation đó; ở đây OR trải hai bảng sau JOIN, planner không tự tách thành hai nhánh, nên hai index {{idx_orders_status}} và {{idx_customers_tier}} không được dùng cho toàn bộ điều kiện. Viết lại bằng {{UNION ALL}} hai nhánh disjoint — nhánh 1 {{status = 'NEW'}}, nhánh 2 {{c.tier = 'VIP' AND o.status <> 'NEW'}} — cho 210 ms và đúng 265.668 dòng; UNION ALL nháp không loại trừ trả 300.000 vì 34.332 dòng NEW+VIP bị trùng.
+
+### Nguyên nhân gốc, từng bước
+1. **Query gốc** join {{orders}} (8 triệu) với {{customers}} (2 triệu) trên {{o.customer_id = c.id}}, rồi lọc {{o.status = 'NEW' OR c.tier = 'VIP'}}, sắp xếp {{created_at DESC}} và LIMIT 100.
+2. **BitmapOr là per-relation.** PostgreSQL dùng BitmapOr khi một quan hệ có nhiều predicate OR trên cùng bảng/cột (ví dụ {{a = x OR b = y}} trên cùng một bảng), quét index từng nhánh, gom TID rồi đọc heap. Với OR tham chiếu cột của hai bảng và nằm trên join output, không có một relation duyệt cho toàn bộ OR; planner không tách OR thành hai subquery tự động ở đây, nên không có BitmapOr.
+3. **Plan chọn:** Hash Join (hash {{customers}} 2 triệu, quét {{orders}} 8 triệu), Filter trên join output loại 7.734.332 dòng, còn 265.668 (khoảng 3,3% orders), rồi top-N sort và LIMIT 100. Hai index tồn tại nhưng không dùng vì mỗi index chỉ phục vụ một nhánh của OR; muốn dùng, phải tách query thành các nhánh có predicate của một bảng (UNION ALL/EXISTS).
+4. **Chi phí:** đọc 8 triệu + 2 triệu dòng, hash 2 triệu, probe 8 triệu, lọc 8 triệu, sort top 265.668; Execution Time 9.812 ms, p95 12 giây do cùng query cùng lúc. Buffers hit/read khớp mức đọc toàn bộ hai bảng.
+5. **Fix UNION ALL nháp sai ngữ cảnh:** b1 = NEW (180.000), b2 = VIP (120.000), cộng lại 300.000; 34.332 dòng NEW+VIP nằm ở cả b1 và b2 nên bị trùng, đúng kết quả là 180.000 + 120.000 - 34.332 = 265.668. 210 ms là thật nhưng trả sai số dòng, nên không thể chấp nhận.
+
+### Dẫn chứng
+- Artifact 1 (explain-before.txt): Hash Join {{rows=265668}}, {{Filter: ((o.status = 'NEW') OR (c.tier = 'VIP'))}}, {{Rows Removed by Filter: 7734332}}, hai Seq Scan 8.000.000/2.000.000, {{Execution Time: 9812.341 ms}}.
+- Artifact 2 (explain-after.txt): Append 200 dòng (100 + 100), Limit 100, {{Index Cond: (status = 'NEW')}} và {{Index Cond: (tier = 'VIP')}}, {{Execution Time: 210.118 ms}}, buffers thấp hơn nhiều.
+- Artifact 3 (result-counts.txt): original 265.668; naive UNION ALL 300.000; disjoint 265.668; duplicate_ids 34.332.
+- Artifact 4 (schema-indexes.txt): 8.000.000/2.000.000 dòng, index {{idx_orders_status}} và {{idx_customers_tier}} tồn tại, phân bố NEW 180.000, VIP 120.000, giao 34.332.
+
+### Cách sửa
+1. Viết lại bằng {{UNION ALL}} hai nhánh **disjoint**:
+   ~~~sql
+   (SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+    FROM orders o JOIN customers c ON c.id = o.customer_id
+    WHERE o.status = 'NEW'
+    ORDER BY o.created_at DESC LIMIT 100)
+   UNION ALL
+   (SELECT o.id, o.customer_id, o.status, o.total_amount, c.tier, o.created_at
+    FROM orders o JOIN customers c ON c.id = o.customer_id
+    WHERE c.tier = 'VIP' AND o.status <> 'NEW'
+    ORDER BY o.created_at DESC LIMIT 100)
+   ORDER BY o.created_at DESC
+   LIMIT 100;
+   ~~~
+   Nhánh 1 lấy mọi dòng NEW (gồm NEW+VIP); nhánh 2 lấy VIP nhưng loại NEW. Hai nhánh không chồng lên nhau, phủ đúng predicate gốc, tổng 265.668 (180.000 + 85.668). Mỗi nhánh có ORDER BY/LIMIT riêng cho phân trang; ORDER BY/LIMIT cuối gộp và chọn 100 hàng đầu.
+2. **Vì sao phải disjoint:** {{UNION ALL}} là phép hợp đa tập (bag union), không khử trùng. Một dòng khớp cả hai điều kiện sẽ xuất hiện hai lần. Có thể làm disjoint bằng điều kiện phủ complement (như trên), hoặc ghi rõ nhánh thứ hai loại trừ điều kiện của nhánh đầu. Nếu không chắc, dùng {{UNION}} (distinct) để khử trùng, nhưng nó thêm sort/hash aggregate và có thể chậm hơn; đo lại. {{EXISTS}}/{{NOT EXISTS}} cũng có thể diễn đạt hai nhánh semi-join, hữu ích khi join có fan-out; ở đây {{customers.id}} là PK nên không fan-out, nhưng vẫn cần EXPLAIN.
+3. **Đo lại đúng:** {{EXPLAIN (ANALYZE, BUFFERS)}} cho cả bản gốc và bản mới, với và mà không {{LIMIT}} để đếm 265.668; so sánh {{Execution Time}}, {{Buffers}}, {{rows}} ước lượng/thực tế, và chạy query đếm trùng ({{GROUP BY id HAVING count(*) > 1}}) cho cả hai bản. Kiểm tra cả phân trang: mỗi trang phải không trống/không thiếu, dùng ORDER BY ổn định ({{created_at, id}}) và keyset nếu trang sâu.
+4. **Đánh đổi:** {{UNION ALL}} disjoint thường nhanh nhất nếu mỗi nhánh dùng index và LIMIT được đẩy xuống; {{UNION}} dễ đúng nhưng tốn dedup; một query {{OR}} duy nhất gọn nhưng planner có thể chọn plan kém như trong vụ này. Chọn theo dữ liệu/truy vấn, đo trên bản sao cỡ production, đừng tối ưu chỉ trên dev.
+5. Nếu OR thực sự chỉ trên một bảng (không join), BitmapOr có thể là lựa chọn; nhưng phải đo vì khi selectivity cao, Seq Scan + Filter có thể rẻ hơn (như các lab OR khác). Với OR qua JOIN, tách nhánh/semi-join là cách thực dụng.
+
+### Phòng ngừa
+- Review/lint: cảnh báo {{OR}} xuyên bảng trong join của query hot; ưu tiên {{UNION ALL}} disjoint hoặc {{EXISTS}}/{{NOT EXISTS}} có nhánh rõ ràng, ghi chú điều kiện phủ/loại trừ.
+- Index mỗi predicate đúng kiểu/collation; cân nhắc composite khi có equality + cột ORDER BY, nhưng đừng giả định composite giúp OR.
+- Test correctness: so count với query tham chiếu, kiểm tra duplicate, test từng trang phân trang (không trùng/không thiếu), chạy trên dữ liệu phân bố production.
+- Monitoring: {{pg_stat_statements}} tìm query có OR/join và mean time cao; {{auto_explain}} cho plan chậm; alert p95; so sánh plan trước/sau deploy.
+- Refactor an toàn: feature flag/chạy song song, so sánh kết quả và thời gian, rồi chuyển; giữ query gốc để rollback.
+
+> Senior tip: **OR xuyên join không phải bài toán bitmap, mà là bài toán hình dạng query.** BitmapOr là per-relation; hãy tách OR thành các nhánh disjoint để mỗi nhánh dùng index của mình, nhưng phải chứng minh nhánh phủ đúng predicate gốc và không chồng nhau. 210 ms không đáng kể nếu trả 300.000 thay vì 265.668: luôn assert count và duplicate trước khi tin plan nhanh.
+
+### Lỗi hay gặp
+- UNION ALL nháp không disjoint -> trùng dòng (300.000 thay vì 265.668).
+- Dùng {{UNION}} (distinct) một cách mù quáng -> thêm chi phí dedup, plan có thể tệ hơn; đo trước.
+- Nghĩ BitmapOr luôn khả thi cho OR -> nó per-relation, không xuyên join.
+- Quên ORDER BY/LIMIT mỗi nhánh khi phân trang -> trang không ổn định, có thể trùng/thiếu.
+- OR với NULL: so sánh với NULL trả NULL, và OR có NULL có thể đổi kết quả; nếu cột cho phép NULL, xử lý rõ ({{IS NOT DISTINCT FROM}}, {{COALESCE}} hoặc điều kiện riêng).
+- Đo trên dữ liệu nhỏ/dev -> plan khác; dùng bản sao cỡ production và {{EXPLAIN (ANALYZE, BUFFERS)}}.
+
+### Trả lời mẫu khi phỏng vấn
+"OR trên hai bảng sau JOIN không dùng BitmapOr vì BitmapOr là per-relation; planner chọn Hash Join hai Seq Scan rồi Filter, loại 7,7 triệu dòng, 9,8 giây. Viết lại UNION ALL hai nhánh disjoint: nhánh NEW và nhánh VIP với status <> NEW, mỗi nhánh dùng index của mình, 210 ms. Nhưng UNION ALL nháp trả 300.000 vì 34.332 dòng NEW+VIP bị trùng, nên phải tách nhánh disjoint hoặc dùng UNION dedup (chậm hơn). Tôi luôn kiểm tra count và duplicate trước khi tin plan nhanh.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: OR trải o.status và c.tier sau JOIN; BitmapOr per-relation không áp dụng; planner Hash Join hai Seq Scan + Filter loại 7.734.332, còn 265.668, 9.812 ms; hai index tồn tại nhưng không dùng cho toàn bộ OR',
+    'Dẫn chứng đúng: EXPLAIN trước rows=265668/Rows Removed 7734332/Execution 9812.341 ms; EXPLAIN sau Append 200/Limit 100/Index Cond status,tier/Execution 210.118 ms; count 265668, UNION ALL nháp 300000, disjoint 265668, duplicate 34332',
+    'Giải thích đúng cơ chế: BitmapOr gom TID theo từng relation; OR qua hai bảng sau JOIN không có relation duy nhất; UNION ALL là multiset union nên trùng dòng khớp cả hai nhánh; disjoint bằng điều kiện phủ complement',
+    'Đề xuất sửa đúng: UNION ALL disjoint (b1 NEW, b2 VIP AND status <> NEW) với ORDER BY/LIMIT mỗi nhánh + final merge; hoặc UNION dedup (đo chi phí); EXISTS/NOT EXISTS khi phù hợp; so sánh EXPLAIN ANALYZE BUFFERS và count/duplicate',
+    'Có phòng ngừa: review OR qua join, index đúng predicate, test count/duplicate/pagination, pg_stat_statements/auto_explain, keyset + tiebreaker, shadow compare'
+  ],
+  tags: ['postgresql', 'or', 'join', 'union-all', 'bitmapor', 'index', 'query-plan', 'performance', 'correctness'],
+  }
 );
