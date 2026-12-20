@@ -6309,6 +6309,7 @@ Một service xử lý hàng đợi đơn hàng cần lấy đơn mới nhất v
 ### Trả lời mẫu khi phỏng vấn
 "Java 21 thêm SequencedCollection, SequencedSet, SequencedMap — ba interface chuẩn hóa thao tác đầu/cuối và đảo chiều cho collection có thứ tự. Trước đây mỗi collection một kiểu: ArrayList dùng get(0), ArrayDeque dùng peekFirst, LinkedHashSet phải iterator().next() cho đầu và duyệt hết cho cuối. SequencedCollection thống nhất API: getFirst/getLast/addFirst/addLast/removeFirst/removeLast/reversed, và với LinkedHashSet/LinkedHashMap, lấy phần tử cuối từ O(n) thành O(1). reversed() trả về view đảo thứ tự, không copy — tiện để duyệt ngược list lớn mà không tốn bộ nhớ. SequencedSet extends Set + SequencedCollection, SequencedMap thêm firstEntry/lastEntry/pollFirstEntry/putFirst/putLast/sequencedKeySet/sequencedValues/sequencedEntrySet/reversed. Implementer chính là List, Deque, LinkedHashSet, LinkedHashMap, TreeSet, TreeMap; HashSet, HashMap, ConcurrentHashMap không implement vì không đảm bảo thứ tự ổn định. Pitfall: reversed() là view, sort/reverse view rồi mutate gốc sẽ ảnh hưởng collection gốc; SequencedSet không có index, không gọi get(i); reversed() view cũng fail-fast như gốc. Trong code review, tìm get(size()-1) và thay bằng getLast()."
 
+Trong code review tôi cũng tìm các chỗ còn gọi get(size() - 1) trên List: nó đúng nhưng không truyền đạt ý phần tử cuối và không dùng được cho Deque. Viết đúng theo ngữ nghĩa thì người đọc hiểu ngay, và sau này đổi List sang Deque cũng không phải sửa gọi tên.
 > Senior tip: dùng SequencedCollection trong API nội bộ thay vì List khi cần first/last; reversed() là view nên nếu trả ra ngoài, copy để tránh caller mutate gốc. Trong code review, tìm get(size()-1) và thay bằng getLast().`,
   follow: ['reversed() có phải copy không, và rủi ro gì khi trả nó ra ngoài?', 'SequencedMap thêm những thao tác nào cho LinkedHashMap và TreeMap?'],
   tags: ['core', 'Java 21', 'SequencedCollection', 'collections']
@@ -6337,7 +6338,7 @@ Một service xử lý hàng đợi đơn hàng cần lấy đơn mới nhất v
 ### Pitfall production
 - Switch trên non-sealed type cần default (hoặc non-exhaustive).
 - Record pattern chỉ áp dụng record, không phải mọi class.
-- Pattern matching cho primitive còn hạn chế; null case phải xử lý (case null ->).
+- Pattern matching ở Java 21 chỉ áp dụng cho reference type, không có pattern cho primitive; null case phải xử lý riêng bằng case null ->.
 - Preview/instability: syntax ổn định từ Java 21.
 
 ### Khi nào dùng
@@ -6350,6 +6351,7 @@ Một dịch vụ xử lý sự kiện thanh toán có 3 loại: {{DomesticTrans
 ### Trả lời mẫu khi phỏng vấn
 "Record pattern cho phép tách các thành phần của record trực tiếp trong {{instanceof}} hoặc {{switch}}, ví dụ {{case Point(int x, int y)}} thay vì phải cast rồi gọi getter. Khi kết hợp với sealed class, compiler biết toàn bộ subtype được phép nên có thể kiểm tra exhaustiveness: nếu thiếu nhánh thì lỗi biên dịch, và khi thêm subtype mới vào {{permits}} thì các {{switch}} cũ buộc phải cập nhật. Điều này giúp refactor domain model an toàn hơn, đặc biệt với luồng xử lý event hoặc tính toán nghiệp vụ. Tôi cũng chú ý {{case null}} khi input có thể null, dùng guarded pattern với {{when}} khi cần điều kiện, và với type không sealed thì vẫn cần {{default}}. Trong thực tế, sealed + record + switch expression giúp code rõ ràng và giảm bug bỏ sót case."
 
+Trên JDK 21 pattern matching chỉ áp dụng cho reference type, không có pattern cho primitive, nên case null phải xử lý riêng bằng case null ->. Với record lồng nhau tôi viết pattern lồng và thêm guard when khi cần điều kiện, thay vì nhiều lớp if instanceof lồng, để switch vẫn là một cấu trúc duy nhất mà compiler vẫn kiểm tra hết.
 > Senior tip: kết hợp sealed + record + switch expression để compiler bắt sót case khi domain mở rộng; thêm case null nếu input có thể null; tránh default "silent" nuốt case mới.`,
   follow: ['Sealed class là gì?', 'Khi nào cần default trong switch?'],
   tags: ['Java 21', 'record patterns', 'sealed', 'pattern matching']
@@ -6394,6 +6396,7 @@ Một nhóm từng thử dùng cú pháp string template (preview, JEP 430) trê
 ### Trả lời mẫu khi phỏng vấn
 "String templates theo JEP 430 từng là tính năng preview ở JDK 21/22 nhưng sau đó bị rút và không có trong các JDK ổn định về sau, nên tôi không dùng cho production. Tôi phân biệt rõ với text block: text block chỉ là chuỗi nhiều dòng từ Java 15, không tự nội suy biến. Khi cần chèn giá trị, tôi dùng {{String.formatted}} hoặc {{MessageFormat}} tùy ngữ cảnh, và với SQL thì ưu tiên {{PreparedStatement}} hoặc query builder để tránh injection. Tôi cũng không bật {{--enable-preview}} trong build production vì làm tăng rủi ro khi nâng cấp JDK. Nói chung, nên chọn tính năng stable và cách làm rõ ràng, an toàn."
 
+Thêm một điểm thực tế: khi review PR tôi hỏi ba câu — tính năng này đã stable chưa, bản JDK nào có, và CI có bật --enable-preview không — ba câu đó thường lọc được hầu hết lỗi deploy do preview. Với log và message tôi dùng formatted, với dữ liệu đa ngôn ngữ dùng MessageFormat, còn SQL thì luôn PreparedStatement; cách này không phụ thuộc tính năng preview nào nên an toàn khi nâng JDK.
 > Senior tip: theo dõi JEP nhưng chỉ merge feature khi stable; ghi rõ java.version/target trong pom; review dependency preview.`,
   follow: ['Text block vs string templates?', 'Khi nào bật preview?'],
   tags: ['Java 21', 'string templates', 'preview', 'JEP']
@@ -6430,6 +6433,7 @@ Một API gateway dùng virtual thread và cần truyền {{traceId}}, {{userId}
 ### Trả lời mẫu khi phỏng vấn
 "{{ThreadLocal}} giúp lưu context theo thread nhưng có nhược điểm là mutable, dễ quên {{remove()}} gây leak, và khó quản lý khi tạo nhiều task con. {{ScopedValue}} giải quyết bằng cách gắn giá trị bất biến vào một scope rõ ràng: vào scope thì có, ra khỏi scope thì hết, nên an toàn và phù hợp với virtual thread khi môi trường hỗ trợ ổn định. {{StructuredTaskScope}} quản lý task con theo cấu trúc với fork/join/cancel và propagate lỗi rõ ràng, tránh task mồ côi. Trên JDK 21 các tính năng này còn preview nên production thường vẫn dùng {{ThreadLocal}} kèm {{finally remove()}}; khi lên phiên bản ổn định tôi cân nhắc chuyển request context sang {{ScopedValue}} và dùng structured concurrency cho xử lý song song."
 
+Khi code còn chạy trên JDK 21 tôi giữ ThreadLocal cho thư viện cũ chưa hỗ trợ ScopedValue, nhưng đặt set và remove cặp trong cùng một finally và không dùng ThreadLocal cho dữ liệu lớn. Với structured concurrency tôi để mọi task con dùng chung scope của cha và không tự sao chép context, vì việc sao chép tay là nguồn gốc của context sai giữa các task.
 > Senior tip: trên JDK 21, production vẫn dùng ThreadLocal + ExecutorService có remove() trong finally; khi lên JDK 25, chuyển context request (userId, traceId) sang ScopedValue. Khi migrate sang virtual thread, đo memory của ThreadLocal.`,
   follow: ['ThreadLocal leak ở đâu?', 'Virtual threads + ThreadLocal?'],
   tags: ['Java 21', 'scoped values', 'structured concurrency', 'preview']
@@ -6439,15 +6443,15 @@ Một API gateway dùng virtual thread và cần truyền {{traceId}}, {{userId}
   topic: 'modern',
   level: 'senior',
   q: 'Generational ZGC (Java 21) cải thiện gì so với ZGC cũ?',
-  a: `**Tóm tắt:** Generational ZGC thêm young/old generation → giảm CPU overhead và pause time cho workload có nhiều short-lived objects; bật bằng -XX:+UseZGC -XX:+ZGenerational (JDK 21); JDK 23+ mặc định generational.
+  a: `**Tóm tắt:** Generational ZGC thêm young/old generation → giảm CPU overhead và pause time cho workload có nhiều short-lived objects; bật bằng -XX:+UseZGC -XX:+ZGenerational (JDK 21); từ JDK 23 generational là mặc định (JEP 474), JDK 24 bỏ chế độ non-generational (JEP 490).
 
 ### Vì sao cần
 - ZGC cũ non-generational quét toàn heap mỗi cycle → CPU cao với object churn lớn.
 - Weak generational hypothesis: đa số object chết trẻ → thu gom young gen thường xuyên, old gen ít.
 
 ### Cách bật
-- JDK 21/22: -XX:+UseZGC -XX:+ZGenerational.
-- JDK 23+: -XX:+UseZGC (generational mặc định).
+- JDK 21/22: -XX:+UseZGC -XX:+ZGenerational (generational chưa mặc định).
+- JDK 23+: -XX:+UseZGC (generational là mặc định; JDK 24 bỏ non-generational).
 - So sánh: G1 default an toàn; ZGC cho latency-sensitive (pause < 1ms); Shenandoah tương tự ZGC.
 
 ### Trade-off
@@ -6464,8 +6468,9 @@ Một API gateway dùng virtual thread và cần truyền {{traceId}}, {{userId}
 Một dịch vụ xử lý sự kiện cần độ trễ p99 thấp. Khi dùng G1, thỉnh thoảng pause GC làm p99 tăng. Nhóm thử ZGC non-generational: pause rất thấp nhưng CPU tăng rõ khi allocation rate cao vì phải xử lý nhiều trên toàn heap. Sau khi nâng lên JDK 21 và bật Generational ZGC ({{-XX:+UseZGC -XX:+ZGenerational}}), young generation được thu gom thường xuyên hơn, overhead CPU giảm so với ZGC cũ trong cùng tải thử nghiệm, và p99 ổn định hơn. Nhóm vẫn theo dõi GC log ({{-Xlog:gc*}}), allocation rate và cấp đủ heap dư để tránh allocation stall. Quyết định cuối cùng dựa trên số liệu đo bằng JFR/benchmark trên tải sát thực tế, không chỉ dựa vào kỳ vọng lý thuyết.
 
 ### Trả lời mẫu khi phỏng vấn
-"Generational ZGC cải thiện ZGC cũ bằng cách tách heap thành young và old generation, dựa trên giả thuyết phần lớn object chết sớm. Nhờ đó GC tập trung thu gom young generation thường xuyên với chi phí thấp hơn thay vì xử lý toàn heap như non-generational, nên giảm CPU overhead trong nhiều workload có allocation rate cao. Trên JDK 21 bật bằng {{-XX:+UseZGC -XX:+ZGenerational}}, từ JDK 23 generational là mặc định. Trade-off là vẫn cần heap dư và phải theo dõi allocation stall; pause thấp không đồng nghĩa throughput luôn tốt hơn G1. Khi chọn GC tôi luôn so sánh bằng JFR và benchmark trên tải thực tế, bắt đầu từ G1 và chỉ chuyển khi mục tiêu latency rõ ràng."
+"Generational ZGC cải thiện ZGC cũ bằng cách tách heap thành young và old generation, dựa trên giả thuyết phần lớn object chết sớm. Nhờ đó GC tập trung thu gom young generation thường xuyên với chi phí thấp hơn thay vì xử lý toàn heap như non-generational, nên giảm CPU overhead trong nhiều workload có allocation rate cao. Trên JDK 21 bật bằng {{-XX:+UseZGC -XX:+ZGenerational}}, từ JDK 23 generational là mặc định (JEP 474), JDK 24 bỏ non-generational (JEP 490). Trade-off là vẫn cần heap dư và phải theo dõi allocation stall; pause thấp không đồng nghĩa throughput luôn tốt hơn G1. Khi chọn GC tôi luôn so sánh bằng JFR và benchmark trên tải thực tế, bắt đầu từ G1 và chỉ chuyển khi mục tiêu latency rõ ràng."
 
+Trong vận hành tôi đo allocation rate chứ không chỉ nhìn pause: nếu heap đầy nhanh do cấp phát, ZGC chạy nhiều cycle hơn và CPU tăng dù p99 vẫn đẹp; khi đó tăng heap hoặc giảm cấp phát bằng cache và buffer tái sử dụng thường hiệu quả hơn đổi GC. Tôi cũng đặt cờ GC và kích thước heap ngoài code để có thể thử trên staging và rollback không phải rebuild.
 > Senior tip: bắt đầu G1 default; chuyển ZGC chỉ khi p99 latency yêu cầu và có benchmark; generational ZGC là bước tiến nhưng vẫn cần tuning heap size và allocation rate.`,
   follow: ['So sánh G1 vs ZGC?', 'Khi nào dùng Shenandoah?'],
   tags: ['Java 21', 'ZGC', 'GC', 'performance']
@@ -6564,6 +6569,7 @@ Trong test repository, một câu SQL dài và JSON mẫu được viết bằng
 ### Trả lời mẫu khi phỏng vấn
 "Text block giúp viết chuỗi nhiều dòng như SQL hoặc JSON trong test dễ đọc hơn vì không cần nối chuỗi và escape nhiều. Java sẽ strip indentation chung dựa trên dòng có thụt lề nhỏ nhất, nên vị trí dấu đóng rất quan trọng. Cần lưu ý trailing whitespace thường bị bỏ, nếu cần giữ thì dùng {{\s}}, và có thể dùng backslash cuối dòng để nối dòng logic. Nếu nội dung là hằng thì text block cũng có thể là compile-time constant. Trong thực tế tôi dùng text block cho test và template tĩnh, đồng thời cẩn thận khi so sánh snapshot với khoảng trắng và xuống dòng để tránh lỗi khó phát hiện."
 
+Khi tôi viết text block cho SQL tôi luôn để nó là hằng tĩnh và dùng PreparedStatement cho tham số, vì text block chỉ giải quyết vấn đề định dạng chuỗi, không giải quyết injection. Với test snapshot tôi chốt định dạng xuống dòng và khoảng trắng trong fixture rồi so sánh sau khi chuẩn hóa, thay vì tin rằng mọi môi trường chạy giống hệt nhau.
 > Senior tip: đặt closing \"\"\" thẳng hàng với code để strip đúng; viết test snapshot so sánh; dùng \\s khi cần trailing space trong JSON.`,
   follow: [
     'Text block có phải compile-time constant và dùng được ở đâu?',
@@ -6629,7 +6635,7 @@ jobs:
 Một công ty có 30 microservice chạy JDK 17, muốn nâng lên JDK 21. Nhóm platform lập kế hoạch theo wave: wave 0 chọn 2 service nội bộ ít traffic. Họ chuẩn hóa base image JDK 21, chạy CI build/test song song, dùng {{jdeps --jdk-internals}} và {{jdeprscan}} để phát hiện API nội bộ/dependency chưa tương thích. Kết quả: một agent APM cũ không chạy được trên JDK 21 nên phải nâng trước; khi canary 5% traffic, một service có p99 tăng nhẹ do khác biệt warmup/GC. Nhóm so sánh dashboard latency, error rate, GC pause, throughput trước/sau trong 24-48 giờ, điều chỉnh cấu hình rồi mới tăng dần traffic. Sau vài tuần, các wave tiếp theo tái dùng playbook, mỗi wave chỉ bắt đầu khi wave trước ổn định trên production. Nhờ có baseline và rollback image cũ, không xảy ra gián đoạn lớn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi nâng LTS cho khoảng 30 service, tôi coi đây là một chương trình thay đổi có kiểm soát. Trước hết tôi chọn baseline JDK mục tiêu, chuẩn hóa toolchain/CI và quét tương thích bằng {{jdeps}}, {{jdeprscan}}, đồng thời rà dependency, agent và thư viện bytecode. Sau đó tôi chia rollout theo wave: bắt đầu từ service rủi ro thấp, canary một phần traffic, so sánh metric trước/sau như p50/p95/p99, error rate, GC pause, throughput và thời gian khởi động. Mỗi wave phải có tiêu chí qua và kế hoạch rollback rõ ràng, giữ khả năng quay lại image JDK cũ. Tôi cũng tránh dùng {{--add-opens/--add-exports}} như giải pháp lâu dài và luôn ghi kế hoạch dọn nợ. Cách làm theo từng đợt giúp giảm rủi ro và học được bài học từ wave trước để áp dụng cho service quan trọng hơn."
+"Khi nâng LTS cho khoảng 30 service, tôi coi đây là một chương trình thay đổi có kiểm soát. Trước hết tôi chọn baseline JDK mục tiêu, chuẩn hóa toolchain/CI và quét tương thích bằng {{jdeps}}, {{jdeprscan}}, đồng thời rà dependency, agent và thư viện bytecode. Sau đó tôi chia rollout theo wave: bắt đầu từ service rủi ro thấp, canary một phần traffic, so sánh metric trước/sau như p50/p95/p99, error rate, GC pause, throughput và thời gian khởi động. Mỗi wave phải có tiêu chí qua và kế hoạch rollback rõ ràng, giữ khả năng quay lại image JDK cũ. Tôi cũng tránh dùng {{--add-opens/--add-exports}} như giải pháp lâu dài và luôn ghi kế hoạch dọn nợ. Cách làm theo từng đợt giúp giảm rủi ro và học được bài học từ wave trước để áp dụng cho service quan trọng hơn. Tôi cũng luôn báo cáo kết quả từng wave cho toàn bộ team và chuẩn hóa lại base image JDK, tránh mỗi service tự cài JDK khác nhau gây lệch môi trường."
 
 > Senior tip: coi nâng LTS là "chương trình", không phải ticket. Thực tế hay dùng: 1 owner (platform/architect), playbook dùng chung, dashboard so sánh trước-sau cho mọi service, và quy tắc "wave sau chỉ bắt đầu khi wave trước qua 1 tuần production ổn định". Với 30 service, thường mất 2-4 tháng cho lộ trình 17→21 nếu kỷ luật; cố ép nhanh thường trả giá bằng incident.`,
   follow: [
@@ -7609,7 +7615,7 @@ public record Order(String id, List<String> items) {
 API đặt hàng nhận {{OrderRequest}} record có {{List<String> items}}. Dev không copy trong compact constructor, client gửi list, service validate xong add item quà tặng vào list gốc ({{request.items().add("GIFT")}}). Vì record không copy, list bên client cũng bị thêm "GIFT" → client hiển thị sai, log ghi nhận đơn hàng có quà tặng mà khách không chọn. Bug xuất hiện 3% đơn, khó reproduce vì chỉ xảy ra khi client giữ reference list. Sửa: compact constructor dùng {{items = List.copyOf(items)}}. Kết quả: client list không đổi, server tự do thêm quà. Bổ sung: team thử dùng record làm {{@Entity}} cho bảng {{User}} — Hibernate ném lỗi khởi động "no no-arg constructor", ép phải dùng class thường. Projection JPQL {{select new com.app.UserDto(u.id, u.name) from User u}} trả record DTO hoàn hảo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Record là class dữ liệu bất biến từ Java 16, compiler tự sinh constructor, accessor, equals/hashCode/toString. Compact constructor cho phép validate và chuẩn hóa trước khi gán field — không liệt kê tham số, không gán this, compiler tự làm. Quan trọng: bất biến chỉ nông (shallow), field final chỉ chặn gán lại reference, không chặn sửa nội dung List/Map. Vì vậy bắt buộc defensive copy trong compact constructor: {{items = List.copyOf(items)}}. Record rất hợp làm DTO: ít boilerplate, bất biến, toString tốt cho log, Jackson serialize tốt. Không dùng làm JPA entity vì: final class không cho kế thừa (Hibernate không tạo proxy cho lazy loading), không có no-arg constructor, field final không setter. Dùng record cho projection JPQL hoặc DTO tầng service/controller. Tôi từng gặp bug: record OrderRequest không copy items list, service thêm quà vào list gốc làm client hiển thị sai — sửa bằng List.copyOf."
+"Record là class dữ liệu bất biến từ Java 16, compiler tự sinh constructor, accessor, equals/hashCode/toString. Compact constructor cho phép validate và chuẩn hóa trước khi gán field — không liệt kê tham số, không gán this, compiler tự làm. Quan trọng: bất biến chỉ nông (shallow), field final chỉ chặn gán lại reference, không chặn sửa nội dung List/Map. Vì vậy bắt buộc defensive copy trong compact constructor: {{items = List.copyOf(items)}}. Record rất hợp làm DTO: ít boilerplate, bất biến, toString tốt cho log, Jackson serialize tốt. Không dùng làm JPA entity vì: final class không cho kế thừa (Hibernate không tạo proxy cho lazy loading), không có no-arg constructor, field final không setter. Dùng record cho projection JPQL hoặc DTO tầng service/controller. Tôi từng gặp bug: record OrderRequest không copy items list, service thêm quà vào list gốc làm client hiển thị sai — sửa bằng List.copyOf. Khi team muốn thêm component vào record sau này, constructor và value equality sẽ đổi — phải cập nhật mọi nơi tạo record đó, nếu không sẽ sai lặng và khó phát hiện."
 
 > Senior tip: dùng record cho value object/DTO và kết quả truy vấn; luôn defensive-copy các component dạng collection/mảng trong compact constructor ({{List.copyOf}}, {{Map.copyOf}}). Với JPA, giữ entity là class thường và map sang record DTO ở tầng service/controller - vừa tận dụng bất biến, vừa không phá cơ chế proxy/lazy của Hibernate.`,
   follow: [
