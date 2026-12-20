@@ -27449,4 +27449,306 @@ Tôi đặt SLO từ phía khách hàng của chúng ta: tỷ lệ cuộc gọi 
   ],
   tags: ['SLO', 'SLI', 'Error Budget', 'Burn Rate', 'Third-party API', 'SLA', 'Alerting']
 },
+{
+  id: 'devops-299',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Service Java 6 replica đứng sau Ingress/Nginx và ALB. Mỗi lần rolling update có vài request 502/503, và một số client vẫn gửi request tới Pod cũ sau khi Pod đã bắt đầu tắt. preStop sleep 15 giây, graceful shutdown 30 giây và terminationGracePeriodSeconds 60 giây đã bật. Vì sao vẫn đứt, và bạn thiết kế thứ tự drain ở tầng load balancer, Pod và client thế nào để chứng minh 0 lỗi?',
+  a: `**Tóm tắt:** 502/503 trong lúc rollout thường không có nghĩa ứng dụng chết, mà là traffic còn tới Pod cũ sau khi nó đã hoặc sắp không nhận request, hoặc client/gateway giữ kết nối cũ. Kubernetes chỉ gỡ Pod khỏi danh sách endpoint; lan truyền tới kube-proxy, ingress và cloud LB mất thời gian, riêng ALB có deregistration delay riêng. Vì vậy preStop sleep phải lớn hơn khoảng lan truyền/deregistration (không chỉ 15 giây), graceful shutdown phải đủ cho request đang xử lý, và terminationGracePeriodSeconds phải lớn hơn tổng cộng. Kênh client, connection pool, HTTP/2 keep-alive có thể vẫn giữ tới Pod cũ; cần cấu hình drain ở tầng LB và retry an toàn, đồng thời đo 0 lỗi bằng load test có connection cũ và request dài.
+
+### Hiểu nhanh
+Hãy coi một rolling update như ca trực tại quầy ngân hàng: quầy cũ phải báo "không nhận khách mới", chờ hệ thống/ngân hàng cập nhật xong, rồi hoàn tất giao dịch đang làm trước khi đóng. Nếu báo khách mới nhưng khách vẫn đi quầy cũ vì van điều hướng chưa cập nhật, khách sẽ bị từ chối dù quầy vẫn mở. 502/503 là "quầy cũ đã không nhận hoặc đã đóng nhưng khách vẫn tới".
+
+### Thuật ngữ
+- **EndpointSlice / Endpoints**: danh sách Pod sẵn sàng phục vụ, do controller Kubernetes cập nhật. kube-proxy, ingress và nhiều LB dùng danh sách này để chọn backend.
+- **Lan truyền endpoint (propagation)**: khoảng thời gian từ khi Pod bị gỡ khỏi danh sách cho đến khi mọi proxy/LB dùng danh sách mới. Không tức thời; thường vài giây đến vài chục giây, và cloud LB có thể lâu hơn.
+- **preStop hook**: lệnh/script chạy trong container *trước* khi nhận SIGTERM. Dùng để sleep hoặc dọn dẹp; nằm trong thời gian grace period.
+- **SIGTERM**: tín hiệu yêu cầu tắt graceful. Ứng dụng nên dừng nhận request mới, chờ request đang xử lý, đóng pool/commit offset.
+- **SIGKILL**: tắt cưỡng bức sau khi hết terminationGracePeriodSeconds; không chạy code cleanup, có thể cắt giữa request.
+- **terminationGracePeriodSeconds**: tổng thời gian cho preStop + graceful shutdown trước khi SIGKILL. Phải lớn hơn tổng thực tế, có buffer.
+- **graceful shutdown (Spring Boot)**: cấu hình server.shutdown=graceful; server ngừng nhận request mới, chờ request in-flight đến hết timeout, rồi đóng context/pool.
+- **in-flight request**: request đang xử lý tại đúng lúc tắt; đây là thứ dễ bị cắt nhất.
+- **keep-alive / connection reuse**: client hoặc proxy giữ kết nối TCP/HTTP để tái sử dụng, nhờ đó request mới có thể vẫn đi qua cú kết nối cũ tới Pod cũ.
+- **HTTP/2 multiplexing**: nhiều request chia sẻ một connection; đóng connection ảnh hưởng nhiều request cùng lúc.
+- **deregistration delay (ALB)**: thời gian Application Load Balancer chờ target/connection đang dùng trước khi gỡ khỏi target group; mặc định có thể 300 giây, cấu hình được trong khoảng 0–3600 giây. Đây là cấu hình riêng, không cùng với endpoint của Kubernetes.
+- **502 / 503**: 502 Bad Gateway là gateway nhận response không hợp lệ hoặc upstream đóng; 503 Service Unavailable là không có backend phù hợp hoặc quá tải. Cả hai có thể do drain, không phải lỗi code.
+- **retry idempotent**: request lặp lại có thể tạo tác dụng trùng. Chỉ retry request an toàn (ví dụ GET, hoặc PUT/DELETE theo ngữ nghĩa) hoặc request có cơ chế chống trùng; POST thanh toán mặc định không nên retry vô điều kiện.
+
+### Thứ tự drain đúng là gì
+Kubernetes không đảm bảo thứ tự tuyệt đối giữa "gỡ endpoint", "chạy preStop" và "gửi SIGTERM"; nó đảm bảo preStop chạy trước SIGTERM và cả hai nằm trong grace period. Vì vậy thiết kế phải dựa trên thời gian, không dựa trên việc tin rằng gỡ endpoint là tức thời. Trình tự an toàn:
+
+~~~seq
+title: Rollout: gỡ endpoint, chờ drain LB, rồi mới SIGTERM
+actors: Client | Ingress | Endpoint | PodCu | SpringBoot | PodMoi
+Client -> Ingress:gửi request, có thể đang giữ connection cũ
+Ingress -> Endpoint:đọc danh sách backend hiện tại
+Endpoint -> Ingress:cập nhật EndpointSlice sau vài giây
+Ingress -> PodCu:gửi request mới nếu backend chưa gỡ
+PodCu -> SpringBoot:bị xóa, chạy preStop
+SpringBoot -> SpringBoot:preStop sleep/drain kết nối
+SpringBoot -> SpringBoot:SIGTERM, dừng nhận request mới
+SpringBoot -> SpringBoot:chờ request in-flight xong, đóng pool, commit offset
+SpringBoot --> PodCu:đóng kết nối/context
+PodCu --> Ingress:không còn nhận traffic
+Ingress -> PodMoi:gửi request mới khi backend sẵn sàng
+~~~
+1. **Bắt buộc xóa / đánh dấu Terminating**: Pod rời danh sách endpoint (readiness fail hoặc deletion). Đây là tín hiệu chính cho kube-proxy/ingress, không phải lời nhắc cho cloud LB.
+2. **Chờ lan truyền/deregistration**: ingress/ALB cần thời gian cập nhật. Nếu ALB deregistration delay là 30 giây mà preStop chỉ 15 giây, ALB có thể vẫn gửi request mới tới Pod cũ trong 15 giây đó; nếu request tới sau khi Pod đã SIGTERM/dừng nhận thì 502/503.
+3. **preStop**: sleep đủ dài để proxy/LB bỏ Pod, hoặc drain kết nối cục bộ. preStop không nên làm việc nặng kéo dài quá grace period; nó chỉ là chờ/đóng cửa.
+4. **SIGTERM → graceful**: Spring dừng accept, chờ in-flight đến timeout, đóng HikariCP/Kafka consumer, commit offset, flush. Request dài hơn timeout sẽ bị bỏ dở.
+5. **Pod mới**: startup/readiness; chỉ khi Ready thì nhận traffic. maxSurge/maxUnavailable/PDB đảm bảo capacity không giảm dưới ngưỡng.
+
+### Vì sao cấu hình 15/30/60 vẫn lỗi
+- **preStop 15 < deregistration/propagation**: nếu ALB cần 30 giây (hoặc mặc định 300 giây) để gỡ target, 15 giây không đủ; request mới vẫn tới Pod cũ. Pod cũ có thể đã bận in-flight hoặc đã dừng accept → 502/503.
+- **readiness vẫn 200 trong preStop**: probe không biết Pod đang tắt, nên endpoint removal phải đến từ deletion/fail readiness, không trông vào probe. Nếu bạn chỉ dựa vào readiness để "báo sẵn sàng rút", có thể trễ.
+- **graceful 30 < request 45 giây**: upload/báo cáo/transaction dài đang chạy khi SIGTERM; Spring chờ tối đa 30 giây rồi đóng context, request bị cắt. terminationGracePeriodSeconds 60 có thể chưa cứu được nếu app tự đóng sớm hơn grace.
+- **tổng 15 + 30 = 45 nhưng grace 60**: con số tổng có vẻ ổn, nhưng nếu preStop chạy dài hơn dự kiến, hoặc request in-flight 45 giây + overhead, gần giới hạn; thiếu buffer là rủi ro. Nếu có sidecar/proxy, thời gian drain của chúng cộng thêm.
+- **client/proxy giữ connection**: Pod tắt nhưng client không biết; socket cũ có thể gửi request tới IP/port cũ hoặc proxy vẫn cache backend. Ngay cả khi Pod đã die, 502 có thể từ gateway.
+
+### Bảng cấu hình theo lớp
+| Lớp | Cấu hình | Giá trị gợi ý | Lưu ý |
+|---|---|---|---|
+| Kubernetes | preStop sleep | lớn hơn deregistration/propagation + buffer, ví dụ 35–40 giây nếu ALB 30 giây | Đo thực tế; không đặt bằng cảm giác |
+| Kubernetes | terminationGracePeriodSeconds | preStop + graceful timeout + buffer, ví dụ 40 + 30 + 20 = 90 giây | Quá dài làm rollback/chỉnh sửa chậm; quá ngắn SIGKILL |
+| Spring Boot | server.shutdown=graceful, timeout-per-shutdown-phase | 20–30 giây cho API; tăng riêng cho endpoint dài | Request dài nên có timeout/limit riêng, đừng để một upload chiếm toàn bộ grace |
+| ALB | deregistration delay | 30 giây cho API (mặc định có thể 300 giây) | Cấu hình theo target group; khác với Kubernetes endpoint |
+| Ingress/Nginx | upstream keepalive, proxy timeout, graceful reload | Theo p99/request dài; kết nối cũ phải được đóng/drain | Reload có thể ảnh hưởng connection đang giữ; kiểm tra thực tế |
+| Client/proxy | read/connect timeout, retry | Timeout ngắn hơn grace; retry chỉ request idempotent, backoff + jitter | Retry POST có thể tạo giao dịch trùng |
+| Deployment | maxSurge/maxUnavailable/PDB | maxUnavailable 0, maxSurge vừa phải, PDB minAvailable | Capacity, không sửa trực tiếp 502 nhưng ngăn tăng lỗi |
+
+### Lỗi hay gặp
+1. **preStop nhỏ hơn deregistration delay**: lỗi kinh điển; 502 chỉ xuất hiện khi có LB deregistration dài, nên staging ít traffic có thể không thấy.
+2. **Dùng readiness làm cơ chế rút duy nhất**: readiness có thể vẫn xanh trong preStop; endpoint removal do deletion là câu trả lời.
+3. **Graceful timeout quá ngắn so với request thật**: báo cáo/upload/transaction dài bị cắt; cần đo phân phối thời gian xử lý, không chỉ p95.
+4. **terminationGracePeriodSeconds quá ngắn**: preStop + graceful vượt grace → SIGKILL, log mất, connection reset.
+5. **Retry 502/503 cho POST**: client tự retry có thể tạo thanh toán trùng; cần idempotency hoặc không retry, kèm xử lý lỗi rõ ràng.
+6. **Không có maxUnavailable 0/PDB**: capacity giảm trong lúc rollout làm lỗi tăng dù drain đúng.
+7. **Không đo theo lớp**: 502 có thể từ client, ingress, ALB hoặc Pod; nếu không phân biệt sẽ sửa sai chỗ.
+
+### Ví dụ đời thực
+- **Triệu chứng:** Payment API 6 replica, 1200 request/giây, p99 250 ms. Mỗi deploy 6/10 phút, thấy 47 lỗi 502/503 trong khoảng 90 giây, tập trung ở client có keep-alive lâu và vài request upload 45 giây. App log có SIGTERM nhưng không có log request bị cắt vì chưa bật access log theo request.
+- **Điều tra:** ALB access log cho thấy 502 đến từ target cũ; {{kubectl get endpointslice}} cho thấy endpoint cũ đã bị gỡ ngay sau deletion, nhưng ALB target group vẫn còn trong deregistration 300 giây (mặc định). Có request bắt đầu sau SIGTERM 5 giây và chạy 45 giây, trong khi graceful timeout 30 giây; nó bị đóng giữa chừng. Một số client giữ connection cũ 60 giây nên tiếp tục gửi tới Pod đã tắt.
+- **Nguyên nhân gốc:** preStop 15 giây nhỏ hơn deregistration 300 giây; graceful 30 giây nhỏ hơn request dài 45 giây; không có cấu hình retry an toàn/connection drain; grace 60 giây không đủ buffer cho tổng thực tế.
+- **Cách xử lý:** đặt ALB deregistration delay 30 giây, preStop 35–40 giây, graceful 30 giây cho API và timeout riêng 50–60 giây cho endpoint dài, terminationGracePeriodSeconds 100 giây; bật access log có request id/state, giới hạn upload hoặc tách endpoint dài, cấu hình retry chỉ cho idempotent với backoff/jitter, và chạy load test giữ connection cũ trong lúc deploy.
+- **Kết quả đo được:** 30 deploy liên tiếp: 0 lỗi 502/503 do rollout; p99 tăng trung bình 4 ms do thêm preStop; deploy chậm thêm khoảng 1 phút; request 45 giây hoàn tất 0 lần bị cắt sau khi tăng timeout/grace; on-call không còn page vì 502 trong lúc deploy.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi xem 502/503 là dấu hiệu traffic còn tới backend đã sắp tắt, không phải app lỗi. Kubernetes gỡ endpoint nhưng ingress/ALB cần thời gian cập nhật, riêng ALB có deregistration delay; preStop 15 giây nhỏ hơn 300 giây mặc định nên request mới vẫn tới Pod cũ. Tôi đặt preStop lớn hơn deregistration/propagation cộng buffer, bật graceful shutdown đủ cho request dài, và terminationGracePeriodSeconds lớn hơn tổng preStop + graceful. Tôi cũng xử lý phía client: timeout, retry chỉ request idempotent với backoff/jitter, và drain connection/keep-alive ở tầng proxy. Để chứng minh, tôi chạy load test liên tục có connection cũ và request dài, theo dõi 5xx theo lớp client/ingress/ALB/Pod, endpoint và access log; mục tiêu 0 lỗi do rollout trong nhiều deploy. Nếu request dài vượt graceful, tôi tách timeout/limit hoặc tăng cấu hình có đo lường, không chỉ tăng grace mù quáng. Đây là câu trả lời khoảng 190 từ.
+
+> Senior tip: Đừng đặt preStop bằng cảm giác. Hãy lấy deregistration delay/propagation của từng lớp làm mốc, cộng buffer, rồi kiểm tra tổng cộng ≤ terminationGracePeriodSeconds; sau đó test bằng load test giữ connection cũ và request dài. Đo 5xx theo lớp để biết lỗi ở ingress/ALB/Pod/client, và nhớ retry không idempotent có thể biến lỗi tạm thành giao dịch trùng.`,
+  follow: [
+    'ALB deregistration delay 30 giây nhưng app cần 45 giây graceful: bạn xếp preStop, timeout và grace period ra sao?',
+    'Client là app mobile giữ HTTP/2 connection lâu và không thể retry POST: làm sao giảm 502 mà không tạo giao dịch trùng?',
+    'Làm sao biết endpoint propagation đã đủ nhanh và lỗi 502 do ingress/ALB/Pod, thay vì đoán?'
+  ],
+  tags: ['Kubernetes', 'preStop', 'graceful shutdown', 'terminationGracePeriodSeconds', 'load balancer', 'deregistration', 'zero-downtime']
+},
+{
+  id: 'devops-300',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn không có Argo Rollouts hay service mesh, chỉ có Ingress Nginx và DNS. Bạn muốn canary payment API 5% → 25% → 50% → 100% theo SLO và tự rollback. Làm sao đảm bảo đúng phần trăm, đo đủ tin cậy, và tự rollback an toàn? Bẫy DNS TTL, connection reuse, cache và client app cũ là gì?',
+  a: `**Tóm tắt:** Không có công cụ progressive delivery thì canary là hai bản (blue/green) tách traffic ở lớp L7 (trọng số upstream Nginx hoặc annotation canary của Ingress), không nên tin DNS cho 5%. DNS có TTL và cache ở resolver/client, nhiều client giữ kết nối cũ nên thay đổi DNS không ảnh hưởng request đang chạy, và round-robin không cho 5% chính xác. Ưu tiên weight tại L7 hoặc header/cookie/mirror; nếu buộc dùng DNS, coi là canary thô. Đo metric riêng theo version, cùng cửa sổ baseline, đủ sample size, multi-window burn rate kèm business metric; tự rollback bằng vòng lặp đảo weight khi vi phạm, có xác nhận nhiều cửa sổ và giữ bản cũ. Schema DB phải tương thích ngược, session/cache/sticky cũng phải cùng được tính.
+
+### Hiểu nhanh
+Canary giống thử nghiệm A/B có kiểm soát: 5% request (hoặc 5% user nếu gắn sticky) đi bản mới, phần còn lại bản cũ. Mục tiêu không phải "chuyển 5% tên miền" mà là "5% luồng thực tế có thể đo và hủy an toàn". DNS chỉ là cách đổi tên miền; nó không biết request nào đang dùng connection cũ, nên thường không đủ chính xác cho canary thanh toán.
+
+### Thuật ngữ
+- **Canary / blue-green**: canary tách dần traffic sang bản mới; blue-green đổi toàn bộ sang bản mới, thường rollback nhanh hơn nhưng cần hai bản chạy cùng lúc.
+- **Traffic split / L7**: tách theo request/connection ở tầng ứng dụng hoặc proxy (HTTP), không phải chỉ theo IP/port L4. L7 có thể đọc header/path/cookie để chọn bản.
+- **DNS / TTL**: DNS trao tên miền về IP; TTL là thời gian cache điển hình. Resolver và client có thể cache lâu hơn TTL, và connection đang mở không bị đổi IP.
+- **Resolver / negative cache**: component tra DNS; negative cache nhớ "không có bản ghi" một lúc, có thể làm thay đổi mới chậm.
+- **Connection reuse / keep-alive**: client/proxy giữ kết nối HTTP để tái sử dụng; request mới có thể vẫn đi qua connection cũ, nên thay đổi backend/DNS không áp dụng ngay.
+- **HTTP/2 multiplexing**: nhiều request chia một connection; đóng connection ảnh hưởng nhiều request, nhưng connection cũ vẫn có thể dùng.
+- **Upstream weight / round-robin / least_conn**: Nginx phân phối request giữa các backend; weight 19:1 xấp xỉ 95%:5% cho request mới, không hứa với connection cũ.
+- **Sticky / session affinity**: cùng user/client luôn vào bản cùng nhau; hữu ích cho session, nhưng làm "5%" trở thành 5% nhóm thay vì 5% request.
+- **Mirror / shadow**: gửi bản sao request sang bản mới mà không trả kết quả cho user; hữu ích để test, nhưng side effect ghi dữ liệu phải chặn.
+- **Baseline / SLI / SLO**: baseline là hiện trạng bản cũ trong cùng cửa sổ; SLI là chỉ số đo (error rate, p99); SLO là mục tiêu; error budget là phần sai được phép.
+- **Burn rate**: tốc độ đốt error budget; cao hơn 1 lần là đang đốt nhanh hơn mức trung bình. Multi-window dùng nhiều cửa sổ để phân biệt spike và xu hướng.
+- **Sample size / statistical significance**: số request tối thiểu để kết luận có ý nghĩa; request ít thì một lỗi làm thay đổi tỷ lệ rất mạnh.
+- **Auto-rollback / flapping**: tự động quay lại bản cũ khi phát hiện lỗi; flapping là rollback/advance liên tục do nhiễu, cần ngưỡng và xác nhận.
+
+### Cách tách traffic đúng hơn
+~~~java
+// Gắn version vào metric để canary và baseline nằm cùng dashboard, không trộn
+Timer.Builder timer = Timer.builder("payment.checkout")
+    .tag("version", version)   // "blue" hoặc "green"
+    .tag("result", ok ? "ok" : "error");
+timer.register(registry).record(Duration.ofNanos(elapsedNanos));
+~~~
+Nếu metric không gắn version, dashboard chỉ thấy tổng và bạn không biết lỗi nằm ở bản nào. Cùng việc với log/trace: thêm {{version}}/{{canary}} vào span/attribute, không chỉ pod name, vì pod có thể bị thay.
+
+~~~flow
+title: Vòng canary và tự rollback
+dir: TB
+start[Bản cũ chạy 100%]
+new[Pod bản mới Ready: startup/readiness]
+shift[Đổi weight L7 lên 5%]
+wait[Chờ 10 phút, đủ sample]
+check[Đo error rate, p99, business metric]
+ok{Ngưỡng và sample đủ?}
+next[Tăng lên 25/50/100%]
+rollback[Quay weight về 0, giữ bản cũ]
+alert[Paging/ticket, giữ cấu hình]
+start -> new
+new -> shift
+shift -> wait
+wait -> check
+check -> ok
+ok -> next:có
+ok -> rollback:không
+next -> shift
+rollback -> alert
+~~~
+Cơ chế: khi bản mới Ready, đổi weight ở L7; sau một cửa sổ đủ sample, đo. Nếu pass, tăng bước; nếu fail, quay weight về 0 và giữ bản cũ, đồng thời page để người xử lý. Điều quan trọng: vòng lặp phải đọc metric đủ mới, có ngưỡng mẫu tối thiểu, và không advance khi dữ liệu còn mỏng.
+
+### Vì sao DNS không đủ cho 5%
+- **TTL/cache**: DNS trả lời có TTL; resolver/client có thể cache lâu hơn. Đổi bản ghi DNS không tức thời với mọi client.
+- **Connection reuse**: client/proxy giữ connection cũ; request mới vẫn đi tới IP cũ dù DNS đã đổi. HTTP/2 càng rõ: một connection multiplex nhiều request.
+- **Round-robin**: nhiều A record được chia vòng, nhưng tốc độ và cách chia phụ thuộc resolver/client; không đảm bảo 5% chính xác.
+- **Client app cũ**: app có thể cache IP, dùng connection lâu, hoặc tự chọn endpoint; mobile app hay có cache DNS riêng.
+- **Load balancer phía trước**: nếu có LB, nó có thể cân bằng nội bộ và làm DNS không còn là điểm kiểm soát chính.
+
+Nếu chỉ có DNS, hãy coi đó là canary thô: dùng TTL ngắn, nhiều bản ghi, theo dõi tỉ lệ thực tế từ access log/metrics (không giả định 5%), và chạy đủ lâu. Nhưng với payment API, ưu tiên Nginx upstream weight hoặc Ingress canary weight/header/cookie.
+
+### Bảng cách tách traffic
+| Cách | Độ chính xác | Độ trễ cập nhật | Rủi ro chính | Khi nào dùng |
+|---|---|---|---|---|
+| DNS round-robin | Thấp | TTL + cache + connection | Không 5% chính xác, client cũ | Thử nghiệm/đo sơ bộ, không cho thanh toán |
+| Nginx upstream weight | Trung bình–khá | Reload/new connection | Connection keep-alive cũ | Ít service, control thủ công |
+| Ingress canary weight/header/cookie | Khá | Theo reload/rule | Header/cookie phải có từ client; sticky | API có client kiểm soát header/cookie |
+| Mirror/shadow | 100% request | Ngay | Side effect ghi dữ liệu, chi phí | Chỉ đọc/shadow, chặn ghi |
+| Argo/Service mesh | Cao | Theo controller | Cần cài đặt/quyền | Có platform progressive delivery |
+
+### Lỗi hay gặp
+1. **Tin DNS là 5%**: TTL/cache/connection/round-robin làm tỉ lệ thực khác; có thể 1% hoặc 30%.
+2. **Metric không tag version**: baseline/canary trộn; không biết lỗi thuộc bản nào.
+3. **Sample size quá nhỏ**: 5% của traffic thấp; vài lỗi làm tỷ lệ nhảy; rollback oan hoặc bỏ sót lỗi.
+4. **Flapping**: một spike (GC, deploy khác) gây rollback; cần multi-window/min sample, nhưng không chờ quá lâu làm budget cạn.
+5. **Connection cũ**: đổi weight không ảnh hưởng connection đang giữ; canary thực tế thấp hơn kế hoạch, hoặc traffic vẫn về bản cũ.
+6. **Retry/mirror**: retry POST có thể trùng; mirror ghi dữ liệu có thể gây side effect; phải chặn/đánh dấu.
+7. **Session/cache/sticky**: user có thể bị nhảy bản; session/cache không tương thích; cookie-based canary dễ sticky nhưng khó 5% tất cả.
+8. **Schema DB**: hai bản chạy song song; migration phải backward compatible, nếu không rollback không chạy được.
+9. **Rollback không toàn cục**: có đường traffic khác (direct pod, service mesh, công cụ nội bộ) vẫn sang bản mới; phải kiểm soát mọi đường.
+10. **Đo sai cửa sổ**: canary và baseline khác thời điểm/thời điểm cao điểm; phải cùng cửa sổ và cùng điều kiện.
+
+### Ví dụ đời thực
+- **Triệu chứng:** Payment API 6 replica blue/green, 800 request/giây giờ cao điểm. Bật canary 5% (khoảng 40 request/giây) trong 10 phút. Lỗi baseline 0,2%, canary 0,8%; p99 canary 620 ms so với 300 ms. Dashboard báo lỗi tăng, nhưng một client keep-alive vẫn vào bản cũ sau khi đổi weight, và ban đêm traffic chỉ 50 request/giây nên 5% chỉ 2,5 request/giây.
+- **Điều tra:** Đếm request theo version từ access log/metrics: canary thực 3,2% chứ không 5% do connection cũ; ban đêm 10 phút chỉ ~1.500 request, 3 lỗi baseline vs 12 lỗi canary, quá nhiễu để kết luận. Có một nhóm header {{X-Canary: true}} bị bỏ qua do gateway rewrite header.
+- **Nguyên nhân gốc:** Dùng DNS/weight mà không đo tỉ lệ thực tế; không đặt sample size tối thiểu; header canary bị gateway chặn; chưa xử lý connection keep-alive.
+- **Cách xử lý:** Ưu tiên Ingress canary weight/header có kiểm tra header sau gateway; đo tỉ lệ canary thực và hiệu chỉnh weight; đặt ngưỡng tối thiểu (ví dụ ≥ 5.000 request hoặc ≥ 10 lần lỗi baseline) và cửa sổ 10 phút; ban đêm tăng lên 10% hoặc kéo dài cửa sổ; tự rollback sau 2 cửa sổ liên tiếp vi phạm và có xác nhận sample; giữ bản cũ và schema compatible.
+- **Kết quả đo được:** Sau chỉnh, canary thực 5,0% ± 0,3% trong giờ cao điểm; 10 phút đủ sample phát hiện lỗi 0,8% và rollback trong khoảng 2 phút, không giao dịch hỏng; ban đêm dùng 10% để đủ mẫu; on-call không rollback oan do spike GC.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không dùng DNS làm canary chính vì TTL, cache resolver/client và connection reuse làm tỉ lệ không chính xác; thay vào đó tách traffic ở L7 bằng weight Nginx hoặc annotation canary của Ingress, hoặc header/cookie khi client kiểm soát được. Tôi gắn version vào metric/log/trace để so canary với baseline trong cùng cửa sổ, đặt sample size tối thiểu và ngưỡng multi-window burn rate kèm business metric; nếu traffic thấp thì tăng phần trăm hoặc kéo dài cửa sổ. Vòng lặp tự rollback: nếu 2 cửa sổ liên tiếp vi phạm và đủ mẫu thì quay weight về 0, giữ bản cũ, page xử lý; advance chỉ khi pass. Tôi cũng kiểm soát connection cũ, retry idempotent, schema DB tương thích ngược và mọi đường traffic. Đây là câu trả lời khoảng 195 từ.
+
+> Senior tip: Canary là thử nghiệm, không chỉ là chia traffic. Viết trước metric, baseline, sample size, cửa sổ, ngưỡng và điều kiện rollback; chọn L7 weight thay vì DNS khi cần chính xác; và luôn giữ bản cũ chạy với schema compatible. Đo tỉ lệ canary thực tế, không tin số cấu hình.`,
+  follow: [
+    'Nếu chỉ có DNS và không sửa ingress, bạn làm canary 5% thế nào và vì sao vẫn rủi ro?',
+    '5% traffic nhưng một nhóm khách 100% dùng bản mới qua header/cookie thì cách đo và rollback ra sao?',
+    'Làm sao đảm bảo rollback xong trong 2 phút khi Nginx/ingress cần reload và connection cũ vẫn còn?'
+  ],
+  tags: ['Canary', 'Traffic Split', 'DNS', 'Nginx', 'SLO', 'Auto Rollback', 'Payment']
+},
+{
+  id: 'devops-301',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Bạn có 4 môi trường DEV/SIT/UAT/PROD, mỗi môi trường 20 Pod service Java, DB password và API key đang nằm trong AWS Secrets Manager và được đồng bộ bằng External Secrets Operator. Bạn phải rotate mật khẩu DB và API key trong 1 giờ, không downtime, không lộ secret trong log/CI/diff, và đảm bảo không Pod nào còn dùng mật khẩu cũ sau khi DB đã đổi. Làm sao?',
+  a: `**Tóm tắt:** Rotation là ba bước: phát hành credential mới → chuyển mọi consumer sang → ngừng/revoke cũ, có cửa sổ chồng lấn nếu hạ tầng cho phép. Không chỉ "update secret rồi restart": biến môi trường không cập nhật, mount subPath không cập nhật, app có thể cache credential; và revoke cũ trước khi mọi consumer chuyển sẽ gây outage. Ưu tiên credential cho hai active (DB dual user, API nhiều key) hoặc dynamic credential có TTL; nếu không, làm theo từng môi trường với gate kiểm tra. Cách nén: file mount/CSI/ESO refresh plus app reload hoặc rollout kiểm soát; tránh đặt secret vào env. Để không lộ: không log/echo, CI mask, secret scanning, RBAC, không heap/crash dump, không đặt secret trong Git/Helm values, không in DSN trong lỗi. Kiểm tra: auth lỗi 0, connection mới, digest/secret version; revoke cũ sau khi tất cả consumer và grace.
+
+### Hiểu nhanh
+Hãy coi rotation như đổi chìa khóa nhà: làm chìa mới, phát cho mọi người, chờ ai cũng có, rồi thu hồi chìa cũ. Nếu thu hồi cũ trước khi ai có, người không có chìa mới sẽ không vào được. Với dịch vụ, "mọi người" là từng Pod, từng pool kết nối, từng client dùng API key — không chỉ một Pod đại diện.
+
+### Thuật ngữ
+- **Rotation**: thay credential cũ bằng credential mới theo quy trình, không phải chỉ sửa một file.
+- **Credential / secret**: mật khẩu DB, API key, token, chứng chỉ; dữ liệu nhạy cảm dùng để xác thực.
+- **AWS Secrets Manager**: dịch vụ lưu secret, có version, audit, quyền truy cập; không phải nơi đặt secret trong code/Git.
+- **External Secrets Operator (ESO)**: controller đọc secret từ hệ thống ngoài (AWS Secrets Manager, Vault...) và tạo/cập nhật Secret Kubernetes; có refresh interval.
+- **Secret / SecretProviderClass / CSI driver**: Secret là đối tượng K8s; SecretProviderClass/CSI có thể mount thẳng từ hệ thống ngoài, tùy driver.
+- **Biến môi trường vs file mount**: env được đọc lúc container khởi động; file mount có thể cập nhật (trừ subPath) nhưng app phải reload/đọc lại.
+- **subPath**: mount một key cụ thể thành file; kubelet cố không cập nhật file này khi Secret đổi, nên không phù hợp rotate.
+- **Kubelet sync / reload**: kubelet đồng bộ Secret/ConfigMap mount theo chu kỳ (thường khoảng 1 phút, có thể lâu hơn); app cần reload hoặc rollout để dùng giá trị mới.
+- **Spring Cloud Kubernetes reload**: cơ chế refresh/restart bean khi ConfigMap/Secret đổi; hành vi tuỳ cấu hình, không phải mọi app tự thấy.
+- **Dynamic credentials / TTL**: credential ngắn hạn (ví dụ user DB TTL) do hệ thống cấp; giảm cửa sổ secret tĩnh, nhưng app phải reconnect/recycle và xử lý hết hạn.
+- **Revoke / dual credential**: revoke là ngừng hiệu lực credential cũ; dual credential là cho hai credential cùng hoạt động trong cửa sổ chuyển.
+- **RBAC**: quyền trong Kubernetes; ai có quyền get Secret có thể đọc giá trị, nên phải tối thiểu và audit.
+- **Leak / heap dump / crash dump**: lộ secret qua log, error, file dump bộ nhớ/khối lượng khi crash; cần ngăn hoặc bảo mật dump.
+- **CI log masking / secret scanning**: che giá trị trong log pipeline và quét repo/commit để phát hiện secret bị commit.
+
+### Cơ chế từng bước
+~~~java
+// Đọc secret từ file mount; KHÔNG log giá trị, không đưa vào message exception
+Path path = Path.of("/etc/secrets/db-password");
+String password = Files.readString(path).strip();
+// Production ưu tiên reload có sẵn (Spring Cloud Kubernetes/CSI) hoặc rollout;
+// nếu tự poll, chỉ cập nhật cache và bỏ qua khi file không đổi.
+~~~
+Điểm quan trọng: đọc file là cách tránh env, nhưng app vẫn phải biết khi file đổi. Nếu app chỉ đọc một lần lúc start, việc ESO cập nhật Secret không có tác dụng cho Pod đang chạy. Có ba lựa chọn: (1) bật reload có sẵn, (2) rollout có kiểm soát để Pod mới đọc secret mới, (3) tự theo dõi file (chỉ nên khi đã hiểu rủi ro). Với DB, credential mới chỉ có tác dụng khi connection mới tạo dùng nó; pool cũ có thể giữ connection cũ.
+
+~~~flow
+title: Rotate secret theo môi trường có gate
+dir: TB
+start[Phát hành credential mới]
+dual{Hạ tầng cho 2 credential?}
+env[Chuẩn bị secret/CSI/mount cho pod]
+rollout[Rollout pod, maxUnavailable 0]
+verify{Đo auth lỗi 0, connection mới?}
+old[Revoke credential cũ sau grace]
+next[Môi trường tiếp theo]
+done[Hoàn tất, theo dõi 24h]
+fix[Sửa lỗi/điều tra, chưa revoke]
+start -> dual
+dual -> env:có
+dual -> fix:không
+env -> rollout
+rollout -> verify
+verify -> old:có
+verify -> fix:không
+old -> next
+next -> done
+fix -> start
+~~~
+Trình tự an toàn: SIT trước, rồi UAT, rồi PROD, mỗi môi trường một lần. Trong mỗi môi trường: phát hành credential mới (không xóa cũ nếu hỗ trợ 2 active), cập nhật secret/CSI, rollout/refresh, đo auth lỗi và connection mới, chờ grace, rồi revoke cũ. Nếu hạ tầng không cho 2 active, phải chọn: maintenance window, hoặc sửa DB/provider cho hỗ trợ dual, hoặc chấp nhận ngắn không hoàn toàn zero-downtime — đừng revoke vội.
+
+### Bảng cách nén secret
+| Cách | Có cập nhật khi chạy? | Cần restart? | Rủi ro lộ | Ghi chú |
+|---|---|---|---|---|
+| Biến môi trường | Không | Có | Cao (/proc, dump, log) | Tránh cho secret; chỉ cho cấu hình không nhạy |
+| File mount (không subPath) | Có sau kubelet sync | App phải reload | Trung bình | Ưu tiên cho secret; kiểm tra quyền file |
+| subPath | Không | Có | Trung bình | Không dùng cho rotate |
+| CSI/SecretProviderClass | Tuỳ driver | Thường app reload | Thấp–trung bình | Kiểm tra hỗ trợ rotation |
+| Dynamic credentials (Vault...) | Theo TTL | App reconnect/recycle | Thấp với secret tĩnh | Cần logic refresh; scale-out có race |
+| ESO | Ghi Secret K8s | Như K8s | Tuỳ cách dùng | Phổ biến; không thay thế được thiết kế app |
+
+### Lỗi hay gặp
+1. **Update secret rồi tưởng Pod đã dùng**: env/subPath không cập nhật, hoặc app cache credential; Pod cũ vẫn dùng mật khẩu cũ.
+2. **Revoke cũ trước khi mọi consumer chuyển**: một Pod stale chết/ không kết nối được → 503/lỗi auth; HPA scale-out có thể tạo Pod mới dùng secret mới, nhưng Pod cũ vẫn còn.
+3. **Rolling update trộn cũ/mới**: nếu DB chỉ nhận mật khẩu mới, Pod cũ fail auth khi rollout; cần dual/grace hoặc thứ tự ngược.
+4. **Chỉ rotate DB, quên API key** (hoặc ngược lại): client/partner vẫn dùng key cũ và bị 401.
+5. **Lộ trong CI/log/diff**: {{set -x}}, echo, error stack, Helm values, {{kubectl get secret -o yaml}}, console job; secret bị commit.
+6. **Heap/crash dump chứa secret**: dump file có thể bị copy/upload; cần tắt/bảo mật dump và phân quyền.
+7. **App cache connection/pool**: secret mới không dùng cho connection cũ; phải recycle pool hoặc restart đúng cách.
+8. **RBAC quá rộng**: ai đọc Secret cũng đọc được secret; dùng least privilege, audit, không in trong log.
+9. **Rotate tất cả môi trường cùng lúc**: sự cố correlated; làm theo đợt, có gate.
+10. **Không verify**: "secret đã cập nhật" khác "consumer đã chuyển"; phải đo lỗi auth/connection, không chỉ nhìn Secret.
+
+### Ví dụ đời thực
+- **Triệu chứng:** 4 môi trường, mỗi môi trường 20 Pod service Java. DB password và API key trong AWS Secrets Manager, ESO đồng bộ. Rotate DB password: một Pod dùng mount subPath không cập nhật, vẫn dùng mật khẩu cũ sau khi DB đổi; log có lỗi auth lặp lại, một số request 503. API key chưa rotate, partner báo 401 khi họ đổi key.
+- **Điều tra:** ESO đã cập nhật Secret, nhưng Pod dùng subPath nên file không đổi; Pod đó không restart. Kiểm tra Secret version/connection/user: Pod cũ vẫn user cũ. Một job CI in secret trong log khi build lỗi, secret scanning bắt được.
+- **Nguyên nhân gốc:** Không kiểm tra cách mount (subPath), không có gate auth lỗi sau khi update, và không có quy trình revoke/verify theo từng Pod; CI không mask/scan.
+- **Cách xử lý:** Bỏ subPath, mount thư mục/CSI; bật reload hoặc rollout có maxUnavailable 0; làm SIT trước, đo auth lỗi 0 trong 10–15 phút rồi mới revoke cũ; PROD vào giờ thấp, tạo user DB mới cùng privilege, rollout 20 Pod qua 20 phút, giữ hai credential 2 giờ, verify connection mới, revoke cũ. API key: tạo key mới, deploy cấu hình, verify 0 401, revoke cũ. Bật CI mask/secret scanning, không log DSN/secret.
+- **Kết quả đo được:** SIT 12 phút, 0 lỗi auth sau gate; PROD tổng ~55 phút cho cả DB và API key, 0 downtime, 0 giao dịch lỗi do credential; Pod subPath được sửa/restart; secret không còn trong log sau khi bật mask/scan; on-call xác nhận revoke cũ không ảnh hưởng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi xem rotation là quy trình ba bước: phát hành credential mới, chuyển mọi consumer, rồi revoke cũ, có cửa sổ chồng lấn nếu hạ tầng cho phép. Tôi ưu tiên DB dual user/API nhiều key hoặc dynamic credential TTL; nếu không, làm từng môi trường, SIT trước, PROD giờ thấp, với rollout maxUnavailable 0 và gate đo auth lỗi 0 plus connection mới trước khi revoke cũ. Tôi tránh env và subPath cho secret, dùng file mount/CSI/ESO plus reload hoặc rollout; app phải recycle pool vì connection cũ vẫn giữ credential cũ. Để không lộ, tôi không log/echo, bật CI mask/secret scanning, giới hạn RBAC get Secret, và quản lý heap/crash dump. Đây là câu trả lời khoảng 195 từ.
+
+> Senior tip: Rotation không phải một hành động một lần mà là quy trình có cửa sổ chồng lấn và gate. Thiết kế trước hạ tầng cho hai credential; nếu không, hãy chấp nhận maintenance window hoặc dùng dynamic credentials. Luôn phân biệt "secret đã cập nhật" với "consumer đã chuyển", và đo lỗi auth/connection thay vì chỉ nhìn Secret.`,
+  follow: [
+    'Nếu DB không cho 2 user cùng lúc và API key chỉ 1 key, bạn làm gì để không downtime?',
+    'Làm sao phát hiện Pod còn dùng secret cũ khi không log secret? Dùng metric/audit/config digest thế nào?',
+    'Secret trong CI/CD: cách đảm bảo pipeline không in secret mà vẫn deploy đúng?'
+  ],
+  tags: ['Secrets', 'Rotation', 'External Secrets Operator', 'AWS Secrets Manager', 'Kubernetes', 'Security', 'Zero-downtime']
+},
 );
