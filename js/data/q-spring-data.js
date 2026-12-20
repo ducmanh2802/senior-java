@@ -27608,7 +27608,7 @@ Hệ thống 30 pod đọc danh mục sản phẩm liên tục, giá thay đổi
   id: 'spring-168',
   topic: 'spring',
   level: 'lead',
-  q: 'Viết một Spring Boot starter nội bộ: auto-configuration của bạn chạy trước hay sau DataSourceAutoConfiguration, và bạn gating kích hoạt bằng thuộc tính ở sao ra sao? Giải thích @AutoConfigureBefore/After/Order + @ConditionalOnProperty với ví dụ.',
+  q: 'Viết một Spring Boot starter nội bộ: auto-configuration của bạn chạy trước hay sau DataSourceAutoConfiguration, và bạn gating kích hoạt bằng thuộc tính như thế nào? Giải thích @AutoConfigureBefore/After/Order + @ConditionalOnProperty với ví dụ.',
   a: `**Tóm tắt:** Khi đóng gói auto-configuration trong starter, bạn kiểm soát thứ tự khởi tạo bằng {{@AutoConfigureBefore}}/{{@AutoConfigureAfter}}/{{@AutoConfigureOrder}}, và chỉ kích hoạt khi điều kiện classpath và thuộc tính thoả mãn bằng {{@ConditionalOnClass}}/{{@ConditionalOnMissingBean}}/{{@ConditionalOnProperty}}. Thứ tự sai hoặc thiếu điều kiện gating có thể khiến bean của bạn khởi tạo sớm hơn DataSource, hoặc starter không bao giờ chạy dù đã đưa dependency vào classpath.
 
 ### Cơ chế hoạt động, từng bước
