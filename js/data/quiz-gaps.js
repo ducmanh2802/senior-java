@@ -10844,5 +10844,268 @@ Retrospective (cuộc họp xem xét lại sprint để cải thiện) không b�
 
 > Senior tip: retrospective async nên có mẫu đơn ba cột (Tốt / Cần cải thiện / Hành động đề xuất) và hạn ba ngày; hành động được chốt phải có người phụ trách và hạn, không thì chỉ là danh sách hy vọng.`
 },
+{
+  id: 'qz-frontend-173',
+  topic: 'frontend', level: 'mid',
+  q: `Component Vue 3 viết bằng Composition API có hai đoạn:
+
+~~~js
+let ten = ref('An')
+let user = reactive({ ho: 'An', tuoi: 25 })
+
+ten.value = 'Van'
+user = { ho: 'Van', tuoi: 25 }
+~~~
+
+Template hiển thị {{ ten }} và {{ user.ho }}. Sau khi chạy hai dòng gán trên, kết quả và lý do chính xác là gì?`,
+  options: [
+    'Cả hai đều hiển thị {{Van}} vì ref và reactive đều theo dõi biến và cập nhật template.',
+    '{{ ten }} hiển thị {{Van}}, còn {{ user.ho }} vẫn hiển thị {{An}}: gán lại {{ten.value}} giữ reactivity, nhưng thay toàn bộ {{user}} bằng đối tượng thuần mới không được bao bọc reactive nên reactivity mất.',
+    '{{ ten }} vẫn {{An}} vì ref cần {{.value}} trong template, {{ user.ho }} hiển thị {{Van}} vì reactive cập nhật ngay.',
+    'Bị lỗi ngay khi thay {{user}} bằng đối tượng mới vì {{let}} không cho phép thay thế đối tượng reactive.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: {{ten}} hiển thị {{Van}}, {{ user.ho }} vẫn {{An}}.**
+
+### Vì sao đúng
+- **ref** bọc một giá trị trong đối tượng ref. {{ten.value = 'Van'}} thay đổi giá trị bên trong ref, Vue vẫn theo dõi → template hiển thị {{Van}}. ref dùng cho cả giá trị nguyên thuỷ (chuỗi, số) và đối tượng; khi gán lại toàn bộ thì dùng {{.value}}.
+- **reactive** bao bọc **đối tượng truyền vào** và biến {{user}} trỏ tới đối tượng đó. Dòng gán đối tượng mới vào {{user}} thay **biến** {{user}} trỏ tới một đối tượng mới thuần (plain object), đối tượng mới chưa bao giờ qua {{reactive()}} → không reactive. Template tiếp tục đọc {{user.ho}} trên đối tượng cũ → vẫn {{An}}. (Nếu dùng {{const}} thay vì {{let}}, JavaScript ném lỗi gán vào constant ngay lập tức.)
+
+### Vì sao các phương án khác sai
+- **Cả hai {{Van}}**: sai, reactive không theo dõi việc thay thế biến bằng đối tượng mới.
+- **{{ten}} vẫn {{An}}**: sai, template đọc {{ten}} sẽ được Vue unwrap tự động, và {{.value}} đã đổi giá trị.
+- **Lỗi vì {{let}}**: sai, {{let}} cho phép gán lại; lỗi chỉ xảy ra với {{const}}.
+
+> Senior tip: dùng {{ref}} cho giá trị nguyên thuỷ và khi cần thay thế toàn bộ đối tượng; dùng {{reactive}} cho đối tượng phức hợp, nhưng **không thay thế toàn bộ biến reactive**, hãy mutate thuộc tính ({{user.ho = 'Van'}}) hoặc dùng {{Object.assign}} để sao chép thuộc tính vào đối tượng cũ, giữ reactivity.`
+},
+{
+  id: 'qz-frontend-174',
+  topic: 'frontend', level: 'mid',
+  q: `Ô nhập tìm kiếm gắn với {{query}} (ref). Yêu cầu: mỗi khi {{query}} thay đổi thì gọi API gợi ý.
+
+~~~js
+watch(query, (moi) => { axios.get('/api/suggest?q=' + moi) })
+~~~
+
+Đoạn nào đúng và tại sao?`,
+  options: [
+    '{{const ketQua = computed(() => axios.get("/api/suggest?q=" + query.value))}}, template đọc {{ketQua.value}} để gọi API.',
+    '{{computed}} chạy lại mỗi lần render nên dùng computed để lấy dữ liệu mới nhất từ API.',
+    'Dùng {{watch}} quan sát {{query}} và gọi axios trong callback khi {{query}} có giá trị mới.',
+    '{{watch}} chỉ được dùng với {{computed}}, không gọi API được.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: dùng {{watch}} để gọi API khi {{query}} đổi.**
+
+### Vì sao đúng
+- **computed** dùng cho **trạng thái dẫn xuất** (tổng tiền, danh sách lọc, định dạng): tính toán đồng bộ, cache kết quả, chỉ tính lại khi dependency thay đổi. Computed **không được** gọi axios vì gọi API là tác vụ phụ bất đồng bộ, và getter phải đồng bộ, không có side effect.
+- **watch** dùng cho **tác vụ phụ** (gọi API, gửi log, analytics) khi giá trị thay đổi. {{watch(query, callback)}} callback chạy mỗi khi {{query}} có giá trị mới, trong đó gọi axios an toàn.
+
+### Vì sao các phương án khác sai
+- **computed gọi axios**: sai, computed phải đồng bộ và không side effect; gọi API trong computed là thiết kế sai, kết quả cache cũng không lấy được dữ liệu mới theo ý muốn.
+- **computed chạy mỗi render**: sai, computed cache, chỉ tính lại khi dependency đổi. Phương thức viết thẳng trong template mới chạy lại mỗi render.
+- **watch chỉ dùng computed**: sai, watch quan sát ref/reactive/getter, không bắt buộc kèm computed.
+
+> Senior tip: computed cho dữ liệu hiển thị đã xử lý; watch cho hành động khi giá trị đổi. Tránh gọi API trong computed hoặc getter.`
+},
+{
+  id: 'qz-frontend-175',
+  topic: 'frontend', level: 'mid', multi: true,
+  q: `Component quan sát {{user}} (reactive, có thuộc tính lồng nhau {{user.profile.ten}}). Những phát biểu nào đúng về {{watch}} và {{computed}}? (Chọn 2)`,
+  options: [
+    'Dùng {{watch}} với tuỳ chọn {{deep: true}} mới phát hiện khi {{user.profile.ten}} bị thay đổi bên trong, vì nếu không có {{deep}} watcher chỉ so sánh tham chiếu đối tượng trả về.',
+    '{{computed}} tính toán lại kết quả mỗi lần template đọc, nên đọc nhiều lần tốn CPU.',
+    'Dùng {{watch}} với tuỳ chọn {{immediate: true}} để callback chạy ngay khi khởi tạo, sau đó vẫn chạy khi dependency thay đổi.',
+    '{{computed}} có thể gọi {{fetch}} API vì kết quả được cache, tránh gọi trùng.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: {{watch}} với {{deep: true}} theo dõi thay đổi lồng nhau; {{watch}} có {{immediate: true}} chạy ngay khi khởi tạo.**
+
+### Vì sao đúng
+- Mặc định {{watch(() => user.profile, cb)}} chỉ theo dõi tham chiếu đối tượng {{user.profile}}. Thay đổi thuộc tính bên trong ({{user.profile.ten = 'Van'}}) không đổi tham chiếu → callback không chạy. Thêm {{deep: true}} khiến Vue duyệt sâu các thuộc tính lồng nhau để phát hiện.
+- {{immediate: true}} khiến callback chạy một lần ngay khi thành phần khởi tạo, không cần đợi giá trị đổi, sau đó vẫn chạy khi dependency thay đổi.
+
+### Vì sao các phương án khác sai
+- **computed tính lại mỗi lần đọc**: sai, computed cache kết quả; đọc nhiều lần chỉ tính một lần cho đến khi dependency đổi.
+- **computed gọi fetch**: sai, computed phải đồng bộ, không side effect; {{fetch}} bất đồng bộ không dùng được trong getter. Dùng {{watch}} nếu cần gọi API.
+
+> Senior tip: {{deep: true}} tốn CPU với đối tượng lớn; hãy chỉ quan sát trường thực sự cần hoặc flatten dữ liệu trước khi watch.`
+},
+{
+  id: 'qz-frontend-176',
+  topic: 'frontend', level: 'mid',
+  q: `Danh sách đơn hàng render bằng {{v-for}} với {{:key="index"}} (index là vị trí trong mảng). Người dùng sắp xếp lại danh sách (mới nhất lên đầu) và nhập mã giảm giá vào ô input của đơn ở vị trí đầu. Sau khi sắp xếp, văn bản đã nhập xuất hiện ở đơn nào và tại sao là vấn đề?`,
+  options: [
+    'Văn bản xuất hiện ở đơn **khác** (đơn cũ trước khi sắp xếp) vì Vue dùng lại phần tử DOM cùng vị trí theo key; key là chỉ số nên vị trí đầu vẫn giữ input DOM cũ, chỉ gắn dữ liệu đơn mới vào.',
+    'Văn bản luôn gắn với đúng đơn vì Vue theo dõi đối tượng đơn, không phụ thuộc key.',
+    'Vue báo lỗi khi dùng key là chỉ số và từ chối render danh sách.',
+    'Văn bản bị xóa khi sắp xếp vì key chỉ số khiến Vue xóa và tạo lại toàn bộ danh sách.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: văn bản dồn sang đơn khác vì Vue tái sử dụng DOM theo vị trí khi key là chỉ số.**
+
+### Vì sao đúng
+Vue render danh sách bằng cách **patch từng phần tử DOM theo key**. Hai đơn khác nhau có thể cùng nhận key {{0}} (vị trí đầu) trước và sau khi sắp xếp, nên Vue **không xóa tạo lại** mà chỉ cập nhật dữ liệu vào phần tử DOM cũ. Ô input kèm trạng thái (văn bản đang nhập) cũng được dùng lại, gắn với đơn mới ở cùng vị trí → người dùng nhập mã cho đơn A mà văn bản vẫn còn trên ô của đơn B. Giống như ghế số 1 trong lớp: học sinh đổi chỗ, ghế cũ vẫn ở đó và học sinh mới ngồi vào, vẫn còn sách cũ trên ghế.
+
+Cách đúng: {{:key="donHang.id"}} với id duy nhất và ổn định (id cơ sở dữ liệu), giúp Vue biết chính xác phần tử nào thuộc đơn nào.
+
+### Vì sao các phương án khác sai
+- **Luôn gắn đúng đơn**: sai, chính key quyết định việc tái sử dụng DOM.
+- **Vue báo lỗi**: sai, key index chạy được nhưng gây lỗi logic state.
+- **Văn bản bị xóa**: sai, ngược lại văn bản được giữ lại nhưng gắn sai đơn.
+
+> Senior tip: key phải duy nhất, ổn định (id cơ sở dữ liệu); không dùng index khi danh sách có thể sắp xếp, lọc hoặc xóa; tránh key ngẫu nhiên (đủ xóa tạo lại toàn bộ component mỗi render).`
+},
+{
+  id: 'qz-frontend-177',
+  topic: 'frontend', level: 'mid',
+  q: `Component ghi log cuộn trong {{onMounted}} bằng {{window.addEventListener('scroll', xuLyCuon)}} và bắt đầu {{setInterval}} gửi heartbeat mỗi 30 giây. Người dùng chuyển sang trang khác (component bị unmount). Những việc phải làm trong {{onUnmounted}} và nếu không làm thì hư hỏng gì?`,
+  options: [
+    'Không cần làm gì: Vue tự gỡ hết listener và xóa timer khi unmount.',
+    'Chỉ cần xóa timer, Vue tự gỡ listener trên window.',
+    'Gọi {{window.location.reload()}} để dọn sạch toàn bộ trang.',
+    'Gọi {{window.removeEventListener("scroll", xuLyCuon)}}, {{clearInterval(idBoDem)}}, và hủy {{AbortController}} của request axios đang chạy; nếu không thì listener và timer còn chạy, component cũ không bị thu gom rác (rò rỉ bộ nhớ), có thể cập nhật state trên component đã unmount, và gửi heartbeat vô lý.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: tự gỡ listener, xóa timer, hủy axios; Vue không làm tất cả tự động.**
+
+### Vì sao đúng
+Vue chỉ tự dọn các reactive effect và watcher được tạo trong hàm setup (qua effect scope của thành phần). Các side effect bạn tự đăng ký ra bên ngoài (listener {{window}}/{{document}}, {{setInterval}}/{{setTimeout}}, request axios, thư viện thứ ba như bản đồ hoặc biểu đồ) **không thuộc scope đó**, phải tự dọn trong {{onUnmounted}} bằng cùng hàm tham chiếu ({{removeEventListener}}, {{clearInterval}}).
+
+Request axios chưa hoàn thành: gán {{AbortController}} mỗi request, gọi {{abort()}} trong {{onUnmounted}}. Nếu không, response cũ về có thể cập nhật state/giao diện trên thành phần đã bị unmount → cảnh báo dev, rò rỉ bộ nhớ, hoặc hiển thị dữ liệu cũ của trang vừa rời.
+
+### Vì sao các phương án khác sai
+- **Vue tự dọn hết**: sai, chỉ dọn effect/watcher của Vue.
+- **Chỉ xóa timer**: sai, listener window vẫn dangling.
+- **reload trang**: sai, trải nghiệm người dùng tệ và không phải cách dọn dẹp thành phần.
+
+> Senior tip: luôn cặp {{addEventListener}} / {{removeEventListener}} với cùng hàm tham chiếu; mỗi request axios dùng một {{AbortController}} và gọi {{abort()}} trong {{onUnmounted}}; thư viện thứ ba có hàm {{destroy()}} thì gọi nó trong {{onUnmounted}}.`
+},
+{
+  id: 'qz-frontend-178',
+  topic: 'frontend', level: 'senior',
+  q: `Ứng dụng gán interceptor lên instance axios mặc định ({{axios}}) để thêm header {{Authorization: Bearer <token>}} vào mọi yêu cầu. Trang cũng tải ảnh từ CDN khác domain bằng {{axios.get(urlHinhAnh)}}. Điều gì có thể xảy ra và cách sửa?`,
+  options: [
+    'Token chỉ gửi tới API cùng domain; trình duyệt chặn ảnh nên không lo token.',
+    'Interceptor áp dụng cho **tất cả** request tạo từ instance axios mặc định, kèm cả request ảnh gọi sang CDN khác domain → header {{Authorization}} kèm token được gửi tới máy chủ thứ ba (rò rỉ token, có thể bị ghi vào log của CDN). Sửa: tạo instance riêng {{axios.create}} với {{baseURL}} là URL API, gắn interceptor chỉ cho instance đó, hoặc kiểm tra {{config.url}} trước khi gán header.',
+    'Axios tự động bỏ qua header {{Authorization}} khi request sang domain khác, không cần sửa.',
+    'Gán header vào {{axios.defaults.headers.common}} là cách an toàn nhất và chỉ ảnh hưởng API của mình.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: interceptor mặc định tác động mọi request, bao gồm ảnh/CDN → rò rỉ token; phải gắn interceptor vào instance API riêng.**
+
+### Vì sao đúng
+Instance axios mặc định là singleton dùng chung. Interceptor (và header trong {{axios.defaults.headers.common}}) áp dụng cho **mọi** request tạo bằng {{axios.get/post...}}, không chỉ API của ứng dụng. Khi trang tải ảnh từ CDN khác domain bằng axios, header {{Authorization: Bearer <token>}} đi theo request ảnh; máy chủ CDN nhận token, có thể lưu vào log → token lộ. Trình duyệt không chặn vì đây là request từ JavaScript chủ động, không phải cookie tự gửi.
+
+Cách sửa:
+- Tạo instance API bằng {{axios.create}} và gắn interceptor cho instance đó; toàn bộ gọi API dùng instance này.
+- Hoặc trong interceptor, chỉ gán header khi {{config.url}} thuộc origin API của mình.
+
+### Vì sao các phương án khác sai
+- **Chỉ gửi API cùng domain**: sai, axios gửi đúng gì interceptor gán, không phân biệt domain.
+- **Axios tự bỏ qua**: sai, không có cơ chế đó.
+- **{{axios.defaults.headers.common}} an toàn**: sai, đó cũng là hiệu lực toàn cục cho mọi request axios.
+
+> Senior tip: kiểm tra tab Network trong DevTools, xem request ảnh hay beacon có kèm header {{Authorization}} không; interceptor chỉ nên chạy cho API của mình, đừng gắn token vào request gửi ra domain khác.`
+},
+{
+  id: 'qz-frontend-179',
+  topic: 'frontend', level: 'senior',
+  q: `Giao diện Vue ({{https://app.example.com}}) gọi API Spring Boot ({{https://api.example.com}}). Lúc đầu gọi {{POST}} với {{Content-Type: text/plain}} hoạt động, sau khi đổi sang {{Content-Type: application/json}} thì trình duyệt báo lỗi CORS và không gửi request thật. Nguyên nhân?`,
+  options: [
+    'Spring Boot 3 không hỗ trợ JSON, chỉ nhận form text.',
+    '{{application/json}} **không nằm trong danh sách** {{Content-Type}} đơn giản (CORS-safelisted), nên request **không còn là simple request** → trình duyệt gửi preflight {{OPTIONS}} trước. Nếu preflight bị chặn (ví dụ trả 403 từ Spring Security), request thật dừng lại và không được gửi.',
+    'JSON yêu cầu cookie HttpOnly nên phải bật {{withCredentials}}.',
+    'Lỗi do body JSON quá lớn, không liên quan CORS.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: {{application/json}} gây preflight {{OPTIONS}}; preflight bị chặn thì request thật bị dừng.**
+
+### Cơ chế simple request
+Theo tiêu chuẩn Fetch, simple request chỉ là {{GET}}/{{HEAD}}/{{POST}}, kèm header chỉ trong danh sách safelisted ({{Accept}}, {{Accept-Language}}, {{Content-Language}}…) và {{Content-Type}} chỉ được là ba giá trị: {{application/x-www-form-urlencoded}}, {{multipart/form-data}}, {{text/plain}}. Mọi thứ ngoài đó (ví dụ {{Content-Type: application/json}}, header tùy chỉnh {{X-Requested-With}}, method {{PUT}}/{{DELETE}}/{{PATCH}}) phải qua preflight: trình duyệt gửi {{OPTIONS}} kèm {{Access-Control-Request-Method}} và {{Access-Control-Request-Headers}}; server phải phản hồi 2xx (thường {{204}}) và header cho phép, trình duyệt mới gửi request thật. Nếu preflight trả {{403}}/{{401}} (ví dụ Spring Security chặn {{OPTIONS}} trước khi đến CORS), trình duyệt dừng gọi và báo lỗi CORS.
+
+### Vì sao các phương án khác sai
+- **Spring Boot không hỗ trợ JSON**: sai, Spring Boot nhận JSON bình thường.
+- **Yêu cầu cookie**: không liên quan, cookie là vấn đề credentials riêng.
+- **Body quá lớn**: đây là lỗi payload khác, không phải lý do chuyển từ {{text/plain}} sang {{application/json}} bị chặn.
+
+> Senior tip: thêm header tùy chỉnh (ví dụ {{X-Requested-With}}) hoặc dùng {{PUT}}/{{DELETE}} cũng gây preflight. Cấu hình Spring Security {{http.cors()}} **trước** filter bảo mật, liệt kê {{allowedHeaders}} ({{Authorization}}, {{Content-Type}}…) và {{allowedMethods}}; kiểm tra preflight bằng Chrome DevTools Network hoặc {{curl -X OPTIONS}}.`
+},
+{
+  id: 'qz-frontend-180',
+  topic: 'frontend', level: 'senior',
+  q: `Preflight {{OPTIONS}} tới Spring Boot trả {{Access-Control-Allow-Origin: *}} và {{Access-Control-Allow-Credentials: true}}, kèm {{Access-Control-Allow-Methods: POST}}, nhưng **thiếu** {{Access-Control-Allow-Headers: Content-Type}} trong khi request thật gửi header {{Content-Type: application/json}}. Trình duyệt làm gì?`,
+  options: [
+    'Cho phép request thật vì {{Allow-Methods}} đã có {{POST}} và wildcard {{*}} cho mọi origin.',
+    '**Chặn preflight**: với credentials (cookie/Authorization), ký tự {{*}} **không được dùng** trong {{Access-Control-Allow-Origin}}; đồng thời {{Access-Control-Allow-Headers}} phải liệt kê **từng** header trong {{Access-Control-Request-Headers}} của preflight (ở đây {{Content-Type}}), thiếu thì từ chối. Request thật không được gửi.',
+    'Gửi request thật nhưng lược bỏ header {{Content-Type}}.',
+    'Trình duyệt tự thêm {{Content-Type}} vào danh sách cho phép.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: preflight bị chặn; credentials cấm wildcard origin và allow-headers phải liệt kê đầy đủ.**
+
+### Cơ chế
+- Khi request kèm credentials (cookie HttpOnly, {{Authorization}}), {{Access-Control-Allow-Origin}} **không được là {{*}}**; server phải phản hồi origin chính xác của frontend (ví dụ {{https://app.example.com}}) kèm {{Access-Control-Allow-Credentials: true}}. Trình duyệt chặn phản hồi nếu thấy {{*}} cùng credentials.
+- {{Access-Control-Allow-Headers}} phải bao phủ **tất cả** header liệt kê trong {{Access-Control-Request-Headers}} của preflight. Ở đây preflight khai báo {{Content-Type}} nhưng server không trả header đó → preflight thất bại → trình duyệt không gửi request thật.
+- {{Access-Control-Allow-Methods}} cũng phải chứa method của request thật ({{POST}}). Preflight thành công thường trả {{204}} (không có nội dung), trình duyệt lưu vào cache theo {{Access-Control-Max-Age}}.
+
+Cấu hình Spring Security đúng: {{CorsConfiguration}} với {{setAllowedOrigins}} là danh sách domain frontend thật (không {{*}} khi credentials), {{setAllowCredentials(true)}}, {{setAllowedHeaders}} đầy đủ ({{Authorization}}, {{Content-Type}}, {{X-Requested-With}}, {{Accept}}), {{setAllowedMethods}} ({{GET}}, {{POST}}, {{PUT}}, {{DELETE}}…), và đặt {{http.cors()}} **trước** filter bảo mật để {{OPTIONS}} không bị chặn bởi xác thực.
+
+### Vì sao các phương án khác sai
+- **Cho phép vì wildcard**: sai, {{*}} cùng credentials bị trình duyệt từ chối theo tiêu chuẩn Fetch.
+- **Lược bỏ header**: sai, trình duyệt không tự sửa request.
+- **Tự thêm header**: sai, trình duyệt không bổ sung danh sách cho phép.
+
+> Senior tip: trên production liệt kê domain frontend thật thay vì {{*}}; kiểm tra preflight bằng {{curl -i -X OPTIONS -H "Origin: https://app.example.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: Authorization, Content-Type" https://api.example.com/api/test}}, mong đợi status {{204}} và header đầy đủ.`
+},
+{
+  id: 'qz-frontend-181',
+  topic: 'frontend', level: 'senior',
+  q: `SPA Vue 3 (history mode) build ra file có hash ({{app.abc123.js}}) và deploy cùng Spring Boot trong JAR. Triển khai phiên bản mới nhưng một số người dùng vẫn chạy code cũ kết hợp API mới gây lỗi. Cách cấu hình cache và SPA fallback đúng là gì?`,
+  options: [
+    '{{index.html}} **không được cache lâu** ({{Cache-Control: no-cache}} hoặc TTL ngắn) để browser luôn tải bản mới tham chiếu tới tên file hash mới; asset có hash gán cache lâu ({{public, immutable, max-age=1 năm}}); fallback {{forward:/index.html}} giữ URL client-side ({{/dashboard}} vẫn là {{/dashboard}}) và phải loại trừ {{/api/**}} khỏi fallback sao cho đường dẫn API sai (ví dụ {{/api/typo}}) vẫn trả 404 JSON, không phải HTML 200.',
+    'Gán {{Cache-Control: public, immutable, max-age=1 năm}} cho cả {{index.html}} và asset, rồi fallback cho mọi route.',
+    'Chỉ cần đổi tên file hash, cache không quan trọng vì browser luôn kiểm tra server xem file mới hay cũ.',
+    'Fallback {{redirect:/}} nhanh nhất và giữ URL client-side.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: {{index.html}} ngắn hạn, asset hash cache lâu, fallback loại trừ {{/api/}}.**
+
+### Cơ chế
+Tên file có hash là nội dung có thể địa chỉ: file không đổi thì tên không đổi, nên có thể cache lâu dài kèm {{immutable}}. Nhưng {{index.html}} thường **không có hash trong tên** và tham chiếu tới các file hash mới nhất. Nếu {{index.html}} được cache lâu, người dùng sau khi triển khai vẫn nhận {{index.html}} cũ, tham chiếu tới {{app.abc123.js}} cũ kết hợp API mới → lỗi khớp. Sửa: phục vụ {{index.html}} với {{Cache-Control: no-cache}} (hoặc TTL ngắn) để browser luôn kiểm tra/tải bản mới; sau khi triển khai, {{index.html}} mới trỏ tới các file hash mới.
+
+Spring Boot SPA fallback: {{registry.addViewController("/**").setViewName("forward:/index.html")}} xử lý nội bộ, URL trình duyệt không đổi (khác {{redirect:/}} đổi URL về {{/}} và làm mất route client-side). Fallback catch-all chỉ nhận request chưa có handler khác khớp; do đó phải loại trừ {{/api/**}} (và actuator) khỏi fallback, nếu không đường dẫn API gõ sai như {{/api/typo}} rơi vào fallback và nhận {{index.html}} với status 200 thay vì 404 JSON, che mất lỗi API.
+
+### Vì sao các phương án khác sai
+- **Cache lâu cả {{index.html}}**: người dùng giữ code cũ sau khi triển khai.
+- **Browser luôn kiểm tra**: sai, browser tuân thủ {{Cache-Control}}; nếu header cho phép cache lâu, browser không hỏi server.
+- **{{redirect:/}}**: đổi URL về gốc, Vue Router mất bối cảnh route, người dùng thấy trang chủ thay vì dashboard.
+
+> Senior tip: sau khi triển khai, kiểm tra ba trường hợp: {{/api/users}} → JSON 200 từ controller; F5 tại {{/dashboard}} → {{index.html}} từ fallback; {{/api/typo}} → 404 JSON (không phải HTML). Xem tab Network cho {{index.html}} có được tải lại không.`
+},
+{
+  id: 'qz-frontend-182',
+  topic: 'frontend', level: 'lead', multi: true,
+  q: `Component Vue 3 bị unmount (người dùng rời route). Những phát biểu nào đúng về việc Vue tự dọn dẹp và việc bạn phải tự dọn? (Chọn 2)`,
+  options: [
+    'Vue tự dọn các reactive effect và watcher được tạo trong hàm setup, nhưng **không** tự gỡ {{window.addEventListener}}, {{clearInterval}}/{{setTimeout}} bạn đăng ký, và không hủy request axios đang chạy.',
+    'Vue tự xóa hết {{localStorage}}/{{sessionStorage}} của component khi unmount.',
+    'Bạn phải tự gọi {{controller.abort()}} ({{AbortController}}) cho request axios chưa xong trong {{onUnmounted}}; nếu không, response cũ vẫn quay về cập nhật state của component đã rời (cảnh báo dev, rò rỉ bộ nhớ, giao diện hiển thị dữ liệu cũ).',
+    'Khi unmount, Vue tự gọi {{removeEventListener}} cho mọi listener bạn gán vào {{window}}, nên không cần code dọn dẹp.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Vue dọn effect/watcher của mình; listener, timer, axios bạn phải tự dọn.**
+
+### Vì sao đúng
+- Vue sử dụng **effect scope**: mọi reactive effect, computed, watcher tạo trong hàm setup được dọn dẹp tự động khi thành phần unmount. Nhưng các side effect bạn tự đăng ký ra bên ngoài (listener {{window}}/{{document}}, {{setInterval}}/{{setTimeout}}, request axios, instance của thư viện thứ ba như bản đồ hoặc biểu đồ) **không thuộc scope đó**, phải tự dọn trong {{onUnmounted}} bằng cùng hàm tham chiếu ({{removeEventListener}}, {{clearInterval}}).
+
+Request axios chưa hoàn thành: gán {{AbortController}} mỗi request, gọi {{abort()}} trong {{onUnmounted}}. Nếu không, response cũ về có thể gọi cập nhật state trên component đã bị unmount → cảnh báo dev, rò rỉ bộ nhớ, hoặc hiển thị dữ liệu cũ của trang vừa rời.
+
+### Vì sao các phương án khác sai
+- **Vue xóa {{localStorage}}**: sai, {{localStorage}} là dữ liệu ứng dụng, Vue không quản lý thời gian sống theo component.
+- **Vue tự gỡ listener {{window}}**: sai, phải tự gọi {{removeEventListener}} với cùng hàm tham chiếu.
+
+> Senior tip: luôn cặp {{addEventListener}} / {{removeEventListener}}; mỗi request axios dùng một {{AbortController}} và gọi {{abort()}} trong {{onUnmounted}}; thư viện thứ ba có hàm {{destroy()}} thì gọi nó trong {{onUnmounted}}.`
+},
 );
 
