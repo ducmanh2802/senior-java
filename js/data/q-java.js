@@ -10972,6 +10972,7 @@ Một rule engine tính chiết khấu dùng chuỗi {{if (expr instanceof ...)}
 ### Trả lời mẫu khi phỏng vấn
 "Em dùng sealed interface cộng record cho biểu thức, rồi switch pattern để deconstruct: {{case Add(Expr l, Expr r)}} vừa kiểm tra kiểu vừa lấy hai toán hạng, không cần instanceof và cast. Với điều kiện theo giá trị, em dùng guard {{when}}; nhưng guard không làm case phủ hết subtype, nên phải có nhánh không guard hoặc default. Trong block nhiều lệnh, em dùng {{yield}} để trả giá trị. Compiler kiểm tra dominance nên nhánh tổng quát không được đặt trước nhánh cụ thể; với sealed type, thiếu nhánh là lỗi biên dịch. Em cũng chú ý Java 21 chưa có primitive pattern, switch pattern không có fall-through, và đệ quy sâu có thể StackOverflow. Thực tế em chuyển rule engine từ if-instanceof sang switch exhaustive, compiler chỉ đúng 3 chỗ thiếu khi thêm loại rule mới; thêm constant folding giúp giảm 38% số nút và p95 từ 2,4 ms xuống 1,5 ms."
 
+Selector null gây NullPointerException; trong Java 17/21 không có label {{case null}} tiêu chuẩn (chỉ hỗ trợ ở chế độ preview), nên chặn null ở biên trước khi switch.
 > Senior tip: dùng switch pattern cho domain đóng và biểu thức có cấu trúc; giữ nhánh cụ thể trước nhánh tổng quát; guard đặt sau cùng cho mỗi subtype; và nếu cây biểu thức có thể rất sâu, viết evaluator không đệ quy thay vì tin vào stack.
 
 `,
@@ -11042,6 +11043,7 @@ Một thư viện nội bộ dùng 3 biểu thức string templates để sinh c
 ### Trả lời mẫu khi phỏng vấn
 "String templates từng là preview ở JDK 21 và 22, nhưng đã bị rút trước JDK 23 vì thiết kế processor-centric khó hiểu và thiếu compositionality; hiện không có trong JDK chính thức nào, kể cả preview. Em không dùng nó trong production. Nếu codebase còn code preview, em gỡ enable-preview, tìm các biểu thức STR/FMT, rồi thay bằng text block cho chuỗi nhiều dòng, String.formatted hoặc MessageFormat cho nội suy, PreparedStatement cho SQL và template engine có escape cho HTML. Em cũng thêm CI chặn enable-preview trong profile production, vì preview có thể đổi hoặc bị xóa giữa các bản JDK. Thực tế nhóm em từng mất 2 ngày để migrate 12 call site sau khi nâng JDK 23, và từ đó quy ước là chỉ dùng API stable cho production."
 
+Tôi cũng không nhầm lẫn string templates với text block (Java 15, stable) hay switch pattern (Java 21, stable) — chúng có trạng thái khác nhau. Và tôi thêm bước CI grep enable-preview để chặn code preview quay lại trong profile production.
 > Senior tip: coi preview là "vay tạm" của JDK, không phải tính năng. Trước khi dùng, đọc JEP và trạng thái hiện tại; trong production, pin JDK LTS, cấm enable-preview, và ưu tiên API stable. Nếu một feature bị rút, chi phí migrate thường nhỏ nếu bạn không rải nó khắp codebase.
 
 `,
@@ -11139,6 +11141,7 @@ Một service Spring Boot 3.2 trên JDK 21, 8 vCPU, Tomcat 200 thread, peak 900 
 ### Trả lời mẫu khi phỏng vấn
 "Em coi {{spring.threads.virtual.enabled=true}} là thay đổi mô hình thread, không phải thay đổi năng lực hệ thống. Khi bật, Tomcat/Jetty xử lý request trên virtual thread, applicationTaskExecutor và taskScheduler cũng dùng virtual thread, listener Kafka/Rabbit và Redis cluster dùng executor ảo. Nhưng HikariCP vẫn giới hạn connection, @Transactional vẫn giữ connection, và downstream vẫn có rate limit. Vì vậy em đặt semaphore theo pool DB hoặc giới hạn đối tác, kiểm tra pinning trên JDK 21-23 bằng JFR hoặc tracePinnedThreads, thay synchronized quanh I/O bằng ReentrantLock, và đo p95/p99, số connection chờ, CPU trước/sau bằng load test. Em cũng đặt keep-alive và graceful shutdown, và không tăng pool platform thread vì nó không còn là trần đồng thời. Thực tế nhóm em giảm p99 từ 4,8 giây xuống 1,1 giây, nhưng phải thêm bulkhead cho @Async để tránh cạn connection."
 
+Với @Scheduled fixedRate, virtual thread không có pool chặn nên job trước chưa xong job sau đã chạy — tôi dùng fixedDelay hoặc khóa phân tán để tránh chồng lấn.
 > Senior tip: virtual thread giải bài toán "chờ rẻ", không giải bài toán "DB rẻ" hay "downstream rẻ". Trước khi bật: kiểm tra JDK, đo pinning, đặt giới hạn đồng thời ở mọi tài nguyên hữu hạn, và so sánh p95/p99 với cùng workload. Sau khi bật: theo dõi số connection chờ và queue của executor, không chỉ nhìn số thread.
 
 `,
@@ -11926,6 +11929,7 @@ Hệ thống ví điện tử xử lý ~2 triệu giao dịch/ngày. Trước đ
 ### Trả lời mẫu khi phỏng vấn
 "Em dùng sealed interface để liệt kê cố định các trạng thái, mỗi trạng thái là một record mang đúng dữ liệu của nó, ví dụ Paid có transactionId và amount còn Failed có reason. Khi xử lý, em dùng switch pattern matching của Java 21 để deconstruct record và compiler bắt buộc xử lý đủ mọi nhánh. Điểm lợi lớn nhất là correctness: nếu thêm trạng thái mới như Refunded, mọi switch thiếu nhánh sẽ lỗi biên dịch thay vì fail ngầm ở runtime. Cách này cũng tránh 'illegal state' kiểu status là PAID nhưng txId lại null. Trong dự án thật em tách domain state dùng sealed hierarchy trong memory, còn JPA entity và JSON DTO map riêng vì record bất biến không phù hợp làm entity. Em tránh dùng default trong switch để giữ được exhaustive checking."
 
+Khi serialize ra JSON, tôi cấu hình Jackson (@JsonTypeInfo/@JsonSubTypes) cho sealed hierarchy, vì nếu không sẽ lỗi runtime khi deserialize.
 > Senior tip: Dùng {{sealed}} + pattern {{switch}} cho state có dữ liệu khác nhau; giữ {{switch}} exhaustive (không {{default}}) để compiler trở thành "lưới an toàn" khi domain tiến hoá. Map sang entity/DTO ở biên hệ thống, đừng ép record làm entity.`,
   follow: [
     'Khi nào bạn vẫn chọn {{enum}} thay vì {{sealed interface}} cho trạng thái?',
@@ -20976,5 +20980,198 @@ Hệ thống thông báo nội bộ: 5 loại sự kiện ({{EmailNotification}}
   refs: [
     { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' }
   ]
+  },
+{
+  id: 'core-141',
+  topic: 'core',
+  level: 'mid',
+  q: 'Khi nào KHÔNG nên gọi {{String.intern()}}, và khóa nội bộ của StringTable gây tranh chấp như thế nào khi nhiều luồng intern song song? Theo dõi thế nào bằng {{-XX:+PrintStringTableStatistics}}, và dùng gì thay intern khi chuỗi trùng lặp nhiều?',
+  a: `**Tóm tắt:** {{String.intern()}} trả về instance tiêu chuẩn trong StringTable (bảng băm native của JVM). Chỉ nên intern tập giá trị nhỏ và lặp lại nhiều (mã trạng thái, mã tiền tệ, kênh). Intern dữ liệu duy nhất hoặc cao cardinality (mã giao dịch, UUID, nội dung form) làm pool phình to, giảm tốc độ intern, và khóa nội bộ của StringTable gây tranh chấp khi nhiều luồng gọi cùng lúc. Thay intern, dùng enum khi parse, hoặc bật G1 String Deduplication cho chuỗi trùng mà không đổi code.
+
+### Cơ chế hoạt động từng bước
+- StringTable là bảng băm native trên heap (từ Java 7 pool nằm heap, trước đó PermGen). Số bucket ban đầu do {{-XX:StringTableSize}} quyết định (JDK 17 mặc định 65.536, làm tròn lên lũy thừa của 2).
+- Gọi {{s.intern()}}: JVM tính hash nội dung, tra bảng, nếu đã có thì trả instance cũ, nếu chưa thì thêm instance mới vào bảng.
+- Bảng băm StringTable có số bucket cố định do {{-XX:StringTableSize}} chọn khi JVM khởi động (không tự grow, không rehash); khi nhiều entry rơi vào cùng bucket, chuỗi trong bucket dài hơn làm tra chậm. Mỗi lần intern tra/thêm trên bảng giữ khóa nội bộ của StringTable trong khoảng hoạt động.
+- Mỗi lần intern giữ khóa nội bộ của StringTable trong khoảng tra/thêm. Nhiều luồng intern song song → các luồng chờ khóa, gây tranh chấp, throughput giảm.
+- Chuỗi trong pool gần như không bị GC (chỉ sạch khi class chứa hằng được unload, rất hiếm), nên pool chỉ tăng, không bao giờ thu hồi dữ liệu duy nhất.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+// NGUY HIỂM: intern mọi chuỗi từ người dùng (mã giao dịch duy nhất mỗi request)
+String txId = request.getParameter("transactionId").intern(); // pool chỉ tăng, không GC
+
+// AN TOÀN: intern chỉ tập giá trị nhỏ lặp lại nhiều
+String status = order.getStatus().intern(); // PENDING, PAID, FAILED — ít giá trị
+
+// GIẢI PHÁP THAY intern: enum khi parse, hoặc G1 dedup cho chuỗi trùng
+public enum OrderStatus { PENDING, PAID, FAILED }
+OrderStatus st = OrderStatus.valueOf(rawStatus);
+~~~
+
+### Khi nào intern / không intern
+| Tình huống | Khuyến nghị |
+|---|---|
+| Tập giá trị nhỏ, lặp lại nhiều (status, currency, channel) | {{intern()}} hoặc đổi sang enum |
+| Dữ liệu duy nhất / cao cardinality (txId, UUID, tên người dùng, nội dung form) | KHÔNG intern, để GC thu hồi |
+| Heap nhiều chuỗi trùng nội dung, không muốn đổi code | Bật {{-XX:+UseStringDeduplication}} (G1) |
+| Cần theo dõi pool | Bật {{-XX:+PrintStringTableStatistics}} |
+
+### Pitfall production
+- Intern mọi chuỗi từ input người dùng (tên tài khoản, mã giao dịch, nội dung form) → pool tăng mãi, không thu hồi → {{OutOfMemoryError: Java heap space}}, attacker có thể gửi hàng triệu chuỗi unique khác nhau để làm đầy pool (tấn công từ chối dịch vụ).
+- Gọi intern trên đường dẫn critical path: mỗi intern là một lần tra bảng + khóa, dưới tải cao làm p99 tăng.
+- Nhầm lẫn: intern gộp object String vào bảng chuẩn, còn G1 dedup cho các String khác object nhưng cùng mảng byte[] dùng chung — cơ chế khác nhau.
+
+### Ví dụ đời thực
+1. **Triệu chứng**: Service tổng hợp giao dịch nạp 8 triệu bản ghi, mỗi bản ghi có transactionId duy nhất. Dev intern toàn bộ trường chuỗi để "tiết kiệm bộ nhớ". Heap tăng liên tục, Full GC hàng giờ, p99 từ 50 ms lên 2 giây. Heap dump (Eclipse MAT) thấy StringTable chiếm nhiều MB native.
+2. **Điều tra**: Bật {{-XX:+PrintStringTableStatistics}} thấy số entry StringTable tăng dần không bao giờ giảm, mỗi bucket dài, thời gian intern tăng. Xác nhận nguyên nhân: intern transactionId duy nhất mỗi bản ghi.
+3. **Nguyên nhân gốc**: transactionId cao cardinality, intern giữ object trong pool vĩnh viễn (cho tới khi class unload), pool chỉ phình, khóa nội bộ gây tranh chấp đa luồng.
+4. **Cách xử lý**: Bỏ intern transactionId, để GC thu hồi; intern chỉ 3 trường currency, status, channel (ít giá trị) hoặc map sang enum khi parse. Bật G1 String Deduplication làm lưới an toàn cho phần còn lại.
+5. **Kết quả đo được**: Heap sau GC giảm từ 4,1 GB xuống 2,5 GB, Full GC hàng giờ biến mất, p99 quay lại 50 ms. Một team khác intern cả transactionId (duy nhất mỗi bản ghi) → StringTable phình, thời gian parse tăng 30% — phải gỡ bỏ intern.
+
+### Trả lời mẫu khi phỏng vấn
+"String.intern() trả về instance chuẩn trong StringTable, một bảng băm native của JVM. Chỉ nên intern tập giá trị nhỏ và lặp lại nhiều như mã trạng thái, mã tiền tệ; intern dữ liệu duy nhất như mã giao dịch hay UUID làm pool phình to vì pool gần như không bị GC, và khóa nội bộ của StringTable gây tranh chấp khi nhiều luồng gọi song song, giảm throughput. Tôi theo dõi pool bằng -XX:+PrintStringTableStatistics; nếu entry tăng không bao giờ giảm, đó là dấu hiệu intern sai dữ liệu. Thay intern, tôi đổi sang enum khi parse hoặc bật G1 String Deduplication cho chuỗi trùng mà không đổi code. Tuyệt đối không intern mọi chuỗi từ input người dùng, kẻ tấn công có thể gửi hàng triệu chuỗi unique khác nhau để làm đầy pool và gây OutOfMemoryError."
+
+Trên critical path, tôi tránh gọi intern vì mỗi lần intern là một lần tra bảng + khóa; dưới tải cao làm p99 tăng. Tôi chỉ intern sau khi measurement xác nhận chuỗi thực sự trùng lặp nhiều lần.
+> Senior tip: intern chỉ hợp với tập giá trị nhỏ lặp lại nhiều. Với heap nhiều chuỗi trùng, ưu tiên enum khi parse hoặc G1 String Deduplication; dùng {{-XX:+PrintStringTableStatistics}} để xác nhận pool không tăng liên tục.`,
+  follow: ['StringTable nằm ở vùng nhớ nào, và trước Java 7 khác nhau thế nào?', 'Tại sao intern dữ liệu duy nhất có thể gây OutOfMemoryError?', '-XX:+PrintStringTableStatistics chỉ số gì cho thấy intern sai?'],
+  tags: ['String', 'intern', 'StringTable', 'JVM', 'GC', 'contention']
+},
+{
+  id: 'core-142',
+  topic: 'core',
+  level: 'mid',
+  q: 'Error (OutOfMemoryError, StackOverflowError, NoClassDefFoundError, ExceptionInInitializerError) khác Exception ở đâu, và tại sao KHÔNG bao giờ catch Error để "xử lý tiếp" trên production? Chỉ catch Throwable/Error ở đâu, và tình huống death spiral khi một wrapper bắt Throwable rồi retry liên tục?',
+  a: `**Tóm tắt:** {{java.lang.Throwable}} có hai nhánh chính: {{Error}} (lỗi hệ thống/JVM, ví dụ {{OutOfMemoryError}}, {{StackOverflowError}}, {{NoClassDefFoundError}}, {{ExceptionInInitializerError}}) và {{Exception}} (lỗi ứng dụng, chia thành checked và unchecked). Không bao giờ catch Error để phục hồi và tiếp tục chạy — khi Error ném ra, JVM thường ở trạng thái không đáng tin (hư hỏng heap, metadata, stack), cố xử lý tiếp thường làm tình huống xấu hơn (death spiral, lặp vô hạn, dữ liệu bất nhất). Chỉ catch {{Throwable}} hay {{Error}} ở ranh giới framework (ví dụ wrapper toàn ứng dụng) để shutdown có kiểm soát, log và báo cáo, rồi dừng tiến trình.
+
+### Phân biệt Error vs Exception
+- Error: Throwable → Error. JVM ném, không kiểm tra (không cần throws), không catch để phục hồi. Ví dụ: {{OutOfMemoryError}} (heap/metaspace cạn kiệt), {{StackOverflowError}} (đệ quy sâu vượt -Xss), {{NoClassDefFoundError}} (class bị hỏng khởi tạo), {{ExceptionInInitializerError}} (static block ném lỗi).
+- Exception: Throwable → Exception → RuntimeException (unchecked, lỗi lập trình/nghiệp vụ) và checked ({{IOException}}, {{SQLException}}, caller phải xử lý).
+- Mẹo nhớ: caller có làm gì được không? Có (retry, fallback, nhờ người dùng sửa) → Exception checked. Không có / trạng thái hệ thống hỏng → Error, không catch.
+
+### Tại sao không catch Error để xử lý tiếp
+- {{OutOfMemoryError}}: heap hoặc metaspace cạn kiệt, object mới không tạo được. Việc tiếp tục chạy có thể tạo nửa đối tượng, lỗi dữ liệu, và OOM lại ngay sau. Đúng xử lý là dừng container, orchestrator khởi động lại.
+- {{StackOverflowError}}: stack thread đầy, frame bị cắt giữa chừng. Tiếp tục chạy thread đó có thể để trạng thái dở dang. Sửa bằng đổi đệ quy thành vòng lặp + cấu trúc rõ ràng trên heap, không catch rồi tiếp tục.
+- {{NoClassDefFoundError}} / {{ExceptionInInitializerError}}: class ở trạng thái thất bại, mọi lần truy xuất sau ném {{NoClassDefFoundError}} không còn cause. Không khởi động lại ClassLoader thì không khỏi. Phải đọc log tìm {{ExceptionInInitializerError}} đầu tiên sau deploy, sửa lỗi khởi tạo, rồi restart.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+// SAI: catch Throwable rồi retry liên tục -> death spiral khi OutOfMemoryError
+while (true) {
+    try {
+        process();          // ném OutOfMemoryError
+        break;
+    } catch (Throwable t) { // BẮT CẢ Error -> thử lại mãi, không bao giờ hết
+        log.error("lỗi, thử lại", t);
+    }
+}
+
+// ĐÚNG: chỉ catch Exception biết, để Error lan lên / xử lý ở ranh giới framework
+try {
+    process();
+} catch (SQLException | IOException e) {   // checked, biết xử lý
+    handle(e);
+} catch (RuntimeException e) {              // unchecked nghiệp vụ
+    throw e;
+}
+// OutOfMemoryError không catch ở đây -> wrapper toàn ứng dụng log rồi dừng JVM có kiểm soát
+~~~
+
+### Tình huống death spiral production
+Một service có wrapper toàn ứng dụng bắt Throwable rồi retry với backoff. Một truy vấn trả về kết quả quá lớn gây {{OutOfMemoryError: Java heap space}}. Wrapper catch OOM, log, chờ, thử lại -> lại OOM -> lặp vô hạn, CPU 100%, container không bao giờ nghỉ, orchestrator không khởi động lại vì process vẫn sống. Dữ liệu của request kia bị nửa vời, có thể ghi bán nửa vào DB. Đúng xử lý: không catch OOM, để container dừng, orchestrator khởi động lại mới, và sửa truy vấn (phân trang, streaming, giới hạn kích thước kết quả).
+
+### Bảng khi nào catch / không catch
+| Loại | Ví dụ | Catch để phục hồi? |
+|---|---|---|
+| Exception checked | {{IOException}}, {{SQLException}} | Có (retry, fallback) |
+| Exception unchecked | {{NullPointerException}}, {{IllegalArgumentException}}, {{DichVuException}} | Có, nếu biết xử lý |
+| Error | {{OutOfMemoryError}}, {{StackOverflowError}} | Không, dừng/restart |
+| Error | {{NoClassDefFoundError}}, {{ExceptionInInitializerError}} | Không, sửa khởi tạo + restart |
+| Throwable (cả hai) | — | Chỉ ở ranh giới framework để shutdown |
+
+### Trả lời mẫu khi phỏng vấn
+"Throwable chia thành Error và Exception. Error là lỗi hệ thống/JVM như {{OutOfMemoryError}}, {{StackOverflowError}}, {{NoClassDefFoundError}}, {{ExceptionInInitializerError}}; khi Error ném ra JVM thường ở trạng thái không đáng tin, nên tôi KHÔNG bao giờ catch Error để phục hồi và tiếp tục chạy — cố xử lý tiếp thường gây death spiral, dữ liệu bất nhất. Exception (checked và unchecked) là lỗi ứng dụng, tôi catch nếu biết xử lý (retry, fallback, thông báo người dùng). {{OutOfMemoryError}} tôi để lan lên, container dừng, orchestrator khởi động lại mới, rồi sửa truy vấn gây OOM (phân trang, streaming). {{NoClassDefFoundError}} và {{ExceptionInInitializerError}} nghĩa class bị hỏng khởi tạo, không khởi động lại ClassLoader thì không khỏi; tôi đọc log tìm {{ExceptionInInitializerError}} đầu tiên sau deploy. Chỉ catch {{Throwable}}/{{Error}} ở ranh giới framework (wrapper toàn ứng dụng) để log và dừng JVM có kiểm soát, không để process chạy mãi trong trạng thái hỏng. Trong service @Transactional, exception không được bắt và nuốt trong, mà phải đẩy lên để transaction rollback, không lưu giao dịch thất bại."
+
+### Ví dụ đời thực
+Một service có wrapper toàn ứng dụng bắt Throwable rồi retry với backoff. Một truy vấn trả về kết quả quá lớn gây OutOfMemoryError: Java heap space. Wrapper catch OOM, log, chờ, thử lại -> lại OOM -> lặp vô hạn, CPU 100%, container không nghỉ, orchestrator không khởi động lại vì process vẫn sống. Dữ liệu request kia bị nửa vời, có thể ghi bán nửa vào DB. Đúng xử lý: không catch OOM, để container dừng, orchestrator khởi động lại mới, rồi sửa truy vấn (phân trang, streaming, giới hạn kích thước kết quả).
+> Senior tip: không catch {{Throwable}} hay {{Error}} ở mã nghiệp vụ. Chỉ catch các ngoại lệ biết ({{SQLException}}, {{IOException}}, {{DichVuException}}). Ở transactional service, ngoại lệ không được bắt và bỏ trong, ngược lại đẩy lên để transaction rollback, không lưu giao dịch thất bại. Khi thấy {{OutOfMemoryError}}, đúng xử lý là dừng container để orchestrator khởi tạo lại, không Catch rồi thử lại mãi.`,
+  follow: ['{{NoClassDefFoundError}} và {{ExceptionInInitializerError}} khác nhau thế nào, và cách đọc log sự cố khởi động?', 'Tại sao {{OutOfMemoryError}} không nên catch rồi thử lại?', 'Wrapper toàn ứng dụng nên catch {{Throwable}} ở đâu, và làm gì sau khi catch?'],
+  tags: ['Error', 'Exception', 'OutOfMemoryError', 'StackOverflowError', 'NoClassDefFoundError', 'exception handling']
+},
+{
+  id: 'core-143',
+  topic: 'core',
+  level: 'lead',
+  q: 'Wildcard capture ({{List<?>}}) là gì, tại sao không thêm phần tử được (trừ null), và dùng helper method generic như thế nào để "bắt" kiểu thật? Áp dụng PECS cho utility ghép danh sách và {{Collections.copy}} / {{Collections.disjoint}} / {{Collections.max}}, khi nào vừa đọc vừa ghi thì dùng kiểu {{T}} cụ thể thay wildcard?',
+  a: `**Tóm tắt:** Wildcard {{?}} có thể là bất kỳ kiểu nào, nhưng compiler không biết kiểu thực, nên với {{List<?>}} bạn chỉ đọc được ra kiểu {{Object}} và không add được phần tử nào (trừ null). Wildcard capture là việc compiler gán một kiểu ẩn danh cho {{?}} bên trong một method, rồi không cho bạn thao tác với kiểu đó ngoài rất hạn chế. Để thao tác, viết helper method generic {{<T>}} để bắt kiểu thật. PECS: tham số chỉ đọc dùng {{? extends T}}, chỉ ghi dùng {{? super T}}, vừa đọc vừa ghi dùng kiểu {{T}} cụ thể. {{Collections.copy(List<? super T> dest, List<? extends T> src)}} là ví dụ điển hình: nguồn extends (đọc), đích super (ghi).
+
+### Wildcard capture và tại sao không add
+- {{List<?>}} là "danh sách của một kiểu gì đó không xác định". Lấy phần tử ra: chắc chắn là {{Object}} (vì mọi kiểu đều con của Object). Thêm phần tử: compiler không biết kiểu phần tử trong list, nên không cho add bất cứ thứ gì ngoại trừ null (null compatible mọi kiểu).
+- Wildcard capture: trong method {{void m(List<?> list)}}, compiler tạo một kiểu capture của {{?}}, nhưng bạn không thể đặt tên kiểu đó để gọi {{list.add(capturedType)}}.
+- Giải pháp: helper method generic {{<T> void mHelper(List<T> list)}} - compiler suy luận {{T}} từ lời gọi, sau đó bạn add được kiểu {{T}}.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+import java.util.*;
+
+public class CaptureDemo {
+    // SAI: không add được vào List<?> (trừ null)
+    static void wrong(List<?> list) {
+        // list.add(1);      // compile lỗi: không biết kiểu
+        // list.add("a");    // compile lỗi
+        list.add(null);     // chỉ null được phép
+        Object o = list.get(0); // OK: đọc ra Object
+    }
+
+    // ĐÚNG: helper method generic bắt kiểu thật
+    static <T> void addOne(List<T> list, T value) {
+        list.add(value);
+    }
+
+    static void demo() {
+        List<Integer> ints = new ArrayList<>();
+        addOne(ints, 7);   // T suy luận là Integer
+    }
+
+    // PECS: copy nguồn extends, đích super
+    static <T> void copy(List<? extends T> src, List<? super T> dest) {
+        for (T item : src) dest.add(item);
+    }
+
+    // Vừa đọc vừa ghi cùng một list -> dùng T cụ thể, không wildcard
+    static <T> void swap(List<T> list, int i, int j) {
+        T tmp = list.get(i);
+        list.set(i, list.get(j));
+        list.set(j, tmp);
+    }
+}
+~~~
+
+### PECS trong Collections
+- {{Collections.copy(List<? super T> dest, List<? extends T> src)}}: src extends (đọc T), dest super (ghi T). Gọi được {{copy(listNumber, listInteger)}} với T=Integer.
+- {{Collections.max(Collection<? extends T extends Object & Comparable<? super T>>)}}: phần tử so sánh với Comparable cha.
+- {{Collections.disjoint(Collection<?>, Collection<?>)}}: chỉ đọc cả hai, dùng {{?}}.
+- Nếu method vừa đọc vừa ghi cùng một danh sách (ví dụ hoán đổi hai phần tử), không dùng wildcard, dùng {{List<T>}} cụ thể (như {{Collections.swap}}).
+
+### Bảng PECS
+| Chiều dùng | Wildcard | Ví dụ |
+|---|---|---|
+| Chỉ đọc (producer) | {{? extends T}} | {{List<? extends T>}} làm nguồn copy |
+| Chỉ ghi (consumer) | {{? super T}} | {{List<? super T>}} làm đích copy |
+| Vừa đọc vừa ghi | T cụ thể | {{List<T>}} trong {{swap}} |
+
+### Pitfall production
+- Trả {{List<? extends T>}} hoặc {{List<? super T>}} từ API công khai: caller phải xử lý wildcard, gần như chỉ đọc được và khó dùng. Kiểu trả về nên cụ thể {{List<T>}}.
+- Ép kiểu raw type {{List}} tắt kiểm tra an toàn kiểu, lỗi từ biên dịch xuống runtime {{ClassCastException}}.
+- Viết reverse(List<?>) rồi cố thêm phần tử: bị chặn, phải dùng helper generic <T>.
+
+### Ví dụ đời thực
+Thư viện chung cho 20 service có utility mergeInto(List<?> dst, List<?> src) để ghép danh sách. Ban đầu khai báo List<?> cho cả hai → không add được phần tử từ src vào dst (compile lỗi). Sửa thành helper generic <T> void mergeInto(List<T> dst, List<? extends T> src): dst ghi kiểu T, src đọc kiểu con của T. Kết quả gọi mergeInto(listNumber, listInteger) được, không cần cast, type safety được compiler bảo đảm. Một lần refactor thêm {{Collections.copy}} thay vòng lặp thủ công, code gọn hơn và giảm 40% dòng code xử lý danh sách.
+
+### Trả lời mẫu khi phỏng vấn
+"Wildcard ? nghĩa là một kiểu nào đó không xác định, nên với List<?> compiler chỉ đảm bảo lấy phần tử ra là Object, chứ không biết thêm vào được cái gì - do đó không add được phần tử nào (trừ null). Để thao tác, tôi viết helper method generic <T> để compiler suy luận kiểu thật từ lời gọi rồi mới add. PECS giúp chọn wildcard đúng chiều: tham số chỉ cung cấp dữ liệu để đọc dùng ? extends T, chỉ nhận để ghi dùng ? super T, vừa đọc vừa ghi dùng T cụ thể. Collections.copy(List<? super T> dest, List<? extends T> src) là ví dụ điển hình: nguồn extends để đọc, đích super để ghi. API công khai tôi không trả wildcard vì caller khó dùng, tôi trả kiểu cụ thể. Với utility ghép danh sách thật, tôi dùng <T> void mergeInto(List<T> dst, List<? extends T> src) để dst ghi, src đọc, gọi trực tiếp mà không cast."
+
+> Senior tip: wildcard đặt ở tham số đầu vào để linh hoạt, kiểu trả về trả cụ thể (List<T>) cho caller dễ dùng. Vừa đọc và ghi cùng một danh sách thì giữ List<T> cụ thể, không co wildcard. Raw type chỉ đẩy lỗi từ biên dịch xuống runtime, tránh tuyệt đối.`,
+  follow: ['Tại sao List<?> không add được số nhưng add được null?', 'Wildcard capture là gì và helper method generic giải quyết ra sao?', 'Collections.copy tuân theo PECS như thế nào?'],
+  tags: ['generics', 'PECS', 'wildcard', 'capture', 'Collections', 'Collections.copy']
 },
 );
