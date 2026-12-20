@@ -4808,6 +4808,8 @@ window.DATA_INDEX = {
     ["lab-gc-071","gc","log.debug ghi toàn bộ OrderDTO: toString() luôn chạy dù DEBUG tắt, allocation rate cao","senior"],
     ["lab-gc-072","gc","gRPC unary trả về byte[] toàn bộ hóa đơn: đối tượng humongous vùng G1 4MB gây Full GC lặp đi lặp lại","senior"],
     ["lab-gc-073","gc","XSLT biên dịch lại mẫu mỗi request: Metaspace tăng liên tục, Full GC cấp phát Metaspace","senior"],
+    ["lab-gc-074","gc","G1 với MaxGCPauseMillis 20 ms: pause ngắn nhưng GC Worker tăng đáng kể, throughput giảm 40%","senior"],
+    ["lab-gc-075","gc","Pool không giới hạn tạo 11.842 thread: stack native 2,1 GB, pod OOMKilled dù heap 1,45 GB","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],

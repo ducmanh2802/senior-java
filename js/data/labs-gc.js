@@ -13608,5 +13608,350 @@ Tăng {{MaxMetaspaceSize}} **không giúp triệt tiêu**: số lớp mới đư
     'Phòng ngừa có theo dõi Metaspace, giới hạn mẫu XSL, code review nạp lớp động.'
   ],
   tags: ['metaspace', 'xslt', 'newtemplates', 'class-loading', 'full-gc', 'oom', 'jdk17', 'gc-tuning', 'caching']
+},
+{
+  id: 'lab-gc-074',
+  category: 'gc',
+  title: 'G1 với MaxGCPauseMillis 20 ms: pause ngắn nhưng GC Worker tăng đáng kể, throughput giảm 40%',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **checkout-api** (Spring Boot 3.2, JDK 17.0.10, G1 GC) xử lý thanh toán/web. Pod 8 vCPU, memory limit 16Gi. JVM: {{-Xms12g -Xmx12g -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Live set sau mixed GC khoảng 5 GB, heap 12 GB, region 4 MB (3072 region). Trước deploy traffic ~8.000 ops/s, p99 ~140 ms, CPU ~5/8.
+
+**Triệu chứng:** Sau deploy tuning "giảm pause" (thêm MaxGCPauseMillis=20), từ **08:00 ngày 20/11/2026**: p99 thực tế giảm từ 140 ms xuống 95 ms, nhưng **throughput giảm từ 8.000 xuống 4.800 ops/s (-40%)**, CPU **7,6/8 core** gần như hết, trong đó ~2,5–3 core là thread GC Worker. GC log ghi **Pause Young 25–45 ms** nhưng lặp **~8–10 lần/giây** (mỗi 110–140 ms), tổng thời gian stop-the-world ~30–35%. Không Full GC, không OOM, heap used sau GC ổn định ~5,5 GB. Dev thấy "pause ngắn hơn" nên tưởng tốt; p99 không phản ánh giảm throughput. APM và jstat cho thấy GC wall ~30%, allocation ~3,9 GB/s, live ~5,8 GB. Team đang cân nhắc tăng heap 24 GB hoặc chuyển ZGC; cần phân tích đúng trước.
+
+**Dữ liệu thu thập:** GC log JDK 17 (gc, gc+cpu), {{jstat -gc}}, {{jcmd 1 VM.flags}}, metric Prometheus (CPU, throughput, p99, GC wall, allocation, live data), và cấu hình flag.`,
+  artifacts: [
+    {
+      name: 'gc-checkout.log',
+      lang: 'text',
+      content: `[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] CPUs: 8 total, 8 available
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Memory: 16384M
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 12G
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 12G
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] GC Region Size: 4M
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Parallel Worker Threads: 8
+[2026-11-20T08:00:00.000+0700][0.000s][info][gc,init] Concurrent Worker Threads: 4
+[2026-11-20T08:05:00.000+0700][300000.000s][info][gc] GC(1200) Pause Young (Normal) (G1 Evacuation Pause) 5900M->5500M(12288M), 0.028/0.028s
+[2026-11-20T08:05:00.120+0700][300120.000s][info][gc] GC(1201) Pause Young (Normal) (G1 Evacuation Pause) 6000M->5600M(12288M), 0.031/0.031s
+[2026-11-20T08:05:00.240+0700][300240.000s][info][gc] GC(1202) Pause Young (Normal) (G1 Evacuation Pause) 6100M->5700M(12288M), 0.029/0.029s
+[2026-11-20T08:05:00.360+0700][300360.000s][info][gc] GC(1203) Pause Young (Normal) (G1 Evacuation Pause) 6200M->5800M(12288M), 0.034/0.034s
+[2026-11-20T08:05:00.480+0700][300480.000s][info][gc] GC(1204) Pause Young (Normal) (G1 Evacuation Pause) 6300M->5900M(12288M), 0.032/0.032s
+[2026-11-20T08:05:00.600+0700][300600.000s][info][gc] GC(1205) Pause Young (Normal) (G1 Evacuation Pause) 6400M->6000M(12288M), 0.038/0.038s
+[2026-11-20T08:05:00.720+0700][300720.000s][info][gc] GC(1206) Pause Young (Normal) (G1 Evacuation Pause) 6500M->6100M(12288M), 0.036/0.036s
+[2026-11-20T08:05:00.840+0700][300840.000s][info][gc] GC(1207) Pause Young (Normal) (G1 Evacuation Pause) 6600M->6200M(12288M), 0.041/0.041s
+[2026-11-20T08:05:00.960+0700][300960.000s][info][gc] GC(1208) Pause Young (Normal) (G1 Evacuation Pause) 6700M->6300M(12288M), 0.039/0.039s
+[2026-11-20T08:05:01.080+0700][301080.000s][info][gc] GC(1209) Pause Young (Normal) (G1 Evacuation Pause) 6800M->6400M(12288M), 0.035/0.035s
+[2026-11-20T08:05:01.200+0700][301200.000s][info][gc] GC(1210) Pause Young (Normal) (G1 Evacuation Pause) 6900M->6500M(12288M), 0.042/0.042s
+[2026-11-20T08:05:01.320+0700][301320.000s][info][gc] GC(1211) Pause Young (Normal) (G1 Evacuation Pause) 6950M->6550M(12288M), 0.033/0.033s
+[2026-11-20T08:05:01.440+0700][301440.000s][info][gc] GC(1212) Pause Young (Normal) (G1 Evacuation Pause) 7000M->6600M(12288M), 0.040/0.040s
+[2026-11-20T08:05:01.441+0700][301441.000s][info][gc,cpu] GC(1212) User=0.22s Sys=0.02s Real=0.040s`,
+    },
+    {
+      name: 'jstat-gc.txt',
+      lang: 'text',
+      content: `$ jstat -gc 1 1000 10
+ S0     S1     E      O      M     CCS   YGC     YGCT    FGC     FGCT     CGC     CGCT     GCT
+ 0.02   0.01   92.4   58.2  98.1  95.4   28120   1082.5     0       0.0      0       0.0    1082.5
+ 0.02   0.02   91.8   58.4  98.1  95.4   28130   1082.9     0       0.0      0       0.0    1082.9
+ 0.03   0.01   93.1   58.6  98.1  95.4   28140   1083.4     0       0.0      0       0.0    1083.4
+ 0.02   0.03   92.7   58.8  98.1  95.4   28150   1083.8     0       0.0      0       0.0    1083.8
+
+# Uptime lúc chạy: 3600 giây. YGC ~28.150 / 3600 s ~ 7,8 lần/giây.
+# YGCT/GCT ~ 1083,8 / 3600 s ~ 30,1% thời gian là stop-the-world GC.
+# FGC/FGCT = 0: không có Full GC.`,
+    },
+    {
+      name: 'metrics-checkout.txt',
+      lang: 'text',
+      content: `# checkout-api metrics (Prometheus text excerpt, cửa sổ 5 phút)
+# Throughput: requests/giây cho POST /api/checkout
+checkout_http_requests_per_second 4800
+# Baseline trước deploy tuning: 8000
+
+# p99 latency (giây)
+checkout_http_p99_seconds 0.095
+# Baseline trước deploy: 0.140
+
+# CPU core trung bình (process_cpu_seconds_total delta / elapsed)
+process_cpu_cores 7.6
+
+# Tỷ lệ thời gian stop-the-world GC (GCT / uptime)
+jvm_gc_pause_ratio 0.31
+
+# Tốc độ cấp phát (byte/giây)
+jvm_gc_allocated_bytes_rate 3.9e9
+
+# Dữ liệu sống sau GC (byte)
+jvm_gc_live_data_bytes 5.8e9
+
+# Old gen đang dùng (byte)
+jvm_gc_old_gen_used_bytes 5.6e9`,
+    },
+    {
+      name: 'jcmd-flags.txt',
+      lang: 'text',
+      content: `$ jcmd 1 VM.flags
+-XX:MaxGCPauseMillis=20
+-XX:+UseG1GC
+-XX:InitialHeapSize=12884901888
+-XX:MaxHeapSize=12884901888
+-XX:ParallelGCThreads=8
+-XX:ConcGCThreads=4
+-XX:G1HeapRegionSize=4m
+
+$ jcmd 1 VM.command_line
+java -Xms12g -Xmx12g -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags -jar /app/checkout-api.jar`,
+    },
+  ],
+  questions: [
+    'Vì sao p99 giảm còn 95 ms nhưng throughput giảm 40% và CPU 7,6/8? Giải thích cơ chế G1 với MaxGCPauseMillis quá thấp.',
+    'Dẫn chứng từ GC log, jstat và metric: tần suất young GC, GCT/uptime, allocation rate, live set. Vì sao không có Full GC và không OOM?',
+    'Bạn sửa thế nào? Tăng heap lên 24 GB có giúp không? Khi nào nên chuyển ZGC generational?',
+    'Các alert/metric nào để phát hiện sớm lỗi "pause ngắn nhưng GC bão hoà CPU"?',
+  ],
+  hints: [
+    'MaxGCPauseMillis là mục tiêu, không phải giới hạn cứng. Đọc tần suất young GC và GCT/uptime, không chỉ độ dài mỗi lần pause.',
+    'Tính: 8–10 GC/giây × 25–45 ms ≈ 25–40% wall clock; 8 GC Worker chạy song song trong các pause đó nên GC CPU ~2,4–3 core, làm app thread thiếu CPU.',
+    'Giảm heap về khoảng live set + headroom (8 GB) và trả MaxGCPauseMillis về 200–300 ms; không tăng heap 24 GB. Nếu p99 < 50 ms là SLA thật, cân nhắc ZGC generational JDK 21.',
+  ],
+  answer: `**Tóm tắt:** Đây không phải pause dài, không phải leak và không phải thiếu heap. Việc đặt {{-XX:MaxGCPauseMillis=20}} là **mục tiêu quá thấp** với heap 12 GB, live set ~5 GB trên 8 vCPU. G1 cố giữ 20 ms nên chọn young nhỏ và dọn old ít hơn, dẫn tới young GC lặp ~8–10 lần/giây, mỗi lần 25–45 ms; tổng thời gian STW ~30–35%, GC Worker tăng lên ~2,5–3 core. App thread bị nghẽn CPU, throughput giảm 40%, nhưng p99 vẫn tốt (95 ms) vì request khi chạy nhanh hơn; queue/backlog và tổng công suất mới là thứ giảm. Sửa: đặt lại 200–300 ms, giảm heap 8 GB theo live set, đo; nếu p99 < 50 ms là SLA thật thì dùng ZGC generational JDK 21 hoặc giảm allocation. Không tăng heap 24 GB.
+
+### Nguyên nhân gốc: MaxGCPauseMillis quá thấp → G1 chọn young nhỏ, GC dày, CPU GC bão hoà
+
+MaxGCPauseMillis là **mục tiêu** để G1 điều chỉnh hành vi, không phải giới hạn cứng mà G1 đảm bảo được. G1 dùng nó để chọn cỡ young, số old region đưa vào mixed collection set và tần suất GC. Khi đặt 20 ms, G1 ưu tiên pause ngắn: nó giảm young và giảm số old region dọn, nên young GC xảy ra nhiều hơn. Mỗi young GC là stop-the-world: app thread dừng, 8 GC Worker chạy song song để evacuate. Với 8–10 GC/giây và 25–45 ms mỗi lần, tổng thời gian STW khoảng 200–450 ms/giây (20–45%), khớp với ~30–35% trong trường hợp này.
+
+CPU: trong ~30–35% thời gian app dừng, 8 GC Worker hoạt động; trung bình khoảng 2,4–3 core dành cho GC. 4,9 core còn lại cho app thread, nhưng JIT, HTTP, DB và context switching vẫn tranh nhau; throughput giảm 40%. p99 có thể giảm vì request khi được chạy không chờ lâu bằng trước, nhưng p99 không đo tổng công suất hay thời gian chờ trong queue. Đây là lý do phải nhìn cả throughput, CPU và GC wall, không chỉ p99.
+
+Không Full GC và không OOM: old gen ~5,2–5,6 GB, heap 12 GB, live set ~5,8 GB; young GC thu hồi rác liên tục nên old không đầy. Tăng heap 24 GB không giải quyết gốc: live set vẫn ~5,8 GB, mục tiêu 20 ms vẫn quá thấp, G1 vẫn chọn young nhỏ; mỗi GC có thể ít hơn nhưng vẫn dày, và pause có thể dài hơn. Nó chỉ làm chuyện tình trạng kéo dài hơn.
+
+### Dẫn chứng trong artifact
+
+- GC log: GC1200–GC1212 là 13 young GC trong ~1,44 giây (~9 lần/giây), mỗi lần 28–42 ms; heap trước ~5,9–7,0 GB, sau ~5,5–6,6 GB, chênh ~400 MB/lần; không có dòng Pause Full. Tổng 13 × ~35 ms ≈ 455 ms/1,44 s ≈ 32% wall.
+- jstat: YGC ~28.150/3.600 s (~7,8/giây), YGCT/GCT ~1.083,8 s (~30,1% uptime), FGC/FGCT = 0. Điều này khớp với GC log và tỷ lệ GC wall ~30%.
+- Metrics: CPU 7,6/8 core, throughput 4.800 so với baseline 8.000 (-40%), p99 0,095 s so với 0,140 s, allocation ~3,9 GB/s, live ~5,8 GB, old gen ~5,6 GB.
+- jcmd: MaxGCPauseMillis=20, UseG1GC, ParallelGCThreads=8, ConcGCThreads=4, G1HeapRegionSize=4m. Giải thích vì sao 8 GC Worker có thể dùng ~2,4–3 core khi GC chiếm ~30% wall.
+- So sánh: nếu chỉ đặt 20 ms mà không đổi heap, G1 không thể đạt 20 ms với heap 12 GB/live 5,8 GB, nên observed 28–42 ms; mục tiêu vẫn bị vượt nhưng tần suất tăng.
+
+### Cách sửa
+
+**Ngay (deploy trong ngày):**
+
+1. Trả mục tiêu pause về mức hợp lý: {{-XX:MaxGCPauseMillis=200}} (hoặc 300 nếu workload cần), giữ G1.
+   ~~~text
+   -XX:+UseG1GC -Xms8g -Xmx8g -XX:MaxGCPauseMillis=200
+   ~~~
+2. Giảm heap 12 GB xuống 8 GB: live set ~5,8 GB, còn ~2,2 GB headroom cho rác và vùng trẻ. Đây là cách giảm số region old mà không giảm live set, nhờ đó mixed/young GC nhẹ hơn. Đo lại 24 giờ với peak traffic.
+3. Giảm allocation rate nếu 3,9 GB/s là cao: kiểm tra JSON/logging/object tạm; mỗi giảm 10% allocation có thể giảm tần suất GC đáng kể. Đây là phép tăng throughput trực tiếp, không chỉ là tuning GC.
+
+**Nếu p99 < 50 ms là SLA thật:**
+
+- Nâng lên JDK 21 và dùng ZGC generational: {{-XX:+UseZGC -XX:+ZGenerational -Xms8g -Xmx8g}}. ZGC không đánh đổi như G1 khi ép pause mục tiêu rất thấp; nhưng tốn CPU hơn và cần đo throughput/CPU trước khi đổi.
+- Hoặc giảm allocation và tối ưu đường dẫn request; ZGC không thay thế việc sửa code tạo rác.
+
+**Không nên:**
+
+- Tăng heap 24 GB mà giữ 20 ms: live set không giảm, GC vẫn dày, pause có thể dài hơn; throughput không cải thiện.
+- Đặt 20 ms chỉ vì p99 "trông tốt": p99 bỏ qua queue/throughput; có thể làm hệ thống chậm hơn tổng thể.
+
+### Phòng ngừa
+
+- Kiểm soát cờ GC: review mọi thay đổi MaxGCPauseMillis, Xms/Xmx, GC; CI chặn cờ quá thấp nếu không có bằng chứng load test.
+- Dashboard/alert: throughput, p99/p99.9, CPU tách app/GC, GCT/uptime, tần suất YGC, allocation rate, live data, old gen. Alert khi GC wall > 20%, throughput giảm > 15% trong khi p99 tốt, hoặc CPU > 85%.
+- Load test production-like (1,2× peak) trước khi đổi cờ GC; đo cả throughput và CPU, không chỉ p99.
+- Đặt baseline GC tuning cho từng service; ví dụ G1 API: MaxGCPauseMillis 100–300 ms; 20 ms chỉ dành cho workload đặc biệt hoặc ZGC, phải có đo.
+- Theo dõi CPU theo thread (GC Worker vs app) nếu có; alert khi GC Worker tăng đột biến dù pause mỗi lần ngắn.
+
+> Senior tip: MaxGCPauseMillis là mục tiêu, không phải hằng số. Đặt thấp hơn khả năng của collector làm GC dày và CPU tăng, p99 vẫn có thể đẹp. Luôn đối chiếu throughput, CPU và GC wall ratio (GCT/uptime) trước khi kết luận "pause đã tốt".`,
+  rubric: [
+    'Nhận ra đúng: MaxGCPauseMillis=20 là mục tiêu quá thấp, G1 chọn young nhỏ/dọn ít old, young GC lặp ~8–10 lần/giây, GC wall ~30–35%, GC Worker tăng ~2,5–3 core, throughput giảm 40%; không phải Full GC, leak hay thiếu heap.',
+    'Dẫn chứng: GC log 13 young GC/1,44 s (~9/giây), mỗi 28–42 ms, heap 5,9–7,0 GB→5,5–6,6 GB, không Pause Full; jstat YGC ~7,8/giây, GCT ~30,1% uptime, FGC = 0; metrics CPU 7,6/8, throughput 4.800 vs 8.000, p99 95 ms vs 140 ms, allocation ~3,9 GB/s.',
+    'Giải thích p99 tốt nhưng throughput thấp: p99 đo thời gian request khi chạy, không đo queue/tổng công suất; app thread bị GC Worker và context switching nghẽn CPU.',
+    'Đề xuất sửa đúng: MaxGCPauseMillis 200–300 ms, heap 8 GB theo live set + headroom, giảm allocation; ZGC generational JDK 21 nếu p99 < 50 ms là SLA; không tăng heap 24 GB, không giữ 20 ms.',
+    'Phòng ngừa có kiểm soát cờ GC, load test production-like, dashboard/alert throughput+CPU+GC wall+tần suất YGC, và cảnh báo GC Worker tăng dù pause ngắn.'
+  ],
+  tags: ['g1gc', 'maxgcpausemillis', 'gc-cpu', 'throughput', 'young-gc', 'jdk17', 'gc-tuning', 'cpu-starvation']
+},
+{
+  id: 'lab-gc-075',
+  category: 'gc',
+  title: 'Pool không giới hạn tạo 11.842 thread: stack native 2,1 GB, pod OOMKilled dù heap 1,45 GB',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **order-worker** (Spring Boot 3.2, JDK 17.0.10, G1, heap 2g/2g) xử lý đơn hàng từ Kafka và gọi legacy settlement API qua HTTP/DB. Pod 4 vCPU, memory limit 4Gi. JVM: {{-Xms2g -Xmx2g -XX:+UseG1GC -XX:MaxMetaspaceSize=320m -XX:NativeMemoryTracking=summary -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Code dùng {{Executors.newCachedThreadPool(new CustomizableThreadFactory("order-worker-"))}} cho từng task gọi downstream, không giới hạn số thread, không timeout downstream.
+
+**Triệu chứng:** Từ **14:20 ngày 18/12/2026**, legacy settlement chậm (p99 1,2 s → 8–15 s), request đồng thời tăng; pod tạo thread mới cho mỗi task đang chờ. jstack cho thấy **11.842 thread** tên order-worker-*, phần lớn WAITING/TIMED_WAITING trên socket read/HttpClient.send, một ít RUNNABLE. Heap chỉ ~1,45 GB / 2 GB (72%), không Full GC, không OOM trong log JVM. Nhưng RSS/container memory tăng dần và đạt ~4,38 GiB; lúc **14:47** pod bị OOMKilled (exit 137), restart 7 lần. kubectl describe pod last state OOMKilled. Không có OutOfMemoryError trong log app. NMT cho Thread 2,140 MB, Java Heap 1,450 MB, Class 260 MB, Code 190 MB, GC 120 MB, Internal 100 MB, Other 130 MB; tổng 4.390 MB (≈4,29 GiB) > 4 Gi. Dev nghĩ heap không đủ và đề xuất tăng heap/limit; cần xem native/thread.
+
+**Dữ liệu thu thập:** GC log, jstack (đếm + mẫu), jcmd VM.native_memory summary, cgroup memory.current/max, kubectl describe pod/kernel log, cấu hình executor.`,
+  artifacts: [
+    {
+      name: 'gc-order-worker.log',
+      lang: 'text',
+      content: `[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] CPUs: 4 total, 4 available
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Memory: 4096M
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Heap Min Capacity: 2G
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Heap Max Capacity: 2G
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Parallel Worker Threads: 4
+[2026-12-18T14:00:00.000+0700][0.000s][info][gc,init] Concurrent Worker Threads: 2
+[2026-12-18T14:20:00.000+0700][7200.000s][info][gc] GC(400) Pause Young (Normal) (G1 Evacuation Pause) 1250M->980M(2048M), 0.012/0.012s
+[2026-12-18T14:20:30.000+0700][7230.000s][info][gc] GC(401) Pause Young (Normal) (G1 Evacuation Pause) 1320M->1050M(2048M), 0.014/0.014s
+[2026-12-18T14:21:00.000+0700][7260.000s][info][gc] GC(402) Pause Young (Normal) (G1 Evacuation Pause) 1400M->1120M(2048M), 0.013/0.013s
+[2026-12-18T14:21:30.000+0700][7290.000s][info][gc] GC(403) Pause Young (Normal) (G1 Evacuation Pause) 1480M->1200M(2048M), 0.015/0.015s
+[2026-12-18T14:22:00.000+0700][7320.000s][info][gc] GC(404) Pause Young (Normal) (G1 Evacuation Pause) 1550M->1280M(2048M), 0.016/0.016s
+[2026-12-18T14:22:30.000+0700][7350.000s][info][gc] GC(405) Pause Young (Normal) (G1 Evacuation Pause) 1620M->1350M(2048M), 0.014/0.014s
+[2026-12-18T14:23:00.000+0700][7380.000s][info][gc] GC(406) Pause Young (Normal) (G1 Evacuation Pause) 1680M->1410M(2048M), 0.015/0.015s`,
+    },
+    {
+      name: 'jstack-order-worker.txt',
+      lang: 'text',
+      content: `$ jstack 1 | grep -c '^"order-worker-'
+11842
+$ jstack 1 | grep '^"order-worker-' | grep -c 'WAITING'
+11200
+$ jstack 1 | grep '^"order-worker-' | grep -c 'RUNNABLE'
+642
+
+"order-worker-0001" #38216 daemon prio=5 os_prio=0 tid=0x00007f2c8c1a4000 nid=0x2f1c waiting for monitor entry [0x00007f2c9c000000]
+   java.lang.Thread.State: TIMED_WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(Native Method)
+	- parking to wait for  0x00000000e1a2b3c8, a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject
+	at java.util.concurrent.locks.LockSupport.parkNanos(LockSupport.java:...)
+	at java.net.http.internal.HttpClientImpl.send(HttpClientImpl.java:...)
+
+"order-worker-0731" #39012 daemon prio=5 os_prio=0 tid=0x00007f2c8c1e8000 nid=0x2f20 runnable [0x00007f2c9d000000]
+   java.lang.Thread.State: RUNNABLE
+	at sun.nio.ch.SocketDispatcher.read0(Native Method)
+	at sun.nio.ch.SocketDispatcher.read(SocketDispatcher.java:...)
+	at sun.nio.ch.NioSocketImpl.tryRead(NioSocketImpl.java:...)
+	at sun.nio.ch.NioSocketImpl.fillRead(NioSocketImpl.java:...)
+	at sun.nio.ch.NioSocketImpl.read(NioSocketImpl.java:...)
+	at sun.nio.ch.HttpClient.receive(HttpClient.java:...)
+	at java.net.http.HttpClient$1.innerSend(HttpClient.java:...)
+
+"order-worker-1207" #39480 daemon prio=5 os_prio=0 tid=0x00007f2c8c230000 nid=0x2f21 waiting for monitor entry [0x00007f2c9e000000]
+   java.lang.Thread.State: WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(Native Method)
+	- parking to wait for  0x00000000e1a4c1a0, a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject
+	at java.util.concurrent.locks.LockSupport.park(LockSupport.java:...)
+	at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:...)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:...)
+	at java.lang.Thread.run(Thread.java:...)
+
+# Tổng: 11.842 thread order-worker-*. 11.200 WAITING/TIMED_WAITING chủ yếu chờ response trong HttpClientImpl.send; 642 RUNNABLE đang đọc/ghi socket; một ít WAITING trong getTask; không có thread TERMINATED.`,
+    },
+    {
+      name: 'nmt-order-worker.txt',
+      lang: 'text',
+      content: `$ jcmd 1 VM.native_memory summary
+Total: 4390 MB (committed)
+- Java Heap (committed): 1450 MB
+- Class: 260 MB
+- Thread: 2140 MB (reserved 12300 MB, committed 2140 MB)
+- Code: 190 MB
+- GC: 120 MB
+- Internal: 100 MB
+- Other: 130 MB
+
+# 11.842 thread * ~185 KB committed stack ~ 2.14 GB.
+# Reserved 12.300 GB là bộ nhớ ảo, không phải RSS; chỉ committed mới chiếm RAM.`,
+    },
+    {
+      name: 'cgroup-k8s.txt',
+      lang: 'text',
+      content: `$ cat /sys/fs/cgroup/memory.current
+4700000000
+$ cat /sys/fs/cgroup/memory.max
+4294967296
+
+$ kubectl describe pod order-worker-7d9f8c6b5-x2lp9
+...
+Last State: Terminated
+  Reason: OOMKilled
+  Exit Code: 137
+...
+Restart Count: 7
+
+[ 512.44] Memory cgroup out of memory: Killed process 12345 (java) total-vm=8300000kB, anon-rss=4450000kB, file-rss=...`,
+    },
+    {
+      name: 'executor-config.txt',
+      lang: 'text',
+      content: `OrderWorkerConfig.java (trích):
+@Bean(name = "orderExecutor")
+public Executor orderExecutor() {
+    // Mỗi task gọi legacy settlement; chưa giới hạn số thread.
+    return Executors.newCachedThreadPool(new CustomizableThreadFactory("order-worker-"));
 }
+// newCachedThreadPool dùng SynchronousQueue, core=0, max=Integer.MAX_VALUE:
+// khi mọi thread đang bận và không queue, JVM tạo thread mới cho mỗi task.
+// Không có timeout downstream, không có giới hạn fan-out, không có rejection policy.`,
+    },
+  ],
+  questions: [
+    'Vì sao heap 1,45 GB / 2 GB và không Full GC nhưng pod lại OOMKilled exit 137? Nguyên nhân gốc là gì?',
+    'Dẫn chứng từ jstack, NMT, cgroup và GC log: 11.842 thread, Thread 2,140 MB, memory.current > memory.max, heap ổn định. Vì sao reserved stack khác committed?',
+    'Bạn sửa thế nào? Tăng heap hoặc tăng memory limit có giải quyết gốc không? Cần bounded pool, giới hạn đồng thời và timeout thế nào?',
+    'Các alert/metric nào để phát hiện sớm sự cố thread stack/native memory mà không chờ OOMKilled?',
+  ],
+  hints: [
+    'Heap 1,45/2 GB và không Full GC; OOMKilled exit 137 thường là native/container memory, không phải heap. Đọc NMT và cgroup trước.',
+    'jstack 11.842 thread, NMT Thread 2,140 MB. Tính committed stack (~185 KB/thread), không lấy reserved 1 MB/thread; reserved 12,3 GB là ảo.',
+    'newCachedThreadPool + không timeout/giới hạn → thread tăng vô hạn khi downstream chậm. Fix bounded pool (core/max/queue có giới hạn), giới hạn đồng thời, timeout và backpressure; không chỉ tăng heap/limit.',
+  ],
+  answer: `**Tóm tắt:** Heap không phải nguyên nhân (1,45 GB/2 GB, không Full GC). Nguyên nhân: cached thread pool không giới hạn tạo **11.842 thread** khi legacy settlement chậm; mỗi thread stack committed ~185 KB → **2,14 GB native**, cộng heap/metaspace/code/GC/other ~2,25 GB → vượt limit 4 Gi, kernel OOMKilled exit 137. Không phải leak heap hay GC. Fix: bounded pool (core 64/max 128/queue có giới hạn + rejection/backpressure), giới hạn đồng thời downstream, timeout HTTP/DB, load shedding, memory budget, alert thread count/NMT. Không chỉ tăng heap/limit.
+
+### Nguyên nhân gốc: cached thread pool không giới hạn + downstream chậm → 11.842 thread stack native
+
+{{Executors.newCachedThreadPool}} dùng {{SynchronousQueue}}, core=0, max=Integer.MAX_VALUE. Khi mọi thread đang bận và queue không chứa task, executor tạo thread mới cho mỗi task. Khi legacy settlement chậm (p99 8–15 s), request ở lại trong flight lâu hơn, nên mỗi task mới cần một thread; không có giới hạn fan-out, không có timeout, không có rejection, nên thread count tăng không biên. 11.842 thread là kết quả của cấp tính downstream chậm, không phải bug trong từng task.
+
+Về bộ nhớ: mặc định {{Xss}} 1 MB là bộ nhớ **reserve** (ảo) cho mỗi thread, nên 11.842 × 1 MB ≈ 11,8 GB reserved. Nhưng phần **committed** (thực chiếm RAM) thường nhỏ hơn nhiều, khoảng 185 KB/thread trong trường hợp này: 11.842 × ~185 KB ≈ 2,14 GB. NMT cho thấy Thread reserved 12.300 MB nhưng committed 2.140 MB. Không được lấy reserved 1 MB để tính RSS, và cũng không được tưởng chỉ có 2,14 GB là hết: cộng Java Heap 1.450, Class 260, Code 190, GC 120, Internal 100, Other 130 → tổng 4.390 MB (≈4,29 GiB), vượt 4 Gi (4.096 MiB). Cgroup memory.current 4.700.000.000 bytes > memory.max 4.294.967.296 bytes; kernel log OOM, anon-rss ~4.450.000 kB; pod exit 137, restart 7. Không có OutOfMemoryError trong JVM vì kernel kill quá hạn mức container.
+
+GC log cho heap ~1,41–1,68 GB / 2 GB, young GC 12–16 ms, không Full GC. Heap không đầy, GC khỏe; nguyên nhân nằm ngoài heap (native/thread stack). Đây là bẫy thường gặp: thấy heap 72% và nghĩ "thiếu heap", trong khi bộ nhớ ngoài heap đã vượt limit.
+
+### Dẫn chứng trong artifact
+
+- jstack: 11.842 thread tên order-worker-*; 11.200 WAITING/TIMED_WAITING chủ yếu chờ response trong HttpClientImpl.send; 642 RUNNABLE đang đọc/ghi socket; một ít WAITING trong getTask; không có thread TERMINATED. Tên thread và số lượng khớp với executor không giới hạn.
+- NMT: Thread 2.140 MB (reserved 12.300 MB, committed 2.140 MB); Java Heap 1.450; Class 260; Code 190; GC 120; Internal 100; Other 130; tổng 4.390 MB (≈4,29 GiB). Thread chiếm ~50% bộ nhớ process dù heap chỉ 1.450 MB.
+- Cgroup: memory.current 4.700.000.000 bytes, memory.max 4.294.967.296 bytes (4 Gi); kernel OOM anon-rss 4.450.000 kB; kubectl last state OOMKilled exit 137, restart 7. Điều kiện vượt limit rõ ràng.
+- GC log: Heap Max 2G, young GC 12–16 ms, heap sau GC ~980–1.410 MB, không Pause Full. Khớp với "heap không phải nguyên nhân".
+- Config: newCachedThreadPool, core=0/max=Integer.MAX_VALUE, SynchronousQueue, không timeout/giới hạn/rejection. Đây là nguồn gốc tăng thread.
+
+### Cách sửa
+
+**Ngay (sửa code và cấu hình):**
+
+1. Bounded pool thay cho cached pool: core 64, max 128, queue có giới hạn (ví dụ 10.000), rejection policy rõ ràng; khi đầy thì upstream nhận 429/503 hoặc queue bounded có backpressure, không tạo thread vô hạn.
+   ~~~java
+   ThreadPoolExecutor executor = new ThreadPoolExecutor(
+       64, 128, 60, TimeUnit.SECONDS,
+       new ArrayBlockingQueue<>(10_000),
+       new CustomizableThreadFactory("order-worker-"),
+       new ThreadPoolExecutor.AbortPolicy());
+   ~~~
+2. Giới hạn đồng thời downstream độc lập với pool (bulkhead/concurrency limit): nếu đã có 128 thread đang gọi và limit downstream nhỏ hơn, fail fast/queue bounded thay vì để 11.842 task trong flight. Giữ acquire/release quanh mọi lệnh gọi, kể cả lỗi/timeout.
+3. Timeout: HTTP connect/read (ví dụ 1 s/3 s, điều chỉnh theo SLA), DB query timeout, Kafka max.poll.interval; hủy task khi quá hạn để nhả thread; tránh retry storm không giới hạn.
+4. Backpressure: giới hạn consumer/concurrency Kafka, queue bounded, load shedding; theo dõi thread count và queue depth, không chỉ latency.
+5. Memory budget: heap 2 GB là 50% limit 4 Gi, còn ~2 GB cho native; đo NMT trong staging, bật NativeMemoryTracking=summary, alert thread count > 2.000 và NMT Thread tăng, cgroup working set > 90%. Nếu buộc tăng limit, phải sửa pool trước; tăng heap không giúp native OOM, tăng limit chỉ hoãn.
+6. Nếu cần throughput cao hơn, tách pool theo downstream và đặt limit theo SLO; dùng queue bounded + rejection để hệ thống fail nhanh thay vì OOM.
+
+**Không nên:** chỉ tăng -Xmx hoặc memory limit; giữ newCachedThreadPool; đặt timeout rất lớn; giả định reserved stack = committed.
+
+### Phòng ngừa
+
+- Code review: không dùng cached pool không giới hạn trong đường dẫn request; mọi executor phải có core/max/queue/rejection/backpressure và thread factory đặt tên.
+- Alert: jvm_threads_live_threads > 2.000 hoặc tăng nhanh; NMT Thread > 1.000 MB; cgroup memory > 90%; downstream p99/timeout; queue depth tăng.
+- Load test với downstream latency 10–15 s và concurrency cao; xác nhận max thread, queue, memory, không OOMKilled; chạy lặp để thấy thread tăng.
+- Lập ngân sách bộ nhớ: heap + metaspace + code + direct + thread stack committed + 15–20% dự phòng ≤ limit; đo thread stack committed bằng NMT/JFR, không nhân reserved.
+- Theo dõi NMT diff (baseline vs sau) để phát hiện thread/direct/class tăng bất thường; dùng summary mode để chi phí thấp.
+
+> Senior tip: Khi pod OOMKilled mà heap ổn, đừng tăng heap; xem jstack thread count, NMT Thread/Class/Code/Other và cgroup memory. Thread stack reserved không bằng committed, và cached pool không giới hạn là bẫy rất phổ biến khi phụ thuộc bên chậm. Bounded pool + giới hạn đồng thời + timeout + backpressure là gốc; tăng heap/limit chỉ che.
+`,
+  rubric: [
+    'Nhận ra đúng: không phải heap/GC; cached thread pool không giới hạn tạo 11.842 thread khi downstream chậm, stack committed ~185 KB/thread → Thread 2,140 MB native, cộng heap/class/code/GC/other ~2,25 GB, vượt 4 Gi, kernel OOMKilled exit 137.',
+    'Dẫn chứng: jstack 11.842 thread (11.200 WAITING/TIMED_WAITING chờ response HttpClient, 642 RUNNABLE socket); NMT Thread 2.140 MB reserved 12.300/committed 2.140, tổng 4.390 MB (≈4,29 GiB); cgroup memory.current 4.700.000.000 bytes > memory.max 4.294.967.296; kernel OOM anon-rss 4.450.000 kB; kubectl exit 137, restart 7.',
+    'Giải thích reserved vs committed stack và vì sao không nhân 1 MB/thread cho RSS; GC log heap ~1,41–1,68 GB/2 GB, young 12–16 ms, không Full GC, nên heap không phải nguyên nhân.',
+    'Đề xuất sửa đúng: bounded pool (core 64/max 128/queue 10k + AbortPolicy/backpressure), giới hạn đồng thời downstream, timeout HTTP/DB/Kafka, load shedding, memory budget, alert thread/NMT/cgroup; không chỉ tăng heap/limit.',
+    'Phòng ngừa có code review không dùng cached pool vô hạn, alert thread/NMT/cgroup, load test downstream chậm, lập ngân sách native committed + 15–20% dự phòng.'
+  ],
+  tags: ['oomkilled', 'container', 'native-memory', 'thread-stack', 'executor', 'jstack', 'nmt', 'kubernetes', 'jdk17']
+},
 )
