@@ -12395,5 +12395,196 @@ shop=# SELECT pid, state, left(query, 100) AS q, now() - query_start AS duration
     'Phòng ngừa: quy tắc index cho WHERE/JOIN/ORDER BY, code review SQL+EXPLAIN, monitoring CPU/slow query, thiết kế schema dự báo, load test.'
   ],
   tags: ['postgresql', 'index', 'seq-scan', 'missing-index', 'cpu-100', 'slow-query', 'explain-analyze', 'composite-index', 'analyze', 'orders-table']
+},
+{
+  id: 'lab-incident-074',
+  category: 'incident',
+  title: 'Thundering herd khi cache key sản phẩm hot hết hạn: 3.000 query đồng thời, CPU DB 100%',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN có trang chi tiết sản phẩm được cache với TTL 300 giây. Mỗi khi khách xem sản phẩm, ứng dụng đọc từ cache; nếu miss, tự truy vấn DB. Vào khung giờ cao điểm lúc 09:00:00, TTL của key cache hết hạn đồng thời, hàng nghìn request cùng lúc thấy miss và tự chạy truy vấn DB. Log cho thấy 3.000 query giống nhau xuống DB trong 2 giây, CPU DB đạt 100%, các API khác (lọc sản phẩm, giỏ hàng, thanh toán) cũng trở nên chậm. Hệ thống chỉ hồi phục sau khoảng 10 giây khi cache lại được nạp.
+
+**Triệu chứng:** Từ 09:00:00, CPU DB 100%, query p99 nhảy từ 400 ms lên 12 giây, phản hồi API từ 50 ms lên 12 giây. Đây là thundering herd điển hình.
+
+**Dữ liệu thu thập:** Log truy vấn DB, cấu hình Redis cache (TTL cố định 300 giây), metric CPU DB và cache miss rate Prometheus.`,
+  artifacts: [
+    {
+      name: 'db-query-log.txt',
+      lang: 'text',
+      content: `2026-10-22 09:00:00.000+07:00 query BEGIN SELECT * FROM products WHERE id = 99999;
+2026-10-22 09:00:00.001+07:00 query BEGIN SELECT * FROM products WHERE id = 99999;
+2026-10-22 09:00:00.002+07:00 query BEGIN SELECT * FROM products WHERE id = 99999;
+... (3.000 query giống nhau trong 2 giây, từ 09:00:00 đến 09:00:02)
+# CPU DB 100%, Hikari pool 200/200 cạn.`
+    },
+    {
+      name: 'redis-config.yml',
+      lang: 'text',
+      content: `# Cấu hình cache hiện tại
+product_detail_ttl: 300s   # TTL cố định, hết đồng thời cho mọi key
+# Không có single-flight/lock, không jitter vào TTL, không refresh-ahead
+# Mọi key được tạo/load cùng lúc (VD khi khởi động app hoặc nạp lại cache), nên hết hạn cùng lúc`
+    }
+  ],
+  questions: [
+    'Nếu áp dụng single-flight/cache gộp request, số lượng query xuống DB giảm xuống bao nhiêu?',
+    'Cách dùng TTL ngẫu nhiên (jitter) giúp ngăn chặn thundering herd như thế nào?'
+  ],
+  hints: [
+    'Dùng Redis SET NX kèm PX làm lock: chỉ một request được truy vấn DB, các request khác đợi và dùng kết quả chung.',
+    'TTL của mỗi key nên là 300 + rand(0, 60) giây để các key không hết hạn cùng một lúc.'
+  ],
+  answer: `**Tóm tắt:** Cache key hết hạn đồng thời tạo thundering herd: hàng nghìn request cùng lúc miss cache và tự truy vấn DB, làm CPU DB 100%. Sửa bằng cách dùng single-flight/cache gộp request để chỉ một request duy nhất truy vấn DB, thêm jitter vào TTL để các key hết hạn phân tán, và cấu hình refresh-ahead làm mới cache trước khi hết hạn.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **db-query-log.txt:** 3.000 query giống nhau (SELECT * FROM products WHERE id = 99999) xuống DB trong 2 giây, từ 09:00:00 đến 09:00:02.
+- **redis-config.yml:** TTL cố định 300 giây, không có single-flight/lock, không jitter, không refresh-ahead.
+- **CPU DB:** đạt 100% lúc 09:00:00, Hikari pool 200/200 cạn.
+
+### Nguyên nhân gốc
+
+**1. TTL đồng bộ.** Mọi key cache có cùng TTL 300 giây và được tạo gần cùng một lúc, nên hết hạn đồng thời vào khung giờ cao điểm.
+
+**2. Mỗi request miss tự truy vấn DB.** Không có cơ chế gộp request, nên 3.000 request cùng lúc cùng chạy một câu query DB thay vì dùng chung một kết quả.
+
+**3. Không có jitter.** Các key hết hạn theo chính xác chu kỳ 300 giây, không có sự lệch ngẫu nhiên.
+
+**4. Không có refresh-ahead.** Cache không được làm mới trước khi hết hạn, nên client đều gặp miss và đổ tải xuống DB.
+
+### Cách sửa
+
+**1. Single-flight / cache gộp request.**
+- Dùng Redis SET NX kèm PX (thời gian khóa) làm lock trên mỗi cache key.
+- Request đầu tiên đưa lock, truy vấn DB, ghi kết quả vào cache và giải phóng lock.
+- Các request khác đọc kết quả đã cache hoặc đợi trong thời gian lock, không tự truy vấn DB.
+- Số query xuống DB giảm từ 3.000 xuống còn 1 (hoặc một số nhỏ theo thời gian lock).
+
+**2. Jitter vào TTL.**
+- Thay vì TTL cố định 300 giây, dùng TTL = 300 + rand(0, 60) giây cho mỗi key.
+- Các key hết hạn theo thời gian rải rác, ngăn chặn đám request cùng miss vào cùng một khung giờ.
+
+**3. Refresh-ahead (làm mới trước hạn).**
+- Khi còn dưới ngưỡng (ví dụ 60 giây), tiến trình nền làm mới cache proactively, client luôn đọc cache hit.
+
+### Ví dụ đời thực
+
+- Một sàn có 50.000 request/giây xem sản phẩm hot. Khi key hết hạn, trước khi sửa có 5.000 request cùng truy vấn DB trong 1 giây, CPU DB 100%. Sau khi áp dụng single-flight, DB chỉ nhận 1 query cho key đó trong cửa sổ lock, CPU giảm từ 100% xuống 20%.
+
+### Phòng ngừa và alert
+
+- Alert khi query DB p99 đột biến vượt 2 giây trong 1 phút.
+- Dashboard hiển thị cache miss rate theo key để phát hiện sớm tình trạng đồng bộ hết hạn.
+- Code review: kiểm tra mọi cấu hình TTL có bị đồng bộ không, và có thêm jitter không.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi hỏi về thundering herd, tôi trả lời: «Khi một key cache nóng hết hạn đồng thời, hàng ngàn request cùng miss và đổ tải xuống DB. Tôi khắc phục bằng cách dùng single-flight để chỉ một request truy vấn DB, các request khác dùng kết quả chung; thêm jitter vào TTL để các key không hết cùng lúc; và dùng refresh-ahead làm mới cache trước hạn. Đồng thời theo dõi cache miss rate và CPU DB để phát hiện sớm.»
+
+> Senior tip: Tôi luôn thêm jitter vào TTL cho các cache key liên quan đến khung giờ cao điểm. Nguyên tắc đơn giản: các key được tạo cùng một lúc nên có TTL bị lệch ngẫu nhiên một chút để tránh hết hạn đồng một lúc. Cấu hình refresh-ahead cũng giúp giảm tải DB đáng kể khi traffic explodes.`,
+  rubric: [
+    'Chỉ ra nguyên nhân đồng bộ TTL làm tất cả request miss cùng lúc.',
+    'Giải thích cách single-flight giảm số query DB xuống đáng kể.',
+    'Đề xuất jitter vào TTL và refresh-ahead làm mới cache.',
+    'Chứng minh bằng log 3.000 query trong 2 giây và CPU DB 100%.',
+    'Đề xuất cảnh báo alert và dashboard theo dõi cache miss rate.'
+  ],
+  tags: ['thundering-herd', 'cache', 'single-flight', 'ttl-jitter', 'refresh-ahead']
+},
+{
+  id: 'lab-incident-075',
+  category: 'incident',
+  title: 'Mobile client retry tạo đơn trùng: cùng orderRequestId xuất hiện 3 lần cách 5s khi mạng chậm',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Khách hàng dùng ứng dụng di động đặt hàng trên mạng chậm (2G/3G). Khi gửi request tạo đơn, ứng dụng tự động retry theo cấu hình remote config: tối đa 3 lần, chờ 1000 ms giữa các lần thử. orderRequestId là một key duy nhất (ví dụ ORD-REQ-001) gán cho đơn khi tạo, không đổi qua các lần retry. Server checkout-service không kiểm tra trùng lặp trước khi ghi cơ sở dữ liệu, chỉ dùng orderId làm khóa chính.
+
+**Triệu chứng:** Từ 14:00, log cho thấy cùng orderRequestId xuất hiện 3 cách nhau khoảng 5 giây (khoảng 5s). Mỗi lần tạo đều ghi nợ vào ví, khách bị trừ tiền 2–3 lần trong khi đơn ở trạng thái FAILED. Đối soát sáng hôm sau phát hiện 127 đơn bị trùng.
+
+**Dữ liệu thu thập:** Cấu hình retry ở ứng dụng di động, log checkout-service kèm header X-Client-Retry, metric retry/5xx.`,
+  artifacts: [
+    {
+      name: 'logs-order-retry.json',
+      lang: 'text',
+      content: `{"@timestamp":"2026-10-20T14:05:10.001+07:00","level":"INFO","service":"checkout-service","thread_name":"http-nio-8080-exec-1","traceId":"abc123","message":"create order orderRequestId=ORD-REQ-001 attempt=1, X-Client-Retry: 1"}
+{"@timestamp":"2026-10-20T14:05:15.005+07:00","level":"INFO","service":"checkout-service","thread_name":"http-nio-8080-exec-1","traceId":"abc123","message":"create order orderRequestId=ORD-REQ-001 attempt=2, X-Client-Retry: 2"}
+{"@timestamp":"2026-10-20T14:05:20.009+07:00","level":"INFO","service":"checkout-service","thread_name":"http-nio-8080-exec-1","traceId":"abc123","message":"create order orderRequestId=ORD-REQ-001 attempt=3, X-Client-Retry: 3"}`
+    },
+    {
+      name: 'mobile-config.txt',
+      lang: 'text',
+      content: `{
+  "checkout": {
+    "retry": {
+      "maxAttempts": 3,
+      "delayMs": 1000,
+      "retryOn": [500, 502, 503, 504, "TIMEOUT"]
+    },
+    "timeoutMs": 4000
+  },
+  // Không có idempotency key, không kiểm tra trùng trước khi tạo đơn
+}`
+    }
+  ],
+  questions: [
+    'Tại sao cùng orderRequestId lại xuất hiện 3 lần cách 5 giây khi mạng chậm?',
+    'Giải pháp nào để tránh trùng lặp đơn khi network không ổn định?'
+  ],
+  hints: [
+    'Idempotency key là một UUID duy nhất sinh một lần cho đơn và GIỮ NGUYÊN qua mọi lần retry; server dùng key này để nhận diện đơn đã xử lý và trả kết quả cũ, không tạo đơn mới.',
+    'Cơ sở dữ liệu cần unique constraint trên cột order_uuid (không kèm created_at: created_at thay đổi giữa các lần insert nên unique (order_uuid, created_at) vẫn cho phép trùng).'
+  ],
+  answer: `**Tóm tắt:** Nguyên nhân là retry của ứng dụng di động cùng orderRequestId cố định, kết quả là khách bị trừ tiền nhiều lần khi đơn thực chất đã thất bại. Sửa bằng cách dùng idempotency key ổn định (sinh một lần, giữ nguyên qua mọi retry) kèm unique constraint cơ sở dữ liệu, đồng thời đánh trạng thái UNKNOWN khi timeout thay vì FAILED, và chạy job đối soát xử lý các đơn trùng đã có.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- **logs-order-retry.json:** cùng orderRequestId=ORD-REQ-001 xuất hiện 3 lần, cách nhau khoảng 5 giây (001 -> 005 -> 009), X-Client-Retry = 1, 2, 3.
+- **mobile-config.txt:** maxAttempts = 3, delayMs = 1000, retryOn có TIMEOUT.
+- **Ước tính:** mỗi lần thử chạy khoảng 4 giây rồi tới hạn timeout, cộng 1 giây delay của app nên các lần retry cách nhau 5 giây.
+
+### Nguyên nhân gốc
+
+**1. Retry của ứng dụng di động.** Ứng dụng tự thử lại tối đa 3 lần, chờ 1 giây giữa các lần; mỗi lần tới hạn timeout sau khoảng 4 giây (timeoutMs 4000) vì mạng chậm, nên các lần gửi cách nhau khoảng 5 giây.
+
+**2. orderRequestId cố định.** Key này không thay đổi giữa các lần thử, server coi mỗi lần là cùng một đơn và ghi vào cơ sở dữ liệu.
+
+**3. Thiếu kiểm tra idempotency.** Server không kiểm tra xem đơn có orderRequestId đã tồn tại hay không trước khi ghi.
+
+### Cách sửa
+
+**1. Idempotency key đúng.**
+- Dùng một idempotency key (UUID) duy nhất, sinh một lần cho đơn và giữ nguyên qua mọi lần retry. Server lưu kết quả theo key này; retry với key trùng trả kết quả đã lưu, không tạo đơn mới.
+
+**2. Unique constraint cơ sở dữ liệu.**
+- Bảng đơn hàng có unique constraint trên cột khóa idempotency để chặn ghi dữ liệu trùng.
+
+**3. Xử lý timeout.**
+- Khi timeout: đánh đơn UNKNOWN kèm ticket hỏi lại thay vì FAILED.
+- Job đối soát ngày: tìm các đơn FAILED nhưng có giao dịch ghi nợ SUCCESS và chuyển sang PAID hoặc hoàn tiền.
+
+**4. Job deduplication.**
+- Chạy định kỳ để tìm các đơn trùng theo orderRequestId, đánh dấu và xử lý (hoàn tiền hoặc chuyển PAID).
+
+### Ví dụ đời thực
+
+- 800 request/giây, 5% timeout = 40 timeout/giây, mỗi timeout tốn 3 lần thử (1 ban đầu + 2 retry) nên thêm 80 request/giây, tổng 880 request/giây. Trong 5 phút tạo 264.000 đơn thay vì 240.000 đơn. Đây là mẫu đơn bị trùng nhiều lần do retry.
+
+### Phòng ngừa và alert
+
+- Alert khi cùng orderRequestId xuất hiện hơn 1 lần trong 10 phút.
+- Alert khi tỷ lệ đơn FAILED nhưng có giao dịch SUCCESS vượt 5%.
+- Code review: kiểm tra idempotency key có được truyền đúng và unique constraint cơ sở dữ liệu có tồn tại không.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi hỏi về đơn bị trùng do retry, tôi trả lời: «Khi mạng chậm, ứng dụng di động tự động retry tạo đơn cùng orderRequestId. Nếu server không kiểm tra trùng lặp, mỗi lần retry đều ghi nợ vào ví. Tôi khắc phục bằng idempotency key ổn định (sinh một lần, giữ nguyên qua mọi retry), unique constraint cơ sở dữ liệu, đánh trạng thái UNKNOWN khi timeout, và chạy job đối soát hoàn tiền hoặc giữ đơn.»
+
+> Senior tip: Luôn dùng idempotency key ổn định (sinh một lần, giữ nguyên qua mọi retry) để kiểm tra trùng; unique constraint cơ sở dữ liệu là lớp phòng cuối cùng. Với đơn đã trùng, đừng tạo đơn mới mà chạy job đối soát để quyết định hoàn tiền hay giữ đơn.`,
+  rubric: [
+    'Chỉ ra nguyên nhân: retry của ứng dụng di động, orderRequestId cố định, thiếu kiểm tra idempotency.',
+    'Giải thích tại sao cùng orderRequestId xuất hiện 3 lần cách 5s dẫn đến trừ tiền 2–3 lần.',
+    'Đề xuất idempotency key ổn định (sinh một lần, giữ nguyên qua retry) và unique constraint trên cột khóa idempotency.',
+    'Đề xuất unique constraint cơ sở dữ liệu trên cột khóa idempotency.',
+    'Đề xuất xử lý 127 đơn trùng (đánh UNKNOWN, job đối soát, hoàn tiền hoặc chuyển PAID).'
+  ],
+  tags: ['idempotency', 'retry', 'orderrequest', 'unique-constraint', 'deduplication']
 }
 );

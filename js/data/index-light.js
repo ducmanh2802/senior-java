@@ -5027,6 +5027,8 @@ window.DATA_INDEX = {
     ["lab-incident-071","incident","Deadlock Java sau deploy: hai luồng chờ lẫn nhau lock đơn hàng và tồn kho, jstack thấy BLOCKED, đơn hàng treo vĩnh viễn","senior"],
     ["lab-incident-072","incident","HikariCP pool cạn kết nối — truy vấn báo cáo lâu khóa hết 20 kết nối, API mới trả 503","senior"],
     ["lab-incident-073","incident","Thiếu index trên bảng lớn — truy vấn ORDER BY created_at seq scan 10 triệu dòng, CPU 100%, p99 API 8 giây","senior"],
+    ["lab-incident-074","incident","Thundering herd khi cache key sản phẩm hot hết hạn: 3.000 query đồng thời, CPU DB 100%","senior"],
+    ["lab-incident-075","incident","Mobile client retry tạo đơn trùng: cùng orderRequestId xuất hiện 3 lần cách 5s khi mạng chậm","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
