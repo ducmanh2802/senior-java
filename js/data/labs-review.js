@@ -5533,6 +5533,668 @@ public class ReconciliationJob {
     'Đề xuất test: chạy trùng hai instance, Clock cố định biên múi giờ, lệch scale, lỗi giữa chừng khi chạy lại không trùng',
   ],
   tags: ['code-review', 'scheduled', 'shedlock', 'distributed-lock', 'transaction', 'batch', 'pagination', 'bigdecimal', 'timezone', 'clock', 'exception-handling', 'unique-constraint', 'pull-request'],
+},
+{
+  id: 'lab-review-024',
+  category: 'review',
+  title: 'PR "Thêm cache Redis cho trang sản phẩm"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Catalog** của một sàn thương mại điện tử **Nha Sang** (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 4 pod sau load balancer, container múi giờ Asia/Ho_Chi_Minh). Trang chi tiết sản phẩm phục vụ web và app mobile, có hai ngôn ngữ tiếng Việt và tiếng Anh, giá thay đổi nhiều lần mỗi ngày trong các đợt khuyến mãi. Trang đón khoảng 8.000 request mỗi phút vào giờ cao điểm; catalog có khoảng 42.000 sản phẩm.
+
+Một dev mid mở PR thêm **cache Redis** bằng Spring Cache. PR còn thêm một Caffeine local cho 1.000 SKU nóng và một endpoint admin đổi giá. CI xanh (unit test mock repository). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; sale lớn bắt đầu sau 2 giờ.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (khách nhìn thấy sai ngôn ngữ/sai giá, lỗi 500 khi đọc cache) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7521.md', lang: 'text', content: `PR #7521  feat(product): thêm cache Redis cho trang chi tiết sản phẩm
+Tác giả: minh.nguyen   Người review: bạn, lead.chi   Base: release/2026.12
+
+## Nội dung
+- ProductFacade.getProduct(productId, locale): tra chi tiết sản phẩm có cache
+- @Cacheable(value = "product", key = "#productId") trên private load(productId, locale)
+- ProductFacade.getProduct() gọi load() ngay trong cùng class
+- Thêm Caffeine "hotProducts" cho 1.000 SKU nóng (maximumSize=10000, không có expire)
+- ProductFacade.updatePrice(): cập nhật giá trong PostgreSQL, không evict cache
+- ProductFacade.changePrice(): @CachePut(value = "product", key = "#productId") trả về entity
+- Controller trả thẳng entity Product cho client (không dùng DTO)
+- application.yml: spring.cache.type=redis, cấu hình Caffeine riêng
+
+## Lý do
+- Trang chi tiết sản phẩm p95 = 480 ms, ~70% thời gian ở DB query.
+- Lưu lượng: ~8.000 request/phút giờ cao điểm; catalog ~42.000 sản phẩm, 2 ngôn ngữ.
+- Giá thay đổi nhiều lần trong ngày trong đợt khuyến mãi; sale lớn sau 2 giờ.
+
+## Ghi chú
+- CI xanh: unit test dùng SimpleCacheManager trong RAM, mock repository, gọi getProduct() với 1 sản phẩm và 1 locale.
+- Test tay local (1 pod, Redis riêng): đổi giá thay giá mới.
+- Chưa test với 4 pod, chưa test 2 locale, chưa test rollback, chưa đo hit rate hoặc dung lượng entry.
+- Thành phần Redis chỉ dùng ở endpoint admin changePrice(); getProduct() đọc Caffeine "hotProducts".` },
+    { name: 'ProductFacade.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class ProductFacade {                                    // line 1
+
+    private final ProductRepository products;                   // line 3
+    private final ProductAssembler assembler;                   // line 4
+    private final Cache hotProducts;                            // line 5: Caffeine, top 1000 SKU
+
+    public Product getProduct(Long productId, Locale locale) {  // line 8
+        Product cached = hotProducts.getIfPresent(productId);   // line 10
+        if (cached != null) {                                   // line 11
+            return cached;                                      // line 12
+        }
+        return load(productId, locale);                         // line 13
+    }
+
+    @Cacheable(value = "product", key = "#productId")           // line 17
+    private Product load(Long productId, Locale locale) {        // line 18
+        Product product = products.findById(productId)           // line 20
+                .orElseThrow(() -> new ProductNotFoundException(productId)); // line 21
+        product.setDisplayName(assembler.displayName(product, locale)); // line 23
+        hotProducts.put(productId, product);                    // line 24
+        return product;                                         // line 25
+    }
+
+    @Transactional                                              // line 28
+    public void updatePrice(Long productId, BigDecimal newPrice) { // line 29
+        Product product = products.findById(productId)           // line 31
+                .orElseThrow(() -> new ProductNotFoundException(productId)); // line 32
+        if (newPrice.signum() <= 0) {                            // line 34
+            throw new IllegalArgumentException("price must be positive"); // line 35
+        }
+        product.setPrice(newPrice);                              // line 37
+        products.save(product);                                  // line 38
+        // khong co hotProducts.invalidate(productId) va khong co evict "product" // line 39
+    }
+
+    @CachePut(value = "product", key = "#productId")             // line 42
+    public Product changePrice(Long productId, BigDecimal newPrice) { // line 43
+        Product product = products.findById(productId)           // line 45
+                .orElseThrow(() -> new ProductNotFoundException(productId)); // line 46
+        product.setPrice(newPrice);                              // line 48
+        products.save(product);                                  // line 49
+        return product;                                          // line 50
+    }
+
+    @Transactional(readOnly = true)                              // line 53
+    public List<Product> listByCategory(Long categoryId) {       // line 54
+        return products.findByCategoryId(categoryId);            // line 56
+    }
+}` },
+    { name: 'Product.java', lang: 'java', content: `@Entity
+@Table(name = "products")
+public class Product {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)          // line 7
+    private Long id;
+
+    private String sku;                                          // line 10
+    private BigDecimal price;
+    private String currency;
+    private String displayName;                                  // ten da dich, gan o facade
+
+    @ManyToOne(fetch = FetchType.LAZY)                           // line 15
+    @JoinColumn(name = "category_id")
+    private Category category;
+
+    @OneToMany(mappedBy = "product", fetch = FetchType.LAZY, cascade = CascadeType.ALL) // line 18
+    private List<ProductTranslation> translations = new ArrayList<>();
+
+    @OneToMany(mappedBy = "product", fetch = FetchType.LAZY)      // line 21
+    private List<Review> reviews = new ArrayList<>();
+
+    // getters/setters omited o day de ngan gon
+    public Long getId() { return id; }                           // line 25
+    public BigDecimal getPrice() { return price; }
+    public void setPrice(BigDecimal price) { this.price = price; }
+    public String getDisplayName() { return displayName; }
+    public void setDisplayName(String displayName) { this.displayName = displayName; }
+    public List<ProductTranslation> getTranslations() { return translations; }
+    public List<Review> getReviews() { return reviews; }
+    public Category getCategory() { return category; }
+}
+
+@Entity
+@Table(name = "categories")
+class Category {                                                 // line 36
+    @Id private Long id;
+    private String name;
+
+    @OneToMany(mappedBy = "category", fetch = FetchType.LAZY)     // line 40
+    private List<Product> products = new ArrayList<>();           // vong lap: Product -> Category -> products -> Product
+}
+
+@Entity
+@Table(name = "product_translations")
+class ProductTranslation {                                       // line 45
+    @Id private Long id;
+    private String locale;                                       // "vi-VN", "en-US"
+    private String name;
+    private String description;
+
+    @ManyToOne(fetch = FetchType.LAZY)                           // line 51
+    private Product product;                                     // vong lap: Product -> translations -> product
+}
+
+@Entity
+@Table(name = "reviews")
+class Review {                                                   // line 58
+    @Id private Long id;
+    private Long productId;
+    private String authorEmail;                                  // thong tin ca nhan
+    private String body;
+    private Integer rating;
+}` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  application:
+    name: catalog-api
+  cache:
+    type: redis                        # line 4
+    redis:
+      use-key-prefix: true             # line 6
+      # time-to-live chua cau hinh     # line 7
+      cache-null-values: true          # line 8
+  data:
+    redis:
+      host: redis.internal             # line 11
+      port: 6379
+      timeout: 2000ms                  # line 13
+      lettuce:
+        pool:
+          max-active: 32
+          max-idle: 16
+          min-idle: 4
+  caffeine:
+    spec: maximumSize=10000            # line 17: khong co expireAfterWrite/access
+  datasource:
+    url: jdbc:postgresql://postgres:5432/catalog
+    username: catalog_user
+    password: DB_PASSWORD_ENV          # line 22
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 3000
+      pool-name: catalog-pool
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+
+server:
+  port: 8080
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    connection-timeout: 20000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    org.springframework.cache: DEBUG   # line 26
+
+# Ghi chu PR:
+# - getProduct() doc Caffeine "hotProducts" truoc, nen Redis "product" han che co huong
+# - khong co bean RedisCacheManager tuy chinh, khong co TTL, khong co CacheErrorHandler
+# - khong co co so hit rate; chua test 2 locale, 4 pod, rollback
+# - caffeine chi co maximumSize, khong co expire; Redis khong co time-to-live` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần cache cho trang sản phẩm cho đúng (hiệu lực của @Cacheable, khoá đủ locale, DTO thay vì entity, TTL, xoá cache qua CacheManager khi đổi giá và khi đổi trạng thái) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: khách nhìn thấy sai ngôn ngữ/sai giá → lỗi 500 hoặc StackOverflowError khi serialize → cache không bao giờ có hiệu lực. @Cacheable đặt trên method private và getProduct() gọi load() trong cùng class có đi qua proxy Spring không? Cache nào thực sự được đọc: Redis hay Caffeine?',
+    'Khoá cache chỉ có productId còn kết quả phụ thuộc locale; entity có quan hệ LAZY và vòng lặp hai chiều; đọc từ Redis không còn Hibernate session thì sao? updatePrice() có dòng nào xoá hotProducts hay "product" không? changePrice() dùng @CachePut và @Transactional trên cùng method: thứ tự advisor cache và transaction ra sao?',
+    'Caffeine cấu hình maximumSize nhưng không expire: mục cache sống bao lâu nếu không bị xoá? hai lớp Caffeine và Redis có đồng bộ không? endpoint danh sách trả entity vòng lặp thì serialization ra sao? Cần test nào với 4 pod, 2 locale, rollback và Redis/Caffeine down?',
+  ],
+  answer: `**Tóm tắt:** PR tưởng đã thêm cache Redis cho trang sản phẩm nhưng cache Spring Cache không bao giờ chạy: {{@Cacheable}} nằm trên method private {{load()}} và {{getProduct()}} gọi method đó ngay trong cùng class (self-invocation), nên lời gọi không đi qua proxy Spring. Bản cache hiệu lực chỉ là Caffeine local {{hotProducts}}, mỗi pod một bản, không TTL và không bị xoá khi đổi giá, nên 4 pod có thể trả giá và ngôn ngữ khác nhau. Thêm các vấn đề lớn: khoá cache thiếu locale, cache thẳng entity JPA có quan hệ LAZY và vòng lặp (Jackson StackOverflowError, LazyInitializationException), {{updatePrice()}} không evict, {{changePrice()}} dùng {{@CachePut}} ghi cache trước commit (rollback còn dữ liệu chưa commit), và endpoint danh sách cũng trả entity vòng lặp. Không approve; đề xuất cache DTO record, key đủ locale, evict qua CacheManager, TTL và test tích hợp.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Cache** là bản sao tạm của dữ liệu đắt đỏ để đọc lại nhanh. Đánh đổi luôn là: bản sao có thể **cũ hơn** bản gốc, nên phải có TTL (hạn sống tự động) và phải xoá/bỏ qua khi bản gốc thay đổi. Ví dụ đời thường: bảng giá dán ở cửa hàng vs bản photo trong máy tính bán hàng — nếu không thu photo lại khi giá đổi, khách trả giá cũ.
+- **Proxy trong Spring** là lớp bọc bean do Spring tạo. Khi controller gọi service, request đi qua lớp bọc để chèn cache/transaction. Nếu method tự gọi method khác trong **cùng class**, lời gọi không đi qua lớp bọc, nên annotation bị bỏ qua: gọi là **self-invocation**. Ví dụ: nhân viên nội bộ gọi trực tiếp đồng nghiệp thay vì qua quy trình duyệt, nên quy trình không áp dụng.
+- **JPA entity** là class Java ánh xạ một bảng dữ liệu. Quan hệ đánh dấu **LAZY** nghĩa là chỉ tải khi thật sự cần truy cập, và muốn tải phải có phiên làm việc Hibernate (session) đang mở. **DTO** (data transfer object) là class chỉ chứa đúng trường cần gửi ra ngoài, không có quan hệ vòng lặp, không gắn database. DTO giống tờ phiếu tóm tắt gồm tên, giá, ngôn ngữ — thay vì đưa cả cuốn sổ tay gốc cho khách xem.
+- **Jackson** là thư viện chuyển object Java thành JSON và ngược lại. Khi object có quan hệ hai chiều (A trỏ B, B trỏ A), Jackson đi vòng lặp và có thể gây **StackOverflowError**; khi không còn Hibernate session, truy cập quan hệ LAZY gây **LazyInitializationException**.
+- **TTL (time to live)** là hạn sống của mỗi mục cache; hết hạn thì tự bị xoá. TTL dài là con dao hai mặt: đỡ phải xoá thủ công, nhưng giữ dữ liệu cũ lâu hơn.
+- **Caffeine** là cache local trong bộ nhớ của một tiến trình Java, rất nhanh nhưng **không chia sẻ** giữa các pod. Redis là cache dùng chung qua mạng, nhanh nhưng phụ thuộc mạng/Redis. Hai lớp này phải cùng đồng bộ, nếu không thì pod nào có bản cũ sẽ trả bản cũ.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | ProductFacade 17–25 | {{@Cacheable}} đặt trên method **private** {{load()}}, mà {{getProduct()}} gọi {{load()}} trong cùng class (self-invocation): lời gọi không qua proxy Spring nên annotation bị bỏ qua | Cache không bao giờ có hiệu lực: mỗi request vẫn đánh PostgreSQL, mục tiêu p95 không đạt; unit test mock repository không bắt được vì mock đi đường khác |
+| Blocker | ProductFacade 10–13, 17–25 | Khoá cache/chỉ key là {{#productId}}, còn {{load()}} dùng {{locale}} để chọn tên và sửa {{displayName}}; Caffeine key cũng chỉ là productId | Người dùng mở tiếng Anh trước thì bản tiếng Anh được cache; người dùng tiếng Việt vào sau nhận tên tiếng Anh (và ngược lại) — sai dữ liệu hiển thị, mỗi pod có thể khác nhau |
+| Blocker | Product.java 15–21, 40, 51 | Cache thẳng entity JPA có quan hệ LAZY (category, translations, reviews) và quan hệ vòng lặp hai chiều; Jackson serialize để ghi Redis/phản hồi | Đọc từ Redis không còn Hibernate session → LazyInitializationException (500); vòng lặp Product ↔ Category/Review → StackOverflowError; pod tiêu CPU/bộ nhớ khi nhiều request |
+| Major | application.yml 17, ProductFacade 24 | Caffeine {{hotProducts}} chỉ đặt maximumSize=10000, **không** expireAfterWrite/access; Redis không có TTL; mục cache sống tới khi bị xoá hoặc pod restart | Sai giá/sai tên sống vô thời hạn trong một pod; bộ nhớ phình theo 10.000 entry, và vì annotation không chạy nên không có lớp Redis nào chốt an toàn |
+| Major | ProductFacade 28–39 | {{updatePrice()}} sửa PostgreSQL nhưng không invalidate {{hotProducts}} và không evict {{product}} (cache không chạy) | Khách thấy giá cũ, đơn tạo theo giá cũ; sau khuyến mãi lệch giá kéo dài, kế toán đối soát lệch |
+| Major | ProductFacade 42–50 | {{changePrice()}} dùng {{@CachePut}} trên method public có {{@Transactional}}: theo mặc định advisor cache bọc ngoài transaction nên ghi cache **trước khi commit**; key thiếu locale và giá trị là entity có LAZY | Nếu transaction rollback (ràng buộc/violation sau đó), Redis vẫn giữ giá mới trong khi DB vẫn giá cũ; với 2 locale thì chỉ một ngôn ngữ được lưu; serialize entity có thể lỗi |
+| Major | ProductFacade 10–13, 42–50 | Hai lớp không đồng bộ: đọc {{hotProducts}} (Caffeine) trước, còn ghi/evict nhắm {{product}} (Redis); annotation không chạy nên Redis gần như không dùng | Ngay cả khi sửa Redis, mỗi pod vẫn phục vụ bản Caffeine cũ cho tới khi bị xoá/restart; 4 pod có 4 bản giá khác nhau trong cùng một lúc |
+| Minor | ProductFacade 8–13, 53–56 | Không validate productId (null/0/âm) và key Long; Caffeine không chấp nhận key null; endpoint danh sách trả entity có {{reviews}} chứa email người review | productId lạ/lỗi có thể gây NPE 500; danh sách phình và lộ dữ liệu cá nhân; cache/danh sách không dùng DTO nên khó kiểm soát kích thước |
+| Minor | Product.java 21, 58 | Entity cache chứa toàn bộ {{reviews}} (kèm authorEmail) thay vì chỉ những trường công khai | Mỗi entry phình lớn, Redis/RAM tốn kém, và rò rỉ dữ liệu người đánh giá; nên cache DTO chỉ giữ trường hiển thị, tải review riêng nếu cần |
+
+### Bản sửa đề xuất
+
+~~~java
+public record ProductView(Long id, String name, BigDecimal price, String currency, String categoryName) {}
+
+@Service
+@RequiredArgsConstructor
+public class ProductFacade {
+    private final ProductRepository products;
+    private final CacheManager cacheManager;
+
+    @Cacheable(value = "product-v2", key = "#productId + ':' + #locale.toLanguageTag()")
+    public ProductView getProduct(Long productId, Locale locale) {
+        Product p = products.findById(productId).orElseThrow(() -> new ProductNotFoundException(productId));
+        return ProductView.of(p, locale);
+    }
+
+    @Transactional
+    public void updatePrice(Long productId, BigDecimal newPrice) {
+        Product p = products.findById(productId).orElseThrow();
+        p.setPrice(newPrice);
+        products.save(p);
+        var cache = cacheManager.getCache("product-v2");
+        cache.clear(); // hoac evict theo locale da ho tro
+    }
+}
+~~~
+
+- **Đặt cache trên method public của bean được gọi từ bên ngoài** (controller/service ngoài), không self-invocation; nếu buộc phải tách logic, tách method cache sang bean khác. Bản sửa đưa {{@Cacheable}} lên {{getProduct()}} public và bỏ annotation trên private helper.
+- **Khoá phải chứa mọi tham số làm thay đổi kết quả**: productId cộng locale chuẩn hoá (vi-VN, en-US). Dùng {{#locale.toLanguageTag()}} thay vì chuỗi thô từ header, để "vi", "vi_VN", "VI-VN" không tạo nhiều khoá.
+- **Cache DTO record phẳng**, không chứa quan hệ LAZY hay vòng lặp; {{ProductView.of(p, locale)}} gom dữ liệu trong một query/session và chỉ trả trường công khai. Như vậy đọc từ Redis không cần Hibernate session, Jackson không vòng lặp, caller không sửa được dữ liệu cache.
+- **Thêm TTL** cho từng cache (ví dụ 10 phút cho giá sản phẩm, ngắn hơn cho khuyến mãi) qua bean {{RedisCacheManager}} với defaultCacheConfig().entryTtl(Duration.ofMinutes(10)) và cấu hình Caffeine tương đương (expireAfterWrite). TTL là chốt an toàn cuối: kể cả quên xoá ở một đường ghi nào đó, dữ liệu cũ cũng tự hết hạn.
+- **Xoá cache qua CacheManager** bằng đúng khoá/suy ra của @Cacheable, sau khi transaction commit (đăng ký afterCommit), không xoá trong transaction chưa commit. Với nhiều locale, evict hết biến thể của sản phẩm đó; nếu đổi giá hàng loạt, có thể xoá theo pattern/namespace và chấp nhận hit rate tạm giảm. Thứ tự đúng: lưu DB → commit → xoá cache; request tiếp theo nạp giá mới.
+- **Bỏ @CachePut trong transaction**: nếu cần cập nhật cache ngay, hãy cập nhật sau commit hoặc dùng outbox/event; không ghi giá chưa commit vào cache. Với admin đổi giá, cách đơn giản là evict sau commit và để lần đọc sau nạp lại.
+- **Endpoint danh sách trả DTO phẳng** và không cache entity; nếu cần cache, cache DTO đã gom, và tách review ra khỏi entry chính để tránh lộ dữ liệu cá nhân/phình entry.
+
+### Test cần thêm trước khi approve
+
+- **Integration test với Redis thật (Testcontainers)**: gọi {{getProduct()}} hai lần cùng productId và locale, đếm số lần repository bị gọi — đúng 1 lần lần đầu, lần hai từ cache. Test này bắt được lỗi private/self-invocation mà unit test mock không bắt được.
+- **Test 2 locale**: gọi vi-VN rồi en-US cho cùng sản phẩm, assert tên khác nhau và repository bị gọi 2 lần (2 khoá cache khác nhau); gọi lại lần đầu và assert vẫn đúng.
+- **Test 4 pod/Caffeine**: hai instance dùng cùng Redis nhưng Caffeine riêng; đổi giá qua pod A, assert pod B không trả giá cũ (evict qua Redis/CacheManager hoặc xoá local theo cơ chế được thiết kế).
+- **Test đổi giá và rollback**: cache giá cũ, gọi updatePrice commit, assert lần đọc sau thấy giá mới; ép transaction rollback sau khi @CachePut, assert Redis không còn giá mới.
+- **Test serialize**: đọc lại giá trị cache bằng đúng serializer Jackson, assert không StackOverflowError và không LazyInitializationException; kiểm tra entry không chứa email/collection reviews.
+- **Test TTL**: đặt TTL 1 giây trong test, chờ hết hạn, assert lần gọi tiếp theo đọc lại DB.
+- **Test Redis/Caffeine down**: tạm dừng Redis (và/hoặc Caffeine không có), assert ứng dụng fallback hợp lý (đọc DB hoặc trả lỗi rõ ràng), không treo vô hạn.
+
+### Cách viết comment review
+
+- Blocker: "{{load()}} là private và getProduct() gọi cùng class nên @Cacheable không qua proxy, cache không bao giờ chạy; hiệu lực chỉ còn Caffeine local. Đặt @Cacheable trên method public như bản sửa attached."
+- Blocker: "Key chỉ có productId nhưng load() dùng locale để chọn tên; user en vào trước thì user vi nhận tên tiếng Anh. Đề xuất key gồm locale chuẩn hoá."
+- Blocker: "Cache entity JPA có quan hệ LAZY và vòng lặp: đọc từ Redis không còn session, Jackson đi vòng Product → Category → reviews. Đề xuất cache DTO record phẳng như bản sửa."
+- Major: "updatePrice() không invalidate hotProducts hay product, nên khách thấy giá cũ. Mọi đường ghi giá/trạng thái phải evict sau commit qua CacheManager."
+- Major: "changePrice() dùng @CachePut trên method có @Transactional; cache ghi trước commit nên rollback vẫn để dữ liệu mới trong cache. Dùng evict sau commit hoặc cập nhật sau commit."
+- Major: "Hai lớp Caffeine và Redis không đồng bộ: đọc Caffeine, ghi/evict Redis. Nên chọn một đường đọc chuẩn hoá hoặc evict cả hai qua cùng một cổng."
+- Minor: "Thiếu validate productId; entity cache chứa reviews và authorEmail, phình entry và rò rỉ dữ liệu. Dùng DTO công khai và tách review."
+- Khen phần làm tốt (đã nghĩ tới Caffeine cho SKU nóng, tách assembler) và đề nghị pair 30 phút về proxy Spring Cache và thứ tự advisor cache/transaction trước khi sửa tiếp.
+
+> Senior tip: Mình soi mọi PR cache theo bốn câu: annotation có qua proxy không (public, không self-invocation), khoá có đủ mọi tham số ảnh hưởng kết quả không, giá trị cache là DTO phẳng hay entity dính LAZY/vòng lặp, và mọi đường ghi có đường xoá/TTL kèm theo không. Thêm một điểm riêng cho cache nhiều lớp: đọc và ghi/evict có cùng một đường không, và mỗi pod có bản local riêng thì cách nào đồng bộ? Phần lớn sự cố cache (sai ngôn ngữ, sai giá, 500 lúc nửa đêm) mình từng xử lý đều nằm trong bốn câu này, và unit test mock repository hầu như không bắt được.`,
+  rubric: [
+    'Chỉ ra @Cacheable trên method private và self-invocation từ getProduct() nên annotation bị bỏ qua, cache không hiệu lực; đề xuất đặt trên method public đi qua proxy',
+    'Chỉ ra khoá chỉ có productId còn locale ảnh hưởng tên/displayName nên hai ngôn ngữ dùng chung một bản cache, đề xuất key gồm locale chuẩn hoá',
+    'Chỉ ra cache entity JPA có quan hệ LAZY và vòng lặp hai chiều gây LazyInitializationException/StackOverflowError, đề xuất cache DTO record phẳng',
+    'Chỉ ra Caffeine hotProducts không TTL và updatePrice không evict/hotProducts.invalidate, đề xuất TTL và evict sau commit qua CacheManager',
+    'Chỉ ra @CachePut trong @Transactional ghi cache trước commit, rollback còn dữ liệu chưa commit; đề xuất evict/cập nhật sau commit',
+    'Chỉ ra hai lớp Caffeine và Redis không đồng bộ (đọc Caffeine, ghi/evict Redis) nên 4 pod có bản giá cũ, đề xuất một đường đọc/ghi đồng bộ',
+    'Chỉ rà thêm: thiếu validate productId, entity chứa reviews/authorEmail làm phình entry/rò rỉ, endpoint danh sách trả entity vòng lặp; đề xuất DTO và test tích hợp 4 pod/2 locale/rollback/TTL/fallback',
+  ],
+  tags: ['code-review', 'redis', 'spring-cache', 'caffeine', 'local-cache', 'self-invocation', 'proxy', 'locale', 'jpa', 'lazy-initialization', 'jackson', 'serialization', 'ttl', 'cache-eviction', 'cacheput', 'transaction', 'dto', 'pull-request'],
+},
+{
+  id: 'lab-review-025',
+  category: 'review',
+  title: 'PR "Job đối soát cuối ngày bằng @Scheduled"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Payments** của một công ty thanh toán **Thanh Toan Viet** (Spring Boot 3.3, Java 21, PostgreSQL 15, 4 pod sau load balancer, container Docker chạy múi giờ UTC). Ngân hàng đối tác đổi sang giao sao kê theo giờ: mỗi ngày có một file thoát nạp cho ngày trước, sẵn từ 00:05 giờ Việt Nam. Hệ thống cần đối soát số dư giao dịch nội bộ với các dòng trên file sao kê trước khi khoá sổ. Bảng {{payment_transactions}} hiện có khoảng 2.000.000 dòng (tháng hiện tại), nhưng chỉ khoảng 12.000 dòng thuộc ngày cần đối soát; job chạy thực tế 40–50 phút nếu quét cả bảng.
+
+Một dev mid mở PR thêm job bằng {{@Scheduled}}, chạy mỗi giờ ở 17:05 UTC (00:05 Asia/Ho_Chi_Minh), có {{@Async}}, tự làm khoá bằng bảng {{job_lock}}, và bọc cả job trong {{@Transactional}}. CI xanh (unit test với vài dòng dữ liệu mẫu). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; mùa cao điểm bắt đầu sau 3 giờ.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (chạy trùng, sai tiền, sập bộ nhớ, lỗi im lặng) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7611.md', lang: 'text', content: `PR #7611  feat(payments): thêm job đối soát sao kê theo giờ
+Tác giả: quan.dinh   Người review: bạn, lead.ha   Base: release/2026.12
+
+## Nội dung
+- SettlementReconciliationJob.runHourlySettlement(): @Scheduled cron "5 17 * * * *", @Async, @Transactional
+- JobLockService.tryLock/unlock dùng bảng job_lock name = "settlement_reconciliation", REQUIRES_NEW
+- Đọc toàn bộ payment_transactions bằng findAll() (2.000.000 dòng), dùng Map<Long, PaymentTransaction>
+- Với mỗi dòng trong acquirer_settlement_lines: khớp số tiền hoặc tạo adjustment
+- Ghi ReconciliationRun RUNNING, nếu lỗi log.info và vào finally ghi DONE
+- application.yml: scheduling pool size 2, async pool core/max 4 queue-capacity 0
+
+## Lý do
+- Ngân hàng đổi sang sao kê theo giờ; cần đối soát trước khi khoá sổ thường ngày 00:05 GMT+7.
+- payment_transactions hiện có ~2.000.000 dòng trong tháng; chỉ ~12.000 dòng thuộc ngày cần đối soát.
+- Job chạy 40–50 phút khi quét cả bảng; ước tính 12.000 dòng sẽ nhanh hơn nhiều.
+
+## Ghi chú
+- CI xanh: unit test với 10 dòng mẫu, mock repository, 1 pod.
+- Đã test local 1 pod: chạy đúng, số liệu khớp.
+- Chưa test 4 pod chạy cùng, chưa test rollback, chưa test lag/OOM, chưa test sai scale BigDecimal, chưa test múi giờ biên.
+- job_lock đã có 1 dòng trước khi deploy; chưa có unique (run_date, settlement_id) trên adjustments.` },
+    { name: 'SettlementReconciliationJob.java', lang: 'java', content: `@Component
+@RequiredArgsConstructor
+public class SettlementReconciliationJob {
+
+    private static final Logger log = LoggerFactory.getLogger(SettlementReconciliationJob.class);
+    private static final String LOCK_NAME = "settlement_reconciliation";
+
+    private final JobLockService lockService;
+    private final PaymentTransactionRepository transactions;     // payment_transactions
+    private final SettlementLineRepository settlementLines;       // acquirer_settlement_lines
+    private final ReconciliationService reconciliationService;
+    private final ReconciliationRunRepository runs;
+
+    @Scheduled(cron = "5 17 * * * *")                        // line 18: 17:05 UTC = 00:05 Asia/Ho_Chi_Minh
+    @Async("reconciliationExecutor")                         // line 19
+    @Transactional                                           // line 20
+    public void runHourlySettlement() {                      // line 21
+        LocalDate target = LocalDate.now().minusDays(1);      // line 22: mui gio UTC cua container
+        if (!lockService.tryLock(LOCK_NAME)) {                // line 24
+            log.info("Another pod holds the lock, skip");     // line 25
+            return;                                          // line 26
+        }
+        int matched = 0, mismatched = 0;                     // line 28
+        runs.save(new ReconciliationRun(target, "RUNNING", 0, 0)); // line 29
+        try {
+            List<PaymentTransaction> all = transactions.findAll(); // line 32
+            Map<Long, PaymentTransaction> byPayment = new HashMap<>(); // line 33
+            for (PaymentTransaction t : all) {                // line 34
+                byPayment.put(t.getPaymentId(), t);           // line 35: dong thu 2/fee bi ghi de
+            }
+            List<SettlementLine> lines = settlementLines.findBySettlementDate(target); // line 38
+            for (SettlementLine line : lines) {               // line 39
+                PaymentTransaction t = byPayment.get(line.getPaymentId()); // line 40
+                if (t == null) {                              // line 41
+                    reconciliationService.createAdjustment(line, null); // line 42
+                    mismatched++;                             // line 43
+                } else if (t.getAmount().equals(line.getAmount())) { // line 44
+                    matched++;                                // line 45
+                } else {                                      // line 46
+                    reconciliationService.createAdjustment(line, t); // line 47
+                    mismatched++;                             // line 48
+                }
+            }
+            runs.save(new ReconciliationRun(target, "DONE", matched, mismatched)); // line 53
+        } catch (Exception ex) {                             // line 55
+            log.info("Reconciliation failed: {}", ex.getMessage()); // line 56
+        } finally {                                          // line 58
+            lockService.unlock(LOCK_NAME);                    // line 59
+            runs.save(new ReconciliationRun(target, "DONE", matched, mismatched)); // line 61
+        }
+    }
+}
+
+@Component
+@RequiredArgsConstructor
+class JobLockService {
+
+    private final JdbcTemplate jdbc;
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)   // line 9
+    public boolean tryLock(String name) {                    // line 10
+        List<String> rows = jdbc.queryForList(                // line 12
+                "SELECT name FROM job_lock WHERE name = ? FOR UPDATE", String.class, name); // line 13
+        return !rows.isEmpty();                              // line 14
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)   // line 17
+    public void unlock(String name) {                        // line 18
+        jdbc.update("DELETE FROM job_lock WHERE name = ?", name); // line 20
+    }
+}` },
+    { name: 'ReconciliationService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class ReconciliationService {
+
+    private final AdjustmentRepository adjustments;
+
+    public void createAdjustment(SettlementLine line, PaymentTransaction transaction) { // line 8
+        BigDecimal expected = transaction == null ? BigDecimal.ZERO : transaction.getAmount(); // line 9
+        BigDecimal actual = line.getAmount();                                              // line 10
+        Adjustment adjustment = new Adjustment();                                             // line 11
+        adjustment.setSettlementId(line.getSettlementId());                                  // line 12
+        adjustment.setRunDate(line.getSettlementDate());                                     // line 13
+        adjustment.setExpectedAmount(expected);                                               // line 14
+        adjustment.setActualAmount(actual);                                                   // line 15
+        adjustment.setDifference(actual.subtract(expected));                                  // line 16
+        adjustment.setStatus("OPEN");                                                          // line 17
+        adjustments.save(adjustment);                                                          // line 18
+        // khong co unique (run_date, settlement_id) de chong trung khi chay lai               // line 19
+    }
+}
+
+@Entity
+@Table(name = "adjustments")
+class Adjustment {                                                     // line 24
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "settlement_id", nullable = false)
+    private Long settlementId;
+
+    @Column(name = "run_date", nullable = false)
+    private LocalDate runDate;
+
+    @Column(name = "expected_amount", nullable = false, precision = 19, scale = 2)
+    private BigDecimal expectedAmount;
+
+    @Column(name = "actual_amount", nullable = false, precision = 19, scale = 2)
+    private BigDecimal actualAmount;
+
+    @Column(name = "difference", precision = 19, scale = 2)
+    private BigDecimal difference;
+
+    @Column(name = "status", nullable = false, length = 20)
+    private String status;
+
+    // getters/setters omited o day de ngan gon
+    public Long getId() { return id; }
+    public Long getSettlementId() { return settlementId; }
+    public LocalDate getRunDate() { return runDate; }
+    public BigDecimal getExpectedAmount() { return expectedAmount; }
+    public BigDecimal getActualAmount() { return actualAmount; }
+    public BigDecimal getDifference() { return difference; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+}` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  application:
+    name: payments-job
+  datasource:
+    url: jdbc:postgresql://postgres:5432/payments
+    username: payments_user
+    password: DB_PASSWORD_ENV
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 3000
+      pool-name: payments-pool
+  task:
+    scheduling:
+      pool:
+        size: 2
+    execution:
+      pool:
+        core-size: 4
+        max-size: 4
+        queue-capacity: 0
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
+  jackson:
+    time-zone: UTC
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+
+server:
+  port: 8080
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    com.example.payments: INFO
+    org.springframework.scheduling: INFO
+
+# Ghi chu PR:
+# - chua co ShedLock; job tu dung JobLockService bang dong job_lock
+# - container Docker mac dinh UTC, cron 17:05 UTC = 00:05 Asia/Ho_Chi_Minh
+# - chua co index tren payment_transactions(settlement_date) va acquirer_settlement_lines(settlement_date)
+# - job cu the 40-50 phut voi 2.000.000 dong trong payment_transactions
+# - khong co cau hinh Clock hoac zone cho cron
+# - async pool queue-capacity 0: request tom la bi tu choi, khong co retry
+# - khong co cau hinh metrics cho thoi gian chay job hoac so run that bai` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại job đối soát cho đúng (chỉ một pod chạy qua ShedLock, chạy theo batch/keyset với transaction riêng, so sánh tiền bằng compareTo, mốc thời gian theo Asia/Ho_Chi_Minh, lỗi phải lộ ra bằng FAILED và alert) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: chạy trùng/sai tiền → sập bộ nhớ/transaction dài → lệch ngày/cửa sổ → lỗi bị nuốt và DONE giả → thiếu unique/index. JobLockService.tryLock() có REQUIRES_NEW: khoá row có được giữ qua job dài không, hay bị commit/nhả khi helper kết thúc?',
+    '@Async khiến @Scheduled thấy job xong khi nào? queue-capacity 0 với core/max 4 thì request nào bị từ chối và ai thấy? findAll() 2.000.000 dòng cộng HashMap tốn bao nhiêu heap so với 12.000 dòng thực sự cần? Vì sao Map<Long, PaymentTransaction> có thể sai khi một payment có nhiều dòng (phí, split)?',
+    'BigDecimal "125000.00" và "125000.0" có bằng nhau theo equals không? Cron 17:05 UTC = 00:05 VN, nhưng LocalDate.now() lấy UTC: ngày đối soát và cửa sổ dữ liệu lệch ra sao? catch log.info + finally DONE làm gì với adjustment đã ghi, bản ghi run và cảnh báo? Chạy lại cùng ngày thì adjustments có chống trùng không?',
+  ],
+  answer: `**Tóm tắt:** PR thêm job đối soát sao kê theo giờ nhưng có 3 blocker: helper khoá dùng REQUIRES_NEW nên nhả khoá dòng {{job_lock}} ngay khi helper kết thúc, trước khi job bắt đầu transaction dài → cả 4 pod cùng chạy và tạo adjustment trùng; {{@Async}} khiến {{@Scheduled}} thấy job xong ngay khi chỉ chia việc, nên chạy thành công/đồng thời giả tạo và executor với {{queue-capacity: 0}} có thể từ chối run mà không ai biết; và {{@Transactional}} bao cả 40–50 phút cộng {{findAll()}} nạp 2.000.000 dòng (chỉ ~12.000 dòng cần) → giữ connection/khoá suốt 40 phút và nguy cơ OOM (khoảng 1,6 GB entity cộng HashMap trên heap 2 GB). Thêm 4 major: Map chỉ giữ một dòng cho mỗi paymentId nên phí/split bị ghi đè, {{BigDecimal.equals}} sai lệch scale, {{LocalDate.now()}}/cron UTC lệch ngày và cửa sổ dữ liệu, và catch {{log.info}} và finally ghi DONE khiến lỗi im lặng vẫn commit phần đã làm. Minor: thiếu unique/idempotency, thiếu index, DONE ghi hai lần. Không approve; đề xuất ShedLock, batch keyset, Clock Asia/Ho_Chi_Minh, compareTo, FAILED/ném lỗi và unique constraint.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Pod** là một bản sao đang chạy của ứng dụng; hệ thống có 4 pod sau load balancer giống như 4 nhân viên cùng chia việc. Request người dùng có thể rơi vào pod nào, và job định kỳ cũng chạy ở từng pod nếu không có cơ chế phối hợp.
+- **{{@Scheduled}}** là annotation của Spring đặt lịch tự chạy; cron "5 17 * * * *" đọc theo thứ tự giây phút giờ ngày tháng thứ trong tuần: 17:05:00 mỗi ngày. Nếu không khai báo múi giờ, Spring dùng múi giờ mặc định của JVM/container (ở đây là UTC), nên 17:05 UTC tức 00:05 giờ Việt Nam.
+- **{{@Async}}** là annotation chạy method ở thread của executor riêng thay vì thread gọi. {{@Scheduled}} chỉ thấy method trả về ngay, nên nó nghĩ job đã xong dù công việc nặng vẫn đang chạy trong background. Nếu executor đầy và queue-capacity bằng 0, run có thể bị từ chối im lặng; lỗi trong thread async thường chỉ được logger ghi, không đổi trạng thái job.
+- **Transaction** (giao dịch) là nguyên tắc tất cả hoặc không có gì. Trong lúc transaction chưa kết thúc, hệ thống giữ một kết nối PostgreSQL (lấy từ HikariCP, pool tối đa 20 mỗi pod) và giữ khoá/undo cho các dòng đã sửa. Transaction 40–50 phút giữ một connection lâu và một lỗi ở phút cuối phải rollback toàn bộ.
+- **HikariCP** là pool kết nối: quản lý nhiều kết nối sẵn để không phải mở lại mỗi lần. Nếu job giữ connection 40 phút, các request web phải chờ connection khác; pool cạn thì web chậm/treo.
+- **Khoá dòng (row lock)** là cơ chế PostgreSQL chặn pod khác sửa/xem cùng dòng cho đến khi transaction kết thúc. **REQUIRES_NEW** là propagation của Spring: helper bắt đầu transaction mới, suspend transaction ngoài; khi helper trả về, transaction mới commit và nhả khoá ngay. Vì vậy khoá lấy trong helper không còn khi job chính bắt đầu.
+- **Map** là bảng khoá–giá trị; {{put}} đè giá trị cũ theo cùng khoá. Nếu một paymentId có nhiều dòng (gốc, phí, split), chỉ dòng cuối được giữ, tổng đối soát sai dù không có lỗi.
+- **BigDecimal** lưu số thập phân chính xác cho tiền. Hai giá trị 125000.00 và 125000.0 cùng số tiền nhưng khác scale (số chữ số sau dấu chấm); {{equals()}} so cả scale nên coi là khác, còn {{compareTo()}} chỉ so giá trị số học nên coi là bằng.
+- **Múi giờ**: container mặc định UTC; Việt Nam là UTC+7. Giao dịch 23:30 ngày 20 giờ Việt Nam là 16:30 ngày 20 UTC, nhưng 00:30 ngày 21 VN là 17:30 ngày 20 UTC. Lấy ngày theo giờ máy chủ lệch ở biên nửa đêm và làm cửa sổ bỏ sót/đuôi.
+- **Batch/keyset pagination** là chia việc lớn thành từng mẻ nhỏ và duyệt theo con trỏ khoá tăng dần (ví dụ id > lastId ORDER BY id LIMIT 5000), thay vì nạp toàn bộ. Bộ nhớ chỉ chứa một mẻ; lỗi ở mẻ sau không làm mất mẻ trước nếu mỗi mẻ một transaction.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | JobLockService 9–20 (REQUIRES_NEW), SettlementReconciliationJob 24, 58–59 | Khoá lấy bằng dòng {{job_lock}} trong helper có {{@Transactional(REQUIRES_NEW)}}; helper commit và nhả khoá dòng ngay khi trả về, trước khi job chính bắt đầu transaction dài | Cả 4 pod đều thấy "có khoá" và chạy cùng lúc, cùng tạo adjustment/đối soát cho cùng dòng: sai tiền, adjustment nhân bốn; khoá không có hiệu lực dù PR gọi tên là lock |
+| Blocker | SettlementReconciliationJob 19–21, 28–53, application.yml (queue-capacity 0) | {{@Async}} khiến {{@Scheduled}} thấy job xong ngay khi trả về; executor core/max 4 với queue-capacity 0 có thể từ chối run; run dài 40–50 phút chồng lên run giờ sau và chạy tay | Hệ thống báo job xong trong khi công việc vẫn đang chạy hoặc chưa chạy; có thể mất hẳn một run, chồng lấn, không có trạng thái/duration đáng tin; monitoring không bắt được |
+| Blocker | SettlementReconciliationJob 20, 32–35 | {{@Transactional}} bao cả job 40–50 phút và {{findAll()}} nạp 2.000.000 dòng (chỉ ~12.000 dòng thuộc ngày cần) cộng HashMap: ước lượng ~800 byte/entity + overhead → khoảng 1,6 GB, cộng HashMap có thể vượt heap 2 GB | Giữ một connection Hikari và vùng undo/khoá 40–50 phút; pod có thể OOM/restart, job không bao giờ chạy xong; lỗi ở cuối rollback toàn bộ, pool cạn làm web chậm |
+| Major | SettlementReconciliationJob 33–35 | Map<Long, PaymentTransaction> keyed bằng paymentId, {{put}} đè dòng cũ: một payment có nhiều dòng (gốc, phí, split) chỉ còn dòng cuối | Tổng/đối soát sai dù không OOM: giao dịch phí hoặc split bị bỏ, tạo adjustment sai hoặc bỏ sót lệch thật; cần group/aggregate theo paymentId hoặc join DB |
+| Major | SettlementReconciliationJob 44 | So sánh tiền bằng {{BigDecimal.equals}}: so cả scale | 125000.00 (file sao kê) vs 125000.0 (DB) bị coi lệch, sinh adjustment giả hàng loạt; kế toán ngập lệch giả và bỏ sót lệch thật; phải dùng compareTo |
+| Major | SettlementReconciliationJob 18, 22 | Cron không zone (17:05 UTC = 00:05 VN) nhưng {{LocalDate.now()}} lấy UTC: ngày 20/12 17:05 UTC là 21/12 00:05 VN, trừ 1 ngày ra 19/12 thay vì 20/12; cửa sổ theo UTC bỏ sót/đuôi | Đối soát sai ngày, thiếu giao dịch cuối ngày/êm đầu ngày, reconciliation DONE cho dữ liệu sai; sát giờ khoá sổ 08:00 thì trượt tiến độ |
+| Major | SettlementReconciliationJob 55–61 | catch {{Exception}} chỉ {{log.info}} getMessage() (mất stack trace), rồi finally unlock và ghi {{DONE}} kể cả lỗi; exception được nuốt trong transaction nên phần adjustment đã làm vẫn commit | Lỗi đối soát im lặng, không ai biết, vẫn có dòng DONE và adjustment một phần; kế toán tưởng đã khóa sổ, sai lệch chỉ lộ khi kiểm toán; không có FAILED/alert |
+| Minor | ReconciliationService 19 | Bảng adjustments không có unique (run_date, settlement_id) và job không kiểm tra đã có adjustment | Chạy lại/manual chạy tạo adjustment trùng cho cùng ngày/dòng; tính lại tiền/danh sách điều chỉnh sai; cần unique + idempotent upsert |
+| Minor | application.yml (ghi chú), SettlementReconciliationJob 53/61 | Thiếu index trên settlement_date khiến full scan và 40–50 phút; DONE được ghi cả ở dòng 53 và 61 (2 dòng run DONE), counters có thể phản ánh phần làm dở | I/O/connection pressure cao, thời gian chạy không ổn định; dữ liệu run trùng, khó audit; nên index, ghi một lần, trạng thái RUNNING/FAILED rõ ràng |
+
+### Bản sửa đề xuất
+
+~~~java
+@Component
+@RequiredArgsConstructor
+public class SettlementReconciliationJob {
+
+    private final SettlementBatchService batches;
+    private final ReconciliationRunRepository runs;
+    private final Clock clock;
+
+    @Scheduled(cron = "5 17 * * * *", zone = "Asia/Ho_Chi_Minh")
+    @SchedulerLock(name = "settlementReconciliation", lockAtMostFor = "PT2H", lockAtLeastFor = "PT10M")
+    public void runSettlement() {
+        LocalDate target = LocalDate.now(clock).minusDays(1);
+        long lastId = 0;
+        int matched = 0, mismatched = 0;
+        try {
+            while (true) {
+                var batch = batches.processBatch(target, lastId, 5000);
+                if (batch.processed() == 0) break;
+                matched += batch.matched();
+                mismatched += batch.mismatched();
+                lastId = batch.lastId();
+            }
+            runs.save(ReconciliationRun.done(target, matched, mismatched));
+        } catch (RuntimeException ex) {
+            log.error("Settlement reconciliation failed for {}", target, ex);
+            runs.save(ReconciliationRun.failed(target, ex.getMessage()));
+            throw ex;
+        }
+    }
+}
+~~~
+
+- **Chỉ một pod chạy bằng ShedLock**, không khoá tự viết: thêm dependency {{shedlock-spring}} và provider JDBC, bật {{@EnableSchedulerLock}}, bảng {{shedlock(name, locked_at, lock_until, locked_by)}}. {{lockAtMostFor}} phải lớn hơn thời gian chạy tối đa 40–50 phút cộng biên (PT2H), {{lockAtLeastFor}} tránh hai run liền nhau quá nhanh. ShedLock giữ khoá trên session/transaction đúng thời điểm chạy, không nhả sớm như helper REQUIRES_NEW.
+- **Bỏ @Async cho job định kỳ chính** (hoặc chỉ @Async cho việc gửi cảnh báo/outbox sau khi job commit). Job chạy đồng bộ trong thread scheduler hoặc executor có kiểm soát, và phải ghi trạng thái RUNNING/FAILED/DONE; @Scheduled không được báo "xong" khi công việc còn chạy. Nếu buộc @Async, dùng executor có queue lớn, reject policy rõ ràng, chờ/đo completion và cảnh báo khi từ chối/tràn.
+- **Chạy theo batch/keyset, mỗi batch một transaction riêng** ở bean khác (ví dụ 5.000 dòng, {{WHERE id > lastId ORDER BY id LIMIT 5000}}), không {{findAll()}} toàn bảng. Chỉ lọc theo ngày/khung giờ của job (ví dụ 12.000 dòng) thay vì quét 2.000.000; transaction ngắn, connection được nhả, lỗi ở mẻ sau không cuốn mẻ trước (hoặc có checkpoint để chạy lại đúng chỗ).
+- **Gộp dòng theo paymentId ở tầng DB** (aggregate phí/split, hoặc join và cộng) thay vì Map {{put}} đè; nếu phải in RAM, dùng map của danh sách/dễ dàng hơn và chắc chắn cộng tất cả dòng, không chỉ dòng cuối.
+- **So sánh tiền bằng {{compareTo() != 0}}**, không dùng {{equals()}}; mọi phép so sánh BigDecimal về tiền đều vậy. Nếu cần chuẩn hoá scale, hãy set scale 2 giống nhau ở đầu so sánh, nhưng {{compareTo}} là cách đúng để bỏ qua scale.
+- **Múi giờ tường minh**: cron có {{zone = "Asia/Ho_Chi_Minh"}}, ngày nghiệp vụ lấy từ {{Clock}} có ZoneId đó ({{LocalDate.now(clock)}}), và lọc dữ liệu bằng mốc thời gian VN rõ ràng (bắt đầu/cuối ngày) thay vì tin vào múi giờ container. Test với Clock cố định ở biên nửa đêm.
+- **Lộ lỗi**: log.error kèm stack trace, ghi run FAILED, ném lại (hoặc gửi alert) để monitoring bắt; không ghi DONE khi chưa xong; transaction riêng cho từng batch và trạng thái run ở ngoài transaction dài. Chạy lại cùng ngày phải idempotent: unique (run_date, settlement_id) và upsert/không tạo trùng.
+- **Thêm index** trên {{payment_transactions(settlement_date)}} và {{acquirer_settlement_lines(settlement_date)}} (và cột join paymentId nếu cần), kiểm tra execution plan; ghi DONE một lần ở cuối thành công, counters tính từ dữ liệu đã commit/đã xử lý, và có checkpoint nếu job có thể chạy lại giữa chừng.
+
+### Test cần thêm trước khi approve
+
+- **Test 4 pod chạy cùng lúc**: 4 instance job dùng chung PostgreSQL (Testcontainers), kích hoạt cùng lúc; assert chỉ một pod chạy, số adjustment/đối soát đúng một lần. Test này bắt lỗi helper REQUIRES_NEW nhả khoá sớm.
+- **Test REQUIRES_NEW riêng**: gọi tryLock trong một transaction dài, assert khoá đã bị nhả khi helper trả về (hoặc test behavior production: hai pod cùng pass). Nếu giữ cách làm cũ, test phải chứng minh khoá không còn hiệu lực.
+- **Test @Async/tràn executor**: đặt executor đầy, kích hoạt nhiều run, assert không run bị từ chối im lặng, có cảnh báo/trạng thái; assert job không báo xong khi công việc còn chạy.
+- **Test múi giờ biên**: Clock cố định 2026-12-21T00:05 Asia/Ho_Chi_Minh (2026-12-20T17:05 UTC), assert target là 2026-12-20 và cửa sổ dữ liệu đúng, không lẫn 19/12.
+- **Test scale BigDecimal**: line 125000.00 vs transaction 125000.0 phải matched, không tạo adjustment; thêm case lệch thật.
+- **Test lỗi giữa chừng**: ép batch thứ ba ném lỗi, assert các batch trước đã commit (hoặc checkpoint cho phép chạy lại), run FAILED, không DONE, không adjustment trùng khi chạy lại.
+- **Test dữ liệu lớn/ngân sách**: nạp 2.000.000 dòng trong test riêng (hoặc benchmark), assert job chỉ đọc ~12.000 dòng, heap không tăng theo toàn bảng, execution plan dùng index, thời gian chạy trong giới hạn.
+- **Test unique/idempotency**: chạy lại cùng ngày, assert không adjustment trùng; thử manual chạy khi job trước còn RUNNING.
+
+### Cách viết comment review
+
+- Blocker: "JobLockService.tryLock() có REQUIRES_NEW nên khoá job_lock được commit/nhả khi helper trả về, trước khi job dài bắt đầu; cả 4 pod sẽ chạy cùng. Cần ShedLock hoặc khoá giữ đúng suốt job (đã có mẫu)."
+- Blocker: "@Async + @Scheduled trả về ngay, queue-capacity 0 có thể từ chối run, và job 40–50 phút chồng run giờ sau. Bỏ @Async cho job chính, ghi trạng thái và cảnh báo từ chối/tràn."
+- Blocker: "@Transactional 40–50 phút + findAll() 2.000.000 dòng (chỉ ~12.000 dòng cần) giữ connection/undo và nguy cơ OOM. Chia batch 5.000 dòng, keyset, mỗi batch transaction riêng ở bean khác."
+- Major: "Map<Long, PaymentTransaction> put đè dòng cũ; payment có phí/split sẽ mất dòng, đối soát sai. Cần aggregate theo paymentId hoặc join DB."
+- Major: "BigDecimal.equals so scale: 125000.00 và 125000.0 bị coi lệch. Dùng compareTo != 0 cho mọi so sánh tiền."
+- Major: "Cron 17:05 UTC = 00:05 VN nhưng LocalDate.now() lấy UTC, trừ 1 ngày ra 19/12 thay vì 20/12; cửa sổ lệch. Đặt zone cron và Clock Asia/Ho_Chi_Minh."
+- Major: "catch log.info + finally DONE: lỗi im lặng, vẫn commit adjustment một phần và ghi DONE. Log error kèm stack trace, ghi FAILED, ném lại/alert, không DONE khi chưa xong."
+- Minor: "Thiếu unique (run_date, settlement_id) và index settlement_date; DONE ghi hai dòng. Thêm unique/upsert, index, ghi DONE một lần."
+- Khen phần làm tốt (tách JobLockService, có ReconciliationRun, có nhắc 2.000.000 dòng) và đề nghị pair về ShedLock/transaction dài trước khi sửa tiếp.
+
+> Senior tip: Với job định kỳ trên nhiều pod, mình luôn kiểm tra bốn điểm: chỉ một pod chạy (ShedLock/khoá sống đủ lâu), transaction có bị kéo dài quá vài phút không (connection/undo/khoá), dữ liệu có bị nạp hết vào heap không (batch/keyset, lọc theo ngày), và lỗi có lộ ra bằng FAILED/alert không (không log.info nuốt, không ghi DONE sớm). Thêm hai thói quen: mọi mốc thời gian nghiệp vụ qua Clock có ZoneId tường minh, và mọi phép so sánh tiền dùng compareTo. Một job đối soát chạy "DONE" suốt nhiều đêm chỉ vì catch nuốt lỗi là loại sự cố nguy hiểm nhất, vì nó trông giống thành công.`,
+  rubric: [
+    'Chỉ ra JobLockService.tryLock() REQUIRES_NEW commit/nhả khoá job_lock khi helper trả về, trước khi job dài bắt đầu, nên cả 4 pod chạy cùng và tạo adjustment trùng; đề xuất ShedLock',
+    'Chỉ ra @Async khiến @Scheduled thấy job xong ngay khi trả về, queue-capacity 0 có thể từ chối run im lặng, job dài chồng run giờ sau; đề xuất bỏ @Async cho job chính, trạng thái/alert và executor kiểm soát',
+    'Chỉ ra @Transactional 40–50 phút + findAll() 2.000.000 dòng (chỉ ~12.000 dòng cần) giữ connection/undo và nguy cơ OOM; đề xuất batch/keyset, mỗi batch transaction riêng, lọc theo ngày',
+    'Chỉ ra Map keyed paymentId + put đè dòng cũ làm mất dòng phí/split, đối soát sai; đề xuất aggregate theo paymentId hoặc join DB',
+    'Chỉ ra BigDecimal.equals so scale (125000.00 vs 125000.0) sinh adjustment giả; đề xuất compareTo != 0',
+    'Chỉ ra cron/LocalDate.now() không theo Asia/Ho_Chi_Minh nên lệch ngày (19/12 thay vì 20/12) và cửa sổ dữ liệu; đề xuất zone cron và Clock',
+    'Chỉ ra catch log.info + finally DONE nuốt lỗi, commit adjustment một phần và ghi DONE giả; và thiếu unique/idempotency, thiếu index, DONE ghi hai lần; đề xuất log.error/FAILED/ném lại/alert, unique/upsert, index, ghi một lần; đề xuất test 4 pod cùng lúc, REQUIRES_NEW/async tràn, Clock biên, scale BigDecimal, lỗi giữa chừng không DONE/chạy lại không trùng, benchmark chỉ đọc 12.000 dòng'
+  ],
+  tags: ['code-review', 'scheduled', 'shedlock', 'distributed-lock', 'transaction', 'batch', 'pagination', 'bigdecimal', 'timezone', 'clock', 'async', 'oom', 'exception-handling', 'unique-constraint', 'index', 'pull-request'],
 }
 );
 

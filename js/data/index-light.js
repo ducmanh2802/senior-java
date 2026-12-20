@@ -5063,6 +5063,8 @@ window.DATA_INDEX = {
     ["lab-review-021","review","PR \"Đổi tên và xóa cột khách hàng trong một migration Flyway\"","lead"],
     ["lab-review-022","review","PR \"Thêm cache Redis cho trang chi tiết sản phẩm\"","senior"],
     ["lab-review-023","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
+    ["lab-review-024","review","PR \"Thêm cache Redis cho trang sản phẩm\"","senior"],
+    ["lab-review-025","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
