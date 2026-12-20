@@ -10456,8 +10456,900 @@ O Java, sap xep danh sach id can xuly tang dan truoc khi chay loop hoac transact
       'Co phong ngua: quy tac thu tu id, SELECT FOR UPDATE, retry voi backoff, theo doi log deadlock'
     ],
     tags: ['postgresql', 'deadlock', 'transaction', 'row-lock', 'concurrency', 'ordering', 'retry', 'batch'],
-  }
+  },
+{
+    id: 'lab-sql-120',
+    category: 'sql',
+    title: 'Báo cáo chậm do ANALYZE bị chậm sau VACUUM 3 giờ: statistics cũ ước 120 dòng, thực tế 1,8 triệu, Nested Loop',
+    level: 'senior',
+    scenario: `**Bối cảnh.** Service báo cáo **LedgerView** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) cho công ty logistics **VietLogi**. Bảng {{order_line}} lưu từng dòng hàng của đơn: **29.800.000 dòng** (~14,2 GB heap + 3,8 GB index) từ 01/2024 tới 11/2026. Bảng {{payment_method}} chỉ có **8 dòng** (8 phương thức thanh toán). Báo cáo "Doanh thu luỹ kế theo phương thức thanh toán" chạy mỗi sáng 08:00 với câu:
+~~~sql
+SELECT pm.name, sum(ol.amount) AS revenue, count(*) AS cnt
+FROM order_line ol
+JOIN payment_method pm ON pm.id = ol.payment_method_id
+WHERE ol.created_at >= '2026-11-01' AND ol.created_at < '2026-12-01'
+GROUP BY pm.name;
+~~~
+Trước đợt nạp 08/11, báo cáo chạy khoảng **1,8 giây**. Ngày 11/11, báo cáo mất **6 phút 26 giây**, CPU RDS chạm 91%, và nhiều API đọc bảng {{order_line}} khác cũng chậm lại.
+
+**Điều đã thử, không ăn.** Đêm 10/11 DBA chạy {{VACUUM (VERBOSE) order_line}} để dọn bloat; lệnh chạy **3 giờ 2 phút** (22:00:14 → 01:02:37) vì bảng 29,8 triệu dòng. Sáng 11/11 DBA tăng {{work_mem}} lên 1 GB, thêm index {{idx_order_line_created_payment}} (một index composite mới, dù đã có {{idx_order_line_created}} trên {{created_at}}), và restart DB — plan và thời gian gần như không đổi. Rất nhiều người giả định "VACUUM xong là stats mới", nhưng đó là chỗ sai. Hãy tìm gốc.
+
+**Việc bạn có.** Bốn artifact: EXPLAIN ANALYZE lúc 08:00, snapshot thống kê kèm cấu hình per-table, log đợt nạp 1,8 triệu dòng và log VACUUM/autovacuum, EXPLAIN sau khi sửa. Hãy giải thích vì sao {{VACUUM}} không làm mới thống kê, vì sao autoanalyze chưa kịp chạy, và đề xuất cách sửa ngắn hạn + bền vững.`,
+    artifacts: [
+      {
+        name: 'explain-before-0800.txt',
+        lang: 'text',
+        content: `-- 2026-11-11 08:00:03 +07, RDS ledgerview-reporting-primary (PostgreSQL 15.6)
+ledgerview=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT pm.name, sum(ol.amount) AS revenue, count(*) AS cnt
+FROM order_line ol
+JOIN payment_method pm ON pm.id = ol.payment_method_id
+WHERE ol.created_at >= '2026-11-01' AND ol.created_at < '2026-12-01'
+GROUP BY pm.name;
+                                                              QUERY PLAN
+--------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=... rows=8 width=48) (actual time=386102.4..386103.1 rows=8 loops=1)
+   Group Key: pm.name
+   ->  Nested Loop  (cost=0.43..3120.50 rows=120 width=40) (actual time=0.085..385102.4 rows=1800000 loops=1)
+         ->  Seq Scan on payment_method pm  (cost=0.00..1.08 rows=8 width=32) (actual time=0.012..0.030 rows=8 loops=1)
+         ->  Index Scan using idx_order_line_created on order_line ol  (cost=0.43..0.95 rows=15 width=24) (actual time=0.045..48100.2 rows=225000 loops=8)
+               Index Cond: ((created_at >= '2026-11-01 00:00:00+07') AND (created_at < '2026-12-01 00:00:00+07'))
+               Filter: (payment_method_id = pm.id)
+               Rows Removed by Filter: 1575000
+               Buffers: shared hit=1248112 read=318444
+ Planning Time: 0.912 ms
+ Execution Time: 386420.442 ms
+ (10 rows)
+
+Time: 386421.104 ms
+-- rows ước lượng 120, thực tế 1.800.000 (lệch 15.000 lần).
+-- Nested Loop lặp 8 lần: mỗi vòng Index Scan trả 225.000 dòng (khớp 8 x 225.000 = 1.800.000).
+-- Index Scan trên created_at quét cả khoảng tháng cho MỖI phương thức, rồi Filter payment_method_id loại bỏ 1.575.000 dòng mỗi vòng.`,
+      },
+      {
+        name: 'pg-stats-and-config.txt',
+        lang: 'text',
+        content: `-- 2026-11-11 08:05 +07, RDS ledgerview-reporting-primary
+ledgerview=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_analyze, last_autoanalyze, n_mod_since_analyze
+FROM pg_stat_user_tables WHERE relname IN ('order_line','payment_method');
+    relname      | n_live_tup | n_dead_tup |          last_vacuum           |          last_analyze           |         last_autoanalyze         | n_mod_since_analyze
+-----------------+------------+------------+-------------------------------+-------------------------------+---------------------------------+---------------------
+ order_line      |  31600000 |   4208113 | 2026-11-11 01:02:37.881+07     | 2026-10-30 02:10:44.117+07     | 2026-10-30 02:10:44.117+07      |            1800000
+ payment_method  |          8 |          0 | 2026-11-10 03:00:00.000+07    | 2026-11-10 03:00:00.000+07     | 2026-11-10 03:00:00.000+07      |                   0
+-- order_line: 31,6 triệu dòng = 29,8 triệu trước đợt nạp + 1,8 triệu dòng mới.
+-- last_vacuum là VACUUM thủ công 10/11 22:00 -> 11/11 01:02 (3 giờ 2 phút) và KHÔNG kèm ANALYZE.
+-- last_analyze/last_autoanalyze dừng 30/10, trước cả đợt nạp 08/11.
+-- n_mod_since_analyze = 1.800.000 (toàn bộ INSERT của đợt nạp).
+
+ledgerview=# SELECT relname, reltuples::bigint AS est_rows, reloptions
+FROM pg_class WHERE relname IN ('order_line','payment_method');
+    relname      | est_rows  |                                            reloptions
+-----------------+-----------+--------------------------------------------------------------------------------------------------
+ order_line      |  29800000 | {autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=20000}
+ payment_method  |          8 |
+-- reloptions: ngưỡng autoanalyze = 20.000 + 0,02 x 29.800.000 ≈ 616.000 thay đổi.
+-- Đợt nạp 1.800.000 > 616.000 nên autoanalyze ĐÃ ĐỦ điều kiện; vấn đề là nó chưa được chạy.
+
+ledgerview=# SELECT name, setting, source FROM pg_settings
+WHERE name IN ('autovacuum','autovacuum_max_workers','autovacuum_naptime',
+               'autovacuum_analyze_scale_factor','autovacuum_analyze_threshold',
+               'autovacuum_vacuum_scale_factor','vacuum_cost_limit','log_autovacuum_min_duration');
+              name                     |  setting  | source
+---------------------------------------+-----------+---------
+ autovacuum                             | on        | default
+ autovacuum_max_workers                 | 3         | default
+ autovacuum_naptime                     | 60        | default
+ autovacuum_analyze_scale_factor        | 0.1       | default
+ autovacuum_analyze_threshold           | 50        | default
+ autovacuum_vacuum_scale_factor         | 0.2       | default
+ vacuum_cost_limit                      | 200       | default
+ log_autovacuum_min_duration            | 0         | default
+-- 3 worker, naptime 60 giây. Lúc 08:00-09:00 cả 3 worker đều bận VACUUM bảng lớn khác.
+
+ledgerview=# SELECT pid, datname, relname, phase, heap_blks_total, heap_blks_scanned, heap_blks_vacuumed
+FROM pg_stat_progress_vacuum;
+  pid  |  datname   |    relname     |      phase       | heap_blks_total | heap_blks_scanned | heap_blks_vacuumed
+-------+-----------+----------------+------------------+-----------------+-------------------+-------------------
+  5120 | ledgerview | payment_tx     | truncating heap  |               0 |                0 |                 0
+  6084 | ledgerview | ledger_entry   | vacuuming heap   |           980112 |             12024 |              88011
+  7777 | ledgerview | shipment_event | vacuuming heap   |          884421 |             44120 |             700310
+-- Không có tiến trình VACUUM/ANALYZE cho order_line lúc 08:05; cả 3 worker đang bận bảng khác.`,
+      },
+      {
+        name: 'batch-vacuum-autovacuum-log.txt',
+        lang: 'text',
+        content: `-- 2026-11-08 20:00 -> 23:40 +07, job nạp dữ liệu từ hệ thống cũ (legacy-order-import)
+2026-11-08 20:00:11 INFO  [legacy-import-1] c.v.l.ImportJob : start file=orders_2026_11.csv rows=1800000
+2026-11-08 20:00:12 DEBUG [legacy-import-1] o.h.SQL : BEGIN
+2026-11-08 20:00:12 DEBUG [legacy-import-1] o.h.SQL : COPY order_line (id, order_id, line_no, amount, currency, payment_method_id, created_at) FROM STDIN
+... 1.800.000 dòng ...
+2026-11-08 23:39:58 INFO  [legacy-import-1] c.v.l.ImportJob : copied 1800000 rows in 3:39:46
+2026-11-08 23:40:00 DEBUG [legacy-import-1] o.h.SQL : COMMIT
+2026-11-08 23:40:01 INFO  [legacy-import-1] c.v.l.ImportJob : done rows=1800000 elapsed=3:39:48
+
+-- 2026-11-10 22:00:14 -> 2026-11-11 01:02:37, DBA chạy VACUUM thủ công (KHÔNG ANALYZE)
+2026-11-10 22:00:14.118 UTC [4410] LOG:  vacuum database ledgerview
+2026-11-10 22:00:14.220 UTC [4410] INFO:  vacuuming order_line
+2026-11-11 01:02:37.881 UTC [4410] LOG:  VACUUM order_line
+         CPU: user: 1842.110 s, system: 212.440 s, elapsed: 10943.767 s
+         INFO:  index scans: 1
+         INFO:  pages: 1,204,551, removed: 1,842,113, remain: 1,202,709, skipped: 0
+         tuples: 31,600,000 are dead, 1,842,113 removed, 29,757,887 remain
+-- Lưu ý: VACUUM không chạy ANALYZE. last_analyze vẫn 2026-10-30.
+
+-- 2026-11-11 07:58-08:10 +07, log autovacuum (log_autovacuum_min_duration = 0)
+2026-11-11 07:58:02.114 UTC [5120] LOG:  automatic vacuum of table "ledgerview.public.payment_tx": index scans: 1
+2026-11-11 07:58:02.201 UTC [5120] LOG:  automatic vacuum of table "ledgerview.public.payment_tx": tuples: 41,220 removed, 8,120,441 remain
+2026-11-11 08:00:00.882 UTC [6084] LOG:  automatic vacuum of table "ledgerview.public.ledger_entry": index scans: 1
+2026-11-11 08:00:00.960 UTC [6084] LOG:  automatic vacuum of table "ledgerview.public.ledger_entry": tuples: 12,884 removed, 6,204,113 remain
+2026-11-11 08:02:11.440 UTC [7777] LOG:  automatic vacuum of table "ledgerview.public.shipment_event": index scans: 1
+2026-11-11 08:02:11.509 UTC [7777] LOG:  automatic vacuum of table "ledgerview.public.shipment_event": tuples: 9,120 removed, 3,110,441 remain
+-- Cả 3 worker đều bận bảng lớn. Không có autoanalyze cho order_line trong cửa sổ 08:00-09:00.`,
+      },
+      {
+        name: 'explain-after-0915.txt',
+        lang: 'text',
+        content: `-- 2026-11-11 09:12-09:15 +07, DBA sửa và kiểm chứng
+ledgerview=# ALTER TABLE order_line SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 20000);
+ALTER TABLE
+ledgerview=# ANALYZE order_line;
+ANALYZE
+-- ANALYZE mất 96.420 s (1 phút 36 giây) trên 31,6 triệu dòng.
+
+ledgerview=# SELECT attname, n_distinct, most_common_vals, array_length(histogram_bounds, 1) AS hist_bounds
+FROM pg_stats WHERE tablename = 'order_line' AND attname IN ('payment_method_id','created_at');
+   attname        | n_distinct |                          most_common_vals                           | hist_bounds
+------------------+------------+--------------------------------------------------------------------+-------------
+ payment_method_id |          8 | {1,2,3,4,5,6,7,8}                                                  |
+ created_at        |      9421 | {2026-11-08 21:14:02+07}                                            |
+-- Histogram created_at giờ có 101 mốc và tháng 11/2026 phản ánh đúng 1,8 triệu dòng mới.
+
+ledgerview=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT pm.name, sum(ol.amount) AS revenue, count(*) AS cnt
+FROM order_line ol
+JOIN payment_method pm ON pm.id = ol.payment_method_id
+WHERE ol.created_at >= '2026-11-01' AND ol.created_at < '2026-12-01'
+GROUP BY pm.name;
+                                                            QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=18210.44..18210.52 rows=8 width=48) (actual time=1812.4..1813.0 rows=8 loops=1)
+   Group Key: pm.name
+   ->  Hash Join  (cost=1.20..18210.10 rows=1800000 width=40) (actual time=120.4..1780.2 rows=1800000 loops=1)
+         Hash Cond: (pm.id = ol.payment_method_id)
+         ->  Seq Scan on payment_method pm  (cost=0.00..1.08 rows=8 width=32) (actual time=0.012..0.030 rows=8 loops=1)
+         ->  Hash  (cost=1.20..1.20 rows=1800000 width=24) (actual time=110.2..110.2 rows=1800000 loops=1)
+               Buckets: 2048  Batches: 1  Memory Usage: 104321kB
+               ->  Index Scan using idx_order_line_created on order_line ol  (cost=0.43..18210.10 rows=1800000 width=24) (actual time=0.210..1600.4 rows=1800000 loops=1)
+                     Index Cond: ((created_at >= '2026-11-01 00:00:00+07') AND (created_at < '2026-12-01 00:00:00+07'))
+                     Buffers: shared hit=1801122 read=12044
+ Planning Time: 0.741 ms
+ Execution Time: 1850.214 ms
+ (12 rows)
+
+-- rows ước lượng 1.800.000 khớp thực tế; Nested Loop đã đổi sang Hash Join (loops=1).`,
+      },
+    ],
+    questions: [
+      'Vì sao VACUUM 3 giờ không làm mới thống kê và planner vẫn ước lượng 120 dòng trong khi thực tế 1,8 triệu? Dẫn chứng từ artifact.',
+      'Autoanalyze đã đủ điều kiện (1,8 triệu thay đổi so với ngưỡng ~616 nghìn) nhưng chưa chạy. Giải thích cơ chế chậm/starvation của autovacuum và vai trò của VACUUM thủ công không kèm ANALYZE.',
+      'Bạn sửa thế nào ngắn hạn và dài hạn? Vì sao chỉ tăng work_mem hoặc thêm index không giải quyết gốc, và cách nào để không tái diễn khi còn đợt nạp lớn tiếp theo?',
+    ],
+    hints: [
+      'VACUUM dọn dead tuple và cập nhật visibility map; ANALYZE mới lấy mẫu và cập nhật pg_statistic. last_vacuum 01:02/11 là VACUUM thủ công, last_analyze/last_autoanalyze vẫn 30/10 — hai cột này trả lời trực tiếp.',
+      'Ngưỡng autoanalyze = 20.000 + 0,02 x 29.800.000 ≈ 616.000; n_mod_since_analyze = 1.800.000 > ngưỡng nên autoanalyze đã do. Cả 3 worker trong pg_stat_progress_vacuum đang bận payment_tx/ledger_entry/shipment_event, nên autoanalyze phải chờ worker trống.',
+      'Sửa ngay: ANALYZE order_line (không chỉ VACUUM) rồi EXPLAIN lại. Dài hạn: scale_factor 0,01/threshold 20.000, ANALYZE tường minh sau mỗi đợt nạp, cảnh báo last_autoanalyze cũ và n_mod_since_analyze tiến gần ngưỡng, tránh VACUUM 3 giờ giờ cao điểm.',
+    ],
+    answer: `**Tóm tắt:** {{VACUUM}} chỉ dọn dead tuple và cập nhật visibility map; thống kê mà planner dùng ({{pg_statistic}}/{{pg_stats}}) chỉ được cập nhật bởi {{ANALYZE}}. Đợt nạp 08/11 đưa {{order_line}} từ 29,8 triệu lên 31,6 triệu dòng (1,8 triệu INSERT), vượt ngưỡng autoanalyze ~616 nghìn (20.000 + 0,02 × 29,8 triệu), nhưng autoanalyze chưa chạy khi báo cáo 08/00/11: cả 3 worker autovacuum đang bận VACUUM {{payment_tx}}, {{ledger_entry}}, {{shipment_event}}, và VACUUM thủ công của DBA 22:00–01:02 không kèm ANALYZE. Thống kê tháng 11/2026 cũ ước 120 dòng, nên planner chọn Nested Loop: 8 vòng (8 phương thức) × Index Scan 225.000 dòng = 1,8 triệu dòng, 6 phút 26 giây. Sửa ngay bằng {{ANALYZE order_line}} (plan đổi sang Hash Join, ~1,85 giây); dài hạn hạ {{autovacuum_analyze_scale_factor}} xuống 0,01, đặt ANALYZE trong runbook sau mỗi đợt nạp, và cảnh báo {{last_autoanalyze}} cũ / {{n_mod_since_analyze}} gần ngưỡng.
+
+### Kiến thức nền: VACUUM và ANALYZE là hai việc khác nhau
+PostgreSQL tách hai công việc của autovacuum/maintenance:
+- **VACUUM**: dọn dead tuple (bản dòng cũ do UPDATE/DELETE tạo), cập nhật visibility map (đánh giá page nào đọc được mà không cần heap), giúp index-only scan và thu hồi không gian cho tái sử dụng. VACUUM **không** tính lại phân phối dữ liệu.
+- **ANALYZE**: lấy mẫu bảng (mặc định 300 × {{default_statistics_target}} dòng) và dựng thống kê trong {{pg_statistic}} (MCV, histogram, {{n_distinct}}) mà planner dùng để ước lượng số dòng và chọn kế hoạch.
+
+Ví dụ đời thường: VACUUM giống dọn rác khỏi tủ, ANALYZE giống đếm lại hàng hóa và ghi lại bảng giá. Dọn rác không làm bảng giá mới, nên nếu hàng đổi rồi không đếm lại, người mua vẫn bị dẫn đường bằng bảng giá cũ.
+
+Hai đồng hồ cần phân biệt: {{last_vacuum}} là lần VACUUM gần nhất, {{last_analyze}}/{{last_autoanalyze}} là lần ANALYZE gần nhất. Trên artifact, {{last_vacuum}} mới hơn 11/11 01:02 nhưng {{last_analyze}} dừng 30/10 — dấu hiệu rõ ràng là đã VACUUM nhưng chưa ANALYZE.
+
+### Nguyên nhân gốc, từng bước
+1. **08/11 20:00–23:40**: job import nạp {{1.800.000}} dòng vào {{order_line}} bằng {{COPY}} trong một transaction. Đây là 1,8 triệu modification (INSERT), nên {{n_mod_since_analyze}} tăng lên 1.800.000. Bảng từ 29,8 triệu lên 31,6 triệu dòng.
+2. **Ngưỡng autoanalyze**: với {{autovacuum_analyze_scale_factor = 0.02}} và {{autovacuum_analyze_threshold = 20000}}, ngưỡng là 20.000 + 0,02 × 29.800.000 ≈ **616.000** thay đổi. 1,8 triệu > 616 nghìn, nên autoanalyze **đủ điều kiện** chạy ngay sau khi import xong (trong latence naptime 60 giây).
+3. **Nhưng worker bận**: lúc 08/00–09/00/11, {{autovacuum_max_workers = 3}} đều đang chạy VACUUM trên {{payment_tx}}, {{ledger_entry}}, {{shipment_event}} (xem {{pg_stat_progress_vacuum}}). Autoanalyze phải chờ một worker trống; với bảng lớn và nhiều bảng nóng, chờ có thể lâu hơn nhiều giờ. Đây là **starvation/queueing**, không phải "thiếu ngưỡng".
+4. **VACUUM thủ công không ANALYZE**: DBA chạy {{VACUUM (VERBOSE) order_line}} 22:00–01:02. Lệnh này dọn 1.842.113 dead tuple nhưng không gọi ANALYZE, nên {{last_analyze}} vẫn 30/10. Nhiều người nghĩ "đã VACUUM xong là stats mới" — sai.
+5. **Báo cáo 08/00/11** dùng thống kê cũ: khoảng {{created_at}} 01–30/11/2026 được ước lượng 120 dòng (histogram/statistics trước đợt nạp). Với 120 dòng, planner chọn **Nested Loop**: outer là {{payment_method}} (8 dòng), inner là {{Index Scan using idx_order_line_created}} với ước lượng 15 dòng mỗi vòng; thực tế mỗi vòng trả 225.000 dòng và {{Filter: payment_method_id = pm.id}} loại 1.575.000 dòng. 8 × 225.000 = 1,8 triệu dòng, thời gian 386.420 ms.
+6. **Sau khi {{ANALYZE order_line}}** (09:12): histogram {{created_at}} có 101 mốc và phản ánh đúng 1,8 triệu dòng tháng 11; {{payment_method_id}} có 8 giá trị trong MCV. Planner ước lượng 1.800.000, đổi sang **Hash Join** (dựng hash cho 8 phương thức, quét mỗi dòng một lần) → 1.850 ms.
+
+### Dẫn chứng
+- Artifact 1 (explain-before): Nested Loop {{rows=120}} nhưng {{actual rows=1800000 loops=1}}; inner {{rows=225000 loops=8}}; {{Rows Removed by Filter: 1575000}} mỗi vòng; Execution Time **386420,442 ms** (~6 phút 26 giây).
+- Artifact 2 (pg-stats): {{n_live_tup = 31.600.000}}, {{n_mod_since_analyze = 1.800.000}}, {{last_vacuum = 2026-11-11 01:02:37}} (VACUUM thủ công), {{last_analyze/last_autoanalyze = 2026-10-30 02:10:44}}; {{reloptions}} cho thấy scale_factor 0,02/threshold 20.000; {{pg_stat_progress_vacuum}} cho 3 worker bận {{payment_tx/ledger_entry/shipment_event}} và không có tiến trình cho {{order_line}}.
+- Artifact 3 (log): import {{COPY ... 1800000 rows}} 08/11 20:00–23:40; VACUUM 10/11 22:00:14 → 11/11 01:02:37 (elapsed 10943,767 s) với "removed: 1.842.113" nhưng không ANALYZE; log autovacuum 07:58–08:02 cho thấy 3 worker đang bận.
+- Artifact 4 (explain-after): sau ALTER TABLE + ANALYZE, histogram {{created_at}} 101 mốc, plan Hash Join {{rows=1800000}} khớp thực tế, Execution Time **1850,214 ms**.
+
+### Cách sửa
+**Ngắn hạn (11/11 hôm nay):**
+1. Chạy {{ANALYZE order_line;}} (hoặc {{VACUUM (ANALYZE) order_line;}} nếu cũng cần dọn dead tuple) rồi chạy lại EXPLAIN ANALYZE để xác nhận plan Hash Join và thời gian ~1,85 giây. Đừng tuyên bố xong khi chỉ thấy "ANALYZE thành công" mà chưa xem plan.
+2. Nếu cần thu hồi không gian đĩa: VACUUM không co file; dùng {{pg_repack}} (online) hoặc {{VACUUM FULL}} (khóa bảng, ngoài giờ) — nhưng đây là việc riêng, không phải cách sửa stats.
+3. Kiểm tra {{pg_stat_progress_analyze}} / log để biết lần ANALYZE tiếp theo sẽ chạy khi nào; nếu cần ngay, chạy thủ công như trên.
+
+**Dài hạn:**
+1. Đặt ngưỡng analyze riêng cho bảng lớn: {{ALTER TABLE order_line SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 20000);}} → ngưỡng ~20.000 + 0,01 × 31,6 triệu ≈ 336.000, nên đợt nạp 1,8 triệu sẽ kích hoạt autoanalyze gần như ngay. Với bảng rất lớn, có thể dùng 0,005/threshold 50.000, nhưng đừng để ngưỡng quá lớn như 0,5 (khi đó một đợt nạp 1,8 triệu trên 3,6 triệu dòng có thể nằm dưới ngưỡng).
+2. Đưa {{ANALYZE}} vào runbook của mọi job nạp dữ liệu/backfill: sau khi COPY/import xong và commit, chạy ANALYZE (hoặc để autoanalyze nhưng hiểu giới hạn). Với bulk load lớn, ANALYZE tường minh thường nhanh và dự đoán hơn là chờ autovacuum.
+3. Trong bảo trì, dùng {{VACUUM (ANALYZE)}} thay vì {{VACUUM}} đơn thuần khi mục đích là cả bloat lẫn stats; ghi rõ mục đích trong runbook. Tránh VACUUM hàng giờ giờ cao điểm; dời sang khung ít traffic hoặc chia lô/ngày.
+4. Tăng {{autovacuum_max_workers}} (nếu RAM/CPU cho phép) hoặc giảm tải VACUUM các bảng khác để worker trống cho bảng nóng; theo dõi {{pg_stat_progress_vacuum}} và thời gian từng lượt. Đừng dùng {{autovacuum_naptime}} quá lớn.
+5. Theo dõi: {{last_autoanalyze}} của bảng lớn (alert > 7 ngày), {{n_mod_since_analyze}} so với ngưỡng (alert khi > 50% ngưỡng), và tỉ lệ {{rows}} ước lượng/thực tế trong EXPLAIN ANALYZE (auto_explain hoặc log). Bật {{log_autovacuum_min_duration = 0}} hoặc một ngưỡng thấp cho bảng lớn để thấy lịch sử.
+6. Nếu phân bố một cột rất lệch, cân nhắc {{ALTER TABLE ... ALTER COLUMN ... SET STATISTICS ...}} và extended statistics, nhưng trong vụ này gốc là thiếu ANALYZE, không phải target thấp.
+
+### Phòng ngừa
+- Quy tắc review: mọi bước nạp/backfill lớn phải kèm ANALYZE (hoặc VACUUM ANALYZE) và một dòng kiểm tra plan trên dữ liệu production-size.
+- Dashboard cho bảng lớn: {{last_autoanalyze}}, {{n_mod_since_analyze}}, ngưỡng effective, số worker autovacuum đang bận; alert khi bảng > 10 triệu dòng có {{last_autoanalyze}} cũ hơn 7 ngày hoặc {{n_mod_since_analyze}} > 50% ngưỡng.
+- Runbook maintenance: phân biệt rõ VACUUM / ANALYZE / VACUUM ANALYZE; lịch chạy tránh giờ cao điểm; ghi elapsed để phát hiện VACUUM treo/ quá 30 phút.
+- Theo dõi plan của báo cáo trọng yếu bằng {{auto_explain}} (log_min_duration) và cảnh báo khi plan có Nested Loop với {{rows}} ước lượng lệch thực tế > 10–100 lần.
+- Giữ {{default_statistics_target}} hợp lý (mặc định 100) và không đặt 1 cho toàn database; nếu cần target cao cho cột cụ thể, dùng {{SET STATISTICS}} theo cột.
+
+> Senior tip: **VACUUM không phải ANALYZE.** Đây là lỗi tưởng tượng rất phổ biến: thấy {{last_vacuum}} mới và kết luận statistics đã mới. Trong artifact này, {{last_vacuum}} 01:02/11 nhưng {{last_autoanalyze}} 30/10, và chính khoảng cách đó giải thích plan sai 15.000 lần. Khi đọc EXPLAIN ANALYZE, hãy so sánh {{rows}} ước lượng với {{actual rows}} trước khi tìm index; nếu lệch bậc, câu hỏi đầu tiên là "lần ANALYZE nào, và vì sao chưa chạy?".
+
+### Lỗi hay gặp
+- Nghĩ VACUUM đã chạy là stats mới: sai, ANALYZE là việc riêng.
+- Chỉ tăng {{work_mem}} hoặc thêm index: plan vẫn Nested Loop vì ước lượng 120 dòng sai, không phải vấn đề bộ nhớ hay thiếu index.
+- Chạy ANALYZE một lần rồi không đặt ngưỡng/runbook: đợt nạp lớn tiếp theo sẽ tái diễn.
+- Giảm scale_factor quá mức (ví dụ 0,001) khiến ANALYZE chạy liên tục và tốn I/O; phải cân bằng với bảng và tần suất nạp.
+
+### Trả lời mẫu khi phỏng vấn
+"Báo cáo mất 6 phút 26 giây dù đã VACUUM 3 giờ. VACUUM chỉ dọn dead tuple và cập nhật visibility map, không cập nhật thống kê; ANALYZE mới làm việc đó. Đợt nạp 08/11 thêm 1,8 triệu dòng, vượt ngưỡng autoanalyze ~616 nghìn, nhưng cả 3 worker autovacuum đang bận VACUUM ba bảng khác nên autoanalyze chưa chạy; VACUUM thủ công của DBA cũng không kèm ANALYZE. Thống kê cũ ước 120 dòng cho tháng 11, nên planner chọn Nested Loop 8 vòng, mỗi vòng 225.000 dòng, tổng 1,8 triệu. Tôi chạy ANALYZE order_line, plan chuyển Hash Join còn ~1,85 giây, đặt scale_factor 0,01/threshold 20.000, đưa ANALYZE vào runbook sau mỗi đợt nạp, và cảnh báo last_autoanalyze cũ hoặc n_mod_since_analyze gần ngưỡng. Tôi cũng không dùng work_mem hay thêm index làm cách sửa gốc vì gốc là ước lượng sai.",
+`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: VACUUM không cập nhật thống kê; ANALYZE mới cập nhật pg_statistic. Đợt nạp 1,8 triệu dòng vượt ngưỡng ~616 nghìn nhưng autoanalyze chờ 3 worker bận; VACUUM thủ công 3 giờ không kèm ANALYZE',
+      'Dẫn chứng đúng: last_vacuum 2026-11-11 01:02:37, last_analyze/last_autoanalyze 2026-10-30 02:10:44, n_mod_since_analyze 1.800.000, reloptions scale 0,02/threshold 20.000, plan Nested Loop rows=120 actual 1.800.000 loops=8, Execution 386.420 ms',
+      'Giải thích đúng cơ chế: ngưỡng autoanalyze = threshold + scale_factor × reltuples; worker autovacuum bận/queueing; VACUUM dọn dead tuple vs ANALYZE lấy mẫu dựng MCV/histogram',
+      'Đề xuất sửa đúng: ANALYZE/VACUUM ANALYZE order_line ngay (plan Hash Join ~1,85 giây), scale_factor 0,01/threshold 20.000, ANALYZE trong runbook sau nạp, tránh VACUUM dài giờ cao điểm',
+      'Có phòng ngừa/monitoring: alert last_autoanalyze > 7 ngày và n_mod_since_analyze > 50% ngưỡng, theo dõi pg_stat_progress_vacuum/analyze, auto_explain lệch rows, runbook phân biệt VACUUM/ANALYZE'
+    ],
+    tags: ['postgresql', 'analyze', 'autovacuum', 'vacuum', 'statistics', 'planner', 'nested-loop', 'starvation'],
+},
+  {
+    id: 'lab-sql-121',
+    category: 'sql',
+    title: 'Phiên duyệt hồ sơ 6 giờ giữ transaction và khoá dòng: invoice phình, query chậm dần',
+    level: 'senior',
+    scenario: `**Bối cảnh.** Service phê duyệt hồ sơ **ClaimFlow** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM) cho công ty bảo hiểm **AnKhang**. Bảng {{invoice}} có **18.000.000 dòng** (~10,1 GB heap + 2,3 GB index). Job {{reprice-invoices}} chạy mỗi đêm và cập nhật **2.000.000 dòng** (điều chỉnh phí), mỗi ngày sinh khoảng 2 triệu dead tuple.
+
+Luồng duyệt: reviewer mở hồ sơ {{#88412031}} ở trang web. Service gọi {{claimService.openForReview(invoiceId)}} — một method {{@Transactional}} chạy {{SELECT ... FOR UPDATE}} để "giữ hồ sơ cho reviewer" — và trang web mở SSE {{/api/claims/88412031/events}} để nhận cập nhật. Controller cũng {{@Transactional}} bọc cả luồng SSE, nên transaction chỉ đóng khi stream kết thúc. Reviewer A mở hồ sơ lúc **02:00**, để tab mở (proxy giữ connection tới 8 giờ) rồi bỏ qua; đến **08:00**, transaction đã 6 giờ và phiên ở trạng thái {{idle in transaction}}.
+
+**Triệu chứng (11/12/2026, 08:00).** p95 của API đọc hồ sơ/đối soát nhảy từ **40 ms lên 900 ms**; {{pg_stat_activity}} có một phiên {{review-ui}} idle in transaction 6 giờ; {{n_dead_tup}} của {{invoice}} là **7.412.884**; log VACUUM 03:00 và 07:00 đều ghi **0 removable** vì còn snapshot cũ; heap {{invoice}} phình và đĩa tăng. Điều đã thử, không ăn: tăng HikariCP pool, chạy {{VACUUM FULL}} (bị từ chối/giải quyết tạm vì khóa bảng), restart DB — bloat quay lại. Hãy tìm gốc và đề xuất sửa.
+
+**Việc bạn có.** Bốn artifact: ảnh {{pg_stat_activity}}, thống kê bảng + log VACUUM, log ứng dụng/kết quả SSE + cấu hình, và trạng thái sau khi xử lý/sửa. Hãy giải thích vì sao một phiên "idle" lại giữ khoá và snapshot, vì sao VACUUM không xoá được dead tuple, và sửa cả code lẫn cấu hình.`,
+    artifacts: [
+      {
+        name: 'pg-stat-activity-review.txt',
+        lang: 'text',
+        content: `-- 2026-12-11 08:00:12 +07, RDS ankhang-claim-primary (PostgreSQL 15.6)
+ankhang=# SELECT pid, usename, application_name, client_addr, state,
+        now() - xact_start AS xact_age, now() - state_change AS idle_for,
+        wait_event_type, wait_event, left(query, 90) AS query
+FROM pg_stat_activity
+WHERE pid = 50122 OR (state = 'active' AND wait_event_type = 'Lock')
+ORDER BY xact_start NULLS LAST;
+   pid   | usename  | application_name | client_addr |        state         |   xact_age   | idle_for  | wait_event_type | wait_event  |                                    query
+--------+---------+------------------+-------------+----------------------+--------------+-----------+-----------------+-------------+-------------------------------------------------
+ 50122  | claimflow | review-ui        | 10.0.42.15  | idle in transaction  | 06:00:12.441 | 05:59:41  | Client          | ClientRead  | BEGIN; SELECT id, status, version FROM invoice WHERE id = 88412031 FOR UPDATE
+ 50311  | claimflow | reprice-job      | 10.0.42.20  | active               | 00:00:12.003 |           |                 |             | UPDATE invoice SET fee = fee * 1.02 WHERE batch_id = 88213
+ 50312  | claimflow | reprice-job      | 10.0.42.20  | active               | 00:00:11.204 |           |                 |             | UPDATE invoice SET fee = fee * 1.02 WHERE batch_id = 88213
+ 50455  | claimflow | review-ui        | 10.0.42.16  | active               | 00:00:09.881 |           | Lock            | transactionid | SELECT id, status, version FROM invoice WHERE id = 88412031 FOR UPDATE
+ 50456  | claimflow | review-ui        | 10.0.42.16  | active               | 00:00:09.102 |           | Lock            | transactionid | SELECT id, status, version FROM invoice WHERE id = 88412031 FOR UPDATE
+ 50457  | claimflow | review-ui        | 10.0.42.17  | active               | 00:00:08.774 |           | Lock            | transactionid | SELECT id, status, version FROM invoice WHERE id = 88412031 FOR UPDATE
+-- Tổng 3 phiên đang chờ Lock (reviewer khác thử sửa cùng hồ sơ). pid 50122 giữ transaction và khoá dòng.
+-- 50122 không chạy lệnh nào (ClientRead) nhưng xact_start = 2026-12-11 02:00:00 và transaction đã 6 giờ.
+-- transaction id của 50122: 908123456 (xem pg_locks/pg_stat_activity.backend_xmin).`,
+      },
+      {
+        name: 'pg-stat-tables-and-vacuum.txt',
+        lang: 'text',
+        content: `-- 2026-12-11 08:02 +07, RDS ankhang-claim-primary
+ankhang=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_autovacuum, autovacuum_count
+FROM pg_stat_user_tables WHERE relname IN ('invoice','claim_event');
+   relname    | n_live_tup | n_dead_tup |     last_vacuum      |    last_autovacuum     | autovacuum_count
+--------------+------------+------------+----------------------+------------------------+------------------
+ invoice      |  18000000 |  7412884  | 2026-12-11 07:00:12  | 2026-12-11 07:00:12    |              96
+ claim_event  |   4200000 |   180220  | 2026-12-11 07:00:20  | 2026-12-11 07:00:20    |              96
+-- invoice: 18 triệu dòng sống, 7,4 triệu dead; job reprice-invoices cập nhật 2 triệu dòng/đêm.
+
+ankhang=# SELECT pg_size_pretty(pg_relation_size('invoice')) AS heap,
+        pg_size_pretty(pg_indexes_size('invoice')) AS idx,
+        pg_size_pretty(pg_total_relation_size('invoice')) AS total;
+   heap    |   idx   |  total
+----------+--------+---------
+ 10125 MB | 2318 MB | 12443 MB
+-- 12/10 trước job reprice: heap 8,9 GB, total 11,2 GB. Một đêm thêm ~1,2 GB dead tuple.
+
+ankhang=# SELECT relname, age(relfrozenxid) AS xid_age FROM pg_class WHERE relname = 'invoice';
+       relname       | age(relfrozenxid)
+---------------------+-------------------
+ invoice             |            41208844
+-- Chưa gần ngưỡng freeze (200 triệu); vấn đề là xmin horizon, không phải wraparound.
+
+-- 2026-12-11 03:00 và 07:00 +07, log autovacuum (log_autovacuum_min_duration = 0)
+2026-12-11 03:00:41.114 +07 [9182] LOG:  automatic vacuum of table "ankhang.public.invoice": index scans: 1
+2026-12-11 03:00:41.220 +07 [9182] LOG:  automatic vacuum of table "ankhang.public.invoice": found 0 removable tuples, 7412884 nonremovable tuples in 1321044 pages
+2026-12-11 03:00:41.233 +07 [9182] LOG:   oldest xmin = 908123456 (held by pid 50122)
+2026-12-11 07:00:12.501 +07 [9182] LOG:  automatic vacuum of table "ankhang.public.invoice": found 0 removable tuples, 7412884 nonremovable tuples in 1321044 pages
+2026-12-11 07:00:12.519 +07 [9182] LOG:   oldest xmin = 908123456 (held by pid 50122)
+-- 0 removable: mọi dead tuple đều mới hơn snapshot của 50122 (xmin 908123456, transaction bắt đầu 02:00).
+-- VACUUM chạy nhưng không thể xoá dead tuple nằm sau xmin horizon.`,
+      },
+      {
+        name: 'app-review-stream-and-config.log',
+        lang: 'text',
+        content: `2026-12-11 02:00:00.104 INFO  [http-nio-8080-exec-77] c.a.ClaimController : GET /api/claims/88412031/review -> 200 (review session rev-88412031-20261211, reviewer 77812)
+2026-12-11 02:00:00.220 DEBUG [http-nio-8080-exec-77] o.h.SQL : BEGIN
+2026-12-11 02:00:00.244 DEBUG [http-nio-8080-exec-77] o.h.SQL : SELECT id, status, version FROM invoice WHERE id = 88412031 FOR UPDATE
+2026-12-11 02:00:00.301 INFO  [http-nio-8080-exec-77] c.a.ClaimService : review session opened, row lock held on invoice 88412031 (version 7)
+2026-12-11 02:00:01.002 INFO  [http-nio-8080-exec-77] c.a.ClaimSseController : SSE stream opened, @Transactional transaction bound to request
+-- Doan code ClaimSseController.streamEvents() (rut gon):
+--   @Transactional
+--   public SseEmitter streamEvents(Long claimId) {
+--       claimRepo.lockForReview(claimId);          // SELECT ... FOR UPDATE
+--       SseEmitter emitter = new SseEmitter(0L);    // indefinite
+--       while (emitter.isOpen()) {
+--           emitter.send(...);                       // heartbeat/cap nhat tinh trang
+--           Thread.sleep(5000);
+--       }
+--       return emitter;                              // commit/rollback chi khi stream ket thuc
+--   }
+2026-12-11 07:59:59.998 INFO  [http-nio-8080-exec-77] c.a.ClaimSseController : heartbeat last, stream still open (6h)
+2026-12-11 08:00:00.010 ERROR [http-nio-8080-exec-77] c.a.ClaimSseController : no commit/rollback; transaction still open
+-- Reviewer 77812 mo ho so luc 02:00, tab de mo (proxy keep-alive 8h), khong gui Phieu duyet/Tu choi.
+-- Cau hinh:
+ankhang=# SHOW idle_in_transaction_session_timeout;
+ idle_in_transaction_session_timeout
+-------------------------------------
+ 0
+ankhang=# SHOW statement_timeout;
+ statement_timeout
+------------------
+ 0
+-- 0 = khong gioi han. HikariCP leakDetectionThreshold chua bat.`,
+      },
+      {
+        name: 'after-fix-0840.txt',
+        lang: 'text',
+        content: `-- 2026-12-11 08:10-08:40 +07, xu ly va sua
+ankhang=# SELECT pg_terminate_backend(50122);
+ pg_terminate_backend
+----------------------
+ t
+-- Transaction rollback, nhả khoá invoice 88412031; 3 phiên chờ tiếp tục.
+
+ankhang=# VACUUM (ANALYZE) invoice;
+-- VACUUM: removed 6,984,213 dead tuples; n_dead_tup còn 428,671 (dead tuple sinh sau 08:10)
+-- File heap vẫn 10.125 MB: VACUUM không co file; muon thu hồi dia dung pg_repack (online) ngoai gio.
+
+ankhang=# SELECT state, count(*) FROM pg_stat_activity WHERE datname = 'ankhang' GROUP BY 1;
+       state        | count
+-------------------+------
+ active             |    37
+ idle               |    12
+ idle in transaction |     0
+-- Khong con phien idle in transaction > 2 phut; p95 API doc invoice ve 62 ms (truoc 900 ms).
+
+-- Code sau khi sua (rut gon):
+--   public SseEmitter streamEvents(Long claimId) {
+--       // KHONG @Transactional: moi event/heartbeat la mot doc-only ngan (10-30 ms)
+--       ...
+--   }
+--   public void approve(Long claimId, long expectedVersion, String reviewer) {
+--       // transaction ngan: UPDATE invoice SET status='APPROVED', version=version+1
+--       // WHERE id=? AND version=? AND status='PENDING_REVIEW'
+--   }
+-- review_session: (claim_id PK, reviewer_id, locked_until, heartbeat_at) voi lease 30 phut + heartbeat 5 phut;
+-- khong dung row lock de "giu" ho so trong so phien.`,
+      },
+    ],
+    questions: [
+      'Vì sao phiên 50122 ở trạng thái idle in transaction 6 giờ vẫn giữ khoá dòng invoice 88412031 và snapshot/xmin? Dẫn chứng từ artifact.',
+      'Vì sao VACUUM 03:00 và 07:00 đều ghi 0 removable / 7.412.884 nonremovable dù job reprice tạo 2 triệu dead tuple mỗi đêm? Liên hệ xmin horizon 908123456.',
+      'Bạn xử lý ngay và sửa lâu dài thế nào (code, cấu hình, vận hành)? Vì sao chỉ tăng HikariCP pool hoặc VACUUM FULL không giải quyết gốc?',
+    ],
+    hints: [
+      'pid 50122 là idle in transaction nhưng xact_start 02:00:00 và query là BEGIN; SELECT ... FOR UPDATE; khoá dòng thuộc transaction, chỉ nhả khi COMMIT/ROLLBACK. Ba phiên 50455/50456 chờ transactionid của nó.',
+      'Log VACUUM ghi "0 removable ... 7412884 nonremovable" và "oldest xmin = 908123456 (held by pid 50122)". Dead tuple chỉ được xoá khi mới hơn snapshot cũ không cần; xmin horizon bị giữ 6 giờ nên không cái nào removable.',
+      'Sửa ngay: pg_terminate_backend(50122) (không dùng cancel vì phiên idle không có statement) rồi VACUUM (ANALYZE) invoice; dài hạn: bỏ @Transactional trên endpoint SSE, transaction ngắn mỗi event, lease review_session + optimistic locking khi phê duyệt, idle_in_transaction_session_timeout và cảnh báo xact_age.',
+    ],
+    answer: `**Tóm tắt:** Phiên SSE {{review-ui}} ({{pid 50122}}) mở transaction lúc **02:00** với {{SELECT ... FOR UPDATE}} khoá invoice {{#88412031}} và giữ nguyên **6 giờ**; controller {{@Transactional}} bọc cả luồng SSE nên transaction chỉ đóng khi stream kết thúc. Transaction này giữ {{xmin}} (908123456) và khoá dòng, nên VACUUM 03:00 và 07:00 đều thấy **0 removable / 7.412.884 nonremovable**: dead tuple từ job {{reprice-invoices}} (2.000.000 update/ngày) không bị thu hồi. Hệ quả: heap {{invoice}} phình (10,1 GB + 2,3 GB index), p95 API đọc/đối soát từ 40 ms lên 900 ms. Sửa ngay: {{pg_terminate_backend(50122)}} rồi {{VACUUM (ANALYZE) invoice}} (bỏ 6.984.213 dead tuple; nếu cần đĩa dùng {{pg_repack}}). Sửa gốc: không {{@Transactional}} trên endpoint SSE; mỗi event/heartbeat là transaction đọc ngắn; dùng lease {{review_session}} và optimistic locking khi phê duyệt; đặt {{idle_in_transaction_session_timeout = '5min'}} và cảnh báo {{xact_age}}.
+
+### Kiến thức nền: transaction, idle in transaction, xmin horizon, SSE
+- **Transaction** là đơn vị công việc được tích cực (atomic): mọi lệnh trong nó coi như một khối, chỉ có {{COMMIT}} mới cố định các thay đổi, {{ROLLBACK}} thì huỷ. Các khoá và snapshot chiếm đến khi transaction kết thúc.
+- **{{idle in transaction}}** nghĩa là client chưa gửi lệnh mới (backend chờ lệnh, {{wait_event = ClientRead}}) nhưng **transaction vẫn mở**. Đây không phải "không làm gì": transaction vẫn giữ khoá, snapshot và {{xmin}}.
+- **MVCC** (Multi-Version Concurrency Control): mỗi {{UPDATE}}/{{DELETE}} tạo bản mới và để bản cũ thành **dead tuple**. Dead tuple chỉ được {{VACUUM}} thu hồi khi không còn transaction nào cần bản cũ; ranh giới đó là **xmin horizon** (xmin nhỏ nhất trong các transaction đang chạy). Một transaction giữ snapshot cũ sẽ "đóng băng" chân trời này.
+- **SSE** (Server-Sent Events) là luồng server → client giữ kết nối mở dài. Nếu controller/method bị {{@Transactional}} và vòng lặp gửi heartbeat chờ client, transaction sống suốt thời gian stream — đây là lỗi khi giao transaction với vòng đời của kết nối/SSE.
+
+Ví dụ đời thường: bạn giữ chỗ bàn (khoá) và túi đồ (snapshot) trong suốt 6 giờ không ai ngồi; người khác phải đứng chỗ chờ, và việc dọn dẹp (VACUUM) không lấy được đồ của bạn.
+
+### Nguyên nhân gốc, từng bước
+1. **02:00:00**: reviewer 77812 mở trang duyệt hồ sơ {{#88412031}}. Service {{openForReview}} chạy trong transaction {{@Transactional}}, thực hiện {{SELECT ... FOR UPDATE}} khoá dòng invoice (version 7) và trả trang; SSE mở, transaction gắn với request/thread.
+2. **02:00–08:00**: luồng SSE gửi heartbeat mỗi 5 giây nhưng không thực hiện công việc DB đáng kể; backend ở {{idle in transaction}}, {{wait_event = ClientRead}}, {{idle_for}} ~5:59:41, còn {{xact_age}} 6:00:12. Transaction vẫn giữ khoá dòng {{88412031}} và snapshot/xmin {{908123456}}.
+3. **Job {{reprice-invoices}}** cập nhật 2.000.000 dòng/đêm, tạo dead tuple. VACUUM 03:00 và 07:00 chạy nhưng log ghi "found 0 removable tuples, 7412884 nonremovable" và "oldest xmin = 908123456 (held by pid 50122)": mọi dead tuple đều mới hơn snapshot của 50122, nên không cái nào removable.
+4. **Hệ quả**: {{invoice}} có 18 triệu dòng sống và 7,412.884 dead, heap 10,125 MB + index 2,318 MB = 12,443 GB (dữ liệu sống ~6,1 GB); query phải đi qua dead tuple/heap phình nên p95 từ 40 ms lên 900 ms. Ba phiên khác ({{50455}}, {{50456}}, {{50457}}) chờ khoá dòng {{88412031}} với {{wait_event = transactionid}}.
+5. **08:10**: DBA {{pg_terminate_backend(50122)}}; transaction rollback, nhả khoá/snapshot; {{VACUUM (ANALYZE) invoice}} xoá 6.984.213 dead tuple, còn 428.671 (dead tuple sinh sau 08:10). File heap vẫn 10,125 MB vì VACUUM không co file; muốn thu hồi đĩa phải {{pg_repack}} (hoặc VACUUM FULL trong maintenance).
+
+### Dẫn chứng
+- Artifact 1: pid {{50122}} {{idle in transaction}}, {{xact_age = 06:00:12.441}}, {{idle_for = 05:59:41}}, {{wait_event = ClientRead}}, query {{BEGIN; SELECT ... FOR UPDATE}}; phiên 50455/50456 {{active}} với {{wait_event = Lock, transactionid}}; transaction id của 50122 là 908123456.
+- Artifact 2: {{n_live_tup = 18.000.000}}, {{n_dead_tup = 7.412.884}}, heap 10.125 MB + index 2.318 MB = 12.443 MB; log VACUUM 03:00 và 07:00 đều "found 0 removable tuples, 7412884 nonremovable tuples" và "oldest xmin = 908123456 (held by pid 50122)"; {{age(relfrozenxid) = 41.208.844}} (chưa gần wraparound).
+- Artifact 3: log ứng dụng 02:00:00 {{BEGIN}} + {{FOR UPDATE}} + "SSE stream opened, @Transactional transaction bound to request"; code có {{@Transactional}} bọc vòng lặp {{while (emitter.isOpen())}} với {{Thread.sleep(5000)}}; heartbeat cuối 07:59:59 và "no commit/rollback; transaction still open"; {{idle_in_transaction_session_timeout = 0}}, {{statement_timeout = 0}}, Hikari leakDetectionThreshold chưa bật.
+- Artifact 4: {{pg_terminate_backend(50122)}} trả t; VACUUM (ANALYZE) removed 6.984.213 dead, còn 428.671; {{idle in transaction}} = 0; p95 62 ms; file heap vẫn 10.125 MB (cần pg_repack); code sau sửa không @Transactional trên SSE, dùng lease review_session và UPDATE ... WHERE version khi phê duyệt.
+
+### Cách sửa
+**Ngắn hạn (11/12/2026, 08:10):**
+1. Trước khi terminate, xác nhận reviewer 77812 chưa gửi phê duyệt/thay đổi nào qua đường khác (artifact 3 cho thấy stream chỉ mở, chưa commit). Nếu đã có thao tác khác, đối chiếu trước; nếu không, {{SELECT pg_terminate_backend(50122);}} để rollback và nhả khoá. {{pg_cancel_backend}} không phù hợp vì phiên idle không có statement đang chạy.
+2. Chạy {{VACUUM (ANALYZE) invoice;}} để thu hồi dead tuple và cập nhật stats. Kiểm tra {{n_dead_tup}}/{{n_live_tup}} và p95. Nếu cần thu hồi dung lượng đĩa về OS, dùng {{pg_repack}} online ngoài giờ; {{VACUUM FULL}} khóa bảng và chỉ nên trong maintenance.
+3. Giữ 3 phiên chờ đang chạy tiếp; theo dõi {{pg_stat_activity}} không còn idle in transaction dài và {{pg_locks}} không còn chờ transaction 908123456.
+
+**Dài hạn — sửa code:**
+1. **Bỏ {{@Transactional}} khỏi endpoint/SSE** (và mọi luồng stream/long-poll). Mỗi event/heartbeat dùng một transaction đọc ngắn (hoặc autocommit read-only) thời gian 10–30 ms, không giữ transaction suốt phiên. Nếu luồng cần đọc nhất quán nhiều event, hãy đọc một snapshot ngắn rồi gửi; không khoá dòng trong khi chờ client.
+2. **Thay "giữ hồ sơ bằng row lock" bằng lease:** bảng {{review_session}}(claim_id, reviewer_id, locked_until, heartbeat_at), lease 30 phút, heartbeat mỗi 5 phút; hết hạn thì nhả/cho người khác duyệt. Không dùng {{FOR UPDATE}} để giữ suốt phiên.
+3. **Phê duyệt/từ chối bằng transaction ngắn + optimistic locking:** {{UPDATE invoice SET status='APPROVED', version=version+1 WHERE id=? AND version=? AND status='PENDING_REVIEW';}}; số dòng ảnh hưởng 0 → conflict, đọc lại và báo reviewer (hoặc merge). Cách này không cần khoá dài.
+4. Nếu cần báo cáo/đồng bộ nhất quán nhiều dòng, dùng transaction ngắn theo chunk/keyset hoặc đọc trên replica; không dùng một transaction 6 giờ.
+
+**Dài hạn — cấu hình DB/vận hành:**
+5. Đặt {{idle_in_transaction_session_timeout = '5min'}} (hoặc 2 phút) cho role {{claimflow_app}} để phiên idle treo tự bị kết thúc; đây là lưới an toàn, không thay vì sửa code. (PostgreSQL 17+ có {{transaction_timeout}}; bản 15.6 không có, nên phải dùng idle timeout và thiết kế đúng.)
+6. Bật HikariCP {{leakDetectionThreshold}} khoảng 60 giây cho endpoint duyệt để có stack trace khi giữ connection; đặt {{statement_timeout}} hợp lý cho câu đọc/ghi; theo dõi {{xact_age}} ({{now() - xact_start}}) và alert > 5 phút, kể cả khi phiên idle.
+7. Cảnh báo khi {{n_dead_tup / n_live_tup > 0,2}}, log VACUUM có "nonremovable"/"0 removable", {{pg_locks}} nhiều phiên chờ một transactionid; dashboard top transaction theo tuổi.
+8. Runbook: cách tìm pid giữ khoá/xmin, khi nào terminate an toàn (đối chiếu nghiệp vụ/side-effect ngoài DB), bước VACUUM/pg_repack và kiểm tra sau sự cố.
+
+### Phòng ngừa
+- Quy tắc code: không bọc {{@Transactional}} quanh I/O chậm, stream/SSE/long-poll, chờ người dùng, hay gọi hệ thống ngoài; transaction chỉ quanh unit of work ngắn. Review checklist: "transaction này đóng trong bao lâu? nếu client/đối tác chậm 6 giờ thì sao?"
+- Dùng lease/heartbeat cho phiên duyệt/khóa tạm, có thời hạn và chu kỳ heartbeat; phát hiện client mất kết nối để dọn.
+- Bật {{idle_in_transaction_session_timeout}} theo role, alert theo {{xact_age}}, Hikari leak detection; theo dõi bloat (dead/live) và log vacuum.
+- Kiểm thử tình huống client chậm/dừng lâu (mock SSE/connection) để đảm bảo transaction đóng và hệ thống không bloat; đặt hạn cho thời gian duyệt (ví dụ 30 phút) và nhắc reviewer.
+- Với bảng lớn, lập lịch {{pg_repack}} định kỳ khi bloat vượt ngưỡng, và không dùng {{VACUUM FULL}} thường xuyên (khóa bảng).
+
+> Senior tip: **{{idle in transaction}} không có nghĩa là không giữ gì.** Phiên 50122 không chạy lệnh nào nhưng vẫn giữ khoá dòng và xmin 6 giờ; VACUUM đọc log "0 removable" và hiểu ra ngay. Quy tắc của tôi: mọi luồng stream/long-poll phải có transaction ngắn hoặc không transaction, và luôn đặt {{idle_in_transaction_session_timeout}} như lưới an toàn. Khi hệ thống chậm mà CPU/đĩa không giải thích được, hãy xem {{pg_stat_activity}} theo {{xact_age}} và {{pg_locks}} trước khi thêm pool hoặc index.
+
+### Lỗi hay gặp
+- Nghĩ phiên {{idle}} là vô hại: idle in transaction vẫn giữ khoá và snapshot.
+- Dùng {{pg_cancel_backend}} cho phiên idle: không có statement để huỷ, khoá vẫn còn; phải {{pg_terminate_backend}}.
+- Terminate ngay mà không đối chiếu thao tác/side-effect ngoài DB: ở đây chưa phê duyệt nên rollback an toàn; nếu đã có, cần đối chiếu/điều chỉnh.
+- Tăng HikariCP pool hoặc chạy {{VACUUM FULL}} ngay: pool không giải quyết transaction treo; VACUUM FULL khóa bảng và không sửa gốc.
+- Tưởng VACUUM sẽ co file: VACUUM không trả không gian đĩa cho OS; dùng pg_repack khi cần.
+### Trả lời mẫu khi phỏng vấn
+"Phiên 50122 là một luồng SSE duyệt hồ sơ bị @Transactional bọc, mở transaction lúc 2 giờ, khoá invoice 88412031 bằng FOR UPDATE rồi giữ 6 giờ idle in transaction. Khoá thuộc transaction nên vẫn giữ, và transaction giữ xmin 908123456 nên VACUUM 03:00 và 07:00 đều 0 removable với 7,4 triệu dead tuple từ job reprice; bảng phình và p95 lên 900 ms. Tôi terminate backend để rollback, chạy VACUUM (ANALYZE) bỏ 6,98 triệu dead tuple, và dùng pg_repack nếu cần đĩa. Lâu dài bỏ @Transactional trên SSE, mỗi event transaction ngắn, thay row lock bằng lease review_session 30 phút và optimistic locking khi phê duyệt; đặt idle_in_transaction_session_timeout 5 phút, bật Hikari leak detection và cảnh báo xact_age. Tôi cũng không tăng pool hay VACUUM FULL vì gốc là transaction giữ quá lâu."
+`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: phiên SSE 50122 idle in transaction 6 giờ giữ transaction/khoá dòng invoice 88412031 và xmin 908123456, nên VACUUM 03:00/07:00 thấy 0 removable với 7.412.884 dead tuple từ reprice-invoices',
+      'Dẫn chứng đúng: xact_age 06:00:12.441, idle_for 05:59:41, ClientRead, BEGIN; SELECT ... FOR UPDATE, 3 phiên chờ transactionid, n_dead_tup 7.412.884, heap 10.125 MB + index 2.318 MB, log oldest xmin 908123456 held by pid 50122',
+      'Giải thích đúng cơ chế: khoá dòng thuộc transaction, chỉ nhả khi COMMIT/ROLLBACK; idle in transaction vẫn giữ snapshot/xmin; dead tuple chỉ vacuum khi không còn transaction cần; VACUUM không co file',
+      'Đề xuất sửa đúng: pg_terminate_backend(50122) rồi VACUUM (ANALYZE) invoice (removed 6.984.213), pg_repack nếu cần đĩa; bỏ @Transactional trên SSE, transaction ngắn mỗi event, lease review_session + optimistic locking, idle_in_transaction_session_timeout 5 phút, cảnh báo xact_age',
+      'Có phòng ngừa: quy tắc không @Transactional quanh I/O/stream, lease/heartbeat có hạn, Hikari leakDetectionThreshold, alert n_dead_tup ratio/log nonremovable/pg_locks, runbook terminate an toàn và pg_repack'
+    ],
+    tags: ['postgresql', 'idle-in-transaction', 'xmin-horizon', 'vacuum', 'bloat', 'sse', 'optimistic-locking', 'transaction'],
+  },
+
+
+
+
+  {
+  id: 'lab-sql-122',
+  category: 'sql',
+  title: 'Job đối soát giữ một transaction REPEATABLE READ 9 giờ 30 phút: reservation phình, VACUUM 0 removable',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Shop thương mại điện tử **MekongCart** chạy service đối soát **settlement-service** (Spring Boot 3.3, Hibernate 6.4, Java 17, PostgreSQL 16.9 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{reservation}} có **42.000.000 dòng** (~9,4 GB heap + 2,1 GB index): cột {{id}} khóa chính, {{order_id}}, {{status}} (PENDING / RECONCILED / FAILED), {{amount}} numeric(12,2), {{updated_at}} timestamptz. Job {{reconcile-reservations}} chạy mỗi đêm 02:00, đọc bảng staging {{staging_reservation}} (5.000.000 dòng của ngày 15/12) và đưa dữ liệu vào {{reservation}}. Hiện job một method duy nhất có {{@Transactional(isolation = Isolation.REPEATABLE_READ)}}, thực hiện một lệnh INSERT ... SELECT rồi một lệnh UPDATE ... FROM staging, và chỉ COMMIT khi cả hai xong.
+
+**Triệu chứng (15/12/2026, 11:31).** Job vẫn đang chạy sau **9 giờ 30 phút** (mọi ngày khác dưới 40 phút). p95 của API đọc {{reservation}} nhảy từ **35 ms lên 1,2 giây**; {{n_dead_tup}} của {{reservation}} là **11.842.311**; {{pg_stat_activity}} có hai connection của job ở trạng thái **active** (không phải idle in transaction), bắt đầu 02:00, cùng {{backend_xmin}} 765432109; log VACUUM 03:00, 06:00 và 09:00 đều ghi **0 removable** và "oldest xmin = 765432109 (held by pid 48211)"; heap phình từ 9,4 GB lên 14,8 GB; {{age(relfrozenxid)}} là 189.442.110, gần ngưỡng {{vacuum_freeze_max_age}} 200 triệu. Điều đã thử, không ăn: tăng HikariCP pool, thêm index, restart service — job vẫn một transaction và bloat quay lại. Hãy tìm gốc và đề xuất sửa cả job lẫn vận hành.
+
+**Việc bạn có.** Bốn artifact: ảnh {{pg_stat_activity}}, thống kê bảng + log VACUUM, log job + cấu hình, và trạng thái sau khi xử lý/sửa. Hãy giải thích vì sao một transaction **active** 9h30 vẫn chặn VACUUM, vì sao {{idle_in_transaction_session_timeout}} không phát huy tác dụng ở đây, và thiết kế lại job để không giữ snapshot dài.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-reconcile.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 11:31:02 +07, RDS mekongcart-settlement-primary (PostgreSQL 16.9)
+mekong=# SELECT pid, usename, application_name, client_addr, state,
+        now() - xact_start AS xact_age, now() - query_start AS query_age,
+        wait_event_type, wait_event, backend_xmin, left(query, 140) AS query
+FROM pg_stat_activity
+WHERE application_name = 'reconcile-job' OR state = 'idle in transaction'
+ORDER BY xact_start NULLS LAST;
+   pid   | usename  | application_name | client_addr |        state         |   xact_age   | query_age | wait_event_type | wait_event | backend_xmin |                                    query
+--------+---------+------------------+-------------+----------------------+--------------+-----------+-----------------+------------+--------------+-------------------------------------------------------------------------------------------------
+ 48211  | mekong   | reconcile-job    | 10.0.42.31  | active               | 09:31:12.418 | 09:31:12.418 |                 |            | 765432109   | BEGIN; INSERT INTO reservation (id, order_id, status, amount, updated_at) SELECT ... FROM staging_reservation s WHERE s.run_date = '2026-12-15' AND NOT EXISTS (...)
+ 48212  | mekong   | reconcile-job    | 10.0.42.31  | active               | 09:31:12.402 | 09:31:12.402 |                 |            | 765432109   | UPDATE reservation r SET status = 'RECONCILED', updated_at = now() FROM staging_reservation s WHERE r.id = s.id AND s.run_date = '2026-12-15'
+-- 48211/48212 là hai connection của cùng job (HikariCP), cùng transaction/xmin 765432109, bắt đầu 02:00:00.
+-- Cả hai đều active và đang chạy lệnh; không có phiên idle in transaction.
+-- backend_xmin 765432109 là xmin horizon giữ bởi transaction REPEATABLE READ của job.`,
+    },
+    {
+      name: 'pg-stat-tables-vacuum.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 11:32 +07, RDS mekongcart-settlement-primary
+mekong=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_autovacuum, autovacuum_count
+FROM pg_stat_user_tables WHERE relname IN ('reservation','staging_reservation');
+   relname    | n_live_tup | n_dead_tup |     last_vacuum      |    last_autovacuum     | autovacuum_count
+--------------+------------+------------+----------------------+------------------------+------------------
+ reservation  |  42000000 | 11842311  | 2026-12-15 03:00:41  | 2026-12-15 09:00:12    |               91
+ staging_reservation | 5000000 | 0 | 2026-12-15 02:10:00 | 2026-12-15 02:10:00 | 1
+-- reservation: 42 triệu dòng sống, 11.842.311 dead; job đã cập nhật ~5 triệu dòng trong transaction đang mở.
+
+mekong=# SELECT pg_size_pretty(pg_relation_size('reservation')) AS heap,
+        pg_size_pretty(pg_indexes_size('reservation')) AS idx,
+        pg_size_pretty(pg_total_relation_size('reservation')) AS total;
+   heap    |   idx   |  total
+----------+---------+---------
+ 14820 MB | 2910 MB | 17730 MB
+-- Trước job (01:55): heap 9400 MB, idx 2100 MB, total 11500 MB. Job tạo ~5,4 GB dead/old version.
+
+mekong=# SELECT relname, age(relfrozenxid) AS xid_age FROM pg_class WHERE relname = 'reservation';
+       relname        |    xid_age
+---------------------+-------------
+ reservation         | 189442110
+-- Gần ngưỡng vacuum_freeze_max_age mặc định 200 triệu; VACUUM thường cần chạy sớm hơn.
+
+-- 03:00, 06:00, 09:00 +07, log autovacuum (log_autovacuum_min_duration = 0)
+2026-12-15 03:00:41.114 +07 [9182] LOG:  automatic vacuum of table "mekong.public.reservation": index scans: 1
+2026-12-15 03:00:41.220 +07 [9182] LOG:  automatic vacuum of table "mekong.public.reservation": found 0 removable tuples, 11842311 nonremovable tuples in 1844221 pages
+2026-12-15 03:00:41.233 +07 [9182] LOG:   oldest xmin = 765432109 (held by pid 48211)
+2026-12-15 06:00:12.441 +07 [9182] LOG:  automatic vacuum of table "mekong.public.reservation": found 0 removable tuples, 11842311 nonremovable tuples in 1844221 pages
+2026-12-15 06:00:12.459 +07 [9182] LOG:   oldest xmin = 765432109 (held by pid 48211)
+2026-12-15 09:00:12.501 +07 [9182] LOG:  automatic vacuum of table "mekong.public.reservation": found 0 removable tuples, 11842311 nonremovable tuples in 1844221 pages
+2026-12-15 09:00:12.519 +07 [9182] LOG:   oldest xmin = 765432109 (held by pid 48211)
+-- 0 removable: dead tuple từ job và các job khác đều không thể thu hồi trong khi xmin 765432109 còn được giữ.`,
+    },
+    {
+      name: 'job-reconcile-and-config.log',
+      lang: 'text',
+      content: `-- 2026-12-15 02:00:00 -> 11:30 +07, job reconcile-reservations (Spring Boot 3.3, Java 17)
+2026-12-15 02:00:00.104 INFO  [reconcile-job] c.m.ReconciliationJob : start run_date=2026-12-15 mode=single-transaction
+2026-12-15 02:00:00.220 DEBUG [reconcile-job] o.h.SQL : BEGIN
+2026-12-15 02:00:00.244 DEBUG [reconcile-job] o.h.SQL : SET TRANSACTION ISOLATION LEVEL REPEATABLE READ
+2026-12-15 02:00:00.301 INFO  [reconcile-job] c.m.ReconciliationService : loaded 5000000 staging rows
+2026-12-15 02:00:01.002 DEBUG [reconcile-job] o.h.SQL : INSERT INTO reservation (id, order_id, status, amount, updated_at) SELECT ... FROM staging_reservation s WHERE s.run_date = '2026-12-15' AND NOT EXISTS (...)
+2026-12-15 11:30:00.500 INFO  [reconcile-job] c.m.ReconciliationJob : still running, processed=5000000, elapsed=9:30:00
+-- Job chỉ COMMIT một lần ở cuối method; không có COMMIT giữa chừng.
+-- Cấu hình connection:
+mekong=# SHOW default_transaction_isolation;
+ default_transaction_isolation
+-------------------------------
+ repeatable read
+mekong=# SHOW idle_in_transaction_session_timeout;
+ idle_in_transaction_session_timeout
+-------------------------------------
+ 0
+mekong=# SHOW statement_timeout;
+ statement_timeout
+------------------
+ 0
+-- HikariCP leakDetectionThreshold chưa bật; job không có watchdog theo xact_age.
+
+-- Code job (rút gọn):
+-- @Transactional(isolation = Isolation.REPEATABLE_READ)
+-- public void reconcile(LocalDate runDate) {
+--     jdbc.update("INSERT INTO reservation ... SELECT ... FROM staging_reservation s WHERE s.run_date = ?", runDate);
+--     jdbc.update("UPDATE reservation r SET status = 'RECONCILED' FROM staging_reservation s WHERE r.id = s.id AND s.run_date = ?", runDate);
+--     // hết method -> COMMIT, nhưng cả job chạy 9h30 trong một transaction
+-- }`,
+    },
+    {
+      name: 'after-fix-1145.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 11:45 +07, xử lý và sửa
+mekong=# SELECT pg_terminate_backend(48211);
+ pg_terminate_backend
+----------------------
+ t
+-- Transaction rollback (job chưa COMMIT), nhả xmin 765432109 và khoá; 48212 cũng kết thúc.
+mekong=# VACUUM (ANALYZE) reservation;
+-- VACUUM: removed 10248871 dead tuples; n_dead_tup còn 1593440 (dead tuple từ job khác sau 02:00)
+-- File heap vẫn 14820 MB: VACUUM không co file; cần pg_repack (online) nếu muốn thu hồi đĩa.
+mekong=# SELECT relname, n_dead_tup, last_analyze, last_vacuum, age(relfrozenxid) AS xid_age
+FROM pg_stat_user_tables t JOIN pg_class c ON c.relname = t.relname WHERE t.relname = 'reservation';
+   relname    | n_dead_tup |          last_analyze           |          last_vacuum           |    xid_age
+--------------+------------+---------------------------------+---------------------------------+-------------
+ reservation  |  1593440  | 2026-12-15 11:47:12.881 +07     | 2026-12-15 11:47:12.881 +07     | 12884401
+
+-- Job chạy lại với chunking 20.000 dòng/lần, mỗi lô một transaction READ COMMITTED và COMMIT;
+-- 250 lô, có bảng reconcile_checkpoint(run_id, batch_id, batch_start, batch_end, status, processed_at).
+-- Thời gian mỗi lô 1,2-2,8 giây, xact_age tối đa 00:02:48; tổng 48 phút (11:50 -> 12:38).
+-- p95 API đọc reservation về 39 ms (trước 1,2 s); n_dead_tup ổn 1.200.000-1.800.000.
+-- age(relfrozenxid) sau VACUUM freeze giảm còn 12.884.401; vẫn theo dõi ngưỡng 200 triệu.`,
+    },
+  ],
+  questions: [
+    'Vì sao transaction 9h30 của job ở trạng thái active (không idle) vẫn khiến VACUUM ghi 0 removable và n_dead_tup 11.842.311? Liên hệ REPEATABLE READ, xmin 765432109 và backend_xmin.',
+    'Vì sao idle_in_transaction_session_timeout không giải quyết được vụ này, và nếu chỉ terminate job rồi VACUUM mà không sửa code thì điều gì sẽ tái diễn?',
+    'Bạn thiết kế lại job để vừa giữ nhất quán nghiệp vụ, vừa không treo VACUUM: chunking, checkpoint, thao tác idempotent, cách xử lý khi cần một snapshot toàn bộ, và monitoring nào cho xact_age?',
+  ],
+  hints: [
+    'pid 48211/48212 đều active, xact_start 02:00, cùng backend_xmin 765432109; log VACUUM ghi "0 removable ... 11842311 nonremovable" và "oldest xmin = 765432109 (held by pid 48211)". Transaction REPEATABLE READ giữ một snapshot cho toàn bộ 9h30, nên VACUUM không biết bản cũ nào không còn ai cần.',
+    'idle_in_transaction_session_timeout chỉ áp cho phiên idle in transaction; ở đây hai connection là active đang chạy lệnh, nên timeout 0/5 phút không kích hoạt. Cần sửa ở tầng job (transaction ngắn, chia lô) hoặc dùng transaction_timeout (PostgreSQL 17+) / watchdog theo xact_age.',
+    'Sửa ngay: terminate 48211 để rollback, VACUUM (ANALYZE) reservation (bỏ 10.248.871 dead, còn 1.593.440), pg_repack nếu cần đĩa. Dài hạn: chia 20.000 dòng/lô, COMMIT mỗi lô, checkpoint reconcile_checkpoint, upsert idempotent, hard deadline/watchdog; alert xact_age > 10 phút và n_dead_tup/n_live_tup > 0,2.',
+  ],
+  answer: `**Tóm tắt:** Job {{reconcile-reservations}} mở một transaction {{REPEATABLE_READ}} lúc 02:00 và chỉ COMMIT lúc 11:30, nên giữ {{xmin}} 765432109 trong 9h30. Transaction đó **active** (đang chạy lệnh), không phải idle in transaction, nên {{idle_in_transaction_session_timeout}} không kích hoạt. Việc nó cập nhật ~5 triệu dòng tạo dead tuple/old version, nhưng {{VACUUM}} 03:00/06:00/09:00 đều thấy **0 removable / 11.842.311 nonremovable** vì xmin horizon bị giữ; heap {{reservation}} phình từ 9,4 GB lên 14,8 GB và {{age(relfrozenxid)}} 189.442.110. Sửa ngay: {{pg_terminate_backend(48211)}} để rollback, {{VACUUM (ANALYZE) reservation}} (bỏ 10.248.871 dead, còn 1.593.440; pg_repack nếu cần đĩa). Sửa gốc: chia job thành 250 lô 20.000 dòng, mỗi lô một transaction READ COMMITTED và COMMIT, có {{reconcile_checkpoint}} và upsert idempotent, kèm hard deadline/watchdog theo {{xact_age}}; đặt {{idle_in_transaction_session_timeout='5min'}} cho các role khác như lưới an toàn, và dùng {{transaction_timeout}} (PostgreSQL 17+) hoặc app-level watchdog cho job.
+
+### Nguyên nhân gốc, từng bước
+1. **02:00:00**: job bắt đầu transaction và chạy {{SET TRANSACTION ISOLATION LEVEL REPEATABLE READ}}. Ở mức cô lập này, transaction giữ **một snapshot** cho toàn bộ vòng đời; mọi truy cập sau đó thấy cùng một trạng thái dữ liệu. Nó cũng giữ {{backend_xmin}} 765432109, tức là không có transaction nào (kể cả VACUUM) được xoá bản ghi có xmin cũ hơn mức này nếu chúng có thể còn cần snapshot của job.
+2. **02:00–11:30**: job thực hiện INSERT ... SELECT 5 triệu dòng và UPDATE ... FROM staging trong cùng transaction. Mỗi UPDATE tạo bản mới và đánh dấu bản cũ dead; các job/nightly khác cũng tạo dead tuple. Vì job vẫn active và giữ snapshot, {{VACUUM}} không thể coi các bản cũ đó là "không còn ai cần": log ghi "found 0 removable tuples, 11842311 nonremovable tuples" và "oldest xmin = 765432109 (held by pid 48211)".
+3. **Vì sao active mà vẫn chặn**: "active" chỉ nghĩa là backend đang thực hiện lệnh/không chờ client; nó không có nghĩa transaction sắp COMMIT. Khoá và snapshot thuộc về transaction, không thuộc về lệnh đang chạy. {{pg_stat_activity.state = 'active'}} với {{xact_start}} 02:00 là dấu hiệu transaction dài, không phải phiên idle.
+4. **Vì sao idle_in_transaction_session_timeout không giúp**: timeout này chỉ kết thúc phiên ở trạng thái **idle in transaction** (client không gửi lệnh, backend chờ ClientRead). Job 48211/48212 đang chạy lệnh, nên không ở trạng thái đó; đặt timeout 5 phút cũng không chạm. Đây là lý do phải sửa code hoặc dùng giới hạn thời gian transaction/giám sát xact_age.
+5. **Hệ quả**: {{VACUUM}} chạy ba lần nhưng 0 removable; heap tăng 5,4 GB; {{age(relfrozenxid)}} 189.442.110 gần {{vacuum_freeze_max_age}} 200 triệu. Nếu không xử lý, anti-wraparound vacuum sẽ phải chạy với tải lớn, và p95 API đọc bảng phình còn tệ hơn.
+
+### Dẫn chứng
+- Artifact 1: pid 48211/48212 {{active}}, {{xact_age}} 09:31:12, bắt đầu 02:00:00, cùng {{backend_xmin}} 765432109; không có {{idle in transaction}}. Query cho thấy INSERT ... SELECT và UPDATE ... FROM staging trong cùng job.
+- Artifact 2: {{n_live_tup = 42.000.000}}, {{n_dead_tup = 11.842.311}}, heap 14.820 MB + index 2.910 MB = 17.730 MB (trước job 11.500 MB); log 03:00/06:00/09:00 đều "found 0 removable tuples, 11842311 nonremovable tuples" và "oldest xmin = 765432109 (held by pid 48211)"; {{age(relfrozenxid) = 189.442.110}}.
+- Artifact 3: log job 02:00:00 {{BEGIN}} + {{SET TRANSACTION ISOLATION LEVEL REPEATABLE READ}}, chỉ COMMIT một lần ở cuối; code có {{@Transactional(isolation = Isolation.REPEATABLE_READ)}} bọc cả hai lệnh; cấu hình {{default_transaction_isolation = repeatable read}}, {{idle_in_transaction_session_timeout = 0}}, {{statement_timeout = 0}}, không có watchdog xact_age.
+- Artifact 4: {{pg_terminate_backend(48211)}} trả t; {{VACUUM (ANALYZE) reservation}} removed 10.248.871 dead, còn 1.593.440; heap vẫn 14.820 MB (VACUUM không co file); job chạy lại 250 lô × 20.000 dòng, mỗi lô 1,2–2,8 giây, xact_age tối đa 00:02:48, tổng 48 phút, p95 39 ms; age(relfrozenxid) giảm còn 12.884.401 sau VACUUM freeze.
+
+### Cách sửa
+**Ngắn hạn (15/12/2026, 11:45):**
+1. Xác nhận job 48211/48212 chưa COMMIT và không có side-effect ngoài DB cần giữ; nếu là batch chạy lại được, {{SELECT pg_terminate_backend(48211);}} để rollback và nhả xmin/khoá. Nếu job đã commit một phần ở thiết kế khác, phải kiểm tra checkpoint trước khi terminate; trong vụ này nó là một transaction duy nhất nên rollback toàn bộ.
+2. Chạy {{VACUUM (ANALYZE) reservation;}} để thu hồi dead tuple và cập nhật thống kê. Kiểm tra {{n_dead_tup}}, {{n_live_tup}}, {{age(relfrozenxid)}}. Heap vẫn 14.820 MB vì VACUUM không trả không gian cho OS; nếu cần thu hồi đĩa, dùng {{pg_repack}} online ngoài giờ (hoặc {{VACUUM FULL}} trong maintenance, nhưng khóa bảng).
+3. Theo dõi {{pg_stat_activity}} không còn transaction active bắt đầu 02:00; {{pg_stat_progress_vacuum}} không còn "0 removable" kéo dài; chạy lại job ở chế độ an toàn (một lô nhỏ trước) sau khi kiểm tra dữ liệu staging.
+
+**Dài hạn — thiết kế lại job:**
+1. **Chia lô có checkpoint:** dùng bảng {{reconcile_checkpoint}}(run_id, batch_id, batch_start, batch_end, status, processed_at, attempts). Vòng lặp đọc batch kế tiếp từ staging theo keyset {{id}} (20.000 dòng/lô), bắt đầu transaction, thực hiện upsert/UPDATE, {{COMMIT}}, đánh dấu batch xong. Mỗi lô 1–3 phút; xact_age không được vượt ngưỡng (ví dụ 5 phút). Nếu lỗi, rollback lô đó và ghi attempts; chạy lại từ checkpoint, không làm lại từ đầu.
+2. **Thao tác idempotent:** dùng {{INSERT ... ON CONFLICT (id) DO UPDATE}} hoặc UPDATE ... WHERE id IN (...) và trạng thái/so sánh version để lô chạy lại không nhân đôi. Ghi nhật ký batch (số dòng insert/update, elapsed) để đối soát.
+3. **Nếu cần nhất quán toàn bộ:** đừng giữ một MVCC snapshot 9h30. Chia hai pha: (a) stage danh sách/khoá nguồn vào bảng {{reconcile_stage}} bằng nhiều transaction ngắn, có commit; (b) xử lý từng batch staged bằng transaction ngắn, READ COMMITTED, idempotent. Nhất quán được bảo đảm bằng tập ID đã stage và ledger batch, không phải một snapshot dài. Nếu nghiệp vụ yêu cầu tuyệt đối một snapshot, hãy chấp nhận chi tiết hoặc dùng một cửa sổ bảo trì có kế hoạch, không chạy đồng thời với tải cao; ghi rõ đánh đổi.
+4. **Giới hạn thời gian và watchdog:** đặt {{transaction_timeout = '1h'}} cho role job trên PostgreSQL 17+ (nếu bản DB hỗ trợ), hoặc app-level watchdog theo {{xact_age}} (alert > 10 phút, terminate/rollback sau ngưỡng doanh nghiệp) và {{idle_in_transaction_session_timeout = '5min'}} cho các phiên idle. Với PostgreSQL 16, không có {{transaction_timeout}}, nên phải dùng app-level watchdog/giám sát và giữ transaction ngắn từ thiết kế. Đặt {{statement_timeout}} và {{lock_timeout}} cho từng câu lệnh/lô để fail fast, nhưng không dùng chúng thay cho việc chia transaction.
+5. **Theo dõi/phòng ngừa:** alert {{xact_age}} > 10 phút cho mọi transaction (đặc biệt application_name bắt đầu bằng reconcile), {{n_dead_tup / n_live_tup > 0,2}}, log VACUUM có "0 removable"/"nonremovable" và {{oldest xmin}}, {{age(relfrozenxid)}} > 150 triệu (cảnh báo), {{pg_stat_progress_vacuum}} removed vs nonremovable. Đưa quy tắc review: "job này có transaction nào dài hơn 5 phút không? Nếu có, chia lô/checkpoint". Kiểm thử job với staging lớn và mock client chậm để đảm bảo checkpoint/chunk hoạt động; chạy lại idempotent và đo p95.
+
+### Phòng ngừa
+- Quy tắc code: batch job dữ liệu không được một transaction dài nhiều giờ; mặc định chia lô 20.000–50.000 dòng, COMMIT mỗi lô, có checkpoint và idempotent. Chỉ dùng REPEATABLE READ/SERIALIZABLE khi thật cần và giới hạn thời gian.
+- Cấu hình DB: {{idle_in_transaction_session_timeout='5min'}} theo role, {{statement_timeout}}/{{lock_timeout}} hợp lý, Hikari {{leakDetectionThreshold}} cho connection treo; trên PostgreSQL 17+ cân nhắc {{transaction_timeout}}.
+- Monitoring/alert: {{xact_age}}, {{state='idle in transaction'}}, {{n_dead_tup/n_live_tup}}, {{age(relfrozenxid)}}, {{oldest xmin}} trong log VACUUM, {{pg_stat_progress_vacuum}}. Dashboard top transaction theo tuổi và application_name.
+- Runbook: cách tìm pid/xmin, khi nào terminate an toàn (batch idempotent, đã kiểm checkpoint/side-effect), VACUUM (ANALYZE) và pg_repack; chạy lại job từ checkpoint và đối soát số dòng.
+- Kiểm thử: stress job với 5 triệu dòng, đo thời gian mỗi lô/xact_age, chạy lại sau khi terminate giữa chỗ để chứng minh idempotent/checkpoint; theo dõi bloat sau 7 ngày.
+
+> Senior tip: **active không có nghĩa là sắp xong.** Transaction 9h30 vẫn giữ khoá/snapshot và làm VACUUM 0 removable dù không có ai "idle". Khi thấy {{xact_age}} lớn, hãy hỏi: transaction này có đang làm việc hữu ích từng phút hay chỉ giữ một snapshot? Nếu là batch, hãy chia lô; nếu là request người dùng, hãy tìm nguyên nhân chậm và đặt timeout. Đừng dùng {{idle_in_transaction_session_timeout}} như biện pháp duy nhất cho mọi transaction dài.
+
+### Lỗi hay gặp
+- Nghĩ transaction active là không giữ gì: active vẫn giữ khoá/snapshot/xmin; chỉ idle in transaction mới là trạng thái chờ client.
+- Chỉ tăng HikariCP pool hoặc thêm index: pool/index không giải quyết transaction dài và xmin horizon; bloat quay lại.
+- Chạy {{VACUUM FULL}} ngay: khóa bảng, không sửa gốc; nếu cần thu hồi đĩa, cân nhắc pg_repack online sau khi đã xử lý transaction.
+- Chỉ terminate job mà không sửa code: job sẽ lại một transaction dài, bloat và xact_age tái diễn.
+- Tăng {{autovacuum_max_workers}}/{{vacuum_cost_limit}} vô hạn: autovacuum vẫn không thể xoá tuple bị xmin horizon chặn; cần giải phóng snapshot trước.
+### Trả lời mẫu khi phỏng vấn
+"Job đối soát mở một transaction REPEATABLE READ lúc 02:00 và chỉ COMMIT lúc 11:30, nên giữ xmin 765432109 trong 9h30. Hai connection là active, không idle in transaction, nên idle_in_transaction_session_timeout không chạm. Job cập nhật 5 triệu dòng, tạo dead tuple; VACUUM 03:00/06:00/09:00 đều 0 removable/11,8 triệu nonremovable, heap phình 9,4 lên 14,8 GB và age(relfrozenxid) 189 triệu. Tôi terminate 48211 để rollback, VACUUM ANALYZE bỏ 10,2 triệu dead, còn 1,6 triệu, và pg_repack nếu cần đĩa. Lâu dài tôi chia job thành 250 lô 20.000 dòng, mỗi lô READ COMMITTED và COMMIT, có checkpoint reconcile_checkpoint và upsert idempotent; nếu cần snapshot toàn bộ thì stage dữ liệu qua bảng có commit rồi xử lý từng batch, không giữ một snapshot dài. Tôi đặt idle_in_transaction_session_timeout 5 phút làm lưới an toàn, trên PostgreSQL 17+ dùng transaction_timeout 1 giờ hoặc app-level watchdog theo xact_age, và alert xact_age > 10 phút, n_dead_tup ratio, age(relfrozenxid) > 150 triệu. Tôi cũng không tăng pool hay VACUUM FULL vì gốc là transaction giữ quá lâu."
+`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: job giữ một transaction REPEATABLE READ 9h30, xmin/backend_xmin 765432109, active chứ không idle; VACUUM 0 removable/11.842.311 nonremovable, heap 14.820 MB, age(relfrozenxid) 189.442.110',
+      'Dẫn chứng đúng: pid 48211/48212 active, xact_age 09:31:12, bắt đầu 02:00, cùng xmin 765432109; log VACUUM 03:00/06:00/09:00 "0 removable" và "oldest xmin = 765432109 (held by pid 48211)"; job @Transactional REPEATABLE_READ, chỉ COMMIT một lần',
+      'Giải thích đúng cơ chế: transaction dài giữ snapshot/xmin, khoá thuộc transaction; active không có nghĩa sắp COMMIT; idle_in_transaction_session_timeout chỉ áp cho idle in transaction; VACUUM không co file',
+      'Đề xuất sửa đúng: terminate 48211, VACUUM (ANALYZE) reservation (removed 10.248.871, còn 1.593.440), pg_repack nếu cần đĩa; chunking 20.000/lô, COMMIT mỗi lô, checkpoint reconcile_checkpoint, upsert idempotent, hai pha nếu cần snapshot, watchdog/transaction_timeout, alert xact_age',
+      'Có phòng ngừa: quy tắc không batch job một transaction nhiều giờ, idle_in_transaction_session_timeout/statement_timeout/lock_timeout, monitoring xact_age/n_dead_tup ratio/age(relfrozenxid)/oldest xmin, runbook terminate an toàn và chạy lại từ checkpoint'
+    ],
+    tags: ['postgresql', 'long-transaction', 'repeatable-read', 'xmin-horizon', 'vacuum', 'bloat', 'chunking', 'batch-job'],
+  },
+  {
+  id: 'lab-sql-123',
+  category: 'sql',
+  title: 'Báo cáo tháng 11 chậm 48 giây sau khi backfill thay 120 dòng bằng 1,8 triệu: statistics cũ và Nested Loop',
+  level: 'senior',
+  scenario: `**Bối cảnh.** NhatotMart là chuỗi bán lẻ/tạp hóa chạy service báo cáo {{inventory-reporting}} (Spring Boot 3.3, Hibernate 6.4, Java 17, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{order_fact}} lưu **12.400.000 dòng** (~6,8 GB heap + 1,9 GB index) từ 01/2024 tới 11/2026, cột {{id}} khóa chính, {{order_id}}, {{channel_id}} (8 kênh), {{created_at}}, {{amount}} numeric(12,2), {{status}}. Bảng danh mục {{channel}} chỉ có **8 dòng**. Báo cáo "Doanh thu theo kênh tháng 11/2026" chạy mỗi sáng 09:07 với câu: SELECT c.name, sum(f.amount), count(*) FROM order_fact f JOIN channel c ON c.id = f.channel_id WHERE f.created_at >= '2026-11-01' AND f.created_at < '2026-12-01' GROUP BY c.name.
+
+**Sự cố.** Đêm 15/12, job {{replace-nov-2026}} phát hiện pipeline tháng 11 chỉ có 120 dòng (lỗi cập nhật nguồn) và thay bằng dữ liệu mới: một transaction chạy {{DELETE FROM order_fact WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01';}} (120 dòng) rồi {{COPY order_fact (...) FROM STDIN}} với **1.800.000 dòng**, COMMIT lúc 09:05:42. Bảng sau khi thay có **14.199.880 dòng** (12.400.000 - 120 + 1.800.000). 09:06:15 DBA chạy {{VACUUM order_fact}} (18 giây, 0 dòng dead bị loại) nhưng không kèm {{ANALYZE}}. Báo cáo 09:07:10 vẫn dùng thống kê cũ: EXPLAIN ANALYZE 09:15 cho planner ước **120 dòng**, thực tế **1.800.000 dòng**, chọn **Nested Loop** 8 vòng × 225.000 dòng, Execution Time **48,2 giây**. CPU RDS 88%, nhiều API đọc {{order_fact}} khác cũng chậm. Điều đã thử, không ăn: thêm index (đã có {{idx_order_fact_created}}), tăng {{work_mem}}, restart DB — plan và thời gian gần như không đổi. Hãy tìm gốc và đề xuất sửa.
+
+**Việc bạn có.** Bốn artifact: EXPLAIN ANALYZE lúc 09:15, snapshot thống kê/cấu hình sau khi thay, log job replace + VACUUM + cấu hình, và EXPLAIN sau khi ANALYZE. Hãy giải thích vì sao một lần thay lớn làm thống kê cũ sai nặng, vì sao {{VACUUM}} không đủ, và sửa ngắn hạn/dài hạn (kèm {{autovacuum_analyze_scale_factor}} theo bảng).`,
+  artifacts: [
+    {
+      name: 'explain-before-report.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 09:15:10 +07, RDS nhatotmart-reporting-primary (PostgreSQL 15.6)
+nhatot=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.name, sum(f.amount) AS revenue, count(*) AS cnt
+FROM order_fact f
+JOIN channel c ON c.id = f.channel_id
+WHERE f.created_at >= '2026-11-01' AND f.created_at < '2026-12-01'
+GROUP BY c.name;
+                                                              QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=... rows=8 width=48) (actual time=48210.4..48211.2 rows=8 loops=1)
+   Group Key: c.name
+   ->  Nested Loop  (cost=0.43..3120.50 rows=120 width=40) (actual time=0.085..48110.2 rows=1800000 loops=1)
+         ->  Seq Scan on channel c  (cost=0.00..1.08 rows=8 width=32) (actual time=0.012..0.030 rows=8 loops=1)
+         ->  Index Scan using idx_order_fact_created on order_fact f  (cost=0.43..0.95 rows=15 width=24) (actual time=0.045..48100.2 rows=225000 loops=8)
+               Index Cond: ((created_at >= '2026-11-01 00:00:00+07') AND (created_at < '2026-12-01 00:00:00+07'))
+               Filter: (channel_id = c.id)
+               Rows Removed by Filter: 0
+               Buffers: shared hit=1248112 read=318444
+ Planning Time: 0.912 ms
+ Execution Time: 48210.442 ms
+ (10 rows)
+
+Time: 48211.104 ms
+-- rows ước lượng 120, thực tế 1.800.000 (lệch 15.000 lần).
+-- Nested Loop 8 vòng (8 kênh), mỗi vòng Index Scan trả 225.000 dòng (8 x 225.000 = 1.800.000).
+-- Index Scan trên created_at quét cả khoảng tháng cho MỖI kênh, rồi Filter channel_id = c.id.`,
+    },
+    {
+      name: 'pg-stats-after-replace.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 09:20 +07, RDS nhatotmart-reporting-primary
+nhatot=# SELECT relname, n_live_tup, n_dead_tup, last_vacuum, last_analyze, last_autoanalyze, n_mod_since_analyze
+FROM pg_stat_user_tables WHERE relname IN ('order_fact','channel');
+   relname    | n_live_tup  | n_dead_tup |          last_vacuum           |          last_analyze           |         last_autoanalyze         | n_mod_since_analyze
+--------------+-------------+------------+-------------------------------+---------------------------------+---------------------------------+---------------------
+ order_fact   |  14199880  |          0 | 2026-12-15 09:06:18.114 +07    | 2026-11-30 02:10:44.117 +07      | 2026-11-30 02:10:44.117 +07      |            1800120
+ channel      |          8 |          0 | 2026-12-10 03:00:00.000 +07    | 2026-12-10 03:00:00.000 +07      | 2026-12-10 03:00:00.000 +07      |                   0
+-- order_fact: 14.199.880 dòng sống = 12.400.000 - 120 (DELETE) + 1.800.000 (COPY).
+-- last_vacuum 15/12 09:06:18 là VACUUM thuần, KHÔNG kèm ANALYZE; last_analyze/last_autoanalyze vẫn 30/11.
+-- n_mod_since_analyze = 1.800.120 (120 DELETE + 1.800.000 INSERT).
+
+nhatot=# SELECT relname, reloptions
+FROM pg_class WHERE relname IN ('order_fact','channel');
+   relname   |                                            reloptions
+------------+--------------------------------------------------------------------------------------------------
+ order_fact  | {autovacuum_analyze_scale_factor=0.05,autovacuum_analyze_threshold=50000}
+ channel     |
+-- Ngưỡng autoanalyze hiệu dụng = 50.000 + 0,05 x 12.400.000 ≈ 670.000 thay đổi.
+-- n_mod_since_analyze 1.800.120 > 670.000 nên autoanalyze ĐÃ ĐỦ điều kiện; report chạy 09:07:10,
+-- 88 giây sau COMMIT 09:05:42, trước khi autovacuum lên lượt/chạy.
+
+nhatot=# SELECT attname, n_distinct, most_common_vals, array_length(histogram_bounds, 1) AS hist_bounds
+FROM pg_stats WHERE tablename = 'order_fact' AND attname IN ('channel_id','created_at');
+   attname    | n_distinct |                          most_common_vals                           | hist_bounds
+--------------+------------+--------------------------------------------------------------------+-------------
+ channel_id   |          8 | {1,2,3,4,5,6,7,8}                                                  |
+ created_at   |      61204 | {2026-11-15 21:14:02+07}                                            |
+-- Thống kê cũ 30/11: khoảng 2026-11-01..30/11 chỉ có 120 dòng (histogram/MCV phản ánh đúng dữ liệu cũ).
+-- Sau backfill 1,8 triệu dòng tháng 11, chưa có ANALYZE nên thống kê vẫn là bản 30/11.`,
+    },
+    {
+      name: 'replace-and-config.log',
+      lang: 'text',
+      content: `-- 2026-12-15 09:00 -> 09:20 +07, job replace-nov-2026 và vận hành
+2026-12-15 09:05:00.104 INFO  [replace-nov] c.n.ReplaceNovJob : start replace month=2026-11 source=legacy-order-feed
+2026-12-15 09:05:00.220 DEBUG [replace-nov] o.h.SQL : BEGIN
+2026-12-15 09:05:00.244 DEBUG [replace-nov] o.h.SQL : DELETE FROM order_fact WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01'
+2026-12-15 09:05:01.002 INFO  [replace-nov] c.n.ReplaceNovService : deleted 120 rows for 2026-11
+2026-12-15 09:05:01.100 DEBUG [replace-nov] o.h.SQL : COPY order_fact (id, order_id, channel_id, created_at, amount, status) FROM STDIN
+2026-12-15 09:05:41.998 INFO  [replace-nov] c.n.ReplaceNovService : copied 1800000 rows
+2026-12-15 09:05:42.010 DEBUG [replace-nov] o.h.SQL : COMMIT
+2026-12-15 09:05:42.100 INFO  [replace-nov] c.n.ReplaceNovJob : done deleted=120 inserted=1800000 elapsed=42s
+
+-- 2026-12-15 09:06:15 -> 09:06:33, DBA chạy VACUUM thuần (KHÔNG ANALYZE)
+2026-12-15 09:06:15.118 UTC [4410] LOG:  vacuum database nhatotmart
+2026-12-15 09:06:15.220 UTC [4410] INFO:  vacuuming order_fact
+2026-12-15 09:06:33.001 UTC [4410] LOG:  VACUUM order_fact
+         INFO:  pages: 882113, removed: 0, remain: 882113, skipped: 0
+         tuples: 14199880 are dead, 0 removed, 14199880 remain
+-- Lưu ý: VACUUM không chạy ANALYZE. last_analyze vẫn 2026-11-30.
+
+-- 2026-12-15 09:07:10 report bắt đầu; 09:15:10 xong (48,2 giây)
+2026-12-15 09:07:10.104 INFO  [report] c.n.ChannelReportJob : start month=2026-11
+2026-12-15 09:15:10.500 INFO  [report] c.n.ChannelReportJob : done elapsed=480.4s cpu=88%
+
+-- Cấu hình DB/role:
+nhatot=# SHOW autovacuum_analyze_scale_factor;
+ autovacuum_analyze_scale_factor
+--------------------------------
+ 0.05
+nhatot=# SHOW autovacuum_analyze_threshold;
+ autovacuum_analyze_threshold
+-----------------------------
+ 50000
+nhatot=# SHOW autovacuum_naptime;
+ autovacuum_naptime
+-------------------
+ 60
+nhatot=# SHOW autovacuum_max_workers;
+ autovacuum_max_workers
+-----------------------
+ 3
+nhatot=# SHOW default_statistics_target;
+ default_statistics_target
+--------------------------
+ 100
+-- Runbook replace-nov hiện chỉ có bước VACUUM, không có ANALYZE; không đặt scale_factor riêng cho order_fact.
+
+-- Code job (rút gọn):
+-- @Transactional
+-- public void replaceNov(LocalDate month) {
+--     jdbc.update("DELETE FROM order_fact WHERE created_at >= ? AND created_at < ?", start, end);
+--     jdbc.update("COPY order_fact (...) FROM STDIN", copyStream); // 1.800.000 dòng
+--     // hết method -> COMMIT; không có ANALYZE sau khi commit
+-- }`,
+    },
+    {
+      name: 'explain-after-1005.txt',
+      lang: 'text',
+      content: `-- 2026-12-15 10:05-10:07 +07, DBA sửa và kiểm chứng
+nhatot=# ALTER TABLE order_fact SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 20000);
+ALTER TABLE
+nhatot=# ANALYZE order_fact;
+ANALYZE
+-- ANALYZE mất 11.420 s (11 giây 420 ms) trên 14.199.880 dòng.
+
+nhatot=# SELECT attname, n_distinct, most_common_vals, array_length(histogram_bounds, 1) AS hist_bounds
+FROM pg_stats WHERE tablename = 'order_fact' AND attname IN ('channel_id','created_at');
+   attname    | n_distinct |                          most_common_vals                           | hist_bounds
+--------------+------------+--------------------------------------------------------------------+-------------
+ channel_id   |          8 | {1,2,3,4,5,6,7,8}                                                  |
+ created_at   |      61204 | {2026-11-15 21:14:02+07}                                            |
+-- Histogram created_at giờ có 101 mốc và tháng 11/2026 phản ánh đúng 1,8 triệu dòng.
+
+nhatot=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.name, sum(f.amount) AS revenue, count(*) AS cnt
+FROM order_fact f
+JOIN channel c ON c.id = f.channel_id
+WHERE f.created_at >= '2026-11-01' AND f.created_at < '2026-12-01'
+GROUP BY c.name;
+                                                            QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=18210.44..18210.52 rows=8 width=48) (actual time=1812.4..1813.0 rows=8 loops=1)
+   Group Key: c.name
+   ->  Hash Join  (cost=1.20..18210.10 rows=1800000 width=40) (actual time=120.4..1780.2 rows=1800000 loops=1)
+         Hash Cond: (c.id = f.channel_id)
+         ->  Seq Scan on channel c  (cost=0.00..1.08 rows=8 width=32) (actual time=0.012..0.030 rows=8 loops=1)
+         ->  Hash  (cost=1.20..1.20 rows=1800000 width=24) (actual time=110.2..110.2 rows=1800000 loops=1)
+               Buckets: 2048  Batches: 1  Memory Usage: 104321kB
+               ->  Index Scan using idx_order_fact_created on order_fact f  (cost=0.43..18210.10 rows=1800000 width=24) (actual time=0.210..1600.4 rows=1800000 loops=1)
+                     Index Cond: ((created_at >= '2026-11-01 00:00:00+07') AND (created_at < '2026-12-01 00:00:00+07'))
+                     Buffers: shared hit=1801122 read=12044
+ Planning Time: 0.741 ms
+ Execution Time: 1850.214 ms
+ (12 rows)
+
+-- rows ước lượng 1.800.000 khớp thực tế; Nested Loop đã đổi sang Hash Join (loops=1).`,
+    },
+  ],
+  questions: [
+    'Vì sao sau khi DELETE 120 dòng và COPY 1,8 triệu dòng, planner vẫn ước 120 dòng và chọn Nested Loop dù bảng có 14.199.880 dòng? Dẫn chứng từ {{last_analyze}}, {{n_mod_since_analyze}} và {{pg_stats}}.',
+    'Vì sao VACUUM 09:06 (0 dòng dead bị loại) không làm mới thống kê, và làm sao autoanalyze vẫn đủ điều kiện nhưng chưa kịp chạy cho báo cáo 09:07?',
+    'Bạn sửa ngắn hạn và dài hạn thế nào? Vì sao cần cả ANALYZE lẫn {{autovacuum_analyze_scale_factor}} theo bảng, và cách nào để không tái diễn khi còn backfill/replace lớn tiếp theo?',
+  ],
+  hints: [
+    'last_analyze/last_autoanalyze 2026-11-30, n_mod_since_analyze 1.800.120, last_vacuum 15/12 09:06:18 là VACUUM thuần. VACUUM dọn dead tuple/visibility map, không lấy mẫu hay cập nhật pg_statistic; chỉ ANALYZE mới làm điều đó.',
+    'Ngưỡng autoanalyze = 50.000 + 0,05 x 12.400.000 ≈ 670.000; n_mod 1.800.120 > ngưỡng nên autoanalyze đủ điều kiện, nhưng report bắt đầu 09:07:10, 88 giây sau COMMIT, trước khi autovacuum chạy. Với backfill lớn, đừng chờ autovacuum: chạy ANALYZE tường minh trong runbook.',
+    'Sửa ngay: ANALYZE order_fact (plan Hash Join ~1,85 giây). Dài hạn: ALTER TABLE order_fact SET (autovacuum_analyze_scale_factor=0.01, autovacuum_analyze_threshold=20000) (ngưỡng ~20.000 + 0,01 x 14,2 triệu ≈ 162.000), thêm ANALYZE vào runbook sau mọi replace/backfill, cảnh báo last_analyze cũ/n_mod gần ngưỡng, và dùng VACUUM (ANALYZE) khi cần cả bloat lẫn stats.',
+  ],
+  answer: `**Tóm tắt:** Job {{replace-nov-2026}} thay 120 dòng tháng 11 bằng 1.800.000 dòng trong một transaction và COMMIT lúc 09:05:42, nhưng chỉ chạy {{VACUUM}} (không {{ANALYZE}}) lúc 09:06. Thống kê vẫn là bản 30/11, ước 120 dòng cho tháng 11, nên planner chọn **Nested Loop** 8 vòng × 225.000 dòng = 1.800.000 dòng, Execution Time **48,2 giây**. {{VACUUM}} không cập nhật thống kê; {{ANALYZE}} mới làm việc đó. Sửa ngay: {{ANALYZE order_fact}} (plan Hash Join, ~1,85 giây). Dài hạn: đặt {{autovacuum_analyze_scale_factor=0.01}} và {{autovacuum_analyze_threshold=20000}} cho bảng, đưa ANALYZE vào runbook sau mọi replace/backfill, và cảnh báo {{last_analyze}} cũ / {{n_mod_since_analyze}} gần ngưỡng.
+
+### Nguyên nhân gốc, từng bước
+1. **09:05:00–09:05:42**: job chạy một transaction với {{DELETE}} 120 dòng tháng 11 và {{COPY}} 1.800.000 dòng mới. Đây là 1.800.120 modification (120 DELETE + 1.800.000 INSERT), nên {{n_mod_since_analyze}} tăng lên 1.800.120. Bảng sống tăng từ 12.400.000 lên 14.199.880 dòng.
+2. **09:06:15–09:06:33**: DBA chạy {{VACUUM order_fact}} (không ANALYZE). VACUUM dọn dead tuple và cập nhật visibility map, nhưng không lấy mẫu hay cập nhật phân phối; log ghi "removed: 0" vì DELETE chỉ 120 dòng và đã được xử lý, còn {{last_analyze}} vẫn 2026-11-30. Nhiều người nghĩ "đã VACUUM sau khi nạp là stats mới" — sai.
+3. **09:07:10**: báo cáo bắt đầu. {{pg_stat_user_tables}} cho {{last_analyze}}/{{last_autoanalyze}} = 2026-11-30 02:10:44, {{n_mod_since_analyze}} = 1.800.120; {{pg_class.reloptions}} cho {{autovacuum_analyze_scale_factor=0.05, autovacuum_analyze_threshold=50000}}. Ngưỡng autoanalyze hiệu dụng là 50.000 + 0,05 × 12.400.000 ≈ **670.000**; 1.800.120 > 670.000 nên autoanalyze **đủ điều kiện**, nhưng report chạy 88 giây sau COMMIT, trước khi autovacuum lên lượt/chạy. Đây là cửa sổ rủi ro của mọi backfill lớn nếu không ANALYZE tường minh.
+4. **09:15:10**: {{EXPLAIN ANALYZE}} cho planner ước **120 dòng** cho tháng 11 (thống kê cũ: khoảng 01–30/11 chỉ 120 dòng), nên chọn **Nested Loop**: outer là {{channel}} (8 dòng), inner là {{Index Scan using idx_order_fact_created}} với ước lượng 15 dòng mỗi vòng; thực tế mỗi vòng trả 225.000 dòng và {{Filter: channel_id = c.id}} khớp; 8 × 225.000 = 1.800.000 dòng, 48.210 ms.
+5. **Sau khi {{ANALYZE order_fact}}** (10:05): histogram {{created_at}} có 101 mốc và phản ánh đúng 1.800.000 dòng tháng 11; planner ước 1.800.000, đổi sang **Hash Join** → 1.850 ms. {{ALTER TABLE ... SET (autovacuum_analyze_scale_factor=0.01, autovacuum_analyze_threshold=20000)}} làm ngưỡng tương lai ~20.000 + 0,01 × 14.199.880 ≈ 162.000, nên backfill 1,8 triệu sẽ kích hoạt autoanalyze gần như ngay nếu không chạy tay.
+
+### Dẫn chứng
+- Artifact 1: plan Nested Loop {{rows=120}} nhưng {{actual rows=1800000 loops=1}}; inner {{rows=225000 loops=8}}; Execution Time **48210,442 ms** (~48,2 giây); 8 × 225.000 = 1,8 triệu.
+- Artifact 2: {{n_live_tup = 14.199.880}}, {{n_dead_tup = 0}}, {{last_vacuum = 2026-12-15 09:06:18}} (VACUUM thuần), {{last_analyze/last_autoanalyze = 2026-11-30 02:10:44}}, {{n_mod_since_analyze = 1.800.120}}; {{reloptions}} scale 0,05/threshold 50.000; ngưỡng ~670.000; report 09:07:10 là 88 giây sau COMMIT.
+- Artifact 3: log replace 09:05:00–09:05:42 (DELETE 120, COPY 1.800.000, COMMIT); VACUUM 09:06:15–09:06:33 "removed: 0", không ANALYZE; cấu hình scale 0,05/threshold 50.000/naptime 60/workers 3/target 100; runbook chỉ có VACUUM, không có ANALYZE; code job có @Transactional và không ANALYZE sau commit.
+- Artifact 4: sau ALTER TABLE + ANALYZE, histogram created_at 101 mốc, plan Hash Join {{rows=1800000}} khớp thực tế, Execution Time **1850,214 ms**; ANALYZE mất 11,420 s.
+
+### Cách sửa
+**Ngắn hạn (15/12/2026, 10:05):**
+1. Chạy {{ANALYZE order_fact;}} (hoặc {{VACUUM (ANALYZE) order_fact;}} nếu cần cả dọn dead tuple và stats) rồi chạy lại EXPLAIN ANALYZE để xác nhận plan Hash Join và thời gian ~1,85 giây. Đừng tuyên bố xong khi chỉ thấy "VACUUM thành công".
+2. Kiểm tra {{pg_stat_user_tables.last_analyze}}/{{n_mod_since_analyze}} và {{pg_stats.created_at}} để xác nhận histogram phản ánh tháng 11. Nếu cần thu hồi không gian đĩa, VACUUM không co file; dùng {{pg_repack}} online ngoài giờ nếu bloat thật (trong vụ này bloat không phải gốc).
+3. Theo dõi báo cáo và các API đọc {{order_fact}} trong 30 phút; nếu plan còn Nested Loop/120 dòng, kiểm tra lại bảng/cột và chạy ANALYZE đúng bảng (không ANALYZE toàn database vô tội vạ).
+
+**Dài hạn:**
+1. Đặt ngưỡng analyze riêng cho bảng lớn: {{ALTER TABLE order_fact SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 20000);}} → ngưỡng ~20.000 + 0,01 × 14.199.880 ≈ **162.000** thay đổi, nên backfill 1,8 triệu sẽ kích hoạt autoanalyze gần như ngay. Với bảng rất lớn, có thể dùng 0,005/threshold 50.000, nhưng đừng để ngưỡng quá lớn như 0,5 (một backfill 1,8 triệu trên 3,6 triệu dòng có thể nằm dưới ngưỡng).
+2. Đưa {{ANALYZE}} vào runbook của mọi job replace/backfill/refresh: sau khi COMMIT, chạy {{ANALYZE}} trên bảng bị thay (hoặc {{VACUUM (ANALYZE)}} nếu cũng cần dọn). Với bulk load lớn, ANALYZE tường minh thường nhanh và dự đoán hơn là chờ autovacuum. Ghi rõ thứ tự: commit → ANALYZE → kiểm tra plan/EXPLAIN trên dữ liệu thật.
+3. Trong bảo trì, dùng {{VACUUM (ANALYZE)}} thay vì {{VACUUM}} đơn thuần khi mục đích là cả bloat lẫn stats; ghi rõ mục đích trong runbook. Tránh VACUUM/ANALYZE hàng giờ cao điểm; dời sang khung ít traffic hoặc chia lô/ngày.
+4. Tăng {{autovacuum_max_workers}} (nếu RAM/CPU cho phép) hoặc giảm tải VACUUM/ANALYZE bảng khác để worker trống cho bảng nóng; theo dõi {{pg_stat_progress_vacuum}}/{{pg_stat_progress_analyze}} và thời gian từng lượt. Đừng dùng {{autovacuum_naptime}} quá lớn.
+5. Theo dõi: {{last_analyze}}/{{last_autoanalyze}} của bảng lớn (alert > 7 ngày), {{n_mod_since_analyze}} so với ngưỡng hiệu dụng (alert khi > 50% ngưỡng), và tỉ lệ {{rows}} ước lượng/thực tế trong EXPLAIN ANALYZE (auto_explain hoặc log). Bật {{log_autovacuum_min_duration = 0}} hoặc ngưỡng thấp cho bảng lớn để thấy lịch sử.
+6. Nếu phân bố một cột rất lệch, cân nhắc {{ALTER TABLE ... ALTER COLUMN ... SET STATISTICS ...}} và extended statistics, nhưng trong vụ này gốc là thiếu ANALYZE sau replace, không phải target thấp.
+
+### Phòng ngừa
+- Quy tắc review: mọi bước replace/backfill/refresh lớn phải kèm ANALYZE (hoặc VACUUM ANALYZE) và một dòng kiểm tra plan trên dữ liệu production-size; runbook phải nói rõ "commit rồi ANALYZE", không chỉ "VACUUM".
+- Dashboard cho bảng lớn: {{last_analyze}}, {{last_autoanalyze}}, {{n_mod_since_analyze}}, ngưỡng hiệu dụng, số worker autovacuum/analyze đang bận; alert khi bảng > 10 triệu dòng có {{last_analyze}} cũ hơn 7 ngày hoặc {{n_mod_since_analyze}} > 50% ngưỡng.
+- Runbook maintenance: phân biệt rõ VACUUM / ANALYZE / VACUUM ANALYZE; lịch chạy tránh giờ cao điểm; ghi elapsed để phát hiện ANALYZE treo/quá 30 phút; sau ANALYZE chạy lại báo cáo trọng yếu và so sánh plan/time.
+- Theo dõi plan của báo cáo trọng yếu bằng {{auto_explain}} (log_min_duration) và cảnh báo khi plan có Nested Loop với {{rows}} ước lượng lệch thực tế > 10–100 lần.
+- Giữ {{default_statistics_target}} hợp lý (mặc định 100) và không đặt 1 cho toàn database; nếu cần target cao cho cột cụ thể, dùng {{SET STATISTICS}} theo cột.
+
+> Senior tip: **VACUUM không phải ANALYZE — và một backfill lớn làm thống kê cũ sai rất nhanh.** Trong artifact này, {{VACUUM}} 18 giây "thành công" nhưng {{last_analyze}} vẫn 30/11, và plan sai 15.000 lần. Khi đọc EXPLAIN ANALYZE, hãy so sánh {{rows}} ước lượng với {{actual rows}} trước khi tìm index; nếu lệch bậc, câu hỏi đầu tiên là "lần ANALYZE nào, và vì sao chưa chạy?".
+
+### Lỗi hay gặp
+- Nghĩ VACUUM đã chạy là stats mới: sai, ANALYZE là việc riêng.
+- Chỉ tăng {{work_mem}} hoặc thêm index: plan vẫn Nested Loop vì ước lượng 120 dòng sai, không phải vấn đề bộ nhớ hay thiếu index.
+- Chạy ANALYZE một lần rồi không đặt ngưỡng/runbook: backfill lớn tiếp theo sẽ tái diễn.
+- Giảm scale_factor quá mức (ví dụ 0,001) khiến ANALYZE chạy liên tục và tốn I/O; phải cân bằng với bảng và tần suất nạp.
+### Trả lời mẫu khi phỏng vấn
+"Báo cáo tháng 11 mất 48,2 giây sau khi job thay 120 dòng cũ bằng 1,8 triệu dòng. Job commit 09:05:42, DBA chỉ VACUUM 09:06 (không ANALYZE), nên last_analyze vẫn 30/11 và n_mod_since_analyze 1,8 triệu. Planner ước 120 dòng, chọn Nested Loop 8 vòng × 225.000 dòng, thực tế 1,8 triệu. Tôi chạy ANALYZE order_fact, plan chuyển Hash Join còn ~1,85 giây, đặt autovacuum_analyze_scale_factor 0,01/threshold 20.000 (ngưỡng ~162.000), đưa ANALYZE vào runbook sau mọi replace/backfill, và cảnh báo last_analyze cũ hoặc n_mod_since_analyze gần ngưỡng. Tôi cũng không tăng work_mem hay thêm index làm cách sửa gốc vì gốc là ước lượng sai."
+`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: DELETE 120 + COPY 1.800.000 tạo 1.800.120 modification nhưng chỉ VACUUM (không ANALYZE); last_analyze/last_autoanalyze 2026-11-30, nên planner ước 120 và chọn Nested Loop 8 × 225.000 = 1.800.000, 48,2 giây',
+      'Dẫn chứng đúng: n_live_tup 14.199.880, n_mod_since_analyze 1.800.120, last_vacuum 15/12 09:06:18 (VACUUM thuần, removed 0), reloptions scale 0,05/threshold 50.000 (ngưỡng ~670.000), report 09:07:10 là 88 giây sau COMMIT, plan rows=120 actual 1.800.000 loops=8, Execution 48.210 ms',
+      'Giải thích đúng cơ chế: VACUUM dọn dead tuple/visibility map không cập nhật pg_statistic; ANALYZE mới lấy mẫu dựng MCV/histogram; autoanalyze đủ điều kiện nhưng chưa chạy trước report; VACUUM không co file',
+      'Đề xuất sửa đúng: ANALYZE order_fact ngay (plan Hash Join ~1,85 giây), ALTER TABLE SET (autovacuum_analyze_scale_factor=0.01, autovacuum_analyze_threshold=20000) (ngưỡng ~162.000), ANALYZE trong runbook sau replace/backfill, tránh VACUUM dài giờ cao điểm',
+      'Có phòng ngừa/monitoring: alert last_analyze > 7 ngày và n_mod_since_analyze > 50% ngưỡng, theo dõi pg_stat_progress_analyze, auto_explain lệch rows, runbook phân biệt VACUUM/ANALYZE/VACUUM ANALYZE'
+    ],
+    tags: ['postgresql', 'analyze', 'autovacuum', 'vacuum', 'statistics', 'planner', 'nested-loop', 'backfill'],
+  },
 );
-
-
-
