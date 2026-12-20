@@ -14,6 +14,10 @@
  * returns a session_token. Later turns and the summary need that token: HMAC-signed, bound to the
  * user, valid for SESSION_MINUTES and MAX_TURNS candidate answers — so one quota unit = one interview.
  *
+ *   { action: 'tts', session_token, text, voice, rate?, pitch? }   → { audio: base64 mp3 }
+ *   { action: 'tts', sample: true, lang, voice, rate?, pitch? }     → reads a fixed sample (voice preview, no session)
+ * TTS uses Azure Speech (AZURE_SPEECH_KEY + AZURE_SPEECH_REGION, free F0 tier = 0.5M chars/month).
+ * It costs no AI quota; only whitelisted voices, ≤ TTS_MAX_CHARS per call.
  * Response (turn):    TURN_SCHEMA + { session_token, model }
  * Response (summary): SUMMARY_SCHEMA + { model }
  */
@@ -24,6 +28,65 @@ const { send, guard, charge, str } = require('./_lib');
 const { askJson, reply, clampScore, normalizeOut, aiConfigured } = require('./_claude');
 
 const SESSION_MINUTES = 90;
+const TTS_MAX_CHARS = 1500;
+// Azure neural voices offered in the picker (keep in sync with AZURE_VOICES in js/views/interview.js).
+// 'multi' voices read Vietnamese and English terms in one voice.
+const TTS_VOICES = {
+  'vi-VN-HoaiMyNeural': 'vi', 'vi-VN-NamMinhNeural': 'vi',
+  'en-US-AvaMultilingualNeural': 'multi', 'en-US-AndrewMultilingualNeural': 'multi',
+  'en-US-EmmaMultilingualNeural': 'multi', 'en-US-BrianMultilingualNeural': 'multi',
+  'en-US-AriaNeural': 'en', 'en-US-JennyNeural': 'en', 'en-US-GuyNeural': 'en', 'en-US-DavisNeural': 'en',
+  'en-GB-SoniaNeural': 'en', 'en-GB-RyanNeural': 'en', 'en-AU-NatashaNeural': 'en', 'en-AU-WilliamNeural': 'en',
+  'en-IN-NeerjaNeural': 'en', 'en-IN-PrabhatNeural': 'en',
+};
+const TTS_SAMPLE = {
+  vi: 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
+  en: 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
+};
+const xmlEsc = t => String(t).replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+const pct = (v, lo, hi, scale) => { const n = Math.min(hi, Math.max(lo, Number(v) || 1)); const p = Math.round((n - 1) * scale); return (p >= 0 ? '+' : '') + p + '%'; };
+
+/** Azure Speech REST → mp3 Buffer. Throws { status, code } on failure. */
+async function synthesize({ text, voice, lang, rate, pitch }) {
+  const kind = TTS_VOICES[voice];
+  const xmlLang = kind === 'vi' ? 'vi-VN' : voice.slice(0, 5);
+  let inner = '<prosody rate="' + pct(rate, 0.5, 2, 100) + '" pitch="' + pct(pitch, 0.5, 1.5, 50) + '">' + xmlEsc(text) + '</prosody>';
+  if (kind === 'multi') inner = '<lang xml:lang="' + (lang === 'en' ? 'en-US' : 'vi-VN') + '">' + inner + '</lang>';   // voice > lang > prosody
+  const ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="' + xmlLang + '"><voice name="' + voice + '">' + inner + '</voice></speak>';
+  const r = await fetch('https://' + process.env.AZURE_SPEECH_REGION + '.tts.speech.microsoft.com/cognitiveservices/v1', {
+    method: 'POST',
+    headers: {
+      'Ocp-Apim-Subscription-Key': process.env.AZURE_SPEECH_KEY,
+      'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+      'User-Agent': 'senior-java-prep',
+    },
+    body: ssml,
+  });
+  if (!r.ok) { const e = new Error('azure ' + r.status); e.status = r.status; throw e; }
+  return Buffer.from(await r.arrayBuffer());
+}
+
+async function handleTts(res, b, subject) {
+  if (!process.env.AZURE_SPEECH_KEY || !process.env.AZURE_SPEECH_REGION) return send(res, 503, { error: 'Server chưa cấu hình Azure Speech', code: 'tts_not_configured' });
+  const voice = String(b.voice || '');
+  if (!TTS_VOICES[voice]) return send(res, 400, { error: 'Giọng không hỗ trợ', code: 'bad_voice' });
+  const lang = b.lang === 'en' ? 'en' : 'vi';
+  let text;
+  if (b.sample) text = TTS_SAMPLE[lang];
+  else {
+    if (!verify(b.session_token, subject)) return send(res, 401, { error: 'Phiên phỏng vấn đã hết hạn', code: 'bad_session' });
+    text = String(b.text || '').trim().slice(0, TTS_MAX_CHARS);
+    if (!text) return send(res, 400, { error: 'Thiếu text' });
+  }
+  try {
+    const mp3 = await synthesize({ text, voice, lang, rate: b.rate, pitch: b.pitch });
+    return send(res, 200, { audio: mp3.toString('base64'), format: 'mp3' });
+  } catch (e) {
+    const quota = e.status === 429 || e.status === 403;
+    return send(res, quota ? 429 : 502, { error: quota ? 'Hết hạn mức Azure Speech tháng này' : 'Azure Speech lỗi', code: quota ? 'tts_quota' : 'tts_failed' });
+  }
+}
 const MAX_TURNS = 24;
 
 // ---------- session token ----------
@@ -243,6 +306,11 @@ function turnPrompt(config, transcript, elapsed) {
 
 // ---------- handler ----------
 module.exports = async function handler(req, res) {
+  if (req.body && req.body.action === 'tts' && secret()) {
+    const tctx = await guard(req, res, { maxPerMinute: 30 });
+    if (!tctx) return;
+    return handleTts(res, tctx.body, tctx.user ? tctx.user.id : 'owner');
+  }
   if (!aiConfigured()) return send(res, 503, { error: 'Server chưa cấu hình AI (OPENROUTER_API_KEY / GROQ_API_KEY / GEMINI_API_KEY…)', code: 'not_configured' });
   if (!secret()) return send(res, 503, { error: 'Server chưa cấu hình khoá phiên phỏng vấn', code: 'not_configured' });
   const ctx = await guard(req, res, { maxPerMinute: 20 });
@@ -283,4 +351,4 @@ module.exports = async function handler(req, res) {
   return reply(res, outcome, r => shapeTurn(r, token, answers));
 };
 
-module.exports._test = { sign, verify, normalize, alignHireSignal, shapeSummary, shapeTurn, TURN_SCHEMA, SUMMARY_SCHEMA };
+module.exports._test = { synthesize, TTS_VOICES, sign, verify, normalize, alignHireSignal, shapeSummary, shapeTurn, TURN_SCHEMA, SUMMARY_SCHEMA };

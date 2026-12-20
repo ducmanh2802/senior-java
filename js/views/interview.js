@@ -83,7 +83,8 @@
       'interview.voiceTest': '🔊 Nghe thử', 'interview.voiceNone': 'Trình duyệt không có giọng đọc, interviewer chỉ hiện chữ.',
       'interview.voiceEdgeHint': 'Mẹo: mở bằng Microsoft Edge để có giọng Natural (HoaiMy, NamMinh) nghe như người thật; Chrome chỉ có giọng máy.',
       'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
-      'interview.voicePitch': 'Trầm ↔ Trong', 'interview.voiceRate': 'Chậm ↔ Nhanh', 'interview.voiceReset': 'Mặc định', 'interview.voiceUsing': 'Đang dùng: {v} ({n} giọng trên máy)',
+      'interview.voicePitch': 'Trầm ↔ Trong', 'interview.voiceRate': 'Chậm ↔ Nhanh', 'interview.voiceReset': 'Mặc định', 'interview.voiceEngineAzure': '☁️ Azure (giống người thật)', 'interview.voiceEngineBrowser': '🖥️ Trình duyệt',
+      'interview.voiceAzureOff': 'Server chưa cấu hình Azure Speech, đang dùng giọng trình duyệt.', 'interview.voiceAzureUsing': 'Đang dùng: {v} (Azure, chạy trên mọi trình duyệt)', 'interview.voiceAzureErr': 'Giọng Azure lỗi, tạm dùng giọng trình duyệt.', 'interview.voiceUsing': 'Đang dùng: {v} ({n} giọng trên máy)',
       'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} câu trả lời, bắt đầu {date}',
       'interview.signIn': 'đăng nhập',
@@ -208,7 +209,8 @@
       'interview.voiceTest': '🔊 Preview', 'interview.voiceNone': 'Your browser has no speech voices; the interviewer is shown as text only.',
       'interview.voiceEdgeHint': 'Tip: open in Microsoft Edge for Natural voices that sound human; Chrome only has robotic ones.',
       'interview.voiceSampleVi': 'Chào bạn, mình là interviewer hôm nay. Bạn thêm read replica để giảm tải đọc, vậy bạn xử lý replication lag thế nào?',
-      'interview.voicePitch': 'Deep ↔ Bright', 'interview.voiceRate': 'Slow ↔ Fast', 'interview.voiceReset': 'Default', 'interview.voiceUsing': 'Using: {v} ({n} voices on this device)',
+      'interview.voicePitch': 'Deep ↔ Bright', 'interview.voiceRate': 'Slow ↔ Fast', 'interview.voiceReset': 'Default', 'interview.voiceEngineAzure': '☁️ Azure (human-like)', 'interview.voiceEngineBrowser': '🖥️ Browser',
+      'interview.voiceAzureOff': 'Azure Speech is not configured on the server; using browser voices.', 'interview.voiceAzureUsing': 'Using: {v} (Azure, works in every browser)', 'interview.voiceAzureErr': 'Azure voice failed; using the browser voice for now.', 'interview.voiceUsing': 'Using: {v} ({n} voices on this device)',
       'interview.voiceSampleEn': 'Hi, I will be your interviewer today. Walk me through how you would handle replication lag after adding a read replica.',
       'interview.resumeMeta': '{n} answers, started {date}',
       'interview.signIn': 'sign in',
@@ -388,26 +390,88 @@
   const voiceLabel = v => (genderOf(v) === 'female' ? '♀ ' : genderOf(v) === 'male' ? '♂ ' : '') +
     (isMulti(v) ? '🌐 ' : '') + v.name.replace(/^(Microsoft|Google)\s+/, '').replace(/\s+-\s+.*$/, '') + ' · ' + v.lang;
 
+  // Azure neural voices (server: TTS_VOICES in api/interview.js). [name, kind, gender, label]; kind 'multi' = reads vi + en in one voice.
+  const AZURE_VOICES = [
+    ['vi-VN-HoaiMyNeural', 'vi', 'female', 'HoaiMy · Việt'], ['vi-VN-NamMinhNeural', 'vi', 'male', 'NamMinh · Việt'],
+    ['en-US-AvaMultilingualNeural', 'multi', 'female', 'Ava · đa ngôn ngữ'], ['en-US-AndrewMultilingualNeural', 'multi', 'male', 'Andrew · đa ngôn ngữ'],
+    ['en-US-EmmaMultilingualNeural', 'multi', 'female', 'Emma · đa ngôn ngữ'], ['en-US-BrianMultilingualNeural', 'multi', 'male', 'Brian · đa ngôn ngữ'],
+    ['en-US-AriaNeural', 'en', 'female', 'Aria · US'], ['en-US-JennyNeural', 'en', 'female', 'Jenny · US'],
+    ['en-US-GuyNeural', 'en', 'male', 'Guy · US'], ['en-US-DavisNeural', 'en', 'male', 'Davis · US'],
+    ['en-GB-SoniaNeural', 'en', 'female', 'Sonia · UK'], ['en-GB-RyanNeural', 'en', 'male', 'Ryan · UK'],
+    ['en-AU-NatashaNeural', 'en', 'female', 'Natasha · AU'], ['en-AU-WilliamNeural', 'en', 'male', 'William · AU'],
+    ['en-IN-NeerjaNeural', 'en', 'female', 'Neerja · India'], ['en-IN-PrabhatNeural', 'en', 'male', 'Prabhat · India'],
+  ];
+  const azureFits = (v, lang) => lang === 'en' ? v[1] !== 'vi' : v[1] !== 'en';
+  function azureVoice(lang) {
+    const named = AZURE_VOICES.find(v => v[0] === vpref['az_' + lang] && azureFits(v, lang));
+    if (named) return named;
+    const g = vpref.gender === 'male' ? 'male' : 'female';
+    return AZURE_VOICES.find(v => v[1] === lang && v[2] === g);
+  }
+  let azureOk = null;                      // null = untried, false = server not configured
+  const audioCache = new Map();            // replaying a line costs no extra Azure characters
+  const useAzure = () => vpref.engine !== 'browser' && azureOk !== false;
+
   const tts = {
     ok: 'speechSynthesis' in window,
     muted: false,
     speaking: false,
+    lastError: '',
     _onChange: null,
     _run: 0,
+    _audio: null,
+    _finish: null,
     _notify() { if (this._onChange) try { this._onChange(); } catch (e) { /* ignore */ } },
-    speak(text, lang, onEnd) {
-      if (!this.ok || this.muted) { this.speaking = false; this._notify(); if (onEnd) onEnd(); return; }
+    /** opts: { token } (session line, Azure) or { sample: true } (voice preview, Azure). Without either: browser voice. */
+    speak(text, lang, onEnd, opts) {
+      opts = opts || {};
+      this._halt();
+      const run = ++this._run;                              // a newer speak() ends this one
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true; if (this._finish === finish) this._finish = null;
+        if (run === this._run) { this.speaking = false; this._notify(); }
+        if (onEnd) onEnd();
+      };
+      this._finish = finish;
+      if (this.muted) { finish(); return; }
+      const browser = () => { if (run === this._run && !finished) this._speakBrowser(text, lang, finish, run); };
+      if (!useAzure() || !(opts.token || opts.sample)) { browser(); return; }
+      const code = lang === 'en' ? 'en' : 'vi';
+      const voice = azureVoice(code)[0];
+      const rate = vpref.rate || 1, pitch = vpref.pitch || 1;
+      const key = [voice, rate, pitch, opts.sample ? 'sample:' + code : text].join('|');
+      this.speaking = true; this._notify();
+      const got = audioCache.has(key) ? Promise.resolve(audioCache.get(key))
+        : App.ai.interview.tts(opts.sample ? { sample: true, lang: code, voice, rate, pitch } : { session_token: opts.token, text, lang: code, voice, rate, pitch })
+          .then(r => {
+            const url = 'data:audio/mpeg;base64,' + r.audio;
+            audioCache.set(key, url);
+            if (audioCache.size > 40) audioCache.delete(audioCache.keys().next().value);
+            return url;
+          });
+      got.then(url => {
+        if (run !== this._run || finished) return;
+        azureOk = true; this.lastError = '';
+        const a = new Audio(url);
+        this._audio = a;
+        a.onended = () => { if (this._audio === a) this._audio = null; finish(); };
+        a.onerror = () => { if (this._audio === a) this._audio = null; browser(); };
+        a.play().catch(() => { if (this._audio === a) this._audio = null; browser(); });
+      }).catch(e => {
+        if (e && e.code === 'tts_not_configured') azureOk = false;
+        else this.lastError = App.t('interview.voiceAzureErr');
+        browser();
+      });
+    },
+    _speakBrowser(text, lang, done, run) {
+      if (!this.ok) { done(); return; }
       speechSynthesis.cancel();
-      const run = ++this._run;                              // a newer speak() or cancel() ends this one
       const enVoice = voiceFor('en'), viVoice = voiceFor('vi');
       // English sessions, a multilingual voice, or no English voice: one utterance. Otherwise split vi / en runs.
       const single = lang === 'en' || !enVoice || viVoice && isMulti(viVoice);
       const parts = single ? [{ lang: lang === 'en' ? 'en' : 'vi', text }] : splitLang(text);
-      let finished = false;
-      const done = () => {
-        if (finished || run !== this._run) return;
-        finished = true; this.speaking = false; this._notify(); if (onEnd) onEnd();
-      };
       if (!parts.length) { done(); return; }
       parts.forEach((p, i) => {
         const u = new SpeechSynthesisUtterance(p.text);
@@ -422,8 +486,17 @@
         speechSynthesis.speak(u);                           // queued: plays in order
       });
     },
-    stop() { if (this.ok) speechSynthesis.cancel(); this.speaking = false; this._notify(); },
-  };
+    _halt() {
+      if (this.ok) speechSynthesis.cancel();
+      if (this._audio) { const a = this._audio; this._audio = null; a.onended = a.onerror = null; a.pause(); }
+    },
+    stop() {
+      this._halt();
+      const f = this._finish; this._finish = null;
+      this.speaking = false; this._notify();
+      if (f) f();                                           // as before: stopping counts as "finished speaking"
+    },
+  };;
 
   App.registerView('interview', {
     get title() { return App.t('interview.title'); },
@@ -436,27 +509,42 @@
       const pref = { lang: 'vi', level: 'senior', minutes: 20, persona: 'friendly', mode: 'topics', topics: ['core', 'spring', 'db'], company: '' };
 
       function voiceField() {
-        if (!tts.ok) return '';
         const g = vpref.gender || 'auto';
+        const engineChips = '<div class="chips" data-voice-engine>' + [['azure', 'voiceEngineAzure'], ['browser', 'voiceEngineBrowser']].map(([v, k]) =>
+          '<button type="button" class="chip' + ((vpref.engine || 'azure') === v ? ' active' : '') + '" data-v="' + v + '">' + esc(App.t('interview.' + k)) + '</button>').join('') + '</div>';
+        const genderChips = '<div class="chips" data-voice-gender>' + [['auto', 'voiceAuto'], ['female', 'voiceFemale'], ['male', 'voiceMale']].map(([v, k]) =>
+          '<button type="button" class="chip' + (g === v ? ' active' : '') + '" data-v="' + v + '">' + esc(App.t('interview.' + k)) + '</button>').join('') + '</div>';
+        const slider = (key, label, min, max, val) => '<label class="iv-voice-pick"><small class="muted">' + esc(App.t('interview.' + label)) +
+          ' <b data-voice-val="' + key + '">' + Number(val).toFixed(2) + '×</b></small><input type="range" data-voice-num="' + key + '" min="' + min + '" max="' + max +
+          '" step="0.05" value="' + val + '" aria-label="' + esc(App.t('interview.' + label)) + '"></label>';
+        const sliderRow = () => '<div class="row iv-voice-row">' + slider('pitch', 'voicePitch', 0.5, 1.5, vpref.pitch || 1) + slider('rate', 'voiceRate', 0.7, 1.6, vpref.rate || 1.02) +
+          '<button type="button" class="btn sm" data-act="voice-reset">' + esc(App.t('interview.voiceReset')) + '</button></div>';
+        if (useAzure()) {
+          const code = pref.lang === 'en' ? 'en' : 'vi';
+          const cur = azureVoice(code);
+          const list = AZURE_VOICES.filter(v => azureFits(v, code) && (g === 'auto' || v[2] === g));
+          const label = App.t(code === 'en' ? 'interview.voiceEnOnly' : 'interview.voiceVi');
+          return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' + engineChips + genderChips +
+            '<div class="row iv-voice-row"><label class="iv-voice-pick"><small class="muted">' + esc(label) + '</small><select class="select" data-voice="az_' + code + '" aria-label="' + esc(label) + '">' +
+            list.map(v => '<option value="' + v[0] + '"' + (v[0] === cur[0] ? ' selected' : '') + '>' + (v[2] === 'female' ? '♀ ' : '♂ ') + esc(v[3]) + '</option>').join('') + '</select></label>' +
+            '<button type="button" class="btn sm" data-act="voice-test">' + esc(App.t('interview.voiceTest')) + '</button></div>' + sliderRow() +
+            '<small class="muted iv-voice-using">' + esc(App.t('interview.voiceAzureUsing', { v: cur[3] })) + '</small></div>';
+        }
+        if (!tts.ok) return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' + engineChips + '<small class="muted">' + esc(App.t('interview.voiceNone')) + '</small></div>';
         const select = (lang, label) => {
           const list = voicesFor(lang).filter(v => g === 'auto' || genderOf(v) === g || !genderOf(v));
           return '<label class="iv-voice-pick"><small class="muted">' + esc(label) + '</small><select class="select" data-voice="' + lang + '" aria-label="' + esc(label) + '">' +
             '<option value="">' + esc(App.t('interview.voiceBest')) + '</option>' +
             list.map(v => '<option value="' + esc(v.name) + '"' + (v.name === vpref[lang] ? ' selected' : '') + '>' + esc(voiceLabel(v)) + '</option>').join('') + '</select></label>';
         };
-        const slider = (key, label, min, max, val) => '<label class="iv-voice-pick"><small class="muted">' + esc(App.t('interview.' + label)) +
-          ' <b data-voice-val="' + key + '">' + Number(val).toFixed(2) + '×</b></small><input type="range" data-voice-num="' + key + '" min="' + min + '" max="' + max +
-          '" step="0.05" value="' + val + '" aria-label="' + esc(App.t('interview.' + label)) + '"></label>';
         const all = speechSynthesis.getVoices();
         const natural = voicesFor(pref.lang).some(v => voiceRank(v) === 0);
-        return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' +
-          '<div class="chips" data-voice-gender>' + [['auto', 'voiceAuto'], ['female', 'voiceFemale'], ['male', 'voiceMale']].map(([v, k]) =>
-            '<button type="button" class="chip' + (g === v ? ' active' : '') + '" data-v="' + v + '">' + esc(App.t('interview.' + k)) + '</button>').join('') + '</div>' +
+        return '<div class="iv-field"><label>' + App.t('interview.voiceLabel') + '</label>' + engineChips +
+          (azureOk === false && vpref.engine !== 'browser' ? '<small class="muted">' + esc(App.t('interview.voiceAzureOff')) + '</small>' : '') + genderChips +
           (all.length ? '<div class="row iv-voice-row">' +
             (pref.lang === 'en' ? select('en', App.t('interview.voiceEnOnly')) : select('vi', App.t('interview.voiceVi')) + select('en', App.t('interview.voiceEn'))) +
             '<button type="button" class="btn sm" data-act="voice-test">' + esc(App.t('interview.voiceTest')) + '</button></div>' +
-            '<div class="row iv-voice-row">' + slider('pitch', 'voicePitch', 0.5, 1.5, vpref.pitch || 1) + slider('rate', 'voiceRate', 0.7, 1.6, vpref.rate || 1.02) +
-            '<button type="button" class="btn sm" data-act="voice-reset">' + esc(App.t('interview.voiceReset')) + '</button></div>' : '') +
+            sliderRow() : '') +
           (all.length ? '<small class="muted">' + esc(App.t('interview.voiceUsing', { v: (voiceFor(pref.lang === 'en' ? 'en' : 'vi') || { name: '—' }).name, n: all.length })) + '</small>' : '') +
           (!all.length ? '<small class="muted">' + esc(App.t('interview.voiceNone')) + '</small>'
             : !natural ? '<small class="muted">' + esc(App.t('interview.voiceEdgeHint')) + '</small>' : '') +
@@ -733,7 +821,7 @@ saveSession(s);
           tts.speak(r.say, s.config.lang, () => {
             if (s && s.done) finish();
             else if (handsFree && !mic) listen();
-          });
+          }, { token: s.token });
         } catch (e) {
           setBusy(false);
           status((e && e.code === 'quota_exceeded' ? quotaError() : App.ui.error(e)) + (e.code === 'bad_session' || e.code === 'session_full' ? ' <button class="btn sm" data-act="end">' + App.t('interview.viewScore') + '</button>' : ''));
@@ -857,12 +945,14 @@ saveSession(s);
 
       // ---------- events ----------
       function onClick(e) {
+        const ve = e.target.closest('[data-voice-engine] .chip');
+        if (ve) { vpref.engine = ve.dataset.v; saveVoice(); setup(); return; }
         const vg = e.target.closest('[data-voice-gender] .chip');
-        if (vg) { vpref.gender = vg.dataset.v; vpref.vi = ''; vpref.en = ''; saveVoice(); setup(); return; }
+        if (vg) { vpref.gender = vg.dataset.v; vpref.vi = ''; vpref.en = ''; vpref.az_vi = ''; vpref.az_en = ''; saveVoice(); setup(); return; }
         if (e.target.closest('[data-act="voice-reset"]')) { delete vpref.pitch; delete vpref.rate; saveVoice(); setup(); return; }
         if (e.target.closest('[data-act="voice-test"]')) {
           const m = tts.muted; tts.muted = false;
-          tts.speak(App.t(pref.lang === 'en' ? 'interview.voiceSampleEn' : 'interview.voiceSampleVi'), pref.lang);
+          tts.speak(App.t(pref.lang === 'en' ? 'interview.voiceSampleEn' : 'interview.voiceSampleVi'), pref.lang, () => { const u = root.querySelector('.iv-voice-using'); if (u && tts.lastError) u.textContent = tts.lastError; else if (u && azureOk === false && vpref.engine !== 'browser') setup(); }, { sample: true });
           tts.muted = m; return;
         }
         const chip = e.target.closest('[data-pref] .chip');
@@ -878,7 +968,7 @@ saveSession(s);
           topic.classList.toggle('active'); return;
         }
         const say = e.target.closest('[data-say]');
-        if (say && s) { const t = s.transcript[Number(say.dataset.say)]; if (t) { const m = tts.muted; tts.muted = false; tts.speak(t.text, s.config.lang); tts.muted = m; } return; }
+        if (say && s) { const t = s.transcript[Number(say.dataset.say)]; if (t) { const m = tts.muted; tts.muted = false; tts.speak(t.text, s.config.lang, null, { token: s.token }); tts.muted = m; } return; }
         const act = e.target.closest('[data-act]');
         if (!act) return;
         switch (act.dataset.act) {

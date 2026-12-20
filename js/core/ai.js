@@ -250,6 +250,8 @@
     interview: {
       turn: p => call('interview', Object.assign({ action: 'turn' }, p)),
       summary: p => call('interview', Object.assign({ action: 'summary' }, p)),
+      /** Azure neural TTS → { audio: base64 mp3 }. p = {session_token, text, voice, lang, rate?, pitch?} or {sample: true, lang, voice}. Codes: tts_not_configured, tts_quota, bad_voice. */
+      tts: p => call('interview', Object.assign({ action: 'tts' }, p)),
     },
   };
 
