@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-20",
+  "intro": "Cuối tuần ít tin mới: Spring Integration vá 3 CVE (có RCE ở REST Control Bus) và siết cách tin cậy package khi deserialize JSON, Spring Cloud 2025.1.6 vá 8 CVE cho nhánh Boot 4.0, Spring AI Agent thêm giao thức A2A, và Kubernetes v1.38 cho đặt UID chủ sở hữu file trong volume mà không cần init container chạy root.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring Integration 7.2.1, 7.1.4, 7.0.9: vá 3 CVE, siết trusted packages khi deserialize JSON",
+      "title": "Spring Integration 7.2.1, 7.1.4 and 7.0.9 Available",
+      "url": "https://spring.io/blog/2026/12/18/spring-integration-7-2-1-available",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Ba bản vá Spring Integration ra ngày 18/12/2026; 7.0.9 là bản OSS cuối cùng của nhánh 7.0.x. Bản vá sửa ba CVE: allowlist deserialize JSON không kiểm tra kiểu mảng và generic, so khớp tiền tố package khiến package con bị tin cậy ngầm, và lỗi type confusion ở REST Control Bus cho phép thực thi mã từ xa. Từ nay trusted package phải khớp chính xác, package con phải liệt kê tường minh.",
+      "why": "Nếu hệ thống tích hợp (message, file, HTTP inbound) dùng Spring Integration, đây là lỗ hổng deserialize và RCE cần vá sớm. Thay đổi trusted package có thể làm app hiện tại lỗi sau khi nâng cấp.",
+      "interview_q": "Vì sao deserialize dữ liệu không tin cậy nguy hiểm, và bạn thiết kế allowlist kiểu dữ liệu thế nào để vừa an toàn vừa không phá tương thích khi nâng cấp?",
+      "related": ["security-001"],
+      "tags": ["spring", "security", "cve"]
+    },
+    {
+      "title_vi": "Spring Cloud 2025.1.6 (Oakwood): vá 8 CVE cho Gateway, Config, Commons",
+      "title": "Spring Cloud 2025.1.6 (aka Oakwood) Has Been Released",
+      "url": "https://spring.io/blog/2026/12/18/spring-cloud-2025-1-6-has-been-released",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Nhánh Oakwood dựa trên Spring Boot 4.0.11 nhận bản vá song song với 2026.0.1. Tám CVE được sửa: Gateway (lộ dữ liệu LocalResponseCache, chèn Forwarded header qua Host, path traversal với gRPC, DoS do dùng nhiều bộ nhớ, lộ thông tin cho người dùng đặc quyền), Config (bypass kiểm tra chữ ký webhook, log injection) và Commons (allow-list busenv của Spring Cloud Bus). Dùng BOM spring-cloud-dependencies 2025.1.6.",
+      "why": "Team còn ở Spring Boot 4.0.x chưa chuyển lên 4.2 vẫn có đường nâng bản vá, không phải nhảy phiên bản lớn. Gateway và Config nằm ở biên hệ thống nên rủi ro cao.",
+      "interview_q": "Bạn đang chạy Spring Cloud Gateway bản cũ và có CVE mới. Bạn quyết định nâng bản vá hay nhảy lên release train mới, dựa trên tiêu chí nào?",
+      "related": ["microservices-001"],
+      "tags": ["spring-cloud", "gateway", "cve"]
+    },
+    {
+      "title_vi": "Spring AI Agent hỗ trợ giao thức A2A: gọi và công bố agent qua mạng",
+      "title": "Spring AI Agent meets A2A: calling and exposing agents across the network",
+      "url": "https://spring.io/blog/2026/12/17/spring-ai-agent-meets-a2a",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring AI Agent hỗ trợ Agent2Agent (A2A) 1.0, xây trên A2A Java SDK. Phía client dùng A2ARemoteAgent từ Agent Card như một node trong graph, mặc định JSON-RPC và timeout 5 phút. Phía server bọc agent bằng ConvertingAgent, khai báo AdvertisedAgent và công bố card tại /.well-known/agent-card.json. Task A2A tương ứng một run, contextId tương ứng session; trạng thái input-required là run bị ngắt để người dùng trả lời tiếp. Các module A2A còn ở mức incubating.",
+      "why": "Agent nội bộ viết bằng Java có thể giao tiếp với agent viết bằng framework hay ngôn ngữ khác qua chuẩn chung, thay vì tích hợp riêng từng cặp. Cần cân nhắc vì module còn thử nghiệm.",
+      "interview_q": "So sánh MCP và A2A: giao thức nào dùng để agent gọi tool, giao thức nào để agent gọi agent, và bạn xử lý bước cần con người xác nhận ở agent từ xa thế nào?",
+      "related": ["ai-001"],
+      "tags": ["spring-ai", "a2a", "agent"]
+    },
+    {
+      "title_vi": "Kubernetes v1.38: đặt UID chủ sở hữu file trong volume, bỏ init container chạy root",
+      "title": "Kubernetes v1.38: A Better Way to Configure File Owner of Volume Files",
+      "url": "https://kubernetes.io/blog/2026/12/18/kubernetes-v1-38-atomic-write-volume-user-fields-beta/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "File trong volume configMap, secret, downwardAPI và projected luôn thuộc root, nên phần mềm đòi quyền sở hữu chặt (key file MongoDB, host key SSHD) phải dùng init container chạy root để chown, việc bị cấm bởi Pod Security Standard mức restricted. v1.38 thêm trường {{defaultUser}} cấp volume và {{user}} cấp từng item (item ưu tiên hơn). Tính năng ở mức beta, bật mặc định qua feature gate {{AtomicWriteVolumeUserFields}} (KEP-5936).",
+      "why": "Dev Java triển khai keystore, cert hoặc file cấu hình nhạy cảm từ Secret có thể bỏ workaround chown và vẫn tuân thủ policy restricted của cluster.",
+      "interview_q": "Container chạy non-root cần đọc file Secret với quyền chặt. Bạn cấu hình thế nào qua securityContext (fsGroup, defaultMode) và trường user mới này, và khi nào dùng cách nào?",
+      "related": ["devops-001"],
+      "tags": ["kubernetes", "security", "volume"]
+    },
+    {
+      "title_vi": "This Week in Spring (15/12/2026): Spring AI Agent, supply chain Java và bảo mật",
+      "title": "This Week in Spring - December 15th, 2026",
+      "url": "https://spring.io/blog/2026/12/15/this-week-in-spring-december-15th-2026",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Bản tổng hợp tuần: Spring AI Agent (thử nghiệm) có ModelGraphAgent dựng agent dạng graph có kiểu với checkpoint, tạm dừng chờ người, subagent và nhánh song song, đang xin phản hồi trước Spring AI 3.0 (dự kiến tháng 5/2027 theo một bài đăng mạng xã hội). Có bài về AI hỗ trợ tìm lỗ hổng trong Spring và các phụ thuộc, và bài cảnh báo chỉ quét CVE là chưa đủ vì gói độc hại không có CVE (gói bị đầu độc, tag GitHub Actions bị chiếm).",
+      "why": "Giúp nắm hướng đi của Spring AI và nhắc rằng chuỗi cung ứng phụ thuộc là rủi ro thật với dự án Java dùng nhiều thư viện.",
+      "interview_q": "Ngoài quét CVE, bạn bảo vệ chuỗi cung ứng build Java (Maven/Gradle, GitHub Actions) khỏi gói độc hại bằng những biện pháp nào?",
+      "related": ["security-001"],
+      "tags": ["spring", "supply-chain"]
+    }
+  ]
+}

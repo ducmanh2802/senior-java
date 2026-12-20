@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-20",
+  "intro": "Hôm nay không có nhiều tin Hà Nội mới trên công cụ tìm kiếm; tất cả 6 tin đều ở Hà Nội, trong đó 5 tin đã đăng các ngày trước nhưng vẫn mở (ghi \"vẫn mở\") và 1 tin mới của Alphaway (lương 32–37 triệu, hạn 31/12). Lưu ý Wiinvent hết hạn 21/12 và VNPAY hết hạn 25/12. Phần freelance hôm nay bỏ qua vì không truy cập được API của các sàn.",
+  "editor": "claude",
+  "items": [
+    {
+      "title": "Java Developer – sản phẩm ngân hàng",
+      "company": "Công ty CP Công nghệ Alphaway",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-xvi6598494",
+      "source": "Joboko",
+      "location": "Hà Nội (Hai Bà Trưng, Cầu Giấy)",
+      "level": "mid",
+      "salary": "32–37 triệu",
+      "skills": ["Java", "Spring Boot", "REST API", "Docker", "Kubernetes", "CI/CD", "Oracle", "SQL Server"],
+      "summary": "Phụ trách thiết kế và phát triển backend cho một sản phẩm ngân hàng, làm việc với BA để chốt yêu cầu và cung cấp API sạch cho frontend. Yêu cầu từ 3 năm Java và Spring Boot, có kinh nghiệm RESTful API, Docker, Kubernetes, CI/CD và cơ sở dữ liệu quan hệ lẫn NoSQL. Ưu tiên biết performance tuning, microservices và nghiệp vụ tài chính ngân hàng. Hạn nộp 31/12/2026.",
+      "prep": "Ôn Spring Boot, thiết kế REST API, tối ưu truy vấn SQL, Docker/K8s cơ bản và quy trình CI/CD. Chuẩn bị câu chuyện về tối ưu hiệu năng một API cụ thể.",
+      "topics": ["spring", "db", "devops", "banking"]
+    },
+    {
+      "title": "Java Backend Developer Senior (vẫn mở)",
+      "company": "Công ty TNHH MTV Công nghệ và Thương mại Wiinvent",
+      "url": "https://vn.joboko.com/viec-lam-java-backend-developer-senior-xvi6852944",
+      "source": "Joboko",
+      "location": "Hà Nội (Yên Hòa, Cầu Giấy)",
+      "level": "senior",
+      "salary": "35–45 triệu",
+      "skills": ["Java", "Spring Boot", "Kafka", "Microservices", "PostgreSQL", "Redis", "Elasticsearch", "Kubernetes"],
+      "summary": "Kỹ sư senior làm cầu nối giữa khách hàng và đội dev: phân tích yêu cầu, thiết kế giải pháp, viết tài liệu thiết kế, xây module backend và tích hợp bên thứ ba, review code và mentor. Yêu cầu 4–5 năm Java (ít nhất 2 năm Spring Boot), Kafka, microservices, event-driven, DB quan hệ và NoSQL. Hạn nộp 21/12/2026, trang cũng nêu tên một công ty khác ở phần đồng ý dữ liệu nên cần xác minh nhà tuyển dụng.",
+      "prep": "Ôn event-driven với Kafka (delivery semantics, idempotency), thiết kế microservices, caching Redis, Elasticsearch cơ bản. Chuẩn bị kinh nghiệm làm việc trực tiếp với khách hàng.",
+      "topics": ["microservices", "design", "spring", "db"]
+    },
+    {
+      "title": "Chuyên gia Lập trình Phần mềm (Java) – mảng Tài chính Ngân hàng (vẫn mở)",
+      "company": "Công ty CP Dịch vụ Công nghệ Tin học HPT",
+      "url": "https://vn.joboko.com/viec-lam-chuyen-gia-lap-trinh-phan-mem-java-xvi6880524",
+      "source": "Joboko",
+      "location": "Hà Nội (Đống Đa)",
+      "level": "senior",
+      "salary": "Thoả thuận",
+      "skills": ["Java", "Spring Boot", "Microservices", "Kafka", "RabbitMQ", "Oracle", "Redis", "AWS", "Docker"],
+      "summary": "Phát triển, nâng cấp, vận hành backend cho các dự án tài chính ngân hàng như quản lý tín dụng và tự động hoá quy trình. Công việc gồm thiết kế và tích hợp RESTful API, microservices, viết unit test, hỗ trợ SIT/UAT và vận hành production. Yêu cầu tối thiểu 3 năm, đọc hiểu tài liệu tiếng Anh. Hạn nộp 31/01/2027.",
+      "prep": "Ôn Spring Boot, Hibernate, tối ưu truy vấn, messaging (Kafka/RabbitMQ), thiết kế microservices và nghiệp vụ tín dụng ngân hàng.",
+      "topics": ["spring", "microservices", "banking", "jpa"]
+    },
+    {
+      "title": "Senior Java Developer (Good English) (vẫn mở)",
+      "company": "VMO – An ALTEN Company",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-good-english-xvi6812522",
+      "source": "Joboko",
+      "location": "Hà Nội (Cầu Giấy, onsite)",
+      "level": "senior",
+      "salary": "Thoả thuận",
+      "skills": ["Java", "Spring Boot", "Hibernate", "SOAP", "REST", "Kafka", "TIBCO EMS", "Oracle", "AWS"],
+      "summary": "Thiết kế, phát triển và bảo trì ứng dụng Java backend, phối hợp đội liên chức năng, xử lý sự cố và trao đổi với các bên liên quan kể cả nhà cung cấp bên ngoài. Yêu cầu từ 4 năm, mạnh Spring, Hibernate, JDBC, API SOAP và REST, messaging như TIBCO EMS hoặc Kafka, tiếng Anh tốt. Hạn nộp 01/01/2027.",
+      "prep": "Luyện trả lời phỏng vấn bằng tiếng Anh, ôn Spring/Hibernate, so sánh SOAP với REST, messaging và xử lý sự cố production.",
+      "topics": ["spring", "jpa", "api", "english"]
+    },
+    {
+      "title": "Expert, Software Engineer Java Backend (vẫn mở)",
+      "company": "Ngân hàng TMCP Kỹ Thương Việt Nam (Techcombank)",
+      "url": "https://vn.joboko.com/viec-lam-expert-software-engineer-java-backend-xvi6615504",
+      "source": "Joboko",
+      "location": "Hà Nội (D'Capitale, Trần Duy Hưng)",
+      "level": "lead",
+      "salary": "Thoả thuận",
+      "skills": ["Java", "Microservices", "Design Patterns", "Observability", "Concurrency", "Security"],
+      "summary": "Vị trí cấp quản lý kỹ thuật: thiết kế kiến trúc mức thấp, xây component hiệu quả, mở rộng được và an toàn, mentor kỹ sư, dẫn code review, tối ưu hệ thống production. Yêu cầu tối thiểu 5 năm, trong đó 2 năm làm team lead, nắm SOLID, design pattern, microservices, observability, hiệu năng và đồng thời. Hạn nộp 07/01/2027.",
+      "prep": "Ôn concurrency và JVM tuning, design pattern, observability (log, metric, trace), contract testing; chuẩn bị ví dụ dẫn dắt team và code review.",
+      "topics": ["concurrency", "jvm", "patterns", "architecture", "behavioral"]
+    },
+    {
+      "title": "Lập trình Java (Hệ sinh thái) (vẫn mở)",
+      "company": "Công ty CP Giải pháp Thanh toán Việt Nam (VNPAY)",
+      "url": "https://vn.joboko.com/viec-lam-lap-trinh-java-he-sinh-thai-xvi6854885",
+      "source": "Joboko",
+      "location": "Hà Nội (Láng Hạ, onsite)",
+      "level": "mid",
+      "salary": "Thoả thuận",
+      "skills": ["Java", "Spring", "PostgreSQL", "PL/SQL", "Redis", "Elasticsearch", "Kafka", "RabbitMQ", "Docker"],
+      "summary": "Xây dựng các dịch vụ trong hệ sinh thái VNPAY như đặt vé xem phim, đặt khách sạn, SDK viễn thông và chương trình khách hàng thân thiết cho ngân hàng, merchant. Cần Java và Spring vững, SQL/PL/SQL, PostgreSQL, NoSQL, message queue, Docker và dùng công cụ AI trong công việc. Tuyển 7 vị trí, hạn nộp 25/12/2026.",
+      "prep": "Ôn core Java, Spring, tối ưu SQL, Redis cache, Kafka/RabbitMQ và luồng thanh toán (idempotency, đối soát).",
+      "topics": ["spring", "db", "sql", "banking"]
+    }
+  ]
+}
