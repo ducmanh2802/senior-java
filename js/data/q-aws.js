@@ -12146,5 +12146,223 @@ Một hệ thống Java trên AWS hóa đơn nhảy từ 35.000 lên 42.000 USD/
     'Làm sao cắt chi phí NAT Gateway mà không làm hỏng subnet private?'
   ],
   tags: ['cost', 'Savings Plans', 'Spot', 'Graviton', 'rightsizing', 'NAT Gateway', 'budget', 'Cost Explorer']
+},
+{
+  id: 'aws-166',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người có API Spring Boot 24/7 nhưng một tính năng cần giữ 50.000 kết nối WebSocket và xuất file mất khoảng 20 phút. Bạn phân loại workload này, chọn ECS Fargate/EKS/Lambda cho từng phần, tính chi phí và quy trình vận hành thế nào?',
+  a: `**Tóm tắt:** Phần API 24/7 nên mặc định ECS Fargate; phần WebSocket 50.000 kết nối cũng nên chạy trên Fargate (hoặc EKS nếu công ty đã có platform Kubernetes) vì cần kết nối liên tục và không phù hợp mô hình request-response của Lambda; phần xuất file 20 phút tuyệt đối không chạy một lần trong Lambda vì giới hạn 15 phút, hãy đặt vào queue và chạy trên Fargate task hoặc EKS Job. Chi phí phải tính cả compute, load balancer, data transfer, log và thời gian vận hành, không chỉ giá compute; quyết định dựa trên workload, tải, cold start, giới hạn nền tảng và ai trực.
+
+### Hiểu nhanh
+Hãy tưởng tượng một nhà hàng. **API 24/7** giống quầy giao hàng luôn mở: có khách thì phục vụ, không khách vẫn phải giữ bếp và nhân viên. **WebSocket** giống một kênh nhắn tin liên tục: client và server giữ kết nối mở, mỗi người có thể gửi tin bất cứ lúc nào, không phải hỏi lại từng lần. **Xuất file 20 phút** giống một công đoạn trong bếp: cần máy và thời gian dài, có thể 50 file cùng lúc, nhưng không nấu xong mới trả khách. Ba loại việc này không nên dồn vào một mô hình chạy, vì mỗi loại có giới hạn và cách tính tiền khác nhau.
+
+### Thuật ngữ
+- **WebSocket**: giao thức hai chiều qua một kết nối TCP mở, khởi động bằng HTTP Upgrade rồi chuyển sang gửi frame lẫn nhau. Ví dụ: chat real-time, trơn đồ thị thị trường.
+- **Connection**: một kết nối giữa client và server. Mỗi kết nối tốn bộ nhớ cho session, buffer và file descriptor, không nhất thiết một thread riêng nếu server dùng NIO.
+- **ECS Fargate**: chạy container trên máy AWS quản lý, bạn khai báo CPU/memory, không quản OS, task chạy như một dịch vụ nếu muốn 24/7.
+- **EKS**: Kubernetes do AWS quản trị control plane; bạn quản pod/node hoặc dùng Fargate cho pod. Mạnh khi đã có team Kubernetes.
+- **Lambda**: hàm chạy theo sự kiện, mỗi môi trường xử lý một request/lần gọi, giới hạn 15 phút mỗi lần gọi, cold start với Java.
+- **Cold start**: lần gọi đầu phải tạo môi trường, nạp JVM và khởi động Spring, thường chậm hơn hẳn các lần sau.
+- **ALB/NLB**: load balancer layer 7 (HTTP/HTTPS, routing theo path/host) và layer 4 (TCP/UDP, giữ IP client). Cả hai đều có idle timeout; WebSocket cần đặt phù hợp.
+- **API Gateway WebSocket**: quản lý các kết nối WebSocket, gọi route $connect, $disconnect, $default cho mỗi tin nhắn; dữ liệu connectionId thường lưu ở DynamoDB.
+- **Presigned URL**: URL được ký bởi SDK/AWS, cho client tải hoặc tải lên S3 mà không cần đăng nhập trực tiếp vào S3, giới hạn theo thời gian và quyền.
+- **Visibility timeout**: thời gian SQS ẩn message sau khi nhận để consumer xử lý; nếu hết, message có thể hiện lại và bị xử lý trùng.
+
+### Cơ chế từng bước: cùng một service, ba nền tảng
+1. **Đóng gói và nơi chạy.** Fargate và EKS nhận Docker image; Lambda nhận JAR/container image hoặc handler. Vì sao: cách đóng gói quyết định CI/CD, kích thước ảnh và cách xử lý cold start. Với Spring Boot, image Fargate/EKS giữ JVM ấm sau khởi động; Lambda mỗi môi trường mới nạp lại context.
+2. **Kết nối WebSocket.** Server phải giữ kết nối mở, nhận frame, gửi broadcast, quản lý subscription. Fargate/EKS chạy service liền mạch sau ALB/NLB; Lambda qua API Gateway WebSocket vẫn giữ kết nối tại API Gateway, nhưng mỗi tin nhắn thường invoke Lambda và phải lưu connectionId. Vì sao: WebSocket là stateful về kết nối, không phải một request ngắn như HTTP.
+3. **Điều kiện lưu lượng.** 50.000 kết nối không đồng nghĩa 50.000 tin/giây. Nếu mỗi kết nối chỉ nhận vài tin/phút, chi phí chủ yếu là giữ kết nối và data transfer. Nếu mỗi kết nối gửi 1 tin/giây, tải message và concurrency tăng mạnh; Lambda có thể vượt giới hạn concurrency mặc định khoảng 1.000/region (có thể xin tăng) và tốn theo invocation. Vì sao: phải đo tin/giây, số client, băng thông và pattern broadcast trước khi chọn.
+4. **Xuất file 20 phút.** Lambda bị cắt sau 15 phút, nên một lần export 20 phút không thể chạy trong một invocation. Cách đúng: API nhận request, tạo job, đẩy vào SQS/queue, trả 202 cho client; worker Fargate (hoặc EKS Job) xử lý nhiều file, ghi incremental/multipart lên S3, cập nhật trạng thái; client kiểm tra job rồi tải qua presigned URL. Vì sao: tách ngắn vòng phản hồi khỏi tác vụ dài, cho retry, monitor và scale theo lượng file.
+5. **Scale và giới hạn.** Fargate scale theo CPU/memory/custom metric; mỗi task mới mở kết nối và bộ nhớ riêng. EKS scale pod theo HPA/cluster autoscaler, nhưng phức tạp hơn. Lambda scale nhanh theo concurrency nhưng có quota; API Gateway WebSocket có idle timeout mặc định ngắn (khoảng 5 phút) và có thể cấu hình dài hơn, vẫn phải kiểm tra giới hạn hiện hành. Vì sao: tải WebSocket ổn định và dài thời gian thường ưu tiên container; tải thưa, ngắn và nhiều sự kiện có thể ưu tiên Lambda.
+6. **Tính tiền.** Fargate/EKS tính theo thời gian chạy (vCPU-giây, GB-giây) dù có request hay không; Lambda tính theo request/thời gian/bộ nhớ. WebSocket thêm chi phí load balancer (LCU/connection), data transfer và log; export thêm storage S3, request, thời gian worker và có thể retry. Vì sao: cùng 50.000 client nhưng pattern tin nhắn quyết định chi phí; đừng so sánh chỉ giá compute.
+
+### Luồng xuất file 20 phút
+~~~seq
+title: Xuất file qua queue và worker
+actors: Client | API | Queue | Worker | S3
+Client -> API: POST /exports/123
+API -> Queue: publish job {exportId, params}
+Queue --> API: accepted 202 + jobId
+API -> Client: 202 + jobId
+Queue -> Worker: nhận job, visibility timeout > 20 phút
+Worker -> Worker: tạo file, ghi incremental
+Worker -> S3: upload multipart
+Worker -> API: cập nhật trạng thái READY
+Client -> API: GET /exports/123
+API --> Client: READY + presigned URL
+Client -> S3: tải file qua URL
+~~~
+
+### Bảng so sánh cho workload này
+| Tiêu chí | API 24/7 | WebSocket 50.000 | Export 20 phút |
+|---|---|---|---|
+| Nền tảng phù hợp | ECS Fargate (mặc định) | Fargate service, EKS nếu đã có K8s | Fargate task/worker hoặc EKS Job |
+| Lambda? | Không, cold start và giữ kết nối không phù hợp | Có thể với API Gateway WebSocket nếu tin thưa và chấp nhận quản lý connection | Không cho một lần 20 phút; có thể chia nhỏ qua Step Functions nhưng phức tạp |
+| Giới hạn chính | Thời gian task, connection pool DB | Bộ nhớ/connection per task, idle timeout LB, concurrency Lambda | 15 phút Lambda, thời gian worker, retry/idempotency |
+| Chi phí chủ đạo | Task 24/7 + ALB + log | Task 24/7 + LB + data transfer; Lambda theo message | Task theo giờ chạy + S3 + log; không theo request |
+| Vận hành team 6 người | Thấp | Trung bình (giám sát connection, backpressure) | Trung bình (job queue, DLQ, monitor) |
+
+### Chi phí minh hoạ (bậc độ lớn, dùng AWS Pricing Calculator để chốt)
+Giả định 50.000 kết nối WebSocket, mỗi kết nối khoảng 64 KB buffer/session → khoảng 3,2 GB chỉ cho dữ liệu kết nối, cộng overhead. Chạy 8 task Fargate 4 GB, mỗi task giữ ~6.250 kết nối, compute khoảng 300–400 USD/tháng, chưa ALB/NLB, data transfer và log. Nếu mỗi kết nối gửi 1 tin/giây, tải message và khả năng scale-out sẽ là yếu tố chính; nếu chỉ vài tin/phút, chi phí giữ kết nối chiếm ưu thế.
+Ví dụ export: 50 file/giờ trong 8 giờ/ngày, mỗi file 20 phút → 400 file/ngày × 20 phút ≈ 133 task giờ/ngày. Với 1 vCPU/4 GB Fargate giá trị khoảng 0,06 USD/giờ/task giờ, đây là khoảng 8 USD/ngày và ~240 USD/tháng nếu lặp 30 ngày, chưa tính S3, log và thời gian nhân công. Con số thay đổi theo region, kích thước task và tải thực tế; hãy đo trước khi cam kết.
+
+### Lỗi hay gặp
+- **Đặt cả WebSocket và export vào Lambda.** WebSocket có thể chạy qua API Gateway nhưng phải quản lý connection, idle timeout, retry và broadcast; export 20 phút vượt giới hạn 15 phút. Cách tránh: tách workload theo độ dài và trạng thái, không chọn một nền tảng cho tất cả.
+- **Quên idle timeout của load balancer.** WebSocket im lặng quá threshold bị ngắt, client phải reconnect; nếu LB cut giữa lúc gửi tin, dữ liệu có thể mất. Cách tránh: đặt idle timeout lớn hơn khoảng im lặng tối đa, thiết kế heartbeat/reconnect, kiểm tra giới hạn thật.
+- **Đếm 50.000 kết nối như 50.000 request.** Chi phí và giới hạn khác nhau; cần theo dõi số connection, tin/giây, băng thông, số task và memory per connection.
+- **Export không idempotent.** Client bấm lại hoặc worker retry tạo file trùng, tốn S3 và thời gian. Cách tránh: jobId/idempotency key, trạng thai PENDING/RUNNING/READY/FAILED, ghi key theo exportId, xóa file cũ nếu cần.
+- **Chỉ so sánh compute.** Thiếu ALB/NLB, data transfer, log, NAT/VPC endpoint và thời gian vận hành; có thể chọn rẻ hơn trên giấy nhưng đắt hơn trên thực tế.
+
+### Ví dụ đời thực
+Một công ty thương mại điện tử 6 người chạy API thanh toán và chat real-time. WebSocket 40.000 client, mỗi client gửi khoảng 2 tin/phút, cần trượt giá trong 200 ms. Ban đầu đặt 10 task Fargate 2 vCPU/4 GB sau ALB, cấu hình idle timeout 300 giây và heartbeat 25 giây. Một chức năng xuất hoá đơn 20 phút bị chạy trực tiếp trong Lambda, bị cắt giữa chừng và sinh file rác. Điều tra: CloudWatch thấy số connection tăng theo giờ cao điểm, memory per task 60–70%, Lambda có 2 lượt timeout 15 phút. Xử lý: giữ WebSocket trên Fargate, thêm autoscale theo active connection và custom metric; chuyển export sang SQS + 4 worker Fargate 1 vCPU/4 GB, ghi multipart lên S3, cập nhật job trong DynamoDB, dùng presigned URL. Kết quả: không còn timeout 15 phút, p99 broadcast giữ dưới 250 ms trong giờ cao điểm, chi phí export giảm vì chỉ trả worker khi có job, và team có runbook reconnect/heartbeat. Tổng chi phí tăng khoảng 15% nhưng dịch vụ ổn định hơn nhiều.
+
+> Senior tip: Đừng hỏi "ECS hay EKS hay Lambda" một mình. Hãy hỏi workload có cần giữ trạng thái/kết nối liên tục hay không, chạy bao lâu, tải thế nào, và ai trực. Với team 6 người, Fargate là mặc định cho API và WebSocket; chỉ thêm EKS khi đã có người/platform K8s thật, và chỉ dùng Lambda cho tác vụ ngắn, thưa, không giữ kết nối dài. Luôn đo connection, tin/giây, thời gian job và chi phí đầy đủ trước khi ra quyết định.
+`,
+  follow: [
+    'Khi nào bạn chọn API Gateway WebSocket thay vì Spring WebSocket trên Fargate?',
+    'Làm sao thiết kế heartbeat và reconnect để WebSocket không bị ngắt do idle timeout?',
+    'Export 20 phút có thể chia nhỏ qua Step Functions thế nào, và khi nào vẫn nên chọn Fargate task?'
+  ],
+  tags: ['ECS Fargate', 'EKS', 'Lambda', 'WebSocket', 'Spring Boot', 'long-running job', 'cost', 'team 6']
+},
+{
+  id: 'aws-167',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Bảng giao dịch DynamoDB đang dùng partition key merchantId. Một merchant lớn flash sale ghi 5.000 giao dịch/giây và gây hot partition, trong khi bảng vẫn còn capacity. Bạn đã có dữ liệu thật và không được downtime: làm sao đo hot partition, thiết kế key mới, backfill và chuyển đổi an toàn?',
+  a: `**Tóm tắt:** Hot partition xảy ra vì DynamoDB băm partition key và dồn nhiều giá trị cùng key vào một partition vật lý; mỗi partition có trần khoảng 1.000 WCU ghi/giây (và 3.000 RCU đọc/giây), nên 5.000 ghi/giây mỗi cái 1 KB dồn một key sẽ bị throttle dù bảng còn sức. Không sửa trực tiếp primary key, phải tạo bảng mới với key shard (ví dụ merchantId#0..9), ghi song song/backfill dữ liệu cũ, đo Contributor Insights và throttle, rồi chuyển dần đọc/ghi; giữ bảng cũ để rollback và xoá sau một thời gian.
+### Hiểu nhanh
+Hãy hình dung DynamoDB như một tủ hồ nhiều ngăn. Partition key quyết định hồ sơ nằm ở ngăn nào; sort key quyết định thứ tự trong ngăn. Nếu toàn bộ hồ sơ của một merchant nằm trong cùng một ngăn, ngăn đó dễ đầy và từ chối ghi, dù các ngăn khác còn trống. **Hot partition** là ngăn nóng đó. Sửa key không giống đổi nhãn trên cùng một tủ; DynamoDB primary key là cố định, nên phải tạo tủ mới, chuyển hồ sơ, rồi dừng dùng tủ cũ.
+
+### Thuật ngữ
+- **Partition key**: khóa chính quyết định item nằm ở partition nào; DynamoDB hash nó để chọn partition.
+- **Sort key**: khóa phụ sắp xếp item trong cùng partition, cho phép query theo khoảng.
+- **WCU**: Write Capacity Unit; thường 1 WCU cho một write strongly consistent 1 KB (write eventually consistent? ghi không có eventually consistent; 1 WCU = 1 item 1 KB write). Cần cẩn thận với item lớn: 1 KB vượt 1 WCU.
+- **Hot partition**: partition nhận vượt tải so với trần, gây throttle dù tổng bảng còn capacity.
+- **Backfill**: đọc dữ liệu cũ và ghi vào bảng mới để tạo bản sao/trang thiết kế mới.
+- **Dual-write**: ứng dụng ghi cả bảng cũ và mới trong giai đoạn chuyển tiếp, để không mất dữ liệu khi chưa chuyển xong.
+- **Idempotency**: cùng một request gửi lại không gây tác dụng hai lần; với DynamoDB dùng condition expression hoặc key duy nhất.
+- **Contributor Insights**: tính năng CloudWatch của DynamoDB chỉ ra partition/key tiêu thụ nhiều, giúp phát hiện hot key thay vì chờ throttle.
+- **GSI**: global secondary index, index phụ với key khác; cập nhật bất đồng bộ và có thể cũng hot hoặc làm tăng chi phí write.
+
+### Cơ chế từng bước: từ hot partition sang key shard
+1. **Vì sao merchantId nóng.** DynamoDB chia bảng thành nhiều partition dựa trên hash partition key. Nếu merchant A là merchant duy nhất ghi 5.000 giao dịch/giây, mọi item của A rơi vào cùng partition (hoặc ít partition nếu key có suffix). Partition đó chạm ~1.000 WCU/giây; item 1 KB cần 1 WCU/ghi, nên 5.000 WCU cần ít nhất 5 partition. Nếu chỉ 1 key, phần lớn request bị ProvisionedThroughputExceededException/throttle dù bảng có nhiều partition khác.
+2. **Vì sao không đổi key trực tiếp.** Primary key (partition key + sort key) là khóa định danh item và quyết định vị trí lưu; DynamoDB không có lệnh đổi primary key in-place. Phải tạo bảng mới, sao chép/ghi lại, rồi chuyển truy vấn. Đừng xóa bảng cũ ngay, vì cần rollback và đối chiếu.
+3. **Thiết kế key mới.** Với truy vấn theo merchant + thời gian, dùng pk = merchantId#<shard>, sk = createdAt#transactionId. Chọn shard từ hash ổn định của merchantId + transactionId (hoặc transactionId) để ghi dàn đều; đọc theo merchant cần fan-out sang N shard và gộp kết quả. Với 5.000 ghi/giây, N=10 đủ ~500 WCU/shard nếu mỗi item 1 KB; N càng lớn thì đọc fan-out nhiều hơn. Nếu merchant chỉ đột biến, có thể dùng N nhỏ cho merchant bình thường và tách merchant cực lớn sang bảng riêng, nhưng phức tạp tăng; team 6 người nên bắt đầu bằng N cố định 10 và đo.
+4. **Backfill an toàn.** Tạo bảng transactions_v2 cùng schema (và GSI nếu cần), bật tính năng backfill theo lô: đọc bảng cũ bằng Scan/Query có pagination (LastEvaluatedKey), ghi sang bảng mới bằng put có condition attribute_not_exists(sk) để gửi lại không ghi trùng. Chạy nhiều worker song song nhưng giới hạn tải đọc/ghi, lưu checkpoint (LastEvaluatedKey, thời điểm, số đã ghi) để resume. Đừng quên GSI: nếu bảng mới có GSI, mỗi item ghi cũng cập nhật GSI và tốn WCU/read; chọn GSI thật cần thiết, projection gọn, và đừng tạo GSI chỉ để backup.
+5. **Dual-write và cutover.** Trong giai đoạn chuyển, ứng dụng ghi cả bảng cũ và mới (hoặc ghi bảng cũ + dùng Streams để đưa sang mới). Cần đảm bảo nếu ghi bảng cũ thành công mà bảng mới thất bại thì có retry/alert và không commit giao dịch nghiệp vụ hai lần; nếu cần nguyên tử giữa hai bảng, dùng TransactWriteItems (giới hạn 100 item) hoặc outbox. Khi backfill xong và dual-write ổn định, chuyển read sang bảng mới theo tỉ lệ, sau đó write; giữ bảng cũ read-only để rollback. Chỉ xóa bảng cũ sau khi đã đối chiếu số item/tổng tiền và qua một retention an toàn.
+6. **Đo và ngưỡng.** Bật CloudWatch Contributor Insights trên bảng cũ/mới, theo dõi ThrottledRequests, WriteThrottleEvents, ConsumedWriteCapacityUnits, SuccessfulRequestLatency; xem top partition/key tiêu thụ. Đặt alarm trước khi throttle (ví dụ khi consumed/partition tiến gần 80% trần). Test bằng load simulation nhỏ trước khi backfill lớn; nếu dùng provisioned capacity, tính autoscaling và burst; on-demand linh hoạt nhưng chi phí theo ghi/đọc và có thể đắt ở tải cao ổn định. Đừng chỉ nhìn "table still has capacity": capacity tổng không có nghĩa partition đang nóng.
+7. **Chi phí và rủi ro.** Backfill tốn read/ghi theo số item; dual-write làm gấp đôi chi phí write trong lúc chuyển; GSI tăng write cost; fan-out đọc 10 shard có thể tốn read và latency; bảng cũ vẫn trả storage. Cần ước lượng trước và đặt ngân sách migration. Rủi ro chính: ghi trùng, mất item, lệch tổng tiền, schema/GSI khác nhau, và đọc fan-out quá chậm khi merchant lớn. Có thể chạy shadow read (đọc cả hai, so kết quả mẫu) để phát hiện lỗi trước khi cutover.
+
+### Mã Java: ghi có shard và điều kiện chống trùng (≤ 30 dòng)
+~~~java
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.*;
+import java.util.*;
+
+public class TxWrite {
+  static final int SHARDS = 10;
+
+  static String shard(String merchantId, String transactionId) {
+    int h = (merchantId + "|" + transactionId).hashCode();
+    return String.valueOf(Math.floorMod(h, SHARDS));
+  }
+
+  static void put(DynamoDbClient ddb, String merchantId, String txnId, String createdAt, long amount) {
+    String pk = merchantId + "#" + shard(merchantId, txnId);
+    String sk = createdAt + "#" + txnId;
+    Map<String, AttributeValue> item = new HashMap<>();
+    item.put("pk", AttributeValue.builder().s(pk).build());
+    item.put("sk", AttributeValue.builder().s(sk).build());
+    item.put("transactionId", AttributeValue.builder().s(txnId).build());
+    item.put("amount", AttributeValue.builder().n(Long.toString(amount)).build());
+    try {
+      ddb.putItem(b -> b.tableName("transactions_v2").item(item)
+          .conditionExpression("attribute_not_exists(sk)"));
+    } catch (ConditionalCheckFailedException e) {
+      // client gửi lại cùng transactionId: bỏ qua, không ghi trùng
+    }
+  }
 }
+~~~
+
+### Ví dụ đời thực
+Một sàn thương mại có merchant A flash sale 5.000 giao dịch/giây, mỗi giao dịch ~1 KB. Bảng cũ dùng merchantId, bảng có 20 partition nhưng gần như tất cả traffic dồn partition của A; CloudWatch Contributor Insights cho thấy một partition ăn ~1.000 WCU và các partition khác còn dư, API báo ProvisionedThroughputExceededException trong vài giây mỗi phút. Đội tạo transactions_v2 với pk = merchantId#0..9, sk = createdAt#transactionId, bật dual-write cho 24 giờ và backfill 30 triệu giao dịch cũ bằng 100 worker, tốc độ ~3.000 item/giây, mất khoảng 2,8 giờ; có checkpoint và điều kiện attribute_not_exists(sk). Trong lúc backfill, họ so mẫu 0,1% giữa hai bảng và theo dõi tổng số/số tiền. Cutover read 10% → 50% → 100% trong một giờ thấp điểm, sau đó tắt dual-write, giữ bảng cũ 7 ngày. Kết quả: throttle biến mất, p99 ghi ổn định, chi phí migration khoảng vài trăm USD (đọc/ghi backfill và dual-write), và không mất giao dịch. Bảng cũ được xoá sau khi đối chiếu và hết thời gian rollback.
+
+> Senior tip: Đừng chọn partition key cho "phân tán tốt" mà không liệt kê truy vấn. UUID rất phân tán nhưng nếu bạn phải scan để lấy lịch sử một merchant thì đắt hơn nhiều. Với bảng giao dịch, hãy viết 5–10 truy vấn chính, tần suất và tải đỉnh, rồi chọn key; bật Contributor Insights ngay từ đầu và đặt alarm trước trần partition, không chờ throttle.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ không đổi primary key in-place vì DynamoDB không cho vậy. Tôi tạo bảng mới với partition key là merchantId kèm shard, sort key là createdAt#transactionId; shard tính ổn định từ merchantId và transactionId để ghi dàn đều, đọc fan-out 10 shard. Đo bằng Contributor Insights và các métrica throttle/consumer trước khi làm, đặt alarm khi partition tiến gần trần. Backfill 30 triệu giao dịch bằng worker song song, có checkpoint và điều kiện chống trùng; dual-write trong lúc chuyển để không mất dữ liệu, dùng TransactWriteItems hoặc outbox nếu cần nguyên tử. Chuyển read 10% rồi 50% rồi 100%, so mẫu và tổng số/tiền, giữ bảng cũ để rollback; chỉ xoá sau khi đối chiếu và hết thời gian an toàn. Chi phí migration gồm backfill, dual-write, GSI và fan-out đọc, nên tôi ước lượng trước và chạy trong cửa sổ thấp điểm."
+`,
+  follow: [
+    'Vì sao không dùng UUID làm partition key duy nhất cho bảng giao dịch?',
+    'Backfill 30 triệu item mất bao lâu và bạn giới hạn tải thế nào để không làm nghẽn production?',
+    'Khi nào bạn tách merchant cực lớn sang bảng riêng thay vì shard nhiều?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'hot partition', 'backfill', 'dual-write', 'sharding', 'idempotency', 'cost']
+},
+{
+  id: 'aws-168',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán active-passive hai vùng: khi vùng chính hỏng, API, hàng đợi, cơ sở dữ liệu và webhook đang ở trạng thái nào? Làm sao đo RPO/RTO end-to-end theo số giao dịch và số webhook, tính chi phí data transfer và replay, và thiết kế degraded mode?',
+  a: `**Tóm tắt:** Active-passive nghĩa là chỉ một vùng ghi giao dịch tại một thời điểm; vùng phụ giữ bản sao và nhận traffic khi vùng chính hỏng. RPO/RTO phải đo theo từng đường dữ liệu (API, queue, DB, webhook), không chỉ thời gian promote database; khi vùng chính chết, request đang bay, message trong queue, cache và webhook chờ có thể mất hoặc bị trễ, nên cần idempotency, outbox, retry, fencing và degraded mode. Chi phí gồm replication/standby compute, data transfer liên vùng, log/backup, replay/double processing và chi phí diễn tập, không chỉ instance phụ.
+### Hiểu nhanh
+Hãy nghĩ hai chi nhánh ngân hàng. Chi nhánh chính xử lý giao dịch, chi nhánh phụ đứng sau với dữ liệu gần giống nhau. Khi chi nhánh chính mất điện, khách vẫn cần giao dịch; nhân viên phụ phải chuyển qua, nhưng không thể hai nơi cùng xuất tiền. **RPO** là mức dữ liệu chấp nhận mất (ví dụ vài giây hoặc vài giao dịch), **RTO** là thời gian phục vụ lại. **Active-passive** là chính active, phụ passive; khác active-active nơi cả hai cùng ghi. Với thanh toán, yêu cầu thường nghiêm hơn "mất ít giây" là "không trừ tiền hai lần" và "không mất giao dịch đã xác nhận".
+### Thuật ngữ
+- **Active-passive**: vùng chính xử lý đọc/ghi, vùng phụ chờ; có thể warm standby (chạy ít workload) hoặc pilot light (chỉ hạ tầng tối thiểu).
+- **RPO**: Recovery Point Objective, mức dữ liệu mới nhất chấp nhận mất khi sự cố.
+- **RTO**: Recovery Time Objective, thời gian từ sự cố đến phục vụ được chức năng quan trọng.
+- **Failover**: chuyển quyền xử lý từ vùng chính sang vùng phụ; failback là chuyển ngược.
+- **Split-brain**: cả hai vùng cùng tin mình là primary và cùng ghi, gây trùng/mâu thuẫn. Cần fencing/leader election/quorum hoặc quy tắc không tự promote khi mạng đứt.
+- **Fencing**: đảm bảo vùng cũ không còn ghi sau khi vùng phụ nhận quyền (ví dụ revoke credential, đổi endpoint, dùng lock/lease).
+- **Outbox**: ghi sự kiện vào cùng transaction với dữ liệu nghiệp vụ, rồi một relay đẩy ra queue/event bus; tránh event rời rạc sau khi commit.
+- **At-least-once**: message có thể được giao nhiều lần; consumer phải idempotent.
+- **DLQ**: dead-letter queue chứa message lỗi/stuck để điều tra và xử lý sau.
+- **Degraded mode**: vận hành giảm chức năng (chỉ đọc, chỉ nhận giao dịch quan trọng, tạm tắt webhook/báo cáo) khi hệ thống không đủ sức đầy đủ.
+### Cơ chế từng bước: luồng điển hình và điểm gãy
+1. **Luồng bình thường.** Client gửi payment → API validate và ghi payment PENDING + outbox trong cùng transaction → DB commit → relay đẩy event vào queue → consumer xử lý, gọi webhook/partner → webhook trả 200 → cập nhật trạng thái. Điều quan trọng: payment và outbox cùng commit; nếu DB commit xong nhưng event chưa gửi, outbox đảm bảo sau này vẫn gửi; nếu event gửi rồi commit thất bại, outbox tránh event rỗng.
+~~~seq
+title: Luồng thanh toán điển hình
+actors: Client | API | DB | Queue | Webhook
+Client -> API: POST /payments
+API -> DB: ghi payment + outbox cùng transaction
+DB --> API: commit xong
+API --> Client: 202 Accepted
+DB -> Queue: relay outbox
+Queue -> Webhook: gửi webhook (retry)
+Webhook --> Queue: 200 OK
+~~~
+2. **Đường database.** Aurora Global Database hoặc cross-region replica có replication lag. RPO cho DB ≈ lag/transaction chưa replica; nếu lag 3 giây và 400 TPS, có thể ~1.200 giao dịch chưa chắc đã có ở vùng phụ. Nhưng không phải tất cả đều mất: giao dịch đã commit ở chính và đã ghi durable vẫn có thể recover nếu queue/outbox còn; giao dịch đang xử lý có thể mất hoặc client retry.
+3. **Đường queue/event.** SQS/queue thường regional; không giả định replication tự động sang vùng phụ. Khi region chính chết, message trong queue/visibility có thể không tới vùng phụ; nếu có tự sao chép thì có thể trễ hoặc trùng. Đây là lý do RPO/RTO của queue có thể khác DB; cần đo số message pending/retry và thời gian relay. Nếu chỉ chấp nhận event sau failover, ghi rõ trong SLA; nếu cần không mất event, phải thiết kế replication event bus/outbox cross-region và chấp nhận chi phí/độ phức tạp.
+4. **Đường API và webhook.** Request đang bay có thể mất; client cần retry idempotency. Webhook gửi trước đó có thể đang in-flight, có thể mất hoặc được gửi lại ở vùng phụ; consumer/partner phải idempotent. Cache/session/connection có thể mất; app vùng phụ phải warm enough để serve, không chỉ DB promote. Nếu webhook endpoint của partner cũng ở vùng chính, nó có thể không nhận được traffic dù app đã ready; RPO/RTO cho "thông báo" khác "giao dịch".
+5. **Đo RPO/RTO thật.** Đo từ lúc phát hiện sự kiện (health check/alarm) đến khi có giao dịch nghiệp vụ đầu tiên được ghi thành công ở vùng phụ, và đến khi webhook quan trọng được gửi/xác nhận. Ghi timestamp từng mốc: detect, promote, app ready, first write, first webhook. Tính RPO bằng số giao dịch/số tiền trong cửa sổ replication lag và số message/event chưa replicate; RTO bằng thời gian end-to-end, không bằng console. Reconcile: số giao dịch ở chính/phụ, số webhook, số DLQ, số request retry; tìm khoảng trống/trùng.
+6. **Chi phí.** Các khoản: Aurora/global storage replica, compute standby/warm, data transfer replication (theo GB), log/backup cross-region, Global Accelerator/Route 53 ARC, double storage, chi phí replay/duplicate processing, DLQ, và drill. Warm standby tốn compute 24/7; pilot light rẻ hơn nhưng RTO dài; active-active đắt hơn và cần giải quyết conflict. Data transfer replication có thể nhỏ nếu chỉ vài GB/ngày nhưng lớn nếu log/backup/backfill; replay có thể tốn compute và gây double webhook nếu consumer chưa idempotent. Đừng chỉ so "chi phí compute phụ"; tính chi phí đầy đủ theo GB/ngày và theo tải.
+7. **Degraded mode.** Khi chưa đủ sức failover toàn bộ: tắt chức năng không cần thiết (báo cáo real-time, promo), chỉ nhận giao dịch quan trọng/đọc số dư nếu an toàn, giữ queue để buffer, tăng retry với backoff, tạm chuyển webhook sang chế độ queue chứ không gửi bừa, và thông báo rõ. Chỉ promote khi đã xác nhận vùng chính không còn writer (fencing) và vùng phụ sẵn sàng; nếu chỉ mất mạng giữa hai vùng, không tự cả hai promote. Có runbook có thời gian, kiểm tra secret/KMS/image/DNS/queue, và diễn tập định kỳ bấm giờ.
+### Chi phí và RPO/RTO minh hoạ (ví dụ, không phải báo giá)
+| Đường | RPO ví dụ | RTO ví dụ | Chi phí chủ đạo |
+|---|---|---|---|
+| DB | 0,5–3 giây (lag đo) | promote 1–2 phút + app ready | storage replica, data transfer, compute standby |
+| Queue/event | 0–phút tùy replication; có thể mất message | replay/relay sau failover | replication, compute replay, DLQ |
+| API/webhook | request in-flight có thể mất; webhook in-flight có thể trễ | client retry + app ready + partner | retry/duplicate, data transfer, support |
+Ví dụ: 400 TPS, lag p99 3 giây → ~1.200 giao dịch trong cửa sổ không chắc; nếu TB 200.000 VND, rủi ro ~240 triệu VND. Giả sử 10.000 webhook/giờ, trễ 5 phút → ~833 webhook chờ; nếu không có replication, sau failover phải replay từ outbox/DB và có thể gửi lại. Số này giúp biến "RPO 3 giây" thành rủi ro nghiệp vụ, không chỉ con số giây.
+### Lỗi hay gặp
+- **Đo RTO từ console, không đo end-to-end.** Promote DB nhanh nhưng app không scale, secret/KMS thiếu, DNS TTL dài, image không có ở vùng phụ; RTO thật có thể gấp nhiều lần.
+- **Tự động promote khi chỉ mạng đứt.** Có thể split-brain hoặc ghi trùng. Cần xác định primary đã chết, fencing, và quyết định thủ công/có quorum nếu không chắc.
+- **Không có outbox hoặc queue không replication.** DB recover nhưng event mất, webhook không gửi; hoặc event gửi hai lần, partner trừ tiền hai lần. Cần idempotent consumer, DLQ, replay kiểm soát.
+- **Chỉ tính compute phụ.** Bỏ qua data transfer, storage replica, log/backup, replay, duplicate, chi phí drill và chi phí con người.
+- **Không diễn tập.** RTO trên giấy không kiểm chứng; secret, quyền, schema, cron, connection pool, cache thường thiếu ở vùng phụ.
+### Ví dụ đời thực
+Hệ thống thanh toán 400 TPS, Aurora Global Database lag p99 3 giây, 10.000 webhook/giờ. Region chính mất điện lúc 02:00; detect 40 giây, promote 90 giây, app scale 2 phút, first successful write ở 02:04:30; RTO end-to-end ~5 phút. Trong 3 giây lag ước ~1.200 giao dịch; reconcile phát hiện 12 giao dịch đã commit ở chính nhưng chưa lên phụ, không có giao dịch trùng. 833 webhook đang chờ; sau failover replay từ outbox, 7 webhook bị gửi lại, consumer idempotent bỏ trùng. Chi phí tháng thêm khoảng 40%: storage replica + compute standby + data transfer; drill định kỳ tốn vài giờ nhân công. Xử lý dài hạn: đặt alarm lag trước RPO, cân nhắc warm standby nhiều hơn, tối ưu outbox/relay, và làm rõ SLA webhook với partner. Kết quả: RTO đo được 5 phút, RPO thực tế ~3 giây, không mất giao dịch, chi phí được duyệt vì rủi ro 240 triệu VND.
+### Trả lời mẫu khi phỏng vấn
+"Tôi đo RPO/RTO theo từng đường, không chỉ database. DB dùng Aurora Global Database, lag p99 3 giây; queue/event thường regional nên tôi tính rõ message có thể mất và sẽ replay từ outbox/DB, webhook in-flight có thể trễ hoặc gửi lại. Failover chỉ sau khi xác nhận primary chết và fencing, tránh split-brain; app phải scale và warm secret/KMS/image/DNS. Tôi đo từ detect đến first successful write và first webhook, reconcile số giao dịch/số tiền và số webhook, đặt alarm lag trước RPO. Chi phí gồm storage/compute standby, data transfer replication, log/backup, replay/duplicate và drill; pilot light rẻ hơn nhưng RTO dài, warm standby đắt hơn. Degraded mode chỉ nhận giao dịch quan trọng, tắt chức năng không cần, buffer queue và thông báo rõ. Với ví dụ 400 TPS và 3 giây lag, ~1.200 giao dịch ở rủi ro, tương đương vài trăm triệu VND; đó là con số tôi dùng để chọn mức standby."
+`,
+  follow: [
+    'Làm sao phân biệt sự cố AZ trong cùng region với sự cố mất toàn bộ region?',
+    'Khi mạng giữa hai vùng đứt, bạn dùng fencing/quorum thế nào để tránh split-brain?',
+    'Replay event sau failover nên giới hạn thế nào để không làm quá tải partner hoặc tạo webhook trùng?'
+  ],
+  tags: ['active-passive', 'multi-region', 'RPO', 'RTO', 'failover', 'fencing', 'degraded mode', 'cost', 'webhook']
+},
 );
