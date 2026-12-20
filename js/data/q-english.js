@@ -19921,5 +19921,181 @@ I reduced GC pauses in a financial reporting service that processed 200,000 line
   ],
   tags: ['performance', 'gc', 'allocation', 'jfr', 'profiling', 'english'],
   lang: 'en'
+},
+{
+  id: 'english-347',
+  topic: 'english',
+  level: 'senior',
+  q: `During peak traffic, a long-running report query exhausted the database connection pool. Other requests could not get a connection and hit checkout timeouts, returning 503 errors. As the incident commander, how do you handle this, and what long-term fix prevents recurrence?`,
+  a: `**Tóm tắt:** Trong giờ cao điểm, truy vấn báo cáo chạy lâu chiếm hết connection pool, các request khác bị checkout timeout và trả lỗi 503. Cách xử lý: dừng query cần thiết, tối ưu SQL (chỉ mục, viết lại câu truy vấn), dịch báo cáo sang replica chỉ đọc, đặt thời gian chờ truy vấn và tách pool riêng cho báo cáo để không ảnh hưởng luồng chính.
+
+### Cơ chế hoạt động
+Connection pool có số kết nối cố định (ví dụ HikariCP 20 kết nối). Khi truy vấn báo cáo chạy 30 giây và chiếm toàn bộ 20 kết nối, các request nghiệp vụ khác không lấy được kết nối, bị chờ đến hết thời gian checkout (ví dụ 5 giây) rồi ném SQLException và trả 503. Đây là hiện tượng connection pool exhaustion.
+
+**Ví dụ:** HikariCP, poolSize = 20, query báo cáo chạy 30 giây, 20 luồng chạy song song → pool cạn, request khác timeout sau 5 giây.
+
+### Cách xử lý sự cố (theo thứ tự ưu tiên)
+1. **Dập tắt đốt cháy**: hủy truy vấn báo cáo đang chạy, tăng tạm thời thời gian chờ checkout để giảm 503.
+2. **Tối ưu truy vấn**: thêm chỉ mục cho cột lọc, tránh {{code}}SELECT *{{code}}, phân trang kết quả.
+3. **Dịch sang replica**: báo cáo chỉ đọc nên chạy trên replica, không dùng kết nối chính.
+4. **Tách pool riêng**: tạo pool riêng cho báo cáo (ví dụ 3 kết nối) để luồng chính luôn có kết nối sẵn.
+5. **Giới hạn thời gian truy vấn**: đặt {{code}}queryTimeout{{code}} (ví dụ 10 giây) để query chạy lâu bị hủy thay vì chiếm kết nối vĩnh viễn.
+6. **Circuit breaker**: nếu báo cáo lỗi quá nhiều lần, tự động đóng cửa trong một khoảng thời gian.
+
+### So sánh
+| Cách | Ưu điểm | Nhược điểm |
+| --- | --- | --- |
+| Chỉ mục | Nhanh, rẻ | Cần điều chỉnh schema |
+| Replica đọc | Không ảnh hưởng chính | Dữ liệu có độ trễ sao chép |
+| Tách pool | Luồng chính an toàn | Báo cáo có thể chậm hơn khi pool nhỏ |
+| queryTimeout | Tránh chiếm kết nối vĩnh viễn | Query bị hủy, báo cáo không hoàn thành |
+
+### Lỗi thực tế
+- Đặt {{code}}queryTimeout{{code}} quá ngắn làm báo cáo hợp lệ bị hủy liên tục.
+- Tách pool quá nhỏ khiến báo cáo luôn chờ hàng, không giải quyết gốc vấn đề.
+- Không giám sát số kết nối đang dùng → phát hiện muộn khi lỗi đã xảy ra.
+
+### Ví dụ đời thực
+Trong đợt khuyến mãi, truy vấn báo cáo doanh thu theo ngày chạy 40 giây trên bảng 50 triệu hàng, chiếm hết 30 kết nối pool. Các giao dịch thanh toán bị timeout 10 giây, tỷ lệ lỗi 503 tăng từ 0,1% lên 8%. Sau khi thêm chỉ mục trên cột {{code}}order_date{{code}} và dịch báo cáo sang replica, thời gian truy vấn giảm xuống 1,2 giây, tỷ lệ 503 quay lại dưới 0,1%.
+
+### Trả lời mẫu khi phỏng vấn
+I would first stop the bleeding by killing the long-running report query and temporarily increasing the checkout timeout. Then I would investigate the slow query with an execution plan, add missing indexes, and rewrite it to avoid {{code}}SELECT *{{code}} and use pagination. Because reports are read-only, I would move them to a read replica and create a separate connection pool for reporting so the transactional path always has connections available. I would also set a query timeout, for example 10 seconds, so a runaway query is cancelled instead of holding a connection forever. Finally, I would add metrics on pool usage and alert when pool utilization exceeds 80%, so we catch this before users see 503 errors.
+
+> Senior tip: Connection pool exhaustion is usually a symptom of slow queries, not too small a pool. Always measure pool wait time and query duration before blindly increasing pool size.
+`,
+  follow: [
+    'How do you detect connection pool exhaustion before users see errors?',
+    'What is the difference between checkout timeout and query timeout?',
+    'When is it acceptable to show stale data after deletion?'
+  ],
+  tags: ['database', 'connection-pool', 'incident', 'postgresql', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-348',
+  topic: 'english',
+  level: 'senior',
+  q: `A product manager wants deleted posts to disappear instantly everywhere. However, posts are replicated through a CDN edge cache and several read replicas, so the system only offers eventual consistency. How do you explain this to the PM, and what can you do to reduce the visibility delay?`,
+  a: `**Tóm tắt:** Bài viết bị xóa vẫn còn hiển thị trên CDN edge và read replica trong vài phút do tính nhất quán cuối cùng. Đây là tổn nhược cố định của hệ thống phân tán, không thể xóa tức thì ở mọi nơi. Giải pháp giảm độ trễ: invalidation CDN cho bài hot, TTL ngắn, và thông báo người dùng về thời gian chờ.
+
+### Cơ chế hoạt động
+Khi admin xóa bài, cơ sở dữ liệu chính được cập nhật ngay. Nhưng CDN edge đã lưu trang bài trong bộ nhớ đệm với TTL (ví dụ 5 phút), và read replica sao chép dữ liệu chậm hơn chính vài giây đến vài phút. Do đó, người dùng vẫn thấy bài viết qua CDN hoặc replica cho đến khi bộ nhớ đệm hết hạn hoặc được xóa thủ công.
+
+Theo định lý CAP, hệ thống phân tán không thể đồng thời đảm bảo tính nhất quán ngay lập tức và sẵn sàng cao khi mạng bị gián đoạn. Vì vậy, xóa tức thì ở mọi nơi là không thể; tốt nhất chúng ta có thể làm là giảm cửa sổ thời gian bài viết còn lại hiển thị.
+
+### Cách giảm độ trễ
+1. **Invalidation CDN cho bài hot**: khi xóa bài, gọi API xóa cache trên CDN đối với URL bài viết (và các URL liên quan như danh sách, feed). CDN hầu hết đều hỗ trợ xóa theo URL hoặc theo tag.
+2. **TTL ngắn**: đặt TTL ngắn (ví dụ 60–300 giây) cho trang bài viết và feed, giảm thời gian cache giữ bài cũ.
+3. **Stale-while-revalidate với thời gian nhỏ**: cho phép hiển thị bản cũ trong rất ngắn thời gian trong khi lấy bản mới ngầm.
+4. **Thông báo người dùng**: hiện thông báo "Bài viết đang được xóa, có thể vẫn hiển thị trong vài phút" để thiết lập mong đợi đúng.
+5. **Xóa khỏi replica sớm**: nếu có thể, buộc read replica làm mới ngay cho khóa chính liên quan thay vì chờ chu kỳ sao chép định kỳ.
+
+### So sánh
+| Cách | Ưu điểm | Nhược điểm |
+| --- | --- | --- |
+| Invalidation CDN | Xóa ngay bài hot | Tốn gọi API, CDN có giới hạn số lần xóa |
+| TTL ngắn | Giảm cửa sổ hiển thị bài cũ | Tăng tải lên gốc vì cache miss nhiều hơn |
+| Thông báo người dùng | Thiết lập mong đợi đúng | Không giải quyết kỹ thuật, chỉ giảm phàn nàn |
+
+### Lỗi thực tế
+- Chỉ xóa cache trên chính cụm nhưng quên CDN edge → bài vẫn hiển thị cho người dùng ngoài hệ thống.
+- TTL quá ngắn làm liên tục tải lại từ gốc, tăng chi phí và làm chậm trang.
+- Không xóa cache cho feed và trang danh sách → bài đã xóa vẫn còn trong danh sách bài mới.
+
+### Ví dụ đời thực
+Sau khi xóa một bài vi phạm chính sách, bài vẫn hiển thị trên trang chủ trong 4 phút vì CDN edge cache có TTL 5 phút. Việc thêm invalidation theo URL khi xóa giảm thời gian hiển thị lại xuống dưới 10 giây, và thêm thông báo "Đang xử lý yêu cầu xóa" giảm 70% số phàn nàn từ người dùng về bài đã xóa nhưng vẫn thấy.
+
+### Trả lời mẫu khi phỏng vấn
+I would tell the product manager that instant deletion everywhere is not technically possible in a distributed system using CDN and read replicas, because of eventual consistency. What we can do is bound the delay. When a post is deleted, I would issue a CDN invalidation for the post URL and related feed URLs, use a short TTL of 60 to 300 seconds for post pages, and force the read replica to refresh the affected key sooner. I would also show the user a notice that deletion may take a few minutes to propagate, so expectations are set correctly. In one case, CDN invalidation reduced the visibility window from four minutes to under ten seconds.
+
+> Senior tip: Do not promise real-time deletion across a distributed cache. Instead, define and communicate an acceptable staleness window, such as under 30 seconds for hot content, and measure the actual propagation time.
+`,
+  follow: [
+    'What is the difference between strong consistency and eventual consistency?',
+    'How does CDN invalidation differ from lowering TTL?',
+    'When is it acceptable to show stale data after deletion?'
+  ],
+  tags: ['cdn', 'eventual-consistency', 'read-replica', 'cache', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-349',
+  topic: 'english',
+  level: 'senior',
+  q: `The product team wants an AI customer-support chatbot, but the data sources are unclear and accuracy cannot be guaranteed. As the lead, how do you estimate the effort, communicate uncertainty to stakeholders, and decide whether to proceed?`,
+  a: `**Tóm tắt:** PM muốn chatbot hỗ trợ khách hàng bằng AI nhưng nguồn dữ liệu chưa rõ và độ chính xác không xác định. Giải pháp: spike một tuần để làm rõ dữ liệu và kiểm thử mô hình, dùng ước tính ba điểm (tích cực / trung bình / tiêu cực) để đưa ra khoảng, và chọn kế hoạch dự phòng chuyển sang nhân viên khi AI không chắc kết quả.
+
+### Cơ chế hoạt động
+Chatbot AI dựa vào dữ liệu huấn luyện hoặc tài liệu tham khảo (RAG) để trả lời. Nếu nguồn dữ liệu không rõ, chất lượng câu trả lời khó dự đoán và có thể mắc phải ảo giác (hallucination), gây sai lầm cho khách hàng. Do đó, trước khi cam kết thời gian, cần spike để khám phá dữ liệu, đánh giá chất lượng và xác định phạm vi làm việc.
+
+### Quy trình ước tính
+1. **Spike một tuần**: thu thập mẫu dữ liệu, kiểm thử mô hình trên câu hỏi thực, đo độ chính xác và xác định nguồn dữ liệu cần chuẩn hóa.
+2. **Ước tính ba điểm**: cho mỗi công việc, đưa ra ước tính ba điểm (tích cực, trung bình, tiêu cực) rồi tính giá trị kỳ vọng công thức (O + 4M + P) / 6. Kết quả là một khoảng thời gian chứ không phải một con số duy nhất.
+3. **Dành thời gian dự phòng**: chia 15–25% tổng thời gian cho rủi ro không xác định, như mô hình trả lời sai hoặc dữ liệu thiếu.
+4. **Kế hoạch dự phòng**: khi AI không chắc kết quả (điểm tin cậy thấp), chuyển sang nhân viên hỗ trợ thay vì đoán câu trả lời.
+
+### Giao tiếp không chắc chắn với chủ sở hữu sản phẩm
+- Thuyết trình dưới dạng khoảng: "Có thể từ 4 đến 8 tuần, trung bình 6 tuần", không phải "6 tuần chắc chắn".
+- Liệt kê các giả định: dữ liệu sạch, có API truy cập, mô hình đạt độ chính xác mục tiêu.
+- Cảnh báo sớm nếu giả định sai: nếu dữ liệu quá phân tán, thời gian sẽ kéo dài.
+- Cung cấp điểm mốc định kỳ để xem lại kế hoạch dựa trên thông tin thực tế.
+
+### Lỗi thực tế
+- Cam kết thời gian trước khi spike, dẫn đến dự trễ khi thấy dữ liệu kém chất lượng.
+- Đưa ra một con số duy nhất mà không có khoảng, khiến chủ sở hữu sản phẩm coi đó là cam kết chắc chắn.
+- Bỏ qua trường hợp AI không chắc và để chatbot đoán, gây sai lầm cho khách hàng.
+
+### Ví dụ đời thực
+Dự án chatbot hỗ trợ khách hàng ban đầu được ước tính 3 tuần. Sau spike một tuần, nhóm phát hiện dữ liệu câu hỏi khách hàng phân tán trong nhiều hệ thống và mô hình chỉ đạt 65% độ chính xác trên câu hỏi thực. Nhóm điều chỉnh lên khoảng 6–9 tuần, trung bình 7.5 tuần, và thiết kế fallback chuyển sang nhân viên khi độ tin cậy dưới 70%. Kết quả chatbot ra mắt đúng hạn và tỷ lệ lỗi trả lời thấp.
+
+### Trả lời mẫu khi phỏng vấn
+I would start with a one-week spike to understand the data sources and test the model on real customer questions, because I cannot estimate accuracy without data. Then I would use three-point estimation—optimistic, most likely, and pessimistic—to give a range rather than a single number, and add a 15 to 25 percent contingency for unknowns such as poor data quality or low model confidence. I would communicate this range to stakeholders, list the assumptions, and set regular checkpoints to re-plan based on real evidence. Finally, I would design a fallback to a human agent whenever the AI confidence is low, so we never guess an answer to a customer.
+
+> Senior tip: Never commit to a date before a spike when data quality is unknown. Present a range, state the assumptions, and have a human fallback for low-confidence answers.
+`,
+  follow: [
+    'What is three-point estimation and why is it better than a single number?',
+    'What should you do when the AI model gives low-confidence answers?',
+    'How do you decide whether to proceed with an AI feature after a spike?'
+  ],
+  tags: ['ai', 'llm', 'estimation', 'chatbot', 'rag', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-350',
+  topic: 'english',
+  level: 'lead',
+  q: `The regulator sets a fixed legal deadline for a compliance report, but the final report schema is not yet published. The business wants the team to start building anyway. How do you handle the deadline pressure, what options do you offer, and how do you protect the team?`,
+  a: `**Tóm tắt:** Cơ quan quản lý định hạn báo cáo tuân thủ cố định nhưng lược đồ cuối cùng chưa công bố. Không đồng ý làm theo hạn không rõ, đưa ra ba lựa chọn (xây dựng bản nháp, công cụ báo cáo cấu hình theo lược đồ, nhập liệu thủ công tạm thời), xây dựng ReportEngine cấu hình theo lược đồ, và yêu cầu lãnh đạo sản phẩm xác nhận bằng văn bản về rủi ro.
+
+### Cơ chế hoạt động
+Báo cáo tuân thủ phải tuân theo lược đồ chặt chẽ do cơ quan quản lý định. Nếu lược đồ chưa công bố, nhóm không biết những trường bắt buộc, định dạng và quy tắc kiểm tra. Việc bắt đầu xây dựng ngay có thể dẫn đến làm lại toàn bộ khi lược đồ công bố, và nguy cơ không kịp hạn báo cáo.
+
+### Ba lựa chọn đưa ra
+1. **Xây dựng bản nháp dựa trên lược đồ dự thảo**: nếu có bản dự thảo, xây dựng phần mô phỏng, nhưng đánh dấu là tạm thời và sẵn sàng thay đổi. Rủi ro cao vì lược đồ cuối có thể khác hoàn toàn.
+2. **Công cụ báo cáo cấu hình theo lược đồ (ReportEngine)**: xây dựng hệ thống báo cáo lấy lược đồ từ cấu hình, không viết mã cứng cho từng trường. Khi lược đồ công bố, chỉ cần cập nhật cấu hình mà không phải viết lại mã. Đây là lựa chọn bền vững nhất.
+3. **Nhập liệu thủ công tạm thời**: dùng bảng tính hoặc biểu mẫu thủ công cho báo cáo đầu tiên, sau đó tự động hóa khi lược đồ rõ ràng. Phù hợp nếu chỉ có một hoặc hai báo cáo.
+
+### Cách bảo vệ nhóm
+- Không đồng ý làm theo hạn chưa có thông số chi tiết; yêu cầu cơ quan quản lý cung cấp lược đồ hoặc ít nhất là bản dự thảo có trách nhiệm.
+- Thiết lập internal deadline sớm hơn hạn pháp lý để có thời gian xử lý lỗi.
+- Yêu cầu lãnh đạo sản phẩm ký xác nhận bằng văn bản về rủi ro nếu buộc phải xây dựng trước khi lược đồ công bố.
+- Thông báo sớm nếu rủi ro không thể kiểm soát, thay vì để nhóm làm thêm giờ cuối tháng.
+
+### Ví dụ đời thực
+Một công ty tài chính nhận yêu cầu báo cáo anti-money-laundering theo hạn 30 ngày, nhưng lược đồ báo cáo chưa công bố. Trưởng nhóm từ chối xây dựng ngay, đưa ra ba lựa chọn và chọn ReportEngine cấu hình theo lược đồ. Sau hai tuần, cơ quan quản lý công bố lược đồ, nhóm chỉ cần cập nhật cấu hình và hoàn thành báo cáo đúng hạn. Nếu bắt đầu viết mã cứng ngay từ đầu, nhóm sẽ phải viết lại gần toàn bộ và không kịp hạn.
+
+### Trả lời mẫu khi phỏng vấn
+I would not agree to build against a fixed legal deadline when the schema is unknown, because rework could make us miss the deadline. I would present three options to the business: build a draft based on the proposed schema, build a schema-driven ReportEngine so we only update configuration when the final schema arrives, or do manual entry for the first report and automate later. I recommend the schema-driven engine because it isolates us from schema changes. I would also set an internal deadline before the legal one, and ask product leadership to sign a written risk acknowledgment if they insist on building before the schema is published.
+
+> Senior tip: When a deadline is fixed but the requirements are not, negotiate the scope or the date, never both. Protect the team by making the risk visible and getting written acknowledgment before committing to uncertain work.
+`,
+  follow: [
+    'What is a schema-driven report engine and why does it help here?',
+    'How do you communicate regulatory deadline risk to business stakeholders?',
+    'When would manual entry be the right interim solution?'
+  ],
+  tags: ['regulatory', 'compliance', 'deadline', 'leadership', 'schema-driven', 'english'],
+  lang: 'en'
 }
 );
