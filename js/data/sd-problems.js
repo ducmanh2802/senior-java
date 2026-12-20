@@ -21981,6 +21981,291 @@ Toi xay he thong thu ho quanh ba quy tuc: thanh toan nhat quan, khong gach lai m
       'Nguoi dung sua cron expression cua task dang chay: lich cu va lich moi xu ly nhu the nao?'
     ],
     related: []
+  },
+  {
+    id: 'sd-142',
+    title: 'Hệ thống thu thập và phân tích phản hồi form real-time: 1 triệu lượt/ngày, bảng điều khiển, cảnh báo bất thường',
+    kind: 'bigtech',
+    level: 'senior',
+    prompt: `Bạn thiết kế phần xử lý và phân tích phản hồi form cho nền tảng khảo sát trực tuyến: 1 triệu lượt trả lời mỗi ngày, đỉnh dồn khi đối tác gửi email mời hàng loạt. Mỗi lượt có 5-20 câu hỏi, kết hợp câu trắc nghiệm và câu trả lời mở (văn bản dài). Yêu cầu: (1) nhập phản hồi real-time p99 dưới 500 ms, không mất dữ liệu; (2) bảng điều khiển real-time: số lượt theo thời gian, tỷ lệ bỏ form tại từng câu, funnel hoàn thành; (3) phân tích câu trả lời mở: từ xuất hiện nhiều, nhóm ý giống nhau; (4) cảnh báo bất thường: số lượt tăng đột ngột (viral hoặc tấn công spam), tỷ lệ bỏ form cao bất thường; (5) độ phân cách dữ liệu: mỗi chủ sở hữu form chỉ thấy dữ liệu của form mình. Bạn có 45 phút.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Làm rõ: số câu hỏi tối đa mỗi form, độ dài câu trả lời mở, có cho phép upload file không, bảng điều khiển cần refresh tự động hay người dùng bấm reload, cảnh báo gửi qua email/Slack hay chỉ hiển thị trong trang quản trị. Non-functional: p99 nhập dưới 500 ms, không mất phản hồi hợp lệ, độ trễ bảng điều khiển dưới 5 giây, phân cách dữ liệu theo form, uptime 99,95%. Hỏi: có cần xử lý câu trả lời một phần (lưu nháp) không, có cần xuất báo cáo PDF không, có cần tích hợp với công cụ BI bên ngoài không. Out-of-scope: tạo form (xem sd-102), thanh toán, phân tích cảm xúc bằng AI.` },
+      { name: 'Estimation', minutes: 5, guide: `1 triệu lượt/ngày ≈ 12 lượt/giây trung bình. Giờ hành chính (80% lưu lượng trong 8 giờ): 800.000 / 28.800 ≈ 28 lượt/giây. Đỉnh khi đối tác bắn email mời: x10 ≈ 280 lượt/giây. Mỗi lượt: JSON khoảng 2 KB (5-20 câu trả lời) → khoảng 2 GB/ngày dữ liệu thô, 90 ngày ≈ 180 GB. Câu trả lời mở: giả định 20% lượt có văn bản dài, trung bình 100 từ x ~600 byte → khoảng 120 MB/ngày văn bản. Kết luận: đường ghi là nhẹ, bài toán khó là lưu trữ truy vấn nhanh cho phân tích và cảnh báo real-time.` },
+      { name: 'API & data model', minutes: 5, guide: `API: POST /forms/{slug}/responses {form_version, answers, submit_token} → {response_id, status}; GET /forms/{id}/analytics?range=7d → {response_count, dropout_per_question, funnel, top_open_text_terms}; GET /forms/{id}/responses?cursor= → phân trang phản hồi. Bảng: response (id, form_id, form_version, submitted_at, status, submit_token UNIQUE theo form, raw JSONB), answer_flat (response_id, question_key, value_text, value_num, PRIMARY KEY response_id, question_key), response_event (id, response_id, event_type SUBMIT/ABANDON, occurred_at, question_key). Nhấn mạnh: submit_token do client sinh một lần mỗi lượt, UNIQUE chống gửi trùng.` },
+      { name: 'High-level design', minutes: 15, guide: `Vẽ: Trình duyệt người điền → API gateway → Form service (ghi response JSONB gốc + outbox trong cùng transaction, trả 201 ngay) → Kafka outbox → Stream processor (flatten answer_flat, tính chỉ số mỗi câu, phát hiện abandon) → ClickHouse/Elasticsearch (lưu dữ liệu phân tích) → Dashboard (đọc tổng hợp). Cảnh báo: stream processor phát hiện số lượt vượt ngưỡng so với trung bình chạy → gửi alert. Bảng điều khiển đọc từ ClickHouse cho dữ liệu lịch sử, từ Redis cho dữ liệu nóng (gần 24 giờ).` },
+      { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Đường ghi nhẹ: validate schema theo form_version, kiểm tra submit_token trùng, ghi response + outbox cùng transaction. Không làm phẳng câu trả lời trên đường ghi (làm sau bằng processor). (2) Funnel và tỷ lệ bỏ: processor ghi response_event SUBMIT khi nhận 201, ghi ABANDON nếu client đóng tab trước khi gửi (dùng beacon gửi sự kiện unload). Tỷ lệ bỏ tại câu = số ABANDON tại câu / số SUBMIT trước câu đó. (3) Câu trả lời mở: tách văn bản thành từ (loại từ dừng tiếng Việt), đếm tần suất mỗi form, lưu top 50 từ mỗi giờ vào Redis cho bảng điều khiển. (4) Cảnh báo bất thường: so sánh số lượt mỗi 5 phút với trung vị trị tuyệt độ sai số (MAD) của 24 giờ trước; nếu vượt 3 lần MAD thì gửi alert. (5) Phân cách dữ liệu: mỗi truy vấn analytics có WHERE form_owner_id = current_user_id, hoặc dùng row-level security trong ClickHouse/PostgreSQL. (6) Sự cố: stream processor bị lùi → bảng điều khiển hiển thị dữ liệu cũ kèm cảnh báo "dữ liệu chưa cập nhật"; ClickHouse sập → đọc từ PostgreSQL fallback (chậm nhưng đúng).` }
+    ],
+    rubric: [
+      'Đường ghi nhẹ: response JSONB + outbox cùng transaction, trả 201 ngay, làm phẳng sau bằng processor',
+      'Chống gửi trùng: submit_token UNIQUE theo form, client sinh một lần mỗi lượt',
+      'Ước lượng đúng: 1 triệu lượt/ngày ≈ 280 lượt/giây đỉnh, khoảng 2 GB/ngày dữ liệu thô',
+      'Funnel và tỷ lệ bỏ: ghi sự kiện SUBMIT/ABANDON, tính tỷ lệ bỏ tại từng câu',
+      'Câu trả lời mở: đếm từ, loại từ dừng, top từ mỗi giờ lưu Redis cho bảng điều khiển',
+      'Cảnh báo bất thường: so sánh số lượt mỗi 5 phút với MAD của 24 giờ trước, vượt 3 lần MAD gửi alert',
+      'Phân cách dữ liệu: WHERE form_owner_id hoặc row-level security, mỗi chủ sở hữu chỉ thấy form mình',
+      'Bảng điều khiển real-time: Redis cho dữ liệu 24 giờ gần nhất, ClickHouse cho lịch sử',
+      'Sự cố: stream processor lùi → hiển thị dữ liệu cũ + cảnh báo; ClickHouse sập → fallback PostgreSQL',
+      'Giám sát: độ trễ nhập p99, số phản hồi/giây, tỷ lệ bỏ form, độ trễ bảng điều khiển, số alert phát sinh'
+    ],
+    reference: `**Tóm tắt:** Hệ thống phân tích phản hồi form xoay quanh **đường ghi nhẹ + xử lý luồng bất đồng bộ + lưu trữ truy vấn nhanh**. Ba trụ cột: (1) ghi phản hồi gốc JSONB + outbox trong cùng transaction, trả ngay 201, không làm phẳng câu trả lời trên đường ghi; (2) stream processor làm phẳng câu trả lời, tính funnel và tỷ lệ bỏ mỗi câu, đếm từ câu trả lời mở, phát hiện bất thường theo MAD; (3) bảng điều khiển đọc dữ liệu từ Redis (24 giờ gần nhất) và ClickHouse (lịch sử), phân cách theo form_owner_id.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Phản hồi mở:** câu trả lời văn bản dài, không phải chọn đáp án có sẵn; cần tách từ và đếm tần suất để phân tích.
+- **Funnel:** mô hình theo dõi lượt người từ bắt đầu điền đến hoàn thành form, xem tại câu nào người bỏ lại nhiều nhất.
+- **MAD (Median Absolute Deviation):** đo độ dao động của số lượt phản hồi so với trung vị; dùng để phát hiện bất thường (sudden spike) mà không bị ảnh hưởng bởi giá trị cực đoan.
+- **Outbox pattern:** ghi sự kiện vào cùng bảng với dữ liệu chính trong cùng transaction, rồi processor đọc và đẩy sang Kafka; đảm bảo không mất sự kiện.
+- **Submit token:** mã duy nhất do trình duyệt sinh cho mỗi lượt điền, gửi cùng phản hồi để hệ thống khử gửi trùng.
+- **Row-level security:** cơ chế DB chỉ cho phép truy vấn dòng có form_owner_id khớp với người dùng hiện tại, đảm bảo phân cách dữ liệu giữa các chủ sở hữu form.
+
+### Yêu cầu và quy mô
+- 1 triệu lượt trả lời/ngày, đỉnh khoảng 280 lượt/giây khi đối tác gửi thư mời hàng loạt.
+- Nhập phản hồi p99 dưới 500 ms, không mất dữ liệu hợp lệ.
+- Bảng điều khiển real-time: số lượt theo thời gian, tỷ lệ bỏ form mỗi câu, funnel hoàn thành.
+- Phân tích câu trả lời mở: từ xuất hiện nhiều, nhóm ý giống nhau.
+- Cảnh báo bất thường: số lượt tăng đột ngột, tỷ lệ bỏ form cao bất thường.
+- Mỗi chủ sở hữu form chỉ thấy dữ liệu của form mình.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Trung bình lượt/giây | 1.000.000 / 86.400 | ~12 lượt/giây |
+| Giờ hành chính (80% lưu lượng/8 giờ) | 800.000 / 28.800 | ~28 lượt/giây |
+| Đỉnh gửi thư mời (x10) | 28 x 10 | ~280 lượt/giây |
+| Dữ liệu thô/ngày | 1.000.000 x 2 KB | ~2 GB |
+| Dữ liệu thô/90 ngày | 2 GB x 90 | ~180 GB |
+
+Kết luận: đường ghi 280 lượt/giây là nhẹ với PostgreSQL. Bài toán khó là lưu trữ và truy vấn nhanh cho phân tích, cùng cảnh báo real-time.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE response (
+  id            UUID PRIMARY KEY,
+  form_id       UUID NOT NULL,
+  form_version  INT NOT NULL,
+  submitted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  status        VARCHAR(12) NOT NULL DEFAULT 'SUBMITTED',
+  submit_token  VARCHAR(64) NOT NULL,
+  raw           JSONB NOT NULL,
+  UNIQUE (form_id, submit_token)
+);
+CREATE TABLE answer_flat (
+  response_id  UUID NOT NULL,
+  question_key VARCHAR(20) NOT NULL,
+  value_text   TEXT,
+  value_num    DOUBLE PRECISION,
+  PRIMARY KEY (response_id, question_key)
+);
+CREATE TABLE response_event (
+  id           UUID PRIMARY KEY,
+  response_id  UUID NOT NULL,
+  event_type   VARCHAR(12) NOT NULL,
+  occurred_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  question_key VARCHAR(20)
+);
+~~~
+- {{raw}} JSONB là bản gốc bất biến, dùng để đối chiếu và khiếu nại.
+- {{answer_flat}} là bản làm phẳng do processor sinh sau, phục vụ truy vấn phân tích theo từng câu hỏi.
+- {{response_event}} ghi SUBMIT khi nhận phản hồi thành công, ABANDON nếu client rời trang trước khi gửi (dùng beacon).
+
+### Đường ghi và xử lý luồng
+~~~seq
+title: Nhập phản hồi và phân tích real-time
+actors: Trình duyệt | API | PostgreSQL | Kafka | Stream processor | ClickHouse
+Trình duyệt -> API: POST phản hồi + submit_token
+API -> PostgreSQL: ghi response JSONB + outbox (cùng transaction)
+PostgreSQL --> API: trả 201 ngay
+PostgreSQL -> Kafka: đẩy outbox
+Kafka --> Stream processor: đọc sự kiện phản hồi mới
+Stream processor -> ClickHouse: ghi answer_flat, response_event, chỉ số từng câu phục vụ bảng điều khiển
+Stream processor: phát hiện số lượt vượt MAD (trung vị + 3 x MAD), gửi alert
+~~~
+
+### Funnel và tỷ lệ bỏ form
+Processor ghi event SUBMIT khi phản hồi được lưu thành công. Client gửi beacon sự kiện unload nếu người đóng tab trước khi bấm gửi → processor ghi ABANDON kèm question_key (câu cuối cùng đang xem). Tỷ lệ bỏ tại câu K = số ABANDON tại câu K / số SUBMIT trước câu K. Điều này cho thấy câu nào khiến người dùng bỏ form nhiều nhất.
+
+### Câu trả lời mở
+Processor tách văn bản thành từ (loại từ dừng tiếng Việt như "và", "của", "là", "đã"), đếm tần suất mỗi từ theo form. Lưu top 50 từ mỗi giờ vào Redis với key form_id:term_count:hour. Bảng điều khiển đọc Redis để hiển thị từ xuất hiện nhiều gần đây. Dữ liệu lịch sử lấy từ ClickHouse.
+
+### Cảnh báo bất thường
+Mỗi 5 phút, tính số lượt phản hồi trong khung thời gian đó. So sánh với trung vị trị tuyệt độ sai số (MAD) của 24 giờ trước: MAD = trung vị(|giá trị - trung vị|). Nếu số lượt hiện tại > trung vị + 3 x MAD → gửi alert (viral form hoặc tấn công spam). Cảnh báo này không bị ảnh hưởng bởi một vài giá trị cực đoan trong quá khứ.
+
+### Phân cách dữ liệu
+Mọi truy vấn analytics có WHERE form_owner_id = user_id hiện tại. Hoặc dùng row-level security trong ClickHouse/PostgreSQL: chính sách chỉ cho phép SELECT dòng có form_owner_id khớp với vai trò người dùng. Điều này đảm bảo chủ sở hữu form A không thể xem dữ liệu form B ngay cả khi biết ID.
+
+### Giám sát
+- Độ trễ nhập phản hồi p99 (mục tiêu < 500 ms).
+- Số phản hồi thành công mỗi giây, số lỗi ghi DB.
+- Tỷ lệ bỏ form tại từng câu (funnel).
+- Độ trễ bảng điều khiển (dữ liệu Redis vs ClickHouse).
+- Số alert phát sinh (false positive vs true positive).
+- Độ trễ stream processor (lag Kafka).
+
+### Ví dụ đời thực
+Nền tảng khảo sát 1 triệu lượt/ngày. Trước đây làm phẳng câu trả lời trên đường ghi DB → nhập phản hồi chậm, p99 2 giây, đôi khi mất phản hồi khi processor lỗi. Sau redesign: ghi JSONB + outbox cùng transaction, trả 201 ngay, processor bất đồng bộ làm phẳng và tính chỉ số. Kết quả: nhập p99 300 ms, không mất phản hồi, bảng điều khiển cập nhật dưới 5 giây. Cảnh báo MAD phát hiện một form viral nhận 50.000 lượt trong 1 giờ (bình thường 2.000 lượt/tiếng), équipe vận hành phát hiện sớm và tăng cấp ClickHouse trước khi hệ thống quá tải.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế 3 trụ cột: đường ghi nhẹ, xử lý luồng bất đồng bộ, lưu trữ truy vấn nhanh. Đường ghi: validate schema theo form_version, kiểm tra submit_token trùng, ghi response JSONB + outbox cùng transaction, trả 201 ngay — không làm phẳng câu trả lời trên đường ghi. Xử lý luồng: processor đọc Kafka outbox, làm flatten answer_flat, ghi response_event SUBMIT/ABANDON để tính funnel và tỷ lệ bỏ, đếm từ câu trả lời mở, phát hiện bất thường theo MAD. Lưu trữ: Redis cho dữ liệu 24 giờ gần nhất, ClickHouse cho lịch sử, phân cách theo form_owner_id. Bảng điều khiển đọc Redis và ClickHouse, cập nhật dưới 5 giây. Sự cố: processor lùi hiển thị dữ liệu cũ + cảnh báo, ClickHouse sập fallback PostgreSQL. Giám sát: độ trễ nhập p99, phản hồi/giây, tỷ lệ bỏ form, độ trễ bảng điều khiển, số alert."
+
+> Senior tip: đừng làm phẳng câu trả lời trên đường ghi. Đường ghi phải luôn nhẹ (chỉ ghi JSONB gốc + outbox) để p99 nhập dưới 500 ms. Việc bóc tách câu trả lời, tính funnel, đếm từ — tất cả làm sau bằng stream processor. Nếu processor lỗi, đường ghi vẫn hoạt động bình thường, chỉ có bảng điều khiển hiển thị dữ liệu cũ. Đây là mẫu kiến trúc "ghi nhanh, xử lý sau" rất phù hợp với ingest nhiều và truy vấn phân tích sau.
+
+### Follow-ups
+- 'Một form nhận 50.000 lượt trong 1 giờ (viral): bạn giảm tải cho ClickHouse và bảng điều khiển ra sao?'
+- 'Client đóng tab trước khi gửi: bạn phát hiện abandon và tính tỷ lệ bỏ form ra sao mà không làm chậm đường ghi?'
+- 'Câu trả lời mở chứa từ nhạy cảm (PII): bạn phát hiện và che hoặc loại trước khi lưu phân tích ra sao?'
+- 'Cần xuất báo cáo CSV cho form 200.000 lượt: bạn thiết kế job async và không làm chậm hệ thống ra sao?'
+`,
+    followups: [
+      'Một form nhận 50.000 lượt trong 1 giờ (viral): bạn giảm tải cho ClickHouse và bảng điều khiển ra sao?',
+      'Client đóng tab trước khi gửi: bạn phát hiện abandon và tính tỷ lệ bỏ form ra sao mà không làm chậm đường ghi?',
+      'Câu trả lời mở chứa từ nhạy cảm (PII): bạn phát hiện và che hoặc loại trước khi lưu phân tích ra sao?',
+      'Cần xuất báo cáo CSV cho form 200.000 lượt: bạn thiết kế job async và không làm chậm hệ thống ra sao?'
+    ],
+    related: ['sd-102']
+  },
+  {
+    id: 'sd-143',
+    title: 'Hệ thống log tập trung cho 200 dịch vụ: thu thập, lưu nóng/lạnh, tìm kiếm, cảnh báo, chi phí 30 ngày',
+    kind: 'bigtech',
+    level: 'senior',
+    prompt: `Bạn thiết kế hệ thống log tập trung cho một công ty có 200 dịch vụ microservice: mỗi dịch vụ sinh log ứng dụng, log truy cập HTTP, log lỗi. Yêu cầu: (1) thu thập log từ mọi dịch vụ, ship sang trung tâm không làm chậm dịch vụ; (2) lưu nóng 7 ngày để tìm kiếm và điều tra sự cố; lưu lạnh 30 ngày cho tuân thủ và phân tích dài hạn; (3) tìm kiếm log bằng từ khóa, lọc theo dịch vụ/mức độ/khoảng thời gian, p99 dưới 2 giây trên 7 ngày dữ liệu; (4) cảnh báo: tỷ lệ lỗi 5xx tăng đột ngột, xuất hiện lỗi mới (pattern chưa từng thấy); (5) chi phí lưu 30 ngày phải rõ ràng, có thể giảm bằng nén và chọn mức lưu. Bạn có 45 phút.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Làm rõ: loại log (ứng dụng, HTTP access, lỗi), định dạng log (JSON structured hay plain text), thời gian lưu theo loại log khác nhau không, tìm kiếm cần full-text hay chỉ tìm theo trường có cấu trúc, cảnh báo gửi qua email/PagerDuty hay Slack. Non-functional: ship log không làm chậm dịch vụ, tìm kiếm p99 dưới 2 giây trên 7 ngày, uptime hệ thống log 99,9%, chi phí lưu 30 ngày rõ ràng. Hỏi: có cần log audit bảo mật không, log có chứa PII không (phải che hoặc không lưu), có cần tìm kiếm theo nội dung văn bản tự do không. Out-of-scope: monitoring metrics (Prometheus), tracing phân tán, alerting cho metric hệ thống (CPU, RAM).` },
+      { name: 'Estimation', minutes: 5, guide: `Mỗi dịch vụ: trung bình 100 dòng log/giây, mỗi dòng khoảng 200 byte → 20 KB/giây/dịch vụ. 200 dịch vụ: 200 x 20 KB = 4 MB/giây → khoảng 345 GB/ngày thô. Lưu nóng 7 ngày (Elasticsearch, 3 bản sao): 345 GB x 7 x 3 ≈ 7,2 TB. Lưu lạnh 30 ngày (S3, nén 10x): 345 GB x 30 / 10 ≈ 1 TB. Chi phí: Elasticsearch 7,2 TB ≈ $1.500-3.000/tháng (tùy instance), S3 1 TB ≈ $23/tháng. Tổng khoảng $1.500-3.000/tháng, chủ yếu là Elasticsearch.` },
+      { name: 'API & data model', minutes: 5, guide: `API: GET /logs/search?q=...&service=...&level=...&from=...&to=... → {hits[], total, took_ms}; GET /logs/{trace_id} → chi tiết theo trace_id; POST /alerts {condition, threshold, channel} → {alert_id}. Elasticsearch index: log-hot-YYYY-MM-DD (một index mỗi ngày). Trường: @timestamp, service, instance, level, trace_id, span_id, message, attributes (JSON). S3 cold: parquet file partition theo ngày và dịch vụ.` },
+      { name: 'High-level design', minutes: 15, guide: `Vẽ: Dịch vụ → Agent (Fluentbit/Filebeat sidecar) → Collector (Kafka) → Elasticsearch (index log-hot, 7 ngày) → S3 (parquet, 30 ngày, nén). Dashboard (Kibana/OpenSearch Dashboards) đọc Elasticsearch. Cảnh báo: stream processor tính metrics từ log (tỷ lệ 5xx, pattern mới) → gửi alert. Agent ship log asynchronous, không làm chậm dịch vụ.` },
+      { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Thu thập log: agent theo dõi file log và stdout, gửi sang collector qua HTTP/Kafka, giao tiếp asynchronous, buffer địa phương khi mất kết nối. (2) Lưu nóng/lạnh: Elasticsearch một index mỗi ngày, giữ 7 ngày rồi xóa; S3 lưu parquet nén 10x, partition theo ngày/dịch vụ, giữ 30 ngày. (3) Tìm kiếm: Elasticsearch bool query với must (từ khóa), filter (service, level, range thời gian), index theo ngày để xóa cũ dễ dàng. (4) Cảnh báo: tính metrics từ log (đếm dòng 5xx mỗi phút, nhóm log theo template, phát hiện template mới), alert khi tỷ lệ 5xx tăng > 50% hoặc có template mới. (5) Chi phí: giảm bằng nén, cold tier Elasticsearch cho ngày 3-7, không lưu log DEBUG, chỉ index trường cần tìm. (6) Sự cố: Elasticsearch sập → đọc từ S3 qua Athena (chậm), agent buffer log khi mạng mất.` }
+    ],
+    rubric: [
+      'Thu thập log không làm chậm dịch vụ: agent sidecar/daemon, ship asynchronous, buffer khi mất kết nối',
+      'Ước lượng đúng: 200 dịch vụ ≈ 4 MB/giây ≈ 345 GB/ngày, lưu nóng 7 ngày ≈ 7,2 TB Elasticsearch, lưu lạnh 30 ngày ≈ 1 TB S3',
+      'Lưu trữ phân cấp: Elasticsearch nóng (7 ngày, tìm kiếm nhanh), S3 parquet lạnh (30 ngày, rẻ)',
+      'Tìm kiếm log: Elasticsearch bool query, lọc theo service/level/thời gian, p99 dưới 2 giây trên 7 ngày',
+      'Cảnh báo dựa trên metrics tính từ log: tỷ lệ 5xx, pattern lỗi mới, log không đến',
+      'Chi phí 30 ngày rõ ràng: giảm bằng nén, cold tier, không lưu log DEBUG, chỉ index trường cần tìm',
+      'Structured log (JSON) với trường cố định: dễ tìm kiếm và tổng hợp',
+      'Index theo ngày để xóa cũ dễ dàng, không xóa từng dòng',
+      'Giám sát: số dòng log/giây, độ trễ ship log, độ trễ tìm kiếm, số alert, chi phí lưu trữ',
+      'Sự cố: Elasticsearch sập → fallback S3/Athena; agent buffer khi mạng mất'
+    ],
+    reference: `**Tóm tắt:** Hệ thống log tập trung xoay quanh **thu thập phía bên ngoài dịch vụ + lưu trữ phân cấp nóng/lạnh + tìm kiếm có cấu trúc + cảnh báo dựa trên metrics**. Ba trụ cột: (1) agent (Fluentbit/Filebeat) ship log từ mỗi host/sidecar sang collector, không làm chậm dịch vụ; (2) lưu nóng 7 ngày trong Elasticsearch/OpenSearch để tìm kiếm nhanh, lưu lạnh 30 ngày trong S3 (parquet) để tuân thủ và phân tích; (3) cảnh báo dựa trên metrics tính từ log (tỷ lệ lỗi 5xx, pattern lỗi mới) thay vì quét toàn bộ log mỗi lần.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Agent:** chương trình chạy bên cạnh dịch vụ (sidecar) hoặc trên host, thu thập log từ file/stdout và ship sang trung tâm.
+- **Collector:** trung tâm nhận log từ nhiều agent, định dạng lại, gửi đến lưu trữ.
+- **Lưu nóng (hot storage):** Elasticsearch/OpenSearch, chỉ số và full-text search, trả lời dưới 2 giây, giữ 7 ngày.
+- **Lưu lạnh (cold storage):** S3 lưu file parquet nén, giữ 30 ngày, truy vấn chậm hơn qua Athena/Presto nhưng rẻ.
+- **Structured log:** log dạng JSON với trường cố định (timestamp, service, level, trace_id, message, attributes), dễ tìm kiếm và tổng hợp.
+- **Metrics từ log:** tính metrics từ log (đếm số dòng 5xx mỗi phút) để cảnh báo, thay vì tìm kiếm văn bản mỗi lần.
+
+### Yêu cầu và quy mô
+- 200 dịch vụ microservice, mỗi dịch vụ sinh log ứng dụng, HTTP access, log lỗi.
+- Thu thập log không làm chậm dịch vụ (bên ngoài, asynchronous).
+- Lưu nóng 7 ngày để tìm kiếm và điều tra sự cố.
+- Lưu lạnh 30 ngày cho tuân thủ và phân tích dài hạn.
+- Tìm kiếm log bằng từ khóa, lọc theo dịch vụ/mức độ/khoảng thời gian, p99 dưới 2 giây trên 7 ngày dữ liệu.
+- Cảnh báo: tỷ lệ lỗi 5xx tăng đột ngột, xuất hiện lỗi mới (pattern chưa từng thấy).
+- Chi phí lưu 30 ngày phải rõ ràng, có thể giảm bằng nén và chọn mức lưu.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Dòng log/giây/dịch vụ | trung bình | 100 dòng/giây |
+| Kích thước dòng log | trung bình | 200 byte |
+| Throughput tất cả dịch vụ | 200 x 100 x 200 byte | 4 MB/giây |
+| Dữ liệu thô/ngày | 4 MB x 86.400 | ~345 GB |
+| Lưu nóng 7 ngày (3 bản sao) | 345 GB x 7 x 3 | ~7,2 TB |
+| Lưu lạnh 30 ngày (nén 10x) | 345 GB x 30 / 10 | ~1 TB |
+| Chi phí Elasticsearch/tháng | 7,2 TB | ~$1.500-3.000 |
+| Chi phí S3/tháng | 1 TB | ~$23 |
+
+### Mô hình dữ liệu
+~~~sql
+-- Elasticsearch index log-hot-2026-12-20 (một index mỗi ngày)
+{
+  "@timestamp": "2026-12-20T10:15:30.123Z",
+  "service": "order-service",
+  "instance": "order-service-7f8a2",
+  "level": "ERROR",
+  "trace_id": "abc123def456",
+  "span_id": "span789",
+  "message": "Failed to charge payment gateway",
+  "attributes": {
+    "http.status_code": 502,
+    "http.method": "POST",
+    "http.path": "/v1/payments",
+    "customer_id": "cust-999",
+    "error.type": "gateway_timeout"
+  }
+}
+-- S3 cold storage (parquet, partition theo ngày và dịch vụ)
+-- s3://logs-cold/year=2026/month=12/day=20/service=order-service/part-00001.parquet
+~~~
+
+### Kiến trúc và luồng xử lý
+~~~seq
+title: Thu thập, lưu và tìm kiếm log tập trung
+actors: Dịch vụ | Agent (Fluentbit) | Collector (Kafka) | Elasticsearch (nóng) | S3 (lạnh) | Cảnh báo
+Dịch vụ -> Agent: ghi log vào file/stdout
+Agent -> Collector: ship log (asynchronous, không chặn dịch vụ)
+Collector -> Elasticsearch: index log-hot (7 ngày, tìm kiếm nhanh)
+Collector -> S3: ghi parquet (lạnh, 30 ngày, nén)
+Elasticsearch: tìm kiếm log, p99 < 2 giây (bảng điều khiển đọc ở đây)
+Elasticsearch -> Cảnh báo: tính metrics (tỷ lệ 5xx, pattern mới), gửi alert
+S3: truy vấn ad-hoc qua Athena/Presto cho phân tích dài hạn
+~~~
+
+### Thu thập log
+Mỗi dịch vụ chạy agent (Fluentbit/Filebeat) dưới dạng sidecar hoặc daemon trên host. Agent theo dõi file log và stdout, gửi sang collector qua HTTP/Kafka. Giao tiếp asynchronous: dịch vụ ghi log vào bộ đệm địa phương, agent ship dần, không làm chậm luồng chính của dịch vụ. Nếu mạng mất kết nối, agent buffer log địa bộ và gửi lại khi mạng hồi phục.
+
+### Lưu nóng và lưu lạnh
+- **Nóng:** Elasticsearch/OpenSearch, một index mỗi ngày (log-hot-YYYY-MM-DD), giữ 7 ngày rồi xóa. Có full-text search, aggregation, trả lời p99 dưới 2 giây.
+- **Lạnh:** S3 lưu file parquet, nén khoảng 10x, partition theo ngày và dịch vụ. Giữ 30 ngày. Truy vấn qua Athena/Presto, chậm hơn nhưng rất rẻ. Khi cần tra cứu sự tích cũ, restore từ S3 sang Elasticsearch tạm thời hoặc truy vấn trực tiếp qua Athena.
+
+### Tìm kiếm log
+Tìm kiếm bằng từ khóa (full-text trên message), lọc theo service, level, trace_id, khoảng thời gian. Sử dụng Elasticsearch query DSL: bool query với must (từ khóa), filter (service, level, range thời gian). Index theo ngày để xóa cũ dễ dàng (xóa toàn bộ index ngày cũ thay vì xóa từng dòng).
+
+### Cảnh báo
+Cảnh báo dựa trên metrics tính từ log, không quét toàn bộ log mỗi lần:
+- **Tỷ lệ lỗi 5xx:** đếm số dòng level=ERROR hoặc http.status_code>=500 mỗi phút, so với trung bình 10 phút trước. Nếu tăng > 50% → alert.
+- **Lỗi mới (pattern mới):** dùng log pattern discovery (nhóm log theo message template), nếu xuất hiện template mới không thuộc 100 template phổ biến nhất → alert (có thể là lỗi mới sau deploy).
+- **Log không đến:** nếu số lượng log từ một dịch vụ giảm 90% trong 5 phút → có thể dịch vụ sập hoặc agent lỗi → alert.
+
+### Chi phí 30 ngày
+Thành phần chính là Elasticsearch (lưu nóng). Giảm chi phí bằng:
+- **Nén:** Elasticsearch nén internally, S3 nén parquet 10x.
+- **Chọn mức lưu:** Elasticsearch cold tier (tìm kiếm chậm hơn, lưu rẻ hơn) cho ngày 3-7, S3 cho ngày 8-30.
+- **Drop log không cần thiết:** không lưu log DEBUG trong production, chỉ lưu INFO và cao hơn.
+- **Giới hạn trường:** không index tất cả trường trong attributes, chỉ index trường cần tìm kiếm.
+
+### Giám sát
+- Số dòng log/giây theo dịch vụ (phát hiện dịch vụ sinh log bất thường).
+- Độ trễ ship log (từ khi dịch vụ ghi đến khi có trong Elasticsearch) p99 < 5 giây.
+- Tỷ lệ tìm kiếm thành công, độ trễ tìm kiếm p99 < 2 giây.
+- Kích thước index Elasticsearch mỗi ngày, số node.
+- Số alert phát sinh, false positive rate.
+- Chi phí lưu trữ hiện tại và dự báo tháng sau.
+
+### Ví dụ thực tế
+Công ty 200 microservice, trước đây mỗi dịch vụ lưu log riêng, tra cứu sự cố phải SSH vào từng máy. Sau khi xây dựng hệ thống log tập trung: Fluentbit ship log sang Kafka, Elasticsearch lưu 7 ngày, S3 lưu 30 ngày. Sự cố payment gateway timeout: tra cứu theo trace_id trong 10 giây, tìm thấy 150 dòng ERROR từ 3 instance. Cảnh báo tỷ lệ 5xx tăng đột ngột phát hiện sự cố trước khi khách khiếu nại. Chi phí: Elasticsearch $2.000/tháng, S3 $30/tháng, tổng khoảng $2.000/tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế hệ thống log tập trung quanh 3 trụ: agentship không chặn dịch vụ, lưu trữ phân cấp nóng/lạnh, và cảnh báo dựa trên metrics. Mỗi dịch vụ chạy Fluentbit sidecar, ship log asynchronous sang Kafka, Collector ghi Elasticsearch (7 ngày, tìm kiếm nhanh) và S3 parquet (30 ngày, rẻ). Tìm kiếm qua Elasticsearch query DSL, lọc theo service/level/thời gian, p99 dưới 2 giây. Cảnh báo tính metrics từ log: tỷ lệ 5xx mỗi phút so với trung bình, phát hiện pattern lỗi mới qua log template, alert nếu log từ dịch vụ giảm 90%. Chi phí chính là Elasticsearch, giảm bằng nén, cold tier, và không lưu log DEBUG. Giám sát: độ trễ ship log, độ trễ tìm kiếm, số alert, chi phí lưu trữ."
+
+> Senior tip: cảnh báo dựa trên metrics tính từ log, không phải quét log văn bản mỗi lần. Quét toàn bộ Elasticsearch để kiểm tra tỷ lệ lỗi là chậm và tốn tài nguyên. Thay vào đó, tính metrics (đếm dòng 5xx mỗi phút) bằng stream processor, lưu vào Redis/Prometheus, rồi cảnh báo dựa trên metrics đó. Chỉ truy vấn Elasticsearch khi điều tra chi tiết sự cố. Và hãy dùng structured log (JSON) từ ngày đầu — tìm kiếm văn bản tự do trên log không cấu trúc là nightmare khi hệ thống lớn.
+
+### Follow-ups
+- 'Một dịch vụ sinh log bất thường như (gấp 100x do lỗi vòng lặp): bạn giảm tải cho Elasticsearch và bảo vệ hệ thống log ra sao?'
+- 'Cần tra cứu sự cố 3 tuần trước (dữ liệu đã trong S3): bạn restore và truy vấn ra sao mà không ảnh hưởng hệ thống đang chạy?'
+- 'Log chứa PII (số thẻ, số CMND): bạn phát hiện và che hoặc không lưu ra sao?'
+- 'Cần tìm kiếm theo toàn bộ văn bản log (không chỉ trường có cấu trúc): bạn thiết lập full-text search và đánh giá chi phí ra sao?'
+`,
+    followups: [
+      'Một dịch vụ sinh log bất thường như (gấp 100x do lỗi vòng lặp): bạn giảm tải cho Elasticsearch và bảo vệ hệ thống log ra sao?',
+      'Cần tra cứu sự cố 3 tuần trước (dữ liệu đã trong S3): bạn restore và truy vấn ra sao mà không ảnh hưởng hệ thống đang chạy?',
+      'Log chứa PII (số thẻ, số CMND): bạn phát hiện và che hoặc không lưu ra sao?',
+      'Cần tìm kiếm theo toàn bộ văn bản log (không chỉ trường có cấu trúc): bạn thiết lập full-text search và đánh giá chi phí ra sao?'
+    ],
+    related: []
   }
 ];
 

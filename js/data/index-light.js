@@ -5250,6 +5250,8 @@ window.DATA_INDEX = {
     {"id":"sd-139","title":"Thu hoi thanh toan hoa don (dien, nuoc, hoc phi)"},
     {"id":"sd-140","title":"He thong gui webhook tin cay"},
     {"id":"sd-141","title":"He thong len lich cong viec dinh ky quy mo lon"},
+    {"id":"sd-142","title":"Hệ thống thu thập và phân tích phản hồi form real-time: 1 triệu lượt/ngày, bảng điều khiển, cảnh báo bất thường"},
+    {"id":"sd-143","title":"Hệ thống log tập trung cho 200 dịch vụ: thu thập, lưu nóng/lạnh, tìm kiếm, cảnh báo, chi phí 30 ngày"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
