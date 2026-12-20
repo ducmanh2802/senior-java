@@ -1262,5 +1262,304 @@ Sau khi thêm 11 phần tử, dung lượng của mảng bên trong là bao nhi�
 - **C sai**: 10 là dung lượng lần đầu; các lần sau cộng thêm một nửa (10 + 5 = 15, rồi 15 + 7 = 22...), không cộng thêm 10.
 
 > Senior tip: Nếu biết trước sẽ thêm hàng nghìn phần tử, hãy gọi ensureCapacity(n) một lần để tránh nhiều lần sao chép mảng; sau khi thêm xong, trimToSize() cắt mảng về đúng số phần tử để tiết kiệm bộ nhớ.`
+},
+{
+  id: 'qz-concurrency-056', topic: 'concurrency', level: 'senior',
+  q: 'Thread A ghi {{data = 123}} rồi ghi {{ready = true}} (biến {{volatile boolean ready}}). Thread B đọc {{ready}} thấy {{true}} rồi đọc {{data}}. Phát biểu nào đúng?',
+  options: [
+    'B không chắc chắn thấy {{data = 123}}, vì {{data}} không phải volatile nên JVM có thể reorder phép ghi {{data}} sau phép ghi {{ready}}',
+    'B đảm bảo thấy {{data = 123}}, vì ghi {{ready}} xảy ra trước đọc {{ready}} của B (quan hệ happens-before), nên mọi ghi trước đó của A, bao gồm {{data = 123}}, đều được B nhìn thấy',
+    'B chỉ thấy {{data = 123}} nếu cả {{data}} và {{ready}} đều được khai báo volatile',
+    'JVM cấm reorder mọi ghi quanh biến volatile, nên {{data}} chắc chắn được ghi trước {{ready}} mà không cần đồng bộ hóa thêm'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Biến volatile tạo quan hệ **happens-before**: ghi {{ready}} (volatile write) xảy ra trước mọi lần đọc {{ready}} sau đó (volatile read), và mọi thao tác trước ghi đó trong cùng thread A (như {{data = 123}}) đều được thread B nhìn thấy khi B đọc {{ready}} = true. Đây là mẫu "safe publication" cơ bản: dữ liệu thường được bảo vệ bởi cờ volatile.
+- Thứ tự chương trình trong thread A: ghi {{data}} trước, ghi {{ready}} sau. Vì ready-volatile write happens-before ready-volatile read của B, nên B chắc chắn thấy {{data = 123}}.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Reorder có thể xảy ra, nhưng volatile write của {{ready}} khóa lại các ghi trước nó — từ góc nhìn thread đọc {{ready}} thì chúng đã xảy ra. Nên B vẫn thấy {{data}}.
+- **C sai**: Chỉ cần {{ready}} volatile. {{data}} không cần volatile vì được bảo vệ bằng quan hệ happens-before qua {{ready}}.
+- **D sai**: Volatile không cấm reorder mọi thứ; nó chỉ tạo quan hệ happens-before giữa cặp ghi/đọc cùng biến. Lý do chắc chắn là happens-before, không phải "JVM cấm reorder tất cả".
+
+### Mã minh hoạ
+~~~java
+volatile boolean ready = false;
+int data;
+
+// Thread A
+data = 123;
+ready = true;
+
+// Thread B
+if (ready) {
+    System.out.println(data); // chắc chắn in 123
+}
+~~~
+
+> Senior tip: Chỉ dùng mẫu "cờ volatile bảo vệ dữ liệu thường" khi **mọi** ghi dữ liệu xảy ra trước ghi cờ, và người đọc luôn đọc cờ trước khi đọc dữ liệu. Thao tác phức hợp (ví dụ {{ready++}}) vẫn cần {{synchronized}} hoặc {{Atomic*}}; volatile không làm thao tác đọc-sửa-ghi trở nên nguyên tử.`
+},
+{
+  id: 'qz-concurrency-057', topic: 'concurrency', level: 'mid',
+  q: 'Gọi API A lấy userId, sau đó gọi API B lấy đơn hàng của user đó. Hai API đều trả {{CompletableFuture}}. Nên nối hai lời gọi bằng method nào để nhận một {{CompletableFuture}} đơn hàng (không bị lồng {{CompletableFuture}} trong {{CompletableFuture}})?',
+  options: [
+    '{{thenCompose}} (hàm nhận userId và trả {{CompletableFuture<DonHang>>}, tự phẳng ra)',
+    '{{thenApply}} (hàm nhận userId và trả {{CompletableFuture<DonHang>>})',
+    '{{thenAccept}}',
+    '{{whenComplete}}'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{thenApply}} biến đổi giá trị thành một giá trị thường. Nếu truyền hàm trả một {{CompletableFuture}}, kết quả là một {{CompletableFuture}} chứa một {{CompletableFuture}} khác — phải join hai lần, rất bất tiện.
+- {{thenCompose}} (giống flatMap) nhận hàm biến đổi thành một {{CompletableFuture}} và tự phẳng: kết quả là một {{CompletableFuture}}. Dùng cho các lời gọi async phụ thuộc nhau (gọi B sau khi A xong, kết quả của A là tham số của B).
+
+### Mã minh hoạ
+~~~java
+CompletableFuture<Integer> userId = apiA();
+CompletableFuture<DonHang> dh = userId.thenCompose(id -> apiB(id)); // CompletableFuture<DonHang>, không lồng
+~~~
+
+### Vì sao các phương án còn lại sai
+- **B sai**: thenApply(id -> apiB(id)) trả một {{CompletableFuture}} chứa một {{CompletableFuture}} khác.
+- **C sai**: thenAccept nhận Consumer, không trả kết quả, dùng cho hành động sau khi xong (ví dụ in log).
+- **D sai**: whenComplete chạy callback cả khi thành công lẫn thất bại, không dùng để biến đổi chuỗi Future.
+
+> Senior tip: thenCompose thay cho "gọi A rồi gọi B"; thenApply thay cho "biến đổi giá trị đã có". Nếu cần gọi A và B song song rồi kết hợp, dùng {{thenCombine}}.`
+},
+{
+  id: 'qz-concurrency-058', topic: 'concurrency', level: 'senior',
+  q: '{{CompletableFuture}} bị lỗi và chuỗi có {{exceptionally(ex -> fallback)}}. Khi gọi {{join()}}, khối {{exceptionally}} chạy trên thread nào?',
+  options: [
+    'Luôn trên thread gọi {{join()}}',
+    'Luôn trên {{ForkJoinPool.commonPool()}}',
+    'Trên thread đã hoàn thành future (thread ném exception)',
+    'Không chạy nếu {{join()}} đang block'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- {{exceptionally}} chạy trên thread đã hoàn thành future theo cách exceptionally (thường là thread ném exception). Nó không bắt buộc chạy trên thread gọi {{join()}}. {{join()}} chỉ lấy kết quả đã sẵn sàng.
+- Phân biệt: {{exceptionally}} chỉ chạy khi có lỗi; {{handle}} chạy cả khi thành công lẫn thất bại (nhận cặp (kết quả, exception), một trong hai là null). Mỗi chuỗi nên có một trong hai ở cuối để không để exception bị nuốt im lặng.
+
+### Mã minh hoạ
+~~~java
+CompletableFuture.supplyAsync(() -> { throw new RuntimeException("lỗi API"); })
+    .exceptionally(ex -> "giá trị dự phòng")
+    .join(); // trả "giá trị dự phòng"
+~~~
+
+### Vì sao các phương án còn lại sai
+- **A sai**: join() không ép callback chạy trên thread của mình.
+- **B sai**: commonPool chỉ dùng khi không truyền executor cho supplyAsync/thenApplyAsync, không liên quan đến nơi chạy exceptionally.
+- **D sai**: exceptionally đã chạy khi future hoàn tất (exceptionally), nên join() trả về ngay, không block.
+
+> Senior tip: exception trong CompletableFuture không được truyền về lời gọi trực tiếp; nếu thiếu exceptionally/handle, exception bị nuốt và join()/get() mới ném CompletionException. Luôn có xử lý lỗi ở cuối chuỗi.`
+},
+{
+  id: 'qz-concurrency-059', topic: 'concurrency', level: 'senior',
+  q: 'Hai thread cùng gọi {{map.compute("khoa", (k, old) -> old == null ? 1 : old + 1)}} khi key "khoa" chưa có. Phát biểu nào đúng?',
+  options: [
+    'Cả hai thread cùng chạy hàm mapping, giá trị cuối về 1 (bị mất một lần tăng)',
+    'Thao tác nguyên tử trên bin chứa key, giá trị cuối là 2; trong khi tính toán, các thread khác thao tác cùng bin bị chặn',
+    'compute khoá toàn bản đồ nên các key khác cũng bị chặn',
+    'Hàm mapping trả về null sẽ ném exception'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{compute(key, remappingFunction)}} nguyên tử theo bin: khoá bin trong toàn thời gian hàm chạy. Hai thread cùng key thì hàm chạy tuần tự (lần thứ hai thấy kết quả của lần đầu: old = 1 → 2), giá trị cuối là 2, không bị lost update.
+- Lưu ý: hàm mapping chạy đang giữ khoá bin → giữ hàm ngắn, chỉ thao tác bộ nhớ; không gọi API/DB trong compute (nguyên tắc tương tự {{computeIfAbsent}}). Nếu hàm trả về null thì key bị xoá (không ném exception). Các key rơi vào bin khác không bị ảnh hưởng — compute **không** khoá toàn bản đồ.
+
+### Mã minh hoạ
+~~~java
+ConcurrentHashMap<String, Integer> map = new ConcurrentHashMap<>();
+map.compute("khoa", (k, old) -> old == null ? 1 : old + 1);
+// key chưa có → 1; đã có → old + 1, nguyên tử
+~~~
+
+### Vì sao các phương án còn lại sai
+- **A sai**: lost update chỉ xảy ra nếu không đồng bộ (ví dụ biến int thường + volatile). compute là nguyên tử.
+- **C sai**: Chỉ khoá bin chứa key, không khoá toàn bản đồ.
+- **D sai**: Trả về null nghĩa là xoá key, không phải ném exception.
+
+> Senior tip: compute phù hợp khi cần đọc-ghi atomic trên cùng key (ví dụ đếm, tạo danh sách liên kết trong map). Không dùng cho tác vụ lâu như gọi API, nếu không các luồng khác trên cùng bin sẽ bị chặn và độ trễ tăng đột biến.`
+},
+{
+  id: 'qz-concurrency-060', topic: 'concurrency', level: 'mid', multi: true,
+  q: 'Cần (1) luồng chính chờ 5 worker thread khởi tạo xong rồi mới bắt đầu, và (2) 5 worker chờ lẫn nhau tại một điểm rồi cùng bắt đầu xử lý. Chọn công cụ phù hợp cho mỗi yêu cầu. (Chọn 2)',
+  options: [
+    '{{CountDownLatch(5)}}: mỗi worker gọi {{countDown()}} khi xong, luồng chính gọi {{await()}}',
+    '{{CyclicBarrier(5)}}: 5 worker cùng gọi {{await()}} tại điểm hẹn',
+    '{{CountDownLatch}} có thể reset và dùng lại cho nhiều lần',
+    '{{CyclicBarrier}} chỉ dùng được 1 lần rồi phải tạo mới'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- {{CountDownLatch}}: đếm ngược một lần; mỗi worker gọi {{countDown()}} giảm đếm; luồng chính gọi {{await()}} chờ đếm về 0. Dùng cho "chờ n worker hoàn thành". Sau khi đếm về 0, latch mở vĩnh viễn, không reset.
+- {{CyclicBarrier}}: n party cùng gọi {{await()}} tại điểm hẹn; đủ n thì tất cả được thả, và tự reset để dùng lại nhiều lần (ví dụ tính toán theo giai đoạn). Có thể truyền một action chạy khi đủ số party.
+
+### Vì sao các phương án còn lại sai
+- **C sai**: CountDownLatch không reset; đếm về 0 thì vĩnh viễn. Muốn dùng lại hãy tạo instance mới.
+- **D sai**: CyclicBarrier dùng lại được (cyclic = chu kỳ), không phải tạo mới mỗi lần.
+
+> Senior tip: CountDownLatch là "cổng mở một lần"; CyclicBarrier là "điểm hẹn lặp đi lặp lại". Nhầm lẫn hai công cụ là lỗi phổ biến khi thiết kế luồng xử lý batch hoặc kiểm thử đa luồng.`
+},
+{
+  id: 'qz-concurrency-061', topic: 'concurrency', level: 'mid',
+  q: 'Thread đang block trong {{Thread.sleep(5000)}} bị gọi {{interrupt()}} từ thread khác. Điều gì xảy ra và cách xử lý chuẩn là gì?',
+  options: [
+    'Ném {{InterruptedException}}, cờ interrupt bị xóa; chuẩn là gọi {{Thread.currentThread().interrupt()}} để khôi phục cờ rồi thoát',
+    'Thread dừng ngay, cờ giữ nguyên true',
+    'sleep tiếp tục hết thời gian, cờ chỉ kiểm tra bằng {{isInterrupted()}}',
+    'interrupt() huỷ thread ngay lập tức'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{interrupt()}} đặt cờ interrupt của thread. Khi thread đang block trong {{sleep}}/{{join}}/{{wait}} hoặc các kênh I/O có thể bị interrupt, JVM ném {{InterruptedException}} và **xóa cờ** (set thành false). Nếu bắt exception mà không làm gì, các tầng gọi phía trên sẽ không biết thread đã bị yêu cầu dừng.
+- Cách chuẩn: trong catch, gọi {{Thread.currentThread().interrupt()}} để đặt lại cờ, rồi trả về hoặc ném tiếp để các tầng trên kiểm tra {{Thread.interrupted()}} (xóa cờ) hoặc {{isInterrupted()}} (không xóa). Không nuốt im lặng exception.
+
+### Mã minh hoạ
+~~~java
+try {
+    Thread.sleep(5000);
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt(); // khôi phục cờ
+    return; // thoát sớm
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **B sai**: interrupt() không dừng thread ngay; nó chỉ đặt cờ (hoặc ném exception nếu thread đang block).
+- **C sai**: sleep bị cắt ngang ngay bằng InterruptedException, không chờ hết thời gian.
+- **D sai**: interrupt() không huỷ thread; thread tự quyết định reacts.
+
+> Senior tip: interrupt là "yêu cầu dừng", không phải lệnh cưỡng chế. Mỗi tác vụ dài nên kiểm tra cờ thường xuyên và thoát sớm khi bị interrupt, đặc biệt là worker trong pool để tránh thread treo và ảnh hưởng các task khác.`
+},
+{
+  id: 'qz-concurrency-062', topic: 'concurrency', level: 'mid',
+  q: 'Lớp có một method {{synchronized}} thường (khoá {{this}}) và một method {{static synchronized}} (khoá class). Hai thread cùng lúc gọi hai method này. Đúng gì?',
+  options: [
+    'Cùng một khoá nên một thread chặn thread kia',
+    'Method thường khoá đối tượng {{this}}, method static khoá đối tượng {{Class}} → hai khoá khác nhau, chạy đồng thời',
+    '{{static synchronized}} không tồn tại trong Java',
+    'JVM tự thống nhất hai khoá này'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{synchronized}} method instance giữ monitor của instance ({{this}}). {{static synchronized}} method giữ monitor của đối tượng {{Class}} (ví dụ {{DonHang.class}}). Hai monitor khác nhau → hai thread có thể vào đồng thời, không chặn nhau.
+- Đây là lỗi phổ biến: developer nghĩ "cả hai synchronized nên cùng khoá", thực ra không. Nếu muốn cùng khoá, hãy dùng {{synchronized (DonHang.class)}} trong cả hai, hoặc dùng cùng một instance.
+
+### Mã minh hoạ
+~~~java
+class DonHang {
+    synchronized void xuLy() { ... }           // khoá this
+    static synchronized void dongBo() { ... }  // khoá DonHang.class
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Hai method này khoá đối tượng khác nhau, không chặn nhau.
+- **C sai**: static synchronized là hoàn toàn hợp lệ trong Java.
+- **D sai**: JVM không tự đồng bộ hóa hai loại khoá khác nhau.
+
+> Senior tip: Nếu cần bảo vệ cùng một trạng thái chung bởi cả method instance và static, hãy chọn **một** khoá duy nhất (ví dụ {{private static final Object LOCK = new Object();}}) và dùng {{synchronized (LOCK)}} ở mọi nơi, tránh trộn lẫn this và Class.`
+},
+{
+  id: 'qz-concurrency-063', topic: 'concurrency', level: 'mid',
+  q: 'ThreadPoolExecutor (core=4, hàng đợi {{ArrayBlockingQueue(8)}}, maximum=8, chính sách từ chối {{CallerRunsPolicy}}). Submit 20 task cùng lúc. Khi pool đầy và hàng đợi đầy, điều gì xảy ra?',
+  options: [
+    'Ném {{RejectedExecutionException}} ngay (hành vi của {{AbortPolicy}})',
+    'Thread gọi submit (caller) tự chạy task đó, tạo backpressure tự nhiên',
+    'Hủy task cũ nhất trong hàng đợi (hành vi {{DiscardOldestPolicy}})',
+    'Bỏ im lặng task mới (hành vi {{DiscardPolicy}})'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{CallerRunsPolicy}}: khi không thể nhận task mới (pool đầy và hàng đợi đầy), thread gọi {{execute}}/{{submit}} tự chạy task đó trên thread của mình. Điều này làm chậm tốc độ submit (tạo backpressure), không ném exception và không mất task. Phù hợp khi muốn giữ mỗi task mà không cho hàng đợi phình vô hạn.
+
+### So sánh các chính sách từ chối
+- {{AbortPolicy}}: ném {{RejectedExecutionException}}.
+- {{DiscardPolicy}}: bỏ im lặng task mới.
+- {{DiscardOldestPolicy}}: xoá task cũ nhất trong hàng đợi rồi thử lại.
+
+### Mã minh hoạ
+~~~java
+ExecutorService pool = new ThreadPoolExecutor(4, 8, 0, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(8), new ThreadPoolExecutor.CallerRunsPolicy());
+~~~
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Đây là AbortPolicy, không phải CallerRunsPolicy.
+- **C sai**: Đây là DiscardOldestPolicy, không phải CallerRunsPolicy.
+- **D sai**: Đây là DiscardPolicy, không phải CallerRunsPolicy.
+
+> Senior tip: CallerRunsPolicy làm caller chậm lại theo tốc độ xử lý của pool — một dạng backpressure tự nhiên hữu ích trên hệ thống I/O-bound. Đối với hệ thống cần phản hồi nhanh, hãy kết hợp hàng đợi có giới hạn với chính sách từ chối phù hợp và giám sát số liệu rejected.`
+},
+{
+  id: 'qz-concurrency-064', topic: 'concurrency', level: 'mid', multi: true,
+  q: '{{ReentrantLock}} có thể làm gì mà {{synchronized}} không làm? (Chọn 2)',
+  options: [
+    '{{tryLock(1, TimeUnit.SECONDS)}} — thử lấy khoá có giới hạn thời gian, bỏ qua nếu không lấy được',
+    '{{lock()}} không thể bị thread khác interrupt',
+    'Tạo nhiều {{Condition}} riêng biệt qua {{newCondition()}}',
+    'Tự động giải phóng khoá khi có exception'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- {{ReentrantLock}}: {{tryLock}} có timeout (tránh treo vĩnh viễn), {{lockInterruptibly}} (có thể bị interrupt khi đang chờ khoá), {{newCondition()}} tạo nhiều điều kiện chờ riêng biệt trên cùng một khoá, công bằng (fairness) tuỳ chọn. Nhớ phải gọi {{unlock()}} trong {{finally}} vì ReentrantLock **không** tự giải phóng như {{synchronized}}.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: {{lock()}} chặn và không bị interrupt — đây là hạn chế, không phải ưu điểm. Muốn bị interrupt khi chờ khoá hãy dùng {{lockInterruptibly()}}.
+- **D sai**: ReentrantLock **không** tự giải phóng khi có exception; phải {{unlock()}} trong {{finally}}, ngược với {{synchronized}} tự động giải phóng khi ra khỏi khối.
+
+> Senior tip: Ưu tiên {{synchronized}} khi chỉ cần một khoá đơn giản (code ngắn gọn, tự giải phóng). Chuyển sang {{ReentrantLock}} khi thực sự cần {{tryLock}} có timeout, lock có thể interrupt, hoặc nhiều Condition trên cùng một khoá. Luôn đặt {{unlock()}} trong khối {{finally}}.`
+},
+{
+  id: 'qz-concurrency-065', topic: 'concurrency', level: 'mid',
+  q: 'Một thread đã vào khối {{synchronized (this)}} rồi gọi method khác cũng được đánh dấu {{synchronized}} của cùng một đối tượng. Kết quả?',
+  options: [
+    'Thành công, vì {{synchronized}} hỗ trợ reentrant (nhập lại cùng một monitor), đếm số lần vào và giải phóng khi hết',
+    'Thread tự chặn bản thân (self-deadlock)',
+    'Ném {{IllegalMonitorStateException}}',
+    'Chỉ thành công nếu dùng {{ReentrantLock}}'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{synchronized}} là reentrant: cùng một thread có thể vào nhiều lần các khối giữ cùng một monitor. JVM giữ một bộ đếm "hold count"; mỗi lần vào tăng 1, mỗi lần ra giảm 1, khoá thật sự được giải phóng khi đếm về 0. Do đó không bị tự chặn khi gọi lại method {{synchronized}} của cùng đối tượng.
+- Đây cũng là lý do class tên {{ReentrantLock}} (reentrant = có thể nhập lại).
+
+### Mã minh hoạ
+~~~java
+class Dv {
+    synchronized void a() { b(); }
+    synchronized void b() { ... }
+}
+// Gọi a() → vào a (hold=1) → gọi b (hold=2) → ra b (hold=1) → ra a (hold=0, giải phóng khoá)
+~~~
+
+### Vì sao các phương án còn lại sai
+- **B sai**: synchronized không gây self-deadlock cho cùng một thread.
+- **C sai**: IllegalMonitorStateException chỉ ném khi gọi wait/notify mà không giữ khoá, không liên quan đến reentrant.
+- **D sai**: ReentrantLock cũng hỗ trợ reentrant, nhưng synchronized bản thân đã hỗ trợ.
+
+> Senior tip: Reentrancy giúp tránh self-deadlock khi các method synchronized gọi nhau, nhưng không thoát được khỏi deadlock giữa hai thread và hai khoá khác nhau. Vẫn cần thống nhất thứ tự khoá để phòng deadlock.`
 }
 );
