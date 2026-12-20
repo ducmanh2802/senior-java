@@ -27604,4 +27604,180 @@ Hệ thống 30 pod đọc danh mục sản phẩm liên tục, giá thay đổi
   ],
   tags: ['second-level cache', 'query cache', 'READ_ONLY', 'READ_WRITE', 'distributed cache', 'Spring Cache', 'cache invalidation', 'cache stampede']
 },
+{
+  id: 'spring-168',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Viết một Spring Boot starter nội bộ: auto-configuration của bạn chạy trước hay sau DataSourceAutoConfiguration, và bạn gating kích hoạt bằng thuộc tính ở sao ra sao? Giải thích @AutoConfigureBefore/After/Order + @ConditionalOnProperty với ví dụ.',
+  a: `**Tóm tắt:** Khi đóng gói auto-configuration trong starter, bạn kiểm soát thứ tự khởi tạo bằng {{@AutoConfigureBefore}}/{{@AutoConfigureAfter}}/{{@AutoConfigureOrder}}, và chỉ kích hoạt khi điều kiện classpath và thuộc tính thoả mãn bằng {{@ConditionalOnClass}}/{{@ConditionalOnMissingBean}}/{{@ConditionalOnProperty}}. Thứ tự sai hoặc thiếu điều kiện gating có thể khiến bean của bạn khởi tạo sớm hơn DataSource, hoặc starter không bao giờ chạy dù đã đưa dependency vào classpath.
+
+### Cơ chế hoạt động, từng bước
+1. Spring Boot quét danh sách auto-configuration từ file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} (Boot 3) hoặc {{spring.factories}} (Boot 2).
+2. Mỗi class auto-config được đánh dấu {{@Configuration}} kèm các annotation điều kiện: {{@ConditionalOnClass}} (class phải có trên classpath), {{@ConditionalOnMissingBean}} (bean chưa có), {{@ConditionalOnProperty}} (thuộc tính phải khớp).
+3. Spring đánh giá điều kiện **trước** khi khởi tạo bean: nếu thiếu class, thiếu bean, hoặc thuộc tính không khớp thì bỏ qua auto-config đó.
+4. {{@AutoConfigureBefore(DataSourceAutoConfiguration.class)}} khẳng định config của bạn chạy **trước** DataSourceAutoConfiguration, giúp bean của bạn nằm đúng vị trí trong chuỗi khởi tạo.
+5. {{@AutoConfigureAfter(...)}} ngược lại, dùng khi bean của bạn phụ thuộc bean do config khác cung cấp.
+6. {{@AutoConfigureOrder(100)}} chỉ định ưu tiên khi nhiều auto-config cùng áp dụng: số nhỏ chạy trước.
+7. {{@ConditionalOnProperty(prefix = "app.mystarter", name = "enabled", havingValue = "true", matchIfMissing = false)}} chỉ kích hoạt khi property bằng true; {{matchIfMissing = false}} nghĩa là nếu không thiết lập property thì **không** khởi tạo.
+
+### Ví dụ code starter
+~~~java
+@Configuration
+@ConditionalOnClass(DataSource.class)
+@ConditionalOnProperty(prefix = "app.mystarter", name = "enabled", havingValue = "true", matchIfMissing = false)
+@AutoConfigureBefore(DataSourceAutoConfiguration.class)
+@AutoConfigureOrder(100)
+public class MyStarterAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean
+    public MyService myService(@Qualifier("dataSource") DataSource ds) {
+        return new MyService(ds); // bean chỉ tạo khi DataSource đã sẵn sàng
+    }
+}
+~~~
+
+### Bảng trade-off
+| Annotation | Dùng khi | Lưu ý |
+|---|---|---|
+| {{@AutoConfigureBefore}} | Muốn bean khởi tạo trước bean khác | Chỉ ảnh hưởng thứ tự config class |
+| {{@AutoConfigureAfter}} | Bean phụ thuộc bean do config khác cung cấp | Tránh đặt lẫn nhau thành chu kỳ |
+| {{@AutoConfigureOrder}} | Nhiều config cùng mức độ | Số nhỏ ưu tiên cao hơn |
+| {{@ConditionalOnProperty}} | Chỉ bật khi admin thiết lập thuộc tính | Đặt {{matchIfMissing = false}} để tắt mặc định |
+
+### Pitfall production
+- Đặt {{@AutoConfigureBefore(DataSourceAutoConfiguration.class)}} nhưng bean của bạn không cần DataSource → khởi tạo sớm không cần thiết; ngược lại nếu cần DataSource mà đặt sau thì thiếu bean.
+- Quên {{matchIfMissing = false}}: nếu không thiết lập property, Spring vẫn coi là "đủ điều kiện" và khởi tạo, khiến starter chạy dù admin muốn tắt.
+- {{@ConditionalOnClass(DataSource.class)}} kiểm tra class trên classpath; nếu bean cần jdbc-starter nhưng starter của bạn không phụ thuộc trực tiếp, hãy thêm điều kiện đó.
+- {{@AutoConfigureOrder}} với số trùng hoặc lớn quá có thể bị config khác ghi đè; kiểm tra {{spring.autoconfigure.exclude}} đã loại config của bạn chưa.
+
+### Ví dụ đời thực
+20 service dùng starter nội bộ {{app-starter-metrics}}. Admin chỉ muốn bật trên 5 service để giảm chi phí Prometheus. Ban đầu team bỏ {{@ConditionalOnProperty}} → starter khởi tạo trên cả 20 service, mỗi service đăng ký meter registry riêng, Prometheus scrape 20 target thay vì 5, chi phí tăng gấp 4. Sửa: thêm {{@ConditionalOnProperty(prefix = "app.metrics", name = "enabled", havingValue = "true", matchIfMissing = false)}} và đặt {{app.metrics.enabled = true}} chỉ trong 5 service. Kết quả: chỉ 5 service khởi tạo meter registry, scrape target giảm từ 20 xuống 5, chi phí monitoring giảm 75%. Cùng lúc đặt {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} với order 50 để đăng ký custom meter trước MeterRegistry mặc định, tránh metric bị ghi đè.
+
+### Trả lời mẫu khi phỏng vấn
+Khi viết starter nội bộ, tôi kiểm soát thứ tự khởi tạo bằng {{@AutoConfigureBefore}}/{{@AutoConfigureAfter}}/{{@AutoConfigureOrder}} và gating bằng {{@ConditionalOnProperty}}. Spring Boot quét danh sách auto-config từ {{AutoConfiguration.imports}} (Boot 3) hoặc {{spring.factories}} (Boot 2), rồi đánh giá các annotation điều kiện trước khi tạo bean: nếu thiếu class trên classpath hoặc thiếu bean thì bỏ qua. {{@AutoConfigureBefore(DataSourceAutoConfiguration.class)}} đảm bảo bean của tôi chạy trước DataSource; {{@AutoConfigureOrder(100)}} chỉ định ưu tiên, số nhỏ chạy trước. Tôi luôn đặt {{matchIfMissing = false}} trong {{@ConditionalOnProperty}} để starter tắt theo mặc định, chỉ bật khi admin thiết lập thuộc tính. Pitfall tôi từng gặp: quên {{matchIfMissing=false}} khiến starter chạy trên tất cả 20 service, Prometheus scrape 20 target thay vì 5, chi phí tăng gấp 4; sửa bằng gating property và chỉ bật trên 5 service, scrape giảm xuống 5, chi phí giảm 75%. {{@ConditionalOnClass(DataSource.class)}} cũng cần nếu bean phụ thuộc jdbc-starter, tránh {{NoSuchBeanDefinitionException}} khi classpath thiếu driver.
+
+> Senior tip: hãy viết integration test cho starter bằng {{ApplicationContextRunner}}, kiểm tra cả hai trường hợp property có và không có, và in ra danh sách auto-config thực sự chạy bằng {{DebugApplicationListener}} hoặc endpoint {{/actuator/autoconfig}} để chứng minh thứ tự và điều kiện đúng như thiết kế.`,
+
+  follow: [
+    '{{@AutoConfigureBefore}} chỉ ảnh hưởng thứ tự config class hay cũng thay đổi thứ tự bean bên trong?',
+    'Khi hai starter cùng đặt {{@AutoConfigureBefore}} nhau, Spring xử lý thế nào và có chu kỳ không?',
+    '{{matchIfMissing = false}} vs {{true}} khác nhau thế nào, và khi nào chọn cái nào?'
+  ],
+  tags: ['auto-configuration', 'starter', '@AutoConfigureBefore', '@ConditionalOnProperty', '@AutoConfigureOrder', 'Spring Boot 3']
+},
+{
+  id: 'spring-169',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Dùng {{@ConfigurationProperties}} để bind cấu hình phức tạp: constructor-based (record) khác setter-based ra sao, relaxed binding ánh xạ tên YAML như thế nào, và bạn làm gì để class properties trong jar starter được Spring đăng ký và validate ngay lúc khởi động?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties(prefix = "app.datasource")}} gán các thuộc tính từ environment vào field có tên khớp nhờ relaxed binding ({{app.datasource.max-pool-size}} → {{maxPoolSize}}). Có hai kiểu binding: setter-based (mutable, có setter) và constructor-based/record (immutable, an toàn hơn). Nếu class properties nằm trong jar starter ngoài package {{@ComponentScan}} của service, bạn phải dùng {{@EnableConfigurationProperties(AppProperties.class)}} để Spring đăng ký bean và bind. Đặt {{@Validated}} trên class để JSR-380 validation ({{@NotNull}}, {{@Min}}, {{@Pattern}}) chạy ngay lúc bind, ném {{BindException}} nếu sai → ứng dụng không start (fail fast).
+
+### Cơ chế hoạt động, từng bước
+1. Spring Boot dùng {{RelaxedDataBinder}} để bind environment vào đối tượng properties, hỗ trợ kebab-case ({{max-pool-size}}), camelCase ({{maxPoolSize}}), và uppercase ({{MAX_POOL_SIZE}}).
+2. Setter-based binding: class cần setter cho mỗi trường, đối tượng có thể bị thay đổi sau khi bind, phù hợp khi cần đổi giá trị runtime.
+3. Constructor-based binding: constructor tham số khớp tên thuộc tính, đối tượng immuttable, thread-safe; phù hợp record. Có thể cần {{@ConstructorBinding}} nếu class có nhiều constructor hoặc Spring không auto-detect.
+4. {{@EnableConfigurationProperties(AppProperties.class)}} đăng ký class properties thành bean Spring khi nó nằm ngoài package được {{@ComponentScan}} quét (ví dụ nằm trong jar starter riêng). Nếu quên, bean không được đăng ký, mọi trường bind về null.
+5. {{@Validated}} kích hoạt JSR-380 validation khi bind, ném {{BindException}} ngay lúc khởi động nếu trường sai (ví dụ url rỗng, maxPoolSize < 1) → fail fast thay để lỗi lộ ra runtime sau.
+
+### Ví dụ code
+~~~java
+@ConfigurationProperties(prefix = "app.datasource")
+@ConstructorBinding
+@Validated
+public record AppDataSourceProperties(
+    @NotBlank String url,
+    @NotNull @Min(1) Integer maxPoolSize,
+    @Pattern(regexp = "^(HikariCP|Agroal)$") String pool
+) {}
+~~~
+
+### Bảng trade-off
+| Cách binding | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Setter-based | Dễ viết, hỗ trợ @Bean methods, mutable | Có thể bị thay đổi sau khi bind, không immuttable |
+| Constructor-based (record) | Immutable, thread-safe, an toàn hơn | Cần {{@ConstructorBinding}} trong một số trường hợp, default value ít linh hoạt |
+
+### Pitfall production
+- Tên YAML kebab-case ({{max-pool-size}}) bind được sang {{maxPoolSize}} nhờ relaxed binding, nhưng nếu tên field không khớp quy tắc (ví dụ {{dbURL}} vs {{db-url}}) có thể bind sai im lặng.
+- Quên {{@EnableConfigurationProperties}} khi class nằm ngoài package quét → bean không được đăng ký, thuộc tính không bind, các trường null.
+- {{@Validated}} chỉ hoạt động khi class được Spring quản lý (đã {{@ConfigurationProperties}} và được scan hoặc {{@EnableConfigurationProperties}}); nếu bạn {{new AppProperties()}} tự mình thì validation không chạy.
+- Validation thất bại ném {{BindException}} lúc khởi động, ứng dụng không start — nên kiểm tra trước khi deploy production.
+- Không có annotation {{@DefaultValue}} trên {{@ConfigurationProperties}}; dùng {{Optional}} hoặc giá trị mặc định trong constructor/field.
+
+### Ví dụ đời thực
+Hệ thống 20 service dùng starter {{app-starter-db}} chứa {{AppDataSourceProperties}} trong package {{com.app.starter.db}} (không bị {{@ComponentScan}} của service). Ban đầu team quên {{@EnableConfigurationProperties(AppDataSourceProperties.class)}} trong auto-config của starter → mọi trường null, connection pool dùng url mặc định, 20 service cố kết nối DB sai, 18 service khởi động thất bại. Sửa: thêm {{@EnableConfigurationProperties}} vào {{@Configuration}} của starter, và dùng record constructor-based với {{@Validated}}. Kết quả: 20 service khởi động đúng, url được bind từ {{app.datasource.url}}, validation chặn sai định dạng ngay lúc start. Cùng lúc kiểm tra relaxed binding: YAML {{app.datasource.max-pool-size}} bind đúng sang {{maxPoolSize}}, không cần viết lại tên field.
+
+### Trả lời mẫu khi phỏng vấn
+Khi dùng {{@ConfigurationProperties}}, tôi phân biệt hai kiểu binding: setter-based (mutable, dễ viết nhưng có thể bị thay đổi sau khi bind) và constructor-based/record (immutable, an toàn hơn, cần {{@ConstructorBinding}} trong một số trường hợp). Relaxed binding của Spring Boot cho phép YAML viết {{app.datasource.max-pool-size}} bind sang trường Java {{maxPoolSize}}, hỗ trợ kebab-case, camelCase và uppercase. Nếu class properties nằm trong jar starter ngoài package {{@ComponentScan}} của service, tôi bắt buộc dùng {{@EnableConfigurationProperties(AppProperties.class)}} để Spring đăng ký bean và bind thuộc tính, nếu không mọi trường sẽ null. Tôi cũng đặt {{@Validated}} trên class properties với {{@NotNull}}/{{@Min}}/{{@Pattern}} để bind thất bại ném {{BindException}} ngay lúc khởi động (fail fast), thay để lỗi lộ ra runtime sau. Trường hợp thực tế: starter db chứa {{AppDataSourceProperties}} trong package riêng, quên {{@EnableConfigurationProperties}} khiến 20 service kết nối DB sai và 18 service khởi động thất bại; sửa bằng thêm {{@EnableConfigurationProperties}} và dùng record + {{@Validated}}, sau đó 20 service khởi động đúng và validation chặn sai định dạng ngay lúc start. Tôi luôn kiểm tra relaxed binding với tên YAML kebab-case để tránh bind sai im lặng.
+
+> Senior tip: Constructor-based binding là mặc định an toàn cho record, nhưng nếu class có nhiều constructor hoặc Spring không auto-detect, hãy thêm {{@ConstructorBinding}}. Luôn cài {{@Validated}} để fail-fast lúc khởi động, và viết test khởi động context với property sai để chứng minh ứng dụng không start thay để phát hiện lỗi ở production.`,
+
+  follow: [
+    'Relaxed binding ánh xạ {{app.datasource.max-pool-size}} thành trường Java nào, và có quy tắc nào không?',
+    'Nếu {{@ConfigurationProperties}} class nằm trong jar starter, bạn làm gì để bean được đăng ký?',
+    '{{@Validated}} ném exception nào khi binding thất bại, và ứng dụng có khởi động không?'
+  ],
+  tags: ['@ConfigurationProperties', 'relaxed binding', '@ConstructorBinding', '@EnableConfigurationProperties', '@Validated', 'record']
+},
+{
+  id: 'spring-170',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Micrometer: tag có cardinality cao (userId, orderId, URI đầy đủ) gây cardinality explosion cho Prometheus ra sao, và bạn dùng MeterFilter như thế nào để giới hạn tag, chọn loại meter và percentile cho SLO?',
+  a: `**Tóm tắt:** Micrometer cung cấp Counter (chỉ tăng), Gauge (giá trị hiện tại), Timer (thời gian + histograma) và Histogram (phân bố giá trị), mỗi metric có tên kèm các tag. Tag có cardinality cao như {{userId}}, {{orderId}}, sessionId, hoặc URI đầy đủ, khiến Prometheus tạo hàng trăm nghìn time series cho cùng một tên metric → cardinality explosion, RAM tăng, query chậm, có thể crash. MeterFilter cho phép deny (loại bỏ tag), rename (đổi tên tag) trước khi meter đăng ký; chọn loại meter và percentile phù hợp cho SLO.
+
+### Cơ chế hoạt động, từng bước
+1. Micrometer đăng ký meter với tên + các tag (cặp khóa-giá trị) vào {{MeterRegistry}}.
+2. Prometheus scrap theo tên metric và từng tổ hợp giá trị tag → mỗi tổ hợp là một time series riêng.
+3. Tag có cardinality cao (ví dụ {{userId}} có 500.000 giá trị, {{orderId}} có triệu giá trị) tạo hàng trăm nghìn series cho cùng một metric → cardinality explosion.
+4. {{MeterFilter.denyTag("userId")}} loại bỏ tag đó khỏi mọi meter; {{MeterFilter.renameTag(...)}} hoặc dùng URI template để gộp các dynamic segment (ví dụ dưới).
+5. Chọn loại meter: Counter cho tổng (request, lỗi), Gauge cho giá trị hiện tại (số kết nối pool), Timer cho latency (có histograma), Histogram cho phân bố (kích thước phản hồi).
+6. Chỉ giữ percentile thực sự dùng cho SLO (p95, p99), bỏ percentile dư (p99.9) để tiết kiệm storage.
+
+### Ví dụ code MeterFilter
+~~~java
+@Bean
+MeterFilter meterFilter() {
+    return MeterFilter.denyTag("userId")
+        .andThen(MeterFilter.denyTag("orderId"))
+        .andThen(MeterFilter.denyTag("sessionId"));
+}
+~~~
+Spring Boot cũng cung cấp {{WebMvcTagsProvider}} / {{WebFluxTagsProvider}} tự động ghi {{uri}} thành template thay vì đường dẫn đầy đủ, ví dụ:
+~~~text
+/api/orders/{id}
+/api/orders/{orderId}/items/{itemId}
+~~~
+
+### Bảng trade-off: loại meter
+| Loại meter | Dùng khi | Ví dụ |
+|---|---|---|
+| {{Counter}} | Giá trị chỉ tăng, không reset | Tổng số request, tổng lỗi |
+| {{Gauge}} | Giá trị hiện tại có thể tăng/giảm | Số kết nối pool, kích thước hàng đợi |
+| {{Timer}} | Đo thời gian + histograma | Latency API, thời gian xử lý job |
+| {{Histogram}} | Phân bố giá trị không phải thời gian | Kích thước phản hồi, số lượng item |
+
+### Pitfall production
+- Đặt {{userId}} làm tag trực tiếp → mỗi user một time series; với 1 triệu user Prometheus phải lưu 1 triệu series cho cùng metric.
+- Đặt URI đầy đủ ({{/api/orders/123}}) làm tag → mỗi đơn một series; nên dùng URI template để gộp các dynamic segment.
+- Quên MeterFilter → các tag thô được gửi thẳng đến Prometheus, cardinality tăng không kiểm soát.
+- Histogram/timer với quá nhiều percentile (p50,p90,p95,p99,p99.9) làm tăng storage; chỉ chọn percentile thật sự dùng cho SLO.
+- Gauge với giá trị biến đổi liên tục (ví dụ timestamp) tạo series mới mỗi lần → không dùng gauge cho giá trị thay đổi liên tục.
+
+### Ví dụ đời thực
+Hệ thống 20 service, mỗi service có metric {{http.server.requests}} với tag {{uri}} và {{userId}}. Ban đầu team để {{uri}} là đường dẫn đầy đủ và {{userId}} là tag: với 500.000 user và 10.000 URI động, Prometheus phải lưu hàng triệu time series, RAM tăng từ 4 GB lên 32 GB, query p99 latency chậm hơn 10 lần. Sửa: thêm MeterFilter deny tag {{userId}}, và dùng URI template để ghi {{uri}} thành template path tham số. Kết quả: time series giảm từ hàng triệu xuống vài nghìn, RAM Prometheus về 6 GB, p99 query quay lại dưới 200 ms. Cùng lúc chỉ giữ percentile p95 và p99 cho SLO, bỏ p99.9 để giảm storage.
+
+### Trả lời mẫu khi phỏng vấn
+Micrometer cung cấp Counter (chỉ tăng), Gauge (giá trị hiện tại), Timer (thời gian + histograma) và Histogram (phân bố), mỗi metric có tên kèm các tag. Tag có cardinality cao như {{userId}}, {{orderId}}, sessionId, hoặc URI đầy đủ, khiến Prometheus tạo hàng trăm nghìn time series cho cùng một tên metric — gọi là cardinality explosion, làm RAM tăng, query chậm, có thể crash. Tôi xử lý bằng MeterFilter: deny tag {{userId}}/{{orderId}}, và rename URI đầy đủ thành template path tham số để gộp các dynamic segment. Chọn loại meter phù hợp: Counter cho tổng request/lỗi, Gauge cho số kết nối pool, Timer cho latency API, Histogram cho phân bố kích thước phản hồi. Chỉ giữ percentile thực sự dùng cho SLO (p95, p99), bỏ p99.9 để tiết kiệm storage. Trường hợp thực tế: 20 service, metric {{http.server.requests}} với tag uri đầy đủ và {{userId}}, 500.000 user và 10.000 URI động khiến Prometheus lưu hàng triệu series, RAM từ 4 GB lên 32 GB; sửa bằng MeterFilter deny {{userId}} và URI template, series giảm xuống vài nghìn, RAM về 6 GB, p99 query dưới 200 ms.
+
+> Senior tip: Cardinality explosion thường không phát hiện ở môi trường dev vì dữ liệu ít; hãy viết test kiểm tra số thẻ và cardinality của mỗi metric trước khi deploy, và theo dõi Prometheus metric {{prometheus_tsdb_head_series}} để phát hiện sớm số time series tăng bất thường.`,
+
+  follow: [
+    'Deny tag {{userId}} thì bạn mất khả năng xem lỗi theo từng user không, và bạn theo dõi điều gì thay thế?',
+    'URI template filter trong Spring Boot đã tự động làm gì, và khi nào bạn cần MeterFilter bổ sung?',
+    'Percentile p95 vs p99 cho SLO, bạn chọn p95 hay p99 và lý do gì?'
+  ],
+  tags: ['Micrometer', 'MeterFilter', 'cardinality', 'high cardinality', 'tag', 'Prometheus', 'histogram', 'timer', 'SLO']
+},
 );
