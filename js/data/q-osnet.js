@@ -2935,5 +2935,198 @@ Gateway Java gọi một service nội bộ qua một IP VIP duy nhất, mỗi r
       'Vì sao TIME_WAIT nằm ở phía chủ động đóng kết nối?'
     ],
     tags: ['socket', '5-tuple', 'ephemeral port', 'file descriptor', 'Tomcat', 'ServerSocket', 'connection pool']
+  },
+  {
+    id: 'osnet-050',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Socket Java đóng bằng {{close()}} nhưng peer vẫn nhận RST và mất dữ liệu chưa gửi. SO_LINGER là gì, đóng bằng FIN và RST khác nhau thế nào, và khi nào đóng "ngay lập tức" lại gây hại?',
+    a: `**Tóm tắt:** Socket.close() mặc định đóng TCP **duyên dáng**: gửi FIN, dữ liệu còn trong send buffer được kernel cố gắng gửi trong nền, rồi chuyển sang TIME_WAIT; close() thường trả về ngay (không chờ ACK). Nếu bật **SO_LINGER** với thời gian bằng 0, Java gửi **RST** ngay (đóng cắt), hủy dữ liệu còn trong send buffer, và peer nhận **Connection reset** — có thể mất dữ liệu chưa nhận. Chỉ dùng khi thực sự cần thoát ngay, không dùng cho request chưa nhận xong phản hồi.
+
+### Hiểu nhanh
+FIN giống cúp điện thoại nói "tôi ngắt nhé" và chờ đối phương xác nhận; RST giống rút ngay dây điện thoại, đường cắt ngay, không cho nói thêm. Mặc định Java close() như cách cúp máy duyên dáng. SO_LINGER=0 làm nó như rút dây: nhanh nhưng có thể mất lời đang nói.
+
+### Thuật ngữ
+- **FIN**: gói đóng kết nối duyên dáng, mỗi chiều một gói, dữ liệu đã ghi vẫn được truyền qua.
+- **RST**: gói reset, đóng tức thì, không đảm bảo dữ liệu đã đến peer.
+- **SO_LINGER**: tùy chọn socket điều khiển close(); lingerOn=true, lingerSeconds=0 → gửi RST ngay (abortive close).
+- **Abortive close**: đóng bằng RST, bỏ dữ liệu đệm chưa gửi.
+- **Graceful close**: đóng bằng FIN, flush dữ liệu đệm trước khi ngắt kết nối.
+- **TIME_WAIT**: trạng thái bên chủ động đóng giữ khoảng 60 giây (xem thêm câu hỏi osnet-002).
+
+### Cách close() hoạt động trong Java
+Mặc định (SO_LINGER tắt, lingerSeconds=-1): close() gửi FIN, dữ liệu còn trong send buffer được kernel cố gắng gửi trong nền, close() thường trả về ngay (không chờ ACK); TCP giữ TIME_WAIT (~60 giây) ở phía chủ động đóng. Nếu peer đã đóng bên kia, close() trả về ngay.
+Khi {{setSoLinger(true, 0)}}: close() gửi RST ngay lập tức, không chờ gửi dữ liệu đệm, peer nhận RST và liên kết bị hủy ngay.
+
+### Mã Java
+~~~java
+Socket socket = new Socket("api.example.com", 443);
+socket.getOutputStream().write(request.getBytes()); // gửi request
+// Mặc định: gửi FIN, dữ liệu đã ghi vẫn tới peer, close thường trả về ngay
+socket.close();
+
+// Muốn thoát ngay (kết nối lỗi, giải phóng fd nhanh): gửi RST, BỎ QUA dữ liệu chưa gửi
+socket.setSoLinger(true, 0);
+socket.close();
+~~~
+8 dòng. Gọi {{setSoLinger}} **trước** {{close()}}, chỉ ảnh hưởng các close sau đó.
+
+### Vì sao RST gây mất dữ liệu
+~~~text
+App ghi 5 KB vào send buffer của socket
+Kernel đã gửi 2 KB, còn 3 KB đang đợi trong buffer
+App gọi close() với SO_LINGER=0
+Kernel gửi RST ngay, hủy 3 KB còn trong buffer
+Peer nhận RST -> Connection reset, chỉ nhận được 2 KB
+~~~
+
+### Khi nào dùng / khi không dùng
+- Dùng: kết nối lỗi, cần giải phóng fd ngay, server đóng kết nối độc hại, không quan tâm dữ liệu còn lại.
+- Không dùng: request/response HTTP chưa nhận hết phản hồi, ghi file qua socket, transaction chưa commit.
+- Thay thế: đọc hết phản hồi rồi close bình thường; hoặc dùng {{shutdown(SHUT_WR)}} để gửi FIN chiều gửi mà vẫn nhận được phản hồi.
+
+### Ví dụ đời thực
+Service Java gọi API đối tác, upload file 50 MB. Mạng chậm, lập trình viên đặt setSoLinger(true, 0) để close() không block thread. Kết quả: 12% request đối tác chỉ nhận một phần body, trả 400 Bad Request. Xử lý: bỏ setSoLinger, dùng {{setSoTimeout(5000)}}, đọc phản hồi xong mới close. Lỗi biến mất, thread block tối đa 5 giây thay vì treo mãi.
+
+### Trả lời mẫu khi phỏng vấn
+"Socket.close() mặc định đóng TCP theo cách duyên dáng: gửi FIN, chờ dữ liệu đệm được gửi xong, rồi chuyển sang TIME_WAIT, nên close() có thể block vài giây. Nếu bật SO_LINGER với thời gian bằng 0, Java gửi RST ngay, đóng cắt kết nối và hủy dữ liệu còn trong send buffer; peer nhận Connection reset và có thể mất dữ liệu chưa nhận. Tôi chỉ dùng SO_LINGER=0 khi thực sự cần thoát ngay (kết nối lỗi, giải phóng fd nhanh), không dùng khi HTTP request chưa nhận xong phản hồi. Thay vào đó, đặt setSoTimeout, đọc hết phản hồi trước khi close, hoặc dùng shutdown(SHUT_WR) để báo không gửi thêm mà vẫn nhận được phản hồi."
+
+> Senior tip: RST khiến peer không biết dữ liệu bị mất (không có ACK lại), nên không dùng SO_LINGER=0 để "vội đóng" trong luồng xử lý request. Câu bẫy phỏng vấn hay: "tắt TIME_WAIT bằng SO_LINGER=0" — sai, SO_LINGER=0 thay TIME_WAIT bằng RST, không phải giải pháp cho cạn cổng.
+    `,
+    follow: [
+      'Vì sao close() mặc định có thể block, và setSoTimeout có ngăn chặn được không?',
+      'shutdown(SHUT_WR) khác close() thế nào, và dùng khi nào?',
+      'SO_LINGER lớn hơn 0 (ví dụ 30 giây) có ý nghĩa gì, và rủi ro khi giữ socket lâu?'
+    ],
+    tags: ['TCP', 'SO_LINGER', 'FIN', 'RST', 'graceful close', 'Socket.close', 'Connection reset']
+  },
+  {
+    id: 'osnet-051',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Gọi API ngắn hạn (mỗi lần một kết nối mới), phản hồi lần đầu chậm khoảng 200 ms, sau đó nhanh ổn định. TCP cửa sổ khởi đầu (initcwnd) là gì, slow start hoạt động thế nào, và bạn xử lý như thế nào?',
+    a: `**Tóm tắt:** TCP không gửi toàn bộ dữ liệu ngay mà bắt đầu với **cửa sổ tắc nghẽn khởi đầu** (**initcwnd**, Linux mặc định **10 MSS** khoảng 14 KB) và tăng gấp đôi mỗi RTT qua **slow start** cho tới ngưỡng. Kết nối ngắn hạn gọi một lần rồi đóng thường kết thúc trước khi cửa sổ phát triển, nên phản hồi lần đầu chậm; các lần sau trên kết nối đã dùng (keep-alive) nhanh hơn. Sửa gốc: tái dùng kết nối qua pool/keep-alive, hoặc nâng initcwnd trên mạng nội bộ.
+
+### Hiểu nhanh
+TCP giống xe lái ngày mưa: xuất phát chậm, tăng tốc dần khi thấy đường cạn. initcwnd là "tốc độ đầu tiên" được phép gửi mà không cần chờ ACK. Kết nối ngắn (gọi API rồi đóng) chỉ kịp gửi một vài gói rồi kết thúc, chưa từng đạt tốc độ đường truyền. Kết nối dài giữ cửa sổ lớn nên phản hồi tiếp theo nhanh.
+
+### Thuật ngữ
+- **cwnd (congestion window)**: số byte được phép gửi trên đường mà chưa cần ACK.
+- **initcwnd**: cửa sổ ban đầu của một kết nối mới (Linux mặc định 10 MSS ≈ 14,48 KB với MSS 1460).
+- **slow start**: cwnd gấp đôi mỗi RTT cho tới ssthresh.
+- **ssthresh**: ngưỡng chuyển từ slow start (tăng mũ) sang congestion avoidance (tăng tuyến tính).
+- **MSS**: kích thước dữ liệu TCP mỗi gói, khoảng 1460 byte trên Ethernet.
+- **RTT**: thời gian một gói đi khứ hồi.
+
+### Cơ chế slow start
+~~~text
+initcwnd = 10 MSS (~14 KB), RTT = 20 ms, response 100 KB
+RTT 1: gửi 14 KB, nhận ACK -> cwnd = 20 MSS (~29 KB)
+RTT 2: gửi 29 KB -> cwnd = 40 MSS (~58 KB)
+RTT 3: gửi 58 KB ... tiếp tục cho tới giới hạn đường
+Tổng khoảng 3 RTT để gửi 100 KB
+Nếu response chỉ 5 KB: kết thúc ở RTT 1, chưa tận dụng đường
+~~~
+
+### Vì sao kết nối ngắn bị ảnh hưởng
+Kết nối mới: bắt tay TCP (1 RTT) + TLS (1 RTT) + gửi request + chờ response. Với response nhỏ hơn initcwnd, toàn bộ dữ liệu gửi trong một burst rồi kết nối đóng ngay, cửa sổ bị lãng. Kết nối tái dùng qua keep-alive giữ cwnd lớn -> response tiếp theo nhanh. tcpdump thấy connection mới chỉ gửi ít gói rồi FIN.
+
+### Cách xử lý
+1. **Gốc**: dùng connection pool + keep-alive (HttpClient singleton), tái dùng kết nối -> cwnd đã lớn, handshake giảm.
+2. **Nâng initcwnd** (chỉ mạng nội bộ điều khiển được): {{ip route change ... initcwnd 16}}, cần quyền root, chỉ ảnh hưởng đường đi ra.
+3. **TCP Fast Open** (xem câu hỏi osnet-036): gửi dữ liệu kèm SYN, bỏ 1 RTT, phù hợp kết nối ngắn.
+4. **Giảm payload**: gói đầu gửi kín trong initcwnd, tránh chia nhiều burst.
+
+### Mã Java (HttpClient tái dùng kết nối)
+~~~java
+HttpClient client = HttpClient.newBuilder().build(); // singleton, pool giữ kết nối
+HttpRequest req = HttpRequest.newBuilder().GET()
+    .uri(URI.create("https://api.internal.com/v1/item")).build();
+HttpResponse<String> res = client.send(req, BodyHandlers.ofString());
+~~~
+9 dòng. HttpClient mặc định keep-alive; kết nối thứ hai không bắt tay TCP/TLS lại và cửa sổ đã lớn.
+
+### Ví dụ đời thực
+Service gọi API đối tác, response khoảng 8 KB, mỗi request mở kết nối mới (không pool). Đo p95 lần đầu 210 ms, 5 lần sau trên cùng kết nối rơi xuống 35 ms. tcpdump thấy connection mới chỉ gửi một gói 8 KB rồi FIN, chưa kịp tăng cửa sổ. Chuyển sang singleton HttpClient với pool 50 kết nối: p95 ổn định 38 ms, handshake TCP/TLS giảm từ 100% xuống dưới 5%.
+
+### Trả lời mẫu khi phỏng vấn
+"TCP không gửi toàn bộ dữ liệu ngay mà bắt đầu với initcwnd (mặc định Linux 10 MSS, khoảng 14 KB) và tăng gấp đôi mỗi RTT qua slow start. Kết nối ngắn hạn gọi một lần rồi đóng thường kết thúc trước khi cửa sổ phát triển, nên phản hồi lần đầu chậm; các lần sau trên kết nối đã dùng qua keep-alive nhanh hơn vì cửa sổ đã lớn. Tôi xử lý bằng cách tái dùng kết nối qua HttpClient pool/keep-alive, giảm handshake và giữ cửa sổ lớn; nếu kiểm soát được mạng nội bộ, có thể nâng initcwnd, hoặc dùng TCP Fast Open để gửi dữ liệu ngay trong SYN. Đo bằng tcpdump xem connection mới chỉ gửi ít gói rồi kết thúc."
+
+> Senior tip: initcwnd chỉ quan trọng với **kết nối ngắn hạn** (API gateway, sidecar, gọi một lần rồi đóng). Với connection pool dài hạn, cửa sổ đã phát triển lâu nên hiệu ứng mất rõ. Đừng tăng initcwnd vô lý trên internet công cộng: cửa sổ lớn lúc bắt đầu dễ gây tắc nghẽn và mất gói khi đường thực tế không chịu được.
+    `,
+    follow: [
+      'initcwnd khác initrwnd ra sao, và hai bên kết nối cần thiết lập đồng thời không?',
+      'TCP Fast Open (câu hỏi osnet-036) giúp gì cho kết nối ngắn, và trade-off là gì?',
+      'Vì sao kết nối thứ hai trên cùng socket (keep-alive) thường nhanh hơn lần đầu?'
+    ],
+    tags: ['TCP', 'initcwnd', 'slow start', 'congestion window', 'keep-alive', 'TCP Fast Open', 'latency']
+  },
+  {
+    id: 'osnet-052',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Client đọc chậm phản hồi lớn từ server Java, thread xử lý request bị treo tại ghi socket, toàn bộ thread pool Tomcat cạn. TCP backpressure là gì, send buffer đầy ra sao, và bạn xử lý như thế nào?',
+    a: `**Tóm tắt:** Kernel giữ mỗi socket một **send buffer** và một **receive buffer**. Khi server gửi response lớn nhưng client đọc chậm, receive buffer phía client đầy, client quét cửa sổ TCP về 0, server không đẩy thêm dữ liệu vào send buffer của mình, {{write()}} block, thread xử lý request treo, pool cạn. Sửa: giới hạn kích thước response, viết stream/chunked, không dựa vào {{setSendBufferSize}}, và coi xét NIO/Netty theo sự kiện thay vì một thread chặn một kết nối.
+
+### Hiểu nhanh
+TCP giống ống nước hai chiều: server đổ phản hồi vào ống, client phía kia lấy ra. Nếu client lấy chậm, ống phía client đầy, client báo server "ngừng đổ" (cửa sổ bằng 0). Ống phía server cũng đầy, lệnh ghi của Java văng quay chờ. Thread xử lý request đứng im, không làm được việc khác.
+
+### Thuật ngữ
+- **Send buffer (SO_SNDBUF)**: bộ nhớ kernel giữ dữ liệu ứng dụng ghi vào socket nhưng chưa gửi ra mạng.
+- **Receive buffer (SO_RCVBUF)**: bộ nhớ kernel giữ dữ liệu nhận được nhưng chưa được ứng dụng đọc.
+- **TCP window / zero window**: cửa sổ quét về 0 báo peer tạm ngừng gửi.
+- **Backpressure**: áp lực ngược từ phía chậm truyền ngược lại phía nhanh, buộc phía nhanh chậm theo.
+- **Persistent timer**: TCP gửi gói probe khi cửa sổ bằng 0 để biết peer đã sẵn sàng chưa.
+- **Writable**: socket có thể ghi mà không block (Netty {{Channel.isWritable()}}).
+
+### Cơ chế backpressure
+~~~text
+Server gửi response 2 MB qua socket
+Client đọc chậm (ví dụ lưu disk 1 MB/s)
+Receive buffer phía client đầy -> client quét window = 0
+Send buffer phía server đầy (SO_SNDBUF)
+Server gọi socket.getOutputStream().write() -> block
+Thread Tomcat xử lý request đó treo
+Nhiều client chậm -> toàn bộ pool Tomcat cạn
+~~~
+
+### Vì sao thread block
+Java ghi vào socket stream ở chế độ blocking (mặc định) block khi send buffer kernel đầy. Thread Java không biết client chậm; nó chỉ thấy write chưa hoàn tất. Gần hết pool, request mới chờ thread, latency tăng, p99 nhảy.
+
+### Cách xử lý
+1. **Giới hạn payload**: response lớn (trên 1 MB) không trả toàn bộ một lần; dùng trang phân trang hoặc stream.
+2. **Streaming/chunked**: viết từng phần, flush định kỳ, không giữ toàn bộ response trong heap.
+3. **Socket buffer**: {{setSendBufferSize}} không chữa gốc khi client chậm; buffer lớn hơn chỉ trì hoãn block, đồng thời tốn RAM theo số kết nối.
+4. **NIO/Netty**: dùng {{Channel.isWritable()}} và {{ChannelOption.WRITE_BUFFER_HIGH_WATER_MARK}}, dừng ghi khi buffer đầy, ghi tiếp khi sự kiện {{channelWritabilityChanged}}; một event loop quản lý hàng nghìn kết nối mà không bị block.
+5. **Timeout**: {{setSoTimeout}} hoặc idle timeout ngắt kết nối client quá chậm.
+
+### Mã Java (blocking và Netty nhận biết)
+~~~java
+// Blocking: thread này treo khi send buffer đầy
+outputStream.write(responseBytes); // có thể block vài giây
+
+// Netty: kiểm tra trước khi ghi, dừng khi không writable
+if (channel.isWritable()) {
+    channel.writeAndFlush(msg);
+} else {
+    // đợi sự kiện channelWritabilityChanged, không block thread
+}
+~~~
+13 dòng.
+
+### Ví dụ đời thực
+API xuất Excel 5 MB, 200 client đồng thời, 20% client mạng di động chậm. Thread xử lý treo tại write() mỗi client 3-8 giây, pool 200 cạn sau 10 giây, request mới bị từ chối. tcpdump thấy window = 0 từ phía client. Xử lý: xuất file lên storage, trả URL tải về (response nhỏ), đồng thời giảm send buffer và thêm read timeout 10 giây. p99 từ 8 giây xuống 400 ms, không còn cạn pool.
+
+### Trả lời mẫu khi phỏng vấn
+"Mỗi socket có send buffer và receive buffer trong kernel. Khi server ghi response lớn mà client đọc chậm, receive buffer phía client đầy, cửa sổ TCP quét về 0, send buffer phía server cũng đầy, write() block, thread xử lý request treo. Nhiều client chậm như vậy làm cạn thread pool Tomcat. Tôi xử lý bằng cách không trả response lớn trong một lần (streaming, phân trang, hoặc tải file lên storage trả URL), không dựa vào setSendBufferSize vì chỉ trì hoãn vấn đề, và coi xét dùng NIO/Netty với isWritable để một thread quản lý nhiều kết nối không bị block. Ngắt kết nối client quá chậm bằng idle timeout cũng cần thiết."
+
+> Senior tip: Tăng send buffer chỉ làm vấn đề xuất hiện muộn hơn (buffer lớn hơn mới block), không chữa root cause. Theo dõi bằng {{ss -tm}}: cột send lớn và cwnd bị kẹp là dấu hiệu backpressure; client có recv-q cao là bên chậm.
+    `,
+    follow: [
+      'SO_SNDBUF quá lớn ảnh hưởng RAM như thế nào theo số kết nối?',
+      'HTTP response chunked có giải quyết hết backpressure không?',
+      'Netty WRITE_BUFFER_HIGH_WATER_MARK và LOW_WATER_MARK hoạt động thế nào?'
+    ],
+    tags: ['TCP', 'backpressure', 'send buffer', 'zero window', 'socket', 'Tomcat thread pool', 'Netty', 'NIO']
   }
 );
