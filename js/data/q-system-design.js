@@ -17360,5 +17360,177 @@ Một nền tảng logistics, 8 backend, cần sự kiện đơn hàng. Lead đ�
     'Bạn ghi review trigger cho quyết định khó đảo khác quyết định dễ đảo ra sao?'
   ],
   tags: ['ADR', 'build vs buy', 'technology selection', 'decision record', 'leadership']
-}
+},
+{
+  id: 'design-116',
+  topic: 'design',
+  level: 'mid',
+  q: 'Chuỗi 50 phòng khám đã có chức năng giữ slot, hết hạn giữ chỗ và lịch bác sĩ. Khi một slot của bác sĩ yêu cầu nhiều đã hết, bệnh nhân nhập danh sách chờ. Làm sao thiết kế danh sách chờ (waitlist) sao cho khi có slot trống do hủy hẹn hoặc hết hạn giữ chỗ, hệ thống tự đề xuất slot đó cho bệnh nhân đầu danh sách chờ, cho thời hạn phản hồi, và không bị đặt trùng slot?',
+  a: `**Tóm tắt:** Danh sách chờ (waitlist) là danh sách bệnh nhân muốn đặt một slot đã hết, sắp theo thời gian đăng ký. Khi slot trống lại vì bệnh nhân hủy hẹn hoặc giữ chỗ hết hạn, hệ thống tự gửi một đề xuất trước (pre-offer) slot đó cho bệnh nhân đứng đầu danh sách chờ, kèm thời hạn phản hồi (ví dụ 15 phút); nếu không phản hồi, hệ thống nhẹ sang người tiếp theo. Việc đặt lịch cuối cùng dùng giao dịch cơ sở dữ liệu và ràng buộc duy nhất (unique constraint) trên cặp (mã bác sĩ, giờ bắt đầu), nên không bao giờ xảy ra đặt trùng slot (double-booking).
+
+### 1. Danh sách chờ là cái gì và vì sao cần
+- **Danh sách chờ (waitlist):** danh sách lưu bệnh nhân, bác sĩ, khoảng thời gian mong muốn và trạng thái, ví dụ "chờ bánh mì nổi tại quán: khi có bánh, gọi tên người đầu hàng". Mỗi mục lưu: mã bệnh nhân, mã bác sĩ, mã phòng khám, giờ khám mong muốn, trạng thái (ĐANG CHỜ / ĐÃ ĐỀ XUẤT / ĐÃ DÙNG / HẾT HẠN), thời gian đăng ký và thời gian hết hạn đề xuất.
+- **Vì sao cần:** slot khám bác sĩ giỏi thường hết trong vài phút sau khi mở bán. Bệnh nhân hủy hẹn hoặc giữ chỗ hết hạn sẽ để lại slot trống. Nếu không có danh sách chờ, slot bỏ trống cả buổi, phòng khám mất doanh thu và bệnh nhân phải gọi lại hay đến trực tiếp để hỏi. Danh sách chờ giúp lấp lại chỗ trống một cách công bằng và tự động.
+
+### 2. Mô hình dữ liệu
+~~~text
+waitlist_entry: (id, patient_id, doctor_id, clinic_id, visit_type, wanted_from, wanted_to,
+                 status, created_at, offered_until, responded_at, notification_id)
+-- status: WAITING, OFFERED, DONE, EXPIRED
+-- index: (doctor_id, status, created_at) de tim dau danh sach cho bac si
+~~~
+- **Trạng thái:** ĐANG CHỜ (WAITING) chờ slot; ĐÃ ĐỀ XUẤT (OFFERED) đã gửi pre-offer và đang chờ phản hồi; ĐÃ DÙNG (DONE) bệnh nhân đã đặt thành công; HẾT HẠN (EXPIRED) không phản hồi kịp thời hoặc bị từ chối.
+
+### 3. Luồng hoạt động từng bước
+1. **Vào danh sách chờ:** bệnh nhân chọn slot đã hết, bấm "Vào danh sách chờ". Hệ thống kiểm tra bệnh nhân chưa có mục ĐANG CHỜ cho cùng bác sĩ và khoảng thời gian (tránh đăng ký trùng), rồi insert mục mới với status ĐANG CHỜ.
+2. **Slot trống lại:** hai trường hợp — (a) bệnh nhân hủy hẹn: lịch hẹn chuyển HUY, slot về CÓ SẴN (AVAILABLE); (b) giữ chỗ hết hạn: job quét mỗi 30 giây trả slot hết hạn về CÓ SẴN (giống quy tắc giữ chỗ đã có).
+3. **Đề xuất trước (pre-offer):** khi slot về CÓ SẴN, hệ thống tìm mục ĐANG CHỜ đầu tiên cùng bác sĩ và khoảng thời gian phù hợp, sắp theo thời gian đăng ký sớm nhất; chuyển status thành ĐÃ ĐỀ XUẤT, lưu offered_until = now + 15 phút, gửi SMS hoặc thông báo ứng dụng kèm liên kết xác nhận.
+4. **Xác nhận:** bệnh nhân nhấn xác nhận trước offered_until. Hệ thống chạy giao dịch (transaction): SELECT slot FOR UPDATE (khoá hàng để hai yêu cầu cùng lúc không cùng chạm), kiểm tra slot vẫn CÓ SẴN, INSERT lịch hẹn, cập nhật slot thành ĐÃ ĐẶT (BOOKED), cập nhật mục waitlist thành ĐÃ DÙNG.
+5. **Không phản hồi kịp hoặc từ chối:** nếu hết offered_until hoặc bệnh nhân bấm từ chối, mục chuyển HẾT HẠN; hệ thống quét tiếp mục kế tiếp trong cùng danh sách chờ cho slot đó.
+
+### 4. Chống đặt trùng slot (double-booking)
+- **Đặt trùng slot (double-booking):** hai bệnh nhân được cho đặt cùng một giờ khám của cùng một bác sĩ — điều tuyệt đối không được xảy ra trong khám chữa bệnh.
+- **Chốt chặn cuối cùng:** ràng buộc duy nhất (unique constraint) trên cặp (mã bác sĩ, giờ bắt đầu) trong bảng lịch hẹn. Hai giao dịch cùng cố insert chỉ một thành công; giao dịch kia nhận lỗi vi phạm ràng buộc duy nhất, hệ thống báo "slot vừa được người khác đặt".
+- **Mã idempotency (idempotency key):** client gửi một mã duy nhất khi nhấn xác nhận; server xử lý một lần duy nhất cho mỗi mã, việc nhấn nhầm hai lần hoặc mạng cố lại không tạo hai lịch hẹn.
+
+### 5. Lỗi hay gặp trên production
+- **Hai đề xuất cùng lúc:** do hệ thống phân tán, hai nhân viên hoặc hai bản sao hệ thống cùng đề xuất một slot cho hai bệnh nhân. Ràng buộc duy nhất chặn, chỉ một người đặt thành công; người kia nhận thông báo "slot đã hết" và trở lại danh sách chờ. Không bao giờ bỏ qua kiểm tra này để lấy tốc độ.
+- **Thời hạn đề xuất quá dài:** nếu Offered_until là 1 giờ, slot bị "kẹt" trong khi chờ một người không phản hồi, bệnh nhân khác không đặt được. Nên giới hạn 10–15 phút, đủ đủ để bệnh nhân xem thông báo và xác nhận.
+- **Không công bằng:** nếu không sắp xếp theo thời gian đăng ký, người đăng ký muộn có thể nhận đề xuất trước người đăng ký sớm. Luôn sắp xếp created_at tăng dần.
+- **Job quét hết hạn hiếm:** nếu chỉ chạy mỗi 1 tiếng, slot giữ chỗ hết hạn bỏ trống lâu. Nên chạy mỗi 30 giây hoặc dùng thông báo hết hạn của Redis (keyspace notification) để trả slot sớm.
+- **Không giải phóng slot khi hủy:** hủy hẹn phải trả slot về CÓ SẴN ngay trong cùng giao dịch, chứ không để sau.
+
+### 6. Ví dụ đời thực
+Chuỗi 50 phòng khám, bác sĩ A có 16 slot mỗi ngày, slot 9h00 thường hết trong 1 phút sau khi mở bán. 30 bệnh nhân vào danh sách chờ cho slot 9h30. Buổi sáng một bệnh nhân hủy hẹn 9h30 lúc 8h55; slot về CÓ SẴN. Hệ thống gửi pre-offer cho bệnh nhân đầu danh sách chờ, thời hạn 15 phút. Người đó đang đi xe buýt, không xem điện thoại, đến 9h10 đề xuất hết hạn. Hệ thống nhẹ sang người thứ 2, người đó xác nhận lúc 9h12; lịch hẹn tạo thành công, slot không bỏ trống. Nếu không có danh sách chờ, slot 9h30 sẽ bỏ trống suốt buổi sáng và phòng khám mất một lượt khám.
+
+### 7. Sơ đồ luồng
+~~~seq
+title: Waitlist pre-offer khi slot duoc mo khoa
+actors: Benh nhan | API | CSDL | Thong bao
+Benh nhan -> API: vao danh sach cho slot het
+API -> CSDL: INSERT waitlist WAITING
+CSDL --> API: da luu
+API --> Benh nhan: thong bao dang cho
+API -> CSDL: slot ve AVAILABLE (huy hoac het han)
+API -> CSDL: tim waitlist dau tien, OFFERED, offered_until
+API --> Benh nhan: thong bao pre-offer slot 15 phut
+Benh nhan -> API: xac nhan trước het han
+API -> CSDL: SELECT slot FOR UPDATE, kiem tra AVAILABLE
+API -> CSDL: INSERT appointment, slot BOOKED
+CSDL --> API: da commit
+API -> CSDL: waitlist DONE
+API --> Benh nhan: xac nhan dat lich thanh cong
+~~~
+
+### 8. Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế danh sách chờ như một hàng đợi công bằng: bệnh nhân đăng ký slot đã hết, hệ thống lưu mục với trạng thái ĐANG CHỜ và thời gian đăng ký. Khi slot trống lại do hủy hẹn hoặc giữ chỗ hết hạn, hệ thống gửi pre-offer cho mục đầu tiên cùng bác sĩ, với thời hạn phản hồi 15 phút; không phản hồi thì nhẹ sang người tiếp theo. Xác nhận đặt lịch chạy trong giao dịch, khoá hàng slot, kiểm tra CÓ SẴN, rồi insert lịch hẹn và đánh dấu mục đã dùng. Ràng buộc duy nhất trên (bác sĩ, giờ bắt đầu) là chốt chặn cuối cùng chống đặt trùng, và mã idempotency trên nút xác nhận ngăn nhấn hai lần tạo hai lịch. Trade-off là pre-offer thêm độ trễ vài phút cho người đợi, nhưng đổi lại không bỏ trống slot và công bằng cho tất cả."
+
+> Senior tip: hãy luôn đo "ty le slot đien lai tu danh sach cho" — con so nay noi ro danh sach cho co thuc su giup doanh thu hay chi la tinh nang dep ma khong ai dung. Neu ty le duoi 20%, hay xem lai thoi gian cho, thoi han de xuat hoac cach thong bao.`,
+  follow: [
+    'Nếu nhiều bệnh nhân cùng nhấn xác nhận một slot pre-offer, ai được đặt?',
+    'Làm sao xử lý bệnh nhân đăng ký danh sách chờ cho nhiều bác sĩ cùng lúc?',
+    'Bạn hiển thị vị trí trong danh sách chờ cho bệnh nhân hay không, và tính thế nào?'
+  ],
+  tags: ['waitlist', 'slot', 'booking', 'scheduling']
+},
+{
+  id: 'design-117',
+  topic: 'design',
+  level: 'mid',
+  q: 'Bạn cần import file Excel 500.000 dòng (danh sách bệnh nhân hoặc lịch khám) vào hệ thống của chuỗi 50 phòng khám mà không làm treo ứng dụng, đồng thời báo lỗi chi tiết từng dòng và cho phép nhập lại chỉ các dòng bị lỗi. Thiết kế pipeline kiểm tra từng dòng, checkpoint và resume thế nào?',
+  a: `**Tóm tắt:** Không đọc toàn bộ workbook vào RAM (gây hết bo nho OOM); dung stream reader doc tung dong. Moi dong tro qua pipeline kiem tra: dinh dang, du lieu ton tai, quy tuc nghiep vu. Dong loi duoc ghi vao bao loi kem so dong va ly do, khong lam hong toan bo file. Sau moi lop 1.000 dong, he thong commit va ghi checkpoint (so dong da xu ly). Neu ung dung bi gian doan o dong 300.000, lan chay tiep bat dau tu 300.001, khong nhap lai 300.000 dong dau. Cuoi cung nguoi dung tai bao loi CSV, sua va nhap lai chi cac dong bi loi.
+
+### 1. Doc file lon bang streaming
+- **Streaming reader:** doc file dong theo dong, khong nen toan bo vao bo nho. Vi du Apache POI XSSFReader (mo hinh su kien) cho Excel .xlsx. He thong chi giu mot hay dong trong RAM tai mot thoi gian, nen file 80 MB, 500.000 dong khong lam het heap 256 MB.
+- **Ly do:** doc toan bo workbook vao RAM dung bo nhieu nhieu lan kich thuoc file; voi 500.000 dong, 50 cot, ung dung de OOM va treo.
+
+### 2. Pipeline kiem tra tung dong
+Moi dong tro qua ba lop, lan luot, de phat hien som va khong kiem tra thu hai neu lop that bai thua:
+- **Lop 1 – Dinh dang:** CMND/CCCD 9–12 chu so, ngay sinh khong nam trong tuong lai, so dien thoai 10 chu so, email co dau @. Sai o day bao ngay "sai dinh dang".
+- **Lop 2 – Ton tai:** ma bac si co trong bang bac si, ma phong kham hoat dong, loai kham hop le. Thieu thi bao "khong tim thay".
+- **Lop 3 – Nghiep vu:** khong dat hai lich cung gio cua mot bac si, kham ngay bac si nghia, khong kham qua xa so voi hom nay (vi du tren 90 ngay). Sai bao "vi pham rang buoc nghiep vu".
+- Moi dong loi duoc ghi vao bang import_error (ma cong viec, so dong, noi dung thô, ly do, truong sai). Dong hop le duoc giu lai de ghi vao bang dich.
+
+### 3. Checkpoint va chay lai (resume)
+- **Bang cong viec nhap:** import_job (id, status, total_rows, processed_rows, success_rows, failed_rows, started_at, finished_at).
+- Sau moi lop 1.000 dong: ghi du lieu hop le va cap nhat processed_rows trong cung mot giao dich, roi commit. Giao dich ngan giup khong kho database lau va khong cham nguoi dung khac.
+- **Resume:** neu bi gian doan o dong 300.000, lan chay tiep doc tu dong 300.001 duoi checkpoint; cac dong truoc da duoc luu, khong nhap lai.
+- **Idempotency (chay lai an toan):** upsert theo khoa nghiep vu (vi du CMND + ngay sinh + ma bac si + gio kham) — neu dong da co, cap nhat thay vi tao trung. Nhu do nhap lai file khong tao du lieu trung.
+
+### 4. Bao loi va nhap lai
+- Khi cong viec xong (hoac khi nguoi dung yeu cau), he thong tao file CSV chua cac dong loi: so dong, noi dung goc, ly do (vi du "dong 45: CMND trung", "dong 112: bac si khong ton tai").
+- Nguoi dung tai file ve, sua cac dong sai trong Excel, roi nhap lai. He thong xu ly lai chi cac dong da sua, ghep voi phan da thanh cong truoc do.
+
+### 5. Loi hay gap tren production
+- **Het bo nho (OOM):** load toan bo workbook vao heap la nguyen nhan so 1 treo ung dung khi import Excel lon. Phai dung streaming reader.
+- **Bat qua lon:** mot giao dich 500.000 dong giu khoai lau, sinh nhat ki WAL lon, loi giua chuan lam mat toan bo cong. Giu 500–1.000 dong/lop.
+- **Khong kiem tra hang tieu de (header):** file cot dat khac thu tu (vi du cot "Ngay sinh" doc thanh "So dien thoai") -> nhap sai lang lang. Phai validate header truoc khi doc du lieu.
+- **Cong thuc Excel:** o chua cong thuc chinh thuc cham; he thong nho doc gia tri da tinh, khong doc cong thuc tho.
+- **Resume sau khi thay doi file:** neu file moi co them cot hoac doi thu tu cot, mapping cu sai. Luu checksum hoac phien ban file cung cong viec nhap; neu khac, bat dau lai tu dau hoac bao loi.
+- **Khong bao loi tung dong:** neu mot dong sai lam toan bo cong viec that bai, nguoi dung khong biet sua cho nao. Phai tach dong loi ra, khong fail toan bo job.
+
+### 6. Vi du doi thuc
+File Excel 500.000 dong, 50 cot, khoang 80 MB. Cach dong bo: doc 4 phut, OOM o heap 256 MB, ket noi database can ket, ung dung treo. Cach streaming: API tra 202 trong 200 ms, worker doc streaming 5 phut, ghi 500 lop x 1.000 dong, CPU database 40%, cap nhat tien do moi lop. Ung dung bi gian doan o dong 300.000; lan chay tiep bat dau tu 300.001, chi xu ly them 200.000 dong. Ket qua: 490.000 dong thanh cong, 10.000 dong loi (CMND trung, ngay sinh sai, bac si khong ton tai). He thong tao bao loi CSV; nhan vien phong kham sua 10.000 dong va nhap lai, toan bo xong trong hai gio, khong lam anh huong nguoi dung dat lich tren ung dung.
+
+### 7. Tra loi mau khi phỏng vien
+"Tôi khong doc toan bo file Excel vao RAM vi 500.000 dong se het bo nho va lam treo ung dung. Tôi dung stream reader doc tung dong, roi moi dong tro qua pipeline kiem tra dinh dang, du lieu ton tai va quy tuc nghiep vu. Dong loi duoc ghi vao bao loi kem so dong va ly do, khong lam hong toan bo file. Sau moi lop 1.000 dong, toi commit va ghi checkpoint la so dong da xu ly; neu bi gian doan o dong 300.000, lan sau bat dau tu 300.001. Dung upsert theo khoa nghiep vu de chay lai khong tao trung. Cuoi cung nguoi dung tai bao loi CSV, sua va nhap lai chi cac dong bi loi. Trade-off la can luu bang loi va dung luong disk cho bao cao, nhung doi lai du lieu sach va nguoi dung khong phai nhap lai tu dau."
+
+> Senior tip: hay luon phan biet "loi he thong" (may chet, mang gian doan) voi "loi du lieu" (CMND sai, bac si khong ton tai). Loi he thong thi chay lai toan bo cong viec, con loi du lieu thi bao cho nguoi dung sua tung dong; tro lan hai loai la nguyen nhan so 1 khien import lon chay lai mai khong xong.`,
+  follow: [
+    'Nếu header file thay đổi giữa hai lần import, bạn xử lý thế nào?',
+    'Làm sao giới hạn số lượng file import cùng lúc để không làm chậm hệ thống đặt lịch?',
+    'Bạn có cho phép sửa trực tiếp dòng lỗi trên giao diện thay vì tải file CSV về không?'
+  ],
+  tags: ['excel', 'import', 'validation', 'checkpoint', 'resume']
+},
+{
+  id: 'design-118',
+  topic: 'design',
+  level: 'lead',
+  q: 'Bạn thiết kế xuất hoá đơn điện tử gửi cơ quan thuế theo quy định pháp luật, kèm chữ ký số và định dạng chuẩn. Xử lý thế nào khi cơ quan thuế thay đổi định dạng hoá đơn, khi phản hồi là lỗi định dạng (schema), và cần lưu trữ hoá đơn bao lâu để kiểm tra?',
+  a: `**Tóm tắt:** Hoa don dien tu la chung toa co gia tri phap luat, khong chi la file PDF gui email. He thong phai chuan hoa du lieu theo dinh dang ma co quan thue yeu cau (XML kem ma tra cuu), ky so de chung minh hoa don khong bi chinh sua va xac nang don vi phat hai, roi gui qua cong hoac API cua co quan thue. Moi lan gui duoc ma thong bao (thanh cong hoac loi kem ly do). Toan bo noi dung gui va phan hoi phai duoc luu de kiem tra sau. Hoa don duoc luu tru trong thoi han quy dinh cua phap luat (thuong 5–10 nam tuy dia phuong). Outbox pattern va ma idempotency dam bao khong gui hoa don trung va khong bi mat hoa don khi he thong ben thue gian doan.
+
+### 1. Hoa don dien tu va chu ky so
+- **Hoa don dien tu:** hoa don duoc tao, ky, gui va luu duoi dang dien tu thay vi giay, co gia tri phap luat tuong duong hoa don giay khi dung quy dinh.
+- **Chu ky so:** giong dau van tay dien tu, chung minh hoa don khong bi chinh sua sau khi ky va xac nhan don vi phat hai. Co quan chung thuc so cap chung chi so cho doanh vien; he thong dung chung chi do de ky hoa don truoc khi gui.
+- **Vi sao can:** neu khong ky so, ben thue khong biet hoa don co bi chinh sua sau khi phat hai hay khong, va khong the xac nhan doanh vien la nguoi phat hai.
+
+### 2. Dinh dang chuan va ma tra cuu
+- Co quan thue cung cap tai lieu ky thuat dinh dang XML, quyet dinh chinh xac ten truong, kieu du lieu va do dai (vi du ten khach hang khong qua 100 ky tu, ngay thang theo dinh dang ISO 8601, ma so thue dung mau).
+- He thong noi bo anh xa du lieu sang chuan do qua mot module bien doi (mapper), khong cung hoa cau truc XML vao code nghiep vu.
+- **Ma tra cuu:** ma duy nhất in tren hoa don, giup thue va khach hang tra cuu xac thuc hoa don. Ma nay dung lam ma idempotency khi gui — cung ma hoa don gui lai duoc coi cung mot lan, khong tao hoa don trung.
+
+### 3. Gui den co quan thue va xu ly phan hoi
+- **Outbox pattern:** trong cung mot giao dich co so du lieu, he thong luu hoa don (trang thai DANG GUI) va su kien outbox. Commit xong, mot nhan vien xu ly (worker) doc outbox, gui hoa don qua API cua thue voi Idempotency-Key = so hoa don.
+- **Phan hoi:** thue tra ma thong bao. Thanh cong -> hoa don DA CHAP NHAN; loi dinh dang/schema (thieu truong, kieu sai) -> BI TU CHOI kem ly do, he thong luu phan hoi thô (raw response) de dieu tra.
+- **Retry:** loi tam thoi (may thue qua tai, timeout, 5xx) -> retry theo thoi gian ngau nhien tang dan (exponential backoff) sau 1s, 2s, 4s…; toi da 10 lan thi chuyen hang cho xu ly dac biet (DLQ) va canh bao. Loi 4xx do dinh dang sai khong tu dong retry, can can thiep thu cong sua dinh dang roi gui lai.
+
+### 4. Khi co quan thue thay doi dinh dang hoa don
+- Thue co the cong bao phien ban dinh dang moi (vi du them truong ma so thue nguoi mua). He thong phai ho tro nhieu phien ban: luu phien ban dinh dang cung moi hoa don; truoc khi chuyen doi, dung moi thu thu (sandbox) cua thue de kiem tra hoa don mau voi dinh dang moi.
+- Co khoang thoi gian song song (vi du mot thang) de ca hai dinh dang cu va moi duoc chap nhan, roi moi cat sang hoan toan. Module bien doi duoc cap nhat doc lap, khong phai trien khai lai toan bo he thong.
+- Neu khong cap nhat kip, hoa don moi bi tu choi toan bo loi schema — day la su co can canh bao som theo ty le BI TU CHOI tren bang dieu khien.
+
+### 5. Luu tru hoa don theo quy dinh phap luat
+- Doanh nghiep phai luu hoa don dien tu trong thoi han quy dinh (thuong 5–10 nam tuy quy dinh dia phuong) de co quan thue kiem tra. Luu ca tep hoa don da ky (PDF hoac XML goc) va thue du lieu (ma, ngay, nguoi mua, tong tien, thue) trong luu tru doi tuong (object storage) hoac co so du lieu, co ban sao luu.
+- Khong duoc xoa hoac chinh sua hoa don da gui. Neu sai, phai phat hai hoa don dieu chinh (hoa don thay the) lien ket voi hoa don goc, khong thay doi hoa don cu.
+
+### 6. Doi soat va kiem tra
+- Nhan vien xu ly moi ngay hoac moi tuan so sanh hoa don local (da gui, trang thai DA CHAP NHAN) voi danh sach thue da nhan (truy van theo ngay hoac ma so thue).
+- Local co nhung thue khong co -> gui lai (ma idempotency chan gui trung); thue co nhung local khong co -> dieu tra (co the hoa don duoc tao thu cong o ben thue hoac su co he thong).
+- Moi khoa khong khop duoc ghi thanh mot muc doi soat kem ly do, nguoi xu ly va thoi han xu ly. Bang dieu khien hien ty le DA CHAP NHAN / BI TU CHOI; ty le BI TU CHOI tang do loi schema la dau hieu dinh dang cu can cap nhat.
+
+### 7. Vi du doi thuc
+He thong ban le chuoi 50 phong kham phat khoang 1.200 hoa don moi thang. Mot ngay, co quan thue nang cap dinh dang (them truong ma so thue nguoi mua bat buoc). He thong van gui dinh dang cu; trong 2 gio, 800 hoa don bi BI TU CHOI loi schema. Dieu tra: module bien doi chua cap nhat phien ban moi. Xu ly: (1) tam dung gui hoa don moi, giu trong outbox; (2) cap nhat module bien doi sang phien ban moi, kiem tra trong sandbox cua thue voi 50 hoa don mau; (3) gui lai 800 hoa don bi tu choi cung so hoa don (ma idempotency) -> thue khong tao trung; (4) luu phan hoi thô de kiem toan. Khong bi mat hoa don, khong gui trung, va sau khi cap nhat ty le BI TU CHOI ve 0.
+
+### 8. Tra loi mau khi phỏng vien
+"Toi coi hoa don dien tu la chung toa co gia tri phap luat, nen thiet kế quanh ba ye tu: dinh dang chuan cua thue, chu ky so va luu tru theo thoi han phap luat. Toan bo hoa don va su kien gui duoc luu trong cung mot giao dich qua outbox pattern; nhan vien xu ly goi API thue voi Idempotency-Key la so hoa don, thue tra ma thong bao va he thong luu phan hoi thô. Khi thue thay doi dinh dang, toi ho tro nhieu phien ban, luu phien ban cung hoa don, dung sandbox de kiem tra truoc khi cat sang, va co khoang thoi gian song song. Loi tam thoi thi retry theo backoff tang dan; loi dinh dang thi can thiep thu cong, khong tu dong retry. Doi soat moi ngay so sanh local va thue; local co thue khong co thi gui lai, ma idempotency chan trung. Trade-off la can luu luong lon du lieu va co module bien doi ro, nhung doi lai khong gui trung, khong bi mat hoa don, va chiu duoc khi quy dinh thue thay doi."
+
+> Senior tip: ma idempotency phai la so hoa don, ma co dinh cua doanh nghiep, khong bao giờ la thoi gian tao hoa don. Neu dung thoi gian, moi lan retry sinh ma moi, thue se nhan hoa don moi va thuc tai tao hoa don trung — loi kho phat hiện vi tung lan gui deu thanh cong ve mat ky thuat.`,
+  follow: [
+    'Nếu cơ quan thuế chỉ cung cấp môi trường kiểm tra ít giờ mỗi tuần, bạn lên kế hoạch cập nhật định dạng ra sao?',
+    'Bạn lưu phản hồi thô (raw response) của thuế trong bao lâu và ai có quyền xem?',
+    'Khi phát hành hoá đơn điều chỉnh, bạn liên kết với hoá đơn gốc thế nào và đối soát ra sao?'
+  ],
+  tags: ['invoice', 'tax', 'e-invoice', 'digital-signature', 'reconciliation']
+},
 );
