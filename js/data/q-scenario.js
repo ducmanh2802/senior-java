@@ -6316,7 +6316,7 @@ Vào team logistics xử lý 10 triệu đơn/ngày, tôi tổ chức mini Event
 Dev mới hỏi BA: "Logic hoàn tiền là gì?" — câu hỏi quá rộng, nhận lại 20 phút giải thích chung chung. Hỏi lại theo **ví dụ cụ thể**: "Khách mua 3 món tổng 500 nghìn, dùng coupon 50 nghìn, trả lại 1 món giá 200 nghìn — hoàn bao nhiêu và coupon xử lý thế nào?" → BA phải dừng lại kiểm tra và phát hiện chính đội nghiệp vụ có hai cách hiểu khác nhau (chia coupon theo tỉ lệ hay trừ hết vào món còn lại). Quy tắc được chốt bằng văn bản với 4 ví dụ số, thành test case. Sau đó dev dùng mẫu: "Tôi hiểu là … đúng không? Trường hợp … thì sao?" và gửi tóm tắt sau mỗi buổi.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi chưa hiểu domain, tôi chuẩn bị trước thay vì hỏi những câu rộng như 'logic này là gì'. Tôi đọc tài liệu và dùng thử sản phẩm trước, rồi hỏi bằng ví dụ cụ thể có con số: trường hợp này thì kết quả là bao nhiêu, và trường hợp biên thì sao. Câu hỏi bằng ví dụ khiến người trả lời phải nghĩ kỹ, và thường làm lộ ra chỗ chính nghiệp vụ chưa thống nhất. Tôi hay nhắc lại cách hiểu của mình để họ xác nhận, hỏi về mục tiêu, vì sao có quy tắc này, ai bị ảnh hưởng nếu sai. Tôi gom câu hỏi lại để hỏi theo đợt, tôn trọng thời gian của họ, và sau mỗi buổi gửi bản tóm tắt kèm ví dụ để xác nhận bằng văn bản; những ví dụ đó sau thành test case."
+"Khi chưa hiểu domain, tôi chuẩn bị trước thay vì hỏi những câu rộng như 'logic này là gì'. Tôi đọc tài liệu và dùng thử sản phẩm trước, rồi hỏi bằng ví dụ cụ thể có con số: trường hợp này thì kết quả là bao nhiêu, và trường hợp biên thì sao. Câu hỏi bằng ví dụ khiến người trả lời phải nghĩ kỹ, và thường làm lộ ra chỗ chính nghiệp vụ chưa thống nhất. Tôi hay nhắc lại cách hiểu của mình để họ xác nhận, hỏi về mục tiêu, vì sao có quy tắc này, ai bị ảnh hưởng nếu sai. Tôi gom câu hỏi lại để hỏi theo đợt, tôn trọng thời gian của họ, và sau mỗi buổi gửi bản tóm tắt kèm ví dụ để xác nhận bằng văn bản; những ví dụ đó sau thành test case. Tôi cũng luôn hỏi 'vì sao quy tắc này tồn tại' và 'ai bị ảnh hưởng nếu quy tắc sai', để nắm intent của nghiệp vụ chứ không chỉ chạy theo form. Cuối cùng tôi gửi tóm tắt ngắn bằng văn bản sau mỗi cuộc trao đổi và nhờ BA xác nhận, tránh hiểu nhầm sau này."
 
 > Senior tip: Quy tắc "show, don't ask". Thay vì hỏi "luồng thế nào?", hãy vẽ sơ đồ bạn đã trace được và hỏi "Sơ đồ này có đúng với thực tế không? Có gì thiếu sót không?". Cách này tiết kiệm thời gian cho cả hai bên rất nhiều.`,
   follow: [
@@ -6339,10 +6339,8 @@ Dev mới hỏi BA: "Logic hoàn tiền là gì?" — câu hỏi quá rộng, nh
 4. **Kết quả**: Nêu lợi ích (giảm lỗi, giao tiếp tốt hơn với BA)
 5. **Kết luận**: Tóm lại ngắn gọn
 
-### Ví dụ câu trả lời chi tiết
-*"Trước hết, tôi không đọc hết codebase. Tôi chọn 1 luồng nghiệp vụ quan trọng nhất - ví dụ chuyển tiền - và lần theo nó từ UI đến DB để vẽ bản đồ. Tôi ngồi shadow BA chạy thực tế trên UAT, đọc bảng history để hiểu state machine. Đồng thời tôi trace log với traceId để xem từng bước. Từ đó tôi xây glossary riêng và liệt kê câu hỏi về ngoại lệ. Mục tiêu là sau tuần đầu, tôi có thể tự giải thích luồng đó cho người khác mà không nhìn code. Cách này giúp tôi hiểu cả 'vì sao' lẫn 'như thế nào', và tránh sửa sai do không hiểu nghiệp vụ."*
-
 ### Điểm gây ấn tượng
+
 - **Thực tế**: Nói về trace, log, DB chứ không chỉ "đọc tài liệu"
 - **Hợp tác**: Nhấn mạnh làm việc với BA/PO/nghiệp vụ
 - **Tư duy Senior**: Quan tâm đến ngoại lệ, vận hành, bảo trì
@@ -6353,7 +6351,7 @@ Dev mới hỏi BA: "Logic hoàn tiền là gì?" — câu hỏi quá rộng, nh
 *"I start by tracing one real transaction end-to-end - from UI to database. I shadow business users, read audit tables to understand state transitions, and ask targeted questions about edge cases. My goal is to build a mental map of the business rules first, so I can make safe changes later."*
 
 ### Trả lời mẫu khi phỏng vấn
-"Trước hết, tôi không đọc hết codebase. Tôi chọn 1 luồng nghiệp vụ quan trọng nhất - ví dụ chuyển tiền - và lần theo nó từ UI đến DB để vẽ bản đồ. Tôi ngồi shadow BA chạy thực tế trên UAT, đọc bảng history để hiểu state machine. Đồng thời tôi trace log với traceId để xem từng bước. Từ đó tôi xây glossary riêng và liệt kê câu hỏi về ngoại lệ. Mục tiêu là sau tuần đầu, tôi có thể tự giải thích luồng đó cho người khác mà không nhìn code. Cách này giúp tôi hiểu cả 'vì sao' lẫn 'như thế nào', và tránh sửa sai do không hiểu nghiệp vụ."
+"Trước hết, tôi không đọc hết codebase. Tôi chọn 1 luồng nghiệp vụ quan trọng nhất - ví dụ chuyển tiền - và lần theo nó từ UI đến DB để vẽ bản đồ. Tôi ngồi shadow BA chạy thực tế trên UAT, đọc bảng history để hiểu state machine. Đồng thời tôi trace log với traceId để xem từng bước. Từ đó tôi xây glossary riêng và liệt kê câu hỏi về ngoại lệ. Mục tiêu là sau tuần đầu, tôi có thể tự giải thích luồng đó cho người khác mà không nhìn code. Cách này giúp tôi hiểu cả 'vì sao' lẫn 'như thế nào', và tránh sửa sai do không hiểu nghiệp vụ. Nếu đã từng vào dự án mới, tôi kể ngắn gọn: tuần đầu tôi trace một luồng thật qua log và DB, phát hiện một quy tắc ẩn chưa có trong spec, kịp xử lý trước khi gây sự cố. Kết luận: chủ động, có phương pháp, quan tâm đến vận hành thực tế chứ không chỉ code."
 
 ### Cơ chế từng bước: quy trình onboard domain mới
 1. **Ngày 1–2: Chọn luồng quan trọng & trace end-to-end**
@@ -6382,8 +6380,6 @@ Dev mới hỏi BA: "Logic hoàn tiền là gì?" — câu hỏi quá rộng, nh
 ### Ví dụ đời thực
 Vào dự án fintech chuyển tiền liên ngân hàng (50k RPS peak), tuần đầu tôi chọn luồng "chuyển tiền trong ngày". Trace log thấy 12 service tham gia, 3 external gateway. Đọc {{transfer_status_history}} phát hiện 9 trạng thái (code chỉ comment 5). Shadow BA 2 giờ phát hiện rule: "chuyển > 50tr cần OTP thứ 2, > 500tr cần duyệt hand-sign". Viết characterization test 15 case bao phủ happy path + 8 ngoại lệ. Tuần 3 sửa bug "lệch số dư khi gateway timeout": tìm thấy missing idempotency key ở callback, thêm key + reconciliation job. Sau 1 tháng, tôi tự handle incident "double charge" mà không cần hỏi senior.
 
-### English version ngắn
-"I start by tracing one real transaction end-to-end - from UI to database. I shadow business users, read audit tables to understand state transitions, and ask targeted questions about edge cases. My goal is to build a mental map of the business rules first, so I can make safe changes later."
 
 > Senior tip: Nhà tuyển dụng muốn nghe "bạn có biết cách học nhanh domain mới mà không phụ thuộc vào người hướng dẫn mãi mãi không?". Câu trả lời trên chứng minh bạn chủ động, có phương pháp và quan tâm đến vận hành thực tế.`,
   follow: [
@@ -6518,7 +6514,7 @@ Công ty logistique xử lý 50.000 đơn mỗi giờ muốn thay đổi công t
 Ngày thứ ba, p99 latency của API tính phí nhảy từ 80ms lên 450ms sau khi tăng sang 10%. Kill switch (tắt khẩn cấp) được bấm ngay, hoàn trả về công thức cũ trong chưa đầy một phút, không cần deploy lại. Sau khi sửa lỗi truy vấn DB mới trong công thức tính phí, team tiếp tục rollout và hoàn tất ở ngày thứ năm. Trong toàn quá trình, đơn hàng cũ không bị gián đoạn và không có giao dịch nào bị tính sai phí.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi thiết kế feature flag, tôi để cơ sở dữ liệu là nguồn sự thật và để SDK trong ứng dụng nhớ cấu hình trong bộ nhớ, cập nhật mỗi mười đến ba mươi giây hoặc qua pub/sub, để đánh giá cờ dưới một miligiây chứ không gọi cơ sở dữ liệu mỗi request. Tôi chia user vào các nhóm ổn định bằng hash, ưu tiên ghi đè cho user cụ thể, rồi quy tắc phân đoạn, phần trăm triển khai, cuối cùng là giá trị mặc định. Mỗi cờ phải có chủ sở hữu và ngày hết hạn, cùng nhật ký ai bật hoặc tắt khi nào. Có công tắc tắt khẩn cấp để tắt tính năng ngay khi độ trễ hoặc lỗi tăng, không cần triển khai lại code."
+"Khi thiết kế feature flag, tôi để cơ sở dữ liệu là nguồn sự thật và để SDK trong ứng dụng nhớ cấu hình trong bộ nhớ, cập nhật mỗi mười đến ba mươi giây hoặc qua pub/sub, để đánh giá cờ dưới một miligiây chứ không gọi cơ sở dữ liệu mỗi request. Tôi chia user vào các nhóm ổn định bằng hash, ưu tiên ghi đè cho user cụ thể, rồi quy tắc phân đoạn, phần trăm triển khai, cuối cùng là giá trị mặc định. Mỗi cờ phải có chủ sở hữu và ngày hết hạn, cùng nhật ký ai bật hoặc tắt khi nào. Có công tắc tắt khẩn cấp để tắt tính năng ngay khi độ trễ hoặc lỗi tăng, không cần triển khai lại code. Tôi cũng quy định rollout bậc đoạn: 1% → 5% → 20% → 50% → 100%, mỗi bậc theo dõi lỗi và p99 latency 24-48 giờ trước khi tăng bậc sau; gặp vấn đề kill switch ngay. Khi phát triển local, nếu SDK không lấy được cấu hình thì dùng default value để không chặn user."
 
 > Senior tip: Xem feature flag là "technical debt có chủ đích" — đặt expiry date và owner ngay khi tạo. Ở 50k RPS, in-memory cache + pub/sub invalidate giúp p99 evaluate < 0.5ms; dùng Redis làm lớp chia sẻ cấu hình, không đặt Redis trong hot path của từng request nếu có thể tránh.`,
     follow: ['Làm sao rollout an toàn 1% → 100%?', 'Kill switch khác feature flag thế nào?'],
@@ -6586,7 +6582,7 @@ Cách xử lý: đặt giới hạn ở API Gateway sớm nhất, trước khi r
 Kết quả: lưu lượng bot giảm 95%, khách hàng hợp lệ không bị ảnh hưởng, p99 đăng nhập quay lại dưới 200ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi API bị spam, tôi đặt giới hạn ở lớp gateway sớm nhất, trước khi request đi vào ứng dụng hay cơ sở dữ liệu. Tôi phân loại khóa theo người dùng đã đăng nhập, khóa đối tác và địa chỉ IP cho khách vãng lai, dùng Redis chung với script Lua để đếm nguyên tử giữa nhiều instance, tránh tình huống mỗi máy tự đếm khiến tổng thực tế vượt quá giới hạn. Mỗi endpoint có giới hạn khác nhau: đăng nhập và OTP chặt nhất, trang đọc rộng hơn. Khi vượt mức, trả 429 kèm header Retry-After và khuyên ứng dụng khách lùi thời gian thử lại theo cấp số nhân, đồng thời danh sách trắng cho health-check và webhook quan trọng."
+"Khi API bị spam, tôi đặt giới hạn ở lớp gateway sớm nhất, trước khi request đi vào ứng dụng hay cơ sở dữ liệu. Tôi phân loại khóa theo người dùng đã đăng nhập, khóa đối tác và địa chỉ IP cho khách vãng lai, dùng Redis chung với script Lua để đếm nguyên tử giữa nhiều instance, tránh tình huống mỗi máy tự đếm khiến tổng thực tế vượt quá giới hạn. Mỗi endpoint có giới hạn khác nhau: đăng nhập và OTP chặt nhất, trang đọc rộng hơn. Khi vượt mức, trả 429 kèm header Retry-After và khuyên ứng dụng khách lùi thời gian thử lại theo cấp số nhân, đồng thời danh sách trắng cho health-check và webhook quan trọng. Tôi cũng thiết lập giới hạn khác nhau theo hành vi: đọc (GET) rộng hơn ghi (POST), endpoint nhạy cảm (login/OTP) chặt hơn, ví dụ 5 lượt mỗi phút mỗi user. Khi vượt mức, trả 429 kèm header Retry-After và khuyên client lùi thời gian thử lại theo cấp số nhân, tránh rétry storm làm nặng hơn sự cố."
 
 > Senior tip: Đặt limit khác nhau theo hành vi: read (GET) rộng hơn write (POST), endpoint nhạy cảm (login/OTP) chặt hơn (vd 5/phút/user). Ở 20k RPS, dùng Redis Cluster + Lua script; theo dõi metric {{rate_limit_rejected_total}} để tune — nếu user thật bị chặn nhiều, limit đang quá chặt.`,
     follow: ['Rate limit theo tier free/pro thế nào?', 'Throttling vs rate limiting?'],
