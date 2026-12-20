@@ -14690,5 +14690,286 @@ Tôi dùng Micrometer Tracing trong Spring Boot 3: nó tự động tạo span c
     'Tail-based sampling cần thành phần nào thêm, và chi phí so với head-based ra sao?'
   ],
   tags: ['OpenTelemetry', 'Micrometer Tracing', 'Kafka', 'distributed tracing', 'incident', 'senior']
+},
+{
+  id: 'microservices-176',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Ngân hàng có app mobile native (nhiều phiên bản đang chạy) và web React (có thể SSR) cùng gọi 10 service backend. Khi nào nên dùng **một BFF chung** cho cả mobile và web, khi nào buộc phải tách thành BFF-mobile và BFF-web? Bạn phân định việc nào thuộc API Gateway, việc nào thuộc BFF, và làm sao tách BFF sau này mà không phá hợp đồng của client?',
+  a: `**Tóm tắt:** Đừng bắt đầu từ "mobile cần BFF, web cần BFF" mà bắt đầu bằng hợp đồng của từng client: payload, hình dạng, tần suất, phiên bản app, mô hình xác thực và SLA. Một BFF chung chỉ hợp lý khi mobile và web cần cùng trường, cùng quy tắc hiển thị, cùng mô hình đăng nhập và một team có thể sở hữu; nếu không, tách BFF theo kênh. API Gateway xử lý việc ở rìa (TLS, xác thực, rate limit, routing), không nên gộp dữ liệu nghiệp vụ hay biết hình dạng màn hình. BFF xử lý ghép/gọn dữ liệu cho client, fallback từng phần và versioning contract; BFF không nên chứa business rule. Tách BFF sau này làm được nếu gateway giữ URL ổn định, route theo path/version, và BFF là service nội bộ có contract riêng; client không biết BFF nằm đâu.
+
+### Hiểu nhanh
+Hãy hình một ngân hàng có hai quầy: quầy app (mobile) và quầy web. Cổng ra vào (API Gateway) kiểm tra giấy tờ, giới hạn lượt vào và chỉ dẫn đúng quầy. Người phục vụ từng quầy (BFF) là người hỏi các phòng ban (backend) rồi gom thành một tờ giấy đúng nhu cầu: khách app cần tờ ngắn, khách web cần tờ chi tiết. Nếu dùng một người phục vụ cho cả hai, người đó phải mang cả tờ ngắn và tờ chi tiết, dễ nặng và phải deploy chung. Nếu tách hai người, mỗi người tối ưu cho khách của mình, nhưng phải có quy ước chung để không bỏ sót dữ liệu.
+
+### Thuật ngữ
+- **API Gateway**: cửa vào duy nhất ở ranh giới phía ngoài; thường xử lý TLS, xác thực JWT, giới hạn tốc độ, routing theo path/phiên bản, request ID và cảnh báo. Nó không biết một màn hình mobile cần trường nào.
+- **BFF (Backend for Frontend)**: service phía sau gateway, riêng cho một loại client (mobile, web, cửa hàng bán ma), gọi nhiều backend và trả response đúng hình dạng client cần. Nó là layer trình bày/ghép, không phải nơi chứa nghiệp vụ.
+- **Client contract**: hình dạng API mà client phụ thuộc: URL, method, status, field, kiểu, version. Đổi contract có thể làm client lỗi dù backend logic đúng.
+- **Payload minimization**: trả đúng dữ liệu cần, bỏ trường không dùng; với mobile, giảm bytes trên mạng và bộ nhớ/điện pin.
+- **Versioning**: giữ nhiều phiên bản API song song hoặc dùng expand–contract: thêm trước, gỡ sau khi không ai dùng bản cũ.
+- **Scatter-gather**: BFF gọi nhiều backend song song rồi gộp; phải có timeout/budget mỗi nhánh và xử lý thiếu dữ liệu.
+- **Partial failure**: một backend lỗi nhưng BFF vẫn trả phần dữ liệu còn có, kèm trạng thái rõ ràng, thay vì cả màn hình trắng.
+- **SSR**: render web ở server để có HTML ban đầu; SPA render ở client. Cùng web nhưng có nhu cầu khác mobile.
+- **CSRF/token**: web thường dùng cookie session + CSRF; mobile thường dùng refresh token/device binding. Đây là lý do mô hình xác thực có thể khác theo kênh.
+
+### Gateway và BFF nên làm gì
+| Việc | API Gateway | BFF |
+|---|---|---|
+| TLS, WAF, rate limit | Có, tập trung | Thường không lặp lại |
+| Xác thực JWT/cookie | Có thể validate chung | Có thể validate lại/scope theo client |
+| Routing theo path/version | Có | Không routing cross-client |
+| Ghép nhiều backend | Không nên | Nhiệm vụ chính |
+| Cắt payload theo client | Không nên | Có |
+| Fallback/partial data | Không nên | Có |
+| Business rule | Không | Không (để service domain) |
+| Cache theo user/tenant | Hạn chế | Có thể, key riêng |
+
+Vì sao gateway không gộp: gateway là thành phần dùng chung cho mọi client; nếu nó biết màn hình app cần gì, nó sẽ phình theo từng màn hình và buộc tất cả client dùng cùng một pipeline. Vì sao BFF không chứa business rule: nếu BFF tính lãi suất, kiểm tra hạn mức, quyết định phí, khi có app thứ ba hoặc channel mới phải lặp lại logic ở nhiều BFF; sai lệch giữa các BFF là lỗi nghiệp vụ khó tìm. BFF chỉ chọn, sắp xếp, định dạng, cắt trường và quyết định hiển thị; quyết định nghiệp vụ thuộc service sở hữu dữ liệu.
+
+### Khi một BFF chung là hợp lý
+- Cả mobile và web cùng một tập endpoint, cùng field, cùng quy tắc hiển thị (ví dụ cả hai chỉ xem số dư và giao dịch gần nhất).
+- Cùng mô hình đăng nhập/token (hoặc gateway chuẩn hoá và BFF chỉ nhận token đã kiểm tra).
+- Một team/người chạy chịu cả hai; release cadence giống nhau; không cần scale khác biệt lớn.
+- Payload không thành vấn đề: web không cần dashboard rất lớn, mobile không cần offline/cache phức tạp.
+- Bạn chưa cần SSR riêng, không cần khác biệt bảo mật mạnh (ví dụ web cần CSP/cookie, mobile cần device binding) và chưa có nhiều phiên bản app phải hỗ trợ.
+Khi đó một BFF giảm ops: một service, một deploy, một dashboard. Nhưng hãy tách contract theo path/client ngay từ đầu (ví dụ /api/mobile/... và /api/web/...) để sau này không phải đổi URL client.
+
+### Khi phải tách
+- Payload/hình dạng khác nhau mạnh: web cần danh sách + lịch sử + thống kê; mobile cần card ngắn, ước lượng 20-40 KB thay vì 150-200 KB.
+- Phiên bản app rất khác: 30% người dùng vẫn bản 2 năm trước; BFF phải hỗ trợ field cũ, loại bỏ field mới có thể làm client lỗi. Có thể tách theo major app version thay vì theo kênh nếu lý do chính là compatibility.
+- SLA/scale khác: mobile QPS cao, payload nhỏ, cần latency thấp; web dashboard QPS thấp hơn nhưng mỗi request nặng, cần SSR/cache.
+- Bảo mật/token khác: web cookie+CSRF, mobile refresh token/device binding; gộp dễ làm lộ logic hoặc tăng bề mặt tấn công.
+- Team/ownership khác: mobile team và web team cần deploy độc lập; một BFF chung biến thay đổi của bên này thành khủng hoảng của bên kia.
+- Chế độ lỗi khác: mobile cần degrade mềm và ưu tiên dữ liệu quan trọng; web cần trang lỗi/SSR rõ ràng.
+Không nên tách theo từng màn hình (10 BFF cho 10 màn hình) vì ops bùng nổ; tách theo kênh/platform, và chỉ tách tiếp khi có bằng chứng scale/ownership thật.
+
+### Tách BFF sau này mà không phá contract
+1. Giữ URL client ổn định ở gateway. Client gọi /api/mobile/v1/home; gateway route nội bộ tới BFF-mobile. Client không biết BFF-mobile là gì.
+2. Định nghĩa BFF API như một contract riêng (OpenAPI/schema), version theo path hoặc header. Thêm field/màn hình mới theo kiểu expand; không đổi kiểu field đang dùng.
+3. Tách dữ liệu: đưa logic ghép khỏi BFF cũ vào BFF mới; chạy song song (shadow/parallel) ở mức low traffic, so sánh response (không phải byte-for-byte vì thứ tự field có thể khác, mà là semantic diff) và tỷ lệ lỗi.
+4. Migrate theo nhóm client/app version, có feature flag/routing; theo dõi usage theo user/app version trước khi gỡ cũ.
+5. Gỡ BFF cũ sau khi không còn traffic; giữ vai chuyển (expand–contract) để không có cửa sổ không xử lý được.
+Ví dụ code ngắn: BFF chỉ mapping, không tính business rule:
+~~~java
+// BFF chỉ chọn/format; quy tắc nghiệp vụ nằm ở service domain.
+public record HomeMobile(String customerName, List<AccountChip> accounts) {}
+
+public static HomeMobile toMobile(Customer c, List<Account> all) {
+    List<AccountChip> chips = all.stream()
+        .filter(a -> a.isVisibleOnHome())          // quyết định hiển thị, không phải tính tiền
+        .map(a -> new AccountChip(a.last4(), a.balanceDisplay()))
+        .toList();
+    return new HomeMobile(c.displayName(), chips);
 }
+~~~
+~~~seq
+title: Gateway giữ URL, BFF tách bên trong
+actors: Mobile | Web | Gateway | BFF-mobile | BFF-web | Backend
+Mobile -> Gateway: GET /api/mobile/v1/home
+Web -> Gateway: GET /api/web/v1/home
+Gateway -> BFF-mobile: route theo path
+Gateway -> BFF-web: route theo path
+BFF-mobile -> Backend: fan-out song song
+BFF-web -> Backend: fan-out song song
+BFF-mobile --> Gateway: JSON gọn
+BFF-web --> Gateway: JSON phong phú
+~~~
+
+### Lỗi hay gặp
+1. **Gateway gộp dữ liệu**. Triệu chứng: mỗi màn hình thêm field là gateway phải sửa/để deploy, tất cả client bị ảnh hưởng. Cách tránh: gateway chỉ routing/auth/rate limit; ghép ở BFF.
+2. **BFF chứa business rule**. Triệu chứng: hai BFF tính hai cách lãi/phí, lệch nhau. Cách tránh: BFF gọi service domain hoặc dùng read model; không lặp logic.
+3. **Một BFF cho cả hai kênh**. Triệu chứng: mobile payload phình theo dashboard web, app cũ lỗi khi thêm field, deploy chung. Cách tránh: tách theo kênh/major version khi có bằng chứng.
+4. **Không versioning**. Triệu chứng: app cũ gọi BFF mới, nhận field mới/đổi nghĩa và crash. Cách tránh: additive change, schema validation, theo dõi usage, gỡ sau.
+5. **Cache không có key riêng**. Triệu chứng: user A thấy dữ liệu user B, hoặc cache web dùng cho mobile. Cách tránh: key gồm user/tenant/channel/variant, private response không dùng shared cache.
+6. **BFF fan-out tuần tự**. Triệu chứng: p95 cộng dồn, SLO trượt. Cách tránh: gọi song song, budget tổng, hủy nhánh không còn cần, partial response.
+7. **Token xử lý lẫn lộn**. Triệu chứng: mobile refresh token bị dùng cho web, hoặc web cookie lộ trong app. Cách tránh: mô hình token/cookie theo kênh, gateway chuẩn hoá, BFF chỉ nhận credential đã kiểm tra.
+
+### Ví dụ đời thực
+Ngân hàng có app mobile (8.000 req/s giờ cao điểm, 30% người dùng vẫn bản 2 năm trước) và web React (2.000 req/s, dashboard lớn). Ban đầu một BFF phục vụ cả hai, 12 endpoint. Tháng 1/2024 thêm panel khuyến mãi cho web: response BFF tăng từ 55 KB trung bình lên 180 KB; mobile p95 từ 420 ms lên 620 ms, lượng dùng dữ liệu tăng 2,4 lần, app cũ 2.3 lỗi khi một field đổi kiểu. Điều tra: APM cho thấy 70% thời gian BFF chờ 4 backend tuần tự; mobile nhận đủ 40 field nhưng màn home chỉ dùng 12. Xử lý: tách BFF-mobile/BFF-web sau gateway, giữ /api/mobile/v1/home ổn định; BFF-mobile gọi 3 backend song song với budget 450 ms, trả 12 field, cắt khuyến mãi; BFF-web giữ panel đầy và SSR cho trang landing. Mobile gọi path mới theo major version cho 10% traffic, theo dõi error/p95; sau 3 tuần mở 100%. Kết quả: mobile p95 340 ms, payload trung bình 38 KB, web p95 780 ms, lỗi 0,12%; BFF-mobile và BFF-web deploy độc lập. Chi phí thêm hai service nhưng bớt được một deploy phá hai kênh.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu từ hợp đồng client, không phải từ số lượng BFF. Nếu mobile và web cần cùng field, cùng quy tắc hiển thị, cùng mô hình đăng nhập và một team sở hữu, một BFF chung là hợp lý vì giảm ops. Nhưng khi payload khác biệt mạnh, phiên bản app khác nhau, SLA/scale khác, token/cookie khác hoặc team cần deploy độc lập, tôi tách BFF-mobile và BFF-web. API Gateway giữ URL ổn định, TLS, xác thực, rate limit và routing; BFF chỉ ghép/gọn dữ liệu, fallback từng phần và versioning, không chứa business rule. Để tách mà không phá client, tôi giữ path ổn định, dùng expand–contract, chạy song song so sánh semantic, migrate theo app version, rồi gỡ bản cũ sau khi không còn traffic. Kinh nghiệm của tôi: tách BFF theo kênh là hợp lý, tách theo từng màn hình thì thường quá nhiều. Tôi cũng luôn hỏi client cần gì trên màn hình trước khi thiết kế BFF, vì nhiều khi nhu cầu thực đơn giản hơn suy nghĩ."
+> Senior tip: BFF là hợp đồng của client, không phải chỗ để giải quyết nghiệp vụ. Nếu BFF bắt đầu chứa rule, scale riêng theo màn hình, hoặc deploy chung làm cả hai kênh khó ra bản mới, đó là dấu hiệu tách lại hoặc sửa boundary ở service domain.`,
+  follow: [
+    'Khi nào bạn chọn tách BFF theo major app version thay vì theo kênh mobile/web?',
+    'Bạn đo "semantic diff" giữa BFF cũ và BFF mới trong giai đoạn song song như thế nào?',
+    'Nếu web cần SSR và mobile cần JSON, một BFF có thể dùng content negotiation không, hay tách là tốt hơn?'
+  ],
+  tags: ['API Gateway', 'BFF', 'mobile', 'web', 'contract versioning', 'architecture']
+},
+{
+  id: 'microservices-177',
+  topic: 'microservices',
+  level: 'lead',
+  q: '15 service Java trên Kubernetes, team đã bật Istio nhưng canary vẫn 503 khi payment chậm và load tăng. Istio có đáng giữ không? Bạn phân biệt retry ở client, Envoy và application, chống retry amplification, và khi nào Istio không giải quyết được vấn đề?',
+  a: `**Tóm tắt:** Istio đáng giữ khi team thực sự cần data plane (routing, mTLS, traffic shifting, telemetry) mà không sửa code và có đội vận hành; nhưng Istio không phải hệ resilience cho nghiệp vụ. Retry ở nhiều lớp là phép nhân: client retry 2, Envoy retry 2, app retry 2 có thể tạo 27 lần gọi cho một request gốc, khiến dependency yếu chết nhanh hơn. Chọn một tầng retry theo hop, chỉ retry idempotent và lỗi kết nối/timeout trước khi gửi, đặt budget thời gian và idempotency; Istio lo transport, Resilience4j/ứng dụng lo business fallback. Nếu 15 service là Java thuần và vấn đề chính là shared DB, chatty call, contract đồng bộ, Istio không sửa được; hãy sửa boundary, chạy pilot và đo p99/error/CPU/retry trước khi giữ hay bỏ.
+
+### Hiểu nhanh
+Hãy hình khách sạn có mười lăm phòng, mỗi phòng có một lễ tân (sidecar Envoy) đứng ở cửa. Khách (client) gọi phòng A, lễ tân A gọi phòng B; nếu B không trả lời, lễ tân có thể gọi lại hai lần, khách cũng gọi lại hai lần, và A lại gọi app của mình hai lần. Một lần "phòng B hết phòng" có thể thành hàng chục cuộc gọi. Istio chỉ thấy HTTP status và thời gian; nó không biết "đây là thanh toán, không được retry lại" hay "đây là GET an toàn". Vì vậy mesh giúp vận hành mạng, nhưng resilience nghiệp vụ phải đặt đúng chỗ.
+
+### Thuật ngữ
+- **Istio**: hệ thống service mesh trên Kubernetes; có control plane (istiod) cấu hình và data plane (Envoy sidecar, hoặc ambient ztunnel/waypoint) xử lý luồng.
+- **Sidecar**: process phụ cùng pod, thường Envoy, chặn/điều khiển traffic vào ra của container.
+- **Data plane / control plane**: phần chạy traffic và phần cấu hình/distribution quyền lực.
+- **Retry amplification**: số lần gọi thực tế lớn hơn nhiều lần so với request gốc vì nhiều tầng đều retry.
+- **Retry budget**: giới hạn tổng số lần retry/tỉ lệ retry theo traffic, không chỉ giới hạn số lần mỗi request.
+- **Deadline/timeout budget**: thời gian còn lại toàn đường; mỗi hop phải nhỏ hơn ngân sách còn lại, không phải mỗi hop một timeout cứng.
+- **Outlier detection**: sidecar phát hiện upstream chậm/lỗi và tạm thời tránh nó (circuit breaker cấp mạng).
+- **Circuit breaker (Resilience4j)**: chặn gọi khi failure rate cao, có state closed/open/half-open; thường ở ứng dụng cho nghiệp vụ.
+- **Idempotency key**: key giúp lệnh ghi lặp nhiều lần vẫn chỉ tác động một lần; bắt buộc khi retry POST/charge.
+- **mTLS**: máy chủ và client chứng minh danh tính bằng chứng chỉ, mã hóa hai chiều; Istio có thể làm mà không sửa code.
+- **VirtualService / DestinationRule**: cấu hình routing, subset, retry/timeout, circuit breaker của Istio/Envoy (tên field có thể khác theo version).
+- **Sidecar injection**: pod có sidecar hay không phụ thuộc nhãn/namespace/init container; pod cũ chưa restart có thể chưa có sidecar.
+- **Resource requests/limits**: RAM/CPU tối thiểu/tối đa cho container; sidecar là container riêng, phải budgeting riêng. JVM heap không bằng container memory.
+
+### Retry là phép nhân, không phải phép cộng
+Ví dụ: 1.000 request/s tới gateway, mỗi request gọi 3 dependency. Nếu client retry 2 lần (3 attempt), Envoy retry 2 lần (3), app retry 2 lần (3), worst-case số attempt là 3×3×3 = 27 cho mỗi request gốc. Với 1.000 rps, dependency yếu có thể nhận 27.000 rps lý thuyết (thực đo thấp hơn nếu không mọi request fail, nhưng đủ để làm pool cạn). Nếu dependency đã chậm, mỗi attempt thêm timeout, tổng thời gian còn tệ hơn. Đây là retry amplification.
+
+| Lớp | Nên retry? | Điều kiện an toàn | Rủi ro |
+|---|---|---|---|
+| Client SDK | Có, nhưng ít | Idempotent, lỗi mạng/502-504, còn budget | Tăng tải ngay tại người dùng; retry không biết trạng thái server |
+| Envoy/Istio | Có, giới hạn | Chỉ route/idempotent, retryOn hẹp, maxAttempts thấp | Nhân đôi load khi app cũng retry; timeout chồng |
+| Application (Resilience4j) | Có theo nghiệp vụ | Idempotent hoặc có idempotency key; circuit breaker trước | Retry lỗi business/4xx gây lặp side effect |
+
+Nguyên tắc: mỗi hop chỉ một tầng chịu trách nhiệm retry, hoặc mọi tầng cùng chịu nhưng có budget tổng rõ ràng. Thường ứng dụng retry nghiệp vụ (với idempotency), Envoy chỉ transport retry khi ứng dụng không retry và operation idempotent. Không retry 4xx, không retry lỗi business/validate, không retry POST chuyển tiền mà không idempotency key. Dùng exponential backoff + jitter để tránh đồng bộ retry (thundering herd). Circuit breaker nên fail fast trước khi tăng tải, nhưng half-open phải có giới hạn thử. Retry budget theo tỉ lệ (ví dụ tổng retry không vượt một phần trăm traffic) tốt hơn "mỗi request retry 3 lần" vì nó giới hạn bùng nổ khi nhiều request fail cùng lúc.
+
+### Timeout và deadline
+Budget người dùng 1 giây: gateway 800 ms, BFF 600 ms, service downstream 200 ms. Nếu mỗi hop timeout 2 giây, chuỗi 5 hop có thể 10 giây, vượt SLO dù không request nào "treo vô hạn". Mỗi hop phải lấy deadline còn lại; retry tốn thêm thời gian nên phải nằm trong ngân sách, không phải thêm ngoài. Ví dụ: timeout 200 ms, 2 retry = tối thiểu 600 ms cho một dependency; nếu 3 dependency chờ đều, tổng có thể vượt 1 giây. Hủy các cuộc gọi không cần thiết khi đã gần hết budget (cancel/propagation), trả partial response nếu client chấp nhận. Istio/Envoy có timeout/per-try timeout, nhưng giá trị phải cùng thỏa thuận với app; cấu hình hai nơi lệch nhau là nguồn 503/kéo.
+
+### Istio có đáng với 15 service?
+Đáng khi: nhiều ngôn ngữ/team, cần mTLS nội bộ không sửa code, cần canary theo header/cookie, cần kiểm soát egress, cần telemetry Envoy chi tiết, hoặc đang migrate traffic. Không đáng khi: 15 service Java thuần, team nhỏ, chỉ cần retry/timeout/circuit breaker (Resilience4j), chỉ cần NetworkPolicy/TLS (Kubernetes NetworkPolicy + cert-manager/ingress), hoặc vấn đề chính là shared DB/chatty call/contract đồng bộ. Mesh thêm tài nguyên sidecar, phức tạp cấu hình, upgrade/rollback, và có thể che lỗi ứng dụng. Với 15 service, chi phí sidecar không phải chỉ RAM: mỗi pod thêm container, ảnh hưởng scheduling, startup, graceful shutdown, và nếu limit sai có thể OOM. Cần đo pilot: chọn 3-5 service, một namespace, chạy 1-2 tuần với traffic giống thật; so sánh p50/p95/p99, error rate, CPU/mem, số attempt retry, thời gian deploy, MTTR; xem sidecar injection/startup/probe và latency per hop. Đừng quyết định bằng "mesh phổ biến"; quyết định bằng saving từ lỗi/incident/ops vượt chi phí.
+
+Nếu giữ: bật mTLS PERMISSIVE trước, xác minh mọi caller có sidecar, rồi STRICT từng namespace (không bật toàn cụm cùng lúc); retry chỉ một tầng; giới hạn resource sidecar; giám sát sidecar restart/OOM/latency. Nếu bỏ: Resilience4j + NetworkPolicy + TLS tự động, hoặc Cilium/Linkerd nếu cần sidecar-less/ambient; 15 service Java thuần có thể đủ với app-level resilience. Nhiều câu trước đã so sánh chi phí/ambient; câu này tập trung vào việc chứng minh giá trị và giới hạn của mesh.
+
+Ví dụ ngắn cách phân loại retry:
+~~~java
+// Chỉ retry khi idempotent, lỗi gateway/5xx tạm, và còn budget.
+static boolean shouldRetry(int status, boolean idempotent, int attempts, int maxAttempts) {
+    if (attempts >= maxAttempts) return false;
+    if (!idempotent) return false;
+    return status == 502 || status == 503 || status == 504;
+}
+~~~
+POST chuyển tiền chỉ retry khi có idempotency key và server hiểu key; 4xx/business lỗi không retry.
+
+### Lỗi hay gặp
+1. **Retry amplification**. Triệu chứng: payment nhận 10-20 lần traffic bình thường khi chỉ có 1% request fail; pool cạn, p99 tăng. Cách tránh: một tầng retry, budget, idempotency, backoff/jitter.
+2. **Timeout không lan truyền**. Triệu chứng: mỗi hop 2 giây, tổng 10 giây, client timeout trước; retry càng tệ. Cách tránh: deadline còn lại, per-hop < budget, hủy khi hết.
+3. **Retry POST không idempotent**. Triệu chứng: đôi đơn/trùng refund. Cách tránh: idempotency key, hoặc không retry, hoặc compensation.
+4. **Nhờ mesh sửa lỗi thiết kế**. Triệu chứng: shared DB, chatty call, distributed monolith vẫn chậm; Istio không đổi quan hệ dữ liệu. Cách tránh: sửa boundary/API composition/CQRS (xem câu 027), không kỳ vọng mesh giải quyết.
+5. **Sidecar resource/limit sai**. Triệu chứng: Envoy OOM/restart, pod startup chậm, latency tăng. Cách tránh: requests/limits riêng, đo, tránh đặt app limit = toàn pod; JVM heap không bằng container memory.
+6. **STRICT mTLS khi pod chưa có sidecar**. Triệu chứng: 503 hàng loạt sau khi đổi cấu hình. Cách tránh: PERMISSIVE trước, kiểm tra injection/restart, STRICT từng namespace; (155 đã kể chi tiết).
+7. **Probe/liveness phụ thuộc downstream**. Triệu chứng: DB chậm làm pod restart loạt, thành sập. Cách tránh: liveness local, readiness kiểm tra dependency thận trọng, timeout/retry hợp lý.
+8. **Retry đồng bộ khi scale**. Triệu chứng: autoscale xong cả cluster retry cùng lúc, thundering herd. Cách tránh: jitter, retry budget, circuit breaker, tính retry trong capacity planning.
+
+### Ví dụ đời thực
+Hệ 15 service Java, 3 đội, đỉnh 4.000 req/s, đã bật Istio sidecar. Canary 10% traffic checkout; payment-service chậm 2 giây do pool kết nối cạn. Client SDK retry 2, Envoy retry 2, app Resilience4j retry 2: mỗi request fail có thể 27 attempt. Payment nhận ~18.000 req/s (thực đo, thấp hơn 27.000 lý thuyết vì không phải request nào fail), DB connection pool cạn, p99 8 giây, 503 ở checkout. Điều tra: Envoy stats và app metric cho số retry/attempt; trace thấy nhiều span retry cùng một payment call; kiểm tra sidecar CPU không phải nguyên nhân chính. Xử lý: tắt retry Envoy cho route checkout (maxAttempts 1), app retry chỉ cho idempotent GET và có circuit breaker; client retry 1 cho checkout; thêm idempotency key cho POST; truyền deadline; giới hạn retry budget. Kết quả: payment ~3.000 req/s (đã gồm retry cần thiết), p99 1,2 giây, lỗi 0,3%; canary vẫn chạy. Sau đó pilot mesh: giữ Istio cho mTLS/canary nhưng áp retry budget; nếu team chỉ 5 dev Java và pain là shared DB, cân nhắc bỏ/ambient và dùng Resilience4j + NetworkPolicy. Bài học: mesh là hạ tầng, không phải phép màu cho lỗi thiết kế.
+
+### Trả lời mẫu khi phỏng vấn
+"Istio đáng giữ khi team thực sự cần data plane: routing, mTLS, traffic shifting, telemetry mà không sửa code, và có đội vận hành. Nhưng Istio không thay thế resilience nghiệp vụ. Retry ở client, Envoy và app là phép nhân: 3×3×3 có thể 27 attempt cho một request, khiến payment chậm càng thêm chậm. Tôi chọn một tầng retry theo hop, chỉ retry idempotent và lỗi mạng/5xx tạm, đặt deadline và budget, dùng idempotency key cho POST. Istio lo transport, Resilience4j/ứng dụng lo business fallback. Nếu 15 service Java thuần mà vấn đề là shared DB, chatty call hay contract đồng bộ, Istio không sửa được; tôi pilot 3-5 service, đo p99, error, CPU/mem, retry và deploy time, rồi quyết định giữ/bỏ. Kinh nghiệm của tôi: mesh là hạ tầng, không phải cầu nối cho lỗi thiết kế. Và tôi luôn yêu cầu pilot có mục tiêu đo lường rõ, vì quyết định mesh là quyết định vận hành lâu dài, không chỉ là cài thêm một proxy."
+> Senior tip: Retry là phép nhân, không phải phép cộng. Nếu mỗi tầng retry một lần, năm tầng là 3^5 ≈ 243 attempt cho một request; hãy đặt budget, idempotency và deadline trước khi bật thêm một lớp retry.`,
+  follow: [
+    'Bạn đặt retry budget theo tỉ lệ traffic như thế nào để không bùng nổ khi nhiều dependency cùng lỗi?',
+    'Khi nào Envoy nên retry và khi nào chỉ nên để ứng dụng retry? Cho ví dụ POST giao dịch.',
+    'Nếu bỏ Istio, bạn mất gì cụ thể và cách nào bù bằng Resilience4j + NetworkPolicy mà không giảm zero-trust?'
+  ],
+  tags: ['Istio', 'service mesh', 'retry amplification', 'Resilience4j', 'timeout', 'lead']
+},
+{
+  id: 'microservices-178',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Outbox + Debezium đọc PostgreSQL và phát event lên Kafka, nhưng span của request HTTP kết thúc ở commit DB còn Debezium là process khác. Làm sao giữ trace liên tục (hoặc link hợp lý) qua Kafka, đặc biệt khi consumer là service cũ/không instrument? Bạn đặt trace context ở đâu, và làm sao biết trace đã đứt?',
+  a: `**Tóm tắt:** Trace thuộc ngữ cảnh đang active, không tự nhảy qua process. App ghi order + outbox trong một transaction; nếu relay cùng process/context thì gửi Kafka và giữ trace; nếu Debezium/CDC đọc WAL ở process khác, nó không biết context request trừ khi ghi traceId/spanId/flags (và baggage cần thiết) vào outbox và copy sang header Kafka. Consumer instrumented nên tạo span con với parent (luồng request-driven) hoặc trace mới + link (job/batch độc lập). Consumer cũ/không instrument: đọc header/payload, tạo span thủ công hoặc chỉ gắn correlationId vào log; không biến trace thành business logic. Nếu không truyền được, trace đứt là bình thường; phải có correlationId và shim/điều tra để nối. Đừng giả định Debezium tự gửi trace; test raw record và end-to-end.
+
+### Hiểu nhanh
+Bạn ghi đơn trong sổ cái (transaction DB) rồi giao cho một người ships hàng (Debezium) phát lên Kafka. Người ships hàng không đọc sổ của bạn; nếu trên phong bì không có số theo dõi (traceId), anh ta chỉ biết "có một cái gì đó" chứ không biết đây là đơn của ai, nằm ở đâu trong đường đi. Người nhận có thể tiếp tục cùng một hồ sơ (cùng trace) hoặc mở hồ sơ mới ghi "liên quan đến hồ sơ cũ" (link). Nếu người nhận là hệ thống cũ không đọc số theo dõi, bạn phải in mã đơn (correlationId) lên phong bì và ghi log để ghép lại.
+
+### Thuật ngữ
+- **Outbox**: bảng trong cùng DB nghiệp vụ, chứa các event chờ gửi; ghi business row và outbox row cùng transaction.
+- **CDC (Change Data Capture)**: bắt thay đổi bằng cách đọc log/ WAL của DB thay vì query bảng.
+- **WAL**: write-ahead log, nhật ký ghi của PostgreSQL; Debezium đọc qua logical replication/replication slot.
+- **Debezium**: connector CDC chạy trên Kafka Connect, đọc WAL/binlog và phát message.
+- **Kafka record header**: metadata key-value đi kèm record, không nằm trong payload; chỗ phù hợp để truyền traceparent/baggage.
+- **traceparent**: header W3C chứa version, traceId, spanId, flags (sampled). Chuẩn 55 ký tự cho version 00.
+- **baggage**: cặp key-value ngữ cảnh nghiệp vụ đi kèm trace; nên nhỏ, không PII/những object lớn.
+- **span**: một đơn vị công việc (HTTP call, DB query, Kafka publish) trong trace.
+- **link**: liên kết giữa span/trace không nằm quan hệ cha-con, dùng cho job/batch/async độc lập.
+- **orphan span**: span không có cha, dấu hiệu context bị mất ở một mắt xích.
+- **Micrometer Tracing**: trên Spring Boot 3, lớp tracing tích hợp; agent/bridge OpenTelemetry instrument HTTP/Kafka/JDBC và tạo span/observation.
+- **Observation**: API của Micrometer để tạo span/activity có tên, attribute; dùng cho tác vụ nghiệp vụ.
+- **Kafka transaction/EOS**: atomic trong phạm vi Kafka (ghi output + commit offset); không bao gồm HTTP/DB/email bên ngoài.
+- **correlationId**: mã nghiệp vụ (orderId) để nối log/trace khi trace đứt hoặc hệ thống cũ không đọc header.
+
+### Vì sao trace đứt ở outbox/Debezium
+OTel context gắn với request/thread đang chạy. Khi HTTP request kết thúc và DB commit xong, span cha có thể đã kết thúc; context không nằm trong DB. Debezium là process riêng, đọc WAL, không có object context của app. Nếu bạn chỉ đặt traceId trong MDC/in-memory, relay sau đó hoặc connector khác sẽ mất. Outbox row là điểm durable: nó tồn tại sau commit, nên chỗ đúng để lưu ngữ cảnh (hoặc một bảng/ cột phụ) để relay/connector mang sang Kafka. Có hai hướng:
+1. **Relay trong process (polling/after-commit)**: đọc outbox và produce Kafka. Nếu chạy trong cùng request/context, có thể gửi và giữ trace; nếu chạy sau request, phải khôi phục context từ outbox row (hoặc tạo trace mới + link). Đơn giản hơn, thêm query/load và độ trễ polling; at-least-once, consumer idempotent.
+2. **CDC/Debezium**: không thêm query, độ trễ thấp, nhưng process khác; phải lưu trace context trong outbox/event và có cơ chế copy sang Kafka header. Việc Outbox Event Router/SMT có copy arbitrary header hay không phụ thuộc phiên bản/cấu hình; đừng giả định, hãy test raw record. Nếu không hỗ trợ, dùng relay/bridge hoặc connector feature tương ứng; có thể chấp nhận trace mới + link thay vì một trace liên tục.
+
+### Cách đặt trace context
+~~~java
+// Ngữ cảnh để relay/Debezium mang sang Kafka; chỉ giữ phần cần, không PII.
+public record OutboxEvent(
+    String id,
+    String aggregateId,
+    String type,
+    String payload,
+    String traceparent,   // "00-<traceId>-<spanId>-<flags>"
+    String baggage        // tenantId=t-1&level=vip; khóa nhỏ, không PII
+) {}
+~~~
+Sau khi ghi outbox, relay/connector copy traceparent/baggage thành Kafka header (tên W3C thường lowercase traceparent, baggage). Consumer instrumented đọc header, tạo span con với parent (nếu là bước của request gốc) hoặc tạo trace mới + link (nếu là job độc lập). Nếu trace context không hợp lệ, bắt đầu trace mới thay vì crash; đừng tin header rác. Baggage chỉ khóa nhỏ (tenant, tier), không PII/danh sách; nếu consumer cần dữ liệu nghiệp vụ, dùng payload + correlationId. Sampling: truyền cờ sampled và dùng sampling nhất quán theo traceId; nếu producer 10% và consumer tự 10% độc lập, trace có thể gãy; tail sampling ở collector giúp giữ lỗi/chậm nhưng không sửa được mất context.
+
+~~~seq
+title: Outbox -> Kafka -> consumer
+actors: App | DB | Debezium | Kafka | Consumer
+App -> DB: commit order + outbox(traceId)
+DB --> App: commit
+DB -> Debezium: WAL outbox row
+Debezium -> Kafka: publish traceparent/baggage headers
+Kafka --> Consumer: record
+Consumer -> Consumer: span con hoặc trace mới + link
+Consumer --> Kafka: commit offset
+~~~
+
+### Consumer: cùng trace hay link?
+| Tình huống | Chọn | Lý do |
+|---|---|---|
+| Request-driven: HTTP -> Kafka -> xử lý ngay cho cùng giao dịch | Cùng trace, span con | Người dùng hỏi "đơn của tôi đang ở đâu"; cần thấy toàn đường |
+| Job/batch/retry độc lập, không phải bước của request gốc | Trace mới + link | Tránh trace khổng lồ, không gây ấn tượng causality sai; vẫn truy được |
+| Consumer cũ không instrument | correlationId/log + shim; nếu thêm được thì span | Không thể tạo span tự động; phải nối bằng dữ liệu |
+| Retry lại cùng message | Có thể cùng trace hoặc trace mới theo policy | Retry là lần xử lý lại; quyết định rõ để không lẫn span |
+
+Nếu cùng trace, mọi service cùng quyết định sampled (hoặc collector tail giữ lỗi). Nếu link, mỗi trace có thể sample riêng, nhưng nên giữ cả hai khi một bên lỗi; đừng chỉ giữ trace cha mà mất span con lỗi. Orphan span (không cha) là chỉ báo mất context; theo dõi metric/alert và sửa propagation, không chỉ query lại.
+
+### Consumer cũ/không instrument
+- Đọc traceparent/baggage từ header (hoặc metadata payload nếu hệ thống cũ không có header), trích traceId/spanId/flags, tạo span thủ công với OTel API hoặc dùng agent/SDK; set MDC/traceId cho log. Nếu consumer gọi service khác, forward context xuống; nếu không, ít nhất log correlationId.
+- Nếu không thể instrument: đặt correlationId (orderId) trong payload và log JSON có correlationId; dùng ELK/Loki tra theo mã đơn; thêm adapter/shim ở biên để đọc header và ghi log, hoặc nâng cấp consumer dần. Đừng nhét traceId vào field nghiệp vụ mà consumer cũ không hiểu; dùng header/metadata nếu được, nếu không thì correlationId rõ ràng.
+- Hệ thống cũ có thể dùng B3 thay W3C; đừng trộn ngầm. Chọn W3C mặc định, chỉ hỗ trợ B3 khi bắt buộc, và test header thật với raw consumer (không qua instrumentation). Custom serializer/producer có thể drop header; kiểm tra.
+- Với Kafka batch/listener: span per record cho chính xác từng message, hoặc span per batch + attribute per record; per-record tốn span nhưng biết message nào chậm/lỗi, per-batch rẻ nhưng giấu chi tiết. Với concurrency/partition, mỗi consumer thread cần context riêng; thread pool/@Async phải propagate context hoặc context mất.
+- Với Kafka transaction/EOS: tracing không làm side effect ngoài Kafka atomic. Nếu consumer ghi DB/gửi HTTP/email, vẫn cần idempotency/outbox; span có thể thể hiện send thành công nhưng transaction abort sau đó, nên đừng interpret span như bảo đảm side effect đã xảy ra. Đánh dấu status/attribute khi biết abort nếu hệ thống cho phép.
+
+### Lỗi hay gặp
+1. **Dựa vào MDC/context in-memory** cho relay/Debezium bất đồng bộ. Triệu chứng: trace dừng sau request, span con rời. Cách tránh: lưu context trong outbox, khôi phục, hoặc link.
+2. **Chỉ lưu traceId trong payload/business data** mà consumer không đọc; hoặc baggage quá lớn/PII. Triệu chứng: header rỗng, log lộ dữ liệu nhạy cảm. Cách tránh: header/metadata, baggage nhỏ, policy PII.
+3. **Đặt parent cho job độc lập**. Triệu chứng: trace khổng lồ, quan hệ nhân–con sai, khó tìm. Cách tránh: new trace + link cho job/batch/retry theo policy.
+4. **Sampling không nhất quán**. Triệu chứng: một nửa trace thiếu span cuối, partial trace. Cách tránh: consistent sampling theo traceId, propagate sampled flag, tail sampling.
+5. **Tạo span trùng/double count**. Triệu chứng: cùng một DB call xuất hiện nhiều lần, metric trace lệch. Cách tránh: đúng parent/link, không tạo root mới mỗi message nếu không cần; kiểm tra span count.
+6. **Batch consumer một span**. Triệu chứng: một message lỗi làm cả batch red, không biết record nào. Cách tránh: per-record/nested, hoặc attribute record id, có kiểm soát chi phí.
+7. **Header/serializer mất context**. Triệu chứng: raw record không có traceparent dù producer có. Cách tránh: test raw, kiểm tra interceptor/serializer, tên header đúng W3C.
+8. **Nhầm tracing với exactly-once**. Triệu chứng: tin đã có trace là không trùng side effect. Cách tránh: tracing chỉ quan sát; EOS/idempotency cho side effect.
+
+### Ví dụ đời thực
+Hệ e-commerce 50 dev: Orders Service ghi PostgreSQL (order + outbox) sau HTTP; Debezium phát order.events; consumer fraud là service cũ không có OTel. Ban đầu trace chỉ có HTTP + DB insert rồi dừng; fraud không span; alert lỗi bật nhưng on-call không biết đơn đứng ở đâu. Họ thêm cột trace context vào outbox, cấu hình relay/Debezium để copy traceparent/baggage vào header (test bằng consumer raw đọc header), instrument fraud với OTel Java agent hoặc adapter nhỏ; fraud tạo span con với parent, set MDC; callback payment không instrument thì dùng correlationId orderId trong payload và log JSON. Kết quả: một trace order -> Kafka -> fraud cho luồng request-driven; thời gian điều tra lỗi giảm 25 phút xuống 4 phút, orphan span về 0 sau khi sửa, storage trace tăng ~20% do nhiều span hơn; tail sampling giữ 100% trace lỗi. Với fraud chạy job hàng giờ, họ dùng trace mới + link thay vì một trace khổng lồ. Chi phí: cấu hình thêm và test header; lợi ích: điều tra theo giao dịch, không phải grep log từng service.
+
+### Trả lời mẫu khi phỏng vấn
+"Trace là ngữ cảnh active, không tự nhảy qua process. App ghi order + outbox trong transaction; nếu relay cùng process thì có thể gửi Kafka và giữ trace, nhưng Debezium/CDC là process khác nên phải ghi traceId/spanId/flags và baggage nhỏ vào outbox rồi copy sang header Kafka. Consumer instrumented tạo span con với parent nếu là bước của request gốc, hoặc trace mới + link nếu là job/batch độc lập. Consumer cũ không instrument: đọc header/payload, tạo span thủ công hoặc chỉ gắn correlationId vào log; không biến trace thành business rule. Nếu không truyền được, trace đứt là bình thường; phải có correlationId và shim để nối. Tôi luôn test raw record và một request end-to-end, kiểm tra orphan/link và sampling; tracing không thay idempotency cho side effect ngoài Kafka. Nếu chỉ có log correlationId mà không có span, tôi vẫn điều tra được nhưng chậm hơn; span giúp thấy điểm nào chiếm thời gian, correlationId giúp nối khi trace đứt."
+> Senior tip: Trace chỉ bền qua checkpoint chứa traceId (outbox/DB/queue); nếu không có gì mang nó khi process chết thì context mất. Đừng kỳ vọng Debezium tự biết ngữ cảnh của request app.`,
+  follow: [
+    'Nếu consumer là job chạy hàng giờ, nên cùng trace hay link? Làm sao tránh trace khổng lồ mà vẫn điều tra được?',
+    'Debezium/outbox SMT có copy arbitrary header không? Làm sao kiểm tra raw Kafka record và fallback nếu phiên bản không hỗ trợ?',
+    'Với batch consumer, span per record hay per batch? Chi phí và triệu chứng của mỗi cách?'
+  ],
+  tags: ['distributed tracing', 'OpenTelemetry', 'Micrometer Tracing', 'outbox', 'Debezium', 'Kafka', 'correlation id']
+},
 );
