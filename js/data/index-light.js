@@ -4606,6 +4606,8 @@ window.DATA_INDEX = {
     {"id":"lesson-banking-048","track":"banking","order":48,"title":"Đối soát sổ nostro/vostro giữa hai ngân hàng: hai sổ phản ảnh, khớp theo mã tham chiếu, phân loại MATCHED / FEE_DIFF / AMOUNT_MISMATCH / MISSING_INTERNAL / MISSING_PARTNER","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-banking-049","track":"banking","order":49,"title":"Sổ cái kép multi-account: phân bổ phí vào nhiều tài khoản, kiểm tra cân bằng và tài khoản treo suspense","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-banking-050","track":"banking","order":50,"title":"Đối soát giao dịch theo lịch trình vs đã thanh toán: cửa sổ T+1, sớm/chậm, thiếu một bên, ref trùng","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-banking-051","track":"banking","order":51,"title":"Sổ cái double-entry cho giao dịch ATM và quỹ tiền mặt: bút toán Nợ/Có, kiểm tra cân bằng, cấm số dư âm","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-banking-052","track":"banking","order":52,"title":"Đối soát giao dịch ATM giữa hệ thống switch và core banking: khớp theo ref, lệch số tiền, thiếu một bên","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-autotest-001","track":"autotest","order":1,"title":"Automation test là gì, kim tự tháp test và kỹ thuật thiết kế ca kiểm thử","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-autotest-002","track":"autotest","order":2,"title":"Locator: id, CSS, XPath, data-testid — và vì sao locator vỡ","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-autotest-003","track":"autotest","order":3,"title":"Wait: implicit, explicit, fluent và auto-wait của Playwright","level":"mid","minutes":35,"ex":1},

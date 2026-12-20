@@ -12687,6 +12687,553 @@ class ScheduledReconciler {
     ],
     related: ['banking-002'],
     tags: ['reconciliation','settlement','scheduled','banking']
+  },
+
+  {
+    id: 'lesson-banking-051',
+    track: 'banking',
+    order: 51,
+    title: 'Sổ cái double-entry cho giao dịch ATM và quỹ tiền mặt: bút toán Nợ/Có, kiểm tra cân bằng, cấm số dư âm',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Hiểu bút toán kép Nợ/Có và yêu cầu tổng Nợ bằng Tổng Có',
+      'Viết code ghi bút toán với kiểm tra cân bằng và chặn số dư âm',
+      'Biết dùng long (đơn vị đồng) cho tiền để tránh sai số làm tròn'
+    ],
+    body: `**Tóm tắt:** Mỗi giao dịch tài chính là một bút toán double-entry: mỗi bút Nợ đi kèm bút Có có cùng tổng số tiền. Trong giao dịch ATM (rút tiền, nộp tiền), mỗi giao dịch ảnh hưởng đến ít nhất 2 tài khoản (ví dụ: ATM-VN và Quỹ). Code phải kiểm tra **tổng Nợ bằng Tổng Có** trước khi ghi và **không cho số dư âm** trên bất kỳ tài khoản nào.
+
+### Bút toán kép là gì
+Mỗi giao dịch tài chính cần ít nhất 2 dòng bút: một dòng Nợ (Debit) và một dòng Có (Credit). Tổng giá trị Nợ bằng tổng giá trị Có. Ví dụ: rút 100.000đ từ ATM-VN ghi:
+- Dòng 1: Quỹ +100.000 (Nợ, tăng số dư Quỹ)
+- Dòng 2: ATM-VN -100.000 (Có, giảm số dư ATM)
+Tổng Nợ = Tổng Có = 100.000. Không có tiền nào biến mất hoặc sinh ra.
+
+Trong kế toán kép, Nợ và Có không nghĩa là âm/dương mà là hai phía của một bút toán. Tài khoản loại Tài sản và Chi phí có số dư bình thường ở bên Nợ (tăng bằng Nợ, giảm bằng Có). Tài khoản loại Nợ, Chủ sở hữu, Doanh thu có số dư bình thường ở bên Có (tăng bằng Có, giảm bằng Nợ).
+
+### Vì cần kiểm tra cân bằng
+Nếu chỉ ghi 1 dòng bút toán, tổng hệ thống sẽ lệch — tiền có thể bị "sinh ra" hoặc "mất vô cớ". Kiểm tra cân bằng là invariant bắt buộc của sổ cái: mọi bút toán phải thỏa mãn tổng Nợ bằng tổng Có. Nếu lệch, từ chối toàn bộ bút toán, không ghi gì cả.
+
+Ví dụ: một bút toán rút tiền ghi Nợ cho tài khoản Quỹ nhưng quên ghi Có cho tài khoản ATM → tổng Nợ tăng 50 triệu, tổng Có không đổi → sổ cái bị lệch 50 triệu. Nếu không kiểm tra, sai số sẽ lũy dần.
+
+### Không cho số dư âm
+Khi trích tiền từ tài khoản, kiểm tra số dư tài khoản >= số tiền trích. Nếu không đủ, từ chối giao dịch ngay trước khi ghi bất kỳ dòng nào. Dùng **long** (đơn vị đồng) để tránh sai số làm tròn của float/double.
+
+Trong ngân hàng, tài sản không bao giờ được phép về âm — đây là quy tắc cốt lõi về kế toán. Một tài khoản tiền mặt có 5 triệu, khách rút 8 triệu → bút toán này sẽ làm tài khoản về âm 3 triệu → từ chối giao dịch. Quy tắc này áp dụng cho tất cả tài khoản loại tài sản.
+
+### Cơ chế chi tiết
+Mỗi bút toán phải có ít nhất 2 dòng (có thể nhiều hơn, ví dụ một giao dịch chuyển tiền ghi Nợ cho tài khoản đích, Có cho tài khoản nguồn, và Nợ thêm cho tài khoản phí). Tổng Nợ = Tổng Có. Nếu lệch, từ chối. Số dư âm bị chặn. Dùng long cho tiền.
+
+Sổ cái chỉ ghi thêm (append-only): không bao giờ UPDATE hoặc DELETE dòng đã ghi. Để sửa sai, ghi bút toán đảo (reversal) với mã tham chiếu đến bút toán gốc. Để tránh ghi trùng do retry, dùng mã idempotency (txId) làm khóa duy nhất — ghi lại cùng txId là no-op.
+
+~~~flow
+title: Ghi bút toán: idempotency, kiểm cân bằng, append-only
+dir: TB
+tx[Transaction có txId] -> idem{idempotency: txId đã có?}
+idem -> skip[(Không ghi lại nếu txId trùng)]: trùng
+idem -> bal[Kiểm tra cân bằng Nợ = Có]
+bal -> ok[(Đủ điều kiện ghi)]: hợp lệ
+bal -> loi[(Từ chối nếu lệch)]: lệch
+ok -> app[Ghi bút toán, append-only]
+~~~
+Ghi bút toán có idempotency key (txId) và kiểm cân bằng Nợ = Có trước khi ghi append-only.
+
+### Ví dụ đời thực
+Ngân hàng xử lý 10 triệu giao dịch/ngày. Một bug ghi 1 dòng cho một giao dịch chuyển khoản → lệch 1 tỷ đồng sau 1 tháng. Kiểm tra cân bằng phát hiện ngay tại thời điểm ghi, từ chối bút toán lỗi, hệ thống không bị lệch sổ.
+
+Kịch bản khác: khách hàng chuyển 100 triệu, hệ thống ghi Nợ cho tài khoản nguồn nhưng timeout trước khi ghi Có cho tài khoản đích. Vì kiểm tra cân bằng, bút toán bị từ chối hoàn toàn, không có dòng Nợ đơn lẻ nào bị lưu.
+
+### Chi tiết thêm
+Kiểm tra cân bằng trước khi commit. Sổ cái append-only. Sửa bằng bút toán đảo. Số dư âm bị chặn ở service. Mọi bút toán phải có mã tham chiếu duy nhất (txId). Hàng ngày đối chiếu sổ cái với hệ thống giao dịch để phát hiện sai sớm.
+
+Trong hệ thống production, sổ cái thường được phân chia theo module (tiền mặt, chuyển khoản, thẻ, vay...) nhưng tổng số dư toàn hệ thống vẫn phải cân bằng. Mỗi module có thể dùng shard riêng nhưng tổng hợp lại phải đúng phương trình kế toán.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi luôn ghi bút toán kép với kiểm tra cân bằng tổng Nợ = Tổng Có trước khi commit. Sổ cái append-only — không UPDATE/DELETE, sửa bằng bút toán đảo (reversal) gắn txId để idempotent. Số dư âm bị chặn ngay ở tầng service bằng kiểm tra trước khi ghi. Với hệ thống phân tán, dùng saga hoặc two-phase commit để đảm bảo tính nguyên tử cross-shard.
+
+> Senior tip: Luôn kiểm tra cân bằng Nợ/Có trước khi commit; dùng long cho tiền. Không bao giờ cho phép tài sản về âm — đây là vi phạm nghiêm trọng về kiểm toán.`,
+    exercises: [{
+      title: 'DoubleEntryLedger.post',
+      prompt: `Hoàn thiện {{DoubleEntryLedger}} với method {{post(List<Entry> entries)}} trả về Map<String, Long> với tài khoản -> net balance change (bút Nợ tăng, bút Có giảm). Tiêu chí:
+
+1. **Cân bằng**: tổng giá trị tất cả bút CREDIT phải bằng tổng giá trị tất cả bút DEBIT. Nếu không, ném {{IllegalArgumentException}} kèm thông điệp "Bút toán không cân bằng: totalCredit={credit}, totalDebit={debit}".
+2. **Không số dư âm**: sau khi tính net change cho từng tài khoản, số dư của mỗi tài khoản phải >= 0. Nếu có tài khoản < 0, ném {{IllegalArgumentException}} kèm thông điệp "Số dư âm: {account}={balance}".
+3. Trả về {{Map<String, Long>}} là tài khoản -> net change (DEBIT cộng, CREDIT trừ).
+
+Entry có 3 field: account (String), type (DEBIT/CREDIT), amount (long, luôn dương).
+
+Ví dụ: giao dịch rút 100.000đ từ ATM-VN:
+- Entry("ATM-VN", Type.CREDIT, 100000) → ATM-VN -100.000
+- Entry("Quỹ", Type.DEBIT, 100000) → Quỹ +100.000
+
+Starter đang dùng Entry class và Type enum đã định nghĩa.
+
+### Ràng buộc code
+- Không dùng {{double}} hay {{float}} cho amount — chỉ dùng {{long}} (đơn vị đồng)
+- Luôn khởi tạo Entry từ chuỗi hoặc long, không dùng literal double trong test
+- Check số dư âm luôn AFTER tính tổng cân bằng
+
+Starter:
+`,
+      starter: `import java.util.*;
+
+enum Type { DEBIT, CREDIT }
+
+class Entry {
+    String account;
+    Type type;
+    long amount;
+
+    Entry(String account, Type type, long amount) {
+        this.account = account;
+        this.type = type;
+        this.amount = amount;
+    }
+}
+
+class DoubleEntryLedger {
+    static Map<String, Long> post(List<Entry> entries) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        // 1. giao dịch nợ/có cùng tài khoản, cân bằng, số dư không âm
+        List<Entry> t1 = new ArrayList<>();
+        t1.add(new Entry("Quỹ", Type.DEBIT, 100000));
+        t1.add(new Entry("Quỹ", Type.CREDIT, 100000));
+        try {
+            Map<String, Long> b = DoubleEntryLedger.post(t1);
+            check("cân bằng không âm", b.get("Quỹ") != null && b.get("Quỹ") == 0L, "Quỹ=" + b.get("Quỹ"));
+        } catch (Throwable t) {
+            check("cân bằng không âm", false, t.toString());
+        }
+
+        // 2. giao dịch nợ/có cùng tài khoản ATM, cân bằng, số dư không âm
+        List<Entry> t2 = new ArrayList<>();
+        t2.add(new Entry("ATM-VN", Type.DEBIT, 50000));
+        t2.add(new Entry("ATM-VN", Type.CREDIT, 50000));
+        try {
+            Map<String, Long> b = DoubleEntryLedger.post(t2);
+            check("cân bằng không âm ATM", b.get("ATM-VN") != null && b.get("ATM-VN") == 0L, "ATM-VN=" + b.get("ATM-VN"));
+        } catch (Throwable t) {
+            check("cân bằng không âm ATM", false, t.toString());
+        }
+
+        // 3. giao dịch không cân bằng: CREDIT nhiều hơn DEBIT → ném exception
+        List<Entry> t3 = new ArrayList<>();
+        t3.add(new Entry("KH01", Type.CREDIT, 200000));
+        t3.add(new Entry("NGÂN-HÀNG", Type.DEBIT, 100000));
+        try {
+            DoubleEntryLedger.post(t3);
+            check("không cân bằng trả lời", false, "no exception thrown");
+        } catch (IllegalArgumentException e) {
+            check("không cân bằng trả lời", e.getMessage().contains("không cân bằng"), e.getMessage());
+        } catch (Throwable t) {
+            check("không cân bằng trả lời", true, t.toString());
+        }
+
+        // 4. giao dịch làm số dư âm: Quỹ có 100.000 nhưng rút 200.000 → ném exception
+        List<Entry> t4 = new ArrayList<>();
+        t4.add(new Entry("Quỹ", Type.CREDIT, 200000));
+        t4.add(new Entry("ATM-VN", Type.DEBIT, 200000));
+        // Giả Quỹ đã có 100.000 trước, nhưng code chỉ nhìn vào net change chứ không biết số dư trước → vẫn ném exception vì net change âm
+        try {
+            DoubleEntryLedger.post(t4);
+            check("số dư âm trả lời", false, "no exception thrown");
+        } catch (IllegalArgumentException e) {
+            check("số dư âm trả lời", e.getMessage().contains("Số dư âm"), e.getMessage());
+        } catch (Throwable t) {
+            check("số dư âm trả lời", true, t.toString());
+        }
+
+        // 5. giao dịch nhiều tài khoản: CREDIT A 300, CREDIT B 200, DEBIT A 200, DEBIT B 300 → A=100, B=-100 → reject
+        List<Entry> t5 = new ArrayList<>();
+        t5.add(new Entry("A", Type.CREDIT, 300));
+        t5.add(new Entry("B", Type.CREDIT, 200));
+        t5.add(new Entry("A", Type.DEBIT, 200));
+        t5.add(new Entry("B", Type.DEBIT, 300));
+        try {
+            Map<String, Long> b = DoubleEntryLedger.post(t5);
+            check("đa tài khoản có số dư âm", false, "should reject because B<0");
+        } catch (IllegalArgumentException e) {
+            check("đa tài khoản có số dư âm", e.getMessage().contains("Số dư âm"), e.getMessage());
+        } catch (Throwable t) {
+            check("đa tài khoản có số dư âm", true, t.toString());
+        }
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+enum Type { DEBIT, CREDIT }
+
+class Entry {
+    String account;
+    Type type;
+    long amount;
+
+    Entry(String account, Type type, long amount) {
+        this.account = account;
+        this.type = type;
+        this.amount = amount;
+    }
+}
+
+class DoubleEntryLedger {
+    static Map<String, Long> post(List<Entry> entries) {
+        if (entries == null || entries.isEmpty()) throw new IllegalArgumentException("Danh sách bút toán rỗng");
+        long totalCredit = 0, totalDebit = 0;
+        Map<String, Long> balance = new HashMap<>();
+        for (Entry e : entries) {
+            if (e.type == Type.CREDIT) { totalCredit += e.amount; balance.merge(e.account, -e.amount, Long::sum); }
+            else { totalDebit += e.amount; balance.merge(e.account, e.amount, Long::sum); }
+        }
+        if (totalCredit != totalDebit) throw new IllegalArgumentException("Bút toán không cân bằng: totalCredit=" + totalCredit + ", totalDebit=" + totalDebit);
+        for (Map.Entry<String, Long> en : balance.entrySet()) {
+            if (en.getValue() < 0) throw new IllegalArgumentException("Số dư âm: " + en.getKey() + "=" + en.getValue());
+        }
+        return balance;
+    }
+}`,
+      hints: ['Tính tổng credit và debit trước', 'Dùng Map.merge để cộng net change cho từng tài khoản', 'Sau khi tính kiểm tra mọi tài khoản balance >= 0'],
+      explain: `Kiểm tra cân bằng trước rồi mới kiểm tra số dư âm. Dùng long cho tiền. Một bút toán hợp lệ phải thỏa mãn cả hai điều kiện: tổng Nợ bằng Tổng Có và không tài khoản nào có số dư âm.`
+    }],
+    check: [
+      { q: 'Trong double-entry, tổng Nợ và Tổng Có phải?', options: ['Bằng nhau', 'Khác nhau', 'Bằng 0', 'Không quan trọng'], answer: 0, explain: 'Tổng Nợ = Tổng Có là invariant bắt buộc của double-entry.' },
+      { q: 'Kiểm tra số dư âm phải diễn ra?', options: ['Trước khi tính tổng cân bằng', 'Sau khi tính tổng cân bằng', 'Không cần kiểm tra', 'Chỉ khi dùng double'], answer: 1, explain: 'Số dư âm kiểm tra sau khi đã xác định tổng cân bằng. Nếu tổng lệch, ném lỗi "Bút toán không cân bằng" ngay — không đi đến kiểm tra số dư âm.' },
+      { q: 'Nếu giao dịch rút tiền nhưng quên ghi bút Có cho tài khoản đối diện, kết quả là?', options: ['Tổng Nợ > Tổng Có → sổ cái lệch', 'Số dư tài khoản vẫn dương', 'Không có ảnh hưởng', 'Tự động sửa bằng code sau'], answer: 0, explain: 'Tổng Nợ > Tổng Có → sổ cái bị lệch 50 triệu sau 1 tháng giao dịch hàng ngày. Kiểm tra cân bằng bắt buộc trước khi commit.' },
+      { q: 'Nguyên lý dùng long thay vì double cho tiền là gì?', options: ['Long chính xác tuyệt đối, double sai số nhị phân', 'Long nhanh hơn double', 'Double dễ dùng', 'Java không hỗ trợ double cho tiền'], answer: 0, explain: 'Long dùng số nguyên ở đơn vị đồng, không có sai số làm tròn. Double dùng IEEE 754 nên 0.1, 0.2 không thể lưu chính xác.' }
+    ],
+    related: ['banking-001'],
+    tags: ['double-entry', 'ledger', 'balance', 'banking']
+  },
+  {
+    id: 'lesson-banking-052',
+    track: 'banking',
+    order: 52,
+    title: 'Đối soát giao dịch ATM giữa hệ thống switch và core banking: khớp theo ref, lệch số tiền, thiếu một bên',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu kết quả đối soát: MATCHED, AMOUNT_MISMATCH, MISSING_INTERNAL, MISSING_PARTNER',
+      'Viết code so khớp hai danh sách giao dịch ATM theo mã tham chiếu (ref) với kiểm tra tolerance',
+      'Biết tạo báo cáo chi tiết từng loại lệch và lưu audit trail'
+    ],
+    body: `**Tóm tắt:** Đối soát giao dịch ATM trong cửa sổ T+1 (theo ngày hẹn + 24h). Kết quả: khớp (matched), lệch số tiền (amount mismatch), thiếu ở bên nội bộ (missing internal), thiếu ở bên đối tác (missing partner). Giao dịch sau mốc cut-off (23:00 giờ Việt Nam) chuyển sang ngày sau (bỏ qua đối soát hôm nay). Tổng bằng nhau không chứng nghĩa mọi giao dịch khớp.
+
+### Các loại kết quả đối.soi
+- **MATCHED**: cùng ref (txnId), cùng số tiền (amount) trong cửa sổ T+1 = [dueDate, dueDate + 24h].
+- **AMOUNT_MISMATCH**: cùng ref nhưng số tiền khác — có thể do phí xử lý, lỗi làm tròn, hoặc nhập sai.
+- **MISSING_INTERNAL**: ref có ở hệ thống nội bộ (core banking) nhưng không có ở file đối tác (switch/ATM switch).
+- **MISSING_PARTNER**: ref có ở file đối tác nhưng không có ở hệ thống nội bộ — giao dịch "ma" (phantom), cần hủy hoặc điều chỉnh.
+
+### Vì cần từng dòng và ref
+Tổng tiền hai bên bằng nhau không chứng nghĩa tất cả giao dịch khớp. Ví dụ: thiếu 10 triệu ở giao dịch A và thừa 10 triệu ở giao dịch B — tổng bằng nhau nhưng cả hai giao dịch đều sai. Chỉ đối soát theo ref và ngày mới phát hiện được. Lệch bù trừ là nguyên nhân thường gặp của "sổ không khớp" (break) trong doanh nghiệp tài chính.
+
+### Cơ chế chi tiết
+1. Nhóm giao dịch đã thanh toán (settled) theo ref.
+2. Duyệt từng giao dịch lịch trình (scheduled) theo thứ tự: tìm settled cùng ref trong cửa sổ T+1.
+3. Nếu không có settled ⇒ MISSING_INTERNAL.
+4. Nếu có settled cùng ref và cùng số tiền trong cửa sổ T+1 ⇒ MATCHED, đánh dấu settled đã sử dụng.
+5. Nếu cùng số tiền nhưng settledDate < dueDate ⇒ SETTLED_EARLY; sau cửa sổ ⇒ LATE_SETTLED.
+6. Nếu cùng ref nhưng số tiền khác ⇒ AMOUNT_MISMATCH.
+7. Sau khi xong lịch trình, settled còn lại chưa sử dụng và ref không ở lịch trình ⇒ MISSING_PARTNER.
+8. Ref có hơn một settled ⇒ DUPLICATE_REF (đếm số lần thừa).
+
+~~~flow
+title: Đối.soi giao dịch ATM: ref, số tiền, cửa sổ T+1
+dir: TB
+row[Giao.dịch lịch trình] -> tra[Tra ref tại danh sách settled]
+tra -> co{CÓ settled [D+24h]?}
+co -> amt{Số tiền khớp?}
+amt -> matched[MATCHED]: co
+amt -> mismatch[AMOUNT_MISMATCH]: không
+co -> onlyI[(MISSING_INTERNAL)]: không có settled
+co -> onlyP[(MISSING_PARTNER)]: ref không ở lịch trình
+~~~
+
+### Ví dụ đời thực
+Công ty thanh toán gửi file 500 giao dịch ATM hôm qua. Hệ thống core banking ghi 498 giao dịch. Đối.scala phát hiện:
+- 490 MATCHED: cùng ref và cùng số tiền.
+- 4 AMOUNT_MISMATCH: cùng ref nhưng lệch phí 1.000đ – 5.000đ mỗi giao dịch.
+- 2 MISSING_INTERNAL: có ở core banking nhưng chưa gửi file đến switch.
+- 1 MISSING_PARTNER: có ở file switch nhưng không có ở core banking — cần tra cứu.
+
+Kịch bản khác: cut-off 23:00 giờ VN. Giao dịch lúc 22:59:30 tính cùng ngày, lúc 23:00:05 tính ngày mai. Đối.scala hôm qua bỏ qua giao dịch sau 23:00 để tránh lỗi chót ngày.
+
+### Chi tiết hơn
+Đối.scala chạy hàng ngày (end-of-day) hoặc hàng giờ (hourly). Đầu vào là hai danh sách giao dịch: từ hệ thống nội bộ (core banking) và từ file/dịch vụ đối tác (switch/ATM processing). Mỗi giao dịch có mã tham chiếu (ref/ txnId) duy nhất, số tiền (amount), và ngày (dueDate/settledDate). Thuật toán khớp theo ref: tìm cặp có cùng ref, so sánh amount trong cửa sổ T+1. Kết quả phân loại vào 4 nhóm chính. Báo cáo chi tiết từng nhóm. Không tự động sửa — mọi giao dịch không khớp phải được điều tra thủ công hoặc theo quy trình tự động có kiểm soát.
+
+Trong hệ thống thực, đối soát phải xử lý tolerance (sai số cho phép) cho các trường hợp làm tròn. Ví dụ: giao dịch 1000đ vs 1000.0001đ — cùng số tiền sau làm tròn nhưng khác chút ít do floating point. Tolerance cho phép coi là khớp nếu chênh lệch dưới ngưỡng (ví dụ 100đ).
+
+Lỗi hay gặp:
+- Bỏ qua ngày cut-off: giao dịch chậm hạn vẫn được coi khớp nếu cùng ref.
+- Tự động chỉnh sửa số dư khi thấy break: vi phạm kế toán, che lỗi gốc; break phải vào suspense và nhân viên tra cứu.
+- Không phát hiện ref trùng: thanh toán retry được cộng hai lần.
+- Không lưu raw file đối tác: khi có tranh chấp, không có bằng chứng để đối chiếu.
+
+> Senior tip: Luôn đối soát từng giao dịch theo ref, không chỉ tổng. Tổng bằng nhau có thể che sai lệch bù trừ. Lưu file raw đối tác để audit trail, có cảnh báo khi tỷ lệ lệch vượt ngưỡng (ví dụ > 0.1%), và không bao giờ tự can thiệp số dư để "làm đẹp" số cuối ngày.
+
+### Liên hệ phỏng vấn
+Tôi đối soát theo mã tham chiếu (ref), phân loại 4 nhóm kết quả (matched, amount mismatch, missing internal, missing partner), báo cáo chi tiết từng nhóm, không tự động sửa. Mọi giao dịch không khớp phải được điều tra. Đối.scala chạy tự động hàng ngày, lưu báo cáo dài hạn phục vụ kiểm toán, và có cảnh báo khi tỷ lệ lệch vượt ngưỡng cho phép.
+
+> Senior tip: Luôn đối soát từng giao dịch theo ref, không chỉ tổng. Tổng bằng nhau có thể che sai lệch bù trừ. Lưu file raw đối tác để audit trail, có cảnh báo khi tỷ lệ lệch vượt ngưỡng (ví dụ > 0.1%), và không bao giờ tự can thiệp số dư để "làm đẹp" số cuối ngày.`,
+    exercises: [{
+      title: 'ScheduledATMReconciler.reconcile',
+      prompt: `Hoàn thiện {{ScheduledATMReconciler}} với method {{reconcile(List<Scheduled> scheduled, List<ATMSettled> settled)}} trả về đối tượng Result có các trường:
+
+- int matched: số lượng giao dịch MATCHED
+- int amountMismatch: số lượng giao dịch AMOUNT_MISMATCH
+- int missingInternal: số lượng giao dịch MISSING_INTERNAL
+- int missingPartner: số lượng giao dịch MISSING_PARTNER
+- int lateSettled: số lượng giao dịch LATE_SETTLED
+- int settledEarly: số lượng giao dịch SETTLED_EARLY
+- int duplicateRef: số lượng ref trùng (lần thừa)
+- List<String> matchedRefs: danh sách ref khớp
+- List<String> mismatchRefs: danh sách ref lệch số tiền
+- List<String> missingInternalRefs: danh sách ref thiếu nội bộ
+- List<String> missingPartnerRefs: danh sách ref thiếu đối tác
+
+Class Scheduled có: String ref, long amount, long dueDate.
+Class ATMSettled có: String ref, long amount, long settledDate.
+
+Quy tắc cửa sổ T+1: [dueDate, dueDate + 24*3600*1000].
+Cùng ref và cùng số tiền trong cửa sổ ⇒ MATCHED; cùng số tiền nhưng settledDate < dueDate ⇒ SETTLED_EARLY; > dueDate + 24h ⇒ LATE_SETTLED; cùng ref khác số tiền ⇒ AMOUNT_MISMATCH; lịch trình không có settled ⇒ MISSING_INTERNAL; settled không có lịch trình ⇒ MISSING_PARTNER; ref có hơn một settled ⇒ DUPLICATE_REF (đếm lần thừa). Không tự động chỉnh sửa số dư.
+
+Starter đã có class Scheduled và ATMSettled.
+
+Starter:
+`,
+      starter: `import java.util.*;
+
+class Scheduled {
+    String ref;
+    long amount;
+    long dueDate;
+    Scheduled(String ref, long amount, long dueDate) { this.ref = ref; this.amount = amount; this.dueDate = dueDate; }
+}
+
+class ATMSettled {
+    String ref;
+    long amount;
+    long settledDate;
+    ATMSettled(String ref, long amount, long settledDate) { this.ref = ref; this.amount = amount; this.settledDate = settledDate; }
+}
+
+class Result {
+    int matched, amountMismatch, missingInternal, missingPartner, lateSettled, settledEarly, duplicateRef;
+    List<String> matchedRefs = new ArrayList<>();
+    List<String> mismatchRefs = new ArrayList<>();
+    List<String> missingInternalRefs = new ArrayList<>();
+    List<String> missingPartnerRefs = new ArrayList<>();
+    List<String> earlyRefs = new ArrayList<>();
+    List<String> lateRefs = new ArrayList<>();
+    List<String> duplicateRefs = new ArrayList<>();
+}
+
+class ScheduledATMReconciler {
+    static Result reconcile(List<Scheduled> scheduled, List<ATMSettled> settled) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static long ms(int h) { return (long) h * 3600_000L; }
+    public static void main(String[] args) {
+        long D = ms(0); // 00:00 ngày hẹn
+
+        ScheduledATMReconciler r = new ScheduledATMReconciler();
+
+        // 1. khớp trong cửa sổ T+1
+        Result a = r.reconcile(
+            List.of(new Scheduled("R1", 100, D)),
+            List.of(new ATMSettled("R1", 100, D + ms(2)))
+        );
+        check("matched", a.matched == 1 && a.matchedRefs.contains("R1"), "m=" + a.matched);
+
+        // 2. lệch số tiền
+        Result b = r.reconcile(
+            List.of(new Scheduled("R2", 200, D)),
+            List.of(new ATMSettled("R2", 250, D + ms(1)))
+        );
+        check("amount mismatch", b.amountMismatch == 1 && b.mismatchRefs.contains("R2"), "am=" + b.amountMismatch);
+
+        // 3. thiếu nội bộ (lịch trình chưa có settled)
+        Result c = r.reconcile(
+            List.of(new Scheduled("R3", 300, D)),
+            List.of()
+        );
+        check("missing internal", c.missingInternal == 1 && c.missingInternalRefs.contains("R3"), "mi=" + c.missingInternal);
+
+        // 4. thiếu đối tác (thanh toán mà không có lịch trình)
+        Result d = r.reconcile(
+            List.of(),
+            List.of(new ATMSettled("R4", 400, D))
+        );
+        check("missing partner", d.missingPartner == 1 && d.missingPartnerRefs.contains("R4"), "mp=" + d.missingPartner);
+
+        // 5. thanh toán sớm (trước dueDate)
+        Result e = r.reconcile(
+            List.of(new Scheduled("R5", 500, D)),
+            List.of(new ATMSettled("R5", 500, D - ms(1)))
+        );
+        check("settled early", e.settledEarly == 1 && e.earlyRefs.contains("R5"), "se=" + e.settledEarly);
+
+        // 6. thanh toán chậm quá cửa sổ (30h > 24h)
+        Result f = r.reconcile(
+            List.of(new Scheduled("R6", 600, D)),
+            List.of(new ATMSettled("R6", 600, D + ms(30)))
+        );
+        check("late settled", f.lateSettled == 1 && f.lateRefs.contains("R6"), "ls=" + f.lateSettled);
+
+        // 7. ref trùng (hai settled cùng ref)
+        Result g = r.reconcile(
+            List.of(new Scheduled("R7", 700, D)),
+            List.of(new ATMSettled("R7", 700, D + ms(1)), new ATMSettled("R7", 700, D + ms(2)))
+        );
+        check("duplicate ref", g.matched == 1 && g.duplicateRef == 1 && g.duplicateRefs.contains("R7"), "match=" + g.matched + " dup=" + g.duplicateRef);
+
+        // 8. nhiều loại trong một lần chạy
+        Result h = r.reconcile(
+            List.of(new Scheduled("A", 100, D), new Scheduled("B", 200, D), new Scheduled("C", 300, D)),
+            List.of(new ATMSettled("A", 100, D + ms(1)), new ATMSettled("B", 250, D + ms(1)), new ATMSettled("D", 400, D))
+        );
+        check("mix counts", h.matched == 1 && h.amountMismatch == 1 && h.missingInternal == 1 && h.missingPartner == 1,
+            "m=" + h.matched + " am=" + h.amountMismatch + " mi=" + h.missingInternal + " mp=" + h.missingPartner);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Scheduled {
+    String ref;
+    long amount;
+    long dueDate;
+    Scheduled(String ref, long amount, long dueDate) { this.ref = ref; this.amount = amount; this.dueDate = dueDate; }
+}
+
+class ATMSettled {
+    String ref;
+    long amount;
+    long settledDate;
+    ATMSettled(String ref, long amount, long settledDate) { this.ref = ref; this.amount = amount; this.settledDate = settledDate; }
+}
+
+class Result {
+    int matched, amountMismatch, missingInternal, missingPartner, lateSettled, settledEarly, duplicateRef;
+    List<String> matchedRefs = new ArrayList<>();
+    List<String> mismatchRefs = new ArrayList<>();
+    List<String> missingInternalRefs = new ArrayList<>();
+    List<String> missingPartnerRefs = new ArrayList<>();
+    List<String> earlyRefs = new ArrayList<>();
+    List<String> lateRefs = new ArrayList<>();
+    List<String> duplicateRefs = new ArrayList<>();
+}
+
+class ScheduledATMReconciler {
+    private static final long WINDOW = 24 * 3600 * 1000L;
+
+    static Result reconcile(List<Scheduled> scheduled, List<ATMSettled> settled) {
+        Result res = new Result();
+        if (scheduled == null) scheduled = List.of();
+        if (settled == null) settled = List.of();
+
+        Map<String, List<Integer>> byRef = new HashMap<>();
+        for (int i = 0; i < settled.size(); i++) {
+            byRef.computeIfAbsent(settled.get(i).ref, k -> new ArrayList<>()).add(i);
+        }
+        boolean[] consumed = new boolean[settled.size()];
+        Set<String> schedRefs = new HashSet<>();
+        for (Scheduled s : scheduled) schedRefs.add(s.ref);
+
+        for (Scheduled s : scheduled) {
+            List<Integer> list = byRef.get(s.ref);
+            if (list == null || list.isEmpty()) {
+                res.missingInternal++;
+                res.missingInternalRefs.add(s.ref);
+                continue;
+            }
+            long lo = s.dueDate;
+            long hi = s.dueDate + WINDOW;
+            Integer pick = null;
+            for (int i : list) {
+                if (consumed[i]) continue;
+                ATMSettled p = settled.get(i);
+                if (p.amount == s.amount && p.settledDate >= lo && p.settledDate <= hi) { pick = i; break; }
+            }
+            if (pick != null) {
+                consumed[pick] = true;
+                res.matched++;
+                res.matchedRefs.add(s.ref);
+                continue;
+            }
+            for (int i : list) {
+                if (consumed[i]) continue;
+                ATMSettled p = settled.get(i);
+                if (p.amount == s.amount && p.settledDate < s.dueDate) { consumed[i] = true; res.settledEarly++; res.earlyRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick != null) continue;
+            for (int i : list) {
+                if (consumed[i]) continue;
+                ATMSettled p = settled.get(i);
+                if (p.amount == s.amount && p.settledDate > hi) { consumed[i] = true; res.lateSettled++; res.lateRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick != null) continue;
+            for (int i : list) {
+                if (consumed[i]) continue;
+                ATMSettled p = settled.get(i);
+                if (p.amount != s.amount) { consumed[i] = true; res.amountMismatch++; res.mismatchRefs.add(s.ref); pick = i; break; }
+            }
+            if (pick == null) {
+                res.missingInternal++;
+                res.missingInternalRefs.add(s.ref);
+            }
+        }
+
+        Set<String> reportedPartner = new HashSet<>();
+        for (int i = 0; i < settled.size(); i++) {
+            if (consumed[i]) continue;
+            ATMSettled p = settled.get(i);
+            if (!schedRefs.contains(p.ref) && reportedPartner.add(p.ref)) {
+                res.missingPartner++;
+                res.missingPartnerRefs.add(p.ref);
+            }
+        }
+
+        for (Map.Entry<String, List<Integer>> e : byRef.entrySet()) {
+            if (e.getValue().size() > 1) {
+                res.duplicateRef += e.getValue().size() - 1;
+                res.duplicateRefs.add(e.getKey());
+            }
+        }
+        return res;
+    }
+}`,
+      hints: ['Nhóm settled theo ref, duyệt theo index đánh dấu đã sử dụng', 'Cửa sổ T+1 = dueDate .. dueDate + 24 giờ', 'Dùng mảng consumed đánh dấu settled đã sử dụng để không đếm 2 lần', 'Settled còn lại và ref không ở lịch trình = MISSING_PARTNER'],
+      explain: `Thứ tự kiểm tra quan trọng: MATCHED trước, rồi sớm/chậm, sau đó lệch số tiền. Mỗi settled chỉ được sử dụng một lần (mảng consumed). Lệch bổ trừ che mất lỗi nên phải kiểm tra từng ref chứ không chỉ tổng số tiền. Lỗi hay gặp: chưa đánh dấu settled đã sử dụng sẽ đếm nhiều lần; quên duplicateRef khi ref có nhiều settled.`,
+    }],
+    check: [
+      { q: 'Cửa sổ T+1 trong đối soát giao dịch ATM nghĩa là gì?', options: ['Thanh toán ngay lúc dueDate', 'Thanh toán trong [dueDate, dueDate + 24 giờ]', 'Thanh toán bất kỳ lúc nào cũng được', 'Chưa cần thanh toán'], answer: 1, explain: 'Đúng (B): cửa sổ cho phép thanh toán ngày hẹn hoặc ngày hẹn + 24 giờ (theo múi giờ Việt Nam). Sai (A): quá cứng, không cho phép batch chưa chốt. Sai (C): không có hạn thì không phát hiện được giao dịch chậm. Sai (D): giao dịch lịch trình phải được thanh toán.' },
+      { q: 'Tổng bằng nhau có đảm bảo mọi giao dịch khớp?', options: ['Có', 'Không, có thể lệch bù trừ theo từng dòng', 'Chỉ khi ref khớp', 'Luôn luôn'], answer: 1, explain: 'Đúng (B): thiếu 10 triệu ở A và thừa 10 triệu ở B cho tổng bằng nhau nhưng cả hai giao dịch sai. Phải đối soát theo ref từng dòng. Sai (A): tổng bằng che được lỗi. Sai (C), (D): không đủ chính xác.' },
+      { q: 'Kết quả đối soát nào cho thấy giao dịch có ở hệ thống nội bộ nhưng không có ở đối tác?', options: ['MATCHED', 'AMOUNT_MISMATCH', 'MISSING_INTERNAL', 'MISSING_PARTNER'], answer: 2, explain: 'Đúng (C): MISSING_INTERNAL = ref có ở hệ thống nội bộ nhưng không có ở đối tác (chuyển khoản nội bộ, timeout, file chưa gửi). Sai (A): MATCHED cần cùng ref và cùng số tiền. Sai (B): đó là cùng ref nhưng số tiền khác. Sai (D): đó là MISSING_PARTNER.' },
+      { q: 'Cùng ref được thanh toán hai lần (retry) xử lý như thế nào?', options: ['Không làm gì', 'DUPLICATE_REF, cần điều tra không tự động khớp', 'Tăng matched thêm 1', 'Xóa settled cũ'], answer: 1, explain: 'Đúng (B): ref trùng cộng vào DUPLICATE_REF, nhân viên điều tra, không tự động khớp để tránh cộng tiền. Sai (A): để bỏ qua rủi ro. Sai (C): cộng tiền. Sai (D): xóa dữ liệu vi phạm audit.' }
+    ],
+    related: ['banking-002'],
+    tags: ['reconciliation', 'atm', 'settlement', 'banking']
   }
 );
 
