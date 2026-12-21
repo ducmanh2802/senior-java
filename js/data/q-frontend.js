@@ -4669,5 +4669,533 @@ Tôi validate điều kiện ở hai bên. Ở client, form chứa phuongThuc, s
 `,
   tags: ['form', 'validation', 'conditional-validation', 'spring-boot', 'bean-validation', 'asserttrue'],
   follow: ['@AssertTrue kiểm tra điều kiện thế nào', 'xóa lỗi cũ khi đổi điều kiện', 'validate ở client còn ở server']
+},
+{ id: 'frontend-056', topic: 'frontend', level: 'senior',
+  q: 'Trong app Vue lớn, cùng một entity (ví dụ đơn hàng hoặc sản phẩm) xuất hiện ở giỏ hàng, trang đơn hàng và admin, và dữ liệu đó lấy từ server. Bạn giữ một nguồn sự thật nào để không có hai bản sao lệch, làm sao cập nhật/xoá cache sau khi mutation và đồng bộ giữa nhiều tab? props/emit, provide/inject và Pinia dùng ở đâu?',
+  a: `**Tóm tắt:** Server là nguồn sự thật cho dữ liệu nghiệp vụ. Client chỉ giữ một bản cache có chìa khoá là id, thường nằm trong một Pinia store (hoặc query cache), và các store khác tham chiếu bằng id thay vì copy object. Sau mutation, cập nhật bằng response hoặc invalidate đúng key; với nhiều tab, dùng BroadcastChannel, storage event hoặc refetch khi focus. props/emit chỉ cho giao tiếp cha–con cục bộ; provide/inject cho một subtree cùng feature; Pinia cho state dùng nhiều nơi hoặc dữ liệu server dùng chung.
+
+### 1. Vì sao không nên copy entity vào nhiều store
+Khi một sản phẩm hoặc đơn hàng nằm trong ba store, mỗi store có một object riêng. Vue chỉ theo dõi object nào được đọc ghi trong store đó; không có cầu nối tự động giữa chúng. Admin đổi giá sản phẩm, chỉ store admin nhận response mới; giỏ hàng và trang đơn vẫn giữ giá cũ, nên tổng tiền hiển thị sai dù server đã đúng. Đây là lỗi nguồn sự thật, không phải lỗi Vue.
+
+Chuẩn hoá (normalize) là dùng một map id -> entity và một mảng id cho danh sách. Ví dụ store catalog có {{entities}} Map productId -> product và {{ids}}; store orders chỉ lưu order object với items là {productId, qty, priceAtOrder}; store cart lưu productId và qty. Component cần sản phẩm gọi getter {{getProduct(productId)}} thay vì nhận object sản phẩm qua props từ nhiều nơi. Khi catalog cập nhật, một lần {{entities.set}} làm mọi component đọc productId thấy giá mới.
+
+Lưu ý quan trọng: không phải mọi dữ liệu đều phải normalize. Đơn hàng/hóa đơn cũ phải giữ snapshot giá, tên, thuế tại thời điểm giao dịch, vì lịch sử không được đổi theo giá hiện tại. Phân biệt: dữ liệu tham chiếu hiện tại (giá bán, tồn kho, tên hiển thị) dùng chung một nguồn; dữ liệu giao dịch (đơn đã đặt) chụp lại giá tại lúc đặt. Nếu đơn chỉ lưu productId và luôn đọc giá hiện tại, hóa đơn cũ sẽ thay đổi khi admin sửa giá — đó là sai nghiệp vụ.
+
+### 2. Cập nhật và invalidate sau mutation
+Mô hình: server authoritative, client cache có version/updatedAt. Luồng sửa trạng thái đơn: user bấm Cập nhật, gửi PATCH /api/admin/orders/123/status kèm version hiện tại (If-Match/ETag hoặc field version). Server kiểm tra version, trong transaction cập nhật, rồi trả 200 kèm entity đã cập nhật và version mới, hoặc 204. Client: nếu response đủ entity thì {{apply(entity)}} vào map và danh sách; nếu chỉ 204 thì refetch đúng id hoặc invalidate key danh sách hiện tại. Không refetch toàn app.
+
+Với mutation làm thay đổi danh sách hoặc sắp xếp (đổi trạng thái từ CHỜ XỬ LÝ sang ĐÃ GIAO), item có thể chuyển vị trí; cập nhật ở chỗ cũ sẽ làm danh sách sai thứ tự. Khi đó refetch trang/danh sách hiện tại với cùng bộ lọc, giữ scroll và bộ lọc, hoặc server trả danh sách mới trong response. Với thao tác ít rủi ro như thêm vào giỏ có thể optimistic, nhưng giá và tổng tiền phải tính lại ở server; nếu server lỗi thì rollback, chi tiết ở câu frontend-050.
+
+Conflict: nếu version không khớp, server trả 409 Conflict; client refetch entity, báo người dùng đã có bản sửa và để họ quyết định ghi đè hay không, không tự gộp mù. Nếu không có version, ít nhất dùng updatedAt để so sánh, nhưng version chính xác hơn.
+
+Java ngắn:
+~~~java
+@Transactional
+public OrderDto changeStatus(long orderId, String newStatus, long expectedVersion) {
+  Order o = repo.findById(orderId).orElseThrow(() -> new NotFoundException("Không tìm thấy đơn"));
+  if (o.getVersion() != expectedVersion) throw new ConflictException("Đơn đã bị sửa ở nơi khác");
+  o.changeStatus(newStatus); // cập nhật trạng thái và tăng version
+  return mapper.toDto(repo.save(o)); // trả entity mới để client áp dụng
 }
+~~~
+
+Vue ngắn:
+~~~text
+const useOrderStore = defineStore('orders', () => {
+  const entities = ref(new Map()); // id -> order, một bản cache duy nhất
+  const ids = ref([]);
+
+  function apply(order) {
+    entities.value.set(order.id, order);
+    if (!ids.value.includes(order.id)) ids.value.push(order.id);
+  }
+  function remove(id) {
+    entities.value.delete(id);
+    ids.value = ids.value.filter((x) => x !== id);
+  }
+  function get(id) { return entities.value.get(id); }
+  return { entities, ids, apply, remove, get };
+});
+~~~
+
+Component dùng {{const order = orderStore.get(id)}}; nếu cần tính toán thì dùng computed. Đừng truyền object order qua props cho nhiều nhánh rồi sửa prop; prop là một chiều, sửa nên gọi action/store.
+
+### 3. Đồng bộ giữa nhiều tab
+Hai tab cùng mở app; tab A sửa địa chỉ, tab B vẫn thấy địa chỉ cũ. Cách gọn là BroadcastChannel, API của trình duyệt để gửi tin giữa các tab cùng origin; message chỉ nên có id/version, không gửi toàn bộ object nhạy cảm. Tab B nghe message rồi refetch id hoặc áp dụng nếu đủ dữ liệu. Fallback là storage event: khi localStorage hoặc sessionStorage thay đổi, trình duyệt phát sự kiện ở các tab khác, không phát ở tab đang ghi; hoặc refetch khi {{visibilitychange}}/{{focus}}, hoặc polling. Nếu server authoritative và chấp nhận được độ trễ, refetch khi focus là đơn giản nhất; nếu cần tức thì, dùng BroadcastChannel.
+
+~~~text
+const ch = new BroadcastChannel('app-sync');
+ch.onmessage = (e) => {
+  if (e.data.type === 'order-updated') refetchOrder(e.data.id);
+};
+function notifyOrderUpdated(id) { ch.postMessage({ type: 'order-updated', id }); }
+~~~
+
+Lưu ý: không lắng nghe localStorage chứa token hoặc CMND để đồng bộ; chỉ đồng bộ id/version hoặc state UI không nhạy cảm. Khi đăng xuất, các tab nên đăng xuất cùng nhau bằng message hoặc sự kiện storage, nhưng token nên nằm ở cookie HttpOnly nếu thiết kế cho phép, để JavaScript không đọc được.
+
+### 4. Chọn props/emit, provide/inject, Pinia
+| Cách | Phạm vi | Dùng khi | Không dùng khi |
+|---|---|---|---|
+| props/emit | cha–con trực tiếp, 1–2 cấp | UI state cục bộ, dữ liệu một chiều, sự kiện ngược lại | sibling, component không cùng cha, hoặc muốn sửa prop |
+| provide/inject | subtree cùng feature, sâu 3–4 cấp | theme, ngữ cảnh form, inject dependency | dữ liệu server global, nhiều route không cùng subtree |
+| Pinia | nhiều route/component không cùng cây | cache entity server, auth, giỏ, thanh toán | state chỉ dùng một component |
+| ref cục bộ | một component | UI tạm, modal, input đang gõ | cần chia sẻ ra ngoài component |
+
+Quy tắc thực dụng: state chỉ một component thì dùng ref; quan hệ cha–con trực tiếp dùng props/emit; cùng feature nhưng truyền sâu thì provide/inject; nhiều nơi hoặc dữ liệu server dùng chung thì Pinia. Store không phải mặc định cho mọi thứ; store càng lớn càng khó reset và test.
+
+### 5. Lỗi hay gặp
+- Copy entity vào nhiều store, mỗi store tự cập nhật một phần → lệch giá/ngày/trạng thái.
+- Cập nhật danh sách theo index thay vì id → sau sort/filter, dữ liệu nằm sai dòng.
+- Refetch toàn bộ danh sách sau mỗi edit → nhấp nháy, mất scroll và bộ lọc, tải thừa.
+- Optimistic cho tiền/đơn mà không có version/rollback → hiệu ứng hai lần hoặc dữ liệu sai.
+- Chỉ đồng bộ một tab; storage event không phát ở tab đang ghi.
+- Lưu danh sách lớn hoặc object nhạy cảm trong localStorage → quota và lộ dữ liệu.
+- Không phân biệt snapshot giao dịch và dữ liệu tham chiếu → hóa đơn cũ đổi giá theo giá hiện tại.
+
+### 6. Ví dụ đời thực
+Chỗ bán bảo hiểm/thương mại điện tử, 2.000 đơn/ngày và 5 màn hình. Admin sửa phí bảo hiểm, nhưng giỏ hàng và hóa đơn vẫn hiển thị phí cũ; khoảng 40 khiếu nại/tháng và 2% đơn phải tính lại. Sau: catalog store là nguồn sản phẩm/phí hiện tại, order store giữ snapshot giá tại thời điểm đặt, mutation trả entity mới, selectors đọc chung, tab khác cập nhật qua BroadcastChannel. Khiếu nại giảm từ 40 xuống 0; refetch sau edit giảm từ 1,2 giây toàn danh sách xuống 80 ms theo id; bộ nhớ giảm vì không giữ ba bản giống nhau.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách dữ liệu thành hai loại: dữ liệu tham chiếu hiện tại như giá, tồn, tên sản phẩm nên có một nguồn sự thật client duy nhất, thường là một Pinia store chuẩn hoá theo id, còn dữ liệu giao dịch như đơn, hóa đơn nên giữ snapshot giá và tên tại thời điểm đặt vì lịch sử không được đổi theo giá hiện tại. Các store khác chỉ lưu id và state UI, không copy object; component đọc qua getter hoặc computed để một lần cập nhật ảnh hưởng mọi chỗ. Sau mutation, tôi dùng response nếu trả đủ entity, nếu không thì refetch đúng id hoặc invalidate đúng key danh sách; nếu item có thể di chuyển theo sort thì refetch trang hiện tại với bộ lọc cũ. Có version/updatedAt để xử lý 409 khi hai nơi sửa cùng đơn. Với nhiều tab, dùng BroadcastChannel hoặc storage event để gợi ý refetch, không broadcast token hay dữ liệu nhạy cảm. props/emit chỉ cho cha–con trực tiếp, provide/inject cho subtree cùng feature, Pinia cho state dùng nhiều nơi. Lỗi hay gặp là copy entity vào nhiều store, cập nhật theo index, hoặc refetch toàn bộ danh sách sau mỗi thao tác.
+
+> Senior tip: Trước khi thêm một bản sao state, hỏi: dữ liệu này có nguồn sự thật server không, và nếu nó đổi thì chỗ nào cần biết? Nếu chỉ một component, đừng đưa vào store; nếu nhiều nơi, chuẩn hoá theo id và cập nhật qua một action, không copy rải rác. Với dữ liệu giao dịch, chụp giá tại lúc đặt; với dữ liệu tham chiếu, luôn đọc từ nguồn chung.
+`,
+  tags: ['vue3', 'pinia', 'state-management', 'normalization', 'cache-invalidation', 'multi-tab', 'props-emit'],
+  follow: ['normalize state là gì và khi nào không nên dùng', 'BroadcastChannel khác storage event thế nào', 'xử lý 409 conflict khi hai tab sửa cùng đơn']
+},
+{ id: 'frontend-057', topic: 'frontend', level: 'senior',
+  q: 'Bảng 10.000 dòng có ô tìm kiếm và bộ lọc chạy trên server. Người dùng gõ liên tục và đổi lọc nhanh, đôi khi thấy dữ liệu của lần gõ cũ; đồng thời dữ liệu tự cập nhật theo thời gian. Bạn đảm bảo UI luôn hiển thị kết quả đúng lần gõ cuối, giảm tải server, và xử lý dữ liệu realtime mà không làm bảng nhảy/lệch? Chi phí của câu lệnh lọc/sắp xếp/đếm tổng ảnh hưởng thế nào?',
+  a: `**Tóm tắt:** Debounce input khoảng 250–300 ms, hủy request cũ bằng AbortController, và dùng seq/requestId để response cũ không ghi đè. Khi loading, giữ dữ liệu cũ và báo nhẹ, không xoá bảng; chỉ hiển thị rỗng khi kết quả mới thật sự rỗng. Server: index cho cột lọc/sắp xếp, chỉ chọn cột cần, cân nhắc chi phí COUNT; realtime: event kèm id/version, merge theo id, giữ scroll/anchor, bỏ event của bộ lọc cũ; nếu item có thể di chuyển theo sort thì refetch trang hiện tại.
+
+### 1. Vì sao response cũ có thể về sau
+HTTP là không đồng bộ và không bảo đảm thứ tự: request tìm "a" có thể gửi trước, request "ab" sau; server hoặc mạng xử lý/hoàn trả đảo lại. UI chỉ thấy response theo thứ tự đến, không theo thứ tự gửi. Nếu mỗi lần gõ đều gán danhSach = response, kết quả "a" có thể đè kết quả "ab", người dùng thấy dữ liệu cũ. Tương tự khi đổi trang hoặc lọc trong lúc request đang bay.
+
+### 2. Debounce + AbortController + seq
+Debounce: đợi người dùng ngừng gõ khoảng 250 ms rồi mới gửi; quá ngắn thì nhiều request, quá dài thì trễ cảm nhận. AbortController: gửi signal với request, hủy request cũ khi có request mới; tiết kiệm băng thông và có thể giảm tải server nếu server hỗ trợ hủy. Nhưng hủy là best-effort: request có thể đã được xử lý hoặc response đã về, nên vẫn cần seq. Mỗi lần gửi tăng seq; khi response về, chỉ áp dụng nếu seq bằng seq hiện tại và bộ lọc/trang/sort đang chọn. Nếu không, bỏ qua.
+
+Với loading, đừng xoá danh sách ngay; giữ dữ liệu cũ, thêm lớp mờ/spinner nhỏ hoặc text "Đang cập nhật", để người dùng không thấy bảng nhấp nháy. Khi response mới về mới thay thế. Trạng thái rỗng chỉ đặt sau khi response mới thành công và mảng rỗng. Nếu request bị hủy, không coi là lỗi để báo thông báo.
+
+~~~text
+let seq = 0;
+let ctrl = null;
+
+async function timKiem(from, trang) {
+  const my = ++seq;
+  if (ctrl) ctrl.abort();
+  ctrl = new AbortController();
+  dangTai.value = true;
+  try {
+    const res = await axios.get('/api/don-hang', {
+      params: { q: from, page: trang, size: 20 },
+      signal: ctrl.signal,
+    });
+    if (my !== seq) return;
+    danhSach.value = res.data.content;
+    tongTrang.value = res.data.totalPages;
+  } catch (e) {
+    if (e.name === 'AbortError' || my !== seq) return;
+    thongBaoLoai.value = 'Không tải được dữ liệu';
+  } finally {
+    if (my === seq) dangTai.value = false;
+  }
+}
+~~~
+
+Debounce thường làm bằng setTimeout: mỗi lần gõ hủy timer cũ rồi đặt timer mới. Nếu người dùng đổi trang hoặc sort, cũng tăng seq để response trang cũ không đè trang mới.
+
+### 3. Server: index, cột chọn, COUNT
+Với bảng 10.000 dòng, thậm chí 2 triệu, chi phí chính ở WHERE + ORDER BY + LIMIT. Index hỗ trợ lọc và sắp xếp: nếu lọc theo trang_thai và sắp xếp theo ngay_tao giảm dần, index (trang_thai, ngay_tao, id) thường hữu ích; thứ tự cột trong index quan trọng, cột lọc trước, cột sắp xếp sau, và cần cột tie-breaker id để thứ tự ổn định. Database có thể không dùng index nếu lọc quá nhiều dòng hoặc hàm bọc cột; dùng EXPLAIN ANALYZE để xem index scan hay seq scan và số dòng ước lượng.
+
+Chỉ SELECT cột cần, không SELECT * nếu dòng rộng; DTO projection giảm băng thông và CPU. Nếu lọc dùng %chuỗi% có ký tự trống ở đầu, index B-tree thường không dùng được cho tìm kiếm con; cần full-text/trigram hoặc chấp nhận quét. Nếu lọc/sort dùng hàm như LOWER(ten) hoặc DATE(ngay) thì index thường vô hiệu trừ functional index; thiết kế schema/index tương ứng.
+
+COUNT(*) cho tổng số trang có thể đắt trên bảng lớn vì phải đếm đủ dòng thỏa điều kiện. Hai lựa chọn: trả tổng và cache/ tính lại khi bộ lọc thay đổi; hoặc không trả tổng, chỉ trả trang hiện tại và cờ hasNext, UI hiện trang x hoặc có trang tiếp theo. Nếu sản phẩm bắt buộc hiển thị 1/2262 thì phải trả tổng; cân nhắc count riêng, cache, hoặc count theo điều kiện phổ biến. Đừng chạy count cho mỗi lần gõ nếu không cần.
+
+Java ngắn:
+~~~java
+@GetMapping("/don-hang")
+public Page<DonHangDto> timKiem(
+    @RequestParam(defaultValue = "") String q,
+    @RequestParam(defaultValue = "0") int trang,
+    @RequestParam(defaultValue = "20") int kichThuoc) {
+  Pageable p = PageRequest.of(trang, kichThuoc, Sort.by(Sort.Direction.DESC, "ngayTao", "id"));
+  return donHangRepository.timKiem(q, p).map(mapper::toDto);
+}
+~~~
+
+Sort phải có tie-breaker duy nhất như id nếu sort theo cột không unique; nếu không, cùng giá trị có thể khiến dòng bị lặp hoặc thiếu giữa các trang.
+
+### 4. Xử lý realtime mà không làm bảng nhảy
+WebSocket hoặc SSE đẩy event dạng {id, version, updatedAt, các field đổi}. Client giữ map id -> entity hoặc danh sách có id. Khi event đến: kiểm tra event có thuộc scope hiện tại (bộ lọc/trang/sort) không; nếu không, bỏ qua hoặc đánh dấu cần refresh. Nếu item có và version mới hơn, thay thế theo id, không theo index. Nếu item mới và danh sách append-only như log, thêm vào cuối nếu chưa có; nếu danh sách sắp xếp theo ngày/giá và item có thể nhảy vị trí, refetch trang hiện tại để đúng thứ tự, hoặc cập nhật vị trí nếu server trả rõ. Với bảng dòng cao động, chèn dòng phía trên viewport có thể làm scroll nhảy; giữ anchor dòng đang xem/focus và điều chỉnh scrollTop, hoặc dùng virtual scroll với chiều cao ước lượng.
+
+Debounce/throttle event 100–200 ms để gộp nhiều cập nhật, tránh re-render hàng loạt; nhiều event cho cùng item thì chỉ giữ bản mới nhất. Khi reconnect, refetch trang hiện tại, và có thể refetch toàn bộ nếu filter lớn, vì có thể mất event trong lúc ngắt. Đừng thay toàn bộ danh sách bằng response của request cũ hoặc scope khác.
+
+### 5. Lỗi hay gặp
+- Không debounce/abort/seq → response cũ đè dữ liệu mới.
+- AbortController chỉ hủy phía client; server vẫn có thể chạy, nên đặt timeout/giới hạn query ở server.
+- Xoá bảng khi loading → nhấp nháy, mất scroll.
+- SELECT * hoặc sort cột không index hoặc count mỗi lần gõ → database tải thừa.
+- Realtime thay toàn bộ list → nhảy scroll, mất filter; merge theo index → sai dòng.
+- Áp event của bộ lọc cũ → dữ liệu sai scope.
+- Không xử lý reconnect → thiếu cập nhật.
+
+### 6. Ví dụ đời thực
+Bảng đơn hàng 10.000 dòng, 200 nhân viên dùng; mỗi người gõ 4–8 ký tự trong 2 giây. Trước: mỗi người tạo khoảng 6 request/giờ, p95 900 ms, khoảng 15% phiên thấy kết quả cũ hoặc không thấy đơn vừa tạo. Sau: debounce 250 ms, AbortController, seq, index (trang_thai, ngay_tao, id), chỉ SELECT cột cần, count chỉ khi cần; socket 5 event/phút, merge theo id, debounce event 150 ms, giữ scroll. Request/người giảm còn khoảng 0,5/giờ, p95 khoảng 180 ms, lỗi stale xuống dưới 1%, chi phí DB giảm khoảng 40%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng ba lớp bảo vệ: debounce khoảng 250 ms để giảm request, AbortController hủy request cũ, và seq để chỉ áp dụng response của lần gõ/trang/sort hiện tại; abort không đảm bảo server dừng nên seq vẫn cần. Khi loading tôi giữ dữ liệu cũ và báo nhẹ, không xoá bảng, để không nhấp nháy; trạng thái rỗng chỉ sau khi response mới về và rỗng thật. Trên server, tôi index cột lọc và sort kèm id tie-breaker, chỉ chọn cột cần, và cân nhắc chi phí COUNT; nếu không cần tổng số trang thì trả hasNext thay vì count mỗi lần gõ. Với realtime, server đẩy event kèm id/version; client merge theo id, bỏ event của scope cũ, debounce event, và nếu item có thể di chuyển theo sort thì refetch trang hiện tại để giữ thứ tự, đồng thời giữ vị trí scroll/anchor để bảng không nhảy. Lỗi hay gặp là thiếu seq, xoá danh sách khi loading, thay list thay vì merge theo id, và không xử lý reconnect.
+
+> Senior tip: Với bảng có tìm kiếm realtime, hãy đo p95 latency và số request/người dùng trước khi tối ưu; debounce quá dài làm trễ cảm nhận, quá ngắn làm tốn database. Ưu tiên API trả đúng scope hiện tại và có version/updatedAt để client merge an toàn, thay vì đẩy toàn bộ danh sách.
+`,
+  tags: ['vue3', 'table', 'virtual-scroll', 'pagination', 'debounce', 'abort-controller', 'realtime', 'websocket', 'index'],
+  follow: ['debounce khác throttle thế nào', 'AbortController có đảm bảo server dừng không', 'realtime socket/polling chọn thế nào']
+},
+{ id: 'frontend-058', topic: 'frontend', level: 'lead',
+  q: 'Form phức tạp có nhiều rule: bắt buộc, định dạng, điều kiện, và rule nghiệp vụ cần dữ liệu server (đơn hàng đã tồn tại, tồn kho, hạn mức). Bạn tổ chức validation để không trùng lặp giữa client và server, xử lý nhiều lỗi cùng lúc (field, cross-field, toàn cục) và trả về đúng status/format để client hiển thị? Bean Validation có đủ không?',
+  a: `**Tóm tắt:** Bean Validation (Jakarta) xử lý rule thuần dữ liệu trên DTO: bắt buộc, độ dài, định dạng, điều kiện giữa các field trong class. Rule cần database/business logic (trùng email, tồn kho, hạn mức, chuyển trạng thái) nằm ở service/domain trong transaction, không nhét repository vào custom validator. Client là UX, server là quyết định cuối; thu thập tất cả lỗi field/global/cross-field, trả 400/422 với ProblemDetail map theo field, client hiện summary và từng ô; validation groups có thể dùng cho từng bước nhưng server luôn validate DTO cuối.
+
+### 1. Phân loại rule và nơi đặt
+Ba nhóm: cú pháp/định dạng (bắt buộc, email, điện thoại, độ dài, pattern) dùng constraint trên DTO theo Jakarta Bean Validation. Đây là declarative, tái sử dụng, test dễ, không nhồi logic vào controller. Điều kiện/cross-field (mật khẩu nhập lại, A bắt buộc khi B là X, tổng tiền không vượt hạn mức) có thể dùng @AssertTrue trong DTO nếu thuần; nếu phụ thuộc entity/database thì xuống service. Nghiệp vụ/business (email đã tồn tại, tồn kho đủ, hạn mức vay, chuyển trạng thái hợp lệ) nằm ở service/domain, trong transaction, sau khi load entity và kiểm tra quyền.
+
+Bean Validation mặc định không truy cập database; custom validator gọi repository là anti-pattern: validation có thể chạy ngoài transaction hoặc trước authorization, nhiều entry point có thể bỏ qua, khó test, dễ có side effect. Bean Validation có đủ không? Đủ cho rule dữ liệu và điều kiện thuần; không đủ cho rule cần persistence/business context. Kết hợp: DTO cho cú pháp và điều kiện trong DTO, service cho nghiệp vụ, client chỉ UX. Đừng đặt cùng một rule ở cả client và server nếu rule phụ thuộc trạng thái server; nếu phải lặp cú pháp (độ dài, định dạng) thì dùng schema chung/OpenAPI/JSON Schema hoặc hằng số chung, và test để tránh lệch.
+
+### 2. Nhiều lỗi cùng lúc: field, cross-field, toàn cục
+Hibernate Validator mặc định thu thập tất cả vi phạm của một bean, không dừng ở lỗi đầu, trừ khi bạn cấu hình ngược. Vì vậy một lần submit có thể trả nhiều lỗi, tốt cho UX: người dùng sửa nhiều thứ một lần. BindingResult có getFieldErrors() và getGlobalErrors(); lỗi cross-field thường gắn vào field (ví dụ confirmPassword) nếu annotation trên getter, còn class-level constraint thường là global error có object name và không có field. Map lỗi global thành key form hoặc summary, không đẩy vào ô cụ thể nếu không biết field.
+
+Đừng dựa vào thứ tự lỗi; thứ tự không được đảm bảo. Nếu cần fail-fast (kiểm tra quyền/định dạng trước khi tốn công), hãy kiểm tra theo bước trong service hoặc cấu hình validator, nhưng mặc định cho form lớn là thu thập hết để người dùng sửa hiệu quả. Trả status: 400 Bad Request cho body sai định dạng/thiếu bắt buộc; 422 Unprocessable Content cho JSON hợp lệ nhưng vi phạm nghiệp vụ. Nhiều API dùng 400 cho tất cả; điều quan trọng là chọn một quy ước và docs, không lẫn lộn.
+
+ProblemDetail (RFC 9457, trước là RFC 7807) có type, title, status, detail, instance và có thể thêm property tuỳ ý. Spring Boot 3.x (Spring Framework 6.x) và 4.x (Spring Framework 7.x) đều hỗ trợ ProblemDetail/@ControllerAdvice; khác biệt chủ yếu ở version/framework, không phải ở khái niệm. Trả errors map field -> message hoặc field -> mảng lỗi kèm code, không trả stack trace. Với i18n, ưu tiên trả error code và tham số để client localize, hoặc trả message đã localize theo Accept-Language; đừng trả message tiếng Việt cho client tiếng Anh rồi client hiển thị lại.
+
+Java ngắn:
+~~~java
+@RestControllerAdvice
+public class ApiExceptionHandler {
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  ProblemDetail invalid(MethodArgumentNotValidException ex) {
+    Map<String, String> errors = new LinkedHashMap<>();
+    // Thu thập lỗi field và global, trả map cho client
+    ex.getBindingResult().getFieldErrors()
+      .forEach(e -> errors.putIfAbsent(e.getField(), e.getDefaultMessage()));
+    ex.getBindingResult().getGlobalErrors()
+      .forEach(e -> errors.putIfAbsent("form", e.getDefaultMessage()));
+    ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Dữ liệu không hợp lệ");
+    pd.setProperty("errors", errors);
+    return pd;
+  }
+}
+~~~
+
+### 3. Validation groups và multi-step
+Validation group là tập constraint con: gắn group vào constraint, rồi @Validated(GroupA.class) trên tham số để chỉ chạy nhóm đó. Có thể dùng cho từng bước form: bước 1 validate nhóm cơ bản, bước 2 thêm rule phụ thuộc bước 1. Nhưng submit cuối trên server phải validate DTO đầy đủ với tất cả rule hoặc nhóm cuối, nếu không người dùng có thể gọi endpoint cuối với dữ liệu chưa qua rule bước sau. Nhiều team tránh groups và chỉ validate toàn bộ trên server, dùng client validate bước cho UX; groups hữu ích khi API có endpoint từng bước và cần tách luật rõ ràng.
+
+Với multi-step, client validate bước hiện tại để bật/ẩn Tiếp, nhưng bước sau có thể ảnh hưởng bước trước (ngày sinh -> tuổi -> phí). Server không tin trạng thái đã validate bước trước; khi submit, validate toàn bộ payload và ràng buộc chéo, kể cả ràng buộc giữa các bước. Nếu API lưu tạm từng bước, mỗi bước có DTO riêng và group, nhưng final DTO vẫn validate đầy đủ; tránh hai lần validate khác nhau dẫn tới kết quả lệch.
+
+### 4. Trùng lặp client/server
+Client lặp lại rule chỉ để phản hồi ngay (required, format, length) và để disable submit; đây là projection của quy tắc, không phải nguồn sự thật. Server luôn validate lại. Rule phụ thuộc dữ liệu server (trùng email, tồn kho, hạn mức) không nên lặp ở client với giả định cũ; gửi lên và hiển thị lỗi. Nếu lặp, rủi ro lệch khi đổi luật/ngôn ngữ/dữ liệu; giảm bằng schema chung (OpenAPI/JSON Schema) hoặc hằng số chung, test contract, và ghi rõ client không được dùng để bảo mật.
+
+Với lỗi server, client map theo tên field (camelCase khớp DTO hoặc map tường minh), xử lý lỗi global, lỗi array/nested (ví dụ items[0].sku), và hiện summary/focus lỗi. Không xoá form; giữ giá trị người dùng đã nhập. Nếu server trả message riêng từng trường, dùng trực tiếp; nếu trả code, client map sang ngôn ngữ đang dùng.
+
+### 5. Testing
+Unit test constraint với Validator của Jakarta: kiểm tra từng rule, group, lỗi nhiều field, lỗi global/cross-field. Service test với fake repository/mock: nghiệp vụ trùng/không đủ tồn kho/hạn mức, transaction, quyền. Integration test MockMvc/RestAssured post payload không hợp lệ, assert status 400/422 và keys trong errors, assert trả nhiều lỗi cùng lúc, assert không trả stack trace. Test conflict 409 khi version không khớp. Test client mapping với vài payload đại diện, gồm field lỗi và global. Nếu có schema chung, test schema/version để phát hiện lệch.
+
+### 6. Ví dụ đời thực
+Form đặt hàng 60 trường, 3% lỗi ở lần submit đầu. Trước: service ném lỗi chung hoặc chỉ trả lỗi đầu, người dùng sửa từng field và gửi lại, mỗi lần có 5 lỗi mới; khoảng 20 ticket hỗ trợ/ngày. Sau: DTO constraints cho cú pháp/điều kiện, service thu thập lỗi nghiệp vụ (trùng mã, tồn kho, hạn mức) vào cùng map, trả 422 ProblemDetail với errors field/form; client hiện summary và lỗi dưới ô, giữ form. Lần submit đầu sửa xong đúng: 3% xuống 0,8%; ticket 20 xuống 8/ngày; thời gian xử lý thu công giảm đáng kể. Ba case thử: nhiều lỗi cùng lúc, lỗi global, và lỗi nghiệp vụ cần database.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chia validation theo nơi phụ thuộc dữ liệu: cú pháp và điều kiện thuần dùng Jakarta Bean Validation trên DTO, vì declarative và test dễ; rule cần database như trùng email, tồn kho, hạn mức, chuyển trạng thái thì ở service/domain trong transaction, không custom validator gọi repository vì dễ chạy ngoài transaction, bỏ qua ở entry point khác và khó test. Bean Validation không đủ một mình cho nghiệp vụ, nhưng đủ cho phần lớn form. Với lỗi, tôi thu thập hết field/global/cross-field thay vì fail-fast, vì form lớn người dùng cần sửa nhiều thứ một lần; map global vào summary, không gán ẩu vào ô. Status 400 cho sai định dạng, 422 cho vi phạm nghiệp vụ, trả ProblemDetail với map field -> message/code; client map theo tên field, hiện summary và lỗi từng ô, không xoá form. Client chỉ lặp rule để UX, server là nguồn sự thật; tránh lặp rule phụ thuộc server state. Test unit constraint, service với fake repository, integration MockMvc assert status/keys/nhiều lỗi.
+
+> Senior tip: Đừng để validation chỉ ở client và đừng nhét repository vào custom constraint. Hãy vẽ sơ đồ rule -> nơi chạy -> lỗi trả về; nếu một rule cần database và UI cũng cần báo sớm, dùng API kiểm tra riêng với debounce để có UX, còn submit vẫn kiểm tra ở server và trả lỗi theo field.
+`,
+  tags: ['form', 'validation', 'bean-validation', 'spring-boot', 'problem-detail', 'error-handling', 'backend'],
+  follow: ['@AssertTrue và class-level constraint khác nhau thế nào', '400 và 422 nên chọn khi nào', 'validation groups dùng cho multi-step có rủi ro gì']
+},
+{
+  id: 'frontend-059',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Trong app Vue lớn, form nhập đơn hàng có 15 trường, người dùng có thể nhập nửa vừa rồi thoát trang mà không nhấn Lưu. Bản nháp (draft) của form nên lưu ở ref trong component hay Pinia store? Hãy đưa ra tiêu chí quyết định, ví dụ cụ thể, và lỗi hay gặp khi dùng sai.',
+  a: `**Tóm tắt:** Bản nháp form (draft) — dữ liệu người dùng đang nhập nhưng chưa nhấn nút Lưu — nên để trong ref của chính component (trạng thái cục bộ component), không đẩy vào Pinia store. Pinia store là kho chung tồn tại suốt phiên làm việc, dùng cho dữ liệu nhiều trang cùng cần (thông tin người dùng, giỏ hàng); draft để trong component thì khi người dùng rời trang, component bị gỡ, draft biến mất theo, không ram rác store, và mỗi tab trình duyệt quản lý draft riêng (Pinia không đồng bộ giữa các tab).
+
+### Thuật ngữ ở lần đầu xuất hiện
+- Component (thành phần Vue): một khối giao diện có thể tái sử dụng, ví dụ form nhập đơn hàng, nút bấm, bảng dữ liệu. Tương tự một lớp Java nhưng dùng để render giao diện.
+- ref: hàm của Vue 3 tạo ra một giá trị phản ứng, thay đổi thì giao diện cập nhật lại; dùng cho giá trị đơn (số, chuỗi) hoặc chứa object.
+- Component-local state (trạng thái cục bộ của component): biến ref/reactive khai báo trong setup() của một component, chỉ component đó nhìn thấy, biến mất khi component bị gỡ khỏi DOM.
+- Pinia store: kho dữ liệu chung của ứng dụng Vue, tạo bằng defineStore, mọi component cùng store nhìn thấy dữ liệu nhau, tồn tại cho đến khi tải lại trình duyệt (giống Spring bean với phạm vi toàn ứng dụng).
+- Draft (bản nháp): dữ liệu chưa lưu, ví dụ họ tên, địa chỉ, số điện thoại đang nhập trong form đơn hàng.
+- Singleton: mẫu thiết kế chỉ tạo một đối tượng duy nhất dùng chung; Pinia store mỗi id chỉ tạo một lần.
+
+Hình dung: ref của component như tủ lạnh nhà mỗi gia đình, đồ để ở đó chỉ nhà mình dùng, nhà xốp rồi đồ biến mất. Pinia store như kho hàng chung của siêu thị, mọi chi nhánh (component) cùng xem kho, không nên để đồ mua sắm cá nhân của khách hàng A để khách hàng B nhầm lấy.
+
+### Tiêu chí quyết định state đặt ở đâu
+
+| Câu hỏi | Nên đặt ở |
+| Chỉ dùng trong 1 form hoặc 1 trang? | Component-local (ref/reactive trong setup) |
+| Nhiều trang/component khác nhau cùng xem hoặc sửa? | Pinia store |
+| Biến mất khi người dùng rời trang là chấp nhận được? | Component-local |
+| Phải còn lại sau F5, đóng tab hoặc chuyển sang tab khác? | Pinia store (kèm localStorage nếu cần) |
+
+### Tại sao draft không nên để trong Pinia
+1. Pinia store tồn tại lâu: tạo một lần (singleton), tồn tại suốt phiên làm việc. Nếu lưu draft vào store, người dùng vào form đơn hàng A, nhập nửa vừa, thoát ra, sau đó vào form đơn hàng B — draft của A còn dính trong store nếu lập trình viên không xóa thủ công → form B hiển thị dữ liệu cũ của A, người dùng nhập nhầm đơn hàng.
+2. Mỗi tab trình duyệt có một bản Pinia riêng: nhập draft ở tab A không hiển thị ở tab B. Điều này đúng với local state, nhưng lập trình viên mới thường nhầm cho rằng Pinia đồng bộ tự động giữa các tab (không, mỗi tab một store).
+3. Store chứa quá nhiều field rác (hàng trăm draft cũ) làm devtools khó theo dõi, và component khác có thể đọc nhầm field draft.
+
+### Ví dụ code: draft ở component-local
+
+~~~text
+import { ref, reactive } from 'vue';
+
+export default {
+  setup() {
+    // Chỉ component này nhìn thấy, thoát trang là biến mất theo component
+    var form = ref({ hoTen: '', diaChi: '', soDienThoai: '' });
+    var loi = ref({});
+
+    function luu() {
+      // Gọi API lưu đơn hàng. Thành công thì xong; form ref vẫn giữ dữ liệu
+      // cho đến khi người dùng rời trang, không cần đẩy vào Pinia.
+    }
+
+    return { form, loi, luu };
+  }
+};
+~~~
+
+Thông tin người dùng đăng nhập (đặt ở Pinia vì header, sidebar, trang đơn hàng cùng cần):
+
+~~~text
+import { defineStore } from 'pinia';
+
+export const useNguoiDungStore = defineStore('nguoidung', {
+  state: () => ({ ten: '', email: '', vaiTro: '' }),
+  actions: {
+    setNguoiDung(nd) { this.ten = nd.ten; this.email = nd.email; this.vaiTro = nd.vaiTro; },
+    dangXuat() { this.ten = ''; this.email = ''; this.vaiTro = ''; } // xóa sạch, tránh tab khác đọc nhầm
+  }
+});
+~~~
+
+### Lỗi hay gặp
+- Lưu form draft vào Pinia, rồi quên xóa khi người dùng thoát form: store ram rộn, form mới mở lại thấy dữ liệu draft của form cũ.
+- Nhầm lẫn cho rằng Pinia đồng bộ dữ liệu giữa hai tab trình duyệt: sai, mỗi tab có store riêng, tab A nhập xong tab B không biết.
+- Đăng xuất không xóa state người dùng trong Pinia: tab mới tải lại vẫn hiển thị tên và vai trò của người dùng cũ, nguy cơ bảo mật.
+
+### Ví dụ đời thực
+Hệ thống nhập đơn hàng, 500 đơn/ngày. Nhân viên mở form tạo đơn, nhập 15 trường, máy tính tắt đột ngột trước khi nhấn Lưu. Với draft ở ref trong component, dữ liệu nửa dưới biến mất — đây là kỳ vọng vì chưa nhấn Lưu. Nếu team lưu draft vào Pinia để phục hồi sau khi F5, sau 3 tháng store giữ hàng trăm draft cũ, devtools hiển thị nhiều trăm field rác, và một nhân viên mới vào form thấy điền sẵn số điện thoại của khách hàng cũ, gọi sai người nhận. Khắc phục: nếu bắt buộc phải phục hồi sau khi F5, hãy lưu draft vào localStorage của chính tab đó (không phải Pinia), gắn theo ID form, và xóa ngay sau khi lưu thành công; không bao giờ lưu draft vào store chung cho nhiều tab.
+
+### Trả lời mẫu khi phỏng vấn
+Bản nháp form (draft) — dữ liệu đang nhập chưa nhấn Lưu — nên để trong ref của chính component, không ném vào Pinia store. Pinia là kho chung tồn tại suốt phiên làm việc, dùng cho dữ liệu nhiều trang cần cùng xem như thông tin người dùng, giỏ hàng. Draft để trong component có lợi: component gỡ thì biến mất, không ram rác store; mỗi tab trình duyệt tự quản lý draft riêng vì Pinia không đồng bộ giữa các tab. Tiêu chí: chỉ dùng 1 trang và biến mất khi rời trang thì component-local; nhiều trang cùng dùng thì Pinia. Lỗi hay gặp: lưu draft vào Pinia quên xóa khiến form mới thấy dữ liệu cũ, hoặc cho rằng Pinia đồng bộ giữa hai tab. Khi đăng xuất, luôn xóa state người dùng trong Pinia để tránh hiển thị thông tin người cũ. Nếu bắt buộc phục hồi sau khi F5, lưu vào localStorage của chính tab, gắn theo ID form, xóa sau khi lưu thành công.
+
+> Senior tip: Trạng thái tạm thời của form (draft) sống trong component-local; trạng thái chia sẻ thực sự (người dùng đăng nhập, giỏ hàng) mới vào Pinia. Đăng xuất thì phải xóa state Pinia liên quan, không để lại rác cho phiên sau.
+`,
+  tags: ['vue3', 'pinia', 'state-management', 'form', 'local-state'],
+  follow: ['component-local state vs Pinia store', 'mỗi tab trình duyệt có Pinia riêng', 'xóa state Pinia khi đăng xuất']
+},
+{
+  id: 'frontend-060',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng hiển thị 10.000 đơn hàng có phân trang server-side (mỗi trang 50 dòng) và virtual scroll (chỉ render dòng nhìn thấy). Người dùng đánh dấu chọn nhiều đơn trên các trang khác nhau, rồi nhấn nút Xóa hàng loạt hoặc Xuất Excel. Làm sao lưu trạng thái chọn mà không bị mất khi chuyển trang, và gửi danh sách ID lên server đúng cách?',
+  a: `**Tóm tắt:** Lưu danh sách mã đơn hàng (business ID, ví dụ 1001, 1005, 1009) của các dòng đã chọn trong một biến duy nhất (ref hoặc Pinia store), không lưu chỉ số hàng (stt 0, 1, 2). Khi cuộn hay chuyển trang, trạng thái chọn gắn với mã đơn hàng nên không bị mất. Nút Xóa/Xuất Excel gửi mảng mã đó lên server trong một yêu cầu, server xử lý toàn bộ và trả kết quả.
+
+### Thuật ngữ ở lần đầu xuất hiện
+- Business ID (mã nghiệp vụ): mã định danh duy nhất của dữ liệu trong cơ sở dữ liệu, ví dụ đơn hàng số 1001. Khác với chỉ số hàng trên màn hình (stt 1, 2, 3...).
+- Chỉ số hàng (row index): vị trí của dòng trong bảng hiển thị (0, 1, 2...), thay đổi mỗi khi cuộn hoặc chuyển trang.
+- Virtual scroll (cuộn ảo): kỹ thuật chỉ render các dòng nằm trong khung nhìn (khoảng 20-30 dòng), khi cuộn thay đổi nội dung của các ô DOM đã có thay vì tạo 10.000 ô. Giúp trình duyệt nhẹ, không treo với bảng lớn.
+- Phân trang server-side: mỗi yêu cầu chỉ lấy một trang dữ liệu (ví dụ trang 2, 50 dòng), server trả về danh sách và tổng số dòng.
+- Set (trong JavaScript): tập hợp không chứa phần tử trùng, thích hợp lưu danh sách mã đã chọn (thêm, xóa, kiểm tra tồn tại nhanh).
+
+### Tại sao không lưu chỉ số hàng
+Virtual scroll chỉ tạo khoảng 30 ô DOM, ô đầu tiên lúc nào cũng hiển thị dòng đầu của khung nhìn. Khi cuộn từ trang 1 sang trang 2, ô index 0 bây giờ hiển thị đơn hàng khác. Nếu lưu đã chọn index 0, sau khi cuộn nghĩa là chọn đơn hàng sai. Chỉ số hàng thay đổi theo cuộn và theo trang, còn mã đơn hàng không đổi.
+
+Ví dụ: người dùng chọn đơn hàng #1001 (index 0 trang 1), chuyển sang trang 2, index 0 giờ là đơn hàng #1021. Nếu lưu chỉ số, bấm Xóa sẽ xóa đơn #1021 thay vì #1001 — sự cố nghiêm trọng.
+
+### Cách triển khai
+
+~~~text
+import { ref } from 'vue';
+
+export default {
+  setup() {
+    // Lưu mã đơn hàng (số) của các dòng đã chọn, không trùng
+    var daChon = ref(new Set());
+
+    function toggleChon(id, daDuocChon) {
+      if (daDuocChon) {
+        daChon.value.add(id);
+      } else {
+        daChon.value.delete(id);
+      }
+    }
+
+    async function xoaDaChon() {
+      var ids = Array.from(daChon.value); // [1001, 1005, 1009]
+      if (ids.length === 0) return;
+      if (!confirm('Xóa ' + ids.length + ' đơn hàng?')) return;
+      await axios.delete('/api/don-hang/nhieu', { data: { ids: ids } });
+      daChon.value.clear(); // xóa trạng thái chọn sau khi xóa thành công
+      loadTrangHienTai(); // tải lại trang hiện tại
+    }
+
+    return { daChon, toggleChon, xoaDaChon };
+  }
+};
+~~~
+
+Khi render mỗi dòng, kiểm tra daChon.value.has(item.id) để đánh dấu ô checkbox checked. Khung virtual scroll thay đổi nội dung của mỗi dòng khi cuộn, nhưng has(item.id) vẫn đúng vì gắn theo mã đơn hàng, không theo vị trí.
+
+### Bảng trade-off
+
+| Cách lưu chọn | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Lưu chỉ số hàng (index) | Code ngắn | Bị sai khi cuộn virtual scroll hoặc chuyển trang |
+| Lưu mã business ID | Đúng dù cuộn, chuyển trang, dữ liệu đổi thứ tự | Dùng bộ nhớ hơn một chút (mảng mã) |
+
+### Lỗi hay gặp
+- Dùng v-for với :key="index" ở virtual scroll: Vue gán nhầm dữ liệu khi cuộn, checkbox chọn nhầm dòng. Luôn dùng :key="item.id".
+- Không xóa trạng thái chọn sau khi xóa thành công: nút Xóa vẫn hiển thị active, người dùng bấm lại gọi API xóa mã không còn tồn tại → lỗi 404.
+- Gửi từng mã một yêu cầu API: 100 đơn chọn = 100 yêu cầu, chậm và dễ thất bại một phần. Gửi mảng mã trong một yêu cầu.
+- Quên xác nhận (confirm) trước khi xóa hàng loạt: người dùng bấm nhầm xóa 1000 đơn không khôi phục được.
+
+### Ví dụ đời thực
+Kho vận hàng hóa, bảng 10.000 dòng, mỗi trang 50 dòng, 200 trang. Nhân viên chọn 45 đơn hàng trên 6 trang khác nhau (trang 3, 7, 12...) để xuất file Excel giao cho vận tải. Nếu lưu chỉ số hàng, sau khi cuộn và chuyển trang, file Excel sẽ chứa 45 đơn sai. Với lưu mã ID: mảng 45 mã được gửi một lần, server trả file Excel chứa đúng 45 đơn, xử lý khoảng 800 mili-giây. Sau khi xuất, xóa trạng thái chọn để tránh bấm xuất hai lần.
+
+### Trả lời mẫu khi phỏng vấn
+Với bảng 10.000 dòng kèm phân trang server-side và virtual scroll, tôi lưu trạng thái chọn bằng danh sách mã business ID (mã đơn hàng), không phải chỉ số hàng. Lý do: virtual scroll tái sử dụng cùng khoảng 30 ô DOM cho các dòng khác nhau khi cuộn, và mỗi trang server có chỉ số riêng, nên chỉ số hàng không đồng nhất dữ liệu; mã đơn hàng không đổi dù cuộn hay chuyển trang. Triển khai: ref(new Set()), thêm/xóa mã khi người dùng tick checkbox, render checkbox checked bằng has(item.id) với :key="item.id". Nút Xóa/Xuất Excel gửi mảng mã lên server trong một yêu cầu, sau đó clear trạng thái chọn và tải lại trang. Lỗi hay gặp: dùng index làm key gây chọn nhầm dòng khi cuộn; gửi từng mã một yêu cầu làm chậm và thất bại một phần; quên clear sau khi xóa gây bấm lại xóa mã không còn tồn tại. Trong phỏng vấn tôi nhấn mạnh: chọn theo ID, gửi mảng ID một lần, xác nhận trước khi xóa hàng loạt.
+
+> Senior tip: Nếu bảng cho phép chọn tất cả dòng trên trang hiện tại, hãy thêm mã của toàn bộ trang vào Set, chứ không đánh dấu một cờ chọn tất cả trang — vì khi cuộn trong trang (virtual scroll), danh sách dòng trên trang thay đổi, cờ chọn-tất cả sẽ bị sai.
+`,
+  tags: ['vue3', 'virtual-scroll', 'pagination', 'table', 'pinia'],
+  follow: ['lưu chọn theo business ID không theo index', 'gửi mảng ID lên server một yêu cầu', 'virtual scroll và :key item.id']
+},
+{
+  id: 'frontend-061',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Form phức tạp có quy tắc thay đổi theo giá trị của trường khác (ví dụ chọn phương thức thanh toán thẻ tín dụng thì bắt buộc nhập số thẻ và mã CVV; chọn chuyển khoản thì không cần). Client kiểm tra ngay khi trường điều khiển thay đổi, server dùng Jakarta Bean Validation trả lỗi theo từng field. Bạn thiết kế validate thế nào?',
+  a: `**Tóm tắt:** Phân thành hai lớp: client-side validation chạy ngay khi người dùng thay đổi trường điều khiển (ví dụ chọn phương thức thanh toán) và khi rời khỏi từng ô (blur), hiển thị lỗi ngay dưới ô liên quan; server-side validation dùng Spring Boot + Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Pattern) kiểm tra lại cuối cùng trước khi ghi cơ sở dữ liệu và trả HTTP 400 kèm map {tên trường: thông báo lỗi}. Client nhận map lỗi server, gán vào từng field tương ứng; nếu field đang ẩn (do điều kiện), hiển thị toast tổng hợp thay vì tìm ô không thấy.
+
+### Thuật ngữ ở lần đầu xuất hiện
+- Jakarta Bean Validation: tiêu chuẩn Java kiểm tra dữ liệu đầu vào bằng chú thích, ví dụ @NotBlank (không để trống), @Email (định dạng email), @Pattern (khớp mẫu), @Size (độ dài). Spring Boot chạy nó trước khi controller xử lý qua @Valid.
+- Field error (lỗi theo field): lỗi gắn vào một trường cụ thể, ví dụ soThe: Số thẻ không hợp lệ, khác với lỗi chung (Có lỗi xảy ra).
+- Conditional validation (validation theo điều kiện): quy tắc kiểm tra thay đổi tùy giá trị của trường khác, ví dụ nếu phương thức = thẻ tín dụng thì số thẻ bắt buộc.
+- Cross-field validation (validation chéo field): kiểm tra mối quan hệ giữa hai trường, ví dụ ngày kết thúc phải sau ngày bắt đầu, mật khẩu và nhập lại phải khớp.
+- Blur: sự kiện khi người dùng nhấn vào một ô rồi nhấn ra ngoài (bỏ focus).
+
+### Luồng validate client, từng bước
+1. Biến form lưu giá trị từng trường (ref/reactive), biến loiServer lưu lỗi từ server.
+2. Khi trường phương thức thanh toán thay đổi: chạy lại validate toàn bộ form (vì số thẻ có thể bắt buộc hoặc không tùy giá trị mới), xóa lỗi cũ của các trường bị ảnh hưởng.
+3. Khi người dùng rời khỏi một ô (blur): validate ngay trường đó (định dạng, bắt buộc nếu điều kiện hiện tại yêu cầu), hiển thị lỗi dưới ô. Không đợi bấm Lưu.
+4. Khi bấm Lưu: validate toàn bộ form. Nếu có lỗi client, hiển thị tất cả, không gửi API.
+5. Nếu client sạch: gửi API. Server trả 200 (thành công) hoặc 400 kèm map lỗi field. Client gán map vào loiServer theo tên field, hiển thị dưới ô tương ứng.
+
+### Ví dụ code client
+
+~~~text
+export default {
+  setup() {
+    var form = reactive({ phuongThuc: '', soThe: '', cvv: '', ngayBatDau: '', ngayKetThuc: '', loi: {}, loiServer: {} });
+
+    function validate() {
+      var loi = {};
+      // Trường bắt buộc luôn
+      if (!form.phuongThuc) loi.phuongThuc = 'Vui lòng chọn phương thức thanh toán';
+      // Điều kiện: nếu chọn thẻ tín dụng, số thẻ và CVV bắt buộc
+      if (form.phuongThuc === 'the_tin_dung') {
+        if (!form.soThe || form.soThe.length < 12) loi.soThe = 'Số thẻ không hợp lệ';
+        if (!form.cvv || form.cvv.length !== 3) loi.cvv = 'Mã CVV phải 3 chữ số';
+      }
+      // Cross-field: ngày kết thúc phải sau ngày bắt đầu
+      if (form.ngayBatDau && form.ngayKetThuc && form.ngayKetThuc <= form.ngayBatDau) {
+        loi.ngayKetThuc = 'Ngày kết thúc phải sau ngày bắt đầu';
+      }
+      form.loi = loi;
+      return Object.keys(loi).length === 0;
+    }
+
+    async function luu() {
+      if (!validate()) return;
+      try {
+        await axios.post('/api/don-hang', form);
+        form.loiServer = {};
+        alert('Lưu thành công');
+      } catch (loi) {
+        if (loi.response && loi.response.status === 400) {
+          form.loiServer = loi.response.data; // { soThe: '...', cvv: '...' }
+        } else {
+          form.loiServer = { _toanBo: 'Hệ thống lỗi, vui lòng thử lại sau' };
+        }
+      }
+    }
+
+    return { form, validate, luu };
+  }
+};
+~~~
+
+Template hiển thị lỗi: gán class loi vào ô khi loi.soThe hoặc loiServer.soThe có giá trị, và hiển thị chuỗi lỗi của chúng dưới ô.
+
+### Code server (Spring Boot)
+
+~~~text
+public class DonHangDto {
+  @NotBlank(message = "Vui lòng chọn phương thức thanh toán")
+  private String phuongThuc;
+
+  @Size(min = 12, max = 19, message = "Số thẻ không hợp lệ")
+  private String soThe;
+
+  @Size(min = 3, max = 3, message = "Mã CVV phải 3 chữ số")
+  private String cvv;
+
+  @NotNull(message = "Ngày bắt đầu không được để trống")
+  private LocalDate ngayBatDau;
+
+  @NotNull(message = "Ngày kết thúc không được để trống")
+  private LocalDate ngayKetThuc;
+}
+
+@RestController
+@RequestMapping("/api/don-hang")
+public class DonHangController {
+  @PostMapping
+  public ResponseEntity<?> tao(@Valid @RequestBody DonHangDto dto, BindingResult result) {
+    if (result.hasErrors()) {
+      var loi = result.getFieldErrors().stream().collect(
+        Collectors.toMap(fe -> fe.getField(), fe -> fe.getDefaultMessage(), (a, b) -> a));
+      // Rule nghiệp vụ: ngày kết thúc phải sau ngày bắt đầu
+      if (dto.getNgayBatDau() != null && dto.getNgayKetThuc() != null && !dto.getNgayKetThuc().isAfter(dto.getNgayBatDau())) {
+        loi.put("ngayKetThuc", "Ngày kết thúc phải sau ngày bắt đầu");
+      }
+      return ResponseEntity.badRequest().body(loi);
+    }
+    return ResponseEntity.status(201).build();
+  }
+}
+~~~
+
+@Valid tự động chạy Bean Validation trước khi controller (giống AOP/interceptor). BindingResult chứa lỗi từng field.
+
+### Bảng trade-off
+
+| Lúc kiểm tra | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Client (blur + đổi trường điều khiển) | Ngay lập tức, UX mượt, không chờ mạng | Dễ bị bỏ qua (tắt JavaScript, gọi API trực tiếp) |
+| Server (@Valid) | Quyết định cuối, an toàn, không thể bỏ qua | Chờ phản hồi mạng, hiển thị lỗi sau bấm Lưu |
+
+### Lỗi hay gặp
+- Chỉ validate client: attacker gọi API trực tiếp, bỏ qua số thẻ/CVV, dữ liệu rác vào cơ sở dữ liệu.
+- Kiểm tra điều kiện chỉ một lần khi tạo form: người dùng đổi từ chuyển khoản sang thẻ tín dụng, ô số thẻ hiện ra nhưng không đánh bắt buộc, bấm Lưu không báo lỗi.
+- Gắn lỗi server vào field đang ẩn: người dùng không thấy ô, không biết sửa gì. Giải pháp: toast tổng hợp cho lỗi field ẩn.
+- Quên validate chéo (ngày kết thúc trước ngày bắt đầu) ở server: client có thể bỏ qua, dữ liệu ngược ngày vào cơ sở dữ liệu.
+
+### Ví dụ đời thực
+Form đặt hàng bảo hiểm, 2000 đơn/tháng. Ban đầu chỉ validate khi bấm Lưu, 6% đơn nhập sai số thẻ (ít hơn 12 chữ số) mới biết sau khi chờ server 2 giây. Thêm validate ngay khi blur và khi đổi phương thức thanh toán: tỉ lệ đơn bị từ chối do số thẻ sai giảm xuống dưới 0.5%, thời gian chờ phản hồi server giảm vì không gửi form sai định dạng. Một ngày, server trả 400 lỗi soThe đã tồn tại (đơn hàng trùng), client gán vào ô số thẻ, người dùng sửa và gửi lại thành công.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế validate hai lớp. Client-side: biến form lưu từng trường, hàm validate chạy ngay khi trường điều khiển thay đổi (ví dụ chọn thẻ tín dụng thì số thẻ và CVV trở thành bắt buộc) và khi người dùng rời khỏi mỗi ô (blur), hiển thị lỗi ngay dưới ô liên quan, không đợi bấm Lưu. Server-side: Spring Boot dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Pattern) trên DTO, controller có BindingResult; nếu sai trả HTTP 400 kèm map {tên trường: thông báo lỗi}. Client nhận map, gán vào từng field tương ứng; nếu field đang ẩn do điều kiện, hiển thị toast tổng hợp. Cross-field validation (ngày kết thúc sau ngày bắt đầu) chạy cả client và server. Lỗi hay gặp: chỉ validate client thì attacker gọi API trực tiếp đưa dữ liệu rác vào cơ sở dữ liệu; kiểm tra điều kiện một lần lúc tạo form thì đổi phương thức không kích hoạt bắt buộc mới; lỗi server gắn vào field ẩn khiến người dùng không biết sửa gì. Trong phỏng vấn tôi nhấn mạnh: client để trải nghiệm, server là nguồn sự thật, validate điều kiện phải chạy lại khi trường điều khiển thay đổi, map lỗi server theo field, toast cho lỗi ẩn.
+
+> Senior tip: Luôn validation server trước khi ghi cơ sở dữ liệu, coi client validation chỉ là hỗ trợ trải nghiệm. Rule nghiệp vụ cần database (trùng mã đơn hàng, tồn kho, hạn mức) viết trong service/controller và trả lỗi theo field để client hiển thị chính xác, không trả lỗi chung chung.
+`,
+  tags: ['vue3', 'form', 'validation', 'spring-boot', 'bean-validation', 'conditional-validation'],
+  follow: ['validate lại khi trường điều khiển thay đổi', 'map lỗi Bean Validation theo field', 'toast cho lỗi field ẩn']
+},
 );
