@@ -7386,4 +7386,852 @@ Readiness tổng hợp em làm với timeout budget: chạy kiểm tra song song
   related: ['devops-024'],
   tags: ['readiness', 'timeout budget', 'Kubernetes', 'cascade', 'health check'],
 },
+{
+  id: 'lesson-devops-027',
+  track: 'devops',
+  order: 27,
+  title: 'Startup/liveness/readiness probe: chặn restart, gỡ Endpoints và back-off CrashLoop',
+  level: 'mid',
+  minutes: 35,
+  goals: [
+    'Phan biet ba loai probe: liveness, readiness, startup va trinh su dung cua tung cai',
+    'Mo duoc startup probe chặn liveness/readiness den khi boot xong, va hieu failureThreshold x periodSeconds',
+    'Mo duoc readiness fail gỡ Endpoints (khong restart) trong khi liveness fail restart voi CrashLoopBackOff',
+  ],
+  body: `**Tóm tắt:** Kubernetes có ba loại probe: {{liveness}} hỏi "process còn sống không?" (fail → K8s khởi động lại container), {{readiness}} hỏi "có nhận request mới không?" (fail → gỡ Pod khỏi Endpoints, **không** restart), {{startup}} hỏi "app đã boot xong chưa?" (chưa pass thì liveness/readiness chưa được đánh giá). Dùng nhầm hoặc đặt {{failureThreshold}} quá nhỏ là nguyên nhân phổ biến của lỗi deploy và restart vong lap trên K8s.
+
+### Ba probe, ba cau hoi khac nhau
+| Probe | Cau hoi | Fail thi sao | Endpoint | Duong dan vi du |
+|---|---|---|---|---|
+| **Liveness** | Process con song? | K8s **restart** container | Khong anh huong truc tiep | {{/actuator/health/liveness}} |
+| **Readiness** | Co nhan request moi? | Pod bi gao khoi {{Endpoints}}, **khong** restart | Pod bo danh sach | {{/actuator/health/readiness}} |
+| **Startup** | App da boot xong? | Het {{failureThreshold}} lan → restart | Chua duoc duyet | Thue su dung lai {{/actuator/health/liveness}} |
+
+Liveness chi nen kiem tra "process con song" (vi du {{livenessState}} cua Spring Boot). Khong duoc dua database hoac Kafka vao liveness: DB cham → tat ca Pod restart hang loat → outage lan truyen. Readiness co the kiem tra DB/cache neu can biet Pod co phuc vu duoc khong.
+
+### Startup probe: dung cho app boot cham
+Spring Boot 3 voi Hibernate validate, nap cache, ket noi Kafka co the mat 60–90 giay. Neu liveness co {{periodSeconds: 10}} va {{failureThreshold: 3}} thi sau 30 giay Pod bi restart ma (CrashLoopBackOff "gia") du code khong loi. {{startupProbe}} voi {{failureThreshold: 30}} {{periodSeconds: 10}} cho app 300 giay de boot; trong luc nay liveness/readiness **chua duoc danh gia**. Boot xong thi startup probe ngung, hai probe con lai dam nhan.
+
+### failureThreshold × periodSeconds
+Moi probe kiem tra moi {{periodSeconds}} giay. Viec hanh chi xay ra sau {{failureThreshold}} lan fail lien tiep:
+- {{periodSeconds = 10, failureThreshold = 3}} → can 30 giay lien tiep fail moi restart/gao.
+- Threshold qua nho (1–2) voi app bien dong nhẹ → restart/gao nhieu loi.
+
+### Liveness fail → restart + CrashLoopBackOff
+Khi liveness dat nguong fail, K8s restart container. Khoang cach giua cac lan restart tang theo **CrashLoopBackOff**: 10s, 20s, 40s, 80s… gap doi, **toi da 5 phut (300s)**, va **reset ve 10s sau khi container chay on dinh 10 phut (600s)**. Dieu nay tranh viec restart lien tuc lam het o dia va ap luc len control plane.
+
+### Readiness fail → gao Endpoints, khong restart
+Readiness fail chi lam Pod bi gao khoi {{Endpoints}}/{{EndpointSlice}} cua Service: load balancer khong gui request moi toi Pod, nhung Pod van chay va xu ly xong request dang co. Day la co che chinh cua **graceful shutdown** va rolling update. Pod khong bi restart nen khong mat session cuc bo, khong gay storm restart.
+
+### Trang thai container theo dong ho gia
+~~~flow
+title: Trang thai container qua cac probe
+dir: TB
+start[Khoi dong container] -> startup{Startup probe pass?}
+startup -> running[Chay]: pass
+startup -> restarting[Khoi dong lai]: fail dat nguong
+running -> ready{Readiness pass?}
+ready -> notready[Not Ready: gao Endpoints]: fail
+ready -> serving[Ready: nhan traffic]: pass
+running -> live{Liveness pass?}
+live -> restarting: fail dat nguong
+live -> serving: pass
+restarting -> backoff{Backoff 10s,20s,40s}
+backoff -> startup: het thoi gian
+~~~
+
+Khi Pod o NOT_READY, readiness probe tra 503/false → Service ngung gui traffic moi. Khi oke, tra 200/true → tiep tuc nhan request.
+
+### Vi du doi thuc
+He thong thanh toan: moi Pod Spring Boot co liveness tro {{/actuator/health/liveness}} (chi livenessState), readiness tro {{/actuator/health/readiness}} (readinessState + DB ping). Lan dau deploy, liveness period 10s x failureThreshold 3 = 30s, trong khi Spring Boot boot 60s → Pod restart vvoi khong bao gio het CrashLoopBackOff. Sua: them startupProbe failureThreshold 30, period 10s → doi 300s boot. Sau do reset back-off: container chay on dinh 10 phut → back-off ve 10s.
+
+### Tra loi mau khi phong vien
+Cau hoi: "Deploy K8s bao gio bi restart vong lap (CrashLoopBackOff), ban kiem tra gi?" Tra loi: (1) xem logs pod va su kien {{kubectl describe pod}} de biet la liveness fail hay startup fail; (2) kiem tra {{failureThreshold}} x {{periodSeconds}} co dien thoi gian boot khong; (3) neu app boot cham, them startupProbe voi failureThreshold lon; (4) tach liveness chi xet process, khong xet DB; (5) neu can tat thanh toan de sua, giam readiness ve false va them preStop sleep khoi dong an toan.
+
+> Senior tip: Luon dat liveness "minimal" (chi process) va readiness "tinh te" (co the xet DB nhung can nhap thanh toan). Readiness giam toi thieu traffic den Pod sap chet; liveness cuoi cung la nguon goc cua restart. Hai cai nay phai duoc cau hinh chung voi graceful shutdown ({{preStop}}, {{terminationGracePeriodSeconds}}) khong thi van gap loi 502 luc rolling update.
+`,
+  exercises: [
+    {
+      title: 'ProbeSim: mo phong startup/liveness/readiness va restart theo dong ho gia',
+      prompt: `Hoan thien {{ProbeSim}} mo phỏng trang thai cua mot container K8s qua cac probe:
+
+- Constructor {{ProbeSim(startupFailures, livenessFailures, readinessFailures, periodSeconds)}}: {{startupFailures}} lan fail startup → restart; {{livenessFailures}} lan fail liveness → restart; {{readinessFailures}} lan fail readiness → Not Ready (khong restart); {{periodSeconds}} khoang cach giua cac lan probe (giay).
+- {{step(tick, results)}}: {{tick}} la thoi gian gia (giay), {{results}} la map key "{{startup}}"/"{{liveness}}"/"{{readiness}}" → true pass / false fail. Thieu key coi nhu pass. Tra trang thai sau luc xu ly: {{STARTING}}, {{READY}}, {{NOT_READY}}, {{RESTARTING}}, {{BACKOFF}}.
+- {{state()}}: trang thai hien tai. {{restartCount()}}: so lan da restart.
+- Luat: o {{STARTING}}, neu startup pass → {{RUNNING}}; neu fail dat {{startupFailures}} → restart. O {{RUNNING}}, liveness fail dat ngưỡng → restart; readiness fail dat ngưỡng → {{NOT_READY}} (van chay, khong restart). Sau restart → {{BACKOFF}} 10s, gap doi, toi da 300s (5 phut), chay on dinh 600s (10 phut) thi reset ve 10s.`,
+      starter: `import java.util.*;
+class ProbeSim {
+    static final String STARTING = "STARTING";
+    static final String RUNNING = "RUNNING";
+    static final String READY = "READY";
+    static final String NOT_READY = "NOT_READY";
+    static final String RESTARTING = "RESTARTING";
+    static final String BACKOFF = "BACKOFF";
+
+    ProbeSim(int startupFailures, int livenessFailures, int readinessFailures, int periodSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String step(int tick, Map<String, Boolean> results) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String state() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int restartCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Map<String, Boolean> all(boolean s, boolean l, boolean r) {
+        Map<String, Boolean> m = new java.util.HashMap<>();
+        m.put("startup", s); m.put("liveness", l); m.put("readiness", r);
+        return m;
+    }
+    public static void main(String[] args) {
+        check("startup pass ngay lap tuc -> READY", () -> {
+            ProbeSim p = new ProbeSim(3, 3, 3, 10);
+            eq("READY", p.step(0, all(true, true, true)));
+            eq("RUNNING", p.state());
+        });
+        check("startup fail 3 lan -> RESTARTING sau lan 3", () -> {
+            ProbeSim p = new ProbeSim(3, 3, 3, 10);
+            eq("STARTING", p.step(0, all(false, true, true)));
+            eq("STARTING", p.step(1, all(false, true, true)));
+            eq("RESTARTING", p.step(2, all(false, true, true)));
+            eq(1, p.restartCount());
+        });
+        check("back-off sau restart, sau do quay lai STARTING", () -> {
+            ProbeSim p = new ProbeSim(3, 3, 3, 10);
+            p.step(0, all(false, true, true));
+            p.step(1, all(false, true, true));
+            eq("RESTARTING", p.step(2, all(false, true, true)));
+            eq("STARTING", p.step(3, all(false, true, true)));
+            eq(1, p.restartCount());
+        });
+        check("liveness fail dat nguong -> RESTARTING", () -> {
+            ProbeSim p = new ProbeSim(1, 3, 3, 10);
+            eq("READY", p.step(0, all(true, true, true)));
+            eq("READY", p.step(1, all(true, false, true)));
+            eq("READY", p.step(2, all(true, false, true)));
+            eq("RESTARTING", p.step(3, all(true, false, true)));
+            eq(1, p.restartCount());
+        });
+        check("readiness fail -> NOT_READY, khong restart", () -> {
+            ProbeSim p = new ProbeSim(1, 3, 2, 10);
+            eq("READY", p.step(0, all(true, true, true)));
+            eq("NOT_READY", p.step(1, all(true, true, false)));
+            eq("NOT_READY", p.step(2, all(true, true, false)));
+            eq(0, p.restartCount());
+        });
+        check("readiness khoi phuc lai -> READY", () -> {
+            ProbeSim p = new ProbeSim(1, 3, 2, 10);
+            p.step(0, all(true, true, true));
+            p.step(1, all(true, true, false));
+            eq("NOT_READY", p.step(2, all(true, true, false)));
+            eq("READY", p.step(3, all(true, true, true)));
+        });
+        check("thieu key probe mac dinh pass", () -> {
+            ProbeSim p = new ProbeSim(1, 1, 1, 10);
+            eq("READY", p.step(0, java.util.Collections.singletonMap("startup", true)));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+class ProbeSim {
+    static final String STARTING = "STARTING";
+    static final String RUNNING = "RUNNING";
+    static final String READY = "READY";
+    static final String NOT_READY = "NOT_READY";
+    static final String RESTARTING = "RESTARTING";
+    static final String BACKOFF = "BACKOFF";
+
+    private final int startupFailures;
+    private final int livenessFailures;
+    private final int readinessFailures;
+    private final int periodSeconds;
+
+    private String state = STARTING;
+    private int startupFails;
+    private int livenessFails;
+    private int readinessFails;
+    private int restartCount;
+    private int backoffRoundsLeft;
+    private int backoffLevel;
+    private int stableSeconds;
+
+    ProbeSim(int startupFailures, int livenessFailures, int readinessFailures, int periodSeconds) {
+        this.startupFailures = startupFailures;
+        this.livenessFailures = livenessFailures;
+        this.readinessFailures = readinessFailures;
+        this.periodSeconds = periodSeconds;
+    }
+
+    String step(int tick, Map<String, Boolean> results) {
+        if (state.equals(BACKOFF)) {
+            if (--backoffRoundsLeft <= 0) {
+                state = STARTING;
+                startupFails = livenessFails = readinessFails = 0;
+                return STARTING;
+            }
+            return BACKOFF;
+        }
+        if (state.equals(STARTING)) {
+            boolean ok = probe(results, "startup", true);
+            if (ok) {
+                state = RUNNING;
+                startupFails = livenessFails = readinessFails = 0;
+                stableSeconds = 0;
+                return probe(results, "readiness", true) ? READY : NOT_READY;
+            }
+            startupFails++;
+            if (startupFails >= startupFailures) return restart();
+            return STARTING;
+        }
+        // RUNNING
+        boolean live = probe(results, "liveness", true);
+        if (!live) { livenessFails++; if (livenessFails >= livenessFailures) return restart(); }
+        else livenessFails = 0;
+        boolean ready = probe(results, "readiness", true);
+        if (!ready) { readinessFails++; if (readinessFails >= readinessFailures) return NOT_READY; }
+        else readinessFails = 0;
+        stableSeconds += periodSeconds;
+        if (stableSeconds >= 600) { backoffLevel = 0; stableSeconds = 0; }
+        return ready ? READY : NOT_READY;
+    }
+
+    private boolean probe(Map<String, Boolean> results, String key, boolean def) {
+        if (results == null) return def;
+        Boolean v = results.get(key);
+        return v == null ? def : v;
+    }
+
+    private String restart() {
+        restartCount++;
+        int backoffSeconds = Math.min(10 * (1 << backoffLevel), 300);
+        backoffRoundsLeft = Math.max(1, backoffSeconds / periodSeconds);
+        backoffLevel++;
+        state = BACKOFF;
+        stableSeconds = 0;
+        return RESTARTING;
+    }
+
+    String state() { return state; }
+    int restartCount() { return restartCount; }
+}`,
+      hints: [
+        'O {{BACKOFF}}, giam {{backoffRoundsLeft}} moi luot; het 0 thi quay {{STARTING}} va reset fail count.',
+        'Liveness fail dat nguong goi {{restart()}}: tang {{restartCount}}, dat back-off 10s gap doi toi 300s, quay {{BACKOFF}}.',
+        'Readiness fail chi tra {{NOT_READY}}, khong restart va khong thay doi state (con o {{RUNNING}}).',
+        'Lien step o {{STARTING}}: neu startup pass chuyen {{RUNNING}}; neu fail dat {{startupFailures}} thi restart.',
+      ],
+      explain: `May chay probe o day mo phỏng trung tam cua K8s: startup la "cua chuan" (chua pass thi bo qua hai probe con), liveness xac dinh process con song (fail → restart + CrashLoopBackOff 10s → 20s → 40s…, toi da 5 phut, reset sau 10 phut on dinh), readiness xac dinh co nhan traffic (fail → gao Endpoints, khong restart). Trang thai NOT_READY giong nhu readiness probe tra 503: Service ngung gui request moi nhung request dang chay van hoan tat.
+
+Loi hay gap:
+- Dat {{startupProbe}} thieu {{failureThreshold}} voi app boot cham → liveness restart giua luc boot → CrashLoopBackOff "gia".
+- Dua DB vao liveness → DB cham la tat ca Pod restart hang loat. Liveness chi xet process.
+- Quen chay on dinh 600s de reset back-off → back-off luu luat o 300s, container khoi dong cham.
+
+> Senior tip: Cau hinh liveness toi thieu (chi process) va readiness tinh te (co the xet DB nhung can nhap thanh toan). Hai cai nay phai di chung voi graceful shutdown ({{preStop}} sleep, {{terminationGracePeriodSeconds}} lon hon preStop + shutdown timeout) de tranh loi 502 luc rolling update.
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Pod Spring Boot boot 60 giay, liveness periodSeconds=10, failureThreshold=3. Dieu gi xay ra?',
+      options: ['Pod boot xong binh thuong', 'Pod bi restart sau 30 giay, lap lai CrashLoopBackOff', 'K8s tu doi 60 giay', 'Chi readiness fail, khong restart'],
+      answer: 1,
+      explain: 'Can 30 giay (10 × 3) lien tiep fail moi restart. Spring Boot boot 60s > 30s nen container bi restart giua luc boot va lap lai ma code khong loi. Can startupProbe voi failureThreshold lon (30) de bo 300s boot.',
+    },
+    {
+      q: 'Readiness probe fail vi database cham. Dieu gi xay ra voi Pod?',
+      options: ['Pod bi restart ngay lap tuc', 'Pod bi gao khoi Endpoints, khong restart, van xu ly request dang co', 'Pod bi xoa vinh vien', 'Liveness cung fail theo'],
+      answer: 1,
+      explain: 'Readiness fail chi gao Pod khoi Endpoints (Service khong gui request moi) nhung khong restart. Pod van chay va hoan tat request dang co. Neu muon restart, do la cong viec cua liveness.',
+    },
+    {
+      q: 'CrashLoopBackOff tang khoang cach restart theo chuoi nao?',
+      options: ['10s, 20s, 40s, 80s… toi da 5 phut, reset sau 10 phut chay on dinh', '5s, 10s, 15s…', 'Loi restart ngay lap tuc', 'Khong co back-off'],
+      answer: 0,
+      explain: 'K8s gap doi khoang cach: 10s, 20s, 40s, 80s…, toi da 300s (5 phut). Sau 600s chay khong loi, reset ve 10s. "5s,10s,15s" khong dung; "restart ngay" va "khong back-off" vi quy che K8s.',
+    },
+  ],
+  related: ['devops-002', 'devops-016', 'devops-017'],
+  tags: ['Kubernetes', 'probe', 'liveness', 'readiness', 'startup', 'CrashLoopBackOff'],
+},
+{
+  id: 'lesson-devops-028',
+  track: 'devops',
+  order: 28,
+  title: 'CronJob: lich chay nhan dinh, concurrencyPolicy, startingDeadlineSeconds va idempotency',
+  level: 'mid',
+  minutes: 35,
+  goals: [
+    'Giai ma bieu thuc cron 5 truong (* so danh sach khoang buoc)',
+    'Phan biet concurrencyPolicy Allow/Forbid/Replace va khi nao dung cai nao',
+    'Su dung startingDeadlineSeconds (bo qua job mu som) va suspend (tam dung lich)',
+  ],
+  body: `**Tóm tắt:** CronJob la doi tuong K8s chay mot Job theo lich dinh (giong cron tren Linux). Moi lan den gio, K8s tao mot Job moi chay nhan dinh. Can hieu cron 5 truong, concurrencyPolicy (Allow/Forbid/Replace), startingDeadlineSeconds (bo qua job mu som qua han) va suspend (tam dung tao Job moi).
+
+### Cron 5 truong
+Thu tu: minute (0–59), gio (0–23), ngay-thang (1–31), thang (1–12), thu-trong-tuan (0–7, 0 va 7 = chu nhat). Moi truong co the la: {{*}} (tat ca), mot so, danh sach {{1,2}}, khoang {{1-5}}, buoc {{*/n}} hoac {{1-10/2}}.
+
+Vi du: {{*/5 * * * *}} = moi 5 phut; {{0 2 * * 1-5}} = luc 2h00 thu 2 den 6; {{0 0 1 1 *}} = 0h00 ngay 1 thang 1.
+
+Ky thuat CKAD: neu cung co ngay-thang va thu, Job chay khi **mot trong hai** thoa man (OR giua dom va dow) — tiep xuc nay bi nhieu nguoi nham.
+
+### concurrencyPolicy
+- **Allow** (mac dinh): nhieu Job chay cung luc, khong che gi.
+- **Forbid**: neu Job cu van chay, lan moi bo qua.
+- **Replace**: neu Job cu van chay, K8s thay the (kill) Job cu chay Job moi.
+
+### startingDeadline seconds
+Neu controller K8s bi treo hoac het luc, Job mu som lich. {{startingDeadlineSeconds}} = so giay cua phep mu som; qua gioi hay bo qua lan do. Mac dinh K8s khong bat buoc deadline (co the chay mu som voi thoi gian khong gioi han).
+
+### suspend
+Dat {{suspend: true}} de tam dung tao Job moi, giu Job hien tai. Dung de dung tam lich khong xoa Job cu.
+
+### Idempotency key (tiep xuc CKAD)
+Job tao ten Pod gom prefix + chuoi ngau nhien. Neu can chay lai nhan dinh cung ket qua, thiet ke idempotent (kiem tra co ket qua chua, su dung lock/transaction) vi Job co the chay lai sau khi restart hoac mu som.
+
+### Vi du doi thuc
+Tao bao cao tai chinh moi ngay 0h30: {{0 30 * * *}}. Cong ty co 5000 don hang, Job chay 15 phut. Neu concurrencyPolicy=Allow va hai Job chay cung luc (qua mu som hoac lap lich), report bi ghi trung lap. Dung Forbid hoac Replace, va idempotency boi bien don hang da xu ly (da co trong DB thi khong ghi lai).
+
+### Tra loi mau khi phong vien
+Cau hoi: "Ban cau hinh mot CronJob chay tung tien va khong bo qua lan nao. Lam gi?" Tra loi: chon {{concurrencyPolicy: Forbid}} (khong chay trung lap), dat {{startingDeadlineSeconds}} phu hop (hoac de mac dinh khong bo qua do deadline), {{suspend: false}}. Canh bac: job qua mu som vinh vien bo qua neu deadline ngan — bao cao se thieu. De an toan, chon deadline phu hop va lam Job idempotent.
+
+> Senior tip: CronJob mac dinh K8s khong co "retry" voi back-off nhu pod thuong; neu Job that bai, K8s tao Job moi theo lich lan sau, khong tu dong lap lai ngay. Neu can retry ngay, xong try/catch trong code Job hoac dung controller nhat nhat. Luon them label version va xac nhan Job hoan thanh bang {{kubectl get job}}.
+`,
+  exercises: [
+    {
+      title: 'CronSim: mo phong lich chay CronJob voi concurrencyPolicy va deadline',
+      prompt: `Hoan thien {{CronSim}} mo phỏng Cong viec nhan dinh theo cron:
+
+- Constructor {{CronSim(concurrencyPolicy, startingDeadlineSeconds, suspend)}}: {{concurrencyPolicy}} la {{"Allow"}} / {{"Forbid"}} / {{"Replace"}}; {{startingDeadlineSeconds}} (giay, 0 = khong gioi han); {{suspend}} tam dung tao Job.
+- {{run(spec, from, to, jobDuration)}}: {{spec}} la bieu thuc cron 5 truong; {{from}}/{{to}} la khoang thoi gian mo phong (giay tu moc tham chieu 2024-01-01 00:00); {{jobDuration}} thoi gian moi Job chay (giay). Tra danh sach {{JobResult(scheduledAt, status)}} voi status la {{CREATED}}, {{SKIPPED}} hoac {{REPLACED}}.
+- Luat: lap tung thoi gian duoc lich trong [from, to]. Neu {{suspend}} → {{SKIPPED}}. Neu slot van chay (busy) va tre qua {{startingDeadlineSeconds}} → {{SKIPPED}} (mu som qua han). Còn lai: {{Allow}} → {{CREATED}} (khong che); {{Forbid}} → slot bận → {{SKIPPED}}, slot rong → {{CREATED}}; {{Replace}} → slot bận → {{REPLACED}} (kill job cu), slot rong → {{CREATED}}. Cap nhat busyUntil = scheduledAt + jobDuration.`,
+      starter: `import java.time.*;
+import java.util.*;
+class CronSim {
+    static final String CREATED = "CREATED";
+    static final String SKIPPED = "SKIPPED";
+    static final String REPLACED = "REPLACED";
+    static class JobResult {
+        final long scheduledAt;
+        final String status;
+        JobResult(long scheduledAt, String status) { this.scheduledAt = scheduledAt; this.status = status; }
+    }
+
+    CronSim(String concurrencyPolicy, long startingDeadlineSeconds, boolean suspend) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<JobResult> run(String spec, long from, long to, long jobDuration) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static List<String> statuses(List<CronSim.JobResult> jobs) {
+        List<String> out = new java.util.ArrayList<>();
+        for (CronSim.JobResult j : jobs) out.add(j.status);
+        return out;
+    }
+    public static void main(String[] args) {
+        check("cron moi phut, tat ca CREATED", () -> {
+            CronSim c = new CronSim("Allow", 0, false);
+            List<CronSim.JobResult> j = c.run("* * * * *", 0, 300, 10);
+            eq(6, j.size());
+            for (CronSim.JobResult x : j) eq("CREATED", x.status);
+            eq(0L, j.get(0).scheduledAt); eq(300L, j.get(5).scheduledAt);
+        });
+        check("Forbid: slot ban bo qua lan moi", () -> {
+            CronSim c = new CronSim("Forbid", 0, false);
+            List<CronSim.JobResult> j = c.run("* * * * *", 0, 240, 90);
+            eq(Arrays.asList("CREATED", "SKIPPED", "CREATED", "SKIPPED", "CREATED"), statuses(j));
+        });
+        check("Replace: thay the job cu van chay", () -> {
+            CronSim c = new CronSim("Replace", 0, false);
+            List<CronSim.JobResult> j = c.run("* * * * *", 0, 240, 90);
+            eq(Arrays.asList("CREATED", "REPLACED", "REPLACED", "REPLACED", "REPLACED"), statuses(j));
+        });
+        check("suspend true: tat ca bo qua", () -> {
+            CronSim c = new CronSim("Allow", 0, true);
+            List<CronSim.JobResult> j = c.run("* * * * *", 0, 120, 10);
+            for (CronSim.JobResult x : j) eq("SKIPPED", x.status);
+        });
+        check("startingDeadlineSeconds bo qua job mu som qua han", () -> {
+            CronSim c = new CronSim("Forbid", 100, false);
+            List<CronSim.JobResult> j = c.run("* * * * *", 0, 240, 200);
+            eq(Arrays.asList("CREATED", "SKIPPED", "SKIPPED", "SKIPPED", "CREATED"), statuses(j));
+        });
+        check("cron hang ngay 0h00, 2 ngay = 2 job", () -> {
+            CronSim c = new CronSim("Allow", 0, false);
+            List<CronSim.JobResult> j = c.run("0 0 * * *", 0, 172799, 10);
+            eq(2, j.size());
+            eq(0L, j.get(0).scheduledAt);
+            eq(86400L, j.get(1).scheduledAt);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.*;
+class CronSim {
+    static final String CREATED = "CREATED";
+    static final String SKIPPED = "SKIPPED";
+    static final String REPLACED = "REPLACED";
+    static final LocalDateTime REF = LocalDateTime.of(2024, 1, 1, 0, 0);
+
+    static class JobResult {
+        final long scheduledAt;
+        final String status;
+        JobResult(long scheduledAt, String status) { this.scheduledAt = scheduledAt; this.status = status; }
+    }
+
+    private final String concurrencyPolicy;
+    private final long startingDeadlineSeconds;
+    private final boolean suspend;
+
+    CronSim(String concurrencyPolicy, long startingDeadlineSeconds, boolean suspend) {
+        this.concurrencyPolicy = concurrencyPolicy;
+        this.startingDeadlineSeconds = startingDeadlineSeconds;
+        this.suspend = suspend;
+    }
+
+    List<JobResult> run(String spec, long from, long to, long jobDuration) {
+        String[] f = spec.trim().split("\\s+");
+        if (f.length != 5) throw new IllegalArgumentException("cron can dung 5 truong");
+        boolean[] minute = parseField(f[0], 0, 59);
+        boolean[] hour = parseField(f[1], 0, 23);
+        boolean[] dom = parseField(f[2], 1, 31);
+        boolean[] month = parseField(f[3], 1, 12);
+        boolean[] dow = parseDow(f[4]);
+
+        List<JobResult> result = new ArrayList<>();
+        long busyUntil = 0;
+        long startMin = from / 60;
+        long endMin = to / 60;
+        for (long m = startMin; m <= endMin; m++) {
+            long t = m * 60;
+            if (t < from || t > to) continue;
+            LocalDateTime dt = REF.plusSeconds(t);
+            if (!minute[dt.getMinute()] || !hour[dt.getHour()] || !dom[dt.getDayOfMonth() - 1]
+                || !month[dt.getMonthValue() - 1] || !dow[dt.getDayOfWeek().getValue() % 7]) continue;
+            if (suspend) { result.add(new JobResult(t, SKIPPED)); continue; }
+            boolean busy = busyUntil > t;
+            if (busy && startingDeadlineSeconds > 0 && (busyUntil - t) > startingDeadlineSeconds) {
+                result.add(new JobResult(t, SKIPPED)); continue;
+            }
+            String status;
+            if ("Allow".equals(concurrencyPolicy)) {
+                status = CREATED;
+                if (t + jobDuration > busyUntil) busyUntil = t + jobDuration;
+            } else if ("Forbid".equals(concurrencyPolicy)) {
+                if (busy) status = SKIPPED;
+                else { status = CREATED; busyUntil = t + jobDuration; }
+            } else {
+                if (busy) status = REPLACED;
+                else status = CREATED;
+                busyUntil = t + jobDuration;
+            }
+            result.add(new JobResult(t, status));
+        }
+        return result;
+    }
+
+    static boolean[] parseField(String expr, int min, int max) {
+        boolean[] bits = new boolean[max - min + 1];
+        for (String part : expr.split(",")) {
+            int step = 1; String range = part;
+            if (part.contains("/")) { String[] sp = part.split("/", 2); range = sp[0]; step = Integer.parseInt(sp[1]); }
+            int lo, hi;
+            if (range.equals("*")) { lo = min; hi = max; }
+            else if (range.contains("-")) { String[] rr = range.split("-", 2); lo = Integer.parseInt(rr[0]); hi = Integer.parseInt(rr[1]); }
+            else { lo = hi = Integer.parseInt(range); }
+            if (step < 1) step = 1;
+            for (int v = lo; v <= hi; v += step) bits[v - min] = true;
+        }
+        return bits;
+    }
+
+    static boolean[] parseDow(String expr) {
+        boolean[] bits = new boolean[7];
+        for (String part : expr.split(",")) {
+            int step = 1; String range = part;
+            if (part.contains("/")) { String[] sp = part.split("/", 2); range = sp[0]; step = Integer.parseInt(sp[1]); }
+            int lo, hi;
+            if (range.equals("*")) { lo = 0; hi = 6; }
+            else if (range.contains("-")) { String[] rr = range.split("-", 2); lo = Integer.parseInt(rr[0]); hi = Integer.parseInt(rr[1]); }
+            else { lo = hi = Integer.parseInt(range); }
+            for (int v = lo; v <= hi; v += step) bits[v % 7] = true;
+        }
+        return bits;
+    }
+}`,
+      hints: [
+        'Giai ma moi truong thanh mang boolean bits; "*/n" bat dau tu min, buoc n. Thu trong K8s: 0 = chu nhat, lam dung bits[v % 7] de 7 cung la chu nhat.',
+        'Duyet tung thoi gian duoc lich tang dan; luu busyUntil (thoi gian slot bo trong). Allow khong che nhung van cap nhat busyUntil.',
+        'Forbid/Replace chi Skip/Replace khi slot van bận (busyUntil > scheduledAt). startingDeadlineSeconds chi Ap dung khi bận va tre qua gioi han.',
+        'suspend = true → tat ca SKIPPED, khong anh huong busyUntil.',
+      ],
+      explain: `CronSim mo phỏng viec controller K8s xet tung khoang thoi gian 1 phut, kiem tra cron 5 truong va quyet dinh tao Job. Voi Allow, nhieu Job chay cung luc (busyUntil chi ghi chiu, khong che). Voi Forbid, slot bận → bo qua. Voi Replace, slot bận → thay het job cu. startingDeadlineSeconds tran trong bo qua lan chay mu som qua han (vi du controller bi treo).
+
+Loi hay gap:
+- Nham thu 0 (chu nhat) vs 7 (cung chu nhat) → bits[v % 7] giai quyet.
+- Cho Allow ma van che Job khi slot bận → Allow khong che, nhieu Job chay cung luc.
+- startingDeadlineSeconds = 0 = khong gioi han (khong bao giờ bo qua do deadline), khong la "bo qua tat ca".
+
+> Senior tip: CronJob K8s khong tu dong retry Job that bai ngay lan sau — no chay lai theo lich ke tiep. Neu can retry ngay, xong try/catch trong code hoac dung Job controller nhat nhat. Luon them idempotency (kiem tra don da xu ly) vi Job co the chay lai nhieu lan.
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Bieu thuc cron {{*/15 * * * *}} chay luc nao?',
+      options: ['Moi 15 giay', 'Moi 15 phut', 'Luc 15h00 hang ngay', 'Luc 0h15 hang ngay'],
+      answer: 1,
+      explain: 'Truong dau tien (minute) = */15 → 0, 15, 30, 45 phut cua moi gio. Cac truong con lai la * (tat ca). "Moi 15 giay" sai (cron K8s co do cung nho nhat la 1 phut).',
+    },
+    {
+      q: 'concurrencyPolicy = Forbid, Job cu van chay, lan moi den gio. Dieau gi xay ra?',
+      options: ['Chay cung luc voi Job cu', 'Bo qua lan moi', 'Thay the Job cu bang Job moi', 'Tu dong tang startingDeadlineSeconds'],
+      answer: 1,
+      explain: 'Forbid = neu slot van bận (Job cu chua xong) thi lan moi bi bo qua (SKIPPED). Allow chay cung luc; Replace thay the Job cu.',
+    },
+    {
+      q: 'startingDeadlineSeconds = 300, mot Job mu som 400 giay so voi lich. Dieau gi xay ra?',
+      options: ['Chay binh thuong', 'Bo qua lan do', 'Restart container', 'Tang period tu dong'],
+      answer: 1,
+      explain: 'Tre 400s > deadline 300s → K8s bo qua lan chay do (SKIPPED) de tranh chay nhieu Job cu cua mot lich cu. Mac dinh K8s khong co deadline (khong gioi han tre).',
+    },
+  ],
+  related: ['devops-004', 'devops-018'],
+  tags: ['Kubernetes', 'CronJob', 'cron', 'concurrencyPolicy', 'startingDeadlineSeconds', 'suspend'],
+},
+{
+  id: 'lesson-devops-029',
+  track: 'devops',
+  order: 29,
+  title: 'NetworkPolicy: default deny, ingress/egress, podSelector, namespaceSelector, ipBlock',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Biet Pod khong bi policy nao chon thi mo het; bi chon thi chi cho phep theo rule',
+    'Phan biet AND trong cung mot from (podSelector + namespaceSelector) va OR giua cac from rieng biet',
+    'Phan biet ingress (vao) va egress (ra), su dung ipBlock cho khoi IP',
+  ],
+  body: `**Tóm tắt:** NetworkPolicy la tường lửa cấp Pod trong K8s. Mac dinh, Pod nhan tat ca traffic. Mot NetworkPolicy chon Pod bang {{podSelector}} (trong namespace cua no); khi da duoc chon, traffic **khong duoc phep trong rule** bi tu choi. {{ingress}} (traffic vao) va {{egress}} (traffic ra) duoc cau hinh rieng nhau. Trong mot from/to: {{podSelector}} + {{namespaceSelector}} la **AND**; giua cac from/thanh phan la **OR**.
+
+### Mac dinh mo het, policy chon thi han che
+Pod khong bi policy nao chon → nhan tat ca traffic (mo het). Mot Pod bi it nhat mot policy chon → chi duoc phep traffic khop rule cua policy (nhieu policy chon cung nhau → hop cua cac rule).
+
+### Ingress va egress tach nhau
+- **Ingress**: traffic vao Pod. Rule trong {{from}} (nguon) duoc phep.
+- **Egress**: traffic ra Pod. Rule trong {{to}} (dich) duoc phep.
+Mot Pod bi chon cung nhau cung mot policy ingress va mot policy egress → hai huong phai deu duoc phep moi ke noi.
+
+### AND vs OR (case bat trong CKAD)
+- Cung mot {{from}} phan tu co {{podSelector}} + {{namespaceSelector}} → **AND**: nguon phai la Pod nhan label khop **va** o namespace khop.
+- Hai {{from}} phan tu rieng biet → **OR**: nguon khop phan tu 1 HOAC phan tu 2.
+
+### ipBlock
+Cho phep/tu choi theo khoi IP CIDR (vi du {{10.0.0.0/24}}). Dung cho traffic tu ngoai cluster hoac cac Pod khong co label. Neu khong co ipBlock rule, tat ca IP trong ngoai (trong model nay) duoc xu ly theo cac rule con lai.
+
+### Luu ý CKAD
+NetworkPolicy chi co tac ung neu co CNI ho tro (Calico, Cilium, AWS VPC CNI…). Mac dinh K8s chi luu API object, khong ep neu khong co CNI. Luon thu mot policy bang mot "deny-all" truoc, sau them phep.
+
+### Vi du doi thuc
+Namespace prod: backend ({{app=api}}) chi nhan tu frontend ({{app=web}}, cung ns) tren cong 8080, va gui toi DB ({{app=db}}) tren cong 5432. Policy ingress chon {{app=api}}, from {{podSelector}} {{app=web}} o cong 8080. Policy egress chon {{app=api}}, to {{podSelector}} {{app=db}} o cong 5432. Traffic tu ung dung khac ({{app=other}}) toi bi chuc. Neu can kiem tra, them ipBlock {{10.0.99.0/24}} de nhan tu may monitoring.
+
+### Tra loi mau khi phong vien
+Cau hoi: "Backend chi duoc nhan tu frontend tren 8080 va gui DB tren 5432, tu choi tat ca con. Ban thiet ke NetworkPolicy nhu the nao?" Tra loi: hai NetworkPolicy, mot ingress chon backend (from podSelector=frontend, port 8080), mot egress chon backend (to podSelector=db, port 5432). Mac dinh tu choi tat ca con (deny-all). Neu can xac nhan, dung deny-all va them phep buoc buoc.
+
+> Senior tip: NetworkPolicy chua gom DNS; neu Pod can goi ten mien, phai them rule phep cong 53 (UDP/TCP) toi kube-dns/CoreDNS. Nhieu bi loi "backend khong ket noi DB" sau khi them NetworkPolicy la quen phep DNS hoac quen egress toi DB. Luon kiem tra bang {{kubectl describe networkpolicy}} va log CNI.
+`,
+  exercises: [
+    {
+      title: 'NetPol.allowed: kiem tra phep ket noi theo NetworkPolicy',
+      prompt: `Hoan thien {{NetPol}} mo phỏng NetworkPolicy:
+
+- {{Pod(namespace, labels, ip)}}: mot co so du lieu (namespace, nhan, dia chi IP).
+- {{Peer(namespaces, podSelector, ipBlock)}}: mot nguon/den dich. {{namespaces}} (null = bat ky namespace), {{podSelector}} (null = bat ky nhan), {{ipBlock}} (null = bat ky IP). Mot peer khop neu (namespace trong danh sach hoac null) **VA** (nhan khop hoac null) **VA** (ip trong CIDR hoac null).
+- {{Rule(peers, ports)}}: {{peers}} la OR (khop it nhat 1 peer), {{ports}} (null = bat ky cong) phai chua cong ket noi.
+- {{Policy(namespace, podSelector, type, rules)}}: {{type}} la {{"Ingress"}} hoac {{"Egress"}}; chon Pod trong namespace co nhan khop {{podSelector}}.
+- {{addPolicy(policy)}}: them mot policy.
+- {{allowed(from, to, port)}}: tra true neu ca **egress cua {{from}}** va **ingress cua {{to}}** deu duoc phep. Neu khong policy nao chon mot Pod → huong do mo het (true). Neu co policy chon → can it nhat mot rule khop (OR giua cac rule, AND trong peer).`,
+      starter: `import java.util.*;
+class NetPol {
+    static class Pod {
+        final String namespace;
+        final Map<String, String> labels;
+        final String ip;
+        Pod(String namespace, Map<String, String> labels, String ip) {
+            this.namespace = namespace; this.labels = labels; this.ip = ip;
+        }
+    }
+    static class Peer {
+        final Set<String> namespaces;
+        final Map<String, String> podSelector;
+        final String ipBlock;
+        Peer(Set<String> namespaces, Map<String, String> podSelector, String ipBlock) {
+            this.namespaces = namespaces; this.podSelector = podSelector; this.ipBlock = ipBlock;
+        }
+    }
+    static class Rule {
+        final List<Peer> peers;
+        final Set<Integer> ports;
+        Rule(List<Peer> peers, Set<Integer> ports) { this.peers = peers; this.ports = ports; }
+    }
+    static class Policy {
+        final String namespace;
+        final Map<String, String> podSelector;
+        final String type;
+        final List<Rule> rules;
+        Policy(String namespace, Map<String, String> podSelector, String type, List<Rule> rules) {
+            this.namespace = namespace; this.podSelector = podSelector; this.type = type; this.rules = rules;
+        }
+    }
+
+    private final List<Policy> policies = new ArrayList<>();
+
+    void addPolicy(Policy p) { throw new UnsupportedOperationException("TODO"); }
+    boolean allowed(Pod from, Pod to, int port) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static Map<String, String> map(Object... kv) {
+        Map<String, String> m = new java.util.HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put(String.valueOf(kv[i]), String.valueOf(kv[i + 1]));
+        return m;
+    }
+    static Set<String> set(String... v) {
+        Set<String> s = new java.util.HashSet<>();
+        for (String x : v) s.add(x);
+        return s;
+    }
+    static Set<Integer> iSet(int... v) {
+        Set<Integer> s = new java.util.HashSet<>();
+        for (int x : v) s.add(x);
+        return s;
+    }
+    public static void main(String[] args) {
+        NetPol np = new NetPol();
+        NetPol.Pod api = new NetPol.Pod("prod", map("app", "api"), "10.0.0.1");
+        NetPol.Pod web = new NetPol.Pod("prod", map("app", "web"), "10.0.0.2");
+        NetPol.Pod db = new NetPol.Pod("prod", map("app", "db"), "10.0.0.3");
+        NetPol.Pod other = new NetPol.Pod("prod", map("app", "other"), "10.0.0.4");
+        NetPol.Pod webStaging = new NetPol.Pod("staging", map("app", "web"), "10.0.1.2");
+        NetPol.Pod mon = new NetPol.Pod("prod", map("app", "mon"), "10.0.99.5");
+
+        // Khong policy chon -> mo het
+        check("khong policy -> allowed", np.allowed(api, web, 8080), "got " + np.allowed(api, web, 8080));
+
+        // Ingress: chi web trong prod toi api cong 8080
+        NetPol.Policy ingress = new NetPol.Policy("prod", map("app", "api"), "Ingress",
+            java.util.Arrays.asList(new NetPol.Rule(
+                java.util.Arrays.asList(new NetPol.Peer(set("prod"), map("app", "web"), null)),
+                iSet(8080))));
+        np.addPolicy(ingress);
+        check("web toi api 8080 -> true", np.allowed(web, api, 8080), "got " + np.allowed(web, api, 8080));
+        check("web toi api 9999 -> false (port)", !np.allowed(web, api, 9999), "got " + np.allowed(web, api, 9999));
+        check("other toi api 8080 -> false (label)", !np.allowed(other, api, 8080), "got " + np.allowed(other, api, 8080));
+        check("web(staging) toi api 8080 -> false (AND ns+label)", !np.allowed(webStaging, api, 8080), "got " + np.allowed(webStaging, api, 8080));
+
+        // Egress: api toi db cong 5432
+        NetPol.Policy egress = new NetPol.Policy("prod", map("app", "api"), "Egress",
+            java.util.Arrays.asList(new NetPol.Rule(
+                java.util.Arrays.asList(new NetPol.Peer(null, map("app", "db"), null)),
+                iSet(5432))));
+        np.addPolicy(egress);
+        check("api toi db 5432 -> true", np.allowed(api, db, 5432), "got " + np.allowed(api, db, 5432));
+        check("api toi db 3306 -> false (port)", !np.allowed(api, db, 3306), "got " + np.allowed(api, db, 3306));
+        check("api toi web 5432 -> false (dest label)", !np.allowed(api, web, 5432), "got " + np.allowed(api, web, 5432));
+
+        // ipBlock: monitoring 10.0.99.0/24 toi api
+        NetPol.Policy monPol = new NetPol.Policy("prod", map("app", "api"), "Ingress",
+            java.util.Arrays.asList(new NetPol.Rule(
+                java.util.Arrays.asList(new NetPol.Peer(null, null, "10.0.99.0/24")),
+                iSet(8080))));
+        np.addPolicy(monPol);
+        check("mon ip trong /24 toi api 8080 -> true", np.allowed(mon, api, 8080), "got " + np.allowed(mon, api, 8080));
+        check("web con duoc phep boi policy label+ns (ipBlock them phep, khong bo)", np.allowed(web, api, 8080), "got " + np.allowed(web, api, 8080));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+class NetPol {
+    static class Pod {
+        final String namespace;
+        final Map<String, String> labels;
+        final String ip;
+        Pod(String namespace, Map<String, String> labels, String ip) {
+            this.namespace = namespace; this.labels = labels; this.ip = ip;
+        }
+    }
+    static class Peer {
+        final Set<String> namespaces;
+        final Map<String, String> podSelector;
+        final String ipBlock;
+        Peer(Set<String> namespaces, Map<String, String> podSelector, String ipBlock) {
+            this.namespaces = namespaces; this.podSelector = podSelector; this.ipBlock = ipBlock;
+        }
+    }
+    static class Rule {
+        final List<Peer> peers;
+        final Set<Integer> ports;
+        Rule(List<Peer> peers, Set<Integer> ports) { this.peers = peers; this.ports = ports; }
+    }
+    static class Policy {
+        final String namespace;
+        final Map<String, String> podSelector;
+        final String type;
+        final List<Rule> rules;
+        Policy(String namespace, Map<String, String> podSelector, String type, List<Rule> rules) {
+            this.namespace = namespace; this.podSelector = podSelector; this.type = type; this.rules = rules;
+        }
+    }
+
+    private final List<Policy> policies = new ArrayList<>();
+
+    void addPolicy(Policy p) { policies.add(p); }
+
+    boolean allowed(Pod from, Pod to, int port) {
+        return egressAllowed(from, to, port) && ingressAllowed(from, to, port);
+    }
+
+    private boolean egressAllowed(Pod from, Pod to, int port) {
+        List<Policy> sel = selected(from, "Egress");
+        if (sel.isEmpty()) return true;
+        for (Policy p : sel) if (ruleMatches(p, to, from, port)) return true;
+        return false;
+    }
+
+    private boolean ingressAllowed(Pod from, Pod to, int port) {
+        List<Policy> sel = selected(to, "Ingress");
+        if (sel.isEmpty()) return true;
+        for (Policy p : sel) if (ruleMatches(p, from, to, port)) return true;
+        return false;
+    }
+
+    private List<Policy> selected(Pod pod, String type) {
+        List<Policy> out = new ArrayList<>();
+        for (Policy p : policies) {
+            if (!p.namespace.equals(pod.namespace)) continue;
+            if (!"Egress".equals(type) && !"Ingress".equals(type)) continue;
+            if (!p.type.equals(type)) continue;
+            if (!labelsMatch(pod.labels, p.podSelector)) continue;
+            out.add(p);
+        }
+        return out;
+    }
+
+    private boolean ruleMatches(Policy p, Pod source, Pod target, int port) {
+        for (Rule r : p.rules) {
+            boolean portOk = (r.ports == null || r.ports.isEmpty()) || r.ports.contains(port);
+            if (!portOk) continue;
+            for (Peer peer : r.peers) {
+                if (peerMatch(peer, source, target)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean peerMatch(Peer peer, Pod source, Pod target) {
+        if (peer.namespaces != null && !peer.namespaces.contains(source.namespace)) return false;
+        if (peer.podSelector != null && !labelsMatch(source.labels, peer.podSelector)) return false;
+        if (peer.ipBlock != null && !ipInCidr(source.ip, peer.ipBlock)) return false;
+        return true;
+    }
+
+    private boolean labelsMatch(Map<String, String> podLabels, Map<String, String> selector) {
+        if (selector == null || selector.isEmpty()) return true;
+        for (Map.Entry<String, String> e : selector.entrySet()) {
+            String v = podLabels == null ? null : podLabels.get(e.getKey());
+            if (!e.getValue().equals(v)) return false;
+        }
+        return true;
+    }
+
+    private static boolean ipInCidr(String ip, String cidr) {
+        String[] parts = cidr.split("/");
+        long net = ipToInt(parts[0]);
+        int prefix = Integer.parseInt(parts[1]);
+        long mask = (prefix == 0) ? 0L : (~0L << (32 - prefix)) & 0xFFFFFFFFL;
+        return (ipToInt(ip) & mask) == (net & mask);
+    }
+
+    private static long ipToInt(String ip) {
+        String[] p = ip.split("\\\\.");
+        long v = 0;
+        for (String s : p) v = v * 256 + Integer.parseInt(s);
+        return v;
+    }
+}`,
+      hints: [
+        'selected(loc, type): policy cung namespace, cung type, va pod cua loc khop podSelector cua policy.',
+        'ruleMatches: OR giua cac rule (bat ky rule nao khop), AND trong peer (namespace VA nhan VA ip). Port phai khop neu rule co ports.',
+        'Egress kiem tra policy cua from (nguon ket noi), ingress kiem tra policy cua to (dich den). Ca hai phai true.',
+        'ipInCidr: doi IP va mang ve so nguyen 32 bit, ap mask theo prefix.',
+      ],
+      explain: `NetPol mo phỏng NetworkPolicy K8s: mot Pod khong bi policy chon → huong do mo het. Neu co policy chon, can it nhat mot rule khop (OR giua cac rule) va trong rule can it nhat mot peer khop (AND giua namespace/nhan/ip). Ingress va egress duoc xet riêng, allowed = egress(from) && ingress(to).
+
+Loi hay gap:
+- Nham AND/OR: cung mot from (podSelector + namespaceSelector) la AND, khong phai OR.
+- Quen xet hai huong: backend co the gui toi DB (egress cua backend) nhung DB ko the gui toi backend neu khong co ingress rule.
+- Quen DNS: NetworkPolicy khong gom cong 53, can them rule phep DNS moi Pod.
+
+> Senior tip: Luon bat dau bang mot NetworkPolicy deny-all (chon tat ca Pod, khong co rule) roi them phep buoc buoc. Nhieu loi "bi khong ket noi" sau khi them NetworkPolicy real la quên phep DNS (cong 53) hoac quên egress toi DB/external API. Kiem tra bang {{kubectl describe networkpolicy}}.
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Pod khong bi NetworkPolicy nao chon: dieau xay ra?',
+      options: ['Bi tu choi tat ca traffic', 'Mo het: nhan tat ca traffic', 'Chi nhan ingress, tu choi egress', 'Chi cho phep egress, tu choi ingress'],
+      answer: 1,
+      explain: 'Mac dinh K8s, Pod khong co NetworkPolicy chon duoc nhan tat ca traffic (mo het). Chi khi it nhat mot policy chon Pod moi traffic bi han che theo rule.',
+    },
+    {
+      q: 'Mot from phan tu chua cung cap podSelector + namespaceSelector: dieau nao?',
+      options: ['AND: nguon phai khop nhan VA o namespace khop', 'OR: nguon khop nhan hoac namespace', 'Chi kiem tra podSelector', 'Chi kiem tra namespaceSelector'],
+      answer: 0,
+      explain: 'Trong cung mot from phan tu, podSelector + namespaceSelector la AND. OR chi xay ra giua cac from phan tu rieng biet.',
+    },
+    {
+      q: 'Ingress va egress trong NetworkPolicy: dieau nao dung?',
+      options: ['Duoc cau hinh gop nhau thanh mot rule', 'Tach nhau, va hai huong phai deu duoc phep', 'Chi can cau hinh mot huong', 'Khong su dung cong'],
+      answer: 1,
+      explain: 'Ingress (vao) va egress (ra) duoc cau hinh rieng nhau. allowed = egressAllowed(from) && ingressAllowed(to). Mot huong duoc phep khong bao giuc ngam huong kia.',
+    },
+  ],
+  related: ['devops-012', 'devops-020'],
+  tags: ['Kubernetes', 'NetworkPolicy', 'ingress', 'egress', 'podSelector', 'ipBlock'],
+}
 );
