@@ -1850,4 +1850,322 @@ Vì sao dòng map không biên dịch, và cách sửa nào đúng? (Chọn 2)`,
 
 > Senior tip: Dùng static cho thành viên thuộc về class (hằng số, utility method); dùng final khi muốn khóa thiết kế. Không nhẫn lẫn "final reference" với "immutable object".`
 },
+{
+  id: 'qz-kotlin-031', topic: 'kotlin', level: 'mid',
+  q: `Kotlin phân biệt kiểu thường và kiểu nullable. Xét hàm:
+
+~~~java
+fun tenHienThi(nguoiDung: NguoiDung?): String {
+    return nguoiDung?.ten ?: "Chưa có tên"
+}
+println(tenHienThi(null))
+~~~
+
+In ra gì?`,
+  options: [
+    'null',
+    '"Chưa có tên"',
+    'Ném NullPointerException',
+    'Lỗi biên dịch vì nguoiDung có kiểu nullable'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- **Kiểu nullable ({{NguoiDung?}})**: kiểu thường ({{NguoiDung}}) không cho phép null; kiểu nullable ({{NguoiDung?}}) mới cho phép lưu null hoặc tham chiếu. Java không phân biệt này (mọi reference đều có thể null), nên Kotlin bắt buộc khai báo rõ.
+- **Safe call ({{?.}})**: {{nguoiDung?.ten}} có nghĩa "nếu {{nguoiDung}} khác null thì lấy {{.ten}}; nếu null thì toàn biểu thức trả về null và **không ném exception**". Gần giống {{user != null ? user.getTen() : null}} trong Java, ngắn gọn và an toàn hơn.
+- **Elvis ({{?:}})**: trả về vế trái nếu khác null, ngược lại lấy vế phải. {{null ?: "Chưa có tên"}} cho "Chưa có tên".
+
+Do đó {{tenHienThi(null)}}: {{nguoiDung?.ten}} là {{null}}; {{null ?: "Chưa có tên"}} in ra "Chưa có tên".
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Kotlin không tự biến null thành chuỗi {{null}} hay chuỗi rỗng.
+- **C sai**: Safe call dùng chính để tránh NullPointerException. Chỉ khi dùng {{.}} trực tiếp trên kiểu nullable ({{nguoiDung.ten}}) hoặc {{!!}} mới ném lỗi.
+- **D sai**: {{null}} là giá trị hợp lệ của kiểu nullable, code biên dịch bình thường.
+
+> Senior tip: Ưu tiên {{?.}} kết hợp {{?:}} để xử lý null ngay tại điểm nhận dữ liệu (API, database…). Chỉ dùng {{!!}} khi thực sự chắc không null (nếu sai → KotlinNullPointerException). Tránh để null lan truyền qua nhiều tầng gọi.`
+},
+{
+  id: 'qz-kotlin-032', topic: 'kotlin', level: 'mid',
+  q: `Data class trong Kotlin tự sinh {{equals}}, {{hashCode}}, {{copy}}... từ constructor chính. Xét:
+
+~~~java
+data class DonHang(val ma: String, val trangThai: String = "Moi")
+val d1 = DonHang("DH01")
+val d2 = d1.copy(trangThai = "DaGiao")
+println(d1 == d2)
+~~~
+
+In ra gì?`,
+  options: [
+    'false',
+    'true',
+    'null',
+    'Lỗi biên dịch vì data class không được gọi copy'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- **Data class**: lớp chứa dữ liệu (value object), Kotlin tự sinh {{equals()}}, {{hashCode()}}, {{toString()}}, {{copy()}}, {{componentN()}} từ các thuộc tính trong **constructor chính** (ngoặc ngay sau tên class). Ở đây là {{ma}} và {{trangThai}}.
+- {{d1 == d2}}: trong Kotlin, {{==}} trên object so sánh **nội dung** (gọi {{equals}}), khác so sánh tham chiếu ({{===}}).
+- {{copy()}}: tạo bản sao object, cho phép thay đổi một số thuộc tính qua tham số tên. {{d1.copy(trangThai = "DaGiao")}} tạo object mới: ma="DH01", trangThai="DaGiao"; {{d1}} vẫn nguyên (trangThai="Moi"). Nên coi data class là **immutable**: dùng {{val}}, sửa bằng {{copy()}}.
+- {{equals}} so sánh ma (giống) và trangThai (khác: "Moi" vs "DaGiao") → in ra {{false}}.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: {{equals}} khác vì {{trangThai}} khác nhau, mặc dù {{ma}} giống.
+- **C, D sai**: {{copy()}} là hàm sinh sẵn của data class, code hợp lệ và không trả null.
+
+> Senior tip: Data class dùng {{val}} + {{copy()}} giữ immutable, giúp {{equals}}/{{hashCode}} ổn định khi dùng làm key trong HashMap/HashSet. Nếu cần thay đổi trạng thái, hãy dùng class thường và hiểu rõ rủi ro.`
+},
+{
+  id: 'qz-kotlin-033', topic: 'kotlin', level: 'senior',
+  q: `Extension function thêm method cho class đã có mà không cần kế thừa. Xét:
+
+~~~java
+open class NguoiDung
+class Vien : NguoiDung()
+fun NguoiDung.loai(): String = "Nguoi dung"
+fun Vien.loai(): String = "Vien"
+val n: NguoiDung = Vien()
+println(n.loai())
+~~~
+
+In ra gì?`,
+  options: [
+    '"Vien"',
+    '"Nguoi dung"',
+    'Lỗi biên dịch',
+    'Ném ngoại lệ runtime'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- **Extension function không thêm method thật vào class**: compiler dịch nó thành hàm tĩnh, với object nhận (receiver) là tham số đầu. Giống method tĩnh Java nhưng gọi bằng cú pháp {{n.loai()}}.
+- **Quan trọng**: extension gán liền với **kiểu khai báo của biến tại thời điểm biên dịch**, không phải kiểu thực tế của object (không ảo như method thành viên). {{n}} khai báo là {{NguoiDung}}, nên gọi extension của {{NguoiDung}} → in "Nguoi dung", bất kể object thực tế là {{Vien}}.
+- Nếu muốn hành vi thay đổi theo subclass, hãy dùng method thành viên thông thường với {{open}}/{{override}}.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: "Vien" là hành vi của method thành viên ảo (virtual), không phải extension.
+- **C sai**: Hai extension trên kiểu khác có thể cùng tồn tại, hợp lệ.
+- **D sai**: Không có ném ngoại lệ nào; gọi đúng extension theo kiểu biến.
+
+> Senior tip: Đặt cùng tên extension cho hai kiểu cha-con dễ làm nhầm — người đọc thường tưởng nó polymorphic như method. Extension phụ thuộc vào kiểu biến ở chỗ gọi, hãy comment rõ hoặc tránh trùng tên.`
+},
+{
+  id: 'qz-kotlin-034', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Về hàm phạm vi (scope function) {{let}}, {{apply}}, {{also}}, {{run}}, {{with}} trong Kotlin, phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{apply}} trả về chính đối tượng đang cấu hình; bên trong dùng {{this}} — thích hợp cấu hình nhiều thành viên',
+    '{{let}} trả về giá trị cuối của lambda; bên trong dùng {{it}} — thích hợp biến đổi hoặc xử lý khi có thể null',
+    '{{also}} trả về kết quả của lambda',
+    '{{run}} và {{let}} hoàn toàn giống nhau, chỉ khác tên',
+    '{{with}} không cần đối tượng nhận thực'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A**: {{apply}} trả về chính đối tượng đang cấu hình; bên trong lambda dùng {{this}} để truy cập thành viên. Dùng khi muốn cấu hình nhiều thành viên rồi tiếp tục dùng object (ví dụ tạo view, cấu hình client).
+- **B**: {{let}} trả về giá trị cuối cùng của lambda; bên trong dùng {{it}} để tham chiếu object. Dùng khi biến đổi object thành giá trị khác, hoặc xử lý khi object có thể null ({{ten?.let}} với {{it}} là giá trị của {{ten}}).
+
+### Vì sao các phương án còn lại sai
+- **C sai**: {{also}} trả về **đối tượng gốc** (không phải kết quả lambda), dùng cho side effect như ghi log.
+- **D sai**: {{run}} dùng {{this}}, còn {{let}} dùng {{it}}; ý nghĩa và giá trị trả về khác nhau.
+- **E sai**: {{with}} vẫn cần đối tượng nhận thực (receiver), gọi dưới dạng hàm {{with(doiTuong)}}.
+
+Ví dụ nhanh:
+~~~java
+val nut = Button().apply { text = "Lưu"; bat = true }   // trả về nut
+val doDai = ten?.let { it.length }                      // trả về số
+~~~
+
+> Senior tip: Nhầm {{apply}} (trả object) với {{let}} (trả kết quả lambda) là lỗi phổ biến — ví dụ dùng {{let}} hy vọng trả về object đã cấu hình thì thực sự nhận được giá trị lambda. Chọn theo mục đích: cấu hình → {{apply}}; biến đổi/trả giá trị → {{let}}/{{run}}.`
+},
+{
+  id: 'qz-kotlin-035', topic: 'kotlin', level: 'senior',
+  q: `Sealed class là "lớp kín": compiler biết tất cả subclass. Xét:
+
+~~~java
+sealed class KetQua
+class ThanhCong(val duLieu: String) : KetQua()
+class ThatBai(val maLoi: Int) : KetQua()
+
+fun moTa(k: KetQua): String = when (k) {
+    is ThanhCong -> "Thanh cong: \${k.duLieu}"
+    is ThatBai -> "That bai: \${k.maLoi}"
+}
+~~~
+
+Sau này team bổ sung subclass {{ChoPhep : KetQua()}} nhưng quên cập nhât {{when}} ở trên. Khi biên dịch class chứa {{when}}, kết quả là gì?`,
+  options: [
+    'Biên dịch bình thường; chỉ khi chạy gặp ChoPhep mới có lỗi',
+    'Lỗi biên dịch: when phải xử lý hết tất cả subclass của sealed class (hoặc có mệnh đề else)',
+    'Chỉ hiện cảnh báo, vẫn chạy bình thường',
+    'Kotlin tự chọn nhánh ThatBai khi gặp ChoPhep'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- **{{sealed}} class**: hệ phân loại đóng, tất cả subclass phải được khai báo cùng module. Compiler biết **danh sách đầy đủ** subclass — giống enum, nhưng mỗi subclass có thể có cấu trúc khác nhau.
+- **{{when}} trên sealed class**: compiler kiểm tra tính **đủ mọi nhánh** (exhaustiveness). Nếu đã xử lý hết subclass hiện có thì không cần {{else}}; nếu thiếu subclass (như bổ sung {{ChoPhep}} sau này) → **lỗi biên dịch**, bắt bạn cập nhât {{when}}. Đây là lỗi cứng, không phải cảnh báo.
+- Lợi ích thực tế: thêm trạng thái mới → compiler chỉ ra hết mọi {{when}} cần sửa → tránh lỗi runtime do quên nhánh.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Code không chạy đến được, lỗi bị chặn ngay lúc biên dịch.
+- **C sai**: Đây là lỗi compile-time, không chỉ cảnh báo.
+- **D sai**: Kotlin không tự đoán nhánh; thiếu subclass thì từ chối biên dịch.
+
+> Senior tip: Dùng sealed cho hệ phân loại cố định (trạng thái đơn hàng, kết quả API…). Lưu ý: subclass của sealed phải cùng module, nên nếu cần mở rộng từ thư viện khác hãy dùng interface thường (xem qz-kotlin-025).`
+},
+{
+  id: 'qz-kotlin-036', topic: 'kotlin', level: 'senior',
+  q: `Kotlin chia sẻ thư viện với Java. Xét:
+
+~~~java
+class CauHinh {
+    companion object {
+        @JvmStatic fun layMa(): String = "CFG-01"
+        fun layTen(): String = "Cau hinh"
+    }
+}
+~~~
+
+Code Java gọi như thế nào, và hàm nào được gọi như một static method thông thường của class {{CauHinh}}?`,
+  options: [
+    'Cả {{layMa}} và {{layTen}} đều gọi được qua {{CauHinh.<ten>()}}',
+    'Chỉ {{CauHinh.layMa()}} được gọi như static method',
+    'Không gọi static được; Java phải tạo instance {{new CauHinh()}}',
+    'Chỉ {{CauHinh.layTen()}} được gọi như static method'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- **{{companion object}}**: giống static member của class Java, nhưng thực ra Kotlin sinh một object đơn tên {{Companion}} đi kèm class. Hàm trong companion **không tự thành** static method của class Java.
+- Java phải gọi {{CauHinh.Companion.layTen()}} cho hàm không có annotation.
+- **{{@JvmStatic}}**: hàm sẽ được sinh thành **static method thật** của class Java, nên Java gọi {{CauHinh.layMa()}} một cách tự nhiên.
+- Sau khi thêm {{@JvmStatic}}, Java vẫn có thể gọi cả {{CauHinh.layMa()}} và {{CauHinh.Companion.layMa()}} — hai cách cùng tồn tại.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: {{layTen}} không có {{@JvmStatic}}, nên {{CauHinh.layTen()}} bị lỗi biên dịch Java.
+- **C, D sai**: {{layMa}} có {{@JvmStatic}}, có thể gọi static như thường.
+
+> Senior tip: Thư viện Kotlin dùng chung Java → thêm {{@JvmStatic}} cho hàm tiện ích trong {{companion object}}, và {{@file:JvmName}} cho hàm cấp cao nhất (xem qz-kotlin-028). Java team gọi API tự nhiên, không cần nắm rõ cơ chế Companion của Kotlin.`
+},
+{
+  id: 'qz-kotlin-037', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Kotlin hỗ trợ tham số mặc định, nhưng Java không thấy chúng. Để Java gọi constructor sau, thêm annotation gì, và nó sinh ra gì? (Chọn 2)
+
+~~~java
+class KetNoi @JvmOverloads constructor(
+    val host: String,
+    val port: Int = 8080,
+    val timeoutMs: Int = 5000
+)
+~~~`,
+  options: [
+    'Sinh nhiều constructor overload cho Java: (host), (host, port), (host, port, timeoutMs) — Java gọi với 1, 2 hoặc 3 tham số',
+    'Java tự hiểu tham số mặc định của Kotlin, không cần annotation',
+    'Tham số có giá trị mặc định phải đặt sau các tham số không có mặc định',
+    '@JvmOverloads chỉ áp dụng cho hàm thông thường, không áp dụng cho constructor'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- **A**: Kotlin cho phép tham số mặc định ({{port = 8080}}), nhưng đó là tiện ích của compiler Kotlin. Java **không thấy** các giá trị mặc định: nếu không có annotation, Java chỉ thấy **một** constructor 3 tham số và phải truyền đủ ba giá trị.
+- {{@JvmOverloads}}: compiler sinh các overload Java, mỗi overload bỏ đi các tham số có default từ phải sang trái: {{(host)}}, {{(host, port)}}, {{(host, port, timeoutMs)}}. Java gọi thoải mái, không cần truyền {{null}} hay giá trị sentinel.
+- **C**: Tham số có default phải nằm **sau** các tham số không có default, nếu không compiler báo lỗi.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Java không hiểu default parameter của Kotlin.
+- **D sai**: {{@JvmOverloads}} áp dụng cả constructor và hàm thông thường.
+
+> Senior tip: Dùng {{@JvmOverloads}} trên constructor hoặc hàm có tham số mặc định khi API dùng chung Java-Kotlin; hãy đặt tham số mặc định ở cuối danh sách tham số.`
+},
+{
+  id: 'qz-kotlin-038', topic: 'kotlin', level: 'mid',
+  q: `Coroutine không phải luồng (xem qz-kotlin-026, qz-kotlin-027): {{launch}}/{{async}} lên lịch tác vụ trên một dispatcher, không tự tạo luồng mới. Gọi API database qua JDBC (gọi chặn luồng, blocking) bên trong coroutine, nên làm gì?`,
+  options: [
+    'Dùng {{Dispatchers.Default}} — dispatcher này dành cho mọi tác vụ coroutine',
+    'Bọc gọi database trong {{withContext}} với {{Dispatchers.IO}} — dispatcher cho I/O chặn luồng (DB, file, mạng)',
+    'Không cần dispatcher; coroutine tự chạy trên luồng riêng',
+    'Dùng {{Dispatchers.Main}} — dành cho xử lý chính của ứng dụng'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- **{{Dispatchers.Default}}**: pool chung, số luồng bằng số lõi CPU, dành cho tác vụ tính toán (sắp xếp, mã hóa JSON, tính toán nặng).
+- **{{Dispatchers.IO}}**: pool lớn hơn, dành cho tác vụ chặn luồng (JDBC query, đọc/ghi file, gọi HTTP đồng bộ).
+- **{{withContext}}** với {{Dispatchers.IO}}: chuyển coroutine sang dispatcher IO cho khối code đó; xong khối, coroutine quay lại dispatcher cũ. Luồng gọi không bị block, coroutine chỉ tạm dừng (suspend) chờ I/O xong.
+- {{Dispatchers.Main}}: dành cho luồng UI (Android), không phải backend JVM thông thường.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Default dùng cho CPU-intensive; dùng cho DB chặn luồng làm pool tính toán phải đợi I/O, giảm hiệu năng.
+- **C sai**: Coroutine chạy trên luồng của dispatcher, không phải luồng riêng.
+- **D sai**: {{Main}} dành cho UI Android.
+
+> Senior tip: Mọi gọi DB/API bên ngoài (blocking) hãy bọc trong {{withContext}} với {{Dispatchers.IO}}. Tránh để tác vụ I/O chiếm {{Default}} pool — nếu không các coroutine cần CPU cũng bị chặn và độ trễ tăng đột biến.`
+},
+{
+  id: 'qz-kotlin-039', topic: 'kotlin', level: 'senior',
+  q: `Kotlin gọi một method Java trả về {{String}}, nhưng class Java không chú thích nullability ({{@Nullable}}/{{@NonNull}}). Kotlin coi kiểu trả về là gì, và rủi ro là gì?`,
+  options: [
+    '{{String}} không nullable, an toàn hoàn toàn',
+    '{{String?}} nullable, Kotlin bắt buộc kiểm tra null trước khi dùng',
+    'Kiểu "platform type" ({{String!}}): compiler Kotlin không ép nullability; gán vào {{String}} không nullable thì ném NPE runtime nếu Java thực sự trả null',
+    'Lỗi biên dịch ngay khi gọi method Java'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- Java không có kiểu nullable trong type system (mọi reference đều có thể null). Kotlin gọi Java method không biết giá trị có null hay không → kiểu trả về là **platform type** (hiển thị như {{String}}, ký hiệu nội bộ {{String!}}), compiler **không ép** kiểm tra null.
+- Do đó Kotlin cho phép gán vào cả {{String}} lẫn {{String?}}, không báo lỗi tại thời điểm gọi.
+- Rủi ro: nếu Java trả null và Kotlin coi giá trị là {{String}} không nullable, thì khi truy cập thành viên ({{ten.length}}) Kotlin ném NullPointerException runtime (lúc ép platform type về non-null).
+- Cách phòng: kiểm tra null trước khi dùng; bên phía Java hãy thêm {{@Nullable}}/{{@NonNull}} (JSR-305) để Kotlin compiler hiểu và bắt lỗi sớm.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Không an toàn hoàn toàn; Java method có thể trả null bất cứ lúc nào.
+- **B sai**: Platform type không tự thành {{String?}}; Kotlin không bắt kiểm tra null.
+- **D sai**: Code biên dịch được; lỗi chỉ xuất hiện runtime nếu Java thực sự trả null.
+
+> Senior tip: Gọi API Java từ Kotlin, hãy coi giá trị trả về có thể null và kiểm tra trước khi dùng. Bên phía Java thêm chú thích {{@Nullable}}/{{@NonNull}} giúp Kotlin compiler bắt lỗi null tại compile time thay để để NPE vỡ production.`
+},
+{
+  id: 'qz-kotlin-040', topic: 'kotlin', level: 'lead',
+  q: `Data class tự sinh {{component1()}}, {{component2()}}, ... theo thứ tự thuộc tính trong constructor chính, cho phép "destructuring" (gói rời) object thành nhiều biến. Xét:
+
+~~~java
+data class DonHang(val ma: String, val ten: String)
+val (ma, ten) = DonHang("DH01", "May")
+for ((ma, ten) in danhSach) { ... }
+~~~
+
+Phát biểu nào đúng?`,
+  options: [
+    '{{val (ma, ten) = donHang}} tương đương {{val ma = donHang.component1(); val ten = donHang.component2()}}, theo thứ tự thuộc tính trong constructor chính',
+    'Destructuring chỉ dùng cho data class, không dùng cho {{Pair}} hay {{Map.Entry}}',
+    'Thứ tự {{componentN()}} theo thứ tự khai báo thuộc tính trong thân class',
+    'Nếu đổi thứ tự thuộc tính trong constructor, code destructuring cũ vẫn chạy đúng'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{component1()}}, {{component2()}}, ... được Kotlin sinh tự động cho data class, theo thứ tự thuộc tính trong **constructor chính** (không phải thân class).
+- Destructuring declaration {{val (ma, ten) = donHang}} tức gọi {{component1()}} gán vào {{ma}}, {{component2()}} gán vào {{ten}}. Dùng trong vòng lặp {{for ((ma, ten) in danhSach)}} để tách mỗi phần tử.
+- {{Pair}} và {{Map.Entry}} cũng hỗ trợ destructuring (ví dụ {{for ((k, v) in map)}}), không chỉ data class.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: {{Pair}} và {{Map.Entry}} cũng destructuring được.
+- **C sai**: Thứ tự theo constructor chính, không phải thân class.
+- **D sai**: Đổi thứ tự thuộc tính trong constructor thay đổi ý nghĩa của {{component1}}, {{component2}}… → code destructuring cũ gán nhầm biến, gây lỗi logic khó phát hiện (không phải lỗi biên dịch).
+
+> Senior tip: Destructuring viết ngắn gọn nhưng rủi ro khi data class thay đổi thuộc tính hoặc thứ tự — code cũ vẫn biên dịch nhưng gán nhầm giá trị. Dùng cho dữ liệu nội bộ ổn định; đối với API phản hồi hay JSON, gọi rõ ràng {{donHang.ma}}, {{donHang.ten}} an toàn hơn và dễ bảo trì hơn.`
+},
 );
