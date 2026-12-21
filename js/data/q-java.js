@@ -12667,7 +12667,7 @@ String xuLy(TrangThaiDonHang tt) {
 - Pattern nested quá sâu (3-4 tầng) khó đọc, khó debug: tách thành bước trung gian hoặc method đặt tên rõ ràng.
 - {{when}} không được truy cập biến pattern của nhánh case khác.
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Công ty logistics, đơn hàng có trạng thái SEALED với dữ liệu khác nhau theo trạng thái (đơn chờ xử lý lưu mã đơn và khách hàng; đơn đã thanh toán lưu mã đơn, số tiền, phương thức; đơn đã giao lưu mã đơn, ngày giao, nhân viên giao). Ban đầu dùng chuỗi if-else với instanceof và ép kiểu, thêm trạng thái "Đã hoàn trả" để quên 2 điểm xử lý => 1.200 đơn bị tính sai phí vận chuyển trong một tuần. Đổi sang switch record pattern trên kiểu sealed, bỏ nhánh default, thêm trạng thái mới => compiler báo lỗi tại 4 điểm chưa xử lý, sửa kịp trước deploy. Sau thay đổi, 100% đơn loại mới được dẫn luồng chính xác, và việc thêm trạng thái sau này buộc cập nhật tất cả điểm xử lý liên quan.
 
 ### Trả lời mẫu khi phỏng vấn
@@ -12704,7 +12704,7 @@ Công ty logistics, đơn hàng có trạng thái SEALED với dữ liệu khác
 | ThreadLocal nặng | 200.000 luồng ảo x MDC context => 200.000 bản sao, heap tăng trăm MB trong một nhiều phút, GC nan | Hạn chế ThreadLocal; dùng ScopedValue (preview Java 21, chính thức từ Java 24) truyền context bất đổi theo phạm vi |
 | Pinning (ghim carrier) | Luồng ảo giữ {{synchronized}} hoặc code native block => không unmount được, carrier bị che, throughput tụt về số carrier | Dùng {{ReentrantLock}} thay {{synchronized}} quanh đoạn I/O, tránh I/O trong critical section |
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ xử lý ảnh (resize, mã hóa) đổi sang virtual thread per task => không nhanh hơn (công việc CPU-bound) thích lại p99 cao hơn do chi phí lập lịch; cứ giữ pool luồng nền tảng 8 luồng (bằng số lõi CPU). Bảo cả hàng đêm: 5.000 luồng ảo gọi DB pool 30 không giới hạn => pool exhausted (hết kết nối), p99 từ 120 ms lên 3.5 giây; thêm Semaphore(30) trước lấy kết nối => p99 150 ms, 0 lỗi pool exhausted. Dịch vụ log: MDC ThreadLocal 200.000 luồng ảo => heap tăng 400 MB trong 10 phút; bỏ MDC, chuyển sang ScopedValue khi lên JDK hỗ trợ ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
@@ -12747,7 +12747,7 @@ jdeprscan --class-path "libs/*" build/libs/app.jar
 javac --release 17 -d out src/*.java
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Java 21 trong 4 tháng, không sự cố nào. Làm theo từng wave (pilot -> dịch vụ không quan trọng -> hệ thống chính). Lỗi đầu tiên không ở code ở Lombok 1.18.12 và JaCoCo 0.8.5 không đọc được JDK mới; nâng xong qua. Chạy runtime 21 lỗi 3 chỗ {{InaccessibleObjectException}} từ thư viện XML cũ và Kryo: 2 chỗ nâng thư viện, còn lại thêm {{--add-opens}} kèm ticket. Phần tiêu công nhất là Spring Boot 3: 1.900 import javax đổi tự động bằng OpenRewrite, nhưng 40 câu HQL chính tay vì Hibernate 6 chặt hơn. Sau lên production, GC pause và bộ nhớ có cải thiện rõ ràng (kết quả thực tế phụ thuộc workload).
 
 ### Trả lời mẫu khi phỏng vấn
@@ -12769,7 +12769,7 @@ Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Jav
   topic: 'modern',
   level: 'mid',
   q: 'Phỏng vấn hỏi bạn dùng tính năng mới nào của Java 21; nếu nhắc string templates hay structured concurrency, bạn nên trả lời thế nào để không nói nhầm trạng thái ổn định/preview của chúng?',
-  a: `**Tóm tắt:** Không phải tính năng mới của Java 21 đều ổn định dùng production. Record pattern, pattern matching switch, sequenced collections, virtual thread là TÍNH NĂNG ỔN ĐỊNH (final) từ Java 21. String templates (JEP 430/459) chỉ preview ở Java 21 và 22, rồi bị RÚT hoàn toàn trước JDK 23 — không có JDK chính thức nào có tính này. Structured concurrency (StructuredTaskScope) và ScopedValue còn PREVIEW ở Java 21 (cần bật --enable-preview); ScopedValue chính thức từ Java 25 (JEP 506), StructuredTaskScope vẫn tiền hóa. Trong phỏng vấn, ứng viên nên nhấn mạnh tính năng ổn định đã dùng, và nếu nhắc preview phải nói rõ trạng thái, không khuyến khích production.
+  a: `**Tóm tắt:** Không phải tính năng mới của Java 21 đều ổn định dùng production. Record pattern, pattern matching switch, sequenced collections, virtual thread là TÍNH NĂNG ỔN ĐỊNH (final) từ Java 21. String templates (JEP 430/459) chỉ preview ở Java 21 và 22, rồi bị RÚT hoàn toàn trước JDK 23 — không có JDK chính thức nào có tính này. Structured concurrency (StructuredTaskScope) và ScopedValue còn PREVIEW ở Java 21 (cần bật --enable-preview), chưa khuyến khích production. Trong phỏng vấn, ứng viên nên nhấn mạnh tính năng ổn định đã dùng, và nếu nhắc preview phải nói rõ trạng thái, không khuyến khích production.
 
 ### Cái gì - vì sao cần - hoạt động
 - **Preview feature**: tính năng hoàn chỉnh hơn chưa chốt, có thể thay đổi hoặc bị xóa; biên dịch và chạy cần bật --enable-preview (có lệnh cho phép tính xem trước); class file chỉ chạy trên đúng bản JDK đó.
@@ -12789,7 +12789,7 @@ Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Jav
 - Xem trạng thái JEP (preview/stable) trước khi dùng production; production chỉ dùng API ổn định.
 - Preview là "vay tạm" (tạm thời vay mượn) của JDK, không phải cam kết ổn định.
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Thư viện nội bộ dùng 3 biểu thức string templates sinh câu SQL báo cáo trên JDK 22 preview. CI nâng lên JDK 23 => build fail lỗi preview. Nhóm gỡ --enable-preview, viết lại 12 điểm gọi bằng text block cho phần SQL static và {{String.formatted}} cho tham gia hiển thị, chuyển giá trị động sang PreparedStatement. Mất 2 ngày, sau đó build ổn định trên JDK 21/23 và không còn phụ thuộc preview. Nhóm thêm bước CI grep --enable-preview để chặn tái phạm (làm lại lỗi cũ).
 
 ### Trả lời mẫu khi phỏng vấn
@@ -12841,7 +12841,7 @@ Thư viện nội bộ dùng 3 biểu thức string templates sinh câu SQL báo
 - Dùng JFR (Java Flight Recorder — công cụ ghi sự kiện JVM, đường dẫn trong JDK) để xem sự kiện GC, allocation, pause.
 - Chạy benchmark trên staging với tải dữ liệu đồng với production, so sánh trước/sau đổi GC, chưa chuyển production nếu không có số liệu.
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ kiểm tra đơn hàng cần p99 thấp. Dùng G1, thỉnh thoảng pause GC làm p99 tăng. Thử ZGC non-generational: pause rất thấp nhưng CPU tăng rõ khi allocation rate cao. Nâng lên JDK 21, bật Generational ZGC ({{-XX:+UseZGC -XX:+ZGenerational}}): young generation được thu gom thường xuyên hơn, CPU overhead giảm so với ZGC cũ cùng tải kiểm thử, p99 ổn định hơn. Nhóm còn quan sát GC log, allocation rate và đủ bộ nhớ đủ tránh allocation stall. Quyết định cuối dựa trên dữ liệu JFR/benchmark trên tải gần thực, không theo kỳ vọng lý thuyết.
 
 ### Trả lời mẫu khi phỏng vấn
@@ -13965,7 +13965,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
 Service danh sách user trả 100k dòng: {{entity}} full fetch 50ms + mapping; chuyển sang {{record projection}} chỉ 3 cột → 12ms, memory giảm 4x, {{GC pause}} giảm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng record cho {{DTO}} và read {{projection}} vì bất biến và ít code. Em không dùng record làm {{entity}} vì {{Hibernate}} cần {{no-arg constructor}}, {{mutable state}} để {{dirty check}}, và {{proxy}} subclass cho {{lazy loading}}; record {{final}} và bất biến phá vỡ các yêu cầu này. Với {{projection}}, {{Spring Data JPA}} hỗ trợ {{record constructor projection}}, chỉ fetch cột cần, rất tốt cho {{read-heavy}}. Nếu cần update, em load {{entity}}. Em cẩn thận null field trong {{projection}} và không {{projection}} collection lớn vì {{equals}}/{{hashCode}} tốn."
+"Em dùng record cho {{DTO}} và read {{projection}} vì bất biến, ít boilerplate, và Spring Data JPA hỗ trợ record constructor projection từ phiên bản 3.0: chỉ fetch các cột cần thiết, giảm I/O và bộ nhớ, rất phù hợp với trang đọc nhiều. Em KHÔNG dùng record làm {{entity}} vì {{Hibernate}} cần constructor không tham số để instantiate bằng reflection, cần mutable state để dirty checking theo dõi thay đổi field, và cần tạo proxy subclass cho lazy loading — nhưng record là {{final}} và bất biến, nên phá vỡ mọi yêu cầu này. Nếu cần cập nhật dữ liệu, em load {{entity}} rồi save thay vì dùng {{projection}}. Em cũng cẩn thận với field nullable trong {{projection}} có thể gây NullPointerException ở phía dưới dòng, và tránh {{projection}} chứa collection lớn vì equals/hashCode sẽ duyệt toàn bộ bộ sưu tập, tốn chi phí. Ranh giới rõ ràng: {{entity}} là mutable và track thay đổi, còn {{DTO}}/{{projection}} là chụp ảnh bất biến; trộn lẫn hai cách dễ gây lỗi tinh vi."
 
 > Senior tip: ranh giới rõ ràng: {{entity}} = {{mutable}} + track changes; {{DTO}}/{{projection}} = immutable snapshot. Mixing causes subtle bugs.`,
   follow: [
