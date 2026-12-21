@@ -12586,5 +12586,237 @@ Khi hỏi về đơn bị trùng do retry, tôi trả lời: «Khi mạng chậm
     'Đề xuất xử lý 127 đơn trùng (đánh UNKNOWN, job đối soát, hoàn tiền hoặc chuyển PAID).'
   ],
   tags: ['idempotency', 'retry', 'orderrequest', 'unique-constraint', 'deduplication']
+},
+{
+  id: 'lab-incident-076',
+  category: 'incident',
+  title: 'Chứng chỉ TLS hết hạn ở service nội bộ: thanh toán lỗi 100% từ 07:00',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN có hai service nội bộ viết bằng Spring Boot 3.3 chạy trên JDK 17: **payment-service** (xử lý thanh toán) và **notification-service** (gửi thông báo email/SMS cho khách hàng). Khi khách hàng thanh toán xong, payment-service gọi notification-service qua **{{HTTPS}}** để gửi thông báo xác nhận. {{HTTPS}} là HTTP chạy qua {{TLS}} — giao thức mã hóa kết nối. Mọi kết nối TLS bắt đầu bằng **chuốc tay TLS** (handshake): máy chủ gửi chứng chỉ số của mình, máy khách kiểm tra chứng chỉ đó. **{{Chứng chỉ TLS}}** là tệp số chứa khóa công khai và thời hạn hiệu lực (từ {{NotBefore}} đến {{NotAfter}}), do một **{{CA}}** (cơ quan chứng thực số) ký để những ai tin CA đó sẽ tin chứng chỉ. Máy khách kiểm tra **chuỗi chứng chỉ** từ chứng chỉ của máy chủ lên chứng chỉ CA gốc tin cậy; quy trình gọi là **{{PKIX path validation}}**. Nếu bất kỳ chứng chỉ nào trong chuỗi đã qua ngày hết hạn, Java ném lỗi **{{PKIX path validation failed: CertificateExpiredException}}**.
+
+**Triệu chứng:** Ngày 12/11/2026, từ chính xác **07:00**, log payment-service xuất hiện hàng trăm dòng "PKIX path validation failed: CertificateExpiredException". Tỉ lệ lỗi của luồng **gửi thông báo sau thanh toán** đạt **100%**: khách hàng nhấn thanh toán, tiền bị trừ, đơn ghi FAILED, và không nhận được thông báo xác nhận. Các API khác của payment-service không gọi HTTPS vẫn bình thường. Lúc 08:30 sau khi điều tra và khởi động lại notification-service với chứng chỉ mới, hệ thống hồi phục.
+
+**Dữ liệu thu thập:** Log Spring Boot của payment-service lúc 07:00, cấu hình HTTP client, và lệnh keytool kiểm tra chứng chỉ của notification-service.`,
+  artifacts: [
+    {
+      name: 'payment-service.log',
+      lang: 'text',
+      content: `2026-11-12 06:59:58.110 INFO  [http-nio-8080-exec-5] vn.shopvn.payment.NotificationClient : gọi HTTPS https://notification-service.internal:8443/api/notify user=U-7712 order=ORD-26111201 status=200
+2026-11-12 07:00:02.141 ERROR [http-nio-8080-exec-6] vn.shopvn.payment.NotificationClient : gọi HTTPS https://notification-service.internal:8443/api/notify user=U-7713 order=ORD-26111202 thất bại
+javax.net.ssl.SSLHandshakeException: PKIX path validation failed: java.security.cert.CertPathValidatorException: CertificateExpiredException
+	at java.base/sun.security.validator.PKIXValidator.validate(PKIXValidator.java:303)
+	at java.base/sun.security.ssl.HandshakeContext$CertificateVerify.<init>(HandshakeContext.java:...)
+	at java.base/sun.security.ssl.ClientHandshaker.processMessage(ClientHandshaker.java:...)
+	at java.base/sun.security.ssl.ClientHandshaker.process_message(ClientHandshaker.java:...)
+2026-11-12 07:00:03.510 WARN  [http-nio-8080-exec-6] vn.shopvn.payment.PaymentService : thanh toán order=ORD-26111202 lỗi thông báo, ghi đơn trạng thái FAILED
+2026-11-12 07:00:03.515 WARN  [http-nio-8080-exec-7] vn.shopvn.payment.PaymentService : thanh toán order=ORD-26111203 lỗi thông báo, ghi đơn trạng thái FAILED
+2026-11-12 07:00:03.520 WARN  [http-nio-8080-exec-8] vn.shopvn.payment.PaymentService : thanh toán order=ORD-26111204 lỗi thông báo, ghi đơn trạng thái FAILED
+2026-11-12 08:30:11.002 INFO  [main] vn.shopvn.notification.NotificationApplication : notification-service khởi động lại với chứng chỉ mới notAfter 2027-11-11
+2026-11-12 08:30:15.440 INFO  [http-nio-8080-exec-1] vn.shopvn.payment.NotificationClient : gọi HTTPS https://notification-service.internal:8443/api/notify status=200`
+    },
+    {
+      name: 'keytool-printcert.txt',
+      lang: 'text',
+      content: `$ keytool -printcert -rfc -file notification-service.cer
+...
+Owner: CN=notification-service.internal, O=ShopVN
+Issuer: CN=ShopVN Internal CA, O=ShopVN
+notBefore: Wed Nov 12 00:00:00 ICT 2025
+notAfter: Thu Nov 12 06:59:59 ICT 2026
+...
+`
+    },
+    {
+      name: 'notification-service.yml',
+      lang: 'text',
+      content: `# notification-service (máy chủ TLS)
+server:
+  port: 8443
+  ssl:
+    enabled: true
+    key-store: /etc/ssl/notification-service.p12
+    key-store-password: changeit
+    key-alias: notification-service
+# Chứng chỉ được cấp lúc 00:00:00 ngày 12/11/2025, hết hạn 06:59:59 ngày 12/11/2026
+# (thời gian bất thường, không phải nửa đêm, do đội infra sinh theo lịch bảo trì)`
+    }
+  ],
+  questions: [
+    'Tại sao từ 07:00 mọi gọi HTTPS nội bộ từ payment-service đến notification-service đều lỗi PKIX path validation failed: CertificateExpiredException, trong khi HTTP thông thường vẫn OK?',
+    'Xử lý sự cố ngay thế nào, và làm sao để biết sớm trước 30 ngày khi chứng chỉ sắp hết hạn?'
+  ],
+  hints: [
+    'PKIX path validation là quy trình máy khách xác thực chuỗi chứng chỉ từ máy chủ lên CA gốc; CertificateExpiredException nghĩa là chứng chỉ đã qua ngày hết hạn (NotAfter), Java không còn tin nên từ chối kết nối TLS ngay từ đầu.',
+    'Chứng chỉ TLS có ngày hết hạn in sẵn (NotAfter). Dùng keytool -printcert để xem; Java không tự cảnh báo trước khi hết hạn, nên cần công việc định kỳ kiểm tra và cảnh báo 30 ngày trước.'
+  ],
+  answer: `**Tóm tắt:** Chứng chỉ TLS của notification-service hết hạn lúc 07:00 ngày 12/11/2026. Mọi gọi HTTPS từ payment-service đến notification-service bị từ chối ở bước chuốc tay TLS vì Java không còn tin chứng chỉ đã hết hạn (PKIX path validation failed: CertificateExpiredException). Luồng gửi thông báo sau thanh toán là HTTPS nên lỗi 100%; các API không dùng HTTPS vẫn OK. Sửa bằng cách thay chứng chỉ mới, khởi động lại service để JVM nạp, và thiết lập kiểm tra/cảnh báo ngày hết hạn 30 ngày trước.
+
+### Các thuật ngữ cần biết
+
+- **{{TLS}} (chuốc tay TLS):** giống giai đoạn tra giấy tờ trước khi bắt đầu nói chuyện. Hai bên trao đổi khóa mã hóa và máy chủ xuất trình chứng chỉ để chứng minh danh tính. Chỉ khi chuốc tay thành công thì dữ liệu thực sự được gửi qua kết nối đã mã hóa.
+- **{{Chứng chỉ TLS}}:** tệp số chứa khóa công khai của máy chủ, tên miền, và ngày hết hạn, do CA ký. Giống "căn cước công dân" của máy chủ trên mạng.
+- **{{CA}} (cơ quan chứng thực số):** tổ chức đáng tin ký chứng chỉ. Máy khách tin chứng chỉ của máy chủ vì tin CA đã ký chứng chỉ đó.
+- **{{PKIX path validation}}:** quy trình máy khách đi từ chứng chỉ của máy chủ lên qua các CA trung gian đến CA gốc tin cậy, đồng thời kiểm tra chữ ký và ngày hiệu lực. Nếu bất kỳ bước nào sai (ví dụ hết hạn), kết nối TLS bị từ chối.
+- **{{keystore}} / {{truststore}}:** keystore chứa khóa riêng và chứng chỉ của chính ứng dụng; truststore chứa các CA mà ứng dụng tin tưởng. Java nạp cả hai khi khởi động, không reload tự động trong khi chạy.
+
+### Nguyên nhân gốc
+
+**1. Chuốc tay TLS và kiểm tra chứng chỉ.** Khi payment-service kết nối HTTPS đến notification-service, hai bên thực hiện chuốc tay TLS: máy chủ gửi chứng chỉ công khai, máy khách xác thực. Xác thực kiểm tra chữ ký số của CA và ngày hiệu lực (NotBefore → NotAfter). Nếu ngày hiện tại sau NotAfter, Java coi chứng chỉ không hợp lệ và ném CertificateExpiredException ngay lúc bắt đầu kết nối, trước khi gửi dữ liệu.
+
+**2. Chứng chỉ hết hạn đúng 07:00.** Chứng chỉ của notification-service được cấp với NotAfter là 06:59:59 sáng cùng ngày. Từ 07:00:00, mọi liên lạc HTTPS mới từ payment-service đều thất bại. Vì luồng thanh toán phải gọi notification-service để hoàn tất, tỉ lệ lỗi của luồng này là 100%. HTTP không dùng TLS (ví dụ gọi intern qua HTTP thuần) không cần kiểm tra chứng chỉ nên vẫn OK.
+
+**3. Không có cảnh báo trước.** Java không tự thông báo khi chứng chỉ sắp hết hạn, và không có công việc định kỳ kiểm tra, nên sự cố chỉ được phát hiện khi các kết nối bắt đầu lỗi lúc 07:00.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- payment-service.log: **"2026-11-12 07:00:02.141 ERROR ... javax.net.ssl.SSLHandshakeException: PKIX path validation failed: java.security.cert.CertPathValidatorException: CertificateExpiredException"** — dòng đầu tiên, đúng 07:00.
+- payment-service.log trước 07:00 (06:59:58.110): gọi HTTPS đến notification-service thành công status=200, chứng chỉ chưa hết hạn.
+- keytool-printcert.txt: **"notAfter: Wed Nov 12 06:59:59 ICT 2026"** — ngày hết hạn là một giây trước 07:00, khớp với thời điểm sự cố bắt đầu.
+- Sau 08:30 khi khởi động lại notification-service với chứng chỉ mới: log gọi HTTPS thành công status=200, tỉ lệ lỗi về 0.
+
+### Cách sửa
+
+**Ngay khi sự cố (07:00–08:30):**
+1. Yêu cầu đội điều hành/infra cấp chứng chỉ TLS mới cho notification-service (hoặc gia hạn chứng chỉ hiện tại) với NotAfter trong tương lai xa (ví dụ 1 năm).
+2. Triển khai chứng chỉ mới và **khởi động lại notification-service** để JVM nạp chứng chỉ mới (Java nạp keystore/truststore khi khởi động, không reload tự động khi đang chạy).
+3. Xác minh bằng keytool -printcert và gọi thử lại API thanh toán.
+
+**Dài hạn:**
+1. **Khai báo kiểm tra chứng chỉ:** liệt kê mọi chứng chỉ TLS nội bộ, dịch vụ dùng chúng, và ngày NotAfter.
+2. **Cảnh báo 30 ngày trước hết hạn:** viết script hoặc dùng công cụ giám sát chạy keytool -printcert hoặc kết nối TLS để lấy ngày hết hạn, gửi alert khi còn dưới 30 ngày (còn có thể nhắc 7 ngày và 1 ngày).
+3. **Tự động hóa gia hạn:** nếu dùng nội bộ CA, thiết lập gia hạn tự động (ví dụ cert-manager trên Kubernetes tự gia hạn chứng chỉ, hoặc script cron gọi API CA), tránh gia hạn thủ công mỗi lần.
+4. **Không quên truststore của ứng dụng:** nếu payment-service tự tin chứng chỉ qua truststore riêng, phải nhập chứng chỉ mới vào truststore đó (lệnh keytool -importcert) rồi khởi động lại.
+
+### Phòng ngừa
+
+- Kiểm tra hết hạn chứng chỉ mỗi tuần và cảnh báo khi còn dưới 30 ngày.
+- Ghi lại ngày hết hạn vào tài liệu vận hành của mỗi service, cập nhật khi gia hạn.
+- Khi gia hạn chứng chỉ, luôn khởi động lại service để JVM nạp mới, và gọi thử smoke test sau khi khởi động.
+- Tránh cấp chứng chỉ với thời hạn quá ngắn (ví dụ 7 ngày) trừ khi có hệ thống tự động gia hạn, vì rủi ro hết hạn đột ngột cao.
+
+> Senior tip: Chứng chỉ TLS giống giấy phép kinh doanh — có ngày hết hạn, và hệ thống ngừng hoạt động ngay ngày hết hạn mà không có báo trước từ Java. Mọi service sử dụng HTTPS nội bộ phải có chứng chỉ trong danh sách kiểm tra định kỳ, với cảnh báo ít nhất 30 ngày trước. Khi debug lỗi "PKIX path validation failed", hãy mở chứng chỉ bằng keytool và xem NotAfter trước khi bịa lý do khác.`,
+
+  rubric: [
+    'Chỉ ra nguyên nhân: chứng chỉ TLS của notification-service hết hạn lúc 07:00, Java từ chối chuốc tay TLS và ném PKIX path validation failed: CertificateExpiredException, nên luồng thanh toán dùng HTTPS lỗi 100% trong khi HTTP thuần vẫn OK.',
+    'Dẫn chứng: dòng log CertificateExpiredException lúc 07:00:02, keytool NotAfter là 06:59:59 cùng ngày, và sau khi thay chứng chỉ + khởi động lại thì hệ thống hồi phục.',
+    'Đề xuất cách sửa: cấp chứng chỉ mới, khởi động lại service để JVM nạp, nhập vào truststore nếu cần; và phòng ngừa: khai báo chứng chỉ, cảnh báo 30 ngày trước hết hạn, tự động gia hạn, smoke test sau khởi động.'
+  ],
+  tags: ['tls', 'ssl', 'certificate-expired', 'pkix', 'spring-boot', 'keytool']
+},
+{
+  id: 'lab-incident-077',
+  category: 'incident',
+  title: 'DNS cache của JVM giữ IP cũ sau failover RDS: kết nối từ chối 5 phút sau khi chuyển chủ',
+  level: 'senior',
+  scenario: `**Bối cảnh:** ShopVN dùng cơ sở dữ liệu PostgreSQL trên **AWS RDS** (dịch vụ cơ sở dữ liệu được AWS quản lý thay cho việc tự cài đặt trên máy chủ riêng). RDS dùng một tên miền (DNS) cố định, ví dụ database-1.xxx.ap-southeast-1.rds.amazonaws.com, và tên miền này luôn trỏ về IP của máy chủ chính hiện tại. Khi xảy ra **failover** (chuyển sang máy chủ dự phòng vì máy chủ chính bị hỏng), AWS thay đổi IP mà tên miền trỏ về, nhưng tên miền không đổi. Mặc định, Java lưu kết quả phân giải DNS (tên miền → IP) vào bộ nhớ mãi mãi (thuộc tính {{networkaddress.cache.ttl}} có giá trị -1), nên ứng dụng không hỏi DNS lại sau khi khởi động.
+
+**Triệu chứng:** Ngày 14/11/2026 lúc 08:00, RDS chuyển sang máy chủ dự phòng (failover), IP mới khác IP cũ. Đến **08:05**, log payment-service xuất hiện "Connection refused" kết nối đến IP cũ, và không đủ kết nối trong pool HikariCP. Thanh toán bị gián đoạn khoảng 10 phút cho đến khi khởi động lại payment-service.
+
+**Dữ liệu thu thập:** log ứng dụng lúc 08:05, lệnh dig/nslookup xem IP mới và IP cũ, cấu hình JVM ({{networkaddress.cache.ttl}}) và HikariCP ({{maximum-pool-size}}, {{maxLifetime}}).`,
+  artifacts: [
+    {
+      name: 'payment-service.log',
+      lang: 'text',
+      content: `2026-11-14 08:00:01.002 INFO  [main] vn.shopvn.payment.PaymentApplication : RDS failover event: primary moved to standby
+2026-11-14 08:05:03.210 ERROR [HikariPool-1 connection adder] vn.shopvn.payment.PaymentClient : Connection refused: database-1.xxx.ap-southeast-1.rds.amazonaws.com/10.0.5.21:5432
+2026-11-14 08:05:03.215 WARN  [HikariPool-1 housekeeper] c.z.hikari.HikariPool : payment-pool - Connection is not available, request timed out after 30000ms (total=20, active=20, idle=0, waiting=15)
+2026-11-14 08:05:03.300 ERROR [http-nio-8080-exec-3] vn.shopvn.payment.PaymentService : thanh toán order=ORD-26111401 lỗi kết nối CSDL
+2026-11-14 08:05:03.305 ERROR [http-nio-8080-exec-4] vn.shopvn.payment.PaymentService : thanh toán order=ORD-26111402 lỗi kết nối CSDL
+2026-11-14 08:15:12.004 INFO  [main] vn.shopvn.payment.PaymentApplication : payment-service khởi động lại
+2026-11-14 08:15:15.440 INFO  [HikariPool-1 connection adder] c.z.hikari.HikariPool : payment-pool - Pool started, jdbc:postgresql://database-1.xxx.ap-southeast-1.rds.amazonaws.com:5432/shopvn status=OK`
+    },
+    {
+      name: 'dig-output.txt',
+      lang: 'text',
+      content: `$ dig +short database-1.xxx.ap-southeast-1.rds.amazonaws.com
+10.0.6.44          # IP mới sau failover (lúc 08:05)
+
+$ dig database-1.xxx.ap-southeast-1.rds.amazonaws.com
+...
+;; ANSWER SECTION:
+database-1.xxx.ap-southeast-1.rds.amazonaws.com. 30 IN A 10.0.6.44
+;; Query time: 12 msec
+;; SERVER: 10.0.0.2#53(10.0.0.2)
+
+# trước failover (08:00): 10.0.5.21 (IP cũ, không còn chấp nhận kết nối)`
+    },
+    {
+      name: 'jvm-and-hikari-config.txt',
+      lang: 'text',
+      content: `# application.yml (payment-service)
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+      max-lifetime: 1800000   # 30 phút, mặc định của HikariCP
+
+# Kiểm tra thuộc tính JVM trong container:
+$ java -XshowSettings:properties -version 2>&1 | grep networkaddress
+networkaddress.cache.ttl = -1   # cache DNS mãi mãi, mặc định của JDK`
+    }
+  ],
+  questions: [
+    'Vì sao 5 phút sau failover ứng dụng vẫn kết nối đến IP cũ và nhận Connection refused, trong khi DNS đã trỏ IP mới?',
+    'Sửa thế nào: đặt {{networkaddress.cache.ttl}} và {{maxLifetime}} của Hikari, tại sao phải đặt cả hai?'
+  ],
+  hints: [
+    'Mặc định {{networkaddress.cache.ttl}} của Java là -1: phân giải DNS một lần khi JVM khởi động, sau đó InetAddress giữ IP cũ trong bộ nhớ cho đến khi khởi động lại JVM, không quan trọng DNS đã đổi IP chưa.',
+    'HikariCP giữ kết nối lâu theo {{maxLifetime}} (mặc định 30 phút). Nếu chỉ đổi TTL DNS mà không giảm {{maxLifetime}}, kết nối cũ đến IP cũ vẫn được dùng lại cho đến hết {{maxLifetime}}, nên sau failover vẫn có lỗi trong vài phút.'
+  ],
+  answer: `**Tóm tắt:** RDS failover lúc 08:00 đổi IP của máy chủ cơ sở dữ liệu, nhưng Java mặc định cache kết quả phân giải DNS mãi mãi ({{networkaddress.cache.ttl}} = -1), nên payment-service vẫn kết nối đến IP cũ. Đến 08:05, IP cũ không còn chấp nhận kết nối, log in "Connection refused", và pool Hikari không đủ kết nối mới. Sửa bằng cách đặt TTL DNS ngắn (ví dụ 300 giây) và đặt {{maxLifetime}} của Hikari ngắn hơn TTL DNS, sau đó khởi động lại JVM.
+
+### Các thuật ngữ cần biết
+
+- **{{DNS}}:** danh bạ internet, biến tên miền (database-1.xxx.rds.amazonaws.com) thành địa chỉ IP (10.0.5.21) để máy biết kết nối đến máy chủ nào.
+- **{{Failover}}:** AWS chuyển hoạt động sang máy chủ dự phòng khi máy chủ chính hỏng. Tên miền RDS không đổi, nhưng IP mà tên miền trỏ về thay thành IP máy chủ mới (ví dụ 10.0.6.44).
+- **{{InetAddress}}:** lớp của Java lưu kết quả phân giải DNS. Mặc định nó giữ kết quả mãi mãi theo thuộc tính {{networkaddress.cache.ttl}}; giá trị -1 nghĩa là không bao giờ hỏi DNS lại cho đến khi khởi động lại JVM.
+- **{{HikariCP}}:** nhóm kết nối cơ sở dữ liệu. Ứng dụng mượn kết nối từ nhóm, dùng xong trả lại. {{maxLifetime}} (mặc định 1800000 ms = 30 phút) là thời gian tối đa một kết nối được giữ trước khi Hikari đóng và tạo mới.
+
+### Nguyên nhân gốc
+
+**1. Phân giải DNS là gì.** Khi ứng dụng cần kết nối đến database-1.xxx.ap-southeast-1.rds.amazonaws.com, nó hỏi DNS để lấy địa chỉ IP (ví dụ 10.0.5.21). IP này là địa chỉ thực của máy chủ lưu dữ liệu.
+
+**2. Failover RDS.** Failover là việc AWS chuyển hoạt động sang máy chủ dự phòng khi máy chủ chính gặp sự cố. Tên miền RDS không đổi, nhưng IP mà tên miền trỏ về thay thành IP của máy chủ mới (ví dụ 10.0.6.44).
+
+**3. Java cache DNS mãi mãi theo mặc định.** Lớp {{InetAddress}} của Java lưu kết quả phân giải DNS vào bộ nhớ. Thuộc tính {{networkaddress.cache.ttl}} quy định số giây lưu cache; giá trị -1 nghĩa là lưu mãi mãi. Vì vậy sau khi JVM khởi động, nếu đã phân giải tên miền ra IP cũ, Java sẽ không hỏi DNS lại cho đến khi khởi động lại JVM, dù DNS đã đổi IP.
+
+**4. HikariCP giữ kết nối cũ.** HikariCP là nhóm kết nối cơ sở dữ liệu: ứng dụng mượn kết nối từ nhóm, dùng xong trả lại. {{maxLifetime}} (mặc định 1800000 ms = 30 phút) là thời gian tối đa một kết nối được giữ trước khi Hikari đóng và tạo mới. Sau failover, các kết nối cũ đến IP cũ vẫn còn trong nhóm và được dùng lại, mỗi lần dùng là lỗi Connection refused. Cho đến khi hết {{maxLifetime}}, Hikari mới đóng kết nối cũ, phân giải DNS lại (nếu TTL đã hết) và tạo kết nối đến IP mới.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- payment-service.log: **"2026-11-14 08:05:03.210 ERROR ... Connection refused: database-1.xxx.ap-southeast-1.rds.amazonaws.com/10.0.5.21:5432"** — IP 10.0.5.21 là IP cũ, đúng 5 phút sau failover lúc 08:00.
+- dig-output.txt: **"10.0.6.44"** (IP mới) — DNS đã trỏ IP mới sau failover.
+- jvm-and-hikari-config.txt: **"networkaddress.cache.ttl = -1"** — Java cache DNS mãi mãi.
+- jvm-and-hikari-config.txt: **"maximum-pool-size: 20"** và **"max-lifetime: 1800000"** (30 phút) — kết nối cũ có thể sống tới 30 phút.
+- Sau khi khởi động lại payment-service lúc 08:15: JVM phân giải DNS lại, lấy IP mới 10.0.6.44, kết nối thành công, lỗi mất.
+
+### Cách sửa
+
+**Ngay khi sự cố (08:05–08:15):**
+1. Khởi động lại payment-service để JVM phân giải DNS lại và lấy IP mới.
+2. Nếu không thể khởi động lại ngay, giảm {{networkaddress.cache.ttl}} xuống 60 giây (có thể đặt qua lệnh JVM khi khởi động, không đổi được khi đang chạy) và giảm {{maxLifetime}} của Hikari (ví dụ 240 giây) để kết nối cũ được đóng sớm và tạo mới theo IP mới.
+
+**Dài hạn:**
+1. **Đặt {{networkaddress.cache.ttl}} ngắn:** ví dụ 300 giây (5 phút) hoặc 60 giây. Ghi vào file java.security của JDK ({{networkaddress.cache.ttl=300}}). Với giá trị này, JVM sẽ hỏi DNS lại mỗi 5 phút, sau failover tối đa 5 phút mới lấy IP mới.
+2. **Đặt {{maxLifetime}} của Hikari ngắn hơn TTL DNS:** ví dụ {{max-lifetime: 240000}} (4 phút) khi TTL là 300 giây. Đảm bảo mỗi kết nối bị đóng và tạo lại trước khi cache DNS hết hạn, nên mỗi kết nối mới luôn phân giải DNS và lấy IP mới.
+3. **Kết hợp cả hai:** chỉ đổi TTL mà không giảm maxLifetime thì kết nối cũ vẫn được dùng tới 30 phút; chỉ giảm maxLifetime mà không đổi TTL thì JVM vẫn dùng IP cũ cache. Cả hai phải đi cùng.
+4. **Runbook failover:** khi RDS failover, kiểm tra log ứng dụng xem có lỗi Connection refused đến IP cũ không, và khởi động lại service nếu cần.
+
+### Phòng ngừa
+
+- Ghi {{networkaddress.cache.ttl}} và {{maxLifetime}} vào tài liệu cấu hình của mọi service dùng cơ sở dữ liệu qua tên miền.
+- Thêm alert: lỗi Connection refused đến một IP cụ thể trong 5 phút là nghi ngờ DNS cache cũ.
+- Khi thiết kế hệ thống, nhớ failover RDS đổi IP, nên ứng dụng phải chấp nhận IP mới nhanh (TTL ngắn + maxLifetime ngắn).
+- Khi test trên staging, deliberately failover RDS và quan sát ứng dụng có tự hồi phục hay không.
+
+> Senior tip: Java mặc định không hỏi DNS lại sau khi khởi động, đây là một trong những nguyên nhân ít được nghĩ tới khi sau failover ứng dụng vẫn kết nối đến IP cũ. Luôn đặt {{networkaddress.cache.ttl}} (ví dụ 300 giây) và {{maxLifetime}} của connection pool ngắn hơn TTL DNS. Khi debug lỗi "Connection refused" sau thay đổi cơ sở dữ liệu, hãy chạy dig hoặc nslookup xem DNS đã trả IP mới chưa, rồi so sánh với IP trong log lỗi.`,
+
+  rubric: [
+    'Chỉ ra nguyên nhân: Java mặc định {{networkaddress.cache.ttl = -1}} cache DNS mãi mãi, nên sau failover RDS (IP mới, tên miền không đổi) payment-service vẫn dùng IP cũ, đến 08:05 in Connection refused và pool Hikari không đủ kết nối mới.',
+    'Dẫn chứng: log Connection refused đến IP cũ 10.0.5.21 lúc 08:05, dig trả IP mới 10.0.6.44, {{networkaddress.cache.ttl = -1}}, {{maxLifetime}} 30 phút, và khởi động lại service thì lỗi mất.',
+    'Đề xuất sửa: đặt {{networkaddress.cache.ttl}} ngắn (300 giây), đặt {{maxLifetime}} của Hikari ngắn hơn TTL DNS (ví dụ 4 phút), khởi động lại JVM; giải thích tại sao phải đặt cả hai.',
+    'Phòng ngừa: tài liệu cấu hình, alert Connection refused, test failover trên staging.'
+  ],
+  tags: ['dns', 'failover', 'rds', 'networkaddress.cache.ttl', 'hikari', 'maxlifetime', 'connection-refused']
 }
 );

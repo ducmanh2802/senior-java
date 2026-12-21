@@ -5079,6 +5079,8 @@ window.DATA_INDEX = {
     ["lab-incident-073","incident","Thiếu index trên bảng lớn — truy vấn ORDER BY created_at seq scan 10 triệu dòng, CPU 100%, p99 API 8 giây","senior"],
     ["lab-incident-074","incident","Thundering herd khi cache key sản phẩm hot hết hạn: 3.000 query đồng thời, CPU DB 100%","senior"],
     ["lab-incident-075","incident","Mobile client retry tạo đơn trùng: cùng orderRequestId xuất hiện 3 lần cách 5s khi mạng chậm","senior"],
+    ["lab-incident-076","incident","Chứng chỉ TLS hết hạn ở service nội bộ: thanh toán lỗi 100% từ 07:00","senior"],
+    ["lab-incident-077","incident","DNS cache của JVM giữ IP cũ sau failover RDS: kết nối từ chối 5 phút sau khi chuyển chủ","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
