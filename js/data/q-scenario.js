@@ -8504,7 +8504,7 @@ API tổng hợp đơn hàng gọi 3 dịch vụ, p99 bình thường 300ms. Khi
 
 ### Cách xử lý
 - **KHÔNG** sử dụng {{parallelStream()}} trong request web (HTTP).
-- Nếu cần tính toán song song nặng, sử dụng {{ForkJoinPool}} riêng với số lượng hạn chế, hoặc dời tác vụ sang job nền, không làm đổi luồng luồng web.
+- Nếu cần tính toán song song nặng, sử dụng {{ForkJoinPool}} riêng với số lượng hạn chế, hoặc dời tác vụ sang job nền, không làm đổi luồng web.
 
 ### Ví dụ code
 ~~~java
@@ -8541,8 +8541,8 @@ BigDecimal tong = pool.submit(() -> danhSach.parallelStream()
 Server 8 lớp, nhóm chung 7 luồng; Tomcat 200 luồng. 3 nhân viên cùng xuất báo cáo tính phí 10.000 đơn: 7 luồng nhóm chung bị đầy, 200 luồng Tomcat bị chờ, p99 toàn service từ 150ms lên 8s, CPU 40% (luồng Tomcat đang chờ, không tính toán). Sửa: bỏ parallelStream, tính thuận tự; báo cáo sau đó 1.5s nhưng không ảnh hưởng API khác; hoặc dời sang job nền.
 
 ### Trả lời mẫu khi phỏng vấn
-"parallelStream() dùng ForkJoinPool.commonPool() chung của cả JVM. Khi nhiều request web cùng gọi tính toán nặng, pool bị đầy, luồng Tomcat chờ không nhận request mới, toàn service chậm dù CPU chỉ 40% vì các thread đang block chứ không tính toán. Tôi không dùng parallelStream trong request HTTP. Tính toán tuần tự trong request, hoặc dùng ForkJoinPool riêng giới hạn 4 thread, hoặc dời sang background job. Quy tắc: mã xử lý HTTP không được dùng parallelStream()."
-> Senior tip: quy tắc đơn giản — mã xử lý request HTTP không được sử dụng parallelStream(). Nếu thực sự cần tính toán song song nặng, dùng nhóm luồng riêng với số lượng hạn chế, hoặc dời tác vụ sang job nền, không làm đổi luồng luồng xử lý web.
+"parallelStream() chạy trên ForkJoinPool.commonPool() — nhóm luồng dùng chung của cả JVM, cùng Tomcat và mọi tác vụ khác. Trong request web, nếu nhiều khách gọi tính toán nặng cùng lúc, nhóm chung bị đầy, luồng Tomcat không còn luồng nhận request mới, toàn service chậm dù CPU chỉ 40% vì các thread đang block chờ, không phải tính toán. Điều này gọi là thread starvation: luồng web bị khoá chờ tính toán xong. Tôi không dùng parallelStream trong code xử lý HTTP. Tôi tính toán tuần tự trong request, hoặc nếu thực sự cần song song thì dùng ForkJoinPool riêng với số luồng giới hạn, hoặc dời tác vụ nặng sang job nền. Với 10.000 đơn hàng, tính tuần tự trong request đủ nhanh và không ảnh hưởng API khác; nếu cần xử lý hàng chục nghìn đơn, dời sang batch nền. Quy tắc cấm cứng: mã xử lý request HTTP không được sử dụng parallelStream()."
+> Senior tip: quy tắc đơn giản — mã xử lý request HTTP không được sử dụng parallelStream(). Nếu thực sự cần tính toán song song nặng, dùng nhóm luồng riêng với số lượng hạn chế, hoặc dời tác vụ sang job nền, không làm đổi luồng xử lý web.
 
 `,
   follow: [
@@ -8550,7 +8550,7 @@ Server 8 lớp, nhóm chung 7 luồng; Tomcat 200 luồng. 3 nhân viên cùng x
     'ForkJoinPool.commonPool còn dùng cho việc nào khác trong ứng dụng?',
     'Virtual thread (Java 21) có giải quyết triệt để vấn đề này không?'
   ],
-  tags: ['parallelStream', 'ForkJoinPool', 'doi luong luong', 'CPU', 'Java concurrency']
+  tags: ['parallelStream', 'ForkJoinPool', 'thread-starvation', 'CPU', 'Java concurrency']
 },
 {
   id: 'scenario-142',
@@ -8603,7 +8603,7 @@ Ngân hàng số, khách sửa số điện thoại trong app rồi tải lại 
 | Đọc primary ngắn thời gian sau khi ghi | cân bằng giữa tính mới và tải | cần theo dõi phiên làm việc của từng khách |
 
 ### Trả lời mẫu khi phỏng vấn
-"Read replica lag làm khách thấy dữ liệu cũ sau khi sửa. Tôi ghi trên primary, sau đó trong 5 giây đọc từ primary cho cùng session (read-your-writes), các đọc khác dùng replica. Dữ liệu tiền tệ (số dư, ví) luôn đọc primary, không bao giờ replica. Cách làm: sau khi update, đánh dấu session 'vừa ghi' với TTL 5s, service check flag này để route query. Giảm tải primary vì chỉ 5s đọc primary, còn lại dùng replica."
+"Read replica lag nghĩa là sau khi ghi xong trên primary, bản sao chỉ nhận dữ liệu sau vài giây (hay nhiều phút). Nếu khách sửa số điện thoại rồi tải lại ngay, replica vẫn chưa có dữ liệu mới nên khách thấy số cũ. Tôi ghi trên primary, sau đó trong khoảng ngắn (ví dụ 5 giây) đánh dấu session là 'vừa ghi'; trong khoảng này mọi đọc của khách đều đi đến primary để thấy ngay dữ liệu vừa sửa (read-your-writes consistency). Các đọc khác dùng replica và chấp nhận dữ liệu có thể cũ một vài giây. Dữ liệu tiền tệ (số dư, ví, hạn mức) luôn đọc primary, không bao giờ đọc replica để ra quyết định nghiệp vụ. Cách làm giảm tải primary vì chỉ một phần nhỏ lưu lượng đọc primary trong 5 giây sau mỗi lần sửa, còn lại dùng replica. Em cũng theo dõi replication lag bằng pg_stat_replication để nhận sớm khi replica bị chễm."
 > Senior tip: dữ liệu liên quan tiền (số dư, ví, hạn mức) luôn đọc primary, không bao giờ đọc replica để ra quyết định nghiệp vụ; replica dùng cho báo cáo, thống kê, danh sách sản phẩm chấp nhận dữ liệu cũ một số giây.
 
 `,
@@ -8671,21 +8671,21 @@ public void xuLy(String maDonHang) {
 ~~~
 
 ### Bảng trade-off
-| Phương án | Ưu điểm | Như điểm |
+| Phương án | Ưu điểm | Nhược điểm |
 | Virtual threads + synchronized | Đối với code có sẵn, thay đổi ít | Pinning làm cạn carrier, p99 tăng |
 | Virtual threads + ReentrantLock | Không pinning, sử dụng luồng tốt | Cần sửa code đường nóng |
 | Platform thread pool | Không có vấn đề pinning | Một luồng tốn khoảng 1 MB, số lượng luồng hạn chế |
 
 ### Lỗi hay gặp
-- Sử dụng {{Executors.newVirtualThreadPerTaskExecutor()}} cho tất cả các nhân vụ bao gồm tính toán trong -> không tăng kết quả và có thể làm chênh lệch tài nguyên.
+- Sử dụng {{Executors.newVirtualThreadPerTaskExecutor()}} cho tất cả các nhiệm vụ bao gồm tính toán trong -> không tăng kết quả và có thể làm chênh lệch tài nguyên.
 - Quên coi virtual threads làm tắt call không block -> chúng vẫn block carrier nếu gặp synchronized hoặc I/O nguyên bản.
-- Chưa xem p99, trung bình lát 60ms che được p99 tăng đến giây.
+- Chưa xem p99, trung bình là 60ms che được p99 tăng đến giây.
 
 ### Ví dụ đời thực
-Hệ thống xử lý 500.000 đơn hàng/ngày, bật virtual threads trên Spring Boot 3.2 + Tomcat. p99 từ 60ms lên 3,5 giây giờ cao điểm. Điều tra bằng JFR thấy 88% thời gian luồng ăn ở được dính đến carrier do phương thức {{kiemTraDonHang}} sử dụng {{synchronized}} trên đối tượng validator chung; jstack thấy carrier thread RUNNABLE đang chờ monitor. Sửa: thay bằng {{ReentrantLock}}, tách xử lý trong khối khóa ra ngoài, dùng {{ThreadLocal}} cho formatter. Kết quả: p99 về 75ms, CPU 4 lõi ở ở 35% ở din.
+Hệ thống xử lý 500.000 đơn hàng/ngày, bật virtual threads trên Spring Boot 3.2 + Tomcat. p99 từ 60ms lên 3,5 giây giờ cao điểm. Điều tra bằng JFR thấy 88% thời gian luồng ăn ở được dính đến carrier do phương thức {{kiemTraDonHang}} sử dụng {{synchronized}} trên đối tượng validator chung; jstack thấy carrier thread RUNNABLE đang chờ monitor. Sửa: thay bằng {{ReentrantLock}}, tách xử lý trong khối khóa ra ngoài, dùng {{ThreadLocal}} cho formatter. Kết quả: p99 về 75ms, CPU 4 lõi về 35%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Virtual threads giảm chi phí luồng nhưng không tự động làm ứng dụng nhanh hơn. Khi p99 tăng sau khi bật, tôi nghi ngờ pinning: luồng ảo dính vào carrier vì mã dùng synchronized hoặc I/O nguyên bản, làm cạn số lượng carrier hạn chế. Tôi dùng JFR để bắt sự kiện jdk.ThreadPinning, dùng jstack và top -H để xác định carrier thread nào bị chiếm, rồi thay synchronized bằng ReentrantLock trên đường nóng và tách công việc tính toán nặng ra khỏi virtual thread. Quan trọng là không áp dụng virtual threads cho toàn bộ trước khi đo p99 trước/sau, vì trung bình có thể ẩn dấu hiệu."
+"Virtual threads giảm chi phí luồng nhưng không tự động làm ứng dụng nhanh hơn. Khi p99 tăng sau khi bật, tôi nghi ngờ pinning: luồng ảo dính vào carrier vì mã dùng synchronized hoặc I/O nguyên bản, làm cạn số lượng carrier hạn chế. Tôi dùng JFR để bắt sự kiện jdk.ThreadPinning, dùng jstack và top -H để xác định carrier thread nào bị chiếm, rồi thay synchronized bằng ReentrantLock trên đường nóng và tách công việc tính toán nặng ra khỏi virtual thread. Quan trọng là không áp dụng virtual threads cho toàn bộ trước khi đo p99 trước/sau, vì trung bình có thể ẩn dấu hiệu. Tôi cũng khuyên nên bật virtual threads dần dần, chỉ cho một phần traffic trước, và theo dõi p99 liên tục. Nếu pinning vẫn xảy ra sau khi sửa, có nghĩa là còn mã synchronized hoặc I/O nguyên bản khác cần tìm ra."
 > Senior tip: virtual threads phù hợp nhất với công việc chờ I/O nhiều luồng (gọi DB, gọi API), không phải cho tính toán nặng. Luôn đo p99 và sự kiện pinning trước khi bật cho toàn bộ traffic.`,
 
   follow: [
@@ -8752,7 +8752,7 @@ API tìm kiếm đơn hàng nhận từ khóa 'aaaaaaaaaaaaaaaa!' (16 ký tự a
 | Phương án | Ưu điểm | Như điểm |
 | String.matches() | Ngắn gọn, dễ viết | Biểu hiện regex mỗi lần gọi, chậm, dễ bị ReDoS |
 | Pattern static final | Biểu hiện một lần, nhanh, dễ kiểm tra | Phải xử lý PatternSyntaxException ở khởi tạo |
-| Thưviện RE2J | Thời gian thực dự bao, không bị ReDoS | Thêm phụ thuộc, thì gian tiền xử lý ít phải hơn |
+| Thư viện RE2J | Thời gian thực dự bao, không bị ReDoS | Thêm phụ thuộc, thì gian tiền xử lý ít phải hơn |
 
 ### Lỗi hay gặp
 - Chưa test regex với chuỗi dài không khớp (ví dụ 10.000 ký tự) trước khi công bố.
@@ -8760,8 +8760,8 @@ API tìm kiếm đơn hàng nhận từ khóa 'aaaaaaaaaaaaaaaa!' (16 ký tự a
 - Dùng jstack một lần lần cuối không đủ: vòng vô hạn có thể chạy rất nhẹ, cần dump hai lần cách nhau để xác nhận stack không di chuyển.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi CPU 100% hoàn toàn do một luồng, tôi chính xác như thuật toán: top -H -p PID tìm luồng chạy nổi bật, đổi mã luồng ra thập lục phân bằng printf '%x', sau đó jstack tìm nid tương ứng và xem stack trace — nếu ở java.util.regex.Pattern/Matcher, đó là ReDoS; nếu ở vòng lặp của ứng dụng, đó là vòng vô hạn. Sửa bằng biểu diễn regex một lần, tránh mẫu lặp nhau, giới hạn độ dài đầu vào, và thêm điều kiện dừng bước cho vòng lặp. Để phát hiện sớm, em test regex với đầu vào địch đề dài 10.000 ký tự không khớp trước khi công bố."
-> Senior tip: luôn test regex với chuỗi đầu vào địch đề (adversarial) dài 10.000 ký tự không khớp trước khi công bố, và giới hạn độ dài đầu vào ở api gateway; một regex xấu một duy nhất có thể đánh hết hết tất cả core.`,
+"Khi CPU 100% hoàn toàn do một luồng, tôi chính xác như thuật toán: top -H -p PID tìm luồng chạy nổi bật, đổi mã luồng ra thập lục phân bằng printf '%x', sau đó jstack tìm nid tương ứng và xem stack trace — nếu ở java.util.regex.Pattern/Matcher, đó là ReDoS; nếu ở vòng lặp của ứng dụng, đó là vòng vô hạn. Sửa bằng biểu diễn regex một lần, tránh mẫu lặp nhau, giới hạn độ dài đầu vào, và thêm điều kiện dừng bước cho vòng lặp. Để phát hiện sớm, em test regex với đầu vào địch đề dài 10.000 ký tự không khớp trước khi công bố. Tôi cũng khuyên triển khai giới hạn độ dài đầu vào ở API gateway, chặn request quá dài trước khi tới ứng dụng, và cấu hình cảnh báo CPU cao để phát hiện sớm thay vì chờ khách báo lỗi."
+> Senior tip: luôn test regex với chuỗi đầu vào địch đề (adversarial) dài 10.000 ký tự không khớp trước khi công bố, và giới hạn độ dài đầu vào ở api gateway; một regex xấu một duy nhất có thể đánh hết tất cả core.`,
 
   follow: [
     'Biet regex nao de bi ReDoS khong can chay thu?',
@@ -8822,7 +8822,7 @@ Dịch vụ nhận file từ khách hàng, mỗi file tách thành 100 khối, m
 - -Xss lớn (kích thước ngăn xếp) tăng bộ nhớ mỗi luồng nhưng không cần thiết cho việc I/O.
 
 ### Trả lời mẫu khi phỏng vấn
-"OOMKilled mã 137 là hết bộ nhớ của container, không phải hết heap của Java; nếu heap còn trong nhưng container vẫn hết RAM, bộ nhớ native là nguyên cớ cần nghĩ đầu tiên. Mẫu thường gặp là hàng nghìn luồng platform, mỗi luồng chiếm khoảng 1 MB ngăn xếp native, các luồng này không do garbage collection quản lý. Em chẩn đoán bằng top -H đếm luồng, /proc/PID/status xem số lượng, jstack đếm luồng Java, và jcmd VM.native_memory xem mục Thread tăng dần. Sửa bằng pool cố định, xóa ThreadLocal trong finally, và dùng virtual threads cho việc chờ I/O Java 21. Nếu nghi metaspace, em có thể thêm -XX:MaxMetaspaceSize và kiểm tra lớp được tải lên."
+"OOMKilled mã 137 là hết bộ nhớ của container, không phải hết heap của Java; nếu heap còn trong nhưng container vẫn hết RAM, bộ nhớ native là nguyên cớ cần nghĩ đầu tiên. Mẫu thường gặp là hàng nghìn luồng platform, mỗi luồng chiếm khoảng 1 MB ngăn xếp native, các luồng này không do garbage collection quản lý. Em chẩn đoán bằng top -H đếm luồng, /proc/PID/status xem số lượng, jstack đếm luồng Java, và jcmd VM.native_memory xem mục Thread tăng dần. Sửa bằng pool cố định, xóa ThreadLocal trong finally, và dùng virtual threads cho việc chờ I/O Java 21. Nếu nghi metaspace, em có thể thêm -XX:MaxMetaspaceSize và kiểm tra lớp được tải lên. Em cũng khuyên đặt giới hạn bộ nhớ container cao hơn heap Xmx khoảng 25%, để còn dư cho metaspace, ngăn xếp luồng và bộ nhớ trực tiếp. Một pod Xmx 1 GB với giới hạn 1 GB sẽ bị OOMKilled trong giờ cao điểm."
 
 > Senior tip: quy tắc cấp bộ nhớ JVM trên container: giới hạn container = heap x 1,25 + bộ đệm cho metaspace, ngăn xếp luồng và bộ nhớ trực tiếp (Netty, v.v.). Một pod Xmx 1 GB với giới hạn 1 GB sẽ bị OOMKilled trong giờ cao điểm.`,
 
@@ -8890,9 +8890,9 @@ try (Connection conn = ds.getConnection();
 - Nạp toàn bộ kết quả vào List thì List bị danh dài, GC liên tục.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi dữ liệu tăng nhưng batch chậm gấp 5 lần, nghi nguyên cớ ở chi phí siêu tuyến tính: N+1 hay full table scan. Em so sánh thời gian chạy với số lượng dữ liệu, dùng EXPLAIN ANALYZE để thấy Seq Scan, dùng pg_stat_statements để tìm truy vấn chạy nhiều nhất, và jstat để xem GC. Sửa bằng thêm chỉ mục, đổi truy vấn N+1 thành JOIN một câu, đọc theo con trỏ fetchSize không nạp hết vào RAM, và xử lý theo lô nhỏ. Để kiểm tra, em dùng k6 hoặc Gatling với dữ liệu kích thước production thay vì staging dữ liệu ít."
+"Khi dữ liệu tăng nhưng batch chậm gấp 5 lần, nghi nguyên cớ ở chi phí siêu tuyến tính: N+1 hay full table scan. Em so sánh thời gian chạy với số lượng dữ liệu, dùng EXPLAIN ANALYZE để thấy Seq Scan, dùng pg_stat_statements để tìm truy vấn chạy nhiều nhất, và jstat để xem GC. Sửa bằng thêm chỉ mục, đổi truy vấn N+1 thành JOIN một câu, đọc theo con trỏ fetchSize không nạp hết vào RAM, và xử lý theo lô nhỏ. Để kiểm tra, em dùng k6 hoặc Gatling với dữ liệu kích thước production thay vì staging dữ liệu ít. Tôi cũng khuyên thiết lập cảnh báo khi thời gian chạy batch vượt ngưỡng cho phép, chạy thử trên dữ liệu gần production trước khi đưa vào production thực sự, và theo dõi GC logs để phát hiện sớm vấn đề chi phí siêu tuyến tính."
 
-> Senior tip: batch xử lý dữ liệu lớn cần kiểm tra với dữ liệu thực tế hoặc sao y production, không được chin thử trên staging với dữ liệu ít; chi phí O(n^2) với dữ liệu nhỏ rất nhanh mà với dữ liệu lớn thang hết.`,
+> Senior tip: batch xử lý dữ liệu lớn cần kiểm tra với dữ liệu thực tế hoặc sao chép production, không được chỉ thử trên staging với dữ liệu ít; chi phí O(n^2) với dữ liệu nhỏ rất nhanh mà với dữ liệu lớn chậm rõ rệt.`,
 
   follow: [
     'Khác biệt giữa OFFSET và con trỏ (keyset) xử lý batch dữ liệu lớn?',
@@ -8948,12 +8948,12 @@ Sàn bán hàng chuyển server từ UTC+7 sang UTC. Báo cáo doanh thu ngày 2
 | DATE | An toàn cho ngày sinh, ngày hợp đồng | Không lưu giờ, không dùng cho giao dịch |
 
 ### Lỗi hay gặp
-- Chuyển đổi ngày tháng ở từng thinh máy với mặc định khác nhau -> kết quả không điện tử.
+- Chuyển đổi ngày tháng ở từng thành phần với mặc định khác nhau -> kết quả không nhất quán.
 - Dùng java.util.Date hoặc java.util.Calendar cũ (đối tượng, thiết kế cũ) thay vì java.time.
 - Cho người dùng nhập LocalDateTime trong form không kèm múi giờ -> không biết thời điểm thực sự.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi chuyển server và báo cáo ngày bị sai, em nghi nguyên cớ ở sử dụng LocalDateTime hoặc ZoneId.systemDefault() — máy chủ mới có múi giờ khác nhau với cũ, và ngày UTC không trùng với ngày địa phương của khách. Em lưu tất cả thời điểm sự kiện bằng Instant cột TIMESTAMPTZ, chỉ quy đổi sang múi giờ của khách hàng (lưu trong hồ sơ) lúc hiển thị và tính ngày nghiệp vụ. Code máy chủ không bao giờ gọi ZoneId.systemDefault(). Job báo cáo chạy theo múi giờ cố định (ví dụ Asia/Ho_Chi_Minh) thay đổi giờ server. Với form nhập giờ, em bắt buộc chọn múi giờ rõ ràng thay thay giá trị trong trọ."
+"Khi chuyển server và báo cáo ngày bị sai, em nghi nguyên cớ ở sử dụng LocalDateTime hoặc ZoneId.systemDefault() — máy chủ mới có múi giờ khác nhau với cũ, và ngày UTC không trùng với ngày địa phương của khách. Em lưu tất cả thời điểm sự kiện bằng Instant cột TIMESTAMPTZ, chỉ quy đổi sang múi giờ của khách hàng (lưu trong hồ sơ) lúc hiển thị và tính ngày nghiệp vụ. Code máy chủ không bao giờ gọi ZoneId.systemDefault(). Job báo cáo chạy theo múi giờ cố định (ví dụ Asia/Ho_Chi_Minh) thay đổi giờ server. Với form nhập giờ, em bắt buộc chọn múi giờ rõ ràng và điền múi giờ vào form. Tôi cũng khuyên lưu cả múi giờ của khách hàng trong hồ sơ, chứ không chỉ lưu múi giờ của thiết bị họ dùng, vì thiết bị có thể thay đổi múi giờ khi du lịch. Và tránh lưu ngày sinh hoặc ngày hợp đồng dưới dạng Instant, dùng DATE cho những giá trị đó."
 
 > Senior tip: trước khi chọn kiểu cột thời gian, hỏi 'giá trị này là thời điểm sự kiện đã xảy ra chỉ là ngày trên lịch?'. Nếu là thời điểm sự kiện (đặt hàng, thanh toán, ghi log), dùng Instant + TIMESTAMPTZ; nếu chỉ cần ngày (ngày sinh, ngày ký hợp đồng), DATE đủ và an toàn hơn.`,
 
@@ -9021,7 +9021,7 @@ Dịch vụ thanh toán 10 pod, deploy lúc 14:00, khách nhận 200–400 lỗi
 - Grace period ngắn hơn request dài nhất (ví dụ gọi ngân hàng 15 giây): bị SIGKILL giữa chính xử lý.
 
 ### Trả lời mẫu khi phỏng vấn
-"502 sau deploy có ba nghịch lý chính: kết nối keep-alive của client vẫn được đến pod đã nhận SIGTERM, pod mới sẵn sàng trước khi warm-up xong để request đầu timeout, và grace period ngắn hơn request dài nhất bị SIGKILL giữa chính. Em xác minh bằng access log gateway, log SIGTERM của pod cũ, và thời gian readiness của pod mới. Sửa bằng preStop drain, server.shutdown=graceful với timeout lớn hơn nhất request, grace period bao trùm preStop và shutdown, readiness chỉ UP sau warm-up, maxUnavailable: 0, và client retry có idempotency key để không lỗi request nếu cần gửi lại."
+"502 sau deploy có ba nghịch lý chính: kết nối keep-alive của client vẫn được đến pod đã nhận SIGTERM, pod mới sẵn sàng trước khi warm-up xong để request đầu timeout, và grace period ngắn hơn request dài nhất bị SIGKILL giữa chính. Em xác minh bằng access log gateway, log SIGTERM của pod cũ, và thời gian readiness của pod mới. Sửa bằng preStop drain, server.shutdown=graceful với timeout lớn hơn nhất request, grace period bao trùm preStop và shutdown, readiness chỉ UP sau warm-up, maxUnavailable: 0, và client retry có idempotency key để không lỗi request nếu cần gửi lại. Tôi cũng khuyên cấu hình load balancer idle timeout nhỏ hơn grace period, và kiểm tra rollback trước giờ deploy để đảm bảo đường quay lui chạy được khi cần. Với dịch vụ gọi ngân hàng p99.9 15 giây, em đặt shutdown timeout 40 giây và grace 60 giây."
 
 > Senior tip: con số grace period phải tính từ request dài nhất chấp nhận hoàn tất, không chọn số lớn; với dịch vụ gọi ngân hàng p99.9 15 giây, em đặt shutdown timeout 40 giây và grace 60 giây.`,
 
