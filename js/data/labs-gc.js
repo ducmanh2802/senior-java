@@ -13954,4 +13954,316 @@ GC log cho heap ~1,41–1,68 GB / 2 GB, young GC 12–16 ms, không Full GC. Hea
   ],
   tags: ['oomkilled', 'container', 'native-memory', 'thread-stack', 'executor', 'jstack', 'nmt', 'kubernetes', 'jdk17']
 },
+{
+  id: 'lab-gc-076',
+  category: 'gc',
+  title: 'G1 Concurrent Mode Failure: đánh dấu đồng thời không kịp allocation rate, lùi về Full GC stop-the-world',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống thanh toán **PayCore**, service **checkout-api** (Spring Boot 3.2, JDK 17.0.10, G1 GC, {{-Xms16g -Xmx16g -XX:+UseG1GC}}), pod 8 vCPU, memory limit 32Gi. Xử lý thanh toán flash sale, mỗi giao dịch tạo nhiều đối tượng tạm: PaymentDTO, TransactionEvent, FraudCheckContext. Allocation rate bình thường ~2 GB/s, trong đợt cao điểm lên **8–10 GB/s**.
+**Triệu chứng:** Từ **10:00 ngày 20/01/2027**, p99 checkout tăng từ 200 ms lên **6–8 giây**, GC log ghi **Pause Full (Concurrent Mode Failure)** mỗi 2–3 phút, mỗi lần 3–5 giây. Heap sau GC ổn định ~10 GB, không tăng dần, không OOM. Dev nghi "memory leak" và đề xuất tăng heap 32 GB.
+**Dữ liệu thu thập:** GC log (unified logging), JFR allocation profile, mã nguồn {{CheckoutService}}.`,
+  artifacts: [
+    {
+      name: 'gc-concurrent-mode-failure.log',
+      lang: 'text',
+      content: `[2027-01-20T10:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.10+7 (release)
+[2027-01-20T10:00:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2027-01-20T10:00:00.012+0700][0.012s][info][gc,init] Memory: 32768M
+[2027-01-20T10:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 16G
+[2027-01-20T10:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 16G
+... (young GC bình thường trước 10:00) ...
+[2027-01-20T10:05:00.100+0700][300.100s][info][gc] GC(100) Pause Young (Normal) (G1 Evacuation Pause) 14000M->10000M(16384M) 12.400ms
+[2027-01-20T10:05:10.200+0700][310.200s][info][gc] GC(101) Concurrent Mark Start 10000M->10000M(16384M)
+[2027-01-20T10:05:30.500+0700][330.500s][info][gc] GC(101) Concurrent Mark interrupted by allocation failure
+[2027-01-20T10:05:31.000+0700][331.000s][info][gc] GC(102) Pause Full (Concurrent Mode Failure) 16000M->10200M(16384M) 3600.440ms
+... (lặp lại: Concurrent Mark Start -> interrupted -> Full GC Concurrent Mode Failure mỗi 2-3 phút) ...`
+    },
+    {
+      name: 'jfr-allocation-checkout.txt',
+      lang: 'text',
+      content: `$ jcmd 1 JFR.start duration=60s filename=/tmp/checkout.jfr settings=profile   # lúc 10:05
+$ jfr print --events jdk.ObjectAllocationSample /tmp/checkout.jfr | head -20
+
+jdk.ObjectAllocationSample {
+  objectClass = vn.paycore.checkout.PaymentDTO
+  weight = 1.2 KB
+  eventThread = "http-nio-8080-exec-42"
+  stackTrace = [
+    vn.paycore.checkout.CheckoutService.process(CheckoutService.java:58)
+    ...
+  ]
+}
+
+jdk.ObjectAllocationSample {
+  objectClass = vn.paycore.checkout.TransactionEvent
+  weight = 800 bytes
+  eventThread = "http-nio-8080-exec-42"
+  stackTrace = [
+    vn.paycore.checkout.CheckoutService.process(CheckoutService.java:59)
+    ...
+  ]
+}
+
+# Tổng hợp: allocation rate ~9 GB/s trong đợt cao điểm
+# Concurrent marking speed ước tính ~4-5 GB/s (không kịp allocation rate)
+# IHOP (Initiating Heap Occupancy Percent) mặc định 45% -> 16GB * 45% = 7.2GB, đánh dấu bắt đầu khi old gen ~7.2GB`
+    },
+    {
+      name: 'CheckoutService.java',
+      lang: 'text',
+      content: `package vn.paycore.checkout;
+
+@Service
+public class CheckoutService {
+
+    public PaymentResult process(PaymentRequest req) {
+        // Mỗi giao dịch tạo nhiều đối tượng tạm, vòng đời ngắn nhưng tốc độ tạo cực cao
+        PaymentDTO dto = new PaymentDTO(req);
+        TransactionEvent evt = new TransactionEvent(dto);
+        FraudCheckContext ctx = new FraudCheckContext(req, dto);
+
+        // Xử lý fraud check (có thể gọi external service)
+        FraudResult fraud = fraudService.check(ctx);
+
+        PaymentResult result = paymentGateway.charge(req, fraud);
+
+        // Gửi sự kiện sau khi thanh toán
+        eventPublisher.publish(evt);
+
+        return result;
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao G1 lại lùi về Pause Full (Concurrent Mode Failure) dù heap sau GC ổn định ~10 GB và không OOM?',
+    'Dẫn chứng từ GC log: Concurrent Mark Start -> Concurrent Mark interrupted by allocation failure -> Pause Full (Concurrent Mode Failure), giải thích chuỗi này có ý nghĩa gì.',
+    'Tăng heap 32 GB có giải quyết gốc không? Giải thích tại sao.'
+  ],
+  hints: [
+    'Concurrent Mark Start nghĩa là G1 bắt đầu đánh dấu old generation đồng thời với ứng dụng chạy. Nếu allocation rate quá cao, vùng heap sạch cạn kiệt trước khi marking kết thúc.',
+    'Concurrent Mark interrupted by allocation failure: G1 không tìm đủ vùng trống để cấp phát trong khi đang đánh dấu đồng thời, buộc phải dừng toàn bộ ứng dụng (Full GC) để hoàn tất marking và dọn rác.',
+    'Heap sau GC ổn định ~10 GB chứng minh không phải leak, là live set hợp lý. Vấn đề là allocation rate quá cao so với tốc độ marking.'
+  ],
+  answer: `**Tóm tắt:** Service checkout tạo allocation rate cực cao (8–10 GB/s) trong đợt flash sale. G1 bắt đầu concurrent marking (đánh dấu old gen đồng thời với ứng dụng chạy), nhưng marking không kịp theo kịp tốc độ cấp phát. Khi vùng heap đã đánh dấu cạn kiệt trước khi marking hoàn tất, G1 bị gián đoạn (Concurrent Mark interrupted by allocation failure) và lùi về Pause Full (Concurrent Mode Failure) stop-the-world, pause 3–5 giây, p99 checkout 6–8 giây. Heap sau GC ổn định ~10 GB (không tăng dần) chứng minh không phải memory leak, là live set hợp lý. Sửa gốc: giảm allocation rate (ít đối tượng tạm hơn), hoặc tăng heap để marking có nhiều không gian hơn, hoặc cân nhắc ZGC không có full GC fallback. Tăng heap 32 GB chỉ trì hoãn, không chữa gốc vì allocation rate vẫn vượt quá marking speed.
+
+### Nguyên nhân gốc: Concurrent Mark không kịp allocation rate
+
+G1 khác Parallel GC: nó đánh dấu old generation trong luồng nền (concurrent) khi ứng dụng vẫn chạy, thay vì dừng toàn bộ ứng dụng. Tuy nhiên:
+1. Concurrent Mark Start: G1 bắt đầu đánh dấu khi old gen đạt IHOP (mặc định 45% heap).
+2. Trong lúc đánh dấu, ứng dụng tiếp tục cấp phát đối tượng mới.
+3. Nếu allocation rate (8–10 GB/s) cao hơn tốc độ marking (~4–5 GB/s), vùng heap sạch cạn kiệt trước khi marking xong.
+4. G1 đánh dấu concurrent marking bị gián đoạn: {{Concurrent Mark interrupted by allocation failure}}.
+5. Lùi về Full GC stop-the-world: {{Pause Full (Concurrent Mode Failure)}} để hoàn tất marking và dọn rác, pause 3–5 giây.
+
+### Dẫn chứng artifact
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{GC(101) Concurrent Mark Start}} | G1 bắt đầu đánh dấu đồng thời với ứng dụng |
+| GC log | {{GC(101) Concurrent Mark interrupted by allocation failure}} | Marking bị gián đoạn vì allocation quá nhanh |
+| GC log | {{GC(102) Pause Full (Concurrent Mode Failure) ... 3600.440ms}} | Full GC stop-the-world 3,6 giây, lặp lại mỗi 2-3 phút |
+| GC log | Heap sau GC ~10GB ổn định | Không phải memory leak, là live set |
+| JFR | Allocation rate ~9 GB/s, top là PaymentDTO/TransactionEvent từ CheckoutService | Allocation rate vượt quá marking speed |
+
+### Tăng heap 32 GB có giải quyết gốc? KHÔNG.
+
+- Heap lớn hơn cho marking nhiều không gian hơn, nhưng allocation rate 8–10 GB/s vẫn vượt quá marking speed.
+- Concurrent marking vẫn bị gián đoạn, Full GC vẫn xảy ra, chỉ khác thời điểm.
+- Full GC trên heap 32 GB: quét và nén 32 GB, pause **6-8 giây**, lâu hơn heap 16 GB.
+
+### Sửa ngắn hạn
+
+1. Giảm allocation rate: tái sử dụng đối tượng, tránh tạo DTO/event tạm trong đường dẫn nóng.
+2. Tăng IHOP cho phép marking bắt đầu sớm hơn: {{-XX:InitiatingHeapOccupancyPercent=30}} (mặc định 45%), đánh dấu bắt đầu sớm hơn để hoàn tất trước khi heap cạn kiệt.
+3. Tăng concurrent marking threads: {{-XX:ConcGCThreads=6}} để marking nhanh hơn.
+
+### Sửa dài hạn
+
+1. Giảm allocation rate gốc: tối ưu code tạo ít đối tượng tạm hơn, dùng object pool cho PaymentDTO/TransactionEvent.
+2. Cân nhắc chuyển sang ZGC: không có Full GC fallback, pause dưới 1 ms, nhưng cần JDK 17+ và đo throughput/CPU.
+3. Load test trước khi thay đổi GC trên production.
+
+### Phòng ngừa
+
+- Alert khi GC log có {{Pause Full (Concurrent Mode Failure)}} → dấu hiệu marking không kịp allocation rate.
+- Theo dõi concurrent mark duration và số lần interrupted cycles.
+- Theo dõi allocation rate: > 5 GB/s liên tục là cảnh báo sớm cho G1 concurrent marking.
+- Code review: tránh tạo đối tượng lớn/tạm trong đường dẫn nóng với G1.
+
+> Senior tip: Concurrent Mode Failure là "cái chết yên lặng" thứ hai của G1 (sau Promotion failed). Khi marking không kịp allocation rate, G1 bỏ qua tối ưu hóa concurrent và lùi về Full GC stop-the-world. Heap không đầy, không OOM, nhưng pauseFull vẫn xảy ra. Quy tắc: đọc dòng {{Concurrent Mark interrupted by allocation failure}} trong GC log — nếu thấy nó, vấn đề là allocation rate quá cao, không phải heap nhỏ.`,
+  rubric: [
+    'Phân biệt đúng: Concurrent Mode Failure do concurrent marking không kịp allocation rate, không phải heap leak hay Allocation Failure thông thường.',
+    'Dẫn chứng GC log: chuỗi Concurrent Mark Start -> interrupted by allocation failure -> Pause Full (Concurrent Mode Failure), pause 3-5 giây, lặp lại.',
+    'Chứng minh không leak: heap sau GC ~10GB ổn định, không tăng dần theo thời gian.',
+    'Đề xuất sửa đúng: giảm allocation rate, tăng IHOP sớm hơn, tăng ConcGCThreads, dài hạn cân nhắc ZGC; giải thích tăng heap 32GB chỉ trì hoãn.',
+    'Phòng ngừa có alert Pause Full (Concurrent Mode Failure), theo dõi allocation rate và interrupted cycles.'
+  ],
+  tags: ['g1', 'concurrent-mode-failure', 'concurrent-mark', 'allocation-rate', 'full-gc', 'ihop', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-077',
+  category: 'gc',
+  title: 'Direct ByteBuffer rò rỉ: pod OOMKilled dù heap 1,2 GB / 4 GB, native memory vượt limit',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **file-upload** (Spring Boot 3.2, JDK 17.0.10, G1, {{-Xms4g -Xmx4g}}), pod 2 vCPU, memory limit 8Gi. API upload file lớn dùng {{java.nio.channels.FileChannel.transferTo}} để stream file từ request đến hệ thống lưu trữ. Mỗi upload tạo DirectByteBuffer (bộ nhớ ngoài heap) để đệm dữ liệu, nhưng không gọi {{cleaner.clean()}} hoặc không dùng try-with-resources, direct memory tích lũy. Xử lý khoảng 50 upload/giây, mỗi file 5–10 MB.
+**Triệu chứng:** Từ **14:30 ngày 05/02/2027**, pod sử dụng RAM tăng dần, đạt 7,8 GiB / 8 GiB limit. Heap chỉ ~1,2 GB / 4 GB (30%), không Full GC, không OutOfMemoryError trong log JVM. Lúc **15:15**, pod bị OOMKilled (exit 137), restart 6 lần. kubectl describe pod: OOMKilled, anon-rss cao. Dev nghĩ "heap không đủ" và đề xuất tăng heap 8 GB.
+**Dữ liệu thu thập:** GC log, jcmd VM.native_memory detail, cgroup memory.current/max, mã nguồn {{FileUploadService}}.`,
+  artifacts: [
+    {
+      name: 'gc-file-upload.log',
+      lang: 'text',
+      content: `[2027-02-05T14:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.10+7 (release)
+[2027-02-05T14:00:00.012+0700][0.012s][info][gc,init] CPUs: 2 total, 2 available
+[2027-02-05T14:00:00.012+0700][0.012s][info][gc,init] Memory: 8192M
+[2027-02-05T14:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 4G
+[2027-02-05T14:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 4G
+... (young GC bình thường, heap sau GC ~1.2 GB, không Full GC) ...
+[2027-02-05T14:30:00.100+0700][1800.100s][info][gc] GC(500) Pause Young (Normal) (G1 Evacuation Pause) 1400M->1100M(4096M) 8.200ms
+[2027-02-05T14:45:00.200+0700][2700.200s][info][gc] GC(600) Pause Young (Normal) (G1 Evacuation Pause) 1450M->1150M(4096M) 8.500ms
+... (không có Pause Full, heap ổn định ~1.2 GB) ...`
+    },
+    {
+      name: 'nmt-file-upload.txt',
+      lang: 'text',
+      content: `$ jcmd 1 VM.native_memory detail
+Total: 7890 MB (committed)
+- Java Heap (committed): 1200 MB
+- Class: 240 MB
+- Thread: 40 MB
+- Code: 180 MB
+- GC: 100 MB
+- Internal: 80 MB
+- Direct buffers: 5800 MB  <-- direct memory chiếm 5,8 GB
+- Other: 250 MB
+
+# Direct buffers tăng từ 200 MB (14:00) lên 5800 MB (15:15)
+# Tổng committed 7890 MB > limit 8 GiB (8192 MB) với phần còn lại của hệ thống -> OOMKilled`
+    },
+    {
+      name: 'cgroup-k8s.txt',
+      lang: 'text',
+      content: `$ cat /sys/fs/cgroup/memory.current
+7890000000
+$ cat /sys/fs/cgroup/memory.max
+8589934592
+
+$ kubectl describe pod file-upload-7d9f8c6b5-x2lp9
+...
+Last State: Terminated
+  Reason: OOMKilled
+  Exit Code: 137
+...
+Restart Count: 6
+
+[ 1234.56] Memory cgroup out of memory: Killed process 12345 (java) total-vm=15000000kB, anon-rss=7450000kB, file-rss=...`
+    },
+    {
+      name: 'FileUploadService.java',
+      lang: 'text',
+      content: `package vn.fileupload.service;
+
+@Service
+public class FileUploadService {
+
+    public void upload(MultipartFile file, String destination) throws IOException {
+        // Tạo DirectByteBuffer cho mỗi upload, không giải phóng
+        FileChannel src = file.getInputStream().getChannel();
+        FileChannel dst = FileChannel.open(Path.of(destination), StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+
+        // DirectByteBuffer 8 MB, không gọi cleaner.clean()
+        ByteBuffer buffer = ByteBuffer.allocateDirect(8 * 1024 * 1024);
+        while (src.read(buffer) > 0) {
+            buffer.flip();
+            dst.write(buffer);
+            buffer.compact();
+        }
+        // buffer không được clean, direct memory tích lũy
+        src.close();
+        dst.close();
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao heap chỉ ~1,2 GB / 4 GB và không Full GC nhưng pod lại OOMKilled exit 137? Nguyên nhân gốc là gì?',
+    'Dẫn chứng từ NMT, cgroup và GC log: Direct buffers 5800 MB, memory.current > memory.max, heap ổn định.',
+    'Bạn sửa thế nào? Tăng heap hoặc tăng memory limit có giải quyết gốc không? Cần try-with-resources, cleaner.clean() và giới hạn direct memory thế nào?'
+  ],
+  hints: [
+    'Heap 1,2 GB / 4 GB và không Full GC; OOMKilled exit 137 thường là native/container memory, không phải heap. Đọc NMT và cgroup trước.',
+    'Direct buffers 5800 MB trong NMT: mỗi upload tạo 8 MB direct buffer, 50 upload/giây → 400 MB/s, tích lũy vì không giải phóng.',
+    'Direct memory nằm ngoài heap, GC không thu hồi được. Cần gọi {{cleaner.clean()}} trên buffer hoặc dùng try-with-resources, đồng thời đặt {{-XX:MaxDirectMemorySize}} làm bảo hộ.'
+  ],
+  answer: `**Tóm tắt:** Service upload tạo DirectByteBuffer 8 MB cho mỗi file upload qua {{FileChannel.transferTo}}, nhưng không giải phóng direct memory. Direct memory nằm ngoài heap Java, GC không thu hồi được. Với 50 upload/giây × 8 MB = 400 MB/s direct memory tích lũy, đạt 5,8 GB trong vài phút. Tổng memory committed 7,89 GB vượt limit container 8 GiB, kernel OOMKilled exit 137. Heap chỉ 1,2 GB / 4 GB, không Full GC → không phải heap issue. Sửa gốc: gọi {{cleaner.clean()}} trên DirectByteBuffer sau khi dùng, hoặc dùng try-with-resources, đồng thời đặt {{-XX:MaxDirectMemorySize}} làm bảo hộ. Tăng heap không giúp direct memory OOM.
+
+### Nguyên nhân gốc: DirectByteBuffer không được giải phóng, direct memory tích lũy
+
+1. DirectByteBuffer cấp phát bộ nhớ **ngoài heap Java** (native memory), không được GC quản lý.
+2. Mỗi upload tạo 8 MB DirectByteBuffer qua {{ByteBuffer.allocateDirect}}.
+3. Không gọi {{cleaner.clean()}} hay không dùng try-with-resources → direct memory không bị giải phóng, tích lũy vĩnh viễn trong lifecycle của pod.
+4. Direct memory 5,8 GB + heap 1,2 GB + class 240 MB + code 180 MB + other ~470 MB → tổng ~7,89 GB, vượt limit 8 GiB.
+5. Kernel Linux theo dõi cgroup memory, khi vượt limit → OOMKilled exit 137, không có OutOfMemoryError trong JVM vì kernel kill quá hạn mức trước khi JVM biết.
+
+### Dẫn chứng artifact
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| NMT | {{Direct buffers: 5800 MB}} | Direct memory chiếm 5,8 GB, tăng từ 200 MB lên 5,8 GB |
+| NMT | {{Total: 7890 MB}} | Tổng committed gần 8 GB limit |
+| Cgroup | {{memory.current 7890000000 > memory.max 8589934592}} | Vượt limit container, kernel OOM |
+| kubectl | {{Reason: OOMKilled, Exit Code: 137}} | Kernel kill process do vượt memory limit |
+| GC log | Heap ~1.2 GB / 4 GB, không Full GC | Không phải heap issue |
+| Code | {{ByteBuffer.allocateDirect(8 * 1024 * 1024)}} | Tạo direct buffer 8 MB mỗi upload, không clean |
+
+### Tăng heap hoặc tăng memory limit có giải quyết gốc? KHÔNG.
+
+- Tăng heap: direct memory nằm ngoài heap, tăng heap không ảnh hưởng direct memory.
+- Tăng memory limit: chỉ trì hoãn OOMKilled, direct memory vẫn tích lũy 400 MB/s, vài phút sau vẫn vượt limit mới.
+- Gốc là direct memory không được giải phóng, phải sửa code.
+
+### Sửa ngắn hạn
+
+1. Gọi {{cleaner.clean()}} trên DirectByteBuffer sau khi dùng:
+~~~java
+ByteBuffer buffer = ByteBuffer.allocateDirect(8 * 1024 * 1024);
+try {
+    while (src.read(buffer) > 0) {
+        buffer.flip();
+        dst.write(buffer);
+        buffer.compact();
+    }
+} finally {
+    ((DirectBuffer) buffer).cleaner().clean();  // hoặc cleaner.clean() nếu có tham chiếu
+}
+~~~
+
+2. Đặt {{-XX:MaxDirectMemorySize=2g}} làm bảo hộ, tránh direct memory vượt quá mức cho phép.
+
+3. Hoặc dùng heap buffer ({{ByteBuffer.allocate}}) thay vì direct buffer nếu không cần zero-copy, direct memory sẽ do GC quản lý.
+
+### Sửa dài hạn
+
+1. Dùng try-with-resources với channel, đảm bảo buffer được clean trong finally block.
+2. Giới hạn số lượng upload đồng thời (semaphore/bulkhead), tránh tạo quá nhiều direct buffer cùng lúc.
+3. Theo dõi direct memory qua NMT/JFR, alert khi direct buffers > 80% MaxDirectMemorySize.
+4. Code review: cấm tạo DirectByteBuffer không có cơ chế giải phóng rõ ràng.
+
+### Phòng ngừa
+
+- Alert direct buffers > 80% MaxDirectMemorySize hoặc tăng > 200 MB/phút.
+- Theo dõi NMT Direct buffers trong staging/production.
+- Code review: mọi {{ByteBuffer.allocateDirect}} phải có đối ứng {{cleaner.clean()}} hoặc try-with-resources.
+- Đặt {{-XX:MaxDirectMemorySize}} phù hợp với container limit (heap + direct + metaspace + code + thread stack + dự phòng ≤ limit).
+
+> Senior tip: Direct memory OOM là bẫy phổ biến: heap ổn định 30%, không Full GC, nhưng pod bị OOMKilled. GC không quản lý direct memory, nên {{ByteBuffer.allocateDirect}} không được giải phóng sẽ tích lũy vĩnh viễn. Luôn gọi {{cleaner.clean()}} hoặc dùng try-with-resources, và đặt {{-XX:MaxDirectMemorySize}} làm bảo hộ. Nếu thấy pod OOMKilled mà heap ổn, hãy kiểm tra NMT Direct buffers trước khi nghi heap leak.`,
+  rubric: [
+    'Phân biệt đúng: OOMKilled do direct memory (ByteBuffer.allocateDirect) tích lũy ngoài heap, không phải heap leak hay Full GC.',
+    'Dẫn chứng NMT: Direct buffers 5800 MB, Total 7890 MB gần limit 8 GiB; GC log heap 1,2 GB/4 GB, không Full GC.',
+    'Dẫn chứng cgroup/kubectl: memory.current > memory.max, OOMKilled exit 137, restart 6 lần.',
+    'Đề xuất sửa đúng: gọi cleaner.clean() trên direct buffer, đặt -XX:MaxDirectMemorySize, dùng try-with-resources; giải thích tăng heap/memory limit không giúp.',
+    'Phòng ngừa có alert direct buffers, theo dõi NMT, code review cấm direct buffer không giải phóng.'
+  ],
+  tags: ['direct-memory', 'bytebuffer', 'directbuffer', 'oomkilled', 'container', 'native-memory', 'nmt', 'jdk17', 'gc-tuning']
+}
 )
