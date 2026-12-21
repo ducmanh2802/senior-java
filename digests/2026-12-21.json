@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-21",
+  "intro": "Đầu tuần khá yên: điểm nhấn là Spring siết mặc định cho forwarded header (liên quan trực tiếp tới bảo mật sau reverse proxy), Spring Tools 5.5 cho coding agent, và JDK 28 bỏ primitive patterns khỏi preview.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring siết mặc định xử lý Forwarded / X-Forwarded-* để chống giả mạo header",
+      "title": "The X-Forwarded-* vs Forwarded Header Conundrum",
+      "url": "https://spring.io/blog/2026/12/17/forwarded-headers-safer-defaults",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Phần lớn proxy/CDN chỉ hiểu X-Forwarded-*, còn header chuẩn Forwarded (RFC 7239) thường bị bỏ qua nên client có thể tự gửi để đổi scheme/host/port mà ứng dụng thấy. Spring Framework 7.1 (backport 7.0.9, 6.2.20, 6.1.29) thêm constructor có boolean cho ForwardedHeaderFilter/Transformer để chỉ xử lý một loại header; X-Forwarded-Prefix tắt mặc định. Spring Boot 4.2 gom cấu hình vào server.request.header.forwarded.* và deprecate server.forward-headers-strategy.",
+      "why": "Ứng dụng chạy sau ingress/ALB thường bật forward headers để sinh URL redirect, link OAuth callback. Cấu hình sai là đường vào của host header injection và cache poisoning.",
+      "interview_q": "Ứng dụng Spring Boot chạy sau reverse proxy: bạn cấu hình forwarded headers thế nào và phòng client giả mạo header ra sao?",
+      "related": ["security-001"],
+      "tags": ["spring-boot", "security"]
+    },
+    {
+      "title_vi": "Spring Tools 5.5: MCP server giúp coding agent hiểu dự án Spring",
+      "title": "Spring Tools for coding agents: Ten things to ask your agent",
+      "url": "https://spring.io/blog/2026/12/17/spring-tools-for-all-your-agents",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Tools 5.5 cung cấp MCP server để agent (Claude Code, Copilot CLI, Codex; OpenCode cấu hình thủ công) xem được bean, request mapping và diagnostics của project Maven/Gradle mà không cần mở IDE hay chạy app. Có 27 tool (22 tool chỉ đọc), 76 playbook sửa lỗi và agent spring-reviewer. Bài nêu giới hạn: kết quả rỗng khi tìm nơi inject bean chỉ là manh mối vì reflection có thể qua mặt index, và kết quả tool có thể gửi tới nhà cung cấp model.",
+      "why": "Nếu team dùng AI agent trên codebase Spring, công cụ này giảm việc agent đoán cấu trúc bean/cấu hình; cũng cần để ý rủi ro lộ mã nguồn qua provider.",
+      "interview_q": "Bạn sẽ dùng AI coding agent trong codebase Spring lớn thế nào để vẫn kiểm soát chất lượng và bảo mật code?",
+      "tags": ["spring", "ai"]
+    },
+    {
+      "title_vi": "JDK 28 ngừng primitive patterns trong preview",
+      "title": "JDK 28: Discontinued Primitive Pattern Preview - Quality Outreach Heads-up",
+      "url": "https://inside.java/2026/12/08/quality-heads-up/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Tính năng primitive patterns (preview từ JEP 455, JDK 23) không còn trong JDK 28 từ EA build 27, vì cách chuyển đổi lossless giữa kiểu nguyên thủy có thể xung đột với các kiểu giá trị của Project Valhalla. Code dùng instanceof/switch với primitive pattern sẽ không biên dịch và cần refactor; nên clean rebuild vì bytecode preview không ổn định. Record pattern với kiểu nguyên thủy khớp thành phần (final từ JDK 21) không bị ảnh hưởng.",
+      "why": "Cho thấy rủi ro khi dùng tính năng preview trên production và cần theo dõi lộ trình Valhalla/Amber khi nâng JDK.",
+      "interview_q": "Team bạn có chính sách nào về dùng tính năng preview của JDK khi nâng cấp phiên bản không, và vì sao?",
+      "related": ["jvm-001"],
+      "tags": ["jdk", "amber"]
+    },
+    {
+      "title_vi": "Spring Batch 6.1.1 và 6.0.7 ra mắt",
+      "title": "Spring Batch 6.1.1 and 6.0.7 available now!",
+      "url": "https://spring.io/blog/2026/12/17/spring-batch-6",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Hai bản vá của Spring Batch (6.1.1 và 6.0.7) đã có trên Maven Central, gồm sửa lỗi, cải tiến, cập nhật tài liệu và dependency. Bài thông báo không liệt kê chi tiết từng thay đổi; danh sách đầy đủ nằm ở GitHub release notes của hai phiên bản.",
+      "why": "Hệ thống xử lý batch/ETL (đối soát, báo cáo cuối ngày) thường trụ trên Spring Batch; nên đọc release notes trước khi lên bản vá.",
+      "interview_q": "Job Spring Batch xử lý hàng triệu bản ghi bị fail giữa chừng: bạn thiết kế restart, chunk size và skip/retry thế nào?",
+      "tags": ["spring-batch"]
+    },
+    {
+      "title_vi": "Project Leyden: đưa việc huấn luyện và biên dịch sang trước khi chạy để khởi động nhanh hơn",
+      "title": "Training Java: Ahead of Time Updates from Project Leyden",
+      "url": "https://inside.java/2026/12/14/training-java-ahead-of-time-updates/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Bài giới thiệu phiên nói của Dan Heidinga tại JavaOne 2026: Project Leyden nhằm giúp ứng dụng khởi động nhanh, warm-up nhanh và đạt hiệu năng đỉnh sớm hơn bằng các lần chạy huấn luyện. Từ JDK 25, việc load/link class và profiling method đã được đưa ra khỏi đường găng; nhóm đang làm tiếp việc đưa JIT compilation sang giai đoạn ahead-of-time. Bài chỉ là tóm tắt, không có số đo hay cờ cấu hình.",
+      "why": "Ảnh hưởng thời gian khởi động và scale-up của service Java trên Kubernetes/serverless, thay thế một phần nhu cầu GraalVM native image.",
+      "interview_q": "So sánh AOT cache của Leyden với GraalVM native image cho microservice Spring Boot: khi nào chọn cái nào?",
+      "related": ["jvm-002"],
+      "tags": ["leyden", "startup"]
+    }
+  ]
+}
