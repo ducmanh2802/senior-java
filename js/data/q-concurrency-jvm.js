@@ -19198,5 +19198,226 @@ Tôi bật JFR recording 5-10 phút trong giờ cao điểm bằng {{jcmd <pid> 
     'Làm sao biết allocation rate cao là nguyên nhân pause GC chứ không phải nguyên nhân khác?'
   ],
   tags: ['JFR', 'ObjectAllocationSample', 'allocation', 'GC pause', 'jfr CLI', 'profiling']
+},
+{
+  id: 'jvm-127',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'G1 báo Full GC dù heap còn trống nhiều: humongous allocation (object lớn hơn nửa region) gây ra sao, và khi nào nên chuyển sang Generational ZGC thay vì chỉ tăng heap?',
+  a: `**Tóm tắt:** G1 chia heap thành các region cỡ nhau (mặc định khoảng heap/2048, giới hạn 1-32 MB). Object lớn hơn nửa region (ví dụ region 4 MB thì object > 2 MB) là humongous: G1 cấp phát chúng trong vùng old, mỗi object lớn chiếm nhiều region liền kề, và young GC không dọn chúng. Khi nhiều object lớn sống lâu, old gen đầy mà young GC vẫn "đẹp" về số lượng, nên G1 có thể rơi vào Full GC dù heap chỉ dùng vài chục phần trăm. Cách sửa gốc là giảm object lớn (stream/chunk, không dựng bộ nhớ đệm 150-200 MB), còn nếu workload vốn cần array lớn thường xuyên thì cân nhắc Generational ZGC (JDK 21) — nhưng ZGC có chi phí CPU và không phải lựa chọn tự động.
+
+### Cơ chế bên trong và Vì sao
+
+1. **Region**: G1 chia heap thành N region bằng nhau, N thường 2048, kích thước region = heap/N làm tròn lũy thừa 2, trong khoảng 1-32 MB. Heap 8 GB → 8×1024/2048 = 4 MB/region. Heap 32 GB → 16 MB/region.
+2. **Cấp phát object nhỏ**: Eden là tập region young; thread cấp phát trong TLAB (vùng nhỏ riêng của thread) nên không khoá chung.
+3. **Ngưỡng humongous**: object lớn hơn nửa region. Với region 4 MB, ngưỡng là 2 MB. Một mảng byte 3 MB là humongous; mảng 100 MB chiếm 25 region.
+4. **Vị trí cấp phát**: humongous được cấp phát vào vùng old (humongous region), không nằm trong Eden. Vì vậy young GC (dọn Eden/Survivor) không xử lý chúng.
+5. **Vì sao Full GC**: object lớn sống lâu làm đầy old. G1 dọn old bằng concurrent marking rồi mixed cleanup, nhưng vùng humongous chỉ được giải phóng trong vòng dọn old phù hợp (và có khi phải Full GC). Nếu old đầy và mixed GC không đủ, G1 fallback Full GC — dừng toàn bộ app để dời object, pause có thể hàng giây.
+6. **Đo lường**: GC log G1 cho thấy Full GC lặp lại, pause dài, heap sau Full GC không giảm đáng kể; profiler/JFR cho thấy phần lớn object sống là array/byte[] lớn. Đừng chỉ nhìn heap used %, hãy nhìn object lớn theo byte và số region chúng chiếm.
+
+### Ví dụ code (so sánh)
+
+~~~java
+// Cách 1: đọc cả file vào một mảng 200 MB
+byte[] whole = Files.readAllBytes(Path.of("/data/report.csv")); // 1 object humongous, ~50 region nếu region 4 MB
+int rows = parse(whole); // giữ cả 200 MB trong bộ nhớ cho tới khi xong
+
+// Cách 2: đọc theo chunk 512 KB, không giữ bản gốc
+try (InputStream in = Files.newInputStream(Path.of("/data/report.csv"));
+     BufferedWriter out = Files.newBufferedWriter(Path.of("/data/report.json"))) {
+    byte[] buf = new byte[512 * 1024]; // 0.5 MB, dưới ngưỡng 2 MB -> không humongous
+    int n;
+    while ((n = in.read(buf)) > 0) {
+        out.write(new String(buf, 0, n, StandardCharsets.UTF_8));
+        out.newLine();
+    }
 }
+~~~
+Code trên minh hoạ nguyên lý; trong thực tế nên dùng parser streaming CSV/JSON thay vì tạo String mỗi chunk khi dữ liệu rất lớn.
+
+### Bảng trade-off
+
+| Tiêu chí | G1 | Generational ZGC (JDK 21) |
+|---|---|---|
+| Object rất lớn | Chiếm nhiều region humongous, young GC bỏ qua; dễ Full GC khi old đầy | Có vùng object lớn riêng, không tạo áp lực humongous như G1 |
+| Pause | Young/mixed bằng ms, Full GC có thể giây | Thường dưới 1 ms, kể cả heap lớn |
+| CPU | Thường thấp hơn | Cao hơn do load barrier và thread concurrent |
+| Heap 8 GB, workload thường | Tốt, đơn giản | Dư sức nhưng có thể không cần |
+| Heap 32 GB+ hoặc object lớn thường xuyên | Dễ rơi Full GC | Thường phù hợp hơn nếu CPU dư |
+
+Lưu ý: ZGC không miễn phí; barrier làm mỗi lần đọc reference tốn thêm lệnh, và khi CPU bị throttling (cgroup quota thấp) lợi thế pause có thể mất.
+
+### Pitfall production
+
+- Coi heap còn trống là an toàn: humongous chiếm nhiều region mà không hiện rõ như object nhỏ.
+- Tăng -Xmx để cho chỗ: mảng 200 MB vẫn là humongous, chỉ là có nhiều region hơn; old vẫn đầy nếu object sống lâu.
+- Đổi sang ZGC mà không đo CPU: barrier và GC concurrent có thể làm throughput giảm, nhất là pod 1-2 vCPU.
+- Vẫn còn Full GC do nguyên nhân khác (metaspace, classloader, system class) — humongous chỉ một giả thuyết.
+
+### Ví dụ đời thực
+
+Export CSV 150 MB/request trên service, heap 8 GB, G1 mặc định, region 4 MB. Mỗi request tạo mảng byte 150 MB (khoảng 38 region) rồi parse trong bộ nhớ. Giờ cao điểm 200 request/phút: old gen nhanh đầy, G1 mixed GC dừng 80-150 ms, thỉnh thoảng Full GC 1,5-2,5 s; p99 nhảy từ 120 ms lên 2,8 s và vài request timeout. Heap sau Full GC vẫn còn khoảng 2 GB vì session/cache giữ dữ liệu. Sửa: thay readAllBytes và parse bằng streaming sang JSON, ghi thẳng ra response theo 512 KB, chỉ giữ state cần thiết (đếm dòng, tổng). Kết quả: humongous gần như 0, allocation rate giảm khoảng 60%, Full GC biến mất, p99 ổn định quanh 130 ms, CPU giảm 8%. Riêng endpoint trong bộ nhớ là nghiệp vụ bắt buộc (ví dụ xuất PDF cần model lớn) thì cân nhắc ZGC, nhưng nên tách endpoint đó sang pod riêng để không kéo GC của toàn service.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi nghi humongous trước hết khi thấy Full GC lặp lại nhưng heap used không cao và young GC vẫn thường xuyên. G1 chia heap thành khoảng 2048 region; object lớn hơn nửa region là humongous, cấp phát trong old và chiếm nhiều region liền kề, young GC không dọn. Nhiều object lớn sống lâu làm old đầy và có thể ép Full GC dù heap chỉ dùng vài chục phần trăm. Ví dụ: export 150 MB/request, region 4 MB, mỗi request khoảng 38 region; giờ cao điểm gây Full GC 1,5-2,5 s và p99 2,8 s. Sửa gốc là streaming theo 512 KB thay vì readAllBytes, nên humongous gần như 0 và Full GC mất. Nếu nghiệp vụ bắt buộc cần array lớn thường xuyên, tôi cân nhắc Generational ZGC JDK 21 vì pause thường dưới 1 ms và có vùng object lớn riêng, nhưng tôi đo CPU trước: barrier và GC concurrent có thể giảm throughput, nhất là pod ít vCPU. Tôi không tăng Xmx như cách sửa chính.
+
+> Senior tip: khi điều tra Full GC, đừng mở heap dump ngay lần đầu — đếm object lớn theo byte và xem chúng chiếm bao nhiêu region. Nếu phần lớn là mảng/byte[] lớn hơn nửa region, đó là humongous, và cách sửa thường là thiết kế streaming/chunk, không phải tuning GC.`,
+  follow: [
+    'Vì sao young GC không dọn humongous, và G1 xử lý humongous ở bước nào?',
+    'Tăng -Xmx có làm ngưỡng humongous tăng không, và vì sao chưa chắc cải thiện?',
+    'Khi nào ZGC vẫn không tốt hơn G1 cho workload có object lớn?'
+  ],
+  tags: ['G1', 'humongous', 'Full GC', 'ZGC', 'JDK 21', 'streaming']
+},
+{
+  id: 'jvm-128',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Pod 1 GiB, -XX:MaxRAMPercentage=75 mà RSS vẫn cao và p99 chậm sau GC: MaxRAMPercentage áp dụng khi nào, heap có tự trả RAM về OS không, và AlwaysPreTouch đổi gì?',
+  a: `**Tóm tắt:** -XX:MaxRAMPercentage tính max heap theo bộ nhớ của container (từ JDK 10+ mặc định đọc cgroup), nhưng chỉ xét lúc khởi động và chỉ khi không đặt -Xmx rõ ràng. G1 commit heap theo nhu cầu và có cơ chế trả lại vùng rác khi free ratio cao (MaxHeapFreeRatio mặc định 70%) nhưng không xóa bộ nhớ khỏi RAM ngay lập tức; RSS là bộ nhớ đang resident, nên sau GC RSS có thể vẫn cao. AlwaysPreTouch đụng (touch) toàn bộ heap ở khởi động để RSS gần bằng max heap ngay từ đầu: tránh page fault khi request đến, nhưng chiếm RAM ngay và dễ OOM nếu limit chật. Vì vậy sizing phải tính heap + metaspace + stack + direct + native, và theo dõi RSS, không chỉ heap.
+
+### Cơ chế bên trong và Vì sao
+
+1. **Container support**: từ JDK 10, JVM đọc giới hạn bộ nhớ từ cgroup (v2 memory.max, v1 memory.limit_in_bytes) khi UseContainerSupport bật (mặc định). MaxRAMPercentage mặc định 25%, InitialRAMPercentage mặc định 1,5625%. MaxRAMPercentage quy định max heap = phần trăm × giới hạn; max heap không vượt giới hạn container.
+2. **Thứ tự ưu tiên**: nếu có -Xmx (hoặc -XX:MaxHeapSize) rõ ràng, giá trị đó thắng và MaxRAMPercentage bị bỏ qua. Kiểm tra bằng java -XX:+PrintFlagsFinal -version và tìm MaxHeapSize. Đừng đoán: file cấu hình bản deploy có thể đang ghi -Xmx.
+3. **Commit vs max**: max heap là trần; G1 commit bộ nhớ theo nhu cầu và không commit toàn bộ trần ngay (trừ AlwaysPreTouch). Khi free ratio vượt MaxHeapFreeRatio (70%), G1 có thể trả lại vùng rác; khi free ratio thấp hơn MinHeapFreeRatio (40%) G1 mở rộng. Quá trình trả lại có trễ và không nhất thiết giảm RSS ngay.
+4. **RSS = heap committed + native**: metaspace (metadata class), code cache (JIT), stack mỗi thread (mặc định khoảng 1 MB), direct buffer (ByteBuffer.allocateDirect), cấu trúc native của GC và native library. Nhiều mục này không nằm trong -Xmx.
+5. **AlwaysPreTouch**: JVM đụng từng page của heap ở khởi động, nên page đã có mặt, request sau không bị page fault. Tốt cho latency ổn định, xấu cho pod nhỏ vì RAM được chiếm ngay từ đầu; nếu heap max 768 MB và limit 1 GiB, RSS lúc khởi động đã khoảng 800-900 MB (kèm metaspace/stack).
+6. **Vì sao p99 vẫn chậm**: heap quá nhỏ so với allocation rate (GC dày), metaspace/classloading sau deploy, CPU throttling, hoặc native tăng (direct buffer/thread). Phải tách nguyên nhân bằng GC log, NMT và số liệu CPU throttling.
+
+### Cách kiểm tra
+
+~~~text
+# max heap và initial heap thực tế
+java -XX:+PrintFlagsFinal -version | grep -E "MaxHeapSize|InitialHeapSize|MaxRAMPercentage"
+~~~
+~~~java
+var rt = Runtime.getRuntime();
+System.out.println("max MB = " + (rt.maxMemory() / 1024 / 1024));
+System.out.println("committed MB = " + (rt.totalMemory() / 1024 / 1024));
+~~~
+~~~text
+# RSS và phân vùng cgroup trong pod
+cat /sys/fs/cgroup/memory.current
+cat /proc/<pid>/smaps_rollup
+~~~
+Ba lệnh trên nên chạy cùng lúc với jcmd <pid> VM.native_memory summary và GC log để đối chiếu, không suy ra từ một nguồn.
+
+### Bảng trade-off của AlwaysPreTouch
+
+| Cách | RSS lúc khởi động | Latency | Rủi ro |
+|---|---|---|---|
+| Không touch | Thấp, tăng theo request | Có thể có spike page fault | RSS ổn định hơn |
+| AlwaysPreTouch | Gần max heap + native ngay | Tránh page fault, p99 ổn định hơn | Chiếm RAM sớm, dễ OOM nếu limit chật, khởi động chậm |
+
+### Pitfall production
+
+- Đặt -Xmx bằng memory limit (hoặc MaxRAMPercentage 100%) rồi tưởng chỗ đủ: native không còn chỗ.
+- Đổi MaxRAMPercentage mà không restart: nó áp khi khởi động, và file cấu hình cũ có thể đang ghi -Xmx.
+- Đo RSS bằng ps trên host thay vì cgroup: có thể lệch; dùng memory.current/working_set của container.
+- Coi heap committed thấp là an toàn: metaspace, direct buffer và stack có thể đã chiếm nhiều.
+
+### Ví dụ đời thực
+
+Pod limit 1 GiB, MaxRAMPercentage=75 → max heap 768 MB. Tuy nhiên metaspace tăng lên 260 MB sau khi thêm thư viện JSON/mapper, 300 thread (stack khoảng 300 MB với Xss 1 MB), direct 150 MB → native khoảng 750 MB. Heap dùng 600 MB nhưng RSS 1,05 GB → OOMKilled lúc cao điểm. Heap committed sau GC còn 480 MB nhưng RSS không giảm vì vùng đã commit được giữ và native vẫn lớn. Sửa: MaxRAMPercentage=55 (550 MB heap), MaxMetaspaceSize=192m, giảm pool xuống 120 thread, MaxDirectMemorySize=128m, không bật AlwaysPreTouch (hoặc bật nhưng tăng limit lên 1,5 GiB). Sau đó RSS ổn định khoảng 900 MB, p99 180 ms xuống 120 ms do GC dày giảm từ 12 lần/phút xuống 3 lần/phút. Bước ngoặt: nếu yêu cầu latency cực thấp và limit đủ lớn, AlwaysPreTouch có thể bật để tránh page fault, nhưng phải tính lại toàn bộ native.
+
+### Trả lời mẫu khi phỏng vấn
+
+MaxRAMPercentage được dùng khi JVM đọc giới hạn container và không có -Xmx ghi cứng; nếu có -Xmx thì đó mới là max heap. Mặc định 25% nên pod 1 GiB chỉ 256 MB heap nếu không đặt, thường quá nhỏ; 75% cho 768 MB nhưng chỉ là trần heap, chưa tính metaspace, stack, direct và native. G1 commit theo nhu cầu và có thể trả lại vùng rác theo free ratio, nhưng không giảm RSS ngay; RSS là bộ nhớ resident nên vẫn cao. AlwaysPreTouch đụng heap lúc khởi động để tránh page fault sau này, đổi lại RSS gần bằng max heap ngay từ đầu và dễ OOM nếu limit chật. Ví dụ pod 1 GiB, 75% nhưng metaspace 260 MB, 300 thread, direct 150 MB khiến native khoảng 750 MB; heap 600 MB nhưng RSS 1,05 GB và OOMKilled. Tôi sửa bằng 55% heap, giới hạn metaspace, giảm thread và direct, theo dõi RSS; nếu cần AlwaysPreTouch thì tăng limit và tính toán lại.
+
+> Senior tip: luôn in MaxHeapSize và so sánh max/committed heap từ đúng pod đang chạy (có thể -Xmx cũ vẫn còn), rồi đối chiếu với memory.current. Quy tắc thực dụng: heap max khoảng 50-70% limit, phần còn lại cho native; với pod 1-2 GiB, giới hạn metaspace và số thread trước khi tăng heap.`,
+  follow: [
+    'Vì sao -Xmx thắng MaxRAMPercentage và làm sao kiểm tra trên pod?',
+    'G1 trả lại vùng rác theo tỉ lệ nào và tại sao RSS không giảm ngay?',
+    'AlwaysPreTouch có phù hợp pod 512 MB không, và cái giá của nó là gì?'
+  ],
+  tags: ['MaxRAMPercentage', 'container', 'RSS', 'AlwaysPreTouch', 'G1', 'OOMKilled']
+},
+{
+  id: 'jvm-129',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Cần gắn business event (số đơn lỗi, số byte xuất) với allocation hotspot: làm sao ghi custom event JFR, đọc weight chứ không đếm mẫu, và tránh overhead/correlate sai?',
+  a: `**Tóm tắt:** JFR cho phép tạo event riêng (class kế thừa jdk.jfr.Event, có @Name/@Label/@Category và field @Label) để ghi business kèm thời gian/thread, và đọc file .jfr bằng jfr CLI. Với allocation, dùng sẵn jdk.ObjectAllocationSample nhưng phải cộng trường weight (byte của lần cấp phát được chọn) thay vì đếm số mẫu: sampling lấy theo cấp phát nên nhiều mẫu không luôn là nhiều byte, và hotspot cho GC là con số byte. Custom event chỉ nên cho event thưa, quan trọng (mỗi đơn, đơn lỗi), không ghi cho mọi object; để correlate đúng, dùng cùng clock và so timestamp tuyệt đối với GC log, không dựa vào thứ tự dòng.
+
+### Cơ chế bên trong và Vì sao
+
+1. **JFR là gì**: Java Flight Recorder là cơ chế ghi sự kiện trong JVM (GC, cấp phát, CPU, lock, custom) ra file binary .jfr hoặc đẩy real-time. Overhead thấp khi bật setting phù hợp (profile/continuous), nhưng mỗi event có chi phí nên phải chọn event.
+2. **Event custom**: class kế thừa jdk.jfr.Event; @Name là tên duy nhất (dùng khi lọc), @Label/@Category để hiển thị, field có @Label để thành cột. Ghi bằng commit() sau khi gán giá trị field. Event chỉ được ghi khi có recording đang bật; nếu không, chi phí gần như không đổi, nhưng logic gắn kèm tính toán đắt thì nên kiểm tra isEnabled().
+3. **Giảm chi phí**: @StackTrace(false) bỏ stack trace (nhanh, nhẹ) khi không cần; chỉ bật stack cho event lỗi/đắt. Với event mỗi request ở tải cao, gộp hoặc đếm trong app rồi ghi event theo đợt (ví dụ mỗi giây) thay vì mỗi request.
+4. **Allocation sample**: jdk.ObjectAllocationSample (JDK 16+) lấy mẫu cấp phát, gắn stack (nếu bật). Mỗi event có weight = byte của lần cấp phát được chọn; số event là số mẫu, không phải tổng byte. Cộng weight để ra allocation rate; đếm event để ra tần suất mẫu. Với GC, byte quan trọng vì nó quyết định Eden/old đầy nhanh đến đâu.
+5. **Đọc file**: jfr summary cho tóm tắt recording; jfr print --events <tên> in event; jfr print --json để aggregate bằng script. Stack trace có độ sâu giới hạn; nếu chỉ cần class, giảm stack depth để file nhỏ và đọc nhanh.
+6. **Correlate**: JFR và GC log đều dùng clock hệ thống (thường UTC nếu cấu hình), nhưng là hai nguồn khác nhau (file riêng, start time khác). Đối chiếu theo timestamp tuyệt đối (ms) và cùng cửa sổ thời gian; đừng suy ra thứ nhân quả chỉ vì dòng này nằm trên dòng kia. Nếu JFR ghi trên pod khác VM hoặc offset clock khác, cần kiểm tra timezone/offset.
+
+### Ví dụ code: custom event
+
+~~~java
+import jdk.jfr.Event;
+import jdk.jfr.Category;
+import jdk.jfr.Label;
+import jdk.jfr.Name;
+
+@Name("com.example.Checkout")
+@Label("Checkout")
+@Category("Business")
+class CheckoutEvent extends Event {
+    @Label("outcome") String outcome; // OK | ERROR | TIMEOUT
+    @Label("bytes") long bytes;       // byte đã ghi ra
+    @Label("durationMs") long durationMs;
+}
+
+// trong luồng xử lý
+long start = System.nanoTime();
+var e = new CheckoutEvent();
+e.outcome = "OK";
+e.bytes = written;
+e.durationMs = (System.nanoTime() - start) / 1_000_000;
+e.commit();
+~~~
+Code minh hoạ; trong production nên giữ field ngắn, không ghi PII/token vào event.
+
+### Đọc allocation và business event
+
+~~~text
+jfr summary checkout.jfr
+jfr print --events com.example.Checkout checkout.jfr | head -40
+jfr print --events jdk.ObjectAllocationSample --json checkout.jfr > alloc.json
+~~~
+Sau đó cộng weight trong alloc.json (hoặc xem trong JMC) để ra tổng byte; đếm event com.example.Checkout để ra tần suất theo outcome.
+
+### Bảng: count và weight
+
+| Bạn nhìn | Nghĩa | Dùng khi nào |
+|---|---|---|
+| Số event mẫu | Bao nhiêu lần sampler chọn | So tần suất, không phải tổng byte |
+| Tổng weight | Tổng byte ước tính | Tìm hotspot gây GC/allocation rate |
+| Số event custom | Số lần business event xảy ra | Đo lỗi/latency theo chức năng |
+
+Cảnh báo: weight là ước lượng theo mẫu; với allocation rất nhỏ hoặc rất ít, sai số lớn; dùng event chính xác (InNewTLAB/OutsideTLAB) khi cần tuyệt đối nhưng overhead cao hơn.
+
+### Pitfall production
+
+- Đếm event allocation thay vì cộng weight → tưởng class A là hotspot nhưng thực ra class B tốn nhiều byte hơn.
+- Ghi custom event mỗi request ở 50k rps → overhead và file .jfr phình; gộp/định kỳ.
+- Ghi PII/token vào event custom → rò rỉ dữ liệu; chỉ giữ id nhóm, mã lỗi, số liệu.
+- So timestamp của hai file mà không biết offset/UTC → kết luận sai về thứ nhân quả.
+- Bật stack trace cho mọi event → overhead và file lớn; bật có chọn lọc.
+
+### Ví dụ đời thực
+
+Checkout service p99 120 ms, allocation 1,2 GB/s, young GC 40 lần/phút. JFR allocation: top theo count là Integer/String nhỏ (35% mẫu) nhưng chỉ khoảng 10% byte; top theo byte là byte[] từ GZIPOutputStream (60% byte, khoảng 720 MB/s) vì endpoint nén toàn bộ response trong bộ nhớ. Custom event com.example.Checkout (outcome, bytes, durationMs) cho thấy 0,4% lỗi tập trung ở một endpoint mới vừa deploy, nơi cũng tạo buffer lớn. Sửa: ghi nén trực tiếp ra response (streaming) thay vì byte[] rồi nén, và dùng int[] cho id thay boxing. Kết quả: allocation 1,2 xuống 300 MB/s, young GC 40 xuống 8 lần/phút, p99 120 xuống 45 ms, lỗi 0,4% xuống 0,02%. Đối chiếu: GC log cùng thời gian không có Full GC mới; nếu chỉ nhìn count mà bỏ weight, ta sẽ sửa nhầm chỗ boxing nhỏ.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi dùng custom event cho business metric và ObjectAllocationSample cho allocation. Event custom kế thừa jdk.jfr.Event, có @Name/@Label/@Category và field @Label; ghi bằng commit() sau khi gán field, chỉ khi recording đang bật, và dùng @StackTrace(false) khi không cần stack. Với allocation, tôi đọc jdk.ObjectAllocationSample nhưng cộng trường weight (byte) chứ không đếm số mẫu, vì sampling chọn theo cấp phát và nhiều mẫu không đồng nghĩa nhiều byte; hotspot cho GC là byte. Ví dụ checkout: top count là Integer/String nhỏ nhưng chỉ khoảng 10% byte, còn byte[] nén response chiếm 60% byte; custom event cho thấy 0,4% lỗi ở endpoint mới. Sửa streaming nén trực tiếp và int[] cho id: allocation 1,2 xuống 300 MB/s, young GC 40 xuống 8/phút, p99 120 xuống 45 ms. Tôi cũng so timestamp tuyệt đối với GC log, không dựa vào thứ tự dòng, và không ghi PII vào event.
+
+> Senior tip: khi đọc allocation, luôn có hai con số: số mẫu và tổng weight; nếu hai cái xếp hạng khác nhau thì câu hỏi đúng là byte nào làm GC chạy, không phải class nào xuất hiện nhiều. Custom event chỉ nên thưa và có mục đích; nếu tải cao, đếm trong app rồi ghi theo đợt.`,
+  follow: [
+    'Vì sao số mẫu và tổng weight có thể xếp hạng khác nhau, và khi nào dùng event chính xác?',
+    'Làm sao ghi custom event mà không bị overhead ở tải cao?',
+    'Đối chiếu JFR với GC log cần lưu ý gì về clock và offset?'
+  ],
+  tags: ['JFR', 'custom event', 'ObjectAllocationSample', 'weight', 'business metric']
+},
 );
