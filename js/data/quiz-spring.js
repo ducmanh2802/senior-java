@@ -19568,6 +19568,268 @@ Ngày 2026-01-01 có hai giao dịch 100 và 200; ngày 01-02 có 50. Với mặ
 
 > Senior tip: phân biệt RANGE (theo giá trị, gộp peer) và ROWS (theo số dòng). Khi báo cáo "tổng lũy kế theo ngày" thường muốn RANGE/gộp ngày; khi muốn "từng giao dịch" cần khóa thứ tự đầy đủ. Hãy ghi rõ frame trong code để tránh phụ thuộc mặc định.`
   },
+  {
+    id: 'qz-testing-121',
+    topic: 'testing',
+    level: 'mid',
+    q: `Test kiểm tra method {{OrderService.validate}} ném {{IllegalArgumentException}} khi mã đơn hàng rỗng. Cách viết chuẩn nhất với JUnit 5 là gì?
+~~~java
+assertThrows(IllegalArgumentException.class, () -> {
+    orderService.validate("");
+});
+~~~`,
+    options: [
+      'Dùng assertThrows với lambda: test pass nếu method ném đúng loại exception',
+      'Dùng assertThrows không thể kiểm tra được message của exception',
+      'assertThrows không dùng lambda được, phải dùng try/catch',
+      'assertThrows đã bị deprecated, phải dùng assertDoesNotThrow thay thế'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: assertThrows với lambda, test pass khi method ném đúng loại exception.**
+
+### Vì sao đúng
+{{assertThrows}} của JUnit 5 nhận loại exception mong đợi và một {{Executable}} (lambda). Nếu method ném đúng loại exception đó, test pass. Ngược lại, test fail. Trong ví dụ, {{orderService.validate("")}} ném {{IllegalArgumentException}} nên assertThrows xem là pass.
+
+Ngoài ra, assertThrows còn trả về đối tượng exception đã ném, cho phép kiểm tra thêm message:
+~~~java
+IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> orderService.validate(""));
+assertEquals("Mã đơn không được để trống", ex.getMessage());
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Không kiểm tra được message**: assertThrows trả về exception đã ném, bạn có thể assert thêm trên đối tượng đó.
+- **Không dùng lambda được**: assertThrows thiết kế chính là dùng lambda; try/catch là cách cũ rườm rã.
+- **Đã bị deprecated**: assertThrows không phải deprecated, nó là phương thức chuẩn của JUnit 5.
+
+> Senior tip: dùng assertThrows khi chỉ cần biết "có ném lỗi hay không"; khi cần kiểm tra cả loại lỗi và thông điệp, hãy gán kết quả assertThrows vào biến rồi assert thêm trên biến đó.`
+  },
+  {
+    id: 'qz-testing-122',
+    topic: 'testing',
+    level: 'mid',
+    q: 'Test class có một class bên trong gắn {{@Nested}}. Vòng đời {{@BeforeEach}}/@AfterEach của các test trong class lồng này ra sao?',
+    options: [
+      'Chạy một lần duy nhất cho toàn bộ class lồng, giống như {{@BeforeAll}}',
+      'Chạy trước và sau mỗi method test trong class lồng, giống như class test thông thường',
+      'Không chạy được vì {{@Nested}} chỉ dùng cho test static, không có lifecycle',
+      'Chỉ chạy khi class lồng được instantiate thủ công bằng new'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: @BeforeEach/@AfterEach chạy trước và sau mỗi method test trong class lồng.**
+
+### Vì sao đúng
+{{@Nested}} tạo ra một lớp test lồng bên trong lớp test cha. JUnit 5 coi mỗi class lồng như một test class độc lập với vòng đời riêng: trước mỗi method test trong class lồng, JUnit gọi {{@BeforeEach}}; sau mỗi method test, gọi {{@AfterEach}}. Nếu class lồng có nhiều method test, {{@BeforeEach}} chạy lại cho mỗi method.
+
+### Vì sao các phương án còn lại sai
+- **Chạy một lần duy nhất giống @BeforeAll**: đó là {{@BeforeAll}} (hoặc {{@BeforeAll}} static trong class lồng), không phải {{@BeforeEach}}.
+- **Không chạy được vì @Nested chỉ dùng cho test static**: {{@Nested}} không yêu cầu class lồng là static, và lifecycle vẫn hoạt động bình thường.
+- **Chỉ chạy khi instantiate thủ công**: JUnit tự instantiate class lồng khi chạy test, không cần new thủ công.
+
+> Senior tip: class lồng dùng để nhóm các test liên quan chặt chẽ (ví dụ các trường hợp biên của cùng một method). Tránh đặt quá nhiều logic chung trong class lồng vì vòng đời lồng lặp làm test khó theo dõi.`
+  },
+  {
+    id: 'qz-testing-123',
+    topic: 'testing',
+    level: 'senior',
+    multi: true,
+    q: 'Stub method ném checked exception bằng Mockito. Phát biểu nào **đúng** về {{when}}/{{thenReturn}} so với {{doReturn}}/{{when}}? (Chọn 2)',
+    options: [
+      '{{when(repo.save(any())).thenThrow(new SQLException())}} compile lỗi vì SQLException là checked exception',
+      '{{doThrow(new SQLException()).when(repo).save(any())}} cho phép ném checked exception mà không cần declares throws',
+      '{{when(...).thenReturn(...)}} và {{doReturn(...).when(...)}} hoàn toàn identical, chỉ khác cách viết',
+      'Khi stub method có kiểu trả về void, phải dùng {{doReturn}}/{{when}} vì {{when}} không compile với void',
+      '{{when(repo.findById(1)).thenReturn(Optional.empty())}} chạy được bình thường vì Optional không phải checked exception'
+    ],
+    answer: [1, 3],
+    explain: `**Đáp án đúng: doThrow cho phép ném checked exception mà không cần declares throws; method void phải dùng doReturn/doThrow vì when không compile với void.**
+
+### Vì sao đúng
+- {{when(mock.method())}} yêu cầu gọi method thật trên mock trước khi stub. Nếu method ném checked exception (ví dụ {{SQLException}}), dòng stub đó sẽ ném exception ngay lúc compile/run vì method chưa được khai báo throws. Cách xử lý đúng là {{doThrow(new SQLException()).when(repo).save(any())}} — doThrow không gọi method thật nên tránh được lỗi này.
+- Với method {{void}}, {{when(mock.voidMethod())}} không compile vì statement void không có giá trị để truyền vào when. Phải dùng {{doReturn().when(mock).voidMethod()}} hoặc {{doThrow().when(mock).voidMethod()}}.
+
+### Vì sao các phương án còn lại sai
+- **when(…).thenThrow() compile lỗi**: đúng nhưng câu hỏi hỏi về sự khác biệt; when thì gọi method thật trước, doThrow thì không — đó là điểm thenReturn/when khác doReturn/when trong trường hợp checked exception.
+- **Hoàn toàn identical**: sai, khi method ném checked exception hoặc là void, when và doReturn/when hành vi khác nhau.
+- **when(…).thenReturn(Optional.empty()) chạy bình thường**: đúng về mặt này nhưng không phải điểm phân biệt chính giữa hai cách stub; câu hỏi tập trung vào checked exception và void.
+
+> Senior tip: ưu tiên {{when}}/{{thenReturn}} vì code dễ đọc hơn; chỉ chuyển sang {{doReturn}}/{{doThrow}} khi gặp method void, checked exception không được declares throws, hoặc cần stub đối số rỗng.`
+  },
+  {
+    id: 'qz-testing-124',
+    topic: 'testing',
+    level: 'senior',
+    q: `Bạn muốn kiểm tra service đã gọi {{orderRepository.save}} với đối tượng {{Order}} có mã đúng, không quan tâm các trường khác. Cách dùng {{ArgumentCaptor}} chuẩn là gì?
+~~~java
+ArgumentCaptor<Order> captor = ArgumentCaptor.forClass(Order.class);
+verify(orderRepository).save(captor.capture());
+Order saved = captor.getValue();
+assertEquals("ORD-123", saved.getOrderCode());
+~~~`,
+    options: [
+      'ArgumentCaptor chỉ dùng được với method trả về giá trị, không dùng với verify',
+      'captor.capture() lưu lại đối tượng thực tế được truyền vào mock, sau đó getValue() lấy ra để assert',
+      'Phải gọi captor.verify() sau capture() mới kiểm tra được giá trị',
+      'ArgumentCaptor thay đổi giá trị truyền vào mock nên test vẫn pass dù service truyền object sai'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: captor.capture() lưu đối tượng thực tế được truyền vào mock, getValue() lấy ra để assert.**
+
+### Vì sao đúng
+{{ArgumentCaptor}} của Mockito dùng để "bắt" đối số thực tế mà mock nhận được khi method được gọi. Trong ví dụ, {{verify(orderRepository).save(captor.capture())}} xác nhận save được gọi và lưu đối tượng Order truyền vào vào captor. Sau đó {{captor.getValue()}} trả về đối tượng đó, bạn assert các trường quan trọng (ví dụ {{orderCode}}).
+
+### Vì sao các phương án còn lại sai
+- **Chỉ dùng với method trả về giá trị**: ArgumentCaptor dùng với verify() cho mọi method, bất kể kiểu trả về (void hoặc không void).
+- **Phải gọi captor.verify()**: không có phương thức captor.verify() trong Mockito; verify() được gọi trên mock, không phải trên captor.
+- **Thay đổi giá trị truyền vào mock**: ArgumentCaptor chỉ đọc (capture) giá trị, không ghi đè; nếu service truyền object sai, captor sẽ lưu object sai và assert sẽ fail.
+
+> Senior tip: ArgumentCaptor hữu ích khi đối số là object phức tạp và bạn chỉ muốn kiểm tra một vài trường. Tránh dùng captor để kiểm tra quá nhiều trường, test sẽ giòn và khó bảo trì khi đối số thay đổi.`
+  },
+  {
+    id: 'qz-testing-125',
+    topic: 'testing',
+    level: 'lead',
+    q: 'Dùng Testcontainers với field gắn {{@Container}} trong class test có nhiều method test. Container PostgreSQL được khởi động khi nào và dừng khi nào?',
+    options: [
+      'Khởi động trước mỗi method test, dừng sau mỗi method test',
+      'Khởi động một lần trước tất cả method test trong class, dừng sau khi hết mọi method test trong class',
+      'Khởi động thủ công khi test đầu tiên chạy, không bao giờ tự dừng',
+      'Không khởi động tự động, phải gọi container.start() thủ công trong mỗi test'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: khởi động một lần trước tất cả method test trong class, dừng sau khi hết mọi method test trong class.**
+
+### Vì sao đúng
+Field gắn {{@Container}} của Testcontainers được quản lý bởi extension của JUnit 5. Container khởi động **một lần duy nhất** trước khi method test đầu tiên trong class chạy, và dừng **một lần duy nhất** sau khi tất cả method test trong class kết thúc. Tất cả method test trong cùng class chia sẻ một container, nên dữ liệu trong DB có thể bị ảnh hưởng lẫn nhau nếu không dọn dẹp.
+
+### Vì sao các phương án còn lại sai
+- **Khởi động trước mỗi method**: đó không phải hành vi mặc định của @Container; nếu muốn container mới mỗi test, hãy dùng @Testcontainers + @Container với lifecycle khác, hoặc khởi động container thủ công trong @BeforeEach.
+- **Khởi động thủ công, không tự dừng**: @Container tự quản lý vòng đời, không cần gọi start/stop thủ công.
+- **Không khởi động tự động**: @Container sẽ tự khởi động khi test chạy, không cần can thiệp thủ công.
+
+> Senior tip: vì container dùng chung cho cả class, hãy đảm bảo mỗi test tự tạo dữ liệu với định danh riêng (ví dụ UUID) và dọn dẹp sau xong, tránh test A làm ảnh hưởng kết quả test B. Nếu cần container hoàn toàn riêng cho mỗi test, chi phí khởi động sẽ cao hơn nhiều.`
+  },
+  {
+    id: 'qz-testing-126',
+    topic: 'testing',
+    level: 'mid',
+    multi: true,
+    q: 'Phân biệt {{@TestTemplate}} và {{@ParameterizedTest}} trong JUnit 5. Phát biểu nào **đúng**? (Chọn 2)',
+    options: [
+      '@TestTemplate là quy tắc để viết test lập trình theo kiểu template, cần kết hợp với @ExtendWith cung cấp logic lặp',
+      '@ParameterizedTest chạy nhiều lần với nhiều tập tham số khác nhau, mỗi tập là một test instance riêng',
+      '@TestTemplate không cần extension bổ sung, JUnit tự chạy như @Test thông thường',
+      '@ParameterizedTest chỉ chạy được với @ValueSource, không dùng được @MethodSource'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: @TestTemplate cần @ExtendWith cung cấp logic lặp; @ParameterizedTest chạy nhiều tập tham số, mỗi tập là test riêng.**
+
+### Vì sao đúng
+- {{@TestTemplate}} chỉ là một "mẫu" test, không tự chạy được. Nó cần một extension triển khai {{TestTemplateInvocationContextProvider}} để sinh ra các bản gọi test thực tế. Ví dụ: viết extension tạo 5 invocation context, JUnit sẽ chạy test mẫu 5 lần.
+- {{@ParameterizedTest}} chạy nhiều lần, mỗi lần với một tập tham số (từ {{@ValueSource}}, {{@MethodSource}}, {{@CsvSource}}…). Mỗi tập là một test instance riêng biệt, có báo cáo pass/fail riêng.
+
+### Vì sao các phương án còn lại sai
+- **@TestTemplate không cần extension**: sai, @TestTemplate không chạy được nếu không có extension bổ sung.
+- **@ParameterizedTest chỉ dùng @ValueSource**: sai, nó hỗ trợ nhiều nguồn tham số như {{@MethodSource}}, {{@CsvSource}}, {{@ArgumentsSource}} ngoài {{@ValueSource}} ra.
+
+> Senior tip: dùng @TestTemplate khi bạn cần logic lặp phức tạp mà @ParameterizedTest không đủ (ví dụ tạo test từ cấu hình file, sinh số lượng case tùy ý). Dùng @ParameterizedTest cho các case dữ liệu đơn giản, dễ đọc và dễ bảo trì.`
+  },
+  {
+    id: 'qz-testing-127',
+    topic: 'testing',
+    level: 'mid',
+    q: `Class test có method gắn {{@Sql("/data/seed.sql")}}. Script SQL trong file này chạy vào thời điểm nào trong vòng đời test?`,
+    options: [
+      'Trước khi chạy method test đó',
+      'Sau khi chạy method test đó',
+      'Cả trước lẫn sau, tùy thuộc vào nội dung file SQL',
+      'Không bao giờ chạy, chỉ là tài liệu tham khảo'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: script SQL chạy trước khi method test đó bắt đầu.**
+
+### Vì sao đúng
+{{@Sql}} của Spring Test mặc định chạy script SQL **trước khi method test bắt đầu** (phase {{BEFORE_TEST_METHOD}}). Nó dùng đểSeed dữ liệu ban đầu cho test. Sau khi test xong, dữ liệu vẫn còn trong DB trừ khi bạn dùng thêm {{@Transactional}} (rollback) hoặc {{@Sql(scripts = ..., executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)}} để chạy script dọn dẹp sau test.
+
+### Vì sao các phương án còn lại sai
+- **Sau khi chạy method test**: chỉ đúng nếu bạn khai báo {{executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD}}; mặc định là trước.
+- **Cả trước lẫn sau**: @Sql chỉ chạy một lần theo phase bạn chọn; muốn chạy cả trước lẫn sau phải khai báo hai @Sql khác nhau.
+- **Không bao giờ chạy**: @Sql được Spring Test xử lý thực tế, không phải tài liệu tham khảo.
+
+> Senior tip: kết hợp @Sql với @Transactional để mỗi test tự rollback dữ liệu sau khi xong, giữ DB sạch cho các test khác. Nếu dùng Testcontainers với DB thật, hãy nhớ @Sql chạy trên container đó.`
+  },
+  {
+    id: 'qz-testing-128',
+    topic: 'testing',
+    level: 'lead',
+    q: 'Bạn muốn test method tính toán phức tạp và kiểm tra nhiều thuộc tính cùng lúc, không muốn test dừng ngay tại assert đầu tiên fail. Cách nào phù hợp nhất?',
+    options: [
+      'Dùng AssertJ {{SoftAssertions}}: ghi nhận tất cả lỗi, báo cáo cùng lúc ở cuối test',
+      'Dùng {{assertThrows}} để bắt mọi AssertionError và tiếp tục test',
+      'Dùng JUnit 5 {{assertAll}} với các lambda kiểm tra riêng lẻ',
+      'Viết nhiều method test riêng lẻ, mỗi method kiểm tra một thuộc tính'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: AssertJ SoftAssertions ghi nhận tất cả lỗi và báo cáo cùng lúc ở cuối test.**
+
+### Vì sao đúng
+{{SoftAssertions}} của AssertJ cho phép bạn gọi nhiều assert mà không dừng ngay tại lỗi đầu tiên. Mọi lỗi được thu thập vào danh sách nội bộ, và khi bạn gọi {{assertAll()}} ở cuối, AssertJ ném một AssertionError chứa **tất cả** lỗi đã thu thập. Điều này giúp bạn thấy ngay nhiều vấn đề cùng lúc thay vì sửa một lỗi rồi chạy lại test để phát hiện lỗi tiếp theo.
+
+### Vì sao các phương án còn lại sai
+- **assertThrows để bắt AssertionError**: assertThrows dùng để kiểm tra exception được ném bởi code kiểm thử, không dùng để thu thập nhiều lỗi assert.
+- **JUnit 5 assertAll**: assertAll của JUnit cũng cho phép kiểm tra nhiều lambda, nhưng nó nhận các {{Executable}} (lambda) và ném lỗi nếu có bất kỳ lambda nào fail. SoftAssertions của AssertJ linh hoạt hơn vì bạn cầm tay đối tượng và tự quyết định khi nào gọi {{assertAll()}}. Tuy nhiên đây là một phương án cũng khả thi, chỉ kém hơn SoftAssertions về mặt gọn gàng trong trường hợp kiểm tra nhiều thuộc tính trên cùng một đối tượng.
+- **Viết nhiều method test**: được nhưng tốn kém, phải chuẩn bị dữ liệu test nhiều lần, và khó thấy tổng thể nhiều lỗi trên cùng một đối tượng.
+
+> Senior tip: SoftAssertions thích hợp khi kiểm tra nhiều thuộc tính của một đối tượng phức tạp (ví dụ đối tượng Order sau khi persist). Nhớ gọi {{assertAll()}} ở cuối, nếu không SoftAssertions sẽ không báo lỗi gì dù có nhiều assert fail.`
+  },
+  {
+    id: 'qz-testing-129',
+    topic: 'testing',
+    level: 'senior',
+    q: 'Class test dùng {{@TestInstance(Lifecycle.PER_CLASS)}}. Phát biểu nào đúng về sự khác biệt so với mặc định (PER_METHOD)?',
+    options: [
+      'Mỗi method test dùng một instance test class riêng, @BeforeAll phải khai báo static',
+      'Tất cả method test chia sẻ cùng một instance test class, @BeforeAll/@AfterAll không cần static',
+      'PER_CLASS chỉ dùng được với @SpringBootTest, không dùng với test thuần',
+      'Test chạy nhanh hơn vì không cần instantiate class lại cho mỗi method'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: tất cả method test chia sẻ cùng một instance, @BeforeAll/@AfterAll không cần static.**
+
+### Vì sao đúng
+Mặc định JUnit 5 dùng {{Lifecycle.PER_METHOD}}: mỗi method test instantiate một đối tượng test class mới, nên @BeforeAll/@AfterAll phải khai báo {{static}} (vì chạy trước khi có instance). Với {{@TestInstance(Lifecycle.PER_CLASS)}}, JUnit chỉ tạo **một instance duy nhất** cho tất cả method test trong class, nên bạn có thể dùng @BeforeAll/@AfterAll không static, và các field instance có thể chia sẻ trạng thái giữa các test.
+
+### Vì sao các phương án còn lại sai
+- **Mỗi method test dùng instance riêng, @BeforeAll static**: đó là hành vi mặc định PER_METHOD, không phải PER_CLASS.
+- **PER_CLASS chỉ dùng với @SpringBootTest**: sai, PER_CLASS dùng được với mọi class test JUnit 5, không phụ thuộc Spring.
+- **Chạy nhanh hơn vì không instantiate lại**: thời gian instantiate class thường nhỏ so với thời gian chạy test, nên khác biệt về hiệu năng không đáng kể. Lợi ích thực của PER_CLASS là chia sẻ trạng thái và dùng @BeforeAll không static.
+
+> Senior tip: PER_CLASS có nguy cơ test làm ảnh hưởng lẫn nhau qua state được chia sẻ. Chỉ dùng khi thực sự cần (ví dụ khởi tạo dữ liệu đắt tiền dùng chung cho nhiều test), và hãy đảm bảo mỗi test tự đặt lại trạng thái field chia sẻ để không bị flaky.`
+  },
+  {
+    id: 'qz-testing-130',
+    topic: 'testing',
+    level: 'lead',
+    multi: true,
+    q: 'Class test dùng {{@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)}}. Phát biểu nào **đúng** so với các chế độ web khác? (Chọn 2)',
+    options: [
+      'RANDOM_PORT chọn một cổng TCP sẵn có ngẫu nhiên, cổng thực tế có thể lấy qua annotation {{@LocalServerPort}}',
+      '{{WebEnvironment.MOCK}} cũng khởi động một web server thật trên cổng ngẫu nhiên',
+      '{{WebEnvironment.SERVER_PORT}} dùng cổng từ application.properties, nếu không cấu hình thì dùng cổng mặc định 8080',
+      'RANDOM_PORT chỉ dùng được với @WebMvcTest, không dùng với @SpringBootTest'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: RANDOM_PORT chọn cổng ngẫu nhiên sẵn có, lấy qua @LocalServerPort; SERVER_PORT dùng cổng từ application.properties hoặc mặc định 8080.**
+
+### Vì sao đúng
+- {{WebEnvironment.RANDOM_PORT}} khởi động web server thật (Tomcat/Jetty) trên một cổng TCP sẵn có ngẫu nhiên. Bạn gán cổng đó vào field bằng {{@LocalServerPort}} để dùng trong test (ví dụ gọi REST API thật).
+- {{WebEnvironment.SERVER_PORT}} dùng cổng được cấu hình trong application.properties (ví dụ {{server.port=9090}}). Nếu không cấu hình, dùng cổng mặc định của web server (thường là 8080).
+
+### Vì sao các phương án còn lại sai
+- **MOCK cũng khởi động web server thật trên cổng ngẫu nhiên**: sai, MOCK không khởi động web server thật; nó dùng {{MockMvc}} mô phỏng các request HTTP trong bộ nhớ, nhanh và không cần cổng TCP.
+- **RANDOM_PORT chỉ dùng với @WebMvcTest**: sai, RANDOM_PORT dùng với @SpringBootTest để khởi động context đầy đủ kèm web server thật. @WebMvcTest thường dùng MOCK.
+
+> Senior tip: RANDOM_PORT thích hợp khi bạn cần test tích hợp thực tế với HTTP server thật (ví dụ kiểm tra filter, CORS, serialization qua mạng). MOCK thích hợp cho unit test tầng controller, chạy nhanh hơn nhiều vì không khởi động server thật.`
+  },
 );
 
 
