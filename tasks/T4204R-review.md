@@ -15,4 +15,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 ## Notes
 
-Reviewed nội dung mới của T4204 (frontend-056 → frontend-061, diff chỉ thêm, không sửa nội dung HEAD). Kết quả: không có lỗi kiến thức — Java 17/21, Spring Boot 3.x, Jakarta Bean Validation, Vue 3/Pinia, CORS, ProblemDetail RFC 9457, BroadcastChannel, keyset pagination, optimistic locking đều đúng. Markup hợp (validate OK, không backtick lỸ, không `${` chưa escape, không chữ Trung/Nhật/Hàn). Không cần sửa, không thêm/xoá mục.
+Reviewed nội dung mới của T4204 (frontend-056 → frontend-061, diff chỉ thêm, không sửa nội dung HEAD). Kết quả: không có lỗi kiến thức — Java 17/21, Spring Boot 3.x, Jakarta Bean Validation, Vue 3/Pinia, CORS, ProblemDetail RFC 9457, BroadcastChannel, keyset pagination, optimistic locking đều đúng. Markup hợp (validate OK, không backtick lỗi, không `${` chưa escape, không chữ Trung/Nhật/Hàn). Không cần sửa, không thêm/xoá mục.
