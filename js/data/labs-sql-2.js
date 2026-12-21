@@ -11987,5 +11987,256 @@ nhatruongminh=# SELECT table_name, column_name, data_type
     'Có phòng ngừa: review OR qua join, index đúng predicate, test count/duplicate/pagination, pg_stat_statements/auto_explain, keyset + tiebreaker, shadow compare'
   ],
   tags: ['postgresql', 'or', 'join', 'union-all', 'bitmapor', 'index', 'query-plan', 'performance', 'correctness'],
-  }
+  },
+  {
+  id: 'lab-sql-128',
+  category: 'sql',
+  title: 'Chỉ mục không dùng do ép kiểu ngầm: cột date so với tham số timestamp',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống chăm sóc khách hàng **CareHub** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{customers}} lưu 5 triệu dòng, cột {{signup_date}} kiểu {{date}} (ngày khách hàng đăng ký). Có chỉ mục {{idx_customers_signup_date}} trên {{signup_date}}. API tra cứu khách hàng theo ngày đăng ký: {{SELECT * FROM customers WHERE signup_date = $1 AND status = 'active'}}. Hệ thống báo cáo cũ gửi ngày dưới dạng {{java.sql.Timestamp}} (kiểu {{timestamp}}, ví dụ 2026-11-12 10:00:00) qua JDBC {{setTimestamp}}. Latency từ 15 ms lên **2,4 giây** trong giờ cao điểm, CPU RDS 92%.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `-- 2026-11-12 10:00:00 +07, RDS carehub-primary (PostgreSQL 15.6)
+carehub=# EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM customers WHERE signup_date = '2026-11-12 10:00:00'::timestamp AND status = 'active';
+                                                            QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on customers  (cost=0.00..145234.50 rows=1 width=210) (actual time=12.340..2412.560 rows=1 loops=1)
+   Filter: (((signup_date)::timestamp = '2026-11-12 10:00:00'::timestamp) AND ((status)::text = 'active'::text))
+   Rows Removed by Filter: 4999999
+   Buffers: shared hit=125000 read=85000
+ Planning Time: 0.234 ms
+ Execution Time: 2412.678 ms
+-- Bảng 5 triệu dòng. Seq Scan đọc toàn bộ bảng -> 2,4 giây.
+-- Chỉ mục idx_customers_signup_date TỒN TẠI nhưng không được dùng.
+-- Vì cột signup_date (date) bị ép ngầm sang timestamp, biểu thức (signup_date)::timestamp không khớp chỉ mục B-tree trên signup_date (date).
+-- Toàn bộ chỉ mục bị bỏ qua.`,
+    },
+    {
+      name: 'explain-after.txt',
+      lang: 'text',
+      content: `-- 2026-11-12 10:05:00 +07, sau khi bind tham số đúng kiểu date
+carehub=# EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM customers WHERE signup_date = $1::date AND status = 'active';
+                                                            QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_customers_signup_date on customers  (cost=0.43..8.45 rows=1 width=210) (actual time=0.018..0.021 rows=1 loops=1)
+   Index Cond: ((signup_date = '2026-11-12'::date) AND (status = 'active'::text))
+   Buffers: shared hit=4
+ Planning Time: 0.156 ms
+ Execution Time: 0.027 ms
+-- Sau khi bind/cast tham số về date: Index Scan, 0,027 ms (nhanh ~90.000x).
+-- Chỉ mục được dùng hoàn toàn, chỉ đọc 4 trang buffer.`,
+    },
+    {
+      name: 'schema-and-index.txt',
+      lang: 'text',
+      content: `carehub=# \d customers
+                                               Table "public.customers"
+      Column  |           Type           | Collation | Nullable | Default
+ ------------+--------------------------+-----------+----------+---------
+   id        | bigint                   |           | not null | generated always as identity
+   signup_date| date                     |           |          |
+   status    | varchar(20)              |           |          |
+   name      | varchar(100)             |           |          |
+   created_at| timestamp without time zone |           |          |
+Indexes:
+    "customers_pkey" PRIMARY KEY, btree (id)
+    "idx_customers_signup_date" btree (signup_date)
+-- Chỉ mục btree trên cột signup_date kiểu date.
+-- Truy vấn WHERE signup_date = ? AND status = 'active' có thể dùng chỉ mục này nếu tham số cùng kiểu date, không bị ép ngầm sang timestamp.`,
+    },
+  ],
+  questions: [
+    'Vì sao chỉ mục idx_customers_signup_date không được dùng dù câu SQL có điều kiện status = ? và có chỉ mục? Chỉ ra chính xác dòng trong EXPLAIN chứng minh cột signup_date đã bị ép kiểu.',
+    'Vì sao "ép kiểu ngầm" xảy ra nếu dev không viết cast trong SQL? Giải thích cơ chế ép kiểu date → timestamp khi tham số là timestamp (java.sql.Timestamp).',
+    'Sửa thế nào và xác nhận bằng EXPLAIN ANALYZE? Tại sao cast ở vế tham số (::date) không phá chỉ mục nhưng cast ở vế cột lại phá?',
+  ],
+  hints: [
+    'PostgreSQL không có toán tử date = timestamp trực tiếp. Cast date -> timestamp là implicit, nên planner chèn cast ngầm lên CỘT: (signup_date)::timestamp = $1. Biểu thức này khác cột signup_date thuần, nên chỉ mục B-tree trên signup_date không khớp.',
+    'Khi cột của chỉ mục bị bọc biểu thức (ép kiểu hoặc hàm), chỉ mục bị bỏ qua hoàn toàn — PostgreSQL không thể dùng chỉ mục để duyệt theo giá trị cột.',
+    'Cast ở vế tham số: signup_date = $1::date hoặc WHERE signup_date = CAST($1 AS date). Chỉ cast một giá trị (hằng số), không biến đổi cột → chỉ mục vẫn dùng được.',
+  ],
+  answer: `**Tóm tắt:** Truy vấn {{WHERE signup_date = $1 AND status = 'active'}} trên bảng {{customers}} 5 triệu dòng, cột {{signup_date}} kiểu {{date}} nhưng tham số gửi dưới dạng {{java.sql.Timestamp}} ({{timestamp}}). PostgreSQL **ép kiểu ngầm cột signup_date** (date → timestamp) thành biểu thức {{(signup_date)::timestamp = '2026-11-12 10:00:00'::timestamp}}, thấy rõ trong dòng {{Filter}} của EXPLAIN. Khi cột bị bọc biểu thức, chỉ mục B-tree trên {{signup_date}} không khớp → chỉ mục {{idx_customers_signup_date}} bị bỏ qua hoàn toàn → **Seq Scan** 5 triệu dòng, 2,4 giây. Sửa: bind tham số đúng kiểu date ({{java.time.LocalDate}}/{{setDate}}), hoặc cast ở **vế tham số** {{signup_date = $1::date}}. Cast ở vế tham số chỉ ép giá trị đầu vào, không biến đổi cột → chỉ mục dùng được lại, truy vấn 0,027 ms (nhanh ~90.000x).
+
+### Kiến thức nền: implicit cast và chỉ mục
+**Ép kiểu ngầm (implicit cast)** là PostgreSQL tự động chuyển kiểu dữ liệu để so sánh hai giá trị khác kiểu, mà dev không viết rõ trong SQL. Khi cột là {{date}} và tham số là {{timestamp}}, PostgreSQL áp dụng **ép kiểu ngầm**: chuyển cột {{signup_date}} (date) sang {{timestamp}} → biểu thức {{(signup_date)::timestamp}}. Chỉ mục B-tree lưu giá trị thô kiểu {{date}}, biểu thức {{(signup_date)::timestamp}} là biểu thức khác → chỉ mục không khớp.
+
+Ví dụ đời thường: Sách chỉ mục thư viện theo ngày (định dạng DD/MM/YYYY). Bạn tìm "sách có ngày = 12/11/2026 kèm theo giờ 10:00" — nếu ngày chỉ có ngày mà bạn thêm giờ vào điều kiện, bạn không thể tra cuốn chỉ mục theo ngày vì điều kiện đã đổi kiểu. Toàn bộ cuốn chỉ mục bị bỏ qua, bạn phải quyển quyển kiểm tra (Seq Scan).
+
+### Nguyên nhân gốc, từng bước
+1. Hệ thống báo cáo cũ gửi ngày đăng ký dưới dạng {{java.sql.Timestamp}} (ví dụ 2026-11-12 10:00:00) qua JDBC bằng {{setTimestamp}}.
+2. Hibernate/JDBC bind tham số kiểu {{timestamp}} vào câu {{WHERE signup_date = $1 AND status = 'active'}}.
+3. PostgreSQL không có toán tử {{date = timestamp}} trực tiếp; nên planner áp dụng **ép kiểu ngầm**: chuyển cột {{signup_date}} (date) sang {{timestamp}} → biểu thức {{(signup_date)::timestamp = $1}}.
+4. Biểu thức {{(signup_date)::timestamp}} khác cột {{signup_date}} thuần → chỉ mục B-tree trên {{signup_date}} không khớp.
+5. PostgreSQL chọn **Seq Scan** đọc 5 triệu dòng, lọc 4.999.999 dòng, Execution Time 2,412 ms, buffers 85.000 trang đọc từ đĩa.
+
+### Dẫn chứng
+- Artifact 1 (trước sửa): EXPLAIN cho **Seq Scan on customers**, dòng {{Filter: (((signup_date)::timestamp = '2026-11-12 10:00:00'::timestamp) AND ((status)::text = 'active'::text))}}, {{Rows Removed by Filter: 4999999}}, {{Execution Time: 2412.678 ms}}. Chỉ mục {{idx_customers_signup_date}} tồn tại nhưng không xuất hiện trong plan.
+- Artifact 2 (sau sửa): bind/cast tham số về date → **Index Scan using idx_customers_signup_date**, {{Execution Time: 0.027 ms}}, chỉ 4 buffer hit.
+- Artifact 3: schema chỉ mục {{idx_customers_signup_date}} btree (signup_date), cột signup_date kiểu {{date}}.
+
+### Cách sửa
+1. **Bind tham số đúng kiểu date/LocalDate** (khuyên dùng): Entity field signup_date kiểu {{java.time.LocalDate}} (hoặc JDBC {{setDate}}), thay cho {{java.sql.Timestamp}}. Hai vế cùng kiểu date → không còn ép kiểu ngầm → chỉ mục dùng được ngay.
+2. **Nếu không sửa được entity**: cast ở vế tham số:
+   ~~~sql
+   SELECT * FROM customers WHERE signup_date = $1::date AND status = 'active';
+   ~~~
+   hoặc {{WHERE signup_date = CAST($1 AS date)}}. Cast chỉ ép giá trị tham số (một hằng số), không biến đổi cột → chỉ mục B-tree vẫn khớp.
+3. **Không ép kiểu ở vế cột**: không viết {{WHERE signup_date::timestamp = $1}} hay {{WHERE CAST(signup_date AS timestamp) = $1}} — điều này vẫn phá chỉ mục.
+4. **Kiểm tra lại**: EXPLAIN (ANALYZE, BUFFERS) trước/sau, so sánh Execution Time, Buffers, Rows Removed. Kích hoạt {{auto_explain}} hoặc {{pg_stat_statements}} để phát hiện sớm các câu có implicit cast.
+
+### Lỗi hay gặp
+- Giả sử "có chỉ mục là đủ" — chỉ mục không được dùng nếu cột bị ép kiểu/hàm.
+- Cast ở vế cột (signup_date::timestamp) để "vá" lỗi — vẫn phá chỉ mục vì biến đổi cột.
+- Quên kiểm tra kiểu tham số từ hệ thống báo cáo cũ (Timestamp/timestamp) vs kiểu cột (date).
+- Dùng literal timestamp trong SQL thay vì tham số bind đúng kiểu: {{WHERE signup_date = '2026-11-12 10:00:00'::timestamp}} cũng gây implicit cast tương tự (literal date thuần {{'2026-11-12'::date}} thì không).
+
+### Trả lời mẫu khi phỏng vấn
+"Truy vấn WHERE signup_date = $1 AND status = 'active' trên bảng customers 5 triệu dòng, cột signup_date date, chỉ mục idx_customers_signup_date không được dùng vì tham số signup_date gửi dưới dạng java.sql.Timestamp (timestamp). PostgreSQL ép kiểu ngầm cột signup_date (date → timestamp), biểu thức (signup_date)::timestamp không khớp chỉ mục B-tree, toàn bộ chỉ mục bị bỏ qua → Seq Scan 2,4 giây. Dẫn chứng: EXPLAIN có dòng Filter ((signup_date)::timestamp = ...). Sửa: bind tham số đúng kiểu LocalDate/date, hoặc cast ở vế tham số signup_date = $1::date (không bao giờ cast ở vế cột). Sau sửa: Index Scan 0,027 ms."
+
+### Phòng ngừa
+- Chuẩn hóa kiểu dữ liệu ở ranh giới app–DB: tham số phải cùng kiểu với cột đang truy vấn (ở đây date/LocalDate thay cho timestamp/Timestamp); dài hạn thì giữ kiểu nhất quán giữa entity và cột DB.
+- Bật {{log_min_duration_statement}} và xem pg_stat_statements để bắt các câu có sequential scan trên bảng lớn.
+- Thêm {{auto_explain}} trong môi trường staging để log plan khi execution time vượt ngưỡng.
+- Code review SQL mới: phải kèm EXPLAIN (ANALYZE, BUFFERS) trên staging với dữ liệu tỉ lệ production; kiểm tra cột của chỉ mục không bị cast/hàm.
+- Monitoring: alert khi có câu query trên bảng > 1 triệu dòng có Seq Scan (Rows Removed by Filter cao).
+
+> Senior tip: **Chỉ mục bị "mất" khi cột bị ép kiểu.** Nhiều dev nghĩ chỉ mục vẫn dùng được cho phần còn lại — sai. PostgreSQL không thể dùng chỉ mục khi cột được bọc trong biểu thức cast/hàm. Luôn kiểm tra kiểu tham số, không chỉ tên cột. Và với ngày tháng: **đừng bao giờ bind java.sql.Timestamp cho cột date** — Timestamp mang thông tin giờ/giây, date chỉ có ngày. Giữ kiểu nhất quán từ Java entity đến cột DB, và bind tham số dạng date cho khớp kiểu cột.`,
+  rubric: [
+    'Nhận đúng nguyên nhân: tham số timestamp khiến PostgreSQL ép kiểu ngầm cột signup_date (date → timestamp), biểu thức (signup_date)::timestamp không khớp chỉ mục B-tree',
+    'Dẫn chứng đúng: dòng Filter trong EXPLAIN có (signup_date)::timestamp, Seq Scan 5 triệu dòng, chỉ mục tồn tại nhưng không dùng, Execution Time 2,4 giây',
+    'Giải thích đúng tại sao chỉ mục bị bỏ qua (cột không sargable sau khi bị cast)',
+    'Đề xuất sửa đúng: bind tham số đúng kiểu date/LocalDate, hoặc cast ở vế tham số ($1::date); không bao giờ cast ở vế cột',
+    'Có phòng ngừa: chuẩn hóa kiểu app-DB, auto_explain, pg_stat_statements, code review kèm EXPLAIN, alert Seq Scan bảng lớn',
+  ],
+  tags: ['postgresql','index','implicit-cast','date','timestamp','sargable','explain-analyze'],
+},
+  {
+  id: 'lab-sql-129',
+  category: 'sql',
+  title: 'Deadlock giữa hai giao dịch cập nhật số dư theo thứ tự khác nhau',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống thanh toán **PaySwift** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{wallet}} (id, balance) lưu số dư của từng tài khoản. Code xử lý số dư dùng khóa bi quan: đọc ví bằng {{SELECT ... FOR UPDATE}} rồi mới {{UPDATE}} số dư. Hai luồng xử lý đồng thời trên hai ví khác nhau: (1) luồng thanh toán: khóa ví 101 bằng FOR UPDATE, UPDATE ví 101 trừ tiền rồi UPDATE ví 202 cộng tiền; (2) luồng hoàn tiền: khóa ví 202 bằng FOR UPDATE, UPDATE ví 202 trừ tiền rồi UPDATE ví 101 cộng tiền. Khoảng 0,3% giao dịch bị lỗi {{CannotAcquireLockException: deadlock detected}} (SQLSTATE 40P01), CPU RDS 12%, HikariCP không cạn pool.`,
+  artifacts: [
+    {
+      name: 'postgresql-deadlock.log',
+      lang: 'text',
+      content: `2026-05-15 14:30:02.117 +07 [21014] ERROR: deadlock detected
+2026-05-15 14:30:02.117 +07 [21014] DETAIL: Process 21014 waits for ShareLock on transaction 7715002; blocked by process 21031.
+2026-05-15 14:30:02.117 +07 [21014] DETAIL: Process 21031 waits for ShareLock on transaction 7715001; blocked by process 21014.
+2026-05-15 14:30:02.117 +07 [21014] HINT: See server log for wait events.
+2026-05-15 14:30:02.117 +07 [21014] CONTEXT: while locking tuple (0,12) in relation "wallet"
+2026-05-15 14:30:02.117 +07 [21014] STATEMENT: UPDATE wallet SET balance = balance - 500000 WHERE id = 202
+-- deadlock_timeout = 1s. "ShareLock on transaction" là cách PostgreSQL ghi chờ khóa hàng do transaction kia giữ.
+-- Process 21014 (T1 thanh toán, xid 7715001): SELECT ví 101 FOR UPDATE (giữ FOR UPDATE trên hàng 101), rồi UPDATE ví 202 -> cần khóa hàng 202, chờ Process 21031 (xid 7715002).
+-- Process 21031 (T2 hoàn tiền, xid 7715002): SELECT ví 202 FOR UPDATE (giữ FOR UPDATE trên hàng 202), rồi UPDATE ví 101 -> cần khóa hàng 101, chờ Process 21014.
+-- Chu kỳ: 21014 giữ hàng 101 chờ hàng 202; 21031 giữ hàng 202 chờ hàng 101. Deadlock chéo 101 <-> 202.`,
+    },
+    {
+      name: 'pg-locks.txt',
+      lang: 'text',
+      content: `-- 2026-05-15 14:30:01.500 +07 (chụp 617 ms trước khi detector báo deadlock)
+payswift=# SELECT pid, locktype, mode, granted, relation::regclass AS relation, transactionid, left(query,60) AS query
+FROM pg_locks JOIN pg_stat_activity USING (pid)
+WHERE pid IN (21014, 21031)
+ORDER BY pid, locktype, granted;
+   pid  | locktype    |       mode       | granted |    relation    | transactionid | query
+ -------+-------------+------------------+---------+----------------+---------------+--------------------------------------------------
+   21014 | relation    | RowExclusiveLock | t       | wallet         |               | UPDATE wallet SET balance = ... WHERE id = 202
+   21014 | transaction | ShareLock        | f       |                |      7715002  | UPDATE wallet SET balance = ... WHERE id = 202
+   21031 | relation    | RowExclusiveLock | t       | wallet         |               | UPDATE wallet SET balance = ... WHERE id = 101
+   21031 | transaction | ShareLock        | f       |                |      7715001  | UPDATE wallet SET balance = ... WHERE id = 101
+-- Khóa cấp BẢNG đều granted=t và tương thích nhau (RowExclusiveLock của UPDATE không xung đột RowExclusiveLock) -> không phải nguyên nhân.
+-- Hàng chờ thật sự là locktype=transaction, granted=f: mỗi bên chờ transaction kia (xid của bên giữ khóa hàng) kết thúc, vì khóa HÀNG không nằm trong pg_locks mà ghi trong tuple.
+-- Hàng wallet 101 giữ FOR UPDATE bởi T1 (21014, xid 7715001); UPDATE của T2 cần khóa hàng 101 -> xung đột -> T2 chờ xid 7715001.
+-- Hàng wallet 202 giữ FOR UPDATE bởi T2 (21031, xid 7715002); UPDATE của T1 cần khóa hàng 202 -> xung đột -> T1 chờ xid 7715002.
+-- Cả hai giữ FOR UPDATE hàng của mình và chờ khóa hàng của nhau -> deadlock chéo 101 <-> 202.`,
+    },
+    {
+      name: 'app-payment.log',
+      lang: 'text',
+      content: `2026-05-15 14:30:02.119 WARN  [http-nio-8080-exec-42] c.p.payment.PaymentService : Payment fail tx=PAY-88213 wallet=101
+org.springframework.dao.CannotAcquireLockException: could not execute statement [ERROR: deadlock detected]
+  SQLState: 40P01
+  at c.p.payment.PaymentService.processPayment(PaymentService.java:84)
+-- T1 (PaymentService.java:84, luồng thanh toán): SELECT ví 101 FOR UPDATE; UPDATE ví 101 trừ tiền; rồi UPDATE ví 202 cộng tiền -> deadlock khi chờ ví 202.
+-- Transaction bị abort do deadlock, rollback toàn bộ transaction, tiền chưa bị trừ.
+-- Không có retry trên deadlock → giao dịch thất bại, khách hàng phải thử lại thủ công.`,
+    },
+  ],
+  questions: [
+    'Dựng wait-for cycle chéo từ hai artifact (log deadlock + pg_locks): process 21014 và 21031 giữ/chờ khóa hàng gì, tại sao tạo thành chu kỳ chéo 101 <-> 202.',
+    'Vì sao UPDATE giao dịch lại cần khóa trên hàng ví? Giải thích cơ chế khóa hàng của SELECT ... FOR UPDATE và UPDATE, ma trận xung đột, và phân biệt khóa bảng RowExclusiveLock (không phải nguyên nhân) với khóa hàng.',
+    'Sửa thế nào để loại bỏ deadlock (thứ tự khóa cố định) và xử lý transaction bị abort (retry/an toàn)?',
+  ],
+  hints: [
+    'SELECT ... FOR UPDATE lấy khóa hàng ngay trong transaction; khóa hàng chỉ nhả khi COMMIT/ROLLBACK. T1 (21014): SELECT ví 101 FOR UPDATE -> giữ khóa hàng FOR UPDATE trên wallet 101. UPDATE ví 202 -> cần khóa hàng 202 -> chờ vì T2 giữ FOR UPDATE trên wallet 202. T2 (21031): SELECT ví 202 FOR UPDATE -> giữ FOR UPDATE trên wallet 202. UPDATE ví 101 -> cần khóa hàng 101 -> chờ vì T1 giữ FOR UPDATE trên wallet 101. Cả hai giữ FOR UPDATE và chờ khóa hàng của nhau -> deadlock chéo.',
+    'Ma trận xung đột khóa hàng: FOR UPDATE xung đột với FOR UPDATE, FOR NO KEY UPDATE và FOR KEY SHARE. Hai UPDATE trên cùng một hàng xung đột nhau. Khóa hàng không nằm trong pg_locks theo relation; khi chờ khóa hàng, backend chờ transactionID của bên giữ khóa kết thúc, nên deadlock log ghi "waits for ShareLock on transaction ...".',
+    'Sửa gốc: luôn khóa cả hai ví theo thứ tự id tăng dần (ví nhỏ trước, ví lớn sau) trước mọi cập nhật, dùng {{SELECT * FROM wallet WHERE id IN (101, 202) ORDER BY id FOR UPDATE;}} rồi mới UPDATE. Hoặc dùng một câu {{UPDATE ... WHERE id IN (101, 202)}} để PostgreSQL khóa theo thứ tự internally. Bắt lỗi 40P01 và retry toàn transaction với backoff + jitter.',
+  ],
+  answer: `**Tóm tắt:** Hai transaction trên hai ví 101 và 202 khóa đọc ví của mình bằng {{SELECT ... FOR UPDATE}}, UPDATE số dư ví của mình rồi UPDATE ví còn lại: T1 (thanh toán) khóa ví 101 rồi UPDATE ví 202; T2 (hoàn tiền) khóa ví 202 rồi UPDATE ví 101. Khi UPDATE ví còn lại, cần lấy khóa hàng trên ví đích, xung đột với khóa FOR UPDATE mà bước khóa đọc đã giữ. T1 giữ FOR UPDATE trên ví 101 và chờ khóa trên ví 202; T2 giữ FOR UPDATE trên ví 202 và chờ khóa trên ví 101 → tạo **wait-for cycle chéo**. PostgreSQL phát hiện sau {{deadlock_timeout}} (1 giây), abort một bên với {{SQLSTATE 40P01}}. Sửa gốc: **luôn khóa cả hai ví theo thứ tự id tăng dần trước mọi cập nhật**, dùng {{SELECT * FROM wallet WHERE id IN (101, 202) ORDER BY id FOR UPDATE;}} rồi mới UPDATE; bắt lỗi 40P01 và retry toàn transaction.
+
+### Kiến thức nền: khóa hàng và deadlock
+**Khóa hàng (row lock)** là cơ chế đảm bảo chỉ một transaction được sửa một dòng tại một thời điểm. {{SELECT ... FOR UPDATE}} lấy khóa ngay khi đọc, trước khi có lệnh sửa. Điểm mấu chốt: **khóa thuộc về transaction, không thuộc về câu lệnh**. Câu lệnh kết thúc nhưng transaction chưa đóng thì khóa vẫn còn.
+
+Ma trận xung đột khóa hàng:
+- FOR UPDATE xung đột với: FOR UPDATE, FOR NO KEY UPDATE, FOR KEY SHARE.
+- FOR NO KEY UPDATE (lấy bởi UPDATE không đổi khóa) xung đột với: FOR UPDATE, FOR NO KEY UPDATE.
+- FOR KEY SHARE (lấy bởi FK check) xung đột với: FOR UPDATE.
+
+Khi hai transaction khóa hai hàng theo thứ tự ngược nhau và mỗi bên cần khóa hàng của kia → **deadlock chéo**. PostgreSQL chạy deadlock detector mỗi {{deadlock_timeout}} (mặc định 1 giây), phát hiện chu kỳ, abort một bên.
+
+Ví dụ đời thường: T1 khóa cửa phòng A rồi muốn vào phòng B; T2 khóa cửa phòng B rồi muốn vào phòng A. Cả hai đứng chờ nhau mãi → khóa chết.
+
+### Nguyên nhân gốc, từng bước
+1. Lúc 14:30:01, T1 (PaymentService) khóa ví 101: {{SELECT ... FROM wallet WHERE id = 101 FOR UPDATE}} rồi {{UPDATE wallet SET balance = balance - 500000 WHERE id = 101}} → giữ khóa hàng **FOR UPDATE** trên hàng wallet id=101.
+2. T2 (RefundService) khóa ví 202: {{SELECT ... FROM wallet WHERE id = 202 FOR UPDATE}} rồi {{UPDATE wallet SET balance = balance - 300000 WHERE id = 202}} → giữ **FOR UPDATE** trên hàng wallet id=202.
+3. T1 thực hiện {{UPDATE wallet SET balance = balance + ... WHERE id = 202}} → cần khóa hàng 202 → xung đột FOR UPDATE của T2 -> chờ.
+4. T2 thực hiện {{UPDATE wallet SET balance = balance + ... WHERE id = 101}} -> cần khóa hàng 101 -> xung đột FOR UPDATE của T1 -> chờ.
+5. Chu kỳ: T1 giữ 101 chờ 202, T2 giữ 202 chờ 101 -> deadlock detector phát hiện sau 1 giây, abort một bên.
+
+### Dẫn chứng
+- Artifact 1 (log server): {{ERROR: deadlock detected}} với DETAIL hai chiều: Process 21014 waits for ShareLock on transaction 7715002 (xid của T2, 21031); Process 21031 waits for ShareLock on transaction 7715001 (xid của T1, 21014). CONTEXT của victim là "while locking tuple in relation wallet", STATEMENT là câu UPDATE đang chạy.
+- Artifact 2 (pg_locks): mọi khóa cấp bảng của cả hai pid đều granted=t (RowExclusiveLock trên wallet) và tương thích nhau — khóa bảng không phải nguyên nhân. Hàng chờ granted=f là locktype=transaction: 21014 chờ xid 7715002, 21031 chờ xid 7715001, khớp chu kỳ FOR UPDATE ↔ FOR UPDATE chéo 101 ↔ 202. Khóa hàng FOR UPDATE/FOR NO KEY UPDATE tự thân không hiện trong pg_locks.
+- Artifact 3 (log ứng dụng): {{CannotAcquireLockException}} tại {{PaymentService.java:84}}, SQLState 40P01, transaction bị abort (rollback, tiền chưa trừ).
+
+### Cách sửa
+1. **Khóa cả hai ví theo thứ tự id tăng dần trước mọi cập nhật** (sửa gốc):
+   ~~~sql
+   SELECT * FROM wallet WHERE id IN (101, 202) ORDER BY id FOR UPDATE;
+   -- sau đó mới UPDATE ví 101 và ví 202
+   ~~~
+   Transaction đến sau sẽ chờ ngay ở ví 101 (ví nhỏ) thay vì giữ ví 202 rồi tạo chu kỳ. Thứ tự khóa cố định giữa **hai** ví quyết định có chu kỳ hay không.
+2. **Nếu không thể khóa trước**: dùng một câu {{UPDATE ... WHERE id IN (101, 202)}} để PostgreSQL khóa các hàng theo thứ tự nội bộ, giảm nguy cơ deadlock.
+3. **Bắt lỗi 40P01 và retry toàn transaction**: Khi deadlock xảy ra, PostgreSQL abort transaction victim. Ứng dụng phải bắt lỗi 40P01, rollback, và retry toàn transaction (không chỉ retry câu UPDATE) với backoff + jitter, giới hạn 3–5 lần.
+4. **Giữ transaction ngắn**: Không giữ transaction qua I/O hoặc gọi dịch vụ ngoài. Chỉ bao hàm các thao tác DB thật sự cần nguyên tử.
+
+### Lỗi hay gặp
+- Chỉ sửa thứ tự UPDATE mà giữ {{SELECT ... FOR UPDATE}} ngược chiều giữa hai ví: FOR UPDATE vẫn xung đột khóa hàng của bên kia -> vẫn deadlock. Phải khóa cả hai ví theo thứ tự id trước mọi UPDATE.
+- Tăng {{deadlock_timeout}}: chỉ làm request chờ lâu hơn rồi vẫn deadlock, không loại bỏ chu kỳ.
+- Tăng pool HikariCP: không phải cạn pool, deadlock là lỗi chéo khóa chứ không phải thiếu connection.
+- Retry chỉ câu UPDATE sau khi deadlock: transaction đã bị abort, không thể retry câu lẻ, phải retry toàn transaction.
+- Quên idempotency: retry toàn transaction có thể gây giao dịch trùng nếu chưa ghi nhận idempotency key.
+
+### Trả lời mẫu khi phỏng vấn
+"Hai transaction thanh toán và hoàn tiền trên ví 101 và 202 chạy song song, mỗi bên khóa đọc ví của mình bằng SELECT ... FOR UPDATE rồi UPDATE số dư, sau đó UPDATE ví còn lại. Khi UPDATE ví còn lại, cần khóa hàng trên ví đích, xung đột với FOR UPDATE bên kia giữ. Bên thanh toán giữ FOR UPDATE trên ví 101 chờ ví 202, bên hoàn tiền giữ FOR UPDATE trên ví 202 chờ ví 101 → deadlock chéo, PostgreSQL abort một bên với 40P01. Tôi sửa gốc bằng cách khóa cả hai ví theo thứ tự id tăng dần trước mọi UPDATE (SELECT ... WHERE id IN (101, 202) ORDER BY id FOR UPDATE), rồi mới UPDATE. Đồng thời bắt 40P01 retry toàn transaction với backoff. Tăng deadlock_timeout hoặc pool không giải quyết vì đây là chu kỳ khóa hàng chứ không phải thiếu tài nguyên, và các khóa bảng RowExclusiveLock trong pg_locks đều granted, tương thích nhau."
+
+### Phòng ngừa
+- Quy tắc vàng: **mọi transaction cập nhật nhiều hàng phải khóa theo thứ tự PK tăng dần** — viết helper dùng chung để khóa theo thứ tự đó.
+- Ghi log deadlock với {{log_lock_waits = on}}, cảnh báo khi {{pg_stat_database.deadlocks}} tăng theo giờ.
+- Unit test đồng bộ: mô phỏng 2 luồng cập nhật cùng hai ví, khẳng định không deadlock sau khi áp dụng thứ tự khóa.
+- Ghi ledger append-only với idempotency key để retry an toàn sau deadlock.
+- Monitoring: alert deadlock count > ngưỡng, lock wait time > 200 ms, tỉ lệ retry 40P01.
+
+> Senior tip: **Deadlock giữa hai cập nhật theo thứ tự ngược là mẫu deadlock kinh điển.** Khóa hàng thuộc về transaction chứ không thuộc câu lệnh, nên SELECT ... FOR UPDATE giữ khóa cho tới khi commit/rollback. Quy tắc vàng: khi một transaction phải khóa nhiều hàng, hãy khóa **cả hai theo thứ tự PK tăng dần trước khi thực hiện bất kỳ cập nhật nào**, và bắt 40P01 để retry toàn transaction. Không bao giờ giữ khóa qua I/O hoặc gọi dịch vụ ngoài.`,
+  rubric: [
+    'Dựng đúng wait-for cycle chéo: T1 giữ wallet 101 chờ wallet 202 (từ UPDATE ví 202), T2 giữ wallet 202 chờ wallet 101 (từ UPDATE ví 101)',
+    'Giải thích đúng khóa hàng của SELECT ... FOR UPDATE và UPDATE, ma trận xung đột (FOR UPDATE xung đột FOR UPDATE/FOR NO KEY UPDATE/FOR KEY SHARE), phân biệt được khóa bảng RowExclusiveLock trong pg_locks không phải nguyên nhân',
+    'Đề xuất sửa đúng: khóa cả hai ví theo thứ tự id tăng dần trước mọi cập nhật (SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE), hoặc một câu UPDATE WHERE id IN; bắt 40P01 retry toàn transaction',
+    'Phản biện đúng tăng deadlock_timeout (chỉ chờ lâu hơn) và tăng pool (không cạn pool)',
+    'Có phòng ngừa: log_lock_waits, cảnh báo pg_stat_database.deadlocks, unit test đồng bộ, ledger append-only + idempotency key',
+  ],
+  tags: ['postgresql','deadlock','locking','row-lock','for-update','lock-ordering','wallet','transaction','40p01'],
+}
 );

@@ -5002,6 +5002,8 @@ window.DATA_INDEX = {
     ["lab-sql-125","sql","Xóa đơn hàng cha chậm vì thiếu chỉ mục trên cột khóa ngoại ở bảng con (kiểm tra ràng buộc tham chiếu)","senior"],
     ["lab-sql-126","sql","Thêm generated column STORED cho bảng 50 triệu dòng: tưởng là metadata nhưng rewrite 25 phút và 420 query xếp hàng AccessExclusiveLock","senior"],
     ["lab-sql-127","sql","OR giữa 2 cột của 2 bảng sau JOIN: planner không dùng BitmapOr, viết lại UNION ALL 2 nhánh phải tách nhánh disjoint để không trùng dòng","senior"],
+    ["lab-sql-128","sql","Chỉ mục không dùng do ép kiểu ngầm: cột date so với tham số timestamp","senior"],
+    ["lab-sql-129","sql","Deadlock giữa hai giao dịch cập nhật số dư theo thứ tự khác nhau","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
