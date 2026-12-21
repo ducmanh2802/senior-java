@@ -4618,6 +4618,8 @@ window.DATA_INDEX = {
     {"id":"lesson-aws-010","track":"aws","order":10,"title":"S3 presigned URL: bảo mật và resume multipart","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-aws-011","track":"aws","order":11,"title":"SQS message timer (delay queue) kết hợp visibility timeout, DLQ và consumer idempotent","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-aws-012","track":"aws","order":12,"title":"S3 multipart upload: ETag ghép từ part và conditional write (If-None-Match) chống ghi đè","level":"senior","minutes":45,"ex":1},
+    {"id":"lesson-aws-013","track":"aws","order":13,"title":"SQS cross-account và KMS CMK cho SSE-SQS: gửi qua account, mã hoá và idempotent consumer","level":"senior","minutes":45,"ex":1},
+    {"id":"lesson-aws-014","track":"aws","order":14,"title":"S3 presigned URL multipart upload: ký URL, điều khiển luồng client và ETag","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-banking-001","track":"banking","order":1,"title":"Tiền trong code: không dùng double, BigDecimal, phí giao dịch và chia tiền theo largest-remainder","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-banking-002","track":"banking","order":2,"title":"Đối soát cuối ngày: vì sao hai bên lệch và cách xử lý dòng lệch","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-banking-003","track":"banking","order":3,"title":"Hạn mức và kiểm tra rủi ro cơ bản","level":"senior","minutes":30,"ex":1},

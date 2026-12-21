@@ -3352,5 +3352,675 @@ S3 ghép object từ các part đã upload riêng; để có một mã vân tay 
   related: ['aws-007', 'aws-013', 'aws-014'],
   tags: ['S3', 'multipart upload', 'ETag', 'conditional write', 'If-None-Match', 'checksum'],
 },
+{
+  id: 'lesson-aws-013',
+  track: 'aws',
+  order: 13,
+  title: 'SQS cross-account và KMS CMK cho SSE-SQS: gửi qua account, mã hoá và idempotent consumer',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Hiểu queue policy cho phép account khác gửi message vào SQS của mình (cross-account send)',
+    'Hiểu SSE-SQS với KMS customer-managed key: người gửi cần kms:GenerateDataKey, người nhận cần kms:Decrypt',
+    'Thiết lập visibility timeout > p99, ChangeMessageVisibility gia hạn, DLQ + maxReceiveCount, redrive',
+    'Xây consumer idempotent bằng business id + bảng processed_events, chống xử lý trùng khi at-least-once',
+  ],
+  body: `### Tóm tắt: gửi cross-account, mã hoá CMK, xử lý một lần mà đủ
+**SQS standard queue** giao message ít nhất một lần (at-least-once), nên message có thể bị giao lại. Khi hai AWS account hợp tác, account A gửi message vào queue của account B thông qua **queue policy** (resource-based policy) cho phép A gửi. Để mã hoá nội dung message, dùng **SSE-SQS với KMS customer-managed key (CMK)**: account gửi cần quyền {{kms:GenerateDataKey}} trên CMK, account nhận cần quyền {{kms:Decrypt}}. Kết hợp với visibility timeout dài hơn p99 của xử lý, **ChangeMessageVisibility** gia hạn khi xử lý dài, **DLQ** + **maxReceiveCount** quarantine message lỗi, và **consumer idempotent** (business id + unique processed_events) đảm bảo mỗi nghiệp vụ chỉ xử lý một lần dù message bị giao lại.
+
+### Bắt đầu từ gốc: tại sao cần cross-account queue
+Hệ thống A (account đặt hàng) cần kích hoạt hệ thống B (account xuất kho) khi đơn hàng tạo xong. A không nên biết credentials của B, và B không nên để A assume role dài hạn. Thay vào đó, B tạo SQS queue trong account B, gắn **queue policy** cho phép principal của account A gọi {{sqs:SendMessage}} lên ARN queue của B. A gửi message qua SDK của chính mình, B poll queue và xử lý. Đây là mẫu hợp tác tách biệt (decoupled) phổ biến: mỗi account giữ quyền kiểm soát queue của mình, chỉ mở cổng gửi cho đối tác tin cậy.
+
+Queue policy dạng:
+~~~json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::ACCOUNT-A:root" },
+    "Action": ["sqs:SendMessage"],
+    "Resource": "arn:aws:sqs:region:ACCOUNT-B:order-queue"
+  }]
+}
+~~~
+Chỉ cho phép {{sqs:SendMessage}}, không cho {{ReceiveMessage}} hay {{DeleteMessage}}: account A chỉ được GỬI, không được đọc hay xoá message của B. Đây là least privilege thực tế.
+
+### SSE-SQS với KMS customer-managed key
+Mặc định SQS mã hoá message bằng key do AWS quản lý (SSE-SQS default). Nếu cần kiểm soát vòng đời key (tự xoá, tự vô hiệu hoá, audit qua CloudTrail), dùng **KMS customer-managed key (CMK)**. Luồng mã hoá:
+1. Người gửi gọi {{GenerateDataKey}} trên CMK → KMS trả về data key plaintext (để mã hoá message) và data key mã hoá (để lưu kèm message).
+2. Người gửi mã hoá message bằng data key plaintext, rồi xóa plaintext khỏi bộ nhớ.
+3. Message được lưu kèm data key đã mã hoá.
+4. Người nhận gọi {{Decrypt}} trên CMK để lấy data key plaintext, giải mã message.
+
+Quyền cần thiết:
+- **Account gửi**: {{kms:GenerateDataKey}} trên CMK (có thể gắn trong policy của CMK hoặc IAM role của người gửi).
+- **Account nhận**: {{kms:Decrypt}} trên CMK.
+- Nếu CMK ở account khác, CMK cũng cần key policy cho phép account nhận dùng {{Decrypt}}.
+
+~~~flow
+title: SSE-SQS cross-account với KMS CMK
+dir: LR
+sender((Account A gửi))
+generate{GenerateDataKey trên CMK}
+dataKey[Data key plaintext + mã hoá]
+encrypt[Mã hoá message]
+sqs[(SQS queue, account B)]
+receiver((Account B nhận))
+decrypt{Decrypt trên CMK}
+plaintext[Data key plaintext]
+read[Giải mã message]
+sender -> generate
+generate -> dataKey
+dataKey -> encrypt
+encrypt -> sqs
+sqs -> receiver
+receiver -> decrypt
+decrypt -> plaintext
+plaintext -> read
+group KMS: generate, decrypt
+~~~
+
+Lưu ý: **KMS CMK không mã hoá message trực tiếp** (KMS giới hạn 4 KB, message SQS có thể lớn hơn). KMS chỉ mã hoá data key; data key mã hoá nội dung message. Vì vậy chi phí KMS là số lần GenerateDataKey/Decrypt, không theo dung lượng message.
+
+### Visibility timeout, DLQ và idempotent consumer
+SQS standard queue không có exactly-once: message có thể được giao lại do (1) visibility timeout hết trước khi xử lý xong, (2) crash giữa xử lý và {{DeleteMessage}}, (3) SQS phân tán trên nhiều server. Mẫu chuẩn để chống trùng là **idempotent consumer**:
+- Mỗi message mang **business id** (mã đơn hàng, mã thanh toán…).
+- Consumer kiểm tra bảng {{processed_events}} (unique constraint trên business id) trong cùng transaction với thay đổi nghiệp vụ.
+- Nếu business id đã xử lý → bỏ qua, chỉ {{DeleteMessage}} để khỏi giao lại.
+
+Visibility timeout phải **lớn hơn p99 thời gian xử lý**. Nếu xử lý p99 = 50 giây nhưng visibility timeout = 30 giây, message hiện lại mà consumer đầu vẫn đang chạy → xử lý trùng, {{ReceiveCount}} tăng, đủ ngưỡng thì vào DLQ oan. Dùng **ChangeMessageVisibility** để gia hạn khi xử lý dài (ví dụ gia hạn thêm 30 giây mỗi 20 giây).
+
+DLQ + {{maxReceiveCount}}: message bị giao lại quá maxReceiveCount lần (ví dụ 5) thì SQS chuyển sang hàng đợi thư tử (DLQ) thay vì giao mãi. Sau đó kiểm tra DLQ, sửa lỗi, rồi **redrive** message về queue chính hoặc xử lý thủ công.
+
+### Ví dụ đời thực có số liệu
+Một hệ thanh toán gửi notification qua SQS từ account thanh toán sang account notification. Triệu chứng: khách nhận email xác nhận đơn hàng 2-3 lần, và 0,5% message vào DLQ dù không lỗi. Đội tra qua CloudWatch: NumberOfMessagesSent vs NumberOfMessagesReceived lệch, ReceiveCount của message bị DLQ cao (lên đến 8), xử lý một đơn hàng trung bình 45 giây nhưng visibility timeout để 30 giây. Nguyên nhân gốc: visibility timeout ngắn hơn thời gian xử lý → message hiện lại mà consumer cũ chưa xong → xử lý trùng; consumer chưa kiểm tra processed_events → mỗi giao lại tạo một email. Xử lý: (1) đặt visibility timeout 90 giây (> p99 xử lý 60 giây), (2) gọi ChangeMessageVisibility gia hạn mỗi 30 giây khi xử lý dài, (3) thêm bảng processed_events (unique business_id) trong transaction, (4) đặt maxReceiveCount = 5 và DLQ, redrive message lỗi sau khắc phục. Kết quả: email trùng giảm xuống 0, message vào DLQ chỉ do lỗi thật (sai định dạng, hệ bên dưới down).
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Queue policy cho phép account khác gửi SQS hoạt động thế nào?", "SSE-SQS với KMS CMK cần quyền gì ở mỗi bên?", "Vì sao visibility timeout phải > p99 xử lý?", "Làm sao chống xử lý trùng khi SQS giao lại message?". Trả lời tốt: queue policy resource-based cho phép principal account khác gọi sqs:SendMessage; KMS CMK cần người gửi kms:GenerateDataKey và người nhận kms:Decrypt (dùng data key, không mã hoá message trực tiếp bằng KMS); visibility timeout > p99 để tránh message hiện lại giữa xử lý, dùng ChangeMessageVisibility gia hạn; idempotent consumer bằng business id + processed_events unique trong cùng transaction; DLQ + maxReceiveCount quarantine message lỗi, sau đó redrive. Bài tập dưới đây mô phỏng queue với visibility timeout, nhận/xoá/xử lý idempotent và redrive DLQ.`,
+  exercises: [
+    {
+      title: 'Mô phỏng SQS queue: nhận message với visibility timeout, xử lý idempotent, redrive DLQ',
+      prompt: `Mô phỏng một hàng đợi SQS đơn giản trong bộ nhớ (không dùng AWS SDK), hỗ trợ visibility timeout, xử lý idempotent và redrive DLQ.
+
+Đã có sẵn: record {{SqsMessage(messageId, receiptHandle, body, businessId, receiveCount, visibleAt)}}, constructor, {{sendMessage(senderAccount, messageBody, businessId)}} (trả về messageId, kiểm tra quyền gửi cross-account qua queue policy), {{receiveMessage(visibilityTimeoutSeconds)}} (trả về các message đang visible, đánh dấu in-flight và thiết lập thời điểm visible tiếp theo), {{deleteMessage(receiptHandle)}} (xoá message), {{processMessage(receiptHandle, businessId)}} (trả về true nếu mới xử lý, false nếu trùng businessId), {{redriveToDlq()}} (chuyển message vượt maxReceiveCount sang DLQ, trả về số lượng). Bạn cài:
+
+1. {{sendMessage(senderAccount, messageBody, businessId)}}: nếu {{senderAccount}} không có quyền gửi (không phải owner và không trong danh sách {{allowedSendAccounts}}) → ném {{IllegalArgumentException}}. Tạo messageId, lưu message với receiveCount = 0, visibleAt = hiện tại. Trả về messageId.
+2. {{receiveMessage(visibilityTimeoutSeconds)}}: trả về danh sách message chưa done và visibleAt <= hiện tại, với receiveCount tăng 1, đánh dấu in-flight và đặt visibleAt mới = hiện tại + visibilityTimeoutSeconds. Message đang in-flight và chưa hết visibility timeout không được trả lại.
+3. {{deleteMessage(receiptHandle)}}: nếu message không tồn tại hoặc đã done → ném {{IllegalArgumentException}}; ngược lại đánh dấu done.
+4. {{processMessage(receiptHandle, businessId)}}: nếu message không tồn tại hoặc đã done → ném {{IllegalArgumentException}}. Nếu businessId đã có trong {{processedEvents}} → trả về false (trùng, bỏ qua). Ngược lại thêm businessId vào {{processedEvents}}, trả về true.
+5. {{redriveToDlq()}}: chuyển mọi message chưa done có receiveCount > maxReceiveCount sang DLQ (danh sách {{dlq}}), đánh dấu done, trả về số lượng chuyển.
+
+{{processedEvents}} và {{dlq}} là hai cấu trúc đã có sẵn, {{nowMillis()}} là hàm tiện ích trả về thời gian hiện tại (ms) có sẵn trong lời giải mẫu.`,
+      starter: `import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+record SqsMessage(String messageId, String receiptHandle, String body, String businessId, int receiveCount, long visibleAt) {}
+
+class SqsQueue {
+    private final String queueUrl;
+    private final String ownerAccount;
+    private final Set<String> allowedSendAccounts;
+    private final int visibilityTimeoutSeconds;
+    private final int maxReceiveCount;
+    private final List<SqsMessage> dlq = new ArrayList<>();
+    private final Set<String> processedEvents = new HashSet<>();
+
+    private final Map<String, SqsMessage> messages = new ConcurrentHashMap<>();
+    private final Map<String, String> receiptToMessageId = new ConcurrentHashMap<>();
+    private int seq = 0;
+
+    SqsQueue(String queueUrl, String ownerAccount, Set<String> allowedSendAccounts,
+             int visibilityTimeoutSeconds, int maxReceiveCount) {
+        this.queueUrl = queueUrl;
+        this.ownerAccount = ownerAccount;
+        this.allowedSendAccounts = allowedSendAccounts;
+        this.visibilityTimeoutSeconds = visibilityTimeoutSeconds;
+        this.maxReceiveCount = maxReceiveCount;
+    }
+
+    String sendMessage(String senderAccount, String messageBody, String businessId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<SqsMessage> receiveMessage(int visibilityTimeoutSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void deleteMessage(String receiptHandle) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean processMessage(String receiptHandle, String businessId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int redriveToDlq() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static long nowMillis() {
+        return System.currentTimeMillis();
+    }
+}`,
+      tests: `import java.util.List;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, java.util.function.Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (java.util.Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    static String catchIae(java.util.function.Supplier<Object> s) {
+        try { s.get(); return "no exception"; } catch (IllegalArgumentException e) { return "IAE"; }
+    }
+    public static void main(String[] args) throws InterruptedException {
+        Set<String> allowed = new java.util.HashSet<>();
+        allowed.add("account-A");
+        SqsQueue q = new SqsQueue("https://sqs.us-east-1.amazonaws.com/123456789012/order-queue", "account-B", allowed, 30, 3);
+
+        String id1 = q.sendMessage("account-A", "don-hang-1", "biz-1");
+        eq("gửi cross-account thành công", true, () -> id1 != null && !id1.isEmpty());
+        eq("gửi bằng account không được phép ném IAE", "IAE", () -> catchIae(() -> q.sendMessage("account-C", "x", "biz-x")));
+
+        List<SqsMessage> msgs = q.receiveMessage(30);
+        eq("nhận được 1 message", 1, () -> msgs.size());
+        eq("message có body đúng", "don-hang-1", () -> msgs.get(0).body());
+        eq("receiveCount là 1", 1, () -> msgs.get(0).receiveCount());
+
+        eq("lần đầu xử lý mới", true, () -> q.processMessage(msgs.get(0).receiptHandle(), "biz-1"));
+        eq("lần thứ 2 cùng bizId bị trùng", false, () -> q.processMessage(msgs.get(0).receiptHandle(), "biz-1"));
+
+        q.deleteMessage(msgs.get(0).receiptHandle());
+        eq("sau xoá thì nhận lại rỗng", 0, () -> q.receiveMessage(30).size());
+
+        String id2 = q.sendMessage("account-B", "don-hang-2", "biz-2");
+        List<SqsMessage> m2a = q.receiveMessage(1);
+        eq("nhận lần 1", 1, () -> m2a.size());
+        Thread.sleep(1500);
+        List<SqsMessage> m2b = q.receiveMessage(1);
+        eq("nhận lại sau hết visibility timeout", 1, () -> m2b.size());
+        eq("receiveCount tăng lên 2", 2, () -> m2b.get(0).receiveCount());
+        q.deleteMessage(m2b.get(0).receiptHandle());
+
+        String id3 = q.sendMessage("account-B", "don-hang-3", "biz-3");
+        q.receiveMessage(1); Thread.sleep(1100);
+        q.receiveMessage(1); Thread.sleep(1100);
+        q.receiveMessage(1); Thread.sleep(1100);
+        eq("redrive 1 message vào DLQ", 1, () -> q.redriveToDlq());
+        eq("sau redriveDLQ nhận rỗng", 0, () -> q.receiveMessage(30).size());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+record SqsMessage(String messageId, String receiptHandle, String body, String businessId, int receiveCount, long visibleAt) {}
+
+class SqsQueue {
+    private final String queueUrl;
+    private final String ownerAccount;
+    private final Set<String> allowedSendAccounts;
+    private final int visibilityTimeoutSeconds;
+    private final int maxReceiveCount;
+    private final List<SqsMessage> dlq = new ArrayList<>();
+    private final Set<String> processedEvents = new HashSet<>();
+
+    private final Map<String, SqsMessage> messages = new ConcurrentHashMap<>();
+    private final Map<String, String> receiptToMessageId = new ConcurrentHashMap<>();
+    private int seq = 0;
+
+    SqsQueue(String queueUrl, String ownerAccount, Set<String> allowedSendAccounts,
+             int visibilityTimeoutSeconds, int maxReceiveCount) {
+        this.queueUrl = queueUrl;
+        this.ownerAccount = ownerAccount;
+        this.allowedSendAccounts = allowedSendAccounts;
+        this.visibilityTimeoutSeconds = visibilityTimeoutSeconds;
+        this.maxReceiveCount = maxReceiveCount;
+    }
+
+    String sendMessage(String senderAccount, String messageBody, String businessId) {
+        if (!senderAccount.equals(ownerAccount) && !allowedSendAccounts.contains(senderAccount)) {
+            throw new IllegalArgumentException("account không được phép gửi vào queue này");
+        }
+        String messageId = "msg-" + (++seq);
+        long now = nowMillis();
+        SqsMessage m = new SqsMessage(messageId, "rh-" + messageId, messageBody, businessId, 0, now);
+        messages.put(messageId, m);
+        receiptToMessageId.put("rh-" + messageId, messageId);
+        return messageId;
+    }
+
+    List<SqsMessage> receiveMessage(int visibilityTimeoutSeconds) {
+        long now = nowMillis();
+        List<SqsMessage> result = new ArrayList<>();
+        for (SqsMessage m : messages.values()) {
+            if (m.visibleAt() <= now) {
+                int newCount = m.receiveCount() + 1;
+                long newVisible = now + (long) visibilityTimeoutSeconds * 1000;
+                SqsMessage updated = new SqsMessage(m.messageId(), m.receiptHandle(), m.body(), m.businessId(), newCount, newVisible);
+                messages.put(m.messageId(), updated);
+                result.add(updated);
+            }
+        }
+        return result;
+    }
+
+    void deleteMessage(String receiptHandle) {
+        String messageId = receiptToMessageId.get(receiptHandle);
+        if (messageId == null) throw new IllegalArgumentException("receipt handle không tồn tại");
+        SqsMessage m = messages.get(messageId);
+        if (m == null) throw new IllegalArgumentException("message không tồn tại");
+        messages.remove(messageId);
+        receiptToMessageId.remove(receiptHandle);
+    }
+
+    boolean processMessage(String receiptHandle, String businessId) {
+        String messageId = receiptToMessageId.get(receiptHandle);
+        if (messageId == null) throw new IllegalArgumentException("receipt handle không tồn tại");
+        SqsMessage m = messages.get(messageId);
+        if (m == null) throw new IllegalArgumentException("message không tồn tại");
+        if (processedEvents.contains(businessId)) return false;
+        processedEvents.add(businessId);
+        return true;
+    }
+
+    int redriveToDlq() {
+        int count = 0;
+        List<String> toRemove = new ArrayList<>();
+        for (SqsMessage m : messages.values()) {
+            if (m.receiveCount() >= maxReceiveCount) {
+                dlq.add(m);
+                toRemove.add(m.messageId());
+                count++;
+            }
+        }
+        for (String id : toRemove) {
+            SqsMessage m = messages.get(id);
+            if (m != null) {
+                receiptToMessageId.remove(m.receiptHandle());
+                messages.remove(id);
+            }
+        }
+        return count;
+    }
+
+    static long nowMillis() {
+        return System.currentTimeMillis();
+    }
+}`,
+      hints: [
+        'sendMessage kiểm tra senderAccount phải là ownerAccount hoặc có trong allowedSendAccounts, ném IllegalArgumentException nếu không.',
+        'receiveMessage chỉ trả message chưa done và visibleAt <= nowMillis(); tăng receiveCount và đặt visibleAt mới = now + visibilityTimeoutSeconds * 1000.',
+        'processMessage kiểm tra processedEvents chứa businessId: có → trả false (trùng), chưa có → thêm và trả true.',
+        'redriveToDlq chuyển message có receiveCount > maxReceiveCount vào dlq, đánh dấu done (xoá khỏi messages), trả về số lượng.',
+      ],
+      explain: `### Lời giải
+- {{sendMessage}} kiểm tra quyền gửi cross-account: chỉ owner hoặc account trong {{allowedSendAccounts}} mới được gửi; tạo messageId và receiptHandle, lưu vào {{messages}}.
+- {{receiveMessage}} quét các message chưa done và đã đến giờ visible (visibleAt <= now), tăng receiveCount, đánh dấu in-flight bằng cách đặt visibleAt mới = now + visibility timeout. Message đang trong thời gian chờ visibility không được trả lại, mô phỏng SQS ẩn message sau khi nhận.
+- {{processMessage}} dùng {{processedEvents}} (unique theo businessId): cùng businessId xử lý lần sau trả về false, giúp consumer idempotent khi at-least-once giao lại message.
+- {{redriveToDlq}} chuyển message vượt {{maxReceiveCount}} vào {{dlq}} và xoá khỏi hàng chính, mô phỏng SQS chuyển message lặp lại quá nhiều lần sang hàng thư tử.
+
+### Vì sao idempotent consumer là bắt buộc
+SQS standard queue giao ít nhất một lần, không đúng một lần. Message có thể hiện lại do visibility timeout hết, crash giữa xử lý và xoá, hoặc SQS phân tán. Nếu không kiểm tra business id, mỗi lần giao lại tạo một hành động nghiệp vụ (ví dụ gửi email, trừ tiền) → lỗi trùng nghiêm trọng. Bảng {{processed_events}} với unique constraint trong cùng transaction là cách chuẩn.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Queue policy cross-account chỉ mở quyền gì?", "KMS CMK cho SSE-SQS cần quyền gì ở người gửi và người nhận?", "Vì sao visibility timeout phải > p99 xử lý?", "Làm sao chống xử lý trùng khi message bị giao lại?". Trả lời tốt: queue policy cho phép sqs:SendMessage từ principal account khác (chỉ gửi, không đọc/xoá); KMS CMK cần người gửi kms:GenerateDataKey và người nhận kms:Decrypt (KMS mã hoá data key, không trực tiếp message); visibility timeout > p99 tránh message hiện lại giữa xử lý, dùng ChangeMessageVisibility gia hạn; idempotent consumer bằng business id + processed_events unique; DLQ + maxReceiveCount quarantine message lỗi rồi redrive.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Queue policy cho phép account A gửi message vào queue của account B. Account A có được quyền nhận và xoá message của B không?',
+      options: ['Có, tất cả quyền SQS', 'Chỉ có quyền gửi (sqs:SendMessage), không đọc/xoá', 'Không có quyền gì', 'Chỉ có quyền xoá'],
+      answer: 1,
+      explain: `Queue policy resource-based có thể hạn chế từng action. Mẫu cross-account send chỉ cho {{sqs:SendMessage}}: account A gửi được, không thể {{ReceiveMessage}} hay {{DeleteMessage}} queue của B. Đây là least privilege: đối tác chỉ được gửi, không thể đọc hay xâm nhập message của chủ queue.`,
+    },
+    {
+      q: 'SSE-SQS với KMS customer-managed key (CMK): account gửi cần quyền gì, account nhận cần quyền gì?',
+      options: ['Cả hai cần kms:Encrypt', 'Gửi cần kms:GenerateDataKey, nhận cần kms:Decrypt', 'Gửi cần kms:Decrypt, nhận cần kms:GenerateDataKey', 'Chỉ cần quyền IAM bình thường, không cần KMS'],
+      answer: 1,
+      explain: `KMS CMK không mã hoá message trực tiếp (giới hạn 4 KB) mà mã hoá data key. Người gửi gọi {{kms:GenerateDataKey}} để lấy data key plaintext mã hoá message, rồi xóa plaintext. Người nhận gọi {{kms:Decrypt}} để lấy lại data key plaintext và giải mã. Chính sách key của CMK cũng phải cho phép account nhận gọi Decrypt nếu CMK ở account khác.`,
+    },
+    {
+      q: 'Xử lý một message p99 = 60 giây nhưng visibility timeout để 30 giây, consumer không gọi ChangeMessageVisibility. Hậu quả?',
+      options: ['Message bị mất vĩnh viễn', 'Message hiện lại khi consumer vẫn đang xử lý, gây xử lý trùng và ReceiveCount tăng, đủ ngưỡng vào DLQ', 'SQS tự động gia hạn visibility timeout', 'Consumer nhận ngoại lệ TimeoutException'],
+      answer: 1,
+      explain: `Hết 30 giây message hiện lại trong queue trong khi consumer đầu vẫn xử lý (60 giây): SQS giao lại message cho consumer khác hoặc cùng consumer → xử lý trùng, ReceiveCount tăng, đủ maxReceiveCount thì vào DLQ oan. SQS không tự gia hạn; phải gọi ChangeMessageVisibility định kỳ hoặc đặt visibility timeout > p99 xử lý.`,
+    },
+  ],
+  related: ['aws-007', 'aws-008'],
+  tags: ['SQS', 'cross-account', 'queue policy', 'KMS', 'CMK', 'SSE-SQS', 'visibility timeout', 'DLQ', 'idempotent consumer'],
+},
+{
+  id: 'lesson-aws-014',
+  track: 'aws',
+  order: 14,
+  title: 'S3 presigned URL multipart upload: ký URL, điều khiển luồng client và ETag',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Hiểu ký presigned URL cho từng thao tác multipart: CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload',
+    'Hiểu ETag multipart = MD5-của-các-MD5-part + "-N", không bằng MD5 toàn file',
+    'Thiết kế client theo dõi phần đã upload, liệt kê phần thiếu để resume, tính ETag cuối',
+    'Biết lifecycle AbortIncompleteMultipartUpload dọn phần upload dở dang',
+  ],
+  body: `### Tóm tắt: ký URL cho từng part, client điều khiển luồng, ETag ghép từ MD5 part
+**Presigned URL** là URL có chữ ký cho phép khách truy cập tài nguyên S3 mà không cần AWS credential. Với **multipart upload từ client** (mobile, trình duyệt), server không nên nhận bytes tải lên. Thay vào đó, server ký **presigned URL cho từng part** (mỗi URL chỉ dùng cho một {{UploadPart}}), client PUT trực tiếp từng part lên S3, rồi gọi {{CompleteMultipartUpload}}. Kết hợp với **{{ListParts}}** để resume (chỉ upload phần còn thiếu) và lifecycle **{{AbortIncompleteMultipartUpload}}** để dọn phần dở dang.
+
+### Bắt đầu từ gốc: tại sao presigned URL cho multipart
+Một app cho phép khách hàng upload video 2 GB từ điện thoại. Nếu video đi qua server của app, server phải lưu tạm 2 GB rồi gửi lên S3 — tốn bandwidth gấp hai, tốn dung lượng ổ server, và chậm vì phải đợi client upload xong đến server mới truyền tiếp. Với **presigned URL multipart**, server chỉ sinh URL có chữ ký, client PUT trực tiếp từng part (ví dụ 5 MiB mỗi part) lên S3. Server không spough bytes, chỉ điều khiển luồng qua các URL đã ký.
+
+Luồng multipart upload từ client:
+1. Client gọi server: "tôi muốn upload file key = videos/v1.mp4, tổng 4 part".
+2. Server gọi {{CreateMultipartUpload}} trên S3, nhận {{uploadId}}, ký presigned URL cho Create (nếu cần) và trả uploadId cho client.
+3. Server ký presigned URL cho mỗi {{UploadPart}} (một URL cho part 1, một URL cho part 2…), trả danh sách URL cho client.
+4. Client PUT mỗi part trực tiếp lên S3 bằng URL đã ký, S3 trả ETag của từng part (MD5 hex của nội dung part).
+5. Client gửi danh sách phần đã upload (partNumber + ETag) lên server.
+6. Server gọi {{CompleteMultipartUpload}} với danh sách phần, S3 ghép thành object và trả ETag cuối.
+7. Nếu client lỡ dở dang (mất mạng, đóng app), lifecycle {{AbortIncompleteMultipartUpload}} sau N ngày dọn phần chưa complete.
+
+### Ký presigned URL cho từng thao tác multipart
+Mỗi thao tác multipart cần một presigned URL riêng, có thời hạn và action cụ thể:
+
+| Thao tác | HTTP method | Presigned URL cho | Ý nghĩa |
+|---|---|---|---|
+| CreateMultipartUpload | POST | Tạo upload session, nhận uploadId | Server gọi thay cho client, hoặc ký URL cho client tạo |
+| UploadPart | PUT | Tải lên một part (đúng uploadId + partNumber) | Client PUT trực tiếp từng part |
+| CompleteMultipartUpload | POST | Ghép các part thành object | Server gọi với danh sách phần đã upload |
+| AbortMultipartUpload | DELETE | Hủy upload session, xóa các phần | Dọn d upload dở dang khi lỗi hoặc timeout |
+
+Server nên **giữ quyền Complete và Abort** (gọi từ backend sau khi client báo đã upload xong), chỉ cho client quyền UploadPart để client không tự ý ghép hoặc hủy upload của người khác.
+
+~~~flow
+title: Luồng presigned URL multipart upload từ client
+dir: TB
+client((Client))
+server((Server backend))
+s3[(S3)]
+client -> server: yêu cầu upload key, tổng N part
+server -> s3: CreateMultipartUpload (ký URL)
+s3 -> server: trả uploadId
+server -> client: trả uploadId + danh sách URL UploadPart
+client -> s3: PUT part 1..N qua URL đã ký
+s3 -> client: trả ETag từng part
+client -> server: gửi danh sách partNumber + ETag
+server -> s3: CompleteMultipartUpload (danh sách phần)
+s3 -> server: trả ETag object cuối
+server -> client: thông báo hoàn tất
+~~~
+
+### ETag multipart: MD5-của-các-MD5
+Với object **ghi một lần**, ETag = MD5 hex của nội dung (32 ký tự). Với object **multipart**, ETag = MD5 hex của **nối các digest 16 byte của từng part theo thứ tự số phần**, rồi thêm **"-N"**. Ví dụ với 3 part: {{9ffa069295e38c0d33a776af530a0e16-3}}.
+
+Hậu tố "-N" cho biết object được ghép từ N part. Nhưng ETag multipart **không bằng MD5 của toàn file**, nên không dùng để so sánh nội dung hai file có giống nhau không. Để toàn vẹn thật, dùng **Checksum SHA-256** (header {{x-amz-checksum-sha256}}) hoặc tính MD5 ở client trước khi upload và tự so sánh.
+
+Object mã hoá bằng **SSE-KMS** còn có ETag không phải MD5 (S3 không expose MD5 cho object KMS).
+
+### Resume bằng ListParts
+Khi client bị ngắt giữa chừng, một số part đã upload, một số chưa. Thay vì làm lại từ đầu, client gọi {{ListParts}} với {{uploadId}} để S3 liệt kê các phần đã upload. Client so sánh với danh sách mục tiêu 1..N, chỉ upload phần còn thiếu, rồi gọi Complete.
+
+Ví dụ: tổng 10 part, đã upload 1, 2, 3, 5, 7. ListParts trả về 1, 2, 3, 5, 7. Client biết thiếu 4, 6, 8, 9, 10, chỉ upload 5 phần còn lại, rồi Complete.
+
+### Lifecycle AbortIncompleteMultipartUpload
+Phần upload chưa được Complete sẽ tồn tại mãi và **tính phí lưu trữ**. S3 cung cấp lifecycle rule {{AbortIncompleteMultipartUpload}}: sau số ngày cấu hình (ví dụ 7 ngày), S3 tự động hủy mọi upload session chưa complete và xóa các phần đã upload. Đây là cách tự động dọn "phần rác" mà không cần can thiệp thủ công.
+
+### Ví dụ đời thực có số liệu
+Một app y tế cho bác sĩ upload chẩn đoán hình ảnh 2 GB từ ứng dụng di động. Ban đầu app nhận bytes qua server rồi truyền lên S3: mỗi upload tốn 4 GB bandwidth (2 GB lên server + 2 GB lên S3), và 0,3% upload fail do mạng rớt giữa server và S3 (phải làm lại từ đầu). Sau khi chuyển sang presigned URL multipart: client PUT từng part 5 MiB trực tiếp lên S3, server chỉ ký URL và điều khiển. Kết quả: bandwidth server giảm 50%, fail rate từ 0,3% xuống 0,02% (client chỉ upload lại phần bị lỗi, không phải toàn bộ 2 GB), và lifecycle AbortIncompleteMultipartUpload sau 7 ngày dọn phần dở dang. Ngày bình thường có khoảng 200GB phần dở dang bị dọn tự động, tiết kiệm ước 20 USD/tháng phí lưu trữ.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Presigned URL multipart upload hoạt động như thế nào?", "ETag multipart khác ETag thường ở điểm nào?", "Làm sao resume upload bị ngắt giữa chừng?", "Vì sao cần lifecycle AbortIncompleteMultipartUpload?". Trả lời tốt: server ký presigned URL cho từng UploadPart, client PUT trực tiếp từng phần lên S3, server góm lại bằng CompleteMultipartUpload; ETag multipart = MD5-của-các-MD5-part + "-N", không phải MD5 toàn file nên không dùng so sánh nội dung; resume bằng ListParts liệt kê phần đã upload, chỉ upload phần thiếu; AbortIncompleteMultipartUpload tự động hủy session chưa complete sau N ngày dọn phần rác. Bài tập dưới đây mô phỏng client theo dõi phần đã upload, liệt kê phần thiếu và tính ETag cuối.`,
+  exercises: [
+    {
+      title: 'Mô phỏng client multipart upload: theo dõi phần đã upload, liệt kê phần thiếu, tính ETag cuối',
+      prompt: `Mô phỏng client S3 multipart upload trong bộ nhớ (không dùng AWS SDK), có phần theo dõi, liệt kê phần thiếu và tính ETag cuối.
+
+Đã có sẵn: record {{PartInfo(partNumber, etag)}}, constructor, {{createUpload(key)}} (trả về uploadId), {{uploadPart(uploadId, partNumber, data)}} (lưu part, trả về ETag của part = MD5 hex lowercase của data), {{missingParts(uploadId, totalParts)}} (trả về danh sách số phần trong 1..totalParts chưa upload, tăng dần), {{complete(uploadId, totalParts)}} (kiểm tra toàn bộ phần 1..totalParts đã upload và ETag truyền vào khớp MD5 đã lưu, sau đó tính ETag object cuối = MD5 hex của nối các raw digest 16 byte theo thứ tự 1..N, thêm {{"-" + N}}, lưu object và trả về), {{abort(uploadId)}} (đánh dấu upload là đã hủy). Bạn cài:
+
+1. {{createUpload(key)}}: tạo uploadId, lưu key và uploadId, trả về uploadId.
+2. {{uploadPart(uploadId, partNumber, data)}}: nếu uploadId không tồn tại hoặc đã hủy/đã complete → ném {{IllegalArgumentException}}. Nếu {{partNumber < 1}} → ném {{IllegalArgumentException}}. Lưu data theo partNumber và trả về MD5 hex lowercase (32 ký tự) của data.
+3. {{missingParts(uploadId, totalParts)}}: nếu uploadId không tồn tại → ném {{IllegalArgumentException}}. Trả về danh sách số phần trong khoảng 1..totalParts chưa được upload, tăng dần.
+4. {{complete(uploadId, totalParts)}}: nếu uploadId không tồn tại hoặc đã hủy/đã complete → ném {{IllegalArgumentException}}. Nếu bất kỳ phần nào trong 1..totalParts chưa upload → ném {{IllegalArgumentException}}. Tính ETag object cuối = MD5 hex của nối các raw digest 16 byte của từng part theo thứ tự số phần 1..N, rồi thêm {{"-" + N}}. Đánh dấu complete, lưu object theo key, trả về ETag cuối.
+5. {{abort(uploadId)}}: nếu uploadId không tồn tại hoặc đã hủy/đã complete → ném {{IllegalArgumentException}}. Ngược lại đánh dấu đã hủy.
+
+{{md5Hex}} và {{md5Raw}} là hai hàm tiện ích có sẵn (dùng {{MessageDigest}}).`,
+      starter: `import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+record PartInfo(int partNumber, String etag) {}
+
+class S3MultipartClient {
+    private static final class Upload {
+        final String key;
+        final Map<Integer, byte[]> parts = new TreeMap<>();
+        boolean aborted;
+        boolean completed;
+        Upload(String key) { this.key = key; }
+    }
+
+    private final Map<String, Upload> uploads = new ConcurrentHashMap<>();
+    private final Map<String, String> objects = new HashMap<>();
+    private int seq = 0;
+
+    String createUpload(String key) {
+        String id = "u" + (++seq);
+        uploads.put(id, new Upload(key));
+        return id;
+    }
+
+    String uploadPart(String uploadId, int partNumber, byte[] data) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Integer> missingParts(String uploadId, int totalParts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String complete(String uploadId, int totalParts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void abort(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    private static byte[] md5Raw(byte[] data) {
+        try { return MessageDigest.getInstance("MD5").digest(data); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    private static String md5Hex(byte[] data) {
+        return java.util.HexFormat.of().formatHex(md5Raw(data));
+    }
+}`,
+      tests: `import java.util.List;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, java.util.function.Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (java.util.Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    static String catchIae(java.util.function.Supplier<Object> s) {
+        try { s.get(); return "no exception"; } catch (IllegalArgumentException e) { return "IAE"; }
+    }
+    public static void main(String[] args) {
+        S3MultipartClient c = new S3MultipartClient();
+        byte[] d1 = "don-hang-001".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] d2 = "don-hang-002".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] d3 = "don-hang-003".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        String id1 = c.createUpload("videos/v1.mp4");
+        String e1 = c.uploadPart(id1, 1, d1);
+        String e2 = c.uploadPart(id1, 2, d2);
+        String e3 = c.uploadPart(id1, 3, d3);
+        eq("tạo upload trả về id", true, () -> id1 != null && !id1.isEmpty());
+        eq("ETag part là hex 32 ký tự", true, () -> e1.matches("[0-9a-f]{32}"));
+        eq("cùng dữ liệu có cùng ETag", true, () -> c.uploadPart(id1, 1, d1).equals(e1));
+
+        eq("không thiếu phần sau upload 1,2,3", List.of(), () -> c.missingParts(id1, 3));
+
+        String id2 = c.createUpload("videos/v2.mp4");
+        c.uploadPart(id2, 1, d1);
+        c.uploadPart(id2, 3, d3);
+        eq("thiếu phần 2", List.of(2), () -> c.missingParts(id2, 3));
+
+        eq("ghép 3 phần theo thứ tự", "9ffa069295e38c0d33a776af530a0e16-3", () -> c.complete(id1, 3));
+
+        eq("complete thiếu phần ném IAE", "IAE", () -> catchIae(() -> c.complete(id2, 3)));
+
+        String id3 = c.createUpload("videos/v3.mp4");
+        String f1 = c.uploadPart(id3, 1, d1);
+        eq("một phần duy nhất", "c783668b635eedcdf7019c092043d174-1", () -> c.complete(id3, 1));
+
+        eq("sau complete uploadPart ném IAE", "IAE", () -> catchIae(() -> c.uploadPart(id1, 1, d1)));
+        eq("sau complete complete lại ném IAE", "IAE", () -> catchIae(() -> c.complete(id1, 3)));
+
+        String id4 = c.createUpload("videos/v4.mp4");
+        c.uploadPart(id4, 1, d1);
+        c.abort(id4);
+        eq("sau abort complete ném IAE", "IAE", () -> catchIae(() -> c.complete(id4, 1)));
+        eq("uploadId không tồn tại ném IAE", "IAE", () -> catchIae(() -> c.uploadPart("khong-ton-tai", 1, d1)));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+record PartInfo(int partNumber, String etag) {}
+
+class S3MultipartClient {
+    private static final class Upload {
+        final String key;
+        final Map<Integer, byte[]> parts = new TreeMap<>();
+        boolean aborted;
+        boolean completed;
+        Upload(String key) { this.key = key; }
+    }
+
+    private final Map<String, Upload> uploads = new ConcurrentHashMap<>();
+    private final Map<String, String> objects = new HashMap<>();
+    private int seq = 0;
+
+    String createUpload(String key) {
+        String id = "u" + (++seq);
+        uploads.put(id, new Upload(key));
+        return id;
+    }
+
+    String uploadPart(String uploadId, int partNumber, byte[] data) {
+        Upload u = uploads.get(uploadId);
+        if (u == null || u.aborted || u.completed) throw new IllegalArgumentException("upload không tồn tại hoặc đã kết thúc");
+        if (partNumber < 1) throw new IllegalArgumentException("partNumber phải >= 1");
+        u.parts.put(partNumber, data);
+        return md5Hex(data);
+    }
+
+    List<Integer> missingParts(String uploadId, int totalParts) {
+        Upload u = uploads.get(uploadId);
+        if (u == null) throw new IllegalArgumentException("upload không tồn tại");
+        List<Integer> missing = new ArrayList<>();
+        for (int i = 1; i <= totalParts; i++) {
+            if (!u.parts.containsKey(i)) missing.add(i);
+        }
+        return missing;
+    }
+
+    String complete(String uploadId, int totalParts) {
+        Upload u = uploads.get(uploadId);
+        if (u == null || u.aborted || u.completed) throw new IllegalArgumentException("upload không tồn tại hoặc đã kết thúc");
+        if (totalParts < 1) throw new IllegalArgumentException("totalParts phải >= 1");
+        for (int i = 1; i <= totalParts; i++) {
+            if (!u.parts.containsKey(i)) throw new IllegalArgumentException("chưa upload part " + i);
+        }
+        byte[][] digests = new byte[totalParts][];
+        for (int i = 1; i <= totalParts; i++) {
+            digests[i - 1] = md5Raw(u.parts.get(i));
+        }
+        byte[] all = new byte[totalParts * 16];
+        for (int i = 0; i < totalParts; i++) System.arraycopy(digests[i], 0, all, i * 16, 16);
+        String etag = md5Hex(all) + "-" + totalParts;
+        u.completed = true;
+        objects.put(u.key, etag);
+        return etag;
+    }
+
+    void abort(String uploadId) {
+        Upload u = uploads.get(uploadId);
+        if (u == null || u.aborted || u.completed) throw new IllegalArgumentException("upload không tồn tại hoặc đã kết thúc");
+        u.aborted = true;
+    }
+
+    private static byte[] md5Raw(byte[] data) {
+        try { return MessageDigest.getInstance("MD5").digest(data); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    private static String md5Hex(byte[] data) {
+        return java.util.HexFormat.of().formatHex(md5Raw(data));
+    }
+}`,
+      hints: [
+        'uploadPart lưu bytes theo số phần và trả MD5 hex lowercase của dữ liệu part — đúng như S3 trả ETag cho mỗi UploadPart.',
+        'missingParts quét 1..totalParts, trả những số chưa có trong parts, tăng dần.',
+        'complete kiểm tra toàn bộ phần 1..totalParts đã upload, tính ETag object = MD5(các raw digest 16 byte nối theo thứ tự) + "-" + N, đánh dấu completed.',
+        'abort đánh dấu upload là aborted; mọi thao tác sau đó bị từ chối.',
+      ],
+      explain: `### Lời giải
+- {{createUpload}} tạo uploadId, lưu key, trả về uploadId.
+- {{uploadPart}} kiểm tra upload tồn tại và chưa kết thúc, lưu bytes theo số phần, trả MD5 hex của part — giống S3 trả ETag cho mỗi UploadPart.
+- {{missingParts}} quét dãy 1..totalParts, trả về các số phần chưa upload (dùng để resume: chỉ upload phần thiếu).
+- {{complete}} kiểm tra tất cả phần 1..totalParts đã upload, tính ETag object cuối = MD5 hex của nối các raw digest 16 byte theo thứ tự 1..N, thêm "-N", đánh dấu completed và lưu object.
+- {{abort}} đánh dấu upload là aborted, chặn mọi thao tác sau đó, mô phỏng S3 hủy upload session.
+
+### Vì sao ETag multipart là "MD5 của MD5"
+S3 ghép object từ các part đã upload riêng lẻ. Để có mã vân tay ổn định mà không đọc lại toàn bộ bytes, S3 lấy các digest MD5 (mỗi digest 16 byte) của từng part, nối theo thứ tự số phần, rồi tính MD5 của chuỗi digest đó và thêm "-N". Vì vậy ETag multipart **không** bằng MD5 của file gộp và không dùng để so sánh nội dung toàn file. Muốn toàn vẹn thật, dùng checksum SHA-256 hoặc tính MD5 ở client trước khi upload.
+
+### Resume và dọn d upload dở dang
+ListParts cho client biết phần nào đã upload, giúp chỉ upload phần còn thiếu thay vì làm lại từ đầu. Lifecycle AbortIncompleteMultipartUpload tự động hủy session chưa complete sau N ngày, ngăn phần rác tích tụ và tính phí lưu trữ.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Presigned URL multipart upload từng bước như thế nào?", "ETag multipart có dạng gì và khác ETag thường ở đâu?", "Làm sao resume upload bị ngắt giữa chừng?", "Vì sao cần AbortIncompleteMultipartUpload?". Trả lời tốt: server ký presigned URL cho từng UploadPart, client PUT trực tiếp từng phần, server góm bằng CompleteMultipartUpload; ETag multipart = MD5-của-các-MD5-part + "-N", không phải MD5 toàn file; resume bằng ListParts liệt kê phần đã upload, chỉ upload phần thiếu; AbortIncompleteMultipartUpload tự động hủy session chưa complete dọn phần rác.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Presigned URL multipart upload từ client: server nên giữ quyền gọi thao tác nào ở backend, không giao cho client?',
+      options: ['UploadPart', 'CompleteMultipartUpload và AbortMultipartUpload', 'CreateMultipartUpload', 'ListParts'],
+      answer: 1,
+      explain: `Server nên giữ quyền CompleteMultipartUpload (ghép phần thành object, chỉ gọi khi client báo đã upload đủ) và AbortMultipartUpload (hủy upload dở dang). Client chỉ cần quyền UploadPart để PUT từng phần trực tiếp lên S3. Ngăn client tự ý Complete giúp tránh hoàn thành upload chưa đủ phần hoặc upload của người khác.`,
+    },
+    {
+      q: 'ETag của object upload bằng multipart 5 phần có dạng nào?',
+      options: ['MD5 hex 32 ký tự của toàn file', 'MD5 hex của nối các MD5 part theo thứ tự, thêm "-5"', 'Một số ngẫu nhiên S3 sinh', 'Giống ETag của object ghi một lần'],
+      answer: 1,
+      explain: `ETag multipart = MD5-của-các-MD5-part (mỗi part 16 byte) nối theo thứ tự số phần, rồi thêm "-N" (ở đây "-5"). Không bằng MD5 toàn file, không ngẫu nhiên, và khác ETag object đơn. Hậu tố "-5" cho biết ghép từ 5 part.`,
+    },
+    {
+      q: 'Client bị mất mạng sau khi upload 3 trong 10 phần. Làm sao resume mà không làm lại toàn bộ?',
+      options: ['Làm lại từ đầu, upload 10 phần', 'Gọi ListParts với uploadId, chỉ upload phần còn thiếu (4..10)', 'Gọi CompleteMultipartUpload ngay', 'Xoá bucket và tạo lại'],
+      answer: 1,
+      explain: `ListParts với uploadId liệt kê các phần đã upload. Client so sánh với mục tiêu 1..10, biết thiếu 4, 5, 6, 7, 8, 9, 10, chỉ upload các phần còn lại rồi gọi Complete. Không cần làm lại toàn bộ, tiết kiệm bandwidth và thời gian.`,
+    },
+  ],
+  related: ['aws-005', 'aws-014', 'aws-016'],
+  tags: ['S3', 'presigned URL', 'multipart upload', 'ETag', 'ListParts', 'AbortIncompleteMultipartUpload', 'resume'],
+},
 
 );
