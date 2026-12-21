@@ -13846,4 +13846,496 @@ note Ops..Provider: key cũ bị coi là compromised
   ],
   tags: ['API-Key-Leak', 'Terraform-State', 'Secret-Scanning', 'Build-Artifact', 'Base64', 'Incident-Response']
 },
+{
+  id: 'security-159',
+  topic: 'security',
+  level: 'senior',
+  q: 'Ứng dụng Spring Boot chạy trên Kubernetes (EKS) cần đọc mật khẩu DB và API key từ AWS Secrets Manager. Bạn thiết kế quản lý secret thế nào để pod không lưu access key tĩnh, secret được cập nhật khi rotation mà không rebuild image, và ứng dụng không bị stale secret (vẫn dùng mật khẩu cũ) sau khi rotation?',
+  a: `**Tóm tắt:** Pod EKS không nhúng access key tĩnh trong image hay env var; nó nhận quyền đọc secret qua **IRSA (IAM Roles for Service Accounts)** — liên kết ServiceAccount của Kubernetes với IAM role của AWS, pod gọi AWS SDK bằng token OIDC ngắn hạn. Secret được mount vào pod qua **Secrets Store CSI Driver** dưới dạng file (không env var, vì env var bị đóng băng khi pod khởi động và không bao giờ đọc lại). Khi AWS Secrets Manager xoay vòng mật khẩu DB, CSI driver cập nhật file trong pod, nhưng **HikariCP (connection pool của Spring Boot) đã tạo connection bằng mật khẩu cũ và không tự đọc lại file** → ứng dụng bị stale secret: connection mới bị lỗi "password authentication failed". Cách xử lý: pod phát hiện file thay đổi (theo dõi lastModified) và reload pool (đóng HikariCP cũ, tạo pool mới với mật khẩu đọc lại), kết hợp **dual-credential (hai user DB luân phiên)** để có cửa sổ an toàn khi rotation.
+
+### Thuật ngữ nền (giải thích từ đầu)
+- **Pod**: đơn vị chạy nhỏ nhất trong Kubernetes, chứa một hoặc nhiều container; khi pod bị xóa thì môi trường trong pod (bao gồm env var) mất hết.
+- **ServiceAccount**: danh tính của pod trong Kubernetes, dùng để gọi API của cluster.
+- **IAM role**: vai trò trong AWS quy định quyền truy cập tài nguyên AWS (ví dụ đọc Secrets Manager).
+- **IRSA**: liên kết ServiceAccount Kubernetes với IAM role AWS, giúp pod lấy quyền AWS mà không cần access key tĩnh.
+- **AWS Secrets Manager**: dịch vụ AWS lưu secret (mật khẩu, API key) có mã hoá, audit ai đọc và hỗ trợ rotation tự động.
+- **Secrets Store CSI Driver**: driver Kubernetes mount secret từ AWS Secrets Manager vào pod dưới dạng file trong ổ mount.
+- **Env var (biến môi trường)**: giá trị gắn vào process khi khởi động; giá trị được "freeze" (khoá lại), code đọc được một lần thôi.
+- **HikariCP**: connection pool chuẩn của Spring Boot, quản lý các kết nối DB để tái sử dụng, không tạo kết nối mới mỗi request.
+- **Stale secret**: secret trong bộ nhớ ứng dụng đã cũ so với giá trị hiện tại ở secret manager.
+- **Rotation**: quy trình thay đổi secret/khoá định kỳ (ví dụ đổi mật khẩu DB mỗi 30 ngày).
+- **Dual-credential**: hai user DB song song, user cũ vẫn hoạt động đến khi user mới được xác nhận ổn định.
+
+### 1. IRSA — pod nhận quyền AWS không cần access key tĩnh
+Khi không có IRSA, dev hay nhúng AWS access key vào env var hoặc image. Access key tĩnh nguy hiểm vì nếu image bị pull hoặc env var bị log, attacker có thể lấy được. Với IRSA:
+1. Admin tạo IAM role trong AWS, cho phép role đọc secret cụ thể trong Secrets Manager.
+2. Cấu hình OIDC provider của EKS, liên kết ServiceAccount của pod với IAM role (trusted relationship).
+3. Khi pod khởi động, Kubernetes gán biến AWS_WEB_IDENTITY_TOKEN_FILE (đường dẫn tới file token OIDC ngắn hạn, khoảng 1 giờ) vào môi trường của pod.
+4. Pod gọi AWS SDK, SDK đọc token, gọi AWS STS để đổi token lấy credentials ngắn hạn, rồi đọc secret từ Secrets Manager.
+Kết quả: pod không bao giờ giữ access key lâu dài, quyền bị thu hồi khi pod bị xóa.
+
+### 2. Tại sao mount file thay vì env var
+Env var được gán khi container khởi động. Nếu secret trong Secrets Manager thay đổi (rotation), env var trong container vẫn giữ giá trị cũ — không có cách nào để env var "tự refresh" mà không restart container. Secrets Store CSI Driver mount secret dưới dạng file trong pod; driver có thể theo dõi sự thay đổi và cập nhật nội dung file mà không restart pod. Ứng dụng chỉ cần đọc lại file khi cần.
+
+> Env var rất tiện cho cấu hình không nhạy cảm, nhưng **không phù hợp với secret cần rotation** vì giá trị bị đóng băng suốt đời pod.
+
+### 3. Stale secret sau rotation và cách reload pool
+Mặc dù CSI driver cập nhật file, ứng dụng Spring Boot thường đọc mật khẩu một lần lúc khởi tạo HikariCP. HikariCP giữ các kết nối đã mở; các kết nối mới dùng mật khẩu đã cache. Sau rotation, password mới nằm trong file nhưng pool vẫn dùng password cũ → lỗi đăng nhập DB.
+
+Code Java dưới đây minh họa pod phát hiện file thay đổi và reload pool (giữ dưới 30 dòng):
+
+~~~java
+@Component
+public class DbSecretRefresher {
+    private final Path passwordFile = Path.of("/etc/secrets/db-password");
+    private final DataSourceBuilder<HikariDataSource> builder;
+    private volatile HikariDataSource pool;
+    private long lastChecked;
+
+    @Scheduled(fixedDelay = 30_000)
+    public void refreshIfChanged() throws IOException {
+        long now = Files.getLastModifiedTime(passwordFile).toMillis();
+        if (now == lastChecked) {
+            return;
+        }
+        lastChecked = now;
+        char[] password = Files.readString(passwordFile).toCharArray();
+        try {
+            HikariDataSource next = builder.password(new String(password)).build();
+            HikariDataSource previous = this.pool;
+            this.pool = next;   // pool mới sẵn sàng trước khi đóng pool cũ
+            if (previous != null) {
+                previous.close();
+            }
+        } finally {
+            Arrays.fill(password, '0'); // best-effort xóa mật khẩu thô khỏi mảng char
+        }
+    }
+}
+~~~
+
+Lưu ý: {{Arrays.fill}} chỉ xóa bản sao trong mảng char của code này; JVM/ORM vẫn có thể giữ bản sao khác, nên đây là lớp giảm thiểu chứ không phải biện pháp duy nhất. Mạnh hơn là không để mật khẩu DB sống lâu trong memory và xoá sớm nhất có thể sau khi dùng.
+
+### 4. Bảng trade-off
+| Cách cấp secret | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Env var | Đơn giản, tất cả ngôn ngữ hỗ trợ | Giá trị freeze, không refresh khi rotation, dễ leak qua crash dump |
+| File mount (CSI Driver) | Có thể refresh khi secret thay đổi, không rebuild image | Cần cài driver CSI, ứng dụng phải tự đọc lại file |
+| Dual-credential (hai user DB) | Có cửa sổ an toàn, rotation gần như không downtime | Quản lý hai user, phải xóa user cũ sau khi xác nhận |
+
+Với HikariCP, có hai lựa chọn khi secret thay đổi: (1) reload pool như code trên (không restart pod, nhưng connection đang dùng mật khẩu cũ vẫn sống đến khi đóng), (2) restart pod graceful (đơn giản nhưng có giây lát gián đoạn). Dual-credential làm cả hai lựa chọn an toàn hơn.
+
+### 5. Pitfall production
+- **Đọc secret một lần lúc khởi động và cache vĩnh viễn** — chính là nguyên nhân stale secret. Nhất định phải đọc lại file theo lịch ngắn hoặc dùng AWS SDK đọc secret tại runtime.
+- **Quên cài CSI Driver trên EKS** → pod khởi động thất bại vì mount secret không tìm thấy.
+- **File quyền truy cập rộng** → các process khác trong cùng pod có thể đọc file secret.
+- **Không xóa user DB cũ sau rotation** → user cũ còn là một backdoor lâu dài.
+- **Restart toàn bộ pod cùng lúc khi rotation** → gián đoạn dịch vụ; nên rolling restart hoặc reload pool từng pod.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống thanh toán core ngân hàng chạy 12 pod Spring Boot trên EKS, dùng AWS Secrets Manager lưu mật khẩu DB, rotation chu kỳ 30 ngày. Lúc 02:00 rotation chạy xong, trong 45 phút tiếp theo 40% connection pool của từng pod bị lỗi "FATAL: password authentication failed", PagerDuty nổ liên tục, người dùng không thanh toán được. Log ứng dụng chỉ ghi "HikariPool - Connection is not available, request timed out", không có ngữ cảnh rotation.
+- **Điều tra**: Kiểm tra CloudTrail xác nhận Lambda rotation thành công, giá trị mới đã vào Secrets Manager. SSH vào pod: env var {{SPRING_DATASOURCE_PASSWORD}} vẫn giữ giá trị cũ vì Spring Cloud AWS đọc secret lúc khởi động và không refresh. HikariCP tạo kết nối mới bằng mật khẩu đã cache. Root cause: app đọc secret một lần, cache vô hạn, không biết secret đã đổi.
+- **Cách xử lý**: (1) Cài Secrets Store CSI Driver, mount {{db-password}} dưới dạng file. (2) Triển khai {{DbSecretRefresher}} theo dõi file mỗi 30 giây, reload HikariCP khi file thay đổi. (3) Bật dual-credential (app_user / app_user_clone) trong Lambda rotation để password cũ còn hoạt động đến chu kỳ sau. (4) Rolling restart từng pod thay vì restart cùng lúc.
+- **Kết quả đo được**: Lần rotation sau (02:00 hôm sau) 0 connection fail, metrics HikariCP ổn định. Thử nghiệm chaos: kill pod ngẫu nhiên trong lúc rotation, pod mới tự phục hồi dưới 30 giây. MTTD từ 8 phút xuống dưới 1 phút nhờ alert số lỗi tạo connection tăng đột biến.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi chạy Spring Boot trên EKS, tôi không để access key tĩnh trong image hay env var. Pod nhận quyền đọc secret qua IRSA: ServiceAccount liên kết với IAM role, AWS SDK dùng token OIDC ngắn hạn để lấy credentials và gọi Secrets Manager. Secret được mount vào pod dưới dạng file qua Secrets Store CSI Driver, chứ không phải env var, vì env var bị freeze khi pod khởi động và không đọc lại được khi secret thay đổi. Tôi từng gặp sự cố rotation thành công nhưng 40% connection pool vẫn dùng mật khẩu cũ trong 45 phút: HikariCP đọc mật khẩu một lần lúc khởi động, không biết password đã đổi. Cách xử lý là để ứng dụng theo dõi file secret, reload HikariCP khi file thay đổi, kết hợp dual-credential (hai user DB luân phiên) để rotation gần như không downtime. Luôn có runbook rollback và rolling restart từng pod, không restart cả cụm cùng lúc."
+
+> Senior tip: Rotation secret không phải "cài một lần xong". Hãy coi rotation là thay đổi hạ tầng có test: chạy rotation trên staging, theo dõi tỷ lệ lỗi đăng nhập DB, và luôn có runbook rollback. Nếu dùng RDS IAM database authentication thì đơn giản hơn — không còn password để xoay, chỉ cần cấp token ngắn hạn.`,
+
+  follow: [
+    'Vì sao env var không phù hợp với secret cần rotation, và file mount qua CSI Driver khắc phục điểm đó ra sao?',
+    'Stale secret sau rotation là gì, và HikariCP có tự đọc lại mật khẩu mới không?',
+    'Dual-credential (hai user DB luân phiên) giúp rotation không downtime thế nào?'
+  ],
+  tags: ['AWS Secrets Manager', 'IRSA', 'EKS', 'CSI Driver', 'Secret Rotation', 'HikariCP', 'Stale Secret', 'Dual Credential', 'Spring Boot'],
+},
+{
+  id: 'security-160',
+  topic: 'security',
+  level: 'senior',
+  q: 'Mã OTP 6 chữ số dùng để xác thực giao dịch ngân hàng chỉ có một triệu khả năng. Bạn thiết kế chống brute-force OTP và gửi OTP lặp đi lặp lại thế nào, kể cả khi attacker xoay IP liên tục?',
+  a: `**Tóm tắt:** OTP (mã một lần dùng, thường 6 chữ số gửi qua SMS) có không gian tìm kiếm nhỏ: 10^6 = một triệu khả năng. Nếu không giới hạn số lần nhập, attacker có thể brute-force thử mã OTP của một giao dịch trong khoảng một đến hai ngày. Với OTP gửi lặp đi lặp lại, attacker có thể gây spam SMS và tốn cước cho người dùng vô tình nhập sai số. Phòng thủ bao gồm: (1) giới hạn số lần nhập OTP sai cho mỗi mã (ví dụ 3 lần → huỷ mã, bắt buộc gửi lại), (2) TTL ngắn (3–5 phút), (3) bind OTP với chi tiết giao dịch (số tiền, người nhận) để attacker không thể thay đổi nội dung sau khi OTP đã tạo, (4) giới hạn số lần gửi OTP theo số điện thoại (ví dụ 3 lần/giờ, 10 lần/ngày), (5) response không phân biệt "OTP sai" và "OTP hết hạn" (tránh tạo oracle), (6) rate limit theo số điện thoại + IP + thiết bị, và (7) khoá tạm thiết bị sau nhiều lần thất bại.
+
+### Thuật ngữ nền
+- **OTP (One-Time Password)**: mã dùng một lần, thường 6 chữ số, gửi qua SMS hoặc email, hết hạn sau vài phút.
+- **Brute-force**: tấn công thử lần lượt mọi khả năng cho đến khi đúng.
+- **Oracle**: hiện tượng hệ thống trả lời khác nhau cho đầu vào khác nhau, giúp attacker suy ra thông tin (ví dụ biết OTP đã hết hạn hay sai).
+- **TTL (Time-To-Live)**: thời gian sống của một dữ liệu, sau đó bị coi là hết hạn.
+- **Bind (ràng buộc)**: gắn OTP với chi tiết giao dịch cố định, không cho thay đổi sau đó.
+- **Rate limit**: giới hạn số lần thực hiện một hành động trong một khoảng thời gian.
+- **SMS bombing**: tấn công gửi hàng loạt SMS đến số điện thoại mục tiêu để gây harass hoặc tốn cước.
+
+### 1. Giới hạn số lần nhập OTP
+Mỗi mã OTP chỉ nên cho phép nhập sai 3 lần. Lượt thứ tư → huỷ mã, bắt buộc người dùng yêu cầu mã mới. Điều này ép attacker phải lấy mã OTP mới sau mỗi 3 lần thử, làm chi phí brute-force tăng rất nhiều: với 1 triệu khả năng và 3 lần/mã, attacker cần khoảng 333.000 mã OTP mới — không thể thực tế với giới hạn gửi.
+
+~~~java
+public OtpResult verify(String phone, String code, String txnId) {
+    String key = "otp:" + sha256(phone);
+    OtpRecord rec = otpStore.get(key);
+    String fail = "OTP không chính xác hoặc đã hết hạn"; // response đồng nhất, không phân biệt
+    if (rec == null || rec.expired() || !rec.txnId.equals(txnId)) {
+        return fail(fail); // bind OTP với giao dịch, không cho thay đổi nội dung
+    }
+    if (rec.attempts >= 3) {
+        otpStore.delete(key);
+        return fail(fail);
+    }
+    rec.attempts++;
+    otpStore.save(key, rec);
+    if (!constantTimeEquals(rec.code, code)) {
+        return fail(fail);
+    }
+    otpStore.delete(key); // OTP dùng một lần, xóa sau khi xác thực
+    return success();
+}
+~~~
+
+Code trên lưu số lần thử trong {{OtpRecord}}; mỗi lần sai thì tăng {{attempts}}, đạt 3 thì xóa mã. {{constantTimeEquals}} so sánh không sızı ra thời gian, ngăn tấn công đoán ký tự từng cái một.
+
+### 2. Giới hạn gửi OTP theo số điện thoại
+Attacker có thể gọi endpoint gửi OTP nhiều lần cho cùng một số để gây SMS bombing hoặc tốn cước cho chủ số. Giới hạn: 3 lần/giờ và 10 lần/ngày cho mỗi số điện thoại, kèm giới hạn toàn cục theo IP và thiết bị để chống attacker xoay IP. Giới hạn gửi phải áp cho **mọi** số, kể cả số chưa đăng ký, nếu không chính bản thân việc bị chặn lại cho attacker biết số đó có tài khoản (xem câu về user enumeration).
+
+### 3. Bind OTP với giao dịch
+OTP được tạo kèm {{txnId}} và chứa bối cảnh giao dịch (số tiền, người nhận). Khi xác thực, hệ thống kiểm tra {{txnId}} của mã khớp với giao dịch hiện tại. Nếu attacker thay đổi số tiền sau khi OTP tạo, {{txnId}} không khớp → từ chối. Điều này ngăn tấn công "thay đổi nội dung sau khi người dùng đã xác thực OTP".
+
+### 4. Response đồng nhất
+Không bao giờ trả lời khác nhau cho "OTP sai" và "OTP hết hạn". Cả hai đều trả "OTP không chính xác hoặc đã hết hạn". Nếu không, attacker dùng thời gian hoặc message khác nhau để biết trạng thái của mã.
+
+### Bảng trade-off
+| Biên pháp | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Giới hạn 3 lần nhập/mã | Chặn brute-force OTP hiệu quả | Người dùng thật nhập nhầm 3 lần phải gửi lại |
+| TTL 3–5 phút | Cửa sổ brute-force ngắn | Người dùng ít kiên nhẫn có thể hết hạn trước khi nhập |
+| Giới hạn gửi OTP per số | Chặn SMS bombing và tốn cước | Người dùng thật gặp mất mạng có thể cần chờ |
+| Response đồng nhất | Không tạo oracle | UX kém một chút (không biết lỗi ở đâu) |
+
+### Pitfall production
+- **OTP không bind giao dịch**: attacker lấy OTP cho giao dịch A, lừa người dùng nhập OTP, sau đó áp mã vào giao dịch B với số tiền lớn hơn.
+- **Phân biệt "OTP sai" và "OTP hết hạn"**: tạo oracle, attacker biết mã đã hết hạn và không lãng phí lượt thử.
+- **Không giới hạn gửi OTP**: attacker gọi hàng nghìn lần, gây spam SMS và tốn cước lớn.
+- **Lưu OTP dạng plaintext**: nếu DB bị rò rỉ, attacker có mã OTP đang sống.
+- **Rate limit chỉ theo IP**: attacker xoay IP (proxy, 4G) dễ dàng vượt qua; phải kết hợp số điện thoại và thiết bị.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Ứng dụng ngân hàng 2 triệu user, endpoint xác thực OTP 6 chữ số không giới hạn số lần nhập. Pentest giả lập attacker brute-force mã OTP của 5.000 giao dịch đang chờ xác thực. Với không gian một triệu khả năng và thử 10 lần/giây, attacker có thể tìm được một mã trong khoảng một đến hai ngày nếu không có giới hạn. Thực tế, sau 2 giờ không giới hạn, một số mã OTP bị guess đúng và giao dịch được thực thi trái phép.
+- **Điều tra**: Log cho thấy một số IP gửi hàng ngàn lần verify OTP cho cùng một {{txnId}} trong vài phút, và endpoint gửi OTP được gọi hàng trăm lần cho cùng một số điện thoại trong một giờ. Không có số lần thử, không TTL hạn chế, không phân biệt response.
+- **Nguyên nhân gốc**: Thiếu giới hạn số lần nhập OTP, thiếu TTL nghiêm ngặt, không bind OTP với giao dịch, không giới hạn gửi OTP per số điện thoại.
+- **Cách xử lý**: (1) Áp giới hạn 3 lần nhập sai cho mỗi mã OTP, sau đó huỷ mã. (2) TTL 3–5 phút. (3) Bind OTP với {{txnId}} + số tiền + người nhận. (4) Giới hạn gửi OTP: 3 lần/giờ, 10 lần/ngày mỗi số điện thoại; kèm giới hạn toàn cục theo IP và thiết bị. (5) Response đồng nhất cho mọi trường hợp fail.
+- **Kết quả đo được**: Tỷ lệ brute-force thành công về 0; SMS gửi giảm 90% sau khi giới hạn gửi; không ghi nhận giao dịch trái phép nào trong 60 ngày sau khi áp dụng.
+
+### Trả lời mẫu khi phỏng vấn
+"OTP 6 chữ số chỉ có một triệu khả năng, nên nếu không giới hạn số lần nhập, attacker có thể brute-force một mã trong vòng một đến hai ngày. Tôi luôn giới hạn 3 lần nhập sai cho mỗi mã, sau đó huỷ mã và bắt buộc gửi lại; TTL ngắn 3–5 phút. OTP được ràng buộc với mã giao dịch, số tiền và người nhận, nên attacker không thể thay đổi nội dung sau khi OTP tạo. Tôi cũng giới hạn số lần gửi OTP theo số điện thoại (3 lần/giờ, 10 lần/ngày) để chống SMS bombing, kết hợp giới hạn theo IP và thiết bị để attacker xoay IP không vượt qua. Mọi phản hồi fail trả về cùng một câu: OTP không chính xác hoặc đã hết hạn, không tạo oracle. Sau khi áp dụng trên ứng dụng ngân hàng 2 triệu user, tỷ lệ brute-force về 0 và số lượng SMS gửi giảm 90%."
+
+> Senior tip: OTP 6 chữ số an toàn nhờ vào **rate limit nghiêm ngặt**, không nhờ vào độ dài mã. Không bao giờ để endpoint verify OTP trở thành oracle (phản hồi khác nhau cho sai/hết hạn). Giới hạn gửi OTP per số điện thoại để bảo vệ cả người dùng thật khỏi spam SMS.`,
+
+  follow: [
+    'Vì sao OTP 6 chữ số vẫn an toàn khi có rate limit, và rủi ro nếu bỏ giới hạn là gì?',
+    'Bind OTP với giao dịch (số tiền, người nhận) ngăn attacker thay đổi nội dung sau khi OTP tạo ra sao?',
+    'Rate limit gửi OTP theo số điện thoại có bị attacker lợi dụng để spam số của người khác không?'
+  ],
+  tags: ['OTP', 'Brute Force', 'Rate Limiting', 'SMS Bombing', 'Oracle', 'Transaction Binding', 'Banking'],
+},
+{
+  id: 'security-161',
+  topic: 'security',
+  level: 'lead',
+  q: 'Audit log của hệ thống tài chính phải bất biến (không sửa/xoá) để làm bằng chứng kiểm toán, nhưng quy định bảo vệ dữ liệu cá nhân (GDPR) yêu cầu xoá dữ liệu cá nhân khi không còn cần. Bạn thiết kế sao cho cả hai: audit log vẫn chứng minh được tính toàn vẹn trong khi PII (CCCD, số điện thoại, số thẻ) được xoá hoặc ẩn danh đúng hạn?',
+  a: `**Tóm tắt:** Audit log tài chính là bằng chứng pháp lý, nên append-only (chỉ thêm, không sửa/xoá), với hash chain để phát hiện sửa đổi. Nhưng log thường chứa PII (số CCCD, số điện thoại, số tài khoản, tên người dùng) — dữ liệu cá nhân phải xoá hoặc ẩn danh khi hết thời gian cần theo GDPR, đồng thời kiểm toán viên vẫn muốn xác minh log không bị sửa trong thời gian bảo lưu (ví dụ 5–7 năm). Giải pháp: không lưu PII thô trong audit log. Lưu mã giả danh (pseudonym/token) hoặc hash blinded của PII; ánh xạ thật nằm trong vault riêng, có quyền riêng, và có thể xoá khi hết hạn; áp legal hold (cấm xoá) khi có tranh chấp hoặc kiểm toán đang diễn ra; sau thời gian lưu giữ, anonymize hoặc xoá theo batch theo partition. Hash chain tính trên bản đã mã giả danh nên việc xoá PII trong vault không làm gãy chuỗi hash.
+
+### Thuật ngữ nền (giải thích từ đầu)
+- **Audit log**: nhật ký ghi lại ai làm gì, khi nào, trên dữ liệu nào, kết quả ra sao.
+- **Append-only**: chỉ cho phép thêm bản ghi mới, không cho sửa hoặc xoá bản ghi cũ.
+- **Hash chain**: mỗi bản ghi lưu hash của bản ghi trước; sửa một bản ghi làm gãy toàn bộ chuỗi phía sau.
+- **PII (Personally Identifiable Information)**: thông tin định danh cá nhân (CCCD, số điện thoại, email, số thẻ).
+- **GDPR**: quy định bảo vệ dữ liệu cá nhân của União Châu Âu, bao gồm quyền bị quên (người dùng có thể yêu cầu xoá dữ liệu của mình).
+- **Pseudonymization (mã giả danh)**: thay dữ liệu thật bằng mã giả; chỉ có hệ thống riêng (vault) mới khôi phục được dữ liệu thật.
+- **Anonymization (ẩn danh)**: biến đổi dữ liệu sao không thể liên kết lại với người cụ thể.
+- **Legal hold**: lệnh cấm xoá dữ liệu khi có vụ tranh chấp, kháng cáo hoặc kiểm toán đang diễn ra.
+- **Vault**: kho lưu trữ riêng, có mã hoá và kiểm soát quyền truy cập chặt chẽ, lưu ánh xạ mã giả sang dữ liệu thật.
+- **Partition**: chia bảng lớn thành các phân đoạn (ví dụ theo tháng) để quản lý và xoá theo lô.
+
+### 1. Không lưu PII thô trong audit log
+Khi ghi audit, hệ thống chuyển PII sang mã giả danh ngay tại biên (controller/adapter). Domain, cache, hàng đợi và chỉ mục chỉ giữ mã giả; chỉ service tập trung (vault/PII service) mới giải mã khi cần hiển thị hay làm nghiệp vụ, với quyền và audit riêng.
+
+~~~java
+public void auditTransfer(String actorId, String action, String accountNumber) {
+    String accountToken = vault.pseudonymize(accountNumber); // mã giả danh, khôi phục chỉ trong vault
+    AuditRecord r = new AuditRecord();
+    r.setActorId(actorId);
+    r.setAction(action);
+    r.setAccountToken(accountToken); // KHÔNG lưu số tài khoản thô
+    r.setOccurredAt(Instant.now());
+    r.setPrevHash(lastHash);
+    r.setHash(sha256(r.toJson() + r.getPrevHash()));
+    auditRepo.insert(r); // chỉ INSERT, không có UPDATE/DELETE
+    lastHash = r.getHash();
+}
+~~~
+
+Hash chain tính trên bản đã mã giả danh. Việc xoá mapping trong vault sau khi hết hạn không làm gãy chuỗi hash, vì hash được tính trên mã giả (vẫn tồn tại trong log), không phải dữ liệu thật.
+
+### 2. Ba cột trụ: mã giả danh, legal hold, xoá đúng hạn
+- **Mã giả danh**: lưu token thay cho CCCD/số thẻ. Khi cần tra cứu giao dịch của một khách hàng, auditor truy vấn vault (có quyền riêng) để khôi phục. Token hóa giúp xoá PII thật mà không ảnh hưởng cấu trúc log.
+- **Legal hold**: khi có tranh chấp hoặc kiểm toán, đặt cờ legal hold trên partition hoặc bản ghi liên quan, chặn mọi quy trình xoá/anonymize cho đến khi vụ việc kết thúc.
+- **Xoá đúng hạn**: sau thời gian bảo lưu (ví dụ 5–7 năm cho tài chính), anonymize hoặc xoá batch theo partition. Partition theo tháng giúp xoá toàn bộ tháng cũ mà không quét từng bản ghi.
+
+### 3. Bảng trade-off
+| Cách lưu PII trong audit | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Lưu PII thô | Dễ tra cứu, không cần vault | Vi phạm GDPR, rủi ro lớn khi log bị rò rỉ |
+| Mã giả danh + vault | Góp phần tuân thủ GDPR, hash chain không gãy khi xoá PII | Phải duy trì vault, tra cứu cần gọi vault |
+| Anonymize (không khôi phục) | Tuân thủ GDPR triệt để | Mất khả năng tra cứu chi tiết giao dịch cũ |
+
+### 4. Pitfall production
+- **Lưu PII trong MDC/log kèm audit**: audit log sạch nhưng log ứng dụng vẫn rò rỉ CCCD/số thẻ.
+- **Hash PII không khoá**: số điện thoại/CCCD entropy thấp, attacker có thể brute-force bảng hash nếu không có khoá bí mật.
+- **Quên backup, replica, cache, queue, index khi xoá**: xoá xong ở DB chính nhưng bản sao PII vẫn còn ở nhiều nơi.
+- **Legal hold không được kiểm soát**: quy trình xoá chạy mà không kiểm tra cờ legal hold → mất bằng chứng kiểm toán.
+- **Hash chain tính trên PII thô rồi sau đó xoá PII**: nếu auditor kiểm tra hash trên dữ liệu thật đã bị xoá, chuỗi sẽ không khớp. Nên hash luôn tính trên bản đã mã giả danh.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một ngân hàng lưu audit chuyển tiền với số thẻ và CCCD thô. Kiểm toán yêu cầu giữ log 7 năm, nhưng quy định GDPR yêu cầu xoá PII của khách hàng sau 3 năm nếu không còn liên quan. Hai yêu cầu này mâu thuẫn trực tiếp: nếu xoá PII thì hash chain tính trên dữ liệu thật sẽ gãy; nếu giữ PII thì vi phạm GDPR.
+- **Điều tra**: Rà soát thấy số thẻ và CCCD xuất hiện trong audit log, MDC, và cả exception log. Kiểm toán viên không thể xác minh tính toàn vẹn vì dữ liệu thật đã bị xoá một phần không có kế hoạch.
+- **Nguyên nhân gốc**: Thiết kế audit log lưu PII thô, không có phương án tách PII ra vault, không có legal hold, và không có quy trình anonymize theo thời gian.
+- **Cách xử lý**: (1) Mã giả danh số thẻ/CCCD ngay tại biên, lưu token trong audit log, ánh xạ thật trong vault riêng. (2) Hash chain tính trên bản đã mã giả danh. (3) Đặt legal hold khi có kiểm toán/kháng cáo, chặn xoá. (4) Sau 7 năm, anonymize hoặc xoá theo partition theo tháng. (5) Xoá PII ở mọi nơi: DB chính, backup, replica, cache, queue, index, log.
+- **Kết quả đo được**: Kiểm toán năm sau xác minh toàn vẹn audit log trong 2 ngày thay vì 3 tuần, nhờ hash chain trên mã giả danh + evidence package. Việc xoá PII theo GDPR hoàn thành cho 1,2 triệu bản ghi cũ mà không làm gãy hash chain của các bản ghi còn lại.
+
+### Trả lời mẫu khi phỏng vấn
+"Audit log tài chính phải bất biến để làm bằng chứng kiểm toán, nhưng GDPR cũng yêu cầu xoá dữ liệu cá nhân khi không còn cần. Tôi không lưu PII thô (CCCD, số điện thoại, số thẻ) trong audit log; thay vào đó tôi lưu mã giả danh hoặc hash blinded, ánh xạ thật nằm trong vault riêng có thể xoá khi hết hạn. Hash chain tính trên bản đã mã giả danh, nên xoá PII trong vault không làm gãy chuỗi hash. Khi có kiểm toán hoặc kháng cáo, tôi áp legal hold để cấm xoá, và sau thời gian bảo lưu (ví dụ 5–7 năm) tôi anonymize hoặc xoá theo batch theo partition. Tôi từng thiết kế mô hình này cho hệ thống chuyển tiền: kiểm toán sau đó xác minh toàn vẹn log trong 2 ngày thay vì 3 tuần, và việc xoá PII theo GDPR cho hơn 1 triệu bản ghi cũ không làm gãy hash chain của các bản ghi còn lại."
+
+> Senior tip: Audit immutability và quyền bị quên (GDPR) không mâu thuẫn nếu bạn không lưu PII thô trong log. Luôn hash trên bản đã mã giả danh, có vault riêng, áp legal hold khi kiểm toán, và xoá/anonymize theo batch sau thời gian bảo lưu.`,
+
+  follow: [
+    'Nếu auditor muốn xem số tài khoản thật của giao dịch cũ, bạn khôi phục ra sao từ mã giả danh?',
+    'Hash chain tính trên mã giả danh: khi vault bị mất hoặc mapping bị xoá, auditor vẫn verify toàn vẹn được không?',
+    'Legal hold ảnh hưởng thế nào đến quy trình xoá/ẩn danh audit log theo GDPR?'
+  ],
+  tags: ['Audit Log', 'GDPR', 'PII', 'Pseudonymization', 'Anonymization', 'Legal Hold', 'Hash Chain', 'Vault', 'Financial Compliance'],
+},
+{
+  id: 'security-162',
+  topic: 'security',
+  level: 'senior',
+  q: 'Quản lý secret Spring Boot trên Kubernetes/AWS (Secrets Manager) và xoay vòng mật khẩu DB không downtime làm thế nào?',
+  a: `**Tóm tắt:** Không hard-code secret trong code, không đóng gói file .env vào image Docker. Spring Boot đọc secret từ AWS Secrets Manager (hoặc Kubernetes Secrets qua External Secrets Operator) tại runtime. Xoay vòng mật khẩu DB không downtime bằng cách chạy hai mật khẩu cùng lúc (mật khẩu cũ và mới) trong khoảng thời gian chuyển giao, sau đó xoá mật khẩu cũ khi tất cả ứng dụng đã chuyển sang dùng mật khẩu mới.
+
+### Tại sao không hard-code secret
+Secret trong source code sẽ rò rỉ qua Git, qua image Docker public, và qua các developer có quyền clone repo. Nếu hard-code thì xoay vòng đòi hỏi build lại toàn bộ image và redeploy — chậm và dễ gây downtime.
+
+### Cách Spring Boot đọc secret từ AWS Secrets Manager
+1. Tạo secret trong AWS Secrets Manager (ví dụ: db/password), gán IAM role cho EC2/EKS pod để truy cập.
+2. Dùng AWS SDK đọc secret tại runtime (hoặc External Secrets Operator sync secret vào Kubernetes Secret), rồi Spring Boot đọc qua env/placeholder.
+3. Spring Boot đọc mật khẩu bằng @Value từ biến môi trường/Kubernetes Secret (ví dụ spring.datasource.password=\${DB_PASSWORD}).
+4. Ứng dụng đọc secret khi khởi tạo, không lưu vào biến toàn bộ ở dạng plain text lâu dài.
+
+~~~java
+// Configuration đọc DB password từ biến môi trường
+@Configuration
+public class DatasourceConfig {
+    @Value("\${spring.datasource.password}")
+    private String dbPassword;
+
+    @Bean
+    DataSource dataSource() {
+        return DataSourceBuilder.create()
+            .password(dbPassword)
+            .build();
+    }
+}
+~~~
+
+### Xoay vòng mật khẩu DB không downtime
+Việc đổi mật khẩu DB trực tiếp sẽ làm lỗi kết nối của tất cả instance đang chạy. Cách làm không downtime:
+
+1. Tạo user DB thứ hai (ví dụ app_user_clone) với mật khẩu mới, giữ cả hai user (app_user cũ và app_user_clone mới) hoạt động trong khoảng thời gian chuyển giao.
+2. Cập nhật secret trong AWS Secrets Manager: ghi cả hai credential vào secret (dual-secret). Spring Boot đọc cả hai và thử kết nối với từng user.
+3. Rolling restart pod: mỗi pod khởi động lại đọc secret mới, thử kết nối với user mới trước, user cũ làm fallback. Các pod cũ vẫn dùng user cũ nhưng DB chấp nhận cả hai user.
+4. Xoá user cũ: sau khi tất cả pod đã chuyển sang user mới, xoá user DB cũ và credential cũ khỏi Secrets Manager.
+
+### Bảng trade-off
+| Cách lưu secret | Bảo mật | Khó khăn |
+|---|---|---|
+| Hard-code trong code | Rất yếu | Dễ nhưng rò rỉ Git |
+| File .env trong image | Yếu | Dễ deploy nhưng rò rỉ qua image |
+| Kubernetes Secret | Trung bình | Base64 không mã hóa, cần RBAC chặt |
+| AWS Secrets Manager | Mạnh | Phụ thuộc AWS, có chi phí API call |
+| HashiCorp Vault | Mạnh nhất | Phức tạp nhất, phải tự vận hành |
+
+### Pitfall production
+- Lưu secret trong Kubernetes Secret mà không mã hóa ở rest: Secret mặc định chỉ base64, attacker có quyền cluster có thể đọc hết.
+- External Secrets Operator sync quá thường xuyên: gây throttling AWS Secrets Manager, ảnh hưởng chi phí và performance.
+- Không xoá user DB cũ ngay sau khi rotation: user cũ vẫn hoạt động, attacker có thời gian dài hơn để khai thác nếu đã đánh cắp credential.
+- Tất cả pod restart cùng lúc: gây gián đoạn dịch vụ ngắn. Nên rolling restart từng pod.
+- Secret bị cache trong ứng dụng: nếu Spring Boot đọc secret một lần và không tải lại khi secret thay đổi, rotation không tác động đến instance đang chạy.
+
+### Ví dụ đời thực
+- Triệu chứng: Hệ thống ngân hàng trên AWS EKS cần đổi mật khẩu DB mỗi 90 ngày theo quy định bảo mật. Cách làm trước đây: build lại image, redeploy, gây downtime khoảng 5 phút mỗi lần.
+- Điều tra: Mật khẩu DB được hard-code trong application.properties và đóng gói vào image. Không có cơ chế xoay vòng tự động.
+- Cách xử lý: (1) Di chuyển mật khẩu DB vào AWS Secrets Manager. (2) Cài External Secrets Operator để sync secret sang Kubernetes Secret. (3) Spring Boot dùng @Value để đọc mật khẩu. (4) Khi cần đổi mật khẩu, chỉ cần cập nhật AWS Secrets Manager, External Secrets Operator sync tự động, rolling restart pod theo từng nhóm. (5) Giữ cả hai user DB trong 24 giờ để không downtime.
+- Kết quả đo được: Xoay vòng mật khẩu không gây downtime; 0 sự cố kết nối DB sau khi thay đổi secret; thời gian xoay vòng từ 5 giờ (build + deploy) xuống dưới 5 phút (rolling restart).
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không bao giờ hard-code secret vào source code hoặc đóng gói file .env vào image Docker. Secret được lưu ở AWS Secrets Manager, Spring Boot đọc qua placeholder tại runtime, và External Secrets Operator sync sang Kubernetes Secret cho pod. Để xoay vòng mật khẩu DB không downtime, tôi tạo user DB thứ hai và giữ cả hai user hoạt động trong khoảng chuyển giao, sau đó rolling restart từng pod để đọc credential mới, rồi xoá user cũ khi tất cả pod đã chuyển. Tôi cũng hạn chế frequency sync để tránh throttling AWS, và luôn dùng IAM role tối thiểu cho pod truy cập Secrets Manager. Mặt này tôi đã áp dụng cho hệ thống ngân hàng: xoay vòng mỗi 90 ngày không gây downtime, kết nối DB không gián đoạn."
+
+> Senior tip: **Xoay vòng secret không bao giờ là "đổi mật khẩu rồi chạy restart tất cả pod".** Luôn chạy hai user DB song song trong khoảng thời gian đủ dài để mọi instance đã tải secret mới, rồi mới xoá user cũ. Nếu không, pod cũ sẽ lỗi kết nối ngay khi bạn xoá user cũ.
+`,
+  follow: [
+    'External Secrets Operator so với AWS Secrets Manager JDBC driver: cách nào phù hợp hơn cho Spring Boot trên EKS?',
+    'Khi xoay vòng mật khẩu DB, làm sao đảm bảo tất cả pod đã tải secret mới trước khi xoá mật khẩu cũ?',
+    'Nếu AWS Secrets Manager bị ngừng hoạt động, ứng dụng Spring Boot có duy trì kết nối DB được không, và cách thiết kế resilience như thế nào?'
+  ],
+  tags: ['Secret Management', 'AWS Secrets Manager', 'Kubernetes', 'External Secrets Operator', 'Database Password Rotation', 'Spring Boot'],
+},
+{
+  id: 'security-163',
+  topic: 'security',
+  level: 'senior',
+  q: 'Chống brute force đăng nhập và OTP: rate limit theo userId và IP, lockout, và CAPTCHA triển khai ra sao trong Spring Boot?',
+  a: `**Tóm tắt:** Giới hạn số lần thử đăng nhập/OTP theo userId (tránh khóa tài khoản người dùng vô cùng) và theo địa chỉ IP (tránh tấn công từ nhiều địa chỉ), khóa tạm thời khi vượt ngưỡng, dùng CAPTCHA sau nhiều lần thất bại, và rate-limit riêng cho endpoint gửi OTP để tránh spam. Không trả lời khác biệt giữa "user không tồn tại" và "sai mật khẩu" để không lộ thông tin cho attacker.
+
+### Cơ chế hoạt động
+1. Rate limit theo userId: đếm số lần đăng nhập thất bại của userId trong cửa sổ thời gian (ví dụ 5 lần/5 phút). Nếu vượt, khóa tài khoản tạm thời (lockout) 15 phút.
+2. Rate limit theo IP: đếm số lần thử từ một IP. Nếu IP đó tấn công nhiều user, chặn IP trong khoảng thời gian ngắn.
+3. Lockout: sau N lần thất bại liên tiếp, khóa tài khoản trong TTL (ví dụ 30 phút). Yêu cầu reset mật khẩu hoặc chờ hết hạn.
+4. CAPTCHA: sau M lần thất bại, hiển thị CAPTCHA (reCAPTCHA, hCaptcha) trước khi cho tiếp tục thử.
+5. Rate limit gửi OTP: giới hạn số lần gửi OTP đến một số điện thoại/email (ví dụ 3 lần/10 phút) để tránh spam và tốn chi phí SMS.
+
+### Code Spring Boot rate limiting bằng filter tùy chỉnh
+~~~java
+@Component
+public class LoginRateLimitFilter extends OncePerRequestFilter {
+    private final RateLimiter userLimiter;
+    private final RateLimiter ipLimiter;
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+            FilterChain filterChain) throws ServletException, IOException {
+        if ("/api/login".equals(request.getServletPath()) && "POST".equals(request.getMethod())) {
+            String userId = extractUserId(request);
+            String ip = request.getRemoteAddr();
+            if (!userLimiter.allow(userId) || !ipLimiter.allow(ip)) {
+                response.setStatus(HttpServletResponse.SC_TOO_MANY_REQUESTS);
+                response.getWriter().write("Quá nhiều lần thử, vui lòng thử lại sau");
+                return;
+            }
+        }
+        filterChain.doFilter(request, response);
+    }
+}
+~~~
+
+Rate limiter có thể dùng Redis INCR với TTL (cửa sổ cố định đơn giản) hoặc Guava RateLimiter. Trên nhiều instance, dùng Redis để chia sẻ trạng thái.
+
+### Không lộ thông tin trường nào sai
+Khi đăng nhập thất bại, trả về thông báo chung: "Sai tên đăng nhập hoặc mật khẩu". Không trả "user không tồn tại" hay "sai mật khẩu" riêng biệt, vì attacker sẽ dùng để liệt kê user (user enumeration).
+
+### Bảng trade-off
+| Biện pháp | Chống được | Nhược điểm |
+|---|---|---|
+| Rate limit theo userId | Brute force một tài khoản | Attacker có thể xoay userId |
+| Rate limit theo IP | Tấn công từ một IP | NAT, nhiều user chung IP → chặn lẫn nhau |
+| Lockout tài khoản | Brute force liên tục | Attacker có thể khóa hàng loạt tài khoản (DoS) |
+| CAPTCHA | Bot tự động | Gây cản trở trải nghiệm người dùng |
+| Rate limit gửi OTP | Spam OTP, tốn SMS | Cần quản lý quota |
+
+### Pitfall production
+- Không chia sẻ trạng thái rate limit trên nhiều instance: mỗi instance có bộ đếm riêng, attacker bypass bằng cách gửi request đến các instance khác nhau. Nên dùng Redis.
+- Lockout tài khoản gây DoS: attacker cố tình đăng nhập sai nhiều tài khoản để khóa chúng. Nên kết hợp lockout với CAPTCHA, và không khóa vĩnh viễn.
+- Rate limit theo IP bị bypass qua proxy: nếu đứng sau load balancer, request.getRemoteAddr() là IP load balancer. Nên đọc header X-Forwarded-For (nhưng phải validate).
+- Không rate-limit endpoint gửi OTP: attacker gửi hàng nghìn OTP, tốn chi phí SMS và gây phiền toái cho người dùng.
+- Thông báo lỗi khác biệt: cho attacker biết user tồn tại hay không, phục vụ user enumeration.
+
+### Ví dụ đời thực
+- Triệu chứng: Một ứng dụng fintech bị attacker thử hàng nghìn mật khẩu cho một tài khoản admin. Sau đó attacker dùng danh sách user thu được từ thông báo lỗi "user không tồn tại" để tấn công tiếp.
+- Điều tra: Ứng dụng không rate-limit đăng nhập, trả về thông báo khác biệt cho user tồn tại và không tồn tại, và không có lockout.
+- Cách xử lý: (1) Thêm rate limit theo userId và IP bằng Redis. (2) Lockout tài khoản 30 phút sau 5 lần thất bại. (3) Trả về thông báo chung cho mọi lỗi đăng nhập. (4) Rate-limit endpoint gửi OTP (3 lần/10 phút). (5) Thêm CAPTCHA sau 3 lần thất bại.
+- Kết quả đo được: Brute force bị chặn sau 5 lần thất bại; 0 tài khoản bị khóa vô cùng; chi phí SMS giảm 90% sau khi rate-limit gửi OTP.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chống brute force đăng nhập bằng hai lớp: rate limit theo userId và theo IP, cùng với lockout tạm thời sau N lần thất bại. Tôi dùng Redis để chia sẻ bộ đếm giữa các instance, tránh attacker bypass bằng cách gửi đến nhiều instance. Khi đăng nhập thất bại, tôi luôn trả về thông báo chung 'Sai tên đăng nhập hoặc mật khẩu', không cho attacker biết user tồn tại hay không. Đối với OTP, tôi rate-limit số lần gửi để tránh spam và tốn chi phí SMS. Sau M lần thất bại, tôi hiển thị CAPTCHA trước khi cho tiếp tục thử. Tôi cũng không khóa tài khoản vĩnh viễn để tránh attacker gây DoS bằng cách khóa hàng loạt tài khoản."
+
+> Senior tip: **Rate limit theo IP đơn độc không đủ** vì nhiều người dùng chung IP qua NAT/CGN, và attacker có thể dùng proxy xoay IP. Nên kết hợp userId + IP + fingerprint thiết bị. Lockout chỉ nên khóa tạm thời (15–30 phút), không vĩnh viễn, và luôn đi kèm CAPTCHA để giảm DoS.
+`,
+  follow: [
+    'Rate limit theo userId có thể bị attacker bypass bằng cách dùng nhiều userId, bạn xử lý thế nào?',
+    'Lockout tài khoản có thể bị attacker dùng để gây DoS (khóa hàng loạt tài khoản), làm sao giảm thiểu?',
+    'Nếu hệ thống đứng sau load balancer, bạn lấy IP khách hàng thực ra sao và xác thực header X-Forwarded-For an toàn thế nào?'
+  ],
+  tags: ['Brute Force', 'Rate Limiting', 'Lockout', 'CAPTCHA', 'OTP', 'Spring Security', 'Redis'],
+},
+{
+  id: 'security-164',
+  topic: 'security',
+  level: 'lead',
+  q: 'OAuth2/OIDC authorization code flow với PKCE và refresh token rotation cho SPA/mobile app triển khai ra sao, và lý do không dùng implicit flow?',
+  a: `**Tóm tắt:** Dùng authorization code flow với PKCE (Proof Key for Code Exchange) cho SPA và mobile app, không dùng implicit flow (đã bị deprecated vì token rò rỉ qua URL). Refresh token rotation: mỗi lần dùng refresh token thì thu hồi cũ và cấp access token + refresh token mới; nếu phát hiện dùng lại refresh token cũ thì thu hồi toàn bộ chuỗi token. Access token dùng JWT ngắn hạn (5–10 phút), refresh token dài hạn lưu an toàn.
+
+### Tại sao không dùng implicit flow
+Implicit flow trả access token trực tiếp qua URL fragment (#access_token=...). Token rò rỉ qua lịch sử trình duyệt, Referer header, log server, và không có cách xác thực client. OAuth 2.1 đã loại bỏ implicit flow.
+
+### Authorization code flow với PKCE
+1. SPA sinh code_verifier (chuỗi ngẫu nhiên) và code_challenge (hash SHA-256 của code_verifier).
+2. SPA chuyển hướng người dùng đến trang đăng nhập của Identity Provider (IDP), kèm code_challenge và code_challenge_method=S256.
+3. Người dùng đăng nhập, IDP chuyển hướng về redirect_uri của SPA kèm authorization code.
+4. SPA gửi authorization code + code_verifier đến IDP để đổi lấy access token và refresh token.
+5. IDP kiểm tra code_verifier khớp với code_challenge, nếu đúng thì cấp token.
+
+PKCE ngăn attacker lấy authorization code (qua redirect_uri lỗi hoặc mã độc trên trình duyệt) không thể đổi lấy token vì không có code_verifier.
+
+### Refresh token rotation
+1. Khi đăng nhập, IDP cấp access token (JWT, 5–10 phút) và refresh token (dài hạn, lưu secure HTTP-only cookie hoặc secure storage).
+2. Khi access token hết hạn, SPA dùng refresh token để đổi lấy access token mới + refresh token mới.
+3. Rotation: Refresh token cũ bị thu hồi ngay khi dùng, chỉ có refresh token mới còn hiệu lực.
+4. Phát hiện reuse: Nếu một refresh token cũ được dùng lại (đánh dấu token bị đánh cắp), IDP thu hồi toàn bộ chuỗi token của người dùng và yêu cầu đăng nhập lại.
+
+~~~java
+// Spring Authorization Server: bật refresh token rotation
+@Bean
+public OAuth2TokenCustomizer<JwtEncodingContext> tokenCustomizer() {
+    return context -> {
+        if (context.getTokenType() == OAuth2TokenType.ACCESS_TOKEN) {
+            context.getClaims().claim("scope", "read write");
+        }
+    };
+}
+~~~
+
+### Lưu refresh token an toàn
+- Trình duyệt (SPA): Lưu trong HTTP-only, Secure, SameSite=Strict cookie. Không lưu trong localStorage (dễ bị XSS đánh cắp).
+- Mobile app: Lưu trong Secure Storage (Keychain iOS, Keystore Android), không lưu plain text trong SharedPreferences.
+
+### Bảng trade-off
+| Luồng | Bảo mật | Phù hợp |
+|---|---|---|
+| Implicit flow | Yếu (token qua URL) | Không nên dùng (OAuth 2.1 đã bỏ) |
+| Authorization code (không PKCE) | Trung bình | Web app side-channel có thể bảo mật code |
+| Authorization code + PKCE | Mạnh | SPA, mobile app, public client |
+| Authorization code + PKCE + refresh token rotation | Mạnh nhất | Hệ thống cần bảo mật cao, tài chính, sức khỏe |
+
+### Pitfall production
+- Lưu refresh token trong localStorage: XSS có thể đánh cắp token và giả mạo người dùng.
+- Không bật refresh token rotation: refresh token bị đánh cắm thì attacker dùng mãi mãi mà không bị phát hiện.
+- Access token thời gian sống quá dài: JWT bị đánh cắm thì attacker dùng trong toàn bộ thời gian hết hạn (có thể vài giờ).
+- Redirect_uri không kiểm tra chặt: attacker đăng ký redirect_uri tấn công, lừa người dùng đăng nhập và lấy authorization code.
+- Không thu hồi refresh token khi đăng xuất: token cũ vẫn còn hiệu lực, attacker có thể dùng để lấy access token mới.
+
+### Ví dụ đời thực
+- Triệu chứng: Một ứng dụng tài chính dùng implicit flow, access token rò rỉ qua URL vào log server và lịch trình trình duyệt. Attacker lấy token và giả mạo người dùng.
+- Điều tra: Không có PKCE, refresh token không bị thu hồi khi đổi mới, access token có thời gian sống 24 giờ.
+- Cách xử lý: (1) Chuyển sang authorization code flow + PKCE. (2) Bật refresh token rotation, phát hiện reuse và thu hồi toàn bộ chuỗi. (3) Giảm access token xuống 10 phút. (4) Lưu refresh token trong HTTP-only cookie. (5) Kiểm tra redirect_uri chặt chẽ.
+- Kết quả đo được: Token rò rỉ qua URL giảm 100%; attacker đánh cắp refresh token không thể dùng mãi mãi nhờ rotation; thời gian cửa sổ exploitable từ 24 giờ xuống 10 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng authorization code flow với PKCE cho SPA và mobile app, không dùng implicit flow vì token rò rỉ qua URL và không xác thực client. PKCE sinh code_verifier và code_challenge, ngăn attacker dùng authorization code bị đánh cắp để đổi lấy token. Tôi cũng bật refresh token rotation: mỗi lần dùng refresh token thì thu hồi cũ và cấp cặp mới, và nếu phát hiện reuse thì thu hồi toàn bộ chuỗi token. Access token dùng JWT ngắn hạn 10 phút, refresh token lưu trong HTTP-only Secure cookie. Redirect_uri được kiểm tra chặt để tránh redirect_uri spoofing. Mặt này tôi đã triển khai cho ứng dụng tài chính: thời gian cửa sổ tấn công từ 24 giờ xuống 10 phút, và token bị đánh cắm không thể dùng mãi mãi."
+
+> Senior tip: **Refresh token rotation là lớp cuối cùng bảo vệ khi refresh token bị đánh cắp.** Không chỉ đổi token mới, bạn phải thu hồi token cũ ngay lập tức, và phát hiện việc dùng lại token cũ để khám phá tài khoản bị xâm nhập. Kết hợp với access token ngắn hạn (5–10 phút) để giảm thời gian attacker có thể giả mạo nếu access token rò rỉ.
+`,
+  follow: [
+    'PKCE phòng tegen tấn công nào mà authorization code thông thường không phòng được?',
+    'Nếu phát hiện refresh token reuse (dùng lại token cũ), bạn thu hồi toàn bộ chuỗi token hay chỉ token đó? Tại sao?',
+    'Lưu refresh token trong HTTP-only cookie so với localStorage: ưu/nhược điểm về XSS và CSRF?'
+  ],
+  tags: ['OAuth2', 'OIDC', 'PKCE', 'Authorization Code Flow', 'Refresh Token Rotation', 'JWT', 'Spring Authorization Server'],
+},
 );
