@@ -20454,5 +20454,366 @@ We rolled it out behind a feature flag over two weeks. p99 dropped from two seco
   ],
   tags: ['performance', 'optimization', 'sql', 'n-plus-1', 'english'],
   lang: 'en'
+},
+{
+  id: 'english-355',
+  topic: 'english',
+  level: 'senior',
+  q: 'Walk me through a production incident you led where a scheduled business rule ran in the wrong time zone. What was the symptom, how did you find the root cause, and what did you change so it could not happen again?',
+  a: `**Tóm tắt:** Một campaign khuyến mãi "giảm 20% từ 00:00 ngày 24/11" được lưu là mốc thời gian UTC, nên bật đúng 07:00 giờ Việt Nam (UTC+7) và mất khung 00:00-07:00 - giờ cao điểm. Bạn dẫn điều tra từ báo cáo campaign và ticket support, tìm ra rule không có múi giờ, rồi sửa bằng cách lưu ngày địa phương kèm ZoneId, thêm validation và test. Không rollback toàn bộ vì rule dùng chung; mở bổ sung cửa sổ đã mất và điều chỉnh thủ công cho đơn trong khung đó. Kết quả: khắc phục trong khoảng 90 phút, phục hồi 100% đơn đủ điều kiện, thêm ba lớp chống lặp lại.
+
+### Cơ chế: cái gì → vì sao cần → hoạt động thế nào
+- **Múi giờ (time zone)** là quy tắc quy đổi giữa giờ địa phương và UTC. Ví dụ Việt Nam là UTC+7: 00:00 lúc 17:00 hôm trước theo UTC. **Instant** là một điểm cố định trên trục thời gian (tính bằng giây từ epoch), không biết "địa phương"; **local time** là 00:00 ở một vùng cụ thể.
+- Vì sao cần: một lịch khuyến mãi có ý nghĩa "bắt đầu lúc 00:00 ngày 24/11 theo giờ khách hàng", không phải "00:00 UTC". Nếu lưu Instant mà không có múi giờ, cùng một instant có thể là 00:00 hoặc 07:00 tùy người đọc.
+- Quy trình lỗi: công cụ marketing nhập "24/11 00:00" nhưng xuất ra UTC; rule engine so sánh {{Instant}} với {{Instant.now()}}; checkout đọc rule và áp mã giảm giá. Kết quả: rule bật lúc 07:00 địa phương.
+- Vì sao sai: {{LocalDateTime}} không có múi giờ; nếu container chạy UTC (mặc định thường ngày), "00:00" thành 00:00 UTC. Phải gắn vùng giờ rõ ràng rồi mới đổi sang instant.
+- Vì sao không rollback toàn bộ: rule giá được dùng chung nhiều campaign; rollback có thể tắt nhầm khuyến mãi khác. Cách an toàn là sửa đúng cửa sổ và xử lý bù cho đơn đã đặt.
+
+~~~java
+import java.time.*;
+
+public class CampaignWindow {
+  public static void main(String[] args) {
+    ZoneId businessZone = ZoneId.of("Asia/Ho_Chi_Minh"); // UTC+7, hiện không có giờ mùa giảm sáng
+    // Sai: LocalDateTime không có múi giờ; trong container UTC đây là 00:00 UTC = 07:00 địa phương.
+    LocalDateTime wrong = LocalDateTime.of(2026, 11, 24, 0, 0);
+    Instant wrongInstant = wrong.atZone(ZoneOffset.UTC).toInstant();
+    // Đúng: gắn vùng giờ của business, rồi mới chuyển sang instant.
+    ZonedDateTime right = ZonedDateTime.of(2026, 11, 24, 0, 0, 0, businessZone);
+    Instant rightInstant = right.toInstant();
+    System.out.println(wrongInstant); // 2026-11-24T00:00:00Z
+    System.out.println(rightInstant); // 2026-11-23T17:00:00Z
+  }
+}
+~~~
+
+### Bảng lưu thời gian
+| Cách lưu | Đúng/Sai | Vì sao |
+|---|---|---|
+| {{Instant}} chỉ có | Sai cho lịch "00:00 local" | Instant là điểm thời gian, không biết ngày địa phương; dễ lệch 7 giờ |
+| {{LocalDateTime}} không kèm zone | Sai | Không biết 00:00 là của đâu; container UTC làm nó thành 07:00 VN |
+| {{ZonedDateTime}} kèm {{ZoneId}} | Đúng | Giữ cả ngày/giờ địa phương và quy tắc vùng (kể cả DST) |
+| {{OffsetDateTime}} | Cẩn thận | Đúng với offset cố định, nhưng không biết quy tắc vùng khi có DST; với lịch dài nên dùng {{ZonedDateTime}} |
+
+### Pitfall trong production
+- Container thường chạy UTC; đừng tin "máy trông đúng", hãy log {{ZoneId.current()}} và {{ZoneId.of("Asia/Ho_Chi_Minh")}} ở chỗ tạo lịch.
+- "Midnight" luôn mơ hồ: 00:00 của ngày nào? Dùng ngày business rõ ràng, không dùng "today" của server.
+- DST: Việt Nam hiện không có DST, nhưng vùng có DST sẽ đổi offset; dùng {{ZonedDateTime}}/zone rules, không hard-code "+07:00".
+- Rule dùng chung: một bug timezone có thể ảnh hưởng nhiều campaign; kiểm tra toàn bộ bảng schedule trước khi sửa.
+- Thiếu test cho múi giờ khác nhau và test cho DST; test trên máy UTC không bắt được lỗi này.
+
+### Ví dụ đời thực
+- **Triệu chứng:** 07:10, support nhận khoảng 38 ticket trong 20 phút với các câu "banner hứa giảm giá nhưng checkout không giảm". Báo cáo campaign: 4.300 lần dùng mã trong khung 00:00-07:00, trong khi kế hoạch là 12.000. Chênh khoảng 7.700 đơn; giá trị đơn trung bình 180.000 VND, tức khoảng 1,4 tỷ VND GMV tiềm năng.
+- **Điều tra:** đối chiếu dashboard campaign, log scheduler và bảng rule. Tìm {{start_at = 2026-11-24T00:00:00Z}}, container {{TZ=UTC}}, công cụ marketing đã xuất "00:00" như UTC.
+- **Xử lý:** mở rộng cuối campaign thêm 7 giờ để vẫn đủ 24 giờ; lập adjustment thủ công cho các đơn trong khung đã mất (có xác nhận của finance/CRM); thông báo marketing và khách hàng qua channel thông báo; theo dõi lại 24 giờ.
+- **Kết quả đo được:** adjustment hoàn tất trong khoảng 90 phút, 100% đơn đủ điều kiện được bù (không trùng), không có đơn bị giảm giá hai lần; báo cáo sau sự cố không còn chênh lệch giờ.
+
+### Trả lời mẫu khi phỏng vấn
+About a year ago we ran a twenty-percent-off campaign that was supposed to start at midnight on the twenty-fourth. The schedule was stored as an instant in UTC, but the business meant midnight in Vietnam, which is UTC plus seven. So the promotion went live at seven in the morning instead of midnight, and the six-hour early-morning peak bought the full price.
+
+I noticed it from the campaign report: redemptions in the first hours were about a third of the forecast, and support had a queue of customers saying the banner promised a discount that checkout did not apply. I pulled the rule and saw the timestamp was midnight UTC on the twenty-fourth. We did not roll back the whole campaign, because the pricing rules were shared with other promotions. Instead we extended the end by seven hours so the promotion still ran a full day, and finance issued a manual adjustment for orders placed in the missed six-hour window.
+
+The root cause was that the schedule had no time zone. We now store a local date plus an explicit zone, compute the instant at write time, and reject any midnight boundary without a zone. We also added a test for UTC plus seven and for a daylight-saving zone. The fix went out within the day.
+
+### Useful phrases
+- **time zone**: múi giờ
+- **local time**: giờ địa phương
+- **stored as UTC**: được lưu theo UTC
+- **went live at**: bật/khởi hành tại
+- **missed window**: khung thời gian bị lỡ
+- **manual adjustment**: điều chỉnh thủ công
+- **retroactive**: hồi tố (áp lại cho quá khứ)
+- **daylight-saving**: giờ mùa giảm sáng/giờ múi thay đổi theo mùa
+- **explicit zone**: múi giờ được nêu rõ
+
+### Lỗi người Việt hay mắc
+- Nhầm "00:00 UTC" với "00:00 Việt Nam": luôn nói rõ múi giờ khi kể giờ.
+- Dùng "we rollback" thay "we rolled back" khi kể sự cố đã xong.
+- Đọc "UTC" là /juː tiː siː/ (không phải "utc" một âm), "Vietnam" /viːˈetnɑːm/.
+- Nói "time zone" nhưng không nêu UTC+7; interviewer cần con số để hình dung.
+- Kể sự cố mà không nêu thời điểm và số liệu, khiến câu chuyện mất sức nặng.
+
+> Senior tip: Khi bất kỳ lịch nào có "midnight", hãy hỏi "Which zone?" ngay. Trong production, mặc định timezone của container hay là UTC; hãy in {{ZoneId.current()}} vào log và thêm test chạy với cả UTC và Asia/Ho_Chi_Minh, một case DST. Với campaign, làm việc với marketing để họ xuất kèm IANA zone (ví dụ Asia/Ho_Chi_Minh), không chỉ offset; và ghi rõ "local date + zone" trong schema thay vì một instant đơn lẻ.`,
+  follow: [
+    'How would you detect this class of bug earlier in a campaign that has not launched yet?',
+    'What would you do if the wrong rule affected three promotions at the same time?',
+    'How do you explain the time zone issue to a marketing stakeholder who only knows "midnight"?',
+  ],
+  tags: ['incident', 'timezone', 'scheduled-job', 'reliability', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-356',
+  topic: 'english',
+  level: 'senior',
+  q: 'A product manager asks you to explain eventual consistency using a shopping app that lets customers browse and add items while offline. Why can the app show an old price, and how do you keep the final charge correct?',
+  a: `**Tóm tắt:** App offline-first: máy tính cục bộ lưu catalog và giỏ hàng, gom thao tác vào outbox, đồng bộ sau. Eventual consistency nghĩa là nhiều bản sao có thể khác nhau tạm thời rồi hội tụ, không phải "luôn đúng ngay". Giá cũ trong danh sách chấp nhận được; giá cũ ở bước thanh toán thì không. Server đọc giá authoritative tại thời điểm thanh toán; nếu giá đã đổi, trả về price-changed để khách xác nhận trước khi trừ tiền; mỗi thao tác sync có client-generated id để retry không tạo đơn trùng. Mục tiêu: hiển thị có thể lệch vài giây, nhưng giao dịch tiền luôn đúng.
+
+### Cơ chế: cái gì → vì sao cần → hoạt động thế nào
+- **Offline-first** là app vẫn dùng được khi không có mạng: nó ghi vào local storage (SQLite/IndexedDB) rồi đồng bộ sau. **Outbox** là hàng đợi local các thao tác chưa gửi lên server; mỗi thao tác có **client-generated id** (do máy tạo) để server nhận biết đây là cùng một lần gửi, không phải lần mới.
+- **Eventual consistency** (nhất quán cuối cùng): các bản sao (điện thoại, server, điện thoại khác) có thể khác nhau trong một khoảng ngắn, sau đó hội tụ (converge) khi chúng giao tiếp với nhau. Nó không có nghĩa "sai vĩnh viễn"; nó có nghĩa "không bảo đảm đồng nhất ngay lập tức". Cửa sổ lệch gọi là **staleness window**.
+- Vì sao app có thể hiển thị giá cũ: catalog là đường đọc nhiều, ít thay đổi, nên cache và đồng bộ định kỳ rẻ hơn đọc thẳng database mỗi lần. Giá thay đổi ít hơn lượng truy cập rất nhiều, nên vài giây đến vài phút lệch thường không ảnh hưởng việc lướt và thêm giỏ.
+- Vì sao bước thanh toán phải khác: tiền là dữ liệu có hệ quả. Giá dùng để trừ tiền phải đến từ nguồn authoritative (server/database) tại thời điểm giao dịch, không phải từ cache. Nếu giá đã đổi, server nên trả lỗi/cửa sổ "price changed" thay vì tự trừ một số sai; khách xác nhận rồi mới tính tiền.
+- **Read-your-writes**: người vừa thêm/sửa item nên thấy thay đổi của mình ngay; app ghi local trước nên làm được điều này. Người khác có thể vẫn thấy bản cũ trong cửa sổ đồng bộ. Đó là chấp nhận được cho hiển thị, không phải cho thanh toán.
+
+~~~seq
+title: Offline cart sync
+actors: Phone | Local store | Sync service | Price API
+Phone -> Local store: save cart line and expected price
+Local store -> Phone: show cart immediately
+Phone -> Sync service: send batch with client operation ids
+Sync service -> Price API: revalidate current prices
+Price API --> Sync service: current prices
+Sync service --> Phone: accept or price-changed response
+Phone -> Local store: apply server response
+~~~
+
+### Bảng: cái gì được chấp nhận lệch, cái gì không
+| Dữ liệu | Có được eventual? | Vì sao / biện pháp |
+|---|---|---|
+| Catalog hiển thị | Có, cửa sổ ngắn | Đọc nhiều, ít thay đổi; cache vài giây, có nhãn "last updated" |
+| Giá trong giỏ (chỉ hiển thị) | Có tạm | Lưu giá lúc thêm để hiển thị, nhưng phải revalidate trước khi trả tiền |
+| Giá dùng để trừ tiền | Không | Server đọc giá authoritative tại checkout; nếu đổi thì hỏi khách |
+| Trạng thái đơn | Có, nhưng phải rõ | Dùng trạng thái Pending/Confirmed với SLA; không hiện "đã thanh toán" khi chưa chắc |
+| Điểm tích/loyalty | Có | Đồng bộ sau, đối soát định kỳ; lệch ngắn không ảnh hưởng quyền lợi cốt lõi |
+
+### Pitfall trong production
+- Trừ tiền từ giá cache: đây là lỗi tài chính, không chỉ là lỗi hiển thị.
+- Thao tác sync không idempotent: retry tạo đơn/dòng giỏ trùng. Phải có client-generated id và ràng buộc unique ở server.
+- Last-write-wins ghi đè giá của server: nếu máy offline ghi giá cũ sau khi server đã đổi, giá có thể bị lùi lại. Cần rule rõ: giá tiền do server quyết định.
+- "Eventual" mà không có SLO: không biết "sau bao nhiêu mới coi như hội tụ". Đo độ trễ mới nhất của bản sao (age of latest sync) và consumer lag.
+- Dùng giờ client để hết hạn giỏ: đồng hồ người dùng có thể sai; dùng thời gian server và zone rõ ràng.
+
+### Ví dụ đời thực
+- **Tình huống:** khách thêm sữa vào giỏ lúc 09:00, lúc đó giá 30.000 VND. Giá lên 35.000 VND lúc 10:00. Khách bấm thanh toán lúc 10:05, app vẫn hiển thị 30.000 vì cache chưa sync. Server đọc giá 35.000 và trả price-changed thay vì trừ 30.000.
+- **Xử lý:** app hiện bảng "giá đã tăng" với hai lựa chọn: xác nhận trả 35.000 hoặc bỏ item. Khách xác nhận, app cập nhật giỏ và tạo đơn một lần với client-generated id. Nếu khách bấm tưởng giá cũ, việc báo trước tránh khiếu nại.
+- **Số liệu:** nếu hệ thống trừ sai 30.000 cho 400 đơn trong ca, thiệt hại 2.000.000 VND (400 × 5.000). Nếu tự động tăng giá mà không báo, tỷ lệ khiếu nại có thể tăng gấp nhiều. Với catalog, cho phép lệch tối đa 5 giây; giá sync tối đa 1 phút; giá thanh toán không lệch (0).
+- **Bài học:** tách "đọc để xem" và "đọc để trả tiền". Cùng một dữ liệu, hai yêu cầu nhất quán khác nhau.
+
+### Trả lời mẫu khi phỏng vấn
+Let me use a shopping app as the example. The phone can browse and add items without network access, so it keeps a local copy of the catalog and a cart. Those copies are eventually consistent: the phone may show a price the server has already changed, and other devices may see different versions for a few seconds. That is acceptable for a catalog, because a short delay does not affect the decision to browse.
+
+The checkout is different. When the customer pays, the app sends the cart to the server, and the server reads the authoritative price at that moment. If the price changed while the cart was offline, the server returns a price-changed response instead of charging. The customer sees a short confirmation and can accept the new price or remove the item. We also give each sync operation a client-generated id, so a retry does not create a duplicate order.
+
+So the rule is: display can be stale for a few seconds; the charge cannot be. The user who just edited the cart sees her own change immediately, because the phone writes locally first, while other users may see it later.
+
+### Useful phrases
+- **offline-first**: ưu tiên hoạt động offline
+- **local copy**: bản sao cục bộ
+- **sync queue / outbox**: hàng đợi đồng bộ / hộp thư lùi
+- **eventually consistent**: nhất quán cuối cùng
+- **converge**: hội tụ
+- **authoritative price**: giá chuẩn/quyết định
+- **price-changed response**: phản hồi giá đã đổi
+- **read-your-writes**: đọc được dữ liệu mình vừa viết
+- **client-generated id**: id do máy khách tạo
+- **idempotent retry**: retry không gây tác dụng lặp
+
+### Lỗi người Việt hay mắc
+- Nhầm eventual consistency với "dữ liệu luôn sai": phải nói "có độ trễ có giới hạn rồi hội tụ".
+- Dùng "real-time" cho đồng bộ không real-time; "eventual" không đồng nghĩa "ngay lập tức".
+- Nói "we cache the price" mà không nói ai revalidate và khi nào.
+- Đọc "catalog" /ˈkætəlɒɡ/ (nhấn "KAT"), "authoritative" /əˈθɔːrətɪv/, "consistency" /kənˈsɪstənsi/.
+- Kể cả hai phía nhưng quên nói rõ giá thanh toán do server quyết định.
+
+> Senior tip: Luôn tách "đọc để xem" và "đọc để trả tiền". Nếu PM hỏi "Vậy dữ liệu có đúng không?", trả lời: "Đúng ở điểm kiểm soát, có thể lệch trong cửa sổ X". Đặt SLO freshness cho từng lớp (catalog 5 giây, giá 1 phút, giỏ 0 khi thanh toán) và đo age of latest sync/consumer lag. Tránh dùng giá cache cho mọi thao tác tiền; và luôn có id duy nhất ở client để retry không tạo đơn trùng.`,
+  follow: [
+    'How would you explain the same idea to a customer who only wants to know why the price changed?',
+    'What would you do if the offline checkout queue grows for several hours during a sale?',
+    'How do you decide the staleness budget for each screen without slowing the app down?',
+  ],
+  tags: ['communication', 'eventual-consistency', 'offline-first', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-357',
+  topic: 'english',
+  level: 'senior',
+  q: 'A product owner asks you to add a new discount rule for a promotion, but the business rules are not written down and two teams interpret them differently. How do you estimate the work and communicate the range to the business?',
+  a: `**Tóm tắt:** Công việc chủ yếu là ra quyết định, không phải code. Chuyển mơ hồ thành danh sách câu hỏi quyết định; workshop nửa ngày với người sở hữu; ước ba điểm cho từng phương án; dành một lát cắt discovery; đưa ra khoảng + giả định + mốc quyết định; chốt bằng văn bản. Ví dụ: quy tắc đơn giản 2-5 ngày; phải stack, thuế và audit 8-15 ngày. Phát biểu đầu tiên là decision log, không phải code.
+
+### Cơ chế: cái gì → vì sao cần → hoạt động thế nào
+- **Estimate** (ước lượng) là một khoảng xác suất kèm giả định, không phải một cam kết. **Quote** là cam kết theo hợp đồng. Interviewer muốn thấy bạn phân biệt hai điều này: ước giúp lập kế hoạch, cam kết phải có thỏa thuận và trách nhiệm.
+- **Three-point estimate** (ước ba điểm): ước tính lạc quan (O), thường xuyên (M), bi quan (P). Một con số duy nhất che giấu độ bất định; khoảng cho thấy rủi ro. Có thể dùng công thức PERT (O + 4M + P) / 6 để có giá trị trung bình, nhưng điều quan trọng hơn là giải thích vì sao P lớn.
+- **Decision log** (nhật ký quyết định): mỗi câu hỏi mở, các phương án, người quyết định, ngày quyết định, và tác động lên ước lượng. Đầu vào của ước lượng là các quyết định, nên deliverable đầu tiên nên là decision log chứ không phải code.
+- **Definition of ready** (định nghĩa "sẵn sàng"): tiêu chí chấp nhận, dữ liệu mẫu, cách xử lý thuế/làm tròn, có stack hay không, hoàn tiền/hủy, audit/nguồn gốc, và kế hoạch rollout. Thiếu những mục này thì ước lượng chỉ là phỏng đoán.
+- Vì sao phải tách discovery: vài ngày đầu thường là để xác nhận quyết định, không phải xây code. Nếu không dành thời gian đó, team sẽ xây một quy tắc mà business sau đó đổi ý, và chi phí tăng rất cao.
+
+~~~java
+import java.math.BigDecimal;
+
+public final class StackedRule {
+  private final BigDecimal first;
+  private final BigDecimal second;
+  private final boolean stackingAllowed; // decided by the business, not guessed
+
+  public StackedRule(BigDecimal first, BigDecimal second, boolean stackingAllowed) {
+    this.first = first;
+    this.second = second;
+    this.stackingAllowed = stackingAllowed;
+  }
+
+  public BigDecimal apply(BigDecimal subtotal) {
+    if (!stackingAllowed) {
+      // A silent default would be a bug: the business must choose stacking or not.
+      throw new IllegalStateException("Stacking is not configured for this promotion");
+    }
+    return subtotal.subtract(first).subtract(second); // order of operations is also a business decision
+  }
+}
+~~~
+
+### Bảng: điểm quyết định và tác động
+| Điểm quyết định | Phương án | Vì sao làm thay đổi ước lượng |
+|---|---|---|
+| Ai được áp | Tất cả khách / khách mới / theo vùng | Phủ nhiều định dạng dữ liệu và rule |
+| Có stack không | Không stack / cộng dồn / theo thứ tự | Logic tính và số case test tăng mạnh |
+| Trước hay sau giảm khác | Trước / sau | Ảnh hưởng thuế, làm tròn và tổng kết |
+| Thuế và làm tròn | Theo địa phương / đơn giản | Yêu cầu pháp lý, thêm test |
+| Hoàn tiền/hủy | Dùng rule / không | Luồng bổ sung và đối soát |
+| Audit/nguồn gốc | Có / không | Lưu vết, hiệu năng, gánh nặng vận hành |
+
+### Pitfall trong production
+- Nói "it's small" chỉ vì UI nhỏ; quy tắc giá thường phức tạp hơn phần hiển thị nhiều.
+- Dùng story point như một con số tuyệt đối; ưu tiên ngày/người và giả định để người kinh doanh hiểu.
+- Quên testing, rollout, audit, hoàn tiền/hủy; ước chỉ phần code thì luôn lạc quan quá.
+- Không có mốc quyết định: business đổi ý giữa đường, team không có cơ sở điều chỉnh.
+- Ước cho một phương án duy nhất; phải đưa ra ít nhất hai kịch bản (có/không stack) và chi phí của từng cái.
+
+### Ví dụ đời thực
+- **Tình huống:** quy tắc "miễn phí vận chuyển từ 500.000 VND" được một team hiểu là tổng trước khi giảm, team khác là sau khi giảm. Ước ban đầu 3 ngày; khi chốt "sau giảm" và thêm kiểm tra biên, thành 9 ngày.
+- **Tác động:** khoảng 200 đơn/ngày bị ảnh hưởng, biên lợi nhuận khoảng 4%, nên 6 ngày chênh là quyết định kinh doanh, không chỉ là việc kỹ thuật.
+- **Cách xử lý:** đưa 6 điểm quyết định vào decision log, workshop 90 phút với owner, chốt "sau giảm" và làm tròn theo địa phương; ước lại 8-10 ngày và chia 2 lát cắt: rule + test, sau đó audit/rollout.
+- **Kết quả:** tránh được việc build sai và phải sửa sau khi phát hành; business thấy rõ cái gì làm tăng chi phí và tự chọn thời điểm.
+
+### Trả lời mẫu khi phỏng vấn
+The honest answer is that I cannot give a reliable number until the business closes a few decisions. So I start by writing down what is unclear: who qualifies, whether this discount stacks with existing ones, whether it applies before or after other discounts, how tax and rounding work, and how refunds and voids behave. Then I book a short session with the owner and turn each question into an option with a cost.
+
+With those answers I estimate the chosen path using three points: optimistic, likely, and pessimistic. If the rule is a single percentage on one coupon type, I would say two to five engineer-days including tests and rollout. If it must stack, affect tax and be auditable, I would say eight to fifteen. I also reserve a short discovery slice, because the first few days are for confirming the decisions, not building.
+
+I present the range with the assumptions and what would change it, and I ask for a decision date. A single date sounds confident, but it is a promise I cannot keep; a range with a decision deadline is useful and honest.
+
+### Useful phrases
+- **three-point estimate**: ước lượng ba điểm
+- **optimistic / likely / pessimistic**: lạc quan / thường xuyên / bi quan
+- **assumption**: giả định
+- **decision log**: nhật ký quyết định
+- **definition of ready**: định nghĩa sẵn sàng
+- **engineer-days**: ngày-người
+- **stacking**: áp nhiều mã/gộp ưu đãi
+- **rounding**: làm tròn
+- **refund and void**: hoàn tiền và hủy
+- **what would change this estimate**: cái gì làm ước lượng thay đổi
+
+### Lỗi người Việt hay mắc
+- Nói "it's small" vì UI nhỏ; quy tắc giá thường phức tạp hơn.
+- Dùng "story point" như con số tuyệt đối; giải thích bằng ngày/người.
+- Quên testing, rollout, audit, hoàn tiền/hủy.
+- Đọc "estimate" /ˈestɪmət/, "promotion" /prəˈmoʊʃn/, "ambiguous" /æmˈbɪɡjuəs/.
+- Đưa ra một con số duy nhất khi chưa có giả định; interviewer sẽ hỏi "what would change this?".
+
+> Senior tip: Một câu trả lời mạnh là: "I can give you a range today, but it will be a range until we close these three decisions; here is what I can promise by Friday." Đừng ước một con số khi chưa rõ quy tắc; hãy ước chi phí của từng quyết định. Ghi giả định và người quyết định vào ticket, và đặt mốc rà soát sau 2-3 ngày; nếu quyết định đổi, ước lại thay vì gánh bổ sung âm thầm.`,
+  follow: [
+    'How would you present the range to a manager who insists on one number?',
+    'What would you cut first if the discovery session reveals the rule is much more complex?',
+    'How do you keep the estimate honest when the business changes the rule mid-sprint?',
+  ],
+  tags: ['estimation', 'requirements', 'pricing', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-358',
+  topic: 'english',
+  level: 'lead',
+  q: 'Describe a time you pushed back on a fixed external launch date — for example a major client contract or a board commitment — by proposing a staged rollout, and how you made that case to the people who set the date.',
+  a: `**Tóm tắt:** Một cuộc họp của ban lãnh đạo đã chốt ngày ra mắt công khai, nhưng team không đủ năng lực cho phạm vi đầy đủ trước ngày đó. Bạn không tranh luận về ngày, mà đề xuất rollout theo giai đoạn, bật bằng feature flag: nội bộ → 10% → 50% → 100%, có gate go/no-go và công tắt khẩn. Ngày được giữ cho một bản phát hành có thật nhưng giới hạn phạm vi; phần đầy đủ theo sau. Bạn mang một trang options memo tới người đặt ngày, nêu rủi ro/chi phí của từng lựa chọn, leo thang đúng cấp, lấy quyết định bằng văn bản và bảo vệ team khỏi crunch. Số liệu: 6 engineer × 2 tuần = 12 person-weeks, công việc cần 19; gate p99 < 300 ms, error rate < 1%; full rollout sau 3 tuần.
+
+### Cơ chế: cái gì → vì sao cần → hoạt động thế nào
+- Tách **ngày cố định** khỏi **phạm vi cố định**. Ngày là cam kết bên ngoài; phạm vi có thể di chuyển. Rollout theo giai đoạn là cách giữ ngày và giới hạn **blast radius** (quy mô tác động nếu lỗi) thay vì phải chọn giữa "mở hết có rủi ro" và "dời ngày".
+- **Feature flag** là công tắc bật/tắt tính năng tại runtime, không cần deploy lại. **Percentage rollout** gửi một phần user/request sang phiên bản mới. Để một user luôn nằm trong hoặc ngoài cùng một phiên bản, cần hash ổn định trên **user id**, không hash id request (nếu không, người dùng có thể vào/ra giữa các request).
+- **Gate go/no-go**: các ngưỡng metric (p99, error rate, data inconsistency) phải đạt trong một cửa sổ quan sát; nếu không, hệ thống tự hoặc người vận hành tắt flag (**kill switch**). Đây là khác biệt giữa "đã phát hành" và "an toàn để mở rộng".
+- **Leo thang đúng cấp**: bạn không quyết thay ban lãnh đạo. Bạn đưa lựa chọn + đề xuất + rủi ro, cc người đặt ngày, và xin quyết định bằng văn bản. Việc này giữ trách nhiệm rõ ràng và tránh việc bạn tự mình "gánh" một quyết định ngoài thẩm quyền.
+
+~~~seq
+title: Staged rollout
+actors: Executive | Engineering | Flag service | Customers
+Executive -> Engineering: approve staged plan and later date
+Engineering -> Flag service: enable flag for 10 percent
+Flag service -> Customers: send 10 percent to new release
+Engineering -> Flag service: read p99 and error metrics
+Flag service --> Engineering: gate result
+Engineering --> Executive: go/no-go report
+~~~
+
+~~~java
+public final class Rollout {
+  private final FlagService flagService;
+
+  public Rollout(FlagService flagService) {
+    this.flagService = flagService;
+  }
+
+  public boolean isEnabled(String flag, String userId, int percent) {
+    // Hash the stable user id, not the request id: a user must stay in or out between requests.
+    int bucket = Math.floorMod(userId.hashCode(), 100);
+    return bucket < percent && flagService.isEnabled(flag);
+  }
+}
+~~~
+
+### Bảng: ba lựa chọn và cái gì phải trả giá
+| Lựa chọn | Cái gì ra mắt đúng hạn | Rủi ro | Chi phí/delay |
+|---|---|---|---|
+| Mở hết đúng hạn | Toàn bộ phạm vi | Rủi ro cao, khó hủy, có thể ảnh hưởng nhiều khách | Không delay, nhưng có thể phải khắc phục khẩn |
+| Rollout theo giai đoạn | Bản giới hạn có thật (10% đầu) | Rủi ro bị chặn ở gate, phức tạp hơn một lần deploy | Full rollout sau khoảng 3 tuần, có change note |
+| Dời ngày | Không có gì ra đúng hạn | Mất cơ hội/thị trường, có thể vi phạm cam kết | Delay rõ ràng, cần thương lượng |
+
+### Pitfall trong production
+- Flag chỉ bật cho nội bộ/test: production vẫn chạy code cũ, không kiểm thử được đường thực.
+- Hash theo request id thay vì user id: user có thể vào/ra giữa các request, dữ liệu không nhất quán.
+- Không có gate metric hoặc gate quá lỏng: mở 10% rồi lỗi vẫn lan tới 50%/100%.
+- Kill switch thủ công, cần nhiều người, hoặc không có quy trình khi cao điểm.
+- Quên dữ liệu/di trú: phiên bản mới ghi dữ liệu cũ không đọc được; cần expand-contract và kế hoạch rollback.
+- Không ghi quyết định bằng văn bản: sau này ai cũng nhớ bản thân đã đồng ý cái khác.
+
+### Ví dụ đời thực
+- **Bối cảnh:** ban lãnh đạo chốt 31/3 ra mắt công khai tính năng hoá đơn. Team có 6 engineer × 2 tuần = 12 person-weeks; công việc ước 19 person-weeks, và một buổi review tuân thủ cần thêm 5 ngày.
+- **Xử lý:** đề xuất rollout 4 giai đoạn: nội bộ 1 tuần, 10% khách 3 ngày, 50% 3 ngày, 100% ngày 21/4. Gate: p99 < 300 ms, error rate < 1%, không có dữ liệu không khớp; có kill switch tự động. Bản giới hạn ra mắt đúng 31/3 cho 10% traffic; phần đầy đủ theo 21/4.
+- **Kết quả đo được:** 10% chạy 3 ngày không vượt ngưỡng; 50% cũng đạt; 100% trên 21/4 không có sự cố dữ liệu. Khách nhận được bản giới hạn có thật đúng hạn, và company có change note đã ký cho phần đầy đủ. Team không phải làm cuối tuần để bù, và không phải rollback toàn hệ thống.
+- **Bài học:** giữ ngày bằng cách giới hạn blast radius, không bằng cách che rủi ro; quyết định phải ở đúng cấp và được ghi lại.
+
+### Trả lời mẫu khi phỏng vấn
+Our board had fixed a public launch date for a new invoicing feature, and the team did not have enough capacity to ship the full scope by that date. I did not argue about the date. I brought a one-page memo with three options: launch everything on time with known risks, launch a limited release on the date and complete the rest three weeks later, or move the date. I recommended the second, because the date was real but the full scope was not.
+
+The limited release was behind a feature flag, initially for internal users, then ten percent of customers. We set clear gates: p99 latency below three hundred milliseconds, error rate below one percent, and no data inconsistencies. If a gate failed, the flag could be switched off automatically. After three days at ten percent, we moved to fifty percent, then to full rollout three weeks later.
+
+I presented this to the executive who set the date, with the risks and the cost of each option, and I asked for a decision rather than assuming one. The executive approved the staged plan and the later full date in writing. The limited release went out on the original date, and the full rollout happened without a major incident. The team also avoided a weekend of crunch.
+
+### Useful phrases
+- **fixed external date**: ngày cố định từ bên ngoài
+- **staged rollout**: triển khai theo giai đoạn
+- **blast radius**: quy mô tác động
+- **go/no-go gate**: cổng quyết định đi/dừng
+- **kill switch**: công tắt khẩn
+- **decision memo**: bản ghi quyết định một trang
+- **at the right level**: ở đúng cấp thẩm quyền
+- **written confirmation**: xác nhận bằng văn bản
+- **crunch**: áp lực làm thêm/căng thẳng
+
+### Lỗi người Việt hay mắc
+- Dùng "push back" như "từ chối"; push back là đưa lựa chọn và bằng chứng, không phải phủ nhận.
+- Nói "I will make the date" khi không đủ năng lực; hãy nói rõ điều gì có thể giữ và cái gì phải đổi.
+- Không có số liệu/dòng thời gian, nên đề xuất nghe như cảm tính.
+- Không xác nhận bằng văn bản, dễ mất dấu quyết định.
+- Dùng "flag" mà không giải thích cho người không kỹ thuật; nói "a switch that turns the new version on for a small group first".
+
+> Senior tip: Khi ngày do người khác đặt, đừng tranh luận về ngày; tranh luận về phạm vi và hình thức giao hàng. Mang theo ba lựa chọn có ngày, rủi ro, chi phí và một đề xuất rõ ràng. Xin quyết định bằng văn bản, ghi lại điều gì sẽ làm bạn dừng rollout, và đặt ngưỡng metric trước khi bật. Đừng gọi việc giữ ngày bằng cách đánh đổi chất lượng là "push back" — đó là capitulate; push back phải để người quyết định thấy cái giá của cả hai hướng.`,
+  follow: [
+    'How would you handle the same situation if the date were contractual and could not be amended?',
+    'What metric would you watch first, and what would make you stop the rollout immediately?',
+    'How do you keep the executive updated without disturbing the team during the rollout?',
+  ],
+  tags: ['leadership', 'deadline', 'rollout', 'communication', 'english'],
+  lang: 'en'
 }
 );
