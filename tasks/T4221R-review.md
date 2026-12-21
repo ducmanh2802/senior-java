@@ -14,3 +14,12 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+Review nội dung mới của T4221 = `git diff HEAD -- js/data/q-system-design.js` (1 dòng, câu architecture-110 phần "Trả lời mẫu khi phỏng vấn").
+
+| id | lỗi tìm thấy | đã sửa |
+|---|---|---|
+| architecture-110 | Không có lỗi kỹ thuật: mô tả API Gateway/BFF, over/under-fetching, pitfall BFF thành monolith, thư viện chung, gọi song song/cache — đúng với Spring Boot 3.x và kiến trúc microservices hiện hành. Không backtick, không `${`, không markup lỗi, không lẫn chữ nước ngoài ngoài thuật ngữ English giữ nguyên. | không (không có lỗi) |
+| architecture-109, architecture-111 | Không thuộc diff mới của T4221 (nội dung đã có ở HEAD), không review lại theo nhiệm vụ T4221R. | không |
+
+`node --check js/data/q-system-design.js`: OK. `node scripts/validate.js`: OK — không có lỗi. `node scripts/check-owned.js`: OK.
