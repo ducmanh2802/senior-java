@@ -14972,4 +14972,473 @@ Hệ e-commerce 50 dev: Orders Service ghi PostgreSQL (order + outbox) sau HTTP;
   ],
   tags: ['distributed tracing', 'OpenTelemetry', 'Micrometer Tracing', 'outbox', 'Debezium', 'Kafka', 'correlation id']
 },
+{
+  id: 'microservices-179',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Consumer đọc topic input, xử lý rồi ghi topic output. Bạn muốn commit offset trong cùng Kafka transaction bằng sendOffsetsToTransaction thay vì commitSync sau commitTransaction. Vì sao, vòng đời transaction (Init/AddPartitions/AddOffsets/PreCommit/Commit/Abort) diễn ra thế nào, và điều gì xảy ra nếu chỉ ghi output, commit offset ngoài transaction, hoặc producer bị fenced / transaction hết hạn? Liên hệ rebalance, read_committed, LSO và cách bạn kiểm chứng.',
+  a: `**Tóm tắt:** Offset consumer là một ghi riêng trong topic nội bộ __consumer_offsets, không tự gắn với message bạn ghi ra output. Muốn "đọc input - xử lý - ghi output - đánh dấu đã đọc" thành một đơn vị, bạn nhét offset vào cùng Kafka transaction bằng sendOffsetsToTransaction: offset được ghi vào __consumer_offsets như một phần của transaction, chỉ thành công khi transaction commit; nếu abort thì cả output lẫn offset không có hiệu lực. Nếu ghi output rồi commit offset bằng commitSync riêng, còn một cửa sổ crash giữa hai bước nên đọc lại và xử lý trùng (at-least-once); nếu commit offset trước output còn có cửa sổ khác nên mất output. Đây vẫn chỉ là EOS trong ranh giới Kafka; database/HTTP/email bên ngoài vẫn không được bao quát.
+
+### Offset là gì và vì sao phải "cùng một đơn vị"
+- Offset của một partition là số thứ tự tăng dần; consumer group lưu "đã xử lý đến offset N" theo (group, topic, partition) trong __consumer_offsets.
+- Ghi output xong rồi commit offset: crash giữa hai bước thì offset vẫn ở trước, đọc lại input cũ, ghi output lần hai. Nếu output là bảng DB/HTTP không idempotent, side effect trùng. Đây là at-least-once.
+- Commit offset trước khi ghi output: crash thì offset đã tiến nhưng output không có, dữ liệu bị mất khỏi pipeline. Đây là at-most-once cho đoạn đó.
+- Muốn tránh cả hai thì output và offset phải cùng commit hoặc cùng abort. Kafka transaction làm được điều này cho output trong Kafka và offset trong Kafka; nó không làm được cho DB/HTTP ngoài.
+- "Đã xử lý" ở đây là "đã ghi output thành công trong transaction", không có nghĩa tác động bên ngoài đã xảy ra.
+
+### Vòng đời transaction, từng bước
+1. initTransactions(): producer xin Producer ID (PID) và epoch cho transactional.id; broker chọn transaction coordinator cho id đó qua topic __transaction_state. Nếu instance cũ cùng id vẫn sống, producer mới làm epoch tăng và fence producer cũ.
+2. beginTransaction(): mở trạng thái transaction đang chạy; chưa có record nghiệp vụ nào công bố.
+3. send() ra output: record được ghi vào log nhưng thuộc transaction chưa commit; consumer read_committed chưa thấy, và nếu abort sau này thì bị bỏ qua.
+4. sendOffsetsToTransaction(offsets, consumerGroupMetadata): thêm danh sách (partition, offset) vào transaction. Offset sẽ được ghi vào __consumer_offsets cùng transaction. consumerGroupMetadata gồm groupId, generationId, memberId hiện tại, phải là metadata của consumer đang sở hữu partition, lấy sau khi assign/rebalance; metadata cũ có thể gây CommitFailedException.
+5. commitTransaction(): coordinator ghi PrepareCommit; leader/follower của từng partition tham gia ghi commit marker; sau đó CompleteCommit. Abort tương ứng PrepareAbort/Abort. Chỉ khi commit marker được ghi, và với acks=all thì đủ ISR theo cấu hình, output mới hiển thị cho read_committed và offset mới công bố.
+6. Producer chết trước commit: transaction treo; coordinator abort sau transaction.timeout.ms (mặc định 60 giây; broker giới hạn trần transaction.max.timeout.ms mặc định 900 giây). Khi abort: output bị đánh dấu abort, offset không commit, consumer đọc lại từ offset cũ.
+
+### Consumer read_committed và LSO
+- read_committed cho consumer đọc đến LSO (Last Stable Offset), tức điểm ổn định cuối cùng: offset bắt đầu của transaction đang mở hoặc chưa có marker abort sớm nhất; nếu không có transaction mở thì gần với cuối log.
+- Record của transaction chưa commit không thấy; record của transaction abort cũng không thấy. Vì vậy output của transaction abort "biến mất" với consumer read_committed dù record vẫn nằm trong log.
+- Nếu consumer output để read_uncommitted (mặc định), nó có thể thấy record của transaction abort và coi là dữ liệu thật, nên luôn dùng read_committed cho topic có producer transactional.
+
+### Ba tình huống bạn hay nhầm
+(a) Chỉ ghi output, commit offset bằng commitSync sau commitTransaction:
+- commitTransaction thành công, output công bố, nhưng offset chưa commit. Crash ngay sau đó thì restart đọc lại input cũ và ghi output trùng. Đây là cửa sổ at-least-once, không atomic.
+- Nếu đảo thứ tự, commit offset trước commitTransaction thì offset có thể đã tiến khi output còn abort, tức mất dữ liệu. Không có thứ tự riêng nào vừa an toàn vừa không có cửa sổ.
+(b) Commit offset trong transaction nhưng output bị abort:
+- Cả hai cùng abort: offset không tăng, output không có, consumer đọc lại. Đúng như mong đợi. Điểm cần nhớ là offset trong transaction chỉ có ý nghĩa khi transaction commit; nó không tự commit nếu producer abort.
+(c) Producer bị fence hoặc transaction hết hạn:
+- Fence (instance cũ, epoch thấp): commit/abort của producer cũ bị lỗi INVALID_PRODUCER_EPOCH hoặc INVALID_TXN_STATE; producer cũ phải đóng, không dùng lại. Transaction của nó không commit nên offset không tăng, consumer đọc lại.
+- Hết hạn: coordinator abort sau transaction.timeout.ms; output bị bỏ qua, offset không commit. Producer vẫn sống và cố commit sẽ nhận lỗi vì transaction không còn ongoing; abort rồi bắt đầu transaction mới, không retry trên transaction cũ.
+
+### Code (raw Kafka, ý tương tự trong Spring Kafka)
+~~~java
+// Producer transactional, transactional.id duy nhất cho từng instance.
+Properties p = new Properties();
+p.put("bootstrap.servers", "broker:9092");
+p.put("transactional.id", "orders-worker-" + instanceId); // unique per pod
+p.put("enable.idempotence", "true");
+p.put("acks", "all");
+KafkaProducer<String, String> producer = new KafkaProducer<>(p);
+producer.initTransactions();
+
+consumer.auto.commit.enable = false; // không auto commit offset ngoài transaction
+while (running) {
+  ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
+  if (records.isEmpty()) continue;
+  producer.beginTransaction();
+  try {
+    for (ConsumerRecord<String, String> r : records) {
+      producer.send(new ProducerRecord<>("orders-out", r.key(), transform(r)));
+    }
+    Map<TopicPartition, OffsetAndMetadata> offsets = new HashMap<>();
+    for (TopicPartition tp : consumer.assignment()) {
+      offsets.put(tp, new OffsetAndMetadata(consumer.position(tp))); // offset kế tiếp
+    }
+    producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+    producer.commitTransaction();
+  } catch (ProducerFencedException | InvalidProducerEpochException e) {
+    producer.close(Duration.ofSeconds(5)); // producer cũ bị fence: không dùng lại
+  } catch (Exception e) {
+    try { producer.abortTransaction(); } catch (Exception ignore) {}
+  }
+}
+~~~
+
+Ghi chú: consumer.position(tp) là offset kế tiếp sau các record đã poll; nếu chỉ muốn commit partition có dữ liệu mới thì lọc theo danh sách partition đã xử lý. Trong Spring Kafka, KafkaTemplate.sendOffsetsToTransaction(offsets, consumerGroupMetadata) dùng cùng ý nghĩa với KafkaTransactionManager; enable.auto.commit phải tắt.
+
+### Bảng trade-off
+| Cách | Atomic output + offset | Độ phức tạp | Khi nào |
+|---|---|---|---|
+| commitSync sau commitTransaction | Không, có cửa sổ crash | Thấp | Output idempotent hoặc chấp nhận duplicate |
+| commitSync trước commitTransaction | Không, có thể mất output | Thấp | Không nên dùng |
+| sendOffsetsToTransaction trong transaction | Có, trong Kafka | Cao: producer transactional, metadata, timeout, fencing | Output là Kafka, cần EOS, consumer output read_committed |
+| Outbox + idempotent consumer | Eventually atomic giữa DB và Kafka | Cao | Cần atomic DB + Kafka, có side effect DB |
+
+### Pitfall production
+- Cửa sổ commit offset riêng: crash sau commitTransaction trước commitSync là duplicate; commit offset trước thì có thể mất output.
+- Trộn commitSync với transaction: commit offset ngoài transaction cho partition có record bị abort thì coi như đã xử lý nhưng output không có, tức mất dữ liệu.
+- Dùng consumerGroupMetadata cũ sau rebalance thì CommitFailedException; phải abort/restart, không retry vô tội vạn lần. group.instance.id (static membership) giảm rebalance khi restart nhưng không xóa generation khi membership thay đổi thật.
+- transaction.timeout.ms quá ngắn so với batch xử lý là abort liên tục, offset không commit, throughput giảm; quá dài thì recovery chậm. Đo max tuổi transaction, không đo trung bình.
+- Quên enable.auto.commit=false hoặc có auto commit trên cùng partition thì offset có thể commit ngoài transaction, phá atomicity.
+- Consumer output read_uncommitted thì thấy record abort; luôn read_committed cho topic có transaction.
+- transactional.id không duy nhất per instance là fence/abort liên tục; producer cũ không retry được, phải close và restart.
+- sendOffsetsToTransaction với partition không thuộc group hoặc không sở hữu sẽ lỗi; chỉ commit partition bạn đang xử lý.
+
+### Ví dụ đời thực
+Hệ thống 20.000 event/giây, consumer ghi orders-out rồi commit offset. Bản cũ là commitTransaction xong rồi commitSync; một deploy lúc 14:03 làm rebalance 90 giây và một pod chết ngay sau commit transaction. 18.000 message bị redelivery; đối soát tìm 41 dòng ghi trùng trong bảng ledger (khoảng 0,23%) và phát hiện sau 2 giờ vì không có cảnh báo. Sau: chuyển sang producer transactional và sendOffsetsToTransaction trong cùng transaction, transactional.id theo pod, output consumer read_committed, transaction.timeout.ms 120 giây; thêm alarm tuổi transaction mở và abort rate. Kết quả ví dụ: 0 duplicate trong 2 tuần, throughput giảm khoảng 3% và p99 commit tăng 20–40 ms trong cùng AZ, đổi lại mất hẳn cửa sổ trùng. Con số là ví dụ minh hoạ; bạn phải đo trên cụm của mình.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách hai câu hỏi: offset commit có phải một phần của transaction hay không. Offset là ghi riêng trong __consumer_offsets; nếu chỉ ghi output rồi commit offset bằng commitSync, crash giữa hai bước sẽ đọc lại input và ghi output trùng. Còn nếu commit offset trước output, crash có thể làm offset tiến khi output không được ghi. Vì vậy với pipeline thuần Kafka, tôi dùng producer transactional, ghi output rồi sendOffsetsToTransaction với metadata của consumer hiện tại, rồi commitTransaction; offset và output cùng commit hoặc cùng abort. Transaction không bao quát database hay HTTP ngoài, nên sink ngoài vẫn phải idempotent. Tôi cũng phải xử lý rebalance: metadata cũ có thể gây CommitFailedException, producer bị fence thì close producer, còn hết hạn thì coordinator abort và offset không commit. Khi cần, tôi đo tuổi transaction và abort rate để đặt transaction.timeout.ms, và kiểm tra consumer output dùng read_committed để không thấy record abort."
+
+> Senior tip: Offset trong transaction chỉ có giá trị khi transaction commit; "đã commit offset" không có nghĩa là mọi side effect ngoài Kafka đã xảy ra. Nếu vẫn còn DB/HTTP, hãy dùng idempotent sink/outbox và đo cửa sổ crash, đừng tin vào một transaction.
+`,
+  follow: [
+    'Nếu bạn commit offset trong transaction nhưng producer bị fence sau khi ghi output, consumer read_committed thấy gì và bạn làm sao để không mất input?',
+    'Vì sao dùng group.instance.id (static membership) giúp giảm rebalance nhưng chưa xóa được CommitFailedException, và bạn xử lý thế nào?',
+    'Khi nào sendOffsetsToTransaction không cần (chỉ producer retry) và khi nào bắt buộc vì cần offset cùng transaction?'
+  ],
+  tags: ['Kafka', 'transaction', 'sendOffsetsToTransaction', 'consumer offset', 'read_committed', 'LSO', 'rebalance']
+},
+{
+  id: 'microservices-180',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Kafka transaction (EOS) đắt ở đâu: latency, throughput và chi phí broker/consumer? Bạn đo bằng cách nào và tối ưu thế nào, và khi nào nên bỏ transaction để dùng at-least-once + idempotent consumer?',
+  a: `**Tóm tắt:** Kafka transaction không thêm chi phí cho từng message một cách đều; nó thêm các bước phối hợp (init/begin/commit/abort), ghi marker và lệnh commit lên transaction coordinator và các partition/ISR, và consumer read_committed phải chờ LSO. Chi phí phụ thuộc số partition trong transaction, số transaction đang mở, cấu hình acks/min.insync.replicas, khoảng cách AZ, kích thước batch và tần suất commit. Bạn đo bằng timer quanh commitTransaction, abort rate, số transaction đang mở và tuổi, lag theo partition (committed/LSO/LEO), throughput và p99 commit; tối ưu bằng transaction nhỏ hơn theo batch, tránh transaction dài và tránh gọi hệ thống ngoài bên trong, giảm số partition cần atomic cùng lúc, và cân nhắc at-least-once + idempotent sink khi duplicate chấp nhận được. EOS chỉ đáng khi hậu quả của trùng/mất lớn hơn chi phí.
+
+### Vì sao transaction đắt (cơ chế)
+- initTransactions(): lookup coordinator, cấp PID/epoch. Chi phí này một lần per producer, nhưng mỗi restart/deploy/fence làm lại; transactional.id phải ổn định và duy nhất per instance, nếu không sẽ fence liên tục.
+- Commit là chuỗi bước: PrepareCommit, ghi commit marker vào từng partition (leader và ISR), rồi CompleteCommit. Mỗi partition là một writer; số partition tăng thì nhiều yêu cầu, nhiều ISR, nhiều disk, và thời gian commit phụ thuộc partition chậm nhất/AZ xa nhất. Abort tương tự.
+- Marker commit/abort là control record trong log; consumer read_committed phải đọc marker và xác định LSO. Marker không phải message nghiệp vụ nhưng làm tăng I/O và việc lọc; log phình được kiểm soát bằng compaction/cleanup theo cấu hình broker.
+- Consumer read_committed phải đọc đến LSO và bỏ qua record của transaction chưa commit/aborted. Nếu một transaction mở lớn treo, LSO dừng, consumer trên partition đó không tiến dù producer vẫn ghi. Đây là chi phí phía consumer có thể lớn hơn chi phí producer.
+- Broker: transaction coordinator giữ trạng thái theo transactional.id, __transaction_state là topic nội bộ; nếu coordinator fail thì failover, nhưng trạng thái và marker phải nhất quán. acks=all và min.insync.replicas làm commit chờ nhiều replica; transaction.max.timeout.ms giới hạn transaction tối đa.
+- Producer: transactional producer bắt buộc idempotence, kéo theo acks=all; batching/compression vẫn dùng, commit là điểm đồng bộ; max.in.flight an toàn với idempotence. Transaction không vô hiệu hóa batch, nhưng commit không gộp được batch khác.
+
+### Đo cái gì
+- Timer quanh beginTransaction/commitTransaction/abortTransaction: p50/p95/p99, số lần abort, số transaction mở và tuổi (từ begin đến commit/abort).
+- Throughput: message/s và bytes/s vào topic, rate xử lý của consumer; phân biệt producer chậm, consumer chậm, transaction mở.
+- Lag theo partition: committed offset, LSO (qua consumer read_committed hoặc đo vị trí), log end offset. Lag là LEO - committed có thể tăng do transaction mở, không phải consumer chậm.
+- Producer metrics: batch size/avg, buffer fullness, request latency, retry, transaction commit/abort rate (tên metric tuỳ version; dùng metric tương ứng). Consumer: poll/commit time, rebalance, lag.
+- Broker: ISR, under-replicated partitions, disk latency, health coordinator; đo trong cùng AZ và cross AZ vì commit chờ ISR.
+- Thiết kế experiment: cùng dữ liệu và cùng partition, ba cấu hình (plain at-least-once, transactional một partition, transactional nhiều partition), chạy steady state rồi spike, đo p99/throughput/abort; ghi rõ hardware, AZ, kích thước message; không suy ra con số chung.
+
+Bảng minh hoạ (ví dụ, không phải số đo của project này):
+
+| Cấu hình | Throughput | p99 commit | Ghi chú |
+|---|---|---|---|
+| Plain at-least-once, acks=1 | Cao nhất | Thấp | Không đảm bảo trùng/mất khi producer crash |
+| Transactional 1 partition | Thấp hơn một chút | Vài chục ms | Đủ cho pipeline một output |
+| Transactional 12 partition | Thấp hơn nhiều | Hàng trăm ms, phụ thuộc partition chậm nhất | Fan-out commit/marker lớn |
+
+### Code: đo commit, đo cả abort
+~~~java
+long t0 = System.nanoTime();
+try {
+  producer.beginTransaction();
+  for (ConsumerRecord<String, String> r : records) {
+    producer.send(new ProducerRecord<>("orders-out", r.key(), transform(r)));
+  }
+  producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+  producer.commitTransaction();
+  metrics.commit.record(Duration.ofNanos(System.nanoTime() - t0));
+} catch (Exception e) {
+  metrics.abort.increment();
+  try { producer.abortTransaction(); } catch (Exception ignore) {}
+}
+~~~
+
+Đo timer quanh commit, không đo cả poll; nếu commit treo thì tuổi transaction mới là số liệu quan trọng.
+
+### Tối ưu
+- Transaction theo batch poll hợp lý (max.poll.records), không một transaction/message; batch quá lớn làm transaction dài, commit fan-out và LSO tệ.
+- Đặt transaction.timeout.ms lớn hơn thời gian xử lý batch p99 một chút (ví dụ 2–3 lần), nhưng không sát transaction.max.timeout.ms; nếu thường xuyên abort thì sửa batch/code trước, không chỉ tăng timeout.
+- Chỉ đưa partition/topic vào transaction khi cần atomic cùng lúc. Ghi 12 output partition trong một transaction chỉ nếu business thực sự cần tất cả cùng thành công; nếu không, tách transaction hoặc dùng idempotent sink.
+- Tránh gọi DB/HTTP/email/PDF bên trong transaction: chúng không rollback nhưng giữ transaction mở, kéo tuổi và LSO. Tách sang bước sau với idempotency/outbox, hoặc xử lý trước rồi ghi trạng thái idempotent.
+- Commit offset một lần per batch bằng sendOffsetsToTransaction; không commit per message.
+- Cân nhắc linger.ms/batch.size/compression theo latency chấp nhận; batch lớn giảm request nhưng tăng transaction và latency commit. Với transaction, ưu tiên batch vừa, đo.
+- Nếu không cần chặn record abort (output không dùng transaction), read_uncommitted có thể nhanh hơn; nhưng phải nhất quán với producer và nghiệp vụ.
+- Khi duplicate chấp nhận được và sink idempotent: at-least-once thường rẻ hơn; idempotency có chi phí (unique/upsert/lock) nhưng thường thấp hơn phối hợp transaction nhiều hệ thống.
+
+### Khi nào bỏ transaction
+- Side effect ngoài Kafka (DB, HTTP, email): transaction không bao quát; dùng at-least-once + idempotent sink/outbox.
+- Chỉ cần chống retry của producer trên cùng partition: idempotent producer là đủ; transaction không thêm giá trị và tốn kém hơn.
+- Throughput/latency rất kritik và hậu quả trùng được xử lý bởi sink idempotent: đo cái gì thật sự quan trọng (trùng gây bao nhiêu thiệt hại), không mặc định bật EOS.
+- Cần atomic DB + Kafka: outbox thường đáng tin hơn ghép DB và Kafka trong transaction Kafka, vì Kafka không tham gia 2PC với DB.
+- Job dài/đồng bộ: đừng dùng transaction Kafka cho job chạy lâu; tách worker/queue.
+
+### Pitfall production
+- Đo lag mà không tách LSO/LEO: tưởng consumer chậm trong khi thực chất có transaction mở.
+- Băng transaction cho mọi message: tăng tần suất commit, coordinator load, latency; không giúp gì nếu chỉ cần idempotent producer.
+- Transaction quá lớn/nhiều partition: commit lâu, LSO dừng, recovery lâu; abort mất nhiều công việc.
+- transaction.timeout.ms quá ngắn: abort giữa chừng, redelivery, có thể side effect ngoài đã xảy ra mà transaction abort nên trùng/mâu thuẫn.
+- Quên read_committed cho consumer output: thấy record abort.
+- transactional.id chia sẻ hoặc không ổn định: fence liên tục, abort liên tục, throughput sụt.
+- Không theo dõi số transaction đang mở/tuổi; chỉ nhìn throughput nên bỏ sót điểm nghẽn commit.
+- Tăng min.insync.replicas hoặc giảm ISR để nhanh mà không hiểu đánh đổi durability; RF/ISR phải phù hợp SLA.
+
+### Ví dụ đời thực
+Payment 25.000 event/giây, 12 partition, trước mỗi batch 500 message một transaction ghi 12 topic output. p99 commit 180 ms, throughput 24.000 msg/s, abort 0,2%; đột biến khi một AZ chậm vì commit chờ ISR xa. Nhận xét: 12 partition trong một transaction chỉ cần atomic nếu 12 output đó phải cùng thành công; team tách 9 output không cần atomic ra transaction riêng, giữ 3 output quan trọng, giảm batch còn 200 và đặt transaction.timeout.ms 120 giây. Kết quả ví dụ: p99 commit 70 ms, throughput 27.000 msg/s, abort gần 0; hai output tách ra dùng idempotent upsert, duplicate 0,001% và không gây lỗi nghiệp vụ. Nếu chỉ cần chống retry producer, team sau đó bỏ transaction cho pipeline không atomic và dùng at-least-once + idempotent sink, throughput tăng thêm. Con số là ví dụ, phải đo lại.
+
+### Trả lời mẫu khi phỏng vấn
+"Transaction đắt ở phối hợp, không phải ở mỗi message. Commit phải làm PrepareCommit, ghi marker vào từng partition và ISR, rồi CompleteCommit; nhiều partition và ISR xa làm p99 tăng, số transaction mở lớn làm LSO của consumer read_committed dừng nên throughput giảm dù producer vẫn ghi. Tôi đo timer commit/abort, tuổi transaction, lag tách committed/LSO/LEO, throughput và abort rate, chạy experiment cùng dữ liệu để so plain với transactional một partition và nhiều partition. Tối ưu: batch vừa, chỉ bao gồm partition cần atomic, không gọi hệ thống ngoài trong transaction, commit offset một lần, đặt timeout theo p99 batch và theo dõi tuổi. Và tôi luôn ghi rõ điều kiện đo (cùng AZ, cùng partition, cùng kích thước message) để không so sánh số liệu khác bối cảnh. Nếu side effect ngoài hoặc duplicate chấp nhận được với sink idempotent, tôi bỏ transaction và dùng at-least-once; EOS chỉ đáng khi thiệt hại của trùng/mất lớn hơn chi phí."
+
+> Senior tip: Đừng tối ưu bằng cách tăng transaction.timeout.ms hay batch cho to; hãy đo tuổi transaction, p99 commit và lag tách LSO/LEO. Transaction nhỏ, đúng phạm vi atomic, và có sink idempotent thường thắng transaction to cho mọi thứ.
+`,
+  follow: [
+    'Bạn đo p99 commit trên cùng AZ và cross AZ thế nào, và khác biệt nào cho bạn quyết định RF/min.insync.replicas?',
+    'Khi transaction rộng bị abort, bạn phát hiện duplicate/mất ở đâu và cách đối soát trong 30 phút đầu?',
+    'Vì sao idempotent producer thôi có thể đủ khi chỉ có retry trên cùng partition, và nó không thay được gì trong read-process-write?'
+  ],
+  tags: ['Kafka', 'transaction', 'latency', 'throughput', 'LSO', 'idempotent producer', 'cost']
+},
+{
+  id: 'microservices-181',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Một transaction Kafka mở rất lâu hoặc treo (producer chết, GC, gọi hệ thống ngoài chậm) làm LSO dừng, consumer read_committed kẹt, lag tăng; sau transaction.timeout.ms broker abort. Bạn chẩn đoán và xử lý ngắn hạn thế nào, vì sao transaction nhiều partition còn tệ hơn, và phòng ngừa dài hạn? Liên hệ empty transaction, sendOffsetsToTransaction và fencing.',
+  a: `**Tóm tắt:** LSO (Last Stable Offset) là điểm read_committed dừng lại ở đầu transaction đang mở sớm nhất. Transaction mở rất lâu, do batch lớn, xử lý chậm, producer treo/GC hoặc gọi hệ thống ngoài, làm LSO của mỗi partition bị chặn; producer vẫn ghi vào log nhưng consumer read_committed không đọc qua điểm đó, lag (LEO - committed) tăng và throughput giảm. Khi transaction.timeout.ms hết hạn (mặc định 60 giây, trần broker transaction.max.timeout.ms 900 giây), coordinator abort transaction; marker abort cho LSO tiến, nhưng công việc mất và side effect ngoài không rollback. Transaction nhiều partition tệ hơn vì mỗi partition có LSO riêng và commit/abort fan-out nhiều partition, thời gian chờ và khối lượng marker lớn hơn. Xử lý ngắn hạn: xác định producer/transaction đang mở, restart producer cùng transactional.id để epoch bump và coordinator abort transaction cũ, hoặc chờ timeout; phòng ngừa: giới hạn batch/thời gian, không gọi ngoài trong transaction, theo dõi tuổi/abort/commit và kịch bản thử nghiệm crash/partition.
+
+### LSO và ba offset
+- Committed offset: consumer đã commit, là điểm consumer tiếp tục.
+- LEO (log end offset): cuối log, producer đã ghi, kể cả record trong transaction chưa commit.
+- LSO: điểm ổn định cuối cho read_committed; offset bắt đầu của transaction đang mở/chưa abort sớm nhất. Nếu không có transaction mở thì gần LEO.
+- Consumer read_committed không đọc quá LSO; vì vậy LSO là cổng chặn cả record chưa commit. Khi transaction commit hoặc abort, LSO tiến qua và consumer đọc được lại.
+- LSO là theo từng partition. Transaction mở trên A và B làm A và B dừng; C vẫn đọc tiếp nếu không có transaction mở ở đó.
+
+### Vì sao transaction treo làm kẹt
+- Producer không heartbeat; coordinator biết transaction qua trạng thái/last update, không qua góp sức của producer. Nếu producer treo (GC, network partition, VM pause), transaction vẫn ongoing đến khi timeout hoặc producer mới init cùng id.
+- Producer treo nhưng vẫn gửi record rồi treo trước commit thì transaction mở; LSO dừng dù record đã nằm trong log.
+- Nếu producer bị fence (instance mới cùng id) mà không abort kịp, coordinator vẫn xử lý theo timeout/abort; producer cũ không commit.
+- Consumer read_committed position dừng; group lag tính từ committed offset tới LEO tăng, dù producer tăng throughput. Đây là kiểu lag tăng nhưng CPU consumer thấp.
+- Khi abort: abort marker ghi vào các partition tham gia, LSO tiến; consumer đọc lại từ committed offset cũ và thấy lại input. Nếu input offset đã commit riêng (lỗi thiết kế ở 179) mà output transaction abort thì output có thể mất, vì input không đọc lại. Đây là lý do offset phải nằm trong cùng transaction.
+
+### Transaction nhiều partition
+- AddPartitionsToTransaction khai báo partition; mỗi partition có marker; commit fan-out. Transaction rộng nhiều writer, nhiều ISR, thời gian commit chờ chậm nhất; abort cũng tương tự.
+- LSO theo partition: transaction mở trên A và B làm A và B dừng; C vẫn chạy. Một transaction rộng có thể kẹt nhiều partition cùng lúc, tổng impact lớn hơn dù mỗi partition chỉ một transaction.
+- Partition count vượt quá số consumer/throughput: transaction rộng không tăng throughput, nó tăng độ phức tạp atomic. Chỉ dùng khi cần atomic cross-partition.
+- Không nên một transaction khổng lồ cho cả batch: LSO/commit/recovery phụ thuộc kích thước và số partition; batch nhỏ hơn nhiều transaction nhỏ thường tốt hơn nếu redelivery/idempotency chấp nhận được.
+
+### Bảng xử lý ngắn hạn
+| Cách xử lý | Rủi ro | Khi nào |
+|---|---|---|
+| Chờ hết transaction.timeout.ms | Recovery chậm, có thể lâu | Không ảnh hưởng nghiêm trọng, không thể restart |
+| Restart producer cùng transactional.id | Fence/abort, có thể lặp công việc | Producer treo nhưng còn sống/không commit |
+| Commit offset thủ công | Rủi ro mất output nếu chưa xử lý | Chỉ khi output idempotent và đã xác nhận |
+| Tách side effect ra ngoài transaction | Thiết kế lại, cần idempotency/outbox | Luôn nên nếu có DB/HTTP/email |
+
+### Xử lý ngắn hạn
+1. Xác định: producer nào đang mở transaction? Theo transactional.id/instance; theo dõi transaction age/abort/commit, lag theo partition, broker __transaction_state (chẩn đoán, không vận hành hằng ngày).
+2. Nếu producer sống nhưng treo: restart producer cùng transactional.id, epoch tăng, coordinator abort transaction cũ; producer mới bắt đầu transaction mới. Nếu producer là pod thì rollout/restart pod; nếu là process trong cùng consumer thì restart consumer/process.
+3. Nếu không restart được: chờ transaction.timeout.ms cộng thời gian ghi marker; đặt alarm và truyền thông. Không commit offset thủ công để bù nếu output chưa chắc đã xử lý, vì dễ mất dữ liệu.
+4. Sau abort: producer/consumer restart từ offset cũ; nếu input offset đã commit riêng thì có thể mất output, phải đối soát. Nếu output idempotent thì chạy lại; nếu không, dùng log/input để phát lại có kiểm soát.
+5. Tránh retry trên transaction cũ; producer bị fence thì close, không dùng lại, rồi init lại.
+
+### Phòng ngừa
+- Giới hạn transaction: max.poll.records, timeout xử lý batch, không có gọi mạng/DB dài bên trong. Nếu cần side effect ngoài, tách ra với idempotency (ví dụ PDF/email) hoặc ghi job vào output/DB rồi worker riêng.
+- Đặt transaction.timeout.ms theo p99 batch cộng an toàn, dưới trần broker; theo dõi tuổi transaction p99, abort rate, commit p99.
+- Chỉ transaction những partition cần atomic; tránh transaction rộng vì fan-out/LSO.
+- Monitor: tuổi transaction, số đang mở, abort/commit, lag theo partition tách LSO, under-replicated, rebalance; alert khi tuổi vượt ngưỡng hoặc lag tăng liên tục trên read_committed.
+- Test thất bại: kill -9 producer, network partition, GC dài, deploy/rebalance giữa transaction; đo thời gian recovery và duplicate/mất; đảm bảo sink idempotent.
+- transactional.id unique per instance, init trên startup, xử lý fencing; không chia sẻ.
+- Nếu pipeline cần atomic nhiều bước bên ngoài Kafka, dùng outbox/saga/idempotent thay vì cố đặt tất cả trong một transaction Kafka.
+
+### Pitfall production
+- Coi transaction mở là "chậm" chứ không hãm LSO, nên không cảnh báo và để consumer kẹt nhiều giờ.
+- Chạy lại producer cùng id nhưng không init/close đúng, hoặc retry trên transaction cũ, làm fence loop và abort liên tục.
+- Commit offset thủ công để bù khi chưa chắc output đã xử lý: mất dữ liệu hoặc trùng tùy thứ tự.
+- Gọi hệ thống ngoài trong transaction rồi tưởng abort sẽ rollback: side effect vẫn còn, duplicate khi redelivery.
+- Transaction rộng cho cả batch vì tiết kiệm commit: LSO/commit/recovery tệ hơn nhiều transaction nhỏ.
+- Không đo tuổi transaction, chỉ nhìn lag/CPU: bỏ sót điểm nghẽn commit và recovery chậm.
+- Chia sẻ transactional.id hoặc không init trên startup: fence/abort khi scale/deploy.
+### Code: side effect trong và ngoài transaction
+~~~java
+// SAI: gọi hệ thống ngoài trong transaction
+producer.beginTransaction();
+pdfService.renderAndStore(orderId); // side effect KHÔNG rollback nếu transaction abort
+producer.send(new ProducerRecord<>("pdf-ready", orderId, "ok"));
+producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+producer.commitTransaction();
+
+// ĐÚNG: ghi job trong transaction, worker riêng xử lý với idempotency key
+producer.beginTransaction();
+producer.send(new ProducerRecord<>("pdf-job", orderId, "queued"));
+producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+producer.commitTransaction();
+// worker nhận pdf-job, gọi PDF service với idempotency key = orderId
+~~~
+
+### Ví dụ đời thực
+Order worker 8 partition, batch 1.000, trong transaction gọi service PDF mất 30–90 giây để tạo file trước khi commit. Một pod bị GC/VM pause khoảng 5 phút, transaction.timeout.ms 60 giây nên coordinator abort; producer retry và gọi PDF lại, nhưng side effect PDF đã sinh trước đó không rollback, khoảng 2.400 file PDF trùng; lag một partition tăng tới khoảng 120.000 message, alert bật sau 3 phút. Xử lý: kill pod, pod mới cùng transactional.id init thì epoch bump và coordinator abort transaction cũ; lag hồi phục khoảng 2 phút sau khi abort marker và consumer đọc lại. Sửa: bỏ PDF call khỏi transaction, ghi pdf-job vào output/DB trong transaction rồi worker riêng xử lý với idempotency key orderId; rút batch xuống 200, transaction.timeout.ms 120 giây, monitor tuổi transaction và abort. Kết quả ví dụ: không còn transaction mở quá 2 phút, duplicate PDF 0, lag ổn định; chi phí thêm một worker và một bảng/trạng thái. Con số là ví dụ.
+
+### Trả lời mẫu khi phỏng vấn
+"LSO là cổng của consumer read_committed: nó dừng ở đầu transaction đang mở sớm nhất, nên producer vẫn ghi mà consumer không đọc qua, lag LEO cộng committed tăng. Transaction nhiều partition tệ hơn vì mỗi partition có LSO riêng và commit/abort fan-out nhiều partition; một transaction rộng có thể kẹt nhiều partition cùng lúc. Nếu producer treo, tôi xác định transactional.id/instance, rồi restart producer cùng id để epoch bump và coordinator abort transaction cũ, hoặc chờ hết hạn nếu không làm được; tôi không commit offset thủ công khi chưa chắc output đã xử lý. Sau abort, consumer đọc lại từ offset cũ; nếu input offset đã commit riêng thì phải đối soát. Phòng ngừa: giới hạn batch và thời gian, không gọi hệ thống ngoài trong transaction, chỉ transaction partition cần atomic, theo dõi tuổi/abort/commit và test crash/partition; side effect ngoài để sau với idempotency. Nếu transaction cũ không abort nhanh, tôi ưu tiên giữ input/output idempotent và đối soát thay vì cố force commit offset."
+
+> Senior tip: Transaction mở lâu không chỉ là chậm; nó hãm LSO và có thể mất công việc khi abort. Hãy đặt ngưỡng tuổi transaction, test kill -9/GC/partition và đo thời gian hồi phục, thay vì chỉ nhìn throughput.
+`,
+  follow: [
+    'Bạn phân biệt lag do transaction mở và lag do consumer chậm bằng chỉ số nào, và khi nào nên kill producer thay vì chờ timeout?',
+    'Vì sao transaction rỗng (không ghi record/offset) không giúp LSO tiến, và khi nào commitTransaction rỗng vẫn đáng dùng?',
+    'Với pipeline cần atomic DB + Kafka + email, bạn chọn outbox, saga hay transaction Kafka, và cái gì bạn không làm được?'
+  ],
+  tags: ['Kafka', 'transaction', 'LSO', 'abort', 'consumer lag', 'fencing', 'operational']
+},
+  {
+  id: 'microservices-182',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Một consumer đọc từ hai topic khác nhau (topic A và topic B), xử lý ghép (record của A và B cùng orderId) rồi ghi kết quả vào topic C. Bạn muốn toàn bộ "đọc A + đọc B + ghi C" nguyên tử: hoặc cả ba cùng thành công, hoặc cả ba cùng abort. Giải thích {{sendOffsetsToTransaction}} làm được gì và không làm được gì trong trường hợp nhiều topic, tại sao {{consumerGroupMetadata}} chỉ đại diện cho một consumer group, và thiết kế thế nào khi A và B không co-partitioning? Liên hệ {{rebalance}}, {{read_committed}}, {{LSO}} và {{outbox}}/{{saga}}.',
+  a: `**Tóm tắt:** Kafka transaction có thể gộp ghi output vào topic C **và** commit offset của nhiều partition cùng một consumer trong một transaction duy nhất bằng {{sendOffsetsToTransaction}}, nhưng chi là các partition đã được gán cho **cùng một consumer instance** trong **một consumer group duy nhất**. Nếu topic A và topic B nằm trong hai consumer group khác, bạn **không thể** commit offset của cả hai trong một transaction Kafka → phải thiết kế {{outbox}}/{{saga}} hoặc consumer idempotent. Nếu cần ghép record A và B cùng orderId, hai topic phải co-partitioning (cùng số partition, cùng key, cùng partitioner) để cùng orderId về cùng task, hoặc bạn phải buffer trạng thái trong state store. Consumer output đặt {{read_committed}} để chỉ nhìn thấy ghi C đã commit; {{LSO}} dừng nếu transaction C đang mở. Phiên bản: Kafka 3.x, Spring Kafka 3.x (Spring Boot 3.x); {{sendOffsetsToTransaction}} có từ Kafka 0.11/KIP-98, transactional producer ổn định từ Kafka 2.5.
+### sendOffsetsToTransaction với nhiều partition, một group
+Consumer đăng ký nhiều topic (A, B) trong cùng group.id. Kafka gán một tập partition của A và một tập partition của B cho cùng một consumer instance (qua {{rebalance}}). Khi xử lý xong một batch:
+1. {{beginTransaction()}} trên producer transactional.
+2. producer.send(...) ghi kết quả vào topic C (các record thuộc transaction chưa commit).
+3. Thu thập (topic, partition, offset) của **tất cả** partition A và B mà consumer này đang sở hữu và đã xử lý.
+4. {{sendOffsetsToTransaction(offsets, consumer.groupMetadata())}} — offsets gồm cả partition A và partition B, groupMetadata là metadata của consumer hiện tại (groupId, generationId, memberId) lấy sau assign/{{rebalance}}.
+5. {{commitTransaction()}}: coordinator ghi commit marker cho output C **và** commit offset A+B vào __consumer_offsets cùng một transaction. Hoặc abort: cả output C lẫn offset A+B không có hiệu lực.
+~~~java
+// Consumer đọc nhiều topic trong cùng group, commit offset A+B và output C nguyên tử
+consumer.subscribe(Arrays.asList("topic-a", "topic-b"));
+while (running) {
+  ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
+  producer.beginTransaction();
+  try {
+    for (ConsumerRecord<String, String> r : records) {
+      producer.send(new ProducerRecord<>("topic-c", r.key(), transform(r)));
+    }
+    Map<TopicPartition, OffsetAndMetadata> offsets = new HashMap<>();
+    for (TopicPartition tp : consumer.assignment()) {
+      offsets.put(tp, new OffsetAndMetadata(consumer.position(tp)));
+    }
+    producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+    producer.commitTransaction();
+  } catch (Exception e) {
+    try { producer.abortTransaction(); } catch (Exception ignore) {}
+  }
+}
+~~~
+### Điều sendOffsetsToTransaction KHÔNG làm được
+- Không commit offset của hai consumer group khác nhau trong một transaction. groupMetadata chỉ nhận một group.id/mot generation. Nếu A và B được consume bởi hai group riêng, mỗi group commit offset riêng → không atomic giữa hai group.
+- Không ép hai topic khác group phải co-partitioning. Nếu bạn cần xử lý record A và B cùng orderId ngay trong consumer, orderId của A và B phải rơi vào cùng partition (co-partitioning: cùng số partition, cùng partitioner, cùng key). Nếu không, record cùng orderId có thể đến hai consumer khác nhau, không thể ghép atomic trong một transaction.
+- Không bao quát DB/HTTP/email. Output C là Kafka; side effect ngoài Kafka vẫn cần idempotency/outbox.
+### Co-partitioning và state store
+Nếu A và B không co-partitioning nhưng nghiệp vụ yêu cầu ghép theo orderId:
+- **Option 1 (khuyên dùng khi có thể)**: đổi producer của A hoặc B dùng key = orderId và cùng số partition → cùng orderId về cùng partition → cùng consumer instance có thể đọc cả hai và ghi C atomic.
+- **Option 2 (state store)**: consumer A ghi tạm trạng thái "đã thấy A orderId X" vào state store (RocksDB/DB) kèm transaction; consumer B khi thấy B orderId X tra state store, nếu có A thì ghép và ghi C, rồi xóa trạng thái. State store ghi cùng transaction DB (outbox/inbox) để atomic. Chi phí: trạng thái dở dang nếu một bên không bao giờ đến → cần TTL và job dọn dẹp.
+### Rebalance và group.metadata
+Khi {{rebalance}} xảy ra, partition chuyển tay giữa các consumer instance. group.metadata cũ (generationId/memberId cũ) gửi kèm {{sendOffsetsToTransaction}} sẽ gây CommitFailedException. Phải:
+- abort transaction hiện tại,
+- lấy group.metadata mới sau {{rebalance}} (consumer.groupMetadata() trong listener/rebalance callback),
+- bắt đầu transaction mới, xử lý lại record từ offset chưa commit.
+Static membership (group.instance.id) giúp giảm {{rebalance}} khi restart nhưng không loại bỏ {{rebalance}} khi thành viên group thực sự thay đổi.
+### Bảng trade-off
+| Cách | Atomic A+B+C | Khi dùng | Chi phí |
+|---|---|---|---|
+| Một consumer, nhiều topic, sendOffsetsToTransaction | Có (trong Kafka) | A, B cùng group, cần atomic | Rebuffer, {{rebalance}} phức tạp |
+| Hai consumer group riêng, mỗi group commit riêng | Không | A, B xử lý độc lập | Dễ vận hành, không atomic cross-group |
+| Outbox/saga + consumer idempotent | Eventually atomic | A, B khác group hoặc có side effect ngoài | Thêm thành phần, độ trễ |
+### Pitfall production
+- Gọi {{sendOffsetsToTransaction}} với group.metadata cũ sau {{rebalance}} → CommitFailedException, transaction abort, redelivery.
+- Commit offset A trước khi ghi C thành công → crash thì A coi là đã xử lý nhưng C không có, mất dữ liệu.
+- Ghi C rồi commit offset A+B riêng (không trong transaction) → cửa sổ crash giữa hai bước, duplicate C.
+- A và B không co-partitioning mà giả sử cùng orderId về cùng consumer → ghi C sai, thiếu dữ liệu.
+- Quên {{read_committed}} cho consumer đọc C → thấy record của transaction C bị abort.
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng: topic "order-created" (A) và topic "payment-confirmed" (B) cùng key = orderId, cùng 12 partition. Consumer group "order-assembler" đọc cả hai, ghép theo orderId, ghi topic "order-ready" (C). Lúc deploy, {{rebalance}} chuyển 3 partition từ instance 1 sang instance 2. Consumer cũ gửi {{sendOffsetsToTransaction}} với metadata cũ → CommitFailedException. Sửa: listener bắt CommitFailedException, abort transaction, lấy metadata mới, khởi động transaction mới, xử lý lại từ offset chưa commit. Sau fix: 0 mất đơn, 0 duplicate order-ready, {{rebalance}} hồi phục dưới 5 giây. Thêm metric commit_failed_total và rebalance_duration_seconds.
+### Trả lời mẫu khi phỏng vấn
+"Kafka cho phép gộp commit output vào topic C và commit offset của nhiều partition input (A và B) trong một transaction bằng {{sendOffsetsToTransaction}}, nhưng chỉ cho các partition được gán cho **cùng một consumer instance** trong **một consumer group** duy nhất. groupMetadata đại diện cho một group, nên nếu A và B nằm trong hai group khác, không commit atomic được cả hai — phải dùng outbox/saga hoặc consumer idempotent. Nếu cần ghép record A và B cùng orderId ngay trong consumer, hai topic phải co-partitioning (cùng số partition, cùng key, cùng partitioner) để cùng orderId rơi vào cùng partition, cùng consumer; nếu không, phải buffer trạng thái trong state store kèm TTL để dọn dẹp trạng thái dở dang. Sau {{rebalance}}, metadata cũ gây CommitFailedException nên phải abort, lấy metadata mới và bắt đầu transaction mới. Consumer output C đặt {{read_committed}} để không nhìn thấy ghi của transaction bị abort. Side effect ngoài Kafka (DB, HTTP, email) vẫn không được bao bởi transaction Kafka, cần idempotency/outbox."
+> Senior tip: **Một transaction Kafka = một consumer group**. Muốn atomic hai stream khác group, hãy thiết kế outbox/saga và idempotent consumer, không cố ép {{sendOffsetsToTransaction}} crosses group. Luôn coppia topic cần ghép theo key, và theo dõi metric commit_failed_total để phát hiện {{rebalance}} ảnh hưởng transaction.
+  `,
+  follow: [
+    'Nếu topic A và topic B thuộc hai consumer group khác nhau, bạn có thể dùng một transaction Kafka để commit offset của cả hai không? Tại sao?',
+    'Khi {{rebalance}} xảy ra giữa transaction, group.metadata cũ gửi kèm {{sendOffsetsToTransaction}} sẽ sinh lỗi gì, và bạn xử lý thế nào?',
+    'A và B không co-partitioning nhưng cần ghép theo orderId: bạn chọn state store hay thay đổi producer key/partition, và trade-off là gì?'
+  ],
+  tags: ['Kafka', 'transactions', 'sendOffsetsToTransaction', 'multi-topic', 'consumer-group', 'co-partitioning', 'rebalance', 'exactly-once'],
+  refs: [
+    {"type": "doc", "title": "Kafka: sendOffsetsToTransaction", "url": "https://kafka.apache.org/30/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html"},
+    {"type": "doc", "title": "Kafka: Consumer Group", "url": "https://kafka.apache.org/documentation/#consumerconfigs_group.id"}
+  ]
+},
+  {
+  id: 'microservices-183',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Kafka Connect đọc từ PostgreSQL qua JDBC source connector và ghi vào Kafka, rồi Kafka sink connector ghi từ Kafka vào một bảng PostgreSQL khác. Giải thích exactly-once của source connector (đọc DB → Kafka) và sink connector (Kafka → DB): offset lưu ở đâu, producer transaction có tham gia không, và sink connector làm thế nào để ghi DB đúng một lần. Nếu không bật exactly-once, rủi ro là gì và cách thiết kế sink idempotent?',
+  a: `**Tóm tắt:** Kafka Connect cung cấp exactly-once theo từng connector. **Source connector** (JDBC): đọc DB theo cột offset (incrementing/timestamp), lưu offset đã xử lý vào topic nội bộ (connect-offsets hoặc __consumer_offsets) và produce record vào Kafka **nguyên tử với commit offset** — hoặc không produce, hoặc produce và commit offset cùng lúc, tránh bỏ lỡ hoặc đọc lại bản ghi DB. **Sink connector**: consume từ Kafka (isolation.level={{read_committed}}), ghi vào DB, rồi commit offset Kafka **sau khi** ghi DB thành công; kết hợp ghi DB idempotent (upsert/unique constraint) để trùng không gây hại. Nếu không bật exactly-once, Kafka có thể at-least-once (đọc lại DB, ghi trùng) và sink cần idempotency key/unique constraint để không lỗi nghiệp vụ. Phiên bản: Kafka Connect (Kafka 3.x / Confluent Platform), JDBC source/sink connector; transactional producer và read_committed từ Kafka 0.11+/3.x.
+### Source connector exactly-once (DB → Kafka)
+JDBC source connector theo dõi cột offset (ví dụ updated_at hoặc id tăng dần). Mỗi lần chạy:
+1. Truy vấn DB lấy bản ghi có offset > offset đã lưu.
+2. Produce record vào Kafka topic đích.
+3. Commit offset đã xử lý vào topic connect-offsets (hoặc __consumer_offsets tuỳ phiên bản).
+Nếu bật **transactional producer** trong source connector: việc ghi record Kafka và commit offset DB được gộp trong một transaction Kafka → bản ghi DB chỉ được coi là "đã đọc" khi record Kafka đã commit. Nếu crash sau khi produce nhưng trước khi commit offset, lần chạy sau đọc lại cùng bản ghi DB và produce lại → có thể duplicate Kafka, nhưng DB chưa bị đánh dấu là đã xử lý nên không mất dữ liệu. Nếu commit offset trước khi produce → mất dữ liệu (bản ghi DB đã coi là đã đọc nhưng chưa về Kafka).
+Source connector không tham gia transaction DB của PostgreSQL (không phải XA), nên có cửa sổ nhỏ: commit offset Kafka thành công nhưng connector crash trước khi cập nhật trạng thái offsets interno theo cách an toàn, hoặc ngược lại. Hầu hết triển khai dùng at-least-once với sink idempotent là đủ.
+### Sink connector exactly-once (Kafka → DB)
+Sink connector dùng consumer Kafka, đặt isolation.level={{read_committed}} để chỉ lấy record đã commit. Vòng xử lý:
+1. Poll record từ Kafka.
+2. Ghi vào bảng PostgreSQL (INSERT/UPSERT).
+3. **Commit offset Kafka** chỉ sau khi ghi DB thành công.
+Nếu crash giữa bước 2 và 3: offset chưa commit, lần chạy sau đọc lại cùng record → ghi DB lần nữa. Vì vậy ghi DB **phải idempotent** (upsert theo unique key, hoặc kiểm tra bản ghi đã tồn tại trước khi ghi). Nếu commit offset trước khi ghi DB → crash thì offset đã tiến, record DB không ghi, mất dữ liệu.
+Connect lưu offset sink vào Kafka (__consumer_offsets hoặc connect-offsets), commit cùng hoặc sau khi ghi DB tuỳ connector. Sink chuẩn JDBC thường ghi DB rồi commit offset; để exactly-once nghiêm ngặt, cần ghi DB và commit offset nguyên tử (không trực tiếp được vì DB không tham gia transaction Kafka) → dùng idempotent DB write làm lớp phòng thủ.
+### Bảng so sánh
+| Hướng | Exactly-once cơ chế | Offset lưu đâu | Rủi ro nếu không bật |
+|---|---|---|---|
+| Source (DB→Kafka) | Transactional producer + commit offset kafka nguyên tử với record | connect-offsets / __consumer_offsets | Đọc lại DB → duplicate Kafka |
+| Sink (Kafka→DB) | Ghi DB idempotent, commit offset Kafka sau khi ghi DB thành công | connect-offsets / __consumer_offsets | Ghi trùng DB hoặc mất record |
+### Khi không bật exactly-once (at-least-once) + sink idempotent
+Nhiều trường hợp production chọn at-least-once vì exactly-once tăng độ trễ và phức tạp vận hành (transaction coordinator, offset topic, {{rebalance}}). Thiết kế sink idempotent:
+- Bảng đích có unique constraint trên cột nghiệp vụ (ví dụ order_id, event_id).
+- Dùng INSERT ... ON CONFLICT (order_id) DO NOTHING/UPDATE (PostgreSQL) hoặc MERGE.
+- Consumer kiểm tra bảng processed_message (inbox) trước khi ghi: nếu event_id đã xử lý thì bỏ qua.
+- TTL/xóa bản ghi processed_message cũ để bảng không phình to.
+### Pitfall production
+- Commit offset Kafka trước khi ghi DB thành công → mất record (offset tiến nhưng DB không có).
+- Ghi DB không idempotent (INSERT thuần) và at-least-once → duplicate bản ghi DB.
+- Offset lưu tại connect-offsets nhưng topic này bị xóa hoặc retention quá ngắn → connector mất trạng thái, đọc lại từ đầu → duplicate lớn.
+- Source connector đọc DB theo timestamp nhưng bản ghi được cập nhật lại (updated_at thay đổi) → bị bỏ qua hoặc đọc lại.
+- Sink consumer dùng read_uncommitted → thấy record của transaction Kafka bị abort, xử lý dữ liệu sẽ bị hủy.
+- Không config transactional.id duy nhất cho nhiều Connect worker chạy cùng connector → epoch bump, transaction abort liên tục.
+### Ví dụ đời thực
+Hệ thống đồng bộ đơn hàng từ PostgreSQL (order_service_db) vào Kafka topic orders, rồi sink ghi vào bảng order_summary của reporting_db. Ban đầu source connector at-least-once: đục lỗi mạng, đọc lại cùng batch order, Kafka có 12 bản ghi trùng cho một đơn. Sink connector INSERT thuần vào order_summary → 12 dòng trùng, báo cáo doanh số gấp 12 lần. Sửa: (1) source connector dùng transactional producer, commit offset cùng record; (2) sink bảng order_summary có UNIQUE(order_id), dùng INSERT ... ON CONFLICT (order_id) DO UPDATE; (3) sink consumer read_committed, commit offset sau khi upsert thành công. Kết quả: 0 bản ghi trùng, báo cáo chính xác, chi phí p99 sink latency tăng 15–30 ms do chờ ghi DB trước commit offset. Thêm metric sink_records_total vs sink_duplicate_skipped_total để theo dõi.
+### Trả lời mẫu khi phỏng vấn
+"Kafka Connect exactly-once chia thành hai hướng. Source connector (JDBC) đọc DB theo cột offset, produce record Kafka và commit offset vào topic connect-offsets nguyên tử (dùng transactional producer nếu bật): hoặc không produce, hoặc produce và commit offset cùng lúc, tránh đọc lại DB. Sink connector consume Kafka với {{read_committed}}, ghi DB rồi mới commit offset Kafka; vì DB không tham gia transaction Kafka, ghi DB phải idempotent (unique constraint + upsert) để bản ghi trùng khi đọc lại không gây lỗi. Nếu không bật exactly-once, rủi ro là duplicate Kafka (đọc lại DB) hoặc duplicate/mất DB (sink ghi trùng hoặc commit offset trước khi ghi DB). Tôi thường chọn at-least-once sink + sink idempotent (unique constraint, ON CONFLICT) vì rẻ và đủ cho hầu hết báo cáo/dự phòng; chỉ bật exactly-once khi downstream không chấp nhận duplicate và chi phí vận hành được biện minh. Luôn đặt transactional.id duy nhất cho Connect worker và theo dõi topic connect-offsets."
+> Senior tip: **Exactly-once của Connect là "exactly-once effect", không phải XA đẳng nghĩa**. DB bên ngoài không tham gia transaction Kafka, nên lớp phòng thủ cuối cùng vẫn là ghi DB idempotent (unique constraint/upsert) và đối soát COUNT giữa Kafka và DB. Theo dõi metric connect_offset_commit_failed và sink_duplicate_skipped; nếu duplicate_skipped > 0 thường xuyên, nghĩa là at-least-once đang hoạt động và sink idempotent đang cứu hệ thống.
+  `,
+  follow: [
+    'Source connector commit offset Kafka trước khi produce record xong thì rủi ro là gì, và ngược lại?',
+    'Sink connector commit offset Kafka trước khi upsert DB xong thì mất dữ liệu hay trùng dữ liệu?',
+    'Topic connect-offsets bị xóa hoặc retention quá ngắn sẽ gây hỏng hóc gì, và cách phòng ngừa?'
+  ],
+  tags: ['Kafka', 'Connect', 'JDBC', 'source-connector', 'sink-connector', 'exactly-once', 'at-least-once', 'idempotent', 'offset'],
+  refs: [
+    {"type": "doc", "title": "Kafka Connect: Concepts", "url": "https://kafka.apache.org/documentation/#connect_concepts"},
+    {"type": "doc", "title": "Kafka Connect: JDBC Connector", "url": "https://docs.confluent.io/platform/current/connect/kafka-connect-jdbc/index.html"}
+  ]
+},
+  {
+  id: 'microservices-184',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Một producer transactional gửi event vào 5 partition khác nhau của cùng một topic trong một transaction Kafka. Giải thích tính nguyên tử (all-or-nothing) của transaction này, thứ tự record giữa các partition có được đảm bảo không, và điều gì xảy ra nếu một partition chậm/lỗi khi {{commitTransaction}}. Transaction này có ghi được offset consumer trong cùng lúc không, và khi nào bạn nên tách thành nhiều transaction nhỏ hơn?',
+  a: `**Tóm tắt:** Một Kafka transaction ghi record vào nhiều partition **cùng thành công hoặc cùng abort** (all-or-nothing) nhờ transaction coordinator ghi commit/abort marker vào từng partition tham gia. Tuy nhiên **không có thứ tự giữa các partition**: mỗi partition có thứ tự riêng, record vào partition 1 và partition 2 không có thứ tự toàn cục. Khi {{commitTransaction}}, coordinator ghi commit marker vào tất cả 5 partition; nếu một partition chậm (ISR chưa đồng bộ, leader mất thì chờ election), commit chờ partition chậm nhất. Transaction cũng có thể commit offset consumer bằng {{sendOffsetsToTransaction}} trong cùng lúc, nhưng chi là offset của partition consumer đang sở hữu. Nếu transaction quá rộng (nhiều partition, batch lớn) thì commit chậm, {{LSO}} dồn, abort tốn nhiều công việc → nên tách thành nhiều transaction nhỏ hơn theo nhóm partition cần thực sự atomic. Phiên bản: Kafka 3.x; {{transaction.max.timeout.ms}} mặc định 900 giây, {{sendOffsetsToTransaction}} từ Kafka 0.11/KIP-98.
+### All-or-nothing trên nhiều partition
+Producer bắt đầu transaction ({{beginTransaction()}}), gửi record vào partition 1, 2, 3, 4, 5. Các record này nằm trong log nhưng đánh dấu là "thuộc transaction chưa commit". Consumer {{read_committed}} không thấy chúng cho đến khi {{commitTransaction}}. Khi {{commitTransaction}}:
+- Coordinator ghi PrepareCommit, rồi commit marker vào từng partition (leader + ISR).
+- Sau khi tất cả partition ghi commit marker xong, ghi CompleteCommit.
+- Record của 5 partition đều trở nên visible cho {{read_committed}}, **hoặc nếu bất kỳ bước nào thất bại**, coordinator ghi abort marker vào tất cả 5 partition, record bị đánh dấu abort, consumer {{read_committed}} không bao giờ thấy.
+Vì vậy transaction đảm bảo **tất cả 5 partition cùng commit hay cùng abort**, không có trường hợp 3 partition commit, 2 partition abort.
+### Không có thứ tự giữa các partition
+Mỗi partition là một log riêng, thứ tự chỉ đảm bảo **trong một partition** (theo offset). Record A vào partition 1 và record B vào partition 2 có thể commit theo bất kỳ thứ tự nào, và consumer khác nhau đọc partition khác nhau có thể thấy thứ tự khác nhau. Nếu nghiệp vụ cần thứ tự toàn cục (ví dụ event "đơn tạo" trước "đơn thanh toán" cho cùng một orderId), phải dùng **cùng một key** để cùng partition, hoặc dùng một partition duy nhất (gây nút thắt throughput), hoặc ghép thứ tự ở consumer bằng sequence number.
+### Một partition chậm/lỗi khi commit
+Commit là fan-out: coordinator chờ các partition tham gia ghi commit marker. Nếu một partition leader bị mất hoặc ISR chưa đồng bộ, commit chờ election leader hoặc replication, p99 commit tăng. Nếu partition không thể commit trong {{transaction.max.timeout.ms}} (trần broker, mặc định 900 giây) hoặc producer không heartbeat, coordinator có thể abort transaction → tất cả 5 partition abort, công việc trên các partition nhanh cũng bị hủy và phải làm lại.
+### Ghi offset consumer trong cùng transaction
+Có, dùng {{sendOffsetsToTransaction(offsets, consumer.groupMetadata())}} cùng với producer.send() vào 5 partition output, rồi {{commitTransaction}}. Offset consumer và output Kafka commit nguyên tử. Điều kiện: consumer và producer phải dùng cùng transactional.id / producer transactional, consumer đang sở hữu partition đó, và group.metadata phải hiện tại (sau {{rebalance}}). Nếu chỉ ghi output không commit offset, hoặc commit offset riêng, có cửa sổ crash → duplicate hoặc mất dữ liệu (xem câu 179).
+### Khi tách thành nhiều transaction nhỏ
+Tách transaction khi:
+- Không cần atomic cross-partition: ghi mỗi partition (hoặc nhóm partition có liên quan) trong transaction riêng, giảm fan-out và chờ partition chậm.
+- Transaction quá lớn (nhiều partition, batch lớn): commit chậm, {{LSO}} dừng cho nhiều partition, abort mất nhiều công việc.
+- Một partition nóng/chậm đang làm toàn bộ transaction chờ: tách ra để các partition khác không bị ảnh hưởng.
+- Side effect ngoài Kafka (DB, HTTP): không đặt trong transaction Kafka, tách ra với idempotency/outbox.
+Trade-off: nhiều transaction nhỏ hơn thì mất atomicity cross-partition (một số commit, một số thất bại) và cần reconciliation/dân chơi để xử lý trường hợp một phần thành công một phần thất bại.
+### Pitfall production
+- Giả sử record vào 5 partition có thứ tự toàn cục → sai, chỉ có thứ tự trong mỗi partition.
+- Một transaction khổng lồ cho cả batch: commit chờ partition chậm nhất, {{LSO}} dừng nhiều partition, abort mất toàn bộ batch.
+- Gọi DB/HTTP bên trong transaction trước commit: transaction giữ lâu, tuổi tăng, {{LSO}} dừng, side effect không rollback khi abort.
+- Không dùng {{read_committed}} cho consumer đọc output: thấy record của transaction bị abort.
+- Tách thành quá nhiều transaction (mỗi message một transaction): coordinator overload, commit tần suất cao, throughput giảm.
+### Ví dụ đời thực
+Hệ thống event ordering: producer ghi 5 event liên quan đến một đơn hàng vào 5 partition khác nhau (theo key khác nhau: orderId, customerId, productId, warehouseId, regionId) trong một transaction, mong muốn "cả 5 event cùng xuất hiện". Một partition (regionId) bị chậm vì leader mất, {{commitTransaction}} chờ 8 giây, p99 commit từ 40ms lên 8s, 3 partition khác cũng bị chờ theo ({{LSO}} dừng). Sau khi phân tích, team nhận ra 5 event không cần atomic cùng lúc: event orderId và customerId cần atomic (gộp vào transaction 1), còn productId, warehouseId, regionId chỉ là thông báo, tách ra transaction riêng hoặc dùng idempotent sink. Kết quả: p99 commit xuống 60ms, partition chậm không chặn các partition khác, chỉ reconcile khi transaction 1 thất bại. Thêm metric commit_duration_seconds theo partition, txn_partition_count.
+### Trả lời mẫu khi phỏng vấn
+"Một transaction Kafka ghi vào nhiều partition đảm bảo all-or-nothing: coordinator ghi commit/abort marker vào tất cả partition tham gia, nên hoặc cả 5 partition commit, hoặc cả 5 abort. Nhưng không có thứ tự giữa các partition — mỗi partition tự thân ordine, chỉ có thứ tự trong cùng một partition. Nếu một partition chậm (leader mất, ISR chưa đồng bộ), commit chờ partition chậm nhất, p99 tăng, và nếu vượt timeout coordinator abort toàn bộ transaction, công việc các partition nhanh cũng bị hủy. Tôi cũng có thể commit offset consumer cùng output bằng {{sendOffsetsToTransaction}} trong cùng transaction, nhưng chỉ cho partition consumer đang sở hữu. Khi không cần atomic cross-partition, tôi tách thành nhiều transaction nhỏ hơn để giảm fan-out và không để một partition chậm chặn các partition khác; trade-off là mất atomicity cross-partition nên cần reconciliation. Luôn dùng {{read_committed}} cho consumer đọc output và không gọi hệ thống ngoài bên trong transaction."
+> Senior tip: **Transaction rộng không nhanh hơn; nó chỉ chậm hơn vì chờ partition chậm nhất và abort tốn nhiều hơn**. Chỉ bao các partition thực sự cần atomic cùng lúc, đo p99 commit và số partition mỗi transaction, và có job reconcile cho trường hợp một phần thành công một phần thất bại khi bạn tách transaction.
+  `,
+  follow: [
+    'Record ghi vào 5 partition trong một transaction có thứ tự toàn cục không? Nếu cần thứ tự theo orderId, bạn thiết kế thế nào?',
+    'Một partition chậm làm {{commitTransaction}} chờ bao lâu, và điều gì sẽ xảy ra nếu vượt {{transaction.max.timeout.ms}}?',
+    'Khi tách thành nhiều transaction nhỏ, một phần commit và một phần thất bại: bạn xử lý reconcile thế nào?'
+  ],
+  tags: ['Kafka', 'transactions', 'multi-partition', 'all-or-nothing', 'ordering', 'sendOffsetsToTransaction', 'commit', 'fan-out'],
+  refs: [
+    {"type": "doc", "title": "Kafka: Transactions and Exactly-Once Semantics", "url": "https://kafka.apache.org/documentation/#semantics"},
+    {"type": "doc", "title": "Kafka: KafkaProducer commitTransaction", "url": "https://kafka.apache.org/30/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html"}
+  ]
+}
 );
