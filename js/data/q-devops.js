@@ -28259,4 +28259,380 @@ Tôi không dùng một SLO chung cho toàn hệ thống. Mỗi tier khách hàn
     ],
     tags: ['SLO', 'SLI', 'Error budget', 'Burn rate', 'Alerting', 'Tier', 'On-call']
   },
+  {
+    id: 'devops-308',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Service Java trên Kubernetes dùng readinessProbe từ Actuator, nhưng sau DB failover readiness vẫn xanh trong vài phút nên traffic vẫn được gửi đến Pod đã không kết nối được DB, gây lỗi 5xx. Pod cũ bị tắt trong rolling update cũng không drain kết nối keep-alive nên request đang dùng bị cắt đột ngột. Bạn thiết kế readiness probe, graceful shutdown và preStop hooks thế nào để không gửi traffic tới Pod không sẵn sàng và không cắt request đang xử lý?',
+    a: `**Tóm tắt:** Readiness probe không tin cậy nếu health indicator chỉ kiểm tra cổng mở hoặc cache kết quả kiểm tra DB quá lâu: DB hỏng trong vài phút mà probe vẫn xanh, traffic vẫn được gửi đến Pod không phục vụ được, lỗi 5xx. Graceful shutdown của Spring chỉ dừng nhận request HTTP mới, nó không tự đóng kết nối keep-alive hay chờ executor/Kafka xử lý xong; thiếu preStop sleep và grace period đủ lớn thì request đang xử lý bị cắt khi SIGKILL. Cách sửa: liveness chỉ kiểm tra trạng thái nội tại, readiness kiểm tra dependency với cache ngắn, preStop sleep vài giây để Ingress/kube-proxy kịp gỡ endpoint, và drain kết nối TCP trước khi đóng context.
+
+### Hiểu nhanh
+Hãy hình dung một quầy giao dịch ngân hàng. Readiness probe giống biển \"đang phục vụ\" treo cửa: khi DB hỏng, nhân viên vẫn treo biển mở cửa nên khách vào, đến quầy mới biết không xử lý được. Nếu bạn chỉ treo biển dựa trên \"có điện năng không\" (cổng mở) thì quầy có điện nhưng hệ thống nội bộ chết vẫn thu khách. Graceful shutdown giống khi đóng quầy: bạn ngừng mời khách mới vào, phục vụ nốt khách đang ngồi, rồi mới khoá cửa. Nếu thiếu bước chờ, khách đang giao dịch bị cắt giữa chừng.
+
+### Thuật ngữ
+- **Readiness probe**: Kiểm tra định kỳ; Pod fail thì bị gỡ khỏi EndpointSlice của Service, không nhận traffic, nhưng không bị restart.
+- **Liveness probe**: Fail quá ngưỡng thì kubelet restart container; dùng cho process treo, không dùng để kiểm tra DB bên ngoài.
+- **Startup probe**: Chạy trong lúc khởi động; khi chưa thành công, liveness và readiness chưa được chạy, bảo vệ ứng dụng khởi động chậm.
+- **Health indicator**: Bean của Spring Actuator kiểm tra một thành phần (DB, Redis) trả UP hoặc DOWN.
+- **Cache kết quả health**: Lưu kết quả kiểm tra để không gọi DB mỗi 5 giây; cache lâu làm thông tin cũ.
+- **preStop hook**: Lệnh kubelet chạy trước khi gửi SIGTERM cho container.
+- **SIGTERM / SIGKILL**: Tín hiệu yêu cầu tắt lịch sự và tín hiệu giết ngay, không thể hoãn.
+- **terminationGracePeriodSeconds**: Tổng thời gian tối đa từ lúc Pod bắt đầu tắt đến khi bị SIGKILL, mặc định 30 giây.
+- **Keep-alive**: Kết nối TCP được tái sử dụng cho nhiều request; nếu đóng đột ngột, request đang dùng bị lỗi.
+- **EndpointSlice**: Danh sách IP:port của các Pod Ready nhận traffic của Service.
+
+### Vì sao readiness xanh vẫn gửi traffic đến Pod lỗi
+Khi DB failover, DataSourceHealthIndicator có thể cache kết quả UP trong 30 giây. Trong 30 giây đó readiness vẫn xanh, EndpointSlice vẫn chứa IP Pod, Ingress tiếp tục gửi request đến, mỗi request ném SQLException và trả 5xx. Sau 30 giây cache hết hạn, readiness đỏ, Pod bị gỡ khỏi EndpointSlice, nhưng trong khoảng đó đã có hàng chục lỗi. Cùng lỗi ngược: DB hồi phục, readiness xanh lại, Pod được thêm vào, nếu DB lại chập chờn thì Pod nhấp nháy vào-ra khỏi EndpointSlice (flapping), gây connection storm.
+
+### Graceful shutdown không đủ một mình
+server.shutdown=graceful làm Tomcat ngừng nhận connection mới và chờ request đang xử lý, nhưng:
+- Kết nối keep-alive từ client vẫn còn mở, client không biết Pod sắp tắt.
+- Executor tự tạo, tác vụ @Scheduled, consumer Kafka và thread non-daemon Spring không tự chờ.
+- preStop và gỡ endpoint chạy song song; nếu không có preStop sleep, Ingress có thể vẫn route request đến Pod trong lúc cổng đang đóng.
+
+### Cấu hình mẫu
+~~~yaml
+spec:
+  terminationGracePeriodSeconds: 60
+  containers:
+    - name: payment
+      lifecycle:
+        preStop:
+          exec: { command: [\"sleep\", \"10\"] }  # distroless: dùng sleep action thay vì sh -c
+      readinessProbe:
+        httpGet: { path: /actuator/health/readiness, port: 8081 }
+        periodSeconds: 5
+        failureThreshold: 3
+      livenessProbe:
+        httpGet: { path: /actuator/health/liveness, port: 8081 }
+        periodSeconds: 10
+        failureThreshold: 3
+      startupProbe:
+        httpGet: { path: /actuator/health/liveness, port: 8081 }
+        periodSeconds: 5
+        failureThreshold: 60
+~~~
+~~~yaml
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,paymentWarmup
+        liveness:
+          include: livenessState
+~~~
+~~~java
+@Component
+public class DrainManager implements SmartLifecycle {
+    private volatile boolean accepting = true;
+
+    @PreDestroy
+    public void drain() {
+        accepting = false;                       // readiness báo OUT_OF_SERVICE ngay
+        try { Thread.sleep(5000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } // chờ Ingress gỡ endpoint
+        executor.shutdown();                     // dừng executor tự tạo
+        try { executor.awaitTermination(20, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    public boolean isAccepting() { return accepting; }
+}
+~~~
+- Readiness group phải liệt kê readinessState, nếu không include sẽ thay thế thay vì bổ sung. Liveness chỉ gồm livenessState để tránh restart dây chuỗi khi DB chậm.
+- preStop sleep 10 giây (hoặc httpGet tới endpoint /internal/drain nếu image distroless không có shell) cho Ingress/kube-proxy kịp quên Pod trước khi cổng đóng.
+- terminationGracePeriodSeconds phải lớn hơn preStop + thời gian shutdown Spring + buffer, ví dụ 10 + 20 + 10 = 40, đặt 60 để an toàn.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Chi phí / rủi ro |
+|---|---|---|
+| Readiness kiểm tra DB | Gỡ Pod khi DB chết, người dùng lỗi nhanh thay vì treo | DB chậm 30 giây có thể gỡ toàn bộ Pod, kết hợp cache ngắn để tránh flapping |
+| preStop sleep | Ingress/kube-proxy kịp gỡ endpoint, ít 5xx khi deploy | Rollout chậm hơn mỗi Pod vài giây |
+| Grace period 60 giây | Request đang xử lý kịp hoàn tất, không bị SIGKILL | Rollout tổng thể chậm hơn |
+| Liveness chỉ nội tại | Tránh restart toàn bộ Pod khi DB lỗi | Process treo do deadlock vẫn được restart đúng |
+
+### Lỗi hay gặp
+1. **Readiness dùng /actuator/health tổng hợp (kể cả db)**: DB failover 30 giây làm liveness fail tất cả Pod, restart đồng thời, mất cache, dồn tải lên DB. Sửa: tách group, liveness chỉ livenessState.
+2. **Health indicator cache 30 giây**: DB hỏng, readiness vẫn xanh nửa phút, traffic gây 5xx. Sửa: cache 5–10 giây hoặc kiểm tra SELECT 1 với timeout ngắn.
+3. **Thiếu preStop hoặc grace 30 giây mặc định**: SIGKILL đến trước khi Spring chờ xong, request bị cắt, log chỉ có \"Commencing graceful shutdown\" không có \"complete\". Sửa: cộng đủ preStop + timeout + buffer rồi mới đặt grace.
+4. **preStop dùng sh -c sleep trên image distroless**: không có shell, hook thất bại ngay. Sửa: dùng sleep action của Kubernetes hoặc httpGet.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không tin readiness probe chỉ kiểm tra cổng mở hoặc cache kết quả kiểm tra DB quá lâu. DB hỏng trong vài phút mà readiness vẫn xanh thì traffic vẫn đổ vào Pod không phục vụ được, gây 5xx. Tôi dùng health group của Actuator: liveness chỉ gồm livenessState (trạng thái nội tại), readiness gồm readinessState cộng db với cache ngắn 5–10 giây; nếu DB hỏng, Pod bị gỡ khỏi EndpointSlice, người dùng nhận lỗi nhanh thay vì treo. Khi Pod bị xoá, gỡ endpoint và gửi SIGTERM chạy song song, nên tôi thêm preStop sleep khoảng 10 giây cho Ingress/kube-proxy kịp quên Pod, bật graceful shutdown, drain executor và Kafka trong @PreDestroy, và đặt terminationGracePeriodSeconds khoảng 60 giây lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn mỗi Pod nhưng không mất request. Đây là câu trả lời khoảng 175 từ.
+
+### Ví dụ đời thực
+Triệu chứng: sau DB primary failover 30 giây, 6 Pod thanh toán vẫn readiness xanh nhờ cache health indicator 60 giây, Ingress tiếp tục gửi traffic, monitoring ghi nhận 400 lỗi 5xx trong 2 phút trước khi readiness đỏ và gỡ Pod.
+
+Điều tra: log ứng dụng ném SQLException \"connection refused\" tới IP cũ, readiness probe /actuator/health/readiness trả UP trong 60 giây sau khi DB chuyển sang secondary.
+
+Nguyên nhân gốc: health indicator cache kết quả kiểm tra DB quá lâu, readiness không phản ánh trạng thái thực của dependency.
+
+Cách xử lý: giảm cache health xuống 5 giây, readiness dùng SELECT 1 với timeout 2 giây, thêm preStop sleep 10 giây, grace period 60 giây, graceful shutdown drain executor.
+
+Kết quả đo được: DB failover lần sau, readiness đỏ trong 10 giây, số lỗi 5xx từ 400 xuống dưới 10, không có Pod restart do liveness.
+
+> Senior tip: Trước khi deploy lên production, hãy chủ động kill DB primary trên staging và quan sát: liveness phải xanh, readiness phải đỏ trong vài giây, không có Pod nào restart. Nếu liveness đỏ, bạn đang tự tạo sự cố dây chuỗi restart. Mỗi alert readiness đỏ cũng phải kèm runbook: kiểm tra endpoint, Pod, rồi mới tới DB.
+`,
+    follow: [
+      'Health indicator cache bao lâu là hợp lý, và làm sao tránh readiness flapping khi DB chập chờn?',
+      'Grace period 60 giây nhưng rollout 6 replica tuần tự thì tổng thời gian deploy tăng bao nhiêu, có thể giảm sao?',
+      'Khi Pod đang terminate nhưng Ingress ngoài cluster giữ kết nối keep-alive lâu, request mới vẫn có thể đi tới sao, bạn xử lý ra sao?'
+    ],
+    tags: ['Kubernetes', 'Readiness probe', 'Graceful shutdown', 'preStop', 'Actuator']
+  },
+  {
+    id: 'devops-309',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Bạn canary service thanh toán 5% traffic, SLO tổng thể vẫn xanh, nhưng nhóm khách dùng ứng dụng Android 7.x cũ lại lỗi 4,2% ở bản mới vì API họ không hỗ trợ. Số liệu trung bình toàn bộ lưu lượng pha loãng lỗi của nhóm nhỏ, nên auto-rollback theo SLO toàn cục không kịp phát hiện. Bạn thiết kế phân tích canary theo phân đoạn khách hàng (cohort) và quy tắc tự rollback thế nào để một phân đoạn vỡ không bị che khuất trong tổng thể, và vì sao không thể chỉ thêm vài nhãn metric là xong?',
+    a: `**Tóm tắt:** SLO toàn cục tính trung bình trên toàn bộ lưu lượng có thể pha loãng lỗi của một nhóm khách nhỏ (Android 7.x lỗi 4,2% bị hòa vào tỷ lệ lỗi tổng 0,30%), nên auto-rollback theo SLO tổng không kịp phát hiện. Cách sửa: chia canary theo phân đoạn khách hàng (cohort/segment), mỗi phân đoạn có SLO riêng, so sánh canary với baseline trong cùng cửa sổ thời gian, rollback tự động khi bất kỳ phân đoạn quan trọng nào vi phạm ngưỡng. Chỉ thêm nhãn metric không đủ vì cần phân phối traffic theo nhóm, đủ mẫu số và quy tắc dừng ngoài lỗi 5xx.
+
+### Hiểu nhanh
+Canary giống cho một nhóm khách thử món mới trước khi đưa vào thực đơn. Nếu chỉ đếm tổng số khách thất thực, lỗi của 5% khách dị ứng bị ngập trong 95% khách ăn ngon, tổng trông ổn nhưng nhóm nhỏ đã bị ảnh hưởng. Canary theo nhóm giống đáp bàn riêng cho từng bàn, mỗi bàn có bình đánh giá riêng, bàn nào đánh giá thấp thì bớt món cho bàn đó chứ không phải ziehen món khỏi toàn bộ thực đơn ngay.
+
+### Thuật ngữ
+- **Canary**: phiên bản mới nhận một phần nhỏ traffic trước khi mở rộng.
+- **Baseline**: nhóm Pod phiên bản cũ chạy song song, dùng làm comparación công bằng với canary.
+- **SLO**: mục tiêu mức dịch vụ, ví dụ tỷ lệ lỗi dưới 1% và p99 dưới 200 ms.
+- **Burn rate**: tốc độ tiêu error budget so với bình thường.
+- **Segment/cohort**: nhóm khách hàng theo thiết bị, phiên bản app, kênh, khách VIP...
+- **Weighted routing**: chia traffic theo trọng số (5%, 25%...) ở ingress/service mesh/Gateway API.
+- **Analysis**: bước Argo Rollouts hay Flagger truy vấn metric để tự quyết định tiếp tục hay huỷ rollout.
+- **False negative**: canary trông xanh vì lỗi nhóm nhỏ bị loãng, thực tế có phân đoạn vỡ.
+
+### Cơ chế phân tích theo phân đoạn
+- Mỗi request gắn tag segment (android7, ios, web, vip...) vào metric error rate.
+- Canary 5% và baseline cùng tính error rate theo segment trong cùng cửa sổ 5 phút.
+- Rollback tự động nếu: error rate tổng > 1%, hoặc bất kỳ segment quan trọng (android7, vip) > 3%, hoặc p99 canary > 1,5x baseline.
+- Dừng phát hành dù SLO xanh nếu: segment mới xuất hiện lỗi cao, trace cho thấy lỗi mới không có ở baseline, hoặc business metric (tỷ lệ thanh toán thành công) giảm.
+
+### Cấu hình mẫu Argo Rollouts
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payment
+spec:
+  strategy:
+    canary:
+      steps:
+        - setWeight: 5
+        - pause: { duration: 10m }   # phân tích 10 phút mỗi bước
+        - setWeight: 25
+        - pause: { duration: 10m }
+        - setWeight: 50
+        - pause: { duration: 10m }
+        - setWeight: 100
+      analysis:
+        templates:
+          - templateName: success-rate
+          - templateName: android7-error-rate
+        args:
+          - name: canary-replica-count
+            value: "3"
+~~~
+AnalysisTemplate (trích):
+~~~yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: android7-error-rate
+spec:
+  args:
+  - name: canary-replica-count
+  metrics:
+  - name: android7-error-rate
+    interval: 1m
+    successCondition: result <= 0.03   # <= 3%
+    failureLimit: 3
+    provider:
+      prometheus:
+        address: http://prometheus.monitoring.svc
+        query: |
+          sum(rate(http_server_requests{status=~\"5..\",segment=\"android7\"}[5m]))
+          / sum(rate(http_server_requests{segment=\"android7\"}[5m]))
+~~~
+- Canary và baseline phải được đo trong cùng cửa sổ thời gian, không so với hôm qua.
+- Số mẫu đủ: 5% của 100 RPS là 5 RPS, không đủ phát hiện lỗi hiếm; cần traffic lớn hoặc kéo dài pause.
+
+### Code Java: gán tag segment vào metric
+~~~java
+@Component
+public class SegmentMetrics {
+    private final MeterRegistry registry;
+
+    public void recordPayment(String segment, boolean ok, long ms) {
+        Tags tags = Tags.of(\"segment\", segment, \"status\", ok ? \"ok\" : \"error\");
+        registry.counter(\"payments.total\", tags).increment();
+        if (!ok) registry.counter(\"payments.errors\", tags).increment();
+        registry.timer(\"payments.latency\", tags).record(Duration.ofMillis(ms));
+    }
+}
+~~~
+- Không gắn userId, orderId vào metric (cardinality cao); chỉ gắn segment có ít giá trị khác nhau.
+- Dùng header X-Customer-Segment hoặc suy từ user-agent/app version để gán segment.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Chi phí / rủi ro |
+|---|---|---|
+| Canary theo segment | Phát hiện lỗi nhóm nhỏ không bị loãng | Cần đủ traffic mỗi segment, metric phức tạp hơn |
+| So sánh canary với baseline cùng lúc | Loại bỏ nhiễm thời gian (hôm qua vs hôm nay) | Canary pod mới chưa warm JIT có thể trông chậm hơn |
+| Auto-rollback khi segment vi phạm | Dừng nhanh trước khi ảnh hưởng nhiều khách | Có thể rollback nhầm do nhiễm thống kê, cần failureLimit |
+| Pause 10 phút mỗi bước | Có thời gian quan sát, tránh đưa lỗi về 100% | Release chậm hơn |
+
+### Lỗi hay gặp
+1. **Chỉ theo SLO tổng thể**: lỗi 4,2% của 5% khách Android 7.x hòa vào tổng 0,30%, auto-rollback không fire. Sửa: theo segment.
+2. **So sánh canary (pod mới, chưa warm) với baseline (pod cũ, đã ấm)**: kết luận sai version mới chậm hơn. Sửa: đợi canary warm-up vài phút trước khi phân tích, hoặc so sánh với bản mới đã aky trên môi trường khác.
+3. **Thêm nhãn userId vào metric**: cardinality nổ, Prometheus OOM. Sửa: chỉ dùng segment có ít giá trị.
+4. **Kafka consumer không chia traffic theo phần trăm**: canary 5% không áp dụng được; dùng consumer group riêng hoặc partition riêng cho bản mới.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không chỉ nhìn SLO tổng thể vì lỗi của một nhóm nhỏ sẽ bị loãng. Với canary 5% traffic, tôi chia traffic theo phân đoạn khách hàng (Android 7.x, iOS, web, VIP) và mỗi phân đoạn có SLO riêng: error rate tổng dưới 1%, nhưng Android 7.x và VIP phải dưới 3%. Canary và baseline được đo trong cùng cửa sổ 5 phút, không so với hôm qua. Nếu bất kỳ phân đoạn quan trọng nào vi phạm ngưỡng, hoặc tỷ lệ thanh toán thành công giảm, Argo Rollouts tự huỷ rollout và giảm weight về 0. Tôi cũng không thêm nhãn userId vào metric để tránh cardinality cao, và đợi canary warm-up trước khi phân tích để tránh kết luận sai do JIT chưa nóng. Chỉ thêm nhãn metric là không đủ vì cần phân phối traffic theo nhóm, đủ mẫu số và quy tắc dừng ngoài lỗi 5xx. Đây là câu trả lời khoảng 175 từ.
+
+### Ví dụ đời thực
+Triệu chứng: canary service thanh toán 5%, SLO tổng 0,30% lỗi dưới ngưỡng 1%, p99 đạt, nhưng nhóm Android 7.x lỗi 4,2% vì bản mới dùng endpoint họ không hỗ trợ. Auto-rollback theo tổng thể không fire.
+
+Điều tra: Prometheus query theo segment cho thấy android7 error rate 4,2%, web 0,2%, iOS 0,1%; trace cho thấy lỗi mới chỉ có ở Android 7.x, không có trên baseline.
+
+Nguyên nhân gốc: SLO toàn cục pha loãng lỗi nhóm nhỏ, không có phân tích theo segment.
+
+Cách xử lý: thêm tag segment vào metric, AnalysisTemplate theo android7 và vip, rollback tự động khi segment > 3%, pause 10 phút mỗi bước.
+
+Kết quả đo được: lỗi Android 7.x được phát hiện trong 10 phút, rollback về bản cũ, chỉ 5% traffic bị ảnh hưởng thay vì toàn bộ.
+
+> Senior tip: Canary chỉ đáng tin khi có dashboard so sánh canary với baseline theo cùng cửa sổ thời gian và đủ traffic. Nếu không, blue-green với cutover có kiểm soát và rollback một nút bấm còn an toàn hơn. Tôi luôn canary cho nhân viên nội bộ trước, rồi mới mở cho khách hàng theo cohort, và chốt quy tắc rollback trước khi release, không bàn cãi khi sự cố xảy ra.
+`,
+    follow: [
+      'Canary cho Kafka consumer khác gì canary cho API? Bạn chia traffic theo partition thế nào?',
+      'Canary pod mới chưa warm JIT trông chậm hơn baseline, bạn tránh kết luận sai ra sao?',
+      'Ngưỡng rollback cho segment VIP khác thường ra sao và ai quyết định?'
+    ],
+    tags: ['Kubernetes', 'Canary', 'Argo Rollouts', 'SLO', 'Rollback', 'Segment']
+  },
+  {
+    id: 'devops-310',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Cùng một image Spring Boot chạy DEV/SIT/UAT/PROD trên Kubernetes, cấu hình khác nhau qua ConfigMap và Secret. Khi xoay mật khẩu DB, External Secrets Operator đã cập nhật Secret mới nhưng Spring Boot/HikariCP vẫn giữ kết nối cũ, kết nối mới bị fail vì mật khẩu mới đã hiệu lực. Bạn quản lý cấu hình nhiều môi trường và xoay secret không downtime thế nào, không để mật khẩu trong image hay commit Git?',
+    a: `**Tóm tắt:** ConfigMap và Secret được truyền vào Pod qua environment variable (chỉ đọc khi khởi động) hoặc volume mount (kubelet cập nhật có độ trễ, subPath không tự cập nhật), nên xoay secret không làm ứng dụng nhận mật khẩu mới ngay. HikariCP giữ connection pool cũ sử dụng mật khẩu cũ, kết nối mới dùng mật khẩu mới bị fail. Cách sửa: cấu hình theo môi trường qua Helm values/Kustomize overlay, secret không lưu Git (External Secrets Operator từ Vault), xoay mật khẩu kết hợp drain pool qua Actuator endpoint hoặc Spring Cloud Vault credential động với auto-renew, và kiểm tra giá trị cấu hình khi khởi động.
+
+### Hiểu nhanh
+ConfigMap và Secret giống các tờ hướng dẫn được dán vào bàn làm việc khi nhân viên vào ca. Nếu bạn dán tờ mới vào bàn, nhân viên đang làm việc vẫn theo tờ cũ trong tay, chỉ nhân viên mới ca sau đọc tờ mới. Xoay mật khẩu DB giống đổi mã khóa kho: ngân hàng đã đổi mã, nhưng các nhân viên đang giữ chabi mở cũ vẫn vào được, nhân viên mới đến với mã mới thì cửa không mở. Cần gọi tất cả nhân viên trả chabi cũ và nhận chabi mới (drain pool) mà không đóng cửa hàng.
+
+### Thuật ngữ
+- **ConfigMap**: Chứa cấu hình không nhạy cảm (URL, timeout, feature flag).
+- **Secret**: Chứa mật khẩu, API key, cert; mặc định chỉ base64, không phải mã hóa.
+- **Environment variable**: Chỉ đọc khi container khởi động, sửa ConfigMap không làm Pod nhận giá trị mới trừ khi restart.
+- **Volume mount**: File được gắn vào Pod, kubelet cập nhật có độ trễ, subPath không cập nhật tự động.
+- **External Secrets Operator (ESO)**: Operator đọc secret từ Vault/AWS Secrets Manager và tạo Secret Kubernetes.
+- **SecretStore / ClusterSecretStore**: Tài nguyên K8s trỏ đến Vault hoặc AWS Secrets Manager.
+- **ExternalSecret**: CRD khai báo secret nào sẽ được kéo và tạo Secret K8s.
+- **HikariCP**: Connection pool chuẩn của Spring Boot, giữ kết nối mở để tái sử dụng.
+- **Drain pool**: Đóng kết nối cũ và tạo kết nối mới, dùng khi xoay mật khẩu.
+- **Spring Cloud Vault**: Thư viện Spring kết nối Vault, hỗ trợ credential động có TTL và auto-renew.
+- **Config drift**: Cấu hình trong cluster khác với cấu hình trong Git.
+
+### Cơ chế multi-env
+- Mỗi môi trường một file values (hoặc Kustomize overlay): dev replica 1, prod replica 6, khác limit và timeout.
+- Image dùng tag phiên bản + digest, không dùng latest.
+- Secret qua ESO: Git chỉ lưu ExternalSecret CRD (trỏ đến Vault), không có mật khẩu.
+- RBAC: dev team chỉ được sửa values namespace dev, prod chỉ platform team merge qua PR.
+- Argo CD/GitOps: cấu hình cluster phải khớp Git, drift được phát hiện và báo.
+
+### Xoay secret không downtime
+~~~yaml
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: db-credentials
+spec:
+  secretStoreRef: { name: vault-store, kind: ClusterSecretStore }
+  target:
+    name: db-secret   # Secret K8s được tạo
+    creationPolicy: Owner
+  data:
+  - secretKey: password
+    remoteRef: { key: secret/db/prod/password }
+~~~
+Khi Vault xoay mật khẩu, ESO cập nhật Secret K8s. Nhưng Pod đang chạy giữ env var cũ và HikariCP giữ pool cũ. Các bước:
+1. Gọi actuator endpoint (ví dụ /actuator/flywaymigrations hoặc endpoint tùy chỉnh) để close pool cũ và tạo pool mới với mật khẩu mới từ env — nhưng env var không đổi mà Pod chạy, nên endpoint này chỉ đóng pool, HikariCP sẽ tạo kết nối mới với env cũ (mật khẩu cũ) nếu pool đã đóng. Do đó phải kết hợp:
+   - Spring Cloud Vault dynamic credential: ứng dụng lấy mật khẩu ttl ngắn từ Vault và tự renew, không cần restart khi xoay.
+   - Hoặc khởi động lại Pod có kiểm soát (rolling restart) sau khi ESO cập nhật Secret, chấp nhận khoảng thời gian ngắn Pod không nhận traffic (readiness đỏ).
+   - Hoặc dùng Secret volume mount + Spring ConfigurationProperties với RefreshScope (Spring Cloud Config) để reload, nhưng phức tạp và ít team dùng.
+
+### Kiểm tra cấu hình khi khởi động (lớp phòng thủ)
+~~~java
+import jakarta.sql.DataSource;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.env.Environment;
+import java.sql.Connection;
+import java.sql.SQLException;
+
+@Component
+public class ConfigValidator implements ApplicationRunner {
+    private final DataSource dataSource;
+    private final Environment env;
+
+    public ConfigValidator(DataSource dataSource, Environment env) {
+        this.dataSource = dataSource;
+        this.env = env;
+    }
+
+    @Override
+    public void run(ApplicationArguments args) {
+        try (Connection c = dataSource.getConnection()) {
+            if (c == null || c.isClosed()) throw new IllegalStateException("DB không kết nối được");
+        } catch (SQLException e) {
+            throw new IllegalStateException("Không khởi động nếu không kết nối DB", e);
+        }
+        String timeout = env.getProperty("payment.partner.timeout");
+        if (timeout == null || Integer.parseInt(timeout) > 5000) {
+            throw new IllegalStateException(\"Timeout không hợp lệ: \" + timeout);
+        }
+    }
+}
+~~~
+- ConfigurationProperties với validator (Jakarta Validation) bắt sai tên khóa, sai kiểu, giá trị ngoài phạm vi ngay khi khởi động.
+- CI: chạy helm template / kubectl diff trước khi apply prod; test smoke sau deploy kiểm tra giá trị thực (gọi endpoint timeout thực tế).
+- Không hard-code secret trong Dockerfile ARG/ENV; không commit .env hoặc Secret base64 lên Git.
+
+### Bảng trade-off
+| Quyết định | Lợi ích | Chi phí / rủi ro |
+|---|---|---|
+| Secret qua ESO từ Vault | Git không có mật khẩu, xoay tập trung | Cần vận hành Vault, ESO, dependency thêm |
+| Drain pool qua Actuator | Xoay mật khẩu không restart Pod | Endpoint cần bảo mật, pool mới vẫn dùng env cũ nếu không đọc lại |
+| Rolling restart Pod | Đảm bảo Pod đọc Secret mới | Có khoảng thời gian không nhận traffic, ảnh hưởng canary |
+| Spring Cloud Vault động | Mật khẩu ttl ngắn, tự renew, không cần restart | Thêm thư viện, cần Vault hỗ trợ dynamic secret |
+
+### Lỗi hay gặp
+1. **Sửa ConfigMap thì Pod tự nhận giá trị mới**: env var chỉ đọc khi khởi động; volume mount kubelet cập nhật có độ trễ, subPath không cập nhật. Sửa: restart có kiểm soát hoặc dùng Spring Cloud Config refresh.
+2. **Commit Secret base64 lên Git**: base64 không phải mã hóa, ai đọc repo thấy mật khẩu. Sửa: ESO hoặc Sealed Secrets/SOPS.
+3. **Xoay mật khẩu mà không drain pool**: kết nối cũ còn dùng mật khẩu cũ, kết nối mới fail. Sửa: drain pool hoặc credential động.
+4. **Mỗi môi trường copy YAML riêng**: 4 môi trường × nhiều service, sai sót lẫn lộn, prod lệch cấu hình so với UAT. Sửa: chart chung + values riêng theo env.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi quản lý cấu hình nhiều môi trường bằng một chart Helm chung (hoặc Kustomize base + overlay), mỗi môi trường một file values riêng (replica, limit, timeout) và image gắn phiên bản + digest, không dùng latest. Secret không bao giờ để trong image hay commit Git: tôi dùng External Secrets Operator kéo từ Vault, Git chỉ lưu ExternalSecret CRD, cùng encryption at rest cho etcd và RBAC chặt (dev không get secret prod). Khi xoay mật khẩu DB, ESO cập nhật Secret K8s nhưng Pod đang chạy giữ env cũ và HikariCP giữ pool cũ, nên tôi kết hợp drain pool qua endpoint Actuator hoặc dùng Spring Cloud Vault credential động với TTL ngắn và auto-renew, đồng thời khởi động lại Pod có kiểm soát sau khi Secret cập nhật. Khi khởi động, ứng dụng phải kiểm tra kết nối DB và hợp lệ hóa giá trị cấu hình (timeout không vượt ngưỡng) để bắt sai sớm ở môi trường thấp. CI chạy helm template và kubectl diff trước khi apply prod. Đây là câu trả lời khoảng 175 từ.
+
+### Ví dụ đời thực
+Triệu chứng: sau khi xoay mật khẩu DB tại PROD, ứng dụng khởi động xanh, readiness đạt, nhưng 2 phút sau các kết nối mới vào DB bị fail \"password authentication failed\", hàng đợi thanh toán bão hòa.
+
+Điều tra: HikariCP giữ các kết nối cũ dùng mật khẩu cũ, kết nối mới tạo sau khi pool recycle dùng mật khẩu mới đã được ESO cập nhật nhưng ứng dụng vẫn đọc env var cũ (mật khẩu cũ) — mật khẩu mismatch.
+
+Nguyên nhân gốc: env var chỉ đọc khi khởi động, ESO cập nhật Secret không làm Pod đọc lại, HikariCP không tự đổi mật khẩu pool đang chạy.
+
+Cách xử lý: gọi endpoint drain pool để đóng kết nối cũ và tạo mới, hoặc dùng Spring Cloud Vault credential động với auto-renew; kèm restart có kiểm soát sau khi xoay.
+
+Kết quả xoay: xoay lần sau, không kết nối fail, hàng đợi thanh toán không bão hòa, không downtime.
+
+> Senior tip: Mỗi lần xoay secret, hãy kiểm tra tất cả ứng dụng dùng mật khẩu đó, không chỉ service chính (batch job, worker Kafka, script admin cũng cần). Bật audit log trên Vault để biết ai lấy mật khẩu khi nào, và đặt TTL ngắn cho credential động để impacto rò rỉ giới hạn.
+`,
+    follow: [
+      'Sửa ConfigMap thì làm sao các Pod nhận giá trị mới một cách có kiểm soát?',
+      'Vì sao không nên để Secret dạng base64 trong Git dù repo riêng?',
+      'Khi xoay mật khẩu DB, worker Kafka và batch đêm cũng dùng cùng mật khẩu, bạn xử lý thế nào?'
+    ],
+    tags: ['Kubernetes', 'ConfigMap', 'Secret', 'External Secrets Operator', 'Vault', 'HikariCP']
+  },
 );
