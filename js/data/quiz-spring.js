@@ -16426,8 +16426,276 @@ PostgreSQL **server-side prepared statement** (tạo khi driver JDBC.prepareStat
 - **Không cache plan**: sai, PostgreSQL có server-side prepared statement và generic plan cache (từ 12+).
 
 > Senior tip: mọi DDL đổi kiểu cột (ALTER TYPE, ALTER COLUMN TYPE, DROP/CREATE INDEX trên cột tham số) đều invalidate prepared statement. Quy trình deploy an toàn: (1) dừng traffic, (2) chạy migration, (3) DISCARD PLANS / restart pool, (4) mở traffic.`
-}
-,
+},
+{
+  id: 'qz-db-971',
+  topic: 'db', level: 'senior', multi: true,
+  q: `Giảm tồn kho theo cách: ứng dụng đọc cột quantity bằng SELECT, trừ đi số lượng mua trong Java, rồi chạy UPDATE products SET quantity = <giá trị Java tính được> WHERE id = 1 ở mức {{READ COMMITTED}}. Hai đơn hàng cùng lúc mua sản phẩm có quantity = 5, mỗi đơn mua 2. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Kết quả cuối có thể là 3 thay vì 1 (lost update): đơn thứ hai ghi đè số lượng cũ mà không thấy thay đổi của đơn đầu',
+    'UPDATE ở {{READ COMMITTED}} đọc phiên bản hàng mới nhất đã commit (current read), nhưng giá trị gán trong SET do Java tính từ bản đọc cũ nên vẫn bị ghi đè',
+    '{{READ COMMITTED}} giữ một snapshot cố định trong suốt transaction nên đơn thứ hai vẫn thấy quantity = 5',
+    'PostgreSQL báo lỗi {{SQLSTATE 40001}} và bắt buộc retry ngay tại {{READ COMMITTED}}'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Kết quả có thể là 3 thay vì 1 (lost update); UPDATE đọc hàng mới nhất nhưng gán giá trị bị lỗi thời từ Java.**
+
+### Tóm tắt
+**Lost update** (mất cập nhật) xảy ra khi hai transaction cùng đọc một giá trị, mỗi một tính toán riêng rồi cùng ghi — người ghi sau đè mất thay đổi của người ghi trước. Ở ví dụ, hai đơn đọc quantity = 5, mỗi đơn trừ 2 trong Java, nên cả hai cố ghi 3. Kết quả đúng là 1 (5 - 2 - 2), nhưng thực tế còn 3.
+
+### Vì sao đúng
+- **Đơn thứ hai ghi đè đơn đầu**: hai đơn cùng đọc 5, đơn A commit ghi 3 trước, đơn B sau đó cũng ghi 3 (giá trị B tính từ bản đọc cũ 5). Thay đổi của A bị mất.
+- **UPDATE ở {{READ COMMITTED}} là current read**: câu UPDATE đọc phiên bản hàng mới nhất đã commit (đợi transaction khác xong nếu cần), nhưng mệnh đề SET gán hằng số 3 do Java tính từ bản đọc cũ, nên PostgreSQL ghi đúng 3 thay vì tính lại từ giá trị hiện tại.
+
+### Vì sao các phương án còn lại sai
+- **Snapshot cố định cả transaction**: đó là {{REPEATABLE READ}}, không phải {{READ COMMITTED}}. Ở {{READ COMMITTED}} mỗi câu lệnh lấy snapshot mới nhất.
+- **Báo 40001 ngay**: lỗi 40001 xảy ra ở {{REPEATABLE READ}} hoặc {{SERIALIZABLE}} khi có xung đột ghi, không phải chỉ đọc ở {{READ COMMITTED}}.
+
+### Cách viết đúng
+Dùng câu cập nhật nguyên tử: {{UPDATE products SET quantity = quantity - 2 WHERE id = 1}}. PostgreSQL tính toán trên giá trị hiện tại của hàng, không bị stale data từ Java. Hoặc dùng {{REPEATABLE READ}} kèm retry lỗi 40001 bên ngoài transaction, hoặc {{SELECT ... FOR UPDATE}} để khóa hàng trước khi tính toán.
+
+> Senior tip: không bao giờ tính toán giá trị mới trong ứng dụng rồi ghi lại bằng SET hằng số nếu có thể tránh được. Ưu tiên cập nhật nguyên tại trên cơ sở dữ liệu (quantity = quantity - 2), và bắt lỗi 40001 khi dùng isolation cao.`
+},
+{
+  id: 'qz-db-972',
+  topic: 'db', level: 'lead', multi: true,
+  q: `Bảng có 1 tỷ hàng, mỗi ngày UPDATE khoảng 1 triệu hàng (0,1% tổng số hàng). Autovacuum PostgreSQL mặc định chỉ bắt đầu dọn dead tuple khi số bản ghi chết vượt quá ngưỡng: {{autovacuum_vacuum_threshold}} (mặc định 50) cộng với {{autovacuum_vacuum_scale_factor}} (mặc định 0,2) nhân tổng số hàng. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Với 1 tỷ hàng, ngưỡng mặc định là khoảng 50 + 0,2 × 1 tỷ = 200 triệu dead tuple; với tốc độ 1 triệu/ngày autovacuum chỉ chạy khoảng mỗi 200 ngày, bảng dễ bị bloat',
+    'Autovacuum chạy theo lịch cố định mỗi giờ nên bảng lớn vẫn được dọn đều đặn',
+    'Khắc phục: ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = 0,005, autovacuum_vacuum_threshold = 10000) cho bảng lớn, làm giảm ngưỡng kích hoạt xuống khoảng 5 triệu dead tuple',
+    'VACUUM FULL chạy hàng ngày là cách duy nhất, autovacuum không dùng được với bảng lớn'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Bảng lớn dễ bỏ qua autovacuum vì ngưỡng scale_factor tính theo tỷ lệ; cần tune ngưỡng cho bảng lớn.**
+
+### Tóm tắt
+**Dead tuple** là phiên bản dòng cũ chưa được dọn sau UPDATE/DELETE. **Bloat** là tình huống bảng và index phình ra, chiếm nhiều đĩa hơn cần thiết, làm truy vấn chậm vì phải quét nhiều trang hơn. **Autovacuum** là quy trình nền tự động dọn dead tuple và cập nhật thống kê.
+
+### Vì sao đúng
+- **Ngưỡng mặc định cao với bảng lớn**: công thức là dead tuple > 50 + 0,2 × tổng số hàng. Với 1 tỷ hàng thì cần 200 triệu dead tuple mới kích hoạt autovacuum. Với 1 triệu dead tuple/ngày, đó là khoảng 200 ngày mới dọn một lần — bảng đã bloat nghiêm trọng từ lâu.
+- **Tune riêng cho bảng lớn**: dùng {{ALTER TABLE orders SET (autovacuum_vacuum_scale_factor = 0,005, autovacuum_vacuum_threshold = 10000)}} → ngưỡng nằm khoảng 10.000 + 0,005 × 1 tỷ = 5,010,000 dead tuple, autovacuum chạy khoảng mỗi 5 ngày. Điều này giúp dead tuple không tích tụ quá nhiều.
+
+### Vì sao các phương án còn lại sai
+- **Chạy theo giờ cố định**: autovacuum không chạy theo lịch cố định; nó được kích hoạt khi ngưỡng dead tuple đạt được, với cơ chế chi phí (cost-based delay) để không quá tải hệ thống.
+- **VACUUM FULL hàng ngày duy nhất**: VACUUM FULL trả lại toàn bộ không gian cho hệ điều hành nhưng khóa toàn bảng (ACCESS EXCLUSIVE), không thể chạy hàng ngày trên hệ thống vận hành. Autovacuum hoàn toàn dùng được và nên dùng với bảng lớn, chỉ cần tune ngưỡng cho phù hợp.
+
+> Senior tip: theo dõi {{pg_stat_user_tables.n_dead_tup}} và kích thước bảng so với số hàng thực. Nếu bảng lớn bị bloat, hãy giảm {{autovacuum_vacuum_scale_factor}} cho riêng bảng đó (không giảm toàn cơ sở dữ liệu để tránh quá tải I/O).`
+},
+{
+  id: 'qz-db-973',
+  topic: 'db', level: 'mid',
+  q: `Bảng 50 triệu hàng, truy vấn hay tra cứu cột status theo phép bằng (status = 'NEW'), không có truy vấn khoảng (range) hay ORDER BY trên cột này. Loại index nào phù hợp nhất?`,
+  options: [
+    'Hash index hỗ trợ cả phép bằng và truy vấn khoảng, nên là lựa chọn tối ưu cho cột này',
+    'Hash index không lưu trên bộ nhớ đệm, mất toàn bộ khi PostgreSQL khởi động lại',
+    'Hash chỉ dùng được cho cột số nguyên, không dùng được với văn bản',
+    'Hash index chỉ hỗ trợ phép bằng (=), không dùng cho ORDER BY hoặc truy vấn khoảng; nếu sau này cần truy vấn khoảng thì phải tạo thêm B-tree'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Hash index phù hợp cho tra cứu bằng duy nhất, nhưng không linh hoạt như B-tree.**
+
+### Tóm tắt
+**Hash index** là loại index chỉ hỗ trợ phép so sánh bằng (=). Nó băm giá trị cột thành mã băm rồi tra cứu trực tiếp, rất nhanh cho việc tìm một giá trị duy nhất, nhưng không biết thứ tự giá trị nên không hỗ trợ truy vấn khoảng (>, <, BETWEEN) và không hỗ trợ ORDER BY.
+
+### Vì sao đúng
+Hash index hoàn toàn đủ cho mẫu truy vấn status = 'NEW': tra cứu bằng, tốc độ cao, kích thước nhỏ gọn. Nhược điểm là nếu sau này cần truy vấn như status > 'M' hoặc ORDER BY status thì hash index không dùng được, phải tạo thêm B-tree. PostgreSQL từ phiên bản 10 đã ghi hash index vào WAL nên an toàn khi khởi động lại (không mất index như các phiên bản cũ).
+
+### Vì sao các phương án còn lại sai
+- **Hỗ trợ cả bằng và khoảng**: sai, hash chỉ hỗ trợ bằng; B-tree mới hỗ trợ cả hai.
+- **Không lưu trên bộ nhớ đệm/mất khi khởi động lại**: sai, hash index được lưu trên đĩa và ghi WAL, khởi động lại không mất.
+- **Chỉ dùng cho số nguyên**: sai, hash dùng được với văn bản và nhiều kiểu dữ liệu khác.
+
+> Senior tip: mặc dù hash nhanh cho tra cứu bằng, B-tree vẫn là lựa chọn an toàn hơn trong hầu hết trường hợp vì hỗ trợ nhiều loại truy vấn hơn. Chỉ cân nhắc hash khi bảng cực lớn, truy vấn gần như chỉ theo phép bằng, và cần index nhỏ gọn.`
+},
+{
+  id: 'qz-db-974',
+  topic: 'db', level: 'senior',
+  q: `Index: CREATE INDEX ON orders (created_at, customer_id). Truy vấn: SELECT * FROM orders WHERE created_at > '2026-01-01' ORDER BY customer_id LIMIT 20. PostgreSQL có thể dùng index này để tránh node Sort không?`,
+  options: [
+    'Có, B-tree trên hai cột trả về đã theo thứ tự customer_id, không cần Sort',
+    'Không, và không có cách khắc phục khác ngoài việc sắp xếp lại trong ứng dụng',
+    'Không: truy vấn khoảng trên cột đầu (created_at) chỉ giữ thứ tự của customer_id bên trong mỗi giá trị created_at giống nhau, nên planner phải thêm Sort; khắc phục bằng index riêng trên customer_id hoặc viết lại truy vấn',
+    'Chỉ khi cột created_at có ràng buộc NOT NULL'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Không tránh được Sort vì truy vấn khoảng trên cột đầu phá vỡ thứ tự của cột thứ hai.**
+
+### Tóm tắt
+Index B-tree tổ hợp lưu dữ liệu đã xếp theo thứ tự từng cột một: trước theo created_at, rồi trong cùng created_at theo customer_id. Khi truy vấn có điều kiện khoảng trên cột đầu, hàng thỏa điều kiện trải rộng trên nhiều giá trị created_at khác nhau, nên customer_id chỉ được sắp xếp trong phạm vi nhỏ (cùng created_at), không đủ để trả về toàn bộ kết quả theo thứ tự customer_id.
+
+### Vì sao đúng
+Planner xem xét index (created_at, customer_id): nó có thể dùng index để tìm các hàng created_at > '2026-01-01', nhưng kết quả vẫn chưa theo thứ tự customer_id trên toàn bộ, nên phải thêm node Sort để sắp xếp trước khi LIMIT 20. Cách khắc phục: tạo index riêng trên customer_id (nếu điều kiện created_at chọn lọc ít hàng) hoặc viết lại truy vấn để lọc bằng customer_id trước (ví dụ WHERE customer_id = ? ORDER BY created_at) thì index tổ hợp hiện tại dùng được và không cần Sort.
+
+### Vì sao các phương án còn lại sai
+- **B-tree hai cột trả về đã theo thứ tự customer_id**: sai, thứ tự chỉ đảm bảo khi cột đầu dùng phép bằng, không phải truy vấn khoảng.
+- **Không có cách khắc phục ngoài sắp xếp ứng dụng**: sai, có thể tạo index phù hợp hoặc đổi cách viết truy vấn.
+- **Chỉ khi created_at NOT NULL**: sai, ràng buộc NOT NULL không thay đổi vấn đề thứ tự trên cột thứ hai khi cột đầu dùng truy vấn khoảng.
+
+> Senior tip: quy tắc thiết kế index tổ hợp — cột dùng phép bằng đứng đầu, cột dùng truy vấn khoảng hoặc ORDER BY đứng sau. Luôn kiểm tra bằng {{EXPLAIN (ANALYZE, BUFFERS)}} xem có node Sort hay không.`
+},
+{
+  id: 'qz-db-975',
+  topic: 'db', level: 'senior',
+  q: `Dịch vụ lấy đơn hàng bằng SELECT ... FOR UPDATE rồi gọi API bên ngoài (khoảng 3 giây) mới commit transaction. Phát biểu nào đúng về khóa hàng?`,
+  options: [
+    'Khóa hàng từ SELECT ... FOR UPDATE chỉ được giải phóng khi transaction commit hoặc rollback, không phải ngay sau câu SELECT; transaction dài giữ khóa lâu, làm các transaction khác xếp hàng và có thể cạn connection pool',
+    'SELECT ... FOR UPDATE khóa toàn bộ bảng nên mọi truy vấn khác đều bị chặn',
+    'MVCC nên đọc không bao giờ bị khóa, SELECT ... FOR UPDATE không ảnh hưởng đến hiệu năng',
+    'Khóa hàng được giải phóng sau mỗi câu lệnh, transaction dài không ảnh hưởng đến khóa'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Khóa hàng giữ nguyên đến hết transaction, không phải sau câu SELECT.**
+
+### Tóm tắt
+**Row-level lock** (khóa hàng) là khóa trên một dòng cụ thể trong bảng. {{SELECT ... FOR UPDATE}} lấy khóa ghi trên các dòng nó trả về, ngăn các transaction khác cập nhật hoặc xóa những dòng đó cho đến khi transaction hiện tại kết thúc (commit hoặc rollback). Khóa không mở ngay sau câu SELECT, dù câu SELECT đã chạy xong.
+
+### Vì sao đúng
+Trong ví dụ, transaction giữ khóa đơn hàng trong suốt 3 giây chờ API bên ngoài. Nếu nhiều request cùng tác vụ trên cùng một đơn hàng, chúng xếp hàng chờ khóa; nếu nhiều đơn hàng khác nhau được khóa cùng lúc, nhiều connection của pool bị treo chờ → connection pool cạn kiệt, các request mới bị timeout. Đây là lỗi hiệu năng kinh điển: giao tiếp bên ngoài (API, email) nằm trong transaction database.
+
+### Vì sao các phương án còn lại sai
+- **Khóa toàn bộ bảng**: sai, SELECT ... FOR UPDATE chỉ khóa các hàng nó trả về, không phải LOCK TABLE toàn bảng.
+- **Đọc không bao giờ bị khóa**: chỉ đúng với SELECT thông thường (MVCC đọc snapshot); SELECT ... FOR UPDATE là lệnh lấy khóa ghi, có ảnh hưởng đến hiệu năng khi giữ lâu.
+- **Giải phóng sau mỗi câu lệnh**: sai, khóa hàng gắn với transaction, không gắn với câu lệnh riêng lẻ.
+
+### Cách xử lý
+Gọi API bên ngoài **ngoài** transaction (commit transaction trước, hoặc đẩy công việc vào hàng đợi/message broker), giữ transaction database càng ngắn càng tốt. Nếu cần không chờ nhau khi lấy công việc, dùng {{SELECT ... FOR UPDATE SKIP LOCKED}}.
+
+> Senior tip: quy tắc vàng — transaction database chỉ làm việc với database, không gọi API ngoài, không gửi email, không ghi file trong khi transaction còn mở. Mỗi giây transaction mở thêm là một giây các khóa hàng bị giữ và connection pool bị chiếm dụng.`
+},
+{
+  id: 'qz-db-976',
+  topic: 'db', level: 'mid',
+  q: `API báo cáo hoạt động bình thường ban ngày, nhưng request đầu tiên vào sáng hôm sau bị lỗi "connection reset by peer" hoặc timeout, sau đó lại bình thường. Nguyên nhân và xử lý là gì?`,
+  options: [
+    'Driver JDBC tự phát hiện kết nối mạng đã mất và kết nối lại ngay lập tức, không cần cấu hình',
+    'Kết nối ở trạng thái idle trong pool bị tường lửa hoặc load balancer đóng sau một thời gian không hoạt động; pool không biết, trả kết nối chết cho request đầu tiên sau khoảng nghỉ; cần đặt {{idleTimeout}} ngắn hơn thời gian chờ của thiết bị mạng và bật kiểm tra tính hợp lệ (ví dụ câu {{SELECT 1}} trước khi đưa kết nối cho ứng dụng)',
+    'Cách duy nhất là tăng {{maximumPoolSize}}',
+    'Lỗi do câu SQL sai cú pháp, phải viết lại truy vấn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Kết nối idle trong pool bị thiết bị mạng đóng, pool trả kết nối chết cho request đầu tiên.**
+
+### Tóm tắt
+**Connection pool** (bộ nhóm kết nối, ví dụ HikariCP) giữ các kết nối database sẵn sàng để tái sử dụng, tránh chi phí mở kết nối mới mỗi request. **Idle timeout** là thời gian tối đa một kết nối được phép không hoạt động trước khi pool tự đóng nó. Tường lửa hoặc load balancer giữa ứng dụng và database cũng thường tự đóng kết nối TCP nếu không có dữ liệu đi qua sau một thời gian (ví dụ 30 phút).
+
+### Vì sao đúng
+Buổi chiều dem, ứng dụng ít request, một số kết nối trong pool không dùng qua đêm. Tường lửa đóng các kết nối đó. Sáng hôm sau, request đầu tiên nhận một kết nối đã chết từ pool, cố gửi query → lỗi "connection reset by peer" hoặc timeout đến khi pool phát hiện và mở kết nối mới. Các request sau thì bình thường vì pool đã thay thế kết nối chết.
+
+### Vì sao các phương án còn lại sai
+- **Driver tự phát hiện và kết nối lại**: driver JDBC không tự biết kết nối TCP đã bị tường lửa đóng trừ khi ứng dụng thử dùng và nhận lỗi; cần cấu hình kiểm tra (validation query) trước khi cho ứng dụng dùng kết nối.
+- **Tăng maximumPoolSize duy nhất**: không giải quyết vấn đề kết nối chết, chỉ có thêm kết nối có thể cũng bị đóng khi idle.
+- **Lỗi sai cú pháp SQL**: câu SQL không đổi thì không bị sai cú pháp do thời gian điểm.
+
+### Cách xử lý
+Đặt {{idleTimeout}} (ví dụ 30 giây) ngắn hơn thời gian ngắt kết nối của tường lửa/load balancer, và bật kiểm tra tính hợp lệ trước khi đưa kết nối cho ứng dụng (validation query như {{SELECT 1}}, hoặc validationTimeout trong HikariCP). Pool sẽ loại kết nối chết và lấy kết nối mới trước khi giao cho ứng dụng.
+
+> Senior tip: theo dõi metric {{hikaricp_connections_pending}}; nếu pending burst vào sáng sớm (sau thời gian không hoạt động) là dấu hiệu kết nối idle bị đóng. Viết câu validation query bằng tiếng Anh trong cấu hình thực tế, ví dụ {{SELECT 1}}.`
+},
+{
+  id: 'qz-db-977',
+  topic: 'db', level: 'mid',
+  q: `Dùng {{SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED}} trên PostgreSQL. Điều gì xảy ra?`,
+  options: [
+    'PostgreSQL báo lỗi ngay khi bắt đầu transaction',
+    'PostgreSQL không có mức {{READ UNCOMMITTED}}; yêu cầu bị coi là {{READ COMMITTED}} (mỗi câu lệnh đọc ảnh hiện tại commit mới nhất)',
+    'Đọc được dữ liệu chưa commit của transaction khác (dirty read)',
+    'Tự động nâng lên {{SERIALIZABLE}} vì {{READ UNCOMMITTED}} không an toàn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: PostgreSQL coi READ UNCOMMITTED là READ COMMITTED, không cho dirty read.**
+
+### Tóm tắt
+**Dirty read** là đọc được dữ liệu của transaction khác chưa commit; nếu transaction đó rollback, dữ liệu bạn đọc sẽ không bao giờ tồn tại. Hầu hết các cơ sở dữ liệu hiện đại tránh dirty read vì dễ gây sai lệch nghiệp vụ. PostgreSQL không hỗ trợ dirty read ở bất kỳ mức isolation nào.
+
+### Vì sao đúng
+PostgreSQL chỉ triển khai các mức READ COMMITTED, REPEATABLE READ và SERIALIZABLE. Nếu ứng dụng yêu cầu READ UNCOMMITTED, PostgreSQL không báo lỗi mà tự động coi là READ COMMITTED: mỗi câu lệnh đọc thấy ảnh hiện tại (snapshot) của dữ liệu đã commit tại thời điểm câu lệnh bắt đầu. Do đó không bao giờ đọc được dữ liệu chưa commit.
+
+### Vì sao các phương án còn lại sai
+- **Báo lỗi ngay**: PostgreSQL chấp nhận cú pháp READ UNCOMMITTED nhưng áp dụng hành vi READ COMMITTED.
+- **Đọc dữ liệu chưa commit**: PostgreSQL không cho dirty read, cần cấu hình đặc biệt của cơ sở dữ liệu khác mới có.
+- **Nâng lên SERIALIZABLE**: PostgreSQL không tự động chuyển mức isolation nào cả, áp dụng đúng mức yêu cầu (được ánh xạ sang READ COMMITTED).
+
+> Senior tip: khi viết code di giữa nhiều cơ sở dữ liệu (PostgreSQL, MySQL, SQL Server...), đừng giả định READ UNCOMMITTED hoạt động giống nhau. PostgreSQL luôn đọc dữ liệu đã commit, nên hãy thiết kế ứng dụng dựa trên tính chất đó.`
+},
+{
+  id: 'qz-db-978',
+  topic: 'db', level: 'mid',
+  q: `Sau khi bulk INSERT 50 triệu hàng vào bảng trước đó gần rỗng, các truy vấn mới chạy chậm và kế hoạch thực thi kỳ cục (planner ước tính sai số hàng). Cách xử lý đúng là gì?`,
+  options: [
+    'Chạy {{VACUUM ANALYZE}} để cập nhật thống kê (số hàng, phân bố giá trị) dùng cho planner chọn kế hoạch chính xác',
+    '{{VACUUM}} chỉ dọn bản ghi chết, không liên quan đến thống kê; planner tự động biết số hàng sau mỗi INSERT',
+    'Chỉ cần {{REINDEX}} toàn bộ bảng',
+    'PostgreSQL cập nhật thống kê ngay sau mỗi INSERT, không cần can thiệp'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Chạy VACUUM ANALYZE để cập nhật thống kê cho planner.**
+
+### Tóm tắt
+**Planner** là bộ phận của PostgreSQL quyết định cách thực thi một truy vấn (dùng index hay quét bảng, join theo cách nào...). Nó dựa vào **thống kê** lưu trong bảng hệ thống {{pg_statistic}}: số hàng (reltuples), giá trị phổ biến nhất, phân bố giá trị trong từng cột. Nếu thống kê cũ, planner có thể chọn kế hoạch kém (ví dụ quét toàn bộ 50 triệu hàng thay vì dùng index).
+
+### Vì sao đúng
+Sau bulk INSERT 50 triệu hàng, thống kê cũ còn ghi bảng gần rỗng, planner giảm đánh giá số hàng và chọn kế hoạch không hiệu quả. {{VACUUM ANALYZE}} đồng thời dọn bản ghi chết và gọi {{ANALYZE}} quét mẫu dữ liệu để cập nhật thống kê. Planner sau đó có ước tính chính xác, chọn index hoặc join phù hợp. Autovacuum cũng chạy analyze định kỳ nhưng sau bulk load lớn nên chạy thủ công để ngay lập tức khắc phục.
+
+### Vì sao các phương án còn lại sai
+- **VACUUM chỉ dọn bản ghi chết, planner tự biết số hàng**: sai, VACUUM không tự cập nhật thống kê chi tiết cho planner trừ khi đi kèm ANALYZE; planner không tự động biết số hàng sau mỗi INSERT lớn.
+- **Chỉ cần REINDEX**: REINDEX rebuild index, không cập nhật thống kê của bảng, không giúp planner chọn kế hoạch tốt hơn cho truy vấn hiện tại.
+- **Cập nhật thống kê ngay sau mỗi INSERT**: PostgreSQL cập nhật thống kê theo cách tiếp cận khi autovacuum chạy hoặc khi bạn gọi ANALYZE, không phải ngay sau mỗi INSERT.
+
+> Senior tip: sau mỗi thao tác tải lớn (bulk INSERT, UPDATE hàng loạt), hãy chạy {{ANALYZE}} hoặc {{VACUUM ANALYZE}} cho bảng đó. Theo dõi {{last_autovacuum}} và {{last_analyze}} trong {{pg_stat_user_tables}} để biết bảng nào thống kê đã lỗi thời.`
+},
+{
+  id: 'qz-db-979',
+  topic: 'db', level: 'senior', multi: true,
+  q: `Ba lỗi thường gặp khi tranh chấp dữ liệu: "deadlock detected" ({{SQLSTATE 40P01}}), "could not obtain lock on row" ({{SQLSTATE 55P03}}), "could not serialize access" ({{SQLSTATE 40001}}). Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{40P01}} deadlock: hai transaction khóa tài nguyên lẫn nhau tạo thành vòng chờ; PostgreSQL phát hiện và abort một transaction, ứng dụng phải bắt lỗi và retry trong transaction mới',
+    '{{40001}} serialization failure có thể xảy ra ở {{READ COMMITTED}} chỉ vì đọc dữ liệu cũ',
+    '{{55P03}}: xảy ra với {{FOR UPDATE NOWAIT}} khi không lấy được khóa ngay lập tức, PostgreSQL báo lỗi thay vì chờ (còn {{SKIP LOCKED}} thì bỏ qua hàng đang bị khóa, không báo lỗi)',
+    'Deadlock tự giải quyết sau một thời gian chờ, ứng dụng không cần làm gì gì'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 40P01 là deadlock cần retry; 55P03 là không muốn chờ khóa.**
+
+### Tóm tắt
+Khi nhiều transaction cùng truy cập cùng dữ liệu, PostgreSQL có thể báo ba lỗi khác nhau tùy kiểu xung đột: deadlock (vòng chờ khóa), lock not available (không muốn chờ), và serialization failure (xung đột mức SERIALIZABLE/REPEATABLE READ). Ứng dụng cần phân biệt để xử lý đúng (retry hay bỏ qua).
+
+### Vì sao đúng
+- **40P01 deadlock**: T1 giữ khóa A chờ B, T2 giữ khóa B chờ A → vòng chờ không bao giờ gỡ. PostgreSQL phát hiện sau {{deadlock_timeout}} (mặc định 1 giây) và abort một transaction với lỗi 40P01. Ứng dụng phải bắt lỗi và retry toàn bộ nghiệp vụ trong transaction mới.
+- **55P03**: câu {{SELECT ... FOR UPDATE NOWAIT}} khi không lấy được khóa ngay lập tức thì báo lỗi 55P03 thay vì chờ (còn {{SKIP LOCKED}} thì bỏ qua hàng đang bị khóa, không báo lỗi). Thích hợp cho hàng đợi công việc: worker không muốn xếp hàng chờ một hàng đang được khác xử lý.
+
+### Vì sao các phương án còn lại sai
+- **40001 ở READ COMMITTED chỉ vì đọc cũ**: sai, 40001 xảy ra ở mức {{REPEATABLE READ}} hoặc {{SERIALIZABLE}} khi có xung đột ghi (hoặc xung đột đọc-ghi ở SERIALIZABLE), không phải chỉ đọc ở {{READ COMMITTED}}.
+- **Deadlock tự giải quyết**: sai, vòng chờ khóa không bao giờ gỡ tự nhiên; nếu không có cơ chế phát hiện của database các transaction sẽ treo mãi. Phát hiện xong abort một bên, ứng dụng phải retry.
+
+> Senior tip: luôn bọc vòng retry ngoài transaction (ví dụ Spring Retry quanh method {{@Transactional}}), không bao giờ retry trong transaction cũ đã bị đánh dấu abort. Giới hạn số lần retry để tránh vòng lặp vô hạn khi tranh chấp thực sự cao.`
+},
+{
+  id: 'qz-db-980',
+  topic: 'db', level: 'mid',
+  q: `HikariCP có {{maximumPoolSize = 20}}. Thuộc tính {{minimumIdle}} (mặc định bằng {{maximumPoolSize}}) có ý nghĩa gì và nên chú ý gì?`,
+  options: [
+    '{{minimumIdle}} là số request tối thiểu được phép chờ trong hàng pool',
+    '{{minimumIdle}} chỉ có ý nghĩa khi cơ sở dữ liệu đang khởi động lại',
+    '{{minimumIdle}} không ảnh hưởng đến số kết nối thực tế của pool',
+    '{{minimumIdle}} giữ số kết nối luôn mở ngay cả khi không có request (mặc định bằng {{maximumPoolSize}} = 20); với tải biến động nên đặt {{minimumIdle}} thấp hơn (ví dụ 5-10) để không giữ thừa kết nối cơ sở dữ liệu khi idle'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: minimumIdle giữ số kết nối đang chờ (idle) sẵn sàng; đặt cao khi ít request thì giữ thừa kết nối database.**
+
+### Tóm tắt
+**minimumIdle** là số kết nối tối thiểu HikariCP cố gắng giữ trong pool ngay cả khi không có request nào. Mặc định nó bằng {{maximumPoolSize}}. Những kết nối này vẫn đóng vai trò kết nối database thực tế, chiếm tài nguyên database và connection pool ngay cả khi không làm gì.
+
+### Vì sao đúng
+Với maximumPoolSize = 20 và minimumIdle = 20, pool luôn mở 20 kết nối đến database cho dù lúc đó không có request. Ứng dụng có tải biến động (ví dụ ít người truy cập ban đêm) thì giữ 20 kết nối dormant là lãng phí tài nguyên database. Nên đặt minimumIdle thấp hơn (ví dụ 5-10), pool sẽ thu nhỏ số kết nối idle về mức đó khi ít request, nhưng vẫn có thể mở thêm lên đến maximumPoolSize khi tải cao.
+
+### Vì sao các phương án còn lại sai
+- **Số request tối thiểu chờ trong hàng**: sai, minimumIdle là số kết nối database, không phải số request chờ.
+- **Chỉ ý nghĩa khi database khởi động lại**: sai, minimumIdle hoạt động liên tục trong suốt vòng đời ứng dụng.
+- **Không ảnh hưởng số kết nối thực tế**: sai, nó ảnh hưởng trực tiếp: số kết nối ít nhất luôn mở đến database.
+
+> Senior tip: theo dõi {{hikaricp_connections_pending}} (số request đang chờ lấy kết nối). Nếu pending bằng 0 và connection ít thì minimumIdle có thể giảm; nếu pending thường > 0 trong khi CPU database còn trống, có thể tăng maximumPoolSize. Đặt theo khả năng xử lý của database, không theo số luồng ứng dụng.`
+},
 {
   id: 'qz-api-116',
   topic: 'api', level: 'lead',
