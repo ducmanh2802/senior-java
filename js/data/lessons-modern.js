@@ -8104,6 +8104,558 @@ class DailyReport {
   ],
   related: ['modern-001', 'modern-027'],
   tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'PriorityQueue', 'top-N', 'hiệu suất'],
+},
+{
+  id: 'lesson-modern-030',
+  track: 'modern',
+  order: 30,
+  title: 'Kết quả phê duyệt chi phí nhiều cấp bằng sealed interface + record + switch pattern matching (Java 21), thay cho ném exception',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Mô hình hoá kết quả phê duyệt chi phí (đã duyệt / chờ cấp 1 / chờ cấp 2 / từ chối) bằng sealed interface + record, mỗi biến thể mang dữ liệu khác nhau',
+    'Dùng switch expression pattern matching Java 21 để destructure từng biến thể, compiler kiểm tra exhaustive',
+    'Dùng guard when (số tiền lớn cần duyệt cấp cao hơn) và xử lý null tường minh',
+    'Phân biệt khi dùng Result (kết quả nghiệp vụ dự kiến) và exception (lỗi kỹ thuật bất thường)',
+  ],
+  body: `**Tóm tắt:** Khi phê duyệt phiếu chi, kết quả chỉ có một trong một số dạng xác định: đã duyệt, chờ cấp 1 (thiếu hồ sơ), chờ cấp 2 (vượt ngân sách phòng ban, cần giám đốc duyệt), hoặc từ chối (có lý do). Đây là "một trong vài dạng, mỗi dạng mang dữ liệu khác nhau" — mô hình bằng sealed interface + record + pattern matching switch (Java 21) thay cho chuỗi if-else hay ném exception. Compiler kiểm tra exhaustive: thêm biến thể mới mà quên xử lý ở switch là lỗi biên dịch, không rơi vào bug runtime. Bài này viết mô hình phê duyệt chi phí từng cấp, xử lý từng biến thể để xác định hành động kế tiếp (hoàn tất chi, yêu cầu bổ sung, trình giám đốc, gửi email từ chối), và không ném exception cho kết quả nghiệp vụ dự kiến.
+
+### Vì sao kết quả phê duyệt không nên là exception
+Exception dùng cho trường hợp bất ngờ, ngoài dự kiến (mất kết nối DB, file không tìm thấy, lỗi lập trình). Kết quả của quy trình phê duyệt — được duyệt hay bị từ chối — là kết quả dự kiến, có thể xảy ra thường xuyên. Ném exception cho "từ chối phiếu" thì bắt exception phải lăn qua nhiều tầng, người gọi dễ quên catch làm request crash, và mã khó đọc. Với sealed interface, hàm xử lý phiếu trả về ExpenseResult (kiểu đóng). Nếu dùng switch exhaustive thì người gọi buộc phải xử lý mọi biến thể; nếu dùng if-else thì phải tự kiểm tra từng biến thể, vì if-else không có kiểm tra exhaustiveness. Không có exception ẩn, không có crash ngầm.
+
+### Mô hình bằng sealed interface và record
+Khai báo hiérarchie đóng:
+
+~~~java
+sealed interface ExpenseResult permits Approved, PendingLevel1, PendingLevel2, Rejected {}
+
+record Approved(long amountCents, String approvedBy, java.time.LocalDate approvedAt) implements ExpenseResult {}
+
+record PendingLevel1(String missingDocument) implements ExpenseResult {}
+
+record PendingLevel2(String approverName, long thresholdCents, long amountCents) implements ExpenseResult {}
+
+record Rejected(List<String> reasons) implements ExpenseResult {}
+~~~
+
+- {{sealed interface ... permits ...}}: chỉ các loại liệt kê được phép implements. Compiler biết danh sách đóng.
+- Mỗi biến thể là {{record}} bất biến, tự sinh equals/hashCode/toString, mang dữ liệu khác nhau: Approved có số tiền/người duyệt/ngày duyệt, PendingLevel1 có thiếu hồ sơ gì, PendingLevel2 có tên người duyệt cấp 2/ngưỡng phòng ban/số tiền, Rejected có danh sách lý do.
+- Record là {{final}} mặc định, thỏa mãn quy tắc subtype của sealed phải là final/sealed/non-sealed.
+
+### Switch expression pattern matching xử lý từng biến thể
+Java 21 cho phép switch destructure record và kiểm tra exhaustive:
+
+~~~java
+String nextAction(ExpenseResult r) {
+    return switch (r) {
+        case Approved a when a.amountCents() >= 1_000_000_000L ->
+            "DUYỆT QUẢN LÝ CAO CẤP: 1 tỷ cent, tức 10 tỷ đồng bởi " + a.approvedBy();
+        case Approved a ->
+            "HOÀN TẤT CHI: số tiền " + a.amountCents() + ", duyệt bởi " + a.approvedBy() + " vào " + a.approvedAt();
+        case PendingLevel2 p when p.amountCents() >= p.thresholdCents() ->
+            "TRÌNH GIÁM ĐỐC DUYỆT: số tiền " + p.amountCents() + " vượt ngân sách phòng ban " + p.thresholdCents() + ", cần " + p.approverName();
+        case PendingLevel2 p ->
+            "CHỜ TRƯỜNG PHÒNG DUYỆT: số tiền " + p.amountCents() + ", cần " + p.approverName() + " duyệt";
+        case PendingLevel1 p ->
+            "YÊU CẦU BỔ SUNG: " + p.missingDocument();
+        case Rejected r ->
+            "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", r.reasons());
+    };
 }
+~~~
+
+- {{case Approved a}} vừa kiểm tra kiểu vừa destructure field, không cần cast.
+- Guard {{a.amountCents() >= 1_000_000_000L}} (1 tỷ cent, tức 10 tỷ đồng) thêm điều kiện: số lớn cần duyệt quản lý cao cấp. Nếu guard sai, Java xét nhánh {{Approved}} chung phía sau.
+- Vì {{ExpenseResult}} sealed và các nhánh phủ hết 4 biến thể ({{
+case Approved a}}, {{case PendingLevel2 p}}, {{case PendingLevel1 p}}, {{case Rejected r}}),
+không cần {{default}}. Thêm biến thể mới vào {{permits}} thì mọi switch thiếu case lỗi biên dịch — compiler dẫn đường sửa.
+
+### Guard when và null
+Guard {{when}} gắn điều kiện boolean vào case, chỉ match khi đúng. Ví dụ tách nhỏ hơn:
+
+~~~java
+case PendingLevel2 p when p.amountCents() >= p.thresholdCents() -> "TRÌNH GIÁM ĐỐC DUYỆT";
+case PendingLevel2 p -> "CHỜ TRƯỜNG PHÒNG DUYỆT";
+~~~
+
+- Thứ tự case quan trọng: case có guard (số lớn vượt ngân sách) phải ở trước case {{PendingLevel2}} chung, nếu không nhánh sau bị dominated (lỗi biên dịch).
+- Nếu input có thể null, thêm {{case null -> "KHÔNG XÁC ĐỊNH"}} (Java 21) hoặc kiểm tra trước. Selector null không match case kiểu nào, ném {{NullPointerException}} nếu không có nhánh null. Trong bản Java 17 của bài tập, cùng kỷ luật đó viết thành {{if (r == null)}} ở dòng đầu tiên của chuỗi {{instanceof}}.
+
+### Exhaustiveness: compiler là lưới an toàn
+Khi team thêm biến thể {{ManualReview}} vào {{permits}}, mọi switch thiếu case {{ManualReview}} lỗi build ngay. Không giống if-else có nhánh {{else}} chung nuốt im lặng — đó là cách lỗi lẹn vào production. Đây là lợi ích lớn nhất của sealed so với enum (không gắn dữ liệu linh hoạt) và Visitor pattern (nhiều boilerplate).
+
+### Ví dụ đời thực: phê duyệt chi phí tại công ty
+Một công ty xử lý khoảng 3.000 phiếu chi/tháng. Cũ: service dùng chuỗi {{if (r instanceof Approved)}} ... {{else}} rải rác ở 4 module (tính phí, hiển thị, hoàn tiền, báo cáo). Thêm biến thể {{RequiresDirector}} vào module tính phí nhưng quên cập nhật module hoàn tiền → 1.200 phiếu bị gán nhánh else, hoàn tiền sai, đối soát lệch 200 triệu đồng trong 2 tuần. Sau refactor sang sealed + switch exhaustive: thêm {{RequiresDirector}} vào {{permits}}, 4 module đồng loạt lỗi build, dev phải bổ sung case. Sau khi deploy, số phiếu xử lý sai nhánh giảm về 0, thời gian thêm biến thể mới từ nửa ngày dò tay xuống 20 phút theo gợi ý compiler.
+
+### Pitfall
+- Đặt {{default}} trên switch của sealed type kín: tắt kiểm tra exhaustive, biến thể mới lọt vào default im lặng.
+- Thứ tự case: pattern tổng quát đứng trước pattern cụ thể sẽ bị dominated (lỗi biên dịch).
+- Quên {{case null}}: input null ném {{NullPointerException}} nếu selector có thể null.
+- Sealed chỉ có giá trị khi mọi module biên dịch lại cùng nhau; ở ranh giới API/service khác vẫn cần xử lý giá trị lạ runtime.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: sealed interface là gì và permits làm gì; record và sealed khác nhau thế nào; switch pattern matching destructure ra sao; exhaustiveness đảm bảo gì và khi thêm biến thể mới thì sao; guard when dùng cho mục đích gì; case null xử lý thế nào; tại sao không đặt default trên sealed kín; khi nào dùng sealed và khi nào tránh; so sánh với enum, Visitor pattern, if-else. Bài tập dưới đây (biên dịch Java 17) bắt bạn viết method xử lý từng biến thể phê duyệt chi phí bằng instanceof pattern.`,
+  exercises: [
+    {
+      title: 'Xử lý từng biến thể kết quả phê duyệt chi phí (guard số lớn và null)',
+      prompt: 'Cho các record và sealed interface ExpenseResult đã khai báo sẵn trong starter (Approved, PendingLevel1, PendingLevel2, Rejected). Viết static String nextAction(ExpenseResult r) trả về hành động kế tiếp:\n- null: ném NullPointerException.\n- Approved và amountCents >= 1_000_000_000: "DUYỆT QUẢN LÝ CAO CẤP: số tiền " + amountCents + " bởi " + approvedBy.\n- Approved khác: "HOÀN TẤT CHI: số tiền " + amountCents + ", duyệt bởi " + approvedBy + " vào " + approvedAt.\n- PendingLevel2 và amountCents >= thresholdCents: "TRÌNH GIÁM ĐỐC DUYỆT: số tiền " + amountCents + ", vượt ngân sách phòng ban " + thresholdCents + ", cần " + approverName + " duyệt".\n- PendingLevel2 khác: "CHỜ TRƯỜNG PHÒNG DUYỆT: số tiền " + amountCents + ", cần " + approverName + " duyệt".\n- PendingLevel1: "YÊU CẦU BỔ SUNG: " + missingDocument.\n- Rejected: "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", reasons).\nDùng chuỗi instanceof pattern (Java 17), không dùng switch expression matching. Xử lý đầy đủ 4 biến thể và null. Không dùng default nuốt case trên sealed kín.',
+      starter: `import java.util.List;
+import java.time.LocalDate;
+
+sealed interface ExpenseResult permits Approved, PendingLevel1, PendingLevel2, Rejected {}
+
+record Approved(long amountCents, String approvedBy, LocalDate approvedAt) implements ExpenseResult {}
+
+record PendingLevel1(String missingDocument) implements ExpenseResult {}
+
+record PendingLevel2(String approverName, long thresholdCents, long amountCents) implements ExpenseResult {}
+
+record Rejected(List<String> reasons) implements ExpenseResult {}
+
+class ExpenseProcessor {
+    static String nextAction(ExpenseResult r) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("approved qua 1 ty duyet quan ly cao cap", () -> {
+            eq("DUYỆT QUẢN LÝ CAO CẤP: số tiền 1200000000 bởi Nguyễn Văn A",
+                ExpenseProcessor.nextAction(new Approved(1_200_000_000L, "Nguyễn Văn A", java.time.LocalDate.of(2024, 3, 10))));
+        });
+        check("approved duoi 1 ty hoan tat chi", () -> {
+            eq("HOÀN TẤT CHI: số tiền 500000000, duyệt bởi Trần Thị B vào 2024-03-10",
+                ExpenseProcessor.nextAction(new Approved(500_000_000L, "Trần Thị B", java.time.LocalDate.of(2024, 3, 10))));
+        });
+        check("pending level 2 vuot ngan sach trinh giam doc", () -> {
+            eq("TRÌNH GIÁM ĐỐC DUYỆT: số tiền 800000000, vượt ngân sách phòng ban 500000000, cần Lê Văn C duyệt",
+                ExpenseProcessor.nextAction(new PendingLevel2("Lê Văn C", 500_000_000L, 800_000_000L)));
+        });
+        check("pending level 2 duoi ngan sach cho phong duyet", () -> {
+            eq("CHỜ TRƯỜNG PHÒNG DUYỆT: số tiền 300000000, cần Lê Văn C duyệt",
+                ExpenseProcessor.nextAction(new PendingLevel2("Lê Văn C", 500_000_000L, 300_000_000L)));
+        });
+        check("pending level 1 yeu cau bo sung", () -> {
+            eq("YÊU CẦU BỔ SUNG: Hóa đơn điện",
+                ExpenseProcessor.nextAction(new PendingLevel1("Hóa đơn điện")));
+        });
+        check("rejected gui email ly do", () -> {
+            eq("GỬI EMAIL TỪ CHOÍ: lý do Không đủ chứng từ, Nội dung không rõ",
+                ExpenseProcessor.nextAction(new Rejected(java.util.List.of("Không đủ chứng từ", "Nội dung không rõ"))));
+        });
+        check("null nem NullPointerException", () -> {
+            try { ExpenseProcessor.nextAction(null); throw new AssertionError("mong doi NPE"); }
+            catch (NullPointerException expected) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.List;
+import java.time.LocalDate;
+
+sealed interface ExpenseResult permits Approved, PendingLevel1, PendingLevel2, Rejected {}
+
+record Approved(long amountCents, String approvedBy, LocalDate approvedAt) implements ExpenseResult {}
+
+record PendingLevel1(String missingDocument) implements ExpenseResult {}
+
+record PendingLevel2(String approverName, long thresholdCents, long amountCents) implements ExpenseResult {}
+
+record Rejected(List<String> reasons) implements ExpenseResult {}
+
+class ExpenseProcessor {
+    static String nextAction(ExpenseResult r) {
+        if (r == null) throw new NullPointerException("ExpenseResult không được null");
+        if (r instanceof Approved a && a.amountCents() >= 1_000_000_000L) {
+            return "DUYỆT QUẢN LÝ CAO CẤP: số tiền " + a.amountCents() + " bởi " + a.approvedBy();
+        }
+        if (r instanceof Approved a) {
+            return "HOÀN TẤT CHI: số tiền " + a.amountCents() + ", duyệt bởi " + a.approvedBy() + " vào " + a.approvedAt();
+        }
+        if (r instanceof PendingLevel2 p && p.amountCents() >= p.thresholdCents()) {
+            return "TRÌNH GIÁM ĐỐC DUYỆT: số tiền " + p.amountCents() + ", vượt ngân sách phòng ban " + p.thresholdCents() + ", cần " + p.approverName() + " duyệt";
+        }
+        if (r instanceof PendingLevel2 p) {
+            return "CHỜ TRƯỜNG PHÒNG DUYỆT: số tiền " + p.amountCents() + ", cần " + p.approverName() + " duyệt";
+        }
+        if (r instanceof PendingLevel1 p) {
+            return "YÊU CẦU BỔ SUNG: " + p.missingDocument();
+        }
+        if (r instanceof Rejected rej) {
+            return "GỬI EMAIL TỪ CHOÍ: lý do " + String.join(", ", rej.reasons());
+        }
+        throw new AssertionError("Loại không được phép: " + r.getClass());
+    }
+}`,
+      hints: [
+        'Dòng đầu tiên của nextAction phải là kiểm tra null tường minh, vì instanceof với null luôn false nên null sẽ rơi thẳng xuống cuối hàm.',
+        'Pattern matching cho biến đã khớp kiểu: viết if (r instanceof Approved a) rồi dùng ngay a.amountCents() mà không cần cast.',
+        'Nhánh Approved có guard (số lớn vượt một tỷ) phải đặt trước nhánh Approved chung, nếu không bị dominated.',
+      ],
+      explain: `Chuỗi instanceof ở Java 17 mô phỏng đúng kỷ luật thứ tự của switch pattern Java 21: null tường minh ở đầu, từng biến thể hẹp được xét theo thứ tự, và chốt cuối ném AssertionError thay vì trả giá trị mặc định lặng lẽ. Điểm khác biệt đáng nhớ: với instanceof, null tự động trượt qua mọi nhánh; còn switch pattern selector null sẽ ném NullPointerException nếu thiếu case null. Nhờ vậy caller xử lý kết quả bằng dữ liệu thay vì try/catch, và không tốn stack trace cho kết quả nghiệp vụ dự kiến.
+
+Lỗi hay gặp: quên kiểm tra null làm null rơi xuống AssertionError với thông báo sai bản chất; đặt nhánh Approved chung trước nhánh guard số lớn khiến nhánh guard không bao giờ tới được; và dùng switch expression (cần Java 21) trong khi bài compile Java 17.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao kết quả phê duyệt chi phí (duyệt/từ chối/chờ) không nên dùng ném exception?',
+      options: [
+        'Vì exception chạy nhanh hơn switch',
+        'Vì đây là kết quả dự kiến, xảy ra thường xuyên; exception phải lăn qua nhiều tầng và dễ quên catch làm crash',
+        'Vì exception không thể mang dữ liệu lý do từ chối',
+        'Vì compiler không kiểm tra exception',
+      ],
+      answer: 1,
+      explain: 'Kết quả duyệt/từ chối/chờ là dự kiến, xảy ra thường xuyên. Ném exception buộc call stack lăn qua nhiều tầng để bắt, người gọi dễ quên catch gây crash, và làm code khó đọc. Sealed interface trả kết quả rõ ràng, người gọi xử lý mọi biến thể một cách tường minh.',
+    },
+    {
+      q: 'Với sealed interface + switch exhaustive, thêm biến thể mới vào permits thì điều gì xảy ra?',
+      options: [
+        'Chương trình vẫn chạy, biến thể mới rơi vào nhánh default',
+        'Mọi switch thiếu case biến thể mới đều lỗi biên dịch, buộc cập nhật trước khi deploy',
+        'Chỉ switch đầu tiên bị lỗi, các switch khác không ảnh hưởng',
+        'Compiler tự thêm case cho biến thể mới',
+      ],
+      answer: 1,
+      explain: 'Exhaustiveness nghĩa là compiler biết mọi subtype của sealed type. Thêm biến thể mới vào permits, mọi switch không có case cho nó (và không có default) sẽ lỗi biên dịch, nên lỗi được phát hiện sớm thay vì lẹn vào production.',
+    },
+    {
+      q: 'Guard when trong switch pattern matching dùng để làm gì?',
+      options: [
+        'Bắt exception khi case không khớp',
+        'Thêm điều kiện boolean vào case, chỉ match khi điều kiện đúng',
+        'Thay thế case default',
+        'Ép kiểu tự động cho record',
+      ],
+      answer: 1,
+      explain: 'Guard when gắn một biểu thức boolean vào case; case chỉ match khi kiểu khớp và guard đúng. Ví dụ case PendingLevel2 p when amountCents >= thresholdCents chỉ xử lý phiếu vượt ngân sách phòng ban cần giám đốc.',
+    },
+    {
+      q: 'Khi nào NÊN tránh dùng sealed interface?',
+      options: [
+        'Khi tập biến thể cố định do team kiểm soát',
+        'Khi tập loại mở, plugin/bên thứ ba có thể thêm kiểu mới',
+        'Khi nhiều tầng cần xử lý khác nhau',
+        'Khi muốn compiler kiểm tra exhaustive',
+      ],
+      answer: 1,
+      explain: 'Sealed chặn việc thêm subtype từ bên ngoài, nên không phù hợp khi domain mở cho plugin hoặc đối tác thứ ba thêm kiểu mới. Trong trường hợp đó hãy dùng interface thường (cân nhắc non-sealed nếu cần kiểm soát).',
+    },
+  ],
+  related: ['modern-032'],
+  tags: ['sealed', 'record', 'pattern matching', 'switch', 'exhaustive', 'Java 21', 'domain model'],
+},
+{
+  id: 'lesson-modern-031',
+  track: 'modern',
+  order: 31,
+  title: 'Hợp nhất báo cáo từ hai cổng thanh toán bằng Stream.concat, groupingBy + partitioningBy + teering, và khi stream chậm hơn vòng for',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hợp nhất hai luồng giao dịch từ cổng thanh toán A và B bằng Stream.concat, gán nhãn nguồn cho mỗi dòng',
+    'Nhóm theo cổng và ngày bằng groupingBy, tính số giao dịch + tổng tiền trong một lượt bằng teering, không tạo danh sách trung gian',
+    'Phân loại thành công/lỗi bằng partitioningBy (cả hai key luôn có mặt) và lồng vào groupingBy theo ngày',
+    'Phân tích khi stream chậm hơn vòng for: nguồn chỉ đọc được một lần phải vật chất hoá nếu cần duyệt lại, chi phí pipeline dữ liệu nhỏ gọi lặp, boxing đối tượng Long',
+  ],
+  body: `**Tóm tắt:** Một hệ thống thanh toán nhận giao dịch từ hai cổng (cổng A và cổng B), mỗi cổng sinh ra một danh sách giao dịch riêng. Báo cáo cần hợp nhất hai nguồn, nhóm theo cổng và ngày, tính số giao dịch + tổng tiền, và phân loại thành công/lỗi. Stream.concat hợp nhất hai luồng thành một, groupingBy(cổng, ngày) với downstream teering tính hai chỉ số trong một lượt duyệt không tạo danh sách trung gian, partitioningBy(Tx::ok) luôn trả đủ hai key true/false. Nhưng stream không phải lúc nào cũng nhanh: nguồn chỉ đọc được một lần (nếu cần tính hai báo cáo khác nhau từ cùng nguồn thì phải vật chất hoá bằng toList), dữ liệu nhỏ gọi liên tục trên đường nóng tốn chi phí dựng pipeline, và Stream<Long> box mỗi số thành đối tượng. Bài này viết báo cáo thật từ hai cổng, rồi phân tích khi nào vòng for thắng stream.
+
+### Hợp nhất hai cổng bằng Stream.concat
+Mỗi giao dịch:
+
+~~~java
+record Tx(String gateway, java.time.LocalDate date, long amountCents, boolean ok) {}
+record TxStats(long count, long totalCents) {}
+~~~
+
+Hai cổng cung cấp danh sách riêng:
+
+~~~java
+List<Tx> txsA = ...;   // cổng A
+List<Tx> txsB = ...;   // cổng B
+~~~
+
+Stream.concat(txsA.stream(), txsB.stream()) ghép hai luồng thành một. Mỗi phần tử chỉ đi vào pipeline một lần; sau khi terminal operation (collect) xong, stream này đã cạn — không thể gọi collect thêm lần nữa trên cùng đối tượng Stream.
+
+### Nhóm theo cổng và ngày, tính hai chỉ số một lượt
+groupingBy(gateway, groupingBy(date, teering(...))):
+
+~~~java
+Map<String, Map<java.time.LocalDate, TxStats>> byGatewayAndDay = Stream.concat(txsA.stream(), txsB.stream())
+    .collect(Collectors.groupingBy(
+        Tx::gateway,
+        Collectors.groupingBy(
+            Tx::date,
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.summingLong(Tx::amountCents),
+                (count, sum) -> new TxStats(count, sum)))));
+~~~
+
+- Cấp ngoài: groupingBy(gateway) gom giao dịch theo cổng.
+- Cấp trong: groupingBy(date) gom tiếp theo ngày.
+- Downstream cuối: teering(counting, summingLong) gộp số lượng và tổng tiền trên cùng một phần tử, một lượt duyệt, không tạo List trung gian cho mỗi nhóm (khác groupingBy(classifier) mặc định downstream toList).
+- Kết quả: byGatewayAndDay.get("A").get(ngày) = TxStats của cổng A vào ngày đó.
+
+### Phân loại thành công/lỗi bằng partitioningBy
+partitioningBy luôn trả đủ hai key true và false:
+
+~~~java
+Map<java.time.LocalDate, Map<Boolean, TxStats>> byDayAndStatus = Stream.concat(txsA.stream(), txsB.stream())
+    .collect(Collectors.groupingBy(
+        Tx::date,
+        Collectors.partitioningBy(Tx::ok,
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.summingLong(Tx::amountCents),
+                (count, sum) -> new TxStats(count, sum)))));
+~~~
+
+byDayAndStatus.get(ngày).get(true) = thống kê thành công, .get(false) = thống kê lỗi. Mỗi ngày luôn đủ cả hai key, bên rỗng có count 0 và total 0 nhờ partitioningBy tự sinh. Mỗi phần tử chỉ qua classifier date một lần rồi rẽ vào partitioningBy.
+
+### Vì sao stream chậm hơn vòng for: ba nguyên nhân
+1. **Nguồn chỉ đọc được một lần**: Stream.concat tạo một Stream one-shot. Nếu bạn cần tính hai báo cáo khác nhau từ cùng dữ liệu (ví dụ báo cáo theo cổng và báo cáo theo ngày), stream đầu tiên đã cạn sau collect; phải gọi Stream.concat lại (đọc lại nguồn) hoặc vật chất hoá bằng .toList() rồi stream từ danh sách. Vật chất hoá tốn bộ nhớ O(n) và là chi phí stream không có khi vòng for chỉ duyệt mảng/list nhiều lần mà không tạo object trung gian.
+2. **Dữ liệu nhỏ gọi liên tục trên đường nóng**: Mỗi lần gọi stream() dựng đối tượng Stream, Spliterator, lambda, pipeline. Với vài trăm giao dịch gọi hàng ngàn lần/giây, chi phí cố định này lớn hơn phần tính toán; vòng for trên mảng hoặc ArrayList tránh được việc này.
+3. **Boxing đối tượng**: Tx.amountCents là primitive long, Collectors.summingLong nhận ToLongFunction không boxing giá trị. Nhưng nếu dữ liệu gốc là List<Long> (đã box) hay Stream<Long>, mỗi phần tử là đối tượng Long, và HashMap box key. Với mảng long[] + vòng for, không có đối tượng Long nào.
+
+Vòng for một lượt với HashMap:
+
+~~~java
+List<Tx> allTx = Stream.concat(txsA.stream(), txsB.stream()).toList();
+Map<String, long[]> tmp = new HashMap<>();
+for (Tx t : allTx) {
+    long[] acc = tmp.computeIfAbsent(t.gateway(), k -> new long[2]);
+    acc[0] += 1;
+    acc[1] += t.amountCents();
+}
+~~~
+
+Trên batch nhỏ gọi lặp đi lặp lại, vòng for thường nhanh 2–5 lần so với stream vì không dựng pipeline và không cấp phát đối tượng trung gian. Trên dữ liệu lớn gọi một lần, stream với teering dễ đọc và hiệu năng chấp nhận được, sự khác biệt ít rõ rệt.
+
+### Bảng quyết định stream hay vòng for
+
+| Tình huống | Chọn | Lý do |
+|---|---|---|
+| Báo cáo một lần từ hai cổng, dữ liệu vừa tới lớn, cần đọc dễ | Stream.concat + groupingBy + teering | Chi phí pipeline không đáng kể, một lượt duyệt, không vật chất hoá trung gian |
+| Cần tính hai báo cáo khác nhau từ cùng nguồn one-shot | Vật chất hoá bằng toList() rồi stream, hoặc tạo stream lại | Stream one-shot chỉ collect một lần |
+| Hot loop: dữ liệu vài trăm phần tử gọi hàng ngàn lần mỗi giây | Vòng for trên mảng/list, biến primitive | Tránh chi phí dựng pipeline và boxing |
+| Tính tổng tiền từ mảng long[] | Vòng for hoặc LongStream | Tránh boxing đối tượng Long |
+
+### Ví dụ đời thực: đối soát hai cổng thanh toán
+Hệ thống thẻ xử lý khoảng 2 triệu giao dịch/ngày từ hai cổng. Bản đầu gọi stream() hai lần trên cùng danh sách đã gộp (một lần báo cáo theo cổng, một lần theo ngày) và mỗi lần Stream.concat đọc lại nguồn từ DB — hai lượt truy vấn, CPU cao. Bản sau gọi Stream.concat một lần, vật chất hoá kết quả vào danh sách bằng toList(), rồi tính cả hai báo cáo từ danh sách đó. Thời gian giảm vì chỉ truy vấn DB một lần, và báo cáo vẫn giữ định dạng groupingBy + teering. Bài học: stream cho báo cáo vừa và dễ đọc, nhưng với nguồn one-shot cần biết khi nào phải vật chất hoá để không đọc lại nhiều lần.
+
+### Pitfall
+- Gọi collect hai lần trên cùng đối tượng Stream: ném IllegalStateException (stream has already been operated upon).
+- Quên rằng Stream.concat one-shot: cần collect lại hoặc toList() nếu dùng dữ liệu nhiều báo cáo.
+- groupingBy(classifier) mặc định tạo List mỗi nhóm; truyền teering làm downstream để không vật chất hoá.
+- Dùng double cho tiền: sai số làm tròn; tiền thật dùng long xu hoặc BigDecimal.
+- Stream<Long> trên đường nóng: mỗi phần tử là đối tượng, phử rác nhiều hơn; ưu tiên long[] hoặc LongStream.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: Stream.concat hợp nhất hai nguồn ra sao và nguồn one-shot đọc được bao nhiêu lần; groupingBy với downstream teering tính hai chỉ số một lượt như thế nào và lợi ích so với toList; partitioningBy trả đủ hai key hay không và so sánh với groupingBy boolean; lồng groupingBy + partitioningBy + teering trong một lượt viết ra sao; khi nào stream chậm hơn vòng for (ba lý do trên); Boxing chi phí thế nào và ưu tiên primitive nào; khi nào phải toList() trước khi tính nhiều báo cáo từ cùng nguồn. Bài tập 1 viết byGatewayAndDay bằng Stream.concat + groupingBy + teering; bài tập 2 viết vòng for tính tổng tiền từ mảng primitive trên đường nóng.`,
+  exercises: [
+    {
+      title: 'Báo cáo theo cổng và ngày: Stream.concat + groupingBy + teering',
+      prompt: 'Cho {{record Tx(String gateway, java.time.LocalDate date, long amountCents, boolean ok)}} và {{record TxStats(long count, long totalCents)}} đã khai báo sẵn. Viết static Map<String, Map<java.time.LocalDate, TxStats>> byGatewayAndDay(List<Tx> txsA, List<Tx> txsB):\n- Hợp nhất hai danh sách bằng {{Stream.concat}}.\n- Gom theo gateway (cấp ngoài) rồi theo date (cấp trong) bằng {{groupingBy}}.\n- Downstream cuối dùng {{teeing(counting, summingLong(Tx::amountCents), (count, sum) -> new TxStats(count, sum))}} để tính số lượng và tổng tiền trong một lượt.\n- Danh sách cả hai rỗng → map rỗng.\n- Không tạo danh sách trung gian cho mỗi nhóm.',
+      starter: `import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+record Tx(String gateway, LocalDate date, long amountCents, boolean ok) {}
+record TxStats(long count, long totalCents) {}
+
+class MergedReport {
+    static Map<String, Map<LocalDate, TxStats>> byGatewayAndDay(List<Tx> txsA, List<Tx> txsB) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Tx t(String g, int y, int m, int d, long amt, boolean ok) {
+        return new Tx(g, java.time.LocalDate.of(y, m, d), amt, ok);
+    }
+    public static void main(String[] args) {
+        check("ca hai danh sach rong tra map rong", () -> {
+            eq(true, MergedReport.byGatewayAndDay(java.util.List.of(), java.util.List.of()).isEmpty());
+        });
+        check("mot giao dich cua cong A", () -> {
+            Map<String, Map<java.time.LocalDate, TxStats>> r = MergedReport.byGatewayAndDay(java.util.List.of(t("A", 2024, 1, 5, 1000, true)), java.util.List.of());
+            Map<java.time.LocalDate, TxStats> inner = r.get("A");
+            eq(1, inner.size());
+            TxStats s = inner.get(java.time.LocalDate.of(2024, 1, 5));
+            eq(1L, s.count()); eq(1000L, s.totalCents());
+        });
+        check("mot giao dich cua cong B", () -> {
+            Map<String, Map<java.time.LocalDate, TxStats>> r = MergedReport.byGatewayAndDay(java.util.List.of(), java.util.List.of(t("B", 2024, 1, 6, 2000, true)));
+            eq(1, r.get("B").size());
+            eq(2000L, r.get("B").get(java.time.LocalDate.of(2024, 1, 6)).totalCents());
+        });
+        check("nhieu giao dich cung cong cung ngay cong cong tien", () -> {
+            Map<String, Map<java.time.LocalDate, TxStats>> r = MergedReport.byGatewayAndDay(java.util.List.of(
+                t("A", 2024, 1, 5, 1000, true), t("A", 2024, 1, 5, 2500, false)), java.util.List.of());
+            TxStats s = r.get("A").get(java.time.LocalDate.of(2024, 1, 5));
+            eq(2L, s.count()); eq(3500L, s.totalCents());
+        });
+        check("hai cong ngay khac nhau", () -> {
+            Map<String, Map<java.time.LocalDate, TxStats>> r = MergedReport.byGatewayAndDay(java.util.List.of(
+                t("A", 2024, 1, 5, 1000, true)), java.util.List.of(
+                t("A", 2024, 1, 6, 2000, true)));
+            eq(2, r.get("A").size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+record Tx(String gateway, LocalDate date, long amountCents, boolean ok) {}
+record TxStats(long count, long totalCents) {}
+
+class MergedReport {
+    static Map<String, Map<LocalDate, TxStats>> byGatewayAndDay(List<Tx> txsA, List<Tx> txsB) {
+        return Stream.concat(txsA.stream(), txsB.stream())
+            .collect(Collectors.groupingBy(
+                Tx::gateway,
+                Collectors.groupingBy(
+                    Tx::date,
+                    Collectors.teeing(
+                        Collectors.counting(),
+                        Collectors.summingLong(Tx::amountCents),
+                        (count, sum) -> new TxStats(count, sum)))));
+    }
+}`,
+      hints: [
+        'Stream.concat(txsA.stream(), txsB.stream()) ghép hai nguồn thành một luồng chỉ duyệt một lần.',
+        'Cấp ngoài groupingBy(gateway), cấp trong groupingBy(date), downstream cuối teering(counting, summingLong) không tạo List trung gian.',
+        'Danh sách rỗng: Stream.concat trên hai danh sách rỗng cho stream rỗng, collect trả map rỗng.',
+      ],
+      explain: `Stream.concat ghép hai danh sách cổng thành một luồng; mỗi phần tử chỉ đi vào pipeline một lần. groupingBy(gateway) gom theo cổng, groupingBy(date) gom tiếp theo ngày, và teering(counting, summingLong) tính số lượng cộng tổng tiền trên cùng một phần tử — không tạo List trung gian cho mỗi nhóm, nên bộ nhớ O(số cổng × số ngày) thay vì O(số giao dịch).
+
+Lỗi hay gặp: gọi collect hai lần trên cùng đối tượng Stream (ném IllegalStateException); dùng groupingBy(classifier) mặc định downstream toList tạo danh sách trung gian; và nhầm teering với toList.`,
+    },
+    {
+      title: 'Tính tổng tiền từ mảng primitive bằng vòng for (đường nóng)',
+      prompt: 'Viết static long totalCents(long[] amounts) trả về tổng tất cả phần tử, bằng **vòng for thuần**, không dùng Stream. Mảng rỗng trả 0. Tối ưu: biến cục bộ primitive long, không boxing, không tạo object phụ.',
+      starter: `class HotPath {
+    static long totalCents(long[] amounts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("mang rong tra 0", () -> eq(0L, HotPath.totalCents(new long[]{})));
+        check("mot phan tu", () -> eq(42L, HotPath.totalCents(new long[]{42})));
+        check("nhieu phan tu", () -> eq(100L, HotPath.totalCents(new long[]{10, 20, 30, 40})));
+        check("co so am", () -> eq(0L, HotPath.totalCents(new long[]{100, -50, -50})));
+        check("mang lon duoc tinh dung", () -> {
+            long[] big = new long[100_000];
+            java.util.Arrays.setAll(big, i -> i + 1);
+            long expected = 0;
+            for (long v : big) expected += v;
+            eq(expected, HotPath.totalCents(big));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class HotPath {
+    static long totalCents(long[] amounts) {
+        long sum = 0;
+        for (long v : amounts) {
+            sum += v;
+        }
+        return sum;
+    }
+}`,
+      hints: [
+        'Khoi tao sum = 0, duyet mang bang vong for, cong tung phan tu vao bien primitive long.',
+        'Khong dung Stream: tranh chi phi dung pipeline va boxing doi tuong Long tren duong nong.',
+        'Mang rong: vong for khong lap, sum gi nguyen 0.',
+      ],
+      explain: `Day la vi du duong nong no vong for thuan thang stream: mang long[] primitive, bien sum primitive, khong boxing doi tuong Long, khong doi tuong trung gian (Spliterator, Sink, lambda), va JIT toi uu vong lap (loop unrolling, SIMD). Voi mang lon goi lap di lap lai, chi phi dat biet khong co so voi stream phai dung pipeline moi lan goi.
+
+Loi hay gap: dung Stream<Long> box moi phan tu thanh doi tuong Long; dung double cho tien gay sai so lam tron; va quen rang vong for tren mang rong tra 0 mot cach tu nhien.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Stream.concat(txsA.stream(), txsB.stream()) doc duoc moi nguon bao nhieu lan?',
+      options: [
+        'Nhieu lan, stream co the dung lai sau collect',
+        'Dung mot lan cho moi nguon; sau terminal operation stream da can',
+        'Hai lan, mot lan cho collect mot lan cho in',
+        'Khong gioi han',
+      ],
+      answer: 1,
+      explain: 'Stream tu Stream.concat la one-shot: moi nguon chi duoc duyet mot lan, va sau terminal operation (collect) stream da can. Muon tinh nhieu bao cao tu cung du lieu thi vat chat hoa bang toList() hoac tao stream lai.',
+    },
+    {
+      q: 'partitioningBy(Tx::ok, teering(...)) khac groupingBy theo predicate o diem huu ich nao?',
+      options: [
+        'Nhanh hon',
+        'Luon tra du key true va false, ben rong co count 0',
+        'Chia duoc toi da 3 nhom',
+        'Tra ve List',
+      ],
+      answer: 1,
+      explain: 'partitioningBy luon chua ca hai khoa Boolean, nen nhom rong van co gia tri 0 voi counting/summingLong, khong can getOrDefault. No chi chia duoc dung 2 nhom.',
+    },
+    {
+      q: 'Vi sao stream thuong chua hon vong for tren du lieu nho goi lien truoc duong nong?',
+      options: [
+        'Stream luon chay da luong',
+        'Chi phi dung Stream, Spliterator, lambda, pipeline co dinh moi lan goi stream() ap dao phep tinh tren it phan tu',
+        'Vong for khong duoc duoc mang',
+        'JIT tat stream khi du lieu nho',
+      ],
+      answer: 1,
+      explain: 'Moi lan goi stream() dung pipeline voi chi phi co dinh; voi viec tram phan tu goi hang ngàn lan moi giay, chi phi nay lon hon phep tinh thuc. Vong for tren mang/list khong dung gi.',
+    },
+    {
+      q: 'Khi nao can toList() truoc khi tinh nhieu bao cao tu cung nguon Stream.concat?',
+      options: [
+        'Luon can toList()',
+        'Khi nguon la one-shot va can nhieu terminal operation tren cung du lieu',
+        'Chi khi du lieu lon',
+        'Khong bao giờ can',
+      ],
+      answer: 1,
+      explain: 'Stream one-shot chi collect mot lan. toList() vat chat hoa du lieu vao danh sach, roi co the stream() tu danh sach nhieu lan cho cac bao cao khac nhau; chi phi la bo nho O(n).',
+    },
+  ],
+  related: ['modern-027'],
+  tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'Stream.concat', 'hieu suat', 'vong for', 'Java 17'],
+},
 );
 ;
