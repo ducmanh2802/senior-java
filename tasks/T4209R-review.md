@@ -14,3 +14,6 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+- microservices-182: sửa `mot generation` → `một generation` (thiếu dấu thanh), `coppia topic` → `cặp topic` ("coppia" là từ Ý lẫn vào). Không có lỗi kỹ thuật (API/flag, cơ chế, số liệu) hay markup trong nội dung mới. Chỉnh chỉ về tiếng Việt, không đổi kiến thức.
+- validate.js → OK. check-owned: OK.
