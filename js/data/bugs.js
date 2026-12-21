@@ -11894,5 +11894,451 @@ Câu hỏi kinh điển: "Hệ thống nhận file fixed-length mã hoá EUC-KR 
 > Senior tip: Khi hai bên tranh cãi file là EUC-KR hay MS949, đừng tranh luận bằng lời: xin một bản ghi mẫu, hexdump vài chục byte đầu trường tên rồi đối chiếu với byte do Java sinh ra từ từng charset ứng viên. Một byte bằng mười phút tranh cãi. Và trong mọi ca điều tra fixed-length, kiểm tra độ dài byte tuyệt đối của bản ghi trước khi đọc nội dung — sai độ dài là đã khoanh được vùng lỗi.`,
   related: ['scenario-213', 'scenario-214'],
   tags: ['fixed-length', 'EUC-KR', 'MS949', 'encoding', 'byte vs char', 'parsing', 'legacy integration', 'Korean']
+},
+{
+  id: 'bug-058',
+  title: 'Han muc chi ngay bi vuot khi nhieu request cung luc',
+  domain: 'Thanh toan / Ngan hang so',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 30,
+  story: `**Bo canh du an:** Cong thanh toan cua mot ngan hang so xu ly hang nghinh lenh rut tien moi phut. Moi khach hang co han muc chi **50.000.000 VDN/ngay**. Thanh phan {{DailyLimitChecker.canSpend(accountId, amount)}} quyet dinh mot lenh co duoc chi hay khong, bang cach doc so da da su dung hom nay, kiem tra va ghi so moi.
+
+**Vi sao can kiem tra han muc:** Ngan hang phai dam bao tai khoan khong duoc chi qua so tien khach hang da nap trong ngay, bao ve ca ngan hang va khach hang khoi loi ky thuat hoac viec bao mat. Neu khong kiem tra, mot loi nho co the gay that het tram trieu dong trong mot buoi sang.
+
+**Hoat dong cua code hien tai (check-then-act):** {{canSpend}} lam theo ba buoc rieng biet:
+1. Doc so da da su dung hom nay qua {{store.getUsedToday(accountId)}}.
+2. Kiem tra {{used + amount <= 50.000.000}}. Neu vuot -> tu choi.
+3. Ghi so moi qua {{store.setUsedToday(accountId, used + amount)}}.
+
+Ba buoc nay **khong phai la mot don vi nguyen tu**: giua buoc doc va buoc ghi, mot luong khac co the can thiep. Day la hinh thuc kinh dien cua loi **race condition** (tinh trang chien tranh): hai hay nhieu luong truy cap cung du lieu cung luc va ket qua phu thuoc vao thu tu chay, kho du doan.
+
+**Su co:** Luc cao diem sang thu Hai, hai yeu cua rut tien cua cung tai khoan {{AC-9012}} den cach nhau mot so mili giay (xem artifact {{gateway.log}}). Ca hai cung doc {{usedToday = 48.000.000}}, ca hai kiem tra {{48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000}} -> deu cho phep, ca hai ghi {{49.500.000}}. He thong ghi nhan da su dung 49.500.000 nhung thuc te da chi 2 lan 1.500.000 = 3.000.000. Cuoi ngay, doi soat phat hien 12 tai khoan vuot han muc, tong 360.000.000 VND (xem artifact {{reconciliation-report.txt}}).
+
+**Loi hay gap:** Mot so ban sua chi dat synchronized len {{setUsedToday}} — khong du, vi loi o khoang trang **giua** buoc doc va buoc ghi, khong phai ben trong buoc ghi. Khac biet quan trong la toan bo doan "doc -> kiem tra -> ghi" phai duoc bao ho nhu mot don vi duy nhat.
+
+**Tra loi mau khi phong van:** "Loi la check-then-act khong nguyen tu: hai request cung doc so da da su dung, deu vuot kiem tra, deu ghi, dan toi chi qua han muc. Sua bang cap nhat nguyen tu co dieu kien (compare-and-set), tuong duong cau SQL {{UPDATE ... WHERE used + amount <= 50000000}} — chi ghi neu so da da su dung van bang gia tri vua doc. Neu CS that bai vi mot luong khac da cap nhat, ta doc lai gia tri moi va thu lai, cung gioi han so lan thu de tranh vong lap vo han."`,
+  artifacts: [
+    { name: 'gateway.log', lang: 'text', content: `2026-11-10 14:02:03.110 INFO  [http-nio-8080-exec-11] DailyLimitChecker : acc=AC-9012 amount=1500000 usedToday=48000000 -> check 49500000 <= 50000000 OK
+2026-11-10 14:02:03.112 INFO  [http-nio-8080-exec-19] DailyLimitChecker : acc=AC-9012 amount=1500000 usedToday=48000000 -> check 49500000 <= 50000000 OK
+2026-11-10 14:02:03.115 INFO  [http-nio-8080-exec-11] DailyLimitChecker : spend OK acc=AC-9012 newUsed=49500000
+2026-11-10 14:02:03.116 INFO  [http-nio-8080-exec-19] DailyLimitChecker : spend OK acc=AC-9012 newUsed=49500000
+2026-11-10 14:02:05.400 INFO  [payout-worker-1] BankPayout : payout sent acc=AC-9012 amount=1500000 ref=PO-883101
+2026-11-10 14:02:05.412 INFO  [payout-worker-3] BankPayout : payout sent acc=AC-9012 amount=1500000 ref=PO-883102` },
+    { name: 'reconciliation-report.txt', lang: 'text', content: `RECONCILIATION 2026-11-11 06:00 ICT
+Accounts checked           : 1,042,317
+Accounts over daily limit  : 12
+Total over-withdrawn (VND) : 360,000,000
+Pattern                    : 2 withdrawals within < 50 ms, same account, same amount, both approved
+Note                       : stored usedToday shows 49,500,000 (second write overwrote first) although 3,000,000 was paid out twice` },
+  ],
+  starter: `// ===== Ha tang da co san trong du an, KHONG can sua =====
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+interface AccountStore {
+    long getUsedToday(String accountId);
+    void setUsedToday(String accountId, long used);
+    boolean compareAndSetUsedToday(String accountId, long expect, long update);
+}
+
+// ===== Code can sua =====
+class DailyLimitChecker {
+    private final AccountStore store;
+    private static final long DAILY_LIMIT = 50_000_000L;
+
+    DailyLimitChecker(AccountStore store) { this.store = store; }
+
+    /** Chi tien trong ngay. Tra true neu thanh cong, false neu vuot han muc. */
+    boolean canSpend(String accountId, long amount) {
+        // LOI: check-then-act khong nguyen tu. Doc va ghi la hai buoc rieng biet,
+        // hai luong cung the doc so da da su dung roi cung ghi -> chi qua han muc.
+        long used = store.getUsedToday(accountId);
+        if (used + amount > DAILY_LIMIT) return false;
+        store.setUsedToday(accountId, used + amount);
+        return true;
+    }
+}
+
+class RacyStore implements AccountStore {
+    final Map<String, Long> used = new ConcurrentHashMap<>();
+    volatile CountDownLatch gate;
+    public long getUsedToday(String id) {
+        long v = used.getOrDefault(id, 0L);
+        CountDownLatch g = gate;
+        if (g != null) {
+            g.countDown();
+            try { g.await(300, TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        return v;
+    }
+    public void setUsedToday(String id, long v) { used.put(id, v); }
+    // Starter khong dung CAS trong canSpend, ham nay chi de giao dien compile.
+    public boolean compareAndSetUsedToday(String id, long expect, long update) {
+        Long cur = used.get(id);
+        if (cur == null || cur != expect) return false;
+        used.put(id, update);
+        return true;
+    }
+}`,
+  tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. Chi trong han muc (don luong)
+        RacyStore s1 = new RacyStore();
+        s1.setUsedToday("A", 10_000_000L);
+        DailyLimitChecker c1 = new DailyLimitChecker(s1);
+        boolean r1 = c1.canSpend("A", 5_000_000L);
+        check("chi_trong_han_muc", r1 && s1.getUsedToday("A") == 15_000_000L, "ky vong thanh cong va con 15.000.000, thuc te r=" + r1 + " used=" + s1.getUsedToday("A"));
+
+        // 2. Vuot han muc (don luong): 15.000.000 + 40.000.000 = 55.000.000 > 50.000.000
+        boolean r2 = c1.canSpend("A", 40_000_000L);
+        check("vuot_han_muc_don_luong", !r2 && s1.getUsedToday("A") == 15_000_000L, "ky vong tu choi va giu 15.000.000, thuc te r=" + r2 + " used=" + s1.getUsedToday("A"));
+
+        // 3. Hai request cung luc o ranh gioi han muc: chi duoc 1 lenh thanh cong
+        RacyStore s3 = new RacyStore();
+        s3.setUsedToday("B", 48_000_000L);
+        s3.gate = new CountDownLatch(2);
+        DailyLimitChecker c3 = new DailyLimitChecker(s3);
+        ExecutorService pool3 = Executors.newFixedThreadPool(2);
+        Future<Boolean> f1 = pool3.submit(() -> c3.canSpend("B", 1_500_000L));
+        Future<Boolean> f2 = pool3.submit(() -> c3.canSpend("B", 1_500_000L));
+        int success3 = (f1.get(5, TimeUnit.SECONDS) ? 1 : 0) + (f2.get(5, TimeUnit.SECONDS) ? 1 : 0);
+        s3.gate = null;
+        pool3.shutdownNow();
+        check("hai_request_ranh_gioi", success3 == 1, "chi duoc 1 lenh chi thanh cong, thuc te " + success3 + " lenh -> chi qua han muc 50 trieu");
+
+        // 4. Nhieu luong chi cung luc: tong khong vuot han muc
+        RacyStore s4 = new RacyStore();
+        s4.setUsedToday("C", 0L);
+        s4.gate = new CountDownLatch(8);
+        DailyLimitChecker c4 = new DailyLimitChecker(s4);
+        ExecutorService pool4 = Executors.newFixedThreadPool(8);
+        AtomicInteger ok4 = new AtomicInteger();
+        List<Future<?>> fs4 = new ArrayList<>();
+        for (int t = 0; t < 8; t++) fs4.add(pool4.submit(() -> { if (c4.canSpend("C", 5_000_000L)) ok4.incrementAndGet(); }));
+        for (Future<?> f : fs4) f.get(30, TimeUnit.SECONDS);
+        s4.gate = null;
+        pool4.shutdownNow();
+        check("nhieu_luong_khong_vuot_han_muc", ok4.get() == 8 && s4.getUsedToday("C") == 40_000_000L, "ky vong 8 lenh thanh cong va da dung 40.000.000, thuc te " + ok4.get() + " lenh, used=" + s4.getUsedToday("C"));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Ha tang da co san trong du an, KHONG can sua =====
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+interface AccountStore {
+    long getUsedToday(String accountId);
+    void setUsedToday(String accountId, long used);
+    boolean compareAndSetUsedToday(String accountId, long expect, long update);
+}
+
+// ===== Code da sua =====
+class DailyLimitChecker {
+    private final AccountStore store;
+    private static final long DAILY_LIMIT = 50_000_000L;
+
+    DailyLimitChecker(AccountStore store) { this.store = store; }
+
+    /** Chi tien trong ngay. Su dung compare-and-set lap lai de dam bao nguyen tu. */
+    boolean canSpend(String accountId, long amount) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            long used = store.getUsedToday(accountId);
+            if (used + amount > DAILY_LIMIT) return false;
+            long next = used + amount;
+            // Chi ghi neu so da da su dung van bang gia tri vua doc (tuong duong UPDATE ... WHERE used + amount <= limit).
+            if (store.compareAndSetUsedToday(accountId, used, next)) return true;
+            // CS that bai vi mot luong khong da cap nhat: doc lai gia tri moi va thu lai.
+        }
+        return false; // qua nhieu xung dot, tu choi de an toan
+    }
+}
+
+class RacyStore implements AccountStore {
+    final Map<String, AtomicLong> used = new ConcurrentHashMap<>();
+    volatile CountDownLatch gate;
+    public long getUsedToday(String id) {
+        long v = used.computeIfAbsent(id, k -> new AtomicLong(0)).get();
+        CountDownLatch g = gate;
+        if (g != null) {
+            g.countDown();
+            try { g.await(300, TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        return v;
+    }
+    public void setUsedToday(String id, long v) { used.computeIfAbsent(id, k -> new AtomicLong(0)).set(v); }
+    public boolean compareAndSetUsedToday(String id, long expect, long update) {
+        return used.computeIfAbsent(id, k -> new AtomicLong(expect)).compareAndSet(expect, update);
+    }
+}`,
+  hints: [
+    'Doc artifact gateway.log: hai lenh cung doc usedToday=48000000 va cung spend OK. Neu chi co mot lenh duoc phep, thu hai se bi tu choi.',
+    'Loi khong o trong setUsedToday ma o khoang trang giua getUsedToday va setUsedToday. Toan bo doan doc-kiem-tra-ghi phai duoc bao ho nhu mot don vi nguyen tu.',
+    'Su dung compareAndSetUsedToday trong vong lap: doc used, neu duoc phep thi CAS(used, used + amount). Neu CS that bai (gia tri da doi), doc lai va thu lai, toi da 5 lan.',
+    'CS tuong duong cau SQL UPDATE ... WHERE used + amount <= 50000000: chi ghi neu dieu kien van dung, khong can khoa toan bo service.'
+  ],
+  rootCause: `**Tom tat:** Loi check-then-act (doc, kiem tra, ghi) khong nguyen tu. Hai luong cung doc so da da su dung, cung kiem tra vuot qua, cung ghi -> chi qua han muc.
+
+- Buoc 1: luong 1 doc usedToday = 48.000.000.
+- Buoc 2: luong 2 doc usedToday = 48.000.000 (chua co ai ghi).
+- Buoc 3: luong 1 kiem tra 48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000 -> cho phep.
+- Buoc 4: luong 2 kiem tra tuong tu -> cho phep.
+- Buoc 5: luong 1 ghi 49.500.000.
+- Buoc 6: luong 2 ghi 49.500.000 (ghi de len cu).
+- Ket qua: 2 lenh duoc phep, tong chi thuc te 3.000.000, he thong ghi lai 49.500.000 thay vi 51.000.000 -> co so du lieu khong khop voi thuc te.
+
+Duong dan thanh cong: artifact gateway.log ghi hai lenh cung doc usedToday=48000000 va cung spend OK; reconciliation ghi 12 tai khoan vuot han muc tong 360.000.000 VND.
+
+Nguyen nhan goc: phep toan doc-kiem-tra-ghi khong duoc bao hoa nhu mot giao dich don le, nen hai request song song cung vuot qua gioi han.`,
+  fix: `**Tom tat:** Thay check-then-act bang cap nhat nguyen tu co dieu kien (compare-and-set), tuong duong UPDATE ... WHERE used + amount <= 50.000.000: chi ghi neu so da da su dung van bang gia tri vua doc.
+
+1. Doc used.
+2. Neu used + amount > 50.000.000 -> tu choi.
+3. Goi compareAndSetUsedToday(accountId, used, used + amount). Neu tra true -> chi thanh cong. Neu false (mot luong khong da doi so da da su dung) -> doc lai gia tri moi va thu lai.
+4. Gioi han so lan thu (trong bai la 5) de tranh vong lap vo han khi xung dot nhieu; qua gioi han -> tu choi va bao khach hang thu lai sau.
+
+~~~java
+boolean canSpend(String accountId, long amount) {
+    for (int attempt = 0; attempt < 5; attempt++) {
+        long used = store.getUsedToday(accountId);
+        if (used + amount > DAILY_LIMIT) return false;
+        long next = used + amount;
+        if (store.compareAndSetUsedToday(accountId, used, next)) return true;
+    }
+    return false;
+}
+~~~
+
+### Vi tao chi setUsedToday khong du
+Loi o khoang trang giua getUsedToday va setUsedToday. De chinh xac, toan bo doan doc-kiem-tra-ghi phai duoc bao ho nhu mot don vi nguyen tu. CS lam viec do o tang du lieu (giong giao dich DB UPDATE ... WHERE).
+
+### So sanh
+| Cach lam | Nguyen tu? | Chi phi | Ghi chu |
+|---|---|---|---|
+| get + kiem tra + set (starter) | Khong | Thap | Bi race condition, chi qua han muc |
+| synchronized tren ca get va set | Co | Cao | Dung nhien giam hieu suat luc cao diem |
+| CS lap lai (reference) | Co | Trung binh | Thich cho doc nhieu ghi it, khong khoa luong |
+
+### Lien he phong van
+Cau hoi kinh dien: "Han muc ngay cua tai khoan bi vuot khi nhieu request song song, ban sua the sao?" Tra loi: xac nhan loi check-then-act; mo phong UPDATE ... WHERE used + x <= limit bang compare-and-set lap lai; doc gia tri, tinh toan, CS chi ghi neu gia tri chua doi; neu CS that bai thi doc lai va thu lai, gioi han so lan thu de tranh livelock; nhan rang CS mot node chua du neu request den nhieu pod, tren production thong can Lua script tren Redis hoac transaction DB voi khoa chon hang (SELECT ... FOR UPDATE).
+
+> Senior tip: Khi thiet ke gioi han lai hoac han muc chi tren he phan bo, CS mot node chua du neu request duong toi nhieu pod. Tren production thong can Lua script tren Redis (nguyen tu) hoac transaction DB voi khoa chon hang de dam bao toan he thong chi dung han muc.`,
+  related: ['concurrency-009'],
+  tags: ['rate-limit', 'check-then-act', 'race-condition', 'compare-and-set', 'CAS', 'concurrency', 'daily-limit', 'payment-gateway']
+},
+{
+  id: 'bug-059',
+  title: 'SimpleDateFormat chua ngay sai khi nhieu luong parse cung luc',
+  domain: 'Nhap lieu hang loat / ETL',
+  level: 'mid',
+  severity: 'P2',
+  minutes: 25,
+  story: `**Bo canh du an:** Chuong trinh nhap lieu hang loat (batch import) doc file CSV hang nghin dong, moi dong co cot ngay sinh theo dinh dang {{dd/MM/yyyy}}. De tang toc, chuong trinh su dung nhieu luong worker va chia boi mot instance {{SimpleDateFormat}} tich giua tat ca cac luong.
+
+**Cai gi la SimpleDateFormat:** {{SimpleDateFormat}} la lop Java cu (goi {{java.text}}) dung de chuyen doi giua chuoi ngay (vi du {{25/12/2026}}) va doi tuong ngay {{Date}}. No duoc gioi thieu tu cac phien ban dau tien cua Java.
+
+**Vi sao can luu thay ve luong:** {{SimpleDateFormat}} **KHONG an toan luong** (not thread-safe). Noi bo no giu mot doi tuong {{Calendar}} dung chung cho moi lan goi {{parse}} hay {{format}}. Khi hai luong goi {{parse}} cung luc, chung thay doi cung mot {{Calendar}} -> ket qua cua luong nay bi luong kia chet bien, ngay thang bi hong hoac nem ngoai le {{ParseException}}.
+
+**Cach liet ke ngay thang hien tai (Java 8+):** {{DateTimeFormatter}} (goi {{java.time.format}}) cung cap {{LocalDate}} va {{LocalDateTime}} la cac doi tuong **bat tu** (immutable) va an toan luong. Mot instance {{DateTimeFormatter}} co the duoc tao mot lan va chia boi giua nhieu luong khong lo hong trang thai.
+
+**Su co:** Nhap 10.000 dong, 8 luong worker, moi dong parse ngay sinh. Do dung chung {{SimpleDateFormat}}, khoi luong it nhat 342 dong parse sai ngay (vi du 25/12 bi hien thanh 25/01 hoac ngay va thuan hoa) hoac nem {{ParseException}}. Du lieu nhap sai, phai hoan tac va nhap lai (xem artifact {{import.log}} va {{import-summary.txt}}).
+
+**Vi du so lieu:** 10.000 dong, 8 luong, 9.658 dong dung, 342 dong sai ngay hoac loi (xem artifact).
+
+**Loi hay gap:** Chung ta nghĩ tao {{new SimpleDateFormat(...)}} trong moi lan parse la du — dung, nhung tat chi phi tao doi tuong lap lai lap lai. Cach tot nhat la dung {{DateTimeFormatter}} tinh (tao mot lan, chia boi an toan). Neu bat buoc phai dung {{SimpleDateFormat}} thi tao moi moi lan su dung hoac bao ho boi {{ThreadLocal}} / {{synchronized}}, nhung {{DateTimeFormatter}} la cach hien dai hon.
+
+**Tra loi mau khi phong van:** "Loi o vi SimpleDateFormat khong an toan luong: no chia boi Calendar noi bo, nhieu luong parse cung luc se ghi chet nhau va sinh ngay sai hoac ParseException. Sua bang DateTimeFormatter cung LocalDate tu Java 8, doi tuong bat tu va an toan luong, co the tao mot instance chinh xac chia boi giua cac luong. Neu phai dung SimpleDateFormat cu thi tao moi moi lan goi hoac su dung ThreadLocal, nhung khong nen chia boi mot instance static."`,
+  artifacts: [
+    { name: 'import.log', lang: 'text', content: `2026-11-15 02:10:00.050 INFO  BatchImporter : thread pool-2-thread-1 parsing "25/12/2026" -> 2026-12-25 (OK)
+2026-11-15 02:10:00.052 INFO  BatchImporter : thread pool-2-thread-3 parsing "25/12/2026" -> 2026-01-25 (SAI: thang bi hoa doi)
+2026-11-15 02:10:00.054 ERROR BatchImporter : thread pool-2-thread-2 parsing "15/06/2026" -> java.text.ParseException: Unparseable date: "15/06/2026"
+2026-11-15 02:10:00.056 INFO  BatchImporter : thread pool-2-thread-1 parsing "25/12/2026" -> 2026-06-25 (SAI: ngay va thang hoa doi)
+2026-11-15 02:10:00.058 WARN  BatchImporter : 342/10000 dong parse sai hoac nem exception do dung chung SimpleDateFormat` },
+    { name: 'import-summary.txt', lang: 'text', content: `BATCH IMPORT NGAY 15/11/2026
+File: customers-20261115.csv (10.000 dong)
+Cot ngay: dob (dinh dang dd/MM/yyyy)
+Luong worker: 8
+Trinh dinh dang: static SimpleDateFormat("dd/MM/yyyy") chia chung giua cac luong
+Ket qua: 9.658 dong dung, 342 dong sai ngay hoac nem ParseException
+Nguyen nhan duoc nghi duoc: SimpleDateFormat khong an toan luong, cac luong chia chung cung Calendar noi bo` },
+  ],
+  starter: `// ===== Ha tang da co san trong du an, KHONG can sua =====
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+
+// ===== Code can sua =====
+class DateParser {
+    // LOI: SimpleDateFormat khong an toan luong, chia boi cung Calendar noi bo.
+    private static final SimpleDateFormat FORMAT = new SimpleDateFormat("dd/MM/yyyy");
+
+    /** Parse chuoi "dd/MM/yyyy" tra ve chuoi chuan "yyyy-MM-dd". */
+    static String parse(String text) throws ParseException {
+        Date d = FORMAT.parse(text);
+        Calendar c = Calendar.getInstance();
+        c.setTime(d);
+        return String.format("%04d-%02d-%02d",
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+    }
+}`,
+  tests: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. Parse dung mot ngay (don luong, starter van pass)
+        String r1 = DateParser.parse("25/12/2026");
+        check("parse_dung_25_12_2026", "2026-12-25".equals(r1), "ky vong 2026-12-25, thuc te " + r1);
+
+        // 2. Nhieu ngay khac (don luong)
+        String[] inputs = { "15/06/2026", "01/01/2026", "31/12/2026" };
+        String[] outputs = { "2026-06-15", "2026-01-01", "2026-12-31" };
+        boolean ok2 = true;
+        for (int i = 0; i < inputs.length; i++) {
+            String r = DateParser.parse(inputs[i]);
+            if (!outputs[i].equals(r)) ok2 = false;
+        }
+        check("parse_nhieu_ngay", ok2, "mot hoac nhieu ngay parse sai");
+
+        // 3. Nhieu luong cung parse cung mot ngay cung luc (lat) -> tat ca phai dung, khong duoc ngoai le
+        String target = "25/12/2026";
+        String expected = "2026-12-25";
+        int threads = 8, rounds = 50;
+        int expectedCount = threads * rounds;
+        CountDownLatch start = new CountDownLatch(threads);
+        List<String> results = Collections.synchronizedList(new ArrayList<>());
+        List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<?>> fs = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            fs.add(pool.submit(() -> {
+                start.countDown();
+                try { start.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                for (int i = 0; i < rounds; i++) {
+                    try { results.add(DateParser.parse(target)); }
+                    catch (Throwable e) { errors.add(e); }
+                }
+            }));
+        }
+        for (Future<?> f : fs) f.get(60, TimeUnit.SECONDS);
+        pool.shutdownNow();
+        boolean allOk = results.size() == expectedCount
+            && results.stream().allMatch(expected::equals)
+            && errors.isEmpty();
+        check("nhieu_luong_parse_ngay", allOk, "ky vong " + expectedCount + " ket qua deu la " + expected + " va khong ngoai le, thuc te " + results.size() + " ket qua, " + errors.size() + " loi");
+
+        // 4. Nhieu luong parse cac ngay nhau, ket qua tat ca phai chinh xac
+        String[] targets = { "15/06/2026", "01/01/2026", "31/12/2026", "25/12/2026" };
+        String[] expecteds = { "2026-06-15", "2026-01-01", "2026-12-31", "2026-12-25" };
+        CountDownLatch start4 = new CountDownLatch(threads);
+        List<String> results4 = Collections.synchronizedList(new ArrayList<>());
+        List<Throwable> errors4 = Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool4 = Executors.newFixedThreadPool(threads);
+        List<Future<?>> fs4 = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            final int ti = t;
+            fs4.add(pool4.submit(() -> {
+                start4.countDown();
+                try { start4.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                for (int i = 0; i < rounds; i++) {
+                    try {
+                        String r = DateParser.parse(targets[ti % targets.length]);
+                        results4.add(r);
+                        if (!expecteds[ti % targets.length].equals(r)) errors4.add(new AssertionError("sai " + r));
+                    } catch (Throwable e) { errors4.add(e); }
+                }
+            }));
+        }
+        for (Future<?> f : fs4) f.get(60, TimeUnit.SECONDS);
+        pool4.shutdownNow();
+        int total4 = threads * rounds;
+        boolean allOk4 = results4.size() == total4 && errors4.isEmpty();
+        check("nhieu_luong_nhieu_ngay", allOk4, "ky vong " + total4 + " ket qua chinh xac va khong ngoai le, thuc te " + results4.size() + " ket qua, " + errors4.size() + " loi");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Ha tang da co san trong du an, KHONG can sua =====
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+
+// ===== Code da sua =====
+class DateParser {
+    // DATE_TIME_FORMATTER la bat tu va an toan luong: co the chia boi mot instance giua nhieu luong.
+    private static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    /** Parse chuoi "dd/MM/yyyy" tra ve chuoi chuan "yyyy-MM-dd". */
+    static String parse(String text) {
+        LocalDate d = LocalDate.parse(text, FORMAT);
+        return d.format(DateTimeFormatter.ISO_LOCAL_DATE);
+    }
+}`,
+  hints: [
+    'SimpleDateFormat chi an toan khi chi co mot luong su dung. Nhieu luong goi parse cung luc se chet bien trang thai Calendar chung.',
+    'Su dung DateTimeFormatter (java.time) cung LocalDate: hai doi tuong nay bat tu, khong co trang thai chia boi, nen an toan luong.',
+    'Tao mot DateTimeFormatter mot lan (static final) va chia boi, khong can tao moi moi lan goi.',
+    'Neu bat buoc phai dung SimpleDateFormat cu, tao moi instance moi lan goi hoac su dung ThreadLocal, nhung khong chia boi mot instance static giua cac luong.'
+  ],
+  rootCause: `**Tom tat:** SimpleDateFormat khong an toan luong vi chia boi cung doi tuong Calendar noi bo. Nhieu luong goi parse cung luc lam thay doi Calendar lan vao nhau, gay ngay sai hoac nem ParseException.
+
+- SimpleDateFormat giu mot Calendar instance field dung chung cho moi lan parse/format.
+- Luong 1 parse "25/12/2026": dat Calendar thanh thang 12 ngay 25.
+- Luong 2 parse "15/06/2026" xen vao giua: dat Calendar thanh thang 6 ngay 15.
+- Luong 1 tuc tuc doc Calendar: lay gia tri da bi luong 2 ghi de -> ket qua hong (vi du 25/01 hoac 06-25) hoac nem ParseException.
+
+Duong dan thanh cong: artifact import.log ghi cung chuoi "25/12/2026" bi parse thanh 2026-01-25, 2026-06-25, va co 342/10.000 dong sai hoac loi trong import-summary.txt.
+
+Nguyen nhan goc: dung mot instance SimpleDateFormat static chia boi giua nhieu luong worker nhung lop nay khong duoc thiet ke cho muc dich do.`,
+  fix: `**Tom tat:** Thay SimpleDateFormat chia boi bang DateTimeFormatter cung LocalDate tu java.time (Java 8+). DateTimeFormatter va LocalDate la bat tu, khong co trang thai chia boi, nen mot instance static co the duoc dung an toan boi nhieu luong.
+
+1. Tao mot DateTimeFormatter static final bang DateTimeFormatter.ofPattern("dd/MM/yyyy").
+2. Parse bang LocalDate.parse(text, FORMAT).
+3. Tra ve chuoi chuan bang d.format(DateTimeFormatter.ISO_LOCAL_DATE) ("yyyy-MM-dd").
+
+~~~java
+private static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+static String parse(String text) {
+    LocalDate d = LocalDate.parse(text, FORMAT);
+    return d.format(DateTimeFormatter.ISO_LOCAL_DATE);
+}
+~~~
+
+### Vi sao khong tao new SimpleDateFormat moi lan
+Tao moi moi lan goi dung dung nhung tat chi phi tao doi tuong lap lai, va van can xu ly ParseException. DateTimeFormatter bat tu khong co nhuyet diem nay va duoc khuyen khich tu Java 8.
+
+### Neu bat buoc phai dung SimpleDateFormat cu
+Tao moi instance moi lan goi hoac bo trong ThreadLocal, de moi luong co cai instance rieng. Khong bao gio chia boi mot instance static giua cac luong.
+
+### Lien he phong van
+Cau hoi kinh dien: "Batch import ngay thang sai ngau nhien khi chay da luong, ban sua the sao?" Tra loi: xac nhan SimpleDateFormat khong an toan luong (chia boi Calendar); thay bang DateTimeFormatter + LocalDate (bat tu, an toan luong, tao mot instance chinh xac chia boi); neu phai dung SimpleDateFormat cu thi tao moi moi lan hoac ThreadLocal; trinh duong chuong trinh dem so luong that bai va bao ket qua nhap lieu.
+
+> Senior tip: Tu Java 8, nhung API thoi gian moi (LocalDate, LocalDateTime, DateTimeFormatter, Instant) la bat tu va an toan luong, thay the hoan toan cai he Date/Calendar/SimpleDateFormat cu. Khi sua legacy code, uu tien chuyen sang API moi thay cho bo dong vien buoc cong them.`,
+  related: ['concurrency-007'],
+  tags: ['simpledateformat', 'thread-safety', 'race-condition', 'datetimeformatter', 'localdate', 'batch-import', 'date-parsing', 'concurrency']
 }
 );
