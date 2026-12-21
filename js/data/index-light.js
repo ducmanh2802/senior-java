@@ -4780,6 +4780,8 @@ window.DATA_INDEX = {
     ["lab-thread-088","thread","AtomicLong tranh chấp cao dưới tải nhiều luồng, LongAdder giảm tranh chấp","senior"],
     ["lab-thread-089","thread","parallelStream đọc file trong batch job chiếm dụng ForkJoinPool.commonPool","senior"],
     ["lab-thread-090","thread","Deadlock giữa lock khách hàng và lock đơn hàng do thứ tự khóa không nhất quán","senior"],
+    ["lab-thread-091","thread","ThreadLocal rò rỉ bộ nhớ trong pool luồng Tomcat","senior"],
+    ["lab-thread-092","thread","Task ScheduledExecutorService ném exception thì lần sau không chạy","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],

@@ -16469,5 +16469,204 @@ public void updateCustomerFromOrder(Order order, Customer customer) {
     'Đề xuất sửa đúng: sắp xếp tài nguyên theo id trước khi khóa (consistent lock ordering), hoặc dùng tryLock với timeout.'
   ],
   tags: ['deadlock', 'reentrantlock', 'lock-ordering', 'concurrency', 'refund', 'customer', 'order']
+},
+{
+  id: 'lab-thread-091',
+  category: 'thread',
+  title: 'ThreadLocal rò rỉ bộ nhớ trong pool luồng Tomcat',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống đặt vé máy bay chạy Spring Boot 3 trên Tomcat, thread pool 200 luồng. Mỗi request có Filter gán {{ThreadLocal<UserContext>}} chứa token và mã đơn để service lớp dưới lấy dùng. Hai tuần vận hành, heap Old Gen tăng đều, Full GC thường xuyên, rồi {{java.lang.OutOfMemoryError: Java heap space}}. jstack cho thấy 200 luồng Tomcat đều WAITING trong {{park}}, không có deadlock, không thread BLOCKED.
+
+**Triệu chứng:** Metric heap dùng tăng từ 1.2GB lên 3.8GB trong 2 giờ, Full GC mỗi 2–3 phút mỗi lần 8–12s, sau đó pod bị OOMKill và khởi động lại.
+
+**Dữ liệu thu thập:** jstack toàn luồng, heap dump dạng hprof, log Full GC.`,
+  artifacts: [
+    {
+      name: 'jstack-tomcat.txt',
+      lang: 'text',
+      content: `2026-06-10 03:14:00
+Full thread dump Java HotSpot(TM) 64-Bit Server VM (17.0.11 ...)
+
+"http-nio-8080-exec-10" #210 prio=5 os_prio=0 tid=0x0000... nid=0x1a2b waiting on condition  [0x0000...]
+   java.lang.Thread.State: WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.11@Native Method)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.11@LockSupport.java:194)
+	at java.util.concurrent.atomic.AbstractQueuedSynchronizer.parkAndCheckInterrupt(AbstractQueuedSynchronizer.java:...)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(AbstractQueuedSynchronizer.java:...)
+	at org.apache.tomcat.util.threads.TaskQueue.poll(TaskQueue.java:...)
+	at org.apache.tomcat.util.threads.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:...)
+	at org.apache.tomcat.util.threads.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:...)
+	at org.apache.tomcat.util.threads.TaskThread$WrappingRunnable.run(TaskThread.java:...)
+	at java.lang.Thread.run(Thread.java:17)
+
+... (giống trên cho 200 luồng http-nio-8080-exec-*)
+"main" ...`
+    },
+    {
+      name: 'heap-histogram.txt',
+      lang: 'text',
+      content: `jmap -histo:live --pid 1234 | head -20
+
+     num     #instances         #bytes  class name
+----------------------------------------------
+   1:      4500000      900000000  vn.ticket.UserContext
+   2:      4500000      720000000  java.lang.ThreadLocal$ThreadLocalMap$Entry
+   3:      4500000      360000000  java.lang.String
+   4:       200            4000000  java.lang.Thread
+...`
+    }
+  ],
+  questions: [
+    'Nguyên nhân gốc của lỗi OOM là gì? Dẫn chứng từ heap dump.',
+    'Tại sao ThreadLocal gán mỗi request lại gây rò rỉ theo thời gian trong thread pool?'
+  ],
+  hints: [
+    'Tomcat tái sử dụng luồng trong pool, ThreadLocal gắn liền với đối tượng Thread, không tự xóa khi request kết thúc.',
+    'Heap dump hãy xem các instance {{ThreadLocal$ThreadLocalMap$Entry}} và giá trị chúng giữ ({{UserContext}}).'
+  ],
+  answer: `**Tóm tắt:** Filter gán giá trị vào ThreadLocal mỗi request nhưng không xóa, Tomcat tái sử dụng luồng nên entry tích lũy trong ThreadLocalMap, giữ UserContext đầy heap, gây Full GC rồi OOM.
+
+### Nguyên nhân gốc
+
+Filter gán giá trị vào {{ThreadLocal<UserContext>}} đầu mỗi request nhưng không gọi {{remove()}} khi xong. Tomcat pool tái sử dụng luồng, nên ThreadLocalMap của từng luồng tích lũy entry mới mỗi request, mỗi entry giữ tham chiếu đến {{UserContext}} (token, mã đơn...). Key trong ThreadLocalMap dùng weak reference nhưng value là strong reference chain về Thread, nên entry không bị GC cho đến khi luồng chết. Sau hàng triệu request, Old Gen đầy, Full GC liên tục, rồi OOM.
+
+### Dẫn chứng
+
+Heap histogram: 4,5 triệu instance {{UserContext}} và 4,5 triệu {{ThreadLocal$ThreadLocalMap$Entry}}, chiếm gần 1.6GB, retains heap lớn. jstack: 200 luồng Tomcat WAITING, không deadlock, không BLOCKED → vấn đề là bộ nhớ chứ không phải khóa. Timestamp heap dump 03:14 khớp thời điểm OOM log.
+
+### Cách sửa
+
+Dùng {{try/finally}} trong Filter: gán {{contextHolder.set(ctx)}} rồi {{contextHolder.remove()}} trong {{finally}}. Hoặc dùng bean {{@RequestScope}} của Spring để tự quản lý vòng đời theo request. Luôn xóa giá trị sau khi dùng, nhất là trong thread pool.
+
+### Phòng ngừa
+
+- Code review: mọi {{ThreadLocal.set()}} phải đi kèm {{remove()}} trong {{finally}}.
+- Giám sát heap: alert khi số {{ThreadLocalMap$Entry}} tăng liên tục không giảm.
+- Ưu tiên {{@RequestScope}} bean của Spring thay vì ThreadLocal.
+- Tránh lưu đối tượng lớn (entity, response) trong ThreadLocal.
+
+> Senior tip: ThreadLocal là "biến toàn cục của luồng", trong thread pool luồng sống lâu nên ThreadLocal sống lâu hơn request. Một Entry bị quên không xóa sẽ tồn tại hết đời luồng, tích lũy chậm nhưng chắc chắn dẫn đến OOM trên production thực tế.`,
+
+  rubric: [
+    'Xác định ThreadLocal không remove() trong thread pool tái sử dụng luồng là gốc rễ OOM.',
+    'Trích dẫn heap dump: nhiều ThreadLocalMap$Entry giữ UserContext, retains heap lớn.',
+    'Dẫn chứng jstack: 200 luồng Tomcat WAITING, không deadlock, không BLOCKED.',
+    'Đề xuất sửa: try/finally remove() hoặc dùng @RequestScope bean thay vì ThreadLocal.'
+  ],
+  tags: ['threadlocal', 'oom', 'tomcat', 'memory-leak', 'heap', 'thread-pool']
+},
+{
+  id: 'lab-thread-092',
+  category: 'thread',
+  title: 'Task ScheduledExecutorService ném exception thì lần sau không chạy',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Dịch vụ thanh toán dùng {{ScheduledExecutorService}} với {{scheduleAtFixedRate}} để reconcile giao dịch mỗi 5 phút, gọi API ngân hàng và cập nhật DB. Một ngày, API ngân hàng trả 500 gây task ném exception. Sau lần đó, task reconcile không bao giờ chạy lại, hàng chục nghìn giao dịch bị treo, số dư sai so với hệ thống tổng.
+
+**Triệu chứng:** Metric "lần reconcile cuối" dừng lại tại 14:22, không có log lỗi mới sau đó, job chỉ chạy lại khi khởi động lại pod.
+
+**Dữ liệu thu thập:** Code task reconcile, log ứng dụng, jstack luồng scheduled.`,
+  artifacts: [
+    {
+      name: 'reconcile-task.java',
+      lang: 'java',
+      content: `public class ReconcileTask implements Runnable {
+  private final PaymentClient client;
+  public void run() {
+    List<Payment> pending = db.findPending();
+    for (Payment p : pending) {
+      PaymentStatus s = client.queryStatus(p.getId()); // có thể ném IOException khi API 500
+      db.updateStatus(p.getId(), s);
+    }
+  }
+}
+
+// đăng ký
+scheduler.scheduleAtFixedRate(new ReconcileTask(client), 0, 5, TimeUnit.MINUTES);`
+    },
+    {
+      name: 'app.log',
+      lang: 'text',
+      content: `2026-07-05 14:22:10 ERROR c.p.ReconcileTask - IOException: API ngân hàng trả 500
+2026-07-05 14:22:10 WARN  c.p.Scheduler - Exception from scheduled task (suppressed)
+2026-07-05 14:22:10 INFO  c.p.App - reconcile task đăng ký, lần cuối 14:22
+... (không có log reconcile mới sau 14:22)`
+    },
+    {
+      name: 'jstack-scheduler.txt',
+      lang: 'text',
+      content: `2026-07-05 15:00:00
+Full thread dump ...
+
+"pool-1-thread-1" #25 prio=5 os_prio=0 tid=0x0000... nid=0x1c3d waiting on condition  [0x0000...]
+   java.lang.Thread.State: WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.11@Native Method)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.11@LockSupport.java:194)
+	at java.util.concurrent.DelayedWorkQueue.take(DelayedWorkQueue.java:...)
+	at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(ScheduledThreadPoolExecutor.java:...)
+	at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(ScheduledThreadPoolExecutor.java:...)
+	at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:...)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:...)
+	at java.lang.Thread.run(Thread.java:17)`
+    }
+  ],
+  questions: [
+    'Tại sao task reconcile không chạy lại sau lần ném exception?',
+    'Cách sửa để task vẫn chạy định kỳ dù lần trước lỗi?'
+  ],
+  hints: [
+    'scheduleAtFixedRate / scheduleWithFixedDelay: nếu task ném exception (không phải CancellationException), các lần chạy sau bị hủy.',
+    'Luồng scheduled vẫn ở WAITING, nhưng task đó không bị đăng ký lại.',
+    'Bọc toàn bộ nội dung task trong try-catch, log lỗi, không để exception thoát ra khỏi run().'
+  ],
+  answer: `**Tóm tắt:** scheduleAtFixedRate hủy toàn bộ lần chạy sau nếu task ném exception; sửa bằng bọc toàn bộ nội dung run() trong try-catch để không để exception thoát ra.
+
+### Nguyên nhân gốc
+
+Theo JDK, khi một task do {{scheduleAtFixedRate}} (cũng như {{scheduleWithFixedDelay}}) ném exception khác {{CancellationException}}, các lần thực hiện sau bị hủy (suppressed) — Executor không đăng ký thêm lần chạy mới cho task đó. Luồng worker vẫn đang WAITING trong {{DelayedWorkQueue.take()}}, chờ task mới, nhưng task reconcile đã bị loại khỏi hàng đợi. Do đó sau 14:22 không có reconcile nào chạy, giao dịch pending không được cập nhật.
+
+### Dẫn chứng
+
+Log: dòng {{ERROR ... IOException: API ngân hàng trả 500}} lúc 14:22, rồi {{WARN ... Exception from scheduled task (suppressed)}}, sau đó không còn log reconcile. jstack: luồng {{pool-1-thread-1}} WAITING trong {{DelayedWorkQueue.take()}}, không BLOCKED, không deadlock → Executor vẫn sống nhưng task đã bị suppression. Số dư sai so với hệ thống tổng vì pending không reconcile.
+
+### Cách sửa
+
+Bọc toàn bộ nội dung {{run()}} trong {{try/catch}}, log lỗi, trả về bình thường, không để exception thoát ra khỏi task:
+
+~~~java
+public void run() {
+  try {
+    List<Payment> pending = db.findPending();
+    for (Payment p : pending) {
+      try {
+        PaymentStatus s = client.queryStatus(p.getId());
+        db.updateStatus(p.getId(), s);
+      } catch (Exception ex) {
+        log.warn("Lỗi query thanh toán {}", p.getId(), ex);
+      }
+    }
+  } catch (Exception ex) {
+    log.error("Lỗi reconcile batch", ex);
+  }
+}
+~~~
+
+Hoặc dùng {{CompletableFuture}} chạy reconcile riêng và {{handle}}/{{exceptionally}} để không làm gián đoạn vòng lặp scheduled.
+
+### Phòng ngừa
+
+- Luôn bọc task scheduled trong try-catch, không để exception thoát ra khỏi {{run()}}.
+- Log đầy đủ stack trace khi task lỗi để dễ chẩn đoán.
+- Giám sát "lần chạy cuối" của mỗi job scheduled, alert nếu quá hạn không chạy.
+- Ưu tiên xử lý lỗi từng giao dịch bên trong vòng lặp, không để một giao dịch lỗi làm hỏng toàn bộ batch.
+
+> Senior tip: ScheduledExecutorService không khởi động lại task sau exception — đây là hành vi thiết kế của JDK, nhiều dev lầm tưởng nó sẽ chạy lại lần sau. Luôn bảo vệ task bằng try-catch và theo dõi metric lần chạy cuối để phát hiện job bị ngắt lặng.`,
+
+  rubric: [
+    'Xác định scheduleAtFixedRate hủy các lần chạy sau khi task ném exception là gốc rễ.',
+    'Trích dẫn jstack: luồng scheduled WAITING trong DelayedWorkQueue.take(), không BLOCKED/deadlock.',
+    'Trích dẫn log: exception suppressed, sau đó không có log reconcile mới.',
+    'Đề xuất sửa: bọc toàn bộ run() trong try-catch, không để exception thoát ra.'
+  ],
+  tags: ['scheduledexecutorservice', 'scheduleatfixedrate', 'exception', 'suppressed', 'thread-pool']
 }
 );
