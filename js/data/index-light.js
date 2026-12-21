@@ -4486,6 +4486,8 @@ window.DATA_INDEX = {
     {"id":"lesson-testing-030","track":"testing","order":30,"title":"Clock cho thanh toán định kỳ: proration theo ngày, grace period, trial kết thúc và hoàn tiền tỷ lệ","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-testing-031","track":"testing","order":31,"title":"Test data builder: xây đối tượng test phức tạp bằng builder fluency, tránh magic value và constructor dài","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-testing-032","track":"testing","order":32,"title":"Test code bất đồng bộ xác định: CompletableFuture, CountDownLatch và polling không dùng Thread.sleep","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-testing-033","track":"testing","order":33,"title":"Test double: stub, mock, fake và spy — viết fake repository cộng đếm lời gọi","level":"mid","minutes":25,"ex":1},
+    {"id":"lesson-testing-034","track":"testing","order":34,"title":"Tinh phi tre han theo ngay voi Clock.fixed — kiem soat thoi gian trong test","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-api-001","track":"api","order":1,"title":"HTTP từ bên trong: method an toàn, status code và header","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-api-002","track":"api","order":2,"title":"Thiết kế REST resource, validation và lỗi chuẩn Problem Details","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-api-003","track":"api","order":3,"title":"Idempotency key cho POST: chống trừ tiền hai lần","level":"senior","minutes":35,"ex":1},

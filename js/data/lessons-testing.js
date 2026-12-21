@@ -11574,4 +11574,669 @@ Mọi pattern đều có timeout, test kết quả xác định và không phụ
   related: ['testing-026', 'testing-027'],
   tags: ['async testing', 'completablefuture', 'countdownlatch', 'polluntil', 'deterministic', 'no thread sleep', 'timeout'],
 },
+{
+  id: 'lesson-testing-033',
+  track: 'testing',
+  order: 33,
+  title: 'Test double: stub, mock, fake và spy — viết fake repository cộng đếm lời gọi',
+  level: 'mid',
+  minutes: 25,
+  goals: [
+    'Phân biệt được stub, mock, fake và spy cùng mục đích dùng của từng loại',
+    'Tự viết được fake repository lưu trong HashMap và spy ghi lại lời gọi bằng Java thuần, không cần Mockito',
+    'Đếm số lần gọi repository để phát hiện khi service gọi database quá nhiều lần'
+  ],
+  body: `**Tóm tắt:** Test double là đối tượng giả lập thay cho một phụ thuộc thật (database, email, cổng thanh toán…) trong unit test. Có bốn loại phổ biến khác nhau ở mục đích: stub trả lời câu hỏi bằng dữ liệu định trước, mock kiểm tra xem service đã gọi method nào bao nhiêu lần, fake là cài đặt đơn giản nhưng chạy đúng logic (ví dụ lưu trong HashMap), spy ghi lại mọi lời gọi để test kiểm tra sau. Bài học này dạy bạn viết tay fake repository và spy bằng Java thuần, không cần Mockito, rồi dùng số lần gọi repository để nhận ra khi service đang gọi database quá nhiều lần.
+
+### Tai sao can test double
+Mot unit test chi nen kiem tra mot don vi logic, vi du class tinh phi don hang. Nhung don vi do thuong goi ra ngoai: doc database, gui email, goi API thanh toan. Neu test thuc su goi Postgres hay SMTP thi test se cham, de loi va khong chay duoc tren may khong co co so ha tang. Test double la object thay the cho collaborator thap, tao rieng cho muc dich kiem thu.
+
+Bon loai pho bien, khac nhau o muc dich chua phai cach viet:
+
+| Loai | Nhiem vu | Vi du |
+|---|---|---|
+| Stub | Tra ve du lieu dinh truoc cho loi goi | Cong thanh toan luon tra ve thanh cong |
+| Mock | Dat ky mong tuong tac, kiem tra so lan goi | Khac dinh email gui dung mot lan |
+| Fake | Cai dat thap nhung don gian hon | Repository luu trong HashMap |
+| Spy | Ghi lai loi goi de test kiem tra sau | Luu danh sach email da gui |
+
+Stub va mock thuong duoc nham: stub tra loi cau hoi, mock kiem tra hanh vi. Spy gan mock nhung nhẹ hon: no chi ghi lai, test tu quyet dinh khong gi nao sau khi chay. Fake thay ca mot cai dat, thich hop cho repository co trang thai.
+
+### Vi du minh hoa: service dat hang
+Xet OrderService dat hang: can kiem tra ton kho san pham, tinh tien va gui email xac nhan.
+
+~~~java
+interface ProductRepository {
+    Optional<Product> findById(String id);
+    void reduceStock(String productId, int qty);
+}
+
+interface EmailNotifier {
+    void send(String to, String subject, String body);
+}
+
+record Product(String id, String name, int stock, long price) {}
+
+class OrderService {
+    private final ProductRepository repo;
+    private final EmailNotifier notifier;
+    OrderService(ProductRepository repo, EmailNotifier notifier) {
+        this.repo = repo; this.notifier = notifier;
+    }
+    void placeOrder(String productId, int qty, String email) {
+        Product p = repo.findById(productId)
+                .orElseThrow(() -> new IllegalArgumentException("khong tim thay san pham " + productId));
+        if (p.stock() < qty) throw new IllegalStateException("het hang");
+        repo.reduceStock(productId, qty);
+        notifier.send(email, "Don hang xac nhan", "Da xac nhan don hang " + productId);
+    }
+}
+~~~
+
+### Stub: chi can mot cau tra loi
+Stub dung khi test can collaborator tra ve mot gia tri cu the, khong quan tam no bi goi the nao:
+
+~~~java
+class FixedPriceGateway implements PriceGateway {
+    private final long price;
+    FixedPriceGateway(long price) { this.price = price; }
+    public long priceFor(String productId) { return price; } // luon 15.000.000
+}
+~~~
+
+Stubs rat re va khong can verify. Nhung neu ban stub qua nhieu method de "chay duoc", do la dau hieu object phu thuoc qua nhieu thu.
+
+### Fake repository: thay ca mot cai dat
+Fake khong phai "tra du lieu gia" don thuan. No cung cung interface voi cai dat thap, nhung bang cau truc du lieu don gian va giu dung nghia nghiep vu:
+
+~~~java
+class CountingProductRepository implements ProductRepository {
+    private final Map<String, Product> products = new HashMap<>();
+    int findByIdCalls = 0;
+    int reduceStockCalls = 0;
+
+    @Override public Optional<Product> findById(String id) {
+        findByIdCalls++;
+        return Optional.ofNullable(products.get(id));
+    }
+
+    @Override public void reduceStock(String productId, int qty) {
+        reduceStockCalls++;
+        Product p = products.get(productId);
+        products.put(productId, new Product(p.id(), p.name(), p.stock() - qty, p.price()));
+    }
+
+    void add(Product p) { products.put(p.id(), p); }
+    int totalCalls() { return findByIdCalls + reduceStockCalls; }
+}
+~~~
+
+Vi fake luu thuc trong bo nho, ban test duoc ca chuoi doc-sua-ghi: them san pham, goi dat hang, roi doc lai so luong ton. Test khong biet service goi findById hay reduceStock bao nhieu lan, nen refactor trong service khong lam test do. Fake dac biet hop voi repository, gateway, cache — nhung collaborator co han vi co trang thai.
+
+Cai gia: fake la code phai bao tri. Neu fake xu ly khac thuc (giam ton khong co rang buoc am) thi test xanh ma production do. Giu fake nho, chi mo phong han vi test thuc su duoc den.
+
+### Spy: ghi lai de kiem tra sau
+Khi tac vu phu khong quan sinh duoc qua state, dung spy hoac mock de kiem tra interaction. Mot spy viet tay rat don gian:
+
+~~~java
+class RecordingEmailNotifier implements EmailNotifier {
+    private final List<String> sent = new ArrayList<>();
+    @Override public void send(String to, String subject, String body) {
+        sent.add(to + "||" + subject);
+    }
+    List<String> sent() { return sent; }
+}
+~~~
+
+Sau khi chay service, test khac dinh sent co 1 phan tu va chua email nguoi mua. Day la interaction verification khong thuoc thu vien, de doc va de debug hon verify(notifier).send(...).
+
+Dem lan goi de phat hien loi: fake repository co bien dem findByIdCalls va reduceStockCalls. Neu service goi findById hai lan cho cung mot san pham (mot trong validate, mot trong xu ly), test se bat duoc qua assertions findByIdCalls == 1. Day la cach nhe de chuyen "khong biet service goi database nhieu lan" thanh "test xac dinh so lan goi".
+
+### Ket luan chon cai nao
+| Tinh huong | Nen dung | Ly do |
+|---|---|---|
+| Can du lieu vao co dinh | Stub | Mot gia tri co dinh la du |
+| Xac minh gui email thanh toan | Mock hoac spy | Tac vu phu khong quan sinh qua state |
+| Test chuoi doc-ghi repository | Fake | Test du trang thai cuoi, khong khoa so lan goi |
+| Value object, DTO | Khong double | Tao object thap rat re va dung hon |
+
+Quy tac thuc duy: mock o bien he thong, fake o bien tang, logic thuan thi khong can double nao. Neu mot class can mock 6 dependency, van de khong o test ma o thiet ke class dang om qua nhieu trach nhiem.
+
+### Vi du thuc viet: don hang het hang khong gui email
+Mot team viet OrderService. Ban dau test chi kiem tra ket qua dat hang thanh cong. Sau them loi het hang, dev sua service ngan giam ton khi het hang nhung quang xoa notifier.send. Test cu van xanh vi chi kiem tra khoang tra ve, khong kiem tra so lan goi notifier. Sau them spy RecordingEmailNotifier va assert sent.size() == 0 cho truong het hang, loi duoc bat truoc khi deploy. Ket qua: test nhin ca ket qua (state) va ca tac vu phu (interaction), khong bo loi o mot ben.
+
+> Senior tip: khi review test, hoi "neu ngay mai toi doi cach cai dat ben trong service, test co do khong?". Neu co ma hanh vi nghiep vu khong doi, test dang kiem tra implementation chua kiem tra hop tac. Doi tuong tot giu ti le verify interaction thap, chi o nhung bien nhu thanh toan, thong bao va su kien.
+
+### Tra loi mau khi phong van
+"Khi interviewer hoi phan biet stub, mock, fake va spy, toi se noi: stub la nguoi tra loi cau hoi — chi cung du lieu dinh truoc cho mot loi goi cu the, khong kiem tra cach duoc goi. Mock la nguoi kiem tra hanh vi — dat ky mong method nao duoc goi, bao nhieu lan, voi tham so gi. Fake la cai dat don gian nhung chay dung logic — vi du repository luu trong HashMap, giu nghia nghiep vu. Spy ghi lai loi goi de test kiem tra sau, nhan hon mock vi khong dat ky mong truoc, test tu quyet dinh khong gi nao sau khi chay. Toi chon fake cho repository vi no cho phep test ca chuoi doc-sua-ghi ma khong khoa vao so lan goi method, nen refactor trong service khong lam test do. Mock chi dung cho tac vu phu khong quan sinh qua state, nhan gui email hoac thanh toan. Quy tac thuc duy: mock o bien he thong, fake o bien tang, logic thuan thi khong can double nao."
+
+### Lien he phong van
+Interviewer hay hoi: "Stub khac mock o dau?", "Fake khac mock nhu the nao?", "Vi sao mock qua nhieu la code smell", va "mot class co 6 dependency, ban test nhu the nao?". Cau tra loi tot khong phai liet ke dinh nghia ma la noi rang ban dang kiem chun state hay interaction, va tai sao chon cach do. Bai tap duoi day bat ban tu viet fake repository va spy de thay ro khac biet thay vi hoc thuoc.`,
+  exercises: [
+    {
+      title: 'Viet fake repository va spy email cho OrderService',
+      prompt: `Cho OrderRepository, EmailNotifier, Product va OrderService khung. Hoan thien hai test double:
+
+1. CountingProductRepository: luu san pham trong HashMap theo id. findById(id) tra Optional.empty() neu chua co, nguoc lai tra san pham da luu, va tang findByIdCalls. reduceStock(id, qty) giam so luong ton kho va tang reduceStockCalls. totalCalls() tra tong hai bien dem.
+2. RecordingEmailNotifier: moi lan send(to, subject, body) duoc goi thi them chuoi to + "||" + subject vao danh sach; sent() tra danh sach do de test kiem tra.
+
+Khong can Mockito. Test se kiem tra: fake giam ton dung, tai sao khong giam ton va khong gui email khi het hang, va so lan goi repository.`,
+      starter: `import java.util.*;
+
+interface ProductRepository {
+    Optional<Product> findById(String id);
+    void reduceStock(String productId, int qty);
+}
+
+interface EmailNotifier {
+    void send(String to, String subject, String body);
+}
+
+record Product(String id, String name, int stock, long price) {}
+
+class CountingProductRepository implements ProductRepository {
+    private final Map<String, Product> products = new HashMap<>();
+    int findByIdCalls = 0;
+    int reduceStockCalls = 0;
+
+    void add(Product p) { products.put(p.id(), p); }
+
+    @Override public Optional<Product> findById(String id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    @Override public void reduceStock(String productId, int qty) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int totalCalls() { return findByIdCalls + reduceStockCalls; }
+}
+
+class RecordingEmailNotifier implements EmailNotifier {
+    private final List<String> sent = new ArrayList<>();
+    @Override public void send(String to, String subject, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    List<String> sent() { return sent; }
+}
+
+class OrderService {
+    private final ProductRepository repo;
+    private final EmailNotifier notifier;
+    OrderService(ProductRepository repo, EmailNotifier notifier) {
+        this.repo = repo; this.notifier = notifier;
+    }
+    void placeOrder(String productId, int qty, String email) {
+        Product p = repo.findById(productId)
+                .orElseThrow(() -> new IllegalArgumentException("khong tim thay san pham " + productId));
+        if (p.stock() < qty) throw new IllegalStateException("het hang");
+        repo.reduceStock(productId, qty);
+        notifier.send(email, "Don hang xac nhan", "Da xac nhan don hang " + productId);
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("fake tim kiem va giam ton kho", () -> {
+            CountingProductRepository repo = new CountingProductRepository();
+            repo.add(new Product("P1", "May tinh", 10, 15_000_000L));
+            eq(Optional.of(new Product("P1", "May tinh", 10, 15_000_000L)), repo.findById("P1"));
+            eq(Optional.empty(), repo.findById("P2"));
+            repo.reduceStock("P1", 3);
+            eq(7, repo.findById("P1").orElseThrow().stock());
+            eq(3, repo.findByIdCalls);
+            eq(1, repo.reduceStockCalls);
+            eq(4, repo.totalCalls());
+        });
+        check("dat hang thanh cong: goi repository mot lan va gui mot email", () -> {
+            CountingProductRepository repo = new CountingProductRepository();
+            repo.add(new Product("P1", "May tinh", 10, 15_000_000L));
+            RecordingEmailNotifier notifier = new RecordingEmailNotifier();
+            OrderService svc = new OrderService(repo, notifier);
+            svc.placeOrder("P1", 2, "a@example.com");
+            eq(8, repo.findById("P1").orElseThrow().stock());
+            eq(2, repo.findByIdCalls);
+            eq(1, repo.reduceStockCalls);
+            eq(1, notifier.sent().size());
+            eq("a@example.com||Don hang xac nhan", notifier.sent().get(0));
+        });
+        check("het hang: khong giam ton va khong gui email", () -> {
+            CountingProductRepository repo = new CountingProductRepository();
+            repo.add(new Product("P1", "May tinh", 1, 15_000_000L));
+            RecordingEmailNotifier notifier = new RecordingEmailNotifier();
+            OrderService svc = new OrderService(repo, notifier);
+            boolean threw = false;
+            try { svc.placeOrder("P1", 5, "a@example.com"); }
+            catch (IllegalStateException e) { threw = true; }
+            eq(true, threw);
+            eq(1, repo.findById("P1").orElseThrow().stock());
+            eq(2, repo.findByIdCalls);
+            eq(0, repo.reduceStockCalls);
+            eq(0, notifier.sent().size());
+        });
+        check("san pham khong co: ngoai le va khong gui email", () -> {
+            CountingProductRepository repo = new CountingProductRepository();
+            RecordingEmailNotifier notifier = new RecordingEmailNotifier();
+            OrderService svc = new OrderService(repo, notifier);
+            boolean threw = false;
+            try { svc.placeOrder("P9", 1, "a@example.com"); }
+            catch (IllegalArgumentException e) { threw = true; }
+            eq(true, threw);
+            eq(1, repo.findByIdCalls);
+            eq(0, repo.reduceStockCalls);
+            eq(0, notifier.sent().size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+interface ProductRepository {
+    Optional<Product> findById(String id);
+    void reduceStock(String productId, int qty);
+}
+
+interface EmailNotifier {
+    void send(String to, String subject, String body);
+}
+
+record Product(String id, String name, int stock, long price) {}
+
+class CountingProductRepository implements ProductRepository {
+    private final Map<String, Product> products = new HashMap<>();
+    int findByIdCalls = 0;
+    int reduceStockCalls = 0;
+
+    void add(Product p) { products.put(p.id(), p); }
+
+    @Override public Optional<Product> findById(String id) {
+        findByIdCalls++;
+        return Optional.ofNullable(products.get(id));
+    }
+
+    @Override public void reduceStock(String productId, int qty) {
+        reduceStockCalls++;
+        Product p = products.get(productId);
+        products.put(productId, new Product(p.id(), p.name(), p.stock() - qty, p.price()));
+    }
+
+    int totalCalls() { return findByIdCalls + reduceStockCalls; }
+}
+
+class RecordingEmailNotifier implements EmailNotifier {
+    private final List<String> sent = new ArrayList<>();
+    @Override public void send(String to, String subject, String body) {
+        sent.add(to + "||" + subject);
+    }
+    List<String> sent() { return sent; }
+}
+
+class OrderService {
+    private final ProductRepository repo;
+    private final EmailNotifier notifier;
+    OrderService(ProductRepository repo, EmailNotifier notifier) {
+        this.repo = repo; this.notifier = notifier;
+    }
+    void placeOrder(String productId, int qty, String email) {
+        Product p = repo.findById(productId)
+                .orElseThrow(() -> new IllegalArgumentException("khong tim thay san pham " + productId));
+        if (p.stock() < qty) throw new IllegalStateException("het hang");
+        repo.reduceStock(productId, qty);
+        notifier.send(email, "Don hang xac nhan", "Da xac nhan don hang " + productId);
+    }
+}`,
+      hints: [
+        'Fake repository: findById tang findByIdCalls++ roi tra Optional.ofNullable(products.get(id)); reduceStock tang reduceStockCalls++ roi cap nhat san pham trong map.',
+        'Spy: send them chuoi to + "||" + subject vao list; sent() tra danh sach.',
+        'OrderService: kiem tra ton kho truoc khi giam ton, neu het hang ngan buoc khong giam ton va khong gui email.'
+      ],
+      explain: `Fake repository cung cap du lieu dung (de service tao don hang chinh xac) cung cung quan sat hanh vi (dem so lan goi).
+- Dat hang thanh cong: findById 1 lan, reduceStock 1 lan, gui 1 email.
+- Het hang: findById 1 lan, reduceStock 0 lan, gui 0 email.
+- San pham khong co: findById 1 lan, reduceStock 0 lan, gui 0 email.
+
+Loi hay gap: quang tang bien dem, tra ve collection noi bo thay vi ban sao, hoac trong OrderService van goi reduceStock sau khi da kiem tra het hang.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Loai test double nao nen dung khi can test ca chuoi doc-sua-ghi repository ma khong muon phu thuoc so lan goi?',
+      options: [
+        'Stub chi tra gia tri dinh truoc',
+        'Mock kiem tra tuong tac theo ky mong',
+        'Fake luu thap trong bo nho, test du trang thai cuoi',
+        'Spy chi ghi lai loi goi khong co du lieu'
+      ],
+      answer: 2,
+      explain: `Fake luu thap trong bo nho (HashMap) va chay dung logic, nen test duoc ca chuoi doc-sua-ghi voi trang thai cuoi chua can verify so lan goi. Stub chi tra gia tri, mock kiem tra tuong tac, spy chi ghi lai loi goi va khong cung cap du lieu repository chinh xac.`
+    },
+    {
+      q: 'Vi sao mock verify so lan goi co the lam test de gay khi refactor?',
+      options: [
+        'Vì mock chay cham hon fake',
+        'Vì verify khoa test vao so lan goi noi bo, refactor hop ly cung lam test do',
+        'Vì Java khong cho verify tren mock',
+        'Vì mock can database thap'
+      ],
+      answer: 1,
+      explain: `So lan goi noi bo la chi tiet cai dat. Neu doi hai lan save thanh mot lan saveAll de gom, hanh vi nghiep vu khong doi nhung test verify so lan goi se do. Do do quy tac thuc duy la ưu tien state verification khi co the, chi verify interaction o bien nhu thanh toan va thong bao.`
+    },
+    {
+      q: 'Spy khac mock o diem nao?',
+      options: [
+        'Spy can Mockito, mock khong can',
+        'Spy chi ghi lai loi goi, test tu quyet dinh khong gi nao sau khi chay; mock dat ky mong truoc',
+        'Spy chay cham hon mock',
+        'Khong co khac biet'
+      ],
+      answer: 1,
+      explain: `Spy khong dat ky mong truoc, no chi luu loi goi va test doc danh sach sau khi service chay xong. Mock dat ky mong (vi du verify(email).send(...)) va test se do neu ky mong khong duoc thoa.`
+    },
+  ],
+  related: ['testing-003', 'testing-033'],
+  tags: ['test double', 'stub', 'mock', 'fake', 'spy', 'repository'],
+},
+{
+  id: 'lesson-testing-034',
+  track: 'testing',
+  order: 34,
+  title: 'Tinh phi tre han theo ngay voi Clock.fixed — kiem soat thoi gian trong test',
+  level: 'mid',
+  minutes: 25,
+  goals: [
+    'Hieu vi sao goi thoi gian he thong truc tiep (LocalDate.now(), Instant.now()) lam test phu thoc thoi gian va khong on dinh',
+    'Dung java.time.Clock de tiem thoi gian vao vao service va kiem soat moc hien tai',
+    'Viet test xac dinh cho dich vu tinh phi tre han theo ngay bang Clock.fixed'
+  ],
+  body: `**Tom tat:** Thoi gian la mot dependency an: LocalDate.now() va Instant.now() doc dong ho thuc nen test khong kiem soat duoc cac moc (truoc han, dung han, sau han). Gia phep la tiem java.time.Clock vao service, dung Clock.fixed() de dong bang thoi gian tai mot moc co dinh, tu do test duoc phi tre han theo ngay trong vay miligiay ma khong can Thread.sleep. Bai hoc nay di goc khac voi bai trial expiry truoc: tap trung vao tinh phi phat moi ngay tre han, voi moc han duy nhat va so sanh ngay qua clock.
+
+### Van de: code phu thoc thoi gian thuc khong kiem thu duoc
+Khi kiem tra "hoa don da qua han chua", cach viet tu nhien la so sanh ngay het han voi ngay hien tai:
+
+~~~java
+boolean isOverdue(LocalDate dueDate) {
+    return LocalDate.now().isAfter(dueDate); // doc dong ho thuc
+}
+~~~
+
+Tai sao khong test duoc? Ban khong dieu khien duoc LocalDate.now(). Muon test "phi tra thue 10 ngay" ban phai cho thuc 10 ngay (khong chap nhan duoc), hoac dung Thread.sleep (cham, flaky). Muon test "dung tai thoi diem het han" thi gay khong the canh chinh chinh xac.
+
+Thuat ngu: flaky test (test khong on dinh) la test co luc pass luc fail deu code khong doi, thuong do phu thoc thoi gian thuc, mang hoac thu tu thuc thi.
+
+### Gia phep: tiem Clock
+Dependency injection (tiem phu thuoc — dua doi tuong can dung tu ngoai vao thay vi tu tao trong) ap duoc ca cho thoi gian. JDK cung cap java.time.Clock — lop tuong tuong dai "nguon thoi gian hien tai".
+
+- Trong production: dung Clock.systemUTC() hoac Clock.systemDefaultZone() de lay thoi gian thuc.
+- Trong test: dung Clock.fixed(instant, zone) de "dong bang" thoi gian tai mot moc co dinh.
+
+~~~java
+import java.time.*;
+
+class LateFeeService {
+    private final Clock clock;
+    private final long feePerDay; // phi phat moi ngay tre han
+
+    LateFeeService(Clock clock, long feePerDay) {
+        this.clock = clock;
+        this.feePerDay = feePerDay;
+    }
+
+    // Ngay "hom nay" theo clock da tiem
+    LocalDate today() {
+        return LocalDate.now(clock);
+    }
+
+    // So ngay tre han: neu paidAt sau dueDate thi tra so ngay chenh lech, nguoc lai 0
+    long overdueDays(LocalDate dueDate, LocalDate paidAt) {
+        if (paidAt == null) paidAt = today();
+        if (!paidAt.isAfter(dueDate)) return 0;
+        return java.time.temporal.ChronoUnit.DAYS.between(dueDate, paidAt);
+    }
+
+    // Phi phat = so ngay tre * phi moi ngay
+    long lateFee(LocalDate dueDate) {
+        return overdueDays(dueDate, null) * feePerDay;
+    }
+}
+~~~
+
+Hoat dong the nao:
+1. clock.instant() tra Instant (moc thoi gian tuyet doi tren truc UTC).
+2. LocalDate.now(clock) chuyen Instant thanh LocalDate theo mui gio cua clock.
+3. Clock.fixed(fixedInstant, ZoneOffset.UTC) luon tra cung mot fixedInstant dua goi bao nhieu lan — thoi gian "dung yen".
+
+Vi du cu the: test dich vu phi tre han
+~~~java
+LocalDate due = LocalDate.parse("2026-03-01");
+Clock onDue = Clock.fixed(due.atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
+LateFeeService svcOnDue = new LateFeeService(onDue, 10_000);
+// Ngay hom nay bang ngay han -> tre 0 ngay, phi 0
+// svcOnDue.lateFee(due) == 0
+
+Clock oneDayAfter = Clock.fixed(due.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
+LateFeeService svcAfter = new LateFeeService(oneDayAfter, 10_000);
+// Ngay hom nay la ngay sau han -> tre 1 ngay, phi 10.000
+// svcAfter.lateFee(due) == 10_000
+
+Clock fiveDaysAfter = Clock.fixed(due.plusDays(5).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
+// Tre 5 ngay -> phi 50.000
+// svcFive.lateFee(due) == 50_000
+~~~
+
+Tai sao xac dinh? Moi moc thoi gian deu duoc ban kiem soat qua clock, khong phu thoc dong ho may hoac toc do chay test. Cung input luon cho cung output.
+
+### Bien (boundary) can test
+Voi logic phi tre han, cac bien quan trong:
+
+~~~flow
+title: Ba moc bien khi kiem tra phi tre han bang Clock
+dir: TB
+due[Ngay han dueDate] -> cmp{Ngay hom nay so voi han?}
+cmp -> onTime((Tre 0 ngay, phi 0)): truoc hoac bang han
+cmp -> late((Tre N ngay, phi N * fee)): sau han
+~~~
+
+- Truoc hoac bang han: tre 0 ngay, phi 0. Ngay bang han khong tinh tre (khoang [dueDate, paidAt) rong).
+- 1 ngay sau han: tre 1 ngay, phi = feePerDay.
+- N ngay sau han: tre N ngay, phi = N * feePerDay.
+
+Clock.fixed dat ngay hom nay dung tai tung moc nen test duoc tat ca bien, thay vi phai cho thuc hoac canh Thread.sleep khong chinh xac.
+
+### Loi hay gap
+- Tao LocalDate.now() hoac Instant.now() trong method thay vi dung clock da tiem: test van phu thoc thoi gian thuc.
+- Dung new Date() / System.currentTimeMillis() trong service: kho thay the. Nen gom vao mot nguon thoi gian (clock) duy the.
+- Sai phep tinh ngay tre: dung ChronoUnit.DAYS.between de tinh khoang cach ngay, khong cong tru miligiay tay.
+- paidAt null: phai mac dinh la today() theo clock, de test co the kiem soat ngay "hom nay".
+- So sanh ngay bang equals sau doc database: ngay trong database co the mat phan lale. Dung clock co dinh trong test hoac truncate truoc khi so.
+
+### Vi du doi thuc: hoa dien tu phat sinh phi tre han 10.000 dong/ngay
+Mot dich vu hoa dien tu: hoa don co ngay han, neu khach thanh toan mu sot ngay thi phat 10.000 dong moi ngay tre. Ban dau dev viet LocalDate.now() trong service, test dung LocalDate co dinh nen van xanh. Len production, server chay mui gio khac nhau o tung vung, hoa don sang het han som muon hon du kien, khach phat phat sinh sai. Sau khi doi sang Clock injection va test bang Clock.fixed o ba moc (truoc han, dung han, sau han), loi khong lai xuat hien. Test chay duoi 10 miligiay va bat duoc bien "bang han" duoc ro rang.
+
+### Tra loi mau khi phong van
+"Khi hoi lam sao test code phu thoc thoi gian, toi noi: dau tien nhan ra LocalDate.now() va Instant.now() la dependency an — test khong dieu khien duoc no. Gia phep la tiem java.time.Clock vao service: production truyen Clock.systemUTC(), test truyen Clock.fixed() de dong bang tai mot moc co dinh. Voi phi tre han, toi test ba bien: truoc han (phi 0), dung han (phi 0), 1 ngay sau han (phi = feePerDay) va N ngay sau han (phi = N * feePerDay). Toi dung LocalDate qua clock de moc ngay "hom nay" co the kiem soat, va khong bao dung Thread.sleep trong unit test vi no lam suite cham van flaky khi tai CAO. Trong Spring Boot 3, khai bao @Bean Clock clock() va tiem vao service; trong test thay bang clock co dinh."
+
+### Lien he phong van
+Interviewer hay hoi: "Lam sao test code phu thoc thoi gian?", "Tai sao khong dung Thread.sleep trong unit test?", "Clock.fixed khac Clock.offset o dau?". Cau tra loi tot: trich xuat thoi gian thanh dependency (Clock), tiem Clock.fixed trong test de kiem soat moc thoi gian, bao phu cac bien (truoc/dung/sau het han). Nhia them: trong Spring Boot 3 co the khai bao @Bean Clock clock() va tiem vao service; trong test thay bang clock co dinh. Bai tap duoi day bat ban viet LateFeeService tinh phi tre han theo ngay bang Clock.fixed.`,
+  exercises: [
+    {
+      title: 'Viet LateFeeService tinh phi tre han theo ngay bang Clock',
+      prompt: `Cho class khung LateFeeService. Hoan thien:
+
+- Constructor nhan Clock clock va long feePerDay.
+- LocalDate today(): tra ngay hien tai theo clock (LocalDate.now(clock)).
+- long overdueDays(LocalDate dueDate, LocalDate paidAt): tra so ngay tre han. Neu paidAt == null dung today(). Neu paidAt khong sau dueDate tra 0. Nguoc lai tra ChronoUnit.DAYS.between(dueDate, paidAt).
+- long lateFee(LocalDate dueDate): tra overdueDays(dueDate, null) * feePerDay.
+
+Test se dung Clock.fixed o cac moc co dinh, nen ket qua khong phu thoc thoi gian chay thuc.`,
+      starter: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+
+class LateFeeService {
+    private final Clock clock;
+    private final long feePerDay;
+
+    LateFeeService(Clock clock, long feePerDay) {
+        this.clock = clock;
+        this.feePerDay = feePerDay;
+    }
+
+    LocalDate today() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long overdueDays(LocalDate dueDate, LocalDate paidAt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long lateFee(LocalDate dueDate) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Clock at(LocalDate d) {
+        return Clock.fixed(d.atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
+    }
+    public static void main(String[] args) {
+        LocalDate due = LocalDate.parse("2026-03-01");
+
+        check("today tra ngay theo clock", () -> {
+            LateFeeService svc = new LateFeeService(at(LocalDate.parse("2026-03-10")), 10_000);
+            eq(LocalDate.parse("2026-03-10"), svc.today());
+        });
+
+        check("thanh toan truoc han: tre 0 ngay", () -> {
+            LateFeeService svc = new LateFeeService(at(LocalDate.parse("2026-02-28")), 10_000);
+            eq(0L, svc.overdueDays(due, LocalDate.parse("2026-02-28")));
+        });
+
+        check("thanh toan dung han: tre 0 ngay, phi 0", () -> {
+            LateFeeService svc = new LateFeeService(at(due), 10_000);
+            eq(0L, svc.overdueDays(due, due));
+            eq(0L, svc.lateFee(due));
+        });
+
+        check("tre 1 ngay: phi = 1 * feePerDay", () -> {
+            LateFeeService svc = new LateFeeService(at(due.plusDays(1)), 10_000);
+            eq(1L, svc.overdueDays(due, null));
+            eq(10_000L, svc.lateFee(due));
+        });
+
+        check("tre 5 ngay: phi = 5 * feePerDay", () -> {
+            LateFeeService svc = new LateFeeService(at(due.plusDays(5)), 10_000);
+            eq(5L, svc.overdueDays(due, null));
+            eq(50_000L, svc.lateFee(due));
+        });
+
+        check("paidAt null mac dinh la today theo clock", () -> {
+            LateFeeService svc = new LateFeeService(at(due.plusDays(3)), 10_000);
+            eq(3L, svc.overdueDays(due, null));
+        });
+
+        check("khong phu thoc thoi gian chay thuc", () -> {
+            LateFeeService svc1 = new LateFeeService(at(due.plusDays(1)), 10_000);
+            LateFeeService svc2 = new LateFeeService(at(due.plusDays(1)), 10_000);
+            eq(svc1.lateFee(due), svc2.lateFee(due));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+
+class LateFeeService {
+    private final Clock clock;
+    private final long feePerDay;
+
+    LateFeeService(Clock clock, long feePerDay) {
+        this.clock = clock;
+        this.feePerDay = feePerDay;
+    }
+
+    LocalDate today() {
+        return LocalDate.now(clock);
+    }
+
+    long overdueDays(LocalDate dueDate, LocalDate paidAt) {
+        if (paidAt == null) paidAt = today();
+        if (!paidAt.isAfter(dueDate)) return 0;
+        return ChronoUnit.DAYS.between(dueDate, paidAt);
+    }
+
+    long lateFee(LocalDate dueDate) {
+        return overdueDays(dueDate, null) * feePerDay;
+    }
+}`,
+      hints: [
+        'today() chi can return LocalDate.now(clock).',
+        'overdueDays: neu paidAt == null thi paidAt = today(); neu !paidAt.isAfter(dueDate) tra 0; nguoc lai tra ChronoUnit.DAYS.between(dueDate, paidAt).',
+        'lateFee: return overdueDays(dueDate, null) * feePerDay.'
+      ],
+      explain: `LateFeeService doc thoi gian hien tai duy nhat qua clock, nen hoan toan kiem soat duoc trong test.
+- today() tra ngay theo clock (LocalDate.now(clock)).
+- overdueDays chuan nghia "tre han" la paidAt sau dueDate, tinh khoang cach ngay bang ChronoUnit.DAYS.between.
+- lateFee = so ngay tre * phi moi ngay.
+
+Loi hay gap: dung paidAt.isAfter(dueDate) de bo qua truoc va bang han, hoac goi LocalDate.now() khong qua clock lam test khong xac dinh.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vi sao LocalDate.now() trong service lam test khong viet duoc?',
+      options: [
+        'Vi LocalDate.now() chay cham hon Clock.instant()',
+        'Vi thoi gian thuc thay doi lien tuc nen khong kiem soat duoc moc "hom nay" trong test, lam test phu thoc thoi gian va co the khong on dinh',
+        'Vi LocalDate.now() khong hoat dong tren Java 17',
+        'Vi LocalDate khong so sanh duoc voi nhau'
+      ],
+      answer: 1,
+      explain: `LocalDate.now() doc dong ho he thong thuc — moi lan goi co the tra gia tri khac. Test khong the "dong bang" hoac tua thoi gian de kiem tra bien het han, nen phai dung Thread.sleep (cham, flaky) hoac chap nhan test yeu. Tiem Clock cho phep thay bang Clock.fixed/offset de kiem soat toan bo.`
+    },
+    {
+      q: 'Clock.fixed giup gi trong test tinh phi tre han?',
+      options: [
+        'Vi Clock.fixed chay nhanh hon LocalDate.now()',
+        'Vi Dong bang thoi gian tai moc co dinh, test duoc cac bien truoc/dung/sau han khong can cho thuc',
+        'Vi Java bat buoc dung Clock.fixed trong test',
+        'Vi Clock.fixed tu chay theo thoi gian thuc'
+      ],
+      answer: 1,
+      explain: `Clock.fixed luon tra cung mot Instant, nen ban co dat "hom nay" dung tai tung moc muon kiem tra (truoc han, dung han, sau han). Test chay tac luc va xac dinh. Clock.fixed khong tu chay — do la tinh chat cua Clock.systemUTC.`
+    },
+    {
+      q: 'overdueDays tra 0 o truong hop nao?',
+      options: [
+        'Khi paidAt sau dueDate',
+        'Khi paidAt bang null',
+        'Khi paidAt truoc hoac bang dueDate',
+        'Khi feePerDay bang 0'
+      ],
+      answer: 2,
+      explain: `Neu paidAt khong sau dueDate (truoc hoac bang) thi khong co ngay tre, tra 0. Chi khi paidAt sau dueDate moi tinh khoang cach ngay. paidAt null mac dinh la today() theo clock, khong tu dong tra 0. feePerDay 0 chi lam phi bang 0 khong anh huong so ngay tre.`
+    },
+  ],
+  related: ['testing-002', 'testing-047'],
+  tags: ['Clock', 'time', 'late fee', 'testing', 'deterministic', 'java-time'],
+},
 );
