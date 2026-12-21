@@ -17362,6 +17362,242 @@ Một nền tảng logistics, 8 backend, cần sự kiện đơn hàng. Lead đ�
   tags: ['ADR', 'build vs buy', 'technology selection', 'decision record', 'leadership']
 },
 {
+  id: 'architecture-109',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'CQRS (Command Query Responsibility Segregation) là gì, khi nào nên tách model ghi và model đọc, và làm sao giữ hai model đồng bộ mà không làm chậm hệ thống?',
+  a: `**Tóm tắt:** CQRS tách mô hình ghi (command) và mô hình đọc (query) thành hai phần riêng biệt, mỗi cái tối ưu cho mục đích của nó. Ghi tập trung vào tính đúng đắn nghiệp vụ, đọc tập trung vào hiệu năng truy vấn. Hai mô hình được đồng bộ qua sự kiện hoặc CDC, thường chấp nhận tính nhất quán cuối cùng. Dùng khi đọc và ghi có yêu cầu khác nhau về hiệu năng, mô hình dữ liệu, hoặc quy mô truy cập.
+
+### Cái gì → vì sao cần
+- **CQRS:** mẫu thiết kế tách biệt trách nhiệm ghi dữ liệu (command) và đọc dữ liệu (query) thành hai mô hình riêng. Command model viết vào cơ sở dữ liệu chính, query model đọc từ bảng đọc riêng (projection) đã denormal hóa.
+- **Command model:** xử lý yêu cầu thay đổi dữ liệu, chạy validation nghiệp vụ, ghi vào bảng giao dịch. Ví dụ đặt đơn hàng, cập nhật trạng thái thanh toán.
+- **Query model / projection:** bảng đọc tối ưu cho giao diện, ví dụ danh sách đơn hàng với tên khách hàng và tổng tiền, không cần join nhiều bảng. Cập nhật từ sự kiện của command model.
+- **Sự kiện (event):** khi command hoàn thành, phát sự kiện (ví dụ OrderPlaced) để query model nghe và cập nhật projection.
+- **Vì sao cần:** model duy nhất thường phải thỏa hiệp — bảng đọc cần join nhiều bảng nên chậm, bảng ghi cần chuẩn hóa nên không tốt cho truy vấn phức tạp. CQRS cho phép tối ưu từng bên độc lập.
+
+### Java: command handler và query projection
+~~~java
+// Command: ghi vào bảng đơn hàng, phát sự kiện
+@Transactional
+public OrderId placeOrder(PlaceOrderCommand cmd) {
+    Order order = orderRepository.save(new Order(cmd));
+    eventPublisher.publishEvent(new OrderPlaced(order.getId(), order.getTotal()));
+    return order.getId();
+}
+
+// Query projection: nghe sự kiện, cập nhật bảng đọc
+@EventListener
+public void onOrderPlaced(OrderPlaced event) {
+    orderReadRepository.save(new OrderReadModel(
+        event.getOrderId(),
+        event.getCustomerName(),
+        event.getTotal()
+    ));
+}
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Model đơn (không CQRS) | CQRS |
+|---|---|---|
+| Truy vấn đọc | Join nhiều bảng, chậm khi dữ liệu lớn | Đọc từ bảng projection, nhanh |
+| Ghi dữ liệu | Cùng bảng với đọc, có thể ảnh hưởng đọc | Chỉ ghi command model, độc lập |
+| Sự phức tạp | Thấp | Cao, phải quản lý hai mô hình |
+| Tính nhất quán | Ngay lập tức | Cuối cùng (eventual consistency) |
+| Khả năng mở rộng | Giới hạn | Mở rộng đọc và ghi riêng lẻ |
+
+### Khi nào dùng / không dùng
+- Dùng: đọc nhiều hơn ghi nhiều lần, truy vấn đọc phức tạp (nhiều join, báo cáo), cần mở rộng đọc độc lập với ghi.
+- Không dùng: hệ thống nhỏ, ghi và đọc có yêu cầu tương tự, team chưa quen với eventual consistency, hoặc không cần hiệu năng đọc cao.
+
+### Pitfall production
+- Tính nhất quán cuối cùng: người dùng đặt đơn rồi ngay lập tức xem lại danh sách đơn, đơn có thể chưa xuất hiện trên bảng đọc do sự kiện đang xử lý. Cần thông báo người dùng hoặc đợi ngắn.
+- Sự kiện bị mất hoặc xử lý lại: phải idempotent, dùng mã sự kiện duy nhất để không cập nhật trùng.
+- Schema drift: bảng đọc và bảng ghi có cấu trúc khác nhau, thay đổi một bên dễ làm kém phần bên kia.
+- Xử lý sự kiện sai thứ tự: sự kiện A trước B nhưng query xử lý B trước A → dữ liệu đọc sai.
+
+### Ví dụ đời thực
+Hệ thống bán lẻ 1 triệu đơn hàng mỗi tháng. Ghi đơn hàng ghi vào bảng orders chuẩn hóa, đọc danh sách đơn cho khách hàng cần join 5 bảng (khách hàng, đơn hàng, chi tiết đơn, sản phẩm, giảm giá) → p99 truy vấn 800 ms. Sau CQRS: bảng đọc order_summary denormal hóa, cập nhật qua sự kiện OrderPlaced. Kết quả đo được: p99 đọc danh sách đơn giảm từ 800 ms xuống 45 ms, ghi đơn hàng không bị ảnh hưởng, hệ thống chịu được 5.000 đơn mỗi phút trong giờ cao điểm.
+
+### Trả lời mẫu khi phỏng vấn
+CQRS tách mô hình ghi và đọc thành hai phần riêng, mỗi cái tối ưu cho mục đích của nó. Ghi dùng model domain đầy đủ validation nghiệp vụ, đọc dùng bảng projection denormal hóa cho truy vấn nhanh. Hai mô hình đồng bộ qua sự kiện, thường chấp nhận tính nhất quán cuối cùng. Em dùng CQRS khi đọc nhiều hơn ghi nhiều lần, truy vấn đọc phức tạp hoặc cần mở rộng đọc độc lập. Pitfall lớn nhất là người dùng ghi rồi ngay lập tức đọc có thể chưa thấy dữ liệu do sự kiện đang xử lý — em xử lý bằng cách thông báo người dùng hoặc đợi ngắn. Sự kiện phải idempotent và dùng mã duy nhất để tránh cập nhật trùng. Em từng áp dụng cho hệ thống bán lẻ: p99 đọc danh sách đơn giảm từ 800 ms xuống 45 ms, hệ thống chịu được 5.000 đơn mỗi phút.
+
+> Senior tip: CQRS không phải cho mọi dự án. Nếu hệ thống nhỏ và đọc/ghi không có yêu cầu khác nhau, model đơn đã đủ. Chỉ dùng CQRS khi lợi thế hiệu năng đọc lớn hơn chi phí quản lý hai mô hình và xử lý eventual consistency.
+
+`,
+  follow: [
+    'Nếu sự kiện command đến query bị mất, bạn khôi phục bảng đọc ra sao?',
+    'Bạn chấp nhận độ trễ đọc bao lâu là được, và thông báo người dùng thế nào khi đơn chưa xuất hiện?',
+    'Làm thay đổi cấu trúc bảng đọc mà không làm gián đoạn hệ thống đang chạy?'
+  ],
+  tags: ['CQRS', 'command-query-segregation', 'projection', 'eventual consistency', 'core']
+},
+{
+  id: 'architecture-110',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'API Gateway và Backend-for-Frontend (BFF) là gì, khác nhau thế nào, và khi nào nên dùng BFF thay vì gateway chung cho cả web và mobile?',
+  a: `**Tóm tắt:** API Gateway là điểm vào duy nhất cho tất cả client, xử lý routing, xác thực, giới hạn tốc độ và chuẩn hóa phản hồi. BFF là gateway riêng cho từng loại client (web, mobile, desktop), mỗi BFF tự tổng hợp dữ liệu từ nhiều service phù hợp với giao diện của client đó. Dùng BFF khi web và mobile cần dữ liệu khác nhau, tránh gửi quá nhiều hoặc quá ít dữ liệu cho client.
+
+### Cái gì → vì sao cần
+- **API Gateway:** điểm vào duy nhất (single entry point) cho tất cả client. Nhiệm vụ: routing request đến service phù hợp, xác thực và phân quyền, giới hạn tốc độ (rate limiting), chuẩn hóa phản hồi, xử lý SSL termination.
+- **Backend-for-Frontend (BFF):** gateway riêng cho từng loại client. BFF web tổng hợp dữ liệu cho giao diện web, BFF mobile tổng hợp cho ứng dụng di động. Mỗi BFF biết chính xác giao diện của client cần gì, tránh over-fetching và under-fetching.
+- **Over-fetching:** gửi nhiều dữ liệu hơn client cần, lãng phí băng thông và thời gian, đặc biệt nguy hiểm trên mobile với kết nối chậm.
+- **Under-fetching:** gửi ít dữ liệu hơn, client phải gọi nhiều lần để đủ dữ liệu hiển thị (ví dụ gọi 5 API để hiển thị một trang).
+- **Vì sao cần:** gateway chung phải thỏa hiệp giữa tất cả client, dễ thành chai-thuật. BFF cho phép mỗi client tối ưu riêng, team frontend chủ động thay đổi BFF mà không ảnh hưởng team khác.
+
+### Java: gateway routing và BFF aggregation
+~~~java
+// API Gateway: routing chung cho tất cả client
+@Bean
+public RouteLocator apiGateway(RouteLocatorBuilder builder) {
+    return builder.routes()
+        .route("order", r -> r.path("/api/orders/**").uri("lb://order-service"))
+        .route("payment", r -> r.path("/api/payments/**").uri("lb://payment-service"))
+        .build();
+}
+
+// BFF web: tổng hợp dữ liệu cho trang chủ web
+public HomePageDto getHomePage(String userId) {
+    OrderDto[] orders = orderClient.recentOrders(userId, 5);
+    PromotionDto[] promos = promotionClient.activePromotions();
+    return new HomePageDto(orders, promos);
+}
+
+// BFF mobile: tổng hợp dữ liệu nhẹ cho ứng dụng di động
+public MobileHomeDto getMobileHome(String userId, String deviceToken) {
+    OrderDto[] orders = orderClient.recentOrders(userId, 3); // ít hơn trên mobile
+    NotificationCountDto notif = notificationClient.countUnread(deviceToken);
+    return new MobileHomeDto(orders, notif);
+}
+~~~
+
+### Bảng trade-off
+| Tiêu chí | API Gateway chung | BFF cho từng client |
+|---|---|---|
+| Dữ liệu trả về | Cùng cấu trúc cho tất cả client | Tối ưu riêng cho từng client |
+| Over-fetching | Dễ xảy ra trên mobile | ít xảy ra, mỗi BFF chỉ gửi cần thiết |
+| Under-fetching | Client gọi nhiều API | BFF tổng hợp sẵn |
+| Phức tạp | Thấp | Cao, mỗi BFF phải duy trì |
+| Độc lập team | Team frontend phải chờ gateway | Mỗi team frontend chủ động thay đổi BFF của mình |
+| Khả năng mở rộng | Một điểm chokepoint | Mỗi BFF có thể mở rộng riêng |
+
+### Khi nào dùng / không dùng
+- Dùng API Gateway chung: ít loại client (chỉ web hoặc chỉ mobile), dữ liệu tương tự, team nhỏ.
+- Dùng BFF: nhiều loại client với nhu cầu khác nhau (web cần chi tiết, mobile cần nhẹ), team frontend lớn và muốn tự chủ.
+- Không dùng BFF: chỉ một loại client, hoặc dữ liệu trả về giống hệt cho tất cả client.
+
+### Pitfall production
+- BFF thành monolith mới: mỗi BFF quá lớn, chứa logic nghiệp vụ thay vì chỉ tổng hợp dữ liệu.
+- Code trùng lặp: nhiều BFF có cùng logic, cần chia sẻ thư viện chung.
+- BFF chậm vì gọi nhiều service tuần tự: nên gọi song song hoặc cache kết quả.
+- Xác thực phân tán: mỗi BFF phải xử lý xác thực, dễ thiếu nhất quán.
+- Không theo dõi độ trễ mỗi BFF: không biết BFF nào đang chậm.
+
+### Ví dụ đời thực
+Ứng dụng bán lẻ có website và ứng dụng di động, team 8 backend. API Gateway chung trả về toàn bộ chi tiết đơn hàng (50 trường) cho cả web và mobile. **Triệu chứng:** ứng dụng di động tải trang chủ chậm, p99 3 giây, khách hàng uninstall. **Điều tra:** mobile chỉ cần 5 trường (mã đơn, tổng tiền, trạng thái, ngày, ảnh sản phẩm) nhưng gateway gửi 50 trường, kèm hình ảnh lớn. **Xử lý:** tách BFF mobile riêng, chỉ trả về 5 trường cần thiết, gọi song song các service. **Kết quả đo được:** p99 tải trang chủ mobile giảm từ 3 giây xuống 400 ms, lượng dữ liệu giảm 80 phần trăm, tỷ lệ uninstall giảm.
+
+### Trả lời mẫu khi phỏng vấn
+API Gateway là điểm vào duy nhất cho tất cả client, xử lý routing, xác thực, giới hạn tốc độ và chuẩn hóa phản hồi. BFF là gateway riêng cho từng loại client, mỗi BFF tự tổng hợp dữ liệu phù hợp với giao diện của client đó. Em dùng BFF khi web và mobile cần dữ liệu khác nhau, tránh over-fetching và under-fetching. Pitfall lớn nhất là BFF trở thành monolith mới chứa quá nhiều logic nghiệp vụ — BFF chỉ nên tổng hợp dữ liệu, không chứa business logic. Em từng tách BFF mobile khỏi gateway chung: p99 tải trang chủ mobile từ 3 giây xuống 400 ms, dữ liệu giảm 80 phần trăm.
+
+> Senior tip: BFF không phải là micro-frontend hay gateway cho mỗi microservice. BFF là gateway cho từng loại client (web, mobile), và mỗi BFF nên nhỏ, chỉ tổng hợp dữ liệu, không chứa logic nghiệp vụ phức tạp.
+
+`,
+  follow: [
+    'BFF và API Gateway có thể cùng tồn tại trong một hệ thống không, và chia trách nhiệm ra sao?',
+    'Làm sao tránh code trùng lặp giữa nhiều BFF?',
+    'BFF chậm vì gọi nhiều service tuần tự, bạn xử lý ra sao?'
+  ],
+  tags: ['API Gateway', 'BFF', 'Backend-for-Frontend', 'microservices', 'core']
+},
+{
+  id: 'architecture-111',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Saga là gì, so sánh mô hình orchestration và choreography, khi nào chọn cái nào, và xử lý bù (compensating transaction) ra sao khi một bước thất bại?',
+  a: `**Tóm tắt:** Saga là chuỗi giao dịch cục bộ liên kết để tạo thành giao dịch phân tán dài sống, mỗi bước có giao dịch bù để hoàn tác nếu bước sau thất bại. Orchestration có một coordinator điều phối từng bước, choreography không có trung tâm điều phối, mỗi service phát và lắng nghe sự kiện. Chọn orchestration khi luồng phức tạp cần kiểm soát tập trung, choreography khi luồng đơn giản và service muốn độc lập.
+
+### Cái gì → vì sao cần
+- **Saga:** mẫu quản lý giao dịch phân tán dài sống (long-running transaction). Thay vì khóa tài nguyên trên nhiều service (gây chậm và dễ deadlock), mỗi service xử lý giao dịch cục bộ của mình, rồi commit. Nếu bước sau thất bại, các bước trước được hoàn tác bằng giao dịch bù.
+- **Giao dịch bù (compensating transaction):** thao tác ngược lại của một bước đã thành công, ví dụ đã đặt hàng thì bù là hủy đơn, đã trừ tiền thì bù là hoàn tiền.
+- **Orchestration:** có một coordinator (trình điều phối) gọi từng service theo thứ tự, quyết định bước tiếp theo dựa trên kết quả. Trung tâm điều phối biết toàn bộ luồng.
+- **Choreography:** không có trung tâm điều phối. Mỗi service phát sự kiện khi hoàn thành, các service khác nghe sự kiện và thực hành động của mình. Luồng được phân tán.
+- **Vì sao cần:** giao dịch ACID trên nhiều service không khả thi (khóa tài nguyên lâu, hiệu năng thấp). Saga cho phép mỗi service tự quản lý dữ liệu, chấp nhận tính nhất quán cuối cùng.
+
+### Java: orchestration và choreography
+~~~java
+// Orchestration: coordinator gọi từng bước
+public class OrderSagaOrchestrator {
+    public void startPlaceOrder(OrderCommand cmd) {
+        try {
+            orderService.placeOrder(cmd); // bước 1
+            paymentService.charge(cmd.getPayment()); // bước 2
+            inventoryService.reserve(cmd.getItems()); // bước 3
+            notificationService.sendConfirmation(cmd.getCustomer()); // bước 4
+        } catch (Exception e) {
+            // bù theo thứ tự ngược
+            notificationService.cancelConfirmation(cmd.getCustomer());
+            inventoryService.release(cmd.getItems());
+            paymentService.refund(cmd.getPayment());
+            orderService.cancelOrder(cmd.getOrderId());
+        }
+    }
+}
+
+// Choreography: mỗi service nghe sự kiện và làm việc của mình
+public class OrderService {
+    @EventListener
+    public void onPaymentCharged(PaymentCharged event) {
+        inventoryService.reserve(event.getOrderId(), event.getItems());
+    }
+}
+
+public class PaymentService {
+    @EventListener
+    public void onOrderPlaced(OrderPlaced event) {
+        charge(event.getPayment());
+        publishEvent(new PaymentCharged(event.getOrderId()));
+    }
+}
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Orchestration | Choreography |
+|---|---|---|
+| Kiểm soát | Centro biết toàn bộ luồng, dễ theo dõi | Phân tán, khó theo dõi luồng tổng thể |
+| Phụ thuộc | Service phụ thuộc vào coordinator | Service độc lập, không biết nhau |
+| Sự phức tạp | Centro phức tạp, điểm đơn thất bại | Mỗi service đơn giản, tổng thể khó hiểu |
+| Thêm bước mới | Sửa coordinator | Thêm service nghe sự kiện, không sửa service cũ |
+| Xử lý lỗi | Centro quyết định bù, rõ ràng | Mỗi service tự bù, dễ bỏ sót |
+
+### Khi nào dùng / không dùng
+- Dùng orchestration: luồng phức tạp, nhiều bước, cần kiểm soát tập trung, team muốn dễ theo dõi.
+- Dùng choreography: luồng đơn giản, ít bước, service muốn độc lập, không muốn có điểm đơn thất bại.
+- Không dùng Saga: giao dịch ngắn, chỉ một service, hoặc cần tính nhất quán ngay lập tức (dùng 2PC nếu bắt buộc, nhưng hiếm).
+
+### Pitfall production
+- Trung tâm điều phối (orchestration) thành điểm đơn thất bại: nếu coordinator crash, toàn bộ Saga dừng. Cần lưu trạng thái Saga và có thể khôi phục.
+- Giao dịch bù không idempotent: chạy lại bù nhiều lần gây sai dữ liệu. Mỗi bước bù phải idempotent.
+- Choreography mất sự kiện: service không nghe được sự kiện → bước bị bỏ qua. Cần event store và retry.
+- Vòng lặp sự kiện: service A phát sự kiện, service B xử lý và phát sự kiện lại cho A. Cần kiểm soát.
+- Không theo dõi trạng thái Saga: không biết transaction đang ở bước nào, thất bại ở đâu.
+
+### Ví dụ đời thực
+Hệ thống đặt phòng khách sạn, team 10 backend, 5 service (đặt phòng, thanh toán, gửi email, loyalty, hủy phòng). **Triệu chứng:** khi thanh toán thất bại sau khi đặt phòng, phòng vẫn được giữ và khách không biết. **Điều tra:** không có giao dịch bù, mỗi service tự xử lý mà không phối hợp. **Xử lý:** áp dụng Saga orchestration, coordinator gọi đặt phòng → thanh toán → gửi email → cập nhật loyalty. Nếu thanh toán thất bại, coordinator gọi hủy phòng và hoàn tiền. **Kết quả đo được:** không còn phòng bị giữ sai, tỷ lệ đặt phòng thất bại được xử lý sạch sẽ 100 phần trăm, thời gian xử lý mỗi đặt phòng trung bình 800 ms.
+
+### Trả lời mẫu khi phỏng vấn
+Saga là chuỗi giao dịch cục bộ liên kết để tạo thành giao dịch phân tán dài sống, mỗi bước có giao dịch bù để hoàn tác nếu bước sau thất bại. Orchestration có coordinator điều phối từng bước, biết toàn bộ luồng, dễ theo dõi nhưng có điểm đơn thất bại. Choreography không có trung tâm điều phối, mỗi service phát và nghe sự kiện, độc lập nhưng khó theo dõi luồng tổng thể. Em chọn orchestration khi luồng phức tạp cần kiểm soát tập trung, choreography khi luồng đơn giản và service muốn độc lập. Giao dịch bù phải idempotent và chạy theo thứ tự ngược. Trung tâm điều phối cần lưu trạng thái Saga để khôi phục khi crash. Em từng áp dụng orchestration cho hệ thống đặt phòng khách sạn: không còn phòng bị giữ sai, 100 phần trăm đặt phòng thất bại được xử lý sạch sẽ.
+
+> Senior tip: Saga chấp nhận tính nhất quán cuối cùng, không phải ngay lập tức. Nếu nghiệp vụ yêu cầu nhất quán ngay lập tức (ví dụ chuyển tiền ngân hàng), Saga không đủ, cần xem lại kiến trúc hoặc dùng 2PC với cẩn thận vì hiệu năng.
+
+`,
+  follow: [
+    'Giao dịch bù thất bại (ví dụ hoàn tiền bị từ chối), bạn xử lý ra sao?',
+    'Orchestration coordinator crash giữa chừng, Saga tiếp tục ra sao?',
+    'Choreography service không nghe được sự kiện, bước bị bỏ qua, bạn phát hiện ra sao?'
+  ],
+  tags: ['Saga', 'orchestration', 'choreography', 'compensating-transaction', 'distributed-transaction', 'lead']
+},
+{
   id: 'design-116',
   topic: 'design',
   level: 'mid',
