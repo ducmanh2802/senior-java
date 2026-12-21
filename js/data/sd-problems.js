@@ -22266,6 +22266,358 @@ Công ty 200 microservice, trước đây mỗi dịch vụ lưu log riêng, tra
       'Cần tìm kiếm theo toàn bộ văn bản log (không chỉ trường có cấu trúc): bạn thiết lập full-text search và đánh giá chi phí ra sao?'
     ],
     related: []
+  },
+  {
+    id: 'sd-144',
+    title: 'Chấm điểm tín dụng cho khoản vay tiêu dùng: thu thập dữ liệu, luật + model, giải thích, audit, phản hồi dưới 5 giây',
+    kind: 'bank',
+    level: 'senior',
+    prompt: `Ngân hàng muốn xây dựng hệ thống chấm điểm tín dụng cho khoản vay tiêu dùng. Khi khách hàng gửi đơn vay qua ứng dụng, hệ thống phải: (1) thu thập dữ liệu khách hàng (thu nhập, nợ đang vay, lịch sử trả nợ, thông tin cá nhân); (2) chạy bộ luật (ví dụ: thu nhập tối thiểu, không được nợ quá hạn) và mô hình chấm điểm (machine learning) để tính điểm tín dụng; (3) giải thích tại sao được hoặc từ chối (quyết định minh bạch); (4) lưu toàn bộ quyết định để kiểm tra sau này (audit); (5) phản hồi kết quả cho khách hàng dưới 5 giây. Bạn có 45 phút.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Làm rõ: nguồn dữ liệu khách hàng (nội bộ, cơ quan crédito bureau, ứng dụng), bộ luật bắt buộc (tuân thủ Ngân hàng nhà nước), mô hình chấm điểm dùng loại nào (logistic regression, cây quyết định), mức độ giải thích cần thiết (tại sao từ chối), thời gian phản hồi (dưới 5 giây), lưu lượng đơn vay/ngày. Non-functional: phản hồi dưới 5 giây cho 99% đơn, độ chính xác chấm điểm, khả năng kiểm tra lại quyết định (audit), bảo mật dữ liệu cá nhân. Out-of-scope: vay nhà ở, thẻ tín dụng, nắm vốn ngân hàng.` },
+      { name: 'Estimation', minutes: 5, guide: `10.000 đơn vay/ngày → 10.000 / 86.400 ≈ 0,12 đơn/giây trung bình. Cao điểm x 5 → 50 đơn/giây. Mỗi đơn khoảng 2 KB dữ liệu → 50 x 2 KB = 100 KB/giây ghi. Dữ liệu audit lưu 5 năm: 10.000 đơn x 365 ngày x 5 năm x 2 KB ≈ 36,5 GB. Redis cache dữ liệu khách hàng: 1 triệu khách hàng x 500 byte ≈ 500 MB.` },
+      { name: 'API & data model', minutes: 5, guide: `POST /v1/loan-applications {monthly_income, existing_debt, credit_history_score, id_card, phone, ...} → {application_id, decision, score, reasons}. GET /v1/loan-applications/{id} → chi tiết phiếu chấm. CSDL: loan_application (đơn vay), credit_score_card (phiếu chấm, kết quả, lý do, phiên mô hình), model_version (phiên bản mô hình cho audit).` },
+      { name: 'High-level design', minutes: 15, guide: `Vẽ: Khách hàng → Hệ thống vay (API) → Motor chấm điểm (luật + mô hình) → Redis (cache dữ liệu) → PostgreSQL (luật, đơn vay, phiếu chấm). Motor chấm điểm chạy trong bộ nhớ, load mô hình khi khởi động. Đường ghi: thu thập dữ liệu → kiểm tra định dạng → chạy luật → chạy mô hình → lưu phiếu chấm → trả kết quả.` },
+      { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Thu thập dữ liệu: kiểm tra định dạng và đầy đủ trước khi chấm, thiếu thông tin bắt buộc thì yêu cầu nhập lại. (2) Bộ luật cứng: chạy trước, nếu không đạt thì từ chối ngay không chạy mô hình (tuân thủ, nhanh). (3) Mô hình học máy: tính điểm 0-1000, dùng logistic regression hoặc cây quyết định (dễ giải thích), lưu phiên bản mô hình để quay lại. (4) Giải thích kết quả: top 3 lý do ảnh hưởng (luật không đạt hoặc đặc trưng mô hình). (5) Audit: lưu toàn bộ dữ liệu đầu vào, quy tắc, mô hình, điểm, lý do trong credit_score_card, không xóa trong 5 năm. (6) SLA dưới 5 giây: chạy trong bộ nhớ, cache Redis, gRPC/HTTP keep-alive giữa hệ thống vay và motor.` }
+    ],
+    rubric: [
+      'Thu thập dữ liệu đa nguồn (thu nhập, nợ, lịch sử trả nợ, thông tin cá nhân) và kiểm tra định dạng',
+      'Bộ luật cứng chạy trước, từ chối ngay nếu không đạt (tuân thủ Ngân hàng nhà nước)',
+      'Mô hình chấm điểm tính điểm 0-1000, lưu phiên bản mô hình để quay lại khi cần',
+      'Giải thích kết quả: top 3 lý do ảnh hưởng (luật hoặc đặc trưng mô hình)',
+      'Lưu toàn bộ quyết định để audit (dữ liệu, quy tắc, mô hình, điểm, lý do), không xóa trong 5 năm',
+      'Phản hồi dưới 5 giây cho 99% đơn: chạy trong bộ nhớ, cache Redis, giao tiếp nhanh',
+      'Ước lượng đúng: 10.000 đơn/ngày ≈ 50 đơn/giây cao điểm, 100 KB/giây ghi, 36,5 GB audit 5 năm',
+      'API rõ ràng: POST tạo đơn, GET chi tiết phiếu chấm, CSDL loan_application/credit_score_card/model_version',
+      'Giám sát: độ trễ p99, tỷ lệ duyệt/từ chối, phân phối điểm, số lần rollback mô hình',
+      'Sự cố: mô hình mới đánh giá sai → quay lại mô hình cũ qua model_version trong ít phút'
+    ],
+    reference: `**Tóm tắt:** Hệ thống chấm điểm tín dụng cho khoản vay tiêu dùng xoay quanh **thu thập dữ liệu khách hàng + chạy luật và mô hình chấm điểm + giải thích quyết định + lưu quyết định để kiểm tra + phản hồi nhanh dưới 5 giây**. Ba trụ cột: (1) đường thu thập dữ liệu tổng hợp từ nhiều nguồn; (2) motor chấm điểm chạy luật cứng và mô hình học máy; (3) lưu phiếu chấm và lý do để kiểm tra sau này.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Điểm tín dụng:** con số biểu thị mức rủi ro của khách hàng khi vay, điểm cao có nghĩa rủi ro thấp.
+- **Bộ luật:** các quy tắc cứng (ví dụ: thu nhập tối thiểu, không nợ quá hạn) quyết định ngay từ chối hoặc cho phép.
+- **Mô hình chấm điểm:** chương trình học máy tính điểm dựa trên lịch sử vay của hàng ngàn khách hàng trước.
+- **Giải thích quyết định:** hiển thị lý do khách hàng được duyệt hoặc từ chối (ví dụ: thu nhập thấp, nợ quá nhiều).
+- **Audit:** lưu toàn bộ dữ liệu, quy tắc, mô hình và kết quả để kiểm tra lại sau này.
+
+### Yêu cầu và quy mô
+- Khách hàng gửi đơn vay qua ứng dụng di động hoặc website.
+- Thu thập dữ liệu: thu nhập tháng, nợ đang vay, lịch sử trả nợ, thông tin cá nhân (CMND, số điện thoại, địa chỉ).
+- Chạy bộ luật bắt buộc (tuân thủ Ngân hàng nhà nước) trước, nếu không đạt → từ chối ngay.
+- Nếu đạt luật → chạy mô hình chấm điểm tính điểm (0-1000).
+- Giải thích kết quả: top 3 lý do ảnh hưởng đến điểm.
+- Lưu toàn bộ quyết định (dữ liệu, quy tắc, mô hình, điểm, kết quả) cho audit.
+- Phản hồi cho khách hàng dưới 5 giây (99% đơn hàng).
+- Lưu lượng: 10.000 đơn vay/ngày, cao điểm 50 đơn/giây.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Đơn vay/ngày | cho trước | 10.000 đơn |
+| Đơn/giây trung bình | 10.000 / 86.400 | ~0,12 đơn/giây |
+| Cao điểm đơn/giây | x 5 trung bình | 50 đơn/giây |
+| Dữ liệu/đơn | trung bình | 2 KB |
+| Throughput ghi | 50 x 2 KB | 100 KB/giây |
+| Dữ liệu audit 5 năm | 10.000 x 365 x 5 x 2 KB | ~36,5 GB |
+| Redis cache khách hàng | 1 triệu x 500 byte | ~500 MB |
+
+### Mô hình dữ liệu
+~~~sql
+-- Bảng đơn vay
+loan_application (
+  application_id UUID PRIMARY KEY,
+  customer_id VARCHAR NOT NULL,
+  monthly_income BIGINT NOT NULL,        -- thu nhập tháng (VNĐ)
+  existing_debt BIGINT NOT NULL,         -- nợ đang vay (VNĐ)
+  credit_history_score INT NOT NULL,     -- điểm lịch sử trả nợ (0-100)
+  id_card VARCHAR NOT NULL,              -- CMND/CCCD
+  phone VARCHAR NOT NULL,
+  created_at TIMESTAMP NOT NULL
+)
+
+-- Bảng phiếu chấm điểm (lưu toàn bộ để audit)
+credit_score_card (
+  card_id UUID PRIMARY KEY,
+  application_id UUID NOT NULL REFERENCES loan_application,
+  rule_result VARCHAR NOT NULL,          -- PASS / FAIL + lý do luật
+  model_score INT NOT NULL,              -- điểm mô hình (0-1000)
+  final_score INT NOT NULL,              -- điểm cuối cùng
+  decision VARCHAR NOT NULL,             -- APPROVED / REJECTED
+  reasons JSONB NOT NULL,                -- top lý do ảnh hưởng
+  model_version VARCHAR NOT NULL,        -- phiên bản mô hình
+  created_at TIMESTAMP NOT NULL
+)
+
+-- Bảng phiên bản mô hình (để audit và quay lại mô hình cũ)
+model_version (
+  version VARCHAR PRIMARY KEY,
+  activated_at TIMESTAMP NOT NULL,
+  retired_at TIMESTAMP
+)
+~~~
+
+### Kiến trúc và luồng xử lý
+~~~seq
+title: Luồng chấm điểm tín dụng khoản vay tiêu dùng
+actors: Khách hàng | Hệ thống vay | Chấm điểm | CSDL quyết định | Báo cáo
+Khách hàng -> Hệ thống vay: nộp đơn vay Online
+Hệ thống vay -> Chấm điểm: gửi thông tin khách hàng
+Chấm điểm -> CSDL quyết định: lưu phiếu chấm
+Chấm điểm -> Hệ thống vay: trả kết quả và lý do
+Hệ thống vay -> Khách hàng: phản hồi dưới 5 giây
+~~~
+
+### Thu thập dữ liệu
+Khi khách hàng nộp đơn, hệ thống vay thu thập:
+- Thu thập thu nhập (từ lương, công việc tự do).
+- Nợ đang vay (tín dụng, vay tiêu dùng, vay tại các ngân hàng khác thông qua cơ quan crédito bureau).
+- Lịch sử trả nợ (có trả đúng hạn không, số lần nợ xấu).
+- Thông tin cá nhân (CMND, số điện thoại, địa chỉ, nghề nghiệp).
+
+Dữ liệu được kiểm tra định dạng và tính đầy đủ trước khi gửi sang motor chấm điểm. Nếu thiếu thông tin bắt buộc, yêu cầu khách hàng nhập lại thay chấm điểm thiếu dữ liệu.
+
+### Chấm điểm (luật + mô hình)
+Motor chấm điểm chạy theo hai tầng:
+
+Tầng 1: Bộ luật cứng. Các quy tắc bắt buộc từ Ngân hàng nhà nước và chính sách ngân hàng:
+- Thu nhập tháng phải trên mức tối thiểu cho khoản vay.
+- Không được có nợ quá hạn trên 90 ngày.
+- Tổng nợ tháng không được vượt qua một tỷ lệ thu nhập (ví dụ: 40%).
+
+Nếu bất kỳ luật nào không đạt → từ chối ngay, không cần chạy mô hình. Điều này đảm bảo tuân thủ và nhanh.
+
+Tầng 2: Mô hình học máy. Nếu đạt toàn bộ luật, mô hình tính điểm từ 0 đến 1000 dựa trên các đặc trưng (thu nhập, nợ, lịch sử trả nợ, thời gian làm việc…). Điểm cao có nghĩa rủi ro thấp.
+
+Mô hình có thể là logistic regression hoặc cây quyết định (dễ giải thích hơn mạng nơ-ron sâu). Phiên bản mô hình được lưu để quay lại khi cần.
+
+### Giải thích kết quả
+Khách hàng và nhân viên ngân hàng cần biết tại sao được duyệt hoặc từ chối. Hệ thống cung cấp top 3 lý do:
+- Nếu từ chối do luật: hiển thị luật không đạt (ví dụ: nợ quá hạn trên 90 ngày).
+- Nếu từ chối do điểm thấp: hiển thị đặc trưng ảnh hưởng nhất (ví dụ: thu nhập thấp, nợ hiện tại cao, lịch sử trả nợ xấu).
+
+Giải thích giúp khách hàng hiểu và cải thiện, cũng giúp ngân hàng thể hiện minh bạch trước cơ quan quản lý.
+
+### Audit và lưu quyết định
+Mọi quyết định được lưu trong bảng credit_score_card với:
+- Dữ liệu đầu vào (thu nhập, nợ, lịch sử trả nợ…).
+- Kết quả bộ luật (PASS/FAIL + lý do).
+- Điểm mô hình và phiên bản mô hình.
+- Điểm cuối cùng và quyết định (APPROVED/REJECTED).
+- Top lý do ảnh hưởng.
+
+Khi cơ quan quản lý kiểm tra hoặc khách hàng khiếu nại, nhân viên truy xuất phiếu chấm theo application_id và xem toàn bộ chi tiết. Điều này yêu cầu dữ liệu không được xóa trong thời gian quy định (ví dụ: 5 năm).
+
+### SLA dưới 5 giây
+Để đảm bảo phản hồi dưới 5 giây cho 99% đơn:
+- Đường chấm điểm chạy trong bộ nhớ, không truy vấn database nhiều lần.
+- Dữ liệu khách hàng được cache trong Redis (thu nhập, nợ, lịch sử) để truy xuất nhanh.
+- Mô hình chấm điểm được load vào bộ nhớ khi khởi động, không đọc từ file mỗi lần.
+- Bộ luật chạy trước, nếu từ chối ngay thì không chạy mô hình (tiết kiệm thời gian).
+- Giao tác giữa hệ thống vay và motor chấm điểm qua API nội bộ nhanh (gRPC hoặc HTTP keep-alive).
+
+### Giám sát
+- Số đơn vay/giây và tỷ lệ duyệt/từ chối.
+- Độ trễ chấm điểm p99 (phải dưới 5 giây).
+- Tỷ lệ lỗi hệ thống chấm điểm (timeout, lỗi mô hình).
+- Phân phối điểm tín dụng (phát hiện mô hình bị lệch).
+- Số lần quay lại mô hình cũ (rollback model version).
+
+### Ví dụ thực tế
+Ngân hàng A xử lý 10.000 đơn vay/ngày. Trước đây chấm điểm thủ công bằng bảng tính, mỗi đơn mất 30 phút, đôi khi sai sót. Sau khi xây dựng hệ thống tự động: đơn được xử lý dưới 2 giây, tỷ lệ sai sót giảm 90%. Một ngày, mô hình mới đánh giá sai một nhóm khách hàng thu nhập thấp nhưng lịch sử trả nợ tốt (điểm quá thấp, từ chối sai). Nhóm vận hành quay lại mô hình cũ qua model_version trong ít phút, khắc phục sự cố. Audit bảng credit_score_card cho thấy mô hình mới bị lệch do dữ liệu huấn luyện cũ, team tái huấn luyện và đưa mô hình mới lại sau khi kiểm tra.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế hệ thống chấm điểm tín dụng quanh 3 trụ: thu thập dữ liệu đa nguồn, motor chấm điểm hai tầng (luật trước, mô hình sau), và lưu toàn bộ quyết định để audit. Khi khách hàng nộp đơn, hệ thống thu thập thu nhập, nợ, lịch sử trả nợ, kiểm tra định dạng, gửi sang motor chấm điểm. Tầng luật chạy trước (thu nhập tối thiểu, không nợ quá hạn, tỷ lệ nợ/thu nhập), nếu không đạt thì từ chối ngay. Nếu đạt, mô hình học máy tính điểm 0-1000, lưu phiên bản mô hình để quay lại khi cần. Giải thích kết quả bằng top 3 lý do ảnh hưởng. Tất cả quyết định được lưu trong credit_score_card với dữ liệu đầu vào, quy tắc, điểm, lý do. Đường chấm điểm chạy trong bộ nhớ, cache dữ liệu trong Redis, phản hồi dưới 5 giây cho 99% đơn. Giám sát: độ trễ p99, tỷ lệ duyệt/từ chối, phân phối điểm, số lần rollback mô hình."
+
+### Senior tip
+"`,
+
+    followups: [
+      'Một nhóm khách hàng thu nhập thấp nhưng lịch sử trả nợ tốt bị từ chối sai bởi mô hình mới: bạn phát hiện và sửa chữa ra sao?',
+      'Cơ quan quản lý yêu cầu xem toàn bộ quyết định của 5 năm qua: bạn truy xuất và báo cáo ra sao không làm chậm hệ thống?',
+      'Mô hình chạy sai do dữ liệu huấn luyện cũ: bạn tái huấn luyện và cập nhật mô hình không gián đoạn dịch vụ ra sao?',
+      'Lưu lượng đơn vay tăng gấp 10 lần trong giờ cao điểm: bạn scale motor chấm điểm và Redis ra sao?'
+    ],
+    related: ['sd-124']
+  },
+  {
+    id: 'sd-145',
+    title: 'Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell',
+    kind: 'bigtech',
+    level: 'senior',
+    prompt: `Sàn livestream bán hàng có 100.000 người xem cùng lúc. Mỗi phiên có các deal giảm giá trong thời gian ngắn. Người xem xem deal, ấn nút mua khi chốt deal, sản phẩm vào giỏ hàng, áp mã giảm giá trong phiên. Khi nhiều người chốt deal đồng thời, hệ thống phải: (1) xử lý giỏ hàng và mã giảm giá trong phiên; (2) chốt deal đồng thời hàng ngàn người; (3) chống oversell (không bán quá số hàng trong kho); (4) phản hồi kết quả đặt hàng dưới 2 giây. Bạn có 45 phút.`,
+    phases: [
+      { name: 'Requirements', minutes: 5, guide: `Làm rõ: kênh livestream thời gian thực (WebSocket), deal có thời gian hạn, giỏ hàng trong phiên (chưa đặt đơn), mã giảm giá chỉ áp dụng trong phiên, chốt deal đồng thời, chống oversell, thời gian phản hồi dưới 2 giây, lưu lượng cao điểm 5.000 đơn/giây. Non-functional: phản hồi dưới 2 giây cho 99% đơn, không oversell, giỏ hàng được lưu ít nhất 15 phút, mã giảm giá chỉ dùng 1 lần (hoặc nhiều lần theo quy tắc). Out-of-scope: thanh toán (xử lý sau), vận chuyển, kho hàng xa hệ thống livestream.` },
+      { name: 'Estimation', minutes: 5, guide: `100.000 người xem cùng lúc → 100.000 kết nối WebSocket. 5.000 đơn/giây cao điểm. Thông điệp giỏ hàng 500 byte → 5.000 x 500 byte = 2,5 MB/giây. Redis lưu giỏ hàng: 100.000 giỏ x 500 byte = 50 MB. PostgreSQL lưu đơn hàng: 5.000 đơn/giây x 86.400 giây/ngày ≈ 432 triệu đơn/ngày.` },
+      { name: 'API & data model', minutes: 5, guide: `POST /v1/sessions/{sessionId}/cart {product_id, quantity, voucher_code} → {cart_id, discounted_price}. POST /v1/sessions/{sessionId}/checkout {cart_id} → {order_id, status}. POST /v1/sessions/{sessionId}/voucher {voucher_code} → {discount_percent}. CSDL: product (sản phẩm, số lượng kho, giá, phiên bản deal), session_cart (giỏ hàng trong phiên), orders (đơn hàng), session_voucher (mã giảm giá trong phiên).` },
+      { name: 'High-level design', minutes: 15, guide: `Vẽ: Người xem ↔ Livestream (WebSocket) → Giỏ hàng (Redis) → Mã giảm giá (Redis) → Kho hàng (PostgreSQL, khóa optimistic) → Đơn hàng (PostgreSQL). WebSocket duy trì thông báo thời gian thực. Redis lưu giỏ hàng và mã giảm giá (TTL ngắn). PostgreSQL lưu kho và đơn hàng với khóa optimistic (live_version).` },
+      { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Kênh livestream: WebSocket truyền thông tin deal, người xem ấn nút xem deal để nhận thông tin. Mỗi deal có phiên bản (live_version), deal thay đổi thì tăng phiên bản và gửi đến người xem. Người xem có phiên bản cũ sẽ nhận thông báo và làm mới trang. (2) Giỏ hàng trong phiên: lưu Redis, TTL 15 phút, kiểm tra sản phẩm còn trong deal, tính số lượng còn lại trong kho. (3) Mã giảm giá trong phiên: kiểm tra tồn tại, còn lượt sử dụng, chưa hết hạn, tính giá sau giảm, khóa mã khi người dùng đang áp dụng. (4) Kho hàng và chốt deal: tạo đơn PENDING, khóa hàng trong kho, đủ hàng → PAID và trừ hàng thật, không đủ → FAILED và giải phóng khóa. Dùng khóa optimistic với live_version để chống oversell. (5) SLA dưới 2 giây: Redis cho giỏ hàng/mã giảm giá, PostgreSQL với index, không chờ thanh toán trực tiếp khi chốt deal.` }
+    ],
+    rubric: [
+      'Kênh livestream thời gian thực qua WebSocket cho 100.000 người xem',
+      'Giỏ hàng trong phiên lưu Redis, TTL ngắn, xóa khi phiên kết thúc',
+      'Mã giảm giá chỉ áp dụng trong phiên, kiểm tra lượt sử dụng và hạn sử dụng',
+      'Chốt deal đồng thời: tạo đơn PENDING, khóa hàng, đủ hàng → PAID, không đủ → FAILED',
+      'Chống oversell: khóa optimistic với live_version trên bảng product',
+      'Phản hồi dưới 2 giây: Redis cho giỏ hàng/mã giảm giá, không chờ thanh toán trực tiếp',
+      'Ước lượng: 100.000 kết nối WebSocket, 5.000 đơn/giây cao điểm, 2,5 MB/giây thông điệp giỏ hàng',
+      'CSDL: product/session_cart/orders/session_voucher, index cho truy vấn nhanh',
+      'Giám sát: người xem cùng lúc, số đơn/giây, tỷ lệ oversell, độ trễ p99, số lượng hàng còn',
+      'Sự cố: oversell do không khóa hàng, mã giảm giá trung lặp, giỏ hàng bị mất khi Redis khởi động lại'
+    ],
+    reference: `**Tóm tắt:** Hệ thống livestream bán hàng với 100.000 người xem, giỏ hàng và mã giảm giá trong phiên, chốt deal đồng thời, chống oversell. Ba trụ cột: (1) kênh livestream và deal thời gian thực qua WebSocket; (2) giỏ hàng và mã giảm giá trong phiên lưu trong Redis; (3) kho hàng và đặt hàng chống oversell dùng khóa optimistic với live_version.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Livestream:** phát video trực tiếp, người xem tương tác qua bình luận và ấn nút mua.
+- **Deal:** sản phẩm giảm giá trong thời gian ngắn trong livestream (ví dụ: 5 phút).
+- **Giỏ hàng trong phiên:** sản phẩm khách hàng đang chọn trong phiên livestream này, chưa đặt đơn.
+- **Mã giảm giá trong phiên:** mã giảm giá chỉ áp dụng trong phiên livestream hiện tại.
+- **Chốt deal:** người xem ấn nút mua deal trong thời gian quy định, hệ thống tạo đơn hàng.
+- **Oversell:** bán quá số hàng trong kho, dẫn đến không đủ hàng giao cho khách.
+- **Khóa hàng:** giữ số lượng hàng cho đơn hàng trong thời gian ngắn trước khi xác định đơn thành công hay hủy.
+
+### Yêu cầu và quy mô
+- 100.000 người xem cùng lúc trong phiên livestream.
+- Người xem xem deal, ấn nút mua khi chốt deal, sản phẩm vào giỏ hàng.
+- Áp dụng mã giảm giá trong phiên trước khi đặt đơn.
+- Khi chốt deal, hàng ngàn người đặt đồng thời, hệ thống phải chống oversell (không bán quá kho).
+- Phản hồi kết quả đặt đơn dưới 2 giây.
+- Lưu lượng cao điểm: 5.000 đơn/giây khi có deal hấp dẫn.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Người xem cùng lúc | cho trước | 100.000 |
+| Đơn/giây cao điểm | cho trước | 5.000 |
+| Kích thước thông điệp giỏ hàng | trung bình | 500 byte |
+| Throughput giỏ hàng | 5.000 x 500 byte | 2,5 MB/giây |
+| Kết nối WebSocket | 100.000 người | 100.000 kết nối |
+
+### Mô hình dữ liệu
+~~~sql
+-- Sản phẩm và deal trong phiên
+product (
+  product_id UUID PRIMARY KEY,
+  name VARCHAR NOT NULL,
+  stock_quantity INT NOT NULL,            -- số lượng hàng trong kho
+  price BIGINT NOT NULL,                  -- gia goc (VNĐ)
+  live_version INT NOT NULL               -- phiên bản deal hiện tại (để phát hiện cũ)
+)
+
+-- Giỏ hàng trong phiên (session cart)
+session_cart (
+  cart_id UUID PRIMARY KEY,
+  session_id VARCHAR NOT NULL,            -- mã phiên livestream
+  customer_id VARCHAR NOT NULL,
+  product_id UUID NOT NULL,
+  quantity INT NOT NULL,
+  voucher_code VARCHAR,                   -- mã giảm giá áp dụng
+  discounted_price BIGINT,                -- giá sau giảm
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL
+)
+
+-- Đơn hàng
+orders (
+  order_id UUID PRIMARY KEY,
+  customer_id VARCHAR NOT NULL,
+  product_id UUID NOT NULL,
+  quantity INT NOT NULL,
+  total_price BIGINT NOT NULL,
+  status VARCHAR NOT NULL,                -- PENDING / PAID / CANCELLED / FAILED
+  created_at TIMESTAMP NOT NULL
+)
+
+-- Mã giảm giá trong phiên
+session_voucher (
+  voucher_code VARCHAR PRIMARY KEY,
+  session_id VARCHAR NOT NULL,
+  discount_percent INT NOT NULL,          -- phần trăm giảm
+  max_uses INT NOT NULL,                  -- số lượt sử dụng tối đa
+  used_count INT NOT NULL DEFAULT 0
+)
+~~~
+
+### Kiến trúc và luồng xử lý
+~~~seq
+title: Luồng livestream bán hàng với giỏ hàng và mã giảm giá
+actors: Người xem | Livestream | Giỏ hàng | Mã giảm giá | Kho hàng | Đơn hàng
+Người xem -> Livestream: xem deal và ấn mua
+Livestream -> Giỏ hàng: thêm sản phẩm vào giỏ
+Giỏ hàng -> Mã giảm giá: áp mã giảm giá
+Mã giảm giá -> Giỏ hàng: trả giá đã giảm
+Giỏ hàng -> Kho hàng: khóa hàng khi chốt deal
+Kho hàng -> Đơn hàng: tạo đơn nếu đủ hàng
+~~~
+
+### Kênh livestream và deal
+Sử dụng WebSocket để duy trì kết nối thời gian thực giữa 100.000 người xem và server livestream. Khi người xem ấn nút xem deal, server gửi thông tin deal (sản phẩm, giá, số lượng, thời gian chốt deal) qua WebSocket.
+
+Mỗi deal có một phiên bản (live_version). Khi deal thay đổi (hết hàng, đổi giá), server tăng phiên bản và gửi đến người xem. Người xem có phiên bản cũ sẽ nhận thông báo và làm mới trang.
+
+### Giỏ hàng trong phiên
+Giỏ hàng được lưu trong Redis với thời gian hết hạn (TTL) ngắn (ví dụ: 15 phút). Khi người xem thêm sản phẩm vào giỏ:
+- Kiểm tra sản phẩm còn trong deal không.
+- Tính số lượng còn lại trong kho (trừ số hàng đã được khóa cho đơn khác).
+- Lưu vào session_cart với session_id và customer_id.
+
+Giỏ hàng chỉ giữ trong phiên livestream, khi phiên kết thúc hoặc TTL hết thì xóa.
+
+### Mã giảm giá trong phiên
+Mã giảm giá chỉ áp dụng trong phiên livestream hiện tại. Khi người xem nhập mã:
+- Kiểm tra mã tồn tại trong session_voucher.
+- Kiểm tra mã còn lượt sử dụng không (used_count < max_uses).
+- Kiểm tra mã chưa hết hạn.
+- Tính giá sau giảm và lưu vào giỏ hàng.
+
+Mã giảm giá được khóa khi người dùng đang áp dụng để tránh hai người dùng cùng lúc sử dụng mã chỉ dùng một lần.
+
+### Kho hàng và chốt deal (chống oversell)
+Đây là phần quan trọng nhất. Khi nhiều người chốt deal đồng thời:
+1. Người xem ấn nút mua, hệ thống tạo đơn với trạng thái PENDING.
+2. Hệ thống khóa hàng trong kho (giảm stock_quantity tạm thời hoặc tạo bản ghi khóa).
+3. Nếu đủ hàng → chuyển đơn thành PAID, trừ hàng thật, giải phóng khóa.
+4. Nếu không đủ hàng → chuyển đơn thành FAILED, giải phóng khóa, thông báo khách hàng.
+
+Dùng khóa bi quan (pessimistic lock) hoặc khóa lạc quan (optimistic lock với live_version) trên bảng product để đảm bảo không bán quá kho.
+
+Ví dụ optimistic lock:
+~~~sql
+UPDATE product SET stock_quantity = stock_quantity - 1, live_version = live_version + 1
+WHERE product_id = ? AND stock_quantity > 0 AND live_version = ?
+~~~
+Nếu số dòng bị ảnh hưởng là 0 → không đủ hàng hoặc deal đã cũ → từ chối đơn.
+
+### SLA dưới 2 giây
+- Giỏ hàng và mã giảm giá lưu trong Redis (truy xuất dưới 10 ms).
+- Kho hàng và đơn hàng lưu trong PostgreSQL với index thích hợp.
+- Chốt deal sử dụng khóa hàng nhanh, không chờ thanh toán (thanh toán xử lý sau).
+- WebSocket duy trì kết nối, thông báo kết quả ngay khi có.
+
+### Giám sát
+- Số người xem cùng lúc và số kết nối WebSocket.
+- Số đơn/giây và tỷ lệ thành công/thất bại.
+- Tỷ lệ oversell (đơn FAILED do hết hàng).
+- Độ trễ chốt deal p99 (phải dưới 2 giây).
+- Số lượng hàng còn trong kho theo từng sản phẩm.
+- Lỗi Redis và database (timeout, kết nối mất).
+
+### Ví dụ thực tế
+Sàn livestream B có 100.000 người xem trong phiên bán hàng flash sale. Trước đây dùng database đơn thuần, khi 5.000 người chốt deal đồng thời, hệ thống bị oversell (bán 1.200 điện thoại khi chỉ có 1.000 chiếc), đội vận hành phải gọi điện xin lỗi khách hàng. Sau khi xây dựng hệ thống mới: giỏ hàng trong Redis, mã giảm giá trong phiên, kho hàng dùng optimistic lock với live_version. Kết quả: không còn oversell, phản hồi dưới 2 giây, 99% đơn thành công. Một deal hấp dẫn gây số đơn tăng gấp 10 lần trong 1 phút, hệ thống tự động scale và không gián đoạn livestream.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế hệ thống livestream bán hàng quanh 3 trụ: kênh livestream thời gian thực qua WebSocket, giỏ hàng và mã giảm giá trong phiên lưu trong Redis, và kho hàng chống oversell dùng khóa optimistic với live_version. Khi 100.000 người xem cùng lúc, mỗi người xem deal qua WebSocket, thêm sản phẩm vào giỏ hàng (Redis, TTL 15 phút), áp mã giảm giá (chỉ trong phiên, kiểm tra lượt sử dụng). Khi chốt deal, hệ thống tạo đơn PENDING, khóa hàng trong kho, nếu đủ hàng chuyển PAID và trừ hàng thật, không đủ chuyển FAILED và giải phóng khóa. Dùng optimistic lock với live_version để phát hiện deal cũ và tránh oversell. Phản hồi dưới 2 giây, giám sát tỷ lệ thành công, độ trễ p99, số lượng hàng còn trong kho."
+
+"`,
+
+    followups: [
+      'Nhiều người chốt cùng một sản phẩm cuối cùng (chỉ còn 1 chiếc): bạn xử lý tranh chấp hàng ra sao?',
+      'Mã giảm giá chỉ dùng 1 lần nhưng 2 người nhập cùng lúc: bạn đảm bảo chỉ 1 người dùng được ra sao?',
+      'Phiên livestream kết thúc nhưng giỏ hàng còn hàng chưa đặt: bạn dọn dẹp giỏ hàng và giải phóng khóa ra sao?',
+      'Số người xem tăng đột ngột từ 100.000 sang 500.000: bạn scale WebSocket và Redis ra sao?',
+      'Khách hàng hủy đơn sau khi khóa hàng 10 phút: bạn giải phóng khóa và không làm ảnh hưởng người khác ra sao?'
+    ],
+    related: ['sd-017']
   }
 ];
 
