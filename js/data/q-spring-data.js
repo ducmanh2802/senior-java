@@ -27780,4 +27780,428 @@ Micrometer cung cấp Counter (chỉ tăng), Gauge (giá trị hiện tại), Ti
   ],
   tags: ['Micrometer', 'MeterFilter', 'cardinality', 'high cardinality', 'tag', 'Prometheus', 'histogram', 'timer', 'SLO']
 },
+{
+  id: 'spring-171',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Boot 4 dùng Jakarta EE 11 (Servlet 6.1, Persistence 3.2, Validation 3.1) thay vì Jakarta EE 10 như Boot 3.x. Việc nâng từ Boot 3.x lên 4.x ảnh hưởng thế nào tới imports, thư viện bên thứ hai và runtime, và bạn chuẩn bị migrate ra sao?',
+  a: `**Tóm tắt:** Spring Boot 4 xây dựng trên Jakarta EE 11, còn Boot 3.x dùng Jakarta EE 10. Việc đổi gói javax.* sang jakarta.* đã xảy ra từ Boot 3, vì vậy EE 10 sang EE 11 chủ yếu là nâng phiên bản tiêu chuẩn và thư viện triển khai (Hibernate 7.2, Validator 9.0, Tomcat 11…), không gây gãy lớn như lần EE 8 sang EE 10. Rủi ro lớn nhất là thư viện bên thứ hai chưa hỗ trợ EE 11, hoặc code của bạn ép phiên bản cũ, gây ClassNotFoundException lúc ứng dụng boot.
+
+### Thuật ngữ cần nắm
+- **Jakarta EE**: tập hợp tiêu chuẩn Java doanh nghiệp (Servlet, Persistence/JPA, Validation…), phiên bản 11 đi kèm Boot 4.
+- **Servlet**: tiêu chuẩn xử lý request HTTP trên server, phiên bản 6.1 trong EE 11.
+- **Persistence (JPA)**: tiêu chuẩn lưu dữ liệu quan hệ vào cơ sở dữ liệu qua Java, phiên bản 3.2 trong EE 11.
+- **Validation**: tiêu chuẩn kiểm tra dữ liệu đầu vào, ví dụ {{@NotBlank}}, phiên bản 3.1 trong EE 11.
+- **Thư viện đi kèm**: thư viện được kéo vào nhờ thư viện khác bạn khai báo, Boot quản lý phiên bản của chúng qua BOM.
+- **Xung đột classpath**: hai phiên bản khác nhau của cùng một thư viện cùng tồn tại trên classpath, lớp nào được nạp trước thì được dùng, kết quả khó dự đoán.
+
+### EE 10 (Boot 3.x) so với EE 11 (Boot 4)
+| Thành phần | Boot 3.x (EE 10) | Boot 4 (EE 11) |
+|---|---|---|
+| Jakarta Servlet | 6.0 | 6.1 |
+| Jakarta Persistence (JPA) | 3.1 | 3.2 |
+| Jakarta Validation | 3.0 | 3.1 |
+| Gói package của code | jakarta.* | jakarta.* (giống Boot 3.x) |
+| Mức thay đổi | — | Chủ yếu bản vá spec và thư viện triển khai |
+
+Thay đổi lớn từ javax.* sang jakarta.* đã xảy ra ở Boot 2.7 sang 3.x (Jakarta EE 8 sang EE 10). Từ Boot 3.x lên 4.x, import của code bạn hầu như không đổi, chỉ thay phiên bản thư viện chạy dưới đó.
+
+### Cơ chế từng bước khi nâng Boot 3.x lên 4.x
+1. **Cập nhật starter-parent hoặc plugin Gradle/Maven lên 4.x.** Boot áp BOM mới, dẫn theo Hibernate 7.2, Validator 9.0, Tomcat 11.0, Kafka 4.1, Jackson 3…
+2. **Hibernate 7.2 dùng Jakarta Persistence 3.2, Validator 9.0 dùng Jakarta Validation 3.1, Tomcat 11 dùng Jakarta Servlet 6.1.**
+3. **Nếu pom hoặc Gradle của bạn ép phiên bản cũ** (ví dụ thuộc tính hibernate-core 6.x hoặc kafka-clients 3.x), có hai phiên bản cùng thư viện trên classpath → xung đột, class bị nhầm, ứng dụng boot sai hoặc ném ClassNotFoundException.
+4. **Kiểm tra thư viện bên thứ hai:** các lib chưa triển khai trên EE 11 hoặc Jackson 3 sẽ thiếu class, ứng dụng không boot được.
+
+### Ví dụ code: imports đúng cho Boot 4
+~~~java
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Version;
+import jakarta.validation.constraints.NotBlank;
+
+@Entity
+public class Product {
+    @Id private Long id;
+    @NotBlank private String name;
+    @Version private Long version;
+}
+~~~
+Code này dùng gói jakarta.*, tương thích cả Boot 3.x và Boot 4. Nếu project cũ của bạn còn import javax.persistence.* hay javax.validation.*, bắt buộc phải đổi hết sang jakarta.* mới build được trên Boot 4.
+
+### Bảng trade-off: thời điểm nâng
+| Lựa chọn | Lợi ích | Rủi ro |
+|---|---|---|
+| Nâng ngay khi Boot 4 ra mắt | Nhận bản vá bảo mật sớm, chia nhỏ công việc | Thư viện bên thứ hai còn lỗi, nhiều xung đột phải xử lý cùng lúc |
+| Đợi các lib chính xác nhận hỗ trợ EE 11 | Ít xung đột classpath hơn | Chờ lâu làm bản vá bảo mật chậm hơn, nâng sau này đau đớn hơn |
+
+### Pitfall production
+- Thư viện thật cũ (trước EE 9) vẫn dùng gói javax.* → trên EE 11 gói này không còn tồn tại → ClassNotFoundException ngay lúc boot.
+- Code dùng reflection với tên chuỗi ví dụ "javax.persistence.EntityManager" sẽ lỗi runtime, trình biên dịch không phát hiện được.
+- Hibernate 7.2 có thể thay đổi cách sinh mã nhận dạng hoặc SQL duyệt so với Hibernate 6; test chỉ trên H2 không phát hiện, phải chạy integration test trên PostgreSQL thật.
+- Kafka 4.1 đổi tên một số cấu hình producer, config cũ có thể bị bỏ qua một cách lặng lẽ.
+
+### Ví dụ đời thực
+Hệ thống 15 microservice chạy Boot 3.5. Hai service ép phiên bản Hibernate 6.x để giữ mapping tuỳ chỉnh, và một lib báo cáo nội bộ chưa rebuild cho EE 11. Khi nâng thẳng lên Boot 4.0, hai service ném ClassNotFoundException: org.hibernate.event.spi… lúc boot, không khởi động được. Đi sâu vào log boot, thấy hai phiên bản Hibernate cùng tồn tại trên classpath do thuộc tính ép version cũ. Làm theo quy trình rollback ngay, downtime khoảng 10 phút. Sửa: gỡ bỏ thuộc tính ép version, điều chỉnh mapping cho Hibernate 7.2, rebuild lib báo cáo, dùng cây dependency để xác nhận chỉ còn một phiên bản Hibernate trên classpath. Sau khi fix, 15/15 service boot đúng, downtime còn dưới 5 phút. Cùng lúc, contract test giữa các service phát hiện một endpoint trả JSON khác vì Jackson 3 đổi package, đội ngũ sửa trước khi mở rộng canary. Kết quả: không có incident nào trên production sau nâng cấp.
+
+### Trả lời mẫu khi phỏng vấn
+"Boot 4 dùng Jakarta EE 11 (Servlet 6.1, Persistence 3.2, Validation 3.1), Boot 3.x dùng EE 10. Vì đổi gói javax.* sang jakarta.* đã xảy ra từ Boot 3, việc nâng 3.x lên 4.x chủ yếu là nâng phiên bản thư viện đi kèm: Hibernate 7.2, Validator 9.0, Tomcat 11, Kafka 4.1, Jackson 3. Code import jakarta.* của tôi tương thích cả hai phiên bản. Rủi ro lớn là thư viện bên thứ hai chưa hỗ trợ EE 11 hoặc code của mình ép phiên bản cũ, gây hai phiên bản cùng thư viện trên classpath và ClassNotFoundException lúc boot. Tôi migrate theo cách an toàn: chạy Boot 3.5 mới nhất, sửa hết cảnh báo lỗi thời, kiểm tra cây dependency tree, gỡ mọi thuộc tính ép version cũ, rebuild các lib chưa hỗ trợ EE 11, chạy integration test trên PostgreSQL thật, rồi triển khai canary 5% traffic trước khi mở rộng toàn bộ."
+
+> Senior tip: đừng nâng framework và đổi nghiệp vụ cùng lúc. Tách nhánh chỉ nâng framework, đánh xanh test, mới điều chỉnh logic nếu cần. Ghi lại danh sách thuộc tính đã ép version để cả nhóm tránh làm lại.`,
+
+  follow: [
+    'Vì sao đổi gói javax.* sang jakarta.* đã xảy ra ở Boot 3.x chứ không phải Boot 4?',
+    'Làm sao phát hiện hai phiên bản Hibernate cùng tồn tại trên classpath trước khi boot?',
+    'Nếu một lib bên thứ hai chưa hỗ trợ Jakarta EE 11, bạn xử lý thế nào?'
+  ],
+  tags: ['Spring Boot 4', 'Jakarta EE 11', 'migration', 'classpath', 'Hibernate 7', 'Tomcat 11'],
+},
+{
+  id: 'spring-172',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Boot 4 yêu cầu Java 17 tối thiểu và hỗ trợ tới Java 25. Trong code ứng dụng, bạn chọn tính năng Java phiên bản nào để viết, và rủi ro là gì nếu production vẫn chạy JVM 17?',
+  a: `**Tóm tắt:** Spring Boot 4 chạy được trên JVM từ Java 17 đến Java 25, nhưng Java 17 là nền tảng tối thiểu. Nếu production vẫn dùng JVM 17, code ứng dụng chỉ được dùng tính năng ổn định đến Java 17; tính năng mới của Java 21 và Java 25 chỉ an toàn khi production cũng nâng runtime, và các tính năng preview không dùng trong production.
+
+### Thuật ngữ cần nắm
+- **JDK**: bộ công cụ phát triển Java, gồm trình biên dịch javac và JVM để chạy chương trình.
+- **JVM**: máy ảo Java chạy bytecode trong file .class.
+- **Bytecode**: mã máy của JVM; mỗi phiên bản Java có số hiệu riêng (Java 17 là 61, Java 21 là 65, Java 25 là 69).
+- **LTS**: phiên bản hỗ trợ dài hạn (Java 17 và Java 21 là LTS, Java 25 không phải).
+- **Tính năng preview**: tính năng mới đang thử nghiệm, bắt buộc bật cờ ở cả trình biên dịch và JVM, có thể thay đổi hoặc bị gỡ ở bản sau.
+
+### Tính năng Java theo phiên bản
+| Phiên bản Java | Tính năng ổn định đáng biết | Yêu cầu runtime |
+|---|---|---|
+| Java 17 | sealed classes, record, pattern matching cho instanceof, text blocks, switch expression, var, JFR | ≥ 17 |
+| Java 21 (LTS) | record patterns trong switch, switch pattern matching, sequenced collections | ≥ 21 |
+| Java 25 | đỉnh cao của khoảng JVM Boot 4 hỗ trợ, dùng để kiểm thử tương lai, chưa phải LTS | ≥ 25 |
+
+Nếu code dùng record pattern trong switch (Java 21) nhưng production chạy JVM 17, ứng dụng sẽ lỗi nạp class hoặc lỗi khi chạy đến dòng đó, rất khó debug vì lỗi xuất hiện muộn và lẻ tẻ. Tính năng preview (ví dụ string templates) tuyệt đối không dùng trong production code.
+
+### Cách chọn phiên bản code cho ứng dụng
+1. **Xem image JDK trong Dockerfile và tài liệu vận hành của production.** Nếu production là Java 17, viết code chỉ dùng tính năng đến Java 17.
+2. **Nếu muốn dùng tính năng Java 21 hoặc 25**, hãy nâng runtime production lên tương ứng thành một đợt riêng, tách biệt với đợt nâng framework, không trộn lẫn.
+3. **Ép trình biên dịch chỉ sử dụng API Java 17** nếu production vẫn dùng 17, giúp lỗi hiện ngay trên máy dev thay vì trên production.
+
+### Code ví dụ: viết an toàn với Java 17
+~~~java
+public record OrderDto(Long id, String status) { }
+
+public sealed interface Status permits PendingStatus, PaidStatus { }
+public final class PendingStatus implements Status { }
+public final class PaidStatus implements Status { }
+
+public String moTa(Status s) {
+    if (s instanceof PendingStatus) {
+        return "Đơn đang chờ xử lý";
+    }
+    if (s instanceof PaidStatus) {
+        return "Đơn đã thanh toán";
+    }
+    return "Trạng thái khác";
+}
+~~~
+Code trên dùng record (Java 16), sealed interface (Java 17) và pattern matching cho instanceof (Java 16) — hoàn toàn an toàn trên JVM 17. Tính năng như record patterns trong switch hoặc sequenced collections cần Java 21, chỉ dùng khi production cũng chạy JVM 21 trở lên.
+
+### Pitfall production
+- Viết thư viện dùng chung bằng Java 21+ tính năng trong khi production chạy JVM 17 → build xanh trên máy dev JDK mới, nhưng deploy gây lỗi nạp class hoặc lỗi chạy muộn, khó debug.
+- Quên bật cờ preview ở cả hai bên (biên dịch và runtime) khi dùng tính năng preview → lỗi ngay lúc khởi động hoặc chạy.
+- Đánh giá "Boot 4 hỗ trợ đến Java 25" là "viết code Java 25 là chạy khắp nơi" là sai, runtime production phải cùng phiên bản hoặc cao hơn.
+
+### Ví dụ đời thực
+Đội ngũ viết thư viện nội bộ dùng sealed interface và switch theo kiểu pattern (tính năng Java 21), build xanh trên laptop JDK 21. Production chạy image Java 17. Khi triển khai, 3 trên 12 service không khởi động, log cho thấy class không nạp được do số hiệu bytecode mới hơn JVM 17 nhận biết. Rollback mất 15 phút. Sửa: ép build chỉ dùng API Java 17, chỉ dùng tính năng đến Java 17 trong thư viện dùng chung, và đặt kế hoạch nâng runtime production lên Java 21 ở đợt sau, tách biệt với đợt nâng framework. Kết quả: 12/12 service khởi động bình thường, không có incident nào sau khi rollback.
+
+### Trả lời mẫu khi phỏng vấn
+"Boot 4 chạy trên JVM từ 17 đến 25, nhưng Java 17 là nền tảng tối thiểu, vì vậy nếu production dùng JVM 17 tôi chỉ viết code với tính năng ổn định đến Java 17: record, sealed class, pattern matching cho instanceof, text blocks, switch expression. Tính năng mới của Java 21 như record patterns trong switch hay sequenced collections chỉ dùng khi production cũng nâng runtime lên 21 trở lên, và tôi nâng runtime thành một đợt riêng, không trộn với đợt nâng framework. Tính năng preview như string templates tuyệt đối không dùng trong production vì bắt buộc bật cờ ở cả biên dịch và chạy, và có thể thay đổi. Khi chọn phiên bản, tôi xem image JDK của production, ép build theo mức tương thích để lỗi hiện ngay trên máy dev, và kiểm tra thư viện bên thứ hai đã build bằng JDK nào để tránh lỗi nạp class sau khi deploy."
+
+> Senior tip: hãy coi phiên bản Java của production như một ràng buộc cứng, không phải gợi ý. Mỗi lần muốn dùng tính năng Java mới, câu hỏi đầu tiên là "production chạy JVM mấy?" chứ không phải "laptop dev chạy JDK mấy?".`,
+
+  follow: [
+    'Tại sao record pattern trong switch cần Java 21, trong khi record đơn thuần dùng được từ Java 16?',
+    'Tính năng preview như string templates có nên dùng trong dự án thực tế không, và tại sao?',
+    'Nếu production chạy Java 17 mà team muốn dùng Java 21, bạn lên kế hoạch nâng runtime thế nào?'
+  ],
+  tags: ['Spring Boot 4', 'Java 17', 'Java 21', 'sealed class', 'record', 'preview feature', 'JVM'],
+},
+{
+  id: 'spring-173',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Nâng Spring Boot 3.x lên 4.x không chỉ thay version starter: Boot 4 nâng Hibernate 7.2, Validator 9.0, Tomcat 11.0, Kafka 4.1 và Jackson 3. Bạn quản lý xung đột phiên bản thư viện như thế nào, và rủi ro lớn nhất là gì?',
+  a: `**Tóm tắt:** Spring Boot 4 dùng BOM quản lý hàng chục thư viện đi kèm (Hibernate 7.2, Validator 9.0, Tomcat 11.0, Kafka 4.1, Jackson 3…). Rủi ro lớn nhất là code hoặc lib bên thứ hai ép phiên bản cũ, dẫn đến hai phiên bản cùng thư viện trên classpath: ứng dụng ném ClassNotFoundException hoặc NoSuchMethodError lúc boot, hoặc hành vi runtime thay đổi lặng lẽ (JSON, SQL, cấu hình Kafka).
+
+### Thuật ngữ cần nắm
+- **BOM**: Bill of Materials, danh sách phiên bản thư viện được quản lý tập trung; Spring Boot dùng BOM để các thư viện đi kèm luôn khớp nhau.
+- **Thư viện đi kèm**: thư viện được kéo vào nhờ thư viện khác bạn khai báo.
+- **Cây dependency**: danh sách mọi thư viện và phiên bản thực tế đang nằm trên classpath.
+- **Xung đột classpath**: hai phiên bản khác nhau của cùng thư viện cùng tồn tại, lớp nạp lấy cái đầu tiên tìm được, kết quả khó dự đoán.
+- **Loại trừ**: nói với công cụ build không đưa một thư viện đi kèm vào classpath.
+
+### Những thư viện thay đổi khi lên Boot 4
+| Thư viện | Boot 3.x | Boot 4 | Tiêu chuẩn đi kèm |
+|---|---|---|---|
+| Hibernate | 6.x | 7.2 | Jakarta Persistence 3.2 |
+| Hibernate Validator | 8.x | 9.0 | Jakarta Validation 3.1 |
+| Tomcat | 10.x | 11.0 | Jakarta Servlet 6.1 |
+| Kafka | 3.x | 4.1 | — |
+| Jackson | 2 | 3 (gói tools.jackson) | — |
+
+Gói jakarta.* của code bạn giữ nguyên từ Boot 3.x, chỉ thay phiên bản thư viện chạy dưới đó.
+
+### Cơ chế quản lý phiên bản từng bước
+1. **Cập nhật spring-boot-starter-parent hoặc plugin Gradle/Maven lên 4.x.** BOM mới áp phiên bản mới cho toàn bộ thư viện đi kèm.
+2. **Sinh cây dependency trên Boot 3.5 và Boot 4.0, diff để xem phiên bản nào thay đổi.** Lưu ý Hibernate, Validator, Tomcat, Kafka, Jackson.
+3. **Tìm mọi thuộc tính bạn đang ép phiên bản** (ví dụ thuộc tính hibernate-core, kafka-clients) và gỡ bỏ, để BOM của Boot 4 kiểm soát.
+4. **Kiểm tra lib bên thứ hai đã hỗ trợ EE 11 và Jackson 3 chưa.** Lib chưa hỗ trợ sẽ thiếu class, ứng dụng không boot được.
+5. **Chạy test tích hợp trên cơ sở dữ liệu thật**, không chỉ H2, vì Hibernate 7.2 có thể thay đổi cách sinh SQL hoặc duyệt dữ liệu.
+
+### Ví dụ cấu hình loại trừ (nếu thực sự cần giữ lib cũ)
+~~~xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-jpa</artifactId>
+</dependency>
+<dependency>
+    <groupId>com.example</groupId>
+    <artifactId>legacy-report-lib</artifactId>
+    <version>1.2.3</version>
+    <exclusions>
+        <exclusion>
+            <groupId>org.hibernate</groupId>
+            <artifactId>hibernate-core</artifactId>
+        </exclusion>
+    </exclusions>
+</dependency>
+~~~
+Loại trừ là biện pháp cuối cùng: bạn tự chịu trách nhiệm để phiên bản cũ này không xung đột với Hibernate 7.2 của Boot 4.
+
+### Bảng trade-off
+| Lựa chọn | Lợi ích | Rủi ro |
+|---|---|---|
+| Gỡ thuộc tính ép version, để BOM Boot 4 quản lý | Các thư viện luôn khớp phiên bản, ít xung đột nhất | Có thể phải sửa code do API thư viện thay đổi |
+| Giữ phiên bản cũ bằng loại trừ hoặc override | Không sửa code lib cũ, nhanh hơn ngắn hạn | Hai phiên bản cùng thư viện trên classpath, lỗi ClassNotFoundException hoặc hành vi lặng lẽ, khó bảo trì dài hạn |
+
+### Pitfall production
+- Hai phiên bản Hibernate trên classpath: một số class từ Hibernate 6, một số từ Hibernate 7.2 → ClassNotFoundException hoặc NoSuchMethodError lúc boot, rất khó chẩn đoán vì stack error chỉ trỏ vào class thiếu.
+- Hibernate 7.2 thay đổi cách sinh mã nhận dạng hoặc SQL duyệt so với Hibernate 6; test trên H2 không phát hiện, phải chạy trên PostgreSQL thật.
+- Jackson 3 đổi package (tools.jackson.databind.ObjectMapper), ObjectMapper tuỳ chỉnh và module cũ của Jackson 2 không tương thích, serialization ngày giờ có thể thay đổi lặng lẽ.
+- Kafka 4.1 đổi tên một số cấu hình producer, config cũ có thể bị bỏ qua mà không có cảnh báo.
+- Chỉ test trên máy dev Java 17 còn production chạy Java 21 (hoặc ngược lại) → bytecode không khớp, lỗi nạp class.
+
+### Ví dụ đời thực
+Hệ thống 15 microservice. Hai service ép phiên bản Hibernate 6.x để giữ mapping tuỳ chỉnh. Khi nâng thẳng lên Boot 4.0, hai service ném ClassNotFoundException: org.hibernate.event.spi… lúc boot, không khởi động. Điều tra log boot thấy hai phiên bản Hibernate cùng tồn tại trên classpath do thuộc tính ép version cũ. Làm theo quy trình rollback ngay, downtime khoảng 10 phút. Sửa: gỡ thuộc tính ép version, điều chỉnh mapping cho Hibernate 7.2, dùng cây dependency xác nhận chỉ còn một phiên bản Hibernate. Sau fix, 15/15 service boot đúng, downtime còn dưới 5 phút. Cùng lúc, contract test giữa các service phát hiện một endpoint trả JSON khác vì Jackson 3, đội ngũ sửa trước khi mở rộng canary. Kết quả: không incident nào trên production sau nâng cấp.
+
+### Trả lời mẫu khi phỏng vấn
+"Boot 4 không chỉ đổi version starter, mà nâng toàn bộ BOM: Hibernate 7.2, Validator 9.0, Tomcat 11, Kafka 4.1, Jackson 3. Rủi ro lớn nhất là code hoặc lib bên thứ hai ép phiên bản cũ, tạo ra hai phiên bản cùng thư viện trên classpath, dẫn đến ClassNotFoundException hoặc NoSuchMethodError lúc boot, hoặc thay đổi hành vi lặng lẽ. Tôi quản lý bằng cách: cập nhật starter-parent lên 4.x, sinh cây dependency trước và sau để diff, gỡ mọi thuộc tính ép version cũ, kiểm tra lib bên thứ hai đã hỗ trợ EE 11 và Jackson 3 chưa, chạy test tích hợp trên PostgreSQL thật chứ không chỉ H2. Nếu thực sự phải giữ lib cũ, dùng loại trừ và tự chịu trách nhiệm kiểm soát xung đột. Triển khai dùng canary 5% traffic, quan sát metric trước khi mở rộng toàn bộ, và luôn tách đợt nâng framework với đợt đổi nghiệp vụ."
+
+> Senior tip: trước khi nâng, xuất cây dependency của Boot 3.5 làm dữ liệu so sánh. Sau khi nâng Boot 4, bất kỳ phiên bản thư viện nào khác với cây cũ đều là chỗ cần xem lại. Ghi lại danh sách thuộc tính đã ép version để cả nhóm tránh làm lại. Nên triển khai canary: một phần traffic trước, quan sát metric lỗi và latency, rồi mới mở rộng toàn bộ.`,
+
+  follow: [
+    'Vì sao không nên giữ Hibernate 6 bằng thuộc tính ép version khi dùng Boot 4?',
+    'Cây dependency diff giúp phát hiện gì mà thông báo lỗi lúc boot không phát hiện kịp?',
+    'Khi nào bạn chấp nhận dùng loại trừ thay vì nâng lib bên thứ hai?'
+  ],
+  tags: ['Spring Boot 4', 'dependency management', 'BOM', 'Hibernate 7', 'Tomcat 11', 'Kafka 4', 'Jackson 3'],
+},
+{
+  id: 'spring-174',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Boot 4 (xây dựng trên Spring Framework 7) tiếp tục dùng null-safety dựa trên JSpecify, tính năng đã có từ Spring Framework 6.2, thay vì JSR-305 (findbugs) như Boot 3.x. Null-safety trong Boot 4 hoạt động thế nào, strict null-safety là gì, và khi nâng từ Boot 3.x lên 4.x bạn cần chú ý điểm nào?',
+  a: `**Tóm tắt:** Null-safety là cơ chế đánh dấu biến, tham số hoặc giá trị trả về có thể bị null hay không, giúp công cụ phân tích (IDE, trình biên dịch) cảnh báo lỗi con trỏ null trước khi chạy thay vì để lỗi hiện ra production. Spring Boot 4 qua Spring Framework 7 đánh dấu null-safety bằng JSpecify ({{org.jspecify.nullness.Nullable}}, {{@NonNull}}), thay vì JSR-305/findbugs như Boot 3.x. Strict null-safety là chế độ kiểm tra chặt hơn: các tham số không ghi chú {{@Nullable}} bị coi là không được null, và vi phạm báo lỗi ngay lúc biên dịch.
+
+### Thuật ngữ cần nắm
+- **Null-safety**: an toàn null, đánh dấu giá trị có thể null để công cụ cảnh báo, tránh lỗi NullPointerException lúc chạy.
+- **Annotation**: chú thích gắn lên code (ví dụ {{@Nullable}}) để công cụ đọc và hiểu ý nghĩa, không thay đổi logic chạy.
+- **JSpecify**: thư viện chuẩn hóa chú thích null-safety cho Java, thay thế tiêu chuẩn cũ như JSR-305.
+- **Strict null-safety**: chế độ coi mọi thứ không ghi chú là non-null, báo lỗi lúc biên dịch nếu có khả năng null.
+- **JSR-305 / findbugs**: tiêu chuẩn cũ cho chú thích null-safety ({{edu.umd.cs.findbugs.annotations.Nullable}}, Boot 3.x dùng nó.
+
+### Cơ chế hoạt động, từng bước
+1. Spring Framework 6.2 đánh dấu lại {{@Nullable}}, {{@NonNull}}, {{@NonNullFields}} của Spring bằng JSpecify, nên chú thích này giờ mang ý nghĩa chuẩn JSpecify.
+2. IDE (IntelliJ IDEA) đọc chú thích và gạch chân đỏ chỗ truyền giá trị có thể null vào tham số non-null, hoặc gán null vào biến non-null.
+3. Khi bật strict null-safety ở bản build, mọi tham số không ghi chú {{@Nullable}} được coi là non-null; code vi phạm báo lỗi và build không qua.
+4. Spring runtime dùng chú thích này chủ yếu để cung cấp thông tin null-safety cho IDE và metadata API; Spring **không tự ép kiểm tra null mọi chỗ** lúc chạy, nên {{@Nullable}} không thay thế kiểm tra null thủ công.
+
+### So sánh Boot 3.x và Boot 4
+| Điểm | Spring Boot 3.x | Spring Boot 4 (Spring Framework 7) |
+|---|---|---|
+| Tiêu chuẩn null-safety | JSR-305 ({{edu.umd.cs.findbugs.annotations}}) | JSpecify ({{org.jspecify.nullness}}) |
+| Chú thích Spring | {{@Nullable}}/{{@NonNull}} dựa JSR-305 | Giữ nguyên {{@Nullable}}/{{@NonNull}} Spring, meta-annotation là JSpecify |
+| Strict null-safety | Không có mặc định | Có thể bật ở trình biên dịch, kiểm tra chặt hơn |
+| Jar phụ thuộc build | Cần JSR-305 jar | Cần JSpecify jar trên classpath build |
+
+### Ví dụ code
+~~~java
+public class OrderService {
+
+    // Có thể trả null nếu chưa tìm thấy đơn hàng
+    public @Nullable Order findById(Long id) { /* ... */ }
+
+    // Tham số không được null; gọi với null bị IDE và strict build cảnh báo
+    public void cancel(@NonNull Long orderId) { /* ... */ }
+}
+~~~
+
+### Khi nào dùng / không dùng
+- Dùng {{@Nullable}} cho tham số hoặc kết quả thực sự có thể null (tìm kiếm không thấy, trường tùy chọn).
+- Dùng {{@NonNull}} rõ ràng cho giá trị bắt buộc, giúp người đọc code hiểu ngay.
+- Không lạm dụng {{@Nullable}} khắp nơi: nếu mọi thứ đều nullable thì null-safety mất nghĩa, caller phải kiểm tra null liên tục.
+
+### Pitfall production
+- {{@Nullable}} không ép runtime: Spring không tự ném lỗi khi truyền null vào tham số non-null, nên NullPointerException vẫn có thể xảy ra nếu gọi sai; chú thích chỉ hỗ trợ công cụ phân tích, không thay thế kiểm tra null.
+- Bật strict null-safety trên code legacy nhiều năm: build có thể báo trăm chỗ vi phạm, cần thời gian sửa dần, không nên bật đột ngột trước khi deploy production.
+- Jar JSpecify phải nằm trên classpath lúc biên dịch; nếu thiếu, chú thích {{@Nullable}} của Spring vẫn compile nhưng công cụ phân tích không có metadata JSpecify.
+
+### Ví dụ đời thực
+Hệ thống 20 microservice đang Boot 3.x, đa số method repository trả entity mà không ghi chú null. Khi lên Boot 4 và bật strict null-safety, build báo hơn 140 chỗ vi phạm (truyền giá trị có thể null vào tham số non-null). Đội ngũ không bật ngay trên production: họ đưa strict null-safety vào module mới trước, thêm {{@Nullable}} dần dần cho code cũ, và dùng {{Optional}} cho kết quả tìm kiếm có thể trống. Hai tuần sau, build xanh và số incident NullPointerException trên production giảm từ khoảng 6 cases/tuần xuống 0 trong tháng sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Null-safety giúp công cụ phát hiện lỗi con trỏ null trước khi chạy, thay vì để lỗi hiện ra production. Spring Boot 4, qua Spring Framework 7, chuyển null-safety từ JSR-305/findbugs sang JSpecify: chú thích {{@Nullable}} và {{@NonNull}} của Spring giờ dựa trên JSpecify, IDE đọc được và cảnh báo ngay khi viết code. Chế độ strict null-safety đi além: coi mọi thứ không ghi chú là non-null và báo lỗi lúc biên dịch, phù hợp với module mới. Tôi lưu ý ba điều: {{@Nullable}} chỉ hỗ trợ công cụ phân tích, Spring không tự ép null lúc chạy nên vẫn cần kiểm tra null thủ công; không bật strict đột ngột trên code legacy nhiều năm; và cần jar JSpecify trên classpath khi build. Với code cũ, tôi thêm {{@Nullable}} dần dần và dùng {{Optional}} cho kết quả có thể trống."
+
+> Senior tip: null-safety là lưới an toàn, không phải hàng tường bao. Kết hợp với kiểm tra null ở ranh giới hệ thống (API nhận request, message từ queue) và ghi log rõ chuỗi gọi khi NullPointerException xảy ra, thì mới giảm thực sự được incident.`,
+
+  follow: [
+    'JSpecify khác JSR-305 ở điểm nào, và chú thích Spring {{@Nullable}} vẫn dùng được không sau khi chuyển sang JSpecify?',
+    'Khi nào bạn chọn {{Optional}} thay vì trả null, và ngược lại?'
+  ],
+  tags: ['JSpecify', 'null-safety', '@Nullable', '@NonNull', 'Spring Boot 4', 'migration'],
+},
+{
+  id: 'spring-175',
+  topic: 'spring',
+  level: 'senior',
+  q: 'HTTP interface client của Spring: viết interface Java có chú thích {{@HttpExchange}}, đăng ký bằng {{@ImportHttpServices}}. Cách này khác RestTemplate và WebClient ra sao, và khi nào nên dùng công cụ nào?',
+  a: `**Tóm tắt:** HTTP interface client là cách viết client HTTP khai báo: bạn viết một interface Java, mỗi method gắn {{@HttpExchange}} để khai báo phương thức HTTP và đường dẫn, Spring tự sinh code gọi HTTP qua HttpServiceProxyFactory. {{@ImportHttpServices}} đăng ký interface thành bean Spring để inject vào service khác. So sánh: RestTemplate blocking và đang ở chế độ bảo trì (không thêm tính năng mới), WebClient non-blocking reactive phù hợp stream, còn HTTP interface client viết code ngắn gọn nhất cho gọi API đồng bộ thông thường.
+
+### Thuật ngữ cần nắm
+- **HTTP interface client**: viết client HTTP bằng interface Java, Spring sinh implementation, không cần viết code khởi tạo HTTP client tay.
+- **Khai báo (declarative)**: mô tả "làm gì" qua chú thích thay vì viết thủ tục chi tiết.
+- **Proxy**: đối tượng giả tạo bởi Spring để can thiệp lời gọi method.
+- **Codec**: bộ mã hóa/giải mã yêu cầu và phản hồi HTTP (JSON, v.v.).
+- **RestTemplate / WebClient**: hai client HTTP có sẵn của Spring, RestTemplate blocking (chế độ bảo trì), WebClient non-blocking reactive.
+
+### Cơ chế hoạt động, từng bước
+1. Bạn viết interface, mỗi method gắn {{@HttpExchange}} với đường dẫn (ví dụ GET /api/orders/{id}) và khai báo tham số (path variable, request body, header…).
+2. {{@ImportHttpServices}} trên class {{@Configuration}} đăng ký interface thành bean Spring (dùng HttpServiceProxyFactory phía sau).
+3. Khi inject bean và gọi method, Spring sinh proxy, biến lời gọi thành yêu cầu HTTP (method, URL, headers, body), gửi qua RestClient (mặc định của Boot 4) hoặc WebClient adapter qua HttpServiceProxyFactory.
+4. Phản hồi được giải mã (codec) thành kiểu trả về của method (Order, {{Optional<Order>>}}, v.v.).
+5. Lỗi HTTP (ví dụ 404) ném ra exception (ví dụ HttpClientErrorException với RestClient) để service caller xử lý.
+
+### Ví dụ code
+~~~java
+public interface OrderClient {
+
+    @HttpExchange(method = "GET", url = "/api/orders/{id}")
+    Order getOrder(@PathVariable("id") Long id);
+
+    @HttpExchange(method = "POST", url = "/api/orders")
+    Order createOrder(@RequestBody OrderRequest request);
+}
+
+@Configuration
+@ImportHttpServices(OrderClient.class)
+public class ClientConfig { }
+~~~
+
+Sau đó inject OrderClient vào service và gọi như method bình thường.
+
+### So sánh RestTemplate, WebClient, HTTP interface client
+| Điểm | RestTemplate | WebClient | HTTP interface client |
+|---|---|---|---|
+| Kiểu gọi | Blocking, viết tay | Non-blocking reactive (Flux/Mono) | Khai báo qua interface |
+| Chế độ phát triển | Bảo trì, không tính năng mới | Hoạt động đầy đủ | Mới (@HttpExchange từ Spring Framework 6.0; {{@ImportHttpServices}} từ Spring Framework 7 / Boot 4) |
+| Code dành cho gọi đơn giản | Dài | Dài, phải xử lý reactive | Ngắn gọn nhất |
+| Streaming / nhiều kết nối mở lâu | Không tối ưu | Tốt | Không dùng |
+
+### Khi nào dùng / không dùng
+- Dùng HTTP interface client khi gọi API bên ngoài đơn giản (lấy dữ liệu, gửi đơn hàng), muốn code ngắn và đồng bộ quen thuộc.
+- Dùng WebClient khi cần non-blocking, streaming, rất nhiều kết nối mở lâu.
+- Không dùng HTTP interface client cho việc cần nhiều interceptor tùy chỉnh phức tạp, stream phản hồi, hoặc multipart lớn — WebClient linh hoạt hơn.
+- RestTemplate vẫn chạy được nhưng không nên dùng cho tính năng mới (chế độ bảo trì).
+
+### Pitfall production
+- Biến trong URI template phải khớp tên tham số method, nếu không yêu cầu HTTP sai.
+- Kiểu trả về phải phù hợp với phản hồi HTTP (ví dụ {{Optional<Order>>}} khi có thể không tìm thấy); Spring giải mã body theo kiểu trả về, không cần {{@ResponseBody}}.
+- Lỗi HTTP (4xx/5xx) ném exception, caller phải bắt và xử lý, không tự swallow.
+- HTTP interface client dùng RestClient (mặc định) hoặc WebClient; cấu hình timeout và pool qua {{spring.http.serviceclient[<group>].*}} hoặc bean {{HttpServiceGroupConfigurer}}.
+- Không hỗ trợ reactive stream đầy đủ như WebClient, không nên dùng cho SSE hay chờ phản hồi streaming dài.
+
+### Ví dụ đời thực
+Hệ thống 5 service gọi API thanh toán của đối tác bên ngoài. Ban đầu viết RestTemplate tay với hơn 120 dòng cho mỗi endpoint (xây URL, set header, gọi exchange, đọc phản hồi). Sau khi đổi sang HTTP interface client, mỗi endpoint gói thành một method interface khoảng 4 dòng, tổng code gọi API giảm khoảng 60%, và thêm mock cho unit test dễ hơn vì chỉ mock interface. Timeout mặc định của client phía dưới gây treo gọi khi đối tác chậm, squadra cấu hình connectTimeout và readTimeout qua bean {{HttpServiceGroupConfigurer}} (hoặc {{spring.http.serviceclient[*].*}}), sau đó gọi không còn treo quá 3 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"HTTP interface client là cách viết client HTTP khai báo: viết interface Java, gắn {{@HttpExchange}} lên từng method để khai báo phương thức HTTP và đường dẫn, Spring tự sinh implementation qua HttpServiceProxyFactory, đăng ký bean bằng {{@ImportHttpServices}}. Nó khác RestTemplate (blocking, đang ở chế độ bảo trì, không thêm tính năng mới) và WebClient (non-blocking reactive, phù hợp streaming). Tôi dùng HTTP interface client cho gọi API đơn giản đồng bộ vì code ngắn gọn nhất, dùng WebClient khi cần non-blocking hay streaming, và không dùng RestTemplate cho tính năng mới. Lưu ý cấu hình timeout của RestClient (hoặc WebClient) phía dưới để gọi ra ngoài không treo vô thời hạn."
+
+> Senior tip: HTTP interface client làm code gọi API gọn hơn, nhưng hãy giữ bản sinh ra của nó đơn giản: mỗi interface chỉ gọi một dịch vụ bên ngoài, không đặt logic nghiệp vụ bên trong; logic xử lý kết quả ở service caller. Điều này giúp mock và test đơn vị dễ dàng hơn.`,
+
+  follow: [
+    'HTTP interface client dùng thư viện HTTP nào bên dưới, và làm sao cấu hình timeout cho nó?',
+    'Khi nào bạn vẫn chọn WebClient thay vì HTTP interface client?'
+  ],
+  tags: ['@HttpExchange', '@ImportHttpServices', 'HTTP interface client', 'RestTemplate', 'WebClient', 'Spring Boot 4'],
+},
+{
+  id: 'spring-176',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Hệ thống 20 service của tôi đang dùng RestTemplate cho mọi gọi API bên ngoài. Nâng lên Spring Boot 4 (Spring Framework 7), RestTemplate ở chế độ bảo trì, có WebClient và HTTP interface client mới. Bạn đánh giá chọn công cụ nào cho từng tình huống, và triển khai migration như thế nào để không làm gián đoạn production?',
+  a: `**Tóm tắt:** RestTemplate vẫn chạy trên Boot 4 nhưng ở chế độ bảo trì (không thêm tính năng mới, chỉ sửa lỗi bảo mật), nên không nên dùng cho tính năng mới. WebClient là client non-blocking reactive (Flux/Mono), HTTP interface client ({{@HttpExchange}}, {{@ImportHttpServices}}) là cách khai báo ngắn gọn từ Spring Framework 7 (đi kèm Boot 4); {{@HttpExchange}} có từ Spring Framework 6.0. Migration không phải viết lại một lần: đánh giá từng điểm gọi, chọn công cụ theo tình huống, chạy song song (gọi cả hai, chỉ dùng kết quả mới sau khi ổn định), canary, rồi mới bỏ RestTemplate.
+
+### Thuật ngữ cần nắm
+- **Chế độ bảo trì (maintenance mode)**: thành phần vẫn chạy, được sửa lỗi bảo mật, nhưng không thêm tính năng mới.
+- **Non-blocking reactive**: gọi không chặn luồng, xử lý phản hồi qua stream (Flux nhiều giá trị, Mono một giá trị).
+- **Canary**: triển khai phiên bản mới cho một phần nhỏ traffic trước khi mở rộng toàn bộ.
+- **Chạy song song**: gọi cả hệ thống cũ và mới, so sánh kết quả, chỉ cất kết quả mới khi đã tin tưởng.
+
+### Đánh giá chọn công cụ cho từng tình huống
+| Tình huống gọi API | Công cụ chọn | Lý do |
+|---|---|---|
+| Gọi API bên ngoài đơn giản, đồng bộ, lấy/trả JSON | HTTP interface client | Code ngắn gọn nhất, dễ đọc, dễ mock test đơn vị |
+| Cần non-blocking, rất nhiều kết nối mở lâu, streaming | WebClient | Không chặn luồng, xử lý phản hồi dần |
+| Gọi API trong servlet blocking truyền thống, ít thay đổi | Giữ RestTemplate | Không cần sửa code đang chạy ổn, không thêm rủi ro |
+| Tính năng mới trên Boot 4 | Không dùng RestTemplate | Chế độ bảo trì, không nên mở rộng |
+
+### Quy trình migration, từng bước
+1. Liệt kê mọi điểm gọi RestTemplate trong 20 service (tìm new RestTemplate() hoặc bean RestTemplate), chú ý timeout đã cấu hình.
+2. Phân loại theo tình huống theo bảng trên, quyết định dùng HTTP interface client hay WebClient.
+3. Viết client mới (interface + {{@ImportHttpServices}}, hoặc WebClient bean), chưa gắn vào luồng nghiệp vụ chính.
+4. Chạy song song: gọi cả client cũ và mới, chỉ dùng kết quả cũ, log so sánh kết quả và latency; chạy ít nhất một tuần và cả lúc cao điểm.
+5. Canary: chuyển một phần traffic (ví dụ 5%) sang client mới, quan sát metric lỗi và latency.
+6. Mở rộng toàn bộ sau khi metric ổn định, rồi xóa code RestTemplate cũ và dependency không dùng nữa.
+
+### Ví dụ code
+~~~java
+// Cũ: RestTemplate viết tay, dài và dễ sai sót
+var url = "https://partner.api/payments/{id}";
+var response = restTemplate.exchange(url, HttpMethod.GET, null, PaymentDto.class, id);
+
+// Mới: HTTP interface client, ngắn gọn
+public interface PaymentClient {
+    @HttpExchange(method = "GET", url = "/payments/{id}")
+    PaymentDto getPayment(@PathVariable("id") Long id);
+}
+~~~
+
+### Pitfall production
+- WebClient mang kiểu reactive vào code blocking: nếu service caller không dùng reactive, phải bloque thread để đọc kết quả (block()), mất lợi ích non-blocking.
+- RestTemplate không có timeout mặc định, gọi ra ngoài có thể treo luồng servlet; migration là lúc kiểm tra và đặt timeout.
+- HTTP interface client dùng RestClient (mặc định) hoặc WebClient, có pool kết nối riêng; gọi ra ngoài nhiều có thể cạn pool nếu không cấu hình max connections.
+- Viết lại sai kiểu trả về (ví dụ PaymentDto vs {{Optional<PaymentDto>>}} khi không tìm thấy) gây lỗi runtime; chạy song song giúp phát hiện sớm.
+- Không test cả lúc cao điểm: client mới có thể ổn ở bình thường nhưng chậm khi đối tác bên ngoài tải cao.
+
+### Ví dụ đời thực
+Hệ thống 20 service, mỗi service gọi API đối tác thanh toán bằng RestTemplate với hơn 150 dòng code cho mỗi endpoint. Squadra chọn HTTP interface client cho 12 điểm gọi đơn giản (giảm từ 150 dòng xuống khoảng 8 dòng mỗi endpoint), giữ WebClient cho 3 điểm gọi cần streaming, và giữ RestTemplate tại 2 điểm gọi nội bộ chưa cần đổi. Chạy song song hai tuần, log cho thấy client mới chậm hơn 200ms ở gọi trên 500ms do timeout mặc định của client phía dưới dài; cấu hình connectTimeout 2 giây và readTimeout 5 giây, sau đó chênh lệch dưới 20ms. Canary 5% traffic một tuần không incident, rồi mở rộng toàn bộ. Tổng code gọi API giảm khoảng 55%, và toàn bộ team chỉ dùng hai mẫu client thay vì ba.
+
+### Trả lời mẫu khi phỏng vấn
+"Trên Boot 4, RestTemplate ở chế độ bảo trì nên tôi không dùng cho tính năng mới. Tôi đánh giá từng điểm gọi API: gọi đơn giản đồng bộ dùng HTTP interface client ({{@HttpExchange}}, {{@ImportHttpServices}}) vì code ngắn gọn và dễ test; cần non-blocking hay streaming dùng WebClient; code đang chạy ổn thì giữ RestTemplate, không sửa thêm rủi ro. Migration tôi chạy theo quy trình: liệt kê điểm gọi, viết client mới, chạy song song hai tuần để so sánh kết quả và latency, canary 5% traffic, rồi mới mở rộng toàn bộ và xóa code cũ. Lưu ý đặt timeout cho RestClient/WebClient phía dưới HTTP interface client để gọi ra ngoài không treo, và không ép reactive vào code blocking bằng block()."
+
+> Senior tip: migration client HTTP không nên làm "big bang" viết lại toàn bộ 20 service cùng lúc. Chọn một service ít rủi ro làm thí điểm, chạy song song, đo metric, rồi lan rộng. Giữ số lượng mẫu client ít nhất (tối đa hai) để team chỉ cần quen một cách gọi, tránh phân mảnh code.`,
+
+  follow: [
+    'Khi chọn HTTP interface client, bạn bảo đảm việc retry khi gọi lỗi thế nào, vì client này có retry tự động không?',
+    'Khi chạy song song, bạn so sánh gì giữa kết quả cũ và mới, và sai sót nhỏ (ví dụ định dạng ngày) xử lý thế nào?'
+  ],
+  tags: ['RestTemplate', 'WebClient', '@HttpExchange', '@ImportHttpServices', 'migration', 'canary', 'Spring Boot 4'],
+},
 );
