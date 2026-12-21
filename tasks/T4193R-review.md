@@ -1,6 +1,6 @@
 # T4193R — Fact-check nội dung mới của T4193
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-concurrency-jvm.js`
 
@@ -17,3 +17,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - File js/data/q-concurrency-jvm.js: fact-check review completed. No technical errors found (no API/flag bịa, no default sai, no reversed mechanism, no unfounded data). All 11 questions (concurrency-001 to concurrency-011) have correct format, valid topics, proper levels, and valid markup. check-owned: OK. Validation index-light.js outdated is a pre-existing project issue, not caused by this file.
 
 Status: DONE
+- 2026-12-21T05:45 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
