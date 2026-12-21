@@ -15815,5 +15815,1020 @@ Trên production, nen dung Caffeine (maximumSize, expireAfterWrite, thong ke hit
   ],
   related: ['jvm-004', 'jvm-005', 'jvm-013'],
   tags: ['memory leak', 'static cache', 'session', 'LRU', 'bound', 'heap', 'OOM', 'jcmd', 'jmap', 'MAT', 'retained size']
+},
+{
+  id: 'lesson-jvm-051',
+  track: 'jvm',
+  order: 51,
+  title: 'Chuỗi trùng lặp và String pool: intern(), StringTable và vì sao intern sai cách vẫn hao bộ nhớ',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích String pool là gì và intern() đưa chuỗi vào pool như thế nào',
+    'Phân biệt == (tham chiếu) và equals (nội dung) trên chuỗi đã intern',
+    'Biết StringTable kích thước cố định (-XX:StringTableSize), quá nhiều entry riêng biệt làm bảng băm dày đặc và tra cứu chậm',
+    'Nhận diện tình huống parse XML/JSON với nhiều tên thẻ/key trùng lặp làm tăng string pool',
+    'Sửa bằng intern chuỗi dài tuổi thọ, tránh tạo chuỗi rác, theo dõi hit rate, cân nhắc -XX:+UseStringDeduplication'
+  ],
+  body: `**Tóm tắt:** String pool là khu vực trong heap lưu một bản duy nhất cho mỗi nội dung chuỗi. intern() đưa chuỗi vào pool và trả về tham chiếu chuẩn, nên hai chuỗi nội dung giống nhau sau khi intern bằng nhau theo ==. Chuỗi literal được JVM intern tự động khi nạp class, còn chuỗi tạo bằng new String() hay StringBuilder không tự vào pool. StringTable có kích thước cố định (-XX:StringTableSize), quá nhiều entry riêng biệt gây va chạm hash và tra cứu chậm. Bài học trình bày cơ chế, intern sai cách và cách sửa trên production.
+
+### 1) String pool và intern()
+Khi JVM nạp class, mọi chuỗi literal trong mã nguồn được đặt vào String pool (một bảng băm trong heap). Hai literal có nội dung giống nhau dùng chung một đối tượng String. Method intern() kiểm tra xem nội dung chuỗi đã có trong pool chưa: nếu có, trả về tham chiếu pool đó; nếu chưa, đưa chuỗi vào pool rồi trả về tham chiếu mới. Sau khi intern, hai chuỗi nội dung giống nhau sẽ bằng nhau theo == (cùng tham chiếu), không chỉ bằng theo equals().
+
+### 2) Literal vs new String() vs StringBuilder
+Chuỗi literal được intern tự động:
+~~~java
+String a = "hello";
+String b = "hello";
+System.out.println(a == b); // true: cùng literal, cùng tham chiếu pool
+~~~
+
+Chuỗi tạo bằng new String() hoặc StringBuilder.toString() tạo đối tượng mới trên heap, không tự vào pool:
+~~~java
+String c = new String("hello");
+String d = "hello";
+System.out.println(c == d);   // false: c là đối tượng mới, d là literal trong pool
+System.out.println(c.intern() == d); // true: intern() trả về tham chiếu pool, giống d
+~~~
+
+### 3) StringTable và va chạm hash
+String pool được tổ chức thành bảng băm có kích thước cố định, điều khiển bởi cờ -XX:StringTableSize (mặc định phụ thuộc phiên bản JDK, thường 60013 entries trên JDK 17+). Mỗi entry interned chiếm một ô bảng. Khi số chuỗi interned lớn, nhiều chuỗi rơi vào cùng một ô (va chạm), tra cứu intern() bị chậm theo chiều dài danh sách va chạm. Điều này làm gián tiếp tăng CPU dù heap chưa đầy.
+
+~~~flow
+title: StringTable với va chạm hash
+input[Chuỗi interned A] -> hash[Hàm băm] -> bucket[Ô bảng số 5] -> list[Danh sách các chuỗi cùng ô]
+hash2[Chuỗi interned B cùng mã băm] -> bucket
+~~~
+
+### 4) Tình huống production: parse XML/JSON
+Một dịch vụ nhận triệu request XML/JSON mỗi giờ. Mỗi request chứa tên thẻ JSON/XML như userId, orderId, amount lặp đi lặp lại. Nếu code dùng StringBuilder hoặc new String() để xây dựng tên trường rồi intern, mỗi tên trường duy nhất chỉ nên intern một lần. Nếu quên intern hoặc intern sai lúc, pool chứa hàng nghìn bản sao nội dung giống nhau, heap tăng đều và GC youngGC thường xuyên vì string pool giữ các bản sao.
+
+Ví dụ: parse 1 triệu đơn hàng, mỗi đơn hàng có trường status = "completed". Nếu mỗi lần parse tạo chuỗi "completed" mới bằng StringBuilder và không intern, heap chứa 1 triệu bản sao "completed". Intern toàn bộ trường trạng thái giảm về 1 bản duy nhất.
+
+### 5) Cách sửa và khi dùng intern()
+- Chỉ intern chuỗi dài tuổi thọ và nội dung lặp lại nhiều lần (tên trường, mã lỗi, mã trạng thái). Không intern mọi chuỗi ngắn sống ngắn vì intern() tốn CPU và giữ chuỗi trong pool vĩnh viễn (pool là GC root).
+- Intern ngay khi tạo chuỗi runtime, sau đó dùng == để so sánh nhanh thay vì equals().
+- Theo dõi kích thước StringTable qua {{jcmd <pid> GC.string_table}}. Nếu intern() tốn CPU cao, xem xét tăng -XX:StringTableSize hoặc giảm số chuỗi interned.
+- Cân nhắc -XX:+UseStringDeduplication (G1, JDK 8u20+): JVM tự động gộp các chuỗi char[] giống nhau trong heap cũ mà không cần intern thủ công, giúp giảm bớt trường hợp quên intern.
+
+### 6) Ví dụ thực tế
+Hệ thống xuất hóa đơn XML mỗi ngày 5 triệu bản. Mỗi hóa đơn có thẻ <loaiHoaDon> với 3 giá trị lặp lại. Code ban đầu dùng StringBuilder tạo tên thẻ mỗi lần, heap tăng 400MB/ngày do hàng triệu bản sao tên thẻ. Sửa bằng intern tên thẻ khi khởi tạo, heap giảm 300MB, youngGC giảm rõ nét. Sau đó thêm -XX:+UseStringDeduplication để bắt các chuỗi intern bỏ sót.
+
+### 7) Lưu ý khi phỏng vấn
+intern() không phải thu gom rác tự động: một khi vào pool, chuỗi tồn tại đến khi class chứa pool bị unload (hiếm). Việc intern quá nhiều chuỗi ngắn sống ngắn tạo pool to, GC phải quét pool trong safepoint, làm tăng pause. Chính vì vậy intern cần chọn lọc, không dùng phổ quát.
+
+### Liên hệ phỏng vấn
+"String pool lưu một bản duy nhất cho mỗi nội dung chuỗi, intern() đưa chuỗi vào pool và trả về tham chiếu chuẩn nên hai chuỗi interned nội dung giống nhau bằng nhau theo ==. Chỉ nên intern chuỗi dài lặp lại nhiều lần vì pool là GC root và tồn tại lâu; intern quá nhiều chuỗi ngắn sống ngắn làm to pool và tăng pause GC. StringTable kích thước cố định, quá nhiều entry gây va chạm hash và tra cứu intern chậm; có thể tăng -XX:StringTableSize hoặc bật -XX:+UseStringDeduplication."`,
+  exercises: [
+    {
+      title: 'Intern chuỗi runtime để so sánh bằng tham chiếu',
+      prompt: `Viết class StringPoolDemo với method String[] internAll(String[] inputs) intern mọi phần tử của inputs và trả về mảng các tham chiếu đã intern. Sau khi intern, hai phần tử nội dung giống nhau phải bằng nhau theo == (cùng tham chiếu pool), và một phần tử interned phải bằng với literal nội dung giống nhau theo ==.
+
+Không được dùng collection bên ngoài mảng; chỉ dùng vòng lặp và String.intern().`,
+
+      starter: `class StringPoolDemo {
+    static String[] internAll(String[] inputs) {
+        String[] out = new String[inputs.length];
+        for (int i = 0; i < inputs.length; i++) {
+            out[i] = inputs[i]; // TODO: intern mỗi phần tử
+        }
+        return out;
+    }
+}`,
+
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, java.util.function.BooleanSupplier s) {
+        total++;
+        try { if (s.getAsBoolean()) { passed++; System.out.println("PASS " + name); } else { System.out.println("FAIL " + name); } }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) {
+        check("chuoi tao chay chinh sau intern bang literal", () -> {
+            String built = new StringBuilder("he").append("llo").toString();
+            String[] r = StringPoolDemo.internAll(new String[]{built});
+            return r[0] == "hello";
+        });
+        check("hai chuoi dung nhau sau intern bang nhau theo ==", () -> {
+            String x = new StringBuilder("ja").append("va").toString();
+            String y = new StringBuilder("ja").append("va").toString();
+            String[] r = StringPoolDemo.internAll(new String[]{x, y});
+            return r[0] == r[1];
+        });
+        check("literal nguyen van giu nguyen tham chieu", () -> {
+            String[] r = StringPoolDemo.internAll(new String[]{"world"});
+            return r[0] == "world";
+        });
+        check("intern lap lai tra ve cung tham chieu", () -> {
+            String[] r1 = StringPoolDemo.internAll(new String[]{"dup"});
+            String[] r2 = StringPoolDemo.internAll(new String[]{r1[0]});
+            return r2[0] == r1[0];
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+
+      reference: `class StringPoolDemo {
+    static String[] internAll(String[] inputs) {
+        String[] out = new String[inputs.length];
+        for (int i = 0; i < inputs.length; i++) {
+            out[i] = inputs[i].intern();
+        }
+        return out;
+    }
+}`,
+
+      hints: [
+        'Goi inputs[i].intern() de dua chuoi vao String pool va lay tham chieu chuan.',
+        'Sau khi intern, hai chuoi noi dung giong nhau se chia chung tham chieu pool, nen so sanh == dung duoc.'
+      ],
+
+      explain: `StringBuilder.toString() tao ra doi tuong moi tren heap, chua duoc intern. Goi intern() dua chuoi vao String pool va tra ve tham chieu chuan; literal "hello" cung chinh la tham chieu do, nen built.intern() == "hello" tra ve true. Hai chuoi duoc xay dung chay chinh voi noi dung cung nhau, sau khi cung intern se tro toi cung tham chieu pool, nen == tra ve true.`
+    }
+  ],
+  check: [
+    {
+      q: 'Sau khi goi intern() hai chuoi co noi dung giong nhau thoa man dieu kien nao?',
+      options: ['Bang nhau theo == (cung tham chieu)', 'Bang nhau theo equals ma khac tham chieu', 'Luu o vung nhom khac nhau', 'Duoc xoa ngay sau lan GC ke tiep'],
+      answer: 0,
+      explain: 'intern() tra ve tham chieu chuan trong String pool; hai chuoi noi dung giong nhau cung duoc tra ve cung tham chieu, nen == tra ve true.'
+    },
+    {
+      q: 'Vai tro cua -XX:StringTableSize la gi?',
+      options: ['Kich thuc cot fixed cua bang bam String pool', 'Gioi han so chuoi trong heap', 'Bat tat String pool', 'Chuyen chuoi sang off-heap'],
+      answer: 0,
+      explain: 'StringTableSize chuan chinh kich thuoc bang bam luu String pool. Qua nhieu entry trong cot fixed gây va chạm trong bảng băm, tra cuu intern cham hon.'
+    },
+    {
+      q: 'Khong nen intern tat ca chuoi vi ly do nao?',
+      options: ['Pool la GC root va chuoi da dien ton tai dai han, lam tang kich thuoc pool va pause GC', 'intern() chi hoat dong voi chuoi ngan', 'Chuoi da intern khong the su dung equals', 'StringTable chi duoc tang mot lan khi khoi dong'],
+      answer: 0,
+      explain: 'String pool la GC root, mot khi vao pool chuoi ton tai trong suot cuoc doi JVM. Intern qua nhieu chuoi ngan song ngan lam to pool, GC phai quet pool trong safepoint va lam tang pause.'
+    }
+  ],
+  related: ['jvm-001', 'jvm-010'],
+  tags: ['string pool', 'intern', 'StringTable', 'heap', 'GC', 'JVM', 'StringDeduplication']
+},
+{
+  id: 'lesson-jvm-052',
+  track: 'jvm',
+  order: 52,
+  title: 'Safepoint va Stop-the-World: JVM ngung toan bo thread khi nao, va doc GC log phat hien pause dai',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giai thich safepoint la gi va JVM can tat ca thread dat safepoint de lam gi',
+    'Biet thread den safepoint o dau (backwards branch, tra ve phuong thuc, JIT safepoint poll)',
+    'Phan biet pause do GC va pause do cho tat ca thread dat safepoint (time to safepoint)',
+    'Doc GC log / safepoint log JDK 17 (Xlog, jcmd GC.run) de chuan doan pause dai',
+    'Biet cac nguyen nhan time to safepoint cao va cach giam (it thread, it lock, JNI ngan, tat UseBiasedLocking tu JDK 15)'
+  ],
+  body: `**Tóm tắt:** Safepoint là điểm mà mọi thread Java đều đứng yên, JVM biết chính xác vị trí mỗi object trên stack và trong register, do đó có thể di chuyển object (GC compact) hoặc thay đổi mã đã compile. Stop-the-World (STW) là thời gian JVM dừng tất cả thread Java để thực hiện công việc cần safepoint. STW không chỉ do GC; pause dài cũng có thể do JVM chờ các thread chưa đạt safepoint. Bài học trình bày cơ chế, cách đọc GC log/safepoint log và nguyên nhân time-to-safepoint cao.
+
+### 1) Safepoint là gì
+Safepoint là điểm trong chương trình mà JVM đảm bảo biết chính xác trạng thái của mọi thread: từng object nằm ở đâu (stack, register, heap), không thread nào đang trong đoạn mã không an toàn để di chuyển object. Khi JVM cần GC compact (di chuyển object), thu hồi biased lock, deoptimization hoặc thay đổi code cache, nó yêu cầu mọi thread Java dừng tại safepoint. Mọi thread Java phải đến safepoint trước khi JVM tiếp tục.
+
+### 2) Thread den safepoint o dau
+JVM chen cac diem kiem tra safepoint (safepoint poll) vào mã đã compile:
+- Cuoi cung vong lặp co nhánh lùi (backwards branch): thread poll safepoint khi quay lai dau vong, neu co yeu cau dung, thread ngung tai day.
+- Tra ve phuong thuc: thread poll khi ve dau goi.
+- JIT them ma poll safepoint o cac vi tri thich hop.
+
+Thread dang trong native code / JNI khong the poll safepoint ngay; JVM phai cho thread tro tu native ve Java moi the dung. Day la mot nguyen nhan dan den pause dai.
+
+### 3) Stop-the-World khong chi do GC
+STW la khi tat ca thread Java dung lai. Nhung STW co the xay do:
+- GC: youngGC, mixedGC (G1), fullGC.
+- Thu hoi biased lock: khi nhieu lock duoc thu hoi bias can tat ca thread dat safepoint.
+- Deoptimization: JIT bo opt mo ta mot phuong thuc vi dieu kien thay doi.
+- Lam moi code cache / xoa phuong thuc da compile khi day code cache.
+
+Pause dai khong nghia la GC; co the la JVM dang cho mot thread trong JNI tro ve de dat safepoint.
+
+### 4) Doc GC log va safepoint log (JDK 17+)
+Dung cờ -Xlog:gc*,safepoint:file=gc.log:time,uptime,level,tags de ghi GC log va safepoint. Lenh jcmd <pid> GC.run ep full GC, jcmd <pid> GC.class_unloading ep unload class. Trong log:
+- Thoi gian pause GC (ms): thoi gian GC dang chay.
+- "Time to safepoint": thoi gian JVM cho tat ca thread dat safepoint. Neu thoi gian den safepoint lon hon thoi gian GC, nghia la pause dai do cho thread den safepoint, khong do GC chay cham.
+
+~~~text
+[20.456s][info][gc,safepoint] Safepoint "StopTheWorld for GC", Time since last: 12.300 ms, Reached safepoint: 45.200 ms, ...
+~~~
+
+Trong ví dụ trên, GC chay 12.3ms nhung den safepoint 45.2ms -> 32.9ms la JVM cho thread den safepoint, khong phai GC lam cham.
+
+### 5) Nguyen nhan time to safepoint cao
+- Qua nhieu thread Java: JVM phai cho tat ca thread den safepoint, so luong thread nhieu thi thoi gian cho dai.
+- Thread dang trong JNI/native code khong poll safepoint, JVM phai cho tro ve.
+- Qua nhieu lock biased can thu hoi (synchronized tren nhieu object, tu JDK 15 biased locking mac dinh tat).
+- Thread dang trong vong lặp khong co nhánh lùi va JIT khong them poll (code lan toa, vong while khong goi phuong thuc).
+- Dung JNI/JNR de goi thu vien native, neu native code chay dai va khong tro ve Java.
+
+### 6) Cach giam
+- Giam so thread Java: dung thread pool co gioi hon thay thread moi request.
+- It synchronized / lock, tránh khoá tren nhieu object giup giam thu hoi biased lock.
+- Goi JNI/native ngan, tra ve Java nhanh de khong chan safepoint.
+- JDK 15+ biased locking mac dinh tat, neu can co the mo boi -XX:+UseBiasedLocking nhung khong khuyen khich.
+- Theo dõi "time to safepoint" trong GC log; neu cao lon nhat phan pause, tim thread bi treo trong JNI hoac qua nhieu thread.
+
+### 7) Vi du thuc tac
+Dich vu co 2000 thread Java, moi request tao mot thread. Khoi dong, GC pause 10ms nhung den safepoint 200ms -> alert p99 cao. Thread dump thay 1500 thread dang trong JNI goi thu tien (khong tro ve Java), JVM cho 1500 thread tro ve. Sua: dung ExecutorService co gioi hon 200 thread, goi JNI ngan, p99 giam 200ms ve 30ms. Thoi gian den safepoint giam den 15ms.
+
+### 8) Luu y phong van
+Safepoint khong cung la GC. Neu pause dai nhung GC thoi gian ngan, can xem "time to safepoint" de biet dang cho thread nao. Thread trong JNI/native la nguyen nhan hop den. Giam so thread va it lock la cach giam time-to-safepoint hieu quac nhat, khong can can thiep GC.
+
+### Liên hệ phỏng vấn
+"Safepoint la diem tat ca thread Java dung lai de JVM biet chinh xac vi tri object, can de GC compact, thu hoi lock hoac deopt. Stop-the-World la thoi gian tat ca thread dung, khong chi do GC ma cung doi cho thread dat safepoint. Neu pause dai nhung GC ngan, doc 'time to safepoint' trong GC log; nguyen nhan hay gap la qua nhieu thread hoac thread bi treo trong JNI/native khong tro ve. Giam so thread, it lock, goi JNI ngan de giam time-to-safepoint."`,
+  exercises: [
+    {
+      title: 'Coordinator doi tat ca worker den safepoint',
+      prompt: `Viet class SafepointCoordinator mo phong mot safepoint: constructor nhan so luong worker expectedWorkers; method workerReached() duoc goi khi mot worker den safepoint; method awaitAllReached(long timeoutMs) cho tat ca worker den safepoint, tra ve true neu du so luong trong khoang timeout, nguoc lai tra ve false.
+
+Mot safepoint chua xac dinh chi tien han khi TAT CA worker da den. Neu coordinator cho qua khi con thieu mot worker, do la loi nghiem trong.`,
+
+      starter: `class SafepointCoordinator {
+    private final java.util.concurrent.CountDownLatch latch;
+    SafepointCoordinator(int expectedWorkers) {
+        // LOI: doi mot it worker hon so thuc te, cho qua som
+        this.latch = new java.util.concurrent.CountDownLatch(expectedWorkers - 1);
+    }
+    void workerReached() {
+        latch.countDown();
+    }
+    boolean awaitAllReached(long timeoutMs) throws InterruptedException {
+        return latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+}`,
+
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    @FunctionalInterface
+    interface Cond { boolean check() throws Exception; }
+    static void check(String name, Cond c) {
+        total++;
+        try { if (c.check()) { passed++; System.out.println("PASS " + name); } else { System.out.println("FAIL " + name); } }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) throws Exception {
+        check("thieu mot worker thi khong qua", () -> {
+            SafepointCoordinator c = new SafepointCoordinator(3);
+            c.workerReached();
+            c.workerReached(); // chi 2/3
+            return c.awaitAllReached(50) == false;
+        });
+        check("du tat ca worker thi qua ngay", () -> {
+            SafepointCoordinator c = new SafepointCoordinator(3);
+            c.workerReached();
+            c.workerReached();
+            c.workerReached();
+            return c.awaitAllReached(50) == true;
+        });
+        check("khong worker nao den thi het cho va tra ve false", () -> {
+            SafepointCoordinator c = new SafepointCoordinator(2);
+            return c.awaitAllReached(50) == false;
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+
+      reference: `class SafepointCoordinator {
+    private final java.util.concurrent.CountDownLatch latch;
+    SafepointCoordinator(int expectedWorkers) {
+        this.latch = new java.util.concurrent.CountDownLatch(expectedWorkers);
+    }
+    void workerReached() {
+        latch.countDown();
+    }
+    boolean awaitAllReached(long timeoutMs) throws InterruptedException {
+        return latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+}`,
+
+      hints: [
+        'Dung CountDownLatch khoi tao voi dung so luong expectedWorkers.',
+        'awaitAllReached phai cho den khi tat ca worker goi workerReached, khong duoc cho qua som.'
+      ],
+
+      explain: 'Safepoint chi tien han khi tat ca thread da den diem an toàn. CountDownLatch voi so luong dung expectedWorkers lam cuc chuan: awaitAllReached tra ve true chi khi tat ca worker da goi workerReached. Starter khoi tao latch voi expectedWorkers - 1 nen chi doi mot it worker, cho qua som khi con thieu mot worker - chinh la loi mot safepoint khong doi day du tat ca thread.'
+    }
+  ],
+  check: [
+    {
+      q: 'Safepoint trong JVM la gi?',
+      options: ['Diem tat ca thread Java dung de JVM biet chinh xac vi tri object', 'Mot loai GC xu ly vung old', 'Cau hinh thread pool', 'Thu gom bo nho off-heap'],
+      answer: 0,
+      explain: 'Safepoint la diem tat ca thread Java dung lai, JVM biet chinh xac vi tri tat ca object de lam GC compact, thu hoi lock hoac deopt.'
+    },
+    {
+      q: 'Neu pause dai nhung thoi gian GC ngan, nguyen nhan co the la gi?',
+      options: ['JVM dang cho thread den safepoint (time to safepoint cao)', 'Heap du bo nhieu', 'GC chay nhanh qua', 'Khong co thread nao'],
+      answer: 0,
+      explain: 'Time to safepoint cao nghia la JVM cho tat ca thread den safepoint, boi thread trong JNI/native hoac qua nhieu thread, khong do GC.'
+    },
+    {
+      q: 'Cach giam time to safepoint co hieu qua nhat la gi?',
+      options: ['Giam so thread Java, it lock, goi JNI ngan de khong chan thread den safepoint', 'Tang heap to hon', 'Bat tat GC', 'Dung String pool nhieu hon'],
+      answer: 0,
+      explain: 'Time to safepoint tang khi qua nhieu thread hoac thread bi treo trong JNI/native. Giam so thread, it lock, goi JNI ngan giam thoi gian cho tat ca thread den safepoint.'
+    }
+  ],
+  related: ['jvm-001', 'jvm-009'],
+  tags: ['safepoint', 'stop-the-world', 'GC', 'JVM', 'GC log', 'JNI', 'thread', 'bias lock']
+},
+{
+  id: 'lesson-jvm-053',
+  track: 'jvm',
+  order: 53,
+  title: 'Thread dump khi JVM không báo deadlock: phân biệt deadlock nội bộ, giữ khoá chờ I/O và pool cạn qua chuỗi dump',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Đọc thread dump dạng text (jstack/jcmd) và phân biệt BLOCKED, WAITING, TIMED_WAITING, RUNNABLE, cùng các dòng - locked, - waiting to lock, - waiting on, - parking to wait for.',
+    'Dựng đồ thị giữ-khoá từ một dump, tìm vòng deadlock và khoá bị chờ nhiều nhất (khoá nóng).',
+    'Phân biệt deadlock JVM báo (Found one Java-level deadlock) với treo không báo deadlock: giữ khoá chờ I/O và pool cạn.',
+    'Xem thread đang giữ khoá nóng đang làm gì (gọi database? đọc socket?) để quyết định sửa.'
+  ],
+  body: `**Tóm tắt:** Thread dump là ảnh chụp stack trace của mọi thread trong JVM tại một thời điểm. Khi hệ thống treo nhưng CPU thấp, dump là bằng chứng đầu tiên bạn phải xem — nhưng dump không phải lúc nào cũng có dòng "Found one Java-level deadlock". Nhiều trường hợp treo do thread giữ {{synchronized}} rồi chờ I/O (database, socket), hoặc chờ connection pool cạn: dump chỉ hiện trạng thái BLOCKED/WAITING, không có vòng chờ JVM. Bài học dạy cách đọc chuỗi dump (hai ba lần chụp cách nhau vài giây), dựng đồ thị giữ-khoá, tìm vòng deadlock và khoá bị chờ nhiều nhất, phân biệt ba nguyên nhân treo, và quyết định sửa dựa trên công việc thread đang giữ khoá.
+
+### 1) Lấy dump đúng lúc và đúng cách
+Thread dump chụp toàn bộ thread tại một safepoint (điểm JVM cho phép quét stack an toàn), gây pause ngắn (vài ms đến vài chục ms). Lấy bằng:
+- {{jstack <pid> > dump.txt}} — dump của PID ra file.
+- {{jcmd <pid> Thread.print > dump.txt}} — khuyến nghị; còn hoạt động khi {{jstack}} báo "Unable to open socket file".
+- {{kill -3 <pid>}} — JVM in dump ra stdout của process.
+Ba lưu ý: {{jstack}} phải chạy cùng user với process Java; dump là ảnh chụp không phải video nên hãy lấy hai ba dump cách nhau 5-10 giây; đừng lấy dump lặp lại trong vòng lặp ngắn vì mỗi dump dừng ứng dụng một lúc.
+
+### 2) Giải phẫu một entry trong dump
+~~~text
+"http-nio-8080-exec-12" #45 daemon prio=5 os_prio=0 cpu=125.00ms elapsed=3612.44s tid=0x... nid=0x1a2c waiting for lock condition [0x...]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at demo.OrderService.move(OrderService.java:57)
+        - waiting to lock <0x000000076abba100> (a demo.Account)
+        - locked <0x000000076abba1f0> (a demo.Account)
+   Locked ownable synchronizers:
+        - <0x000000076abba3c0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+~~~
+
+| Trường | Nghĩa |
+|---|---|
+| tên trong nháy kép | tên thread do framework đặt ({{http-nio-...}} Tomcat, {{pool-1-thread-3}} ExecutorService) |
+| {{java.lang.Thread.State: BLOCKED}} | muốn vào {{synchronized}} nhưng monitor bị người khác giữ |
+| {{- locked <0xA>}} | thread này **đang giữ** monitor của object A |
+| {{- waiting to lock <0xA>}} | muốn vào {{synchronized}} trên A, A bị người khác giữ → **người chờ khoá** |
+| {{- waiting on <0xA>}} | đã gọi {{wait()}}, đã **nhả** monitor, chờ {{notify()}} — không giữ và không chờ khoá; **bỏ qua** khi đếm chờ khoá |
+| {{- parking to wait for <0xA>}} | đang {{LockSupport.park}} trên A: ReentrantLock, Semaphore hoặc Condition |
+| {{Locked ownable synchronizers}} | ReentrantLock thread đang **giữ** (monitor không xuất hiện ở mục này) |
+
+**Bốn trạng thái và bẫy lớn nhất: {{RUNNABLE}}**
+| State | Nghĩa | Nghi ngờ gì |
+|---|---|---|
+| {{RUNNABLE}} | đang chạy **hoặc** đang chặn ở tầng hệ điều hành | nhiều thread RUNNABLE trong {{SocketInputStream.socketRead0}} hoặc JDBC với CPU thấp = chờ dịch vụ phía sau, không phải hết CPU |
+| {{BLOCKED}} | chờ vào monitor {{synchronized}} | khoá nóng; xem ai đang giữ địa chỉ khoá đó |
+| {{WAITING}} | chờ vô hạn: {{wait()}}, {{join()}}, {{park()}}, {{Future.get()}} | phải có ai đánh thức; không ai đánh thức = kẹt vĩnh viễn |
+| {{TIMED_WAITING}} | chờ có hạn: {{sleep(t)}}, {{wait(t)}}, {{parkNanos}} | nhiều {{tryLock}} timeout = hệ thống tự bảo vệ |
+
+**Bẫy**: {{RUNNABLE}} không có nghĩa là đang ngốn CPU. JVM không có trạng thái "đang chờ socket", nên thread block trong đọc socket vẫn là {{RUNNABLE}}. API chậm với CPU thấp thường do pool đang chờ dịch vụ phía sau.
+
+### 3) Ba nguyên nhân treo thường gặp
+**a) Deadlock nội bộ JVM.** Thread A giữ L1 chờ L2, thread B giữ L2 chờ L1 → vòng treo mãi mãi. JVM phát hiện và in "Found one Java-level deadlock" kèm thread và khoá id. JVM chỉ thấy khoá của chính nó (monitor và ReentrantLock qua ownable synchronizers); khoá database (MySQL tự ném lỗi 1213), khoá phân tán Redis/ZooKeeper, deadlock logic không xuất hiện.
+
+**b) Giữ khoá chờ I/O (không phải deadlock, JVM không báo).** Thread giữ {{synchronized(order)}} rồi gọi stored procedure mất 5 giây; 200 thread khác {{BLOCKED}} chờ cùng monitor. Dump chỉ hiện BLOCKED, không có "Found one Java-level deadlock". Sửa: thu nhỏ phạm vi {{synchronized}}, tách gọi I/O ra ngoài khoá, thêm timeout SQL.
+
+**c) Connection pool cạn.** Mọi thread {{WAITING}} trên {{HikariCP.getConnection()}} — không có khoá JVM giữa các thread pool, dump chỉ cho thấy hàng đợi pool. Bằng chứng là metrics pool (active, idle, timeout), không phải deadlock section.
+
+### 4) Đọc chuỗi dump (hai ba lần chụp)
+Một dump không cho biết hướng đi. Hai ba dump cách nhau 5-10 giây trả lời "thread này có tiến không":
+- Stack giống hệt qua mọi dump, {{cpu}} không tăng → thread **treo thực sự** (deadlock hoặc giữ khoá lâu).
+- Stack vẫn nhảy frame, {{cpu}} tăng → đang chậm chứ không chết.
+Đếm trạng thái: {{grep "java.lang.Thread.State" dump.txt | sort | uniq -c | sort -rn}}. 200 thread {{BLOCKED}} khác hẳn 200 thread {{WAITING}}.
+
+### 5) Dựng đồ thị giữ-khoá và tìm deadlock
+Xây dựng đồ thị: nút là thread; cạnh từ T1 đến T2 khi T1 đang chờ khoá L và T2 đang giữ L (dòng {{- locked}} hoặc {{Locked ownable synchronizers}}). Mỗi thread chỉ chờ tối đa một khoá nên mỗi nút chỉ có một cạnh đi ra — đi theo cạnh cho đến khi quay về nút cũ = deadlock.
+
+~~~text
+"transfer-1": BLOCKED
+   - waiting to lock <0x...128>   (do transfer-2 đang giữ)
+   - locked <0x...1f0>
+"transfer-2": BLOCKED
+   - waiting to lock <0x...1f0>   (do transfer-1 đang giữ)
+   - locked <0x...128>
+~~~
+Vòng: transfer-1 → khoá 128 → transfer-2 → khoá 1f0 → transfer-1.
+
+### 6) Khoá nóng và người giữ khoá đang làm gì
+Đếm số thread đang chờ mỗi địa chỉ khoá (dòng {{- waiting to lock}} / {{- parking to wait for}}). Khoá có nhiều waiter nhất là điểm nghẽn. Quan trọng: đọc entry của **người giữ khoá** (dòng {{- locked}} hoặc mục {{Locked ownable synchronizers}}), xem frame đầu tiên ({{at ...}}) để biết nó đang làm gì:
+- Nếu người giữ khoá đang {{RUNNABLE}} trong {{socketRead0}} hoặc JDBC khi giữ {{synchronized}} → **giữ khoá chen I/O**: 200 thread xếp hàng {{BLOCKED}} vì một thread đang chờ database 5 giây. Khởi động lại server không giúp; phải thu nhỏ {{synchronized}} hoặc tách gọi I/O ra ngoài khoá.
+- Nếu người giữ khoá cũng đang {{BLOCKED}} chờ khoá khác → có thể là đoạn của một vòng deadlock.
+
+### 7) Ví dụ đời thực
+Dịch vụ thanh toán peak 30.000 request/giây, heap 8 GB G1GC. Một sáng API chậm, CPU 30%, p99 nhảy từ 100 ms lên 4 giây. Thread dump: 180 thread Tomcat {{BLOCKED}} trên cùng một monitor {{<0x...128>}} của {{OrderService.lock}}; người giữ khoá là thread {{http-nio-8080-exec-7}} đang {{RUNNABLE}} trong {{java.net.SocketInputStream.socketRead0}} — gọi stored procedure database mất 5 giây trong khối {{synchronized}}. Hai dump cách nhau 10 giây: stack 180 thread không đổi → treo thực sự. Sửa: thu nhỏ khối {{synchronized}} chỉ quanh thao tác in-memory, tách gọi database ra ngoài khoá, thêm timeout cho lệnh SQL. Kết quả: p99 về 90 ms, không còn thread {{BLOCKED}}, CPU về 8%.
+
+### 8) Lỗi hay gặp
+- Nhầm **contention** (nhiều thread chờ cùng một khoá, hệ vẫn chạy chậm) với **deadlock** (vòng treo mãi) và khởi động lại server vô ích.
+- Chỉ nhìn phần "Found one Java-level deadlock", bỏ qua phần đếm khoá contention.
+- Không lấy dump đúng lúc đang xảy ra sự cố; dump sau khi khôi phục đã mất bằng chứng.
+- Nhầm {{- waiting on}} (đã nhả monitor) với {{- waiting to lock}} (chưa vào được monitor) → đếm oan khoá không ai chờ.
+
+### 9) Trả lời mẫu khi phỏng vấn
+Khi hệ thống có dấu hiệu treo, tôi lấy thread dump ngay lúc đang xảy ra bằng {{jcmd <pid> Thread.print}} (hoặc {{jstack <pid>}}). Đầu tiên quét tìm dòng "Found one Java-level deadlock"; nếu có, JVM đã chỉ ra thread và khoá id, tôi phá vòng — thường sắp xếp thứ tự lấy khoá hoặc thu nhỏ phạm vi {{synchronized}}. Nếu không có deadlock, tôi nhóm theo id khoá, đếm số thread {{BLOCKED}} chờ cùng một monitor: khoá nhiều {{BLOCKED}} nhất là điểm nghẽn. Tôi lấy hai ba dump cách nhau 5-10 giây; stack không đổi qua mọi dump = thread treo thực sự, stack đổi = chỉ chờ tạm thời. Cuối cùng xem thread đang giữ khoá đó gọi SQL hay API gì, rồi xử lý truy vấn chậm hoặc dùng collection đồng thời.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi thêm: "Khi JVM không in 'Found one Java-level deadlock' nhưng hệ thống vẫn treo, bạn kiểm tra gì?", "Phân biệt BLOCKED và WAITING ra sao?", "Khoá database hay khoá phân tán có hiện ra trong dump không?". Trả lời: nếu không có deadlock, nhóm theo id khoá, đếm waiter mỗi khoá, xem thread giữ khoá gọi SQL/API gì; dump không thấy khoá database hay khoá phân tán — phải lấy bằng log driver database, metrics pool, hoặc JFR; BLOCKED là chờ monitor synchronized, WAITING là chờ notify/park.join Future.get().`,
+
+  exercises: [
+    {
+      title: 'DumpDiagnosis: phân tích một thread dump text — vòng deadlock, khoá nóng, và JVM có báo deadlock không',
+      prompt: `Viết class {{DumpDiagnosis}} đọc thread dump dạng text (kiểu JDK 17, ví dụ sau) và trả về kết quả phân tích. Chỉ dùng chuỗi ({{startsWith}}, {{indexOf}}, {{substring}}), không cần regex.
+
+**Cấu trúc text.** Mỗi thread bắt đầu bằng một dòng **không thụt lề** mà ký tự đầu tiên là dấu nháy kép; tên thread là chuỗi giữa hai dấu nháy đầu tiên. Các dòng thuộc entry của thread đó cho đến khi gặp dòng header mới (ký tự đầu là dấu nháy kép ở cột 0) hoặc hết file. Bỏ qua dòng đầu file (kiểu {{Full thread dump ...}}) và dòng trống.
+
+**Quan hệ giữ và chờ.** Trong entry của thread hiện hành:
+- **Giữ khoá**: dòng bắt đầu (sau khi {{trim}}) bằng {{- locked <}} hoặc {{- <0x}} (khoá trong mục {{Locked ownable synchronizers}}). Lấy địa chỉ giữa {{<}} và {{>}}.
+- **Chờ khoá**: dòng chứa {{- waiting to lock}} hoặc {{- parking to wait for}}, lấy địa chỉ khoá ngay sau. Mỗi thread chỉ ghi lại khoá chờ **đầu tiên**.
+- Dòng {{- waiting on <0xA>}} (kết quả của {{wait()}}) **không** giữ và **không** chờ khoá: bỏ qua hoàn toàn.
+
+**Hai thành phần cần viết:**
+1. {{static class Result}} có các field: {{List<String> cycles}} (mỗi phần tử là một vòng deadlock dạng {{t1 -> <0x100> -> t2 -> <0x200> -> t1}}, danh sách sắp xếp tăng dần), {{String hotLock}} (dạng {{<0x...> waiters=N owner=<tên|-> ownerTop=<frame|->}} cho khoá có nhiều waiter nhất; bằng nhau waiter thì địa chỉ tăng dần; null nếu không có waiter), {{boolean jvmReportsDeadlock}} (dump có dòng {{Found one Java-level deadlock}}).
+2. {{static Result diagnose(String dump)}} phân tích dump và trả về {{Result}}.
+
+**Luật tìm deadlock.** Dựng đồ thị: cạnh từ thread T1 đến thread T2 khi T1 đang chờ khoá L và T2 là người đầu tiên được tìm thấy giữ L. Mỗi thread chỉ chờ tối đa một khoá — đi theo cạnh cho đến khi quay về thread cũ = vòng deadlock. Vòng được viết lại bắt đầu từ tên thread nhỏ nhất theo thứ tự bảng chữ cái, rồi sắp xếp danh sách vòng tăng dần.
+
+**ownerTop:** frame {{at ...}} đầu tiên trong entry của người giữ khoá (lúc người giữ đang làm gì), nếu không có thì {{-}}.`,
+
+      starter: `import java.util.*;
+class DumpDiagnosis {
+    static class Result {
+        List<String> cycles;
+        String hotLock;
+        boolean jvmReportsDeadlock;
+    }
+    static Result diagnose(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String entry(String name, String state, String... lines) {
+        StringBuilder sb = new StringBuilder();
+        sb.append('"').append(name).append("\\" #1 prio=5 os_prio=0 cpu=10.00ms elapsed=100.00s tid=0x1 nid=0x1 waiting on condition [0x2]\\n");
+        if (state != null) sb.append("   java.lang.Thread.State: ").append(state).append("\\n");
+        for (String line : lines) sb.append(line).append("\\n");
+        return sb.toString();
+    }
+    static final String LOCK_A = "0x000000076abba100";
+    static final String LOCK_B = "0x000000076abba200";
+    static String holds(String addr) { return "\t- locked <" + addr + "> (a demo.Lock)"; }
+    static String waits(String addr) { return "\t- waiting to lock <" + addr + "> (a demo.Lock)"; }
+    static String waitsOn(String addr) { return "\t- waiting on <" + addr + "> (a java.lang.Object)"; }
+    static final String DUMP1 = dump(
+        entry("transfer-1", "BLOCKED (on object monitor)", "\tat demo.T1.run(T1.java:5)", waits(LOCK_A), holds(LOCK_B)),
+        entry("transfer-2", "BLOCKED (on object monitor)", "\tat demo.T2.run(T2.java:5)", waits(LOCK_B), holds(LOCK_A)),
+        entry("worker-3", "BLOCKED (on object monitor)", "\tat demo.W3.run(W3.java:1)", waits(LOCK_A)),
+        entry("main", "RUNNABLE", "\tat demo.Main.main(Main.java:10)")
+    ) + "Found one Java-level deadlock:\\n\\"transfer-1\\": ...\\n\\"transfer-2\\": ...\\n";
+    static final String DUMP2 = dump(
+        entry("w1", "WAITING (on object monitor)", waits(LOCK_A)),
+        entry("w2", "BLOCKED (on object monitor)", "\tat demo.W2.run(W2.java:3)", waits(LOCK_A)),
+        entry("main", "RUNNABLE", "\tat demo.Main.main(Main.java:10)")
+    );
+    static final String DUMP3 = dump(
+        entry("listener", "WAITING (on object monitor)", waitsOn(LOCK_A))
+    );
+    static String dump(String... entries) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Full thread dump OpenJDK 64-Bit Server VM (17.0.9+9 mixed mode, sharing)\\n\\n");
+        for (String e : entries) sb.append(e).append("\\n");
+        return sb.toString();
+    }
+    public static void main(String[] args) {
+        check("vòng deadlock hai thread nhau chờ khoá của nhau", () -> {
+            DumpDiagnosis.Result r = DumpDiagnosis.diagnose(DUMP1);
+            eq(List.of("transfer-1 -> <" + LOCK_A + "> -> transfer-2 -> <" + LOCK_B + "> -> transfer-1"), r.cycles);
+        });
+        check("khoá nóng: nhiều waiter nhất, chu đáo và owner", () -> {
+            DumpDiagnosis.Result r = DumpDiagnosis.diagnose(DUMP1);
+            eq("<" + LOCK_A + "> waiters=2 owner=transfer-2 ownerTop=at demo.T2.run(T2.java:5)", r.hotLock);
+        });
+        check("JVM có báo deadlock", () -> {
+            eq(true, DumpDiagnosis.diagnose(DUMP1).jvmReportsDeadlock);
+        });
+        check("không có vòng deadlock khi không có người giữ", () -> {
+            DumpDiagnosis.Result r = DumpDiagnosis.diagnose(DUMP2);
+            eq(List.of(), r.cycles);
+            eq("<" + LOCK_A + "> waiters=2 owner=- ownerTop=-", r.hotLock);
+            eq(false, r.jvmReportsDeadlock);
+        });
+        check("waiting on không đếm là chờ khoá", () -> {
+            DumpDiagnosis.Result r = DumpDiagnosis.diagnose(DUMP3);
+            eq(List.of(), r.cycles);
+            eq(null, r.hotLock);
+            eq(false, r.jvmReportsDeadlock);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+
+      reference: `import java.util.*;
+class DumpDiagnosis {
+    static final class Entry {
+        String name;
+        final List<String> lines = new ArrayList<>();
+        String waits;
+        final List<String> holds = new ArrayList<>();
+        String topFrame;
+    }
+    static final class Result {
+        List<String> cycles;
+        String hotLock;
+        boolean jvmReportsDeadlock;
+    }
+
+    static Result diagnose(String dump) {
+        List<Entry> entries = parseEntries(dump);
+        Result r = new Result();
+        r.jvmReportsDeadlock = dump != null && dump.contains("Found one Java-level deadlock");
+
+        Map<String, String> waits = new HashMap<>();
+        Map<String, String> owner = new HashMap<>();
+        Map<String, String> ownerTop = new HashMap<>();
+        for (Entry e : entries) {
+            if (e.waits != null) waits.put(e.name, e.waits);
+            for (String held : e.holds) {
+                if (!owner.containsKey(held)) {
+                    owner.put(held, e.name);
+                    ownerTop.put(held, e.topFrame == null ? "-" : e.topFrame);
+                }
+            }
+        }
+
+        Set<String> cycleSet = new TreeSet<>();
+        for (String start : waits.keySet()) {
+            List<String> path = new ArrayList<>();
+            String cur = start;
+            Set<String> visited = new LinkedHashSet<>();
+            while (cur != null && visited.add(cur)) {
+                path.add(cur);
+                String addr = waits.get(cur);
+                if (addr == null) break;
+                path.add("<" + addr + ">");
+                cur = owner.get(addr);
+            }
+            if (cur != null && cur.equals(start)) {
+                int n = path.size();
+                int minPos = 0;
+                for (int i = 2; i < n; i += 2) {
+                    if (path.get(i).compareTo(path.get(minPos)) < 0) minPos = i;
+                }
+                List<String> rot = new ArrayList<>();
+                for (int i = 0; i < n; i++) rot.add(path.get((minPos + i) % n));
+                rot.add(rot.get(0));
+                cycleSet.add(String.join(" -> ", rot));
+            }
+        }
+        r.cycles = new ArrayList<>(cycleSet);
+
+        Map<String, Integer> waiters = new HashMap<>();
+        for (Entry e : entries) {
+            if (e.waits != null) waiters.merge(e.waits, 1, Integer::sum);
+        }
+        String bestLock = null;
+        for (Map.Entry<String, Integer> e : waiters.entrySet()) {
+            if (bestLock == null) bestLock = e.getKey();
+            else {
+                int cmp = Integer.compare(e.getValue(), waiters.get(bestLock));
+                if (cmp > 0 || (cmp == 0 && e.getKey().compareTo(bestLock) < 0)) bestLock = e.getKey();
+            }
+        }
+        String hot = null;
+        if (bestLock != null) {
+            String own = owner.get(bestLock);
+            String top = own == null ? null : ownerTop.get(bestLock);
+            hot = "<" + bestLock + "> waiters=" + waiters.get(bestLock) + " owner=" + (own == null ? "-" : own)
+                    + " ownerTop=" + (top == null ? "-" : top);
+        }
+        r.hotLock = hot;
+        return r;
+    }
+
+    private static List<Entry> parseEntries(String dump) {
+        List<Entry> out = new ArrayList<>();
+        if (dump == null) return out;
+        Entry cur = null;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                int end = line.indexOf('"', 1);
+                if (end > 1) {
+                    cur = new Entry();
+                    cur.name = line.substring(1, end);
+                    out.add(cur);
+                }
+                continue;
+            }
+            if (cur == null) continue;
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            cur.lines.add(t);
+            if (t.startsWith("at ") && cur.topFrame == null) cur.topFrame = t;
+            String held = heldLock(t);
+            if (held != null) cur.holds.add(held);
+            String waited = waitedLock(t);
+            if (waited != null && cur.waits == null) cur.waits = waited;
+        }
+        return out;
+    }
+
+    private static String heldLock(String t) {
+        if (t.startsWith("- locked <") || t.startsWith("- <0x")) return address(t);
+        return null;
+    }
+
+    private static String waitedLock(String t) {
+        if (t.indexOf("- waiting to lock <") >= 0) return address(t);
+        if (t.indexOf("- parking to wait for <") >= 0) return address(t);
+        return null;
+    }
+
+    private static String address(String t) {
+        int o = t.indexOf('<');
+        if (o < 0) return null;
+        int c = t.indexOf('>', o);
+        if (c < 0) return null;
+        return t.substring(o + 1, c);
+    }
+}`,
+
+      hints: [
+       "Tách dump thành dòng bằng split(\"\\\\n\"), bỏ \\r; dùng biến entry hiện hành, dòng bắt đầu bằng dấu nháy kép ở cột 0 mở entry mới.",
+       "Trích địa chỉ khoá giữa ký tự < và > đầu tiên sau dấu hiệu; dòng - waiting on bỏ qua vì đó là wait(), đã nhả monitor.",
+       "diagnose: xây dựng waits (thread -> địa chỉ chờ), owner (địa chỉ -> người đầu tiên giữ), ownerTop (frame at đầu tiên của người giữ).",
+       "Vòng deadlock: đi theo cạnh waits->owner đến khi quay lại thread đầu tiên; viết vòng bắt đầu từ tên thread nhỏ nhất, sắp xếp danh sách vòng tăng dần.",
+       "hotLock: đếm waiter mỗi khoá; chọn nhiều nhất, hòa hợp thì địa chỉ tăng dần; ownerTop lấy frame của người giữ khoá."
+      ],
+      explain: "Bài tập mô phỏng ba câu hỏi bạn đặt khi đọc dump trên production: (1) có vòng deadlock nào không, (2) khoá nào là điểm nghẽn và ai đang giữ nó, đang làm gì, (3) JVM có tự báo deadlock không. Ba điểm dễ sai: nhầm - waiting on (đã nhả monitor) với - waiting to lock (đang chờ khoá); quyết định sửa phải đọc entry của người giữ khoá (đang chờ socket/JDBC thì là giữ khoá chèn I/O, khởi động lại server không giúp); và vòng deadlock phải duyệt toàn bộ đồ thị chờ, không chỉ lấy vòng đầu tiên tìm thấy."
+    }
+  ],
+
+  check: [
+    {
+      "q": "JVM báo deadlock cấp Java bằng dòng nào?",
+      "options": [
+       "OutOfMemoryError",
+       "Found one Java-level deadlock",
+       "StackOverflowError",
+       "Thread không còn"
+      ],
+      "answer": 1,
+      "explain": "JVM in rõ Found one Java-level deadlock kèm vòng chờ."
+    },
+    {
+      "q": "Dòng {{- waiting on <0x000000076abba5e0> (a java.lang.Object)}} có nghĩa là gì?",
+      "options": [
+       "Muốn vào {{synchronized}} nhưng chưa lấy được monitor",
+       "Đang chờ một {{ReentrantLock}}, có thể tạo deadlock",
+       "Đã gọi {{wait()}}: đã nhả monitor và chờ {{notify()}}, không giữ cũng không chờ khoá",
+       "Vừa mở kết nối socket đang bắt tay TCP"
+      ],
+      "answer": 2,
+      "explain": "{{obj.wait()}} trả monitor cho người khác rồi ngủ trên hàng chờ của chính object đó, nên thread ở {{WAITING (on object monitor)}}: không giữ monitor, cũng không chờ vào khoá. {{- waiting to lock <0xA>}} = chưa vào được {{synchronized}} (người chờ khoá); {{- waiting on <0xA>}} = đang chờ đánh thức. Nhầm hai dòng là lỗi kinh điển khi đếm lock contention."
+    },
+    {
+      "q": "200 thread {{BLOCKED}} trên cùng một khoá, thread giữ khoá đang {{RUNNABLE}} trong {{socketRead0}}. Vấn đề là gì?",
+      "options": [
+       "Deadlock cần restart server ngay",
+       "Giữ khoá chèn I/O: thread giữ khoá đang chờ database/socket, phải thu nhỏ synchronized và tách I/O ra ngoài khoá",
+       "CPU hết vì 200 thread chạy song song",
+       "GC cần full GC"
+      ],
+      "answer": 1,
+      "explain": "Không có vòng chờ nên không phải deadlock. Thread giữ khoá đang block đọc socket (JVM vẫn đánh dấu RUNNABLE) khiến 200 thread xếp hàng chờ monitor. Sửa: thu nhỏ khối synchronized, tách gọi database/socket ra ngoài khoá, thêm timeout lệnh SQL."
+    }
+  ],
+  related: [
+    "concurrency-006"
+  ],
+  tags: [
+    "thread dump",
+    "deadlock",
+    "lock contention",
+    "jstack",
+    "jcmd",
+    "BLOCKED",
+    "WAITING",
+    "monitor"
+  ]
+},
+{
+  id: 'lesson-jvm-054',
+  track: 'jvm',
+  order: 54,
+  title: 'Memory leak cache static không giới hạn: entry nhỏ nhưng value giữ object graph lớn, đo retained và sửa bằng giới hạn + LRU',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Nhận diện memory leak do static Map cache không giới hạn (static field là GC root).',
+    'Nhận bẫy entry nhỏ nhưng value giữ object graph lớn: size() lừa, retained size thực khác.',
+    'Đo kích thước cache bằng estimated bytes, heap dump/MAT, JOL.',
+    'Sửa bằng cache có giới hạn trọng lượng (maxWeight) + LRU eviction, kèm TTL.',
+    'Viết cache an toàn: key immutable (String), trọng lượng được khai báo rõ ràng.'
+  ],
+  body: `**Tóm tắt:** Memory leak Java thường không phải do "quên new", mà do giữ tham chiếu không cần thiết nên GC không thu gom. Biểu hiện điển hình là {{static}} Map dùng làm cache không giới hạn: mỗi entry mới sống mãi, heap tăng đều, full GC liên tục, rồi OOM. Thấp nguy hiểm hơn là mỗi entry nhỏ (ví dụ mã giá vài chữ) nhưng value giữ object graph lớn (danh sách lịch sử request, context) → {{size()}} chỉ vài nghìn entry còn retained size hàng GB. Bài học dạy cách nhận diện, đo kích thước thực tế (estimated bytes, heap dump/MAT), và sửa bằng cache có giới hạn trọng lượng (maxWeight) cộng với LRU eviction.
+
+### 1) Cache static không giới hạn — static field là GC root
+GC chỉ thu gom object không còn reachable. {{static}} field là GC root, nên mọi object gắn vào static map sống mãi cho đến khi class bị unload (hiếm).
+~~~java
+static Map<String, PriceQuote> cache = new HashMap<>();
+void cachePrice(String sku, PriceQuote quote) { cache.put(sku, quote); } // không bao giờ xoá
+~~~
+Mỗi {{put}} mới không hề xoá entry cũ → số entry tăng theo thời gian → heap đầy → full GC thường xuyên → OutOfMemoryError: Java heap space. Cách kiểm tra đơn giản nhất: metric {{cache.size()}} tăng không ngừng theo thời gian mà traffic không tăng.
+
+### 2) Bẫy: entry nhỏ nhưng value giữ object graph lớn
+Điều kiện cần của cache key: **immutable** và **nhỏ** (chỉ chứa identifier). Nhưng thực tế hay thấy value giữ toàn bộ object graph:
+~~~java
+class PriceQuote {
+    String sku;
+    List<PriceTick> history; // 1000 tick, mỗi tick 200 byte khoảng 200 KB
+    Instant validUntil;
 }
+~~~
+Cache 20.000 entry: {{size()}} = 20.000 (không coi lớn), nhưng mỗi {{PriceQuote}} retained 200 KB → cache retained khoảng 4 GB. {{size()}} hoàn toàn lừa.
+
+Nguyên nhân khác: key giữ object lớn ({{RequestContext}} giữ {{HttpServletRequest}}) — tương tự, retained size bloat gấp 10-100 lần so với số entry.
+
+**Phát hiện:** heap dump mở bằng MAT, xem retained size của object map; histogram {{HashMap$Node}} tăng nhưng {{cache.size()}} không tăng theo cùng mức. Hoặc dùng JOL: {{GraphLayout.parseInstance(cache).totalSize()}} (chỉ ước tính shallow).
+
+### 3) Đo kích thước thực tế của cache
+Không tin {{size()}}. Cách đo:
+- **Estimated bytes trong code**: mỗi {{put}} đi kèm trọng lượng ước tính (byte của body + overhead entry khoảng 50 byte), cộng vào {{totalWeight}}. Đây là số deterministic, không phụ GC.
+- **Heap dump + MAT**: retained size của map object (bao gồm cả object graph được giữ bởi key và value).
+- **JOL**: {{GraphLayout.parseInstance(cache).totalSize()}}.
+
+Ví dụ ước tính: {{weight = body.length + 64}} (dữ liệu + overhead node/entry).
+
+### 4) Sửa: giới hạn trọng lượng + LRU eviction
+Giới hạn theo số entry (maxSize) không an toàn khi entry size biến động lớn (một entry 100 byte, một entry kia 10 MB). Cần **maxWeight** (byte) và trọng lượng mỗi entry lúc {{put}}.
+~~~java
+class PriceCache {
+    private final long maxWeight;
+    private final LinkedHashMap<String, Entry> cache = new LinkedHashMap<>(16, 0.75f, true); // access-order = LRU
+    private long totalWeight;
+    static final class Entry { final byte[] body; final long weight; Entry(byte[] body, long weight) { this.body = body; this.weight = weight; } }
+    PriceCache(long maxWeight) { this.maxWeight = maxWeight; }
+    void put(String key, byte[] body, long weightBytes) {
+        Entry old = cache.get(key);
+        if (old != null) totalWeight -= old.weight;
+        cache.put(key, new Entry(body, weightBytes));
+        totalWeight += weightBytes;
+        while (totalWeight > maxWeight && !cache.isEmpty()) {
+            Iterator<Map.Entry<String, Entry>> it = cache.entrySet().iterator();
+            Map.Entry<String, Entry> eldest = it.next();
+            it.remove();
+            totalWeight -= eldest.getValue().weight;
+        }
+    }
+    byte[] get(String key) {
+        Entry e = cache.get(key); // cập nhật thứ tự LRU
+        return e == null ? null : e.body;
+    }
+    int size() { return cache.size(); }
+    long totalWeight() { return totalWeight; }
+}
+~~~
+{{LinkedHashMap}} access-order={{true}}: mỗi {{get}}/{{put}} đưa entry về cuối danh sách, entry đầu danh sách là ít dùng gần nhất (LRU); vòng lặp đuổi eldest cho đến khi tổng trọng lượng dưới ngưỡng.
+
+Kết hợp **TTL**: mỗi entry gán {{expireAt = now + ttl}}; {{get}} thấy hết hạn thì xoá và trả null. Thứ tự ưu tiên xoá: entry hết hạn trước, sau đó LRU theo trọng lượng.
+
+### 5) Ví dụ đời thực
+Dịch vụ định giá (pricing) cache {{PriceQuote}} theo mã SKU trong {{static HashMap}}. Mỗi {{PriceQuote}} giữ danh sách 1000 giá lịch sử (khoảng 200 KB), 20.000 entry → retained 4 GB, full GC 20 giây mỗi 2 phút, p99 nhảy lên 4 giây. Heap dump MAT: {{HashMap$Node}} retained 3.8 GB, {{size()}} = 20.000.
+Sửa: thay bằng {{PriceCache}} với {{maxWeight = 300 MB}}, trọng lượng = độ dài body, key chỉ là mã SKU ({{String}} immutable), TTL 5 phút. Kết quả: retained khoảng 400 MB, full GC biến mất, p99 về 12 ms, ổn định theo thời gian.
+
+### 6) Lỗi hay gặp
+- Dùng {{size()}} làm căn cứ để khẳng định "cache không lớn".
+- Giới hạn theo số entry khi một entry có thể lớn đến hàng chục MB.
+- Không có TTL → entry cũ sống mãi nếu không bị LRU đuổi.
+- Key là object lớn hoặc mutable (đổi {{hashCode}} sau khi put → entry kẹt ở bucket cũ, {{remove}} không tìm thấy).
+- Tự viết LRU sai: không cập nhật {{totalWeight}} khi evict hoặc xoá sai entry.
+
+### 7) Trả lời mẫu khi phỏng vấn
+"Memory leak Java thường là giữ tham chiếu không cần thiết, ví dụ static Map làm cache không giới hạn: static field là GC root nên mỗi entry mới sống mãi, heap tăng đều, full GC thường xuyên, rồi OOM. Tôi phát hiện bằng metric cache.size() tăng không ngừng và heap dump (retained size trong MAT). Thấp nguy hiểm hơn là entry nhỏ nhưng value giữ object graph lớn → retained size bloat gấp nhiều lần so với entry count. Cách sửa là cache có giới hạn trọng lượng (maxWeight) với eviction LRU (LinkedHashMap access-order), kèm TTL; key chỉ chứa identifier (String/Long/record), không chứa object lớn. Trong production tôi dùng Caffeine (maximumWeight + expireAfterWrite + W-TinyLFU) thay vì tự viết."
+
+### Liên hệ phỏng vấn
+Interviewer hỏi thêm: "Vì sao static Map cache gây OOM dù mỗi entry nhỏ?", "size() và retained size khác nhau thế nào?", "LRU eviction trong LinkedHashMap access-order hoạt động ra sao?", "Cache cần TTL cùng lúc với giới hạn trọng lượng tại sao?". Trả lời: static field là GC root; size() chỉ đếm entry, retained size tính cả object graph được giữ bởi key/value; access-order=true đưa entry dùng gần nhất về cuối, entry đầu là LRU; TTL xoá entry hết hạn miễn phí trước khi LRU phải hi sinh data còn fresh.
+
+> Senior tip: Luôn đặt maximumSize/maxWeight ngay từ đầu và gắn metric cache size (số entry, tổng byte, hit/miss) với alert khi kích thước tăng không ngừng — đó là dấu hiệu leak sớm nhất.`,
+
+  exercises: [
+    {
+      title: 'PriceCache: cache giới hạn trọng lượng + LRU, đo bằng tổng byte',
+      prompt: `Viết class {{PriceCache}} mô phỏng một cache giá static: mỗi entry là mảng byte (trả lời giá đã xử lý) kèm trọng lượng ước tính (byte). Cache phải **giới hạn tổng trọng lượng** và đuổi entry **LRU** (ít dùng gần nhất) khi vượt ngưỡng.
+
+Yêu cầu:
+- Constructor {{PriceCache(long maxWeight)}}: {{maxWeight > 0}}, ném {{IllegalArgumentException}} nếu sai.
+- {{void put(String key, byte[] body, long weightBytes)}}: thêm/cập nhật entry.
+  - {{weightBytes >= 0}}, ném {{IllegalArgumentException}} nếu âm.
+  - Nếu key đã có: trọng lượng cũ bị trừ, gán trọng lượng mới.
+  - Gán entry mới vào cache (dùng {{LinkedHashMap}} access-order={{true}} để theo dõi LRU).
+  - Cập nhật {{totalWeight}}; sau khi put, nếu {{totalWeight > maxWeight}}: đuổi entry **LRU** (entry đầu danh sách) cho đến khi {{totalWeight <= maxWeight}}.
+- {{byte[] get(String key)}}: hit thì trả về body (cập nhật thứ tự LRU), miss trả null.
+- {{int size()}}: số entry hiện có.
+- {{long totalWeight()}}: tổng trọng lượng hiện có.
+- {{List<String> keysByBytesDesc()}}: danh sách key sắp xếp theo trọng lượng giảm dần (dùng để debug entry nào giữ nhiều bộ nhớ nhất).
+
+Ví dụ: maxWeight = 250; put("a", ..., 100), put("b", ..., 100), put("c", ..., 100) → sau put "c", tổng 300 > 250, đuổi "a" (LRU): size() = 2, totalWeight() = 200, get("a") = null.`,
+
+      starter: `import java.util.*;
+class PriceCache {
+    static final Map<String, byte[]> cache = new HashMap<>();
+    static long totalWeight;
+    PriceCache(long maxWeight) { throw new UnsupportedOperationException("TODO"); }
+    void put(String key, byte[] body, long weightBytes) { throw new UnsupportedOperationException("TODO"); }
+    byte[] get(String key) { throw new UnsupportedOperationException("TODO"); }
+    int size() { throw new UnsupportedOperationException("TODO"); }
+    long totalWeight() { throw new UnsupportedOperationException("TODO"); }
+    List<String> keysByBytesDesc() { throw new UnsupportedOperationException("TODO"); }
+}`,
+
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expect(Class<? extends Throwable> type, Runnable r) {
+        try { r.run(); } catch (Throwable t) { if (type.isInstance(t)) return; throw new AssertionError("expected " + type.getSimpleName() + " got " + t); }
+        throw new AssertionError("expected " + type.getSimpleName() + " but nothing thrown");
+    }
+    public static void main(String[] args) {
+        check("dương hạng lớn phải lớn hơn 0", () -> {
+            expect(IllegalArgumentException.class, () -> new PriceCache(0));
+        });
+        check("trọng lượng âm lỗi", () -> {
+            PriceCache c = new PriceCache(1000);
+            expect(IllegalArgumentException.class, () -> c.put("k", new byte[10], -1));
+        });
+        check("dưới ngưỡng dẫn theo LRU", () -> {
+            PriceCache c = new PriceCache(250);
+            c.put("a", new byte[100], 100);
+            c.put("b", new byte[100], 100);
+            c.put("c", new byte[100], 100);
+            eq(2, c.size());
+            eq(200L, c.totalWeight());
+            eq(null, c.get("a"));
+            eq(100, c.get("b").length);
+        });
+        check("get cập nhật thứ tự LRU", () -> {
+            PriceCache c = new PriceCache(250);
+            c.put("a", new byte[100], 100);
+            c.put("b", new byte[100], 100);
+            c.get("a");
+            c.put("c", new byte[100], 100);
+            eq(2, c.size());
+            eq(200L, c.totalWeight());
+            eq(null, c.get("b"));
+            eq(100, c.get("a").length);
+            eq(100, c.get("c").length);
+        });
+        check("cập nhật key thay trọng lượng", () -> {
+            PriceCache c = new PriceCache(250);
+            c.put("k", new byte[50], 50);
+            c.put("k", new byte[200], 200);
+            eq(1, c.size());
+            eq(200L, c.totalWeight());
+        });
+        check("không vượt quá maxWeight khi nhiều entry", () -> {
+            PriceCache c = new PriceCache(1_000_000);
+            for (int i = 0; i < 200; i++) c.put("k" + i, new byte[10000], 10000);
+            eq(100, c.size());
+            eq(1_000_000L, c.totalWeight());
+        });
+        check("keysByBytesDesc sắp xếp giảm dần", () -> {
+            PriceCache c = new PriceCache(10000);
+            c.put("light", new byte[100], 100);
+            c.put("heavy", new byte[500], 500);
+            c.put("medium", new byte[300], 300);
+            eq(Arrays.asList("heavy", "medium", "light"), c.keysByBytesDesc());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+
+      reference: `import java.util.*;
+class PriceCache {
+    private final long maxWeight;
+    private final LinkedHashMap<String, Entry> cache = new LinkedHashMap<>(16, 0.75f, true);
+    private long totalWeight;
+
+    static final class Entry {
+        final byte[] body;
+        final long weight;
+        Entry(byte[] body, long weight) {
+            this.body = body;
+            this.weight = weight;
+        }
+    }
+
+    PriceCache(long maxWeight) {
+        if (maxWeight <= 0) throw new IllegalArgumentException("maxWeight phải > 0");
+        this.maxWeight = maxWeight;
+    }
+
+    void put(String key, byte[] body, long weightBytes) {
+        if (weightBytes < 0) throw new IllegalArgumentException("weightBytes không được âm");
+        Entry old = cache.get(key);
+        if (old != null) totalWeight -= old.weight;
+        cache.put(key, new Entry(body, weightBytes));
+        totalWeight += weightBytes;
+        while (totalWeight > maxWeight && !cache.isEmpty()) {
+            Iterator<Map.Entry<String, Entry>> it = cache.entrySet().iterator();
+            Map.Entry<String, Entry> eldest = it.next();
+            it.remove();
+            totalWeight -= eldest.getValue().weight;
+        }
+    }
+
+    byte[] get(String key) {
+        Entry e = cache.get(key);
+        return e == null ? null : e.body;
+    }
+
+    int size() { return cache.size(); }
+
+    long totalWeight() { return totalWeight; }
+
+    List<String> keysByBytesDesc() {
+        List<Map.Entry<String, Entry>> list = new ArrayList<>(cache.entrySet());
+        list.sort((a, b) -> Long.compare(b.getValue().weight, a.getValue().weight));
+        return list.stream().map(Map.Entry::getKey).toList();
+    }
+}`,
+
+      hints: [
+       "{{LinkedHashMap}} access-order={{true}}: mỗi get/put cập nhật thứ tự LRU; entry đầu danh sách là ít dùng gần nhất.",
+       "put: trừ trọng lượng cũ (nếu key đã có) trước khi cộng trọng lượng mới; đuổi trong vòng while đến khi totalWeight <= maxWeight.",
+       "keysByBytesDesc: chuyển entrySet thành list, sort theo trọng lượng giảm dần, trả về key."
+      ],
+      explain: "Bài tập mô phỏng cache giá static có giới hạn trọng lượng và eviction LRU. Điểm cần lưu: (1) constructor phải kiểm tra maxWeight > 0, (2) put phải cộng trừ trọng lượng đúng khi key được cập nhật, (3) get cập nhật vị trí LRU qua access-order của LinkedHashMap, (4) vòng while đuổi entry đầu (LRU) đến khi tổng trọng lượng dưới ngưỡng, (5) tổng trọng lượng có thể vượt qua maxWeight tối đa một khối entry cuối cùng — như thực tế. Trên production dùng Caffeine (maximumWeight + expireAfterWrite + W-TinyLFU) thay vì tự viết, nhưng nguyên lý giống nhau: giới hạn byte, eviction có thứ tự, TTL xoá entry hết hạn trước."
+    }
+  ],
+
+  check: [
+    {
+      "q": "Vì sao static Map cache không giới hạn dẫn đến OOM?",
+      "options": [
+       "GC không chạy",
+       "static field là GC root",
+       "HashMap chậm",
+       "key là String"
+      ],
+      "answer": 1,
+      "explain": "Static field là GC root nên mỗi entry mới trong map sống mãi, heap tăng đều, full GC liên tục, rồi OOM."
+    },
+    {
+      "q": "Cache 20.000 entry, size() = 20.000 nhưng heap dump thấy retained size 4 GB. Nguyên nhân?",
+      "options": [
+       "Entry nhỏ không ảnh hưởng gì",
+       "Value giữ object graph lớn (danh sách lịch sử request, context) làm retained size bloat",
+       "GC bị lỗi",
+       "HashMap quá tải"
+      ],
+      "answer": 1,
+      "explain": "size() chỉ đếm số entry; retained size tính toàn bộ object graph được giữ bởi key và value. Một PriceQuote có 1000 tick khoảng 200 KB, 20.000 entry → khoảng 4 GB."
+    },
+    {
+      "q": "Sửa theo yêu cầu 'giới hạn + LRU' dùng gì?",
+      "options": [
+       "HashMap với maxSize",
+       "LinkedHashMap access-order=true với maxWeight, đuổi entry đầu (LRU) khi vượt ngưỡng",
+       "ConcurrentHashMap",
+       "CopyOnWriteArrayList"
+      ],
+      "answer": 1,
+      "explain": "LinkedHashMap(16, 0.75f, true) có access-order=true: mỗi get/put đưa entry về cuối, entry đầu là LRU. maxWeight giới hạn tổng byte, vòng while đuổi entry đầu đến khi dưới ngưỡng."
+    }
+  ],
+  related: [
+    "jvm-096"
+  ],
+  tags: [
+    "memory leak",
+    "cache",
+    "LRU",
+    "maxWeight",
+    "retained size",
+    "OOM"
+  ]
+},
 );
