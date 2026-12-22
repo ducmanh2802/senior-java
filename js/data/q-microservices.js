@@ -15516,7 +15516,7 @@ Tôi thiết kế API Gateway làm việc chung: terminate TLS, xác thực JWT,
 ### Danh sách kiểm tra khi cân nhắc Istio
 - Bảo mật: mọi kết nối nội bộ phải mã hóa và có danh tính, không thể sửa code Java → mTLS mesh hữu ích.
 - Canary: cần chuyển traffic chính xác theo header (x-canary), cookie hoặc phần trăm.
-- Équipe SRE/platform: có người vận hành control plane, debug cấu hình proxy.
+- Đội SRE/platform: có người vận hành control plane, debug cấu hình proxy.
 - Ngôn ngữ: nhiều ngôn ngữ (Java, Go, Node) không muốn thư viện resilience riêng cho mỗi ngôn ngữ.
 Nếu không đủ điều kiện trên: Resilience4j trong code cộng NetworkPolicy và Prometheus/Grafana là đủ và rẻ hơn.
 
@@ -15671,7 +15671,7 @@ Trace gãy thường do sampling không nhất quán: mỗi service tự random 
 5. **Caffeine L1 là per-instance**: một instance xóa cache qua Kafka nhưng các instance khác vẫn giữ Caffeine cũ → trả số dư cũ. Cách tránh: dùng Redis pub/sub để broadcast invalidation đến tất cả instance, hoặc TTL ngắn làm mạng an toàn.
 
 ### Ví dụ đời thực
-Ngân hàng số có 5 instance BFF-mobile, Redis dùng chung, cao điểm 3.000 req/s. Ban đầu chỉ dùng TTL 5 phút: sau khi khách hàng rút tiền, số dư trong BFF cũ lên đến 5 phút, khoảng 0,8% phiên làm việc khiếu nại thấy sai số dư. Sau khi thêm sự kiện Kafka {{tai-khoan-cap-nhat}} để xóa cache ngay, cộng TTL 90 giây làm mạng an toàn: thời gian cache cũ giảm xuống dưới 2 giây, khiếu nại sai số dư về 0, chi phí gọi backend số dư tăng nhẹ (khoảng 5%). Lần đầu trialling, team xóa cache theo {{khachHangId}} trong khi BFF lưu cache theo {{soTaiKhoan}} → cache không bị xóa, vẫn cũ; sửa lại khóa thống nhất thì vấn đề mất.
+Ngân hàng số có 5 instance BFF-mobile, Redis dùng chung, cao điểm 3.000 req/s. Ban đầu chỉ dùng TTL 5 phút: sau khi khách hàng rút tiền, số dư trong BFF cũ lên đến 5 phút, khoảng 0,8% phiên làm việc khiếu nại thấy sai số dư. Sau khi thêm sự kiện Kafka {{tai-khoan-cap-nhat}} để xóa cache ngay, cộng TTL 90 giây làm mạng an toàn: thời gian cache cũ giảm xuống dưới 2 giây, khiếu nại sai số dư về 0, chi phí gọi backend số dư tăng nhẹ (khoảng 5%). Lần đầu thử nghiệm, team xóa cache theo {{khachHangId}} trong khi BFF lưu cache theo {{soTaiKhoan}} → cache không bị xóa, vẫn cũ; sửa lại khóa thống nhất thì vấn đề mất.
 
 ### Trả lời mẫu khi phỏng vấn
 Tôi thiết kế BFF-mobile cache số dư (Caffeine L1 + Redis L2) và invalidation qua sự kiện Kafka: backend thanh toán phát {{tai-khoan-cap-nhat}}, BFF-mobile xóa khóa cache của khách hàng đó, đặt TTL 90 giây làm mạng an toàn nếu sự kiện bị mất. Với dữ liệu tài chính tôi không fallback trả cache cũ khi không chắc cache mới — số dư sai là lỗi cao, nên trả lỗi hoặc gọi lại backend. API Gateway route theo {{X-App-Version}} để app cũ vẫn nhận cấu trúc response cũ qua BFF cũ. Tôi cũng thống nhất khóa cache giữa backend ghi và BFF xóa, dùng Redis pub/sub để broadcast invalidation đến mọi instance BFF, và theo dõi metric {{cache_hit_rate}}/{{cache_miss_rate}} để phát hiện invalidation không hoạt động. Kinh nghiệm: invalidation phải đi kèm TTL làm mạng an toàn, và dữ liệu tài chính không bao giờ được phục vụ từ cache cũ không chắc chắn.
