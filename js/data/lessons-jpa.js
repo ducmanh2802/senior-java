@@ -5314,41 +5314,7 @@ Vì sao giữ khóa suốt transaction? Để đảm bảo **cô lập tuyệt �
   reference:`class LockManager {
     Map<Long, String> rowOwner = new HashMap<>();           // rowId -> txnId holding lock
     Map<String, Set<Long>> txnRows = new HashMap<>();       // txnId -> set of rowIds held
-    Map<String, Long> waitingFor = new HashMap<>();         // txnId -> rowId it's waiting for
-    boolean lockWrite(String txnId, long rowId, long timeoutMs) {
-        String owner = rowOwner.get(rowId);
-        if (owner == null) { rowOwner.put(rowId, txnId); txnRows.computeIfAbsent(txnId, k -> new HashSet<>()).add(rowId); return true; }
-        if (owner.equals(txnId)) return true;  // reentrant
-        waitingFor.put(txnId, rowId);
-        return false;  // timeout (simplified for test)
-    }
-    void unlock(String txnId, long rowId) {
-        if (txnId.equals(rowOwner.get(rowId))) {
-            rowOwner.remove(rowId);
-            txnRows.getOrDefault(txnId, Collections.emptySet()).remove(rowId);
-        }
-    }
-    void unlockAll(String txnId) {
-        for (Long rowId : txnRows.getOrDefault(txnId, Collections.emptySet())) rowOwner.remove(rowId);
-        txnRows.remove(txnId);
-        waitingFor.remove(txnId);
-    }
-    boolean detectDeadlock(String txnId, long waitingForRowId) {
-        // Simulate: txnId will wait for waitingForRowId
-        // Temporarily add this edge and check for cycle
-        String targetOwner = rowOwner.get(waitingForRowId);
-        if (targetOwner == null || targetOwner.equals(txnId)) return false;
-        // DFS from targetOwner following wait-for edges, including the simulated edge txnId -> waitingForRowId
-        Set<String> visited = new HashSet<>();
-        String curr = targetOwner;
-        while (curr != null && !visited.contains(curr)) {
-            if (curr.equals(txnId)) return true;  // cycle found
-            visited.add(curr);
-            Long waitingRow = waitingFor.get(curr);  // what row is curr waiting for?
-            if (waitingRow == null) {
-                // If curr is not waiting for anything, check if curr is the simulated waiter (txnId)
-                // This handles the case where targetOwner (T2) would wait for a row owned by txnId (T1)
-                // but we don't have that info yet. The cycle is: txnId -> waitingForRowId -> targetOwner -> ... -> txnId
+    Map<String, Long> waitingFor = new HashMap<>();         // txnId -> rowId it's waiting for\n    boolean lockWrite(String txnId, long rowId, long timeoutMs) {\n        String owner = rowOwner.get(rowId);\n        if (owner == null) { rowOwner.put(rowId, txnId); txnRows.computeIfAbsent(txnId, k -> new HashSet<>()).add(rowId); return true; }\n        if (owner.equals(txnId)) return true;  // reentrant\n        waitingFor.put(txnId, rowId);\n        return false;  // timeout (simplified for test)\n    }\n    void unlock(String txnId, long rowId) {\n        if (txnId.equals(rowOwner.get(rowId))) {\n            rowOwner.remove(rowId);\n            txnRows.getOrDefault(txnId, Collections.emptySet()).remove(rowId);\n        }\n    }\n    void unlockAll(String txnId) {\n        for (Long rowId : txnRows.getOrDefault(txnId, Collections.emptySet())) rowOwner.remove(rowId);\n        txnRows.remove(txnId);\n        waitingFor.remove(txnId);\n    }\n    boolean detectDeadlock(String txnId, long waitingForRowId) {\n        // Simulate: txnId will wait for waitingForRowId\n        // Temporarily add this edge and check for cycle\n        String targetOwner = rowOwner.get(waitingForRowId);\n        if (targetOwner == null || targetOwner.equals(txnId)) return false;\n        // DFS from targetOwner following wait-for edges, including the simulated edge txnId -> waitingForRowId\n        Set<String> visited = new HashSet<>();\n        String curr = targetOwner;\n        while (curr != null && !visited.contains(curr)) {\n            if (curr.equals(txnId)) return true;  // cycle found\n            visited.add(curr);\n            Long waitingRow = waitingFor.get(curr);  // what row is curr waiting for?\n            if (waitingRow == null) {\n                // If curr is not waiting for anything, check if curr is the simulated waiter (txnId)\n                // This handles the case where targetOwner (T2) would wait for a row owned by txnId (T1)\n                // but we don't have that info yet. The cycle is: txnId -> waitingForRowId -> targetOwner -> ... -> txnId
                 break;
             }
             curr = rowOwner.get(waitingRow);  // who owns that row?
@@ -6493,5 +6459,610 @@ class LockSimulator {
 Lỗi hay gặp: PESSIMISTIC_WRITE trên hàng nóng gây chờ/timeout/deadlock; OPTIMISTIC_FORCE_INCREMENT lạm dụng làm version tăng nhanh; quên commit() giải phóng pessimistic lock. Thực tế PostgreSQL/MySQL hỗ trợ FOR SHARE/FOR UPDATE; Oracle chỉ có FOR UPDATE cho cả hai.`},
   ],check:[{q:'OPTIMISTIC_FORCE_INCREMENT khác OPTIMISTIC ở đâu?',options:['Luôn tăng version lúc flush dù entity không dirty','Không kiểm tra version','Chỉ dùng cho PESSIMISTIC_WRITE','Sinh FOR SHARE'],answer:0,explain:'OPTIMISTIC_FORCE_INCREMENT ép tăng version lúc flush (dù entity không dirty), dùng khi đọc dữ liệu để tính toán và không muốn ai sửa song song. OPTIMISTIC chỉ kiểm tra version, chỉ tăng nếu entity dirty.'},{q:'PESSIMISTIC_WRITE sinh câu SQL gì?',options:['SELECT ... FOR SHARE','SELECT ... FOR UPDATE','UPDATE ... WHERE version=?','LOCK TABLE'],answer:1,explain:'PESSIMISTIC_WRITE sinh SELECT ... FOR UPDATE (exclusive lock). PESSIMISTIC_READ sinh SELECT ... FOR SHARE (shared lock).'},{q:'Khi nào nên dùng PESSIMISTIC_WRITE thay vì @Version?',options:['Xung đột cực hiếm','Tranh chấp cao trên ít hàng nóng, đoạn xử lý ngắn','Người dùng mở form sửa 10 phút','Muốn tránh deadlock hoàn toàn'],answer:1,explain:'Tranh chấp cao trên hàng nóng (trừ tồn kho, đặt vé, bộ đếm) + đoạn xử lý ngắn -> pessimistic lock hiệu quả. Form mở 10 phút thì optimistic hợp hơn. Pessimistic lock VÂN CÓ THỂ deadlock chứ không tránh được.'},{q:'OPTIMISTIC lock có giữ lock database không?',options:['Có, FOR SHARE','Có, FOR UPDATE','Không, chỉ kiểm tra @Version lúc flush','Có, advisory lock'],answer:2,explain:'OPTIMISTIC (và OPTIMISTIC_FORCE_INCREMENT) không giữ lock DB. Chỉ thêm điều kiện WHERE version=? vào UPDATE/DELETE lúc flush. Pessimistic lock mới giữ lock DB (FOR SHARE/FOR UPDATE).'}],related:['jpa-011','jpa-018','jpa-020'],tags:['lock mode','OPTIMISTIC','OPTIMISTIC_FORCE_INCREMENT','PESSIMISTIC_READ','PESSIMISTIC_WRITE','concurrency']
 },
+{
+  id: 'lesson-jpa-041',
+  track: 'jpa',
+  order: 41,
+  title: 'Persistence context theo request: OSIV, transaction dài và UPDATE không mong đợi',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích OSIV (Open Session In View): EntityManager mở từ đầu request đến khi render xong, và nó khác transaction ở đâu',
+    'Biết dirty checking và flush gắn với transaction: entity sửa trong transaction nào thì flush ở transaction đó, không phải ở cuối request',
+    'Mô phỏng persistence context sống qua commit transaction (OSIV) và thấy UPDATE sinh ở transaction thứ hai, không phải transaction đầu',
+    'Biết khi nào phải detach/clear/readOnly và các bẫy production: N+1 khi render, UPDATE ngoài ý muốn, thay đổi mất im lặng'
+  ],
+  body: `### Tóm tắt
+Persistence context (EntityManager/Session của Hibernate) có vòng đời **request** khi Open Session In View (OSIV) bật, không đồng nhất với vòng đời **transaction**. Entity nạp trong transaction #1 có thể vẫn còn được quản lý (managed) sau khi #1 commit vì OSIV giữ EntityManager mở tới khi render xong; sửa nó ở transaction #2 sẽ được flush ở #2. Nếu không có transaction mới và không có query nào làm flush, thay đổi có thể **không bao giờ được ghi** (mất im lặng); ngược lại, một transaction mới ngoài ý muốn có thể flush và commit nó. Hiểu ranh giới này giải thích "sửa xong không thấy UPDATE", "UPDATE lạ ở lúc trả response", và khi nào phải detach/clear/readOnly.
+
+### OSIV: EntityManager sống suốt request, transaction là thứ khác
+- **EntityManager** là cầu nối giữa Java và database; nó giữ một **persistence context**: "bàn làm việc" chứa các entity đang được Hibernate quản lý (managed), mỗi entity có **snapshot** (bản sao giá trị lúc load) để dirty checking so sánh.
+- **Transaction** là nhóm thao tác database all-or-nothing: commit thì bền vững, rollback thì hủy. Flush là gửi SQL đang chờ xuống database **trong transaction**; commit là kết thúc transaction.
+- **OSIV (Open Session In View)** là cơ chế của Spring: trước khi vào controller, nó mở một EntityManager và gắn vào request; sau khi view/JSON render xong, nó đóng. Spring Boot mặc định {{spring.jpa.open-in-view=true}}. Vì vậy EntityManager (và persistence context) sống **suốt request**, dài hơn transaction.
+- Hình dung: transaction là "lô hàng" được đóng/mở nhiều lần trong một request; OSIV là "bàn làm việc" không bị dọn giữa các lô. Sửa trên bàn làm việc sau khi lô #1 đóng sẽ không được in ra (ghi DB) cho tới khi có lô #2 (commit) hoặc không bao giờ nếu không có lô nào.
+
+### Chuỗi thời gian: request - transaction #1 - commit - controller - transaction #2 - commit
+1. Request vào, OSIV mở EntityManager gắn vào request.
+2. Service gọi {{@Transactional}}: bắt đầu transaction #1, dùng chung EntityManager. {{em.find(Order.class, 1L)}} → SELECT, tạo entity, đưa vào identity map (map id → entity) và lưu snapshot.
+3. Service sửa field (setter) → chỉ đổi object trong RAM, chưa có SQL.
+4. Transaction #1 commit: Hibernate flush (UPDATE ...), commit database, transaction #1 kết thúc. Với OSIV, EntityManager **không** bị đóng; entity thường vẫn managed (điểm khác với persistence context không OSIV, nơi commit thường đóng context và entity thành detached).
+5. Controller tiếp tục (ví dụ map DTO, hoặc service thứ hai). Nếu code sửa field trên entity đó sau #1, object trong RAM đổi, snapshot vẫn là giá trị #1.
+6. Nếu có transaction #2 (ví dụ service {{@Transactional}} khác, hoặc repository method tự transaction), khi #2 commit: Hibernate duyệt entity managed, thấy field khác snapshot → sinh UPDATE trong #2 và commit. Nếu không có #2 và không có query nào làm flush, đóng request/EntityManager không flush → thay đổi có thể mất.
+7. Nếu view/JSON serialization truy cập lazy association: OSIV cho phép query (nên thường không ném LazyInitializationException), nhưng mỗi truy cập có thể sinh SQL extra (N+1) và giữ connection lâu. Đây là lý do OSIV che lỗi nhưng không tự nhiên cho hiệu năng.
+
+Ví dụ SQL minh hoạ:
+~~~text
+-- transaction 1
+UPDATE orders SET status = 'SHIPPED' WHERE id = 42 AND version = 5;  -- 1 row, version 6, COMMIT
+-- (OSIV: entity Order vẫn managed trong request)
+-- code sửa note sau transaction 1
+-- transaction 2 (nếu có)
+UPDATE orders SET note = 'ghi chú' WHERE id = 42 AND version = 6;  -- 1 row, version 7, COMMIT
+-- nếu không có transaction 2: không có câu UPDATE nào
+~~~
+
+### Dirty checking, flush, commit và detach: cái gì gắn với cái gì
+- Dirty checking so entity hiện tại với snapshot theo property; chỉ property khác mới mới đánh dấu entity dirty. Khi sinh UPDATE, mặc định Hibernate có thể gồm tất cả cột, còn {{@DynamicUpdate}} chỉ gồm cột dirty; nhưng "có UPDATE hay không" quyết định bởi việc có property nào khác snapshot.
+- Flush: gửi SQL đang chờ xuống database. Xảy ra trước commit, trước một câu query JPQL theo FlushMode AUTO, hoặc khi gọi {{em.flush()}} thủ công. Flush không commit; transaction vẫn có thể rollback.
+- Commit: kết thúc transaction, dữ liệu bền vững, transaction khác nhìn thấy. Với OSIV, commit transaction #1 không nhất thiết đóng persistence context.
+- Detach/clear: {{em.detach(entity)}} gỡ một entity; {{em.clear()}} gỡ hết; chúng trở thành detached, setter sau đó không sinh SQL. {{em.close()}} đóng EntityManager (cuối request).
+- {{@Transactional(readOnly = true)}}: transaction báo read-only; Hibernate đánh dấu session/entity read-only, bỏ snapshot và dirty checking, không flush thay đổi (thực hành: phù hợp endpoint chỉ đọc). Nó không tự nạp lazy association và không thay thế DTO projection.
+
+### Hai kiểu lỗi rất khác nhau: detached (không SQL) vs managed OSIV (SQL ở transaction khác)
+- **Detached**: entity đã không còn trong context (commit không OSIV, clear, close, detach). Sửa field → chỉ đổi RAM, không SQL, không exception. Đây là "sửa xong mà không có gì xay ra". Cách sửa: load lại trong transaction, hoặc merge (trả về instance managed) và dùng instance trả về; hoặc dùng DTO + update rõ ràng.
+- **Managed OSIV sau commit**: entity vẫn trong context; sửa field → dirty; UPDATE sẽ sinh ở transaction kế tiếp (nếu có) hoặc không bao giờ (nếu không). Đây là "UPDATE lạ/sai thời điểm", không phải im lặng tuyệt đối. Cách sửa: không sửa entity sau commit; map DTO trong transaction; nếu buộc phải sửa sau, đặt trong cùng transaction hoặc load lại rồi rõ ràng; {{detach}}/{{clear}} sau commit nếu không cần; {{readOnly}} cho endpoint chỉ đọc.
+- {{save()}}/{{merge}}: nếu entity detached, merge tìm hoặc nạp instance managed, copy state, trả về instance managed; object input vẫn detached. Luôn dùng instance trả về. (Xem lesson-jpa-014 và lesson-jpa-035 để thấy chi tiết persist/merge.)
+
+### Ví dụ đời thực: API đặt hàng, OSIV và UPDATE ngoài ý muốn
+Hệ thống thương mại điện tử với khoảng 1,2 triệu đơn/ngày. Endpoint {{POST /orders/42/ship}} có service {{@Transactional}}: load Order, set status SHIPPED, commit (tx1). Sau đó controller còn gọi một helper sửa {{order.setNote("gửi qua X")}} và một service {{audit}} {{@Transactional}} ghi log, commit (tx2). Vì OSIV giữ Order managed, tx2 flush cả note và log; note được ghi dù business transaction #1 đã xong và client không yêu cầu note. Audit phát hiện {{updated_at}} của đơn sau thời điểm response 200, tỷ lệ khoảng 0,4% request, và một số trường hợp ghi đè thay đổi của người khác nếu không có version (hoặc báo OptimisticLockException không mong muốn). Nguyên nhân không phải Hibernate "bug" mà là ranh giới transaction/OSIV bị dùng sai. Cách sửa: map DTO và thay đổi nghiệp vụ trong tx1; không sửa entity sau commit; tắt OSIV hoặc dùng DTO projection/fetch; {{readOnly}} cho endpoint chỉ đọc; thêm test đếm SQL để chặn hồi quy. Kết quả sau sửa: không còn UPDATE ngoài luồng, số query của endpoint giảm vì không N+1 lúc render.
+
+### Khi nào OSIV bật/tắt và thiết kế transaction
+- Spring Boot mặc định bật OSIV; nhiều team tắt và sửa lazy loading bằng DTO, fetch join, {{@EntityGraph}}, {{default_batch_fetch_size}}. Đánh đổi: OSIV che {{LazyInitializationException}} và N+1 nhưng giữ connection suốt request và ẩn bug; tắt OSIV sẽ lộ ra chính những chỗ N+1 đang nằm.
+- Đặt {{@Transactional}} ở tầng service use case, không phải controller; transaction càng ngắn càng tốt; không gọi HTTP/remote hay xử lý nặng trong transaction vì giữ connection/lock.
+- Map sang DTO **bên trong** transaction nếu cần dữ liệu con; nếu trả entity ra controller, hãy chắc chắn mọi dữ liệu cần đã được nạp trong transaction (hoặc chấp nhận OSIV như chiếc phao tạm thời, không phải thiết kế).
+- Với endpoint chỉ đọc, {{@Transactional(readOnly = true)}} giúp Hibernate bỏ snapshot/dirty checking; nhưng nếu vẫn truy cập lazy và render JSON, N+1 vẫn có.
+- {{@Transactional}} propagation: REQUIRED tham gia transaction hiện có; REQUIRES_NEW tạo transaction mới (tạm dừng transaction cũ). Với OSIV, cùng EntityManager nhưng transaction khác; thay đổi bên trong có thể commit/rollback độc lập — cần hiểu trước khi dùng cho audit/notification.
+- {{flush()}} dùng khi cần kiểm tra ràng buộc/constraint ngay hoặc test; đừng dùng flush thay cho commit. {{clear()}} sau batch lớn; {{detach()}} cho entity cần thiết; {{readOnly}} cho đọc.
+- OSIV không thay thế chunking: import lớn vẫn phải flush/clear theo chunk để giữ persistence context nhỏ.
+
+### Bẫy production
+- Sửa entity sau commit trong cùng request: UPDATE ở transaction sau hoặc mất; khó debug vì timestamp/sequence lệch so với response.
+- OSIV che {{LazyInitializationException}} → N+1 nổ khi JSON serialize; connection giữ lâu, pool cạn dưới tải.
+- Transaction dài chờ HTTP/remote → giữ connection và lock; không nên nằm trong {{@Transactional}}.
+- {{readOnly = true}} cho endpoint đọc nhưng helper vẫn ghi → không đúng ngữ cảnh; kiểm tra chéo.
+- Retry trong transaction đã rollback-only → {{UnexpectedRollbackException}}; retry phải nằm ngoài transaction.
+- {{save()}} trên entity detached mà không dùng giá trị trả về → thay đổi không flush; hoặc merge trả instance khác nhưng code vẫn sửa object cũ.
+- Batch import vẫn cần flush/clear theo chunk; OSIV không thay thế chunking.
+- Đo số query, thời gian giữ connection, heap, p99 — không chỉ thấy HTTP 200.
+
+### Trả lời mẫu khi phỏng vấn
+"Persistence context và transaction là hai vòng đời khác nhau. OSIV bật thì EntityManager mở suốt request, nên entity nạp trong transaction #1 có thể vẫn managed sau khi #1 commit; sửa nó ở transaction #2 sẽ flush ở #2. Nếu không có transaction mới, thay đổi có thể không bao giờ được ghi — mất im lặng. Nếu có transaction ngoài ý muốn, nó có thể flush và commit thay đổi không mong muốn. Vì vậy tôi không sửa entity sau commit; tôi map DTO trong transaction, đặt @Transactional ở service, tắt OSIV nếu có thể, và dùng detach/clear/readOnly đúng chỗ. Khi tắt OSIV, tôi phải sửa các chỗ lazy đang được truy cập sau transaction bằng DTO hoặc fetch, và đo số query trước/sau. Đây là lỗi ranh giới rất hay gặp và khó thấy vì API vẫn trả 200."
+
+> Senior tip: OSIV là chiếc phao tạm thời, không phải kiến trúc. Hãy cố gắng không sửa entity sau commit, map DTO trong transaction và đo số query/connection; nếu buộc giữ OSIV, hãy bật cảnh báo/CI để phát hiện N+1 và UPDATE ngoài luồng.
+
+### Liên hệ phỏng vấn
+1. "OSIV bật, transaction #1 commit xong, entity vẫn managed; sửa rồi bắt đầu transaction #2. UPDATE ở đâu?" — Ở transaction #2 khi commit, vì OSIV giữ EntityManager/persistence context và entity vẫn managed; dirty checking/flush gắn với transaction đang mở, không phải với request.
+2. "Không có transaction mới và đóng request sau khi sửa entity managed thì sao?" — Thường không flush, nên thay đổi có thể mất im lặng; nếu có query/lazy load kích hoạt flush trước đó, có thể UPDATE ở lúc đó — nên không dựa vào may rủi, phải có transaction rõ ràng.
+3. "Vì sao @Transactional(readOnly=true) hữu ích?" — Hibernate bỏ snapshot/dirty checking và không flush thay đổi, giảm RAM/CPU cho endpoint chỉ đọc; nó không nạp lazy và không thay thế DTO.
+4. "Entity detached sau commit, sửa rồi commit transaction khác thì sao?" — Không có UPDATE vì detached; cần load lại trong transaction hoặc merge và dùng instance managed trả về; nếu không, dữ liệu vãng lại lặng.
+`,
+  exercises: [
+    {
+      title: 'RequestSession: OSIV, nhiều transaction, dirty field và UPDATE đúng transaction',
+      prompt: 'Cài {{RequestSession}} mô phỏng persistence context sống suốt request (OSIV) nhưng transaction thì mở/đóng nhiều lần. Entity {{Row}} có id, name, email.\n- {{load(id, name, email)}}: nếu id đã trong identity map thì trả về **cùng object** cũ (bỏ qua giá trị truyền vào); nếu chưa thì tạo Row, đưa vào map, lưu snapshot (name/email) và dirty rỗng.\n- {{setField(id, field, value)}}: nếu entity đang managed và không readOnly thì đổi field và đánh dấu field dirty; nếu detached hoặc readOnly thì không làm gì.\n- {{commitTx()}}: nếu đang có transaction thì với mỗi entity có dirty, sinh câu UPDATE chỉ các cột dirty theo thứ tự name rồi email, cập nhật snapshot và xoá dirty; **không xoá identity map** (OSIV: entity vẫn managed sau commit). Giảm số transaction đang mở. Trả về danh sách SQL.\n- {{rollbackTx()}}: khôi phục name/email từ snapshot, xoá dirty, giảm số transaction.\n- {{detach(id)}}: gỡ một entity khỏi managed/snapshot/dirty (thành detached).\n- {{clear()}}: dọn toàn bộ context.\n- {{closeRequest()}}: kết thúc request; nếu không có transaction mới thì **không flush**, chỉ dọn context (mô phỏng đóng EntityManager không transaction).\n- {{beginTx()}} / {{setReadOnly(boolean)}}: bắt đầu transaction / bật-tắt readOnly.\n\nGhi chú mô phỏng: {{commitTx}} là điểm flush duy nhất; {{closeRequest}} không flush nếu không có transaction đang mở.',
+      starter: 'class Row { long id; String name; String email; Row(long i,String n,String e){id=i;name=n;email=e;} }\nclass RequestSession {\n    Map<Long,Row> managed = new LinkedHashMap<>();\n    Map<Long,Map<String,String>> snapshot = new HashMap<>();\n    Map<Long,Set<String>> dirty = new HashMap<>();\n    int txDepth = 0;\n    boolean readOnly = false;\n\n    Row load(long id,String name,String email){ throw new UnsupportedOperationException("TODO"); }\n    void setField(long id,String field,String value){ throw new UnsupportedOperationException("TODO"); }\n    List<String> commitTx(){ throw new UnsupportedOperationException("TODO"); }\n    void rollbackTx(){ throw new UnsupportedOperationException("TODO"); }\n    void detach(long id){ throw new UnsupportedOperationException("TODO"); }\n    void clear(){ throw new UnsupportedOperationException("TODO"); }\n    void closeRequest(){ throw new UnsupportedOperationException("TODO"); }\n    void beginTx(){ txDepth++; }\n    void setReadOnly(boolean value){ readOnly = value; }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        RequestSession s1 = new RequestSession();\n        Row a = s1.load(1, "A", "a@x");\n        check("load returns same instance", a == s1.load(1, "B", "b@x"), "khac instance");\n        check("load keeps first values", "A".equals(a.name) && "a@x".equals(a.email), "name=" + a.name + " email=" + a.email);\n        s1.beginTx();\n        check("commit with no changes empty", s1.commitTx().isEmpty(), "sql should be empty");\n        check("OSIV context still open after commit", a == s1.load(1, "Z", "z@x"), "entity became detached");\n\n        RequestSession s2 = new RequestSession();\n        s2.load(1, "A", "a@x");\n        s2.beginTx();\n        s2.setField(1, "name", "B");\n        s2.setField(1, "email", "b@x");\n        List<String> sql = s2.commitTx();\n        check("only changed columns", sql.equals(List.of("UPDATE row SET name=\'B\', email=\'b@x\' WHERE id=1")), "sql=" + sql);\n        s2.beginTx();\n        check("second commit empty", s2.commitTx().isEmpty(), "sql should be empty");\n\n        RequestSession s3 = new RequestSession();\n        s3.load(1, "A", "a@x");\n        s3.beginTx();\n        s3.setField(1, "name", "B");\n        s3.commitTx();\n        s3.beginTx();\n        s3.setField(1, "name", "C");\n        List<String> sql3 = s3.commitTx();\n        check("changes after commit flushed in tx2", sql3.equals(List.of("UPDATE row SET name=\'C\' WHERE id=1")), "sql=" + sql3);\n        check("tx2 only changed name", !sql3.get(0).contains("email"), "unexpected email update");\n\n        RequestSession s4 = new RequestSession();\n        Row a4 = s4.load(1, "A", "a@x");\n        s4.beginTx();\n        s4.setField(1, "name", "B");\n        s4.commitTx();\n        s4.setField(1, "name", "C");\n        s4.closeRequest();\n        s4.beginTx();\n        List<String> sql4 = s4.commitTx();\n        check("closeRequest without tx does not flush", sql4.isEmpty(), "sql=" + sql4);\n        check("entity detached after closeRequest", s4.load(1, "X", "x@x") != a4, "still managed");\n\n        RequestSession s5 = new RequestSession();\n        s5.load(1, "A", "a@x");\n        s5.beginTx();\n        s5.detach(1);\n        s5.setField(1, "name", "D");\n        check("detached entity not flushed", s5.commitTx().isEmpty(), "detached still flushed");\n\n        RequestSession s6 = new RequestSession();\n        s6.load(1, "A", "a@x");\n        s6.beginTx();\n        s6.setField(1, "name", "X");\n        s6.rollbackTx();\n        List<String> sql6 = s6.commitTx(); check("rollback restores and no update", sql6.isEmpty(), "sql=" + sql6);\n        check("value restored after rollback", "A".equals(s6.load(1, "Z", "z@x").name), "name=" + s6.load(1, "Z", "z@x").name);\n\n        RequestSession s7 = new RequestSession();\n        s7.load(1, "A", "a@x");\n        s7.setReadOnly(true);\n        s7.beginTx();\n        s7.setField(1, "email", "r@x");\n        check("readOnly transaction no update", s7.commitTx().isEmpty(), "sql should be empty");\n\n        RequestSession s8 = new RequestSession();\n        s8.load(1, "A", "a@x");\n        s8.load(2, "B", "b@x");\n        s8.beginTx();\n        s8.setField(1, "name", "A2");\n        s8.setField(2, "email", "b2@x");\n        List<String> sql8 = s8.commitTx();\n        check("per entity updates", sql8.equals(List.of("UPDATE row SET name=\'A2\' WHERE id=1", "UPDATE row SET email=\'b2@x\' WHERE id=2")), "sql=" + sql8);\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'class Row { long id; String name; String email; Row(long i,String n,String e){id=i;name=n;email=e;} }\nclass RequestSession {\n    Map<Long,Row> managed = new LinkedHashMap<>();\n    Map<Long,Map<String,String>> snapshot = new HashMap<>();\n    Map<Long,Set<String>> dirty = new HashMap<>();\n    int txDepth = 0;\n    boolean readOnly = false;\n\n    Row load(long id,String name,String email){\n        Row r = managed.get(id);\n        if (r != null) return r;\n        r = new Row(id, name, email);\n        managed.put(id, r);\n        Map<String,String> s = new HashMap<>();\n        s.put("name", name); s.put("email", email);\n        snapshot.put(id, s);\n        dirty.put(id, new LinkedHashSet<>());\n        return r;\n    }\n\n    void setField(long id,String field,String value){\n        if (readOnly) return;\n        Row r = managed.get(id);\n        if (r == null) return;\n        if (field.equals("name")) r.name = value;\n        else if (field.equals("email")) r.email = value;\n        else return;\n        dirty.get(id).add(field);\n    }\n\n    List<String> commitTx(){\n        if (txDepth == 0) throw new IllegalStateException("khong co transaction");\n        List<String> sql = new ArrayList<>();\n        for (Row r : managed.values()) {\n            Set<String> d = dirty.get(r.id);\n            if (d == null || d.isEmpty()) continue;\n            List<String> cols = new ArrayList<>();\n            if (d.contains("name")) cols.add("name=\'" + r.name + "\'");\n            if (d.contains("email")) cols.add("email=\'" + r.email + "\'");\n            sql.add("UPDATE row SET " + String.join(", ", cols) + " WHERE id=" + r.id);\n            Map<String,String> s = snapshot.get(r.id);\n            s.put("name", r.name); s.put("email", r.email);\n            d.clear();\n        }\n        txDepth--;\n        return sql;\n    }\n\n    void beginTx(){ txDepth++; }\n    void setReadOnly(boolean value){ readOnly = value; }\
+    void rollbackTx(){\
+        if (txDepth == 0) throw new IllegalStateException("khong co transaction");\n        for (Row r : managed.values()) {\n            Map<String,String> s = snapshot.get(r.id);\n            r.name = s.get("name");\n            r.email = s.get("email");\n            dirty.get(r.id).clear();\n        }\n        \
+    }\
+\
+    void detach(long id){\n        managed.remove(id);\n        snapshot.remove(id);\n        dirty.remove(id);\n    }\n\n    void clear(){\n        managed.clear();\n        snapshot.clear();\n        dirty.clear();\n    }\n\n    void closeRequest(){\n        clear();\n    }\n}',
+      hints: [
+        'load: identity map trước; chỉ tạo mới khi chưa có. Snapshot là bản sao name/email, không phải tham chiếu Row.',
+        'commitTx: duyệt managed, chỉ entity có dirty mới sinh SQL; sau SQL cập nhật snapshot và clear dirty, nhưng KHÔNG clear managed (OSIV).',
+        'closeRequest: clear() mà không flush; đây là điểm mất im lặng khi không có transaction mới.',
+        'detach: xoa cả managed/snapshot/dirty; setField sau đó phải bỏ qua vì entity không còn managed.'
+      ],
+      explain: 'Bài tập tách bạch ba thứ hay bị lẫn: (1) identity map/snapshot và dirty checking, (2) vòng đời transaction (commit/rollback), (3) vòng đời request OSIV (context sống qua commit). Lỗi hay gặp: clear managed trong commitTx (sai với OSIV), không cập nhật snapshot sau flush (flush lặp), closeRequest vẫn flush (sai), detach nhưng còn dirty (entity vẫn bị UPDATE), readOnly vẫn sinh SQL. Ở Hibernate thật, OSIV giữ EntityManager suốt request; commit transaction không đóng context; mà không có transaction mới thì không có commit để flush, nên thay đổi có thể không bao giờ ghi. Đo bằng SQL/log, đừng đo bằng "code có gọi set" mà không có transaction.'
+    },
+    {
+      title: 'Không OSIV: commit đóng context, entity sau commit là detached và merge trả instance mới',
+      prompt: 'Cài {{PlainSession}} mô phỏng persistence context **không** OSIV: transaction commit đóng context, mọi entity cũ thành detached. Có DB nội bộ {{db}} map id → name.\n- {{load(id)}}: nếu id đang managed thì trả cùng object; nếu chưa, tạo Row từ {{db}}, đưa vào managed và lưu snapshot.\n- {{commitTx()}}: với mỗi entity managed có name khác snapshot, sinh {{UPDATE row SET name=... WHERE id=...}} và cập nhật {{db}}; sau đó **clear managed/snapshot** (commit đóng context). Trả về SQL.\n- {{merge(Row detached)}}: nếu id đang managed thì copy state từ detached vào entity managed; nếu chưa thì load giá trị hiện tại từ {{db}} (hoặc dùng detached nếu db rỗng), copy state, đưa vào managed/snapshot, và trả về **instance managed mới** (không trả detached).\n\nSửa field trên entity Row là được (package-private).',
+      starter: 'class Row { long id; String name; Row(long i,String n){id=i;name=n;} }\nclass PlainSession {\n    Map<Long,String> db = new HashMap<>();\n    Map<Long,Row> managed = new LinkedHashMap<>();\n    Map<Long,String> snapshot = new HashMap<>();\n\n    Row load(long id){ throw new UnsupportedOperationException("TODO"); }\n    List<String> commitTx(){ throw new UnsupportedOperationException("TODO"); }\n    Row merge(Row detached){ throw new UnsupportedOperationException("TODO"); }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        PlainSession s = new PlainSession();\n        s.db.put(1L, "A");\n        Row a = s.load(1);\n        check("load returns managed instance", a == s.load(1), "khac instance");\n        check("commit with no change empty", s.commitTx().isEmpty(), "sql should be empty");\n        check("commit closes context", s.managed.isEmpty(), "context still open");\n        a.name = "C";\n        check("detached change not flushed", s.commitTx().isEmpty(), "detached still flushed");\n        check("db still old value A", "A".equals(s.db.get(1L)), "db=" + s.db.get(1L));\n        Row merged = s.merge(new Row(1L, "C"));\n        check("merge returns different instance", merged != a, "merged == input");\n        check("merge copied state", "C".equals(merged.name), "merged=" + merged.name);\n        check("merge persists on commit", s.commitTx().equals(List.of("UPDATE row SET name=\'C\' WHERE id=1")), "sql=" + s.commitTx());\n        check("db updated to C", "C".equals(s.db.get(1L)), "db=" + s.db.get(1L));\n        Row reloaded = s.load(1);\n        check("reload reads new DB value", "C".equals(reloaded.name) && reloaded != merged, "reload=" + reloaded.name);\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'class Row { long id; String name; Row(long i,String n){id=i;name=n;} }\nclass PlainSession {\n    Map<Long,String> db = new HashMap<>();\n    Map<Long,Row> managed = new LinkedHashMap<>();\n    Map<Long,String> snapshot = new HashMap<>();\n\n    Row load(long id){\n        Row r = managed.get(id);\n        if (r != null) return r;\n        r = new Row(id, db.get(id));\n        managed.put(id, r);\n        snapshot.put(id, r.name);\n        return r;\n    }\n\n    List<String> commitTx(){\n        List<String> sql = new ArrayList<>();\n        for (Row r : managed.values()) {\n            String old = snapshot.get(r.id);\n            if (!Objects.equals(old, r.name)) {\n                sql.add("UPDATE row SET name=\'" + r.name + "\' WHERE id=" + r.id);\n                db.put(r.id, r.name);\n                snapshot.put(r.id, r.name);\n            }\n        }\n        managed.clear();\n        snapshot.clear();\n        return sql;\n    }\n\n    Row merge(Row detached){\n        Row existing = managed.get(detached.id);\n        if (existing == null) {\n            String current = db.get(detached.id);\n            existing = new Row(detached.id, current == null ? detached.name : current);\n            managed.put(existing.id, existing);\n            snapshot.put(existing.id, existing.name);\n        }\n        existing.name = detached.name;\
+        return existing;\n    }\n}',
+      hints: [
+        'commitTx: sinh UPDATE cho entity managed khác snapshot, cập nhật db và snapshot, rồi clear managed/snapshot (commit đóng context).',
+        'merge: nếu đã managed thì copy state vào entity đó; nếu chưa thì tạo/nạp từ db, copy, trả instance managed.',
+        'Sau commit, entity cũ là detached; sửa nó không được commitTx thấy. Phải dùng instance trả về của merge hoặc load lại.',
+        'load sau commit phải đọc từ db, không phải object cũ.'
+      ],
+      explain: 'Bài tập cho thấy sự khác biệt căn bản: không OSIV thì commit transaction đóng persistence context, entity cũ thành detached; sửa field sau commit không sinh SQL. {{merge}} trả về instance managed mới (không phải input), nên phải dùng biến trả về. Ở Spring Data, {{save()}} trên entity detached thường gọi merge và trả instance managed; nếu code sửa object input thay vì instance trả về, thay đổi có thể không flush. Đây là lý do không nên trả entity ra khỏi service rồi sửa ở controller; hãy map DTO trong transaction hoặc load lại/save rõ ràng.'
+    }
+  ],
+  check: [
+    {
+      q: 'OSIV bật, transaction #1 commit xong, entity vẫn managed; bạn sửa nó rồi bắt đầu transaction #2. Câu UPDATE được sinh ở đâu?',
+      options: [
+        'Trong transaction #2 khi commit',
+        'Trong transaction #1 ngay lúc commit',
+        'Không bao giờ, vì OSIV không dirty checking',
+        'Khi đóng request dù không có transaction'
+      ],
+      answer: 0,
+      explain: 'OSIV giữ EntityManager/persistence context suốt request nên entity vẫn managed sau commit #1. Dirty checking/flush chạy khi transaction #2 commit (hoặc flush được kích hoạt), không phải lúc #1 commit. Câu "khi đóng request" sai vì đóng EntityManager không transaction thường không flush.'
+    },
+    {
+      q: 'Sau khi sửa entity managed trong OSIV, bạn không mở transaction mới và đóng request. Điều gì thường xảy ra?',
+      options: [
+        'UPDATE được ghi ngay lập tức',
+        'Thay đổi có thể không bao giờ được flush và mất im lặng',
+        'Bắt buộc ném exception',
+        'Toàn bộ database rollback'
+      ],
+      answer: 1,
+      explain: 'Flush/commit gắn với transaction. Nếu không có transaction nào và không có query/lazy load kích hoạt flush, đóng EntityManager không transaction không gửi SQL; thay đổi có thể mất. Một query có thể làm flush trước (FlushMode AUTO) trong một số cấu hình, nên không nên dựa vào may rủi.'
+    },
+    {
+      q: 'Vì sao @Transactional(readOnly = true) hữu ích cho endpoint chỉ đọc?',
+      options: [
+        'Nó tự nạp lazy associations',
+        'Nó giúp Hibernate bỏ snapshot/dirty checking và không flush thay đổi, giảm RAM/CPU',
+        'Nó mở transaction dài hơn để đọc nhanh hơn',
+        'Nó tắt OSIV'
+      ],
+      answer: 1,
+      explain: 'Read-only báo Hibernate không theo dõi thay đổi, bỏ snapshot/dirty checking và không flush; phù hợp endpoint chỉ đọc. Nó không nạp lazy, không tắt OSIV và không thay thế DTO projection.'
+    },
+    {
+      q: 'Entity detached sau commit, bạn sửa field rồi mở transaction #2 và commit với entity đó. Điều gì xảy ra?',
+      options: [
+        'UPDATE được ghi',
+        'Không có UPDATE vì detached; cần load lại hoặc merge và dùng instance managed trả về',
+        'Ném EntityExistsException',
+        'Ném deadlock'
+      ],
+      answer: 1,
+      explain: 'Detached không nằm trong persistence context nên dirty checking không thấy nó; setter chỉ đổi RAM. merge tìm/nạp instance managed, copy state, trả instance managed; nếu code vẫn sửa object cũ thì không flush.'
+    }
+  ],
+  related: ['jpa-003', 'jpa-022', 'jpa-018'],
+  tags: ['OSIV', 'open-in-view', 'persistence context', 'transaction boundary', 'dirty checking', 'detach', 'readOnly']
+  },
+  {
+  id: 'lesson-jpa-042',
+  track: 'jpa',
+  order: 42,
+  title: 'Dirty checking so sánh từng field và sinh UPDATE chỉ cột đổi (với @DynamicUpdate)',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu Hibernate so sánh entity hiện tại với snapshot theo từng property, không phải so sánh toàn object',
+    'Biết mặc định Hibernate sinh UPDATE tất cả cột (không chỉ cột đổi), và @DynamicUpdate làm gì',
+    'Mô phỏng persistence context nhỏ: load → set field → flush sinh UPDATE chỉ các cột dirty',
+    'Phân biệt dirty checking field-level với việc đánh dấu entity "bẩn" mức object'
+  ],
+  body: `**Tóm tắt:** Khi Hibernate flush một entity managed, nó không ghi câu UPDATE cho toàn bộ entity một cách mù lûn. Thay vào đó, persistence context giữ một snapshot (bản sao giá trị field lúc nạp), và khi flush nó so sánh từng property của entity hiện tại với snapshot. Chỉ property nào khác mới được đưa vào mệnh đề SET của câu UPDATE. Mặc định Hibernate vẫn có thể liệt kê tất cả cột trong SET (giá trị không đổi được gán lại giá trị cũ), trừ khi dùng {{@DynamicUpdate}} thì chỉ ghi các cột thực sự thay đổi. Việc hiểu cơ chế này giải thích tại sao chỉ sửa một field vẫn có thể sinh UPDATE nhiều cột, và tại sao @DynamicUpdate giúp giảm kích thước redo log và tránh trigger/update cột không cần thiết.
+
+### Ôn từ gốc: persistence context, snapshot, managed
+Trong JPA/Hibernate, persistence context là "bàn làm việc" của một transaction ({{EntityManager}} trong JPA chuẩn, {{Session}} trong Hibernate). Khi bạn gọi {{em.find(Order.class, 1L)}}, Hibernate:
+1. Truy vấn DB, tạo đối tượng {{Order}} Java từ kết quả.
+2. Đưa đối tượng vào identity map (map id → entity) trong persistence context — entity này trở thành **managed** (được quản lý).
+3. Chụp một **snapshot**: bản sao giá trị mọi field tại thời điểm nạp, cất riêng trong context.
+
+Entity managed có đặc điểm: bạn sửa field bằng setter, không cần gọi save() hay update(), cuối transaction Hibernate tự phát hiện và ghi xuống DB. Quá trình phát hiện "field nào đã đổi" gọi là **dirty checking**.
+
+Snapshot là mốc so sánh. Nếu bạn không đổi field nào, entity không dirty, Hibernate không sinh UPDATE. Nếu bạn đổi một field, chỉ field đó mới được coi là dirty.
+
+### Dirty checking theo từng field, không phải theo object
+Một hiểu lầm phổ biến là: "entity đã đổi thì Hibernate sinh UPDATE cho tất cả cột của nó". Sự thật là kỹ hơn: Hibernate so sánh **từng property** với snapshot tương ứng, và chỉ property nào khác mới được đánh dấu dirty.
+
+~~~flow
+title: Dirty checking từng field khi flush
+dir: TB
+load[Nạp entity, chụp snapshot mọi field] -> edit[Sửa field A bằng setter]
+edit -> flush[Flush / commit]
+flush -> cmp[So sánh từng field với snapshot]
+cmp -> dirtyA{Field A khác snapshot}
+cmp -> dirtyB{Field B khác snapshot}
+dirtyA -> setA[Đưa cột A vào SET của UPDATE] : có
+dirtyA -> skipA[Bỏ cột A] : không
+dirtyB -> setB[Đưa cột B vào SET của UPDATE] : có
+dirtyB -> skipB[Bỏ cột B] : không
+setA -> sql[Sinh UPDATE ... SET A=?, B=? ...]
+skipB -> sql
+~~~
+
+Ví dụ cụ thể: entity {{Account}} có các cột id, balance, status, lastUpdated. Snapshot lúc nạp: balance=1000, status=ACTIVE, lastUpdated='2024-01-01'. Bạn chỉ gọi {{setStatus("CLOSED")}}. Khi flush, Hibernate so sánh:
+- balance: 1000 == 1000 → không dirty, không đưa vào SET
+- status: CLOSED != ACTIVE → dirty, đưa vào SET
+- lastUpdated: '2024-01-01' == '2024-01-01' → không dirty, không đưa vào SET
+
+Câu UPDATE sinh ra chỉ có cột status (hoặc tất cả cột nếu không dùng @DynamicUpdate — xem dưới).
+
+### Mặc định: Hibernate có thể liệt kê tất cả cột trong SET
+Đây là điểm ngạc nhiên: mặc định (không có {{@DynamicUpdate}}), Hibernate thường sinh câu UPDATE liệt kê **tất cả cột** của entity trong mệnh đề SET, kể cả cột không đổi. Giá trị của cột không đổi được gán lại giá trị cũ của nó. Vậy với ví dụ trên, câu SQL có thể là:
+
+~~~sql
+UPDATE account
+SET balance = 1000, status = 'CLOSED', last_updated = '2024-01-01'
+WHERE id = 1
+~~~
+
+balance và last_updated bị gán lại giá trị cũ. Điều này thường không gây sai dữ liệu, nhưng có hệ quả:
+- Câu UPDATE dài hơn, gửi nhiều dữ liệu hơn qua mạng.
+- Các cột không đổi vẫn được ghi lại trong redo log / binlog của database, làm tăng dung lượng log và chi phí ghi.
+- Nếu có trigger trên bảng, trigger sẽ kích hoạt cho mọi cột được liệt kê trong SET, kể cả cột giá trị không đổi.
+- Một số database tối ưu "cột không đổi thì không ghi", nhưng không phải tất cả, và không nên phụ thuộc vào điều này.
+
+### @DynamicUpdate: chỉ ghi cột thật sự đổi
+{{@DynamicUpdate}} là annotation cấp entity (Hibernate-specific, thường dùng cùng JPA). Khi bật, Hibernate theo dõi chính xác field nào đã đổi so với snapshot và **chỉ đưa các cột đó vào SET** của câu UPDATE.
+
+~~~java
+@Entity
+@DynamicUpdate
+public class Account {
+    @Id private Long id;
+    private Long balance;
+    private String status;
+    private LocalDateTime lastUpdated;
+    // getters/setters
+}
+~~~
+
+Với entity trên, chỉ đổi status thì câu UPDATE trở thành:
+
+~~~sql
+UPDATE account
+SET status = 'CLOSED'
+WHERE id = 1
+~~~
+
+balance và last_updated bị loại khỏi SET. Lợi ích: câu UPDATE ngắn hơn, ít dữ liệu gửi đi, ít redo log, tránh kích hoạt trigger không cần thiết. Đánh đổi: Hibernate phải duy trì snapshot và so sánh từng field (đã làm cho dirty checking bình thường, nhưng @DynamicUpdate thêm chi phí lập kế hoạch câu SQL động), và một số provider/JPA implementation có thể không hỗ trợ.
+
+### Trường hợp đặc biệt: giá trị null và bằng nhau
+Dirty checking so sánh bằng phương thức {{equals}} của kiểu field (hoặc so sánh == cho kiểu nguyên thủy-wrapper). Hai điểm cần lưu ý:
+- Nếu field cũ là null và bạn set thành null (cùng null), {{Objects.equals(null, null)}} là true → không dirty.
+- Nếu field cũ là "ABC" và bạn set thành "ABC" (chuỗi bằng nhau theo {{equals}}), không dirty.
+- Nếu bạn set lại giá trị cũ bằng một đối tượng mới nhưng {{equals}} trả về true (ví dụ Integer 100 vs Integer 100 qua autoboxing), cũng không dirty.
+
+Tức là dirty checking không dựa trên "bạn có gọi setter hay không", mà dựa trên "giá trị mới khác giá trị snapshot hay không".
+
+### Ví dụ đời thực: bảng báo cáo với cột last_updated
+Một bảng {{order_report}} có 20 cột, trong đó {{last_updated}} được cập nhật bởi trigger database mỗi khi dòng thay đổi. Service chỉ sửa cột {{status}} từ PENDING sang SHIPPED. Mặc định Hibernate sinh UPDATE liệt kê cả 20 cột, trong đó {{last_updated}} nhận giá trị cũ (gán lại nhẹ nhàng) nhưng trigger database vẫn có thể cháy vì câu UPDATE chạm vào dòng. Việc bật {{@DynamicUpdate}} trên entity giúp câu UPDATE chỉ có cột status, giảm kích thước redo log và tránh trigger irrelevant. Trên hệ thống ghi hàng nghìn dòng/giây, giảm mỗi câu UPDATE vài KB cũng tiết kiệm rõ rệt I/O và dung lượng log.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi "Hibernate sinh UPDATE thế nào khi bạn sửa một field trên entity managed?", tôi sẽ trả lời: Persistence context giữ snapshot của mọi field lúc entity được nạp. Khi flush/commit, Hibernate so sánh từng property hiện tại với snapshot; chỉ property nào khác (theo equals) mới được đánh dấu dirty và đưa vào mệnh đề SET. Mặc định Hibernate thường liệt kê tất cả cột trong SET (gán lại giá trị cũ cho cột không đổi), trừ khi dùng @DynamicUpdate thì chỉ ghi cột thật sự thay đổi. Điều này quan trọng vì ảnh hưởng kích thước câu SQL, redo log, và có thể kích hoạt trigger database. Tôi cũng nhấn mạnh dirty checking dựa trên giá trị bằng nhau (equals), không dựa trên việc có gọi setter hay không.
+
+> Senior tip: @DynamicUpdate giảm kích thước câu UPDATE nhưng không miễn phí — Hibernate phải so sánh từng field và xây dựng câu SQL động. Đối với entity ít cột và ít sửa, lợi ích bé nhéo; đối với entity nhiều cột, ít field đổi, và bảng có trigger, thì đáng dùng. Luôn đo bằng log SQL thực tế trước khi quyết định.
+
+### Liên hệ phỏng vấn
+1. **"Hibernate biết field nào đã đổi để sinh UPDATE?"** — Nó giữ snapshot (bản sao field lúc nạp) trong persistence context. Khi flush, so sánh từng property hiện tại với snapshot; khác thì dirty.
+2. **"Mặc định Hibernate UPDATE tất cả cột hay chỉ cột đổi?"** — Thường là tất cả cột (gán lại giá trị cũ), trừ khi dùng @DynamicUpdate thì chỉ ghi cột thật sự thay đổi.
+3. **"@DynamicUpdate giúp gì và đánh đổi là gì?"** — Chỉ đưa cột dirty vào SET, ngắn gọn hơn, ít redo log/trigger. Đánh đổi là chi phí so sánh từng field và câu SQL động, và không phải provider JPA nào cũng hỗ trợ.
+4. **"Dirty checking dựa trên gì — việc gọi setter hay giá trị thực sự đổi?"** — Dựa trên giá trị thực sự đổi (so sánh equals với snapshot), không dựa trên việc có gọi setter hay không. Gán lại giá trị cũ không coi là dirty.
+
+Bài tập dưới đây mô phỏng persistence context nhỏ với snapshot từng field và sinh UPDATE chỉ cho cột dirty, kèm tùy chọn bật-tắt @DynamicUpdate.`,
+  exercises: [{
+    title: 'MiniDirtyContext: snapshot từng field, sinh UPDATE chỉ cột đổi',
+    prompt: `Viết lớp {{MiniDirtyContext}} mô phỏng persistence context thu nhỏ cho entity {{Row}} (id, name, email, status). Yêu cầu:
+
+- {{Row(long id, String name, String email, String status)}}: class dữ liệu, getter/setter cho name, email, status.
+- {{MiniDirtyContext(boolean dynamicUpdate)}}: constructor, tham số {{dynamicUpdate}} chỉ định có bật @DynamicUpdate hay không.
+- {{load(long id, String name, String email, String status)}}: nếu id đã trong identity map thì trả cùng object (không cập nhật giá trị mới truyền vào); nếu chưa thì tạo Row, đưa vào managed, lưu snapshot (bản sao 3 field).
+- {{setName(long id, String name)}} / {{setEmail(...)/setStatus(...)}}: nếu entity đang managed thì đổi field và đánh dấu field đó dirty; nếu không managed thì bỏ qua.
+- {{flush()}}: duyệt managed, đối chiếu từng field với snapshot.
+  - Nếu {{dynamicUpdate}} = false: sinh UPDATE với **tất cả 3 cột** (name, email, status) cho mỗi entity có ít nhất một field khác snapshot, cập nhật snapshot sau khi sinh.
+  - Nếu {{dynamicUpdate}} = true: sinh UPDATE với **chỉ những cột có giá trị khác snapshot**, theo thứ tự name, email, status; nếu không có cột nào đổi thì không sinh SQL; cập nhật snapshot sau khi sinh.
+  - Định dạng SQL: "UPDATE row SET name='...', email='...', status='...' WHERE id=..." (dynamicUpdate=false) hoặc chỉ cột đổi (dynamicUpdate=true).
+- {{getSnapshot(long id, String field)}}: trả giá trị snapshot của field (dùng để test kiểm tra snapshot được cập nhật sau flush).
+
+Test sẽ kiểm tra: flush với dynamicUpdate=false sinh tất cả cột, flush với dynamicUpdate=true sinh chỉ cột đổi, flush lần hai không sinh SQL (snapshot đã mới), load trả cùng instance (identity map), setField trên entity không managed bị bỏ qua.`,
+    starter: `class Row {
+    private long id;
+    private String name;
+    private String email;
+    private String status;
+
+    Row(long id, String name, String email, String status) {
+        this.id = id;
+        this.name = name;
+        this.email = email;
+        this.status = status;
+    }
+
+    long getId() { return id; }
+    String getName() { return name; }
+    String getEmail() { return email; }
+    String getStatus() { return status; }
+    void setName(String name) { this.name = name; }
+    void setEmail(String email) { this.email = email; }
+    void setStatus(String status) { this.status = status; }
+}
+
+class MiniDirtyContext {
+    private final boolean dynamicUpdate;
+    private final java.util.Map<Long, Row> managed = new java.util.LinkedHashMap<>();
+    private final java.util.Map<Long, java.util.Map<String, String>> snapshot = new java.util.HashMap<>();
+    private final java.util.Map<Long, java.util.Set<String>> dirty = new java.util.HashMap<>();
+
+    MiniDirtyContext(boolean dynamicUpdate) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Row load(long id, String name, String email, String status) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void setName(long id, String name) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void setEmail(long id, String email) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void setStatus(long id, String status) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    java.util.List<String> flush() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String getSnapshot(long id, String field) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        MiniDirtyContext ctx = new MiniDirtyContext(false);\n        ctx.load(1, "A", "a@x", "PENDING");\n        ctx.setStatus(1, "SHIPPED");\n        java.util.List<String> sql = ctx.flush();\n        check("default: all 3 columns in UPDATE", sql.size() == 1 && sql.get(0).contains("name=\'A\'") && sql.get(0).contains("email=\'a@x\'") && sql.get(0).contains("status=\'SHIPPED\'"), "sql=" + sql);\n        check("default: snapshot updated after flush", "SHIPPED".equals(ctx.getSnapshot(1, "status")) && "A".equals(ctx.getSnapshot(1, "name")), "snapshot not updated");\n        check("default: second flush empty (snapshot fresh)", ctx.flush().isEmpty(), "second flush should be empty");\n\n        MiniDirtyContext ctx2 = new MiniDirtyContext(true);\n        ctx2.load(2, "B", "b@x", "PENDING");\n        ctx2.setEmail(2, "b2@x");\n        java.util.List<String> sql2 = ctx2.flush();\n        check("dynamicUpdate: only email column", sql2.size() == 1 && sql2.get(0).contains("email=\'b2@x\'") && !sql2.get(0).contains("name="), "sql=" + sql2);\n        check("dynamicUpdate: snapshot updated", "b2@x".equals(ctx2.getSnapshot(2, "email")) && "B".equals(ctx2.getSnapshot(2, "name")), "snapshot not updated");\n\n        MiniDirtyContext ctx3 = new MiniDirtyContext(true);\n        ctx3.load(3, "C", "c@x", "PENDING");\n        java.util.List<String> sql3 = ctx3.flush();\n        check("dynamicUpdate: no change means no SQL", sql3.isEmpty(), "no dirty field should produce empty SQL");\n\n        MiniDirtyContext ctx4 = new MiniDirtyContext(false);\n        ctx4.load(4, "D", "d@x", "PENDING");\n        Row r = ctx4.load(4, "X", "x@x", "X");\n        check("identity map: same instance returned", r == ctx4.load(4, "Y", "y@x", "Y"), "load should return same instance");\n        check("identity map: keeps first values", "D".equals(r.getName()), "name should stay D");\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+    reference: 'class Row {\n    private long id;\n    private String name;\n    private String email;\n    private String status;\n\n    Row(long id, String name, String email, String status) {\n        this.id = id;\n        this.name = name;\n        this.email = email;\n        this.status = status;\n    }\n\n    long getId() { return id; }\n    String getName() { return name; }\n    String getEmail() { return email; }\n    String getStatus() { return status; }\n    void setName(String name) { this.name = name; }\n    void setEmail(String email) { this.email = email; }\n    void setStatus(String status) { this.status = status; }\n}\n\nclass MiniDirtyContext {\n    private final boolean dynamicUpdate;\n    private final java.util.Map<Long, Row> managed = new java.util.LinkedHashMap<>();\n    private final java.util.Map<Long, java.util.Map<String, String>> snapshot = new java.util.HashMap<>();\n    private final java.util.Map<Long, java.util.Set<String>> dirty = new java.util.HashMap<>();\n\n    MiniDirtyContext(boolean dynamicUpdate) {\n        this.dynamicUpdate = dynamicUpdate;\n    }\n\n    Row load(long id, String name, String email, String status) {\n        Row r = managed.get(id);\n        if (r != null) return r;\n        r = new Row(id, name, email, status);\n        managed.put(id, r);\n        java.util.Map<String, String> s = new java.util.HashMap<>();\n        s.put("name", name);\n        s.put("email", email);\n        s.put("status", status);\n        snapshot.put(id, s);\n        dirty.put(id, new java.util.LinkedHashSet<>());\n        return r;\n    }\n\n    void setName(long id, String name) {\n        Row r = managed.get(id);\n        if (r == null) return;\n        if (!java.util.Objects.equals(name, r.getName())) {\n            r.setName(name);\n            dirty.get(id).add("name");\n        }\n    }\n\n    void setEmail(long id, String email) {\n        Row r = managed.get(id);\n        if (r == null) return;\n        if (!java.util.Objects.equals(email, r.getEmail())) {\n            r.setEmail(email);\n            dirty.get(id).add("email");\n        }\n    }\n\n    void setStatus(long id, String status) {\n        Row r = managed.get(id);\n        if (r == null) return;\n        if (!java.util.Objects.equals(status, r.getStatus())) {\n            r.setStatus(status);\n            dirty.get(id).add("status");\n        }\n    }\n\n    java.util.List<String> flush() {\n        java.util.List<String> sql = new java.util.ArrayList<>();\n        String[] columns = {"name", "email", "status"};\n        for (Row r : managed.values()) {\n            java.util.Set<String> d = dirty.get(r.getId());\n            if (d == null || d.isEmpty()) continue;\n            java.util.Map<String, String> s = snapshot.get(r.getId());\n            java.util.List<String> cols = new java.util.ArrayList<>();\n            for (String col : columns) {\n                if (dynamicUpdate && !d.contains(col)) continue;\n                String current = switch (col) {\n                    case "name" -> r.getName();\n                    case "email" -> r.getEmail();\n                    case "status" -> r.getStatus();\n                    default -> null;\n                };\n                cols.add(col + "=\'" + current + "\'");\n            }\n            if (!cols.isEmpty()) {\n                sql.add("UPDATE row SET " + java.lang.String.join(", ", cols) + " WHERE id=" + r.getId());\n                s.put("name", r.getName());\n                s.put("email", r.getEmail());\n                s.put("status", r.getStatus());\n                d.clear();\n            }\n        }\n        return sql;\n    }\n\n    String getSnapshot(long id, String field) {\n        java.util.Map<String, String> s = snapshot.get(id);\n        return s == null ? null : s.get(field);\n    }\n}',
+    hints: [
+        'Snapshot là bản sao giá trị 3 field, không phải tham chiếu đến Row.',
+        'setName/setEmail/setStatus chỉ đánh dấu dirty nếu giá trị mới khác giá trị hiện tại (Objects.equals).',
+        'flush với dynamicUpdate=false liệt kê tất cả 3 cột; với true chỉ liệt kê cột có trong dirty set.',
+        'Sau sinh UPDATE, cập nhật snapshot và xóa dirty set của entity đó.'
+    ],
+    explain: `Bài tập mô phỏng ba ý chính: (1) persistence context giữ snapshot và identity map, load trả cùng instance cho cùng id; (2) dirty checking so sánh từng field với snapshot, chỉ field khác mới được đánh dấu dirty; (3) flush sinh UPDATE, với dynamicUpdate=false ghi tất cả cột của entity dirty, với true chỉ ghi cột dirty. Lỗi hay gặp: quên cập nhật snapshot sau flush (flush lặp lại vẫn sinh SQL), không dùng Objects.equals khi so sánh field (gán lại giá trị cũ vẫn bị coi là dirty), và clear identity map trong flush (sai — persistence context không xóa entity sau flush). Ở Hibernate thật, @DynamicUpdate cũng có hành vi tương tự: chỉ đưa cột dirty vào SET của câu UPDATE.`,
+  },
+],
+  check: [
+    {
+      q: 'Khi flush một entity managed đã sửa một field, Hibernate sinh UPDATE theo cách nào?',
+      options: [
+        'Luôn liệt kê tất cả cột trong SET, gán lại giá trị cũ cho cột không đổi',
+        'Chỉ liệt kê cột đã đổi trong SET',
+        'Không sinh UPDATE nếu entity đã được nạp qua find()',
+        'Sinh DELETE rồi INSERT lại toàn bộ dòng'
+      ],
+      answer: 0,
+      explain: 'Mặc định Hibernate thường liệt kê tất cả cột trong SET (gán lại giá trị cũ cho cột không đổi). Chỉ khi dùng @DynamicUpdate thì mới chỉ liệt kê cột thực sự thay đổi.'
+    },
+    {
+      q: '@DynamicUpdate có tác dụng gì khi flush entity đã đổi?',
+      options: [
+        'Tự động cài giá trị null cho cột không đổi',
+        'Chỉ đưa cột thực sự thay đổi vào mệnh đề SET của câu UPDATE',
+        'Bật caching gần đúng cho entity',
+        'Tự động sinh câu DELETE trước khi UPDATE'
+      ],
+      answer: 1,
+      explain: '@DynamicUpdate báo Hibernate chỉ đưa các cột dirty (giá trị khác snapshot) vào SET của câu UPDATE, giúp câu SQL ngắn hơn và ít ghi redo log hơn.'
+    },
+    {
+      q: 'Dirty checking trong Hibernate dựa trên điều gì để quyết định field nào đã đổi?',
+      options: [
+        'Việc có gọi setter trên entity hay không',
+        'So sánh giá trị field hiện tại với snapshot theo equals',
+        'So sánh tham chiếu object (==)',
+        'Luôn coi toàn bộ entity là dirty sau khi nạp'
+      ],
+      answer: 1,
+      explain: 'Hibernate so sánh từng property hiện tại với bản sao snapshot lúc nạp; khác theo equals thì mới dirty. Gán lại giá trị cũ không coi là dirty.'
+    }
+  ],
+  related: ['jpa-001', 'jpa-003', 'jpa-011'],
+  tags: ['dirty checking', 'snapshot', '@DynamicUpdate', 'UPDATE column', 'persistence context']
+},
+{
+  id: 'lesson-jpa-043',
+  track: 'jpa',
+  order: 43,
+  title: 'Optimistic locking với @Version: hai transaction, xung đột và retry',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Mô phỏng hoàn chỉnh hai transaction cùng đọc và ghi cùng một bản ghi có @Version',
+    'Hiểu tại sao transaction thứ nhất commit thành công, transaction thứ hai nhận xung đột khi dùng cùng version cũ',
+    'Viết vòng retry đọc lại phiên bản mới, tính toán lại, và ghi lại cho đến khi thành công',
+    'Phân biệt optimistic locking (kiểm tra version lúc flush) với pessimistic locking (khóa hàng ngay khi đọc)'
+  ],
+  body: `**Tóm tắt:** Optimistic locking với {{@Version}} không khóa hàng khi đọc, mà kiểm tra version lúc ghi. Hai transaction cùng đọc một bản ghi (version 5), transaction A ghi trước (version thành 6), transaction B mang điều kiện version=5 lên ghi thì nhận 0 hàng khớp → xung đột lạc quan. B phải **retry**: đọc lại bản ghi (số dư mới, version 6), tính toán lại trên dữ liệu mới, rồi ghi lại với điều kiện version=6. Vòng retry này lặp cho đến khi thành công hoặc bỏ sau số lần nhất định. Đây là mô hình "đọc–tính–ghi, nếu conflict thì đọc lại và tính lại", khác hẳn với pessimistic locking khóa hàng ngay từ khi đọc.
+
+### Ôn từ gốc: @Version và câu UPDATE có điều kiện
+Khi một entity có trường {{@Version}}, Hibernate cộng thêm cột version vào bảng. Mỗi lần đọc, ứng dụng nhớ version hiện tại. Mỗi lần ghi, Hibernate sinh câu:
+
+~~~sql
+UPDATE account
+SET balance = 70, version = 6
+WHERE id = 1 AND version = 5
+~~~
+
+Mệnh đề {{WHERE version = 5}} là chìa khóa: nếu version trong DB vẫn là 5 (không ai đụng từ lúc đọc), câu khớp một hàng, commit thành công, version tăng lên 6. Nếu có người ghi trước, version trong DB đã thành 6, điều kiện {{version = 5}} không khớp → 0 hàng ảnh hưởng → Hibernate ném {{OptimisticLockException}}.
+
+~~~flow
+title: Optimistic locking flush kèm điều kiện version
+dir: TB
+read[Đọc bản ghi, nhớ version v] -> calc[Tính toán trên dữ liệu đã đọc] -> upd[UPDATE SET ... WHERE id=? AND version=v]
+upd -> hit{Một hàng khớp không}
+hit -> ok[Commit: version tăng lên] : có
+hit -> err[0 hàng: OptimisticLockException] : không
+err -> retry[Đọc lại version mới, tính toán lại] : nếu có vòng retry
+retry -> upd
+~~~
+
+### Tại sao không khóa hàng khi đọc
+Đây là ý cốt lõi của "optimistic" (lạc quan): giả sử xung đột hiếm, nên không cần khóa cửa ngay từ đầu. Hai transaction có cùng lúc đọc cùng một hàng, không ai chờ ai. Chỉ khi một trong hai cố ghi, cơ chế kiểm tra version mới phát hiện xem có ai đã đổi hay không. Nếu xung đột thực sự hiếm, hầu hết lần ghi đều thành công mà không chi phí khóa hàng. Nếu xung đột thường, chi phí retry có thể cao, và lúc này nên cân nh pessimistic locking.
+
+### Hai transaction cùng cập nhật: từng bước
+Giả sử bảng {{account}}: id=1, balance=100, version=5.
+
+**Transaction A (trừ 30):**
+1. Đọc account id=1: balance=100, version=5.
+2. Tính toán: 100 - 30 = 70.
+3. Ghi: {{UPDATE account SET balance=70, version=6 WHERE id=1 AND version=5}}.
+4. Version trong DB là 5 → khớp 1 hàng → commit thành công. DB giờ: balance=70, version=6.
+
+**Transaction B (trừ 40), bắt đầu cùng lúc với A:**
+1. Đọc account id=1: balance=100, version=5 (cùng mốc với A).
+2. Tính toán: 100 - 40 = 60 (dựa trên số liệu cũ).
+3. Ghi: {{UPDATE account SET balance=60, version=6 WHERE id=1 AND version=5}}.
+4. Version trong DB giờ là 6 (do A vừa ghi) → điều kiện {{version=5}} không khớp → 0 hàng → OptimisticLockException.
+
+**Transaction B retry:**
+1. Đọc lại account id=1: balance=70, version=6 (số liệu mới nhất).
+2. Tính toán lại: 70 - 40 = 30.
+3. Ghi: {{UPDATE account SET balance=30, version=7 WHERE id=1 AND version=6}}.
+4. Version trong DB là 6 → khớp 1 hàng → commit thành công. DB giờ: balance=30, version=7.
+
+Kết quả cuối: balance=30, cả hai phép trừ đều được áp dụng đúng. Nếu không có retry, số dư sẽ là 60 (phép trừ của A bị B đè mất) — đó là lost update.
+
+### Vòng retry ở mức ứng dụng
+Vòng retry không phải là Verantwort của Hibernate tự động làm. Hibernate chỉ ném {{OptimisticLockException}}; ứng dụng mới quyết định retry hay không. Một mẫu retry đơn giản:
+
+~~~java
+int maxRetry = 3;
+for (int attempt = 0; attempt < maxRetry; attempt++) {
+    try {
+        Account acc = em.find(Account.class, id); // đọc version mới
+        acc.setBalance(acc.getBalance() - amount); // tính toán trên số liệu mới
+        em.getTransaction().begin();
+        em.merge(acc);
+        em.getTransaction().commit();
+        break; // thành công, thoát vòng
+    } catch (OptimisticLockException e) {
+        if (attempt == maxRetry - 1) throw e; // hết lần retry, ném lỗi ra ngoài
+        // transaction đã bị đánh dấu rollback-only, bắt đầu transaction mới ở lần sau
+    }
+}
+~~~
+
+Điểm quan trọng: sau khi nhận {{OptimisticLockException}}, transaction hiện tại của Hibernate đã bị đánh dấu **rollback-only**, không thể commit tiếp. Phải bắt đầu transaction mới, đọc lại entity, rồi mới ghi.
+
+### Optimistic vs pessimistic: khi nào chọn cái nào
+| Tình huống | Chọn |
+|---|---|
+| Đọc nhiều, ghi ít, form mở lâu (người dùng suy nghĩ 30 giây trước khi lưu) | {{@Version}} optimistic |
+| Tranh chấp cao trên ít hàng nóng (trừ tồn kho, đặt vé, bộ đếm) | Pessimistic (SELECT FOR UPDATE) |
+| Cần đảm bảo không lost update, chấp nhận retry đôi khi | Optimistic |
+| Không chấp nhận retry, muốn fail nhanh khi tranh chấp | Pessimistic |
+
+Optimistic locking phù hợp khi xung đột thực sự hiếm — chi phí của không khóa hàng rất thấp, và chỉ khi có conflict mới phải retry. Nếu retry quá nhiều, hệ thống sẽ bị "retry storm" (nhiều transaction cùng bị conflict và cùng retry, làm tình huống nặng hơn).
+
+### Ví dụ đời thực: hệ thống đặt ghế phim
+Hệ thống bán vé phim: mỗi suất chiếu có 200 ghế, mỗi ghế là một hàng trong bảng {{seat}} với cột {{@Version}}. Khách A và khách B cùng chọn ghế số 5 vào cùng lúc. Cả hai đều đọc: seat 5, status=AVAILABLE, version=3. A ghi trước: status=BOOKED, version=4, thành công. B ghi với version=3: 0 hàng khớp, nhận {{OptimisticLockException}}. Ứng dụng của B retry: đọc lại seat 5 (status=BOOKED, version=4), thấy ghế đã được đặt, thông báo "ghế đã có người chọn" thay vì liên tục retry. Ở đây retry không ý nghĩa vì dữ liệu gốc đã thay đổi bản chất (ghế không còn trống). Ví dụ này cho thấy: retry chỉ hữu ích khi việc tính toán lại trên số liệu mới vẫn cho kết quả hợp lệ; nếu nghiệp vụ đã không hợp lệ (ghế đã hết), thì phải báo lỗi cho người dùng chứ không retry vô hạn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ giải thích @Version hoạt động bằng câu UPDATE kèm điều kiện WHERE version bằng giá trị đã đọc. Nếu không ai sửa, một hàng khớp và version tăng; nếu có người sửa trước, không hàng nào khớp và nhận OptimisticLockException. Với hai transaction cùng đọc version 5, người ghi trước đẩy version lên 6, người ghi sau mang điều kiện version=5 nhận 0 hàng. Vòng retry là: đọc lại phiên bản mới (version 6), tính toán lại trên số liệu mới, ghi lại với điều kiện version=6. Tôi nhấn mạnh Hibernate không tự retry — ứng dụng mới bắt exception, bắt đầu transaction mới, đọc lại, và ghi lại. Optimistic locking phù hợp khi xung đột hiếm; nếu tranh chấp cao nên cân nh pessimistic locking hoặc thiết kế lại để tránh cập nhật đồng thời cùng một hàng.
+
+> Senior tip: Không bao giờ để vòng retry chạy vô hạn. Giới hạn số lần retry (ví dụ 3–5), và nếu hết lần vẫn conflict, báo lỗi cho người dùng hoặc chuyển sang xử lý thủ công. Ngoài ra, sau OptimisticLockException transaction cũ đã rollback-only, phải bắt đầu transaction mới để retry — không thể commit transaction cũ tiếp.
+
+### Liên hệ phỏng vấn
+1. **"Hai transaction cùng đọc version=5, ai ghi trước thì sao, ai ghi sau thì sao?"** — Người ghi trước: WHERE version=5 khớp, commit thành công, version thành 6. Người ghi sau: WHERE version=5 không khớp (DB đã là 6), 0 hàng, nhận OptimisticLockException.
+2. **"Vòng retry làm gì sau khi nhận OptimisticLockException?"** — Đọc lại entity với version mới, tính toán lại trên dữ liệu mới, bắt đầu transaction mới và ghi lại với điều kiện version mới.
+3. **"Tại sao không thể commit tiếp transaction cũ sau OptimisticLockException?"** — Hibernate đánh dấu transaction đó là rollback-only, không thể commit. Phải bắt đầu transaction mới.
+4. **"Optimistic locking khác pessimistic locking ở điểm nào?"** — Optimistic không khóa hàng khi đọc, chỉ kiểm tra version lúc ghi (phù hợp xung đột hiếm). Pessimistic khóa hàng ngay khi đọc (SELECT FOR UPDATE), phù hợp tranh chấp cao.
+
+Bài tập dưới đây mô phỏng hai transaction cùng cập nhật một tài khoản có @Version, phát hiện xung đột và viết vòng retry đọc lại–tính toán lại–ghi lại.`,
+  exercises: [{
+    title: 'VersionedAccount: hai transaction, xung đột và retry',
+    prompt: `Viết lớp {{VersionedAccount}} mô phỏng một bảng tài khoản có cột {{@Version}}, với khả năng mô phỏng hai transaction chạy xen kẽ:
+
+- {{VersionedAccount(long id, long initialBalance, long initialVersion)}}: tạo tài khoản với số dư và version khởi tạo.
+- {{balance()}} / {{version()}}: đọc số dư/version hiện tại trong "DB".
+- {{readVersion()}}: trả version mà transaction hiện tại đã đọc (dùng để mô phỏng transaction ghi với version cũ).
+- {{attemptUpdate(long expectedVersion, long newBalance)}}: mô phỏng một lệnh UPDATE kèm WHERE version=expectedVersion. Nếu version trong DB bằng expectedVersion thì ghi số dư mới, version++, trả về true. Nếu không thì không đổi gì, trả về false (tương ứng OptimisticLockException).
+- {{retryUpdate(long amount)}}: mô phỏng toàn bộ quy trình của một transaction: đọc version hiện tại (lưu vào readVersion), tính toán số dư mới, gọi attemptUpdate. Nếu attemptUpdate trả về false (xung đột), thì **đọc lại version hiện tại từ DB**, tính toán lại số dư mới dựa trên số dư hiện tại, và thử attemptUpdate lại. Lặp tối đa 3 lần. Trả về true nếu thành công, false nếu hết lần retry.
+
+Test sẽ mô phỏng: Transaction A đọc version=5, trừ 30, ghi thành công (version thành 6). Transaction B đọc version=5 (trước khi A ghi), trừ 40, attemptUpdate với version=5 thất bại (DB đã là 6), rồi retryUpdate đọc lại version=6, số dư=70, trừ 40 → 30, attemptUpdate với version=6 thành công. Kết quả cuối: số dư=30, version=7.`,
+    starter: `class VersionedAccount {
+    private final long id;
+    private long balance;
+    private long version;
+    private long readVersion; // version mà transaction hiện tại đã đọc
+
+    VersionedAccount(long id, long initialBalance, long initialVersion) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long version() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long readVersion() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean attemptUpdate(long expectedVersion, long newBalance) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean retryUpdate(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        VersionedAccount acc = new VersionedAccount(1, 100, 5);\n\n        long va = acc.readVersion();\n        check("A reads version 5", va == 5, "readVersion=" + va);\n        boolean aOk = acc.attemptUpdate(5, 70);\n        check("A attemptUpdate version 5 -> 70 succeeds", aOk, "attemptUpdate returned " + aOk);\n        check("A balance is 70", acc.balance() == 70, "balance=" + acc.balance());\n        check("A version is 6", acc.version() == 6, "version=" + acc.version());\n\n        VersionedAccount acc2 = new VersionedAccount(2, 100, 5);\n        long vb2 = acc2.readVersion();\n        check("B reads version 5 before A writes", vb2 == 5, "readVersion=" + vb2);\n        boolean aOk2 = acc2.attemptUpdate(5, 70);\n        check("A writes first, version now 6", acc2.version() == 6 && acc2.balance() == 70, "v=" + acc2.version() + " b=" + acc2.balance());\n        boolean bDirect = acc2.attemptUpdate(5, 60);\n        check("B attemptUpdate with stale version 5 fails", !bDirect, "should fail with stale version");\n        check("B does not change balance", acc2.balance() == 70, "balance should stay 70");\n        check("B does not change version", acc2.version() == 6, "version should stay 6");\n\n        boolean bRetry = acc2.retryUpdate(40);\n        check("B retry succeeds", bRetry, "retryUpdate returned " + bRetry);\n        check("B final balance is 30", acc2.balance() == 30, "balance=" + acc2.balance());\n        check("B final version is 7", acc2.version() == 7, "version=" + acc2.version());\n\n        VersionedAccount acc3 = new VersionedAccount(3, 100, 1);\n        boolean cOk = acc3.retryUpdate(30);\n        check("C retryUpdate no conflict succeeds", cOk, "retryUpdate should succeed on first try");\n        check("C balance is 70", acc3.balance() == 70, "balance=" + acc3.balance());\n        check("C version is 2", acc3.version() == 2, "version=" + acc3.version());\n\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+    reference: 'class VersionedAccount {\n    private final long id;\n    private long balance;\n    private long version;\n    private long readVersion;\n\n    VersionedAccount(long id, long initialBalance, long initialVersion) {\n        this.id = id;\n        this.balance = initialBalance;\n        this.version = initialVersion;\n        this.readVersion = initialVersion;\n    }\n\n    long balance() { return balance; }\n    long version() { return version; }\n    long readVersion() { return readVersion; }\n\n    boolean attemptUpdate(long expectedVersion, long newBalance) {\n        if (version != expectedVersion) return false;\n        balance = newBalance;\n        version++;\n        return true;\n    }\n\n    boolean retryUpdate(long amount) {\n        for (int attempt = 0; attempt < 3; attempt++) {\n            readVersion = version;\n            long newBalance = balance - amount;\n            if (attemptUpdate(readVersion, newBalance)) return true;\n        }\n        return false;\n    }\n}',
+    hints: [
+        'attemptUpdate chỉ thành công khi version trong DB bằng expectedVersion, giống mệnh đề WHERE của câu UPDATE thật.',
+        'retryUpdate đọc version hiện tại, tính toán lại số dư, gọi attemptUpdate; nếu thất bại thì lặp lại (đọc version mới từ DB lần sau).',
+        'Giới hạn 3 lần retry để tránh vòng lặp vô hạn.',
+    ],
+    explain: `Bài tập mô phỏng toàn bộ luồng optimistic locking: (1) attemptUpdate kiểm tra version trước khi ghi, giống câu UPDATE với WHERE version=?; (2) khi xung đột (version không khớp), attemptUpdate trả về false, không đổi dữ liệu; (3) retryUpdate đọc lại version mới nhất từ DB, tính toán lại số dư, và thử lại, lặp tối đa 3 lần. Lỗi hay gặp: quên cập nhật readVersion trước mỗi lần thử (thì attemptUpdate vẫn dùng version cũ), hoặc quên tính toán lại số dư dựa trên số dư hiện tại thay vì số dư cũ. Ở Hibernate thật, sau OptimisticLockException transaction cũ đã rollback-only, phải bắt đầu transaction mới để retry — mô phỏng này đơn giản hóa bằng cách đọc trực tiếp từ "DB".`,
+  },
+],
+  check: [
+    {
+      q: 'Hai transaction cùng đọc version=5, transaction A ghi trước (version thành 6). Transaction B ghi với điều kiện version=5. Điều gì xảy ra?',
+      options: [
+        'B ghi thành công, version thành 7',
+        'B nhận 0 hàng khớp, ném OptimisticLockException',
+        'B bị chặn bởi khoá hàng cho đến khi A commit',
+        'Hibernate tự động retry cho B và luôn thành công'
+      ],
+      answer: 1,
+      explain: 'Version trong DB giờ là 6, khác mốc 5 mà B mang theo. Điều kiện WHERE version=5 không khớp → 0 hàng ảnh hưởng → OptimisticLockException.'
+    },
+    {
+      q: 'Vòng retry sau OptimisticLockException cần làm gì?',
+      options: [
+        'Commit lại transaction cũ',
+        'Đọc lại phiên bản mới từ DB, tính toán lại, bắt đầu transaction mới và ghi',
+        'Tăng version hand-made rồi ghi tiếp',
+        'Bỏ qua lỗi và coi như thành công'
+      ],
+      answer: 1,
+      explain: 'Transaction cũ đã rollback-only. Phải đọc lại entity với version mới, tính toán lại trên số liệu mới, bắt đầu transaction mới, rồi ghi với điều kiện version mới.'
+    },
+    {
+      q: 'Optimistic locking khác pessimistic locking ở điểm nào?',
+      options: [
+        'Optimistic khóa hàng ngay khi đọc, pessimistic chỉ kiểm tra lúc ghi',
+        'Optimistic không khóa hàng khi đọc, chỉ kiểm tra version lúc ghi (phù hợp xung đột hiếm)',
+        'Optimistic luôn nhanh hơn pessimistic',
+        'Optimistic không bao giờ nhận exception'
+      ],
+      answer: 1,
+      explain: 'Optimistic locking giả sử xung đột hiểu, không khóa hàng khi đọc, chỉ kiểm tra version khi flush/ghi. Pessimistic locking khóa hàng ngay (SELECT FOR UPDATE), phù hợp tranh chấp cao.'
+    }
+  ],
+  related: ['jpa-011', 'jpa-020', 'jpa-022'],
+  tags: ['@Version', 'optimistic locking', 'retry', 'lost update', 'concurrency']
+}
 );
 
