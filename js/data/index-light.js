@@ -4575,6 +4575,8 @@ window.DATA_INDEX = {
     {"id":"lesson-architecture-012","track":"architecture","order":12,"title":"Saga orchestration cho đặt hàng: điều phối bước và bù trừ khi lỗi","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-architecture-013","track":"architecture","order":13,"title":"Elasticsearch inverted index: vì sao LIKE %abc% chậm và tìm kiếm full-text hoạt động thế nào","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-architecture-014","track":"architecture","order":14,"title":"Shard, replica và near real-time trong Elasticsearch: scale và độ trễ","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-architecture-015","track":"architecture","order":15,"title":"Hexagonal architecture: tách domain khỏi adapter bằng port và adapter giả","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-architecture-016","track":"architecture","order":16,"title":"Event sourcing cơ bản: dựng lại số dư từ chuỗi sự kiện, snapshot mỗi N sự kiện","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-ai-001","track":"ai","order":1,"title":"AI Engineering Foundations: gọi LLM API, xử lý lỗi và đo chất lượng","level":"senior","minutes":45,"ex":2},
     {"id":"lesson-ai-002","track":"ai","order":2,"title":"Che dữ liệu cá nhân (PII) trước khi gửi LLM","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-ai-003","track":"ai","order":3,"title":"RAG mini từ gốc","level":"senior","minutes":40,"ex":1},

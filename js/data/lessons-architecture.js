@@ -4306,5 +4306,590 @@ public class Main {
     related: ['architecture-001', 'architecture-006'],
     tags: ['elasticsearch', 'shard', 'replica', 'near-real-time', 'scale'],
   },
+  {
+    id: 'lesson-architecture-015',
+    track: 'architecture',
+    order: 15,
+    title: 'Hexagonal architecture: tách domain khỏi adapter bằng port và adapter giả',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Nêu được ba lớp hexagon: domain (lõi nghiệp vụ), port (cổng interface), adapter (ngoại vi)',
+      'Viết domain không phụ thuộc SQL/JDBC hay SMTP, kiểm thử domain bằng adapter giả trong bộ nhớ',
+      'Ánh xạ DTO ở ranh giới, không để controller hoặc message consumer thao tác trực tiếp domain entity',
+    ],
+    body: `**Tóm tắt:** Hexagonal architecture (còn gọi là ports & adapters) đặt lõi nghiệp vụ ở chính giữa. Domain tự định nghĩa các cổng (port — interface) mà nó cần; các adapter bên ngoài (REST controller, consumer Kafka, repository CSDL, gửi email) phải implement port đó. Domain không biết PostgreSQL hay SMTP tồn tại, nên kiểm thử nghiệp vụ chỉ cần adapter giả trong bộ nhớ, không khởi CSDL và không gửi email thật.
+
+### Vấn đề khi domain dính chặt vào adapter
+Code thường gặp: service đặt hàng mở kết nối JDBC, viết SQL hard-coded, gọi trực tiếp JavaMail SMTP bên trong. Quy tắc nghiệp vụ ("khách hàng đặt 3 sản phẩm, đủ hàng thì giảm 10%") bị trộn lẫn với chi tiết kỹ thuật (cột orders.status, SMTP host smtp.example.com). Hậu quả:
+- Kiểm thử một quy tắc nghiệp vụ phải khởi PostgreSQL, chờ kết nối, dọn bảng sau mỗi test → chậm, dễ bị flaky.
+- Đổi PostgreSQL sang MongoDB, hoặc thêm consumer Kafka, đều phải sửa code domain.
+
+Hexagonal giải quyết bằng nguyên tắc: **domain không phụ thuộc vào gì ngoài chính nó**; adapter phụ thuộc vào domain, không ngược lại.
+
+### Ba thành phần cốt lõi
+| Thành phần | Vai trò | Phụ thuộc vào |
+|---|---|---|
+| Domain | Entity (đơn hàng, sản phẩm), service nghiệp vụ, quy tắc kiểm tra | Không phụ thuộc adapter |
+| Port | Interface do domain định nghĩa (cổng nhập, cổng xuất) | Không phụ thuộc ai |
+| Adapter | REST controller, consumer message, repository CSDL, email sender | Implement port của domain |
+
+**Cổng nhập (inbound port):** interface adapter gọi vào domain, ví dụ {{PlaceOrderUseCase.placeOrder}}. Domain định nghĩa; controller hoặc consumer implement việc gọi.
+**Cổng xuất (outbound port):** interface domain cần để đối diện thế giới bên ngoài, ví dụ {{OrderRepository.save/findById}} và {{NotificationPort.notify}}. Domain gọi port; adapter phải implement.
+
+### Domain: thuần Java, không Spring, không JDBC
+Domain chỉ chứa class thuần Java và interface port:
+
+~~~java
+class Order {
+    final String id;
+    final String customer;
+    final List<String> items;
+    String status;
+    Order(String id, String customer, List<String> items) {
+        this.id = id; this.customer = customer; this.items = new ArrayList<>(items); this.status = "NEW";
+    }
+}
+
+interface OrderRepository {
+    boolean save(Order order);
+    Order findById(String id);
+}
+
+interface NotificationPort {
+    void notify(String customer, String message);
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    OrderService(OrderRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String placeOrder(String customer, List<String> items) {
+        if (customer == null || customer.isBlank()) throw new IllegalArgumentException("khách hàng không được để trống");
+        if (items == null || items.isEmpty()) throw new IllegalArgumentException("đơn hàng phải có ít nhất một sản phẩm");
+        String id = "ORD-" + (++counter);
+        Order order = new Order(id, customer, items);
+        order.status = "PLACED";
+        if (!repo.save(order)) throw new IllegalStateException("lưu đơn thất bại");
+        noti.notify(customer, "Đơn hàng " + id + " đã đặt thành công");
+        return id;
+    }
+}
+~~~
+
+OrderService không import java.sql, không import Spring, không biết SMTP tồn tại. Quy tắc nghiệp vụ (không được để trống khách hàng, phải có ít nhất một sản phẩm) nằm hoàn toàn trong domain.
+
+### Adapter giả: kiểm tra domain không cần CSDL
+Viết adapter trong bộ nhớ (in-memory) implement hai port xuất:
+
+~~~java
+class InMemoryOrderRepository implements OrderRepository {
+    private final Map<String, Order> db = new HashMap<>();
+    public boolean save(Order order) { db.put(order.id, order); return true; }
+    public Order findById(String id) { return db.get(id); }
+}
+
+class FakeNotificationPort implements NotificationPort {
+    final List<String> sent = new ArrayList<>();
+    public void notify(String customer, String message) { sent.add(message); }
+}
+~~~
+
+Test đặt hàng:
+1. Gọi placeOrder("A", Arrays.asList("Laptop", "Chuot")) → nhận mã đơn, repo.findById trả về đơn có status PLACED, khách hàng "A" và hai sản phẩm, noti.sent có một thông báo chứa mã đơn.
+2. Gọi placeOrder("B", new ArrayList<>()) → ném IllegalArgumentException, không có đơn mới lưu, không có thông báo mới.
+3. Gọi placeOrder(null, danh sách sản phẩm) → ném IllegalArgumentException.
+
+Mọi thứ chạy trong bộ nhớ, không khởi PostgreSQL, không gửi email thật, chạy trong vài mili-giây. Đây là lý do hexagonal giúp kiểm thử nghiệp vụ nhanh và đơn giản.
+
+### Inbound adapter và DTO ở ranh giới
+Controller (adapter nhập) không thao tác trực tiếp entity domain. Nó nhận OrderRequest (DTO), dịch sang tham số gọi PlaceOrderUseCase, rồi dịch kết quả ra OrderResponse (DTO). Ví dụ luồng:
+
+~~~flow
+title: Hexagonal: client qua inbound adapter, domain dung port xuat
+dir: TB
+client[Client / REST] -> controller[OrderController]
+controller -> usecase[PlaceOrderUseCase]
+usecase -> repo[OrderRepository]
+repo -> inmemory[InMemoryOrderRepository]
+usecase -> noti[NotificationPort]
+noti -> fake[FakeNotificationPort]
+~~~
+
+Controller nhận JSON từ HTTP, tạo OrderRequest, gọi PlaceOrderUseCase, nhận mã đơn trả về, đóng gói thành OrderResponse trả về HTTP. Nếu cần thêm message consumer (ví dụ Kafka consumer nhận đơn đặt hàng), consumer cũng là một inbound adapter mới gọi cùng PlaceOrderUseCase — domain không đổi.
+
+### Tại sao tách như vậy
+- **DIP:** OrderService phụ thuộc interface OrderRepository/NotificationPort, không phụ thuộc class cụ thể.
+- **OCP:** thêm adapter mới (Kafka consumer, repository MongoDB) bằng class mới implement port, không sửa domain.
+- **Kiểm thử riêng lẻ:** domain test bằng in-memory adapter; adapter test riêng (ví dụ controller serialize JSON đúng).
+
+### Ví dụ doanh nghiệp
+Một hệ thống bán lẻ trực tuyến xử lý 300.000 đơn/tháng. Ban đầu team viết OrderService gọi JDBC trực tiếp; mỗi test đơn đặt hàng tốn 800 ms do khởi kết nối CSDL, 20 test tốn 16 giây. Sau khi refactor hexagonal: test domain bằng InMemoryOrderRepository chạy 20 test trong 120 ms. Khi công ty thêm Kafka consumer xác nhận đơn từ tổng đài, team chỉ viết KafkaOrderConsumer gọi cùng PlaceOrderUseCase, không chạm vào OrderService. Số test liên quan CSDL giảm từ 200 xuống 12 (chỉ test repository adapter), suite test regression giảm từ 9 phút xuống 2 phút.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Hexagonal khác layered architecture (trở lớp controller-service-repository) ở điểm nào?". Trả lời senior: layered vẫn có service phụ thuộc vào repository class (chỉ đơn phương xuống dưới); hexagonal đảo ngược: domain định nghĩa port, adapter phải tuân theo port của domain — domain không biết adapter tồn tại. Khi được hỏi "sao tốn công viết interface cho một triển khai duy nhất", câu trả lời là chính việc đó cho phép kiểm thử domain bằng adapter giả và thay đổi công nghệ ngoài mà không đụng domain.
+
+> Senior tip: Tôi chỉ đánh giá port là xứng đáng khi có ít nhất hai adapter có thể implement nó (ví dụ repository thật và in-memory test, hoặc REST controller và Kafka consumer). Nếu chỉ có một adapter, port vẫn có ích về kiểm thử nhưng hãy cân nhắc kích thước team. Không nên thiết kế quá phức tạp: với module nhỏ, một class service thuần Java đã đủ; hexagonal nhất thiết khi quy tắc nghiệp vụ phức tạp và cần kiểm thử độc lập với CSDL.`,
+    exercises: [
+      {
+        title: 'OrderService đặt hàng qua hai port, kiểm thử bằng adapter trong bộ nhớ',
+        prompt: `Hoàn thiện class {{OrderService}}. Nó nhận {{OrderRepository}} (lưu và truy đơn) và {{NotificationPort}} (gửi thông báo) qua constructor, rồi implement {{placeOrder(String customer, List<String> items)}}:
+
+- Nếu khách hàng null hoặc chuỗi trống, ném {{IllegalArgumentException}}.
+- Nếu danh sách sản phẩm null hoặc rỗng, ném {{IllegalArgumentException}}.
+- Nếu hợp lệ: tạo mã đơn dạng ORD-<số> với số tăng từ 1, gán status PLACED, lưu qua {{repo.save}}, gửi thông báo qua {{noti.notify}}, rồi trả về mã đơn.
+- Không sửa interface {{OrderRepository}} hoặc {{NotificationPort}}.`,
+        starter: `class Order {
+    final String id;
+    final String customer;
+    final List<String> items;
+    String status;
+    Order(String id, String customer, List<String> items) {
+        this.id = id; this.customer = customer; this.items = new ArrayList<>(items); this.status = "NEW";
+    }
+}
+
+interface OrderRepository {
+    boolean save(Order order);
+    Order findById(String id);
+}
+
+interface NotificationPort {
+    void notify(String customer, String message);
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    OrderService(OrderRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String placeOrder(String customer, List<String> items) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static class InMemoryOrderRepository implements OrderRepository {
+        private final Map<String, Order> db = new HashMap<>();
+        public boolean save(Order order) { db.put(order.id, order); return true; }
+        public Order findById(String id) { return db.get(id); }
+    }
+    static class FakeNotificationPort implements NotificationPort {
+        final List<String> sent = new ArrayList<>();
+        public void notify(String customer, String message) { sent.add(message); }
+    }
+    public static void main(String[] args) {
+        InMemoryOrderRepository repo = new InMemoryOrderRepository();
+        FakeNotificationPort noti = new FakeNotificationPort();
+        OrderService svc = new OrderService(repo, noti);
+
+        String id1 = svc.placeOrder("A", Arrays.asList("Laptop", "Chuot"));
+        check("tra ve ma don va luu", id1 != null && id1.startsWith("ORD-") && repo.findById(id1) != null && "PLACED".equals(repo.findById(id1).status) && repo.findById(id1).customer.equals("A") && repo.findById(id1).items.size() == 2);
+        check("gui thong bao chua ma don", noti.sent.size() == 1 && noti.sent.get(0).contains(id1));
+
+        boolean threw = false;
+        try { svc.placeOrder("B", new ArrayList<>()); } catch (IllegalArgumentException e) { threw = true; }
+        check("don rong bi tu choi", threw);
+        check("khong gui thong bao them", noti.sent.size() == 1);
+
+        threw = false;
+        try { svc.placeOrder(null, Arrays.asList("May")); } catch (IllegalArgumentException e) { threw = true; }
+        check("khach null bi tu choi", threw);
+        check("van con mot thong bao", noti.sent.size() == 1);
+
+        check("tim don khong ton tai", repo.findById("KHONG-TON-TAI") == null);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+        reference: `class Order {
+    final String id;
+    final String customer;
+    final List<String> items;
+    String status;
+    Order(String id, String customer, List<String> items) {
+        this.id = id; this.customer = customer; this.items = new ArrayList<>(items); this.status = "NEW";
+    }
+}
+
+interface OrderRepository {
+    boolean save(Order order);
+    Order findById(String id);
+}
+
+interface NotificationPort {
+    void notify(String customer, String message);
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    OrderService(OrderRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String placeOrder(String customer, List<String> items) {
+        if (customer == null || customer.isBlank()) throw new IllegalArgumentException("khách hàng không được để trống");
+        if (items == null || items.isEmpty()) throw new IllegalArgumentException("đơn hàng phải có ít nhất một sản phẩm");
+        String id = "ORD-" + (++counter);
+        Order order = new Order(id, customer, items);
+        order.status = "PLACED";
+        if (!repo.save(order)) throw new IllegalStateException("lưu đơn thất bại");
+        noti.notify(customer, "Đơn hàng " + id + " đã đặt thành công");
+        return id;
+    }
+}`,
+        hints: [
+          'Trong {{placeOrder}}, kiểm tra khách hàng và danh sách sản phẩm trước, mới tạo đơn, gọi {{repo.save}} rồi {{noti.notify}}.',
+          'Mã đơn ORD-<số> với bộ đếm tăng từ 1; mỗi đơn nhận mã khác nhau.',
+        ],
+        explain: `Bài tập kiểm tra cách tách domain khỏi adapter: {{OrderService}} chỉ biết hai interface {{OrderRepository}} và {{NotificationPort}}, không biết CSDL hay SMTP. Test gắn {{InMemoryOrderRepository}} và {{FakeNotificationPort}} vào hai port đó, chạy hoàn toàn trong bộ nhớ — đây là ý nghĩa cốt lõi của hexagonal architecture. Lỗi hay gặp: gọi {{repo.save}} trước khi kiểm tra input (lưu đơn lỗi vào CSDL), hoặc quên gửi thông báo sau khi lưu. Domain tự tạo mã đơn bằng bộ đếm, không cần database sinh ID.`
+      },
+    ],
+    check: [
+      {
+        q: 'Trong Hexagonal architecture, thành phần nào BẮT BUỘC phải implement port do domain định nghĩa?',
+        options: [
+          'Domain entity',
+          'Adapter',
+          'CSDL',
+          'Spring Boot',
+        ],
+        answer: 1,
+        explain: 'Adapter (controller, consumer, repository) implement port của domain; domain không biết adapter tồn tại.',
+      },
+      {
+        q: 'Tại sao kiểm thử domain trong Hexagonal không cần khởi CSDL?',
+        options: [
+          'Vì domain dùng SQL trực tiếp',
+          'Vì domain gọi port xuất, và test cung cấp adapter giả trong bộ nhớ',
+          'Vì Spring tự khởi CSDL trong test',
+          'Vì domain không lưu dữ liệu',
+        ],
+        answer: 1,
+        explain: 'Domain chỉ phụ thuộc interface port; test gắn InMemoryOrderRepository vào port, chạy hoàn toàn trong bộ nhớ.',
+      },
+      {
+        q: 'DTO ở ranh giới trong Hexagonal dùng để làm gì?',
+        options: [
+          'Thay thế entity domain trong mọi nơi',
+          'Dịch dữ liệu giữa controller và domain, không để controller thao tác trực tiếp entity',
+          'Lưu dữ liệu vào CSDL',
+          'Gửi email cho khách hàng',
+        ],
+        answer: 1,
+        explain: 'Controller nhận DTO từ HTTP, dịch sang tham số gọi domain, rồi dịch kết quả ra DTO trả về; domain entity không lộ ra bên ngoài.',
+      },
+    ],
+    related: ['architecture-001', 'design-004', 'core-001'],
+    tags: ['hexagonal-architecture', 'ports-adapters', 'domain', 'adapter', 'dependency-inversion'],
+  },
+  {
+    id: 'lesson-architecture-016',
+    track: 'architecture',
+    order: 16,
+    title: 'Event sourcing cơ bản: dựng lại số dư từ chuỗi sự kiện, snapshot mỗi N sự kiện',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Nêu được event, event store, aggregate, replay và snapshot là gì',
+      'Dựng lại số dư tài khoản bằng cách replay chuỗi sự kiện',
+      'Tính snapshot mỗi N sự kiện để rebuild nhanh hơn, không replay từ đầu',
+    ],
+    body: `**Tóm tắt:** Event sourcing (nguồn sự kiện) không lưu chỉ số dư hiện tại của một tài khoản, mà lưu toàn bộ sự kiện (event — bản ghi bất biến mô tả "đã xảy ra gì") theo thứ tự. Số dư lúc nào cũng được dựng lại bằng cách replay (phát lại) các sự kiện đó, hoặc từ snapshot gần nhất cộng sự kiện sau snapshot. Bài viết sự kiện và rebuild bằng Java thuần, không cần Kafka hay Event Store thật.
+
+### Vấn đề khi chỉ lưu số dư hiện tại
+Một bảng tài khoản thường có cột balance được cập nhật mỗi khi nạp hoặc rút:
+
+~~~text
+UPDATE tai_khoan SET balance = balance + 100 WHERE id = 'A';
+~~~
+
+Hệ thống chỉ biết số dư hiện tại, không biết:
+- Tài khoản A có bao nhiêu vào lúc 14h hôm qua (không có lịch sử).
+- Làm sao khôi phục khi một lệnh trừ tiền bị ghi sai (không biết lệnh nào gây sai).
+- Tài khoản đã từng có bao nhiêu giao dịch, pattern tiêu dùng như thế nào.
+
+Event sourcing giải quyết bằng cách lưu sự kiện làm nguồn sự thật; số dư chỉ là dữ liệu phái sinh, tính lại từ sự kiện khi cần.
+
+### Thuật ngữ (giải thích lần đầu)
+- {{Event}} (sự kiện): bản ghi bất biến mô tả một việc đã xảy ra, có {{eventId}}, {{aggregateId}} (định danh tài khoản), {{version}} (thứ tự tăng 1, 2, 3 trên cùng một tài khoản), {{type}} (ví dụ {{DEPOSIT}}, {{WITHDRAWAL}}), {{payload}} (số tiền).
+- {{Aggregate}} (tập hợp gốc): đơn vị nhất quán trong nghiệp vụ, ở đây là một tài khoản; mọi sự kiện của tài khoản có cùng {{aggregateId}}.
+- {{Event store}} (kho sự kiện): lưu sự kiện theo {{aggregateId}}, theo thứ tự {{version}}, không sửa hoặc xóa sự kiện cũ.
+- {{Replay}} (phát lại): chạy lại chuỗi sự kiện từ đầu (hoặc từ snapshot) để tính trạng thái hiện tại.
+- {{Snapshot}} (chân dung): lưu số dư và {{version}} cuối cùng sau mỗi N event; rebuild bắt đầu từ snapshot, chỉ replay sự kiện còn lại.
+
+### Dựng lại số dư từ chuỗi sự kiện
+Với tài khoản A có sự kiện:
+
+~~~text
+version 1: DEPOSIT +100
+version 2: DEPOSIT +50
+version 3: WITHDRAWAL -30
+~~~
+
+Số dư = 100 + 50 − 30 = 120. Nếu thêm sự kiện mới (version 4: WITHDRAWAL -20), số dư mới = 100. Không cần cột balance lưu sẵn; mỗi lần truy vấn ta replay từ version 1.
+
+~~~flow
+title: Event sourcing: luu event, so du duoc tinh lai tu chuoi su kien
+dir: TB
+client[Client] -> es[Event Store: luu event]
+es -> log[Luu theo thu tu version]
+q[Truy van so du] -> replay[Replay tu version 1]
+replay -> bal[So du = tong su kien]
+~~~
+
+### Snapshot mỗi N event
+Replay từ đầu là đúng nhưng chậm khi tài khoản có hàng vạn sự kiện. Snapshot giải quyết: sau mỗi N event của một tài khoản, lưu Snapshot {tài khoản, version cuối, số dư}. Rebuild số dư bắt đầu từ số dư của snapshot gần nhất, chỉ replay sự kiện có version lớn hơn version cuối của snapshot.
+
+Ví dụ snapshotEvery = 3, tài khoản có 10 sự kiện:
+- Sau sự kiện version 3: lưu snapshot (version 3, số dư sau 3 sự kiện).
+- Sau sự kiện version 6: lưu snapshot (version 6, số dư sau 6 sự kiện).
+- Truy vấn tại version 10: bắt đầu từ snapshot version 6, replay sự kiện 7, 8, 9, 10 (chỉ 4 sự kiện thay vì 10).
+
+Code Java thuần:
+
+~~~java
+class AccountEvent {
+    final String accountId;
+    final int seq;
+    final String type;
+    final long amount;
+    AccountEvent(String accountId, int seq, String type, long amount) {
+        this.accountId = accountId; this.seq = seq; this.type = type; this.amount = amount;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedAccount {
+    private final int snapshotEvery;
+    private final Map<String, List<AccountEvent>> events = new HashMap<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedAccount(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (amount <= 0) throw new IllegalArgumentException("số tiền phải lớn hơn 0");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loại sự kiện không hợp lệ");
+        int s = seq.getOrDefault(accountId, 0) + 1;
+        events.computeIfAbsent(accountId, k -> new ArrayList<>()).add(new AccountEvent(accountId, s, type, amount));
+        seq.put(accountId, s);
+        if (s % snapshotEvery == 0) snapshots.put(accountId, new Snapshot(accountId, s, balance(accountId)));
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.lastSeq;
+        List<AccountEvent> list = events.get(accountId);
+        if (list == null) return bal;
+        for (AccountEvent e : list) {
+            if (e.seq <= from) continue;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+}
+~~~
+
+{{record}} ghi sự kiện mới và tự lưu snapshot khi đạt mỗi snapshotEvery sự kiện. {{balance}} lấy snapshot gần nhất (mặc định 0), bỏ qua các sự kiện đã có trong snapshot, chỉ replay sự kiện mới hơn.
+
+### Ví dụ doanh nghiệp
+Một ví điện tử có tài khoản A với 12.000 sự kiện (nạp/rút qua ngày). Nếu snapshotEvery = 1.000, có 12 snapshot. Khi nhân viên hỗ trợ hỏi "số dư của A", hệ thống chỉ cần replay tối đa 999 sự kiện từ snapshot gần nhất thay vì 12.000. Thời gian rebuild giảm từ khoảng 480 ms xuống dưới 40 ms (thử nghiệm trên máy đơn với 12.000 sự kiện đơn giản). Lưu ý: snapshot không thay thế sự kiện — nếu cần kiểm tra lại ngày trước, vẫn replay toàn bộ lịch sử đến thời điểm mong muốn.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Event sourcing khác CQRS ra sao?". Trả lời senior: event sourcing là lưu sự kiện làm nguồn sự thật và tính trạng thái bằng replay; CQRS là tách mô hình ghi và mô hình đọc. Hai kỹ thuật thường đi cùng (event sourcing cung cấp sự kiện, CQRS đọc từ read model projector) nhưng có thể dùng riêng: có thể event sourcing mà không CQRS, hoặc CQRS với CSDL thường không lưu sự kiện. Event sourcing phù hợp khi cần truy vết lịch sử, khôi phục lỗi, hoặc rebuild read model; nhược điểm là event store lớn dần, cần snapshot để rebuild nhanh, và việc đổi cấu trúc sự kiện (event migration) phức tạp hơn thay đổi cột CSDL.
+
+> Senior tip: Sự kiện trong event sourcing không bao giờ được sửa hoặc xóa — nếu cần thay đổi, ghi sự kiện mới (ví dụ REVERSAL để đảo một giao dịch sai). Trong event store thật, hãy ghi kèm timestamp và userId để biết ai làm gì lúc nào; khi rebuild, dùng bản sao của snapshot để không bị thay đổi bởi luồng ghi đang chạy.`,
+    exercises: [
+      {
+        title: 'EventSourcedAccount: replay sự kiện để tính số dư, snapshot mỗi N sự kiện',
+        prompt: `Hoàn thiện class {{EventSourcedAccount}}. Constructor nhận {{snapshotEvery}} (số sự kiện giữa hai snapshot).
+
+- {{record(String accountId, String type, long amount)}}: ghi sự kiện mới cho tài khoản. Số tiền phải lớn hơn 0, loại là {{DEPOSIT}} hoặc {{WITHDRAWAL}}, ngược lại ném {{IllegalArgumentException}}. Tài khoản null hoặc trống cũng ném {{IllegalArgumentException}}. Mỗi sự kiện nhận version tăng dần trên cùng một tài khoản (từ 1). Khi version đạt bội số của {{snapshotEvery}}, lưu snapshot số dư tại thời điểm đó.
+- {{long balance(String accountId)}}: tính số dư bằng replay từ snapshot gần nhất (mặc định 0) cộng các sự kiện mới hơn version của snapshot. Tài khoản chưa có sự kiện trả về 0.
+
+Không sửa class {{AccountEvent}} hoặc {{Snapshot}}.`,
+        starter: `class AccountEvent {
+    final String accountId;
+    final int seq;
+    final String type;
+    final long amount;
+    AccountEvent(String accountId, int seq, String type, long amount) {
+        this.accountId = accountId; this.seq = seq; this.type = type; this.amount = amount;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedAccount {
+    private final int snapshotEvery;
+    private final Map<String, List<AccountEvent>> events = new HashMap<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedAccount(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String accountId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        EventSourcedAccount es = new EventSourcedAccount(3); // snapshot sau moi 3 su kien
+
+        es.record("A", "DEPOSIT", 100);
+        es.record("A", "DEPOSIT", 50);
+        es.record("A", "WITHDRAWAL", 30); // version 3 duoc luu snapshot
+        check("balance sau 3 su kien", es.balance("A") == 120);
+
+        es.record("A", "DEPOSIT", 20);   // version 4
+        es.record("A", "WITHDRAWAL", 10); // version 5
+        es.record("A", "WITHDRAWAL", 5);  // version 6 duoc luu snapshot
+        check("balance sau 6 su kien co snapshot", es.balance("A") == 125);
+
+        EventSourcedAccount es2 = new EventSourcedAccount(5);
+        es2.record("B", "DEPOSIT", 1000);
+        es2.record("A", "WITHDRAWAL", 100); // tai khoan khac, instance khac, khong anh es
+        check("tai khoan doc lap", es2.balance("B") == 1000 && es.balance("A") == 125);
+
+        boolean threw = false;
+        try { es.record("C", "DEPOSIT", 0); } catch (IllegalArgumentException e) { threw = true; }
+        check("tien khong hop le bi tu choi", threw);
+
+        check("tai khoan chua co su kien tra 0", es.balance("none") == 0);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+        reference: `class AccountEvent {
+    final String accountId;
+    final int seq;
+    final String type;
+    final long amount;
+    AccountEvent(String accountId, int seq, String type, long amount) {
+        this.accountId = accountId; this.seq = seq; this.type = type; this.amount = amount;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedAccount {
+    private final int snapshotEvery;
+    private final Map<String, List<AccountEvent>> events = new HashMap<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedAccount(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (amount <= 0) throw new IllegalArgumentException("số tiền phải lớn hơn 0");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loại sự kiện không hợp lệ");
+        int s = seq.getOrDefault(accountId, 0) + 1;
+        events.computeIfAbsent(accountId, k -> new ArrayList<>()).add(new AccountEvent(accountId, s, type, amount));
+        seq.put(accountId, s);
+        if (s % snapshotEvery == 0) snapshots.put(accountId, new Snapshot(accountId, s, balance(accountId)));
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.lastSeq;
+        List<AccountEvent> list = events.get(accountId);
+        if (list == null) return bal;
+        for (AccountEvent e : list) {
+            if (e.seq <= from) continue;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+}`,
+        hints: [
+          'Lưu {{lastSeq}} của snapshot và version tăng dần mỗi tài khoản; version bắt đầu từ 1.',
+          'Trong {{record}}, sau khi thêm sự kiện, nếu version chia hết cho {{snapshotEvery}} thì tính số dư và lưu {{Snapshot}}.',
+          '{{balance}} bắt đầu từ số dư snapshot (mặc định 0), bỏ qua sự kiện có version nhỏ hơn hoặc bằng version của snapshot, chỉ replay sự kiện mới hơn.',
+        ],
+        explain: `Bài tập kiểm tra event sourcing cơ bản: {{EventSourcedAccount}} lưu sự kiện theo thứ tự và tính số dư bằng replay. {{Snapshot}} lưu số dư mỗi 3 sự kiện, nên balance sau 6 sự kiện bắt đầu từ snapshot version 3 và chỉ replay 3 sự kiện sau — không cần replay từ đầu. Test nhiều tài khoản thấy sự kiện của A không trộn với B. Lỗi hay gặp: quên bỏ qua sự kiện đã có trong snapshot (tính lại hai lần), hoặc replay từ version 0 bất kể snapshot, khiến kết quả sai khi có snapshot.`
+      },
+    ],
+    check: [
+      {
+        q: 'Trong event sourcing, số dư tài khoản được tính ra sao?',
+        options: [
+          'Lưu sẵn vào cột balance và đọc trực tiếp',
+          'Replay (phát lại) tất cả sự kiện của tài khoản từ đầu, hoặc từ snapshot cộng sự kiện sau snapshot',
+          'Tính trung bình các giao dịch tháng trước',
+          'Lấy từ cache của event store',
+        ],
+        answer: 1,
+        explain: 'Số dư là dữ liệu phái sinh, tính bằng tổng các sự kiện DEPOSIT/WITHDRAWAL; snapshot chỉ là bản tắt để replay nhanh hơn.',
+      },
+      {
+        q: 'Snapshot mỗi N event giải quyết vấn đề gì?',
+        options: [
+          'Không cần lưu sự kiện nữa',
+          'Replay nhanh hơn: chỉ xử lý sự kiện sau snapshot gần nhất thay vì từ đầu',
+          'Sửa được sự kiện sai',
+          'Giảm số lượng sự kiện trong event store',
+        ],
+        answer: 1,
+        explain: 'Snapshot lưu số dư tại version cuối; rebuild bắt đầu từ đó, chỉ replay sự kiện mới hơn.',
+      },
+      {
+        q: 'Tại sao sự kiện trong event sourcing không được sửa hoặc xóa?',
+        options: [
+          'Vì CSDL không cho phép xóa',
+          'Để giữ lịch sử đầy đủ, cho phép replay và khôi phục lại đúng trạng thái vào bất kỳ thời điểm nào',
+          'Vì snapshot đã lưu đủ',
+          'Để event store nhỏ hơn',
+        ],
+        answer: 1,
+        explain: 'Sự kiện là nguồn sự thật bất biến; cần thay đổi thì ghi sự kiện mới (ví dụ REVERSAL) thay vì sửa cũ.',
+      },
+    ],
+    related: ['architecture-001', 'design-016', 'core-001'],
+    tags: ['event-sourcing', 'event-store', 'replay', 'snapshot', 'aggregate'],
+  },
 );
 
