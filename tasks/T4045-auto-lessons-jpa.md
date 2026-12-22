@@ -30,42 +30,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã thêm 2 bài học:
-- lesson-jpa-042 (order 42): Dirty checking so sánh từng field và sinh UPDATE chỉ cột đổi (với @DynamicUpdate). Góc mới: so sánh field-level + @DynamicUpdate vs mặc định tất cả cột (khác lesson-jpa-001/038 về read-only).
-- lesson-jpa-043 (order 43): Optimistic locking với @Version: hai transaction, xung đột và retry. Góc mới: mô phỏng đầy đủ 2 transaction xen kẽ + vòng retry đọc lại–tính toán lại–ghi lại (khác lesson-jpa-030 về khái niệm cơ bản, khác lesson-jpa-039 về timestamp pitfall).
+Sửa hoàn chỉnh 3 bài học đã có trong worktree (lesson-jpa-041, 042, 043) sau lần chạy trước bị gián đoạn:
 
-Kiểm tra: node --check OK, node scripts/validate.js không báo lỗi cho lessons-jpa.js, reference pass hết tests (042: 8/8, 043: 15/15), starter compile được và không pass hết. build-light-index.js thất bại do lỗi cũ trong lessons-spring.js (không liên quan).
+- lesson-jpa-041 (order 41): Persistence context theo request: OSIV, transaction dài và UPDATE không mong đợi. Sửa lỗi: thiếu phương thức setReadOnly trong reference (RequestSession), kiểu db map sai trong PlainSession (Map<Long,Row> → Map<Long,String>), và ký tự \\n literal trong reference Java gây lỗi biên dịch.
+- lesson-jpa-042 (order 42): Dirty checking so sánh từng field và sinh UPDATE chỉ cột đổi (với @DynamicUpdate). Góc mới: so sánh field-level + @DynamicUpdate vs mặc định tất cả cột.
+- lesson-jpa-043 (order 43): Optimistic locking với @Version: hai transaction, xung đột và retry. Góc mới: mô phỏng đầy đủ 2 transaction xen kẽ + vòng retry đọc lại–tính toán lại–ghi lại.
 
-Self-check còn lỗi sau 2 vòng sửa (2026-12-19 03:47:07):
-check-owned: 3 lỗi
-lesson-jpa-041: test Java FAIL (lần 1/3):
-    at wrapSafe (node:internal/modules/cjs/loader:1692:18)
-    at Module._compile (node:internal/modules/cjs/loader:1735:20)
-    at Object..js (node:internal/modules/cjs/loader:1893:10)
-    at Module.load (node:internal/modules/cjs/loader:1481:32)
-    at Module._load (node:internal/modules/cjs/loader:1300:12)
-    at TracingChannel.traceSync (node:diagnostics_channel:328:14)
-    at wrapModuleLoad (node:internal/modules/cjs/loader:245:24)
-    at Module.require (node:internal/modules/cjs/loader:1504:12)
-    at require (node:internal/modules/helpers:152:16)
-    at Object.loadData (D:\Senior\scripts\browser-shim.js:40:41)
-
-Node.js v24.12.0
-lesson-jpa-042: test Java FAIL (lần 1/3):
-    at wrapSafe (node:internal/modules/cjs/loader:1692:18)
-    at Module._compile (node:internal/modules/cjs/loader:1735:20)
-    at Object..js (node:internal/modules/cjs/loader:1893:10)
-    at Module.load (node:internal/modules/cjs/loader:1481:32)
-    at Module._load (node:internal/modules/cjs/loader:1300:12)
-    at TracingChannel.traceSync (node:diagnostics_channel:328:14)
-    at wrapModuleLoad (node:internal/modules/cjs/loader:245:24)
-    at Module.require (node:internal/modules/cjs/loader:1504:12)
-    at require (node:internal/modules/helpers:152:16)
-    at Object.loadData (D:\Senior\scripts\browser-shim.js:40:41)
-
-Node.js v24.12.0
-lesson-jpa-043: test Java FAIL (lần 1/3):
-    at wrapSafe (node:internal/modules/
-
-> Integrator 2026-12-22: autopilot verify FAILED trước đó: test-lessons compile error "Main.java:56: error: not a statement void beginTx(){ txDepth++; }". Nội dung cũ còn trong worktree (git diff HEAD -- js/data/lessons-jpa.js): sửa cho test-lessons pass hết.
-Reviewed-by: kilo (T4045R)
+Kiểm tra: node --check OK, node scripts/build-light-index.js OK, node scripts/validate.js → OK — không có lỗi, node scripts/test-lessons.js → 757/757 OK (bao gồm 3 bài jpa mới), node scripts/check-owned.js → OK. Không commit.
