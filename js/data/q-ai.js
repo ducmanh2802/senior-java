@@ -5536,6 +5536,7 @@ Agent hoàn tiền chỉ có happy-path test. Khi tool đổi trường amount t
 ### Trả lời mẫu khi phỏng vấn
 Tôi kiểm thử agent như state machine có đầu vào và side effect, không cố kiểm tra mọi câu chữ. Unit test mock model theo kịch bản tool call, kết quả và câu kết thúc để xác nhận số bước, quyền, retry và nhánh lỗi. Mỗi tool có contract test cho schema, validation, authorization, idempotency và output an toàn. Adapter/provider có integration test nhỏ cho serialization; chất lượng model thật được đo trên tập evaluation riêng, có giới hạn quota và dữ liệu làm sạch. Tôi phân biệt rõ: mock chứng minh code phản ứng đúng với kịch bản đã định, không chứng minh model production luôn sinh kịch bản đó.
 
+Tôi cũng viết test cho các ca model lặp tool, trả sai schema hoặc vượt giới hạn bước, để code chặn ở chỗ ứng dụng kiểm soát thay vì tin prompt. Ca deny, timeout, retry lạm phát và kết quả rỗng thường lộ lỗi. Khi provider thật là yếu tố không kiểm soát được, tôi chạy evaluation định kỳ với dữ liệu đã được duyệt, ghi lại phiên bản model/prompt và so sánh với baseline trước đó.
 > Senior tip: Viết test cho điều agent tuyệt đối không được làm—gọi tool vượt quyền, lặp side effect, hoặc chạy vô hạn—trước khi tối ưu câu trả lời.`,
   follow: [
     'Bạn chọn assertion nào để test agent mà không phụ thuộc câu chữ do model sinh?',
@@ -5602,6 +5603,7 @@ Agent tạo yêu cầu hỗ trợ đôi lúc báo “đã tạo” nhưng databa
 ### Trả lời mẫu khi phỏng vấn
 Tôi cần truy vết một run cụ thể chứ không chỉ nhìn metric tổng. Mỗi request có runId/traceId ổn định qua queue và tool; span ghi thứ tự, latency, trạng thái, retry, phiên bản model/prompt/tool và mã lỗi. Tôi lưu usage và kết quả tool ở mức cần thiết, redact trước khi export, tránh PII và secret. Khi điều tra, tôi dựng timeline rồi đối chiếu receipt ở hệ thống nghiệp vụ. Replay chạy bằng fixture đã làm sạch và tool fake hoặc dry-run; gọi lại model không đảm bảo cùng kết quả và không được lặp side effect. Sau khi tìm nguyên nhân, tôi bổ sung regression test và theo dõi lỗi theo release.
 
+Tôi cũng bật ghi đầy đủ cho lỗi và request high-latency thay vì để sampling mặc định bỏ lỡ đúng trace lỗi; mọi dữ liệu phải được kiểm tra quyền trước khi hiển thị và xoá theo hạn lưu. Khi không đủ thông tin, tôi tách các khả năng thay vì chọn một kết quả duy nhất.
 > Senior tip: Run kết thúc bằng câu trả lời trôi chảy chưa chắc thành công. Gắn trạng thái cuối với kết quả nghiệp vụ đã xác nhận, không chỉ với việc model trả text.`,
   follow: [
     'Bạn truyền trace context qua queue và worker thế nào để trace không bị đứt?',
@@ -6098,6 +6100,7 @@ Agent nội bộ có 240 tool từ CRM, thanh toán và kho vận. Trước đâ
 
 Tôi không giải quyết catalog lớn bằng cách tăng context window trước tiên. Tôi chuẩn hóa metadata của tool, nhóm theo capability, đánh dấu read/write và gắn quyền/tenant. Sau khi xác thực người dùng, ứng dụng lọc các tool được phép rồi dùng taxonomy, keyword hoặc semantic search để lấy một shortlist nhỏ. Model chỉ chọn trong shortlist và trả input theo schema, nhưng backend vẫn validate quyền và tham số ngay trước khi chạy. Tool có side effect cần xác nhận hoặc policy riêng; prompt không phải ranh giới bảo mật. Tôi đo top-k recall, chọn đúng, tham số hợp lệ, token, latency và lỗi theo mức rủi ro. Với yêu cầu mơ hồ, hệ thống hỏi lại hoặc dùng workflow cố định. Cách này giảm nhiễu mà vẫn giữ quyết định cuối cùng trong lớp thực thi có kiểm soát.
 
+Tôi cũng kiểm tra catalog thay đổi và tool ngừng hoạt động: cache candidate phải khóa theo phiên bản schema và có fallback khi không tìm được ứng viên. Với hành động ghi, tôi luôn đối chiếu policy ngay trước khi chạy.
 > Senior tip: Theo dõi cả “tool đúng có nằm trong candidate set không” lẫn “model có chọn đúng không”; hai tỷ lệ này chỉ ra lỗi nằm ở retrieval hay ở model.`,
   follow: [
     'Bạn đánh giá top-k retrieval của catalog tool bằng tập dữ liệu nào?',
@@ -6250,12 +6253,12 @@ Tôi bắt đầu từ data flow và mục đích, không bật một bộ che c
 
 Giả sử có 2.000.000 bản ghi; trung bình 700 token đầu vào và 120 token đầu ra mỗi bản ghi. Khối lượng dự kiến là 1,4 tỷ input token và 240 triệu output token, trước overhead và retry. Chi phí được tính theo đơn giá thực tế của model/provider tại thời điểm triển khai; không dùng một con số cố định vì giá và loại batch API khác nhau. Lấy mẫu đại diện để đo phân vị token, bản ghi lỗi, thời gian và output; sau đó chạy pilot nhỏ.
 
-Thêm overhead như system prompt, metadata, output schema, record dài, lỗi parse và retry. Ước tính riêng theo model/route, làm tròn theo đơn giá và đặt trần ngân sách; nếu vượt thì dừng tiếp nhận hoặc chuyển hàng chờ phê duyệt, không âm thầm đổi model làm giảm chất lượng. Batch API của provider nếu có thể rẻ hơn/khác giới hạn so với request realtime, nhưng phải kiểm tra tính năng, retention, SLA và điều kiện cụ thể.
+Thêm overhead như system prompt, metadata, output schema, record dài, lỗi parse và retry. Ước tính riêng theo model/route, làm tròn theo đơn giá và đặt trần ngân sách; nếu vượt thì dừng tiếp nhận hoặc chuyển hàng chờ phê duyệt, không âm thầm đổi model làm giảm chất lượng. Batch API của provider nếu có thể rẻ hơn hoặc có giới hạn khác so với request realtime, nhưng phải kiểm tra tính năng, retention, SLA và điều kiện cụ thể.
 
 ### Thiết kế pipeline có thể tiếp tục sau sự cố
 
 1. Nạp dữ liệu thành manifest bất biến theo job: recordId, sourceVersion, checksum, trạng thái, partition. Không đưa dữ liệu nhạy cảm không cần thiết vào manifest.
-2. Đưa item vào queue theo partition, giới hạn concurrency toàn cục và theo provider/model. Token bucket (bộ giới hạn ngân sách theo thời gian) hoặc bộ điều tiết tương tự giúp tuân thủ request/token quota.
+2. Đưa item vào queue theo partition, giới hạn concurrency toàn cục và theo provider/model. Token bucket (bộ giới hạn tốc độ theo thời gian) hoặc bộ điều tiết tương tự giúp tuân thủ request/token quota.
 3. Mỗi request có idempotency key nếu API/provider hỗ trợ; phía ứng dụng vẫn cần lưu khóa duy nhất cho item và output. “Exactly once” qua mạng thường không thể giả định.
 4. Sau khi nhận response, parse, validate schema và rule nghiệp vụ. Ghi kết quả với trạng thái/version trong transaction, rồi đánh dấu item hoàn tất.
 5. Retry lỗi tạm thời như 429/5xx/network timeout với exponential backoff (khoảng chờ tăng dần) và jitter (độ lệch ngẫu nhiên để tránh nhiều worker retry cùng lúc); tôn trọng Retry-After nếu có. Không retry lỗi dữ liệu hoặc lỗi validation vô hạn.
@@ -6399,7 +6402,7 @@ LLM provider --> Ứng dụng: Trả về câu trả lời
 ### Gateway — cánh cổng vào
 Gateway là thành phần tiếp nhận tất cả yêu cầu trước khi gửi vào hệ thống chính, giống lễ tân tiếp nhận tại cửa công ty.
 - **Cái gì**: lớp xác thực người dùng, kiểm soát quyền truy cập, giới hạn số request (rate limit) và định tuyến yêu cầu.
-- **Vì sao cần**: nếu không có gateway, một khách hàng có thể gửi hàng nghìn request mỗi giây, làm đòn đầu toàn hệ thống hoặc gây chi phí vọt.
+- **Vì sao cần**: nếu không có gateway, một khách hàng có thể gửi hàng nghìn request mỗi giây, làm sập toàn hệ thống hoặc gây chi phí vọt.
 - **Hoạt động thế nào**: yêu cầu đến → gateway kiểm tra danh sách cho phép và quota → nếu vượt thì trả lỗi ngay, không gọi LLM → nếu đủ điều kiện thì chuyển tiếp.
 - **Ví dụ**: mỗi người dùng được gọi tối đa 60 LLM request mỗi phút; request thứ 61 nhận "vui lòng thử lại sau" trước khi tốn một đồng.
 
@@ -6476,59 +6479,59 @@ Hệ thống tư vấn sản phẩm cho 5.000 người dùng. Ban đầu mọi y
   a: `**Tóm tắt:** Gọi đồng bộ là ứng dụng đợi LLM trả lời trước khi phản hồi người dùng, phù hợp tác vụ nhanh dưới vài giây. Job bất đồng bộ là ghi yêu cầu vào hàng đợi, người dùng nhận mã theo dõi và được thông báo khi xong, phù hợp tác vụ dài từ vài phút trở lên. Cần chọn phù hợp để tránh treo kết nối và job bị quên.
 
 ### Gọi đồng bộ (sync request)
-- **Cái gì**: ứng dụng gửi yêu cầu tới LLM và đứng thẳng trên kết nối HTTP, không phản hồi cho người được cho đến khi có câu trả lời.
-- **Vì sao cần**: người được muốn nhận câu trả lời ngay trong hộp thoại, ví dụ hỏi tin tức.
+- **Cái gì**: ứng dụng gửi yêu cầu tới LLM và đứng thẳng trên kết nối HTTP, không phản hồi cho người dùng cho đến khi có câu trả lời.
+- **Vì sao cần**: người dùng muốn nhận câu trả lời ngay trong hộp thoại, ví dụ hỏi tin tức.
 - **Hoạt động thế nào**: trình duyệt -> yêu cầu HTTP -> server gọi LLM -> đợi kết quả -> trả phản hồi HTTP. Thông thư có timeout (giới hạn thời gian đợi), ví dụ 30 giây.
 - **Giới hạn**: nếu LLM mất 40 giây, kết nối HTTP có thể bị ngắt trước khi xong; nhiều người gọi đồng bộ cùng lúc sẽ cạn nguồn kết nối của server.
 
 ### Job bất đồng bộ (async job)
-- **Cái gì**: server nhận yêu cầu, ghi vào hàng đợi (queue) và trả mã job cho người được ngay. Một nhân viên xử lý (worker) lấy từ hàng đợi, gọi LLM, lưu kết quả. Người được sau đó trả mã job hoặc nhận thông báo.
-- **Vì sao cần**: tác vụ như tóm tắt 50 trang hợp đồng và phân tích 10.000 email mất vày phút, không thể giữ kết nối HTTP mở cả lúc đó.
-- **Hoạt động thế nào**: người được gửi -> server ghi job (trạng thái chờ xử lý) -> trả mã job ngay -> worker lấy job, gọi LLM, lưu kết quả -> người được trả mã job xem kết quả.
+- **Cái gì**: server nhận yêu cầu, ghi vào hàng đợi (queue) và trả mã job cho người dùng ngay. Một nhân viên xử lý (worker) lấy từ hàng đợi, gọi LLM, lưu kết quả. Người được sau đó trả mã job hoặc nhận thông báo.
+- **Vì sao cần**: tác vụ như tóm tắt 50 trang hợp đồng và phân tích 10.000 email mất vài phút, không thể giữ kết nối HTTP mở cả lúc đó.
+- **Hoạt động thế nào**: người dùng gửi -> server ghi job (trạng thái chờ xử lý) -> trả mã job ngay -> worker lấy job, gọi LLM, lưu kết quả -> người dùng trả mã job xem kết quả.
 
 ### Kafka (hàng đợi tin nhắn)
 Kafka là hệ thống lưu và truyền tin qua hàng đợi: nhiều ứng dụng có thể ghi và đọc cùng một luồng tin nhắn, dùng để nối các hệ thống chạy độc lập.
 - Hữu ích khi nhiều worker cần xử lý cùng một hàng chờ, hoặc muốn giữ tin nhắn trong một thời gian để xử lý lại sau sự cố.
 - Nếu đội chưa có Kafka, hàng đợi trong cơ sở dữ liệu (dùng câu lệnh SQL lấy và đánh dấu đã xử lý) hoặc Redis cũng đủ cho giai đoạn đầu. Redis là kho lưu dữ liệu trong bộ nhớ, truy cập nhanh để lưu trạng thái tạm và hàng đợi nhỏ.
 
-### Làm người được vẫn biết kết quả
-- **Polling (tra cứu)**: ứng dụng người được hỏi lại server mỗi vày giây "job xong chưa". Đơn giản nhưng tính request nếu hỏi quá nhiều.
+### Làm người dùng vẫn biết kết quả
+- **Polling (tra cứu)**: ứng dụng người dùng hỏi lại server mỗi vài giây "job xong chưa". Đơn giản nhưng tính request nếu hỏi quá nhiều.
 - **Webhook (thông báo ngẫu chưa)**: server gửi thông báo đến địa chỉ của ứng dụng khác khi xong. Phù hợp hệ thống ngoài nhưng cần xử lý lại nếu thông báo thất bại.
-- **WebSocket / Server-Sent Events**: server đẩy kết quả ngay khi có, người được không cần hỏi lại. Phù hợp trang web hiện đại.
+- **WebSocket / Server-Sent Events**: server đẩy kết quả ngay khi có, người dùng không cần hỏi lại. Phù hợp trang web hiện đại.
 
 ### Idempotency (không xử lý trùng)
 - **Cái gì**: việc xử lý cùng yêu cầu nhiều lần cho kết quả giống như xử lý một lần.
 - **Vì sao cần**: mạng bị giật, worker có thể nhận cùng một job hai lần; nếu job tạo giao dịch thì sẽ bị trùng.
 - **Hoạt động thế nào**: mỗi job nhận một mã duy nhất (idempotency key). Worker trước khi xử lý kiểm tra xem mã đã được xử lý chưa; nếu đã có, bỏ qua.
 
-### Bảng đối đổi
+### Bảng đối chiếu
 | Tiêu chí | Gọi đồng bộ | Job bất đồng bộ |
 |---|---|---|
 | Thời gian thích hợp | Dưới 30 giây | Từ vày phút trở lên |
-| Trả nghiệm người được | Trả lời ngay | Nhận mã, đợi thông báo |
-| Tính ổn định | Đúng bị treo nếu LLM chậm | Phục hồi tốt sau sự cố |
-| Vận hành | Đúng gỡ lỗi | Cần theo dõi hàng chờ và job lỗi |
+| Trả lời người dùng | Trả lời ngay | Nhận mã, đợi thông báo |
+| Tính ổn định | Bị treo nếu LLM chậm | Phục hồi tốt sau sự cố |
+| Vận hành | Dễ gỡ lỗi | Cần theo dõi hàng chờ và job lỗi |
 
 ### Lỗi hay gặp
-- Gọi tác vụ dài đồng bộ: người được thấy trang treo, kết nối bị ngắt.
+- Gọi tác vụ dài đồng bộ: người dùng thấy trang treo, kết nối bị ngắt.
 - Không có timeout: một LLM chậm cản cả hệ thống.
 - Job bỏ quên: hàng chờ công và không ai xử lý lỗi.
 - Xử lý trùng job: tạo giao dịch hai lần nếu không có idempotency key.
-- Không báo lỗi cho người được: job thất bại lặng lặng, khách nghĩ đã xong.
+- Không báo lỗi cho người dùng: job thất bại lặng lặng, khách nghĩ đã xong.
 
 ### Ví dụ đời thực
-Hệ thống tóm tắt hợp đồng pháp lý cho 200 người được mỗi ngày. Ban đầu gọi LLM đồng bộ với timeout 30 giây; hợp đồng dài mất 50 giây, 18% yêu cầu thất bại và người được phải gửi lại, làm đội số lần gọi LLM. Đội chuyển sang job bất đồng bộ: người được nhận mã job, worker xử lý trong trung bình 45 giây, kết quả lưu và người được trả mã. Sau một tháng: tỷ lệ thất bại từ 18% xuống dưới 0,5%, số lần gọi LLM giảm gần một nửa vì không còn gửi lại do lỗi treo. (Số liệu minh họa, tương tự tài liệu và mô hình.)
+Hệ thống tóm tắt hợp đồng pháp lý cho 200 người dùng mỗi ngày. Ban đầu gọi LLM đồng bộ với timeout 30 giây; hợp đồng dài mất 50 giây, 18% yêu cầu thất bại và người dùng phải gửi lại, làm đội số lần gọi LLM. Đội chuyển sang job bất đồng bộ: người dùng nhận mã job, worker xử lý trong trung bình 45 giây, kết quả lưu và người dùng trả mã. Sau một tháng: tỷ lệ thất bại từ 18% xuống dưới 0,5%, số lần gọi LLM giảm gần một nửa vì không còn gửi lại do lỗi treo. (Số liệu minh họa, tương tự tài liệu và mô hình.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyến gọi đồng bộ khi tác vụ hoàn thành dưới ba mươi giây và người được cần trả lời ngay, ví dụ hội thoại chat. Với tác vụ dài hơn, ví dụ tóm tắt tài liệu nhiều trang hoặc phân tích hàng nghìn email, em đưa vào hàng đợi job bất đồng bộ: server trả mã nhận dạng ngay, worker xử lý sau, và người được trả mã hoặc nhận thông báo qua webhook. Mỗi job cần mã duy nhất để chặn xử lý trùng khi mạng giật. Nếu đội chưa có hệ thống hàng đợi như Kafka, có thể bắt đầu bằng hàng đợi trong cơ sở dữ liệu hoặc Redis. Quan trọng là luôn có timeout, theo dõi job lỗi và báo kết quả rõ ràng cho người được."
+"Em khuyến khích gọi đồng bộ khi tác vụ hoàn thành dưới ba mươi giây và người dùng cần trả lời ngay, ví dụ hội thoại chat. Với tác vụ dài hơn, ví dụ tóm tắt tài liệu nhiều trang hoặc phân tích hàng nghìn email, em đưa vào hàng đợi job bất đồng bộ: server trả mã nhận dạng ngay, worker xử lý sau, và người dùng trả mã hoặc nhận thông báo qua webhook. Mỗi job cần mã duy nhất để chặn xử lý trùng khi mạng giật. Nếu đội chưa có hệ thống hàng đợi như Kafka, có thể bắt đầu bằng hàng đợi trong cơ sở dữ liệu hoặc Redis. Quan trọng là luôn có timeout, theo dõi job lỗi và báo kết quả rõ ràng cho người dùng."
 
-> Senior tip: Đơn chỉ chọn theo công nghaje. Hãy đo độ dài tác vụ thực thể (phân vị p95) và đặt giới hạn cho; tác vụ nào vượt quá giới hạn thì chuyển sang job bất đồng bộ, kèm theo cách người được biết kết quả và cách xử lý khi job thất bại.
+> Senior tip: Đừng chọn chỉ theo công việc. Hãy đo độ dài tác vụ thực thể (phân vị p95) và đặt giới hạn cho; tác vụ nào vượt quá giới hạn thì chuyển sang job bất đồng bộ, kèm theo cách người dùng biết kết quả và cách xử lý khi job thất bại.
 
 `,
   follow: [
-    'Khi nao nen dung webhook thay vi de nguoi duoc tra cuu ma job?',
-    'Idempotency key giai quyet van de gi khi worker nhan cung mot job hai lan?',
-    'Ban theo doi job bat dong bo the nao de biet co job bi quen hay that bai lang lang?'
+    'Khi nào nên dùng webhook thay vì để người dùng tra cứu mã job?',
+    'Idempotency key giải quyết vấn đề gì khi worker nhận cùng một job hai lần?',
+    'Bạn theo dõi job bất đồng bộ thế nào để biết có job bị quên hay thất bại lặng lẽ?'
   ],
   tags: ['sync', 'async', 'job queue', 'Kafka', 'idempotency']
 },
@@ -6569,7 +6572,7 @@ Cache lưu lại câu trả lời hoặc đoạn truy xuất để không gọi 
 Một nền tảng chat bot phục vụ 30 công ty, mỗi công ty khoảng 50.000 đoạn tài liệu. Ban đầu dùng chỉ mục chung nhưng quên gán tenant_id cho 12.000 đoạn nạp đầu tiên. Khi kiểm tra, thấy người dùng của công ty A có thể nhận đoạn chính sách lương của công ty B trong ngôn ngữ. Cách xử lý: gán lại tenant_id cho toàn bộ đoạn cũ, áp bộ lọc tenant_id trước mỗi truy xuất, và đổi key cache thành "tenantId:hash(câu hỏi)". Kết quả: không còn trường hợp lộ chéo trong 500 câu hỏi kiểm tra, và mỗi truy xuất chỉ quét trong khoảng 50.000 đoạn của chính tenant thay cả 1,5 triệu đoạn. (Số liệu minh họa, tương tự hệ thống.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyến lưu tất cả vector trong một chỉ mục chung và gán mã khách hàng (tenant_id) vào mỗi đoạn, thay vì tạo chỉ mục riêng cho mỗi khách, vì dễ vận hành hơn. Khi truy xuất, luôn thêm điều kiện lọc theo mã khách hàng của người hỏi trước khi tìm, và không bao giờ để lệnh hệ thống quyết định quyền truy cập. Cache lưu kết quả phải có mã khách hàng trong khóa, nếu không khách A có thể nhận câu trả lời tính từ dữ liệu của khách B. Khi nạp tài liệu, gán mã khách hàng cùng ngày và phiên bản; khi quyền thay đổi, cập nhật hoặc đánh dấu đoạn cũ. Trong ví dụ thực thêm, thêm bộ lọc theo khách hàng giúp mỗi truy xuất chỉ quét đoạn của chính khách hàng thay cả hệ thống, và loại bỏ hoàn toàn tình trạng lộ chéo sau khi sửa khóa cache."
+"Em khuyến lưu tất cả vector trong một chỉ mục chung và gán mã khách hàng (tenant_id) vào mỗi đoạn, thay vì tạo chỉ mục riêng cho mỗi khách, vì dễ vận hành hơn. Khi truy xuất, luôn thêm điều kiện lọc theo mã khách hàng của người hỏi trước khi tìm, và không bao giờ để lệnh hệ thống quyết định quyền truy cập. Cache lưu kết quả phải có mã khách hàng trong khóa, nếu không khách A có thể nhận câu trả lời tính từ dữ liệu của khách B. Khi nạp tài liệu, gán mã khách hàng cùng lúc với việc nạp tài liệu và ghi phiên bản; khi quyền thay đổi, cập nhật hoặc đánh dấu đoạn cũ. Trong ví dụ thực tế, thêm bộ lọc theo khách hàng giúp mỗi truy xuất chỉ quét đoạn của chính khách hàng thay cả hệ thống, và loại bỏ hoàn toàn tình trạng lộ chéo sau khi sửa khóa cache."
 
 > Senior tip: Cách ly dữ liệu không thể đổi sau khi hệ thống chạy. Hãy thiết kế khóa cache, metadata đoạn và quy trình nạp tài liệu kèm mã tenant từ ngày đầu, và kiểm thử bằng trường hợp "nhân viên khách hàng A có hỏi về tài liệu của khách hàng B".
 
@@ -6622,7 +6625,7 @@ Tài liệu sửa thành phiên bản: 2026-10-02T14:30
 Hệ thống hướng dẫn sử dụng sản phẩm cho 40.000 tài liệu, mỗi ngày khoảng 1.200 tài liệu được thêm hoặc sửa. Ban đầu dùng rebuild toàn bộ chỉ mục mỗi tuần, nên tài liệu sửa hôm nay chỉ xuất hiện sau bảy ngày, và 6% câu trả lời trích đoạn đã bị bỏ. Dịch chuyển sang cập nhật tăng dần mỗi phút: lắng nghe sự kiện từ hệ thống tài liệu, chỉ xử lý đoạn thay đổi, gán phiên bản và xóa đoạn cũ khi tài liệu sửa. Sau hai tuần: tỷ lệ trả lời từ đoạn cũ từ 6% xuống dưới 0,2%, và thời gian từ khi tài liệu sửa đến khi tìm thấy dưới hai phút. (Số liệu minh họa, tương tự hệ thống và nhà cung cấp vector.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em thiết kế cập nhật tăng dần thay vì rebuild toàn bộ mỗi lần. Hệ thống tài liệu thông báo qua sự kiện hoặc ứng dụng quét định kỳ, rồi chỉ xử lý đoạn của tài liệu mới, sửa hoặc xóa. Mỗi đoạn lưu mã phiên bản của tài liệu; khi tài liệu sửa, xóa toàn bộ đoạn cũ của tài liệu đó trước khi nạp đoạn mới. Khi truy xuất, lọc theo phiên bản mới nhất để không dùng đoạn đã bỏ. Có khoảng thời gian tồn tính vài phút, nên em hiển thị thời điểm cập nhật gần nhất cho người dùng biết. Trong ví dụ thực thêm, chuyển sang cập nhật mỗi phút giúp tỷ lệ câu trả lời từ đoạn cũ từ sáu phần trăm xuống dưới 0,2 phần trăm, và thời gian phản hồi sửa đổi dưới hai phút."
+"Em thiết kế cập nhật tăng dần thay vì rebuild toàn bộ mỗi lần. Hệ thống tài liệu thông báo qua sự kiện hoặc ứng dụng quét định kỳ, rồi chỉ xử lý đoạn của tài liệu mới, sửa hoặc xóa. Mỗi đoạn lưu mã phiên bản của tài liệu; khi tài liệu sửa, xóa toàn bộ đoạn cũ của tài liệu đó trước khi nạp đoạn mới. Khi truy xuất, lọc theo phiên bản mới nhất để không dùng đoạn đã bỏ. Có khoảng thời gian tồn tính vài phút, nên em hiển thị thời điểm cập nhật gần nhất cho người dùng biết. trong ví dụ thực tế, chuyển sang cập nhật mỗi phút giúp tỷ lệ câu trả lời từ đoạn cũ từ sáu phần trăm xuống dưới 0,2 phần trăm, và thời gian phản hồi sửa đổi dưới hai phút."
 
 > Senior tip: Cập nhật gần thời gian thực không chỉ là nạp lại vector; quan trọng nhất là xóa đoạn cũ và theo dõi phiên bản, nếu không chỉ mục sẽ lặp lại bộ dữ liệu không còn dùng và hệ thống trả lời thông tin đã bỏ.
 
@@ -6660,12 +6663,12 @@ Hệ thống hướng dẫn sử dụng sản phẩm cho 40.000 tài liệu, m�
 ### Biến phản hồi thành bài kiểm tra
 - Mỗi lỗi được xác nhận thêm vào bộ câu hỏi chuẩn (golden set) với đáp án đúng.
 - Chạy regression (kiểm tra hồi quy) trước khi triển khai thay đổi: nếu điểm eval giảm, không triển khai.
-- Đồng vòng phản hồi: khi đã sửa lỗi, thông báo cho người dùng biết lỗi nếu có thể.
+- Đồng bộ phản hồi: khi đã sửa lỗi, thông báo cho người dùng biết lỗi nếu có thể.
 
 ### Lỗi hay gặp
 - Chỉ đếm số lượt thích: một câu trả lời sai nhưng nghe khoẻ có thể được thích nhiều.
 - Không lấy mẫu ngẫu nhiên: chỉ đọc những cuộc hội thoại nhân viên chọn, thiếu khách quan.
-- Thu feedback nhưng không xử lý: người dùng ngừng báo lỗi.
+- Thu phản hồi nhưng không xử lý: người dùng ngừng báo lỗi.
 - Không gán phiên bản model/prompt: không biết chất lượng sụt do thay đổi nào.
 - Đánh giá toàn bộ cuộc hội thoại thay vì từng câu trả lời: khó biết lỗi ở đâu.
 
@@ -6673,7 +6676,7 @@ Hệ thống hướng dẫn sử dụng sản phẩm cho 40.000 tài liệu, m�
 Chat bot hỗ trợ 15.000 cuộc hội thoại mỗi tuần. Ban đầu dùng chỉ đọc 20 cuộc gọi chọn sẵn và coi hệ thống ổn định. Sau đó thêm nút phản hồi và lấy mẫu ngẫu nhiên 1% (khoảng 150 cuộc) mỗi tuần để nhân viên chấm. Tìm thấy khoảng 8% câu trả lời trích dẫn sai nguồn và 3% trả lời không liên quan. Đưa 200 trường hợp lỗi vào golden set, chạy eval trước mỗi lần thay đổi prompt. Sau hai tháng: tỷ lệ câu trả lời bị đánh giá sai từ 8% xuống 1,2%, và phát hiện sớm hai sự cố do thay đổi prompt trước khi ảnh hưởng nhiều khách. (Số liệu minh họa.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyến không đọc từng cuộc hội thoại, mà kết hợp ba thứ. Thứ nhất, nút phản hồi ngay trên giao diện: hữu ích hay không, kèm hành vi ngầm như sao chép hoặc chỉnh lại. Thứ hai, sampling: chọn ngẫu nhiên một phần nhỏ, ví dụ một phần trăm cuộc hội thoại mỗi tuần, để nhân viên chấm đúng sai theo tiêu chí rõ ràng. Thứ ba, đưa các trường hợp lỗi vào bộ kiểm tra chuẩn và chạy lại trước khi thay đổi prompt hoặc model, để phát hiện sớm chất lượng sút. Các chỉ số theo dõi bao gồm tỷ lệ phản hồi không hữu ích, tỷ lệ câu trả lời sai và chi phí mỗi cuộc hội thoại. Trong thực tế, việc thêm phản hồi và mẫu đánh giá giúp giảm tỷ lệ câu trả lời bị đánh giá sai từ tám phần trăm xuống khoảng một phần trăm hai trong hai tháng."
+"Em sẽ không đọc từng cuộc hội thoại, mà kết hợp ba thứ. Thứ nhất, nút phản hồi ngay trên giao diện: hữu ích hay không, kèm hành vi ngầm như sao chép hoặc chỉnh lại. Thứ hai, sampling: chọn ngẫu nhiên một phần nhỏ, ví dụ một phần trăm cuộc hội thoại mỗi tuần, để nhân viên chấm đúng sai theo tiêu chí rõ ràng. Thứ ba, đưa các trường hợp lỗi vào bộ kiểm tra chuẩn và chạy lại trước khi thay đổi prompt hoặc model, để phát hiện sớm chất lượng sụt. Các chỉ số theo dõi bao gồm tỷ lệ phản hồi không hữu ích, tỷ lệ câu trả lời sai và chi phí mỗi cuộc hội thoại. Trong thực tế, việc thêm phản hồi và mẫu đánh giá giúp giảm tỷ lệ câu trả lời bị đánh giá sai từ tám phần trăm xuống khoảng một phần trăm hai trong hai tháng."
 
 > Senior tip: Feedback chỉ giá trị khi ai đó xử lý. Hãy đặt quy trình "feedback xấu -> tạo bài kiểm tra -> chạy trước khi triển khai", nếu không người dùng ngừng báo lỗi vì cảm thấy không ai đọc.
 
@@ -6694,7 +6697,7 @@ Chat bot hỗ trợ 15.000 cuộc hội thoại mỗi tuần. Ban đầu dùng c
 
 ### Thiết kế thí nghiệm
 - **Cái gì**: chia người dùng hoặc yêu cầu thành hai nhóm ngẫu nhiên: nhóm A dùng model hiện tại, nhóm B dùng model mới. Mọi điều khác (prompt, ngôn ngữ, guardrail) phải giống nhau.
-- **Vì sao cần**: nếu đổi toàn bộ lúc nào và chất lượng sút, không biết do model hay do nguyên nhân khác. A/B tách biệt tác động của model.
+- **Vì sao cần**: nếu đổi toàn bộ lúc nào và chất lượng sụt, không biết do model hay do nguyên nhân khác. A/B tách biệt tác động của model.
 - **Hoạt động thế nào**: gateway hoặc dịch vụ nhận yêu cầu, đưa theo mã người dùng (hash) gán nhóm A hoặc B, gọi model tương ứng, ghi kết quả cùng mã nhóm.
 
 ### Đơn vị chia: người dùng hay yêu cầu
@@ -6705,7 +6708,7 @@ Chat bot hỗ trợ 15.000 cuộc hội thoại mỗi tuần. Ban đầu dùng c
 - Chất lượng: tỷ lệ phản hồi không hữu ích, tỷ lệ câu trả lời bị đánh giá sai (xem câu ai-099), điểm eval trên mẫu, độ đúng trích dẫn.
 - Chi phí: số token đầu vào/đầu ra và chi phí mỗi yêu cầu.
 - Độ trễ: thời gian đến token đầu tiên và tổng thời gian (p95).
-- Độ tin cậy: tỷ lệ lỗi, tỷ lệ lại attempt, tỷ lệ JSON sai schema.
+- Độ tin cậy: tỷ lệ lỗi, tỷ lệ retry, tỷ lệ JSON sai schema.
 
 ### Ý nghĩa thống kê và kích thước mẫu
 - Không kết luận sau một ngày hoặc mười cuộc hội thoại. Sai số ngẫu nhiên có thể làm một nhóm trông tốt hơn.
@@ -6728,15 +6731,15 @@ Chat bot hỗ trợ 15.000 cuộc hội thoại mỗi tuần. Ban đầu dùng c
 Dịch vụ trích xuất thông tin từ hóa đơn xử lý 100.000 yêu cầu mỗi tháng. Dịch muốn đổi từ model A sang model B mới hơn. Thí nghiệm A/B trong ba tháng: 50% yêu cầu model A, 50% model B. Kết quả: model B chính xác hơn 2 phần trăm (từ 93% lên 95%) nhưng chi phí cao hơn 40 phần trăm và chậm hơn 1,5 giây p95. Dịch quyết định không chuyển toàn bộ vì chi phí tăng không xứng với lợi ích nhỏ, và giữ model A cho trích xuất, dùng model B cho tóm tắt nội dung không quan trọng. (Số liệu minh họa.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyến thí nghiệm A/B thay đổi toàn bộ một lần. Chia người dùng hoặc yêu cầu thành hai nhóm ngẫu nhiên, nhóm dùng model cũ và nhóm dùng model mới, mọi điều khác như prompt và ngôn ngữ phải giống nhau. Đo cả chất lượng (tỷ lệ phản hồi không hữu ích, điểm eval), chi phí (token mỗi yêu cầu) và độ trễ (p95). Chỉ chuyển toàn bộ khi có bằng chứng rõ ràng trong ít nhất một đến hai tháng, và luôn có cách quay lại ngay lập tức nếu model mới gây sự cố. Trong ví dụ thực thêm, model mới chính xác hơn hai phần trăm nhưng chi phí cao hơn bốn mươi phần trăm, nên em quyết định không chuyển toàn bộ mà chỉ dùng cho tác vụ phù hợp."
+"Em khuyến nghị thí nghiệm A/B thay đổi dần thay vì toàn bộ một lần. Chia người dùng hoặc yêu cầu thành hai nhóm ngẫu nhiên, nhóm dùng model cũ và nhóm dùng model mới, mọi điều khác như prompt và ngôn ngữ phải giống nhau. Đo cả chất lượng (tỷ lệ phản hồi không hữu ích, điểm eval), chi phí (token mỗi yêu cầu) và độ trễ (p95). Chỉ chuyển toàn bộ khi có bằng chứng rõ ràng trong ít nhất một đến hai tháng, và luôn có cách quay lại ngay lập tức nếu model mới gây sự cố. trong ví dụ thực tế, model mới chính xác hơn hai phần trăm nhưng chi phí cao hơn bốn mươi phần trăm, nên em quyết định không chuyển toàn bộ mà chỉ dùng cho tác vụ phù hợp."
 
 > Senior tip: Model mới không nhất định tốt hơn cho bài toán của bạn. Hãy có nhóm điều khiển (model cũ), đo đúng cả chất lượng và chi phí, và chỉ chấp nhận đổi khi lợi ích rõ ràng vượt chênh lệch chi phí.
 
 `,
   follow: [
-    'Ban chia thu nghiem theo nguoi duoc hay theo yeu cau, chon duoc y tuong nao?',
-    'Thu nghiem can chay bao thang va co bao nhieu cuoc hoi thoai la du de ket luan?',
-    'Neu model B tot hon chat luong nhung cao chi phi qua nhieu, ban quyet dinh ra sao?'
+    'Bạn chia thí nghiệm theo người dùng hay theo yêu cầu, chọn được ý tưởng nào?',
+    'Thí nghiệm cần chạy bao tháng và có bao nhiêu cuộc hội thoại là đủ để kết luận?',
+    'Nếu model B tốt hơn chất lượng nhưng cao chi phí quá nhiều, bạn quyết định ra sao?'
   ],
   tags: ['A/B testing', 'model', 'experiment', 'LLM']
 },
