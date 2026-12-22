@@ -13179,4 +13179,578 @@ Một trợ lý pháp lý nội bộ dùng system prompt 2.000 token kèm tài l
   ],
   tags: ['prompt caching', 'context caching', 'LLM cost', 'prefix cache', 'invalidation', 'multi-tenant']
 },
+{
+  id: 'ai-193',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Bạn thấy đồng nghiệp bảo AI "fix lại đi" năm sáu lần cho cùng một lỗi mà vẫn không xong, token thì đốt nhanh. Vì sao cách đó thường thất bại, và quy trình debug đúng khi làm cùng AI là gì?',
+  a: `**Tóm tắt:** "Fix lại đi" thất bại vì AI không có thêm bằng chứng mới, nên nó chỉ đoán lại trên cùng dữ liệu, mỗi lần đoán sửa một chỗ khác và context ngày càng nhiễu. Quy trình đúng: tái hiện lỗi bằng một test, lập giả thuyết, thu bằng chứng (log, stack trace, dữ liệu), sửa nhỏ đúng một chỗ, chạy test xác nhận.
+
+### Vì sao vòng "fix lại đi" đốt token mà không hội tụ
+1. **Không có thông tin mới.** Lần đầu AI đọc code và đoán nguyên nhân. Bạn nói "vẫn lỗi" nhưng không kèm output mới, nên lần hai nó chỉ có thể đoán một nguyên nhân khác, không kiểm chứng được.
+2. **Context bị ô nhiễm.** Mỗi lượt cộng thêm một bản sửa sai vào hội thoại. Model đọc lại cả lịch sử, dễ bám vào giả thuyết sai trước đó hoặc trộn hai bản sửa với nhau.
+3. **Sửa triệu chứng chứ không sửa nguyên nhân.** Thiếu bằng chứng, AI hay bọc try/catch, thêm null check, tăng timeout. Lỗi biến mất ở chỗ này rồi hiện ở chỗ khác.
+4. **Chi phí tăng theo cấp số cộng.** Mỗi lượt gửi lại toàn bộ hội thoại dài hơn, nên lượt thứ 6 tốn gấp nhiều lần lượt đầu mà chất lượng lại kém hơn.
+
+### Quy trình debug đúng (5 bước)
+1. **Tái hiện bằng test.** Viết một test tối thiểu fail ổn định. Không tái hiện được thì chưa nên nhờ AI sửa.
+2. **Lập giả thuyết.** Hỏi AI: "Liệt kê 3 nguyên nhân có thể, mỗi nguyên nhân cần bằng chứng gì để xác nhận hay loại trừ". Đây là việc AI làm tốt.
+3. **Thu bằng chứng.** Bạn tự chạy: thêm log, đọc stack trace đầy đủ, chạy EXPLAIN, xem dữ liệu thật. Dán **output thật** cho AI, không tóm tắt.
+4. **Sửa nhỏ, một chỗ.** Yêu cầu diff tối thiểu cho đúng nguyên nhân đã xác nhận.
+5. **Chạy test xác nhận** và cả bộ test liên quan để chắc không gây hồi quy.
+
+Nếu sau 2 vòng mà vẫn không tiến, **mở phiên mới** với bản tóm tắt sạch: triệu chứng, test fail, bằng chứng đã có, giả thuyết đã loại trừ.
+
+### Prompt tồi và prompt tốt
+~~~text
+Tồi:  "Vẫn lỗi, fix lại đi."
+Tốt:  "Test OrderServiceTest.shouldApplyDiscount fail: expected 90.00, actual 100.00.
+       Log cho thấy DiscountPolicy không được gọi (đính kèm log).
+       Giả thuyết: bean DiscountPolicy không được inject vì @Profile('prod').
+       Hãy xác nhận hoặc bác bỏ giả thuyết dựa trên config dưới đây, chưa sửa code."
+~~~
+
+### Test tái hiện trước khi nhờ sửa
+~~~java
+@Test
+void shouldApplyTenPercentDiscountForVip() {
+    var customer = new Customer("C1", Tier.VIP);
+    var order = new Order(customer, new BigDecimal("100.00"));
+
+    BigDecimal total = orderService.checkout(order);
+
+    // Test fail ổn định = có "điều kiện dừng" rõ ràng cho AI
+    assertEquals(new BigDecimal("90.00"), total);
+}
+~~~
+
+### So sánh hai cách làm
+| Tiêu chí | Fix lại đi | Debug theo bằng chứng |
+|---|---|---|
+| Số vòng trung bình | Nhiều, không hội tụ | 2–3 vòng |
+| Token mỗi vòng | Tăng dần vì context dài | Ổn định, có thể mở phiên mới |
+| Chất lượng bản sửa | Hay sửa triệu chứng | Sửa đúng nguyên nhân |
+| Khi nào hợp | Lỗi cú pháp, lỗi biên dịch rõ ràng | Lỗi logic, lỗi chỉ xảy ra trên môi trường thật |
+
+### Ví dụ đời thực
+Công ty ví điện tử hư cấu MintPay có một dev mất gần một ngày nhờ AI sửa lỗi "số dư lệch 1 đồng". Qua 9 vòng, AI lần lượt đổi kiểu double sang BigDecimal, thêm làm tròn, rồi thêm synchronized, test vẫn đỏ, chi phí phiên đó gấp khoảng 7 lần phiên trung bình. Tech lead yêu cầu dừng, viết test tái hiện với dữ liệu thật của giao dịch lỗi, rồi log từng bước tính phí. Bằng chứng cho thấy phí được làm tròn HALF_UP ở service và HALF_EVEN ở báo cáo. Bản sửa chỉ 2 dòng, mất 40 phút kể cả review. Sau đó team đưa quy tắc "không có test fail thì không nhờ AI sửa lỗi logic"; số vòng trung bình mỗi bug giảm từ 6 xuống 2.
+
+### Trả lời mẫu khi phỏng vấn
+"Theo kinh nghiệm của em, bảo AI fix lại nhiều lần thất bại vì nó không nhận được thông tin mới. Mỗi lần mình chỉ nói vẫn lỗi, nó đành đoán một nguyên nhân khác, context thì dài thêm và nhiễu thêm, nên càng về sau càng tốn token mà chất lượng càng kém. Em làm theo năm bước. Đầu tiên viết một test tái hiện lỗi fail ổn định. Sau đó nhờ AI liệt kê vài giả thuyết, mỗi cái cần bằng chứng gì. Em tự chạy để lấy bằng chứng thật như log, stack trace, dữ liệu, rồi dán nguyên văn cho AI. Khi đã xác nhận nguyên nhân, em yêu cầu một diff nhỏ chỉ sửa đúng chỗ đó, rồi chạy test. Nếu hai vòng không tiến triển, em mở phiên mới với bản tóm tắt sạch thay vì kéo dài hội thoại cũ. Ở dự án trước, áp dụng quy tắc không có test fail thì không nhờ AI sửa lỗi logic đã giảm số vòng sửa mỗi bug từ khoảng sáu xuống hai."
+
+> Senior tip: Đặt giới hạn cứng: quá 2 vòng không tiến thì dừng, tự thu thêm bằng chứng hoặc mở phiên mới. AI giỏi đề xuất giả thuyết, còn việc kiểm chứng giả thuyết là phần việc của bạn.
+`,
+  follow: [
+    'Lỗi chỉ xảy ra trên production và không tái hiện được ở local, bạn dùng AI hỗ trợ thế nào?',
+    'Khi nào bạn mở phiên AI mới thay vì tiếp tục hội thoại cũ, và bản tóm tắt chuyển sang phiên mới gồm những gì?'
+  ],
+  tags: ['AI', 'debugging', 'AI coding assistant', 'prompt', 'token', 'TDD']
+},
+{
+  id: 'ai-194',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Bạn dùng AI coding assistant trong một codebase Spring Boot lớn (hàng trăm module, quy ước riêng). Bạn cung cấp bối cảnh cho AI thế nào để code sinh ra khớp kiến trúc và quy ước của team ngay từ lần đầu?',
+  a: `**Tóm tắt:** AI chỉ biết những gì nằm trong context window của nó. Để code khớp codebase, tôi đưa đúng 5 thứ: file liên quan (không phải cả repo), ràng buộc kỹ thuật, quy ước của team, một ví dụ mẫu có sẵn, và tiêu chí xong rõ ràng. Phần lặp lại mỗi phiên thì ghi vào file hướng dẫn ở gốc repo (kiểu AGENTS.md hoặc CLAUDE.md) để không phải gõ lại.
+
+### Vì sao thiếu bối cảnh thì AI "đúng mà không khớp"
+Model được huấn luyện trên rất nhiều code công khai, nên khi thiếu thông tin nó chọn **cách phổ biến nhất**, không phải cách của team bạn. Hậu quả hay gặp:
+- Dùng RestTemplate trong khi team chuẩn hoá WebClient hoặc RestClient.
+- Ném RuntimeException tự do trong khi team có BusinessException và mã lỗi riêng.
+- Import javax.persistence trong khi project chạy Spring Boot 3 (Jakarta EE, phải là jakarta.persistence).
+- Tạo DTO mới trong khi module common đã có sẵn.
+
+Code vẫn biên dịch, thậm chí chạy đúng, nhưng reviewer phải sửa lại cho khớp. Đó là chi phí ẩn lớn nhất.
+
+### Năm thành phần của một bối cảnh tốt
+1. **File liên quan:** controller, service, entity, test của tính năng gần nhất. Chọn 3–8 file, không dán cả module. Quá nhiều file làm loãng sự chú ý của model.
+2. **Ràng buộc:** phiên bản Java/Spring Boot, thư viện được phép, không được đổi chữ ký public API, không thêm dependency.
+3. **Quy ước:** cách đặt tên, cấu trúc package, cách xử lý lỗi, cách log (không log PII), quy tắc transaction.
+4. **Ví dụ mẫu:** "Làm giống RefundService" mạnh hơn mười dòng mô tả. Model bắt chước ví dụ rất tốt.
+5. **Tiêu chí xong:** test nào phải pass, lệnh build nào phải xanh, những gì không được chạm vào.
+
+### File hướng dẫn ở gốc repo
+Những gì đúng cho mọi phiên (stack, lệnh build, quy ước, điều cấm) nên nằm trong một file markdown ở gốc repo mà công cụ tự đọc. Giữ nó ngắn, cụ thể, có lệnh chạy được:
+~~~text
+## Stack
+Java 21, Spring Boot 3.3, PostgreSQL 16, Flyway. Dùng jakarta.*, không dùng javax.*.
+## Build & test
+./mvnw -pl order-service verify   (phải xanh trước khi báo xong)
+## Quy ước
+- Lỗi nghiệp vụ: ném BusinessException(ErrorCode.X), không ném RuntimeException.
+- HTTP client: RestClient, timeout lấy từ app.http.*.
+- Không log số tài khoản, số thẻ, CCCD.
+## Không được
+- Sửa file trong db/migration đã release; tạo migration mới.
+~~~
+
+### Prompt tồi và prompt tốt
+~~~text
+Tồi:  "Viết API hoàn tiền cho đơn hàng."
+Tốt:  "Thêm POST /orders/{id}/refunds trong order-service.
+       Làm theo mẫu CancelOrderController + CancelOrderService (đính kèm).
+       Ràng buộc: không đổi OrderRepository; mỗi đơn chỉ hoàn 1 lần (409 nếu đã hoàn).
+       Xong khi: RefundControllerTest (đính kèm, đang fail) pass và mvn verify xanh."
+~~~
+
+### Ví dụ mẫu ngắn mà AI sẽ bắt chước
+~~~java
+@Service
+@RequiredArgsConstructor
+class CancelOrderService {
+    private final OrderRepository orders;
+
+    @Transactional
+    public OrderView cancel(UUID orderId) {
+        Order order = orders.findById(orderId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+        order.cancel();               // logic nằm trong entity, không nằm ở service
+        return OrderView.from(order); // luôn trả view, không trả entity
+    }
+}
+~~~
+
+### Trade-off khi chọn lượng bối cảnh
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Không đưa gì | Nhanh gõ | Code "phổ biến" nhưng lệch quy ước |
+| Dán cả module | Đủ thông tin | Tốn token, model bị loãng, bỏ sót chi tiết |
+| 3–8 file chọn lọc + ví dụ | Chính xác, rẻ | Cần người hiểu codebase để chọn |
+| File hướng dẫn ở gốc repo | Dùng lại cho mọi phiên | Phải bảo trì, cũ thì gây hại |
+
+### Ví dụ đời thực
+Ngân hàng số hư cấu NovaBank có 40 dev dùng AI trên repo 180 module. Khảo sát 2 tuần: 58% pull request do AI hỗ trợ bị comment "không đúng quy ước" (sai exception, sai HTTP client, javax thay jakarta). Team viết một file hướng dẫn 60 dòng ở gốc repo, thêm mẫu prompt có mục "làm theo file mẫu nào" và "xong khi nào". Sau một tháng, tỉ lệ comment về quy ước giảm còn 17%, thời gian review trung bình mỗi PR giảm từ 50 xuống 30 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Em coi AI như một dev mới rất giỏi nhưng chưa từng thấy codebase của mình, nên nó chỉ biết những gì em đưa vào context. Em đưa năm thứ: vài file liên quan nhất chứ không dán cả module, ràng buộc như phiên bản Spring Boot và không thêm dependency, quy ước xử lý lỗi và logging, một ví dụ mẫu có sẵn để nó bắt chước, và tiêu chí xong là test nào phải pass. Những gì đúng cho mọi phiên như stack, lệnh build, điều cấm thì em ghi vào file hướng dẫn ở gốc repo để công cụ tự đọc. Điểm quan trọng là file đó phải ngắn và cập nhật, vì hướng dẫn cũ còn tệ hơn không có. Ở team trước, làm vậy giúp tỉ lệ PR bị comment sai quy ước giảm từ gần sáu mươi phần trăm xuống dưới hai mươi phần trăm."
+
+> Senior tip: Ví dụ mẫu thắng mô tả dài. Một câu "làm giống CancelOrderService" kèm file đó thường cho kết quả tốt hơn một trang quy ước, vì model bắt chước cấu trúc cụ thể tốt hơn là suy ra từ luật trừu tượng.
+`,
+  follow: [
+    'File hướng dẫn cho AI ở gốc repo nên chứa gì và không nên chứa gì? Ai chịu trách nhiệm cập nhật?',
+    'Làm sao chọn file đưa vào context khi bạn chưa biết tính năng chạm vào module nào?',
+    'Bối cảnh quá dài gây ra vấn đề gì về chất lượng câu trả lời?'
+  ],
+  tags: ['AI', 'AI coding assistant', 'context', 'Spring Boot', 'AGENTS.md', 'prompt']
+},
+{
+  id: 'ai-195',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Bạn cần làm một tính năng lớn (ví dụ trả góp cho đơn hàng: API, DB migration, tính lịch trả, gửi thông báo) với AI coding assistant. Bạn chia việc thế nào để AI làm chính xác, so với giao một prompt khổng lồ?',
+  a: `**Tóm tắt:** Tôi tách làm hai pha: lập kế hoạch trước (AI đề xuất, tôi duyệt), rồi thực thi từng bước nhỏ, mỗi bước có tiêu chí kiểm tra và chỉ sang bước sau khi bước trước xanh. Prompt khổng lồ cho ra diff lớn khó review, lỗi chồng lỗi, và khi sai thì không biết sai ở đâu.
+
+### Vì sao prompt khổng lồ hay hỏng
+- **Lỗi lan truyền:** quyết định sai ở bước 1 (ví dụ kiểu dữ liệu tiền) kéo theo sai ở 10 file sau đó.
+- **Diff không review được:** 1.500 dòng thay đổi một lần, reviewer chỉ đọc lướt. Bug lọt qua dễ hơn.
+- **Model "quên" yêu cầu:** yêu cầu dài nhiều ý, các ý ở giữa dễ bị bỏ sót. Output càng dài, càng dễ lệch khỏi yêu cầu ban đầu.
+- **Không có điểm dừng an toàn:** sai thì phải bỏ hết làm lại, tốn token gấp đôi.
+
+### Pha 1: lập kế hoạch
+Yêu cầu AI **chỉ đọc và lập kế hoạch, chưa viết code**: liệt kê file sẽ sửa, thứ tự bước, rủi ro, câu hỏi còn mở. Bạn duyệt kế hoạch như duyệt design doc: sửa thứ tự, bổ sung ràng buộc (BigDecimal cho tiền, idempotent khi gửi thông báo), cắt bớt phạm vi.
+
+### Pha 2: thực thi từng bước
+Mỗi bước nên:
+1. Đủ nhỏ để review trong 10–15 phút (thường dưới 200 dòng diff).
+2. Có tiêu chí kiểm tra chạy được: test pass, migration chạy được, build xanh.
+3. Để lại codebase ở trạng thái chạy được, để có thể commit từng bước.
+
+Kế hoạch mẫu cho tính năng trả góp:
+~~~text
+1. Flyway migration: bảng installment_plan, installment (chưa có code dùng)
+2. Domain: InstallmentSchedule.calculate(amount, months, rate) + unit test
+3. Repository + service tạo kế hoạch trả góp, @Transactional, test với Testcontainers
+4. API POST /orders/{id}/installments + validation + test controller
+5. Gửi thông báo qua outbox, idempotent theo installment_id
+~~~
+
+### Bước 2 là chỗ đáng soi kỹ nhất
+Logic tính tiền là nơi AI hay sai nhỏ (làm tròn, số kỳ cuối). Tách nó thành hàm thuần, test riêng:
+~~~java
+record Installment(int no, BigDecimal amount) {}
+
+static List<Installment> calculate(BigDecimal total, int months) {
+    BigDecimal base = total.divide(BigDecimal.valueOf(months), 0, RoundingMode.DOWN);
+    List<Installment> result = new ArrayList<>();
+    for (int i = 1; i < months; i++) {
+        result.add(new Installment(i, base));
+    }
+    // Kỳ cuối gánh phần dư để tổng luôn bằng đúng total
+    BigDecimal last = total.subtract(base.multiply(BigDecimal.valueOf(months - 1)));
+    result.add(new Installment(months, last));
+    return result;
+}
+~~~
+Kiểm tra: tổng các kỳ bằng total với 1.000.000 chia 3, 7, 12 kỳ. Đây là kiểu bất biến dễ viết test và AI hay bỏ sót.
+
+### So sánh
+| Tiêu chí | Một prompt khổng lồ | Plan + bước nhỏ |
+|---|---|---|
+| Thời gian đến bản nháp đầu | Nhanh | Chậm hơn chút |
+| Thời gian đến bản merge được | Chậm, nhiều vòng sửa | Nhanh hơn tổng thể |
+| Review | Đọc lướt, dễ lọt bug | Từng phần, kỹ |
+| Khi sai | Bỏ hết hoặc vá chằng chịt | Quay lại đúng một bước |
+| Hợp với | Script nhỏ, prototype bỏ đi | Code production |
+
+### Ví dụ đời thực
+Sàn thương mại hư cấu ShopViet giao cho hai dev cùng làm tính năng trả góp có độ phức tạp tương đương ở hai market. Dev A giao một prompt dài, nhận diff 2.100 dòng sau 1 giờ, nhưng mất 4 ngày sửa: lịch trả lệch 1–2 đồng do làm tròn, migration thiếu index, thông báo gửi trùng khi retry. Dev B mất 2 giờ đầu cho kế hoạch, làm 6 bước, mỗi bước một PR nhỏ, xong sau 2,5 ngày, QA ghi nhận 1 bug so với 7 bug của dev A. Team sau đó đưa "kế hoạch được duyệt trước khi sinh code" thành bắt buộc cho tính năng trên 3 ngày công.
+
+### Trả lời mẫu khi phỏng vấn
+"Với tính năng lớn, em không bao giờ giao một prompt khổng lồ, vì quyết định sai ở đầu sẽ lan ra mọi file, diff thì quá lớn để review nghiêm túc, và khi sai em không biết sai ở đâu. Em làm hai pha. Pha một, em yêu cầu AI chỉ đọc code và lập kế hoạch: sửa những file nào, thứ tự ra sao, rủi ro gì. Em duyệt kế hoạch như duyệt design, thêm ràng buộc như dùng BigDecimal cho tiền, thông báo phải idempotent. Pha hai, em làm từng bước dưới khoảng hai trăm dòng, mỗi bước có test hoặc lệnh build làm tiêu chí xong, và codebase luôn ở trạng thái chạy được. Phần logic nhạy cảm như tính lịch trả góp em tách thành hàm thuần để test bất biến như tổng các kỳ bằng tổng tiền. Tổng thời gian thường ngắn hơn vì ít vòng sửa, và bug lọt sang QA giảm rõ rệt."
+
+> Senior tip: Kế hoạch do AI viết là bản nháp, không phải quyết định. Giá trị của Senior nằm ở chỗ sửa kế hoạch: đổi thứ tự để giảm rủi ro, cắt phạm vi, và đặt tiêu chí kiểm tra cho từng bước.
+`,
+  follow: [
+    'Bạn chọn kích thước một bước thế nào: theo số dòng, theo layer, hay theo hành vi người dùng thấy được?',
+    'Khi AI đang làm bước 4 mà phát hiện thiết kế ở bước 1 sai, bạn xử lý thế nào?'
+  ],
+  tags: ['AI', 'AI coding assistant', 'planning', 'task decomposition', 'code review', 'BigDecimal']
+},
+{
+  id: 'ai-196',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Có ý kiến cho rằng khi làm với AI, test là "hợp đồng" giữa bạn và AI. Bạn áp dụng viết test trước (TDD) với AI coding assistant thế nào, và vì sao cách này giảm số vòng sửa lỗi?',
+  a: `**Tóm tắt:** Test viết trước biến yêu cầu mơ hồ thành tiêu chí nhị phân: pass hay fail. AI có mục tiêu rõ để nhắm tới, có phản hồi tự động sau mỗi lần sửa, và bạn chỉ cần review test (ngắn) thay vì suy luận từng dòng code. Điều kiện bắt buộc: **người viết hoặc duyệt test là bạn**, và AI không được sửa test để cho xanh.
+
+### Vì sao test là hợp đồng tốt
+1. **Yêu cầu rõ ràng hơn văn xuôi.** "Không cho rút quá số dư" có thể hiểu nhiều cách; một test với số cụ thể thì chỉ có một cách hiểu.
+2. **Vòng phản hồi tự động.** AI sửa, chạy test, đọc lỗi, sửa tiếp. Thông báo assertion (expected 90, actual 100) là bằng chứng mới mỗi vòng, nên vòng lặp hội tụ thay vì đoán mò.
+3. **Review rẻ hơn.** Đọc 30 dòng test để xác nhận "đúng yêu cầu" dễ hơn đọc 300 dòng implementation.
+4. **Chống hồi quy.** Test ở lại trong repo, lần sau AI sửa chỗ khác mà phá hành vi cũ thì CI báo ngay.
+
+### Quy trình TDD với AI
+1. **Bạn liệt kê case** (happy path, biên, lỗi) bằng ngôn ngữ nghiệp vụ. Có thể nhờ AI gợi ý thêm edge case, nhưng bạn quyết định.
+2. **Viết test** (bạn viết, hoặc AI viết rồi bạn duyệt từng assertion). Chạy để thấy test fail đúng lý do.
+3. **Yêu cầu AI implement** với ràng buộc: "Không được sửa file test. Xong khi toàn bộ test trong class pass."
+4. **Refactor** khi đã xanh, test giữ nguyên.
+5. **Review diff**: kiểm tra AI có lách test không (hard-code giá trị, bắt riêng case test).
+
+### Ví dụ JUnit 5 làm hợp đồng
+~~~java
+class WithdrawServiceTest {
+    private final Account acc = new Account("A1", new BigDecimal("500000"));
+    private final WithdrawService service = new WithdrawService();
+
+    @Test
+    void withdrawWithinBalance_reducesBalance() {
+        service.withdraw(acc, new BigDecimal("200000"));
+        assertEquals(new BigDecimal("300000"), acc.balance());
+    }
+
+    @Test
+    void withdrawOverBalance_throwsAndKeepsBalance() {
+        assertThrows(InsufficientFundsException.class,
+            () -> service.withdraw(acc, new BigDecimal("500001")));
+        assertEquals(new BigDecimal("500000"), acc.balance()); // không trừ dở dang
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    void nonPositiveAmount_rejected(String amount) {
+        assertThrows(IllegalArgumentException.class,
+            () -> service.withdraw(acc, new BigDecimal(amount)));
+    }
+}
+~~~
+Ba test này chốt ba quyết định nghiệp vụ mà prompt văn xuôi thường bỏ sót: rút đúng bằng số dư là hợp lệ, lỗi thì không trừ dở dang, số tiền không dương bị từ chối.
+
+### Bẫy khi để AI viết cả test lẫn code
+- **Test xác nhận code sai.** Nếu AI viết code trước rồi viết test theo code, test chỉ chụp lại hành vi hiện tại, kể cả bug.
+- **Lách test:** sửa assertion, thêm @Disabled, hoặc if riêng cho giá trị trong test. Phải ghi rõ "không sửa test" và kiểm tra diff file test bằng 0.
+- **Test quá mock:** mock mọi thứ nên test luôn xanh nhưng không chứng minh gì. Logic quan trọng nên test với object thật hoặc Testcontainers.
+
+### Trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Không test, review bằng mắt | Nhanh lúc đầu | Nhiều vòng sửa, bug lọt |
+| AI viết code rồi viết test | Có độ phủ | Test có thể khoá luôn bug |
+| Bạn duyệt test trước, AI implement | Hội tụ nhanh, review rẻ | Tốn thời gian nghĩ case lúc đầu |
+| Property-based / bất biến | Bắt edge case AI bỏ sót | Khó viết hơn, cần kinh nghiệm |
+
+### Ví dụ đời thực
+Công ty fintech hư cấu LotusLend chuyển module tính phí phạt trả chậm sang làm với AI. Giai đoạn đầu dev mô tả bằng lời, trung bình 5,2 vòng hỏi lại mỗi tác vụ, 3 bug tính phí lọt lên UAT trong một sprint. Team đổi sang quy trình: dev viết test từ bảng ví dụ của BA (12 dòng số liệu), AI implement với lệnh "không sửa test". Số vòng trung bình giảm còn 1,8; sprint kế tiếp không có bug tính phí nào lọt UAT. Một lần review còn bắt được AI hard-code điều kiện cho đúng một khoản vay trong test, nhờ quy tắc kiểm diff file test.
+
+### Trả lời mẫu khi phỏng vấn
+"Em coi test là hợp đồng vì nó biến yêu cầu mơ hồ thành tiêu chí pass hay fail. Quy trình của em là: liệt kê case nghiệp vụ, kể cả biên và lỗi, viết test JUnit 5 hoặc duyệt kỹ test AI gợi ý, chạy để thấy test fail đúng lý do. Sau đó em giao AI implement với ràng buộc không được sửa file test, xong khi toàn bộ class xanh. Cách này giảm số vòng sửa vì mỗi lần chạy test AI nhận được bằng chứng mới, ví dụ expected 300 nghìn actual 500 nghìn, nên nó hội tụ thay vì đoán. Em cũng review rẻ hơn vì đọc ba mươi dòng test dễ hơn ba trăm dòng code. Điều em luôn soi khi review là AI có lách test không, như hard-code giá trị hay thêm Disabled. Ở dự án trước, cách này giảm số vòng hỏi lại từ khoảng năm xuống dưới hai."
+
+> Senior tip: Test là phần duy nhất AI không được tự viết rồi tự chấm. Bạn có thể nhờ nó gợi ý case, nhưng từng assertion phải qua tay bạn, vì đó chính là định nghĩa của "đúng".
+`,
+  follow: [
+    'Làm sao phát hiện AI đã lách test thay vì sửa logic thật?',
+    'Với code legacy không có test, bạn bắt đầu dùng AI thế nào để không phá hành vi cũ?',
+    'Khi nào bạn dùng Testcontainers thay vì mock trong test làm hợp đồng?'
+  ],
+  tags: ['AI', 'TDD', 'JUnit 5', 'AI coding assistant', 'test', 'code review']
+},
+{
+  id: 'ai-197',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Khi review code Java/Spring do AI sinh ra, bạn biết những lỗi điển hình nào mà AI hay mắc (API bịa, @Transactional self-invocation, N+1, thread-safety, nuốt exception, lệch phiên bản Boot 2/3), và phát hiện chúng nhanh bằng cách nào?',
+  a: `**Tóm tắt:** AI hay sai ở những chỗ mà code "trông đúng" nhưng hành vi phụ thuộc runtime: proxy của Spring, lazy loading, chia sẻ state giữa thread, và phiên bản thư viện. Tôi có một checklist ngắn cho các lỗi này, kết hợp công cụ tự động (biên dịch, test, đếm query, static analysis) để không phải dựa vào mắt.
+
+### Vì sao AI hay mắc đúng những lỗi này
+Model học từ rất nhiều code cũ và mới trộn lẫn. Các lỗi dưới đây có chung một đặc điểm: **cú pháp đúng, biên dịch được, unit test đơn giản vẫn xanh**. Sai chỉ lộ ra khi có proxy thật, dữ liệu thật, tải thật.
+
+### 1. API bịa hoặc sai phiên bản
+AI có thể gọi method không tồn tại, hoặc trộn API Spring Boot 2 và 3: import javax.persistence thay vì jakarta.persistence, dùng WebSecurityConfigurerAdapter (đã bị bỏ trong Spring Security 6). **Phát hiện:** biên dịch thật, đừng tin code chưa chạy; grep "javax." trong project Boot 3.
+
+### 2. @Transactional self-invocation
+~~~java
+@Service
+public class OrderService {
+    public void placeAll(List<Order> orders) {
+        orders.forEach(this::place); // gọi qua this: KHÔNG đi qua proxy
+    }
+
+    @Transactional
+    public void place(Order o) { /* ghi nhiều bảng */ }
+}
+~~~
+Spring tạo transaction qua proxy bọc ngoài bean. Gọi this.place() bên trong cùng class đi thẳng vào object gốc, nên @Transactional bị bỏ qua. Lỗi giữa chừng không rollback. **Sửa:** tách place sang bean khác, hoặc đặt transaction ở placeAll. **Phát hiện:** test tích hợp ném lỗi giữa chừng rồi kiểm tra DB không có bản ghi dở dang.
+
+### 3. N+1 query
+AI hay viết orders.forEach(o -> o.getItems().size()) trên quan hệ LAZY: 1 query lấy 100 order, thêm 100 query lấy items. **Sửa:** JOIN FETCH, @EntityGraph, hoặc batch fetching. **Phát hiện:** bật thống kê Hibernate (hibernate.generate_statistics) hoặc đếm query trong test và assert số query.
+
+### 4. Thread-safety
+- SimpleDateFormat hoặc HashMap làm field trong singleton bean, dùng chung giữa các request.
+- Biến instance lưu state của request trong @Service (bean mặc định là singleton).
+**Sửa:** dùng DateTimeFormatter (immutable), ConcurrentHashMap, hoặc biến cục bộ. **Phát hiện:** soi mọi field không final trong bean singleton.
+
+### 5. Nuốt exception
+~~~java
+try {
+    paymentClient.charge(req);
+} catch (Exception e) {
+    log.error("error");      // mất stack trace, mất nguyên nhân
+    return null;              // caller tưởng thành công hoặc dính NPE ở chỗ khác
+}
+~~~
+**Sửa:** bắt exception cụ thể, log kèm e, ném lại exception nghiệp vụ có cause. **Phát hiện:** grep "catch (Exception", static analysis (Sonar, Error Prone) chặn ở CI.
+
+### 6. Lỗi nhỏ khác hay gặp
+- Dùng double cho tiền; so sánh BigDecimal bằng equals (2.0 khác 2.00, nên dùng compareTo).
+- Gọi HTTP bên ngoài không timeout.
+- @Async hoặc @Cacheable cũng bị self-invocation giống @Transactional.
+
+### Checklist và công cụ
+| Lỗi | Dấu hiệu khi đọc diff | Công cụ bắt tự động |
+|---|---|---|
+| API bịa / javax | import lạ, class không có trong dependency | Biên dịch, grep trong CI |
+| Self-invocation | method có annotation được gọi qua this | Test tích hợp, review |
+| N+1 | vòng lặp gọi getter quan hệ | Đếm query trong test |
+| Thread-safety | field không final trong bean | Review, static analysis |
+| Nuốt exception | catch (Exception) rồi return | Sonar/Error Prone rule |
+
+### Ví dụ đời thực
+Công ty logistics hư cấu FastShip cho AI sinh service đồng bộ vận đơn. Bản đầu qua review nhanh vì "trông sạch". Trên staging, API danh sách vận đơn mất 4,8 giây với 200 bản ghi: log SQL cho thấy 401 query (N+1 trên items và receiver). Cùng đợt, một lỗi giữa chừng để lại 37 vận đơn mồ côi do @Transactional bị gọi qua this. Team sửa bằng @EntityGraph và tách bean, latency còn 180 ms, 2 query. Sau đó thêm test đếm query và rule CI chặn "catch (Exception" không ném lại; 3 sprint tiếp theo không lặp lại hai lỗi này.
+
+### Trả lời mẫu khi phỏng vấn
+"Code AI viết thường sai ở chỗ biên dịch được, unit test đơn giản vẫn xanh, nhưng hành vi phụ thuộc runtime. Em có checklist sáu mục. Một là API bịa hoặc lệch phiên bản, như javax thay vì jakarta trong Boot 3, nên em luôn biên dịch thật. Hai là @Transactional bị gọi qua this, không đi qua proxy nên không có transaction. Ba là N+1 khi lặp qua quan hệ lazy, em bắt bằng test đếm query. Bốn là thread-safety, như field có state trong singleton bean. Năm là nuốt exception, catch Exception rồi return null. Sáu là chi tiết như double cho tiền hay HTTP client không timeout. Em không dựa vào mắt: phần nào tự động được thì đưa vào CI, như đếm query, rule static analysis. Ở dự án trước, một service AI sinh ra có 401 query cho một trang danh sách; sau khi sửa còn 2 query và latency từ gần năm giây xuống dưới hai trăm mili giây."
+
+> Senior tip: Biến mỗi lỗi AI từng mắc thành một kiểm tra tự động (test đếm query, rule CI, grep javax). Review bằng mắt không mở rộng được khi lượng code AI sinh ra tăng gấp nhiều lần.
+`,
+  follow: [
+    'Bạn viết test đếm số query trong Spring Boot thế nào để chặn N+1 ở CI?',
+    'Ngoài self-invocation, còn trường hợp nào @Transactional không có tác dụng?',
+    'Khi AI dùng một API bạn không chắc có tồn tại, bạn kiểm chứng ra sao?'
+  ],
+  tags: ['AI', 'code review', 'Transactional', 'N+1', 'thread-safety', 'Spring Boot 3', 'jakarta']
+},
+{
+  id: 'ai-198',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Team 15 dev đều dùng AI coding assistant, chi phí token tăng mạnh nhưng không rõ năng suất có tăng tương ứng. Là lead, bạn đo và quản lý chi phí lẫn năng suất thế nào: dấu hiệu lãng phí, chỉ số nên theo dõi, quy ước dùng chung?',
+  a: `**Tóm tắt:** Không đo năng suất bằng số dòng code hay số prompt. Tôi theo dõi chỉ số kết quả (lead time, tỉ lệ làm lại, bug lọt, thời gian review) cạnh chi phí token theo người và theo loại việc, tìm các mẫu lãng phí (phiên dài không hội tụ, context phình to), rồi biến cách làm của người hiệu quả nhất thành quy ước chung và chương trình chia sẻ.
+
+### Vì sao chi phí tăng mà năng suất chưa chắc tăng
+- **Phiên kéo dài không hội tụ:** mỗi lượt gửi lại cả hội thoại, nên chi phí lượt sau lớn hơn lượt trước. Một phiên 40 lượt có thể tốn bằng hàng chục phiên ngắn.
+- **Context phình to:** dán cả module, log hàng nghìn dòng, đính kèm file không liên quan.
+- **Dùng model lớn cho việc nhỏ:** đổi tên biến, viết getter, format code.
+- **Code sinh nhanh nhưng làm lại nhiều:** PR lớn bị review trả về, bug lọt UAT, phải sửa lại. Tốc độ gõ tăng, tốc độ giao hàng không tăng.
+
+### Chỉ số nên theo dõi
+| Nhóm | Chỉ số | Ý nghĩa |
+|---|---|---|
+| Kết quả | Lead time từ ticket đến production | Giao hàng có nhanh hơn thật không |
+| Chất lượng | Tỉ lệ PR bị trả về, bug lọt UAT/production | Nhanh có đánh đổi chất lượng không |
+| Review | Thời gian review mỗi PR, kích thước PR | Có đẩy gánh nặng sang reviewer không |
+| Chi phí | Token/chi phí theo người, theo tuần, theo loại việc | Ai, việc gì đang tốn |
+| Hiệu quả | Chi phí trên mỗi ticket hoàn thành | Gắn chi phí với kết quả |
+
+Không đo: số dòng code AI sinh, số prompt, tỉ lệ "chấp nhận gợi ý". Các số này dễ đẩy lên mà không tạo ra giá trị, và khiến người ta tối ưu sai mục tiêu.
+
+### Phát hiện lãng phí
+1. Lấy dữ liệu sử dụng theo người (công cụ doanh nghiệp thường có báo cáo usage, hoặc qua gateway nội bộ).
+2. Tìm ngoại lệ: người có chi phí cao gấp 3 lần trung vị nhưng lead time không tốt hơn.
+3. Ngồi pair 30 phút với họ, xem cách làm thật. Thường gặp: vòng "fix lại đi", không có test, dán cả repo.
+4. Đối chiếu với người hiệu quả nhất: chi phí thấp, lead time tốt, ít làm lại. Ghi lại cách họ làm.
+
+Mục tiêu là học chứ không phải phạt. Công khai chi phí từng người theo kiểu bảng xếp hạng dễ khiến dev giấu việc dùng AI.
+
+### Quy ước dùng chung
+- File hướng dẫn ở gốc repo (stack, lệnh build, điều cấm) để không ai phải gõ lại bối cảnh.
+- Quá 2 vòng không tiến thì dừng, tóm tắt, mở phiên mới.
+- Lỗi logic: có test fail trước khi nhờ sửa.
+- Tính năng trên 3 ngày công: kế hoạch được duyệt trước khi sinh code.
+- PR do AI hỗ trợ không vượt 400 dòng; tác giả phải giải thích được mọi dòng.
+- Việc nhỏ dùng model nhỏ hoặc chế độ rẻ hơn nếu công cụ cho chọn.
+
+### Đặt ngân sách
+~~~text
+Ngân sách mềm: mức chi phí trung vị tháng trước x 1,5 mỗi người
+Vượt ngân sách mềm: lead nói chuyện 1-1, không khoá
+Vượt 3 lần trung vị trong 2 tuần liền: xem lại cách làm, pair với người hiệu quả
+Báo cáo tháng: chi phí / ticket hoàn thành, so với lead time và bug lọt
+~~~
+
+### Ví dụ đời thực
+Công ty phần mềm hư cấu BlueRiver có team 15 dev, chi phí AI tăng 2,4 lần trong một quý, lead time gần như không đổi (6,1 xuống 5,8 ngày). Dữ liệu cho thấy 3 dev chiếm 52% chi phí; pair với họ phát hiện phiên trung bình 35 lượt, thường dán log 5.000 dòng. Lead tổ chức 4 buổi chia sẻ do hai dev hiệu quả nhất dẫn, đưa 6 quy ước trên vào file hướng dẫn và checklist PR. Quý sau, chi phí giảm 38%, lead time xuống 4,3 ngày, tỉ lệ PR bị trả về từ 31% còn 18%.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không đo năng suất bằng số dòng code hay số gợi ý được chấp nhận, vì những số đó dễ đẩy lên mà không tạo giá trị. Em đặt chi phí token cạnh chỉ số kết quả: lead time, tỉ lệ PR bị trả về, bug lọt, thời gian review, và quy về chi phí trên mỗi ticket hoàn thành. Sau đó em tìm ngoại lệ, người tốn gấp ba trung vị mà lead time không tốt hơn, và ngồi pair với họ để xem cách làm thật. Nguyên nhân thường là vòng fix lại đi, không có test, hoặc dán cả repo vào context. Em lấy cách làm của người hiệu quả nhất biến thành quy ước chung: file hướng dẫn ở gốc repo, quá hai vòng thì mở phiên mới, có test fail trước khi nhờ sửa, PR nhỏ. Ngân sách em đặt mềm, vượt thì nói chuyện chứ không khoá. Ở team trước, cách này giảm gần bốn mươi phần trăm chi phí trong một quý mà lead time còn tốt hơn."
+
+> Senior tip: Chi phí token rẻ hơn nhiều so với giờ công của dev và reviewer. Đừng tối ưu token đến mức dev ngại dùng AI; hãy tối ưu chi phí trên mỗi ticket giao được và tỉ lệ làm lại.
+`,
+  follow: [
+    'Làm sao tách được đóng góp của AI ra khỏi các yếu tố khác khi lead time thay đổi?',
+    'Bạn xử lý thế nào với một dev giỏi nhưng từ chối dùng AI?',
+    'Công khai chi phí AI của từng người có rủi ro gì?'
+  ],
+  tags: ['AI', 'AI coding assistant', 'LLM cost', 'productivity', 'engineering metrics', 'lead']
+},
+{
+  id: 'ai-199',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Bạn dùng AI đọc tài liệu nghiệp vụ dài (spec, thông tư, tài liệu API đối tác) để sinh phân tích, use case và edge case trước khi code. Bạn kiểm chứng thế nào để không tin nhầm ảo giác (hallucination) của AI?',
+  a: `**Tóm tắt:** Tôi buộc AI trả lời **kèm trích dẫn nguyên văn và vị trí** trong tài liệu, tách rõ "tài liệu nói" với "AI suy luận", rồi kiểm chứng ngẫu nhiên các trích dẫn, đối chiếu chéo với BA/chủ nghiệp vụ, và biến kết quả thành test/bảng ví dụ. Câu trả lời không có nguồn được coi là giả thuyết, không phải yêu cầu.
+
+### Vì sao AI ảo giác khi đọc tài liệu nghiệp vụ
+- **Lấp chỗ trống bằng kiến thức chung.** Spec im lặng về một trường hợp, model điền bằng "cách thường làm" và trình bày như thể tài liệu nói vậy.
+- **Tài liệu dài, chi tiết ở giữa dễ bị bỏ sót.** Ngoại lệ nằm ở phụ lục trang 40 dễ bị bỏ qua.
+- **Nhầm phiên bản.** Có nhiều bản thông tư hoặc API v1/v2, model trộn quy định cũ và mới.
+- **Văn phong tự tin như nhau** cho cả phần đúng lẫn phần bịa, nên đọc lướt không phân biệt được.
+
+### Quy trình kiểm chứng
+1. **Đưa đúng tài liệu, đúng phiên bản** vào context; ghi rõ số hiệu, ngày hiệu lực.
+2. **Yêu cầu cấu trúc có nguồn:** mỗi quy tắc kèm trích dẫn nguyên văn và vị trí (mục, trang). Không trích được thì đánh dấu SUY LUẬN.
+3. **Hỏi riêng phần còn thiếu:** "Liệt kê các trường hợp tài liệu KHÔNG quy định". Đây là đầu vào quý cho buổi làm rõ với BA.
+4. **Kiểm chứng trích dẫn:** tìm chuỗi trích dẫn trong tài liệu gốc (Ctrl+F hoặc script). Trích dẫn không tồn tại nguyên văn là tín hiệu ảo giác.
+5. **Đối chiếu chéo:** BA hoặc chủ nghiệp vụ duyệt bảng quy tắc, đặc biệt các dòng SUY LUẬN.
+6. **Chuyển thành bảng ví dụ và test:** mỗi quy tắc có ít nhất một ví dụ số cụ thể, rồi thành test tự động.
+
+### Prompt tồi và prompt tốt
+~~~text
+Tồi:  "Đọc tài liệu này và liệt kê các quy tắc tính phí chuyển khoản."
+Tốt:  "Chỉ dựa trên tài liệu đính kèm (Biểu phí v3, hiệu lực 01/07).
+       Trả về bảng: quy tắc | trích dẫn nguyên văn | mục/trang | loại (TÀI LIỆU/SUY LUẬN).
+       Không trích được nguyên văn thì ghi SUY LUẬN và nêu lý do.
+       Cuối cùng liệt kê trường hợp tài liệu không quy định."
+~~~
+
+### Kiểm tra trích dẫn tự động
+~~~java
+record Rule(String id, String quote, String section) {}
+
+static List<Rule> unverified(List<Rule> rules, String sourceText) {
+    String normalized = sourceText.replaceAll("[\\\\s]+", " ");
+    return rules.stream()
+        // trích dẫn không có nguyên văn trong tài liệu gốc -> cần người kiểm
+        .filter(r -> !normalized.contains(r.quote().replaceAll("[\\\\s]+", " ")))
+        .toList();
+}
+~~~
+Script đơn giản này không chứng minh AI hiểu đúng, nhưng loại được nhanh các trích dẫn bịa.
+
+### Các cách giảm ảo giác và trade-off
+| Cách | Bắt được gì | Giới hạn |
+|---|---|---|
+| Bắt trích dẫn nguyên văn | Quy tắc bịa hoàn toàn | Trích đúng nhưng hiểu sai ngữ cảnh |
+| Tách TÀI LIỆU / SUY LUẬN | Chỗ model tự lấp | Model có thể gán nhãn sai |
+| Hỏi riêng "tài liệu không nói gì" | Khoảng trống của spec | Danh sách có thể chưa đủ |
+| BA duyệt | Hiểu sai nghiệp vụ | Tốn thời gian người |
+| Bảng ví dụ thành test | Sai khi tính toán cụ thể | Chỉ phủ case đã nghĩ tới |
+
+### Ví dụ đời thực
+Ngân hàng hư cấu HarborBank dùng AI phân tích tài liệu kết nối cổng thanh toán của đối tác (120 trang) để viết use case. Bản phân tích đầu có 46 quy tắc; khi áp dụng trích dẫn bắt buộc và script kiểm chuỗi, 7 quy tắc không tìm được nguyên văn. Trong đó có quy tắc "giao dịch timeout tự động hoàn tiền sau 15 phút", thực tế tài liệu yêu cầu gọi API truy vấn trạng thái trước khi hoàn. Nếu code theo bản đầu, hệ thống có thể hoàn tiền cho giao dịch đã thành công. Buổi làm rõ với đối tác dựa trên 11 điểm "tài liệu không quy định" do AI liệt kê. Kết quả: UAT với đối tác chỉ phát sinh 2 lỗi lệch spec, so với 14 lỗi ở dự án tích hợp trước.
+
+### Trả lời mẫu khi phỏng vấn
+"AI đọc tài liệu dài rất nhanh, nhưng khi spec im lặng nó hay lấp chỗ trống bằng kiến thức chung và nói với giọng tự tin như thật. Nên em đặt ba nguyên tắc. Một, mọi quy tắc phải kèm trích dẫn nguyên văn và vị trí trong tài liệu, không trích được thì ghi rõ là suy luận. Hai, em hỏi riêng những trường hợp tài liệu không quy định, danh sách đó em mang đi làm rõ với BA hoặc đối tác. Ba, em kiểm chứng: tìm chuỗi trích dẫn trong tài liệu gốc, có thể bằng một script nhỏ, rồi cho BA duyệt các dòng suy luận. Cuối cùng em chuyển mỗi quy tắc thành ví dụ số cụ thể và test tự động. Ở một dự án tích hợp cổng thanh toán, cách này bắt được một quy tắc hoàn tiền bịa có thể gây mất tiền, và lỗi lệch spec ở UAT giảm từ mười bốn xuống hai."
+
+> Senior tip: Giá trị lớn nhất của AI khi đọc spec không phải là bản tóm tắt, mà là danh sách câu hỏi còn mở. Một spec được hỏi kỹ trước khi code rẻ hơn nhiều so với sửa lệch spec ở UAT.
+`,
+  follow: [
+    'Tài liệu quá dài vượt context window, bạn chia tài liệu và tổng hợp kết quả thế nào mà vẫn giữ được trích dẫn?',
+    'Khi trích dẫn đúng nguyên văn nhưng AI hiểu sai ngữ cảnh, bạn phát hiện bằng cách nào?'
+  ],
+  tags: ['AI', 'hallucination', 'business analysis', 'spec', 'citation', 'requirements']
+},
+{
+  id: 'ai-200',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Ngân hàng của bạn muốn cho dev dùng AI coding assistant. Là lead, bạn đặt chính sách bảo mật và tuân thủ thế nào: dữ liệu nhạy cảm, secret trong prompt, review bắt buộc, license của code sinh ra?',
+  a: `**Tóm tắt:** Tôi coi mọi thứ gửi vào AI là dữ liệu rời khỏi biên giới hệ thống, nên kiểm soát ở 4 lớp: chọn công cụ và hợp đồng doanh nghiệp (không dùng dữ liệu để huấn luyện, vị trí lưu trữ, thời gian giữ log), chặn dữ liệu nhạy cảm và secret trước khi rời máy, review bắt buộc cho code AI viết, và kiểm tra license/nguồn gốc code ở CI. Chính sách phải đi kèm công cụ tự động, không chỉ là văn bản.
+
+### Vì sao ngân hàng cần chính sách riêng
+- **Dữ liệu khách hàng:** số tài khoản, số thẻ, CCCD trong log hoặc dữ liệu test dán vào prompt là rò rỉ dữ liệu cá nhân, vi phạm quy định bảo vệ dữ liệu và chuẩn như PCI DSS.
+- **Secret:** file cấu hình có mật khẩu DB, API key đối tác, khoá ký. Gửi ra ngoài coi như lộ, phải xoay vòng (rotate).
+- **Mã nguồn là tài sản:** logic chấm điểm tín dụng, chống gian lận là bí mật kinh doanh.
+- **Trách nhiệm giải trình:** kiểm toán hỏi "ai duyệt đoạn code này" thì câu trả lời không thể là "AI viết".
+
+### Lớp 1: công cụ và hợp đồng
+- Chỉ dùng công cụ được phê duyệt, gói doanh nghiệp, có cam kết bằng hợp đồng về việc không dùng dữ liệu để huấn luyện, vị trí lưu dữ liệu, thời gian giữ log. Bộ phận pháp chế và an ninh thông tin duyệt, không để dev tự đánh giá.
+- Đăng nhập qua SSO, có audit log để biết ai dùng gì.
+- Phân vùng repo: repo chứa logic nhạy cảm nhất có thể bị loại khỏi công cụ AI, hoặc chỉ dùng mô hình chạy trong hạ tầng nội bộ.
+
+### Lớp 2: chặn dữ liệu nhạy cảm và secret
+- Không dùng dữ liệu production cho dev hay prompt; dữ liệu test phải là dữ liệu giả hoặc đã che (masking).
+- Secret không nằm trong repo: dùng secret manager, cấu hình đọc qua placeholder như \${DB_PASSWORD}.
+- Quét secret ở pre-commit và CI; cấu hình công cụ AI để bỏ qua file .env, keystore, file cấu hình môi trường.
+- Gateway hoặc proxy nội bộ (nếu có) lọc mẫu số thẻ, số tài khoản trước khi gửi ra ngoài.
+
+~~~java
+// Che dữ liệu trước khi đưa log vào bất kỳ đâu ngoài hệ thống (kể cả prompt)
+static String maskPan(String text) {
+    // giữ 6 số đầu và 4 số cuối của số thẻ 16 chữ số
+    return text.replaceAll("(?<=[0-9]{6})[0-9]{6}(?=[0-9]{4})", "******");
+}
+~~~
+
+### Lớp 3: review bắt buộc
+- Code do AI hỗ trợ qua cùng quy trình như code người viết: ít nhất 1 reviewer, thêm 1 reviewer cho module thanh toán, phân quyền, mã hoá.
+- Tác giả chịu trách nhiệm, phải giải thích được mọi dòng. Không có ngoại lệ "AI viết nên không rõ".
+- Không tự động merge code AI sinh, kể cả PR nhỏ.
+- SAST, kiểm tra dependency (SCA) chạy bắt buộc ở CI; AI hay đề xuất thư viện cũ có lỗ hổng đã biết.
+
+### Lớp 4: license và nguồn gốc code
+- Bật bộ lọc trùng khớp code công khai nếu công cụ có hỗ trợ.
+- Quét license trong CI cho dependency mới AI đề xuất (chặn license không được phép theo chính sách công ty).
+- Đoạn code lớn giống hệt mã nguồn mở có copyleft phải được pháp chế xem trước khi dùng.
+
+### Trade-off của các mức chính sách
+| Mức | Mô tả | Ưu | Nhược |
+|---|---|---|---|
+| Cấm hoàn toàn | Không dùng AI | Rủi ro rò rỉ qua công cụ chính thức thấp nhất | Dev dùng lén công cụ cá nhân, rủi ro cao hơn |
+| Cho phép có kiểm soát | Công cụ doanh nghiệp + 4 lớp | Cân bằng năng suất và rủi ro | Cần đầu tư công cụ, đào tạo |
+| Mô hình nội bộ | Chạy trong hạ tầng ngân hàng | Dữ liệu không rời hệ thống | Đắt, chất lượng có thể thấp hơn |
+
+### Ví dụ đời thực
+Ngân hàng hư cấu CoralBank cho thí điểm AI với 60 dev. Tháng đầu, công cụ quét phát hiện 23 lần prompt chứa chuỗi giống số thẻ thật (dev dán log lỗi production) và 4 lần dán file cấu hình có mật khẩu môi trường UAT. Team bổ sung masking ở tầng logging, chặn file .env và application-*.yml khỏi công cụ AI, rotate 4 secret, và đào tạo 1 giờ có ví dụ thật. Quý tiếp theo, số vi phạm giảm còn 2, cả hai bị chặn trước khi gửi. Kiểm toán nội bộ chấp thuận mở rộng cho 300 dev với điều kiện giữ audit log 12 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Ở ngân hàng, em coi mọi thứ gửi vào AI là dữ liệu rời khỏi hệ thống, nên em kiểm soát ở bốn lớp. Lớp một là công cụ và hợp đồng: chỉ dùng công cụ doanh nghiệp được pháp chế và an ninh thông tin duyệt, có cam kết không dùng dữ liệu để huấn luyện, đăng nhập SSO, có audit log. Lớp hai là chặn dữ liệu nhạy cảm và secret trước khi rời máy: dữ liệu test giả hoặc đã che, secret trong secret manager, quét secret ở pre-commit và CI, chặn file cấu hình khỏi công cụ. Lớp ba là review bắt buộc: code AI viết đi qua cùng quy trình, tác giả chịu trách nhiệm từng dòng, module thanh toán cần hai reviewer, SAST và quét dependency ở CI. Lớp bốn là license: quét license dependency mới, đoạn code giống mã nguồn mở thì pháp chế xem. Em không ủng hộ cấm hoàn toàn, vì dev sẽ dùng lén công cụ cá nhân và rủi ro còn cao hơn."
+
+> Senior tip: Rò rỉ hay gặp nhất không đến từ code mà từ log và stack trace dev dán vào để nhờ debug. Che dữ liệu ngay ở tầng logging là biện pháp rẻ nhất và hiệu quả nhất.
+`,
+  follow: [
+    'Một dev lỡ dán file cấu hình có mật khẩu production vào công cụ AI. Bạn xử lý sự cố thế nào?',
+    'Khi nào bạn chọn chạy mô hình trong hạ tầng nội bộ thay vì công cụ của nhà cung cấp?',
+    'Kiểm toán hỏi làm sao chứng minh code AI viết đã được review, bạn cung cấp bằng chứng gì?'
+  ],
+  tags: ['AI', 'AI coding assistant', 'security', 'compliance', 'banking', 'secret', 'license']
+},
 );
