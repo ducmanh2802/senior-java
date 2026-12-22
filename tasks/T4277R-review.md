@@ -1,6 +1,6 @@
 # T4277R — Fact-check nội dung mới của T4277
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-banking.js`
 
@@ -21,3 +21,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - File `js/data/q-banking.js` hợp lệ và sẵn được review.
 
 Status: DONE
+
+- 2026-12-22T23:51 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
