@@ -6246,4 +6246,724 @@ Thay vì duyệt list trong bộ nhớ, ta đưa điều kiện "sau/trước m�
   related: ['api-014', 'api-015', 'api-038'],
   tags: ['pagination', 'cursor', 'keyset', 'Base64', 'REST', 'performance'],
 },
+{
+  id: 'lesson-api-019',
+  track: 'api',
+  order: 19,
+  title: 'Rate limiting đa tầng: token bucket hoàn tiền, đồng hồ giả, nhiều khách',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Triển khai token bucket: nạp token theo thời gian, tiêu mỗi request, từ chối khi cạn',
+    'Xây dựng rate limiter đa tầng: tất cả bucket của một khách phải đồng ý, từ chối thì hoàn tiền các bucket đã tiêu',
+    'Dùng đồng hồ giả (Fake Clock) để kiểm tra xác định không phụ thuộc thời gian thực',
+    'Quản lý nhiều khách độc lập, mỗi khách có bucket riêng, không ảnh hưởng lẫn nhau',
+  ],
+  body: `**Tóm tắt:** Rate limiting (giới hạn tốc độ request) dùng **token bucket**: mỗi khách có một xô chứa tối đa {{capacity}} token, xô được nạp {{rate}} token/giây, mỗi request tiêu 1 token; xô cạn thì từ chối với {{429 Too Many Requests}}. Bài học triển khai **rate limiter đa tầng** (mỗi khách có một chuỗi bucket, tất cả phải chọn được request mới cho qua), **hoàn tiền** token của các bucket đã tiêu khi một tầng sau từ chối, dùng **đồng hồ giả** để kiểm tra xác định, và quản lý **nhiều khách độc lập**. Tất cả bài kiểm tra điều khiển đồng hồ bằng tay, nên kết quả ổn định mỗi lần chạy, không phụ thuộc thời gian thực.
+
+### Token bucket hoạt động thế nào
+Một bucket có hai số: {{capacity}} (sức chứa) và {{refill}} (tốc độ nạp, token/giây). Khi một request đến:
+1. Tính thời gian trôi qua {{elapsed}} kể từ lần nạp cuối.
+2. Nạp lại số token tương ứng với thời gian trôi qua nhân tốc độ nạp, nhưng không quá {{capacity}}.
+3. Nếu còn ≥ 1 token: tiêu 1 token, cho qua. Nếu không: từ chối, trả {{429}} kèm {{Retry-After}}.
+
+Ví dụ: bucket {{capacity = 5}}, {{refill = 1 token/giây}}. Client dồn 5 request liên tiếp thì xô cạn, request thứ 6 bị chặn. Sau khi nghỉ 2 giây, xô nạp thêm 2 token, cho 2 request tiếp theo. Điều này cho phép burst ngắn hạn nhưng giới hạn tốc độ trung bình — đúng hành vi của batch job hay client gọi liền mạch.
+
+### Đa tầng và hoàn tiền (refund)
+Một khách có thể thuộc nhiều bucket cùng lúc (ví dụ bucket toàn hệ thống, bucket trên từng API, bucket trên endpoint nhạy cảm). Request chỉ được qua khi **tất cả** bucket đều có token. Nhưng nếu bucket thứ hai từ chối sau khi bucket đầu đã tiêu 1 token, thì token của bucket đầu phải được **hoàn trả**, không phải mất vĩnh viễn. Nếu không hoàn tiền, khách bị "hất" token do lỗi của tầng sau, và giới hạn thực sự chặt hơn mức cam kết.
+
+Hoàn tiền cũng phải bị giới hạn ở {{capacity}}: không được hoàn quá sức chứa (không tạo ra token từ không).
+
+### Đồng hồ giả để kiểm tra xác định
+Rate limiting phụ thuộc thời gian, nên kiểm tra bằng thời gian thực là không ổn định (thời gian trôi qua không dự đoán được trước). Bài học dùng giao diện {{Clock}} với phương thức {{nowMs()}}, và lớp {{FakeClock}} cho phép đẩy tay thời gian bằng {{advance(ms)}}. Các bài kiểm tra thiết lập mốc thời gian cố định, tiến thủ công, và xác định chính xác số token còn lại. Kết quả: mỗi lần chạy cho cùng kết quả, dễ lập trình lại lỗi.
+
+### Nhiều khách độc lập
+Rate limiter giữ một bảng từ {{clientId}} (API key, IP, hoặc partnerId) sang danh sách bucket. Mỗi khách có bucket riêng, tiêu token của mình, không ảnh hưởng khách khác. Khách chưa đăng ký bucket nào được cho qua theo mặc định (không chặn khách lạ do cấu hình thiếu).
+
+### Ví dụ người dùng
+~~~java
+interface Clock { long nowMs(); }
+class FakeClock implements Clock {
+    long now;
+    void advance(long ms) { now += ms; }
+    public long nowMs() { return now; }
+}
+class TokenBucket {
+    final long capacity, refillPerSec;
+    long tokens, lastMs;
+    final Clock clock;
+    boolean tryConsume(long nowMs) { /* nạp rồi tiêu 1 token nếu có */ }
+    void refund(long nowMs, long n) { /* nạp rồi cộng n token, giới hạn ở capacity */ }
+}
+class MultiLayerRateLimiter {
+    void register(String clientId, List<TokenBucket> layers) { ... }
+    boolean allow(String clientId, long nowMs) { /* tất cả layer phải qua, từ chối thì hoàn tiền */ }
+}
+~~~
+
+### Ví dụ đời thực
+Hệ thống API đối tác có 10 gateway instance, mỗi instance limita 100 request/phút/partner nếu tính cục bộ → partner thực tế nhận 1000/phút, hạn mức vô nghĩa. Giải pháp: bucket chung ở Redis, mọi instance đọc/ghi cùng một xô qua script Lua nguyên tử. Cùng thời điểm, partner A burst 120 request trong 1 giây (dù limit 100/phút) thì được qua nhờ sức chứa bucket, nhưng sau đó phải chờ xô nạp lại. Nếu A gửi 150 request liên tiếp, 30 request sau bị 429 kèm {{Retry-After}}, client đúng phép lùi lại thay vì retry ngay.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng token bucket: mỗi consumer có xô token với sức chứa và tốc độ nạp. Request tiêu một token, xô cạn thì trả 429 kèm Retry-After. Đa tầng thì tất cả bucket phải đồng ý; nếu tầng sau từ chối, tôi hoàn trả token các tầng đã tiêu để không hất token. Tôi dùng đồng hồ giả trong test để kiểm tra xác định, và đếm tập trung ở Redis qua Lua script để mọi gateway instance chia sẻ cùng một hạn mức."
+
+> Senior tip: Đặt rate limit ở gateway chặn sớm, không tốn tài nguyên backend. Bucket phải ở kho dùng chung (Redis), không phải mỗi instance một xô, nếu không hạn mức trôi theo autoscaling. Luôn trả 429 + Retry-After để client tự điều tiết, tránh retry bão.
+
+### Liên hệ phỏng vấn
+
+`,
+  exercises: [
+    {
+      title: 'Token bucket đa tầng, hoàn tiền và đồng hồ giả',
+      prompt: `Triển khai các lớp sau chỉ dùng JDK tiêu chuẩn (không thư viện ngoài):
+
+- {{Clock}}: giao diện có phương thức {{long nowMs()}}.
+- {{FakeClock}}: triển khai {{Clock}}, bắt đầu từ một mốc thời gian cho trước, có phương thức {{advance(long ms)}} để đẩy tay thời gian.
+- {{TokenBucket}}: constructor {{TokenBucket(long capacity, long refillPerSec, Clock clock, long startMs)}}. {{capacity}} là sức chứa, {{refillPerSec}} là số token nạp mỗi giây, bucket bắt đầu đầy. Phương thức {{boolean tryConsume(long nowMs)}}: nạp lại theo thời gian trôi qua kể từ {{nowMs}}, nếu còn ≥ 1 token thì tiêu 1 và trả {{true}}, không thì trả {{false}}. Phương thức {{void refund(long nowMs, long n)}}: nạp lại rồi hoàn {{n}} token, nhưng không vượt quá {{capacity}}. Phương thức {{long remaining(long nowMs)}}: trả số token hiện có sau khi nạp.
+- {{MultiLayerRateLimiter}}: {{void register(String clientId, List<TokenBucket> layers)}} đăng ký danh sách bucket cho một khách. {{boolean allow(String clientId, long nowMs)}}: kiểm tra mọi bucket của khách theo thứ tự; nếu tất cả có token thì trả {{true}}. Nếu một bucket từ chối, hoàn trả token các bucket trước đó đã tiêu và trả {{false}}. Khách chưa đăng ký bucket được cho qua ({{true}}).
+
+Rate limiter không được dùng thời gian thực (System.currentTimeMillis) — tất cả thời gian phải đi qua {{Clock}} để bài kiểm tra có thể điều khiển đồng hồ giả.`,
+      starter: `import java.util.*;
+
+interface Clock { long nowMs(); }
+
+class FakeClock implements Clock {
+    long now;
+    FakeClock(long start) { now = start; }
+    public long nowMs() { return now; }
+    void advance(long ms) { now += ms; }
+}
+
+class TokenBucket {
+    final long capacity;
+    final long refillPerSec;
+    long tokens;
+    long lastMs;
+    final Clock clock;
+    TokenBucket(long capacity, long refillPerSec, Clock clock, long startMs) {
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.clock = clock;
+        this.tokens = capacity;
+        this.lastMs = startMs;
+    }
+    boolean tryConsume(long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void refund(long nowMs, long n) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    long remaining(long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class MultiLayerRateLimiter {
+    final Map<String, List<TokenBucket>> byClient = new HashMap<>();
+    void register(String clientId, List<TokenBucket> layers) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    boolean allow(String clientId, long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    long remaining(String clientId, long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("bucket dung luong 3: cho 3, tu choi lan 4", () -> {
+            FakeClock c = new FakeClock(0);
+            TokenBucket b = new TokenBucket(3, 0, c, 0);
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(false, b.tryConsume(0));
+        });
+        check("nap lai theo thoi gian (1 token/giay, advance 2s -> 2 token)", () -> {
+            FakeClock c = new FakeClock(0);
+            TokenBucket b = new TokenBucket(3, 1, c, 0);
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(false, b.tryConsume(0));
+            c.advance(2000);
+            eq(true, b.tryConsume(2000));
+            eq(true, b.tryConsume(2000));
+            eq(false, b.tryConsume(2000));
+        });
+        check("hoan tien bi gioi han o suc chua", () -> {
+            FakeClock c = new FakeClock(0);
+            TokenBucket b = new TokenBucket(3, 0, c, 0);
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            b.refund(0, 10);
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(true, b.tryConsume(0));
+            eq(false, b.tryConsume(0));
+        });
+        check("da tang: tang sau tu choi thi hoan tien tang truoc", () -> {
+            FakeClock c = new FakeClock(0);
+            TokenBucket l1 = new TokenBucket(2, 0, c, 0);
+            TokenBucket l2 = new TokenBucket(1, 1, c, 0);
+            MultiLayerRateLimiter rl = new MultiLayerRateLimiter();
+            rl.register("A", Arrays.asList(l1, l2));
+            eq(true, rl.allow("A", 0));
+            eq(false, rl.allow("A", 0));
+            c.advance(1000);
+            eq(true, rl.allow("A", 1000));
+            eq(false, rl.allow("A", 1000));
+        });
+        check("nhieu khach doc lap: A can bucket khong anh huong B", () -> {
+            FakeClock c = new FakeClock(0);
+            MultiLayerRateLimiter rl = new MultiLayerRateLimiter();
+            TokenBucket bA = new TokenBucket(1, 0, c, 0);
+            TokenBucket bB = new TokenBucket(5, 0, c, 0);
+            rl.register("A", Arrays.asList(bA));
+            rl.register("B", Arrays.asList(bB));
+            eq(true, rl.allow("A", 0));
+            eq(false, rl.allow("A", 0));
+            for (int i = 0; i < 5; i++) eq(true, rl.allow("B", 0));
+            eq(false, rl.allow("B", 0));
+        });
+        check("khong chay theo thoi gian thuc: chi nap khi dong ho duoc day tay", () -> {
+            FakeClock c = new FakeClock(0);
+            TokenBucket b = new TokenBucket(1, 10, c, 0);
+            eq(true, b.tryConsume(0));
+            eq(false, b.tryConsume(0));
+            c.advance(500);
+            eq(true, b.tryConsume(500));
+            eq(false, b.tryConsume(500));
+        });
+        check("khach chua dang ky bucket duoc cho qua", () -> {
+            MultiLayerRateLimiter rl = new MultiLayerRateLimiter();
+            eq(true, rl.allow("khong-biet", 0));
+            eq(true, rl.allow("khong-biet", 1000));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+interface Clock { long nowMs(); }
+
+class FakeClock implements Clock {
+    long now;
+    FakeClock(long start) { now = start; }
+    public long nowMs() { return now; }
+    void advance(long ms) { now += ms; }
+}
+
+class TokenBucket {
+    final long capacity;
+    final long refillPerSec;
+    long tokens;
+    long lastMs;
+    final Clock clock;
+    TokenBucket(long capacity, long refillPerSec, Clock clock, long startMs) {
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.clock = clock;
+        this.tokens = capacity;
+        this.lastMs = startMs;
+    }
+    void refill(long nowMs) {
+        long elapsed = nowMs - lastMs;
+        if (elapsed > 0) {
+            tokens = Math.min(capacity, tokens + elapsed * refillPerSec / 1000);
+            lastMs = nowMs;
+        }
+    }
+    boolean tryConsume(long nowMs) {
+        refill(nowMs);
+        if (tokens >= 1) { tokens--; return true; }
+        return false;
+    }
+    void refund(long nowMs, long n) {
+        refill(nowMs);
+        tokens = Math.min(capacity, tokens + n);
+    }
+    long remaining(long nowMs) {
+        refill(nowMs);
+        return tokens;
+    }
+}
+
+class MultiLayerRateLimiter {
+    final Map<String, List<TokenBucket>> byClient = new HashMap<>();
+    void register(String clientId, List<TokenBucket> layers) {
+        byClient.put(clientId, new ArrayList<>(layers));
+    }
+    boolean allow(String clientId, long nowMs) {
+        List<TokenBucket> layers = byClient.get(clientId);
+        if (layers == null || layers.isEmpty()) return true;
+        List<TokenBucket> consumed = new ArrayList<>();
+        for (TokenBucket b : layers) {
+            if (!b.tryConsume(nowMs)) {
+                for (TokenBucket c : consumed) c.refund(nowMs, 1);
+                return false;
+            }
+            consumed.add(b);
+        }
+        return true;
+    }
+    long remaining(String clientId, long nowMs) {
+        List<TokenBucket> layers = byClient.get(clientId);
+        if (layers == null || layers.isEmpty()) return Long.MAX_VALUE;
+        long min = Long.MAX_VALUE;
+        for (TokenBucket b : layers) min = Math.min(min, b.remaining(nowMs));
+        return min;
+    }
+}`,
+      hints: [
+        'Nap lai: added = (nowMs - lastMs) * refillPerSec / 1000 (chia lay nguyen), tokens = min(capacity, tokens + added).',
+        'tryConsume phai refill truoc, roi moi kiem tra va tieu token.',
+        'Hoan tien: refill roi cong n token, gioi han min(capacity, tokens + n).',
+        'Da tang: tieu tung bucket, ghi lai nhung bucket da tieu; neu mot bucket tu choi, hoan tien tat ca bucket da tieu roi tra false.',
+      ],
+      explain: `### Token bucket
+Khi request den, ta tinh thoi gian troi qua ke tu lan nap cuoi, nap lai so token tuong ung (gioi han o suc chua), roi moi kiem tra. Neu con token thi tieu 1 va cho qua; khong thi tu choi. Viec nap theo thoi gian troi qua lam han muc "muot" hon fixed window: client co the tich luu roi burst ngan han toi suc chua.
+
+### Hoan tien (refund)
+O da tang, bucket thu nhat da tieu 1 token nhung bucket thu hai tu choi -> phai hoan 1 token cho bucket thu nhat. Neu khong, khach mat token do loi khong phua cua minh. Hoan tien cua bi gioi han o suc chua, khong tao token tu khong.
+
+### Dong ho gia
+Tat ca thoi gian di qua {{Clock.nowMs()}}, khong goi System.currentTimeMillis. Test dung {{FakeClock}} va {{advance()}} de dieu khien moc, nen ket qua on dinh va khong phu thuat may chay.
+
+### Lien he phong vien
+
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Token bucket chon duoc burst toi suc chua nhung gioi han toc do trung binh. Dieu nay khac fixed window o diem nao? (Chon 1)',
+      options: [
+        'Fixed window khong cho burst nao, token bucket khong gioi han toc do',
+        'Fixed window co spike gap hai gioi han o ranh gioi cua so, token bucket nap deu va burst toi da bang suc chua',
+        'Token bucket can luu lich su tung request, fixed window chi can 1 counter',
+        'Fixed window chinh xac hon token bucket',
+      ],
+      answer: 1,
+      explain: 'Fixed window reset moi cua so nen o ranh gioi hai cua so lien ke co the chay gap hai gioi han (vi du 100 trong phut cuoi + 100 trong phut dau = 200 trong 2 giay). Token bucket nap deu theo thoi gian, burst toi da bang suc chua xo, roi bi chan.',
+    },
+    {
+      q: 'O rate limiter da tang, neu bucket thu hai tu choi sau khi bucket thu nhat da tieu 1 token, phai lam gi? (Chon 1)',
+      options: [
+        'Bo qua, token cua bucket thu nhat bi mat vinh vien',
+        'Hoan tra 1 token cho bucket thu nhat (gioi han o suc chua), sau do tu choi request',
+        'Tu dong gui lai request den bucket thu nhat',
+        'Chi kiem tra bucket thu hai, bo qua bucket thu nhat',
+      ],
+      answer: 1,
+      explain: 'Phai hoan tra token cac bucket da tieu de khach khong bi mat token do loi cua tang sau. Hoan tra cua bi gioi han o suc chua (min(capacity, tokens + n)), khong tao token tu khong.',
+    },
+    {
+      q: 'Vì sao kiem tra rate limiting nen dung dong ho gia thay vi thoi gian thuc? (Chon 1)',
+      options: [
+        'Thoi gian thuc chay nhanh hon',
+        'Dong ho giup kiem tra xac dinh, dieu khien moc thoi gian bang tay, ket qua on dinh moi lan chay',
+        'Dong ho gia khong can nap token',
+        'Thoi gian thuc khong anh huong den token bucket',
+      ],
+      answer: 1,
+      explain: 'Thoi gian thuc troi qua khong du doan duoc truoc, lam ket qua kiem tra thay doi moi lan va kho lap trinh lai loi. Dong ho gia cho phep thiet lap moc co dinh va tien thu cong, xac dinh chinh xac so token.',
+    },
+  ],
+  related: ['api-044', 'api-078', 'api-086'],
+  tags: ['rate-limit', 'token-bucket', 'refund', 'fake-clock', 'multi-tenant', '429'],
+},
+{
+  id: 'lesson-api-020',
+  track: 'api',
+  order: 20,
+  title: 'Cursor phan trang ky HMAC va on dinh khi xoa ban ghi ranh gioi',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Ma hoa cursor bang Base64 URL-safe va ky HMAC de client khong duoc lam gia',
+    'Phan trang truoc/sau theo gia tri (createdAt, id), on dinh khi chen hoac xoa ban ghi ranh gioi',
+    'Hieu diem yeu cua Base64 thuan (chi ma hoa, khong bao mat) va khi can HMAC',
+    'Tra nextCursor/prevCursor chi khi trang day, null o trang dau/cuoi',
+  ],
+  body: `**Tóm tắt:** Cursor phân trang (keyset) bám theo giá trị (createdAt, id) thay vì vị trí (offset), nên chèn bản ghi mới vào đầu không làm trùng hay sot trang sau. Bài học triển khai {{CursorCodec}} mã hoá "id|createdAt" bằng Base64 URL-safe và ký HMAC-SHA256 để client không được sửa cursor, và {{CursorPager}} phân trang trước/sau ổn định ngay cả khi bản ghi ranh giới (cái kẹp sách) bị xóa. Tất cả bài kiểm tra xác định, không dùng thời gian thực.
+
+### Cursor la gi va tai sao khong dung OFFSET
+OFFSET phai DB duyet va bo qua N truoc khi lay ket qua, nen trang cung ca cung cham (tu/doi voi N lon). Cursor dat dieu kien WHERE (createdAt, id) < moc vao index, DB nhay thang toi vi tri, doc chi vung can thiet. Chi phi gan nhu deu bat ke trang sau hay khong.
+
+Cursor ma hoa cap gia tri ranh gioi, vi du id=4, createdAt=90, thanh mot chuoi opaque. Client gui chuoi nay ve de lay trang tiep theo, khong biet gia tri ben trong (neu co ky HMAC).
+
+### CursorCodec: ma hoa va ky HMAC
+Base64 URL-safe chi la **ma hoa chuyen dang**, khong phai ma hoa bi mat: ai cung co the decode va doc duoc id, createdAt. Hon nua, client co the sua chuoi roi encode lai de do du lieu (tuy chinh id/createdAt). Vai nen ta ky HMAC-SHA256 tren "id|createdAt" voi mot secret chi server biet, gap chu ky vao chuoi duoc ma hoa. Khi decode, server tinh lai chu ky va so sanh constant-time; neu khong khop -> tu choi.
+
+~~~java
+class CursorCodec {
+    private final byte[] secret;
+    CursorCodec(String secret) { this.secret = secret.getBytes(StandardCharsets.UTF_8); }
+    String encode(long id, long createdAt) {
+        String raw = id + "|" + createdAt;
+        String sig = hmacSha256(raw.getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString((raw + "|" + sig).getBytes(StandardCharsets.UTF_8));
+    }
+    long[] decode(String cursor) {
+        String raw = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+        String[] parts = raw.split("[|]", -1);
+        if (parts.length != 3) throw new IllegalArgumentException("dang sai");
+        long id = Long.parseLong(parts[0]);
+        long createdAt = Long.parseLong(parts[1]);
+        String sig = parts[2];
+        String expect = hmacSha256((id + "|" + createdAt).getBytes(StandardCharsets.UTF_8));
+        if (!MessageDigest.isEqual(sig.getBytes(StandardCharsets.UTF_8), expect.getBytes(StandardCharsets.UTF_8)))
+            throw new IllegalArgumentException("chu ky khong hop le");
+        return new long[]{id, createdAt};
+    }
+    private String hmacSha256(byte[] data) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(data));
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+}
+~~~
+
+### CursorPager: phan trang truoc va sau
+Du lieu da duoc sap xep giam dan theo (createdAt, id). Cursor luu cap (id, createdAt) cua ban ghi ranh gioi (cuoi trang vua xem).
+- Lui ve truoc (forward): lay phan tu co (createdAt < ct) hoac (createdAt == ct && id < ci).
+- Tien ve sau (backward): lay phan tu co (createdAt > ct) hoac (createdAt == ct && id > ci).
+- nextCursor/prevCursor chi duoc dat khi trang day (items.size() == size); trang cuoi nextCursor = null, trang dau prevCursor = null.
+
+### On dinh khi chen va xoa ban ghi ranh gioi
+Vi cursor bam theo **gia tri**, khong phai vi tri:
+- Chen ban ghi moi vao dau: cac ban ghi cu giu nguyen (createdAt, id), nen "sau moc cursor" van chon dung trang cu. Ban ghi moi chi xuat hien khi lam moi trang 1.
+- Xoa ban ghi ranh gioi (cai ma cursor dang tro): dieu kien "(createdAt, id) < moc" van chon dung tap phan tu ke tiep, trang khong bi sot hay trung.
+
+### Vi du doi thuc
+He thong don hang hang tram trieu dong, phan trang theo createdAt DESC, id DESC voi index coprime. Trang 50 lay 20 don, cursor tro sau don cuoi. Nhan vien xoa mot don cu o giua (khong phai don ranh gioi) -> cac trang sau khong doi. Neu xoa don ranh gioi (don ma cursor tro den), trang tiep theo van lay duoc 20 don ke tiep nhah dieu kien theo gia tri, khong can rebuild cursor.
+
+### Tra loi mau khi phong vien
+"Toi dung cursor phan trang theo cap (createdAt, id) voi index, thay vi OFFSET de tranh cham o trang sau. Cursor duoc ma hoa Base64 URL-safe va ky HMAC-SHA256 de client khong lam gia. nextCursor/prevCursor chi co khi trang day, null o dau/cuoi. Vi cursor bam theo gia tri, chen hoac xoa ban ghi ranh gioi khong lam sot hay trung trang."
+
+> Senior tip: Luon co tie-breaker (id) khi createdAt trung, khong thi thu tu khong xac dinh giua cac truy van va cursor sot/trung. Ky HMAC neu client co loi ich tu viec sua cursor (do du lieu, vuot qua trang). Tra 429 neu cursor bi lam gia.
+
+### Lien he phong vien
+
+`,
+  exercises: [
+    {
+      title: 'Cursor phan trang ky HMAC va on dinh khi xoa ban ghi ranh gioi',
+      prompt: `Trien khai cac lop sau chi dung JDK tieu chuan:
+
+- {{Item}}: co cac truong final {{long createdAt}}, {{long id}}, {{String name}} va constructor.
+- {{PageResult}}: chua {{List<Item> items}}, {{String nextCursor}}, {{String prevCursor}} va constructor.
+- {{CursorCodec}}: constructor {{CursorCodec(String secret)}}. {{String encode(long id, long createdAt)}} ma hoa "id|createdAt", ky HMAC-SHA256 bang secret, gap chu ky va Base64 URL-safe (khong padding). {{long[] decode(String cursor)}} decode, kiem tra dung 3 phan (id, createdAt, chu ky), so sanh chu ky constant-time bang {{MessageDigest.isEqual}}, nem {{IllegalArgumentException}} neu cursor rong, sai dinh dang, chu ky khong khop.
+- {{CursorPager}}: constructor {{CursorPager(CursorCodec codec)}}. {{PageResult page(List<Item> sortedData, String cursor, boolean forward, int size)}}: sortedData da duoc sap xep giam dan theo (createdAt, id). Neu cursor null hoac trong thi lay tu dau/trung cuoi tuong ung forward. Lui ve truoc lay phan tu cu hon moc, tien ve sau lay phan tu moi hon moc. nextCursor/prevCursor chi dat khi trang day. Khong dung thoi gian thuc.
+
+CursorCodec phai dung cung secret cho encode va decode; secret khac hoac chu ky bi sua -> nem IllegalArgumentException.`,
+      starter: `import java.util.*;
+import java.util.Base64;
+
+class Item {
+    final long createdAt;
+    final long id;
+    final String name;
+    Item(long createdAt, long id, String name) { this.createdAt = createdAt; this.id = id; this.name = name; }
+}
+
+class PageResult {
+    final List<Item> items;
+    final String nextCursor;
+    final String prevCursor;
+    PageResult(List<Item> items, String nextCursor, String prevCursor) {
+        this.items = items; this.nextCursor = nextCursor; this.prevCursor = prevCursor;
+    }
+}
+
+class CursorCodec {
+    CursorCodec(String secret) {}
+    String encode(long id, long createdAt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    long[] decode(String cursor) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class CursorPager {
+    private final CursorCodec codec;
+    CursorPager(CursorCodec codec) { this.codec = codec; }
+    PageResult page(List<Item> sortedData, String cursor, boolean forward, int size) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+import java.util.Base64;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void assertArrayEq(long[] e, long[] a) {
+        if (e.length != a.length) throw new AssertionError("len");
+        for (int i = 0; i < e.length; i++) if (e[i] != a[i]) throw new AssertionError("idx " + i);
+    }
+    static void expectThrows(Class<? extends Throwable> t, Runnable r) {
+        try { r.run(); }
+        catch (Throwable x) { if (t.isInstance(x)) return; throw new AssertionError("wrong: " + x); }
+        throw new AssertionError("expected " + t.getSimpleName());
+    }
+    static String ids(List<Item> items) {
+        StringBuilder b = new StringBuilder();
+        for (Item it : items) { if (b.length() > 0) b.append(','); b.append(it.id); }
+        return b.toString();
+    }
+    static List<Item> base() {
+        List<Item> a = new ArrayList<>();
+        a.add(new Item(100, 5, "E")); a.add(new Item(90, 4, "D"));
+        a.add(new Item(80, 3, "C")); a.add(new Item(70, 2, "B")); a.add(new Item(60, 1, "A"));
+        return a;
+    }
+    public static void main(String[] args) {
+        check("codec roundtrip", () -> {
+            CursorCodec cc = new CursorCodec("mat-khau");
+            String c = cc.encode(123L, 1700000000000L);
+            assertArrayEq(new long[]{123L, 1700000000000L}, cc.decode(c));
+        });
+        check("codec cursor bi doi mot ky tu duoc tu choi", () -> {
+            CursorCodec cc = new CursorCodec("mat-khau");
+            String c = cc.encode(123L, 1700000000000L);
+            char[] ch = c.toCharArray();
+            ch[0] = (ch[0] == 'A') ? 'B' : 'A';
+            expectThrows(IllegalArgumentException.class, () -> cc.decode(new String(ch)));
+        });
+        check("codec sai chu ky (mat khau khac) duoc tu choi", () -> {
+            CursorCodec cc1 = new CursorCodec("mat-khau-1");
+            CursorCodec cc2 = new CursorCodec("mat-khau-2");
+            String c = cc1.encode(123L, 1700000000000L);
+            expectThrows(IllegalArgumentException.class, () -> cc2.decode(c));
+        });
+        check("codec cursor sai dinh dang duoc tu choi", () -> {
+            CursorCodec cc = new CursorCodec("mat-khau");
+            expectThrows(IllegalArgumentException.class, () -> cc.decode("not-base64!!!"));
+            expectThrows(IllegalArgumentException.class, () -> cc.decode(Base64.getUrlEncoder().encodeToString("mot|trung".getBytes())));
+        });
+        check("trang 1 forward lay 2 dau tien", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            eq("5,4", ids(p1.items));
+            eq(null, p1.prevCursor);
+            eq(true, p1.nextCursor != null && !p1.nextCursor.isEmpty());
+        });
+        check("trang 2 qua nextCursor", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            PageResult p2 = pager.page(base(), p1.nextCursor, true, 2);
+            eq("3,2", ids(p2.items));
+        });
+        check("trang cuoi nextCursor null", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            PageResult p2 = pager.page(base(), p1.nextCursor, true, 2);
+            PageResult p3 = pager.page(base(), p2.nextCursor, true, 2);
+            eq("1", ids(p3.items));
+            eq(null, p3.nextCursor);
+        });
+        check("lui lai qua prevCursor", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            PageResult p2 = pager.page(base(), p1.nextCursor, true, 2);
+            PageResult back = pager.page(base(), cc.encode(3L, 80L), false, 2);
+            eq("5,4", ids(back.items));
+        });
+        check("lui o dau danh sach tra rong", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult back = pager.page(base(), null, false, 2);
+            eq(0, back.items.size());
+            eq(null, back.nextCursor);
+            eq(null, back.prevCursor);
+        });
+        check("chen ban ghi moi vao dau: khong trung khong sot", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            List<Item> changed = base();
+            changed.add(0, new Item(110, 6, "F"));
+            PageResult p2b = pager.page(changed, p1.nextCursor, true, 2);
+            eq("3,2", ids(p2b.items));
+        });
+        check("xoa ban ghi ranh gioi (con tro) van lay duoc trang tiep", () -> {
+            CursorCodec cc = new CursorCodec("s");
+            CursorPager pager = new CursorPager(cc);
+            PageResult p1 = pager.page(base(), null, true, 2);
+            List<Item> changed = base();
+            changed.remove(1);
+            PageResult p2b = pager.page(changed, p1.nextCursor, true, 2);
+            eq("3,2", ids(p2b.items));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+class Item {
+    final long createdAt;
+    final long id;
+    final String name;
+    Item(long createdAt, long id, String name) { this.createdAt = createdAt; this.id = id; this.name = name; }
+}
+
+class PageResult {
+    final List<Item> items;
+    final String nextCursor;
+    final String prevCursor;
+    PageResult(List<Item> items, String nextCursor, String prevCursor) {
+        this.items = items; this.nextCursor = nextCursor; this.prevCursor = prevCursor;
+    }
+}
+
+class CursorCodec {
+    private final byte[] secret;
+    CursorCodec(String secret) { this.secret = secret.getBytes(StandardCharsets.UTF_8); }
+    String encode(long id, long createdAt) {
+        String raw = id + "|" + createdAt;
+        String sig = hmacSha256(raw.getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString((raw + "|" + sig).getBytes(StandardCharsets.UTF_8));
+    }
+    long[] decode(String cursor) {
+        if (cursor == null || cursor.isEmpty()) throw new IllegalArgumentException("cursor trong");
+        String raw = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+        String[] parts = raw.split("[|]", -1);
+        if (parts.length != 3) throw new IllegalArgumentException("dang sai");
+        long id = Long.parseLong(parts[0]);
+        long createdAt = Long.parseLong(parts[1]);
+        String sig = parts[2];
+        String expect = hmacSha256((id + "|" + createdAt).getBytes(StandardCharsets.UTF_8));
+        if (!MessageDigest.isEqual(sig.getBytes(StandardCharsets.UTF_8), expect.getBytes(StandardCharsets.UTF_8)))
+            throw new IllegalArgumentException("chu ky khong hop le");
+        return new long[]{id, createdAt};
+    }
+    private String hmacSha256(byte[] data) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(data));
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+}
+
+class CursorPager {
+    private final CursorCodec codec;
+    CursorPager(CursorCodec codec) { this.codec = codec; }
+    PageResult page(List<Item> sortedData, String cursor, boolean forward, int size) {
+        long ct = Long.MAX_VALUE, ci = Long.MAX_VALUE;
+        if (cursor != null && !cursor.isEmpty()) {
+            long[] d = codec.decode(cursor);
+            ci = d[0]; ct = d[1];
+        }
+        List<Item> out = new ArrayList<>();
+        for (Item it : sortedData) {
+            boolean ok = forward
+                ? (it.createdAt < ct || (it.createdAt == ct && it.id < ci))
+                : (it.createdAt > ct || (it.createdAt == ct && it.id > ci));
+            if (ok) {
+                out.add(it);
+                if (out.size() == size) break;
+            }
+        }
+        String next = null, prev = null;
+        if (forward) {
+            next = out.size() == size ? codec.encode(out.get(out.size() - 1).id, out.get(out.size() - 1).createdAt) : null;
+            prev = cursor;
+        } else {
+            next = cursor;
+            prev = out.size() == size ? codec.encode(out.get(out.size() - 1).id, out.get(out.size() - 1).createdAt) : null;
+        }
+        return new PageResult(out, next, prev);
+    }
+}`,
+      hints: [
+        'Ma hoa: Base64 URL-safe withoutPadding, chuoi raw la "id|createdAt|chuKy".',
+        'Decode: tach split("[|]", -1) phai dung 3 phan, so sanh chu ky bang MessageDigest.isEqual.',
+        'Phan trang: forward lay createdAt < ct hoac (== ct && id < ci); backward la nguc lai.',
+        'nextCursor/prevCursor chi dat khi out.size() == size.',
+      ],
+      explain: `### CursorCodec va HMAC
+Base64 chi ma hoa chuyen dang, khong bao mat. Ta ky HMAC-SHA256 tren "id|createdAt" voi secret server, gap chu ky vao chuoi roi Base64. Decode kiem tra 3 phan va so sanh chu ky constant-time; sai chu ky -> nem IllegalArgumentException.
+
+### CursorPager
+Du lieu da sap xep giam dan theo (createdAt, id). Cursor luu ranh gioi (id, createdAt). Lui ve truoc lay phan tu cu hon moc, tien ve sau lay phan tu moi hon moc. nextCursor/prevCursor chi co khi trang day.
+
+### On dinh khi chen/xoa
+Cursor bam theo gia tri, khong vi tri. Chen ban ghi moi dau danh sach khong anh huong trang sau. Xoa ban ghi ranh gioi cua khong lam sot hay trung, vi dieu kien theo gia tri van chon dung tap ket tiep.
+
+### Lien he phong vien
+
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cursor ma hoa "id|createdAt" bang Base64 URL-safe roi ky HMAC-SHA256. Viec client nhan duoc cursor nay co nguy hiem khong? (Chon 1)',
+      options: [
+        'Co, Base64 la ma hoa bi mat nen client co the mạo danh',
+        'Khong, Base64 chi ma hoa chuyen dang va HMAC ngat client lam gia; neu so do du lieu, hien ky HMAC',
+        'Co, client lay duoc mat khau tu cursor',
+        'Chi an toan khi dung HTTPS',
+      ],
+      answer: 1,
+      explain: 'Base64 khong phai ma hoa bi mat, ai cung decode duoc. HMAC-SHA256 voi secret server ngat client sua cursor khong bi phat hien. Neu muon ngat do, ky HMAC va kiem tra khi decode.',
+    },
+    {
+      q: 'Trang 1 tra [A, B] voi nextCursor tro sau B. Mot ban ghi moi chen vao dau danh sach truoc khi tai trang 2 bang nextCursor cua trang 1. He qua? (Chon 1)',
+      options: [
+        'Trang 2 tra lai A va B (trung)',
+        'Trang 2 van tra dung cac ban ghi sau B, khong trung khong sot; ban ghi moi chi xuat hien khi lam moi trang 1',
+        'Trang 2 bi sot toan bo',
+        'Server tu dong xoa trang 1',
+      ],
+      answer: 1,
+      explain: 'Cursor bam theo gia tri (createdAt, id) cua B. Chen ban ghi moi vao dau khong doi gia tri cua cac ban ghi cu, nen "sau moc B" van chon dung trang 2 cu.',
+    },
+    {
+      q: 'Xoa ban ghi ranh gioi (don ma cursor dang tro den) truoc khi lay trang tiep theo. He qua? (Chon 1)',
+      options: [
+        'Trang tiep theo bi sot, khong lay duoc',
+        'Trang tiep theo van lay duoc cac ban ghi ke tiep, khong sot hay trung, vi cursor bam theo gia tri khong vi tri',
+        'Server phai rebuild toan bo cursor',
+        'Trang tiep theo tra lai trang truoc',
+      ],
+      answer: 1,
+      explain: 'Vi cursor luu gia tri (createdAt, id), dieu kien "cu hon/moi hon moc" van chon dung tap phan tu sau khi ban ghi ranh gioi bi xoa. Trang khong bi sot hay trung.',
+    },
+  ],
+  related: ['api-014', 'api-015', 'api-038'],
+  tags: ['pagination', 'cursor', 'hmac', 'keyset', 'stability', 'Base64'],
+},
 );
