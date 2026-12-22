@@ -10600,7 +10600,7 @@ public void consumeWorkOrder(ConsumerRecord<String, WorkOrderEvent> record,
 Nhà máy sản xuất thiết bị gia dụng: ERP (SAP) gửi 500 work order mỗi sáng qua Kafka topic mes-workorders. MES consumer đọc, lưu, bắt đầu sản xuất. Mỗi ca kết thúc, MES gửi production result qua REST API POST /api/production-results kèm idempotency key (wo_id + ca). Một ngày SAP restart, 50 message gửi lại, MES nhận trùng nhưng nhờ idempotency key nên không tạo work order trùng. Reconcile job đêm so sánh: SAP ghi nhận 480 lệnh, MES ghi 480, khớp. Nếu không có reconcile, 20 lệnh sai lệch do network timeout sẽ tích luỹ cả tuần.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế event-driven: ERP đẩy work order qua Kafka, MES consumer đọc và lưu idempotent (kiểm tra event_id đã xử lý chưa). MES đẩy production result qua REST API kèm idempotency key, ERP trả 200/201, timeout thì MES retry cùng key. Không có idempotency key, retry tạo work order trùng, sản xuất 2 lần. Dead letter queue cho message lỗi nhiều lần. Reconcile job đêm so sánh hai hệ thống, phát hiện sai lệch sớm. Ví dụ SAP restart gửi lại 50 message, MES nhờ idempotency key nên không trùng. Reconcile job phát hiện 20 lệnh sai lệch do network timeout, xử lý kịp trong đêm. Trade-off: API đồng bộ dễ hiểu nhưng timeout khi ERP bận; message bất đồng bộ khó debug thứ tự, cần idempotency key."
+"Tôi thiết kế event-driven: ERP đẩy work order qua Kafka, MES consumer đọc và lưu idempotent (kiểm tra event_id đã xử lý chưa). MES đẩy production result qua REST API kèm idempotency key, ERP trả 200/201, timeout thì MES retry cùng key. Không có idempotency key, retry tạo work order trùng, sản xuất 2 lần. Dead letter queue cho message lỗi nhiều lần. Reconcile job đêm so sánh hai hệ thống, phát hiện sai lệch sớm. Ví dụ SAP restart gửi lại 50 message, MES nhờ idempotency key nên không trùng. Reconcile job phát hiện 20 lệnh sai lệch do network timeout, xử lý kịp trong đêm. Trade-off: API đồng bộ dễ hiểu nhưng timeout khi ERP bận; message bất đồng bộ khó debug thứ tự, cần idempotency key. Với nhà máy, tôi ưu tiên tính đúng và kiểm toán được hơn là tốc độ, nên mình chấp nhận chậm vài chục giây để không thiếu lệnh."
 
 > Senior tip: luôn có reconcile job chạy đêm so sánh hai hệ thống, dù message và idempotency key hoàn hảo — network partition, ERP bug, hay thao tác thủ công vẫn gây sai lệch. Phát hiện sớm trong đêm, sửa trong ngày, không để tích luỹ cả tuần.`,
   follow: [
@@ -10763,7 +10763,7 @@ public class OrderController {
 Deploy 10:00 thứ Ba. 10:02, 12% session báo màn trắng, Console ghi: Failed to fetch dynamically imported module: https://app.example.com/assets/OrderList-3f9a2.js. Network cho thấy request chunk trả 404, còn index.html trả 200 với header cache-control max-age=300 từ CDN. Điều tra: release trước xoá asset cũ, CDN còn giữ index cũ 5 phút. Xử lý khẩn: purge CDN, đổi index sang no-store, deploy lại và giữ asset cũ. 10:08 hết lỗi, khoảng 1.400 user bị ảnh hưởng trong 6 phút. Song song, API 400 tăng 3.400 request mỗi phút vì bản mobile 4.2 gửi customer_code còn backend v3 đổi sang customer.id. Fix: nhận field cũ trong hai release, thêm contract test replay 50 request thật từ mobile 4.2 vào staging, theo dõi header phiên bản.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em tách hai hiện tượng. Với màn trắng, em xem Console và Network để biết lỗi là chunk 404 hay API 404, rồi so index.html với danh sách asset trên server. Nguyên nhân thường là CDN cache index cũ, trong khi deploy đã xoá chunk cũ; em sửa bằng cách cho index.html no-cache, asset có hash thì cache một năm, purge CDN khi deploy và giữ asset của release trước. Với API 400, em xem version header và log theo User-Agent để biết client nào đang gọi; nếu là mobile cũ thì em nhận field cũ trong thời gian chuyển tiếp, thêm contract test replay request thật và triển khai backend trước frontend. Em cũng thêm router.onError để tải lại chunk một lần thay vì để user thấy màn trắng, và theo dõi tỉ lệ lỗi theo phiên bản để biết khi nào được phép bỏ tương thích."
+"Em tách hai hiện tượng. Với màn trắng, em xem Console và Network để biết lỗi là chunk 404 hay API 404, rồi so index.html với danh sách asset trên server. Nguyên nhân thường là CDN cache index cũ, trong khi deploy đã xoá chunk cũ; em sửa bằng cách cho index.html no-cache, asset có hash thì cache một năm, purge CDN khi deploy và giữ asset của release trước. Với API 400, em xem version header và log theo User-Agent để biết client nào đang gọi; nếu là mobile cũ thì em nhận field cũ trong thời gian chuyển tiếp, thêm contract test replay request thật và triển khai backend trước frontend. Em cũng thêm router.onError để tải lại chunk một lần thay vì để user thấy màn trắng, và theo dõi tỉ lệ lỗi theo phiên bản để biết khi nào được phép bỏ tương thích. Với client không rollback được, tôi cũng chạy một bản staging có traffic mô phỏng để đo tỉ lệ lỗi trước khi bật hoàn toàn."
 
 > Senior tip: cache là hợp đồng giữa build và hạ tầng; tôi luôn kiểm tra ba thứ trong checklist deploy: index không cache, asset hash cache immutable, và CDN đã purge. Với API, mobile là client không rollback được, nên quy tắc của tôi là backend phải đọc được N-1 và mọi thay đổi phá vỡ phải đi qua version mới sau khi traffic bản cũ xuống dưới ngưỡng.`,
   follow: [
@@ -17662,22 +17662,23 @@ Pod --> LB: Phản hồi 200
 PITR (Point-in-Time Recovery) cần chuỗi WAL liên tục từ base backup đến thời điểm mục tiêu. {{archive_command}} lỗi (thường do đường truyền S3 bị ngắt, quyền ghi, hoặc đĩa đầy) làm {{pg_wal}} không được đẩy lên kho lưu trữ. Khi khôi phục, PostgreSQL báo {{requested WAL segment ... has already been removed}} và dừng ở LSN cuối cùng có sẵn — ở đây là 13:00. Dữ liệu từ 13:00–15:00 (khoảng 2 tiếng, 1.2 triệu đơn hàng mới) sẽ mất nếu chỉ dùng PITR.
 
 ### Chiến lược khôi phục lai (PITR + Logical Replication)
-1. **Tạo instance khôi phục**: {{pg_basebackup -h primary -D /var/lib/pgsql/recovery -P -R --wal-method=stream}} từ primary hiện tại (đã bị DELETE) — chỉ lấy data directory, không cần WAL vì sẽ tự replay.
+1. **Tạo instance khôi phục**: Khôi phục **base backup 02:00** (bản sao trước sự cố) vào instance mới — không lấy base backup từ primary hiện tại vì primary đã bị DELETE. Áp dụng WAL từ 02:00 đến 13:00 qua recovery.signal.
 2. **Cấu hình recovery.signal**: {{recovery_target_time = '2026-06-15 13:00:00'}}, {{restore_command = 'cp /mnt/wal_archive/%f %p'}}, {{recovery_target_action = 'promote'}}. Khởi động PostgreSQL, nó sẽ replay WAL từ 02:00 đến 13:00 rồi promote thành primary độc lập.
-3. **Logical replication từ read replica**: Read replica (async replica) vẫn giữ toàn bộ dữ liệu đến 15:00 vì DELETE chỉ chạy trên primary và replica chưa kịp apply (hoặc replica bị delay cấu hình {{max_standby_streaming_delay}}). Trên instance khôi phục: {{CREATE SUBSCRIPTION ... CONNECTION 'host=replica ...' PUBLICATION all_tables;}}. Điều này kéo các thay đổi 13:00–15:00 từ replica vào instance khôi phục.
-4. **Đồng bộ và kiểm tra**: Chờ {{subscription}} catch up ({{pg_stat_subscription}}), so sánh {{pg_class.reltuples}} và {{pg_checksum}} với read replica. Chạy {{ANALYZE}}.
+3. **Logical replication từ read replica**: Read replica (async replica) vẫn giữ toàn bộ dữ liệu đến 15:00 vì DELETE chỉ chạy trên primary và replica chưa kịp apply (hoặc replica bị delay cấu hình {{max_standby_streaming_delay}}). Trên replica (publisher): {{CREATE PUBLICATION all_tables FOR ALL TABLES;}}. Trên instance khôi phục (subscriber): {{CREATE SUBSCRIPTION fill_gap CONNECTION 'host=replica port=5432 dbname=prod' PUBLICATION all_tables;}}. Điều này kéo các thay đổi 13:00–15:00 từ replica vào instance khôi phục.
+4. **Đồng bộ và kiểm tra**: Chờ {{subscription}} catch up ({{pg_stat_subscription}}), so sánh {{pg_class.reltuples}} và COUNT(*) với read replica. Chạy {{ANALYZE}}.
 5. **Failover ngược**: Dừng primary cũ, {{pg_basebackup}} instance khôi phục lên thư mục data của primary cũ, khởi động lại. Cập nhật DNS/haproxy.
 
 ~~~bash
-# 1. Khôi phục base backup + WAL đến 13:00
-pg_basebackup -h primary -D /recovery -P -R --wal-method=stream
+# 1. Khôi phục base backup 02:00 vào data directory (không dùng pg_basebackup từ primary bị DELETE)
+cp -r /backup/base-0200 /recovery/
 cat > /recovery/recovery.signal <<'EOF'
 recovery_target_time = '2026-06-15 13:00:00'
 restore_command = 'cp /mnt/wal_archive/%f %p'
 recovery_target_action = 'promote'
 EOF
-# 2. Trên instance khôi phục sau khi promote:
+# 2. Trên replica (publisher):
 CREATE PUBLICATION all_tables FOR ALL TABLES;
+# 3. Trên instance khôi phục (subscriber), sau khi promote:
 CREATE SUBSCRIPTION fill_gap CONNECTION 'host=replica port=5432 dbname=prod' PUBLICATION all_tables;
 # 3. Theo dõi
 watch -n 5 "psql -c \"SELECT pid, status, received_lsn, latest_end_lsn FROM pg_stat_subscription;\""
