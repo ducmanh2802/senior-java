@@ -15233,7 +15233,7 @@ Hệ thống đơn hàng xử lý 150.000 đơn/ngày. Ban đầu dùng enum {{S
   topic: 'modern',
   level: 'senior',
   q: 'SequencedCollection và các API mới Java 21 trong lịch sử hành động admin + cache xem gần đây: lấy phần tử mới nhất, duyệt ngược mà không copia, và cache bỏ entry cũ nhất khi quá giới hạn.',
-  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}, {{getLast()}}, {{addFirst()}}, {{addLast()}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}}. Cùng có {{SequencedSet}} (giữ thứ tự chèn, không trùng) và {{SequencedMap}} ({{firstEntry()}}, {{lastEntry()}}, {{pollFirstEntry()}}). Hữu ích cho lịch sử hành động admin và cache xem gần đây có giới hạn kích thước, nhưng HashSet/HashMap không thứ tự nên không áp dụng, và {{reversed()}} là view không phải bản sao.
+  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: {{getFirst()}}, {{getLast()}}, {{addFirst()}}, {{addLast()}}, {{removeFirst()}}, {{removeLast()}}, {{reversed()}}. Cùng có {{SequencedSet}} (giữ thứ tự chèn, không trùng) và {{SequencedMap}} ({{firstEntry()}}, {{lastEntry()}}). Hữu ích cho lịch sử hành động admin và cache xem gần đây có giới hạn kích thước, nhưng HashSet/HashMap không thứ tự nên không áp dụng, và {{reversed()}} là view không phải bản sao.
 
 ### Thuật ngữ (giải thích lần đầu)
 - **SequencedCollection:** collection có khái niệm phần tử đầu và cuối có thứ tự rõ ràng (List, Deque, LinkedHashSet, v.v.).
@@ -16794,7 +16794,7 @@ orderRepo.save(order);
 API PATCH /orders/{id} nhận JSON {"customer":"An","shippedAt":"2026-..."} nhưng thiếu totalAmount. Nếu map trực tiếp vào entity và setTotalAmount(null), đơn mất tổng tiền, báo cáo doanh thu sai. Sửa: record DTO với field nullable, service chỉ apply field không null → dữ liệu an toàn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng record làm DTO vì immutable và validation trong compact constructor đảm bảo mọi instance hợp lệ ngay khi tạo. Với PATCH, record không setter nên em dùng pattern with-er: tạo record mới chỉ thay field được gửi, giữ nguyên field còn lại. Service load entity rồi apply từng field không null từ record, tránh gán null làm mất dữ liệu. Em không dùng record làm entity vì immutable không dirty-check được."
+"Em dùng record làm DTO vì immutable, equals/hashCode/toString tự sinh và validation nằm trong compact constructor nên mọi instance ra khỏi constructor đều hợp lệ; nếu dữ liệu sai thì throw ngay chứ không để DTO lỗi ở tầng sau. Với PATCH, record không có setter nên em không sửa instance cũ; client gửi JSON chỉ có trường cần đổi, service map vào record với field null cho trường không gửi, rồi load entity hiện tại và apply từng field không null. Field null thường nghĩa là "không gửi", không phải "xoá", nên không gán null lên entity nếu muốn giữ dữ liệu cũ; nếu cần hỗ trợ gửi null để xoá rõ ràng thì dùng Optional/sentinel hoặc một lớp DTO riêng cho PATCH và ghi rõ trong hợp đồng API. Với record mới hoàn toàn, tôi dùng with-er hoặc builder; với nhiều trường tùy chọn và logic phức tạp, builder dễ đọc hơn. Em không dùng record làm entity vì immutable không dirty-check được và JPA cần state để phát hiện thay đổi."
 
 > Senior tip: compact constructor là nơi validate bất biến của DTO; kết hợp Jackson @JsonCreator để deserialize JSON thành record an toàn.`,
   follow: [
@@ -16852,7 +16852,7 @@ public PaymentAction handle(PaymentResult r) {
 Hệ thống thanh toán 50k giao dịch/ngày. Ban đầu dùng if-else theo string status. Khi thêm Chargeback (khách tranh chấp), một service quên cập nhật → tiền không hoàn, khoảng 80 giao dịch bị khiếu nại trong tháng. Refactor sang sealed + switch, thêm Chargeback compiler báo lỗi mọi switch, đội sửa hết trong một PR.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng sealed interface để niêm phong tập kết quả thanh toán (Success, Declined, FraudSuspect, Pending, Timeout, Chargeback), mỗi trạng thái là record. Switch pattern với guard when phân loại Declined theo mã lỗi và FraudSuspect theo score, quyết định retry/backoff/escalate. Exhaustiveness đảm bảo khi thêm Chargeback, mọi switch chưa xử lý báo lỗi compile, buộc xử lý refund + reopen ledger trước deploy. Em gom xử lý tại một domain service, tránh if-else rải rác."
+"Em dùng sealed interface để niêm phong tập kết quả thanh toán (Success, Declined, FraudSuspect, Pending, Timeout), mỗi trạng thái là record mang đúng dữ liệu của nó. Switch pattern với guard when phân loại Declined theo mã lỗi và FraudSuspect theo score, từ đó quyết định retry sau 1 giờ, escalate, chờ webhook hay fail final; nhánh Timeout còn dựa trên attempt để backoff exponential và cap số lần. Exhaustiveness là điểm quan trọng nhất: khi thêm Chargeback, compiler báo lỗi ở mọi switch chưa xử lý, nên tôi buộc xử lý refund + reopen ledger + notify trước deploy thay vì để default nuốt biến thể mới. Tôi gom xử lý tại một domain service thay vì rải if-else theo string status ở nhiều tầng, đồng thời để controller chỉ ánh xạ kết quả sang HTTP/ProblemDetail. Như vậy thêm trạng thái mới là việc bắt buộc và có kiểm soát, không phải bug runtime chỉ lộ khi khách hàng khiếu nại."
 
 > Senior tip: sealed + record + pattern matching là algebraic data type của Java: record là product type, sealed là sum type, pattern matching gom dữ liệu ra. Compiler làm reviewer khi domain tiến hóa.`,
   follow: [
@@ -16902,7 +16902,7 @@ if (audit.size() > 1000) audit.pollFirstEntry();
 Hệ thống audit log lưu 10k sự kiện/ngày. Ban đầu dùng ArrayList + Collections.reverse mỗi lần tra cứu → copia liên tục, GC pressure cao, độ trễ 180ms. Chuyển sang LinkedHashMap (SequencedMap), tra cứu recent qua reversed().stream().limit(50) — view không copia, độ trễ giảm xuống 12ms, GC ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng SequencedMap (LinkedHashMap) cho audit log: lưu sự kiện theo thứ tự chèn, firstEntry/lastEntry lấy sự kiện đầu/cuối, reversed().stream().limit(N) replay khoảng mà không copia. pollFirstEntry() xoá sự kiện cũ nhất khi vượt giới hạn, bounded buffer. Các API Java 21 hữu ích: getFirst/getLast cho List/Deque, reversed() view, Stream.toList() chỉ đọc. Lưu ý HashMap/HashSet không có thứ tự nên không áp dụng; reversed là view nên snapshot nếu cần an toàn."
+"Em dùng SequencedMap (LinkedHashMap) cho audit log vì nó giữ thứ tự chèn và cho truy cập đầu/cuối O(1): firstEntry/lastEntry lấy sự kiện cũ nhất/mới nhất, còn reversed().entrySet().stream().limit(N) xem N sự kiện gần nhất mà không copia. Nếu replay theo khung thời gian thì tôi lọc theo timestamp của event trước, sau đó mới reversed/limit; limit(N) chỉ là N sự kiện gần nhất, không phải N sự kiện trong một khung giờ. Khi vượt giới hạn dung lượng, pollFirstEntry() xoá và trả entry cũ nhất để làm bounded buffer, nên memory ổn định. Các API Java 21 hữu ích khác: getFirst/getLast cho List/Deque, reversed() là view không copy, Stream.toList() trả danh sách chỉ đọc. Lưu ý HashMap/HashSet không có thứ tự nên không implements SequencedMap; reversed là view nên nếu truyền cho caller hoặc lưu lâu, tôi snapshot bằng List.copyOf để tránh collection gốc thay đổi làm kết quả không ổn định."
 
 > Senior tip: reversed() là view không phải copia — tận dụng cho stream pipeline lớn; nếu truyền cho caller hoặc lưu lâu, bao bọc List.copyOf() để tránh ảnh hưởng khi collection gốc thay đổi.`,
   follow: [
@@ -19183,7 +19183,7 @@ public void handle(ConsumeResult r) {
 Hệ thống xử lý khoảng 50.000 sự kiện Kafka/phút (xác nhận đơn, gửi email). Ban đầu consumer dùng try-catch: message bị hỏng JSON (poison pill) làm consumer lỗi mỗi lần đọc, lặp lại vô tận, treo whole partition khoảng 15 phút trước khi team reset offset thủ công. Refactor sang ConsumeResult sealed + switch: poison pill → DeadLetter, ghi vào dead-letter topic và commit offset để bỏ qua; sự cố tương tự sau đó xử lý trong 30 giây, dead-letter topic có cảnh báo ops. Thêm trạng thái Quarantine sau đó, compiler báo lỗi 3 switch chưa xử lý, đội bổ sung trong một PR.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng sealed interface niêm phong tập kết quả xử lý message: Processed (xử lý xong), Retry (thử lại sau khoảng thời gian), DeadLetter (bỏ qua và gửi dead-letter). Switch pattern với guard when phân loại Retry theo số lần thử: quá 5 lần thì gửi dead-letter, dưới 5 lần schedule lại với exponential backoff và jitter; Processed commit offset; DeadLetter ghi dead-letter topic, commit offset để bỏ qua message độc hại, đồng thời cảnh báo ops. Exhaustiveness đảm bảo khi hệ thống thêm trạng thái mới, mọi switch thiếu nhánh báo lỗi compile, bắt buộc xử lý trước deploy. Từ khi refactor, incident do poison pill treo partition giảm từ 15 phút xuống 30 giây."
+"Em dùng sealed interface niêm phong tập kết quả xử lý message: Processed (xử lý xong), Retry (thử lại sau khoảng thời gian), DeadLetter (bỏ qua và gửi dead-letter). Switch pattern với guard when phân loại Retry theo số lần thử: quá 5 lần thì gửi dead-letter, dưới 5 lần schedule lại với exponential backoff và jitter; Processed commit offset; DeadLetter ghi dead-letter topic, commit offset để bỏ qua message độc hại, đồng thời cảnh báo ops. Exhaustiveness đảm bảo khi hệ thống thêm trạng thái mới, mọi switch thiếu nhánh báo lỗi compile, bắt buộc xử lý trước deploy; nhờ vậy không có default nào nuốt mất trạng thái mới. Về poison pill, message hỏng JSON không được để consumer lặp vô tận: nó đi nhánh DeadLetter, ghi vào DLQ và commit offset, nên partition không bị treo. Từ khi refactor, incident do poison pill treo partition giảm từ 15 phút xuống 30 giây, và dead-letter topic có cảnh báo ops để đội kiểm tra thay vì im lặng."
 
 > Senior tip: Sealed + record + pattern matching là algebraic data type của Java (record = product type, sealed = sum type); khi domain thêm trạng thái, compiler là reviewer; dùng cho kết quả xử lý message, checkout, hoặc validation multi-trạng thái.
 
@@ -19247,7 +19247,7 @@ List<String> recent = queue.reversed().stream().limit(5).toList();
 Hệ thống gửi email nền khoảng 20.000 email/giờ qua hàng đợi. Ban đầu dùng ArrayList và remove(0) để lấy công việc cũ nhất: mỗi remove O(n) vì dịch toàn bộ phần tử còn lại, p99 khoảng 140ms, CPU hàm xử lý queue cao. Chuyển sang LinkedList (SequencedCollection): pollFirst O(1), p99 giảm xuống 8ms, CPU giảm khoảng 40%. Dùng reversed().stream().limit(10) xem 10 công việc gần nhất mà không copia, GC ổn định. Thêm công việc khẩn cấp qua addFirst được xử lý trước các email thông thường.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng SequencedCollection (LinkedList/ArrayDeque) cho hàng đợi công việc nền: getFirst/getLast xem công việc cũ nhất/mới nhất mà không xoá, addFirst chèn email khẩn cấp vào đầu hàng, removeFirst (hoặc pollFirst trên Deque) lấy và xoá công việc cũ nhất để worker xử lý FIFO. reversed().stream().limit(N) xem lịch sử gần nhất, view không copia nên giảm áp lực GC. Các API Java mới hữu ích khác: List.of/Set.of tạo collection bất biến nhanh, Stream.toList() (Java 16+) trả danh sách chỉ đọc, List.copyOf tạo bản sao an toàn. Lưu ý HashSet/HashMap không có thứ tự nên không áp dụng; getFirst trên collection rỗng ném ngoại lệ, nên kiểm tra isEmpty trước."
+"Em dùng SequencedCollection (LinkedList/ArrayDeque) cho hàng đợi công việc nền: getFirst/getLast xem công việc cũ nhất/mới nhất mà không xoá, addFirst chèn email khẩn cấp vào đầu hàng, removeFirst (hoặc pollFirst trên Deque) lấy và xoá công việc cũ nhất để worker xử lý FIFO. reversed().stream().limit(N) xem lịch sử gần nhất, view không copia nên giảm áp lực GC; nếu truyền cho caller hoặc lưu lâu thì bọc List.copyOf. Các API Java mới hữu ích khác: List.of/Set.of/Map.of tạo collection bất biến nhanh, Stream.toList() (Java 16+) trả danh sách chỉ đọc, List.copyOf tạo bản sao an toàn. Lưu ý HashSet/HashMap không có thứ tự nên không implements SequencedCollection; getFirst/getLast trên collection rỗng ném NoSuchElementException, nên tôi kiểm tra isEmpty hoặc dùng peekFirst/pollFirst trả null; còn Stream.toList() không add/sort sau khi tạo, nếu cần sửa thì collect vào ArrayList. Với hàng đợi worker, tôi ưu tiên ArrayDeque vì addFirst/addLast O(1) và không cho null, tránh LinkedList khi workload lớn."
 
 > Senior tip: reversed() là view tận dụng trong stream pipeline lớn; nếu lưu lâu hoặc truyền cho caller, bọc List.copyOf(); ưu tiên peekFirst/pollFirst trả null khi hàng có thể rỗng, tránh try-catch NoSuchElementException.
 
@@ -20487,7 +20487,7 @@ class Customer {
 ### Pitfall production
 - **Thêm component vào record DTO**: canonical constructor đổi chữ ký → mọi chỗ gọi {{new CreateOrderRequest(...)}} hoặc JPQL {{select new ...}} bị breaking. Phải grep toàn codebase và cập nhật test/contract test.
 - **Validation annotation trên record component không hoạt động với Spring Boot < 3.1**: cần upgrade hoặc dùng class Lombok.
-- **Jackson deserialize record với property thiếu**: ném MissingPropertyException (khác class có setter bỏ qua missing). Client phải gửi đủ field required.
+- **Jackson deserialize record với property thiếu**: mặc định KHÔNG ném MissingPropertyException — property thiếu thành null (hoặc 0 với primitive), nên validation @NotNull/@Positive mới bắt được; chỉ bật FAIL_ON_MISSING_CREATOR_PROPERTIES thì mới ném. Class có setter cũng bỏ qua missing (giữ null/0), nên "bắt buộc" phải do validation hoặc DTO bắt buộc, không phải Jackson.
 - **Record DTO lồng nhau**: Jackson xử lý tốt, nhưng OpenAPI schema có thể lồng sâu; cân nhắc flatten nếu client mobile khó parse.
 - **Dùng record làm @Entity bằng hack (Interface-based projection)**: một số team ép record implement interface non-final rồi map qua interface — phức tạp, mất type safety, không khuyến khích.
  
@@ -20495,7 +20495,7 @@ class Customer {
 Team chuyển 15 endpoint REST từ Lombok @Data DTO sang record. Kết quả: code DTO giảm 70% dòng, Jackson serialize/deserialize không cần config thêm, SpringDoc sinh OpenAPI đúng, validation @Valid trên component chạy ngay. Một endpoint cũ dùng @Data có field {{discountPercent}} optional (null = 0); record ép caller phải truyền giá trị, team đổi thành {{@Schema(defaultValue = "0") int discountPercent}} và handle default trong service. Performance serialization tương đương. Với entity, team giữ class thường, dùng record cho projection danh sách (giảm 80% query N+1) và @Embeddable cho Address/Contact.
  
 ### Trả lời mẫu khi phỏng vấn
-"Record là lựa chọn tốt cho DTO REST API: immutable, ít code, Jackson + Spring Validator + SpringDoc hỗ trợ sẵn từ Spring Boot 3.1. Component validation annotation đặt trên parameter constructor, OpenAPI sinh schema tự động. So với Lombok @Data, record bất biến mặc định, không cần dependency, nhưng chỉ có canonical constructor (thêm component = breaking change). Record KHÔNG làm @Entity được vì: final (không proxy lazy), không no-arg constructor, component final không setter, equals/hashCode theo tất cả component. Entity phải là class thường non-final, có no-arg constructor, getter/setter, equals/hashCode theo @Id. Record dùng cho projection (JPQL select new), @Embeddable (Hibernate 6.2+), và DTO request/response."
+"Record là lựa chọn tốt cho DTO REST API: immutable, ít code, Jackson + Spring Validator + SpringDoc hỗ trợ sẵn từ Spring Boot 3.1; annotation validation đặt trên parameter canonical constructor, OpenAPI sinh schema từ component và @Schema. So với Lombok @Data, record bất biến mặc định, không cần dependency, nhưng chỉ có canonical constructor (thêm component là breaking change) và không có setter; @Data thuận tiện khi cần nhiều constructor, builder hoặc field optional nullable. Record KHÔNG làm @Entity được vì final (không tạo proxy lazy cho loading), không có no-arg constructor, component final không setter để Hibernate gán/refresh, và equals/hashCode theo tất cả component nên không phù hợp identity theo @Id. Entity phải là class thường non-final, có no-arg constructor, getter/setter và equals/hashCode theo id. Record vẫn dùng tốt cho projection JPQL select new, @Embeddable (Hibernate 6.2+) và DTO request/response; tách entity cho persistence, record cho boundary giúp rõ ràng."
  
 > Senior tip: Record DTO là "hợp đồng dữ liệu" — thay đổi component là thay đổi API. Hãy có contract test (Pact/Spring Cloud Contract) và grep {{select new}} khi sửa record projection. Với entity, đừng cố ép record; tách rõ: entity cho persistence, record cho boundary.
  
@@ -20637,7 +20637,8 @@ PaymentResult không bao giờ null trong domain (invariant). Nhưng ở boundar
 ~~~java
 public PaymentResult parseResult(String json) {
     PaymentResult result = objectMapper.readValue(json, PaymentResult.class); // Jackson polymorphic
-    return result != null ? result : throw new IllegalStateException("PaymentResult null");
+    if (result == null) throw new IllegalStateException("PaymentResult null");
+    return result;
 }
  
 // Hoặc trong switch dùng case null (Java 21):
@@ -20668,7 +20669,7 @@ Default chỉ chấp nhận ở **controller advice** khi muốn fallback an to�
 Hệ thống thanh toán 4 biến thể kết quả. Ban đầu dùng enum + field nullable: {{PaymentResult với status, authCode, reasonCode, otpRef...}} — nhiều field null tùy status, logic {{if (status == APPROVED) authCode...}} rải rác, dễ sai khi thêm status mới (quên check null). Chuyển sang sealed record variant + switch exhaustive: compiler bắt buộc xử lý đủ 4 case. Khi thêm {{PartialRefunded}}, compiler báo lỗi 3 chỗ switch (service, controller advice, reporting job) — fix xong mới deploy. Bug "status mới bị bỏ sót" giảm từ 2-3 lần/năm xuống 0. Response client có {{code}} ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_PENDING_OTP}}), frontend map hiển thị theo code thay vì parse message.
  
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng sealed interface {{PaymentResult}} với 4 variant record: {{Approved}}, {{Declined}}, {{PendingOtp}}, {{Refunded}}. Mỗi variant mang dữ liệu cần thiết (authCode, reasonCode, otpRef...). Tại service, switch expression exhaustive deconstruct record: {{case Approved a -> orderService.confirm(a.paymentId(), a.authorizationCode())}}. Compiler kiểm tra permits — thiếu variant là lỗi biên dịch, không bỏ sót. Tại controller advice, switch exhaustive thứ 2 map sang ProblemDetail + HTTP status (200, 400/409, 202). Em **không dùng default** trong domain switch vì nó nuốt variant mới, làm mất exhaustiveness; default chỉ dùng ở boundary nếu có chiến lược fallback cố ý. Null xử lý riêng ở boundary (deserialize), domain invariant non-null. Jackson polymorphic deserialize cần {{@JsonTypeInfo}}/{{@JsonSubTypes}}. Thêm variant mới: cập nhật permits, compiler chỉ đúng chỗ cần xử lý, fix xong mới deploy."
+"Em dùng sealed interface {{PaymentResult}} với 4 variant record: {{Approved}}, {{Declined}}, {{PendingOtp}}, {{Refunded}}; mỗi variant mang đúng dữ liệu cần thiết (authCode, reasonCode, otpRef, amount...) nên logic không phải kiểm tra field null theo từng status. Tại service, switch expression exhaustive deconstruct record: {{case Approved a -> orderService.confirm(a.paymentId(), a.authorizationCode())}}; compiler kiểm tra permits và mọi subtype, thiếu variant là lỗi biên dịch, không bỏ sót. Tại controller advice, switch exhaustive thứ hai map từng variant sang ProblemDetail + HTTP status (200, 400/409, 202), kèm property code/retryable để client không phụ thuộc message tiếng Việt. Em **không dùng default** trong domain switch vì nó nuốt variant mới, làm mất exhaustiveness; default chỉ dùng ở boundary khi thật sự có chiến lược fallback cố ý. Null xử lý riêng ở boundary (deserialize/kafka), domain invariant non-null; Jackson polymorphic deserialize cần {{@JsonTypeInfo}}/{{@JsonSubTypes}} hoặc custom deserializer. Thêm variant mới: cập nhật permits, compiler chỉ đúng chỗ cần xử lý, fix xong mới deploy."
  
 > Senior tip: Sealed + switch exhaustive biến "quên xử lý case mới" từ runtime bug thành compile error. Hãy để compiler làm công việc nhắc nhở — đừng dùng default để làm mất lợi ích này. Variant record là dữ liệu, không hành vi; hành vi nằm ở switch exhaustive.
  
@@ -20765,7 +20766,7 @@ processRecent(uniqueEvents);
 - **{{getFirst}}/{{getLast}}/{{removeFirst}}/{{removeLast}} ném {{NoSuchElementException}} khi rỗng**: khác {{List.get(0)}} ném {{IndexOutOfBoundsException}}. Phải check {{isEmpty()}} hoặc dùng {{Optional}} wrapper.
 - **{{reversed()}} view chia sẻ dữ liệu**: thread A duyệt {{reversed()}} đang lặp, thread B {{addLast}} vào collection gốc → {{ConcurrentModificationException}} (fail-fast). Không dùng view trong ngữ cảnh concurrent không đồng bộ.
 - **{{LinkedHashSet}} cho phép một null** (giống {{HashSet}}). Thêm null thứ hai không có tác dụng (duplicate), không ném exception.
-- **{{SequencedMap}} ({{LinkedHashMap}}) có {{reversed()}}, {{sequencedKeySet}}/{{Values}}/{{EntrySet}}**: entry set reversed duyệt ngược theo thứ tự chèn — hữu ích cho LRU cache (xóa entry cũ nhất = {{firstEntry()}}).
+- **{{SequencedMap}} ({{LinkedHashMap}}) có {{reversed()}}, {{sequencedKeySet()}}, {{sequencedValues()}}, {{sequencedEntrySet()}}**: entry set reversed duyệt ngược theo thứ tự chèn — hữu ích cho LRU cache (xóa entry cũ nhất = {{firstEntry()}}).
  
 ### Ví dụ đời thực
 1. **Audit log 50.000 sự kiện**: Cũ dùng {{ArrayList}} + {{add(0, event)}} O(n) mỗi lần, p99 12ms. Mới: {{ArrayDeque.addFirst(event)}} O(1), p99 0.3ms. {{reversed().stream().limit(100)}} lấy 100 sự kiện mới nhất zero-copy.
@@ -20775,6 +20776,8 @@ processRecent(uniqueEvents);
 ### Trả lời mẫu khi phỏng vấn
 "SequencedCollection (Java 21) thống nhất API đầu/cuối cho tập hợp có thứ tự: {{getFirst}}, {{getLast}}, {{addFirst}}, {{addLast}}, {{removeFirst}}, {{removeLast}}, {{reversed()}}. {{LinkedHashSet}} cho unique + thứ tự chèn (getFirst/getLast O(1)), {{ArrayDeque}} cho queue/stack O(1) hai đầu (thay {{LinkedList}}), {{reversed()}} trả view ngược zero-allocation. Em nhận {{SequencedCollection}} trong API khi chỉ cần thao tác đầu/cuối/duyệt ngược — caller tự chọn {{ArrayDeque}} (thêm đầu nhanh) hoặc {{LinkedHashSet}} (unique+thứ tự) mà không ép convert. Lưu ý: {{addFirst}} trên {{ArrayList}} O(n), {{reversed}} là view chia sẻ dữ liệu (cần copy nếu muốn snapshot), rỗng ném {{NoSuchElementException}}. Thực tế: audit log 50k event từ {{ArrayList}} {{add(0)}} O(n) chuyển sang {{ArrayDeque}} {{addFirst}} O(1), p99 12ms→0.3ms; cache LRU dùng {{LinkedHashSet}} {{getFirst}}/{{getLast}} thay vì {{LinkedHashMap}} custom."
  
+Lý do không nhận {{List}}: {{List}} không khai báo các method đầu/cuối này, nên caller có {{ArrayDeque}} phải convert hoặc ép kiểu, mất lợi thế; nhận {{SequencedCollection}} là contract chỉ yêu cầu những gì method dùng, nhẹ hơn {{Deque}} (không cần phương thức stack/queue) và linh hoạt hơn {{Collection}} (không có đầu/cuối).
+
 > Senior tip: Khi thiết kế API, hãy nhận {{SequencedCollection}} thay vì {{List}} nếu bạn chỉ cần "có đầu/cuối". Đó là **contract nhỏ hơn** (weaker precondition), cho caller tự tối ưu cấu trúc dữ liệu. Và luôn ghi rõ trong Javadoc khi trả về {{reversed()}} view hay bản sao.
  
 `,
@@ -21195,7 +21198,7 @@ public record OrderRequest(
         Objects.requireNonNull(customerId, "customerId bắt buộc");
         Objects.requireNonNull(items, "items bắt buộc");
         // defensive copy: mỗi request sở hữu list riêng, không sửa được cấu trúc
-        this.items = List.copyOf(items);
+        items = List.copyOf(items);
     }
 }
 ~~~
@@ -21233,6 +21236,8 @@ Màn hình tạo đơn hàng nhận request OrderRequest có component List<Orde
 
 ### Trả lời mẫu khi phỏng vấn
 "Em dùng record làm DTO nhận request và projection chỉ đọc vì bất biến, ngắn gọn, equals()/hashCode() tự sinh. Nhưng record chỉ bất biến nông: component List hay đối tượng mutable vẫn có thể bị sửa thông qua reference, nên em defensive copy bằng List.copyOf trong compact constructor và validate dữ liệu ngay ở đó. Projection bằng SELECT new chỉ lấy cột cần thiết, không load entity, giảm bộ nhớ và GC trên màn hình báo cáo. Tuy nhiên em KHÔNG dùng record làm JPA entity: Hibernate cần constructor không tham số, trạng thái mutable để dirty tracking, và proxy subclass cho lazy loading; record là final, component final, không có constructor rỗng, nên thay đổi có thể bị bỏ qua im lặng khi flush. Ngoài ra equals()/hashCode() bao gồm id, id gán sau persist làm hashCode đổi, entity lạc khỏi HashSet cache."
+
+Với projection, tôi luôn ghi rõ đó là read-only và không truyền vào lệnh ghi; nếu cần cập nhật thì load entity trong transaction, sửa rồi flush, chứ không gọi save() trên projection.
 
 > Senior tip: ranh giới rõ ràng — entity dùng để ghi và quản lý vòng đời, record dùng cho DTO, projection và value object nhúng. Không ép record vào vai trò entity chỉ vì code ngắn gọn.`,
   follow: [
