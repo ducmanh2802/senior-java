@@ -8820,7 +8820,7 @@ Tôi thiết kế async qua Kafka để email ingestion không block. Consumer g
 ### Phân quyền
 
 - Tool registry theo role: user role → allowed tools. Agent chỉ thấy tool được phép.
-- Param-level: tool \transfer_money\ chỉ cho phép amount ≤ limit của role.
+- Param-level: tool transfer_money chỉ cho phép amount ≤ limit của role.
 - Separate read tool vs write tool; write tool cần extra scope.
 
 ### Xác nhận (confirmation)
@@ -8842,13 +8842,23 @@ Tôi thiết kế async qua Kafka để email ingestion không block. Consumer g
 
 ### Ví dụ đời thực
 
-Agent hỗ trợ khách hàng có tool \lock_card\ và \transfer\. Lock_card auto-execute (low risk). Transfer yêu cầu confirm + limit 5 triệu/ngày. Khi agent đề xuất transfer 10 triệu → bị block bởi policy → trả "vượt hạn mức, cần phê duyệt thêm". Audit log ghi đầy đủ.
+Agent hỗ trợ khách hàng có tool \lock_card\ và transfer. Lock_card auto-execute (low risk). Transfer yêu cầu confirm + limit 5 triệu/ngày. Khi agent đề xuất transfer 10 triệu → bị block bởi policy → trả "vượt hạn mức, cần phê duyệt thêm". Audit log ghi đầy đủ.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tool có side effect là rủi ro lớn nhất của agent. Tôi thiết kế bốn lớp: phân quyền (role-based tool registry, param-level limit), xác nhận (human approve trước khi thực thi side effect, auto-approve chỉ low-risk), giới hạn bước (max steps, token budget, timeout), và audit (immutable log với sessionId/userId/tool/params/result). Agent không bao giờ tự thực thi side effect mà không có gate. Confirmation UI hiển thị rõ action + params để user verify. Audit giúp điều tra khi có sự cố. Đây là nguyên tắc "least privilege + human in the loop" cho agent.
+Tool có side effect là rủi ro lớn nhất của agent vì nó đổi trạng thái ngoài hệ thống: tiền chuyển, dữ liệu xoá, email gửi đi. Tôi thiết kế bốn lớp bảo vệ.
 
-> Senior tip: Side-effect tool phải có confirmation gate và idempotency key. Nếu user bấm confirm hai lần, tool phải không thực thi hai lần. Audit log là bằng chứng pháp lý khi agent gây sự cố.,`,
+Phân quyền: agent chỉ nhận tool registry theo role của người dùng, không phải theo mô tả của agent. Mỗi tool có scope riêng, tool ghi viết cần thêm scope so với tool đọc, và giới hạn theo hạn mức số tiền.
+
+Xác nhận: tool side effect không thực thi ngay. Agent đúc ra action kèm tham số, UI hiện rõ hành động và đối tượng để người dùng duyệt, chỉ sau khi confirm mới thực thi. Auto-approve chỉ cho thao tác low-risk có policy rõ, ví dụ gửi email nội bộ; chuyển tiền cần con người.
+
+Giới hạn bước: đặt tối đa số bước mỗi turn, ngân sách token và timeout; nếu vượt, agent dừng, trả báo cáo rõ và chuyển sang human.
+
+Audit: log mọi lần gọi tool với sessionId, userId, tool, tham số đã che PII, kết quả, timestamp và latency, lưu append-only.
+
+Ví dụ lock_card và transfer: lock_card auto-exec vì rủi ro thấp; transfer cần confirm và hạn mức 5 triệu/ngày. Khi agent đề xuất 10 triệu, policy chặn và trả lý do.
+
+> Senior tip: Side-effect tool phải có confirmation gate và idempotency key. Nếu user bấm confirm hai lần, tool phải không thực thi hai lần. Audit log là bằng chứng pháp lý khi agent gây sự cố.`,
     follow: [
       'Idempotency cho side-effect tool xử lý thế nào khi user confirm hai lần?',
       'Auto-approve low-risk tool có rủi ro gì và cách giảm?',
@@ -8897,9 +8907,13 @@ Ví dụ: 50k req × 2000 input + 500 output = 100M input + 25M output token/ng�
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi bắt đầu từ cost breakdown: input/output/embedding/retrieval. Đo thực tế 1 tuần để có baseline. Sau đó áp dụng: semantic cache (20–40% hit cho traffic lặp), model routing (task đơn giản dùng model rẻ), prompt caching (provider cache prefix), prompt optimization (giảm token). Budget alert theo tenant với hard cap per user. Dashboard cost trend theo feature. Quan trọng: không optimize trước khi đo — premature optimization lãng phí effort. Và cost không chỉ là tiền: latency và chất lượng cũng trade-off.
+Tôi bắt đầu từ cost breakdown thay vì đoán: mỗi request có input token, output token, chi phí embedding và chi phí retrieval. Đo trong 1–2 tuần để có baseline theo endpoint, tenant và model, vì con số trung bình chung che mất điểm nóng.
 
-> Senior tip: Đo cost thực tế 1–2 tuần trước khi optimize. Semantic cache hit rate thường 20–40% cho traffic lặp; nếu thấp, traffic đa dạng và cache không giúp. Model routing tiết kiệm nhiều nhất nhưng cần eval chất lượng per task.,`,
+Sau đó giảm cost theo thứ tự an toàn: prompt caching cho prefix ổn định, semantic cache cho câu hỏi lặp (hit rate thường 20–40% với traffic lặp), model routing cho task đơn giản dùng model nhỏ, rồi prompt optimization để giảm token thừa. Model routing tiết kiệm nhất nhưng phải eval chất lượng theo từng task, không tối ưu bằng cảm giác.
+
+Budget alert tính theo tenant và feature, cảnh báo ở 80% ngân sách và hard cap theo ngày để chống abuse. Dashboard theo dõi cost per request, token tỷ lệ và xu hướng theo thời gian. Quan trọng là cost không chỉ là tiền: latency và chất lượng là trade-off, nên quyết định bằng metric kết quả.
+
+> Senior tip: Đo cost thực tế 1–2 tuần trước khi optimize. Semantic cache hit rate thường 20–40% cho traffic lặp; nếu thấp, traffic đa dạng và cache không giúp. Model routing tiết kiệm nhiều nhất nhưng cần eval chất lượng per task.`,
     follow: [
       'Semantic cache có rủi ro trả lời sai khi câu hỏi tương tự nhưng khác ý không?',
       'Model routing classifier sai có thể làm giảm chất lượng — cách mitigate?',
@@ -8970,9 +8984,15 @@ Ngân hàng chọn use case "tóm tắt email khiếu nại → ticket" làm đ�
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi chọn use case đầu tiên dựa trên ROI rõ, dữ liệu sẵn, rủi ro thấp, có champion business. Tránh use case tác động tài chính trực tiếp ban đầu. PoC 2–4 tuần chứng minh khả thi trên sample có nhãn, demo stakeholder, go/no-go. Pilot 4–8 tuần với user thật, A/B, thu feedback, tune. Production với guardrails, monitoring, rollback, training. KPI: accuracy ≥ 90%, time saved, adoption, cost/request, satisfaction, incident rate. Rủi ro: hallucination (grounding+citation), PII (mask+VPC), cost (cap+alert), adoption (training+UX), provider change (abstraction). Bắt đầu nhỏ, chứng minh giá trị, rồi mở rộng.
+Tôi chọn use case đầu tiên dựa trên bốn tiêu chí: ROI đo được, dữ liệu sẵn có và chất lượng tốt, rủi ro thấp, và có champion ở phía business. Tránh auto-approve loan hoặc auto-transfer tiền làm lần đầu, vì lỗi ảnh hưởng trực tiếp đến khách hàng và tài chính.
 
-> Senior tip: Use case đầu tiên nên "augment" (hỗ trợ con người) chứ không "automate" (thay thế con người). Augment rủi ro thấp, dễ đo ROI, dễ gain trust. Sau khi trust được xây dựng, mới automate từng phần.,`,
+PoC 2–4 tuần chỉ chứng minh khả thi và chất lượng trên sample 100–500 ca có nhãn, với metric và go/no-go trước khi bắt đầu. Pilot 4–8 tuần với 10–50 người dùng thật, so sánh A/B với baseline, thu feedback và edge case, rồi tune prompt, model và chunking.
+
+Khi lên production, thêm guardrails như PII mask, content filter, rate limit và fallback; theo dõi latency, cost, error và feedback; có feature flag, version prompt và kế hoạch rollback. Đào tạo người dùng và viết tài liệu, vì adoption yếu là lý do phổ biến khiến pilot chết.
+
+KPI gồm accuracy offline và online, thời gian được tiết kiệm, tỷ lệ adoption, cost per request, mức hài lòng và incident rate. Rủi ro chính là hallucination, rò rỉ PII, chi phí vọt, không được adopt và provider thay đổi; mỗi rủi ro có cách giảm tương ứng. Bắt đầu nhỏ, chứng minh giá trị rồi mở rộng.
+
+> Senior tip: Use case đầu tiên nên "augment" (hỗ trợ con người) chứ không "automate" (thay thế con người). Augment rủi ro thấp, dễ đo ROI, dễ gain trust. Sau khi trust được xây dựng, mới automate từng phần.`,
     follow: [
       'Khi PoC thành công nhưng pilot thất bại (user không adopt), bạn làm gì?',
       'KPI nào quan trọng nhất để thuyết phục CFO?',
@@ -9034,7 +9054,14 @@ Mono<String> result = client.post()
 Service phân loại ticket: sync p99 1.2s cho 500 req/s; khi chuyển sang async cho batch 10k ticket/ngày, throughput tăng 5x và không ảnh hưởng API chính.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi tích hợp model, tôi phân loại theo SLA: nếu người dùng cần kết quả ngay trong vài giây, tôi gọi đồng bộ với timeout và fallback; nếu tác vụ nặng hoặc batch, tôi đẩy qua queue và trả job id, worker xử lý và notify kết quả. Sync đơn giản nhưng rủi ro thread starvation; async phức tạp hơn nhưng chịu burst tốt và retry tự nhiên. Quan trọng là đặt timeout, circuit breaker và DLQ để tránh request treo và message poison. Tôi đo p99 latency và cost per request để quyết định ngưỡng chuyển từ sync sang async.
+
+Khi tích hợp model, tôi chọn theo SLA của người dùng chứ không theo kỹ thuật thuần tuý. Nếu người dùng cần kết quả ngay trong vài giây, tôi gọi đồng bộ với timeout ngắn và fallback; nếu tác vụ nặng, batch hoặc không cần kết quả ngay, tôi đẩy vào queue, trả 202 kèm job id và để worker xử lý bất đồng bộ.
+
+Sync đơn giản, dễ debug và phản hồi ngay, nhưng thread bị giữ trong lúc model chạy; model chậm 2–20 giây có thể cạn thread pool và gây starvation. Async tách request khỏi việc tính toán, cho retry tự động, scale worker độc lập và chịu burst tốt, đổi lại phức tạp hơn, có eventual consistency và cần theo dõi trạng thái job.
+
+Trong code sync, luôn đặt timeout trên client, ví dụ WebClient timeout 5 giây, và có circuit breaker để không gọi mô hình đã down. Với async, cần idempotency cho message, DLQ cho poison pill và trạng thái job rõ ràng.
+
+Quy tắc thực tế: autocomplete, phân loại realtime và moderation nhanh dùng sync; OCR hàng loạt, sinh báo cáo, phân tích hồ sơ lớn và batch scoring dùng async. Tôi đo p99 latency và cost per request để đặt ngưỡng chuyển đổi.
 
 > Senior tip: Luôn có fallback (cache cũ, rule-based, hoặc trả partial) khi model chậm; đừng để một model chậm kéo sập toàn bộ API.`,
     follow: [
@@ -9088,7 +9115,14 @@ public CompletableFuture<Result> fallback(Request req, Throwable t) {
 Model service p99 tăng từ 2s lên 15s do GPU quá tải; circuit breaker mở sau 5 lỗi liên tiếp, fallback trả cache 5 phút trước, API chính vẫn trả 200 với cờ degraded; sau 30s half-open thử và phục hồi.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế nhiều lớp bảo vệ: timeout ngắn theo p99, retry có giới hạn với backoff cho lỗi tạm thời, circuit breaker ngắt khi lỗi liên tục và fallback trả cache/rule/partial. Quan trọng là idempotency của request và đánh dấu degraded để người dùng biết. Tôi monitor tỉ lệ fallback và thời gian mở circuit để điều chỉnh ngưỡng.
+
+Tôi thiết kế nhiều lớp bảo vệ. Timeout ngắn theo p99 cộng margin, ví dụ 3–5 giây, để request không treo. Retry có giới hạn cho lỗi tạm thời (5xx/timeout, và 429 khi có Retry-After) với exponential backoff có jitter; không retry 4xx tĩnh. Circuit breaker đếm lỗi trong cửa sổ, vượt ngưỡng thì mở và trả fallback ngay, sau đó half-open thử lại. Fallback là cache cũ, rule-based hoặc partial có cờ degraded.
+
+Với Resilience4j, tôi đặt @CircuitBreaker, @TimeLimiter và @Retry cho method gọi model, fallback nhận cùng tham số thêm Throwable và trả CompletableFuture. Cần đảm bảo retry idempotent, nếu model có side effect thì không retry tự do.
+
+Pitfall: retry không idempotent gây side effect nhiều lần, ngưỡng breaker quá thấp làm flicker, quá cao làm chậm phát hiện, fallback trả dữ liệu cũ mà không đánh dấu degraded. Ví dụ p99 tăng từ 2 lên 15 giây do GPU quá tải; breaker mở sau 5 lỗi, fallback cache 5 phút trước, API vẫn 200 với cờ degraded, sau 30 giây half-open phục hồi.
+
+Tôi monitor tỉ lệ fallback, thời gian mở circuit và MTTR để điều chỉnh ngưỡng, thay vì để ngưỡng cố định theo cảm tính.
 
 > Senior tip: Fallback phải trả kết quả có ý nghĩa (không phải lỗi 500) và log đầy đủ để điều tra; đo MTTR của model service.`,
     follow: [
@@ -9139,7 +9173,14 @@ audit.save(request, r, version); // lưu version để phân tích
 Model v2 tăng accuracy 3% nhưng p99 tăng 40%; A/B 2 tuần cho thấy cost tăng 25%; quyết định giữ v1 cho request realtime và v2 cho batch.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi quản lý version model như config: mỗi request ghi nhận version, rollout bằng canary rồi A/B với metric rõ (accuracy, latency, cost). Rollback nhanh qua feature flag. Quan trọng là stratify theo tenant và lưu version trong audit để phân tích sau. Tôi không rollout 100% cho đến khi metric ổn định.
+
+Tôi quản lý version model như cấu hình: mỗi model có version, metadata training data và eval score, service đọc feature flag để chọn version theo user/tenant/request. Mỗi kết quả lưu version để audit và so sánh.
+
+Rollout bắt đầu bằng canary 1–5% traffic để phát hiện lỗi lớn, rồi A/B 50/50 so sánh chất lượng, latency p99, cost và feedback. Chia traffic theo hash user id hoặc random bucket, stratify theo tenant nếu có đặc thù để A/B không bias. Quyết định dựa trên metric và ngưỡng tiền định, không cảm giác.
+
+Khi metric xấu, rollback nhanh qua feature flag. Ví dụ model v2 tăng accuracy 3% nhưng p99 tăng 40% và cost 25%; sau A/B hai tuần, tôi giữ v1 cho realtime và v2 cho batch, vì chi phí/latency chấp nhận được ở batch.
+
+Trước khi rollout, cân nhắc shadow traffic: gọi model mới song song nhưng không trả cho user để đo chất lượng. Tốn chi phí nhưng an toàn khi thay đổi lớn. Cốt lõi là version rõ ràng, metric rõ, rollout từng giai đoạn và rollback nhanh.
 
 > Senior tip: Luôn có "shadow traffic" (gọi model mới song song nhưng không trả cho user) để đo trước khi rollout.`,
     follow: [
@@ -9203,7 +9244,14 @@ audit.save(new AuditRecord(reqId, tenant, version, tokens, latencyMs, result));
 Sau đo p99, phát hiện retrieval chiếm 60% latency; tối ưu vector index giảm p99 từ 2.1s xuống 0.9s; cost per request giảm 18% nhờ cache semantic.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi đo latency end-to-end và per-step bằng Micrometer, ghi p99 theo version và tenant; tính cost per request từ tokens và aggregate theo ngày. Audit lưu đầy đủ request/output/version/timestamp với PII đã mask và retention phù hợp. Metric và audit giúp phát hiện regression, tối ưu và tuân thủ. Tôi đặt budget alert để tránh chi phí vọt.
+
+Tôi đo latency end-to-end và từng bước: retrieval, model call, post-processing, vì chỉ đo tổng thì không biết bottleneck. Dùng Micrometer Timer/histogram để lấy p50/p95/p99, tag theo model version, tenant và feature. Đo cả thời gian chờ queue và gọi model, không chỉ xử lý.
+
+Với chi phí, công thức là (input tokens + output tokens) × giá model cộng chi phí infra. Ghi tokens mỗi request, aggregate theo ngày, tenant và feature, rồi tính cost per request. Budget alert theo ngưỡng, và so sánh chi phí này với giá trị để biết có đáng tối ưu không.
+
+Audit record lưu request id, user/tenant, input đã mask, output, model version, latency, tokens và timestamp; retention theo quy định, ví dụ 90 ngày hoặc theo yêu cầu compliance. Không lưu raw secret hoặc PII chưa mask. Correlation id nối audit với log và trace để điều tra được một request cụ thể.
+
+Ví dụ: sau khi đo p99, phát hiện retrieval chiếm 60% latency; tối ưu vector index giảm p99 từ 2,1 giây xuống 0,9 giây, và cost per request giảm 18% nhờ semantic cache. Bảng metric dùng là p99 latency cho SLA, tokens/request cho cost, fallback rate cho độ tin cậy và error rate cho sức khỏe hệ thống.
 
 > Senior tip: Audit record phải có correlation id để nối với log/trace; không lưu prompt chứa secret.`,
     follow: [
@@ -9270,7 +9318,7 @@ class BatchInferenceService {
 Hệ thống tóm tắt báo cáo hàng tháng cho 10.000 tài liệu. Ban đầu chạy song song trong request, 30% request timeout vì model chậm và cạn thread pool. Chuyển pipeline batch: đẩy 10.000 tác vụ vào queue, worker poll với concurrency 50, timeout 30s, retry 2 lần. Kết quả: p95 latency tác vụ giảm từ 8.000 ms xuống 2.100 ms (vì không chờ đồng bộ), 0% request treo do model, chi phí dự báo giảm 25% nhờ batch và pooling token. Mỗi kết quả lưu version embedding và input hash, job daily drift check phát hiện 12% tài liệu có thay đổi embedding và cần reindex.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế pipeline batch inference có 3 tầng rõ ràng: tác vụ đẩy vào queue, worker lấy tác vụ với giới hạn concurrency và timeout, kết quả lưu vào DB kèm metadata version và input hash. Nguyên lý là không bao giờ chờ model đồng bộ trong request user-facing, vì nó làm cạn thread pool và tăng latency cho toàn hệ thống. Mỗi kết quả lưu version embedding, input hash, tenant và thời gian để có thể so sánh drift hằng ngày. Việc dùng queue và worker giới hạn concurrency giúp kiểm soát quota token của nhà cung cấp model và tránh một tác vụ đốt hết ngân sách. Tôi giám sát ba metric chính: latency p95, error rate và drift rate, đặt alert khi vượt ngưỡng. Trước khi deploy, tôi chạy pilot 1.000 tác vụ để đo baseline rồi mới mở rộng."
+"Tôi thiết kế pipeline batch inference có 3 tầng rõ ràng: tác vụ đẩy vào queue, worker lấy tác vụ với giới hạn concurrency và timeout, kết quả lưu vào DB kèm metadata version và input hash. Nguyên lý là không bao giờ chờ model đồng bộ trong request user-facing, vì nó làm cạn thread pool và tăng latency cho toàn hệ thống. Mỗi kết quả lưu version embedding, input hash, tenant và thời gian để có thể so sánh drift hằng ngày. Việc dùng queue và worker giới hạn concurrency giúp kiểm soát quota token của nhà cung cấp model và tránh một tác vụ đốt hết ngân sách. Tôi giám sát ba metric chính: latency p95, error rate và drift rate, đặt alert khi vượt ngưỡng. Trước khi deploy, tôi chạy pilot 1.000 tác vụ để đo baseline rồi mới mở rộng. Mỗi tác vụ có id riêng và dùng UPSERT theo id để tránh bản trùng khi worker crash giữa chừng; retry chỉ cho lỗi tạm thời 429/5xx, còn lỗi nghiệp vụ thì trả failed có kiểm soát."
 
 > Senior tip: luôn có input hash và version metadata khi lưu kết quả inference, và dùng UPSERT tránh bản trùng nếu worker crash giữa chừng. Giám sát drift hằng ngày qua embedding comparison là cách tốt nhất để phát hiện sớm khi model hoặc chunking thay đổi hành vi.`,
     follow: [
@@ -9340,7 +9388,7 @@ class MonitoringJob {
 Hệ thống chatbot nội bộ cho 5.000 nhân viên. Sau 2 tuần chạy production, sáng thứ 3 job giám sát báo recall@5 giảm từ 94% xuống 87%, faithfulness từ 96% xuống 91%, và drift count là 84 chunk thay đổi embedding version. Điều tra: team vừa đổi embedding model từ text-embedding-3-large sang text-embedding-ada-002 mà không theo dõi version. Kết quả: recall@5 phục hồi 93% nhờ bật iterative index scan và điều chỉnh ef_search. Và lần sau team luôn kiểm tra recall@k trên golden set trước khi chuyển model.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi tách đo chất lượng làm hai lớp: retrieval dùng metric cứng recall@k, context precision, MRR trên golden set câu hỏi thật; generation dùng faithfulness (mỗi claim có nguồn không), answer relevance và answer correctness. Mỗi kết quả inference lưu embedding version và metadata thay đổi, job giám sát hằng ngày chạy trên golden set và so sánh với baseline. Ngưỡng cảnh báo: recall@5 giảm > 2 điểm thì alert ngay; faithfulness giảm > 5% thì chặn deploy và yêu cầu tối ưu chunking hoặc prompt. Vì tôi luôn theo dõi metric qua Micrometer gauge và gửi alert qua Slack kèm báo cáo chi tiết, đội biết chính xác lúc nào phải sửa chunking, prompt hay khi đã chuyển model an toàn. Quan trọng là không đo một lần rồi bỏ, mà phải chạy regression mỗi khi có thay đổi."
+"Tôi tách đo chất lượng làm hai lớp: retrieval dùng metric cứng recall@k, context precision, MRR trên golden set câu hỏi thật; generation dùng faithfulness (mỗi claim có nguồn không), answer relevance và answer correctness. Mỗi kết quả inference lưu embedding version và metadata thay đổi, job giám sát hằng ngày chạy trên golden set và so sánh với baseline. Ngưỡng cảnh báo: recall@5 giảm > 2 điểm thì alert ngay; faithfulness giảm > 5% thì chặn deploy và yêu cầu tối ưu chunking hoặc prompt. Vì tôi luôn theo dõi metric qua Micrometer gauge và gửi alert qua Slack kèm báo cáo chi tiết, đội biết chính xác lúc nào phải sửa chunking, prompt hay khi đã chuyển model an toàn. Với LLM-as-judge, tôi cần chấm thủ công một mẫu để hiệu chỉnh rubric và phát hiện thiên lệch, vì judge cũng có thể sai. Quan trọng là không đo một lần rồi bỏ, mà phải chạy regression mỗi khi có thay đổi."
 
 > Senior tip: luôn có golden set câu hỏi thật được phát triển bởi chuyên gia, và metric quan sát phải là gauge (để theo dõi xu hướng) chứ không chỉ là counter. Và alert phải kèm đủ dữ liệu chi tiết để biết sửa chỗ nào, không chỉ biết "điểm tụt".`,
     follow: [
@@ -9385,9 +9433,9 @@ Email:  \\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b
 ~~~java
 @Component
 class PiiMaskingService {
-  private final Pattern cccd = Pattern.compile("\\b\\d{12}\\b");
-  private final Pattern phone = Pattern.compile("\\b0\\d{9}\\b");
-  private final Pattern card = Pattern.compile("\\b\\d{16}\\b");
+  private final Pattern cccd = Pattern.compile("\\\\b\\\\d{12}\\\\b");
+  private final Pattern phone = Pattern.compile("\\\\b0\\\\d{9}\\\\b");
+  private final Pattern card = Pattern.compile("\\\\b\\\\d{16}\\\\b");
   private final Map<String, String> map = new LinkedHashMap<>();
 
   String mask(String text) {
@@ -9413,12 +9461,12 @@ class PiiMaskingService {
 
 @Component
 class OutputGuard {
-  private static final Pattern LONG_NUMBER = Pattern.compile("\\b\\d{12,16}\\b");
+  private static final Pattern LONG_NUMBER = Pattern.compile("\\\\b\\\\d{12,16}\\\\b");
   private static final Set<String> ALLOWED_HOSTS = Set.of("www.bank.example", "help.bank.example");
 
   static String sanitize(String answer) {
     answer = LONG_NUMBER.matcher(answer).replaceAll("[đã ẩn]");
-    Matcher m = Pattern.compile("https?://[^\\s)]+").matcher(answer);
+    Matcher m = Pattern.compile("https?://[^\\\\s)]+").matcher(answer);
     while (m.find()) {
       String host;
       try { host = URI.create(m.group()).getHost(); }
