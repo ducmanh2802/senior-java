@@ -15439,6 +15439,368 @@ Hệ thống event ordering: producer ghi 5 event liên quan đến một đơn 
   refs: [
     {"type": "doc", "title": "Kafka: Transactions and Exactly-Once Semantics", "url": "https://kafka.apache.org/documentation/#semantics"},
     {"type": "doc", "title": "Kafka: KafkaProducer commitTransaction", "url": "https://kafka.apache.org/30/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html"}
-  ]
+  ],
+},
+{
+  id: 'microservices-185',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'App ngân hàng có mobile (iOS/Android) và web (React SPA) cùng gọi 10 backend service. Bạn thiết kế API Gateway và BFF thế nào: gateway làm gì, BFF-mobile khác BFF-web ở đâu, aggregate theo màn hình ra sao, và khi một backend chậm bạn degrade như thế nào mà không làm hỏng cả màn hình?',
+  a: `**Tóm tắt:** API Gateway chỉ làm việc chung ở ranh giới: terminate TLS, xác thực JWT, giới hạn tốc độ theo thiết bị và route theo X-Device-Type sang BFF-mobile hoặc BFF-web. Gateway không được biết hình dạng màn hình hay gộp dữ liệu. Mỗi BFF do team client sở hữu, aggregate theo màn hình, gọi backend song song với timeout riêng, trả payload tối ưu cho từng kênh (mobile gọn cho 2G/3G, web đầy đủ cho dashboard), và degrade từng module khi backend lỗi thay vì để cả màn hình trắng.
+
+### Cơ chế từng bước
+1. Client gửi request kèm access token trong header Authorization và X-Device-Type (mobile/web) plus X-App-Version.
+2. Gateway terminate TLS, validate chữ ký JWT, hạn hết, scope; sai thì trả 401 ngay, không gửi sang backend.
+3. Gateway giới hạn tốc độ theo thiết bị/tenant, ngăn một app gọi đập hạ tầng.
+4. Gateway route theo X-Device-Type: mobile đến BFF-mobile, web đến BFF-web. App cũ (phiên bản 2 năm trước) vẫn nhận response shape cũ qua BFF cũ.
+5. BFF aggregate theo màn hình: màn hình "Tổng quan tài sản" gọi đồng thời service tài khoản, giao dịch gần đây, ưu đãi. Mỗi cuộc gọi có timeout riêng (300–500 ms).
+6. Chỉ trả dữ liệu cần thiết: BFF-mobile trả 6 trường (số dư, 5 giao dịch gần đây…), BFF-web trả 20 trường và phân trang chi tiết.
+7. Degrade từng module: nếu ưu đãi-service lỗi, module ưu đãi hiển thị "Tạm thời không có dữ liệu", còn số dư và giao dịch vẫn hiển thị bình thường; không để toàn màn hình trắng.
+
+### Tại sao gateway không gộp dữ liệu
+Gateway là thành phần dùng chung cho mọi client. Nếu nó biết màn hình mobile cần trường nào, nó sẽ phình theo từng màn hình và buộc tất cả client dùng cùng một pipeline. Gateway chỉ auth/rate-limit/route; ghép dữ liệu ở BFF.
+
+### Code (BFF-mobile aggregate, gọi song song)
+~~~java
+@RestController
+class HomeController {
+    @GetMapping("/home")
+    public HomeDto home(@RequestHeader("X-User-Id") String userId) {
+        var balance = accountClient.balance(userId);         // timeout 300ms
+        var recent  = txClient.recent(userId, 5);            // timeout 400ms
+        var offers  = offerClient.offers(userId);            // timeout 300ms
+        return new HomeDto(balance, recent, offers);
+    }
+}
+// Mỗi client dùng RestClient/WebClient đã cấu hình connect + read timeout.
+// Fallback không gọi mạng khác (tránh lan truyền lỗi).
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Gateway duy nhất | BFF theo loại khách hàng |
+|---|---|---|
+| Payload | một payload cho tất cả | mobile gọn, web đầy đủ |
+| Số endpoint client gọi | nhiều endpoint mỗi màn hình | một endpoint BFF mỗi màn hình |
+| Hỗ trợ ứng dụng cũ | khó | route theo X-App-Version sang BFF cũ |
+| Lỗi một backend | ảnh hưởng tất cả khách hàng | degrade riêng từng module trong BFF |
+| Phức tạp | ít | thêm service BFF phải vận hành |
+
+### Pitfall thực tế trên production
+- **BFF chứa logic nghiệp vụ**: BFF trở thành monolith mới, thay đổi nghiệp vụ phải sửa BFF. Cách tránh: BFF chỉ aggregate và ánh xạ dữ liệu, logic nghiệp vụ ở service chuyên môn.
+- **Gọi backend tuần tự**: tổng thời gian bằng tổng các service, bị chẹn bởi service chậm nhất. Cách tránh: gọi song song, tổng timeout nhỏ hơn SLO màn hình.
+- **Không có timeout trên BFF**: một backend treo làm BFF giữ hàng chục request, thread pool cạn. Cách tránh: mỗi cuộc gọi có timeout, tổng số lần thử nhỏ.
+- **Quên ứng dụng cũ**: thêm trường mới vào response, app hai năm trước hiển thị sai hoặc bị lỗi. Cách tránh: gateway route theo X-App-Version, BFF cũ giữ response shape cũ.
+
+### Ví dụ đời thực
+Một ngân hàng số có app mobile và web gọi 10 backend. Năm 2024, màn hình tổng quan của mobile gọi 4 service tuần tự, tổng thời gian 3,5 giây, hơn 2% phiên làm việc bị thoát app vì chờ lâu. Chuyển sang BFF-mobile gọi song song 4 service, mỗi service timeout 400 ms, module lỗi trả về degrade. Kết quả: p99 màn hình giảm từ 3,5 giây xuống 700 ms; khi ưu đãi-service chậm 5 giây, chỉ module ưu đãi hiển thị "Tạm thời không có dữ liệu" còn số dư và giao dịch vẫn bình thường. Lỗi màn hình trắng giảm từ 2% xuống 0,1%. Đây là minh chứng: aggregate song song + degrade từng module giúp người dùng vẫn được dùng chức năng cốt lõi khi phần phụ bị gián đoạn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế API Gateway làm việc chung: terminate TLS, xác thực JWT, giới hạn tốc độ theo thiết bị và route theo X-Device-Type sang BFF-mobile hoặc BFF-web. Gateway không gộp dữ liệu và không biết hình dạng màn hình. BFF-mobile và BFF-web mỗi owned bởi team client, aggregate theo màn hình, gọi backend song song với timeout riêng, và degrade từng module khi backend lỗi thay vì để cả màn hình trắng. Mobile nhận payload gọn tối ưu cho 2G/3G, web nhận dashboard đầy đủ. Tránh để BFF chứa logic nghiệp vụ, và luôn có timeout cho mỗi lời gọi backend. Tổng timeout của các cuộc gọi song song phải nhỏ hơn SLO của màn hình, và mỗi fallback không được gọi mạng khác để tránh lan truyền lỗi. Kinh nghiệm: khi backend thay đổi schema, BFF cũ của app cũ vẫn nhận response shape cũ qua adapter, không làm hỏng người dùng chưa nâng cấp.
+
+> Senior tip: BFF là hợp đồng của client, không phải chỗ để giải quyết nghiệp vụ. Nếu BFF bắt đầu chứa rule hoặc deploy chung làm cả hai kênh khó ra bản mới, đó là dấu hiệu tách lại hoặc sửa boundary ở service domain.
+`,
+  follow: [
+    'Gateway route theo X-Device-Type thì BFF-mobile và BFF-web có dữ liệu khác nhau không, bạn đồng bộ ra sao?',
+    'BFF gọi 4 backend song song mà một chậm 5 giây, tổng thời gian vẫn chẹn. Bạn xử lý ra sao?',
+    'Fallback trả cache cũ có nguy hiểm với dữ liệu tài chính như số dư không?'
+  ],
+  tags: ['API Gateway', 'BFF', 'mobile', 'web', 'versioning', 'core']
+},
+{
+  id: 'microservices-186',
+  topic: 'microservices',
+  level: 'lead',
+  q: '15 service Java thuần trên Kubernetes, 3 đội phát triển không có đội SRE riêng. Istio sidecar tốn khoảng 150–300 MB RAM mỗi pod và thêm 1–3 ms latency mỗi nhảy. Khi nào đúng là KHÔNG nên cài Istio, và nếu đã cài thì khi nào nên bỏ? Bạn đưa ra danh sách kiểm tra chi phí/lợi ích, lộ trình pilota và cách thay thế bằng Spring Boot 3 native SSL, Resilience4j và NetworkPolicy.',
+  a: `**Tóm tắt:** Với 15 service Java thuần, 3 đội, không có đội SRE, Istio sidecar tốn 150–300 MB RAM/pod và thêm 1–3 ms latency mỗi nhảy; nếu sidecar OOM hoặc latency đẩy p99 vượt SLO, nên bỏ Istio và dùng Spring Boot 3 native SSL (mTLS) + Resilience4j + NetworkPolicy + cert-manager. Chỉ cài Istio khi bắt buộc mTLS mọi nơi không sửa code, cần canary theo header/cookie, hoặc sắp có nhiều ngôn ngữ. Lộ trình: pilot một namespace, PERMISSIVE trước, STRICT từng namespace, retry chỉ một tầng, giới hạn tài nguyên sidecar.
+
+### Danh sách kiểm tra khi cân nhắc Istio
+- Bảo mật: mọi kết nối nội bộ phải mã hóa và có danh tính, không thể sửa code Java → mTLS mesh hữu ích.
+- Canary: cần chuyển traffic chính xác theo header (x-canary), cookie hoặc phần trăm.
+- Équipe SRE/platform: có người vận hành control plane, debug cấu hình proxy.
+- Ngôn ngữ: nhiều ngôn ngữ (Java, Go, Node) không muốn thư viện resilience riêng cho mỗi ngôn ngữ.
+Nếu không đủ điều kiện trên: Resilience4j trong code cộng NetworkPolicy và Prometheus/Grafana là đủ và rẻ hơn.
+
+### So sánh chi phí và vận hành
+| Tiêu chí | Không mesh (native SSL + Resilience4j + NetworkPolicy) | Istio sidecar full mesh |
+|---|---|---|
+| RAM thêm mỗi pod | 0 | 150–300 MB |
+| Latency thêm mỗi nhảy | 0 | 1–3 ms |
+| Control plane | cert-manager (nhẹ) | istiod (phức tạp) |
+| Canary theo header | Không | Có (VirtualService) |
+| mTLS không sửa code | Cần cấu hình mỗi service | Có (sidecar) |
+| Vận hành | Đơn giản | Cần đội SRE |
+
+### Code (Spring Boot 3 native SSL mTLS)
+~~~yaml
+server:
+  ssl:
+    enabled: true
+    key-store: /etc/secrets/tls.p12
+    trust-store: /etc/secrets/ca-truststore.p12
+    client-auth: need
+~~~
+Spring Boot đọc keystore và truststore từ file, client-auth=need bắt buộc client xuất trình chứng chỉ. Backend trích distinguished name (DN) từ chứng chỉ client để xác thực caller.
+
+### Lộ trình pilota (nếu quyết định cài)
+1. Đo baseline: p99, RAM/CPU/pod, chi phí node/tháng.
+2. Thí điểm một namespace ít rủi ro (5 service), bật Istio PERMISSIVE hai tuần, đo chi phí thực (RAM, CPU, độ trễ thêm).
+3. Thử chuyển traffic canary 5% bằng VirtualService theo header.
+4. Chuyển mTLS sang STRICT sau khi kiểm tra 100% caller đã inject và kiểm tra workload không có sidecar (cron job, batch).
+5. Chuẩn hóa retry chỉ một tầng (không retry cùng lúc ở gateway, mesh và ứng dụng).
+6. Mở rộng từng namespace, không triển khai toàn cụm một lần.
+
+### Cái gì hay hỏng trong production
+- **Sidecar crash loop hoặc khởi động chậm**: pod không sẵn sàng, deployment bị treo. Cách tránh: đặt requests/limits cho sidecar, theo dõi trạng thái sidecar.
+- **Retry chồng chéo**: gateway retry 3, mesh retry 3, ứng dụng retry 3 = 27 lần gọi, biến sự cố nhỏ thành lớn. Cách tránh: retry chỉ một tầng.
+- **Chuyển mTLS sang STRICT sớm**: workload không có sidecar (cron job) bị từ chối kết nối. Cách tránh: PERMISSIVE trước, kiểm tra workload không có sidecar, mới STRICT.
+- **Sidecar tranh tài nguyên với app Java**: đặt giới hạn tài nguyên cho sidecar, không để nó chiếm CPU/RAM của ứng dụng.
+
+### Khi nào bỏ Istio
+- Sidecar OOM lặp lại (mỗi sidecar 50–100 MB RAM × 15 service ≈ 750 MB–1,5 GB RAM thêm).
+- Latency mỗi request qua hai sidecar tăng 2–5 ms, với nhiều hop tổng độ trễ vượt ngưỡng cho phép.
+- Team không có ai vận hành mesh (debug istioctl, nâng cấp Istio yêu cầu khởi động lại tất cả pod).
+Trong các trường hợp này, quay lại dùng Resilience4j (timeout, circuit breaker, bulkhead) trong code, NetworkPolicy của Kubernetes kiểm soát pod gọi pod, và mTLS cấp ứng dụng (Spring Boot 3 server.ssl).
+
+### Ví dụ đời thực
+Hệ thống ngân hàng 15 service trên Kubernetes, team 3 người không có đội platform. Cài Istio và bật mTLS STRICT toàn cụm. Kết quả: payment-service (Java 11 cũ) không gọi được order-service, giao dịch thanh toán lỗi 503 trong khoảng 30 phút. Debug: istioctl proxy-status thấy sidecar của order-service không kết nối được istiod do chứng chỉ hết hạn; log sidecar ghi SSL handshake failed. Xử lý: rollback về PERMISSIVE, cấp lại chứng chỉ, sau đó chuyển STRICT từng namespace và để payment-service trong danh sách ngoại lệ cho đến khi nâng cấp Java. Sau khi ổn định: mỗi sidecar khoảng 60 MB RAM, 15 service tốn khoảng 900 MB RAM thêm, mỗi request qua sidecar thêm khoảng 3 ms. So với không cài Istio (Spring Boot 3 server.ssl + Resilience4j + NetworkPolicy), chi phí vận hành thấp hơn nhưng mỗi service tự xử lý resilience. Kết luận: Istio đáng cài khi cần mTLS toàn cụm mà không sửa code, hoặc cần canary theo header/JWT; không phải là lựa chọn mặc định cho đội nhỏ không có người vận hành mesh.
+
+### Trả lời mẫu khi phỏng vấn
+Với mười lăm service Java thuần, ba đội, không có đội SRE, tôi không cài Istio toàn cụm vì "có vẻ hiện đại". Istio thêm sidecar mỗi pod, tốn khoảng 150–300 megabyte RAM, thêm 1–3 mili-giây mỗi nhảy, và phải vận hành control plane. Chỉ đáng cài khi cần mã hóa hai chiều mọi nơi không sửa code, chuyển traffic theo header, hoặc nhiều ngôn ngữ. Nếu chỉ Java, ít service, Resilience4j trong code cộng NetworkPolicy là đủ và rẻ hơn. Nếu cài, tôi làm theo lộ trình: thí điểm một namespace, bật mTLS PERMISSIVE trước để quan sát, chuẩn hóa retry chỉ một tầng để tránh chồng chéo, định kích tài nguyên sidecar, rồi mới bắt buộc mã hóa và mở rộng từng namespace. Không bao giờ triển khai toàn cụm một lần. Kinh nghiệm: mesh là công cụ cho bảo mật zero-trust và chuyển traffic, không phải công cụ giảm chi phí. Mục tiêu là biết trước chi phí sidecar mỗi tháng so với chi phí sự cố khi không mesh.
+
+> Senior tip: Mesh xứng đáng khi chi phí của không mesh (sự cố mã hóa theo tay, chuyển traffic thủ công gây downtime, debug tracing khó) vượt quá chi phí sidecar mỗi tháng. Hãy viết ra con số: sự cố mỗi tháng, giờ debug — so với chi phí sidecar mỗi tháng. Không con số thì không cài.
+`,
+  follow: [
+    'Sidecar tốn bao nhiêu RAM mỗi pod và thêm bao nhiêu latency mỗi nhảy, bạn đo đâu biết vượt ngưỡng?',
+    'Khi gateway, mesh và ứng dụng đều cấu hình retry, bạn thiết lập retry chỉ một tầng ra sao?',
+    'mTLS STRICT làm hỏng cron job không có sidecar, bạn chuyển từ PERMISSIVE sang STRICT an toàn thế nào?'
+  ],
+  tags: ['Istio', 'service mesh', 'sidecar', 'mTLS', 'canary', 'NetworkPolicy', 'operations']
+},
+{
+  id: 'microservices-187',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống 10 service Java gọi nhau bằng HTTP và Kafka. Consumer Kafka là hệ thống cũ không có agent OpenTelemetry, nên trace gãy: producer ghi traceparent nhưng consumer tạo span mới (orphan span). Bạn làm sao consumer cũ đọc traceparent từ Kafka record header, tạo span con cùng trace, và nếu không đọc được header thì tạo trace mới + link và dùng correlationId (orderId) trong payload để nối log qua ELK? Sampling và baggage thế nào để trace không gãy và không rò rỉ dữ liệu nhạy cảm?',
+  a: `**Tóm tắt:** Trace gãy thường vì consumer Kafka cũ không đọc header traceparent, tạo span mới (orphan span) thay vì child span của producer. Fix: consumer đọc traceparent và baggage từ Kafka record header, tạo span con cùng trace; nếu không đọc được header, tạo trace mới + link và dùng correlationId (orderId) trong payload để nối log qua ELK. Sampling nhất quán ParentBased(TraceIdRatioBased) 10% ở mọi service + tail sampling collector giữ trace lỗi. Baggage tenantId/tier truyền qua Kafka header, không chứa PII.
+
+### Cơ chế từng bước
+1. Gateway sinh traceId, ghi traceparent vào header HTTP gửi xuống service.
+2. Service A gửi Kafka: instrumentation ghi traceparent + baggage vào record header.
+3. Consumer Kafka (cũ, không có OTel agent): đọc traceparent từ record header thủ công, tạo span con cùng trace.
+4. Nếu consumer không đọc được header: tạo trace mới, gắn link tới span của producer (nếu biết traceId) hoặc chỉ dùng correlationId để nối log.
+5. traceId ghi vào MDC, mọi dòng log JSON tìm được bằng traceId hoặc correlationId.
+6. Sampling: ParentBased(TraceIdRatioBased) 10% nhất quán ở mọi service; collector tail-sampling giữ 100% trace lỗi và >2 giây.
+
+### Code (consumer đọc traceparent từ Kafka header)
+~~~java
+for (var h : record.headers()) {
+    if ("traceparent".equals(h.key())) {
+        var ctx = propagator.extract(Context.current(),
+                new String(h.value()), headerGetter);
+        var span = tracer.spanBuilder("consume-payment")
+                .setParent(ctx).startSpan();
+        span.makeCurrent();
+    }
+}
+// Nếu không có header traceparent: tạo trace mới + link, dùng correlationId từ payload để nối log qua ELK.
+~~~
+
+### So sánh kiểu sampling
+| Kiểu sampling | Nhất quán giữa service | Giữ trace lỗi? | Chi phí |
+|---|---|---|---|
+| Random độc lập mỗi service | Không (gãy trace) | Không đảm bảo | Thấp nhưng gãy trace |
+| ParentBased(TraceIdRatioBased) | Có | Không (cần thêm rule) | Thấp, nhất quán |
+| Head thấp + Tail ở collector | Có | Gần như đầy đủ | Cần vận hành collector |
+
+### Pitfall thực tế trên production
+- **Mỗi service random sampling độc lập**: cha giữ, con bỏ, trace gãy thành hai mảnh riêng. Cách tránh: dùng ParentBased + TraceIdRatioBased, tôn trọng cờ sampled trong header traceparent.
+- **Baggage phình to**: nhét nhiều khóa lớn vào baggage làm header dài, vượt giới hạn. Cách tránh: chỉ truyền khóa nhỏ cần thiết (tenantId, tier), giới hạn số lượng.
+- **Baggage chứa dữ liệu nhạy cảm**: log lộ thông tin khách. Cách tránh: không đặt PII vào baggage, chỉ mã định danh nghiệp vụ.
+- **Kafka header bị mất khi dùng client thủ công**: consumer không đọc traceparent. Cách tránh: dùng KafkaTemplate đã instrument hoặc đọc header thủ công như trên.
+- **Tail-based nhưng cờ sampled mâu thuẫn**: collector quyết khác service. Cách tránh: thống nhất một tầng quyết định, không lấy mẫu hai nơi.
+
+### Ví dụ đời thực
+Hệ thống ngân hàng 8 service, 2.500 req/s, head-based 10% nhưng mỗi service random riêng: điều tra một request chậm, trace chỉ hiện order và payment, thiếu inventory và fraud-service, mất 35 phút ghép log thủ công. Nhóm đổi sang ParentBased + TraceIdRatioBased 10%: mọi service cùng traceId ra cùng quyết định, trace đầy đủ 6 nhảy. Thêm baggage tenantId và tier truyền qua HTTP và Kafka header để fraud-service chọn ngưỡng lỗi theo tier. Kết quả: trace không còn gãy, thời gian điều tra từ 35 phút xuống 4 phút; chi phí lưu trace gần như không đổi vì vẫn 10%.
+
+### Trả lời mẫu khi phỏng vấn
+Trace gãy thường do sampling không nhất quán: mỗi service tự random nên cha giữ, con bỏ, thành hai mảnh rời. Tôi dùng sampler theo traceId, cụ thể là ParentBased kết hợp TraceIdRatioBased, để mọi service thấy cùng traceId sẽ ra cùng quyết định giữ hoặc bỏ; service con tôn trọng cờ sampled trong header traceparent thay vì tự quyết. Với Kafka, tôi đọc traceparent từ record header và tạo child span cùng trace; client thủ công phải đọc header, KafkaTemplate đã instrument thì tự động. Tôi cũng dùng baggage để truyền ngữ cảnh nghiệp vụ như tenantId và tier qua header baggage và Kafka header, giúp service sau định tuyến hoặc chọn ngưỡng mà không tra cứu lại. Lưu ý: baggage chỉ chứa khóa nhỏ, không chứa dữ liệu nhạy cảm, và chỉ một tầng được quyền quyết định sampling để tránh mâu thuẫn. Kinh nghiệm: nhất quán sampling theo traceId là điều kiện để trace ghép được end-to-end ở lưu lượng lớn.
+
+> Senior tip: Muốn trace không gãy ở lưu lượng lớn, mọi service phải cùng quyết định sampling theo traceId (ParentBased + TraceIdRatioBased) và tôn trọng cờ sampled; baggage chỉ mang khóa nghiệp vụ nhỏ, không nhét PII.
+`,
+  follow: [
+    'ParentBased và TraceIdRatioBased kết hợp thế nào để vừa nhất quán vừa giảm chi phí?',
+    'Baggage đi qua Kafka header có giới hạn kích thước không, và bạn lọc khóa nào trước khi truyền?',
+    'Tail-based sampling giữ trace lỗi nhưng cần buffer ở collector, bạn giới hạn bộ nhớ và timeout ra sao?'
+  ],
+  tags: ['opentelemetry', 'sampling', 'trace id ratio', 'baggage', 'Kafka', 'trace context', 'spring boot 3']
+},
+{
+  id: 'microservices-188',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'BFF-mobile cache số dư tài khoản (Caffeine trong JVM + Redis dùng chung) để trả màn hình home dưới 200 ms, nhưng khi tiền bị trừ ở backend thanh toán cache BFF còn cũ → khách thấy sai số dư (lỗi cao). Bạn thiết kế invalidation cache trong BFF ra sao: sự kiện Kafka từ backend thanh toán versus TTL, và khi dữ liệu tài chính sai fallback trả cache cũ có nguy hiểm không? API Gateway route theo X-App-Version để app cũ vẫn nhận response cũ.',
+  a: `**Tóm tắt:** BFF-mobile lưu số dư vào cache (Caffeine L1 trong JVM, Redis L2 dùng chung) để trả nhanh. Khi backend thanh toán trừ tiền, cache BFF-mobile nếu không được xóa sẽ còn số dư cũ → khách thấy sai (lỗi cao). Cách sửa: backend thanh toán phát sự kiện Kafka {{tai-khoan-cap-nhat}}, BFF-mobile lắng nghe và xóa cache số dư của khách hàng đó; đặt TTL làm mạng an toàn nếu sự kiện bị mất. Với dữ liệu tài chính, không được fallback trả cache cũ khi không chắc cache mới — phải trả lỗi hoặc gọi lại backend, vì số dư sai gây khiếu nại thực tế. API Gateway route theo {{X-App-Version}}: app cũ (chưa nâng cấp) đi tới BFF cũ giữ cấu trúc response cũ, app mới đi BFF mới.
+
+### Thuật ngữ
+- **BFF (Backend for Frontend)**: service riêng cho từng loại khách hàng (mobile/web), aggregate dữ liệu và trả payload tối ưu cho từng kênh.
+- **Caffeine**: thư viện cache trong-process (trong JVM), rất nhanh nhưng chỉ có hiệu lực trên một instance BFF.
+- **Redis**: cache ngoài-process dùng chung cho nhiều instance BFF.
+- **TTL (time-to-live)**: thời gian một bản ghi cache hết hạn tự động.
+- **Cache invalidation**: xóa hoặc cập nhật cache khi dữ liệu gốc thay đổi, tránh trả dữ liệu cũ.
+- **X-App-Version**: header client gửi phiên bản ứng dụng, gateway dùng để route sang BFF phù hợp.
+
+### Cơ chế invalidation qua Kafka
+1. Khách hàng chuyển tiền ở backend thanh toán, backend ghi số dư mới vào cơ sở dữ liệu.
+2. Backend thanh toán xuất sự kiện Kafka {{tai-khoan-cap-nhat}} gồm {{khachHangId}}, {{soDuMoi}}, {{thoiGianCapNhat}}.
+3. BFF-mobile lắng nghe sự kiện, lấy {{khachHangId}}, xóa khóa cache {{balance:khachHangId}} trong Caffeine và Redis.
+4. Lần tiếp theo khách hàng mở home, BFF cache miss → gọi backend số dư → trả số dư mới.
+5. Nếu sự kiện Kafka bị mất (mất kết nối, consumer lỗi), TTL ngắn (ví dụ 60–120 giây) đảm bảo cache sẽ tự hết hạn và được làm mới.
+
+### Bảng trade-off
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Kafka event xóa cache | Cache mới ngay, TTL có thể dài | Phụ thuộc sự kiện đến; nếu sự kiện bị mất cache cũ vĩnh viễn trừ khi có TTL |
+| TTL ngắn (60–120s) | Đơn giản, không phụ thuộc sự kiện | Cache có thể cũ trong khoảng TTL; gọi backend nhiều hơn |
+| Kết hợp (sự kiện + TTL ngắn) | Mới ngay và có mạng an toàn | Phức tạp hơn một chút |
+
+### Lỗi hay gặp
+1. **Chỉ dùng TTL dài, không có invalidation**: sau khi trừ tiền, khách vẫn thấy số dư cũ trong vài phút → khiếu nại. Cách tránh: kết hợp sự kiện Kafka + TTL ngắn.
+2. **Sự kiện Kafka bị mất, không có TTL phòng ngừa**: cache cũ vĩnh viễn. Cách tránh: luôn đặt TTL làm mạng an toàn.
+3. **Fallback trả cache cũ cho số dư khi backend chậm**: số dư sai gây lỗi nghiệp vụ cao. Cách tránh: không fallback cache cũ cho dữ liệu tài chính; trả lỗi hoặc gọi lại backend.
+4. **Xóa sai khóa cache** (ví dụ xóa theo {{khachHangId}} nhưng cache lưu theo {{soTaiKhoan}}): cache không bị xóa, vẫn cũ. Cách tránh: thống nhất khóa cache giữa backend ghi và BFF xóa.
+5. **Caffeine L1 là per-instance**: một instance xóa cache qua Kafka nhưng các instance khác vẫn giữ Caffeine cũ → trả số dư cũ. Cách tránh: dùng Redis pub/sub để broadcast invalidation đến tất cả instance, hoặc TTL ngắn làm mạng an toàn.
+
+### Ví dụ đời thực
+Ngân hàng số có 5 instance BFF-mobile, Redis dùng chung, cao điểm 3.000 req/s. Ban đầu chỉ dùng TTL 5 phút: sau khi khách hàng rút tiền, số dư trong BFF cũ lên đến 5 phút, khoảng 0,8% phiên làm việc khiếu nại thấy sai số dư. Sau khi thêm sự kiện Kafka {{tai-khoan-cap-nhat}} để xóa cache ngay, cộng TTL 90 giây làm mạng an toàn: thời gian cache cũ giảm xuống dưới 2 giây, khiếu nại sai số dư về 0, chi phí gọi backend số dư tăng nhẹ (khoảng 5%). Lần đầu trialling, team xóa cache theo {{khachHangId}} trong khi BFF lưu cache theo {{soTaiKhoan}} → cache không bị xóa, vẫn cũ; sửa lại khóa thống nhất thì vấn đề mất.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế BFF-mobile cache số dư (Caffeine L1 + Redis L2) và invalidation qua sự kiện Kafka: backend thanh toán phát {{tai-khoan-cap-nhat}}, BFF-mobile xóa khóa cache của khách hàng đó, đặt TTL 90 giây làm mạng an toàn nếu sự kiện bị mất. Với dữ liệu tài chính tôi không fallback trả cache cũ khi không chắc cache mới — số dư sai là lỗi cao, nên trả lỗi hoặc gọi lại backend. API Gateway route theo {{X-App-Version}} để app cũ vẫn nhận cấu trúc response cũ qua BFF cũ. Tôi cũng thống nhất khóa cache giữa backend ghi và BFF xóa, dùng Redis pub/sub để broadcast invalidation đến mọi instance BFF, và theo dõi metric {{cache_hit_rate}}/{{cache_miss_rate}} để phát hiện invalidation không hoạt động. Kinh nghiệm: invalidation phải đi kèm TTL làm mạng an toàn, và dữ liệu tài chính không bao giờ được phục vụ từ cache cũ không chắc chắn.
+
+> Senior tip: Với dữ liệu tài chính, "cũ nhưng có sẵn" tệ hơn "chưa có dữ liệu". Không bao giờ fallback cache số dư không chắc chắn; hãy trả lỗi hoặc gọi lại backend, để khách hàng không dựa vào số dư sai để giao dịch.
+  `,
+  follow: [
+    'Nếu sự kiện Kafka bị mất và TTL ngắn, cache vẫn có thể cũ trong khoảng TTL — bạn chấp nhận được không, và làm sao giảm khoảng thời gian đó?',
+    'BFF có nhiều instance, sự kiện Kafka xóa cache chỉ đến một instance còn các instance khác vẫn cũ — bạn xử lý ra sao?',
+    'Khi backend thanh toán đổi schema số dư, API Gateway route theo X-App-Version thì BFF cũ và BFF mới xử lý khác nhau như thế nào mà không phá app cũ?'
+  ],
+  tags: ['BFF', 'API gateway', 'cache', 'invalidation', 'Kafka', 'số dư tài chính', 'X-App-Version']
+},
+{
+  id: 'microservices-189',
+  topic: 'microservices',
+  level: 'senior',
+  q: '15 service Java cần gọi ra ngoài nhiều cổng bên thứ ba (cổng thanh toán, SMS gateway, email API), mỗi service tự cấu hình RestClient khác nhau (timeout, retry, rate limit) dẫn khó vận hành. Bạn dùng Istio EgressGateway để tập quyền kiểm soát traffic ra ngoài (mTLS đến bên ngoài nếu bên ngoài hỗ trợ, rate limit, timeout) hay giữ mỗi service tự quản lý? Trade-off, và khi nào Istio xứng đáng chỉ cho egress?',
+  a: `**Tóm tắt:** EgressGateway là proxy Envoy ở biên của mesh, tập quyền cấu hình traffic ra ngoài (mTLS nếu bên ngoài hỗ trợ, rate limit, timeout) thay vì mỗi service Java tự cấu hình RestClient. Xứng đáng khi nhiều service gọi cùng một bên thứ ba cần quy tắc thống nhất, hoặc bên thứ ba yêu cầu mTLS/IP cố định. Không xứng đáng khi chỉ 1–2 service gọi ra ngoài, hoặc chi phí sidecar vượt quá lợi ích. Không dùng mesh: mỗi service dùng Resilience4j (timeout, retry, circuit breaker) và cert-manager cấp chứng chỉ TLS.
+
+### Thuật ngữ
+- **EgressGateway**: Envoy ở biên mesh điều hướng và kiểm soát traffic đi ra ngoài cụm.
+- **ServiceEntry**: định nghĩa dịch vụ bên ngoài (không chạy trong Kubernetes) làm endpoint trong mesh.
+- **mTLS (máy chủ)**: mã hóa hai chiều giữa sidecar và bên thứ ba, nếu bên thứ ba hỗ trợ.
+- **Sidecar**: proxy Envoy chạy cùng pod, bắt mọi traffic vào/ra pod.
+- **RestClient**: HTTP client của Spring Boot 3 để gọi API bên ngoài.
+- **Rate limit**: giới hạn số request mỗi giây để không vượt quota bên thứ ba.
+- **Circuit breaker**: ngắt gọi khi bên thứ ba lỗi liên tục, tránh làm trễ hệ thống.
+- **cert-manager**: cấp và gia hạn chứng chỉ TLS tự động.
+
+### Cơ chế traffic ra ngoài
+1. Service Java gọi API bên thứ ba (ví dụ https://api.paymentgateway.vn/...), traffic đi qua sidecar Envoy.
+2. Envoy tra DestinationRule/ServiceEntry để biết bên thứ ba là MESH_EXTERNAL (ngoài cụm).
+3. EgressGateway (nếu cấu hình) tập quyền áp dụng mTLS, rate limit, timeout cho traffic ra ngoài.
+4. Phản hồi quay lại qua sidecar đến service Java.
+
+### Bảng trade-off
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| EgressGateway tập quyền | Quy tắc thống nhất (mTLS, rate limit, timeout) cho tất cả service gọi cùng bên thứ ba; đổi quy tắc chỉ sửa cấu hình Istio | Thêm sidecar, cấu hình Istio phức tạp, EgressGateway là điểm tập trung (lỗi thì traffic ra ngoài của mọi service bị ảnh hưởng) |
+| Mỗi service tự quản lý (Resilience4j) | Không cần Istio, sidecar nhẹ hơn, service tự chủ | Quy tắc phân tán, đổi quota bên thứ ba phải sửa nhiều service |
+
+### Lỗi hay gặp
+1. **EgressGateway cấu hình sai**: traffic ra ngoài của mọi service bị chặn. Cách tránh: kiểm tra DestinationRule/ServiceEntry, rollback nhanh.
+2. **Bên thứ ba không hỗ trợ mTLS**: ISTIO_MUTUAL gây handshake thất bại. Cách tránh: dùng TLS đơn giản (TERMINATE tại sidecar) hoặc Passthrough.
+3. **Rate limit quá chặt**: gây 503/429 cho mọi service gọi cùng bên thứ ba. Cách tránh: đặt rate limit theo bên thứ ba cho phép, không quá chặt.
+4. **Sidecar OOM khi traffic ra ngoài lớn**: Envoy giữ nhiều kết nối keeps-alive. Cách tránh: đặt requests/limits riêng cho sidecar.
+5. **ServiceEntry sai IP/tên miền**: service gọi sai địa chỉ bên thứ ba. Cách tránh: xác minh tên miền và IP bên thứ ba trước khi áp dụng.
+
+### Ví dụ đời thực
+15 service Java, 3 đội, gọi cổng thanh toán bên thứ ba và SMS gateway. Ban đầu mỗi service tự cấu hình RestClient với timeout/retry khác nhau → đổi quota thanh toán phải sửa 5 service, deploy 5 lần. Sau khi dùng EgressGateway + ServiceEntry cho cổng thanh toán, tập quyền mTLS + rate limit 500 req/s tại EgressGateway: đổi quota chỉ sửa 1 cấu hình Istio, service không cần deploy lại. Chi phí: mỗi sidecar thêm khoảng 60–100 MB RAM, 15 service tốn khoảng 900 MB–1,5 GB RAM thêm. Khi chỉ 1 service gọi email API, team quyết định không dùng EgressGateway (chi phí sidecar không xứng đáng), dùng Resilience4j trong service đó.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Istio EgressGateway để tập quyền kiểm soát traffic ra ngoài: ServiceEntry định nghĩa cổng thanh toán và SMS gateway làm MESH_EXTERNAL, DestinationRule áp dụng mTLS nếu bên thứ ba hỗ trợ, EgressGateway áp rate limit và timeout tập trung thay vì mỗi service Java tự cấu hình RestClient. Xứng đáng khi nhiều service gọi cùng bên thứ ba cần quy tắc thống nhất, hoặc bên thứ ba yêu cầu mTLS/IP cố định; không xứng đáng khi chỉ 1–2 service gọi ra ngoài, hoặc chi phí sidecar (khoảng 60–100 MB RAM mỗi pod) vượt quá lợi ích. Không dùng mesh thì mỗi service dùng Resilience4j (timeout, retry, circuit breaker) và cert-manager cấp chứng chỉ TLS. Tôi cũng đặt requests/limits riêng cho sidecar để không tranh tài nguyên với JVM heap, và theo dõi số 5xx/429 từ bên thứ ba để điều chỉnh rate limit. Khi cấu hình sai, traffic ra ngoài của mọi service bị chặn, nên tôi luôn có quy tắc rollback và kiểm tra DestinationRule/ServiceEntry trước khi áp dụng toàn cụm. Kinh nghiệm: EgressGateway xứng đáng khi chi phí vận hành mesh thấp hơn chi phí sửa nhiều service mỗi khi bên thứ ba đổi quy tắc.
+
+> Senior tip: EgressGateway xứng đáng khi nhiều service gọi cùng bên thứ ba và bên thứ ba đổi quy tắc thường xuyên; nếu chỉ 1–2 service gọi ra ngoài, chi phí sidecar của Istio không xứng đáng, hãy dùng Resilience4j trong mỗi service.
+  `,
+  follow: [
+    'Khi bên thứ ba không hỗ trợ mTLS, bạn cấu hình EgressGateway như thế nào mà không làm gọi API bị lỗi handshake?',
+    'Rate limit ở EgressGateway áp dụng chung cho mọi service gọi cùng bên thứ ba — một service lạm dụng có ảnh hưởng đến dịch vụ khác không?',
+    'Chi phí sidecar mỗi tháng so với chi phí sửa nhiều service mỗi khi bên thứ ba đổi quota, bạn tính ra sao để quyết định cài hay không cài Istio?'
+  ],
+  tags: ['Istio', 'EgressGateway', 'service mesh', 'mTLS', 'rate limit', 'Resilience4j', 'cert-manager']
+},
+{
+  id: 'microservices-190',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Một request chậm gây p99metric tăng, nhưng bạn không biết span nào chậm. Bạn dùng exemplars nối metric p99 cao đến trace chậm trong Tempo, rồi từ trace tìm log cùng traceId qua MDC/correlationId để root cause. Trace đi qua Kafka: producer Spring Boot 3 ghi traceparent vào record header, consumer cũ không có OTel agent đọc header thủ công tạo span con, nếu mất header tạo trace mới + link và dùng correlationId (orderId) trong payload nối log qua ELK. Sampling ParentBased(TraceIdRatioBased) nhất quán + tail-sampling collector giữ trace lỗi. Baggage tenantId/tier không PII.',
+  a: `**Tóm tắt:** Kết nối ba trụ observability để root cause nhanh: metric p99 cao → click exemplar mở trace chậm trong Tempo → từ trace tìm span nào chậm → tìm log cùng traceId qua MDC/correlationId → root cause. Trace đi qua Kafka: producer ghi traceparent vào record header; consumer cũ không có OTel agent đọc header thủ công tạo span con cùng trace; nếu mất header, tạo trace mới + link và dùng correlationId (orderId) trong payload để nối log qua ELK. Sampling ParentBased(TraceIdRatioBased) nhất quán để mọi service cùng quyết định giữ/bỏ theo traceId, cộng tail-sampling collector giữ 100% trace lỗi và chậm. Baggage chỉ truyền khóa nhỏ (tenantId, tier), không PII.
+
+### Thuật ngữ
+- **OpenTelemetry (OTel)**: tiêu chuẩn mở để tạo trace, metric, log.
+- **Micrometer Tracing**: lớp Spring Boot 3 tạo span/observation, nối với OTel.
+- **Span**: một đơn vị công việc (HTTP call, Kafka publish) trong trace, có traceId, spanId, parentSpanId.
+- **Exemplar**: mẫu trace gắn vào một điểm metric (ví dụ p99 cao) để click mở trace chi tiết.
+- **Tempo**: backend lưu và truy vấn trace (giống Prometheus lưu metric).
+- **traceparent**: header W3C chứa version, traceId, spanId, flags.
+- **correlationId**: mã nghiệp vụ (orderId) để nối log khi trace gãy.
+- **MDC (Mapped Diagnostic Context)**: ngữ cảnh ghi vào mọi dòng log (ví dụ traceId) để tìm log qua traceId.
+- **ParentBased(TraceIdRatioBased)**: sampling theo traceId, mọi service cùng quyết định giữ/bỏ.
+- **Tail-sampling collector**: collector quyết định giữ trace dựa trên toàn bộ trace (lỗi, chậm) chứ không chỉ mỗi span.
+- **Baggage**: cặp key-value ngữ cảnh đi kèm trace, nên nhỏ, không PII.
+- **Orphan span**: span không có cha, dấu hiệu trace gãy.
+
+### Cơ chế root cause từ metric đến trace đến log
+1. Gateway sinh traceId, ghi traceparent vào header HTTP.
+2. Service A gửi Kafka: instrumentation (hoặc producer thủ công nếu không có agent) ghi traceparent + baggage vào record header.
+3. Consumer cũ không có OTel agent: đọc traceparent từ header thủ công, tạo span con cùng trace.
+4. Nếu mất header: tạo trace mới + link, dùng correlationId (orderId) trong payload để nối log qua ELK.
+5. Metric p99 cao → click exemplar → mở trace trong Tempo → xem span nào chậm → tìm log cùng traceId qua MDC/correlationId → root cause.
+
+### Code: producer ghi trace vào Kafka header khi không có OTel agent
+~~~java
+// Producer không có OTel agent: ghi traceparent + baggage vào Kafka header thủ công
+String traceparent = "00-" + traceId + "-" + spanId + "-01";
+ProducerRecord<String, String> record = new ProducerRecord<>("orders", key, value);
+record.headers().add("traceparent", traceparent.getBytes(StandardCharsets.UTF_8));
+record.headers().add("baggage", "tenant-id=t-1;user-tier=vip".getBytes(StandardCharsets.UTF_8));
+producer.send(record);
+~~~
+
+### Bảng trade-off
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Exemplar + trace → log | Root cause nhanh từ metric đến chi tiết | Cần lưu trace (chi phí storage) |
+| Head sampling nhất quán | Giảm chi phí, trace không gãy | Có thể bỏ trace lỗi hiếm |
+| Tail-sampling collector | Giữ trace lỗi/chậm | Cần vận hành collector, buffer bộ nhớ |
+
+### Lỗi hay gặp
+1. **Mỗi service random sampling độc lập**: cha giữ, con bỏ, trace gãy. Cách tránh: ParentBased(TraceIdRatioBased) nhất quán.
+2. **Consumer cũ không đọc Kafka header**: tạo orphan span, trace gãy. Cách tránh: đọc header thủ công, dùng correlationId nối log.
+3. **Baggage phông to hoặc chứa PII**: header dài, rò rỉ dữ liệu nhạy cảm. Cách tránh: chỉ truyền khóa nhỏ, không PII.
+4. **Không nối metric→trace→log**: biết p99 cao nhưng không biết span nào chậm. Cách tránh: dùng exemplar, ghi traceId vào MDC.
+5. **Không có tail-sampling**: trace lỗi hiếm bị bỏ qua do head sampling 10%. Cách tránh: tail-sampling collector giữ trace lỗi.
+
+### Ví dụ đời thực
+Hệ thống 10 service Java, 2.500 req/s, head-based 10% nhưng mỗi service random riêng: điều tra request chậm, trace chỉ hiện order và payment, thiếu inventory và fraud-service, mất 35 phút ghép log thủ công. Sau khi đổi sang ParentBased + TraceIdRatioBased 10% nhất quán, thêm exemplar nối metric p99 đến trace, và ghi traceId vào MDC: khi metric p99 tăng, click exemplar mở trace thấy span Kafka consumer chậm 3 giây, tìm log cùng traceId qua ELK thấy fraud-service gọi API bên thứ ba chậm. Kết quả: thời gian điều tra từ 35 phút xuống 4 phút, trace không còn gãy, chi phí lưu trace không đổi (vẫn 10% + tail-sampling giữ trace lỗi).
+
+### Trả lời mẫu khi phỏng vấn
+Tôi kết nối ba trụ observability để root cause nhanh: metric p99 cao → click exemplar mở trace chậm trong Tempo → từ trace tìm span nào chậm → tìm log cùng traceId qua MDC/correlationId trong ELK. Trace đi qua Kafka: producer Spring Boot 3 ghi traceparent vào record header; consumer cũ không có OTel agent đọc header thủ công tạo span con cùng trace; nếu mất header, tạo trace mới + link và dùng correlationId (orderId) trong payload nối log qua ELK. Tôi dùng ParentBased(TraceIdRatioBased) 10% nhất quán để mọi service cùng quyết định giữ/bỏ theo traceId, cộng tail-sampling collector giữ 100% trace lỗi và chậm. Baggage chỉ truyền khóa nhỏ (tenantId, tier), không PII. Khi trace gãy, correlationId trong payload là cách cuối cùng để nối log. Tail-sampling collector cần giới hạn bộ nhớ và timeout để không quá tải, nhưng nó giữ trace lỗi mà head sampling 10% có thể bỏ qua. Kinh nghiệm: nhất quán sampling theo traceId là điều kiện để trace ghép end-to-end, và exemplar là cầu nối từ metric đến chi tiết trace.
+
+> Senior tip: Không chỉ nhìn metric p99 cao; hãy dùng exemplar để nhảy trực tiếp vào trace chậm, rồi từ traceId trong MDC/correlationId tìm log chi tiết. Nếu trace gãy, correlationId là cứu cánh cuối cùng để nối log qua ELK.
+  `,
+  follow: [
+    'Exemplar nối metric p99 đến trace như thế nào, và chi phí lưu trace tăng bao nhiêu?',
+    'Tail-sampling collector giữ trace lỗi nhưng cần buffer — bạn giới hạn bộ nhớ và timeout ra sao để không quá tải?',
+    'Khi trace gãy vì consumer cũ không đọc Kafka header, correlationId trong payload nối log như thế nào qua ELK?'
+  ],
+  tags: ['opentelemetry', 'micrometer tracing', 'exemplar', 'tempo', 'Kafka', 'traceparent', 'correlation id', 'three pillars']
 }
 );
