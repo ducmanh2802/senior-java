@@ -22618,6 +22618,305 @@ Sàn livestream B có 100.000 người xem trong phiên bán hàng flash sale. T
       'Khách hàng hủy đơn sau khi khóa hàng 10 phút: bạn giải phóng khóa và không làm ảnh hưởng người khác ra sao?'
     ],
     related: ['sd-017']
-  }
+  },
+{
+  id: 'sd-146',
+  title: 'Hệ thống trả góp (BNPL): quản lý vòng đời khoản vay — trả trước, điều chỉnh kế hoạch, xử lý nợ xấu',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho ngân hàng X. Thiết kế hệ thống trả góp (BNPL) tập trung vào vòng đời khoản vay: khi khách yêu cầu trả góp, hệ thống (1) duyệt hạn mức trong 3 giây dựa trên quy tắc rủi ro, (2) sinh lịch trả nợ annuity, (3) cho phép khách trả trước toàn bộ hoặc một phần, (4) xử lý khi khách nợ xấu (thất bại nhiều kỳ liên tiếp) — tùy chọn restructure giảm số kỳ hoặc phát sinh lãi, (5) đối soát với đối tác bán hàng. Quy mô: 2 triệu khách hàng, peak 5.000 duyệt hạn mức/giây, mỗi khoản vay 1-12 kỳ. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: duyệt hạn mức (quota) trong 3 giây bằng quy tắc rủi ro (thu nhập, tỷ lệ nợ/thu nhập, lịch sử trả nợ); sinh lịch trả nợ annuity (gốc + lãi, ngày hạn rõ ràng); trả trước toàn bộ (đóng sổ sớm) hoặc trả trước một phần (giảm kỳ còn lại); xử lý nợ xấu khi khách quá hạn 2 kỳ trở lên (default) — hỗ trợ restructure (điều chỉnh số kỳ, lãi suất, ngày hạn); đối soát hàng ngày với merchant theo mã giao dịch duy nhất. Non-functional: peak 5.000 duyệt hạn mức/giây, p99 < 3 giây, availability 99,9%, audit 7 năm. Hỏi: quy tắc restructure như thế nào (giảm kỳ, thay lãi suất, xóa nợ xấu), phí trả trước có hay không, grace period bao nhiêu ngày, merchant nhận tiền T+0 hay T+1. Out-of-scope: thẻ tín dụng quốc tế, nắm quỹ ngân hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `2 triệu khách x trung bình 2 lần duyệt hạn mức/tháng = 4 triệu kiểm tra/tháng. Peak 5.000 duyệt hạn mức/giây. Mỗi khoản vay tạo 1 bản ghi loan + 1-12 bản ghi repayment (trung bình ~6 kỳ). 100.000 khoản vay/tháng -> ~600.000 bản ghi repayment/tháng. Storage: loan ~500 byte, repayment ~200 byte => ~50 MB/tháng loan, ~120 MB/tháng repayment. Kết luận: bottleneck là latency duyệt hạn mức (rule engine in-memory) và traffic ghi repayment khi khách trả hàng loạt vào ngày cuối kỳ.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loans {customerId, amount, termMonths} -> {loanId, status, monthlyAmount}; POST /loans/{id}/early-repay {amount, type: FULL|PARTIAL} -> {newSchedule}; POST /loans/{id}/restructure {newTermMonths, newRate} -> {proposalId}; GET /loans/{id}/schedule -> [{period, dueDate, amountDue, status}]; GET /loans/{customerId}/overdue -> danh sách kỳ quá hạn. Bảng: loan(id, customer_id, principal, term_months, monthly_rate, status, total_paid, created_at); repayment(id, loan_id, period, due_date, amount_due, amount_paid, status, paid_at); restructure_proposal(id, loan_id, proposed_term, proposed_rate, status, customer_response).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> API Gateway -> Limit Check Service (stateless, rule engine in-memory, cache Redis) -> Loan Service (PostgreSQL ACID) tạo loan + repayment schedule -> Kafka (repayment.created) -> Notification Service (nhắc nợ); Repayment Service xử lý thanh toán, early-repay, restructure -> Merchant Settlement Service đối soát T+1. Giải thích: tại sao rule engine stateless (latency < 3s), PostgreSQL cho loan/repayment (cần ACID khi cập nhật amount_paid, status, restructuring).` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Trả trước: full early-repay tính số tiền còn lại = tổng amount_due của kỳ chưa trả - lãi chưa đáo hạn (nếu có), refund về tài khoản khách, cập nhật loan status = CLOSED. Partial early-repay: giảm amount_due của kỳ tiếp theo hoặc giảm term_months, tính lại monthly_amount. (2) Nợ xấu: khi repayment quá hạn 2 kỳ liên tiếp -> loan status = OVERDUE -> job hàng ngày tạo restructure_proposal (giảm kỳ, thay lãi suất, xóa nợ một phần), khách chấp nhận qua app -> cập nhật schedule mới, loan status = RESTRUCTURED. (3) Đối soát: hàng đêm đọc file merchant, khớp theo loan_id + period, lệch số tiền đưa vào hàng chờ thủ công. (4) Audit: mọi quyết định (duyệt, trả trước, restructure) lưu lý do, ai, lúc nào.` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu, quy mô, out-of-scope',
+    'Ước lượng chính xác TPS peak, storage, bottleneck',
+    'API state machine loan (ACTIVE/OVERDUE/RESTRUCTURED/CLOSED) và repayment rõ ràng',
+    'Sinh lịch trả nợ annuity đúng (gốc + lãi, ngày hạn cách đều 1 tháng)',
+    'Xử lý trả trước (full/partial): refund lãi chưa đáo hạn, cập nhật schedule',
+    'Xử lý nợ xấu: phát hiện default, tạo restructure proposal, cập nhật khi khách chấp nhận',
+    'Đối soát hàng ngày với merchant theo mã giao dịch duy nhất, lệch vào hàng chờ',
+    'Audit trail đầy đủ mọi quyết định, giữ 7 năm'
+  ],
+  reference: `**Tóm tắt:** Hệ thống BNPL vòng đời khoản vay xoay quanh 3 trụ cột: (1) duyệt hạn mức tức thì bằng rule engine in-memory, (2) quản lý vòng đời loan (sinh schedule annuity, trả trước full/partial, restructure khi nợ xấu), (3) đối soát merchant hàng ngày. Khác với BNPL cơ bản (sd-040), đề này tập trung sâu vào lifecycle management thay vì chỉ scoring.
+
+### Yêu cầu và quy mô
+- 2 triệu khách hàng, peak 5.000 duyệt hạn mức/giây.
+- Mỗi khoản vay 1-12 kỳ, annuity (mức trả hàng tháng bằng nhau).
+- Cho phép trả trước (full/partial), restructure khi nợ xấu (quá hạn >= 2 kỳ).
+- Đối soát merchant T+1, audit 7 năm.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Kiểm tra hạn mức/tháng | 2.000.000 x 2 | 4 triệu |
+| Peak duyệt hạn mức/giây | cho trước | 5.000 |
+| Khoản vay mới/tháng | giả định 5% khách mới/tháng | 100.000 |
+| Repayment/tháng | 100.000 x 6 kỳ trung bình | 600.000 |
+| Storage loan/tháng | 100.000 x 500 byte | ~50 MB |
+| Storage repayment/tháng | 600.000 x 200 byte | ~120 MB |
+
+Kết luận: bottleneck là latency rule engine (cần in-memory) và traffic ghi repayment vào ngày cuối kỳ.
+
+### State machine
+~~~text
+Loan:
+CREATED -> ACTIVE -> CLOSED (trả hết)
+           |       |
+           +---> OVERDUE (quá hạn >= 2 kỳ)
+                    |
+                    +---> RESTRUCTURED (khách chấp nhận proposal)
+                    |
+                    +---> CHARGED_OFF (không chấp nhận / quá hạn quá lâu)
+
+Repayment:
+PENDING -> PAID
+    |
+    +-> OVERDUE (quá hạn)
+         |
+         +-> PAID_LATE (trả sau grace period)
+    |
+    +-> CANCELLED (trả trước toàn bộ)
+~~~
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE loan (
+  id              UUID PRIMARY KEY,
+  customer_id     VARCHAR NOT NULL,
+  principal       BIGINT NOT NULL,
+  term_months     INT NOT NULL,
+  monthly_rate    DECIMAL(5,4) NOT NULL,
+  status          VARCHAR(20) NOT NULL,
+  total_paid      BIGINT NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE repayment (
+  id              UUID PRIMARY KEY,
+  loan_id         UUID NOT NULL REFERENCES loan(id),
+  period          INT NOT NULL,
+  due_date        DATE NOT NULL,
+  amount_due      BIGINT NOT NULL,
+  amount_paid     BIGINT NOT NULL DEFAULT 0,
+  status          VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  paid_at         TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (loan_id, period)
+);
+
+CREATE TABLE restructure_proposal (
+  id                  UUID PRIMARY KEY,
+  loan_id             UUID NOT NULL REFERENCES loan(id),
+  proposed_term       INT NOT NULL,
+  proposed_rate       DECIMAL(5,4),
+  status              VARCHAR(20) NOT NULL,
+  customer_response   VARCHAR(20),
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  responded_at        TIMESTAMPTZ
+);
+
+CREATE INDEX idx_repayment_loan_due ON repayment(loan_id, due_date);
+CREATE INDEX idx_repayment_overdue ON repayment(status, due_date) WHERE status = 'OVERDUE';
+~~~
+- amount lưu bằng số nguyên đơn vị nhỏ nhất (VNĐ), không dùng float.
+- restructure_proposal lưu lịch sử đề xuất điều chỉnh, giữ 7 năm.
+
+### Kiến trúc
+~~~seq
+title: Luồng quản lý vòng đời BNPL
+actors: Khách hàng | API Gateway | Limit Check | Loan Service | Repayment Service | Merchant Settlement
+Khách hàng -> API Gateway: POST /loans (tạo khoản vay)
+API Gateway -> Limit Check: kiểm tra quy tắc rủi ro (in-memory)
+Limit Check --> API Gateway: duyệt/chối + limit + rate
+API Gateway -> Loan Service: tạo loan + repayment schedule (PostgreSQL)
+Loan Service -> Repayment Service: event repayment.created (qua Kafka)
+Repayment Service -> Repayment Service: gửi nhắc nợ trước hạn 3 ngày
+Khách hàng -> API Gateway: POST /loans/{id}/early-repay (trả trước)
+API Gateway -> Repayment Service: tính refund lãi, cập nhật loan status
+Khách hàng -> API Gateway: POST /loans/{id}/restructure (chấp nhận proposal)
+API Gateway -> Repayment Service: cập nhật schedule mới
+Merchant Settlement -> Repayment Service: đối soát hàng ngày theo loan_id
+~~~
+
+### Trả trước (early repayment)
+- **Full early-repay:** tính số tiền còn lại = sum(amount_due) của kỳ chưa trả - lãi chưa đáo hạn (x% theo chính sách). Refund về tài khoản khách, loan status = CLOSED, tất cả repayment PENDING -> CANCELLED.
+- **Partial early-repay:** khách trả thêm số tiền ngoài kỳ bắt buộc. Hệ thống trừ amount_paid của kỳ tiếp theo, nếu amount_paid >= amount_due thì status = PAID, chuyển sang kỳ sau. Nếu khách muốn giảm kỳ: tạo restructure_proposal với term_months mới, tính lại monthly_amount.
+
+### Nợ xấu và restructure
+- Job hàng ngày quét repayment: nếu loan có >= 2 kỳ OVERDUE liên tiếp -> loan status = OVERDUE -> sinh restructure_proposal (giảm term, giảm lãi suất, hoặc xóa một phần nợ).
+- Khách nhận được thông báo, chấp nhận qua app -> proposal status = ACCEPTED -> Repayment Service tạo schedule mới, loan status = RESTRUCTURED.
+- Nếu khách từ chối hoặc hết hạn chấp nhận (7 ngày) -> proposal = REJECTED, loan chuyển sang CHARGED_OFF (xử lý bad debt, ghi nhận tổn thất).
+
+### Đối soát merchant
+- Hàng đêm đọc file settlement của merchant (format CSV/JSON), khớp theo loan_id + period.
+- Sai lệch (số tiền khác, thiếu giao dịch) đưa vào bảng reconciliation_queue, nhân viên xử lý thủ công.
+- Merchant nhận tiền T+1 sau khi đối soát xong.
+
+### Giám sát
+- Số duyệt hạn mức/giây, p99 latency duyệt (< 3 giây).
+- Tỷ lệ loan OVERDUE, CHARGED_OFF theo tháng.
+- Tỷ lệ early-repay (full/partial), restructuring.
+- Số reconciliation mismatch hàng ngày.
+- Alert khi overdue rate tăng đột ngột hoặc mismatch > 0.
+
+> Senior tip: lifecycle management là nơi dễ gây lỗi nhất — nhiều hệ thống chỉ quan tâm scoring và tạo schedule, bỏ qua trả trước và restructure. Khi khách trả trước, việc tính refund lãi chưa đáo hạn phải đúng chuẩn kế toán (theo ngày thực tế, không phải ước lượng). Khi restructure, phải audit trail đầy đủ: proposal cũ, response khách, schedule mới, ai duyệt. Đừng để loan status nhảy tùy tiện — mỗi chuyển trạng thái phải là conditional update có điều kiện status hiện tại.`,
+  followups: [
+    'Khách trả trước một phần nhưng muốn giữ nguyên số kỳ, chỉ giảm mức trả hàng tháng: tính toán ra sao?',
+    'Restructure được chấp nhận nhưng khách sau đó lại nợ xấu lần 2: bạn xử lý thế nào?',
+    'Merchant phản ánh số tiền đối soát lệch do phí trả trước không được trừ: flow giải quyết như thế nào?',
+    'Traffic duyệt hạn mức tăng x10 trong flash sale: rule engine in-memory scale thế nào?'
+  ],
+  related: ['sd-040']
+},
+{
+  id: 'sd-147',
+  title: 'Hệ thống eKYC mở tài khoản online: xác thực video thời gian thực (liveness) + chống gian lận',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho ngân hàng điện tử. Thiết kế hệ thống eKYC mở tài khoản online cho ngân hàng điện tử với quy mô 50.000 hồ sơ/ngày. Mỗi khách chụp ảnh CCCD mặt trước/sau + selfie; hệ thống còn cho phép thực hiện video xác thực (record + stream) với người dùng quay tay, nói từ, nhìn vào camera; hệ thống chạy OCR trích xuất thông tin CCCD, face match selfie vs ảnh CCCD, video liveness detection (kiểm tra có phải người thật đang thực hiện trước camera không, phát hiện deepfake/gian lận); ca không tự động được xếp hàng đợi nhân viên duyệt. Lưu ảnh an toàn (mã hóa, quyền truy cập, access log), giữ 5 năm. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: khách chụp CCCD trước/sau + selfie (bắt buộc); tùy chọn video xác thực (record 10-15 giây, stream real-time); OCR trích xuất số CCCD, họ tên, ngày sinh, quê quán, ngày hết hạn; face match selfie vs ảnh CCCD (confidence score); video liveness detection: phát hiện eye blink, head movement, texture analysis, chống deepfake (model phân biệt video thật/gian lận); auto-approve nếu OCR + face match + liveness đều pass ngưỡng (ví dụ >= 0.95); ca low confidence hoặc video fail -> hàng đợi nhân viên duyệt (review queue); lưu ảnh/video mã hóa AES-256, presigned URL, access log. Non-functional: 50.000 hồ sơ/ngày, độ chính xác OCR/liveness cao, bảo mật dữ liệu sinh trắc học, tuân thủ bảo mật cá nhân, lưu 5 năm. Hỏi: ngưỡng auto-approve, video bắt buộc hay tùy chọn, xử lý khi camera bị che/gian lận, dữ liệu lưu ở đâu (on-prem vs cloud). Out-of-scope: ký số từ xa, video gọi đối diện.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 hồ sơ/ngày x (3 ảnh x 5 MB + 1 video x 50 MB = ~65 MB) = 50.000 x ~65 MB = ~3.25 TB/ngày dữ liệu thô. Peak giờ cao gấp 5x -> ~10.000 hồ sơ/giờ. Video processing (liveness) là bottleneck CPU/GPU: 10.000 video/giờ x 15 giây = ~41.7 GPU-giờ mỗi giờ, tức ~42 GPU chạy đồng thời -> cần fleet GPU auto-scale. OCR + face match nhẹ hơn: ~100 ms/hồ sơ trên CPU. Storage 5 năm: 3.25 TB/ngày x 365 x 5 = ~5.9 PB -> cần cold storage tier (S3 Glacier/Glacier Deep Archive) cho dữ liệu > 1 năm.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /kyc/application {customerId, idFrontImage, idBackImage, selfieImage, videoBlob} -> {applicationId, status}; GET /kyc/application/{id} -> status, verificationResult; POST /kyc/review {applicationId, decision, note} -> status (nhân viên duyệt). Bảng: application(id, customer_id, id_number, full_name, dob, address, id_expiry, status, created_at, reviewed_at, reviewer_id); document(id, application_id, type, url_encrypted, hash, uploaded_at); verification(id, application_id, check_type, result, confidence, detail); video_session(id, application_id, stream_url, liveness_score, challenge_type, created_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> upload ảnh/video -> API Gateway -> KYC Service -> OCR trích xuất CCCD -> Face Match (selfie vs ảnh CCCD) -> Video Liveness Service (GPU) -> Auto-decision (tất cả pass ngưỡng) -> Approve hoặc hàng đợi nhân viên duyệt -> Nhân viên duyệt -> Lưu ảnh/video mã hóa object storage (S3/MinIO) -> Thông báo kết quả. Ảnh/video mã hóa khi lưu, presigned URL hết hạn, access log. Kafka: application.created -> pipeline xác thực; decision.made -> thông báo.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Video liveness detection: challenge ngẫu nhiên (quay trái/phải, gật đầu, nói số ngẫu nhiên), phân tích texture, eye blink, depth map từ single camera; deepfake detection: model phân loại video thật/gian lận (trained trên dataset deepfake). (2) Anti-spoofing: kiểm tra màn hình hiển thị (moiré pattern), khuôn mặt 3D vs 2D. (3) Hàng đợi duyệt thủ công: ưu tiên theo confidence score thấp nhất trước, SLA review < 30 phút. (4) Lưu trữ an toàn: mã hóa AES-256, khóa KMS quản lý riêng, access log (ai, lúc nào, hành động), data residency (dữ liệu không rời VN). (5) Sự cố: GPU fleet down -> fallback sang CPU inference (chậm hơn, giảm throughput), queue length tăng -> auto-scale worker.` }
+  ],
+  rubric: [
+    'OCR trích xuất CCCD (số, họ tên, ngày sinh, địa chỉ, ngày hết hạn)',
+    'Face match selfie vs ảnh CCCD với confidence score và ngưỡng auto-approve',
+    'Video liveness detection: challenge ngẫu nhiên, texture analysis, eye blink, depth',
+    'Deepfake detection: model phân loại video thật/gian lận',
+    'Hàng đợi duyệt thủ công: ưu tiên confidence thấp, SLA review < 30 phút',
+    'Lưu ảnh/video an toàn: mã hóa AES-256, KMS, presigned URL, access log, data residency',
+    'Fallback khi GPU down: CPU inference, auto-scale, queue monitoring',
+    'Ước lượng đúng: 50.000 hồ sơ/ngày ~ 3.25 TB/ngày, GPU fleet sizing'
+  ],
+  reference: `**Tóm tắt:** Hệ thống eKYC video xác thực xoay quanh 3 trụ cột: (1) OCR + face match cơ bản (như sd-041), (2) video liveness detection + deepfake prevention (điểm mới), (3) lưu trữ an toàn dữ liệu sinh trắc học. Khác với eKYC cơ bản (sd-041), đề này tập trung sâu vào xác thực video thời gian thực và chống gian lận nâng cao.
+
+### Yêu cầu và quy mô
+- 50.000 hồ sơ eKYC/ngày (~2.083/giờ trung bình, peak ~10.000/giờ).
+- Hồ sơ: CCCD trước/sau + selfie (bắt buộc) + video xác thực 10-15 giây (tùy chọn).
+- Auto-approve nếu OCR + face match + liveness pass ngưỡng >= 0.95.
+- Ca low confidence -> hàng đợi nhân viên duyệt (SLA < 30 phút).
+- Lưu ảnh/video mã hóa, giữ 5 năm, access log, data residency VN.
+
+### Ước lượng
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Hồ sơ/ngày | cho trước | 50.000 |
+| Peak hồ sơ/giờ | x5 trung bình | ~10.000 |
+| Dữ liệu/hồ sơ | 3 ảnh x 5 MB + 1 video x 50 MB | ~65 MB |
+| Dữ liệu thô/ngày | 50.000 x 65 MB | ~3.25 TB |
+| GPU inference/hồ sơ | 15 giây video | 208 GPU-giờ/ngày |
+| Peak GPU đồng thời | 10.000/giờ x 15s / 3600 | ~42 GPU |
+| Storage 5 năm (hot 1 năm + cold 4 năm) | 3.25 TB x 365 x 5 | ~5.9 PB |
+
+Kết luận: GPU fleet cho video liveness là bottleneck chi phí và scale. Cần auto-scale GPU + fallback CPU.
+
+### API và mô hình dữ liệu
+- {{POST /kyc/application}}: customerId, idFrontImage, idBackImage, selfieImage, videoBlob (base64 hoặc multipart) -> applicationId, status (AUTO_APPROVED / PENDING_REVIEW / REJECTED).
+- {{GET /kyc/application/{id}}}: status, verificationResult (ocrResult, faceMatch, liveness).
+- {{POST /kyc/review}}: applicationId, decision (APPROVE/REJECT), note (nhân viên).
+
+~~~sql
+CREATE TABLE application (
+  id            UUID PRIMARY KEY,
+  customer_id   VARCHAR NOT NULL,
+  id_number     VARCHAR NOT NULL,
+  full_name     VARCHAR NOT NULL,
+  dob           DATE NOT NULL,
+  address       VARCHAR,
+  id_expiry     DATE NOT NULL,
+  status        VARCHAR(30) NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_at   TIMESTAMPTZ,
+  reviewer_id   VARCHAR
+);
+
+CREATE TABLE document (
+  id                UUID PRIMARY KEY,
+  application_id    UUID NOT NULL REFERENCES application(id),
+  type              VARCHAR(20) NOT NULL,
+  url_encrypted     VARCHAR NOT NULL,
+  hash              VARCHAR(64) NOT NULL,
+  uploaded_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE verification (
+  id                UUID PRIMARY KEY,
+  application_id    UUID NOT NULL REFERENCES application(id),
+  check_type        VARCHAR(30) NOT NULL,
+  result            VARCHAR(20) NOT NULL,
+  confidence        DECIMAL(4,3),
+  detail            JSONB,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE video_session (
+  id                UUID PRIMARY KEY,
+  application_id    UUID NOT NULL REFERENCES application(id),
+  stream_url        VARCHAR,
+  liveness_score    DECIMAL(4,3),
+  challenge_type    VARCHAR(50),
+  deepfake_score    DECIMAL(4,3),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_verification_app ON verification(application_id, check_type);
+~~~
+
+### Video liveness detection
+- **Challenge ngẫu nhiên:** server sinh challenge ngẫu nhiên (BLINK: nháy mắt 2 lần; HEAD_TURN: quay trái -> phải; SPEAK_NUMBER: đọc 4 số ngẫu nhiên; RANDOM: kết hợp). Client record video theo chỉ dẫn.
+- **Phân tích texture:** kiểm tra độ mịn của da, phản chiếu ánh sáng, màu sắc — video giả thường có texture không tự nhiên.
+- **Eye blink detection:** phát hiện landmark mắt, tính Eye Aspect Ratio (EAR) từ khoảng cách giữa các điểm landmark, xác định nháy mắt tự nhiên (không phải tĩnh).
+- **Depth map từ single camera:** dùng monocular depth estimation (model nhẹ) để ước lượng độ sâu, phân biệt khuôn mặt 3D vs ảnh 2D/màn hình.
+- **Điểm liveness:** ensemble các tín hiệu trên -> liveness_score (0-1). Ngưỡng pass ví dụ >= 0.9.
+
+### Deepfake detection
+- **Model:** CNN-based classifier (EfficientNet-B0 hoặc MobileNetV3) trained trên dataset FaceForensics++, Celeb-DF, DFDC. Input: sequence 16 frames (sampled đều từ video 15s). Output: real/fake probability.
+- **Inference:** chạy trên GPU (batch size 1-4), latency ~200-500 ms/video. Cần model quantization (INT8) cho production.
+- **Ensemble:** kết hợp deepfake_score với liveness_score -> final_score = 0.6 * liveness + 0.4 * (1 - deepfake). Ngưỡng auto-approve final_score >= 0.95.
+- **Model update:** retrain hàng quý với dataset mới (các kỹ thuật deepfake mới xuất hiện). Canary deploy: 5% traffic -> model mới, so sánh false positive/negative.
+
+### Hàng đợi duyệt thủ công
+- Khi final_score < 0.95 hoặc bất kỳ check nào FAIL -> application status = PENDING_REVIEW -> đẩy vào review queue.
+- Queue ưu tiên: confidence thấp nhất lên trước (cần review gấp), hồ sơ cũ hơn lên trước (FIFO trong cùng confidence).
+- Nhân viên xem ảnh/video, so sánh CCCD, quyết định APPROVE/REJECT kèm note.
+- SLA review < 30 phút (giờ hành chính), < 2 giờ (ngoài giờ). Alert nếu queue length > 100 hoặc oldest > SLA.
+
+### Lưu trữ an toàn
+- **Mã hóa:** AES-256-GCM, khóa dữ liệu (DEK) sinh ngẫu nhiên cho mỗi application, DEK được wrap bởi KEK từ KMS (AWS KMS / HashiCorp Vault). KEK rotate hàng quý.
+- **Presigned URL:** truy cập document qua presigned URL hết hạn 15 phút, chỉ cho phép GET. Không lưu plaintext URL trong DB.
+- **Access log:** mọi truy cập document (GET presigned URL, download) ghi log: user_id, action, timestamp, IP, application_id. Log gửi SIEM.
+- **Data residency:** object storage bucket ở region VN (on-prem hoặc dịch vụ có data residency tại VN). AWS hiện chưa có region tại VN; ap-southeast-1 là Singapore nên không dùng cho dữ liệu phải lưu tại VN. Không replicate cross-region.
+- **Retention:** hot storage (S3 Standard) 1 năm, cold storage (S3 Glacier) 4 năm, sau đó xoá hoặc anonymous hóa (xóa biometric data, giữ metadata tối thiểu cho audit).
+
+### Fallback và scale
+- **GPU fleet down / quá tải:** fallback sang CPU inference (ONNX Runtime / TensorRT CPU) — chậm hơn ~5x nhưng vẫn chạy được. Queue length tăng -> auto-scale Kubernetes HPA (CPU > 70% hoặc queue > 500 -> scale up GPU node group).
+- **Video upload thất bại:** client retry với exponential backoff (max 3 lần). Nếu vẫn fail -> fallback chỉ dùng ảnh (OCR + face match), status = PENDING_REVIEW (bắt buộc nhân viên duyệt).
+- **OCR fail (ảnh mờ/góc sai):** client được yêu cầu chụp lại tối đa 2 lần. Sau đó -> PENDING_REVIEW.
+
+### Giám sát
+- Số hồ sơ/ngày, auto-approve rate, review rate, reject rate.
+- Video liveness pass rate, deepfake detection false positive/negative rate.
+- GPU utilization, inference latency p99, queue length.
+- Review queue SLA (p99 < 30 phút), oldest pending age.
+- Storage cost (hot vs cold), access log anomalies.
+
+> Senior tip: video liveness là game of cat-and-mouse — deepfake công nghệ mới xuất hiện hàng tháng. Đừng tin model một lần deploy chạy mãi. Cần pipeline retrain tự động (label data từ review queue: nhân viên gán label REAL/FAKE -> dataset mới), canary deploy, và monitoring false negative rate (deepfake lọt qua) như metric quan trọng nhất. Access log biometric data là yêu cầu pháp lý (Decree 13/2023/ND-CP) — phải chứng minh được ai đã xem ảnh/video khách hàng khi nào.`,
+  followups: [
+    'Deepfake mới lọt qua model hiện tại (false negative): bạn phát hiện và cập nhật model trong bao lâu?',
+    'Khách ở vùng nông thôn có camera kém, video mờ: liveness detection xử lý thế nào?',
+    'Nhân viên duyệt sai (approve hồ sơ gian lận): quy trình audit và khắc phục ra sao?',
+    'Cần tuân thủ GDPR (xoá dữ liệu khi khách yêu cầu): bạn xoá biometric data khỏi cold storage thế nào?'
+  ],
+  related: ['sd-041']
+}
 ];
 

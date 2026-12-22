@@ -5355,6 +5355,8 @@ window.DATA_INDEX = {
     {"id":"sd-143","title":"Hệ thống log tập trung cho 200 dịch vụ: thu thập, lưu nóng/lạnh, tìm kiếm, cảnh báo, chi phí 30 ngày"},
     {"id":"sd-144","title":"Chấm điểm tín dụng cho khoản vay tiêu dùng: thu thập dữ liệu, luật + model, giải thích, audit, phản hồi dưới 5 giây"},
     {"id":"sd-145","title":"Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell"},
+    {"id":"sd-146","title":"Hệ thống trả góp (BNPL): quản lý vòng đời khoản vay — trả trước, điều chỉnh kế hoạch, xử lý nợ xấu"},
+    {"id":"sd-147","title":"Hệ thống eKYC mở tài khoản online: xác thực video thời gian thực (liveness) + chống gian lận"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
