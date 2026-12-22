@@ -9833,14 +9833,14 @@ Tool chỉ nhận thông tin nghiệp vụ cần thiết, không nhận userId:
 ~~~java
 @Tool(description = "Kiểm tra tồn kho hàng hóa theo mã đơn hàng")
 public InventoryCheckResult checkInventory(
-        @Param(description = "Mã đơn hàng cần kiểm tra") String orderId) {
+        @ToolParam(description = "Mã đơn hàng cần kiểm tra") String orderId) {
     // userId lấy từ SecurityContext, không từ tham số tool
     UserPrincipal currentUser = securityContext.getCurrentUser();
     return inventoryService.checkAccessible(currentUser, orderId);
 }
 ~~~
 
-Thuộc tính @Param chỉ được dùng để mô tả schema cho model, không được dùng để xác thực quyền.
+Thuộc tính @ToolParam chỉ được dùng để mô tả schema cho model, không được dùng để xác thực quyền.
 
 ### Kiểm tra quyền ở server
 
