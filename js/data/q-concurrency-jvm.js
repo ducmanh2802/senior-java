@@ -18759,7 +18759,7 @@ Hệ thống xử lý ảnh upload: luồng nhận ảnh từ HTTP gọi put và
   topic: 'concurrency',
   level: 'mid',
   q: 'Live-coding: viết hàm retry {{retry(fn, config)}}: gọi hàm {{fn}}, nếu ném lỗi tạm thời thì thử lại tối đa {{maxAttempts}} lần, khoảng nghỉ tăng theo công thức backoff lũy thừa (nhân 2) cộng {{jitter}} ngẫu nhiên, và chỉ retry những lỗi được định nghĩa là tạm thời (ví dụ {{IOException}}, {{SocketTimeoutException}}). Tiêm {{Clock}} và {{Sleeper}} vào để test không phải chờ thật. Nêu invariant, race, và cách test bằng nhiều thread.',
-  a: `**Tóm tắt:** Retry với exponential backoff + jitter là mô tả "thử lại sau khoảng nghỉ tăng dần": lần thứ 2 chờ khoảng baseDelay, lần thứ 3 chờ khoảng 2×baseDelay, lần thứ 4 chờ 4×baseDelay… mỗi lần cộng thêm jitter (số ngẫu nhiên nhỏ) để các request cùng thất bại không cùng densidad retry vào hệ thống đang yếu (thundering herd). Chỉ retry lỗi tạm thời (mạng gián đoạn, dịch vụ bận, timeout đối tác), không retry lỗi lập trình (lỗi tham số, không tìm thấy). {{Clock}} và {{Sleeper}} được tiêm vào để kiểm thử tức thì, không phải chờ thật hàng giây. Bất invariant: hàm fn được gọi tối đa maxAttempts lần; nếu fn thành công ở lần thứ k thì không gọi nữa; tổng thời gian chờ không vượt quá tổng các khoảng đã giới hạn.
+  a: `**Tóm tắt:** Retry với exponential backoff + jitter là mô tả "thử lại sau khoảng nghỉ tăng dần": lần thứ 2 chờ khoảng baseDelay, lần thứ 3 chờ khoảng 2×baseDelay, lần thứ 4 chờ 4×baseDelay… mỗi lần cộng thêm jitter (số ngẫu nhiên nhỏ) để các request cùng thất bại không cùng dồn retry vào hệ thống đang yếu (thundering herd). Chỉ retry lỗi tạm thời (mạng gián đoạn, dịch vụ bận, timeout đối tác), không retry lỗi lập trình (lỗi tham số, không tìm thấy). {{Clock}} và {{Sleeper}} được tiêm vào để kiểm thử tức thì, không phải chờ thật hàng giây. Bất invariant: hàm fn được gọi tối đa maxAttempts lần; nếu fn thành công ở lần thứ k thì không gọi nữa; tổng thời gian chờ không vượt quá tổng các khoảng đã giới hạn.
 
 ### Thuật ngữ cần nắm
 - **Exponential backoff**: khoảng chờ gấp đôi mỗi lần thất bại (base, 2×base, 4×base…) để không liên tục gửi yêu cầu vào hệ thống đang yếu.
@@ -18857,10 +18857,10 @@ Bất invariant: fn được gọi ít nhất 1 lần và tối đa maxAttempts 
 | Độ phù hợp test | Dễ | Cần Sleeper giả lập để test tức thì |
 
 ### Ví dụ đời thực
-Ứng dụng thanh toán gọi API xác thực thẻ của ngân hàng đối tác. Khoảng 14:00–14:05, API đối tác bị chậm, 30% yêu cầu trả timeout (SocketTimeoutException), trafic ứng dụng 2.000 req/s. Ban đầu retry ngay lập tức 3 lần không chờ → tải lên đối tác tăng gấp 4 lần, đối tác chậm hơn nữa, p99 ứng dụng từ 200 ms lên 5 giây. Sửa: retry tối đa 3 lần, baseDelay 200 ms, maxDelay 2000 ms, jitter 20%, chỉ retry SocketTimeoutException. Kết quả: tải lên đối tác giảm xuống khoảng 1.5 lần, p99 ứng dụng ổn định 800 ms (phần lớn là thời gian chờ retry), số yêu cầu thành công sau 1–2 lần retry tăng, không còn làm sập đối tác. Metric "số lần retry mỗi phút" và "tỉ lệ thành công sau lần retry thứ k" đẩy vào Prometheus để giám sát.
+Ứng dụng thanh toán gọi API xác thực thẻ của ngân hàng đối tác. Khoảng 14:00–14:05, API đối tác bị chậm, 30% yêu cầu trả timeout (SocketTimeoutException), lưu lượng ứng dụng 2.000 req/s. Ban đầu retry ngay lập tức 3 lần không chờ → tải lên đối tác tăng gấp 4 lần, đối tác chậm hơn nữa, p99 ứng dụng từ 200 ms lên 5 giây. Sửa: retry tối đa 3 lần, baseDelay 200 ms, maxDelay 2000 ms, jitter 20%, chỉ retry SocketTimeoutException. Kết quả: tải lên đối tác giảm xuống khoảng 1.5 lần, p99 ứng dụng ổn định 800 ms (phần lớn là thời gian chờ retry), số yêu cầu thành công sau 1–2 lần retry tăng, không còn làm sập đối tác. Metric "số lần retry mỗi phút" và "tỉ lệ thành công sau lần retry thứ k" đẩy vào Prometheus để giám sát.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em viết hàm retry gọi fn; khi thất bại, kiểm tra lỗi có phải lỗi tạm thời (IOException, SocketTimeoutException) qua Predicate; nếu có và chưa hết lượt, chờ theo exponential backoff: khoảng chờ bắt đầu từ baseDelay, gấp đôi mỗi lần, có trần maxDelayMillis, cộng thêm jitter ngẫu nhiên 20% để các request không cùng breakthrough vào đối tác. Nếu thành công thì trả ngay; nếu lỗi vĩnh viễn hoặc hết maxAttempts thì ném lại exception. Để test tức thì, em tiêm Clock và Sleeper thay vì gọi Thread.sleep() trực tiếp: Sleeper giả lập ghi nhận từng khoảng chờ, test chỉ ra [baseDelay, 2×baseDelay + jitter, …]. Bất invariant: fn được gọi tối đa maxAttempts lần; thành công rồi không gọi nữa. Race cần lưu ý: biến đếm phải cục bộ mỗi lần execute; metric chia sẻ phải dùng AtomicLong. Và chỉ retry thao tác idempotent hoặc có idempotency key, không thì có thể trừ tiền hai lần. Ví dụ thực: API xác thực thẻ timeout 30% trong 5 phút, retry ngẫu lập làm tải đối tác gấp 4; đổi sang backoff + jitter giúp p99 ổn định và giảm tải đối tác."
+"Em viết hàm retry gọi fn; khi thất bại, kiểm tra lỗi có phải lỗi tạm thời (IOException, SocketTimeoutException) qua Predicate; nếu có và chưa hết lượt, chờ theo exponential backoff: khoảng chờ bắt đầu từ baseDelay, gấp đôi mỗi lần, có trần maxDelayMillis, cộng thêm jitter ngẫu nhiên 20% để các request không cùng đập vào đối tác. Nếu thành công thì trả ngay; nếu lỗi vĩnh viễn hoặc hết maxAttempts thì ném lại exception. Để test tức thì, em tiêm Clock và Sleeper thay vì gọi Thread.sleep() trực tiếp: Sleeper giả lập ghi nhận từng khoảng chờ, test chỉ ra [baseDelay, 2×baseDelay + jitter, …]. Bất invariant: fn được gọi tối đa maxAttempts lần; thành công rồi không gọi nữa. Race cần lưu ý: biến đếm phải cục bộ mỗi lần execute; metric chia sẻ phải dùng AtomicLong. Và chỉ retry thao tác idempotent hoặc có idempotency key, không thì có thể trừ tiền hai lần. Ví dụ thực: API xác thực thẻ timeout 30% trong 5 phút, retry ngẫu lập làm tải đối tác gấp 4; đổi sang backoff + jitter giúp p99 ổn định và giảm tải đối tác."
 
 > Senior tip: retry không phải thuốc chữa mọi lỗi — trước khi viết retry, hãy hỏi "thao tác này idempotent không?". Nếu không (chuyển tiền, tạo đơn hàng), retry có thể gây hại nặng hơn không retry. Đồng thời hãy giới hạn tổng thời gian chờ, chứ không chỉ giới hạn số lần, nếu không luồng có thể bị treo hàng phút vì chờ lũy thừa. Ghi metric số lần retry để biết dịch vụ đối tác nào đang yếu.`,
 
@@ -18889,8 +18889,8 @@ Bất invariant: fn được gọi ít nhất 1 lần và tối đa maxAttempts 
 
 ### Mã Java (JDK thuần, không dùng khoá)
 ~~~java
-import java.time.Clock;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 record BucketState(double tokens, long lastRefillNanos) {   // bất biến: tạo rồi không đổi
 }
@@ -18899,19 +18899,19 @@ class TokenBucket {
     private final double capacity;          // số token tối đa (giới hạn burst)
     private final double tokensPerNanos;    // tốc độ bổ sung (token mỗi nan giây)
     private final AtomicReference<BucketState> state;
-    private final Clock nanoClock;          // tiêm vào để test xác định
+    private final LongSupplier nanoClock;          // tiêm vào để test xác định
 
-    TokenBucket(double capacity, double refillPerSecond, Clock nanoClock) {
+    TokenBucket(double capacity, double refillPerSecond, LongSupplier nanoClock) {
         this.capacity = capacity;
         this.tokensPerNanos = refillPerSecond / 1_000_000_000.0;
         this.nanoClock = nanoClock;
-        this.state = new AtomicReference<>(new BucketState(capacity, nanoClock.nanos()));
+        this.state = new AtomicReference<>(new BucketState(capacity, nanoClock.getAsLong()));
     }
 
     boolean tryAcquire() {
         for (;;) {                                                        // vòng lặp CAS, không khoá
             BucketState cur = state.get();
-            long now = nanoClock.nanos();
+            long now = nanoClock.getAsLong();
             long elapsed = now - cur.lastRefillNanos();
             if (elapsed < 0) {
                 elapsed = 0;                                              // đồng hồ bị lùi (NTP)
@@ -18958,21 +18958,21 @@ Bất invariant phải đúng mọi lúc: 0 ≤ tokens ≤ capacity; mỗi lần
 | Đồng hồ hệ thống bị lùi (NTP đồng bộ) | elapsed âm → tokens giảm đột ngột | elapsed = Math.max(0, now − lastRefill) |
 
 ### Cách test bằng nhiều thread (không chờ thật)
-1. **Giả lập Clock**: FakeClock cho phép điều chỉnh nanos() bằng các mốc tự chọn, không phải đợi thật.
+1. **Giả lập đồng hồ nanos**: test truyền LongSupplier giả trả về mốc nanos tự chọn, không phải đợi thật.
 2. **Hết token ngay lập tức**: capacity = 5, refill = 0; gọi {{tryAcquire()}} 5 lần → true 5 lần, lần thứ 6 trở đi → false. Số token không bao giờ âm, không bao giờ vượt 5.
 3. **Bổ sung theo thời gian**: capacity = 10, refill = 10 token/giây; đồng hồ tiến 1 000 000 000 nanos (1 giây) → có thể lấy thêm đúng 10 token (và không quá 10 vì tràn capacity).
 4. **Nhiều thread cùng gọi**: 20 thread cùng gọi {{tryAcquire()}} khi bucket đầy (capacity 5) → đúng 5 lần trả true, 15 lần trả false (tổng accepted <= capacity, không bị tạo thêm token do race CAS). Lặp 1000 lần để xác định.
-5. **Không chặn**: FakeClock không thay đổi giữa các lời gọi trừ khi test tự advance → xác định (deterministic), không dùng {{Thread.sleep}}.
+5. **Không chặn**: đồng hồ nanos giả không thay đổi giữa các lời gọi trừ khi test tự advance → xác định, không dùng {{Thread.sleep}}.
 
 ### Khi nào dùng, khi nào không
 - Dùng: giới hạn số request gửi tới API đối tác (ví dụ tối đa 50 req/s), giới hạn burst upload, bảo vệ điểm cuối khỏi bị quá tải bởi một client.
 - Không dùng: cần giới hạn theo "cửa sổ" cứng (ví dụ đúng 100 request mỗi phút bắt đầu từ giây 0) — dùng fixed-window counter; cần giới hạn trải nhiều máy — cần Redis/Lua hoặc counter tập trung, token bucket đơn máy chỉ giới hạn được mỗi máy.
 
 ### Ví dụ đời thực
-Dịch vụ gọi API ghi log của đối tác cho phép tối đa 100 request/giây và burst 200. Áp dụng TokenBucket(capacity=200, refill=100/s) trước mỗi llamada HTTP. Trong giờ cao điểm, ứng dụng sinh 1 500 request/giây cho cùng đối tác. Trước khi có rate limiter: đối tác trả 429 (Too Many Requests) cho khoảng 1 400/1 500 request, ứng dụng phải retry và làm tràn queue, p99 4 giây. Sau khi bật TokenBucket: đúng 100–200 request/giây được gửi (giữ trong quy ước đối tác), phần còn lại nhận phản hồi 429 ngay từ ứng dụng (fail fast), p99 giảm xuống 80 ms, không còn gọi vô ích đến đối tác. Metric: "số request được nhận" (accepted counter) và "số request bị chặn" (rejected counter) theo dõi bằng {{LongAdder}} vì tranh chấp cao.
+Dịch vụ gọi API ghi log của đối tác cho phép tối đa 100 request/giây và burst 200. Áp dụng TokenBucket(capacity=200, refill=100/s) trước mỗi lời gọi HTTP. Trong giờ cao điểm, ứng dụng sinh 1 500 request/giây cho cùng đối tác. Trước khi có rate limiter: đối tác trả 429 (Too Many Requests) cho khoảng 1 400/1 500 request, ứng dụng phải retry và làm tràn queue, p99 4 giây. Sau khi bật TokenBucket: đúng 100–200 request/giây được gửi (giữ trong quy ước đối tác), phần còn lại nhận phản hồi 429 ngay từ ứng dụng (fail fast), p99 giảm xuống 80 ms, không còn gọi vô ích đến đối tác. Metric: "số request được nhận" (accepted counter) và "số request bị chặn" (rejected counter) theo dõi bằng {{LongAdder}} vì tranh chấp cao.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em cài đặt token bucket không dùng khoá: trạng thái là đối tượng bất biến BucketState (số token, thời điểm bổ sung cuối) chứa trong AtomicReference. tryAcquire() đọc trạng thái hiện tại, tính số token mới = min(capacity, tokens cũ + thời gian trôi qua × tốc độ bổ sung); nếu nhỏ hơn 1 thì trả false; nếu đủ, tạo trạng thái mới (trừ 1 token, cập nhật thời điểm) và cập nhật bằng compareAndSet; CAS thất bại có nghĩa luồng khác vừa đổi trạng thái, vòng lặp đọc lại và thử lại. Bất invariant: token không vượt capacity, mỗi lần trả true trừ đúng 1 token nguyên tại, trạng thái nhất quán sau mỗi lần cập nhật. Race nếu không dùng CAS: hai thread cùng đọc số token, cả hai lấy → vượt rate. Đóng gói hai trường vào một đối tượng bất biến và CAS một tham chiếu duy nhất giải quyết. So sánh bản dùng ReentrantLock: đơn giản hơn nhưng thread bị treo khi tranh chấp; bản CAS phù hợp hơn vì tryAcquire gọi liên tục. Test: FakeClock điều chỉnh thời gian, capacity=5 thì đúng 5 lần true rồi false; 20 thread cùng gọi → đúng 5 true, 15 false, lặp nhiều lần để xác định. Dùng cho giới hạn gọi API đối tác, không dùng cho giới hạn theo cửa sổ thời gian cứng hay nhiều máy (cần Redis)."
+"Em cài đặt token bucket không khoá: trạng thái bất biến BucketState (số token, thời điểm bổ sung cuối) trong AtomicReference. tryAcquire() đọc trạng thái hiện tại, tính số token mới = min(capacity, tokens cũ + thời gian trôi qua × tốc độ bổ sung); nếu nhỏ hơn 1 thì trả false; nếu đủ, tạo trạng thái mới (trừ 1 token, cập nhật thời điểm) và cập nhật bằng compareAndSet; CAS thất bại nghĩa là luồng khác vừa đổi trạng thái, vòng lặp đọc lại và thử lại. Bất invariant: token không vượt capacity, mỗi lần trả true trừ đúng 1 token nguyên tại, trạng thái nhất quán sau mỗi cập nhật. Race nếu không dùng CAS: hai thread cùng đọc số token, cả hai lấy → vượt rate. Đóng gói hai trường vào một đối tượng bất biến và CAS một tham chiếu duy nhất giải quyết. So sánh ReentrantLock: đơn giản hơn nhưng thread bị treo khi tranh chấp; CAS phù hợp hơn vì tryAcquire gọi liên tục. Test: FakeClock, capacity=5 thì đúng 5 true rồi false; 20 thread cùng gọi → đúng 5 true, 15 false, lặp nhiều lần để xác định. Dùng cho giới hạn gọi API đối tác, không dùng cho giới hạn theo cửa sổ thời gian cứng hay nhiều máy (cần Redis)."
 
 > Senior tip: rate limiter đơn máy chỉ kiểm soát được mỗi máy; nếu hệ thống chạy nhiều pod/instances, tổng burst = capacity × số pod, có thể vượt quy ước đối tác. Nên bổ sung Semaphore hoặc counter chung (ví dụ Redis với Lua script) cho toàn hệ thống, và luôn đặt rate limiter ở cạnh client (gateway hoặc sidecar) chứ không chỉ ở server, để từ chối sớm trước khi tốn tài nguyên xử lý.`,
 
@@ -19410,7 +19410,7 @@ Checkout service p99 120 ms, allocation 1,2 GB/s, young GC 40 lần/phút. JFR a
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi dùng custom event cho business metric và ObjectAllocationSample cho allocation. Event custom kế thừa jdk.jfr.Event, có @Name/@Label/@Category và field @Label; ghi bằng commit() sau khi gán field, chỉ khi recording đang bật, và dùng @StackTrace(false) khi không cần stack. Với allocation, tôi đọc jdk.ObjectAllocationSample nhưng cộng trường weight (byte) chứ không đếm số mẫu, vì sampling chọn theo cấp phát và nhiều mẫu không đồng nghĩa nhiều byte; hotspot cho GC là byte. Ví dụ checkout: top count là Integer/String nhỏ nhưng chỉ khoảng 10% byte, còn byte[] nén response chiếm 60% byte; custom event cho thấy 0,4% lỗi ở endpoint mới. Sửa streaming nén trực tiếp và int[] cho id: allocation 1,2 xuống 300 MB/s, young GC 40 xuống 8/phút, p99 120 xuống 45 ms. Tôi cũng so timestamp tuyệt đối với GC log, không dựa vào thứ tự dòng, và không ghi PII vào event.
+Tôi dùng custom event cho business metric và ObjectAllocationSample cho allocation. Event custom kế thừa jdk.jfr.Event, có @Name/@Label/@Category và field @Label; ghi bằng commit() sau khi gán field, chỉ khi recording đang bật, và dùng @StackTrace(false) khi không cần stack. Với allocation, tôi đọc jdk.ObjectAllocationSample nhưng cộng trường weight (byte) chứ không đếm số mẫu, vì sampling chọn theo cấp phát và nhiều mẫu không đồng nghĩa nhiều byte; hotspot cho GC là byte. Ví dụ checkout: top count là Integer/String nhỏ nhưng chỉ khoảng 10% byte, còn byte[] nén response chiếm 60% byte; custom event cho thấy 0,4% lỗi ở endpoint mới. Sửa streaming nén trực tiếp và int[] cho id: allocation 1,2 xuống 300 MB/s, young GC 40 xuống 8/phút, p99 120 xuống 45 ms. Tôi cũng so timestamp tuyệt đối với GC log, không dựa vào thứ tự dòng, và không ghi PII vào event. Recording phải đang bật trước khi ghi; nếu không, commit gần như không tốn chi phí.
 
 > Senior tip: khi đọc allocation, luôn có hai con số: số mẫu và tổng weight; nếu hai cái xếp hạng khác nhau thì câu hỏi đúng là byte nào làm GC chạy, không phải class nào xuất hiện nhiều. Custom event chỉ nên thưa và có mục đích; nếu tải cao, đếm trong app rồi ghi theo đợt.`,
   follow: [
@@ -19540,7 +19540,7 @@ return result.join();
 Tổng hợp đơn hàng gọi đối tác giá A (trung bình 120 ms) rồi dự phòng B (200 ms), SLA 2 giây. Chain: A timeout 800 ms, B timeout 700 ms, mặc định cuối cùng. Bình thường A trả 120 ms; giờ cao điểm A chậm 3 giây → chain vào B, B trả 200 ms, khách nhận khoảng 1,1 giây < SLA. Số liệu: tỷ lệ fallback từ A sang B từ 0,2% lên 4% → alert phát hiện A yếu; cả A và B đều timeout khoảng 0,05% → trả mặc định "liên hệ sau". Trước khi có chain: khách chờ A hết 3 giây rồi nhận lỗi 500, tỷ lệ lỗi 500 là 1,2%. Sau khi có chain: p99 khoảng 1,1 giây, tỷ lệ lỗi 500 giảm xuống 0,05%.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế fallback chain theo mức giảm dần: đối tác chính với {{orTimeout}}, nếu chậm hoặc lỗi thì sang đối tác dự phòng, nếu dự phòng cũng chậm thì trả giá trị mặc định. Mỗi cấp có timeout riêng và tổng không được vượt SLA — ví dụ SLA 2 giây, chính 800 ms, dự phòng 700 ms, để lại 200 ms buffer gom kết quả. Quan trọng: không để fallback liên tục gọi thêm đối tác khác (cascade), vì một lần gọi của khách có thể exploding thành nhiều cuộc gọi và khó khống chế. Tôi cũng ghi log và tăng metric tại mỗi cấp, biết chính xác đối tác nào đang yếu. Nếu cả hai đều timeout, trả phản hồi giảm mức rõ ràng thay vì lỗi 500. Timeout không hủy tác vụ nền, nên tôi đồng thời hạn chế số tác vụ chạy ngầm bằng executor riêng cho từng đối tác.
+Tôi thiết kế fallback chain theo mức giảm dần: đối tác chính với {{orTimeout}}, nếu chậm hoặc lỗi thì sang đối tác dự phòng, nếu dự phòng cũng chậm thì trả giá trị mặc định. Mỗi cấp có timeout riêng và tổng không được vượt SLA — ví dụ SLA 2 giây, chính 800 ms, dự phòng 700 ms, để lại 200 ms buffer gom kết quả. Quan trọng: không để fallback liên tục gọi thêm đối tác khác (cascade), vì một lần gọi của khách có thể tách thành nhiều cuộc gọi và khó khống chế. Tôi cũng ghi log và tăng metric tại mỗi cấp, biết chính xác đối tác nào đang yếu. Nếu cả hai đều timeout, trả phản hồi giảm mức rõ ràng thay vì lỗi 500. Timeout không hủy tác vụ nền, nên tôi đồng thời hạn chế số tác vụ chạy ngầm bằng executor riêng cho từng đối tác.
 
 > Senior tip: Khi tỷ lệ fallback từ chính sang dự phòng vượt ngưỡng (ví dụ 5% trong 5 phút), hãy điều hướng phần lớn lưu lượng sang dự phòng thay vì để chain chạy kiệt quý tài nguyên trên chính.`,
   follow: [
