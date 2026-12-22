@@ -4165,7 +4165,7 @@ window.DATA_INDEX = {
     {"id":"lesson-concurrency-032","track":"concurrency","order":32,"title":"Structured concurrency: nhiều tác vụ làm một đơn vị, hủy khi có lỗi","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-concurrency-033","track":"concurrency","order":33,"title":"Semaphore và bẫy tự-khoá (self-deadlock): giữ permit rồi chờ việc con cũng xin permit","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-034","track":"concurrency","order":34,"title":"Structured concurrency: hai chính sách ShutdownOnFailure và ShutdownOnSuccess, làm trên Java 17","level":"senior","minutes":35,"ex":1},
-    {"id":"lesson-concurrency-035","track":"concurrency","order":35,"title":"Semaphore: giới hạn số tác vụ chạy song song (rate limit đồng thời gọi đối tác)","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-concurrency-035","track":"concurrency","order":35,"title":"Semaphore: bulkhead cho đối tác bên ngoài — giới hạn số lời gọi đồng thời và từ chối sớm (fail-fast)","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-036","track":"concurrency","order":36,"title":"Structured concurrency trên Java 17: ExecutorService + Future timeout, hủy các tác vụ còn lại khi một tác vụ lỗi","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-037","track":"concurrency","order":37,"title":"Rate limiting theo client (per-client) với Semaphore","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-038","track":"concurrency","order":38,"title":"Structured concurrency cho aggregator: thu gom thành công và thất bại","level":"senior","minutes":35,"ex":1},

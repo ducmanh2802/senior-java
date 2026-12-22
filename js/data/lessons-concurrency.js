@@ -9264,98 +9264,314 @@ Lỗi hay gặp:
   related: ['concurrency-004', 'concurrency-013', 'concurrency-030'],
   tags: ['structured concurrency', 'ShutdownOnSuccess', 'first-success', 'CompletionService', 'cancel', 'deadline'],
 }
-,
-  {
+,  {
     id: 'lesson-concurrency-035',
     track: 'concurrency',
     order: 35,
-    title: 'Semaphore: giới hạn số tác vụ chạy song song (rate limit đồng thời gọi đối tác)',
+    title: 'Semaphore: bulkhead cho đối tác bên ngoài — giới hạn số lời gọi đồng thời và từ chối sớm (fail-fast)',
     level: 'senior',
-    minutes: 30,
+    minutes: 35,
     goals: [
-      'Hiểu Semaphore là bộ đếm giấy phép (permit) giới hạn số luồng truy cập đồng thời',
-      'Dùng Semaphore để giới hạn tối đa 20 request song song gọi đối tác',
-      'Dùng CountDownLatch để chờ nhóm tác vụ hoàn thành',
-      'Tránh permit leak bằng try/finally release',
+      'Phân biệt bulkhead (giới hạn số lời gọi đang chạy tới một đối tác) với rate limit theo thời gian, và với bài lesson-concurrency-022 về Semaphore cơ bản',
+      'Dùng tryAcquire(timeout) để fail-fast khi đối tác đầy: trả 503 ngay thay để thread chờ',
+      'Đếm số request bị từ chối (rejected) và theo dõi availablePermits để phát hiện permit rò',
+      'Giữ đúng release() trong finally của phần đã lấy permit, tránh over-release và rò permit',
     ],
     body: `### Tóm tắt
-Semaphore (bộ đếm giấy phép) là một biến đếm nguyên chạy trên nhiều luồng: acquire() lấy một giấy phép (permit) và chờ nếu đã hết, release() trả lại. Dùng Semaphore để giới hạn số tác vụ chạy song song, ví dụ tối đa 20 request đồng thời gọi service đối tác. Kết hợp CountDownLatch (một "cái chốt đếm ngược") để chờ cả nhóm tác vụ hoàn thành.
+Bulkhead (ngăn cách buồng) là kỹ thuật dùng một Semaphore riêng cho từng đối tác để giới hạn số lời gọi đang chạy đồng thời (in-flight) tới đối tác đó. Bài này dạy góc fail-fast: khi đã hết permit, client trả 503 ngay thay vì để thread chờ; đếm số request bị từ chối và theo dõi availablePermits để phát hiện permit rò. Bài lesson-concurrency-022 mới dạy Semaphore ở mức cơ bản (acquire() chờ, release() trong finally); bài 022 cho biết cách giới hạn, bài này nói khi nào không chờ và làm sao biết bị từ chối.
 
-### Vì sao cần
-Nếu bạn gửi 500 request tới đối tác cùng lúc mà không giới hạn, đối tác có thể: trả về lỗi 429 Too Many Requests, timeout vì quá tải, hoặc làm cạn connection pool (bể kết nối) của chính bạn. Giới hạn concurrency giúp bảo vệ cả hai phía: bạn không tạo quá nhiều kết nối, đối tác không bị nhận quá nhiều request cùng lúc.
+### Vì sao cần: chờ có thể làm chết cả hệ thống
+Giả sử server của bạn xử lý mỗi request bằng một thread (thread-per-request), thread pool 200. Mỗi request gọi payment gateway, mà gateway chỉ chịu 20 kết nối đồng thời và p99 400ms.
+Nếu dùng acquire() chờ như bài 022: khi 20 thread đang gọi, 180 thread còn lại rơi vào acquire() và treo cho tới khi có permit nhả. Thread là tài nguyên đắt (mỗi thread vài chục MB stack, và hệ thống có hạn mức thread). 180 thread bị chờ không làm việc nhưng chiếm slot của pool; nếu nhiều đối tác đều chờ cùng lúc, cả 200 thread có thể bị chờ → server không xử lý được request nào, dù phần lớn request có thể trả 503 ngay. Đó là hiện tượng chờ biến overload của đối tác thành overload của chính bạn.
+Bulkhead (bulkhead là vách ngăn giữa các buồng tàu để nước một buồng không tràn sang các buồng khác) cô lập phần "gọi đối tác" khỏi phần "xử lý request". Fail-fast: khi đầy, trả 503 ngay (kèm Retry-After nếu có), client hoặc gateway quyết định retry/backoff; thread không bị chờ.
+Lưu ý: bulkhead không tăng throughput. Với p99 400ms và 20 permit, theo công thức Little (L = λ × W, với L là số request đang có trong hệ thống, λ là lượng request tới mỗi giây, W là thời gian trung bình mỗi request), throughput tối đa khoảng 20 / 0,4s = 50 request/giây. Nếu client gửi 500 request/giây thì phần lớn sẽ bị từ chối; điều đó đúng và tốt hơn là 500 request đều chờ, p99 nhảy lên hàng giây và thread pool cạn.
 
-### Hoạt động (từng bước)
-1. Tạo Semaphore với số permit = capacity thật của đối tác, ví dụ new Semaphore(20).
-2. Mỗi tác vụ trước khi gọi đối tác phải sem.acquire(). Nếu 20 permit đã bị lấy hết, tác vụ đó bị "treo" chờ cho tới khi có tác vụ khác release().
-3. Sau khi gọi xong (kể cả khi lỗi), sem.release() trong khối finally để trả permit.
-4. Dùng CountDownLatch(n) với n = số tác vụ; mỗi tác vụ gọi latch.countDown() khi xong; luồng chính gọi latch.await() để chờ toàn bộ.
+### Bulkhead, permit, acquire, release — từ gốc
+- Thread (luồng) là một đường thực thi riêng trong chương trình; CPU chia thời gian cho nhiều luồng. Thread pool là nhóm thread được tạo sẵn và tái sử dụng để không tạo thread cho mỗi request.
+- Semaphore (phép thoát/giấy phép) là một biến đếm nguyên. new Semaphore(20) tạo 20 giấy phép (permit). acquire() xin 1 giấy phép: còn thì giảm còn 19 và đi tiếp; không còn thì chờ. release() trả 1 giấy phép, có thể đánh thức một thread đang chờ. Semaphore không gắn với thread: thread A xin, thread B trả (khác ReentrantLock).
+- tryAcquire(timeout, unit) là phiên bản không chờ vô hạn: thử xin, chờ tối đa timeout, rồi trả true (đã xin) hoặc false (đến hạn vẫn không có). tryAcquire() không tham số là thử ngay, trả false nếu không có.
+- availablePermits() trả số giấy phép còn lại, chỉ dùng để giám sát vì giá trị có thể thay đổi ngay sau đó. getQueueLength() (nếu cần) trả số thread đang chờ, nhưng là giá trị xấp xỉ và chỉ có nghĩa rõ với semaphore fair.
+- Bulkhead là một Semaphore riêng cho một đối tác (hoặc một nhóm đối tác). Mỗi đối tác có vách riêng: payment chậm không làm chậm email.
+- Load shedding là bỏ bớt tải bằng cách từ chối request sớm (503) thay vì xếp hàng; fail-fast là cách triển khai phổ biến.
+- 429 Too Many Requests là mã HTTP server trả khi client vượt giới hạn tải; 503 Service Unavailable là server tạm không xử lý được (thường dùng khi mình chủ động từ chối). Client thường có Retry-After.
+- p99 là thời gian mà 99% request đã xong hoặc nhanh hơn; chỉ 1% request chậm hơn.
+- Connection pool (bể kết nối) là nhóm kết nối HTTP/DB được tái sử dụng; nếu cạn, request phải chờ hoặc lỗi. Bulkhead ở client không thay thế connection pool; cả hai cùng cần giới hạn.
+
+### Hoạt động từng bước
+1. Chọn capacity = số kết nối/req đồng thời thật của đối tác (hoặc mức bạn chấp nhận bảo vệ). Đừng đoán; lấy từ tài liệu partner hoặc từ p99 và throughput quan sát. Ví dụ capacity 20.
+2. Tạo Semaphore(capacity) một lần trong PartnerClient, không tạo trong mỗi request, vì tạo semaphore mới là mất giới hạn.
+3. Trước khi gọi partner, dùng permits.tryAcquire(100, TimeUnit.MILLISECONDS). Timeout 100ms là chờ tối đa bao lâu trước khi từ chối: đủ ngắn để thread không treo lâu, đủ dài để xử lý nhiễu ngắn. Nếu false: rejected.incrementAndGet(); ném lỗi kiểu 503 (hoặc trả 503 ở tầng controller). KHÔNG release().
+4. Nếu true: trong try { gọi partner } finally { permits.release(); }. release() nằm trong finally của khối ĐÃ GIỮ permit, không bao gồm tryAcquire. Đây là chỗ nhiều người sai: nếu put tryAcquire trong cùng try/finally và release luôn, thì khi tryAcquire ném InterruptedException (hoặc trả false mà vẫn release) permit bị trả khi chưa lấy → over-release, số permit phình lên, giới hạn mất tác dụng.
+5. Đo rejected() (AtomicLong) để giám sát; nếu rejected tăng vọt và availablePermits thấp thì partner hoặc capacity không phù hợp, cần backoff/retry ở tầng trên, không phải tăng capacity mù quáng.
+6. Theo dõi availablePermits và rejected rate. availablePermits về 0 liên tục và không phục hồi sau khi request cũ xong là dấu hiệu permit rò (leak) hoặc call treo. Nếu call() có thể treo vô hạn (không có timeout HTTP), finally chưa chạy → permit rò. Vì vậy mỗi lời gọi partner phải có connect/read timeout; bulkhead chỉ an toàn khi đoạn được bảo vệ luôn kết thúc hoặc throw.
+7. Nếu dùng thread pool, giữ thread pool riêng cho từng đối tác hoặc dùng bulkhead cùng pool vừa đủ; đừng để 200 thread chờ trong acquire. Fail-fast giúp thread pool không bị chiếm bởi việc chờ.
+
+### Ví dụ: PartnerClient có fail-fast
+~~~java
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+class PartnerClient {
+    private final Semaphore permits;
+    private final AtomicLong rejected = new AtomicLong();
+
+    PartnerClient(int capacity) {
+        this.permits = new Semaphore(capacity);
+    }
+
+    int call(String request) throws Exception {
+        // 1. Thử xin trong tối đa 100ms; false = đầy, từ chối ngay
+        if (!permits.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+            rejected.incrementAndGet();
+            throw new IllegalStateException("partner đầy, từ chối (503)");
+        }
+        // 2. Chỉ khi đã xin được mới vào try/finally để trả permit
+        try {
+            if ("boom".equals(request)) throw new java.io.IOException("partner lỗi");
+            if (request.startsWith("sleep-")) Thread.sleep(Long.parseLong(request.substring(6)));
+            return 200;
+        } finally {
+            permits.release();   // trả permit kể cả khi partner ném lỗi
+        }
+    }
+
+    long rejected() { return rejected.get(); }
+    int available() { return permits.availablePermits(); }
+}
+~~~
+Đọc theo thứ tự: tryAcquire trả false thì chỉ tăng counter và ném, không release; tryAcquire true thì try/finally đảm bảo release dù "boom" ném IOException. Nếu partner treo (không trả, không throw) thì finally chưa chạy; vì vậy "sleep-" trong ví dụ chỉ để tái hiện, thực tế phải có timeout HTTP.
+
+### So sánh với lesson-concurrency-022
+| | Bài 022 (cơ bản) | Bài 035 (bulkhead fail-fast) |
+|---|---|---|
+| Cách lấy permit | acquire() chờ đến khi còn permit | tryAcquire(timeout) có hạn |
+| Khi đầy | thread bị treo | trả 503 ngay, đếm rejected |
+| Mục tiêu | giới hạn số request đồng thời | giới hạn, bảo vệ thread pool, làm overload rõ ràng |
+| Giám sát | ít | rejected rate, availablePermits, queue length |
+| Phù hợp | đối tác nhanh, chờ vẫn rẻ | partner chậm/bão hòa, thread pool dễ cạn |
+Bài 022 vẫn đúng khi chờ là chấp nhận được (tác vụ nền, batch, hoặc queue chờ cố ý). Bài 035 phù hợp khi request người dùng đang chờ và thread là khan hiếm.
 
 ~~~flow
-title: Semaphore: acquire → gọi đối tác → release
+title: Bulkhead: tryAcquire rồi release
 dir: TB
-task[Tác vụ] -> acq{acquire(): còn permit?}
-acq -> call[Gọi đối tác]: có
-acq -> wait[Chờ permit]: không
-wait -> acq
+req[Request den] -> sem{Semaphore(20)}
+sem -> acq{tryAcquire 100ms?}
+acq -> call[Goi partner]: co
+acq -> rej[Tang rejected + tra 503]: khong
 call -> rel{release() trong finally}
-rel -> done[Xong]
+rel -> ok[Tra ket qua]
+rej -> ok
 ~~~
 
-### Ví dụ
-~~~java
-Semaphore sem = new Semaphore(20);
-ExecutorService pool = Executors.newFixedThreadPool(40);
-CountDownLatch latch = new CountDownLatch(n);
-for (int i = 0; i < n; i++) {
-  pool.submit(() -> {
-    boolean acquired = false;          // đánh dấu đã lấy được permit chưa
-    try {
-      sem.acquire();                   // chờ nếu hết permit
-      acquired = true;
-      callPartner();                   // gọi service đối tác
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt(); // khôi phục cờ interrupt
-    } finally {
-      if (acquired) sem.release();     // CHỈ release nếu đã acquire, tránh over-release
-      latch.countDown();
-    }
-  });
-}
-latch.await();                         // chờ cả nhóm xong
-pool.shutdown();
+~~~seq
+title: capacity 2, thread 3 bi tu choi
+actors: A | B | C | Partner
+A -> Partner: goi 1, acquire permit
+B -> Partner: goi 2, acquire permit
+C -> Partner: goi 3, tryAcquire 100ms
+Partner --> A: phan hoi 200
+A --> C: release permit
+C -> C: tu choi va tra 503
 ~~~
 
 ### Lỗi hay gặp
-- Quên release trong finally → permit leak (rò giấy phép): sau một thời gian không còn permit, mọi tác vụ treo vĩnh viễn.
-- Over-release: release cả khi acquire() ném InterruptedException (chưa lấy được permit) → số permit phình lên vượt quá giới hạn, mất tác dụng chặn. Cách đúng: chỉ release khi đã acquire thành công (dùng cờ acquired).
-- acquire không xử lý InterruptedException → không thể hủy tác vụ khi shutdown.
-- Đặt permit quá cao so với capacity thật của đối tác → vẫn quá tải; quá thấp → throughput thấp.
+- Release cả khi tryAcquire false hoặc ném lỗi → over-release: availablePermits vượt capacity, hai request cùng lúc vào partner vượt giới hạn thật. Cách đúng: release chỉ trong finally của phần đã acquire.
+- Quên release khi call ném lỗi ngoài try/finally → permit rò; sau vài nghìn request availablePermits về 0 và không bao giờ tăng.
+- Không có timeout HTTP: partner treo, thread giữ permit mãi, finally không chạy → rò ngầm (trông như partner chậm nhưng thực tế là rò).
+- Dùng Semaphore để bảo vệ dữ liệu (mutual exclusion): sai công cụ; Semaphore không gắn thread, không bảo đảm thứ tự, dùng ReentrantLock/synchronized.
+- Tạo Semaphore trong mỗi request: mỗi request có bộ đếm riêng, không giới hạn được. Tạo một lần per client.
+- Đặt capacity quá cao (ví dụ 1000) khi partner chỉ chịu 20: bulkhead không bảo vệ được partner. Quá thấp (1) khi partner chịu 200: throughput tụt.
+- Coi rejected là lỗi của partner: rejected là tự ý từ chối của bạn; 429 từ partner là chuyện khác (partner từ chối bạn). Cần phân biệt metric.
+- Dùng semaphore unfair rồi kỳ vọng FIFO: mặc định unfair có thể chen ngang; cần new Semaphore(n, true) nếu cần chống starvation, đánh đổi throughput.
 
 ### Ví dụ đời thực
-Service thanh toán gọi ngân hàng đối tác. Ngân hàng chỉ chịu 20 kết nối đồng thời. Đặt Semaphore(20); 500 giao dịch xếp hàng qua 20 permit, mỗi giao dịch sau khi gọi xong release. Kết quả: không có request nào bị 429, p99 ổn định, connection pool không cạn.
+Service đặt hàng gọi payment gateway. Gateway cho 20 kết nối đồng thời, p99 400ms. Trước khi có bulkhead, server dùng thread pool 200 và gọi không giới hạn; 500 request/giây dồn vào gateway. Theo Little: 20/0,4s = 50 req/giây là trần, nên phần lớn request bị xếp lại/timeout; p99 nhảy từ 400ms lên khoảng 8s, nhiều thread trong pool rơi vào trạng thái chờ, và gateway thấy 429 ở một phần request.
+Sau khi thêm bulkhead capacity 20 + tryAcquire(100ms): request tới khi đã hết permit được trả 503 trong khoảng 100ms và tăng rejected; thread không bị treo. Kết quả đo sau 10 phút: throughput thành công khoảng 50 req/giây (bằng trần của gateway, không hơn được), p99 của request thành công khoảng 450ms, 503 chiếm phần lớn request nhưng mỗi cái trả rất nhanh, pool 200 thread không có thread nào chờ trong gateway, gateway 429 gần như 0 vì không bị dồn. Ứng dụng vẫn đỏ về lượng request thành công, nhưng hệ thống không tự sập và overload được nhìn thấy rõ qua metric rejected. Cách làm tiếp: giới hạn ở phía gateway/edge, backoff jitter, giảm tải upstream, hoặc nâng capacity gateway nếu thật sự cần.
 
 ### Trả lời mẫu khi phỏng vấn
-Semaphore là bộ đếm permit giới hạn số tác vụ chạy song song. acquire() chờ nếu hết permit, release() trả lại trong finally. Lưu ý chỉ release khi đã acquire thành công để tránh over-release, và xử lý InterruptedException. Kết hợp CountDownLatch để chờ cả nhóm. Đặt permit bằng đúng capacity của đối tác.
+"Khi cần giới hạn số lời gọi đồng thời tới một đối tác bên ngoài, tôi dùng Semaphore làm bulkhead, capacity bằng trần kết nối/đồng thời của đối tác. Khác với acquire chờ, tôi dùng tryAcquire với timeout ngắn; khi đầy tôi từ chối sớm (503) và đếm số request bị từ chối, để thread không bị treo và thread pool không bị chiếm. release() nằm trong finally của phần đã lấy permit, không bao gồm lần tryAcquire, để tránh over-release. Tôi cũng đặt timeout cho cuộc gọi partner, vì nếu call treo thì finally chưa chạy và permit rò. Tôi giám sát availablePermits và rejected rate: available giảm đều và không phục hồi là dấu hiệu rò; rejected tăng vọt là dấu hiệu partner đầy hoặc capacity chưa phù hợp. Bulkhead không tăng throughput; theo Little, 20 permit với p99 400ms chỉ cho khoảng 50 request/giây, nên nếu cần nhiều hơn phải nâng capacity hoặc giảm latency, không phải tăng permit vô hạn."
 
-> Senior tip: đặt permit = capacity thực sự của đối tác; theo dõi số permit khả dụng bằng metric để phát hiện rò permit sớm.`,
+> Senior tip: bulkhead chỉ có giá trị khi đoạn được bảo vệ luôn kết thúc (timeout HTTP) và khi bạn đo rejected rate; nếu không timeout, permit rò và bulkhead tự khoá hệ thống sau vài nghìn request.`,
     exercises: [
       {
-        title: 'Giới hạn song song bằng Semaphore',
-        prompt: `Viết hàm runLimited(n, maxConcurrent) trả về số lượng tác vụ đã chạy đồng thời tối đa quan sát được.`,
-        starter: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    // TODO\n    return 0;\n  }\n  public static void main(String[] args) throws Exception {\n    System.out.println(runLimited(50, 5));\n  }\n}',
-        tests: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    java.util.concurrent.Semaphore sem = new java.util.concurrent.Semaphore(maxConcurrent);\n    java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(n);\n    java.util.concurrent.atomic.AtomicInteger max = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.atomic.AtomicInteger cur = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(10);\n    for (int i=0;i<n;i++){\n      pool.submit(() -> {\n        boolean acquired = false;\n        try { sem.acquire(); acquired = true; cur.incrementAndGet(); max.updateAndGet(v -> Math.max(v, cur.get())); Thread.sleep(5); }\n        catch (InterruptedException e){ Thread.currentThread().interrupt(); }\n        finally { cur.decrementAndGet(); if (acquired) sem.release(); latch.countDown(); }\n      });\n    }\n    latch.await();\n    pool.shutdown();\n    return max.get();\n  }\n  public static void main(String[] args) throws Exception {\n    int r1 = runLimited(50,5);\n    int r2 = runLimited(50,1);\n    int r3 = runLimited(50,10);\n    int p = 0;\n    if (r1<=5 && r1>1) { p++; System.out.println("PASS limit-5"); } else System.out.println("FAIL limit-5: " + r1);\n    if (r2==1) { p++; System.out.println("PASS limit-1-serial"); } else System.out.println("FAIL limit-1-serial: " + r2);\n    if (r3<=10 && r3>1) { p++; System.out.println("PASS limit-10"); } else System.out.println("FAIL limit-10: " + r3);\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
-        reference: 'public class Main {\n  public static int runLimited(int n, int maxConcurrent) throws Exception {\n    java.util.concurrent.Semaphore sem = new java.util.concurrent.Semaphore(maxConcurrent);\n    java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(n);\n    java.util.concurrent.atomic.AtomicInteger max = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.atomic.AtomicInteger cur = new java.util.concurrent.atomic.AtomicInteger(0);\n    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(10);\n    for (int i=0;i<n;i++){\n      pool.submit(() -> {\n        boolean acquired = false;\n        try { sem.acquire(); acquired = true; cur.incrementAndGet(); max.updateAndGet(v -> Math.max(v, cur.get())); Thread.sleep(5); }\n        catch (InterruptedException e){ Thread.currentThread().interrupt(); }\n        finally { cur.decrementAndGet(); if (acquired) sem.release(); latch.countDown(); }\n      });\n    }\n    latch.await();\n    pool.shutdown();\n    return max.get();\n  }\n  public static void main(String[] args) throws Exception {\n    int r1 = runLimited(50,5);\n    int r2 = runLimited(50,1);\n    int r3 = runLimited(50,10);\n    int p = 0;\n    if (r1<=5 && r1>1) { p++; System.out.println("PASS limit-5"); } else System.out.println("FAIL limit-5: " + r1);\n    if (r2==1) { p++; System.out.println("PASS limit-1-serial"); } else System.out.println("FAIL limit-1-serial: " + r2);\n    if (r3<=10 && r3>1) { p++; System.out.println("PASS limit-10"); } else System.out.println("FAIL limit-10: " + r3);\n    System.out.println("RESULT " + p + "/3");\n  }\n}',
-        hints: ['Semaphore(maxConcurrent)', 'CountDownLatch(n)', 'release trong finally'],
-        explain: 'Giới hạn concurrency bằng Semaphore.',
+        title: 'PartnerClient bulkhead fail-fast (tryAcquire, rejected, release)',
+        prompt: `Viết class {{PartnerClient}} gọi đối tác với bulkhead fail-fast. Yêu cầu:
+- Constructor {{PartnerClient(int capacity)}}: tạo {{Semaphore(capacity)}} một lần.
+- {{int call(String request) throws Exception}}: thử {{permits.tryAcquire(100, TimeUnit.MILLISECONDS)}}. Nếu false: tăng {{rejected}} rồi ném {{IllegalStateException}}. Nếu true: trong {{try}} gọi partner rồi trong {{finally}} gọi {{permits.release()}}.
+- Gọi partner giả lập: request "boom" ném {{java.io.IOException}}; request "sleep-N" nghỉ N ms rồi trả 200; request khác trả 200.
+- {{long rejected()}} trả số lần từ chối; {{int available()}} trả số permit còn lại.
+Ràng buộc: không dùng {{acquire()}} blocking; không release khi chưa xin được.`,
+        starter: `import java.util.concurrent.Semaphore;
+
+class PartnerClient {
+    private final Semaphore permits;
+
+    PartnerClient(int capacity) {
+        this.permits = new Semaphore(capacity);
+    }
+
+    int call(String request) throws Exception {
+        throw new UnsupportedOperationException("TODO: tryAcquire(100ms) + release trong finally");
+    }
+
+    long rejected() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int available() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void pause(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+    static void join(Thread t, long ms) { try { t.join(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); } }
+    static int call(PartnerClient c, String req) { try { return c.call(req); } catch (Exception e) { throw new AssertionError("call(" + req + "): " + e); } }
+    static boolean callThrows(PartnerClient c, String req) { try { c.call(req); return false; } catch (Exception e) { return true; } }
+    static void awaitAvailable(PartnerClient c, int expected, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) { if (c.available() == expected) return; pause(5); }
+        throw new AssertionError("available()=" + c.available() + ", mong " + expected + " sau " + timeoutMs + "ms");
+    }
+    static void expectRejected(PartnerClient c, String req) {
+        AtomicBoolean ok = new AtomicBoolean();
+        Thread t = new Thread(() -> { try { c.call(req); ok.set(true); } catch (Exception e) { /* mong doi */ } });
+        t.setDaemon(true);
+        t.start();
+        join(t, 1500);
+        if (t.isAlive()) throw new AssertionError("call(" + req + ") chua tra sau 1.5s khi partner ban (nen dung tryAcquire timeout)");
+        if (ok.get()) throw new AssertionError("call(" + req + ") khong nen thanh cong khi partner ban");
+    }
+    public static void main(String[] args) throws Exception {
+        check("capacity 1: request thu 2 bi tu choi khi partner dang bận", () -> {
+            PartnerClient c = new PartnerClient(1);
+            Thread a = new Thread(() -> { try { c.call("sleep-1000"); } catch (Exception e) { throw new RuntimeException(e); } });
+            a.setDaemon(true);
+            a.start();
+            try {
+                awaitAvailable(c, 0, 2000);
+                expectRejected(c, "fast");
+                if (c.rejected() != 1) throw new AssertionError("rejected=" + c.rejected() + ", mong 1");
+                join(a, 3000);
+                if (a.isAlive()) throw new AssertionError("thread A chua xong");
+                awaitAvailable(c, 1, 2000);
+                if (c.available() != 1) throw new AssertionError("available=" + c.available() + ", mong 1 (over-release?)");
+            } finally { a.interrupt(); }
+        });
+        check("capacity 2: request thu 3 bi tu choi, permit tra lai dung 2", () -> {
+            PartnerClient c = new PartnerClient(2);
+            Thread a = new Thread(() -> { try { c.call("sleep-1000"); } catch (Exception e) { throw new RuntimeException(e); } });
+            Thread b = new Thread(() -> { try { c.call("sleep-1000"); } catch (Exception e) { throw new RuntimeException(e); } });
+            a.setDaemon(true); b.setDaemon(true);
+            a.start(); b.start();
+            try {
+                awaitAvailable(c, 0, 2000);
+                expectRejected(c, "fast");
+                expectRejected(c, "fast");
+                if (c.rejected() != 2) throw new AssertionError("rejected=" + c.rejected() + ", mong 2");
+                join(a, 3000); join(b, 3000);
+                if (a.isAlive() || b.isAlive()) throw new AssertionError("thread A/B chua xong");
+                awaitAvailable(c, 2, 2000);
+                if (c.available() != 2) throw new AssertionError("available=" + c.available() + ", mong 2 (over-release?)");
+            } finally { a.interrupt(); b.interrupt(); }
+        });
+        check("partner loi: permit tra lai, khong tinh rejected", () -> {
+            PartnerClient c = new PartnerClient(2);
+            if (!callThrows(c, "boom")) throw new AssertionError("boom phải ném lỗi");
+            if (c.rejected() != 0) throw new AssertionError("rejected=" + c.rejected() + ", mong 0 (partner loi khong phai tu choi)");
+            if (c.available() != 2) throw new AssertionError("available=" + c.available() + ", mong 2");
+            if (call(c, "ok") != 200) throw new AssertionError("call thanh cong phai tra 200");
+        });
+        check("nhieu tu choi khon gioi permit", () -> {
+            PartnerClient c = new PartnerClient(2);
+            Thread a = new Thread(() -> { try { c.call("sleep-1200"); } catch (Exception e) { throw new RuntimeException(e); } });
+            Thread b = new Thread(() -> { try { c.call("sleep-1200"); } catch (Exception e) { throw new RuntimeException(e); } });
+            a.setDaemon(true); b.setDaemon(true);
+            a.start(); b.start();
+            try {
+                awaitAvailable(c, 0, 2000);
+                for (int i = 0; i < 5; i++) expectRejected(c, "fast");
+                if (c.rejected() != 5) throw new AssertionError("rejected=" + c.rejected() + ", mong 5");
+                join(a, 3000); join(b, 3000);
+                if (a.isAlive() || b.isAlive()) throw new AssertionError("thread A/B chua xong");
+                awaitAvailable(c, 2, 2000);
+                if (c.available() != 2) throw new AssertionError("available=" + c.available() + ", mong 2 (over-release?)");
+                if (call(c, "ok") != 200) throw new AssertionError("call sau khi phuc hoi phai thanh cong");
+            } finally { a.interrupt(); b.interrupt(); }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+class PartnerClient {
+    private final Semaphore permits;
+    private final AtomicLong rejected = new AtomicLong();
+
+    PartnerClient(int capacity) {
+        this.permits = new Semaphore(capacity);
+    }
+
+    int call(String request) throws Exception {
+        if (!permits.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+            rejected.incrementAndGet();
+            throw new IllegalStateException("partner day, tu choi 503");
+        }
+        try {
+            if ("boom".equals(request)) throw new java.io.IOException("partner loi");
+            if (request.startsWith("sleep-")) Thread.sleep(Long.parseLong(request.substring(6)));
+            return 200;
+        } finally {
+            permits.release();
+        }
+    }
+
+    long rejected() { return rejected.get(); }
+    int available() { return permits.availablePermits(); }
+}`,
+        hints: [
+          'Tạo Semaphore(capacity) trong constructor, không tạo lại mỗi request.',
+          'Dùng tryAcquire(100, TimeUnit.MILLISECONDS); nếu false thì tăng rejected và ném, KHÔNG release.',
+          'Chỉ khi tryAcquire true thì mới vào try/finally và release(); trả availablePermits() bằng available().',
+        ],
+        explain: `### Tóm tắt
+Bài tập này luyện đúng góc bulkhead fail-fast: xin permit có hạn, khi đầy thì từ chối và đếm, chỉ release khi đã xin được và luôn trong finally.
+
+### Vì sao làm
+Nếu dùng acquire() blocking, thread thứ ba sẽ treo khi partner bận; thread pool có thể cạn và request người dùng chờ vô thời hạn. Fail-fast trả 503 nhanh, đếm rejected để giám sát, và giữ availablePermits đúng capacity (không over-release, không rò).
+
+### Các bước
+1. Tạo Semaphore(capacity) một lần trong constructor.
+2. call(): tryAcquire(100ms). false → rejected.incrementAndGet() và ném IllegalStateException. true → try { gọi partner } finally { release() }.
+3. partner giả lập: "boom" ném IOException, "sleep-N" nghỉ N ms, khác trả 200.
+4. rejected() trả AtomicLong; available() trả availablePermits().
+
+### Lỗi hay gặp
+- Đưa tryAcquire vào cùng try/finally với release → khi tryAcquire false/ném lỗi vẫn release → over-release, available vượt capacity.
+- Quên release khi partner ném lỗi → rò permit, các request sau bị từ chối mãi.
+- Dùng acquire() blocking → test "bị từ chối" sẽ treo thay vì trả false.
+- Tăng rejected cả khi partner lỗi → sai metric; partner lỗi không phải client từ chối.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tạo Semaphore(capacity) một lần, rồi tryAcquire với timeout 100ms. Nếu false, tăng rejected và ném lỗi 503 mà không release. Nếu true, gọi partner trong try và release trong finally. available() trả availablePermits để giám sát; rejected() đếm request bị từ chối. Điểm then chốt là release chỉ thuộc khối đã xin được permit, và partner phải có timeout để không treo và rò permit."
+
+> Senior tip: test cố định bằng cách giữ permit (thread sleep-1000) rồi gọi request thứ hai với timeout ngắn; sau đó kiểm tra available() quay về đúng capacity, không chỉ kiểm tra rejected.`,
       },
     ],
     check: [
-      { q: 'Semaphore acquire() làm gì?', options: ['Tạo thread', 'Lấy permit, chờ nếu hết', 'Hủy task', 'Đóng pool'], answer: 1, explain: 'acquire lấy permit, chờ nếu hết.' },
-      { q: 'Vì sao release trong finally?', options: ['Nhanh hơn', 'Tránh permit leak', 'Để log', 'Không cần'], answer: 1, explain: 'Tránh leak.' },
+      { q: 'tryAcquire(100ms) trả false nghĩa gì?', options: ['Đã xin được permit và đang gọi partner', 'Chưa xin được permit trong 100ms nên nên từ chối request', 'Partner đã lỗi vĩnh viễn', 'Semaphore đã hết permit vĩnh viễn'], answer: 1, explain: 'false chỉ có nghĩa là trong 100ms không lấy được permit; request nên bị từ chối (503) và tăng rejected, không release.' },
+      { q: 'Vì sao không được release() khi tryAcquire() trả false?', options: ['Vì release sẽ chờ thread khác', 'Vì permit chưa bị lấy, release làm permit vượt capacity (over-release)', 'Vì release chỉ dùng được khi partner lỗi', 'Vì release làm semaphore fair'], answer: 1, explain: 'release tăng bộ đếm; permit chưa bị giảm thì bộ đếm vượt capacity, giới hạn mất tác dụng và hai request có thể vào partner cùng lúc.' },
+      { q: 'Cách nào phát hiện permit rò (leak)?', options: ['availablePermits luôn bằng capacity', 'rejected luôn bằng 0', 'availablePermits giảm dần và không phục hồi sau khi request cũ đã xong', 'getQueueLength() luôn bằng 0'], answer: 2, explain: 'Permit rò nghĩa là không ai release; availablePermits tụt về 0 và không tăng lại sau khi request cũ kết thúc, dù partner vẫn sẵn sàng.' },
+      { q: 'Bulkhead giới hạn gì khác rate limit theo thời gian?', options: ['Số request đang chạy đồng thời (in-flight), không phải số request trên một khoảng thời gian', 'Số request trên mỗi giây', 'Số thread trong pool', 'Số connection trong pool'], answer: 0, explain: 'Bulkhead là concurrency limit (số request đang chạy); rate limit theo thời gian (token bucket, request/giây) giới hạn lượng request trong cửa sổ thời gian.' },
     ],
     related: ['concurrency-004', 'concurrency-013'],
-    tags: ['semaphore', 'rate limit', 'concurrency'],
+    tags: ['semaphore', 'bulkhead', 'fail-fast', 'rate limit', 'concurrency'],
   },
+
   {
     id: 'lesson-concurrency-036',
     track: 'concurrency',
