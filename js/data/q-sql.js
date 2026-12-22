@@ -13482,5 +13482,168 @@ SaaS quảng cáo 1.200 tenant, bảng events 800 triệu dòng. Ban đầu part
     'DEFAULT partition trong LIST partition dùng cho gì, và tại sao không để nó trở thành thùng rác?'
   ],
   tags: ['partitioning', 'LIST', 'RANGE', 'multi-tenant', 'GDPR', 'DROP PARTITION', 'DEFAULT partition', 'Merge Append', 'planning overhead']
+},
+{
+  id: 'sql-157',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Window function có mệnh đề WINDOW đặt tên: viết lại báo cáo lấy giao dịch mới nhất mỗi tài khoản, số dư luỹ kế, và tổng giao dịch thành công (status = SUCCESS) trong cùng query, dùng WINDOW để tránh lặp specification. PostgreSQL không hỗ trợ FILTER với window function — dùng CASE WHEN thay thế. Lợi ích và hạn chế so với viết nhiều window function riêng lẻ?',
+  a: `**Tóm tắt:** Mệnh đề {{WINDOW w AS (PARTITION BY account_id ORDER BY created_at, id)}} đặt tên specification để tái dụng cho nhiều window function trong cùng câu, tránh lặp lại {{PARTITION BY ... ORDER BY ...}} và giúp planner chỉ sort một lần. Còn {{FILTER (WHERE ...)}} **không được dùng với window function** trong PostgreSQL — chỉ dùng cho hàm aggregate trong GROUP BY. Để tính tổng có điều kiện trên window function, hãy dùng {{CASE WHEN}} trong SELECT thay cho FILTER. WINDOW giúp code gọn và dễ bảo trì, nhưng không chia sẻ kết quả tính toán giữa các hàm window — mỗi hàm vẫn chạy riêng trên tập đã sort.
+
+### Mệnh đề WINDOW
+~~~sql
+SELECT account_id, transaction_ts, amount, status,
+       ROW_NUMBER() OVER w AS rn,
+       SUM(amount) OVER w AS running_total,
+       SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END) OVER w AS success_total
+FROM transactions
+WINDOW w AS (PARTITION BY account_id ORDER BY created_at, id);
+~~~
+
+{{WINDOW w AS (...)}} định nghĩa một lần, sau đó dùng {{OVER w}} cho mọi hàm window. Nếu không có WINDOW, mỗi hàm phải viết lại toàn bộ specification:
+~~~sql
+-- Không dùng WINDOW: lặp specification 3 lần
+ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at, id)
+SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at, id)
+SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END) OVER (PARTITION BY account_id ORDER BY created_at, id)
+~~~
+
+Lợi ích: code ngắn hơn, dễ bảo trì, đổi specification chỉ cần sửa một chỗ. Hạn chế: PostgreSQL **không** tự động chia sẻ kết quả giữa hai window function cùng specification — mỗi hàm vẫn được tính riêng, chỉ khác là specification viết gọn hơn. Nếu dùng cùng {{PARTITION BY}} và {{ORDER BY}} và cùng frame, planner có thể chỉ sort một lần, nhưng mỗi hàm vẫn duyệt và tính toán độc lập.
+
+### FILTER không dùng được với window function
+PostgreSQL chỉ cho phép {{FILTER (WHERE ...)}} gắn vào hàm aggregate trong mệnh đề GROUP BY (ví dụ {{SUM(amount) FILTER (WHERE status = 'SUCCESS') GROUP BY account_id}}). Với window function, PostgreSQL **báo lỗi** nếu dùng FILTER. Thay vào đó, dùng {{CASE WHEN}}:
+~~~sql
+-- SAI (PostgreSQL từ chối)
+SUM(amount) FILTER (WHERE status = 'SUCCESS') OVER w
+
+-- ĐÚNG
+SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END) OVER w
+~~~
+
+FILTER không áp dụng cho bất kỳ window function nào: không chỉ {{ROW_NUMBER}}, {{RANK}}, {{LAG}}, mà cả các hàm aggregate như {{SUM}}, {{AVG}}, {{COUNT}} cũng không dùng FILTER khi có {{OVER}}.
+
+### Ví dụ đời thực
+Báo cáo tài khoản hàng ngày: lấy giao dịch mới nhất (rn = 1), số dư luỹ kế, tổng giao dịch thành công trong tháng. Cũ viết 3 window function riêng lặp specification, query dài và dễ sót khi đổi thứ tự sắp xếp. Sau khi dùng WINDOW: query giảm từ 60 dòng xuống 40 dòng, sửa bug khi dev thay đổi ORDER BY ở một hàm nhưng quên sửa ở hàm còn lại. Tổng thành công tính bằng CASE WHEN thay vì FILTER. Không có thay đổi thời gian chạy vì mỗi hàm vẫn tính riêng, nhưng code dễ review và ít lỗi hơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng mệnh đề WINDOW để đặt tên specification (PARTITION BY account_id ORDER BY created_at, id) và tái dụng qua OVER w cho nhiều hàm window, tránh lặp và sai sót khi thay đổi thứ tự sắp xếp. Tổng thành công tôi tính bằng CASE WHEN gắn vào SUM, vì PostgreSQL **không hỗ trợ FILTER với window function** — FILTER chỉ dùng cho hàm aggregate trong GROUP BY. Lưu ý WINDOW chỉ giúp viết gọn specification, không chia sẻ kết quả tính toán — mỗi hàm window vẫn chạy riêng, chỉ khác là spec viết một lần. Tôi đảm bảo tất cả dùng cùng PARTITION BY và ORDER BY để planner chỉ sort một lần. Code dễ bảo trì hơn, và nếu sau này cần đổi Specification thì chỉ sửa ở chỗ WINDOW duy nhất.`,
+  follow: [
+    'WINDOW có giúp chia sẻ bước sort giữa các hàm window không, hay chỉ gọn cú pháp?',
+    'FILTER có dùng được với window function nào không, và PostgreSQL báo lỗi gì khi dùng?',
+    'Nếu hai window function cùng PARTITION BY nhưng khác ORDER BY, WINDOW có giúp không?'
+  ],
+  tags: ['window function', 'WINDOW clause', 'FILTER', 'named window', 'aggregate window', 'PARTITION BY']
+},
+{
+  id: 'sql-158',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Partition bảng giao dịch theo tháng: PRIMARY KEY phải chứa partition key (created_at), dẫn đến unique chỉ được enforce cục bộ trong mỗi partition. Bạn giữ id toàn cục duy nhất thế nào (BIGSERIAL vs UUIDv7), và trade-off khi query thiếu điều kiện partition key (full partition scan)?',
+  a: `**Tóm tắt:** PostgreSQL không có global unique index trên partitioned table: mọi PRIMARY KEY/UNIQUE **phải chứa partition key** (created_at). PK chỉ là (id) sẽ bị lỗi khi tạo partition. Giải pháp composite PK (id, created_at) + BIGSERIAL (sequence global) hoặc UUIDv7 để id vẫn toàn cục duy nhất, nhưng uniqueness chỉ được kiểm tra cục bộ trong mỗi partition. Query thiếu created_at trong WHERE khiến PostgreSQL quét TẤT CẢ partition (full partition scan), chậm gấp nhiều lần.
+
+### Vì sao partition key phải trong PRIMARY KEY/UNIQUE
+PostgreSQL enforce uniqueness cục bộ trong từng partition, không có global index span nhiều partition. Để kiểm tra id trùng, DB chỉ cần nhìn trong partition chứa row đó. Nếu PK không có created_at, DB không biết partition nào chứa id đó để kiểm tra, nên từ chối tạo partition:
+~~~sql
+-- LỖI: partition key must be part of primary key
+CREATE TABLE transactions (
+    id BIGSERIAL PRIMARY KEY,
+    ...
+) PARTITION BY RANGE (created_at);
+
+-- ĐÚNG: PK chứa partition key
+CREATE TABLE transactions (
+    id BIGSERIAL NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ...
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+~~~
+
+### Giữ id toàn cục duy nhất
+Với composite PK (id, created_at), id chỉ được enforce unique trong cùng một partition — có thể trùng id giữa các tháng. Để id toàn cục duy nhất:
+- **BIGSERIAL**: sequence global sinh id không trùng giữa partitions. Đơn giản, id tăng dần (tốt cho index B-tree), nhưng có thể lở mước nếu rollback.
+- **UUIDv7**: id thời gian, toàn cục duy nhất, không cần sequence, nhưng id lớn hơn và không tăng dần thuần túy (có ảnh hưởng index insert nhẹ).
+
+| Cách | Id toàn cục | Unique enforce | Ưu nhược |
+|---|---|---|---|
+| (id, created_at) PK + BIGSERIAL | Có (sequence global) | Cục bộ mỗi partition | Đơn giản, id tăng, có lở mước |
+| (id, created_at) PK + UUIDv7 | Có (UUID) | Cục bộ mỗi partition | Không cần sequence, id lớn hơn |
+
+### Query thiếu partition key: full partition scan
+~~~sql
+-- PRUNED: chỉ quét partition tháng 11/2026
+SELECT * FROM transactions
+WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01'
+  AND account_id = 123;
+
+-- KHÔNG PRUNED: quét TẤT CẢ partition (Merge Append / Seq Scan từng partition)
+SELECT * FROM transactions
+WHERE account_id = 123;  -- thiếu created_at
+~~~
+
+Luôn truyền khoảng created_at trong query, kể cả khi query theo account_id. Nếu UI không cho phép lọc theo tháng, hãy tạo index trên account_id và chấp nhận quét nhiều partition, hoặc thiết kế lại để query luôn kèm khoảng thời gian.
+
+### Ví dụ đời thực
+Bảng transactions 500 triệu dòng, partition by month. Bản đầu dùng PRIMARY KEY (id) → lỗi tạo partition. Sửa sang (id, created_at) + BIGSERIAL: tạo partition thành công, id toàn cục duy nhất nhờ sequence. Query báo cáo tháng luôn có WHERE created_at → pruning 1 partition, 2 giây (trước 45 phút). Một dev quên thêm created_at trong query tìm đơn của khách → quét toàn bộ 12 partition tháng, p95 từ 200ms lên 15 giây, CPU DB spike. Thêm index (account_id, created_at) và code review bắt buộc bắt query thiếu partition key.
+
+### Trả lời mẫu khi phỏng vấn
+"PostgreSQL không hỗ trợ global unique index trên partitioned table, nên mọi PRIMARY KEY/UNIQUE phải chứa partition key. Nếu chỉ dùng PRIMARY KEY (id), PostgreSQL từ chối tạo partition với lỗi 'partition key must be part of primary key'. Tôi dùng composite PRIMARY KEY (id, created_at) và BIGSERIAL (sequence global) để id vẫn toàn cục duy nhất dù uniqueness chỉ được enforce cục bộ trong mỗi partition. UUIDv7 là lựa chọn thay thế không cần sequence. Trade-off là unique constraint chỉ kiểm tra trong partition chứa row, không spanning toàn bảng — nhưng với BIGSERIAL/UUIDv7 điều này không làm ảnh hưởng tính toàn vẹn id. Tôi cũng nhớ rằng query phải luôn có điều kiện trên created_at, nếu không PostgreSQL sẽ quét tất cả partition (full partition scan) chậm gấp nhiều lần. Với bảng 500 triệu dòng partition by month, query có WHERE created_at chỉ quét 1 partition (2 giây), thiếu điều kiện đó quét tất cả (45 phút). Tôi thêm index (account_id, created_at) và có code review bắt buộc bắt query thiếu partition key.`,
+  follow: [
+    'Tại sao PostgreSQL không có global unique index trên partitioned table, và điều này ảnh hưởng unique constraint như thế nào?',
+    'BIGSERIAL vs UUIDv7 cho id toàn cục trong partitioned table: trade-off gì?',
+    'Nếu query thiếu created_at, PostgreSQL xử lý ra sao, và cách khắc phục?'
+  ],
+  tags: ['partition', 'PRIMARY KEY', 'unique key', 'partition key', 'global unique index', 'BIGSERIAL', 'UUIDv7', 'query pruning']
+},
+{
+  id: 'sql-159',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng giao dịch partition theo tháng, cần báo cáo số dư luỹ kế của một tài khoản trong 6 tháng qua. Vì sao window function SUM OVER không tận dụng partition pruning (phải quét nhiều partition), và bạn thiết kế query thế nào (summary table, materialized view, hoặc hybrid)?',
+  a: `**Tóm tắt:** Window function SUM OVER cần **tất cả** các dòng trước dòng hiện tại trong partition (theo account_id) để tính tổng lũy kế. Khi bảng partition theo tháng, một báo cáo 6 tháng cần đọc 6 partition, và window function chạy trên dữ liệu đã gộp từ nhiều partition — partition pruning không giúp vì window cần dữ liệu liên tục crosses partition boundary. Giải pháp: summary table lưu số dư đầu kỳ (snapshot), rồi SUM OVER chỉ trên dữ liệu trong kỳ; hoặc materialized view refresh định kỳ; hoặc hybrid (snapshot + window trong kỳ).
+
+### Vì sao partition pruning không giúp window function
+Partition pruning bỏ qua partition không chứa dữ liệu cần thiết. Nhưng window function SUM(amount) OVER (PARTITION BY account_id ORDER BY created_at) cần **tất cả** dòng trước dòng hiện tại để tính tổng chính xác. Nếu bắt đầu từ tháng 1, không có dữ liệu tháng 12 trước đó, tổng sẽ sai (bắt đầu từ 0 thay vì số dư thực tế).
+
+Ví dụ: tài khoản A có giao dịch tháng 10 (số dư 5 triệu), tháng 11 (nạp 1 triệu). Báo cáo tháng 11 nếu chỉ quét partition tháng 11: SUM OVER bắt đầu từ 0, thấy nạp 1 triệu → số dư 1 triệu, sai (phải là 6 triệu). Phải quét tháng 10 để có số dư đầu kỳ.
+
+### Thiết kế query đúng
+Cách 1: **Summary table (snapshot đầu kỳ)**
+Job hàng đêm lưu số dư cuối ngày vào bảng snapshot (account_id, snapshot_date, balance). Báo cáo 6 tháng:
+~~~sql
+WITH snap AS (
+    SELECT balance FROM balance_snapshot
+    WHERE account_id = 123 AND snapshot_date = DATE '2026-05-01'
+),
+txn AS (
+    SELECT transaction_ts, amount,
+           SUM(amount) OVER (ORDER BY transaction_ts, id ROWS UNBOUNDED PRECEDING) AS delta_in_period
+    FROM transactions_2026_05  -- partition tháng 5, hoặc union các partition trong kỳ
+    WHERE account_id = 123
+)
+SELECT s.balance + COALESCE(t.delta_in_period, 0) AS running_balance, t.transaction_ts, t.amount
+FROM snap s LEFT JOIN txn t ON true;
+~~~
+
+Cách 2: **Materialized view**
+CREATE MATERIALIZED VIEW mv_account_running_balance AS ... refresh định kỳ (ví dụ mỗi giờ). Truy vấn nhanh, dữ liệu không real-time.
+
+Cách 3: **Hybrid**
+Snapshot đầu kỳ + window function trong kỳ. Cân bằng giữa độ chính xác và hiệu năng.
+
+### Index và partition
+Tạo index local (account_id, created_at) trên mỗi partition. Nhưng window function cross-partition vẫn phải đọc nhiều partition. Nếu thường xuyên báo cáo số dư luỹ kế, cân nhắc partition theo account_id (LIST) thay vì theo tháng — nhưng thì mất pruning theo thời gian. Trade-off chọn theo query pattern chủ đạo.
+
+### Ví dụ đời thực
+Bảng transactions 500 triệu dòng partition by month. Báo cáo số dư luỹ kế 6 tháng cho 100.000 tài khoản: query cũ quét 6 partition, window function trên 30 triệu dòng, p95 45 giây. Thêm bảng balance_snapshot (số dư đầu ngày do job đêm tạo), báo cáo chỉ SUM OVER trên dữ liệu trong kỳ (khoảng 500.000 dòng), p95 xuống 800ms. Job snapshot chạy 20 phút mỗi đêm, không ảnh hưởng production. Thêm materialized view cho dashboard số dư hiện tại, refresh 5 phút, người dùng chấp nhận dữ liệu hơi cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Window function SUM OVER cần tất cả dòng trước dòng hiện tại để tính tổng chính xác, nên khi bảng partition theo tháng, báo cáo 6 tháng phải quét 6 partition — partition pruning không giúp vì window cần dữ liệu liên tục crosses partition boundary. Nếu chỉ quét partition trong kỳ, tổng sẽ bắt đầu từ 0 và sai số dư thực tế. Tôi thiết kế bằng summary table: job hàng đêm lưu số dư đầu ngày vào bảng balance_snapshot, báo cáo lấy số dư đầu kỳ từ snapshot rồi cộng với SUM OVER chỉ trên dữ liệu trong kỳ. Cách khác là materialized view refresh định kỳ, dữ liệu không real-time nhưng truy vấn ngay. Nếu query pattern chủ đạo là số dư theo tài khoản, tôi cân nhắc partition theo account_id (LIST) thay vì theo tháng, nhưng trade-off là mất pruning theo thời gian. Trên production, bảng 500 triệu dòng, p95 báo cáo 6 tháng giảm từ 45 giây xuống 800ms với hybrid snapshot + window trong kỳ.`,
+  follow: [
+    'Tại sao window function không tận dụng partition pruning, và khi nào nó có thể?',
+    'Snapshot đầu kỳ + window trong kỳ vs materialized view: trade-off gì?',
+    'Nếu partition theo account_id thay vì theo tháng, lợi ích và mất gì cho báo cáo số dư?'
+  ],
+  tags: ['partition', 'window function', 'running balance', 'summary table', 'snapshot', 'materialized view', 'cross-partition', 'pruning']
 }
 );
