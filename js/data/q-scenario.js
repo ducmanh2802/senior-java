@@ -12859,7 +12859,7 @@ WMS của doanh nghiệp bán lẻ có 5 kho, mỗi kho 100 thiết bị cầm t
 - **POS offline không xử lý xung đột**: sau khi đồng bộ, trung tâm từ chối vì hàng hết, nhưng POS đã in hóa đơn cho khách, phải xử lý bù đắp.
 - **Độ trễ đồng bộ quá lâu**: website hiển thị còn hàng nhưng thực tế đã hết, khách đặt hàng thì bị hủy.
 
-### Ví dụ doanh nghiệp bán lẻ omnichannel
+### Ví dụ đời thực
 Hệ thống có 50 cửa hàng, mỗi cửa hàng một máy POS, website trung tâm và kho chứa hàng cho cả hệ thống. Tồn kho trung tâm lưu trong PostgreSQL, cache Redis với TTL 30 giây. Safety stock là 3 đơn vị mỗi SKU tại mỗi cửa hàng, không hiển thị lên website. POS có SQLite cục bộ, khi mất mạng vẫn bán được và ghi vào hàng chờ. Khi có mạng, đẩy giao dịch lên trung tâm dưới 10 giây. Một ngày cửa hàng A mất mạng 45 phút, bán được 120 giao dịch cục bộ. Khi kết nối lại, 2 giao dịch bán cùng một SKU cuối cùng mà website cũng bán được, trung tâm từ chối 1 đơn POS và gọi điện cho khách để bù. Sau sự cố, tăng safety stock từ 3 lên 5 và thêm cảnh báo khi tồn kho gần mức safety stock.
 
 ### Trả lời mẫu khi phỏng vấn
