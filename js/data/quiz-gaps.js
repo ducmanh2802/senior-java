@@ -11568,5 +11568,609 @@ Làm thêm giờ cuối tuần nhiều tuần liên tiếp là dấu hiệu củ
 
 > Senior tip: làm thêm giờ thỉnh thoảng thì được, nhưng làm thêm giờ thường xuyên là dấu hiệu của quá trình làm việc bị hỏng. Senior có trách nhiệm đưa số liệu và đề xuất cách làm mới, không chỉ chịu đựng lầm lặng.`
 },
+// ===================== frontend (round 13: Vue/CORS/axios/Spring Boot, góc sản xuất) =====================
+{
+  id: 'qz-frontend-183',
+  topic: 'frontend', level: 'senior', multi: true,
+  q: `Form sửa người dùng. State gốc {{user}} là reactive object (tạo bằng {{reactive}}) có field {{ten}}, {{vaiTro}}. Khi bấm "Chỉnh sửa", dev tạo bản nhap bằng spread (object thuần sao chép từ {{user}}), bind {{v-model}} vào {{nhap}}, sửa {{nhap}}, nhấn "Hủy" thì vứt {{nhap}}, nhấn "Lưu" thì gộp giá trị từ {{nhap}} vào {{user}} bằng {{Object.assign}}. Hai phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '{{nhap}} là object thuần (không reactive), chỉnh sửa {{nhap}} không kích hoạt re-render template',
+    'Chỉnh sửa {{nhap}} đồng thời thay đổi {{user}} vì spread giữ tham chiếu reactive',
+    'Template hiển thị {{user.ten}} sẽ tự cập nhật khi người dùng sửa {{nhap}}',
+    '{{nhap}} và {{user}} là hai object riêng biệt, sửa {{nhap}} không làm {{user}} thay đổi trước khi {{Object.assign}}'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: {{nhap}} là object thuần không reactive và là bản sao riêng biệt của {{user}}.**
+
+### Cơ chế
+Biểu thức {{...user}} (spread) duyệt các thuộc tính có thể liệt kê của proxy reactive và lấy **giá trị thô** ra một object mới. Kết quả:
+- {{nhap}} là một **object thuần (plain object)**, không được Vue bọc Proxy, nên không có reactivity. Gán {{nhap.ten = 'Binh'}} không kích hoạt re-render template.
+- {{nhap}} và {{user}} là hai object riêng biệt. Sửa {{nhap}} không làm {{user}} thay đổi. Chỉ khi gọi {{Object.assign(user, nhap)}} (khi nhấn "Lưu") thì giá trị mới từ {{nhap}} được ghi vào {{user}} và template cập nhật.
+
+### Ví dụ
+~~~js
+const user = reactive({ ten: 'An', vaiTro: 'dev' })
+const nhap = { ...user }          // object thuần, bản sao
+nhap.ten = 'Binh'                 // KHÔNG re-render, user.ten vẫn là 'An'
+console.log(user.ten)             // 'An'
+Object.assign(user, nhap)         // khi nhấn Lưu: user.ten thành 'Binh', re-render
+~~~
+
+### Vì sao các phương án khác sai
+- **Chỉnh sửa nhap đồng thời thay đổi user**: sai, spread tạo object mới riêng biệt, không chia sẻ tham chiếu reactive.
+- **Template user.ten tự cập nhật khi sửa nhap**: sai, nhap không reactive và user không đổi.
+
+> Senior tip: Mẫu "sửa nhap rồi lưu/hủy" rất hữu ích cho form. Nên giữ nhap là một reactive/ref riêng (hoặc object thuần nếu chỉ đọc), và chỉ gộp ngược vào state gốc khi người dùng xác nhận lưu. Tránh nhầm lẫn spread reactive object với tạo reactive mới.`
+},
+{
+  id: 'qz-frontend-184',
+  topic: 'frontend', level: 'mid',
+  q: `Form có {{email = ref('')}}. Dev dùng {{watch(email, kiemTraEmail)}} để hiện lỗi khi người dùng sửa. Nhưng khi component mount, {{email}} còn rỗng, quy tắc validate chưa chạy nên form có thể submit email rỗng mà không hiện lỗi. Cách viết đúng nhất để validate ngay khi mount và tiếp tục khi người dùng sửa?`,
+  options: [
+    '{{watch(email, kiemTraEmail)}} với tùy chọn immediate: true: callback chạy ngay khi khai báo (giá trị ban đầu, oldValue là undefined), rồi chạy mỗi khi email đổi',
+    '{{watch(email, kiemTraEmail)}} (mặc định, immediate: false): callback chỉ chạy khi email đổi, không chạy khi mount',
+    '{{watchEffect(() => kiemTraEmail(email.value))}}: không có oldValue, không phù hợp validate',
+    '{{computed(() => kiemTraEmail(email.value))}}: computed là pure, không nên gọi side effect validate'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: {{watch(email, kiemTraEmail)}} với tùy chọn immediate: true.**
+
+### Cơ chế
+{{watch(source, callback, options)}} có tùy chọn {{immediate}}:
+- {{immediate: true}}: callback chạy **ngay** khi khai báo watcher, với giá trị hiện tại của source và {{oldValue}} là {{undefined}}. Sau đó chạy lại mỗi khi source đổi.
+- {{immediate: false}} (mặc định): callback **không** chạy khi khai báo, chỉ chạy khi source thay đổi.
+
+Vì vậy {{immediate: true}} cho phép validate giá trị ban đầu (email rỗng → hiện lỗi ngay) và tiếp tục validate mỗi lần người dùng sửa. Đây là cách chuẩn để form có lỗi hiển thị ngay khi mở, không cần chờ người dùng nhập.
+
+### Vì sao các phương án khác sai
+- **immediate: false (mặc định)**: không chạy khi mount, lỗi chỉ hiện sau khi người dùng bắt đầu sửa.
+- **watchEffect**: chạy ngay và tự theo dõi dependency, nhưng callback **không nhận tham số oldValue**, không tiện so sánh trước/sau khi validate.
+- **computed**: getter phải pure (không side effect như validate hiển thị lỗi), và chỉ tính lại khi có nơi đọc giá trị; không dùng để chạy side effect validate.
+
+> Senior tip: Kết hợp {{immediate: true}} khi cần validate giá trị ban đầu. Nếu chỉ cần validate sau khi người dùng sửa, để mặc định (immediate: false) để tránh validate quá sớm.`
+},
+{
+  id: 'qz-frontend-185',
+  topic: 'frontend', level: 'senior', multi: true,
+  q: `Danh sách sản phẩm fetch lại từ API mỗi lần (mảng object mới, cùng dữ liệu nhưng tham chiếu khác), render với {{:key="item"}} (đối tượng sản phẩm làm key). Mỗi lần fetch xong, điều gì xảy ra? (Chọn 2)`,
+  options: [
+    '{{:key="item"}} dùng tham chiếu object; fetch tạo object mới → key khác → Vue unmount/remount toàn bộ danh sách, mất focus/state component con',
+    'Sửa dùng {{:key="item.id"}} (giá trị nguyên thủy ổn định) để Vue diff theo id, tái sử dụng component',
+    '{{:key="item.id"}} và {{:key="item"}} hiệu quả giống nhau',
+    'Vue tự so sánh nội dung object để biết key giống nhau'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: :key là tham chiếu object nên fetch lại tạo key mới → Vue remount toàn bộ danh sách; nên dùng item.id.**
+
+### Cơ chế
+{{key}} giúp Vue nhận diện từng phần tử để tái sử dụng DOM/component. Nếu gán {{:key="item"}} thì key là **đối tượng sản phẩm** (tham chiếu). Mỗi lần gọi API, server trả một mảng **object mới** (tham chiếu khác dù dữ liệu tương tự), nên key của từng dòng thay đổi. Vue không nhận ra là cùng sản phẩm → unmount toàn bộ danh sách cũ, mount lại danh sách mới.
+
+Hậu quả: ô input đang nhập mất focus, state component con (ví dụ checkbox, expansion panel) bị reset, animation chạy lại, hiệu năng kém (remount lớn).
+
+### Cách sửa
+Dùng {{:key="item.id"}} với id là giá trị nguyên thủy (số/chuỗi) ổn định của sản phẩm. Vue diff theo id: sản phẩm nào id không đổi thì giữ component cũ, chỉ cập nhật props; sản phẩm mới thì mount, sản phẩm xóa thì unmount.
+
+~~~html
+<!-- Sai: object làm key -->
+<Product v-for="item in items" :key="item" />
+<!-- Dùng: id nguyên thủy ổn định -->
+<Product v-for="item in items" :key="item.id" />
+~~~
+
+### Vì sao các phương án khác sai
+- **Hiệu quả giống nhau**: sai, object reference thay đổi mỗi fetch trong khi id nguyên thủy không đổi.
+- **Vue so sánh nội dung object**: sai, Vue dùng tham chiếu (identity) của key, không so sánh deeply nội dung object.
+
+> Senior tip: Luôn dùng giá trị nguyên thủy ổn định (database id) làm key. Tránh dùng chính object/item làm key, và tránh key sinh mới mỗi render (ví dụ {{Math.random()}}) vì khiến remount liên tục.`
+},
+{
+  id: 'qz-frontend-186',
+  topic: 'frontend', level: 'senior',
+  q: `Component chi tiết khách hàng nhận prop {{maKhachHang}}, gọi API lấy hồ sơ trong {{onMounted}}. Cha quay lại danh sách rồi chọn khách hàng khác (Vue reuse component vì key không đổi). {{onMounted}} KHÔNG chạy lại → hiển thị dữ liệu khách hàng cũ. Cách sửa đúng?`,
+  options: [
+    'Dùng {{watch(maKhachHang, layHoSo)}} để gọi lại API khi prop đổi (hoặc đặt {{:key="maKhachHang"}} để component mount lại từ đầu)',
+    '{{onMounted}} tự chạy lại khi prop đổi, không cần làm gì',
+    'Dùng {{onUpdated}} để gọi API mỗi lần render',
+    'Tăng {{immediate: true}} cho {{onMounted}} (onMounted không có tùy chọn này)'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: watch prop để gọi lại API khi prop đổi, hoặc dùng key để mount lại.**
+
+### Cơ chế
+{{onMounted}} chỉ chạy **một lần** khi component đầu tiên được mount vào DOM. Sau đó, nếu prop {{maKhachHang}} đổi mà component được Vue tái sử dụng (không bị unmount), {{onMounted}} **không chạy lại**, nên component vẫn giữ dữ liệu khách hàng cũ và hiển thị sai.
+
+Hai cách sửa:
+1. {{watch(maKhachHang, (moi, cu) => ...)}}: gọi lại API mỗi khi prop đổi.
+2. Đặt {{:key="maKhachHang"}} trên component: khi {{maKhachHang}} đổi, key đổi → Vue unmount component cũ và mount component mới → {{onMounted}} chạy lại, lấy dữ liệu đúng.
+
+### Vì sao các phương án khác sai
+- **onMounted tự chạy lại khi prop đổi**: sai, onMounted chỉ chạy một lần duy nhất trong vòng đời component.
+- **onUpdated gọi API mỗi render**: onUpdated chạy sau mọi lần cập nhật, gọi API trong đó dễ gây vòng lặp vô hạn (gọi API → setState → render → onUpdated → gọi API).
+- **immediate cho onMounted**: {{immediate}} là tùy chọn của {{watch}}, không có trong {{onMounted}}.
+
+> Senior tip: Khi component reuse do prop đổi, luôn nhớ fetch lại dữ liệu trong watch prop (hoặc dùng key để reset component). Đây là lỗi phổ biến khi làm trang danh sách → chi tiết trên SPA.`
+},
+{
+  id: 'qz-frontend-187',
+  topic: 'frontend', level: 'lead', multi: true,
+  q: `Axios interceptor bắt 401, gọi endpoint refresh token (đọc refresh token từ cookie HttpOnly), rồi retry request gốc. Nhiều lần refresh lại bị 401 hoặc người dùng bị đăng xuất liên tục. Nguyên nhân có thể là? (Chọn 2)`,
+  options: [
+    'Axios không gửi cookie cross-origin theo mặc định ({{withCredentials}} chưa bật) → server không thấy cookie refresh → refresh trả 401 → interceptor lại gọi refresh → vòng lặp/đăng xuất',
+    'Phải bật {{withCredentials: true}} trên instance axios (hoặc từng request refresh) để trình duyệt gửi cookie kèm theo',
+    'Refresh token nên lưu trong localStorage để JavaScript đọc và gửi qua header Authorization',
+    'Cookie HttpOnly tự động đi kèm mọi request axios, không cần cấu hình thêm'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: axios không gửi cookie cross-origin mặc định; phải bật withCredentials: true.**
+
+### Cơ chế
+Trình duyệt **không gửi cookie** trong request cross-origin theo mặc định (bao gồm cả axios), trừ khi yêu cầu rõ ràng có credentials:
+- {{axios.defaults.withCredentials = true}} áp dụng cho mọi request của instance.
+- Hoặc từng request: {{axios.get(url, config)}} với {{withCredentials: true}} trong config.
+
+Endpoint refresh token thường đọc refresh token từ **cookie HttpOnly**. Nếu axios không gửi cookie, server không thấy refresh token → trả 401. Interceptor thấy 401 của phản hồi refresh → lại gọi refresh → ... vòng lặp, hoặc cuối cùng đánh dấu refresh thất bại → đăng xuất người dùng.
+
+### Cách sửa
+~~~js
+const http = axios.create()
+http.defaults.withCredentials = true   // gửi cookie cross-origin
+// hoặc cho request refresh:
+await axios.post('/auth/refresh', null, { withCredentials: true })
+~~~
+
+### Vì sao các phương án khác sai
+- **Refresh token trong localStorage**: Cookie HttpOnly là cách an toàn hơn (chống XSS). Ép về localStorage là thay đổi kiến trúc, không phải sửa lỗi gửi cookie.
+- **Cookie tự động đi kèm**: sai, trình duyệt chủ động không gửi cookie cross-origin trừ khi có withCredentials / credentials: include.
+
+> Senior tip: Nếu dùng cookie HttpOnly cho refresh token, cấu hình CORS phải trả origin cụ thể (không dùng {{*}}) kèm {{Access-Control-Allow-Credentials: true}}, và axios phải bật withCredentials. Ba điều này đi cùng nhau.`
+},
+{
+  id: 'qz-frontend-188',
+  topic: 'frontend', level: 'senior',
+  q: `Preflight OPTIONS trả 204 (qua CORS), nhưng request POST thật nhận 403 từ Spring Security. Frontend dùng cookie để xác thực (không phải JWT trong header Authorization). Nguyên nhân và sửa?`,
+  options: [
+    'Spring Security bật CSRF bảo vệ các request thay đổi dữ liệu (POST/PUT/DELETE); OPTIONS preflight không bị CSRF chặn nên qua, nhưng POST thật thiếu token CSRF → 403. Sửa: API stateless dùng JWT trong header Authorization thì tắt CSRF; nếu dùng cookie thì phải gửi token CSRF kèm request',
+    'Lỗi CORS vì origin chưa được phép; thêm origin vào CORS config là xong',
+    'Preflight 204 đã chứng minh CORS đúng, 403 do server quá tải',
+    'Phải tắt hẳn CORS thì POST mới qua'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: POST thật bị CSRF chặn (403), không phải CORS.**
+
+### Cơ chế
+CORS và CSRF là hai cơ chế khác nhau:
+- **CORS**: trình duyệt kiểm tra xem JavaScript được phép gọi API nguồn khác hay không (preflight OPTIONS). Preflight 204 nghĩa là CORS đã qua.
+- **CSRF**: Spring Security (mặc định) bảo vệ các request thay đổi dữ liệu (POST/PUT/DELETE/DELETE) bằng token CSRF, khi ứng dụng dùng **cookie** cho xác thực (session hoặc cookie-based). OPTIONS preflight không đi qua kiểm tra CSRF, nên qua; nhưng POST thật cần token CSRF, thiếu → 403.
+
+Nếu frontend dùng **JWT trong header Authorization** (API stateless, không dùng cookie), thì không cần CSRF → nên csrf().disable() trong Spring Security. Nếu dùng cookie xác thực, thì phải gửi token CSRF (ví dụ header {{X-XSRF-TOKEN}}) kèm mỗi request thay đổi dữ liệu.
+
+### Vì sao các phương án khác sai
+- **Thêm origin CORS**: preflight đã 204, CORS không phải vấn đề.
+- **Server quá tải**: 403 là mã xác thực/bảo mật, không phải quá tải (thường là 503/429).
+- **Tắt CORS**: không giúp, và làm mất bảo vệ CORS.
+
+> Senior tip: Xem chi tiết lỗi trong tab Network (xem body response 403) và Console. Nếu báo "Missing CSRF token" là vấn đề CSRF; nếu báo CORS thì mới là cấu hình CORS. Đừng nhầm lẫn hai lỗi này.`
+},
+{
+  id: 'qz-frontend-189',
+  topic: 'frontend', level: 'lead',
+  q: `Spring Boot phục vụ SPA Vue (history mode) và cả các route server không có phần mở rộng (ví dụ {{/login}}, {{/logout}}, {{/actuator/health}}). Dev cấu hình fallback {/path:[^\.]*} trả {{forward:/index.html}} cho mọi route client. Khi truy cập {{/actuator/health}}, nhận HTML index.html thay vì JSON. Cách sửa?`,
+  options: [
+    'Loại trừ các route server ({{/api/**}}, {{/actuator/**}}, {{/login}}, v.v.) và file static khỏi fallback, chỉ trả index.html cho route client thực sự; đặt fallback sau mọi mapping khác (ưu tiên thấp nhất)',
+    'Fallback {{/{path:[^\\.]*}}} đúng rồi, {{/actuator/health}} nhận HTML là bình thường',
+    'Xóa fallback, dùng hash mode cho SPA',
+    'Đặt fallback trước controller API để ưu tiên xử lý SPA'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: loại trừ route server và static khỏi fallback, đặt fallback sau mọi mapping khác.**
+
+### Cơ chế
+Spring MVC chọn handler theo độ khớp pattern. Fallback {/path:[^\.]*} là pattern rộng, khớp mọi đường dẫn không có dấu chấm, bao gồm cả {{/actuator/health}}, {{/login}}, {{/logout}}. Nếu fallback được ưu tiên hoặc bắt trước các route server, request {{/actuator/health}} rơi vào fallback → trả {{index.html}} (HTML 200) thay vì JSON health.
+
+Thứ tự xử lý đúng:
+1. File static (CSS, JS, hình ảnh)
+2. API controller ({{/api/**}})
+3. Route server riêng ({{/actuator/health}}, {{/login}}, ...)
+4. Fallback SPA {{index.html}} cho các route còn lại (ưu tiên thấp nhất)
+
+### Cách sửa
+~~~java
+registry.addViewController("/**").setViewName("forward:/index.html");
+// Đặt view controller này sau các resource handler và controller API,
+// hoặc gán Ordered.LOWEST_PRECEDENCE
+~~~
+Và đảm bảo các route server không bị pattern fallback bắt trước.
+
+### Vì sao các phương án khác sai
+- **Nhận HTML là bình thường**: sai, {{/actuator/health}} phải trả JSON để hệ thống monitoring kiểm tra.
+- **Xóa fallback / hash mode**: mất deep link và URL sạch của SPA.
+- **Đặt fallback trước API**: API 404 sẽ bị forward về index.html, frontend parse HTML thành JSON lỗi.
+
+> Senior tip: Sau khi cấu hình, kiểm tra bằng curl/devtools: {{GET /actuator/health}} phải trả JSON, {{GET /api/khong-ton-tai}} phải trả JSON 404, còn {{GET /don-hang/123}} (route SPA) phải trả index.html.`
+},
+{
+  id: 'qz-frontend-190',
+  topic: 'frontend', level: 'mid',
+  q: `Component gọi API trong {{onMounted}} dùng {{fetch}} kèm {{AbortController}}, gọi {{controller.abort()}} trong {{onUnmounted}} khi người dùng rời trang trước khi xong. Sau khi abort, promise fetch bị từ chối (reject) với lỗi {{AbortError}}. Dev phải làm gì để không hiển thị lỗi giả cho người dùng?`,
+  options: [
+    'Trong {{.catch}}, kiểm tra {{err.name === "AbortError"}} và bỏ qua (không hiển thị lỗi, không ghi log lỗi), chỉ hiển thị lỗi khi là lỗi mạng/thực sự khác',
+    '{{abort()}} hủy hoàn toàn request nên không có lỗi nào nảy sinh, không cần xử lý {{.catch}}',
+    'Dùng {{try/catch}} và hiển thị mọi lỗi như lỗi mạng bình thường',
+    '{{AbortController}} chỉ dùng cho axios, không dùng được với {{fetch}}'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: kiểm tra err.name === "AbortError" và bỏ qua.**
+
+### Cơ chế
+Khi gọi {{controller.abort()}}, trình duyệt hủy yêu cầu fetch đang chạy và promise bị reject với lỗi có {{name}} là {{"AbortError"}} (DOMException). Đây là hành vi **bình thường** (dev chủ động hủy), không phải lỗi mạng hay lỗi server.
+
+Nếu dev hiển thị mọi lỗi trong {{.catch}} như lỗi mạng, người dùng sẽ thấy thông báo lỗi giả mỗi lần rời trang trước khi API xong — trải nghiệm xấu và gây nhầm lẫn khi điều tra sự cố.
+
+### Cách viết
+~~~js
+fetch('/api/ho-so', { signal: controller.signal })
+  .then(...)
+  .catch(err => {
+    if (err.name === 'AbortError') {
+      // Yêu cầu bị hủy chủ động, bỏ qua
+      return
+    }
+    // Lỗi mạng hoặc server thực sự: hiển thị thông báo
+    hienThiLoi('Không tải được hồ sơ')
+  })
+~~~
+
+### Vì sao các phương án khác sai
+- **abort không có lỗi**: sai, abort đưa ra AbortError qua reject, vẫn cần .catch để không bỏ qua nhầm lỗi thực.
+- **Hiển thị mọi lỗi**: sẽ hiển thị lỗi giả khi abort.
+- **AbortController chỉ cho axios**: sai, fetch API gốc hỗ trợ AbortController qua tùy chọn {{signal}}.
+
+> Senior tip: Luôn phân biệt "lỗi do hủy chủ động" (AbortError) và "lỗi thực sự" trước khi báo lỗi cho người dùng hay gửi cảnh báo. Mẫu này cũng áp dụng cho axios (lỗi cancel).`
+},
+{
+  id: 'qz-frontend-191',
+  topic: 'frontend', level: 'senior',
+  q: `Interceptor refresh token thành công, lưu access token mới vào localStorage và retry request hiện tại. Nhưng các request MỚI gửi sau đó (không phải retry) vẫn nhận 401 với header Authorization cũ. Nguyên nhân?`,
+  options: [
+    'Chỉ cập nhật token trong localStorage mà quên gán lại axios.defaults.headers.common.Authorization (hoặc header của instance) cho các request sau; request interceptor phải đọc token tươi mỗi lần gửi, hoặc cập nhật defaults ngay sau refresh',
+    'localStorage bị xóa sau mỗi refresh nên token mới không lưu được',
+    'Axios tự động dùng token cũ cached, không thể cập nhật sau khi tạo instance',
+    'Phải tạo lại instance axios mới sau mỗi lần refresh'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: quên cập nhật header Authorization cho các request sau refresh.**
+
+### Cơ chế
+Axios gán header Authorization vào request theo hai cách phổ biến:
+1. Cấu hình mặc định instance: {{axios.defaults.headers.common.Authorization = 'Bearer ' + token}}. Chuỗi này được tính **một lần** khi gán. Nếu sau refresh chỉ lưu token mới vào localStorage mà không gán lại chuỗi header này, các request mới vẫn dùng chuỗi cũ ("Bearer token cũ") → 401.
+2. Request interceptor đọc token từ localStorage/cookie **lúc gửi từng request**: thì luôn dùng token mới.
+
+Vì vậy sau khi refresh thành công, cần làm một trong hai:
+- Cập nhật {{axios.defaults.headers.common.Authorization = 'Bearer ' + tokenMoi}} (hoặc header của instance axios đã tạo).
+- Hoặc viết request interceptor đọc token tươi mỗi lần gửi (không phụ thuộc header tĩnh).
+
+### Vì sao các phương án khác sai
+- **localStorage bị xóa sau refresh**: không có cơ chế đó.
+- **Axios cached không thể cập nhật**: sai, có thể gán lại defaults hoặc dùng interceptor đọc tươi.
+- **Tạo lại instance mỗi refresh**: thừa, mất đi interceptor và cấu hình đã gắn, không phải cách chuẩn.
+
+> Senior tip: Nguyên tắc phân biệt "giá trị tĩnh" (gán một lần khi tạo instance) và "giá trị sống" (token, ngôn ngữ — phải đọc mỗi lần gửi). Token là giá trị sống, đừng nhồi vào cấu hình tĩnh rồi quên cập nhật sau refresh.`
+},
+{
+  id: 'qz-frontend-192',
+  topic: 'frontend', level: 'mid',
+  q: `Frontend gọi {{PATCH /users/1}} cross-origin (kèm header {{Content-Type: application/json}}). Preflight OPTIONS nhận 204 nhưng header {{Access-Control-Allow-Methods}} chỉ liệt kê {{GET, POST}}. Trình duyệt làm gì và sửa thế nào?`,
+  options: [
+    'Trình duyệt chặn request thật vì phương thức {{PATCH}} không được liệt kê trong {{Access-Control-Allow-Methods}} của preflight; sửa CORS config thêm {{PATCH}} (và {{DELETE}}, {{PUT}} nếu cần) vào {{AllowedMethods}}',
+    'Trình duyệt gửi request {{PATCH}} thật rồi mới kiểm tra method, nên request đi đến server',
+    '{{Access-Control-Allow-Methods}} không quan trọng, chỉ {{Access-Control-Allow-Origin}} quyết định',
+    'Phải đổi {{PATCH}} thành {{POST}} vì Spring Boot không hỗ trợ {{PATCH}} cross-origin'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: trình duyệt chặn vì PATCH không nằm trong Allow-Methods của preflight.**
+
+### Cơ chế
+Preflight OPTIONS là trình duyệt hỏi server: "Nếu tôi gửi request thật với method M và header H, bạn cho phép không?" Server trả lời qua header:
+- {{Access-Control-Allow-Origin}}
+- {{Access-Control-Allow-Methods}}: các method được phép cho request thật
+- {{Access-Control-Allow-Headers}}: các header tùy chỉnh được phép
+
+Nếu request thật dùng {{PATCH}} nhưng preflight chỉ cho phép {{GET, POST}}, thì trình duyệt **không gửi** request {{PATCH}} thật và báo lỗi CORS. Điều này rất dễ bị bỏ qua vì preflight nhìn qua là 204.
+
+### Cách sửa Spring Boot
+~~~java
+config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+~~~
+Thêm mọi method mà frontend thực sự sử dụng. Nếu request thật kèm header tùy chỉnh (ví dụ {{X-Request-ID}}), cũng phải thêm vào {{Access-Control-Allow-Headers}}.
+
+### Vì sao các phương án khác sai
+- **Gửi PATCH thật rồi mới kiểm tra**: sai, trình duyệt kiểm tra preflight **trước** khi gửi request thật; không khớp method thì không gửi.
+- **Allow-Methods không quan trọng**: sai, đây là một trong ba header then chốt của preflight.
+- **Đổi PATCH thành POST**: Spring Boot hoàn toàn hỗ trợ {{@PatchMapping}}; không cần đổi method, chỉ cần cấu hình CORS cho phép PATCH.
+
+> Senior tip: Khi DevTools báo lỗi CORS, hãy xem cả response của preflight OPTIONS (status, Allow-Methods, Allow-Headers) chứ không chỉ nhìn status 204. Lỗi "method không được phép" trong preflight là nguyên nhân phổ biến khi dùng PATCH/DELETE cross-origin.`
+},
+{
+  id: 'qz-frontend-193',
+  topic: 'frontend', level: 'mid',
+  q: `Dev tạo trạng thái trong componente Vue 3 (Composition API):
+~~~js
+let luotXem = ref(0)
+const hoSo = reactive({ ten: '', email: '' })
+
+function capNhat() {
+  luotXem = 5        // (1)
+  hoSo.ten = 'Lan'   // (2)
+}
+~~~
+Sau khi gọi {{capNhat()}}, điều gì xảy ra với View và biến {{luotXem}}?`,
+  options: [
+    '**(1) {{luotXem}} bị gán bằng số 5, ref bị thay thế nên mất liên kết phản ứng, View không hiển thị số mới; (2) {{hoSo.ten}} được ghi vào proxy reactive, View vẫn render lại tên mới**',
+    'Cả hai đều cập nhật View: {{luotXem}} hiển thị 5, tên hiển thị Lan',
+    '(1) ném TypeError vì ref không được phép gán lại; (2) View không cập nhật vì reactive cần gán lại toàn bộ đối tượng',
+    '(1) View cập nhật nhờ ref tự unwrap trong template; (2) không cập nhật vì phải dùng cú pháp gán lại đối tượng reactive mới'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: gán lại biến ref làm mất phản ứng; reactive ghi thuộc tính trực tiếp vẫn cập nhật View.**
+
+### Vì sao đúng
+- {{ref()}} tạo một đối tượng chứa giá trị trong thuộc tính {{.value}}. Biến {{luotXem}} giữ tham chiếu đến đối tượng ref. Lệnh {{luotXem = 5}} gán trực tiếp số 5 vào biến, nên biến không còn trỏ đến ref nữa — tham chiếu đến ref gốc bị mất, View không được thông báo và không hiển thị số mới. Code không ném lỗi vì {{let}} cho phép gán lại biến, nhưng kết quả sai logic.
+- {{reactive()}} tạo Proxy tornoi đối tượng. Gán {{hoSo.ten = 'Lan'}} đi qua Proxy, Vue phát hiện sự thay đổi và kích hoạt render lại component. Ghi thuộc tính trực tiếp là cách dùng đúng với reactive.
+
+### Vì sao các phương án khác sai
+- **Cả hai đều cập nhật**: sai, chỉ reactive mới cập nhật View; ref bị thay thế hoàn toàn bằng số nguyên.
+- **TypeError**: chỉ xảy ra nếu dùng {{const}} thì gán lại biến bị cấm; với {{let}} chạy được nhưng logic sai.
+- **Ref tự unwrap chỉ xảy ra trong template**, không trong mã JavaScript; trong JS phải dùng {{luotXem.value}}. Với reactive, không cần gán lại toàn bộ đối tượng, ghi thuộc tính là đủ.
+
+> Senior tip: Ưu tiên {{ref()}} cho giá trị nguyên thủy và đối tượng cần thay thế hoàn toàn; dùng {{reactive()}} cho đối tượng phức tạp ghi thuộc tính nhiều lần. Trên template, ref được unwrap tự động nên không cần {{.value}}, nhưng trong JS luôn nhớ {{.value}}.`,
+},
+{
+  id: 'qz-frontend-194',
+  topic: 'frontend', level: 'mid',
+  q: `Giỏ hàng {{sanPham}} là mảng reactive. Yêu cầu: (A) hiển thị tổng tiền luôn theo kịp khi giỏ thay đổi; (B) mỗi khi tổng tiền thay đổi thì ghi log vào console. Cách triển khai đúng là gì?`,
+  options: [
+    'Dùng {{watch(sanPham, ...)}} tính tổng gán vào biến thường cho cả A và B',
+    'A: {{computed()}} ghi log bên trong; B: {{watch()}} trả kết quả hiển thị',
+    '**A: {{computed(() => sanPham.reduce((s, p) => s + p.gia * p.soLuong, 0))}} — tính lại chỉ khi {{sanPham}} thay đổi và cache kết quả; B: {{watch(tongTien, (moi) => console.log(moi))}} — chỉ chạy khi giá trị thật sự thay đổi, thích hợp cho side effect**',
+    'Không cần computed/watch, chỉ cần gán {{tongTien = tinhTong()}} mỗi khi thêm sản phẩm'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: computed dùng để tính và cache, watch dùng để phản ứng với side effect.**
+
+### Vì sao đúng
+- {{computed()}} tính giá trị dựa vào các phần phụ thuộc ({{sanPham}}), **lưu kết quả vào cache** và chỉ tính lại khi phần phụ thuộc thay đổi. Thì phù hợp hiển thị tổng tiền trên giao diện: mỗi lần render đọc giá trị cached, không tính lại lặp đi lặp lại.
+- {{watch()}} theo dõi một nguồn và chạy callback khi giá trị thật sự thay đổi. Ghi log console là side effect (không nên đặt trong computed vì computed cần thuần khiết, không side effect).
+
+### Vì sao các phương án khác sai
+- **watch tính tổng gán vào biến thường**: watch có thể làm được nhưng phức tạp hơn, dễ lỗi (phải tự quản lý biến, dễ quên cập nhật trong một số thao tác) và không có lợi ích cache của computed.
+- **computed ghi log bên trong**: computed nên là hàm thuần (pure), chỉ tính và trả giá trị; đặt side effect như console.log bên trong vi phạm nguyên tắc và có thể chạy ít lần hơn mong đợi nhờ cache.
+- **Gán thủ công mỗi khi thêm sản phẩm**: dễ bỏ lỡ các thao tác khác (sửa số lượng, xóa sản phẩm) dẫn tổng tiền không đồng bộ với dữ liệu.
+
+> Senior tip: computed dùng cho "tính toán từ dữ liệu đã có", watch dùng cho "làm gì đó khi dữ liệu thay đổi" (gọi API, lưu localStorage, theo dõi lưu ý).`,
+},
+{
+  id: 'qz-frontend-195',
+  topic: 'frontend', level: 'mid',
+  q: `Danh sách công việc render bằng {{v-for}} với {{v-model}} nhập ghi chú mỗi mục. Dev quên gán {{:key}}, Vue dùng chỉ số mặc định. Khi xóa công việc thứ 2 trong 3 mục, điều gì xảyra với ô nhập của các mục còn lại?`,
+  options: [
+    '**Vue không có khóa nhận diện nên cập nhật các phần tử DOM theo vị trí: ô nhập ở vị trí thứ 2 giữ nguyên vị trí, nhưng nội dung giờ là ghi chú của công việc thứ 3 (dữ liệu dịch lên) → dữ liệu và ô nhập bị lệch**',
+    'Vue báo lỗi thiếu {{:key}} và dừng render danh sách',
+    'Tất cả ô nhập bị xóa trắng, phải nhập lại từ đầu',
+    'Chỉ ô nhập mục bị xóa biến mất, hai ô còn lại nguyên vẹn và gắn đúng dữ liệu'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: thiếu khóa nhận diện khiến Vue cập nhật phần tử theo vị trí, dữ liệu bị lệch.**
+
+### Cơ chế
+Khi không gán {{:key}}, Vue mặc định dùng **chỉ số (index)** trong danh sách làm khóa. Khi xóa mục thứ 2, Vue không biết phần tử nào bị xóa, nên nó cập nhật các phần tử DOM đã có theo vị trí: phần tử ở vị trí thứ 2 giờ hiển thị dữ liệu của mục thứ 3, phần tử thứ 3 hiển thị dữ liệu cũ. Kết quả là ô nhập giữ vị trí nhưng nội dung gắn với công việc sai. Người dùng nhập ghi chú cho công việc A thì nội dung thực sự lưu vào công việc B.
+
+### Cách đúng
+Gán {{:key}} bằng giá trị duy nhất (ví dụ id của công việc):
+~~~html
+<div v-for="congViec in danhSach" :key="congViec.id">
+  <input v-model="congViec.ghiChu">
+</div>
+~~~
+Với key, Vue biết phần tử nào theo theo dữ liệu nào; khi xóa mục, các phần tử còn lại được di chuyển đúng kèm dữ liệu và nội dung nhập của chúng.
+
+### Vì sao các phương án khác sai
+- **Vue báo lỗi**: Vue không dừng render, chỉ xuất cảnh báo trong console môi trường phát triển.
+- **Tất cả ô nhập bị xóa**: không, các phần tử DOM được tái sử dụng, nội dung không bị xóa trắng.
+- **Chỉ ô mục bị xóa mất**: đó là trường hợp dùng {{:key}} đúng id, không phải trường hợp quên key.
+
+> Senior tip: Luôn gán {{:key}} bằng id duy nhất cho {{v-for}}, tránh dùng chỉ số khi danh sách có thể sắp xếp, xóa hoặc chèn phần tử ở giữa.`,
+},
+{
+  id: 'qz-frontend-196',
+  topic: 'frontend', level: 'mid',
+  q: `Component hiển thị đồng hồ đếm ngược, dùng {{setInterval}} trong {{onMounted}} để cập nhật giây. Nếu không gọi {{clearInterval}} trong {{onUnmounted}}, sau khi người dùng rời trang thì điều gì xảy ra?`,
+  options: [
+    'Trình duyệt tự động dừng {{setInterval}} khi component bị hủy, không cần xử lý',
+    '{{onUnmounted}} không bao giờ được gọi nên không cần clearInterval',
+    'Chỉ dừng khi đóng toàn bộ trình duyệt, nhưng không ảnh hưởng gì đến performance',
+    '**Bộ đếm vẫn chạy mãi trong nền, callback tiếp tục chạy và cập nhật trạng thái của component đã bị hủy → rò rỉ bộ nhớ và có thể gây lỗi khi tác động lên component không còn tồn tại**'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: bộ đếm chạy mãi trong nền, rò rỉ bộ nhớ và tác động lên component đã hủy.**
+
+### Cơ chế
+{{setInterval}} trả về một ID bộ định thời và callback chạy lặp đi lặp lại độc lập với vòng đời component. {{onMounted}} chạy khi component gắn vào DOM, nhưng nếu không gọi {{clearInterval(id)}} trong {{onUnmounted}}, bộ định thời **không tự dừng** khi component bị hủy. Callback tiếp tục chạy, gọi hàm cập nhật trạng thái của component đã không còn tồn tại → bộ nhớ không được giải phóng (rò rỉ) và có thể gây lỗi/cảnh báo khi tác động lên component không còn tồn tại. Càng nhiều lần người dùng vào vào ra khỏi trang, càng nhiều bộ đếm rác chạy nền.
+
+### Cách đúng
+~~~js
+onMounted(() => {
+  const id = setInterval(() => { capNhatGio() }, 1000)
+  onUnmounted(() => clearInterval(id))
+})
+~~~
+
+### Vì sao các phương án khác sai
+- **Trình duyệt tự động dừng**: không, bộ định thời JS liên tục đến khi gọi clearInterval hoặc tắt trang.
+- **onUnmounted không được gọi**: sai, onUnmounted luôn chạy khi component bị hủy, đây chính là lúc dọn dẹp.
+- **Chỉ ảnh hưởng khi đóng trình duyệt**: sai, tác động đến performance và bộ nhớ ngay trong phiên làm việc hiện tại.
+
+> Senior tip: Mọi việc đăng ký sự kiện toàn cục (window, document), timer, hoặc subscription trong onMounted phải được hủy trong onUnmounted, nếu không ứng dụng SPA sẽ chậm hơn dần theo thời gian.`,
+},
+{
+  id: 'qz-frontend-197',
+  topic: 'frontend', level: 'senior',
+  multi: true,
+  q: `Trang khởi động gọi 5 API song song, hết hạn access token → cả 5 nhận 401. Response interceptor của axios mỗi lần thấy 401 đều gọi endpoint refresh token. Điều gì xảy ra và cách khắc phục chuẩn là gì? (Chọn 2)`,
+  options: [
+    'Axios tự chặn và chỉ gửi 1 lần refresh, các request khác chờ đợi',
+    '**Có tới 5 lần refresh gửi cùng lúc, tạo ra nhiều access token; các request cũ retry với token bị lỗi thời hoặc đang luân chuyển**',
+    'Không cần xử lý đặc biệt, axios tự lưu token vào localStorage và các request sau sẽ tự dùng token mới',
+    '**Dùng cờ {{isRefreshing}} + hàng đợi promise: chỉ gọi refresh 1 lần, các request 401 khác được đẩy vào mảng chờ; sau khi refresh xong, giải quyết cả hàng với token mới rồi retry**'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: nhiều lần refresh cùng lúc gây token luân chuyển; cần cờ isRefreshing + hàng đợi promise.**
+
+### Vì sao xảy ra
+Khi 5 API cùng nhận 401, mỗi response interceptor tự gọi endpoint refresh → có tới 5 yêu cầu refresh gửi song song. Mỗi yêu cầu có thể trả về một access token mới. Các request gốc đang chờ retry thì lấy token nào cũng không xác định; một số có thể dùng token cũ đã hết hạn (bị 401 lại), hoặc access token bị chồng chéo, gây lỗi xác thực lặp đi lặp lại và làm nặng tải server xác thực.
+
+### Cách đúng (2 ý)
+- Dùng cờ {{isRefreshing}}: chỉ gọi refresh khi cờ là false; các request 401 khác được đẩy vào hàng đợi promise.
+- Sau khi refresh xong, giải quyết toàn bộ hàng đợi với access token mới, rồi retry các request gốc. Request mới tiếp theo đọc token tươi từ bộ nhớ.
+
+### Vì sao các phương án khác sai
+- **Axios tự chặn 1 lần refresh**: sai, axios không có cơ chế deduplicate refresh tự động; cần code xử lý.
+- **Axios tự lưu và dùng token mới**: axios không tự quản lý localStorage; token mới chỉ có hiệu lực nếu code gán lại header hoặc interceptor đọc tươi mỗi lần gửi.
+
+> Senior tip: Nên giới hạn số lần refresh (ví dụ tối đa 1 lần chuỗi) và khi refresh liên tục thất bại, chuyển người dùng về đăng nhập để tránh vòng lặp gọi API xác thực.`,
+},
+{
+  id: 'qz-frontend-198',
+  topic: 'frontend', level: 'senior',
+  q: `Sau khi gọi refresh token, server trả 401 (refresh token cũng hết hạn). Nếu interceptor cứ retry request gốc vô tận thì điều gì xảy ra trên trình duyệt?`,
+  options: [
+    'Dừng lại sau 3 lần do axios có giới hạn retry mặc định',
+    'Trình duyệt tự chặn sau 10 request giống nhau',
+    '**Gửi request liên tục không ngừng (infinite loop) làm tốn băng thông và treo trang; cần intercept 401 của refresh, xóa localStorage, chuyển về trang đăng nhập và dừng retry**',
+    'Chỉ retry 1 lần rồi hiện lỗi 500'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: gửi request liên tục không ngừng, cần dừng retry và chuyển đăng nhập khi refresh thất bại.**
+
+### Cơ chế
+Axios không có giới hạn retry mặc định cho việc gọi lại request sau 401. Nếu interceptor thấy 401 từ refresh token rồi vẫn retry request gốc vô tận, trình duyệt sẽ gửi yêu cầu liên tục không dừng → tốn băng thông, làm nặng server, có thể làm treo trang hoặc bị chặn bởi giới hạn kết nối.
+
+### Cách đúng
+- Khi endpoint refresh trả 401 (refresh token hết hạn hoặc sai): xóa access token và refresh token trong localStorage/cookie, chuyển người dùng đến trang đăng nhập, **dừng toàn bộ retry**.
+- Không nên để interceptor retry vĩnh viễn; nên giới hạn số lần thử và thông báo rõ cho người dùng phiên hết hạn.
+
+### Vì sao các phương án khác sai
+- **Axios giới hạn retry 3 lần**: sai, giới hạn đó không áp dụng tự động cho luồng retry do interceptor tự viết.
+- **Trình duyệt tự chặn**: không có cơ chế chặn 10 request giống nhau như vậy.
+- **Retry 1 lần rồi lỗi 500**: sai, lỗi là 401 từ refresh, không phải 500, và retry 1 lần không khắc phục được refresh token hết hạn.
+
+> Senior tip: Phân biệt rõ access token (hết hạn nhanh, dùng gọi API) và refresh token (hết hạn lâu, dùng lấy access token mới). Khi refresh token hết hạn, đúng nhất là yêu cầu đăng nhập lại thay vì thử mãi.`,
+},
+{
+  id: 'qz-frontend-199',
+  topic: 'frontend', level: 'senior',
+  multi: true,
+  q: `Frontend gửi request cross-origin kèm cookie ({{withCredentials: true}}). Spring Security cấu hình CORS {{allowCredentials(true)}} và {{allowedOriginPatterns("*")}}. Preflight OPTIONS bị trình duyệt chặn. Nguyên nhân và cách sửa? (Chọn 2)`,
+  options: [
+    '**Khi {{Allow-Credentials}} là true, {{Allow-Origin}} không được là ký tự đại diện {{*}}; trình duyệt coi preflight không hợp lệ và chặn request**',
+    'Spring Security không hỗ trợ credentials trong CORS, phải dùng filter riêng',
+    '**Sửa thành danh sách origin cụ thể (ví dụ {{https://app.example.com}}) hoặc phản chiếu {{Origin}} của request vào {{Allow-Origin}}; đồng thời giữ {{allowCredentials(true)}} và chỉ thêm header thực tế cần vào {{AllowedHeaders}}**',
+    'Cookie không thể gửi cross-origin, phải đổi sang localStorage'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Allow-Credentials true cấm Allow-Origin ký tự đại diện; cần origin cụ thể.**
+
+### Cơ chế
+Theo đặc tả CORS, khi response có {{Access-Control-Allow-Credentials: true}}, giá trị {{Access-Control-Allow-Origin}} **không được là {{*}}**. Phải là chính xác origin của request (ví dụ {{https://app.example.com}}), hoặc server phản chiếu giá trị header {{Origin}} của request. Với {{allowedOriginPatterns("*")}} và credentials bật, preflight bị trình duyệt coi là không hợp lệ và chặn request ngay cả khi status OPTIONS là 204.
+
+### Cách đúng (2 ý)
+- Cấu hình danh sách origin cụ thể được phép và bật {{allowCredentials(true)}}.
+- Hoặc phản chiếu {{Origin}} của request vào {{Access-Control-Allow-Origin}}; đồng thời chỉ liệt kê header thực tế cần thiết trong {{Access-Control-Allow-Headers}}.
+
+### Vì sao các phương án khác sai
+- **Spring Security không hỗ trợ credentials**: sai, Spring Security hỗ trợ CORS credentials qua {{CorsConfiguration}}.
+- **Cookie không thể gửi cross-origin, phải localStorage**: sai, cookie có thể gửi cross-origin khi server cho phép credentials và client dùng {{withCredentials: true}}; localStorage là cách lưu khác, không phải bắt buộc.
+
+> Senior tip: Không bao giờ kết hợp {{Access-Control-Allow-Origin: *}} với credentials. Nếu cần nhiều origin, hãy cấu hình danh sách trắng hoặc phản chiếu origin động, và luôn kiểm tra response preflight trong DevTools (tab Network, request OPTIONS).`,
+},
+{
+  id: 'qz-frontend-200',
+  topic: 'frontend', level: 'mid',
+  q: `Gọi API cross-origin kèm header tùy chỉnh {{X-Request-ID}}. Preflight OPTIONS trả 204, nhưng {{Access-Control-Allow-Headers}} chỉ liệt kê {{Content-Type}}. Trình duyệt xử lý ra sao và sửa như thế nào?`,
+  options: [
+    'Trình duyệt vẫn gửi request thật vì preflight đã 204',
+    'Phải xóa header {{X-Request-ID}} vì trình duyệt cấm header tùy chỉnh cross-origin',
+    'Header tùy chỉnh không được kiểm tra trong preflight, lỗi nằm ở server trả 403',
+    '**Trình duyệt chặn request thật vì header {{X-Request-ID}} không nằm trong {{Allow-Headers}} của preflight; sửa Spring Security CORS thêm {{X-Request-ID}} (và mọi header tùy chỉnh khác) vào {{AllowedHeaders}}**'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: trình duyệt chặn vì header tùy chỉnh không nằm trong Allow-Headers của preflight.**
+
+### Cơ chế
+Preflight OPTIONS trả lời ba câu hỏi: origin được phép ({{Access-Control-Allow-Origin}}), method được phép ({{Access-Control-Allow-Methods}}), header tùy chỉnh được phép ({{Access-Control-Allow-Headers}}). Mặc dù status là 204, nhưng nếu request thật kèm header {{X-Request-ID}} mà header này không được liệt kê trong {{Access-Control-Allow-Headers}}, trình duyệt **không gửi request thật** và báo lỗi CORS. Đây là bẫy phổ biến: nhìn qua preflight 204 tưởng mọi thứ ổn.
+
+### Cách đúng
+Trong Spring Security CORS, thêm tất cả header tùy chỉnh frontend dùng vào {{AllowedHeaders}} (ví dụ {{X-Request-ID}}, {{Authorization}}, {{Content-Type}}), không chỉ {{Content-Type}}.
+
+### Vì sao các phương án khác sai
+- **Vẫn gửi request thật**: sai, trình duyệt kiểm tra preflight trước khi gửi request thật; header không được phép thì chặn.
+- **Xóa header X-Request-ID**: header tùy chỉnh hoàn toàn được phép cross-origin, chỉ cần server khai báo trong preflight.
+- **Không kiểm tra trong preflight, lỗi 403**: sai, preflight chính là nơi kiểm tra header tùy chỉnh; lỗi nằm ở trình duyệt chặn, không phải server trả 403.
+
+> Senior tip: Khi DevTools báo lỗi CORS, hãy mở chi tiết request OPTIONS (tab Network) và kiểm tra cả ba header Allow-Origin, Allow-Methods, Allow-Headers chứ không chỉ nhìn status 204.`,
+},
+{
+  id: 'qz-frontend-201',
+  topic: 'frontend', level: 'senior',
+  q: `Frontend Vue dùng history mode, build file tĩnh vào {{src/main/resources/static}} của Spring Boot. Người dùng nhập trực tiếp URL {{/don-hang/100}} rồi nhấn F5, nhận lỗi 404 của Spring Boot thay vì hiện trang chi tiết đơn hàng. Nguyên nhân và cách sửa đúng là gì?`,
+  options: [
+    'Spring Boot không phục vụ file HTML, phải rewrite sang Thymeleaf',
+    '**Spring Boot tìm file tĩnh {{/don-hang/100}} (không tồn tại) vì SPA route không phải file thật; cần cấu hình {{ViewController}} forward mọi route phía client về {{index.html}} (ví dụ {{addViewController}} với {{setViewName("forward:index.html")}}), để Vue Router mới xử lý route**',
+    'Phải đổi Vue Router sang hash mode ({{#/}}) là duy nhất cách khắc phục',
+    'Sửa lỗi bằng cách tắt Whitelabel Error Page trong application.properties'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Spring Boot tìm file tĩnh không tồn tại, cần forward mọi route SPA về index.html.**
+
+### Cơ chế
+Spring Boot phục vụ file tĩnh trong {{src/main/resources/static}}. URL {{/don-hang/100}} không phải là một file thực tế, nên static resource mapping không tìm thấy và Spring Boot trả lỗi 404 (Whitelabel Error Page). Vue Router chỉ hoạt động sau khi {{index.html}} được tải, nên route phía client chưa kịp xử lý.
+
+### Cách đúng
+Cấu hình Spring MVC forward mọi route phía client không khớp file thực tế về {{index.html}}, ví dụ:
+~~~java
+registry.addViewController("/{path:[^.]*}").setViewName("forward:index.html");
+~~~
+Vue Router trong {{index.html}} sẽ nhận URL và hiển thị trang chi tiết đơn hàng. Các endpoint {{/api/*}} vẫn do controller xử lý như thường lệ.
+
+### Vì sao các phương án khác sai
+- **Rewrite sang Thymeleaf**: không cần, file tĩnh đã được phục vụ tốt.
+- **Đổi sang hash mode là duy nhất cách**: không phải duy nhất; history mode hoạt động tốt nếu cấu hình fallback đúng.
+- **Tắt Whitelabel Error Page**: chỉ đổi giao diện trang lỗi, không khắc phục việc thiếu trang.
+
+> Senior tip: Pattern forward phải được chọn sao cho không ảnh hưởng các endpoint API thực tế và các file tĩnh có phần mở rộng, chỉ áp cho route phía client không có file tương ứng.`,
+},
+{
+  id: 'qz-frontend-202',
+  topic: 'frontend', level: 'mid',
+  q: `Vue Router dùng hash mode ({{#/don-hang/100}}) và history mode ({{/don-hang/100}}) được triển khai cùng Spring Boot serve file tĩnh. Người dùng nhập trực tiếp URL đầy đủ rồi F5, trường hợp nào cần cấu hình fallback {{index.html}} ở Spring Boot?`,
+  options: [
+    'Cả hai đều cần fallback',
+    '**Chỉ history mode cần fallback: trình duyệt gửi đường dẫn {{/don-hang/100}} lên server, Spring Boot không tìm thấy file này → 404; hash mode phần sau {{#}} không gửi lên server nên chỉ cần phục vụ {{index.html}} tại {{/}}**',
+    'Chỉ hash mode cần fallback vì {{#}} làm hỏng URL',
+    'Không cần fallback ở chế độ nào, Spring Boot tự hiểu SPA route'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chỉ history mode cần fallback vì trình duyệt gửi đường dẫn đầy đủ lên server.**
+
+### Cơ chế
+- History mode: URL {{/don-hang/100}} được trình duyệt gửi toàn bộ lên server khi nhập trực tiếp hoặc F5. Spring Boot không tìm thấy file {{/don-hang/100}} → trả 404. Cần fallback {{index.html}} để Vue Router xử lý.
+- Hash mode: URL {{#/don-hang/100}}, phần sau {{#}} (mã mảnh / fragment) **không gửi lên server**. Server chỉ nhận {{/}}, phục vụ {{index.html}}, Vue Router đọc đoạn hash ở client-side. Không cần fallback.
+
+### Vì sao các phương án khác sai
+- **Cả hai đều cần fallback**: sai, hash mode phần sau # không đi lên server.
+- **Chỉ hash mode cần fallback**: sai, ngược lại.
+- **Spring Boot tự hiểu SPA route**: sai, Spring Boot chỉ phục vụ file thực tế, không biết về route phía client.
+
+> Senior tip: History mode đẹp URL hơn nhưng yêu cầu server cấu hình fallback index.html; hash mode không cần cấu hình server nhưng URL có ký tự #, không mềm dẻo cho SEO và chia sẻ link.`,
+},
 );
 
