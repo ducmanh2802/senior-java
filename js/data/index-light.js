@@ -4570,6 +4570,8 @@ window.DATA_INDEX = {
     {"id":"lesson-devops-027","track":"devops","order":27,"title":"Startup/liveness/readiness probe: chặn restart, gỡ Endpoints và back-off CrashLoop","level":"mid","minutes":35,"ex":1},
     {"id":"lesson-devops-028","track":"devops","order":28,"title":"CronJob: lich chay nhan dinh, concurrencyPolicy, startingDeadlineSeconds va idempotency","level":"mid","minutes":35,"ex":1},
     {"id":"lesson-devops-029","track":"devops","order":29,"title":"NetworkPolicy: default deny, ingress/egress, podSelector, namespaceSelector, ipBlock","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-devops-030","track":"devops","order":30,"title":"Graceful shutdown: dừng nhận request mới, chờ request chạy xong, đóng pool","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-devops-031","track":"devops","order":31,"title":"Readiness vs liveness: probe DB chậm và tại sao liveness không kiểm tra DB","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-architecture-001","track":"architecture","order":1,"title":"Parking Lot: Strategy cho tính phí và Factory cho loại xe","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-002","track":"architecture","order":2,"title":"Elevator: State pattern và chiến lược điều phối","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-003","track":"architecture","order":3,"title":"Notification Service: Observer và nguyên tắc Open/Closed","level":"mid","minutes":25,"ex":1},

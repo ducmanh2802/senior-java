@@ -8233,5 +8233,603 @@ Loi hay gap:
   ],
   related: ['devops-012', 'devops-020'],
   tags: ['Kubernetes', 'NetworkPolicy', 'ingress', 'egress', 'podSelector', 'ipBlock'],
+},
+{
+  id: 'lesson-devops-030',
+  track: 'devops',
+  order: 30,
+  title: 'Graceful shutdown: dừng nhận request mới, chờ request chạy xong, đóng pool',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Viết một server Java đơn giản nhận tín hiệu dừng: ngừng nhận kết nối mới, chờ request đang chạy hoàn tất trong thời gian chờ, rồi đóng tài nguyên.',
+    'Phân biệt graceful shutdown (chờ xong rồi mới tắt) với đóng cột ngang (SIGKILL / close ngay): request đang xử lý bị cắt hay hoàn tất.',
+    'Áp dụng vào production: preStop, terminationGracePeriodSeconds, server.shutdown=graceful, và code Java thuần tự đóng tài nguyên khi JVM nhận SIGTERM.',
+  ],
+  body: `**Tóm tắt:** Graceful shutdown là việc ứng dụng nhận tín hiệu dừng (SIGTERM), ngừng nhận request mới, chờ các request đang xử lý hoàn tất trong một thời gian chờ (timeout), rồi mới đóng server socket, connection pool và các executor. Nếu đóng cột ngang, request đang chạy bị cắt giữa chừng → lỗi 5xx cho người dùng, có khi mất dữ liệu. Trên Kubernetes, grace period phải lớn hơn preStop cộng thời gian shutdown của ứng dụng, không thì Pod bị SIGKILL trước khi kịp dọn dẹp.
+
+### Graceful shutdown hoạt động như thế nào
+Khi Pod bị xóa trên K8s, có hai nhánh chạy **song song**, không chờ nhau:
+1. Kubelet chạy preStop hook rồi gửi SIGTERM cho container.
+2. Control plane gỡ Pod khỏi EndpointSlice; kube-proxy và Ingress trên mọi node cập nhật rule dần dần, mất vài giây.
+
+Vì hai nhánh không đồng bộ, nếu ứng dụng nhận SIGTERM và đóng cổng ngay, Ingress có thể vẫn gửi request mới tới Pod đang tắt → connection refused hoặc 502. Vì vậy cần preStop sleep vài giây để các proxy "quên" Pod, trước khi ứng dụng bắt đầu shutdown.
+
+### Graceful shutdown ở phía ứng dụng (Spring Boot)
+{{server.shutdown=graceful}} là mặc định (nhưng nên khai báo rõ). Khi nhận SIGTERM:
+- Tomcat/Jetty/Undertow ngừng nhận kết nối mới, đóng keep-alive, chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây).
+- Các bean implements SmartLifecycle dừng theo thứ tự phase.
+- Có thể chờ ExecutorService tự tạo bằng {{spring.task.execution.shutdown.await-termination=true}} + {{await-termination-period}}.
+
+Nhưng graceful shutdown của Spring chỉ lo phần HTTP. Nó **không tự chờ** executor tự tạo, task @Scheduled, thread non-daemon, và consumer Kafka phải commit offset trước khi đóng. Bạn phải tự đăng ký @PreDestroy hoặc ApplicationListener<ContextClosedEvent> để đóng pool và flush dữ liệu.
+
+### Mô phỏng bằng Java thuần
+Dưới đây là mô phỏng một server nhận request, xử lý trong executor, rồi shutdown lịch sự khi nhận tín hiệu dừng:
+
+~~~java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+class GracefulServer {
+    static class ShutdownReport {
+        final boolean completedWithinTimeout;
+        final int completedRequests;
+        ShutdownReport(boolean completedWithinTimeout, int completedRequests) {
+            this.completedWithinTimeout = completedWithinTimeout;
+            this.completedRequests = completedRequests;
+        }
+    }
+
+    private final ExecutorService executor;
+    private final long shutdownTimeoutMs;
+    private volatile boolean accepting = true;
+    private final List<Long> completed = Collections.synchronizedList(new ArrayList<>());
+
+    GracefulServer(int threads, long shutdownTimeoutMs) {
+        this.executor = Executors.newFixedThreadPool(threads);
+        this.shutdownTimeoutMs = shutdownTimeoutMs;
+    }
+
+    boolean submit(long durationMs) {
+        if (!accepting) return false;
+        executor.submit(() -> {
+            try {
+                Thread.sleep(durationMs);
+                completed.add(durationMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        return true;
+    }
+
+    ShutdownReport shutdown() {
+        accepting = false;                       // 1. Ngung nhan yeu cau moi
+        executor.shutdown();                     // 2. Tu chap nhan task moi, cho task chay hoan tat
+        try {
+            boolean ok = executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS); // 3. Doi trong timeout
+            if (!ok) executor.shutdownNow();     // 4. Qua timeout: can can viec con lai
+            return new ShutdownReport(ok, completed.size());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            executor.shutdownNow();
+            return new ShutdownReport(false, completed.size());
+        }
+    }
+
+    boolean isAccepting() { return accepting; }
+    boolean isTerminated() { return executor.isTerminated(); }
+    List<Long> completed() { return completed; }
+}
+~~~
+
+Luồng chạy:
+1. submit() chỉ được gọi khi accepting == true. Sau khi gọi shutdown(), accepting đặt thành false, mọi submit() sau đó bị từ chối.
+2. executor.shutdown() không ngắt task đang chạy, chỉ không nhận task mới.
+3. awaitTermination(timeout) chờ các task đang chạy hoàn tất trong thời gian chờ. Hết hạn mà chưa xong → shutdownNow() ngắt các task còn lại.
+4. Báo cáo completedWithinTimeout cho biết tất cả request có kịp xử lý xong trước khi timeout hay không.
+
+### Các bẫy hay gặp
+- Close cổng ngay khi nhận SIGTERM: request mới vẫn đến (proxy chưa kịp gỡ endpoint) → 502/connection refused. Luôn cần preStop sleep trước khi ứng dụng đóng cổng.
+- Grace period ngắn hơn preStop + timeout shutdown: Pod bị SIGKILL, Graceful shutdown complete không xuất hiện trong log, request dở dang bị cắt.
+- Thread non-daemon giữ JVM sống: dù main thread kết thúc, JVM không thoát cho đến khi mọi thread non-daemon kết thúc. Grace period hết trước đó → SIGKILL.
+- Executor không gọi shutdown()/awaitTermination(): task đang chạy bị getötet khi container tắt, mất dữ liệu đang xử lý.
+- ENTRYPOINT dạng shell: sh -c không chuyển SIGTERM tới Java, graceful shutdown không chạy, Pod luôn bị SIGKILL.
+
+### Ví dụ đời thực
+Triệu chứng: mỗi lần rolling update service thanh toán (6 replica), monitoring ghi nhận 20–30 request HTTP 5xx và một số giao dịch bị bỏ dang giữa chừng.
+
+Điều tra: log chỉ thấy Commencing graceful shutdown, không thấy Graceful shutdown complete. terminationGracePeriodSeconds là mặc định 30 giây, không có preStop, Spring timeout 30 giây. Khi Pod Terminating, SIGTERM đến ngay, nhưng Kafka listener vẫn đang xử lý message (15 giây), lúc t=30 giây SIGKILL giết JVM, offset chưa commit → message bị xử lý lại sau rebalance.
+
+Nguyên nhân gốc: grace period 30s < preStop(0) + Spring timeout(30s) + xử lý Kafka(15s). Không có preStop làm Ingress vẫn route request mới tới Pod đang tắt.
+
+Cách xử lý: đặt terminationGracePeriodSeconds: 60, preStop sleep 10 giây, spring.lifecycle.timeout-per-shutdown-phase=20s, executor @PreDestroy gọi shutdown() + awaitTermination(15s), Kafka commit offset sau mỗi record, consumer idempotent.
+
+Kết quả đo được: chạy k6 200 RPS liên tục trong 10 lần rolling update: 0 lỗi 5xx, 0 message trùng/mất, log đầy đủ Commencing graceful shutdown → Graceful shutdown complete.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt graceful shutdown với đóng cột ngang: graceful là ngừng nhận request mới, chờ request đang chạy hoàn tất trong timeout, rồi mới đóng socket và pool. Trên K8s, hai nhánh gỡ endpoint và gửi SIGTERM chạy song song, nên tôi luôn thêm preStop sleep để proxy kịp quên Pod, đặt terminationGracePeriodSeconds lớn hơn preStop cộng timeout của ứng dụng, và dùng ENTRYPOINT dạng exec để Java là PID 1 nhận trực tiếp SIGTERM. Ở phía ứng dụng, tôi bật server.shutdown=graceful, đăng ký @PreDestroy để đóng ExecutorService và connection pool, commit offset Kafka trước khi đóng consumer. Trade-off là rollout chậm hơn vài giây, nhưng tránh rơi request và mất dữ liệu. Đây là câu trả lời khoảng 170 từ.
+
+> Senior tip: Luôn kiểm tra log có đầy đủ dòng Graceful shutdown complete; chỉ thấy Commencing graceful shutdown rồi Pod biến mất là dấu hiệu Pod bị SIGKILL trước khi kịp dọn dẹp. Với service thanh toán, tôi thường đặt grace 60 giây, preStop 10 giây, Spring timeout 20 giây, và theo dõi SIGKILL trong 24 giờ sau mỗi release.
+
+### Liên hệ phỏng vấn
+Câu hỏi liên quan trong ngân hàng: {{devops-016}} (rolling update, preStop, graceful shutdown), {{devops-017}} (graceful shutdown với Kafka, không mất message). Khi được hỏi deploy zero-downtime, hãy nối chuỗi readiness probe → maxUnavailable 0 → preStop → graceful shutdown → terminationGracePeriodSeconds đủ lớn, không đề cập một linh tinh riêng lẽ.
+`,
+  exercises: [
+    {
+      title: 'GracefulServer: server Java dừng lịch sự khi nhận tín hiệu dừng',
+      prompt: `Hoan thien {{GracefulServer}} mo phong mot server nhan request va xu ly trong mot ExecutorService:
+
+- Constructor {{GracefulServer(int threads, long shutdownTimeoutMs)}}: tao executor co {{threads}} luong, luu thoi gian chờ khi shutdown (miligiay).
+- {{boolean submit(long durationMs)}}: neu server dang chap nhan yeu cau (accepting == true) -> them mot task ngu {{durationMs}} miligiay vao executor, tra true. Neu da dang o trang thai ngung nhan (accepting == false) -> tra false, khong them task.
+- {{ShutdownReport shutdown()}}: (1) dat accepting = false de ngung nhan yeu cau moi, (2) goi executor.shutdown() (khong nhan task moi, cho task chay xong), (3) goi executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS) de cho request dang chay hoan tat trong thoi gian cho phep, (4) neu het thoi gian chua xong (awaitTermination tra false) -> goi executor.shutdownNow() de ngat task con lai. Tra bao cao gom co hay khong hoan tat trong thoi gian cho phep va so luong request da hoan tat.
+- {{boolean isAccepting()}}, {{boolean isTerminated()}}, {{List<Long> completed()}}: tra trang thai va danh sach thoi gian xu ly cua cac request da xong.
+
+ShutdownReport co hai truong: boolean completedWithinTimeout va int completedRequests.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+class GracefulServer {
+    static class ShutdownReport {
+        final boolean completedWithinTimeout;
+        final int completedRequests;
+        ShutdownReport(boolean completedWithinTimeout, int completedRequests) {
+            throw new UnsupportedOperationException("TODO");
+        }
+    }
+    private final ExecutorService executor;
+    private final long shutdownTimeoutMs;
+    private volatile boolean accepting = true;
+    private final List<Long> completed = Collections.synchronizedList(new ArrayList<>());
+    GracefulServer(int threads, long shutdownTimeoutMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    boolean submit(long durationMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    ShutdownReport shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    boolean isAccepting() { throw new UnsupportedOperationException("TODO"); }
+    boolean isTerminated() { throw new UnsupportedOperationException("TODO"); }
+    List<Long> completed() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        check("chap nhan yeu cau truoc khi shutdown", () -> {
+            GracefulServer s = new GracefulServer(2, 1000);
+            eq(true, s.submit(10));
+        });
+        check("tu chap nhan yeu cau sau khi shutdown", () -> {
+            GracefulServer s = new GracefulServer(2, 1000);
+            s.shutdown();
+            eq(false, s.submit(10));
+        });
+        check("cho request dang chay hoan tat trong timeout", () -> {
+            GracefulServer s = new GracefulServer(2, 1000);
+            s.submit(200);
+            long start = System.nanoTime();
+            GracefulServer.ShutdownReport report = s.shutdown();
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            eq(true, report.completedWithinTimeout);
+            eq(1, report.completedRequests);
+            if (elapsedMs < 150) throw new AssertionError("qua nhanh: " + elapsedMs + "ms");
+        });
+        check("qua timeout thi khong hoan tat nhung khong tre hoan toan", () -> {
+            GracefulServer s = new GracefulServer(1, 100);
+            s.submit(5000);
+            long start = System.nanoTime();
+            GracefulServer.ShutdownReport report = s.shutdown();
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            eq(false, report.completedWithinTimeout);
+            if (elapsedMs >= 1000) throw new AssertionError("tre qua: " + elapsedMs + "ms");
+        });
+        check("executor ket thuc sau shutdown", () -> {
+            GracefulServer s = new GracefulServer(2, 1000);
+            s.submit(50);
+            s.shutdown();
+            eq(true, s.isTerminated());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+class GracefulServer {
+    static class ShutdownReport {
+        final boolean completedWithinTimeout;
+        final int completedRequests;
+        ShutdownReport(boolean completedWithinTimeout, int completedRequests) {
+            this.completedWithinTimeout = completedWithinTimeout;
+            this.completedRequests = completedRequests;
+        }
+    }
+    private final ExecutorService executor;
+    private final long shutdownTimeoutMs;
+    private volatile boolean accepting = true;
+    private final List<Long> completed = Collections.synchronizedList(new ArrayList<>());
+    GracefulServer(int threads, long shutdownTimeoutMs) {
+        this.executor = Executors.newFixedThreadPool(threads);
+        this.shutdownTimeoutMs = shutdownTimeoutMs;
+    }
+    boolean submit(long durationMs) {
+        if (!accepting) return false;
+        executor.submit(() -> {
+            try {
+                Thread.sleep(durationMs);
+                completed.add(durationMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        return true;
+    }
+    ShutdownReport shutdown() {
+        accepting = false;
+        executor.shutdown();
+        try {
+            boolean ok = executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS);
+            if (!ok) executor.shutdownNow();
+            return new ShutdownReport(ok, completed.size());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            executor.shutdownNow();
+            return new ShutdownReport(false, completed.size());
+        }
+    }
+    boolean isAccepting() { return accepting; }
+    boolean isTerminated() { return executor.isTerminated(); }
+    List<Long> completed() { return completed; }
+}`,
+      hints: [
+        'Gán accepting = false đầu tiên trong shutdown() để không thread nào submit thêm task mới.',
+        'executor.shutdown() không ngắt task đang chạy; awaitTermination(timeout) chờ task hoàn tất, trả false nếu hết hạn.',
+        'Nếu awaitTermination trả false, gọi shutdownNow() để ngắt các task còn lại và tránh treo vĩnh viễn.',
+        'completedWithinTimeout = true nghĩa là mọi request đã xử lý xong trước khi hết thời gian cho phép.',
+      ],
+      explain: `GracefulServer mô phỏng một server nhận request, xếp vào ExecutorService xử lý, rồi dừng lịch sự. shutdown() làm ba việc: ngừng nhận request mới (accepting = false), cho các task đang chạy hoàn tất qua awaitTermination(timeout), và nếu hết hạn mà còn task thì gọi shutdownNow() để ngắt. Báo cáo completedWithinTimeout cho biết tất cả request có kịp xử lý xong trước thời gian chờ hay không, giúp nhận ra việc grace period có đủ lớn không.
+
+Lỗi hay gặp:
+- Gọi shutdownNow() ngay trước awaitTermination() → ngắt ngay task đang chạy, mất ý nghĩa graceful.
+- Không đặt accepting = false trước shutdown() → submit() vẫn nhận request mới trong lúc đang dừng.
+- Quên xử lý InterruptedException trong awaitTermination() → gián đoạn shutdown bất ngờ.
+
+> Senior tip: Trên thực tế hãy đo logs: chỉ có dòng Commencing graceful shutdown mà không có Graceful shutdown complete có nghĩa là Pod bị SIGKILL trước khi kịp đóng pool. Grace period phải lớn hơn preStop + timeout của ứng dụng + một khoảng đệm.
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Graceful shutdown khác đóng cổng ngay khi nhận SIGTERM ở điểm nào?',
+      options: ['Graceful chờ request đang chạy hoàn tất trước khi đóng tài nguyên', 'Graceful không đóng socket', 'Graceful restart container ngay lập tức', 'Graceful chỉ áp dụng cho database'],
+      answer: 0,
+      explain: 'Graceful shutdown = ngừng nhận request mới, chờ request đang xử lý hoàn tất trong timeout, rồi mới đóng socket/pool. Đóng cổng ngay cắt request dở dang → lỗi 5xx.',
+    },
+    {
+      q: 'Trên Kubernetes, hai nhánh gỡ endpoint và gửi SIGTERM chạy như thế nào?',
+      options: ['Song song, không chờ nhau', 'Gỡ endpoint xong rồi mới gửi SIGTERM', 'Gửi SIGTERM xong mới gỡ endpoint', 'Chỉ chạy một trong hai nhánh'],
+      answer: 0,
+      explain: 'Hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice (lan truyền dần), kubelet chạy preStop rồi gửi SIGTERM. Vì không đồng bộ, cần preStop sleep để các proxy kịp quên Pod trước khi ứng dụng đóng cổng.',
+    },
+    {
+      q: 'terminationGracePeriodSeconds quá ngắn so với preStop + thời gian shutdown ứng dụng sẽ bị gì?',
+      options: ['Pod bị SIGKILL trước khi kịp dọn dẹp', 'Pod không bao giờ tắt', 'Readiness probe tự động pass', 'Liveness proxy restart ứng dụng'],
+      answer: 0,
+      explain: 'Hết grace period mà JVM còn sống → kubelet gửi SIGKILL, request đang xử lý bị cắt, log không có dòng Graceful shutdown complete.',
+    },
+  ],
+  related: ['devops-016', 'devops-017'],
+  tags: ['Graceful shutdown', 'ExecutorService', 'SIGTERM', 'preStop', 'terminationGracePeriodSeconds'],
+},
+{
+  id: 'lesson-devops-031',
+  track: 'devops',
+  order: 31,
+  title: 'Readiness vs liveness: probe DB chậm và tại sao liveness không kiểm tra DB',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt ba loại probe: startup (chưa khởi động xong), readiness (có thể phục vụ request), liveness (process còn sống).',
+    'Viết mô phỏng probe: readiness kiểm tra DB (chậm → NOT_READY), liveness chỉ kiểm tra process (luôn OK khi DB chậm → không restart).',
+    'Giải thích tại sao liveness không nên kiểm tra DB: DB chậm hiện tượng = restart toàn bộ Pod đồng thời, biến sự cố nhỏ thành sập hệ thống.',
+  ],
+  body: `**Tóm tắt:** Readiness probe cho K8s biết Pod có thể nhận traffic hay không: fail → Pod bị gỡ khỏi Service (không nhận request mới) nhưng **không** restart. Liveness probe cho K8s biết process còn sống hay không: fail → K8s restart container. Nếu liveness kiểm tra DB và DB chậm, **tất cả** Pod bị restart đồng thời, biến sự cố nhỏ thành sập hệ thống. Vì vậy readiness có thể kiểm tra DB (với timeout ngắn), còn liveness chỉ nên kiểm tra process (ví dụ application đang chạy, không deadlock).
+
+### Ba loại probe và vai trò
+| Probe | Fail thì sao | Nên kiểm tra | Không nên kiểm tra |
+|---|---|---|---|
+| startup | Chưa chạy liveness/readiness; fail quá ngưỡng → restart | App đã khởi động xong, warm-up xong | DB, external API |
+| readiness | Gỡ khỏi Service, **không** restart | Có thể phục vụ request (pool sẵn sàng, DB đã kết nối) | Điều kiện quá nặng, làm flapping |
+| liveness | Restart container | Process còn sống, không deadlock | DB, external API, phần phụ thuộc chậm |
+
+startup là "cửa chắn": chưa pass thì K8s không chạy liveness/readiness. Dùng startupProbe với failureThreshold lớn cho ứng dụng khởi động chậm (Spring Boot 30–90 giây), tránh liveness restart giữa lúc boot.
+
+### Tại sao readiness kiểm tra DB được, liveness không
+Readiness fail chỉ gỡ Pod khỏi EndpointSlice: traffic mới được định hướng sang Pod khác, Pod cũ vẫn sống và xử lý xong request đang có. Nếu DB chậm 30 giây, readiness fail → Pod bị gỡ, không có 5xx lớn, sau khi DB hồi phục readiness lại quay về READY. Không có restart, không mất trạng thái.
+
+Liveness fail → K8s restart container: JVM chết, mất connection pool, session in-memory, offset Kafka chưa commit. Nếu **tất cả** Pod cùng kiểm tra DB qua liveness và DB chậm, mọi Pod restart cùng lúc → thundering herd, DB bị tiếp thêm request storm khi vừa khôi phục, CrashLoopBackOff nếu DB vẫn chưa ổn định.
+
+Quy tắc: liveness chỉ kiểm tra điều kiện mà **khởi động lại container có thể sửa được** (process treo, deadlock). Không kiểm tra phần phụ thuộc ngoài ý quyền điều khiển của container (DB, cache, message broker).
+
+### Mô phỏng bằng Java thuần
+Dưới đây là mô phỏng một DB có độ trễ có cấu hình, cùng hai probe: readiness gọi DB (fail nếu quá chậm), liveness chỉ kiểm tra process còn sống.
+
+~~~java
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+class ProbeSim {
+    static final String READY = "READY";
+    static final String NOT_READY = "NOT_READY";
+
+    static class Db {
+        private volatile long queryDelayMs = 0;
+        void setQueryDelayMs(long ms) { this.queryDelayMs = ms; }
+        boolean queryWithin(long timeoutMs) {
+            long start = System.nanoTime();
+            try {
+                Thread.sleep(queryDelayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            return elapsedMs <= timeoutMs;
+        }
+    }
+
+    static class ProbeResult {
+        final String readiness;
+        final boolean livenessOk;
+        ProbeResult(String readiness, boolean livenessOk) {
+            this.readiness = readiness;
+            this.livenessOk = livenessOk;
+        }
+    }
+
+    private final Db db = new Db();
+    private final long readinessTimeoutMs;
+    private volatile boolean alive = true;
+    private final List<ProbeResult> history = Collections.synchronizedList(new ArrayList<>());
+    private int livenessRestarts = 0;
+
+    ProbeSim(long readinessTimeoutMs, long livenessTimeoutMs) {
+        this.readinessTimeoutMs = readinessTimeoutMs;
+    }
+
+    void setDbDelayMs(long ms) { db.setQueryDelayMs(ms); }
+
+    void tick() {
+        boolean ready = db.queryWithin(readinessTimeoutMs);
+        boolean live = alive;  // liveness chi kiem tra process con song, KHONG kiem tra DB
+        history.add(new ProbeResult(ready ? READY : NOT_READY, live));
+        if (!live) livenessRestarts++;
+    }
+
+    void killProcess() { alive = false; }
+    boolean isAlive() { return alive; }
+    int livenessRestarts() { return livenessRestarts; }
+    List<ProbeResult> history() { return history; }
+}
+~~~
+
+Chạy mô phỏng:
+1. DB nhanh (delay 0): readiness READY, liveness OK, không restart.
+2. DB chậm (delay 200 ms) với readinessTimeout 50 ms: readiness NOT_READY (Pod bị gỡ khỏi Service), liveness vẫn OK → **không restart**. Đây là hành vi đúng: Pod không nhận traffic mới nhưng không bị đánh mất.
+3. Nếu liveness cũng kiểm tra DB (hãy tưởng tượng): DB chậm → liveness fail → **tất cả** Pod restart đồng thời → thundering herd, CrashLoopBackOff.
+
+### Các bẫy khi cấu hình probe
+- Liveness kiểm tra DB: DB chậm 30 giây → toàn bộ Pod restart cùng lúc, biến sự cố nhỏ thành sập hệ thống. Đây là câu trả lời sai phổ biến khi phỏng vấn.
+- Readiness timeout quá ngắn: DB bình thường nhưng đôi khi vượt 50 ms → readiness flapping (READY ↔ NOT_READY), Pod liên tục vào ra Service, gây không ổn định.
+- Thiếu startupProbe với ứng dụng khởi động chậm: Spring Boot boot 60 giây, liveness period 10s failureThreshold 3 → restart sau 30 giây, giữa lúc boot → CrashLoopBackOff "gia". Dùng startupProbe failureThreshold 30 để đợi tới 150 giây.
+- Readiness không kiểm tra DB: Pod được coi là Ready nhưng DB chưa kết nối → nhận request → lỗi 500. Readiness phải kiểm tra DB (với timeout ngắn) để chắc đã kết nối.
+
+### Ví dụ đời thực
+Triệu chứng: mỗi lần DB replica chính bị lag 20 giây, monitoring ghi nhận service thanh toán restart liên tục, CrashLoopBackOff, và số lỗi 5xx tăng vọt.
+
+Điều tra: liveness probe được cấu hình httpGet /actuator/health/liveness gọi HealthIndicator kiểm tra DB. DB lag 20s > liveness timeout 5s → tất cả Pod fail liveness cùng lúc → restart. Sau restart, các Pod cùng cố kết nối DB → DB chịu thêm tải, lag nặng hơn, liveness lại fail → lặp lại.
+
+Nguyên nhân gốc: liveness kiểm tra DB (phần phụ thuộc ngoài quyền điều khiển), thay vì chỉ kiểm tra process.
+
+Cách xử lý: chuyển kiểm tra DB sang **readiness** probe (timeout 3s, failureThreshold 3), liveness chỉ kiểm tra process alive (ví dụ endpoint /actuator/health/liveness trả UP nếu context đã khởi động, không truy vấn DB). Thêm startupProbe cho Boot khởi động chậm. Kết quả: DB lag → readiness NOT_READY, Pod bị gỡ khỏi Service nhưng không restart, sau DB hồi phục quay về READY. 0 restart, 0 CrashLoopBackOff.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt readiness và liveness: readiness nói K8s Pod có thể nhận request (fail → gỡ khỏi Service, không restart), liveness nói process còn sống (fail → restart container). Tôi **không** để liveness kiểm tra DB, vì DB chậm sẽ khiến tất cả Pod restart đồng thời, biến sự cố nhỏ thành sập hệ thống. Thay vào đó, readiness kiểm tra DB với timeout ngắn để Pod bị gỡ khi DB chậm nhưng không bị đánh mati; liveness chỉ kiểm tra process alive, không deadlock. Với ứng dụng khởi động chậm, tôi dùng startupProbe với failureThreshold lớn để tránh liveness restart giữa lúc boot. Đây là câu trả lời khoảng 160 từ.
+
+> Senior tip: Liveness chỉ kiểm tra điều kiện mà khởi động lại container có thể sửa được (process treo, deadlock). Không kiểm tra DB, cache, hay message broker — những thứ đó nằm ngoài quyền kiểm soát của container, khởi động lại không sửa được và chỉ làm nặng thêm sự cố.
+
+### Liên hệ phỏng vấn
+Câu hỏi liên quan trong ngân hàng: {{devops-004}} (rolling update, probe, bảng readiness vs liveness vs startup), {{devops-016}} (zero-downtime deploy, readiness probe đúng nghĩa). Khi được hỏi liveness nên kiểm tra gì, hãy trả lời: chỉ process alive, không kiểm tra DB hoặc external API; phần phụ thuộc để cho readiness với timeout ngắn.
+`,
+  exercises: [
+    {
+      title: 'ProbeSim: mô phỏng readiness kiểm tra DB chậm, liveness không restart',
+      prompt: `Hoan thien {{ProbeSim}} mo phong hai probe cua K8s voi mot DB co do tre co cau hinh:
+
+- Constructor {{ProbeSim(long readinessTimeoutMs, long livenessTimeoutMs)}}: luu thoi gian cho phep cua readiness probe khi goi DB.
+- {{Db}} (lop lop trung gian co san): setQueryDelayMs(long ms) dat do tre cua mot cau truy van DB; boolean queryWithin(long timeoutMs) ngu queryDelayMs miligiay, tra true neu hoan tat trong timeoutMs, false neu qua han hoac bi ngat.
+- {{void setDbDelayMs(long ms)}}: thay do tre DB.
+- {{void tick()}}: chay mot lan probe: readiness goi db.queryWithin(readinessTimeoutMs) → READY neu true, NOT_READY neu false; liveness chi kiem tra bien alive (process con song) → luôn true khi chua bi kill, KHONG goi DB. Luu ket qua vao lich su. Neu liveness false, tang bien dem livenessRestarts.
+- {{void killProcess()}}: dat alive = false (mo phong process chet).
+- {{boolean isAlive()}}, {{int livenessRestarts()}}, {{List<ProbeResult> history()}}: tra trang thai, so lan restart liveness, lich su cac probe.
+
+ProbeResult co hai truong: String readiness (READY / NOT_READY) va boolean livenessOk.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+class ProbeSim {
+    static final String READY = "READY";
+    static final String NOT_READY = "NOT_READY";
+    static class Db {
+        private volatile long queryDelayMs = 0;
+        void setQueryDelayMs(long ms) { throw new UnsupportedOperationException("TODO"); }
+        boolean queryWithin(long timeoutMs) { throw new UnsupportedOperationException("TODO"); }
+    }
+    static class ProbeResult {
+        final String readiness;
+        final boolean livenessOk;
+        ProbeResult(String readiness, boolean livenessOk) { throw new UnsupportedOperationException("TODO"); }
+    }
+    private final Db db = new Db();
+    private final long readinessTimeoutMs;
+    private volatile boolean alive = true;
+    private final List<ProbeResult> history = Collections.synchronizedList(new ArrayList<>());
+    private int livenessRestarts = 0;
+    ProbeSim(long readinessTimeoutMs, long livenessTimeoutMs) { throw new UnsupportedOperationException("TODO"); }
+    void setDbDelayMs(long ms) { throw new UnsupportedOperationException("TODO"); }
+    void tick() { throw new UnsupportedOperationException("TODO"); }
+    void killProcess() { throw new UnsupportedOperationException("TODO"); }
+    boolean isAlive() { throw new UnsupportedOperationException("TODO"); }
+    int livenessRestarts() { throw new UnsupportedOperationException("TODO"); }
+    List<ProbeResult> history() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        check("db nhanh: readiness READY, liveness OK, khong restart", () -> {
+            ProbeSim p = new ProbeSim(100, 100);
+            p.tick();
+            ProbeSim.ProbeResult r = p.history().get(0);
+            eq("READY", r.readiness);
+            eq(true, r.livenessOk);
+            eq(0, p.livenessRestarts());
+        });
+        check("db cham: readiness NOT_READY, liveness con OK, khong restart", () -> {
+            ProbeSim p = new ProbeSim(50, 100);
+            p.setDbDelayMs(200);
+            p.tick();
+            ProbeSim.ProbeResult r = p.history().get(0);
+            eq("NOT_READY", r.readiness);
+            eq(true, r.livenessOk);
+            eq(0, p.livenessRestarts());
+        });
+        check("kill process: liveness Ok false va tang restart", () -> {
+            ProbeSim p = new ProbeSim(100, 100);
+            p.killProcess();
+            p.tick();
+            ProbeSim.ProbeResult r = p.history().get(0);
+            eq(false, r.livenessOk);
+            eq(1, p.livenessRestarts());
+        });
+        check("nhieu tick luu lich su theo thu tu", () -> {
+            ProbeSim p = new ProbeSim(100, 100);
+            p.tick();
+            p.setDbDelayMs(200);
+            p.tick();
+            eq(2, p.history().size());
+            eq("READY", p.history().get(0).readiness);
+            eq("NOT_READY", p.history().get(1).readiness);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+class ProbeSim {
+    static final String READY = "READY";
+    static final String NOT_READY = "NOT_READY";
+    static class Db {
+        private volatile long queryDelayMs = 0;
+        void setQueryDelayMs(long ms) { this.queryDelayMs = ms; }
+        boolean queryWithin(long timeoutMs) {
+            long start = System.nanoTime();
+            try {
+                Thread.sleep(queryDelayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            return elapsedMs <= timeoutMs;
+        }
+    }
+    static class ProbeResult {
+        final String readiness;
+        final boolean livenessOk;
+        ProbeResult(String readiness, boolean livenessOk) {
+            this.readiness = readiness;
+            this.livenessOk = livenessOk;
+        }
+    }
+    private final Db db = new Db();
+    private final long readinessTimeoutMs;
+    private volatile boolean alive = true;
+    private final List<ProbeResult> history = Collections.synchronizedList(new ArrayList<>());
+    private int livenessRestarts = 0;
+    ProbeSim(long readinessTimeoutMs, long livenessTimeoutMs) {
+        this.readinessTimeoutMs = readinessTimeoutMs;
+    }
+    void setDbDelayMs(long ms) { db.setQueryDelayMs(ms); }
+    void tick() {
+        boolean ready = db.queryWithin(readinessTimeoutMs);
+        boolean live = alive;
+        history.add(new ProbeResult(ready ? READY : NOT_READY, live));
+        if (!live) livenessRestarts++;
+    }
+    void killProcess() { alive = false; }
+    boolean isAlive() { return alive; }
+    int livenessRestarts() { return livenessRestarts; }
+    List<ProbeResult> history() { return history; }
+}`,
+      hints: [
+        'readiness timeout la thoi gian cho phep DB tra loi; neu query tre hon timeout → NOT_READY.',
+        'liveness CHI kiem tra bien alive (process con song), KHONG goi DB. Vì vậy DB chậm không làm liveness fail.',
+        'tick() luu mot ProbeResult vao lich su, va tang livenessRestarts neu process da chet.',
+      ],
+      explain: `ProbeSim mô phỏng hai probe K8s trên một DB có độ trễ có cấu hình. Readiness gọi db.queryWithin(readinessTimeoutMs): nếu DB trả lời kịp thì READY, chậm hơn timeout thì NOT_READY (Pod bị gỡ khỏi Service). Liveness chỉ kiểm tra biến alive (process còn sống), không gọi DB, nên DB chậm không khiến liveness fail → không restart.
+
+Lưu ý quan trọng: queryWithin dùng Thread.sleep(queryDelayMs) rồi đo thời gian thực trôi qua. Nếu độ trễ DB vượt timeoutMs, phương thức trả false sau khi đã ngủ đủ độ trễ (không ngắt sớm), mô phỏng việc probe chờ DB rồi hết hạn.
+
+Lỗi hay gặp:
+- Cho liveness cũng gọi DB → DB chậm làm tất cả Pod restart đồng thời, đúng bẫy mà bài muốn tránh.
+- Readiness timeout quá ngắn → flapping (READY ↔ NOT_READY liên tục), Pod vào ra Service liên tục.
+
+> Senior tip: Liveness chỉ kiểm tra điều kiện mà khởi động lại container có thể sửa được (process treo, deadlock). Không kiểm tra DB, cache, message broker — khởi động lại không sửa được và chỉ làm nặng thêm sự cố. Phần phụ thuộc để cho readiness với timeout ngắn.
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Readiness probe fail vì database chậm: điều gì xảy ra với Pod?',
+      options: ['Pod bị restart ngay lập tức', 'Pod bị gỡ khỏi Service, không restart, vẫn xử lý request đang có', 'Pod bị xóa vĩnh viễn', 'Liveness cũng fail theo'],
+      answer: 1,
+      explain: 'Readiness fail chỉ gỡ Pod khỏi EndpointSlice (Service không gửi request mới) nhưng không restart. Pod vẫn chạy và hoàn tất request đang có. Nếu muốn restart, đó là công việc của liveness.',
+    },
+    {
+      q: 'Tại sao liveness KHÔNG nên kiểm tra database?',
+      options: ['DB chậm sẽ khiến tất cả Pod fail liveness cùng lúc → restart đồng loạt, sập hệ thống', 'Liveness không có quyền truy cập DB', 'Kiểm tra DB trong liveness chạy chậm hơn readiness', 'DB chỉ được kiểm tra trong startup'],
+      answer: 0,
+      explain: 'Liveness fail → K8s restart container. Nếu mọi Pod kiểm tra DB qua liveness và DB chậm, tất cả Pod restart cùng lúc, tạo thundering herd và CrashLoopBackOff. DB là phần phụ thuộc ngoài quyền kiểm soát của container, khởi động lại không sửa được.',
+    },
+    {
+      q: 'Startup probe khác readiness/liveness ở điểm nào?',
+      options: ['Chưa pass thì K8s không chạy liveness và readiness, dùng cho app khởi động chậm', 'Gây restart container khi fail', 'Gỡ Pod khỏi Service khi fail', 'Chỉ kiểm tra DB'],
+      answer: 0,
+      explain: 'Startup là cửa chắn: chưa pass thì K8s chưa chạy liveness/readiness. Dùng failureThreshold lớn cho ứng dụng khởi động chậm (Spring Boot 30–90 giây), tránh liveness restart giữa lúc boot.',
+    },
+  ],
+  related: ['devops-004', 'devops-016'],
+  tags: ['Kubernetes', 'Probe', 'Readiness', 'Liveness', 'Database'],
 }
 );
