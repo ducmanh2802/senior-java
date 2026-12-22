@@ -8758,7 +8758,7 @@ Ngân hàng xử lý email khiếu nại chứa số tài khoản và tên khác
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi không bao giờ gửi PII thô tới LLM bên ngoài. Trước khi gọi, detect PII bằng regex + NER và mask thành placeholder, giữ mapping để de-mask nếu cần. Chọn provider: ưu tiên cloud provider trong VPC (Bedrock/Azure OpenAI) với PrivateLink, data residency phù hợp, DPA. Tránh gọi public API trực tiếp cho dữ liệu nhạy cảm. Log an toàn: không lưu prompt/response chứa PII, chỉ metadata (token, latency, model, error), hash prompt. Nếu cần debug, log masked + retention ngắn. Audit log cho compliance. Ngoài ra opt-out training data, encryption in transit/at rest, và review periodic.
+Tôi không bao giờ gửi PII thô tới LLM bên ngoài. Trước khi gọi, detect PII bằng regex + NER và mask thành placeholder, giữ mapping để de-mask output nếu cần. Chọn provider phù hợp: ưu tiên cloud provider trong VPC (Bedrock/Azure OpenAI) với PrivateLink, data residency phù hợp (VD: data VN ở VN/Singapore), và ký DPA/contract. Tránh gọi public API trực tiếp cho dữ liệu nhạy cảm. Log an toàn: không lưu prompt/response chứa PII, chỉ metadata (token, latency, model, error code), hash prompt. Nếu cần debug, log masked và retention ngắn. Audit log cho compliance: ai gọi, khi nào, model nào, token. Ngoài ra bật opt-out training data, encryption in transit/at rest, và review định kỳ.
 
 > Senior tip: Mask PII trước khi gọi LLM, không sau. Nếu mask sau thì PII đã ra ngoài và log có thể chứa. Bedrock trong VPC + PrivateLink là lựa chọn phổ biến cho ngân hàng vì data không ra internet công cộng.,`,
     follow: [
