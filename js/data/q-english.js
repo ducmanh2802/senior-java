@@ -852,9 +852,6 @@ One incident showed the cost: a rule disabling a high-risk acquirer was updated 
 - **maximum inconsistency window**: cửa sổ không nhất quán tối đa
 - **synchronous invalidation**: vô hiệu hóa đồng bộ
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -1426,9 +1423,6 @@ Sprint 12 had a cycle time of 3.2 days; retrospective data showed pull requests 
 - **rollback plan**: kế hoạch quay lui
 - **big-bang risk**: rủi ro triển khai một lần
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -1483,9 +1477,6 @@ We rolled it out over two weeks behind a feature flag. p99 dropped to around 650
 - Nói chung chung "I improved performance a lot" → phải có con số: "from 1.8 seconds to 650 milliseconds".
 - Sai giới từ: "increase 2%" → **"increased by 2 percent"**; "reduce from 10 to 5" → **"reduced from 10 to 5"** (nhớ đuôi -ed vì là quá khứ).
 - Dùng "we" cho mọi thứ → interviewer không biết bạn làm gì. Dùng "I" cho phần của mình, "we" cho phần của team.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -1577,9 +1568,6 @@ So my rule of thumb is: synchronous for what the user is waiting on, asynchronou
 - **asynchronous** /eɪˈsɪŋkrənəs/: nhấn âm thứ hai "SYN".
 - **queue** /kjuː/: đọc như chữ "Q", không đọc "quây-ơ".
 - **idempotent** /ˌaɪdəmˈpoʊtənt/ (phổ biến ở Mỹ) hoặc /ɪˈdempətənt/.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2522,9 +2510,6 @@ Không dùng "a" và không thêm "-s": **information, feedback, advice, softwar
 - **Thêm "-s" cho danh từ không đếm được:** "some feedbacks" → "some feedback"; "a code" → "a piece of code" hoặc "some code". Feedback, code, information không đếm được, không thêm s.
 - **Thiếu mạo từ trước vai trò:** "I am backend developer" → "I am **a** backend developer". Vai trò số ít phải có a/an.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -2698,9 +2683,6 @@ Nếu bạn cảm thấy tech lead đang ra quyết định quá vội vàng ho�
 - **Đề xuất thử nghiệm (Propose experiment):** Thay vì tranh luận kéo dài, hãy đề xuất một cách đo lường cụ thể hoặc một thử nghiệm nhỏ (spike) để kiểm chứng sự lo ngại của bạn.
 
 Việc này giúp bảo vệ tiêu chuẩn kỹ thuật của team mà vẫn giữ được mối quan hệ tốt. Nếu tech lead vẫn kiên quyết, hãy yêu cầu ghi chú rủi ro đó vào thiết kế hoặc Jira để cùng theo dõi trong tương lai. Đó là cách bạn thể hiện trách nhiệm mà vẫn tôn trọng thẩm quyền của tech lead.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2978,7 +2960,7 @@ Một team có review rất gắt: comment kiểu "This is wrong. Rewrite." — 
 - Bạn **chủ động cải thiện**, có hành động và kết quả đo được.
 - Điểm yếu đó **không phá vỡ** vai trò đang tuyển.
 
-### Model answer (60–90 seconds)
+### Trả lời mẫu khi phỏng vấn
 "One weakness I've been working on is that I used to take on too much work myself instead of delegating. As I became more senior, I'd often fix things quickly on my own because it felt faster.
 
 I realized it was a problem during a release last year. I was the only person who understood our payment reconciliation job, and when I got sick for three days, the team was blocked.
@@ -2986,9 +2968,6 @@ I realized it was a problem during a release last year. I was the only person wh
 Since then, I've made a few concrete changes. When I pick up a complex task, I pair with a teammate for at least part of it. I write a short runbook for every job I own. And in sprint planning, I deliberately give the tasks I know best to someone else and offer to review instead.
 
 It's still something I watch, but the results are clear: two other engineers can now handle the reconciliation job, and in our last retrospective the team said knowledge sharing had improved a lot."
-
-### Short version (30 seconds)
-"I used to do too much myself instead of delegating. After I became a bottleneck during a release, I started pairing, writing runbooks and handing my familiar tasks to teammates. Now two other engineers can run the jobs I used to own alone."
 
 ### Các điểm yếu "an toàn" mà vẫn thật
 | Điểm yếu | Cách cải thiện có thể kể |
@@ -2998,7 +2977,7 @@ It's still something I watch, but the results are clear: two other engineers can
 | Ước lượng quá lạc quan | Ghi lại ước lượng vs thực tế, thêm buffer, chia nhỏ task |
 | Đi quá sâu vào chi tiết kỹ thuật | Đặt timebox, hỏi "what's the decision we need?" |
 
-### Real-life example
+### Ví dụ đời thực
 Một ứng viên trả lời "My weakness is I'm too detail-oriented" — interviewer hỏi tiếp "Give me an example where that hurt your team" và ứng viên lúng túng. Lần sau, họ chọn điểm yếu thật về **trình bày bằng tiếng Anh**, kể việc tham gia nhóm luyện nói mỗi tuần và tự nhận demo sprint — kèm kết quả: "I've presented four sprint demos to our client in English this quarter". Feedback ghi nhận "self-aware and proactive".
 
 ### Cụm từ hữu ích
@@ -3031,7 +3010,7 @@ Một ứng viên trả lời "My weakness is I'm too detail-oriented" — inter
 - Bạn **trao quyền dần dần** thay vì làm hộ.
 - Bạn đo tiến bộ bằng **kết quả cụ thể**, không chỉ cảm nhận.
 
-### Model answer (60–90 seconds)
+### Trả lời mẫu khi phỏng vấn
 "Last year, a junior developer joined our team straight from university. She was strong in algorithms but had never worked with Spring Boot or production systems, and her first pull requests took a week to merge because of many review rounds.
 
 I suggested a simple plan. For the first month, we paired for an hour every day on real tickets, and I explained the 'why' behind our patterns — for example, why we use transactions in the service layer and not in controllers. In code reviews, I wrote fewer but longer comments with links to examples, instead of many short corrections. Every two weeks, we had a short one-on-one to choose the next skill — testing, then SQL performance, then on-call.
@@ -3040,10 +3019,7 @@ I also gave her tasks that were slightly harder each time, and I resisted the ur
 
 After four months, her PRs were usually merged in one or two rounds. After six months, she joined the on-call rotation, and she later led a small feature that cut our report generation time by half. Now she mentors our newest intern."
 
-### Short version (30 seconds)
-"I mentored a junior who had never worked with Spring or production systems. We paired daily for a month, I explained the reasons behind our patterns, and I gave her slightly harder tasks each sprint. After six months, she was on the on-call rotation and leading a small feature."
-
-### Real-life example
+### Ví dụ đời thực
 Một senior "mentor" bằng cách sửa luôn code của junior trong PR "cho nhanh". Sau 6 tháng junior vẫn không tự làm được task trung bình. Khi chuyển sang pairing có giải thích, giao việc tăng dần và để junior tự sửa theo comment, chỉ sau một quý junior tự xử lý được ticket sự cố cấp 2 — và senior được đánh giá cao ở mục "growing others" trong review hiệu suất.
 
 ### Cụm từ hữu ích
@@ -3072,7 +3048,7 @@ Một senior "mentor" bằng cách sửa luôn code của junior trong PR "cho n
   q: 'Describe a time you missed a deadline and how you handled it.',
   a: `**Tóm tắt:** Nhận trách nhiệm sớm, báo ngay khi có dấu hiệu trễ, đưa ra các phương án (giảm scope, đổi thứ tự, dời ngày), và bổ sung biện pháp phòng ngừa.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 "Last year I committed to integrating a new payment provider in three weeks. I underestimated it — I'd assumed their sandbox behaved like production, and it didn't.
 
 At the end of the first week, I realized the date was at risk, because their webhook format was different from the documentation. I told my manager and the product owner that same day. I explained what was still uncertain and gave them three options: ship card payments on time and move e-wallets to the next sprint, delay everything by one week, or add another engineer — which I didn't recommend, because onboarding would take too long.
@@ -3080,6 +3056,9 @@ At the end of the first week, I realized the date was at risk, because their web
 We chose the first option. Card payments went live on the original date, and e-wallets followed eight days later. No customer commitments were affected.
 
 Since then, for any new external integration, I add a two-day spike to test the real API before I give an estimate."
+
+### Ví dụ đời thực
+Một ứng viên từng bỏ qua việc báo cáo sớm vì hy vọng có thể kịp hoàn thành vào ngày cuối cùng. Kết quả là dự án trễ hai tuần và khách hàng không được thông báo trước. Lần sau, khi dự án tương tự lại có dấu hiệu nguy cơ trễ, ứng viên báo ngay cho manager vào tuần thứ hai, cùng theo đó là phương án giảm scope để vẫn giao đúng hạn tính năng cốt lõi. Manager đánh giá cao việc báo cáo sớm và việc đưa ra giải pháp thay thế thay vì chỉ đưa ra vấn đề.
 
 ### Cụm từ hữu ích
 - "I realized early that..."
@@ -3106,9 +3085,6 @@ Since then, for any new external integration, I add a two-day spike to test the 
 - **Trade-off:** đưa lựa chọn có hệ quả rõ ràng, ví dụ "ship the core flow on time and move reporting to the next sprint".
 - **Prevention có số liệu:** ví dụ "since then I add a one-day spike for unknown integrations, and our estimate error dropped from about 40% to 15%".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -3130,21 +3106,21 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'Explain how virtual threads work in Java 21. When would you use them, and what are the trade-offs compared to platform threads?',
   a: `**Tóm tắt:** Virtual threads (Project Loom) là thread nhẹ, do JVM quản lý thay vì OS. Khi bị block (ví dụ I/O), JVM tự unmount virtual thread khỏi carrier (platform thread) và mount lại khi I/O xong, nên carrier được giải phóng cho việc khác. Tốt cho high-concurrency I/O-bound; không giúp gì cho CPU-bound (số core không đổi), và trên Java 21 {{synchronized}} có thể pin carrier.
 
-### Sample answer
-Virtual threads, which became final in Java 21 through JEP 444, are lightweight threads managed by the JVM rather than the operating system. A platform thread maps one-to-one to an OS thread and usually reserves around a megabyte of stack, so you can only have a few thousand of them. A virtual thread's stack lives on the heap and starts at a few kilobytes, so you can easily have hundreds of thousands.
+### Trả lời mẫu khi phỏng vấn
+Virtual threads, which became final in Java 21 through JEP 444, are lightweight threads managed by the JVM rather than the operating system. A virtual thread's stack lives on the heap and starts at a few kilobytes, so you can easily have hundreds of thousands.
 
-Here's how it works: virtual threads run on a small pool of carrier threads — a work-stealing ForkJoinPool, roughly one carrier per CPU core. When a virtual thread hits a blocking call, like a JDBC query or an HTTP request, the JVM unmounts it and saves its stack to the heap, and the carrier picks up another virtual thread. When the I/O completes, the virtual thread is scheduled again, possibly on a different carrier.
+Here's how it works: virtual threads run on a small pool of carrier threads — a work-stealing ForkJoinPool, roughly one carrier per CPU core. When a virtual thread hits a blocking call, like a JDBC query or an HTTP request, the JVM unmounts it and saves its stack to the heap, and the carrier picks up another virtual thread.
 
 I'd use them for high-concurrency, I/O-bound services — for example, a Spring Boot 3.2 app that calls several downstream APIs; you just set {{spring.threads.virtual.enabled=true}}. The trade-offs: CPU-bound work doesn't get faster, because you still have the same number of cores. On Java 21, blocking inside a {{synchronized}} block pins the virtual thread to its carrier, so I'd use {{ReentrantLock}} on hot paths — this was fixed in JDK 24. And you shouldn't pool virtual threads or cache expensive objects in {{ThreadLocal}}, because each task gets a new thread. Finally, the bottleneck often moves to the database: a million virtual threads still share a connection pool of, say, 50.
+
+### Ví dụ đời thực
+Một dịch vụ Spring Boot đang xử lý khoảng 3.000 request/giây với 50 pod trên Kubernetes. Sau khi bật virtual threads, số pod giảm xuống 20 và CPU trung bình giảm từ 65% xuống 35%, nhưng p99 latency của một request duy nhất không thay đổi đáng kể. Điều này minh họa rằng virtual threads tăng throughput khi chờ I/O, không làm từng request nhanh hơn.
 
 ### Useful phrases
 - **managed by the JVM rather than the OS**: do JVM quản lý thay vì hệ điều hành
 - **unmount from / mount on a carrier**: tháo khỏi / gắn vào carrier thread
 - **pinned to its carrier**: bị ghim vào carrier (không nhả ra được khi block)
 - **the bottleneck moves to the database**: nút thắt chuyển sang database
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3175,12 +3151,15 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'In a system design round, how do you politely clarify ambiguous requirements before you start designing?',
   a: `**Tóm tắt:** Đừng bắt đầu thiết kế khi chưa hiểu rõ yêu cầu. Cấu trúc: xác nhận lại bằng lời mình → hỏi 1-2 câu có lý do → nêu giả định → đề xuất bước tiếp theo.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 Before I draw any boxes, I play the problem back in my own words: "So we need a system that processes about a thousand orders per second, goes multi-region within six months, and stays under fifty thousand dollars a month — did I miss anything?" That buys me a few seconds and catches misunderstandings early.
 
 Then I ask a few clarifying questions, each with a reason: "Do clients retry failed requests? If they do, I'll need idempotency keys to avoid duplicate orders." Or: "Is a thousand per second the average or the peak? That changes how much headroom I plan for."
 
-Next, I state my assumptions out loud: "I'll assume the thousand is peak traffic, latency matters more than cost, and we already run on Kubernetes. Please stop me if any of that is wrong." Then I sketch a high-level design and check that we're aligned before going deeper.
+Next, I state my assumptions out loud: "I'll assume the thousand is peak traffic, latency matters more than cost, and we already run on Kubernetes. Please stop me if any of that is wrong." If the interviewer disagrees with any assumption, I adjust the design on the spot before adding detail.
+
+### Ví dụ đời thực
+Một ứng viên từng bắt đầu vẽ sơ đồ ngay lập tức cho một hệ thống thanh toán mà không làm rõ yêu cầu. Kết quả là anh ấy thiết kế cho hàng triệu giao dịch mỗi giây trong khi nghiệp vụ chỉ cần vài nghìn, và lại bỏ qua yêu cầu tính năng chống gian lận — điều phát hiện quá muộn trong phỏng vấn. Lần sau, anh ấy dành ba phút đầu để nhắc lại đề bài và hỏi hai câu làm rõ trước khi vẽ bất kỳ hộp nào. Interviewer nhận xét rằng ứng viên "hiểu rõ ưu tiên nghiệp vụ trước khi quyết định kỹ thuật".
 
 ### Giải nghĩa thuật ngữ (đọc trước để không vấp)
 - **idempotency key (khóa idempotency)**: chuỗi duy nhất gắn mỗi yêu cầu; nếu khách gửi lại cùng key, server trả lại kết quả cũ, không xử lý trùng hai lần.
@@ -3199,9 +3178,6 @@ Next, I state my assumptions out loud: "I'll assume the thousand is peak traffic
 - **state my assumptions out loud**: nói ra giả định của mình một cách rõ ràng
 - **high-level design**: thiết kế cấp cao (nhìn toàn cảnh hệ thống)
 - **we are aligned**: chúng ta đã thống nhất về hướng thiết kế
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3232,12 +3208,15 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'How do you explain a trade-off between two technical options to a non-technical stakeholder?',
   a: `**Tóm tắt:** Đừng nói thuật ngữ kỹ thuật. Dùng ẩn dụ hoặc ví dụ từ đời sống + chi phí rõ ràng + đề xuất cụ thể. Kết thúc bằng một khuyến nghị, không phải "it depends" rồi dừng. Stakeholder cần ra quyết định, không học kiến trúc.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 I start with a concrete analogy: "A monolith is like one big restaurant kitchen; microservices are like a row of food trucks. Food trucks can grow independently, but you have to manage many more of them."
 
 Then I put numbers on it: "We're a team of eight, and we deploy six times a week without problems. Splitting into services would mean extra infrastructure, monitoring and on-call — I'd estimate that takes a quarter or more of our time for the first few months, before we ship any new feature. Splitting pays off when you have several teams that block each other, or when one part of the system needs ten times more capacity than the rest. We're not there yet.
 
 So I recommend we keep the monolith but enforce clear module boundaries. That way, if we do need to split later, it's a few weeks of work, not a two-year rewrite."
+
+### Ví dụ đời thực
+Một ứng viên từng giải thích cho PM tại sao không nên tách thành microservices ngay lập tức. Anh ấy dùng ẩn dụ nhà hàng và xe ôtô thức ăn, rồi đưa ra con số: nhóm tám người đang triển khai sáu lần một tuần mà không vấn đề, tách dịch vụ sẽ tiêu tốn một phần ba thời gian nhóm trong vài tháng đầu. PM hiểu được chi phí vận hành và đồng ý giữ monolith, chỉ thiết lập ranh giới module rõ ràng. Sáu tháng sau khi nhóm phát triển gấp đôi, việc tách dịch vụ trở nên cần thiết và chỉ mất vài tuần thay vì hai năm viết lại toàn bộ.
 
 ### Giải nghĩa thuật ngữ (đọc trước để không vấp)
 - **monolith (monolit)**: hệ thống đơn khối, toàn bộ code chạy trong một ứng dụng duy nhất, dễ triển khai nhưng khó mở rộng khi lớn.
@@ -3255,9 +3234,6 @@ So I recommend we keep the monolith but enforce clear module boundaries. That wa
 - **microservices (vi mô dịch vụ)**: hệ thống tách thành nhiều dịch vụ nhỏ, tự triển khai và chạy riêng
 - **stakeholder (người liên quan)**: người không kỹ thuật nhưng quan tâm đến quyết định, ví dụ giám đốc sản phẩm
 - **trade-off (đánh đổi)**: chọn một lựa chọn thì phải chấp nhận nhược điểm của nó
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3289,12 +3265,15 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'How do you handle interviewer pushback or challenge during system design?',
   a: `**Tóm tắt:** Đừng phòng thủ. Cấu trúc: thừa nhận điểm hợp lý → hỏi rõ thách thức → điều chỉnh hoặc đưa bằng chứng → đề xuất kiểm tra. Điều này cho thấy bạn có thể hợp tác dưới áp lực và sẵn sàng điều chỉnh thiết kế dựa trên dữ liệu mới.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 First, I listen to the whole challenge and acknowledge what's valid: "That's a fair challenge — read replicas help with read load, but they don't help if the primary goes down." Then I ask what the concern really is: "Are you more worried about cost, complexity, or a specific failure mode? My answer would be different depending on the main risk."
 
 Next, I either bring evidence or adjust the design: "If the main concern is cost, I'd keep one primary database and add a cache for the hot reads, with a short TTL. If it's availability, then a standby in a second availability zone with automatic failover is worth the extra cost — for example, Multi-AZ on RDS. With a 99.9 percent uptime target, I'd lean towards the standby, because a single-zone database makes that target hard to meet."
 
 If they push further: "I see your point. Let me adjust: we start with a single region and a Multi-AZ database, add connection pool limits and circuit breakers, and write a runbook for failover. We revisit multi-region once we have real traffic data. Would that work?"
+
+### Ví dụ đời thực
+Một ứng viên từng bị interviewer thách thức việc chọn database đơn région cho hệ thống thanh toán. Thay vì phòng thủ, ứng viên thừa nhận điểm hợp lý: "Bạn đang lo lắng về chi phí hay về khả năng sẵn sàng? Câu trả lời của tôi sẽ khác tùy vào rủi ro chính." Sau khi biết interviewer quan trọng nhất là tính sẵn sàng, ứng viên điều chỉnh thiết kế: thêm Multi-AZ và circuit breaker, đồng thời đưa ra runbook xử lý failover. Interviewer đánh giá cao khả năng lắng nghe và điều chỉnh dựa trên dữ liệu mới thay vì giữ quan điểm cứng nhắc.
 
 ### Giải nghĩa thuật ngữ (đọc trước để không vấp)
 - **read replica (bản sao chỉ đọc)**: bản sao của database chỉ dùng để đọc, giảm tải cho database chính.
@@ -3313,9 +3292,6 @@ If they push further: "I see your point. Let me adjust: we start with a single r
 - **I will adjust the design**: tôi sẽ điều chỉnh thiết kế
 - **revisit after real traffic data**: quay lại vấn đề này sau khi có dữ liệu traffic thực tế
 - **clear upgrade path**: con đường nâng cấp rõ ràng
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3345,29 +3321,29 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   topic: 'english',
   level: 'senior',
   q: 'How do you politely say you do not understand the technical question or you do not know the answer?',
-  a: `**Tóm tắt:** Đừng bịa, đừng im lặng. Dùng cấu trúc: thừa nhận + giải thích lý do ngắn + nêu cách bạn sẽ tìm ra + đưa hướng đi tạm thời (nếu có). Điều này thể hiện trung thực, khả năng giải quyết vấn đề và trách nhiệm.\n\n### Sample answer\nIf the question is unclear: "Could you clarify what you mean by 'scalable' here? Do you mean handling more traffic, more data, or more teams working on it? Once I know that, I can give you a more concrete answer."
+  a: `**Tóm tắt:** Đừng bịa, đừng im lặng. Dùng cấu trúc: thừa nhận + giải thích lý do ngắn + nêu cách bạn sẽ tìm ra + đưa hướng đi tạm thời (nếu có). Điều này thể hiện trung thực, khả năng giải quyết vấn đề và trách nhiệm.\n\n### Trả lời mẫu khi phỏng vấn\nIf the question is unclear: "Could you clarify what you mean by 'scalable' here? Do you mean handling more traffic, more data, or more teams working on it? Once I know that, I can give you a more concrete answer."
 
-If I don't know the technology: "I want to be honest — I haven't used eBPF in production, so I can't give you numbers I'm confident about. Here's how I'd approach it: read the docs, run a small benchmark against our current iptables setup, and talk to the platform team. In the meantime, I can walk you through how we handle it today. Would that be useful?"
+If I don't know the technology: "I want to be honest — I haven't used eBPF in production, so I can't give you numbers I'm confident about. Here's how I'd approach it: read the docs, run a small benchmark against our current iptables setup, and talk to the platform team. I also explain what I do know about related concepts, so the interviewer can see my foundation isn't empty. In the meantime, I can walk you through how we handle it today. Would that be useful?"
 
-Either way, I show a method — check the docs, measure, ask someone with experience, and offer a temporary answer. That turns a gap into evidence of how I solve problems.\
-\
-### Giải nghĩa thuật ngữ (đọc trước để không vấp)\
-- **scalable (co giãn được)**: hệ thống xử lý được nhiều hơn khi thêm máy hoặc nguồn lực, ví dụ từ 100 lên 10.000 yêu cầu mỗi giây.\
-- **benchmark (thử nghiệm hiệu suất)**: chạy thử hệ thống dưới tải để đo tốc độ và tài nguyên tiêu dùng.\
-- **iptables (tường lửa Linux)**: công cụ quản lý gói tin mạng trên Linux, dùng để định tuyến hoặc chặn kết nối.\
-- **eBPF (công nghệ theo dõi nhân Linux)**: cho phép chạy chương trình nhỏ bên trong nhân Linux để quan sát mạng và hiệu năng.\
-- **platform team (đội ngũ nền tảng)**: nhóm xây dựng và vận hành các hệ thống chia sẻ (CI/CD, monitoring, database) cho các nhóm phát triển.\
-- **docs (tài liệu)**: hướng dẫn sử dụng công thức và API của một công nghệ.\
-\
-### Useful phrases\
-- **could you please clarify**: anh/chị có thể giải thích rõ hơn không?\
-- **I want to be honest**: tôi muốn nói thật\
-- **here is how I would approach it**: đây là cách tôi sẽ tiếp cận vấn đề\
-- **would that work for you?**: cách đó có phù hợp với anh/chị không?\
-- **in the meantime**: trong lúc chờ đợi\
-\
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+Either way, I show a method — check the docs, measure, ask someone with experience, and offer a temporary answer. That turns a gap into evidence of how I solve problems. The key is to never fake knowledge — honesty about gaps builds more trust than a wrong answer delivered confidently.
+
+### Ví dụ đời thực
+Một ứng viên từng nói "I do not know" rồi im lặng không nói thêm gì khi được hỏi về một công nghệ chưa từng dùng. Interviewer đánh giá thấp vì ứng viên không cho thấy cách tiếp cận giải quyết vấn đề. Lần sau, khi gặp tình huống tương tự, ứng viên trả lời: "I haven't used that tool in production, but here's how I'd approach it: read the docs, run a small benchmark, and talk to someone with experience. In the meantime, I can share how we handle a similar problem today." Interviewer đánh giá cao sự trung thực và phương pháp luận rõ ràng.
+
+### Giải nghĩa thuật ngữ (đọc trước để không vấp)
+- **scalable (co giãn được)**: hệ thống xử lý được nhiều hơn khi thêm máy hoặc nguồn lực, ví dụ từ 100 lên 10.000 yêu cầu mỗi giây.
+- **benchmark (thử nghiệm hiệu suất)**: chạy thử hệ thống dưới tải để đo tốc độ và tài nguyên tiêu dùng.
+- **iptables (tường lửa Linux)**: công cụ quản lý gói tin mạng trên Linux, dùng để định tuyến hoặc chặn kết nối.
+- **eBPF (công nghệ theo dõi nhân Linux)**: cho phép chạy chương trình nhỏ bên trong nhân Linux để quan sát mạng và hiệu năng.
+- **platform team (đội ngũ nền tảng)**: nhóm xây dựng và vận hành các hệ thống chia sẻ (CI/CD, monitoring, database) cho các nhóm phát triển.
+- **docs (tài liệu)**: hướng dẫn sử dụng công thức và API của một công nghệ.
+
+### Useful phrases
+- **could you please clarify**: anh/chị có thể giải thích rõ hơn không?
+- **I want to be honest**: tôi muốn nói thật
+- **here is how I would approach it**: đây là cách tôi sẽ tiếp cận vấn đề
+- **would that work for you?**: cách đó có phù hợp với anh/chị không?
+- **in the meantime**: trong lúc chờ đợi
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3392,10 +3368,7 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   topic: 'english',
   level: 'senior',
   q: 'Walk me through how you explain the concept of eventual consistency to a product manager, using a concrete example.',
-  a: `**Tóm tắt:** Tránh thuật ngữ phân tán. Dùng ví dụ từ đời sống (mua hàng online), giải thích cơ chế đơn giản (bản sao đồng bộ dần), nêu chi phí và lợi ích cụ thể, rồi kết thúc bằng câu hỏi xác nhận hiểu biết từ phía PM.\n\n### Sample answer\nI would start with a real-world analogy: "Imagine you and a friend both update the same shared shopping list from different phones at the same time. Your phone shows 'milk' and your friend's shows 'bread.' For a few seconds, each of you sees a slightly different list. But as soon as both phones sync, you both see 'milk and bread.' That is eventual consistency: everyone sees the same list eventually, but not instantly."\n\nThen I explain the business implication: "In our payment system, we have two data centers — one in Vietnam and one in Singapore. When a user updates their profile in Vietnam, the Singapore copy might lag by about two seconds. That means if the same user tries to log in from Singapore immediately after the update, they might see the old profile for a moment. The benefit is that the system stays available even if the network link between Vietnam and Singapore is temporarily down. The cost is that we must design features that can tolerate a brief delay."\n\nThen I make it concrete: "For a financial transaction, eventual consistency is dangerous — you never want a payment to appear completed in Vietnam but missing in Singapore. That is why we use a strong consistency model for payments, with a single source of truth database. But for user preferences, notifications, or analytics, eventual consistency is fine because a two-second delay does not affect the business."\n\nFinally, I ask: "Does that match the kind of delay your feature can tolerate?" This turns the explanation into a design decision rather than a lecture.\n\n### Useful phrases\n- **everyone sees the same list eventually**\n- **the system stays available even if**\n- **a brief delay does not affect the business**\n- **does that match the kind of delay**\n- **turn the explanation into a design decision**\n\n### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
-### Vocabulary and phrases to reuse
+  a: `**Tóm tắt:** Tránh thuật ngữ phân tán. Dùng ví dụ từ đời sống (mua hàng online), giải thích cơ chế đơn giản (bản sao đồng bộ dần), nêu chi phí và lợi ích cụ thể, rồi kết thúc bằng câu hỏi xác nhận hiểu biết từ phía PM.\n\n### Trả lời mẫu khi phỏng vấn\nI would start with a real-world analogy: "Imagine you and a friend both update the same shared shopping list from different phones at the same time. Your phone shows 'milk' and your friend's shows 'bread.' But as soon as both phones sync, you both see 'milk and bread.' That is eventual consistency: everyone sees the same list eventually, but not instantly."\n\nThen I explain the business implication: "In our payment system, we have two data centers — one in Vietnam and one in Singapore. When a user updates their profile in Vietnam, the Singapore copy might lag by about two seconds. The benefit is that the system stays available even if the network link between Vietnam and Singapore is temporarily down. The cost is that we must design features that can tolerate a brief delay."\n\nThen I make it concrete: "For a financial transaction, eventual consistency is dangerous — you never want a payment to appear completed in Vietnam but missing in Singapore. That is why we use a strong consistency model for payments, with a single source of truth database. But for user preferences, notifications, or analytics, eventual consistency is fine because a two-second delay does not affect the business."\n\nFinally, I ask: "Does that match the kind of delay your feature can tolerate?"\n\n### Ví dụ đời thực\nMột ứng viên từng giải thích eventual consistency cho PM của một ứng dụng giao hàng trực tuyến. Anh ấy dùng ví dụ: hai người cùng cập nhật danh sách mua sắm chung từ điện thoại khác nhau, mỗi người thấy một danh sách khác trong vài giây cho đến khi đồng bộ. Sau đó anh ấy nêu chi phí và lợi ích: hệ thống vẫn hoạt động ngay cả khi mạng bị gián đoạn tạm thời, nhưng dữ liệu có thể sai lệch trong khoảng thời gian ngắn. PM hỏi: "Đơn hàng có thể bị ảnh hưởng không?" và ứng viên trả lời rõ ràng: cho thanh toán cần strong consistency, còn cho thông báo hoặc phân tích thì eventual consistency là chấp nhận được. PM hiểu và đồng ý với cách chia hệ thống.\n\n### Useful phrases\n- **everyone sees the same list eventually**\n- **the system stays available even if**\n- **a brief delay does not affect the business**\n- **does that match the kind of delay**\n- **turn the explanation into a design decision**\n\n### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
 
@@ -3418,10 +3391,9 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   topic: 'english',
   level: 'lead',
   q: 'How do you estimate the number of servers or services needed for a new feature and explain the numbers to the team?',
-  a: `**Tóm tắt:** Đừng đoán. Dùng số liệu thực tế từ hệ thống hiện tại (QPS, latency, data size) → tính toán theo công thức đơn giản → thêm buffer 30% → nêu giả định rõ ràng. Giải thích bằng ngôn ngữ dễ hiểu.\n\n### Sample answer\nFirst, I collect baseline numbers from a similar service we already run: peak requests per second, average latency, and — most importantly — how much traffic one instance can handle. I get that last number from a load test, not from a formula. Say one 4-core instance handles about 250 requests per second before CPU reaches 70 percent or p99 latency goes over our target.\n\nThen I do the math. If the new feature needs to handle 1,000 requests per second at peak, that's 1,000 divided by 250, so 4 instances. I add about 30 percent headroom for spikes, deployments and losing one instance: 4 times 1.3 is 5.2, so I'd round up to 6, spread across availability zones.\n\nI use Little's Law to check the database side. Concurrency equals throughput times time. If each request holds a database connection for about 10 milliseconds, then 1,000 per second times 0.01 seconds is about 10 connections busy on average. So a pool of 10 to 15 per instance is plenty, and 6 instances means at most 90 connections — well under our database limit of 500.\n\nThen I explain it to the team: "We need 6 instances, based on a load test and 30 percent headroom. If traffic grows 50 percent next quarter, we'll need about 8. If we cut the CPU cost per request in half, we could drop to 3 or 4. These are estimates — once we're in staging, I'll rerun the load test and adjust."\n\nThis shows the number comes from data, not guesswork, and it makes the assumptions easy to challenge.\n\n### Useful phrases\n- **peak requests per second**: số request mỗi giây lúc cao điểm\n- **headroom**: phần dư công suất để dự phòng\n- **round up to**: làm tròn lên\n- **concurrency equals throughput times time** (Little's Law)\n- **makes the assumptions easy to challenge**: giúp người khác dễ phản biện giả định\n\n### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+  a: `**Tóm tắt:** Đừng đoán. Dùng số liệu thực tế từ hệ thống hiện tại (QPS, latency, data size) → tính toán theo công thức đơn giản → thêm buffer 30% → nêu giả định rõ ràng. Giải thích bằng ngôn ngữ dễ hiểu.\n\n### Trả lời mẫu khi phỏng vấn\nFirst, I collect baseline numbers from a similar service we already run: peak requests per second, average latency, and — most importantly — how much traffic one instance can handle. I get that last number from a load test, not from a formula. Say one 4-core instance handles about 250 requests per second before CPU reaches 70 percent or p99 latency goes over our target.\n\nThen I do the math. If the new feature needs to handle 1,000 requests per second at peak, that's 1,000 divided by 250, so 4 instances. I add about 30 percent headroom for spikes, deployments and losing one instance: 4 times 1.3 is 5.2, so I'd round up to 6, spread across availability zones.\n\nI use Little's Law to check the database side. Concurrency equals throughput times time. If each request holds a database connection for about 10 milliseconds, then 1,000 per second times 0.01 seconds is about 10 connections busy on average. So a pool of 10 to 15 per instance is plenty, and 6 instances means at most 90 connections — well under our database limit of 500.\n\nThen I explain it to the team: "We need 6 instances, based on a load test and 30 percent headroom. If traffic grows 50 percent next quarter, we'll need about 8. If we cut the CPU cost per request in half, we could drop to 3 or 4. These are estimates — once we're in staging, I'll rerun the load test and adjust."\n\nThis shows the number comes from data, not guesswork, and it makes the assumptions easy to challenge.\n\n### Ví dụ đời thực\nMột team lead từng phải ước lượng số server cho tính năng đề xuất đơn hàng theo kỳ flash sale. Anh ấy lấy số liệu từ sự kiện tương tự vào năm trước: peak 2.000 request/giây, một instance 4-core chịu được khoảng 400 request/giây trước khi CPU đạt 70%. Tính toán: 2.000/400 = 5 instance, thêm 30% buffer = 6.5, làm tròn lên 7 instance, phân bố trên ba availability zones. Anh ấy cũng kiểm tra cơ sở dữ liệu bằng Little's Law: mỗi request giữ kết nối 10 ms, nên 2.000 request/giây × 0,01 giây = 20 kết nối trung bình, pool 25-30 mỗi instance là đủ. Team đồng ý và sau khi deploy staging, anh ấy chạy lại load test và điều chỉnh xuống 6 instance vì tốc độ xử lý nhanh hơn dự kiến.
 
-### Vocabulary and phrases to reuse
+### Useful phrases\n- **peak requests per second**: số request mỗi giây lúc cao điểm\n- **headroom**: phần dư công suất để dự phòng\n- **round up to**: làm tròn lên\n- **concurrency equals throughput times time** (Little's Law)\n- **makes the assumptions easy to challenge**: giúp người khác dễ phản biện giả định\n\n### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
 
@@ -3524,9 +3496,6 @@ Nếu layoff là cắt **một phần** team (ví dụ 30%), đừng nói dối 
 - Câu **"I'm open to anything"** nghe như tuyệt vọng. Hãy nói rõ loại việc bạn muốn.
 - Thì: "My company close the team" → **"My company closed the team"**, sự việc đã xong nên dùng quá khứ.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -3597,9 +3566,6 @@ Nguyên tắc: **lý do cá nhân càng ngắn càng tốt**, phần **sản ph�
 - Bịa một công ty để lấp khoảng trống. Nhiều công ty ở Việt Nam kiểm tra lịch sử BHXH hoặc gọi reference; bị phát hiện là mất offer ngay.
 - Sai giới từ: "during eight months" → **"for eight months"** (độ dài thời gian) hoặc "during that time".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -3668,9 +3634,6 @@ Cách chuẩn bị (làm trước buổi phỏng vấn, khoảng 30 phút):
 - Liệt kê công nghệ ("Java, Spring, Kafka, Redis, Docker...") thay vì kết quả.
 - Đọc số sai: "5,000" là **"five thousand"**, "p99" đọc là **"p ninety-nine"**, "300 milliseconds" không nói "300 mili".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -3732,9 +3695,6 @@ Ví dụ trong bài mẫu mạnh vì có đủ **4 yếu tố**: code trông đ�
 - Khoe năng suất kiểu "AI writes 80 percent of my code" mà không nói cách kiểm soát; interviewer nghe thành "rủi ro".
 - Nhầm từ: "AI-generated code" (code do AI sinh), không phải "AI-generating code".
 - Thiếu mạo từ: "I asked assistant to add retry" → **"I asked an assistant to add retry logic"**.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3802,9 +3762,6 @@ Nếu bị ngắt lời và hỏi "Why not just give the pods more memory?", tr�
 - Đọc giờ: "10:05" đọc là **"ten oh five"**, không đọc "ten zero five".
 - Đổ lỗi: "My colleague deployed a bad version." → nói **"a release introduced a cache without limits"**. Blameless là chuẩn quốc tế.
 - Kể sự cố mà không có con số ảnh hưởng: interviewer không biết đó là sự cố nhỏ hay lớn.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -3875,9 +3832,6 @@ Về mặt kỹ thuật, real-time thật thường cần change data capture t�
 - Không có con số: "it costs a lot" thay vì "about six weeks and fifteen hundred dollars a month".
 - Đọc tiền sai: "$1,500" nói **"fifteen hundred dollars"** hoặc "one thousand five hundred dollars", không nói "one thousand and five hundreds dollar".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -3945,9 +3899,6 @@ Tình huống thời layoff: nếu bạn **không có offer khác**, đừng b�
 - Ra tối hậu thư: "If you can't pay 65, I won't join." Nghe như đe doạ.
 - Chấp nhận lời hứa miệng "we'll review in six months" mà **không có văn bản** và tiêu chí.
 - Dùng sai: "I want to negotiate the salary more high" → **"I'd like to discuss the salary"** hoặc "Could we get closer to my range?".
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4022,9 +3973,6 @@ Với công ty outsourcing, thêm: "How long is the current client contract, and
 - Hỏi lương, ngày phép đầu tiên trong vòng kỹ thuật: để dành cho HR.
 - Đọc một danh sách 10 câu: chọn 3–4 câu hợp với người đang ngồi trước mặt.
 - Ngữ pháp câu hỏi gián tiếp: "Can you tell me what is the roadmap?" → **"Can you tell me what the roadmap is?"** (câu hỏi gián tiếp không đảo ngữ).
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4266,9 +4214,6 @@ If I disagree with the approach, I ask for a short call rather than a long threa
 - **I praise good code explicitly**: tôi khen code tốt một cách rõ ràng
 - **a long thread**: một chuỗi bình luận dài
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4338,9 +4283,6 @@ Một ứng viên nói "They fired me because of a conflict with my manager" —
 - **Thiếu hành động hiện tại**: chỉ nói "I was laid off" rồi im lặng → nghe như bạn đang tự pity. Luôn kèm "Since then I have…" để thể hiện chủ động.
 - **"I am looking for a job"** → quá chung; nói cụ thể: "I am looking for a senior backend role where I can own a service end to end."
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4386,9 +4328,6 @@ Then I listen. If the answer is "not now", I ask what the path looks like and by
 - **Phát âm "promotion"**: /prəˈmoʊʃn/ nhấn âm hai, không phải "pro-mo-tion". "Compensation" /ˌkɒmpenˈseɪʃn/ nhấn âm ba.
 - **Chỉ nói về tiền, không nói về đóng góp**: "I want more money" → luôn kèm số liệu: "I led the migration that cut deployment time by forty percent".
 - **Thiếu kế hoạch B**: chỉ hỏi lương, không hỏi đường đi; nếu manager nói "not now", bạn im lặng → không có next step.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4437,9 +4376,6 @@ Then I thank them, ask about next steps and timeline, and follow up with a short
 - **Phát âm "closing"**: /ˈkloʊzɪng/ (có /z/), không phải "closing" (/s/). "Pitch" /pɪtʃ/ như "ch" trong "champion".
 - **Thiếu câu hỏi cuối**: kết thúc bằng cảm ơn là đủ; thêm "Is there anything that makes you hesitate?" để chứng minh tự tin.
 - **Quên follow-up email**: sau cuộc phỏng vấn, gửi email ngắn cùng ngày, đề cập một chi tiết cụ thể đã nói.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4490,9 +4426,6 @@ If I still do not understand after one repeat, I say so honestly: "I want to mak
 - **Xin nhắc lại quá nhiều lần** → mỗi buổi phỏng vấn 1–2 lần là tối đa. Sau đó nên nói "Let me rephrase what I heard, and you can correct me" để lấy lại thế.
 - **Dịch word-by-word**: "I don't understand your question" → nghe như chỉ trích; thay bằng "Could you clarify what you mean by 'scale' in this context?" — lịch sự và chuyên nghiệp.
 - **Im lặng khi không hiểu** → interviewer nghĩ bạn không quan tâm. Luôn có câu nối: "Just to make sure I follow, are you asking about X or Y?"
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4566,9 +4499,6 @@ note App..Core banking: Lenh treo qua dem -> doi soat ngay
 - Danh từ đếm được mất mạo từ: "it is ledger" → "it is **a** ledger"; "we use queue" → "we use **a** queue".
 - Nói "OK, Completed" lẫn lộn trạng thái; tiếng Anh tự nhiên là "we reply Accepted, not Completed".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4624,9 +4554,6 @@ The third line covers the gap between our service and the outside world, which i
 - "money are lost" — **money** không đếm được, luôn "money is".
 - Overclaim: đừng nói "guarantee one hundred percent exactly-once"; nói "at-least-once delivery plus deduplication makes it effectively exactly-once" — đây là câu trả lời trưởng thành.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4681,9 +4608,6 @@ I documented as I learned: I drew the transfer sequence diagram and wrote a one-
 - "Although the code was old, but I still learned fast" — không dùng "although" và "but" cùng lúc.
 - Nói xấu hệ thống cũ ("the code was terrible") — trung tính: "the service had grown over many years and the documentation lagged behind".
 - "I studied the whole source code in one week" — nghe không tin được; mô tả chiến lược từng bước đáng tin hơn sức mạnh thần đồng.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4744,9 +4668,6 @@ And I would close by asking, "Which option feels right for you?" to keep it a co
 - "If we don't fix, will appear incident" — thiếu chủ ngữ và điều kiện; đúng: "if we do not fix it, we will have an incident".
 - Giọng đổ lỗi hoặc doạ nạt ("this is because the team rushed") — giữ trung tính, hướng quyết định.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4802,9 +4723,6 @@ Then I would ask them: "Given that, where in our code should the key be created 
 - "It is very safe to repeat" — safe ≠ idempotent; nói "repeating it is harmless / has no extra effect".
 - Nói quá nhanh khi coaching; dùng ngắt nhịp: "The word literally means... — the same power, the same effect."
 - "Do not make this mistake again" — giọng mắng; coaching đúng là "where in our code should the key be created?" (hỏi lại để kiểm tra hiểu biết).
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4863,9 +4781,6 @@ In a bank there are extra guardrails: releases go through a change window, the c
 - "Rollback is easy" quá trơn: interviewer muốn nghe **rollback khi dữ liệu đã đổi thì khó** — mẫu trên trả lời trước bằng expand-and-contract.
 - List toàn bộ pipeline giai đoạn một lượt (build, test, deploy...) thay vì chọn góc *an toàn* — lạc đề so với câu hỏi.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -4920,9 +4835,6 @@ If two more dates slip, I escalate — and escalation, for me, is simply making 
 - "I will complain to your boss" — sai sắc thái; escalation trong tiếng Anh công sở là "raise a risk" hoặc "escalate through the managers".
 - "Please do me the API soon" — lịch sự sai chỗ; đúng: "could you give me the contract by Friday?" (mốc + lời xin rõ).
 - Im lặng chịu chặn rồi báo PO sát ngày ("I did not want to bother you") — báo sớm là chuyên nghiệp, không phải phàn nàn.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -4992,9 +4904,6 @@ note Payments API..Ops: Doi soat file vs ledger, phat hien lech
 - Nói "we use Kafka to be reliable" — tool không tạo reliability; nói cơ chế: dedup, retries, DLQ, reconciliation.
 - Quên mất mặt **con người**: luôn kết bằng "then operations handle it before the customer notices" — quy trình có người vận hành mới trọn vẹn.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5053,9 +4962,6 @@ The main trade-off is the short-code strategy. A hash of the URL is simple, but 
 - Thiếu mạo từ: "put API service behind load balancer" -> "put **an** API service behind **a** load balancer".
 - Quên nêu nhược điểm: chỉ nói "I choose hash" mà không nói "the downside is collisions".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5107,9 +5013,6 @@ If the interviewer insists on strong consistency everywhere, I'd explain that it
 - Nói "eventual consistency is better" chung chung - phải gắn với **use case cụ thể** và nêu chỗ không dùng được.
 - Bỏ quên đường tiền: không nói "checkout reads the authoritative source" sẽ bị phản biện.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5159,9 +5062,6 @@ So my suggestion would be: fix the obvious root cause first, then add a cache fo
 ### Lỗi người Việt hay mắc
 - Phản biện thô: "No, cache is not good" - mất điểm. Dùng đệm: "I see the benefit, but...".
 - Dùng "cancel the cache" thay vì "invalidate/evict/expire the cache entry".
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5229,9 +5129,6 @@ note Auth Service..Client: Failure 401 generic; DB down 503
 - Mô tả diagram dùng hiện tại đơn ("the client sends..."), không dùng tương lai lặp lại.
 - Quên nêu actor trước; bỏ nhánh lỗi (chỉ kể happy path).
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5286,9 +5183,6 @@ These numbers suggest: a message queue to absorb spikes, horizontally scalable s
 - Quên nói giả định. Luôn mở bằng "Assuming...".
 - Tính xong không nối về thiết kế - ước lượng phải dẫn tới quyết định (queue, shard).
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5341,9 +5235,6 @@ Throughout this, I would rely on metrics and load tests to confirm each bottlene
 - Liệt kê công nghệ "Kafka, Kubernetes, Redis" mà không giải thích giải quyết bottleneck nào - nghe như buzzword.
 - Nhảy thẳng đến microservices/sharding mà bỏ qua cache, replica.
 - Quên nhắc "stateless" khi nói scale ngang API.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5398,9 +5289,6 @@ Once we agree on the top priorities - for instance, correctness for payments and
 - Nhầm: "fast" là non-functional, "user can upload photo" là functional.
 - Hỏi quá nhiều câu liền - đặt 2-3 câu một nhóm, rồi tóm tắt.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5453,9 +5341,6 @@ So I would adapt the design in that direction. Does that address the risk you ha
 - Phòng thủ quá mức: "No, my design is correct" - mất điểm collaboration.
 - Đồng ý ngay lập tức mọi gợi ý mà không giữ lập luận - thiếu chính kiến. Cân bằng: acknowledge + defend + adapt.
 - Không tóm tắt lại ý interviewer -> trả lời lệch.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5521,9 +5406,6 @@ I will also follow up with a short summary of what we will change so this does n
 - Không có timeline: chỉ nói "we are fixing it" — PO không biết khi nào thông báo khách. Luôn kèm mốc giờ hoặc "I will update you by...".
 - Nói "It's not my fault" hoặc xin lỗi quá chung chung; xin lỗi vì **impact** lên khách hàng, rồi tập trung vào hành động.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5587,9 +5469,6 @@ Finally, our release signal: all automated tests pass, the critical scenarios ar
 - Dùng jargon liên tục: "JUnit, Mockito, Testcontainers, contract test" với PO — hãy dịch mục đích ("test with a real database" thay vì chỉ nêu tên tool).
 - Hứa "100% coverage" — dễ hiểu sai; coverage cao không có nghĩa hết bug. Nói "we cover the critical risks and core flows".
 - Không nêu out of scope — sau release có bug ở phần hiếm, người khác tưởng "đã test".
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5670,9 +5549,6 @@ Impact: <users, money/data risk, workaround>
 - Không kèm request ID/correlation ID khi hệ thống có log — engineer phải mò log thủ công.
 - Dùng "you" đổ lỗi: "You broke the refund" — viết trung tính: "The refund flow returns 500 when...".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5731,9 +5607,6 @@ Today I will investigate the root cause. My first guess is that the test depends
 - "I just reran it and it passed" như là giải pháp — rerun che triệu chứng, làm team quen với pipeline đỏ.
 - Giải thích quá sâu kỹ thuật trong standup (thread dump, Mockito detail) — standup chỉ 1–2 phút/người; đề nghị: "I can share details after standup".
 - Không có next step/time: "I will look into it" — mơ hồ. Nói rõ **hôm nay làm gì, khi nào cập nhật**.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5799,9 +5672,6 @@ My recommendation is option one. I can confirm the new release date by 4 p.m. to
 - Hứa mốc mới lạc quan: "We can fix it tomorrow" khi chưa điều tra — mất trust lần hai.
 - Nói tiếng Anh quá vòng: dùng "actually, basically, maybe" nhiều làm thông điệp yếu. Nói trực tiếp, bình tĩnh.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -5864,9 +5734,6 @@ If adding all of them is too much for this PR, could we at least cover case 1 an
 - Im lặng rồi complain sau: thấy thiếu test nhưng ngại nói, đến khi production lỗi mới trách. Review là lúc nói.
 - Quá cứng nhắc với mọi thứ: biến nit thành blocker — team mệt. Phân biệt rõ blocker (rủi ro cao) và suggestion.
 - Đồng ý merge vì "đang gấp": với path liên quan tiền/dữ liệu, hãy nói rõ rủi ro và đề xuất giảm scope PR.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -5936,9 +5803,6 @@ Action items: add the missing index and verify the query plan; add a staging tes
 - Action item mơ hồ: "improve testing" — không ai làm. Cần owner, due date, kết quả đo được.
 - Trộn cảm xúc phòng thủ: "I already warned the team" — để sau, hoặc đưa vào timeline như fact nếu liên quan.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6004,9 +5868,6 @@ We can measure success by three things: time spent on manual regression for thos
 - Không nói chi phí: automation cần thời gian đầu tư và bảo trì. Nếu bạn giấu, người nghe sẽ nghi ngờ. Nói rõ trade-off.
 - Hứa hão: "no more bugs" — automation giảm rủi ro, không xóa hết bug.
 - Dùng "you should" nhiều lần — nghe ra lệnh. Dùng "I suggest / could we / my proposal".
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6074,9 +5935,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Chỉ nhìn base, bỏ qua bonus/equity, lịch review lương, on-call (trực ca), overtime (làm thêm).
 - Dùng câu quá cứng: "I want X or I will not join" — dễ gây phản cảm; thay bằng giọng hợp tác nhưng rõ ràng.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6141,9 +5999,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Nói quá chung: "Can you pay more?" — hãy chỉ rõ khoản và mức hợp lý.
 - Nhận offer bằng miệng rồi tiếp tục đòi thêm — dễ bị xem là thiếu cam kết.
 - Chỉ so sánh con số base mà quên tổng thu nhập và điều kiện làm việc.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6214,9 +6069,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Chỉ nghe miệng, không xin tài liệu — dễ quên hoặc hiểu khác.
 - Dùng từ chưa chắc (ví dụ gọi mọi thứ là "cổ phiếu") — nếu không rõ, hãy hỏi đúng thuật ngữ công ty dùng.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6279,9 +6131,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Trả lời quá dài, vòng vo — 30–60 giây là đủ.
 - Nhảy việc nhiều lần nhưng không có câu chuyện mạch lạc — hãy chuẩn bị narrative (chuỗi lý do hợp lý).
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6340,9 +6189,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Nghĩ handover chỉ là "nói miệng" — không có tài liệu, người sau rất khó tiếp quản.
 - "Burning bridges" (đốt cầu): nghỉ gấp, thái độ tiêu cực — ngành nhỏ, người ta có thể gặp lại nhau.
 - Quên hỏi ngày bắt đầu mong muốn của công ty mới để phối hợp thực tế.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6403,9 +6249,6 @@ Bạn có quyền giữ riêng tư. Có thể nói: "I took some time off for a 
 - Xin lỗi lặp lại: "Sorry, sorry..." — gap không phải tội lỗi; hãy tự tin, bình tĩnh.
 - Giải thích quá dài, lan man vào chi tiết riêng tư.
 - Nói "I did nothing" dù thực ra có học/làm gì đó — hãy ghi nhận nỗ lực thực tế (không phóng đại).
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6469,9 +6312,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Hỏi câu quá chung: "What does your company do?" — nghe như chưa tìm hiểu.
 - Hỏi quá nhiều câu một lúc, không để người kia trả lời hết.
 - Hỏi bằng giọng chất vấn thay vì tò mò hợp tác.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6539,9 +6379,6 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Đùa cợt hoặc dùng giọng quá suồng sã trong email từ chối offer chính thức.
 - Hứa hẹn mơ hồ "maybe later" khi bạn thực sự không có ý định.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6600,9 +6437,6 @@ This setup helped us cut regression time from about two days of manual work to u
 - Quên nhắc CI/CD: framework chỉ chạy trên máy cá nhân thì giá trị thấp.
 - Dùng câu chung chung như "it is very good" — hãy thêm số liệu (thời gian chạy, tỉ lệ flaky, coverage mục tiêu).
 - Nói "I" cho mọi thứ trong dự án nhóm; nếu là đóng góp chung, dùng "we" và nêu rõ phần bạn phụ trách.
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6672,9 +6506,6 @@ So my decision is based on project context: for greenfield work, Playwright is o
 - Chỉ nói "Playwright is faster" mà không nói nhanh ở đâu (setup, feedback loop, debug).
 - Bỏ qua yếu tố đội ngũ: công cụ "tốt hơn" nhưng team không vận hành được thì vẫn thất bại.
 - Không nhắc trade-off: câu trả lời senior luôn có điều kiện ("it depends").
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6748,9 +6579,6 @@ Finally, we added rules: no arbitrary sleeps, control external dependencies with
 - Quarantine vĩnh viễn: "nghĩa địa test" — không ai sửa.
 - Không có owner: ai cũng biết flaky, không ai chịu trách nhiệm.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6822,9 +6650,6 @@ Result: We fixed the bug before release, so customers were not charged the wrong
 - Đổ lỗi developer: nên giữ giọng trung lập, tập trung vào sản phẩm và quy trình.
 - Quên "lesson learned": interviewer muốn thấy bạn học và cải tiến.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -6895,9 +6720,6 @@ I try to keep the conversation practical: I explain the risk, show how the chang
 - Yêu cầu thay đổi lớn giữa sprint muộn: dễ bị từ chối.
 - Chỉ tập trung UI: testability còn nằm ở API contract, logging, data setup.
 - Không ghi nhận lợi ích cho dev (debug prod, tái hiện bug nhanh hơn).
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -6980,9 +6802,6 @@ Finally, I keep the strategy practical: it should help the team make a confident
 - Bỏ qua test data và dependency ngoài: kế hoạch đẹp nhưng không chạy được.
 - Không nêu tiêu chí release: team không biết "đủ chất lượng" nghĩa là gì.
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -7061,9 +6880,6 @@ App --> User: HTTPS response
 - Saying "AWS handles everything" — clarify the shared responsibility (AWS secures infrastructure; you secure config, IAM, data).
 - Confusing "region" and "availability zone".
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
-
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
 - Avoid vague "we did"; name your specific contribution and the data you used.
@@ -7130,9 +6946,6 @@ Our action items were: add an EXPLAIN/performance check for queries touching lar
 - Using present tense for a past incident — keep past simple/past continuous: "we rolled back", "errors were increasing".
 - Saying "root reason"; the standard term is "root cause".
 - Overusing "very very serious" — quantify instead: "error rate rose to 8 percent for 13 minutes".
-
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
