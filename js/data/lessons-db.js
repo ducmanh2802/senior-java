@@ -8501,5 +8501,381 @@ Index giảm số trang đọc cho query selective nhưng có chi phí ghi (mỗ
   ],
   related: ['db-003','db-005'],
   tags: ['B-tree','fanout','chieu-cao','point-lookup','range-scan','seq-scan','chi-phi','PostgreSQL']
+},
+{
+  id: 'lesson-db-032', track: 'db', order: 32,
+  title: 'Isolation level: dirty read, non-repeatable read, phantom, lost update',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Mô tả 4 hiện tượng isolation qua lịch hai transaction cụ thể',
+    'So sánh 4 mức isolation READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ, SERIALIZABLE',
+    'Hiểu PostgreSQL xử lý mỗi mức thế nào qua MVCC và snapshot',
+    'Biết khi nào chọn mức nào và cách ngăn các hiện tượng'
+  ],
+  body: `**Tóm tắt:** Isolation level quy định mức độ một transaction tách biệt với các transaction khác đang chạy đồng thời. Mức cao hơn ngăn nhiều hiện tượng bất thường hơn nhưng chi phí khoá và sự thiết lập cao hơn. Có 4 hiện tượng phổ biến: dirty read (đọc dữ liệu chưa commit), non-repeatable read (đọc lại nhận giá trị khác), phantom read (đọc lại nhận số hàng khác), lost update (một lần ghi bị ghi đè). PostgreSQL dùng MVCC: mỗi transaction làm việc trên một snapshot, không khóa đọc cho viết. Mức mặc định là READ COMMITTED (mỗi câu lệnh một snapshot); REPEATABLE READ dùng một snapshot toàn transaction; SERIALIZABLE dùng SSI ngăn mọi bất thường nhưng có thể bị hủy bỏ và phải thử lại.
+
+### 4 hiện tượng qua lịch hai transaction
+Giả sử hàng số dư id=1 có balance=100.
+
+**Dirty read**: T1 ghi balance=90 nhưng chưa commit. T2 đọc thấy 90. Sau đó T1 rollback. T2 đã đọc một giá trị không bao giờ tồn tại.
+~~~text
+T1: UPDATE accounts SET balance=90 WHERE id=1;  (chưa commit)
+T2: SELECT balance FROM accounts WHERE id=1;   -> đọc 90 (dữ liệu chưa commit)
+T1: ROLLBACK;                                   -> 90 không còn tồn tại
+~~~
+
+**Non-repeatable read**: T1 đọc balance=100. T2 cập nhật balance=90 và commit. T1 đọc lại thấy 90. Hai lần đọc trong cùng transaction nhận giá trị khác.
+~~~text
+T1: SELECT balance FROM accounts WHERE id=1;   -> 100
+T2: UPDATE accounts SET balance=90 WHERE id=1; COMMIT;
+T1: SELECT balance FROM accounts WHERE id=1;   -> 90, khác lần đầu
+~~~
+
+**Phantom read**: T1 đếm số hàng order_status='pending' nhận 5. T2 chèn đơn mới pending và commit. T1 đếm lại nhận 6. Số hàng trong phạm vi khác.
+~~~text
+T1: SELECT count(*) FROM orders WHERE status='pending'; -> 5
+T2: INSERT INTO orders (...) VALUES (..., 'pending'); COMMIT;
+T1: SELECT count(*) FROM orders WHERE status='pending'; -> 6, con ma xuất hiện
+~~~
+
+**Lost update**: T1 và T2 cùng đọc balance=100, mỗi bên trừ 10 rồi ghi. T1 ghi 90, T2 ghi 90 (ghi đè T1). Kết quả 90 thay vì 80.
+~~~text
+T1: SELECT balance -> 100
+T2: SELECT balance -> 100
+T1: ghi 90
+T2: ghi 90  (ghi đè T1, một lần trừ 10 bị mất)
+~~~
+
+### Bảng 4 mức isolation và hiện tượng ngăn được
+
+| Mức isolation | Dirty read | Non-repeatable read | Phantom read | Lost update | PostgreSQL |
+|---|---|---|---|---|---|
+| READ UNCOMMITTED | Cho phép | Cho phép | Cho phép | Cho phép | PostgreSQL coi như READ COMMITTED |
+| READ COMMITTED | Ngăn | Cho phép | Cho phép | Cho phép | Mặc định, mỗi câu lệnh một snapshot |
+| REPEATABLE READ | Ngăn | Ngăn | Ngăn | Ngăn | Một snapshot toàn transaction |
+| SERIALIZABLE | Ngăn | Ngăn | Ngăn | Ngăn | SSI, có thể bị hủy serialization_failure |
+
+### PostgreSQL xử lý thế nào qua MVCC
+PostgreSQL không khóa hàng khi đọc. Mỗi phiên bản hàng (tuple) có xmin/xmax. Transaction nhìn thấy snapshot: các hàng commit trước thời điểm tạo snapshot và chưa bị xóa.
+
+- READ COMMITTED: mỗi câu lệnh tạo snapshot mới. Trong một transaction, hai câu lệnh liên tiếp có thể nhìn thấy dữ liệu khác nhau → non-repeatable read và phantom có thể xảy ra. Đọc không khóa, viết khóa hàng.
+- REPEATABLE READ: toàn transaction dùng một snapshot tạo tại câu lệnh đầu tiên. Đọc luôn nhận dữ liệu same. PostgreSQL ngăn phantom ở mức này (khác tiêu chuẩn SQL), vì vậy non-repeatable và phantom không xảy ra.
+- SERIALIZABLE: dùng SSI (Serializable Snapshot Isolation) để phát hiện xung đột đọc/ghi. Nếu phát hiện xâm lấn, transaction bị hủy với mã lỗi 40001 serialization_failure, ứng dụng phải thử lại.
+
+### Cách ngăn các hiện tượng
+- Dirty read: dùng READ COMMITTED trở lên (PostgreSQL không cho phép đọc uncommitted).
+- Non-repeatable read: dùng REPEATABLE READ hoặc SERIALIZABLE, hoặc khóa hàng SELECT FOR UPDATE khi đọc.
+- Phantom read: dùng REPEATABLE READ (PostgreSQL đã ngăn) hoặc SERIALIZABLE.
+- Lost update: dùng UPDATE nguyên tử, SELECT FOR UPDATE, hoặc cột version optimistic (xem bài trước).
+
+### Ví dụ đời thực
+Hệ thống chuyển tiền: khách A gửi 100 tiền cho khách B. Hai transaction cùng xử lý tài khoản A. Nếu dùng READ COMMITTED và đọc balance rồi mới ghi, có thể bị lost update. Sửa: UPDATE accounts SET balance = balance - 100 WHERE id = A (nguyên tử), hoặc SELECT FOR UPDATE trên tài khoản A rồi B. Tại mức SERIALIZABLE, nếu hai transaction đọc và ghi xen kẽ, PostgreSQL có thể hủy một trong hai với serialization_failure, ứng dụng bắt lỗi và thử lại.
+
+### Lỗi hay gặp trên production
+1. **Dùng READ COMMITTED nhưng đọc hai lần mong đợi cùng kết quả.** Triệu chứng: báo cáo số liệu không nhất quán trong một transaction. Nguyên nhân: mỗi câu lệnh một snapshot, transaction khác có thể commit giữa hai lần đọc. Cách sửa: dùng REPEATABLE READ nếu cần đọc nhất quán, hoặc SELECT FOR UPDATE.
+2. **Nâng toàn bộ hệ thống lên SERIALIZABLE.** Triệu chứng: hiệu năng giảm đáng kể, lỗi serialization_failure nhiều. Nguyên nhân: SSI chi phí cao và hủy transaction. Cách sửa: chỉ dùng SERIALIZABLE cho những transaction thực sự cần nhất quán nghiêm ngặt, phần còn lại dùng READ COMMITTED hoặc REPEATABLE READ.
+3. **Quên rằng PostgreSQL READ UNCOMMITTED có mặt READ COMMITTED.** Triệu chứng: cấu hình đọc uncommitted vẫn không thấy dữ liệu chưa commit. Nguyên nhân: PostgreSQL không hỗ trợ READ UNCOMMITTED thực sự. Cách sửa: không depende vào READ UNCOMMITTED.
+4. **SERIALIZABLE bị hủy nhưng ứng dụng không thử lại.** Triệu chứng: transaction thất bại ngẫu nhiên ở tải cao. Nguyên nhân: SSI phát hiện xung đột. Cách sửa: bắt lỗi 40001 và thử lại transaction.
+
+### Pitfall production
+Isolation level cao hơn không phải lúc nào cũng tốt hơn. Mỗi bước lên mức cao hơn tăng chi phí snapshot, khoá và khả năng transaction bị hủy. Hãy chọn mức thấp nhất thỏa mãn yêu cầu nghiệp vụ, và bảo vệ các chuỗi read-modify-write quan trọng bằng UPDATE nguyên tử hoặc khóa hàng thay vì dựa vào isolation level cao.
+
+### Liên hệ phỏng vấn
+- **"Dirty read là gì?"** → Đọc dữ liệu mà transaction khác đã ghi nhưng chưa commit; nếu transaction đó rollback, dữ liệu đọc được không bao giờ tồn tại.
+- **"Non-repeatable read vs phantom read khác nhau thế nào?"** → Non-repeatable: cùng hàng, đọc lại giá trị khác vì transaction khác cập nhật. Phantom: cùng truy vấn, đọc lại số hàng khác vì transaction khác chèn/xóa trong phạm vi.
+- **"PostgreSQL hỗ trợ READ UNCOMMITTED không?"** → Không thực sự, PostgreSQL coi nó như READ COMMITTED và không cho đọc dữ liệu chưa commit.
+- **"REPEATABLE READ ở PostgreSQL khác tiêu chuẩn SQL thế nào?"** → Tiêu chuẩn cho phép phantom ở REPEATABLE READ, nhưng PostgreSQL ngăn phantom ở mức này bằng MVCC.
+- **"SERIALIZABLE xử lý xung đột như thế nào?"** → Dùng SSI phát hiện xung đột đọc/ghi, hủy transaction với mã 40001 serialization_failure, ứng dụng phải bắt lỗi và thử lại.
+  `,
+  exercises: [{
+    title: 'PhenomenonSim: mô phỏng 4 hiện tượng isolation',
+    prompt: `Cài {{PhenomenonSim}} mô phỏng 4 hiện tượng isolation (không thread, kết quả xác định).
+ - Constructor {{PhenomenonSim()}}: bộ đếm 4 hiện tượng bắt đầu từ 0.
+ - {{int[] scheduleDirtyRead(int tentativeBalance)}}: mô phỏng dirty read. T1 ghi uncommitted tentativeBalance, T2 đọc giá trị đó, T1 rollback. Trả mảng [giáTrịT2Đọc, sốLầnDirtyRead]. dirtyReadCount tăng 1.
+ - {{int[] scheduleNonRepeatableRead(int firstRead, int secondRead)}}: T1 đọc firstRead, sau đó đọc secondRead. Nếu khác nhau thì nonRepeatableCount tăng 1. Trả mảng [firstRead, secondRead, nonRepeatableCount].
+ - {{int[] schedulePhantomRead(int firstCount, int secondCount)}}: T1 đếm firstCount, sau đó đếm secondCount. Nếu khác nhau thì phantomCount tăng 1. Trả mảng [firstCount, secondCount, phantomCount].
+ - {{int[] scheduleLostUpdate(int initialBalance, int t1Deduct, int t2Deduct)}}: T1 và T2 cùng đọc initialBalance, T1 ghi initialBalance - t1Deduct, T2 ghi initialBalance - t2Deduct (ghi đè T1). Trả mảng [ghiT1, ghiT2, giáTrịĐúng, lostUpdateCount]. lostUpdateCount tăng 1.
+ - 4 getter: getDirtyReadCount, getNonRepeatableCount, getPhantomCount, getLostUpdateCount.
+ Chỉ dùng JDK chuẩn, không thread. Kết quả xác định.`,
+    starter: `class PhenomenonSim {
+    private int dirtyReadCount;
+    private int nonRepeatableCount;
+    private int phantomCount;
+    private int lostUpdateCount;
+
+    PhenomenonSim() {
+    }
+
+    int[] scheduleDirtyRead(int tentativeBalance) { throw new UnsupportedOperationException("TODO"); }
+    int[] scheduleNonRepeatableRead(int firstRead, int secondRead) { throw new UnsupportedOperationException("TODO"); }
+    int[] schedulePhantomRead(int firstCount, int secondCount) { throw new UnsupportedOperationException("TODO"); }
+    int[] scheduleLostUpdate(int initialBalance, int t1Deduct, int t2Deduct) { throw new UnsupportedOperationException("TODO"); }
+
+    int getDirtyReadCount() { throw new UnsupportedOperationException("TODO"); }
+    int getNonRepeatableCount() { throw new UnsupportedOperationException("TODO"); }
+    int getPhantomCount() { throw new UnsupportedOperationException("TODO"); }
+    int getLostUpdateCount() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(int a,int b){if(a!=b)throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+   c("dirty read",()->{
+    PhenomenonSim s=new PhenomenonSim();
+    int[] r=s.scheduleDirtyRead(90);
+    eq(90,r[0]); eq(1,r[1]); eq(1,s.getDirtyReadCount());
+   });
+   c("non-repeatable read",()->{
+    PhenomenonSim s=new PhenomenonSim();
+    int[] r=s.scheduleNonRepeatableRead(100,90);
+    eq(100,r[0]); eq(90,r[1]); eq(1,r[2]); eq(1,s.getNonRepeatableCount());
+   });
+   c("non-repeatable read giong nhau khong dem",()->{
+    PhenomenonSim s=new PhenomenonSim();
+    int[] r=s.scheduleNonRepeatableRead(100,100);
+    eq(0,r[2]); eq(0,s.getNonRepeatableCount());
+   });
+   c("phantom read",()->{
+    PhenomenonSim s=new PhenomenonSim();
+    int[] r=s.schedulePhantomRead(5,7);
+    eq(5,r[0]); eq(7,r[1]); eq(1,r[2]); eq(1,s.getPhantomCount());
+   });
+   c("lost update",()->{
+    PhenomenonSim s=new PhenomenonSim();
+    int[] r=s.scheduleLostUpdate(100,10,10);
+    eq(90,r[0]); eq(90,r[1]); eq(80,r[2]); eq(1,r[3]); eq(1,s.getLostUpdateCount());
+   });
+   System.out.println("RESULT "+p+"/"+t);
+   }
+  }`,
+    reference: `class PhenomenonSim {
+    private int dirtyReadCount;
+    private int nonRepeatableCount;
+    private int phantomCount;
+    private int lostUpdateCount;
+
+    PhenomenonSim() {
+    }
+
+    int[] scheduleDirtyRead(int tentativeBalance) {
+        this.dirtyReadCount++;
+        return new int[]{tentativeBalance, this.dirtyReadCount};
+    }
+
+    int[] scheduleNonRepeatableRead(int firstRead, int secondRead) {
+        if (firstRead != secondRead) this.nonRepeatableCount++;
+        return new int[]{firstRead, secondRead, this.nonRepeatableCount};
+    }
+
+    int[] schedulePhantomRead(int firstCount, int secondCount) {
+        if (firstCount != secondCount) this.phantomCount++;
+        return new int[]{firstCount, secondCount, this.phantomCount};
+    }
+
+    int[] scheduleLostUpdate(int initialBalance, int t1Deduct, int t2Deduct) {
+        int t1Write = initialBalance - t1Deduct;
+        int t2Write = initialBalance - t2Deduct;
+        int correct = initialBalance - t1Deduct - t2Deduct;
+        this.lostUpdateCount++;
+        return new int[]{t1Write, t2Write, correct, this.lostUpdateCount};
+    }
+
+    int getDirtyReadCount() { return dirtyReadCount; }
+    int getNonRepeatableCount() { return nonRepeatableCount; }
+    int getPhantomCount() { return phantomCount; }
+    int getLostUpdateCount() { return lostUpdateCount; }
+}`,
+    hints: [
+        'scheduleDirtyRead: T2 đọc giá trị uncommitted của T1, đếm dirtyReadCount++.',
+        'scheduleNonRepeatableRead: hai lần đọc khác nhau => nonRepeatableCount++.',
+        'schedulePhantomRead: hai lần đếm khác nhau => phantomCount++.',
+        'scheduleLostUpdate: T2 ghi đè T1, giá trị đúng là initial - t1 - t2, đếm lostUpdateCount++.'
+    ],
+    explain: `Bài tập mô phỏng 4 hiện tượng isolation mà không dùng thread, nên kết quả xác định. scheduleDirtyRead mô phỏng T2 đọc dữ liệu chưa commit của T1. scheduleNonRepeatableRead và schedulePhantomRead so sánh hai lần đọc/đếm, tăng bộ đếm nếu khác nhau. scheduleLostUpdate mô phỏng hai transaction cùng đọc rồi ghi, lần ghi sau ghi đè lần trước, giá trị đúng là trừ cả hai. Getters trả số lần mỗi hiện tượng đã xảy ra.`
+  }],
+  check: [
+    {q:'Dirty read xảy ra khi nào?',options:['Đọc dữ liệu transaction khác đã commit','Đọc dữ liệu transaction khác chưa commit','Đọc lại cùng hàng nhận giá trị khác','Đọc lại nhận số hàng khác'],answer:1,explain:'Dirty read là đọc dữ liệu chưa commit; nếu transaction ghi rollback thì dữ liệu đọc được không tồn tại.'},
+    {q:'Non-repeatable read khác phantom read như thế nào?',options:['Không khác','Non-repeatable: cùng hàng giá trị thay đổi; phantom: cùng truy vấn số hàng thay đổi','Non-repeatable chỉ xảy ra ở READ UNCOMMITTED','Phantom chỉ xảy ra ở SERIALIZABLE'],answer:1,explain:'Non-repeatable read là cùng hàng đọc lại giá trị khác do cập nhật; phantom là cùng truy vấn đọc lại số hàng khác do chèn/xóa.'},
+    {q:'Mức isolation mặc định của PostgreSQL là gì?',options:['READ UNCOMMITTED','READ COMMITTED','REPEATABLE READ','SERIALIZABLE'],answer:1,explain:'PostgreSQL mặc định là READ COMMITTED; mỗi câu lệnh dùng một snapshot mới.'},
+    {q:'PostgreSQL xử lý READ UNCOMMITTED như thế nào?',options:['Hỗ trợ thật sự đọc chưa commit','Coi như READ COMMITTED, không đọc chưa commit','Tự động nâng lên SERIALIZABLE','Báo lỗi cấu hình'],answer:1,explain:'PostgreSQL không hỗ trợ READ UNCOMMITTED thật sự, nó được coi như READ COMMITTED.'}
+  ],
+  related: ['db-001','db-002','db-003','db-005'],
+  tags: ['isolation-level','dirty-read','non-repeatable-read','phantom-read','lost-update','MVCC','PostgreSQL']
+},
+{
+  id: 'lesson-db-033', track: 'db', order: 33,
+  title: 'Tìm kiếm phạm vi B-tree so với quét toàn bộ: đếm bước so sánh',
+  level: 'mid', minutes: 25,
+  goals: [
+    'Tính số bước tìm kiếm nhị phân trên mảng đã sắp xếp so với quét tuyến tính',
+    'Hiểu B-tree range search dùng binary search để tìm điểm bắt đầu rồi quét liên tục qua các leaf page',
+    'Dự đoán khi nào index range search thắng full scan dựa trên selectivity',
+    'Mô phỏng đếm bước trong Java'
+  ],
+  body: `**Tóm tắt:** Tìm kiếm trên dữ liệu đã sắp xếp dùng tìm kiếm nhị phân, chỉ cần O(log n) bước, trong khi quét toàn bộ cần O(n) bước. B-tree áp dụng ý tưởng này trên các trang index: tìm điểm bắt đầu bằng binary search xuống cây (khoảng bằng chiều cao), rồi quét liên tục các entry trong phạm vi qua sibling pointer của leaf page. Chi phí bước này giúp giải thích khi nào index range search nhanh hơn full scan table, và khi nào planner chọn seq scan.
+
+### Tìm kiếm nhị phân vs quét tuyến tính
+Cho mảng đã sắp xếp n phần tử.
+
+**Tìm kiếm nhị phân**: chia khoảng tìm kiếm đôi ở mỗi bước, so sánh giá trị giữa với mục tiêu. Số bước tối đa ≈ ceil(log2(n+1)).
+~~~text
+n = 1000: tìm kiếm nhị phân tối đa 10 bước, quét tuyến tính tối đa 1000 bước.
+n = 1.000.000: tìm kiếm nhị phân tối đa 20 bước, quét tuyến tính tối đa 1.000.000 bước.
+~~~
+
+**Quét tuyến tính (full scan)**: kiểm tra từng phần tử từ đầu đến cuối, số bước = n trong trường hợp tìm thấy ở cuối hoặc không tìm thấy.
+
+| Kích thước n | Tìm kiếm nhị phân (tối đa) | Quét tuyến tính (tối đa) |
+|---|---|---|
+| 10 | 4 | 10 |
+| 1.000 | 10 | 1.000 |
+| 1.000.000 | 20 | 1.000.000 |
+
+### Ánh xạ sang B-tree range search
+B-tree không chứa toàn bộ dữ liệu trong một mảng, mà phân tán trên các trang index. Range search làm hai bước:
+
+1. **Tìm điểm bắt đầu**: từ root xuống leaf bằng binary search trong mỗi trang, khoảng bằng chiều cao h (3-4 cho hàng triệu hàng).
+2. **Quét phạm vi**: từ leaf chứa điểm bắt đầu, đi theo sibling pointers qua các leaf page liên tiếp, đọc mọi entry nằm trong khoảng.
+
+Số bước ≈ h + số entry trong khoảng (và số trang leaf chứa chúng). Nếu khoảng nhỏ, range search nhanh hơn nhiều full scan. Nếu khoảng trả về gần toàn bộ bảng, full scan đọc tuần tự có thể nhanh hơn vì tránh random I/O.
+
+### Bảng so sánh bước (N=1 triệu hàng, index trên cột tìm kiếm)
+
+| Truy vấn | Bước gần đúng | Khi dùng |
+|---|---|---|
+| Tìm 1 hàng theo khóa | ~4 bước (chiều cao) | Selectivity thấp, tìm 1-2 hàng |
+| Range search trả về 1.000 hàng | ~4 + 1.000 bước | Selectivity trung bình |
+| Full scan trả về 1 triệu hàng | 1.000.000 bước | Selectivity cao, phần lớn bảng |
+
+### Cơ chế từng bước: đếm chi phí
+1. **Tìm kiếm nhị phân**: lo=0, hi=n-1; mỗi bước tính mid=(lo+hi)/2, so sánh, thu hẹp khoảng. Đ đếm bước đến khi tìm thấy hoặc khoảng rỗng.
+2. **Quét tuyến tính**: duyệt i=0..n-1, đếm bước đến khi tìm thấy mục tiêu hoặc hết mảng.
+3. **B-tree range search**: bước tìm điểm bắt đầu (≈ chiều cao) + số entry trong khoảng.
+4. **Full scan**: bước = số hàng trong bảng (hoặc số trang heap).
+
+### Ví dụ đời thực
+Bảng {{orders}} 5 triệu hàng. Tìm đơn theo {{order_id = 123456}}: index range search tìm điểm bắt đầu ~4 bước, đọc 1 entry → tổng ~5 bước, nhanh. Báo cáo "tất cả đơn trong tháng" trả về 400.000 hàng: index range search ~4 + 400.000 bước plus heap fetch, có thể chậm hơn full scan 5 triệu bước đọc tuần tự. Planner thường chọn seq scan cho báo cáo này.
+
+### Lỗi hay gặp trên production
+1. **Nghĩ index range search luôn nhanh hơn full scan.** Triệu chứng: query trả về 30% bảng còn dùng index, chậm hơn seq scan. Nguyên nhân: random I/O + heap fetch nhiều hơn đọc tuần tự. Cách sửa: để planner chọn seq scan khi selectivity cao.
+2. **Range search trên cột không có index.** Triệu chứng: full scan mỗi lần query, chậm khi bảng lớn. Nguyên nhân: không có index hỗ trợ cột trong WHERE. Cách sửa: thêm index trên cột thường lọc theo khoảng (ngày, giá trị, trạng thái có ý nghĩa thứ tự).
+3. **Sai estimator số bước.** Triệu chứng: EXPLAIN dự kiến sai số bước. Nguyên nhân: thống kê cũ, ANALYZE chưa chạy. Cách sửa: chạy ANALYZE cập nhật thống kê.
+
+### Pitfall production
+B-tree range search hiệu quả nhất khi khoảng trả về nhỏ so với bảng. Khi khoảng lớn, chi phí heap fetch (đọc từng hàng theo TID) vượt quá lợi ích của tìm kiếm nhị phân. Luôn xem EXPLAIN để biết planner chọn index hay seq scan, và theo dõi selectivity thực tế.
+
+### Liên hệ phỏng vấn
+- **"Tìm kiếm nhị phân cần bao nhiêu bước với n phần tử?"** → Tối đa khoảng ceil(log2(n+1)) bước, mỗi bước chia khoảng đôi.
+- **"B-tree range search làm gì hai bước?"** → Tìm điểm bắt đầu bằng binary search xuống cây (khoảng bằng chiều cao), rồi quét liên tục entry trong phạm vi qua sibling pointers của leaf.
+- **"Khi nào full scan nhanh hơn index range search?"** → Selectivity cao (trả về phần lớn bảng), đọc tuần tự nhanh hơn random I/O + heap fetch.
+- **"Sai gì khi sử dụng index range search cho khoảng lớn?"** → Chi phí heap fetch mỗi entry vượt quá lợi ích tìm kiếm nhị phân, có thể chậm hơn full scan.
+  `,
+  exercises: [{
+    title: 'StepCounter: đếm bước tìm kiếm nhị phân, quét tuyến tính, range scan, full scan',
+    prompt: `Cài {{StepCounter}} đếm bước tìm kiếm (không thread, kết quả xác định).
+ - Constructor {{StepCounter(int n)}}: kích thước mảng đã sắp xếp n (phần tử có giá trị bằng chỉ số 0..n-1).
+ - {{int binarySearchSteps(int target)}}: số bước tìm kiếm nhị phân trên khoảng [0, n-1] để tìm target. Mỗi vòng lặp tính mid=(lo+hi)/2 và so sánh là 1 bước. Nếu không tìm thấy trả số bước đã thực hiện.
+ - {{int linearSearchSteps(int target)}}: số bước quét tuyến tính từ i=0 đến i=n-1 để tìm target. Trả i+1 khi tìm thấy, hoặc n nếu không tìm thấy.
+ - {{int rangeScanSteps(int start, int end)}}: số bước range search = binarySearchSteps(start) + số phần tử trong khoảng [start, end]. Nếu khoảng rỗng (end < start) trả binarySearchSteps(start).
+ - {{int fullScanSteps()}}: trả n.
+ Chỉ dùng JDK chuẩn, không Math.pow. Kết quả xác định.`,
+    starter: `class StepCounter {
+    private final int n;
+
+    StepCounter(int n) {
+        this.n = n;
+    }
+
+    int binarySearchSteps(int target) { throw new UnsupportedOperationException("TODO"); }
+    int linearSearchSteps(int target) { throw new UnsupportedOperationException("TODO"); }
+    int rangeScanSteps(int start, int end) { throw new UnsupportedOperationException("TODO"); }
+    int fullScanSteps() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(int a,int b){if(a!=b)throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+   c("binary search tim o giua",()->{
+    StepCounter s=new StepCounter(100);
+    eq(6,s.binarySearchSteps(50));
+   });
+   c("binary search khong tim thay",()->{
+    StepCounter s=new StepCounter(100);
+    eq(6,s.binarySearchSteps(-1));
+   });
+   c("linear search tim thay",()->{
+    StepCounter s=new StepCounter(100);
+    eq(51,s.linearSearchSteps(50));
+   });
+   c("linear search khong tim thay",()->{
+    StepCounter s=new StepCounter(100);
+    eq(100,s.linearSearchSteps(-1));
+   });
+   c("range scan: binary search start plus khoang",()->{
+    StepCounter s=new StepCounter(100);
+    eq(18,s.rangeScanSteps(10,20));
+   });
+   c("full scan bang n",()->{
+    StepCounter s=new StepCounter(100);
+    eq(100,s.fullScanSteps());
+   });
+   System.out.println("RESULT "+p+"/"+t);
+   }
+  }`,
+    reference: `class StepCounter {
+    private final int n;
+
+    StepCounter(int n) {
+        this.n = n;
+    }
+
+    int binarySearchSteps(int target) {
+        int lo = 0, hi = n - 1, steps = 0;
+        while (lo <= hi) {
+            steps++;
+            int mid = (lo + hi) / 2;
+            if (mid == target) return steps;
+            if (target < mid) hi = mid - 1;
+            else lo = mid + 1;
+        }
+        return steps;
+    }
+
+    int linearSearchSteps(int target) {
+        for (int i = 0; i < n; i++) {
+            if (i == target) return i + 1;
+        }
+        return n;
+    }
+
+    int rangeScanSteps(int start, int end) {
+        int stepsToStart = binarySearchSteps(start);
+        int inRange = end - start + 1;
+        if (inRange < 0) inRange = 0;
+        return stepsToStart + inRange;
+    }
+
+    int fullScanSteps() {
+        return n;
+    }
+}`,
+    hints: [
+        'binarySearchSteps: lặp while lo<=hi, mỗi lần steps++, tính mid, thu hẹp khoảng, trả steps khi tìm hoặc hết khoảng.',
+        'linearSearchSteps: duyệt i từ 0, trả i+1 khi tìm thấy, trả n nếu không tìm thấy.',
+        'rangeScanSteps: binarySearchSteps(start) + (end-start+1), nếu khoảng rỗng thì chỉ binarySearchSteps(start).',
+        'fullScanSteps: trả n.'
+    ],
+    explain: `Bài tập đếm bước tìm kiếm: binarySearchSteps chạy tìm kiếm nhị phân chuẩn và đếm vòng lặp; linearSearchSteps duyệt tuyến tính và đếm đến khi tìm thấy; rangeScanSteps là bước tìm điểm bắt đầu cộng số phần tử trong khoảng; fullScanSteps trả n. Kết quả xác định vì không dùng thread và mảng giá trị bằng chỉ số.`
+  }],
+  check: [
+    {q:'Tìm kiếm nhị phân trên n phần tử cần tối đa bao nhiêu bước?',options:['n bước','Khoảng ceil(log2(n+1)) bước','1 bước','n/2 bước'],answer:1,explain:'Mỗi bước chia khoảng tìm kiếm đôi, nên số bước tăng logarithmic, khoảng ceil(log2(n+1)).'},
+    {q:'B-tree range search gồm hai bước gì?',options:['Chỉ đọc root','Tìm điểm bắt đầu bằng binary search xuống cây, rồi quét liên tục qua sibling pointers leaf','Chỉ quét full scan','Chỉ đọc leaf đầu tiên'],answer:1,explain:'Bước 1 tìm điểm bắt đầu (khoảng bằng chiều cao), bước 2 quét entry trong phạm vi qua sibling pointer.'},
+    {q:'Khi nào full scan nhanh hơn index range search?',options:['Luôn nhanh hơn','Khi selectivity cao (trả về phần lớn bảng)','Khi bảng chỉ có 1 hàng','Khi index không tồn tại'],answer:1,explain:'Trả về phần lớn bảng: đọc tuần tự nhanh hơn random I/O + heap fetch.'},
+    {q:'Range search trên cột không có index xảy ra gì?',options:['Chạy nhanh hơn','Full scan mỗi lần query','Chỉ đọc 1 trang','Tự động tạo index'],answer:1,explain:'Không có index thì phải full scan toàn bộ bảng, chậm khi bảng lớn.'}
+  ],
+  related: ['db-003','db-005'],
+  tags: ['B-tree','range-search','binary-search','full-scan','chi-phi-b-buoc','selectivity','PostgreSQL']
 }
 );

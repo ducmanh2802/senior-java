@@ -4389,6 +4389,8 @@ window.DATA_INDEX = {
     {"id":"lesson-db-029","track":"db","order":29,"title":"B-tree page split, fillfactor và delete/merge: mô phỏng node page","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-db-030","track":"db","order":30,"title":"Lost update: đọc rồi ghi, và 3 cách sửa (UPDATE nguyên tử, khóa hàng, phiên bản optimistic)","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-db-031","track":"db","order":31,"title":"B-tree chi phi: fanout, chieu cao, so page doc cho point lookup, range scan va seq scan","level":"mid","minutes":25,"ex":1},
+    {"id":"lesson-db-032","track":"db","order":32,"title":"Isolation level: dirty read, non-repeatable read, phantom, lost update","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-db-033","track":"db","order":33,"title":"Tìm kiếm phạm vi B-tree so với quét toàn bộ: đếm bước so sánh","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jvm-001","track":"jvm","order":1,"title":"Heap và bốn loại reference: vì sao static Map giữ object mãi mãi","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jvm-002","track":"jvm","order":2,"title":"GC mark-and-sweep từ con số 0: reachability, tri-color và vì sao cần compact","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-jvm-003","track":"jvm","order":3,"title":"Class loading và static init: thứ tự khởi tạo, holder idiom và bẫy classloader","level":"senior","minutes":30,"ex":2},
