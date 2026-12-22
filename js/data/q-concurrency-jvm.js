@@ -19420,4 +19420,205 @@ Tôi dùng custom event cho business metric và ObjectAllocationSample cho alloc
   ],
   tags: ['JFR', 'custom event', 'ObjectAllocationSample', 'weight', 'business metric']
 },
+{
+  id: 'concurrency-128',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Gọi đối tác qua {{CompletableFuture}} với {{orTimeout}} hoặc {{completeOnTimeout}}, sau khi timeout bạn có nên retry ngay lập tức không? Vì sao retry sau timeout có thể gây retry storm và làm sập đối tác, và thiết kế an toàn là gì?',
+  a: `**Tóm tắt:** Khi {{orTimeout}} ném {{TimeoutException}} hoặc {{completeOnTimeout}} trả giá trị dự phòng, đừng tự động retry lại ngay. Nếu đối tác chậm vì quá tải, mỗi lần retry tạo thêm một cuộc gọi mới trong khi cuộc gọi cũ có thể vẫn chạy nền, tổng tải có thể gấp ba đến bốn lần → retry storm, đối tác sập và cả service cùng sập. Chỉ retry trên lỗi transient rõ ràng (mất kết nối, HTTP 503), không retry sau timeout chậm, và phải giới hạn số lần plus tổng thời gian không vượt SLA của request.
+
+### Thuật ngữ
+- **TimeoutException**: lỗi mà {{orTimeout}} ném khi future chưa complete kịp hạn.
+- **Retry storm**: tình huống nhiều client cùng retry cùng lúc, khiến server quá tải nặng hơn trước.
+- **Backoff**: khoảng chờ giữa các lần retry, thường tăng dần theo từng lần (exponential backoff).
+- **Jitter**: thêm độ chênh lệch ngẫu nhiên vào backoff để các client không cùng retry vào một khung thời gian.
+- **Lỗi transient**: lỗi tạm thời có thể mất khi thử lại (mất kết nối, 503), khác với lỗi logic (400, 404) không nên retry.
+
+### Cơ chế (từng bước)
+1. {{orTimeout(1500, MILLISECONDS)}} đặt hẹn giờ: nếu đối tác chưa trả về sau 1,5 giây, future complete bất thường với {{TimeoutException}}.
+2. Timeout chỉ làm complete future đó, **không hủy tác vụ đang chạy** — cuộc gọi HTTP hay truy vấn DB vẫn giữ kết nối và thread.
+3. Nếu bạn retry ngay, mỗi retry thêm một cuộc gọi mới; ở 2000 request/giây với 3 lần retry (4 cuộc gọi mỗi request) và timeout 2 giây, có tới 16.000 cuộc gọi HTTP đang treo, cạn connection pool.
+4. Thiết kế an toàn: không retry sau timeout, trả fallback ngay, ghi log, tăng metric; chỉ retry lỗi transient xác định với số lần giới hạn và backoff.
+
+~~~java
+// KHÔNG retry tự động sau timeout: trả fallback ngay để bảo vệ SLA
+CompletableFuture<Price> price = CompletableFuture
+    .supplyAsync(() -> partnerClient.getPrice(item), ioExecutor)
+    .orTimeout(1500, TimeUnit.MILLISECONDS)
+    .exceptionally(ex -> Price.fallback("partner quá giờ, giá mặc định"));
+
+// Retry chỉ khi lỗi transient rõ ràng, giới hạn lần và tổng thời gian
+// Ví dụ: ex là ConnectException hoặc HTTP 503 -> retry với backoff, tối đa 3 lần
+~~~
+
+### Bảng so sánh
+
+| Cách làm | Retry ngay sau timeout | Không retry, trả fallback ngay |
+|---|---|---|
+| Tải lên đối tác | Gấp nhiều lần, dễ gây retry storm | Không tăng thêm tải |
+| Khách chờ | Dài hơn (mỗi retry thêm một timeout) | Nhanh (fallback ngay) |
+| Phù hợp khi | Lỗi transient xác định, có backoff và giới hạn | Đối tác chậm/quá tải, SLA chặt |
+
+### Lỗi hay gặp
+- **Retry sau TimeoutException**: triệu chứng là sau khi đối tác chậm, số kết nối HTTP tăng gấp nhiều lần, connection pool cạn, cả service bị ảnh hưởng. Cách tránh: không retry sau timeout, chỉ fallback.
+- **Retry thao tác không an toàn khi chạy hai lần**: triệu chứng là giao dịch bị trừ tiền hai lần hoặc đơn hàng tạo trùng. Cách tránh: chỉ retry thao tác đọc hoặc thao tác đã có xử lý trùng, không retry thao tác ghi tiền sau khi khách đã nhận phản hồi.
+- **Backoff quá ngắn và không jitter**: triệu chứng là tất cả client cùng retry vào một lúc, tạo đơm tải đột ngột. Cách tránh: backoff tăng dần cộng jitter.
+
+### Ví dụ đời thực
+Service thanh toán gọi ngân hàng B, đặt {{orTimeout(2, SECONDS)}} sau đó dev thêm retry 3 lần khi TimeoutException. Giờ cao điểm 2000 request/giây, ngân hàng B chậm 3 giây: mỗi request sinh ra 4 cuộc gọi (1 ban đầu + 3 retry) = 8000 cuộc gọi/giây, mỗi cuộc gọi giữ kết nối 3 giây → hệ thống phải giữ khoảng 24.000 kết nối HTTP đồng thời, connection pool cạn, ngân hàng B trả 503, toàn service ngừng hoạt động trong 5 phút. Số liệu: trước khi thêm retry p99 khoảng 1,5 giây; sau retry, outage hoàn toàn. Sửa: xóa retry sau timeout, trả fallback "thanh toán đang xử lý" ngay, ghi log và tăng metric fallback_total, đối soát hàng ngày với bản ghi ngân hàng để hoàn tiền giao dịch bị lệch. Alert khi tỷ lệ fallback vượt 1% trong 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Khi {{orTimeout}} ném {{TimeoutException}} hoặc {{completeOnTimeout}} trả fallback, tôi không retry ngay lập tức. Lý do: đối tác chậm thường do quá tải, mỗi retry tạo thêm cuộc gọi mới trong khi cuộc gọi cũ vẫn có thể chạy nền, tổng tải có thể gấp ba đến bốn lần → retry storm, đối tác sập và cả service cùng sập. Tôi chỉ retry trên lỗi transient rõ ràng (mất kết nối, HTTP 503), với số lần giới hạn, backoff tăng dần và jitter để các client không cùng retry một lúc; tổng thời gian retry không được vượt ngân sách thời gian của request. Sau timeout tôi ưu tiên trả fallback ngay để bảo vệ SLA, ghi log và tăng metric, rồi đối soát dữ liệu nếu tác vụ gốc ghi cơ sở dữ liệu muộn hơn. Trong phỏng vấn tôi nhấn mạnh: timeout không hủy tác vụ nền, và retry phải kèm giới hạn chứ không bao giờ retry vô điều kiện.
+
+> Senior tip: Retry không phải thuốc chữa mọi lỗi. Nếu tỷ lệ fallback của đối tác cao liên tục, vấn đề là quota quá nhỏ hoặc đối tác yếu — hãy giảm mức dịch vụ cho đối tác đó thay vì để toàn hệ thống cùng chờ.`,
+  follow: [
+    'Vậy retry chỉ nên làm khi nào sau timeout?',
+    'Backoff và jitter giúp gì trong retry?',
+    'Nếu tác vụ gốc đã ghi cơ sở dữ liệu thì retry thêm dangerous ở điểm nào?'
+  ],
+  tags: ['CompletableFuture', 'timeout', 'retry', 'fallback']
+},
+{
+  id: 'concurrency-129',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Gọi nhiều đối tác bằng {{CompletableFuture}}, bạn thiết kế chuỗi dự phòng (fallback chain) như thế nào: đối tác chính timeout rồi gọi dự phòng, dự phòng cũng timeout thì trả giá trị mặc định, đảm bảo tổng thời gian không vượt SLA?',
+  a: `**Tóm tắt:** Fallback chain: gọi đối tác chính với {{orTimeout}}; nếu timeout, gọi đối tác dự phòng với timeout riêng ({{orTimeout}} + {{exceptionally}} để xử lý cả lỗi); nếu dự phòng cũng timeout, trả giá trị mặc định cuối cùng. Mỗi cấp độ có timeout riêng và cộng dồn không được vượt tổng SLA của request. Không để fallback gọi thêm đối tác khác liên tục (cascade), và phải ghi log/metric tại mỗi cấp để biết lỗi nằm ở đâu.
+
+### Thuật ngữ
+- **Fallback chain**: chuỗi các giá trị dự phòng từ đắt đến rẻ (đối tác chính → đối tác dự phòng → giá trị mặc định).
+- **Budget timeout**: tổng thời gian tối đa cho toàn bộ request, phải phân bổ cho từng cấp.
+- **Cascade fallback**: fallback gọi thêm đối tác khác, gây sao chép tải và khó khống chế.
+- **Degraded response**: phản hồi giảm mức (dữ liệu cũ, danh sách rỗng, giá mặc định) thay vì lỗi 500.
+
+### Cơ chế (từng bước)
+1. Gọi đối tác chính bất đồng bộ trên executor I/O riêng, gắn {{orTimeout}} (ví dụ 800 ms).
+2. Nếu chính lỗi/quá giờ, chuyển sang đối tác dự phòng, gắn riêng timeout 700 ms (dùng {{orTimeout}} + {{exceptionally}} để trả null khi lỗi hoặc quá giờ).
+3. Tổng thời gian của chain phải được tính ngược từ SLA: ví dụ SLA 2 giây = chính 800 ms + dự phòng 700 ms + khoảng đệm 200 ms gom kết quả.
+4. Chỉ join hoặc lấy kết quả ở biên (controller), không join rải rác giữa chain.
+
+~~~java
+// A chính: timeout 800 ms; nếu lỗi/quá giờ thì null
+CompletableFuture<Price> a = CompletableFuture
+    .supplyAsync(() -> partnerA.getPrice(item), ioExecutor)
+    .orTimeout(800, TimeUnit.MILLISECONDS)
+    .exceptionally(ex -> null);
+
+// Chain: lấy A nếu có; nếu A lỗi/quá giờ thì mới gọi B (700 ms), sau đó mặc định
+CompletableFuture<Price> result = a.thenCompose(vA -> {
+    if (vA != null) {
+        return CompletableFuture.completedFuture(vA);
+    }
+    return CompletableFuture
+        .supplyAsync(() -> partnerB.getPrice(item), ioExecutor)
+        .orTimeout(700, TimeUnit.MILLISECONDS)
+        .exceptionally(ex -> null)
+        .thenCompose(vB -> vB != null
+            ? CompletableFuture.completedFuture(vB)
+            : CompletableFuture.completedFuture(Price.defaultPrice()));
+});
+
+// Lấy kết quả chỉ ở biên
+return result.join();
+~~~
+
+### Bảng so sánh chiến lược fallback
+
+| Chiến lược | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Fallback chain (chính → dự phòng → mặc định) | Khách vẫn nhận response, giảm mức dần theo mức ưu tiên | Code phức tạp, tổng thời gian phải tính toán cẩn thận |
+| Chỉ một cấp fallback | Ngắn gọn | Nếu dự phòng cũng chậm, khách vẫn chờ lâu |
+| Không fallback (orTimeout đơn lẻ) | Fail-fast, rõ lỗi cho tầng trên | Khách thấy lỗi 500/timeout khi đối tác chậm |
+
+### Lỗi hay gặp
+- **Fallback cascade**: triệu chứng là fallback của A lại gọi B, B fallback gọi C, một lần gọi của khách exploding thành nhiều cuộc gọi, rất khó khống chế và toàn hệ thống chậm theo. Cách tránh: giới hạn một đến hai cấp, mỗi cấp timeout riêng, không để fallback gọi thêm đối tác khác.
+- **Không chia budget**: triệu chứng là chính 800 ms + dự phòng 700 ms = 1,5 giây đã bằng SLA, không còn đệm, p99 luôn chạm ngưỡng. Cách tránh: tính toán ngược từ SLA, để lại khoảng đệm cho bước gom kết quả.
+- **Lỗi bị nuốt**: triệu chứng là {{completeOnTimeout}} trả fallback im lặng, vận hành không biết chính hay dự phòng bị lỗi. Cách tránh: dùng {{whenComplete}} để ghi log và tăng metric khi fallback được trả.
+- **Zombie task**: triệu chứng là đối tác timeout nhưng tác vụ gốc vẫn chạy nền giữ kết nối. Cách tránh: hạn chế số tác vụ chạy ngầm bằng executor riêng cho từng đối tác.
+
+### Ví dụ đời thực
+Tổng hợp đơn hàng gọi đối tác giá A (trung bình 120 ms) rồi dự phòng B (200 ms), SLA 2 giây. Chain: A timeout 800 ms, B timeout 700 ms, mặc định cuối cùng. Bình thường A trả 120 ms; giờ cao điểm A chậm 3 giây → chain vào B, B trả 200 ms, khách nhận khoảng 1,1 giây < SLA. Số liệu: tỷ lệ fallback từ A sang B từ 0,2% lên 4% → alert phát hiện A yếu; cả A và B đều timeout khoảng 0,05% → trả mặc định "liên hệ sau". Trước khi có chain: khách chờ A hết 3 giây rồi nhận lỗi 500, tỷ lệ lỗi 500 là 1,2%. Sau khi có chain: p99 khoảng 1,1 giây, tỷ lệ lỗi 500 giảm xuống 0,05%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế fallback chain theo mức giảm dần: đối tác chính với {{orTimeout}}, nếu chậm hoặc lỗi thì sang đối tác dự phòng, nếu dự phòng cũng chậm thì trả giá trị mặc định. Mỗi cấp có timeout riêng và tổng không được vượt SLA — ví dụ SLA 2 giây, chính 800 ms, dự phòng 700 ms, để lại 200 ms buffer gom kết quả. Quan trọng: không để fallback liên tục gọi thêm đối tác khác (cascade), vì một lần gọi của khách có thể exploding thành nhiều cuộc gọi và khó khống chế. Tôi cũng ghi log và tăng metric tại mỗi cấp, biết chính xác đối tác nào đang yếu. Nếu cả hai đều timeout, trả phản hồi giảm mức rõ ràng thay vì lỗi 500. Timeout không hủy tác vụ nền, nên tôi đồng thời hạn chế số tác vụ chạy ngầm bằng executor riêng cho từng đối tác.
+
+> Senior tip: Khi tỷ lệ fallback từ chính sang dự phòng vượt ngưỡng (ví dụ 5% trong 5 phút), hãy điều hướng phần lớn lưu lượng sang dự phòng thay vì để chain chạy kiệt quý tài nguyên trên chính.`,
+  follow: [
+    'Tổng thời gian SLA chia cho mỗi cấp như thế nào cho hợp lý?',
+    'Lỗi của đối tác chính bị bọc trong CompletionException, bạn lấy nguyên nhân gốc ra sao?',
+    'Nếu đối tác dự phòng cũng chậm, bạn dừng ở cấp thứ mấy?'
+  ],
+  tags: ['CompletableFuture', 'fallback', 'timeout', 'degradation']
+},
+{
+  id: 'concurrency-130',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Thiết kế bulkhead (vách ngăn) khi gọi 3 đối tác chậm (thanh toán, kho hàng, vận chuyển) cùng lúc: mỗi đối tác mức quan trọng khác nhau, bạn cô lập tài nguyên và suy giảm thế nào để đối tác chậm nhất không kéo sập toàn bộ service?',
+  a: `**Tóm tắt:** Bulkhead tách tài nguyên cho mỗi đối tác: mỗi đối tác một executor riêng với hàng đợi có giới hạn, {{orTimeout}} và {{completeOnTimeout}} riêng, và mức suy giảm riêng (thanh toán quan trọng → lỗi rõ khi quá tải; kho hàng → dùng cache cũ; vận chuyển → mặc định miễn phí). Đối tác chậm chỉ làm cạn pool của mình, không ảnh hưởng hai đối tác còn lại. Không dùng pool chung và không để fallback của một đối tác gọi thêm đối tác khác.
+
+### Thuật ngữ
+- **Bulkhead / vách ngăn**: cô lập tài nguyên theo từng phụ thuộc để sự cố ở một nơi không lan toàn hệ thống.
+- **Head-of-line blocking**: request chậm chiếm tài nguyên chung, làm request nhanh phía sau kẹt theo.
+- **Degraded response / giảm mức dịch vụ**: trả dữ liệu cũ, mặc định hoặc tính năng hiển thị ít hơn thay vì lỗi.
+- **RejectedExecutionException**: ném ngay khi hàng đợi executor đầy, dùng để fail-fast thay vì xếp hàng vô hạn.
+
+### Cơ chế (từng bước)
+1. Mỗi đối tác một {{ThreadPoolExecutor}} riêng: core/max theo định luật Little, hàng đợi {{ArrayBlockingQueue}} bounded, chính sách {{AbortPolicy}} (từ chối ngay khi đầy).
+2. Mọi lời gọi chạy trên executor của đối tác đó qua {{supplyAsync}}, gắn timeout riêng theo thời gian chờ chấp nhận được của đối tác.
+3. Thanh toán dùng {{orTimeout}} + {{exceptionally}} để trả lỗi rõ; kho hàng và vận chuyển dùng {{completeOnTimeout}} để trả giá trị mặc định theo mức quan trọng (cache cũ, giá miễn phí).
+4. Theo dõi metric reject và fallback của từng bulkhead riêng; alert khi tỷ lệ reject của một đối tác vượt ngưỡng.
+
+~~~java
+// Thanh toán: quan trọng, quá giờ thì trả lỗi rõ, không dùng giá mặc định
+ExecutorService paymentPool = new ThreadPoolExecutor(
+    10, 20, 30, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(30),   // hàng đợi có giới hạn
+    r -> new Thread(r, "payment-", true),
+    new ThreadPoolExecutor.AbortPolicy()); // từ chối ngay khi đầy
+
+CompletableFuture<PaymentResult> payment = CompletableFuture
+    .supplyAsync(() -> paymentClient.charge(order), paymentPool)
+    .orTimeout(2000, TimeUnit.MILLISECONDS)
+    .exceptionally(ex -> PaymentResult.fail("Thanh toán quá giờ, vui lòng thử lại sau"));
+
+// Kho hàng: dùng cache cũ khi chậm
+CompletableFuture<Stock> stock = CompletableFuture
+    .supplyAsync(() -> stockClient.check(item), stockPool)
+    .completeOnTimeout(Stock.stale("dùng cache gần nhất"), 800, TimeUnit.MILLISECONDS);
+
+// Vận chuyển: mặc định miễn phí khi chậm
+CompletableFuture<Ship> ship = CompletableFuture
+    .supplyAsync(() -> shipClient.cost(order), shipPool)
+    .completeOnTimeout(Ship.free("miễn phí, đang cập nhật"), 500, TimeUnit.MILLISECONDS);
+~~~
+
+### Bảng mức suy giảm theo đối tác
+
+| Đối tác | Mức quan trọng | Khi bulkhead đầy hoặc timeout | Hành động |
+|---|---|---|---|
+| Thanh toán | Cao (sai tiền không chấp nhận) | Lỗi rõ, yêu cầu khách thử lại | Không trả giá mặc định |
+| Kho hàng | Trung bình | Trả cache gần nhất, đánh dấu cần tính toán lại | Giảm mức nhưng vẫn hiển thị |
+| Vận chuyển | Thấp | Trả giá mặc định miễn phí, đánh dấu đang cập nhật | Không chặn đơn hàng |
+
+### Lỗi hay gặp
+- **Pool chung cho ba đối tác**: triệu chứng là đối tác chậm nhất chiếm hết thread, hai đối tác còn lại kẹt theo (head-of-line blocking), p99 toàn service nhảy theo đối tác chậm. Cách tránh: executor riêng mỗi đối tác.
+- **Hàng đợi vô hạn**: triệu chứng là latency trượt rồi OOM heap, maxPoolSize gần như vô nghĩa. Cách tránh: luôn bounded queue và từ chối ngay khi đầy.
+- **Fallback cascade**: triệu chứng là fallback của kho hàng lại gọi vận chuyển, tải lan sang đối tác khác. Cách tránh: fallback của một đối tác không được gọi thêm đối tác khác.
+- **Không theo dõi từng bulkhead**: triệu chứng là không biết đối tác nào gây bottleneck, chỉ thấy toàn service chậm. Cách tránh: metric reject và p99 theo từng đối tác.
+
+### Ví dụ đời thực
+Checkout gọi thanh toán (pool 10/20, timeout 2 giây), kho hàng (pool 10, timeout 800 ms, cache cũ), vận chuyển (pool 8, timeout 500 ms, mặc định miễn phí). Giờ cao điểm: thanh toán chậm 5 giây → 20 slot payment đầy và hàng đợi 30 cũng đầy → AbortPolicy từ chối ngay, trả lỗi thanh toán; kho hàng và vận chuyển vẫn trả p99 khoảng 400 ms. Số liệu: trước khi bulkhead, một lần thanh toán treo 5 giây làm p99 checkout nhảy lên 6 giây; sau bulkhead, chỉ khoảng 0,3% đơn bị ảnh hưởng do thanh toán, p99 tổng giữ dưới 800 ms, alert khi tỷ lệ reject payment vượt 2% trong 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế bulkhead cho từng đối tác một executor riêng với hàng đợi bounded và chính sách từ chối rõ ràng, sau đó gắn {{orTimeout}} và {{completeOnTimeout}} theo mức quan trọng: thanh toán là quan trọng nhất, quá giờ thì trả lỗi rõ và yêu cầu khách thử lại, không dùng giá mặc định vì sai số tiền không chấp nhận được; kho hàng có thể trả cache gần nhất và đánh dấu cần tính toán lại; vận chuyển trả giá mặc định miễn phí và đánh dấu đang cập nhật. Hai đối tác còn lại không bị ảnh hưởng. Mỗi executor phải có hàng đợi có giới hạn; hàng đợi vô hạn khiến latency trượt và OOM. Tôi cũng theo dõi metric reject và fallback của từng bulkhead riêng, alert khi tỷ lệ reject của một đối tác vượt ngưỡng. Fallback của một đối tác không được gọi thêm đối tác khác, để tránh tải lan cascade. Kích thước pool mỗi bulkhead tính theo định luật Little (quota nhân latency p99) cộng headroom 20–30%; coi số reject và tỷ lệ fallback là chỉ số quan trọng bằng p99.
+
+> Senior tip: Bulkhead là phòng thủ cuối cùng; trước đó phải theo dõi latency p99 của từng đối tác để điều chỉnh kích thước pool cho đúng, và khi tỷ lệ reject cao liên tục có nghĩa khách đang bị giảm mức — cần mở rộng quota hoặc giảm tiếp xúc với đối tác yếu.`,
+  follow: [
+    'Vì sao không dùng một pool chung cho ba đối tác?',
+    'Khi nào chọn từ chối ngay (AbortPolicy) thay vì để request xếp hàng?',
+    'Fallback của kho hàng gọi thêm vận chuyển có vấn đề gì?'
+  ],
+  tags: ['bulkhead', 'thread pool', 'fallback', 'isolation']
+}
 );
