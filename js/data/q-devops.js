@@ -1344,9 +1344,9 @@ Triệu chứng: ngay sau đợt release, nhóm vận hành nhận được hàn
 
 Điều tra: truy xuất access log Nginx thấy {{$upstream_response_time}} của endpoint báo cáo thường 55–70 giây trong khi {{$request_time}} của client chỉ 60 giây, chứng tỏ Nginx cắt trước khi backend xong. Lệnh {{docker exec nginx nginx -T | grep client_max_body_size}} cho thấy giá trị mặc định 1m. Xem log ứng dụng Spring Boot thấy idempotency key trùng lặp xuất hiện ở hai request POST /api/transfer cách nhau 60 giây, trùng với timeout Nginx.
 
-Nguyên nhân gốc: cấu hình Nginx chưa chỉnh proxy_read_timeout cho endpoint báo cáo và client_max_body_size cho upload; proxy_next_upstream mặc định không retry request non-idempotent, nhưng load balancer AWS ALB phía trước có retry mặc định trên lỗi 5xx/timeout, khiến request chuyển tiền đến backend hai lần khi Nginx trả 504.
+Nguyên nhân gốc: cấu hình Nginx chưa chỉnh proxy_read_timeout cho endpoint báo cáo và client_max_body_size cho upload; proxy_next_upstream mặc định không retry request non-idempotent, và ALB mặc định chỉ gửi request một lần, không tự retry, nên nếu request chuyển tiền tới backend hai lần thì phải tìm ở client, SDK hoặc một tầng proxy khác được cấu hình retry trên 5xx/timeout (kể cả Nginx nếu bật non_idempotent), chứ không quy cho ALB.
 
-Cách xử lý: tăng client_max_body_size lên 10m cho location /api/upload/; đặt proxy_read_timeout 300s cho location /api/reports/; thêm idempotency key bắt buộc (header X-Idempotency-Key) cho mọi API POST tiền, kiểm tra Redis SETNX với TTL 24h trước khi xử lý; cấu hình ALB retry policy giới hạn max retries và tắt retry cho 504 nếu không an toàn.
+Cách xử lý: tăng client_max_body_size lên 10m cho location /api/upload/; đặt proxy_read_timeout 300s cho location /api/reports/; thêm idempotency key bắt buộc (header X-Idempotency-Key) cho mọi API POST tiền, kiểm tra Redis SETNX với TTL 24h trước khi xử lý; siết retry ở client/SDK/tầng proxy: giới hạn số lần và tắt retry cho 504 nếu không an toàn.
 
 Kết quả đo được: upload 5 MB thành công 100%; báo cáo 3 phút trả về 200 thay vì 504; thử load test 10.000 request POST trùng idempotency key, chỉ 1 request được xử lý, 9.999 trả về kết quả đã lưu.
 
@@ -1713,7 +1713,7 @@ Kubelet -> Pod:SIGKILL nếu chưa xong sau grace period
 ~~~
 
 ### Spring graceful shutdown làm gì
-- Tomcat/Jetty/Undertow ngừng nhận connection mới, đóng keep-alive, chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây; Boot 3.4 bật graceful mặc định nhưng vẫn nên khai báo rõ).
+- Tomcat/Jetty/Undertow ngừng nhận connection mới, đóng keep-alive, chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây; vẫn nên khai báo rõ server.shutdown=graceful).
 - Request dài hơn timeout bị cắt; client nhận lỗi kết nối hoặc 503. Với upload/report chạy hàng phút, phải chủ động trả 503 sớm hoặc tách sang async job.
 
 ### Những thứ Spring không tự xử lý
@@ -2016,11 +2016,11 @@ actors: Developer | CI Pipeline | Registry | DEV/SIT | Argo CD | PROD
 Developer -> CI Pipeline:push commit abc123
 CI Pipeline -> CI Pipeline:compile + unit + integration + scan
 CI Pipeline -> CI Pipeline:build image tag abc123
-CI Pipeline -> Registry:đẩy image digest sha256:...
+CI Pipeline -> Registry:đẩy image tag abc123
 CI Pipeline -> DEV/SIT:deploy cùng digest (tự động)
 DEV/SIT -> CI Pipeline:smoke test pass
 CI Pipeline -> Argo CD:chờ gate phê duyệt
-Argo CD -> PROD:promote đúng digest abc123
+Argo CD -> PROD:promote đúng digest đã đẩy
 PROD --> Argo CD:deploy xong, rollback bằng digest cũ nếu lỗi
 ~~~
 
