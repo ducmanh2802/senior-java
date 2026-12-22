@@ -897,6 +897,9 @@ Our rules cache used Redis with AP consistency: reads stayed available during re
 
 **Failure modes:** If Redis is down, fall back to Postgres directly (slightly higher latency but available). If Postgres is down, creating new short URLs fails, but redirects for links that are already cached keep working.
 
+### Trả lời mẫu khi phỏng vấn
+Thanks — I'd start with requirements. The core job is mapping a short key to a long URL and redirecting quickly, so reads dominate: I'd expect over a hundred million redirects a day, p99 under fifty milliseconds, and durable storage. For keys I'd use base62, seven characters, which gives about 3.5 trillion combinations; I'd generate random keys and let the unique index retry the rare collision, rather than building a distributed ID generator. Storage would be Postgres with a unique key, and Redis in front for reads with a twenty-four-hour TTL; on a miss I'd query Postgres and refill. If a URL goes viral, I'd add a small local Caffeine cache for the top keys so Redis doesn't see the spike. Writes are low, so a single Postgres writer is fine; analytics would go to Kafka, not a counter on every redirect. If Redis is down, redirects that are cached still work; if Postgres is down, new links fail but old redirects survive. I'd also be explicit about 301 versus 302: 301 is cached by browsers, 302 is better when we need accurate click counts.
+
 ### Useful phrases
 - **base62 encoding**: mã hóa base62
 - **collision probability**: xác suất va chạm
@@ -905,8 +908,8 @@ Our rules cache used Redis with AP consistency: reads stayed available during re
 - **write path vs read path**: đường ghi vs đường đọc
 - **time-series database**: cơ sở dữ liệu chuỗi thời gian
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+One commerce site served 120 million redirects a day at p95 180 ms because every redirect hit Postgres. After adding Redis (24 h TTL) and a Caffeine cache for the top 1,000 keys, p95 fell to 35 ms and Postgres read traffic dropped 85%; a 3,000x spike on one link was absorbed locally. The lesson was to measure the read/write split before choosing a cache and to treat hot keys separately.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -944,6 +947,9 @@ To get effectively-once processing, you have two options: (1) make the consumer 
 
 In our payment system, we used the idempotent approach: each payment event has a unique {{event_id}}. The consumer writes the payment record with {{event_id}} as a unique key. When a duplicate arrives, the insert hits the unique constraint ({{ON CONFLICT DO NOTHING}} in Postgres), so we skip it and just increment a metric. This is simpler than transactions and works well for high-throughput event processing.
 
+### Trả lời mẫu khi phỏng vấn
+Ordering in Kafka is per partition, not global. When a producer sends messages with the same key, the key is hashed to a partition, so all messages for that key land in the same partition and are appended in order; the broker assigns a monotonically increasing offset within that partition, and consumers read in offset order. Idempotence, on by default since Kafka 3.0, prevents retries from duplicating or reordering. If a consumer crashes, heartbeats stop, the group coordinator rebalances, and the partitions move to another consumer, which resumes from the last committed offset. The key question is when we commit. With auto-commit, offsets can commit before processing finishes, so a crash can lose messages; committing after processing gives at-least-once, and duplicates are possible. For effectively-once, I'd make the consumer idempotent with a unique event id, or use Kafka transactions when the output is also Kafka; transactions don't cover an external database. In a payment system I'd use the unique-event-id approach because it's simpler and high-throughput.
+
 ### Useful phrases
 - **per-partition ordering**: đảm bảo thứ tự theo partition
 - **consumer group rebalance**: cân bằng lại nhóm consumer
@@ -952,8 +958,8 @@ In our payment system, we used the idempotent approach: each payment event has a
 - **effectively-once processing**: xử lý coi như đúng một lần
 - **idempotent consumer**: consumer lũy đẳng (nhận trùng vẫn cho cùng kết quả)
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+A payment consumer processed 500 events per partition per minute. When one instance died for four minutes, heartbeats stopped, a rebalance moved its partitions, and the new consumer replayed 50 messages whose offsets were uncommitted. Two had the same event id; the idempotent consumer skipped them with a unique constraint, and the metric showed 50 duplicates handled. Auto-commit every five seconds would have widened that window.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -996,6 +1002,9 @@ The fix: move the business rule check **inside** the retry loop, or better, use 
 
 Another case: **write skew** at Repeatable Read in PostgreSQL. A user had two sub-accounts with 50 each, and the rule was that their combined balance must not go below zero. Two transactions each read the total (100) from their own snapshot; one withdrew 60 from account A, the other withdrew 60 from account B. They updated different rows, so there was no conflict, both committed, and the total became -20. Serializable would have aborted one of them, at the cost of retries. We fixed it by locking all of the user's account rows with {{SELECT ... FOR UPDATE}} before computing the total.
 
+### Trả lời mẫu khi phỏng vấn
+The four isolation levels are read uncommitted, read committed, repeatable read, and serializable. Postgres defaults to read committed, which prevents dirty reads but allows non-repeatable reads and phantoms; MySQL InnoDB defaults to repeatable read, which in practice is snapshot isolation and prevents phantoms but still allows write skew; serializable is the strongest and usually needs retries. The bug I saw was a wallet transfer: two concurrent transfers both read a balance of a hundred, both passed the funds check, and an optimistic version update let only one win. The retry re-read the balance but forgot to re-check funds, so the second transfer went through and the balance went negative. I'd move the business check inside the retry, or better use a single conditional update with balance greater than or equal to the amount, plus a check constraint. For write skew, locking all the user's rows with select for update before reading the total works.
+
 ### Useful phrases
 - **dirty read / non-repeatable read / phantom read**: đọc bẩn / đọc không lặp lại / đọc ảo
 - **write skew**: ghi chéo
@@ -1004,8 +1013,8 @@ Another case: **write skew** at Repeatable Read in PostgreSQL. A user had two su
 - **check constraint**: ràng buộc kiểm tra
 - **select for update**: khóa các dòng ngay khi đọc
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+Two wallet transfers of 60 ran concurrently against a balance of 100 at read committed. Both read 100, both passed the funds check, one update won, and the retry re-read the balance without re-checking funds, leaving -20. Replacing the check with a single conditional update (balance >= amount) and adding a balance >= 0 constraint made the second transfer fail atomically; a concurrency test of 1,000 iterations found no negative balance.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -1047,6 +1056,9 @@ I confirmed it by listing the consumer groups in Kafka: there were two groups, e
 
 **Root cause analysis method:** I used the **5 Whys** — why duplicates? Two consumers. Why two consumers? Different group.id. Why different group.id? The Helm template built it from the pod name instead of using a fixed value. Why? It was copied from another chart where each pod really did need its own group, and nobody questioned it in review.
 
+### Trả lời mẫu khi phỏng vấn
+In a payment reconciliation job, about one in a thousand settlement records was duplicated, which was financially unacceptable. The job read from Kafka and wrote to Postgres. I first ruled out redelivery: offsets were committed after each batch, and there had been no restarts or rebalances on those nights. I added correlation IDs and traced a duplicate pair: same payment id, different reconciliation id, three seconds apart. Two service replicas had processed the same event because a Helm bug gave each replica a different consumer group id, so each consumed the whole topic independently. I listed the groups and saw two groups, each with one member, both reading every partition. I fixed the Helm chart to use a shared group id, wrote a one-time cleanup script keeping the earliest reconciliation id per payment and settlement date, added a unique constraint, and an integration test with two consumers in one group. Duplicates stopped, and the 5 whys pointed to a template copied from a chart that genuinely needed per-pod groups.
+
 ### Useful phrases
 - **reproduce the issue**: tái tạo vấn đề
 - **correlation ID**: ID tương quan
@@ -1055,8 +1067,8 @@ I confirmed it by listing the consumer groups in Kafka: there were two groups, e
 - **safety net**: lưới an toàn
 - **5 Whys technique**: kỹ thuật 5 cái tại sao
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+A nightly reconciliation job produced 0.1% duplicate settlements after a scaling deploy. Correlation IDs showed two replicas with different consumer group ids from a Helm template, each reading every partition. Fixing the chart to share one group id, deduplicating by payment id and settlement date, and adding a unique constraint stopped duplicates within one run; an integration test with two consumers now fails if the group id drifts.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -1083,10 +1095,13 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'Give a daily stand-up update, including a blocker, in clear English.',
   a: `**Tóm tắt:** Stand-up update chuẩn: **hôm qua làm gì → hôm nay làm gì → blocker (có hỏi giúp cụ thể)**. Ngắn gọn (< 60 giây), tập trung vào **kết quả bàn giao (outcome)** chứ không phải hoạt động. Blocker nêu rõ **ai có thể giúp** và **hạn chót**.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 "Yesterday I finished the idempotency key validation for the refund API and opened PR #3421. Today I'll finish the webhook retry with exponential backoff. The code is done, but I can't test it end to end in staging until the dead-letter topic exists.
 
-**Blocker:** The DLQ topic doesn't exist in the staging cluster yet. I need the platform team to create it with a 7-day retention period and monitoring alerts. @platform-team, could you pick this up today? We need it by tomorrow morning to unblock the deployment."
+**Blocker:** The DLQ topic doesn't exist in the staging cluster yet. I need the platform team to create it with a 7-day retention period and monitoring alerts. @platform-team, could you pick this up today? We need it by tomorrow morning to unblock the deployment. I would also ask the team to confirm the next update in the morning stand-up, and I will send a short note to the platform team once the topic exists so the handoff is explicit. If the topic is not ready by the deadline, I would propose a temporary manual retry path, tell the team exactly what is at risk, and agree a new checkpoint before the end of the day."
+
+### Ví dụ đời thực
+A developer blocked for two days because staging had no dead-letter topic. Without saying it, the deployment looked fine and slipped silently; naming the blocker, the owner and the 9 a.m. deadline let the platform team create the topic in three hours, so the release went out on plan and the template now checks for the DLQ before go-live.
 
 ### Useful phrases
 - **yesterday I finished**: hôm qua tôi hoàn thành
@@ -1122,7 +1137,7 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'How do you explain a delay to a foreign client or product owner?',
   a: `**Tóm tắt:** Nguyên tắc: **trung thực, sớm, có phương án, không đổ lỗi**. Cấu trúc: sự thật (delay bao lâu) → nguyên nhân gốc (ngắn gọn, không kỹ thuật quá sâu) → tác động → phương án khắc phục (có timeline) → cam kết báo cáo tiến độ. Luôn chủ động liên lạc trước khi deadline.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 "Hi [Client Name], I want to give you an early heads-up. The payment reconciliation feature we planned to release this Friday will be delayed by approximately one week.
 
 **Root cause:** During load testing, we found a race condition in the idempotency layer that could cause duplicate settlements under high concurrency. It does not show up in functional tests, only when many requests for the same payment arrive at the same time.
@@ -1133,6 +1148,9 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 
 We take reliability seriously, especially for financial features, and we would rather ship a week late than risk incorrect settlements. Please let me know if you have questions or need to adjust downstream plans."
 
+### Ví dụ đời thực
+A payment feature was scheduled for Friday but load testing found a race condition in the idempotency layer. The team told the client on Monday, described the delay as about one week, gave a new date and a staging-to-release plan, and committed to a daily 4 p.m. UTC update; the client adjusted its downstream plans and the release happened on the new date with no escalation.
+
 ### Useful phrases
 - **early heads-up**: cảnh báo sớm
 - **root cause**: nguyên nhân gốc
@@ -1141,7 +1159,7 @@ We take reliability seriously, especially for financial features, and we would r
 - **take reliability seriously**: coi trọng độ tin cậy
 - **downstream plans**: kế hoạch của các bên liên quan
 - **unique constraint**: ràng buộc duy nhất (tại database)
-- **critical path**: đườngritical path (chuỗi tác vụ quyết định deadline)
+- **critical path**: đường đi quyết định (chuỗi tác vụ quyết định deadline)
 
 ### Lỗi người Việt hay mắc
 - **Gửi email "we are delayed" rồi im lặng**: khách hàng quốc tế cần **proactive communication** — báo trước, cho timeline cụ thể, cam kết update hằng ngày.
@@ -1185,6 +1203,9 @@ We take reliability seriously, especially for financial features, and we would r
 - "Suggestion: {{...}}" — optional improvement
 - "Blocking: {{...}}" — must fix before merge
 
+### Trả lời mẫu khi phỏng vấn
+Code review should improve the code, not judge the person. As a reviewer, I'd ask questions instead of issuing commands: "I think this might race if two requests arrive together — could we use a concurrent map or add synchronization?" rather than "This is wrong." For style, I'd say "Would paymentId be clearer than pid? It reads better in the logs." I'd label notes as nit, suggestion, or blocking so the author knows what must change. As an author, I'd thank the reviewer, agree where I agree, and disagree politely with context: "I considered that, but this map is written once at startup and read-only after, so there are no concurrent writes; I'll add a comment." If I don't understand, I'd ask for a concrete scenario. I'd avoid "I agree, but..." because the "but" erases the agreement; I'd split it: "That makes sense. One concern I have is..." and end with thanks. That keeps the conversation technical and fast.
+
 ### Useful phrases
 - **nitpick / nit**: góp ý nhỏ về style
 - **blocking comment**: ý kiến bắt buộc sửa
@@ -1193,8 +1214,8 @@ We take reliability seriously, especially for financial features, and we would r
 - **happy to change**: sẵn sàng thay đổi
 - **thanks for catching that**: cảm ơn đã bắt lỗi đó
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+A reviewer wrote "Variable name is bad" on an 800-line pull request. The author replied, "Would paymentId be clearer than pid? It reads better in the logs," and the rename landed in a two-line diff. A blunt "You should rename it" would have turned a style note into a personal argument; asking a question kept the discussion on the code and the review merged within a day.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -1221,12 +1242,15 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
   q: 'How do you answer when you do not know the answer to a technical question?',
   a: `**Tóm tắt:** Đừng bịa, đừng im lặng. Cấu trúc: **thừa nhận không biết → nêu cách bạn sẽ tìm ra → đưa ra hướng đi tạm thời (nếu có) → cam kết follow-up**. Điều này thể hiện sự trung thực, tư duy giải quyết vấn đề và trách nhiệm.
 
-### Sample answer
+### Trả lời mẫu khi phỏng vấn
 "That is a great question, and I want to be honest — I have not worked directly with {{eBPF}} in production, so I cannot give you a confident answer on the performance overhead.
 
 Here is how I would approach it: First, I would check our internal wiki and the team's architecture decision records to see if anyone has evaluated it. Second, I would run a quick benchmark in a test environment with our workload profile. Third, I would reach out to the platform team — they have experience with {{Cilium}} which uses eBPF under the hood.
 
-In the meantime, if we need to unblock the design discussion, I can share what I know about the setup we use today, iptables-based kube-proxy, and its trade-offs. I can have a concrete answer with data by the end of the day tomorrow. Would that work for you?"
+In the meantime, if we need to unblock the design discussion, I can share what I know about the setup we use today, iptables-based kube-proxy, and its trade-offs. I can have a concrete answer with data by the end of the day tomorrow. Would that work for you? I would also note what I would check first if the benchmark shows a significant overhead, so the answer is useful even before the data arrives."
+
+### Ví dụ đời thực
+An interviewer asked about eBPF overhead although the candidate had not used it. The candidate said so plainly, listed three concrete steps, and promised data by the next morning; the interviewer kept the question open and the candidate avoided inventing numbers, which protected credibility and made the follow-up useful.
 
 ### Useful phrases
 - **that is a great question**: đó là một câu hỏi hay
@@ -1281,6 +1305,9 @@ Think of the heap as two generations: **Young** and **Old**. The generational hy
 
 **Production tips:** Monitor {{GC pause time (p99)}}, {{allocation rate}}, {{promotion rate}}. A high promotion rate often means medium-lived objects are promoted too early and then die in the Old Gen; give the Young Gen more room or reduce those allocations. Use {{-Xlog:gc*}} for unified logging (Java 9+).
 
+### Trả lời mẫu khi phỏng vấn
+Think of the heap in two generations. Most objects die young, so the young generation is collected often: Eden fills, a minor GC copies live objects to a survivor space, and objects that survive enough collections are promoted to the old generation. The old generation holds long-lived objects; when it fills, a full GC may stop the world and compact everything, which can take seconds on a large heap. G1, the default since Java 9, divides the heap into regions and collects the regions with the most garbage, with concurrent marking and short stop-the-world pauses; ZGC and Shenandoah aim for sub-millisecond pauses using concurrent mechanisms, and generational ZGC arrived in Java 21. Allocation is cheap because it bumps a pointer; freeing most dead young objects is almost free with a copying collector. Finalizers are unpredictable, so try-with-resources or the Cleaner API is better. In production I'd watch pause time, allocation rate, and promotion rate; a high promotion rate often means medium-lived objects are promoted too early.
+
 ### Useful phrases
 - **generational hypothesis**: giả thuyết thế hệ
 - **pointer bump**: cấp phát bằng cách dịch con trỏ (rất nhanh)
@@ -1289,8 +1316,8 @@ Think of the heap as two generations: **Young** and **Old**. The generational hy
 - **colored pointers**: con trỏ có màu (ZGC)
 - **allocation rate**: tốc độ cấp phát bộ nhớ
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+A Spring Boot service had p99 latency of 900 ms and a full GC every 40 minutes on an 8 GB heap. Old-gen pressure came from medium-lived cache entries promoted too early; enlarging the young generation and shortening the cache TTL from 2 hours to 30 minutes cut full GCs to about one per day and p99 to 120 ms. Raising the heap alone would have delayed the problem without fixing the promotion pattern.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -1335,6 +1362,9 @@ In my current team of eight (5 devs, 1 QA, 1 PO, 1 SM), I act as the **tech lead
 2. **Definition of Done** includes: unit test coverage > 80%, integration test for happy path, runbook updated, feature flag documented.
 3. **Tech debt Friday** — last Friday of sprint, 2h dedicated to refactoring, no feature work. Paid down 40% of high-priority tech debt in 6 months.
 
+### Trả lời mẫu khi phỏng vấn
+I'd describe my role as a tech lead on a team of eight: five developers, QA, a product owner, and a scrum master. In planning I prepare design notes and challenge scope, which cut planning from three hours to about ninety minutes. In stand-up I keep the three prompts, push technical discussions offline, and surface blockers early. In review I demo behavior and invite stakeholders to try the feature in staging. In retro I bring data: cycle time, bug count, deployment frequency, and a happiness survey. Last quarter the data showed pull requests spent more than half the cycle waiting for review, so we agreed on pull requests under four hundred lines, a reviewer within two working hours, and pairing for complex stories; cycle time dropped from 3.2 to 1.8 days. I also introduced async stand-ups twice a week and tech debt Fridays. I'd measure whether each action worked before keeping it, because process changes should earn their place.
+
 ### Useful phrases
 - **tech lead**: dẫn dắt kỹ thuật
 - **challenge scope**: đặt câu hỏi về phạm vi
@@ -1344,8 +1374,8 @@ In my current team of eight (5 devs, 1 QA, 1 PO, 1 SM), I act as the **tech lead
 - **definition of ready / done**: định nghĩa sẵn sàng / xong
 - **tech debt Friday**: thứ sáu trả nợ kỹ thuật
 
-### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+### Ví dụ đời thực
+Sprint 12 had a cycle time of 3.2 days; retrospective data showed pull requests waited more than half the cycle for review. The team capped pull requests at 400 lines, set a two-working-hour review SLA, and paired on complex stories. Sprint 14 dropped to 1.8 days, review wait fell from 1.6 to 0.4 days, and escaped bugs did not increase. Cutting meetings without measuring review wait would not have shown which change worked.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
