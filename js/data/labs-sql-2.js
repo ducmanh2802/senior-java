@@ -12238,5 +12238,265 @@ Ví dụ đời thường: T1 khóa cửa phòng A rồi muốn vào phòng B; T
     'Có phòng ngừa: log_lock_waits, cảnh báo pg_stat_database.deadlocks, unit test đồng bộ, ledger append-only + idempotency key',
   ],
   tags: ['postgresql','deadlock','locking','row-lock','for-update','lock-ordering','wallet','transaction','40p01'],
+},
+{
+  id: 'lab-sql-130',
+  category: 'sql',
+  title: 'Báo cáo doanh số theo khu vực chậm 28 giây sau nạp batch đêm: statistics cũ ước 200 dòng, thực tế 2.100.000, chọn Nested Loop',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống báo cáo bán lẻ **SaleBoard** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{order_daily_fact}} lưu doanh số từng đơn mỗi ngày: **300.000.000 dòng** (~75 GB heap). Có chỉ mục {{idx_order_daily_region_date}} btree trên {{(region_id, order_date)}}. Mỗi đêm, job ETL {{SalesNightlyJob}} chạy {{INSERT ... SELECT}} để nạp đơn của hôm qua vào bảng: khoảng **1.400.000 dòng** mỗi đêm (~0,5% bảng).
+
+**Triệu chứng (12/04/2026, 08:30).** Báo cáo sáng "Doanh số theo khu vực hôm nay" chạy **28 giây**, CPU RDS 92% một core. Cùng câu truy vấn, cùng chỉ mục, tuần trước chỉ mất 3 giây. Không ai đổi code, không đổi chỉ mục. Một bạn đề xuất "tăng {{work_mem}}", một bạn khác đề xuất "thêm chỉ mục". DBA chạy EXPLAIN ANALYZE và thấy planner chọn **Nested Loop**, ước lượng chỉ **200 dòng** nhưng thực tế trả **2.100.000 dòng**.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE lúc 08:31, pg_stat_user_tables cho thấy last_analyze đã 18 ngày trước, và cài đặt autovacuum. Hãy tìm vì sao thống kê lỗi thời làm plan sai, và đề xuất cách sửa để báo cáo sáng ổn định.`,
+  artifacts: [
+    {
+      name: 'explain-daily-report-slow.txt',
+      lang: 'text',
+      content: `-- 2026-04-12 08:31:10 +07, RDS saleboard-primary (PostgreSQL 15.6)
+saleboard=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT r.region_name, sum(f.amount) AS revenue
+FROM order_daily_fact f
+JOIN dim_region r ON r.id = f.region_id
+WHERE f.order_date = '2026-04-11'
+  AND f.region_id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+GROUP BY r.region_name;
+                                                               QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=... rows=12 width=48) (actual time=27982.40..27982.44 rows=12 loops=1)
+   Group Key: r.region_name
+   ->  Nested Loop  (cost=1.12..54321.44 rows=200 width=24) (actual time=0.041..27951.32 rows=2100000 loops=1)
+         Buffers: shared hit=...
+         ->  Seq Scan on dim_region r  (cost=0.00..1.42 rows=12 width=32) (actual time=0.012..0.041 rows=12 loops=1)
+         ->  Index Scan using idx_order_daily_region_date on order_daily_fact f  (cost=0.43..4521.12 rows=17 width=16) (actual time=0.019..1988.31 rows=175000 loops=12)
+               Index Cond: ((region_id = r.id) AND (order_date = '2026-04-11'::date))
+               Buffers: shared hit=...
+   Planning Time: 0.312 ms
+   Execution Time: 27983.102 ms
+-- Planner ước lượng join trả 200 dòng, thực tế 2.100.000 dòng. Vùng ngoài dim_region 12 dòng, mỗi vùng gọi Index Scan inner trả 175.000 dòng -> 12 × 175.000 = 2.100.000 lần lặp.`,
+    },
+    {
+      name: 'pg-stat-daily-fact.txt',
+      lang: 'text',
+      content: `-- 2026-04-12 08:35:00 +07, RDS saleboard-primary (PostgreSQL 15.6)
+saleboard=# SELECT relname, n_live_tup, n_mod_since_analyze, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables WHERE relname = 'order_daily_fact';
+   relname      |  n_live_tup  | n_mod_since_analyze |       last_analyze       | last_autoanalyze
+----------------+--------------+---------------------+--------------------------+------------------
+ order_daily_fact | 300000000    |          25200000   | 2026-03-25 03:15:00+07 | 2026-03-25 03:15:00+07
+-- last_analyze 25/03 (18 ngay truoc), n_mod_since_analyze 25,2 trieu (8,4% bang).
+
+saleboard=# SHOW autovacuum_analyze_scale_factor;
+ autovacuum_analyze_scale_factor
+---------------------------------
+ 0.1
+saleboard=# SHOW autovacuum_analyze_threshold;
+ autovacuum_analyze_threshold
+------------------------------
+ 50
+-- Ngưỡng autoanalyze = 50 + 0.1 x 300.000.000 = 30.000.050 thay đổi.
+-- 18 ngày x 1.400.000 = 25.200.000 < 30.000.050, nên autoanalyze KHÔNG bao chạy.
+-- Statistics đứng yên từ 25/03, không biết về dữ liệu tháng 04.`,
+    },
+    {
+      name: 'pg-stats-order-date.txt',
+      lang: 'text',
+      content: `-- 2026-04-12 08:37:00 +07
+saleboard=# SELECT attname, n_distinct, most_common_vals, most_common_freqs, histogram_bounds
+FROM pg_stats WHERE tablename = 'order_daily_fact' AND attname = 'order_date';
+  attname  | n_distinct | most_common_vals | most_common_freqs |        histogram_bounds
+-----------+------------+------------------+-------------------+---------------------------------
+ order_date |      -1.0  |                  |                   | {2026-03-01, 2026-03-15, 2026-03-25}
+-- Histogram đứng yên ở 25/03, KHÔNG chứa ngày 11/04 (dữ liệu mới nhất).
+-- Planner không biết chọn bao nhiêu dòng cho ngày mới, kẹp ước lượng thấp (200 dòng).`,
+    },
+  ],
+  questions: [
+    'Vì sao planner chọn Nested Loop và ước lượng chỉ 200 dòng trong khi thực tế 2.100.000? Dẫn chứng từ artifact.',
+    'Vì sao autovacuum đang bật mà 18 ngày liền không autoanalyze bảng này? Tính ngưỡng và so sánh với lượng dữ liệu nạp mỗi đêm.',
+    'Bạn sửa thế nào (ngắn hạn và dài hạn) để báo cáo sáng ổn định? Đánh giá đề xuất tăng work_mem và thêm chỉ mục.',
+  ],
+  hints: [
+    'So sánh rows=200 (ước lượng) với rows=2100000 (thực tế) ở node Nested Loop; Index Scan inner trả rows=175000 loops=12 -> 12 x 175.000 = 2.100.000, không phải 200.',
+    'Trong artifact: last_analyze = 25/03, n_mod_since_analyze = 25.200.000. Ngưỡng autoanalyze = 50 + 0.1 x 300.000.000 = 30.000.050: 18 ngày nạp 1.400.000 = 25.200.000 < 30.000.050, nên autoanalyze không bao chạy.',
+    'ANALYZE cập nhật lại histogram order_date (bổ sung ngày 11/04) và MCV region_id; planner thấy Nested Loop tệ và chuyển sang Hash Join. Tăng work_mem và thêm chỉ mục không giải quyết gốc vì thống kê đã sai.',
+  ],
+  answer: `**Tóm tắt:** Bảng {{order_daily_fact}} có 300.000.000 dòng nhưng statistics đứng yên 18 ngày (lần analyze cuối 25/03) vì {{autovacuum_analyze_scale_factor = 0.1}} đặt ngưỡng autoanalyze ở **30.000.050** thay đổi, còn 18 đêm ETL chỉ nạp tổng 25.200.000 dòng (8,4% bảng), không bao giờ chạm ngưỡng. Câu báo cáo dùng statistics cũ: histogram của {{order_date}} dừng ở 25/03, không chứa ngày 11/04, nên planner ước lượng chỉ **200 dòng** (thực tế **2.100.000**) và chọn **Nested Loop**. Vùng ngoài {{dim_region}} 12 dòng, mỗi lần gọi Index Scan inner trả 175.000 dòng → 12 × 175.000 = 2.100.000 lần join → 28 giây, CPU 92% một core. Chạy {{ANALYZE order_daily_fact}} cập nhật histogram, planner chuyển sang **Hash Join** → dưới 4 giây. Sửa gốc: giảm {{autovacuum_analyze_scale_factor}} cho bảng lớn (ví dụ 0.01) và thêm {{ANALYZE}} vào cuối job ETL mỗi đêm.
+
+### Tự vấn: statistics là gì và planner dùng như thế nào
+**Statistics** (thống kê) là thông tin PostgreSQL thu thập về mỗi bảng và cột (số dòng, giá trị phổ biến, phân bố...) bằng lệnh {{ANALYZE}} hoặc autovacuum. **Planner** (bộ lập kế hoạch truy vấn) dùng statistics để ƯớC TÍNH số dòng mỗi bước sẽ trả về, rồi chọn kế hoạch (Nested Loop, Hash Join, Seq Scan...) có chi phí thấp nhất.
+
+Ví dụ đời thường: như một tài xế nhìn bảng báo giao thông trước khi chọn đường. Nếu bảng báo cũ (statistics lỗi thời), tài xế chọn đường tưởng là trống nhưng thực sự nghẹt → đi đường dài. Planner cũng vậy: statistics cũ dẫn đến kế hoạch xấu.
+
+### Kiến thức nền: Nested Loop vs Hash Join
+**Nested Loop** (vòng lặp lồng): với mỗi dòng của bảng ngoài, quét bảng trong tìm dòng khớp. Hiệu quả khi bảng ngoài **ít dòng** và bảng trong có chỉ mục tra nhanh. Chi phí khoảng ≈ (số dòng ngoài) × (chi phí tra bảng trong).
+**Hash Join**: đọc bảng trong một lần, băm vào bảng băm trong bộ nhớ, rồi quét bảng ngoài và tra băm. Hiệu quả khi bảng ngoài **nhiều dòng**. Chi phí ≈ đọc bảng trong 1 lần + đọc bảng ngoài 1 lần.
+
+Ví dụ: kiểm tra 10 mã thuê bao trong danh sách 10 triệu người dùng → Nested Loop (tra chỉ mục 10 lần) nhanh hơn. Nhưng kiểm tra 2 triệu mã → Hash Join (băm 10 triệu người dùng 1 lần, quét 2 triệu mã) nhanh hơn nhiều.
+
+Nguyên tắc: Nested Loop chỉ chọn khi ước lượng số dòng ngoài **ít**. Nếu statistics sai để số dòng ngoài ít hơn thực tế nhiều bậc, planner sẽ chọn Nested Loop thảm hại.
+
+### Kiến thức nền: ngưỡng autoanalyze
+Autovacuum chỉ chạy ANALYZE cho một bảng khi số dòng đã thay đổi kể lần analyze trước đạt ngưỡng:
+{{autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples}}
+Với mặc định {{scale_factor = 0.1}} và bảng 300 triệu dòng, ngưỡng là **50 + 0,1 × 300.000.000 = 30.000.050**. Mỗi đêm nạp 1.400.000 (0,5%) → 18 đêm là 25.200.000, vẫn < 30.000.050 → autoanalyze không bao giờ chạy → statistics đứng yên.
+
+### Nguyên nhân gốc, từng bước
+1. **25/03 03:15** autoanalyze chạy lần cuối (bảng vừa đủ lớn để chạm ngưỡng lúc đó).
+2. Từ 25/03 đến 12/04, mỗi đêm ETL nạp 1.400.000 đơn mới vào {{order_daily_fact}}. Tổng thay đổi 25.200.000 (8,4% bảng) nhưng vẫn < 30.000.050 → autoanalyze không chạy.
+3. **12/04 08:30** báo cáo sáng chạy. Statistics vẫn của 25/03: histogram {{order_date}} dừng ở 25/03, **không chứa ngày 11/04** (dữ liệu mới nhất). Planner không biết chọn bao nhiêu dòng cho ngày mới, kẹp ước lượng về **200 dòng**.
+4. Với "200 dòng" ở vòng ngoài, planner cho Nested Loop rẻ hơn Hash Join.
+5. Thực tế vòng ngoài trả 2.100.000 dòng (12 vùng × 175.000 đơn/ngày). Nested Loop gọi Index Scan inner 2.100.000 lần → 28 giây, CPU 92% một core.
+
+### Dẫn chứng
+- Artifact 1 (EXPLAIN 08:31): **Nested Loop ... rows=200** (ước lượng), nhưng **actual ... rows=2100000 loops=1**; node Index Scan inner **rows=175000 loops=12**; **Execution Time: 27983 ms** (~28 giây). Ước lượng 200 lệch thực tế hơn 10.000 lần.
+- Artifact 2 (pg_stat): {{order_daily_fact}} **n_live_tup = 300.000.000**, **n_mod_since_analyze = 25.200.000**, **last_analyze = 2026-03-25** (18 ngày trước), **autovacuum_analyze_scale_factor = 0.1**, **threshold = 50** → ngưỡng 30.000.050 > 25.200.000, nên autoanalyze không kích hoạt.
+- Artifact 3 (pg_stats): histogram {{order_date}} dừng ở **2026-03-25**, không chứa ngày 11/04 → planner kẹp ước lượng thấp.
+
+### Cách sửa ngắn hạn (hôm nay)
+- Chạy {{ANALYZE order_daily_fact;}} ngay (mất vài giây, lấy mẫu). Planner cập nhật histogram (đã có ngày 11/04) và MCV region_id → chọn Hash Join → báo cáo dưới 4 giây.
+- Nếu cần ngay mà không thể ANALYZE: đặt {{SET enable_nestloop = off;}} ở session báo cáo để ép Hash Join (workaround, không phải fix gốc).
+
+### Cách sửa dài hạn
+- Giảm ngưỡng autoanalyze cho bảng lớn: {{ALTER TABLE order_daily_fact SET (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 50000);}} → ngưỡng còn 50.000 + 0,01 × 300 triệu = 3.050.000, nạp đêm 1.400.000 sẽ chạm ngưỡng sau vài đêm.
+- Thêm {{ANALYZE order_daily_fact;}} vào **cuối job ETL** mỗi đêm, sau khi nạp xong, để statistics luôn tươi cho báo cáo sáng.
+- Theo dõi {{pg_stat_user_tables.last_analyze}} và {{n_mod_since_analyze / reltuples}}; alert khi tỷ lệ thay đổi approaching ngưỡng hoặc last_analyze cũ hơn 3 ngày cho bảng lớn.
+- Không dựa vào tăng work_mem hay thêm chỉ mục: vấn đề là thống kê sai, không phải thiếu bộ nhớ hay chỉ mục.
+
+### Lỗi hay gặp
+- Nghĩ "đã bật autovacuum thì statistics luôn mới": với bảng lớn, {{scale_factor = 0.1}} đặt ngưỡng quá cao, autoanalyze hiếm khi chạy.
+- Chạy lại báo cáo thấy nhanh rồi kết luận "do DB lúc đó bận": thực ra plan đã khác. Luôn so sánh EXPLAIN ANALYZE, không chỉ so thời gian.
+- Thêm chỉ mục mới mà không ANALYZE: planner có thể vẫn chọn plan xấu vì statistics cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Báo cáo doanh số sáng chạy 28 giây vì PostgreSQL dùng statistics cũ: bảng order_daily_fact 300 triệu dòng, autovacuum_analyze_scale_factor = 0.1 đặt ngưỡng autoanalyze ở 30 triệu thay đổi, còn mỗi đêm ETL chỉ nạp 1,4 triệu nên 18 ngày trôi qua không autoanalyze. Histogram order_date dừng ở 25/03 không chứa ngày 11/04, planner ước lượng chỉ 200 dòng (thực tế 2,1 triệu) và chọn Nested Loop — 12 vùng × 175.000 đơn = 2,1 triệu lần gọi Index Scan. Tôi chạy ANALYZE ngay, planner chuyển sang Hash Join còn dưới 4 giây. Sửa gốc: giảm scale_factor cho bảng lớn (0.01) và thêm ANALYZE vào cuối job ETL mỗi đêm, theo dõi last_analyze và tỷ lệ thay đổi."
+
+> Senior tip: Khi thấy Nested Loop chậm với estimated rows rất nhỏ nhưng actual rows lớn, đừng vội đổ lỗi là thiếu chỉ mục hay thiếu RAM — hãy kiểm tra **statistics**. ANALYZE là lệnh rẻ nhất để sửa plan sai, và autovacuum_analyze_scale_factor mặc định 0.1 thường quá cao cho bảng hàng trăm triệu dòng. Quy tắc của tôi: bảng lớn phải đặt scale_factor riêng thấp hơn và mọi job nạp dữ liệu lớn phải kết thúc bằng ANALYZE tường minh.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: statistics cũ (last_analyze 18 ngày) khiến planner ước lượng 200 dòng thay vì 2.100.000 và chọn Nested Loop',
+    'Dẫn chứng đúng: artifact 1 Nested Loop rows=200 ước lượng vs actual 2100000, Index Scan rows=175000 loops=12, Execution Time 27983 ms; artifact 2 last_analyze 25/03, n_mod_since_analyze 25.2M, threshold 30M; artifact 3 histogram order_date đứng yên ở 25/03',
+    'Giải thích đúng ngưỡng autoanalyze: 50 + 0.1 × 300 triệu = 30.000.050, nạp đêm 1.4 triệu x 18 = 25.2M < 30M nên không kích hoạt',
+    'Giải thích đúng tại sao Nested Loop được chọn: estimated outer rows ít (200) nên rẻ hơn Hash Join theo cost model',
+    'Đề xuất sửa đúng: ANALYZE ngay, giảm autovacuum_analyze_scale_factor (0.01), thêm ANALYZE vào cuối ETL, theo dõi last_analyze; phản biện work_mem/chỉ mục',
+    'Có phòng ngừa: alert last_analyze cũ, tỷ lệ n_mod_since_analyze/reltuples, so sánh estimated vs actual rows',
+  ],
+  tags: ['postgresql','statistics','autovacuum','analyze','nested-loop','hash-join','explain-analyze','batch-etl'],
+},
+{
+  id: 'lab-sql-131',
+  category: 'sql',
+  title: 'Job tính hoa hồng mở một transaction 6 giờ mới commit: bảng commission_event phình, n_dead_tup tăng, query chậm dần',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống tính hoa hồng đối tác **CommissionX** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{commission_event}} lưu sự kiện hoa hồng mỗi đơn: **18.000.000 dòng** (~5 GB heap). Job hàng đêm {{CommissionCloseJob}} (@Transactional) chạy lúc 02:00: {{SELECT ... FOR UPDATE}} tất cả sự kiện chờ thanh toán của tháng (khoảng **900.000 dòng**) để khóa hàng, rồi duyệt từng sự kiện và tính toán bằng engine quy tắc trong bộ nhớ (tải thêm quy tắc liên quan lazily, gây nhiều truy vấn con), cập nhật trạng thái, nhưng code chỉ gọi {{commit()}} **sau khi xử lý xong toàn bộ tháng**. Job xử lý chậm do truy vấn con lặp, commit lúc 08:00 → transaction mở **6 giờ**.
+
+**Triệu chứng (12/04/2026, 08:15).** Trong khoảng job chạy, các API truy vấn commission_event chậm dần: p95 từ 90 ms lên **1,4 giây**. pg_stat_activity có phiên {{idle in transaction}} đã mở 6 giờ (job đang tính toán trong bộ nhớ, không chạy câu lệnh nào, chưa commit). Vì {{xmin horizon}} bị job 02:00 giữ, autovacuum không thể dọn dead tuple từ các transaction ghi commission_event khác → {{n_dead_tup}} tăng lên **3.600.000** (20% bảng), heap phình từ 5 GB lên **8,4 GB**.
+
+**Việc bạn có.** Ba artifact: pg_stat_activity lúc 08:15, pg_stat_user_tables + pg_stat_progress_vacuum, và log ứng dụng. Hãy tìm vì sao một phiên "idle" lại làm bloat bảng, xử lý ngay thế nào, và sửa lâu dài về code lẫn cấu hình.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-0815.txt',
+      lang: 'text',
+      content: `-- 2026-04-12 08:15:30 +07, RDS commissionx-primary (PostgreSQL 15.6)
+commissionx=# SELECT pid, state, now() - xact_start AS xact_age, wait_event_type, wait_event, left(query, 80) AS query
+FROM pg_stat_activity
+WHERE pid = 88421 OR state = 'idle in transaction';
+  pid  |        state        |   xact_age   | wait_event_type | wait_event |                            query
+-------+---------------------+--------------+-----------------+------------+--------------------------------------------------------------
+ 88421 | idle in transaction | 06:00:12.345 | Client          | ClientRead | SELECT id, partner_id FROM commission_event WHERE status = 'PENDING' FOR UPDATE
+-- pid 88421 là job CommissionCloseJob, bắt đầu 02:00, chạy xong câu SELECT ... FOR UPDATE lúc 02:05 (khóa 900.000 dòng), sau đó idle vì đang tính toán trong bộ nhớ, chưa commit.
+-- xact_age khoảng 6 tiếng từ 02:00 (khi transaction bắt đầu), không có câu lệnh nào đang chạy nhưng transaction vẫn mở.`,
+    },
+    {
+      name: 'pg-stat-tables-and-vacuum.txt',
+      lang: 'text',
+      content: `-- 2026-04-12 08:16:00 +07
+commissionx=# SELECT relname, n_live_tup, n_dead_tup, pg_size_pretty(pg_total_relation_size(relid)) AS total_size, last_autovacuum
+FROM pg_stat_user_tables WHERE relname = 'commission_event';
+   relname     | n_live_tup | n_dead_tup | total_size |     last_autovacuum
+---------------+------------+------------+------------+-------------------------
+ commission_event | 18000000   |   3600000  | 8412 MB    | 2026-04-12 07:55:01+07
+-- n_dead_tup = 3,6 triệu (20% bảng), heap phình 5 GB -> 8,4 GB. last_autovacuum 07:55 (chạy trong lúc job vẫn giữ xmin, không dọn được dead tuple nào).
+
+commissionx=# SELECT * FROM pg_stat_progress_vacuum;
+  pid  |       phase       | heap_blks_scanned | heap_blks_vacuumed | num_dead_tuples
+-------+-------------------+-------------------+--------------------+-----------------
+  3214  | vacuuming heap    | 410000            | 410000             | 0
+-- Quét hết 410k block, num_dead_tuples = 0: không dọn được tuple nào vì xmin horizon bị job 88421 giữ.`,
+    },
+    {
+      name: 'app-commission-job.log',
+      lang: 'text',
+      content: `2026-04-12 02:00:00.118 INFO  [scheduling-1] c.c.CommissionCloseJob : close start month=2026-03
+2026-04-12 02:05:03.201 DEBUG [scheduling-1] c.c.CommissionCloseJob : locked 900000 commission events, starting rule engine
+2026-04-12 02:05:03.202 DEBUG [scheduling-1] o.h.SQL : SELECT id, partner_id FROM commission_event WHERE status = 'PENDING' FOR UPDATE
+2026-04-12 08:00:00.902 INFO  [scheduling-1] c.c.CommissionCloseJob : close finished month=2026-03, committed
+-- Transaction mở từ 02:00 đến 08:00 (6 giờ). Khóa FOR UPDATE được giữ trong toàn khoảng thời gian này.`,
+    },
+  ],
+  questions: [
+    'Vì sao một phiên idle in transaction 6 giờ lại khiến bảng commission_event phình và n_dead_tup tăng? Dẫn chứng từ artifact.',
+    'Vì sao autovacuum chạy lúc 07:55 nhưng num_dead_tuples = 0, không dọn được dead tuple nào?',
+    'Bạn xử lý ngay lúc 08:15 ra sao, và sửa lâu dài về code lẫn cấu hình để không tái diễn?',
+  ],
+  hints: [
+    'PostgreSQL MVCC: dead tuple chỉ được VACUUM xóa khi không còn transaction nào cần xem nó (xmin horizon). Transaction idle 6 tiếng giữ xmin cũ -> dead tuple mới sinh ra không xóa được.',
+    'Chứng minh bằng chứng: pg_stat_activity cho pid 88421 state idle in transaction, xact_age 06:00:12; pg_stat_progress_vacuum num_dead_tuples = 0 nhưng đã quét hết heap; pg_stat_user_tables n_dead_tup 3.600.000 tăng dần.',
+    'Sửa code: không một transaction duyệt toàn bộ tháng. Duyệt theo khối nhỏ (ví dụ 5.000 sự kiện/transaction), commit sau mỗi khối, không giữ SELECT ... FOR UPDATE qua bước tính toán chạy lâu. Cấu hình: idle_in_transaction_session_timeout và statement_timeout.',
+  ],
+  answer: `**Tóm tắt:** Job {{CommissionCloseJob}} mở **một transaction duy nhất** từ 02:00, khóa 900.000 sự kiện bằng {{SELECT ... FOR UPDATE}}, rồi duyệt từng sự kiện với engine quy tắc chậm và chỉ {{commit()}} lúc 08:00 → transaction mở **6 giờ**. PostgreSQL MVCC chỉ nhả khoá hàng và cho VACUUM xóa dead tuple khi transaction {{COMMIT}} hoặc {{ROLLBACK}}. Trong 6 giờ đó, {{xmin horizon}} bị giữ nguyên → các dead tuple sinh ra từ transaction ghi commission_event khác không thể xóa → {{n_dead_tup}} tăng **3.600.000** (20% bảng), heap phình 5 GB → **8,4 GB**, truy vấn bình thường chậm dần (p95 90 ms → 1,4 giây). Xử lý ngay: {{pg_terminate_backend(88421)}} để rollback và nhả khoá/xmin, rồi {{VACUUM (ANALYZE) commission_event}}. Sửa gốc: chia job thành các **kho transaction nhỏ** (ví dụ 5.000 sự kiện/transaction, commit sau mỗi kho), không giữ {{SELECT ... FOR UPDATE}} qua bước tính toán chặt; đặt {{idle_in_transaction_session_timeout}} và {{statement_timeout}}.
+
+### Tự vấn: MVCC và xmin horizon là gì
+**MVCC** (Multi-Version Concurrency Control) là cơ chế PostgreSQL giữ nhiều phiên bản một dòng để các transaction cũ vẫn đọc được dữ liệu nhất quán. Khi một transaction mở, PostgreSQL ghi nhận **xmin** (transaction ID cũ nhất còn cần xem). **VACUUM** chỉ được xóa bản dòng "đã chết" (dead tuple) nếu mọi transaction còn sống đều đã xong xem nó (xmin của tuple đã nhỏ hơn xmin nhỏ nhất hiện tại). Một transaction idle 6 giờ giữ xmin rất cũ → mọi dead tuple sinh ra sau thời điểm đó không thể xóa → bảng phình.
+
+Ví dụ đời thường: như một folders làm việc còn mở trên bàn, người dọn dẹp không được ném giấy thùng trong folder đó vì chủ nhân còn chưa xem xong. Folder mở 6 giờ = giấy thùng accumulate lên, bàn bị bẩn.
+
+### Nguyên nhân gốc, từng bước
+1. **02:00** {{CommissionCloseJob}} bắt đầu, {{BEGIN}}, rồi {{SELECT ... FOR UPDATE}} khóa 900.000 sự kiện chờ thanh toán.
+2. **02:05** câu SELECT chạy xong, nhưng transaction **vẫn mở** vì job đang tính toán từng sự kiện trong bộ nhớ (tải quy tắc lazily → nhiều truy vấn con, chậm).
+3. Trong 6 giờ đó, các service khác vẫn INSERT/UPDATE/DELETE {{commission_event}} → sinh dead tuple. Nhưng {{xmin horizon}} bị job 88421 giữ ở transaction ID của 02:00.
+4. Autovacuum chạy (07:55) nhưng quét heap không xóa được tuple nào: **num_dead_tuples = 0** vì mọi dead tuple đều có xmin >= xmin của job.
+5. Dead tuple tích lũy: **n_dead_tup = 3.600.000** (20% bảng), heap phình 5 GB → 8,4 GB, truy vấn chậm dần.
+6. **08:00** job commit, transaction kết thúc, xmin giải phóng, autovacuum lần sau mới dọn được dead tuple.
+
+### Dẫn chứng
+- Artifact 1 (pg_stat_activity): pid 88421 **state = idle in transaction**, **xact_age = 06:00:12.345**, **wait_event = ClientRead**, query cuối là {{SELECT ... FOR UPDATE}} (đã chạy xong 02:05, không còn chạy).
+- Artifact 2 (pg_stat_user_tables): {{commission_event}} **n_live_tup = 18.000.000**, **n_dead_tup = 3.600.000**, **total_size = 8412 MB**, **last_autovacuum = 07:55** (chạy khi xmin vẫn bị giữ).
+- Artifact 2 (pg_stat_progress_vacuum): **heap_blks_scanned = 410000**, **num_dead_tuples = 0** (quét hết nhưng không xóa được tuple nào).
+- Artifact 3 (log): job bắt đầu 02:00, commit 08:00 → transaction mở 6 giờ.
+
+### Cách sửa ngắn hạn (hôm nay)
+- {{SELECT pg_terminate_backend(88421);}} — transaction rollback, nhả khoá hàng và xmin, các truy vấn bị chặn hồi phục ngay. ({{pg_cancel_backend}} vô dụng vì phiên idle không có câu lệnh đang chạy.)
+- Sau khi terminate, chạy {{VACUUM (ANALYZE) commission_event;}} để dọn dead tuple và cập nhật statistics.
+- Nếu bloat nghiêm trọng: {{VACUUM FULL commission_event;}} (khoá bảng, ngoài giờ cao điểm) hoặc {{pg_repack}} (online).
+
+### Cách sửa dài hạn (code)
+- **Không duyệt toàn bộ tháng trong một transaction.** Chia thành các kho nhỏ (ví dụ 5.000 sự kiện/transaction), {{SELECT ... FOR UPDATE SKIP LOCKED}} một kho, xử lý, commit, rồi lấy kho tiếp theo. Mỗi transaction ngắn → xmin không bị giữ lâu.
+- Không giữ {{SELECT ... FOR UPDATE}} qua bước tính toán chậm (rules engine, truy vấn con). Khóa chỉ trong thời gian cần cập nhật trạng thái.
+- Tắt {{spring.jpa.open-in-view}} nếu có để connection không bị giữ suốt request dài.
+- Đặt {{statement_timeout}} cho job để truy vấn con không treo vô hạn.
+
+### Cách sửa dài hạn (cấu hình DB)
+- {{idle_in_transaction_session_timeout = '5min'}} (hoặc 1 phút) — phiên idle in transaction bị PostgreSQL tự kết thúc sau ngưỡng, xmin giải phóng, vacuum tiếp tục hoạt động.
+- {{lock_timeout}} cho role ứng dụng để tránh chờ khoá mãi.
+- Theo dõi {{pg_stat_activity}} state = 'idle in transaction' và alert khi > 5 phút.
+
+### Phòng ngừa và monitoring
+- Alert khi có phiên {{idle in transaction}} > 5 phút.
+- Theo dõi tỷ lệ {{n_dead_tup / n_live_tup}}; alert khi > 20%.
+- Theo dõi bloat bằng {{pgstattuple}} hoặc {{pgstattuple_approx}}.
+- Quy tắc review: job batch phải commit theo kho nhỏ, không giữ transaction qua xử lý chậm/I/O; test với dữ liệu lớn (triệu dòng).
+
+### Trả lời mẫu khi phỏng vấn
+"Job CommissionCloseJob mở một transaction từ 02:00, khóa 900.000 sự kiện hoa hồng bằng SELECT ... FOR UPDATE, rồi tính toán chậm trong bộ nhớ và chỉ commit lúc 08:00 — transaction mở 6 giờ. PostgreSQL MVCC giữ xmin horizon ở transaction ID của 02:00, nên autovacuum không dọn được dead tuple từ các transaction ghi commission_event khác: n_dead_tup tăng 3,6 triệu (20% bảng), heap phình 5 GB lên 8,4 GB, truy vấn chậm từ 90 ms lên 1,4 giây. Dẫn chứng: pg_stat_activity pid 88421 idle in transaction xact_age 6 giờ, pg_stat_progress_vacuum num_dead_tuples = 0. Tôi terminate phiên, chạy VACUUM, rồi sửa job để commit theo kho nhỏ (5.000 sự kiện/transaction), không giữ FOR UPDATE qua tính toán, đặt idle_in_transaction_session_timeout = 5 phút và statement_timeout."
+
+> Senior tip: **Một transaction mở vài giờ là "kẻ giết vacuum" thầm lặng**. Khoá hàng của {{SELECT ... FOR UPDATE}} thuộc về **transaction**, không thuộc câu lệnh — câu lệnh xong nhưng transaction chưa commit thì khoá vẫn còn, xmin vẫn bị ghim, vacuum tê liệt. Quy tắc của tôi: transaction nên ngắn như một hơi thở; job batch phải commit theo kho nhỏ, và {{idle_in_transaction_session_timeout}} là SEATBELT tự cứu database khi code quên commit.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: transaction idle 6 giờ (job tính toán tháng, chỉ commit cuối) giữ xmin horizon, autovacuum không dọn được 3,6 triệu dead tuple -> bloat',
+    'Dẫn chứng đúng: artifact 1 pid 88421 idle in transaction xact_age 06:00:12, query SELECT FOR UPDATE đã chạy xong; artifact 2 n_dead_tup 3.600.000 (20%), total_size 8412 MB; artifact 3 pg_stat_progress_vacuum num_dead_tuples = 0, log job bắt đầu 02:00 commit 08:00',
+    'Giải thích đúng cơ chế MVCC: dead tuple chỉ xóa khi không còn transaction cần xem (xmin), transaction idle giữ xmin cũ -> không dọn được',
+    'Đề xuất sửa đúng: pg_terminate_backend + VACUUM ngay; sửa job commit theo kho nhỏ, không giữ FOR UPDATE qua tính toán chạy lâu; idle_in_transaction_session_timeout và statement_timeout',
+    'Có phòng ngừa: alert idle in transaction > 5 phút, theo dõi n_dead_tup/n_live_tup > 20%, pgstattuple, quy tắc review job batch commit theo kho',
+  ],
+  tags: ['postgresql','bloat','idle-in-transaction','mvcc','vacuum','xmin','transaction','batch-job','commission'],
 }
 );
