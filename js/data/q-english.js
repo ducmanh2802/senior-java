@@ -435,6 +435,8 @@ The worst case is still O(n) if all keys have the same hash and do not implement
 - **Quên untreeify threshold**: khi remove khiến bucket giảm xuống 6 entries, tree convert ngược lại linked list. Nói được điều này thấy hiểu sâu.
 - **Không nhắc initial capacity**: "new HashMap()" mặc định 16, resize nhiều lần tốn kém. Senior biết {{new HashMap<>(expectedSize * 4 / 3)}}.
 
+### Ví dụ đời thực
+Last year our order cache used a HashMap with String keys. During a flash sale, p99 lookup jumped from 0.2 ms to 12 ms because many product IDs had similar hash codes and landed in the same bucket. We switched to a key with better distribution and sized the map upfront, bringing p99 back under 0.5 ms.
 > Senior tip: Đừng nói "HashMap dùng hashCode để tìm index" rồi dừng — thiếu spread function và power-of-two là mất điểm. Cũng đừng nhầm **load factor** với **capacity**. Tiếng Anh: "hash" đọc /hæʃ/, và **collision** nhấn âm thứ hai /kəˈlɪʒn/; nhiều bạn đọc "co-li-sion" nghe rất lạ. Nếu được hỏi thêm về ConcurrentHashMap, hãy nhấn mạnh: segment locking (Java 7) hoặc CAS + synchronized trên bucket đầu (Java 8+), không lock toàn bộ map.`,
   follow: [
     'What happens if two keys have the same hashCode but are not equal?',
@@ -478,6 +480,8 @@ One pitfall: optimistic locking does not protect you across multiple rows unless
 - **Không phân biệt lock mode**: PESSIMISTIC_WRITE vs PESSIMISTIC_READ vs PESSIMISTIC_FORCE_INCREMENT. Senior biết khi nào dùng cái nào.
 - **Phát âm "pessimistic"**: /ˌpɛsɪˈmɪstɪk/, nhấn âm ba, không phải "pê-si-mis-tic".
 
+### Ví dụ đời thực
+Our seat-booking API let two agents book the same seat simultaneously. Pessimistic locking (SELECT FOR UPDATE) serialized requests but caused timeouts at peak. We switched to optimistic locking with @Version: the second request got OptimisticLockException, retried, and saw the seat was already taken. Failed bookings dropped from 3% to under 0.1%.
 > Senior tip: Đừng nói optimistic locking "nhanh hơn" một cách tuyệt đối — nó nhanh khi contention thấp, nhưng retry storm có thể tệ hơn. Cũng đừng nhầm **optimistic** (lạc quan) với **optimal** (tối ưu) — hai từ khác nghĩa, phát âm cũng khác. Dùng đúng giới từ: "lock **on** a row", "contend **for** a row". Quan trọng: luôn gắn ví dụ thực tế (inventory counter, seat booking, wallet balance) và nhắc đến **idempotency** — đó là điều interviewer chắc chắn hỏi tiếp.`,
   follow: [
     'How do you implement retry with optimistic locking in Spring without duplicating side effects?',
@@ -520,6 +524,8 @@ The tricky part is the race condition: two requests with the same key arriving s
 - **Dùng "offset pagination" cho list lớn**: offset chậm và không consistent khi dữ liệu thay đổi. Phải dùng cursor/keyset pagination.
 - **Thiếu TTL cho idempotency key**: key tồn tại mãi sẽ làm bảng phình to. Luôn nêu "expire after 24 hours" hoặc tương tự.
 
+### Ví dụ đời thực
+Our payment POST endpoint was called twice when a client retried after a timeout, creating duplicate charges. We added an Idempotency-Key header with a unique DB constraint. The second request with the same key returned the stored 201 response instead of creating a new payment. Duplicate charges fell to zero.
 > Senior tip: Thiết kế API không phải liệt kê công nghệ. Hãy nói theo thứ tự: contract → resource modeling → error format → pagination → auth/rate limit → caching → async → versioning. Với idempotency, điểm chốt là **race condition trên unique constraint** và **phân biệt 409 (in-progress) vs 422 (key reused with different body) vs replay**. Nếu interviewer hỏi "nếu DB crash giữa chừng thì sao?", hãy nói về transactional outbox hoặc state machine với recovery job. Phát âm **pagination** /ˌpædʒɪˈneɪʃn/ (nhấn "NAY"), **idempotent** /ˌaɪdəmˈpoʊtənt/.
 `,
   follow: [
@@ -565,6 +571,8 @@ I would also be clear about when the split does pay off: when one part needs to 
 - **Dùng "split" thiếu giới từ**: "split the system **into** microservices", không phải "split microservices".
 - **Quên "enforce" boundaries**: chỉ nói "clear boundaries" không đủ, phải nói "enforce clear module boundaries" để thể hiện hành động chủ động.
 
+### Ví dụ đời thực
+We kept a monolith for our inventory service with six developers and ten deploys per week. Instead of splitting into microservices, we enforced clear module boundaries between pricing, stock, and reservations. When we later needed to scale pricing alone, extracting it took two weeks instead of a projected six months.
 > Senior tip: Câu này test **khả năng chuyển ngữ từ tech sang business**. Dùng phép so sánh đời thường (toà nhà, điện nước, cửa hàng) kèm **con số thực tế từ dự án bạn**. Luôn kết bằng **khuyến nghị cụ thể** ("keep monolith but enforce module boundaries"). Nếu stakeholder đã hứa microservices với board, hãy nói: "I understand the commitment. Here is the realistic timeline and cost if we split now vs. if we prepare the monolith first." Đừng đối đầu — hãy làm rõ rủi ro. Phát âm **overhead** /ˈoʊvərhɛd/, **analogy** /əˈnælədʒi/, **enforce** /ɪnˈfɔːrs/.
 `,
   follow: [
@@ -613,6 +621,8 @@ While investigating I keep production safe: read-only commands, no profiling on 
 - **Quên correlation ID**: không có correlation ID thì không trace được request xuyên service. Luôn nhắc "correlation ID across services".
 - **Sai "root cause" vs "symptom"**: latency cao là symptom, root cause có thể là GC, lock, downstream, DB. Phải phân biệt rõ.
 
+### Ví dụ đời thực
+Our checkout API p99 latency spiked from 200 ms to 3 seconds after a deploy. The deploy timeline showed a new library version was released the same hour. Thread dumps showed threads blocked on a connection pool. Rolling back restored p99 to 200 ms within ten minutes.
 > Senior tip: Quy trình chuẩn: **dashboard → deploy timeline → distributed tracing → thread dump/GC log → DB slow query log**. Không bao giờ nhảy bước. Câu "deploy timeline alone solves a surprising number of incidents" là gold — nhiều sự cố do deploy xấu. Luôn có quy tắc an toàn: read-only, rollback first nếu severe. Sau fix, alert trên **symptom (p99 > 1s for 5m)** chứ không phải metric nội bộ. Phát âm **latency** /ˈleɪtənsi/, **percentile** /pərˈsɛntaɪl/, **profiling** /ˈproʊfaɪlɪŋ/. Một senior engineer luôn hỏi "What changed?" trước khi đi sâu vào code — deploy timeline là câu trả lời nhanh nhất.
 `,
   follow: [
@@ -661,6 +671,8 @@ The rule I follow is simple: AI can propose, but I am still the one who signs th
 - **Sai "hallucination"**: /həˌluːsɪˈneɪʃn/ (nhấn "NAY"), không phải "ha-lu-si-na-tion". Code AI bịa đặt gọi là "hallucination".
 - **Quên "compliance"**: công ty enterprise yêu cầu không dùng data thật với AI public. Luôn nhắc compliance/data privacy.
 
+### Ví dụ đời thực
+I asked AI to write unit tests for a new discount calculator. It generated ten cases, but three had wrong expected values. I read each line, fixed the wrong ones, and added two edge cases AI missed. The test suite now covers 94% of the calculator logic.
 > Senior tip: Điểm chốt là **data boundary** và **verification workflow**. Công ty nước ngoài lo compliance, nên việc bạn chủ động nói "I never paste production data/PII/secrets" là huge plus. Luôn kết bằng quy tắc cá nhân: "AI proposes, I sign the commit." Điều này cho thấy bạn hiểu accountability. Phát âm **authority** /əˈθɒrəti/, **proprietary** /prəˈpraɪətri/, **plausible** /ˈplɔːzəbl/, **hallucination** /həˌluːsɪˈneɪʃn/. Senior engineer dùng AI như power tool — biết lúc nào dùng, lúc nào không, và luôn verify output.
 `,
   follow: [
@@ -708,6 +720,8 @@ When I get stuck, I say so directly: "Let me think about the edge case for thirt
 - **Dùng "uhm", "ah" lấp khoảng lặng**: fillers làm mất professional. Thay bằng pause có announce.
 - **Quên check edge case trước khi code**: senior engineer luôn nói "Let me think about edge cases" trước khi type.
 
+### Ví dụ đời thực
+In a live coding round, I was asked to find the top K elements. I repeated: "So you want the top K by score, and K can exceed the array size?" The interviewer confirmed, which saved me from returning wrong results. I then stated my assumptions before coding.
 > Senior tip: Câu "mua thời gian" chỉ dùng **một lần** mỗi câu hỏi; lặp lại nghe như né tránh. Luyện với đồng hồ: đặt khung trong 10 giây đầu, trả lời mỗi ý trong 30–45 giây. Câu hỏi system design lớn có thể xin thêm thời gian: "Could I take a minute to sketch my thoughts?" — hoàn toàn được chấp nhận. Khi bí, nói thẳng "I have not seen this exact problem, but here is how I would approach it" — thể hiện tư duy giải quyết vấn đề hơn là kiến thức thuộc lòng. Phát âm **assumption** /əˈsʌmpʃn/, **clarify** /ˈklærɪfaɪ/, **rambling** /ˈræmblɪŋ/. Quan trọng: **structure first, code second** — interviewer đánh giá tư duy, không phải typing speed.
 `,
   follow: [
@@ -758,6 +772,8 @@ If the interview went well, I might also ask why the previous person left and wh
 - **Hỏi "What is the culture?"** quá chung chung: phải cụ thể — "How does the team handle disagreements on architecture?"
 - **Quên follow-up question**: sau khi interviewer trả lời, hãy có câu hỏi tiếp để đào sâu — thể hiện listening skill.
 
+### Ví dụ đời thực
+At the end of a senior backend interview, I asked: "What does a typical on-call week look like, and what caused the last incident?" The answer revealed the team gets paged twice a week on average, helping me decide if the role was a good fit.
 > Senior tip: Câu hỏi cuối thể hiện **mindset của người sẽ làm việc ở đó**. Hỏi on-call → bạn quan tâm reliability. Hỏi decision-making → bạn quan tâm autonomy. Hỏi success metrics → bạn quan tâm impact. Luôn prepare 5 câu, pick 3 tùy context. Nếu interviewer rushed, hỏi 1 câu quan trọng nhất: "What does a typical on-call week look like?" — câu này reveal engineering health nhất. Phát âm **on-call** /ˈɒn kɔːl/, **technical debt** /ˈtɛknɪkəl dɛt/, **transactional** /trænˈzækʃənl/, **authority** /əˈθɒrəti/. Một senior engineer hỏi về **tech debt** và **decision-making** vì đó là hai điều quyết định xem bạn có thể deliver impact hay chỉ là feature factory.
 `,
   follow: [
@@ -801,6 +817,8 @@ If the offer is below my range, I do not negotiate emotionally. I say what would
 - **Phát âm "salary"**: /ˈsæləri/ (nhấn âm đầu), không phải "sa-la-ry" đều đều.
 - **Nói "I will resign now" trước khi có offer viết tay**: rủi ro lớn. Luôn nói: "I will resign after I receive the written offer."
 
+### Ví dụ đời thực
+I was asked for my salary expectation. I gave a range: "Based on market data for senior backend roles in this city, I'm targeting 45 to 55 million VND gross per month, depending on the full package." The offer came in at 48 million, within my range.
 > Senior tip: Chuẩn bị **ba con số**: gross mong muốn, mức chấp nhận được (walkaway), và tổng giá trị package (bonus, equity, learning budget). Khi đàm phán, gói gọn: "My range is X–Y gross. If the base is at the lower end, I would need a signing bonus or a six-month review to bridge the gap." Điều này thể hiện bạn hiểu market và có chuẩn mực. Với notice period, hãy cam kết handover sạch sẽ — điều đó xây dựng reputation lâu dài. Phát âm **negotiate** /nɪˈɡoʊʃieɪt/, **compensation** /ˌkɒmpɛnˈseɪʃn/.`,
   follow: [
     'What if they offer below your range but promise a review in six months?',
@@ -846,6 +864,8 @@ Start with the one-line summary, then walk through STAR in order. Keep each part
 - Use short sentences; long compound sentences are hard to follow when nervous.
 - If you lose a word, paraphrase instead of stopping; fluency beats perfect grammar.
 
+### Ví dụ đời thực
+Our rules cache used Redis with AP consistency: reads stayed available during region outages. A rule change took up to five seconds to propagate, causing twenty failed transactions in one incident. We added synchronous invalidation for critical rules and made the acquirer adapter idempotent, reducing failed transactions to zero after the fix.
 > Senior tip: Đừng giải thích CAP bằng hình vẽ tam giác rồi dừng — interviewer muốn nghe **bạn đã chọn gì và tại sao**. Cảnh báo: "eventually consistent" **không** có nghĩa là "sẽ nhất quán trong 1 giây"; có thể là phút, thậm chí giờ nếu bị lỗi. Luôn hỏi: "What is the maximum staleness your business can tolerate?" rồi thiết kế theo con số đó.`,
   follow: [
     'How would you handle a financial transaction that cannot tolerate any inconsistency?',
