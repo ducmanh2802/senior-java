@@ -48,13 +48,13 @@ What I enjoy most is solving problems where correctness and performance meet, su
   a: `**Tóm tắt:** Trả lời theo lớp, không liệt kê công nghệ: **business problem → thành phần chính + luồng request → dữ liệu/hạ tầng → scale + điểm đau**. Nêu 2–3 con số (QPS, data size, p99) và một quyết định kiến trúc bạn trực tiếp chịu trách nhiệm.
 
 ### Sample answer
-Sure. The product is a B2B payment gateway. A merchant calls our API to charge a customer, and we route that charge to one of several acquirers depending on card network, currency and success-rate history.
+The product is a B2B payment gateway. A merchant calls our API to charge a customer; we route charges to acquirers by card network, currency and success-rate history.
 
-Architecturally we have three layers. The edge is an API gateway that terminates TLS, applies rate limits per merchant and forwards to our payment API. The payment API is a Spring Boot 3 service that validates the request, writes a payment record with status PENDING, and publishes an event to Kafka. Downstream, orchestration workers consume that event and call the acquirer adapter; each adapter is a thin module with its own retry and circuit-breaker policy via Resilience4j. The result is written back and a second event drives webhooks and reconciliation.
+We have three layers. The edge is an API gateway that terminates TLS, applies rate limits and forwards to our payment API. The payment API is a Spring Boot 3 service that validates the request, writes a payment record with status PENDING, and publishes an event to Kafka. Orchestration workers consume the event and call the acquirer adapter, which has its own retry and circuit-breaker policy via Resilience4j. Results drive webhooks and reconciliation.
 
-Data-wise, PostgreSQL is the source of truth for payment state, Redis holds idempotency keys for twenty-four hours, and we keep an immutable audit trail in S3 through a Debezium change-data-capture pipeline. We run about 400 requests per second at peak, p99 of the synchronous path is around 180 milliseconds, and the whole system is on EKS across two availability zones.
+Data-wise, PostgreSQL is the source of truth for payment state; Redis holds idempotency keys for twenty-four hours; S3 keeps an immutable audit trail via Debezium change-data-capture. We run about 400 requests per second at peak, p99 of the synchronous path is around 180 milliseconds, and the system is on EKS across two availability zones.
 
-The part I own is the orchestration layer. The key design decision was to make every state transition idempotent and append-only, because with money you cannot rely on exactly-once delivery. The main pain point today is that webhook retries can storm a small merchant after an outage, which we are fixing with per-merchant backpressure.
+The part I own is the orchestration layer. The key design decision was to make every state transition idempotent and append-only, because with money you cannot rely on exactly-once delivery. The main pain point: webhook retries can storm a small merchant after an outage; we fix it with per-merchant backpressure.
 
 ### Useful phrases
 - **at a high level**: ở mức tổng quan
@@ -206,11 +206,11 @@ I am also realistic: five years is long, and plans change. What I can promise is
   a: `**Tóm tắt:** Dùng **STAR** nhưng dồn trọng tâm vào **A (action) và R (result + follow-up)**. Nêu mức độ ảnh hưởng bằng số, vai trò cụ thể của bạn (không nói "we" suốt câu), một quyết định khó trong lúc sự cố, và **hành động phòng ngừa sau đó**.
 
 ### Sample answer
-**Situation:** On a Friday evening our payment API started returning 500s for about thirty percent of card payments. Roughly twelve thousand transactions failed in twenty minutes, and the on-call engineer was a junior who had joined three months earlier.
+**Situation:** Friday evening our payment API started returning 500s for about thirty percent of card payments. Roughly twelve thousand transactions failed in twenty minutes, and the on-call engineer was a junior who joined three months earlier.
 
 **Task:** I was the senior on call for the week. My job was to stop the bleeding first, then find the cause.
 
-**Action:** I joined the incident bridge, took the communication role so the junior could focus on debugging, and posted updates every five minutes in the incident channel. We saw that errors started right after a config rollout, so I made the call to roll back the config rather than debug forward. That was a judgement call: rollback meant losing the new routing rule for a few hours, but it was clearly safer than continuing to fail payments. Rollback took four minutes and the error rate went back to normal.
+**Action:** I joined the incident bridge, took the communication role so the junior could debug, and posted updates every five minutes in the incident channel. We saw that errors started right after a config rollout, so I made the call to roll back the config rather than debug forward. A judgement call: rollback meant losing the new routing rule for a few hours, but safer than continuing to fail payments. Rollback took four minutes and the error rate went back to normal.
 
 **Result:** We lost about twelve thousand transactions, but we replayed them from Kafka the next morning, so no merchant actually lost money. In the postmortem I found the root cause: a new routing rule matched an empty currency field. I added a validation test for every rule and a canary step that sends one percent of traffic for ten minutes before full rollout. We have not had a config-related incident since.
 
@@ -249,13 +249,13 @@ I am also realistic: five years is long, and plans change. What I can promise is
   a: `**Tóm tắt:** Interviewer (người phỏng vấn) muốn đánh giá cách bạn xử lý xung đột chuyên môn (conflict) mà vẫn tôn trọng đồng đội, dùng dữ liệu để thuyết phục, và giữ được quan hệ làm việc. Họ không muốn nghe bạn nói xấu người khác hay "tôi luôn đúng".
 
 ### Sample answer
-At my previous company, we had a disagreement about service-to-service authentication, meaning how internal services prove their identity to each other. My tech lead wanted every team to copy a small filter class, a piece of code that checks a request before it reaches the business logic, into each service. He argued this would give teams speed and autonomy, so they would not be blocked by shared releases.
+At my previous company, we disagreed about service-to-service authentication — how internal services prove their identity. My tech lead wanted each team to copy a small filter class that checks a request before it reaches business logic, into each service. He argued this gave teams speed and autonomy, unblocked by shared releases.
 
-I understood his concern, but I worried about security consistency. A copied filter means a security patch, a fix for a vulnerability, has to be applied in nine places. In the design review it got a bit tense, and I could feel myself pushing too hard. So I stopped arguing in the meeting and asked for one week to collect data.
+I understood his concern, but I worried about security consistency. A copied filter means a security patch has to be applied in nine places. In the design review it got tense, and I felt I was pushing too hard. So I stopped arguing and asked for one week to collect data.
 
-I checked our Git history and found the filter already existed in nine services with four slightly different implementations. One of them had a bug that skipped token expiry, so an expired token could still be accepted. I wrote a short document with three options, the cost of each, and a recommendation: a versioned shared library with a documented upgrade path, plus an automated build check that fails if a service uses a copied filter.
+I checked Git history and found the filter existed in nine services with four different implementations. One had a bug skipping token expiry, so an expired token could still be accepted. I wrote a short document with three options, costs, and a recommendation: a versioned shared library with a documented upgrade path, plus a build check that fails if a service uses a copied filter.
 
-My lead agreed, mainly because the bug made the risk concrete. The library shipped two weeks later, and we fixed the expiry bug in the same release. What I took from it is that arguing about principles rarely works, but evidence usually does. Next time, I would bring data to the first meeting.
+My lead agreed, mainly because the bug made the risk concrete. The library shipped two weeks later, and we fixed the expiry bug in the same release. I learned that arguing about principles rarely works, but evidence usually does. Next time, I would bring data to the first meeting.
 
 ### Useful phrases
 - **we had a disagreement about**: chúng tôi có bất đồng về (mở đầu trung tính, không đổ lỗi)
@@ -323,13 +323,13 @@ By the end of the quarter she was handling on-call alone, and her escalation rat
   a: `**Tóm tắt:** Chọn một quyết định **thật, có hậu quả đo được**, nhưng không phải thảm hoạ. Cấu trúc: bối cảnh + quyết định → giả định sai → hậu quả → bạn sửa thế nào → **nguyên tắc bạn áp dụng từ đó**. Điều interviewer đánh giá là khả năng tự phản tỉnh, không phải việc bạn từng sai.
 
 ### Sample answer
-About three years ago we had to add full-text search to an internal order tool. The obvious choice was Elasticsearch, but I argued for Postgres full-text search because we already ran Postgres and I did not want another stateful system to operate. On paper that was a reasonable trade-off: fewer moving parts, no sync pipeline, one source of truth.
+About three years ago we had to add full-text search to an internal order tool. The obvious choice was Elasticsearch, but I argued for Postgres full-text search since we already ran Postgres and did not want another stateful system. On paper that was a reasonable trade-off: fewer moving parts, no sync pipeline, one source of truth.
 
-The mistake was that I made the decision based on our current volume, about two hundred thousand orders, and did not model growth. Within a year we were at four million orders, and the queries started taking two to three seconds because our GIN index no longer fit comfortably in memory. Worse, the ranking quality was poor for Vietnamese text, and fixing it meant custom dictionaries and a lot of tuning.
+The mistake was making the decision based on our current volume, about two hundred thousand orders, and did not model growth. Within a year we were at four million orders, and queries started taking two to three seconds because our GIN index no longer fit in memory. Worse, the ranking quality was poor for Vietnamese text, and fixing it meant custom dictionaries and a lot of tuning.
 
-We eventually moved to Elasticsearch anyway, which meant we paid both the migration cost and the operational cost I had tried to avoid. The migration took six weeks and required a dual-write period to keep data in sync.
+We eventually moved to Elasticsearch anyway, which meant paying both migration and operational costs I had tried to avoid. The migration took six weeks and required a dual-write period to keep data in sync.
 
-What I learned is to write down the assumption behind a decision and the number at which it breaks. Now, in design docs, I always add a section called "when this stops working", with concrete thresholds: expected QPS, data size, latency budget. It is a small habit, but it has caught two bad decisions since then — one about caching strategy and one about database sharding.
+I learned to write down the assumption behind a decision and the number at which it breaks. Now, in design docs, I always add a section called "when this stops working", with concrete thresholds: expected QPS, data size, latency budget. A small habit, but it has caught two bad decisions since then — one on caching strategy, one on database sharding.
 
 ### Useful phrases
 - **the obvious choice was**: lựa chọn hiển nhiên là
