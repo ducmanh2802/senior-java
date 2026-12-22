@@ -12340,5 +12340,365 @@ Cau hoi kinh dien: "Batch import ngay thang sai ngau nhien khi chay da luong, ba
 > Senior tip: Tu Java 8, nhung API thoi gian moi (LocalDate, LocalDateTime, DateTimeFormatter, Instant) la bat tu va an toan luong, thay the hoan toan cai he Date/Calendar/SimpleDateFormat cu. Khi sua legacy code, uu tien chuyen sang API moi thay cho bo dong vien buoc cong them.`,
   related: ['concurrency-007'],
   tags: ['simpledateformat', 'thread-safety', 'race-condition', 'datetimeformatter', 'localdate', 'batch-import', 'date-parsing', 'concurrency']
+},
+{
+  id: 'bug-060',
+  title: 'Event bus giu listener ma: moi request dang ky lai, heap day sau 2 ngay',
+  domain: 'Event bus / Xu ly su kien',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 25,
+  story: `**Bo canh du an:** Dich vu {{OrderEventService}} xu ly don hang. Moi khi co don moi, code dang ky mot listener vao {{EventBus}} de nhan thong bao khi don thay doi trang thai. Listener giu mot tham chieu manh den doi tuong ngia canh cua request (don hang, khach hang, chi tiet thanh toan - vua tram kilobyte).
+**Su co:** Trong 2 ngay, heap tang dan va dich vu bi {{OutOfMemoryError}}. Heap dump cho th hien hang trieu doi tuong {{OrderContext}} khong the thu gom, moi object duoc giu boi mot listener trong {{EventBus}}. Nguyen nhan: moi request goi {{bus.registerListener(listener)}} nhung **khong bao gio goi {{bus.unregisterListener(listener)}}**. Danh sach listener trong bus chi dai them, khong bao gio ngan lai.
+**Nhiem vu cua ban:**
+1. Doc code {{OrderEventService.placeOrder}} va {{EventBus}}, tim vi sao listener bi tich luu.
+2. Sua: (a) dang ky listener **mot lan** khoi khoi dong dich vu thay vi moi request; hoac (b) goi {{unregisterListener}} sau khi xu ly xong (trong {{finally}}).
+3. Bam **Chay test**: test goi placeOrder N lan, kiem tra so listener trong bus khong tang theo N (starter tang, reference khong tang).`,
+  artifacts: [
+    { name: 'order-event.log', lang: 'text', content: `2026-12-01 08:00:00 INFO  OrderEventService : placeOrder order=OD-1001
+2026-12-01 08:00:00 INFO  EventBus : registerListener listener=OrderEventService$1@1a2b3c
+2026-12-01 08:00:01 INFO  OrderEventService : placeOrder order=OD-1002
+2026-12-01 08:00:01 INFO  EventBus : registerListener listener=OrderEventService$1@4d5e6f
+2026-12-01 14:00:00 WARN  EventBus : listenerCount=150000 (khong bao gio giam)
+2026-12-01 14:05:00 ERROR OrderEventService : java.lang.OutOfMemoryError: Java heap space` },
+    { name: 'heap-dump-2026-12-01.txt', lang: 'text', content: `HEAP DUMP 14:05 01/12/2026
+Retained heap: 3.2 GB
+Top retainer: EventBus.listeners (java.util.ArrayList) 3.1 GB
+  -> OrderEventService$1 (anonymous listener) x 150.000
+  -> moi listener giu OrderContext (don hang + khach hang + thanh toan) ~20 KB
+Nguyen nhan: listener khong bi xoa sau khi xu ly xong, EventBus giu tham chieu manh vin vi vien.` },
+  ],
+  starter: `// ===== Ha tang (mo phong event bus, KHONG can sua) =====
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+class OrderContext {
+    final String orderId;
+    final byte[] payload;
+    OrderContext(String orderId) { this.orderId = orderId; this.payload = new byte[200_000]; }
+}
+
+interface OrderListener {
+    void onOrderChanged(String orderId);
+}
+
+class EventBus {
+    private final List<OrderListener> listeners = new ArrayList<>();
+    void registerListener(OrderListener l) { listeners.add(l); }
+    void unregisterListener(OrderListener l) { listeners.remove(l); }
+    int listenerCount() { return listeners.size(); }
+    void publish(String orderId) { for (OrderListener l : listeners) l.onOrderChanged(orderId); }
+}
+
+// ===== Code can sua =====
+class OrderEventService {
+    private final EventBus bus;
+    OrderEventService(EventBus bus) { this.bus = bus; }
+
+    // BUG: moi request dang ky listener moi, khong bao gio unregister
+    void placeOrder(String orderId) {
+        OrderListener l = orderId1 -> { /* xu ly su kien don */ };
+        bus.registerListener(l);
+        bus.publish(orderId);
+        // BUG: khong goi bus.unregisterListener(l)
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+        // 1. Moi placeOrder dang ky listener moi -> listenerCount tang theo N (ro ri bo nho)
+        EventBus bus1 = new EventBus();
+        OrderEventService s1 = new OrderEventService(bus1);
+        int N = 100;
+        for (int i = 0; i < N; i++) s1.placeOrder("OD-" + i);
+        check("listener_khong_duoc_tang_theo_request",
+            bus1.listenerCount() <= 1,
+            "sau " + N + " placeOrder, listenerCount phai <= 1 (dang ky 1 lan), thuc te " + bus1.listenerCount());
+
+        // 2. registerListener va unregisterListener hoat dong dung
+        EventBus bus2 = new EventBus();
+        OrderListener l2 = orderId -> {};
+        bus2.registerListener(l2);
+        boolean afterRegister = bus2.listenerCount() == 1;
+        bus2.unregisterListener(l2);
+        boolean afterUnregister = bus2.listenerCount() == 0;
+        check("register_unregister_dung", afterRegister && afterUnregister,
+            "register tang len 1, unregister giam ve 0, thuc te register=" + afterRegister + " unregister=" + afterUnregister);
+
+        // 3. publish truyen su kien den listener da dang ky
+        EventBus bus3 = new EventBus();
+        final String[] received = {null};
+        OrderListener l3 = orderId -> { received[0] = orderId; };
+        bus3.registerListener(l3);
+        bus3.publish("OD-999");
+        boolean delivered = "OD-999".equals(received[0]);
+        bus3.unregisterListener(l3);
+        check("publish_truyen_den_listener", delivered && bus3.listenerCount() == 0,
+            "listener nhan su kien va co the unregister, thuc te delivered=" + delivered + " count=" + bus3.listenerCount());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Ha tang (mo phong event bus, KHONG can sua) =====
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+class OrderContext {
+    final String orderId;
+    final byte[] payload;
+    OrderContext(String orderId) { this.orderId = orderId; this.payload = new byte[200_000]; }
+}
+
+interface OrderListener {
+    void onOrderChanged(String orderId);
+}
+
+class EventBus {
+    private final List<OrderListener> listeners = new ArrayList<>();
+    void registerListener(OrderListener l) { listeners.add(l); }
+    void unregisterListener(OrderListener l) { listeners.remove(l); }
+    int listenerCount() { return listeners.size(); }
+    void publish(String orderId) { for (OrderListener l : listeners) l.onOrderChanged(orderId); }
+}
+
+// ===== Code da sua =====
+class OrderEventService {
+    private final EventBus bus;
+    private final OrderListener listener;
+    OrderEventService(EventBus bus) {
+        this.bus = bus;
+        this.listener = orderId1 -> { /* xu ly su kien don */ };
+        bus.registerListener(listener);   // FIX: dang ky 1 lan khoi khoi dong
+    }
+
+    void placeOrder(String orderId) {
+        bus.publish(orderId);
+        // FIX: khong can unregister vi listener da dang ky 1 lan
+    }
+}`,
+  hints: [
+    'EventBus luu listener trong ArrayList va giu tham chieu manh. Moi placeOrder them listener moi ma khong bao gio xoa -> danh sach dai dan dan.',
+    'Khi dang ky listener o constructor (mot lan lan) listenerCount luon bang 1 bao nhieu placeOrder cung khong tang.',
+    'Hoac co the unregisterListener trong finally sau moi request, nhung dang ky mot lan la trong thuat toan tot hon.',
+  ],
+  rootCause: `**EventBus giu tham chieu manh den listener, va listener khong bao gio duoc bo.** Moi request goi {{registerListener}} them mot listener moi vao ArrayList cua bus. Listener ma Danh cho OrderContext (don hang, khach hang, thanh toan) voi payload ~200 KB. Sau 150.000 request, bus giu 150.000 listener x 200 KB = 30 GB (tai sao heap bi het). Vi listener khong bi unregister, garbage collector khong thu duoc OrderContext ngay ca khi request da xong xuong.`,
+  fix: `### Cach sua trong bai
+1. **Dang ky listener mot lan trong constructor**, khong dang ky moi request. Listener se duoc su dung chung cho tat ca placeOrder.
+2. Neu phai dang ky moi request, phai goi {{unregisterListener(listener)}} trong {{finally}} sau khi publish xong.
+3. **Nguyen tac chung**: object dang ky listener (observer) phai co khao noi bo listener khi khong can nua, neu khong se roi loi ro ri bo nho (listener leak).
+
+~~~java
+// Constructor
+this.listener = orderId1 -> { /* ... */ };
+bus.registerListener(listener);   // dang ky mot lan
+
+// placeOrder khong dang ky lai, chi publish
+bus.publish(orderId);
+~~~
+
+### Tren production thuc
+- Event bus thanh phan (Guava EventBus, Spring ApplicationEventPublisher, vertx EventBus) deu giu tham chieu listener. Neu listener la anonymous class hoac lambda, no giu tham chieu den class ngoai chu (service) va het tat ca field cua no.
+- Dang ky listener mot lan khoi khoi dong bean (@PostConstruct), hoac su dung weak reference (WeakHashMap) cho listener neu khong the kiem soat huy su kien.
+- Heap dump + Eclipse MAT/Memory Analyzer de tim top retainer (ArrayList cua event bus) nhu trong artifact heap-dump.
+
+### Phong ngua
+- Code review: tim moi lan goi registerListener / addListener, dam bao co ung unregister / remove tai vi tri dung.
+- Test: goi thao tac N lan, assert listenerCount khong tang theo N.
+- Gi am sat heap va so luong listener qua JMX / Micrometer.
+
+### Lien he phong van
+Cau hoi: "Event bus / listener bi ro ri bo nho, ban sua the sao?" Tra loi: xac nhan bus giu tham chieu listener, listener khong duoc huy -> GC khong thu duoc; sua bang dang ky mot lan hoac unregister sau su dung; neu phai dang ky dong, su dung weak reference hoac clear listener period. Nhu buoc biet GC phan vung va strong/weak/phantom reference.`,
+  related: ['concurrency-009'],
+  tags: ['event bus', 'listener leak', 'memory leak', 'strong reference', 'garbage collection', 'heap', 'OutOfMemoryError']
+},
+{
+  id: 'bug-061',
+  title: 'hashCode doi sau khi add vao HashSet: remove khong thanh cong, doi soat sai',
+  domain: 'Java core / Collections',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 25,
+  story: `**Bo canh du an:** Dich vu theo doi don hang dang xu ly dung {{HashSet<Order>}} de dam bao mot don chi duoc xu ly mot lan. Moi don co ma {{orderId}} (bo dinh danh, khong doi) va {{status}} (trang thai, thay doi: NEW -> PROCESSING -> DONE). Code viet {{hashCode}} va {{equals}} dua tren ca {{orderId}} va {{status}}.
+**Su co:** Don {{OD-5001}} duoc add vao tap khi status={{NEW}}. Sau do status doi thanh {{PROCESSING}}. Code goi {{remove(od)}} de lay don ra khoi tap, nhung remove tra {{false}} vi hashCode da doi (status khac) nen HashSet khong tim thay don. Tap van chua don cu, doi soat dem sai: he thong cho la don con dang xu ly, thuc te da xu ly xong. Hai don cung ma co the bi add lai -> xu ly trung lap.
+**Nhiem vu cua ban:**
+1. Doc code {{Order}} va dich vu dung HashSet, tim vi sao remove khong thanh cong.
+2. Sua: {{hashCode}} va {{equals}} chi duoc dua tren truong bo dinh danh {{orderId}}; khong duoc su dung truong thay doi nhu {{status}}.
+3. Bam **Chay test**: test add don, doi status, roi remove -> phai true (starter false, reference true).`,
+  artifacts: [
+    { name: 'order-processor.log', lang: 'text', content: `2026-12-02 09:00:00 INFO  OrderProcessor : startProcessing OD-5001 status=NEW
+2026-12-02 09:00:01 INFO  OrderProcessor : status OD-5001 NEW -> PROCESSING
+2026-12-02 09:00:02 WARN  OrderProcessor : remove OD-5001 tra false (khong tim thay trong HashSet)
+2026-12-02 09:00:03 WARN  OrderProcessor : processingCount=1 (don van con trong tap, nhung da xu ly xong)
+2026-12-02 09:05:00 ERROR OrderProcessor : don OD-5001 duoc xu ly hai lan (add lai vi remove that bai)` },
+    { name: 'audit-2026-12-02.txt', lang: 'text', content: `KIEM TOA DON HANG 02/12/2026
+Don OD-5001: status DB = DONE, nhung HashSet con chua don (remove that bai)
+Loi: hashCode/equals dung status (trang thai thay doi), HashSet khong tim thay don sau khi doi trang thai
+Hau qua: 12 don bi xu ly trung lap, tong tien thu thua 24.000.000 VND` },
+  ],
+  starter: `// ===== Ha tang (mo phong tap don dang xu ly, KHONG can sua) =====
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+class Order {
+    final String orderId;
+    String status;   // NEW | PROCESSING | DONE, co the thay doi
+    Order(String orderId, String status) { this.orderId = orderId; this.status = status; }
+
+    // BUG: hashCode va equals dung ca status (truong thay doi)
+    @Override
+    public int hashCode() {
+        return Objects.hash(orderId, status);
+    }
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || getClass() != o.getClass()) return false;
+        Order other = (Order) o;
+        return orderId.equals(other.orderId) && status.equals(other.status);
+    }
+}
+
+// ===== Code can sua =====
+class OrderProcessor {
+    private final Set<Order> processing = new HashSet<>();
+
+    boolean startProcessing(Order o) {
+        return processing.add(o);   // them don vao tap dang xu ly
+    }
+
+    boolean finishProcessing(Order o) {
+        return processing.remove(o);   // BUG: remove tra false vi hashCode da doi
+    }
+
+    int processingCount() { return processing.size(); }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+        // 1. Add don, doi status, roi remove -> phai true (starter false do hashCode doi)
+        OrderProcessor p1 = new OrderProcessor();
+        Order o1 = new Order("OD-1", "NEW");
+        p1.startProcessing(o1);
+        o1.status = "PROCESSING";   // doi truong duoc dung trong hashCode
+        boolean r1 = p1.finishProcessing(o1);
+        check("remove_sau_doi_status", r1 && p1.processingCount() == 0,
+            "remove sau khi doi status phai true va tap rong, thuc te r=" + r1 + " count=" + p1.processingCount());
+
+        // 2. Add hai don cung ma khac status -> HashSet chi chua 1 (equals theo orderId)
+        OrderProcessor p2 = new OrderProcessor();
+        Order a = new Order("OD-2", "NEW");
+        Order b = new Order("OD-2", "DONE");
+        p2.startProcessing(a);
+        boolean added = p2.startProcessing(b);
+        check("cung_ma_mot_phan_tu", !added && p2.processingCount() == 1,
+            "add don cung ma phai that bai va tap chi co 1 phan tu, thuc te added=" + added + " count=" + p2.processingCount());
+
+        // 3. HashSet chua don, doi status, contains van phai true
+        OrderProcessor p3 = new OrderProcessor();
+        Order c = new Order("OD-3", "NEW");
+        p3.startProcessing(c);
+        c.status = "PROCESSING";
+        check("contains_sau_doi_status", p3.processingCount() == 1,
+            "sau doi status, tap van chua don (count=1), thuc te " + p3.processingCount());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Ha tang (mo phong tap don dang xu ly, KHONG can sua) =====
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+class Order {
+    final String orderId;
+    String status;   // NEW | PROCESSING | DONE, co the thay doi
+    Order(String orderId, String status) { this.orderId = orderId; this.status = status; }
+
+    // FIX: hashCode va equals chi duoc dua tren orderId (bo dinh danh, khong doi), khong dung status
+    @Override
+    public int hashCode() {
+        return Objects.hash(orderId);
+    }
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || getClass() != o.getClass()) return false;
+        Order other = (Order) o;
+        return orderId.equals(other.orderId);
+    }
+}
+
+class OrderProcessor {
+    private final Set<Order> processing = new HashSet<>();
+
+    boolean startProcessing(Order o) {
+        return processing.add(o);
+    }
+
+    boolean finishProcessing(Order o) {
+        return processing.remove(o);   // FIX: remove thanh cong vi hashCode dua tren orderId bo dinh danh
+    }
+
+    int processingCount() { return processing.size(); }
+}`,
+  hints: [
+    'HashSet dung hashCode de tim vung va equals de xac nhan phan tu. Neu hashCode doi sau khi add, HashSet tim khong ra don o vung cu.',
+    'Nguyen tac collections: khong bao doi doi tuong duoc dung trong HashSet / HashMap nhung co anh huong den hashCode hoac equals.',
+    'orderId la bo dinh danh khong doi, nen dung chung cho hashCode va equals. status thay doi nen khong duoc dung.',
+  ],
+  rootCause: `**hashCode/equals dua tren truong thay doi (status), lam HashSet khong tim thay don sau khi trang thai doi.** 
+- Buoc 1: add OD-5001 voi status=NEW. hashCode = hash(OD-5001, NEW), luu vao vung bucket tuong ung.
+- Buoc 2: status doi thanh PROCESSING. Doi tuong o cung vi tri trong bo nho, nhung hashCode bnay thanh hash(OD-5001, PROCESSING) (khac bucket).
+- Buoc 3: remove(OD-5001) voi status=PROCESSING. HashSet tinh hashCode moi, tim o bucket khac, khong tim thay don. Tra false.
+- Ket qua: don van con trong tap (count=1) nhung code cho la da lay ra. Neu add lai don cung ma, HashSet chap nhan (vi o bucket khac) -> xu ly trung lap.
+
+Duong dan thanh cong: artifact order-processor.log ghi remove tra false va processingCount=1 sau khi da xu ly xong. Audit ghi 12 don xu ly trung lap, tong 24.000.000 VND.
+
+Nguyen nhan goc: vi pham nguyen tac "khong doi doi tuong duoc luu trong HashSet/HashMap neu doi anh huong den hashCode/equals".`,
+  fix: `### Cach sua trong bai
+1. **hashCode va equals chi duoc dua tren orderId** (truong bo dinh danh, khong bao gio doi).
+2. Khong su dung truong thay doi (status, so luong, tien te...) trong hashCode/equals cua doi tuong duoc luu trong HashSet / HashMap.
+3. Neu can tim kiem theo status, dung mot cau truc du lieu khac (vi du Map<status, Set<Order>>) thay doi doi tuong chinh.
+
+~~~java
+@Override
+public int hashCode() {
+    return Objects.hash(orderId);   // chi orderId, khong co status
+}
+
+@Override
+public boolean equals(Object o) {
+    if (this == o) return true;
+    if (o == null || getClass() != o.getClass()) return false;
+    Order other = (Order) o;
+    return orderId.equals(other.orderId);   // chi orderId
+}
+~~~
+
+### Tren production thuc
+- **Nguyen tac collections**: doi tuong muutable khong duoc duoc dung trong HashSet / HashMap neu trang thai duoc su dung trong hashCode/equals. Neu phai doi, can remove, doi, moi add lai.
+- **Database**: entity JPA voi @Id la orderId, equals/hashCode chi theo @Id (khong theo field thay doi) de tranh loi khi luu vao Set / Map trong transaction.
+- **Check style**: SpotBugs co rule "Mutable field used in equals/hashCode" de canh bao tu dong.
+
+### Phong ngua
+- Code review: tim class co @EqualsAndHashCode (Lombok) hoac viet tay equals/hashCode, kiem tra co truong thay doi khong.
+- Test: add vao HashSet, doi trang thai, roi assert remove thanh cong.
+- Su dung record (Java 14+) hoac immutable class cho doi tuong luu trong Set / Map.
+
+### Lien he phong van
+Cau hoi: "Vi sao HashSet remove khong thay doi tuong sau khi doi field?" Tra loi: hashCode doi -> HashSet tim o bucket khac -> khong tim thay. Nguyen tac: khong doi doi tuong trong HashSet/HashMap neu field anh huong den hashCode/equals. Sua bang chi dung truong bo dinh danh khong doi.`,
+  related: ['collections-001'],
+  tags: ['hashCode', 'equals', 'HashSet', 'mutable object', 'collections', 'Java core', 'remove']
 }
 );

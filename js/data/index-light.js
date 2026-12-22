@@ -5204,6 +5204,8 @@ window.DATA_INDEX = {
     ["bug-057","Bản tin fixed-length EUC-KR bị lệch trường: substring theo vị trí ký tự thay vì vị trí byte","mid",["scenario"]],
     ["bug-058","Han muc chi ngay bi vuot khi nhieu request cung luc","senior",["concurrency"]],
     ["bug-059","SimpleDateFormat chua ngay sai khi nhieu luong parse cung luc","mid",["concurrency"]],
+    ["bug-060","Event bus giu listener ma: moi request dang ky lai, heap day sau 2 ngay","senior",["concurrency"]],
+    ["bug-061","hashCode doi sau khi add vao HashSet: remove khong thanh cong, doi soat sai","senior",["collections"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},
