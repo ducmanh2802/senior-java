@@ -2022,14 +2022,7 @@ If I'm talking to an engineer, I might also ask: "What does on-call look like, a
 - **How are you deciding...?**: team quyết định... như thế nào?
 - **What does on-call look like?**: on-call ở đây thế nào?
 
-### Useful phrases
-- **What would success look like in the first six months?**: thành công trong 6 tháng đầu trông như thế nào?
-- **What's the biggest technical challenge the team is dealing with right now?**: thách thức lớn nhất team đang gặp hiện tại là gì?
-- **Is it more about scale, reliability, or legacy code?**: chủ yếu là mở rộng quy mô, độ tin cậy, hay code cũ?
-- **How does the team balance feature work with tech debt and reliability?**: team cân bằng công việc tính năng với nợ kỹ thuật và độ tin cậy thế nào?
-- **How are you deciding which parts to extract first?**: team quyết định phần nào trích xuất đầu tiên?
-- **What does a typical on-call week look like for this team?**: một tuần on-call bình thường của team này thế nào?
-- **Is there a dedicated budget for tech debt, or is it negotiated sprint by sprint?**: có ngân sách riêng cho nợ kỹ thuật không, hay đàm phán từng sprint?
+
 
 ### Lỗi người Việt hay mắc
 - "No, I think everything is clear." → bỏ lỡ cơ hội thể hiện sự quan tâm.
@@ -2037,7 +2030,7 @@ If I'm talking to an engineer, I might also ask: "What does on-call look like, a
 - Hỏi câu yes/no ("Do you use microservices?") → khó mở ra cuộc trò chuyện. Thay bằng "How do you...?".
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+I'd ask a few questions because they tell me as much about the team as they tell me about the role. First, what would a successful first six months look like for someone in this position? That tells me whether they care about ramp-up, ownership, or quick delivery. Second, what's the biggest technical challenge the team is dealing with right now — is it more about scale, reliability, or legacy code? If they say legacy code, I'd follow up with how they're deciding what to extract first, because that shows whether they have a plan or just a complaint. Third, how does the team balance feature work with tech debt and reliability, and is there a dedicated budget for it, or is it negotiated sprint by sprint? If I'm talking to an engineer, I might also ask what on-call looks like and how often they get paged. With a director, I'd rather ask about the team's priorities for the next year. I'd listen for whether the answers are specific and honest, because vague or defensive answers are a red flag.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2084,7 +2077,7 @@ Notice that I say **gross** clearly. In Vietnam people often talk about net sala
 - Nói lương net trong khi công ty hiểu là gross (hoặc ngược lại) → chênh lệch rất lớn khi nhận offer.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+I'd try to let them share the budgeted range first, because that gives me a real benchmark and avoids anchoring on a number that might be wrong. If they insist I go first, I'd say something like: based on my research for senior backend roles in Ho Chi Minh City and my current package, I'm looking for a range of X to Y million dong gross per month, depending on the total package. I'd be explicit that I mean gross, not net, and that the total package matters — bonus, 13th-month salary, insurance, and remote flexibility can change the real value. I wouldn't give a single fixed number or pretend I have no expectations. I'd also ask whether their range is fixed or flexible, and what else is included, so we're comparing the same thing. If their offer is below my range, I'd ask what could move — scope, title, review cycle, or sign-on — rather than accepting or rejecting immediately. The goal is a transparent conversation, not a negotiation win.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2126,14 +2119,7 @@ If you need someone sooner, I can ask my manager whether a shorter notice period
 - **I can ask my manager whether a shorter notice period would be possible**: tôi có thể hỏi xem có thể báo trước ngắn hơn không
 - **I'd rather not use my remaining leave to shorten it**: tôi không muốn dùng ngày phép còn lại để ngắn lại thời gian
 - **a clean handover matters to me**: một lần bàn giao sạch sẽ quan trọng với tôi
-- **I want to do a proper handover**: tôi muốn thực hiện một lần bàn giao đầy đủ
-- **documentation and knowledge-transfer sessions**: tài liệu và các buổi chia sẻ kiến thức
-- **Is there a particular date you have in mind?**: anh/chị có ngày cụ thể nào trong tâm trí không?
-- **I can ask my manager whether a shorter notice period would be possible**: tôi có thể hỏi xem có thể báo trước ngắn hơn không
-- **I don't want to promise that until I've talked to them**: tôi không muốn hứa điều đó trước khi đã nói chuyện với họ
-- **leave my current team in good shape**: để đội hiện tại ở trạng thái tốt
-- **30 days' notice**: báo trước 30 ngày (chú ý dấu sở hữu **days'**)
-- **the earliest I could start would be...**: ngày sớm nhất tôi có thể bắt đầu là...
+
 
 ### Lỗi người Việt hay mắc
 - "I can start immediately." trong khi vẫn đang đi làm → nếu không đúng, công ty mới sẽ mất niềm tin.
@@ -2141,7 +2127,7 @@ If you need someone sooner, I can ask my manager whether a shorter notice period
 - Giới từ: "start **on** March 3rd" (ngày cụ thể), "start **in** March" (tháng), "start **at the beginning of** next month".
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+I'd start with the facts from my contract: the notice period, my last working day, and the earliest date I could realistically start. For example, if my contract requires 30 days' notice and I sign this month, I'd say the earliest start would be around the beginning of next month. I'd also explain that I want to leave my current team in good shape, because I own the settlement service and a proper handover — documentation plus a couple of knowledge-transfer sessions — protects the business. If they need me sooner, I'd say I can ask my manager whether a shorter notice period is possible, but I wouldn't promise that before I've talked to them. I'd be transparent about any remaining leave I might use, and I'd ask what date they have in mind so we can plan the handover. I wouldn't say I can start immediately unless that's genuinely true, because a missed commitment early on damages trust. The tone should be cooperative: I'm keen to join, and I want the transition to be clean.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2188,7 +2174,7 @@ Since launch, it's handled peaks of around 1,500 writes per second during flash 
 - Lẫn thì: việc đã xong dùng quá khứ ("I proposed"), trạng thái hiện tại dùng hiện tại ("It's a Spring Boot service"), kết quả tính đến nay dùng present perfect ("it's handled peaks of...").
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+The most recent project was a loyalty points service for an e-commerce platform with about two million active users. It was a Spring Boot 3 service on Java 21, running on EKS, with PostgreSQL and Kafka. The team had four engineers, and I was the most senior, so I owned the points ledger and drove the design. The interesting decision was how to store balances. The first idea was a single balance column updated in place, but that made auditing and fixing mistakes very hard. I proposed an append-only ledger where every earn or spend is a row, with a balance column updated in the same transaction and a version column for optimistic locking. It cost more storage and made history queries more complex, but when a promotion rule had a bug, we recomputed the affected balances from the ledger in an afternoon instead of guessing. Since launch it has handled peaks of about 1,500 writes per second during flash sales, with p99 latency under 100 milliseconds. I'm happy to go deeper into the data model or testing.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2233,7 +2219,7 @@ The following week, I moved the remote call out of the transaction and added an 
 - "I fixed the bug." mà không nói **làm sao biết** đó là nguyên nhân → thiếu phần bằng chứng, chỗ interviewer quan tâm nhất.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+One Friday evening, our order API started returning errors — about 15 percent of requests failed for roughly 40 minutes. I was the on-call engineer, so I was the first responder. The database looked healthy, with low CPU, but HikariCP metrics showed all 50 connections in use, and request threads were waiting until they timed out after 30 seconds. A thread dump showed most threads inside a transactional method that called the fraud-check service over HTTP, and that service had slowed to about eight seconds per call. Every slow call was holding a database connection the whole time. To stop the bleeding, I lowered the HTTP client timeout to two seconds and turned on the fallback that sends orders to manual fraud review. Errors dropped to almost zero within five minutes, and we confirmed recovery when the pending-connection count went back to zero. The following week, I moved the remote call out of the transaction and added an alert for pool usage above 80 percent for five minutes. We wrote a blameless postmortem and presented it to the wider team.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2289,7 +2275,7 @@ We'll track one number: the percentage of exports that finish successfully. Toda
 - Không có chỉ số đo → không ai biết dự án thành công hay chưa.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+Right now, when a customer clicks Export, the system builds the whole report while they wait. For our bigger customers that takes more than a minute, so the request times out, and that's where the failed-export tickets come from — about 120 last month. We're proposing to build the report in the background: the customer clicks Export, sees a message saying the report is being prepared, and gets an email when it's ready, usually within a couple of minutes. For the business, that means no more failed exports and fewer support tickets. The cost is about three weeks of engineering time, and one small experience change: customers wait for a notification instead of getting the file immediately. We'd track one number — the percentage of exports that finish successfully. Today it's about 92 percent, and the goal is 99.5 percent. I'd explain the trade-off in those terms and ask whether it works for them, because they own the customer experience and can decide if the notification delay is acceptable.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2354,7 +2340,7 @@ What helped was learning the three sounds for each ending and practicing in pair
 - Đọc quá mạnh, kéo dài "requests-sss" → nghe gượng; chỉ cần **hoàn thành âm**, không cần nhấn.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+Since my first language is Vietnamese, where words don't end in consonant clusters, I used to drop endings. I'd say "we deploy it last week" and it sounded like present tense. What helped was learning the three sounds for each ending and practicing in pairs: "one request, two requests"; "we deploy, we deployed." I also record myself explaining a past project, because that's full of past tense, and I listen only for the endings. Now I slow down slightly on the ending, finish the sound, then return to my normal pace. For -s and -es, the sound is /s/ after voiceless sounds like /p, t, k, f, θ/, /z/ after voiced sounds or vowels, and /ɪz/ after sibilants like /s, z, ʃ, tʃ, dʒ/. For -ed, it's /t/ after /p, k, f, s, ʃ, tʃ/, /d/ after voiced sounds or vowels, and /ɪd/ after /t/ or /d/. So "fixed" is /fɪkst/, not /fɪksɪd/, because "fix" ends in an /s/ sound. I practice short sentences and record them, because hearing my own voice makes the pattern stick.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2416,7 +2402,7 @@ And if a team has its own way of saying something — some people say 'sequel', 
 - Ngại nói từ khó nên dùng từ khác lòng vòng → cứ nói, nếu sai interviewer vẫn hiểu từ ngữ cảnh.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+First, I check how the creators or the community say it — many projects mention it in their docs or conference talks. For example, nginx is "engine-x", not "en-jinx". For normal English words, I use a dictionary with audio and pay attention to the stressed syllable, because wrong stress is what usually makes a word hard to recognize. Then I practice the word in a full sentence, like "We put a cache in front of the database," so it feels natural under pressure. I also make a short list of the terms I use most often and rehearse them. If a team has its own way of saying something — some people say "sequel," some say "S-Q-L" — I follow what my colleagues use, because consistency and being understood matter more than matching a textbook. I'm not afraid to ask a colleague how to pronounce a term; a quick "how do you say this?" sounds natural, and it saves confusion later. The goal is clear, consistent speech, not a perfect accent.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
@@ -2476,7 +2462,7 @@ Right now I'm leading our migration to Spring Boot 3. We've moved six of our nin
 - "I responsible for..." / "I in charge of..." → thiếu động từ: **"I'm responsible for..."**, **"I'm in charge of..."**.
 
 ### Full sample answer (60-90 seconds)
-Start with the one-line summary, then walk through STAR in order. Keep each part to one or two sentences and land on a concrete number or outcome. End with one sentence about what you learned, because interviewers listen for growth. Practice aloud until it fits 90 seconds; record yourself and cut filler words.
+At my current company, I'm responsible for the payment gateway integration. I maintain the adapters for three acquirers, and I'm on the on-call rotation. Before that, I worked on the merchant onboarding service, where I built the document upload flow for identity checks. Right now I'm leading our migration to Spring Boot 3. We've moved six of our nine services so far, and we're planning to finish by the end of the quarter. I use the present simple for regular responsibilities, past simple for completed work with a specific time, present perfect for results up to now, and present continuous for what's in progress. For example, "I maintain the adapters" is a regular responsibility; "in 2023 I built the upload flow" is completed with a time; "we've moved six services so far" is a result up to now; and "I'm leading the migration" is ongoing. I've been at the company since 2021, so I'd say "I've been working here since 2021," not "I am working here since 2021." Being precise about tense keeps me from overstating what's done.
 
 ### Vocabulary and phrases to reuse
 - "I took ownership of..." / "I proposed..." / "The trade-off was..." / "As a result..." / "Since then, I have...".
