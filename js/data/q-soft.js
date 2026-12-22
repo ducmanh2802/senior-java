@@ -15008,4 +15008,431 @@ Một bạn ứng viên bốn năm vào vòng với một ngân hàng nhỏ. V�
   ],
   tags: ['banking', 'fintech', 'questions-to-ask', 'compliance', 'behavioral']
 },
+{
+  id: 'behavioral-141',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Kể một bug khó bạn đã xử lý có dùng AI hỗ trợ: bạn chia bài toán, lập giả thuyết và kiểm chứng thế nào, và lúc nào bạn ngừng hỏi AI để tự điều tra?',
+  a: `**Tóm tắt:** Tôi dùng AI như một đồng nghiệp gợi ý giả thuyết, còn **quy trình điều tra do tôi cầm lái**: thu hẹp phạm vi bằng dữ liệu (log, metric, trace), viết test tái hiện, rồi kiểm chứng từng giả thuyết một. Tôi ngừng hỏi AI khi câu trả lời bắt đầu lặp lại hoặc khi bài toán cần dữ liệu mà chỉ tôi có (heap dump, log production, hành vi hạ tầng).
+
+### Người phỏng vấn thật sự muốn nghe gì
+Câu này không kiểm tra bạn biết dùng ChatGPT hay Copilot. Nó kiểm tra **tư duy giải quyết vấn đề**: bạn có phương pháp không, hay chỉ dán stacktrace rồi chờ phép màu. Cùng một công cụ, người có phương pháp tìm ra gốc trong 2 giờ; người không có phương pháp đốt nửa ngày và token mà vẫn đoán mò.
+
+### Khung 5 bước tôi dùng
+1. **Định nghĩa triệu chứng bằng số**: lỗi gì, tần suất bao nhiêu, từ lúc nào, ảnh hưởng ai. "Thỉnh thoảng lỗi" không phải là triệu chứng; "0,4% request POST /transfers trả 500 từ 14h sau deploy v2.31" mới là triệu chứng.
+2. **Thu hẹp phạm vi (bisect)**: cái gì thay đổi? Deploy, config, dữ liệu, traffic, phiên bản thư viện. So sánh nhóm lỗi và nhóm thành công theo node, tenant, loại dữ liệu.
+3. **Lập 2–4 giả thuyết có thể bác bỏ**: mỗi giả thuyết đi kèm một phép thử rẻ. Đây là chỗ AI giúp tốt nhất: tôi mô tả bối cảnh và hỏi "liệt kê nguyên nhân có thể và cách kiểm chứng từng cái".
+4. **Tái hiện bằng test**: một unit/integration test đỏ là bằng chứng mạnh nhất, và là thứ đưa lại cho AI để nó không đoán nữa.
+5. **Sửa, đo lại, phòng ngừa**: test xanh, metric về bình thường, thêm alert hoặc rule để lỗi không quay lại.
+
+### Khi nào AI giúp, khi nào nên tự làm
+| Việc | AI giúp tốt | Tôi tự làm |
+|---|---|---|
+| Liệt kê giả thuyết | Có, nhanh và rộng | Chọn và xếp ưu tiên |
+| Đọc stacktrace, giải thích API lạ | Có | Đối chiếu đúng phiên bản thư viện |
+| Viết test tái hiện | Viết khung | Quyết định điều kiện tái hiện |
+| Phân tích heap dump, log production | Hạn chế (dữ liệu nhạy cảm, quá lớn) | Có |
+| Kết luận nguyên nhân gốc | Không | Có, dựa trên bằng chứng |
+
+Dấu hiệu nên dừng hỏi AI: hỏi lần ba vẫn nhận gợi ý chung chung; AI đề xuất sửa triệu chứng (thêm retry, tăng timeout) thay vì giải thích cơ chế; hoặc AI "chắc chắn" về một API mà tôi không tìm thấy trong tài liệu.
+
+### Ví dụ code: test tái hiện thay cho đoán mò
+~~~java
+@Test
+void concurrentTransfers_shouldNotLoseBalance() throws Exception {
+    Account acc = repo.save(new Account("A1", new BigDecimal("1000")));
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<?>> fs = new ArrayList<>();
+    for (int i = 0; i < 50; i++) {
+        fs.add(pool.submit(() -> { start.await(); // cùng xuất phát để lộ race
+            service.withdraw("A1", BigDecimal.TEN); return null; }));
+    }
+    start.countDown();
+    for (Future<?> f : fs) f.get(10, TimeUnit.SECONDS);
+    // 1000 - 50*10 = 500; nếu lost update thì số dư lớn hơn 500
+    assertEquals(new BigDecimal("500.00"), repo.findById("A1").get().getBalance());
+}
+~~~
+
+### Ví dụ đời thực
+Ở công ty ví điện tử hư cấu PayNova, sau deploy v2.31 có khoảng 0,4% giao dịch rút tiền bị lệch số dư, tổng lệch 37 triệu đồng trong 2 ngày. Tôi hỏi AI ba lần với stacktrace và nhận về gợi ý chung: thêm synchronized, tăng isolation. Tôi dừng lại, tự so diff v2.30 và v2.31 và thấy một refactor đã bỏ annotation khoá lạc quan trên entity Account. Tôi viết test 50 luồng như trên: đỏ ở 46/50 lần chạy. Sau khi đưa test đỏ và diff cho AI, nó đề xuất ngay đúng hướng: khôi phục khoá lạc quan kèm retry có giới hạn. Kết quả: test xanh 200/200 lần, lệch số dư về 0 trong 30 ngày theo dõi. Tổng thời gian 5 giờ, trong đó AI tiết kiệm khoảng 1,5 giờ viết test và retry.
+
+### Trả lời mẫu khi phỏng vấn
+"Ở dự án ví điện tử, sau một lần deploy chúng tôi thấy khoảng 0,4% giao dịch rút tiền bị lệch số dư. Việc đầu tiên tôi làm là định nghĩa triệu chứng bằng số và khoanh vùng theo thời điểm deploy. Lúc đầu tôi dán stacktrace cho AI, nhưng sau ba lượt nó chỉ đưa gợi ý chung kiểu thêm synchronized, nên tôi dừng lại và tự so diff hai phiên bản. Tôi thấy một refactor đã bỏ khoá lạc quan. Để chắc chắn, tôi viết một test 50 luồng cùng rút tiền, và test đỏ gần như mọi lần chạy. Lúc đó tôi mới quay lại AI, đưa nó test đỏ và đoạn diff; nó đề xuất đúng hướng sửa và viết giúp phần retry. Sau khi sửa, test xanh 200 lần liên tiếp và 30 ngày không còn lệch số dư. Bài học của tôi là AI rất giỏi mở rộng giả thuyết, nhưng tôi phải là người thu hẹp phạm vi và quyết định bằng chứng."
+
+> Senior tip: Đưa cho AI một test đỏ thay vì một mô tả dài. Test đỏ vừa là bằng chứng, vừa là đặc tả chính xác nhất; số vòng hỏi đáp thường giảm từ 5–6 xuống 1–2.`,
+  follow: [
+    'Nếu không tái hiện được bug ở local thì bạn làm gì tiếp?',
+    'Bạn xử lý thế nào khi dữ liệu cần để debug là dữ liệu nhạy cảm, không được đưa cho AI?',
+    'Làm sao bạn biết giả thuyết AI đưa ra là sai trước khi tốn công thử?'
+  ],
+  tags: ['AI', 'problem-solving', 'debugging', 'root-cause', 'behavioral']
+},
+{
+  id: 'behavioral-142',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'AI đã sửa một lỗi 3–4 lần mà vẫn không xong. Bạn làm gì tiếp theo?',
+  a: `**Tóm tắt:** Tôi dừng vòng lặp "fix đi fix lại" ngay, vì lần thứ tư hiếm khi khác lần thứ ba. Tôi quay về chẩn đoán gốc: tái hiện lỗi bằng một test nhỏ, thu hẹp phạm vi xuống vài chục dòng code, ghi lại những gì đã thử, rồi mới đưa lại cho AI một bối cảnh mới, chính xác và có ràng buộc rõ.
+
+### Vì sao AI bị kẹt trong vòng lặp
+- **Thiếu bối cảnh**: AI chỉ thấy đoạn code bạn dán, không thấy config, phiên bản thư viện, dữ liệu thật. Nó đoán phần còn thiếu.
+- **Bối cảnh bị nhiễm**: sau nhiều lượt, cuộc hội thoại chứa các bản sửa sai trước đó. AI có xu hướng sửa tiếp trên nền sai thay vì quay lại từ đầu.
+- **Mục tiêu mơ hồ**: "vẫn lỗi" không cho biết lỗi gì đổi. AI không có tín hiệu để biết mình gần hay xa đáp án.
+- **Sửa triệu chứng**: thêm null check, try-catch, retry làm lỗi biến mất ở chỗ này và xuất hiện ở chỗ khác.
+
+### Quy trình thoát vòng lặp
+1. **Dừng và ghi nhật ký**: liệt kê các bản sửa đã thử và kết quả từng bản. Danh sách này loại trừ giả thuyết và ngăn AI đề xuất lại.
+2. **Hoàn tác về trạng thái sạch**: bỏ các bản sửa chồng chất, quay về code gốc để không debug trên một đống patch.
+3. **Tái hiện tối thiểu**: viết test đỏ nhỏ nhất có thể. Nếu không tái hiện được trong test, vấn đề nằm ở môi trường (config, dữ liệu, hạ tầng), không phải code.
+4. **Tự đọc cơ chế**: đọc tài liệu chính thức của API liên quan, bật log DEBUG của framework, đặt breakpoint. Đây là chỗ kiến thức nền quyết định.
+5. **Mở phiên AI mới** với prompt có cấu trúc: mục tiêu, phiên bản, test đỏ, kết quả mong đợi và kết quả thực tế, các cách đã thử và vì sao sai, ràng buộc (không đổi API public, không thêm thư viện).
+
+### Prompt tồi và prompt tốt
+| Prompt tồi | Prompt tốt |
+|---|---|
+| "Vẫn lỗi, sửa lại đi" | "Test X vẫn đỏ: mong đợi 3 bản ghi, thực tế 0" |
+| Dán cả file 800 dòng | Dán 40 dòng liên quan và config |
+| Không nêu đã thử gì | "Đã thử A và B, cả hai sai vì…" |
+| Không nêu phiên bản | "Spring Boot 3.3, Hibernate 6.5, PostgreSQL 16" |
+
+### Ví dụ: bật log để thấy cơ chế thật
+~~~yaml
+logging:
+  level:
+    org.springframework.transaction: DEBUG   # thấy transaction mở và đóng ở đâu
+    org.hibernate.SQL: DEBUG                 # thấy câu SQL thật
+    org.hibernate.orm.jdbc.bind: TRACE       # thấy giá trị bind (Hibernate 6)
+~~~
+Nhiều lỗi "AI sửa mãi không xong" với Spring là do gọi method @Transactional từ trong cùng class (self-invocation), nên proxy không chặn được và transaction không mở. Log transaction cho thấy điều này trong một phút; còn AI chỉ nhìn code thì thường đổi propagation hoặc thêm flush.
+
+### Ví dụ đời thực
+Ở công ty logistics hư cấu ShipGo, một dev nhờ AI sửa lỗi "đơn hàng lưu xong nhưng không gửi event sang Kafka" suốt 4 lượt trong 3 giờ: AI thêm flush, đổi propagation, thêm retry cho producer. Tôi được nhờ vào xem. Tôi hoàn tác cả 4 bản sửa, bật log transaction và thấy method publish được gọi qua this, nên annotation @TransactionalEventListener không nhận event trong transaction mong đợi. Tôi viết một integration test với Testcontainers tái hiện trong 20 phút. Phiên AI mới với test đỏ và log transaction đề xuất tách bean và dùng phase AFTER_COMMIT, đúng ngay lượt đầu. Kết quả: tổng 1 giờ thay vì tiếp tục đoán, tỉ lệ mất event từ 2,1% về 0; team thêm luật "quá 3 lượt thì dừng và viết test tái hiện".
+
+### Trả lời mẫu khi phỏng vấn
+"Khi AI sửa đến lần thứ ba vẫn không xong, tôi coi đó là tín hiệu tôi chưa hiểu bài toán, chứ không phải AI cần thêm một lượt. Tôi làm ba việc. Đầu tiên, tôi hoàn tác các bản sửa chồng lên nhau và ghi lại những gì đã thử. Thứ hai, tôi tự tái hiện lỗi bằng một test nhỏ và bật log của framework để thấy cơ chế thật. Thứ ba, tôi mở phiên AI mới, đưa test đỏ, phiên bản thư viện, các cách đã thử và ràng buộc. Có lần ở dự án logistics, một bạn trong team để AI sửa lỗi mất event Kafka bốn lần trong ba giờ. Tôi hoàn tác hết, bật log transaction và thấy ngay lỗi self-invocation khiến listener không chạy đúng phase. Có test đỏ rồi, AI đưa đúng hướng sửa ngay lượt đầu. Tỉ lệ mất event về 0, và từ đó team có luật quá ba lượt thì dừng lại viết test."
+
+> Senior tip: Đặt "ngân sách" cho mỗi lỗi, ví dụ 3 lượt AI hoặc 30 phút. Hết ngân sách là chuyển sang chế độ điều tra thủ công. Luật đơn giản này cắt được phần lớn token đốt vô ích của team.`,
+  follow: [
+    'Nếu tái hiện tối thiểu vẫn không ra lỗi thì bạn nghi ngờ những gì?',
+    'Bạn hướng dẫn junior nhận ra họ đang ở trong vòng lặp với AI thế nào?',
+    'Khi nào bạn chấp nhận một bản sửa tạm (workaround) dù chưa hiểu hết nguyên nhân?'
+  ],
+  tags: ['AI', 'problem-solving', 'debugging', 'prompting', 'behavioral']
+},
+{
+  id: 'behavioral-143',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Bạn review code do AI sinh ra thế nào trước khi merge? Bạn đặc biệt soi những lỗi gì?',
+  a: `**Tóm tắt:** Tôi review code AI **khắt khe hơn** code của người, vì nó trông gọn gàng và tự tin nhưng hay sai ở chỗ khó thấy: transaction, concurrency, bảo mật, hiệu năng truy vấn và test không kiểm gì. Tôi dùng checklist cố định, chạy test và đọc SQL thật, và tôi phải giải thích được từng dòng trước khi merge.
+
+### Vì sao code AI cần review khác
+AI tạo code có xác suất đúng cao ở phần phổ biến, nhưng nó **không biết bối cảnh hệ thống**: dữ liệu lớn cỡ nào, có bao nhiêu instance chạy song song, ràng buộc nghiệp vụ là gì. Nó cũng hay "bịa" method không tồn tại ở đúng phiên bản thư viện bạn dùng. Code đọc trơn tru khiến reviewer dễ chủ quan.
+
+### Checklist 6 điểm
+1. **Hiểu được từng dòng**: nếu tôi không giải thích được một dòng, tôi không merge. Đây là luật số một.
+2. **Transaction**: @Transactional có đặt trên method public, gọi qua proxy không? Có gọi HTTP hoặc gửi message bên trong transaction không? readOnly có đúng chỗ không?
+3. **Concurrency**: đọc rồi ghi (check-then-act) không có khoá; biến instance trong bean singleton; HashMap dùng chung giữa thread.
+4. **Bảo mật**: nối chuỗi vào SQL hoặc JPQL, log dữ liệu nhạy cảm (số thẻ, token), thiếu kiểm tra quyền sở hữu tài nguyên (IDOR), secret hard-code.
+5. **Hiệu năng truy vấn**: N+1 khi duyệt collection lazy, findAll rồi lọc trong Java, thiếu phân trang, thiếu index cho điều kiện mới.
+6. **Test thật sự kiểm tra**: test có assert hành vi không, hay chỉ mock mọi thứ rồi verify mock được gọi? Có case biên (rỗng, null, trùng, đồng thời) không?
+
+### Ví dụ: code AI trông ổn nhưng có hai lỗi
+~~~java
+@Service
+public class CouponService {
+    private final CouponRepository repo;
+    CouponService(CouponRepository repo) { this.repo = repo; }
+
+    @Transactional
+    public void redeem(Long couponId, Long userId) {
+        Coupon c = repo.findById(couponId).orElseThrow();
+        // Lỗi 1: check-then-act, 2 request cùng lúc đều thấy used = false
+        if (c.isUsed()) throw new IllegalStateException("used");
+        c.markUsed(userId);
+        // Lỗi 2: không kiểm tra coupon có thuộc userId không (IDOR)
+    }
+}
+~~~
+Cách sửa: thêm điều kiện sở hữu, và dùng câu update có điều kiện (update coupon set used = true where id = ? and used = false), kiểm tra số dòng bị ảnh hưởng bằng 1; hoặc dùng khoá lạc quan với @Version.
+
+### Công cụ hỗ trợ review
+| Rủi ro | Cách phát hiện |
+|---|---|
+| N+1 | Bật log SQL, hoặc đếm query trong test (Hibernate Statistics) |
+| SQL injection, secret | SAST trong CI (Semgrep, SonarQube) |
+| Race condition | Test nhiều luồng với CountDownLatch |
+| API bịa | Biên dịch và đọc javadoc đúng phiên bản |
+
+### Ví dụ đời thực
+Ở sàn thương mại điện tử hư cấu ShopLa, một PR do AI sinh thêm API "đổi mã giảm giá" qua review nhanh vì code gọn và có 6 test xanh. Hai tuần sau, đối soát phát hiện 1.240 mã dùng hai lần, thiệt hại khoảng 86 triệu đồng: test chỉ mock repository nên không bao giờ chạy đồng thời. Team áp dụng checklist trên, thêm test 20 luồng (đỏ ngay), sửa bằng update có điều kiện. Sau 3 tháng, tỉ lệ lỗi phát hiện sau merge của PR có code AI giảm từ 9 xuống 2 lỗi mỗi tháng, trong khi thời gian review chỉ tăng trung bình 12 phút mỗi PR.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi review code do AI viết kỹ hơn code người viết, vì nó trông gọn và tự tin nên dễ khiến mình chủ quan. Tôi có một checklist cố định. Đầu tiên, tôi phải giải thích được từng dòng, không giải thích được thì không merge. Sau đó tôi soi bốn chỗ AI hay sai: transaction có thật sự mở qua proxy không, có check-then-act không khoá không, có lỗ hổng như nối chuỗi SQL hoặc thiếu kiểm tra quyền sở hữu không, và có N+1 không. Cuối cùng tôi đọc test xem có assert hành vi thật không hay chỉ verify mock. Ở dự án trước, một API đổi coupon do AI viết qua review với 6 test xanh, nhưng hai tuần sau phát hiện hơn một nghìn mã bị dùng hai lần vì race condition. Sau sự cố đó tôi đề xuất checklist này và test nhiều luồng cho mọi thao tác trừ tiền hoặc trừ lượt; lỗi sau merge giảm khoảng bốn lần."
+
+> Senior tip: Yêu cầu tác giả PR ghi rõ phần nào do AI sinh và họ đã kiểm gì. Chỉ một dòng mô tả này cũng khiến người viết tự review kỹ hơn trước khi gửi.`,
+  follow: [
+    'Bạn đếm số query trong integration test thế nào để chặn N+1?',
+    'Nếu PR do AI sinh quá lớn (2.000 dòng), bạn xử lý ra sao?',
+    'Bạn có cho phép AI tự review code không? Dùng nó ở bước nào?'
+  ],
+  tags: ['AI', 'problem-solving', 'code-review', 'concurrency', 'security', 'behavioral']
+},
+{
+  id: 'behavioral-144',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Bạn viết yêu cầu (đặc tả) cho AI hoặc cho đồng đội thế nào để kết quả đúng ngay lần đầu? So sánh một prompt tồi và một prompt tốt cho một tính năng Spring Boot.',
+  a: `**Tóm tắt:** Một đặc tả tốt, cho AI hay cho người, trả lời đủ năm câu: **làm gì, vì sao, trong bối cảnh nào, ràng buộc gì, và thế nào là xong**. Tôi luôn kèm tiêu chí nghiệm thu kiểm chứng được (test case, ví dụ input/output) và nói rõ những gì không được làm. Đây vừa là kỹ năng dùng AI, vừa là kỹ năng communication.
+
+### Vì sao đặc tả quyết định chất lượng
+AI và người mới vào team giống nhau ở một điểm: họ **lấp chỗ trống bằng giả định**. Đặc tả càng mơ hồ, càng nhiều giả định, và mỗi giả định sai là một vòng sửa. Mười phút viết đặc tả kỹ thường tiết kiệm hàng giờ "fix đi fix lại".
+
+### Khung 6 phần
+1. **Mục tiêu**: tính năng giải quyết vấn đề gì cho ai.
+2. **Bối cảnh kỹ thuật**: Java 21, Spring Boot 3.3, PostgreSQL 16, cấu trúc package, class liên quan có sẵn.
+3. **Hành vi cụ thể**: endpoint, request/response, quy tắc nghiệp vụ, mã lỗi.
+4. **Ràng buộc**: không thêm thư viện, không đổi API public, theo pattern có sẵn trong code.
+5. **Tiêu chí nghiệm thu**: danh sách test case, bao gồm case biên và case lỗi.
+6. **Ngoài phạm vi**: những gì cố ý chưa làm, để AI không tự thêm.
+
+### Prompt tồi và prompt tốt
+Prompt tồi: "Viết API đặt lịch hẹn bằng Spring Boot."
+Kết quả thường gặp: dùng Spring Boot 2 với javax, entity lộ ra controller, không kiểm tra trùng lịch, không xử lý múi giờ, test chỉ có happy path.
+
+Prompt tốt (rút gọn):
+~~~text
+Mục tiêu: bệnh nhân đặt lịch khám 30 phút với bác sĩ.
+Bối cảnh: Java 21, Spring Boot 3.3, Spring Data JPA, PostgreSQL 16.
+  Có sẵn entity Doctor, Patient; theo pattern controller - service - repository.
+Hành vi: POST /api/appointments {doctorId, patientId, startAt (ISO-8601, UTC)}
+  - 201 + body AppointmentResponse (record, không trả entity)
+  - 409 nếu trùng khung giờ của bác sĩ (kể cả 2 request đồng thời)
+  - 400 nếu startAt trong quá khứ hoặc không tròn 30 phút
+Ràng buộc: dùng jakarta.validation; không thêm thư viện; chống trùng ở DB
+  bằng exclusion constraint hoặc unique (doctor_id, start_at).
+Nghiệm thu: test cho 201, 409 tuần tự, 409 đồng thời (2 thread), 400 x2.
+Ngoài phạm vi: huỷ lịch, gửi email.
+~~~
+
+### So sánh kết quả
+| Tiêu chí | Prompt tồi | Prompt tốt |
+|---|---|---|
+| Số vòng sửa | 4–6 | 0–1 |
+| Chống trùng đồng thời | Không | Ràng buộc ở DB |
+| Phiên bản API | Có thể sai (javax) | Đúng jakarta |
+| Test | Happy path | 5 case có sẵn |
+
+### Cùng kỹ năng áp dụng cho người
+Khi giao việc cho đồng đội, tôi dùng đúng khung này dưới dạng ticket: mục tiêu, bối cảnh, hành vi, ràng buộc, tiêu chí nghiệm thu, ngoài phạm vi. Ticket tốt cho người cũng là prompt tốt cho AI; nhiều team giờ dán thẳng ticket vào AI.
+
+### Ví dụ đời thực
+Ở phòng khám số hư cấu MediBook, team 6 dev dùng AI viết tính năng mới. Ba sprint đầu, trung bình mỗi tính năng cần 5,2 vòng sửa và 31% PR bị trả lại vì thiếu case biên. Tôi đề xuất template ticket 6 phần như trên, viết trong khoảng 15 phút mỗi ticket. Sau hai sprint: số vòng sửa trung bình còn 1,4, PR bị trả lại giảm còn 9%, và lỗi trùng lịch hẹn (trước đó 3 sự cố mỗi tháng) không còn xuất hiện vì ràng buộc DB được ghi ngay trong đặc tả.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi việc viết prompt cho AI giống viết ticket cho một người mới vào team: họ sẽ lấp mọi chỗ trống bằng giả định. Nên tôi luôn viết đủ sáu phần: mục tiêu, bối cảnh kỹ thuật với đúng phiên bản, hành vi cụ thể gồm mã lỗi, ràng buộc, tiêu chí nghiệm thu và những gì ngoài phạm vi. Ví dụ với API đặt lịch khám, nếu chỉ nói 'viết API đặt lịch', AI thường dùng sai package javax, trả thẳng entity và không chống trùng lịch khi hai request đến cùng lúc. Khi tôi ghi rõ Spring Boot 3.3, yêu cầu trả 409 khi trùng kể cả đồng thời, và chống trùng bằng ràng buộc ở DB, AI ra đúng gần như ngay lần đầu, kèm sẵn năm test. Ở dự án trước, áp dụng template này giúp số vòng sửa mỗi tính năng giảm từ khoảng năm xuống dưới hai."
+
+> Senior tip: Phần "tiêu chí nghiệm thu" đáng giá nhất. Viết nó dưới dạng tên test (shouldReturn409WhenSlotTakenConcurrently) rồi bảo AI viết test trước, code sau.`,
+  follow: [
+    'Khi yêu cầu nghiệp vụ còn mơ hồ, bạn làm rõ với BA/PM thế nào trước khi viết đặc tả?',
+    'Bạn đưa bối cảnh codebase lớn cho AI thế nào mà không dán cả repo?',
+    'Viết đặc tả kỹ như vậy có làm chậm team không? Bạn cân bằng ra sao?'
+  ],
+  tags: ['AI', 'communication', 'prompting', 'requirements', 'spring-boot', 'behavioral']
+},
+{
+  id: 'behavioral-145',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Bạn giải thích một quyết định kỹ thuật có trade-off cho BA/PM không rành kỹ thuật thế nào? Kể một ví dụ cụ thể và cách bạn trình bày.',
+  a: `**Tóm tắt:** Tôi dịch trade-off kỹ thuật sang **ngôn ngữ của người nghe**: thời gian, tiền, rủi ro, trải nghiệm người dùng. Tôi đưa 2–3 phương án, mỗi phương án có cái được và cái mất bằng số, nêu khuyến nghị của mình kèm lý do, rồi để người có quyền quyết định chọn. Mục tiêu không phải thắng tranh luận mà là để họ quyết định có hiểu biết.
+
+### Vì sao kỹ năng này quan trọng hơn trong thời AI
+AI giúp dev viết code nhanh hơn, nên phần việc còn lại khó thay thế là **hiểu nghiệp vụ và thống nhất với con người**. Một dev kỹ thuật tốt nhưng không giải thích được vì sao cần thêm 2 tuần sẽ bị ép làm phương án nhanh và trả giá trên production.
+
+### Khung trình bày 5 bước
+1. **Bắt đầu từ mục tiêu của họ**: "Anh/chị muốn ra mắt trước Tết và không để khách bị trừ tiền hai lần, đúng không?"
+2. **Nêu vấn đề bằng hậu quả, không bằng cơ chế**: thay vì "không có idempotency key", nói "khi mạng chập chờn, khách bấm lại có thể bị trừ tiền hai lần".
+3. **Đưa 2–3 phương án dạng bảng**: chi phí, thời gian, rủi ro, việc phải làm sau.
+4. **Khuyến nghị rõ ràng**: "Tôi chọn B vì…", không bỏ lửng "tuỳ anh chị".
+5. **Ghi lại quyết định**: email hoặc ADR ngắn gồm ai quyết, chọn gì, chấp nhận rủi ro gì. Việc này bảo vệ cả team khi rủi ro xảy ra.
+
+### Kỹ thuật làm cho người không rành kỹ thuật hiểu
+- **Ví von đời thường**: cache giống bảng giá dán ở quầy, nhanh nhưng có thể cũ vài phút; hàng đợi giống số thứ tự ở ngân hàng.
+- **Quy về số**: "1 trong 2.000 giao dịch", "mỗi tháng khoảng 15 khách gọi tổng đài", "chi phí AWS tăng 8 triệu mỗi tháng".
+- **Sơ đồ đơn giản**: 3–5 hộp, không thuật ngữ.
+- **Kiểm tra hiểu**: nhờ họ nói lại theo ý họ; nếu nói lại sai, lỗi là ở cách mình trình bày.
+
+### Ví dụ bảng trade-off
+| | A. Đồng bộ, làm ngay | B. Thêm hàng đợi và idempotency | C. Thuê dịch vụ ngoài |
+|---|---|---|---|
+| Thời gian | 1 tuần | 3 tuần | 2 tuần |
+| Rủi ro trừ tiền hai lần | Khoảng 1/2.000 giao dịch | Gần như 0 | Gần như 0 |
+| Chi phí vận hành | Thấp | Trung bình | 0,3% mỗi giao dịch |
+| Việc phải làm sau | Phải làm lại B trong quý sau | Không | Phụ thuộc nhà cung cấp |
+
+### Ví dụ đời thực
+Ở chuỗi bán lẻ hư cấu FreshMart, PM muốn ra mắt thanh toán QR trong 1 tuần trước chiến dịch Tết. Phương án nhanh gọi thẳng cổng thanh toán đồng bộ, không có idempotency. Tôi lấy số liệu từ hệ thống cũ: tỉ lệ timeout cổng thanh toán là 0,05%, với 40.000 giao dịch mỗi ngày dịp Tết tức khoảng 20 giao dịch có nguy cơ trừ tiền hai lần mỗi ngày, mỗi vụ tốn khoảng 45 phút xử lý tổng đài và hoàn tiền. Tôi trình bày bảng ba phương án trong 15 phút và đề xuất phương án lai: ra mắt sau 10 ngày với idempotency key (phần quan trọng nhất), hàng đợi làm sau. PM đồng ý dời 3 ngày. Kết quả: chiến dịch xử lý 1,1 triệu giao dịch, 0 vụ trừ tiền hai lần, và PM dùng lại mẫu bảng này cho các quyết định sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi giải thích trade-off cho PM hoặc BA, tôi bắt đầu từ mục tiêu của họ chứ không từ công nghệ. Ví dụ ở dự án bán lẻ, PM muốn ra mắt thanh toán QR trong một tuần trước Tết. Thay vì nói 'thiếu idempotency', tôi nói 'khi mạng chập chờn, khoảng 20 khách mỗi ngày có thể bị trừ tiền hai lần, mỗi vụ tổng đài mất 45 phút xử lý'. Tôi đưa một bảng ba phương án với thời gian, rủi ro và chi phí, rồi nói rõ khuyến nghị: làm phần chống trừ tiền hai lần trước, phần hàng đợi để sau, chỉ cần dời ba ngày. PM chọn phương án đó, và tôi ghi lại quyết định bằng một email ngắn. Chiến dịch chạy hơn một triệu giao dịch mà không có vụ trừ tiền hai lần nào. Điều tôi học được là người không rành kỹ thuật vẫn quyết định rất tốt nếu mình đưa họ đúng con số."
+
+> Senior tip: Đừng bao giờ chỉ nói "không làm được". Hãy nói "làm được trong X với rủi ro Y, hoặc trong Z an toàn". Người quyết định luôn thích lựa chọn hơn lời từ chối.`,
+  follow: [
+    'Nếu PM vẫn chọn phương án rủi ro sau khi bạn đã giải thích, bạn làm gì?',
+    'Bạn dùng AI hỗ trợ chuẩn bị phần trình bày này thế nào?',
+    'Bạn ghi lại quyết định kỹ thuật (ADR) gồm những mục gì?'
+  ],
+  tags: ['AI', 'communication', 'stakeholder', 'trade-off', 'behavioral']
+},
+{
+  id: 'behavioral-146',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Trong team bạn, mức độ dùng AI rất chênh lệch: có người đốt nhiều token mà không ra kết quả, có người làm rất nhanh. Là lead, bạn đo năng suất và nâng kỹ năng dùng AI của team thế nào?',
+  a: `**Tóm tắt:** Tôi đo **kết quả giao được**, không đo số token hay số dòng code: lead time, tỉ lệ thay đổi gây lỗi, số vòng sửa mỗi PR, lỗi lọt production. Sau đó tôi tìm vì sao người làm tốt làm tốt, biến cách làm của họ thành quy trình chung (template prompt, luật dừng, pair session), và coaching riêng người đang gặp khó mà không biến việc đo thành công cụ trừng phạt.
+
+### Chẩn đoán trước khi can thiệp
+Khoảng cách năng suất khi dùng AI thường không do công cụ, mà do ba yếu tố:
+1. **Kiến thức nền**: người hiểu transaction, concurrency, SQL nhận ra ngay khi AI sai; người thiếu nền chấp nhận code sai rồi sửa mãi.
+2. **Kỹ năng chia việc và đặc tả**: người giỏi giao cho AI từng mảnh nhỏ, có tiêu chí nghiệm thu; người chưa giỏi giao cả tính năng bằng một câu.
+3. **Kỷ luật kiểm chứng**: người giỏi chạy test và đọc diff; người chưa giỏi tin vào câu trả lời tự tin.
+
+### Đo gì và không đo gì
+| Nên đo (theo team, theo xu hướng) | Không nên đo |
+|---|---|
+| Lead time từ commit đến production | Số token, số prompt |
+| Change failure rate | Số dòng code sinh ra |
+| Số vòng review mỗi PR | Xếp hạng cá nhân công khai |
+| Lỗi lọt production theo nguồn | Tỉ lệ "chấp nhận gợi ý" của Copilot |
+
+Token chỉ dùng như tín hiệu phụ để mở cuộc nói chuyện ("có vẻ bạn đang kẹt ở ticket này, mình xem cùng nhé"), không bao giờ dùng để đánh giá.
+
+### Chương trình nâng kỹ năng 6 tuần
+1. **Tuần 1–2, quan sát**: pair 30 phút với từng người, xem họ làm việc với AI thật. Không phán xét, chỉ ghi lại mẫu hành vi.
+2. **Tuần 2, chuẩn hoá**: template đặc tả 6 phần, luật "3 lượt hoặc 30 phút thì dừng, viết test tái hiện", checklist review code AI.
+3. **Tuần 3–4, chia sẻ**: mỗi tuần một buổi 45 phút, người làm tốt demo trực tiếp trên ticket thật, kể cả lần họ thất bại.
+4. **Tuần 3–6, coaching riêng**: người gặp khó được ghép cặp với người giỏi; với người thiếu nền, giao học có mục tiêu (transaction, JPA, concurrency) trước khi giao việc phức tạp.
+5. **Tuần 6, đo lại** và điều chỉnh.
+
+### Chỗ dễ sai khi làm lead
+- Cấm AI với người làm kém: họ tụt lại thêm, không giải quyết gốc.
+- Công khai bảng xếp hạng: mọi người tối ưu số đo thay vì kết quả.
+- Đặt chỉ tiêu "tăng 30% nhờ AI" mà không đo nền trước đó.
+
+### Ví dụ đời thực
+Ở công ty bảo hiểm số hư cấu InsurOne, team 9 dev của tôi có chi phí AI chênh 6 lần giữa người cao nhất và thấp nhất. Hai người dùng nhiều nhất có số vòng review trung bình 3,8 mỗi PR, so với 1,3 của nhóm làm tốt. Khi pair, tôi thấy họ dán cả file lớn, yêu cầu "sửa cho chạy", và không viết test. Tôi áp dụng chương trình 6 tuần ở trên. Kết quả sau một quý: lead time trung vị của team giảm từ 4,1 xuống 2,6 ngày, số vòng review của hai bạn còn 1,7, change failure rate giảm từ 18% xuống 9%, và chi phí AI cả team giảm 22% dù khối lượng việc tăng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi thấy chênh lệch lớn trong team, tôi tránh hai phản xạ là cấm AI hoặc xếp hạng theo token. Tôi đo kết quả theo team: lead time, tỉ lệ thay đổi gây lỗi, số vòng review mỗi PR. Ở công ty bảo hiểm trước đây, hai bạn có số vòng review gần gấp ba nhóm làm tốt. Tôi ngồi pair với từng người và thấy vấn đề không nằm ở công cụ: các bạn dán cả file, yêu cầu 'sửa cho chạy' và không viết test. Tôi chuẩn hoá ba thứ: template đặc tả, luật dừng sau ba lượt để viết test tái hiện, và checklist review code AI. Mỗi tuần một người làm tốt demo trên ticket thật, và tôi ghép cặp hai bạn với người giỏi. Sau một quý, lead time của team giảm từ khoảng bốn ngày xuống hai ngày rưỡi, tỉ lệ lỗi giảm một nửa và chi phí AI còn giảm hơn 20%."
+
+> Senior tip: Người dùng AI giỏi nhất team thường không biết mình giỏi ở đâu. Ghi màn hình một buổi làm việc thật của họ rồi cùng xem lại; đó là tài liệu đào tạo tốt hơn mọi khoá học.`,
+  follow: [
+    'Nếu một senior lâu năm từ chối dùng AI, bạn xử lý thế nào?',
+    'Bạn báo cáo hiệu quả của AI lên cấp trên bằng số liệu gì?',
+    'Bạn đặt chính sách gì về dữ liệu được phép đưa cho AI?'
+  ],
+  tags: ['AI', 'performance', 'leadership', 'metrics', 'coaching', 'behavioral']
+},
+{
+  id: 'behavioral-147',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Kể một lần code (do bạn hoặc AI viết) chạy đúng nhưng chậm trên production: bạn phát hiện, đo đạc (profiler, EXPLAIN, metric) và tối ưu ra sao, số liệu trước và sau thế nào?',
+  a: `**Tóm tắt:** Tôi đi theo vòng **đo, khoanh vùng, giả thuyết, sửa, đo lại**: phát hiện qua metric p95/p99, khoanh vùng bằng trace, xác định điểm nghẽn bằng profiler hoặc EXPLAIN ANALYZE, sửa một thứ mỗi lần, rồi so số liệu trước và sau trên cùng tải. Code do AI viết thường đúng chức năng nhưng không biết dữ liệu thật lớn cỡ nào, nên rất cần bước đo này.
+
+### Vì sao code "đúng" vẫn chậm
+AI và dev mới thường viết code đúng với dữ liệu mẫu 10 dòng. Trên production, bảng có 50 triệu dòng, collection lazy có 500 phần tử, và 200 request song song. Những lỗi hiệu năng phổ biến: N+1, thiếu index hoặc index không dùng được, tải cả bảng rồi lọc trong Java, gọi HTTP tuần tự trong vòng lặp, cấp phát object lớn gây áp lực GC.
+
+### Quy trình 5 bước
+1. **Phát hiện**: alert p95 latency, dashboard theo endpoint. Luôn nhìn p95/p99, không nhìn trung bình.
+2. **Khoanh vùng bằng trace**: OpenTelemetry hoặc APM cho thấy thời gian nằm ở DB, HTTP ngoài hay CPU trong JVM. Đếm số span SQL mỗi request: 1 request mà 300 câu SQL là N+1.
+3. **Xác định điểm nghẽn**:
+   - DB: EXPLAIN (ANALYZE, BUFFERS) xem Seq Scan, số dòng ước lượng sai, sort tràn đĩa.
+   - JVM: async-profiler hoặc JFR để xem flame graph CPU và allocation.
+4. **Sửa một thay đổi mỗi lần**, có giả thuyết rõ.
+5. **Đo lại trên cùng tải** (load test hoặc canary), so p95, throughput, CPU DB.
+
+### Ví dụ: N+1 do AI sinh và cách sửa
+~~~java
+// Trước: 1 query lấy đơn + N query lấy items (lazy) khi map sang DTO
+List<Order> orders = orderRepo.findByCustomerId(customerId);
+return orders.stream().map(OrderDto::from).toList(); // from() gọi getItems()
+
+// Sau: 1 query, fetch join có kiểm soát
+@Query("select distinct o from Order o left join fetch o.items where o.customerId = :cid")
+List<Order> findWithItems(@Param("cid") Long cid);
+~~~
+Với danh sách có phân trang, fetch join collection kèm phân trang khiến Hibernate phân trang trong bộ nhớ (cảnh báo HHH90003004 ở Hibernate 6); khi đó dùng @BatchSize hoặc hibernate.default_batch_fetch_size, hoặc projection DTO.
+
+### Ví dụ EXPLAIN
+~~~sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM payment WHERE merchant_id = 42 AND created_at >= now() - interval '7 days'
+ORDER BY created_at DESC LIMIT 50;
+-- Trước: Seq Scan on payment, rows removed by filter 48.7M, 3.2s
+-- Sau khi tạo index (merchant_id, created_at DESC): Index Scan, 4ms
+~~~
+
+### Ví dụ đời thực
+Ở công ty fintech hư cấu QuickLoan, API "lịch sử khoản vay" do AI sinh chạy đúng trên staging (p95 80 ms) nhưng sau 3 tháng production p95 lên 4,6 giây, CPU RDS 85% giờ cao điểm. Trace cho thấy mỗi request chạy 212 câu SQL: N+1 khi map lịch trả nợ. EXPLAIN câu chính thì thấy Seq Scan trên bảng 31 triệu dòng vì thiếu index (customer_id, created_at). Tôi sửa hai bước, đo riêng từng bước: thêm index composite tạo CONCURRENTLY, p95 còn 1,9 giây; chuyển sang batch fetch size 50 và projection DTO, số SQL mỗi request từ 212 xuống 4, p95 còn 140 ms. CPU RDS giờ cao điểm giảm từ 85% xuống 32%, hoãn được việc nâng cấp instance khoảng 1.200 USD mỗi tháng. Team thêm test đếm query cho các API danh sách.
+
+### Trả lời mẫu khi phỏng vấn
+"Ở dự án cho vay, có một API lịch sử khoản vay mà phần lớn code do AI sinh. Trên staging nó rất nhanh, nhưng sau ba tháng production p95 lên hơn bốn giây và CPU database lên 85%. Tôi bắt đầu bằng trace và thấy mỗi request chạy hơn 200 câu SQL, tức là N+1 khi map lịch trả nợ. Tôi chạy thêm EXPLAIN ANALYZE cho câu chính và thấy Seq Scan trên bảng 31 triệu dòng vì thiếu index. Tôi sửa từng bước và đo riêng: thêm index composite trước, p95 còn khoảng hai giây; sau đó dùng batch fetch và projection DTO, số câu SQL còn 4 và p95 còn 140 mili giây. CPU database giảm xuống khoảng 30% và công ty không phải nâng cấp instance. Sau sự cố đó, tôi thêm test đếm số query cho mọi API danh sách, để những lỗi kiểu này bị chặn ngay ở CI."
+
+> Senior tip: Sửa từng thay đổi một và đo riêng. Nếu sửa ba thứ cùng lúc rồi p95 giảm, bạn không biết cái nào có tác dụng, và có khi một trong ba thứ đó lại làm chậm đi.`,
+  follow: [
+    'Bạn viết test đếm số query trong Spring Boot thế nào?',
+    'Tạo index trên bảng 31 triệu dòng đang chạy production cần lưu ý gì?',
+    'Khi nào bạn dùng async-profiler thay vì chỉ nhìn trace?'
+  ],
+  tags: ['AI', 'performance', 'N+1', 'EXPLAIN', 'profiling', 'behavioral']
+},
+{
+  id: 'behavioral-148',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Có AI, dev giờ phải ôm thêm phân tích nghiệp vụ, viết test, tài liệu, RCA. Bạn chứng minh giá trị của mình, không chỉ là "code được", trong phỏng vấn và trong đánh giá hiệu suất thế nào?',
+  a: `**Tóm tắt:** Tôi chứng minh giá trị bằng **kết quả kinh doanh và rủi ro được giảm**, không bằng số dòng code: vấn đề tôi định nghĩa đúng, quyết định tôi đưa ra, sự cố tôi ngăn được, người tôi giúp tiến bộ. Tôi giữ một "nhật ký thành tích" có số liệu và trình bày theo ba năng lực: tư duy giải quyết vấn đề, communication và performance.
+
+### Vì sao cách đánh giá đã thay đổi
+Khi AI viết được phần lớn code, "code được" trở thành điều kiện tối thiểu. Giá trị chuyển sang những việc AI làm kém: hiểu đúng nghiệp vụ, đặt câu hỏi đúng, chọn trade-off, kiểm chứng kết quả, chịu trách nhiệm khi sự cố xảy ra. Hai người cùng công cụ có thể chênh nhau nhiều lần về kết quả, và nhà tuyển dụng muốn biết bạn ở phía nào.
+
+### Ba trụ cột và bằng chứng tương ứng
+| Năng lực | Bằng chứng nên có |
+|---|---|
+| Tư duy giải quyết vấn đề | Một bài toán mơ hồ bạn biến thành đặc tả rõ; một RCA tìm ra nguyên nhân gốc, không phải triệu chứng |
+| Communication | Một trade-off bạn giải thích cho PM và được chấp nhận; tài liệu, ADR mà người khác dùng lại |
+| Performance | Lead time, sự cố giảm, chi phí hạ tầng tiết kiệm, p95 cải thiện, có số trước và sau |
+
+### Nhật ký thành tích (brag document)
+Mỗi tuần 10 phút, ghi theo mẫu: **bối cảnh, việc tôi làm, kết quả đo được, ai hưởng lợi**. Ví dụ: "Phân tích luồng hoàn tiền với BA, phát hiện 2 case thiếu trong đặc tả; sau khi bổ sung, ticket hỗ trợ về hoàn tiền giảm 40%". Đến kỳ đánh giá hoặc phỏng vấn, bạn có sẵn câu chuyện kèm số liệu thay vì phải nhớ lại.
+
+### Cách nói trong phỏng vấn
+1. **Mở bằng kết quả**, không bằng công nghệ: "giảm sự cố đối soát từ 6 xuống 1 mỗi quý".
+2. **Nói rõ phần của mình**: dùng "tôi" cho việc mình làm, "chúng tôi" cho việc của team.
+3. **Nói cách dùng AI như một phần của phương pháp**: "AI viết khung test và tài liệu, tôi định nghĩa case biên và kiểm chứng".
+4. **Thể hiện phán đoán**: kể một lần bạn không làm theo gợi ý của AI hoặc của sếp, và vì sao.
+
+### Cách làm trong đánh giá hiệu suất
+- Gắn việc mình làm với mục tiêu của team và công ty (OKR).
+- Đưa cả việc "vô hình": RCA, runbook, mentoring, review. Những việc này giảm rủi ro nhưng không ai đếm nếu bạn không ghi lại.
+- Đề xuất trước mục tiêu cho kỳ sau, kèm cách đo.
+
+### Ví dụ đời thực
+Ở ngân hàng số hư cấu VBank Digital, một dev 6 năm bị đánh giá "đạt" hai kỳ liền dù làm việc chăm chỉ, vì báo cáo chỉ liệt kê ticket đã đóng. Kỳ sau, bạn ấy giữ nhật ký thành tích và chủ động nhận thêm việc ngoài code: dùng AI tóm tắt 180 trang quy định nội bộ để rà lại đặc tả luồng chuyển tiền liên ngân hàng, tự kiểm chứng với BA và phát hiện 3 quy tắc hạn mức bị thiếu; viết RCA cho 2 sự cố và runbook giúp thời gian xử lý sự cố trung bình giảm từ 95 xuống 40 phút; mentoring 2 junior qua checklist review code AI. Báo cáo kỳ đó có 5 mục, mỗi mục có số liệu trước và sau. Kết quả: xếp loại "vượt kỳ vọng" và được đề cử lên vị trí tech lead.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi nghĩ với AI, viết được code chỉ là điều kiện tối thiểu, nên tôi đo giá trị của mình bằng kết quả và rủi ro tôi giảm được. Tôi giữ một nhật ký thành tích mỗi tuần, ghi bối cảnh, việc tôi làm và con số. Ví dụ ở ngân hàng số gần đây, tôi dùng AI tóm tắt gần 200 trang quy định nội bộ, nhưng phần quan trọng là tôi tự đối chiếu với BA và phát hiện ba quy tắc hạn mức bị thiếu trong đặc tả chuyển tiền, trước khi nó lên production. Tôi cũng viết RCA và runbook cho hai sự cố, giúp thời gian xử lý trung bình giảm từ 95 xuống khoảng 40 phút. Khi đánh giá hiệu suất, tôi trình bày theo ba nhóm: giải quyết vấn đề, communication và kết quả đo được, và tôi luôn gắn mỗi việc với mục tiêu của team. Cách này giúp cả những việc vô hình như review hay mentoring được nhìn thấy."
+
+> Senior tip: Một câu chuyện có số liệu trước và sau đáng giá hơn mười gạch đầu dòng kỹ năng. Trước buổi phỏng vấn, chuẩn bị sẵn 5–6 câu chuyện như vậy, mỗi câu gắn với một trong ba năng lực.`,
+  follow: [
+    'Nếu công việc của bạn khó đo bằng số (ví dụ mentoring), bạn chứng minh thế nào?',
+    'Bạn kể về một lần không làm theo gợi ý của AI và vì sao?',
+    'Bạn cân bằng thế nào giữa việc nhận thêm phân tích nghiệp vụ và chất lượng code?'
+  ],
+  tags: ['AI', 'performance', 'career', 'self-review', 'behavioral']
+},
 );
