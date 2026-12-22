@@ -7255,7 +7255,7 @@ Một ngân hàng số phát hiện nhóm gian lận dùng thẻ cắp mua hàng
   topic: 'banking',
   level: 'senior',
   q: 'Luồng chargeback (đối kháng giao dịch thẻ) và representment (biện minh) hoạt động thế nào giữa ngân hàng phát hành, ngân hàng thu mua và hội thẻ? Bạn thiết kế xử lý như thế nào để không mất tiền và đúng hạn phản hồi?',
-  a: `**Tóm tắt:** Chargeback là chủ thẻ đối kháng giao dịch thẻ, yêu cầu ngân hàng phát hành hoàn tiền, và ngân hàng phát hành đòi tiền lại từ ngân hàng thu mua. Representment là ngân hàng thu mua bằng minh bằng chứng giao dịch hợp lệ để giữ tiền. Mỗi bên có hạn chặt (ví dụ 7-45 ngày), và miss hạn nghĩa là mất tiền tự động. Hệ thống phải theo dõi vòng đời chargeback, nhắc hạn, thu thập bằng chứng và giao giải quyết với hội thẻ.
+  a: `**Tóm tắt:** Chargeback là chủ thẻ đối kháng giao dịch thẻ, yêu cầu ngân hàng phát hành hoàn tiền, và ngân hàng phát hành đòi tiền lại từ ngân hàng thu mua. Representment là ngân hàng thu mua bằng minh bằng chứng giao dịch hợp lệ để giữ tiền. Mỗi bên có hạn chặt (ví dụ 7-45 ngày), và miss hạn nghĩa là mất tiền tự động. Hệ thống phải theo dõi vòng đời chargeback, nhắc hạn, thu thập bằng chứng và giải quyết với hội thẻ.
 
 ### Các vai trò và quy trình
 - Chủ thẻ: khách hàng đối kháng giao dịch, gọi hoặc gửi yêu cầu hoàn tiền.
@@ -7270,7 +7270,7 @@ Một ngân hàng số phát hiện nhóm gian lận dùng thẻ cắp mua hàng
 4. Nếu representment, ngân hàng phát hành chấp nhận hoặc gửi pre-arbitration (tranh chấp cấp cao hơn).
 5. Arbitration: hội thẻ quyết định cuối cùng, có phí cao.
 
-### Hạn hạn quan trọng
+### Hạn quan trọng
 Mỗi bước có hạn (ví dụ chargeback 120 ngày từ ngày giao dịch, representment 7-45 ngày, pre-arb 10-30 ngày). Miss hạn = mất tiền hoặc mất quyền tranh chấp. Hệ thống phải nhắc hạn tự động và không để yêu cầu treo quá hạn.
 
 ### Bằng chứng cho representment
@@ -7280,7 +7280,7 @@ Hóa đơn, đơn hàng, vận đơn giao hàng, log IP/ thiết bị, ghi chép
 Một cửa hàng online bán điện tử nhận chargeback 20 triệu vì khách hàng nói không nhận hàng. Ngân hàng thu mua nhận yêu cầu representment trong 7 ngày, thu thập đơn hàng, vận đơn và log IP khớp với địa chỉ khách hàng, gửi hồ sơ bằng minh chứng cho hội thẻ. Ngân hàng phát hành chấp nhận, tiền giữ lại cho cửa hàng. Nếu miss hạn 7 ngày, cửa hàng mất 20 triệu và phải xử lý bằng tiền mặt.
 
 ### Trả lời mẫu khi phỏng vấn
-"Chargeback là chủ thẻ đối kháng giao dịch yêu cầu hoàn tiền, đại luồng đi từ ngân hàng phát hành đến ngân hàng thu mua qua hội thẻ. Representment là ngân hàng thu mua bằng minh bằng chứng giao dịch hợp lệ để giữ tiền. Mỗi bước có hạn chặt, miss hạn nghĩa mất tiền tự động. Hệ thống của tôi theo dõi vòng đời chargeback, nhắc hạn tự động, thu thập bằng chứng (hóa đơn, vận đơn, log IP) và gửi đúng định dạng hội thẻ. Nếu ngân hàng phát hành không chấp nhận representment, có thể đi đến pre-arbitration và arbitration do hội thẻ quyết định. Thực tế cửa hàng online nhận chargeback 20 triệu, tôi thu thập bằng chứng trong 7 ngày và giữ được tiền; miss hạn sẽ mất toàn bộ."
+"Chargeback là chủ thẻ đối kháng giao dịch yêu cầu hoàn tiền, đại luồng đi từ ngân hàng phát hành đến ngân hàng thu mua qua hội thẻ. Representment là ngân hàng thu mua bằng minh bằng chứng giao dịch hợp lệ để giữ tiền. Mỗi bước có hạn chặt, miss hạn nghĩa mất tiền tự động. Hệ thống của tôi theo dõi vòng đời chargeback, nhắc hạn tự động, thu thập bằng chứng (hóa đơn, vận đơn, log IP) và gửi đúng định dạng hội thẻ. Nếu ngân hàng phát hành không chấp nhận representment, có thể đi đến pre-arbitration và arbitration do hội thẻ quyết định. Thực tế cửa hàng online nhận chargeback 20 triệu, tôi thu thập bằng chứng trong 7 ngày và giữ được tiền; miss hạn sẽ mất toàn bộ. Việc quan trọng nhất là thu thập bằng chứng ngay khi giao dịch diễn ra, không chờ đến khi có chargeback."
 
 > Senior tip: Thu thập bằng chứng ngay khi giao dịch diễn ra, không chờ chargeback mới thu. Log IP, thiết bị, đơn hàng, vận đơn phải được lưu sẵn sẵn để representment nhanh. Miss hạn chargeback là mất tiền chắc chắn, không có cách cứu.
 
@@ -7298,7 +7298,7 @@ Một cửa hàng online bán điện tử nhận chargeback 20 triệu vì khá
   topic: 'banking',
   level: 'lead',
   q: 'Lệnh định kỳ và tiền khấu trừ tự động, ngày thanh toán trùng cuối tuần/ngày lễ/năm nhuận. Bạn thiết kế xử lý lịch, dời ngày, idempotency và giải phóng hạn mức khi giao dịch thất bại ra sao?',
-  a: `**Tóm tắt:** Lệnh định kỳ và tiền khấu trừ tự động phải được lên lịch và thực hiện đúng ngày nghiệp vụ, nhưng ngày thanh toán có thể trùng cuối tuần, ngày lễ hoặc năm nhuận, cần dời theo quy tắc modified following. Mỗi lần chạy phải idempotent (chạy lại không trừ hai lần), kiểm tra hạn mức và số dư, và giải phóng hạn mức hoặc hòm tiền khi giao dịch thất bại để không kẹt tiền khách.
+  a: `**Tóm tắt:** Lệnh định kỳ và tiền khấu trừ tự động phải được lên lịch và thực hiện đúng ngày nghiệp vụ, nhưng ngày thanh toán có thể trùng cuối tuần, ngày lễ hoặc năm nhuận, cần dời theo quy tắc modified following. Mỗi lần chạy phải idempotent (chạy lại không trừ hai lần), kiểm tra hạn mức và số dư, và giải phóng hạn mức hoặc số dư khả dụng khi giao dịch thất bại để không kẹt tiền khách.
 
 ### Lịch và dời ngày
 - Ngày thanh toán theo lịch cố định (ví dụ hàng tháng ngày 5). Nếu ngày 5 trùng cuối tuần hay ngày lễ, dời theo modified following (ngày làm việc tiếp theo, trừ khi sang tháng mới thì lùi về ngày làm việc trước).
@@ -7322,7 +7322,7 @@ Một cửa hàng online bán điện tử nhận chargeback 20 triệu vì khá
 Một công ty bảo hiểm thu phí hằng tháng ngày 10. Tháng này ngày 10 trùng Chủ Nhật, hệ thống dời sang ngày 11 (thứ Hai). Khách A có số dư 500.000, phí 400.000, trừ thành công. Khách B số dư 300.000, phí 400.000, không đủ -> THẤT_BẠI, giải phóng hold, gửi thông báo nộp phí thủ công. Job chạy lại ngày 11 với cùng execution id là no-op cho khách A, không trừ hai lần. Thực tế 0 trường hợp bị trừ hai lần, 0 tiền bị kẹt.
 
 ### Trả lời mẫu khi phỏng vấn
-"Lệnh định kỳ và tiền khấu trừ tự động tôi thiết kế theo ngày nghiệp vụ, dời ngày khi trùng cuối tuần hay ngày lễ bằng modified following, và xử lý năm nhuận riêng cho ngày 29 tháng 2. Mỗi lần chạy có execution id (lệnh định kỳ + ngày nghiệp vụ), chạy lại cùng id là no-op, không trừ hai lần. Trước khi trừ, kiểm tra số dư và hạn mức; không đủ thì thất bại và giải phóng hold. Giao dịch treo quá hạn được job giải phóng có kiểm soát. Thực tế ngày 10 trùng Chủ Nhật dời sang ngày 11, khách đủ tiền trừ thành công, khách không đủ thất bại và giải phóng hold, chạy lại cùng execution id không trừ hai lần, 0 tiền bị kẹt."
+"Lệnh định kỳ và tiền khấu trừ tự động tôi thiết kế theo ngày nghiệp vụ, dời ngày khi trùng cuối tuần hay ngày lễ bằng modified following, và xử lý năm nhuận riêng cho ngày 29 tháng 2. Mỗi lần chạy có execution id (lệnh định kỳ + ngày nghiệp vụ), chạy lại cùng id là no-op, không trừ hai lần. Trước khi trừ, kiểm tra số dư và hạn mức; không đủ thì thất bại và giải phóng hold. Giao dịch treo quá hạn được job giải phóng có kiểm soát. Thực tế ngày 10 trùng Chủ Nhật dời sang ngày 11, khách đủ tiền trừ thành công, khách không đủ thất bại và giải phóng hold, chạy lại cùng execution id không trừ hai lần, 0 tiền bị kẹt. Trạng thái mỗi lần chạy được lưu rõ (CHƯA_CHẠY, ĐANG_CHẠY, THÀNH_CÔNG, THẤT_BẠI, HOÀN) để biết khi chạy lại cần làm gì."
 
 > Senior tip: Lệnh định kỳ là bài toán tính ngày và idempotency, không phải chỉ chạy cron mù quáng. Ngày dời phải lấy từ bảng lịch ngân hàng có hiệu lực theo ngày, và execution id phải duy nhất theo lệnh + ngày nghiệp vụ để job crash rồi chạy lại không tạo lỗi trùng tiền.
 
@@ -7359,7 +7359,7 @@ Một công ty bảo hiểm thu phí hằng tháng ngày 10. Tháng này ngày 1
 - Mỗi tài khoản có trạng thái tính lãi theo ngày nghiệp vụ: CHƯA_TÍNH, ĐANG_TÍNH, ĐÃ_TÍNH, LỖI.
 - Idempotency: nếu job crash và chạy lại cùng ngày nghiệp vụ, các tài khoản ĐÃ_TÍNH bị bỏ qua, chỉ tính lại CHƯA_TÍNH và LỖI.
 - Lưu mã chạy (run id = ngày nghiệp vụ + mã job) để kiểm toán, không ghi đè kết quả cũ nếu đã tính thành công.
-- Song số lượng worker có giới hạn (ví dụ 4–8 luồng) để không làm quá tải database.
+- Số lượng worker có giới hạn (ví dụ 4–8 luồng) để không làm quá tải database.
 
 ### Code ví dụ
 ~~~java
@@ -7498,7 +7498,7 @@ Một ngân hàng có core cũ 30 TPS, giờ cao điểm kênh số gửi 200 TP
   a: `**Tóm tắt:** File settlement của NAPAS/đối tác thanh toán có thể đến muộn, bị gửi lại trùng, hoặc chứa dòng hỏng. Đối soát cuối ngày phải idempotent theo mã file/lần chạy, từ chối file hỏng không xử lý một phần, và phát hiện break trong ngày chứ không chờ đến cuối ngày, để tránh tiền treo không rõ chủ.
 
 ### Tại sao file đối soát cần xử lý đặc biệt
-File từ đối tác có thể là CSV, XML (ISO 20022 camt.053) hoặc MT940. Trước khi khớp, phải kiểm tra toàn vẹn: checksum, số dòng, tổng tiền ở dòng cuối, chữ ký nếu có. File sai thì từ chối toàn bộ, không xử lý một phần — nếu xử lý nửa vời, số liệu sai lẫn và rất khó bảo mật.
+File từ đối tác có thể là CSV, XML (ISO 20022 camt.053) hoặc MT940. Trước khi khớp, phải kiểm tra toàn vẹn: checksum, số dòng, tổng tiền ở dòng cuối, chữ ký nếu có. File sai thì từ chối toàn bộ, không xử lý một phần — nếu xử lý nửa vời, số liệu sai lẫn và rất khó kiểm tra lại.
 
 ### Idempotency theo file/lần chạy
 Mỗi lần chạy đối soát có run-id (ngày nghiệp vụ + mã đối tác + thứ tự file). Nếu đối tác gửi lại cùng file (ví dụ do lỗi mạng gửi trùng), run-id đã xử lý thì bỏ qua, không khớp lại giao dịch đã MATCH. Lưu run-id đã xử lý trong DB với TTL phù hợp. Điều này quan trọng khi file đến muộn 1-2 ngày và được gửi lại nhiều lần.
@@ -7535,7 +7535,7 @@ boolean reconcile(File file) {
 Một ngân hàng đối soát với NAPAS: 10.000 giao dịch ngày T, tổng 5 tỷ VND. File NAPAS đến muộn và bị gửi lại trùng do sự cố mạng. Nếu không có run-id, job chạy lại khớp lại 10.000 giao dịch đã MATCH, tạo hàng chục nghìn break giả. Sau khi thêm run-id (bizDate + đối tác + fileSeq), file trùng được bỏ qua, 0 break giả. File có 3 dòng hỏng checksum thì từ chối toàn bộ, không xử lý một phần, yêu cầu NAPAS gửi lại. Thời gian đối soát giảm từ 4 giờ xuống 30 phút, 0 break chưa giải thích.
 
 ### Trả lời mẫu khi phỏng vấn
-"Đối soát cuối ngày với NAPAS phải idempotent vì file có thể đến muộn và bị gửi lại trùng. Tôi gán run-id cho mỗi lần chạy (ngày nghiệp vụ + đối tác + thứ tự file), lưu trong DB, nếu run-id đã xử lý thì bỏ qua và không khớp lại. File phải vượt kiểm tra toàn vẹn (checksum, tổng tiền, chữ ký); file sai thì từ chối toàn bộ, không xử lý một phần. Chuẩn hóa về mã tham chiếu duy nhất, khớp 1-1, phân loại break. Tôi cũng chạy đối soát intra-day định kỳ trong ngày chứ không chờ EOD, để phát hiện break sớm. Thực tế với 10.000 giao dịch/ngày, file trùng bị bỏ qua, 0 break giả, thời gian đối soát từ 4 giờ xuống 30 phút."
+"Đối soát cuối ngày với NAPAS phải idempotent vì file có thể đến muộn và bị gửi lại trùng. Tôi gán run-id cho mỗi lần chạy (ngày nghiệp vụ + đối tác + thứ tự file), lưu trong DB, nếu run-id đã xử lý thì bỏ qua và không khớp lại. File phải vượt kiểm tra toàn vẹn (checksum, tổng tiền, chữ ký); file sai thì từ chối toàn bộ, không xử lý một phần. Chuẩn hóa về mã tham chiếu duy nhất, khớp 1-1, phân loại break. Tôi cũng chạy đối soát intra-day định kỳ trong ngày chứ không chờ EOD, để phát hiện break sớm. Thực tế với 10.000 giao dịch/ngày, file trùng bị bỏ qua, 0 break giả, thời gian đối soát từ 4 giờ xuống 30 phút. Nếu file hỏng, tôi yêu cầu đối tác gửi lại file đầy đủ và ghi lại lỗi để không tự sửa dữ liệu."
 
 > Senior tip: Luôn bắt đối tác cung cấp mã tham chiếu duy nhất cho mọi giao dịch và gửi lại file đầy đủ chứ không phải file một phần. Thống kê nguyên nhân break theo tuần để bổ sung rule hoặc sửa gốc hệ thống ngoài, mục tiêu là hàng đợi thủ công ngày càng ngắn.
 
