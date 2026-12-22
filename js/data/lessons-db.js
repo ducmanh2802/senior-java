@@ -8077,4 +8077,429 @@ c("leaf split promotes key to new root",()->{
   related: ['db-010','db-014','db-023','db-027'],
   tags: ['B-tree','page-split','fillfactor','delete','merge','bloat','PostgreSQL']
 },
+{
+  id: 'lesson-db-030', track: 'db', order: 30,
+  title: 'Lost update: đọc rồi ghi, và 3 cách sửa (UPDATE nguyên tử, khóa hàng, phiên bản optimistic)',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Mô tả lost update qua lịch đọc-ghi-xen-kẽ cụ thể trên bảng số dư',
+    'So sánh 3 cách sửa: UPDATE nguyên tử, SELECT FOR UPDATE, cột phiên bản optimistic',
+    'Biết khi nào chọn cách nào dựa trên độ tranh chấp và chi phí',
+    'Mô phỏng 4 lịch trên bảng số dư giả, đếm số lần ghi và lost update'
+  ],
+  body: `**Tóm tắt:** Lost update xảy ra khi hai transaction cùng đọc cùng một giá trị, mỗi bên tính toán giá trị mới rồi ghi lại, khiến một lần ghi bị ghi đè và mất đi. Đây là mẫu read-modify-write phổ biến nhất trên production (trừ tiền, cộng điểm, giảm tồn kho). Có 3 cách sửa phổ biến: UPDATE nguyên tử (database tự tính), khóa hàng SELECT FOR UPDATE (pessimistic), và cột phiên bản optimistic. Mỗi cách có chi phí và trường hợp sử dụng khác nhau.
+
+### Lost update qua lịch cụ thể
+Bảng số dư: một hàng id=1, balance=100. Hai giao dịch T1 và T2 cùng muốn trừ 10.
+
+Lịch không bảo vệ:
+1. T1: SELECT balance FROM accounts WHERE id=1 -> nhận 100
+2. T2: SELECT balance FROM accounts WHERE id=1 -> nhận 100
+3. T1: tính 100 - 10 = 90
+4. T2: tính 100 - 10 = 90
+5. T1: UPDATE accounts SET balance=90 WHERE id=1 -> ghi 90
+6. T2: UPDATE accounts SET balance=90 WHERE id=1 -> ghi 90 (ghi đè T1)
+Kết quả: balance=90, nhưng nên là 80. Một lần trừ 10 bị mất.
+
+~~~java
+// Mô phỏng lịch lost update không bảo vệ (không thread, kết quả xác định)
+class LostUpdateSchedule {
+    static int[] run() {
+        int balance = 100;
+        int t1Read = balance; // 100
+        int t2Read = balance; // 100
+        balance = t1Read - 10; // 90
+        balance = t2Read - 10; // 90, lost update
+        return new int[]{t1Read, t2Read, balance};
+    }
+}
+~~~
+
+### Cách sửa 1: UPDATE nguyên tử
+Database tự tính giá trị mới, không cần đọc trước:
+
+~~~sql
+UPDATE accounts SET balance = balance - 10 WHERE id = 1;
+~~~
+
+Câu này duy trì một khóa hàng trong suốt câu lệnh. Hai transaction chạy cùng lúc sẽ được serialize trên hàng đó; T2 chờ T1 commit/rollback rồi mới tính trên giá trị mới. Không có lost update, và không cần đọc balance trước. Đây là cách rẻ nhất khi chỉ cần tăng/giảm một con số.
+
+### Cách sửa 2: Khóa hàng (pessimistic, SELECT FOR UPDATE)
+Khi logic phức tạp hơn (phải đọc rồi tính trong Java):
+
+~~~sql
+BEGIN;
+SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;
+-- T2 bị chặn ở đây cho đến khi T1 COMMIT/ROLLBACK
+-- T1 tính toán dựa trên giá trị đã đọc
+UPDATE accounts SET balance = <moi> WHERE id = 1;
+COMMIT;
+~~~
+
+{{FOR UPDATE}} khóa hàng, transaction khác đọc cùng hàng với {{FOR UPDATE}} sẽ chờ. Chi phí cao hơn UPDATE nguyên tử (giữ khóa lâu hơn, có thể deadlock nếu khóa nhiều hàng theo thứ tự khác nhau), nhưng phù hợp khi cần tính toán phức tạp trong Java trước khi ghi.
+
+### Cách sửa 3: Phiên bản optimistic (version column)
+Thêm cột {{version}} vào bảng. Cập nhật có điều kiện:
+
+~~~sql
+UPDATE accounts
+SET balance = <moi>, version = version + 1
+WHERE id = 1 AND version = <version_da_doc>;
+~~~
+
+Nếu {{version}} đã đổi (do transaction khác ghi), câu UPDATE ảnh hưởng 0 hàng -> ứng dụng biết đã bị tranh chấp, đọc lại và tính lại. Không giữ khóa dài, phù hợp khi tranh chấp thấp (hiếm lần ghi đè). Chi phí là phải đọc lại và tính lại khi conflict.
+
+### Bảng so sánh
+
+| Cách | Giữ khóa lâu? | Phù hợp khi | Nhược điểm |
+|---|---|---|---|
+| UPDATE nguyên tử | Ngắn (duy nhất câu lệnh) | Chỉ tăng/giảm số, không tính phức tạp | Không đủ khi logic phức tạp |
+| SELECT FOR UPDATE | Dài (suất transaction) | Logic tính phức tạp, tranh chấp cao | Có thể deadlock, choke throughput |
+| Optimistic version | Không | Tranh chấp thấp, đọc nhiều ghi ít | Phải retry khi conflict |
+
+### Cơ chế từng giờ: 4 lịch mô phỏng
+Giả lập bảng số dư với 4 lịch:
+
+1. **Lịch không bảo vệ**: T1 đọc, T2 đọc, T1 ghi, T2 ghi -> lost update (balance sai)
+2. **Lịch UPDATE nguyên tử**: mỗi transaction gọi UPDATE balance=balance-10 -> serialize, balance đúng
+3. **Lịch SELECT FOR UPDATE**: T1 khóa hàng, T2 chờ, T1 ghi xong mới T2 đọc -> balance đúng
+4. **Lịch optimistic version**: T1 đọc version=1, T2 đọc version=1, T1 ghi version=2 thành công, T2 ghi version=2 thất bại (0 hàng ảnh hưởng) -> T2 đọc lại, tính lại, thành công
+
+### Ví dụ đời thực
+Hệ thống flash sale: sản phẩm còn 10 chiếc. 1000 khách bấm mua cùng lúc. Nếu mỗi khách đọc remaining=10, trừ 1, ghi remaining=9 -> sau 1000 lần remaining vẫn là 9 thay vì 0, còn 991 chiếc đã bán nhưng chỉ ghi lại 1. Sửa: {{UPDATE products SET remaining = remaining - 1 WHERE id = ? AND remaining > 0}} (UPDATE nguyên tử có điều kiện), hoặc khóa hàng khi giỏ hàng đang xử lý. Lúc cao điểm, optimistic version gây quá nhiều retry, nên chọn UPDATE nguyên tử hoặc khóa hàng.
+
+### Lỗi hay gặp trên production
+1. **Đọc balance vào biến Java, tính, rồi ghi bằng UPDATE balance = ?.** Triệu chứng: số dư sai, tiền bị mất. Nguyên nhân: lost update, giữa đọc và ghi có transaction khác sửa. Cách sửa: dùng UPDATE balance = balance - ? nguyên tử, hoặc SELECT FOR UPDATE.
+2. **SELECT FOR UPDATE trên nhiều hàng theo thứ tự khác nhau.** Triệu chứng: deadlock. Nguyên nhân: T1 khóa hàng A rồi B, T2 khóa B rồi A. Cách sửa: khóa theo thứ tự cố định (ví dụ id tăng dần).
+3. **Optimistic version nhưng không retry khi 0 hàng ảnh hưởng.** Triệu chứng: cập nhật mất mất, khách phàn nàn dữ liệu không lưu. Cách sửa: bắt exception/trả về 0 hàng, đọc lại, tính lại, ghi lại trong vòng lặp retry.
+4. **Nâng isolation level lên SERIALIZABLE hy vọng chặn lost update.** Triệu chứng: hiệu năng giảm,SerializationFailure nhiều. Nguyên nhân: SERIALIZABLE chặn lost update nhưng chi phí cao, overkill khi chỉ cần UPDATE nguyên tử. Cách sửa: dùng UPDATE nguyên tử hoặc khóa hàng, chỉ nâng isolation khi thực sự cần.
+
+### Pitfall production
+Lost update không chỉ xảy ra với hai transaction; với N transaction cùng đọc rồi ghi, chỉ có lần ghi cuối cùng tồn tại, N-1 lần trước bị mất. Luôn bảo vệ mọi chuỗi read-modify-write trên dữ liệu chia sẻ, bất kể số lượng transaction đồng thời.
+
+### Liên hệ phỏng vấn
+- **"Lost update là gì?"** -> Hai transaction cùng đọc cùng giá trị, mỗi bên tính toán giá trị mới rồi ghi; lần ghi sau ghi đè lần trước, một phép tính bị mất.
+- **"3 cách sửa lost update là gì, chọn cái nào khi nào?"** -> UPDATE nguyên tử (rẻ nhất, chỉ tăng/giảm số), SELECT FOR UPDATE (khóa pessimistic, logic phức tạp, tranh chấp cao), optimistic version (không giữ khóa, tranh chấp thấp, phải retry).
+- **"SELECT FOR UPDATE có thể gây deadlock không?"** -> Có, nếu nhiều transaction khóa các hàng theo thứ tự khác nhau. Sửa bằng khóa theo thứ tự cố định (id tăng dần).
+- **"Optimistic version xử lý conflict thế nào?"** -> Cập nhật có điều kiện WHERE version = version_da_doc; nếu 0 hàng ảnh hưởng nghĩa là conflict, đọc lại và tính lại.
+- **"Tại sao không chỉ nâng isolation lên SERIALIZABLE?"** -> Chặn được lost update nhưng chi phí cao (abort, retry, hiệu năng giảm); chỉ dùng khi thực sự cần tuần tự hóa tổng quát.
+  `,
+  exercises: [{
+    title: 'BalanceSim: mô phỏng 4 lịch trên bảng số dư giả',
+    prompt: `Cài {{BalanceSim}} mô phỏng một hàng số dư trong RAM (không thread, kết quả xác định).
+ - Constructor {{BalanceSim(int initialBalance)}}: số dư ban đầu, số lần ghi và số lần lost update bắt đầu từ 0.
+ - {{int[] scheduleUnprotected(int t1Deduct, int t2Deduct)}}: mô phỏng lịch không bảo vệ. T1 đọc balance, T2 đọc balance (cùng giá trị), T1 trừ t1Deduct ghi, T2 trừ t2Deduct ghi (ghi đè T1). Trả mảng [balanceSauT1, balanceSauT2, lostUpdateCount]. lostUpdateCount = 1 vì T2 ghi đè T1. Cập nhật balance thật và tổng số lần ghi.
+ - {{int[] scheduleAtomicUpdate(int t1Deduct, int t2Deduct)}}: mỗi transaction dùng UPDATE nguyên tử tương đương (balance = balance - deduct). T1 và T2 đều tính trên giá trị mới nhất lúc ghi. Trả mảng [balanceSauT1, balanceSauT2, lostUpdateCount]. lostUpdateCount = 0.
+ - {{int[] schedulePessimisticLock(int t1Deduct, int t2Deduct)}}: T1 đọc (khóa), T2 chờ T1 xong mới đọc, T1 ghi, T2 đọc giá trị mới rồi ghi. Trả mảng tương tự, lostUpdateCount = 0.
+ - {{int getBalance()}}: trả số dư hiện tại.
+ - {{int getWriteCount()}}: trả tổng số lần ghi đã thực hiện.
+ - {{int getLostUpdateCount()}}: trả tổng số lần lost update đã đếm.
+ Chỉ dùng JDK chuẩn, không thread. Kết quả xác định.`,
+    starter: `class BalanceSim {
+    private int balance;
+    private int writeCount;
+    private int lostUpdateCount;
+
+    BalanceSim(int initialBalance) {
+        this.balance = initialBalance;
+    }
+
+    int[] scheduleUnprotected(int t1Deduct, int t2Deduct) { throw new UnsupportedOperationException("TODO"); }
+    int[] scheduleAtomicUpdate(int t1Deduct, int t2Deduct) { throw new UnsupportedOperationException("TODO"); }
+    int[] schedulePessimisticLock(int t1Deduct, int t2Deduct) { throw new UnsupportedOperationException("TODO"); }
+
+    int getBalance() { throw new UnsupportedOperationException("TODO"); }
+    int getWriteCount() { throw new UnsupportedOperationException("TODO"); }
+    int getLostUpdateCount() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(int a,int b){if(a!=b)throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+   c("lost update: T2 ghi de T1",()->{
+    BalanceSim s=new BalanceSim(100);
+    int[] r=s.scheduleUnprotected(10,10);
+    eq(90,r[0]); eq(90,r[1]); eq(90,s.getBalance()); eq(1,r[2]); eq(1,s.getLostUpdateCount()); eq(2,s.getWriteCount());
+   });
+   c("atomic update: khong lost update",()->{
+    BalanceSim s=new BalanceSim(100);
+    int[] r=s.scheduleAtomicUpdate(10,10);
+    eq(90,r[0]); eq(80,r[1]); eq(80,s.getBalance()); eq(0,r[2]); eq(0,s.getLostUpdateCount()); eq(2,s.getWriteCount());
+   });
+   c("pessimistic lock: T2 doc gia tri moi",()->{
+    BalanceSim s=new BalanceSim(100);
+    int[] r=s.schedulePessimisticLock(10,10);
+    eq(90,r[0]); eq(80,r[1]); eq(80,s.getBalance()); eq(0,r[2]); eq(2,s.getWriteCount());
+   });
+   c("khac so tru",()->{
+    BalanceSim s=new BalanceSim(100);
+    int[] r=s.scheduleUnprotected(30,20);
+    eq(70,r[0]); eq(80,r[1]); eq(80,s.getBalance()); eq(1,r[2]);
+   });
+   c("getters ban dau",()->{
+    BalanceSim s=new BalanceSim(500);
+    eq(500,s.getBalance()); eq(0,s.getWriteCount()); eq(0,s.getLostUpdateCount());
+   });
+   System.out.println("RESULT "+p+"/"+t);
+  }
+ }`,
+    reference: `class BalanceSim {
+    private int balance;
+    private int writeCount;
+    private int lostUpdateCount;
+
+    BalanceSim(int initialBalance) {
+        this.balance = initialBalance;
+        this.writeCount = 0;
+        this.lostUpdateCount = 0;
+    }
+
+    int[] scheduleUnprotected(int t1Deduct, int t2Deduct) {
+        int t1Read = balance;
+        int t2Read = balance;
+        balance = t1Read - t1Deduct;
+        writeCount++;
+        balance = t2Read - t2Deduct;
+        writeCount++;
+        lostUpdateCount++;
+        return new int[]{t1Read - t1Deduct, t2Read - t2Deduct, lostUpdateCount};
+    }
+
+    int[] scheduleAtomicUpdate(int t1Deduct, int t2Deduct) {
+        balance = balance - t1Deduct;
+        writeCount++;
+        int afterT1 = balance;
+        balance = balance - t2Deduct;
+        writeCount++;
+        return new int[]{afterT1, balance, lostUpdateCount};
+    }
+
+    int[] schedulePessimisticLock(int t1Deduct, int t2Deduct) {
+        int t1Read = balance;
+        balance = t1Read - t1Deduct;
+        writeCount++;
+        int afterT1 = balance;
+        int t2Read = balance;
+        balance = t2Read - t2Deduct;
+        writeCount++;
+        return new int[]{afterT1, balance, lostUpdateCount};
+    }
+
+    int getBalance() { return balance; }
+    int getWriteCount() { return writeCount; }
+    int getLostUpdateCount() { return lostUpdateCount; }
+}`,
+    hints: [
+        'scheduleUnprotected: T1 và T2 đều đọc cùng balance ban đầu, rồi mỗi bên ghi giá trị tính từ bản đọc của mình; lần ghi sau ghi đè lần trước.',
+        'scheduleAtomicUpdate: mỗi lần ghi tính trên balance hiện tại (balance = balance - deduct), nên T2 thấy giá trị sau T1.',
+        'schedulePessimisticLock: T1 đọc và ghi xong, T2 mới đọc giá trị mới của T1 rồi ghi.',
+        'lostUpdateCount tăng chỉ khi có ghi đè (scheduleUnprotected). writeCount tăng mỗi lần ghi.'
+    ],
+    explain: `Bài tập mô phỏng chuẩn lost update: scheduleUnprotected để T1 và T2 đọc cùng giá trị 100, T1 ghi 90, T2 ghi 90 (ghi đè) → balance 90 thay vì 80, lostUpdateCount=1. scheduleAtomicUpdate mô phỏng UPDATE balance=balance-10: T1 ghi 90, T2 ghi 80 → đúng. schedulePessimisticLock mô phỏng SELECT FOR UPDATE: T1 đọc 100 (khóa), ghi 90, T2 đọc 90, ghi 80 → đúng. Getters trả trạng thái hiện tại.`
+  }],
+  check: [
+    {q:'Lost update xảy ra khi nào?',options:['Hai transaction cùng đọc cùng giá trị rồi mỗi bên ghi giá trị mới','Một transaction đọc dữ liệu chưa commit của transaction khác','Cùng điều kiện, hai lần đọc nhận tập hàng khác','Hai transaction cùng xóa cùng một hàng'],answer:0,explain:'Lost update là mẫu read-modify-write: cùng đọc, mỗi bên tính toán, lần ghi sau ghi đè lần trước.'},
+    {q:'Cách nào rẻ nhất để sửa lost update khi chỉ cần tăng/giảm số dư?',options:['SELECT FOR UPDATE','UPDATE balance = balance - ? nguyên tử','Optimistic version','Nâng isolation lên SERIALIZABLE'],answer:1,explain:'UPDATE nguyên tử không cần đọc trước, database tự tính và serialize trên hàng, rẻ nhất.'},
+    {q:'SELECT FOR UPDATE có thể gây vấn đề gì nếu khóa nhiều hàng?',options:['Không vấn đề gì','Deadlock nếu khóa theo thứ tự khác nhau','Chỉ hoạt tại READ COMMITTED','Khóa được hàng'],answer:1,explain:'Nhiều transaction khóa các hàng theo thứ tự khác nhau có thể tạo chu kỳ chờ -> deadlock.'},
+    {q:'Optimistic version xử lý conflict thế nào?',options:['Giữ khóa hàng đến khi commit','Cập nhật có điều kiện WHERE version = version_da_doc, nếu 0 hàng ảnh hưởng thì retry','Luôn thất bại khi có tranh chấp','Không cần retry'],answer:1,explain:'Nếu version đã đổi, UPDATE ảnh hưởng 0 hàng, ứng dụng đọc lại và tính lại.'}
+  ],
+  related: ['db-001','db-002','db-007'],
+  tags: ['lost-update','read-modify-write','atomic-update','select-for-update','optimistic-version','PostgreSQL']
+},
+{
+  id: 'lesson-db-031', track: 'db', order: 31,
+  title: 'B-tree chi phi: fanout, chieu cao, so page doc cho point lookup, range scan va seq scan',
+  level: 'mid', minutes: 25,
+  goals: [
+    'Tinh fanout cua B-tree page 8KB (so khoa/trang)',
+    'Tinh chieu cao cay theo so hang va fanout',
+    'So sanh so page doc: point lookup vs range scan vs seq scan',
+    'Biet khi nao index khong giup (selectivity cao, bang nho)'
+  ],
+  body: `**Tóm tắt:** B-tree trong PostgreSQL tổ chức dữ liệu trong trang 8 KB. Mỗi trang chứa nhiều cặp (khóa, TID), nên fanout cao (trăm khóa/trang) và chiều cao thấp (3-4 tầng cho hàng triệu hàng). Point lookup đọc khoảng bằng chiều cao trang; range scan đọc thêm các trang leaf trong khoảng; seq scan đọc mọi trang heap. Chi phí này giúp hiểu khi nào index có ích và khi nào planner chọn seq scan.
+
+### Trang B-tree và fanout
+PostgreSQL B-tree leaf trang 8 KB, sau trừ header và line pointer, mỗi entry khoảng 16-24 bytes (khóa 4-8 bytes + TID 6 bytes + chi phí line pointer). Một trang có thể chứa khoảng 300-500 khóa. Internal trang chỉ chứa khóa ngăn cách + con trỏ trang (8 bytes), nên fanout thậm chí cao hơn (500-1000 con/trang).
+
+Fanout f = số con tối đa của mỗi internal node. Chiều cao h ≈ log_f(N) + 1 (leaf = tầng 1). Với f=500, N=1 triệu -> h≈3; N=1 tỷ -> h≈4-5. Đây là lý do index chỉ cần 3-4 lần đọc trang cho hàng triệu hàng.
+
+### Point lookup (tìm theo khóa duy nhất)
+1. Bắt đầu từ root, binary search trong trang để tìm trang/con trỏ con.
+2. Leo xuống internal trang đến leaf.
+3. Binary search trong leaf để tìm khóa, lấy TID.
+4. Đọc trang heap theo TID (nếu không phải index-only scan).
+
+Số trang đọc ≈ chiều cao h (mỗi trang đọc 1 trang). Có thể giảm 1 trang nếu root luôn ở buffer cache. Với N=10 triệu, f=500 -> h=4, khoảng 3-4 trang đọc.
+
+### Range scan (tìm theo khoảng)
+1. Tìm điểm bắt đầu bằng point lookup (đọc khoảng h trang).
+2. Từ leaf đầu tiên, đi theo sibling pointers (next leaf) qua các trang leaf trong khoảng.
+3. Mỗi trang leaf chứa nhiều entry, nên số trang đọc ≈ h + (số entry trong khoảng / entry trên mỗi trang leaf).
+
+Ví dụ: khoảng trả về 10.000 hàng, mỗi trang leaf 400 entry -> khoảng 25 trang leaf + 4 trang tìm điểm bắt đầu = khoảng 29 trang. Còn seq scan phải đọc mọi trang heap (có thể hàng nghìn trang).
+
+### Seq scan (quét toàn bộ)
+Đọc mọi trang heap của bảng, từ đầu đến cuối. Số trang đọc = kích thước bảng / 8KB. Với bảng 1 GB -> khoảng 128.000 trang. Seq scan nhanh hơn index khi selectivity cao (trả về phần lớn bảng) vì tránh random I/O và heap fetch.
+
+### Bảng so sánh số trang đọc (N=10 triệu hàng, mỗi hàng 100 bytes, 80 hàng/trang, bảng khoảng 125.000 trang, index fanout 500)
+
+| Truy vấn | Số trang đọc gần đúng | Khi dùng |
+|---|---|---|
+| Point lookup (index) | 3-4 trang | Selectivity thấp, tìm 1-2 hàng |
+| Range scan (index) | 4 + số trang leaf trong khoảng | Selectivity trung bình, trả về vài nghìn hàng |
+| Seq scan | 125.000 trang | Selectivity cao, trả về phần lớn bảng |
+
+### Cơ chế từng bước: tính chi phí
+1. **Fanout f**: entry trên mỗi trang = dung lượng sử dụng / kích thước entry.
+2. **Chiều cao h**: h = 1; while (f^(h-1) < N) h++; (leaf chứa N entry, mỗi tầng trên nhân f).
+3. **Point lookup pages**: h (mỗi tầng 1 trang).
+4. **Range scan pages**: h + ceil(số entry trong khoảng / entry trên mỗi trang leaf).
+5. **Seq scan pages**: tổng số trang heap của bảng.
+
+### Ví dụ đời thực
+Bảng {{orders}} 50 triệu hàng, mỗi hàng 200 bytes, 40 hàng/trang -> khoảng 1,25 triệu trang heap. Index trên {{order_id}} fanout 500 -> chiều cao 4. Tìm đơn theo {{order_id = 12345}}: đọc 4 trang index + 1 trang heap = 5 trang, nhanh giây lát. Báo cáo "tất cả đơn trong tháng" (500.000 đơn): index range scan đọc 4 + 500.000/400 ≈ 1250 trang leaf + heap fetch, có thể hơn seq scan 1,25 triệu trang. Planner thường chọn seq scan báo cáo này vì đọc tuần tự nhanh hơn random I/O.
+
+### Lỗi hay gặp trên production
+1. **Nghĩ index luôn nhanh hơn seq scan.** Triệu chứng: query trả về 40% bảng còn dùng index, chậm hơn seq scan. Nguyên nhân: random I/O + heap fetch nhiều hơn đọc tuần tự. Cách sửa: để planner chọn seq scan khi selectivity cao, hoặc dùng index-only scan nếu index chứa đủ cột.
+2. **Index trên cột selectivity rất thấp (gender, status).** Triệu chứng: index không được dùng, planner chọn seq scan. Nguyên nhân: index trả về quá nhiều hàng, không đáng đọc random. Cách sửa: không index cột selectivity thấp, hoặc partial index.
+3. **Bảng nhỏ (dưới một vài trang).** Triệu chứng: index trên bảng 2 trang còn không được dùng. Nguyên nhân: seq scan 2 trang nhanh hơn đọc index rồi heap. Cách sửa: không index bảng nhỏ.
+4. **Sai estimator fanout.** Triệu chứng: EXPLAIN cho sai số trang. Nguyên nhân: thống kê cũ, ANALYZE chưa chạy. Cách sửa: chạy ANALYZE để cập nhật thống kê.
+
+### Pitfall production
+Index giảm số trang đọc cho query selective nhưng có chi phí ghi (mỗi INSERT/UPDATE/DELETE phải cập nhật index) và diện tích lưu. Không index mọi cột; chỉ index cột thường được dùng trong WHERE, JOIN, ORDER BY với selectivity đủ cao. Theo dõi {{pg_stat_user_indexes}}: idx_scan = 0 là index thừa, có thể xoá.
+
+### Liên hệ phỏng vấn
+- **"Fanout của B-tree là gì, ảnh hưởng thế nào đến chiều cao?"** -> Số con tối đa của mỗi internal node. Fanout cao -> chiều cao thấp -> ít trang đọc cho point lookup.
+- **"Point lookup đọc bao nhiêu trang?"** -> Khoảng bằng chiều cao h (3-4 cho hàng triệu hàng), mỗi tầng đọc 1 trang.
+- **"Range scan đọc thêm trang nhiều hơn point lookup bao nhieu?"** -> Thêm số trang leaf trong khoảng (số entry trong khoảng / entry trên mỗi trang leaf).
+- **"Khi nào seq scan nhanh hơn index?"** -> Selectivity cao (trả về phần lớn bảng), bảng nhỏ, hoặc index không chứa đủ cột (phải heap fetch nhiều).
+- **"Sao index trên cột gender không được dùng?"** -> Selectivity thấp, trả về quá nhiều hàng, random I/O nhiều hơn seq scan.
+  `,
+  exercises: [{
+    title: 'BTreeCost: tinh height/pointPages/rangePages/seqPages',
+    prompt: `Cài {{BTreeCost}} tinh chi phi B-tree (khong thread, ket qua xac dinh).
+ - Constructor {{BTreeCost(int numRows, int rowsPerLeafPage, int fanout, int heapPages)}}: so hang, so hang tren moi trang leaf, fanout (so con/internal node), tong so trang heap.
+ - {{int height()}}: chieu cao cay. Leaf la tang 1. Tang h trong khi f^(h-1) < numRows (moi internal node phan nhanh f lan, leaf chua numRows entry). Neu numRows <= 0 tra 1.
+ - {{int pointLookupPages()}}: so trang doc cho point lookup = height (moi tang 1 trang). Neu height <= 0 tra 1.
+ - {{int rangeScanPages(int numEntriesInRange)}}: so trang doc cho range scan = height + ceil(numEntriesInRange / rowsPerLeafPage). Neu numEntriesInRange <= 0 tra height.
+ - {{int seqScanPages()}}: tra heapPages (tat ca trang heap).
+ - {{double selectivity(int numEntriesInRange)}}: tra numEntriesInRange / numRows (ty so hang trong khoang so voi tong hang). Neu numRows <= 0 tra 0.
+ Chi dung JDK chuan, khong Math.pow neu co the tranh (dung lap). Ket qua xac dinh.`,
+    starter: `class BTreeCost {
+    private final int numRows;
+    private final int rowsPerLeafPage;
+    private final int fanout;
+    private final int heapPages;
+
+    BTreeCost(int numRows, int rowsPerLeafPage, int fanout, int heapPages) {
+        this.numRows = numRows;
+        this.rowsPerLeafPage = rowsPerLeafPage;
+        this.fanout = fanout;
+        this.heapPages = heapPages;
+    }
+
+    int height() { throw new UnsupportedOperationException("TODO"); }
+    int pointLookupPages() { throw new UnsupportedOperationException("TODO"); }
+    int rangeScanPages(int numEntriesInRange) { throw new UnsupportedOperationException("TODO"); }
+    int seqScanPages() { throw new UnsupportedOperationException("TODO"); }
+    double selectivity(int numEntriesInRange) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(int a,int b){if(a!=b)throw new AssertionError(a+" != "+b);}
+  static void eqd(double a,double b){if(Math.abs(a-b)>1e-9)throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+   c("height 1 cho it hang",()->{
+    BTreeCost b=new BTreeCost(100,100,500,10);
+    eq(1,b.height());
+   });
+   c("height 3 cho 1 trieu hang, fanout 500",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eq(3,b.height());
+   });
+   c("point lookup = height",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eq(3,b.pointLookupPages());
+   });
+   c("range scan: height + leaf pages",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eq(3+25,b.rangeScanPages(10000));
+   });
+   c("seq scan = heap pages",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eq(125000,b.seqScanPages());
+   });
+   c("selectivity",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eqd(0.01,b.selectivity(10000));
+   });
+   c("zero entries range",()->{
+    BTreeCost b=new BTreeCost(1_000_000,400,500,125000);
+    eq(3,b.rangeScanPages(0));
+   });
+   System.out.println("RESULT "+p+"/"+t);
+  }
+ }`,
+    reference: `class BTreeCost {
+    private final int numRows;
+    private final int rowsPerLeafPage;
+    private final int fanout;
+    private final int heapPages;
+
+    BTreeCost(int numRows, int rowsPerLeafPage, int fanout, int heapPages) {
+        this.numRows = numRows;
+        this.rowsPerLeafPage = rowsPerLeafPage;
+        this.fanout = fanout;
+        this.heapPages = heapPages;
+    }
+
+    int height() {
+        if (numRows <= 0) return 1;
+        int h = 1;
+        long capacity = fanout;
+        while (capacity < numRows) {
+            h++;
+            capacity *= fanout;
+        }
+        return h;
+    }
+
+    int pointLookupPages() {
+        int h = height();
+        return h <= 0 ? 1 : h;
+    }
+
+    int rangeScanPages(int numEntriesInRange) {
+        int h = height();
+        if (numEntriesInRange <= 0) return h;
+        int leafPages = (numEntriesInRange + rowsPerLeafPage - 1) / rowsPerLeafPage;
+        return h + leafPages;
+    }
+
+    int seqScanPages() { return heapPages; }
+
+    double selectivity(int numEntriesInRange) {
+        if (numRows <= 0) return 0.0;
+        return (double) numEntriesInRange / numRows;
+    }
+}`,
+    hints: [
+        'height: bắt đầu h=1 (leaf), capacity=fanout; while capacity < numRows, h++, capacity *= fanout.',
+        'pointLookupPages: trả height (mỗi trang đọc 1 trang).',
+        'rangeScanPages: height + ceil(numEntriesInRange / rowsPerLeafPage).',
+        'selectivity: numEntriesInRange / numRows, dùng double để không bị chia nguyên.'
+    ],
+    explain: `Bài tập tính toán chi phí B-tree: height bằng số lần phân nhanh fanout cần thiết để chứa numRows entry ở leaf. pointLookupPages = height (mỗi trang 1 trang). rangeScanPages = height (tìm điểm bắt đầu) + số trang leaf trong khoảng. seqScanPages = tất cả trang heap. Selectivity là tỷ số entry trong khoảng so với tổng hàng.`
+  }],
+  check: [
+    {q:'Fanout của B-tree ảnh hưởng thế nào đến chiều cao?',options:['Fanout cao -> chiều cao cao hơn','Fanout cao -> chiều cao thấp hơn','Fanout không ảnh hưởng','Fanout chỉ ảnh hưởng trang leaf'],answer:1,explain:'Fanout cao nghĩa mỗi node phân nhanh nhiều con, nên ít tầng hơn để chứa cùng số hàng.'},
+    {q:'Point lookup trên B-tree đọc khoảng bao nhiêu trang?',options:['1 trang','Bằng chiều cao h (3-4 cho hàng triệu hàng)','Mọi trang heap','Bằng số entry trong bảng'],answer:1,explain:'Mỗi tầng đọc 1 trang, từ root xuống leaf, tổng khoảng bằng chiều cao.'},
+    {q:'Range scan đọc thêm gì so với point lookup?',options:['Không thêm gì','Mọi trang heap của toàn bộ bảng','Số trang leaf trong khoảng (theo sibling pointer)','Chỉ root trang lại một lần'],answer:2,explain:'Sau khi tìm điểm bắt đầu, đi qua các trang leaf trong khoảng qua sibling pointers.'},
+    {q:'Khi nào seq scan nhanh hơn index?',options:['Luôn nhanh hơn','Khi selectivity cao (trả về phần lớn bảng)','Khi bảng có index','Khi fanout thấp'],answer:1,explain:'Trả về phần lớn bảng: đọc tuần tự nhanh hơn random I/O + heap fetch.'}
+  ],
+  related: ['db-003','db-005'],
+  tags: ['B-tree','fanout','chieu-cao','point-lookup','range-scan','seq-scan','chi-phi','PostgreSQL']
+}
 );
