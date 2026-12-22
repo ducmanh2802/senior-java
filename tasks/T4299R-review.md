@@ -28,6 +28,6 @@ Review diff HEAD của `js/data/q-ai.js` (nội dung mới T4299, các câu ai-1
 - ai-139: retrieval (recall@k/context precision/MRR) và generation (faithfulness/answer relevance/correctness), ngưỡng alert, LLM-as-judge + hiệu chỉnh thủ công đúng; không sửa.
 - ai-140/ai-141: chỉ sửa escape backslash trong code Java (`\\\\b` trong template literal → `\\b` trong Java, regex đúng); body giữ nguyên.
 
-Kiểm tra: `node scripts/validate.js` → OK — không có lỗi; `node scripts/check-owned.js tasks/T4299R-review.md` → OK.
+Kiểm tra: `node scripts/validate.js` → OK — không có lỗi; `node scripts/check-owned.js tasks/T4299R-review.md` → OK; `node scripts/test-lessons.js` → 767/769 OK. 2 lỗi compile còn lại (`lesson-security-010#1`, `lesson-security-013#1`) do edit chưa commit trong `js/data/lessons-security.js` (file không thuộc task; bản HEAD biên dịch được) — ngoài phạm vi sở hữu nên không sửa. q-ai.js (kèm sửa 429) đã nằm ở HEAD 7850b60d do integrator auto-commit; working tree q-ai.js clean.
 
 Lưu ý: ai-141 là nội dung HEAD (không nằm trong diff mới) có vài từ nước ngoài ("antrian", "protokol", "uitz", "khuyet tat"); theo luật không sửa nội dung HEAD nên để nguyên, đề xuất task riêng nếu cần chuẩn hoá.
