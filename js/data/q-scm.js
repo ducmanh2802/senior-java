@@ -28,7 +28,7 @@ dlv -> bill[Invoice: hoá đơn]
 | GRN (Goods Receipt Note) | thủ kho | đã nhận thực tế bao nhiêu | **tăng on-hand** (+qty) |
 | SO (Sales Order) | bán hàng | khách cam kết mua | tăng **reserved** (giữ hàng) |
 | DO (Delivery Order) | kho | đã soạn và giao bao nhiêu | **giảm on-hand** (-qty), giảm reserved |
-| Invoice | kế toán | thu tiền theo số đã giao | không đổi tồn, ghi doanh thu |
+| Invoice | kế toán | đề nghị thanh toán theo số đã giao | không đổi tồn, ghi doanh thu |
 
 Vì sao tách SO và DO: khách đặt 100 nhưng kho chỉ giao được 60 hôm nay (giao một phần), nên "đã đặt" và "đã giao" là hai con số khác nhau. Tương tự PO 500 nhưng GRN chỉ 480 vì thiếu hàng.
 
@@ -86,7 +86,7 @@ Công ty hư cấu **Minh Phát Distribution** có 3 kho, 8.000 SKU. Báo cáo "
 | Tình huống | Xử lý nghiệp vụ | Dữ liệu |
 |---|---|---|
 | Nhận thiếu (480/500) | GRN 480, PO sang PARTIAL | còn 20 on-order hoặc đóng PO nếu nhà cung cấp huỷ |
-| Nhận thừa (520/500) | nhận trong dung sai (vd 2%), vượt thì từ chối phần thừa | cờ over-receipt, cần duyệt |
+| Nhận thừa (520/500, +4%) | dung sai ví dụ 2%: nhận tối đa 510, 10 cái vượt thì trả lại hoặc chờ phòng mua duyệt | cờ over-receipt, cần duyệt |
 | QC lỗi 15 cái | chuyển sang trạng thái BLOCKED | movement QC_BLOCK, sau đó RTV (return to vendor) |
 | Sai mã hàng | không nhập, lập biên bản | không tạo movement |
 
@@ -181,7 +181,7 @@ FROM (
 WHERE cum_before < :need          -- dừng khi đã đủ
 ORDER BY expiry_date, lot_no;
 ~~~
-Ví dụ: lô A hạn 10/01 còn 120, lô B hạn 25/01 còn 150, lô C hạn 02/02 còn 200. cum_before lần lượt 0, 120, 270, nên lấy A 120, B 150, C 30. Thêm {{lot_no}} vào ORDER BY để thứ tự **xác định** khi hai lô cùng hạn; thiếu nó thì mỗi lần chạy có thể chọn khác nhau.
+Ví dụ chạy ngày 20/12/2026 (hạn tối thiểu 19/01/2027, nên một lô hạn 10/01/2027 nếu có sẽ bị loại ngay ở WHERE): lô A hạn 25/01/2027 còn 120, lô B hạn 10/02/2027 còn 150, lô C hạn 25/02/2027 còn 200. cum_before lần lượt 0, 120, 270, nên lấy A 120, B 150, C 30. Thêm {{lot_no}} vào ORDER BY để thứ tự **xác định** khi hai lô cùng hạn; thiếu nó thì mỗi lần chạy có thể chọn khác nhau.
 
 ~~~text
 # Cùng logic bằng Polars (một SKU, một kho)
@@ -226,7 +226,7 @@ Công ty hư cấu **Sữa Đồng Xanh** soạn hàng theo FIFO ngày nhập. M
 | Reserved | tổng qty các dòng đơn đã giữ chưa xuất | bán hàng |
 | Blocked | hàng QC lỗi, hư hỏng, chờ trả | QA |
 | Available | on-hand - reserved - blocked | màn hình bán hàng |
-| In-transit | đã xuất kho A, chưa nhận ở kho B (chuyển kho) hoặc nhà cung cấp đã giao | điều phối |
+| In-transit | đã xuất kho A, chưa nhận ở kho B (chuyển kho) hoặc nhà cung cấp đã gửi hàng nhưng kho chưa nhận | điều phối |
 | On-order | PO đặt nhưng chưa nhận | mua hàng |
 | ATP theo ngày d | available + nhận dự kiến đến d - cam kết đến d | hứa ngày giao |
 
@@ -301,9 +301,9 @@ Cả hai: COGS + tồn cuối = 21.200.000. Khác biệt chỉ là **phân bổ*
 | Tồn cuối kỳ | sát giá trung bình | sát giá mua gần nhất |
 | Dữ liệu cần | số lượng + giá trị tồn hiện tại | từng lớp (layer) lô còn lại |
 | Độ phức tạp | thấp | cao: phải theo dõi layer |
-| Nhạy với thứ tự giao dịch | có: nhập trước hay xuất trước trong ngày đổi giá | có |
+| Nhạy với thứ tự giao dịch | có: nhập trước hay xuất trước trong ngày đổi giá | ít: tổng giá vốn kỳ không đổi (khi tồn không âm), chỉ đổi giá vốn gán cho từng lần xuất |
 
-Chuẩn mực kế toán Việt Nam (Thông tư 200) và IFRS cho phép bình quân và FIFO; IFRS **không** cho phép LIFO. Chọn phương pháp là quyết định của kế toán, dev chỉ phải tính đúng và nhất quán.
+Chế độ kế toán doanh nghiệp Việt Nam (Thông tư 99/2025/TT-BTC, thay Thông tư 200/2014/TT-BTC từ 01/01/2026) và IFRS đều cho phép bình quân gia quyền và FIFO; IFRS **không** cho phép LIFO. Chọn phương pháp là quyết định của kế toán, dev chỉ phải tính đúng và nhất quán.
 
 ### Vì sao thứ tự giao dịch quan trọng
 Giá bình quân tính lại tại **mỗi lần nhập**, nên lần xuất phải dùng giá tại đúng thời điểm xuất. Nếu trong ngày xuất 50 cái lúc 9:00 rồi nhập lúc 14:00, xuất lúc 9:00 phải dùng giá cũ. Gom theo ngày rồi tính một giá là sai. Đây là lý do logic này trên Oracle thường viết bằng PL/SQL vòng lặp theo thứ tự movement.
@@ -373,7 +373,7 @@ conf -> canc: nhả reserved
 |---|---|---|---|
 | NEW → CONFIRMED | 0 | +qty | giữ hàng, có hạn giữ |
 | CONFIRMED → CANCELLED | 0 | -qty | nhả hàng |
-| PICKING → SHIPPED (60/100) | -60 | -60 | giao một phần, còn giữ 40 |
+| PICKING → PARTIALLY_SHIPPED (60/100) | -60 | -60 | giao một phần, còn giữ 40 |
 | DELIVERED → RETURNED (5) | +5 | 0 | vào khu chờ QC, chưa available |
 
 Vì sao cần hạn giữ hàng: đơn online chưa thanh toán giữ hàng mãi sẽ "khoá" tồn; job định kỳ nhả reserved cho đơn quá 30 phút chưa thanh toán.
@@ -451,7 +451,7 @@ Công ty hư cấu **Nam Sơn Mart** chạy flash sale 500 nồi chiên. Code c�
 Bán trung bình 100 cái/ngày, σ ngày 40, LT 9 ngày, mức phục vụ 95% (z = 1,65):
 - Safety stock = 1,65 x 40 x căn 9 = 1,65 x 40 x 3 = **198**
 - ROP = 100 x 9 + 198 = **1.098**
-- D = 12.000 cái/năm (giả sử tính theo năm cho dễ), S = 500.000 đồng/lần, H = 12.000 đồng/cái/năm: EOQ = căn(2 x 12.000 x 500.000 / 12.000) = căn(1.000.000) = **1.000 cái**
+- D = 100 x 365 = 36.500 cái/năm, S = 500.000 đồng/lần, H = 36.500 đồng/cái/năm (vd 25% của giá vốn 146.000): EOQ = căn(2 x 36.500 x 500.000 / 36.500) = căn(1.000.000) = **1.000 cái**
 
 | Mức phục vụ | z | Safety stock (σ=40, LT=9) |
 |---|---|---|
@@ -547,8 +547,9 @@ Lệch hiếm khi ngẫu nhiên. Các nguyên nhân phổ biến và dấu hiệ
 ~~~text
 # Polars: tìm cặp SKU lệch bù nhau cùng kệ cùng tuần (dấu hiệu soạn nhầm)
 import polars as pl
-v = counts.filter(pl.col("variance_qty") != 0).with_columns(pl.col("count_date").dt.week().alias("wk"))
-pairs = (v.join(v, on=["warehouse_id", "rack", "wk"], suffix="_b")
+# dt.week() là tuần ISO nên phải đi cùng dt.iso_year(): ngày 30/12/2024 thuộc tuần 1 của năm ISO 2025
+v = counts.filter(pl.col("variance_qty") != 0).with_columns(pl.col("count_date").dt.iso_year().alias("yr"), pl.col("count_date").dt.week().alias("wk"))
+pairs = (v.join(v, on=["warehouse_id", "rack", "yr", "wk"], suffix="_b")
           .filter((pl.col("sku_id") < pl.col("sku_id_b")) &
                   (pl.col("variance_qty") + pl.col("variance_qty_b") == 0)))
 ~~~
@@ -601,7 +602,7 @@ WITH line_stat AS (
   JOIN order_lines ol ON ol.order_id = o.order_id
   LEFT JOIN deliveries d ON d.order_id = ol.order_id AND d.sku_id = ol.sku_id
   WHERE o.promised_date >= DATE '2026-11-01' AND o.promised_date < DATE '2026-12-01'
-    AND o.status <> 'CANCELLED'                  -- huỷ bởi khách không tính
+    AND o.status <> 'CANCELLED'                  -- CANCELLED chỉ gồm đơn khách huỷ; huỷ do hết hàng có trạng thái riêng, vẫn tính
   GROUP BY ol.order_id, ol.sku_id, ol.qty, ol.shipped_qty, o.promised_date
 )
 SELECT SUM(LEAST(NVL(shipped_qty, 0), qty)) / SUM(qty)          AS fill_rate_qty,
