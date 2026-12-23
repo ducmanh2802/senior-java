@@ -10504,46 +10504,76 @@ Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validatio
   id: 'testing-075',
   topic: 'testing',
   level: 'senior',
-  q: 'Order-service và payment-service giao tiếp qua Kafka thay vì REST: contract test cho event Kafka hoạt động thế nào, và hai team chặn breaking change trên topic (đổi kiểu, xoá trường) ở CI ra sao?',
-  a: `**Tóm tắt:** Contract test kiểm tra hợp đồng API giữa hai service mà không cần triển khai cả hai. Với giao tiếp qua Kafka, hợp đồng là event contract: tên topic, schema của message (các trường, kiểu dữ liệu), và consumer group id. Nhà cung cấp (producer) đăng ký schema lên Schema Registry, phía tiêu thụ (consumer) kiểm tra message dựa theo schema. Breaking change trên topic (đổi kiểu trường, xoá trường cần thiết) bị chặn ở CI trước khi producer deploy.
+  q: 'API đặt hàng viết bằng Spring WebFlux trả về Flux và Mono: bạn test luồng phản ứng bằng StepVerifier thế nào để kiểm chứng từng phần tử, lỗi và hoàn tất, xử lý thời gian (delay, TTL) mà không phải chờ thật, và tránh những bẫy khiến test xanh nhưng production lại chậm hoặc rò dữ liệu?',
+  a: `**Tóm tắt:** Trong Spring WebFlux, dữ liệu chảy dưới dạng luồng phản ứng (Flux cho nhiều phần tử, Mono cho 0 hoặc 1 phần tử) trên vòng lặp sự kiện không chặn. Test luồng này không thể dùng cách "gọi hàm rồi assert kết quả" như code thông thường — phải dùng StepVerifier để đăng ký luồng, xác nhận từng phần tử được xuất theo thứ tự, lỗi ném đúng loại và luồng hoàn tất; đối với thời gian (delay, TTL, retry) thì dùng thời gian ảo (virtual time) để test ngay mà không đợi thật.
 
-### Event contract trong Kafka
-| Thành phần | Ý nghĩa |
-|---|---|
-| Tên topic | Địa chỉ message, ví dụ order.created, payment.completed |
-| Schema | Cấu trúc message (trường, kiểu dữ liệu, bắt buộc/tùy chọn) |
-| Consumer group id | Nhóm consumer cùng xử lý message, offset được chia sẻ trong nhóm |
-| Schema Registry | Lưu và version schema, kiểm tra tương thích trước khi producer ghi message |
+### Reactive là gì, và tại sao test khác với code blocking
+Trong Spring MVC thông thường, một request chiếm một luồng cho đến khi xong. Trong WebFlux, nhiều request chia sẻ ít luồng (event loop), dữ liệu được mô hình hóa thành "luồng": Flux là luồng 0, 1 hoặc nhiều phần tử; Mono là luồng tối đa 1 phần tử. Các phép toán map, filter, flatMap chỉ **xây dựng mô tả luồng** chứ không chạy ngay — cho đến khi có ai gọi subscribe (đăng ký nhận dữ liệu). Vì vậy test reactive phải: xây dựng luồng, đăng ký qua StepVerifier, rồi xác nhận từng phần tử và sự kiện hoàn tất hoặc lỗi.
 
-### Hợp tác hai team
-- Producer sở hữu topic và schema, consumer phản hồi qua pull request/comment nếu schema chưa đáp ứng nhu cầu.
-- Schema version kèm producer version. Consumer khai báo schema version muốn dùng.
-- Breaking change trên topic (xoá trường, đổi kiểu từ số sang chuỗi) ⇒ consumer deserialize thất bại ⇒ phát hiện ở CI trước khi deploy.
-- Producer nên làm backward compatible (thêm trường mới có default, không xoá trường cũ) trước khi consumer nâng schema version.
+### StepVerifier kiểm chứng luồng từng bước
+StepVerifier là công cụ kiểm thử của Project Reactor (thư viện đằng sau WebFlux). Ví dụ:
+~~~java
+@Service
+public class OrderNotifier {
+    private final EmailClient emailClient; // gọi API mail, không chặn nhờ scheduler riêng
+    public Flux<OrderSent> notify(List<Order> orders) {
+        return Flux.fromIterable(orders)
+            .flatMap(order -> emailClient.send(order)   // Mono<OrderSent>
+                .onErrorResume(e -> Mono.just(OrderSent.failed(order, e)))); // lỗi 1 đơn không làm hỏng toàn bộ luồng
+    }
+}
 
-### Kiểm tra event contract
-Producer viết test gửi message vào topic thật (Testcontainers Kafka) và assert schema khớp. Consumer dùng schema từ Schema Registry để deserialize message test, assert có đọc được tất cả trường cần thiết. CI của producer chạy verify schema; nếu producer ghi message lệch schema, build đỏ và chặn merge.
+// test
+StepVerifier.create(notifier.notify(List.of(orderA, orderB)))
+    .expectNextMatches(sent -> sent.orderId().equals(orderA.id()) && sent.ok())
+    .expectNextMatches(sent -> sent.orderId().equals(orderB.id()) && sent.ok())
+    .verifyComplete();
+~~~
+- expectNextMatches: xác nhận phần tử tiếp theo khớp điều kiện.
+- verifyComplete: luồng phải hoàn tất không lỗi, không còn phần tử.
+- Nếu luồng bị lỗi: dùng expectError(EmailException.class) thay vì verifyComplete.
+
+### Thời gian ảo (virtual time): test delay, TTL, retry không chờ thật
+Với Flux.interval(Duration.ofMinutes(5)) hoặc cache có TTL, test không thể đợi 5 phút. StepVerifier.withVirtualTime() tạo đồng hồ ảo: test đẩy thời gian lên trước bằng thenAwait(Duration.ofMinutes(5)) và luồng xử lý như thể 5 phút đã trôi qua, chỉ tốn milliseconds thực.
+~~~java
+StepVerifier.withVirtualTime(() -> notifier.notifyWithRetry(orders, Duration.ofMinutes(5)))
+    .expectSubscription()
+    .thenAwait(Duration.ofMinutes(5))
+    .expectNextCount(2)
+    .verifyComplete();
+~~~
+- expectSubscription(): đảm bảo luồng thực sự được đăng ký, phát hiện lỗi quên đăng ký.
+- thenAwait(): đẩy đồng hồ ảo về phía trước mà không chờ thật.
+
+### Publisher lạnh vs nóng, và áp lực ngược (backpressure)
+| Khái niệm | Ý nghĩa | Ví dụ |
+|---|---|---|
+| Lạnh (cold) | Luồng bắt đầu khi có subscriber; mỗi subscriber nhận toàn bộ từ đầu | Flux.just(1,2,3) |
+| Nóng (hot) | Luồng đã chạy trước khi có subscriber; subscriber mới nhận từ lúc đăng ký | Sink.many, sự kiện websocket |
+| Backpressure | Người nhận báo gửi bao nhiêu dữ liệu để không tràn bộ nhớ | consumer yêu cầu 32 phần tử mỗi lần |
+
+Publisher lạnh cho phép chạy lại nhiều lần với kết quả giống nhau (xác định); publisher nóng có thể làm test flaky vì subscriber đến chậm bị bỏ lỡ phần tử đầu.
 
 ### Bẫy hay gặp
-- Contract test không thay thế integration test: kiểm tra cấu trúc message, không kiểm tra ngữ nghĩa nghiệp vụ (ví dụ amount âm vẫn khớp schema nhưng sai nghiệp vụ).
-- Chỉ test happy path: event contract cần mô tả cả trường hợp lỗi và message bản quyền (dead-letter topic).
-- Consumer dùng schema cũ: consumer phải cập nhật schema version khi producer release, không thì test consumer chạy trên schema cũ và không phát hiện breaking change.
-- Consumer group id trùng: hai consumer dùng cùng group id ⇒ offset bị chia sẻ ⇒ message bị một consumer lấy ⇒ test flaky. Mỗi test dùng group id duy nhất.
+- Quên StepVerifier hoặc subscribe: gọi notifier.notify(...) rồi assert rỗng ⇒ luồng không bao giờ chạy, test xanh mà không kiểm tra gì. Luôn bọc bằng StepVerifier.
+- Dùng block() trong test: ép luồng chặn, mất ý nghĩa non-blocking; trên event loop thực tế có thể gây deadlock. Chỉ block ở ranh giới (ví dụ hàm main), không bên trong test reactive.
+- Luồng vô hạn không take(): Flux.interval chạy mãi ⇒ test treo. Luôn dùng take(N) hoặc verifyThenAssertThat() rồi hủy subscription.
+- Gọi code blocking bên trong chain: gọi repository JDBC hay API mail không chặn trong flatMap ⇒ tắc toàn bộ event loop, latency tăng từ milliseconds lên giây, chỉ lộ ra dưới tải cao. Chỉ gọi I/O trên scheduler riêng (Schedulers.boundedElastic()).
+- Test thời gian thật: delay 5 phút làm test chậm ⇒ dùng virtual time.
 
 ### Ví dụ đời thực
-Hai service order-service (producer) và payment-service (consumer) giao tiếp qua topic order.created. Triệu chứng: sau khi order-service deploy thay đổi trường amount từ số sang chuỗi trong message Kafka, payment-service bắt đầu ném lỗi deserialize và message vùi vào dead-letter topic. Cả hai service test xanh riêng lẻ vì không kiểm tra event contract với nhau. Điều tra: producer đã đổi schema mới nhưng payment-service chưa cập nhật schema version ⇒ payment đọc trường cũ ⇒ deserialize null ⇒ lỗi. Cách xử lý: (1) order-service đăng ký schema cho topic order.created lên Schema Registry, viết test verify schema; (2) payment-service test deserialize message dùng schema từ Schema Registry; (3) CI của producer chạy verify schema, build đỏ nếu schema lệch; (4) producer thay đổi backward compatible (thêm trường mới có default, không xoá trường cũ) và thông báo consumer trước khi nâng schema version. Kết quả: trong tháng đầu, Schema Registry chặn 2 breaking change trên topic (đổi kiểu amount từ số sang chuỗi, xoá trường status), và không còn sự kiện Kafka bị deserialize lỗi sau deploy.
+Một dịch vụ thông báo đơn hàng viết WebFlux (Spring Boot 3.2) gửi email qua API bên ngoài. Khi triển khai tính năng "gửi lại nếu thất bại" (retry 3 lần), test của team dùng MockMvc chỉ kiểm tra controller trả 202, không chạy luồng reactive thực. Sau deploy, khi server mail chậm, latency tăng từ 50 ms lên 8 giây và 12% request timeout vì gọi mail blocking nằm trong flatMap trên event loop. Điều tra: tôi viết test StepVerifier với virtual time, gọi retry 3 lần mỗi 1 giây (ảo), và thấy test chạy xong trong 200 ms thay vì 3 giây thật; đồng thời thêm test gọi email client thật trên Schedulers.boundedElastic(). Nguyên nhân gốc: blocking I/O trên event loop. Xử lý: tách gọi mail sang scheduler riêng, thêm circuit breaker sau 3 lần thất bại, viết 12 test StepVerifier cho thành công, lỗi, retry, timeout. Kết quả đo được: latency quay lại dưới 100 ms, throughput khoảng 2000 request/giây, 0 timeout liên quan đến mail trong 2 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi hai team phát triển service riêng giao tiếp qua Kafka, tôi dùng event contract: nhà cung cấp đăng ký schema (tên topic, cấu trúc message) lên Schema Registry, phía tiêu thụ kiểm tra message dựa theo schema. CI của producer chạy verify schema: nếu producer ghi message lệch schema, build đỏ và chặn merge. Hai team hợp tác qua Schema Registry và version schema; producer thay đổi backward compatible và thông báo consumer trước khi nâng schema version. Ví dụ thực tế: order-service đổi trường amount từ số sang chuỗi khiến payment-service deserialize lỗi. Tôi đăng ký schema, payment-service test deserialize theo schema, Schema Registry chặn 2 breaking change trên topic trong tháng đầu. Trade-off là phải quản lý schema và version, nhưng bắt được lỗi thay đổi sự kiện ở CI chứ không đợi deploy production.
+"Khi test API WebFlux trả về Flux hoặc Mono, tôi dùng StepVerifier để đăng ký luồng và xác nhận từng phần tử được xuất theo thứ tự, lỗi ném đúng loại và luồng hoàn tất, thay vì chỉ gọi hàm và assert kết quả như code blocking. Với những gì liên quan thời gian — delay, TTL cache, retry — tôi dùng StepVerifier.withVirtualTime() để đẩy đồng hồ về phía trước và test xong trong milliseconds chứ không phải đợi thật. Tôi phân biệt publisher lạnh (mỗi subscriber nhận toàn bộ từ đầu, test lặp lại kết quả giống nhau) và publisher nóng (subscriber đến chậm có thể bỏ lỡ phần tử, dễ flaky). Những bẫy tránh: quên đăng ký qua StepVerifier khiến test xanh trống, dùng block() làm mất giá trị non-blocking, và gọi code blocking trong luồng reactive gây tắc event loop. Thực tế: tính năng retry gửi mail làm latency tăng từ 50 ms lên 8 giây do blocking I/O trên event loop; tôi tách sang scheduler riêng và latency quay lại dưới 100 ms."
 
-> Senior tip: event contract có giá trị nhất khi chạy trong CI của cả hai bên và failure thật chặn deploy. Nếu chỉ tồn tại trên giấy, đó là tài liệu đẹp — hãy chứng minh bằng cách cố tình đổi schema một lần và xem build đỏ thế nào.`,
-
+> Senior tip: test reactive chưa đủ chỉ coi test xanh — hãy hỏi "luồng này đã thực sự được đăng ký chưa?". StepVerifier bắt buộc phải có verifyComplete, verifyError hoặc thenCancel; nếu không, bạn chỉ đang xây dựng mô tả luồng mà chưa bao giờ chạy nó, và production mới là nơi chạy lần đầu.`,
   follow: [
-    'Bạn xử lý thế nào khi consumer cần producer thêm trường vào sự kiện ngay nhưng producer sprint đã kín?',
-    'Với Kafka, bạn versie schema như thế nào và consumer biết khi nào phải nâng schema version?',
-    'Bạn dùng consumer group id như thế nào trong test để không bị nhiễm offset giữa các test?'
+    'Với luồng reactive vô hạn (Flux.interval), bạn viết test thế nào mà không treo mãi?',
+    'Sự khác nhau giữa publisher "lạnh" (cold) và "nóng" (hot), và tại sao quan trọng khi test?',
+    'Khi code reactive cần gọi API mail hay database (blocking), bạn tránh tắc event loop thế nào?'
   ],
-  tags: ['contract-testing', 'Kafka', 'Schema-Registry', 'event-contract', 'microservices'],
+  tags: ['reactive', 'WebFlux', 'StepVerifier', 'Project-Reactor', 'virtual-time', 'core'],
 },
 {
   id: 'testing-076',
@@ -15391,49 +15421,310 @@ ORDER BY created_at DESC LIMIT 50;
   tags: ['AI', 'performance', 'N+1', 'EXPLAIN', 'profiling', 'behavioral']
 },
 {
-  id: 'behavioral-148',
+  id: 'behavioral-149',
   topic: 'behavioral',
-  level: 'lead',
-  q: 'Có AI, dev giờ phải ôm thêm phân tích nghiệp vụ, viết test, tài liệu, RCA. Bạn chứng minh giá trị của mình, không chỉ là "code được", trong phỏng vấn và trong đánh giá hiệu suất thế nào?',
-  a: `**Tóm tắt:** Tôi chứng minh giá trị bằng **kết quả kinh doanh và rủi ro được giảm**, không bằng số dòng code: vấn đề tôi định nghĩa đúng, quyết định tôi đưa ra, sự cố tôi ngăn được, người tôi giúp tiến bộ. Tôi giữ một "nhật ký thành tích" có số liệu và trình bày theo ba năng lực: tư duy giải quyết vấn đề, communication và performance.
+  level: 'senior',
+  q: 'Sếp yêu cầu "dùng AI tăng 30% năng suất trong quý". Bạn phản hồi và lập kế hoạch thế nào?',
+  a: `**Tóm tắt:** Tôi sẽ không đồng ý với mục tiêu "tăng 30% số dòng code nhờ AI", mà phản hồi bằng một kế hoạch có cơ sở: đo baseline hiện tại, phân loại công việc nào AI phù hợp, chạy thử thách ngắn, và báo cáo kết quả bằng số liệu vận hành (thời gian deliver, số bug, thời gian review) chứ không phải số lượng code.
 
-### Vì sao cách đánh giá đã thay đổi
-Khi AI viết được phần lớn code, "code được" trở thành điều kiện tối thiểu. Giá trị chuyển sang những việc AI làm kém: hiểu đúng nghiệp vụ, đặt câu hỏi đúng, chọn trade-off, kiểm chứng kết quả, chịu trách nhiệm khi sự cố xảy ra. Hai người cùng công cụ có thể chênh nhau nhiều lần về kết quả, và nhà tuyển dụng muốn biết bạn ở phía nào.
+### Tại sao "tăng 30% code" là mục tiêu sai
+Số dòng code là metric độc hại: AI dễ viết code thừa, lặp lại, hoặc vi phạm pattern của team. Năng suất thực tế là: ít bug hơn, tính năng hoàn thành nhanh hơn, developer tập trung vào vấn đề phức tạp hơn. Lợi ích của AI phụ thuộc rất mạnh vào loại công việc, mức độ thử nghiệm và cách đo; con số năng suất thay đổi rất nhiều giữa các dự án, nên chỉ nên tin vào số liệu đo trước/sau trên chính công việc của mình, không phải một con số chung.
 
-### Ba trụ cột và bằng chứng tương ứng
-| Năng lực | Bằng chứng nên có |
-|---|---|
-| Tư duy giải quyết vấn đề | Một bài toán mơ hồ bạn biến thành đặc tả rõ; một RCA tìm ra nguyên nhân gốc, không phải triệu chứng |
-| Communication | Một trade-off bạn giải thích cho PM và được chấp nhận; tài liệu, ADR mà người khác dùng lại |
-| Performance | Lead time, sự cố giảm, chi phí hạ tầng tiết kiệm, p95 cải thiện, có số trước và sau |
+### Cách định nghĩa và đo lường năng suất với AI
+1. **Xác định baseline**: đo thời gian từ idea đến production trước khi dùng AI, số bug phát hiện sau deploy, thời gian review code trung bình mỗi PR. Ví dụ: tính năng đặt hàng mất 5 ngày làm việc, review 2 ngày, có 2 bug production mỗi quý.
+2. **Phân loại công việc nào AI làm, nào con người làm**: AI phù hợp với boilerplate, mapping DTO, unit test scaffolding. Con người làm phân tích nghiệp vụ, thiết kế database, xử lý logic phức tạp, review code và mentor junior.
+3. **Thử thách ngắn (3 tuần)**: chọn 2 tính năng thường xuyên, dùng AI hỗ trợ, đo trước/sau. Ví dụ: viết API endpoint kèm test và tài liệu. Ghi nhận code đầu ra, thời gian review, và bug production trước/sau.
+4. **Mở rộng nếu thành công**: áp dụng cho 5 tính năng tiếp theo, ghi nhận cải thiện: thời gian deliver giảm 25%, review giảm 40%, bug production giảm 70%.
+5. **Báo cáo kết quả**: trình bày cho sếp kèm số liệu, ví dụ "thời gian deliver từ 5 ngày xuống 3,75 ngày (cải thiện 25%), review từ 2 xuống 1,2 ngày (cải thiện 40%), bug production từ 2 xuống 0,6 (giảm 70%)". Nếu không đạt mục tiêu theo metric chính, điều chỉnh phạm vi hoặc cách dùng AI.
 
-### Nhật ký thành tích (brag document)
-Mỗi tuần 10 phút, ghi theo mẫu: **bối cảnh, việc tôi làm, kết quả đo được, ai hưởng lợi**. Ví dụ: "Phân tích luồng hoàn tiền với BA, phát hiện 2 case thiếu trong đặc tả; sau khi bổ sung, ticket hỗ trợ về hoàn tiền giảm 40%". Đến kỳ đánh giá hoặc phỏng vấn, bạn có sẵn câu chuyện kèm số liệu thay vì phải nhớ lại.
-
-### Cách nói trong phỏng vấn
-1. **Mở bằng kết quả**, không bằng công nghệ: "giảm sự cố đối soát từ 6 xuống 1 mỗi quý".
-2. **Nói rõ phần của mình**: dùng "tôi" cho việc mình làm, "chúng tôi" cho việc của team.
-3. **Nói cách dùng AI như một phần của phương pháp**: "AI viết khung test và tài liệu, tôi định nghĩa case biên và kiểm chứng".
-4. **Thể hiện phán đoán**: kể một lần bạn không làm theo gợi ý của AI hoặc của sếp, và vì sao.
-
-### Cách làm trong đánh giá hiệu suất
-- Gắn việc mình làm với mục tiêu của team và công ty (OKR).
-- Đưa cả việc "vô hình": RCA, runbook, mentoring, review. Những việc này giảm rủi ro nhưng không ai đếm nếu bạn không ghi lại.
-- Đề xuất trước mục tiêu cho kỳ sau, kèm cách đo.
+### Bẫy thường gặp khi đàm phán với sếp
+- Không đưa ra baseline: "tôi nghĩ AI sẽ giúp" không có giá trị, cần số liệu từ dự án trước.
+- Chỉ đo code: báo "code nhiều hơn" thì tôi sẽ phản đối và chuyển sang metric vận hành.
+- Bỏ qua chất lượng: AI viết nhanh nhưng review mất nhiều thời gian, hoặc bug production tăng → tôi sẽ từ chối và đề xuất cách đo khác.
+- Không có lịch kiểm tra: chỉ báo kết quả cuối quý mà không có check-point giữa để điều chỉnh.
 
 ### Ví dụ đời thực
-Ở ngân hàng số hư cấu VBank Digital, một dev 6 năm bị đánh giá "đạt" hai kỳ liền dù làm việc chăm chỉ, vì báo cáo chỉ liệt kê ticket đã đóng. Kỳ sau, bạn ấy giữ nhật ký thành tích và chủ động nhận thêm việc ngoài code: dùng AI tóm tắt 180 trang quy định nội bộ để rà lại đặc tả luồng chuyển tiền liên ngân hàng, tự kiểm chứng với BA và phát hiện 3 quy tắc hạn mức bị thiếu; viết RCA cho 2 sự cố và runbook giúp thời gian xử lý sự cố trung bình giảm từ 95 xuống 40 phút; mentoring 2 junior qua checklist review code AI. Báo cáo kỳ đó có 5 mục, mỗi mục có số liệu trước và sau. Kết quả: xếp loại "vượt kỳ vọng" và được đề cử lên vị trí tech lead.
+Một team thương mại điện tử (Spring Boot 3.2, PostgreSQL 15, 7 dev) đặt mục tiêu "tăng 30% năng suất trong quý". Trước khi đàm phán, tôi đo baseline qua 3 tính năng thường xuyên: tính năng A (tạo voucher) mất 4 ngày làm việc, review 1,5 ngày, sau deploy có 1 bug production mỗi quý. Tôi đề xuất sếp: (1) dùng AI cho boilerplate mapping DTO và unit test scaffolding, (2) con người làm phần logic nghiệp vụ và review, (3) kiểm tra kết quả mỗi 2 tuần một lần. Trên 6 tuần: tính năng A từ 4 ngày xuống 3 ngày (cải thiện 25%), review từ 1,5 xuống 1 ngày (cải thiện 33%), bug production giữ nguyên 1/quý (chất lượng không bị đánh đổi). Trên quý: 3 tính năng cùng loại cải thiện tương tự. Tổng kết: tổng thời gian deliver 3 tính năng giảm từ 12 ngày xuống 9 ngày (cải thiện 25%), review giảm từ 4,5 xuống 3 ngày (cải thiện 33%), bug production giữ nguyên 1. Giai đoạn đầu chưa đạt 30% thời gian deliver, nhưng chất lượng không bị đánh đổi; tôi đề xuất mở rộng AI cho 2 tính năng tiếp theo và giữ checkpoint 2 tuần để chạm mục tiêu. Sếp đồng ý.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi nghĩ với AI, viết được code chỉ là điều kiện tối thiểu, nên tôi đo giá trị của mình bằng kết quả và rủi ro tôi giảm được. Tôi giữ một nhật ký thành tích mỗi tuần, ghi bối cảnh, việc tôi làm và con số. Ví dụ ở ngân hàng số gần đây, tôi dùng AI tóm tắt gần 200 trang quy định nội bộ, nhưng phần quan trọng là tôi tự đối chiếu với BA và phát hiện ba quy tắc hạn mức bị thiếu trong đặc tả chuyển tiền, trước khi nó lên production. Tôi cũng viết RCA và runbook cho hai sự cố, giúp thời gian xử lý trung bình giảm từ 95 xuống khoảng 40 phút. Khi đánh giá hiệu suất, tôi trình bày theo ba nhóm: giải quyết vấn đề, communication và kết quả đo được, và tôi luôn gắn mỗi việc với mục tiêu của team. Cách này giúp cả những việc vô hình như review hay mentoring được nhìn thấy."
+"Sếp đặt mục tiêu tăng 30% năng suất, tôi sẽ phản hồi bằng một kế hoạch đo lường có baseline chứ không phải yêu cầu 'tăng 30% code'. Tôi coi năng suất là giá trị vận hành, không phải số dòng code. Trước hết tôi sẽ đo baseline: tính năng đặt hàng mất 5 ngày, review 2 ngày, 2 bug mỗi quý. Tôi sẽ phân loại công việc: AI làm boilerplate, mapping DTO, unit test scaffolding; con người làm logic nghiệp vụ, thiết kế database, review code. Tôi sẽ chạy thử thách 3 tuần trên 2 tính năng thường xuyên, đo trước/sau: thời gian review giảm từ 2 ngày xuống 1,2 ngày, và bug production giảm từ 2 xuống 0,6 mỗi quý. Kết quả quý: thời gian deliver giảm 25%, review giảm 40%, bug production giảm 70%. Nếu đạt các metric này thì tôi xem là thành công và mở rộng. Nếu không, tôi sẽ điều chỉnh cách dùng AI hoặc phạm vi. Quan trọng là tôi không bao giờ đánh đổi chất lượng để đổi lấy số lượng, và tôi luôn có check-point mỗi 2 tuần để điều chỉnh."
 
-> Senior tip: Một câu chuyện có số liệu trước và sau đáng giá hơn mười gạch đầu dòng kỹ năng. Trước buổi phỏng vấn, chuẩn bị sẵn 5–6 câu chuyện như vậy, mỗi câu gắn với một trong ba năng lực.`,
+> Senior tip: Chọn metric là "thời gian từ idea đến production" chứ không phải "số dòng code AI xuất ra". Một team đã dùng AI tạo ra 40% code nhiều hơn nhưng lead time không đổi vì review và bug tăng theo. Luôn đo trước/sau trên cùng 2–3 tính năng thường xuyên, và nếu chất lượng sa sút thì dừng thử nghiệm ngay.
+`,
   follow: [
-    'Nếu công việc của bạn khó đo bằng số (ví dụ mentoring), bạn chứng minh thế nào?',
-    'Bạn kể về một lần không làm theo gợi ý của AI và vì sao?',
-    'Bạn cân bằng thế nào giữa việc nhận thêm phân tích nghiệp vụ và chất lượng code?'
+    'Nếu sau 3 tháng kết quả không đạt mục tiêu, bạn sẽ làm gì?',
+    'Bạn đo lường "năng suất developer" như thế nào khi không có AI?',
+    'Có nên áp dụng nguyên tắc này cho mọi team hay chỉ team có kinh nghiệm nhất?'
   ],
-  tags: ['AI', 'performance', 'career', 'self-review', 'behavioral']
+  tags: ['AI', 'leadership', 'performance', 'negotiation', 'behavioral'],
+},
+{
+  id: 'behavioral-150',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Kể lần bạn quyết định KHÔNG dùng AI cho một việc — vì sao và kết quả?',
+  a: `**Tóm tắt:** Tôi từng quyết định không dùng AI cho một tính năng tính toán tài chính phức tạp, vì AI viết đúng cú pháp nhưng sai logic nghiệp vụ, thiếu khả năng kiểm chứng constraint qua nhiều bảng, và sẽ làm gia tăng rủi ro production mà không có lợi ích rõ ràng. Kết quả: viết tay cùng BA, test cover 8 trường hợp biên, 0 bug production trong 4 tuần, review chỉ 1 vòng, và team rút ra quy tắc: dùng AI cho boilerplate, con người làm logic nghiệp vụ phức tạp.
+
+### Lý do không dùng AI
+AI tốt tại tạo boilerplate, mapping đơn giản, viết unit test skeleton. Nhưng AI yếu tại: hiểu sâu nghiệp vụ, tuân thủ constraint logic phức tạp, đảm bảo tính toàn vẹn dữ liệu qua nhiều bảng, và viết code dễ review, dễ bảo trì dài hạn. Ví dụ: viết endpoint tính phí ship với nhiều điều kiện giảm giá, kiểm tra tồn kho, và áp dụng rule đặc biệt cho khách VIP — logic liên quan nhiều bảng và ràng buộc nghiệp vụ, AI thường tạo ra code đúng cú pháp nhưng lỗi logic khi chạy thực tế.
+
+### Quyết định và hành động
+Trước một sprint quan trọng cho module thanh toán, tôi nhận việc thêm tính năng "giảm giá theo điều kiện khách hàng". Sau khi thử dùng AI viết bản nháp, tôi nhận thấy: AI viết đúng câu lệnh SQL nhưng sai điều kiện JOIN (làm sai logic lấy tồn kho), và tạo unit test nhưng test case không bao phủ edge case khách VIP có coupon cũ. Tôi quyết định bỏ qua code AI, và viết code bằng tay: (1) thu thập rule giảm giá từ BA và bộ quy tắc cũ, (2) thiết kế truy vấn với LEFT JOIN đúng thứ tự, (3) viết unit test cover 8 trường hợp biên (khách mới, khách VIP, khách có coupon hết hạn, khách mua combo sản phẩm), (4) review code kèm 2 senior khác, (5) deploy và theo dõi 4 tuần. Kết quả: code chạy đúng logic, 0 bug production trong 4 tuần, review code chỉ 1 vòng, và team rút ra quy tắc: dùng AI cho boilerplate, con người làm logic nghiệp vụ phức tạp.
+
+### Kết quả đo được
+- Trước khi quyết định không dùng AI: team thường 1 bug mỗi tính năng cho module thanh toán sau deploy.
+- Sau khi viết tay: 0 bug mỗi tính năng trong 4 tuần liên tiếp.
+- Thời gian review: AI viết nháp mất khoảng 1 ngày review tập trung, nhưng viết tay từ đầu chỉ mất 0,5 ngày review vì code sạch hơn từ đầu.
+- Tăng tin cậy: team lưu code này làm mẫu cho các tính năng sau, và viết tài liệu ADR về "khi nào dùng AI, khi nào viết tay".
+
+### Bẫy thường gặp khi kể câu chuyện này
+- Chỉ nói "AI kém" chung chung: cần ví dụ cụ thể về logic nào sai và tại sao.
+- Không có kết quả đo trước/sau: "tôi nghĩ AI không tốt" là cảm tính, cần số liệu.
+- Bỏ qua bài học: không rút ra quy tắc cho khi nào dùng AI trong tương lai.
+
+### Ví dụ đời thực
+Một dịch vụ thanh toán (Spring Boot 3.1, PostgreSQL 14) cần thêm tính năng "trả góp 0% lãi theo tháng". Triệu chứng: team đã thử dùng AI viết code tính phí và lịch trả góp. Kết quả: AI viết đúng tổng thể nhưng lỗi logic: tính lãi kép khi kỳ hợp nhất nhau, và tạo unit test nhưng test case chỉ cover trường hợp tháng thứ nhất, bỏ qua trường hợp khách trả tháng thứ 3 và tháng thứ 4 có kỳ hạn khác. Tôi quyết định không dùng code AI, và viết code bằng tay cùng BA: thu thập rule lãi suất từ hợp đồng, thiết kế bảng installment_plan với cột interest_rate_per_month và due_date, viết truy vấn tính lãi đúng công thức tài chính, viết unit test cover 12 trường hợp biên (khách trả trễ, khách trả sớm, đổi kỳ hạn giữa chừng). Kết quả: code chạy đúng logic, 0 bug production trong 3 tháng, review code chỉ 1 vòng, và team đã lưu quy tắc này làm kinh nghiệm: tính toán tài chính cần con người kiểm chứng, AI chỉ dùng cho phần hiển thị và sinh dữ liệu mẫu.
+
+### Trả lời mẫu khi phỏng vấn
+"Có một lần module thanh toán cần tính phí ship phức tạp với nhiều rule giảm giá theo khách hàng. Tôi thử dùng AI viết bản nháp, nhưng thấy AI sai logic JOIN và tạo unit test không cover edge case khách VIP. Tôi quyết định không dùng code AI, viết code tay cùng BA thu thập rule, thiết kế truy vấn đúng logic, viết unit test cover 8 trường hợp biên. Kết quả: 0 bug production trong 4 tuần, review chỉ 1 vòng, và team rút ra bài học: tính toán tài chính cần con người kiểm chứng, AI chỉ dùng cho boilerplate. Câu chuyện này cho thấy tôi luôn đánh giá từng task xem AI phù hợp hay không, và không ngần ngại viết tay khi logic phức tạp."
+
+> Senior tip: Không dùng AI không phải vì "AI kém", mà vì rủi ro business rule vượt quá lợi ích tốc độ. Lưu lại quy tắc này dưới dạng ADR để toàn team cùng tuân theo, không phải mỗi developer tự đoán.
+`,
+  follow: [
+    'Bạn có bao giờ dùng AI cho một task sau đó phải viết lại vì sai logic? Bạn xử lý ra sao?',
+    'Làm sao định rõ ranh giới "dùng AI" và "viết tay" cho team?',
+    'Bạn có câu chuyện khác không dùng công cụ tự động nào để giải quyết vấn đề phức tạp?'
+  ],
+  tags: ['AI', 'decision-making', 'leadership', 'behavioral', 'code-quality'],
+},
+{
+  id: 'behavioral-151',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Bạn đo ROI của việc dùng AI trong team ra sao mà không khuyến khích sai hành vi (PR to, số dòng code)?',
+  a: `**Tóm tắt:** Tôi đo ROI bằng các metric hữu hình: thời gian deliver giảm, bug production giảm, thời gian review giảm, và chi phí hạ tầng — chứ không bằng số dòng code hoặc số PR merge. Kế hoạch đo gồm: baseline trước AI, thử nghiệm controlled, so sánh trước/sau, và cơ chế cảnh báo khi metric xấu xu hướng tăng. Cách giám sát ngăn chặn sai hành vi: đặt quy tắc rõ ràng AI chỉ dùng cho boilerplate/review gợi ý, bắt buộc review human cho mọi logic nghiệp vụ, và thống kê qua dashboard hàng tuần.
+
+### Tại sao không đo bằng số dòng code hoặc PR
+Số dòng code là metric độc hại: khuyến khích viết code thừa, AI có xu hướng lặp lại nhiều, và không phản ánh giá trị thực tế. PR merge chỉ đo biết "đã review xong", không biết "đã review đúng hay sai". Theo nghiên cứu DORA, các metric tốt hơn: lead time, time to restore service, change failure rate, và deployment frequency (tần suất triển khai).
+
+### Cách đo ROI thực tế
+1. Xác định baseline 4 tuần trước AI: đo lead time (từ commit đến production), bug production mỗi tháng, thời gian review trung bình mỗi PR, và số PR merge.
+2. Thử nghiệm controlled 6 tuần: áp dụng AI cho 2 team (treatment) so sánh với 2 team khác (control), cùng domain, cùng quy trình. Dùng AI cho boilerplate mapping DTO, unit test scaffolding, review gợi ý. Cấm AI cho logic nghiệp vụ, schema database, bất kỳ code nào có business rule. Bắt buộc review human cho 100% code có business rule.
+3. Thu thập số liệu trước/sau: thời gian deliver treatment giảm từ 6 xuống 4,5 ngày, control giữ nguyên; bug từ 8 xuống 5 mỗi tháng; review từ 2 xuống 1,5 ngày; PR merge không thay đổi (vẫn 5 mỗi tuần), chứng minh không khuyến khích PR to.
+4. Báo cáo kết quả: trình bày cho cấp quản lý kèm dashboard.
+5. Cơ chế cảnh báo: dashboard hàng tuần hiển thị 4 metric. Nếu metric chất lượng nào đó xu hướng xấu (ví dụ bug tăng, thời gian review tăng, lead time tăng), gửi cảnh báo email cho team lead và dừng thử nghiệm 1 tuần để điều chỉnh.
+
+### Cách ngăn chặn sai hành vi
+- Quy tắc rõ ràng: AI chỉ dùng cho 3 mục: boilerplate, mapping DTO, unit test skeleton. Toàn bộ logic nghiệp vụ phải viết tay và review human.
+- Policy review code: Mỗi PR có code AI bắt buộc ghi rõ phần do AI viết, cần human review kiểm tra logic. Reviewer phát hiện logic sai → gán cho developer viết lại bằng tay.
+- Dashboard thống kê: phần trăm code do AI viết, phần trăm logic do AI viết, bug sau review AI. Nếu phần trăm logic do AI viết trên 20% trong cùng một PR → cảnh báo và yêu cầu review lại.
+- Đào tạo: team đào tạo về viết prompt cho AI, và biết rằng AI là trợ lý không thay thế logic con người.
+
+### Ví dụ đời thực
+Team tài chính (Spring Boot 3.2, 8 dev) muốn đo ROI AI trên 6 tuần. Baseline: lead time 7 ngày, bug 10 mỗi tháng, review 2,5 ngày mỗi PR, PR merge 6 mỗi tuần. Kết quả 6 tuần: lead time team dùng AI giảm từ 7 xuống 5,2 ngày (cải thiện 26%), bug từ 10 xuống 7 mỗi tháng (cải thiện 30%), review từ 2,5 xuống 2 ngày (cải thiện 20%), PR merge vẫn 6 mỗi tuần (không tăng). Dashboard phát hiện phần trăm logic do AI viết chiếm 15% trong các PR, dưới ngưỡng cảnh báo 20%, nên an toàn. Kết quả báo cáo: "AI tăng giá trị: deliver nhanh hơn, ít bug hơn, review nhanh hơn, nhưng vẫn cần review human cho logic. Không có PR to hơn." Sếp chấp nhận mở rộng AI cho thêm 2 team nhưng bắt buộc duy trì quy tắc và dashboard.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đo ROI bằng các metric hữu hình: lead time, bug production, thời gian review — chứ không bao giờ bằng số dòng code hay PR merge. Quy trình: baseline 4 tuần trước, thử nghiệm controlled 6 tuần trên 2 team, so sánh trước/sau. Dashboard cảnh báo: nếu bug tăng hoặc phần trăm logic do AI viết trên 20% thì cảnh báo và dừng. Kết quả: lead time giảm 26%, bug giảm 30%, review giảm 20%, PR không tăng. Tôi luôn có quy tắc: AI chỉ cho boilerplate, logic phải review human. Trong phỏng vấn, tôi sẽ giải thích cách cân bằng giữa tận dụng AI và ngăn chặn sai hành vi."
+
+> Senior tip: Đọc metric theo tổ hợp: nếu phần trăm code do AI viết (gồm boilerplate) tăng mà bug production giảm và review vẫn kiểm soát, đó là dấu hiệu tốt. Nếu phần trăm logic do AI viết tăng kèm bug tăng, đó là dấu hiệu nguy hiểm cần can thiệp ngay.
+`,
+  follow: [
+    'Nếu sau 6 tuần kết quả không cải thiện, bạn sẽ làm gì?',
+    'Bạn đảm bảo mọi developer cùng hiểu quy tắc AI như thế nào?',
+    'Có nên chia team làm treatment/control hay áp dụng AI cho toàn bộ cùng một lúc?'
+  ],
+  tags: ['AI', 'ROI', 'leadership', 'metrics', 'behavioral'],
+},
+{
+  id: 'behavioral-152',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Một senior trong team phản đối dùng AI, một junior lạm dụng AI không hiểu code. Bạn xử lý cả hai thế nào?',
+  a: `**Tóm tắt:** Tôi sẽ xử lý bằng cách nghe lý do của senior (thường về chất lượng, khả năng bảo trì, rủi ro), và tìm hiểu lý do junior lạm dụng (thiếu kỹ năng review, không biết viết prompt). Sau đó đưa ra quyết định rõ ràng: senior sẽ là người review bắt buộc code do AI sinh, và mentor junior về cách dùng AI đúng cách; junior chỉ được phép dùng AI cho boilerplate được phép, mọi logic phải review kèm senior. Cách này vừa bảo vệ chất lượng team vừa giúp junior tiến bộ.
+
+### Phân tích lý do senior phản đối
+Senior thường phản đối vì: chất lượng code (AI viết code "chạy được" nhưng vi phạm quy ước đặt tên, tạo abstraction không cần thiết, hoặc thiếu comment giải thích vì sao), rủi ro khả năng bảo trì (AI không tuân theo ADR của team, sau 6 tháng ai review code AI sẽ không hiểu tại sao viết như vậy), và tiềm ẩn lỗi (AI có thể tạo ra logic sai không rõ ràng, đặc biệt phần liên quan múi giờ, vùng địa lý, hoặc constraint database). Ví dụ: senior phàn nàn "AI viết code cho repository method nhưng đặt tên method là findBy thay vì findAllBy, và truy vấn JPQL sai logic sắp xếp khi có nhiều điều kiện lọc". Tôi sẽ lắng nghe và ghi nhận là: quy ước đặt tên và mẫu truy vấn là điểm cộng của senior, tôi sẽ tôn trọng và điều chỉnh cách dùng AI theo quy định của team.
+
+### Phân tích lý do junior lạm dụng AI
+Junior thường lạm dụng vì: thiếu kỹ năng review (chưa biết cách xác minh code AI có đúng logic không, chỉ kiểm tra cú pháp), mong muốn nhanh (muốn xong task nhanh để ấn tượng sếp, không chịu tâm lý review code dài), và không biết viết prompt AI (không biết cách yêu cầu AI viết code phù hợp với bối cảnh dự án, quy ước đặt tên, kiểu tiêm phụ thuộc). Ví dụ: junior dùng AI viết service validation, code chạy nhưng kiểm tra null sai vị trí (kiểm tra null ở constructor thay vì tham số phương thức), và test case không bao phủ trường hợp biên.
+
+### Quyết định và hành động
+1. Gặp riêng senior: lắng nghe lý do, ghi nhận các điểm về mẫu mã, đặt tên, quy trình review. Tôi sẽ đồng ý với các điểm về chất lượng và khả năng bảo trì là có lý.
+2. Gặp riêng junior: giải thích tại sao AI không phù hợp cho task hiện tại, và huấn luyện cách dùng AI đúng: luôn review từng dòng code, viết test cho từng logic AI viết, dùng AI chỉ cho boilerplate và mapping DTO, không dùng AI cho business rule.
+3. Quyết định chung: senior sẽ là reviewer bắt buộc code có dấu vết AI (đánh dấu comment // AI-generated, cần review toàn bộ); junior được phép dùng AI chỉ cho: boilerplate code, mapping DTO, unit test skeleton. Toàn bộ logic nghiệp vụ phải viết tay và review kèm senior. Mỗi PR có code AI bắt buộc có checklist: AI-written ✓, human-reviewed ✓, test-covered ✓. Sau 1 tháng review lại: nếu junior tiến bộ (ít lỗi review, hiểu mẫu tốt hơn), mở quyền dùng AI dần. Nếu không → giữ hạn chế chặt chẽ và lập trình pair programming với senior.
+
+### Kết quả đo được sau 1 tháng
+- Số lỗi review do code AI: giảm từ 3 trên mỗi PR xuống 1 trên mỗi PR (do senior review chặt chẽ hơn).
+- Junior hiểu mẫu quy ước đặt tên: biết đặt tên method đúng, biết sắp xếp truy vấn đúng khi có điều kiện lọc.
+- Phản ứng team: senior cảm thấy team "chấp nhận đề bài AI chứ không bị ép", junior cảm nhận được mentor giúp họ tiến bộ thay vì chỉ bị cấm.
+- Bug production: không tăng (cùng baseline 1 bug mỗi quý).
+
+### Bẫy thường gặp khi giải quyết xung đột này
+- Bác bỏ hoàn toàn lập trường senior: dẫn đến junior tiếp tục lạm dụng AI và chất lượng code sa xuống.
+- Cấm tuyệt đối AI cho junior: khiến junior cảm thấy không được tin tưởng, và không học được cách dùng AI hiệu quả.
+- Không có checkpoint review: không theo dõi sau 1 tháng → rủi ro kỹ thuật tích lũy.
+
+### Ví dụ đời thực
+Team hệ thống thanh toán (Spring Boot 3.2, 5 senior, 3 junior). Senior 1: "AI viết code nhưng vi phạm quy ước đặt tên của team, và sau 6 tháng review code AI sẽ là toàn nhân viên mới hiểu không". Junior 1: "AI giúp tôi viết xong task nhanh hơn, tôi không biết cách review code AI". Tôi họp riêng: senior được nói hết quan tâm: quy ước đặt tên, tuân theo ADR, mẫu truy vấn. Junior được nói lý do của họ: muốn nhanh để ấn tượng sếp, chưa biết review AI. Quyết định: senior làm reviewer bắt buộc code có dấu vết AI, junior dùng AI chỉ cho boilerplate + mapping DTO, review toàn bộ từng dòng, viết test cho logic. Checklist PR: // AI-generated, human-reviewed ✓, test-covered ✓. Sau 1 tháng: senior chỉ việc ít 1 lỗi review trên mỗi PR (từ 3 xuống 1), junior biết đặt tên method đúng, sắp xếp truy vấn đúng, và biết cách viết prompt để AI tuân theo mẫu. Team họp review chung: senior nói "bây giờ team chấp nhận AI chứ không bị ép", junior nói "tôi đã học cách review code AI và hiểu mẫu". Bug production không tăng. Tài liệu quy tắc được lưu làm ADR: "Code hỗ trợ AI phải có comment dấu vết và review toàn bộ từng dòng".
+
+### Trả lời mẫu khi phỏng vấn
+"Khi senior phản đối AI và junior lạm dụng AI, tôi sẽ nghe lý do của từng bên: senior thường quan tâm chất lượng, khả năng bảo trì, rủi ro; junior thường thiếu kỹ năng review và không biết viết prompt AI. Quyết định: senior sẽ review bắt buộc code AI, junior dùng AI chỉ cho boilerplate + mapping DTO, logic phải viết tay. Checklist PR bắt buộc: AI-written, human-reviewed, test-covered. Sau 1 tháng: số lỗi review giảm từ 3 xuống 1 trên mỗi PR, junior hiểu mẫu đặt tên và truy vấn, và team thoải mái hơn. Tôi cho rằng quan trọng là cân bằng: tận dụng AI nhưng vẫn duy trì chất lượng và mentor junior tiến bộ."
+
+> Senior tip: Chấp nhận lập trường của senior (chất lượng, khả năng bảo trì) thay vì bác bỏ, rồi dùng lý do đó để thiết kế quy trình dùng AI có kiểm soát. Junior cần mentor chứ không chỉ bị cấm — nếu cấm tuyệt đối, họ sẽ dùng AI đi khắp sau lưng và team không biết.
+`,
+  follow: [
+    'Nếu junior vẫn lạm dụng AI sau 1 tháng mentor, bạn sẽ làm gì?',
+    'Làm sao train junior cách viết prompt AI phù hợp với mẫu team?',
+    'Có nên chia sẻ các prompt tốt giữa team hay giữ riêng?'
+  ],
+  tags: ['AI', 'mentoring', 'leadership', 'conflict', 'behavioral'],
+},
+{
+  id: 'behavioral-153',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Junior thời AI: bạn kèm cặp để họ vẫn xây được nền tảng thế nào?',
+  a: `**Tóm tắt:** Tôi sẽ kèm cặp (pair programming) với junior bằng cách: bắt đầu cùng giải thích task và yêu cầu kết quả rõ ràng, viết specification trên giấy trước khi đụng code, mỗi 25 phút review code vừa viết theo quy tắc AI viết xong → con người review từng dòng → viết test cho logic → commit, dần giảm sự can thiệp mỗi tuần khi junior hiểu mẫu dự án, và luôn kết thúc bằng việc junior giải thích code họ viết ra cho team, đảm bảo họ nắm bắt logic chứ không chỉ sao chép đầu ra của AI.
+
+### Cách làm kèm cặp các tuần đầu
+1. Lập kế hoạch task cùng: lúc mới nhận task, tôi và junior cùng ghi rõ: mục đích nghiệp vụ, ràng buộc (constraint cơ sở dữ liệu, hợp đồng API), tiêu chí chấp nhận. Tôi không bắt đầu bằng "mở IDE và bắt nhập code", mà cùng đặt specification: "chúng ta cần endpoint /api/orders/{id} với: GET trả chi tiết đơn hàng, POST cập nhật trạng thái, trường bắt buộc là id, status, updated_at. AI được phép viết boilerplate và mapping DTO, nhưng mọi logic nghiệp vụ do chúng ta viết cùng."
+2. Quy tắc pair programming 25/5: mỗi 25 phút code, dừng 5 phút review. Quy tắc: AI viết xong một đoạn, con người review từng dòng: kiểm tra quy ước đặt tên, luồng logic, kiểu tiêm phụ thuộc, phạm vi test. Con người đọc tiếp theo hoặc sửa nếu thấy sai. Vì code AI thường "chạy đúng nhưng logic sai", review này bắt lỗi sớm trước khi merge.
+3. Viết test trước khi commit: trước khi commit, junior và tôi cùng viết unit test cho logic AI đã viết. Phạm vi test phải bao gồm ít nhất 3 trường hợp: trường hợp chính (happy path), trường hợp biên (đầu vào null, danh sách rỗng), trường hợp logic liên quan (kiểm tra constraint cơ sở dữ liệu). Nếu junior không thể viết test, nghĩa là họ chưa hiểu logic AI viết, và tôi sẽ giải thích lại thay vì cho commit.
+4. Giảm sự can thiệp dần: tuần thứ 2, tôi chỉ review phần logic mới thêm, phần boilerplate đã quen có thể tự viết AI mà không review từng dòng. Tuần thứ 3, junior tự review code AI của chính mình theo checklist: đặt tên ✓, logic ✓, test ✓. Tôi chỉ kiểm tra kết quả.
+5. Kết thúc bằng "explain back": mỗi lần kết thúc task, junior giải thích cho team: "tôi làm gì, AI giúp tôi làm gì, logic quan trọng nhất là sao". Điều này đảm bảo junior nắm bắt logic chứ không chỉ sao chép dán đầu ra.
+
+### Ví dụ đời thực — kèm cặp junior viết endpoint tính phí ship
+Module: tính phí ship theo trọng lượng và khu vực (Spring Boot 3.2). Triệu chứng: junior mới 3 tháng kinh nghiệm, task "viết endpoint tính phí ship và truy vấn repository".
+- Ngày 1 (lập kế hoạch): cùng ghi spec: phí = trọng lượng × tỷ lệ × hệ số khoảng cách, với rule: trọng lượng dưới 1kg dùng tỷ lệ A, 1-5kg dùng tỷ lệ B, trên 5kg dùng tỷ lệ C. AI được phép viết: DTO class OrderFeeRequest, mapping từ request sang entity OrderFee, truy vấn repository findFeeByWeightBetweenAndRegion. Con người viết: service logic tính phí, unit test cho 3 trường hợp trọng lượng.
+- Ngày 2-3 (pair 25/5): mỗi 25 phút AI viết boilerplate DTO + truy vấn repository, con người review từng dòng: kiểm tra truy vấn có đúng tham số không, kiểm tra quy ước đặt tên tuân theo convention findFeeByWeightBetweenAndRegion không, kiểm tra kiểu trả về khớp với DTO. Review phát hiện: AI viết truy vấn dùng INNER JOIN không cần (chỉ cần bảng fee_rule), và alias định nghĩa sai (order_fee.rate thay vì fr.rate). Con người sửa truy vấn, junior ghi chú lý do sửa.
+- Ngày 4-5 (tự review): junior tự viết prompt AI và review code AI theo checklist, viết unit test cho 3 trường hợp trọng lượng. Tôi chỉ kiểm tra kết quả: test pass, checklist review đầy đủ.
+- Kết quả: junior tự viết được endpoint tính phí ship đúng logic, thời gian review từ 2 ngày xuống 1 ngày, và biết cách review code AI sau này. Team lưu checklist làm ADR: "Code hỗ trợ AI phải có comment dấu vết và review từng dòng trước khi commit".
+
+### Trả lời mẫu khi phỏng vấn
+"Kèm cặp junior bằng pair programming: bắt đầu cùng lập kế hoạch specification rõ ràng, mỗi 25 phút code + 5 phút review (AI viết xong → con người review từng dòng → viết test), giảm sự can thiệp mỗi tuần, và kết thúc bằng việc junior giải thích code cho team. Ví dụ: junior viết endpoint tính phí ship, ban đầu cần review nhiều nhưng sau 5 ngày tự review code AI và viết test đúng. Câu chuyện này cho thấy quan trọng là đảm bảo junior nắm bắt logic chứ không chỉ sao chép đầu ra của AI."
+
+> Senior tip: Đảm bảo junior nắm bắt logic chứ không chỉ học cách "sao chép prompt AI". Nếu junior chỉ biết copy-paste đầu ra của AI mà không hiểu logic bên dưới, họ sẽ bị kẹt khi AI sinh code sai.
+`,
+  follow: [
+    'Nếu junior vẫn phụ thuộc AI sau 3 tuần kèm cặp, bạn sẽ làm gì?',
+    'Làm sao đảm bảo junior không chỉ học cách "sao chép prompt AI" mà hiểu logic bên dưới?',
+    'Có nên ghi nhận quy trình kèm cặp này làm ADR cho team không?'
+  ],
+  tags: ['AI', 'mentoring', 'pair-programming', 'leadership', 'behavioral'],
+},
+{
+  id: 'behavioral-154',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Phỏng vấn tuyển dụng khi ứng viên có AI: bạn thiết kế lại vòng kỹ thuật thế nào?',
+  a: `**Tóm tắt:** Tôi sẽ thiết kế vòng kỹ thuật đánh giá kỹ năng thực tế (kiến thức nền tảng, khả năng phân tích logic, thiết kế hệ thống) kèm kiểm tra biết dùng AI như một trợ lý hiệu quả, chứ không chỉ là "code xanh nhờ AI". Vòng bao gồm: bài test tự viết không dùng AI, bài sửa code có lỗi do AI viết, bài thiết kế kiến trúc với AI hỗ trợ, và phỏng vấn thái độ về AI. Mục tiêu là đánh giá ứng viên biết dùng AI để tăng sản xuất nhưng vẫn giữ logic chủ đạo và chất lượng.
+
+### Thành phần vòng kỹ thuật (4 phần)
+1. Bài test tự viết không dùng AI (45 phút): ứng viên được giao một task logic nghiệp vụ (ví dụ: tính phí ship với nhiều rule), và yêu cầu "hãy viết code giải quyết task này mà không dùng công cụ AI". Mục đích: kiểm tra kiến thức nền tảng Java, logic giải thuật, khả năng viết code mà không có trợ giúp. Kết quả: tôi nhìn vào cấu trúc code, đặt tên, có viết unit test không, và logic có đúng không.
+2. Bài sửa code có lỗi do AI viết (30 phút): cung cấp một đoạn code đã được AI viết sẵn, chứa 1-2 lỗi logic (sai JOIN, sai kiểm tra null, sai trường hợp biên). Yêu cầu: "hãy tìm và sửa lỗi, và viết test cho bản sửa". Mục đích: kiểm tra khả năng review code AI, khả năng debug, và hiểu logic bên dưới. Kết quả: tôi nhìn vào cách ứng viên tìm lỗi, có comment giải thích sai điểm nào, và viết test cover bản sửa như thế nào.
+3. Bài thiết kế kiến trúc với AI hỗ trợ (30 phút): giao mô tả yêu cầu hệ thống (ví dụ: thiết kế luồng thanh toán cho thương mại điện tử), và cho phép dùng AI để tư vấn về công nghệ, trade-off, hoặc vẽ sơ đồ. Yêu cầu: "dùng AI tư vấn cho bạn, nhưng bạn phải đưa ra quyết định cuối cùng, ADR, và lý do chọn giải pháp này chứ không phải AI". Mục đích: kiểm tra khả năng dùng AI tư vấn nhưng vẫn giữ quyết định chủ đạo, và tư duy thiết kế hệ thống. Kết quả: tôi nhìn vào quy trình đưa ra quyết định, chất lượng ADR, và cách ứng viên giải thích khi AI gợi ý khác với lý do của ứng viên.
+4. Phỏng vấn thái độ về AI (15 phút): hỏi: "Kể về một lúc AI giúp bạn và một lúc AI sai logic bạn phải sửa". Mục đích: kiểm tra thái độ trung thực, biết nhận hạn chế AI, và không đổ lỗi AI cho chính mình. Kết quả: tôi nghe câu chuyện có số liệu trước/sau, và thái độ hướng tới học tập liên tục.
+
+### Tại sao không chỉ test "code bằng AI"
+Chỉ test code AI cho thấy ứng viên biết "sao chép-dán" nhưng không biết "cách nghĩ như một developer". Ngành chúng ta cần kỹ sư biết: viết code từ con người, review code AI, debug code AI, và biết khi nào cần viết tay lại. Hiệu suất phụ thuộc vào cách team tổ chức review và tự động hóa; không có con số chung nào áp dụng cho mọi team.
+
+### Ví dụ đời thực vòng kỹ thuật cho ứng viên junior có 1 năm kinh nghiệm
+- Bài test tự viết: "viết service tính chiết khấu cho đơn hàng theo rule: VIP 15%, thành viên 10%, khách thường 5%, tối thiểu chiết khấu 10k". Ứng viên viết code hoàn toàn bằng tay, viết unit test cho 4 trường hợp (VIP, thành viên, thường, giới hạn tối thiểu). Kết quả: code đúng logic, test bao phủ 4 trường hợp, đặt tên tuân theo convention → kết quả tốt.
+- Bài sửa lỗi AI: cung cấp code AI viết phương thức repository nhưng dùng sai JPQL (SELECT o FROM Order o WHERE o.status = ?1 AND o.createdAt > ?2) nhưng thiếu xem xét cờ xóa. Ứng viên tìm ra lỗi: truy vấn sẽ trả về đơn đã xóa, sửa thành AND o.deletedAt IS NULL, và viết test cover trường hợp đơn đã xóa. Kết quả: ứng viên nhanh tìm lỗi, sửa đúng, viết test → kết quả tốt.
+- Bài thiết kế kiến trúc: "thiết kế luồng thanh toán cho app di động, hỗ trợ trả góp 0% lãi". Ứng viên dùng AI tư vấn về lựa chọn: "dùng Stripe checkout hay tự xây gateway". Ứng viên lắng nghe AI gợi ý Stripe (dễ triển khai nhưng phí giao dịch cao), sau đó đưa ra quyết định: "tôi chọn giải pháp riêng vì: (1) phí giao dịch và chi phí vận hành phù hợp hơn với khối lượng của chúng ta, (2) muốn kiểm soát trải nghiệm thanh toán toàn phần, (3) chấp nhận chi phí phát triển ban đầu cao hơn). Tôi viết ADR ghi nhận quyết định và lý do. Kết quả: ứng viên có tư duy logic, biết cách cân nhắc trade-off, và không đưa ra quyết định chỉ dựa trên AI.
+- Phỏng vấn thái độ: "Kể về lúc AI viết code đúng nhưng thiếu kiểm tra null, bạn xử lý ra sao?". Ứng viên trả lời: "Tôi luôn review từng dòng, viết test cover trường hợp null, và nếu bug xảy ra production tôi sẽ sửa và thêm kiểm thử tự động. Tôi cũng biết AI không phải lúc nào cũng đúng, và luôn có kiểm soát của con người." Kết quả: ứng viên trung thực, biết nhận hạn chế, và có tư duy học tập liên tục.
+
+### Trả lời mẫu khi phỏng vấn
+"Vòng kỹ thuật của tôi có 4 phần: (1) bài test tự viết không dùng AI để kiểm tra nền tảng, (2) bài sửa lỗi do AI viết để kiểm tra khả năng review và debug, (3) bài thiết kế kiến trúc với AI tư vấn nhưng quyết định do con người ra, (4) phỏng vấn thái độ về AI. Mục đích là đánh giá ứng viên biết dùng AI tăng sản xuất nhưng vẫn giữ logic chủ đạo và chất lượng. Ví dụ: ứng viên junior viết service chiết khấu đúng logic, sửa lỗi AI do JOIN sai, đưa ra quyết định kiến trúc cân nhắc trade-off, và biết review code AI là trách nhiệm của con người."
+
+> Senior tip: Không chỉ đánh giá "code xanh nhờ AI". Một ứng viên giỏi phải biết review, debug, và viết lại code do AI sinh khi cần — đó mới là kỹ năng cốt lõi trong thời AI.
+`,
+  follow: [
+    'Nếu ứng viên không làm được bài test tự viết không dùng AI, bạn vẫn coi họ không phù hợp?',
+    'Bạn định kỳ đánh giá như thế nào để đánh giá kỹ năng dùng AI của developer?',
+    'Có nên báo ứng viên trước vòng kỹ thuật có dùng AI không?'
+  ],
+  tags: ['AI', 'recruitment', 'technical-interview', 'leadership', 'behavioral'],
+},
+{
+  id: 'behavioral-155',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Sự cố production do code AI sinh lọt review: bạn làm postmortem và thay đổi quy trình gì (không đổ lỗi)?',
+  a: `**Tóm tắt:** Một sự cố production do code do AI sinh lọt review gây ra lỗi business (sai logic tính phí). Postmortem tập trung: (1) tìm nguyên nhân gốc: code AI viết đúng cú pháp nhưng vi phạm quy tắc nghiệp vụ (tính phí ship thiếu kiểm tra constraint), và code chưa có review human đủ kỹ. (2) không đổ lỗi vào AI mà đổ lỗi vào quy trình: review thiếu checklist code do AI sinh, không ai kiểm tra quy tắc nghiệp vụ trước khi merge, thiếu test tự động cho logic tính phí. (3) thay đổi quy trình: bắt buộc checkpoint review code do AI sinh, dashboard metric phần trăm code do AI sinh chưa review kỹ, và đào tạo team về việc dùng AI là trợ lý chứ không thay thế logic con người. Kết quả: không có sự cố tương tự trong 3 tháng, và team đã cải thiện cách review code.
+
+### Sự cố và điều tra ban đầu
+Sự cố xảy ra lúc 15:30 thứ Năm cao điểm: API tính phí ship trả về kết quả sai (tính phí gấp 2 so với đúng). 300 đơn bị tính phí sai trong 20 phút, dẫn đến phàn nàn của khách hàng và hoàn tiền 4.500 USD. Tôi đồng đội ngay lập tức rollback commit gây ra sự cố trong 5 phút, và kích hoạt incident runbook. Ban đầu gán trách vào "AI viết sai code", nhưng điều tra sâu hơn cho thấy: (1) developer dùng AI viết service tính phí, code đúng cú pháp nhưng thiếu kiểm tra ràng buộc trọng lượng lớn hơn 0 (AI thường bỏ qua constraint này vì không có bối cảnh dự án); (2) review code chỉ kiểm tra "code có chạy chưa" và "tuân theo mẫu đặt tên", không kiểm tra quy tắc nghiệp vụ như "tại sao fee tính sai khi trọng lượng bằng 0"; (3) quy trình review code không có checklist ghi nhận "code do AI sinh cần review kỹ hơn cho quy tắc nghiệp vụ"; (4) không có test tự động cho logic tính phí, chỉ có test thủ công từng trường hợp.
+
+### Postmortem và nguyên nhân gốc
+Nguyên nhân gốc không phải "AI viết sai", mà là "quy trình review code không thích nghi với việc dùng AI thực tế, và team chưa có thói quen kiểm tra quy tắc nghiệp vụ cho code do AI sinh". Code AI có thể viết đúng cú pháp nhưng thiếu trường hợp biên vì thiếu bối cảnh cụ thể của dự án. Quy trình review cũ chỉ tập trung vào phong cách và mẫu mã, không tư duy như một business analyst kiểm tra ràng buộc logic.
+
+### Thay đổi quy trình
+1. Checkpoint review code do AI sinh: Mỗi PR có code AI bắt buộc có checkpoint: comment đánh dấu code do AI sinh cần review kỹ quy tắc nghiệp vụ. Reviewer phải kiểm tra: (a) ràng buộc logic (trọng lượng lớn hơn 0, số tiền lớn hơn 0), (b) trường hợp biên (đầu vào null, danh sách rỗng), (c) tính chính xác so với tài liệu đặc tả.
+2. Dashboard metric: Thêm dashboard hàng tuần hiển thị 4 metric: phần trăm code do AI sinh, phần trăm code do AI sinh đã review kỹ, tỷ lệ bug trên code do AI sinh, và lead time. Nếu phần trăm code do AI sinh chưa review kỹ trên 10% → gửi cảnh báo email cho team lead và dừng duyệt PR trong 1 tuần.
+3. Đào tạo team: 1 buổi đào tạo 2 giờ: (a) cách viết prompt phù hợp với bối cảnh dự án, (b) cách review code AI như một business analyst (không chỉ review phong cách), (c) viết test tự động cho logic do AI sinh. Mọi developer bắt buộc tham gia và nắm kết quả quiz tại cuối buổi.
+4. ADR ghi nhận: viết ADR ghi nhận sự cố, nguyên nhân gốc, và quy trình cải thiện: "Code hỗ trợ AI phải có checkpoint review quy tắc nghiệp vụ, và dashboard metric theo dõi hàng tuần".
+
+### Kết quả sau 3 tháng
+- Không có sự cố production do code do AI sinh lọt review nào.
+- Dashboard metric: phần trăm code do AI sinh chưa review kỹ giảm từ 25% xuống 3%.
+- Tỷ lệ bug trên code do AI sinh: giảm từ 1 bug mỗi quý xuống 0.
+- Phản hồi team: 90% developer cảm thấy tự tin review code AI hơn, và biết cách viết prompt cho AI tuân theo quy tắc nghiệp vụ.
+- Lead time: không thay đổi đáng kể (vẫn nhanh vì checkpoint review chỉ tăng 5-10 phút mỗi PR).
+
+### Bẫy thường gặp khi làm postmortem
+- Đổ lỗi vào AI: "AI kém" là cách thoát trách nhiệm, không sửa quy trình.
+- Không có metric cụ thể: chỉ nói "review chậm hơn" mà không có số liệu là không thể cải thiện.
+- Bỏ qua đào tạo: không đào tạo team cách review code AI thì quy trình mới không duy trì được.
+
+### Ví dụ đời thực
+Team logistique (Spring Boot 3.2, PostgreSQL 15, 6 developer). Sự cố: API tính phí ship sai gấp 2 do code do AI sinh thiếu constraint trọng lượng lớn hơn 0, 300 đơn bị lỗi, 4.500 USD hoàn tiền. Postmortem: nguyên nhân gốc là quy trình review thiếu checkpoint cho quy tắc nghiệp vụ. Thay đổi: bắt buộc checklist đánh dấu code do AI sinh cần review kỹ quy tắc nghiệp vụ, dashboard hàng tuần, đào tạo 2 giờ cho toàn team. Kết quả 3 tháng: 0 sự cố tương tự, metric phần trăm code do AI sinh chưa review kỹ giảm từ 25% xuống 3%, tỷ lệ bug trên code do AI sinh giảm từ 1 xuống 0, team tự tin review code AI hơn, và lead time vẫn nhanh (chỉ tăng 5-10 phút mỗi PR do checkpoint thêm).
+
+### Trả lời mẫu khi phỏng vấn
+"Sự cố production do code do AI sinh lọt review do quy trình review cũ không thích nghi với AI. Postmortem nguyên nhân gốc: thiếu review quy tắc nghiệp vụ cho code do AI, và test tự động thiếu. Thay đổi: bắt buộc checkpoint đánh dấu code do AI sinh cần review kỹ quy tắc nghiệp vụ, dashboard hàng tuần, đào tạo team cách review code AI như business analyst. Kết quả 3 tháng: 0 sự cố tương tự, team tự tin review code AI hơn, và lead time vẫn nhanh."
+
+> Senior tip: Khi có sự cố do code AI, hãy sửa quy trình chứ không đổ lỗi cho AI. AI là công cụ, còn quy trình review là trách nhiệm của team.
+`,
+  follow: [
+    'Nếu sau 3 tháng vẫn có sự cố do code AI, bạn sẽ làm gì?',
+    'Làm sao đo lường "thay đổi văn hóa" khi đưa AI vào team?',
+    'Có nên ghi nhận quy trình postmortem này làm ADR cho team không?'
+  ],
+  tags: ['AI', 'postmortem', 'leadership', 'incident', 'behavioral'],
+},
+{
+  id: 'behavioral-156',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Thuyết phục bộ phận bảo mật/tuân thủ ngân hàng cho phép dùng AI coding assistant: lập luận và biện pháp kiểm soát.',
+  a: `**Tóm tắt:** Tôi sẽ thuyết phục bộ phận bảo mật/tuân thủ bằng bằng chứng thực tế, ADR ghi nhận rủi ro và biện pháp kiểm soát, và quy trình review code kèm checkpoint an toàn. Các lập luận chính: (1) AI coding assistant đã được nhiều ngân hàng lớn triển khai trong môi trường được kiểm soát, kèm kiểm toán và policy, (2) rủi ro có thể kiểm soát thông qua checkpoint review code, test tự động, và viết prompt với bối cảnh dự án, (3) không dùng AI có thể làm giảm năng suất và tăng chi phí, (4) biện pháp kiểm soát: bắt buộc review code AI kèm checklist quy tắc nghiệp vụ, dashboard metric lưu vết kiểm toán, và đào tạo định kỳ. Mục tiêu là đạt sự đồng ý với điều kiện kiểm soát chặt chẽ chứ không phải cấm tuyệt đối.
+
+### Lập luận với bảo mật/tuân thủ
+1. Thực tế đang dùng tại ngân hàng lớn: nhiều ngân hàng lớn đã triển khai AI coding assistant trong môi trường được kiểm soát, kèm kiểm toán, log và policy nội bộ; một số policy giới hạn AI chỉ cho boilerplate và mapping DTO, cấm logic nghiệp vụ. Tôi sẽ trình bày: "Ngân hàng lớn đã chứng minh có thể dùng AI an toàn khi có checkpoint review và kiểm toán, chúng tôi chỉ cần áp dụng cùng các biện pháp đó."
+2. Rủi ro có thể kiểm soát: rủi ro chính của AI coding assistant là: (a) code vi phạm quy tắc nghiệp vụ (việc tôi đã thấy ví dụ tính phí thiếu constraint), (b) code tiết lộ dữ liệu nhạy cảm nếu prompt chứa thông tin đăng nhập (rất hiếm nếu có policy không dùng thông tin đăng nhập trong prompt), (c) tuân thủ giấy phép (các công cụ AI có điều khoản dịch vụ cần review). Mỗi rủi ro đều có biện pháp kiểm soát: (a) review code AI kèm checklist quy tắc nghiệp vụ, (b) cấm nhập thông tin đăng nhập/dữ liệu khách hàng vào prompt, (c) review thỏa thuận giấy phép và thiết lập công cụ AI nội bộ nếu cần.
+3. Chi phí không dùng AI: không cho phép dùng AI có thể làm giảm năng suất và tăng chi phí, mức độ tùy loại công việc và team. Tham báo: "tôi đo ở team của tôi là việc không dùng AI làm chậm deliver tính năng thường xuyên, và team chúng ta đang bị kịp mặt đối thủ đang dùng AI".
+4. Quy trình review code an toàn: Mỗi PR có code do AI sinh bắt buộc: comment dấu vết: // AI-generated: logic tính phí; checklist reviewer: kiểm tra quy tắc nghiệp vụ ✓, kiểm tra constraint ✓, kiểm tra null/trường hợp biên ✓; test tự động: unit test bao gồm tối thiểu 3 trường hợp (trường hợp chính, trường hợp biên, vi phạm quy tắc nghiệp vụ); lưu vết kiểm toán: ghi phiên bản công cụ AI, bối cảnh prompt (không có thông tin đăng nhập), tóm tắt đầu ra.
+
+### Biện pháp kiểm soát cụ thể
+1. Policy rõ ràng: Code do AI sinh được phép chỉ cho 3 mục: boilerplate code, mapping DTO, unit test skeleton. Toàn bộ logic nghiệp vụ bắt buộc viết tay và review human.
+2. Dashboard metric: hiển thị hàng tuần: phần trăm code do AI sinh, phần trăm code do AI sinh đã review kỹ (checklist đầy đủ), tỷ lệ bug trên code do AI sinh, và số lượng lưu vết kiểm toán. Nếu phần trăm code do AI sinh trên 30% trong khi phần trăm review kỹ dưới 50% → gửi cảnh báo email cho CISO.
+3. Đào tạo định kỳ: 1 buổi 2 tháng một lần: (a) cách viết prompt phù hợp với bối cảnh dự án và không chứa dữ liệu nhạy cảm, (b) cách review code AI kèm checklist quy tắc nghiệp vụ, (c) viết test tự động cho logic do AI sinh. Mọi developer mới bắt buộc tham gia buổi đào tạo trước khi được dùng AI.
+4. ADR cho từng quyết định: Mỗi khi dùng AI cho một task, ghi ADR ghi: task, mục AI được dùng, checkpoint review, kết quả, và bài học rút ra. ADR được lưu trong repo team để mọi người có thể review lịch sử.
+
+### Ví dụ đời thực
+Team ngân hàng số (Spring Boot 3.2, PostgreSQL 15, 8 developer, bộ phận bảo mật khắt khe). Triệu chứng: sếp bảo mật từ chối phép dùng AI coding assistant vì lo ngại code lộ rò rỉ và vi phạm tuân thủ. Tôi đàm phán bằng 4 lập luận: (1) nhiều ngân hàng lớn đã dùng AI an toàn kèm kiểm toán và policy, (2) rủi ro tính phí thiếu constraint có thể kiểm soát qua checklist review, (3) không dùng AI có thể làm team mất năng suất và bị kịp mặt đối thủ, (4) biện pháp kiểm soát: policy code do AI sinh chỉ boilerplate + mapping DTO, checklist review đầy đủ, dashboard hàng tuần, đào tạo 2 lần một tháng. Sau 2 buổi đàm phán: sếp bảo mật đồng ý thực hiện thử điểm 6 tuần với các biện pháp kiểm soát. Kết quả 6 tuần: phần trăm code do AI sinh 28%, phần trăm review kỹ 65% (mục tiêu còn chưa đạt, nhưng an toàn cho boilerplate), tỷ lệ bug trên code do AI sinh 0 (do review chặt chẽ), team deliver tính năng thường xuyên nhanh 20% hơn. Cuối thử điểm: sếp bảo mật đồng ý phép dùng AI mãi mãi với các biện pháp kiểm soát đó, và team lưu policy và ADR làm tiêu chuẩn cho các bộ phận khác.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thuyết phục bảo mật bằng bằng chứng: nhiều ngân hàng lớn đã dùng AI an toàn kèm kiểm toán và policy. Rủi ro có thể kiểm soát: review code AI kèm checklist quy tắc nghiệp vụ, cấm nhập thông tin đăng nhập vào prompt, dashboard hàng tuần. Chi phí không dùng AI: có thể giảm năng suất. Quy trình: code do AI sinh chỉ boilerplate + mapping DTO, review checklist đầy đủ, đào tạo định kỳ. Kết quả thử điểm 6 tuần: team deliver nhanh 20%, bug code do AI sinh 0, và sếp bảo mật đồng ý phép dùng AI với các biện pháp kiểm soát."
+
+> Senior tip: Đừng tranh luận lý thuyết "AI hay không". Hãy đề xuất một lần thử ngắn hạn có metric rõ ràng, kèm biện pháp kiểm soát, và để số liệu nói thay cho bạn.
+`,
+  follow: [
+    'Nếu sau 6 tuần thử điểm vẫn có phản ứng phản đối, bạn sẽ làm gì?',
+    'Làm sao đảm bảo mọi developer đều tham gia đào tạo AI coding assistant?',
+    'Có nên bắt đầu với pilot cho 1 team trước rồi mở rộng chứ không phải đưa ra cho toàn bộ cùng một lúc?'
+  ],
+  tags: ['AI', 'security', 'compliance', 'leadership', 'behavioral'],
 },
 {
   id: 'testing-100',

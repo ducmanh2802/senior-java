@@ -3307,7 +3307,14 @@ window.DATA_INDEX = {
     ["behavioral-145","behavioral","senior"],
     ["behavioral-146","behavioral","lead"],
     ["behavioral-147","behavioral","senior"],
-    ["behavioral-148","behavioral","lead"],
+    ["behavioral-149","behavioral","senior"],
+    ["behavioral-150","behavioral","senior"],
+    ["behavioral-151","behavioral","lead"],
+    ["behavioral-152","behavioral","lead"],
+    ["behavioral-153","behavioral","lead"],
+    ["behavioral-154","behavioral","lead"],
+    ["behavioral-155","behavioral","lead"],
+    ["behavioral-156","behavioral","lead"],
     ["testing-100","testing","senior"],
     ["testing-101","testing","senior"],
     ["testing-102","testing","lead"],
@@ -10602,5 +10609,6 @@ window.DATA_INDEX = {
     "testing-071",
     "behavioral-085",
     "behavioral-086",
+    "testing-075",
   ]
 };
