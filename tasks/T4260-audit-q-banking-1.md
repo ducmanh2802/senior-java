@@ -1,7 +1,7 @@
 # T4260 — Rà soát chất lượng 10 câu hỏi trong q-banking.js (chủ đề banking)
 
 Status: DONE
-Agent: (free)
+Agent: kilo (T4260)
 Owns: `js/data/q-banking.js`
 Audit-ids: banking-111 banking-112 banking-113 banking-114 banking-115 banking-116 banking-117 banking-118 banking-119 banking-120
 Verified: node --check OK, node scripts/build-light-index.js OK, node scripts/validate.js OK — không có lỗi, check-owned: OK
@@ -41,7 +41,7 @@ Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một d
 | banking-115 | không lỗi | - |
 | banking-116 | không lỗi | - |
 | banking-117 | không lỗi | - |
-| banking-118 | không lỗi | - |
-| banking-119 | ~~~seq actors không khớp tên mũi tên (Shard1/Shard2 vs Shard1 Ledger/Shard2 Ledger) | Đổi actors thành Client | Orchestrator | Shard1 | Shard2 |
+| banking-118 | Lua token bucket sai: `SET ... EX 300` reset TTL mỗi request (key không bao giờ hết hạn khi traffic liên tục), không refill theo timestamp, không khớp mô tả token bucket | Đổi sang token bucket Lua đúng (HMGET tokens/ts, refill theo now-ts, HSET, PEXPIRE, không reset TTL); cập nhật câu "Refill..." theo {{ts}} |
+| banking-119 | `note Orchestrator -> Shard1:` / `note Orchestrator -> Shard2:` bị parser hiểu là note trên 1 actor, không range | Giữ actors mới (Client|Orchestrator|Shard1|Shard2); đổi note về range `note Orchestrator..Shard1:` / `..Shard2:` (parseSeq: over [1,2], [1,3]) |
 | banking-120 | không lỗi | - |
-Reviewed-by: kilo (T4260R)
+Reviewed-by: kilo (T4260)
