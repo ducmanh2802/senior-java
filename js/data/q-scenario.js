@@ -15280,6 +15280,11 @@ public void checkRateLimit(String partnerId) {
 7. Webhook của bạn thử lại mấy lần, ký kiểm chứng bằng cơ chế nào?
 8. Sự cố đối tác gây ra lớn nhất bạn từng xử lý là gì, số liệu là bao nhiêu?
 
+### Ví dụ đời thực
+Tôi từng phụ trách một nền tảng API tra cứu vận đơn cho khoảng 420 đối tác. Đối tác gói lớn có vòng lặp gửi lại khi timeout, bắn khoảng 120.000 request mỗi phút, gấp 20 lần hạn mức 6.000. Triệu chứng đầu tiên là tỉ lệ 429 tăng vọt nhưng p99 của các đối tác khác không đổi, nên vấn đề không nằm ở database. Tôi đối chiếu log theo mã đối tác và thấy request dồn vào một cửa sổ phút. Tôi chặn cục bộ theo đối tác, trả 429 kèm Retry-After, gửi họ biểu đồ theo phút và mã request mẫu, rồi thêm cảnh báo ở 80 phần trăm hạn mức trong 5 phút. Sau đó họ sửa vòng lặp; thiệt hại chỉ là vài phút chờ, không có request nào mất vì đã idempotency.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ trả lời theo ba lớp: bối cảnh, kiến trúc và bài học. Bối cảnh của tôi là một nền tảng API tra cứu vận đơn cho khoảng 420 đối tác, ngày thường 18.000 request mỗi phút, đỉnh chiến dịch 250.000, p99 tra cứu khoảng 180 mili giây. Kiến trúc của tôi là API Gateway làm cổng, OAuth2 client credentials để lấy token có hạn, mTLS ở đầu hủy hàng loạt, và hạn mức tính riêng theo mã đối tác trong Redis. Khi một đối tác bắn gấp 20 lần, gateway trả 429 cho riêng họ kèm thời gian gọi lại; đối tác khác p99 không đổi. Tôi ghi mã request id và biểu đồ theo phút để đối thoại sáng hôm sau, rồi thêm cảnh báo ở 80 phần trăm hạn mức trong 5 phút. Nếu Redis sập, tôi hạ xuống hạn mức cứng toàn cục thay vì mở toang. Điều tôi muốn khẳng định là xác thực, phân quyền và giới hạn tốc độ là ba lớp độc lập, nên sự cố của một đối tác không được lan sang hệ thống."
 > Senior tip: API công khai là sản phẩm đồng thời là biên giới an ninh. Câu trả lời mạnh nhất không phải liệt kê công nghệ, mà là kể được một đêm đối tác bắn lỗi và hệ thống chỉ chặn đúng người đó, kèm bằng chứng để đối thoại với họ vào sáng hôm sau.`,
   follow: [
     'Token bucket và cửa sổ cố định khác nhau ở điểm vỡ bờ đầu cửa sổ: bạn chọn cách nào cho đối tác gói lớn?',
@@ -15385,6 +15390,11 @@ public long reconnectDelayMillis(int attempt) {
 7. Bạn đo độ trễ từ lúc phát tin đến lúc điện thoại nhận bằng chỉ số nào?
 8. Push notification qua APNs hoặc FCM được dùng khi nào thay vì WebSocket?
 
+### Ví dụ đời thực
+Đợt deploy cổng lúc 19 giờ: máy mới lên, máy cũ đóng kết nối ngay, khoảng 300.000 điện thoại thử kết nối lại trong một phút. Gateway mới hứng trọn sóng xác thực, CPU vọt 96 phần trăm, tỉ lệ thành công sụt xuống 61 phần trăm trong 6 phút. Tôi không tăng instance ngay mà bật giới hạn tốc độ kết nối mới theo từng máy chủ, bật giãn cách nhận kết nối, và dùng luôn backoff có nhiễu đã có ở ứng dụng. Sóng tự tan dần và tỉ lệ phục hồi trong vài phút. Sau đó mọi lần deploy cổng đều rút kết nối êm ái trong 10 phút, báo trước cho điện thoại rồi chuyển dần người dùng sang máy mới.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ bắt đầu bằng quy mô và rủi ro, rồi mới đến kiến trúc. Hệ thống của tôi có khoảng 480.000 kết nối WebSocket mở ở cao điểm, 90.000 tin mỗi giây, độ trễ p99 khoảng 900 mili giây. Cụm cổng WebSocket giữ kết nối và bản đồ người dùng, service nghiệp vụ chỉ phát tin lên hàng đợi, và tin của người offline nằm ở hộp chờ bù. Điểm tôi nhấn là deploy là kịch bản nguy hiểm nhất: khi máy cũ đóng kết nối, vài trăm nghìn điện thoại có thể kết nối lại trong một phút. Tôi dùng backoff tăng dần có nhiễu, giới hạn tốc độ kết nối mới theo từng máy chủ, và rút kết nối êm ái trong 10 phút thay vì tắt ngay. Nếu một cụm chết, điện thoại rải đều vào cụm còn sống và tin trong hộp chờ không mất. Bài học là đo độ trễ từ lúc phát tin đến lúc nhận, không chỉ đo tải trung bình."
 > Senior tip: Trong hệ thống thời gian thực, ngày đẹp trời nguy hiểm nhất không phải ngày tải cao, mà là ngày deploy. Tải cao đến dần dần và có số liệu báo trước; deploy đóng kết nối là tạo ra sóng kết nối lại trong một phút, thứ có thể làm sập hệ thống khỏe mạnh nhất.`,
   follow: [
     'Rút kết nối êm ái trong 10 phút: điện thoại được báo trước bằng tin nhắn nào và làm gì với tin đang bay dở?',
@@ -15492,6 +15502,11 @@ public Order placeOrder(LegacyOrderRequest legacy) {
 7. Quay lui một lát mất bao lâu và thao tác ở thành phần nào?
 8. Sau chuyển đổi, chỉ số nào cải thiện đo được: build, deploy hay phạm vi lỗi?
 
+### Ví dụ đời thực
+Lát đơn hàng gặp sự cố ghi kép: monolith cũ vẫn có một đường ghi vào bảng cũ cho tính năng phụ, còn service mới ghi vào bảng mới, nên hai sổ lệch 1.840 đơn trong một đêm. Tôi dừng tăng tỉ lệ ở 25 phần trăm, dùng sao chép thay đổi để đồng bộ lại phần lệch, và thêm đối soát hằng giờ. Nguyên nhân gốc là một điểm ghi sót không nằm trong danh sách đã rà soát. Sau đó quy trình bắt buộc liệt kê mọi điểm ghi bằng tìm kiếm toàn codebase và đối chiếu nhật ký truy vấn trước khi tăng tỉ lệ; lát đó đạt 100 phần trăm sau hai tuần ổn định và gỡ phần cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về lộ trình, cách xử lý dữ liệu dùng chung và bài học. Monolith của tôi khoảng 240.000 dòng Java, build 45 phút, deploy mỗi tuần; tôi dùng mô hình strangler fig với một mặt tiền định tuyến, tách từng lát theo mức rủi ro, báo cáo và thông báo trước, đơn hàng sau cùng, thanh toán cuối. Trong giai đoạn chuyển tiếp, hai service dùng chung database nên tôi phải có thời hạn và kế hoạch tách dữ liệu bằng sao chép thay đổi liên tục, chứ không để trạng thái đó lâu dài. Khi một lát đạt 100 phần trăm ổn định hai tuần, tôi mới gỡ phần cũ. Nếu phải dừng giữa chừng, hệ thống vẫn chạy và mặt tiền quay lui được. Bài học là đo bằng việc từng lát quay lui trong một phút hay không, không bằng số service đã tách."
 > Senior tip: Người dẫn dắt chuyển đổi giỏi không đo thành công bằng số service đã tách, mà bằng việc hệ thống có quay lui được từng lát trong một phút hay không. Mặt tiền định tuyến và đối soát dữ liệu hằng giờ đáng giá hơn mọi bản vẽ kiến trúc đích cuối cùng.`,
   follow: [
     'Sao chép thay đổi từ database cũ sang mới: độ trễ đồng bộ bao nhiêu thì mặt tiền mới dám tăng tỉ lệ?',
@@ -15601,6 +15616,11 @@ public Optional<Hold> tryHold(long slotId, long patientId) {
 7. Mốc thời gian hết hạn lấy từ đồng hồ của thành phần nào?
 8. Tỉ lệ đặt trùng trước và sau cơ chế của bạn là bao nhiêu?
 
+### Ví dụ đời thực
+Sự cố 27 lịch khám trùng cho cùng bác sĩ lúc 8 giờ sau một bản phát hành có đường đặt nhanh. Nhật ký cho thấy đường mới kiểm tra rồi ghi mà quên bước chiếm giữ có điều kiện khi hold đến từ nguồn khác. Tôi đưa mọi đường ghi về một lối duy nhất, thêm ràng buộc duy nhất trên bảng lịch chính thức, và đo lại: tỉ lệ trùng giảm từ 0,18 phần trăm xuống 0,002 phần trăm. Số còn lại là hai luồng ở rìa mili giây, được ràng buộc chặn kèm nhật ký để xử lý tay. Khách hàng được liên lạc trong ngày và khung giờ được mở lại có kiểm tra.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ trả lời về cơ chế chống đặt trùng, vòng đời giữ chỗ và bài học. Hai người cùng nhìn một khung giờ trống và bấm gần như cùng lúc, nên kiểm tra rồi mới ghi là có khoảng hở. Tôi giữ chỗ 10 phút bằng bản ghi có hạn, chiếm giữ bằng một cập nhật có điều kiện trên dòng khung giờ, và dùng ràng buộc duy nhất trên cặp bác sĩ với thời điểm bắt đầu làm chốt chặn cuối. Người thua bị từ chối ngay trong vài mili giây, không phải chờ trong transaction. Khi giữ chỗ quá hạn, tiến trình nền quét mỗi phút và câu chiếm giữ luôn coi hold quá hạn là trống, nên người đến sau vẫn đặt được; mốc thời gian lấy từ database để tránh lệch đồng hồ. Sự cố thật là 27 lịch trùng sau bản có đường đặt nhanh, sửa bằng một lối ghi duy nhất và ràng buộc duy nhất, tỉ lệ giảm từ 0,18 phần trăm xuống 0,002 phần trăm."
 > Senior tip: Chống đặt trùng không phải bài toán tìm khóa thông minh nhất, mà là thừa nhận tầng ứng dụng sẽ luôn có đường lọt và đặt trọng tài cuối cùng xuống database bằng ràng buộc duy nhất. Khóa chỉ giúp người thua biết sớm, còn ràng buộc mới là thứ đảm bảo không bao giờ có hai lịch chính thức cho một chỗ.`,
   follow: [
     'Hold quá hạn được coi là trống ngay trong câu lệnh chiếm giữ: điều kiện SQL cụ thể của bạn viết thế nào?',
@@ -15711,6 +15731,11 @@ public void pollOnce() {
 7. Bạn đặt cảnh báo chi phí và cảnh báo độ sâu hàng đợi ở ngưỡng nào?
 8. Nếu mất cả region thì câu trả lời của bạn là gì và cái giá là bao nhiêu?
 
+### Ví dụ đời thực
+Một vùng sẵn sàng mất mạng 14 phút. Cân bằng tải bỏ vùng hỏng sau các lần kiểm tra sức khỏe, lưu lượng chuyển sang vùng còn lại. RDS thăng cấp bản dự phòng sau 48 giây; trong khoảng đó các ghi mới báo lỗi tạm thời và tỉ lệ 5xx tăng lên 4,1 phần trăm tổng cộng khoảng 90 giây. Không đơn nào bị mất vì ghi chỉ được xác nhận sau khi đồng bộ sang bản dự phòng. Tôi bổ sung kiểm tra chuyển vai trò định kỳ và đo lại thời gian thăng cấp, sau đó độ trễ hồi phục được giữ trong ngắn hơn và không còn sự cố như lần đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ bắt đầu từ quy mô và chi phí, rồi đến kiến trúc và kịch bản sự cố. Hệ thống của tôi chạy ở region Singapore, khoảng 900.000 người dùng mỗi tháng, hai dịch vụ API trên ECS Fargate với tối thiểu bốn bản sao trải hai vùng sẵn sàng, RDS PostgreSQL Multi-AZ 480 GB, và hóa đơn tháng đầu khoảng 8.400 đô la sau đó giảm còn khoảng 5.900. Tôi dùng ECS vì đội chưa vận hành Kubernetes chuyên sâu, RDS Multi-AZ để có bản dự phòng đồng bộ, và SQS cho việc nặng như gửi mail hay sinh báo cáo. Khi một vùng mất mạng, cân bằng tải bỏ vùng hỏng, RDS thăng cấp sau khoảng 48 giây, và trong khoảng 90 giây tỉ lệ 5xx có thể lên vài phần trăm; không đơn nào bị mất vì ghi chỉ xác nhận sau khi đồng bộ. Tôi đo chi phí theo thẻ và dịch vụ, thu hẹp cỡ database sau hai tuần, tắt môi trường thử ngoài giờ. Bài học là hóa đơn tháng đầu là phép thử thật của kiến trúc."
 > Senior tip: Trên AWS, câu hỏi phân biệt người từng vận hành thật với người từng học lý thuyết thường là hóa đơn tháng đầu tiên. Ai cũng biết gọi tên dịch vụ, rất ít người kể được khoản phí dữ liệu đi ra hay môi trường kiểm thử chạy quên tắt đã ăn hai mươi phần trăm ngân sách như thế nào.`,
   follow: [
     'Chuyển vai trò RDS mất 48 giây: trong 48 giây đó các ghi mới được xử lý và thông báo cho người dùng thế nào?',
@@ -15756,7 +15781,7 @@ Giải thích sơ đồ: giao diện chỉ là nơi nhập liệu, mọi kiểm 
 
 ~~~seq
 title: Hai nhan vien sua cung mot ho so
-actors: StaffA | Form | API | DB
+actors: StaffA | StaffB | Form | API | DB
 StaffA -> Form: mo ho so, phien ban 7
 Form -> API: luu thay doi kem phien ban 7
 API -> DB: cap nhat khi phien ban van la 7
@@ -15819,6 +15844,11 @@ public void saveProfile(Profile form) {
 7. Nhập hàng loạt bằng tệp của bạn kiểm tra trước hay ghi nửa vời rồi báo lỗi sau?
 8. Số liệu nào của dự án bình thường này bạn tự hào nhất khi kể phỏng vấn?
 
+### Ví dụ đời thực
+Hai nhân viên cùng mở phiếu đề xuất mua sắm giờ cao điểm cuối quý. Người lưu sau ghi đè số tiền đã chỉnh của người trước, phiếu đi phê duyệt với con số sai 40 triệu đồng và chỉ bị phát hiện khi đối chiếu nhật ký. Tôi thêm cột version cho khóa lạc quan: người lưu sau nhận thông báo hồ sơ vừa thay đổi và phải tải lại. Sự cố danh sách tài sản mở 8 giây sau ba năm dữ liệu do truy vấn thừa mỗi dòng và thiếu index trên cột mã phòng; sửa bằng một truy vấn gộp và index, thời gian xuống 600 mili giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về phần khó thật của một dự án CRUD nội bộ và ba quyết định tôi giữ. Dự án của tôi phục vụ khoảng 800 nhân viên, 40 biểu mẫu, 6 triệu bản ghi năm năm; nghiệp vụ chỉ là thêm sửa xem, nhưng dữ liệu phải đúng khi nhiều người cùng sửa và truy được ai sửa gì. Tôi dùng RBAC ở máy chủ, xóa mềm cho chứng từ đã phê duyệt, khóa lạc quan bằng cột version trên hồ sơ nhiều người cùng sửa, và nhật ký kiểm toán ghi từng trường trong cùng transaction. Khi hai nhân viên cùng mở phiếu mua sắm, người lưu sau nhận thông báo hồ sơ vừa thay đổi thay vì ghi đè; sự cố thật đã gây sai 40 triệu đồng trước khi có khóa này. Danh sách mở chậm 8 giây sau ba năm dữ liệu do truy vấn thừa và thiếu index; sửa xuống 600 mili giây. Bài học là kể độ đúng và chi phí vận hành, không phải danh sách công nghệ."
 > Senior tip: Dự án nội bộ cho phép bạn trả lời câu hiểm nhất của phỏng vấn, đó là kể về độ đúng của dữ liệu qua nhiều năm, chứ không phải đỉnh tải một giây. Người phỏng vấn senior trân trọng ứng viên kể được chuyện hai nhân viên ghi đè nhau và nhật ký kiểm toán đã cứu một đợt đối chiếu cuối quý như thế nào.`,
   follow: [
     'Khóa lạc quan báo xung đột: người dùng mất bản nháp đang nhập hay được giữ lại để sửa tiếp trên bản mới nhất?',
@@ -15869,7 +15899,7 @@ Giải thích sơ đồ: người mua chỉ hỏi Elasticsearch để lấy danh
 
 ~~~seq
 title: Một sản phẩm đổi giá đi tới kết quả tìm kiếm
-actors: Admin | API | DB | Sync | ES
+actors: Admin | API | DB | Sync | ES | User
 Admin -> API: sua gia san pham P100
 API -> DB: cap nhat gia va ghi outbox v9
 Sync -> DB: lay su kien outbox v9
@@ -15935,6 +15965,11 @@ public void onProductChanged(ProductEvent e) {
 7. Bạn đo độ lệch giữa DB và chỉ mục bằng job nào, bao lâu chạy một lần, lệch bao nhiêu thì báo động?
 8. Người dùng gõ sai chính tả hoặc bỏ dấu tiếng Việt, hệ thống của bạn xử lý tới mức nào là đủ?
 
+### Ví dụ đời thực
+Đợt đổi analyzer cắt chữ tiếng Việt có dấu khiến khoảng 6 phần trăm tựa sản phẩm không tìm thấy khi gõ không dấu. Tỉ lệ tìm rỗng tăng từ 3 lên 9 phần trăm trong 20 phút, hệ thống không sập nên dễ bỏ qua. Tôi dựng chỉ mục xanh với analyzer mới từ dữ liệu database, đối chiếu mẫu 5.000 truy vấn cũ giữa chỉ mục cũ và mới, rồi đổi alias khi tỉ lệ có kết quả đạt. Sau đó mọi thay đổi mapping đều đi qua quy trình xanh và có trang giám sát tỉ lệ tìm rỗng theo danh mục.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về ranh giới dữ liệu, cách đồng bộ và điều xảy ra khi trễ. Database vẫn là nguồn sự thật cho giá, tồn kho và trạng thái; Elasticsearch chỉ là bản sao phục vụ tìm kiếm. Khi sản phẩm thay đổi, tôi ghi outbox trong cùng transaction với database, tiến trình nền gửi sang dịch vụ đồng bộ, và dịch vụ đó đối chiếu số phiên bản để bỏ qua bản trùng hoặc cũ. Người mua tìm trong chỉ mục để lấy mã sản phẩm, rồi đọc giá và tồn kho hiện tại từ database, nên chỉ mục trễ vài giây không làm bán nhầm giá. Khi đồng bộ trễ 30 phút, người dùng thấy sản phẩm mới chưa xuất hiện nhưng chi tiết vẫn đúng. Nếu chỉ mục hỏng, tôi dựng chỉ mục xanh từ database, đối chiếu mẫu rồi đổi alias. Sự cố analyzer làm tỉ lệ tìm rỗng tăng từ 3 lên 9 phần trăm; tôi dựng chỉ mục xanh với analyzer mới, đối chiếu 5.000 truy vấn và đổi alias. Bài học là biết trường nào là sự thật và trường nào là bản sao."
 > Senior tip: Câu hỏi này không kiểm tra bạn thuộc API của Elasticsearch mà kiểm tra bạn có hiểu ranh giới dữ liệu nào là sự thật. Ứng viên kể được chuyện analyzer làm tỉ lệ tìm rỗng tăng vọt trong 20 phút và cách dựng chỉ mục xanh đổi alias sẽ khác hẳn ứng viên chỉ đọc tên công nghệ trên CV.`,
   follow: [
     'Nạp khởi đầu 4,2 triệu sản phẩm: bạn lấy mốc dữ liệu ở DB thế nào để không mất thay đổi phát sinh trong lúc nạp?',
@@ -16054,6 +16089,11 @@ public PricingResult price(Cart cart, List<DiscountRule> rules) {
 7. Bạn tắt toàn bộ khuyến mãi khẩn cấp bằng công tắc nào, mất bao lâu và ai có quyền bấm?
 8. Số liệu nào chứng minh hệ thống đáng tiền: thời gian đổi chương trình trước sau, lỗi giảm sai đã chặn được?
 
+### Ví dụ đời thực
+Một chương trình buổi tối được cấu hình giảm 90 phần trăm thay vì 9 phần trăm do thêm thừa một chữ số. Dry-run với giỏ mẫu 500 ngàn hiện số phải trả 50 ngàn, người duyệt không để ý vì cũng là số tròn. Trần giảm 70 phần trăm theo chính sách giá sàn đã chặn ngay từ phút đầu; thiệt hại khoảng 18 triệu đồng trên 340 đơn trước khi tắt chương trình. Sau sự cố, dry-run bắt buộc hiển thị chênh lệch so với giá gốc và rule giảm trên 50 phần trăm cần thêm xác nhận của trưởng nhóm kinh doanh.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về kiến trúc, cách phân xử nhiều chương trình và lưới an toàn. Hệ thống của tôi có khoảng 120 chương trình cùng lúc; mỗi rule gồm điều kiện, hành động, phạm vi và cờ cộng dồn, còn engine nạp bản chụp cấu hình đã duyệt vào bộ nhớ và tính trong khoảng 20 mili giây. Thêm chương trình mới chỉ cần lưu cấu hình và duyệt hai người, không deploy code. Khi hai chương trình cùng giảm một sản phẩm, tôi theo priority công bố, nhóm loại trừ chỉ lấy một, nhóm cộng dồn tính trên phần còn lại, rồi áp trần tổng giảm và lưu dòng giải thích vào đơn hàng. Sự cố thật là một chương trình buổi tối bị cấu hình giảm 90 phần trăm thay vì 9 phần trăm; dry-run không phát hiện vì số phải trả tròn, nhưng trần 70 phần trăm chặn và thiệt hại khoảng 18 triệu đồng trên 340 đơn trước khi tắt. Sau đó dry-run bắt buộc hiển thị chênh lệch và rule trên 50 phần trăm cần xác nhận thêm."
 > Senior tip: Với hệ thống khuyến mãi, người phỏng vấn senior ít quan tâm bạn dùng thư viện rule engine nổi tiếng nào mà quan tâm bạn có trần giảm, có duyệt hai người và có dòng giải thích trong đơn hay không. Ba thứ đó là ranh giới giữa hệ thống trông làm được và hệ thống dám giao cho marketing vận hành mỗi ngày.`,
   follow: [
     'Bản chụp cấu hình trong bộ nhớ làm mới theo phiên bản: máy chủ nhận bản mới chậm hơn các máy khác vài phút thì hai khách liên tiếp có thể thấy hai giá khác nhau không?',
@@ -16164,6 +16204,11 @@ public <T> T execute(AuthenticatedUser user, Supplier<T> work) {
 7. Việc nền nặng của một tenant có tranh luồng và kết nối với request bán hàng trực tiếp không?
 8. Bạn đã viết test đổi chéo tenant chưa, test đó bắt được loại rò rỉ dữ liệu nào trong quá khứ?
 
+### Ví dụ đời thực
+Một tối, một tenant bán lẻ nhập 2 triệu dòng sản phẩm qua tệp và sinh báo cáo tồn kho cùng lúc. Tác vụ nền của tenant đó ăn khoảng 70 phần trăm số kết nối database dùng chung trong 25 phút, các tenant khác mở trang bán hàng chậm từ 300 mili giây lên 6 giây. Tôi phát hiện nhờ biểu đồ tách theo tenant, rồi giới hạn số tác vụ đồng thời cho mỗi tenant và tách báo cáo nặng sang nhóm riêng có hàng đợi. Sau đó nhập tệp lớn chuyển hẳn sang việc nền có tiến độ; khách chủ động biết mình ở bước nào thay vì bấm chờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về mô hình dữ liệu nhiều tenant, cách phát hiện hàng xóm ồn và cách chuyển tenant sang database riêng. Tôi có khoảng 850 tenant trả tiền và 2,4 triệu người dùng cuối; 820 tenant nhỏ dùng chung một cụm PostgreSQL với cột tenant_id, còn 30 tenant lớn dùng database riêng theo gói cao cấp. Mọi bảng có tenant_id, ràng buộc duy nhất kèm mã tenant, repository ép điều kiện tenant, và cache gắn tiền tố tenant. Khi một tenant bán lẻ nhập 2 triệu dòng và chạy báo cáo cùng lúc, tác vụ nền của nó ăn khoảng 70 phần trăm kết nối database trong 25 phút, làm các tenant khác chậm từ 300 mili giây lên 6 giây. Tôi phát hiện nhờ biểu đồ tách theo tenant, giới hạn tác vụ đồng thời theo tenant và tách báo cáo sang hàng đợi riêng. Nếu tenant lớn nhất tăng mười lần, tôi đặt lại hạn mức, chuyển sang database riêng khi vượt ngưỡng hợp đồng và chỉ tăng dung lượng phần còn lại."
 > Senior tip: Câu hỏi đa tenant không kiểm tra bạn thuộc mô hình chia bảng nào mà kiểm tra bạn có nhìn ra hàng xóm ồn bằng số liệu theo tenant hay không. Ứng viên kể được chuyện một tenant nhập 2 triệu dòng làm cả hệ thống chậm 25 phút và cách đặt hạn mức riêng sẽ đáng tin hơn nhiều so với ứng viên chỉ vẽ được một cột tenant_id trên sơ đồ.`,
   follow: [
     'Ngữ cảnh tenant dùng ThreadLocal: việc nền chạy trong luồng khác có lấy được đúng tenant không, và quên clear một lần thì hậu quả là gì?',
@@ -16274,6 +16319,11 @@ public Answer ask(UserQuestion q) {
 7. Bộ kiểm định chất lượng của bạn có bao nhiêu câu, đo truy hồi đúng đoạn và độ bám tài liệu bằng cách nào?
 8. Nhà cung cấp ngừng phục vụ một giờ, người dùng còn làm được việc gì trên hệ thống của bạn?
 
+### Ví dụ đời thực
+Nhà cung cấp phản hồi chậm bất thường, thời gian chờ chữ đầu tiên tăng từ 2 giây lên 28 giây. Người dùng không thấy chữ nào thì bấm hỏi lại, mỗi lần là một lệnh gọi mô hình mới vẫn tính token, chi phí tăng gấp ba trong một giờ và hàng đợi chồng chất. Tôi cắt ngân sách 15 giây cho lệnh gọi mô hình và hủy thật phía máy chủ, chặn câu trùng trong lúc câu trước còn chạy, rồi bật chế độ dự phòng chỉ hiển thị đoạn tài liệu tìm được kèm nút mở tài liệu gốc. Sau đó trang quản trị có công tắc chuyển sang đọc tài liệu không cần mô hình.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ nói về kiến trúc RAG, ngân sách thời gian và cách kiểm soát chi phí. Ứng dụng của tôi phục vụ khoảng 6.000 nhân viên, 18.000 tài liệu, 9.000 câu hỏi mỗi ngày và đỉnh 25 câu mỗi giây; ngân sách một câu là 20 giây, trong đó tìm đoạn tối đa 800 mili giây. Tôi cắt tài liệu thành chunk 500–800 token, tạo embedding, lưu vào kho vector, và kết hợp tìm theo nghĩa với tìm từ khóa cho mã quy định. Ba đoạn tốt nhất được đính kèm prompt kèm yêu cầu trích dẫn; không đủ căn cứ thì trả lời không tìm thấy. Khi nhà cung cấp chậm, tôi hủy lệnh gọi sau 15 giây, chặn câu trùng và bật chế độ dự phòng chỉ hiển thị tài liệu. Chi phí được quản lý theo phòng ban và theo độ khó, với bộ 300 câu hỏi kiểm định chạy lại mỗi khi đổi prompt hoặc mô hình. Bài học là đo tỉ lệ bám tài liệu và độ trễ từng chặng, không chỉ chốt API."
 > Senior tip: Điểm senior của câu AI không nằm ở việc gọi được mô hình mà nằm ở ba con số bạn dám nêu: ngân sách giây cho từng chặng, token cho từng phòng ban, và tỉ lệ câu trả lời bám đúng tài liệu đo trên bộ kiểm định cố định. Ứng viên chỉ kể nối API xong mô hình trả lời sẽ bị đào một câu về bịa sai là lộ nguyên hình.`,
   follow: [
     'Nhà cung cấp chậm và người dùng bấm hỏi lại: hệ thống khóa câu trùng bằng cơ chế gì, và token của lần bị hủy có bị tính tiền không?',
