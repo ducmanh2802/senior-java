@@ -2,7 +2,7 @@
 (window.QUIZ = window.QUIZ || []).push(
 {
   id: 'qz-autotest-001',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, Locator {{getByRole}} khác {{locator}} thường ở điểm nào?',
   options: [
     'Locator luôn trả về phần tử đầu tiên và không tự retry',
@@ -20,7 +20,7 @@
 },
 {
   id: 'qz-autotest-002',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Auto-wait của Playwright chờ những điều kiện nào trước khi thực hiện click? (Chọn 3)',
   multi: true,
   options: [
@@ -37,7 +37,7 @@
 },
 {
   id: 'qz-autotest-003',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Page Object Model (POM) giúp gì nhiều nhất trong test automation?',
   options: [
     'Tăng tốc độ chạy test bằng cách bỏ retry',
@@ -55,7 +55,7 @@
 },
 {
   id: 'qz-autotest-004',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong JUnit 5, annotation nào dùng để chạy method trước mỗi test?',
   options: ['@BeforeAll', '@BeforeEach', '@AfterEach', '@Test'],
   answer: 1,
@@ -68,7 +68,7 @@
 },
 {
   id: 'qz-autotest-005',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'REST Assured thường được dùng để làm gì trong automation?',
   options: [
     'Chạy browser E2E',
@@ -86,7 +86,7 @@
 },
 {
   id: 'qz-autotest-006',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Cucumber-JVM dùng ngôn ngữ Gherkin để làm gì?',
   options: [
     'Viết code Java trực tiếp',
@@ -104,7 +104,7 @@
 },
 {
   id: 'qz-autotest-007',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Khi test flaky (thỉnh thoảng fail), cách xử lý nào hợp lý nhất? (Chọn 2)',
   multi: true,
   options: [
@@ -122,7 +122,7 @@
 },
 {
   id: 'qz-autotest-008',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Playwright storageState thường dùng để làm gì?',
   options: [
     'Lưu screenshot baseline',
@@ -140,7 +140,7 @@
 },
 {
   id: 'qz-autotest-009',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Playwright tracing (trace.zip) hữu ích nhất khi nào?',
   options: [
     'Khi cần tăng tốc test',
@@ -158,7 +158,7 @@
 },
 {
   id: 'qz-autotest-010',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Sharding trong CI với Playwright/TestNG giúp gì?',
   options: [
     'Tự sửa test fail',
@@ -176,7 +176,7 @@
 },
 {
   id: 'qz-autotest-011',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'WireMock thường được dùng trong automation để làm gì?',
   options: [
     'Mock HTTP endpoint của dependency bên ngoài',
@@ -194,7 +194,7 @@
 },
 {
   id: 'qz-autotest-012',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Testcontainers trong automation test giúp gì?',
   options: [
     'Khởi động dependency thật (DB, Kafka, Redis) trong container cho test',
@@ -212,7 +212,7 @@
 },
 {
   id: 'qz-autotest-013',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Appium 2 được dùng để automation loại ứng dụng nào?',
   options: [
     'Web desktop',
@@ -230,7 +230,7 @@
 },
 {
   id: 'qz-autotest-014',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, getByTestId thường phụ thuộc vào attribute nào?',
   options: ['data-testid', 'id', 'class', 'name'],
   answer: 0,
@@ -241,7 +241,7 @@
 },
 {
   id: 'qz-autotest-015',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những practice nào giúp test automation bền vững trong CI? (Chọn 2)',
   options: [
@@ -259,7 +259,7 @@
 },
 {
   id: 'qz-autotest-016',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright for Java, mối quan hệ giữa {{Browser}}, {{BrowserContext}} và {{Page}} được mô tả đúng nhất là gì?',
   options: [
     'Mỗi Browser chỉ tạo được một Page, và Page quản lý cookie chung',
@@ -297,7 +297,7 @@ try (Playwright pw = Playwright.create()) {
 },
 {
   id: 'qz-autotest-017',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Bạn muốn chọn nút "Đăng nhập" một cách bền vững (ít gãy khi UI đổi class/CSS). Trong Playwright for Java, locator nào ưu tiên nhất theo khuyến nghị accessibility?',
   options: [
     '{{page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Đăng nhập"))}}',
@@ -330,7 +330,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-018',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Khi dùng {{getByTestId}} trong Playwright for Java, những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -361,7 +361,7 @@ playwright.selectors().setTestIdAttribute("data-test");
 },
 {
   id: 'qz-autotest-019',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Đoạn code Playwright for Java sau gặp vấn đề gì? {{Locator msg = page.locator(".toast"); if (msg.isVisible()) msg.click();}}',
   options: [
     'Thiếu {{page.waitForTimeout(5000)}} trước khi kiểm tra',
@@ -394,7 +394,7 @@ Hoặc nếu toast có thể không xuất hiện: dùng {{waitFor}} với timeo
 },
 {
   id: 'qz-autotest-020',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright for Java, điểm khác biệt chính giữa web-first assertion {{assertThat(locator).hasText("OK")}} và kiểm tra thủ công {{locator.textContent().equals("OK")}} là gì?',
   options: [
     '{{assertThat}} chỉ dùng được với {{getByRole}}, còn {{textContent}} dùng cho mọi locator',
@@ -426,7 +426,7 @@ assertThat(page.locator(".status")).hasText("OK"); // tự chờ
 },
 {
   id: 'qz-autotest-021',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn có file {{auth.json}} lưu {{storageState}} sau khi đăng nhập. Cách dùng lại session này trong Playwright for Java để bỏ qua bước login ở test khác là gì?',
   options: [
     '{{browser.newContext(new Browser.NewContextOptions().setStorageStatePath(Paths.get("auth.json")))}}',
@@ -464,7 +464,7 @@ page.navigate("https://app.example.com/dashboard"); // đã đăng nhập
 },
 {
   id: 'qz-autotest-022',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Bạn cần chặn mọi request ảnh ({{*.png}}, {{*.jpg}}) để test chạy nhanh hơn. API Playwright for Java nào phù hợp nhất?',
   options: [
     '{{page.waitForRequest("**/*.{png,jpg}")}}',
@@ -497,7 +497,7 @@ Pattern {{**}} khớp mọi đường dẫn. Handler nhận {{Route}}; bạn có
 },
 {
   id: 'qz-autotest-023',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trang thanh toán nhúng form thẻ trong một {{<iframe>}}. Cách tương tác đúng với ô nhập số thẻ trong Playwright for Java là gì?',
   options: [
     '{{page.locator("#card-number").fill("4111111111111111")}} vì Playwright tự tìm trong mọi iframe',
@@ -530,7 +530,7 @@ Playwright auto-wait iframe xuất hiện và phần tử bên trong sẵn sàng
 },
 {
   id: 'qz-autotest-024',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trang có nút "Tải báo cáo" mở tab mới và nút "Xuất CSV" kích hoạt tải file. Cách xử lý đúng trong Playwright for Java là gì? (Chọn 2)',
   options: [
@@ -569,7 +569,7 @@ download.saveAs(Paths.get("report.csv"));
 },
 {
   id: 'qz-autotest-025',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Để debug một test Playwright for Java hay fail trên CI (khó tái hiện ở máy local), bạn bật tracing. Cấu hình nào thu thập trace đầy đủ cho việc phân tích sau đó?',
   options: [
     '{{browser.startTracing()}} và {{browser.stopTracing()}} là đủ, không cần gắn với context',
@@ -606,7 +606,7 @@ Mở file: {{mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D 
 },
 {
   id: 'qz-autotest-026',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Suite Playwright có 200 test, chạy trên CI mất 40 phút. Bạn muốn chia đều cho 4 máy chạy song song. Cơ chế nào mô tả đúng cách sharding (chia mảnh) của Playwright?',
   options: [
     'Mỗi máy chạy với tham số dạng {{--shard=1/4}}, {{--shard=2/4}}... để nhận một phần test không trùng nhau',
@@ -638,7 +638,7 @@ npx playwright test --shard=2/4
 },
 {
   id: 'qz-autotest-027',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Bạn muốn gọi trực tiếp REST API (ví dụ lấy token, tạo dữ liệu test) trong Playwright for Java mà không mở trình duyệt. Đối tượng nào phù hợp?',
   options: [
     '{{page.locator("body").evaluate(...)}} để gửi fetch',
@@ -675,7 +675,7 @@ APIResponse me = context.request().get("/api/me");
 },
 {
   id: 'qz-autotest-028',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Test đăng nhập thành công bằng Playwright for Java. Sau đó test khác cần trạng thái đã đăng nhập. Cách tổ chức nào hợp lý để vừa nhanh vừa tránh lộ bí mật?',
   options: [
     'Đăng nhập UI trong {{@BeforeAll}} và dùng chung một {{Page}} cho mọi test',
@@ -709,7 +709,7 @@ String pass = System.getenv("TEST_PASS"); // không hard-code
 },
 {
   id: 'qz-autotest-029',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong Playwright for Java, những phát biểu nào đúng về {{BrowserContext}}? (Chọn 2)',
   options: [
@@ -743,7 +743,7 @@ Page p2 = ctx.newPage(); // cùng locale, cùng rule route
 },
 {
   id: 'qz-autotest-030',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn gọi API tạo đơn hàng bằng {{context.request().post(...)}} và muốn xác minh response. Cách kiểm tra đúng với {{APIResponse}} trong Playwright for Java là gì?',
   options: [
     'Dùng {{assertThat(page).hasURL(...)}} vì APIResponse tự cập nhật trang',
@@ -780,7 +780,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-031',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong JUnit 5, tại sao annotation {{ @BeforeAll }} mặc định yêu cầu method phải là static?',
   options: [
     'Để có thể gọi method mà không cần khởi tạo instance của class test',
@@ -798,7 +798,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-032',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong JUnit 5, làm thế nào để chạy một test method nhiều lần với các đầu vào khác nhau?',
   options: [
     'Dùng {{ @RepeatedTest }}',
@@ -816,7 +816,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-033',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Annotation {{ @Nested }} trong JUnit 5 dùng để làm gì?',
   options: [
     'Chạy các test song song',
@@ -834,7 +834,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-034',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Mockito 5, "Strict Stubs" mang lại lợi ích gì?',
   options: [
     'Cho phép dùng lại stub cho mọi test',
@@ -852,7 +852,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-035',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   multi: true,
   q: 'Những phát biểu nào đúng về {{ ArgumentCaptor }} trong Mockito? (Chọn 2)',
   options: [
@@ -870,7 +870,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-036',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt cơ bản giữa {{ @Mock }} và {{ @Spy }} trong Mockito là gì?',
   options: [
     'Không khác nhau',
@@ -887,7 +887,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-037',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Spring Boot 3.1+, cách nào để kết nối Testcontainers với ứng dụng nhanh và tự động nhất?',
   options: [
     'Dùng {{ @ServiceConnection }}',
@@ -905,7 +905,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-038',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Cách tốt nhất để sử dụng một Testcontainer duy nhất cho cả bộ test suite là gì?',
   options: [
     'Mỗi test method khởi tạo container mới',
@@ -923,7 +923,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-039',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những ưu điểm nào của Testcontainers so với H2 trong integration test? (Chọn 2)',
   options: [
@@ -941,7 +941,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-040',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt chính giữa {{ @DataJpaTest }} và {{ @SpringBootTest }} là gì?',
   options: [
     '{{ @DataJpaTest }} test toàn bộ ứng dụng, {{ @SpringBootTest }} chỉ test tầng dữ liệu',
@@ -958,7 +958,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-041',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: '{{ @DataJpaTest }} tự động cấu hình thành phần nào?',
   options: [
     'Chỉ các Repository và EntityManager, dùng in-memory DB',
@@ -975,7 +975,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-042',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Đỉnh của "Test Pyramid" (Kim tự tháp kiểm thử) thường là loại test nào?',
   options: [
     'Unit Test',
@@ -988,7 +988,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-043',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong chiến lược Test Pyramid, lý do chính để hạn chế E2E test là gì? (Chọn 2)',
   options: [
@@ -1002,7 +1002,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-044',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Tại sao dùng {{ System.currentTimeMillis() }} trực tiếp trong code lại gây khó khăn khi test?',
   options: [
     'Vì nó trả về {{ int }} thay vì {{ long }}',
@@ -1015,7 +1015,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-045',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những yếu tố nào thường gây ra test flaky? (Chọn 2)',
   options: [
@@ -1029,7 +1029,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-046',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Mục đích chính của "Contract Test" trong microservices là gì?',
   options: [
     'Thay thế hoàn toàn E2E test',
@@ -1042,7 +1042,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-047',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Quy trình Contract Test thường gồm các bước nào? (Chọn 2)',
   options: [
@@ -1056,7 +1056,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-048',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt giữa "Mock" và "Stub" là gì?',
   options: [
     'Không khác nhau',
@@ -1069,7 +1069,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-049',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Phát biểu nào đúng nhất về "Test Coverage"?',
   options: [
     'Coverage 100% nghĩa là test hoàn hảo',
@@ -1082,7 +1082,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-050',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Tại sao cần cleanup dữ liệu sau mỗi test (ví dụ xoá DB)?',
   options: [
     'Để làm DB trống rỗng',
@@ -1095,7 +1095,7 @@ System.out.println(res.headers()); // debug header
 },
 {
   id: 'qz-autotest-051',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Selenium, khác biệt cốt lõi giữa implicit wait (chờ ngầm) và explicit wait (chờ tường minh) là gì?',
   options: [
     'Implicit wait chờ một điều kiện cụ thể, còn explicit wait áp dụng cho mọi lệnh tìm phần tử',
@@ -1127,7 +1127,7 @@ driver.findElement(By.id("send")).click();
 },
 {
   id: 'qz-autotest-052',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn cần click nút "Gửi" nhưng nút chỉ enable sau khi nhập xong (mất khoảng 1 giây). Trong Selenium 4, cách chờ đúng và ổn định nhất là gì?',
   options: [
     'wait.until(ExpectedConditions.elementToBeClickable(btn)); rồi btn.click() (với WebDriverWait có timeout)',
@@ -1160,7 +1160,7 @@ btn.click();
 },
 {
   id: 'qz-autotest-053',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Trong Selenium, {{PageFactory.initElements(driver, pageObject)}} kết hợp annotation {{@FindBy}} làm gì?',
   options: [
     'Tự chuyển mọi locator CSS sang XPath để chạy nhanh hơn',
@@ -1201,7 +1201,7 @@ public class LoginPage {
 },
 {
   id: 'qz-autotest-054',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn gọi POST /users bằng RestAssured và cần lấy trường {{id}} trong response JSON để dùng cho request kế tiếp. Cách viết đúng là gì?',
   options: [
     'int id = response.getId(); vì RestAssured tự map response thành object User',
@@ -1238,7 +1238,7 @@ int id = given()
 },
 {
   id: 'qz-autotest-055',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong Allure (công cụ báo cáo test), những cách nào giúp báo cáo dễ đọc và dễ chẩn đoán hơn? (Chọn 2)',
   options: [
@@ -1272,7 +1272,7 @@ String attach(String json) { return json; }
 },
 {
   id: 'qz-autotest-056',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Khi tích hợp test automation vào CI (GitHub Actions, GitLab CI...), practice nào giúp pipeline ổn định và đáng tin cậy hơn? (Chọn 2)',
   options: [
@@ -1306,7 +1306,7 @@ steps:
 },
 {
   id: 'qz-autotest-057',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn bật chạy test song song trong JUnit 5 ({{junit.jupiter.execution.parallel.enabled=true}}). Rủi ro lớn nhất cần phòng là gì?',
   options: [
     'JUnit 5 không hỗ trợ chạy nhiều thread nên cấu hình vô nghĩa',
@@ -1341,7 +1341,7 @@ junit.jupiter.execution.parallel.mode.default=concurrent
 },
 {
   id: 'qz-autotest-058',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Test Selenium giữ một WebElement nút "Lưu"; sau khi bấm và danh sách tải lại, gọi {{element.click()}} bị {{StaleElementReferenceException}}. Nguyên nhân và cách xử lý đúng là gì?',
   options: [
     'Do biến element bị null; chỉ cần kiểm tra null trước khi click',
@@ -1378,7 +1378,7 @@ wait.until(ExpectedConditions.refreshed(
 },
 {
   id: 'qz-autotest-059',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn muốn chạy bộ test Selenium trên nhiều máy và nhiều trình duyệt khác nhau song song (một máy Chrome, một máy Firefox). Phát biểu nào đúng?',
   options: [
     'Selenium chỉ chạy được một trình duyệt trên một máy, không thể phân tán',
@@ -1412,7 +1412,7 @@ WebDriver driver = new RemoteWebDriver(
 },
 {
   id: 'qz-autotest-060',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong RestAssured, những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1447,7 +1447,7 @@ given().when().get("/users/1")
 },
 {
   id: 'qz-autotest-061',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Khi viết test Selenium bền vững, phát biểu nào KHÔNG đúng về cách chọn locator?',
   options: [
     'Ưu tiên {{By.id}} hoặc {{By.name}} vì giá trị này thường ổn định và tìm nhanh',
@@ -1478,7 +1478,7 @@ btn.click();
 },
 {
   id: 'qz-autotest-062',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Trong Selenium, bạn cần chờ một điều kiện với tần suất kiểm tra tuỳ chỉnh và muốn bỏ qua một loại exception cụ thể trong khi chờ. Lớp nào phù hợp nhất?',
   options: [
     'Implicit wait, vì áp dụng cho mọi findElement và tự bỏ qua NoSuchElementException',
@@ -1512,7 +1512,7 @@ WebElement el = wait.until(d -> d.findElement(By.id("save")));
 },
 {
   id: 'qz-autotest-063',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Bạn có nhiều page object (Đăng nhập, Trang chủ, Hóa đơn) cùng chứa phần tử header (menu, logo, nút Đăng xuất). Thiết kế Page Object hợp lý là gì?',
   options: [
     'Copy-paste code header vào mỗi page object để mỗi class tự-contained',
@@ -1554,7 +1554,7 @@ public class InvoicePage extends BasePage {
 },
 {
   id: 'qz-autotest-064',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Bạn cần gọi API upload file (multipart/form-data) bằng RestAssured. Cách gửi file dưới đây là đúng?',
   options: [
     'given().body(new File("report.pdf")).when().post("/upload")',
@@ -1590,7 +1590,7 @@ given()
 },
 {
   id: 'qz-autotest-065',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong RestAssured, về cách truyền tham số vào URL API, phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -1621,7 +1621,7 @@ given().queryParam("page", 2).queryParam("size", 10).when().get("/users")
 },
 {
   id: 'qz-autotest-066',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong CI (GitHub Actions, GitLab CI…), bạn muốn chạy test trên Chrome và Firefox cùng lúc để giảm thời gian phản hồi. Practice phù hợp là gì?',
   options: [
     'Chạy lần lượt toàn bộ suite trên Chrome rồi mới Firefox trên cùng một máy',
@@ -1653,7 +1653,7 @@ strategy:
 },
 {
   id: 'qz-autotest-067',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Hai test A và B pass khi chạy riêng, nhưng fail khi chạy A trước B. Nguyên nhân có thể là gì? (Chọn 2)',
   options: [
@@ -1679,7 +1679,7 @@ strategy:
 },
 {
   id: 'qz-autotest-068',
-  topic: 'autotest',
+  topic: 'autotest', level: 'lead',
   multi: true,
   q: 'Trong Allure report, annotation và phân loại nào giúp team ưu tiên xử lý lỗi? (Chọn 2)',
   options: [
@@ -1713,7 +1713,7 @@ void testPayByCard() { ... }
 },
 {
   id: 'qz-autotest-069',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn chạy test Selenium trên CI (không có màn hình) bằng chế độ headless. Phát biểu nào đúng về Chrome headless mới (--headless=new)?',
   options: [
     'Headless không cần ChromeDriver vì không mở cửa sổ',
@@ -1745,7 +1745,7 @@ WebDriver driver = new ChromeDriver(opts);
 },
 {
   id: 'qz-autotest-070',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Selenium, test mở một tab mới sau khi nhấn "Xem chi tiết". Cách chuyển điều khiển của driver sang tab mới là gì?',
   options: [
     'driver.close() rồi mở tab mới bằng driver.get("url")',
@@ -1782,7 +1782,7 @@ for (String handle : driver.getWindowHandles()) {
 },
 {
   id: 'qz-autotest-071',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn muốn test E2E Playwright for Java tự động fail nếu trang phát sinh lỗi JavaScript (uncaught exception). Cách làm đúng là gì?',
   options: [
     'Bật {{page.setDefaultTimeout(30000)}} để chờ lỗi xuất hiện',
@@ -1821,40 +1821,44 @@ assertTrue(errors.isEmpty(), "Có lỗi JS: " + errors);
 },
 {
   id: 'qz-autotest-072',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Sau khi bấm "Gửi", server xử lý bất đồng bộ và trạng thái đơn hàng chuyển sang "DONE" sau khoảng 2 giây. Bạn muốn chờ điều kiện này (không gắn với một locator cụ thể) trong Playwright for Java. API nào phù hợp?',
   options: [
     '{{page.waitForTimeout(2000)}} rồi kiểm tra một lần',
     '{{locator.isVisible()}} trong vòng lặp for chạy 100 lần',
-    '{{expect.poll(() -> api.getOrderStatus(id)).toBe("DONE")}} — lặp gọi hàm cho tới khi matcher pass hoặc timeout',
+    'boolean done = false;\nfor (int i = 0; i < 20 && !done; i++) {\n  done = "DONE".equals(api.getOrderStatus(id));\n  if (!done) Thread.sleep(500);\n}\nassertTrue(done);',
     '{{page.waitForLoadState()}} vì nó luôn chờ mọi request async xong'
   ],
   answer: 2,
-  explain: `**Tóm tắt:** {{expect.poll(...)}} (poll assertion) lặp lại việc thực thi một hàm và so khớp kết quả cho tới khi pass hoặc hết timeout. Nó dành cho điều kiện async KHÔNG nằm trên một locator (ví dụ trạng thái từ API, biến trong bộ nhớ).
+  explain: `**Tóm tắt:** Playwright Java không có API poll built-in như {{expect.poll}} (có ở Node.js); với điều kiện async ngoài locator, bạn tự viết vòng lặp poll gọi API và assert khi đạt giá trị, trong một timeout cho trước.
 
 **Giải thích từng bước:**
-- **Poll (thăm dò) là gì:** Thay vì kiểm tra một lần rồi bỏ, poll cứ vài trăm ms lại chạy lại hàm của bạn và áp matcher. Nếu kết quả khớp thì pass ngay, không thì chờ tiếp đến khi hết giờ.
-- **Vì sao cần:** Web-first assertion {{assertThat(locator)...}} chỉ áp cho phần tử UI. Khi điều kiện cần chờ là dữ liệu từ API hoặc trạng thái backend, bạn dùng {{expect.poll}} để có cùng cơ chế "tự retry" đó.
-- **Hoạt động thế nào (Java):**
+- **Vì sao cần:** Web-first assertion {{assertThat(locator)...}} chỉ áp cho phần tử UI. Khi điều kiện cần chờ là dữ liệu từ API hoặc trạng thái backend (ví dụ đơn hàng chuyển sang {{"DONE"}}), Playwright Java không có lệnh chờ sẵn cho điều kiện đó.
+- **Cách làm đúng (Java):**
 ~~~java
-import static com.microsoft.playwright.assertions.PlaywrightAssertions.expect;
-// server đổi trạng thái sau ~2s; poll tự thử lại đến khi "DONE"
-expect.poll(() -> api.getOrderStatus(id)).toBe("DONE");
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+boolean done = false;
+for (int i = 0; i < 20 && !done; i++) {   // thử mỗi 500ms, tối đa khoảng 10 giây
+  done = "DONE".equals(api.getOrderStatus(id));
+  if (!done) Thread.sleep(500);
+}
+assertTrue(done, "Đơn hàng không chuyển thành DONE");
 ~~~
-- **Khác với web-first assertion:** {{assertThat(locator).hasText(...)}} gắn với DOM; {{expect.poll}} gắn với bất kỳ biểu thức nào trả về giá trị so sánh được.
+- **Không dùng:** {{page.waitForTimeout(2000)}} rồi kiểm tra một lần — chờ cứng, fail oan nếu máy chậm hơn 2 giây; {{isVisible()}} không auto-wait và không dùng cho điều kiện API; {{waitForLoadState()}} chỉ chờ tải trang, không theo dõi trạng thái business.
 
-**Lỗi hay gặp:** Dùng {{waitForTimeout}} cố định rồi kiểm tra một lần - nếu máy CI chậm hơn 2 giây, test fail oan. Hoặc viết vòng lặp {{for}} thủ công kèm {{Thread.sleep}} thay vì dùng poll (dễ sai, khó đọc).
+**Lỗi hay gặp:** Vòng lặp poll vô hạn hoặc thiếu timeout làm test treo; luôn giới hạn thời gian và assert kết quả cuối cùng.
 
-> Senior tip: Mọi chỗ cần "chờ điều kiện động", ưu tiên cơ chế retry có sẵn ({{expect.poll}} cho dữ liệu, web-first assertion cho UI). Tránh vòng lặp sleep thủ công - vừa chậm vừa flaky.
+> Senior tip: Nếu dự án đã dùng Awaitility, hãy dùng {{await().until(() -> "DONE".equals(api.getOrderStatus(id)))}}; với Playwright thuần, vòng lặp poll có timeout như trên là cách trực tiếp nhất.
 
 ### Vì sao các phương án còn lại sai
-- **{{waitForTimeout(2000)}} rồi kiểm tra một lần**: Chờ cứng, không đảm bảo trạng thái đã đổi; CI chậm hơn là fail.
-- **{{isVisible()}} trong vòng lặp for**: {{isVisible()}} không auto-wait và điều kiện ở đây không phải là hiển thị; vòng lặp tự viết dễ sai và không có timeout chuẩn.
-- **{{waitForLoadState()}} chờ mọi async xong**: Load state chỉ phản ánh tải trang/tài nguyên, không theo dõi một request nghiệp vụ cụ thể hay trạng thái backend.`
+  - **waitForTimeout**: Chờ cứng, không đảm bảo trạng thái đã đổi; CI chậm hơn là fail.
+  - **isVisible() trong vòng lặp for**: {{isVisible()}} không auto-wait và điều kiện ở đây không phải là hiển thị; vòng lặp tự viết dễ sai và không có timeout chuẩn.
+  - **waitForLoadState() chờ mọi async xong**: Load state chỉ phản ánh tải trang/tài nguyên, không theo dõi một request nghiệp vụ cụ thể hay trạng thái backend.`
 },
 {
   id: 'qz-autotest-073',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Trong Selenium 4, lớp {{Actions}} hỗ trợ những nhóm thao tác nào? (Chọn 2)',
   options: [
@@ -1893,7 +1897,7 @@ new Actions(driver)
 },
 {
   id: 'qz-autotest-074',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trang có dropdown HTML {{<select id="city">}} với các {{<option>}}. Trong Selenium, cách chọn option "Hà Nội" đúng là gì?',
   options: [
     '{{driver.findElement(By.id("city")).click()}} là tự chọn được option',
@@ -1930,7 +1934,7 @@ city.selectByValue("HN");
 },
 {
   id: 'qz-autotest-075',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Trong Playwright for Java, ô nhập email có {{<label for="email">Email</label>}} gắn với {{<input id="email">}}. Locator nào bền vững và đúng ngữ nghĩa accessibility nhất?',
   options: [
     '{{page.getByTestId("email")}} dù trang không có data-testid',
@@ -1961,7 +1965,7 @@ page.getByLabel("Email").fill("a@example.com");
 },
 {
   id: 'qz-autotest-076',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Bạn cần test tính năng "chi nhánh gần bạn" dùng geolocation của trình duyệt. Những phát biểu nào đúng về {{context.grantPermissions}} trong Playwright for Java? (Chọn 2)',
   options: [
@@ -1996,7 +2000,7 @@ page.navigate("https://app.example.com/branches");
 },
 {
   id: 'qz-autotest-077',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Bạn cần gọi API được bảo vệ bằng OAuth2 Bearer token bằng RestAssured. Cách gắn token đúng là gì?',
   options: [
     'given().body(token).when().get("/orders")',
@@ -2032,7 +2036,7 @@ given()
 },
 {
   id: 'qz-autotest-078',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Trong Testcontainers, thành phần nào chịu trách nhiệm dọn dẹp (xóa) các container sau khi JVM test thoát, kể cả khi test crash?',
   options: [
     'JUnit 5 {{@AfterEach}}',
@@ -2060,7 +2064,7 @@ given()
 },
 {
   id: 'qz-autotest-079',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Về chạy song song trong Playwright Test: nhiều {{workers}} trên một máy so với {{sharding}} chia nhiều máy. Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2088,7 +2092,7 @@ given()
 },
 {
   id: 'qz-autotest-080',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trang có ô upload {{<input type="file" id="cv">}}. Trong Playwright for Java, cách nạp file vào ô này đúng là gì?',
   options: [
     '{{page.locator("#cv").fill("cv.pdf")}}',
@@ -2122,7 +2126,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-081',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright for Java, để chờ một request API cụ thể hoàn thành trước khi tiếp tục test, API nào phù hợp nhất?',
   options: [
     '{{page.waitForRequest("**/api/orders")}}',
@@ -2140,7 +2144,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-082',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những cách nào giúp giảm flaky test trong Playwright? (Chọn 2)',
   options: [
@@ -2158,7 +2162,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-083',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{page.waitForLoadState("networkidle")}} thường dùng khi nào?',
   options: [
     'Chờ trang không còn request mạng trong một khoảng thời gian',
@@ -2176,7 +2180,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-084',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Để chụp screenshot khi test fail trong Playwright for Java, cách nào hợp lý?',
   options: [
     'Gọi {{page.screenshot()}} trong {{@AfterEach}} khi test fail',
@@ -2194,7 +2198,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-085',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{locator.press("Enter")}} thường dùng để làm gì?',
   options: [
     'Gửi phím Enter vào phần tử đang focus',
@@ -2212,7 +2216,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-086',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những lợi ích nào của Page Object Model (POM) trong automation? (Chọn 2)',
   options: [
@@ -2230,7 +2234,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-087',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Khi test cần upload file trong Playwright for Java, API nào dùng đúng?',
   options: [
     '{{page.locator("#file").setInputFiles(Paths.get("a.pdf"))}}',
@@ -2247,7 +2251,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-088',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{page.frameLocator("iframe").getByRole(...)}} dùng để làm gì?',
   options: [
     'Đi vào iframe và định vị phần tử bên trong',
@@ -2265,7 +2269,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-089',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Để mock API trả dữ liệu cố định trong Playwright, API nào phù hợp?',
   options: [
     '{{page.route("**/api/users", route -> route.fulfill(...))}}',
@@ -2282,7 +2286,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-090',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Những practice nào giúp test automation bền vững trong CI? (Chọn 2)',
   options: [
@@ -2300,7 +2304,7 @@ page.getByRole(AriaRole.BUTTON,
 },
 {
   id: 'qz-autotest-091',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Trang hiển thị bảng khách hàng; mỗi hàng có cùng nút "Sửa" (class btn-edit). Bạn cần click nút "Sửa" của hàng chứa mã "KH-1001". Cách định vị bền vững nhất trong Playwright for Java là gì?',
   options: [
     '{{page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Sửa")).click();}}',
@@ -2332,7 +2336,7 @@ page.locator("tr:has-text('KH-1001')")
 },
 {
   id: 'qz-autotest-092',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Sau bấm "Lưu", toast thông báo hiện rồi biến mất. Test cần chờ cho biến mất trước khi assert kết quả. Trong Selenium 4, điều chờ nào đúng?',
   options: [
     '{{implicitlyWait (chờ ngầm) - chỉ chờ phần tử xuất hiện}}',
@@ -2364,7 +2368,7 @@ wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("toast")));
 },
 {
   id: 'qz-autotest-093',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Thiết kế Page Object Model (POM), method login() của LoginPage sau khi đăng nhập thành công nên trả về gì?',
   options: [
     '{{DashboardPage - trang đích, đóng gói luồng "đăng nhập rồi ở trang chủ"}}',
@@ -2405,7 +2409,7 @@ public class LoginPage {
 },
 {
   id: 'qz-autotest-094',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Có 20 test gọi cùng API, đều cần baseURL, header Content-Type: application/json và auth token. Cách giảm trùng lặp nhất trong RestAssured là gì?',
   options: [
     '{{Viết lại toàn bộ given()... trong mỗi test}}',
@@ -2443,7 +2447,7 @@ given().spec(spec)
 },
 {
   id: 'qz-autotest-095',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Bật chạy test JUnit 5 song song trên nhiều luồng. Practice nào bắt buộc để tránh fail ngẫu nhiên? (Chọn 2)',
   options: [
@@ -2474,7 +2478,7 @@ String email = "user-" + UUID.randomUUID() + "@example.com";
 },
 {
   id: 'qz-autotest-096',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Test tạo user bằng email ngẫu nhiên đôi khi pass đôi khi fail do email đã tồn tại trong cơ sở dữ liệu. Cách khắc phục gốc là gì?',
   options: [
     '{{Chen Thread.sleep trước khi tạo user (không giải quyết được việc trùng dữ liệu)}}',
@@ -2504,7 +2508,7 @@ String email = "user-" + UUID.randomUUID() + "@example.com";
 },
 {
   id: 'qz-autotest-097',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Báo cáo Allure có tính năng nào giúp phát hiện test "hay fail thỉnh thoảng" qua nhiều lần build và hiểu môi trường khi fail? (Chọn 2)',
   options: [
@@ -2536,7 +2540,7 @@ url=https://staging.example.com
 },
 {
   id: 'qz-autotest-098',
-  topic: 'autotest',
+  topic: 'autotest', level: 'mid',
   q: 'Chạy test dùng Testcontainers (CSDL trong container) trên GitLab CI / GitHub Actions. Điều kiện bắt buộc là gì?',
   options: [
     '{{Chỉ thêm dependency Testcontainers vào pom.xml là đủ}}',
@@ -2568,7 +2572,7 @@ variables:
 },
 {
   id: 'qz-autotest-099',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   q: 'Chia test thành nhiều shard chạy song song trên CI, mỗi shard sinh thư mục allure-results riêng. Trước khi sinh báo cáo Allure tổng hợp cần làm gì?',
   options: [
     '{{Chỉ mở thư mục allure-results của shard cuối (bỏ sót kết quả các shard khác)}}',
@@ -2594,7 +2598,7 @@ variables:
 },
 {
   id: 'qz-autotest-100',
-  topic: 'autotest',
+  topic: 'autotest', level: 'senior',
   multi: true,
   q: 'Gọi API đặt hàng, phản hồi có header Set-Cookie chứa session id. Cách lấy và dùng lại cookie cho request kế tiếp trong RestAssured? (Chọn 2)',
   options: [
