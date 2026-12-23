@@ -8831,5 +8831,884 @@ Lỗi hay gặp:
   ],
   related: ['devops-004', 'devops-016'],
   tags: ['Kubernetes', 'Probe', 'Readiness', 'Liveness', 'Database'],
+},
+{
+  id: 'lesson-devops-032',
+  track: 'devops',
+  order: 32,
+  title: 'Giải xung đột dependency: Maven nearest-wins, Gradle highest-version, BOM và NoSuchMethodError',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích quy tắc Maven nearest-wins (càng gần gốc thắng; cùng độ sâu thì khai báo trước thắng) và Gradle highest-version (version cao nhất thắng).',
+    'Biết dùng BOM để ép version cho toàn bộ dependency transitive và khi dùng dependencyManagement.',
+    'Phân biệt dependency conflict (hai lib cùng artifact khác version) và NoSuchMethodError (class bị shadow bởi version cũ/lỗi tương thích ABI).',
+  ],
+  body: `**Tóm tắt:** Khi một dự án Java kéo nhiều thư viện, cùng một artifact (ví dụ Jackson, Guava, Spring) có thể xuất hiện ở nhiều version do các dependency transitive khác nhau. Maven dùng quy tắc nearest-wins: dependency càng gần khai báo trực tiếp trong pom thì version của nó thắng; nếu cùng độ sâu thì thư viện khai báo trước trong pom thắng. Gradle ngược lại: version cao nhất thắng theo semantic versioning. BOM (Bill of Materials) cho phép ép một version duy nhất cho nhóm artifact, dùng để phòng tránh xung đột. Nếu chọn sai version — ví dụ để accidentally dùng một bản Jackson cũ hơn — ứng dụng có thể compile mà runtime bị NoSuchMethodError vì method không tồn tại trong version bị chọn.
+
+### Cách Maven giải xung đột (nearest-wins)
+Maven xây dựng cây dependency từ direct dependency của bạn xuống các dependency transitive. Mỗi node có độ sâu (depth): direct dependency là depth 1, dependency của nó là depth 2, v.v. Khi cùng artifact xuất hiện nhiều lần ở nhiều version:
+
+- **Nearest-wins**: node ở depth nhỏ hơn thắng, version của node đó được dùng.
+- **Cùng độ sâu**: node khai báo trước trong pom.xml (thứ tự xuất hiện trong <dependencies>) thắng.
+
+Ví dụ: app A khai báo lib-X:1.0 (depth 1) và lib-Y:1.0 (depth 1). lib-X phụ thuộc jackson:2.9.0 (depth 2 qua lib-X), lib-Y phụ thuộc jackson:2.13.0 (depth 2 qua lib-Y). Cùng depth 2, nên cái nào khai báo trước trong pom của A sẽ thắng. Nếu lib-X trước lib-Y thì jackson:2.9.0 được dùng, và cả hai lib-X, lib-Y đều dùng jackson:2.9.0 tại runtime.
+
+Quan trọng: nearest-wins so sánh theo độ sâu trong cây giải quyết, không theo thứ tự bạn liệt kê dependency trong pom nếu chúng ở độ sâu khác. Direct dependency luôn depth 1, thắng mọi transitive.
+
+### Cách Gradle giải xung đột (highest-version)
+Gradle dùng quy tắc khác: khi cùng artifact xuất hiện nhiều version, version cao nhất theo semantic versioning thắng, bất kể depth hay thứ tự khai báo. Nếu app A kéo jackson:2.9.0 qua lib-X và jackson:2.13.0 qua lib-Y, Gradle chọn 2.13.0. Điều này thường ít xung đột hơn Maven vì version mới hơn thường tương thích ngược hơn, nhưng cũng có nguy cơ: version cao nhất có thể pull transitive dependency mới hơn mà code của bạn chưa từng test với nó.
+
+Gradle cũng cho phép dùng resolutionStrategy để ép version:
+
+configurations.all {
+    resolutionStrategy {
+        force 'com.fasterxml.jackson.core:jackson-databind:2.13.0'
+    }
 }
+
+### Override bằng BOM
+BOM (Bill of Materials) là một pom đặc biệt chỉ chứa dependencyManagement không có dependencies. Khi bạn import BOM, nó định nghĩa version cho từng artifact nhưng không tự động thêm dependency. Bạn vẫn phải khai báo dependency mà không cần chỉ định version — BOM cung cấp version.
+
+Ví dụ với Spring Boot BOM:
+
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-dependencies</artifactId>
+            <version>3.2.0</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+
+Sau khi import BOM này, bạn khai báo dependency spring-boot-starter-web không cần version, Spring Boot BOM sẽ ép version 3.2.0 cho toàn bộ các starter Spring liên quan. Điều này ngăn các thư viện khác kéo một version Spring khác gây xung đột.
+
+Quy tắc ưu tiên trong Maven dependencyManagement:
+1. Version khai báo trực tiếp trong dependency (nếu có) > entry dependencyManagement của chính pom/parent > BOM được import.
+2. Nhiều BOM import cùng artifact: BOM khai báo TRƯỚC trong <dependencyManagement> thắng (không phải BOM sau).
+3. Vì vậy muốn ép version khác BOM của framework, khai báo entry đó trong dependencyManagement của bạn hoặc import BOM của thư viện trước BOM framework.
+
+### Trường hợp NoSuchMethodError
+NoSuchMethodError xảy ra tại runtime, không phải compile time. Điều này là dấu hiệu tiêu hình của xung đột dependency chưa được phát hiện sớm.
+
+Ví dụ thực tế: app có hai thư viện cùng depth 1. lib-A khai báo guava:18.0, lib-B khai báo guava:32.0.0. Cả hai đều là dependency trực tiếp (depth 1), nên cùng độ sâu; cái khai báo trước trong pom thắng. Nếu lib-A đứng trước, Maven chọn guava:18.0 và cả hai dùng 18.0. Nếu code của app (hoặc một thư viện được biên dịch với 32.0.0) gọi một method chỉ có từ 32.0.0 thì tại compile time classpath có thể thấy 32.0.0, còn runtime JVM load 18.0 và ném NoSuchMethodError. Đây là lý do phải đọc dependency:tree chứ không đoán.
+
+Cách phát hiện:
+- Chạy mvn dependency:tree để xem cây dependency và version thực sự được chọn.
+- Dùng mvn dependency:tree -Dincludes=com.google.guava:guava để lọc một artifact.
+- Xem dependency:tree có dấu hiệu omitted for conflict with (Maven sẽ ghi chú version nào bị loại bỏ).
+
+Cách sửa:
+- Thêm dependency với version bạn muốn trực tiếp trong pom (direct dependency luôn depth 1, thắng nearest-wins).
+- Hoặc dùng BOM để ép version cho toàn bộ nhóm artifact.
+- Hoặc dùng exclusion để loại bỏ transitive dependency gây xung đột, rồi khai báo version bạn muốn.
+
+### Mô phỏng bằng Java thuần
+Dưới đây là mô phỏng một dependency resolver đơn giản theo quy tắc Maven nearest-wins. Mỗi dependency có tọa độ (groupId:artifactId), version, depth (càng gần gốc càng nhỏ), và declaredOrder (thứ tự khai báo trong pom). Resolver nhóm theo tọa độ, rồi chọn version theo depth nhỏ nhất, nếu bằng thì declaredOrder nhỏ nhất.
+
+~~~java
+import java.util.*;
+
+class Dep {
+    final String coord;
+    final String version;
+    final int depth;
+    final int declaredOrder;
+    Dep(String coord, String version, int depth, int declaredOrder) {
+        this.coord = coord; this.version = version;
+        this.depth = depth; this.declaredOrder = declaredOrder;
+    }
+}
+
+class DepResolver {
+    Map<String, String> resolve(List<Dep> deps) {
+        Map<String, Dep> chosen = new HashMap<>();
+        for (Dep d : deps) {
+            Dep cur = chosen.get(d.coord);
+            if (cur == null || better(d, cur)) {
+                chosen.put(d.coord, d);
+            }
+        }
+        Map<String, String> result = new TreeMap<>();
+        for (Map.Entry<String, Dep> e : chosen.entrySet()) {
+            result.put(e.getKey(), e.getValue().version);
+        }
+        return result;
+    }
+
+    private boolean better(Dep a, Dep b) {
+        if (a.depth != b.depth) return a.depth < b.depth;
+        return a.declaredOrder < b.declaredOrder;
+    }
+}
+~~~
+
+Ví dụ dùng:
+
+List<Dep> deps = List.of(
+    new Dep("jackson:jackson-databind", "2.9.0", 2, 1),
+    new Dep("jackson:jackson-databind", "2.13.0", 2, 2),
+    new Dep("guava:guava", "32.0.0", 1, 1),
+    new Dep("guava:guava", "18.0", 2, 1)
+);
+// Ket qua: jackson -> 2.9.0 (cung depth 2, order 1 < 2), guava -> 32.0.0 (depth 1 < 2)
+
+Gradle highest-version co the thay comparator better bang so sanh version theo semantic versioning va chon version lon hon.
+
+### Ví dụ đời thực
+Triệu chứng: dịch vụ Spring Boot compile thành công, nhưng khi khởi động log ra java.lang.NoSuchMethodError cho một method của com.fasterxml.jackson.databind.JsonNode (ví dụ minh hoạ một method mới). Chạy mvn dependency:tree thấy jackson-databind:2.9.0 được chọn (depth 2 qua một thư viện báo cáo cũ), trong khi code dùng tính năng chỉ có từ 2.13.0.
+
+Nguyên nhân: thư viện báo cáo cũ kéo Jackson 2.9.0 ở depth 2; service không khai báo Jackson trực tiếp, nên nearest-wins chọn 2.9.0. Code được biên dịch trên máy có classpath 2.13.0 (hoặc một module khác khai báo 2.13.0) nên compile pass, nhưng runtime của service dùng 2.9.0.
+
+Cách xử lý: khai báo Jackson 2.13.0 trực tiếp trong pom của service (depth 1, thắng nearest-wins), hoặc import BOM của Spring Boot đúng phiên bản để Jackson khớp toàn bộ stack. Sau khi sửa, mvn dependency:tree phải cho 2.13.0 và NoSuchMethodError biến mất. Nếu chỉ thêm exclusion mà không khai báo version, có thể rơi vào "no version" hoặc version khác — luôn kiểm tra lại cây dependency.
+
+### Tra loi mau khi pham van
+Khi co xung dot dependency, Maven ap dung nearest-wins: dependency cung gan khai bao tiep tuc trong pom (depth nho) thi version cua no thang; neu cung do sau thi thu vien khai bao truoc trong danh sach dependencies thang. Gradle ngược lai chon version cao nhat theo semantic versioning. De ep version nhat quán, toi dung BOM (Bill of Materials) — vi du Spring Boot BOM — roi khai bao dependency khong can chi dinh version. Neu nghi ngoc xung dot, toi chay mvn dependency:tree va tim artifact bi dan dau omitted for conflict. Truong hop kinh dien la NoSuchMethodError: compile passa vi dung version khai bao tiep tuc, nhung runtime bi loi vi JVM load version cu hon duoc nearest-wins chon. Cach sua la khai bao tiep tuc dependency do o depth 1 hoac dung BOM de ep version. Day la cau tra loi khoang 170 tu.
+
+> Senior tip: Luon chay mvn dependency:tree hoac Gradle dependencies truoc khi release, dac biet khi nang cap thu vien pho bien (Jackson, Guava, Spring, SLF4J). NoSuchMethodError khong bao o compile time, chi xuat hien khi chay production va rat kho debug vi stack trace chi cho thay method khong tim thay, khong cho biet version nao bi chon.
+
+### Liên hệ phỏng vấn
+Câu hỏi liên quan: {{devops-027}} (cache Maven trong GitHub Actions, build nhanh), {{devops-097}} (cache key theo hash pom.xml trong GitLab CI). Khi bị hỏi cách biết version thực sự được chọn, trả lời: dùng mvn dependency:tree tìm artifact bị ghi omitted for conflict, và nhớ direct dependency luôn depth 1 thắng nearest-wins.
+`,
+  exercises: [
+    {
+      title: 'DepResolver: áp dụng quy tắc Maven nearest-wins chọn version',
+      prompt: `Hoàn thiện lớp {{DepResolver}} theo quy tắc Maven nearest-wins:
+
+- {{Dep}} có 4 trường: {{String coord}} (tọa độ groupId:artifactId), {{String version}}, {{int depth}} (càng nhỏ càng gần gốc), {{int declaredOrder}} (thứ tự khai báo, càng nhỏ càng trước).
+- {{Map<String, String> resolve(List<Dep> deps)}}: nhóm dependency theo {{coord}}, cho mỗi nhóm chọn phiên bản theo quy tắc: depth nhỏ hơn thắng; nếu bằng depth thì declaredOrder nhỏ hơn thắng. Trả về Map sorted theo coord (dùng TreeMap).
+- Không dùng thư viện bên ngoài JDK, không dùng stream nếu muốn đơn giản (có dùng được).`,
+      starter: `import java.util.*;
+
+class Dep {
+    final String coord;
+    final String version;
+    final int depth;
+    final int declaredOrder;
+    Dep(String coord, String version, int depth, int declaredOrder) {
+        this.coord = coord; this.version = version;
+        this.depth = depth; this.declaredOrder = declaredOrder;
+    }
+}
+
+class DepResolver {
+    Map<String, String> resolve(List<Dep> deps) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        DepResolver r = new DepResolver();
+
+        check("depth nho hon thang", () -> {
+            List<Dep> deps = List.of(
+                new Dep("a:b", "1.0", 2, 1),
+                new Dep("a:b", "2.0", 1, 2)
+            );
+            Map<String, String> res = r.resolve(deps);
+            eq("2.0", res.get("a:b"));
+        });
+
+        check("cung depth khai bao truoc thang", () -> {
+            List<Dep> deps = List.of(
+                new Dep("a:b", "1.0", 2, 1),
+                new Dep("a:b", "2.0", 2, 2)
+            );
+            Map<String, String> res = r.resolve(deps);
+            eq("1.0", res.get("a:b"));
+        });
+
+        check("direct dependency depth 1 thang", () -> {
+            List<Dep> deps = List.of(
+                new Dep("guava:guava", "18.0", 2, 1),
+                new Dep("guava:guava", "32.0.0", 1, 1)
+            );
+            Map<String, String> res = r.resolve(deps);
+            eq("32.0.0", res.get("guava:guava"));
+        });
+
+        check("nhieu artifact duoc giai quyet", () -> {
+            List<Dep> deps = List.of(
+                new Dep("jackson:core", "2.9.0", 2, 1),
+                new Dep("jackson:databind", "2.13.0", 2, 1),
+                new Dep("jackson:core", "2.13.0", 2, 2)
+            );
+            Map<String, String> res = r.resolve(deps);
+            eq("2.9.0", res.get("jackson:core"));
+            eq("2.13.0", res.get("jackson:databind"));
+        });
+
+        check("tra ve sap xep theo coord", () -> {
+            List<Dep> deps = List.of(
+                new Dep("z:z", "1.0", 1, 1),
+                new Dep("a:a", "1.0", 1, 1)
+            );
+            Map<String, String> res = r.resolve(deps);
+            List<String> keys = new ArrayList<>(res.keySet());
+            eq("a:a", keys.get(0));
+            eq("z:z", keys.get(1));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Dep {
+    final String coord;
+    final String version;
+    final int depth;
+    final int declaredOrder;
+    Dep(String coord, String version, int depth, int declaredOrder) {
+        this.coord = coord; this.version = version;
+        this.depth = depth; this.declaredOrder = declaredOrder;
+    }
+}
+
+class DepResolver {
+    Map<String, String> resolve(List<Dep> deps) {
+        Map<String, Dep> chosen = new HashMap<>();
+        for (Dep d : deps) {
+            Dep cur = chosen.get(d.coord);
+            if (cur == null || better(d, cur)) {
+                chosen.put(d.coord, d);
+            }
+        }
+        Map<String, String> result = new TreeMap<>();
+        for (Map.Entry<String, Dep> e : chosen.entrySet()) {
+            result.put(e.getKey(), e.getValue().version);
+        }
+        return result;
+    }
+
+    private boolean better(Dep a, Dep b) {
+        if (a.depth != b.depth) return a.depth < b.depth;
+        return a.declaredOrder < b.declaredOrder;
+    }
+}`,
+      hints: [
+        'Dùng HashMap để lưu Dep được chọn tốt nhất cho mỗi coord.',
+        'So sánh depth trước: depth nhỏ hơn thắng. Nếu bằng depth, so sánh declaredOrder: nhỏ hơn thắng.',
+        'Trả về TreeMap để map được sắp xếp theo coord.',
+      ],
+      explain: 'DepResolver dùng HashMap để lưu Dep được chọn tốt nhất cho mỗi coord. Với mỗi Dep, nếu chưa có Dep nào cho coord hoặc Dep mới tốt hơn Dep cũ (theo quy tắc depth và declaredOrder) thì thay thế. Sau khi duyệt hết, chuyển sang TreeMap để trả kết quả sắp xếp theo coord. Lỗi hay gặp: so sánh theo thứ tự xuất hiện trong danh sách thay vì depth, hoặc không ưu tiên declaredOrder khi depth bằng nhau.',
+    },
+    {
+      title: 'BOM ép version và mô phỏng NoSuchMethodError',
+      prompt: `Hoàn thiện lớp {{BomResolver}} theo hai phần.
+
+- {{Dep}} có {{String coord}}, {{String version}}, {{int depth}} (direct = 1) và {{int declaredOrder}}.
+- {{Map<String, String> resolve(List<Dep> deps, Map<String, String> bom)}}: nhóm theo coord. Quy tắc: dependency trực tiếp (depth 1) luôn thắng BOM (version khai báo trực tiếp); nếu không có depth 1 và {{bom}} có coord thì dùng version trong BOM; còn lại dùng nearest-wins (depth nhỏ hơn thắng, bằng depth thì declaredOrder nhỏ hơn thắng). Trả về {{TreeMap}} sắp xếp theo coord.
+- {{String missingApiError(String version)}}: có hai lớp {{CoreV1}} (chỉ có {{oldApi()}}) và {{CoreV2}} (có {{oldApi()}} và {{newApi()}}). Hãy chọn lớp theo version ({{"1.0"}} → CoreV1, {{"2.0"}} → CoreV2), dùng reflection gọi {{newApi()}}. Nếu version là "1.0" thì bắt {{NoSuchMethodException}} và ném {{new NoSuchMethodError(...)}}; nếu "2.0" thì trả về "OK".`,
+      starter: `import java.util.*;
+
+class Dep {
+    final String coord;
+    final String version;
+    final int depth;
+    final int declaredOrder;
+    Dep(String coord, String version, int depth, int declaredOrder) {
+        this.coord = coord;
+        this.version = version;
+        this.depth = depth;
+        this.declaredOrder = declaredOrder;
+    }
+}
+
+class CoreV1 {
+    void oldApi() { }
+}
+
+class CoreV2 {
+    void oldApi() { }
+    void newApi() { }
+}
+
+class BomResolver {
+    Map<String, String> resolve(List<Dep> deps, Map<String, String> bom) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String missingApiError(String version) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        BomResolver r = new BomResolver();
+
+        check("BOM thang transitive khi khong co direct", () -> {
+            List<Dep> deps = List.of(
+                new Dep("lib:core", "1.0", 2, 1),
+                new Dep("lib:core", "2.0", 2, 2)
+            );
+            Map<String, String> bom = Map.of("lib:core", "2.0");
+            eq("2.0", r.resolve(deps, bom).get("lib:core"));
+        });
+
+        check("direct depth 1 thang BOM", () -> {
+            List<Dep> deps = List.of(
+                new Dep("lib:core", "1.0", 1, 1),
+                new Dep("lib:core", "2.0", 2, 1)
+            );
+            Map<String, String> bom = Map.of("lib:core", "2.0");
+            eq("1.0", r.resolve(deps, bom).get("lib:core"));
+        });
+
+        check("khong co BOM dung nearest-wins", () -> {
+            List<Dep> deps = List.of(
+                new Dep("lib:core", "1.0", 2, 1),
+                new Dep("lib:core", "2.0", 2, 2)
+            );
+            eq("1.0", r.resolve(deps, Map.of()).get("lib:core"));
+        });
+
+        check("missingApiError bao loi voi CoreV1", () -> {
+            boolean thrown = false;
+            try {
+                r.missingApiError("1.0");
+            } catch (NoSuchMethodError e) {
+                thrown = true;
+                if (!e.getMessage().contains("CoreV1")) throw new AssertionError("message sai: " + e.getMessage());
+            }
+            if (!thrown) throw new AssertionError("khong ném NoSuchMethodError");
+        });
+
+        check("missingApiError OK voi CoreV2", () -> eq("OK", r.missingApiError("2.0")));
+
+        check("tra ve TreeMap sap xep", () -> {
+            List<Dep> deps = List.of(
+                new Dep("z:z", "1.0", 1, 1),
+                new Dep("a:a", "1.0", 1, 1)
+            );
+            Map<String, String> res = r.resolve(deps, Map.of());
+            List<String> keys = new ArrayList<>(res.keySet());
+            eq("a:a", keys.get(0));
+            eq("z:z", keys.get(1));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Dep {
+    final String coord;
+    final String version;
+    final int depth;
+    final int declaredOrder;
+    Dep(String coord, String version, int depth, int declaredOrder) {
+        this.coord = coord;
+        this.version = version;
+        this.depth = depth;
+        this.declaredOrder = declaredOrder;
+    }
+}
+
+class CoreV1 {
+    void oldApi() { }
+}
+
+class CoreV2 {
+    void oldApi() { }
+    void newApi() { }
+}
+
+class BomResolver {
+    Map<String, String> resolve(List<Dep> deps, Map<String, String> bom) {
+        Map<String, Dep> best = new HashMap<>();
+        for (Dep d : deps) {
+            Dep cur = best.get(d.coord);
+            if (cur == null || better(d, cur)) best.put(d.coord, d);
+        }
+        Map<String, String> result = new TreeMap<>();
+        for (Map.Entry<String, Dep> e : best.entrySet()) {
+            String coord = e.getKey();
+            Dep chosen = e.getValue();
+            if (chosen.depth == 1) result.put(coord, chosen.version);
+            else if (bom.containsKey(coord)) result.put(coord, bom.get(coord));
+            else result.put(coord, chosen.version);
+        }
+        return result;
+    }
+
+    private boolean better(Dep a, Dep b) {
+        if (a.depth != b.depth) return a.depth < b.depth;
+        return a.declaredOrder < b.declaredOrder;
+    }
+
+    String missingApiError(String version) {
+        Object core = "1.0".equals(version) ? new CoreV1() : new CoreV2();
+        try {
+            core.getClass().getDeclaredMethod("newApi").invoke(core);
+            return "OK";
+        } catch (NoSuchMethodException e) {
+            throw new NoSuchMethodError("CoreV2.newApi() not found in " + core.getClass().getSimpleName());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}`,
+      hints: [
+        'Với mỗi coord, chọn Dep tốt nhất theo depth rồi declaredOrder trước; sau đó mới áp BOM: depth 1 thắng, không thì BOM có coord thì dùng BOM.',
+        'Dùng HashMap lưu Dep tốt nhất và TreeMap để trả kết quả sắp xếp.',
+        'Trong missingApiError, dùng Class.getDeclaredMethod("newApi") rồi invoke; NoSuchMethodException là dấu hiệu version không có method.',
+      ],
+      explain: 'BOM chỉ ép version cho dependency transitive (depth > 1); dependency trực tiếp khai báo version thì version đó luôn thắng. Nếu nhiều BOM, cái import trước thắng, nên thứ tự import là phần của thiết kế. NoSuchMethodError là lỗi runtime: code được biên dịch với version có method, nhưng classpath runtime chọn version cũ không có method; reflection giúp tái hiện đúng lỗi này mà không cần nhiều jar.',
+    },
+  ],
+  check: [
+    {
+      q: 'Trong Maven, cùng artifact xuất hiện ở nhiều version, quy tắc nearest-wins chọn version của dependency nào?',
+      options: ['Version cao nhất theo semantic versioning', 'Dependency ở depth nhỏ nhất (khai báo trực tiếp gần gốc nhất)', 'Dependency khai báo sau cùng trong pom', 'Version được khai báo trong BOM'],
+      answer: 1,
+      explain: 'Maven nearest-wins chọn dependency ở depth nhỏ nhất; dependency trực tiếp luôn depth 1 và thắng mọi dependency transitive. Cùng depth thì cái khai báo trước thắng. BOM là dependencyManagement, không phải quy tắc nearest-wins.',
+    },
+    {
+      q: 'Gradle xử lý xung đột dependency khác Maven ở điểm nào?',
+      options: ['Gradle chọn version cao nhất (highest-version) bất kể depth', 'Gradle chọn depth nhỏ nhất như Maven', 'Gradle không hỗ trợ BOM', 'Gradle chọn version thấp nhất để ổn định'],
+      answer: 0,
+      explain: 'Gradle dùng quy tắc highest-version: version cao nhất theo semantic versioning thắng, bất kể depth hay thứ tự khai báo. Maven dùng nearest-wins (depth nhỏ nhất thắng).',
+    },
+    {
+      q: 'NoSuchMethodError tại runtime có thể do nguyên nhân gì liên quan đến dependency?',
+      options: ['Version cũ hơn được chọn do nearest-wins, method chỉ có ở version mới', 'Lỗi cú pháp Java không qua compile', 'Thiếu file manifest trong jar', 'JDK version không khớp'],
+      answer: 0,
+      explain: 'NoSuchMethodError là lỗi runtime: code compile với version mới (có method) nhưng runtime load version cũ hơn do Maven nearest-wins chọn, method không tồn tại trong version cũ nên ném lỗi.',
+    },
+    {
+      q: 'Hai BOM được import cùng quản lý một artifact; version nào được dùng?',
+      options: ['BOM khai báo trước trong dependencyManagement', 'BOM khai báo sau', 'Version cao nhất của hai BOM', 'Dependency trực tiếp luôn không quan trọng'],
+      answer: 0,
+      explain: 'Maven: entry trong dependencyManagement của chính pom/parent thắng BOM; giữa các BOM, cái import trước thắng. Muốn ép version khác, khai báo entry trực tiếp hoặc import BOM của thư viện trước BOM framework.',
+    },
+  ],
+  related: ['devops-027', 'devops-097'],
+  tags: ['Maven', 'Gradle', 'Dependency', 'BOM', 'NoSuchMethodError'],
+},
+{
+  id: 'lesson-devops-033',
+  track: 'devops',
+  order: 33,
+  title: 'Build cache key: input nào làm cache hit/miss và reproducible build',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích build cache key là chữ ký hash của toàn bộ input ảnh hưởng đến output và vì sao key phải đầy đủ.',
+    'Thủ tục canonicalize: sắp xếp input, chuẩn hóa đường dẫn, loại timestamp/mtime, và nhận ra khi nào key quá thô gây cache stale hoặc quá chi tiết gây miss.',
+    'Phân biệt cache hit/miss với reproducible build: cùng input và toolchain cho output giống hệt hoặc tương đương, dù build lại.'
+  ],
+  body: `**Tóm tắt:** Build cache (Maven/Gradle, GitHub Actions cache, GitLab cache, BuildKit cache mount) lưu output của một task build và tái dùng khi "chữ ký" (cache key) của task trùng. Cache key là hash của MỌI thứ tựa vào ảnh hưởng đến output: nội dung source, dependency/classpath, version compiler/JDK/plugin, tham số task và một số biến môi trường quan trọng. Nếu key trùng mà output cũ thiếu input, bạn nhận artifact stale (cũ và sai); nếu key quá chi tiết (kể cả mtime, timestamp, đường dẫn tuyệt đối) thì cache miss liên tục. Vì vậy key phải canonical: đầy đủ mọi thứ ảnh hưởng output, nhưng bỏ mọi thứ biến động không kiểm soát hoặc không ảnh hưởng output.
+
+### Task build và output là gì
+Một "task" là một đơn vị công việc: compile một module, chạy test, package jar, build Docker image. "Output" là thứ task tạo ra: file class/jar, kết quả test, digest image. Cache lưu output theo key. Quy trình: tính key từ input → tra cache → hit thì dùng output, miss thì chạy task và lưu output. Nếu hai task khác nhau (compile vs package) dùng chung key, bạn có thể nhầm output; vì vậy tên task và tham số phải nằm trong key.
+
+Sơ đồ ASCII:
+~~~text
+inputs (source, dependency, toolchain, params)
+        |
+        v
+canonicalize: sort theo path, chuan hoa path, hash noi dung, loai mtime/timestamp
+        |
+        v
+     key = H(...)
+        |
+        +--> cache hit? --> co: dung output cu
+                        --> khong: chay task, luu output
+~~~
+
+### Cái gì phải nằm trong key
+| Loại input | Nên vào key? | Lý do |
+|---|---|---|
+| Nội dung source | Có, hash content | Sửa một dòng phải đổi key; mtime thì không |
+| Thứ tự file | Có nhưng sort theo path | Thứ tự glob/ls không ổn định |
+| Dependency | Có coordinate + version + content (hoặc lockfile/digest) | Cùng version có thể là byte khác nếu repo build lại |
+| Classpath | Sort theo coordinate, không theo thứ tự tìm thấy | Thứ tự jar có thể đổi, output không đổi |
+| Compiler/JDK/plugin/tool | Có | Đổi version có thể đổi bytecode/class file |
+| Tham số task (flag, -D, env quan trọng) | Có | -Dfoo=... có thể đổi output |
+| mtime/timestamp build | Không (trừ khi output chứa timestamp) | Biến động mỗi checkout; nếu output chứa timestamp phải reproducible hóa |
+| Đường dẫn tuyệt đối | Thường không | Runner khác path → key khác/miss; nếu build embed path thì phải canonicalize |
+| User/hostname/random | Không | Không ảnh hưởng output, gây miss |
+
+Khi nối chuỗi để hash, dùng độ dài tiền tố để tránh va nhau: ví dụ ("ab", "c") và ("a", "bc") phải ra key khác. Cách đơn giản: ghi path.length + ":" + path + content.length + ":" + content, rồi hash toàn bộ. Nếu chỉ nối path + content, hai cặp input trên có thể tạo cùng chuỗi và key trùng tương tự — lỗi khó thấy vì test nhỏ thường không bắt được.
+
+### Vì sao timestamp, mtime, đường dẫn tuyệt đối gây miss
+- Git checkout/copy đặt mtime mới; nếu key include mtime, cùng nội dung vẫn miss. Nếu không include nhưng output chứa mtime (jar manifest, Docker created), output khác nhau → cần SOURCE_DATE_EPOCH hoặc plugin reproducible.
+- CI runner path khác nhau (/home/runner/work/..., /builds/...); key include absolute path → mỗi runner/job key khác, hit gần 0; nếu key quá chung, cache của project khác có thể bị restore → rủi ro poisoning. Dùng path tương đối, namespace key theo repo/branch/task.
+- Ví dụ số: key cũ gồm /home/runner/work/app + build.timestamp → 0% hit, build 25 phút mỗi lần; sau canonical key (path tương đối, sort classpath, bỏ mtime) → 85% hit, 25 xuống 9 phút (monorepo 30 service, đúng ví dụ devops-198).
+
+### Key quá thô: cache stale
+- Chỉ hash pom.xml: sửa src/main/java/... không đổi key → restore class/jar cũ. Lab devops-098 mô tả cache key thiếu hash dependency file; triệu chứng: test pass nhưng behavior cũ, hoặc build image không có code mới.
+- Cách sửa: key gồm hash toàn bộ source (git hash-object/checksum), hoặc dùng build tool chính xác (Gradle up-to-date/build cache, Maven build cache) thay vì cache thủ công; nếu CI, dùng hashFiles('**/pom.xml', '**/src/**') (GitHub Actions) hoặc key theo artifact inputs của Gradle/Maven.
+- Key quá rộng (một key cho mọi task) → nhầm output giữa compile/test/package. Luôn include task name + params + loại output.
+- Cache poisoning: cache dùng chung giữa branch/team có thể bị ghi đè bằng output độc hại; dùng key có namespace, entry immutable, không restore cache không tin cậy vào build privileged; secret không nên nằm trong key/output.
+
+### Reproducible build
+Reproducible build: cùng source + toolchain + input → output giống hệt (byte-identical) hoặc tương đương, bất kể máy/thời gian/đường dẫn. Cần cho "build once, promote many" (dùng cùng digest qua staging/prod), SBOM/provenance, audit. Kỹ thuật: sort file, timestamp cố định (SOURCE_DATE_EPOCH), không absolute path, locale/timezone ổn định, pin JDK/plugin/base image bằng digest, chuẩn hóa thứ tự jar/zip và permission. Lưu ý: reproducible là thuộc tính của output; cache hit là tối ưu build. Build không reproducible vẫn có thể đúng nếu key đầy đủ, nhưng cùng key trên hai máy có thể cho output khác → khó so sánh digest.
+
+### Ví dụ đời thực
+Pipeline monorepo 30 service tốn 25 phút. Buổi đầu, CI cache key chỉ là hash pom.xml và không có source; một PR đổi một file Java nhưng key vẫn cũ, job restore jar/classes cũ và test pass trên behavior cũ — triệu chứng rất khó thấy. Đồng thời key có /home/runner/work/app và timestamp nên hit thực tế 0%. Sau khi sửa: key gồm hash sorted source, classpath coordinate/content, task/params, JDK/plugin version, bỏ mtime và path tuyệt đối; thêm namespace theo repo/branch. Kết quả: hit 85%, build 25 → 9 phút, và PR đổi source giờ miss đúng lúc cần rebuild. Đo bằng hit/miss metric và dependency:tree/--info, không đoán bằng cảm giác.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tính cache key là hash canonical của toàn bộ input: source sorted theo path với hash nội dung, dependency/classpath theo coordinate và content (hoặc lockfile/digest), version JDK/compiler/plugin, tên task và tham số ảnh hưởng output. Tôi bỏ mtime, timestamp build, user/hostname và path tuyệt đối, vì chúng biến động mà không đổi output; nếu output nhúng timestamp hoặc path thì tôi canonicalize hoặc reproducible hóa bằng SOURCE_DATE_EPOCH/plugin. Key quá thô như chỉ hash pom.xml gây stale khi sửa source; key quá chi tiết gây miss liên tục. Mình đo hit/miss và kiểm tra dependency:tree hoặc --info. Reproducible build là chuyện khác: cùng input/toolchain phải ra output giống hệt, cần cho build-once-promote-many và so sánh digest.
+
+> Senior tip: Đo hit/miss và so sánh digest giữa hai chạy cùng input trước khi tin cache. Nếu key chỉ dựa vào pom.xml hoặc timestamp, bạn đang gamble: thà miss 100% và build chậm hơn còn hơn restore artifact sai trên production.
+
+### Liên hệ phỏng vấn
+Có thể bị hỏi: vì sao không đưa mtime vào key, key của GitHub Actions/GitLab/Gradle khác nhau thế nào, cache poisoning, và reproducible build với jar/Docker. Trả lời ngắn: key = hash input canonical; mtime/path tuyệt đối chỉ vào khi output thực sự phụ thuộc và đã được xử lý; reproducible là bản chất output, cache là tối ưu.
+`,
+  exercises: [
+    {
+      title: 'CacheKeys: tính key canonical cho build cache',
+      prompt: `Hoàn thiện lớp {{CacheKeys}} với method tĩnh.
+
+- {{Input}} có {{String path}} (đường dẫn tương đối) và {{String content}} (nội dung file).
+- {{static String key(List<Input> inputs, String task, String params)}}: sắp xếp input theo {{path}} (không đổi mảng gốc), rồi tính SHA-256 của task/params (có độ dài tiền tố) và mỗi input dưới dạng độ dài path, dấu hai chấm, path, độ dài content, dấu hai chấm, content. Trả về hex lowercase 64 ký tự. Dùng {{StandardCharsets.UTF_8}} và {{MessageDigest}}.`,
+      starter: `import java.security.MessageDigest;
+import java.util.*;
+
+class Input {
+    final String path;
+    final String content;
+    Input(String path, String content) {
+        this.path = path;
+        this.content = content;
+    }
+}
+
+class CacheKeys {
+    static String key(List<Input> inputs, String task, String params) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("sort input: key khong phu thuoc thu tu", () -> {
+            List<Input> a = List.of(new Input("src/B.java", "b"), new Input("src/A.java", "a"));
+            List<Input> b = List.of(new Input("src/A.java", "a"), new Input("src/B.java", "b"));
+            eq(CacheKeys.key(a, "compile", "-release 17"), CacheKeys.key(b, "compile", "-release 17"));
+        });
+
+        check("doi noi dung thi key thay doi", () -> {
+            eq(false, CacheKeys.key(List.of(new Input("A.java", "a")), "test", "")
+                .equals(CacheKeys.key(List.of(new Input("A.java", "a2")), "test", "")));
+        });
+
+        check("doi task hoac params thi key thay doi", () -> {
+            String base = CacheKeys.key(List.of(new Input("A.java", "a")), "test", "");
+            eq(false, base.equals(CacheKeys.key(List.of(new Input("A.java", "a")), "package", "")));
+            eq(false, base.equals(CacheKeys.key(List.of(new Input("A.java", "a")), "test", "-Xlint")));
+        });
+
+        check("duong dan rat thi key khac", () -> {
+            eq(false, CacheKeys.key(List.of(new Input("A.java", "same")), "test", "")
+                .equals(CacheKeys.key(List.of(new Input("B.java", "same")), "test", "")));
+        });
+
+        check("khong tran cat khi noi day gay nhầm", () -> {
+            eq(false, CacheKeys.key(List.of(new Input("ab", "c")), "t", "")
+                .equals(CacheKeys.key(List.of(new Input("a", "bc")), "t", "")));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+
+class Input {
+    final String path;
+    final String content;
+    Input(String path, String content) {
+        this.path = path;
+        this.content = content;
+    }
+}
+
+class CacheKeys {
+    static String key(List<Input> inputs, String task, String params) {
+        List<Input> sorted = new ArrayList<>(inputs);
+        sorted.sort(Comparator.comparing(i -> i.path));
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        md.update((task.length() + ":" + task + params.length() + ":" + params).getBytes(StandardCharsets.UTF_8));
+        for (Input i : sorted) {
+            String line = i.path.length() + ":" + i.path + i.content.length() + ":" + i.content;
+            md.update(line.getBytes(StandardCharsets.UTF_8));
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+}`,
+      hints: [
+        'Sao chép input sang ArrayList mới rồi sort theo path; đừng sort mảng được truyền vào.',
+        'Hash task/params trước, rồi mỗi input; dùng độ dài tiền tố cho cả chuỗi để tránh trùng khi nối.',
+        'Đổi byte thành hex 2 chữ số bằng String.format("%02x", b).',
+      ],
+      explain: 'Key chỉ nên phụ thuộc vào thứ tự không đổi và nội dung, không phụ thuộc thứ tự input hay mtime. Sắp xếp theo path là canonical hóa; độ dài tiền tố ngăn hai danh sách khác nhau bị nối thành cùng chuỗi. SHA-256 cho ngắn ổn định; hex lowercase dễ so sánh và lưu vào cache key. Nếu chỉ hash path mà không content, sửa nội dung không đổi key → cache stale; nếu hash content mà không path, hai file khác đường dẫn nhưng cùng nội dung bị gộp → có thể nhầm output.',
+    },
+    {
+      title: 'BuildCache: hit/miss, ghi đè và invalidate',
+      prompt: `{{Input}} và {{CacheKeys.key}} đã có trong starter và đúng, đừng sửa. Hoàn thiện lớp {{BuildCache}}:
+
+- {{String get(String key)}}: trả output nếu key có trong cache, ngược lại trả {{null}} và tăng {{misses}}.
+- {{void put(String key, String output)}}: lưu hoặc ghi đè output theo key.
+- {{boolean invalidate(String key)}}: xoá key, trả {{true}} nếu đã tồn tại, {{false}} nếu không.
+- {{int hits()}} / {{int misses()}}: đếm số lần {{get}} tìm thấy / không thấy.`,
+      starter: `import java.security.MessageDigest;
+import java.util.*;
+
+class Input {
+    final String path;
+    final String content;
+    Input(String path, String content) {
+        this.path = path;
+        this.content = content;
+    }
+}
+
+class CacheKeys {
+    static String key(List<Input> inputs, String task, String params) {
+        List<Input> sorted = new ArrayList<>(inputs);
+        sorted.sort(Comparator.comparing(i -> i.path));
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        md.update((task.length() + ":" + task + params.length() + ":" + params).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        for (Input i : sorted) {
+            String line = i.path.length() + ":" + i.path + i.content.length() + ":" + i.content;
+            md.update(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+}
+
+class BuildCache {
+    private final Map<String, String> entries = new HashMap<>();
+    private int hits = 0;
+    private int misses = 0;
+
+    String get(String key) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void put(String key, String output) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean invalidate(String key) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int hits() { return hits; }
+
+    int misses() { return misses; }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("key khong phu thuoc thu tu input", () -> {
+            List<Input> a = List.of(new Input("src/B.java", "b"), new Input("src/A.java", "a"));
+            List<Input> b = List.of(new Input("src/A.java", "a"), new Input("src/B.java", "b"));
+            eq(CacheKeys.key(a, "compile", "-release 17"), CacheKeys.key(b, "compile", "-release 17"));
+        });
+
+        check("build luan dau la miss, lan sau la hit", () -> {
+            BuildCache c = new BuildCache();
+            String k = CacheKeys.key(List.of(new Input("A.java", "1")), "test", "");
+            eq(null, c.get(k));
+            eq(1, c.misses());
+            c.put(k, "PASS 1/1");
+            eq("PASS 1/1", c.get(k));
+            eq(1, c.hits());
+        });
+
+        check("input doi thay thi miss va output moi", () -> {
+            BuildCache c = new BuildCache();
+            String k1 = CacheKeys.key(List.of(new Input("A.java", "1")), "test", "");
+            String k2 = CacheKeys.key(List.of(new Input("A.java", "2")), "test", "");
+            c.put(k1, "out1");
+            eq(null, c.get(k2));
+            eq(1, c.misses());
+            c.put(k2, "out2");
+            eq("out2", c.get(k2));
+        });
+
+        check("task khac la key khac", () -> {
+            BuildCache c = new BuildCache();
+            String k1 = CacheKeys.key(List.of(new Input("A.java", "1")), "test", "");
+            String k2 = CacheKeys.key(List.of(new Input("A.java", "1")), "package", "");
+            c.put(k1, "out1");
+            eq(null, c.get(k2));
+        });
+
+        check("invalidate xoa key va dem dung", () -> {
+            BuildCache c = new BuildCache();
+            String k = CacheKeys.key(List.of(new Input("A.java", "1")), "test", "");
+            c.put(k, "out");
+            eq(true, c.invalidate(k));
+            eq(null, c.get(k));
+            eq(1, c.misses());
+            eq(false, c.invalidate(k));
+        });
+
+        check("put de gi output cuoi", () -> {
+            BuildCache c = new BuildCache();
+            String k = CacheKeys.key(List.of(new Input("A.java", "1")), "test", "");
+            c.put(k, "old");
+            c.put(k, "new");
+            eq("new", c.get(k));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+
+class Input {
+    final String path;
+    final String content;
+    Input(String path, String content) {
+        this.path = path;
+        this.content = content;
+    }
+}
+
+class CacheKeys {
+    static String key(List<Input> inputs, String task, String params) {
+        List<Input> sorted = new ArrayList<>(inputs);
+        sorted.sort(Comparator.comparing(i -> i.path));
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        md.update((task.length() + ":" + task + params.length() + ":" + params).getBytes(StandardCharsets.UTF_8));
+        for (Input i : sorted) {
+            String line = i.path.length() + ":" + i.path + i.content.length() + ":" + i.content;
+            md.update(line.getBytes(StandardCharsets.UTF_8));
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+}
+
+class BuildCache {
+    private final Map<String, String> entries = new HashMap<>();
+    private int hits = 0;
+    private int misses = 0;
+
+    String get(String key) {
+        String value = entries.get(key);
+        if (value == null) {
+            misses++;
+            return null;
+        }
+        hits++;
+        return value;
+    }
+
+    void put(String key, String output) {
+        entries.put(key, output);
+    }
+
+    boolean invalidate(String key) {
+        return entries.remove(key) != null;
+    }
+
+    int hits() { return hits; }
+
+    int misses() { return misses; }
+}`,
+      hints: [
+        'Dùng Map để lưu key → output; get nên kiểm tra null rồi mới tăng misses/hits.',
+        'invalidate dùng Map.remove và trả về != null.',
+        'Đừng đếm hits/misses khi put; chỉ đếm trong get.',
+      ],
+      explain: 'Cache key phải bao gồm mọi input; nếu key bỏ sót nội dung source, build sau đọc output cũ và cho kết quả stale. BuildCache chỉ là lớp lưu trữ: get phân biệt hit/miss, put ghi đè, invalidate xoá một key. Hits/misses giúp đo hiệu quả và phát hiện key quá thô (miss liên tục) hoặc quá rộng (hit nhưng output sai). Với cache thật, thêm TTL/eviction và namespace theo repo/branch/task để tránh lẫn và poisoning.',
+    },
+  ],
+  check: [
+    {
+      q: 'Tuần tự nào sau đây nên nằm trong build cache key?',
+      options: ['Nội dung source đã hash, dependency/classpath, version JDK/compiler, tên task và tham số ảnh hưởng output', 'Chỉ tên project', 'Chỉ mtime file mới nhất', 'Chỉ đường dẫn tuyệt đối của workspace'],
+      answer: 0,
+      explain: 'Key phải hash mọi thứ ảnh hưởng output: source, dependency/classpath, toolchain, task/params. Tên project đơn thuần, mtime hay path tuyệt đối không đủ và có thể gây miss hoặc stale.',
+    },
+    {
+      q: 'Vì sao key gồm timestamp build hoặc mtime thường làm cache miss liên tục?',
+      options: ['Vì chúng thay đổi mỗi checkout/build dù nội dung không đổi', 'Vì chúng làm SHA-256 hỏng', 'Vì JVM không đọc được timestamp', 'Vì cache không được phép có timestamp'],
+      answer: 0,
+      explain: 'mtime/timestamp biến động ở mỗi checkout hoặc từng lần build, nên key đổi dù nội dung giống hệt → miss. Nếu output thật sự chứa timestamp, hãy reproducible hóa output (SOURCE_DATE_EPOCH/plugin) thay vì đưa biến động vào key.',
+    },
+    {
+      q: 'Nếu cache key chỉ hash pom.xml, điều gì có thể xảy ra khi sửa file Java?',
+      options: ['Key không đổi, job có thể restore class/jar cũ (cache stale)', 'Build luôn miss', 'Compile tự động bỏ qua file Java', 'JAR tự động bị xoá'],
+      answer: 0,
+      explain: 'Key quá thô: source không vào key nên cache không biết file đã đổi, restore output cũ. Cách sửa: hash toàn bộ source (hoặc dùng build tool/Gradle up-to-date, Maven build cache) và key theo input thật.',
+    },
+    {
+      q: 'Reproducible build nghĩa là gì?',
+      options: ['Cùng source/toolchain/input cho output giống hệt hoặc tương đương bất kể máy/thời gian/đường dẫn', 'Build chạy nhiều lần cho ra version mới', 'Cache luôn hit', 'Không cần test'],
+      answer: 0,
+      explain: 'Reproducible build là thuộc tính của output: cùng input và toolchain phải cho ra output giống hệt (byte-identical) hoặc tương đương. Cache hit là tối ưu build, không thay thế được tính reproducible; cần cho build-once-promote-many và so sánh digest.',
+    },
+  ],
+  related: ['devops-027', 'devops-097', 'devops-198'],
+  tags: ['Build cache', 'Cache key', 'Reproducible build', 'CI', 'Maven', 'Gradle']
+},
 );
