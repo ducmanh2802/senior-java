@@ -1455,5 +1455,968 @@ Với pandas 2.x, bật {{pd.options.mode.copy_on_write = True}} ngay từ bây 
       'Bạn đặt chính sách gì cho việc dùng AI sinh code với dữ liệu và schema nội bộ?'
     ],
     tags: ['python', 'code-review', 'pandas', 'polars', 'anti-pattern', 'ai-generated-code', 'lead']
+  },
+  {
+    id: 'python-021',
+    topic: 'python',
+    level: 'mid',
+    q: 'Bạn nhận file export từ Oracle định dạng CSV vài gigabyte, có dấu tiếng Việt, dòng xuống dòng nằm trong dữ liệu, và không rõ encoding là UTF-8 hay cp1252. Bạn đọc và xử lý an toàn thế nào mà không bị lỗi mã hóa hay hết RAM?',
+    a: `**Tóm tắt:** Khi đọc file CSV xuất từ Oracle, bạn phải xác định **encoding** (biến byte thành chữ) và xử lý **BOM** (dấu hiệu UTF-8 ở đầu file) và **dấu xuống dòng nằm trong dữ liệu** (trong trường nháy đôi). Để đọc vài gigabyte mà không hết RAM, đừng nạp toàn bộ file vào list; hãy dùng module **csv** của Python đọc theo dòng, hoặc **Polars scan_csv** đọc lazy (chỉ đọc khi cần). Encoding sai làm chữ tiếng Việt hỏng, BOM dính vào tên cột đầu gây KeyError, và tự cắt dòng làm hỏng dữ liệu có xuống dòng trong ô.
+
+### Encoding UTF-8 vs cp1252 vs latin-1
+File xuất từ Oracle trên Windows thường có encoding **cp1252** (bản mã Windows Tây Âu), không phải UTF-8. Trong cp1252, byte của chữ tiếng Việt (đ, ă, â…) không khớp UTF-8, nên đọc nhầm encoding chữ hỏng thành kí tự lạ. **latin-1 (ISO-8859-1)** là bản mã đơn byte: mọi byte đều hợp lệ nên đọc không crash, nhưng chữ tiếng Việt sẽ sai nếu file thực chất là UTF-8.
+
+Cách an toàn là thử UTF-8 trước, fallback cp1252 nếu lỗi:
+
+~~~text
+import csv
+
+def open_export(path):
+    for enc in ("utf-8", "cp1252"):
+        try:
+            with open(path, encoding=enc, newline="") as f:
+                reader = csv.reader(f)
+                header = next(reader)
+                return enc, header, reader
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"Không xác định được encoding của {path}")
+~~~
+
+Nếu file bắt đầu bằng **BOM** (3 byte EF BB BF của UTF-8), dùng {{encoding="utf-8-sig"}} tự loại bỏ BOM. Nếu dùng {{utf-8}} thường, BOM sẽ dính vào tên cột đầu thành ký tự BOM + tên cột, gây KeyError khi truy cập cột.
+
+### Dấu xuống dòng nằm trong dữ liệu
+CSV cho phép trường có nháy đôi chứa xuống dòng, ví dụ:
+
+~~~text
+sku,note
+A1,"giao hàng
+sáng sớm"
+B2,"không ghi chú"
+~~~
+
+Nếu đọc bằng {{for line in f}} hay {{splitlines()}}, dòng {{giao hàng}} và {{sáng sớm}} bị tách thành hai dòng riêng, số cột không khớp và dữ liệu hỏng. Module **csv** hiểu quy tắc nháy đôi: một dòng logic có thể kéo dài nhiều dòng vật lý khi trong nháy đôi. Luôn dùng {{csv.reader}} hoặc {{csv.DictReader}}, đừng tự cắt dòng.
+
+### Đọc file vài gigabyte không hết RAM
+{{list(csv.reader(f))}} nạp toàn bộ file vào RAM — file 5 GB có thể biến thành 20 GB RAM vì mỗi ô là một chuỗi Python. Cách đúng là **iterator**: mỗi lần chỉ giữ một dòng trong RAM.
+
+~~~text
+import csv
+
+def stream_rows(path):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            yield row   # mỗi lần trả một dòng, bộ nhớ gần hằng số
+
+for row in stream_rows("export_5gb.csv"):
+    if row["move_type"] == "OUT":
+        process(row)   # xử lý xong dòng này thì thả, không tích lũy
+~~~
+
+Nếu cần tính toán nhanh trên hàng triệu dòng, dùng **Polars scan_csv**: đọc lazy (không nạp hết) và chạy đa luồng native.
+
+~~~text
+import polars as pl
+
+lf = pl.scan_csv("export_5gb.csv", encoding="utf8-lossy", try_parse_dates=False)
+df = (
+    lf.filter(pl.col("move_type") == "OUT")
+    .group_by("sku")
+    .agg(pl.col("qty").sum())
+    .collect()
+)
+~~~
+
+{{try_parse_dates=False}} tránh Polars cố_parse ngày tự động (tốn thời gian và có thể hỏng định dạng Oracle). {{encoding="utf8-lossy"}} thay thế ký tự không hợp lệ thay vì crash — phù hợp khi encoding không chắc chắn.
+
+### Bảng so sánh cách đọc
+
+| Cách | Bộ nhớ | Tốc độ | Dùng khi |
+|---|---|---|---|
+| {{list(csv.reader(f))}} | toàn bộ file trong RAM | chậm với file lớn | file nhỏ, truy cập ngẫu nhiên nhiều lần |
+| {{csv.reader}} lặp theo dòng | chỉ một dòng | vừa | file lớn, xử lý đơn luồng |
+| {{pl.scan_csv}} + collect | streaming, thấp | nhanh, đa luồng | file vài GB trở lên |
+
+### Ví dụ đời thực
+Tại **Hải Anh Logistics** (hư cấu), file xuất kho từ Oracle 12 GB, 60 triệu dòng, chữ tiếng Việt và ghi chú chứa xuống dòng. Lập viên ban đầu viết {{rows = list(csv.reader(open(path)))}}: trên VM 16 GB, process bị OOM sau 20 phút. Sau đó chuyển sang {{csv.DictReader}} lặp theo dòng, xử lý và ghi ngay ra Parquet: peak RAM còn 400 MB, chạy 7 phút. Một lần dữ liệu bị hỏng chữ tiếng Việt vì file thực chất là cp1252 nhưng đọc bằng utf-8; sửa bằng hàm thử encoding ở trên, sau đó 0 lỗi mã hóa.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi nhận file CSV xuất từ Oracle, tôi không giả định encoding là UTF-8, vì Oracle trên Windows thường xuất cp1252. Tôi thử mở bằng UTF-8, nếu lỗi UnicodeDecodeError thì fallback sang cp1252, và dùng utf-8-sig để tự loại bỏ BOM nếu có, chứ không thì BOM sẽ dính vào tên cột đầu và gây KeyError. Với dấu xuống dòng trong dữ liệu, CSV cho phép trường nháy dài chứa xuống dòng, nên tôi dùng csv.DictReader thay vì tự cắt dòng bằng splitlines, vì cách tự cắt sẽ làm hỏng dữ liệu. Để đọc vài gigabyte mà không hết RAM, tôi lặp theo dòng bằng generator, mỗi lần chỉ giữ một dòng, xử lý xong thì thả; nếu cần tính toán nhanh tôi dùng Polars scan_csv để đọc lazy và chạy đa luồng. Mục tiêu là peak RAM không tỉ lệ với kích thước file."
+
+> Senior tip: Trước khi chạy job trên production, hãy lấy mẫu 1000 dòng đầu bằng editor hex (ví dụ {{head -c 200 file.csv | xxd}}) để nhìn thấy BOM và ký tự lạ, đừng đợi job chạy nửa tiếng mới biết sai encoding.`,
+    follow: [
+      'csv.DictReader và csv.reader khác nhau thế nào? Khi nào chọn cái nào?',
+      'Nếu file có cột số nhưng đọc ra toàn chuỗi, bạn ép kiểu thế nào mà không crash khi có ô trống?',
+      'Polars scan_csv và read_csv khác nhau ra sao?'
+    ],
+    tags: ['python', 'csv', 'encoding', 'bom', 'oracle-export', 'polars', 'memory']
+  },
+  {
+    id: 'python-022',
+    topic: 'python',
+    level: 'mid',
+    q: 'Bạn cần chuyển cột DATE và TIMESTAMP từ Oracle sang Python để tính khoảng thời gian giữa hai đơn hàng. Giải thích naive vs aware datetime, zoneinfo từ Python 3.9, Oracle DATE/TIMESTAMP khi về Python thành gì, và bẫy giờ mùa hè (DST). So sánh ngắn với java.time.',
+    a: `**Tóm tắt:** {{datetime}} trong Python có hai loại: **naive** không biết múi giờ (giống {{LocalDateTime}} trong Java) và **aware** biết múi giờ (giống {{ZonedDateTime}} hoặc {{OffsetDateTime}}). Từ Python 3.9, module **zoneinfo** cung cấp múi giờ thực tế (Ho Chi Minh, New York…) kèm quy tắc giờ mùa hè. Oracle DATE là ngày kèm giờ không có múi giờ, TIMESTAMP có độ chính xác đến tỷ phân giây; python-oracledb đọc DATE và TIMESTAMP thường thành {{datetime}} **naive**. Không bao giờ cộng hoặc so sánh naive với aware — Python ném TypeError.
+
+### Naive và aware hoạt động thế nào
+{{datetime.now()}} trả về naive: chỉ là năm, tháng, ngày, giờ, phút, giây, không gắn múi giờ. Để gắn múi giờ, dùng {{zoneinfo.ZoneInfo}}:
+
+~~~text
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+naive = datetime(2026, 6, 15, 8, 30)             # không biết múi giờ
+print(naive)   # 2026-06-15 08:30:00
+
+hcm = ZoneInfo("Asia/Ho_Chi_Minh")
+aware = datetime(2026, 6, 15, 8, 30, tzinfo=hcm) # biết múi giờ
+print(aware)   # 2026-06-15 08:30:00+07:00
+
+utc = ZoneInfo("UTC")
+print(aware.astimezone(utc))   # đổi sang UTC: 2026-06-15 01:30:00+00:00
+~~~
+
+{{astimezone}} đổi múi giờ giữ đúng thời điểm thực. {{replace(tzinfo=...)}} chỉ gắn nhãn múi giờ **không đổi giờ**, nên chỉ dùng khi chắc giờ ban đầu đã đúng múi đó — dùng sai sẽ sinh thời điểm không tồn tại.
+
+### Oracle DATE / TIMESTAMP về Python thành gì
+Oracle DATE chứa năm–tháng–ngày–giờ–phút–giây, không có múi giờ. python-oracledb ở thin mode đọc DATE thành {{datetime.datetime}} **naive**. TIMESTAMP cũng đọc thành {{datetime}} naive trong trường hợp phổ biến; nếu cột có múi giờ rõ ràng (TIMESTAMP WITH TIME ZONE), giá trị về có thể mang offset tùy phiên và phiên bản driver.
+
+Quan trọng: khi đọc DATE từ Oracle, bạn **không biết** múi giờ của giá trị đó. Thông thường hệ thống Oracle lưu theo giờ server hoặc giờ ứng dụng. Nếu bạn giả định là UTC khi thực tế là giờ Hà Nội, mọi tính toán khoảng thời gian sẽ sai 7 giờ. Luôn xác định với DBA hoặc nhóm phát triển Oracle cột DATE lưu theo múi giờ nào, rồi gắn {{ZoneInfo}} tương ứng bằng {{replace(tzinfo=...)}}.
+
+### Bẫy giờ mùa hè (DST)
+Một số múi giờ (Mỹ, Âu) spring forward (bỏ 1 giờ) vào mùa xuân và fall back (thêm 1 giờ) vào mùa thu. Trong ngày fall back, một giờ địa phương xuất hiện **hai lần** (ví dụ 1h30 lần đầu và lần sau). Nếu tạo aware datetime bằng {{replace(tzinfo=ZoneInfo("America/New_York"))}} vào lúc mơ hồ, zoneinfo chọn một lựa chọn mặc định có thể sai. Giải pháp: dùng thuộc tính {{fold}} (0 hoặc 1) để chỉ rõ lần đầu hay lần sau, hoặc chuyển về UTC ngay khi nhập rồi mới tính toán. Việt Nam không áp DST, nên {{Asia/Ho_Chi_Minh}} luôn +07:00, không bị bẫy này — nhưng nếu kết nối với đối tác Mỹ/Au thì phải xử lý.
+
+~~~text
+from zoneinfo import ZoneInfo
+ny = ZoneInfo("America/New_York")
+# 2026-11-01 01:30 xảy ra hai lần tại New York (lùi giờ)
+d1 = datetime(2026, 11, 1, 1, 30, fold=0, tzinfo=ny)   # lần đầu EDT (-04:00)
+d2 = datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=ny)   # lần sau EST (-05:00)
+print(d1.utcoffset())   # -4:00
+print(d2.utcoffset())   # -5:00
+~~~
+
+### So sánh với java.time
+
+| Java | Python | Ghi chú |
+|---|---|---|
+| {{LocalDateTime}} | {{datetime}} (naive) | không múi giờ |
+| {{ZonedDateTime}} | {{datetime}} + {{ZoneInfo}} (aware) | có múi giờ, quy tắc DST |
+| {{OffsetDateTime}} | {{datetime}} + {{timezone}} / {{ZoneInfo}} | có offset cố định |
+| {{Instant}} | {{datetime}} UTC (aware) | thời điểm tuyệt đối |
+| {{DateTimeFormatter}} | {{strftime}} / {{strptime}} | định dạng chuỗi |
+
+Dự án mới nên dùng {{zoneinfo}} thay vì thư viện cũ {{pytz}} (API khác, dùng {{localize}} thay vì gắn trực tiếp).
+
+### Ví dụ đời thực
+Tại **Sông Mã Retail** (hư cấu), hệ thống xuất đơn hàng từ Oracle cột {{ORDER_DATE}} kiểu DATE, quy ước lưu theo giờ Hà Nội (+07). Lập viên đọc sang Python và tính {{now() - order_date}} với {{now()}} naive giờ hệ thống VM (UTC), nên kết quả sai 7 giờ, đơn hàng hẹn giao hôm nay lại hiển thị là giao hôm qua. Sửa: đọc Oracle DATE thành naive, gắn {{ZoneInfo("Asia/Ho_Chi_Minh")}}, rồi đổi sang UTC cho toàn bộ tính toán. Sau đó khoảng thời gian giữa hai đơn đúng xác đến giây. Một lần nhập đơn vào ngày change DST của đối tác Mỹ, đơn vào 1h30 được tính nhầm 1 giờ do thiếu {{fold}}; sau khi dùng {{fold}} và lưu UTC, lỗi hết.
+
+### Trả lời mẫu khi phỏng vấn
+"datetime trong Python chia làm hai loại: naive không biết múi giờ, tương đương LocalDateTime của Java, và aware biết múi giờ, tương đương ZonedDateTime. Từ Python 3.9, module zoneinfo cung cấp múi giờ thực tế như Asia/Ho_Chi_Minh kèm quy tắc giờ mùa hè. Oracle DATE là ngày có giờ không múi giờ, python-oracledb đọc thành datetime naive; TIMESTAMP tương tự. Tôi không bao giờ so sánh hay cộng naive với aware vì Python sẽ ném TypeError. Khi đọc DATE từ Oracle, tôi xác định rõ múi giờ của cột đó với DBA, rồi gắn ZoneInfo bằng replace(tzinfo=...), sau đó đổi sang UTC để tính toán, tránh sai lệch múi giờ. Với múi giờ áp giờ mùa hè, giờ rẽ như 1h30 xuất hiện hai lần, tôi dùng thuộc tính fold để phân biệt hoặc lưu UTC ngay từ đầu. So với Java, Python thiếu một số kiểu riêng biệt như Instant, OffsetDateTime, nhưng datetime kèm ZoneInfo có thể làm được hầu hết cùng những việc."
+
+> Senior tip: Lưu tất cả datetime vào database và file theo UTC, chỉ đổi múi giờ ở couche hiển thị cho người dùng. Nếu lưu giờ địa phương mà không lưu múi giờ, sau sáu tháng bạn sẽ không biết giá trị đó là UTC hay giờ địa phương.`,
+    follow: [
+      'Naive và aware có cộng với nhau được không? Python ra sao nếu cố tình làm?',
+      'zoneinfo khác pytz ở điểm nào? Bạn chọn cái nào cho dự án mới?',
+      'Khi đổi múi giờ bằng astimezone, giờ biểu diễn đổi nhưng thời điểm thực thì thay đổi không?'
+    ],
+    tags: ['python', 'datetime', 'timezone', 'zoneinfo', 'oracle', 'dst', 'java-time']
+  },
+  {
+    id: 'python-023',
+    topic: 'python',
+    level: 'mid',
+    q: 'Bạn tính tổng tiền và tồn kho trong Python. Vì sao không nên dùng float cho tiền, và dùng Decimal thế nào: quantize, làm tròn ROUND_HALF_UP vs ROUND_HALF_EVEN, và lấy cột NUMBER từ Oracle dưới dạng Decimal?',
+    a: `**Tóm tắt:** {{float}} lưu số theo chuẩn nhị phân IEEE 754, không thể biểu diễn chính xác nhiều số thập phân (0.1 + 0.2 ≠ 0.3), nên không dùng cho tiền hay số lượng tồn kho cần chính xác đến đồng. {{decimal.Decimal}} lưu số thập phân chính xác, cho phép chọn quy tắc làm tròn ({{quantize}}) như {{ROUND_HALF_UP}} (làm tròn theo thường) hoặc {{ROUND_HALF_EVEN}} (làm tròn về số chẵn, giảm thiên vị). Khi đọc cột NUMBER từ Oracle bằng python-oracledb, bật {{oracledb.defaults.fetch_decimals = True}} để nhận {{Decimal}} thay vì {{float}}.
+
+### Vì float sai với tiền
+Máy tính lưu số thực dưới dạng nhị phân. Số thập phân 0.1 không có biểu diễn nhị phân hữu hạn, nên Python lưu một giá trị gần 0.1. Khi cộng nhiều lần, sai số lücke:
+
+~~~text
+from decimal import Decimal, ROUND_HALF_UP, ROUND_HALF_EVEN
+
+print(0.1 + 0.2)                # 0.30000000000000004, không phải 0.3
+print(Decimal("0.1") + Decimal("0.2"))   # 0.3 chính xác
+
+total = 0.0
+for _ in range(1000):
+    total += 0.07
+print(total)                    # 69.99999999999962, sai 0,00000000000038
+print(sum([Decimal("0.07")] * 1000))   # 70.00 chính xác
+~~~
+
+Sai số 0,00000000000038 đồng có vẻ nhỏ, nhưng khi làm tròn sang int hay so sánh bằng có thể gây sai một đồng, đủ để báo cáo tài chính không khớp và kiểm toán viên hỏi.
+
+### Decimal và quantize
+{{Decimal}} cần tạo từ chuỗi (không từ float, nếu không thừa sai số của float):
+
+~~~text
+amount = Decimal("10.005") * Decimal("3")   # 30.015
+
+print(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))   # 30.02
+print(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)) # 30.02
+
+amount2 = Decimal("10.005")
+print(amount2.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))   # 10.01
+print(amount2.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)) # 10.00
+~~~
+
+{{ROUND_HALF_UP}}: phần thưa chính xác 5 thì làm tròn lên (10.005 → 10.01), đúng cách dân thường hiểu. {{ROUND_HALF_EVEN}} (banker's rounding): phần thưa 5 thì làm tròn về số chẵn (10.005 → 10.00, 10.015 → 10.02), dùng trong kế toán lớn để giảm thiên vị khi làm tròn hàng triệu dòng. Tiền thường dùng {{ROUND_HALF_UP}} theo quy ước giao dịch, thống kê lớn dùng {{ROUND_HALF_EVEN}}.
+
+### Lấy NUMBER từ Oracle dưới dạng Decimal
+Theo tài liệu python-oracledb, cột NUMBER mặc định đọc thành {{int}} hoặc {{float}}. Để nhận {{Decimal}}, đặt trước khi kết nối:
+
+~~~text
+import oracledb
+
+oracledb.defaults.fetch_decimals = True   # cột NUMBER về Decimal, không bị sai số float
+
+conn = oracledb.connect(user=USER, password=PWD, dsn=DSN)
+cur = conn.cursor()
+cur.execute("SELECT unit_price, qty FROM order_line")
+for price, qty in cur:
+    amount = price * qty           # cả hai là Decimal, kết quả chính xác
+    total += amount
+~~~
+
+{{fetch_decimals = True}} ảnh hưởng tất cả cột NUMBER trong session, bao gồm số lượng tồn kho — việc này mong muốn vì cả tiền lẫn tồn kho cần chính xác. Nếu chỉ một số cột cần Decimal, có thể chuyển sau khi đọc bằng {{Decimal(str(value))}}.
+
+### Bảng so sánh
+
+| Đặc điểm | float | Decimal |
+|---|---|---|
+| Lưu trữ | nhị phân IEEE 754 | thập phân chính xác |
+| 0.1 + 0.2 | 0.30000000000000004 | 0.3 |
+| Tạo từ | số literal | chuỗi ({{Decimal("0.1")}}) |
+| Làm tròn | {{round()}} (banker's) | {{quantize}} chọn quy tắc |
+| Dùng cho | khoa học, đo lường | tiền, tồn kho, giá |
+
+### Ví dụ đời thực
+Tại **Mekong Mart** (hư cấu), báo cáo doanh thu hằng đêm tính bằng float: tổng 100.000 đơn hàng lệch 0,004 đồng so với Oracle, đủ để bộ đối soát reject báo cáo. Một đơn hàng đơn giá 49.995 x 2, float cho 99.99000000000001, làm tròn thành 99.99 thay vì 100.00 theo quy ước ROUND_HALF_UP. Đội chuyển sang {{Decimal}} cho đơn giá và thành tiền, bật {{fetch_decimals = True}} khi đọc Oracle, dùng {{quantize(Decimal("0.01"), ROUND_HALF_UP)}}. Sau đó báo cáo khớp Oracle đến đồng, 0 lần reject trong 3 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Float lưu số nhị phân theo chuẩn IEEE 754, không thể biểu diễn chính xác nhiều số thập phân, nên 0.1 cộng 0.2 không bằng đúng 0.3, và sai số tích lũy khi tính hàng trăm nghìn đơn hàng. Tôi không dùng float cho tiền hay tồn kho, mà dùng decimal.Decimal, tạo từ chuỗi để không thừa sai số ban đầu. Decimal có phương thức quantize để làm tròn đến số chữ số cần thiết, với quy tắc chọn được: ROUND_HALF_UP làm tròn lên khi phần thưa là 5, đúng cách giao dịch hiểu; ROUND_HALF_EVEN làm tròn về số chẵn, dùng trong thống kê lớn để giảm thiên vị. Khi đọc cột NUMBER từ Oracle bằng python-oracledb, tôi bật oracledb.defaults.fetch_decimals bằng True trước khi kết nối, để NUMBER về dưới dạng Decimal thay vì float, cả tiền lẫn tồn kho đều chính xác. Tôi luôn tạo Decimal từ chuỗi, không từ float, và cộng tiền bằng Decimal để không bị sai một đồng."
+
+> Senior tip: So sánh Decimal dùng {{==}} là chính xác (không cần sai số epsilon như float), nhưng nếu một bên là int thì Decimal vẫn so sánh đúng ({{Decimal("10") == 10}} là True). Luận lưu tiền trong database dưới dạng NUMBER (Decimal) và đơn vị nhỏ nhất (đồng) thay vì float, tránh phải đổi quy đổi sau này.`,
+    follow: [
+      'Tại sao tạo Decimal từ float (Decimal(0.1)) lại vẫn sai số?',
+      'ROUND_HALF_UP và ROUND_HALF_EVEN khác nhau thế nào, chọn cái nào cho tiền?',
+      'fetch_decimals = True ảnh hưởng tất cả cột NUMBER, bạn chấp nhận hay không và tại sao?'
+    ],
+    tags: ['python', 'decimal', 'float', 'rounding', 'oracle-number', 'oracledb', 'money']
+  },
+  {
+    id: 'python-024',
+    topic: 'python',
+    level: 'mid',
+    q: 'Bạn đến từ Java và viết script xử lý file xuất Oracle. Giải thích EAFP vs LBYL, try/except/else/finally, raise … from (exception chaining), tạo exception riêng, và vì sao Python không có checked exception như Java.',
+    a: `**Tóm tắt:** Python xử lý lỗi bằng **exception** và khuyến khích kiểu **EAFP** (dùng thử rồi bắt lỗi) hơn **LBYL** (kiểm tra trước khi làm). Câu lệnh {{try/except/else/finally}} cho phép bắt lỗi cụ thể, chạy đoạn chỉ khi thành công ({{else}}) và dọn dẹp luôn ({{finally}}). {{raise ... from}} gắn lỗi mới vào lỗi gốc để giữ nguyên chuỗi nguyên nhân. Bạn có thể định nghĩa exception riêng kế thừa {{Exception}}. Python **không có checked exception**: không bắt buộc khai báo hay bắt lỗi, nên nhà phát triển phải tự quy ước và dokument hóa.
+
+### EAFP vs LBYL
+**LBYL** (Look Before You Leap): kiểm tra điều kiện trước khi hành động, giống kiểm tra {{file.exists()}} trước khi đọc trong Java.
+
+~~~text
+import os
+
+if os.path.exists("export.csv"):
+    with open("export.csv", encoding="utf-8") as f:
+        data = f.read()
+else:
+    print("File không tồn tại")
+~~~
+
+Vấn đề LBYL là **race condition**: giữa lúc kiểm tra và lúc mở, file có thể bị xóa. **EAFP** (Easier to Ask for Forgiveness than Permission): thử làm, bắt lỗi nếu xảy ra.
+
+~~~text
+try:
+    with open("export.csv", encoding="utf-8") as f:
+        data = f.read()
+except FileNotFoundError:
+    print("File không tồn tại")
+~~~
+
+EAFP là phong cách Python ưa chuộng vì code gọn, tránh race condition, và người Python tin "lỗi là chuyện bình thường". Tuy nhiên LBYL vẫn hữu ích khi kiểm tra rẻ (ví dụ {{if key in dict}}) hoặc khi muốn thông báo lỗi thân thiện hơn trước khi thao tác tốn kém.
+
+### try/except/else/finally
+- {{except FileNotFoundError}}: chỉ bắt lỗi cụ thể, đừng dùng {{except:}} trống (bắt cả {{KeyboardInterrupt}}, {{SystemExit}}).
+- {{else}}: chạy khi {{try}} **không** lỗi, thích hợp cho đoạn chỉ nên chạy khi thành công.
+- {{finally}}: luôn chạy dù có lỗi hay không, dùng để đóng file, trả connection.
+
+~~~text
+import oracledb
+
+conn = None
+try:
+    conn = oracledb.connect(user=USER, password=PWD, dsn=DSN)
+    cur = conn.cursor()
+    cur.execute("SELECT qty FROM stock_move WHERE sku = :1", ("A1",))
+    row = cur.fetchone()
+except oracledb.DatabaseError as e:
+    log.error("Lỗi Oracle: %s", e)
+    raise
+else:
+    print("Tồn kho:", row[0] if row else 0)
+finally:
+    if conn:
+        conn.close()   # luôn trả connection
+~~~
+
+Không bao giờ dùng {{except Exception: pass}} — nuốt lỗi khiến job chạy xanh nhưng thiếu dữ liệu, rất khó debug trên production.
+
+### raise … from (exception chaining)
+Khi bắt lỗi rồi ném lỗi mới, hãy dùng {{from}} để giữ nguyên lỗi gốc (giống có {{cause}} trong Java exception):
+
+~~~text
+class ExportError(Exception):
+    """Lỗi riêng của module xuất file kho."""
+
+def read_export(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError as e:
+        raise ExportError(f"Không đọc được file xuất kho: {path}") from e
+~~~
+
+Nếu không có {{from e}}, lỗi gốc bị mất và nguyên nhân đầu tiên khó tìm. Luôn dùng {{from}} khi dịch lỗi kỹ thuật sang lỗi nghiệp vụ.
+
+### Tạo exception riêng
+Kế thừa {{Exception}}, đặt tên kết thúc bằng {{Error}}, thêm docstring:
+
+~~~text
+class InvalidMoveError(Exception):
+    def __init__(self, sku, qty, message="Số lượng xuất không hợp lệ"):
+        self.sku = sku
+        self.qty = qty
+        super().__init__(f"{message}: SKU={sku}, qty={qty}")
+~~~
+
+### Vì sao Python không có checked exception
+Java bắt buộc khai báo {{throws}} và bắt checked exception (ví dụ {{IOException}}). Python **không**: bất kỳ exception nào cũng có thể ném mà không khai báo, và không bắt buộc bắt. Lợi thế là code ngắn gọn, không cần khai báo mười loại lỗi ở mỗi chữ ký hàm. Nhược điểm là dễ quên bắt lỗi quan trọng, nên team phải quy ước: ghi các exception có thể ném trong docstring, bắt lỗi cụ thể ở ranh giới, và có test kiểm tra exception.
+
+### Bảng so sánh với Java
+
+| Java | Python |
+|---|---|
+| checked exception ({{throws}}, bắt buộc bắt) | không có checked exception |
+| unchecked exception ({{RuntimeException}}) | mọi exception đều như unchecked |
+| {{try/catch/finally}} | {{try/except/else/finally}} |
+| ném nguyên nhân qua {{initCause}} | {{raise ... from}} |
+
+### Ví dụ đời thực
+Tại **Hải Anh Logistics** (hư cấu), script kiểm tra tồn kho dùng {{except Exception: pass}} để "không làm job chết". Một ngày Oracle đổi mật khẩu, kết nối lỗi, mọi đơn hàng bị bỏ qua mà log trắng, tồn kho báo sai 12.000 sản phẩm trong hai ngày. Đội sửa: bắt {{oracledb.DatabaseError}} cụ thể, ghi log stack trace, {{raise ExportError(...) from e}} để scheduler biết job fail. Sau đó 0 sự cố "job xanh nhưng thiếu dữ liệu".
+
+### Trả lời mẫu khi phỏng vấn
+"Python xử lý lỗi bằng exception và khuyến khích kiểu EAFP: thử thao tác rồi bắt lỗi, thay vì kiểm tra trước (LBYL), vì kiểm tra trước có thể bị race condition. Câu try/except/else/finally cho phép bắt lỗi cụ thể, chạy đoạn chỉ khi thành công trong else, và luôn dọn dẹp trong finally, ví dụ đóng connection Oracle. Tôi đừng dùng except trống hay pass, và luôn dùng raise ... from khi ném lỗi mới để giữ nguyên lỗi gốc, giống cause trong Java. Với lỗi nghiệp vụ, tôi định nghĩa exception riêng kế thừa Error. Python không có checked exception như Java, nên không bắt buộc khai báo hay bắt; nhược điểm là dễ quên, nên tôi quy ước ghi các exception có thể ném trong docstring và có test kiểm tra. Ở dự án trước, việc bỏ except trống đã gây mất hai ngày dữ liệu tồn kho, sau khi sửa thì không còn sự cố job xanh thiếu dữ liệu."
+
+> Senior tip: Giữ một danh sách các exception có thể ném ở mỗi hàm (giống Java {{throws}} trong comment), và bắt chúng ở ranh giới hệ thống (vào job, ra API) thay để bắt khắp nơi.`,
+    follow: [
+      'EAFP và LBYL khác nhau thế nào, và tại sao Python ưa EAFP?',
+      'Không dùng except trống thì bắt lỗi như thế nào cho an toàn?',
+      'raise … from giúp ích gì khi debug lỗi trên production?'
+    ],
+    tags: ['python', 'exception', 'eafp', 'try-except', 'exception-chaining', 'custom-exception']
+  },
+  {
+    id: 'python-025',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn xây pipeline biến đổi bản ghi xuất kho từ các hàm nhỏ. Giải thích *args/**kwargs, tham số chỉ theo tên (keyword-only), closure, functools.partial/lru_cache/wraps/reduce, và đóng gói thành pipeline gọi tuần tự các hàm biến đổi.',
+    a: `**Tóm tắt:** {{*args}} gói các đối số không tên thành tuple, {{**kwargs}} gói các đối số kèm tên thành dict; tham số sau {{*}} chỉ được gọi theo tên (keyword-only) giúp API rõ ràng. **Closure** là hàm nhớ biến của hàm cha. {{functools.partial}} cố định một số tham số, {{lru_cache}} nhớ kết quả, {{wraps}} giữ thông tin hàm gốc khi viết decorator, {{reduce}} gộp danh sách thành một giá trị. Dùng các hàm nhỏ này, bạn dựng pipeline: mỗi hàm nhận bản ghi và trả bản ghi mới, gọi tuần tự.
+
+### *args và **kwargs
+~~~text
+def log_move(move_type, *skus, warehouse="HCM01", **meta):
+    print(move_type, skus, warehouse, meta)
+
+log_move("OUT", "A1", "B2", warehouse="HN", user="tran", ngay="2026-06-15")
+# move_type='OUT', skus=('A1', 'B2'), warehouse='HN', meta={'user': 'tran', 'ngay': '2026-06-15'}
+~~~
+
+{{*skus}} gom các đối số thêm thành tuple, {{**meta}} gom các đối số kèm tên thành dict. Dùng khi hàm cần nhận số lượng tham số không xác định, giống varargs trong Java nhưng gọn hơn.
+
+### Tham số chỉ theo tên (keyword-only)
+Các tham số đặt sau {{*}} phải gọi bằng tên, không thể gọi theo vị trí. Ngăn người dùng nhầm thứ tự:
+
+~~~text
+def process(row, *, strict=False, default_wh="HCM01"):
+    pass
+
+process(row)                         # OK
+process(row, True)                   # LỖI: strict chỉ nhận theo tên
+process(row, strict=True)            # OK
+~~~
+
+Hữu ích khi tham số có giá trị mặc định và ý nghĩa không rõ nếu gọi theo vị trí.
+
+### Closure
+Hàm bên trong nhớ biến của hàm bên ngoài sau khi hàm ngoài đã kết thúc:
+
+~~~text
+def make_multiplier(factor):
+    def multiply(x):
+        return x * factor   # nhớ factor từ hàm cha
+    return multiply
+
+double = make_multiplier(2)
+triple = make_multiplier(3)
+print(double(5))   # 10
+print(triple(5))   # 15
+~~~
+
+{{multiply}} là closure, giữ {{factor}} trong cell. Dùng để tạo các hàm biến đổi đã gắn sẵn tham số, giống truyền đối tượng strategy trong Java.
+
+### functools
+- {{partial}}: cố định một số tham số, trả hàm mới.
+- {{lru_cache}}: nhớ kết quả cho các đầu vào, tránh tính lại.
+- {{wraps}}: giữ tên, docstring của hàm gốc khi viết decorator.
+- {{reduce}}: gộp danh sách bằng hàm nhị phân.
+
+~~~text
+from functools import partial, lru_cache, wraps, reduce
+
+read_wh = partial(read_csv, warehouse="HCM01")
+
+@lru_cache(maxsize=128)
+def get_price(sku):
+    return query_price_from_db(sku)
+
+total = reduce(lambda a, b: a + b, [10, 20, 30], 0)   # 60
+~~~
+
+### Pipeline biến đổi bản ghi
+Mỗi hàm nhận dict bản ghi và trả dict mới, không sửa bản ghi cũ:
+
+~~~text
+def normalize_sku(row):
+    row = dict(row)
+    row["sku"] = row["sku"].strip().upper()
+    return row
+
+def compute_amount(row):
+    row = dict(row)
+    row["amount"] = Decimal(str(row["unit_price"])) * Decimal(str(row["qty"]))
+    return row
+
+def add_warehouse(row, warehouse="HCM01"):
+    row = dict(row)
+    row["warehouse"] = warehouse
+    return row
+
+def pipeline(row, transforms):
+    for transform in transforms:
+        row = transform(row)
+    return row
+
+transforms = [normalize_sku, partial(compute_amount), partial(add_warehouse, warehouse="HN")]
+result = pipeline({"sku": " a1 ", "unit_price": "10.5", "qty": "2"}, transforms)
+# {'sku': 'A1', 'unit_price': '10.5', 'qty': '2', 'amount': Decimal('21.0'), 'warehouse': 'HN'}
+~~~
+
+Mỗi bước rõ ràng, dễ test đơn lẻ, và dễ thay đổi thứ tự hoặc bỏ bước — giống chuỗi Stream trong Java nhưng dùng hàm thuần Python.
+
+### Ví dụ đời thực
+Tại **Sông Mã Retail** (hư cấu), pipeline xuất kho ban đầu là một hàm 150 dòng làm hết mọi thứ, khó test và khó sửa khi nghiệp vụ thay đổi. Đội chia thành các hàm nhỏ: chuẩn hóa SKU, tính thành tiền, gán kho, kiểm tra tồn. Mỗi hàm được test riêng với pytest, rồi ghép bằng {{pipeline}}. Khi thêm yêu cầu "mã hóa tên khách hàng", chỉ cần viết thêm một hàm và chèn vào danh sách transforms, không đụng hàm cũ. Ba tháng sau, thêm 5 bước biến đổi mà không sửa hàm nào đã có, và thời gian xử lý 100.000 bản ghi vẫn ổn định khoảng 2 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia pipeline thành các hàm nhỏ, mỗi hàm nhận bản ghi và trả bản ghi mới. Dùng *args để nhận số lượng đối số không xác định gom thành tuple, **kwargs gom các đối số kèm tên thành dict. Tham số sau dấu sao chỉ gọi theo tên (keyword-only), ngăn nhầm thứ tự. Closure là hàm nhớ biến của hàm cha, tôi dùng để tạo các hàm biến đổi đã gắn sẵn tham số. Trong functools, partial cố định một số tham số, lru_cache nhớ kết quả, wraps giữ tên hàm khi viết decorator, reduce gộp danh sách thành một giá trị. Pipeline gọi tuần tự các hàm biến đổi, mỗi bước test được riêng lẻ, dễ thay đổi thứ tự. Ở dự án trước, cách này giúp team thêm bước biến đổi mới mà không sửa hàm cũ, và pipeline 100.000 bản ghi chạy ổn định hai giây."
+
+> Senior tip: Giữ mỗi hàm biến đổi thuần (không sửa tham số đầu vào), thì pipeline dễ test, dễ debug và dễ song song hóa sau này nếu cần.`,
+    follow: [
+      'partial khác lambda ở điểm nào?',
+      'lru_cache có nguy hiểm với hàm có side effect không?',
+      'Pipeline như trên có thể chạy song song được không?'
+    ],
+    tags: ['python', 'functions', 'args-kwargs', 'closure', 'functools', 'pipeline', 'reduce']
+  },
+  {
+    id: 'python-026',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn đến từ Java và cần mô hình hóa đơn mua (PurchaseOrder) và phiếu xuất kho (StockMovement) trong Python. Giải thích class, dataclass, NamedTuple, TypedDict, @property, __eq__/__hash__/__repr__, ABC vs Protocol, và chọn cái nào cho từng trường hợp.',
+    a: `**Tóm tắt:** Python có nhiều cách khai báo cấu trúc dữ liệu. {{class}} thường là nhất cho đối tượng nghiệp vụ có hành vi; {{dataclass}} viết ít code hơn cho bản ghi dữ liệu (giống Java record); {{NamedTuple}} là tuple có tên, bất biến; {{TypedDict}} là dict có kiểu khóa, dùng cho dữ liệu JSON/API. {{@property}} cho phép truy cập thuộc tính như trường nhưng chạy logic; {{__eq__/__hash__/__repr__}} kiểm soát so sánh, băm và in. {{ABC}} là interface theo kiểu kế thừa (ngôn ngữ), {{Protocol}} là interface theo kiểu cấu trúc (duck typing). Chọn dataclass cho bản ghi đơn giản, class cho đối tượng có hành vi phức tạp, Protocol cho tính đa hình không bắt buộc kế thừa.
+
+### Các cách khai báo và khi nào dùng
+~~~text
+from dataclasses import dataclass
+from typing import NamedTuple, TypedDict, Protocol, runtime_checkable
+from abc import ABC, abstractmethod
+
+@dataclass
+class StockMovement:
+    sku: str
+    warehouse: str
+    qty: int
+    move_type: str  # "IN" | "OUT" | "ADJ"
+
+class MoveKey(NamedTuple):
+    sku: str
+    warehouse: str
+
+class MoveRecord(TypedDict):
+    sku: str
+    qty: int
+
+class MoveSource(ABC):
+    @abstractmethod
+    def fetch(self, since: str): ...
+
+@runtime_checkable
+class Movable(Protocol):
+    def move(self, qty: int) -> None: ...
+~~~
+
+| Cách | Giống Java | Mutable | Tự sinh __init__ | Dùng khi |
+|---|---|---|---|---|
+| class | class | có | không | đối tượng có hành vi phức tạp |
+| dataclass | record | có (hoặc frozen) | có | bản ghi dữ liệu nghiệp vụ |
+| NamedTuple | không có trực tiếp | không | có | khóa dict, bản ghi nhỏ bất biến |
+| TypedDict | không có trực tiếp | có | không | dữ liệu JSON, response API |
+| Protocol | interface | - | - | duck typing, không bắt buộc kế thừa |
+| ABC | abstract class | - | - | interface bắt buộc triển khai |
+
+### @property
+Cho phép định nghĩa method nhưng truy cập như trường, giống getter trong Java:
+
+~~~text
+@dataclass
+class PurchaseOrder:
+    po_no: str
+    lines: list[dict]
+
+    @property
+    def total_amount(self) -> float:
+        return sum(line["amount"] for line in self.lines)
+~~~
+
+Người gọi viết {{order.total_amount}}, Python chạy method. Hữu ích khi muốn tính toán khi truy cập hoặc kiểm soát gán giá trị.
+
+### __eq__, __hash__, __repr__
+- {{__eq__}}: định nghĩa bằng (giống {{equals}}).
+- {{__hash__}}: dùng khi đối tượng làm key dict / phần tử set (giống {{hashCode}}).
+- {{__repr__}}: chuỗi mô tả dùng debug (giống {{toString}}).
+
+dataclass tự sinh ba phương thức này từ annotation. Nếu {{frozen=True}}, đối tượng bất biến và có thể làm key dict.
+
+~~~text
+@dataclass(frozen=True)
+class MoveKey:
+    sku: str
+    warehouse: str
+
+counts = {MoveKey("A1", "HCM01"): 10}   # dùng làm key dict được
+~~~
+
+Lưu ý: nếu định nghĩa {{__eq__}} mà không định nghĩa {{__hash__}}, Python đặt {{__hash__ = None}} (đối tượng không hash được), giống class Java override equals quên override hashCode.
+
+### ABC vs Protocol
+{{ABC}} yêu cầu class con kế thừa và triển khai mọi abstract method — kiểm tra khi tạo đối tượng. {{Protocol}} kiểm tra theo **cấu trúc** (có method hay không), không cần kế thừa — giống interface Go hoặc structural typing. Dùng Protocol khi muốn nhiều loại class khác nhau thỏa mãn mà không chung tổ tiên.
+
+### Ví dụ đời thực
+Tại **Hải Anh Logistics** (hư cấu), hệ thống xuất kho ban đầu dùng dict lồng dict để lưu đơn mua, dẫn đến KeyError khi trường tên thay đổi. Đội chuyển đơn mua sang {{dataclass}} frozen, phiếu xuất kho sang {{class}} thông thường có method kiểm tra tồn kho, và định nghĩa {{Protocol}} cho các nguồn dữ liệu (Oracle, file CSV) để test có thể giả lập. Một lỗi phát hiện: hai {{PurchaseOrder}} cùng số đơn nhưng đối tượng khác, code cũ dùng {{==}} so sánh tham chiếu nên coi là khác; sau khi thêm {{__eq__}} so sánh theo {{po_no}}, việc khử trùng đơn đúng. Kết quả: 0 lỗi KeyError liên quan tên trường, code dễ đọc hơn Java POJO.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn cấu trúc dữ liệu theo mục đích: dataclass cho bản ghi nghiệp vụ như đơn mua hay phiếu xuất kho, vì nó tự sinh constructor, so sánh và chuỗi in, giống record trong Java; nếu cần bất biến tôi dùng frozen=True để làm key dict được. Class thông thường khi đối tượng có hành vi phức tạp như kiểm tra tồn kho. NamedTuple cho khóa nhỏ bất biến, TypedDict cho dữ liệu JSON từ API. @property cho phép truy cập phương thức như trường, hữu ích khi tính tổng tiền đơn mua. Tôi ghi rõ __eq__ và __hash__ khi đối tượng dùng làm key dict hoặc phần tử set, nhớ rằng override __eq__ mà không ghi __hash__ sẽ làm đối tượng không băm được. Về giao diện, ABC bắt buộc kế thừa và triển khai, còn Protocol kiểm tra theo cấu trúc, không cần chung tổ tiên, thích hợp cho duck typing. Ở dự án trước, chuyển từ dict lồng đơn sang dataclass chặn hẳn lỗi KeyError khi tên trường thay đổi."
+
+> Senior tip: Đối tượng nghiệp vụ dùng nhiều lần làm key dict (ví dụ SKU + kho) hãy dataclass frozen, đồng thời định nghĩa __eq__ theo khóa nghiệp vụ chứ không phải identity, nếu không hai đối tượng cùng dữ liệu sẽ được coi là khác.`,
+    follow: [
+      'dataclass frozen và NamedTuple khác nhau thế nào, chọn cái nào?',
+      'Protocol khác ABC ở điểm nào, và khi nào dùng Protocol?',
+      'Vì sao override __eq__ mà không ghi __hash__ lại làm đối tượng không băm được?'
+    ],
+    tags: ['python', 'oop', 'dataclass', 'namedtuple', 'typeddict', 'protocol', 'abc', 'property']
+  },
+  {
+    id: 'python-027',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn xử lý file xuất nhập kho 50 GB theo lô. Giải thích itertools.islice, groupby (bẫy phải sort trước), chain, tee, và tự viết hàm batched cho Python 3.10 (itertools.batched chỉ có từ 3.12).',
+    a: `**Tóm tắt:** {{itertools}} cung cấp các công cụ làm việc với iterator mà không nạp hết vào RAM. {{islice}} lấy một đoạn iterator, {{chain}} nối nhiều iterator thành một, {{tee}} tách một iterator thành nhiều bản sao (tốn bộ nhớ nếu không tiêu thụ kịp). {{groupby}} gộp các phần tử **liền kề** có cùng khóa — do đó phải sort trước nếu muốn gộp tất cả cùng khóa, đây là bẫy lớn. Python 3.10 chưa có {{itertools.batched}} (có từ 3.12), nên bạn tự viết hàm chia iterator thành các lô nhỏ để xử lý file lớn theo batch.
+
+### islice: lấy một đoạn iterator
+~~~text
+from itertools import islice
+
+with open("export_50gb.csv", encoding="utf-8") as f:
+    reader = csv.reader(f)
+    header = next(reader)
+    for row in islice(reader, 1000):   # chỉ lấy 1000 dòng đầu
+        process(row)
+~~~
+
+{{islice(reader, 1000)}} lấy 1000 phần tử đầu mà không đọc hết file. Giống {{limit}} trong SQL nhưng áp cho iterator.
+
+### chain: nối nhiều iterator
+~~~text
+from itertools import chain
+
+for row in chain(reader_jan, reader_feb, reader_mar):
+    process(row)   # xử lý liên tiếp như một iterator duy nhất
+~~~
+
+{{chain}} nối các iterator, không nạp hết vào RAM. Hữu ích khi dữ liệu chia thành nhiều file theo tháng.
+
+### groupby: bẫy phải sort trước
+~~~text
+from itertools import groupby
+
+# SAI nếu dữ liệu chưa sort theo sku: mỗi nhóm sku rời rạc được đếm riêng
+for sku, group in groupby(rows, key=lambda r: r["sku"]):
+    print(sku, len(list(group)))
+
+# ĐÚNG: sort trước, rồi groupby
+rows.sort(key=lambda r: r["sku"])
+for sku, group in groupby(rows, key=lambda r: r["sku"]):
+    total = sum(int(r["qty"]) for r in group)
+~~~
+
+{{groupby}} chỉ gộp các phần tử **liền kề** có cùng khóa. Nếu dữ liệu chưa sort, cùng một SKU ở nhiều vị trí sẽ được tách thành nhiều nhóm, tổng sai mà không báo lỗi. Luôn sort theo khóa trước khi groupby.
+
+### tee: tách iterator thành nhiều bản sao
+~~~text
+from itertools import tee
+
+r1, r2 = tee(rows, 2)   # hai iterator đọc cùng dữ liệu
+for r in r1: process_a(r)
+for r in r2: process_b(r)
+~~~
+
+{{tee}} tách một iterator thành hai, nhưng nếu một bản sao đọc xa hơn nhiều, Python phải buffer phần tử chưa dùng của bản khác → tốn RAM. Chỉ dùng khi hai luồng xử lý tiến độ gần nhau.
+
+### Tự viết batched cho Python 3.10
+{{itertools.batched}} chỉ có từ Python 3.12. Với 3.10, viết hàm riêng:
+
+~~~text
+from itertools import islice
+
+def batched(iterator, n):
+    """Chia iterator thành các lô n phần tử, mỗi lô là tuple."""
+    iterator = iter(iterator)
+    while batch := list(islice(iterator, n)):
+        yield batch
+
+# Dùng: xử lý file 50 GB theo lô 10.000 dòng
+with open("export_50gb.csv", encoding="utf-8") as f:
+    reader = csv.DictReader(f)
+    for batch in batched(reader, 10_000):
+        df = pl.DataFrame(batch)   # hoặc ghi từng lô ra Parquet
+        process(df)
+~~~
+
+Mỗi lô tối đa 10.000 dòng, bộ nhớ chỉ giữ một lô, không phụ thuộc kích thước file.
+
+### Ví dụ đời thực
+Tại **Đông Sơn Distribution** (hư cấu), file xuất nhập kho 50 GB, 200 triệu dòng. Lập viên ban đầu đọc hết vào list rồi groupby theo SKU: OOM trên máy 32 GB. Sửa: sort file theo SKU, sau đó dùng {{itertools.groupby}} tính tồn theo SKU, xử lý theo lô 10.000 dòng bằng hàm {{batched}} tự viết, ghi ra Parquet. Peak RAM còn dưới 2 GB, chạy 45 phút thay vì bị lỗi ngay.
+
+### Trả lời mẫu khi phỏng vấn
+"itertools cung cấp các công cụ làm việc với iterator mà không nạp hết RAM. islice lấy một đoạn iterator, tương đương limit trong SQL; chain nối nhiều iterator thành một, hữu ích khi dữ liệu chia nhiều file theo tháng. groupby chỉ gộp các phần tử liền kề cùng khóa, nên phải sort theo khóa trước, nếu không cùng một SKU sẽ bị tách thành nhiều nhóm và tổng sai mà không báo lỗi. tee tách một iterator thành nhiều bản sao, nhưng nếu hai bản tiến độ chênh lệch nhiều thì tốn RAM buffer. Python 3.10 chưa có itertools.batched (có từ 3.12), nên tôi tự viết hàm chia iterator thành các lô bằng islice, mỗi lô tối đa 10.000 dòng, xử lý file 50 GB theo lô mà peak RAM không phụ thuộc kích thước file. Ở dự án trước, cách này giúp xử lý file 50 GB trên máy 32 GB mà không bị OOM."
+
+> Senior tip: Khi xử lý file lớn theo lô, hãy ghi từng lô ra file tạm rồi rename atomic (giống thiết kế job migrate), để chạy lại không bị xử lý lại lô đã xong.`,
+    follow: [
+      'Vì sao groupby yêu cầu sort trước, và bài toán gì nếu không sort?',
+      'tee có nguy hiểm khi nào, và alternativa là gì?',
+      'Bạn xử lý file 50 GB không đủ RAM để sort toàn bộ thế nào?'
+    ],
+    tags: ['python', 'itertools', 'generator', 'groupby', 'islice', 'chain', 'tee', 'batched', 'memory']
+  },
+  {
+    id: 'python-028',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn quản lý cấu hình và bí mật cho job migrate Oracle. Giải thích biến môi trường, file .env, pydantic-settings (nguyên lý), không hard-code mật khẩu, logging có cấu trúc (JSON) bằng logging.config, và so sánh với Spring profile.',
+    a: `**Tóm tắt:** Cấu hình (DSN, schema, đường dẫn file) nên đọc từ **biến môi trường** hoặc file {{.env}}, không hard-code trong code. Mật khẩu Oracle **không được lưu trong code hay Git**, chỉ đọc từ secret manager hoặc biến môi trường lúc chạy. {{pydantic-settings}} (thư viện thứ ba) định nghĩa lớp cấu hình kiểm tra kiểu và giá trị mặc định, nguyên lý tương tự {{@ConfigurationProperties}} trong Spring. Logging JSON bằng {{logging.config}} giúp hệ thống thu thập log tìm kiếm theo {{run_id}}.
+
+### Biến môi trường và file .env
+Biến môi trường là giá trị đính kèm vào process, đọc bằng {{os.environ.get}}. File {{.env}} chứa cặp {{KEY=GIÁ TRỊ}}, thư viện {{python-dotenv}} nạp vào biến môi trường khi khởi động. Thứ tự ưu tiên: tham số dòng lệnh > biến môi trường > file {{.env}} theo môi trường > giá trị mặc định.
+
+~~~text
+# .env (không commit vào Git, thêm vào .gitignore)
+ORA_DSN=dbhost/ORCLPDB1
+ORA_USER=etl_user
+ENV=dev
+
+import os
+from dotenv import load_dotenv
+load_dotenv()   # nạp .env vào biến môi trường
+dsn = os.environ.get("ORA_DSN", "localhost/ORCL")
+env = os.environ.get("ENV", "dev")
+~~~
+
+Không bao giờ đặt mật khẩu vào {{.env}} commit lên Git; {{.env}} chứa cấu hình không nhạy cảm, mật khẩu đọc từ secret manager.
+
+### pydantic-settings (nguyên lý)
+{{pydantic-settings}} cho phép định nghĩa class cấu hình, tự đọc từ biến môi trường và {{.env}}, kiểm tra kiểu và có giá trị mặc định. Nguyên lý giống {{@ConfigurationProperties}} trong Spring Boot: khai báo một class, framework gán giá trị từ nguồn ngoài vào trường.
+
+~~~text
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    ora_dsn: str = "localhost/ORCL"
+    ora_user: str
+    batch_size: int = 10_000
+    env: str = "dev"
+
+    class Config:
+        env_file = ".env"
+
+settings = Settings()   # đọc từ .env và biến môi trường
+print(settings.ora_dsn)
+~~~
+
+Nếu biến bắt buộc ({{ora_user}}) thiếu, {{pydantic-settings}} báo lỗi ngay lúc khởi động, fail sớm thay vì lỗi ngầm sau khi chạy nửa tiếng. Đây là thư viện thứ ba, phải cài qua {{pip}}, không phải stdlib.
+
+### Không hard-code mật khẩu Oracle
+Mật khẩu không được xuất hiện trong code, notebook, hoặc file config commit Git. Cách đúng:
+
+| Cách | Đánh giá |
+|---|---|
+| Hard-code trong code | Lỗi, lộ qua Git |
+| Biến môi trường lúc chạy | Được, nhưng lộ qua process listing |
+| Secret manager mount thành file | Tốt nhất: xoay vòng, có audit |
+
+~~~text
+from pathlib import Path
+import os
+
+def oracle_password() -> str:
+    path = os.environ.get("ORA_PASSWORD_FILE")   # secret mount thành file
+    if path:
+        return Path(path).read_text().strip()
+    return os.environ["ORA_PASSWORD"]   # thiếu thì KeyError: fail sớm
+~~~
+
+Khi Oracle xoay vòng mật khẩu mỗi 90 ngày, chỉ cần đổi file secret, job đọc lại lần tiếp theo, không cần build lại image.
+
+### Logging JSON bằng logging.config
+Thay vì {{print}}, dùng {{logging}} và cấu hình một lần ở entry point. Định dạng JSON cho phép hệ thống thu thập log (ELK, CloudWatch) tìm kiếm theo {{run_id}}, {{job}}, {{level}}.
+
+~~~text
+import logging.config
+import json
+from datetime import datetime
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({
+            "time": datetime.fromtimestamp(record.created).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        })
+
+logging.config.dictConfig({
+    "version": 1,
+    "formatters": {"json": {"()": JsonFormatter}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "json"}},
+    "root": {"level": "INFO", "handlers": ["console"]},
+})
+
+log = logging.getLogger("etl_jobs")
+log.info("đã đọc %d dòng", n, extra={"run_id": run_id, "job": "inventory"})
+~~~
+
+{{extra}} gắn thêm trường vào log, không làm hỏng message. Không log mật khẩu hay dữ liệu nhạy cảm.
+
+### So sánh với Spring profile
+Python không có profile built-in đặc biệt, nhưng quy ước biến môi trường {{ENV}} + file config theo môi trường đạt mục đích tương tự Spring profile: {{@Profile("dev")}} và {{application-dev.yml}}. {{@ConfigurationProperties}} tương đương {{pydantic-settings}}, {{logback-spring.xml}} tương đương {{logging.config.dictConfig}}. Secret trong Spring qua Cloud Vault/K8s Secret, Python qua secret manager mount file hoặc biến môi trường.
+
+### Ví dụ đời thực
+Tại **Minh Phát Logistics** (hư cấu), một lập viên hard-code mật khẩu Oracle UAT vào script và commit lên Git. Kiểm toán phát hiện, toàn bộ mật khẩu phải xoay vòng và làm sạch lịch sử Git. Đội chuyển cấu hình sang {{pydantic-settings}} đọc {{.env}}, mật khẩu đọc từ secret manager mount thành file, logging JSON có {{run_id}}. Sau đó thêm job mới chỉ là copy file config, không ai hard-code mật khẩu, và tra lỗi trên cluster từ 45 phút xuống 8 phút nhờ {{run_id}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Cấu hình như DSN, schema, đường dẫn file tôi đọc từ biến môi trường hoặc file .env theo thứ tự ưu tiên dòng lệnh, biến môi trường, file theo môi trường, rồi mặc định. Mật khẩu Oracle không bao giờ nằm trong code hay Git, tôi đọc từ secret manager mount thành file hoặc biến môi trường lúc chạy, và fail sớm nếu thiếu. Tôi dùng pydantic-settings để định nghĩa class cấu hình, tự đọc từ .env và biến môi trường, kiểm tra kiểu và báo lỗi ngay khi bắt buộc thiếu — nguyên lý tương tự @ConfigurationProperties trong Spring. Logging tôi cấu hình một lần ở entry point, dùng JSON formatter và gắn run_id, job vào mỗi dòng qua extra, giúp hệ thống thu thập log tìm kiếm nhanh. So với Spring, Python không có profile built-in, nhưng biến môi trường ENV plus file config theo môi trường đạt được mục đích tương tự. Ở dự án trước, việc hard-code mật khẩu đã gây Check toán phát hiện và phải xoay vòng toàn bộ, sau khi đổi thì không còn vấn đề."
+
+> Senior tip: Mỗi môi trường (dev/uat/prod) dùng một tập secret riêng, không chia sẻ mật khẩu giữa môi trường. UAT rò rỉ thì không ảnh hưởng production.`,
+    follow: [
+      'Biến môi trường và file .env khác nhau thế nào, ưu tiên đọc theo thứ tự nào?',
+      'pydantic-settings có bắt buộc phải cài thêm không, và thay thế bằng gì nếu không cài?',
+      'Tại sao không nên log đối tượng exception trực tiếp với dữ liệu nhạy cảm?'
+    ],
+    tags: ['python', 'config', 'dotenv', 'pydantic-settings', 'secret', 'logging', 'json', 'spring-profile']
+  },
+  {
+    id: 'python-029',
+    topic: 'python',
+    level: 'mid',
+    q: 'Team có 20 script ETL, mỗi máy một phiên bản thư viện. Giải thích venv, pip, requirements.txt vs pyproject.toml, khoá phiên bản (pip-tools/poetry/uv), wheel, và cài đặt trên server không có internet.',
+    a: `**Tóm tắt:** Môi trường ảo ({{venv}}) tách thư viện theo dự án, giống mỗi dự án Java có classpath riêng. {{pip}} cài gói, {{requirements.txt}} liệt kê phiên bản nhưng không khoá chuẩn cho thư viện gián tiếp. {{pyproject.toml}} là file khai báo hiện đại (dependency, phiên bản Python, công cụ), thường đi kèm lock file ({{poetry.lock}}, {{uv.lock}}) để mọi máy và CI cài **chính xác cùng** phiên bản. {{wheel}} là định dạng cài nhanh, không cần compile. Trên server không internet, bạn download wheel và dependency vào thư mục locally rồi cài offline bằng {{pip install --no-index --find-links}}.
+
+### venv và pip
+{{venv}} tạo môi trường độc lập, mỗi dự án một {{venv}} nên thư viện khác phiên bản không xung đột. {{pip install}} tải gói từ PyPI.
+
+~~~bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/Mac: source .venv/bin/activate
+pip install polars oracledb
+pip freeze > requirements.txt   # liệt kê phiên bản đã cài
+~~~
+
+{{pip freeze}} ghi phiên bản gói trực tiếp, nhưng **không khoá** thư viện gián tiếp chặt chẽ như lock file, do đó "chạy được trên máy tôi" vẫn có thể xảy ra.
+
+### requirements.txt vs pyproject.toml
+{{requirements.txt}} là danh sách gói đơn giản, dễ dùng nhưng ít metadata. {{pyproject.toml}} là tiêu chuẩn hiện đại, khai báo {{requires-python}}, dependency, và cấu hình công cụ (ruff, mypy, pytest) ở một chỗ.
+
+~~~toml
+[project]
+name = "etl-inventory"
+requires-python = ">=3.10,<3.11"
+dependencies = ["polars>=1.0", "oracledb>=1.3"]
+
+[tool.ruff]
+select = ["E", "F", "I", "B"]
+~~~
+
+### Khoá phiên bản: pip-tools, poetry, uv
+Lock file ghi chính xác phiên bản mọi gói (bao gồm gián tiếp) để cài lập tái lập được:
+
+| Công cụ | Lock file | Ghi chú |
+|---|---|---|
+| pip + pip-tools | requirements.txt (khoá) | pip-tools sinh file khoá từ requirements.in |
+| poetry | poetry.lock | phổ biến, build và publish package |
+| uv | uv.lock | viết Rust, cài rất nhanh, quản lý cả phiên bản Python |
+
+{{uv}} có thể thay pip và venv, cài nhanh hơn nhiều, hợp với CI.
+
+~~~bash
+uv init etl-inventory && cd etl-inventory
+uv add polars oracledb        # ghi pyproject.toml + uv.lock
+uv add --dev pytest ruff mypy
+uv sync --frozen              # cài đúng lock, không thay đổi phiên bản
+uv run pytest -q
+~~~
+
+{{--frozen}} (poetry) hoặc {{uv sync --frozen}} cài đúng lock, nếu lock thay đổi thì báo lỗi — chặn "máy tôi chạy được, máy bạn lỗi".
+
+### Wheel và cài trên server không internet
+{{wheel}} (.whl) là định dạng đã biên dịch sẵn, cài nhanh, không cần trình biên dịch trên máy đích. Trên server không có internet, bạn:
+
+1. Trên máy có internet: {{pip download polars oracledb -d ./deps}} tải wheel về thư mục.
+2. Copy thư mục {{deps}} sang server (USB, nội mạng).
+3. Trên server: {{pip install --no-index --find-links ./deps polars oracledb}} — cài từ thư mục local, không truy cập PyPI.
+
+Nếu gói cần compile (ít gặp với python-oracledb thin mode là pure Python), máy đích cần trình biên dịch tương thích, do đó wheel pure Python là an toàn nhất cho server không internet.
+
+### Ví dụ đời thực
+Tại **An Phú Trading** (hư cấu), 20 script ETL chạy tay, mỗi máy một phiên bản pandas/Polars, hàng tháng 2–3 sự cố "máy anh A chạy được, máy chị B lỗi". Đội gộp thành một package dùng {{uv}}, lock {{uv.lock}}, và CI cài {{uv sync --frozen}}. Trên server sản xuất không internet, đội download wheel vào thư mục nội mạng rồi {{pip install --no-index}}. Trong 4 tháng: 0 sự cố lệch môi trường, thêm job mới chỉ là khai báo dependency trong {{pyproject.toml}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng venv để tách thư viện theo dự án, giống mỗi dự án Java có classpath riêng, tránh xung đột phiên bản. pip dùng để cài gói từ PyPI. requirements.txt liệt kê phiên bản nhưng không khoá chặt thư viện gián tiếp, nên tôi dùng pyproject.toml kèm lock file (poetry.lock hoặc uv.lock) để mọi máy và CI cài chính xác cùng phiên bản; uv viết Rust cài nhanh và quản lý cả phiên bản Python. Trên server không có internet, tôi download wheel trên máy có internet, copy sang server, rồi cài bằng pip install --no-index --find-links từ thư mục local. Wheel là định dạng đã biên dịch sẵn, cài nhanh không cần compile trên máy đích. Ở dự án trước, cách này chặn hẳn sự cố 'máy tôi chạy được, máy bạn lỗi'."
+
+> Senior tip: Luôn kiểm tra wheel được tải từ nguồn chính thức (PyPI) và quét mã độc trước khi đưa vào server nội mạng, vì server không internet thường ít được cập nhật bảo mật hơn.`,
+    follow: [
+      'requirements.txt và lock file khác nhau thế nào?',
+      'uv sync --frozen làm gì, và vì sao quan trọng với CI?',
+      'Server không internet, bạn cài thư viện có phần native (cần compile) như thế nào?'
+    ],
+    tags: ['python', 'venv', 'pip', 'requirements', 'pyproject', 'poetry', 'uv', 'wheel', 'offline-install']
+  },
+  {
+    id: 'python-030',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn viết test cho code xử lý dữ liệu (Polars/pandas). Giải thích pytest fixture, parametrize, tmp_path, monkeypatch, giả lập DB, so sánh DataFrame (polars.testing.assert_frame_equal, pandas.testing.assert_frame_equal), và dữ liệu biên (rỗng, NULL, trùng khoá).',
+    a: `**Tóm tắt:** Dùng pytest để test mỗi hàm biến đổi với DataFrame nhỏ dựng tay. {{fixture}} cung cấp dữ liệu dùng lại, {{parametrize}} chạy cùng test với nhiều đầu vào, {{tmp_path}} tạo thư mục tạm cho test đọc/ghi file, {{monkeypatch}} thay thế hàm gọi DB bằng giả lập. So sánh DataFrame bằng {{assert_frame_equal}} (kiểm tra cả dtype và thứ tự) thay vì {{==}}. Dữ liệu biên (bảng rỗng, NULL, khoá trùng) là chỗ lỗi hay bị bỏ sót, phải có test riêng.
+
+### pytest cơ bản cho transform
+Tách I/O (đọc Oracle, ghi Parquet) khỏi logic biến đổi. Hàm biến đổi nhận DataFrame, trả DataFrame, không đụng DB, test chạy trong mili giây.
+
+~~~text
+import pytest
+import polars as pl
+from polars.testing import assert_frame_equal
+from etl_jobs.inventory import net_onhand
+
+@pytest.fixture
+def moves():
+    return pl.DataFrame({
+        "sku": ["A", "A", "B"],
+        "wh": ["HN", "HN", "HN"],
+        "move_type": ["IN", "OUT", "IN"],
+        "qty": [10, 3, 5],
+    })
+
+def test_net_onhand(moves):
+    expected = pl.DataFrame({"sku": ["A", "B"], "wh": ["HN", "HN"], "onhand": [7, 5]})
+    assert_frame_equal(net_onhand(moves).sort(["sku", "wh"]), expected.sort(["sku", "wh"]))
+
+@pytest.mark.parametrize("move_type,qty,expected", [
+    ("IN", 4, 4),
+    ("OUT", 4, -4),
+    ("ADJ", -2, -2),
+])
+def test_sign(move_type, qty, expected):
+    df = pl.DataFrame({"sku": ["X"], "wh": ["HN"], "move_type": [move_type], "qty": [qty]})
+    assert net_onhand(df)["onhand"][0] == expected
+~~~
+
+{{fixture}} tạo dữ liệu dùng lại cho nhiều test; {{parametrize}} sinh nhiều case từ một hàm test, báo rõ case nào fail.
+
+### tmp_path và monkeypatch
+{{tmp_path}} là thư mục tạm tự động xóa sau test, dùng khi test đọc/ghi file. {{monkeypatch}} thay thế một hàm trong module bằng giả lập, dùng để không gọi DB thật.
+
+~~~text
+def test_read_exports(tmp_path, monkeypatch):
+    out_file = tmp_path / "out.parquet"
+
+    def fake_query(sql, params=None):
+        return pl.DataFrame({"sku": ["A"], "qty": [10]})
+    monkeypatch.setattr("etl_jobs.db.query", fake_query)
+
+    result = export_inventory(out_file)
+    assert out_file.exists()
+    assert pl.read_parquet(out_file)["sku"][0] == "A"
+~~~
+
+{{tmp_path}} là đối tượng {{pathlib.Path}}, viết file như thường. {{monkeypatch.setattr}} thay thế chỉ trong thời gian test, sau đó tự khôi phục.
+
+### Giả lập DB
+Không kết nối Oracle thật trong mọi PR (chậm, flaky, cần cài driver). Viết class/hàm giả lập trả DataFrame cố định, dùng {{monkeypatch}} gán vào module DB. Chỉ chạy integration test với Oracle thật (container hoặc schema test) theo lịch riêng.
+
+### So sánh DataFrame
+Không dùng {{df1 == df2}} (so sánh phần tử, chưa chắc struttura). Dùng {{assert_frame_equal}}:
+
+~~~text
+from polars.testing import assert_frame_equal
+from pandas.testing import assert_frame_equal as pd_assert_frame_equal
+
+assert_frame_equal(actual, expected, check_dtypes=True)   # kiểm tra dtype, thứ tự dòng/cột
+pd_assert_frame_equal(actual, expected, check_dtype=True, check_like=True)  # check_like bỏ qua thứ tự cột
+~~~
+
+{{check_dtypes=True}} bắt buộc kiểu dữ liệu khớp (Int64 thành Float64 vì null là bug thật). Nếu thứ tự dòng không quan trọng, sort cả hai theo khoá trước khi so. Cột tiền nên dùng số nguyên hoặc Decimal, so chính xác ({{check_exact=True}} cho Polars), tránh sai số float.
+
+### Dữ liệu biên (edge data)
+Bắt buộc có test cho:
+- **Bảng rỗng**: hàm không crash, trả DataFrame rỗng đúng cột.
+- **NULL**: cột số có null, nhóm theo khoá chứa null, tổng phải xử lý null.
+- **Khoá trùng**: bảng master có khoá trùng, join không được nhân dòng.
+
+~~~text
+def test_empty_table():
+    empty = pl.DataFrame({"sku": [], "wh": [], "move_type": [], "qty": []}, schema={"sku": pl.String, "qty": pl.Int64})
+    result = net_onhand(empty)
+    assert result.height == 0
+
+def test_null_qty():
+    df = pl.DataFrame({"sku": ["A", "A"], "wh": ["HN", "HN"], "move_type": ["IN", "OUT"], "qty": [10, None]})
+    result = net_onhand(df)
+    assert result.filter(pl.col("sku") == "A")["onhand"][0] == 10   # null bị bỏ qua khi tổng
+~~~
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), hàm tính tồn kho chạy đúng với dữ liệu thường nhưng lỗi khi bảng vào rỗng (cần báo hàng đầu tuần) và khi qty là NULL (tổng bị None). Đội thêm test rỗng, NULL, khoá trùng vào pytest; CI bắt 3 lỗi trước khi merge. Sau đó 12 tháng không có sự cố tính sai tồn do dữ liệu biên.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi test code xử lý dữ liệu bằng pytest với DataFrame nhỏ dựng tay, tách I/O khỏi logic biến đổi để test không cần Oracle. Dùng fixture cho dữ liệu dùng lại, parametrize cho nhiều trường hợp như nhập, xuất, điều chỉnh, tmp_path khi test đọc ghi file, và monkeypatch để thay thế hàm gọi Oracle bằng giả lập, không cần DB thật trong PR. So sánh DataFrame bằng assert_frame_equal, kiểm tra cả dtype và thứ tự, vì Int64 thành Float64 do null là bug thật. Tôi bắt buộc test dữ liệu biên: bảng rỗng, NULL trong cột số, và khoá trùng khi join, đây là chỗ lỗi hay bị bỏ sót. Chỉ chạy Oracle thật trong integration test theo lịch riêng. Ở dự án trước, thêm test dữ liệu biên chặn 3 lỗi tính sai tồn trước khi merge, và 12 tháng sau không còn sự cố do dữ liệu biên."
+
+> Senior tip: Mỗi khi xảy ra sự cố số liệu trên production, hãy rút gọn bộ dữ liệu gây lỗi (vài dòng, đã ẩn danh) thành một test case mới. Sau một năm, bộ test đó là tài liệu nghiệp vụ chính xác nhất.`,
+    follow: [
+      'assert_frame_equal và so sánh df1 == df2 khác nhau ra sao?',
+      'monkeypatch thay thế DB thật thế nào mà không ảnh hưởng module khác?',
+      'Dữ liệu biên nào quan trọng nhất cho test transform kho?'
+    ],
+    tags: ['python', 'pytest', 'testing', 'polars', 'pandas', 'assert-frame-equal', 'monkeypatch', 'tmp-path']
   }
 );
