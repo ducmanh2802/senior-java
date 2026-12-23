@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-23",
+  "intro": "Cận Giáng sinh tin khá thưa: Kubernetes 1.38 đưa kuberc lên stable (thêm lớp bảo vệ cho kubectl), Spring Weekly có Spring AI và Arconia 1.0, còn Docker tập trung vào việc chạy coding agent trong sandbox. Phần việc làm hôm nay bị bỏ vì môi trường không truy cập được các trang tuyển dụng.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Kubernetes 1.38: file kuberc của kubectl chính thức stable",
+      "title": "Kubernetes v1.38: kubectl user preferences (kuberc) are now stable",
+      "url": "https://kubernetes.io/blog/2026/12/21/kubernetes-v1-38-kubectl-kuberc-stable/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "kuberc là file cấu hình kubectl theo từng người dùng (mặc định ~/.kube/kuberc), cho phép bật các hành vi an toàn hơn mà không đổi mặc định của kubectl với script của người khác. Gồm ba phần: alias lệnh, giá trị mặc định cho flag (khuyến nghị apply dùng server-side, delete chạy interactive) và chính sách credential plugin (AllowAll, DenyAll, Allowlist). Cần kubectl 1.38 trở lên.",
+      "why": "Dev Java làm việc với cluster hằng ngày dễ lỡ tay xoá nhầm tài nguyên; đặt delete interactive và hạn chế exec credential plugin là cách rẻ để giảm rủi ro trên máy cá nhân.",
+      "interview_q": "Bạn sẽ làm gì để giảm rủi ro thao tác nhầm trên cluster production bằng kubectl, ở cả mức cá nhân lẫn mức tổ chức?",
+      "related": ["devops-001", "security-001"],
+      "tags": ["kubernetes", "kubectl"]
+    },
+    {
+      "title_vi": "Tuần này ở Spring: header Forwarded an toàn hơn, Spring AI, Arconia 1.0",
+      "title": "This Week in Spring - December 22nd, 2026",
+      "url": "https://spring.io/blog/2026/12/22/this-week-in-spring-december-22nd-2026",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Framework 7.1 và Spring Boot 4.2 cho phép chọn rõ giữa X-Forwarded-* và Forwarded, còn X-Forwarded-Prefix xử lý riêng và tắt mặc định. Spring AI lưu ý OpenAI đã deprecate model mặc định gpt-5-mini nên cần cấu hình model tường minh. Ngoài ra có Arconia 1.0 (bộ công cụ cho Spring Boot với Dev Services, Dev UI, OpenTelemetry) và các bài về agent trong Spring AI.",
+      "why": "Ai chạy Spring Boot sau reverse proxy/CDN nên rà lại cấu hình forwarded header; ai dùng Spring AI không nên dựa vào model mặc định của nhà cung cấp.",
+      "interview_q": "Ứng dụng Spring Boot của bạn chạy sau load balancer: bạn đảm bảo scheme/host thật được nhận đúng và không bị client giả mạo như thế nào?",
+      "related": ["spring-001", "ai-001"],
+      "tags": ["spring", "spring-ai"]
+    },
+    {
+      "title_vi": "Docker Sandboxes: nên chạy agent ở máy local hay trên cloud",
+      "title": "Docker Sandboxes, Local vs. Cloud: Where Each Agent Task Should Run",
+      "url": "https://www.docker.com/blog/docker-sandboxes-local-vs-cloud/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Docker Sandboxes chạy agent trong microVM có kernel riêng, giống nhau ở laptop và cloud. Làm việc tương tác, review từng diff thì chạy local; giao việc dài, chạy trên nhiều repo hoặc eval thì chạy cloud (tối đa 24 giờ, tính phí theo giây). Lệnh sbx move chuyển sandbox giữa hai nơi, nhưng host mount, tiến trình đang chạy, secret và network policy không đi theo.",
+      "why": "Coding agent ngày càng được dùng trong team Java; hiểu ranh giới cô lập, secret và network policy giúp dùng chúng an toàn với mã nguồn công ty.",
+      "interview_q": "Bạn cho coding agent chạy trên repo nội bộ thì cần những lớp cô lập nào (kernel, mạng, credential)?",
+      "related": ["devops-002", "security-002"],
+      "tags": ["docker", "ai-agent"]
+    },
+    {
+      "title_vi": "Cách sandbox Claude Code để chạy không giám sát",
+      "title": "How to Sandbox Claude Code: Run It Unattended, Safely",
+      "url": "https://www.docker.com/blog/how-to-sandbox-claude-code/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Sandbox phải bao trọn cả phiên làm việc: lệnh shell, đọc/ghi file, MCP server và hook; nếu một thứ chạy ngoài sandbox thì nó chạy với file và credential của máy bạn. Bài khuyến nghị microVM thay vì container cho phiên không giám sát, giữ ~/.ssh và ~/.aws ngoài sandbox, và hướng dẫn thiết lập bằng sbx trong bốn lệnh.",
+      "why": "Nếu bạn dùng agent tự động trên codebase Java, hiểu agent chạm vào máy bạn ở những đường nào là nền tảng để đặt quyền hợp lý.",
+      "interview_q": "So sánh container và microVM về mức cô lập; khi nào bạn chọn cái nào để chạy code không tin cậy?",
+      "related": ["security-003", "devops-003"],
+      "tags": ["sandbox", "security"]
+    },
+    {
+      "title_vi": "Một năm với agent: cách đội ngũ Docker quản lý rủi ro",
+      "title": "My 2026 in Agents",
+      "url": "https://www.docker.com/blog/my-2026-in-agents/",
+      "source": "Docker Blog",
+      "category": "devops",
+      "summary": "Tác giả kể đội agent của mình giờ đẩy signed commit hằng ngày, còn con người chủ yếu quyết định. Các biện pháp nêu ra: cô lập bằng sandbox, credential không nằm trong agent, chính sách mạng/file/MCP áp một lần, và provenance cho mọi commit. Bài học chính: cô lập chưa đủ, phán đoán mới là kỹ năng khan hiếm. Đây là bài quan điểm của một nhà cung cấp, nên cần đọc có chọn lọc.",
+      "why": "Cho thấy hướng quy trình review và kiểm soát quyền khi agent sinh code nhiều hơn người kịp đọc, ảnh hưởng trực tiếp tới vai trò senior/tech lead.",
+      "interview_q": "Khi AI sinh code nhanh hơn khả năng review của team, bạn thiết kế quy trình để vẫn giữ chất lượng và truy vết được như thế nào?",
+      "related": ["ai-002", "security-004"],
+      "tags": ["ai-agent", "supply-chain"]
+    }
+  ]
+}
