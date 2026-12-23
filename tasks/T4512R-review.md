@@ -14,3 +14,11 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+Reviewed nội dung mới của T4512 trong `js/data/q-english.js` (english-091 → english-100): bổ sung phần "Trả lời mẫu khi phỏng vấn" / "Ví dụ đời thực" / "> Senior tip:" và đổi heading "Sample spoken answer (150-250 words)" sang "Trả lời mẫu khi phỏng vấn" ở english-098/099/100.
+
+Không có lỗi kiến thức (idempotency key + unique constraint, transactional outbox, at-least-once + dedup + reconcile, HTTP idempotency GET/POST, expand-and-contract, feature flag/canary, eventual vs strong consistency, cache invalidation/TTL/stampede — đúng ngữ cảnh Java 17/Spring/Kafka), không lỗi markup, không ký tự Trung/Nhật/Hàn lẫn vào.
+
+`node --check js/data/q-english.js` OK; `node scripts/validate.js q-english.js` không báo lỗi file này; `node scripts/check-owned.js tasks/T4512R-review.md` → `check-owned: OK (js/data/q-english.js)`.
+
+Lưu ý: `validate.js` toàn kho báo `index-light.js`/`related-index.js` stale và `q-api.js` lỗi cú pháp — do tệp KHÔNG sở hữu (`q-api.js`, `index-light.js`…) chưa đồng bộ trong worktree, không do task này và không được sửa theo quy tắc 3.
