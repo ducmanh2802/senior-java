@@ -14233,4 +14233,353 @@ class OrderSaga {
   related: ['microservices-008', 'microservices-050'],
   tags: ['saga', 'compensation', 'forward-action', 'idempotent', '3-step', 'irreversible']
 },
+{
+  id: 'lesson-microservices-055', track: 'microservices', order: 55,
+  title: 'Consumer Kafka cập nhật tồn kho: at-least-once, idempotent, thứ tự theo key',
+  level: 'senior', minutes: 40,
+  goals: ['Phân biệt at-least-once và at-most-once tại sao tồn kho chọn at-least-once', 'Thiết kế consumer idempotent dedup theo eventId và commit offset sau xử lý', 'Giữ thứ tự tồn theo SKU+kho qua partition key, hiểu rebalance gây xử lý lặp', 'Dùng log compaction khôi phục trạng thái tồn mà không replay toàn bộ lịch sử'],
+  body: `**Tóm tắt:** Consumer Kafka đọc sự kiện tồn kho (InventoryAdjusted: SKU, kho, delta cộng/trừ, eventId) từ topic và cập nhật bảng tồn. Vì Kafka giao message ít nhất một lần (at-least-once) — crash trước khi commit offset sẽ làm message được giao lại — consumer phải chống trùng bằng eventId, chỉ commit offset sau khi áp thành công, và dùng SKU+kho làm partition key để cùng một tồn luôn được cập nhật theo thứ tự trong một partition.
+
+### Sự kiện tồn kho là gì
+**Sự kiện (event)** là một bản ghi mô tả điều đã xảy ra, ví dụ "trừ 2 cái SKU-A tại kho WH1". **Topic** là tên luồng dữ liệu (như inventory-events). **Partition** (phân vùng) là một đoạn log ghi liên tục bên trong topic; mỗi ghi nhận được một **offset** (vị trí số thứ tự 0, 1, 2…). **Consumer group** là nhóm các consumer dùng chung tên để chia nhau đọc các partition. Hãy tưởng tượng topic là một sổ ghi chép, partition là từng trang trong sổ, offset là số dòng trên trang.
+
+Khi đơn hàng được đặt hoặc hủy, dịch vụ đơn hàng publish sự kiện InventoryAdjusted vào topic inventory-events. Consumer trong nhóm hàng tồn kho đọc sự kiện đó rồi cộng/trừ delta vào tồn kho của SKU tại kho đó.
+
+### Partition key = SKU + kho giữ thứ tự cập nhật tồn
+**Partition key** là giá trị producer gắn kèm record để broker quyết định record nằm partition nào. **Partitioner** (phân vùng) là thành phần tính partition từ key; Kafka mặc định băm key rồi chia lấy dư cho số partition: {{partition = hash(key) % numPartitions}}. Vì cùng key luôn băm ra cùng partition (miễn là số partition không đổi), mọi sự kiện cùng SKU+kho rơi vào cùng partition, và Kafka giữ thứ tự ghi trong từng partition. Consumer đọc theo offset tăng dần nên cập nhật tồn cho cùng một SKU+kho luôn theo đúng thứ tự sự kiện sinh ra.
+
+Hãy tưởng tượng kho hàng có 12 kệ (partition). Quy tắc: mọi phiếu nhập/xuất của cùng một mặt hàng tại cùng một kho (key) luôn xếp vào cùng một kệ, nên phiếu ghi trước được xử lý trước. Giữa các kệ khác nhau Kafka không đảm bảo thứ tự chung — đó là lý do tồn kho của SKU khác có thể cập nhật song song mà không ảnh hưởng lẫn nhau.
+
+~~~text
+Producer:  InventoryAdjusted(SKU-A, WH1, -2, evt-101)
+                         |
+                         v hash("SKU-A|WH1") % 12 = Partition 5
+Broker partition 5: [evt-100 -2, evt-101 -2, evt-102 +5]  <- offset tang, thu tu giu
+Consumer doc theo offset: evt-100 -> ton 10 -> evt-101 -> ton 8 -> evt-102 -> ton 13
+~~~
+
+Neu key la hang so hoac thoi gian, tat ca su kien đap vao mot partition (hot partition — ke nhan phan lon hang, thanh nut that). Neu khong set key, su kien cung SKU co the rai cac partition khac va bi xu ly song song → ton bi cap nhat sai thu tu (vi du lenh huy duoc ap truoc lenh dat).
+
+### Tai sao commit offset SAU khi xu ly (at-least-once)
+**Offset commit** la consumer bao broker "toi da xu ly den vi tri nay". Kafka broker chi biet offset da commit, khong biet bang ton da cap nhat xong chua. Hai huong:
+
+| Huong | Khi commit | Crash o dau | Hau qua |
+|---|---|---|---|
+| At-most-once (nhieu nhat mot lan) | Truoc khi xu ly | Sau commit, truoc xu ly xong | Mat su kien (offset da tien, su kien bi bo qua) |
+| At-least-once (it nhat mot lan) | Sau khi xu ly xong | Sau xu ly, truoc commit | Xu ly lai su kien (trung) |
+
+Cho ton kho, **khong chap nhan mat su kien**: neu su kien "tru 2" bi bo qua, ton se sai so va don hang tiep theo duoc cam ket ton khong du. Vi sao chon **at-least-once**: commit offset chi sau khi ap delta vao ton thanh cong. Loi loi la su kien co the duoc xu ly hai lan (crash sau khi ap nhung truoc khi commit → restart doc lai tu offset cu), nen consumer phai idempotent (xu ly lap khong gay tac dung phai hai lan).
+
+### Rebalance lam consumer xu ly lai su kien
+**Rebalance** la qua trinh chia lai cac partition giua cac consumer trong nhom, xay ra khi consumer vao/roi nhom (deploy, autoscale, crash). Khi mot partition duoc thu hoi tu consumer A va gan cho consumer B, cac su kien da doc nhung chua commit offset se bi xu ly lai tu offset da commit — day chinh la nguon cua su kien trung o consumer moi.
+
+Vi du: consumer doc evt-101 (tru 2), da ap vao ton, nhung crash truoc khi commit offset. Partition duoc rebalance sang consumer moi, consumer moi doc lai tu offset da commit (truoc evt-101) va nhan lai evt-101. Neu khong chong trung, ton se bi tru 2 lan.
+
+### Chong trung bang bang processed_event_id
+Consumer luu moi eventId da xu ly vao bang **processed_event_id** (cac cot: event_id, sku, warehouse, processed_at) voi rang buoc unique tren event_id. Trong cung mot transaction database:
+1. Kiem tra eventId co trong bang chua; neu co → bo qua (da xu ly).
+2. Neu chua → ap delta vao ton, chen event_id vao bang, commit cung luc.
+
+Vi sao khong chi kiem tra trong RAM? HashSet trong bo nho mat khi restart, va moi replica co bo nho rieng nen hai consumer co the cung xu ly mot su kien truoc khi biet nhau. Rang buoc unique o database là trong tai nguyen tu — kiem tra roi chen (check-then-act) tach ro se bi hai replica cung qua, cong ton hai lan.
+
+~~~java
+// Consumer idempotent: dedup eventId cung cap nhat ton trong 1 transaction DB
+void handle(InventoryEvent evt, Connection db) throws Exception {
+    String key = evt.sku() + "|" + evt.warehouse();
+    db.setAutoCommit(false);
+    try {
+        // (1) dedup: eventId da xu ly thi bo qua, khong side effect
+        try (var ps = db.prepareStatement(
+                "INSERT INTO processed_event_id(event_id, sku, warehouse) VALUES (?,?,?)")) {
+            ps.setString(1, evt.eventId()); ps.setString(2, evt.sku()); ps.setString(3, evt.warehouse());
+            ps.executeUpdate(); // vi pham unique → nem SQLException → day la su kien trung, rollback, thoat
+        }
+        // (2) ap delta vao ton
+        applyDelta(db, key, evt.delta());
+        db.commit(); // (3) event_id + ton cung commit -> atomic
+    } catch (java.sql.SQLIntegrityConstraintViolationException dup) {
+        db.rollback(); // su kien da xu ly, khong lam gi
+        return;
+    } catch (Exception e) {
+        db.rollback();
+        throw e;
+    }
+    // (4) commit offset Kafka SAU commit DB (at-least-once + idempotent)
+    consumer.commitSync(offsets);
+}
+~~~
+
+Luu ý code tren minh hoa y tuong; trong Spring Kafka thiet, commit offset thuong du listener container quan ly ({{AckMode.MANUAL_IMMEDIATE}} hoac {{MANUAL}}), va consumer can xu ly SQLException trung gracefully.
+
+### Log compaction cho topic trang thai ton
+**Log compaction** la co che Kafka chi giu ban ghi moi nhat theo moi key trong mot topic, xoa cac ban ghi cu cung key. Dung cho topic inventory-state: moi ban ghi co key = SKU|kho, gia tri = ton hien tai. Sau compaction, topic chi con lai mot ban ghi moi nhat per key.
+
+Consumer moi (hoac consumer sau khoi phuc) doc topic inventory-state tu dau (tu offset earliest) de lay ban ghi trang thai ton moi nhat, **khong can replay ca hang trieu su kien lich su** tu topic inventory-events. Compaction phai chay thuong xuyen va retention phai du dai de consumer moi kich doc truoc khi ban ghi cu bi xoa.
+
+### Co che tung buoc: su kien ton kho tu producer den ton da cap nhat
+1. **Publisher publish su kien**: dich vu don hang tao {{InventoryAdjusted(sku="SKU-A", warehouse="WH1", delta=-2, eventId="evt-101")}}, gan key {{"SKU-A|WH1"}}, gui topic {{inventory-events}}. **Vi sao gan key?** De cung SKU+kho vao cung partition, giu thu tu cap nhat ton.
+2. **Broker append vao partition**: hash key xac dinh partition (vi du 5), gan offset (vi du 101), luu log bat tu (chi them, khong sua).
+3. **Consumer poll**: nhom hang ton kho doc batch tu partition 5 theo offset tang dan.
+4. **Dedup**: consumer chen eventId vao bang processed_event_id; neu trung unique → bo qua, khong ap delta.
+5. **Ap delta**: cong/tru ton vao bang inventory (hoac projection) trong cung transaction.
+6. **Commit DB roi commit offset Kafka**: chi khi ton da cap nhat thanh cong, consumer moi bao broker da xu ly toi offset 101.
+7. **Crash/replay**: neu crash giua buoc 5 va 6, restart doc lai tu offset da commit, nhan lai evt-101, buoc 4 chan trung, ton khong bi tru hai lan.
+
+~~~seq
+title: Luong su kien ton kho qua Kafka consumer
+actors: Don hang | Kafka topic | Consumer | ProcessedEventID | Ton kho
+Don hang -> Kafka topic: publish evt-101 key=SKU-A|WH1 delta=-2
+Kafka topic -> Consumer: poll offset 101
+Consumer -> ProcessedEventID: INSERT eventId evt-101 unique
+ProcessedEventID --> Consumer: OK hoac bi trung
+Consumer -> Ton kho: cap nhat ton = ton - 2 cung transaction
+Consumer -> Kafka topic: commit offset 101
+note Consumer: crash truoc commit, restart replay, dedup chan trung
+~~~
+
+### Vi du doi thuc
+He thong chuoi cung ung cua mot cong ty ban le co topic {{inventory-events}} voi 12 partition, consumer nhom ton kho 6 instances. Sau mot lan deploy, nhom bi rebalance 3 lan trong 10 phut. Giam sat phat hien ton SKU "IPHONE-15" tai kho TP.HCM sai 40 don (he thong ghi 320 don, thuc kho 360 don).
+
+Dieu tra: log consumer cho thay 40 su kien {{InventoryAdjusted}} bi xu ly hai lan — moi lan rebalance, partition duoc chuyen sang consumer moi, consumer moi doc lai cac su kien da ap nhung chua commit offset. Bang processed_event_id chua co eventId cua cac su kien do (vi consumer cua chua kich ghi truoc crash) nen consumer moi ap lai delta.
+
+Xu ly: (1) bat dedup bang bang processed_event_id voi rang buoc unique eventId trong cung transaction DB; (2) commit offset chi sau khi DB commit thanh cong; (3) tang {{session.timeout.ms}} va dung {{cooperative-sticky}} assignment de giam rebalance; (4) bat log compaction cho topic {{inventory-state}} voi key SKU|kho de consumer moi khoi phuc ton nhanh.
+
+Ket qua: trong tuan sau, ty le su kien ton bi xu ly lap giam tu ~0,5% xuong 0; ton kho he thong khop realidad kho tai 99,9% (qua kiem kiem tuan); thoi gian consumer moi san sang giam tu 15 phut (replay 2 trieu su kien) xuong duoi 30 giay (doc compacted topic).
+
+### Tra loi mau khi phan van
+"Kafka giao message it nhat mot lan, neu consumer crash sau khi cap nhat ton nhung truoc khi commit offset, restart se nhan lai cung su kien. Toi giai quyet bang consumer idempotent: moi su kien co eventId, luu vao bang processed_event_id voi rang buoc unique trong cung transaction DB khi ap delta ton, nen su kien trung duoc chan va ton khong bi cong/tru hai lan. De giu thu tu ton, toi gan partition key = SKU + kho, vi Kafka chi giu thu tu trong cung partition. Toi commit offset sau khi DB commit, dung cooperative-sticky de han che rebalance, va bat log compaction tren topic trang thai ton key theo SKU|kho de consumer moi khoi phuc ton nhanh khong can replay toan bo lich su."
+
+### Lien he phan van
+- Hoi: Kafka at-least-once nghia la gi va tai sao ton kho van phai chong trung? Tra loi ngan: Broker co the giao lai su kien khi offset chua commit sau khi DB da commit; at-least-once uu tien khong mat su kien, consumer idempotent (processed_event_id unique) bien lan giao lai thanh khong tac dung.
+- Hoi: Tai sao ton cung SKU phai vao cung partition? Tra loi ngan: Kafka chi giu thu tu trong cung partition; key = SKU|kho giup partitioner dua su kien cung ton vao cung partition, consumer doc theo offset tang dan nen cap nhat ton dung thu tu.
+- Hoi: Rebalance co nghia gi voi ton kho? Tra loi ngan: Rebalance chuyen partition sang consumer moi, consumer moi doc lai tu offset da commit; su kien da ap nhung chua commit se bi xu ly lai, nen phai co dedup theo eventId.
+
+> Senior tip: theo doi consumer lag theo partition (offset moi nhat tru offset da commit) va so luong su kien trung theo eventId; lag tang dot bien thuong la rebalance hoac xu ly cham, con ty le trung tang dot ngot thuong la consumer crash giua xu ly va commit. Khong bao gio dung so partition hien tai de tinh toan ton — thay doi partition se doi mapping key lam vo thu tu da commit.
+`,
+  exercises: [
+    {
+      title: 'InventoryProjector: ap su kien ton, chong trung, crash sau ap truoc commit',
+      prompt: `Cài {{InventoryProjector}} mô phỏng consumer Kafka cập nhật tồn kho trong bộ nhớ. record {{InventoryEvent(int partition, long offset, String eventId, String sku, String warehouse, int delta)}} đã khai báo trong starter.
+
+- {{apply(List<InventoryEvent> events)}}: áp từng sự kiện theo thứ tự. Bỏ qua eventId đã xử lý. Cộng/trừ delta vào tồn (key = sku + "|" + warehouse). Nếu tồn kết quả âm thì ném {{IllegalArgumentException}} và KHÔNG áp sự kiện đó cũng như các sự kiện sau trong cùng lô, KHÔNG commit offset. Sự kiện áp thành công được đánh dấu eventId đã xử lý.
+- {{commit(long offset)}}: ghi nhận offset đã xử lý xong (chỉ gọi sau khi apply thành công).
+- {{resetToCommitted()}}: mô phỏng crash rồi khởi động lại consumer, vị trí đọc quay về ngay sau offset đã commit.
+- {{stock(String sku, String warehouse)}}, {{committedOffset()}}, {{readOffset()}}, {{processedCount()}}: truy vấn trạng thái.
+
+Hành vi mong đợi: sự kiện trùng chỉ áp một lần; crash sau áp trước commit rồi resetToCommitted và apply lại cùng danh sách không khiến tồn bị cộng hai lần; tồn âm ném exception và không commit offset.`,
+      starter: `record InventoryEvent(int partition, long offset, String eventId, String sku, String warehouse, int delta) {}
+class InventoryProjector {
+    InventoryProjector() {}
+    void apply(List<InventoryEvent> events) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void commit(long offset) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void resetToCommitted() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    int stock(String sku, String warehouse) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    long committedOffset() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    long readOffset() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    int processedCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    static void yes(boolean v, String m) { if (!v) throw new AssertionError(m); }
+
+    public static void main(String[] args) {
+        check("sự kiện trùng eventId chỉ áp một lần", () -> {
+            InventoryProjector pr = new InventoryProjector();
+            InventoryEvent e1 = new InventoryEvent(0, 0, "evt-1", "SKU-A", "WH1", 10);
+            InventoryEvent e1dup = new InventoryEvent(0, 1, "evt-1", "SKU-A", "WH1", 10);
+            pr.apply(List.of(e1, e1dup));
+            eq(10, pr.stock("SKU-A", "WH1"));
+            eq(1, pr.processedCount());
+        });
+        check("crash sau áp trước commit, restart không cộng hai lần", () -> {
+            InventoryProjector pr = new InventoryProjector();
+            InventoryEvent e1 = new InventoryEvent(0, 0, "evt-1", "SKU-A", "WH1", 10);
+            InventoryEvent e2 = new InventoryEvent(0, 1, "evt-2", "SKU-A", "WH1", 5);
+            // áp xong nhưng CHƯA commit (mô phỏng crash)
+            pr.apply(List.of(e1, e2));
+            eq(15, pr.stock("SKU-A", "WH1"));
+            eq(-1L, pr.committedOffset());
+            // khởi động lại từ offset đã commit
+            pr.resetToCommitted();
+            eq(0L, pr.readOffset());
+            // apply lại cùng danh sách → dedup chặn trùng
+            pr.apply(List.of(e1, e2));
+            eq(15, pr.stock("SKU-A", "WH1")); // không bị cộng thành 30
+            eq(2, pr.processedCount());
+        });
+        check("tồn âm bị từ chối, ném exception, không commit", () -> {
+            InventoryProjector pr = new InventoryProjector();
+            InventoryEvent e1 = new InventoryEvent(0, 0, "evt-1", "SKU-A", "WH1", 10);
+            InventoryEvent e2 = new InventoryEvent(0, 1, "evt-2", "SKU-A", "WH1", -20);
+            pr.apply(List.of(e1));
+            eq(10, pr.stock("SKU-A", "WH1"));
+            try {
+                pr.apply(List.of(e2));
+                throw new AssertionError("phải ném IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+                // tồn không đổi, không commit
+            }
+            eq(10, pr.stock("SKU-A", "WH1"));
+            eq(-1L, pr.committedOffset()); // không commit vì xử lý thất bại
+        });
+        check("commit sau xử lý sau đó restart đọc từ vị trí đã commit", () -> {
+            InventoryProjector pr = new InventoryProjector();
+            InventoryEvent e1 = new InventoryEvent(0, 0, "evt-1", "SKU-A", "WH1", 10);
+            pr.apply(List.of(e1));
+            pr.commit(0); // commit offset 0
+            pr.resetToCommitted();
+            eq(1L, pr.readOffset()); // đọc tiếp từ offset sau commit
+            eq(0L, pr.committedOffset());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+record InventoryEvent(int partition, long offset, String eventId, String sku, String warehouse, int delta) {}
+class InventoryProjector {
+    private final Map<String, Integer> stock = new HashMap<>();
+    private final Set<String> processed = new HashSet<>();
+    private long committedOffset = -1L;
+    private long readOffset = 0L;
+
+    void apply(List<InventoryEvent> events) {
+        for (InventoryEvent e : events) {
+            if (processed.contains(e.eventId())) continue;
+            String key = e.sku() + "|" + e.warehouse();
+            int next = stock.getOrDefault(key, 0) + e.delta();
+            if (next < 0) throw new IllegalArgumentException("Tồn âm không được chấp nhận: " + key);
+            stock.put(key, next);
+            processed.add(e.eventId());
+        }
+    }
+
+    void commit(long offset) {
+        if (offset < committedOffset) return;
+        committedOffset = offset;
+        readOffset = offset + 1;
+    }
+
+    void resetToCommitted() {
+        readOffset = committedOffset + 1;
+    }
+
+    int stock(String sku, String warehouse) {
+        return stock.getOrDefault(sku + "|" + warehouse, 0);
+    }
+
+    long committedOffset() { return committedOffset; }
+    long readOffset() { return readOffset; }
+    int processedCount() { return processed.size(); }
+}`,
+      hints: [
+        'Dùng Set<String> processed để chặn eventId đã xử lý; kiểm tra trùng trước khi áp delta.',
+        'Tồn âm thì ném IllegalArgumentException ngay, không áp sự kiện đó và không commit offset.',
+        'commit chỉ ghi nhận offset sau khi apply thành công; resetToCommitted đặt readOffset về committedOffset + 1 để mô phỏng restart.',
+      ],
+      explain: `Reference áp từng sự kiện theo thứ tự, bỏ qua eventId đã có trong processed, chỉ cập nhật tồn khi delta không dẫn tới âm. Crash được mô phỏng bằng resetToCommitted: readOffset quay về sau offset đã commit, apply lại cùng danh sách sẽ bị chặn bởi processed nên tồn không bị cộng hai lần. Trong production, processed_event_id phải nằm ở database chung và áp delta cùng chèn eventId trong một transaction để atomic; commit offset Kafka chỉ sau DB commit. Lỗi hay gặp là commit trước khi áp (mất sự kiện), chỉ dedup trong RAM (mất khi restart), hoặc không kiểm tra tồn âm khiến tồn quay về số âm gây hiểu lệch với đơn hàng mới.`,
+    },
+    {
+      title: 'Partitioner: cùng SKU+kho vào cùng partition, đổi số partition làm vỡ thứ tự',
+      prompt: `Cài {{KeyPartitioner}} mô phỏng phân vùng Kafka theo key.
+
+- {{KeyPartitioner(int numPartitions)}}: số partition của topic.
+- {{int partition(String sku, String warehouse)}}: trả partition cho sự kiện tồn với key = sku + "|" + warehouse, tính bằng {{Math.abs(key.hashCode()) % numPartitions}}. Cùng key phải luôn trả cùng partition khi numPartitions không đổi.
+
+Hành vi mong đợi: cùng sku+warehouse luôn cùng partition (giữ thứ tự sự kiện tồn của cùng một tồn); sự kiện khác nhau có thể khác partition; đổi số partition có thể làm cùng một key chuyển partition khác → thứ tự sự kiện đã ghi của key đó có thể bị ảnh hưởng nếu consumer đang xử lý.`,
+      starter: `class KeyPartitioner {
+    private final int numPartitions;
+    KeyPartitioner(int numPartitions) {
+        this.numPartitions = numPartitions;
+    }
+    int partition(String sku, String warehouse) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+
+    public static void main(String[] args) {
+        check("cùng key luôn trả cùng partition (định đính)", () -> {
+            KeyPartitioner p = new KeyPartitioner(12);
+            eq(p.partition("SKU-A", "WH1"), p.partition("SKU-A", "WH1"));
+            eq(p.partition("SKU-A", "WH1"), p.partition("SKU-A", "WH1"));
+        });
+        check("cùng sku+warehouse vào cùng partition, trong khoảng hợp lệ", () -> {
+            KeyPartitioner p = new KeyPartitioner(12);
+            int a = p.partition("SKU-A", "WH1");
+            eq(a, p.partition("SKU-A", "WH1"));
+            if (!(a >= 0 && a < 12)) throw new AssertionError("partition " + a + " ngoai khoang 0..11");
+        });
+        check("sự kiện cùng key đều vào cùng partition (thứ tự giữ trong partition)", () -> {
+            KeyPartitioner p = new KeyPartitioner(6);
+            eq(p.partition("SKU-X", "WH1"), p.partition("SKU-X", "WH1"));
+            eq(p.partition("SKU-X", "WH1"), p.partition("SKU-X", "WH1"));
+            int partX = p.partition("SKU-X", "WH1");
+            int partY = p.partition("SKU-Y", "WH1");
+            if (!(partX >= 0 && partX < 6 && partY >= 0 && partY < 6)) throw new AssertionError("partition ngoai khoang");
+        });
+        check("đổi số partition làm cùng một key có thể đổi partition", () -> {
+            KeyPartitioner p4 = new KeyPartitioner(4);
+            KeyPartitioner p6 = new KeyPartitioner(6);
+            boolean found = false;
+            for (int i = 0; i < 1000 && !found; i++) {
+                String sku = "SKU-" + i;
+                String wh = "WH-" + (i % 5);
+                if (p4.partition(sku, wh) != p6.partition(sku, wh)) found = true;
+            }
+            if (!found) throw new AssertionError("không tìm thấy key đổi partition khi đổi số partition");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class KeyPartitioner {
+    private final int numPartitions;
+    KeyPartitioner(int numPartitions) {
+        this.numPartitions = numPartitions;
+    }
+    int partition(String sku, String warehouse) {
+        String key = sku + "|" + warehouse;
+        return Math.abs(key.hashCode()) % numPartitions;
+    }
+}`,
+      hints: [
+        'Key được xây từ sku + "|" + warehouse; dùng Math.abs(key.hashCode()) % numPartitions.',
+        'Cùng key và cùng numPartitions luôn trả cùng partition; đổi numPartitions có thể đổi kết quả.',
+      ],
+      explain: `Reference tính partition từ key bằng hash modulo. Cùng key luôn cùng partition nên sự kiện cùng tồn được xử lý theo thứ tự trong partition đó. Việc đổi số partition thay đổi công thức modulo nên cùng key có thể rơi partition khác — chính sự kiện đã ghi trong partition cũ vẫn ở đó, sự kiện mới có thể sang partition khác, và thứ tự chung của key bị ảnh hưởng nếu consumer đang đọc song song. Đây là lý do không nên tăng partition chủng loại trên topic đang chạy; nếu cần thì tạo topic mới và migrate có kế hoạch. Lỗi hay gặp là dùng key là thời gian hoặc hằng số (tạo hot partition), hoặc không set key (sự kiện cùng tồn rải nhiều partition, xử lý song song → tồn sai thứ tự).`,
+    }
+  ],
+  check: [
+    { q: 'Consumer crash sau khi áp delta vào tồn nhưng TRƯỚC KHI commit offset Kafka. Hậu quả điển hình là gì?', options: ['Sự kiện bị mất vĩnh viễn', 'Sự kiện được giao lại khi restart; consumer phải idempotent để không trừ/cộng tồn hai lần', 'Broker tự rollback offset về trước', 'Consumer bị đuổi khỏi nhóm vĩnh viễn'], answer: 1, explain: `Đúng (B): offset chưa commit nên broker giao lại sự kiện từ offset đã commit; nếu không chống trùng (processed_event_id) tồn sẽ bị cập nhật hai lần. (A) sai vì đó là commit trước xử lý (at-most-once). (C) sai broker không rollback offset theo DB. (D) sai crash không đuổi consumer vĩnh viễn.` },
+    { q: 'Tại sao sự kiện tồn cùng SKU tại cùng kho nên dùng cùng partition key (ví dụ "SKU-A|WH1")?', options: ['Để Kafka gửi tất cả sự kiện về một partition duy nhất', 'Để mọi sự kiện cùng SKU+kho vào cùng partition và consumer cập nhật tồn theo đúng thứ tự sự kiện', 'Để broker tự động cộng dồn tồn kho', 'Để tắt log compaction trên topic tồn'], answer: 1, explain: `Đúng (B): Kafka chỉ đảm bảo thứ tự trong cùng partition; key giúp partitioner đưa sự kiện cùng tồn vào cùng partition. (A) sai Kafka không gộp tất cả vào một partition. (C) sai broker không tính toán tồn. (D) sai không liên quan compaction.` },
+    { q: 'Bảng processed_event_id trong consumer tồn kho dùng để làm gì?', options: ['Lưu lịch sử tất cả đơn hàng', 'Chặn xử lý lại eventId đã áp (dedup), trong cùng transaction với cập nhật tồn', 'Ghi log lỗi của Kafka broker', 'Thay thế hoàn toàn việc commit offset'], answer: 1, explain: `Đúng (B): unique eventId trong cùng transaction DB áp delta → sự kiện trùng bị chặn, tồn không bị thay đổi hai lần. (A) sai đây là bảng dedup sự kiện, không phải lịch sử đơn hàng. (C) sai không phải log broker. (D) sai commit offset vẫn cần để broker biết vị trí đã đọc.` },
+  ],
+  related: ['microservices-029', 'microservices-030'],
+  tags: ['Kafka', 'idempotent consumer', 'inventory']
+}
 )
