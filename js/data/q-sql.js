@@ -13654,5 +13654,709 @@ Bảng transactions 500 triệu dòng partition by month. Báo cáo số dư lu�
     'Nếu partition theo account_id thay vì theo tháng, lợi ích và mất gì cho báo cáo số dư?'
   ],
   tags: ['partition', 'window function', 'running balance', 'summary table', 'snapshot', 'materialized view', 'cross-partition', 'pruning']
+},
+{
+  id: 'sql-160',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Bạn được giao migrate một báo cáo Oracle 60 dòng gồm 4 tầng subquery lồng nhau (inline view, scalar subquery, NOT EXISTS) trên orders, order_lines, inventory, warehouses. Bạn đọc hiểu nó theo phương pháp nào, và viết lại bằng WITH ra sao trước khi dịch sang Polars?',
+  a: `**Tóm tắt:** Đọc query phức tạp theo thứ tự Oracle thực thi về mặt logic: FROM/JOIN, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, và bóc từ subquery trong cùng ra ngoài. Mỗi tầng đặt tên thành một CTE trong {{WITH}}, ghi rõ "grain" (mỗi dòng đại diện cho cái gì) và chạy thử từng CTE để đếm dòng. Khi đã có chuỗi CTE rõ nghĩa, mỗi CTE gần như ánh xạ 1-1 sang một bước LazyFrame trong Polars.
+
+### Vì sao không đọc từ trên xuống
+Câu SELECT viết theo thứ tự cú pháp, nhưng Oracle xử lý theo thứ tự logic: nguồn dữ liệu (FROM, JOIN) trước, rồi lọc, gom nhóm, cuối cùng mới tới danh sách cột. Đọc từ dòng SELECT đầu tiên giống đọc kết luận trước khi biết dữ liệu gốc. Cách làm hiệu quả:
+1. Tìm subquery sâu nhất (không phụ thuộc tầng nào khác), đọc nó như một bảng tạm.
+2. Viết ra **grain**: "một dòng = một order_line", "một dòng = một sku tại một kho".
+3. Đi ra tầng ngoài, mỗi lần JOIN hỏi: JOIN này có làm **nhân dòng** không (1-n), có làm **mất dòng** không (INNER thay vì LEFT)?
+4. Scalar subquery trong SELECT (kiểu {{(SELECT MAX(...) FROM ... WHERE x = o.x)}}) là một correlated lookup chạy theo từng dòng; ghi chú lại vì đây thường là chỗ chậm và cũng là chỗ dễ dịch sai.
+5. NOT EXISTS / NOT IN: ghi rõ ngữ nghĩa NULL, vì NOT IN gặp NULL trong subquery sẽ trả rỗng.
+
+### Viết lại bằng WITH
+~~~sql
+WITH open_lines AS (            -- grain: 1 dòng = 1 order_line chưa giao
+  SELECT ol.order_id, ol.sku_id, ol.qty - NVL(ol.shipped_qty, 0) AS open_qty
+  FROM order_lines ol
+  JOIN orders o ON o.order_id = ol.order_id
+  WHERE o.status IN ('CONFIRMED', 'PICKING')
+),
+demand AS (                     -- grain: 1 dòng = 1 sku
+  SELECT sku_id, SUM(open_qty) AS open_qty
+  FROM open_lines GROUP BY sku_id
+),
+stock AS (                      -- grain: 1 dòng = 1 sku (gộp mọi kho active)
+  SELECT i.sku_id, SUM(i.on_hand - i.reserved) AS available
+  FROM inventory i
+  JOIN warehouses w ON w.warehouse_id = i.warehouse_id
+  WHERE w.active_flag = 'Y'
+  GROUP BY i.sku_id
+)
+SELECT d.sku_id, d.open_qty, NVL(s.available, 0) AS available,
+       d.open_qty - NVL(s.available, 0) AS shortage
+FROM demand d LEFT JOIN stock s ON s.sku_id = d.sku_id
+WHERE d.open_qty > NVL(s.available, 0)
+ORDER BY shortage DESC;
+~~~
+Oracle 19c thường tự **inline** CTE dùng một lần, nên viết lại bằng WITH không làm chậm; CTE dùng nhiều lần có thể bị materialize ({{TEMP TABLE TRANSFORMATION}} trong plan).
+
+### Ánh xạ sang Polars
+~~~text
+import polars as pl
+# Mỗi CTE = một LazyFrame có tên, dễ test riêng
+open_lines = (order_lines.join(orders, on="order_id")
+    .filter(pl.col("status").is_in(["CONFIRMED", "PICKING"]))
+    .with_columns((pl.col("qty") - pl.col("shipped_qty").fill_null(0)).alias("open_qty")))
+demand = open_lines.group_by("sku_id").agg(pl.col("open_qty").sum())
+stock = (inventory.join(warehouses.filter(pl.col("active_flag") == "Y"), on="warehouse_id")
+    .group_by("sku_id").agg((pl.col("on_hand") - pl.col("reserved")).sum().alias("available")))
+report = (demand.join(stock, on="sku_id", how="left")
+    .with_columns(pl.col("available").fill_null(0))
+    .with_columns((pl.col("open_qty") - pl.col("available")).alias("shortage"))
+    .filter(pl.col("shortage") > 0).sort("shortage", descending=True))
+~~~
+
+### So sánh cách tiếp cận
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Đọc nguyên query lồng | Không phải sửa gì | Dễ hiểu sai grain, khó test |
+| Tách thành CTE | Từng bước có tên, đếm dòng được | Cần kiểm tra plan không đổi |
+| Dịch thẳng sang Polars | Nhanh khi query đơn giản | Mất dấu bước nào gây lệch số |
+
+### Ví dụ đời thực
+Công ty phân phối hư cấu LogiViet có báo cáo "thiếu hàng" 62 dòng, 4 tầng lồng. Lần dịch thứ nhất sang Polars lệch 1.240 sku so với Oracle. Sau khi tách thành 5 CTE và đếm dòng từng CTE ở cả hai bên, team thấy tầng trong dùng {{NOT IN (SELECT warehouse_id ...)}} mà cột có NULL, Oracle trả rỗng cho nhánh đó còn Polars thì không. Sửa xong, hai bên khớp 100% trên 48.000 sku.
+
+### Trả lời mẫu khi phỏng vấn
+"Gặp query nhiều tầng, tôi không đọc từ trên xuống. Tôi tìm subquery sâu nhất, coi nó như một bảng tạm và ghi lại grain của nó, ví dụ một dòng là một order_line. Sau đó đi dần ra ngoài, ở mỗi JOIN tôi hỏi hai câu: có nhân dòng không và có làm mất dòng không. Scalar subquery trong SELECT và NOT IN tôi đánh dấu riêng, vì đó là chỗ hay chậm và hay sai ngữ nghĩa NULL. Tiếp theo tôi viết lại bằng WITH, mỗi tầng là một CTE có tên nghiệp vụ, chạy từng CTE để đếm dòng và so plan với bản gốc; Oracle thường inline CTE dùng một lần nên không mất hiệu năng. Khi đã có chuỗi CTE, việc dịch sang Polars gần như 1-1: mỗi CTE là một LazyFrame. Tôi so sánh số dòng và tổng các cột số ở từng bước giữa Oracle và Polars, nên khi lệch tôi biết ngay lệch ở bước nào thay vì chỉ thấy kết quả cuối sai."
+
+> Senior tip: Trước khi dịch, hãy chụp "dấu vân tay" của từng CTE trên Oracle (COUNT, SUM các cột số, COUNT DISTINCT khoá) rồi lưu thành file. Test migration chỉ cần so dấu vân tay từng bước, rẻ hơn nhiều so với diff toàn bộ kết quả.
+`,
+  follow: [
+    'Khi nào Oracle materialize CTE thay vì inline, và hint nào ảnh hưởng tới việc này?',
+    'Bạn kiểm chứng kết quả Polars khớp Oracle thế nào khi có cột số thực bị sai số làm tròn?',
+    'Scalar subquery trong SELECT nên dịch sang Polars bằng join hay bằng cách khác?'
+  ],
+  tags: ['oracle', 'CTE', 'WITH', 'subquery', 'refactor', 'polars', 'migration', 'supply chain']
+},
+{
+  id: 'sql-161',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng stock_movements (sku_id, warehouse_id, movement_date, qty dương nhập/âm xuất) cần báo cáo tồn kho lũy kế theo ngày, ngày nhập gần nhất, và top 3 sku xuất nhiều nhất mỗi kho. Bạn viết bằng analytic functions Oracle thế nào, và dịch sang Polars ra sao?',
+  a: `**Tóm tắt:** Dùng {{SUM(qty) OVER (PARTITION BY sku_id, warehouse_id ORDER BY movement_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}} cho tồn lũy kế, {{LAG}}/{{LEAD}} để so với ngày trước/sau, {{ROW_NUMBER}}/{{RANK}}/{{DENSE_RANK}} cho top N mỗi nhóm. Analytic function không gộp dòng như GROUP BY mà tính thêm cột trên "cửa sổ" của từng dòng. Trong Polars, cùng ý tưởng là biểu thức {{.over(...)}}: {{cum_sum().over("sku_id")}}, {{shift(1).over(...)}}, {{rank(...).over(...)}}, sau khi sort đúng thứ tự.
+
+### Cơ chế analytic function
+Oracle thực thi analytic function **sau** WHERE, GROUP BY, HAVING và **trước** ORDER BY cuối. Với mỗi PARTITION BY, Oracle sort dữ liệu theo ORDER BY trong OVER (thấy {{WINDOW SORT}} trong plan), rồi đi qua từng dòng tính giá trị trên frame. Hệ quả:
+- Muốn lọc theo kết quả analytic (ví dụ rn <= 3) phải bọc thêm một tầng subquery hoặc CTE, vì WHERE chạy trước.
+- Khi có ORDER BY mà không ghi frame, mặc định là {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}}: các dòng **cùng giá trị** movement_date được cộng gộp vào cùng lúc. Nếu một ngày có 3 phiếu, cả 3 dòng hiện cùng số tồn cuối ngày. Muốn từng phiếu một thì dùng ROWS và thêm cột phá hoà (movement_id).
+
+~~~sql
+WITH daily AS (       -- gộp về 1 dòng / sku / kho / ngày trước
+  SELECT sku_id, warehouse_id, TRUNC(movement_date) AS d, SUM(qty) AS net_qty,
+         SUM(CASE WHEN qty < 0 THEN -qty ELSE 0 END) AS out_qty
+  FROM stock_movements
+  WHERE movement_date >= DATE '2026-01-01'
+  GROUP BY sku_id, warehouse_id, TRUNC(movement_date)
+)
+SELECT sku_id, warehouse_id, d, net_qty,
+       SUM(net_qty) OVER (PARTITION BY sku_id, warehouse_id ORDER BY d
+                          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_qty,
+       LAG(d) OVER (PARTITION BY sku_id, warehouse_id ORDER BY d) AS prev_day,
+       DENSE_RANK() OVER (PARTITION BY warehouse_id, d ORDER BY out_qty DESC) AS out_rank
+FROM daily;
+~~~
+Lưu ý: running_qty ở đây chỉ là biến động từ 01/01; tồn thật phải cộng tồn đầu kỳ (snapshot) vào.
+
+### ROW_NUMBER vs RANK vs DENSE_RANK
+| Hàm | Hai sku cùng xuất 500 | Dùng khi |
+|---|---|---|
+| ROW_NUMBER | 1, 2 (tuỳ ý) | Cần đúng N dòng, nhớ thêm cột phá hoà để ổn định |
+| RANK | 1, 1, 3 | Xếp hạng thi đấu, có khoảng trống |
+| DENSE_RANK | 1, 1, 2 | Top N "mức" giá trị, có thể nhiều hơn N dòng |
+
+### Dịch sang Polars
+~~~text
+import polars as pl
+daily = (moves.with_columns(pl.col("movement_date").dt.truncate("1d").alias("d"))
+    .group_by("sku_id", "warehouse_id", "d")
+    .agg(pl.col("qty").sum().alias("net_qty"),
+         pl.when(pl.col("qty") < 0).then(-pl.col("qty")).otherwise(0).sum().alias("out_qty")))
+key = ["sku_id", "warehouse_id"]
+result = (daily.sort(key + ["d"])        # over() giữ thứ tự hiện tại, nên phải sort trước
+    .with_columns(
+        pl.col("net_qty").cum_sum().over(key).alias("running_qty"),
+        pl.col("d").shift(1).over(key).alias("prev_day"),       # = LAG
+        pl.col("out_qty").rank("dense", descending=True)
+          .over("warehouse_id", "d").alias("out_rank")))
+top3 = result.filter(pl.col("out_rank") <= 3)    # không cần subquery như Oracle
+~~~
+Mapping rank: ROW_NUMBER tương ứng {{rank("ordinal")}}, RANK là {{rank("min")}}, DENSE_RANK là {{rank("dense")}}.
+
+### Bẫy khi migrate
+- Quên sort trước {{cum_sum().over}}: Polars cộng theo thứ tự dòng hiện có, kết quả sai mà không báo lỗi.
+- Oracle frame RANGE mặc định gộp dòng trùng ngày; Polars cum_sum luôn theo từng dòng (giống ROWS). Lệch số nếu chưa gộp về theo ngày.
+- NULL trong qty: cả hai đều bỏ qua NULL khi SUM, nhưng phép trừ có null ra null, cần fill_null.
+
+### Ví dụ đời thực
+Kho lạnh hư cấu FreshMart có 38 triệu dòng stock_movements/năm. Bản Java cũ tính tồn lũy kế bằng vòng lặp, chạy 40 phút. Viết lại bằng SUM OVER trên Oracle sau khi gộp ngày (còn 2,1 triệu dòng) chạy 55 giây. Bản Polars đọc snapshot Parquet và chạy cùng logic trong 9 giây trên máy 8 core, 16 GB RAM; khớp Oracle trên 100% cặp sku-kho sau khi sửa bẫy RANGE mặc định.
+
+### Trả lời mẫu khi phỏng vấn
+"Với tồn lũy kế tôi gộp stock_movements về một dòng mỗi sku, kho, ngày trước, rồi dùng SUM qty OVER partition by sku và kho, order by ngày, và tôi luôn ghi rõ frame ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. Lý do là khi có ORDER BY mà không ghi frame, Oracle mặc định RANGE, các dòng trùng ngày bị cộng gộp, và khi dịch sang Polars thì cum_sum luôn đi từng dòng nên số sẽ lệch. Ngày nhập trước tôi lấy bằng LAG, top 3 sku xuất nhiều nhất mỗi kho dùng DENSE_RANK nếu muốn giữ các sku hoà nhau, hoặc ROW_NUMBER kèm cột phá hoà nếu cần đúng 3 dòng. Analytic chạy sau WHERE nên lọc rank phải bọc thêm một tầng. Sang Polars, tôi sort theo khoá và ngày rồi dùng cum_sum().over, shift(1).over cho LAG và rank dense over cho DENSE_RANK. Cuối cùng tôi so tổng running_qty từng sku giữa hai bên để chắc chắn khớp."
+
+> Senior tip: Mỗi bộ PARTITION BY/ORDER BY khác nhau thường sinh thêm một WINDOW SORT. Gộp dữ liệu về grain ngày trước khi tính giảm thời gian sort nhiều lần.
+`,
+  follow: [
+    'Frame RANGE và ROWS khác nhau thế nào khi movement_date có giờ phút?',
+    'Muốn tính trung bình xuất kho 7 ngày gần nhất, bạn viết frame Oracle và biểu thức Polars thế nào?',
+    'Khi dữ liệu quá lớn cho RAM, bạn tính cum_sum theo nhóm trong Polars bằng cách nào?'
+  ],
+  tags: ['oracle', 'analytic function', 'window function', 'SUM OVER', 'LAG', 'DENSE_RANK', 'polars', 'cum_sum', 'inventory']
+},
+{
+  id: 'sql-162',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Query join orders, order_lines và inventory trên Oracle 19c chạy 4 phút dù có index. Bạn lấy execution plan thật bằng DBMS_XPLAN.DISPLAY_CURSOR thế nào, và đọc access path, join method, E-Rows so với A-Rows ra sao để tìm nguyên nhân?',
+  a: `**Tóm tắt:** {{EXPLAIN PLAN}} chỉ là plan dự đoán; plan thật lấy từ cursor cache bằng {{DBMS_XPLAN.DISPLAY_CURSOR}} với format {{ALLSTATS LAST}}, sau khi chạy query có hint {{/*+ gather_plan_statistics */}} (hoặc đặt {{STATISTICS_LEVEL = ALL}} trong session). Đọc plan từ dòng thụt sâu nhất, chú ý access path (TABLE ACCESS FULL, INDEX RANGE SCAN), join method (NESTED LOOPS, HASH JOIN) và quan trọng nhất là so **E-Rows (ước lượng) với A-Rows (thực tế)**: chỗ lệch nhiều bậc là chỗ optimizer chọn sai.
+
+### Lấy plan thật
+~~~sql
+SELECT /*+ gather_plan_statistics */ o.order_id, ol.sku_id, i.on_hand
+FROM orders o
+JOIN order_lines ol ON ol.order_id = o.order_id
+JOIN inventory i ON i.sku_id = ol.sku_id AND i.warehouse_id = o.warehouse_id
+WHERE o.status = 'BACKORDER' AND o.created_at >= DATE '2026-11-01';
+
+-- ngay sau đó, trong cùng session:
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST'));
+~~~
+Tham số NULL, NULL nghĩa là cursor vừa chạy cuối cùng của session. Với query đã chạy ở nơi khác, lấy sql_id từ {{V$SQL}} rồi truyền vào.
+
+### Ví dụ plan và cách đọc
+~~~text
+| Id | Operation                     | Name          | Starts | E-Rows | A-Rows |   A-Time   | Buffers |
+|  0 | SELECT STATEMENT              |               |      1 |        |  41200 |00:03:58.10 |    9.8M |
+|  1 |  NESTED LOOPS                 |               |      1 |     12 |  41200 |00:03:58.10 |    9.8M |
+|  2 |   NESTED LOOPS                |               |      1 |     12 |  41200 |00:03:51.20 |    9.6M |
+|* 3 |    TABLE ACCESS FULL          | ORDERS        |      1 |      3 |   8300 |00:00:02.40 |   52K   |
+|  4 |    TABLE ACCESS BY INDEX ROWID| ORDER_LINES   |   8300 |      4 |  41200 |00:03:48.00 |    9.5M |
+|* 5 |     INDEX RANGE SCAN          | OL_SKU_IX     |   8300 |    500 |    41M |00:02:10.00 |    3.1M |
+|* 6 |   INDEX UNIQUE SCAN           | INV_PK        |  41200 |      1 |  41200 |00:00:06.90 |    124K |
+~~~
+Các bước đọc:
+1. Dòng 3: E-Rows 3 nhưng A-Rows 8.300, lệch gần 3.000 lần. Optimizer tưởng chỉ có 3 đơn BACKORDER nên chọn NESTED LOOPS (rẻ khi vế ngoài ít dòng).
+2. Dòng 4-5: Starts = 8.300 nghĩa là vòng lặp trong chạy 8.300 lần. Tệ hơn, nó dùng sai index (OL_SKU_IX thay vì index theo order_id), mỗi lần đọc rất nhiều entry rồi lọc bỏ: A-Rows ở index 41 triệu.
+3. Buffers 9,8M là tổng logical read, chỉ số chi phí đáng tin hơn A-Time.
+4. Dấu * ở Id cho biết có predicate; xem phần "Predicate Information" bên dưới plan để biết điều kiện là access (dùng để dò index) hay filter (lọc sau khi đọc).
+
+### Access path và join method
+| Thành phần | Khi tốt | Khi tệ |
+|---|---|---|
+| TABLE ACCESS FULL | Lấy phần lớn bảng, multiblock read | Lấy vài dòng từ bảng lớn |
+| INDEX RANGE SCAN | Điều kiện chọn lọc, ít dòng | Lấy nhiều % bảng, phải quay lại bảng từng dòng |
+| NESTED LOOPS | Vế ngoài ít dòng, vế trong có index tốt | Vế ngoài hàng nghìn dòng trở lên |
+| HASH JOIN | Hai vế lớn, điều kiện bằng | Thiếu PGA, tràn TEMP (thấy Used-Tmp) |
+
+### Nguyên nhân và cách sửa
+Cardinality sai ở dòng 3 thường do thống kê cũ (đơn BACKORDER tăng sau đợt thiếu hàng) hoặc thiếu histogram trên cột status lệch phân bố. Cách sửa theo thứ tự ưu tiên: gather lại stats kèm histogram cho status; tạo index (order_id) trên order_lines nếu chưa có; chỉ khi cần thiết mới dùng hint như {{USE_HASH}} hay cố định plan bằng SQL Plan Baseline.
+
+### Ví dụ đời thực
+Công ty bán lẻ hư cấu NamPhat có query backorder chạy 4 phút mỗi sáng. Plan ALLSTATS LAST cho thấy E-Rows 3 so với A-Rows 8.300 trên ORDERS. Stats bảng đã 5 tuần chưa gather vì job bị tắt khi nâng cấp. Gather lại có histogram trên status, optimizer chuyển sang HASH JOIN, Buffers giảm từ 9,8M xuống 180K, thời gian còn 3,2 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không tin EXPLAIN PLAN vì đó chỉ là dự đoán. Tôi chạy query với hint gather_plan_statistics rồi gọi DBMS_XPLAN.DISPLAY_CURSOR với format ALLSTATS LAST để có cả số ước lượng lẫn số thực tế. Tôi đọc từ dòng thụt sâu nhất ra ngoài, nhìn access path và join method, nhưng việc đầu tiên là so E-Rows với A-Rows. Khi thấy chỗ lệch nhiều bậc, ví dụ optimizer đoán 3 dòng mà thực tế 8.300, thì gần như mọi quyết định phía trên đều sai theo: nó chọn nested loops, và cột Starts cho thấy vòng trong chạy 8.300 lần. Tôi cũng xem Buffers vì logical read phản ánh chi phí ổn định hơn thời gian, và phần Predicate Information để biết điều kiện là access hay filter. Nguyên nhân phổ biến là thống kê cũ hoặc thiếu histogram, nên tôi sửa thống kê trước, kiểm tra index, và chỉ dùng hint hoặc plan baseline khi đã hiểu rõ vì sao optimizer sai."
+
+> Senior tip: Lưu output ALLSTATS LAST trước và sau mỗi lần sửa vào ticket. Một dòng "Buffers 9,8M xuống 180K" thuyết phục reviewer và DBA hơn mọi lời giải thích.
+`,
+  follow: [
+    'Cột Starts khác A-Rows thế nào, và vì sao A-Rows trong vòng lặp nested loops là tổng của mọi lần chạy?',
+    'Khi query chạy trên production mà bạn không sửa được câu SQL, bạn lấy plan thật bằng cách nào?',
+    'Predicate dạng access và filter khác nhau thế nào trong phần Predicate Information?'
+  ],
+  tags: ['oracle', 'DBMS_XPLAN', 'execution plan', 'cardinality', 'E-Rows', 'A-Rows', 'nested loops', 'hash join', 'tuning']
+},
+{
+  id: 'sql-163',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng purchase_orders 30 triệu dòng có index nhưng nhiều query vẫn TABLE ACCESS FULL. Bạn giải thích B-tree, composite index (thứ tự cột), function-based index và bitmap index trên Oracle thế nào, và những lý do khiến query không dùng index là gì?',
+  a: `**Tóm tắt:** B-tree index lưu giá trị cột đã sắp xếp kèm ROWID, nên chỉ giúp khi điều kiện so trực tiếp trên **giá trị gốc của cột** và đủ chọn lọc. Composite index dùng tốt nhất khi điều kiện bằng nằm ở cột đầu. Index bị bỏ qua khi bọc hàm lên cột ({{TRUNC(created_at)}}), implicit conversion (cột VARCHAR2 so với số), {{LIKE '%x'}}, OR giữa các cột khác nhau, hoặc khi optimizer tính rằng full scan rẻ hơn. Bitmap index hợp kho dữ liệu chỉ đọc, **không** hợp bảng OLTP nhiều DML đồng thời.
+
+### B-tree hoạt động thế nào
+Index B-tree gồm root, branch và leaf block. Leaf chứa cặp (giá trị khoá, ROWID) đã sort và nối với nhau theo danh sách liên kết hai chiều. Tìm {{supplier_id = 42}} chỉ cần đi từ root xuống leaf (thường 3-4 block), rồi đọc liên tiếp các leaf có giá trị 42. Sau đó, mỗi ROWID là một lần quay lại bảng ({{TABLE ACCESS BY INDEX ROWID}}). Nếu điều kiện trả về 20% bảng, hàng triệu lần quay lại bảng (đọc từng block) chậm hơn một lần full scan đọc nhiều block mỗi lần. Đó là lý do optimizer chọn FULL dù có index, và đó thường là quyết định đúng.
+
+### Composite index: thứ tự cột
+Index {{(supplier_id, status, order_date)}}:
+- {{WHERE supplier_id = 42 AND status = 'OPEN'}}: dò được cả hai cột.
+- {{WHERE status = 'OPEN'}}: không có cột đầu, chỉ có thể INDEX SKIP SCAN (hiệu quả khi cột đầu ít giá trị) hoặc FULL.
+- {{WHERE supplier_id = 42 AND order_date >= DATE '2026-01-01'}}: dò supplier_id, còn order_date thành filter trong index vì status nằm giữa.
+Quy tắc: cột so sánh bằng đứng trước, cột range đứng sau; thêm cột trong SELECT vào cuối để tránh quay lại bảng (covering).
+
+### Vì sao query không dùng index
+~~~sql
+-- 1. Hàm trên cột: index trên order_date không dùng được
+WHERE TRUNC(order_date) = DATE '2026-12-01'
+-- sửa: viết lại thành range
+WHERE order_date >= DATE '2026-12-01' AND order_date < DATE '2026-12-02'
+
+-- 2. Implicit conversion: po_no là VARCHAR2, so với số
+WHERE po_no = 100234          -- Oracle áp TO_NUMBER(po_no), mất index
+WHERE po_no = '100234'        -- đúng kiểu, dùng được index
+
+-- 3. Function-based index khi buộc phải dùng hàm
+CREATE INDEX po_upper_ref_ix ON purchase_orders (UPPER(supplier_ref));
+~~~
+Trong Predicate Information, implicit conversion hiện rõ dạng {{filter(TO_NUMBER("PO_NO")=100234)}}. Đây là lỗi rất hay gặp khi gọi từ Python với bind kiểu số cho cột chuỗi.
+
+Các lý do khác:
+- {{LIKE '%ABC'}}: ký tự đại diện ở đầu, không có điểm bắt đầu để dò.
+- {{OR}} giữa hai cột khác nhau: optimizer có thể dùng OR-expansion (2 nhánh) hoặc bỏ cuộc và full scan.
+- {{status != 'CLOSED'}} hoặc {{IS NULL}}: B-tree đơn cột không lưu dòng mà mọi cột khoá đều NULL, nên IS NULL không dò được.
+- Thống kê sai khiến optimizer nghĩ điều kiện không chọn lọc.
+
+### Bitmap index
+| Tiêu chí | B-tree | Bitmap |
+|---|---|---|
+| Cấu trúc | Giá trị + ROWID từng dòng | Mỗi giá trị một bitmap nén |
+| Hợp với | Cột chọn lọc, OLTP | Cột ít giá trị, kết hợp nhiều điều kiện AND/OR |
+| DML đồng thời | Khoá ở mức dòng | Một entry bitmap phủ nhiều dòng, khoá cả dải, gây chờ và deadlock |
+| Môi trường | OLTP và DW | DW, bảng nạp theo lô |
+Vì vậy bitmap trên cột status của purchase_orders đang được nhiều phiên cập nhật là thiết kế sai.
+
+### Ví dụ đời thực
+Công ty hư cấu VinaSupply có màn hình tra PO theo mã chuỗi, chạy 18 giây. Plan có {{filter(TO_NUMBER("PO_NO")=:B1)}}: code Python truyền int vào bind. Đổi sang str, plan chuyển INDEX UNIQUE SCAN, còn 4 ms. Thêm một lỗi nữa là báo cáo theo ngày dùng TRUNC(order_date); viết lại thành range giảm từ 12 giây xuống 0,3 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"B-tree lưu giá trị cột đã sắp xếp kèm ROWID, nên nó chỉ giúp khi tôi so sánh trực tiếp trên giá trị gốc của cột và điều kiện đủ chọn lọc. Nếu điều kiện lấy 20% bảng thì full scan thường rẻ hơn hàng triệu lần quay lại bảng, nên FULL không phải lúc nào cũng xấu. Với composite index, tôi đặt cột so sánh bằng trước, cột range sau. Khi index không được dùng, tôi xem phần Predicate Information: hay gặp nhất là bọc hàm lên cột như TRUNC ngày, implicit conversion khi so cột VARCHAR2 với số, LIKE có phần trăm ở đầu, hoặc OR giữa nhiều cột. Sửa bằng cách viết lại thành range, truyền bind đúng kiểu, hoặc tạo function-based index nếu buộc phải dùng hàm. Bitmap index tôi chỉ dùng trong kho dữ liệu nạp theo lô, vì trên OLTP một entry bitmap phủ nhiều dòng nên các phiên DML đồng thời sẽ khoá lẫn nhau."
+
+> Senior tip: Khi migrate sang Python, kiểm tra kiểu bind trong python-oracledb ngay từ đầu. Một int truyền vào cột VARCHAR2 không gây lỗi, chỉ âm thầm biến index scan thành full scan.
+`,
+  follow: [
+    'INDEX SKIP SCAN hoạt động thế nào và khi nào nó hiệu quả?',
+    'Bạn đánh giá clustering factor của index ra sao, và vì sao nó ảnh hưởng tới quyết định dùng index?',
+    'Làm sao index được điều kiện status IS NULL trên Oracle?'
+  ],
+  tags: ['oracle', 'index', 'b-tree', 'composite index', 'function-based index', 'bitmap index', 'implicit conversion', 'sargable']
+},
+{
+  id: 'sql-164',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Một query tra tồn kho theo warehouse_id hôm qua chạy 0,2 giây, sáng nay chạy 3 phút dù không ai sửa code. Bạn giải thích thống kê (DBMS_STATS, histogram), bind peeking, adaptive cursor sharing và bind variable so với literal thế nào để chẩn đoán?',
+  a: `**Tóm tắt:** Optimizer Oracle chọn plan dựa trên **thống kê** (số dòng, số giá trị khác nhau, histogram) và giá trị bind tại lần hard parse đầu tiên (**bind peeking**). Nếu cột lệch phân bố (một kho chiếm 60% dữ liệu) và lần parse đầu nhìn thấy giá trị hiếm, plan dùng index được tái sử dụng cho cả giá trị phổ biến, gây chậm đột ngột. Adaptive cursor sharing (11g trở lên) giúp tạo plan riêng sau khi phát hiện lệch, nhưng không tức thời. Chẩn đoán bằng {{V$SQL}} (plan_hash_value, child cursor, IS_BIND_SENSITIVE, IS_BIND_AWARE) và lịch sử AWR.
+
+### Thống kê và histogram
+{{DBMS_STATS.GATHER_TABLE_STATS}} thu thập số dòng, số block, NDV (number of distinct values), số NULL và tuỳ chọn histogram. Không có histogram, optimizer giả định phân bố đều: 50 kho thì mỗi kho 2%. Nếu kho WH01 chiếm 60%, giả định này sai nặng.
+~~~sql
+BEGIN
+  DBMS_STATS.GATHER_TABLE_STATS(
+    ownname    => 'SCM',
+    tabname    => 'INVENTORY',
+    method_opt => 'FOR ALL COLUMNS SIZE AUTO',   -- để Oracle tự quyết histogram
+    cascade    => TRUE);                         -- gom luôn stats index
+END;
+/
+SELECT column_name, num_distinct, histogram
+FROM user_tab_col_statistics WHERE table_name = 'INVENTORY';
+~~~
+Từ 12c, Oracle có frequency, top-frequency, hybrid và height-balanced (cũ) histogram. SIZE AUTO dựa vào thông tin cột đã từng xuất hiện trong WHERE, nên bảng mới tạo có thể chưa có histogram cho tới lần gather sau.
+
+### Bind variable vs literal
+| Kiểu | Ưu | Nhược |
+|---|---|---|
+| Literal ({{WHERE warehouse_id = 17}}) | Plan tối ưu cho từng giá trị | Mỗi giá trị một hard parse, đầy shared pool, tốn CPU, latch contention |
+| Bind ({{WHERE warehouse_id = :wh}}) | Một lần hard parse, tái dùng cursor | Một plan cho mọi giá trị, rủi ro khi dữ liệu lệch |
+OLTP luôn nên dùng bind. Báo cáo chạy hiếm, dữ liệu lệch mạnh có thể chấp nhận literal.
+
+### Bind peeking và adaptive cursor sharing
+1. Lần đầu chạy với {{:wh = 33}} (kho nhỏ, 0,1% dữ liệu), optimizer "nhìn" giá trị và chọn INDEX RANGE SCAN.
+2. Cursor được chia sẻ. Hôm sau, sau khi shared pool bị đẩy cursor ra (hoặc stats mới làm cursor invalid), lần parse đầu tiên lại rơi vào kho WH01, hoặc ngược lại. Plan đổi theo giá trị "may rủi" ở lần hard parse.
+3. Adaptive cursor sharing: cursor được đánh dấu bind sensitive (có histogram trên cột bind). Khi thực thi thấy số dòng xử lý khác nhiều so với lần trước, cursor thành bind aware và lần sau Oracle tạo child cursor mới với plan riêng theo dải selectivity. Nhưng lần chạy "xấu" đầu tiên vẫn phải trả giá.
+
+~~~sql
+SELECT sql_id, child_number, plan_hash_value, executions,
+       is_bind_sensitive, is_bind_aware, last_active_time
+FROM v$sql WHERE sql_id = '7xq2k9fw1abcd';
+~~~
+Nhiều plan_hash_value cho cùng sql_id, hoặc plan_hash_value trong {{DBA_HIST_SQLSTAT}} đổi vào đúng thời điểm chậm, là dấu hiệu plan flip.
+
+### Dấu hiệu và hướng xử lý
+- Chậm đột ngột sau job gather stats đêm, sau khi nạp dữ liệu lớn, hoặc sau khởi động lại instance.
+- Cùng câu, cùng code, thời gian chênh hàng trăm lần theo tham số.
+- Xử lý: gather lại stats có histogram đúng; với query quan trọng, cố định plan tốt bằng **SQL Plan Baseline** (SPM) thay vì rải hint trong code; tách query cho kho lớn nếu nghiệp vụ cho phép.
+
+### Ví dụ đời thực
+Chuỗi siêu thị hư cấu GreenBasket có API tra tồn theo kho. Sau đợt gộp 12 kho nhỏ vào kho tổng WH01 (chiếm 58% dòng), job gather đêm tạo histogram mới, cursor bị invalid. Lần parse đầu buổi sáng là kho nhỏ, plan index được dùng cho WH01: 3 phút, timeout hàng loạt. DBA thấy 2 plan_hash_value trong AWR, nạp plan hash join tốt vào SQL Plan Baseline, p95 trở lại 0,4 giây; sau đó team tách đường truy vấn riêng cho WH01.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi query đổi tốc độ đột ngột mà không ai sửa code, tôi nghĩ ngay tới plan flip. Optimizer chọn plan dựa vào thống kê và vào giá trị bind tại lần hard parse đầu tiên, gọi là bind peeking. Nếu cột warehouse_id lệch phân bố, một kho chiếm 60% dữ liệu, thì plan index tối ưu cho kho nhỏ sẽ thảm hoạ khi dùng cho kho lớn. Adaptive cursor sharing có thể tạo child cursor mới sau khi phát hiện số dòng khác nhiều, nhưng không tức thời. Tôi kiểm tra V$SQL xem có nhiều child cursor, nhiều plan_hash_value không, xem cột is_bind_sensitive và is_bind_aware, rồi đối chiếu AWR để thấy plan đổi lúc nào, thường là ngay sau job gather stats. Cách xử lý của tôi là sửa thống kê có histogram đúng, cố định plan tốt bằng SQL Plan Baseline cho query quan trọng, và vẫn giữ bind variable chứ không quay về literal, vì literal gây hard parse liên tục trên OLTP."
+
+> Senior tip: Trong python-oracledb, luôn truyền tham số bằng bind (dict hoặc tuple), không ghép chuỗi bằng f-string. Vừa tránh SQL injection, vừa tránh hàng nghìn hard parse mỗi phút khi job chạy vòng lặp.
+`,
+  follow: [
+    'SQL Plan Baseline khác SQL Profile và hint ở điểm nào?',
+    'Vì sao gather stats ngay sau khi nạp dữ liệu lớn quan trọng với bảng staging?',
+    'Bạn lock stats cho một bảng khi nào, và rủi ro là gì?'
+  ],
+  tags: ['oracle', 'optimizer', 'DBMS_STATS', 'histogram', 'bind peeking', 'adaptive cursor sharing', 'hard parse', 'plan flip', 'SPM']
+},
+{
+  id: 'sql-165',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng stock_movements trên Oracle 19c có 600 triệu dòng, tăng 25 triệu dòng mỗi tháng, báo cáo gần như luôn lọc theo khoảng ngày. Bạn thiết kế partitioning (range, list, hash, interval) thế nào, kiểm tra partition pruning ra sao, và chọn local hay global index?',
+  a: `**Tóm tắt:** Dùng **interval partitioning** theo tháng trên movement_date: Oracle tự tạo partition mới khi có dữ liệu tháng mới. Query lọc theo ngày chỉ đọc các partition liên quan (**partition pruning**), thấy qua cột Pstart/Pstop trong plan. Ưu tiên **local index** (mỗi partition một index riêng, drop partition cũ không ảnh hưởng gì); chỉ dùng global index khi cần unique trên cột không chứa partition key hoặc tra cứu theo khoá không có ngày.
+
+### Các kiểu partition
+| Kiểu | Chia theo | Hợp với |
+|---|---|---|
+| RANGE | Khoảng giá trị (ngày) | Dữ liệu theo thời gian, xoá theo tháng |
+| INTERVAL | RANGE nhưng tự tạo partition mới | Như RANGE, đỡ phải tạo trước |
+| LIST | Danh sách giá trị rời rạc | region, warehouse_group |
+| HASH | Hàm băm của khoá | Rải đều I/O, giảm tranh chấp khi insert |
+| Composite (RANGE-HASH, RANGE-LIST) | Hai cấp | Ngày ở cấp 1, kho ở cấp 2 |
+
+~~~sql
+CREATE TABLE stock_movements (
+  movement_id   NUMBER        NOT NULL,
+  sku_id        NUMBER        NOT NULL,
+  warehouse_id  NUMBER        NOT NULL,
+  movement_date DATE          NOT NULL,
+  qty           NUMBER(12,3)  NOT NULL,
+  ref_doc       VARCHAR2(30)
+)
+PARTITION BY RANGE (movement_date)
+INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
+( PARTITION p_before_2024 VALUES LESS THAN (DATE '2024-01-01') );
+
+CREATE INDEX sm_sku_date_ix ON stock_movements (sku_id, movement_date) LOCAL;
+~~~
+Partition do interval sinh ra có tên hệ thống (SYS_Pxxxx); khi cần thao tác theo tháng dùng cú pháp {{PARTITION FOR (DATE '2026-11-15')}} thay vì đoán tên.
+
+### Partition pruning hoạt động thế nào
+Khi WHERE có điều kiện trên partition key, optimizer xác định dải partition cần đọc. Trong plan:
+~~~text
+| Id | Operation                  | Name            | Pstart | Pstop |
+|  1 |  PARTITION RANGE ITERATOR  |                 |     36 |    37 |
+|  2 |   TABLE ACCESS FULL        | STOCK_MOVEMENTS |     36 |    37 |
+~~~
+- PARTITION RANGE SINGLE: đọc 1 partition. ITERATOR: dải liên tiếp. ALL: đọc mọi partition, nghĩa là pruning thất bại.
+- Pstart/Pstop là KEY khi giá trị chỉ biết lúc chạy (bind), vẫn là pruning.
+Pruning thất bại khi: bọc hàm lên cột ({{TO_CHAR(movement_date, 'YYYYMM') = '202611'}}), so với kiểu khác, hoặc điều kiện nằm trên cột khác (ví dụ lọc theo ref_doc). Viết lại thành range ngày trực tiếp là đủ.
+
+Full scan **một partition** 25 triệu dòng với multiblock read thường nhanh hơn index range scan lấy 30% partition đó, nên báo cáo tháng có thể không cần index nào.
+
+### Local vs global index
+| Tiêu chí | Local | Global |
+|---|---|---|
+| Cấu trúc | Một index segment mỗi partition | Một cây index cho cả bảng (có thể tự partition) |
+| DROP/TRUNCATE partition | Index partition đi theo, không ảnh hưởng | Index thành UNUSABLE trừ khi thêm UPDATE GLOBAL INDEXES |
+| Unique | Phải chứa partition key | Unique trên bất kỳ cột nào |
+| Tra cứu không có ngày | Phải dò mọi partition | Một lần dò |
+Từ 12c, {{DROP PARTITION ... UPDATE GLOBAL INDEXES}} dùng cơ chế dọn index bất đồng bộ nên lệnh chạy nhanh, nhưng vẫn nên tránh global index trên bảng xoay vòng dữ liệu theo tháng nếu không thật cần.
+
+### Vòng đời dữ liệu
+Giữ 24 tháng online: hằng tháng DROP partition cũ (tức thời, không sinh undo như DELETE hàng triệu dòng), hoặc EXCHANGE PARTITION sang bảng archive rồi xuất ra Parquet trên Hadoop/object storage cho Polars đọc.
+
+### Ví dụ đời thực
+Công ty logistics hư cấu MekongFlow có stock_movements 600 triệu dòng không partition. Báo cáo tháng full scan cả bảng, 22 phút; job xoá dữ liệu cũ bằng DELETE chạy 6 tiếng và làm đầy undo. Chuyển sang interval partition theo tháng (dùng DBMS_REDEFINITION để online), báo cáo chỉ đọc 1-2 partition, còn 50 giây; xoá dữ liệu cũ bằng DROP PARTITION mất 2 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Với stock_movements 600 triệu dòng và báo cáo luôn lọc theo ngày, tôi chọn interval partitioning theo tháng trên movement_date, để Oracle tự tạo partition mới mỗi tháng. Lợi ích lớn nhất là partition pruning: query tháng 11 chỉ đọc một partition, và tôi kiểm tra bằng plan, cột Pstart Pstop phải là một dải hẹp hoặc KEY, còn PARTITION RANGE ALL nghĩa là pruning hỏng, thường do bọc hàm lên cột ngày. Thứ hai là quản lý vòng đời: xoá dữ liệu cũ bằng DROP PARTITION mất vài giây thay vì DELETE hàng giờ. Về index, tôi ưu tiên local index vì drop partition không làm index unusable; global index chỉ dùng khi cần unique trên cột không có ngày hoặc tra cứu theo khoá mà không biết ngày. Nếu có nhu cầu rải I/O theo kho, tôi cân nhắc sub-partition hash hoặc list theo warehouse_id."
+
+> Senior tip: Partition key phải là cột mà gần như mọi query nóng đều lọc. Chọn sai key thì bảng phức tạp hơn mà không nhanh hơn; hãy thống kê WHERE của top 20 query trong AWR trước khi quyết định.
+`,
+  follow: [
+    'Bạn chuyển bảng 600 triệu dòng đang chạy sang partition mà không downtime bằng cách nào?',
+    'Partition-wise join là gì và khi nào Oracle dùng được nó?',
+    'Dữ liệu nhập trễ về tháng đã archive thì bạn xử lý ra sao?'
+  ],
+  tags: ['oracle', 'partitioning', 'interval partition', 'partition pruning', 'local index', 'global index', 'stock_movements', 'lifecycle']
+},
+{
+  id: 'sql-166',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng bom_items (parent_part, child_part, qty_per) mô tả định mức nguyên vật liệu nhiều cấp. Bạn bung BOM của một thành phẩm thành danh sách vật tư cần mua (nhân số lượng qua các cấp) bằng CONNECT BY và recursive WITH trên Oracle thế nào, và chuyển logic này sang Python ra sao?',
+  a: `**Tóm tắt:** Oracle có hai cách duyệt cây: cú pháp riêng {{START WITH ... CONNECT BY PRIOR}} (kèm {{LEVEL}}, {{SYS_CONNECT_BY_PATH}}, {{NOCYCLE}}) và recursive WITH chuẩn SQL (Oracle 11gR2 trở lên). Bung BOM cần **nhân dồn** qty_per từ gốc xuống lá; recursive WITH làm việc này tự nhiên vì mang được cột tính toán qua từng cấp. Sang Python, thuật toán tương đương là duyệt theo tầng: join tầng hiện tại với bảng BOM cho tới khi không sinh thêm dòng, có giới hạn độ sâu để chặn vòng lặp.
+
+### CONNECT BY
+~~~sql
+SELECT LEVEL AS lvl, child_part, qty_per,
+       SYS_CONNECT_BY_PATH(child_part, '/') AS path,
+       CONNECT_BY_ISLEAF AS is_leaf
+FROM bom_items
+START WITH parent_part = 'BIKE-200'
+CONNECT BY NOCYCLE PRIOR child_part = parent_part
+ORDER SIBLINGS BY child_part;
+~~~
+- PRIOR chỉ cột của dòng cha: dòng con có parent_part bằng child_part của dòng trước.
+- LEVEL là độ sâu, SYS_CONNECT_BY_PATH nối đường đi, rất tiện để debug.
+- Khó: nhân dồn số lượng. Không có hàm "tích lũy theo đường đi", người ta phải dùng mẹo trên chuỗi path, khó đọc và dễ sai.
+
+### Recursive WITH: nhân dồn số lượng
+~~~sql
+WITH bom (lvl, parent_part, child_part, total_qty, path) AS (
+  SELECT 1, parent_part, child_part, qty_per, CAST(child_part AS VARCHAR2(4000))
+  FROM bom_items WHERE parent_part = 'BIKE-200'
+  UNION ALL
+  SELECT b.lvl + 1, c.parent_part, c.child_part,
+         b.total_qty * c.qty_per,          -- nhân số lượng của cấp cha
+         b.path || '/' || c.child_part
+  FROM bom b JOIN bom_items c ON c.parent_part = b.child_part
+  WHERE b.lvl < 15                         -- chặn độ sâu
+)
+CYCLE child_part SET is_cycle TO 'Y' DEFAULT 'N'
+SELECT child_part, SUM(total_qty) AS need_per_unit
+FROM bom
+WHERE is_cycle = 'N'
+  AND NOT EXISTS (SELECT 1 FROM bom_items x WHERE x.parent_part = bom.child_part)
+GROUP BY child_part;
+~~~
+Oracle bắt buộc liệt kê tên cột sau tên CTE đệ quy. Mệnh đề CYCLE đánh dấu dòng lặp; SEARCH DEPTH FIRST BY ... SET ord cho thứ tự giống cây. Một linh kiện (ví dụ ốc M5) xuất hiện ở nhiều nhánh nên phải SUM ở cuối.
+
+### So sánh
+| Tiêu chí | CONNECT BY | Recursive WITH |
+|---|---|---|
+| Cú pháp | Ngắn, riêng Oracle | Chuẩn SQL, dài hơn |
+| Mang giá trị tính toán qua cấp | Khó | Tự nhiên (b.total_qty * c.qty_per) |
+| Phát hiện vòng | NOCYCLE, CONNECT_BY_ISCYCLE | Mệnh đề CYCLE |
+| Dịch sang Python/Postgres | Phải viết lại | Gần như 1-1 |
+Khi migrate, viết lại CONNECT BY thành recursive WITH trên Oracle trước, so kết quả, rồi mới dịch sang Python.
+
+### Chuyển sang Polars
+~~~text
+import polars as pl
+def explode_bom(bom: pl.DataFrame, root: str, max_depth: int = 15) -> pl.DataFrame:
+    level = (bom.filter(pl.col("parent_part") == root)
+                .select("child_part", pl.col("qty_per").alias("total_qty")))
+    leaves = []
+    for _ in range(max_depth):
+        nxt = (level.join(bom, left_on="child_part", right_on="parent_part")
+                    .select(pl.col("child_part_right").alias("child_part"),
+                            (pl.col("total_qty") * pl.col("qty_per")).alias("total_qty")))
+        # dòng không có con là lá
+        leaves.append(level.join(bom, left_on="child_part", right_on="parent_part", how="anti"))
+        if nxt.height == 0:
+            break
+        level = nxt
+    else:
+        raise ValueError("BOM sâu quá max_depth, có thể có vòng lặp")
+    return pl.concat(leaves).group_by("child_part").agg(pl.col("total_qty").sum())
+~~~
+Vòng lặp theo tầng (mỗi tầng một join vector hoá) nhanh hơn nhiều so với đệ quy từng dòng. Dùng {{for ... else}} để báo lỗi khi vượt độ sâu thay vì trả kết quả thiếu.
+
+### Ví dụ đời thực
+Nhà máy xe đạp hư cấu SaiGonCycle có 120 thành phẩm, BOM sâu tối đa 7 cấp, 18.000 dòng bom_items. Job MRP cũ dùng PL/SQL đệ quy từng dòng mất 14 phút. Viết lại bằng recursive WITH còn 40 giây; bản Polars chạy trên dữ liệu kéo về một lần mất 3 giây cho cả 120 thành phẩm. Khi kiểm chứng, team phát hiện 2 vòng lặp dữ liệu (A chứa B, B chứa A) do nhập sai, trước đây bị NOCYCLE âm thầm cắt bỏ.
+
+### Trả lời mẫu khi phỏng vấn
+"BOM là cây, Oracle có hai cách duyệt. CONNECT BY ngắn gọn, có LEVEL và SYS_CONNECT_BY_PATH rất tiện để xem đường đi, nhưng bài toán bung vật tư cần nhân dồn số lượng từ gốc xuống lá, và CONNECT BY không mang được giá trị tính toán qua từng cấp một cách tự nhiên. Vì vậy tôi dùng recursive WITH: phần anchor lấy con trực tiếp của thành phẩm, phần đệ quy join với bom_items và nhân total_qty của cha với qty_per của con, có giới hạn độ sâu và mệnh đề CYCLE để bắt vòng lặp. Cuối cùng lọc các lá và SUM theo linh kiện, vì một linh kiện xuất hiện ở nhiều nhánh. Khi chuyển sang Polars, tôi không đệ quy từng dòng mà lặp theo tầng: mỗi tầng là một join vector hoá, dừng khi không còn dòng mới, và báo lỗi nếu vượt độ sâu tối đa để không trả về kết quả thiếu một cách âm thầm."
+
+> Senior tip: Đừng chỉ bật NOCYCLE cho query chạy được. Hãy xuất danh sách dòng có vòng lặp ra báo cáo chất lượng dữ liệu, vì một vòng lặp trong BOM nghĩa là kế hoạch mua hàng đang tính sai.
+`,
+  follow: [
+    'Bạn tính ngược "những thành phẩm nào dùng linh kiện X" (where-used) thế nào?',
+    'BOM có hiệu lực theo thời gian (valid_from, valid_to) thì query thay đổi ra sao?',
+    'Khi nào nên dùng thư viện đồ thị như networkx thay vì join theo tầng?'
+  ],
+  tags: ['oracle', 'CONNECT BY', 'recursive WITH', 'BOM', 'hierarchical query', 'SYS_CONNECT_BY_PATH', 'polars', 'MRP']
+},
+{
+  id: 'sql-167',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Khi chuyển các câu Oracle dùng MERGE, NVL/NVL2/COALESCE, DECODE, ROWNUM, TRUNC và ADD_MONTHS sang Python 3.10 và Polars, những bẫy nào về NULL, chuỗi rỗng, phân trang và ngày tháng làm kết quả lệch?',
+  a: `**Tóm tắt:** Bẫy lớn nhất là ngữ nghĩa khác nhau: Oracle coi chuỗi rỗng là NULL, DECODE coi NULL bằng NULL, ROWNUM được gán **trước** ORDER BY, DATE luôn có giờ phút, và ADD_MONTHS giữ "ngày cuối tháng". Polars/Python không làm như vậy. Mỗi hàm Oracle cần một quy tắc dịch rõ ràng và một test so kết quả trên dữ liệu biên.
+
+### NULL và chuỗi rỗng
+- Oracle: {{VARCHAR2}} rỗng {{''}} chính là NULL. {{WHERE note = ''}} không bao giờ đúng; {{LENGTH('')}} trả NULL.
+- Polars/Python: {{""}} là một chuỗi hợp lệ, khác null. Dữ liệu từ CSV/Parquet do hệ thống khác sinh ra có thể chứa "" mà Oracle chưa từng thấy.
+- Quy tắc: khi nạp dữ liệu, chuẩn hoá {{pl.when(pl.col("note") == "").then(None).otherwise(pl.col("note"))}} nếu muốn giữ ngữ nghĩa Oracle.
+
+### NVL, NVL2, COALESCE
+| Oracle | Ý nghĩa | Polars |
+|---|---|---|
+| NVL(a, b) | a nếu không NULL, ngược lại b; **luôn** tính b | {{pl.col("a").fill_null(b)}} |
+| NVL2(a, b, c) | a không NULL thì b, ngược lại c | {{pl.when(pl.col("a").is_not_null()).then(b).otherwise(c)}} |
+| COALESCE(a, b, c) | giá trị khác NULL đầu tiên, dừng sớm | {{pl.coalesce("a", "b", "c")}} |
+NVL yêu cầu kiểu của b chuyển được sang kiểu của a; COALESCE đòi các đối số cùng nhóm kiểu. Polars cũng đòi kiểu tương thích, nên NVL(qty, '0') kiểu cũ sẽ lỗi.
+
+### DECODE vs CASE
+~~~sql
+DECODE(status, NULL, 'UNKNOWN', 'C', 'CLOSED', 'OPEN')   -- NULL khớp NULL
+CASE WHEN status = NULL THEN 'UNKNOWN' ... END          -- không bao giờ khớp
+CASE WHEN status IS NULL THEN 'UNKNOWN' WHEN status = 'C' THEN 'CLOSED' ELSE 'OPEN' END
+~~~
+Dịch DECODE sang Polars phải xử lý NULL riêng bằng {{is_null()}} trước, nếu không dòng NULL rơi vào nhánh mặc định.
+
+### ROWNUM vs FETCH FIRST
+~~~sql
+-- SAI: lấy 10 dòng bất kỳ rồi mới sort
+SELECT * FROM orders WHERE ROWNUM <= 10 ORDER BY total_amount DESC;
+-- Đúng (12c trở lên)
+SELECT * FROM orders ORDER BY total_amount DESC, order_id FETCH FIRST 10 ROWS ONLY;
+~~~
+Code cũ hay có bug này và người dùng không phát hiện vì "nhìn có vẻ đúng". Khi dịch sang Polars ({{sort(...).head(10)}}) kết quả sẽ khác Oracle, và bản Polars mới là đúng. Phải ghi lại thay vì "sửa cho khớp".
+
+### MERGE
+~~~sql
+MERGE INTO inventory t
+USING (SELECT sku_id, warehouse_id, SUM(qty) AS qty FROM stg_receipts
+       GROUP BY sku_id, warehouse_id) s
+ON (t.sku_id = s.sku_id AND t.warehouse_id = s.warehouse_id)
+WHEN MATCHED THEN UPDATE SET t.on_hand = t.on_hand + s.qty
+WHEN NOT MATCHED THEN INSERT (sku_id, warehouse_id, on_hand) VALUES (s.sku_id, s.warehouse_id, s.qty);
+~~~
+Nếu nguồn có hai dòng cùng khoá, Oracle báo ORA-30926 (không lấy được tập dòng ổn định), vì vậy phải GROUP BY trước. Trong Polars, tương đương là join full trên khoá rồi cộng với {{fill_null(0)}}; nhớ khử trùng nguồn y như vậy, vì Polars sẽ không báo lỗi mà nhân dòng.
+
+### Ngày tháng
+- Oracle DATE có giờ phút giây. {{WHERE order_date = DATE '2026-12-01'}} bỏ sót đơn lúc 10:00. {{TRUNC(order_date)}} tương đương {{dt.truncate("1d")}}; TRUNC(d, 'MM') tương đương {{dt.truncate("1mo")}}.
+- {{ADD_MONTHS(DATE '2026-02-28', 1)}} trả 31/03 vì 28/02/2026 là ngày cuối tháng, Oracle giữ "cuối tháng". {{dt.offset_by("1mo")}} của Polars trả 28/03. Nếu báo cáo kỳ hạn thanh toán PO dựa vào ADD_MONTHS, hai bên lệch.
+- Múi giờ: python-oracledb trả DATE thành datetime không có tz; đừng để code Python tự đổi sang UTC.
+
+### Ví dụ đời thực
+Công ty hư cấu TanCang Retail migrate 140 query. Test đối chiếu lệch 0,7% dòng. Phân loại: 52% do chuỗi rỗng từ file nhà cung cấp, 31% do ADD_MONTHS ở hạn thanh toán, 17% do một query cũ dùng ROWNUM trước ORDER BY (bản Oracle sai suốt 3 năm). Sau khi thêm bộ quy tắc dịch và 40 test dữ liệu biên, lệch còn 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Bẫy lớn nhất khi chuyển Oracle sang Polars là ngữ nghĩa NULL và ngày tháng. Oracle coi chuỗi rỗng là NULL, còn Polars thì không, nên tôi chuẩn hoá chuỗi rỗng ngay khi nạp. NVL tôi dịch thành fill_null, COALESCE thành pl.coalesce, NVL2 thành when then otherwise. DECODE coi NULL khớp NULL, nên khi dịch tôi xử lý is_null riêng trước. ROWNUM được gán trước ORDER BY, nên câu ROWNUM nhỏ hơn 10 rồi ORDER BY là bug; bản Polars sort rồi head sẽ khác và lại đúng, tôi ghi nhận thay vì cố làm cho khớp. MERGE thì phải khử trùng nguồn, vì Oracle báo ORA-30926 còn Polars âm thầm nhân dòng. Về ngày, DATE Oracle có giờ phút nên tôi lọc bằng range, và ADD_MONTHS giữ ngày cuối tháng khác với offset_by của Polars. Tôi viết bảng quy tắc dịch và test dữ liệu biên cho từng hàm."
+
+> Senior tip: Lập một "bảng quy tắc dịch Oracle sang Polars" dùng chung cho cả team, mỗi dòng có test minh hoạ. Khi dùng AI để dịch hàng trăm query, đưa bảng này vào prompt sẽ giảm hẳn lỗi ngữ nghĩa.
+`,
+  follow: [
+    'Bạn viết hàm Python mô phỏng đúng ADD_MONTHS của Oracle thế nào?',
+    'Kiểu NUMBER không chỉ định precision của Oracle nên map sang kiểu nào trong Polars?',
+    'Phân trang trên Oracle 11g (không có FETCH FIRST) viết đúng thế nào?'
+  ],
+  tags: ['oracle', 'MERGE', 'NVL', 'COALESCE', 'DECODE', 'ROWNUM', 'FETCH FIRST', 'ADD_MONTHS', 'polars', 'migration']
+},
+{
+  id: 'sql-168',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Báo cáo tồn kho cuối ngày (join inventory, stock_movements, purchase_orders, suppliers, warehouses) chạy 25 phút trên Oracle 19c và làm trễ cả chuỗi job sáng. Bạn dẫn dắt quy trình đưa nó xuống dưới 1 phút thế nào: đo, đọc plan, sửa, và chứng minh kết quả không đổi?',
+  a: `**Tóm tắt:** Làm theo vòng lặp có số liệu: (1) đo baseline và lấy plan thật, (2) tìm bước tốn nhiều thời gian/Buffers nhất và nguyên nhân (cardinality sai, thiếu pruning, query lặp), (3) sửa theo thứ tự rủi ro tăng dần: thống kê, viết lại SQL, index, partition, materialized view, (4) đo lại, (5) chứng minh kết quả không đổi bằng so sánh tổng và diff dòng. Mỗi thay đổi chỉ sửa một thứ và ghi lại trước/sau.
+
+### Bước 1: đo và khoanh vùng
+- Lấy sql_id và plan thật bằng {{DBMS_XPLAN.DISPLAY_CURSOR(sql_id, NULL, 'ALLSTATS LAST')}}. Với query đang chạy lâu, SQL Monitor ({{DBMS_SQLTUNE.REPORT_SQL_MONITOR}}, cần Tuning Pack) cho thấy từng bước đang tốn bao nhiêu thời gian theo thời gian thực.
+- Ghi baseline: elapsed, Buffers, physical reads, lượng TEMP dùng, số dòng kết quả, và "dấu vân tay" kết quả (COUNT, SUM on_hand, SUM giá trị tồn).
+- Xác định top 1-2 bước chiếm phần lớn thời gian. Đừng tối ưu những bước chiếm 3%.
+
+### Bước 2: các nguyên nhân hay gặp ở báo cáo tồn kho
+1. **Tính lại toàn bộ lịch sử**: SUM(qty) trên toàn bộ stock_movements từ đầu để ra tồn hôm nay, đọc 600 triệu dòng.
+2. **Không pruning**: lọc {{TO_CHAR(movement_date,'YYYYMMDD') = :d}} nên đọc mọi partition.
+3. **Scalar subquery theo dòng**: {{(SELECT MAX(po_date) FROM purchase_orders WHERE sku_id = i.sku_id)}} chạy 200.000 lần.
+4. **Cardinality sai** khiến nested loops trên hàng trăm nghìn dòng.
+5. **Hash join tràn TEMP** vì PGA nhỏ (thấy cột Used-Tmp trong plan).
+
+### Bước 3: sửa theo thứ tự rủi ro
+~~~sql
+-- (a) Viết lại: tồn = snapshot đêm qua + biến động trong ngày (đọc 1 partition)
+WITH mv AS (
+  SELECT sku_id, warehouse_id, SUM(qty) AS delta
+  FROM stock_movements
+  WHERE movement_date >= :d AND movement_date < :d + 1
+  GROUP BY sku_id, warehouse_id
+),
+last_po AS (            -- thay scalar subquery bằng một lần GROUP BY
+  SELECT sku_id, MAX(po_date) AS last_po_date
+  FROM purchase_orders GROUP BY sku_id
+)
+SELECT s.sku_id, s.warehouse_id, s.on_hand + NVL(mv.delta, 0) AS on_hand, p.last_po_date
+FROM inventory_snapshot s
+LEFT JOIN mv ON mv.sku_id = s.sku_id AND mv.warehouse_id = s.warehouse_id
+LEFT JOIN last_po p ON p.sku_id = s.sku_id
+WHERE s.snap_date = :d - 1;
+~~~
+(b) Nếu nhiều báo cáo cùng cần tổng hợp theo ngày, tạo **materialized view** tổng hợp {{stock_movements}} theo sku, kho, ngày; refresh fast cần MV log trên bảng nguồn, còn refresh complete thì đơn giản hơn nhưng tốn hơn. Nhớ tính chi phí refresh vào chuỗi job.
+(c) Index chỉ thêm khi plan cho thấy cần, và kiểm tra ảnh hưởng tới tốc độ ghi của bảng nóng.
+
+| Biện pháp | Lợi ích | Rủi ro/chi phí |
+|---|---|---|
+| Gather stats | Rẻ, nhanh | Có thể đổi plan của query khác |
+| Viết lại SQL | Hiệu quả nhất | Phải chứng minh tương đương |
+| Index mới | Nhanh với lookup chọn lọc | Chậm DML, tốn dung lượng |
+| Partition | Pruning, quản lý vòng đời | Thay đổi lớn, cần thời gian di chuyển dữ liệu |
+| Materialized view | Tính trước, đọc rất nhanh | Độ trễ dữ liệu, chi phí refresh |
+
+### Bước 4-5: kiểm chứng kết quả không đổi
+~~~sql
+-- dòng có ở bản cũ mà không có ở bản mới, và ngược lại: cả hai phải rỗng
+SELECT * FROM report_old MINUS SELECT * FROM report_new;
+SELECT * FROM report_new MINUS SELECT * FROM report_old;
+~~~
+Chạy trên 5-10 ngày dữ liệu khác nhau, gồm ngày cuối tháng, ngày kiểm kê, ngày có điều chỉnh âm. Số thực có thể lệch do làm tròn: so với dung sai và ghi rõ. Nếu chuyển một phần sang Polars, dùng cùng dấu vân tay để so.
+
+### Ví dụ đời thực
+Công ty phân phối dược hư cấu PharmaNet có báo cáo tồn cuối ngày 25 phút, đọc 410 triệu dòng. SQL Monitor cho thấy 71% thời gian ở full scan stock_movements (không pruning do TO_CHAR) và 18% ở scalar subquery lấy PO gần nhất. Viết lại thành snapshot cộng biến động trong ngày và GROUP BY cho PO: còn 2 phút 10 giây. Thêm materialized view tổng hợp ngày, refresh lúc 0 giờ 30 mất 4 phút: báo cáo còn 38 giây. MINUS hai chiều trên 10 ngày rỗng; chuỗi job sáng xong sớm hơn 40 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi làm theo vòng lặp đo, sửa, đo lại. Đầu tiên tôi ghi baseline: thời gian, Buffers, TEMP, và dấu vân tay kết quả như số dòng và tổng tồn. Tôi lấy plan thật bằng DISPLAY_CURSOR ALLSTATS LAST hoặc SQL Monitor để biết bước nào chiếm phần lớn thời gian, và chỉ tập trung vào một hai bước đó. Với báo cáo tồn kho, thủ phạm thường là cộng lại toàn bộ lịch sử movements, mất pruning do bọc hàm lên cột ngày, và scalar subquery chạy theo từng dòng. Tôi sửa theo thứ tự rủi ro: thống kê, viết lại SQL thành snapshot cộng biến động trong ngày, rồi mới tới index, partition hay materialized view. Mỗi lần chỉ đổi một thứ và ghi trước sau. Cuối cùng tôi chứng minh tương đương bằng MINUS hai chiều trên nhiều ngày, gồm cả ngày cuối tháng và ngày kiểm kê, vì báo cáo nhanh mà sai thì còn tệ hơn báo cáo chậm."
+
+> Senior tip: Đưa dấu vân tay kết quả và thời gian chạy vào CI hoặc job giám sát. Ba tháng sau, khi dữ liệu tăng gấp đôi, bạn biết báo cáo bắt đầu chậm lại trước khi người dùng phàn nàn.
+`,
+  follow: [
+    'Bạn thuyết phục DBA cho phép tạo materialized view trên hệ thống production thế nào?',
+    'Nếu không có Tuning Pack để dùng SQL Monitor, bạn đo từng bước bằng cách nào?',
+    'Khi kết quả mới khác kết quả cũ vì bản cũ có bug, bạn xử lý với người dùng nghiệp vụ ra sao?'
+  ],
+  tags: ['oracle', 'performance tuning', 'SQL Monitor', 'rewrite', 'materialized view', 'snapshot', 'inventory report', 'verification']
+},
+{
+  id: 'sql-169',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Trong dự án migrate báo cáo chuỗi cung ứng từ Oracle sang Python 3.10 + Polars, bạn quyết định phần tính toán nào để Oracle làm (push down) và phần nào kéo dữ liệu về Polars thế nào? Hãy nêu tiêu chí về khối lượng dữ liệu, mạng, tài nguyên và tính đúng.',
+  a: `**Tóm tắt:** Nguyên tắc: **lọc và gom sớm ở nơi dữ liệu đang nằm**. Để Oracle làm những gì giảm khối lượng mạnh (lọc theo partition, GROUP BY lên grain nhỏ hơn, join với bảng lớn có index) và chỉ kéo về Polars kết quả đã thu gọn. Kéo về Polars khi logic phức tạp khó viết bằng SQL, cần chạy lặp nhiều lần trên cùng dữ liệu, cần kết hợp nguồn ngoài Oracle (Parquet trên Hadoop, file nhà cung cấp), hoặc khi muốn giảm tải cho Oracle OLTP. Quyết định dựa trên số đo: số dòng trước/sau, thời gian truyền, CPU/RAM hai phía.
+
+### Vì sao mạng thường là nút cổ chai
+Kéo 200 triệu dòng stock_movements (khoảng 40 byte mỗi dòng sau nén Arrow, nhiều hơn khi đi qua driver) qua mạng tốn hàng phút chỉ để truyền, chưa kể chuyển kiểu từng giá trị trong driver. Nếu Oracle GROUP BY về sku, kho, ngày (còn 2 triệu dòng) thì truyền 1% dữ liệu. Ngược lại, nếu câu SQL đã chạy 25 phút vì logic nặng, còn kết quả trung gian chỉ vài triệu dòng, thì kéo dữ liệu đã lọc về và để Polars xử lý song song trên nhiều core thường nhanh hơn và rẻ hơn license CPU của Oracle.
+
+### Khung quyết định
+| Tiêu chí | Để Oracle làm | Kéo về Polars |
+|---|---|---|
+| Khối lượng | Lọc/gom giảm hàng chục lần | Dữ liệu đã nhỏ hoặc đã có ở Parquet |
+| Logic | Join, filter, aggregate chuẩn | Vòng lặp, mô phỏng, nhiều bước rẽ nhánh, ML |
+| Tài nguyên | Oracle còn dư, ngoài giờ cao điểm | Oracle OLTP đang tải cao, CPU Oracle đắt |
+| Tái sử dụng | Chạy một lần | Cùng dữ liệu dùng cho nhiều báo cáo |
+| Tính đúng | Cần nhất quán giao dịch tại một thời điểm | Chấp nhận snapshot |
+| Nguồn | Chỉ dữ liệu Oracle | Kết hợp Hadoop, file, API |
+
+### Mẫu kiến trúc thường dùng
+~~~text
+import oracledb, polars as pl
+conn = oracledb.connect(user="rpt", password=pwd, dsn="db-host/SCMPDB")   # thin mode
+sql = """SELECT sku_id, warehouse_id, TRUNC(movement_date) AS d, SUM(qty) AS net_qty
+         FROM stock_movements
+         WHERE movement_date >= :d1 AND movement_date < :d2      -- pruning ở Oracle
+         GROUP BY sku_id, warehouse_id, TRUNC(movement_date)"""  # gom ở Oracle
+frames = pl.read_database(sql, connection=conn, iter_batches=True, batch_size=200_000,
+                          execute_options={"parameters": {"d1": d1, "d2": d2}})
+daily = pl.concat(frames)                         # 2 triệu dòng thay vì 200 triệu
+daily.write_parquet("daily_moves.parquet")        # lưu lại, các báo cáo khác đọc tiếp
+lf = pl.scan_parquet("daily_moves.parquet")       # lazy: Polars tự đẩy filter xuống lúc đọc
+~~~
+Đọc theo batch giữ RAM ổn định; ghi Parquet một lần để nhiều báo cáo đọc lại, không quay lại Oracle. Bind :d1, :d2 giúp Oracle tái dùng cursor và pruning bằng KEY.
+
+### Tính đúng và nhất quán
+- Nhiều câu SELECT riêng lẻ tại các thời điểm khác nhau có thể không nhất quán với nhau (inventory đọc lúc 1:00, movements đọc lúc 1:05). Giải pháp: chạy trong một transaction read-only ({{SET TRANSACTION READ ONLY}}) để cùng một thời điểm đọc, hoặc cắt dữ liệu theo mốc thời gian cố định.
+- Kiểu dữ liệu: NUMBER không precision có thể thành float, gây sai số tiền. Ép kiểu Decimal hoặc số nguyên đơn vị nhỏ nhất.
+- Đối chiếu: luôn so dấu vân tay (COUNT, SUM) giữa phần Oracle và phần Polars.
+
+### Pitfall production
+- Kéo cả bảng về rồi mới filter trong Polars: chậm và làm nghẽn mạng giữa datacenter và cloud.
+- Query kéo dữ liệu dài làm Oracle giữ undo lâu, có thể gặp ORA-01555 (snapshot too old).
+- Đặt job kéo dữ liệu vào giờ OLTP cao điểm.
+
+### Ví dụ đời thực
+Công ty hư cấu DeltaChain chuyển 60 báo cáo tồn kho sang Polars trên cụm Hadoop cloud. Phiên bản đầu kéo nguyên bảng: một job truyền 180 GB/đêm, mất 3 giờ. Sau khi đẩy lọc theo ngày và GROUP BY về grain ngày xuống Oracle, mỗi đêm chỉ còn 2,4 GB, ghi Parquet một lần cho cả 60 báo cáo. Tổng thời gian chuỗi job giảm từ 5 giờ xuống 35 phút, CPU Oracle giờ đêm giảm 45%.
+
+### Trả lời mẫu khi phỏng vấn
+"Nguyên tắc của tôi là lọc và gom sớm ở nơi dữ liệu đang nằm. Những gì giảm khối lượng mạnh, như lọc theo partition ngày, GROUP BY về grain nhỏ hơn, join với bảng có index, tôi để Oracle làm, vì truyền 200 triệu dòng qua mạng tốn hơn nhiều so với để Oracle cộng chúng. Tôi kéo về Polars khi logic phức tạp khó viết bằng SQL, khi cùng một dữ liệu phục vụ nhiều báo cáo, khi cần kết hợp với Parquet trên Hadoop, hoặc khi Oracle OLTP đang chịu tải và CPU Oracle đắt. Khi kéo, tôi đọc theo batch, dùng bind variable, ghi Parquet một lần để các báo cáo khác đọc lại. Về tính đúng, tôi chú ý tính nhất quán thời điểm đọc giữa nhiều câu SELECT, kiểu số tiền không được thành float, và luôn đối chiếu tổng giữa hai phía. Quyết định cuối cùng dựa trên số đo: số dòng trước sau, thời gian truyền và tài nguyên mỗi bên."
+
+> Senior tip: Ghi số dòng, dung lượng truyền và thời gian của từng bước kéo dữ liệu vào log có cấu trúc. Khi hỏi "vì sao job chậm", số liệu đó trả lời ngay phần chậm nằm ở Oracle, ở mạng hay ở Polars.
+`,
+  follow: [
+    'Bạn xử lý ORA-01555 khi job kéo dữ liệu chạy lâu thế nào?',
+    'Khi nào nên dùng Spark trên Hadoop thay vì Polars cho cùng khối lượng dữ liệu?',
+    'Bạn đảm bảo kiểu NUMBER tiền tệ không bị sai số khi về Polars ra sao?'
+  ],
+  tags: ['oracle', 'polars', 'push down', 'python-oracledb', 'parquet', 'data pipeline', 'architecture', 'trade-off', 'migration']
 }
 );
