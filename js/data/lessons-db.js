@@ -8877,5 +8877,473 @@ B-tree range search hiệu quả nhất khi khoảng trả về nhỏ so với b
   ],
   related: ['db-003','db-005'],
   tags: ['B-tree','range-search','binary-search','full-scan','chi-phi-b-buoc','selectivity','PostgreSQL']
+},
+{
+  id: 'lesson-db-034', track: 'db', order: 34,
+  title: 'MVCC, VACUUM va wraparound Transaction ID: mo phong phien ban hang va don dep',
+  level: 'senior', minutes: 35,
+  goals: [
+    'Giai thich MVCC: moi hang co nhieu phien ban, xmin/xmax, snapshot nhin thay cai gi',
+    'Hieu VACUUM don dead tuple, khi nao can VACUUM FULL, autovacuum lam gi',
+    'Biet wraparound Transaction ID la gi, tai sao can freeze tuple cu truoc khi xong 2 ty transaction',
+    'Mo phong snapshot, VACUUM, freeze bang Java thuan'
+  ],
+  body: `**Tom tat:** PostgreSQL dung MVCC (Multi-Version Concurrency Control): moi khi UPDATE/DELETE, hang cu khong bi xoa ngay ma duoc danh dau dead, hang moi duoc them. Moi transaction nhin thay mot snapshot — cac phien ban hang commit truoc thoi diem chup snapshot va chua bi xoa. VACUUM don cac dead tuple khong con duoc bat ki snapshot nao nhin thay. Transaction ID (XID) la so 32 bit, wraparound o 2 ty, nen PostgreSQL phai freeze cac tuple cu truoc khi XID vuot qua ngưỡng an toan.
+
+### MVCC: moi hang co nhieu phien ban
+PostgreSQL luu moi phien ban cua hang (tuple) voi hai truong quan trong:
+- {{xmin}}: transaction ID tao ra phien ban nay.
+- {{xmax}}: transaction ID xoa phien ban nay (0 neu chua bi xoa).
+
+Khi UPDATE hang id=1 tu 100 sang 200 o transaction 50:
+- Phien ban cu: xmin=10, xmax=50, gia tri=100 (da bi xoa boi tx 50).
+- Phien ban moi: xmin=50, xmax=0, gia tri=200 (hien tai).
+
+Khi DELETE hang id=1 o transaction 60:
+- Phien ban hien tai: xmin=50, xmax=60 (danh dau dead).
+
+~~~flow
+title: Snapshot nhin thay phien ban nao
+dir: TB
+start((T1 chup snapshot tai XID=100)) -> rule{Quy tat nhin thay}
+rule -> see{xmin <= 100?}: co
+rule -> skip{Bo qua}: khong
+see -> live{xmax == 0 hoac xmax > 100?}: co
+live -> show[Hien thi phien ban nay]
+live -> hide[Khong hien thi, phien ban da bi xoa]: khong
+skip -> hide
+~~~
+
+Mot transaction chi nhin thay phien ban thoa man:
+- {{xmin}} da commit truoc thoi diem tao snapshot (xmin <= snapshot XID).
+- {{xmax}} chua commit theo snapshot (xmax == 0 hoac xmax > snapshot XID), hoac ban ghi da bi freeze.
+
+Ket qua: READ COMMITTED chup snapshot moi cau lenh; REPEATABLE READ chup mot lan duy nhat cho toan transaction.
+
+### VACUUM don dead tuple
+Dead tuple la phien ban ma khong con snapshot nao can: xmax < oldest XID cua tat ca transaction dang chay. VACUUM quet bang, danh dau khoang trong trong page de dung lai, nhung **khong tra page ve he dieu hanh** tru page cuoi cung.
+
+- VACUUM thuong: chay nen, khong khoa bang, don dead tuple, cap nhat thong ke cho planner.
+- VACUUM FULL: khoa bang doc quyen, rebuild bang gon, tra page ve he dieu hanh, nhung downtime cao.
+- autovacuum: tien trinh tu dong chay VACUUM khi so dead tuple vuot ngauong (mac dinh 20% bang + 50).
+
+### Wraparound Transaction ID
+XID la so 32 bit, wraparound sau 2 ty transaction. Sau wraparound, XID moi nho hon XID cu, lam hong quy tat so sanh xmin/xmax. PostgreSQL giai quyet bang **freeze**: danh dau tuple cu la "da freeze" (xmin = frozen XID), tuc luon hien thi va khong bao bi xoa do wraparound. autovacuum freeze tuple cu dinh ky truoc khi dat ngauong wraparound.
+
+### Co che tung buoc cua bai tap mo phong
+1. {{MvccTable.insert(key, value, xmin)}}: them phien ban moi cua hang.
+2. {{MvccTable.delete(key, xmax)}}: danh dau phien ban hien tai cua hang la dead voi xmax.
+3. {{MvccTable.snapshot(cutoffXmin)}}: tra ve ban sao cua hang, chi chua phien ban thoa man xmin <= cutoffXmin va (xmax == 0 hoac xmax > cutoffXmin) hoac da freeze.
+4. {{MvccTable.vacuum(oldestActiveXmin)}}: xoa dead tuple co xmax != 0, xmax < oldestActiveXmin, chua freeze. Tra ve so tuple da xoa.
+5. {{MvccTable.freezeNearWraparound(currentXid)}}: freeze tuple co xmin < currentXid - 2_000_000_000. Tra ve so tuple da freeze.
+
+### Vi doi thuc
+He thong xu ly 5000 giao dich giay, bang orders 1 ty hang. Sau 4-5 ngay, XID gan 2 ty (wraparound). autovacuum khong kip freeze vi bang qua lon va transaction dai giu snapshot cu. Khi wraparound xay ra, cac tuple cu co xmin nho hon XID moi bi coi la "tuong lai", ung dung bat dau thay du lieu loi hoac bao co so du lieu phai shutdown de wrap. Sua: gia sat {{datfrozenxid}} trong {{pg_database}}, chay VACUUM FREEZE len bang lon truoc khi dat ngauong, tranh transaction dai hon 24 giay.
+
+### Loi hay gap tren production
+1. **Transaction dai giu snapshot, VACUUM khong kip don.** Trieu chung: bang phinh to, hieu nang giam. Nguyen nhan: oldest xid khong tien do transaction dai, dead tuple khong the xoa. Cach sua: rut ngan transaction, khong goi API trong transaction.
+2. **Quen VACUUM FULL sau xoa lon.** Trieu chung: bang 100GB chi con 10GB du lieu thuc. Nguyen nhan: VACUUM thuong khong tra page ve he dieu hanh. Cach sua: VACUUM FULL hoac pg_repack trong khoang duong bao tri.
+3. **Wraparound gan ngauong ma khong gia sat.** Trieu chung: co so du lieu bao bao tat tu dong. Nguyen nhan: XID gan 2 ty, chua freeze tuple cu. Cach sua: theo doi {{age(datfrozenxid)}} trong {{pg_database}}, giu duoi 1.5 ty.
+
+### Pitfall production
+VACUUM khong tuc thi tra khoang trong cho he dieu hanh, nen so lieu {{pg_total_relation_size}} co the khong giam ngay sau VACUUM. Dieu quan trong la dead tuple duoc danh dau tai su dung, index scan khong doc vao page rac. Wraparound la suc cap P1: neu xay ra, PostgreSQL yeu cau shutdown va chay single-user mode de freeze, downtime rat dai.
+
+> Senior tip: thiet lap alert khi {{age(datfrozenxid)}} vuot 1 ty, va chay VACUUM FREEZE tren bang lon dinh ky (vi du thu mot lan) thay vi cho autovacuum. Transaction dai la ket thu so 1 cua MVCC va VACUUM.
+
+### Lien he phong van
+- **"MVCC la gi, PostgreSQL trien khai nhu the nao?"** -> Moi hang co nhieu phien ban, xmin/xmax danh dau tao va xoa, transaction nhin thay snapshot cac phien ban commit truoc thoi diem chup va chua bi xoa.
+- **"VACUUM lam gi, khac VACUUM FULL o diem nao?"** -> VACUUM don dead tuple, danh dau tai su dung khong khoa bang; VACUUM FULL rebuild bang gon, tra page ve he dieu hanh, khoa doc quyen.
+- **"Wraparound Transaction ID la gi, tai sao nguy hiem?"** -> XID 32 bit wraparound o 2 ty, sau do so sanh xmin/xmax bi dao, du lieu cu bi coi la tuong lai. Phai freeze tuple cu truoc ngauong.
+- **"Autovacuum khong kip, ban lam gi?"** -> Tang tan suat autovacuum, chay VACUUM thu cong, tim va ket thuc transaction dai giu oldest xid, xem xet VACUUM FULL/pg_repack.
+`,
+  exercises: [{
+    title: 'MvccTable: snapshot, VACUUM, freeze wraparound',
+    prompt: `Cai {{MvccTable}} mo phong MVCC cua PostgreSQL (khong thread, ket qua xac dinh).
+ - Moi hang co nhieu phien ban: {key, value, xmin, xmax, frozen}.
+ - {{insert(key, value, xmin)}}: them phien ban moi cua hang.
+ - {{delete(key, xmax)}}: danh dau phien ban hien tai (moi nhat, chua xoa) cua hang la dead voi xmax.
+ - {{snapshot(cutoffXmin)}}: tra ve Map<Integer,Integer> (key -> gia tri), chi chua phien ban nhin thay duoc: xmin <= cutoffXmin va (xmax == 0 hoac xmax > cutoffXmin) hoac frozen. Neu nhieu phien ban cua cung key nhin thay duoc, tra ve phien ban co xmin lon nhat.
+ - {{vacuum(oldestActiveXmin)}}: xoa dead tuple (xmax != 0, xmax < oldestActiveXmin, chua freeze). Tra ve so tuple da xoa.
+ - {{freezeNearWraparound(currentXid)}}: freeze tuple co xmin < currentXid - 2_000_000_000. Tra ve so tuple da freeze.
+ Chi dung JDK thuan, khong thread. Ket qua xac dinh.`,
+    starter: `import java.util.*;
+
+class MvccTable {
+    static class Version {
+        int key;
+        int value;
+        int xmin;
+        int xmax;
+        boolean frozen;
+        Version(int key, int value, int xmin) {
+            this.key = key;
+            this.value = value;
+            this.xmin = xmin;
+            this.xmax = 0;
+            this.frozen = false;
+        }
+    }
+
+    private final List<Version> versions = new ArrayList<>();
+
+    void insert(int key, int value, int xmin) { throw new UnsupportedOperationException("TODO"); }
+    void delete(int key, int xmax) { throw new UnsupportedOperationException("TODO"); }
+    Map<Integer, Integer> snapshot(int cutoffXmin) { throw new UnsupportedOperationException("TODO"); }
+    int vacuum(int oldestActiveXmin) { throw new UnsupportedOperationException("TODO"); }
+    int freezeNearWraparound(int currentXid) { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(Object a,Object b){if(!java.util.Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+    c("snapshot chi thay phien ban commit truoc cutoff",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,10);
+      t.insert(1,200,20);
+      Map<Integer,Integer> s10=t.snapshot(10);
+      eq(100,s10.get(1));
+      eq(null,s10.get(2));
+      Map<Integer,Integer> s20=t.snapshot(20);
+      eq(200,s20.get(1));
+    });
+    c("delete khong anh huong snapshot cu",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,10);
+      t.delete(1,20);
+      eq(100,t.snapshot(10).get(1));
+      eq(null,t.snapshot(20).get(1));
+    });
+    c("vacuum xoa dead tuple cu old xid",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,10);
+      t.delete(1,20);
+      eq(1,t.vacuum(30));
+      eq(0,t.vacuum(30));
+      eq(null,t.snapshot(30).get(1));
+    });
+    c("vacuum khong xoa neu xmax >= oldest",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,10);
+      t.delete(1,20);
+      eq(0,t.vacuum(15));
+      eq(100,t.snapshot(10).get(1));
+    });
+    c("freeze gan wraparound bao tat cac tuple cu",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,50);
+      t.insert(2,200,150);
+      eq(1,t.freezeNearWraparound(2_000_000_100));
+      eq(0,t.freezeNearWraparound(2_000_000_100));
+      eq(100,t.snapshot(2_000_000_200).get(1));
+    });
+    c("frozen tuple song song vacuum",()->{
+      MvccTable t=new MvccTable();
+      t.insert(1,100,50);
+      t.delete(1,200);
+      t.freezeNearWraparound(2_000_000_100);
+      eq(0,t.vacuum(300));
+      eq(100,t.snapshot(300).get(1));
+    });
+    System.out.println("RESULT "+p+"/"+t);
+  }
+}`,
+    reference: `import java.util.*;
+
+class MvccTable {
+    static class Version {
+        int key;
+        int value;
+        int xmin;
+        int xmax;
+        boolean frozen;
+        Version(int key, int value, int xmin) {
+            this.key = key;
+            this.value = value;
+            this.xmin = xmin;
+            this.xmax = 0;
+            this.frozen = false;
+        }
+    }
+
+    private final List<Version> versions = new ArrayList<>();
+
+    void insert(int key, int value, int xmin) {
+        versions.add(new Version(key, value, xmin));
+    }
+
+    void delete(int key, int xmax) {
+        for (int i = versions.size() - 1; i >= 0; i--) {
+            Version v = versions.get(i);
+            if (v.key == key && v.xmax == 0) {
+                v.xmax = xmax;
+                break;
+            }
+        }
+    }
+
+    Map<Integer, Integer> snapshot(int cutoffXmin) {
+        Map<Integer, Integer> result = new TreeMap<>();
+        for (Version v : versions) {
+            boolean visible = v.frozen || (v.xmin <= cutoffXmin && (v.xmax == 0 || v.xmax > cutoffXmin));
+            if (visible) {
+                result.put(v.key, v.value);
+            }
+        }
+        return result;
+    }
+
+    int vacuum(int oldestActiveXmin) {
+        int removed = 0;
+        Iterator<Version> it = versions.iterator();
+        while (it.hasNext()) {
+            Version v = it.next();
+            if (v.xmax != 0 && v.xmax < oldestActiveXmin && !v.frozen) {
+                it.remove();
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    int freezeNearWraparound(int currentXid) {
+        int threshold = currentXid - 2_000_000_000;
+        int frozen = 0;
+        for (Version v : versions) {
+            if (!v.frozen && v.xmin < threshold) {
+                v.frozen = true;
+                frozen++;
+            }
+        }
+        return frozen;
+    }
+}`,
+    hints: [
+        'snapshot: duyet tat ca version, neu frozen hoac (xmin<=cutoff va (xmax==0 hoac xmax>cutoff)) thi hien thi; nhieu version cung key lay xmin lon nhat (TreeMap ghi de theo thu tu duyet).',
+        'delete: tim version moi nhat cung key chua xoa (xmax==0), dat xmax.',
+        'vacuum: chi xoa version da xoa (xmax!=0), xmax < oldestActiveXmin, chua freeze.',
+        'freezeNearWraparound: ngưỡng = currentXid - 2_000_000_000, freeze version co xmin < ngưỡng.'
+    ],
+    explain: `Bai tap mo phong MVCC PostgreSQL: insert them phien ban, delete danh dau xmax, snapshot loc theo xmin/xmax va frozen, vacuum xoa dead tuple cu, freeze bao pho tuple khoi wraparound XID. Ket qua xac dinh vi khong dung thread. Frozen version luon hien thi trong snapshot va khong bi vacuum xoa, tuong duong che do freeze cua PostgreSQL truoc wraparound XID.`
+  }],
+  check: [
+    {q:'MVCC trong PostgreSQL la gi?',options:['Moi hang chi co mot phien ban, ghi de khi update','Moi hang co nhieu phien ban, transaction nhin thay snapshot cac phien ban commit truoc thoi diem chup','Chi dung cho bang chi doc','Giong khoa pessimistic trong SQL Server'],answer:1,explain:'MVCC luu nhieu phien ban cua moi hang, moi transaction nhin thay snapshot cac phien ban commit truoc thoi diem chup snapshot va chua bi xoa.'},
+    {q:'VACUUM thuong lam gi, co tra page ve he dieu hanh khong?',options:['Don dead tuple, danh dau tai su dung, khong tra page tru page cuoi','Tra tat ca page ve he dieu hanh','Chi don index','Khong lam gi'],answer:0,explain:'VACUUM thuong don dead tuple va danh dau khoang trong de dung lai, khong tra page ve OS tru khi la page cuoi bang.'},
+    {q:'Wraparound Transaction ID la gi, xay ra o muc nao?',options:['XID 64 bit wraparound o 10^18','XID 32 bit wraparound o 2 ty transaction, du lieu cu co the bi coi la tuong lai','XID khong bao gi wraparound','Chi wraparound khi bang rong'],answer:1,explain:'PostgreSQL XID la 32 bit, wraparound o 2 ty. Phai freeze tuple cu truoc ngauong de tranh so sanh xmin/xmax bi dao.'},
+    {q:'Tai sao transaction dai la ket thu cua VACUUM?',options:['Lam cham query doc','Giu oldest xid cao, dead tuple khong the xoa, bang phinh','Chi anh huong index','Khong anh huong gi'],answer:1,explain:'Transaction dai giu snapshot cu, oldest xid khong tien, VACUUM khong the xoa dead tuple co xmax >= oldest xid, dan den bang phinh.'}
+  ],
+  related: ['db-002','db-007','db-032'],
+  tags: ['mvcc','vacuum','wraparound','xid','snapshot','postgresql']
+},
+{
+  id: 'lesson-db-035', track: 'db', order: 35,
+  title: 'WAL, backup, PITR va replication failover: mo phong ghi log truoc va phuc hoi',
+  level: 'senior', minutes: 35,
+  goals: [
+    'Giai thich WAL (Write-Ahead Log): ghi log truoc khi thay doi du lieu',
+    'Hieu PITR (Point-in-Time Recovery): phuc hoi du lieu den mot thoi diem quy dinh',
+    'Biet luong backup co ban: base backup + WAL archive, restore',
+    'Mo phong WAL replay den recoveryTargetTime bang Java'
+  ],
+  body: `**Tom tat:** PostgreSQL dung WAL (Write-Ahead Log): moi thay doi du lieu duoc ghi vao log truoc khi ghi vao trang heap/index. Khi crash, database replay WAL tu checkpoint cuoi cung de khoi phuc trang thai nhat quan. Base backup la ban sao binh thuong cua du lieu, hop voi WAL archive sau ban backup de phuc hoi den thoi diem tu chon (PITR). Replication gui WAL tu primary sang standby, standby replay WAL de giu du lieu dong bo; failover chuyen ung dung sang standby khi primary chet.
+
+### WAL: ghi log truoc khi ghi du lieu
+PostgreSQL tuan thu nguyen tac WAL: truoc khi thay doi trang heap hoac index, phai ghi mo ta thay doi vao WAL va flush len dia. Trang du lieu co the ghi cham hon (dem trong bo nho), nhung WAL phai ghi truoc. Khi crash:
+1. Khoi phuc du lieu tu checkpoint cuoi cung.
+2. Replay cac ban ghi WAL sau checkpoint de dua du lieu ve trang thai truoc crash.
+
+Moi ban ghi WAL co LSN (Log Sequence Number) tang dan. Checkpoint dinh ky ghi trang thai stable len dia va tran WAL tang vo han.
+
+### Base backup va PITR
+Base backup la ban sao file du lieu tai thoi diem T0 (dung pg_basebackup hoac cp files trong khi bang van chay, hop WAL de nhat quan). Sau base backup, archive WAL lien tuc. De phuc hoi den thoi diem T1 (T0 < T1 < bay gio):
+1. Khoi phuc base backup.
+2. Tao {{recovery.signal}} va dat {{recovery_target_time}} = T1.
+3. PostgreSQL replay WAL tu T0 den T1, dung lai o T1.
+4. Co so du lieu san sang doc/ghi tai trang thai thoi diem T1.
+
+PITR co ich khi nham xoa bang hoac chay cau lenh sai: chi can phuc hoi den thoi diem ngay truoc su co.
+
+### Replication va failover
+Primary gui WAL sang standby qua streaming replication. Standby replay WAL de cap nhat du lieu, co the doc (read replica). Khi primary chet:
+- **Failover khong khach quan**: standby duoc nang len primary, ung dung tro sang moi. Co the mat it it giao dich cuoi chua duoc gui.
+- **Failover co khach quan (synchronous replication)**: primary cho standby xac nhan nhan WAL truoc khi commit. Khong mat du lieu nhung chi phi cao hon.
+
+~~~flow
+title: Luong PITR: base backup + WAL archive den thoi diem muon phuc hoi
+dir: LR
+base[Base backup tai T0] -> wal[Archive WAL tu T0 den T1]
+wal -> target{Dung lai tai recovery_target_time = T1}
+target -> db[Co so du lieu trang thai tai T1]
+~~~
+
+### Co che tung buoc cua bai tap mo phong
+1. {{WalSim.append(lsn, timestamp, op, table, key, value)}}: them ban ghi WAL (LSN tang dan, timestamp milli giay).
+2. {{WalSim.replayToTime(table, recoveryTargetTime)}}: replay cac ban ghi WAL cua bang co timestamp <= recoveryTargetTime, tra ve Map<Integer,Integer> trang thai cuoi cung. INSERT/UPDATE dat key=value, DELETE xoa key.
+3. {{WalSim.lastLsn()}}: tra ve LSN lon nhat.
+
+### Vi doi thuc
+He thong ngan hang chay tren PostgreSQL. Sau khi chay sai cau lenh DELETE xoa bang accounts luc 14:30, DBA khoi phuc base backup tu 02:00 va PITR den 14:29 (ngay truoc su co). Du lieu mat it nhat 30 phut thay tu tu ban backup hom qua. Replication standby o phong du lieu khac nhan WAL lien tuc; khi primary phong chinh chay, failover sang standby trong 60 giay, ung dung tro sang DB moi.
+
+### Loi hay gap tren production
+1. **Chi backup file du lieu ma khong archive WAL.** Trieu chung: khong the PITR, chi khoi phuc duoc den thoi diem backup cuoi. Cach sua: bat archive_mode, chi dinh archive_command sao WAL den luu tro an toan.
+2. **recovery_target_time sai múi gio.** Trieu chung: khoi phuc sai thoi diem. Cach sua: dung UTC cho tat ca recovery_target_time, kiem tra múi gio server.
+3. **Standby bi mat ket noi WAL lau, WAL tren primary bi xoa truoc khi standby nhan.** Trieu chung: standby phai rebuild tu base backup moi. Cach sua: tang wal_keep_size hoac dung replication slot.
+4. **Failover sang standby ma ung dung van ket noi primary cu (split brain).** Trieu chung: hai primary ghi song song, du lieu mau thuan. Cach sua: dung connection pooler hoac VIP, fencing primary cu truoc khi failover.
+
+### Pitfall production
+PITR chi khoi phuc duoc den thoi diem co WAL archive. Neu WAL bi xoa hoac archive_command that bai, khong the PITR den thoi diem do. Replication khong the thay backup: neu lenh DROP TABLE duoc replicate sang standby, standby cung mat bang. Luon giu ban backup doc lap ngoai ngoai.
+
+> Senior tip: kiem tra restore dinh ky (it nhat thang mot lan): lay base backup + WAL, phuc hoi tren staging, chay kiem tra du lieu. Backup chua thu restore khong duoc goi la backup.
+
+### Lien he phong van
+- **"WAL la gi, tai sao phai ghi log truoc du lieu?"** -> Ghi mo ta thay doi vao WAL truoc khi ghi trang heap/index, dam bao crash recovery replay duoc WAL ve trang thai nhat quan.
+- **"PITR la gi, can gi de lam PITR?"** -> Phuc hoi du lieu den thoi diem tu chon. Can base backup + WAL archive tu thoi diem backup den thoi diem muon phuc hoi, dat recovery_target_time.
+- **"Replication va backup khac nhau o dau?"** -> Replication sao chep du lieu gan real-time sang standby, bao ve khi primary chet; backup la ban sao tai thoi diem co dinh, bao ve khi lenh sai xoa du lieu. Replication khong the thay backup.
+- **"Khi failover sang standby, lam gi de tranh split brain?"** -> Ngung primary cu (fencing), ung dung tro sang standby moi, khong de hai node gi cung luc.
+`,
+  exercises: [{
+    title: 'WalSim: WAL append, replay den thoi diem, PITR',
+    prompt: `Cai {{WalSim}} mo phong WAL cua PostgreSQL (khong thread, ket qua xac dinh).
+ - Moi ban ghi WAL: {lsn, timestamp, op, table, key, value}.
+ - {{append(lsn, timestamp, op, table, key, value)}}: them ban ghi WAL vao cuoi (lsn tang dan).
+ - {{replayToTime(table, recoveryTargetTime)}}: replay cac ban ghi WAL cua {{table}} co timestamp <= recoveryTargetTime, tra Map<Integer,Integer> (key -> gia tri). INSERT/UPDATE dat key=value, DELETE xoa key. Dung TreeMap de sap xep theo key.
+ - {{lastLsn()}}: tra lsn lon nhat, hoac 0 neu chua co ban ghi nao.
+ Chi dung JDK thuan, khong thread. Ket qua xac dinh.`,
+    starter: `import java.util.*;
+
+class WalRecord {
+    long lsn;
+    long timestamp;
+    String op;
+    String table;
+    int key;
+    int value;
+    WalRecord(long lsn, long timestamp, String op, String table, int key, int value) {
+        this.lsn = lsn;
+        this.timestamp = timestamp;
+        this.op = op;
+        this.table = table;
+        this.key = key;
+        this.value = value;
+    }
+}
+
+class WalSim {
+    private final List<WalRecord> records = new ArrayList<>();
+
+    void append(long lsn, long timestamp, String op, String table, int key, int value) { throw new UnsupportedOperationException("TODO"); }
+    Map<Integer, Integer> replayToTime(String table, long recoveryTargetTime) { throw new UnsupportedOperationException("TODO"); }
+    long lastLsn() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p=0,t=0;
+  static void c(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+  static void eq(Object a,Object b){if(!java.util.Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+  public static void main(String[]z){
+    WalSim w=new WalSim();
+    w.append(1,1000,"INSERT","accounts",1,100);
+    w.append(2,2000,"UPDATE","accounts",1,200);
+    w.append(3,3000,"INSERT","accounts",2,300);
+    c("last lsn",()->{eq(3L,w.lastLsn());});
+    c("replay den truoc update",()->{
+      Map<Integer,Integer> s=w.replayToTime("accounts",1500);
+      eq(100,s.get(1));
+      eq(null,s.get(2));
+    });
+    c("replay den sau update",()->{
+      Map<Integer,Integer> s=w.replayToTime("accounts",2500);
+      eq(200,s.get(1));
+      eq(null,s.get(2));
+    });
+    c("replay den cuoi cung",()->{
+      Map<Integer,Integer> s=w.replayToTime("accounts",4000);
+      eq(200,s.get(1));
+      eq(300,s.get(2));
+    });
+    c("replay bang khac bo qua",()->{
+      w.append(4,5000,"INSERT","orders",10,1000);
+      Map<Integer,Integer> s=w.replayToTime("orders",6000);
+      eq(1000,s.get(10));
+      Map<Integer,Integer> a=w.replayToTime("accounts",6000);
+      eq(null,a.get(10));
+    });
+    c("delete trong wal",()->{
+      WalSim w2=new WalSim();
+      w2.append(1,1000,"INSERT","t",1,50);
+      w2.append(2,2000,"DELETE","t",1,0);
+      Map<Integer,Integer> s=w2.replayToTime("t",1500);
+      eq(50,s.get(1));
+      Map<Integer,Integer> s2=w2.replayToTime("t",2500);
+      eq(null,s2.get(1));
+    });
+    c("empty wal",()->{
+      WalSim w3=new WalSim();
+      eq(0L,w3.lastLsn());
+      eq(0,w3.replayToTime("t",1000).size());
+    });
+    System.out.println("RESULT "+p+"/"+t);
+  }
+}`,
+    reference: `import java.util.*;
+
+class WalRecord {
+    long lsn;
+    long timestamp;
+    String op;
+    String table;
+    int key;
+    int value;
+    WalRecord(long lsn, long timestamp, String op, String table, int key, int value) {
+        this.lsn = lsn;
+        this.timestamp = timestamp;
+        this.op = op;
+        this.table = table;
+        this.key = key;
+        this.value = value;
+    }
+}
+
+class WalSim {
+    private final List<WalRecord> records = new ArrayList<>();
+
+    void append(long lsn, long timestamp, String op, String table, int key, int value) {
+        records.add(new WalRecord(lsn, timestamp, op, table, key, value));
+    }
+
+    Map<Integer, Integer> replayToTime(String table, long recoveryTargetTime) {
+        Map<Integer, Integer> state = new TreeMap<>();
+        for (WalRecord r : records) {
+            if (!r.table.equals(table)) continue;
+            if (r.timestamp > recoveryTargetTime) break;
+            if (r.op.equals("INSERT") || r.op.equals("UPDATE")) {
+                state.put(r.key, r.value);
+            } else if (r.op.equals("DELETE")) {
+                state.remove(r.key);
+            }
+        }
+        return state;
+    }
+
+    long lastLsn() {
+        if (records.isEmpty()) return 0;
+        return records.get(records.size() - 1).lsn;
+    }
+}`,
+    hints: [
+        'append: them record vao cuoi danh sach, lsn tu caller cung cap va tang dan.',
+        'replayToTime: chi xu ly record cung ten table, timestamp <= recoveryTargetTime, dung vung khi timestamp qua muc tieu (vi WAL sap xep theo thoi gian).',
+        'INSERT/UPDATE: state.put(key,value); DELETE: state.remove(key). Dung TreeMap de sap xep theo key.',
+        'lastLsn: tra record cuoi cung co lsn lon nhat, hoac 0 neu danh sach rong.'
+    ],
+    explain: `Bai tap mo phong WAL PostgreSQL: append them ban ghi WAL voi LSN va timestamp, replayToTime dung lai tai recoveryTargetTime (PITR), lastLsn tra ve vi tri WAL cuoi. Ket qua xac dinh vi ban ghi da duoc sap xep theo LSN/thoi gian.`
+  }],
+  check: [
+    {q:'WAL (Write-Ahead Log) trong PostgreSQL la gi?',options:['Log chi cac cau SELECT','Ghi mo ta thay doi du lieu vao log truoc khi ghi trang du lieu, dam bao crash recovery','Chua luu tru backup','Giong redo log cua MySQL ma khong can flush'],answer:1,explain:'WAL ghi mo ta thay doi truoc khi ghi trang du lieu, khi crash replay WAL tu checkpoint cuoi de khoi phuc trang thai nhat quan.'},
+    {q:'PITR can gi de phuc hoi den thoi diem T1?',options:['Chi can base backup tai T1','Base backup tai T0 + WAL archive tu T0 den T1, dat recovery_target_time=T1','Chi can WAL archive','Chi can replication slot'],answer:1,explain:'PITR can base backup tai thoi diem bat dau va WAL archive tu thoi diem do den thoi diem muon phuc hoi.'},
+    {q:'Streaming replication lam gi?',options:['Sao chep WAL tu primary sang standby, standby replay de cap nhat du lieu','Sao chep file du lieu qua FTP','Sao luu du lieu len Amazon S3','Giam tat database khi primary chet'],answer:1,explain:'Primary gui WAL sang standby, standby replay WAL de cap nhat du lieu, co the doc (read replica).'},
+    {q:'Failover vs backup khac nhau o dau?',options:['Khong khac','Failover chuyen sang standby khi primary chet (dong thoi gian thuc), backup la ban sao thoi diem co dinh (bao ve khi lenh sai xoa du lieu)','Backup nhanh hon failover','Failover can WAL, backup khong can'],answer:1,explain:'Replication/failover khong thay the backup: lenh DROP TABLE duoc replicate sang standby cung mat bang.'}
+  ],
+  related: ['db-010','db-014'],
+  tags: ['wal','pitr','backup','replication','failover','crash-recovery','postgresql']
 }
 );
