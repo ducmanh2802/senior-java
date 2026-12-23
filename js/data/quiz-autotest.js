@@ -2297,5 +2297,335 @@ page.getByRole(AriaRole.BUTTON,
 ### Vì sao các phương án còn lại sai
   - **Chia sẻ state**: Gây coupling và flaky.
   - **Bỏ assertion**: Mất ý nghĩa test.`
+},
+{
+  id: 'qz-autotest-091',
+  topic: 'autotest',
+  q: 'Trang hiển thị bảng khách hàng; mỗi hàng có cùng nút "Sửa" (class btn-edit). Bạn cần click nút "Sửa" của hàng chứa mã "KH-1001". Cách định vị bền vững nhất trong Playwright for Java là gì?',
+  options: [
+    '{{page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Sửa")).click();}}',
+    '{{page.locator("tr:has-text(\'KH-1001\')").getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Sửa")).click();}}',
+    '{{page.locator("button.btn-edit").click();}}',
+    '{{page.locator("//html/body/table/tbody/tr[3]/td[5]/button").click();}}'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dùng scoped locator (gom phạm vi): định vị hàng chứa mã rồi chọn nút "Sửa" trong chính hàng đó; tránh click nhầm nút của hàng khác và tránh locator dễ gãy (CSS class, XPath tuyệt đối).
+
+**Giải thích từng bước:**
+- **Scoped locator (lọc trong phạm vi) là gì:** Kết hai lần gọi locator(); lần đầu trả về nhóm phần tử (mỗi hàng trong bảng), lần tiếp theo tìm trong nhóm đó. Playwright tìm lazy (không query ngay) và tự chờ (auto-wait) tại mỗi bước.
+- **Vì sao cần:** Trang có nhiều nút cùng tên "Sửa"; nếu không gom phạm vi, click sẽ lại nút đầu tiên tìm được -> sửa nhầm khách hàng.
+- **Ví dụ (Java):**
+~~~java
+page.locator("tr:has-text('KH-1001')")
+    .getByRole(AriaRole.BUTTON,
+        new Page.GetByRoleOptions().setName("Sửa"))
+    .click();
+~~~
+- **Lỗi hay gặp:** Dùng CSS class (.btn-edit) do framework UI sinh ra có thể đổi khi nâng cấp thư viện; copy XPath tuyệt đối từ DevTools gãy ngay khi thêm cột hay đổi thứ tự thành phần.
+
+> Senior tip: Ưu tiên role + text trong phạm vi cụ thể (tr, card). Nếu bảng không có text ổn định, đề nghị team thêm data-testid trên nút và dùng getByTestId trong phạm vi hàng.
+
+### Vì sao các phương án còn lại sai
+- **getByRole("Sửa") toàn trang**: Click nút đầu tiên tìm được, không kiểm soát hàng KH-1001.
+- **locator("button.btn-edit")**: Class CSS là chi tiết triển khai, dễ đổi; nữa chỉ khớp phần tử đầu nếu không lọc thêm.
+- **XPath tuyệt đối từ /html/body**: Gắn chặt cấu trúc; thêm cột hay đổi thứ tự thành phần là test gãy.`
+},
+{
+  id: 'qz-autotest-092',
+  topic: 'autotest',
+  q: 'Sau bấm "Lưu", toast thông báo hiện rồi biến mất. Test cần chờ cho biến mất trước khi assert kết quả. Trong Selenium 4, điều chờ nào đúng?',
+  options: [
+    '{{implicitlyWait (chờ ngầm) - chỉ chờ phần tử xuất hiện}}',
+    '{{presenceOfElementLocated(By.id("toast")) - chờ có trong DOM; phần tử ẩn vẫn trong DOM, test pass quá sớm, sai ý}}',
+    '{{visibilityOfElementLocated(By.id("toast")) - chờ đến khi hiển thị, ngược ý muốn}}',
+    '{{invisibilityOfElementLocated(By.id("toast")) - chờ đến khi không hiển thị hoặc đã tách khỏi DOM}}'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Dùng invisibilityOfElementLocated: chờ đến khi toast không còn hiển thị hoặc đã tách khỏi DOM, sau đó mới assert kết quả.
+
+**Giải thích từng bước:**
+- **Implicit wait (chờ ngầm) là gì:** Khai báo một lần qua {{driver.manage().timeouts().implicitlyWait(...)}} và áp dụng cho mọi lệnh {{findElement}}; nó chỉ chờ phần tử xuất hiện trong DOM, không biết khái niệm "biến mất".
+- **presenceOfElementLocated:** Chờ phần tử có trong DOM. Nếu toast được ẩn đi (display: none) nhưng vẫn ở trong DOM, điều kiện này đã thỏa ngay lập tức khi gọi -> test pass quá sớm, sai ý cần chờ.
+- **visibilityOfElementLocated:** Dùng để chờ đến khi phần tử hiển thị, là hướng ngược với yêu cầu chờ biến mất.
+- **invisibilityOfElementLocated (Java):**
+~~~java
+WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("toast")));
+// sau đó assert kết quả
+~~~
+- **Lỗi hay gặp:** Dùng {{Thread.sleep(2000)}} (chờ cứng) hoặc chờ presence khi cần chờ biến mất; test oan bị fail khi máy CI chậm hơn mong đợi.
+
+> Senior tip: Chọn điều chờ phù hợp với yêu cầu: clickable (nút), visible (đọc/điền), presence (cần ở trong DOM), invisibility (cần ẩn hoặc mất). Tránh trộn {{implicitlyWait}} với {{WebDriverWait}} vì thời gian chờ có thể cộng dồn và khó dự đoán.
+
+### Vì sao các phương án còn lại sai
+- **implicitlyWait:** Chỉ chờ xuất hiện, không thể phân biệt "đã ẩn khỏi màn hình".
+- **presenceOfElementLocated:** Phần tử ẩn vẫn ở trong DOM => điều kiện đã thỏa, test không đúng được.
+- **visibilityOfElementLocated:** Dùng cho đến khi hiển thị, ngược yêu cầu cần chờ biến mất.`
+},
+{
+  id: 'qz-autotest-093',
+  topic: 'autotest',
+  q: 'Thiết kế Page Object Model (POM), method login() của LoginPage sau khi đăng nhập thành công nên trả về gì?',
+  options: [
+    '{{DashboardPage - trang đích, đóng gói luồng "đăng nhập rồi ở trang chủ"}}',
+    '{{void - test tự theo dõi trang hiện tại}}',
+    '{{WebDriver - trả về driver không mang ý nghĩa nghiệp vụ}}',
+    '{{boolean - chỉ biết thành công/thất bại, không biết đang ở trang nào}}'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Trả về DashboardPage (trang đích) để đóng gói luồng "đăng nhập xong ở trang chủ"; test viết gọn như câu chuyện, giảm trùng lặp khởi tạo trang đích.
+
+**Giải thích từng bước:**
+- **Page Object Model (POM) là gì:** Mẫu thiết kế tách locator và thao tác trang vào class riêng; test dùng class này thay vì viết locator rải khắp.
+- **Phương thức trả về trang đích:** Sau khi đăng nhập thành công, ứng dụng chuyển sang DashboardPage; method login() khởi tạo và trả về DashboardPage, test viết: {{new LoginPage(driver).login(u, p).taoDonHang(...)}}.
+- **Ví dụ (Java):**
+~~~java
+public class LoginPage {
+    private final WebDriver driver;
+    public LoginPage(WebDriver driver) {
+        this.driver = driver;
+        PageFactory.initElements(driver, this);
+    }
+    public DashboardPage login(String u, String p) {
+        username.sendKeys(u);
+        password.sendKeys(p);
+        loginBtn.click();
+        return new DashboardPage(driver);
+    }
+}
+~~~
+- **Lỗi hay gặp:** Dùng {{void}} buộc test phải viết {{new DashboardPage(driver)}} thủ công sau mỗi lần đăng nhập, trùng lặp và dễ quên {{PageFactory.initElements}}.
+
+> Senior tip: Chỉ trả về trang đích nếu luồng chắc chắn (đăng nhập thành công -> dashboard). Nếu có thể thất bại (sai mật khẩu ở lại trang login), hãy trả về {{LoginPage}} hoặc dùng kết quả kiểm tra rõ ràng.
+
+### Vì sao các phương án còn lại sai
+- **void:** Test phải quản lý trang đích tay, dễ bị sai sót và trùng lặp code.
+- **WebDriver:** Trả về driver không mang thông tin nghiệp vụ, test vẫn phải khởi tạo trang đích tự thân.
+- **boolean:** Chỉ biết có thành công hay không, không biết đang ở trang nào để thực hiện bước kế tiếp.`
+},
+{
+  id: 'qz-autotest-094',
+  topic: 'autotest',
+  q: 'Có 20 test gọi cùng API, đều cần baseURL, header Content-Type: application/json và auth token. Cách giảm trùng lặp nhất trong RestAssured là gì?',
+  options: [
+    '{{Viết lại toàn bộ given()... trong mỗi test}}',
+    '{{Gán RestAssured.baseURI trong @BeforeEach (chỉ xử lý URL; header/token còn phải viết lại, biến static toàn cục không an toàn khi chạy song song)}}',
+    '{{Xây dựng RequestSpecification một lần qua new RequestSpecBuilder().setBaseUri(...).addHeader(...).build(), rồi given().spec(spec) trong mỗi test}}',
+    '{{Tạo một class RestAssured riêng chứa mọi thứ (không có class như vậy trong thư viện)}}'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Xây dựng RequestSpecification một lần để gom cấu hình chuẩn (baseURL, header, auth), mỗi test chỉ dùng {{given().spec(spec)}} và phần riêng (endpoint, body, assert).
+
+**Giải thích từng bước:**
+- **RequestSpecification là gì:** Đối tượng chứa cấu hình yêu cầu HTTP được dùng lại (URL cơ sở, header mặc định, auth, query param).
+- **RequestSpecBuilder:** Dùng để xây dựng RequestSpecification dễ đọc, sau đó {{build()}}.
+- **Ví dụ (Java):**
+~~~java
+RequestSpecification spec = new RequestSpecBuilder()
+    .setBaseUri("https://api.example.com")
+    .addHeader("Content-Type", "application/json")
+    .addHeader("Authorization", "Bearer " + token)
+    .build();
+
+given().spec(spec)
+    .when().post("/orders")
+    .then().statusCode(201);
+~~~
+- RestAssured cũng có {{ResponseSpecification}} để chuẩn hóa assert (statusCode, contentType).
+- **Lỗi hay gặp:** Gán {{RestAssured.baseURI}} static trong {{@BeforeEach}} chỉ giải quyết URL, còn header/token lại phải viết lại; khi chạy song song, biến static toàn cục dễ bị ghi đè lẫn nhau.
+
+> Senior tip: Gom spec theo môi trường (dev/staging/prod) và nạp từ biến môi trường; token lấy từ setup một lần, không hard-code.
+
+### Vì sao các phương án còn lại sai
+- **Viết lại mỗi test:** Trùng lặp code, đổi baseURL thì phải sửa nhiều chỗ.
+- **@BeforeEach baseURI:** Không bao gồm header/token; static toàn cục không an toàn song song.
+- **Class RestAssured riêng:** Không tồn tại trong thư viện.`
+},
+{
+  id: 'qz-autotest-095',
+  topic: 'autotest',
+  multi: true,
+  q: 'Bật chạy test JUnit 5 song song trên nhiều luồng. Practice nào bắt buộc để tránh fail ngẫu nhiên? (Chọn 2)',
+  options: [
+    '{{Mỗi test tự sinh dữ liệu duy nhất (email có UUID/dấu thời gian) và dọn dẹp dữ liệu sau xong}}',
+    '{{Lưu ID user vào biến static để mọi test dùng chung (nhanh hơn)}}',
+    '{{Tránh trạng thái dùng chung (static field, DB/file cố định) hoặc khóa tài nguyên khi bắt buộc dùng chung}}',
+    '{{Chạy tất cả test trên cùng một transaction DB}}'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Chạy song song an toàn yêu cầu mỗi test tự quản lý dữ liệu và không chạm đến trạng thái dùng chung; ngược lại là nguồn flaky.
+
+**Giải thích từng bước:**
+- **Chạy song song (parallel execution):** Nhiều test chạy cùng lúc trên các luồng khác (JUnit 5 cấu hình {{junit.jupiter.execution.parallel.enabled = true}}).
+- **Vì sao cần dữ liệu duy nhất:** Hai test cùng tạo user email "a@example.com" => test sau bị lỗi khóa duy nhất/unique constraint.
+- **Vì sao tránh trạng thái dùng chung:** Biến static, DB chung, file output cùng tên bị nhiều luồng ghi đè => kết quả phụ thuộc thứ tự chạy.
+- **Ví dụ (Java):**
+~~~java
+String email = "user-" + UUID.randomUUID() + "@example.com";
+// test tự xóa user sau khi xong (@AfterEach hoặc try-with-resources)
+~~~
+- **Lỗi hay gặp:** Ép thứ tự chạy (@Order) hoặc retry vô hạn chỉ che giấu lỗi; khi chạy song song lỗi bùng nổ khó chẩn đoán.
+
+> Senior tip: Nếu bắt buộc dùng tài nguyên cố định (một port, một file), dùng {{ResourceLock}} hoặc {{Execution(SAME_THREAD)}} cho các test đó; phần còn lại chạy song song thoải mái.
+
+### Vì sao các phương án còn lại sai
+- **Biến static ID dùng chung:** Nhiều test ghi đè/lấy nhầm ID => assertion sai.
+- **Cùng transaction DB:** Transaction thuộc một kết nối/một luồng, không chia sẻ được giữa các test chạy song song; nếu dùng chung kết nối sẽ xung đột.`
+},
+{
+  id: 'qz-autotest-096',
+  topic: 'autotest',
+  q: 'Test tạo user bằng email ngẫu nhiên đôi khi pass đôi khi fail do email đã tồn tại trong cơ sở dữ liệu. Cách khắc phục gốc là gì?',
+  options: [
+    '{{Chen Thread.sleep trước khi tạo user (không giải quyết được việc trùng dữ liệu)}}',
+    '{{Sinh email cố định + duy nhất mỗi lần chạy (ví dụ user-20261223-abc123@example.com), không dùng random không kiểm soát; dọn dẹp sau test}}',
+    '{{Chỉ chạy vào lúc đêm (không thực tế)}}',
+    '{{Bỏ assertion kiểm tra email (che giấu lỗi)}}'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Email ngẫu nhiên có thể trùng một email đã có trong DB => test đôi khi pass, đôi khi fail. Cách gốc là sinh dữ liệu cố định, duy nhất mỗi lần chạy và dọn dẹp sau test.
+
+**Giải thích từng bước:**
+- **Test flaky (bất ổn định) là gì:** Test cùng bộ code nhưng kết quả không xác định, do thời gian, dữ liệu hoặc trường hợp may ra.
+- **Email ngẫu nhiên không kiểm soát:** Có thể trùng email của một user đã tạo trong lần chạy trước => request POST bị lỗi 409/400, test fail oan.
+- **Cách dùng:** Sinh email gồm tiền tố + mã duy nhất (UUID hoặc dấu thời gian), ví dụ {{user-20261223-abc123@example.com}}; sau test xong xóa dữ liệu đã tạo.
+- **Ví dụ (Java):**
+~~~java
+String email = "user-" + UUID.randomUUID() + "@example.com";
+~~~
+- **Lỗi hay gặp:** Chen {{Thread.sleep}} không giải quyết việc trùng dữ liệu; bỏ assertion thì test mất nghĩa.
+
+> Senior tip: Dùng dữ liệu dự đoán được (deterministic) và duy nhất mỗi lần chạy; nếu cần dùng cùng một dữ liệu, khởi tạo trong test như hàm {{@BeforeEach}} và xóa trong {{@AfterEach}}.
+
+### Vì sao các phương án còn lại sai
+- **Thread.sleep:** Chờ cứng, không liên quan đến trùng email.
+- **Chỉ chạy vào lúc đêm:** Không thực tế và không giải quyết gốc nguyên nhân.
+- **Bỏ assertion:** Che giấu lỗi, phản tác dụng.`
+},
+{
+  id: 'qz-autotest-097',
+  topic: 'autotest',
+  multi: true,
+  q: 'Báo cáo Allure có tính năng nào giúp phát hiện test "hay fail thỉnh thoảng" qua nhiều lần build và hiểu môi trường khi fail? (Chọn 2)',
+  options: [
+    '{{@Retry là annotation built-in của Allure để đánh dấu flaky}}',
+    '{{environment.properties ghi lại trình duyệt, phiên bản, URL môi trường, JDK để so sánh khi fail}}',
+    '{{Allure chỉ hiển thị build mới nhất và xóa lịch sử}}',
+    '{{Biểu đồ lịch sử (history/trend) cho từng test qua nhiều lần build, thấy test nào hay fail thỉnh thoảng}}'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** environment.properties ghi thông tin môi trường để so sánh; biểu đồ lịch sử thống kê kết quả qua các build để bắt test flaky.
+
+**Giải thích từng bước:**
+- **environment.properties là gì:** File cấu hình Allure (trình duyệt, phiên bản, môi trường, URL) hiển thị trên báo cáo, giúp biết fail do môi trường hay do code.
+- **Ví dụ file:**
+~~~text
+browser=Chrome
+browser.version=120
+environment=staging
+url=https://staging.example.com
+~~~
+- **Biểu đồ lịch sử (trend/history):** Allure lưu kết quả từng build; biểu đồ thống kê tỷ lệ pass/fail theo thời gian, từ đó phát hiện test hay fail thỉnh thoảng.
+- **Lỗi hay gặp:** Chưa cấu hình thư mục {{allure.results}} / không lưu {{allure.results}} làm artifact CI => mất lịch sử. Hoặc đánh mọi test flaky là "vừa qua" không sửa.
+
+> Senior tip: Lưu {{allure.results}} từ mọi job CI làm artifact, gộp rồi sinh báo cáo; theo dõi hàng tuần, test flaky trên 5% cần sửa ưu tiên cao.
+
+### Vì sao các phương án còn lại sai
+- **@Retry của Allure:** Không có annotation này; retry cấu hình ở JUnit 5 / surefire.
+- **Chỉ hiển thị build mới nhất:** Allure giữ nhiều lần build nếu bạn không xóa thư mục kết quả cũ.`
+},
+{
+  id: 'qz-autotest-098',
+  topic: 'autotest',
+  q: 'Chạy test dùng Testcontainers (CSDL trong container) trên GitLab CI / GitHub Actions. Điều kiện bắt buộc là gì?',
+  options: [
+    '{{Chỉ thêm dependency Testcontainers vào pom.xml là đủ}}',
+    '{{Testcontainers tự cài đặt Docker trên CI}}',
+    '{{Chỉ chạy được khi có màn hình (headed)}}',
+    '{{CI runner phải có Docker (gắn /var/run/docker.sock hoặc dùng Docker-in-Docker) để Testcontainers khởi động container CSDL}}'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Testcontainers điều khiển Docker API để khởi động container, nên môi trường CI phải cung cấp Docker.
+
+**Giải thích từng bước:**
+- **Testcontainers là gì:** Thư viện Java khởi động container Docker (PostgreSQL, Kafka, Redis...) cho integration test, rồi dọn dẹp sau xong.
+- **Docker-in-Docker / socket:** Container test gọi Docker API của máy chủ; runner CI cần Docker daemon (gắn socket hoặc chạy Docker-in-Docker).
+- **Ví dụ (GitLab CI):**
+~~~yaml
+services:
+  - docker:dind
+variables:
+  DOCKER_HOST: tcp://docker:2375
+~~~
+- **Lỗi hay gặp:** Quên biến {{DOCKER_HOST}} hoặc không gắn socket => Testcontainers lỗi kết nối Docker; chạy được local vì máy bạn có Docker Desktop.
+
+> Senior tip: Trên GitHub Actions dùng action setup-buildx/docker-build-push hoặc container job có Docker; tránh chạy Testcontainers ở job không có Docker.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ dependency pom.xml:** Thư viện chỉ là client Docker; không có Docker thì không khởi động được container.
+- **Tự cài đặt Docker:** Testcontainers không cài đặt Docker cho bạn.
+- **Màn hình:** Testcontainers không cần giao diện.`
+},
+{
+  id: 'qz-autotest-099',
+  topic: 'autotest',
+  q: 'Chia test thành nhiều shard chạy song song trên CI, mỗi shard sinh thư mục allure-results riêng. Trước khi sinh báo cáo Allure tổng hợp cần làm gì?',
+  options: [
+    '{{Chỉ mở thư mục allure-results của shard cuối (bỏ sót kết quả các shard khác)}}',
+    '{{Gộp (merge) toàn bộ thư mục allure-results từ các shard vào một thư mục, rồi sinh báo cáo từ thư mục gộp}}',
+    '{{Xóa toàn bộ, chỉ báo cáo shard đầu}}',
+    '{{Chạy lại tất cả test trên một máy để có một thư mục}}'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Mỗi shard ghi kết quả vào thư mục riêng; báo cáo Allure cần đọc toàn bộ kết quả từ mọi shard để phản ánh đúng suite.
+
+**Giải thích từng bước:**
+- **Shard (chia mảnh):** Chia suite thành mảnh không trùng nhau, mỗi máy CI chạy một mảnh để giảm thời gian.
+- **allure-results:** Thư mục chứa file JSON kết quả từng test; Allure đọc thư mục này để sinh HTML.
+- **Gộp:** Copy hoặc nối tất cả file JSON từ các shard vào một thư mục chung, rồi chạy {{allure serve}} / {{allure generate}} trên thư mục đó.
+- **Lỗi hay gặp:** Chỉ gửi một shard => báo cáo thiếu phần lớn test, đội tưởng test pass thực ra chưa chạy.
+
+> Senior tip: Lưu mọi {{allure.results}} làm artifact CI, job cuối gộp và publish báo cáo; kèm upload artifact riêng khi fail để debug.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ shard cuối:** Báo cáo không đầy đủ.
+- **Xóa/chỉ shard đầu:** Mất kết quả.
+- **Chạy lại một máy:** Mất lợi ích song song, chậm.`
+},
+{
+  id: 'qz-autotest-100',
+  topic: 'autotest',
+  multi: true,
+  q: 'Gọi API đặt hàng, phản hồi có header Set-Cookie chứa session id. Cách lấy và dùng lại cookie cho request kế tiếp trong RestAssured? (Chọn 2)',
+  options: [
+    '{{extract().cookie("SESSION") lấy giá trị cookie ra biến}}',
+    '{{given().cookie("SESSION", giaTri) gửi cookie trong request sau}}',
+    '{{Cookie chỉ có thể dùng bằng Apache HttpClient}}',
+    '{{Phải sao chép tay header Set-Cookie vào header Cookie của request sau}}'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** RestAssured trích xuất cookie bằng {{extract().cookie()}} và gửi cookie trong request kế tiếp bằng {{given().cookie()}}.
+
+**Giải thích từng bước:**
+- **Cookie (session) là gì:** Máy chủ gửi header Set-Cookie sau khi xác thực; client gửi lại header Cookie ở request sau để xác nhận người dùng.
+- **extract().cookie("SESSION"):** Đọc giá trị cookie từ phản hồi trước.
+- **given().cookie(...):** Đặt header Cookie cho request mới; RestAssured định dạng chuẩn.
+- **Ví dụ (Java):**
+~~~java
+String sessionId = given()
+    .when().post("/login")
+    .then().extract().cookie("SESSION");
+
+given().cookie("SESSION", sessionId)
+    .when().get("/orders")
+    .then().statusCode(200);
+~~~
+- **Lỗi hay gặp:** Lấy cookie nhưng quên gửi => nhận 401 Unauthorized; hoặc sao chép tay chuỗi Set-Cookie (chứa thuộc tính Path, Expires) vào header Cookie => định dạng sai.
+
+> Senior tip: Nếu session hết hạn giữa chừng, cần cơ chế refresh token; không hard-code session id trong code.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ Apache HttpClient:** RestAssured đã hỗ trợ cookie natively.
+- **Sao chép tay Set-Cookie:** header Set-Cookie chứa metadata (path, expires) không phải toàn bộ hợp lệ để đưa vào header Cookie; dễ sai và khó bảo trì.`
 }
 );
