@@ -11723,6 +11723,471 @@ Sửa gốc: (A) SUMMARIZED + audit SUCCESS + dấu vết publish trong MỘT tr
     ]
   },
   tags: ['ai', 'claude', 'llm', 'complaint', 'banking', 'spring-boot', 'kafka', 'postgresql', 'pii', 'redaction', 'idempotency', 'retry', 'timeout', 'prompt-caching', 'json-schema', 'audit', 'eval', 'token-cost', 'kill-switch']
+},
+  {
+  id: 'sdlc-013',
+  title: 'Đưa AI coding assistant vào team 25 dev ở ngân hàng: tăng 30% năng suất mà không làm sụp chất lượng và bảo mật',
+  level: 'lead',
+  domain: 'Ngân hàng / Engineering productivity',
+  context: `Bạn là **Lead Backend và Engineering Manager** của một ngân hàng số có khoảng 2,4 triệu khách hàng dùng app. Một đơn vị của bạn gồm **25 backend developer** chia 6 squad, Java 21, Spring Boot 3.2, PostgreSQL 16, Kafka, Kubernetes và GitLab cho CI (hệ thống pipeline tự động chạy build/test khi có mã). Mã nguồn và dữ liệu khách hàng chỉ được lưu ở hạ tầng trong ngân hàng; đưa dữ liệu ra ngoài là vi phạm quy định và có thể gây thiệt hại thật. CISO (trưởng bộ phận an toàn thông tin) và Pháp chế (Legal) phải duyệt mọi thay đổi ảnh hưởng dữ liệu.
+
+Vấn đề: 20/25 dev hiện dùng chatbot AI cá nhân (shadow AI — AI dùng mà công ty không phê duyệt, không kiểm soát) để gợi ý code, sửa lỗi hoặc giải thích lỗi. Ban lãnh đạo yêu cầu trong **2 quý** tăng **30% năng suất** bằng **AI coding assistant** (công cụ AI gắn trong IDE/helpdesk, đọc code và gợi ý/sửa code cho dev) để giải đúng bài toán: lead time (thời gian từ khi yêu cầu chốt đến khi code chạy production) trung vị 9,5 ngày, p90 18 ngày; PR (pull request — yêu cầu gộp mã thay đổi vào nhánh chính) trung vị 620 dòng, p90 2.400 dòng; thời gian phản hồi review đầu tiên trung bình 1,2 ngày; 42% PR phải review lại; tỷ lệ làm lại (rework) 22%; tỷ lệ bug lọt ra production (defect escape) 8%; tần suất triển khai 3,2 lần/tuần.
+
+Bạn phải: (1) làm rõ "năng suất" nghĩa là gì và đo bằng chỉ số nào; (2) thiết kế cách dùng AI an toàn (không lộ secret/dữ liệu khách hàng, có audit, có kiểm soát); (3) thí điểm có so sánh; (4) triển khai dần; (5) chịu trách nhiệm nếu có sự cố. Đừng đo bằng số dòng code, số PR hay số giờ gõ — những chỉ số đó dễ bị "làm cho đẹp" mà không làm việc tốt hơn. Đọc từng giai đoạn, tự viết câu trả lời trước khi xem đáp án.`,
+  stages: [
+    {
+      key: 'requirement',
+      title: 'Làm rõ "tăng 30% năng suất": chỉ số, baseline, ràng buộc và điều kiện dừng',
+      role: 'Bạn làm rõ với lãnh đạo, CISO, Pháp chế, QA lead và tech lead; chốt tiêu chí nghiệm thu (acceptance criteria — điều kiện để tính là đạt)',
+      story: `Lãnh đạo gửi email: "Trong 2 quý, tăng 30% năng suất bằng AI coding assistant. Đừng hỏi quá nhiều, làm đi." Buổi họp kéo dài 40 phút: COO (giám đốc vận hành) muốn thấy "team chạy nhanh hơn", CTO lo chi phí và rủi ro, CISO hỏi "khi nào dữ liệu của chúng ta rời khỏi tầm kiểm soát", QA lead hỏi "số bug lọt có tăng không", tech lead hỏi "AI viết code có pass test của ta không?". Bạn ghi lại: 20/25 dev đã dùng chatbot cá nhân, 6 người thú nhận từng dán nội dung nội bộ vào đó. Bạn đề nghị làm rõ 4 việc trước khi chọn bất kỳ công cụ nào: "năng suất" đo bằng gì, baseline là gì, ràng buộc bảo mật/tuân thủ là gì, và thế nào thì dừng.`,
+      artifacts: [
+        { name: 'leadership-request.txt', lang: 'text', content: `LỄNH ĐẠO -> NGÀNH HÀNG (email, 2026-03-02)
+"Trong 2 quý, tăng 30% năng suất bằng AI coding assistant. Team 25 dev đang chậm ở review và triển khai. Không cần báo cáo dài, cần kết quả."
+Trả lời yêu cầu của Engineering:
+1. Định nghĩa "năng suất" và chỉ số đo (có baseline).
+2. Ràng buộc bảo mật/tuân thủ; ai phê duyệt.
+3. Thí điểm 2 squad 4 tuần có nhóm so sánh.
+4. Điều kiện dừng/đại diện.` },
+        { name: 'baseline-dashboard.txt', lang: 'text', content: `Dashboard Engineering (4 tuần trước, 25 dev):
+- Lead time trung vị 9,5 ngày; p90 18 ngày (ticket chốt -> production)
+- PR: median 620 dòng thay đổi; p90 2.400; 42% có >=2 vòng review
+- Review đầu tiên: trung vị 1,2 ngày
+- Rework sau merge: 22% thay đổi phải sửa/bản mới trong 14 ngày
+- Bug lọt production: 8% thay đổi (audit 1 tháng)
+- Triển khai: 3,2 lần/tuần; 1 squad chậm hơn hẳn ở service thanh toán
+- Chi phí AI hiện tại: 0 USD chính thức (dùng chatbot cá nhân)
+- Dev dùng AI: 20/25 (khảo sát, 6 người dán nội dung nội bộ)` }
+      ],
+      task: `1. Viết lại mục tiêu thành các tiêu chí đo được: chỉ số, định nghĩa chính xác, baseline, mục tiêu 2 quý và "guardrail" (ràng buộc tối thiểu không được xấu đi: rework, bug lọt, review time, chi phí).
+2. Liệt kê ràng buộc bảo mật/tuân thủ và ai là người phê duyệt; nêu rõ dữ liệu nào KHÔNG được đưa vào AI.
+3. Đề xuất cách đo và cách chống lạm dụng (ai đo, tần suất, kiểm tra chéo) và nêu 3 điều kiện dừng thí điểm.`,
+      answer: `**Tóm tắt:** Tôi không chấp nhận "tăng 30%" như một con số trần. Tôi biến nó thành ba nhóm chỉ số: tốc độ (lead time p50/p90), chất lượng (rework, defect escape, review time) và chi phí/rủi ro (secret lọt, lệch license, dùng AI ngoài phê duyệt). Mục tiêu 2 quý: lead time p50 giảm 25–30% (9,5 -> ~6,7–7,1 ngày), p90 giảm 20% (18 -> ~14 ngày), rework không tăng quá 22% và tốt hơn 18%, defect escape không tăng quá 8% (ưu tiên không xấu đi), chi phí AI trong ngân sách đã duyệt, zero secret lọt qua kênh phê duyệt. Nếu chỉ đạt tốc độ mà chất lượng xấu, kết quả là thất bại.
+
+### 1. Định nghĩa "năng suất" và chỉ số
+Năng suất ở đây là **làm nhiều việc có giá trị trong cùng thời gian, vẫn đúng và an toàn**, không phải viết nhiều dòng. Chỉ số chính:
+- **Lead time p50/p90:** từ lúc ticket được chốt yêu cầu (có tiêu chí nghiệm thu) đến lúc bản chạy production. Dùng p50 (giữa) và p90 (10% xấu nhất) vì trung bình che giấu ca chậm.
+- **Throughput** (sản lượng): số ticket đã hoàn thành đúng nghĩa/ squad/ tuần, dùng để so sánh, không dùng để so sánh cá nhân (dễ làm người ta nhỏ việc).
+- **Review time:** thời gian từ PR gửi đến phản hồi review đầu tiên và số vòng review. Đây là điểm nghẽn thật trong baseline.
+- **Rework:** % thay đổi phải sửa/bản mới trong 14 ngày sau merge (đo từ phân loại ticket/lỗi, không tự khai).
+- **Defect escape:** % thay đổi sinh bug lọt production (audit mẫu, có định nghĩa "thay đổi" để tránh nhiễu).
+- **Chi phí:** tiền AI/người/tháng theo ngân sách Finance, cộng chi phí thời gian review tăng.
+Tôi **không** dùng: số dòng code, số PR/dev, số commit, số token — chúng đo hành vi làm đẹp, không đo giá trị.
+
+### 2. Ràng buộc và người phê duyệt
+- Dữ liệu khách hàng (PII — thông tin nhận dạng cá nhân), secret (mật khẩu/khung truy cập), mã nguồn nội bộ: chỉ dùng trong kênh AI được phê duyệt, qua gateway nội bộ, không dán vào chatbot cá nhân.
+- Mã sinh ra phải qua review con người, test hiện có và test mới cho hành vi mới; không tự động merge, không tự động deploy.
+- License (giấy phép của mã/thư viện) và dữ liệu huấn luyện của nhà cung cấp AI phải nằm trong chính sách; không giả định.
+- CISO phê duyệt kênh và chính sách; Pháp chế phê duyệt việc lưu/log và nghĩa vụ thông báo nếu lộ; QA lead chốt tiêu chí chất lượng; Finance chốt ngân sách; bạn chốt cách đo.
+
+### 3. Cách đo, chống lạm dụng và điều kiện dừng
+- Đo tự động từ GitLab/Jira/CI/bug tracker, không tự khai; lấy 8 tuần baseline trước khi bật AI và 4 tuần thí điểm, cập nhật hằng tuần.
+- Đo ở cấp squad/tính năng, không xếp hạng cá nhân; công bố định nghĩa để dev hiểu.
+- Audit mẫu 100% request qua gateway (bản ghi metadata, không lưu nội dung nhạy cảm) để phát hiện dùng AI ngoài kênh và secret trong prompt.
+- **Điều kiện dừng/rollback:** phát hiện >=1 secret/PII lọt qua kênh chính thức, defect escape tăng >2 điểm % trong 2 tuần liên tiếp, review time tăng >50%, chi phí vượt ngân sách >150%, hoặc thí điểm không cải thiện lead time sau 4 tuần.
+- **Thí điểm 2 squad 4 tuần với 2 squad so sánh** (cùng loại service, cùng lượng việc) để không quy mọi cải thiện cho "đúng xu hướng thời gian".
+
+> Senior tip: khi lãnh đạo đưa một con số % không rõ gốc, câu hỏi giá trị nhất là "chỉ số nào đo, ai đo, và cái gì không được xấu đi?". Nếu không có guardrail, mục tiêu tốc độ luôn thắng chất lượng.`,
+      pitfalls: [
+        'Chỉ nói "dùng AI" mà không định nghĩa chỉ số và baseline',
+        'Đo bằng số dòng/PR hoặc xếp hạng cá nhân',
+        'Bỏ qua guardrail bảo mật/chất lượng, chỉ tối ưu tốc độ'
+      ]
+    },
+    {
+      key: 'analysis',
+      title: 'Đo baseline 8 tuần và lập bảng rủi ro trước khi chọn kênh AI',
+      role: 'Bạn phân tích dữ liệu; phối hợp CISO (dữ liệu/secret), DBA (schema/tải), QA (định nghĩa lỗi) và tech lead (năng lực)',
+      story: `Bạn gắn bộ đo 8 tuần: sự kiện PR/merge, thời gian ticket, thời gian build/test, phân loại lỗi, audit bug, log gateway (khi có). Kết quả: lead time chậm chủ yếu ở chờ review (41% tổng thời gian), không phải code viết; PR p90 2.400 dòng có review lâu hơn và rework cao hơn; 20 dev dùng AI cá nhân, chi phí không nằm trong ngân sách; 6 vụ dán nội dung nội bộ được khai báo. Rủi ro chính: (R1) PII/secret trong prompt; (R2) mã AI thiếu license hoặc chứa code lạ; (R3) bug/điều kiện biên do AI tạo mà test yếu không bắt; (R4) review quá tải vì PR to; (R5) chi phí/token tăng và phụ thuộc nhà cung cấp; (R6) dev mất kỹ năng đọc code nếu AI làm hết.`,
+      artifacts: [
+        { name: 'analysis-baseline.txt', lang: 'text', content: `Baseline 8 tuần (mã hoá, ẩn danh theo squad):
+- Lead time p50 9,5 ngày; p90 18; chờ review 41% tổng
+- PR p50 380 / p90 2.400 dòng; 42% >=2 vòng review
+- Rework 22%; defect escape 8% (audit 1 tháng)
+- CI flake (test đỏ do hạ tầng): 3,1% build
+- Dev dùng AI cá nhân: 20/25; 6 khai báo dán nội dung
+- Chi phí AI chính thức: 0; chi phí ẩn (làm lại, review) chưa đo
+Rủi ro:
+R1 PII/secret trong prompt -> rò rỉ ngoài biên
+R2 license/code lạ -> vi phạm pháp chế
+R3 bug do AI, test yếu -> defect escape tăng
+R4 PR to -> review chậm, review kém
+R5 chi phí/token, phụ thuộc model -> ngân sách/lock-in
+R6 mất kỹ năng -> khó bảo trì sau 1-2 năm
+Biến thể cần kiểm soát: sự kiện mùa, squad khác năng lực, novelty (hào hứng mới).` },
+        { name: 'risk-register.txt', lang: 'text', content: `R1 PII/secret trong prompt: khả năng cao, tác động Rất cao (lộ dữ liệu, phạt, mất niềm tin). Giảm: gateway chặn/ẩn danh, deny-by-default, audit, huấn luyện, phát hiện dùng ngoài.
+R2 license/code lạ: khả năng trung bình, tác động Cao. Giảm: scan license, chọn model/nguồn có chính sách rõ, review dependency, không tự động merge.
+R3 bug/test yếu: khả năng cao, tác động Cao. Giảm: test mới cho hành vi, coverage code mới, review kiểm tra hành vi, quay lại baseline chất lượng.
+R4 review quá tải: khả năng cao, tác động Trung bình. Giảm: giới hạn cỡ PR, tách PR, review theo hành vi, cải thiện review.
+R5 chi phí/lock-in: khả năng trung bình, tác động Trung bình. Giảm: ngân sách theo đội, giám sát token, có phương án model/nguồn khác.
+R6 mất kỹ năng: khả năng thấp-trung bình, tác động Cao dài hạn. Giảm: huấn luyện đọc code, yêu cầu dev hiểu và sửa gợi ý, không cho AI làm hết.` }
+      ],
+      task: `1. Trình bày baseline và chỉ ra điểm nghẽn chính; giải thích vì sao review là chỗ chứ không phải viết code.
+2. Lập bảng rủi ro: nguyên nhân, khả năng, tác động, biện pháp giảm, ai sở hữu, cách đo hiệu quả giảm.
+3. Đề xuất thiết kế thí điểm (squad nào, bao lâu, so sánh thế nào, bẫy gì cần tránh) và tiêu chí "đáng để mở rộng".`,
+      answer: `**Tóm tắt:** Baseline cho thấy lead time chậm vì chờ review (41%), không vì viết code; PR to tương quan với review lâu và rework. Rủi ro lớn nhất không là "AI viết dở" mà là dữ liệu/secret rời biên và chất lượng không được kiểm soát. Thiết kế: 2 squad AI và 2 squad so sánh, 4 tuần, đo cả tốc độ lẫn chất lượng, có điều kiện dừng rõ. Chỉ mở rộng khi lead time cải thiện đáng kể mà rework/defect escape/chi phí không xấu.
+
+### 1. Baseline và điểm nghẽn
+- Lead time 9,5 ngày; chờ review 41% -> giảm thời gian code không đủ; cần cải thiện review (checklist, PR nhỏ, owner rõ) song song AI.
+- PR p90 2.400 dòng: review lâu hơn, dễ sót lỗi; AI có thể làm PR to hơn, nên phải đặt giới hạn/tách PR như guardrail.
+- Rework 22% và defect escape 8%: chất lượng hiện tại đã là rủi ro; AI không được làm lộn xộn.
+- CI flake 3,1%: nếu không phân biệt lỗi thật/flake, sẽ kết luận sai về AI.
+- 20/25 dùng AI cá nhân: chính sách hiện tại không kiểm soát được; chuyển sang kênh duyệt là cách giảm rủi ro thực tế.
+
+### 2. Bảng rủi ro (tóm tắt)
+| Rủi ro | Khả năng | Tác động | Giảm | Đo |
+|---|---|---|---|---|
+| PII/secret trong prompt | Cao | Rất cao | Gateway deny/ẩn danh, audit, huấn luyện | Sự kiện lọt, % request bị chặn |
+| License/code lạ | TB | Cao | Scan license, review dependency | Số cảnh báo/PR |
+| Bug do AI, test yếu | Cao | Cao | Test mới, coverage code mới, review hành vi | Rework, defect escape |
+| Review quá tải | Cao | TB | PR nhỏ, tách PR, review | Review time, số vòng |
+| Chi phí/lock-in | TB | TB | Ngân sách, giám sát token | Cost/1.000 thay đổi |
+| Mất kỹ năng | TB | Cao (dài hạn) | Huấn luyện, yêu cầu hiểu code | Khảo sát, kiểm tra kỹ năng |
+
+Sở hữu: CISO cho R1/R2, QA lead cho R3, tech lead cho R4/R6, Finance/người phụ trách chi phí cho R5. Mỗi biện pháp phải có đo trước/sau, không chỉ "đã huấn luyện".
+
+### 3. Thí điểm và bẫy
+- Chọn 2 squad AI (cùng loại công việc, không phải squad đang "nóng" nhất) và 2 squad so sánh có baseline 8 tuần. 4 tuần, đo hằng tuần; không đổi quá nhiều thứ khác (deploy, quy trình) trong cùng giai đoạn.
+- Bẫy: novelty (mới dùng nên nhanh hơn), mùa vụ, squad khác năng lực, mẫu nhỏ. Cách giảm: so sánh đối chứng, nhiều tuần, đọc xu hướng chứ không một tuần, và coi chỉ số chất lượng là điều kiện chặn.
+- Tiêu chí mở rộng: lead time p50 giảm >=15% (đường phía sau, chưa hứa 30% ngay), review time không xấu hơn, rework không tăng, defect escape không tăng, zero sự kiện rò rỉ qua kênh chính thức, chi phí trong ngân sách.
+- Nếu chỉ 1 squad nhanh hoặc chỉ 2 tuần: chưa kết luận; kéo dài/đọc xu hướng, không mở 100%.
+
+> Senior tip: thí điểm tốt nhất là thí điểm có đối chứng và có "điều kiện thua". Nếu không định nghĩa trước khi thua, mọi kết quả đều có thể bị giải thích bằng yếu tố khác.`,
+      pitfalls: [
+        'Quy chậm code thành chậm viết code, bỏ qua review',
+        'Không có nhóm so sánh/định nghĩa trước, kết luận từ một tuần',
+        'Coi "đã huấn luyện" là biện pháp giảm rủi ro'
+      ]
+    },
+    {
+      key: 'design',
+      title: 'Thiết kế gateway nội bộ, chặn secret/PII, audit và file hướng dẫn repo cho AI',
+      role: 'Bạn thiết kế; CISO rà soát chính sách dữ liệu, DBA rà soát log/audit, tech lead rà soát tích hợp IDE/CI',
+      story: `Bạn so sánh ba lựa chọn: (a) dev cài chatbot cá nhân và dán code -> không kiểm soát, không dùng được; (b) mỗi dev gọi API trực tiếp -> vẫn lộ dữ liệu, không tập trung audit; (c) plugin IDE qua **gateway** (cổng trung gian nội bộ) -> một điểm chặn: xác thực, giới hạn, chặn secret/PII, chọn model, log metadata, quota, tắt nhanh. Chọn (c). Gateway nhận request từ IDE/plugin, kiểm tra quyền theo repo, quét secret/PII, quyết định cho phép/ẩn danh/chặn, gọi model được phép, ghi audit (ai, repo, commit, model, token, thời gian, mã quyết định) rồi trả kết quả. Thêm file hướng dẫn repo (code conventions, build/test, giới hạn, nơi không được đưa gì) để AI đọc bối cảnh đúng, PR template có mục "phần AI sinh + test + rủi ro", và CI gate coverage cho code mới.`,
+      artifacts: [
+        { name: 'ai-gateway-policy.yaml', lang: 'yaml', content: `policy: bank-internal-ai
+version: 1
+allowed_models: [model-enterprise-small, model-enterprise-large]  # chỉ model trong danh sách được duyệt
+auth: sso + repo membership
+egress:
+  allow: internal-gateway-only
+  deny_direct_api: true
+content_policy:
+  block_secret_patterns: [aws_access_key, github_token, private_key_header, generic_api_key]
+  block_uri_credentials: true          # postgres://user:pass@host, mongodb://...
+  redact_pii: [email, phone, national_id, account_number]
+  default_when_uncertain: deny          # không chắc -> không cho
+audit:
+  log_fields: [user, repo, commit, model, decision, token_in, token_out, latency_ms, trace_id]
+  content_retention: redacted_only_30d  # mặc định không lưu nội dung thô
+  access: security_only
+limits:
+  tokens_per_user_day: 40000
+  max_prompt_chars: 12000
+  blocked_on_error: fail_closed` }
+      ],
+      task: `1. Mô tả luồng request từ IDE đến model và chỗ chặn secret/PII; vì sao "chặn ở CI" không đủ.
+2. Định nghĩa trường audit, thời gian lưu và ai được truy cập; nêu rủi ro của việc lưu nội dung prompt.
+3. Thiết kế file hướng dẫn repo và PR template; nêu gate coverage/review và vì sao review con người vẫn bắt buộc.`,
+      answer: `**Tóm tắt:** Gateway là điểm chặn duy nhất đáng tin: xác thực, giới hạn, chặn secret/PII (deny khi không chắc), chọn model, audit metadata và tắt nhanh. Chặn ở CI không đủ vì dữ liệu có thể đã đi qua model trước khi CI chạy, và dev có thể dùng kênh ngoài. Audit ghi metadata + hash, mặc định không lưu nội dung thô; file hướng dẫn repo và PR template giảm việc AI làm sai quy ước; coverage code mới và review người vẫn bắt buộc.
+
+### 1. Luồng và chỗ chặn
+IDE/plugin -> gateway (xác thực theo user/repo) -> kiểm tra quyền/quotas -> quét secret/PII -> quyết định (cho phép / ẩn danh / chặn) -> gọi model trong danh sách được phép -> nhận kết quả -> ghi audit -> trả IDE. Chỗ chặn quan trọng: **trước khi ra khỏi mạng**, vì sau khi gọi thì dữ liệu đã gửi. Chặn ở CI chỉ phát hiện mã trong repo, không phát hiện nội dung prompt. Dev có thể dán vào chatbot cá nhân; chính sách phải bảo đảm kênh duyệt là kênh an toàn nhất và dễ kiểm soát.
+
+### 2. Audit và lưu dữ liệu
+Trường: user, repo, commit/branch, model, quyết định (allow/redact/block), mã lỗi, token input/output, thời gian, trace_id (mã truy vết một luồng), token quota. Không mặc định lưu nội dung thô: nội dung có thể chứa PII/secret; nếu cần chẩn đoán, lưu bản đã ẩn danh/đã che trong thời gian ngắn (ví dụ 30 ngày) với quyền truy cập hạn chế và log ai truy cập. Hash prompt giúp đối soát/đo lặp mà không giữ nội dung. Nguyên tắc: tối thiểu hóa dữ liệu (chỉ lưu cái cần), thời hạn lưu, kiểm soát truy cập.
+
+### 3. Hướng dẫn repo và PR template
+- File hướng dẫn repo: ngôn ngữ/phiên bản, build/test, quy ước tên/log/errors, nơi không được đưa dữ liệu, cách viết test, các service liên quan, trạng thái "không biết thì hỏi". AI đọc file này để giảm sai quy ước; dev vẫn phải review.
+- PR template: phần AI sinh (có/không, đâu), test đã thêm/chạy, rủi ro và điều kiện biên, gì cần review kỹ, license/dependency mới, cách tái hiện. Không buộc khai báo chi tiết gây phiền; chọn vài mục quan trọng.
+- Gate: test hiện có + test mới cho hành vi; coverage cho code mới (ngưỡng do team chốt, ví dụ 70% dòng mới) nhưng coverage không thay thế test hành vi; review người, đặc biệt với tiền/thuế/xác thực. Không auto-merge AI.
+
+### 4. Vì sao deny khi không chắc
+Pattern quét luôn sót một dạng (định dạng mới, chuỗi bị che/base64). Nếu mặc định "cho phép khi không khớp", một lần sót là rò rỉ. Mặc định chặn/không cho gửi khi nghi ngờ, và hẹn/dev có cách báo để được xét xử lý thủ công, chứ không mặc định mở cửa.
+
+> Senior tip: gateway tốt không phải "model hay nhất" mà là **một điểm kiểm soát có thể tắt ngay**, có audit và fail-closed (khi lỗi thì không gửi, không giả định an toàn).`,
+      pitfalls: [
+        'Chỉ chặn secret ở CI/commit, không chặn trước khi gửi model',
+        'Mặc định cho phép khi pattern không khớp',
+        'Lưu toàn bộ nội dung prompt mà không hạn chế/thời hạn'
+      ]
+    },
+    {
+      key: 'dev',
+      title: 'Triển khai: CI gate (secret scan, coverage code mới), audit gateway và kiểm thử',
+      role: 'Bạn implement; CISO review chặn dữ liệu, DBA review log/transaction, QA viết test gate',
+      story: `Bạn thêm: pre-commit/CI secret scan (toàn bộ file thay đổi và cấu hình), license scan, build/test, coverage cho dòng mới, và pipeline chặn merge khi fail. Gateway ghi audit; IDE plugin gọi gateway. Bạn viết test cho chặn: prompt có URI có user/password, private key, API key; quota; deny khi lỗi gateway. Cũng thêm hướng dẫn repo và PR template. Một bài học sớm: CI scan chỉ thấy mã trong repo, không thấy nội dung prompt, nên gateway phải là chốt chặn chính.`,
+      artifacts: [
+        { name: 'ci-pipeline.yaml', lang: 'yaml', content: `stages: [scan, build, test, coverage]
+
+secret-scan:
+  stage: scan
+  script:
+    - ./scripts/secret-scan.sh --changed-files --fail
+  allow_failure: false
+
+build-test:
+  stage: build
+  script:
+    - ./gradlew build test
+  allow_failure: false
+
+coverage-gate:
+  stage: coverage
+  script:
+    - ./gradlew jacocoTestCoverageVerification
+  variables:
+    COVERAGE_MIN_NEW_LINES: "70"
+  allow_failure: false
+# Bật/ngắt AI: cấu hình ở gateway, không phải biến pipeline
+# Merge chỉ khi: scan xanh, test xanh, coverage >= ngưỡng, review người approved` },
+        { name: 'SensitiveTextGuard.java', lang: 'java', content: `public final class SensitiveTextGuard {
+  private SensitiveTextGuard() {}
+
+  // Giữ nguyên policy: nghi ngờ -> chặn. Thực tế dùng thư viện DLP + danh sách deny.
+  public static void assertSafe(String prompt) {
+    if (prompt == null) throw new IllegalArgumentException("prompt null");
+    String p = prompt.toLowerCase();
+    if (p.contains("postgres://") || p.contains("postgresql://") || p.contains("mongodb://")
+        || p.contains("mysql://") || p.contains("redis://")) {
+      int colon = p.indexOf(':');
+      int at = p.indexOf('@');
+      if (colon > 0 && at > colon) {
+        throw new IllegalArgumentException("prompt chứa URI có user/password; chặn theo policy");
+      }
+    }
+    if (p.contains("-----begin") && p.contains("private key")) {
+      throw new IllegalArgumentException("prompt chứa private key; chặn theo policy");
+    }
+    if (p.length() > 12000) {
+      throw new IllegalArgumentException("prompt quá dài; tách hoặc tóm tắt trước");
+    }
+  }
+}` }
+      ],
+      task: `1. Giải thích luồng CI gate: vì sao secret scan phải phủ cả file/cấu hình và không chỉ diff; coverage cho code mới đo gì và không đo gì.
+2. Mô tả cách gateway ghi audit và test các ca chặn (URI có user/password, private key, quota, gateway lỗi); vì sao fail-closed.
+3. Chỉ ra phần dễ sai trong SensitiveTextGuard (ví dụ kiểm tra URI thiếu chuẩn hóa) và cách bổ sung test/hậu kiểm.`,
+      answer: `**Tóm tắt:** CI gate gồm secret scan (file/cấu hình, không chỉ diff), build/test, coverage dòng mới; gateway ghi audit và chặn trước khi gửi. Test ca chặn phải gồm URI có user/password, private key, quota và lỗi gateway; gateway lỗi thì fail-closed. SensitiveTextGuard cần chuẩn hóa URI và kiểm tra cả base64/định dạng mới; coverage không thay thế test hành vi.
+
+### 1. CI gate và coverage
+- Secret scan: quét cả file thay đổi và cấu hình, kể cả file không vào diff dễ nhìn; chạy pre-commit (trước commit) và CI (chặn merge) để có hai lớp. Chỉ diff có thể bỏ qua file đã có secret hoặc file được thêm sau; nên quét toàn bộ repo định kỳ + diff mỗi PR.
+- Coverage dòng mới: đo % dòng được test thêm/thay đổi; ngưỡng 70% là ví dụ, team phải chốt và không hạ ngưỡng để "qua". Coverage đo việc code có được chạy, không đảm bảo test kiểm tra đúng hành vi/lỗi; luôn cần test cho ca lỗi và điều kiện biên.
+- Merge gate: scan xanh, test xanh, coverage >= ngưỡng, review người approved; không allow tự động qua khi một bước fail.
+
+### 2. Audit và test chặn
+Audit ghi metadata (user, repo, commit, model, decision, token, latency, trace_id) và hash khi cần; không lưu nội dung thô mặc định. Test:
+- prompt chứa postgres://user:pass@host -> phải chặn, không gửi;
+- private key/API key -> chặn;
+- quota vượt -> chặn/giảm có thông báo;
+- gateway lỗi/timeout -> fail-closed (không gửi, báo người dùng, không giả định đã an toàn);
+- chuỗi có dấu cách/định dạng lạ -> không được "cho phép vì không khớp"; test hậu kiểm.
+Test phải kiểm tra số lần gọi model (không gọi khi chặn) và không ghi secret vào log test.
+
+### 3. Điểm dễ sai trong SensitiveTextGuard
+- indexOf(':') trên cả chuỗi có thể khớp sai (scheme khác, chuỗi chứa ':' sau '@'); cần phân tích URI theo chuẩn hoặc dùng thư viện, và kiểm tra cả userinfo trước host.
+- Chỉ kiểm một số scheme; dễ sót scheme khác/base64/encoded. Production: deny-by-default cho bất kỳ chuỗi có dạng "scheme://user:pass@..." + danh sách deny + hậu kiểm, không chỉ danh sách.
+- Không log nguyên prompt khi debug (log sẽ lộ secret); log decision/hash.
+- Test với dữ liệu ẩn danh, không đưa secret thật vào repo/test.
+
+> Senior tip: gate chỉ đúng khi có **test cho chính các ca bị chặn** và hành vi fail-closed; một script quét mà không test là niềm tin, không phải kiểm soát.`,
+      pitfalls: [
+        'Chỉ quét diff, bỏ qua file/cấu hình và kênh ngoài',
+        'Tin coverage cao là test tốt',
+        'Gateway lỗi thì vẫn cho gửi (fail-open)'
+      ]
+    },
+    {
+      key: 'review',
+      title: 'Review AI-generated code: checklist, phân loại lỗi và xử lý PR to',
+      role: 'Bạn và reviewer (senior + domain) review PR; CISO/DBA review phần bảo mật/schema nếu liên quan',
+      story: `PR "cache tỷ giá và tính hoa hồng" do dev dùng AI sinh. Code compile/test xanh, nhưng reviewer thấy: double cho tiền, static HashMap cache không hết hạn/không an toàn luồng, thiếu test khi tỷ giá null, và PR 1.800 dòng gồm 3 nhiệm vụ. Reviewer không chấp nhận: blocker (money double, cache sai), major (thiếu test null/timezone), minor (đặt tên/định dạng). Dev giải thích AI gợi ý nhanh; bạn nhắc: test xanh không chứng minh đúng nghiệp vụ và PR to làm review kém. Yêu cầu tách PR, sửa BigDecimal + cache có TTL/lock, thêm test.`,
+      artifacts: [
+        { name: 'review-comments.txt', lang: 'text', content: `[BLOCKER-1] Money dùng double -> sai số làm tròn khi cộng/nhân tỷ giá. Dùng BigDecimal (scale, RoundingMode) cho tiền tệ.
+[BLOCKER-2] static HashMap cache không hết hạn và không an toàn luồng -> đọc/ghi đồng bộ, có thể trả giá trị cũ/nhảy thread. Dùng cache có TTL + lock/Caffeine (đã duyệt) hoặc bỏ cache.
+[MAJOR-1] Thiếu test khi tỷ giá null / ngày không có rate; cần ca lỗi rõ, không để null rò vào tính tiền.
+[MAJOR-2] PR 1.800 dòng gồm 3 nhiệm vụ -> khó review, khó tái hiện; tách thành 3 PR.
+[MINOR-1] Đặt tên/thư viện chưa theo hướng dẫn repo; chạy formatter/lint.` }
+      ],
+      task: `1. Viết checklist review AI-generated code (hành vi, test, bảo mật, hiệu năng, migration/dependency, license) và phân loại ví dụ trên.
+2. Giải thích vì sao "test xanh" không đủ khi code do AI sinh; cần thêm gì.
+3. Đề xuất quy trình khi PR to: tách, review theo hành vi, ai duyệt, và cách giảm tải review.`,
+      answer: `**Tóm tắt:** Blocker: tiền dùng double và static cache không an toàn/thiếu TTL. Major: thiếu test null/timezone và PR quá lớn. Test xanh chỉ chứng minh các case test thấy, không chứng minh hành vi nghiệp vụ/lỗi biên. Quy trình: tách PR, review theo hành vi và ca lỗi, reviewer kỹ nghiệp vụ, giới hạn cỡ PR, không auto-merge.
+
+### 1. Checklist review (rút gọn)
+- **Hành vi:** input hợp lệ/lỗi/rỗng/null, đơn vị, thời gian/múi giờ, thứ tự, đồng thời, retry/idempotency khi liên quan.
+- **Test:** có test mới cho hành vi và ca lỗi; test không chỉ mock lại chính nó; coverage code mới là cổng bổ trợ.
+- **Bảo mật:** xác thực/authorization, secret, injection, dữ liệu nhạy cảm, log không lộ.
+- **Hiệu năng/hạ tầng:** truy vấn (N+1), index, migration an toàn (mở rộng -> thu hẹp), dependency/license.
+- **AI-specific:** phần nào AI sinh, dev đã hiểu và kiểm tra gì, có nhãn/duyệt; không để AI tự sửa test để qua.
+- **Chất lượng:** tên/định dạng theo repo, đơn giản hóa, không thêm độ phức tạp không cần.
+
+### 2. Vì sao test xanh không đủ
+Test chỉ kiểm những gì người viết nghĩ tới; AI có thể viết test khớp implementation sai hoặc thiếu ca biên. double có thể pass test đơn giản nhưng sai khi cộng nhiều lần; cache static có thể pass test đơn luồng nhưng hỏng khi nhiều luồng. Cần: test ca lỗi/biên bằng dữ liệu thật (ẩn danh), kiểm tra luồng nếu liên quan, review nghiệp vụ, và chạy thử/load nếu ràng buộc.
+
+### 3. PR to và tải review
+- Tách PR theo nhiệm vụ/duyệt; mục tiêu PR nhỏ (ví dụ <= 400 dòng thay đổi, trừ migration/biểu diễn riêng), và nói rõ lý do nếu lớn.
+- Review theo hành vi: nêu luồng, giả định, ca lỗi; reviewer kiến trúc/domain duyệt phần rủi ro.
+- Cách giảm tải: checklist tái sử dụng, auto-check cho lỗi thường, "author self-review" trước khi gửi, giới hạn số PR/người khi cần, không biến review thành hình thức.
+- AI có thể giúp tóm tắt diff, nhưng người phải xác nhận thay đổi và test; không để AI duyệt thay reviewer kỹ thuật.
+
+> Senior tip: câu hỏi hiệu quả khi review code AI không phải "AI có viết đúng không?" mà là "chúng ta đã chứng minh hành vi nào, bằng test nào, và ca nào chưa được kiểm?".`,
+      pitfalls: [
+        'Chỉ xem diff dài, bỏ qua hành vi/ca lỗi',
+        'Tin test xanh là đủ, không kiểm ca lỗi/luồng',
+        'Tăng PR size để "nhanh" rồi làm review kém'
+      ]
+    },
+    {
+      key: 'test',
+      title: 'Thí điểm 2 squad 4 tuần và so sánh với baseline: chỉ số nào đủ để mở rộng',
+      role: 'Bạn thiết kế thí điểm; QA/tech lead đo; CISO/Privacy kiểm dữ liệu; Finance theo dõi chi phí',
+      story: `Pilot: 2 squad AI (6 dev mỗi squad, cùng loại service), 2 squad so sánh, 4 tuần, baseline 8 tuần. Đo lead time p50/p90, review time, rework, defect escape, chi phí, số sự kiện dữ liệu. Kết quả tuần 2: lead time p50 giảm 12%, review time giảm nhẹ, rework y nguyên, 1 ca PR to làm review chậm. Tuần 4: p50 giảm 18%, p90 giảm 9%; defect escape không tăng; chi phí trong ngân sách. Nhưng mẫu nhỏ, 2 squad khác baseline, có novelty. Quyết định: mở rộng theo đợt (10% -> 40% -> 100%) với gate tuần, không kết luận 30% ngay.`,
+      artifacts: [
+        { name: 'pilot-plan.txt', lang: 'text', content: `Thí điểm 4 tuần:
+Arm AI: 2 squad (6 dev/squad), service cùng nhóm
+Arm so sánh: 2 squad, baseline 8 tuần
+Chỉ số: lead p50/p90, review time, rework 14d, defect escape, cost, sự kiện dữ liệu
+Đo: tự động (GitLab/Jira/CI/tracker), mỗi tuần, ẩn danh squad
+Điều kiện mở rộng: p50 giảm >=15%, review/rework/defect không xấu, chi phí trong ngân sách, 0 rò rỉ qua kênh chính thức
+Điều kiện dừng: rò rỉ/secret, defect escape tăng >2 điểm %/2 tuần liên tiếp, chi phí >150% ngân sách
+Cảnh báo: mẫu nhỏ, novelty, khác năng lực/mùa vụ; đọc xu hướng, không 1 tuần
+Bẫy: đổi nhiều thứ cùng lúc; đo không định nghĩa; tự khai` }
+      ],
+      task: `1. Thiết kế thí điểm: giả thuyết, nhóm, thời gian, chỉ số, cách đo, cách xử lý bẫy (novelty, khác squad, mùa vụ, mẫu nhỏ).
+2. Định nghĩa "đáng mở rộng" và "dừng" bằng số; nêu giới hạn suy luận từ 2 squad 4 tuần.
+3. Đo chất lượng AI chứ không chỉ tốc độ: chấp nhận gợi ý, phần cần sửa, lỗi lặp; làm sao biết AI không làm hỏng chất lượng.`,
+      answer: `**Tóm tắt:** Thiết kế 2 squad AI / 2 squad so sánh / 4 tuần với baseline 8 tuần, đo cả tốc độ và chất lượng. Kết quả tương đối tốt (p50 -18%) nhưng mẫu nhỏ, novelty và khác squad nên chỉ mở rộng theo đợt với gate. Đáng mở rộng khi lead p50 giảm >=15% mà review/rework/defect escape/chi phí không xấu và không có rò rỉ; không kết luận 30% từ 4 tuần.
+
+### 1. Thiết kế và bẫy
+- Giả thuyết: AI rút thời gian viết/đo lỗi, nhưng có thể làm PR to hơn và tăng tải review; nên đo cả review.
+- Nhóm: 2 squad AI, 2 squad so sánh cùng loại service; 4 tuần; baseline 8 tuần; cố định quy trình/deploy trong giai đoạn.
+- Chỉ số: lead p50/p90 (không chỉ trung bình), review time, rework 14 ngày, defect escape (audit), chi phí, sự kiện dữ liệu. Đo tự động, định nghĩa trước, báo cáo theo tuần và xu hướng.
+- Bẫy: novelty (hào hứng mới), khác năng lực/mùa vụ, mẫu nhỏ, đổi nhiều thứ. Giảm: đối chứng, nhiều tuần, không đổi quá nhiều, đọc xu hướng, kiểm tra chéo. Kết luận thận trọng: "có tín hiệu" chưa phải "chứng minh".
+
+### 2. Ngưỡng quyết định
+- Mở rộng: lead p50 giảm >=15% so baseline, p90 không xấu hơn nhiều; review time không tăng >20%; rework không tăng; defect escape không tăng (ưu tiên không xấu); chi phí trong ngân sách; 0 sự kiện rò rỉ qua kênh chính thức.
+- Dừng/đánh giá lại: rò rỉ/secret, defect escape tăng >2 điểm % trong 2 tuần liên tiếp, chi phí >150% ngân sách, hoặc không cải thiện sau 4 tuần.
+- 30% trong 2 quý là mục tiêu dài hạn; thí điểm chỉ kiểm tra hướng và mức ban đầu. Nếu p50 -18% và p90 -9%, có thể cần giảm review/đổi quy trình để đạt 30%, đừng dồn hết vào AI.
+
+### 3. Đo chất lượng AI
+- Chỉ số chấp nhận: % gợi ý được dùng không sửa/bản lớn, % dòng AI sinh cần sửa, lỗi lặp theo loại, số vòng review, thời gian review.
+- Đánh giá mẫu: 50-100 PR/ tuần, reviewer ghi lỗi theo loại (logic, bảo mật, hiệu năng, test thiếu); so với nhóm so sánh.
+- Chất lượng không chỉ "pass test": xem ca lỗi, dữ liệu nhạy cảm, hiệu năng; chạy eval mẫu và audit sau merge.
+- Cẩn thận: dev có thể chọn việc dễ (selection bias) khi dùng AI; so sánh công việc tương đương, không chỉ số lượng.
+
+> Senior tip: thí điểm không để trả lời "AI có hay không" mà để trả lời "AI tốt cho loại việc nào, trong điều kiện nào, và cái gì sẽ xấu đi nếu dùng nhiều".`,
+      pitfalls: [
+        'Đo chỉ lead time, bỏ qua chất lượng/review/chi phí',
+        'Kết luận 30% từ 2 squad 4 tuần mẫu nhỏ',
+        'Đổi nhiều thứ cùng lúc không kiểm soát'
+      ]
+    },
+    {
+      key: 'deploy',
+      title: 'Triển khai dần 10% -> 40% -> 100%, đào tạo và chính sách',
+      role: 'Bạn phối hợp DevOps/SRE, CISO, HR/đào tạo và squad; theo dõi alert, rollback',
+      story: `Rollout: 10% (1 squad + repo không phải production-critical) -> 40% -> 100% theo squad, có gate kiểm tra sau mỗi đợt. Đào tạo 2 buổi: an toàn dữ liệu/secret, cách làm việc với AI (bối cảnh, kiểm chứng, review code), review code AI, quy trình báo lỗi. Chính sách: chỉ tool duyệt, không dán PII/secret/nội dung nhạy cảm, không auto-merge, khai báo phần AI trong PR, tuân license. Hỗ trợ: office hours, kênh phản hồi, dashboard usage/errors/cost, alert, kill switch. Giao tiếp: công bố mục tiêu, chỉ số và điều kiện dừng, tránh hứa "30% ngay".`,
+      artifacts: [
+        { name: 'rollout-and-training.txt', lang: 'text', content: `Rollout:
+B1 10% (1 squad, repo ít rủi ro) 2 tuần: gate 0 rò rỉ, test/CI xanh, review time không xấu, chi phí trong ngân sách
+B2 40% 2 tuần: đủ squad, không lệch chất lượng, hỗ trợ 24/7 giờ hành chính
+B3 100% theo squad, giữ khóa tắt/kill switch
+Đào tạo 2 buổi: (1) dữ liệu/secret/chính sách, (2) làm việc với AI + review code AI, test ca lỗi
+Chính sách: tool duyệt; không dán PII/secret/nội dung nhạy cảm; không auto-merge; khai báo AI trong PR; license/dependency
+Hỗ trợ: office hours, phản hồi, dashboard usage/errors/cost, alert, kill switch
+Giao tiếp: mục tiêu, chỉ số, điều kiện dừng; không hứa 30% ngay` }
+      ],
+      task: `1. Trình bày rollout theo đợt, điều kiện chuyển đợt, cách rollback/kill switch và vì sao phải giữ đường thủ công.
+2. Nội dung đào tạo/chính sách: những gì được/không được, cách review code AI, cách báo sự cố; ai được bật/tắt.
+3. Thiết kế giám sát/alert (usage, lỗi, chi phí, chất lượng, bảo mật) và cách giao tiếp với lãnh đạo để tránh "thời vua" và cam kết sai.`,
+      answer: `**Tóm tắt:** Rollout theo đợt 10%->40%->100% với gate chất lượng/bảo mật/chi phí; đào tạo cả dùng và review AI; chính sách chỉ tool duyệt, không dán PII/secret, không auto-merge; giám sát usage/lỗi/chi phí/chất lượng và có kill switch. Giữ đường thủ công; giao tiếp thận trọng, không hứa 30% ngay.
+
+### 1. Rollout và rollback
+- B1 10%: 1 squad, repo ít rủi ro, 2 tuần; gate: 0 rò rỉ qua kênh chính thức, CI/test xanh, review time không xấu, chi phí trong ngân sách, dev phản hồi tường minh.
+- B2 40%: đủ squad, 2 tuần; xem xu hướng, không chỉ 1 squad; nếu có tín hiệu xấu -> dừng/không mở tiếp.
+- B3 100% theo squad; giữ kill switch (tắt gateway) và quy trình thủ công. Rollback: tắt AI, chuyển MANUAL/đường cũ, đối soát công việc đã làm, không xóa dữ liệu/ log cần thiết.
+- Gate là bằng chứng (số liệu, audit), không phải "đã nói tốt".
+
+### 2. Đào tạo và chính sách
+- Nội dung: dữ liệu/secret/PII, cái gì không được dán, cách cung cấp bối cảnh an toàn, kiểm chứng kết quả, review code AI, viết test, báo lỗi/sự cố, license/dependency.
+- Chính sách: tool duyệt theo danh sách; kênh duyệt là kênh được phép; không dùng chatbot cá nhân cho nội dung nhạy cảm; không auto-merge/auto-deploy AI; khai báo phần AI trong PR; tuân license; report sự cố nhanh.
+- Ai bật/tắt: bạn/tech lead trong hạn mức; CISO/Security cho sự cố dữ liệu; mọi thay đổi policy có log.
+- Đào tạo không chỉ "hỏi AI tốt": phải luyện review code AI và xử lý lỗi, vì đó là điểm nghẽn.
+
+### 3. Giám sát và giao tiếp
+- Dashboard: usage theo squad/model, lỗi/timeout, chi phí/token, review time, rework, defect escape, sự kiện dữ liệu/secret, adoption thực tế.
+- Alert: tăng bất thường usage/chi phí, lỗi gateway, sự kiện chặn/ẩn danh, review time tăng, rework/defect tăng.
+- Giao tiếp: công bố chỉ số, baseline, điều kiện dừng; báo cáo đều; không nói "30%" khi chưa có bằng chứng; tách "tín hiệu" và "kết luận".
+- Chuẩn bị: on-call cho gateway, tài liệu rollback, bài diễn tập kill switch.
+
+> Senior tip: triển khai AI giống triển khai thay đổi hệ thống: đợt nhỏ, gate rõ, khả năng dừng nhanh, và đo cái gì có thể xấu đi, không chỉ cái có thể tốt lên.`,
+      pitfalls: [
+        'Bật 100% không gate/đào tạo',
+        'Chỉ đo tốc độ, bỏ qua chi phí/chất lượng/bảo mật',
+        'Không có kill switch hoặc đường thủ công'
+      ]
+    },
+    {
+      key: 'bugfix',
+      title: 'Sự cố: một connection string lọt vào prompt vì gateway không chặn URI có userinfo',
+      role: 'Bạn trực sự cố; CISO/Legal/DBA điều tra, rotate credential, hoàn thiện gateway và chính sách',
+      story: `Tuần 6 sau khi 100%: CISO rà soát mẫu prompt trong gateway và phát hiện một request gửi mô hình có dạng postgres://<user>:<PASSWORD_REDACTED>@host/app, là chuỗi kết nối staging. Gateway cho phép vì pattern chặn AWS/GitHub/private key nhưng không có rule "URI có user:pass@host"; CI scan chỉ thấy mã trong repo, không thấy nội dung prompt. Password staging là tài khoản hạn chế nhưng vẫn dữ liệu nhận dạng/kết nối; phải rotate, rà soát 30 ngày, kiểm tra truy cập DB, đánh giá nghĩa vụ thông báo. Nguyên nhân: thiết kế giả định "danh sách pattern đủ" thay vì deny-by-default cho bất kỳ URI có credentials; chưa test ca này; pilot không gồm repo/use case này; tiêu chí thành công không có "zero secret lọt".`,
+      artifacts: [
+        { name: 'incident-gateway.txt', lang: 'text', content: `INC-GW-0612 09:12
+- DLP sample 5% prompt: 1 request model-enterprise-large
+- prompt có: postgres://appuser:<PASSWORD_REDACTED>@stg-db:5432/app
+- decision: ALLOW (pattern không khớp)
+- audit: user, repo, commit, model, token in/out, trace_id (không lưu nội dung thô)
+- impact: staging DB password ra ngoài biên; tài khoản hạn chế, chưa thấy dấu hiệu dùng trái
+Hành động khẩn: chặn rule, rotate password, kiểm tra log truy cập DB, rà 30 ngày prompt/audit, báo CISO/Legal` },
+        { name: 'postfix-plan.txt', lang: 'text', content: `Tức thời: kill/block endpoint, rotate password, giới hạn user, kiểm tra truy cập, thông báo CISO/Legal, rà soát 30 ngày.
+Sửa: deny-by-default cho scheme://user:pass@host (mọi scheme), base64/encoded heuristic, hậu kiểm, fail-closed; test ca URI/base64; gate CI + gateway; audit DLP; đào tạo; thêm "0 secret lọt" vào tiêu chí nghiệm thu.
+Xác minh: test red, audit 100% 2 tuần, không có request hợp lệ bị chặn oan, mô hình không gọi khi chặn.` }
+      ],
+      task: `1. Phân tích chuỗi nguyên nhân: vì sao "danh sách pattern" và "CI scan" không chặn; vai trò của giả định ở design/test/deploy; vì sao tiêu chí không có zero-secret.
+2. Đề xuất sửa tức thời và lâu dài (deny-by-default, hậu kiểm, test, audit, chính sách) và cách xác minh (test đỏ, audit, không chặn oan).
+3. Rút ra hành động phòng ngừa để lỗi "giả định chưa kiểm chứng" không lặp, kể cả khi metric/rollout ưu tiên tốc độ.`,
+      answer: `**Tóm tắt:** Nguyên nhân gốc: gateway dùng danh sách pattern (AWS/GitHub/key) mà thiếu quy tắc cho URI có user:pass@host và mặc định cho phép khi không khớp; CI chỉ thấy mã trong repo, không thấy prompt; không test ca này; tiêu chí thành công không có "zero secret lọt"; rollout 100% trước khi phủ đầy đủ. Sửa: rotate, chặn/deny-by-default, hậu kiểm, test, audit, đào tạo, thêm tiêu chí zero-secret; xác minh bằng test đỏ và audit 100% 2 tuần.
+
+### 1. Chuỗi nguyên nhân
+- **Giả định ở design:** "có danh sách pattern đủ" thay vì "không chắc -> chặn". Pattern dễ sót định dạng mới/URI có credentials/base64.
+- **Điểm chặn sai:** CI scan repo không thấy prompt; gateway là điểm chặn duy nhất nhưng chưa phủ URI có userinfo.
+- **Test thiếu:** không có ca postgres://user:pass@host, không có test hậu kiểm/fail-closed; test có thể chỉ kiểm pattern đã biết.
+- **Pilot/deploy:** pilot không bao gồm repo/use case này; tiêu chí không có zero-secret; rollout 100% không chặn khi phủ coverage chưa xong.
+- **Hậu quả:** dữ liệu rời biên dù tài khoản hạn chế; vẫn là sự cố tuân thủ, cần rotate/rà soát/đánh giá thông báo.
+
+### 2. Sửa tức thời và lâu dài
+- Tức thời: chặn rule/quay lại deny, rotate password, giới hạn quyền, kiểm tra log truy cập DB, rà 30 ngày audit/prompt, thông báo CISO/Legal, đánh giá nghĩa vụ.
+- Lâu dài: deny-by-default cho mọi scheme có user:pass@host (không chỉ danh sách), heuristic base64/encoded, hậu kiểm; nếu nghi ngờ -> không gửi. Thêm test ca URI/base64/lỗi gateway/quota; audit DLP; gate CI + gateway; đào tạo; thêm "0 secret lọt" vào acceptance criteria và dashboard.
+- Xác minh: test đỏ (prompt có URI -> không gọi model), audit 100% 2 tuần (0 allow với credentials), kiểm tra không chặn oan công việc hợp lệ, mô hình không được gọi khi chặn.
+
+### 3. Phòng ngừa
+1. **Deny-by-default + hậu kiểm**, không "pattern list đủ".
+2. **Test cho các ca bị chặn** (URI, base64, lỗi, quota) như một phần CI; không chỉ test happy path.
+3. **Tiêu chí nghiệm thu có zero-secret** và kiểm tra coverage rollout trước 100%.
+4. **Audit/DLP** mẫu 100% hoặc đủ cao, alert bất thường, quyền truy cập hạn chế.
+5. **Review quyết định**: mọi giả định "đủ/an toàn" phải có bằng chứng/tài liệu, không suy diễn; postmortem ghi rõ giả định nào sai.
+
+> Senior tip: sự cố này không do mô hình viết code xấu, mà do **điểm chặn không fail-closed** và **không test ca chưa biết**. Nguyên tắc: khi không chắc dữ liệu có thể nhạy cảm, không gửi; và mọi danh sách deny phải kèm hậu kiểm.`,
+      pitfalls: [
+        'Tăng pattern mà vẫn mặc định cho phép khi không khớp',
+        'Chỉ scan repo, tin rằng đủ cho prompt',
+        'Rollout 100% khi chưa phủ coverage/zero-secret'
+      ]
+    }
+  ],
+  interview: {
+    story: `**Situation:** Ngân hàng số 2,4 triệu khách, 25 backend dev/6 squad; lead time p50 9,5 ngày, p90 18, review chờ 41% tổng thời gian, rework 22%, defect escape 8%; 20/25 dev dùng AI cá nhân. **Task:** Là Lead, triển khai AI coding assistant trong 2 quý để hướng tới +30% năng suất mà không giảm chất lượng/bảo mật. **Action:** Chốt chỉ số/guardrail (lead p50/p90, review time, rework, defect escape, chi phí, zero secret); đo baseline 8 tuần; thiết kế gateway nội bộ chặn secret/PII deny-by-default, audit metadata, file hướng dẫn repo + PR template; CI gate secret/coverage; thí điểm 2 squad vs 2 so sánh 4 tuần; rollout 10%->40%->100% với gate, đào tạo dùng và review AI, chính sách/kill switch. Tuần 6 phát hiện 1 connection string lọt vào prompt (gateway thiếu rule URI có userinfo): rotate, rà soát, sửa deny-by-default + test, audit 100% 2 tuần, thêm tiêu chí zero-secret. **Result:** pilot p50 lead -18%, p90 -9%, rework/defect không xấu, chi phí trong ngân sách; sau 2 quý p50 ~7 ngày (-26%) khi kèm cải thiện review/tách PR, không hứa 30% nếu chất lượng xấu; 0 sự kiện rò rỉ qua kênh chính thức sau sửa.`,
+    questions: [
+      { q: 'Bạn định nghĩa "năng suất" và chỉ số nào để không bị đánh lừa bằng số dòng/PR?', a: 'Năng suất là làm nhiều việc có giá trị trong cùng thời gian vẫn đúng/an toàn. Chỉ số: lead time p50/p90 từ ticket chốt đến production, review time, rework 14 ngày, defect escape, chi phí, sự kiện dữ liệu. Không dùng dòng code/PR/commit vì dễ tăng "số liệu" mà không tăng giá trị; đo cấp squad/tính năng, định nghĩa trước, đo tự động, có guardrail chất lượng.' },
+      { q: 'Vì sao chọn gateway nội bộ thay vì để dev dùng chatbot cá nhân/API trực tiếp?', a: 'Gateway là điểm chặn tập trung: xác thực theo user/repo, quota, chặn/ẩn danh secret/PII deny-by-default, chọn model được phép, audit metadata, tắt ngay. API trực tiếp/developer cá nhân không kiểm soát được dữ liệu ra ngoài, không audit đều, không rollback nhanh. Chặn ở CI không đủ vì dữ liệu có thể đã gửi tới model trước khi CI chạy.' },
+      { q: 'Làm sao thí điểm 2 squad 4 tuần lại đáng tin khi mẫu nhỏ và có novelty?', a: 'Có 2 squad so sánh và baseline 8 tuần, đo tự động, nhiều tuần, đọc xu hướng; cố định quy trình/deploy. Chấp nhận giới hạn: không kết luận chắc chắn, chỉ tín hiệu. Mở rộng theo đợt với gate: lead p50 giảm >=15%, review/rework/defect không xấu, chi phí trong ngân sách, 0 rò rỉ. Nếu 1 tuần tốt/lạ thì không kết luận; nếu chất lượng xấu thì dừng.' },
+      { q: 'Nếu phát hiện secret/PII lọt vào prompt, bạn xử lý thế nào và sửa gì gốc?', a: 'Khẩn: chặn/điểm danh, rotate credential, giới hạn quyền, kiểm tra truy cập, rà soát 30 ngày audit, báo CISO/Legal, đánh giá nghĩa vụ thông báo. Gốc: deny-by-default cho URI có user:pass@host/base64, hậu kiểm, fail-closed, test ca chặn, audit DLP, đào tạo, thêm "zero secret lọt" vào tiêu chí; xác minh bằng test đỏ và audit 100% 2 tuần, kiểm tra không chặn oan.' },
+      { q: 'Review code AI mất nhiều thời gian; bạn giảm tải mà không giảm chất lượng thế nào?', a: 'Tách PR nhỏ, review theo hành vi/ca lỗi, checklist tái sử dụng, auto-check lỗi thường, author self-review trước, giới hạn cỡ PR, reviewer kỹ nghiệp vụ cho phần rủi ro. AI giúp tóm tắt diff nhưng người xác nhận thay đổi/test. Không auto-merge AI; coverage là cổng bổ trợ, không thay test hành vi. Đo review time/rework để biết giảm tải có làm chất lượng xấu không.' },
+      { q: 'Nếu thí điểm không đạt 30% hoặc pilot tệ hơn, bạn quyết định gì?', a: 'Không mở rộng 100%. Phân tích: chỉ số nào, bẫy gì (novelty, khác squad, mùa vụ, mẫu nhỏ), AI có giải quyết đúng điểm nghẽn (review/PR lớn) không. Có thể tiếp tục với phạm vi hẹp, thay đổi quy trình (tách PR, review), hoặc dừng. Chất lượng/bảo mật là điều kiện chặn tuyệt đối; tốc độ không mua được bằng cách xả rủi ro.' }
+    ]
+  },
+  tags: ['ai-coding-assistant', 'lead', 'engineering-metrics', 'security', 'compliance', 'pilot', 'rollout', 'secret-management', 'data-governance', 'ci', 'review', 'incident']
 }
 
 );
