@@ -264,6 +264,15 @@ window.PATH = [
     quizTopics: ['frontend'], requires: ['path-27'],
     videos: [],
     reads: []
+  },
+  {
+    id: 'path-29', order: 29, phase: 'Senior', title: 'PostgreSQL vận hành cho backend dev', weeks: '61–62',
+    goal: 'Tự chẩn đoán và xử lý các sự cố PostgreSQL mà backend Senior hay gặp: bloat và VACUUM, wraparound, PITR sau lệnh xoá nhầm, replication lag và failover, lock queue khi migration, pool cạn và PgBouncer. Thực hành bằng Debug lab {{lab-sql-080}}–{{lab-sql-085}} ở mục #/labs, mỗi lab là một sự cố trong danh sách trên.',
+    lessons: ['lesson-db-032', 'lesson-db-034', 'lesson-db-035'],
+    questions: ['db-012', 'db-054', 'sql-055', 'sql-067', 'db-019', 'db-035', 'db-016', 'db-049'],
+    quizTopics: ['db', 'sql'], requires: ['path-13'],
+    videos: [{ url: 'https://www.youtube.com/watch?v=pomxJOFVcQs', title: 'Relational Database ACID Transactions (Explained by Example)', channel: 'Hussein Nasser', note: 'ACID qua ví dụ. Xem kỹ phần Isolation và Durability: nền để hiểu vì sao snapshot cũ chặn VACUUM và vì sao WAL cho phép PITR, replication.' }, { url: 'https://www.youtube.com/watch?v=P7EUFtjeAmI', title: 'Postgres Explain Explained - How Databases Prepare Optimal Query Plans to Execute SQL', channel: 'Hussein Nasser', note: 'Đọc EXPLAIN: cost, rows, Seq Scan vs Index Scan. Dùng để kiểm chứng khi bảng bloat hoặc thống kê cũ (chưa ANALYZE) làm query chậm đi.' }],
+    reads: [{ title: 'PostgreSQL: Routine Vacuuming', url: 'https://www.postgresql.org/docs/current/routine-vacuuming.html', source: 'PostgreSQL Docs' }, { title: 'PostgreSQL: Continuous Archiving and Point-in-Time Recovery (PITR)', url: 'https://www.postgresql.org/docs/current/continuous-archiving.html', source: 'PostgreSQL Docs' }, { title: 'PostgreSQL: Log-Shipping Standby Servers', url: 'https://www.postgresql.org/docs/current/warm-standby.html', source: 'PostgreSQL Docs' }, { title: 'PostgreSQL: Explicit Locking', url: 'https://www.postgresql.org/docs/current/explicit-locking.html', source: 'PostgreSQL Docs' }]
   }
 ];
 
