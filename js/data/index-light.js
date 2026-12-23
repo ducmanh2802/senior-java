@@ -5283,6 +5283,8 @@ window.DATA_INDEX = {
   bugs: [
     ["bug-007","Connection leak khi exception: không đóng Connection trong catch","senior",["jvm","concurrency"]],
     ["bug-008","Gọi đối tác không có timeout làm thread kẹt","senior",["concurrency","jvm"]],
+    ["bug-009","Cache key thiếu tier nên khách thường thấy giá VIP","senior",["spring"]],
+    ["bug-010","Tran so int khi cong tien theo dong","senior",["core"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

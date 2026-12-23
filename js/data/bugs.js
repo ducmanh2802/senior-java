@@ -184,13 +184,13 @@ Connection được mượn từ pool là tài nguyên có giới hạn (10). N�
     private final OrderApiClient api;
     OrderService(OrderApiClient api) { this.api = api; }
     List<Order> fetchOrders(int limit) throws Exception {
-        List<CompletableFuture<Order>> futures = new ArrayList<>();
+        List<Future<Order>> futures = new ArrayList<>();
         for (int i = 0; i < limit; i++) {
             final long id = i;
             futures.add(executor.submit(() -> api.fetch(id)));
         }
         List<Order> result = new ArrayList<>();
-        for (CompletableFuture<Order> f : futures) {
+        for (Future<Order> f : futures) {
             result.add(f.get()); // no timeout: block nếu đối tác chậm
         }
         return result;
@@ -259,7 +259,7 @@ public class Main {
     private final OrderApiClient api;
     OrderService(OrderApiClient api) { this.api = api; }
     List<Order> fetchOrders(int limit) throws Exception {
-        List<CompletableFuture<Order>> futures = new ArrayList<>();
+        List<Future<Order>> futures = new ArrayList<>();
         for (int i = 0; i < limit; i++) {
             final long id = i;
             futures.add(executor.submit(() -> {
@@ -269,7 +269,7 @@ public class Main {
             }));
         }
         List<Order> result = new ArrayList<>();
-        for (CompletableFuture<Order> f : futures) {
+        for (Future<Order> f : futures) {
             try { result.add(f.get(400, TimeUnit.MILLISECONDS)); }
             catch (TimeoutException e) { /* bỏ qua order chậm */ }
             catch (Exception e) { /* bỏ qua lỗi */ }
@@ -305,5 +305,351 @@ Future.get() không timeout sẽ block thread tới khi đối tác trả hoặc
 > Senior tip: thiếu timeout là bug im lặng — hệ thống vẫn trả 200 nhưng chậm dần; đặt timeout ngắn (ví dụ 3-5s) và bulkhead theo dung lượng thread pool, không theo số request.`,
   "related": ["concurrency-004", "concurrency-013", "jvm-006"],
   "tags": ["timeout", "bulkhead", "thread pool", "concurrency", "bug"]
+},
+{
+  "id": "bug-009",
+  "title": "Cache key thiếu tier nên khách thường thấy giá VIP",
+  "domain": "Thương mại điện tử / Giá sản phẩm",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 20,
+  "story": `**Bối cảnh dự án:** Hệ thống bán lẻ trực tuyến có hơn 1 triệu sản phẩm. Mỗi sản phẩm có giá khác nhau theo hạng thành viên: VIP, THƯỜNG và MỚI. Để giảm tải cơ sở dữ liệu, đội dev dùng Spring Cache ({{@Cacheable}}) lưu giá sản phẩm vào Redis. Service pricing có method {{getPrice(productId, tier)}} trả về giá của một sản phẩm cho một hạng thành viên nhất định.
+
+**Sự cố:** Khách hàng hạng THƯỜNG đăng nhập xem sản phẩm P-100 và bị hiển thị giá 100.000đ — đây là giá dành cho VIP. Hàng chục nghìn khách báo giá sai, và hàng chục nghìn đơn hàng bị hủy sau khi thanh toán vì giá thực cao hơn giá hiển thị. Dashboard cho thấy cache hit rate lên đến 98%, nên team cho rằng cache đang hoạt động tốt và không ngờ tới dữ liệu.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log và xem trạng thái cache trong artifact.
+2. Sửa {{getPrice()}} sao cho cache key chứa cả {{productId}} và {{tier}}, không chỉ {{productId}}.
+3. Đảm bảo cùng sản phẩm nhưng tier khác nhận giá khác, và cùng tier gọi lại không truy vấn lại cơ sở dữ liệu.`,
+  "artifacts": [
+    {
+      "name": "pricing-service.log",
+      "lang": "text",
+      "content": `2026-10-05 09:12:01 INFO  PricingController : getPrice(productId=P-100, tier=VIP) khach=C-001
+2026-10-05 09:12:01 INFO  PricingService : cache miss P-100, query DB, gia VIP = 100000, luu cache key=P-100
+2026-10-05 09:12:03 INFO  PricingController : getPrice(productId=P-100, tier=THUONG) khach=C-002
+2026-10-05 09:12:03 INFO  PricingService : cache hit key=P-100, tra gia 100000 (VIP) khach THUONG nhan gia VIP
+2026-10-05 09:12:05 WARN  PricingService : khach hang C-002 (tier THUONG) nhan gia VIP 100000 san pham P-100, gia dung phai 120000`
+    },
+    {
+      "name": "cache-state.txt",
+      "lang": "text",
+      "content": "Cache: PricingCache (LinkedHashMap)\nKey chua tien hop: key = productId\nP-100 -> 100000 (gia VIP da duoc luu cache)\nKhach THUONG va khach VIP cung tra key P-100, nen nhan cung gia 100000\nSau khi sua: key phai la productId | tier, vi du P-100|VIP va P-100|THUONG"
+    }
+  ],
+  "starter": `class PriceRepository {
+    private final Map<String, Map<String, BigDecimal>> prices;
+    int callCount = 0;
+    PriceRepository(Map<String, Map<String, BigDecimal>> prices) { this.prices = prices; }
+    BigDecimal price(String productId, String tier) {
+        callCount++;
+        Map<String, BigDecimal> byTier = prices.get(productId);
+        return byTier == null ? BigDecimal.ZERO : byTier.get(tier);
+    }
+    int calls() { return callCount; }
+}
+
+class PricingService {
+    private final Map<String, BigDecimal> cache = new HashMap<>();
+    private final PriceRepository repo;
+    PricingService(PriceRepository repo) { this.repo = repo; }
+    BigDecimal getPrice(String productId, String tier) {
+        String key = productId; // LOI: thieu tier trong key
+        if (cache.containsKey(key)) return cache.get(key);
+        BigDecimal p = repo.price(productId, tier);
+        cache.put(key, p);
+        return p;
+    }
+}`,
+  "tests": `import java.math.BigDecimal;
+import java.util.*;
+
+class PriceRepository {
+    private final Map<String, Map<String, BigDecimal>> prices;
+    int callCount = 0;
+    PriceRepository(Map<String, Map<String, BigDecimal>> prices) { this.prices = prices; }
+    BigDecimal price(String productId, String tier) {
+        callCount++;
+        Map<String, BigDecimal> byTier = prices.get(productId);
+        return byTier == null ? BigDecimal.ZERO : byTier.get(tier);
+    }
+    int calls() { return callCount; }
+}
+
+class PricingService {
+    private final Map<String, BigDecimal> cache = new HashMap<>();
+    private final PriceRepository repo;
+    PricingService(PriceRepository repo) { this.repo = repo; }
+    BigDecimal getPrice(String productId, String tier) {
+        String key = productId; // LOI: thieu tier trong key
+        if (cache.containsKey(key)) return cache.get(key);
+        BigDecimal p = repo.price(productId, tier);
+        cache.put(key, p);
+        return p;
+    }
+}
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        Map<String, Map<String, BigDecimal>> prices = new HashMap<>();
+        Map<String, BigDecimal> p100 = new HashMap<>();
+        p100.put("VIP", new BigDecimal("100000"));
+        p100.put("THUONG", new BigDecimal("120000"));
+        prices.put("P-100", p100);
+        PriceRepository repo = new PriceRepository(prices);
+        PricingService s = new PricingService(repo);
+
+        // 1. gia dung theo tung tier
+        BigDecimal vip = s.getPrice("P-100", "VIP");
+        check("gia_vip_dung", vip.compareTo(new BigDecimal("100000")) == 0, "VIP phai 100000, thuc te " + vip);
+
+        // 2. khach thuong phai nhan gia thuong, khong lay cache cua VIP
+        BigDecimal thuong = s.getPrice("P-100", "THUONG");
+        check("gia_thuong_dung", thuong.compareTo(new BigDecimal("120000")) == 0, "THUONG phai 120000, thuc te " + thuong);
+
+        // 3. cung tier goi lai dung cache, khong query repo
+        int c1 = repo.calls();
+        s.getPrice("P-100", "VIP");
+        check("cache_hit_vip", repo.calls() == c1, "cung tier goi lai phai dung cache");
+
+        // 4. tier khac khong lay cache cua tier khac
+        BigDecimal thuongLai = s.getPrice("P-100", "THUONG");
+        check("khac_tier_khac_gia", thuongLai.compareTo(new BigDecimal("120000")) == 0, "tier khac phai lay gia chinh minh, thuc te " + thuongLai);
+
+        // 5. repo chi goi cho tung cap (product, tier) duy nhat
+        check("repo_goi_dung_so_lan", repo.calls() == 2, "repo chi duoc goi 2 lan, thuc te " + repo.calls());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class PriceRepository {
+    private final Map<String, Map<String, BigDecimal>> prices;
+    int callCount = 0;
+    PriceRepository(Map<String, Map<String, BigDecimal>> prices) { this.prices = prices; }
+    BigDecimal price(String productId, String tier) {
+        callCount++;
+        Map<String, BigDecimal> byTier = prices.get(productId);
+        return byTier == null ? BigDecimal.ZERO : byTier.get(tier);
+    }
+    int calls() { return callCount; }
+}
+
+class PricingService {
+    private final Map<String, BigDecimal> cache = new HashMap<>();
+    private final PriceRepository repo;
+    PricingService(PriceRepository repo) { this.repo = repo; }
+    BigDecimal getPrice(String productId, String tier) {
+        String key = productId + "|" + tier; // SUA: key phai chua tier
+        if (cache.containsKey(key)) return cache.get(key);
+        BigDecimal p = repo.price(productId, tier);
+        cache.put(key, p);
+        return p;
+    }
+}`,
+  "hints": [
+    "Xem log pricing-service.log: hai khach hang cung san pham P-100 nhan cung gia 100000, co nghia key bi trung nhau.",
+    "Xem file cache-state.txt: key chi chua productId, chua co tier.",
+    "Sua key trong getPrice() de chua ca productId va tier (vi du productId + \"|\" + tier).",
+    "Kiem tra lai: cung tier goi lai dung cache, tier khac phai query DB va tra gia chinh xac."
+  ],
+  "rootCause": `### Nguyen nhan goc
+Method {{getPrice()}} tao cache key chi bang {{productId}}. Ket qua: hai khach hang cung truy xuat cung mot san pham nhung thuoc tier khong nhau (VIP va THUONG) lay chung mot entry cache. Nguoi dung dau tien tien vao xac dinh gia duoc luu, nguoi thu hai nhan nhan gia sai khong biet. Day la loi rong du lieu theo nhom nguoi dung, khong phai loi cache miss.
+
+### Du an trong artifact
+pricing-service.log cho khach C-001 (tier VIP) duoc luu cache key=P-100 voi gia 100000, sau do khach C-002 (tier THUONG) tra cache hit cung key P-100 va nhan gia 100000 thay vi 120000. file cache-state.txt chung nhan key chi co productId, chua co tier.`,
+  "fix": `### Cach sua
+- Tao cache key bao chung hai thong tin anh huong ket qua: {{productId}} va {{tier}}. Vi du key = {{productId + "|" + tier}} (hoac SpEL: {{key = "#productId + '|' + #tier"}}).
+- Chi luu va tra ve gia trong cung block kiem tra/lay cache, tranh hai luong doc nhau vao khoang trong (cache stampede) neu can them dong bo.
+- Cung tier va cung productId goi lai lay duoc cache, khong query lai CSDL.
+
+### Vai sao sua duoc
+Voi key chi co productId, entry P-100 duoc ghi lan dau tien va duoc dung chung cho tat ca tier. Sau khi them tier vao key, P-100|VIP va P-100|THUONG la hai entry khac nhau, moi entry luu gia chinh xac cua tier do. Hai khach hang cung san pham nhung tier khac nen khong lay nhan gia sai.
+
+### Tren production
+- Them integration test kiem tra hai tier cung mot san pham nhan gia khac nhau (giong test trong bai).
+- Gat TTL cho gia (vi du 5-10 phut) de gia cu khong duoc luu qua xa khi bo gia thay doi.
+- Theo doi metric cache hit rate theo tung tier va alert neu mot tier bi nhan qua nhieu cache miss.
+- Neu co nhieu instance, cache phai o Redis chung thay kep tai may de tranh moi instance luu gia khac nhau.
+
+### Phong ngua
+- Luon bao tat cac dieu kien anh huong ket qua trong cache key (tenant, tier, khu vuc, ngon ngu...).
+- Code review bat buoc: moi @Cacheable moi phai danh sach toan bo tham so vao key neu co anh huong.
+- Them unit test ve cache key khac nhau khi tham so khac nhau.
+
+> Senior tip: cache sai du lieu nguy hiem hon cache chua du lieu, vi nguoi dung khong biet dang nhan thong tin sai. Luon co test xac nhan "cung key nghiep vu nhung tham so khac phai tra ket qua khac".`,
+  "related": ["spring-017"],
+  "tags": ["cache key", "Spring Cache", "Redis", "rong du lieu", "bug"]
+},
+{
+  "id": "bug-010",
+  "title": "Tran so int khi cong tien theo dong",
+  "domain": "Tai chinh / Bao cao doanh thu",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 20,
+  "story": `**Bối cảnh dự án:** Hệ thống quản trị doanh thu có hàng trăm nghìn đơn hàng mỗi tháng. Tất cả tiền được lưu bằng đơn vị đồng (int) để tránh lỗi số thập phân. Service báo cáo có method {{totalRevenue()}} cộng tất cả đơn hàng trong tháng và trả về tổng.
+
+**Sự cố:** Cuối tháng 10, tổng doanh thu trên báo cáo hiển thị là số âm (-1.294.967.296đ) dù tất cả đơn hàng đều có giá trị dương. Bộ lọc gian lận coi tổng âm là hoàn tiền, làm 43 đơn hàng bị đưa vào sai luồng xử lý. Tổng đối soát lệch 3.000.000.000đ so với số thực trong cơ sở dữ liệu. Điều tra thấy int trong Java chỉ biểu diễn tối đa 2.147.483.647, cộng vượt ngưỡng này không báo lỗi mà quay vòng thành số âm.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log và xem tóm tắt tài chính trong artifact.
+2. Sửa {{totalRevenue()}} dùng kiểu đủ rộng (long) và {{Math.addExact}} để phát hiện tràn số thay vì để số sai vào báo cáo.
+3. Đảm bảo tổng trên 2 tỷ được tính đúng, và khi vượt quá mức cho phép thì báo lỗi rõ ràng.`,
+  "artifacts": [
+    {
+      "name": "revenue-report.log",
+      "lang": "text",
+      "content": `2026-10-31 02:00:01 INFO  RevenueService : tong doanh thu thang 10 = -1294967296 dong (SO AM)
+2026-10-31 02:00:02 WARN  FinanceService : tong am bi bo loc gian luan, 43 don hang duoc dua sai luong xu ly
+2026-10-31 02:00:03 ERROR FinanceService : doi soat lech 3000000000 dong so voi thuc te trong CSDL`
+    },
+    {
+      "name": "finance-summary.txt",
+      "lang": "text",
+      "content": "Tong thuc te (CSDL): 3.000.000.000 dong\nTong hien thi tren bao cao: -1.294.967.296 dong (tran int)\nChenh lech: 4.294.967.296 dong (2^32)\nNguyen nhan: int toi da 2.147.483.647, cong vuot ng quay vong thanh so am"
+    }
+  ],
+  "starter": `class Order {
+    final long id;
+    final int amountInDong;
+    Order(long id, int amountInDong) { this.id = id; this.amountInDong = amountInDong; }
+}
+
+class OrderRepository {
+    private final List<Order> orders;
+    OrderRepository(List<Order> orders) { this.orders = orders; }
+    List<Order> all() { return orders; }
+}
+
+class RevenueService {
+    private final OrderRepository repo;
+    RevenueService(OrderRepository repo) { this.repo = repo; }
+    int totalRevenue() {
+        int total = 0;
+        for (Order o : repo.all()) total += o.amountInDong; // LOI: tran int
+        return total;
+    }
+}`,
+  "tests": `import java.util.*;
+
+class Order {
+    final long id;
+    final int amountInDong;
+    Order(long id, int amountInDong) { this.id = id; this.amountInDong = amountInDong; }
+}
+
+class OrderRepository {
+    private final List<Order> orders;
+    OrderRepository(List<Order> orders) { this.orders = orders; }
+    List<Order> all() { return orders; }
+}
+
+class RevenueService {
+    private final OrderRepository repo;
+    RevenueService(OrderRepository repo) { this.repo = repo; }
+    int totalRevenue() {
+        int total = 0;
+        for (Order o : repo.all()) total += o.amountInDong; // LOI: tran int
+        return total;
+    }
+}
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        // 1. tong nho dung int
+        List<Order> nho = new ArrayList<>();
+        nho.add(new Order(1, 1_000_000));
+        nho.add(new Order(2, 2_000_000));
+        RevenueService s1 = new RevenueService(new OrderRepository(nho));
+        long t1 = s1.totalRevenue();
+        check("tong_binh_thuong", t1 == 3_000_000, "tong phai 3000000, thuc te " + t1);
+
+        // 2. tong vuot 2.147.483.647 phai duong, khong duoc thanh so am
+        List<Order> lon = new ArrayList<>();
+        for (int i = 0; i < 100; i++) lon.add(new Order(10 + i, 30_000_000));
+        RevenueService s2 = new RevenueService(new OrderRepository(lon));
+        long t2 = s2.totalRevenue();
+        check("tong_khong_am", t2 > 0 && t2 == 3_000_000_000L, "tong phai duong 3000000000, thuc te " + t2);
+
+        // 3. Math.addExact phat hien tran int -> ngoai le ro rang
+        boolean phatHien = false;
+        try {
+            long x = Long.MAX_VALUE;
+            Math.addExact(x, 1);
+        } catch (ArithmeticException e) { phatHien = true; }
+        check("add_exact_phat_hien_tran", phatHien, "Math.addExact phai ngoai le khi tran");
+
+        // 4. danh sach rong tra 0
+        RevenueService rong = new RevenueService(new OrderRepository(new ArrayList<>()));
+        check("ds_rong_tra_0", rong.totalRevenue() == 0, "danh sach rong phai tra 0, thuc te " + rong.totalRevenue());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class Order {
+    final long id;
+    final int amountInDong;
+    Order(long id, int amountInDong) { this.id = id; this.amountInDong = amountInDong; }
+}
+
+class OrderRepository {
+    private final List<Order> orders;
+    OrderRepository(List<Order> orders) { this.orders = orders; }
+    List<Order> all() { return orders; }
+}
+
+class RevenueService {
+    private final OrderRepository repo;
+    RevenueService(OrderRepository repo) { this.repo = repo; }
+    long totalRevenue() {
+        long total = 0;
+        for (Order o : repo.all()) total = Math.addExact(total, o.amountInDong); // SUA: long + phat hien tran
+        return total;
+    }
+}`,
+  "hints": [
+    "Xem revenue-report.log: tong thang 10 hien thi so am -1294967296, dau hieu tran int.",
+    "Xem finance-summary.txt: tong thuc te 3.000.000.000 dong, chenh lech bang 2^32.",
+    "Sua totalRevenue() dung kieu long va Math.addExact() de phat hien tran.",
+    "Kiem tra lai: tong 100 don x 30.000.000 phai duong 3.000.000.000, khong duoc am."
+  ],
+  "rootCause": `### Nguyen nhan goc
+Method {{totalRevenue()}} dung kieu {{int}} de tong tien. {{int}} la so nguyen co dau 32-bit, chi bieu dien du -2.147.483.648 den 2.147.483.647. Phep cong vuot ngưỡng nay khong bao loi ma giu bit thap theo bieu dien hai bu, nen ket qua quay vong thanh so am. 100 don x 30.000.000 = 3.000.000.000 vuot ngưỡng int, ket qua thanh -1.294.967.296.
+
+### Du an trong artifact
+revenue-report.log cho tong thang 10 = -1294967296 dong (so am), finance-summary.txt chung nhan tong thuc te 3.000.000.000 dong va chenh lech 4.294.967.296 dong (2^32), trung vong quay cua int.`,
+  "fix": `### Cach sua
+- Doi kieu tong tu {{int}} sang {{long}} (toi da 9.223.372.036.854.775.807, du cho tong doanh thu thang).
+- Dung {{Math.addExact(total, o.amountInDong)}} trong vong lap de phat hien tran so ngay lap tuc va ném {{ArithmeticException}} ro rang, thay vì de so sai luon vao bao cao.
+- Neu tong xu ly quy mo lon hon long (qua 9.22 trillion), chuyen sang {{BigDecimal}}.
+
+### Vai sao sua duoc
+{{long}} co du khoang gian de luu 3.000.000.000 khong bi tran. {{Math.addExact}} buoc phep cong bao loi neu ket qua vuot kieu dich, bao cao se khong bao hien thi so am sai.
+
+### Tren production
+- Tien luu DB bang NUMERIC/DECIMAL, khong bao gio FLOAT hoac DOUBLE.
+- Tong doanh thu thang tren 2 ty dong la thuc te, nen kieu int khong du.
+- Them bao cao canh bao khi tong gan het kieu (vi du 90% gioi han long) de sap xep sua truoc khi tran.
+- Them unit test gia tri bien: Integer.MAX_VALUE, tong sinh du 2.147.483.647, don hang am.
+
+### Phong ngua
+- Code review bat buoc: tinh tong tien/so luong lon phai dung long hoac BigDecimal, khong dung int.
+- Them test loi tiep tuc voi gia tri gan gioi han kieu de bat loi tran som.
+
+> Senior tip: tran so int la loi im lang vi Java khong bao loi. Luon tinh toan phep tien bang long/BigDecimal va co test tai bien (gia tri lon nhat kieu) trong CI.`,
+  "related": ["core-041"],
+  "tags": ["integer overflow", "int", "long", "Math.addExact", "money", "bug"]
 }
 );
