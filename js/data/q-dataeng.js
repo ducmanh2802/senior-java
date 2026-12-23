@@ -715,5 +715,585 @@ Thư viện như pandera (có hỗ trợ Polars) hay Great Expectations giúp ch
       'Bạn xử lý thế nào khi kiểm tra chặn pipeline lúc 5 giờ sáng mà báo cáo phải có trước 8 giờ?'
     ],
     tags: ['data-quality', 'data-contract', 'observability', 'monitoring', 'polars']
+  },
+  {
+    id: 'dataeng-011',
+    topic: 'dataeng',
+    level: 'mid',
+    q: 'Team data đang deploy job Python bằng cách SSH vào máy chủ rồi git pull, mỗi người một kiểu. Bạn dựng CI/CD cơ bản trên GitLab CI (hoặc GitHub Actions) thế nào: các stage lint (ruff), type check (mypy), pytest, build, deploy; quản lý secret của pipeline ra sao; và "deploy" một job dữ liệu thực chất là làm gì?',
+    a: `**Tóm tắt:** **CI** chặn lỗi trên mọi merge request (ruff, mypy, pytest trên dữ liệu mẫu); **CD** build **một artifact bất biến** (Docker image gắn tag theo commit) rồi đưa đúng artifact đó qua dev và production, bước production có người duyệt. Với job batch, "deploy" là **cập nhật định nghĩa job** (DAG, CronJob) trỏ sang image mới; secret của pipeline nằm trong biến masked, protected hoặc token OIDC ngắn hạn.
+
+### Luồng tổng thể
+~~~flow
+title: Từ commit đến job chạy trên production
+dir: TB
+dev((Dev)) -> mr[Merge request]: push nhánh
+mr -> chk[ruff, mypy, pytest]
+chk -> ok{Xanh và đã review?}
+ok -> fix[Sửa code]: không
+fix -> mr
+ok -> main[Merge vào main]: có
+main -> build[Build image, tag = commit SHA]
+build -> reg[(Container registry)]
+reg -> ddev[Deploy dev + smoke run]
+ddev -> dprod[Deploy prod, bấm duyệt]
+dprod -> sched((Airflow chạy job))
+~~~
+
+Thứ tự **rẻ trước, đắt sau**: check chạy mọi MR (2–4 phút); build chỉ sau khi merge và chỉ **một lần**; dev chạy thử một ngày dữ liệu để bắt lỗi quyền, đường dẫn, kết nối; prod dùng đúng image đó, chỉ khác cấu hình. Pytest chạy trên **dữ liệu mẫu nhỏ trong repo**, không gọi Oracle thật; test cần Oracle đánh dấu integration, chạy theo lịch riêng.
+
+### File .gitlab-ci.yml tối thiểu
+~~~yaml
+stages: [check, build, deploy]
+variables:
+  IMAGE: $CI_REGISTRY_IMAGE/etl-jobs:$CI_COMMIT_SHORT_SHA  # tag bất biến theo commit
+check:
+  stage: check
+  image: python:3.10-slim
+  script:
+    - pip install -r requirements-dev.lock  # ghim phiên bản ruff, mypy, pytest
+    - ruff format --check . && ruff check . && mypy src
+    - pytest -q -m "not integration"        # dữ liệu mẫu trong tests/data
+build:
+  stage: build
+  image: docker:27
+  services: [docker:27-dind]
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -t "$IMAGE" . && docker push "$IMAGE"
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH }]
+deploy_dev:
+  stage: deploy
+  environment: dev
+  script: ./deploy.sh dev "$IMAGE"  # trỏ job ở dev sang image mới
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH }]
+deploy_prod:
+  stage: deploy
+  environment: production
+  needs: [deploy_dev]
+  script: ./deploy.sh prod "$IMAGE"
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH, when: manual }]  # bấm duyệt
+~~~
+
+### Quản lý secret
+- **Secret của pipeline** (quyền deploy, đăng nhập cloud): biến CI/CD **masked** (che trong log) và **protected** (chỉ pipeline của nhánh hoặc tag được bảo vệ như main mới đọc được), nên MR từ nhánh tính năng không lấy được quyền deploy production.
+- Tốt hơn biến tĩnh là **OIDC**: job nhận token ngắn hạn (id_tokens trong GitLab, permissions id-token: write trong GitHub Actions) rồi đổi lấy quyền tạm thời trên cloud, ví dụ AssumeRoleWithWebIdentity của AWS; không còn access key sống lâu để lộ.
+- **Secret lúc job chạy** (mật khẩu Oracle) không đi qua CI: job đọc từ secret manager khi chạy.
+- Bẫy: masking chỉ che đúng chuỗi gốc, nên giá trị đã biến đổi (base64, URL-encode) vẫn lộ khi set -x; truyền secret qua docker build --build-arg thì nằm lại trong lịch sử image.
+
+### "Deploy" một job dữ liệu
+Job batch không có tiến trình chạy thường trực. Deploy là đổi image tag trong định nghĩa job. **Task đang chạy dở vẫn dùng image cũ đến hết**, nhưng các task sau của cùng run có thể nhận bản mới, nên một run dễ bị trộn hai phiên bản. Vì vậy hãy deploy ngoài khung giờ chạy đêm; rollback chỉ là chạy lại job deploy của pipeline trước.
+
+### Ví dụ đời thực
+Công ty hư cấu **Gia Khang Supply** có 18 job Python deploy bằng SSH. Trong một quý có 4 sự cố: 2 lần máy chủ thiếu thư viện mới, 1 lần lỗi cú pháp lên production, 1 lần không xác định được phiên bản đang chạy khi điều tra số liệu sai. Sau khi dựng pipeline trên, từ merge đến dev mất khoảng 13 phút, từ merge đến production giảm từ khoảng 2 ngày (chờ người có quyền SSH) xuống 25 phút; quý sau không còn sự cố do deploy, và một lần rollback mất 3 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"CI chạy trên mọi merge request theo thứ tự rẻ trước: ruff format và ruff check, mypy, rồi pytest trên dữ liệu mẫu nhỏ để trong repo, không gọi Oracle thật. Đỏ là không merge được. CD chỉ chạy khi code vào main: build Docker image một lần, gắn tag theo commit SHA, đẩy lên registry. Sau đó deploy tự động lên dev và chạy thử một ngày dữ liệu. Production dùng đúng image đó, chỉ khác cấu hình, và cần người bấm duyệt. Với job dữ liệu, deploy nghĩa là cập nhật định nghĩa job trong Airflow hay CronJob trỏ sang tag mới; task đang chạy dở vẫn dùng bản cũ nhưng task sau có thể nhận bản mới, nên tôi deploy ngoài giờ chạy đêm. Rollback là deploy lại tag trước, mất vài phút. Về secret, quyền deploy nằm trong biến masked và protected để nhánh tính năng không đọc được, và tôi ưu tiên OIDC để pipeline nhận quyền tạm thời trên cloud thay vì lưu access key. Mật khẩu Oracle thì job đọc từ secret manager lúc chạy, không đi qua CI."
+
+> Senior tip: Theo dõi **thời gian từ merge đến production** và **thời gian nhánh main bị đỏ**. Main đỏ quá 30 phút là sự cố của cả team; quy tắc "ai làm đỏ main thì sửa hoặc revert ngay" hiệu quả hơn mọi công cụ.`,
+    follow: [
+      'Vì sao nên build image một lần rồi đưa qua các môi trường thay vì build lại ở mỗi môi trường?',
+      'Bạn cấu hình OIDC giữa GitLab CI và AWS thế nào để pipeline không cần access key?',
+      'Job đêm đang chạy dở đúng lúc bạn deploy bản mới có đổi schema đầu ra. Chuyện gì xảy ra và bạn tránh thế nào?'
+    ],
+    tags: ['ci-cd', 'gitlab-ci', 'github-actions', 'docker', 'secret', 'oidc'],
+    refs: [
+      { type: 'doc', title: 'GitLab Docs: CI/CD YAML syntax reference', url: 'https://docs.gitlab.com/ci/yaml/' },
+      { type: 'doc', title: 'GitLab Docs: OpenID Connect (OIDC) Authentication Using ID Tokens', url: 'https://docs.gitlab.com/ci/secrets/id_token_authentication/' }
+    ]
+  },
+  {
+    id: 'dataeng-012',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Pipeline Python của bạn đọc Oracle, ghi bảng đề xuất mua hàng trên Oracle và ghi Parquet cho báo cáo. Bạn tổ chức test và deploy qua dev, staging, prod thế nào: dữ liệu mẫu cho từng môi trường, migration schema có version (Flyway hoặc Liquibase với Oracle), và rollback khi bản mới ghi sai dữ liệu?',
+    a: `**Tóm tắt:** Mỗi môi trường kiểm một thứ: CI và dev dùng **dữ liệu nhỏ dựng tay có ca biên**, staging dùng **bản sao đã che (masked) đủ khối lượng**, prod chỉ nhận artifact đã qua staging. Schema quản lý bằng **migration có version** (Flyway hoặc Liquibase), chạy trước khi deploy code và **tương thích ngược**. Rollback có **ba lớp**: code, schema và **dữ liệu**; lớp cuối hay bị quên nhất.
+
+### Dữ liệu cho từng môi trường
+| Môi trường | Dữ liệu | Kiểm cái gì |
+|---|---|---|
+| CI, máy dev | Vài trăm dòng dựng tay: NULL ở cột join, SKU ở 2 kho, ngày 29/02, đơn huỷ | Logic và ca biên, chạy dưới 1 phút |
+| dev | Tập con 1–5% đã che, làm mới hằng tuần | Kết nối, quyền, đường dẫn, cấu hình |
+| staging | Bản sao đã che đủ 3 tháng, máy cùng cấu hình prod | Thời gian chạy, bộ nhớ, đối soát với output Oracle |
+| prod | Dữ liệu thật | Shadow run trước khi bật, không thử nghiệm ở đây |
+
+Khi tạo dữ liệu staging: **che nhưng giữ quan hệ** (đổi tên nhà cung cấp, nhân đơn giá với một hệ số, nhưng mã SKU, mã kho vẫn khớp giữa các bảng), và **lấy tập con theo khoá nghiệp vụ** (50 kho cùng toàn bộ giao dịch của chúng, không lấy ngẫu nhiên 1% dòng mỗi bảng vì làm đứt quan hệ đơn hàng và dòng đơn).
+
+### Migration schema có version
+File migration nằm cùng repo, được review như code; một job CI chạy nó trước bước deploy ở từng môi trường:
+
+~~~sql
+-- db/migration/V14__po_suggest_add_eta.sql  (Flyway, Oracle 19c)
+-- Expand: cột mới cho phép NULL, code cũ không biết cột này vẫn chạy bình thường
+ALTER TABLE po_suggest ADD (eta_date DATE);
+~~~
+
+~~~bash
+# FLYWAY_URL, FLYWAY_USER, FLYWAY_PASSWORD lấy từ biến môi trường của job CI
+flyway validate   # checksum các file đã chạy không bị sửa
+flyway migrate    # áp các version mới theo thứ tự
+flyway info       # đọc flyway_schema_history: version nào, ai chạy, khi nào
+~~~
+
+Điểm cần nhớ:
+- **Oracle tự COMMIT sau mỗi DDL**: migration lỗi giữa chừng để lại schema dở dang và Flyway ghi version đó là failed. Phải dọn tay rồi chạy flyway repair trước khi migrate lại, nên mỗi file chỉ một thay đổi và luôn chạy trên staging trước.
+- **Không sửa file đã chạy**: validate sẽ báo lệch checksum ở mọi môi trường đã áp dụng. Muốn đổi thì viết version mới.
+- **Tương thích ngược**: thêm cột nullable, bảng mới trước; xoá cột hay đổi kiểu chỉ làm khi không còn code nào đọc. Parquet cũng vậy: thêm cột là an toàn, đổi tên hay đổi kiểu cột làm vỡ người đọc file cũ.
+- **Flyway hay Liquibase**: Flyway đơn giản (file SQL đánh số) nhưng undo chỉ có ở bản trả phí, nên thường viết version bù trừ; Liquibase có lệnh rollback, tự sinh cho createTable, addColumn, còn changeset SQL thuần thì phải tự viết phần rollback.
+
+### Rollback ba lớp
+1. **Code**: deploy lại image tag trước, mất vài phút.
+2. **Schema**: nhờ expand-contract, code cũ chạy được trên schema mới nên thường không cần quay lui. Buộc phải gỡ thì viết migration bù trừ, không xoá tay dòng trong flyway_schema_history.
+3. **Dữ liệu**: mỗi dòng ghi ra có **run_id** và ngày nghiệp vụ; sửa bằng cách xoá theo run_id rồi chạy lại đúng các ngày bị ảnh hưởng bằng bản đúng (với Parquet là ghi đè partition). Với bảng Oracle, Flashback Table về một thời điểm là lựa chọn bổ sung nếu bảng đã bật ROW MOVEMENT và undo còn giữ đủ.
+
+### Ví dụ đời thực
+Ở công ty hư cấu **Vạn Xuân Distribution**, bản mới thêm logic làm tròn số lượng đề xuất theo quy cách thùng. Staging chỉ có dữ liệu một tuần, không có SKU bán lẻ từng chiếc, nên lỗi không lộ. Sáng hôm sau trên prod, kiểm tra khối lượng báo tổng số lượng đề xuất tăng 38% so với trung bình 7 ngày: 3.120 dòng bị làm tròn lên 1 thùng thay vì 1 chiếc. Deploy lại image cũ mất 4 phút, xoá theo run_id và chạy lại ngày đó mất 9 phút, xong trước khi phòng mua duyệt đề xuất lúc 9 giờ. Sau sự cố, bộ ca biên có thêm SKU quy cách 1 chiếc và staging giữ đủ 3 tháng dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi mỗi môi trường là một tầng kiểm tra khác nhau. Trong CI và dev là dữ liệu nhỏ dựng tay với các ca biên. Staging là bản sao đã che dữ liệu nhạy cảm nhưng giữ đủ khối lượng và quan hệ khoá, để đo thời gian chạy, bộ nhớ và đối soát với output Oracle. Production chỉ nhận đúng image đã qua staging. Schema bảng đích tôi quản lý bằng Flyway hoặc Liquibase trong cùng repo, chạy thành một bước riêng trước khi deploy code. Với Oracle tôi lưu ý DDL tự commit, nên mỗi file migration chỉ một thay đổi, lỗi thì dọn tay rồi repair. Migration phải tương thích ngược: thêm cột nullable trước, xoá cột cũ sau vài release, để khi cần quay lui thì code cũ vẫn chạy. Rollback tôi tách ba lớp: code thì deploy lại tag cũ, schema thường không cần quay lui, còn dữ liệu sai thì xoá theo run_id và chạy lại đúng các ngày bị ảnh hưởng. Muốn làm được lớp cuối, mỗi dòng ghi ra phải có run_id và pipeline phải idempotent."
+
+> Senior tip: Viết **runbook rollback dữ liệu** cho từng bảng đích ngay lúc thiết kế: khoá dùng để xoá, lệnh chạy lại, ai được duyệt, rồi diễn tập trên staging. Rollback code ai cũng nghĩ tới; rollback dữ liệu mới là phần làm mất cả buổi sáng nếu chưa chuẩn bị.`,
+    follow: [
+      'Bạn che (mask) dữ liệu nhà cung cấp và đơn giá thế nào mà vẫn giữ được phân bố để test hiệu năng có ý nghĩa?',
+      'Migration Flyway trên Oracle lỗi ở giữa, flyway_schema_history ghi failed. Bạn xử lý từng bước ra sao?',
+      'Cần đổi kiểu một cột trong bảng Parquet đã có 2 năm dữ liệu. Bạn làm thế nào để người đọc cũ không bị vỡ?'
+    ],
+    tags: ['environments', 'test-data', 'flyway', 'liquibase', 'schema-migration', 'rollback'],
+    refs: [
+      { type: 'doc', title: 'Oracle Database 19c SQL Language Reference: FLASHBACK TABLE', url: 'https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/FLASHBACK-TABLE.html' }
+    ]
+  },
+  {
+    id: 'dataeng-013',
+    topic: 'dataeng',
+    level: 'mid',
+    q: 'Cụm Hadoop on-premise của bộ phận kho báo NameNode dùng 85% heap và job Hive chậm dần, dù tổng dữ liệu không tăng nhiều. Bạn giải thích cách HDFS ghi và đọc file (block, replication, NameNode, DataNode), YARN chạy job ra sao, vì sao nhiều file nhỏ gây ra đúng hai triệu chứng này và bạn gộp file thế nào?',
+    a: `**Tóm tắt:** HDFS chia file thành block (mặc định 128 MB), mỗi block 3 bản trên các DataNode; **NameNode giữ toàn bộ metadata trong RAM**, mỗi file dù chỉ 300 KB vẫn tốn một object file và một object block. Vì vậy hàng chục triệu file nhỏ làm **đầy heap NameNode** và **job chậm vì chi phí mở file, lập lịch task**. Cách xử lý: ngăn từ nguồn và chạy **compaction** trong từng partition.
+
+### Ghi một file vào HDFS
+~~~seq
+title: Ghi một block với replication 3
+actors: Client | NameNode | DN1 | DN2 | DN3
+Client -> NameNode: create file, xin block mới
+NameNode --> Client: block id + DN1, DN2, DN3
+Client -> DN1: packet 64 KB
+DN1 -> DN2: chuyển tiếp packet
+DN2 -> DN3: chuyển tiếp packet
+DN3 --> DN2: ack
+DN2 --> DN1: ack
+DN1 --> Client: ack
+Client -> NameNode: complete file
+~~~
+Dữ liệu chảy theo **pipeline** giữa các DataNode; NameNode chỉ cấp block và ghi metadata. Bản sao mặc định: bản 1 trên node của người ghi (nếu đó là DataNode), bản 2 ở rack khác, bản 3 trên node khác cùng rack với bản 2, nên mất một node hay cả rack vẫn còn dữ liệu. Khi đọc, client hỏi NameNode vị trí block (đã sắp theo khoảng cách mạng) rồi **đọc thẳng từ DataNode** và kiểm tra checksum.
+
+### NameNode và DataNode giữ liên lạc
+- DataNode gửi **heartbeat** mỗi 3 giây và **block report** đầy đủ định kỳ (mặc định 6 giờ, xen giữa là báo cáo tăng dần).
+- Mất heartbeat khoảng **10,5 phút** thì DataNode bị coi là chết; NameNode ra lệnh chép lại các block thiếu bản sao.
+- **Secondary NameNode không phải bản dự phòng**: nó chỉ gộp edit log vào fsimage (checkpoint). Chịu lỗi thật cần HA: NameNode active và standby, edit log chung qua JournalNode, ZooKeeper để tự chuyển đổi.
+
+### YARN chạy một job
+Client gửi ứng dụng (Spark, Hive on Tez, MapReduce) tới **ResourceManager**, nơi cấp container đầu tiên để chạy **ApplicationMaster**. ApplicationMaster xin thêm container (CPU, RAM), ưu tiên node đang giữ block cần đọc (**data locality**); **NodeManager** trên từng máy chạy container và kill container vượt giới hạn bộ nhớ. Scheduler (mặc định của Apache Hadoop là Capacity Scheduler) chia tài nguyên theo queue, ví dụ queue etl và queue adhoc.
+
+### Vì sao file nhỏ gây đúng hai triệu chứng
+- **Heap NameNode**: quy tắc kinh nghiệm là khoảng 150 byte cho mỗi object (file, thư mục, block). 10 triệu file, mỗi file một block, là 20 triệu object, khoảng 3 GB heap; cùng lượng dữ liệu đó ở dạng file 1 GB chỉ cần vài chục nghìn object. Heap lớn kéo theo GC pause dài, khởi động lại chậm.
+- **Job chậm**: mỗi file phải hỏi NameNode, mở kết nối DataNode, đọc footer Parquet hoặc ORC. MapReduce tạo ít nhất một split cho mỗi file; Spark và Hive có gom file nhỏ vào một task (spark.sql.files.maxPartitionBytes, CombineHiveInputFormat) nhưng chi phí mở từng file vẫn còn.
+
+### Gộp file (compaction)
+| Cách | Dùng khi | Lưu ý |
+|---|---|---|
+| Spark đọc partition, repartition (kích thước / 256 MB), ghi thư mục tạm, đếm dòng rồi đổi tên | Mọi định dạng | Rename thư mục trên HDFS là thao tác metadata, rất nhanh |
+| Hive INSERT OVERWRITE chính partition đó, bật hive.merge.* | Bảng Hive | hive.merge.smallfiles.avgsize quyết định khi nào gộp |
+| ALTER TABLE ... CONCATENATE | Chỉ ORC và RCFile | Không dùng được cho Parquet |
+| Hadoop Archive (HAR) | Dữ liệu lạnh hiếm đọc | Chỉ đọc, đọc chậm |
+
+Quan trọng hơn gộp là **ngăn từ nguồn**: ghi theo lô lớn hơn, partition theo ngày thay vì ngày x kho, nhắm mỗi file từ 128 MB đến 1 GB.
+
+### Ví dụ đời thực
+Ở công ty hư cấu **Cẩm Tú Logistics**, job đồng bộ tồn kho chạy 5 phút một lần, ghi một file cho mỗi kho trong 120 kho, partition theo ngày và kho. Sau 2 năm, bảng có khoảng 25 triệu file trung bình 350 KB (cả cụm 31 triệu); NameNode dùng 85% heap 16 GB, full GC làm cụm khựng 20–40 giây mỗi ngày vài lần, báo cáo tồn kho tháng mở hơn 1 triệu file, chạy 41 phút. Team đổi partition chỉ theo ngày, gom dữ liệu ghi theo giờ, compaction hằng đêm cho ngày hôm trước và gộp dữ liệu cũ trong 2 tuần. Bảng còn khoảng 34.000 file, heap NameNode xuống khoảng 38%, báo cáo tháng mở khoảng 1.400 file, chạy 2 phút 30 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"HDFS chia file thành block 128 MB, mỗi block ba bản trên các DataNode, thường trải trên hai rack. Khi ghi, NameNode chỉ cấp block và danh sách DataNode, dữ liệu chảy theo pipeline giữa các DataNode; khi đọc, client lấy vị trí block từ NameNode rồi đọc thẳng từ DataNode. Với YARN, ResourceManager cấp container, mỗi ứng dụng có ApplicationMaster xin thêm container gần dữ liệu, NodeManager chạy container. Điểm mấu chốt là NameNode giữ mọi file và block trong RAM, khoảng 150 byte mỗi object, nên hàng chục triệu file nhỏ làm đầy heap và gây GC pause, còn job phải mở từng file và lập lịch rất nhiều task nên chậm dù dữ liệu không tăng. Tôi xử lý hai hướng: ngăn từ nguồn bằng cách ghi theo lô lớn hơn, partition thô hơn, rồi chạy compaction hằng đêm gộp mỗi partition thành các file khoảng 256 MB, kiểm tra số dòng trước khi hoán đổi thư mục."
+
+> Senior tip: Đưa **kích thước file trung bình mỗi partition** vào metric của pipeline, cảnh báo khi xuống dưới khoảng 32 MB. Small files tích tụ âm thầm; phát hiện sớm chỉ cần sửa một job ghi, phát hiện muộn phải gộp lại hàng chục triệu file.`,
+    follow: [
+      'DataNode chết đúng lúc client đang ghi theo pipeline thì HDFS xử lý thế nào?',
+      'Vì sao Secondary NameNode không giúp chịu lỗi? HA của NameNode hoạt động ra sao?',
+      'Compaction một partition đang có người đọc có rủi ro gì, và bạn hoán đổi thư mục an toàn thế nào?'
+    ],
+    tags: ['hadoop', 'hdfs', 'namenode', 'yarn', 'small-files', 'compaction'],
+    refs: [
+      { type: 'doc', title: 'Apache Hadoop: HDFS Architecture', url: 'https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html' },
+      { type: 'doc', title: 'Apache Hadoop YARN', url: 'https://hadoop.apache.org/docs/stable/hadoop-yarn/hadoop-yarn-site/YARN.html' }
+    ]
+  },
+  {
+    id: 'dataeng-014',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Bảng lịch sử dòng đơn hàng 2,4 TB dạng Parquet trên Hive được cả Spark SQL lẫn vài job Polars dùng. Bạn thiết kế partition và bucketing thế nào, metastore đóng vai trò gì, những bẫy nào hay gặp khi ghi đè partition, và khi nào job thật sự cần Spark trên cluster thay vì Polars?',
+    a: `**Tóm tắt:** **Partition** chia bảng thành thư mục theo cột hay lọc (ngày) để bỏ qua cả thư mục khi đọc; **bucketing** chia dữ liệu theo hash của khoá join (sku_id) để Spark join hai bảng cùng bucket **không cần shuffle**. **Metastore** là danh bạ chung cho mọi engine SQL; Polars không đọc nó. Bẫy nặng nhất là ghi đè ở chế độ static làm mất cả bảng. Cần Spark trên cluster khi dữ liệu sau lọc vượt một máy hoặc join lớn với lớn; vài chục GB thì Polars thường nhanh và rẻ hơn.
+
+### Ai đọc metastore
+~~~flow
+title: Engine nào dùng metastore
+dir: TB
+bi((Analyst, BI)) -> sql[Spark SQL, Hive]
+etl[Job Spark ETL] -> hms[(Hive Metastore)]: đăng ký partition
+sql -> hms: schema, partition, bucket
+sql -> files[(Parquet trên HDFS hoặc S3)]
+etl -> files
+pl[Job Polars] -> files: đọc thẳng đường dẫn
+~~~
+Metastore lưu metadata trong một RDBMS (MySQL, PostgreSQL), phục vụ qua Thrift; trên AWS có thể thay bằng Glue Data Catalog. **Polars bỏ qua metastore**: nó suy partition từ đường dẫn dt=... và không biết bucket, nên partition chưa đăng ký thì SQL không thấy nhưng Polars vẫn thấy, hai bên lệch số.
+
+### Partition: chọn cột thế nào
+- Cột **hay có trong WHERE**, cardinality thấp đến vừa: order_date. Partition theo sku_id hay store_id sinh hàng trăm nghìn thư mục nhỏ, metastore liệt kê chậm, lại thành small files.
+- Mỗi partition nên từ vài trăm MB trở lên: 2,4 TB cho 3 năm là khoảng 2,2 GB mỗi ngày nên partition theo ngày là hợp; nếu chỉ 50 MB mỗi ngày thì theo tháng.
+- Spark 3 có **dynamic partition pruning**: join bảng fact theo ngày với bảng lịch đã lọc (chỉ ngày cuối tháng), Spark lọc partition fact ngay lúc chạy.
+
+### Bucketing: khi nào đáng
+~~~text
+# PySpark: bucket theo khoá join; bucketBy bắt buộc đi với saveAsTable
+(order_lines
+    .repartition(64, "sku_id")      # mỗi task giữ đúng 1 bucket, tránh 64 file mỗi task
+    .write.bucketBy(64, "sku_id").sortBy("sku_id")
+    .mode("overwrite")
+    .saveAsTable("scm.order_lines_b64"))
+# Join với bảng cũng bucket 64 theo sku_id: explain() không còn Exchange (shuffle)
+~~~
+- Thông tin bucket nằm trong metastore nên phải dùng saveAsTable; ghi thẳng .parquet(path) là mất.
+- Đáng khi **hai bảng lớn join cùng một khoá lặp lại hằng ngày**; bảng vài chục MB thì broadcast join đơn giản hơn.
+- Spark và Hive băm bucket theo cách khác nhau, nên chọn một engine làm chủ bảng.
+
+### Bẫy khi ghi đè partition
+~~~text
+# Mặc định partitionOverwriteMode = static: overwrite kèm partitionBy
+# XOÁ mọi partition cũ dưới đường dẫn, chỉ còn các ngày vừa ghi
+spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+(daily.write.mode("overwrite").partitionBy("order_date")
+      .parquet("hdfs:///lake/scm/order_lines"))   # chỉ thay các ngày có trong daily
+~~~
+Hai bẫy khác: ghi file xong nhưng **quên đăng ký partition** (SQL thiếu dữ liệu mới, Polars thì có); và **đổi kiểu cột** ở file mới trong khi metastore vẫn khai báo kiểu cũ, truy vấn lỗi khi gặp file cũ.
+
+### Khi nào thật sự cần cluster
+| Tình huống | Chọn |
+|---|---|
+| Đọc vài chục GB sau khi lọc partition và cột, chủ yếu aggregate | Polars một máy |
+| Join hai bảng hàng trăm GB trở lên, không vừa RAM | Spark: shuffle phân tán, AQE xử lý skew |
+| Nhiều analyst, BI cùng truy vấn SQL trên lake | Engine SQL dùng chung qua metastore |
+| Job nhiều giờ cần chạy lại từng task khi node chết | Spark |
+
+### Ví dụ đời thực
+Ở công ty hư cấu **Thuận Phong Retail**, bảng order_lines ban đầu partition theo ngày và cửa hàng: 1.100 ngày x 340 cửa hàng, khoảng 374.000 partition trung bình 6 MB; riêng bước liệt kê partition mất hơn 1 phút. Một job backfill ghi đè ở chế độ static xoá sạch 3 năm dữ liệu, team mất nửa ngày khôi phục từ HDFS snapshot của đêm trước. Sau đó bảng chỉ partition theo ngày (khoảng 2,2 GB mỗi partition), chế độ dynamic thành mặc định, hai bảng join hằng đêm được bucket 64 theo sku_id: job đối chiếu đơn hàng với tồn kho giảm từ 48 xuống 19 phút. Job tổng hợp doanh số tháng (đọc 9 GB sau khi lọc) chuyển sang Polars, chạy 3 phút trên một máy 64 GB RAM.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi partition theo cột hay lọc, cardinality vừa phải, ở đây là ngày đặt hàng, để mỗi partition vài trăm MB trở lên; partition theo cửa hàng hay SKU chỉ tạo hàng trăm nghìn thư mục nhỏ. Bucketing tôi chỉ dùng khi hai bảng lớn join cùng một khoá hằng ngày: bucket cùng số lượng theo sku_id thì Spark join không cần shuffle. Metastore là danh bạ chung về schema, vị trí và partition cho mọi engine SQL; Polars đọc thẳng đường dẫn, nên partition phải được đăng ký đúng lúc để hai bên thấy cùng dữ liệu. Bẫy tôi luôn kiểm tra là chế độ ghi đè: Spark mặc định static, ghi đè kèm partitionBy có thể xoá cả bảng, nên tôi đặt dynamic. Dữ liệu sau khi lọc vừa một máy và chủ yếu là aggregate thì tôi dùng Polars; join lớn với lớn, nhiều người cùng truy vấn SQL, hay job dài cần chịu lỗi từng task thì dùng Spark trên cluster."
+
+> Senior tip: Bật **HDFS snapshot** (hoặc versioning trên object storage) cho thư mục bảng quan trọng trước khi để job ghi đè chạy tự động. Spark xoá file qua API của Hadoop nên không đi qua thùng rác; snapshot là đường lui rẻ nhất khi ghi đè sai.`,
+    follow: [
+      'Vì sao bucket của Spark và của Hive không dùng chung được? Bạn chọn engine làm chủ bảng thế nào?',
+      'Dynamic partition pruning hoạt động ra sao và khi nào nó không kích hoạt?',
+      'Bảng đang có 300.000 partition nhỏ trên production. Bạn chuyển sang partition thô hơn mà không làm gián đoạn người đọc thế nào?'
+    ],
+    tags: ['hive', 'spark-sql', 'partitioning', 'bucketing', 'metastore', 'polars'],
+    refs: [
+      { type: 'doc', title: 'Spark SQL: Generic Load/Save Functions (bucketing, sorting, partitioning)', url: 'https://spark.apache.org/docs/latest/sql-data-sources-load-save-functions.html' }
+    ]
+  },
+  {
+    id: 'dataeng-015',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Công ty muốn đưa cụm Hadoop 40 node on-premise (Hive, Spark, 600 TB dữ liệu trên HDFS) lên cloud. Bạn so sánh các dịch vụ managed như EMR, Dataproc, HDInsight ở mức kiến trúc thế nào, vì sao nên tách compute khỏi storage, autoscaling hoạt động ra sao và bạn tối ưu chi phí bằng cách nào?',
+    a: `**Tóm tắt:** EMR, Dataproc và HDInsight đều dựng sẵn Hadoop, Spark, Hive; khác nhau ở lớp lưu trữ, metastore và cách co giãn. Kiến trúc nên chọn: **dữ liệu trên object storage, metastore ở ngoài, cluster chỉ là compute tạm thời**, bật khi có job, co giãn theo tải YARN, xoá khi xong.
+
+### So sánh ở mức kiến trúc
+| Khía cạnh | Amazon EMR | Google Dataproc | Azure HDInsight |
+|---|---|---|---|
+| Lưu trữ chính | S3 qua EMRFS (s3://) | Cloud Storage (gs://) | ADLS Gen2 (abfs://) |
+| Metastore ngoài cluster | Glue Data Catalog hoặc Hive metastore trên RDS | Dataproc Metastore | Hive metastore trên Azure SQL Database |
+| Node để co giãn | Task node, không lưu HDFS | Secondary worker, không lưu HDFS, mặc định preemptible | Worker node, autoscale theo tải hoặc lịch |
+| Không quản lý cluster | EMR Serverless, EMR on EKS | Bản serverless | HDInsight on AKS đã ngừng từ 31/01/2025 |
+
+Google đã đổi tên Dataproc (cả bản serverless) thành Managed Service for Apache Spark, lệnh gcloud dataproc vẫn dùng được. Chọn theo cloud công ty đang dùng (mạng, IAM, hợp đồng), không theo tên dịch vụ.
+
+### Vì sao tách compute khỏi storage
+- **On-premise, CPU và đĩa bị trói vào nhau**: 600 TB với replication 3 cần khoảng 1,8 PB đĩa thô, cluster phải chạy 24/7 vì dữ liệu nằm trong nó dù chỉ bận vài giờ đêm.
+- **Trên object storage**, độ bền do nhà cung cấp lo, trả theo GB đã lưu; cluster thành **không trạng thái**: xoá sau job, nhiều cluster dùng chung dữ liệu, nâng phiên bản Spark bằng cách tạo cluster mới.
+- **Metastore phải ở ngoài** để định nghĩa bảng và partition còn nguyên khi cluster bị xoá.
+- **Cái giá phải trả**: mất data locality; mỗi request GET, LIST đều tính tiền nên file nhỏ càng đắt; rename trên object storage là copy rồi xoá, nên commit output kiểu HDFS chậm và không nguyên tử, cần committer cho object storage (ví dụ EMRFS S3-optimized committer) hoặc table format như Apache Iceberg.
+
+~~~flow
+af((Airflow)) -> create[Tạo cluster cho job đêm]
+create -> spark[Chạy Spark job]
+spark -> store[(S3, GCS hoặc ADLS)]: đọc, ghi Parquet
+spark -> meta[(Metastore dùng chung)]: thêm partition
+spark -> del[Xoá cluster khi xong]
+sqlq[Engine SQL cho analyst] -> store
+sqlq -> meta
+group Cluster tạm thời: create, spark, del
+~~~
+
+### Autoscaling hoạt động thế nào
+Bộ co giãn đọc chỉ số YARN: còn container chờ (pending memory) thì thêm node, node rảnh đủ lâu thì bớt; Spark dynamic allocation xin thêm executor khi nhiều task chờ. Ba điểm hay bị bỏ qua:
+- **Bớt node phải graceful**: YARN chờ container đang chạy xong trong một khoảng timeout; node bị rút làm mất dữ liệu shuffle, Spark phải tính lại stage trước đó.
+- **Chỉ co giãn loại node không lưu HDFS** (task node, secondary worker). Rút node có HDFS buộc HDFS chép lại block, rất chậm.
+- **Spot, preemptible bị thu hồi bất cứ lúc nào** (AWS báo trước 2 phút): chỉ dùng cho node co giãn, giữ master và core ở on-demand. Autoscaling cũng không chữa được skew.
+
+### Tối ưu chi phí
+| Đòn bẩy | Cách làm | Lưu ý |
+|---|---|---|
+| Cluster tạm thời | Tạo theo luồng job, tự xoá khi rảnh (EMR auto-termination, Dataproc scheduled deletion) | Mất vài phút khởi động |
+| Spot cho node co giãn | Nhiều loại máy để không bị thu hồi cùng lúc | AWS nêu mức giảm tới 90% so với on-demand |
+| Mạng | S3 gateway endpoint thay vì đi qua NAT gateway | NAT tính phí theo GB xử lý |
+| Tag chi phí | Theo team, job; budget và cảnh báo | Không đo thì không giảm được |
+
+### Ví dụ đời thực
+Công ty hư cấu **Hải Vân Trading** chạy 40 node 24/7, CPU trung bình 22%, bận chủ yếu 01:00–05:00. Chuyển nguyên trạng (40 máy ảo kèm đĩa HDFS) được ước tính đắt hơn on-premise 30%. Team thiết kế lại: dữ liệu lên S3, bảng trong Glue Data Catalog, cluster đêm gồm 6 core node on-demand và tối đa 30 task node Spot với managed scaling, tự xoá sau job. Chi phí compute giảm 58% so với chuyển nguyên trạng; job đêm chậm hơn 12% vì mất data locality nhưng vẫn xong trước 05:30. Tháng đầu có hai lần Spot bị thu hồi hàng loạt, team chuyển sang instance fleet nhiều loại máy, cho phép dùng on-demand khi không xin được Spot.
+
+### Trả lời mẫu khi phỏng vấn
+"Ở mức kiến trúc, EMR, Dataproc và HDInsight đều cho tôi Hadoop, Spark, Hive dựng sẵn; khác nhau ở lớp lưu trữ, metastore và cách co giãn, nên tôi chọn theo cloud công ty đang dùng. Điều cần đổi là mô hình: on-premise, dữ liệu nằm trong HDFS nên cluster phải chạy 24/7. Lên cloud, tôi đưa dữ liệu ra object storage, metastore ra ngoài, để cluster thành compute tạm thời: Airflow tạo cluster, chạy job rồi xoá. Đổi lại là mất data locality và mỗi request đều tốn tiền, nên Parquet, partition và gộp file nhỏ càng quan trọng. Autoscaling dựa trên YARN: còn container chờ thì thêm node, rảnh thì bớt theo kiểu graceful. Node co giãn tôi chọn loại không lưu HDFS và chạy Spot, vì mất node chỉ phải tính lại task. Về chi phí, tôi đo mức dùng YARN thực tế trước, rồi dùng cluster tạm thời, Spot cho phần co giãn, đọc ít byte và gắn tag chi phí theo team."
+
+> Senior tip: Trước khi ước tính chi phí cloud, xuất biểu đồ vCore và memory YARN đã dùng theo giờ trong 30 ngày. Cụm on-premise thường chỉ bận vài giờ mỗi đêm; biểu đồ đó là lập luận mạnh nhất cho cluster tạm thời và giúp tránh ký cam kết dùng dài hạn cho cả 40 node.`,
+    follow: [
+      'Mất data locality khi đọc từ object storage ảnh hưởng hiệu năng thế nào và bạn bù lại bằng gì?',
+      'Làm sao để job Spark chịu được việc Spot instance bị thu hồi giữa chừng?',
+      'Khi nào bạn vẫn giữ một cluster chạy lâu dài thay vì cluster tạm thời?'
+    ],
+    tags: ['cloud', 'emr', 'dataproc', 'hdinsight', 'autoscaling', 'cost-optimization'],
+    refs: [
+      { type: 'doc', title: 'Amazon EMR: primary, core, and task nodes', url: 'https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-master-core-task-nodes.html' },
+      { type: 'doc', title: 'Amazon EMR: Using managed scaling', url: 'https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-managed-scaling.html' },
+      { type: 'doc', title: 'Google Cloud: Managed Service for Apache Spark (Dataproc) secondary workers', url: 'https://docs.cloud.google.com/managed-spark/docs/concepts/compute/secondary-vms' }
+    ]
+  },
+  {
+    id: 'dataeng-016',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Bạn thay 25 job cron trên máy chủ Oracle bằng Airflow. Hãy giải thích DAG, task, dependency, retry, logical date, catchup và backfill; vì sao task phải idempotent; và những bẫy nào khiến cùng một ngày dữ liệu bị chạy trùng (cron chồng nhau, chạy tay, retry, job cũ chưa tắt)?',
+    a: `**Tóm tắt:** Airflow mô tả pipeline thành **DAG** gồm các **task** nối bằng dependency; scheduler tạo một run cho mỗi mốc lịch, lo retry, catchup và backfill. Vì một ngày dữ liệu có thể chạy nhiều lần, mọi task phải **idempotent**: chạy lại bao nhiêu lần cũng ra một kết quả.
+
+### Các khái niệm cốt lõi
+- **DAG** khai báo lịch, start_date, tham số mặc định; **task** là một bước; {{extract >> load}} nghĩa là load chỉ chạy khi extract thành công.
+- **Retry** chạy lại **cả task**, nên task đã ghi một nửa phải ghi đè được, không cộng dồn.
+- **Logical date**: Airflow 2 với lịch cron (CronDataIntervalTimetable) chạy **sau khi** khoảng dữ liệu kết thúc (run 02:00 ngày 02/12 xử lý khoảng bắt đầu 02:00 ngày 01/12), logical date là đầu khoảng; Airflow 3 mặc định dùng CronTriggerTimetable, logical date là lúc kích hoạt. Vì vậy hãy tính ngày nghiệp vụ tường minh.
+- **Catchup**: bật DAG thì scheduler tạo run cho mọi khoảng chưa chạy kể từ start_date; Airflow 2 mặc định bật, Airflow 3 mặc định tắt.
+- **Backfill**: chạy lại có chủ đích một khoảng ngày (Airflow 2: airflow dags backfill; Airflow 3: do scheduler quản lý, tạo từ CLI, UI hoặc API), luôn kèm giới hạn song song.
+
+### DAG mẫu (Airflow 3)
+~~~text
+from datetime import date, timedelta
+from zoneinfo import ZoneInfo
+import pendulum
+from airflow.sdk import dag, task      # Airflow 2: from airflow.decorators
+VN = ZoneInfo("Asia/Ho_Chi_Minh")
+
+@dag(schedule="0 2 * * *",             # 02:00 theo timezone của start_date
+     start_date=pendulum.datetime(2026, 12, 1, tz="Asia/Ho_Chi_Minh"),
+     catchup=False,                    # không chạy bù
+     max_active_runs=1,                # không chồng run
+     params={"day": ""},               # chạy tay: truyền ngày
+     default_args={"retries": 3, "retry_delay": timedelta(minutes=10)})
+def stock_daily():
+    @task(pool="oracle_pool")          # giới hạn session Oracle
+    def extract(params=None, data_interval_end=None) -> str:
+        if params["day"]:
+            day = date.fromisoformat(params["day"])
+        elif data_interval_end is not None:   # 02:00 ngày D+1 xử lý ngày D
+            day = (data_interval_end.astimezone(VN) - timedelta(days=1)).date()
+        else:
+            raise ValueError("Chạy tay phải truyền params day")
+        load_raw(day)                  # ghi đè raw/dt=day, không append
+        return day.isoformat()
+    @task
+    def publish(day: str) -> None:
+        publish_curated(day)           # ghi tạm rồi thay partition
+    publish(extract())
+
+stock_daily()
+~~~
+
+### Vì sao phải idempotent: các bẫy chạy trùng
+| Bẫy | Điều xảy ra | Cách chặn |
+|---|---|---|
+| Job chạy lâu hơn chu kỳ | Hai lần chạy chồng nhau | Cron: flock -n; Airflow: max_active_runs=1 |
+| Chạy tay khi lịch đang chạy | Hai run cùng xử lý một ngày | Ghi đè theo ngày; khoá (job, ngày) trong bảng audit |
+| Retry sau khi đã ghi một nửa | Append lần hai làm nhân đôi | Ghi đè partition, hoặc DELETE rồi INSERT trong một transaction |
+| Worker mất heartbeat | Task chạy lại khi tiến trình cũ có thể vẫn ghi | Ghi thư mục tạm theo lần thử, bước cuối mới thay partition |
+| Job cũ chưa tắt | Crontab, DBMS_SCHEDULER cũ chạy song song DAG | Disable, ghi vào checklist cut-over |
+
+So với cron (chỉ biết giờ, lỗi lúc 3 giờ sáng không ai biết), Airflow thêm dependency, retry, cảnh báo, lịch sử và backfill, đổi lại phải vận hành scheduler, metadata DB và worker.
+
+### Ví dụ đời thực
+Công ty hư cấu **Đại Dương Kho Vận** chuyển 25 job sang Airflow 2.10. Tuần đầu, báo cáo tồn kho cuối ngày bị nhân đôi vì dòng crontab cũ chưa xoá. Tuần sau, một DAG mới đặt start_date đầu năm và để catchup mặc định: scheduler lần lượt tạo hơn 330 run, 16 run chạy song song (mặc định của max_active_runs) mở khoảng 40 session Oracle, hệ thống bán hàng chậm 15 phút. Team sửa: checklist cut-over bắt buộc tắt job cũ, catchup=False và max_active_runs=1 cho mọi DAG, pool oracle_pool 8 slot, load ghi đè theo ngày. Bốn tháng sau không còn sự cố chạy trùng; backfill 90 ngày cho báo cáo mới chạy 2 giờ 10 phút trong đêm.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi DAG là bản khai báo pipeline: task nối bằng dependency, scheduler tạo một run cho mỗi mốc lịch, task lỗi thì retry. Chỗ cần cẩn thận là ngày dữ liệu: Airflow 2 chạy sau khi khoảng dữ liệu kết thúc, logical date là đầu khoảng; Airflow 3 mặc định logical date là lúc kích hoạt, nên tôi tính ngày nghiệp vụ tường minh và cho truyền ngày khi chạy tay. Catchup là tự chạy bù từ start_date, Airflow 3 đã tắt mặc định; backfill là chạy lại có chủ đích một khoảng ngày, kèm giới hạn song song. Một ngày có thể chạy nhiều lần do retry, chạy tay hay backfill, nên mọi task phải idempotent: ghi đè partition theo ngày hoặc delete rồi insert trong một transaction, không append. Tôi chặn chạy trùng bằng max_active_runs bằng 1, pool giới hạn session Oracle và checklist cut-over bắt buộc tắt crontab cũ."
+
+> Senior tip: Review DAG mới bằng năm câu: ngày nghiệp vụ lấy từ đâu, chạy lại hai lần có cùng kết quả không, catchup và start_date ra sao, giới hạn song song với nguồn thế nào, job cũ đã tắt chưa. Phần lớn sự cố Airflow nằm ở năm câu này, không ở code biến đổi.`,
+    follow: [
+      'Logical date và data interval khác nhau thế nào giữa Airflow 2 và Airflow 3? Code của bạn cần sửa gì khi nâng cấp?',
+      'depends_on_past và max_active_runs giải quyết hai vấn đề khác nhau nào?',
+      'Sensor chờ file từ hệ thống khác nên chạy ở chế độ nào để không giữ worker slot cả đêm?'
+    ],
+    tags: ['airflow', 'orchestration', 'cron', 'idempotent', 'backfill', 'catchup'],
+    refs: [
+      { type: 'doc', title: 'Apache Airflow: Dag Runs (catchup, backfill, data interval)', url: 'https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dag-run.html' },
+      { type: 'doc', title: 'Apache Airflow: Timetables', url: 'https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/timetable.html' }
+    ]
+  },
+  {
+    id: 'dataeng-017',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Chương trình migrate có hàng trăm job từ Oracle sang pipeline mới. Bạn xây một khung kiểm tra chất lượng và đối chiếu dùng chung cho mọi job thế nào: các tầng đếm dòng, checksum, tổng theo nhóm, golden dataset và vận hành shadow run hằng ngày để biết job nào đủ điều kiện chuyển?',
+    a: `**Tóm tắt:** Không để mỗi dev tự viết notebook đối soát. Xây **một framework chạy theo file cấu hình của từng job**: so nhiều tầng từ rẻ đến đắt, chạy golden dataset trong CI, shadow mỗi đêm, và **điều kiện được chuyển viết thành luật**, không theo cảm nhận.
+
+### Mỗi job khai báo, framework làm phần còn lại
+~~~yaml
+job: po_suggest
+legacy_sql: sql/legacy/po_suggest.sql
+new_path: s3://scm-lake/curated/po_suggest/dt={day}/
+key: [warehouse_id, sku_id]
+group_by: [warehouse_id]
+measures:
+  - {column: suggest_qty, tolerance: 0}
+  - {column: suggest_amount, tolerance: 0.01}
+checksum_columns: [sku_id, suggest_qty, suggest_amount]
+pass_rule: {consecutive_green_days: 10, must_include: [month_end]}
+~~~
+Dung sai do nghiệp vụ duyệt qua review, không nằm trong đầu dev.
+
+### Các tầng kiểm tra
+| Tầng | So cái gì | Bắt được | Chi phí |
+|---|---|---|---|
+| Schema và khoá | Kiểu cột, khoá trùng, NULL | Đổi kiểu, join nhân bản dòng | Rất rẻ |
+| Đếm dòng theo nhóm | COUNT theo ngày, kho | Mất hoặc thừa dòng | Rẻ |
+| Tổng theo nhóm | SUM, MIN, MAX, có dung sai | Sai công thức, làm tròn | Rẻ |
+| Checksum theo nhóm | Tổng dấu vân tay từng dòng | Giá trị bị tráo giữa các dòng | Trung bình |
+| Diff từng dòng | Chỉ ở nhóm lệch | Đúng dòng, đúng cột sai | Đắt |
+| Bất biến nghiệp vụ | Tồn đầu + nhập − xuất ± điều chỉnh = tồn cuối | Lỗi cả hai hệ thống cùng sai | Rẻ |
+
+Vì sao cần checksum: SKU A có qty 10, SKU B có qty 20; pipeline mới join nhầm khoá nên ra A 20, B 10. Đếm dòng và tổng đều khớp, chỉ checksum mới lệch.
+
+### Checksum giống nhau ở hai phía
+ORA_HASH là hàm riêng của Oracle, nên dùng **thuật toán chuẩn** (MD5 qua STANDARD_HASH, có từ Oracle 12c) trên **cùng một chuỗi chuẩn hoá** ở hai phía, rồi cộng 8 ký tự hex đầu thành số để không phụ thuộc thứ tự dòng:
+~~~sql
+SELECT warehouse_id, COUNT(*) AS n,
+       SUM(TO_NUMBER(SUBSTR(RAWTOHEX(STANDARD_HASH(
+           sku_id || '|' || TO_CHAR(suggest_qty, 'FM999999999990') || '|' ||
+           NVL(TO_CHAR(suggest_amount, 'FM999999999990.00'), '~'),
+           'MD5')), 1, 8), 'XXXXXXXX')) AS fp
+FROM   po_suggest
+WHERE  biz_day = DATE '2026-12-01'
+GROUP  BY warehouse_id;
+~~~
+~~~text
+import hashlib
+import polars as pl
+
+def row_fp(sku: str, qty: int, amt) -> int:
+    # Cùng chuỗi như phía Oracle; qty NOT NULL, amt là Decimal(18,2) hoặc None
+    s = f"{sku}|{qty}|" + ("~" if amt is None else f"{amt:.2f}")
+    return int(hashlib.md5(s.encode("utf-8")).hexdigest()[:8], 16)
+
+df = pl.read_parquet("po_suggest/dt=2026-12-01/*.parquet")
+fp: dict[str, int] = {}
+for wh, sku, qty, amt in df.select(
+        "warehouse_id", "sku_id", "suggest_qty", "suggest_amount").iter_rows():
+    fp[wh] = fp.get(wh, 0) + row_fp(sku, qty, amt)   # so với cột fp của Oracle
+~~~
+Bẫy: chuỗi phải mã hoá giống nhau (database AL32UTF8 và Python UTF-8; cột NVARCHAR2 dùng bộ mã khác); số đọc thành Decimal, không phải float; TO_CHAR thiếu FM sẽ chèn khoảng trắng. Không dùng hash() của Polars: khác thuật toán và không ổn định giữa các phiên bản.
+
+### Golden dataset và shadow run
+- Golden dataset: snapshot đã ẩn danh của ngày đặc biệt (cuối tháng, kiểm kê, đổi giá) cộng ca biên dựng tay. Kết quả mong đợi sinh từ **code Oracle cũ**, không do code mới hay AI viết; muốn đổi phải qua PR ghi lý do và chủ nghiệp vụ duyệt. Chạy trong CI trước khi job vào shadow.
+- Shadow: job mới chạy song song mỗi đêm vào schema shadow; sáng ra framework ghi bảng recon_result (job, ngày, tầng, số lệch, phân loại). Lệch **chưa giải thích** phải có người nhận trong ngày.
+- **Đủ điều kiện chuyển** theo pass_rule: N ngày xanh liên tiếp, có cả kỳ cuối tháng; một ngày đỏ chưa giải thích thì đếm lại từ đầu.
+
+### Ví dụ đời thực
+Công ty hư cấu **Ngân Hà Distribution** migrate 180 job. Trước đó mỗi job tốn khoảng 2 ngày viết notebook đối soát; có framework, thêm một job chỉ mất khoảng 30 phút viết YAML, đối soát đêm cho 140 job chạy hết 35 phút. Tầng checksum bắt được 3 job có đếm dòng và tổng khớp nhưng 1.200 dòng bị tráo giá trị do join theo mã vạch thay vì sku_id. Bất biến tồn kho lộ ra một lỗi có sẵn trong code Oracle cũ (không trừ hàng trả nhà cung cấp) mà đối chiếu hai bên không thấy. Tỉ lệ ngày-job có lệch chưa giải thích giảm từ 14% xuống 2% sau 6 tuần.
+
+### Trả lời mẫu khi phỏng vấn
+"Với hàng trăm job, tôi không để mỗi người tự viết notebook đối soát. Tôi xây một framework chạy theo file YAML của từng job: khoá, cột nhóm, measure kèm dung sai, cột tính checksum và quy tắc đủ điều kiện chuyển. Framework so theo tầng từ rẻ đến đắt: schema và khoá, đếm dòng, tổng có dung sai, rồi checksum theo nhóm, vì tổng khớp vẫn có thể giấu việc tráo giá trị giữa các dòng. Checksum là MD5 trên cùng một chuỗi chuẩn hoá ở cả Oracle lẫn Python, cộng thành số để không phụ thuộc thứ tự dòng. Bất biến nghiệp vụ như cân bằng tồn kho bắt lỗi mà cả hai hệ thống cùng sai. Golden dataset lấy kết quả từ code Oracle cũ, có version, chạy trong CI. Mỗi đêm job chạy shadow, lệch chưa giải thích phải có người xử lý trong ngày, và job chỉ được chuyển khi đủ số ngày xanh liên tiếp, có cả kỳ cuối tháng."
+
+> Senior tip: Theo dõi hằng tuần tỉ lệ ngày-job có lệch chưa giải thích và thời gian trung bình để giải thích một lệch. Khi thời gian này vượt 2 ngày, đừng đưa thêm job vào shadow: đội đang không theo kịp.`,
+    follow: [
+      'Vì sao đếm dòng và tổng đều khớp mà dữ liệu vẫn sai? Cho một ví dụ cụ thể.',
+      'STANDARD_HASH bên Oracle và md5 bên Python cho kết quả khác nhau ở cột tên hàng tiếng Việt. Bạn điều tra theo thứ tự nào?',
+      'Ai được phép thay đổi kết quả mong đợi trong golden dataset, và quy trình ra sao?'
+    ],
+    tags: ['reconciliation', 'data-quality', 'checksum', 'golden-dataset', 'shadow-run', 'migration'],
+    refs: [
+      { type: 'doc', title: 'Oracle Database 19c SQL Language Reference: STANDARD_HASH', url: 'https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/STANDARD_HASH.html' }
+    ]
+  },
+  {
+    id: 'dataeng-018',
+    topic: 'dataeng',
+    level: 'lead',
+    q: 'Ban giám đốc yêu cầu bạn, với vai trò Lead, trình bày kế hoạch chuyển 300 job PL/SQL chạy đêm trên Oracle sang Python trong 9 tháng với team 7 người, có dùng AI hỗ trợ. Bạn trình bày lộ trình thế nào: phân loại và ưu tiên, chia đợt, ước lượng năng lực bằng số liệu, chạy song song, cut-over và rollback theo đợt, kiểm soát AI và các chỉ số báo cáo?',
+    a: `**Tóm tắt:** Trình bày kế hoạch như một bài toán năng lực có số đo: kiểm kê 3 tuần, **pilot đo tốc độ thật có và không có AI**, tính số dev-tuần cần, chỉ ra khoảng thiếu và đưa **phương án có giá**. Sau đó chuyển theo **đợt theo miền nghiệp vụ** với shadow, cut-over, rollback đã diễn tập, và báo cáo vài chỉ số cố định mỗi tuần.
+
+### Giai đoạn và mốc
+| Giai đoạn | Tuần | Đầu ra | Mốc |
+|---|---|---|---|
+| Kiểm kê, phân loại | 1–3 | 300 job còn 236 sau khi loại 64 job chết hoặc trùng: A 108, B 70, C 44, D 14 | M1: phạm vi được ký |
+| Nền tảng và pilot | 4–7 | CI/CD, khung đối soát, Airflow; 12 job pilot | M2: có số đo tốc độ thật |
+| Năm đợt chuyển | 8–34 | 222 job nhóm A, B, C qua shadow và cut-over | M3 tuần 18: 88 job; M4 tuần 24: 140; M5 tuần 34: 222 |
+| Đóng chương trình | 35–39 | Hypercare đợt cuối, tắt job Oracle, quyết định nhóm D | M6: bàn giao |
+
+### Ước lượng năng lực từ pilot
+Tốc độ đo bằng số job đi đến "đối soát khớp" trên mỗi dev-tuần:
+
+| Nhóm | Số job | Không AI | Có AI | Dev-tuần cần (có AI) |
+|---|---|---|---|---|
+| A: SQL thuần | 108 | 2,5 | 4,0 | 27 |
+| B: analytic, MERGE | 70 | 1,4 | 2,0 | 35 |
+| C: PL/SQL nhiều logic | 44 | 0,7 | 0,8 | 55 |
+| D: side effect | 14 | 0,5 | 0,5 | 28 |
+
+- Nhóm A, B, C cần 117 dev-tuần, cộng 15% dự phòng là khoảng 135. AI tiết kiệm khoảng 39 dev-tuần, chủ yếu ở A và B; ở C gần như không đáng kể.
+- Năng lực: 5 dev × 80% thời gian × 27 tuần (tuần 8–34) = 108 dev-tuần. **Thiếu khoảng 27 dev-tuần.**
+- Nhóm D (28 dev-tuần, rủi ro cao) không nằm trong 9 tháng: đề xuất giữ trên Oracle hoặc tách thành dự án riêng.
+
+Ba phương án cho ban giám đốc chọn: (1) thêm 1 dev từ tuần 8 (khoảng 22 dev-tuần), lead và QA nhận phần cấu hình đối soát để bù phần còn lại; (2) giữ team, lùi 20 job nhóm C có giá trị thấp nhất; (3) giữ team và phạm vi, chấp nhận trễ khoảng 7 tuần.
+
+### Chia đợt theo miền nghiệp vụ
+| Đợt | Miền | Số job | Tuần |
+|---|---|---|---|
+| 1 | Báo cáo tồn kho (gồm 12 job pilot) | 42 | 8–13 |
+| 2 | Nhập kho, mua hàng | 46 | 12–18 |
+| 3 | Xuất kho, đơn hàng | 52 | 17–24 |
+| 4 | Kế hoạch bổ sung hàng | 44 | 23–30 |
+| 5 | Còn lại | 38 | 29–34 |
+
+Đợt rủi ro thấp đi trước để đội quen quy trình; các đợt gối nhau, đợt trước đang shadow thì đợt sau bắt đầu viết code. Mỗi đợt shadow tối thiểu 2 tuần và phải qua một kỳ cuối tháng; cut-over bằng cách đổi nguồn trong bảng cấu hình; job DBMS_SCHEDULER cũ chỉ disable, không drop, trong 2 tuần hypercare; rollback dưới 15 phút, diễn tập trước mỗi đợt. Lịch cut-over tránh ngày đóng sổ cuối tháng, kỳ kiểm kê cuối năm và Tết.
+
+### Kiểm soát AI ở mức chương trình
+- Chỉ dùng công cụ đã được duyệt; prompt chứa code và schema, **không chứa dữ liệu thật**.
+- Prompt mẫu có version trong repo; PR có nhãn ai-assisted để đo riêng.
+- AI không viết kết quả mong đợi của golden dataset và không được merge; PR có AI qua đúng các cổng như PR khác.
+- Đo hằng tháng: tốc độ có và không AI theo nhóm, tỉ lệ qua đối soát ngay lần đầu, lỗi lọt sau cut-over.
+
+### Báo cáo hằng tuần
+Burn-up số job đã cut-over so với kế hoạch; tốc độ thực tế 4 tuần gần nhất và **ngày hoàn thành dự báo**; tỉ lệ lệch chưa giải thích; số lần rollback và lỗi lọt; giờ CPU Oracle ban đêm đã giảm; danh sách rủi ro, giả định, vấn đề, phụ thuộc (RAID).
+
+### Ví dụ đời thực
+Công ty hư cấu **Trúc Xanh Supply** chạy đúng khung này. Tuần 20, burn-up chậm 18% so với kế hoạch vì tốc độ nhóm C thực tế chỉ 0,6 job mỗi dev-tuần: sáu package trên 3.000 dòng chứa phần lớn logic. Lead đưa hai phương án có giá: tách sáu package thành job nhỏ và cho senior làm cặp với dev, hoặc lùi 15 job nhóm C. Ban giám đốc chọn phương án đầu. Kết quả: 216 trên 222 job cut-over xong ở tuần 36, 6 job còn lại xong tuần 38; 5 lần rollback, lần nào cũng dưới 15 phút; giờ CPU Oracle ban đêm giảm 61%. AI tăng tốc 40–60% ở nhóm A, B và chỉ khoảng 15% ở nhóm C, đúng như số đo pilot.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi trình bày kế hoạch như một bài toán năng lực có số đo. Ba tuần đầu kiểm kê và phân loại: 300 job còn 236 sau khi loại job chết, chia theo độ khó A, B, C, D. Bốn tuần tiếp theo dựng nền tảng và chạy pilot 12 job để đo tốc độ thật, có và không có AI. Từ số đo đó, nhóm A, B, C cần khoảng 135 dev-tuần tính cả dự phòng, trong khi 5 dev chỉ có khoảng 108, nên tôi nói rõ thiếu 27 dev-tuần và đưa ba phương án: thêm một người, lùi 20 job ít giá trị, hoặc trễ khoảng 7 tuần. Phần chuyển đổi chia năm đợt theo miền nghiệp vụ, mỗi đợt shadow ít nhất hai tuần qua một kỳ cuối tháng, job Oracle chỉ disable để rollback dưới 15 phút. AI được dùng có kiểm soát: không đưa dữ liệu thật, không viết kết quả mong đợi, PR qua cùng cổng, và đo hiệu quả theo từng nhóm. Mỗi tuần tôi báo cáo burn-up job đã cut-over, ngày hoàn thành dự báo, tỉ lệ lệch chưa giải thích và số lần rollback."
+
+> Senior tip: Sau pilot, đừng hứa ngày theo cảm tính: ngày hoàn thành phải được tính lại mỗi tuần từ tốc độ thực tế. Khi lệch kế hoạch, hãy mang đến ban giám đốc hai hoặc ba phương án có giá (người, phạm vi, thời gian) thay vì chỉ báo trễ; người ra quyết định cần lựa chọn, không cần lời xin lỗi.`,
+    follow: [
+      'Ban giám đốc muốn rút xuống 6 tháng. Bạn trả lời bằng số liệu thế nào?',
+      'Bạn đo hiệu quả thật của AI trong chương trình ra sao để không bị ảo tưởng năng suất?',
+      'Với 14 job nhóm D, bạn dựa trên tiêu chí nào để quyết định giữ trên Oracle hay thiết kế lại?'
+    ],
+    tags: ['migration', 'planning', 'plsql', 'program-management', 'ai', 'cut-over'],
+    refs: [
+      { type: 'article', title: 'Martin Fowler: Strangler Fig', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' }
+    ]
   }
 );
