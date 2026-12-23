@@ -15,3 +15,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 ## Notes
 Fixed OutboxStore implementation: corrected relay method to use continue instead of break, ensuring proper at-least-once delivery and deduplication. All tests pass.
+Sửa syntax: khôi phục khối starter `OutboxStore` bị mất (đoán lỗi làm thiếu dấu đóng backtick/`,` trước `tests:`), để starter biên dịch và không pass test; `check-owned: OK`.
