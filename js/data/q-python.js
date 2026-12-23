@@ -901,5 +901,559 @@ Mỗi PR: {{uv sync --frozen}} (cài đúng lock) → {{ruff check}} → {{mypy}
       'Vì sao nên log bằng tham số %d thay vì f-string?'
     ],
     tags: ['python', 'pytest', 'uv', 'poetry', 'logging', 'ci-cd', 'testing']
+  },
+  {
+    id: 'python-013',
+    topic: 'python',
+    level: 'mid',
+    q: 'Repo Python ETL migrate Oracle của team chưa có CI, PR nào cũng merge thẳng và job đêm hay chết vì lỗi ngớ ngẩn. Bạn dựng pipeline CI cơ bản trên GitHub Actions thế nào (ruff lint + format, mypy, pytest + coverage), sắp xếp các bước ra sao để vừa nhanh vừa chặn được lỗi?',
+    a: `**Tóm tắt:** CI là một job tự động chạy trên mọi PR: cài đúng Python 3.10 và dependency đã ghim phiên bản, rồi chạy theo thứ tự **rẻ trước, đắt sau**: {{ruff format --check}} → {{ruff check}} → {{mypy}} → {{pytest}} kèm ngưỡng coverage. Bước nào fail thì PR đỏ và branch protection chặn merge. Mục tiêu: phản hồi dưới 5 phút và môi trường giống hệt máy dev.
+
+### Vì sao cần từng bước
+- **ruff format --check**: kiểm tra code đã được format chưa (không sửa). Team hết tranh cãi style trong review. Ruff viết bằng Rust, thay được black + isort + flake8, lint 100 nghìn dòng dưới 1 giây.
+- **ruff check**: bắt lỗi thật chứ không chỉ style: import thừa, biến không dùng (F841), bare except (E722), tên chưa định nghĩa (F821) — đúng loại lỗi làm job đêm chết.
+- **mypy**: type check tĩnh, vai trò gần giống javac. Python không có bước compile nên lỗi "truyền None vào hàm cần str" chỉ lộ lúc chạy; mypy bắt nó ngay trên PR.
+- **pytest + coverage**: chạy unit test; plugin pytest-cov với {{--cov-fail-under=80}} làm CI đỏ khi coverage tụt dưới ngưỡng.
+
+### Thứ tự fail fast
+| Bước | Thời gian điển hình | Bắt lỗi gì | Tương đương Java |
+|---|---|---|---|
+| ruff format --check | ~1 s | style | Spotless check |
+| ruff check | 1–2 s | bug phổ biến, import | Checkstyle, SpotBugs nhẹ |
+| mypy | 10–60 s | sai kiểu, quên xử lý None | javac |
+| pytest | 30 s – vài phút | sai logic | mvn test |
+| coverage gate | gần 0 | code không có test | JaCoCo check |
+
+Bước rẻ đứng trước để dev nhận lỗi format sau 20 giây thay vì chờ test 4 phút rồi mới biết.
+
+### Workflow mẫu
+~~~yaml
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15                 # job treo không ăn hết phút CI
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"        # khớp phiên bản production
+          cache: pip                    # cache wheel theo hash file dưới
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt   # ghim ruff, mypy, pytest
+      - run: ruff format --check .
+      - run: ruff check .
+      - run: mypy src
+      - run: pytest -q -m "not integration" --cov=src --cov-report=term-missing --cov-fail-under=80
+~~~
+Với GitLab CI ý tưởng y hệt: image {{python:3.10-slim}}, các stage lint → typecheck → test, cache thư mục pip. Trên máy dev, dùng **pre-commit** chạy ruff trước khi commit để CI ít đỏ hơn.
+
+### Pitfall thường gặp
+- **Không ghim phiên bản công cụ**: ruff bản mới thêm rule, CI tự nhiên đỏ dù không ai sửa code. Ghim trong file dev và nâng có chủ đích.
+- **Test gọi Oracle thật trong CI**: chậm và flaky. Đánh dấu {{@pytest.mark.integration}}, loại khỏi job PR, chạy riêng theo lịch.
+- **Ngưỡng coverage 95% ngay ngày đầu**: team viết test rỗng để đạt số. Bắt đầu bằng mức hiện tại, chỉ cho phép tăng.
+- **Bật mypy strict cho toàn bộ code cũ**: hàng trăm lỗi, team tắt luôn. Bật strict cho module mới, nới cho module cũ bằng cấu hình per-module trong pyproject.toml.
+
+### Ví dụ đời thực
+Công ty hư cấu "Kho Vận Sao Mai" có 14 job migrate; trong một tháng có 3 lần job đêm fail vì {{NameError}} và {{AttributeError}} trên {{None}} sau khi merge vội. Sau khi dựng CI như trên: lần đầu bật mypy tìm ra 37 chỗ dùng giá trị Optional chưa kiểm tra, ruff tìm 12 bare except nuốt lỗi Oracle. Thời gian CI trung bình 3 phút 40 giây; hai tháng sau số job đêm fail do lỗi code giảm từ 3/tháng xuống 0, coverage tăng từ 41% lên 78%.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dựng CI theo nguyên tắc fail fast: bước rẻ chạy trước, bước đắt chạy sau. Workflow GitHub Actions chạy trên mọi pull request, dùng actions/setup-python với Python 3.10 cho khớp production và cache pip để cài dependency nhanh. Sau đó chạy ruff format ở chế độ check, ruff check để bắt import thừa, bare except hay tên chưa định nghĩa, rồi mypy trên thư mục src, cuối cùng pytest với pytest-cov và ngưỡng coverage. Test cần Oracle thật tôi đánh dấu integration, không chạy trên PR mà chạy riêng theo lịch để PR luôn nhanh và ổn định. Tôi ghim phiên bản ruff và mypy để CI không đỏ bất ngờ khi công cụ ra bản mới, và bật branch protection để PR đỏ không merge được. Với code cũ tôi không bật strict ngay, mà để mức nới cho module cũ và strict cho module mới, rồi nâng dần. Ở dự án trước, chỉ riêng lần đầu bật mypy đã tìm ra mấy chục chỗ dùng giá trị None chưa kiểm tra, và số lần job đêm fail vì lỗi code về gần không sau hai tháng."
+
+> Senior tip: bắt đầu ruff với bộ rule nhỏ (E, F, I, B) rồi mở rộng dần; bật vài trăm rule ngay ngày đầu chỉ khiến team thêm noqa khắp nơi. Đặt CI dưới 5 phút là KPI thật — khi CI chậm hơn 10 phút, dev bắt đầu gộp PR to và review kém đi.`,
+    follow: [
+      'Bạn tách unit test và integration test (cần Oracle) trong CI thế nào?',
+      'Làm sao tăng dần mức strict của mypy cho codebase cũ mà không chặn cả team?',
+      'Coverage cao có đảm bảo kết quả migrate đúng không? Bạn đo chất lượng test bằng gì khác?'
+    ],
+    tags: ['python', 'ci-cd', 'github-actions', 'ruff', 'mypy', 'pytest', 'coverage']
+  },
+  {
+    id: 'python-014',
+    topic: 'python',
+    level: 'senior',
+    q: 'Job migrate Python (Polars + python-oracledb) cần chạy theo lịch trên cluster cloud. Bạn đóng gói thế nào: Docker multi-stage, image slim, cấu hình qua biến môi trường, quản lý secret (mật khẩu Oracle) và gắn phiên bản để rollback được?',
+    a: `**Tóm tắt:** Build image **multi-stage**: stage builder cài dependency vào một venv, stage runtime chỉ copy venv sang base {{python:3.10-slim}}, chạy bằng user không phải root. Cấu hình đi qua **biến môi trường**, còn secret (mật khẩu Oracle, wallet) được **inject lúc chạy** từ secret manager — không bao giờ nằm trong image hay Git. Mỗi image gắn tag bất biến (git SHA + semver) để rollback chỉ là đổi tag.
+
+### Vì sao multi-stage và slim
+- Image {{python:3.10}} đầy đủ có compiler, header, công cụ build — cần lúc cài package có phần native, nhưng thừa khi chạy. Multi-stage giữ chúng ở stage builder, image cuối chỉ còn runtime.
+- **python-oracledb thin mode** là pure Python, không cần Oracle Instant Client — image nhỏ hơn hàng trăm MB và không phải lo thư viện native.
+- Tránh **alpine**: alpine dùng musl, nhiều package khoa học không có wheel phù hợp hoặc phải build từ source — build lâu, dễ lỗi. Bản slim (Debian) dùng được wheel manylinux sẵn có.
+
+### Dockerfile mẫu
+~~~bash
+# ---- stage 1: cài dependency vào venv ----
+FROM python:3.10-slim AS builder
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+WORKDIR /src
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock   # layer này cache khi lock không đổi
+COPY pyproject.toml .
+COPY src/ src/
+RUN pip install --no-cache-dir --no-deps .            # cài code của mình, dep đã có
+
+# ---- stage 2: runtime tối giản ----
+FROM python:3.10-slim
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH="/opt/venv/bin:$PATH"
+RUN useradd --create-home --uid 10001 etl             # không chạy bằng root
+COPY --from=builder /opt/venv /opt/venv
+# phiên bản truyền vào lúc build, job log ra mỗi lần chạy
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+USER etl
+ENTRYPOINT ["python", "-m", "etl_jobs"]
+~~~
+Thứ tự COPY quan trọng: copy file lock trước rồi mới copy code, để sửa code không làm mất cache layer cài dependency. {{PYTHONUNBUFFERED=1}} để log in ra ngay, không bị buffer khi container bị kill.
+
+### Secret: vì sao không dùng ARG/ENV
+Giá trị đặt bằng ARG hoặc ENV lúc build nằm lại trong metadata và layer, ai pull image đều đọc được bằng {{docker history}} hoặc {{docker inspect}}. Cách đúng:
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Hard-code trong code/config Git | không có | lộ vĩnh viễn trong lịch sử Git |
+| ENV lúc build | dễ | lộ trong image |
+| Biến môi trường lúc chạy | đơn giản | lộ qua process listing, log debug |
+| File mount từ secret manager (Vault, cloud secret, K8s Secret) | xoay vòng được, có audit | cần hạ tầng |
+
+~~~text
+import os
+from pathlib import Path
+
+def oracle_password() -> str:
+    path = os.environ.get("ORA_PASSWORD_FILE")      # secret mount dạng file
+    if path:
+        return Path(path).read_text().strip()
+    return os.environ["ORA_PASSWORD"]               # thiếu thì KeyError: fail sớm, rõ ràng
+~~~
+DSN, user, schema, đường dẫn HDFS là config thường — để ở biến môi trường theo từng môi trường (dev/uat/prod), cùng một image chạy mọi nơi.
+
+### Phiên bản và rollback
+- Tag image bằng git SHA ngắn và semver, ví dụ {{etl-jobs:1.4.2}} và {{etl-jobs:a1b2c3d}}; **không deploy tag latest** vì không biết đang chạy code nào.
+- Scheduler tham chiếu tag cụ thể (tốt hơn nữa là digest); rollback = trỏ về tag trước.
+- Job log {{APP_VERSION}} ở dòng đầu tiên để mọi sự cố đều biết phiên bản.
+
+### Ví dụ đời thực
+Ở công ty phân phối hư cấu "Minh Phát Logistics", image cũ build từ {{python:3.10}} đầy đủ kèm Instant Client nặng 1,9 GB; mỗi lần cluster scale node mới mất khoảng 90 giây chỉ để pull. Một lần audit phát hiện mật khẩu Oracle UAT nằm trong ENV của image. Sau khi chuyển sang multi-stage slim + thin mode + mount secret: image còn khoảng 420 MB, pull dưới 20 giây, Trivy báo số CVE mức high giảm từ 60 xuống 4, mật khẩu được xoay vòng 90 ngày mà không phải build lại image.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đóng gói job bằng Docker multi-stage. Stage builder dùng python 3.10 slim, tạo venv và cài dependency từ lock file; tôi copy lock file trước code để tận dụng cache layer. Stage runtime cũng là slim, chỉ copy venv sang, chạy bằng user không phải root, đặt PYTHONUNBUFFERED để log không bị buffer. Vì python-oracledb ở thin mode là pure Python nên không cần Instant Client, image nhỏ hơn hẳn. Tôi tránh alpine vì nhiều thư viện dữ liệu phải build từ source trên musl. Về secret, tôi không bao giờ dùng ARG hay ENV lúc build vì docker history đọc được; mật khẩu Oracle được mount từ secret manager thành file lúc chạy, code đọc đường dẫn qua biến môi trường và fail sớm nếu thiếu. Config thường như DSN hay đường dẫn HDFS đi qua biến môi trường để một image chạy ở mọi môi trường. Image gắn tag theo git SHA và semver, scheduler trỏ tới tag cụ thể nên rollback chỉ là đổi tag. Ở dự án trước, cách này giảm image từ gần 2 GB xuống khoảng 400 MB."
+
+> Senior tip: thêm bước quét image (Trivy) và quét secret (gitleaks) vào CI trước khi push registry. Lộ mật khẩu một lần thì phải xoay vòng mật khẩu và rà lại lịch sử Git — rẻ hơn nhiều nếu chặn từ PR.`,
+    follow: [
+      'Khi nào bạn buộc phải dùng thick mode và image sẽ thay đổi thế nào?',
+      'Bạn xoay vòng mật khẩu Oracle thế nào mà không phải dừng job đang chạy?',
+      'Vì sao tag latest nguy hiểm khi chạy job theo lịch trên cluster?'
+    ],
+    tags: ['python', 'docker', 'multi-stage', 'secret', 'python-oracledb', 'deployment', 'versioning']
+  },
+  {
+    id: 'python-015',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bạn migrate 40 câu SQL Oracle báo cáo tồn kho sang Polars. Làm sao chứng minh kết quả Python khớp Oracle đến từng dòng? Trình bày chiến lược test: unit test transform, cách dùng assert_frame_equal cho đúng, Oracle giả bằng container, và test hồi quy so kết quả (golden dataset, reconciliation).',
+    a: `**Tóm tắt:** Dùng ba tầng. (1) **Unit test** mỗi hàm transform bằng DataFrame nhỏ dựng tay, tập trung vào các ca biên của ngữ nghĩa Oracle (NULL, làm tròn, thứ tự sắp xếp). (2) **Golden test**: chụp một snapshot dữ liệu thật đã ẩn danh cùng kết quả SQL gốc, lưu Parquet trong repo, so bằng {{polars.testing.assert_frame_equal}}. (3) **Reconciliation** trên dữ liệu đầy đủ: chạy song song SQL và Polars, so số dòng, tổng theo khoá, rồi anti-join ra từng dòng lệch. Oracle trong container chỉ dùng cho integration test của tầng I/O.
+
+### Vì sao "chạy thử thấy giống" là không đủ
+Bug migrate thường nằm ở chỗ ngữ nghĩa Oracle khác Python, và chỉ lộ với vài dòng đặc biệt:
+- Oracle coi chuỗi rỗng là NULL; Polars phân biệt {{""}} và null.
+- {{ORDER BY}} tăng dần của Oracle mặc định để NULL cuối; {{sort}} của Polars mặc định để null đầu ({{nulls_last=False}}).
+- {{ROUND(2.5)}} của Oracle ra 3 (làm tròn xa số 0), còn {{round(2.5)}} builtin của Python ra 2 (banker's rounding) — phải kiểm tra hàm round bạn dùng.
+- {{NUMBER}} về Python có thể thành float, decimal hoặc int tuỳ cách đọc; cộng tiền bằng float lệch vài đồng.
+- {{SUM}} trên tập rỗng trả NULL trong Oracle; tổng trong Polars của cột rỗng có thể ra 0.
+
+### assert_frame_equal dùng đúng
+Trong Polars 1.x, {{assert_frame_equal(left, right)}} mặc định kiểm tra thứ tự dòng, thứ tự cột và dtype; so float theo sai số tương đối/tuyệt đối ({{rtol}}, {{atol}}) trừ khi {{check_exact=True}}.
+
+| Tham số | Khi nào chỉnh | Lưu ý |
+|---|---|---|
+| check_row_order=False | SQL không có ORDER BY | tốt hơn: sort cả hai theo khoá rồi so |
+| check_dtypes | giữ True | lệch dtype thường là bug thật (Int64 thành Float64 vì null) |
+| check_exact / atol | cột tiền, số lượng | tiền nên là số nguyên hoặc decimal, so chính xác |
+| check_column_order=False | thứ tự cột không quan trọng | output ghi file nên cố định thứ tự |
+
+~~~text
+import polars as pl
+from polars.testing import assert_frame_equal
+from etl_jobs.inventory import monthly_stock
+
+GOLDEN = "tests/golden/stock_2024_03"
+
+def test_monthly_stock_matches_oracle_golden():
+    src = pl.read_parquet(f"{GOLDEN}/moves.parquet")         # snapshot nhỏ đã ẩn danh
+    expected = pl.read_parquet(f"{GOLDEN}/oracle_result.parquet")  # output của SQL gốc
+    actual = monthly_stock(src)
+    keys = ["wh", "sku", "month"]
+    assert_frame_equal(actual.sort(keys), expected.sort(keys), check_exact=True)
+
+def diff_rows(ora: pl.DataFrame, py: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
+    only_ora = ora.join(py, on=keys, how="anti").with_columns(side=pl.lit("only_oracle"))
+    only_py = py.join(ora, on=keys, how="anti").with_columns(side=pl.lit("only_python"))
+    return pl.concat([only_ora, only_py])                    # rỗng = khớp khoá
+~~~
+Golden dataset nên có chủ đích: vài trăm dòng chứa đủ ca biên (SKU không có giao dịch, kho có NULL, giao dịch đúng nửa đêm cuối tháng, số âm do điều chỉnh).
+
+### Oracle giả cho tầng I/O
+Logic transform không cần DB. Phần đọc/ghi (bind variable, kiểu dữ liệu trả về, MERGE) cần Oracle thật: chạy container (ví dụ image cộng đồng gvenzl/oracle-free qua testcontainers hoặc docker compose) trong job integration riêng. Lưu ý image Free là bản 23ai, production 19c — tránh dùng cú pháp chỉ có ở bản mới.
+
+### Ví dụ đời thực
+Tại công ty bán lẻ hư cấu "Thái Hoà Mart", lần reconciliation đầu tiên cho báo cáo tồn cuối tháng: Oracle 1.284.551 dòng, Polars 1.284.551 dòng, nhưng tổng giá trị tồn lệch 0,03%. Anti-join theo khoá không ra dòng nào thiếu; so từng cột thì có 2.140 dòng lệch giá trị — tất cả là SKU có đơn giá lẻ ba chữ số, do làm tròn kiểu banker so với ROUND của Oracle. Sửa hàm làm tròn, thêm 6 dòng đó vào golden dataset. Sau đó 40 báo cáo được reconcile tự động mỗi đêm trong 3 tuần chạy song song, không lệch dòng nào, rồi mới tắt SQL cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không tin vào việc chạy thử thấy số giống, nên tôi test ba tầng. Tầng đầu là unit test cho từng hàm transform với DataFrame nhỏ dựng tay, tập trung vào chỗ Oracle khác Python: chuỗi rỗng là NULL, NULL nằm cuối khi sort tăng dần, ROUND làm tròn xa số 0 trong khi round của Python làm tròn banker, SUM tập rỗng ra NULL. Tầng hai là golden test: tôi lấy snapshot dữ liệu đã ẩn danh và output của SQL gốc, lưu Parquet trong repo, rồi so bằng assert_frame_equal sau khi sort theo khoá, giữ check dtype và so chính xác cho cột tiền. Tầng ba là reconciliation trên dữ liệu đầy đủ: chạy song song SQL và Polars, so số dòng, tổng theo khoá, rồi anti-join hai chiều để ra danh sách dòng lệch cụ thể. Oracle container chỉ dùng cho integration test phần I/O. Mỗi lần reconciliation tìm ra lệch, tôi đưa dòng đó vào golden dataset để lỗi không quay lại. Chỉ khi chạy song song vài tuần không lệch tôi mới tắt SQL cũ."
+
+> Senior tip: đưa kết quả reconciliation vào chính PR (số dòng, tổng, số dòng lệch) — reviewer nhìn bảng đó tin hơn đọc 300 dòng Polars. Và luôn giữ một golden test cho bug đã từng xảy ra: sau một năm đó là tài liệu nghiệp vụ chính xác nhất.`,
+    follow: [
+      'Bạn chọn khoá và cột nào để reconciliation cho bảng 500 triệu dòng mà không kéo hết về một máy?',
+      'Nếu SQL gốc có bug mà nghiệp vụ đã quen với kết quả sai, bạn xử lý thế nào khi migrate?',
+      'Property-based testing (hypothesis) giúp gì cho test transform?'
+    ],
+    tags: ['python', 'polars', 'testing', 'assert_frame_equal', 'reconciliation', 'golden-test', 'migration']
+  },
+  {
+    id: 'python-016',
+    topic: 'python',
+    level: 'senior',
+    q: 'Job đêm đọc 30 bảng Oracle và ghi Parquet lên HDFS. Thỉnh thoảng gặp ORA-03113 giữa chừng hoặc HDFS timeout; chạy lại thì dữ liệu bị nhân đôi hoặc thiếu. Bạn thiết kế xử lý lỗi, timeout, retry, idempotency và checkpoint theo batch thế nào?',
+    a: `**Tóm tắt:** Chia job thành **batch có khoá xác định** (theo khoảng primary key hoặc partition ngày), mỗi batch: đọc với timeout, retry **chỉ lỗi tạm thời** với backoff có jitter, ghi ra file tạm rồi **rename atomic** sang tên xác định, cuối cùng mới **ghi checkpoint**. Chạy lại bao nhiêu lần cũng ra cùng kết quả (idempotent) và tiếp tục từ batch chưa xong thay vì làm lại từ đầu.
+
+### Vì sao rerun bị nhân đôi
+Job kiểu "đọc hết, append vào thư mục" không idempotent: nếu chết sau khi đã ghi 18 bảng, lần chạy lại append thêm 18 bảng đó lần nữa. Nếu chết **giữa lúc ghi một file**, còn lại file dở dang mà Hive/Spark vẫn đọc. Nguyên tắc: mỗi đơn vị công việc phải có **địa chỉ đầu ra xác định** và chỉ "hiện ra" khi đã hoàn chỉnh.
+
+### Phân loại lỗi trước khi retry
+| Loại | Ví dụ | Hành động |
+|---|---|---|
+| Mạng/kết nối tạm thời | ORA-03113, ORA-03135, ORA-12170, DPY-4011 | retry batch với connection mới |
+| Tranh chấp | ORA-00060 deadlock | retry sau backoff |
+| Snapshot | ORA-01555 snapshot too old | giảm kích thước batch, xem undo retention |
+| Lỗi dữ liệu/logic | ORA-00942, ORA-01722 | không retry, fail ngay, báo người |
+| HDFS | timeout, NameNode failover | retry với đường dẫn tạm mới |
+
+Retry lỗi logic chỉ làm job chậm thêm 15 phút rồi vẫn fail. Backoff có jitter (ví dụ 2, 4, 8 giây cộng ngẫu nhiên) tránh 30 worker cùng đập vào Oracle vừa khởi động lại.
+
+### Timeout ở mọi tầng
+- Kết nối: tham số {{tcp_connect_timeout}} khi connect.
+- Mỗi lần gọi DB: {{connection.call_timeout}} (mili giây) trong python-oracledb, để một query bị treo không giữ job cả đêm.
+- Cả job: scheduler đặt timeout tổng, vượt thì kill và cảnh báo.
+
+### Batch, ghi atomic, checkpoint
+~~~text
+def run_table(table: str, ckpt, scn: int) -> None:
+    start = ckpt.last_key(table)                         # None = bắt đầu từ đầu
+    for lo, hi in key_ranges(table, start=start, size=500_000):
+        df = with_retry(lambda: read_range(table, lo, hi, scn),
+                        retry_on=TRANSIENT_ORA, attempts=4)  # chỉ lỗi tạm thời
+        final = f"/warehouse/{table}/part_{lo}_{hi}.parquet"  # tên xác định
+        tmp = f"/warehouse/{table}/_tmp/part_{lo}_{hi}.parquet"
+        write_parquet(df, tmp)                            # có thể fail giữa chừng: không sao
+        fs.move(tmp, final)                               # rename trên HDFS là atomic
+        ckpt.save(table, hi)                              # checkpoint SAU khi file đã chốt
+~~~
+- **Keyset pagination** ({{WHERE id > :lo AND id <= :hi}}) thay cho OFFSET: mỗi batch tốn như nhau và lặp lại được.
+- **Nhất quán giữa các batch**: đọc mọi batch tại cùng một SCN bằng flashback query {{AS OF SCN :scn}}, để dữ liệu đổi trong lúc job chạy không làm tổng lệch. Đổi lại cần undo retention đủ dài, nếu không gặp ORA-01555.
+- **Ghi ngược vào Oracle**: dùng MERGE hoặc delete + insert theo khoá batch trong một transaction, commit mỗi batch — rerun không nhân đôi.
+- Checkpoint lưu ở chỗ bền (bảng control trong DB hoặc file trên HDFS), kèm run_id và SCN.
+
+### Pitfall
+- Lưu checkpoint **trước** khi rename: chết đúng lúc đó thì batch bị bỏ qua vĩnh viễn.
+- Retry ở cả tầng hàm, tầng batch và scheduler: 4 x 4 x 3 = 48 lần thử, job "chết chậm" cả đêm.
+- Nuốt exception rồi ghi DataFrame rỗng: job xanh nhưng thiếu dữ liệu. Luôn kiểm tra số dòng với COUNT nguồn.
+
+### Ví dụ đời thực
+Ở công ty hư cấu "Phúc An Supply", job 30 bảng chạy 2 giờ 40 phút; khoảng 1 lần/tuần gặp ORA-03113 do firewall cắt phiên idle, phải chạy lại từ đầu và hai lần làm nhân đôi doanh số mua hàng trên báo cáo. Sau khi chia batch 500 nghìn dòng, ghi tmp + rename, checkpoint và đọc theo SCN: lỗi mạng chỉ làm chạy lại 1 batch (khoảng 40 giây), thời gian phục hồi trung bình từ 2,5 giờ xuống dưới 2 phút, không còn sự cố nhân đôi trong 6 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi lỗi là chuyện bình thường và thiết kế để chạy lại an toàn. Đầu tiên tôi chia mỗi bảng thành batch theo khoảng khoá chính, dùng keyset pagination chứ không dùng OFFSET, và đọc mọi batch tại cùng một SCN bằng flashback query để dữ liệu nhất quán. Mỗi batch có tên file đầu ra xác định. Tôi ghi vào thư mục tạm rồi rename sang tên cuối, vì rename trên HDFS là atomic nên reader không bao giờ thấy file dở. Chỉ sau khi rename tôi mới ghi checkpoint, nên chạy lại sẽ bỏ qua batch đã xong và ghi đè batch dở. Về retry, tôi phân loại lỗi: lỗi mạng như ORA-03113 hay deadlock thì retry với backoff có jitter và giới hạn số lần, còn lỗi như bảng không tồn tại hay invalid number thì fail ngay. Tôi đặt timeout ở cả kết nối, từng lần gọi bằng call_timeout và cả job. Ở dự án trước, cách này đưa thời gian phục hồi từ hơn hai giờ xuống vài phút và hết hẳn lỗi nhân đôi dữ liệu."
+
+> Senior tip: sau mỗi bảng, so COUNT và SUM của cột tiền giữa nguồn (tại SCN đó) và file đã ghi; lệch thì fail job. Retry giải quyết lỗi tạm thời, nhưng chỉ kiểm tra đối soát mới bắt được lỗi im lặng.`,
+    follow: [
+      'Vì sao checkpoint phải ghi sau bước rename chứ không phải trước?',
+      'Flashback query AS OF SCN có giới hạn gì? Bạn xử lý ORA-01555 thế nào?',
+      'Nếu đích là bảng Hive partition theo ngày, bạn làm cho việc ghi lại một partition trở nên idempotent thế nào?'
+    ],
+    tags: ['python', 'retry', 'idempotency', 'checkpoint', 'python-oracledb', 'hdfs', 'error-handling']
+  },
+  {
+    id: 'python-017',
+    topic: 'python',
+    level: 'senior',
+    q: 'Bảng lịch sử nhập xuất kho 800 triệu dòng (Parquet khoảng 60 GB) cần tổng hợp theo tháng trên worker 32 GB RAM bằng Polars. Bạn giảm bộ nhớ thế nào: LazyFrame + streaming, chọn dtype tối thiểu, Categorical hay Enum, xử lý theo partition — và khi nào phải chuyển sang Spark trên Hadoop?',
+    a: `**Tóm tắt:** Không đọc eager cả bảng. Dùng {{scan_parquet}} (lazy) để optimizer đẩy **projection** (chỉ đọc cột cần) và **predicate** (bỏ row group không thoả) xuống tầng đọc file, chạy bằng **streaming engine** và ghi thẳng ra đĩa bằng {{sink_parquet}}. Ép dtype nhỏ nhất đúng nghiệp vụ, cột chuỗi ít giá trị chuyển sang **Enum** (tập cố định) hoặc **Categorical**. Chỉ chuyển sang Spark khi một máy lớn không còn đáp ứng: join/shuffle hai bảng khổng lồ, SLA cần nhiều máy, hoặc dữ liệu vốn nằm trong hệ sinh thái Hive/Spark.
+
+### Cơ chế: vì sao lazy + streaming tiết kiệm RAM
+- **Eager** ({{read_parquet}}): giải nén cả 40 cột của 800 triệu dòng vào RAM — 60 GB nén có thể thành vài trăm GB, OOM ngay.
+- **Lazy** ({{scan_parquet}}): chỉ xây query plan. Optimizer thấy bạn cần 5 cột nên chỉ đọc 5 cột; thấy filter theo ngày nên dùng thống kê min/max của từng row group trong Parquet để bỏ qua cả khối.
+- **Streaming**: xử lý dữ liệu theo từng mẻ nhỏ (morsel) qua toàn bộ pipeline, group_by giữ trạng thái tổng hợp chứ không giữ dữ liệu gốc. Trong Polars 1.x gọi {{collect(engine="streaming")}} (bản cũ dùng {{collect(streaming=True)}}, nay deprecated); {{sink_parquet}} chạy streaming và không giữ kết quả trong RAM. Một số phép chưa hỗ trợ streaming sẽ rơi về engine in-memory — xem plan bằng {{explain()}} và đo thật.
+
+### Dtype: tiết kiệm từ gốc
+| Cột | Mặc định | Tối ưu | Lý do |
+|---|---|---|---|
+| qty | Int64 (8 byte) | Int32 (4 byte) | số lượng một giao dịch không quá 2,1 tỷ |
+| unit_price | Float64 | Decimal hoặc Int64 (đơn vị đồng) | tiền không dùng float |
+| move_type | String | Enum IN/OUT/ADJ/TRF | 4 giá trị cố định, 1 byte |
+| wh | String | Categorical | vài trăm kho, có thể thêm kho mới |
+
+Ước lượng: chuỗi trong Polars 1.x lưu dạng view khoảng 16 byte mỗi giá trị; 800 triệu dòng là khoảng 12,8 GB cho một cột, còn Categorical mã u32 chỉ khoảng 3,2 GB. Kiểm tra thực tế bằng {{df.estimated_size("mb")}}.
+
+**Enum hay Categorical?** Enum khai báo trước tập giá trị: mã hoá ổn định, so sánh và join giữa các DataFrame không lo lệch mã, và gặp giá trị lạ thì báo lỗi — vừa tiết kiệm vừa là kiểm tra dữ liệu. Categorical tự suy tập giá trị từ dữ liệu, hợp với tập mở như mã kho; khi kết hợp Categorical từ hai nguồn khác nhau, đọc kỹ tài liệu bản Polars bạn dùng (các bản 1.x cũ cần {{pl.StringCache()}}, các bản mới đã đổi cơ chế).
+
+~~~text
+import polars as pl
+
+MOVE_TYPE = pl.Enum(["IN", "OUT", "ADJ", "TRF"])   # giá trị lạ → lỗi ngay
+
+lf = (
+    pl.scan_parquet("/data/moves/**/*.parquet", hive_partitioning=True)
+    .filter(pl.col("move_date") >= pl.date(2024, 1, 1))     # predicate pushdown
+    .select("wh", "sku", "move_type", "qty", "move_date")   # đọc 5/40 cột
+    .with_columns(
+        pl.col("move_type").cast(MOVE_TYPE),
+        pl.col("wh").cast(pl.Categorical),
+    )
+    .group_by("wh", "sku", pl.col("move_date").dt.truncate("1mo").alias("month"))
+    .agg(pl.col("qty").cast(pl.Int64).sum().alias("qty"))   # cộng bằng Int64, không tràn
+)
+lf.sink_parquet("/data/out/monthly_moves.parquet")         # streaming ra đĩa
+~~~
+
+### Khi streaming vẫn chưa đủ
+- **Chia theo partition**: chạy từng tháng một (vòng lặp Python trên danh sách partition), mỗi lần ghi một file; phù hợp khi phép tính không cần nhìn xuyên tháng.
+- **Vượt một máy**: join hai bảng hàng tỷ dòng cần shuffle lớn hơn RAM + đĩa local, SLA cần song song nhiều node, hoặc dữ liệu và quyền truy cập đã quản lý trong Hive/Spark → dùng PySpark trên cluster Hadoop. Nhưng thử trước một VM nhiều RAM: thường rẻ và đơn giản hơn vận hành cluster.
+
+### Ví dụ đời thực
+Tại công ty hư cấu "Đông Sơn Distribution", job tổng hợp tháng dùng {{read_parquet}} rồi group_by, cần máy 256 GB RAM và vẫn OOM vào cuối quý. Chuyển sang scan_parquet + chỉ chọn 5 cột + Enum/Categorical + sink_parquet: đỉnh bộ nhớ đo được khoảng 9 GB, thời gian chạy từ 47 phút xuống 11 phút, chuyển về worker 32 GB và giảm chi phí compute khoảng 70%. Enum còn bắt được 1.200 dòng move_type bẩn từ hệ thống cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Với 800 triệu dòng trên máy 32 GB, tôi không bao giờ đọc eager. Tôi dùng scan_parquet để có LazyFrame, nhờ đó optimizer chỉ đọc đúng các cột cần và dùng thống kê min max của row group để bỏ qua dữ liệu ngoài khoảng ngày. Sau đó tôi chạy bằng streaming engine và ghi kết quả ra đĩa bằng sink_parquet, nên bộ nhớ chỉ giữ trạng thái tổng hợp chứ không giữ dữ liệu gốc. Tôi ép dtype theo nghiệp vụ: số lượng Int32 nhưng cộng bằng Int64, tiền không dùng float, loại giao dịch là Enum vì tập giá trị cố định và Enum còn bắt được giá trị bẩn, mã kho là Categorical. Một cột chuỗi 800 triệu dòng có thể tốn hơn chục GB, chuyển sang mã số còn khoảng ba GB. Nếu vẫn chưa đủ tôi chia theo partition tháng. Tôi chỉ chuyển sang Spark khi cần shuffle vượt khả năng một máy hoặc SLA cần nhiều node; trước đó tôi thử một máy RAM lớn vì rẻ và dễ vận hành hơn cluster."
+
+> Senior tip: đo trước khi tối ưu — chạy job với công cụ đo bộ nhớ đỉnh (ví dụ {{/usr/bin/time -v}} hoặc metrics container) rồi mới chọn cách. Và đừng chuyển cột tiền sang Float32 để tiết kiệm RAM: lệch vài đồng trên báo cáo tài chính tốn kém hơn nhiều so với tiền RAM.`,
+    follow: [
+      'Làm sao biết một phép trong plan có chạy được bằng streaming engine hay không?',
+      'Bạn chọn row group size và cách partition Parquet thế nào để predicate pushdown hiệu quả?',
+      'Khi nào Enum gây phiền và bạn xử lý giá trị mới xuất hiện thế nào?'
+    ],
+    tags: ['python', 'polars', 'streaming', 'memory', 'dtype', 'enum', 'categorical', 'spark']
+  },
+  {
+    id: 'python-018',
+    topic: 'python',
+    level: 'senior',
+    q: 'Job cần trích 120 bảng Oracle (chủ yếu chờ I/O) rồi biến đổi bằng Polars. Bạn thiết kế song song thế nào: ThreadPoolExecutor bao nhiêu worker, gắn với connection pool ra sao, khi nào dùng ProcessPoolExecutor hoặc asyncio, và làm sao để không làm quá tải Oracle production?',
+    a: `**Tóm tắt:** Phần trích Oracle dùng **ThreadPoolExecutor** vì thời gian chủ yếu là chờ mạng và DB — luồng nhả GIL khi chờ socket. Số worker **bằng** {{max}} của connection pool, và pool bị giới hạn bởi quota phiên DBA cho phép cùng khả năng chịu tải của Oracle chứ không phải số bảng. Phần biến đổi để **Polars tự đa luồng** (engine Rust); chỉ dùng ProcessPoolExecutor cho code Python thuần nặng CPU. asyncio (python-oracledb có API async ở thin mode) hợp với hàng nghìn lời gọi nhỏ, còn với ETL thì thread đơn giản hơn.
+
+### Vì sao số worker không phải "càng nhiều càng nhanh"
+Mỗi worker giữ một session Oracle. Mỗi session chạy full scan tiêu tốn CPU, I/O và PGA trên DB server. Đi từ 8 lên 32 worker thường **không** nhanh gấp 4 vì đĩa và CPU DB đã bão hoà; ngược lại làm chậm cả hệ thống OLTP dùng chung và có thể chạm giới hạn {{SESSIONS_PER_USER}} trong profile, làm job lỗi khi xin kết nối. Cách đúng: bắt đầu ở 4–8, đo throughput (dòng/giây) và tải DB (AWR, wait event), tăng tới khi throughput không tăng nữa.
+
+### Gắn thread pool với connection pool
+~~~text
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import oracledb
+import polars as pl
+
+POOL_MAX = 8
+pool = oracledb.create_pool(user=USER, password=PWD, dsn=DSN,
+                            min=2, max=POOL_MAX, increment=2)
+
+def extract(table: str) -> int:
+    with pool.acquire() as conn:                      # mượn connection, tự trả khi xong
+        df = pl.read_database(f"SELECT * FROM {table}", connection=conn)  # table từ whitelist
+    df.write_parquet(f"/stage/{table}.parquet")       # ghi xong mới trả kết quả
+    return df.height
+
+failed = {}
+with ThreadPoolExecutor(max_workers=POOL_MAX) as ex:  # worker = pool max, không hơn
+    futures = {ex.submit(extract, t): t for t in TABLES}
+    for fut in as_completed(futures):
+        try:
+            fut.result()                              # exception của worker nổi lên ở đây
+        except oracledb.Error as e:
+            failed[futures[fut]] = str(e)             # gom lỗi, không nuốt
+if failed:
+    raise RuntimeError(f"{len(failed)} bảng lỗi: {sorted(failed)}")
+~~~
+Điểm cần chú ý:
+- Worker nhiều hơn pool max thì các thread thừa chỉ đứng chờ {{acquire}} — không nhanh hơn, chỉ khó debug.
+- **Exception trong thread không tự hiện ra**: nếu không gọi {{result()}}, lỗi bị nuốt và job báo xanh. Luôn duyệt hết futures.
+
+### CPU: đừng chồng song song lên song song
+Polars đã dùng toàn bộ core qua thread pool riêng. Nếu bọc mỗi job Polars trong ProcessPoolExecutor 8 process, mỗi process lại mở số luồng bằng số core → 8 x 16 luồng tranh 16 core (oversubscription), chậm hơn và tốn RAM gấp nhiều lần. Dùng process khi code là Python thuần (parse định dạng lạ, logic từng dòng), khi đó:
+- Truyền **đường dẫn file**, không truyền DataFrame lớn (pickle tốn thời gian và RAM).
+- Connection không chia sẻ qua process: tạo trong {{initializer}} của từng process.
+- Nếu vẫn chạy Polars trong process, đặt {{POLARS_MAX_THREADS}} trước khi import polars.
+
+| Công cụ | Hợp với | Lưu ý |
+|---|---|---|
+| ThreadPoolExecutor | trích nhiều bảng, ghi file | giới hạn theo pool |
+| Polars đa luồng sẵn | biến đổi DataFrame | không bọc thêm |
+| ProcessPoolExecutor | Python thuần nặng CPU | pickle, connection riêng |
+| asyncio + oracledb async | hàng nghìn lời gọi nhỏ | cả chuỗi phải async |
+
+### Ví dụ đời thực
+Ở công ty hư cấu "An Khang Retail", job trích 120 bảng chạy tuần tự mất 3 giờ 10 phút. Bản đầu tiên dùng 40 thread không có pool: DBA báo CPU Oracle 95%, hệ thống bán hàng chậm và 12 bảng lỗi ORA-02391 (vượt SESSIONS_PER_USER). Bản sửa: pool max 8, 8 worker, bảng lớn submit trước, gom lỗi qua future. Thời gian còn 38 phút, CPU Oracle đỉnh 55%, không còn lỗi phiên; tăng lên 12 worker chỉ nhanh thêm 3 phút nên giữ ở 8.
+
+### Trả lời mẫu khi phỏng vấn
+"Phần trích Oracle chủ yếu là chờ I/O nên tôi dùng ThreadPoolExecutor; khi chờ socket thread nhả GIL nên song song thật. Tôi tạo connection pool của python-oracledb và đặt số worker bằng đúng max của pool. Con số đó không phải số bảng mà do DBA và Oracle quyết định: quota session của user, CPU và I/O của DB đang phục vụ cả OLTP. Tôi bắt đầu khoảng tám, đo throughput và tải DB rồi mới tăng. Mỗi task mượn connection bằng with để chắc chắn trả lại, tôi duyệt as_completed và gọi result để exception không bị nuốt, gom bảng lỗi lại rồi fail job nếu có. Bảng lớn submit trước để tránh đuôi dài. Phần biến đổi tôi để Polars tự đa luồng, không bọc thêm ProcessPool vì sẽ bị oversubscription. ProcessPool tôi chỉ dùng cho code Python thuần nặng CPU, truyền đường dẫn file chứ không truyền DataFrame. Asyncio tôi để dành cho trường hợp hàng nghìn lời gọi nhỏ. Ở dự án trước, cách này giảm job từ hơn ba giờ xuống khoảng bốn mươi phút mà CPU Oracle vẫn dưới sáu mươi phần trăm."
+
+> Senior tip: hỏi DBA trước khi chọn số worker và xin một service riêng cho ETL (Resource Manager có thể giới hạn CPU cho nhóm phiên đó). Chạy job trích ngoài giờ cao điểm và đo bằng AWR — số liệu từ phía DB thuyết phục hơn mọi lập luận về GIL.`,
+    follow: [
+      'Vì sao exception trong ThreadPoolExecutor có thể bị nuốt và bạn phát hiện thế nào?',
+      'Bạn chọn min, max, increment cho connection pool dựa trên gì?',
+      'Khi nào asyncio với python-oracledb async thật sự đáng dùng hơn thread?'
+    ],
+    tags: ['python', 'concurrency', 'threadpoolexecutor', 'processpoolexecutor', 'asyncio', 'connection-pool', 'python-oracledb']
+  },
+  {
+    id: 'python-019',
+    topic: 'python',
+    level: 'mid',
+    q: 'Team sắp có 30 job migrate (đơn hàng, tồn kho, mua hàng, mỗi job một nhóm bảng). Bạn tổ chức project Python thế nào: cấu trúc thư mục, một CLI chung (argparse hoặc typer), config theo môi trường và logging có run_id để tra lỗi trên cluster?',
+    a: `**Tóm tắt:** Một package duy nhất theo **src layout**: phần dùng chung (kết nối DB, đọc/ghi, config, logging) nằm ở {{common}}, mỗi job là một module có hàm {{run}} cùng chữ ký, đăng ký vào một registry. Một **CLI chung** nhận tên job, ngày nghiệp vụ, môi trường; config đọc theo thứ tự ưu tiên CLI > biến môi trường > file theo môi trường > mặc định. Logging cấu hình **một lần** ở entry point, mỗi dòng log có {{run_id}} và tên job; lỗi thì log stack trace và trả exit code khác 0 cho scheduler.
+
+### Cấu trúc thư mục
+~~~text
+etl-jobs/
+  pyproject.toml            # dependency, [project.scripts] etl-jobs = "etl_jobs.cli:main"
+  src/etl_jobs/
+    cli.py                  # entry point duy nhất
+    common/config.py        # dataclass Config, đọc env + file
+    common/db.py            # tạo pool python-oracledb
+    common/io.py            # đọc/ghi Parquet, HDFS
+    jobs/__init__.py        # REGISTRY = {"orders": orders.run, ...}
+    jobs/orders.py          # def run(ctx: JobContext) -> None
+    jobs/inventory.py
+    jobs/purchasing.py
+  config/dev.yaml  config/uat.yaml  config/prod.yaml   # không chứa mật khẩu
+  tests/
+~~~
+Vì sao **src layout**: test chạy trên package đã cài chứ không vô tình import từ thư mục hiện tại, nên lỗi thiếu file khi đóng gói lộ ra ngay trong CI.
+
+### CLI chung
+~~~text
+import argparse, logging, sys, uuid
+from etl_jobs.jobs import REGISTRY
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="etl-jobs")
+    p.add_argument("job", choices=sorted(REGISTRY))
+    p.add_argument("--date", required=True, help="ngày nghiệp vụ YYYY-MM-DD")
+    p.add_argument("--env", default="dev", choices=["dev", "uat", "prod"])
+    p.add_argument("--dry-run", action="store_true")    # chạy nhưng không ghi
+    args = p.parse_args(argv)                            # argv truyền vào được → dễ test
+    run_id = uuid.uuid4().hex[:12]
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s "
+                        + "run=" + run_id + " %(name)s %(message)s")
+    log = logging.getLogger("etl_jobs")
+    try:
+        REGISTRY[args.job](date=args.date, env=args.env, dry_run=args.dry_run)
+    except Exception:
+        log.exception("job %s thất bại", args.job)       # log kèm stack trace
+        return 1                                         # exit code khác 0 cho scheduler
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+~~~
+
+| | argparse | typer | click |
+|---|---|---|---|
+| Có sẵn trong stdlib | có | không | không |
+| Khai báo tham số | gọi add_argument | type hints của hàm | decorator |
+| Subcommand, help đẹp | làm tay | tự sinh | tốt |
+| Hợp khi | ít phụ thuộc, image nhỏ | nhiều lệnh, team thích type hints | đã quen click |
+
+### Config theo môi trường
+- Dùng {{dataclass(frozen=True)}} cho Config để sai tên field là lỗi ngay, không lỗi KeyError lúc 2 giờ sáng.
+- **Python 3.10 chưa có tomllib** (có từ 3.11): đọc TOML cần package {{tomli}}, hoặc dùng YAML/biến môi trường.
+- Mật khẩu không nằm trong file config; chỉ đọc từ secret manager hoặc biến môi trường lúc chạy.
+
+### Logging cho cluster
+- {{logging.getLogger(__name__)}} trong từng module; chỉ entry point mới cấu hình handler.
+- Log ra stdout; trên cluster nên dùng định dạng JSON để hệ thống thu thập log tìm theo run_id, job, batch.
+- Dùng tham số kiểu {{log.info("đọc %d dòng", n)}} để chuỗi chỉ được dựng khi log thật sự được ghi.
+
+### Ví dụ đời thực
+Ở công ty hư cấu "Hưng Thịnh Supply", 30 script rời rạc mỗi cái tự viết kết nối Oracle và print ra log; khi job đêm lỗi, người trực mất trung bình 45 phút để tìm đúng log và biết script chạy với tham số nào. Gom về một package, một CLI, log có run_id: thời gian tìm nguyên nhân còn khoảng 8 phút, code trùng lặp giảm khoảng 3.000 dòng, thêm job mới chỉ là viết một module và một dòng trong registry.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi gom mọi job vào một package theo src layout. Phần dùng chung như tạo pool python-oracledb, đọc ghi Parquet, config và logging nằm trong common; mỗi job là một module có hàm run cùng chữ ký và được đăng ký trong một registry, giống nhiều class cùng implement một interface bên Java. Có một CLI duy nhất, tôi dùng argparse vì có sẵn, nhận tên job, ngày nghiệp vụ, môi trường và cờ dry run; hàm main nhận argv để test được. Config đi theo thứ tự ưu tiên tham số dòng lệnh, biến môi trường, file theo môi trường rồi mới tới mặc định, gói trong dataclass frozen; lưu ý Python 3.10 chưa có tomllib nên cần tomli hoặc YAML. Mật khẩu không bao giờ nằm trong file config. Logging chỉ cấu hình một lần ở entry point, mỗi dòng có run id và tên job, khi lỗi thì log exception kèm stack trace và trả exit code khác không để scheduler biết. Ở dự án trước, cách này rút thời gian tìm lỗi job đêm từ gần một giờ xuống dưới mười phút."
+
+> Senior tip: thêm lệnh {{etl-jobs <job> --dry-run}} chạy đủ bước đọc và transform nhưng không ghi — dùng nó để kiểm tra trên UAT trước mỗi release. Và giữ exit code có ý nghĩa (1 lỗi dữ liệu, 2 lỗi cấu hình) để scheduler quyết định retry hay báo người.`,
+    follow: [
+      'Vì sao chỉ entry point mới được cấu hình logging handler?',
+      'Bạn test hàm main của CLI thế nào mà không cần chạy job thật?',
+      'Khi nào bạn tách mỗi nhóm job thành một repo hoặc image riêng?'
+    ],
+    tags: ['python', 'cli', 'argparse', 'typer', 'logging', 'config', 'project-structure']
+  },
+  {
+    id: 'python-020',
+    topic: 'python',
+    level: 'lead',
+    q: 'Bạn là Lead của team 6 người viết Python migrate từ Oracle, nhiều code do AI (Copilot, LLM) sinh ra. Bạn xây checklist code review thế nào? Nêu các anti-pattern pandas/Polars hay gặp (iterrows, apply, chained assignment…) và quy ước team để review nhanh mà vẫn chặn được lỗi.',
+    a: `**Tóm tắt:** Để **máy** lo phần máy làm được (ruff, mypy, test, coverage, quét secret) và để **người** review những thứ máy không thấy: ngữ nghĩa so với SQL gốc, cardinality của join, xử lý NULL, idempotency, tài nguyên và hiệu năng. Code AI sinh được review **chặt hơn**, không lỏng hơn: AI hay dùng API cũ hoặc tự bịa, viết vòng lặp từng dòng và nuốt exception. Quy ước team: PR nhỏ, có kèm SQL gốc và bảng reconciliation, tác giả phải giải thích được từng dòng — kể cả dòng do AI viết.
+
+### Checklist review (theo mức độ rủi ro)
+1. **Đúng nghiệp vụ**: so với SQL gốc — NULL, chuỗi rỗng, làm tròn, timezone, thứ tự sort; có golden test hay reconciliation chưa.
+2. **Join**: cardinality đúng chưa? Join many-to-many làm nhân dòng và phình tổng tiền. pandas có {{merge(..., validate="many_to_one")}}, Polars 1.x có tham số {{validate}} cho join ("m:1"...) — yêu cầu dùng.
+3. **Bảo mật**: SQL ghép bằng f-string với giá trị đầu vào → bắt buộc bind variable; không có mật khẩu, DSN thật trong code hoặc notebook.
+4. **Lỗi**: không có {{except Exception: pass}}; retry chỉ cho lỗi tạm thời; ghi idempotent.
+5. **Tài nguyên**: connection/cursor đóng bằng with; không đọc cả bảng khi chỉ cần vài cột.
+6. **Hiệu năng**: không vòng lặp từng dòng trên DataFrame; không collect giữa chừng trong vòng lặp.
+7. **Quan sát**: log có số dòng vào/ra, không log dữ liệu nhạy cảm.
+
+### Anti-pattern pandas/Polars và cách sửa
+| Anti-pattern | Vì sao tệ | Sửa |
+|---|---|---|
+| iterrows | tạo Series cho từng dòng, mất dtype, chậm cỡ 100 lần | biểu thức vectorized |
+| apply(axis=1) | vẫn là vòng lặp Python | np.where, phép toán cột |
+| chained assignment | có thể ghi vào bản copy, không đổi gì; pandas 3 bật Copy-on-Write nên không bao giờ ghi | một lần .loc[mask, col] |
+| inplace=True | không nhanh hơn, khó đọc, sắp bị bỏ dần | gán lại biến |
+| Polars map_elements | gọi Python từng phần tử, mất đa luồng | pl.when, biểu thức có sẵn |
+| groupby trong Polars, pl.count() | API cũ AI hay sinh | group_by, pl.len() |
+
+~~~text
+# Kiểu AI hay sinh: đúng kết quả với dữ liệu nhỏ, chậm và có bug
+for i, row in df.iterrows():                     # tạo Series mỗi dòng
+    if row["qty"] < row["safety_stock"]:
+        df.loc[i, "alert"] = True                 # ghi từng ô
+df[df["wh"] == "HN"]["alert"] = False             # chained assignment: có thể không ghi gì
+
+# Sửa: vectorized, mỗi phép gán một lần
+df["alert"] = df["qty"] < df["safety_stock"]
+df.loc[df["wh"] == "HN", "alert"] = False
+
+# Polars: biểu thức, không UDF
+out = stock.with_columns(
+    alert=(pl.col("qty") < pl.col("safety_stock")) & (pl.col("wh") != "HN")
+)
+~~~
+Với pandas 2.x, bật {{pd.options.mode.copy_on_write = True}} ngay từ bây giờ để hành vi giống pandas 3 và chained assignment lộ ra sớm.
+
+### Quy ước riêng cho code AI sinh
+- AI là **người viết nháp**, tác giả PR chịu trách nhiệm: reviewer có quyền hỏi "dòng này làm gì" và tác giả phải trả lời được.
+- Kiểm tra mọi API lạ trong tài liệu chính thức: AI hay bịa tham số hoặc dùng API đã deprecated.
+- Yêu cầu test cho mọi hàm AI viết, đặc biệt ca NULL và tập rỗng — chỗ AI hay sai nhưng trông rất hợp lý.
+
+### Quy trình để review nhanh
+- PR dưới khoảng 400 dòng; template PR có: SQL gốc, link ticket, bảng reconciliation (số dòng, tổng, số dòng lệch).
+- Job chạy production cần 2 approve, trong đó một người hiểu nghiệp vụ kho.
+
+### Ví dụ đời thực
+Ở công ty hư cấu "Sao Việt Logistics", sau 2 tháng dùng AI sinh code, team gặp 3 sự cố: báo cáo mua hàng nhân đôi tiền do join many-to-many, một job chạy 4 giờ vì apply(axis=1) trên 30 triệu dòng, và một mật khẩu UAT lọt vào notebook. Sau khi áp checklist + validate join + quét secret + template PR: thời gian review trung bình từ 2 ngày xuống 6 giờ (PR nhỏ hơn, CI lọc trước), 3 tháng tiếp theo không có sự cố cùng loại, job 4 giờ còn 9 phút sau khi bỏ apply.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia review thành hai lớp. Lớp máy gồm ruff, mypy, test có coverage và quét secret, chạy trong CI; PR chưa xanh thì chưa review và reviewer không bình luận style. Lớp người tập trung vào thứ máy không thấy: kết quả có khớp SQL gốc không, xử lý NULL, chuỗi rỗng, làm tròn ra sao, join có đúng cardinality không — tôi yêu cầu dùng tham số validate của merge hoặc join để chặn nhân dòng — SQL có dùng bind variable không, ghi dữ liệu có idempotent không. Về anti-pattern, tôi chặn iterrows và apply theo dòng, thay bằng biểu thức vectorized; chặn chained assignment và bật copy on write trên pandas 2 để giống pandas 3; trong Polars thì chặn map_elements và API cũ như groupby. Với code AI sinh, tác giả vẫn chịu trách nhiệm và phải giải thích được từng dòng, mọi API lạ phải đối chiếu tài liệu, và phải có test cho ca NULL và tập rỗng. PR có template kèm SQL gốc và bảng reconciliation. Ở dự án trước, cách này giảm thời gian review từ hai ngày xuống vài giờ và chặn hẳn lỗi nhân đôi tiền."
+
+> Senior tip: biến mỗi lỗi lọt qua review thành một rule tự động (rule ruff, test, hoặc mục trong template PR) thay vì thêm một dòng vào checklist dài. Checklist dài quá 10 mục thì không ai đọc; máy thì đọc hết mọi lần.`,
+    follow: [
+      'Bạn đo hiệu quả của quy trình code review bằng chỉ số nào?',
+      'Làm sao phát hiện join many-to-many trước khi nó làm sai báo cáo tiền?',
+      'Bạn đặt chính sách gì cho việc dùng AI sinh code với dữ liệu và schema nội bộ?'
+    ],
+    tags: ['python', 'code-review', 'pandas', 'polars', 'anti-pattern', 'ai-generated-code', 'lead']
   }
 );
