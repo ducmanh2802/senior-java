@@ -12700,5 +12700,185 @@ public boolean equals(Object o) {
 Cau hoi: "Vi sao HashSet remove khong thay doi tuong sau khi doi field?" Tra loi: hashCode doi -> HashSet tim o bucket khac -> khong tim thay. Nguyen tac: khong doi doi tuong trong HashSet/HashMap neu field anh huong den hashCode/equals. Sua bang chi dung truong bo dinh danh khong doi.`,
   related: ['collections-001'],
   tags: ['hashCode', 'equals', 'HashSet', 'mutable object', 'collections', 'Java core', 'remove']
+},
+{
+  id: 'bug-062',
+  title: 'Thu tu su kien bi dao khi publish bat dong bo qua nhieu luong',
+  domain: 'Event-driven / Publish su kien',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 25,
+  story: `**Bo canh du an:** He thong don hang publish hai loai su kien ORDER_CREATED (tao don) va ORDER_UPDATED (cap nhat don) len mot message topic qua mot EventBus chay tren Executor voi nhieu luong. Moi su kien co version tang dan (CREATED = 1, UPDATED = 2). Consumer doc su kien de cap nhat trang thai don trong co so du lieu.
+
+**Su co:** Mot don duoc tao (CREATED) sau do lap tac duoc cap nhat (UPDATED), hai su kien duoc publish gan nhau cung luc. Vi publish bat dong bo qua Executor nhieu luong, nhiem vu UPDATED (duoc submit sau nhan chay xong nhanh) co the den topic va duoc consumer xu ly TRUOC nhiem vu CREATED (duoc submit truoc nhan chay cham hon). Consumer xu ly UPDATED truoc CREATED, trang thai don bi sai (UPDATED roi bi ghi de bang CREATED), hoac bo qua UPDATED vi chua thay CREATED. Ket qua: don da tien duoc thu nhung trang thai van CREATED, khach hang bi loi giao hang.
+
+**Nhiem vu cua ban:** Sua OrderStore (ap dung version) va hoac OrderEventPublisher (gui theo key orderId tren cung mot hang doi) de su kien cung orderId luon duoc xu ly theo thu tu CREATED truoc UPDATED, hoac dung version de bo qua su kien cu (stale). Khong bao gio de su kien bi dao thu tu.`,
+  artifacts: [
+    { name: 'publisher.log', lang: 'text', content: `10:00:00.100 INFO  OrderEventPublisher : submit CREATED ORD-1 version=1
+10:00:00.101 INFO  OrderEventPublisher : submit UPDATED ORD-1 version=2
+10:00:00.105 INFO  OrderStore    : apply UPDATED ORD-1 version=2   <- xu ly truoc
+10:00:00.110 INFO  OrderStore    : apply CREATED ORD-1 version=1   <- xu ly sau, ghi de
+10:00:00.110 WARN  OrderStore    : trang thai cuoi cung CREATED (SAI, ky vong UPDATED)` },
+    { name: 'store-state.json', lang: 'json', content: `{
+  "orderId": "ORD-1",
+  "status": "CREATED",
+  "version": 1,
+  "expectedStatus": "UPDATED",
+  "expectedVersion": 2,
+  "note": "UPDATED da duoc xu ly truoc nhung CREATED sau da ghi de, don o trang thai cu"` },
+  ],
+  starter: `// ===== Ha tang (KHONG can sua) =====
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+record OrderEvent(String orderId, String type, long version) {}
+
+interface EventBus { void publish(OrderEvent e); }
+
+interface OrderStore {
+    void apply(OrderEvent e);
+    String status(String orderId);
+    long version(String orderId);
+}
+
+/** Store gia lap: ap dung su kien ngay, khong kiem tra version (loi). */
+class FakeStore implements OrderStore {
+    final Map<String, String> status = new ConcurrentHashMap<>();
+    final Map<String, Long> ver = new ConcurrentHashMap<>();
+    public void apply(OrderEvent e) {
+        status.put(e.orderId(), e.type());
+        ver.put(e.orderId(), e.version());
+    }
+    public String status(String o) { return status.get(o); }
+    public long version(String o) { return ver.getOrDefault(o, 0L); }
+}
+
+class OrderEventPublisher {
+    private final EventBus bus;
+    private final Executor executor;
+    OrderEventPublisher(EventBus bus, Executor executor) { this.bus = bus; this.executor = executor; }
+    void publishCreated(String orderId) { executor.execute(() -> bus.publish(new OrderEvent(orderId, "CREATED", 1))); }
+    void publishUpdated(String orderId) { executor.execute(() -> bus.publish(new OrderEvent(orderId, "UPDATED", 2))); }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    /** EventBus ap dung su kien truc tiep vao store (mot luong, xac dinh). */
+    static class FakeEventBus implements EventBus {
+        private final OrderStore store;
+        FakeEventBus(OrderStore store) { this.store = store; }
+        public void publish(OrderEvent e) { store.apply(e); }
+    }
+
+    public static void main(String[] args) {
+        // 1. Thu tu binh thuong: CREATED truoc UPDATED, trang thai UPDATED (ca hai cung pass - kiem tra co so)
+        OrderStore s1 = new FakeStore();
+        FakeEventBus b1 = new FakeEventBus(s1);
+        OrderEventPublisher p1 = new OrderEventPublisher(b1, Runnable::run);
+        p1.publishCreated("ORD-1");
+        p1.publishUpdated("ORD-1");
+        check("thu_tu_binh_thuong", "UPDATED".equals(s1.status("ORD-1")) && s1.version("ORD-1") == 2,
+            "ky vong trang thai UPDATED version=2, thuc te " + s1.status("ORD-1") + " v=" + s1.version("ORD-1"));
+
+        // 2. Dao thu tu: UPDATED duoc ap dung truoc CREATED (su kien cap nhat den truoc su kien tao) ->
+        // STARTER ghi de thanh CREATED (sai), reference bo qua su kien cu con lai UPDATED
+        OrderStore s2 = new FakeStore();
+        FakeEventBus b2 = new FakeEventBus(s2);
+        OrderEventPublisher p2 = new OrderEventPublisher(b2, Runnable::run);
+        p2.publishUpdated("ORD-2");   // v=2, xu ly truoc
+        p2.publishCreated("ORD-2");   // v=1, den sau
+        check("dao_thu_tuple_xac_dinh", "UPDATED".equals(s2.status("ORD-2")) && s2.version("ORD-2") == 2,
+            "sau dao thu tu trang thai phai la UPDATED version=2, thuc te " + s2.status("ORD-2") + " v=" + s2.version("ORD-2"));
+
+        // 3. Su kien cu duoc gui lai sau da xu ly xong (CREATED v=1 sau UPDATED v=2): STARTER ghi de thanh CREATED, reference bo qua
+        OrderStore s3 = new FakeStore();
+        FakeEventBus b3 = new FakeEventBus(s3);
+        OrderEventPublisher p3 = new OrderEventPublisher(b3, Runnable::run);
+        p3.publishCreated("ORD-3");   // v=1 -> CREATED
+        p3.publishUpdated("ORD-3");   // v=2 -> UPDATED
+        p3.publishCreated("ORD-3");   // v=1, su kien cu, phai bo qua
+        check("su_kien_cu_bo_qua", "UPDATED".equals(s3.status("ORD-3")) && s3.version("ORD-3") == 2,
+            "su kien cu phai bo qua, trang thai con lai UPDATED version=2, thuc te " + s3.status("ORD-3") + " v=" + s3.version("ORD-3"));
+
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+  reference: `import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+
+record OrderEvent(String orderId, String type, long version) {}
+
+interface EventBus { void publish(OrderEvent e); }
+
+interface OrderStore {
+    void apply(OrderEvent e);
+    String status(String orderId);
+    long version(String orderId);
+}
+
+/** Store gia lap co kiem tra version: bo qua su kien cu (stale). */
+class FakeStore implements OrderStore {
+    final Map<String, String> status = new ConcurrentHashMap<>();
+    final Map<String, Long> ver = new ConcurrentHashMap<>();
+    public void apply(OrderEvent e) {
+        Long cur = ver.get(e.orderId());
+        if (cur != null && e.version() <= cur) return;   // bo su kien cu
+        status.put(e.orderId(), e.type());
+        ver.put(e.orderId(), e.version());
+    }
+    public String status(String o) { return status.get(o); }
+    public long version(String o) { return ver.getOrDefault(o, 0L); }
+}
+
+class OrderEventPublisher {
+    private final EventBus bus;
+    private final Executor executor;
+    OrderEventPublisher(EventBus bus, Executor executor) { this.bus = bus; this.executor = executor; }
+    void publishCreated(String orderId) { executor.execute(() -> bus.publish(new OrderEvent(orderId, "CREATED", 1))); }
+    void publishUpdated(String orderId) { executor.execute(() -> bus.publish(new OrderEvent(orderId, "UPDATED", 2))); }
+}`,
+  hints: [
+    'Nhìn log: CREATED duoc gui truoc nhung UPDATED duoc xu ly truoc vi CREATED bi tri hoan. Sau do CREATED xu ly sau va ghi de trang thai.',
+    'Day la check-then-act khong nguyen tu: hai su kien cung orderId chay xen ke, khong co diem chot duyet.',
+    'Sua: them kiem tra version vao OrderStore.apply - chi cap nhat neu version cua su kien lon hon hien tai, nguoc lai bo qua su kien cu. Cach khac: gui theo key orderId tren cung mot hang doi/luong de giu thu tu.',
+  ],
+  rootCause: `**Su kien cung orderId duoc gui va xu ly bat dong bo, khong co thu tu va khong kiem tra version.** Nhiem vu CREATED va UPDATED cung ORD-1 duoc submit cung luc nhung Executor chay UPDATED truoc (UPDATED xu ly nhanh, CREATED bi tri hoan). OrderStore.apply trong starter ghi dien: UPDATED v=2 duoc ap dung, sau do CREATED v=1 duoc ap dung lai va ghi de thanh CREATED version=1. Ket qua don o trang thai cu nhung tien da thu.
+
+Co them truong hop su kien cu duoc gui lai sau da xu ly xong: CREATED v=1 gui lai sau UPDATED v=2 thi Starter van ghi de, lam sai trang thai. Cop ban khong co version hoac hang doi theo key nen khong phan biet su kien moi va su kien cu.`,
+  fix: `### Cach sua trong bai
+Them kiem tra version vao OrderStore.apply - chi cap nhat neu version cua su kien lon hien tai, nguoc lai bo qua su kien cu (stale):
+~~~java
+public void apply(OrderEvent e) {
+    Long cur = ver.get(e.orderId());
+    if (cur != null && e.version() <= cur) return;   // bo su kien cu
+    status.put(e.orderId(), e.type());
+    ver.put(e.orderId(), e.version());
+}
+~~~
+Voi cach nay, UPDATED v=2 duoc ap dung, CREATED v=1 sau do bo qua, trang thai con lai UPDATED. Khi su kien duoc gui theo thu tu dung (CREATED truoc, UPDATED sau) cung cho ket hop trung.
+
+### Cach khac (theo yeu cau bai toan)
+Gui su kien cung orderId tren cung mot hang doi/luong (single-flight theo key orderId): CREATED luon duoc xu ly truoc UPDATED, tu nguyen thu tu. Nhung cach nay phai xu ly dong bo nhieu trinh trinh; kiem tra version la giai phan don gian hon va chong duoc su kien bi gui lai.
+
+### Tren production thuc
+- Dung unique constraint va version (optimistic lock) tren bang su kien: chi cap nhat neu version lon, neu bi tram lap thi doc lai ket qua cu.
+- Consumer Kafka phai idempotent va commit offset sau khi xu ly xong (xem bug-042).
+- Gui theo key orderId vao cung mot partition de Kafka duong dan thu tu cung mot don hang.
+
+### Phong ngua
+- Moi su kien co version tang dan; apply chi chap nhan version lon.
+- Test dong bo: gui CREATED va UPDATED cung orderId song song, xac minh trang thai cuoi cung dung.
+
+### Lien he phong van
+"Su kien bi dao thu tu khi publish bat dong bo" - tra loi: version tang dan de bo su kien cu, hoac gui theo key tren cung hang doi de giu thu tu; kiem tra version nhu mot cai ao de phat hien su kien cu duoc gui lai.`,
+  related: ['microservices-009'],
+  tags: ['event ordering', 'async publish', 'version', 'stale event', 'concurrency']
 }
 );

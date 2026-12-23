@@ -5237,6 +5237,7 @@ window.DATA_INDEX = {
     ["bug-059","SimpleDateFormat chua ngay sai khi nhieu luong parse cung luc","mid",["concurrency"]],
     ["bug-060","Event bus giu listener ma: moi request dang ky lai, heap day sau 2 ngay","senior",["concurrency"]],
     ["bug-061","hashCode doi sau khi add vao HashSet: remove khong thanh cong, doi soat sai","senior",["collections"]],
+    ["bug-062","Thu tu su kien bi dao khi publish bat dong bo qua nhieu luong","senior",["microservices"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},
