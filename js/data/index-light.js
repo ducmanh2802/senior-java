@@ -4289,6 +4289,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jpa-041","track":"jpa","order":41,"title":"Persistence context theo request: OSIV, transaction dài và UPDATE không mong đợi","level":"senior","minutes":35,"ex":2},
     {"id":"lesson-jpa-042","track":"jpa","order":42,"title":"Dirty checking so sánh từng field và sinh UPDATE chỉ cột đổi (với @DynamicUpdate)","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jpa-043","track":"jpa","order":43,"title":"Optimistic locking với @Version: hai transaction, xung đột và retry","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-jpa-044","track":"jpa","order":44,"title":"Persistence context và dirty checking: snapshot, identity map và chi phí của một transaction dài","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-jpa-045","track":"jpa","order":45,"title":"Optimistic locking và first-level cache: tại sao retry có thể vẫn đọc bản cũ (refresh, clear)","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-design-001","track":"design","order":1,"title":"Rate limiter: token bucket và sliding window log","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-002","track":"design","order":2,"title":"Cache eviction: LRU và LFU","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-003","track":"design","order":3,"title":"Consistent hashing và virtual nodes","level":"senior","minutes":30,"ex":1},

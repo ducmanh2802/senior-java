@@ -7063,6 +7063,257 @@ Test sẽ mô phỏng: Transaction A đọc version=5, trừ 30, ghi thành côn
   ],
   related: ['jpa-011', 'jpa-020', 'jpa-022'],
   tags: ['@Version', 'optimistic locking', 'retry', 'lost update', 'concurrency']
-}
+},
+{
+  id: 'lesson-jpa-044',
+  track: 'jpa',
+  order: 44,
+  title: 'Persistence context và dirty checking: snapshot, identity map và chi phí của một transaction dài',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích persistence context gồm identity map và snapshot, và vì sao chỉ entity managed mới bị dirty checking',
+    'Mô phỏng một persistence context nhỏ: load trả cùng instance, flush sinh UPDATE chỉ cho cột dirty, clear detach entity',
+    'Nhận diện chi phí của transaction dài: bộ nhớ identity map/snapshot, số câu UPDATE, giữ connection và snapshot database',
+    'Biết khi nào clear() an toàn (sau flush/commit, không còn cần instance) và khi nào không (cần identity, lazy association, chưa flush)'
+  ],
+  body: `**Tóm tắt:** Persistence context có hai vai trò: identity map (cùng id trong một session là cùng instance) và chỗ Hibernate giữ snapshot để dirty checking. Bạn sửa field của entity managed, rồi flush hoặc commit; Hibernate tự so sánh entity với snapshot và sinh UPDATE cho entity có field đổi. Vấn đề thực tế thường không phải sai dữ liệu mà là chi phí: transaction càng dài, identity map và snapshot càng nhiều, flush càng nhiều, còn connection và snapshot của database cũng bị giữ lâu. Bài này học cách nhìn ra chi phí đó và dùng đúng clear(), readOnly và batch.
+
+### Hai thứ trong một persistence context
+Persistence context là "bàn làm việc" của một session/EntityManager. Nó giữ ít nhất hai thứ:
+- Identity map: một map từ khóa (class entity + id) tới instance. Khi bạn gọi em.find(Order.class, 1L), Hibernate tra map trước; có instance thì trả về nó, không query DB. Đây là first-level cache (L1 cache) và cũng là lý do cùng id trong một session luôn là cùng đối tượng.
+- Snapshot: mỗi entity managed có bản sao giá trị field lúc nó được nạp (hoặc lúc refresh/lần flush gần nhất). Khi bạn gọi setter, giá trị trong entity thay đổi, snapshot vẫn giữ giá trị cũ. Dirty checking là việc so sánh giá trị hiện tại với snapshot để biết field nào đã đổi.
+
+Entity có các trạng thái: transient (new, chưa managed), managed (trong context, bị theo dõi), detached (đã rời context) và removed (đã đánh dấu xóa). Chỉ entity managed được dirty checking. Nếu bạn sửa một entity detached, Hibernate không biết và không sinh UPDATE cho nó; entity đó chỉ có ý nghĩa khi merge hoặc ghi thủ công.
+
+### Dirty checking từng bước
+1. em.find(Order.class, 1L): Hibernate chạy SELECT, tạo object Order, đưa vào identity map và chụp snapshot (ví dụ status = ACTIVE, total = 1000).
+2. order.setStatus("CLOSED"): chỉ object Java trong RAM đổi. DB vẫn là ACTIVE.
+3. flush() hoặc commit: Hibernate lặp qua các entity managed, so sánh từng field với snapshot. Entity nào có field khác thì được đánh dấu dirty; Hibernate sinh câu UPDATE cho entity đó.
+4. Hibernate chạy UPDATE, rồi cập nhật snapshot thành giá trị mới (trong phạm vi lần flush đó). Nếu không flush/commit, DB chưa thấy thay đổi; nếu session đóng mà chưa có commit, thay đổi có thể không được lưu.
+
+Điểm hay bị nhầm: dirty checking dựa trên giá trị, không dựa trên "có gọi setter hay không". Gán lại đúng giá trị cũ (ví dụ setStatus("ACTIVE") khi snapshot đã ACTIVE) không dirty. Ngược lại, dùng một object mới nhưng equals trả về true (ví dụ Integer 100) cũng được coi như cùng giá trị cho field kiểu đó.
+
+~~~java
+Account a = em.find(Account.class, 1L);   // snapshot: balance = 1000, status = ACTIVE
+a.setStatus("CLOSED");                    // chỉ status khác snapshot
+em.flush();
+// Hibernate có thể sinh:
+// UPDATE account SET balance = 1000, status = 'CLOSED' WHERE id = 1
+// hoặc chỉ SET status = 'CLOSED' nếu entity được bật @DynamicUpdate
+~~~
+
+Cần phân biệt hai tầng: dirty checking cho biết field nào khác snapshot; còn nội dung câu UPDATE (có liệt kê tất cả cột hay chỉ cột dirty) còn phụ thuộc cấu hình Hibernate/provider. Mặc định Hibernate thường sinh UPDATE liệt kê tất cả cột, gán lại giá trị cũ cho cột không đổi; với @DynamicUpdate thì chỉ đưa cột dirty vào SET. Bài 042 đi sâu phần này; ở đây chỉ cần nhớ: "chỉ field đổi" là điều dirty checking phát hiện, không luôn đồng nghĩa với "SQL chỉ có cột đó".
+
+### Chi phí: vì sao transaction dài nguy hiểm
+- Bộ nhớ: identity map giữ mỗi entity một instance Java, kèm entry trong map và snapshot. Với entity vài field đơn giản, có thể ước lượng vài trăm byte mỗi entity (không tính collection, quan hệ và overhead của JVM). 200.000 entity có thể lên tới hàng chục đến khoảng trăm MB; 1,5 triệu dòng thì con số lớn hơn nhiều. Đây là ước lượng, con số thật phụ thuộc field và máy.
+- Số câu lệnh: mỗi entity dirty sinh ít nhất một UPDATE. 100.000 entity dirty là 100.000 câu UPDATE (có thể giảm round trip nếu bật JDBC batching, nhưng không giảm số hàng/transaction). Nếu mỗi câu là một round trip riêng, thời gian và tài nguyên DB tăng theo số câu.
+- Transaction dài: giữ connection và transaction lâu. Trong PostgreSQL, một transaction dài giữ snapshot MVCC để các reader thấy nhất quán, nên autovacuum không dọn được các bản ghi chết đến hạn mức đó; bảng có thể phình (bloat). Rollback cũng phải hoàn tác nhiều thay đổi, mất nhiều thời gian. Nếu transaction có ghi, nó còn giữ khoá và chặn người khác.
+- Ở application: heap tăng, GC nhiều hơn, request/timeout dễ vượt; connection pool có thể hết nếu job giữ connection trong nhiều phút. Nếu cả hệ thống dùng chung một request và OSIV giữ session, chuyện này có thể lan sang nhiều API (bài 041).
+
+### Ví dụ đời thực: job import 1,5 triệu dòng
+Một job tối nay nhập 1.500.000 dòng từ file vào bảng orders, viết trong một transaction duy nhất. Sau 45 phút job vẫn chạy; heap của JVM tăng đáng kể, GC chạy nhiều lần; lúc có lỗi giữa chừng, rollback mất khoảng 20 phút vì phải hoàn tác hàng trăm nghìn thay đổi. Trên PostgreSQL, bảng orders phình đi và autovacuum không chạy kịp vì transaction dài giữ snapshot. Điều tra gồm: log số UPDATE/INSERT, xem số entity managed (hoặc approximate theo số dòng đã load), thời gian transaction, và bộ nhớ. Cách sửa thường gặp: chia batch 5.000 dòng, mỗi batch một transaction, sau mỗi batch flush và clear để nhả entity; báo cáo chỉ đọc dùng @Transactional(readOnly = true) và không giữ entity lâu; với ghi hàng loạt không cần dirty checking, cân nhắc StatelessSession/bulk (bài 029). Chia batch phải chốt rủi ro: nếu batch sau lỗi, phần trước đã commit; cần thiết kế lại để chạy lại được hoặc chốt checkpoint, tuỳ nghiệp vụ.
+
+> Senior tip: Đo trước khi tối ưu: số entity managed, số UPDATE/INSERT sinh ra, thời gian transaction và bộ nhớ. clear() là công cụ nhả bộ nhớ, không phải commit và không phải flush; dùng nó ở đúng điểm sau khi đã ghi/không còn cần instance.
+
+### Khi nào clear() an toàn, khi nào không
+- An toàn: sau khi đã flush/commit và không còn code nào cần instance đó; vòng lặp batch, mỗi chunk load → xử lý → flush/clear.
+- Không an toàn: cùng transaction vẫn cần identity (so == giữa các instance), cần lazy collection, hoặc đang xây quan hệ; clear() làm tất cả entity detached, truy cập lazy có thể ném LazyInitializationException. clear() cũng không tự flush: nếu bạn sửa entity rồi clear mà chưa flush, thay đổi chưa xuống DB và có thể mất.
+- detach(entity) cho một entity; clear() cho tất cả. readOnly cho báo cáo: Hibernate thường bỏ dirty checking và không cho ghi, nhưng vẫn tải entity nếu bạn truy cập, nên bộ nhớ vẫn phụ thuộc số entity. StatelessSession/bulk phù hợp khi bạn không cần identity/dirty checking.
+
+### Trả lời mẫu khi phỏng vấn
+Persistence context là identity map và nơi Hibernate giữ snapshot để dirty checking. Khi tôi sửa field của entity managed, tôi không gọi update; ở flush hoặc commit, Hibernate so sánh giá trị hiện tại với snapshot, entity nào khác thì sinh UPDATE. Điều tôi quan tâm ở production là quy mô: 200 nghìn entity trong một transaction có thể tốn hàng trăm MB RAM và sinh hàng trăm nghìn câu lệnh, còn transaction dài làm khó vacuum và rollback. Vì vậy tôi chia batch nhỏ, flush và clear sau mỗi chunk khi không còn cần instance, dùng readOnly cho báo cáo, và chỉ clear khi chắc chắn không cần identity hay lazy association. Tôi cũng nhớ mặc định Hibernate có thể ghi tất cả cột, nên dirty checking và nội dung SQL là hai thứ khác nhau.
+
+### Liên hệ phỏng vấn
+1. "Sửa một field mà không gọi save() thì sao?" — Entity là managed, dirty checking phát hiện khác biệt; flush/commit sinh UPDATE.
+2. "clear() có tự flush không? Sửa trước clear thì sao?" — Không tự flush; nếu chưa flush, thay đổi chưa xuống DB; clear detach entity, có thể mất nếu không flush.
+3. "Transaction dài gây gì cho database?" — Giữ connection/snapshot, vacuum chậm và bảng phình, rollback lâu, có thể giữ khoá.
+4. "readOnly có nghĩa là không tải entity?" — Không; nó chủ yếu đọc-only/tránh dirty checking, nhưng nếu bạn giữ entity thì bộ nhớ vẫn tăng.`,
+  exercises: [
+    {
+      title: 'Persistence context mini: identity map, snapshot và UPDATE chỉ cột dirty',
+      prompt: 'Viết lớp {{MiniAccount}} và {{MiniPersistenceContext}} mô phỏng persistence context tối giản: identity map, snapshot và dirty checking.\n\n{{MiniAccount}} có {{id}} (long), {{name}} (String), {{age}} (int), {{snapshotName}}, {{snapshotAge}} và cờ {{managed}}. Constructor đặt giá trị ban đầu và snapshot bằng chính giá trị đó, {{managed}} = true. {{dirty()}} trả true khi {{managed}} và name/age khác snapshot; {{dirtyColumns()}} trả danh sách cột cần ghi, chỉ "name" nếu name khác, "age" nếu age khác (có thể cả hai, theo thứ tự name rồi age); {{takeSnapshot()}} cập nhật snapshot.\n\n{{MiniPersistenceContext}} có map {{managed}} (id → entity đang managed), map {{db}} (id → bản sao trong "DB") và list {{updates}} chứa các câu UPDATE đã sinh. Constructor nhận một map seed và chép mỗi seed vào {{db}} như một bản sao detached ({{managed}} = false), không đưa vào {{managed}}. {{load(id)}}: nếu đã có trong {{managed}} thì trả cùng instance (identity map); nếu không, lấy từ {{db}}, tạo entity managed mới và trả; không có trong {{db}} thì ném {{IllegalArgumentException}}. {{flush()}}: với mỗi entity managed đang dirty, sinh đúng MỘT câu UPDATE dạng UPDATE account SET name=?, age=? WHERE id=? (chỉ cột dirty, theo thứ tự name rồi age; nếu một cột thì chỉ cột đó), thêm vào {{updates}}, cập nhật bản sao trong {{db}}, rồi {{takeSnapshot()}}. Entity sạch không sinh UPDATE. {{clear()}}: đánh dấu tất cả entity managed là detached ({{managed}} = false) và xoá map {{managed}}; clear không tự flush và không sửa {{db}}.',
+      starter: 'class MiniAccount {\n    final long id;\n    String name;\n    int age;\n    String snapshotName;\n    int snapshotAge;\n    boolean managed;\n\n    MiniAccount(long id, String name, int age) {\n        this.id = id;\n        this.name = name;\n        this.age = age;\n        snapshotName = name;\n        snapshotAge = age;\n        managed = true;\n    }\n\n    boolean dirty() {\n        return managed && (!name.equals(snapshotName) || age != snapshotAge);\n    }\n\n    List<String> dirtyColumns() {\n        List<String> cols = new ArrayList<>();\n        if (!name.equals(snapshotName)) cols.add("name");\n        if (age != snapshotAge) cols.add("age");\n        return cols;\n    }\n\n    void takeSnapshot() {\n        snapshotName = name;\n        snapshotAge = age;\n    }\n}\n\nclass MiniPersistenceContext {\n    private final Map<Long, MiniAccount> managed = new HashMap<>();\n    private final Map<Long, MiniAccount> db = new HashMap<>();\n    final List<String> updates = new ArrayList<>();\n\n    MiniPersistenceContext(Map<Long, MiniAccount> seeds) {\n        for (MiniAccount s : seeds.values()) {\n            MiniAccount d = new MiniAccount(s.id, s.name, s.age);\n            d.managed = false;\n            db.put(d.id, d);\n        }\n    }\n\n    MiniAccount load(long id) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    void flush() {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    void clear() {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        Map<Long, MiniAccount> seeds = new HashMap<>();\n        seeds.put(1L, new MiniAccount(1, "An", 30));\n        seeds.put(2L, new MiniAccount(2, "B", 40));\n        MiniPersistenceContext ctx = new MiniPersistenceContext(seeds);\n\n        MiniAccount a = ctx.load(1);\n        check("identity map returns same instance", ctx.load(1) == a, "không cùng instance");\n        check("initial not dirty", !a.dirty(), "entity mới bị dirty");\n        check("initial columns empty", a.dirtyColumns().isEmpty(), "cột dirty: " + a.dirtyColumns());\n\n        a.name = "Anh";\n        ctx.flush();\n        check("first UPDATE only name", ctx.updates.size() == 1 && ctx.updates.get(0).contains("name=?") && !ctx.updates.get(0).contains("age=?"), ctx.updates.toString());\n\n        a.age = 31;\n        ctx.flush();\n        check("second UPDATE only age", ctx.updates.size() == 2 && ctx.updates.get(1).contains("age=?") && !ctx.updates.get(1).contains("name=?"), ctx.updates.toString());\n\n        a.name = "Anh";\n        ctx.flush();\n        check("same value is not dirty", ctx.updates.size() == 2, "phát sinh UPDATE thừa: " + ctx.updates);\n\n        a.name = "Binh";\n        a.age = 40;\n        ctx.flush();\n        check("two fields in one UPDATE", ctx.updates.size() == 3 && ctx.updates.get(2).contains("name=?") && ctx.updates.get(2).contains("age=?"), ctx.updates.toString());\n\n        MiniAccount old2 = ctx.load(2);\n        old2.name = "C";\n        old2.age = 41;\n        ctx.clear();\n        check("clear detaches old instance", !old2.managed, "entity vẫn managed sau clear");\n        check("clear does not flush", ctx.updates.size() == 3, "clear đã tự flush");\n\n        MiniAccount fresh2 = ctx.load(2);\n        check("load after clear returns new instance", fresh2 != old2, "vẫn là instance cũ");\n        check("clear before flush loses change", fresh2.name.equals("B") && fresh2.age == 40, "DB bị ghi: " + fresh2.name + "/" + fresh2.age);\n\n        MiniAccount fresh1 = ctx.load(1);\n        check("flushed data survives clear", fresh1.name.equals("Binh") && fresh1.age == 40, fresh1.name + "/" + fresh1.age);\n        check("fresh instance is managed", fresh1.managed, "entity mới không managed");\n\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'class MiniAccount {\n    final long id;\n    String name;\n    int age;\n    String snapshotName;\n    int snapshotAge;\n    boolean managed;\n\n    MiniAccount(long id, String name, int age) {\n        this.id = id;\n        this.name = name;\n        this.age = age;\n        snapshotName = name;\n        snapshotAge = age;\n        managed = true;\n    }\n\n    boolean dirty() {\n        return managed && (!name.equals(snapshotName) || age != snapshotAge);\n    }\n\n    List<String> dirtyColumns() {\n        List<String> cols = new ArrayList<>();\n        if (!name.equals(snapshotName)) cols.add("name");\n        if (age != snapshotAge) cols.add("age");\n        return cols;\n    }\n\n    void takeSnapshot() {\n        snapshotName = name;\n        snapshotAge = age;\n    }\n}\n\nclass MiniPersistenceContext {\n    private final Map<Long, MiniAccount> managed = new HashMap<>();\n    private final Map<Long, MiniAccount> db = new HashMap<>();\n    final List<String> updates = new ArrayList<>();\n\n    MiniPersistenceContext(Map<Long, MiniAccount> seeds) {\n        for (MiniAccount s : seeds.values()) {\n            MiniAccount d = new MiniAccount(s.id, s.name, s.age);\n            d.managed = false;\n            db.put(d.id, d);\n        }\n    }\n\n    MiniAccount load(long id) {\n        MiniAccount m = managed.get(id);\n        if (m != null) return m;\n        MiniAccount d = db.get(id);\n        if (d == null) throw new IllegalArgumentException("not found: " + id);\n        MiniAccount loaded = new MiniAccount(d.id, d.name, d.age);\n        managed.put(id, loaded);\n        return loaded;\n    }\n\n    void flush() {\n        for (MiniAccount m : managed.values()) {\n            if (!m.dirty()) continue;\n            List<String> cols = m.dirtyColumns();\n            StringBuilder sql = new StringBuilder("UPDATE account SET ");\n            for (int i = 0; i < cols.size(); i++) {\n                if (i > 0) sql.append(", ");\n                sql.append(cols.get(i)).append("=?");\n            }\n            sql.append(" WHERE id=?");\n            updates.add(sql.toString());\n            MiniAccount d = db.get(m.id);\n            d.name = m.name;\n            d.age = m.age;\n            m.takeSnapshot();\n        }\n    }\n\n    void clear() {\n        for (MiniAccount m : managed.values()) m.managed = false;\n        managed.clear();\n    }\n}',
+      hints: [
+        '{{load}} phải tra {{managed}} trước; nếu có thì return luôn, nếu không thì lấy từ {{db}} và tạo instance managed mới. Đây là identity map: cùng id trả cùng tham chiếu.',
+        '{{flush}} lặp qua managed, chỉ xử lý entity dirty; mỗi entity sinh một câu UPDATE với đúng cột trong {{dirtyColumns()}}, rồi cập nhật {{db}} và {{takeSnapshot()}} để lần flush sau không ghi lại.',
+        '{{clear}} detach (managed = false) rồi clear map, nhưng không flush và không sửa {{db}}. Vì vậy sửa xong mà clear trước flush sẽ mất thay đổi, và load lại sẽ thấy giá trị trong {{db}}.'
+      ],
+      explain: 'Bài tập tách hai khái niệm thường bị gộp: identity map và snapshot. Identity map quyết định "có cùng instance không" (load cùng id lần hai trả về cùng object). Snapshot quyết định "field nào đã đổi" (so sánh giá trị hiện tại với bản lúc nạp). Nếu chỉ có identity map mà không snapshot, bạn không biết nào dirty; nếu có snapshot mà không identity map, bạn có thể tạo hai instance cho cùng id và ghi hai lần.\n\nLỗi hay gặp: (1) clear() trước flush rồi tưởng dữ liệu vẫn ghi — clear không flush; (2) load sau clear vẫn trả instance cũ — phải clear identity map và load lại; (3) sinh UPDATE cho cả hai cột khi chỉ một cột đổi — đây là mô phỏng theo hướng @DynamicUpdate, còn Hibernate mặc định có thể ghi tất cả cột; (4) quên cập nhật {{db}} sau khi ghi, khiến load sau clear vẫn thấy giá trị cũ; (5) so sánh mảng/collection bằng == thay vì equals, khiến snapshot và giá trị không khớp.\n\nTrong Hibernate thật, {{flush}} không chỉ UPDATE entity: nó xử lý cả INSERT/UPDATE/DELETE theo thứ tự và có thể batch; còn {{clear}} detach toàn bộ, không commit. Bài này chỉ giữ phần cốt lõi để bạn thấy cơ chế.'
+    }
+  ],
+  check: [
+    {
+      q: 'Trong một session, sau khi clear(), entity cũ còn managed và thay đổi của nó có tự flush không?',
+      options: [
+        'Còn managed, và clear() tự flush thay đổi',
+        'Detached, clear() không tự flush, và thay đổi chưa flush có thể mất',
+        'Vẫn managed nhưng clear() tự rollback',
+        'Detached và clear() tự nạp lại DB cho entity cũ'
+      ],
+      answer: 1,
+      explain: 'clear() detach toàn bộ entity và xoá identity map; nó không flush và không commit. Entity cũ trở detached; nếu bạn sửa nó rồi clear mà chưa flush, thay đổi chưa xuống DB.'
+    },
+    {
+      q: 'Dirty checking trong persistence context dựa trên điều gì?',
+      options: [
+        'Việc có gọi setter hay không',
+        'So sánh giá trị hiện tại với snapshot đã nạp',
+        'So sánh tham chiếu instance (==)',
+        'Luôn coi toàn bộ entity là dirty sau khi load'
+      ],
+      answer: 1,
+      explain: 'Hibernate so sánh giá trị field hiện tại với snapshot. Gán lại cùng giá trị (theo equals của kiểu field) không dirty; không dựa vào việc có gọi setter hay không.'
+    },
+    {
+      q: 'Một transaction xử lý 1,5 triệu dòng trong một transaction duy nhất có thể gây gì?',
+      options: [
+        'Chỉ chậm hơn một chút, không ảnh hưởng database',
+        'Giữ identity map/snapshot lớn, nhiều câu lệnh, connection lâu; có thể làm vacuum chậm, bảng phình và rollback lâu',
+        'Tự động commit từng dòng nên không có rủi ro',
+        'Không dùng bộ nhớ vì Hibernate không lưu entity'
+      ],
+      answer: 1,
+      explain: 'Transaction dài giữ bộ nhớ/connection/snapshot DB. Ở PostgreSQL, snapshot lâu có thể khiến autovacuum không dọn dead tuple, gây bloat; rollback phải hoàn tác nhiều thay đổi. Chia batch và clear sau mỗi chunk là cách giảm (khi phù hợp nghiệp vụ).'
+    },
+    {
+      q: 'Khi nào clear() thường an toàn?',
+      options: [
+        'Khi đang trong transaction và cần so == giữa các instance',
+        'Sau khi đã flush/commit và không còn code nào cần instance đó',
+        'Trước khi flush để nhả bộ nhớ ngay',
+        'Khi entity còn lazy collection chưa truy cập'
+      ],
+      answer: 1,
+      explain: 'clear() an toàn khi không còn cần identity/lazy association và đã xử lý xong dữ liệu. clear() trước flush có thể mất thay đổi; còn cần identity/lazy thì clear() làm entity detached.'
+    }
+  ],
+  related: ['jpa-011', 'jpa-020', 'jpa-024'],
+  tags: ['persistence context', 'dirty checking', 'snapshot', 'identity map', 'transaction', 'memory']
+},
+{
+  id: 'lesson-jpa-045',
+  track: 'jpa',
+  order: 45,
+  title: 'Optimistic locking và first-level cache: tại sao retry có thể vẫn đọc bản cũ (refresh, clear)',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích vì sau OptimisticLockException, find trong cùng persistence context có thể vẫn trả instance cũ',
+    'Phân biệt refresh(entity), clear() và transaction mới/context mới trong việc lấy dữ liệu mới',
+    'Biết retry phải nằm ngoài transaction đã rollback-only và phải đánh giá lại nghiệp vụ, không lặp thao tác cũ',
+    'Phân biệt isolation level (ảnh hưởng câu SELECT DB) với instance đang nhớ trong persistence context'
+  ],
+  body: `**Tóm tắt:** Optimistic locking không khóa hàng khi đọc; nó thêm điều kiện version vào câu UPDATE. Nếu ai đó đã ghi trước, câu UPDATE khớp 0 hàng, Hibernate ném OptimisticLockException và transaction bị đánh dấu rollback-only. Phần dễ sai là sau lỗi: entity vẫn nằm trong persistence context, và identity map vẫn trả instance cũ với snapshot cũ. Nếu bạn "đọc lại" mà không refresh/clear hoặc mở transaction mới, bạn vẫn có thể dùng dữ liệu cũ và conflict lặp lại. Bài này nói rõ refresh(), clear() và transaction mới khác nhau thế nào, và khi nào nên dừng retry thay vì thử lại.
+
+### Nhớ lại @Version trong 5 dòng
+Entity có @Version thì Hibernate thêm cột version. Khi flush/commit, nó sinh kiểu UPDATE account SET balance = ?, version = ? WHERE id = ? AND version = ?. Nếu version trong DB khớp, 1 hàng dòng và version tăng; nếu không khớp, 0 hàng và OptimisticLockException. Transaction đã từng thực thi UPDATE/nhận 0 hàng thường bị đánh dấu rollback-only: không thể commit tiếp, phải bắt đầu transaction mới để thử lại.
+
+### Persistence context giữ instance cũ
+Khi B đọc account version 5, Hibernate tạo/managed entity và đưa vào identity map của session. A ghi xong, DB thành version 6, nhưng identity map của B vẫn trỏ instance cũ (balance cũ, version 5), và snapshot của entity cũng là version 5. Lần sau B gọi find cùng id, Hibernate tra identity map và trả cùng instance đó; mặc định không query DB để lấy version mới. Đây là lý do "đọc lại" có thể không phải đọc lại.
+
+Ngoài ra, OptimisticLockException thường nổ ở flush/commit, không phải ở lời gọi setter. Hibernate có thể đã chạy câu UPDATE và nhận 0 hàng; entity trong RAM vẫn là gì đó do ứng dụng đã sửa. Hibernate không tự overwrite instance đó bằng dữ liệu DB sau conflict. Vì vậy cần cơ chế tải lại trạng thái, hoặc bỏ instance khỏi context và nạp lại.
+
+### refresh(), clear() và transaction mới
+- refresh(entity): Hibernate đọc lại row từ DB và ghi đè giá trị/version vào entity managed (thực hiện SELECT, có thể kèm SQL). Entity vẫn managed; nếu row đã bị xóa thì có thể lỗi. Dùng khi bạn muốn cùng context, cùng instance nhưng lấy dữ liệu mới nhất.
+- clear(): detach toàn bộ entity trong context, xoá identity map. clear() không tự flush và không tự reload. Entity cũ trở detached; nếu bạn load lại id thì có instance mới (managed) với giá trị DB. Dùng khi bạn không cần instance cũ hoặc muốn tải sạch.
+- Transaction mới/EntityManager mới: context mới, load lại từ DB; cách an toàn nhất khi transaction cũ đã rollback-only. Retry phải nằm ngoài biên transaction cũ (bài 020).
+- Isolation: READ COMMITTED/REPEATABLE READ điều gì một SELECT DB thấy, không điều gì instance trong persistence context đang giữ. Và ở một số mức isolation, một transaction mới có thể dùng snapshot cũ (PostgreSQL REPEATABLE READ chụp lúc đầu transaction), nên "transaction mới" không tự động đảm bảo thấy version mới nếu DB còn snapshot cũ; cần hiểu DB và thường retry ở mức phù hợp.
+
+~~~flow
+title: Retry sau optimistic conflict
+dir: TB
+read[Đọc entity, version 5] -> a[Ghi A, version 6]
+read -> b[B flush, WHERE version 5]
+a --> b
+b --> fail[0 dòng: OptimisticLockException]
+fail --> stale[Dùng instance cũ trong cùng session]
+stale --> again[Vẫn version 5: conflict lặp]
+fail --> fresh[refresh(entity) hoặc transaction mới]
+fresh --> check[Ngữ nghĩa còn valid?]
+check -> retry: có
+check -> bail: không
+retry -> ok[Commit: version 7]
+~~~
+
+### Ví dụ đời thực: đóng/hủy đơn hàng
+Admin A đóng đơn 1001 (status = CLOSED, version 5). Admin B mở cùng đơn, form hiển thị status = OPEN, version 5, và bấm "hủy" ngay sau đó. B flush với WHERE version 5 nhưng A đã ghi xong → 0 hàng, OptimisticLockException. Nếu B retry trong cùng session mà không refresh, B vẫn thấy version 5 và thử lại, vẫn conflict. Nếu B refresh, B thấy CLOSED và quyết định "đơn đã bị đóng, không thể hủy" → trả thông báo cho B, không ghi. Nếu B refresh mà thấy vẫn OPEN (A sửa field khác), B tính lại và ghi với version mới. Đúng bản chất: retry không phải "làm lại thao tác cũ", mà là "đọc trạng thái mới, đánh giá lại nghiệp vụ, rồi mới quyết định ghi". Nếu business rule phụ thuộc giá trị người dùng đã xem (ví dụ giá), phải trả 409 để người dùng xem lại, không tự ghi đè.
+
+> Senior tip: Conflict là hệ thống làm đúng việc phát hiện xung đột. Retry là quyết định nghiệp vụ và phải giới hạn số lần; nếu trạng thái mới đã làm thao tác cũ không còn hợp lệ, dừng và báo lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+Khi optimistic locking gặp conflict, Hibernate ném OptimisticLockException, thường ở flush hoặc commit, và transaction bị rollback-only. Điều dễ sai là nghĩ "đọc lại" là xong: nếu entity vẫn trong persistence context, find trả cùng instance cũ và snapshot cũ. Tôi sẽ mở transaction mới, hoặc refresh entity (hoặc clear rồi load) để lấy version và trạng thái mới, rồi đánh giá lại nghiệp vụ. Nếu trạng thái mới không cho phép thao tác, ví dụ đơn đã bị đóng, tôi trả lỗi hoặc 409 thay vì retry vô ích. Nếu vẫn hợp lệ, tôi ghi lại với version mới và giới hạn số lần thử. Cơ chế isolation không sửa instance đang nhớ trong RAM; và retry phải nằm ngoài transaction đã rollback-only.
+
+### Liên hệ phỏng vấn
+1. "Sau OptimisticLockException, tại sao find vẫn trả bản cũ?" — Identity map của session vẫn giữ instance cũ; find không query DB nếu có instance.
+2. "refresh() khác clear()/load thế nào?" — refresh đọc lại và ghi đè cùng instance managed; clear detach tất cả rồi phải load lại; transaction mới có context mới.
+3. "Isolation level có giải quyết conflict này không?" — Không sửa instance trong RAM; isolation ảnh hưởng câu SELECT DB, và có thể snapshot cũ; retry thường cần transaction mới.
+4. "Khi nào không nên retry?" — Khi trạng thái mới làm thao tác cũ không hợp lệ, hoặc tác động ngoài hệ thống không idempotent; báo lỗi/409.`,
+  exercises: [
+    {
+      title: 'VersionedSession: conflict, instance cũ và refresh trước khi retry',
+      prompt: 'Viết lớp {{VersionedRow}}, {{ManagedAccount}} và {{VersionSession}} mô phỏng một DB có cột version và một persistence context có identity map.\n\n{{VersionedRow}} có {{id}} (long), {{balance}} (long), {{version}} (long), constructor đặt giá trị. {{ManagedAccount}} có {{id}}, {{balance}}, {{version}} và cờ {{managed}}; constructor đặt giá trị. {{VersionSession}} có map {{rows}} (DB) và map {{managed}} (id → entity managed). {{load(id)}}: nếu id đã có trong {{managed}} thì trả cùng instance; nếu không, lấy row từ {{rows}}, tạo {{ManagedAccount}} managed với version/giá trị row và trả; không có row thì ném {{IllegalArgumentException}}. {{update(acc, expectedVersion, newBalance)}}: nếu {{acc}} không managed thì ném {{IllegalStateException}}; nếu version trong {{rows}} khác {{expectedVersion}} thì trả false và không đổi gì; nếu khớp thì ghi balance mới, version = expectedVersion + 1, cập nhật {{acc}} cho khớp và trả true. {{refresh(acc)}}: đọc lại row từ {{rows}} và ghi đè balance/version của {{acc}}, giữ {{managed}} = true. {{clear()}}: đánh dấu tất cả entity managed là detached ({{managed}} = false) và xoá map {{managed}}; không tự ghi DB.\n\nKịch bản kiểm tra: đọc id 1 (100/5); một transaction khác ghi id 1 thành 70/6; update với version 5 phải false và không đổi DB; instance vẫn phải là 100/5; retry với version 5 vẫn false; refresh phải đưa instance về 70/6; update với version 6 và balance 30 phải true; DB và instance phải là 30/7. Sau đó load id 2 (40/4), sửa balance, clear(), kiểm tra instance cũ detached, DB vẫn 40/4, và load lại trả instance mới với 40/4.',
+      starter: 'class VersionedRow {\n    final long id;\n    long balance;\n    long version;\n\n    VersionedRow(long id, long balance, long version) {\n        this.id = id;\n        this.balance = balance;\n        this.version = version;\n    }\n}\n\nclass ManagedAccount {\n    final long id;\n    long balance;\n    long version;\n    boolean managed;\n\n    ManagedAccount(long id, long balance, long version, boolean managed) {\n        this.id = id;\n        this.balance = balance;\n        this.version = version;\n        this.managed = managed;\n    }\n}\n\nclass VersionSession {\n    private final Map<Long, VersionedRow> rows;\n    private final Map<Long, ManagedAccount> managed = new HashMap<>();\n\n    VersionSession(Map<Long, VersionedRow> rows) {\n        this.rows = rows;\n    }\n\n    ManagedAccount load(long id) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    boolean update(ManagedAccount acc, long expectedVersion, long newBalance) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    void refresh(ManagedAccount acc) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    void clear() {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) {\n        Map<Long, VersionedRow> db = new HashMap<>();\n        db.put(1L, new VersionedRow(1, 100, 5));\n        db.put(2L, new VersionedRow(2, 40, 4));\n        VersionSession s = new VersionSession(db);\n\n        ManagedAccount a = s.load(1);\n        check("first read is 100/5", a.balance == 100 && a.version == 5, a.balance + "/" + a.version);\n        check("identity map returns same instance", s.load(1) == a, "không cùng instance");\n\n        db.get(1L).balance = 70;\n        db.get(1L).version = 6;\n\n        check("conflict with old version", !s.update(a, 5, 60), "phải xung đột với version 5");\n        check("conflict does not change DB", db.get(1L).balance == 70 && db.get(1L).version == 6, "DB bị đổi: " + db.get(1L).balance + "/" + db.get(1L).version);\n        check("managed instance still stale", a.balance == 100 && a.version == 5, "instance đã được cập nhật: " + a.balance + "/" + a.version);\n        check("naive retry with stale version still conflicts", !s.update(a, 5, 60), "vẫn phải xung đột nếu không refresh");\n\n        s.refresh(a);\n        check("refresh reads 70/6", a.balance == 70 && a.version == 6, "sau refresh: " + a.balance + "/" + a.version);\n        check("retry after refresh succeeds", s.update(a, 6, 30), "ghi với version 6 phải thành công");\n        check("final row is 30/7", db.get(1L).balance == 30 && db.get(1L).version == 7, "DB: " + db.get(1L).balance + "/" + db.get(1L).version);\n        check("managed instance matches row", a.balance == 30 && a.version == 7, "instance: " + a.balance + "/" + a.version);\n\n        ManagedAccount old2 = s.load(2);\n        old2.balance = 999;\n        s.clear();\n        check("clear detaches old instance", !old2.managed, "entity vẫn managed sau clear");\n        check("clear does not flush", db.get(2L).balance == 40, "clear đã tự ghi DB");\n        ManagedAccount fresh2 = s.load(2);\n        check("load after clear returns new instance", fresh2 != old2, "vẫn là instance cũ");\n        check("fresh sees DB value", fresh2.balance == 40 && fresh2.version == 4, "fresh: " + fresh2.balance + "/" + fresh2.version);\n        check("fresh is managed", fresh2.managed, "entity mới không managed");\n\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'class VersionedRow {\n    final long id;\n    long balance;\n    long version;\n\n    VersionedRow(long id, long balance, long version) {\n        this.id = id;\n        this.balance = balance;\n        this.version = version;\n    }\n}\n\nclass ManagedAccount {\n    final long id;\n    long balance;\n    long version;\n    boolean managed;\n\n    ManagedAccount(long id, long balance, long version, boolean managed) {\n        this.id = id;\n        this.balance = balance;\n        this.version = version;\n        this.managed = managed;\n    }\n}\n\nclass VersionSession {\n    private final Map<Long, VersionedRow> rows;\n    private final Map<Long, ManagedAccount> managed = new HashMap<>();\n\n    VersionSession(Map<Long, VersionedRow> rows) {\n        this.rows = rows;\n    }\n\n    ManagedAccount load(long id) {\n        ManagedAccount m = managed.get(id);\n        if (m != null) return m;\n        VersionedRow r = rows.get(id);\n        if (r == null) throw new IllegalArgumentException("not found: " + id);\n        ManagedAccount loaded = new ManagedAccount(r.id, r.balance, r.version, true);\n        managed.put(id, loaded);\n        return loaded;\n    }\n\n    boolean update(ManagedAccount acc, long expectedVersion, long newBalance) {\n        if (!acc.managed) throw new IllegalStateException("detached entity");\n        VersionedRow r = rows.get(acc.id);\n        if (r == null) throw new IllegalArgumentException("not found: " + acc.id);\n        if (r.version != expectedVersion) return false;\n        r.balance = newBalance;\n        r.version = expectedVersion + 1;\n        acc.balance = newBalance;\n        acc.version = r.version;\n        return true;\n    }\n\n    void refresh(ManagedAccount acc) {\n        VersionedRow r = rows.get(acc.id);\n        if (r == null) throw new IllegalArgumentException("not found: " + acc.id);\n        acc.balance = r.balance;\n        acc.version = r.version;\n        acc.managed = true;\n    }\n\n    void clear() {\n        for (ManagedAccount m : managed.values()) m.managed = false;\n        managed.clear();\n    }\n}',
+      hints: [
+        '{{load}} phải tra {{managed}} trước; có thì return instance cũ, không query row. Không có thì tạo ManagedAccount từ row và nhét vào {{managed}}. Đây là lý do conflict vẫn thấy instance cũ.',
+        '{{update}} chỉ ghi khi row.version == expectedVersion; nếu không khớp trả false mà không sửa row hay instance. Sau khi ghi, cập nhật cả row và instance (version mới).',
+        '{{refresh}} đọc lại row và ghi đè balance/version của instance, giữ managed. {{clear}} detach instance rồi xoá map; nó không ghi DB. Muốn retry thành công phải refresh trước hoặc mở session/transaction mới.'
+      ],
+      explain: 'Bài tập này làm rõ điểm dễ sai nhất của optimistic locking: conflict xảy ra ở tầng DB, nhưng instance trong RAM không tự cập nhật. Nếu bạn retry với version cũ, câu UPDATE vẫn khớp 0 hàng; nếu bạn refresh, instance nhận version mới và trạng thái DB, lúc mới đánh giá lại nghiệp vụ được.\n\nLỗi hay gặp: (1) retry ngay trong transaction đã rollback-only; Hibernate/Spring không cho commit tiếp, cần transaction mới; (2) gọi find và tưởng đã đọc lại, trong khi identity map trả instance cũ; (3) clear rồi vẫn dùng instance cũ, nó detached và update có thể lỗi hoặc không ghi; (4) sau refresh mà vẫn thao tác trên dữ liệu đã đọc từ form cũ (giá/ngữ nghĩa), ghi đè thay đổi của người khác; (5) không giới hạn số lần retry, dẫn tới conflict lặp khi hàng nóng.\n\nTrong Spring, refresh cần session/transaction còn hiệu lực; sau rollback-only, retry thường phải ở bean ngoài cùng transaction (bài 020). Và retry chỉ đúng khi thao tác áp dụng lại ý định (delta) trên trạng thái mới; nếu ý định phụ thuộc giá trị người dùng đã xem, trả 409 để họ xem lại.'
+    }
+  ],
+  check: [
+    {
+      q: 'Sau OptimisticLockException, nếu gọi find cùng id trong cùng persistence context mà không refresh/clear, điều gì thường xảy ra?',
+      options: [
+        'Trả instance managed cũ với giá trị/version cũ, không query DB',
+        'Tự động nạp lại DB và trả bản mới',
+        'Ném OptimisticLockException lần hai',
+        'Trả null vì entity đã bị xóa khỏi context'
+      ],
+      answer: 0,
+      explain: 'Identity map vẫn giữ instance managed cũ; find tra map trước và trả nó. Bạn cần refresh(entity), clear rồi load, hoặc transaction/context mới để nhận dữ liệu mới.'
+    },
+    {
+      q: 'refresh(entity) làm gì?',
+      options: [
+        'Detach entity khỏi context',
+        'Đọc lại row từ DB và ghi đè giá trị/version vào entity managed',
+        'Tự commit transaction hiện tại',
+        'Xoá identity map và nạp lại toàn bộ context'
+      ],
+      answer: 1,
+      explain: 'refresh thực hiện đọc lại và cập nhật state/version của entity managed, giữ nó managed. clear() thì detach tất cả và không tự reload.'
+    },
+    {
+      q: 'clear() trong persistence context có tự flush hoặc tự reload không?',
+      options: [
+        'Tự flush, không tự reload',
+        'Không tự flush, không tự reload; entity cũ detached và phải load lại',
+        'Tự reload và commit',
+        'Tự rollback và xoá DB'
+      ],
+      answer: 1,
+      explain: 'clear() detach toàn bộ và xoá identity map; nó không flush, không commit, không reload. Entity cũ trở detached; load lại id sẽ tạo instance mới với giá trị DB.'
+    },
+    {
+      q: 'Transaction đã nhận OptimisticLockException và bị rollback-only có thể retry trong cùng transaction không?',
+      options: [
+        'Được, miễn là gọi refresh trước',
+        'Không; cần bắt đầu transaction mới (hoặc context mới)',
+        'Được, vì OptimisticLockException không làm rollback transaction',
+        'Được, nhưng phải tăng version thủ công'
+      ],
+      answer: 1,
+      explain: 'Hibernate đánh dấu transaction rollback-only sau conflict; commit tiếp sẽ lỗi. Retry phải nằm ngoài transaction cũ, thường ở bean/transaction mới.'
+    }
+  ],
+  related: ['jpa-011', 'jpa-020', 'jpa-024'],
+  tags: ['optimistic locking', '@Version', 'first-level cache', 'persistence context', 'refresh', 'retry']
+},
 );
 
