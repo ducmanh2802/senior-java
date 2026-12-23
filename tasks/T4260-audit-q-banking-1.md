@@ -45,3 +45,5 @@ Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một d
 | banking-119 | `note Orchestrator -> Shard1:` / `note Orchestrator -> Shard2:` bị parser hiểu là note trên 1 actor, không range | Giữ actors mới (Client|Orchestrator|Shard1|Shard2); đổi note về range `note Orchestrator..Shard1:` / `..Shard2:` (parseSeq: over [1,2], [1,3]) |
 | banking-120 | không lỗi | - |
 Reviewed-by: kilo (T4260)
+
+Re-verified lại lần này (2026-12-23): 10/10 id đọc bằng `qtool show`; banking-118 Lua token bucket đúng (HMGET tokens/ts, refill theo `now - ts`, HSET, PEXPIRE, không reset TTL); banking-119 note dùng range `..` với actors đủ. Kiểm tra cấu trúc: mọi `### Trả lời mẫu` 150–220 từ, không heading trùng, không CJK/backtick, `~~~seq` actor khớp. `node --check` OK, `build-light-index.js` OK, `validate.js` → OK, `check-owned` → OK.
