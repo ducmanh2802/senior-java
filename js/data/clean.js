@@ -1493,5 +1493,206 @@ Enum có hành vi gom dữ liệu và logic theo trạng thái, thêm trạng th
 > Senior tip: state pattern với enum gọn và mở rộng tốt.`,
   rubric: ['Dung enum/State thay if-chain', 'Them trang thai khong sua service', 'Giu hanh vi'],
   tags: ['state pattern', 'enum', 'if-chain'],
+  },
+{
+  id: 'clean-010',
+  title: 'Phi chuyen khoan sinh boi AI: if lon, so ma tuan, code lap, interface thua',
+  level: 'senior',
+  minutes: 35,
+  smells: ['deep-nesting', 'magic-number', 'duplicate-block', 'commented-code', 'unused-private', 'long-method'],
+  story: `Ban vao team ThanhToan cua **VietRemit** (dich vu chuyen tien hư cau). Nhan vien moi su dung AI coding assistant viet module {{TransferFeeService.calculateFee()}} trong mot buoi, code chay xanh het test. Nhung team review thi tat ca do code "chay nhung khong bao duoc": method dai 80 dong, if loi vao loi 6 tang, so ma tuan khong ten, hai nhang tinh phi co code giong nhau nhat nhat, interface va factory chi co mot thuc hien, va comment chua code cu. Nhom co them 3 loai tien te va muc phi cuoi tuan lan sau, nguoi sua se bi cuong chien thay ma cu.
+
+**Nhiem vu:** refactor {{calculateFee()}} de sach va de them tinh tien, ma **duoc giu chu ky public** {{double calculateFee(double, String, boolean, boolean, boolean, boolean)}} va **giu nguyen hanh vi**: test danh gia ben sotto phai xanh ca truoc va sau khi sua.`,
+  starter: `interface FeeCalculator {
+    double compute(double amount, String currency);
+  }
+
+  class StandardFeeCalculator implements FeeCalculator {
+    public double compute(double amount, String currency) {
+      double base = amount * 0.01;
+      double fixed = 5000;
+      if ("VND".equals(currency)) {
+        base = amount * 0.01;
+        fixed = 5000;
+      } else if ("USD".equals(currency)) {
+        base = amount * 0.02;
+        fixed = 10000;
+      }
+      return base + fixed;
+    }
+  }
+
+  class FeeCalculatorFactory {
+    public FeeCalculator create(String type) {
+      if ("standard".equals(type)) {
+        return new StandardFeeCalculator();
+      }
+      return null;
+    }
+    private String normalize(String type) {
+      return type == null ? "" : type.trim();
+    }
+  }
+
+  class TransferFeeService {
+    // double legacyRate = amount * 0.05;
+    // if (legacy) { return amount * 0.05 + 10000; }
+    public double calculateFee(double amount, String currency, boolean priority, boolean international, boolean express, boolean weekend) {
+      double fee = 0;
+      boolean validAmount = amount > 0;
+      boolean validCurrency = currency != null;
+      boolean applyWeekend = weekend;
+      if (validAmount) {
+        if (validCurrency) {
+          if (international) {
+            if (priority) {
+              if (express) {
+                fee = amount * 0.03 + 20000;
+                if (applyWeekend) {
+                  fee = fee * 1.1;
+                }
+                fee = fee;
+              } else {
+                fee = amount * 0.03 + 20000;
+                if (applyWeekend) {
+                  fee = fee * 1.1;
+                }
+                fee = fee;
+              }
+            } else {
+              fee = amount * 0.02 + 15000;
+              if (applyWeekend) {
+                fee = fee * 1.1;
+              }
+            }
+          } else {
+            if (priority) {
+              fee = amount * 0.015 + 10000;
+            } else {
+              fee = amount * 0.01 + 5000;
+            }
+          }
+        } else {
+          fee = -1;
+        }
+      } else {
+        fee = -1;
+      }
+      return fee;
+    }
+  }`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, double expected, double actual) {
+        total++;
+        if (Math.abs(expected - actual) < 1e-6) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": expected " + expected + " but was " + actual);
+    }
+
+    public static void main(String[] args) {
+        TransferFeeService s = new TransferFeeService();
+        check("quoc_te_uu_tien_nhanh_cuoi_tuan", 55000, s.calculateFee(1000000, "VND", true, true, true, true));
+        check("quoc_te_uu_tien_khong_nhanh_cuoi_tuan", 55000, s.calculateFee(1000000, "VND", true, true, false, true));
+        check("quoc_te_uu_tien_khong_cuoi_tuan", 50000, s.calculateFee(1000000, "VND", true, true, true, false));
+        check("quoc_te_thuong_cuoi_tuan", 38500, s.calculateFee(1000000, "VND", false, true, true, true));
+        check("noi_dia_uu_tien_cuoi_tuan", 25000, s.calculateFee(1000000, "VND", true, false, true, true));
+        check("noi_dia_thuong", 15000, s.calculateFee(1000000, "VND", false, false, false, false));
+        check("so_tien_0", -1, s.calculateFee(0, "VND", true, true, true, true));
+        check("so_tien_am", -1, s.calculateFee(-100, "VND", true, true, true, true));
+        check("currency_null", -1, s.calculateFee(1000000, null, true, true, true, true));
+        check("quoc_te_uu_tien_tien_khac", 50000, s.calculateFee(1000000, "EUR", true, true, true, false));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+  }`,
+  reference: `class TransferFeeService {
+    private static final double INTERNATIONAL_PRIORITY_RATE = 0.03;
+    private static final double INTERNATIONAL_PRIORITY_FIXED = 20000;
+    private static final double INTERNATIONAL_STANDARD_RATE = 0.02;
+    private static final double INTERNATIONAL_STANDARD_FIXED = 15000;
+    private static final double DOMESTIC_PRIORITY_RATE = 0.015;
+    private static final double DOMESTIC_PRIORITY_FIXED = 10000;
+    private static final double DOMESTIC_STANDARD_RATE = 0.01;
+    private static final double DOMESTIC_STANDARD_FIXED = 5000;
+    private static final double WEEKEND_SURCHARGE = 1.1;
+    private static final double INVALID_FEE = -1;
+
+    public double calculateFee(double amount, String currency, boolean priority, boolean international, boolean express, boolean weekend) {
+        if (amount <= 0 || currency == null) {
+            return INVALID_FEE;
+        }
+        double fee;
+        if (international) {
+            if (priority) {
+                fee = INTERNATIONAL_PRIORITY_RATE * amount + INTERNATIONAL_PRIORITY_FIXED;
+            } else {
+                fee = INTERNATIONAL_STANDARD_RATE * amount + INTERNATIONAL_STANDARD_FIXED;
+            }
+            // Muc phi cuoi tuan chi ap dung chuyen khoan quoc te (giu hanh vi cu)
+            if (weekend) {
+                fee = fee * WEEKEND_SURCHARGE;
+            }
+        } else if (priority) {
+            fee = DOMESTIC_PRIORITY_RATE * amount + DOMESTIC_PRIORITY_FIXED;
+        } else {
+            fee = DOMESTIC_STANDARD_RATE * amount + DOMESTIC_STANDARD_FIXED;
+        }
+        return fee;
+    }
+  }`,
+  hints: [
+    'Viet **guard clause** dau tien: tien <= 0 hoac tien te null thi tra ve -1 ngay. Nhang chinh het bo thi eut lo.',
+    'Tat ca so ma tuan (0.03, 20000, 1.1…) thanh **hang so co ten** o dau file, sua gia o mot chuc duy nhat.',
+    'Hai nhang co code giong nhau (express va khong express) gop thanh mot nhang, bo lap code.',
+    'Thay if loi vao loi 6 tang boi guard clause va nhang thang thang, doc tu tren xuong duoi.',
+  ],
+  explain: `**Tóm tắt:** module {{calculateFee()}} do AI sinh trong một buổi, chạy đúng test nhưng rất khó bảo trì: method dài 80 dòng, if lồng sáu tầng, số ma thuật không tên, hai nhánh có code giống hệt nhau, interface và factory chỉ có một thực hiện, và comment còn giữ code cũ. Bản sạch giữ nguyên chữ ký public và kết quả của mọi test, nhưng đổi method dài thành guard clause, các hằng số có tên, nhánh thẳng hàng và xóa code lặp. Các thuật ngữ: **guard clause** là mệnh đề trả về sớm ở đầu method để phần chính không bị thụt lề; **số ma thuật** là con số xuất hiện trong code mà không có tên giải thích nghĩa của nó.
+
+### Đọc smell trong code gốc
+| Smell | Ở đâu trong code gốc | Vì sao nguy hiểm |
+|---|---|---|
+| Method quá dài (long-method) | {{calculateFee()}} khoảng 80 dòng, làm cả kiểm tra input lẫn tính phí | Người đọc phải nhớ quá nhiều điều cùng lúc, sửa một chỗ dễ làm hỏng chỗ khác |
+| If lồng sâu (deep-nesting) | Sáu tầng if: tiền > 0 → tien te != null → quoc te → uu tien → nhanh → cuoi tuan | Phải theo dõi sáu điều kiện cùng lúc, rất dễ nhầm nhánh hoặc bỏ sót một trường hợp |
+| Số ma thuật (magic-number) | 0.03, 20000, 1.1, 15000… xuất hiện trần tuyệt trong thân method | Không ai biết 20000 là phí cố định gì, sửa nhầm một chữ số là sai phí im lặng |
+| Code lặp (duplicate-block) | Hai nhánh express và không-expressing có đoạn tính phí quốc tế giống hệt nhau (công thức cộng phụ lực cuối tuần) | Sửa phí quốc tế phải nhớ sửa cả hai nhánh, sửa một chỗ thì hai nhánh lệch nhau |
+| Comment chứa code (commented-code) | Hai dòng {{// double legacyRate…}} và {{// if (legacy)…}} | Code chết làm người đọc phân vân có nên xóa hay không, chèm bẩn method |
+| Code private không dùng (unused-private) | Method {{normalize()}} trong factory được khai báo nhưng không gọi ở đâu | Code chết, người sau đọc bỏ thời gian để hiểu nó có mục đích gì |
+
+### Vì sao code AI hay bị như vậy và cách prompt / review để tránh
+AI coding assistant sinh code theo mẫu nó thấy nhiều nhất trên internet: code dài đơn phương, if lồng thay vì guard clause, số viết thẳng thay vì hằng số, và sinh cả interface/factory dù chỉ có một thực hiện vì nó "tuân thủ mẫu thiết kế" một cách máy móc. Code lặp và comment chứa code cũ là do AI không xóa bản thử nghiệm trước đó.
+
+**Cách prompt để tránh:** yêu cầu AI sinh code có guard clause, đặt tên cho mọi hằng số, mỗi method ít hơn 30 dòng, và không sinh interface khi chỉ có một thực hiện. Thêm vào prompt: "Viết Java sạch, mỗi method một việc, dùng hằng số có tên, không lồng if quá 3 tầng".
+
+**Cách review code AI:** chạy clean-code checker trước khi nhận code, yêu cầu AI giải thích mỗi con số, xóa mọi comment chứa code cũ, và yêu cầu hiện rõ interface có bao nhiêu thực hiện — nếu chỉ một thì gộp vào class.
+
+### Cách refactor từng bước (mỗi bước chạy lại test)
+1. **Guard clause đầu method**: {{if (amount <= 0 || currency == null) return INVALID_FEE;}}. Bỏ hai nhánh {{else}} cuối cùng, phần chính không còn thụt lề.
+2. **Đổi số ma thuật thành hằng số**: {{INTERNATIONAL_PRIORITY_RATE}}, {{WEEKEND_SURCHARGE}}… nằm ở đầu class, sửa giá ở một chỗ duy nhất.
+3. **Gộp hai nhánh giống nhau**: express và không-expressing tính cùng công thức, xóa một nhánh.
+4. **Bỏ if lồng**: thay sáu tầng if bằng nhánh thẳng hàng (if quốc tế → else if ưu tiên → else nội địa).
+5. **Xóa interface/factory thừa**: chỉ có một thực hiện nên không cần interface và factory riêng, xóa sạch.
+
+### Truoc va sau refactor
+| Khía cạnh | Truoc | Sau |
+|---|---|---|
+| {{calculateFee()}} | Khoảng 80 dòng, sáu tầng if, ba nhánh else | Khoảng 25 dòng, guard clause, nhánh thẳng hàng |
+| Số ma thuật | 0.03, 20000, 1.1… viết thẳng khắp nơi | Hằng số có tên, sửa ở một chuc duy nhat |
+| Code lap | Hai nhang tien quoc te tinh mot cong thuc | Mot nhang duy nhat |
+| Interface/factory | Co nhung chi co mot thuc hien | Bo het, chi con class tinh phi |
+| Comment chua code cu | Hai dong {{// double legacyRate…}} | Bo het |
+
+### Tra loi sample khi phan interview
+"Em nhan dien code nay la code AI sinh: method dai, if lon, so ma tuan, code lap giua hai nhang, va interface thua chi co mot thuc hien. Em refactor theo ba buoc: mot, guard clause xoa nhang else sau return, hai, hoan tat tat ca so ma thanh hang so co ten, ba, gop hai nhang tinh tien quoc te giong nhau va bo if lon thanh nhang thang hang. Chu ky public duoc giu nguyen nen tat ca noi goi cu khong can sua, va het test danh gia van xanh. Em them cai chung la bo interface va factory chi co mot thuc hien va xoa comment chua code cu."
+
+> Senior tip: code AI hay "chay dung nhung khong bao duoc" vi no duoc uu tien ham viec hoan thanh nhanh, khong uu tien duoc bao tri. Khi nhan code tu AI, hieu luu luon chay mot cong cu kiem tra sach (clean-code checker) va yeu AI xoa het cac smell phat ra, kho chi xem co chay xanh test.`,
+  rubric: [
+    'Giu nguyen chu ky public calculateFee(double, String, boolean, boolean, boolean, boolean) va ket qua cua het test',
+    'Bo if lon bang guard clause hoac nhang thang hang, khong con sáu tang if',
+    'Thay het so ma tuan bang hang so co ten, sua gia mot chuc duy nhat',
+    'Bo code lap giua hai nhang tien quoc te, tinh cong thuc mot lan duy nhat',
+    'Xoa interface/factory thua chi co mot thuc hien, xoa comment chua code cu',
+    'Method dai thanh it hon 30 dong hieu luc, de doc va de them loai tien moi',
+  ],
+  tags: ['guard clause', 'magic number', 'duplicate code', 'dead code', 'long method', 'deep nesting', 'refactoring'],
 },
 );
