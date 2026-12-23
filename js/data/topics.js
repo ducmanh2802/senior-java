@@ -33,4 +33,7 @@ window.TOPICS = [
   { id: 'behavioral',    name: 'Leadership & Behavioral',    icon: '🤝', group: 'Soft skills',  file: 'q-soft.js' },
   { id: 'english',       name: 'Phỏng vấn tiếng Anh',        icon: '🇬🇧', group: 'Soft skills',  file: 'q-english.js' },
   { id: 'remote',        name: 'Remote & Freelance (Upwork)', icon: '🌍', group: 'Soft skills',  file: 'q-remote.js' },
+  { id: 'python',        name: 'Python 3.10 + Polars/pandas cho data', icon: '🐍', group: 'Data & Python', file: 'q-python.js' },
+  { id: 'dataeng',       name: 'Migrate Oracle → Python, Hadoop & Data Eng', icon: '🏭', group: 'Data & Python', file: 'q-dataeng.js' },
+  { id: 'scm',           name: 'Nghiệp vụ chuỗi cung ứng (kho, đơn hàng, mua hàng)', icon: '📦', group: 'Data & Python', file: 'q-scm.js' },
 ];
