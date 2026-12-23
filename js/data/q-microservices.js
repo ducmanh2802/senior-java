@@ -15802,5 +15802,530 @@ Tôi kết nối ba trụ observability để root cause nhanh: metric p99 cao �
     'Khi trace gãy vì consumer cũ không đọc Kafka header, correlationId trong payload nối log như thế nào qua ELK?'
   ],
   tags: ['opentelemetry', 'micrometer tracing', 'exemplar', 'tempo', 'Kafka', 'traceparent', 'correlation id', 'three pillars']
+},
+{
+  id: 'microservices-191',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Team data muốn đẩy bảng stock_movements và purchase_orders từ Oracle 19c lên Kafka bằng Kafka Connect JDBC source connector. Bạn giải thích worker, connector, task, distributed mode, offset của connector và SMT thế nào, và chế độ polling theo cột tăng dần/timestamp có giới hạn gì?',
+  a: `**Tóm tắt:** Kafka Connect là runtime chạy plugin: **worker** là JVM process, **connector** là cấu hình + logic chia việc, **task** là đơn vị chạy thật (copy dữ liệu). Ở distributed mode, các worker cùng {{group.id}} tự chia task và lưu config/offset/status vào ba topic nội bộ. JDBC source đọc Oracle bằng SELECT định kỳ theo cột tăng dần và/hoặc timestamp: dễ dựng, nhưng **không thấy DELETE**, bỏ sót dòng khi transaction commit muộn, trễ bằng chu kỳ poll và tạo tải query lên Oracle.
+
+### Kiến trúc Connect: vì sao chia worker, connector, task
+- **Worker**: process Java có REST API (cổng 8083) nhận cấu hình connector; nhiều worker cùng {{group.id}} thành một cluster, chia task bằng group membership.
+- **Connector**: đọc cấu hình, quyết định chia việc thành bao nhiêu task (JDBC source chia theo bảng: 2 bảng thì tối đa 2 task dù {{tasks.max}} = 8).
+- **Task**: gọi Oracle, trả record; framework lo produce, retry và **converter** (Avro/JSON).
+- **Ba topic nội bộ**: {{config.storage.topic}} (cấu hình), {{offset.storage.topic}} (vị trí đã đọc của source), {{status.storage.topic}} (trạng thái task), compact, RF 3. Worker chết thì task chuyển sang worker khác, đọc tiếp từ offset đã lưu.
+
+Với **source connector**, "offset" là map do connector tự định nghĩa: với JDBC là giá trị cột tăng dần/timestamp lớn nhất đã đọc của từng bảng. Muốn đọc lại từ đầu phải đổi tên connector hoặc sửa offset (KIP-875, Kafka 3.6+, có REST API cho connector đã dừng).
+
+### SMT (Single Message Transform)
+SMT biến đổi nhẹ từng record (đặt key, đổi topic, bỏ field). Ví dụ {{ValueToKey}} + {{ExtractField}} để key = mã phiếu, giữ thứ tự theo phiếu. SMT không dùng để join hay tổng hợp; logic phức tạp đặt ở consumer/stream processor.
+
+~~~json
+{
+  "name": "oracle-stock-movements-jdbc",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSourceConnector",
+    "connection.url": "jdbc:oracle:thin:@//ora-scm:1521/SCMPDB",
+    "table.whitelist": "SCM.STOCK_MOVEMENTS",
+    "mode": "timestamp+incrementing",
+    "incrementing.column.name": "MOVEMENT_ID",
+    "timestamp.column.name": "UPDATED_AT",
+    "timestamp.delay.interval.ms": "60000",
+    "poll.interval.ms": "30000",
+    "numeric.mapping": "best_fit",
+    "topic.prefix": "oracle.",
+    "transforms": "toKey,extract",
+    "transforms.toKey.type": "org.apache.kafka.connect.transforms.ValueToKey",
+    "transforms.toKey.fields": "MOVEMENT_ID",
+    "transforms.extract.type": "org.apache.kafka.connect.transforms.ExtractField$Key",
+    "transforms.extract.field": "MOVEMENT_ID"
+  }
+}
+~~~
+
+### Giới hạn của polling
+1. **Không bắt được DELETE**: dòng bị xoá đơn giản là không còn trong kết quả SELECT. Cách vá là soft delete (cột {{IS_DELETED}}), nhưng phải sửa ứng dụng cũ.
+2. **Bỏ sót dòng do commit muộn**: transaction A lấy {{UPDATED_AT}} = 10:00:00 nhưng commit lúc 10:00:45; poll lúc 10:00:30 đã đọc tới 10:00:20, lần sau chỉ đọc lớn hơn mốc đó nên mất dòng của A. {{timestamp.delay.interval.ms}} lùi cửa sổ đọc để giảm rủi ro, đổi lại trễ thêm.
+3. **Chỉ thấy trạng thái cuối**: dòng đổi 3 lần giữa hai lần poll thì chỉ thấy lần cuối, mất lịch sử trung gian.
+4. **Tải lên Oracle**: mỗi poll là một query; thiếu index trên cột timestamp sẽ full scan bảng hàng trăm triệu dòng.
+
+| Tiêu chí | JDBC polling | CDC đọc redo log (Debezium) |
+|---|---|---|
+| DELETE | Không thấy | Có (op = d) |
+| Lịch sử thay đổi | Chỉ trạng thái cuối | Mọi thay đổi |
+| Tải Oracle | Query định kỳ | Đọc redo/archive log, nhẹ hơn với bảng lớn |
+| Độ trễ | Bằng chu kỳ poll + delay | Vài giây |
+| Độ khó dựng | Thấp, chỉ cần quyền SELECT | Cao: ARCHIVELOG, supplemental log, quyền LogMiner |
+
+### Ví dụ đời thực
+Công ty phân phối hư cấu MekongMart đồng bộ bảng {{purchase_orders}} (40 triệu dòng) bằng JDBC mode {{timestamp}}. Báo cáo cuối tháng lệch 312 phiếu so với Oracle. Điều tra: batch nhận hàng chạy 50 giây mới commit, các dòng có {{UPDATED_AT}} cũ hơn mốc đã đọc. Đội bật {{timestamp+incrementing}}, đặt delay 60 giây và thêm index {{(UPDATED_AT, PO_ID)}}: lệch về 0, thời gian mỗi poll giảm từ 4,2 giây xuống 80 ms. Riêng DELETE vẫn không thấy, nên bảng {{stock_movements}} được chuyển sang CDC.
+
+### Trả lời mẫu khi phỏng vấn
+Kafka Connect gồm worker là process JVM, connector là cấu hình và logic chia việc, task là đơn vị copy dữ liệu thật. Ở distributed mode, các worker cùng group id chia task với nhau và lưu config, offset, status vào ba topic compact, nên worker chết thì task chuyển sang máy khác và đọc tiếp. Offset của source connector là do connector định nghĩa, với JDBC là giá trị cột timestamp hoặc id lớn nhất đã đọc. Tôi dùng SMT cho việc nhẹ như đặt key theo mã phiếu để giữ thứ tự. JDBC polling dễ dựng vì chỉ cần quyền SELECT, nhưng có bốn giới hạn: không thấy DELETE, có thể bỏ sót dòng của transaction commit muộn hơn mốc đã đọc, chỉ thấy trạng thái cuối giữa hai lần poll, và tạo tải query lên Oracle. Tôi giảm rủi ro bằng mode timestamp cộng incrementing, delay cửa sổ đọc và index đúng cột. Khi cần DELETE hoặc lịch sử đầy đủ, ví dụ bảng xuất nhập kho, tôi chuyển sang CDC đọc redo log.
+
+> Senior tip: Trước khi chọn JDBC polling, đo batch dài nhất ghi vào bảng nguồn. Nếu batch dài hơn chu kỳ poll, polling chắc chắn bỏ sót dòng; khi đó dùng delay đủ lớn hoặc chuyển sang CDC thay vì tin vào đối soát "thường khớp".
+  `,
+  follow: [
+    'Muốn connector JDBC đọc lại toàn bộ bảng từ đầu thì bạn làm thế nào cho an toàn?',
+    'Vì sao {{tasks.max}} = 8 nhưng connector chỉ chạy 2 task?',
+    'Khi nào bạn chọn mode bulk thay vì incrementing hay timestamp?'
+  ],
+  tags: ['Kafka Connect', 'JDBC source', 'Oracle', 'SMT', 'distributed mode', 'polling', 'supply chain']
+},
+{
+  id: 'microservices-192',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Bạn cần stream mọi thay đổi (kể cả DELETE) của bảng inventory và stock_movements trên Oracle 19c sang Kafka bằng Debezium Oracle connector (LogMiner). Phía Oracle phải cấu hình gì, snapshot ban đầu chạy thế nào, thay đổi schema được xử lý ra sao và vì sao chọn cách này thay JDBC polling?',
+  a: `**Tóm tắt:** Debezium đọc redo/archive log của Oracle qua **LogMiner**, nên thấy mọi INSERT/UPDATE/DELETE theo đúng thứ tự commit (SCN). Oracle phải ở **ARCHIVELOG mode**, bật **supplemental logging** (mức database và mức bảng với ALL COLUMNS) và cấp quyền LogMiner cho user connector. Lần đầu connector chạy **snapshot** nhất quán tại một SCN rồi stream tiếp từ SCN đó; DDL được ghi vào **schema history topic** để parse đúng các bản ghi cũ và mới.
+
+### Vì sao cần ARCHIVELOG và supplemental logging
+- Redo log online quay vòng: nếu connector chậm hơn tốc độ ghi đè redo log, thay đổi bị mất. **ARCHIVELOG** giữ bản copy của redo log đã đầy, nên connector có thể đọc lại khi bị trễ hoặc restart.
+- Mặc định redo log chỉ ghi đủ để Oracle tự phục hồi (ví dụ UPDATE chỉ ghi cột bị đổi + ROWID). Debezium cần **khoá chính và cả ảnh trước/sau** để dựng event có {{before}}/{{after}}. **Supplemental logging** buộc Oracle ghi thêm các cột này.
+
+~~~sql
+-- Chạy bởi DBA, cần restart instance để bật ARCHIVELOG
+SHUTDOWN IMMEDIATE;
+STARTUP MOUNT;
+ALTER DATABASE ARCHIVELOG;
+ALTER DATABASE OPEN;
+-- Mức database: tối thiểu để LogMiner hoạt động
+ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;
+-- Mức bảng: ghi mọi cột để event có đủ before/after
+ALTER TABLE scm.inventory ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
+ALTER TABLE scm.stock_movements ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
+-- User connector cần quyền LOGMINING, SELECT ANY TRANSACTION,
+-- FLASHBACK ANY TABLE, SELECT_CATALOG_ROLE, EXECUTE_CATALOG_ROLE...
+~~~
+Danh sách quyền đầy đủ theo tài liệu Debezium của đúng phiên bản; trên CDB/PDB user thường là common user ({{c##dbzuser}}).
+
+### Snapshot ban đầu rồi stream
+1. Connector ghi lại SCN hiện tại, đọc cấu trúc bảng, rồi SELECT toàn bộ bảng bằng flashback query {{AS OF SCN}} để có dữ liệu nhất quán tại đúng một thời điểm. Event snapshot có {{op = r}} (read).
+2. Snapshot xong, connector mở LogMiner session từ SCN đó, đọc thay đổi đã commit theo thứ tự và phát event {{c}}/{{u}}/{{d}}. Không có khoảng hở hay trùng giữa hai pha.
+3. Offset lưu SCN đã xử lý; restart thì đọc tiếp từ SCN đó, miễn là archive log tương ứng còn trên đĩa.
+
+~~~json
+{
+  "connector.class": "io.debezium.connector.oracle.OracleConnector",
+  "database.hostname": "ora-scm", "database.port": "1521",
+  "database.user": "c##dbzuser", "database.dbname": "ORCLCDB",
+  "database.pdb.name": "SCMPDB",
+  "topic.prefix": "scm",
+  "table.include.list": "SCM.INVENTORY,SCM.STOCK_MOVEMENTS",
+  "snapshot.mode": "initial",
+  "log.mining.strategy": "online_catalog",
+  "schema.history.internal.kafka.topic": "scm.schema-history",
+  "schema.history.internal.kafka.bootstrap.servers": "kafka:9092",
+  "decimal.handling.mode": "precise"
+}
+~~~
+
+### Thay đổi schema
+Debezium parse DDL (ALTER TABLE ADD COLUMN…) và lưu vào schema history topic (một partition, retention vô hạn, không compact). Khi restart, connector đọc lại topic này để biết tại SCN X bảng có cấu trúc nào. Với chiến lược {{online_catalog}}, LogMiner dùng data dictionary hiện tại nên nhanh, nhưng cần tránh DDL phá cấu trúc (đổi kiểu cột) khi connector đang trễ. Phía Kafka nên dùng Avro + Schema Registry để consumer thấy schema mới có kiểm tra tương thích.
+
+| Tiêu chí | Debezium LogMiner | JDBC polling |
+|---|---|---|
+| DELETE và lịch sử | Đủ, theo thứ tự SCN | Không DELETE, chỉ trạng thái cuối |
+| Yêu cầu DBA | ARCHIVELOG, supplemental log, quyền đặc biệt | Chỉ SELECT |
+| Tải Oracle | Tăng redo khoảng 10–20%, CPU LogMiner | Query lặp lại theo chu kỳ |
+| Rủi ro vận hành | Archive log bị xoá trước khi đọc làm hỏng offset | Bỏ sót commit muộn |
+
+### Ví dụ đời thực
+Công ty logistics hư cấu SaoViet Retail có bảng {{stock_movements}} 1.200 dòng/giây giờ cao điểm. JDBC polling bỏ sót hủy phiếu (DELETE) khiến tồn kho trên data lake cao hơn thực tế khoảng 0,4%. Sau khi chuyển sang Debezium: snapshot 180 triệu dòng mất 3 giờ 10 phút (chạy cuối tuần), độ trễ stream p95 4 giây, redo tăng 14%. Sự cố đầu tiên: job RMAN xoá archive log sau 6 giờ trong khi connector dừng 9 giờ để bảo trì, phải snapshot lại. Đội đổi chính sách giữ archive log 48 giờ và cảnh báo khi độ trễ SCN vượt 1 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Debezium Oracle với LogMiner vì nó đọc redo log, nên thấy cả DELETE và mọi thay đổi theo đúng thứ tự commit. Phía Oracle cần ba việc: bật ARCHIVELOG để connector đọc lại được log cũ khi bị trễ; bật supplemental logging mức database và ALL COLUMNS cho từng bảng để event có đủ khoá và ảnh trước sau; và tạo user có quyền LogMiner. Lần đầu connector chụp SCN hiện tại, SELECT toàn bộ bảng bằng flashback query tại SCN đó, rồi stream từ chính SCN đó nên không hở không trùng. DDL được lưu vào schema history topic để restart vẫn parse đúng. So với JDBC polling, cách này nặng phần DBA và vận hành, nhất là phải giữ archive log đủ lâu, nhưng đổi lại dữ liệu kho chính xác. Tôi sẽ thống nhất với DBA về retention archive log, cảnh báo khi độ trễ SCN tăng, và lịch snapshot ngoài giờ cao điểm.
+
+> Senior tip: Rủi ro lớn nhất của CDC Oracle không nằm ở connector mà ở chính sách xoá archive log của DBA. Ghi vào runbook: thời gian giữ archive log phải lớn hơn thời gian connector có thể dừng lâu nhất (bảo trì, sự cố) cộng biên an toàn, và giám sát khoảng cách giữa SCN hiện tại và SCN connector đã xử lý.
+  `,
+  follow: [
+    'Connector dừng 2 ngày và archive log đã bị xoá: bạn khôi phục thế nào mà không mất dữ liệu?',
+    'Bảng không có primary key thì Debezium sinh key event ra sao, và hệ quả gì với thứ tự?',
+    'Bạn đo tác động của supplemental logging lên Oracle production thế nào trước khi bật?'
+  ],
+  tags: ['Debezium', 'Oracle', 'LogMiner', 'CDC', 'supplemental logging', 'ARCHIVELOG', 'snapshot', 'schema history']
+},
+{
+  id: 'microservices-193',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Event kho trên Kafka cần đổ xuống data lake dạng Parquet (HDFS hoặc object storage) để Hive/Polars đọc. Bạn thiết kế sink thế nào: gom batch theo thời gian/kích thước, partition theo ngày, tránh small files, đảm bảo exactly-once ở mức file và đăng ký Hive partition?',
+  a: `**Tóm tắt:** Sink gom record thành file lớn theo **kích thước hoặc thời gian** (cái nào tới trước), ghi vào thư mục partition theo **ngày của event** (không phải giờ xử lý), đặt tên file **xác định từ topic + partition + offset bắt đầu** để ghi lại cho ra cùng file, ghi file tạm rồi **commit (rename/complete upload) trước khi commit offset**. Small files được chặn bằng ngưỡng flush hợp lý và job compaction định kỳ; Hive partition mới được đăng ký sau khi file đã commit.
+
+### Vì sao không ghi từng record
+Parquet là định dạng cột, nén theo row group: file 50 KB có metadata và footer chiếm tỉ lệ lớn, NameNode HDFS phải giữ metadata cho từng file (khoảng 150 byte/object trong RAM), query engine mở hàng nghìn file nhỏ chậm hơn nhiều so với vài file 128–512 MB. Vì vậy sink phải **buffer** rồi ghi theo lô.
+
+### Ba quy tắc cho exactly-once ở mức file
+1. **Tên file xác định**: {{stock_movements+3+0001200000.parquet}} (topic, partition Kafka, offset đầu tiên). Nếu sink crash sau khi ghi file nhưng trước khi commit offset, lần chạy lại đọc từ cùng offset, gom cùng tập record (cần quy tắc cắt batch cũng xác định: theo số record hoặc theo timestamp của record, không theo đồng hồ hệ thống) và ghi đè đúng file đó, không tạo bản trùng.
+2. **Ghi tạm rồi commit**: trên HDFS ghi vào thư mục {{_tmp}} rồi rename (atomic trong cùng namespace); trên S3 multipart upload chỉ hiện object khi gọi complete. Reader không bao giờ thấy file dở dang.
+3. **Commit offset sau khi file đã hiện**: thứ tự ngược lại sẽ mất dữ liệu khi crash.
+
+Confluent S3/HDFS sink connector làm sẵn các việc này; ví dụ cấu hình S3 sink:
+~~~json
+{
+  "connector.class": "io.confluent.connect.s3.S3SinkConnector",
+  "topics": "scm.SCM.STOCK_MOVEMENTS",
+  "s3.bucket.name": "scm-lake-raw",
+  "format.class": "io.confluent.connect.s3.format.parquet.ParquetFormat",
+  "flush.size": "200000",
+  "rotate.interval.ms": "600000",
+  "partitioner.class": "io.confluent.connect.storage.partitioner.TimeBasedPartitioner",
+  "path.format": "'dt'=YYYY-MM-dd",
+  "partition.duration.ms": "86400000",
+  "locale": "vi_VN",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "timestamp.extractor": "RecordField",
+  "timestamp.field": "MOVED_AT"
+}
+~~~
+{{flush.size}} cắt file khi đủ 200.000 record; {{rotate.interval.ms}} cắt theo thời gian dựa trên timestamp của record, giúp file không mở mãi khi topic vắng. Partition {{dt=YYYY-MM-dd}} theo thời điểm phát sinh nghiệp vụ nên event đến muộn vẫn rơi vào đúng ngày.
+
+### Small files và compaction
+Ngưỡng flush là trade-off giữa **độ tươi** và **kích thước file**: 10 phút một file cho 60 partition Kafka sinh 8.640 file/ngày. Giảm bằng cách ít partition topic hơn cho luồng nhỏ, tăng {{rotate.interval.ms}}, hoặc chạy job compaction hằng đêm gộp file của ngày D-1 thành vài file 256 MB rồi hoán đổi thư mục. Định dạng bảng như Iceberg/Delta/Hudi giải quyết việc này bằng snapshot metadata, nhưng tăng độ phức tạp nền tảng.
+
+### Đăng ký Hive partition
+Bảng external {{raw.stock_movements}} partition theo {{dt}}. Sau khi ngày D có file, chạy {{ALTER TABLE ... ADD IF NOT EXISTS PARTITION (dt='2026-12-01')}} (rẻ, đúng một partition) thay vì {{MSCK REPAIR TABLE}} quét toàn bộ thư mục. Event đến muộn vào partition cũ không cần đăng ký lại, chỉ cần partition đã tồn tại.
+
+| Lựa chọn | Ưu | Nhược |
+|---|---|---|
+| S3/HDFS sink connector | Có sẵn exactly-once theo file, không viết code | Ít tuỳ biến transform |
+| Consumer Python + Polars tự viết | Linh hoạt, làm sạch dữ liệu khi ghi | Tự lo tên file xác định, commit đúng thứ tự |
+| Iceberg/Delta | Compaction, time travel, schema evolution | Thêm catalog, chi phí vận hành |
+
+### Ví dụ đời thực
+Nhà bán lẻ hư cấu ThanhLong Foods ban đầu flush mỗi 60 giây: sau 3 tháng có 4,1 triệu file trên HDFS, NameNode heap lên 38 GB, query Hive báo cáo tồn tuần mất 14 phút. Đội đổi sang {{flush.size}} 200.000 + rotate 10 phút, thêm job compaction đêm gộp về file khoảng 256 MB: số file mới giảm 18 lần, query còn 1 phút 50 giây, dữ liệu vẫn tươi trong 12 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế sink theo ba ý. Thứ nhất, gom batch theo kích thước hoặc thời gian, cái nào tới trước, và cắt batch dựa trên offset hoặc timestamp của record chứ không theo đồng hồ hệ thống, để chạy lại cho ra đúng cùng một batch. Thứ hai, partition thư mục theo ngày phát sinh nghiệp vụ, kiểu dt bằng ngày, nên event đến muộn vẫn vào đúng ngày. Thứ ba, exactly-once ở mức file: tên file xác định từ topic, partition và offset đầu; ghi file tạm rồi rename hoặc complete multipart upload; chỉ commit offset sau khi file đã hiện. Crash ở bất kỳ bước nào thì lần chạy sau ghi đè đúng file cũ, không tạo bản trùng. Với small files, tôi chọn ngưỡng flush theo yêu cầu độ tươi, rồi chạy compaction hằng đêm. Hive partition mới tôi đăng ký bằng ALTER TABLE ADD PARTITION cho đúng ngày thay vì MSCK quét toàn bộ.
+
+> Senior tip: Trước khi chọn flush interval, tính số file mỗi ngày bằng công thức: số partition Kafka nhân số lần flush mỗi ngày nhân số partition thư mục đang mở. Con số này thường làm team giật mình và là lý do thuyết phục nhất để giảm số partition topic hoặc thêm compaction.
+  `,
+  follow: [
+    'Event đến muộn 3 ngày rơi vào partition đã compaction: bạn xử lý thế nào?',
+    'Vì sao cắt batch theo đồng hồ hệ thống làm hỏng tính idempotent khi ghi lại?',
+    'Khi nào bạn chuyển từ Parquet thuần + Hive sang Iceberg?'
+  ],
+  tags: ['Kafka Connect', 'S3 sink', 'HDFS', 'Parquet', 'Hive partition', 'small files', 'exactly-once', 'data lake']
+},
+{
+  id: 'microservices-194',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Bạn viết consumer Kafka bằng Python 3.10 (confluent-kafka) đọc event xuất nhập kho, gom micro-batch vào Polars rồi ghi Parquet. Bạn tổ chức poll loop, tắt auto commit và commit sau khi ghi, xử lý rebalance callback thế nào, và nó khác Spring Kafka listener ra sao?',
+  a: `**Tóm tắt:** Dùng {{Consumer}} với {{enable.auto.commit = False}}, vòng lặp {{consume}}/{{poll}} gom record vào buffer, khi đủ số lượng hoặc đủ thời gian thì dựng {{polars.DataFrame}}, ghi file, **rồi mới** {{commit(asynchronous=False)}}. Trong callback {{on_revoke}} phải flush buffer và commit trước khi mất partition, nếu không consumer mới sẽ xử lý lại. Spring Kafka làm sẵn container, ack mode, error handler; Python client chỉ đưa API thấp, mọi thứ còn lại bạn tự viết.
+
+### Vì sao tắt auto commit
+Auto commit định kỳ (mặc định 5 giây) commit vị trí đã **đọc**, không phải vị trí đã **ghi xong**. Nếu process chết khi buffer 50.000 record chưa ghi Parquet nhưng offset đã commit, dữ liệu mất. Commit thủ công sau khi file đã ghi cho at-least-once; kết hợp tên file xác định (topic, partition, offset đầu) để lần ghi lại không tạo trùng.
+
+### Poll loop và rebalance
+librdkafka chạy thread nền để fetch; {{poll}}/{{consume}} lấy record từ hàng đợi nội bộ và đồng thời phục vụ callback. Nếu giữa hai lần gọi quá {{max.poll.interval.ms}} (mặc định 300 giây), consumer bị coi là treo và bị đá khỏi group. Vì vậy việc ghi file nặng phải nhanh hơn ngưỡng này hoặc tăng ngưỡng có chủ đích.
+
+~~~text
+from confluent_kafka import Consumer
+import polars as pl, time
+
+conf = {"bootstrap.servers": "kafka:9092", "group.id": "lake-stock-writer",
+        "enable.auto.commit": False, "auto.offset.reset": "earliest",
+        "partition.assignment.strategy": "cooperative-sticky"}
+c = Consumer(conf)
+buf, last_flush = [], time.monotonic()
+
+def flush():
+    global buf, last_flush
+    if buf:
+        df = pl.DataFrame(buf)               # micro-batch vào Polars
+        write_parquet_idempotent(df)         # tên file theo partition + offset đầu
+        c.commit(asynchronous=False)         # commit SAU khi file đã ghi xong
+    buf, last_flush = [], time.monotonic()
+
+def on_revoke(consumer, partitions):
+    flush()                                  # trả partition sạch cho consumer khác
+
+c.subscribe(["scm.stock_movements"], on_revoke=on_revoke)
+while running:
+    for m in c.consume(num_messages=500, timeout=1.0):
+        if m.error(): handle_error(m); continue
+        buf.append(decode(m))                # dict: sku, warehouse_id, qty, moved_at
+    if len(buf) >= 50000 or time.monotonic() - last_flush > 60:
+        flush()
+flush(); c.close()                           # close() rời group sạch, kích rebalance nhanh
+~~~
+{{commit(asynchronous=False)}} không truyền offset sẽ commit vị trí hiện tại của mọi partition đang được gán, tức đúng những record đã nằm trong buffer vừa ghi. Với cooperative-sticky, {{on_revoke}} chỉ nhận các partition bị thu hồi, partition còn lại tiếp tục chạy. Callback chỉ được gọi bên trong {{poll}}/{{consume}}, nên đừng chặn vòng lặp quá lâu.
+
+### Bẫy hay gặp
+- Buffer chứa record của partition vừa bị thu hồi nhưng không flush: consumer mới đọc lại từ offset cũ, ghi trùng nếu tên file không xác định.
+- Bỏ qua {{m.error()}}: lỗi như partition EOF hoặc lỗi broker bị coi là dữ liệu.
+- Decode chậm (JSON thuần Python) thành nút cổ chai; Polars nhanh khi đã thành DataFrame, nhưng vòng append từng dict vẫn là Python. Gom theo cột hoặc deserialize Avro nhanh giúp đáng kể.
+- Chạy nhiều thread chung một {{Consumer}}: client không thread-safe cho mục đích này; scale bằng nhiều process, tối đa bằng số partition.
+
+| Tiêu chí | Python confluent-kafka | Spring Kafka listener |
+|---|---|---|
+| Vòng poll | Tự viết | Container quản lý |
+| Commit | Tự gọi commit | AckMode BATCH/RECORD/MANUAL |
+| Retry, DLT | Tự viết | DefaultErrorHandler, DeadLetterPublishingRecoverer |
+| Concurrency | Nhiều process | {{concurrency}} = số thread consumer |
+| Hợp với | Batch dữ liệu, Polars, data lake | Xử lý nghiệp vụ, transaction DB |
+
+### Ví dụ đời thực
+Ở công ty phân phối hư cấu HaiDang Supply, consumer Python ban đầu bật auto commit: một lần OOM khi ghi file làm mất 1,8 triệu event phiếu xuất (offset đã commit), báo cáo tồn lệch 2 ngày. Sau khi tắt auto commit, commit sau khi ghi và flush trong {{on_revoke}}, đội chạy chaos test kill process 200 lần trong giờ cao điểm: 0 bản ghi mất, 0 file trùng; throughput 45.000 record/giây mỗi process với 6 process cho 12 partition.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tắt auto commit, vì auto commit đánh dấu những gì đã đọc chứ không phải những gì đã ghi xong. Vòng lặp gọi consume lấy tối đa 500 record mỗi lần, đẩy vào buffer; khi đủ 50.000 record hoặc 60 giây thì dựng DataFrame Polars, ghi Parquet với tên file xác định theo partition và offset đầu, rồi commit đồng bộ. Commit sau khi ghi cho at-least-once, còn tên file xác định biến lần ghi lại thành ghi đè, nên kết quả cuối không trùng. Tôi dùng cooperative-sticky và trong on_revoke flush buffer rồi commit trước khi trả partition, để consumer khác nhận tiếp từ đúng chỗ. Tôi cũng giữ thời gian giữa hai lần poll dưới max.poll.interval.ms. So với Spring Kafka, ở Python tôi phải tự viết poll loop, retry, DLT; bù lại nó hợp với xử lý batch dữ liệu và Polars. Scale bằng nhiều process, tối đa bằng số partition.
+
+> Senior tip: Viết một test chaos đơn giản: kill process ngẫu nhiên giữa ghi file và commit, rồi đối soát số record trên lake với offset cuối từng partition. Đó là bằng chứng thuyết phục nhất khi interviewer hỏi bạn đảm bảo không mất, không trùng thế nào.
+  `,
+  follow: [
+    'Ghi file mất 6 phút với batch lớn và consumer bị đá khỏi group: bạn xử lý thế nào?',
+    'Vì sao commit không truyền offset lại an toàn trong vòng lặp này, và khi nào phải truyền offset cụ thể?',
+    'Bạn chọn số process consumer dựa trên số liệu nào?'
+  ],
+  tags: ['Python', 'confluent-kafka', 'Polars', 'consumer', 'manual commit', 'rebalance', 'cooperative-sticky', 'Parquet']
+},
+{
+  id: 'microservices-195',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Producer Java (Spring Boot) phát event đơn hàng và nhập kho dạng Avro qua Schema Registry, consumer là pipeline Python + Polars. Khi migrate từ Oracle, số tiền và thời gian hay bị lệch. Bạn chọn compatibility mode thế nào và xử lý mapping decimal/timestamp giữa Java, Avro, Python ra sao?',
+  a: `**Tóm tắt:** Avro + Schema Registry là hợp đồng giữa hai ngôn ngữ: chọn **BACKWARD** (mặc định) nếu consumer nâng cấp trước, **FORWARD** nếu producer nâng cấp trước, **FULL_TRANSITIVE** khi nhiều consumer deploy không đồng bộ. Tiền tệ phải là logical type **decimal** với precision/scale cố định (Java {{BigDecimal}}, Python {{decimal.Decimal}}, Polars {{pl.Decimal}}), không bao giờ {{double}}. Thời gian phải ghi rõ là **instant UTC** ({{timestamp-millis}}) hay **giờ địa phương không múi giờ** ({{local-timestamp-millis}}), vì Oracle {{DATE}} không mang múi giờ.
+
+### Compatibility mode: ai deploy trước
+| Mode | Kiểm tra | Thứ tự deploy | Thay đổi an toàn |
+|---|---|---|---|
+| BACKWARD | Schema mới đọc được dữ liệu cũ | Consumer trước | Thêm field có default, xoá field |
+| FORWARD | Schema cũ đọc được dữ liệu mới | Producer trước | Thêm field, xoá field có default |
+| FULL | Cả hai chiều | Thứ tự nào cũng được | Chỉ thêm/xoá field có default |
+| *_TRANSITIVE | So với mọi version cũ, không chỉ version liền trước | | |
+
+Pipeline data đọc lại dữ liệu cũ từ đầu topic (replay), nên consumer phải đọc được **mọi** version cũ: đây là lý do chọn BACKWARD_TRANSITIVE hoặc FULL_TRANSITIVE thay vì chỉ so với version liền trước.
+
+### Bẫy decimal
+Oracle {{NUMBER(18,2)}} cho {{total_amount}}. Nếu Java map sang {{double}}, 0,1 + 0,2 thành 0,30000000000000004 và tổng tiền hàng triệu dòng lệch vài đồng. Avro decimal lưu dạng bytes (số nguyên không dấu scale) kèm precision/scale trong schema:
+~~~json
+{"type": "record", "name": "OrderLine", "namespace": "scm.events",
+ "fields": [
+  {"name": "order_id", "type": "long"},
+  {"name": "sku", "type": "string"},
+  {"name": "unit_price", "type": {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 2}},
+  {"name": "ordered_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+  {"name": "delivery_date", "type": {"type": "int", "logicalType": "date"}},
+  {"name": "channel", "type": "string", "default": "B2B"}
+ ]}
+~~~
+Phía Java, {{BigDecimal}} phải có đúng scale 2 trước khi serialize ({{setScale(2, RoundingMode.HALF_UP)}}), nếu không serializer báo lỗi scale. Với Oracle {{NUMBER}} không khai báo precision, Debezium phải chọn cách biểu diễn ({{decimal.handling.mode}} = precise/double/string); thống nhất trước, đừng để mỗi bảng một kiểu.
+
+### Bẫy timestamp
+- {{timestamp-millis}} là số mili giây từ epoch **UTC**. Java producer nên dùng {{Instant}}; nếu dùng {{LocalDateTime}} với múi giờ máy chủ, consumer Python thấy lệch 7 giờ.
+- Oracle {{DATE}}/{{TIMESTAMP}} không có múi giờ: quyết định một lần là giờ Việt Nam rồi chuyển sang UTC tại điểm vào pipeline.
+- Python: deserializer Avro trả {{datetime}} có tz UTC; khi đưa vào Polars dùng cột {{Datetime("ms", "UTC")}} và chỉ đổi sang giờ địa phương khi tính "ngày nghiệp vụ".
+- Ngày nghiệp vụ (ngày giao hàng) dùng logical type {{date}}, không dùng timestamp lúc 00:00 vì đổi múi giờ sẽ nhảy sang ngày hôm trước.
+
+~~~text
+from confluent_kafka.schema_registry import SchemaRegistryClient
+from confluent_kafka.schema_registry.avro import AvroDeserializer
+import polars as pl
+
+sr = SchemaRegistryClient({"url": "http://schema-registry:8081"})
+deser = AvroDeserializer(sr)       # lấy schema theo id trong 5 byte đầu message
+# row["unit_price"] là decimal.Decimal, row["ordered_at"] là datetime UTC
+df = pl.DataFrame(rows, schema_overrides={
+    "unit_price": pl.Decimal(18, 2),                # giữ đúng tiền, không float
+    "ordered_at": pl.Datetime("ms", "UTC")})
+df = df.with_columns(pl.col("ordered_at")
+       .dt.convert_time_zone("Asia/Ho_Chi_Minh").dt.date().alias("biz_date"))
+~~~
+
+### Ví dụ đời thực
+Công ty phân phối hư cấu PhuongNam Trading đối soát doanh thu ngày giữa Oracle và data lake: lệch 1,2% số đơn ở ngày D và D+1. Nguyên nhân: producer dùng {{LocalDateTime}} với giờ máy chủ UTC, consumer coi là giờ Việt Nam, đơn từ 00:00 tới 07:00 bị dời sang ngày trước. Thêm vào đó, cột đơn giá là {{double}} làm tổng tháng lệch 3.400 đồng trên 2,1 tỉ. Đội đổi sang {{Instant}} + {{timestamp-millis}}, decimal(18,2), đặt subject FULL_TRANSITIVE và thêm test hợp đồng trong CI: đối soát khớp 100% trong 30 ngày liên tiếp.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi Avro schema là hợp đồng giữa team Java và team Python, đặt trong Schema Registry với kiểm tra tương thích. Vì pipeline dữ liệu hay replay từ đầu topic, consumer phải đọc được mọi version cũ, nên tôi chọn BACKWARD_TRANSITIVE hoặc FULL_TRANSITIVE, và chỉ thêm field kèm default. Với tiền, tôi dùng logical type decimal có precision và scale cố định, Java dùng BigDecimal đã setScale, Python nhận decimal.Decimal và Polars dùng kiểu Decimal, tuyệt đối không double. Với thời gian, tôi phân biệt instant và ngày nghiệp vụ: thời điểm phát sinh dùng Instant và timestamp-millis UTC, ngày giao hàng dùng logical type date. Oracle DATE không có múi giờ nên tôi chốt một lần là giờ Việt Nam và chuyển sang UTC ở điểm vào. Cuối cùng, tôi thêm test hợp đồng trong CI và một job đối soát tổng tiền, số đơn theo ngày giữa Oracle và lake.
+
+> Senior tip: Khi đối soát lệch, hãy group số chênh theo giờ trong ngày. Nếu lệch dồn vào 00:00–07:00 thì gần như chắc chắn là lỗi múi giờ; nếu lệch nhỏ đều trên mọi dòng thì là float. Hai mẫu này chiếm phần lớn lỗi migrate số liệu tiền và thời gian.
+  `,
+  follow: [
+    'Bạn cần đổi kiểu một field từ int sang long: compatibility mode nào cho phép và quy trình deploy thế nào?',
+    'Vì sao replay dữ liệu cũ đòi hỏi kiểm tra transitive?',
+    'Protobuf thay Avro thì cách biểu diễn decimal và timestamp thay đổi ra sao?'
+  ],
+  tags: ['Avro', 'Schema Registry', 'compatibility', 'decimal', 'timestamp', 'timezone', 'Python', 'Polars', 'migration']
+},
+{
+  id: 'microservices-196',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống kho phát event stock_movements (nhập, xuất, điều chuyển, kiểm kê) qua Kafka, và nhiều service cần biết tồn hiện tại theo sku + kho. Bạn chọn key, số partition, retention và log compaction cho các topic này thế nào, và dựng lại tồn kho bằng replay ra sao?',
+  a: `**Tóm tắt:** Dùng hai loại topic: **stock-movements** là event log bất biến (key = {{warehouse_id:sku}}, retention dài hoặc vĩnh viễn) và **inventory-state** là topic **compacted** chỉ giữ số tồn mới nhất mỗi key. Key theo kho + sku giữ thứ tự mọi biến động của một mặt hàng tại một kho trong cùng partition, nên consumer cộng dồn tuần tự ra đúng tồn. Muốn dựng lại tồn (sau bug hoặc cho service mới) thì đọc lại event log từ đầu, hoặc đọc topic compacted để có ngay trạng thái hiện tại.
+
+### Vì sao key là kho + sku
+Tồn của sku A ở kho HN01 = tổng các biến động của đúng cặp đó. Kafka chỉ đảm bảo thứ tự **trong một partition**; cùng key luôn vào cùng partition (hash của key modulo số partition). Nếu key chỉ là sku, mọi kho của sku bán chạy dồn vào một partition (hot partition). Nếu key là movement_id, biến động của cùng mặt hàng rơi ra nhiều partition và consumer song song có thể áp "xuất 10" trước "nhập 50", sinh tồn âm tạm thời và cảnh báo sai.
+
+~~~java
+// Producer Spring Kafka: key xác định partition, giữ thứ tự theo kho + sku
+public void publish(StockMovement m) {
+    String key = m.warehouseId() + ":" + m.sku();    // ví dụ "HN01:SKU-88321"
+    kafkaTemplate.send("scm.stock-movements", key, m);
+}
+
+// Consumer dựng tồn và phát trạng thái mới nhất lên topic compacted
+@KafkaListener(topics = "scm.stock-movements", groupId = "inventory-projector")
+public void onMovement(ConsumerRecord<String, StockMovement> rec) {
+    long qty = store.apply(rec.key(), rec.value());  // cộng dồn, idempotent theo movement_id
+    kafkaTemplate.send("scm.inventory-state", rec.key(), new StockLevel(rec.key(), qty));
+}
+~~~
+Producer bật idempotence (mặc định từ Kafka 3.0) để retry không đảo thứ tự hay nhân đôi trong partition.
+
+### Cấu hình topic
+~~~bash
+# Event log: giữ lâu để replay và audit
+kafka-topics.sh --bootstrap-server kafka:9092 --create --topic scm.stock-movements --partitions 24 --replication-factor 3 --config retention.ms=-1 --config min.insync.replicas=2
+# Trạng thái hiện tại: chỉ giữ bản mới nhất mỗi key
+kafka-topics.sh --bootstrap-server kafka:9092 --create --topic scm.inventory-state --partitions 24 --replication-factor 3 --config cleanup.policy=compact --config min.compaction.lag.ms=3600000 --config delete.retention.ms=86400000
+~~~
+- {{min.compaction.lag.ms}}: bản ghi phải nằm ít nhất 1 giờ mới được compact, để consumer đang theo dõi vẫn thấy mọi lần cập nhật gần đây.
+- Tombstone (value null) để xoá key khi ngừng kinh doanh sku; {{delete.retention.ms}} là thời gian tombstone còn lại để consumer chậm kịp thấy.
+- **Số partition chọn dư ngay từ đầu**: tăng partition sau này đổi kết quả hash, key cũ và mới rơi vào partition khác nhau, phá thứ tự trong giai đoạn chuyển.
+- Retention vĩnh viễn tốn đĩa: 1.200 event/giây × 300 byte ≈ 31 GB/ngày trước replication. Phương án: giữ 90 ngày trên Kafka (hoặc tiered storage) và lưu bản đầy đủ trên data lake.
+
+### Replay dựng lại tồn
+1. Service mới cần tồn hiện tại: đọc {{scm.inventory-state}} từ đầu, nhanh vì chỉ khoảng một bản ghi mỗi key.
+2. Phát hiện bug trong logic cộng dồn: sửa code, tạo consumer group mới đọc {{scm.stock-movements}} từ offset 0, ghi vào store mới, đối soát với kiểm kê thực tế, rồi chuyển traffic.
+3. Nếu event log chỉ giữ 90 ngày: bắt đầu từ snapshot tồn đầu kỳ (lưu trên lake) rồi áp event từ thời điểm đó.
+
+| Topic | cleanup.policy | Dùng cho |
+|---|---|---|
+| stock-movements | delete, retention dài | Audit, replay, tính lại |
+| inventory-state | compact | Bootstrap service, tra cứu tồn mới nhất |
+
+### Ví dụ đời thực
+Chuỗi siêu thị hư cấu BinhMinh Mart dùng key = sku, 12 partition. Sku nước suối chiếm 9% event, một partition lag 25 phút trong đợt khuyến mãi trong khi các partition khác rảnh. Đổi key sang {{warehouse_id:sku}} với 24 partition (tạo topic mới, chuyển producer, chạy song song 2 ngày): lag tối đa còn 8 giây. Một lần bug làm tồn nhân đôi phiếu điều chuyển, đội replay 41 ngày event (920 triệu bản ghi) vào store mới trong 2 giờ 20 phút, đối soát khớp kiểm kê 99,98%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách hai topic. Topic stock-movements là event log bất biến, key là mã kho cộng sku, nên mọi biến động của một mặt hàng tại một kho nằm cùng partition và được áp theo đúng thứ tự. Key chỉ theo sku dễ tạo hot partition, còn key theo movement id thì mất thứ tự. Topic này giữ lâu hoặc vĩnh viễn để audit và replay. Topic thứ hai là inventory-state dạng compacted, chỉ giữ số tồn mới nhất mỗi key, dùng cho service mới bootstrap nhanh. Tôi chọn số partition dư từ đầu vì tăng partition làm đổi mapping key. Khi phát hiện bug tính tồn, tôi sửa code, tạo consumer group mới đọc lại event log từ đầu vào store mới, đối soát với số kiểm kê rồi mới chuyển traffic. Nếu event log không đủ dài thì bắt đầu từ snapshot tồn đầu kỳ trên data lake.
+
+> Senior tip: Lưu trong mỗi event cả {{movement_id}} và số tồn sau biến động nếu nguồn có sẵn. movement_id giúp consumer idempotent khi replay; số tồn sau biến động cho phép phát hiện ngay chỗ lệch đầu tiên thay vì chỉ biết tổng cuối sai.
+  `,
+  follow: [
+    'Cần tăng từ 24 lên 48 partition mà không phá thứ tự: bạn làm thế nào?',
+    'Topic compacted có đảm bảo chỉ còn đúng một bản ghi mỗi key không? Vì sao?',
+    'Điều chuyển kho (trừ kho A, cộng kho B) nằm ở hai key khác nhau: bạn giữ nhất quán thế nào?'
+  ],
+  tags: ['Kafka', 'inventory', 'stock_movements', 'log compaction', 'retention', 'partition key', 'replay', 'event sourcing']
+},
+{
+  id: 'microservices-197',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Sau 2 tuần chạy, bạn phát hiện bước transform của pipeline Kafka sang data lake tính sai giá vốn nhập kho, báo cáo mua hàng đã sai từ ngày 1/12. Là Lead, bạn lên kế hoạch backfill/replay thế nào: reset offset hay consumer group mới, giữ idempotent ở đích, và làm gì nếu Kafka không còn đủ dữ liệu?',
+  a: `**Tóm tắt:** Sửa code trước, rồi chọn một trong hai cách: **reset offset** của group hiện tại về thời điểm 1/12 bằng {{kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute}} (group phải dừng hẳn), hoặc chạy **consumer group mới** ghi vào bảng/thư mục mới rồi hoán đổi. Đích phải **idempotent**: ghi đè theo partition ngày hoặc MERGE theo khoá, để chạy lại bao nhiêu lần cũng ra cùng kết quả. Nếu retention Kafka không còn tới 1/12, backfill từ raw zone trên data lake hoặc từ Oracle.
+
+### Bước 1: khoanh vùng và đóng băng
+- Xác định chính xác khoảng bị ảnh hưởng: từ commit lỗi deploy lúc nào, bảng/partition nào trên lake, báo cáo nào đọc chúng.
+- Thông báo cho người dùng báo cáo; gắn cờ "đang tính lại" thay vì để họ dùng số sai.
+- Kiểm tra retention: {{kafka-topics.sh --describe}} xem {{retention.ms}}, và offset sớm nhất của từng partition còn trước 1/12 không.
+
+### Bước 2: chọn cách replay
+| Tiêu chí | Reset offset group hiện tại | Consumer group mới + đích mới |
+|---|---|---|
+| Thời gian ngừng dữ liệu mới | Có, phải dừng group | Không, group cũ chạy tiếp |
+| Rủi ro ghi đè dữ liệu tốt | Cao nếu đích không idempotent | Thấp, đích tách riêng |
+| Kiểm chứng trước khi công bố | Khó | Dễ: so bảng mới với Oracle rồi hoán đổi |
+| Chi phí lưu trữ | Không thêm | Gấp đôi trong thời gian chạy |
+
+Với dữ liệu tài chính (giá vốn), Lead nên chọn **group mới + đích mới**: an toàn và có điểm kiểm chứng.
+
+~~~bash
+# Cách 1: reset group hiện tại (mọi consumer của group phải đã dừng)
+kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group lake-po-writer --topic scm.purchase-receipts --reset-offsets --to-datetime 2026-12-01T00:00:00.000+07:00 --dry-run
+# Xem bảng NEW-OFFSET theo từng partition, đúng thì chạy lại với --execute
+kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group lake-po-writer --topic scm.purchase-receipts --reset-offsets --to-datetime 2026-12-01T00:00:00.000+07:00 --execute
+~~~
+{{--to-datetime}} tìm offset đầu tiên có timestamp lớn hơn hoặc bằng mốc (dựa trên timestamp của record), nên kiểm tra topic dùng CreateTime hay LogAppendTime. Nếu group còn thành viên đang chạy, lệnh từ chối reset. Luôn chạy {{--dry-run}} trước và lưu lại output (kèm {{--describe}} offset hiện tại) để có đường lùi.
+
+### Bước 3: giữ idempotent ở đích
+- **Ghi đè theo partition ngày**: job tính lại ngày D ghi vào thư mục tạm rồi thay thế toàn bộ {{dt=D}} (tương đương INSERT OVERWRITE trên Hive). Chạy lại hai lần vẫn ra một bản.
+- **MERGE theo khoá** ({{receipt_id}}, {{line_no}}) nếu đích là bảng cho phép upsert.
+- Không bao giờ append vào partition đã có dữ liệu cũ: đó là cách nhân đôi số liệu.
+- Hai luồng (group cũ đang chạy, group backfill) không được cùng ghi một partition đích; chốt một mốc thời gian cắt rõ ràng.
+
+### Bước 4: khi Kafka không còn đủ dữ liệu
+Raw zone trên lake (bản copy nguyên gốc của event, chưa transform) là nguồn replay thứ hai: chạy job batch Polars đọc raw {{dt}} từ 1/12, áp transform đã sửa. Nếu không có raw zone thì trích lại từ Oracle theo khoảng ngày. Bài học kiến trúc: luôn giữ raw bất biến, tách khỏi tầng đã transform.
+
+### Bước 5: kiểm chứng và công bố
+Đối soát bảng mới với Oracle theo ngày: số phiếu, tổng số lượng, tổng giá trị; lệch bằng 0 hoặc giải thích được mới hoán đổi (đổi location bảng hoặc view). Viết postmortem và thêm test hồi quy cho đúng công thức giá vốn.
+
+### Ví dụ đời thực
+Công ty bán lẻ hư cấu AnPhat Group phát hiện transform làm tròn đơn giá trước khi nhân số lượng, giá vốn tháng 12 lệch 0,8%. Topic giữ 7 ngày nên Kafka không còn đủ 14 ngày. Đội replay 14 ngày từ raw zone (310 triệu dòng) bằng Polars trên 3 node trong 47 phút, ghi vào bảng {{po_cost_v2}}, đối soát với Oracle khớp tuyệt đối theo từng ngày, rồi đổi view báo cáo trong 2 phút. Sau sự cố, retention topic tăng lên 21 ngày và job đối soát giá vốn chạy hằng ngày.
+
+### Trả lời mẫu khi phỏng vấn
+Đầu tiên tôi khoanh vùng: lỗi bắt đầu từ lần deploy nào, bảng và báo cáo nào bị ảnh hưởng, và báo cho người dùng để họ không ra quyết định trên số sai. Sau khi sửa code, với dữ liệu tài chính tôi chọn chạy consumer group mới ghi vào bảng mới, để group cũ vẫn phục vụ dữ liệu mới và tôi có điểm kiểm chứng trước khi công bố. Nếu buộc phải reset group hiện tại, tôi dừng hẳn group, chạy reset-offsets to-datetime với dry-run, lưu offset cũ, rồi mới execute. Đích phải idempotent: ghi đè trọn partition ngày hoặc MERGE theo khoá, không append. Nếu Kafka không còn đủ dữ liệu, tôi replay từ raw zone trên lake hoặc trích lại từ Oracle. Cuối cùng đối soát với Oracle theo ngày, hoán đổi view, viết postmortem và thêm test hồi quy. Bài học kiến trúc là luôn giữ raw bất biến tách khỏi dữ liệu đã transform.
+
+> Senior tip: Viết sẵn runbook backfill trước khi cần nó, và diễn tập mỗi quý trên môi trường staging. Lần backfill đầu tiên dưới áp lực sự cố là lúc dễ chạy nhầm --execute trên group đang chạy hoặc append trùng vào partition đã có dữ liệu.
+  `,
+  follow: [
+    'Topic dùng LogAppendTime thay CreateTime thì reset theo datetime có gì khác?',
+    'Làm sao chạy backfill mà không làm consumer real-time của group khác bị chậm (băng thông broker)?',
+    'Bạn thiết kế raw zone thế nào để chắc nó đủ dùng cho replay?'
+  ],
+  tags: ['Kafka', 'backfill', 'replay', 'reset offsets', 'consumer group', 'idempotent', 'data lake', 'runbook']
+},
+{
+  id: 'microservices-198',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Pipeline Oracle CDC → Kafka → consumer Python → data lake phục vụ báo cáo tồn kho mỗi 15 phút. Là Lead, bạn thiết kế giám sát thế nào: consumer lag theo partition và theo thời gian, under-replicated partitions, cảnh báo, SLO độ trễ dữ liệu end-to-end, và runbook khi lag tăng?',
+  a: `**Tóm tắt:** Giám sát theo ba tầng: **broker** (under-replicated, under-min-ISR, offline partitions, controller), **luồng dữ liệu** (consumer lag theo partition, lag quy ra **thời gian**, độ trễ CDC so với Oracle) và **kết quả** (độ tươi của bảng trên lake, đối soát số liệu). SLO đặt theo người dùng, ví dụ 99% event có mặt trên lake trong 15 phút; cảnh báo theo **tốc độ tiêu hao error budget**, không theo từng ngưỡng con số rời rạc. Runbook khi lag tăng: xác định lag ở partition nào, consumer chậm hay producer tăng, rồi xử lý đúng nguyên nhân.
+
+### Vì sao lag theo số message chưa đủ
+Lag 100.000 message ở topic 50.000 msg/giây là 2 giây; ở topic 20 msg/giây là gần 1,5 giờ. Người dùng báo cáo quan tâm "dữ liệu cũ bao lâu", nên phải quy lag ra **thời gian**: hiệu giữa thời điểm hiện tại và timestamp của record đang xử lý. Lag cũng phải xem **theo partition**: tổng lag ổn nhưng một partition kẹt (poison message, hot key) thì một nhóm kho bị trễ.
+
+~~~bash
+# Xem offset và lag từng partition của một group
+kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group lake-stock-writer
+# GROUP  TOPIC                 PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID
+# Partition có LAG tăng đều trong khi các partition khác về 0: nghi poison message hoặc hot key
+~~~
+Trên production, dùng exporter (ví dụ Burrow hoặc lag exporter) đẩy lag theo partition và lag theo thời gian vào Prometheus, thay vì chạy lệnh tay.
+
+### Các chỉ số cần có
+| Tầng | Chỉ số | Ý nghĩa |
+|---|---|---|
+| Broker | UnderReplicatedPartitions | Follower không theo kịp leader, rủi ro mất độ bền |
+| Broker | UnderMinIsrPartitionCount | Producer acks=all bắt đầu bị từ chối |
+| Broker | OfflinePartitionsCount | Partition không có leader, dừng đọc ghi |
+| CDC | Độ trễ giữa thời điểm commit ở Oracle và lúc event vào Kafka | Debezium có metric độ trễ (MilliSecondsBehindSource) |
+| Consumer | Lag theo partition, lag theo giây, tốc độ xử lý | Consumer chậm hay producer tăng |
+| Lake | Thời điểm event mới nhất trong partition dt hôm nay | Độ tươi thực tế người dùng thấy |
+| Kết quả | Đối soát số dòng/tổng với Oracle theo giờ | Dữ liệu đúng chứ không chỉ đến kịp |
+
+Đo end-to-end bằng **heartbeat**: mỗi phút ghi một dòng vào bảng heartbeat trên Oracle; dòng đó đi qua CDC, Kafka, consumer tới lake; độ tươi = thời điểm hiện tại trừ giá trị heartbeat mới nhất trên lake. Cách này đo được cả khi bảng nghiệp vụ không có thay đổi.
+
+### SLO và cảnh báo
+- SLI: tỉ lệ phút trong đó độ tươi heartbeat dưới 15 phút. SLO: 99% trong 30 ngày (khoảng 7 giờ error budget).
+- Cảnh báo page khi budget cháy nhanh (ví dụ tốc độ 14 lần trong 1 giờ), ticket khi cháy chậm. Tránh cảnh báo "lag > 10.000" cho mọi topic vì sinh nhiễu.
+- UnderMinIsr và OfflinePartitions là page ngay, vì ảnh hưởng ghi dữ liệu.
+
+### Runbook khi lag tăng
+1. **Lag theo partition**: tăng đều mọi partition (thiếu năng lực) hay một partition (poison message, hot key)?
+2. **So sánh tốc độ vào và ra**: producer tăng đột biến (cuối tháng, kiểm kê) hay consumer chậm đi (ghi lake chậm, Schema Registry chậm, GC/OOM)?
+3. **Consumer có rebalance liên tục không**: log on_revoke dày đặc, thời gian giữa hai poll vượt {{max.poll.interval.ms}}.
+4. Xử lý: thêm process consumer (tối đa bằng số partition), tăng batch ghi, chuyển poison message sang DLT, hoặc tạm giảm độ tươi có thông báo.
+5. **Sau sự cố**: ghi lại thời gian phát hiện, nguyên nhân, cập nhật dashboard và ngưỡng.
+
+### Ví dụ đời thực
+Công ty phân phối hư cấu TruongSon Distribution từng cảnh báo theo lag số message: 40 cảnh báo/tuần, phần lớn vô nghĩa, trong khi sự cố thật (một partition kẹt vì record có ngày 0000-00-00 từ Oracle) bị phát hiện sau 5 giờ do kho phản ánh. Đội thêm heartbeat end-to-end, lag theo thời gian theo partition, SLO 15 phút và cảnh báo burn rate: cảnh báo còn 3/tuần, thời gian phát hiện sự cố trung bình từ 2,5 giờ xuống 9 phút, SLO tháng đạt 99,6%.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi giám sát ba tầng. Tầng broker gồm under-replicated, under-min-ISR và offline partitions; hai chỉ số sau tôi page ngay vì ảnh hưởng ghi dữ liệu. Tầng luồng dữ liệu gồm độ trễ CDC so với Oracle và consumer lag theo từng partition, quy ra thời gian, vì 100.000 message lag có thể là 2 giây hoặc 1 giờ tuỳ topic. Tầng kết quả gồm độ tươi trên lake và đối soát với Oracle. Để đo end-to-end, tôi ghi heartbeat vào Oracle mỗi phút và đo nó tới lake sau bao lâu. SLO đặt theo người dùng: 99% thời gian dữ liệu tươi dưới 15 phút, cảnh báo theo tốc độ cháy error budget để giảm nhiễu. Runbook khi lag tăng: xem lag dồn ở một partition hay tất cả, producer tăng hay consumer chậm, có rebalance liên tục không, rồi thêm consumer, chuyển poison message sang DLT hoặc tăng batch tuỳ nguyên nhân.
+
+> Senior tip: Dashboard đầu tiên nên là một con số người dùng hiểu được, "dữ liệu tồn kho trên báo cáo cũ bao nhiêu phút", lấy từ heartbeat. Các chỉ số Kafka chi tiết nằm ở tầng dưới để điều tra; trộn lẫn chúng trên cùng màn hình khiến ca trực mất thời gian đoán đâu là triệu chứng, đâu là nguyên nhân.
+  `,
+  follow: [
+    'Một partition lag tăng còn các partition khác bằng 0: bạn điều tra những gì theo thứ tự nào?',
+    'Vì sao cảnh báo theo burn rate tốt hơn ngưỡng lag cố định?',
+    'Heartbeat end-to-end có hạn chế gì, và bạn bổ sung bằng chỉ số nào?'
+  ],
+  tags: ['Kafka', 'monitoring', 'consumer lag', 'under-replicated', 'SLO', 'heartbeat', 'runbook', 'data freshness']
 }
 );
