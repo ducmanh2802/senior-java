@@ -16399,7 +16399,7 @@ public String maskForDisplay(CustomerView view, Viewer viewer) {
 }
 ~~~
 
-### Trả lời mẫu từng tầng
+### Trả lời mẫu khi phỏng vấn
 
 **Tầng 1 — bối cảnh:** "Tôi làm hệ thống hư cấu tiếp nhận và lưu hồ sơ bảo hiểm cho khoảng 1,8 triệu khách hàng. Trường nhạy cảm gồm số căn cước, số điện thoại, email, thu nhập khai báo và thông tin tài khoản nhận quyền lợi. Chúng tôi phân loại dữ liệu ngay trong thiết kế: trường nào phục vụ định danh và chi trả thì lưu mã hóa từng cột, trường nào chỉ phục vụ hiển thị thì lưu dạng đã che từ đầu, nhật ký hệ thống cấm ghi nguyên giá trị nhạy cảm vào log ứng dụng."
 
@@ -16437,6 +16437,9 @@ public String maskForDisplay(CustomerView view, Viewer viewer) {
 7. Lần pentest gần nhất tìm ra gì, phát hiện nghiêm trọng nhất được vá và kiểm chứng lại ra sao?
 8. Khi nghi rò rỉ lúc nửa đêm, bạn trả lời được câu hồ sơ nào đã bị xem bởi ai bằng truy vấn nào?
 
+### Ví dụ đời thực
+
+Công ty bảo hiểm hư cấu lưu hồ sơ 1,8 triệu khách hàng, gồm số căn cước, số điện thoại, thu nhập khai báo. Một đêm, cảnh báo phát hiện một tài khoản hỗ trợ xuất danh sách khách hàng lúc 2 giờ sáng, số lượng gấp mười lần mức trung bình của tài khoản đó. Vì nhật ký kiểm toán ghi cả lượt xem và xuất, tôi truy được chính xác 42 hồ sơ đã xem bản đầy đủ trong ba đêm trước. Đối chiếu với danh sách phân công ca thì chỉ một phần khớp. Ngay trong đêm, quyền xuất hàng loạt của tài khoản bị khóa, phiên đăng nhập bị thu hồi, và rà soát xác định không có dữ liệu rời khỏi hệ thống qua kênh được ghi nhận. Sau đó, ngưỡng xuất ban đêm và xuất vượt trung bình cá nhân trở thành cảnh báo tự động. Kết quả: phát hiện sớm hành vi bất thường trong vài phút thay vì vài ngày, và dữ liệu nhạy cảm không rò rỉ ra ngoài.
 > Senior tip: Câu bảo mật không kiểm tra bạn thuộc thuật ngữ mã hóa nào mà kiểm tra bạn có kể được lần truy vết một tài khoản lạm quyền bằng nhật ký xem dữ liệu hay không. Hệ thống ghi cả lượt xem nhạy cảm kèm lý do nghiệp vụ sẽ luôn khác một hệ thống bóng bẩy ở câu trả lời cho ra khi có biến.`,
   follow: [
     'Mã hóa từng cột bằng gói thư: khóa dữ liệu của từng hồ sơ được sinh và lưu thế nào, đổi khóa gốc mất bao lâu cho 1,8 triệu hồ sơ?',
@@ -16507,7 +16510,7 @@ public void timeline(Incident incident, String note) {
 }
 ~~~
 
-### Trả lời mẫu từng tầng
+### Trả lời mẫu khi phỏng vấn
 
 **Tầng 1 — bối cảnh và thiệt hại:** "Tôi từng chỉ huy một sự cố hư cấu vào tối thứ Sáu đợt khuyến mãi lớn của sàn thương mại điện tử. Lúc 19 giờ 48 phút, hệ thống cảnh báo tỉ lệ lỗi đặt hàng tăng từ mức nền 0,3 phần trăm lên 38 phần trăm trong ba phút, p99 từ 400 mili giây lên 9 giây. Sự cố kéo dài 47 phút tính đến khi tỉ lệ lỗi về dưới 1 phần trăm, khoảng 126.000 lượt đặt hàng bị treo ở trạng thái chờ xác nhận, ước tính thiệt hại doanh thu cơ hội khoảng 4,2 tỷ đồng vì khách bỏ giỏ chuyển sang đối thủ trong giờ vàng."
 
@@ -16545,6 +16548,9 @@ public void timeline(Incident incident, String note) {
 7. Post-mortem của bạn liệt kê mấy yếu tố góp phần, hành động nào có người chịu trách nhiệm và hạn chót?
 8. Sau sự cố, bạn đo hiệu quả ngăn lặp bằng diễn tập hay chỉ số vận hành nào trong ba tháng tiếp theo?
 
+### Ví dụ đời thực
+
+Sàn thương mại điện tử hư cấu đợt khuyến mãi lớn. Lúc 19 giờ 48 phút, tỉ lệ lỗi đặt hàng tăng từ mức nền 0,3 phần trăm lên 38 phần trăm trong ba phút, p99 từ 400 mili giây lên 9 giây. Sự cố kéo dài 47 phút, khoảng 126.000 lượt đặt hàng bị treo, ước tính thiệt hại 4,2 tỷ đồng. Nguyên nhân: bản phát hành 19 giờ 42 phút thêm đường đọc báo cáo mới không đóng kết nối cơ sở dữ liệu khi đọc kết quả lớn, danh sách kết nối cạn dần. Tôi quyết định quay lui ngay khi xác nhận kết nối cạn tới mức bão hòa, không chờ tìm dòng code chính xác. Tỉ lệ lỗi giảm xuống dưới 1 phần trăm sau 6 phút quay lui. Đơn dồn đọng được xử lý bù theo từng lô 5.000 đơn trong một giờ, không xử lý ồ ạt để tránh quá tải lần hai.
 > Senior tip: Khi người phỏng vấn lead hỏi sự cố lớn nhất, họ không tìm một anh hùng gỡ lỗi mà tìm một chỉ huy biết dừng thiệt hại trước khi hiểu hết nguyên nhân và biết biến bài học thành hành động có tên người. Kể được câu quay lui lúc 19 giờ 54 phút khi điều tra còn dở, kèm post-mortem không đổ lỗi cá nhân, là cách nhanh nhất phân biệt lead thật với senior giỏi code.`,
   follow: [
     'Quay lui sau 6 phút giảm tỉ lệ lỗi: bạn xác nhận quay lui thành công bằng chỉ số nào trước khi tuyên bố giảm thiệt hại?',
@@ -17562,8 +17568,7 @@ COMMIT;
 15:00 hệ thống bán flash sale có 120.000 đơn hàng, một vận hành chạy UPDATE orders SET status = 'canceled' thiếu WHERE. 15:03 xác nhận 48.200 đơn bị ảnh hưởng, có 3.200 đơn mới được tạo trong 5 phút đó. Khôi phục side instance tới 14:59:59, lấy 48.200 ID cũ, chạy UPDATE chỉ trên những ID đó trong 4 phút. Tổng gián đoạn ghi: 7 phút (chỉ khóa các dòng đang cập nhật trong transaction UPDATE, không khóa toàn cụm). Sau sự cố: truy cập truy vấn trực tiếp vào production yêu cầu phê duyệt hai người, thêm kiểm tra cho mọi câu lệnh UPDATE/DELETE không có WHERE, và cảnh báo khi số dòng bị ảnh hưởng của một câu lệnh vượt 1.000.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi một lệnh UPDATE thiếu WHERE làm sai hàng chục nghìn đơn nhưng bảng vẫn còn tồn tại, tôi sẽ không chạy PITR quay toàn bộ bảng về trước vì sẽ mất đơn hàng mới. Thay vào đó tôi xác định danh sách ID bị ảnh hưởng qua updated_at hoặc audit log, khôi phục một bản sao bên cạnh tới mốc trước sự cố bằng PITR, lấy trạng thái cũ của những dòng đó, rồi chạy UPDATE chỉ trên những ID bị ảnh hưởng trên production, kèm điều kiện kiểm tra trạng thái hiện tại để không ghi đè đơn đã được sửa sau sự cố. Giao tiếp theo nhịp cố định, phân biệt dữ liệu bị sai và dữ liệu mới, và sau sự cố bổ sung quy trình phê duyệt hai người cho câu lệnh thay đổi khối lượng lớn trên production."
-
+"Khi một lệnh UPDATE thiếu WHERE làm sai hàng chục nghìn đơn nhưng bảng vẫn còn tồn tại, tôi sẽ không chạy PITR quay toàn bộ bảng về trước vì sẽ mất đơn hàng mới. Thay vào đó tôi xác định danh sách ID bị ảnh hưởng qua updated_at hoặc audit log, khôi phục một bản sao bên cạnh tới mốc trước sự cố bằng PITR, lấy trạng thái cũ của những dòng đó, rồi chạy UPDATE chỉ trên những ID bị ảnh hưởng trên production, kèm điều kiện kiểm tra trạng thái hiện tại để không ghi đè đơn đã được sửa sau sự cố. Giao tiếp theo nhịp cố định, phân biệt dữ liệu bị sai và dữ liệu mới, và sau sự cố bổ sung quy trình phê duyệt hai người cho câu lệnh thay đổi khối lượng lớn trên production. Nếu không có updated_at tôi dùng audit log hoặc khôi phục side instance để đối chiếu từng ID, và luôn khóa các dòng đang cập nhật trong transaction để tránh ghi đè đơn mới phát sinh trong thời gian khôi phục."
 > Senior tip: khi dữ liệu bị sai do lệnh UPDATE thiếu WHERE, không bao giờ khôi phục toàn bảng về trước nếu đã có đơn mới ghi vào. Phẫu thuật chỉ đúng dòng bị ảnh hưởng, kèm điều kiện kiểm tra trạng thái hiện tại, là cách an toàn nhất. Sau sự cố, hãy bổ sung quy trình phê duyệt hai người cho mọi câu lệnh thay đổi khối lượng lớn trên production.`,
   follow: [
     'Nếu không có cột updated_at và không bật audit log, bạn làm sao biết chính xác 50.000 đơn nào bị ảnh hưởng?',
@@ -17757,7 +17762,7 @@ watch -n 5 "psql -c \"SELECT pid, status, received_lsn, latest_end_lsn FROM pg_s
 Ngân hàng số: {{DELETE FROM orders WHERE tenant_id = 123}} lúc 15:00 xoá trắng 48 triệu đơn do collation {{utf8}} vs {{C}} gây {{WHERE}} không khớp. {{archive_command}} upload S3 lỗi từ 13:00 do IAM policy thay đổi, WAL gap 2 tiếng. Read replica lag 5 phút ({{max_standby_streaming_delay = 5min}}) nên chưa apply DELETE. Khôi phục: base backup 02:00 + WAL đến 13:00 (45 phút), logical replication từ replica kéo 1.2 triệu đơn 13:00–15:00 (35 phút), kiểm tra 20 phút, failover ngược 15 phút. Tổng RTO 3 tiếng 55 phút. Giao tiếp theo plan 30 phút/lần, khách hàng lớn được gọi trực tiếp. Sau sự cố: bật {{pgBackRest}} thay {{archive_command}} thủ công, alert {{archiver_failed_count}}, {{wal_keep_size = 100GB}}, test khôi phục hàng tháng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi DELETE xoá trắng bảng và WAL có gap do archive_command lỗi, PITR thuần túy không đủ. Tôi khôi phục base backup 02:00 cộng WAL có sẵn đến 13:00 lên instance mới, sau đó dùng logical replication từ read replica (vẫn còn dữ liệu 13:00–15:00 vì replica lag 5 phút) để lấp đầy khoảng trống. Tổng RTO 4 tiếng. Giao tiếp: mỗi 30 phút cập nhật cho quản lý và status page công khai, gọi trực tiếp khách hàng lớn, ghi nhận sự cố cho kiểm toán. Pitfall quan trọng: archive_command thất bại im lặng — phải alert archiver_failed_count và dùng pgBackRest thay script thủ công. Wal_keep_size phải đủ lớn để bảo vệ replica lag."
+"Khi DELETE xoá trắng bảng và WAL có gap do archive_command lỗi, PITR thuần túy không đủ. Tôi khôi phục base backup 02:00 cộng WAL có sẵn đến 13:00 lên instance mới, sau đó dùng logical replication từ read replica (vẫn còn dữ liệu 13:00–15:00 vì replica lag 5 phút) để lấp đầy khoảng trống. Tổng RTO 4 tiếng. Giao tiếp: mỗi 30 phút cập nhật cho quản lý và status page công khai, gọi trực tiếp khách hàng lớn, ghi nhận sự cố cho kiểm toán. Pitfall quan trọng: archive_command thất bại im lặng — phải alert archiver_failed_count và dùng pgBackRest thay script thủ công. Wal_keep_size phải đủ lớn để bảo vệ replica lag, và logical replication không replicate DDL hay sequence nên phải apply thủ công các thay đổi cấu trúc trong khoảng thời gian khôi phục. Tôi cũng liên tục cập nhật status page mỗi 30 phút để khách hàng và nội bộ biết tiến độ khôi phục."
 
 > Senior tip: WAL gap là "kẻ giết người thầm lặng" của PITR. Tôi luôn đặt alert archiver_failed_count > 0, wal_keep_size đủ cho replica lag tối đa, và test khôi phục hàng tháng trên staging. Nếu không test, ngày sự cố bạn sẽ phát hiện WAL gap khi đã muộn.
 
@@ -17837,8 +17842,7 @@ logger.info(() -> "Order: " + order.toJson()); // Supplier: chỉ chạy khi INF
 E-commerce: tính năng "đơn hàng lớn" log payload 8 KB ở INFO với pattern replace escape quote. Deploy 10:00, CPU 30%→95%, p99 180ms→1.8s, throughput -40%. JFR 60s: top {{MessageConverter.convert}} 45% CPU. async-profiler flame graph: stack rộng ở {{StringBuilder.append}} trong {{FormattingTuple.getMessage}}. Canary 1 pod đổi log level WARN: CPU 32%. Sửa: bỏ pattern replace, dùng Logstash encoder + lazy logging. CPU 31%, p99 190ms, throughput bình thường. Chi phí: thêm dependency {{logstash-logback-encoder}}, 2 giờ refactor logging.
 
 ### Trả lời mẫu khi phỏng vấn
-"CPU spike sau deploy, tôi chụp JFR 60 giây và async-profiler flame graph. JFR cho thấy top hot method là Logback MessageConverter.convert, flame graph xác nhận stack Logger.info -> MessageConverter.convert -> StringBuilder.append chiếm 45% CPU. Nguyên nhân: tính năng mới log JSON 8 KB ở INFO với pattern replace escape quote, mỗi lần log tạo 80 MB allocation/giây và regex scan chuỗi lớn. Tôi canary 1 pod đổi log level WARN để xác minh CPU giảm, sau đó sửa bằng Logstash encoder (structured JSON) kết hợp lazy logging (Supplier) để tránh format khi không cần. CPU từ 95% về 31%, p99 từ 1.8s về 190ms. Bài học: không bao giờ dùng pattern phức tạp hoặc string concatenation trong logging production; luôn dùng structured logging và lazy evaluation."
-
+"CPU spike sau deploy, tôi chụp JFR 60 giây và async-profiler flame graph. JFR cho thấy top hot method là Logback MessageConverter.convert, flame graph xác nhận stack Logger.info -> MessageConverter.convert -> StringBuilder.append chiếm 45% CPU. Nguyên nhân: tính năng mới log JSON 8 KB ở INFO với pattern replace escape quote, mỗi lần log tạo 80 MB allocation/giây và regex scan chuỗi lớn. Tôi canary 1 pod đổi log level WARN để xác minh CPU giảm, sau đó sửa bằng Logstash encoder (structured JSON) kết hợp lazy logging (Supplier) để tránh format khi không cần. CPU từ 95% về 31%, p99 từ 1.8s về 190ms. Bài học: không bao giờ dùng pattern phức tạp hoặc string concatenation trong logging production; luôn dùng structured logging và lazy evaluation, và đặt rule tĩnh để cấm concatenation trong logger calls. Sau sự cố tôi thêm alert CPU per pod và test load trước mỗi deploy để bắt sớm regression."
 > Senior tip: tôi luôn đặt rule SonarQube/Checkstyle cấm string concatenation trong logger.info/warn/error, bắt buộc dùng Supplier hoặc structured logging. Một pattern log xấu một lần có thể tốn hàng trăm nghìn USD chi phí cloud và làm sập SLA.
 
 `,
@@ -17933,8 +17937,7 @@ Dù cấu hình consumer đúng, vẫn **bắt buộc** idempotent processing �
 Hệ thống thanh toán: consumer {{payment-webhook}} 3 instance, {{max.poll.records=500}}, xử lý scoring 8 giây/record. Deploy tính năng mới làm scoring chậm từ 2 giây lên 8 giây. 15:00 consumer poll batch 500, 5 phút sau rebalance, partition chuyển instance, xử lý lại batch → webhook trùng 3 lần. Điều tra: consumer log rebalance 15:00:06, 15:00:08; metric rebalance-rate 12/h (bình thường 0.5/h). Sửa: {{max.poll.records=20}}, {{max.poll.interval.ms=15m}}, {{CooperativeStickyAssignor}}, {{AckMode.RECORD}}, idempotent check {{event_id}}. Sau sửa: rebalance-rate 0.2/h, webhook trùng 0 trong 30 ngày.
 
 ### Trả lời mẫu khi phỏng vấn
-"Đối tác nhận webhook trùng 3 lần, log gửi chỉ có 1 lần. Tôi xem consumer log và thấy 2 lần rebalance lúc 15:00:06 và 15:00:08 — đúng khoảng cách 2 phút, khớp với webhook trùng. Tính toán: max.poll.records 500 × 8 giây scoring = 4000 giây, vượt max.poll.interval.ms 5 phút. Consumer bị coi là dead, rebalance, partition chuyển instance, instance mới poll lại từ offset đã commit (chưa xử lý xong batch) → duplicate. Sửa: giảm max.poll.records xuống 20, tăng max.poll.interval.ms lên 15 phút, bật CooperativeStickyAssignor, tắt auto commit, bật AckMode.RECORD commit offset sau mỗi record, và thêm idempotent check event_id ở tầng nghiệp vụ. Sau sửa rebalance-rate từ 12/h về 0.2/h, webhook trùng 0."
-
+"Đối tác nhận webhook trùng 3 lần, log gửi chỉ có 1 lần. Tôi xem consumer log và thấy 2 lần rebalance lúc 15:00:06 và 15:00:08 — đúng khoảng cách 2 phút, khớp với webhook trùng. Tính toán: max.poll.records 500 × 8 giây scoring = 4000 giây, vượt max.poll.interval.ms 5 phút. Consumer bị coi là dead, rebalance, partition chuyển instance, instance mới poll lại từ offset đã commit (chưa xử lý xong batch) → duplicate. Sửa: giảm max.poll.records xuống 20, tăng max.poll.interval.ms lên 15 phút, bật CooperativeStickyAssignor, tắt auto commit, bật AckMode.RECORD commit offset sau mỗi record, và thêm idempotent check event_id ở tầng nghiệp vụ. Sau sửa rebalance-rate từ 12/h về 0.2/h, webhook trùng 0. Quan trọng là idempotency ở tầng nghiệp vụ vẫn phải có vì duplicate có thể đến từ partner retry hay lỗi mạng chứ không chỉ rebalance. Tôi cũng đặt alert rebalance-rate per hour để bắt sớm cấu hình sai trước khi duplicate xảy ra."
 > Senior tip: max.poll.records và max.poll.interval.ms là "cặp đôi" phải cân bằng: processing time per batch = max.poll.records × time per record phải NHỎ HƠN max.poll.interval.ms. Tôi luôn đặt alert consumer-rebalance-rate-per-hour > 1/h để bắt sớm cấu hình sai trước khi duplicate xảy ra.
 
 `,
