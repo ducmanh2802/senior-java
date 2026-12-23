@@ -651,5 +651,393 @@ revenue-report.log cho tong thang 10 = -1294967296 dong (so am), finance-summary
 > Senior tip: tran so int la loi im lang vi Java khong bao loi. Luon tinh toan phep tien bang long/BigDecimal va co test tai bien (gia tri lon nhat kieu) trong CI.`,
   "related": ["core-041"],
   "tags": ["integer overflow", "int", "long", "Math.addExact", "money", "bug"]
+},
+{
+  "id": "bug-011",
+  "title": "Sai múi giờ khi tính hạn chót cuối ngày: khách bị đánh dấu sai trễ hạn 7 giờ",
+  "domain": "Banking / Hạn chót và phạt trễ hạn",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 25,
+  "story": `**Bối cảnh dự án:** Một ngân hàng nhỏ có service chiết khấu và phạt trễ hạn cho khoản vay. Mỗi khoản vay có ngày đáo hạn; hạn chót thanh toán là 23:59:00 theo giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+7). Service chạy trên container Linux múi giờ UTC. Method {{isCutoffReached(LocalDate cutoffDay)}} trả true khi đã qua hạn chót và dùng để quyết định có thu phí trễ hạn hay không.
+
+**Sự cố:** Khách A trả khoản có hạn chót 31/12/2026 lúc 00:30 giờ Việt Nam ngày 01/01/2027 (tức 2026-12-31T17:30:00Z). Khách đã quá hạn 30 phút nhưng service đọc giờ server là 17:30 UTC ngày 31/12, so với 23:59 UTC cùng ngày nên kết luận còn 6 giờ 29 phút mới đến hạn, không thu phí trễ hạn. Khách B trả lúc 00:10 giờ Việt Nam ngày 01/01/2027 (16:10Z ngày 31/12/2026) cho hạn chót 31/12/2026; service lại thấy 16:10 UTC ngày 31/12 và kết luận còn 7 giờ 49 phút đến hạn, không phạt. Cả hai trường hợp đều quá hạn theo giờ Việt Nam nhưng hệ thống báo còn hạn, thiệt cho ngân hàng. Ngược lại, nếu hạn chót được đặt vào đầu ngày (00:00) thì việc lệch 7 giờ có thể khiến khách bị phạt khi chưa đến hạn; với hạn 23:59 thì mặt phổ biến là bỏ sót phí trễ hạn. Dashboard đối soát thấy 128 hồ sơ trong tháng có trạng thái trễ hạn sai (37 khoản không bị thu phí dù đã quá hạn và 91 khoản bị phạt khi chưa đến hạn trong các ca có hạn đầu ngày) — số liệu minh hoạ, không phải số thật.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log và cấu hình deployment trong artifact để xác định server dùng UTC còn nghiệp vụ dùng Asia/Ho_Chi_Minh.
+2. Sửa {{isCutoffReached}} để lấy mốc thời gian theo Asia/Ho_Chi_Minh, không dùng UTC cho logic hạn chót.
+3. Giữ {{Clock}} được inject để test cố định; thêm test cho mốc 23:59:00 và 00:00:01 cùng ngày, và chạy test với Clock zone UTC để chứng minh service không phụ thuộc múi giờ của Clock.`,
+  "artifacts": [
+    {
+      "name": "cutoff-service.log",
+      "lang": "text",
+      "content": `2027-01-01 00:30:05.123 +07:00 INFO  CutoffService : payment id=8812 due=2026-12-31 serverLocal=2026-12-31T17:30:05Z businessLocal=2027-01-01T00:30:05+07:00 cutoff=2026-12-31T23:59:00
+2027-01-01 00:30:05.124 INFO  CutoffService : decision=NOT_LATE reason=server_utc_before_cutoff
+2027-01-01 00:31:10.001 +07:00 WARN  CutoffService : mismatch count=37 in batch 2026-12-31, examples payment 00:10+07:00 and 00:30+07:00
+2027-01-01 00:31:12.002 +07:00 ERROR CutoffService : reconciliation late-fee mismatch 128/120000 (0.106%)`
+    },
+    {
+      "name": "deployment.txt",
+      "lang": "text",
+      "content": `Host: api-prod-01
+OS timezone: UTC (timedatectl set-timezone UTC)
+Container TZ: UTC
+Java default zone: UTC (-Duser.timezone=UTC)
+Business rule: cutoff 23:59:00 Asia/Ho_Chi_Minh (UTC+7, no DST)
+Code path: CutoffService.isCutoffReached(LocalDate) uses ZoneId.of("UTC")
+Expected: compare Instant.atZone(Asia/Ho_Chi_Minh) to cutoffDay.atTime(23:59) in Asia/Ho_Chi_Minh`
+    }
+  ],
+  "starter": `class CutoffService {
+    private final Clock clock;
+    private final ZoneId businessZone = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    CutoffService(Clock clock) { this.clock = clock; }
+
+    boolean isCutoffReached(LocalDate cutoffDay) {
+        Instant now = clock.instant();
+        LocalDateTime serverNow = now.atZone(ZoneId.of("UTC")).toLocalDateTime(); // LỖI: server UTC, không phải giờ Việt Nam
+        LocalDateTime cutoff = cutoffDay.atTime(LocalTime.of(23, 59));
+        return serverNow.isAfter(cutoff);
+    }
+}`,
+  "tests": `import java.time.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+// 1. 00:30 GMT+7 ngày 01/01/2027 (17:30Z 31/12/2026) đã quá hạn chót 23:59 ngày 31/12/2026
+        Clock c1 = Clock.fixed(Instant.parse("2026-12-31T17:30:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("late_by_vn_time", new CutoffService(c1).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "00:30 GMT+7 trên 01/01/2027 phải sau 23:59 ngày 31/12/2026");
+
+        // 2. 22:00 GMT+7 ngày 31/12/2026 (15:00Z) chưa tới hạn chót
+        Clock c2 = Clock.fixed(Instant.parse("2026-12-31T15:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("before_cutoff_vn_time", !new CutoffService(c2).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "22:00 GMT+7 trên 31/12/2026 phải trước 23:59");
+
+        // 3. đúng 23:59:00 GMT+7 (16:59:00Z) chưa sau hạn chót
+        Clock c3 = Clock.fixed(Instant.parse("2026-12-31T16:59:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("exact_cutoff", !new CutoffService(c3).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "23:59:00 GMT+7 không được coi là đã quá hạn");
+
+        // 4. 00:10 GMT+7 ngày 01/01/2027 (17:10Z 31/12/2026) đã quá hạn
+        Clock c4 = Clock.fixed(Instant.parse("2026-12-31T17:10:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("late_after_midnight", new CutoffService(c4).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "00:10 GMT+7 ngày 01/01/2027 phải sau hạn chót 31/12/2026");
+
+        // 5. 23:58 GMT+7 (16:58Z) chưa quá hạn
+        Clock c5 = Clock.fixed(Instant.parse("2026-12-31T16:58:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("2358_before_cutoff", !new CutoffService(c5).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "23:58 GMT+7 phải trước 23:59");
+
+        // 6. Clock zone UTC nhưng instant cùng mốc: kết quả vẫn theo Asia/Ho_Chi_Minh
+        Clock c6 = Clock.fixed(Instant.parse("2026-12-31T17:30:00Z"), ZoneId.of("UTC"));
+        check("clock_utc_uses_vn", new CutoffService(c6).isCutoffReached(LocalDate.of(2026, 12, 31)),
+            "với instant 17:30Z, 00:30 GMT+7 ngày 01/01/2027 phải sau hạn chót 31/12/2026");
+
+        // 7. ngày khác: 00:30 GMT+7 ngày 02/01/2027 với hạn chót 01/01/2027
+        Clock c7 = Clock.fixed(Instant.parse("2027-01-01T17:30:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+        check("different_day", new CutoffService(c7).isCutoffReached(LocalDate.of(2027, 1, 1)),
+            "00:30 GMT+7 trên 02/01/2027 phải sau 23:59 ngày 01/01/2027");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class CutoffService {
+    private final Clock clock;
+    private final ZoneId businessZone = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    CutoffService(Clock clock) { this.clock = clock; }
+
+    boolean isCutoffReached(LocalDate cutoffDay) {
+        Instant now = clock.instant();
+        LocalDateTime businessNow = now.atZone(businessZone).toLocalDateTime();
+        LocalDateTime cutoff = cutoffDay.atTime(LocalTime.of(23, 59));
+        return businessNow.isAfter(cutoff);
+    }
+}`,
+  "hints": [
+    "Đọc cutoff-service.log: cùng một payment có serverLocal 17:30Z và businessLocal 00:30+07:00, nhưng decision dùng serverLocal so với cutoff 23:59.",
+    "Đọc deployment.txt: -Duser.timezone=UTC và code dùng ZoneId.of(\"UTC\"), còn business rule ghi Asia/Ho_Chi_Minh.",
+    "Đổi thành now.atZone(ZoneId.of(\"Asia/Ho_Chi_Minh\")).toLocalDateTime() và so với cutoffDay.atTime(23:59) trong cùng múi giờ.",
+    "Chạy lại test; test 1, 4, 6, 7 phải pass và test 2, 3, 5 vẫn phải pass (biên 23:59:00 không được coi là quá hạn)."
+  ],
+  "rootCause": `**Tóm tắt:** Code so mốc "hiện tại" ở UTC với hạn chót 23:59 của ngày đáo hạn, trong khi hạn chót phải theo Asia/Ho_Chi_Minh; lệch 7 giờ làm quyết định trễ hạn sai.
+
+### Nguyên nhân gốc
+{{isCutoffReached}} lấy {{clock.instant()}} rồi ép vào {{ZoneId.of("UTC")}} trước khi so với mốc 23:59:00 của ngày đáo hạn. Mốc cut-off được tính trên calendar của ngày đáo hạn nhưng không kèm múi giờ, nên code so hai thứ ở hai hệ quy chiếu khác nhau: UTC cho "hiện tại", Việt Nam cho "hạn chót". Múi giờ Việt Nam là UTC+7 và không có DST, nên lệch đúng 7 giờ. Khi khách trả sau 23:59:00 giờ Việt Nam nhưng trước 23:59:00 UTC cùng ngày (tức từ 00:00 đến 06:59 giờ Việt Nam ngày kế tiếp), code thấy "chưa đến hạn" và không thu phí trễ hạn; khi hạn chót nằm ở đầu ngày, chiều ngược lại có thể thu phí sai.
+
+### Dẫn chứng trong artifact
+cutoff-service.log ghi serverLocal=2026-12-31T17:30:05Z và businessLocal=2027-01-01T00:30:05+07:00 cho cùng một payment, nhưng decision dùng serverLocal so với cutoff=2026-12-31T23:59:00. deployment.txt cho thấy -Duser.timezone=UTC và code dùng ZoneId.of("UTC"), trong khi business rule ghi Asia/Ho_Chi_Minh. Chênh 7 giờ làm mốc so sánh lệch; dòng mismatch count=37 cho thấy lỗi không phải một lần mà lặp trong batch.
+
+### Vì sao đây là bug production, không phải test
+Hệ thống vẫn trả 200 và không có exception; chỉ trạng thái "trễ hạn" sai. Ngân hàng thu/missing phí trễ hạn và báo cáo đối soát lệch, mà lệch ở mốc biên thường chỉ lộ khi có giao dịch đúng sau nửa đêm. Bug không phụ thuộc máy cá nhân: container production cố hữu UTC, code cố hữu ZoneId.of("UTC"), nên mọi môi trường giống deployment đều sai theo cùng cách.
+
+### Cách sửa
+- Trong {{isCutoffReached}}, lấy {{Instant now = clock.instant()}} rồi dùng {{now.atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDateTime()}} so với {{cutoffDay.atTime(LocalTime.of(23, 59))}}. Cả hai đều là LocalDateTime trong cùng múi giờ nghiệp vụ, nên phép so sánh đúng.
+- Bỏ {{ZoneId.of("UTC")}} (và {{ZoneId.systemDefault()}}) khỏi logic hạn chót. Nếu cần log theo UTC, chuyển ở tầng hiển thị, không đụng vào quyết định nghiệp vụ.
+- Không so sánh {{LocalDateTime}} của hai múi giờ khác nhau. Nếu buộc phải dùng {{Instant}}, so hai {{Instant}} sau khi đã quy về múi giờ hoặc so trực tiếp {{Instant}} với cut-off Instant tính bằng {{cutoffDay.atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant()}} (cùng một trục thời gian).
+- Giữ {{Clock}} qua constructor và inject {{Clock.fixed}} trong test; không gọi {{LocalDateTime.now()}} rảnh rỗi ở method quyết định. Test phải chạy với Clock zone UTC để chứng minh service không phụ thuộc zone của Clock, chỉ dùng ZoneId nghiệp vụ.
+- Thêm test cho mốc biên: 23:59:00 (chưa quá), 23:59:01 (quá), 00:00:00 ngày kế tiếp (quá), và một mốc 00:30 giờ Việt Nam với Clock zone UTC. Kiểm tra cả ngày cuối tháng và năm nhuận nếu logic dùng calendar.
+
+### Vì sao sửa đúng
+Hai mốc giờ phải ở cùng hệ quy chiếu mới so sánh có nghĩa. {{LocalDateTime}} không có múi giờ, nó chỉ là ngày giờ trên đồng hồ; so một LocalDateTime UTC với một LocalDateTime Việt Nam là so hai con số khác bản chất. Khi cả hai tính bằng giờ Việt Nam, 00:30 ngày 01/01/2027 là sau 23:59:00 ngày 31/12/2026, đúng với thực tế khách trả muộn. Việc dùng {{Clock}} giúp test cố định thời gian và tránh phụ thuộc máy chạy; ZoneId nghiệp vụ nên là hằng số khai báo ngay trong service hoặc inject từ cấu hình, không lấy từ {{ZoneId.systemDefault()}} vì container có thể là UTC.
+
+### Trên production
+- Đặt múi giờ nghiệp vụ ở một chút (hằng số/bean cấu hình) và dùng cho mọi ranh giới ngày: cut-off báo cáo, đối soát, phạt trễ hạn, lịch nhắc. Log có thể ghi UTC nhưng kèm offset để đối chiếu.
+- Với PostgreSQL, lưu thời điểm bằng timestamptz (Instant/OffsetDateTime) và chỉ chuyển sang múi giờ Việt Nam khi tính ranh giới nghiệp vụ; không so chuỗi ngày giờ không múi giờ.
+- Nếu job chạy theo giờ Việt Nam, khai báo zone rõ ràng cho scheduler (ví dụ @Scheduled cron có zone Asia/Ho_Chi_Minh hoặc cron của scheduler có timezone), đừng tin múi giờ mặc định của JVM.
+- Theo dõi số ca "mốc biên" và cảnh báo nếu service đổi zone cấu hình; thêm test integration với Clock.fixed tại 23:59:00, 23:59:59, 00:00:00.
+
+### Phòng ngừa
+- Code review: mọi phép so sánh thời gian phải nêu rõ múi giờ; cấm so LocalDateTime khác zone. Thêm rule/CI checklist và một test "zone mặc định không ảnh hưởng kết quả".
+- Dùng types có ngữ cảnh: {{Instant}} cho thời điểm lưu truyền, {{ZonedDateTime}} cho logic có múi giờ, {{LocalDate}} cho chỉ ngày (sinh nhật, ngày hợp đồng) khi không cần giờ.
+- Viết test tại các mốc 23:59:00/23:59:59/00:00:00 cho nhiều múi giờ, kể cả múi giờ có DST, vì công thức sai chỉ lộ ở biên.
+- Theo dõi metric late-fee mismatch và reconciliation hằng ngày; alert khi tỷ lệ lệch vượt ngưỡng, không chờ khách khiếu nại.
+
+> Senior tip: bug timezone thường không gây exception, nó chỉ làm sai quyết định ở mốc biên; hãy viết test với Clock.fixed tại 23:59:00 và 00:00:01 theo đúng múi giờ nghiệp vụ, và quy tắc "không so LocalDateTime khác zone" vào review.`,
+  "fix": `**Tóm tắt:** Dùng {{Instant}} của {{Clock}}, chuyển sang {{ZoneId.of("Asia/Ho_Chi_Minh")}} rồi so với 23:59:00 trong cùng múi giờ; bỏ mọi {{ZoneId.of("UTC")}} trong logic hạn chót.
+
+### Cách sửa
+- Trong {{isCutoffReached}}, lấy {{Instant now = clock.instant()}} rồi dùng {{now.atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDateTime()}} so với {{cutoffDay.atTime(LocalTime.of(23, 59))}}. Cả hai đều là LocalDateTime trong cùng múi giờ nghiệp vụ, nên phép so sánh đúng.
+- Bỏ {{ZoneId.of("UTC")}} (và {{ZoneId.systemDefault()}}) khỏi logic hạn chót. Nếu cần log theo UTC, chuyển ở tầng hiển thị, không đụng vào quyết định nghiệp vụ.
+- Không so sánh {{LocalDateTime}} của hai múi giờ khác nhau. Nếu buộc phải dùng {{Instant}}, so hai {{Instant}} sau khi đã quy về múi giờ hoặc so trực tiếp {{Instant}} với cut-off Instant tính bằng {{cutoffDay.atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant()}} (cùng một trục thời gian).
+- Giữ {{Clock}} qua constructor và inject {{Clock.fixed}} trong test; không gọi {{LocalDateTime.now()}} rảnh rỗi ở method quyết định. Test phải chạy với Clock zone UTC để chứng minh service không phụ thuộc zone của Clock, chỉ dùng ZoneId nghiệp vụ.
+- Thêm test cho mốc biên: 23:59:00 (chưa quá), 23:59:01 (quá), 00:00:00 ngày kế tiếp (quá), và một mốc 00:30 giờ Việt Nam với Clock zone UTC. Kiểm tra cả ngày cuối tháng và năm nhuận nếu logic dùng calendar.
+
+### Vì sao sửa đúng
+Hai mốc giờ phải ở cùng hệ quy chiếu mới so sánh có nghĩa. {{LocalDateTime}} không có múi giờ, nó chỉ là ngày giờ trên đồng hồ; so một LocalDateTime UTC với một LocalDateTime Việt Nam là so hai con số khác bản chất. Khi cả hai tính bằng giờ Việt Nam, 00:30 ngày 01/01/2027 là sau 23:59:00 ngày 31/12/2026, đúng với thực tế khách trả muộn. Việc dùng {{Clock}} giúp test cố định thời gian và tránh phụ thuộc máy chạy; ZoneId nghiệp vụ nên là hằng số khai báo ngay trong service hoặc inject từ cấu hình, không lấy từ {{ZoneId.systemDefault()}} vì container có thể là UTC.
+
+### Trên production
+- Đặt múi giờ nghiệp vụ ở một chút (hằng số/bean cấu hình) và dùng cho mọi ranh giới ngày: cut-off báo cáo, đối soát, phạt trễ hạn, lịch nhắc. Log có thể ghi UTC nhưng kèm offset để đối chiếu.
+- Với PostgreSQL, lưu thời điểm bằng timestamptz (Instant/OffsetDateTime) và chỉ chuyển sang múi giờ Việt Nam khi tính ranh giới nghiệp vụ; không so chuỗi ngày giờ không múi giờ.
+- Nếu job chạy theo giờ Việt Nam, khai báo zone rõ ràng cho scheduler (ví dụ @Scheduled cron có zone Asia/Ho_Chi_Minh hoặc cron của scheduler có timezone), đừng tin múi giờ mặc định của JVM.
+- Theo dõi số ca "mốc biên" và cảnh báo nếu service đổi zone cấu hình; thêm test integration với Clock.fixed tại 23:59:00, 23:59:59, 00:00:00.
+
+### Phòng ngừa
+- Code review: mọi phép so sánh thời gian phải nêu rõ múi giờ; cấm so LocalDateTime khác zone. Thêm rule/CI checklist và một test "zone mặc định không ảnh hưởng kết quả".
+- Dùng types có ngữ cảnh: {{Instant}} cho thời điểm lưu truyền, {{ZonedDateTime}} cho logic có múi giờ, {{LocalDate}} cho chỉ ngày (sinh nhật, ngày hợp đồng) khi không cần giờ.
+- Viết test tại các mốc 23:59:00/23:59:59/00:00:00 cho nhiều múi giờ, kể cả múi giờ có DST, vì công thức sai chỉ lộ ở biên.
+- Theo dõi metric late-fee mismatch và reconciliation hằng ngày; alert khi tỷ lệ lệch vượt ngưỡng, không chờ khách khiếu nại.
+
+> Senior tip: bug timezone thường không gây exception, nó chỉ làm sai quyết định ở mốc biên; hãy viết test với Clock.fixed tại 23:59:00 và 00:00:01 theo đúng múi giờ nghiệp vụ, và quy tắc "không so LocalDateTime khác zone" vào review.`,
+  "related": ["core-013", "modern-020"],
+  "tags": ["timezone", "Clock", "Asia/Ho_Chi_Minh", "cutoff", "late fee", "bug"]
+},
+{
+  "id": "bug-012",
+  "title": "Double-checked locking thiếu volatile: instance nửa xây và tạo 2 singleton",
+  "domain": "Backend / Singleton và Java Memory Model",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 25,
+  "story": `**Bối cảnh dự án:** Hệ thống thanh toán dùng class {{Config}} chứa endpoint và token của service đối tác. Team cần một instance duy nhất dùng chung cho toàn app nhưng không muốn khởi tạo nặng lúc startup. Code dùng lazy singleton với double-checked locking (DCL): kiểm tra null ngoài {{synchronized}}, kiểm tra lại bên trong khóa, rồi gán {{instance = new Config(...)}}. Field {{instance}} khai báo private static nhưng không {{volatile}}.
+
+**Sự cố:** Trên AWS Graviton (ARM, JDK 17), sau vài ngày log xuất hiện {{NullPointerException}} tại {{Config.endpoint.length()}} 1-2 lần/ngày, không tái hiện ở CI trên x86. Thread dump cho thấy {{Config}} không null nhưng field bên trong vẫn null/0: luồng đọc thấy tham chiếu đã được gán trước khi constructor chạy xong. Counter trong code cho thấy trong một vài lần khởi động đầu, có 2 instance được tạo vì hai luồng cùng đi vào vùng lazy. Một lần deployment mới có 2 bộ token cache, gây log trùng và đôi khi token cũ còn được dùng. Điều tra cho thấy hai luồng vào cùng lúc ngay sau khi app nhận request đầu tiên; -XX:+PrintAssembly cho thấy JIT tái lập thứ tự ghi.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log và thread dump để xác định dấu hiệu "object nửa xây" và counter instance > 1.
+2. Giải thích tại sao thiếu {{volatile}} làm DCL sai theo Java Memory Model, gồm ba bước của {{new Config()}} và happens-before.
+3. Sửa bằng holder idiom, enum singleton, hoặc DCL có {{volatile}}; đảm bảo luồng đầu tiên vẫn lazy và mọi luồng nhận cùng một instance, counter instance = 1.`,
+  "artifacts": [
+    {
+      "name": "startup.log",
+      "lang": "text",
+      "content": `2026-11-02 08:14:02.111 INFO  Config : creating instance endpoint=https://partner.example.com
+2026-11-02 08:14:02.112 ERROR ApiClient : NPE at Config.endpoint.length() thread=http-nio-8080-exec-7
+2026-11-02 08:14:02.113 INFO  Config : creating instance endpoint=https://partner.example.com thread=http-nio-8080-exec-8
+2026-11-02 08:14:02.114 INFO  Config : counter=2 after first requests`
+    },
+    {
+      "name": "thread-dump.txt",
+      "lang": "text",
+      "content": `"http-nio-8080-exec-7" #42 runtime daemon ... Config.get(Config.java:22) -> Config.endpoint()
+"http-nio-8080-exec-8" #43 runtime daemon ... Config.get(Config.java:18) -> Config.get(Config.java:24)
+No deadlock: both threads are not blocked on the same monitor; counter=2, instance non-null but endpoint=null`
+    }
+  ],
+  "starter": `class Config {
+    private static Config instance;
+    private static int creations;
+    private final String endpoint;
+    private final String token;
+
+    private Config(String endpoint, String token) {
+        this.endpoint = endpoint;
+        this.token = token;
+        creations++;
+    }
+
+    static Config get() {
+        if (instance == null) {
+            synchronized (Config.class) {
+                if (instance == null) {
+                    instance = new Config("https://partner.example.com", "tok_test");
+                }
+            }
+        }
+        return instance;
+    }
+
+    static int creations() { return creations; }
+    String endpoint() { return endpoint; }
+    String token() { return token; }
+}`,
+  "tests": `import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+// DCL thiếu volatile không tái hiện ổn định trên x86/CI, nên test có stress đa luồng
+        // cùng kiểm tra cấu trúc publish: mọi static field kiểu Config phải volatile, hoặc không có
+        // (holder idiom/enum) thì chấp nhận.
+        static boolean safeSingleton() {
+            if (Config.class.isEnum()) return true;
+            List<Field> staticConfigFields = new ArrayList<>();
+            for (Field f : Config.class.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) && f.getType() == Config.class) staticConfigFields.add(f);
+            }
+            if (staticConfigFields.isEmpty()) return true; // holder idiom: instance nằm trong class con
+            for (Field f : staticConfigFields) {
+                if (!Modifier.isVolatile(f.getModifiers())) return false;
+            }
+            return true;
+        }
+
+    public static void main(String[] args) throws Exception {
+        Config a = Config.get();
+        Config b = Config.get();
+        check("sequential_one_instance", a == b && Config.creations() == 1,
+            "gọi 2 lần phải cùng 1 instance, creations=" + Config.creations());
+
+        int threads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CyclicBarrier barrier = new CyclicBarrier(threads);
+        Config[] results = new Config[threads];
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            final int idx = i;
+            futures.add(pool.submit(() -> {
+                barrier.await();
+                results[idx] = Config.get();
+                return null;
+            }));
+        }
+        for (Future<?> f : futures) f.get(5, TimeUnit.SECONDS);
+        pool.shutdown();
+        pool.awaitTermination(5, TimeUnit.SECONDS);
+
+        boolean same = true;
+        for (Config c : results) if (c != a) same = false;
+        check("concurrent_one_instance", same && Config.creations() == 1,
+            "mọi luồng phải cùng 1 instance, creations=" + Config.creations());
+
+        check("volatile_or_holder", safeSingleton(),
+            "field instance phải volatile, hoặc dùng holder idiom/enum (hiện không có cơ chế publish an toàn)");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class Config {
+    private static int creations;
+    private final String endpoint;
+    private final String token;
+
+    private Config(String endpoint, String token) {
+        this.endpoint = endpoint;
+        this.token = token;
+        creations++;
+    }
+
+    static Config get() { return Holder.INSTANCE; }
+
+    private static class Holder {
+        private static final Config INSTANCE = new Config("https://partner.example.com", "tok_test");
+    }
+
+    static int creations() { return creations; }
+    String endpoint() { return endpoint; }
+    String token() { return token; }
+}`,
+  "hints": [
+    "Đọc startup.log: có 2 dòng creating instance và counter=2, cùng lúc với NPE ở Config.endpoint.length().",
+    "Đọc thread-dump.txt: không phải deadlock; hai luồng cùng gọi Config.get và thấy instance non-null nhưng endpoint null.",
+    "Giải thích new Config() gồm cấp phát, constructor, gán tham chiếu; thiếu volatile cho phép JIT/CPU xếp lại và luồng đọc thấy tham chiếu sớm.",
+    "Sửa bằng holder idiom (static nested class với static final INSTANCE) hoặc enum; nếu giữ DCL thì thêm volatile. Chạy lại test: cả 3 case phải pass."
+  ],
+  "rootCause": `**Tóm tắt:** DCL thiếu volatile: {{new Config()}} gồm cấp phát, chạy constructor và gán tham chiếu; JIT/CPU có thể đưa lần gán tham chiếu lên trước constructor, luồng khác thấy instance non-null nhưng object chưa khởi tạo đầy đủ. {{synchronized}} chỉ bảo vệ vùng trong khóa; luồng đọc nhanh ngoài khóa không có happens-before với lần ghi, nên không được tin object đã hoàn thiện.
+
+### Nguyên nhân gốc
+{{new Config()}} gồm ba việc: cấp phát bộ nhớ (field mặc định null), chạy constructor gán endpoint/token, rồi gán tham chiếu vào static {{instance}}. JMM cho phép JIT/CPU xếp lại các ghi trong phạm vi an toàn cho thread hiện tại; thread A có thể thấy tham chiếu đã ghi nhưng endpoint/token chưa gán. Thread B vào nhanh, đọc {{instance != null}} ngoài khóa, bỏ qua synchronized và trả về object "nửa xây"; khi gọi endpoint() thì NPE hoặc giá trị cũ.
+
+{{volatile}} trên instance tạo quan hệ happens-before: lần gán volatile nằm sau constructor trong thứ tự chương trình, và lần đọc volatile thấy mọi ghi trước đó; hoặc dùng holder idiom/enum để JVM lo khởi tạo class đúng một lần và publish an toàn. Nếu chỉ thiếu volatile nhưng vẫn có kiểm tra thứ hai trong khóa, luồng vào khóa vẫn thấy ghi qua monitor; bug lộ ở đường nhanh (không khóa) và trên CPU/JIT yếu, nên khó tái hiện. Counter = 2 trong artifact cho thấy có trường hợp hai luồng tạo instance, không chỉ NPE.
+
+### Dẫn chứng trong artifact
+startup.log có dòng creating instance cho executor-7 và executor-8 cách nhau 1ms, sau đó NPE tại Config.endpoint.length() và counter=2. thread-dump.txt cho thấy cả hai luồng trong Config.get, không bị block trên cùng monitor; dòng cuối nêu instance non-null nhưng endpoint null. Đây là dấu hiệu publish không an toàn, không phải deadlock.
+
+### Vì sao bug này khó tái hiện
+Lỗi nằm ở mô hình bộ nhớ, không phải logic: trên nhiều CPU/JDK và một lần chạy, đường nhanh vẫn đọc đúng giá trị, nên test đơn luồng pass. Nó lộ khi hai luồng cùng vào vùng lazy và JIT/CPU xếp lại ghi, thường trên ARM hoặc khi JIT đã tối ưu. Vì vậy test phải có cả stress đa luồng và kiểm tra cấu trúc publish (volatile/holder), không chỉ chờ lỗi ngẫu nhiên.
+
+### Cách sửa
+- Phương án khuyên dùng: holder idiom. Đặt instance trong class static lồng riêng, ví dụ private static class Holder { private static final Config INSTANCE = new Config(...); } và get() trả Holder.INSTANCE. JVM chỉ khởi tạo Holder khi lần get đầu tiên đọc INSTANCE, nên vẫn lazy; class initialization lock của JVM đảm bảo một lần và publish an toàn cho mọi thread.
+- Phương án enum: enum Config { INSTANCE; ... } — đơn giản, chống reflection/serialization, nhưng không cho phép constructor/field phức tạp tuỳ thiết kế và không lazy theo câu chuyện nghiệp vụ (khởi tạo khi class được dùng).
+- Nếu giữ DCL: private static volatile Config instance; đọc vào local, kiểm tra null ngoài khóa, rồi synchronized (Config.class) kiểm tra lại và gán. Bỏ quên volatile là bug chính; volatile không làm ++ nguyên tử, nhưng ở đây chỉ cần publish một tham chiếu.
+- Giữ counter instance để test; với holder idiom counter tăng khi Holder khởi tạo (lần get đầu), với volatile DCL tăng mỗi lần new nhưng thực tế chỉ một lần. Test chấp nhận cả hai dạng đúng, không hard-code cấu trúc.
+
+### Vì sao sửa đúng
+Holder idiom tận dụng class initialization lock: JVM đảm bảo static initializer của Holder chạy đúng một lần, và kết quả được publish an toàn (happens-before) cho mọi thread đọc sau đó. Nhờ đó get() không cần synchronized trên đường nóng và không cần volatile. Enum dùng cơ chế tương tự của JVM cho enum constants, đồng thời chặn reflection/serialization tạo bản sao. DCL có volatile giữ được thiết kế cũ: volatile đọc/ghi tạo quan hệ happens-before, và thứ tự program trong cùng thread đảm bảo constructor xong trước khi gán tham chiếu volatile; luồng đọc volatile thấy instance non-null thì thấy toàn bộ object đã khởi tạo.
+
+### Trên production
+- Chọn một công cụ quản lý bean thay vì tự viết singleton nếu đã có Spring/DI: khai báo bean singleton đúng scope và để container lo lifecycle; cấm DCL thủ công trong code mới.
+- Nếu buộc tự viết, chuẩn hóa holder idiom hoặc enum trong style guide; grep review bắt buộc volatile khi thấy pattern instance null check + synchronized.
+- Không khởi tạo nặng (I/O, load config từ mạng) trong static initializer/holder: lỗi một lần là ExceptionInInitializerError rồi NoClassDefFoundError, app fail sớm. Tách load ra lazy theo nhu cầu hoặc dùng bean với retry.
+- Theo dõi counter instance và số lần tạo; alert nếu > 1 trên cùng app, và log khi có nhiều classloader nạp Config (app server có thể tạo 2 singleton nếu class bị nạp 2 lần).
+
+### Phòng ngừa
+- Test đa luồng với CyclicBarrier/ExecutorService, đếm instance và kiểm tra cùng tham chiếu; kèm test cấu trúc "volatile hoặc holder/enum" để bắt lỗi khi ai đó gỡ volatile.
+- Tránh static mutable field dùng làm cache không có đồng bộ; nếu cần cache, dùng ConcurrentHashMap/Caffeine hoặc khóa đúng.
+- Ghi rõ trong tài liệu: DCL chỉ đúng khi field volatile, và chỉ dùng cho lazy singleton đơn giản; ưu tiên framework/DI.
+
+> Senior tip: bug "object nửa xây" hiếm khi tái hiện trên x86/CI nên dễ bị coi là flaky; hãy chạy stress đa luồng nhiều lần, kiểm tra counter và dùng structural test cho volatile/holder, đồng thời chuẩn hóa DI thay vì tự viết singleton.`,
+  "fix": `**Tóm tắt:** Bỏ DCL thủ công và dùng holder idiom (class tĩnh lồng với static final INSTANCE) hoặc enum singleton; nếu giữ DCL thì khai báo private static volatile Config instance. Cả hai đều đảm bảo một instance và publish an toàn, đồng thời vẫn lazy (holder chỉ khởi tạo khi get được gọi).
+
+### Cách sửa
+- Phương án khuyên dùng: holder idiom. Đặt instance trong class static lồng riêng, ví dụ private static class Holder { private static final Config INSTANCE = new Config(...); } và get() trả Holder.INSTANCE. JVM chỉ khởi tạo Holder khi lần get đầu tiên đọc INSTANCE, nên vẫn lazy; class initialization lock của JVM đảm bảo một lần và publish an toàn cho mọi thread.
+- Phương án enum: enum Config { INSTANCE; ... } — đơn giản, chống reflection/serialization, nhưng không cho phép constructor/field phức tạp tuỳ thiết kế và không lazy theo câu chuyện nghiệp vụ (khởi tạo khi class được dùng).
+- Nếu giữ DCL: private static volatile Config instance; đọc vào local, kiểm tra null ngoài khóa, rồi synchronized (Config.class) kiểm tra lại và gán. Bỏ quên volatile là bug chính; volatile không làm ++ nguyên tử, nhưng ở đây chỉ cần publish một tham chiếu.
+- Giữ counter instance để test; với holder idiom counter tăng khi Holder khởi tạo (lần get đầu), với volatile DCL tăng mỗi lần new nhưng thực tế chỉ một lần. Test chấp nhận cả hai dạng đúng, không hard-code cấu trúc.
+
+### Vì sao sửa đúng
+Holder idiom tận dụng class initialization lock: JVM đảm bảo static initializer của Holder chạy đúng một lần, và kết quả được publish an toàn (happens-before) cho mọi thread đọc sau đó. Nhờ đó get() không cần synchronized trên đường nóng và không cần volatile. Enum dùng cơ chế tương tự của JVM cho enum constants, đồng thời chặn reflection/serialization tạo bản sao. DCL có volatile giữ được thiết kế cũ: volatile đọc/ghi tạo quan hệ happens-before, và thứ tự program trong cùng thread đảm bảo constructor xong trước khi gán tham chiếu volatile; luồng đọc volatile thấy instance non-null thì thấy toàn bộ object đã khởi tạo.
+
+### Trên production
+- Chọn một công cụ quản lý bean thay vì tự viết singleton nếu đã có Spring/DI: khai báo bean singleton đúng scope và để container lo lifecycle; cấm DCL thủ công trong code mới.
+- Nếu buộc tự viết, chuẩn hóa holder idiom hoặc enum trong style guide; grep review bắt buộc volatile khi thấy pattern instance null check + synchronized.
+- Không khởi tạo nặng (I/O, load config từ mạng) trong static initializer/holder: lỗi một lần là ExceptionInInitializerError rồi NoClassDefFoundError, app fail sớm. Tách load ra lazy theo nhu cầu hoặc dùng bean với retry.
+- Theo dõi counter instance và số lần tạo; alert nếu > 1 trên cùng app, và log khi có nhiều classloader nạp Config (app server có thể tạo 2 singleton nếu class bị nạp 2 lần).
+
+### Phòng ngừa
+- Test đa luồng với CyclicBarrier/ExecutorService, đếm instance và kiểm tra cùng tham chiếu; kèm test cấu trúc "volatile hoặc holder/enum" để bắt lỗi khi ai đó gỡ volatile.
+- Tránh static mutable field dùng làm cache không có đồng bộ; nếu cần cache, dùng ConcurrentHashMap/Caffeine hoặc khóa đúng.
+- Ghi rõ trong tài liệu: DCL chỉ đúng khi field volatile, và chỉ dùng cho lazy singleton đơn giản; ưu tiên framework/DI.
+
+> Senior tip: bug "object nửa xây" hiếm khi tái hiện trên x86/CI nên dễ bị coi là flaky; hãy chạy stress đa luồng nhiều lần, kiểm tra counter và dùng structural test cho volatile/holder, đồng thời chuẩn hóa DI thay vì tự viết singleton.`,
+  "related": ["concurrency-010", "modern-068"],
+  "tags": ["singleton", "double-checked locking", "volatile", "JMM", "holder idiom", "bug"]
 }
 );

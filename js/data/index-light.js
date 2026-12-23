@@ -5305,6 +5305,8 @@ window.DATA_INDEX = {
     ["bug-008","Gọi đối tác không có timeout làm thread kẹt","senior",["concurrency","jvm"]],
     ["bug-009","Cache key thiếu tier nên khách thường thấy giá VIP","senior",["spring"]],
     ["bug-010","Tran so int khi cong tien theo dong","senior",["core"]],
+    ["bug-011","Sai múi giờ khi tính hạn chót cuối ngày: khách bị đánh dấu sai trễ hạn 7 giờ","senior",["core","modern"]],
+    ["bug-012","Double-checked locking thiếu volatile: instance nửa xây và tạo 2 singleton","senior",["concurrency","modern"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},
