@@ -4203,6 +4203,8 @@ window.DATA_INDEX = {
     {"id":"lesson-concurrency-042","track":"concurrency","order":42,"title":"Structured concurrency trên Java 17: truyền ngữ cảnh (traceId) cho task con — \"structured\" nghĩa là mọi con thuộc về cha, kể cả ngữ cảnh","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-043","track":"concurrency","order":43,"title":"Bulkhead hai tầng: trần chung 20 request song song + hạn mức riêng từng client, và thứ tự acquire quyết định có bỏ đói hay không","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-concurrency-044","track":"concurrency","order":44,"title":"Structured concurrency lồng nhau (nested scopes): cha tạo con, con tạo cháu, một lỗi ở bất kỳ tầng nào phải unwind cả cây — mô phỏng trên Java 17 bằng pool riêng mỗi scope","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-concurrency-045","track":"concurrency","order":45,"title":"ReentrantLock + Condition: producer-consumer bằng await/signal, không dùng BlockingQueue","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-concurrency-046","track":"concurrency","order":46,"title":"ReentrantReadWriteLock: khóa đọc-ghi cho workload đọc nhiều, và khi KHÔNG nên dùng","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-spring-001","track":"spring","order":1,"title":"IoC và DI: container quản lý object","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-spring-002","track":"spring","order":2,"title":"AOP và proxy: lời gọi nội bộ bỏ qua advice","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-spring-003","track":"spring","order":3,"title":"@Transactional: propagation và rollback","level":"senior","minutes":35,"ex":1},

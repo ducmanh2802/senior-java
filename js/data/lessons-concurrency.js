@@ -12108,5 +12108,482 @@ Lỗi hay gặp:
     ],
     related: ['concurrency-005', 'concurrency-014', 'concurrency-031', 'concurrency-039'],
     tags: ['structured concurrency', 'nested scopes', 'ExecutorService', 'Future timeout', 'cancel', 'pool starvation', 'Java 17'],
+  },
+  {
+    id: 'lesson-concurrency-045',
+    track: 'concurrency',
+    order: 45,
+    title: 'ReentrantLock + Condition: producer-consumer bằng await/signal, không dùng BlockingQueue',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Hiểu ReentrantLock.newCondition() tạo nhiều hàng chờ riêng biệt (notFull, notEmpty) khác Object.wait/notify chỉ một wait set',
+      'Viết bounded buffer dùng ReentrantLock + 2 Condition, signal/signalAll đúng, luôn chờ trong while (tránh spurious wakeup)',
+      'Biết signal() không chuyển lock, chỉ đánh thức; thread vừa đánh thức vẫn phải tranh lock lại',
+      'Tránh bẫy: gọi signal ngoài lock, dùng if thay while, quên unlock trong finally',
+    ],
+    body: `### Tóm tắt
+ReentrantLock là khoá dùng trên AQS, khác synchronized ở chỗ cho phép tạo nhiều Condition riêng biệt bằng {{lock.newCondition()}}. Mỗi Condition là một hàng chờ độc lập: producer chờ notFull khi buffer đầy, consumer chờ notEmpty khi buffer rỗng. Khi có chỗ trống, signal() notFull đánh thức đúng producer thay vì đánh thức nhầm consumer như notify() có thể làm với một wait set chung. Đây là cách triển khai nền tảng của ArrayBlockingQueue, và hiểu nó giúp bạn trả lời câu phỏng vấn "Condition khác wait/notify ra sao?" một cách sâu sắc.
+
+### Vì sao không chỉ dùng wait/notify
+{{Object.wait()}} và {{Object.notify()}} gắn với monitor của một object, chỉ gọi được khi đang giữ {{synchronized}} trên object đó, và mỗi monitor chỉ có **một** wait set. Nếu buffer dùng notify() mà vừa có producer vừa có consumer đang chờ, notify() có thể đánh thức nhầm một producer khác thay vì consumer; thread bị đánh thức nhầm lại đi ngủ, tín hiệu bị "mất", và hệ thống có thể treo. Cách an toàn với synchronized là {{notifyAll()}} nhưng đánh thức thừa. Condition tách hàng chờ riêng nên {{signal()}} là đủ: signal() notFull chỉ đánh thức producer, signal() notEmpty chỉ đánh thức consumer.
+
+### Bounded buffer bằng ReentrantLock + 2 Condition
+~~~java
+class BoundedBuffer {
+    private final Object[] items;
+    private final int capacity;
+    private final Lock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+    private int putIndex = 0, takeIndex = 0, count = 0;
+
+    BoundedBuffer(int capacity) {
+        this.capacity = capacity;
+        this.items = new Object[capacity];
+    }
+
+    void put(Object x) throws InterruptedException {
+        lock.lock();
+        try {
+            while (count == capacity) notFull.await();   // luôn while, không if
+            items[putIndex] = x;
+            putIndex = (putIndex + 1) % capacity;
+            count++;
+            notEmpty.signal();   // đánh thức consumer đang chờ lấy
+        } finally {
+            lock.unlock();       // luôn nhả trong finally
+        }
+    }
+
+    Object take() throws InterruptedException {
+        lock.lock();
+        try {
+            while (count == 0) notEmpty.await();         // luôn while, không if
+            Object x = items[takeIndex];
+            takeIndex = (takeIndex + 1) % capacity;
+            count--;
+            notFull.signal();    // đánh thức producer đang chờ đè
+            return x;
+        } finally {
+            lock.unlock();
+        }
+    }
+}
+~~~
+
+### signal() không chuyển lock
+signal() (hoặc signalAll()) **không** chuyển khoá cho thread được đánh thức. Nó chỉ chuyển node từ condition queue về sync queue, thread vừa đánh thức vẫn phải tranh CAS state để giành khoá. Nếu thread đang gọi signal giữ khoá dài lâu, thread được đánh thức vẫn phải chờ. Do đó đoạn giữ khoá nên ngắn, và không nên gọi I/O hay DB bên trong lock.
+
+### Luôn chờ trong while, không if
+Thread thức dậy từ await() có thể do spurious wakeup (đặc tả cho phép), notifyAll đánh thức nhiều thread, hoặc thread khác chen vào lấy mất trạng thái trước khi bạn giành lại lock. Vì vậy phải kiểm tra điều kiện trong {{while}}, không dùng {{if}}. Dùng {{if}} thì thread có thể tiếp tục chạy khi điều kiện chưa đúng (ví dụ buffer vẫn rỗng sau khi thức dậy) và gọi take() trên buffer rỗng → lỗi.
+
+### Lỗi production hay gặp
+- Gọi signal() **ngoài lock**: IllegalMonitorStateException. Phải gọi signal() trong vùng giữ lock.
+- Dùng {{if}} thay vì {{while}}: spurious wakeup làm thread thức dậy sai điều kiện, tiếp tục chạy gây lỗi.
+- Quên {{unlock()}} trong {{finally}}: khoá không nhả, các thread khác chờ mãi, thread pool cạn.
+- Gọi I/O (HTTP, DB, ghi file) bên trong lock: giữ khoá lâu làm mọi thread xếp hàng, throughput tụt.
+
+### Ví dụ đời thực
+Hệ thống ingest log: producer thread đẩy log vào bounded buffer 10.000 entry, consumer thread flush sang Elasticsearch. Ban đầu dùng {{if (queue.isEmpty()) notEmpty.await()}} thay vì {{while}}. Dưới tải bình thường chạy ổn định hai tuần. Một ngày Elasticsearch chậm 3 lần, consumer flush chậm hơn, buffer đầy, producer chờ notFull. Consumer lấy một entry rồi flush 250 ms, khi lấy entry thứ hai buffer đã rỗng, consumer await() notEmpty. Producer signal notFull, push một entry, signal notEmpty; nhưng consumer khác giành lại lock trước và lấy entry vừa push. Consumer đầu thức dậy, dùng {{if}} nên không kiểm tra lại, gọi remove trên buffer rỗng → NoSuchElementException, consumer thread chết, producer chờ mãi notFull. Sửa: đổi {{if}} thành {{while}} và bắt exception trong vòng lặp consumer. Kết quả: không còn crash, p99 ingest 5 ms, p99 flush 280 ms.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "Condition khác wait/notify thế nào?", "vì sao chờ trong while không if?", "signal() có chuyển khoá không?". Trả lời ăn điểm: Condition từ Lock.newCondition() cho nhiều hàng chờ riêng trên cùng một lock, wait/notify chỉ một wait set cho một monitor; luôn while vì spurious wakeup; signal() không chuyển khoá, chỉ đánh thức và thread đó vẫn phải tranh khoá lại. Thực tế hãy dùng BlockingQueue thay vì tự viết trừ khi cần kiểm soát chi tiết.
+
+`,
+    exercises: [
+      {
+        title: 'BoundedBuffer bằng ReentrantLock + 2 Condition',
+        prompt: `Viết class {{BoundedBuffer}} theo mô hình producer-consumer:
+
+- Constructor {{BoundedBuffer(int capacity)}}: mảng Object[], {{ReentrantLock}}, hai Condition {{notFull}} và {{notEmpty}}.
+- {{void put(Object x) throws InterruptedException}}: nếu đầy thì {{notFull.await()}} trong while; đặt phần tử vào, tăng count, gọi {{notEmpty.signal()}}. Luôn {{unlock()}} trong finally.
+- {{Object take() throws InterruptedException}}: nếu rỗng thì {{notEmpty.await()}} trong while; lấy phần tử, giảm count, gọi {{notFull.signal()}}. Luôn {{unlock()}} trong finally.
+- {{int size()}}: trả số phần tử hiện có (dùng lock để đọc nhất quán).
+
+Ràng buộc: không dùng BlockingQueue, ArrayBlockingQueue, hoặc synchronized. Chỉ dùng ReentrantLock + Condition.`,
+        starter: `import java.util.concurrent.locks.*;
+
+class BoundedBuffer {
+    private final Object[] items;
+    private final int capacity;
+    private final Lock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+    private int putIndex = 0, takeIndex = 0, count = 0;
+
+    BoundedBuffer(int capacity) {
+        this.capacity = capacity;
+        this.items = new Object[capacity];
+    }
+
+    void put(Object x) throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Object take() throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `import java.util.concurrent.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) throws Exception {
+        BoundedBuffer b = new BoundedBuffer(3);
+        check("put 3 rồi take 3 giữ thứ tự", () -> {
+            b.put("A"); b.put("B"); b.put("C");
+            if (!"A".equals(b.take())) throw new AssertionError("sai A");
+            if (!"B".equals(b.take())) throw new AssertionError("sai B");
+            if (!"C".equals(b.take())) throw new AssertionError("sai C");
+        });
+        check("size chính xác sau put/take", () -> {
+            BoundedBuffer b2 = new BoundedBuffer(3);
+            b2.put("X"); b2.put("Y");
+            if (b2.size() != 2) throw new AssertionError("size=" + b2.size());
+            b2.take();
+            if (b2.size() != 1) throw new AssertionError("size=" + b2.size());
+            b2.take();
+            if (b2.size() != 0) throw new AssertionError("size=" + b2.size());
+        });
+        check("take chờ khi rỗng (không trả null ngay)", () -> {
+            BoundedBuffer b3 = new BoundedBuffer(2);
+            final Object[] result = { null };
+            final Throwable[] error = { null };
+            Thread t = new Thread(() -> {
+                try { result[0] = b3.take(); }
+                catch (Throwable e) { error[0] = e; }
+            });
+            t.setDaemon(true); t.start();
+            Thread.sleep(300);
+            if (result[0] != null) throw new AssertionError("take không nên trả ngay khi rỗng");
+            b3.put("Z");
+            t.join(5000);
+            if (!"Z".equals(result[0])) throw new AssertionError("kết quả=" + result[0]);
+            if (error[0] != null) throw new AssertionError("lỗi=" + error[0]);
+        });
+        check("put chờ khi đầy", () -> {
+            BoundedBuffer b4 = new BoundedBuffer(1);
+            b4.put("full");
+            final boolean[] putBlocked = { false };
+            Thread t = new Thread(() -> {
+                try { b4.put("overflow"); putBlocked[0] = true; }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            t.setDaemon(true); t.start();
+            Thread.sleep(300);
+            if (putBlocked[0]) throw new AssertionError("put không nên hoàn thành khi đầy");
+            b4.take();
+            t.join(5000);
+            if (!putBlocked[0]) throw new AssertionError("put nên hoàn thành sau khi có chỗ");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.concurrent.locks.*;
+
+class BoundedBuffer {
+    private final Object[] items;
+    private final int capacity;
+    private final Lock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+    private int putIndex = 0, takeIndex = 0, count = 0;
+
+    BoundedBuffer(int capacity) {
+        this.capacity = capacity;
+        this.items = new Object[capacity];
+    }
+
+    void put(Object x) throws InterruptedException {
+        lock.lock();
+        try {
+            while (count == capacity) notFull.await();
+            items[putIndex] = x;
+            putIndex = (putIndex + 1) % capacity;
+            count++;
+            notEmpty.signal();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    Object take() throws InterruptedException {
+        lock.lock();
+        try {
+            while (count == 0) notEmpty.await();
+            Object x = items[takeIndex];
+            takeIndex = (takeIndex + 1) % capacity;
+            count--;
+            notFull.signal();
+            return x;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    int size() {
+        lock.lock();
+        try {
+            return count;
+        } finally {
+            lock.unlock();
+        }
+    }
+}`,
+        hints: [
+          'put: while (count == capacity) notFull.await(); rồi ghi phần tử, count++, notEmpty.signal().',
+          'take: while (count == 0) notEmpty.await(); rồi đọc phần tử, count--, notFull.signal().',
+          'Luôn unlock() trong finally của khối đã lock() thành công.',
+          'size() cũng phải lock để đọc count nhất quán.',
+        ],
+        explain: `Lời giải dùng ReentrantLock + hai Condition: notFull cho producer chờ khi đầy, notEmpty cho consumer chờ khi rỗng. signal() đánh thức đúng loại thread đang chờ. size() lock để đọc count nhất quán. Test "take chờ khi rỗng" dùng thread riêng: take() chặn trên notEmpty.await() mà không trả null ngay; sau khi put(), take() phải trả giá trị. Test "put chờ khi đầy" chứng minh backpressure: put() thứ hai chặn khi buffer capacity 1 đã đầy, chỉ tiếp tục sau khi take().`,
+      },
+    ],
+    check: [
+      {
+        q: 'Condition khác Object.wait/notify ở điểm nào?',
+        options: ['Không khác', 'Condition từ Lock.newCondition() cho nhiều hàng chờ riêng trên cùng một lock; wait/notify chỉ một wait set cho một monitor', 'Condition chỉ dùng với synchronized', 'wait/notify nhanh hơn Condition'],
+        answer: 1,
+        explain: 'Một ReentrantLock có thể tạo nhiều Condition (notFull, notEmpty), signal() đánh thức đúng loại thread. wait/notify dùng chung một wait set nên notify() có thể đánh thức nhầm thread sai loại, phải dùng notifyAll().',
+      },
+      {
+        q: 'Vì sao luôn chờ Condition trong {{while}}, không dùng {{if}}?',
+        options: ['if chạy nhanh hơn', 'Thread thức dậy có thể do spurious wakeup, notifyAll đánh thức nhiều thread, hoặc thread khác chen vào trước; while kiểm tra lại điều kiện', 'if không được phép trong Java', 'while tiết kiệm bộ nhớ'],
+        answer: 1,
+        explain: 'Spurious wakeup là đặc tả cho phép thread thức dậy mà không có signal. notifyAll đánh thức tất cả thread chờ, chỉ một thread giành được lock, các thread khác thức dậy lại thấy điều kiện chưa đúng và phải tiếp tục while. if chỉ kiểm tra một lần thì có thể tiếp tục khi điều kiện chưa thỏa mãn.',
+      },
+      {
+        q: 'signal() trên Condition làm gì với khoá?',
+        options: ['Chuyển khoá ngay cho thread được đánh thức', 'Không chuyển khoá, chỉ đánh thức; thread đó vẫn phải tranh khoá lại', 'Tự động nhả khoá của caller', 'Không làm gì cả'],
+        answer: 1,
+        explain: 'signal() chuyển node từ condition queue về sync queue, không trao khoá. Thread được đánh thức thức dậy nhưng vẫn phải tranh CAS state để giành khoá, nên nếu caller giữ khoá lâu thì thread được đánh thức vẫn chờ.',
+      },
+    ],
+    related: ['concurrency-002', 'concurrency-014'],
+    tags: ['ReentrantLock', 'Condition', 'await', 'signal', 'bounded buffer', 'producer-consumer'],
+  },
+  {
+    id: 'lesson-concurrency-046',
+    track: 'concurrency',
+    order: 46,
+    title: 'ReentrantReadWriteLock: khóa đọc-ghi cho workload đọc nhiều, và khi KHÔNG nên dùng',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Hiểu ReadWriteLock: read lock chia sẻ (nhiều reader cùng vào), write lock độc quyền (một writer, không ai khác vào)',
+      'Viết cache read-heavy dùng ReentrantReadWriteLock, copy snapshot trước khi nhả lock để tránh ôm lock khi làm I/O',
+      'Biết read-heavy chỉ có lợi khi tỷ lệ đọc/ghi lớn và đoạn đọc đủ dài; readLock ngắn hơn synchronized thì chi phí quản lý lock hơn lợi ích',
+      'Tránh bẫy: làm I/O bên trong readLock, nâng cấp read lên write (deadlock), writer đói khi reader liên tục',
+    ],
+    body: `### Tóm tắt
+ReentrantReadWriteLock (RRWL) chia khoá thành hai loại: read lock cho phép nhiều thread đọc cùng lúc, write lock cho phép một thread ghi và chặn mọi reader khác. Khi workload đọc áp đảo (ví dụ tra cứu cấu hình, lookup route), RRWL cho throughput cao hơn synchronized vì nhiều reader không chặn nhau. Nhưng RRWL không phải là giải pháp cho mọi thứ: chi phí quản lý read lock cao hơn synchronized khi đoạn đọc ngắn, và nếu làm I/O bên trong readLock thì writer bị chặn lâu và có thể bị bỏ đói, cả service đứng.
+
+### Read lock và write lock hoạt động như thế nào
+Read lock là shared lock: nhiều thread cùng giữ read lock được. Write lock là exclusive lock: chỉ một thread giữ, và khi có writer thì không ai giữ read lock được. Cấu trúc bên dưới là AQS: một int state chia thành 16 bit phần write (cao) và 16 bit phần read (thấp), cộng firstReader/firstReaderHoldCount, cachedHoldCounter và threadLocalHoldLock để tránh mọi reader CAS cùng một biến.
+
+~~~java
+class ConfigCache {
+    private final Map<String, String> map = new HashMap<>();
+    private final ReentrantReadWriteLock rw = new ReentrantReadWriteLock();
+    private final Lock readLock = rw.readLock();
+    private final Lock writeLock = rw.writeLock();
+
+    String get(String key) {
+        readLock.lock();
+        try {
+            return map.get(key);   // nhiều reader cùng vào được
+        } finally {
+            readLock.unlock();
+        }
+    }
+
+    void put(String key, String value) {
+        writeLock.lock();
+        try {
+            map.put(key, value);   // chỉ một writer, chặn mọi reader
+        } finally {
+            writeLock.unlock();
+        }
+    }
+}
+~~~
+
+### Khi RRWL có lợi, khi không
+RRWL đáng dùng khi tỷ lệ đọc/ghi rất lệch (trên 10:1) **và** đoạn critical section đủ dài. Nếu đoạn đọc chỉ vài nano giây (ví dụ đọc một trường int), chi phí quản lý read lock (CAS trên hold counter, firstReader) còn lớn hơn lợi ích cho nhiều reader song song; synchronized hoặc thậm chí AtomicReference trỏ object bất biến sẽ nhanh hơn. Đo bằng JMH trên tải thật trước khi quyết định.
+
+### Bẫy production hay gặp
+- **Làm I/O bên trong readLock**: một reader gọi readLock().lock() rồi ghi socket mất 20 giây → writer phải chờ mọi reader nhả, và ở chế độ non-fair mặc định reader mới thường chen ngang (barging) trước writer đang chờ, nên writer có thể bị bỏ đói và cả service đứng. Sửa: chỉ giữ lock để đọc snapshot (vài micro giây), nhả lock, rồi mới làm I/O.
+- **Nâng cấp read lên write**: RRWL không cho vừa giữ read lock vừa xin write lock trên cùng thread → deadlock tức thì. Phải nhả read rồi xin lại write, và chấp nhận dữ liệu có thể đã đổi giữa hai thao tác.
+- **Writer đói khi reader liên tục**: ở chế độ non-fair, reader mới có thể chen ngang trước writer đang chờ. RRWL có cơ chế giảm điều này (reader mới nhường khi writer đứng đầu hàng đợi) nhưng không đảm bảo tuyệt đối. Nếu cần chống đói writer, dùng fair mode hoặc thiết kế lại để ghi hiếm.
+
+### Ví dụ đời thực
+Service định tuyến giữ bảng mapping 50.000 route trong HashMap, cấu hình reload mỗi 5 phút bởi thread nền. Route lookup xảy ra 200.000 lần/giây (read-heavy), reload 1 lần/5 phút (write hiếm). Lúc đầu dùng RRWL bảo vệ map: p99 lookup 1.2 ms, CPU 22%. Thử đổi sang StampedLock optimistic read: p99 giảm xuống 0.6 ms, CPU 18%. Tuy nhiên một ngày reload gặp lỗi DB tạm thời, writer retry 3 lần trong 200 ms, trong lúc đó 40.000 lookup optimistic read validate fail và rơi về readLock, làm contention tăng, p99 nhảy 8 ms. Team quay lại bản copy-on-write: reload tạo ImmutableRouteTable mới (bất biến), volatile gán reference mới — p99 0.5 ms, CPU 15%, code đơn giản hơn, không bao giờ validate fail. Bài học: StampedLock thắng ở micro-benchmark nhưng rủi ro khi writer bất ngờ kéo dài; snapshot bất biến cho cùng lợi ích "đọc zero-lock" mà an toàn hơn.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "ReadWriteLock khác synchronized ở đâu?", "vì sao làm I/O bên trong readLock là lỗi?", "nâng cấp read lên write có được không?". Trả lời ăn điểm: read lock chia sẻ, write lock độc quyền; chỉ đọc nhiều ghi ít và đoạn đọc đủ dài mới có lợi; I/O phải nằm ngoài lock; không nâng cấp read lên write (deadlock); nếu data gần như bất biến, snapshot bất biến + volatile đơn giản và an toàn hơn RRWL.
+
+`,
+    exercises: [
+      {
+        title: 'Cache read-heavy bằng ReentrantReadWriteLock, copy snapshot trước khi nhả lock',
+        prompt: `Viết class {{ReadWriteCache}} lưu cặp key-value:
+
+- Constructor {{ReadWriteCache()}}: tạo HashMap bên trong, {{ReentrantReadWriteLock}}, readLock và writeLock.
+- {{String get(String key)}}: lấy read lock, đọc map, trả giá trị (hoặc null nếu không có). Luôn nhả read lock trong finally.
+- {{void put(String key, String value)}}: lấy write lock, ghi map, nhả write lock trong finally.
+- {{Map<String, String> snapshot()}}: lấy read lock, copy toàn bộ map sang HashMap mới, nhả read lock, trả bản sao. Bản sao này dùng để làm I/O bên ngoài lock mà không làm chặn writer.
+
+Ràng buộc: chỉ dùng ReentrantReadWriteLock, không dùng synchronized, không dùng ConcurrentHashMap.`,
+        starter: `import java.util.*;
+import java.util.concurrent.locks.*;
+
+class ReadWriteCache {
+    private final Map<String, String> map = new HashMap<>();
+    private final ReentrantReadWriteLock rw = new ReentrantReadWriteLock();
+    private final Lock readLock = rw.readLock();
+    private final Lock writeLock = rw.writeLock();
+
+    String get(String key) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void put(String key, String value) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Map<String, String> snapshot() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    interface CheckBody { void run() throws Exception; }
+    static void check(String name, CheckBody r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) throws Exception {
+        ReadWriteCache c = new ReadWriteCache();
+        check("get key chưa có trả null", () -> {
+            if (c.get("missing") != null) throw new AssertionError("phải null");
+        });
+        check("put rồi get trả đúng giá trị", () -> {
+            c.put("a", "1");
+            if (!"1".equals(c.get("a"))) throw new AssertionError("sai giá trị");
+        });
+        check("nhiều thread get song song không chặn nhau", () -> {
+            c.put("k", "v");
+            final AtomicInteger okCount = new AtomicInteger();
+            ExecutorService pool = Executors.newFixedThreadPool(8);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> fs = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                fs.add(pool.submit(() -> {
+                    try { start.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                    for (int j = 0; j < 1000; j++) {
+                        if (!"v".equals(c.get("k"))) throw new AssertionError("sai giá trị");
+                    }
+                    okCount.incrementAndGet();
+                }));
+            }
+            start.countDown();
+            pool.shutdown();
+            if (!pool.awaitTermination(10, TimeUnit.SECONDS)) throw new AssertionError("timeout");
+            if (okCount.get() != 8) throw new AssertionError("okCount=" + okCount.get());
+        });
+        check("snapshot trả bản sao độc lập", () -> {
+            c.put("s1", "v1");
+            Map<String, String> snap = c.snapshot();
+            c.put("s1", "v2");
+            if (!"v1".equals(snap.get("s1"))) throw new AssertionError("snapshot sai");
+            if (!"v2".equals(c.get("s1"))) throw new AssertionError("hiện tại sai");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+import java.util.concurrent.locks.*;
+
+class ReadWriteCache {
+    private final Map<String, String> map = new HashMap<>();
+    private final ReentrantReadWriteLock rw = new ReentrantReadWriteLock();
+    private final Lock readLock = rw.readLock();
+    private final Lock writeLock = rw.writeLock();
+
+    String get(String key) {
+        readLock.lock();
+        try {
+            return map.get(key);
+        } finally {
+            readLock.unlock();
+        }
+    }
+
+    void put(String key, String value) {
+        writeLock.lock();
+        try {
+            map.put(key, value);
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    Map<String, String> snapshot() {
+        readLock.lock();
+        try {
+            return new HashMap<>(map);
+        } finally {
+            readLock.unlock();
+        }
+    }
+}`,
+        hints: [
+          'get: readLock.lock(); try { return map.get(key); } finally { readLock.unlock(); }',
+          'put: writeLock.lock(); try { map.put(key, value); } finally { writeLock.unlock(); }',
+          'snapshot: readLock.lock(); try { return new HashMap<>(map); } finally { readLock.unlock(); }',
+          'snapshot trả bản sao mới để caller có thể làm I/O bên ngoài lock.',
+        ],
+        explain: `Lời giải dùng ReentrantReadWriteLock: get dùng readLock (nhiều reader cùng vào), put dùng writeLock (độc quyền), snapshot lấy read lock rồi copy map để trả bản sao độc lập. Test "nhiều thread get song song" chạy 8 thread đọc 1000 lần mỗi thread, tất cả phải thấy giá trị đúng. Test "snapshot trả bản sao độc lập" chứng minh bản sao không bị ảnh hưởng bởi put sau đó.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Read lock và write lock của ReentrantReadWriteLock khác nhau ở điểm nào?',
+        options: ['Không khác', 'Read lock cho phép nhiều thread cùng vào (shared), write lock chỉ cho một thread và chặn mọi reader (exclusive)', 'Write lock nhanh hơn read lock', 'Read lock chỉ dùng được với synchronized'],
+        answer: 1,
+        explain: 'Read lock là shared: nhiều reader cùng đọc. Write lock là exclusive: chỉ một writer, và khi ghi thì không reader nào vào được. Đây là lý do RRWL giúp throughput cao hơn synchronized trên workload đọc áp đảo.',
+      },
+      {
+        q: 'Vì sao KHÔNG nên làm I/O (ghi socket, HTTP, DB) bên trong readLock?',
+        options: ['I/O nhanh hơn trong lock', 'Một reader ôm lock lâu chặn writer; ở non-fair reader mới chen ngang nên writer có thể bị bỏ đói, cả service đứng', 'I/O trong lock không được phép bởi Java', 'Chỉ write lock mới bị ảnh hưởng bởi I/O'],
+        answer: 1,
+        explain: 'Khi một reader giữ read lock để làm I/O chậm, writer phải chờ mọi reader nhả. Ở non-fair mặc định reader mới thường chen ngang nên writer có thể bị bỏ đói; ở fair mode reader mới cũng phải chờ. Sửa: chỉ giữ lock để đọc snapshot (vài micro giây), nhả, rồi mới làm I/O.',
+      },
+      {
+        q: 'Có nâng cấp read lock lên write lock trên cùng một thread không?',
+        options: ['Có, luôn được', 'Không: RRWL không cho vừa giữ read vừa xin write → deadlock tức thì; phải nhả read rồi xin lại write', 'Chỉ được khi dùng fair mode', 'Chỉ được khi không có reader khác'],
+        answer: 1,
+        explain: 'ReentrantReadWriteLock không hỗ trợ nâng cấp read lên write. Nếu thread giữ read lock rồi gọi writeLock().lock(), sẽ deadlock ngay. Phải nhả read lock, rồi xin write lock (chấp nhận dữ liệu có thể đã đổi).',
+      },
+    ],
+    related: ['concurrency-002'],
+    tags: ['ReentrantReadWriteLock', 'read lock', 'write lock', 'read-heavy', 'cache', 'snapshot'],
   }
 );
