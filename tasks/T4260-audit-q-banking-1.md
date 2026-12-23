@@ -4,6 +4,7 @@ Status: DONE
 Agent: (free)
 Owns: `js/data/q-banking.js`
 Audit-ids: banking-111 banking-112 banking-113 banking-114 banking-115 banking-116 banking-117 banking-118 banking-119 banking-120
+Verified: node --check OK, node scripts/build-light-index.js OK, node scripts/validate.js OK — không có lỗi, check-owned: OK
 
 ## Bối cảnh
 Nội dung do model free viết, chưa được kiểm chéo có hệ thống. Task này rà soát đúng 10 id ghi ở dòng `Audit-ids:` (mỗi id chỉ được rà một lần, không chọn id khác).
