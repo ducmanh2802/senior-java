@@ -5,18 +5,18 @@
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, Locator {{getByRole}} khác {{locator}} thường ở điểm nào?',
   options: [
-    'Locator luôn trả về phần tử đầu tiên và không tự retry',
+    'Locator chỉ trả về phần tử đầu tiên trong DOM và không tự chờ khi UI còn tải',
     'Locator là mô tả lazy, tự retry action cho đến khi điều kiện thoả hoặc timeout',
-    'Locator chỉ dùng được với CSS selector',
-    'Locator không thể được truyền cho assertion'
+    'Locator chỉ nhận CSS selector, không hỗ trợ role, text hay test-id',
+    'Locator không thể truyền vào assertion, phải dùng elementHandle'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Locator lazy + auto-retry.** Locator không query DOM ngay; nó lưu "cách tìm" và Playwright tự chờ phần tử sẵn sàng trước khi click/fill/assert.
 
 ### Vì sao các phương án còn lại sai
-- **Trả phần tử đầu tiên không retry**: đó là hành vi của {{querySelector}} một lần, không phải Locator.
-- **Chỉ CSS**: Playwright Locator hỗ trợ role, text, test-id, XPath và CSS.
-- **Không truyền assertion**: {{expect(locator)}} là cách chuẩn để assert.`
+- **Chỉ trả về phần tử đầu tiên và không tự chờ**: đó là hành vi của {{querySelector}} một lần, không phải Locator; action/assertion của Playwright tự chờ đến khi phần tử sẵn sàng.
+- **Chỉ nhận CSS selector**: Playwright Locator hỗ trợ role, text, test-id, XPath và CSS, nên cách này rất hẹp so với nhu cầu thực tế.
+- **Không truyền vào assertion**: {{expect(locator)}} là cách chuẩn để assert; Locator được thiết kế để dùng với assertion thay vì phải chuyển qua elementHandle.`
 },
 {
   id: 'qz-autotest-002',
@@ -40,18 +40,18 @@
   topic: 'autotest', level: 'mid',
   q: 'Page Object Model (POM) giúp gì nhiều nhất trong test automation?',
   options: [
-    'Tăng tốc độ chạy test bằng cách bỏ retry',
+    'Tăng tốc chạy test bằng cách bỏ toàn bộ cơ chế retry và tự động hoá',
     'Tách locator và hành động theo màn hình, giảm trùng lặp và dễ bảo trì khi UI đổi',
-    'Thay thế framework test runner',
-    'Tự động sinh test case từ UI'
+    'Thay thế hoàn toàn framework test runner như JUnit hoặc TestNG bằng POM',
+    'Tự động sinh test case và dữ liệu từ giao diện người dùng qua codegen'
   ],
   answer: 1,
   explain: `**Đáp án đúng: tách locator/hành động theo màn hình.** POM đóng gói selector và interaction trong class; khi UI đổi chỉ sửa một chỗ.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng tốc bỏ retry**: retry là cơ chế framework, POM không liên quan.
-- **Thay test runner**: POM là pattern, JUnit/TestNG vẫn chạy.
-- **Tự sinh test**: đó là codegen/recorder, không phải POM.`
+- **Tăng tốc bằng cách bỏ retry**: retry là cơ chế framework, POM không liên quan; bỏ retry thường làm test flaky hơn.
+- **Thay thế hoàn toàn test runner**: POM là pattern tổ chức code, JUnit/TestNG vẫn là engine chạy test.
+- **Tự động sinh test và dữ liệu**: đó là codegen/recorder hoặc thư viện giả lập dữ liệu, không phải POM.`
 },
 {
   id: 'qz-autotest-004',
@@ -71,36 +71,36 @@
   topic: 'autotest', level: 'mid',
   q: 'REST Assured thường được dùng để làm gì trong automation?',
   options: [
-    'Chạy browser E2E',
+    'Điều khiển trình duyệt để chạy test E2E',
     'Kiểm thử API REST với cú pháp given/when/then',
-    'Quản lý browser context',
-    'Sinh báo cáo Allure'
+    'Quản lý context và cửa sổ của trình duyệt',
+    'Tạo báo cáo test theo phong cách Allure'
   ],
   answer: 1,
   explain: `**Đáp án đúng: kiểm thử API REST.** REST Assured cung cấp DSL given().when().then() để assert status, body, header.
 
 ### Vì sao các phương án còn lại sai
-- **Browser E2E**: đó là Playwright/Selenium.
-- **Browser context**: thuộc Playwright.
-- **Allure report**: thư viện report riêng, không phải REST Assured.`
+- **Điều khiển trình duyệt để chạy test E2E**: đó là Playwright/Selenium, chúng làm việc với browser chứ không chỉ HTTP.
+- **Quản lý context và cửa sổ của trình duyệt**: thuộc Playwright, không phải REST Assured.
+- **Tạo báo cáo theo phong cách Allure**: Allure là công cụ report riêng; REST Assured chỉ gửi và assert request.`
 },
 {
   id: 'qz-autotest-006',
   topic: 'autotest', level: 'mid',
   q: 'Cucumber-JVM dùng ngôn ngữ Gherkin để làm gì?',
   options: [
-    'Viết code Java trực tiếp',
+    'Viết logic test bằng Java trực tiếp, không qua file .feature',
     'Mô tả hành vi bằng Given/When/Then mà business có thể đọc',
-    'Chạy test song song',
-    'Quản lý dependency Maven'
+    'Chạy toàn bộ test song song trên nhiều máy để giảm thời gian',
+    'Quản lý dependency và build dự án bằng Maven hoặc Gradle'
   ],
   answer: 1,
   explain: `**Đáp án đúng: mô tả hành vi Given/When/Then.** File .feature là spec sống, glue code Java map từng step.
 
 ### Vì sao các phương án còn lại sai
-- **Code Java trực tiếp**: Gherkin không phải Java.
-- **Chạy song song**: do test runner/config.
-- **Maven dependency**: do pom.xml.`
+- **Viết logic test bằng Java trực tiếp, không qua file .feature**: Gherkin không phải Java; code Java là glue code riêng, không thay thế phần mô tả hành vi.
+- **Chạy toàn bộ test song song trên nhiều máy**: do test runner hoặc cấu hình CI, không phải chức năng của Cucumber-JVM.
+- **Quản lý dependency và build dự án**: do pom.xml/build tool, Cucumber chỉ đọc file .feature và nối step với code Java.`
 },
 {
   id: 'qz-autotest-007',
@@ -125,54 +125,54 @@
   topic: 'autotest', level: 'mid',
   q: 'Playwright storageState thường dùng để làm gì?',
   options: [
-    'Lưu screenshot baseline',
-    'Lưu trace file',
+    'Lưu ảnh chụp màn hình làm baseline cho so sánh giao diện',
+    'Lưu file trace để xem timeline và sự kiện network của test',
     'Lưu cookie/localStorage để tái sử dụng session đăng nhập',
-    'Lưu HAR network'
+    'Lưu toàn bộ traffic HTTP ra file HAR để phân tích khi cần'
   ],
   answer: 2,
   explain: `**Đáp án đúng: lưu trạng thái auth.** storageState lưu cookie/localStorage; test sau load vào context để bỏ qua bước login.
 
 ### Vì sao các phương án còn lại sai
-- **Screenshot baseline**: dùng toMatchSnapshot.
-- **Trace**: dùng tracing.start/stop.
-- **HAR**: dùng recordHar.`
+- **Lưu ảnh chụp màn hình làm baseline**: dùng toMatchSnapshot, không liên quan tới phiên đăng nhập.
+- **Lưu file trace**: dùng tracing.start/stop để ghi timeline, không lưu cookie.
+- **Lưu traffic HTTP ra HAR**: dùng recordHar, hữu ích để phân tích mạng chứ không tái sử dụng session.`
 },
 {
   id: 'qz-autotest-009',
   topic: 'autotest', level: 'mid',
   q: 'Playwright tracing (trace.zip) hữu ích nhất khi nào?',
   options: [
-    'Khi cần tăng tốc test',
-    'Khi cần chạy song song',
+    'Khi cần tăng tốc test bằng cách bỏ qua các bước chờ tự động',
+    'Khi cần chạy nhiều test song song trên nhiều máy để giảm thời gian',
     'Khi cần debug test fail bằng timeline, network, console, screenshot',
-    'Khi cần sinh code test'
+    'Khi cần sinh mã test tự động từ một phiên làm việc trên giao diện'
   ],
   answer: 2,
   explain: `**Đáp án đúng: debug test fail.** Trace viewer cho xem timeline, DOM snapshot, network, console.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng tốc**: tracing thêm overhead.
-- **Song song**: do worker/sharding.
-- **Sinh code**: đó là codegen.`
+- **Tăng tốc bằng cách bỏ qua bước chờ**: tracing thêm overhead, không làm test nhanh hơn.
+- **Chạy nhiều test song song**: do worker/sharding, không phải tracing.
+- **Sinh mã test tự động**: đó là codegen, không phải trace.`
 },
 {
   id: 'qz-autotest-010',
   topic: 'autotest', level: 'mid',
   q: 'Sharding trong CI với Playwright/TestNG giúp gì?',
   options: [
-    'Tự sửa test fail',
-    'Giảm số lượng test',
+    'Tự động sửa lỗi trong test và chấp nhận kết quả mới',
+    'Giảm số lượng test trong suite để toàn bộ bài chạy nhanh hơn',
     'Chia suite test thành nhiều phần chạy song song trên nhiều máy',
-    'Tạo báo cáo Allure'
+    'Tạo báo cáo chi tiết cho từng kết quả chạy của suite'
   ],
   answer: 2,
   explain: `**Đáp án đúng: chia suite chạy song song.** Sharding phân bổ test theo shard index/total để giảm tổng thời gian.
 
 ### Vì sao các phương án còn lại sai
-- **Tự sửa test**: không.
-- **Giảm số test**: không giảm, chỉ phân bổ.
-- **Allure**: report tool riêng.`
+- **Tự động sửa lỗi trong test**: sharding không sửa logic test, chỉ phân bổ việc chạy.
+- **Giảm số lượng test**: không giảm số test, chỉ chia danh sách cho nhiều máy/worker.
+- **Tạo báo cáo chi tiết**: Allure/report tool riêng, không phải cơ chế sharding.`
 },
 {
   id: 'qz-autotest-011',
@@ -180,17 +180,17 @@
   q: 'WireMock thường được dùng trong automation để làm gì?',
   options: [
     'Mock HTTP endpoint của dependency bên ngoài',
-    'Chạy browser',
-    'Quản lý DB migration',
-    'Sinh test data faker'
+    'Chạy trình duyệt và thực hiện test E2E',
+    'Quản lý migration cho cơ sở dữ liệu',
+    'Sinh dữ liệu giả (fake data) cho test case'
   ],
   answer: 0,
   explain: `**Đáp án đúng: mock HTTP endpoint.** WireMock trả response giả lập để test độc lập với service thật.
 
 ### Vì sao các phương án còn lại sai
-- **Browser**: Playwright/Selenium.
-- **DB migration**: Flyway/Liquibase.
-- **Faker**: thư viện data faker.`
+- **Chạy trình duyệt và thực hiện test E2E**: đó là Playwright/Selenium, không phải WireMock.
+- **Quản lý migration cho cơ sở dữ liệu**: Flyway/Liquibase lo việc này.
+- **Sinh dữ liệu giả cho test case**: thư viện fake data lo việc này, không mô phỏng HTTP.`
 },
 {
   id: 'qz-autotest-012',
@@ -198,46 +198,48 @@
   q: 'Testcontainers trong automation test giúp gì?',
   options: [
     'Khởi động dependency thật (DB, Kafka, Redis) trong container cho test',
-    'Chạy test trên cloud',
-    'Mock toàn bộ network',
-    'Sinh báo cáo'
+    'Chạy toàn bộ test suite trên cloud của nhà cung cấp (dịch vụ đám mây)',
+    'Mock toàn bộ request network để test không cần hệ thống thật',
+    'Tạo báo cáo test và thống kê kết quả cho từng build (Allure)'
   ],
   answer: 0,
   explain: `**Đáp án đúng: dependency thật trong container.** Testcontainers spin up DB/message broker thật để test integration đáng tin cậy.
 
 ### Vì sao các phương án còn lại sai
-- **Cloud test**: không phải mục đích.
-- **Mock network**: đó là WireMock/mock server.
-- **Báo cáo**: Allure/report tool.`
+- **Chạy toàn bộ test suite trên cloud**: không phải mục đích; Testcontainers quản lý container cục bộ.
+- **Mock toàn bộ request network**: đó là WireMock/mock server, không khởi động dependency thật.
+- **Tạo báo cáo và thống kê**: Allure/report tool riêng, không phải chức năng Testcontainers.`
 },
 {
   id: 'qz-autotest-013',
   topic: 'autotest', level: 'mid',
   q: 'Appium 2 được dùng để automation loại ứng dụng nào?',
   options: [
-    'Web desktop',
-    'API backend',
-    'Database',
+    'Ứng dụng desktop trên Windows',
+    'API backend phía server',
+    'Cơ sở dữ liệu quan hệ (RDBMS)',
     'Mobile native/hybrid/webview'
   ],
   answer: 3,
   explain: `**Đáp án đúng: mobile.** Appium 2 tự động hóa mobile app (iOS/Android) qua WebDriver protocol.
 
 ### Vì sao các phương án còn lại sai
-- **Web desktop**: Playwright/Selenium.
-- **API backend**: REST Assured/Postman.
-- **Database**: JDBC/test query.`
+- **Ứng dụng desktop trên Windows**: Playwright/Selenium làm việc với desktop/web, không phải Appium.
+- **API backend phía server**: REST Assured/Postman dùng để gọi API, không tự động hóa app.
+- **Cơ sở dữ liệu quan hệ**: JDBC/test query dùng để đọc dữ liệu, không điều khiển ứng dụng.`
 },
 {
   id: 'qz-autotest-014',
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, getByTestId thường phụ thuộc vào attribute nào?',
-  options: ['data-testid', 'id', 'class', 'name'],
+  options: ['data-testid', 'data-test-id', 'data-test', 'data-attr'],
   answer: 0,
-  explain: `**Đáp án đúng: data-testid.** Mặc định getByTestId tìm attribute data-testid (có thể cấu hình).
+  explain: `**Đáp án đúng: data-testid.** Mặc định getByTestId tìm thuộc tính data-testid trên phần tử; bạn có thể đổi tên thuộc tính bằng cấu hình testIdAttribute nếu team dùng quy ước khác.
 
 ### Vì sao các phương án còn lại sai
-- **id/class/name**: có locator riêng (getById không tồn tại; dùng locator('#id')).`
+- **data-test-id**: đây là quy ước khác, không phải mặc định; muốn dùng phải cấu hình testIdAttribute, nếu không getByTestId sẽ không khớp.
+- **data-test**: không phải thuộc tính mặc định của getByTestId; cũng phải cấu hình mới hoạt động.
+- **data-attr**: không liên quan tới dữ liệu test; muốn tìm theo thuộc tính này cần locator riêng hoặc thêm data-testid.`
 },
 {
   id: 'qz-autotest-015',
@@ -262,10 +264,10 @@
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright for Java, mối quan hệ giữa {{Browser}}, {{BrowserContext}} và {{Page}} được mô tả đúng nhất là gì?',
   options: [
-    'Mỗi Browser chỉ tạo được một Page, và Page quản lý cookie chung',
-    'BrowserContext là một tab; mỗi Context chứa nhiều Browser',
+    'Mỗi Browser chỉ tạo được một Page duy nhất và mọi Page trong Browser chia sẻ chung cookie/session trong mọi trường hợp',
+    'BrowserContext là một tab; mỗi Context chứa nhiều Browser và tất cả chúng dùng chung một session trong cùng Browser',
     'Browser đại diện tiến trình trình duyệt, BrowserContext là phiên cô lập (cookie/storage riêng), Page là một tab trong Context',
-    'Page và BrowserContext là cùng một đối tượng, chỉ khác tên method'
+    'Page và BrowserContext là cùng một đối tượng, chỉ khác nhau ở tên method gọi trên API, thực ra là hai class khác nhau'
   ],
   answer: 2,
   explain: `**Tóm tắt:** {{Browser}} (trình duyệt) -> {{BrowserContext}} (phiên cô lập) -> {{Page}} (tab). Đây là mô hình giúp test chạy song song mà không dính session.
@@ -291,8 +293,8 @@ try (Playwright pw = Playwright.create()) {
 > Senior tip: Tạo 1 Browser cho worker, nhưng 1 BrowserContext cho mỗi test. Pattern này cho tốc độ tốt (không launch browser lặp lại) mà vẫn cô lập dữ liệu.
 
 ### Vì sao các phương án còn lại sai
-- **Một Browser một Page, cookie chung**: Sai cả hai ý. Một Browser tạo được nhiều Context/Page; cookie thuộc Context, không chia sẻ toàn Browser.
-- **Context là tab chứa nhiều Browser**: Đảo ngược hoàn toàn thứ bậc.
+- **Mỗi Browser một Page và cookie chung**: Sai cả hai ý. Một Browser tạo được nhiều Context/Page; cookie thuộc Context, không chia sẻ toàn Browser.
+- **Context là tab chứa nhiều Browser**: Đảo ngược hoàn toàn thứ bậc; một Context chứa nhiều Page, không phải nhiều Browser.
 - **Page và Context cùng đối tượng**: Sai. Chúng là class khác nhau với API khác nhau (Context quản lý storage/route; Page quản lý điều hướng/DOM).`
 },
 {
@@ -301,9 +303,9 @@ try (Playwright pw = Playwright.create()) {
   q: 'Bạn muốn chọn nút "Đăng nhập" một cách bền vững (ít gãy khi UI đổi class/CSS). Trong Playwright for Java, locator nào ưu tiên nhất theo khuyến nghị accessibility?',
   options: [
     '{{page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Đăng nhập"))}}',
-    '{{page.locator("button.btn-primary.login-btn")}}',
-    '{{page.locator("//button[contains(@class,\'login\')]")}}',
-    '{{page.locator("div > div:nth-child(2) > button")}}'
+    'Dùng CSS phức tạp với nhiều class và thứ tự phần tử để cố định nút Đăng nhập',
+    'Dùng XPath theo class để tìm button chứa chuỗi login trong thuộc tính class',
+    'Dùng CSS theo vị trí để chọn button thứ hai trong cây div bọc ngoài (gãy khi cấu trúc HTML thay đổi)'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Ưu tiên {{getByRole}} (vai trò accessibility) vì nó gắn với ý nghĩa của phần tử, không phụ thuộc chi tiết CSS/DOM dễ thay đổi.
@@ -324,9 +326,9 @@ page.getByRole(AriaRole.BUTTON,
 > Senior tip: Thứ tự ưu tiên locator: getByRole/getByLabel (ngữ nghĩa) > getByTestId (hợp đồng test) > CSS/XPath (phương án cuối). Nếu không có role phù hợp, đề nghị team thêm {{data-testid}} thay vì viết XPath brittle (giòn).
 
 ### Vì sao các phương án còn lại sai
-- **CSS class {{.btn-primary.login-btn}}**: Phụ thuộc tên class; refactor CSS hoặc đổi theme làm test gãy.
+- **CSS phức tạp với nhiều class và thứ tự phần tử**: Phụ thuộc tên class; refactor CSS hoặc đổi theme làm test gãy.
 - **XPath theo class**: Vẫn bám class và cú pháp dài, khó đọc/bảo trì.
-- **CSS theo vị trí {{nth-child(2)}}**: Cực kỳ giòn; thêm/xóa phần tử anh em làm index đổi.`
+- **CSS theo vị trí trong cây div**: Cực kỳ giòn; thêm/xóa phần tử anh em làm index đổi.`
 },
 {
   id: 'qz-autotest-018',
@@ -364,9 +366,9 @@ playwright.selectors().setTestIdAttribute("data-test");
   topic: 'autotest', level: 'senior',
   q: 'Đoạn code Playwright for Java sau gặp vấn đề gì? {{Locator msg = page.locator(".toast"); if (msg.isVisible()) msg.click();}}',
   options: [
-    'Thiếu {{page.waitForTimeout(5000)}} trước khi kiểm tra',
-    'Phải dùng {{getByText}} thay vì {{locator}} với class',
-    '{{locator()}} không trả về đối tượng Locator hợp lệ',
+    'Thêm một sleep cố định 5 giây trước khi kiểm tra để đảm bảo toast đã kịp hiện trên màn hình dù làm chậm test',
+    'Phải dùng getByText thay vì locator với class để tránh lỗi tìm phần tử theo CSS selector và tránh brittle',
+    'locator() không trả về đối tượng Locator hợp lệ, nên đoạn code này không thể biên dịch và chạy được',
     '{{isVisible()}} không auto-wait như action/assertion: có thể trả {{false}} ngay cả khi toast sắp hiện (race condition)'
   ],
   answer: 3,
@@ -388,7 +390,7 @@ Hoặc nếu toast có thể không xuất hiện: dùng {{waitFor}} với timeo
 > Senior tip: Quy tắc vàng - dùng action/assertion để chờ, tránh {{isVisible()}}/{{count()}} tức thời trong logic rẽ nhánh trừ khi bạn chủ đích kiểm tra trạng thái hiện tại. Không dùng {{waitForTimeout}} cố định.
 
 ### Vì sao các phương án còn lại sai
-- **Thiếu {{waitForTimeout(5000)}}**: Chờ cứng là anti-pattern (cách làm tệ), không giải quyết gốc và làm suite chậm.
+- **Thêm sleep cố định 5 giây**: Chờ cứng là anti-pattern (cách làm tệ), không giải quyết gốc và làm suite chậm.
 - **Phải dùng {{getByText}}**: Không bắt buộc; vấn đề ở đây là cơ chế chờ, không phải loại locator.
 - **{{locator()}} không hợp lệ**: Sai. {{page.locator()}} trả về Locator hợp lệ; cú pháp đúng.`
 },
@@ -397,9 +399,9 @@ Hoặc nếu toast có thể không xuất hiện: dùng {{waitFor}} với timeo
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright for Java, điểm khác biệt chính giữa web-first assertion {{assertThat(locator).hasText("OK")}} và kiểm tra thủ công {{locator.textContent().equals("OK")}} là gì?',
   options: [
-    '{{assertThat}} chỉ dùng được với {{getByRole}}, còn {{textContent}} dùng cho mọi locator',
-    'Hai cách hoàn toàn tương đương về cơ chế chờ',
-    '{{textContent()}} luôn ném exception nếu phần tử chưa có text',
+    '{{assertThat}} chỉ dùng được với {{getByRole}} còn {{textContent}} dùng được cho mọi loại locator, kể cả locator CSS và XPath',
+    'Hai cách hoàn toàn tương đương về cơ chế chờ và cách xử lý khi phần tử chưa sẵn sàng để đọc text hiện tại, nên có thể dùng bất kỳ cách nào',
+    '{{textContent()}} luôn ném exception nếu phần tử chưa có text hoặc chưa xuất hiện trong DOM nên code dễ lỗi và không tự retry',
     '{{assertThat(locator).hasText(...)}} là web-first assertion: tự retry/đợi đến khi text khớp hoặc timeout; {{textContent()}} lấy giá trị tức thời'
   ],
   answer: 3,
@@ -420,9 +422,9 @@ assertThat(page.locator(".status")).hasText("OK"); // tự chờ
 > Senior tip: Với mọi kiểm tra trạng thái UI, dùng {{assertThat(locator)...}} ({{isVisible}}, {{hasText}}, {{hasAttribute}}, {{hasCount}}). Chỉ dùng {{textContent()}} khi bạn cần trích xuất dữ liệu để xử lý logic, và khi đó hãy đảm bảo đã chờ điều kiện ổn định trước.
 
 ### Vì sao các phương án còn lại sai
-- **{{assertThat}} chỉ dùng với {{getByRole}}**: Sai. Nó nhận bất kỳ {{Locator}} nào.
+- **{{assertThat}} chỉ dùng với {{getByRole}}**: Sai. Nó nhận bất kỳ {{Locator}} nào, kể cả locator CSS hoặc XPath.
 - **Hoàn toàn tương đương**: Sai về cơ chế chờ - đây là điểm khác biệt cốt lõi.
-- **{{textContent()}} luôn ném exception nếu chưa có text**: Không chính xác; nó có thể trả {{null}} hoặc chuỗi rỗng tùy trạng thái, và không có retry.`
+- **{{textContent()}} luôn ném exception**: Không chính xác; nó có thể trả {{null}} hoặc chuỗi rỗng tùy trạng thái, và không có retry.`
 },
 {
   id: 'qz-autotest-021',
@@ -465,12 +467,12 @@ page.navigate("https://app.example.com/dashboard"); // đã đăng nhập
 {
   id: 'qz-autotest-022',
   topic: 'autotest', level: 'senior',
-  q: 'Bạn cần chặn mọi request ảnh ({{*.png}}, {{*.jpg}}) để test chạy nhanh hơn. API Playwright for Java nào phù hợp nhất?',
+  q: 'Bạn cần chặn mọi request ảnh (PNG, JPG) để test chạy nhanh hơn. API Playwright for Java nào phù hợp nhất?',
   options: [
-    '{{page.waitForRequest("**/*.{png,jpg}")}}',
-    '{{browser.newContext().route(...)}} nhưng phải gọi sau {{page.navigate()}}',
-    '{{page.route("**/*.{png,jpg}", route -> route.abort())}}',
-    '{{page.setExtraHTTPHeaders(...)}} với header {{Accept: text/html}}'
+    '{{page.waitForRequest("**/*.png")}} chỉ chờ ảnh tải xong, không chặn request',
+    '{{browser.newContext().route(...)}} nhưng phải gọi sau {{page.navigate()}} để chặn ảnh',
+    'Gọi {{page.route(...)}} cho cả mẫu ảnh PNG và JPG trước khi điều hướng, rồi {{route.abort()}} để chặn',
+    '{{page.setExtraHTTPHeaders(...)}} với header {{Accept: text/html}} để chặn ảnh theo pattern và lọc nội dung request theo URL'
   ],
   answer: 2,
   explain: `**Tóm tắt:** {{page.route(urlPattern, handler)}} cho phép chặn, sửa, hoặc giả lập (mock) network request; gọi {{route.abort()}} để hủy request.
@@ -572,10 +574,10 @@ download.saveAs(Paths.get("report.csv"));
   topic: 'autotest', level: 'senior',
   q: 'Để debug một test Playwright for Java hay fail trên CI (khó tái hiện ở máy local), bạn bật tracing. Cấu hình nào thu thập trace đầy đủ cho việc phân tích sau đó?',
   options: [
-    '{{browser.startTracing()}} và {{browser.stopTracing()}} là đủ, không cần gắn với context',
-    'Chỉ cần {{page.screenshot()}} khi test fail',
-    'Bật {{setHeadless(false)}} để nhìn thấy lỗi thay vì tracing',
-    '{{context.tracing().start(new Tracing.StartOptions().setScreenshots(true).setSnapshots(true).setSources(true));}} ... {{context.tracing().stop(new Tracing.StopOptions().setPath(Paths.get("trace.zip")));}}'
+    '{{browser.startTracing()}} và {{browser.stopTracing()}} là đủ để thu thập trace, không cần gắn với {{BrowserContext}} hay đặt đường dẫn file ra đĩa',
+    'Chỉ cần {{page.screenshot()}} ngay khi test fail để có ảnh chụp màn hình cho việc phân tích sự cố sau này, không cần timeline hay network',
+    'Bật {{setHeadless(false)}} để nhìn thấy lỗi trên màn hình thay vì dùng tracing cho các test chạy trên CI, vì CI thường không có display',
+    '{{context.tracing().start(...)}} bật screenshots/snapshots/sources, {{context.tracing().stop(...)}} ghi ra trace.zip để mở bằng Trace Viewer'
   ],
   answer: 3,
   explain: `**Tóm tắt:** Tracing (ghi vết) được bật trên {{BrowserContext}}: {{start}} với screenshots/snapshots/sources, {{stop}} kèm đường dẫn {{trace.zip}}; mở bằng Trace Viewer để xem timeline, DOM snapshot, network, console.
@@ -610,8 +612,8 @@ Mở file: {{mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D 
   q: 'Suite Playwright có 200 test, chạy trên CI mất 40 phút. Bạn muốn chia đều cho 4 máy chạy song song. Cơ chế nào mô tả đúng cách sharding (chia mảnh) của Playwright?',
   options: [
     'Mỗi máy chạy với tham số dạng {{--shard=1/4}}, {{--shard=2/4}}... để nhận một phần test không trùng nhau',
-    'Chạy cùng lệnh trên cả 4 máy; Playwright tự khóa file để tránh trùng',
-    'Copy 50 file test vào 4 repo khác nhau bằng tay',
+    'Chạy cùng lệnh trên cả 4 máy; Playwright tự khóa file để tránh hai máy chạy cùng một test',
+    'Copy 50 file test vào 4 repository khác nhau bằng tay rồi chạy riêng từng repository',
     'Sharding chỉ hoạt động với {{BrowserContext}} trong cùng một tiến trình, không dùng cho nhiều máy'
   ],
   answer: 0,
@@ -633,7 +635,7 @@ npx playwright test --shard=2/4
 
 ### Vì sao các phương án còn lại sai
 - **Chạy cùng lệnh, tự khóa file**: Playwright không tự phân phối test qua nhiều máy độc lập bằng file lock như vậy.
-- **Copy file test bằng tay**: Thủ công, dễ sai/trùng/thiếu và không bảo trì được.
+- **Copy file test vào từng repository**: Thủ công, dễ sai/trùng/thiếu và không bảo trì được.
 - **Chỉ trong cùng tiến trình**: Sai. Mục đích chính của sharding là scale ra nhiều máy/agent CI; trong một tiến trình người ta dùng workers/threads.`
 },
 {
@@ -641,9 +643,9 @@ npx playwright test --shard=2/4
   topic: 'autotest', level: 'senior',
   q: 'Bạn muốn gọi trực tiếp REST API (ví dụ lấy token, tạo dữ liệu test) trong Playwright for Java mà không mở trình duyệt. Đối tượng nào phù hợp?',
   options: [
-    '{{page.locator("body").evaluate(...)}} để gửi fetch',
-    '{{Browser.newPage()}} rồi điều hướng tới endpoint API',
-    'Dùng {{java.net.HttpClient}} riêng và không thể chia sẻ cookie với browser context',
+    '{{page.locator("body").evaluate(...)}} để gửi fetch từ bên trong trang, nhưng cần Page đang mở',
+    '{{Browser.newPage()}} rồi điều hướng tới endpoint API để gọi request bằng trình duyệt',
+    'Dùng {{java.net.HttpClient}} riêng và không thể chia sẻ cookie với browser context, phải tự quản lý',
     '{{playwright.request().newContext()}} hoặc {{context.request()}} để dùng {{APIRequestContext}}'
   ],
   answer: 3,
@@ -678,10 +680,10 @@ APIResponse me = context.request().get("/api/me");
   topic: 'autotest', level: 'senior',
   q: 'Test đăng nhập thành công bằng Playwright for Java. Sau đó test khác cần trạng thái đã đăng nhập. Cách tổ chức nào hợp lý để vừa nhanh vừa tránh lộ bí mật?',
   options: [
-    'Đăng nhập UI trong {{@BeforeAll}} và dùng chung một {{Page}} cho mọi test',
-    'Hard-code username/password trong mã test và commit lên git cho tiện',
+    'Đăng nhập UI trong {{@BeforeAll}} và dùng chung một {{Page}} cho mọi test trên mọi môi trường để tiết kiệm thời gian khởi tạo suite',
+    'Hard-code username/password trong mã test và commit lên git cho tiện khi nhiều thành viên cùng chạy pipeline trên nhiều máy',
     'Thực hiện đăng nhập một lần (ưu tiên qua API), lưu {{storageState}} ra file tạm không commit, rồi tạo {{BrowserContext}} mới từ file đó cho các test',
-    'Tắt xác thực trên môi trường test để khỏi cần đăng nhập'
+    'Tắt xác thực trên môi trường test để khỏi cần đăng nhập và chạy test nhanh hơn, nhất là trên CI với nhiều job song song và nhiều người dùng'
   ],
   answer: 2,
   explain: `**Tóm tắt:** Tách bước xác thực thành setup tạo {{storageState}} (trạng thái phiên), tái sử dụng cho mỗi test qua {{BrowserContext}} riêng; giữ bí mật ngoài git.
@@ -746,10 +748,10 @@ Page p2 = ctx.newPage(); // cùng locale, cùng rule route
   topic: 'autotest', level: 'mid',
   q: 'Bạn gọi API tạo đơn hàng bằng {{context.request().post(...)}} và muốn xác minh response. Cách kiểm tra đúng với {{APIResponse}} trong Playwright for Java là gì?',
   options: [
-    'Dùng {{assertThat(page).hasURL(...)}} vì APIResponse tự cập nhật trang',
+    'Dùng {{assertThat(page).hasURL(...)}} vì APIResponse tự cập nhật trang và hiển thị kết quả cho dễ debug trên trình duyệt',
     'Kiểm tra {{response.ok()}}/{{response.status()}}, đọc {{response.text()}} hoặc {{response.json()}} để xác minh HTTP 2xx và nội dung',
-    '{{APIResponse}} không có body; phải gọi lại bằng {{HttpURLConnection}} để đọc',
-    'Chỉ cần {{response != null}} là request thành công'
+    '{{APIResponse}} không có body; phải gọi lại bằng {{HttpURLConnection}} để đọc nội dung trả về từ server và parse JSON',
+    'Chỉ cần {{response != null}} là request thành công, không cần kiểm tra status code hay nội dung trả về từ server'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{APIResponse}} cung cấp status, header, body ({{text()}}, {{body()}}, {{json()}}); dùng {{response.ok()}} hoặc {{response.status()}} để xác minh HTTP 2xx.
@@ -783,10 +785,10 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Trong JUnit 5, tại sao annotation {{ @BeforeAll }} mặc định yêu cầu method phải là static?',
   options: [
-    'Để có thể gọi method mà không cần khởi tạo instance của class test',
+    'Để có thể gọi method trước khi khởi tạo instance của class test cho mỗi phương thức',
     'Vì JUnit 5 mặc định tạo một instance mới của class test cho mỗi phương thức {{ @Test }}',
-    'Để đảm bảo thread safety khi chạy song song',
-    'Để tăng tốc độ thực thi của suite test'
+    'Để đảm bảo thread safety khi chạy test song song trên nhiều luồng và tránh xung đột dữ liệu',
+    'Để tăng tốc độ thực thi của suite test khi có nhiều phương thức và nhiều class'
   ],
   answer: 1,
   explain: `**Tóm tắt:** JUnit 5 mặc định áp dụng {{ @TestInstance(Lifecycle.PER_METHOD) }}, nghĩa là mỗi phương thức test được chạy trên một instance (đối tượng) class mới, nên {{ @BeforeAll }} (chạy một lần duy nhất trước toàn bộ test) không thể gọi các method instance được.
@@ -801,10 +803,10 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Trong JUnit 5, làm thế nào để chạy một test method nhiều lần với các đầu vào khác nhau?',
   options: [
-    'Dùng {{ @RepeatedTest }}',
+    'Dùng {{ @RepeatedTest }} để chạy nhiều lần với các đầu vào khác nhau cho từng lần',
     'Dùng {{ @ParameterizedTest }} cùng với các nguồn dữ liệu như {{ @ValueSource }}',
-    'Dùng vòng lặp for bên trong phương thức {{ @Test }}',
-    'Tự gọi phương thức nhiều lần'
+    'Dùng vòng lặp for bên trong phương thức {{ @Test }} để thử nhiều bộ dữ liệu',
+    'Tự gọi phương thức test nhiều lần trong một method khác để phân tích kết quả'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{ @ParameterizedTest }} là giải pháp chuẩn để chạy test với danh sách dữ liệu, giúp báo cáo chi tiết cho từng trường hợp.
@@ -819,16 +821,16 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Annotation {{ @Nested }} trong JUnit 5 dùng để làm gì?',
   options: [
-    'Chạy các test song song',
+    'Chạy các test con song song với nhau để giảm thời gian thực thi của suite',
     'Tổ chức test theo nhóm logic, cho phép định nghĩa lifecycle riêng cho nhóm đó',
-    'Bỏ qua các test không cần thiết',
-    'Tự động sinh test case'
+    'Bỏ qua các test không cần thiết trong nhóm này theo điều kiện tại runtime',
+    'Tự động sinh test case và dữ liệu cho từng nhóm test con bằng codegen'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{ @Nested }} dùng để nhóm các test liên quan vào một class con bên trong class test, giúp code gọn và quản lý lifecycle (setup/teardown) riêng cho nhóm đó.
   
 ### Vì sao các phương án còn lại sai
-- **Chạy song song**: Liên quan đến config {{ junit-platform.properties }}.
+- **Chạy các test con song song**: Liên quan đến config {{ junit-platform.properties }}.
 - **Bỏ qua test**: Dùng {{ @Disabled }}.
 - **Sinh test**: Không liên quan.`
 },
@@ -837,10 +839,10 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Trong Mockito 5, "Strict Stubs" mang lại lợi ích gì?',
   options: [
-    'Cho phép dùng lại stub cho mọi test',
+    'Cho phép dùng lại stub đã khai báo cho nhiều test mà không bị cảnh báo',
     'Ném lỗi nếu stub không được dùng hoặc có lỗi tham số, giúp test an toàn hơn',
-    'Tăng tốc độ chạy test đáng kể',
-    'Cho phép mock các class final'
+    'Tăng tốc độ chạy test đáng kể nhờ kiểm soát chặt chẽ các stub',
+    'Cho phép mock các class final mà không cần thêm thư viện khi dùng Strict Stubs'
   ],
   answer: 1,
   explain: `**Tóm tắt:** Strict Stubs là tính năng giúp phát hiện stub dư thừa hoặc bị lỗi tham số (mismatch), giúp test không bị pass giả (false positive).
