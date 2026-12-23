@@ -12172,5 +12172,869 @@ Vue Router trong {{index.html}} sẽ nhận URL và hiển thị trang chi tiế
 
 > Senior tip: History mode đẹp URL hơn nhưng yêu cầu server cấu hình fallback index.html; hash mode không cần cấu hình server nhưng URL có ký tự #, không mềm dẻo cho SEO và chia sẻ link.`,
 },
+{
+  id: 'qz-python-001',
+  topic: 'python', level: 'mid',
+  q: `Team migrate job tồn kho sang Python 3.10. Hàm gom SKU lỗi được viết:
+~~~text
+def collect(sku, bucket=[]):
+    bucket.append(sku)
+    return bucket
+
+collect("A-01")
+print(collect("B-02"))
+~~~
+Dòng {{print}} in ra gì?`,
+  options: [
+    `{{['B-02']}} vì mỗi lần gọi Python tạo list mặc định mới`,
+    `Lỗi {{TypeError}} vì không được dùng list làm giá trị mặc định`,
+    `{{['A-01', 'B-02']}} vì giá trị mặc định chỉ được tạo một lần khi định nghĩa hàm`,
+    `{{['B-02', 'A-01']}} vì {{append}} chèn vào đầu list`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** giá trị mặc định của tham số được tính **một lần** lúc chạy câu lệnh {{def}}, rồi gắn vào {{collect.__defaults__}}. Mọi lần gọi không truyền {{bucket}} đều dùng chung cùng một list, nên lần gọi thứ hai thấy cả {{A-01}}.
+
+### Cơ chế
+- {{def}} là câu lệnh chạy lúc import module. Lúc đó biểu thức {{[]}} được đánh giá và đối tượng list được lưu vào hàm.
+- {{append}} sửa list tại chỗ (mutable), nên trạng thái "rò" sang lần gọi sau. Với giá trị immutable ({{None}}, số, tuple) thì không có vấn đề này.
+
+### Cách sửa chuẩn
+~~~text
+def collect(sku, bucket=None):
+    if bucket is None:      # sentinel: tạo list mới mỗi lần gọi
+        bucket = []
+    bucket.append(sku)
+    return bucket
+~~~
+
+### Vì sao các phương án khác sai
+- **{{['B-02']}}**: đó là hành vi của Java/Kotlin khi tạo object mới mỗi lần; Python không tính lại default.
+- **{{TypeError}}**: Python cho phép mọi object làm default; linter (pylint {{W0102}}, ruff {{B006}}) chỉ cảnh báo.
+- **{{['B-02', 'A-01']}}**: {{append}} luôn thêm vào cuối; chèn đầu là {{insert(0, x)}}.
+
+> Senior tip: trong worker chạy lâu (Airflow, Celery), bug này làm list lớn dần qua từng lần chạy và gây rò bộ nhớ khó thấy. Bật rule ruff B006 trong CI là chặn được từ gốc.`,
+},
+{
+  id: 'qz-python-002',
+  topic: 'python', level: 'senior',
+  multi: true,
+  q: `Job đọc file CSV xuất kho 12 GB trên máy 8 GB RAM. Dev viết generator {{read_rows(path)}} dùng {{yield}} trả từng dòng, rồi xử lý theo lô 50.000 dòng. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `Generator chỉ giữ trạng thái khung hàm hiện tại, nên bộ nhớ không tỉ lệ với kích thước file`,
+    `Gọi {{len(read_rows(path))}} để biết tổng số dòng trước khi xử lý là an toàn`,
+    `Generator có thể duyệt lại từ đầu nhiều lần mà không cần gọi lại hàm`,
+    `Viết {{rows = list(read_rows(path))}} sẽ nạp toàn bộ file vào RAM và mất lợi ích của generator`,
+    `{{yield}} chạy các lô song song trên nhiều CPU core`
+  ],
+  answer: [0, 3],
+  explain: `**Tóm tắt:** generator là iterator lười: mỗi lần {{next()}} chạy hàm tới {{yield}} kế tiếp rồi tạm dừng, nên chỉ một dòng (hoặc một lô) nằm trong RAM. Ép nó thành {{list}} là nạp hết file.
+
+### Cơ chế
+~~~text
+def read_rows(path):
+    with open(path, encoding="utf-8") as f:
+        for line in f:              # file object cũng đọc lười theo buffer
+            yield line.rstrip()
+
+def batches(it, size=50_000):
+    buf = []
+    for row in it:
+        buf.append(row)
+        if len(buf) == size:
+            yield buf               # chỉ 1 lô trong RAM
+            buf = []
+    if buf:
+        yield buf
+~~~
+Python 3.12 có sẵn {{itertools.batched}}, nhưng Python 3.10 thì phải tự viết như trên.
+
+### Vì sao các phương án khác sai
+- **{{len(generator)}}**: generator không có {{__len__}}, sẽ ném {{TypeError}}. Muốn đếm thì phải duyệt hết (tốn một lượt đọc file).
+- **Duyệt lại nhiều lần**: generator dùng một lần; duyệt xong thì rỗng. Muốn duyệt lại phải gọi {{read_rows(path)}} lần nữa.
+- **Song song nhiều core**: {{yield}} chỉ là cơ chế tạm dừng/tiếp tục trong một thread. Song song phải dùng {{multiprocessing}}/{{concurrent.futures}}.
+
+> Senior tip: với CSV lớn trong dự án migrate, thường nhanh hơn nhiều nếu dùng {{pl.scan_csv(...)}} của Polars (lazy, streaming) thay vì vòng lặp Python thuần; generator hợp cho nguồn không có reader dựng sẵn (API phân trang, cursor DB).`,
+},
+{
+  id: 'qz-python-003',
+  topic: 'python', level: 'lead',
+  q: `Pipeline đối soát đơn hàng có 2 bước: (1) gọi 300 API đối tác, mỗi lời gọi chờ mạng ~400 ms; (2) parse và tính checksum bằng vòng lặp Python thuần trên 2 triệu bản ghi (CPU-bound). Chạy trên CPython 3.10, máy 8 core. Thiết kế nào hợp lý nhất?`,
+  options: [
+    `Dùng {{ThreadPoolExecutor}} cho cả hai bước vì thread chạy song song thật trên 8 core`,
+    `Bước (1) dùng {{asyncio}} (hoặc thread pool) vì GIL được nhả khi chờ I/O; bước (2) dùng {{ProcessPoolExecutor}} hoặc chuyển sang Polars/NumPy vectorized`,
+    `Dùng {{asyncio}} cho cả hai bước vì event loop tự chia việc CPU ra nhiều core`,
+    `Tắt GIL bằng biến môi trường {{PYTHONNOGIL=1}} trên Python 3.10 rồi dùng thread cho cả hai`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** GIL chỉ cho một thread chạy bytecode Python tại một thời điểm, nhưng được nhả khi chờ I/O. Vì vậy I/O-bound dùng asyncio/thread; CPU-bound bằng Python thuần thì phải dùng nhiều process hoặc đẩy xuống thư viện native (NumPy, Polars nhả GIL khi tính).
+
+### Cơ chế
+- I/O: khi socket chờ dữ liệu, thread nhả GIL; 300 lời gọi x 400 ms chạy đồng thời còn khoảng vài giây thay vì 120 giây.
+- CPU: vòng lặp Python giữ GIL, 8 thread vẫn chỉ dùng ~1 core. {{ProcessPoolExecutor}} tạo 8 interpreter riêng, mỗi cái có GIL riêng.
+- Polars viết bằng Rust, chạy đa luồng bên trong; NumPy nhả GIL trong nhiều phép toán trên mảng.
+
+~~~text
+import asyncio, httpx
+from concurrent.futures import ProcessPoolExecutor
+
+async def fetch_all(urls):
+    async with httpx.AsyncClient(timeout=10) as c:
+        sem = asyncio.Semaphore(50)          # giới hạn đồng thời, tránh bị đối tác chặn
+        async def one(u):
+            async with sem:
+                return (await c.get(u)).json()
+        return await asyncio.gather(*(one(u) for u in urls))
+
+with ProcessPoolExecutor(max_workers=8) as ex:
+    sums = list(ex.map(checksum_chunk, chunks))   # mỗi chunk vài trăm nghìn bản ghi
+~~~
+
+### Vì sao các phương án khác sai
+- **Thread cho cả hai**: đúng cho bước 1, nhưng bước 2 bị GIL khoá, không nhanh hơn chạy một thread.
+- **asyncio cho cả hai**: event loop chạy trên một thread; đoạn CPU dài còn chặn luôn event loop.
+- **PYTHONNOGIL trên 3.10**: không tồn tại. Free-threaded build (PEP 703) chỉ có dạng thử nghiệm từ Python 3.13, phải dùng bản build riêng.
+
+> Senior tip: trước khi thêm process, thử vector hoá bằng Polars. Ở nhiều job đối soát, chuyển vòng lặp Python sang biểu thức Polars giảm từ vài phút xuống vài giây, đơn giản hơn quản lý process pool và chi phí pickle dữ liệu.`,
+},
+{
+  id: 'qz-python-004',
+  topic: 'python', level: 'mid',
+  q: `Với pandas 2.x (chưa bật Copy-on-Write), dev muốn đặt giá về 0 cho các dòng tồn kho âm:
+~~~text
+df[df["qty"] < 0]["price"] = 0
+~~~
+Chạy xong thấy {{SettingWithCopyWarning}} và {{df}} không đổi. Cách sửa đúng là gì?`,
+  options: [
+    `Thêm {{inplace=True}} vào cuối câu lệnh`,
+    `Gọi {{df.copy()}} trước rồi chạy lại đúng câu lệnh đó`,
+    `Tắt cảnh báo bằng {{pd.options.mode.chained_assignment = None}} là đủ`,
+    `Dùng một lần indexing: {{df.loc[df["qty"] < 0, "price"] = 0}}`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** câu lệnh trên là **chained assignment**: {{df[mask]}} tạo ra một DataFrame tạm (thường là bản sao), rồi gán {{["price"]}} vào bản tạm đó. {{df}} gốc không đổi. {{df.loc[mask, "price"] = 0}} gán trong một bước, trực tiếp trên {{df}}.
+
+### Cơ chế
+- Boolean indexing luôn trả về bản sao. Phép gán thứ hai rơi vào bản sao rồi bị bỏ.
+- pandas không biết chắc kết quả là view hay copy, nên phát {{SettingWithCopyWarning}}.
+- Bật Copy-on-Write ({{pd.options.mode.copy_on_write = True}}, mặc định ở pandas 3.0) thì chained assignment **không bao giờ** sửa được gốc; {{.loc}} là cách duy nhất đúng.
+
+~~~text
+mask = df["qty"] < 0
+df.loc[mask, "price"] = 0              # sửa df gốc
+# Polars tương đương (immutable, trả DataFrame mới):
+df_pl = df_pl.with_columns(
+    pl.when(pl.col("qty") < 0).then(0).otherwise(pl.col("price")).alias("price")
+)
+~~~
+
+### Vì sao các phương án khác sai
+- **{{inplace=True}}**: phép gán bằng {{=}} không có tham số này; viết vậy là lỗi cú pháp.
+- **{{df.copy()}} trước**: vẫn là chained assignment trên bản copy mới, gốc vẫn không đổi.
+- **Tắt cảnh báo**: chỉ giấu triệu chứng, dữ liệu vẫn sai một cách im lặng, nguy hiểm hơn.
+
+> Senior tip: khi migrate từ pandas sang Polars, loại bug này biến mất vì Polars không có in-place mutation; mọi biến đổi đều qua {{with_columns}} và trả về frame mới.`,
+},
+{
+  id: 'qz-python-005',
+  topic: 'python', level: 'senior',
+  q: `Mảng NumPy {{stock}} có shape {{(3, 1)}} (tồn của 3 kho) và {{factor}} có shape {{(4,)}} (hệ số quy đổi cho 4 đơn vị tính). Kết quả {{stock * factor}} là gì?`,
+  options: [
+    `Mảng shape {{(3, 4)}}: mỗi kho nhân với cả 4 hệ số`,
+    `{{ValueError}} vì hai shape không bằng nhau`,
+    `Mảng shape {{(3, 1)}} vì NumPy giữ shape của toán hạng trái`,
+    `Mảng shape {{(4, 3)}} vì NumPy đặt trục dài hơn lên trước`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** broadcasting so khớp shape **từ phải sang trái**; hai chiều tương thích khi bằng nhau hoặc một trong hai bằng 1. {{(3, 1)}} và {{(4,)}} → coi {{(4,)}} là {{(1, 4)}} → kết quả {{(3, 4)}}.
+
+### Cơ chế từng bước
+| Trục | stock | factor | kết quả |
+|---|---|---|---|
+| cuối | 1 | 4 | 4 (kéo giãn stock) |
+| đầu | 3 | (thiếu → 1) | 3 (kéo giãn factor) |
+
+NumPy không thật sự sao chép dữ liệu khi kéo giãn; nó dùng stride 0 nên rất rẻ về bộ nhớ.
+
+~~~text
+import numpy as np
+stock = np.array([[100], [250], [40]])     # (3, 1)
+factor = np.array([1, 12, 24, 0.5])        # (4,) cái, hộp 12, thùng 24, nửa
+print((stock * factor).shape)              # (3, 4)
+~~~
+
+### Vì sao các phương án khác sai
+- **ValueError**: chỉ xảy ra khi có một trục mà cả hai khác nhau và đều khác 1, ví dụ {{(3,)}} với {{(4,)}}.
+- **Giữ shape toán hạng trái**: broadcasting tính shape mới, không ưu tiên bên trái.
+- **(4, 3)**: thứ tự trục giữ nguyên theo căn phải, không sắp xếp theo độ dài.
+
+> Senior tip: bug broadcasting nguy hiểm nhất là khi nó KHÔNG báo lỗi: nhân {{(n, 1)}} với {{(n,)}} cho ra ma trận {{(n, n)}} thay vì vector, tốn RAM bình phương. Assert shape ở ranh giới hàm để chặn sớm.`,
+},
+{
+  id: 'qz-python-006',
+  topic: 'python', level: 'senior',
+  multi: true,
+  q: `Polars 1.x, đọc 40 file Parquet đơn hàng (60 cột):
+~~~text
+q = (pl.scan_parquet("orders/*.parquet")
+       .filter(pl.col("order_date") >= date(2026, 11, 1))
+       .select("order_id", "sku", "qty"))
+df = q.collect()
+~~~
+Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `{{pl.read_parquet}} rồi {{filter}} cho kết quả và hiệu năng tương đương vì Polars tự tối ưu cả eager`,
+    `Optimizer đẩy điều kiện {{filter}} xuống scan (predicate pushdown), có thể bỏ qua row group nhờ thống kê min/max`,
+    `Chỉ các cột cần thiết được đọc từ file (projection pushdown), không đọc đủ 60 cột`,
+    `{{q.explain()}} thực thi truy vấn rồi in thời gian chạy từng bước`,
+    `Gọi {{q.collect()}} lần thứ hai sẽ trả kết quả từ cache, không đọc lại file`
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** {{scan_parquet}} tạo LazyFrame: Polars dựng query plan, tối ưu rồi mới chạy khi {{collect()}}. Hai tối ưu quan trọng là predicate pushdown và projection pushdown.
+
+### Cơ chế
+- **Predicate pushdown**: điều kiện được áp ngay lúc đọc; Parquet lưu min/max mỗi row group nên reader bỏ qua cả khối không thể khớp.
+- **Projection pushdown**: Parquet lưu theo cột, nên chỉ cần đọc 4 cột (order_id, sku, qty, order_date) thay vì 60.
+- Xem plan đã tối ưu bằng {{print(q.explain())}}: sẽ thấy {{SELECTION}} và {{PROJECT 4/60 COLUMNS}} nằm trong nút scan.
+
+### Vì sao các phương án khác sai
+- **read_parquet eager tương đương**: eager đọc toàn bộ file vào RAM trước rồi mới lọc; không có query plan để đẩy điều kiện xuống (trừ khi tự truyền {{columns=}}).
+- **explain() thực thi**: {{explain()}} chỉ in plan, không chạy. Muốn đo thời gian từng bước dùng {{q.profile()}}.
+- **Cache khi collect lần hai**: LazyFrame là bản mô tả truy vấn; mỗi lần {{collect()}} chạy lại từ đầu. Muốn tái dùng thì giữ {{df}}.
+
+### Ví dụ đời thực
+Job báo cáo đọc 40 file (18 GB) với eager mất 95 giây, đỉnh RAM 22 GB. Chuyển sang scan + filter theo tháng: đọc 1,1 GB, 6 giây, RAM 2 GB.
+
+> Senior tip: đặt file Parquet theo partition ngày (hive style {{order_date=2026-11-01/}}) và sort theo cột hay lọc khi ghi, để min/max row group thật sự tách biệt và pushdown phát huy tối đa.`,
+},
+{
+  id: 'qz-python-007',
+  topic: 'python', level: 'senior',
+  q: `Polars 1.x, bảng {{stock}} có cột {{warehouse_id, sku, qty}}. Cần thêm cột {{share}} = tỉ trọng {{qty}} của mỗi dòng trên tổng {{qty}} của kho đó, **giữ nguyên số dòng**, trong một biểu thức, không join. Cách nào đúng?`,
+  options: [
+    `{{stock.group_by("warehouse_id").agg((pl.col("qty") / pl.col("qty").sum()).alias("share"))}}`,
+    `{{stock.with_columns((pl.col("qty") / pl.col("qty").sum()).alias("share"))}}`,
+    `{{stock.with_columns((pl.col("qty") / pl.col("qty").sum().over("warehouse_id")).alias("share"))}}`,
+    `{{stock.groupby("warehouse_id").transform("sum")}} rồi chia`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{.over("warehouse_id")}} là window function của Polars, tương đương {{SUM(qty) OVER (PARTITION BY warehouse_id)}} trong Oracle: tính tổng theo nhóm rồi trải lại về từng dòng, không giảm số dòng.
+
+### So sánh
+| Cách | Số dòng kết quả | Ý nghĩa |
+|---|---|---|
+| {{group_by().agg()}} | 1 dòng/kho (cột share thành list) | giảm chiều |
+| {{sum()}} không over | giữ dòng | chia cho tổng **toàn bảng** |
+| {{sum().over(...)}} | giữ dòng | chia cho tổng **của kho** |
+
+~~~text
+out = stock.with_columns(
+    (pl.col("qty") / pl.col("qty").sum().over("warehouse_id")).alias("share"),
+    pl.col("qty").rank("dense", descending=True).over("warehouse_id").alias("rk"),
+)
+~~~
+
+### Vì sao các phương án khác sai
+- **group_by().agg()**: gộp mỗi kho về một dòng, cột {{share}} thành list; không giữ số dòng.
+- **sum() không over**: mẫu số là tổng cả bảng, sai nghiệp vụ.
+- **groupby().transform**: đó là API của pandas; Polars 1.x dùng {{group_by}}, không có {{groupby}} và không có {{transform}}.
+
+> Senior tip: khi chuyển SQL Oracle có analytic function sang Polars, ánh xạ gần như 1-1: {{PARTITION BY}} thành {{over()}}, {{ROW_NUMBER}} thành {{int_range(...).over()}} hoặc {{rank("ordinal")}}. Viết test so kết quả với Oracle trên mẫu 10.000 dòng trước khi chạy full.`,
+},
+{
+  id: 'qz-python-008',
+  topic: 'python', level: 'lead',
+  q: `Script python-oracledb (thin mode) đọc 5 triệu dòng phiếu xuất kho để ghi Parquet. Dùng {{cursor.execute(sql)}} rồi {{for row in cursor}}; mất 14 phút, DB và mạng đều nhàn. Tác động lớn nhất nằm ở đâu?`,
+  options: [
+    `Đổi sang thick mode vì thin mode không hỗ trợ đọc nhiều dòng`,
+    `Tăng {{cursor.arraysize}} (mặc định 100) lên vài nghìn để giảm số round-trip, đọc bằng {{fetchmany}} theo lô và ghi Parquet theo lô`,
+    `Gọi {{cursor.fetchall()}} một lần để Oracle trả toàn bộ dữ liệu trong một gói`,
+    `Thêm hint {{/*+ PARALLEL(8) */}} vào SQL là đủ, không cần đổi code Python`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** với {{arraysize = 100}}, 5 triệu dòng cần khoảng 50.000 round-trip; nếu mỗi round-trip ~15 ms thì riêng chờ mạng đã ~12,5 phút. Tăng {{arraysize}} giảm số round-trip hàng chục lần; đọc theo lô giữ RAM ổn định.
+
+### Cơ chế
+- {{arraysize}} quyết định số dòng mỗi lần driver lấy từ server. {{prefetchrows}} chỉ ảnh hưởng lần fetch đầu.
+- Duyệt {{for row in cursor}} vẫn dùng arraysize bên dưới; vấn đề là arraysize nhỏ chứ không phải vòng lặp.
+- Thin mode là Python thuần, hỗ trợ đầy đủ fetch nhiều dòng; thick mode cần Oracle Client và không tự nhanh hơn ở bài toán này.
+
+~~~text
+import oracledb, polars as pl, pyarrow.parquet as pq
+with oracledb.connect(user=u, password=p, dsn=dsn) as conn:
+    cur = conn.cursor()
+    cur.arraysize = 5000                 # ít round-trip hơn
+    cur.execute(SQL, d1=start, d2=end)   # bind variable, không nối chuỗi
+    cols = [d[0].lower() for d in cur.description]
+    writer = None
+    while rows := cur.fetchmany():       # mỗi lô = arraysize dòng
+        tbl = pl.DataFrame(rows, schema=cols, orient="row").to_arrow()
+        writer = writer or pq.ParquetWriter("out.parquet", tbl.schema)
+        writer.write_table(tbl)
+    if writer: writer.close()
+~~~
+
+### Vì sao các phương án khác sai
+- **Thick mode**: không có giới hạn như vậy; đổi mode không giải quyết round-trip.
+- **fetchall()**: vẫn lấy theo arraysize bên dưới, nên round-trip không giảm, lại nạp 5 triệu tuple vào RAM (vài GB).
+- **Hint PARALLEL**: DB đang nhàn, nút thắt là mạng giữa client và server; parallel query còn tốn thêm tài nguyên DB.
+
+> Senior tip: đo trước khi tuning: ghi thời gian mỗi lô. Ở một job tương tự, arraysize 5000 giảm từ 14 phút xuống 70 giây; tăng tiếp lên 50.000 chỉ lợi thêm vài giây nhưng tăng RAM mỗi lô, nên dừng ở điểm gãy của đường cong.`,
+},
+{
+  id: 'qz-sql-107',
+  topic: 'sql', level: 'senior',
+  q: `Oracle 19c, câu báo cáo tồn kho đột ngột chậm từ 3 giây lên 9 phút. {{DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST')}} cho thấy:
+~~~text
+| Id | Operation                     | Name        | Starts | E-Rows | A-Rows |
+|  3 |  NESTED LOOPS                 |             |      1 |      1 |   480K |
+|  4 |   TABLE ACCESS BY INDEX ROWID | STOCK_TXN   |      1 |      1 |   480K |
+|* 5 |    INDEX RANGE SCAN           | IX_TXN_DATE |      1 |      1 |   480K |
+|  6 |   INDEX UNIQUE SCAN           | PK_ITEM     |   480K |      1 |   480K |
+~~~
+Nhận định nào đúng nhất?`,
+  options: [
+    `Index {{PK_ITEM}} bị hỏng, cần {{ALTER INDEX ... REBUILD}}`,
+    `Câu SQL bị lỗi cú pháp nên Oracle chọn plan dự phòng`,
+    `Cần thêm hint {{FULL}} cho mọi bảng để tránh dùng index`,
+    `Optimizer ước lượng sai cardinality (E-Rows 1, A-Rows 480K), thường do statistics cũ hoặc điều kiện tương quan; vì tưởng 1 dòng nên chọn NESTED LOOPS chạy 480K lần`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** dấu hiệu quan trọng nhất trong plan là độ lệch giữa **E-Rows** (ước lượng) và **A-Rows** (thực tế). Lệch 480.000 lần khiến optimizer chọn NESTED LOOPS, và bước 6 bị gọi 480K lần ({{Starts}}). Sửa gốc là sửa ước lượng, không phải ép plan.
+
+### Đọc plan thế nào
+- Đọc từ dòng thụt sâu nhất. Bước 5 ước 1 dòng nhưng ra 480K → mọi quyết định phía trên đều sai theo.
+- {{Starts}} = số lần bước đó được thực thi. Inner side của NL có Starts = số dòng outer.
+- Nguyên nhân hay gặp: dữ liệu tháng mới chưa có stats (ngày lọc vượt high value của cột, optimizer tưởng gần 0 dòng), hoặc hai cột tương quan ({{warehouse_id}} và {{region}}).
+
+~~~sql
+EXEC DBMS_STATS.GATHER_TABLE_STATS('INV', 'STOCK_TXN', cascade => TRUE);
+-- điều kiện tương quan: tạo column group (extended stats)
+SELECT DBMS_STATS.CREATE_EXTENDED_STATS('INV', 'STOCK_TXN', '(WAREHOUSE_ID, REGION)') FROM dual;
+~~~
+
+### Vì sao các phương án khác sai
+- **Rebuild PK_ITEM**: index đang làm đúng việc (UNIQUE SCAN, mỗi lần 1 dòng); vấn đề là bị gọi quá nhiều lần.
+- **Lỗi cú pháp**: SQL lỗi cú pháp thì không chạy được, không có plan.
+- **Hint FULL mọi bảng**: chữa triệu chứng, cứng nhắc, có thể làm hỏng các trường hợp dữ liệu nhỏ. Chỉ dùng hint/SQL Plan Baseline như biện pháp tạm.
+
+> Senior tip: để có cột A-Rows phải chạy với hint {{GATHER_PLAN_STATISTICS}} hoặc {{STATISTICS_LEVEL = ALL}}. Khi migrate sang Polars, hãy giữ lại plan Oracle cũ làm "nhật ký" về độ lớn dữ liệu từng bước, rất có ích để dự đoán RAM.`,
+},
+{
+  id: 'qz-sql-108',
+  topic: 'sql', level: 'mid',
+  multi: true,
+  q: `Oracle 19c, bảng {{orders}} 30 triệu dòng có index B-tree trên {{created_at}}, trên {{order_no}} (kiểu {{VARCHAR2}}) và index ghép {{(warehouse_id, sku)}}. Điều kiện nào khiến index tương ứng **không** được dùng cho range/unique scan? (Chọn 2)`,
+  options: [
+    `{{WHERE TRUNC(created_at) = DATE '2026-12-01'}}`,
+    `{{WHERE created_at >= DATE '2026-12-01' AND created_at < DATE '2026-12-02'}}`,
+    `{{WHERE order_no = 12345}} (so sánh với số)`,
+    `{{WHERE warehouse_id = 10}}`,
+    `{{WHERE warehouse_id = 10 AND sku = 'A-01'}}`
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** index B-tree lưu giá trị gốc của cột. Khi điều kiện bọc cột trong một hàm (tường minh như {{TRUNC}} hay ngầm như chuyển kiểu), Oracle không còn so trực tiếp giá trị trong index nên không range scan được.
+
+### Cơ chế
+- {{TRUNC(created_at)}}: giá trị sau TRUNC không có trong index. Cách sửa: viết lại thành khoảng nửa mở (phương án B) hoặc tạo function-based index {{CREATE INDEX ... ON orders (TRUNC(created_at))}}.
+- {{order_no = 12345}}: so VARCHAR2 với NUMBER, Oracle chuyển **cột** sang số ({{TO_NUMBER(order_no)}}), không chuyển hằng sang chuỗi. Plan sẽ hiện {{filter(TO_NUMBER("ORDER_NO")=12345)}}. Sửa: {{order_no = '12345'}} hoặc bind đúng kiểu chuỗi.
+
+### Vì sao các phương án khác sai
+- **Khoảng created_at nửa mở**: cột để nguyên, INDEX RANGE SCAN bình thường; đây chính là cách viết đúng.
+- **warehouse_id = 10**: là cột đầu của index ghép, dùng được range scan.
+- **warehouse_id và sku**: khớp đủ cả hai cột của index ghép, tốt nhất.
+
+> Senior tip: khi port sang python-oracledb, bind một {{int}} vào cột VARCHAR2 tái hiện đúng lỗi chuyển kiểu ngầm này. Kiểm tra mục Predicate Information trong plan, tìm {{TO_NUMBER}}/{{INTERNAL_FUNCTION}} trên cột.`,
+},
+{
+  id: 'qz-sql-109',
+  topic: 'sql', level: 'senior',
+  q: `Ứng dụng của công ty hư cấu "Kho Việt" ghép chuỗi SKU vào SQL: {{"... WHERE sku = '" + sku + "'"}}. Giờ cao điểm AWR cho thấy hard parse 1.800/giây, wait {{library cache: mutex X}} cao, {{V$SQL}} có hàng chục nghìn câu chỉ khác literal. Cách xử lý gốc là gì?`,
+  options: [
+    `Dùng bind variable ({{WHERE sku = :sku}} trong python-oracledb) để mọi lần gọi dùng chung một cursor đã parse`,
+    `Tăng {{SHARED_POOL_SIZE}} gấp ba lần`,
+    `Chạy {{ALTER SYSTEM FLUSH SHARED_POOL}} mỗi 10 phút`,
+    `Thêm index trên cột {{sku}}`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** mỗi giá trị literal tạo một câu SQL có text khác nhau, nên Oracle phải hard parse (kiểm tra cú pháp, quyền, tối ưu plan) và cấp phát vùng nhớ shared pool mới. Bind variable giữ nguyên text, nên lần sau chỉ soft parse và dùng lại plan.
+
+### Cơ chế
+- Hard parse tốn CPU và giữ mutex/latch của library cache; nhiều session cùng hard parse thì tranh chấp, CPU tăng vọt.
+- Với bind, text cố định: một cursor cha, plan dùng chung. Oracle có Adaptive Cursor Sharing để sinh thêm plan khi giá trị bind lệch phân phối.
+- Bind còn chặn SQL injection.
+
+~~~text
+cur.execute("SELECT qty FROM stock WHERE sku = :sku AND wh = :wh",
+            sku=sku, wh=warehouse_id)       # cùng một SQL text mọi lần
+cur.executemany("INSERT INTO stock_log (sku, qty) VALUES (:1, :2)", rows)
+~~~
+
+### Vì sao các phương án khác sai
+- **Tăng shared pool**: chỉ đẩy lùi thời điểm hết chỗ; hard parse và tranh chấp mutex vẫn còn.
+- **Flush shared pool**: xoá luôn cả cursor tốt, mọi câu phải hard parse lại, tệ hơn.
+- **Index trên sku**: tăng tốc thực thi, không giảm chi phí parse.
+
+> Senior tip: {{CURSOR_SHARING = FORCE}} là biện pháp tạm khi không sửa code kịp (Oracle tự thay literal bằng bind hệ thống), nhưng có thể làm plan kém với cột lệch phân phối. Sửa gốc vẫn là bind trong code.`,
+},
+{
+  id: 'qz-sql-110',
+  topic: 'sql', level: 'senior',
+  q: `Bảng {{stock_txn}} partition theo tháng ({{PARTITION BY RANGE (txn_date) INTERVAL (NUMTOYMINTERVAL(1,'MONTH'))}}), 60 partition. Câu báo cáo:
+~~~sql
+SELECT sku, SUM(qty) FROM stock_txn
+WHERE TO_CHAR(txn_date, 'YYYYMM') = '202612'
+GROUP BY sku;
+~~~
+Plan hiện {{PARTITION RANGE ALL}}, Pstart 1, Pstop 1048575. Cách sửa đúng nhất?`,
+  options: [
+    `Tạo thêm global index trên {{txn_date}}`,
+    `Gather stats cho bảng là Oracle sẽ tự cắt partition`,
+    `Viết lại thành khoảng trên chính cột partition key: {{txn_date >= DATE '2026-12-01' AND txn_date < DATE '2027-01-01'}}`,
+    `Thêm hint {{PARALLEL}} để quét 60 partition nhanh hơn`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** partition pruning chỉ xảy ra khi optimizer suy ra được partition nào chứa dữ liệu từ điều kiện **trên cột partition key**. Bọc {{txn_date}} trong {{TO_CHAR}} làm mất khả năng đó, nên phải quét tất cả.
+
+### Cơ chế
+- Oracle biết biên mỗi partition theo giá trị {{txn_date}}. Với khoảng ngày trực tiếp, nó so với biên và chỉ chọn partition tháng 12: plan đổi thành {{PARTITION RANGE SINGLE}} (hoặc ITERATOR), Pstart = Pstop.
+- Với interval partitioning, Pstop 1048575 là giá trị tối đa lý thuyết, dấu hiệu quét ALL.
+- Dùng bind ngày ({{:d1}}, {{:d2}}) thì plan hiện Pstart/Pstop là {{KEY}}: pruning lúc chạy.
+
+### Vì sao các phương án khác sai
+- **Global index trên txn_date**: điều kiện vẫn bọc hàm nên index cũng không dùng được; global index còn khó bảo trì khi drop partition.
+- **Gather stats**: stats giúp ước lượng, không biến điều kiện có hàm thành điều kiện cắt partition.
+- **PARALLEL**: quét 60 partition nhanh hơn nhưng vẫn đọc gấp 60 lần dữ liệu cần thiết, tốn tài nguyên.
+
+### Ví dụ đời thực
+Báo cáo tháng quét 1,2 tỷ dòng mất 11 phút; sửa điều kiện còn đọc 20 triệu dòng, 9 giây.
+
+> Senior tip: khi chuyển sang Parquet trên Hadoop, nguyên tắc giữ nguyên: partition theo {{txn_month}} và lọc trực tiếp trên cột partition để Polars/Spark bỏ qua cả thư mục.`,
+},
+{
+  id: 'qz-sql-111',
+  topic: 'sql', level: 'senior',
+  q: `Oracle 19c, tính tồn lũy kế theo ngày:
+~~~sql
+SELECT sku, txn_date, qty,
+       SUM(qty) OVER (PARTITION BY sku ORDER BY txn_date) AS running
+FROM stock_txn;
+~~~
+Một SKU có 3 giao dịch cùng ngày 05/12 (+10, -4, +6); cả 3 dòng đều có {{running}} giống nhau. Vì sao, và sửa thế nào để mỗi dòng cộng dồn riêng?`,
+  options: [
+    `Do {{SUM}} không hỗ trợ số âm trong analytic function; đổi sang {{ABS(qty)}}`,
+    `Khi có {{ORDER BY}} mà không ghi frame, mặc định là {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}}: các dòng cùng giá trị sắp xếp (peer) được cộng chung. Dùng {{ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} và thêm cột tie-break như {{txn_id}}`,
+    `Do thiếu {{GROUP BY txn_date}}`,
+    `Do {{PARTITION BY}} sai, phải bỏ đi`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** frame mặc định khi có ORDER BY là **RANGE**, tính theo giá trị chứ không theo dòng: mọi dòng có cùng {{txn_date}} đều thuộc "current row", nên cả ba nhận cùng tổng. ROWS frame cộng từng dòng một.
+
+### Minh hoạ
+| txn_id | txn_date | qty | RANGE (mặc định) | ROWS + tie-break |
+|---|---|---|---|---|
+| 1 | 04/12 | 50 | 50 | 50 |
+| 2 | 05/12 | +10 | 62 | 60 |
+| 3 | 05/12 | -4 | 62 | 56 |
+| 4 | 05/12 | +6 | 62 | 62 |
+
+~~~sql
+SUM(qty) OVER (PARTITION BY sku ORDER BY txn_date, txn_id
+               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running
+~~~
+Tie-break {{txn_id}} quan trọng: không có nó, thứ tự các dòng cùng ngày không xác định và kết quả có thể đổi giữa các lần chạy.
+
+### Vì sao các phương án khác sai
+- **SUM không nhận số âm**: sai, SUM cộng mọi số; ABS làm sai nghiệp vụ.
+- **Thiếu GROUP BY**: analytic function không cần GROUP BY; thêm vào sẽ gộp dòng và mất chi tiết.
+- **Bỏ PARTITION BY**: khi đó tồn của các SKU cộng lẫn vào nhau.
+
+> Senior tip: khi migrate sang Polars, {{pl.col("qty").cum_sum().over("sku")}} tính theo **thứ tự dòng** (giống ROWS), nên phải {{sort("sku", "txn_date", "txn_id")}} trước. So sánh với kết quả Oracle trên các ngày có nhiều giao dịch, đó là chỗ lệch hay gặp nhất.`,
+},
+{
+  id: 'qz-sql-112',
+  topic: 'sql', level: 'lead',
+  q: `Câu tìm SKU chưa từng xuất kho trả 0 dòng dù chắc chắn có:
+~~~sql
+SELECT i.sku FROM items i
+WHERE i.sku NOT IN (SELECT o.sku FROM outbound_lines o);
+~~~
+Plan có {{HASH JOIN RIGHT ANTI NA}}; {{outbound_lines.sku}} cho phép NULL và có 3 dòng NULL. Team đang port sang Polars bằng {{items.join(outbound, on="sku", how="anti")}}. Nhận định nào đúng?`,
+  options: [
+    `{{NA}} nghĩa là "not available": plan lỗi, cần gather stats lại`,
+    `Polars anti join cũng trả 0 dòng giống hệt Oracle, nên đối soát sẽ khớp`,
+    `Chỉ cần thêm index trên {{outbound_lines.sku}} là NOT IN sẽ trả đúng`,
+    `{{NA}} là null-aware anti join: chỉ cần một NULL trong subquery thì NOT IN không trả dòng nào. Polars anti join có ngữ nghĩa giống NOT EXISTS (NULL không khớp gì) nên ra kết quả khác; sửa SQL gốc bằng NOT EXISTS hoặc lọc {{o.sku IS NOT NULL}} rồi mới đối soát`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** {{x NOT IN (a, b, NULL)}} tương đương {{x <> a AND x <> b AND x <> NULL}}; vế cuối là UNKNOWN nên cả điều kiện không bao giờ TRUE. Oracle vẫn chạy anti join nhưng ở chế độ null-aware (NA) để giữ đúng ngữ nghĩa ba giá trị đó.
+
+### Cơ chế
+- Từ 11g, Oracle có {{ANTI NA}} (null-aware) và {{ANTI SNA}} (single null-aware) để biến NOT IN thành hash anti join mà vẫn đúng chuẩn SQL.
+- NOT EXISTS so từng dòng: dòng NULL trong subquery không khớp với SKU nào, nên không ảnh hưởng. Plan sẽ là {{HASH JOIN ANTI}} không có NA.
+- Polars {{how="anti"}}: mặc định khoá NULL không bằng nhau, nên dòng NULL bên phải không loại dòng nào bên trái, giống NOT EXISTS.
+
+~~~sql
+SELECT i.sku FROM items i
+WHERE NOT EXISTS (SELECT 1 FROM outbound_lines o WHERE o.sku = i.sku);
+~~~
+
+### Vì sao các phương án khác sai
+- **NA = not available**: sai nghĩa; plan hoàn toàn hợp lệ.
+- **Polars trả 0 dòng giống Oracle**: sai, Polars ra các SKU chưa xuất, nên đối soát lệch. Đây là bẫy kinh điển khi migrate.
+- **Thêm index**: index không thay đổi ngữ nghĩa NULL.
+
+> Senior tip: trong dự án migrate, lập danh sách các câu NOT IN trên cột nullable trước khi port. Mỗi câu cần quyết định nghiệp vụ: kết quả Oracle "0 dòng" là bug cần sửa, hay hành vi mà báo cáo đang phụ thuộc. Ghi quyết định vào biên bản đối soát.`,
+},
+{
+  id: 'qz-dataeng-001',
+  topic: 'dataeng', level: 'mid',
+  q: `Team xuất 800 triệu dòng giao dịch kho từ Oracle lên Hadoop trên cloud để Polars/Spark đọc. Lý do chính để chọn Parquet thay vì CSV là gì?`,
+  options: [
+    `Parquet là định dạng văn bản nên dễ mở bằng Excel để kiểm tra`,
+    `Parquet cho phép sửa từng dòng tại chỗ (update in-place) như bảng Oracle`,
+    `Parquet lưu theo cột, nén tốt, có schema kèm kiểu dữ liệu và thống kê min/max mỗi row group, nên engine chỉ đọc cột và khối cần thiết`,
+    `Parquet đảm bảo transaction ACID khi nhiều job cùng ghi`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Parquet là định dạng nhị phân dạng cột. Ba lợi ích lớn cho phân tích: đọc ít (projection và predicate pushdown), lưu ít (nén theo cột, dictionary/RLE encoding), và an toàn kiểu (schema đi kèm file).
+
+### Cơ chế
+- File chia thành row group; trong mỗi row group, mỗi cột là một column chunk được nén riêng.
+- Footer lưu schema và thống kê (min/max, null count) từng chunk, nên reader có thể bỏ qua chunk không khớp điều kiện.
+- Cột có nhiều giá trị lặp ({{warehouse_id}}, {{status}}) nén rất tốt. Thực tế thường nhỏ hơn CSV 5–10 lần.
+
+| Tiêu chí | CSV | Parquet |
+|---|---|---|
+| Kiểu dữ liệu | đoán lại khi đọc (ngày, số thập phân dễ sai) | lưu trong schema |
+| Đọc 3/40 cột | vẫn đọc cả dòng | chỉ đọc 3 cột |
+| Kích thước | lớn | nhỏ, nén theo cột |
+
+### Vì sao các phương án khác sai
+- **Văn bản, mở bằng Excel**: Parquet là nhị phân; CSV mới là văn bản.
+- **Update in-place**: file Parquet bất biến; muốn sửa phải ghi lại file (hoặc dùng table format như Iceberg/Delta/Hudi).
+- **ACID khi nhiều job ghi**: bản thân Parquet không có transaction; ACID đến từ table format phía trên.
+
+> Senior tip: khi xuất từ Oracle, giữ đúng kiểu {{NUMBER(p,s)}} thành decimal thay vì float để đối soát tiền và số lượng không lệch số lẻ.`,
+},
+{
+  id: 'qz-dataeng-002',
+  topic: 'dataeng', level: 'senior',
+  multi: true,
+  q: `Job Python ghi Parquet lên HDFS mỗi 5 phút, mỗi lần một file ~2 MB. Sau 6 tháng có khoảng 52.000 file, job đọc và NameNode đều chậm. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `HDFS tự gộp các file nhỏ thành block 128 MB nên số file không ảnh hưởng`,
+    `NameNode giữ metadata của mọi file và block trong RAM, nên số object tăng làm tốn heap và chậm thao tác liệt kê`,
+    `Nên tăng replication factor lên 5 để đọc nhanh hơn`,
+    `Cần job compaction định kỳ gộp file theo partition thành file cỡ 128 MB–1 GB, và giảm tần suất ghi hoặc gom lô trước khi ghi`,
+    `File nhỏ đọc nhanh hơn file lớn vì mỗi task xử lý ít dữ liệu`
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** "small files problem": mỗi file, thư mục và block là một object trong RAM của NameNode (cỡ 150 byte mỗi object), và mỗi file là một lần mở/đọc footer riêng. Nhiều file nhỏ làm tốn RAM NameNode và tăng overhead đọc. Cách chữa là compaction và ghi theo lô lớn hơn.
+
+### Cơ chế
+- HDFS không gộp file. Một file 2 MB chiếm một block riêng (block không bị độn đầy 128 MB trên đĩa nhưng vẫn là một object metadata).
+- Khi đọc, engine phải liệt kê thư mục, mở từng file, đọc footer Parquet: 52.000 lần. Thời gian khởi động lấn át thời gian đọc dữ liệu.
+- Row group nhỏ còn làm nén kém và thống kê min/max ít hiệu quả.
+
+~~~text
+# Compaction một partition ngày bằng Polars
+df = pl.scan_parquet("hdfs_mount/stock_txn/dt=2026-12-01/*.parquet").collect()
+df.sort("sku").write_parquet("staging/dt=2026-12-01/part-0.parquet",
+                             row_group_size=1_000_000)
+# sau đó đổi tên thư mục staging thay cho thư mục cũ (thao tác rename)
+~~~
+
+### Vì sao các phương án khác sai
+- **HDFS tự gộp**: không có cơ chế đó; phải tự compaction.
+- **Tăng replication**: nhân số block lên, càng tốn tài nguyên; không giảm số file.
+- **File nhỏ đọc nhanh hơn**: mỗi task có overhead cố định; với file 2 MB, overhead chiếm phần lớn thời gian.
+
+> Senior tip: đặt chỉ số giám sát "số file / partition" và "kích thước file trung bình". Khi trung bình dưới 64 MB thì lên lịch compaction; table format như Iceberg có sẵn thủ tục rewrite data files.`,
+},
+{
+  id: 'qz-dataeng-003',
+  topic: 'dataeng', level: 'lead',
+  q: `Migrate 120 báo cáo từ PL/SQL sang Python + Polars. Business yêu cầu bằng chứng kết quả mới khớp Oracle trước khi tắt hệ thống cũ. Cách đối soát nào đáng tin nhất?`,
+  options: [
+    `So sánh theo từng partition (ngày/kho): số dòng, tổng các cột số (qty, amount) và hash theo khoá nghiệp vụ; với chênh lệch thì liệt kê đúng các khoá lệch, có ngưỡng sai số rõ cho cột thập phân`,
+    `So sánh tổng số dòng toàn bảng là đủ`,
+    `Cho AI đọc hai file kết quả và xác nhận chúng giống nhau`,
+    `Chạy song song hai hệ thống một ngày, nếu không ai phàn nàn thì coi là khớp`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** đối soát tốt phải **phát hiện được** lệch và **chỉ ra được** lệch ở đâu. Kết hợp ba lớp: đếm dòng, tổng kiểm (checksum số), và so theo khoá; chia nhỏ theo partition để khoanh vùng nhanh.
+
+### Cách làm
+~~~text
+key = ["dt", "warehouse_id", "sku"]
+o = pl.read_parquet("oracle_out.parquet")   # kết quả trích từ Oracle
+p = pl.read_parquet("polars_out.parquet")   # kết quả pipeline mới
+j = o.join(p, on=key, how="full", suffix="_new", coalesce=True)
+diff = j.filter(
+    pl.col("qty").is_null() | pl.col("qty_new").is_null()       # thiếu một bên
+    | ((pl.col("amount") - pl.col("amount_new")).abs() > 0.005)  # ngưỡng tiền
+    | (pl.col("qty") != pl.col("qty_new"))
+)
+print(diff.group_by("dt").len())            # lệch tập trung ở ngày nào
+~~~
+
+### Nguồn lệch hay gặp
+- NULL trong NOT IN, ngữ nghĩa so sánh chuỗi rỗng (Oracle coi {{''}} là NULL), làm tròn {{ROUND}} và kiểu float, múi giờ của DATE/TIMESTAMP, thứ tự dòng cùng khoá trong running total.
+
+### Vì sao các phương án khác sai
+- **Chỉ tổng số dòng**: hai bên có thể cùng số dòng nhưng giá trị khác hẳn.
+- **AI đọc và xác nhận**: không xác định, không tái lập được, không phải bằng chứng audit; AI hợp để giải thích nguyên nhân lệch sau khi máy đã tìm ra.
+- **Chờ phàn nàn**: lỗi tồn kho có thể chỉ lộ khi kiểm kê cuối quý.
+
+> Senior tip: đưa đối soát vào CI/CD như một test: mỗi báo cáo có bộ dữ liệu mẫu cố định và kết quả Oracle "vàng"; pipeline đỏ nếu lệch vượt ngưỡng. Ghi lại các chênh lệch đã được business chấp nhận kèm lý do.`,
+},
+{
+  id: 'qz-dataeng-004',
+  topic: 'dataeng', level: 'senior',
+  q: `Job trích tăng dần từ Oracle dùng watermark: {{WHERE last_updated_at > :last_run_max}}, chạy mỗi 15 phút. Kiểm kê thấy thỉnh thoảng thiếu vài phiếu nhập kho, dù dòng đó có trong Oracle. Nguyên nhân có khả năng nhất?`,
+  options: [
+    `Python làm tròn timestamp đến giây nên mất dòng`,
+    `Transaction dài gán {{last_updated_at}} lúc bắt đầu nhưng commit sau khi job đã chạy qua mốc đó; lần sau watermark đã vượt nên dòng bị bỏ. Sửa bằng cửa sổ chồng lấn (lookback) kết hợp MERGE theo khoá, hoặc dùng CDC`,
+    `Cần thêm index trên {{last_updated_at}}`,
+    `Oracle không đảm bảo trả hết dòng khi có nhiều session đọc cùng lúc`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** giá trị timestamp được ghi khi câu lệnh chạy, nhưng dòng chỉ **nhìn thấy được** sau khi commit. Nếu transaction kéo dài qua lần chạy của job, dòng xuất hiện với timestamp cũ hơn watermark hiện tại, nên mãi không được trích.
+
+### Dòng thời gian minh hoạ
+| Thời điểm | Sự kiện |
+|---|---|
+| 10:14 | Tx A cập nhật phiếu, {{last_updated_at = 10:14}}, chưa commit |
+| 10:15 | Job chạy, không thấy phiếu (read consistency), watermark mới = 10:14:59 |
+| 10:16 | Tx A commit |
+| 10:30 | Job chạy {{> 10:14:59}}: bỏ qua phiếu có 10:14 |
+
+### Cách sửa
+~~~sql
+-- đọc lùi 30 phút so với watermark, chấp nhận trùng
+WHERE last_updated_at > :last_run_max - INTERVAL '30' MINUTE
+~~~
+Phía đích MERGE/upsert theo khoá nghiệp vụ để dòng trùng không thành bản ghi đôi. Lookback phải lớn hơn thời gian transaction dài nhất. Giải pháp triệt để là CDC từ redo log (Oracle GoldenGate hoặc Debezium với LogMiner).
+
+### Vì sao các phương án khác sai
+- **Làm tròn timestamp**: có thể gây trùng/lệch biên, nhưng không giải thích việc thiếu ngẫu nhiên khi có transaction dài.
+- **Index**: chỉ ảnh hưởng tốc độ, không ảnh hưởng tính đúng.
+- **Oracle không trả hết dòng**: sai; Oracle đảm bảo read consistency, đó chính là lý do dòng chưa commit không hiện ra.
+
+> Senior tip: giám sát song song số dòng nguồn và đích theo ngày; khoảng lệch nhỏ nhưng đều đặn là dấu hiệu của watermark sai, không phải lỗi mạng ngẫu nhiên.`,
+},
+{
+  id: 'qz-dataeng-005',
+  topic: 'dataeng', level: 'lead',
+  multi: true,
+  q: `Job nạp tồn kho ngày ghi vào bảng đích trên Hadoop. Hôm qua job lỗi giữa chừng, scheduler chạy lại và dữ liệu ngày đó bị nhân đôi. Thiết kế nào làm job **idempotent** (chạy lại bao nhiêu lần cũng ra cùng kết quả)? (Chọn 2)`,
+  options: [
+    `Tăng số lần retry của scheduler lên 5`,
+    `Ghi toàn bộ dữ liệu của partition ngày vào thư mục tạm rồi thay thế partition đó một cách nguyên tử (overwrite partition / rename)`,
+    `Luôn append, rồi cuối tháng chạy một job xoá trùng`,
+    `Thêm cột {{loaded_at}} để phân biệt bản ghi của lần chạy thứ hai`,
+    `MERGE/upsert theo khoá nghiệp vụ (ngày, kho, SKU) thay vì INSERT thuần`
+  ],
+  answer: [1, 4],
+  explain: `**Tóm tắt:** idempotent nghĩa là kết quả chỉ phụ thuộc vào dữ liệu đầu vào, không phụ thuộc số lần chạy. Hai mẫu phổ biến: **thay thế cả partition** (write-audit-publish) và **upsert theo khoá**.
+
+### Cơ chế
+- Overwrite partition: lần chạy nào cũng tạo lại trọn ngày D trong thư mục tạm, kiểm tra (số dòng, tổng), rồi đổi tên/thay partition. Lỗi giữa chừng chỉ để lại thư mục tạm, không làm bẩn bảng đích.
+- MERGE theo khoá: bản ghi đã có thì cập nhật, chưa có thì thêm; chạy lại không sinh dòng mới. Cần khoá nghiệp vụ duy nhất và table format hỗ trợ MERGE (Hive ACID, Iceberg, Delta).
+
+~~~text
+tmp = f"{base}/_tmp/dt={d}"
+out = f"{base}/stock_daily/dt={d}"
+df.write_parquet(f"{tmp}/part-0.parquet")
+assert pl.scan_parquet(f"{tmp}/*.parquet").select(pl.len()).collect().item() == expected
+fs.delete(out, recursive=True)    # phần đích cũ
+fs.rename(tmp, out)               # HDFS rename thư mục là thao tác metadata
+~~~
+(Đoạn trên minh hoạ mức nguyên lý; khoảng hở giữa delete và rename cần được che bằng cơ chế swap của table format hoặc trỏ view.)
+
+### Vì sao các phương án khác sai
+- **Tăng retry**: retry nhiều hơn với job không idempotent thì nhân bản nhiều hơn.
+- **Append rồi xoá trùng cuối tháng**: dữ liệu sai suốt cả tháng; báo cáo tồn kho hằng ngày dùng số đôi.
+- **Cột loaded_at**: chỉ giúp nhận ra trùng, không ngăn trùng; mọi truy vấn phía sau đều phải tự lọc.
+
+> Senior tip: ghi rõ trong runbook "chạy lại ngày D an toàn", và test nó trong CI bằng cách chạy job hai lần trên cùng dữ liệu mẫu rồi so kết quả.`,
+},
+{
+  id: 'qz-scm-001',
+  topic: 'scm', level: 'mid',
+  q: `Kho dược của công ty hư cấu "MediLog" có 3 lô cùng một mã thuốc: lô L1 nhập 01/10 hết hạn 30/06/2027, lô L2 nhập 15/10 hết hạn 31/03/2027, lô L3 nhập 01/11 hết hạn 31/12/2027. Đơn xuất mới theo nguyên tắc **FEFO** sẽ lấy lô nào trước?`,
+  options: [
+    `L1 vì nhập sớm nhất`,
+    `L3 vì nhập gần nhất, hàng mới nhất`,
+    `Lô có tồn nhiều nhất`,
+    `L2 vì hạn dùng sớm nhất`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** FEFO (First Expired, First Out) xuất lô **hết hạn sớm nhất** trước, bất kể ngày nhập. L2 hết hạn 31/03/2027, sớm nhất trong ba lô.
+
+### So sánh nguyên tắc xuất kho
+| Nguyên tắc | Tiêu chí | Hợp với |
+|---|---|---|
+| FIFO | ngày nhập sớm nhất | hàng không có hạn dùng, giá vốn theo FIFO |
+| FEFO | hạn dùng sớm nhất | dược, thực phẩm, hoá chất |
+| LIFO | nhập gần nhất | hàng xếp chồng không lấy được lớp dưới (một số vật liệu rời) |
+
+### Áp dụng trong code
+~~~text
+pick = (lots.filter((pl.col("item") == item) & (pl.col("on_hand") > 0)
+                    & (pl.col("expiry") >= ship_date + timedelta(days=min_shelf_days)))
+            .sort("expiry", "received_at")      # FEFO, hoà thì FIFO
+            .with_columns(pl.col("on_hand").cum_sum().alias("cum")))
+~~~
+Lưu ý ràng buộc hạn dùng tối thiểu còn lại (ví dụ khách yêu cầu còn ≥ 90 ngày), nên lô sắp hết hạn có thể bị loại khỏi danh sách.
+
+### Vì sao các phương án khác sai
+- **L1 (nhập sớm nhất)**: đó là FIFO; nếu dùng FIFO, L2 dễ hết hạn trong kho.
+- **L3 (mới nhất)**: là LIFO, làm tăng hàng hết hạn.
+- **Tồn nhiều nhất**: không phải tiêu chí của FEFO.
+
+> Senior tip: khi migrate logic chọn lô từ PL/SQL ({{ORDER BY expiry_date, received_date}}), giữ đúng thứ tự tie-break; nếu không, hai hệ thống phân bổ lô khác nhau và đối soát tồn theo lô sẽ lệch.`,
+},
+{
+  id: 'qz-scm-002',
+  topic: 'scm', level: 'senior',
+  q: `Ngày 1: SKU A tồn thực tế 500, đã cam kết (allocated) cho các đơn trước 320. Có PO nhà cung cấp về 200 vào ngày 5. Khách mới đặt 300 cái, muốn nhận ngày 3. Theo ATP (Available-to-Promise), hệ thống nên hứa thế nào?`,
+  options: [
+    `Hứa đủ 300 vào ngày 3 vì tồn thực tế 500 lớn hơn 300`,
+    `Hứa 180 vào ngày 3, 120 còn lại vào ngày 5 khi PO về`,
+    `Từ chối đơn vì tồn khả dụng không đủ 300`,
+    `Hứa đủ 300 vào ngày 3 bằng cách lấy lại hàng đã cam kết cho đơn cũ`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** ATP = tồn thực tế + hàng sắp về (theo ngày) − lượng đã cam kết. Ngày 3: 500 − 320 = 180 khả dụng. Ngày 5 thêm 200 từ PO, nên phần còn thiếu 120 có thể hứa vào ngày 5.
+
+### Tính từng bước
+| Ngày | Tồn thực tế | Sắp về | Đã cam kết | ATP lũy kế |
+|---|---|---|---|---|
+| 1–4 | 500 | 0 | 320 | 180 |
+| 5 | 500 | +200 | 320 | 380 |
+
+Đơn 300: giao 180 ngày 3, giao 120 ngày 5 (ATP sau đó còn 380 − 300 = 80). Nếu khách không nhận giao từng phần, hứa đủ 300 vào ngày 5.
+
+~~~text
+atp = on_hand - allocated                      # 180
+first = min(order_qty, atp)                    # 180 vào ngày 3
+rest = order_qty - first                       # 120
+promise = [(3, first)] + ([(5, rest)] if rest <= po_qty else [])
+~~~
+
+### Vì sao các phương án khác sai
+- **Hứa đủ 300 ngày 3**: bỏ qua 320 đã cam kết, sẽ thiếu hàng cho đơn cũ.
+- **Từ chối**: bỏ qua nguồn cung sắp về; ATP xét theo thời gian, không chỉ tồn hôm nay.
+- **Lấy lại hàng đã cam kết**: phá cam kết với khách trước, chỉ làm theo chính sách ưu tiên rõ ràng (allocation rule), không phải mặc định.
+
+> Senior tip: PO "sắp về" có rủi ro trễ; nhiều công ty chỉ tính PO đã xác nhận (confirmed) hoặc trừ đi một khoảng đệm ngày. Ghi rõ quy tắc này khi port logic ATP, vì đó là nguồn tranh cãi lớn với bộ phận bán hàng.`,
+},
+{
+  id: 'qz-scm-003',
+  topic: 'scm', level: 'mid',
+  q: `SKU bao bì có nhu cầu trung bình 40 cái/ngày, lead time nhà cung cấp 7 ngày, safety stock 120 cái. Điểm đặt hàng lại (reorder point, ROP) là bao nhiêu?`,
+  options: [
+    `400 cái`,
+    `280 cái`,
+    `160 cái`,
+    `840 cái`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** ROP = nhu cầu trong thời gian chờ hàng + safety stock = 40 × 7 + 120 = **400**. Khi tồn khả dụng (cộng cả hàng đang về) giảm xuống 400 thì đặt hàng.
+
+### Vì sao công thức như vậy
+- Từ lúc đặt đến lúc nhận mất 7 ngày; trong 7 ngày đó trung bình tiêu thụ 280 cái.
+- Nhu cầu thực tế dao động; safety stock 120 là đệm cho những ngày bán nhiều hơn hoặc nhà cung cấp trễ.
+- Khi hàng về, tồn lý tưởng còn khoảng đúng bằng safety stock.
+
+~~~text
+def reorder_point(daily_demand, lead_time_days, safety_stock):
+    return daily_demand * lead_time_days + safety_stock
+
+# kiểm tra hằng ngày bằng Polars
+alerts = stock.filter(
+    (pl.col("on_hand") + pl.col("on_order") - pl.col("allocated")) <= pl.col("rop")
+)
+~~~
+
+### Vì sao các phương án khác sai
+- **280**: chỉ có nhu cầu trong lead time, thiếu safety stock, dễ hết hàng khi nhu cầu tăng.
+- **160**: cộng 40 + 120, quên nhân lead time.
+- **840**: nhân 120 × 7, nhầm safety stock là nhu cầu ngày.
+
+> Senior tip: so sánh với **vị trí tồn** (on hand + on order − allocated), không chỉ tồn trên kệ; nếu không, hệ thống sẽ đặt hàng lặp lại khi PO trước chưa về.`,
+},
+{
+  id: 'qz-scm-004',
+  topic: 'scm', level: 'senior',
+  q: `Nhu cầu ngày của một SKU có độ lệch chuẩn 20 cái, lead time cố định 9 ngày, mục tiêu service level 95% (Z ≈ 1,65). Với giả định nhu cầu các ngày độc lập, safety stock xấp xỉ bao nhiêu?`,
+  options: [
+    `297 cái (1,65 × 20 × 9)`,
+    `33 cái (1,65 × 20)`,
+    `99 cái (1,65 × 20 × căn bậc hai của 9)`,
+    `180 cái (20 × 9)`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** SS = Z × σd × √L = 1,65 × 20 × √9 = 1,65 × 20 × 3 = **99**. Độ lệch chuẩn của tổng L ngày độc lập tăng theo **căn bậc hai** của L, không tăng tuyến tính.
+
+### Vì sao là căn bậc hai
+- Phương sai của tổng các biến độc lập bằng tổng phương sai: Var = L × σd², nên độ lệch chuẩn = σd × √L.
+- Ngày bán nhiều và ngày bán ít bù trừ một phần cho nhau, nên độ bất định cả kỳ không tăng gấp 9.
+- Z = 1,65 ứng với xác suất không hết hàng trong một chu kỳ ~95% (cycle service level).
+
+~~~text
+import math
+def safety_stock(z, sigma_d, lead_time):
+    return z * sigma_d * math.sqrt(lead_time)
+
+print(round(safety_stock(1.65, 20, 9)))   # 99
+# Lead time cũng dao động (sigma_L):
+# SS = z * sqrt(L * sigma_d**2 + d_avg**2 * sigma_L**2)
+~~~
+
+### Vì sao các phương án khác sai
+- **297**: nhân thẳng với L, giả định các ngày tương quan hoàn toàn, quá dư.
+- **33**: chỉ tính cho 1 ngày, bỏ qua lead time.
+- **180**: không có Z, và nhân tuyến tính σ với L; không gắn với service level nào.
+
+> Senior tip: nâng service level từ 95% lên 99% (Z ≈ 2,33) tăng safety stock thêm ~41% cho vài phần trăm phục vụ. Chạy mô phỏng chi phí tồn kho vs chi phí thiếu hàng để chọn Z theo nhóm ABC, đừng áp một Z cho mọi SKU.`,
+},
+{
+  id: 'qz-scm-005',
+  topic: 'scm', level: 'lead',
+  multi: true,
+  q: `Năm 2026, công ty phân phối hư cấu "Sao Phương Nam" có giá vốn hàng bán (COGS) 12.000 tỷ, tồn kho đầu năm 2.600 tỷ, cuối năm 1.400 tỷ. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `Vòng quay hàng tồn kho = 6 vòng/năm`,
+    `Vòng quay = 12.000 / 1.400 ≈ 8,6 vòng/năm, vì nên dùng tồn cuối kỳ`,
+    `Số ngày tồn kho (DIO) ≈ 61 ngày`,
+    `DIO ≈ 43 ngày`,
+    `Vòng quay nên tính bằng doanh thu chia tồn kho để phản ánh đúng giá trị`
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** vòng quay = COGS / tồn kho bình quân = 12.000 / ((2.600 + 1.400) / 2) = 12.000 / 2.000 = **6**. DIO = 365 / 6 ≈ **61 ngày**.
+
+### Vì sao dùng COGS và tồn bình quân
+- Tồn kho ghi theo giá vốn, nên tử số cũng phải theo giá vốn (COGS) để cùng đơn vị. Doanh thu có lợi nhuận gộp, làm vòng quay bị thổi phồng.
+- Tồn kho biến động trong năm; dùng bình quân (tốt hơn nữa là bình quân 12 tháng) tránh méo bởi thời điểm chốt sổ.
+
+~~~text
+avg_inv = (2600 + 1400) / 2         # 2000
+turnover = 12000 / avg_inv          # 6.0
+dio = 365 / turnover                # ~60.8 ngày
+# Theo SKU bằng Polars:
+kpi = (inv.group_by("sku")
+          .agg(pl.col("cogs").sum(), pl.col("inv_value").mean().alias("avg_inv"))
+          .with_columns((pl.col("cogs") / pl.col("avg_inv")).alias("turnover")))
+~~~
+
+### Vì sao các phương án khác sai
+- **8,6 vòng (tồn cuối kỳ)**: tồn cuối thấp bất thường (cuối năm xả hàng) làm vòng quay đẹp giả tạo.
+- **DIO ≈ 43 ngày**: là 365 / 8,6, hệ quả của cách tính sai ở trên.
+- **Doanh thu / tồn kho**: lệch đơn vị (giá bán vs giá vốn), không chuẩn khi so sánh.
+
+> Senior tip: vòng quay toàn công ty che giấu vấn đề; luôn bóc theo nhóm ABC và theo kho. Một kho có DIO 150 ngày cho nhóm C thường là nơi giải phóng vốn lưu động nhanh nhất.`,
+},
 );
 
