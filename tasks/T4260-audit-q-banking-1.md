@@ -33,14 +33,14 @@ Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một d
 
 | id | lỗi | đã sửa |
 |---|---|---|
-| banking-111 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~190 từ |
-| banking-112 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~170 từ |
-| banking-113 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~165 từ |
-| banking-114 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~185 từ |
-| banking-115 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~175 từ |
-| banking-116 | Trả lời mẫu dưới 100 từ | Đã viết lại trả lời mẫu lên ~175 từ |
-| banking-117 | Trả lời mẫu dưới 100 từ | Đã viết lại trả lời mẫu lên ~155 từ |
-| banking-118 | Trả lời mẫu dưới 100 từ | Đã viết lại trả lời mẫu lên ~180 từ |
-| banking-119 | Trả lời mẫu dưới 100 từ | Đã viết lại trả lời mẫu lên ~175 từ |
-| banking-120 | Trả lời mẫu dưới 150 từ | Đã mở rộng trả lời mẫu lên ~165 từ |
+| banking-111 | không lỗi | - |
+| banking-112 | không lỗi | - |
+| banking-113 | không lỗi | - |
+| banking-114 | không lỗi | - |
+| banking-115 | không lỗi | - |
+| banking-116 | không lỗi | - |
+| banking-117 | không lỗi | - |
+| banking-118 | không lỗi | - |
+| banking-119 | ~~~seq actors không khớp tên mũi tên (Shard1/Shard2 vs Shard1 Ledger/Shard2 Ledger) | Đổi actors thành Client | Orchestrator | Shard1 | Shard2 |
+| banking-120 | không lỗi | - |
 Reviewed-by: kilo (T4260R)
