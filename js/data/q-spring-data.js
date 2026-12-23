@@ -28204,4 +28204,586 @@ Hệ thống 20 service, mỗi service gọi API đối tác thanh toán bằng 
   ],
   tags: ['RestTemplate', 'WebClient', '@HttpExchange', '@ImportHttpServices', 'migration', 'canary', 'Spring Boot 4'],
 },
+{
+  id: 'spring-177',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn phải chuyển 80 triệu dòng lịch sử xuất nhập kho từ schema Oracle cũ sang bảng stock_movements mới bằng Spring Batch 5, job phải chạy lại được từ chỗ dừng khi lỗi. Bạn chọn JdbcPagingItemReader hay JdbcCursorItemReader, đặt commit-interval bao nhiêu, và cấu hình skip/retry thế nào?',
+  a: `**Tóm tắt:** Với Oracle và bảng rất lớn, tôi chọn {{JdbcPagingItemReader}} theo sort key duy nhất (movement_id) vì mỗi trang là một query ngắn, restart nhảy thẳng tới khoá cuối đã commit; cursor reader giữ một query mở hàng giờ, dễ dính ORA-01555 và restart phải đọc lại từ đầu. Commit-interval 500–2000 tuỳ kích thước dòng, đo bằng thực nghiệm. Skip chỉ cho lỗi dữ liệu (dòng bẩn, có giới hạn và ghi log), retry chỉ cho lỗi tạm thời (deadlock, mất kết nối).
+
+### Cơ chế chunk và vì sao restart được
+Một step chunk-oriented lặp: đọc N item, xử lý, ghi cả N trong **một transaction**, rồi commit. Cùng transaction đó Spring Batch cập nhật BATCH_STEP_EXECUTION và BATCH_STEP_EXECUTION_CONTEXT (read_count, write_count, trạng thái của reader). Vì metadata và dữ liệu commit cùng lúc, nếu job chết giữa chừng thì JobRepository luôn khớp với dữ liệu đã ghi. Khi chạy lại với **cùng JobParameters**, Spring Batch tìm JobInstance cũ có JobExecution FAILED, tạo JobExecution mới, và reader đọc ExecutionContext để tiếp tục.
+
+### Paging hay cursor trên Oracle
+- **JdbcPagingItemReader**: mỗi trang sinh query dạng keyset (WHERE movement_id > :lastKey ORDER BY movement_id, giới hạn số dòng). Nó lưu khoá cuối vào ExecutionContext, nên restart không đọc lại. Bắt buộc sort key **duy nhất**, nếu không sẽ mất hoặc lặp dòng ở ranh giới trang.
+- **JdbcCursorItemReader**: một SELECT mở suốt step, đọc theo fetchSize. Nhanh hơn khi chạy một mạch, nhưng Oracle phải giữ read-consistent snapshot qua UNDO cho cả query; chạy 3 giờ trên bảng đang được ghi thì dễ gặp ORA-01555 snapshot too old. Restart thì chạy lại query và bỏ qua read_count dòng, tốn thời gian.
+
+~~~java
+@Bean
+Step migrateMovements(JobRepository repo, PlatformTransactionManager tx,
+                      DataSource legacy, JdbcBatchItemWriter<Movement> writer) {
+  var reader = new JdbcPagingItemReaderBuilder<LegacyTxn>()
+      .name("legacyTxnReader")                    // tên là khoá trong ExecutionContext
+      .dataSource(legacy)
+      .selectClause("SELECT txn_id, sku, wh_code, qty, txn_type, txn_date")
+      .fromClause("FROM legacy.stock_txn")
+      .sortKeys(Map.of("txn_id", Order.ASCENDING)) // khoá duy nhất, có index
+      .pageSize(1000).fetchSize(1000)              // trang = chunk cho dễ suy luận
+      .rowMapper(new DataClassRowMapper<>(LegacyTxn.class))
+      .build();
+  return new StepBuilder("migrateMovements", repo)
+      .<LegacyTxn, Movement>chunk(1000, tx)        // Batch 5: luôn truyền tx manager
+      .reader(reader).processor(new TxnMapper()).writer(writer)
+      .faultTolerant()
+      .skip(InvalidSkuException.class).skipLimit(500)          // lỗi dữ liệu
+      .retry(CannotAcquireLockException.class).retryLimit(3)   // lỗi tạm thời
+      .listener(new SkipToQuarantineListener())   // ghi dòng bị skip ra bảng riêng
+      .build();
+}
+~~~
+
+Lưu ý phiên bản: Spring Batch 5 (Boot 3.x) bỏ JobBuilderFactory/StepBuilderFactory, dùng {{new StepBuilder(name, jobRepository)}}. Spring Batch 6 (đi cùng Boot 4) tái cấu trúc tiếp phần chunk, nên đọc migration guide khi nâng cấp.
+
+### Chọn commit-interval
+| Commit-interval | Ưu | Nhược |
+|---|---|---|
+| 1000 | cân bằng, thường tốt nhất | một dòng lỗi làm cả 1000 dòng xử lý lại khi skip |
+| 10000 | ít commit | transaction to, UNDO lớn, scan lại lâu khi có skip |
+
+Khi có lỗi trong ghi, fault-tolerant step rollback chunk rồi **xử lý lại từng item một** (scan) để tìm item lỗi. Chunk càng lớn, scan càng đắt, nên tỉ lệ dòng bẩn cao thì giảm chunk.
+
+### Pitfall production
+- Skip không giới hạn che lỗi mapping hàng loạt: job "thành công" mà thiếu 2 triệu dòng. Luôn có skipLimit và đối soát count/sum sau job.
+- Writer không idempotent: retry ở mức job sau khi lỗi giữa chừng không sao (chunk rollback), nhưng nếu chạy lại với JobParameters mới thì ghi trùng. Dùng MERGE hoặc khoá duy nhất theo txn_id gốc.
+
+### Ví dụ đời thực
+Công ty hư cấu **Phương Nam Logistics** chuyển 82 triệu dòng. Bản đầu dùng cursor reader, chạy 3 giờ 40 phút thì gặp ORA-01555, restart mất 50 phút chỉ để bỏ qua dòng đã đọc. Đổi sang paging theo txn_id, chunk 1000, thêm index phù hợp: tổng 2 giờ 55 phút, lần lỗi mạng giữa đêm restart tiếp trong 20 giây. 3.112 dòng bị skip vì SKU không tồn tại, đưa vào bảng quarantine cho nghiệp vụ xử lý; đối soát tổng qty theo kho khớp 100%.
+
+### Trả lời mẫu khi phỏng vấn
+"Với 80 triệu dòng Oracle tôi dùng JdbcPagingItemReader với sort key là khoá chính, vì mỗi trang là một query ngắn và reader lưu khoá cuối vào ExecutionContext. Khi job chết, tôi chạy lại cùng JobParameters, Spring Batch đọc BATCH_STEP_EXECUTION_CONTEXT và tiếp tục từ khoá đó, không đọc lại. Cursor reader nhanh hơn khi chạy một mạch nhưng giữ một query mở hàng giờ, trên Oracle dễ gặp ORA-01555 và restart phải bỏ qua lại từng dòng. Commit-interval tôi bắt đầu ở 1000 rồi đo: chunk lớn giảm số commit nhưng khi có dòng bẩn thì Batch rollback và xử lý lại từng item, nên tỉ lệ lỗi cao thì phải giảm. Skip tôi chỉ dùng cho lỗi dữ liệu, có giới hạn, ghi dòng lỗi ra bảng quarantine. Retry chỉ cho lỗi tạm thời như deadlock hay mất kết nối. Writer phải idempotent, tôi dùng MERGE hoặc unique key theo id gốc. Sau job luôn đối soát count và tổng số lượng theo kho giữa nguồn và đích, vì job xanh chưa chắc dữ liệu đúng."
+
+> Senior tip: Đặt JobParameters là thứ xác định dữ liệu (ví dụ cutoffDate), không phải timestamp chạy. Thêm timestamp vào parameters là cách phổ biến nhất khiến restart thành "chạy mới từ đầu" và ghi trùng.`,
+  follow: [
+    'Nếu bảng nguồn không có khoá duy nhất để làm sort key, bạn xử lý paging thế nào?',
+    'Khi chạy lại một job đã COMPLETED với cùng JobParameters thì chuyện gì xảy ra, và bạn chạy lại có chủ đích ra sao?',
+    'Bạn đối soát sau migrate bằng những con số nào để chắc không mất dòng?'
+  ],
+  tags: ['Spring Batch', 'Oracle', 'JdbcPagingItemReader', 'restart', 'skip', 'retry', 'migration'],
+},
+{
+  id: 'spring-178',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Job Spring Batch chuyển dữ liệu tồn kho từ Oracle chạy 9 tiếng, vượt cửa sổ đêm 4 tiếng. Bạn scale bằng partitioning theo khoảng id hay theo kho/ngày, multi-threaded step hay remote chunking? Vì sao reader phải thread-safe, và khi nào bạn bỏ Spring Batch để chuyển sang Python/Polars hoặc Spark?',
+  a: `**Tóm tắt:** Trước khi scale, tìm điểm nghẽn: đọc Oracle, xử lý hay ghi. Nếu nghẽn ở đọc/ghi DB, partitioning theo khoảng id (hoặc theo warehouse_id, ngày) là lựa chọn đầu tiên vì mỗi partition có reader riêng, restart riêng. Multi-threaded step đơn giản nhưng reader dùng chung giữa các thread nên mất khả năng restart. Remote chunking chỉ đáng khi xử lý (CPU) là nghẽn chính. Khi bài toán là biến đổi tập dữ liệu lớn để đưa lên data lake, Polars/Spark đọc theo cột thường nhanh và rẻ hơn.
+
+### Đo trước khi scale
+Thêm listener đo thời gian read/process/write mỗi chunk. Nếu ghi chiếm 75% thì thêm CPU cho process là vô ích; cần ghi song song hoặc giảm chi phí ghi (tắt index phụ khi load, batch lớn).
+
+### Ba cách scale
+| Cách | Cơ chế | Restart | Khi dùng |
+|---|---|---|---|
+| Multi-threaded step | một step, TaskExecutor chạy nhiều chunk song song, reader dùng chung | không an toàn (thứ tự chunk không xác định) | job phụ, chấp nhận chạy lại từ đầu |
+| Partitioning (local/remote) | manager chia dữ liệu thành N ExecutionContext, mỗi worker step có reader riêng | từng partition restart độc lập | DB là nghẽn, dữ liệu chia được theo khoá |
+| Remote chunking | manager đọc, gửi item qua middleware cho worker xử lý và ghi | phức tạp, manager là nút cổ chai đọc | process nặng CPU, đọc nhẹ |
+
+### Vì sao reader phải thread-safe
+Trong multi-threaded step, nhiều thread gọi {{read()}} trên **cùng một reader**. JdbcCursorItemReader giữ một ResultSet: hai thread cùng next() sẽ lấy trùng hoặc bỏ sót dòng. Bọc bằng {{SynchronizedItemStreamReader}} giải quyết việc đọc trùng nhưng ExecutionContext lưu "đã đọc 50.000" không còn nghĩa là 50.000 dòng đầu đã ghi xong, vì chunk thứ 49 có thể xong trước chunk 48. Do đó phải {{saveState(false)}} và chấp nhận chạy lại từ đầu. Partitioning tránh vấn đề này: mỗi worker có reader @StepScope riêng, đọc khoảng riêng.
+
+~~~java
+// Chia theo khoảng movement_id: min/max lấy một lần, mỗi partition một khoảng
+class IdRangePartitioner implements Partitioner {
+  private final JdbcTemplate jdbc;
+  IdRangePartitioner(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+  public Map<String, ExecutionContext> partition(int gridSize) {
+    long min = jdbc.queryForObject("SELECT MIN(txn_id) FROM legacy.stock_txn", Long.class);
+    long max = jdbc.queryForObject("SELECT MAX(txn_id) FROM legacy.stock_txn", Long.class);
+    long size = (max - min) / gridSize + 1;
+    Map<String, ExecutionContext> parts = new HashMap<>();
+    for (int i = 0; i < gridSize; i++) {
+      var ctx = new ExecutionContext();
+      ctx.putLong("minId", min + i * size);
+      ctx.putLong("maxId", Math.min(max, min + (i + 1) * size - 1));
+      parts.put("part" + i, ctx);   // tên partition cố định để restart khớp
+    }
+    return parts;
+  }
+}
+// Manager step:
+// new StepBuilder("manager", repo).partitioner("worker", partitioner)
+//     .step(workerStep).gridSize(8).taskExecutor(executor).build();
+// Worker reader @StepScope đọc #{stepExecutionContext['minId']} và ['maxId']
+~~~
+
+### Chọn khoá chia
+- **Khoảng id**: đều nếu id liên tục; lệch nếu có khoảng trống lớn (đã purge). Có thể chia bằng {{NTILE}} trên id hoặc theo ROWID range của Oracle để đều hơn.
+- **Theo ngày/partition Oracle**: nếu bảng nguồn đã partition theo tháng, mỗi worker đọc một partition, tận dụng partition pruning và tránh tranh chấp.
+
+gridSize 8 nghĩa là 8 session đọc + 8 session ghi: pool Hikari và DBA phải đồng ý.
+
+### Khi nào bỏ Spring Batch
+| Tình huống | Chọn |
+|---|---|
+| Ghi vào Oracle/hệ thống giao dịch, cần restart từng chunk, quy tắc nghiệp vụ Java có sẵn | Spring Batch |
+| Biến đổi bảng lớn thành Parquet lên Hadoop/object storage, aggregate, join nhiều bảng | Polars (một máy, dữ liệu vài chục GB) hoặc Spark (cluster, TB) |
+
+Spring Batch xử lý **từng item** dạng object; Polars/Spark xử lý **theo cột, vector hoá**. Aggregate 80 triệu dòng thành tồn theo ngày trong Polars mất vài phút, trong Batch là hàng giờ.
+
+### Ví dụ đời thực
+Công ty hư cấu **Kho Vận Sao Mai** có job 9 giờ: đo thấy ghi chiếm 72%. Chuyển sang 8 partition theo khoảng id, mỗi worker ghi bằng batch 1000, tạm vô hiệu hoá 2 index phụ rồi rebuild sau load: còn 2 giờ 10 phút. Một partition lỗi lúc 3 giờ sáng chỉ chạy lại partition đó (12 phút). Phần tổng hợp tồn theo ngày cho báo cáo chuyển sang Polars đọc Parquet đã export: 7 phút thay vì 95 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đo trước: thêm listener tính thời gian đọc, xử lý, ghi của mỗi chunk. Thường trên Oracle, ghi là nghẽn chính. Khi đó tôi chọn partitioning: một Partitioner chia khoảng txn_id thành 8 phần, mỗi worker step có reader @StepScope riêng đọc đúng khoảng của nó, nên mỗi partition restart độc lập và không có tranh chấp reader. Multi-threaded step đơn giản hơn nhưng các thread dùng chung một reader; cursor reader không thread-safe, còn dù có bọc synchronized thì ExecutionContext cũng không còn đúng vì chunk hoàn thành không theo thứ tự, nên phải tắt saveState và chấp nhận chạy lại từ đầu. Remote chunking chỉ dùng khi xử lý nặng CPU. Tôi giới hạn gridSize theo số session Oracle và pool. Còn nếu mục tiêu là biến đổi và tổng hợp dữ liệu lớn để đưa lên data lake, tôi dùng Polars hoặc Spark vì xử lý theo cột nhanh hơn nhiều so với từng object trong Batch; Spring Batch giữ cho phần ghi vào hệ thống giao dịch cần quy tắc nghiệp vụ và restart chính xác."
+
+> Senior tip: Đặt tên partition cố định (part0..part7) và tính khoảng từ tham số job, không từ MAX(id) lúc chạy lại. Nếu bảng nguồn có thêm dòng giữa hai lần chạy, khoảng thay đổi và restart sẽ đọc lệch.`,
+  follow: [
+    'Remote partitioning khác remote chunking ở điểm nào về lượng dữ liệu đi qua middleware?',
+    'Partition theo kho bị lệch (một kho chiếm 60% dữ liệu), bạn cân bằng lại thế nào?',
+    'Bạn tạm tắt index khi load thì đảm bảo ràng buộc duy nhất ra sao?'
+  ],
+  tags: ['Spring Batch', 'partitioning', 'multi-threaded step', 'remote chunking', 'Oracle', 'Polars', 'Spark'],
+},
+{
+  id: 'spring-179',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Đơn hàng có 5 dòng, mỗi dòng phải giữ hàng (reserved) ở bảng inventory của một kho. Trong Spring Boot + JPA trên Oracle, bạn cài đặt việc giữ hàng chống oversell bằng @Version, SELECT FOR UPDATE hay UPDATE có điều kiện thế nào, đặt @Transactional và retry ở đâu, và tránh deadlock giữa hai đơn cùng SKU ra sao?',
+  a: `**Tóm tắt:** Với giữ hàng nhiều dòng, tôi dùng UPDATE có điều kiện qua {{@Modifying}} query (một câu SQL, Oracle tự khoá dòng và kiểm tra lại điều kiện), kiểm tra số dòng bị ảnh hưởng, sắp xếp các dòng theo (warehouse_id, sku) trước khi update để chống deadlock, tất cả trong một {{@Transactional}}. @Version phù hợp khi tranh chấp thấp và cần sửa entity phức tạp; FOR UPDATE khi phải đọc nhiều dòng rồi quyết định phân bổ. Retry đặt **bên ngoài** transaction.
+
+### Ba cách trong Spring
+**1. UPDATE có điều kiện**: một round-trip, không đọc trước.
+~~~java
+public interface InventoryRepo extends JpaRepository<Inventory, InventoryId> {
+  @Modifying(flushAutomatically = true)
+  @Query("""
+      update Inventory i set i.reserved = i.reserved + :qty
+      where i.warehouseId = :wh and i.sku = :sku
+        and i.onHand - i.reserved >= :qty""")
+  int reserve(long wh, String sku, int qty);   // trả 0 nghĩa là không đủ hàng
+}
+
+@Service
+class ReservationService {
+  private final InventoryRepo repo;
+  ReservationService(InventoryRepo repo) { this.repo = repo; }
+
+  @Transactional   // cả 5 dòng thành công hoặc rollback hết
+  public void reserveAll(List<OrderLine> lines) {
+    lines.stream()
+        .sorted(Comparator.comparing(OrderLine::warehouseId)
+                          .thenComparing(OrderLine::sku)) // thứ tự khoá cố định
+        .forEach(l -> {
+          if (repo.reserve(l.warehouseId(), l.sku(), l.qty()) == 0)
+            throw new OutOfStockException(l.sku());       // RuntimeException: rollback
+        });
+  }
+}
+~~~
+JPQL bulk update đi thẳng xuống DB, bỏ qua persistence context và **không** tăng @Version. Nếu entity Inventory đã nạp trong cùng transaction, giá trị của nó cũ; dùng {{clearAutomatically = true}} hoặc không nạp entity trước.
+
+**2. @Version (optimistic)**: đọc entity, sửa, Hibernate sinh {{UPDATE ... WHERE id = ? AND version = ?}}; 0 dòng thì ném OptimisticLockException, Spring dịch thành {{ObjectOptimisticLockingFailureException}}. Không khoá khi đọc, nhưng SKU hot thì đa số request thua và phải retry.
+
+**3. SELECT FOR UPDATE**: {{@Lock(LockModeType.PESSIMISTIC_WRITE)}} trên query của repository; trên Oracle Hibernate sinh FOR UPDATE. Thêm hint {{jakarta.persistence.lock.timeout}} để Oracle sinh FOR UPDATE WAIT n hoặc NOWAIT thay vì chờ vô hạn.
+
+| Cách | Round-trip mỗi dòng | Tranh chấp cao | Logic phức tạp |
+|---|---|---|---|
+| UPDATE có điều kiện | 1 | tốt, chỉ chờ khoá ngắn | khó (chỉ điều kiện đơn) |
+| @Version | 2 + retry | tệ, retry bão | tốt |
+| FOR UPDATE | 2 | ổn nếu transaction ngắn | tốt (đọc nhiều lô, FEFO) |
+
+### Vì sao sắp xếp chống được deadlock
+Đơn A giữ SKU-1 rồi SKU-2, đơn B giữ SKU-2 rồi SKU-1: A khoá dòng 1, B khoá dòng 2, mỗi bên chờ bên kia, Oracle phát hiện và ném ORA-00060 cho một phiên. Nếu mọi transaction khoá theo cùng thứ tự (warehouse_id, sku) thì không thể có vòng chờ.
+
+### Retry đặt ở đâu
+Retry **trong** method @Transactional là sai: transaction đã bị đánh dấu rollback-only, persistence context chứa entity cũ. Retry phải bọc ngoài, mỗi lần là transaction mới. Có thể dùng Spring Retry ({{@Retryable}} trên một bean khác gọi vào service) hoặc từ Spring Framework 7 (Boot 4) có {{@Retryable}} tích hợp sẵn trong core (bật bằng {{@EnableResilientMethods}}). Chỉ retry lỗi tạm thời: OptimisticLockingFailure, CannotAcquireLock, deadlock; **không** retry OutOfStock.
+
+### Pitfall production
+- Gọi API thanh toán bên trong transaction giữ hàng: khoá dòng inventory trong 2 giây chờ API, SKU hot nghẽn toàn bộ.
+- Kiểm tra tồn ở tầng Java rồi mới update (check-then-act) dù có @Transactional vẫn oversell, vì READ COMMITTED của Oracle không khoá khi đọc.
+
+### Ví dụ đời thực
+Công ty hư cấu **Bách Hoá Tân Phú** dùng @Version cho inventory; ngày khuyến mãi 1.200 đơn/phút vào 40 SKU, 38% request gặp OptimisticLockException, retry 3 lần vẫn lỗi 9%, p99 tăng lên 4,1 giây. Đổi sang UPDATE có điều kiện + sắp xếp thứ tự dòng: tỉ lệ lỗi do tranh chấp về 0, p99 còn 180 ms, ORA-00060 từ 25 lần/ngày về 0, oversell 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Với giữ hàng tôi ưu tiên UPDATE có điều kiện: một @Modifying query cộng reserved với điều kiện on_hand trừ reserved còn đủ, rồi kiểm tra số dòng bị ảnh hưởng, bằng 0 thì ném OutOfStockException để rollback cả đơn. Oracle khoá dòng khi update và đánh giá lại điều kiện trên dữ liệu đã commit mới nhất, nên không có lost update. Đơn nhiều dòng tôi sắp xếp theo warehouse và SKU trước khi update để mọi transaction khoá cùng thứ tự, tránh deadlock. Cả đơn nằm trong một @Transactional ngắn, không gọi API ngoài bên trong. @Version tôi dùng khi tranh chấp thấp và cần sửa entity phức tạp; với SKU hot nó tạo bão retry. FOR UPDATE có WAIT timeout tôi dùng khi cần đọc nhiều lô rồi phân bổ theo FEFO. Retry tôi đặt ở lớp bên ngoài, mỗi lần một transaction mới, chỉ cho lỗi tạm thời như optimistic lock hay deadlock. Lưu ý bulk update bỏ qua persistence context và không tăng version, nên tôi không trộn hai cách trên cùng dòng."
+
+> Senior tip: Ghi stock_movements (loại RESERVE) trong cùng transaction với update inventory. Khi có khiếu nại "hệ thống ăn mất hàng", bảng chuyển động là bằng chứng duy nhất để dựng lại reserved theo thời gian.`,
+  follow: [
+    'Bulk update JPQL không tăng @Version: nếu một chỗ khác dùng @Version trên cùng entity Inventory thì hậu quả là gì?',
+    'Đơn có thể lấy hàng từ nhiều kho theo ưu tiên, UPDATE có điều kiện không đủ thì bạn làm gì?',
+    'Bạn hết hạn giữ hàng (đơn chưa thanh toán 30 phút) thế nào để không tranh khoá với luồng đặt đơn?'
+  ],
+  tags: ['@Transactional', '@Version', 'pessimistic lock', '@Modifying', 'oversell', 'deadlock', 'Oracle', 'inventory'],
+},
+{
+  id: 'spring-180',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Service kho phải phát các event StockReserved, StockReleased, GoodsReceived sang Kafka cho đội báo cáo và đội mua hàng. Đồng nghiệp đề xuất gọi KafkaTemplate.send trong method @Transactional, người khác đề xuất @TransactionalEventListener(AFTER_COMMIT). Bạn phân tích từng cách bị mất hay sai event ở đâu, và thiết kế outbox trên Oracle cho nghiệp vụ kho thế nào (key, thứ tự, poller)?',
+  a: `**Tóm tắt:** Gửi Kafka trong transaction DB có thể phát event cho dữ liệu sau đó bị rollback; AFTER_COMMIT thì ngược lại, DB commit xong mà process chết trước khi gửi là mất event. Kafka transaction (transaction-id-prefix) không bao được Oracle. Vì vậy tôi ghi event vào bảng outbox trong cùng transaction với inventory, rồi poller đọc theo thứ tự, gửi với key = warehouse_id:sku để giữ thứ tự theo từng SKU, consumer idempotent theo event_id.
+
+### Cách 1: send trong @Transactional
+{{KafkaTemplate.send}} trả CompletableFuture, record có thể đã đến broker trước khi Oracle commit. Nếu sau đó commit lỗi (ORA-00060, constraint), downstream thấy StockReserved cho một reserve không tồn tại. Nếu đợi {{.get()}} trong transaction thì giữ khoá dòng inventory thêm vài chục ms đến vài giây khi broker chậm.
+
+Kể cả bật {{transaction-id-prefix}} để có Kafka transaction, Spring chỉ **đồng bộ hoá** hai transaction (commit Kafka ngay sau DB, theo thứ tự), không phải 2PC: commit DB xong, commit Kafka lỗi vẫn lệch.
+
+### Cách 2: @TransactionalEventListener(phase = AFTER_COMMIT)
+Đúng là không phát event cho dữ liệu đã rollback. Nhưng event nằm trong bộ nhớ: pod bị kill, OOM, deploy giữa commit và send thì mất vĩnh viễn, không ai biết. Thêm bẫy: trong listener AFTER_COMMIT, transaction đã xong; ghi DB ở đây cần {{Propagation.REQUIRES_NEW}}, nếu không thay đổi không được commit.
+
+### Cách 3: outbox
+~~~java
+@Transactional
+public void reserve(Order o) {
+  reservationService.reserveAll(o.lines());          // update inventory
+  for (var l : o.lines()) {
+    outbox.save(new OutboxEvent(UUID.randomUUID(),   // event_id cho idempotency
+        "StockReserved",
+        l.warehouseId() + ":" + l.sku(),              // key: thứ tự theo SKU
+        json.write(new StockReserved(o.id(), l.sku(), l.qty()))));
+  }
+}  // inventory + outbox commit cùng lúc: hoặc có cả hai, hoặc không có gì
+~~~
+Poller (hoặc CDC như Debezium đọc redo log Oracle) gửi event:
+~~~sql
+SELECT id, event_id, event_type, msg_key, payload
+FROM outbox
+WHERE status = 'NEW'
+ORDER BY id
+FOR UPDATE SKIP LOCKED;   -- nhiều pod poller không lấy trùng dòng
+~~~
+Bẫy Oracle: thêm FETCH FIRST 500 ROWS ONLY vào câu FOR UPDATE sẽ báo ORA-02014; lọc bằng ROWNUM thì giới hạn áp dụng **trước** khi bỏ qua dòng bị khoá nên lấy được ít hơn mong muốn. Với SKIP LOCKED, Oracle khoá dòng lúc fetch, nên cách thường dùng là mở cursor và chỉ fetch 500 dòng (JDBC setMaxRows hoặc dừng đọc), rồi update status = 'SENT' sau khi Kafka xác nhận.
+
+### Thứ tự và key cho nghiệp vụ kho
+- Key = warehouse_id:sku: mọi event của một SKU tại một kho vào cùng partition, consumer tính tồn theo đúng thứ tự RESERVE, RELEASE, ISSUE.
+- SKIP LOCKED với nhiều poller **phá thứ tự** giữa các pod. Nếu thứ tự theo SKU quan trọng, chạy một poller active (leader lock bằng ShedLock hoặc DBMS_LOCK), hoặc phân poller theo hash(key).
+- Producer bật idempotence (mặc định từ Kafka 3.0) để retry không ghi trùng và không đảo thứ tự trong partition.
+
+| Cách | Mất event | Event "ma" | Độ trễ | Độ phức tạp |
+|---|---|---|---|---|
+| send trong transaction | có | có | thấp | thấp |
+| AFTER_COMMIT | có (crash) | không | thấp | thấp |
+| Outbox + poller | không | không | 0,2–2 giây | trung bình |
+| Outbox + CDC | không | không | thấp | cao (vận hành Debezium) |
+
+### Phía consumer
+Outbox cho at-least-once, nên consumer phải idempotent: bảng processed_events(event_id PRIMARY KEY) ghi trong cùng transaction với tác động nghiệp vụ; trùng khoá thì bỏ qua.
+
+### Ví dụ đời thực
+Công ty hư cấu **An Khang Retail** dùng AFTER_COMMIT. Đối soát tháng cho thấy 1.430 event GoodsReceived bị thiếu ở hệ thống mua hàng, khớp với 6 lần deploy rolling trong giờ nhận hàng; phòng mua đặt hàng trùng trị giá khoảng 380 triệu. Chuyển sang outbox + 1 poller active, chu kỳ 300 ms: 3 tháng sau đối soát lệch 0, độ trễ p95 650 ms, bảng outbox dọn dòng SENT sau 7 ngày bằng partition theo ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Hai cách đầu đều có lỗ. Gửi Kafka trong transaction thì event có thể ra trước khi Oracle commit, nếu commit lỗi thì downstream thấy một StockReserved không có thật; Kafka transaction của Spring chỉ đồng bộ hoá thứ tự commit, không phải 2PC với Oracle. AFTER_COMMIT thì không phát event ma, nhưng event nằm trong bộ nhớ, pod chết sau commit là mất vĩnh viễn. Tôi dùng outbox: ghi event vào bảng outbox trong cùng transaction với update inventory, một poller đọc theo id tăng dần và gửi với key là warehouse cộng SKU để mọi event của một SKU đi cùng partition, giữ đúng thứ tự reserve, release, issue. Nếu chạy nhiều poller với SKIP LOCKED thì thứ tự giữa các pod bị phá, nên với kho tôi chạy một poller active có leader lock. Producer bật idempotence. Outbox là at-least-once nên consumer lưu event_id đã xử lý trong cùng transaction nghiệp vụ. Khi lưu lượng lớn tôi cân nhắc CDC bằng Debezium để bỏ polling."
+
+> Senior tip: Đặt event_id do producer sinh (UUID) chứ không dùng offset Kafka làm khoá idempotency. Khi phải replay outbox vào topic mới (đổi cluster, đổi schema), offset thay đổi hết còn event_id thì giữ nguyên.`,
+  follow: [
+    'Bạn đo và cảnh báo thế nào khi poller outbox bị chậm hoặc dừng?',
+    'Nếu dùng Debezium đọc redo log Oracle, bạn cần những quyền và cấu hình gì phía DBA?',
+    'Consumer nhận StockReleased trước StockReserved của cùng đơn (khác partition do sai key) thì xử lý ra sao?'
+  ],
+  tags: ['outbox', 'Kafka', 'Spring Kafka', '@TransactionalEventListener', 'Oracle', 'SKIP LOCKED', 'idempotency', 'inventory'],
+},
+{
+  id: 'spring-181',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Service đơn hàng Spring Boot chạy trên Oracle 19c: màn hình xuất báo cáo 200 nghìn dòng chậm, import 50 nghìn order_lines mất 6 phút, và một query theo ngày đột nhiên không dùng index. Bạn kiểm tra những cấu hình Oracle-specific nào (fetch size, batch, sequence, kiểu dữ liệu DATE/NUMBER) và HikariCP ra sao?',
+  a: `**Tóm tắt:** Ba triệu chứng có ba nguyên nhân hay gặp riêng của Oracle: driver mặc định chỉ lấy 10 dòng mỗi round-trip (row prefetch = 10), insert không gom batch vì sequence allocationSize lệch hoặc thiếu {{hibernate.jdbc.batch_size}}, và bind tham số kiểu TIMESTAMP so với cột DATE khiến Oracle bọc cột trong INTERNAL_FUNCTION nên bỏ index. Pool Hikari phải tính theo giới hạn session của Oracle, không chỉ theo một service.
+
+### 1. Fetch size: 200 nghìn dòng = 20 nghìn round-trip
+Oracle JDBC lấy mặc định 10 dòng mỗi lần. Với RTT 1 ms, 200.000 dòng tốn 20.000 round-trip, khoảng 20 giây chỉ để chờ mạng. Đặt fetch size 500–1000 cho query lớn (không đặt toàn cục quá cao vì driver cấp bộ nhớ theo fetch size × độ rộng cột).
+~~~yaml
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 3000
+      max-lifetime: 1500000          # thấp hơn timeout idle của firewall/DB
+      data-source-properties:
+        defaultRowPrefetch: 50       # mặc định toàn cục vừa phải
+        "[oracle.jdbc.implicitStatementCacheSize]": 100  # key có dấu chấm: bọc []
+  jpa:
+    properties:
+      hibernate.jdbc.batch_size: 100
+      hibernate.order_inserts: true
+      hibernate.order_updates: true
+      hibernate.jdbc.fetch_size: 200
+~~~
+Query báo cáo dùng {{JdbcTemplate}} riêng với {{setFetchSize(1000)}} hoặc hint {{org.hibernate.fetchSize}} trên query, và stream kết quả thay vì nạp List 200 nghìn entity.
+
+### 2. Batch insert và sequence
+Hibernate chỉ gom INSERT khi biết id trước. Trên Oracle dùng SEQUENCE với allocationSize khớp INCREMENT BY:
+~~~java
+@Entity @Table(name = "order_lines")
+class OrderLine {
+  @Id
+  @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "ol_seq")
+  @SequenceGenerator(name = "ol_seq", sequenceName = "order_lines_seq",
+                     allocationSize = 50)   // DB: INCREMENT BY 50
+  private Long id;
+  private BigDecimal qty;          // NUMBER(18,3): không dùng double cho số lượng
+  private LocalDateTime createdAt; // cột DATE của Oracle có cả giờ phút giây
+}
+~~~
+Với 50 nghìn dòng: không batch = 50.000 round-trip; batch 100 + sequence pooled = khoảng 500 lệnh executeBatch và 1.000 lần lấy sequence. Với lượng lớn hơn, {{JdbcTemplate.batchUpdate}} hoặc JdbcClient bỏ hẳn persistence context còn nhanh hơn. Nhớ {{flush()}} và {{clear()}} theo lô nếu vẫn dùng JPA.
+
+### 3. DATE so với TIMESTAMP: index bị bỏ
+Oracle DATE lưu đến giây, không có phần lẻ. Khi Java bind {{LocalDateTime}} hoặc {{java.sql.Timestamp}}, driver gửi kiểu TIMESTAMP. So sánh cột DATE với tham số TIMESTAMP buộc Oracle chuyển cột lên TIMESTAMP: plan hiện {{INTERNAL_FUNCTION("ORDER_DATE")}}, index trên order_date không dùng được, full scan. Cách sửa: bind đúng kiểu (CAST tham số về DATE trong SQL, hoặc khai báo kiểu tham số), hoặc đổi cột sang TIMESTAMP khi thiết kế mới.
+
+### Bảng ánh xạ kiểu Oracle sang Java
+| Oracle | Java | Bẫy |
+|---|---|---|
+| NUMBER(19) | Long | NUMBER không precision nên map BigDecimal |
+| NUMBER(p,s) | BigDecimal | double làm sai tiền và số lượng lẻ |
+| DATE | LocalDateTime | map LocalDate làm mất giờ; bind TIMESTAMP bỏ index |
+| TIMESTAMP WITH TIME ZONE | OffsetDateTime | cần driver ojdbc8+ |
+| VARCHAR2 | String | Oracle coi chuỗi rỗng là NULL |
+| NUMBER(1)/CHAR(1) | Boolean qua converter | 19c không có kiểu BOOLEAN cho cột (có từ 23ai) |
+
+### HikariCP với Oracle
+Mỗi connection là một session Oracle (bộ nhớ PGA, process). 12 pod × 20 = 240 session, cộng job batch và báo cáo; vượt tham số PROCESSES/SESSIONS thì lỗi ORA-00018/ORA-12516 cho toàn bộ hệ thống, không chỉ service của bạn. Tính pool từ tổng ngân sách session DBA cấp, chia cho số pod lúc scale tối đa.
+
+### Ví dụ đời thực
+Công ty hư cấu **Minh Phát Distribution**: báo cáo 200k dòng từ 31 giây xuống 4 giây sau khi đặt fetch size 1000 và stream ra CSV. Import order_lines từ 6 phút xuống 22 giây (batch 100, allocationSize 50 khớp sequence). Query theo order_date từ 2,8 giây xuống 15 ms sau khi bind đúng kiểu DATE, plan chuyển từ TABLE ACCESS FULL sang INDEX RANGE SCAN.
+
+### Trả lời mẫu khi phỏng vấn
+"Với Oracle tôi kiểm tra ba thứ hay bị bỏ qua. Thứ nhất fetch size: driver Oracle mặc định lấy 10 dòng mỗi round-trip, nên 200 nghìn dòng là 20 nghìn lần đi về mạng; tôi đặt fetch size khoảng 1000 cho query báo cáo và stream kết quả thay vì nạp hết thành entity. Thứ hai batch insert: bật hibernate.jdbc.batch_size, order_inserts, và dùng SEQUENCE với allocationSize khớp INCREMENT BY để Hibernate biết id trước mà gom lệnh; khối lượng rất lớn thì dùng JdbcTemplate batchUpdate. Thứ ba kiểu dữ liệu: cột DATE so với tham số TIMESTAMP từ LocalDateTime làm Oracle bọc cột bằng INTERNAL_FUNCTION và bỏ index, tôi xem execution plan để phát hiện và bind đúng kiểu. Thêm vào đó, NUMBER phải map BigDecimal cho số lượng và tiền, và Oracle coi chuỗi rỗng là NULL. Về Hikari, mỗi connection là một session Oracle, nên tôi tính pool theo tổng ngân sách session của DB chia cho số pod tối đa, không đặt theo cảm tính."
+
+> Senior tip: Bật {{v$sql}} theo dõi cột EXECUTIONS và ROWS_PROCESSED của câu lệnh insert: nếu số rows mỗi lần execute xấp xỉ 1, batch không chạy, dù log Hibernate báo cấu hình đã bật.`,
+  follow: [
+    'Bạn tìm execution plan thực tế (không phải EXPLAIN PLAN) của câu lệnh do Hibernate sinh ra thế nào trên Oracle?',
+    'Fetch size quá lớn gây hậu quả gì về bộ nhớ JVM?',
+    'Khi nào bạn dùng statement cache của driver và khi nào nó gây ORA-01000 maximum open cursors?'
+  ],
+  tags: ['Oracle', 'HikariCP', 'fetch size', 'batch insert', 'sequence', 'DATE', 'TIMESTAMP', 'JPA'],
+},
+{
+  id: 'spring-182',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn viết test tích hợp cho luồng nhận đơn của service kho: REST nhận đơn, giữ hàng trên Oracle, phát event qua Kafka, consumer khác cập nhật trạng thái. Bạn dựng Testcontainers cho Oracle và Kafka thế nào, chọn @SpringBootTest hay slice test cho từng phần, và test idempotency của consumer khi nhận cùng event hai lần ra sao?',
+  a: `**Tóm tắt:** Tôi chia hai tầng: slice test ({{@DataJpaTest}}, {{@JsonTest}}, {{@WebMvcTest}}) cho từng lớp, chạy nhanh; vài {{@SpringBootTest}} cho luồng end-to-end với Oracle (gvenzl/oracle-free) và Kafka thật trong Testcontainers, nối bằng {{@ServiceConnection}} (Boot 3.1+). Test idempotency bằng cách gửi cùng một event hai lần trực tiếp vào topic và khẳng định tác động nghiệp vụ chỉ xảy ra một lần.
+
+### Vì sao cần Oracle thật
+Code kho dùng thứ chỉ Oracle có: MERGE, FOR UPDATE SKIP LOCKED, sequence, hành vi chuỗi rỗng là NULL, kiểu DATE. H2 ở "Oracle mode" giả lập một phần cú pháp, không giả lập khoá và optimizer, nên test xanh mà production lỗi. Image {{gvenzl/oracle-free}} là Oracle Database Free (23ai), khởi động khoảng 20–40 giây với tag slim-faststart. Lưu ý: production 19c, nên đừng dùng cú pháp chỉ có ở 23ai (BOOLEAN, IF EXISTS); thêm một job CI chạy migration trên môi trường 19c thật nếu có.
+
+~~~java
+@TestConfiguration(proxyBeanMethods = false)
+class Containers {
+  @Bean @ServiceConnection   // Boot tự tạo DataSource trỏ vào container
+  OracleContainer oracle() {
+    return new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
+        .withReuse(true);    // dev local dùng lại container giữa các lần chạy
+  }
+  @Bean @ServiceConnection   // Boot tự đặt bootstrap-servers
+  KafkaContainer kafka() {
+    return new KafkaContainer("apache/kafka:3.8.0");  // KRaft, không cần ZooKeeper
+  }
+}
+
+@SpringBootTest
+@Import(Containers.class)
+class ReserveFlowIT {
+  @Autowired KafkaTemplate<String, String> kafka;
+  @Autowired JdbcTemplate jdbc;
+
+  @Test
+  void duplicateEventAppliedOnce() {
+    String evt = """
+        {"eventId":"e-1","orderId":101,"sku":"SKU-9","qty":3}""";
+    kafka.send("stock-reserved", "1:SKU-9", evt);
+    kafka.send("stock-reserved", "1:SKU-9", evt);    // gửi trùng có chủ đích
+    await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+        assertThat(jdbc.queryForObject(
+            "select count(*) from stock_movements where ref_event_id = 'e-1'",
+            Integer.class)).isEqualTo(1));             // chỉ một chuyển động
+  }
+}
+~~~
+Ghi chú phiên bản: OracleContainer ở đây là lớp {{org.testcontainers.oracle.OracleContainer}} (module oracle-free); KafkaContainer là {{org.testcontainers.kafka.KafkaContainer}} (Testcontainers 1.20+), Boot hỗ trợ @ServiceConnection cho lớp này từ 3.4; bản Boot cũ hơn dùng lớp KafkaContainer trong package containers với image Confluent. Await là Awaitility, thêm dependency nếu chưa có.
+
+### Slice hay full context
+| Loại test | Nạp gì | Dùng cho | Thời gian |
+|---|---|---|---|
+| @DataJpaTest + Oracle container | JPA, DataSource, repository | query @Modifying giữ hàng, mapping kiểu DATE/NUMBER | vài giây sau khi container chạy |
+| @WebMvcTest | controller, validation, advice | mã lỗi 409 khi hết hàng, 400 khi sai input | dưới 1 giây |
+| @SpringBootTest + containers | toàn bộ | luồng REST, DB, Kafka, consumer | 10–60 giây |
+
+@DataJpaTest mặc định thay DataSource bằng DB nhúng; khi dùng container phải thêm {{@AutoConfigureTestDatabase(replace = Replace.NONE)}} (với @ServiceConnection, Boot tự xử lý việc này). Mặc định mỗi test @DataJpaTest rollback, nên không thấy hành vi commit thật (trigger, outbox poller).
+
+### Bẫy hay gặp
+- Mỗi test class có cấu hình khác (MockBean khác) tạo context mới, khởi động lại container: gom cấu hình chung, dùng container dạng bean/static để context cache tái sử dụng.
+- Consumer group dùng chung giữa các test làm test này đọc message của test kia: mỗi test dùng orderId/eventId riêng và khẳng định theo id.
+- Test idempotency chỉ đúng khi gửi **cùng eventId**; gửi hai event khác id thì chỉ test được logic thường.
+
+### Ví dụ đời thực
+Công ty hư cấu **Đại Lộc Trading** dùng H2 cho test repository. Một MERGE với điều kiện chuỗi rỗng chạy đúng trên H2 nhưng trên Oracle chuỗi rỗng là NULL, làm 2.700 dòng inventory không được cập nhật sau release. Chuyển sang Oracle Free trong Testcontainers: bộ test tăng từ 3 lên 7 phút trên CI, sau khi gom context và reuse container còn 4 phút 30; 4 bug Oracle-specific bị bắt trước release trong quý tiếp theo.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia test thành hai tầng. Tầng dưới là slice test: @DataJpaTest chạy trên Oracle container để kiểm tra query giữ hàng và mapping kiểu, @JsonTest khoá schema event, @WebMvcTest cho mã lỗi HTTP. Tầng trên là vài @SpringBootTest đi trọn luồng REST, Oracle, Kafka, consumer. Container tôi dựng bằng Testcontainers với image gvenzl/oracle-free và Kafka KRaft, khai báo thành bean có @ServiceConnection nên Boot tự cấu hình DataSource và bootstrap servers, không cần DynamicPropertySource. Tôi không dùng H2 vì code kho dựa vào hành vi riêng của Oracle như MERGE, SKIP LOCKED, chuỗi rỗng là NULL. Lưu ý image Free là 23ai còn production 19c, nên tránh cú pháp mới. Để test idempotency, tôi gửi cùng một event hai lần với cùng eventId vào topic rồi dùng Awaitility khẳng định stock_movements chỉ có một dòng. Để CI nhanh tôi gom cấu hình test chung cho context cache tái sử dụng và không dùng Thread.sleep."
+
+> Senior tip: Thêm một test "kill giữa chừng": cho consumer ném exception sau khi ghi DB nhưng trước khi commit offset, rồi khẳng định lần xử lý lại không tạo dòng trùng. Đây mới là kịch bản sinh trùng thật trên production, không phải producer gửi hai lần.`,
+  follow: [
+    'Bạn chạy Testcontainers trên CI (GitHub Actions/GitLab) cần điều kiện gì về Docker?',
+    'Làm sao test consumer chuyển message lỗi sang dead letter topic sau N lần retry?',
+    'Khi nào bạn dùng EmbeddedKafka thay vì Kafka container?'
+  ],
+  tags: ['Testcontainers', '@ServiceConnection', 'Oracle', 'Kafka', '@SpringBootTest', '@DataJpaTest', 'idempotency'],
+},
+{
+  id: 'spring-183',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Giám đốc vận hành hỏi "mỗi phút có bao nhiêu đơn, bao nhiêu đơn bị từ chối vì hết hàng, và vì sao đơn 8812 kẹt 40 phút giữa service đơn hàng và service kho?". Bạn instrument service đơn hàng Spring Boot thế nào bằng Actuator, Micrometer metric nghiệp vụ, Micrometer Tracing qua Kafka, và correlation id trong log để trả lời được cả ba câu?',
+  a: `**Tóm tắt:** Hai câu đầu là **metric nghiệp vụ**: counter orders.created và orders.rejected có tag reason ít giá trị (out_of_stock, payment, validation), Prometheus tính tỉ lệ. Câu thứ ba là **trace + log**: bật observation cho KafkaTemplate và listener để traceparent đi qua header Kafka, đưa order_no thành baggage vào MDC, rồi tìm log theo order_no và mở trace để thấy span nào chờ.
+
+### Metric nghiệp vụ: đếm đúng chỗ, tag đúng loại
+~~~java
+@Component
+class OrderMetrics {
+  private final Counter created;
+  private final MeterRegistry registry;
+  OrderMetrics(MeterRegistry registry) {
+    this.registry = registry;
+    this.created = Counter.builder("orders.created")
+        .description("Đơn tạo thành công").register(registry);
+  }
+  void created() { created.increment(); }
+  void rejected(String reason, String warehouse) {
+    // reason, warehouse: tập giá trị nhỏ, cố định; KHÔNG dùng order_no hay sku làm tag
+    registry.counter("orders.rejected", "reason", reason, "warehouse", warehouse)
+            .increment();
+  }
+}
+~~~
+- Gọi created() **sau khi commit** (ví dụ trong listener AFTER_COMMIT): đếm trước commit sẽ tính cả đơn bị rollback.
+- Đơn/phút trong PromQL: rate của orders_created_total trong 1 phút nhân 60. Tỉ lệ hết hàng: rate orders_rejected_total với reason out_of_stock chia cho tổng created cộng rejected.
+- SKU nào hết hàng nhiều nhất **không** thuộc metric (50 nghìn SKU sẽ nổ cardinality); đưa vào log có cấu trúc hoặc bảng sự kiện rồi query.
+
+### Actuator
+Expose có chọn lọc: health, info, prometheus, metrics; đặt ở cổng quản trị riêng ({{management.server.port}}) để không lộ ra internet. Thêm tag chung application và region qua {{management.metrics.tags.*}} để dashboard lọc theo service.
+
+### Trace qua Kafka
+HTTP được Micrometer Tracing tự tạo span. Kafka thì phải bật observation, nếu không trace đứt ở producer:
+~~~yaml
+spring:
+  kafka:
+    template:
+      observation-enabled: true     # producer ghi traceparent vào header
+    listener:
+      observation-enabled: true     # consumer đọc header, tạo span con
+management:
+  tracing:
+    sampling:
+      probability: 0.1              # 10% trace; lỗi nên giữ 100% ở collector
+    baggage:
+      remote-fields: order_no       # truyền qua HTTP header và Kafka header
+      correlation:
+        fields: order_no            # tự đưa vào MDC để log có order_no
+~~~
+Cần dependency {{micrometer-tracing-bridge-otel}} và exporter OTLP (hoặc Brave + Zipkin). Trong code đặt baggage order_no một lần khi nhận đơn (qua Tracer API), các service sau tự có trong MDC.
+
+### Vì sao span "chờ 40 phút" hiện ra được
+Span producer kết thúc khi gửi xong; span consumer bắt đầu khi listener nhận. Khoảng trống giữa hai span là thời gian message nằm trong topic: do consumer lag, rebalance, hay consumer bị dừng. Kết hợp metric lag của consumer group (từ Kafka exporter hoặc metric client kafka.consumer.fetch.manager.records.lag) để xác nhận.
+
+| Câu hỏi | Công cụ | Lý do |
+|---|---|---|
+| Bao nhiêu đơn/phút | Counter + PromQL rate | rẻ, giữ lâu, alert được |
+| Tỉ lệ hết hàng theo kho | Counter tag reason, warehouse | cardinality thấp |
+| SKU nào hết nhiều | log có cấu trúc / bảng sự kiện | cardinality cao |
+| Đơn 8812 kẹt ở đâu | trace + log theo order_no | chi tiết từng request |
+
+### Pitfall
+- @Async, CompletableFuture, thread pool riêng làm mất context trace; dùng TaskDecorator/context-propagation của Micrometer.
+- Sampling 10% thì đơn 8812 có thể không có trace; log có order_no qua baggage vẫn nối được các service, nên correlation trong log là lưới an toàn.
+
+### Ví dụ đời thực
+Công ty hư cấu **Phương Nam Logistics** thấy đơn kẹt ngẫu nhiên 30–45 phút. Sau khi bật observation cho Kafka, trace cho thấy khoảng trống giữa span gửi stock-reserve và span nhận; metric lag tăng đúng lúc job import giá 50 nghìn message đổ vào cùng topic. Tách topic riêng cho import: p99 thời gian từ đặt đơn đến giữ hàng từ 38 phút còn 1,2 giây. Dashboard "đơn/phút, tỉ lệ hết hàng theo kho" giúp phòng mua thấy kho Bình Dương hết hàng 7% đơn, gấp 3 kho khác.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách ba câu hỏi thành hai loại tín hiệu. Đơn mỗi phút và tỉ lệ hết hàng là metric nghiệp vụ: Micrometer counter orders.created và orders.rejected với tag reason và warehouse, giá trị ít và cố định, đếm sau khi transaction commit để không tính đơn bị rollback. Prometheus tính rate và tỉ lệ, và đặt alert khi tỉ lệ hết hàng vượt ngưỡng. Tôi không đưa order_no hay SKU vào tag vì sẽ nổ cardinality; chi tiết đó nằm trong log có cấu trúc. Câu đơn 8812 kẹt ở đâu là tracing: Micrometer Tracing với bridge OpenTelemetry, bật observation-enabled cho KafkaTemplate và listener để traceparent đi qua header Kafka, nên trace nối từ REST qua Kafka sang service kho. Tôi đưa order_no vào baggage và correlation field để mọi log đều có order_no trong MDC, kể cả khi trace bị sampling bỏ. Khoảng trống giữa span producer và consumer chính là thời gian message nằm trong topic, đối chiếu với metric consumer lag để tìm nguyên nhân. Actuator tôi expose trên cổng quản trị riêng."
+
+> Senior tip: Ghi thêm một histogram "thời gian từ tạo đơn tới giữ hàng xong" tính từ timestamp trong event, không từ thời gian xử lý của consumer. Metric này bắt được lag Kafka mà latency HTTP và thời gian xử lý listener đều không thấy.`,
+  follow: [
+    'Sampling tail-based ở collector khác head-based trong Micrometer thế nào, và vì sao giúp giữ lại trace lỗi?',
+    'Bạn alert tỉ lệ hết hàng thế nào để không báo động giả lúc nửa đêm có ít đơn?',
+    'Consumer xử lý batch (nhiều record một lần) thì trace mỗi record ra sao?'
+  ],
+  tags: ['Actuator', 'Micrometer', 'Micrometer Tracing', 'OpenTelemetry', 'Kafka', 'baggage', 'MDC', 'business metrics'],
+},
+{
+  id: 'spring-184',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn dẫn dắt thiết kế module mua hàng trong Spring Boot: tạo PO, nhà cung cấp giao hàng nhiều đợt (GRN), cập nhật tồn kho, ghi nhận công nợ phải trả. Bạn đặt ranh giới transaction, máy trạng thái PO, idempotency khi nhân viên kho bấm "nhận hàng" hai lần hoặc máy quét gửi lại, và audit thế nào?',
+  a: `**Tóm tắt:** Một transaction cục bộ cho mỗi GRN: ghi GRN, tăng received_qty trên purchase_order_lines, ghi stock_movements, cập nhật inventory, đổi trạng thái PO và ghi outbox, tất cả trên cùng Oracle. Công nợ (AP) là module/hệ thống khác, nhận event GoodsReceived qua outbox và xử lý bất đồng bộ, đối chiếu ba bên (PO, GRN, hoá đơn). Trạng thái PO là máy trạng thái tường minh trong domain. Idempotency bằng khoá duy nhất trên mã yêu cầu nhận hàng. Audit bằng sổ chuyển động bất biến cộng lịch sử trạng thái.
+
+### Máy trạng thái PO
+~~~flow
+title: Vòng đời purchase_orders
+dir: LR
+d[DRAFT] -> a[APPROVED]: duyệt hạn mức
+a -> s[SENT]: gửi NCC
+s -> p[PARTIALLY_RECEIVED]: GRN thiếu
+s -> r[RECEIVED]: GRN đủ
+p -> r: GRN đợt cuối
+p -> c[CLOSED]: đóng phần thiếu
+r -> c: đối chiếu hoá đơn xong
+d -> x[CANCELLED]
+a -> x
+~~~
+Đặt quy tắc chuyển trong entity thay vì if rải rác ở service: method {{receive()}} chỉ chạy khi trạng thái là SENT hoặc PARTIALLY_RECEIVED, và tự tính trạng thái mới từ received_qty. Không cần Spring Statemachine cho 7 trạng thái; enum + bảng chuyển hợp lệ dễ đọc, dễ test hơn.
+
+~~~java
+@Transactional
+public GrnResult receive(ReceiveCommand cmd) {
+  // 1. Idempotency: request_id do máy quét/UI sinh, UNIQUE trong bảng grn
+  var existing = grnRepo.findByRequestId(cmd.requestId());
+  if (existing.isPresent()) return GrnResult.of(existing.get());  // trả kết quả cũ
+
+  var po = poRepo.findByIdForUpdate(cmd.poId());   // khoá PO: các GRN song song xếp hàng
+  po.receive(cmd.lines());                         // kiểm tra trạng thái, nhận vượt, đổi status
+  var grn = grnRepo.save(Grn.from(cmd, po));       // trùng request_id: ORA-00001, rollback
+  for (var l : cmd.lines()) {
+    movements.save(StockMovement.receipt(grn, l)); // sổ bất biến, chỉ INSERT
+    inventoryRepo.addOnHand(l.warehouseId(), l.sku(), l.qty());
+  }
+  outbox.save(GoodsReceived.of(grn));              // AP và báo cáo nhận qua Kafka
+  return GrnResult.of(grn);
+}
+~~~
+Kiểm tra findByRequestId trước chỉ là đường nhanh; **khoá duy nhất** mới là bảo đảm thật khi hai request trùng đến cùng lúc. Khi bắt DataIntegrityViolationException vì trùng request_id, đọc lại GRN cũ trong transaction mới và trả về, để client nhận cùng kết quả.
+
+### Vì sao ranh giới transaction đặt như vậy
+- GRN, tồn kho, chuyển động và trạng thái PO phải **nhất quán tức thời**: kho vừa nhận hàng thì bán được ngay, PO không được hiện "chưa nhận" khi tồn đã tăng. Chúng cùng một DB nên một transaction cục bộ là đủ, rẻ, không cần saga.
+- Công nợ thuộc kế toán, có quy tắc riêng (đợi hoá đơn, đối chiếu ba bên, sai lệch giá trong ngưỡng). Gộp vào cùng transaction làm module mua hàng phụ thuộc lịch đóng sổ kế toán. Bất đồng bộ qua outbox chấp nhận trễ vài giây, đổi lại hai module độc lập.
+
+| Quyết định | Phương án chọn | Phương án bỏ | Lý do |
+|---|---|---|---|
+| GRN + tồn kho | 1 transaction Oracle | saga | cùng DB, cần nhất quán ngay |
+| Công nợ | event qua outbox | cùng transaction | khác bounded context, khác vòng đời |
+| Trạng thái PO | enum + quy tắc trong entity | Spring Statemachine | ít trạng thái, dễ test |
+| Chống trùng | UNIQUE request_id | kiểm tra trong code | chỉ DB chống được race |
+| Audit | sổ chuyển động + bảng lịch sử trạng thái | chỉ cột updated_by | dựng lại được quá khứ |
+
+### Nghiệp vụ cần hỏi lại trước khi code
+- Nhận vượt PO cho phép bao nhiêu phần trăm (thường 0–5%)? Vượt thì chặn hay cần duyệt?
+- Huỷ GRN đã ghi: không xoá, tạo GRN đảo (bút toán ngược) với chuyển động âm, để sổ luôn chỉ INSERT.
+
+### Audit
+Sổ stock_movements bất biến trả lời "tồn thay đổi vì chứng từ nào". Bảng po_status_history (po_id, from, to, by_user, at, reason) trả lời "ai duyệt, ai đóng". Hibernate Envers hữu ích cho lịch sử sửa field của PO (giá, số lượng) nhưng tạo bảng _AUD cho mọi entity được đánh dấu; chỉ bật cho bảng cần thiết.
+
+### Ví dụ đời thực
+Công ty hư cấu **Kho Vận Sao Mai** có máy quét gửi lại request khi Wi-Fi chập chờn: một tháng 214 GRN trùng, tồn ảo tăng khoảng 1,9 tỷ đồng giá trị, phòng mua ngừng đặt hàng vì tưởng đủ. Thêm request_id UNIQUE và khoá PO khi nhận: GRN trùng về 0, các request gửi lại trả về đúng GRN cũ. Tách AP sang event: thời gian xử lý GRN p95 từ 1,4 giây (chờ kế toán) xuống 160 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu từ câu hỏi dữ liệu nào phải nhất quán ngay. GRN, tồn kho, sổ chuyển động và trạng thái PO cùng nằm trên Oracle và phải khớp tức thời, nên tôi gói chúng trong một transaction cục bộ, khoá dòng PO khi nhận để các đợt nhận song song xếp hàng. Công nợ phải trả thuộc kế toán, cần đối chiếu ba bên với hoá đơn, nên tôi phát event GoodsReceived qua outbox và để module AP xử lý bất đồng bộ. Trạng thái PO là máy trạng thái tường minh trong entity: DRAFT, APPROVED, SENT, PARTIALLY_RECEIVED, RECEIVED, CLOSED, CANCELLED, mỗi chuyển đổi kiểm tra điều kiện. Chống nhận hai lần bằng request_id do máy quét sinh, có ràng buộc UNIQUE; request trùng trả lại kết quả GRN cũ. Huỷ thì tạo chứng từ đảo, không xoá, để sổ chuyển động chỉ INSERT và dựng lại được tồn ở mọi thời điểm. Audit gồm sổ chuyển động, bảng lịch sử trạng thái có người và lý do, và Envers cho vài bảng cần lịch sử sửa field."
+
+> Senior tip: Hỏi kế toán cách họ đối chiếu cuối tháng trước khi thiết kế event GoodsReceived. Event thiếu đơn giá tại thời điểm nhận hay thiếu số hoá đơn NCC là nguyên nhân phổ biến nhất khiến đối chiếu ba bên phải làm tay.`,
+  follow: [
+    'Nhà cung cấp giao một GRN gồm hàng của hai PO khác nhau, bạn mô hình dữ liệu thế nào?',
+    'Khoá PO bằng FOR UPDATE khi nhận hàng có ảnh hưởng gì nếu một PO có 300 dòng và 5 cửa nhận hàng cùng lúc?',
+    'Đơn giá trên hoá đơn khác PO 3%, quy trình và dữ liệu xử lý ra sao?'
+  ],
+  tags: ['purchase order', 'GRN', 'state machine', '@Transactional', 'idempotency', 'audit', 'outbox', 'Envers'],
+},
 );
