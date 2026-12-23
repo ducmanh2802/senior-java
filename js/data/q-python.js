@@ -2418,5 +2418,381 @@ Tại **Thái Hoà Mart** (hư cấu), hàm tính tồn kho chạy đúng với 
       'Dữ liệu biên nào quan trọng nhất cho test transform kho?'
     ],
     tags: ['python', 'pytest', 'testing', 'polars', 'pandas', 'assert-frame-equal', 'monkeypatch', 'tmp-path']
+  },
+  {
+    id: 'python-031',
+    topic: 'python',
+    level: 'senior',
+    q: 'asyncio trong Python hoạt động thế nào? Khi nào async có lợi cho truy cập DB, và TaskGroup (3.11+) khác gather ở đâu?',
+    a: `**Tóm tắt:** asyncio chạy nhiều coroutine trên một event loop đơn luồng: await nhường quyền cho task khác thay vì block. Có lợi khi I/O-bound (chờ DB/network); không giúp CPU-bound. TaskGroup (3.11+) quản lý lifecycle và huỷ task sibling khi một task lỗi, an toàn hơn gather.
+
+### Event loop và coroutine
+Coroutine là hàm async def; gọi nó trả về coroutine object, chưa chạy. await trong coroutine trả quyền cho event loop để chạy task khác. asyncio.run() tạo loop và chạy coroutine gốc.
+
+### gather vs TaskGroup
+asyncio.gather chạy song song nhiều coroutine, trả list kết quả theo thứ tự truyền vào; nếu một lỗi, gather huỷ các task còn lại và propagate exception (trừ khi return_exceptions=True). asyncio.TaskGroup (3.11) là context manager: tạo task bằng tg.create_task; nếu một task raise, group tự cancel các task còn lại và propagate exception. TaskGroup an toàn hơn cho fan-out DB query.
+
+### Timeout
+asyncio.timeout(5) (3.11) hoặc asyncio.wait_for(coro, timeout=5). Khi timeout, task bị cancel; cần xử lý CancelledError.
+
+### async và DB
+python-oracledb hỗ trợ asyncio từ phiên bản 1.0 (2022) qua connect_async, Cursor.execute async. Async có lợi khi một request cần gọi nhiều DB query độc lập (N+1 fan-out) hoặc gọi nhiều service. Không giúp một query nặng (CPU/DB-bound). Với Polars/pandas, transform là CPU-bound, không nên await trong loop transform.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), API tồn kho cần gọi 3 query Oracle độc lập (tồn, đang transit, đặt hàng). Dùng TaskGroup chạy 3 query song song: latency từ 3*80ms = 240ms xuống 90ms. Khi một query timeout, TaskGroup cancel 2 còn lại và trả lỗi rõ. CPU transform sau đó chạy sync trong executor.
+
+### Trả lời mẫu khi phỏng vấn
+"asyncio là single-threaded concurrency dựa trên event loop và coroutine: await nhường quyền thay vì block thread. Tôi dùng khi workload I/O-bound như gọi nhiều DB query hoặc HTTP song song; không dùng cho CPU-bound như transform Polars. Fan-out DB query nên dùng TaskGroup (Python 3.11) vì tự cancel sibling khi một task lỗi và quản lý lifecycle, an toàn hơn gather. Timeout dùng asyncio.timeout hoặc wait_for. python-oracledb hỗ trợ async từ 1.x qua connect_async. Cần nhớ: await không làm nhanh một query nặng; transform nặng nên chạy sync hoặc đưa vào executor. Pitfall: gọi sync blocking trong coroutine sẽ block toàn bộ loop."
+
+> Senior tip: Đừng biến mọi hàm thành async. Chỉ async những điểm I/O thực sự; mixing sync CPU work vào coroutine sẽ làm throughput tệ hơn threading.`,
+    follow: [
+      'asyncio.gather và TaskGroup khác nhau ở error handling thế nào?',
+      'Khi nào dùng ProcessPoolExecutor thay vì asyncio?',
+      'python-oracledb async API có những hạn chế gì so với sync?'
+    ],
+    tags: ['python', 'asyncio', 'taskgroup', 'coroutine', 'event-loop', 'io-bound']
+  },
+  {
+    id: 'python-032',
+    topic: 'python',
+    level: 'senior',
+    q: 'multiprocessing và concurrent.futures: ProcessPoolExecutor, chi phí pickle, chia chunk và vì sao Polars thường không cần tự chia process?',
+    a: `**Tóm tắt:** ProcessPoolExecutor chạy task trong process riêng, bypass GIL cho CPU-bound. Chi phí truyền dữ liệu qua pickle và fork/spawn. Polars đã đa luồng bên trong (Rust), nên tự chia process thường là thừa và tốn overhead.
+
+### Process vs Thread
+GIL (Global Interpreter Lock) cho phép một thread Python chạy bytecode tại một thời điểm. CPU-bound Python thuần nên dùng process. I/O-bound có thể dùng thread (GIL nhường khi chờ I/O).
+
+### ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor. submit(fn, *args) trả Future. map(fn, iterable) trả iterator kết quả theo thứ tự. Cần guard if __name__ == "__main__" trên Windows/macOS (spawn).
+
+### Chi phí pickle
+Args và return value được pickle để truyền giữa process. DataFrame lớn pickle tốn RAM và thời gian, có thể lớn hơn lợi ích. Dùng shared memory (multiprocessing.shared_memory) cho array lớn, nhưng Polars/Arrow chưa dễ chia sẻ.
+
+### Chia chunk
+Chia list thành chunk để giảm số task và overhead IPC. chunksize trong executor.map. Quá nhiều chunk nhỏ → overhead lớn; quá ít → mất cân bằng.
+
+### Vì sao Polars không cần
+Polars dùng Rayon (Rust) đa luồng nội bộ: scan, group_by, join đã parallel. Tự chia process Polars DataFrame không chia sẻ được, phải pickle → overhead. Chỉ tự chia process khi transform là Python thuần CPU-heavy (ví dụ parse text phức tạp) hoặc khi cần cách ly memory.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), parse 2 triệu dòng log supplier (Python regex) trước khi load Polars: dùng ProcessPoolExecutor với 8 process, chunk 250k dòng, giảm từ 12 phút xuống 2 phút. Còn bước aggregate tồn kho để Polars làm, không tự chia.
+
+### Trả lời mẫu khi phỏng vấn
+"ProcessPoolExecutor bypass GIL cho CPU-bound Python thuần. Tôi dùng khi transform là Python code nặng như parse/regex. Chi phí pickle lớn: DataFrame lớn truyền giữa process tốn RAM và thời gian, cần chunk vừa phải và guard __name__. Polars đã đa luồng bên trong Rust, nên aggregate/join không nên tự chia process—overhead pickle lớn hơn lợi ích. Shared memory giúp array lớn nhưng Polars chưa dễ chia sẻ. Pitfall: trên Windows spawn cần guard __name__; quên sẽ recursive spawn. Và ProcessPool với DataFrame lớn có thể OOM do copy."
+
+> Senior tip: Đo trước khi parallelize. Nhiều khi bottleneck là I/O DB, không phải CPU; thêm process chỉ thêm overhead.`,
+    follow: [
+      'fork vs spawn vs forkserver khác nhau thế nào?',
+      'Khi nào dùng ThreadPoolExecutor cho CPU-bound?',
+      'Cách giới hạn số process theo RAM?'
+    ],
+    tags: ['python', 'multiprocessing', 'processpoolexecutor', 'pickle', 'gIL', 'polars']
+  },
+  {
+    id: 'python-033',
+    topic: 'python',
+    level: 'lead',
+    q: 'Bộ nhớ Python: reference counting, cyclic GC, __slots__, sys.getsizeof; DataFrame 10 triệu dòng tốn bao nhiêu RAM; downcast và Categorical/Enum trong Polars.',
+    a: `**Tóm tắt:** Python quản lý bộ nhớ bằng reference counting + cyclic GC. sys.getsizeof chỉ đo object ngoài, không đo nested. __slots__ giảm overhead per-instance. DataFrame 10M dòng: pandas ~1-2GB tuỳ dtype; Polars Arrow columnar thường ít hơn. Downcast dtype và Categorical/Enum giảm RAM đáng kể.
+
+### Reference counting và cyclic GC
+Mỗi object có refcount; về 0 thì giải phóng ngay (deterministic). Chu trình tham chiếu (A->B->A) refcount không về 0 → cyclic GC dọn định kỳ (gc.collect). GC có thế hệ 0/1/2; object sống lâu bị promote.
+
+### sys.getsizeof
+Trả kích thước shallow của object, không đo list element hay DataFrame buffer. Với DataFrame cần dùng .memory_usage(deep=True) (pandas) hoặc df.estimated_size() (Polars).
+
+### __slots__
+Class khai báo __slots__ = ('a','b') bỏ __dict__ per instance, giảm RAM khi có hàng triệu object. Trade-off: không thêm attribute động, không weakref nếu không khai báo.
+
+### DataFrame 10M dòng
+pandas int64: 10M * 8 bytes = 80MB/cột; object string: lớn hơn nhiều (Python object per value). Polars Arrow: columnar, string dùng dictionary/offset, thường ít hơn và cache-friendly. Thực tế 10M dòng với 20 cột mixed: pandas 1-3GB, Polars 0.5-1.5GB.
+
+### Downcast
+pandas: pd.to_numeric(downcast='integer'/'float'), astype('category'). Polars: cast(pl.Int32/Int16), .cast(pl.Categorical) hoặc pl.Enum cho giá trị hữu hạn (mã SKU, kho). Enum cho phép validation và sort theo thứ tự khai báo.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), pipeline tồn kho 12M dòng OOM trên pod 4GB. Downcast qty từ int64→int32, status sang Enum, sku sang Categorical; RAM từ 3.2GB xuống 1.1GB. Thêm __slots__ cho class Event parse log, giảm 40% RAM.
+
+### Trả lời mẫu khi phỏng vấn
+"Bộ nhớ Python dùng reference counting giải phóng ngay khi refcount về 0, cộng cyclic GC cho chu trình. sys.getsizeof chỉ shallow, không đủ cho DataFrame; dùng memory_usage(deep=True) hoặc estimated_size. __slots__ bỏ __dict__ giảm RAM cho hàng triệu object. DataFrame 10M dòng: pandas int64 ~80MB/cột nhưng string object rất tốn; Polars Arrow columnar thường ít hơn. Downcast dtype (int64→int32) và dùng Categorical/Enum cho cột hữu hạn (SKU, kho) giảm RAM lớn. Pitfall: object dtype trong pandas là nguyên nhân OOM phổ biến; nên đọc CSV với dtype rõ ràng hoặc dùng Arrow backend."
+
+> Senior tip: Luôn chỉ định dtype khi đọc dữ liệu lớn; để pandas tự infer thường cho object dtype tốn RAM gấp nhiều lần.`,
+    follow: [
+      'weakref và __slots__ liên quan thế nào?',
+      'Cyclic GC có thể tắt được không và khi nào nên tắt?',
+      'Polars Enum khác Categorical ở đâu?'
+    ],
+    tags: ['python', 'memory', 'gc', 'slots', 'downcast', 'polars', 'pandas']
+  },
+  {
+    id: 'python-034',
+    topic: 'python',
+    level: 'senior',
+    q: 'pandas 2.x sâu: Copy-on-Write, dtype backend Arrow, groupby transform vs agg, merge với validate và indicator; bẫy khoá trùng làm số dòng tăng vọt.',
+    a: `**Tóm tắt:** pandas 2.x có Copy-on-Write (CoW) mặc định ở 2.0+ (opt-in rồi mặc định 3.0), tránh SettingWithCopyWarning và copy ngầm. dtype_backend="pyarrow" dùng Arrow cho hiệu năng/RAM. transform giữ shape, agg giảm. merge validate= và indicator= giúp kiểm soát cardinality và phát hiện mismatch.
+
+### Copy-on-Write
+Khi slice/assign, pandas không copy ngay; chỉ copy khi ghi. Giảm RAM và tránh SettingWithCopyWarning. Bật: pd.options.mode.copy_on_write = True (2.0). Từ 3.0 mặc định.
+
+### Arrow backend
+read_csv(..., dtype_backend="pyarrow") hoặc convert_dtypes. String dùng pyarrow string thay vì object; NA nhất quán. Hiệu năng groupby/merge thường tốt hơn.
+
+### transform vs agg
+groupby().transform(func) trả Series cùng index/shape với df gốc (broadcast). agg trả một dòng per group. Dùng transform để điền giá trị group (ví dụ trung bình nhóm) vào từng dòng.
+
+### merge validate và indicator
+merge(df1, df2, on="sku", validate="one_to_one"|"one_to_many"|"many_to_one"|"many_to_many") raise nếu cardinality sai. indicator=True thêm cột _merge với left_only/right_only/both. Hữu ích reconciliation.
+
+### Bẫy khoá trùng
+Nếu khoá join trùng ở cả hai bên, merge tạo cartesian product: số dòng tăng vọt (M*N). validate="many_to_many" không ngăn; cần dedup trước hoặc kiểm tra duplicated keys. Đây là bug dữ liệu phổ biến.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), merge tồn kho với danh mục SKU: SKU bị trùng trong danh mục (2 bản ghi) làm số dòng tăng từ 1M lên 4M, báo cáo tồn sai. Thêm validate="many_to_one" và kiểm tra duplicated trước merge; indicator phát hiện 12 SKU chỉ có ở tồn (left_only) do danh mục chưa cập nhật.
+
+### Trả lời mẫu khi phỏng vấn
+"pandas 2.x Copy-on-Write hoãn copy đến khi ghi, giảm RAM và hết SettingWithCopyWarning. dtype_backend=pyarrow dùng Arrow cho string/NA nhất quán và hiệu năng tốt hơn. transform giữ shape để broadcast giá trị nhóm; agg giảm về một dòng per group. merge với validate kiểm soát cardinality và indicator cho biết match left/right/both, rất hữu ích reconciliation. Bẫy lớn nhất là khoá join trùng tạo cartesian product làm số dòng tăng vọt; validate many_to_many không chặn, phải dedup hoặc kiểm tra duplicated keys trước. Pitfall: CoW thay đổi semantics assignment chained; code cũ df['a'][mask]=x có thể không tác dụng."
+
+> Senior tip: Luôn đặt validate trong merge production; nếu raise thì đó là tín hiệu dữ liệu bẩn cần xử lý, không phải lỗi code.`,
+    follow: [
+      'Copy-on-Write thay đổi hành vi chained assignment thế nào?',
+      'Khi nào dùng polars thay pandas cho join lớn?',
+      'indicator giúp reconciliation giữa Oracle và pandas ra sao?'
+    ],
+    tags: ['python', 'pandas', 'copy-on-write', 'pyarrow', 'merge', 'transform', 'agg']
+  },
+  {
+    id: 'python-035',
+    topic: 'python',
+    level: 'senior',
+    q: 'Polars lazy sâu: đọc plan với explain, predicate/projection pushdown, streaming khi dữ liệu lớn hơn RAM, sink_parquet, when/then/otherwise, cột struct/list.',
+    a: `**Tóm tắt:** LazyFrame xây dựng plan và chỉ thực thi khi collect. explain() cho thấy plan với pushdown predicate/projection. streaming=True cho phép xử lý dữ liệu lớn hơn RAM (API thay đổi theo phiên bản Polars 1.x; ghi rõ). sink_parquet ghi streaming. when/then/otherwise là CASE WHEN. Struct/list cho dữ liệu lồng.
+
+### Lazy và plan
+df.lazy() trả LazyFrame. Các op (filter, select, group_by) chỉ ghi vào plan. .collect() thực thi. .explain() in plan; .explain(optimized=True) in optimized plan. Pushdown: filter/limit được đẩy xuống scan để đọc ít dữ liệu hơn; projection pushdown chỉ đọc cột cần.
+
+### Streaming
+collect(streaming=True) (Polars 0.20+) xử lý theo chunk, cho dữ liệu lớn hơn RAM. API streaming đổi theo phiên bản 1.x; ở 1.x dùng collect(streaming=True) hoặc sink_* streaming. Ghi rõ phiên bản Polars đang dùng. Không phải mọi op hỗ trợ streaming (một số join/group cần full data).
+
+### sink_parquet
+lf.sink_parquet("out.parquet") ghi kết quả streaming không load toàn bộ vào RAM. Hữu ích ETL lớn.
+
+### when/then/otherwise
+pl.when(cond).then(val).otherwise(val) tương đương CASE WHEN. Chain nhiều when. Dùng trong with_columns.
+
+### Struct và list
+pl.Struct cho object lồng (ví dụ address{city,zip}); pl.List cho mảng. Truy cập field: pl.col("addr").struct.field("city"). Explode list thành rows: .explode("items"). Group aggregate list: .agg(pl.col("qty").sum()).
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), scan 50GB Parquet tồn kho: LazyFrame filter ngày > cutoff và select 5 cột; explain cho thấy predicate pushdown đọc chỉ 3 row groups. collect(streaming=True) peak RAM 2GB thay vì 50GB. sink_parquet ghi kết quả 2GB.
+
+### Trả lời mẫu khi phỏng vấn
+"Polars lazy xây dựng plan và chỉ thực thi khi collect; explain cho thấy predicate/projection pushdown xuống scan, đọc ít dữ liệu và cột hơn. streaming=True xử lý theo chunk cho dữ liệu lớn hơn RAM, nhưng không phải mọi op hỗ trợ streaming—cần kiểm tra theo phiên bản Polars 1.x. sink_parquet ghi streaming không load full. when/then/otherwise là CASE WHEN vectorised. Struct/list xử lý dữ liệu lồng; explode để flatten. Pitfall: collect() không streaming sẽ OOM với dữ liệu lớn; luôn kiểm tra explain và peak memory. Và API streaming thay đổi giữa các bản 1.x, nên pin version."
+
+> Senior tip: Luôn dùng lazy + explain trong code review ETL; plan là bằng chứng pushdown có hoạt động.`,
+    follow: [
+      'Khi nào streaming không được hỗ trợ?',
+      'sink_parquet vs collect rồi write_parquet khác nhau?',
+      'Struct field access khác JSON parse thế nào?'
+    ],
+    tags: ['python', 'polars', 'lazy', 'explain', 'streaming', 'sink-parquet', 'struct', 'list']
+  },
+  {
+    id: 'python-036',
+    topic: 'python',
+    level: 'senior',
+    q: 'Dịch SQL Oracle phức tạp sang Polars: window function, xếp hạng, luỹ kế, pivot/unpivot, MERGE upsert (anti-join + concat), reconciliation Oracle vs Polars.',
+    a: `**Tóm tắt:** Oracle SQL window functions dịch sang Polars .over() (partition) và .cum_*; pivot/unpivot qua pivot/melt; MERGE upsert qua anti-join + concat. Reconciliation: so sánh count, sum, checksum và sample rows giữa Oracle và Polars.
+
+### Window function
+Oracle: SUM(qty) OVER (PARTITION BY sku ORDER BY dt ROWS UNBOUNDED PRECEDING). Polars: pl.col("qty").cum_sum().over("sku") (đã sort theo dt trước). Rank: pl.col("qty").rank(method="dense").over("sku"). Xếp hạng dense/rank/row_number chọn method.
+
+### Luỹ kế
+cum_sum, cum_max, cum_min, cum_count, cum_prod. Cần sort trước; .over() không tự sort. Dùng sort then group.
+
+### Pivot / unpivot
+Oracle PIVOT/UNPIVOT. Polars: df.pivot(on="month", index="sku", values="qty", aggregate_function="sum"); unpivot: df.melt(id_vars=["sku"], value_vars=[...], variable_name="month", value_name="qty").
+
+### MERGE upsert
+Oracle MERGE INTO target USING source. Polars: rows source có khoá trùng target → update; khoá mới → insert. Cách: anti-join source với target để lấy rows mới, rồi concat target (đã remove rows updated) + source. Hoặc join full outer + coalesce. Idempotent: dedup theo khoá trước.
+
+### Reconciliation
+So sánh: row count, sum(qty), sum(amount), distinct keys, và sample 100 rows diff. Dùng assert_frame_equal sau sort. Check dtype và NULL. Nếu khác, truy origin: timezone, decimal, NULL semantics.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), migrate báo cáo tồn theo tháng từ Oracle sang Polars: window luỹ kế, pivot tháng. Reconciliation phát hiện 3 SKU chênh lệch do Oracle treat empty string as NULL còn Polars giữ "". Sửa bằng null handling rõ ràng. Sau đó 6 tháng khớp 100%.
+
+### Trả lời mẫu khi phỏng vấn
+"Dịch Oracle window sang Polars: partition bằng .over(), luỹ kế bằng cum_* nhưng phải sort trước vì .over() không tự sort. Pivot/unpivot dùng pivot/melt. MERGE upsert làm bằng anti-join + concat hoặc full outer coalesce, dedup khoá trước để idempotent. Reconciliation so sánh count, sum, distinct keys và sample rows; assert_frame_equal sau sort. Pitfall lớn nhất là semantics NULL và empty string khác nhau giữa Oracle và Polars, timezone, và decimal precision. Luôn có golden dataset nhỏ để test."
+
+> Senior tip: Giữ một bộ golden query Oracle + kết quả; mỗi lần đổi Polars code chạy lại reconciliation tự động trong CI.`,
+    follow: [
+      'cum_sum().over() có sort tự động không?',
+      'Anti-join trong Polars viết thế nào?',
+      'Reconciliation nên so sánh những chỉ số nào?'
+    ],
+    tags: ['python', 'polars', 'sql', 'oracle', 'window', 'pivot', 'merge', 'reconciliation']
+  },
+  {
+    id: 'python-037',
+    topic: 'python',
+    level: 'senior',
+    q: 'NumPy nâng cao: view vs copy, strides, ufunc, np.where/np.select, sai số dấu phẩy động; khi nào không cần NumPy vì Polars đã vector hoá.',
+    a: `**Tóm tắt:** NumPy array contiguous; slicing thường là view (chia sẻ bộ nhớ) nên sửa view sửa gốc. strides kiểm soát layout. ufunc vector hoá. np.where/np.select chọn theo điều kiện. Sai số float do IEEE 754. Với DataFrame, Polars đã vector hoá nên thường không cần NumPy thủ công.
+
+### View vs copy
+a[1:5] là view, share data; a[[1,2,3]] fancy indexing là copy. .view() đổi dtype không copy (cần contiguous). .copy() buộc copy. Pitfall: sửa view làm hỏng gốc; .reshape có thể trả view hoặc copy tuỳ contiguous.
+
+### Strides
+strides là số byte bước giữa phần tử theo mỗi trục. Transpose chỉ đổi strides, không copy. as_strided nguy hiểm (out-of-bounds). Hiểu strides giúp debug memory và hiệu năng.
+
+### ufunc
+Universal functions (np.add, np.sqrt) chạy ở C, vectorised, broadcast. out= để ghi vào buffer có sẵn, tránh cấp phát. reduce/accumulate cho cumulative.
+
+### np.where / np.select
+np.where(cond, x, y) chọn element-wise. np.select([cond1, cond2], [v1, v2], default) cho nhiều điều kiện (như CASE WHEN). Dùng cho array NumPy.
+
+### Sai số float
+IEEE 754 double: 0.1+0.2 != 0.3. So sánh dùng np.isclose, np.allclose. Tổng luỹ kế có sai số; dùng math.fsum hoặc Decimal cho tiền. Khi aggregate tiền, cân nhắc Decimal/integer cents.
+
+### Khi không cần NumPy
+Polars expr (pl.when/then/otherwise, .cast, arithmetic) đã vectorised và lazy. Chỉ dùng NumPy khi cần thuật toán số (linear algebra, FFT) hoặc interop với thư viện ML (scikit-learn cần ndarray). Chuyển Polars→NumPy: df.to_numpy() hoặc .to_arrow().
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), tính tồn kho theo công thức weighted average: dùng Polars expr thay vì np.where, tránh copy. Chỉ dùng NumPy cho mô hình dự báo nhu cầu (scikit-learn) convert từ Polars. So sánh tiền dùng integer cents để tránh sai số.
+
+### Trả lời mẫu khi phỏng vấn
+"NumPy view chia sẻ bộ nhớ: slicing là view, fancy indexing là copy; sửa view sửa gốc là pitfall. strides kiểm soát layout, transpose chỉ đổi strides. ufunc vectorised ở C, dùng out= để tránh cấp phát. np.where/np.select chọn theo điều kiện. Sai số float IEEE 754: dùng isclose/allclose, tiền dùng integer cents hoặc Decimal. Với DataFrame, Polars đã vectorised nên thường không cần NumPy thủ công; chỉ dùng cho linear algebra/ML interop. Pitfall: as_strided nguy hiểm; .reshape có thể copy."
+
+> Senior tip: Tiền tệ không bao giờ dùng float; dùng integer cents hoặc Decimal. Đây là bug kinh điển trong báo cáo tài chính.`,
+    follow: [
+      'Khi nào slicing trả view, khi nào copy?',
+      'np.einsum dùng để làm gì?',
+      'Polars to_numpy có copy không?'
+    ],
+    tags: ['python', 'numpy', 'view', 'copy', 'strides', 'ufunc', 'float', 'polars']
+  },
+  {
+    id: 'python-038',
+    topic: 'python',
+    level: 'lead',
+    q: 'Thiết kế pipeline ETL bằng Python: extract (python-oracledb fetch batch) → transform (Polars) → load (Parquet/HDFS hoặc Oracle executemany); idempotent, checkpoint, retry, logging, metrics.',
+    a: `**Tóm tắt:** Pipeline ETL có 3 bước: extract từ Oracle theo batch (fetchmany/array size), transform bằng Polars lazy, load vào Parquet/HDFS hoặc Oracle executemany. Idempotent qua partition theo ngày + overwrite; checkpoint theo watermark; retry với backoff; logging/metrics.
+
+~~~flow
+title: Pipeline ETL tồn kho
+dir: TB
+extract[Extract: Oracle fetchmany] --> transform[Transform: Polars lazy]
+transform --> validate[Validate: row count, sum]
+validate --> load[Load: Parquet/Oracle]
+load --> checkpoint[Checkpoint watermark]
+checkpoint --> metrics[Metrics & logs]
+~~~
+
+### Extract
+python-oracledb: cursor.execute(sql, {"dt": start}); while rows := cursor.fetchmany(10000): append. Hoặc cursor.arraysize = 10000. Stream vào Polars: pl.read_database? (mức nguyên lý: build DataFrame từ rows). Dùng bind variables, không interpolate SQL.
+
+### Transform
+Polars lazy: filter, cast, join dimension, aggregate. Validate row count, sum, null rate. Fail fast nếu anomaly.
+
+### Load
+Parquet: lf.sink_parquet("s3://bucket/dt=2025-01-01/data.parquet", compression="zstd"). HDFS qua pyarrow fs. Oracle: executemany với batch và commit theo chunk; dùng MERGE upsert cho idempotent.
+
+### Idempotent
+Partition theo ngày (dt=YYYY-MM-DD), overwrite partition. Re-run cùng ngày cho cùng kết quả. Không append blindly.
+
+### Checkpoint & retry
+Lưu watermark (max dt processed) vào file/DB. Retry với exponential backoff (tenacity) cho lỗi transient (DB timeout, network). Idempotent đảm bảo retry an toàn.
+
+### Logging & metrics
+Log structured (JSON) với run_id, rows_extracted/transformed/loaded, duration, error. Metrics: Prometheus counter/gauge. Alert nếu row count lệch > threshold.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), pipeline nightly xử lý 8M dòng: extract 4 phút (arraysize 5000), transform 2 phút, load Parquet 1 phút. Checkpoint watermark; retry 3 lần với backoff. Một lần DB timeout retry thành công, không duplicate do partition overwrite. Metrics dashboard theo dõi row count; alert khi lệch >1%.
+
+### Trả lời mẫu khi phỏng vấn
+"Pipeline ETL có extract-transform-load rõ ràng. Extract từ Oracle dùng fetchmany/array size và bind variables. Transform bằng Polars lazy với validate row count/sum/null. Load vào Parquet partition theo ngày (overwrite) hoặc Oracle executemany với MERGE upsert. Idempotent qua partition overwrite; checkpoint watermark; retry exponential backoff cho lỗi transient. Logging structured với run_id và metrics row count/duration. Pitfall: append blindly gây duplicate; không validate gây silent data loss; transform blocking trong async."
+
+> Senior tip: Idempotency là yêu cầu số 1 cho pipeline production: re-run phải cho cùng kết quả, để retry và backfill an toàn.`,
+    follow: [
+      'arraysize trong python-oracledb ảnh hưởng thế nào đến hiệu năng?',
+      'Làm sao đảm bảo idempotent khi load vào Oracle (không partition)?',
+      'Tenacity retry nên cấu hình thế nào?'
+    ],
+    tags: ['python', 'etl', 'pipeline', 'oracle', 'polars', 'parquet', 'idempotent', 'checkpoint']
+  },
+  {
+    id: 'python-039',
+    topic: 'python',
+    level: 'senior',
+    q: 'Parquet và Arrow: lưu trữ theo cột, row group, nén snappy/zstd, partition kiểu hive, schema evolution; đọc từ HDFS/S3 qua pyarrow (mức nguyên lý).',
+    a: `**Tóm tắt:** Parquet lưu theo cột, chia row group, nén per-column. Partition kiểu hive (dt=YYYY-MM-DD/) cho pruning. Schema evolution thêm cột. Đọc từ HDFS/S3 qua pyarrow filesystem (mức nguyên lý). Polars scan_parquet hỗ trợ glob và partition pruning.
+
+### Lưu theo cột
+Parquet columnar: mỗi cột lưu riêng, đọc chỉ cột cần (projection). Hiệu quả cho analytics (scan ít I/O). Metadata footer chứa schema, stats min/max per row group.
+
+### Row group
+File chia thành row groups (mặc định ~1M rows hoặc 128MB). Mỗi row group có stats min/max per column, cho phép skip row group khi filter (predicate pushdown). Quá nhiều row group nhỏ → overhead metadata; quá ít → mất pruning.
+
+### Nén
+Per-column codec: snappy (nhanh, tỷ lệ vừa), zstd (tỷ lệ cao, CPU vừa), gzip (chậm, tỷ lệ cao), lz4. Polars default zstd. Chọn theo workload: ETL write nhiều → snappy; storage scarce → zstd.
+
+### Partition hive
+Thư mục dt=2025-01-01/data.parquet. Engine pruning partition theo filter dt=... mà không đọc file. Polars scan_parquet("s3://bucket/dt=*/*.parquet") với filter tự prune partition.
+
+### Schema evolution
+Thêm cột: reader cũ bỏ qua cột mới (nếu nullable). Xoá cột: reader mới thấy missing → null (tuỳ engine). Đổi type: nguy hiểm, cần cast. Khuyến nghị additive only.
+
+### Đọc HDFS/S3 qua pyarrow
+pyarrow.fs.S3FileSystem / HadoopFileSystem; Polars scan_parquet với storage_options={"aws_region":...} hoặc filesystem= . Mức nguyên lý: credential qua IAM role, không hardcode key.
+
+### Ví dụ đời thực
+Tại **Thái Hoà Mart** (hư cấu), lưu tồn kho Parquet partition theo ngày, zstd, row group 500k. Query một ngày đọc 1 partition (~200MB) thay vì 50GB. Thêm cột "supplier_code" additive; reader cũ vẫn chạy. S3 access qua IAM role, không key trong code.
+
+### Trả lời mẫu khi phỏng vấn
+"Parquet lưu theo cột với row group và stats min/max, cho phép projection và predicate pushdown. Partition hive cho pruning theo ngày. Nén chọn snappy (tốc độ) hoặc zstd (tỷ lệ). Schema evolution nên additive only; đổi type nguy hiểm. Đọc S3/HDFS qua pyarrow filesystem với IAM role. Pitfall: quá nhiều file nhỏ (small files problem) làm metadata overhead; gộp thành file vừa. Và row group size ảnh hưởng pruning."
+
+> Senior tip: Small files problem là kẻ thù của data lake: hàng triệu file nhỏ làm query chậm hơn cả CSV. Gộp file và chọn row group size hợp lý.`,
+    follow: [
+      'Row group size nên chọn bao nhiêu?',
+      'Schema evolution khi đổi type int→bigint xử lý thế nào?',
+      'Small files problem giải quyết bằng cách nào?'
+    ],
+    tags: ['python', 'parquet', 'arrow', 'row-group', 'compression', 'hive-partition', 's3', 'hdfs']
+  },
+  {
+    id: 'python-040',
+    topic: 'python',
+    level: 'lead',
+    q: 'Dùng AI (LLM) để migrate SQL/PL-SQL sang Python an toàn: chia nhỏ, prompt có ngữ cảnh schema, golden dataset, review, rủi ro hallucination; quy trình có số liệu.',
+    a: `**Tóm tắt:** Migrate SQL/PL-SQL sang Python bằng LLM phải chia nhỏ từng query, prompt kèm schema và quy tắc, sinh code + test đối chiếu golden dataset, review người, và đo hallucination. Không tin LLM output; luôn verify.
+
+### Chia nhỏ
+Một query/proc một lần. Cung cấp: SQL gốc, schema tables/columns/types, business rule, expected output sample. Tránh dump cả package lớn.
+
+### Prompt có ngữ cảnh
+Prompt template: role + constraints (Python 3.10, Polars 1.x, không bịa API) + schema + SQL + yêu cầu output format + test. Yêu cầu LLM giải thích mapping và edge cases.
+
+### Golden dataset
+Tạo bộ dữ liệu nhỏ (vài trăm dòng) với expected result từ Oracle. Chạy cả SQL Oracle và Python, so sánh (reconciliation). CI chạy tự động.
+
+### Review
+Human review: logic, NULL handling, timezone, decimal, performance. LLM có thể bỏ sót edge cases (empty result, duplicate keys).
+
+### Rủi ro hallucination
+LLM có thể bịa API Polars, sai tên hàm, sai semantics. Mitigation: pin version, lint/typecheck, test execution, không trust comment. Dùng LLM cho boilerplate, không cho logic nghiệp vụ phức tạp mà không verify.
+
+### Quy trình có số liệu
+Tại **Thái Hoà Mart** (hư cấu), migrate 120 queries: chia 3 đợt, mỗi đợt 40 query. LLM sinh draft; 60% pass golden test ngay, 30% cần sửa minor, 10% logic sai (NULL handling). Review người ~2h/query. Tổng 3 tháng, 0 sự cố production sau 6 tháng. Hallucination rate đo được ~10% ở draft đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Migration SQL sang Python bằng LLM phải có quy trình kiểm soát. Chia nhỏ từng query, prompt kèm schema và ràng buộc version. Sinh code kèm test đối chiếu golden dataset từ Oracle. Human review bắt buộc vì LLM hallucinate API và edge cases (NULL, timezone, decimal). Đo hallucination rate và cải thiện prompt. Dùng LLM cho boilerplate, không tin logic nghiệp vụ. Pitfall: copy code LLM không test → bug production; LLM bịa hàm Polars không tồn tại."
+
+> Senior tip: LLM là assistant, không phải author. Mọi code migrate phải đi qua golden test + human review; không có ngoại lệ.`,
+    follow: [
+      'Golden dataset nên có bao nhiêu dòng và trường hợp biên nào?',
+      'Làm sao đo hallucination rate của LLM code?',
+      'Khi nào không nên dùng LLM migration?'
+    ],
+    tags: ['python', 'ai', 'llm', 'migration', 'sql', 'polars', 'golden-dataset', 'review']
   }
 );
