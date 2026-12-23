@@ -1790,5 +1790,259 @@ POST /transfers thiếu amount → 400 ProblemDetail với errors=[{field:amount
       'Chuẩn hoá lỗi cho API đối tác theo RFC 9457 (api-065)',
     ],
     tags: ['Validation', 'ProblemDetail', 'RFC9457'],
-  },
+},
+{
+  id: 'api-098',
+  topic: 'api',
+  level: 'senior',
+  q: 'Kiến trúc versioning API khi có 40 client mobile không thể đồng thời cập nhật: ưu tiên content negotiation hay path version bump?',
+  a: `**Tóm tắt:** Khi có 40 client mobile trên các phiên bản khác nhau không thể đồng bộ update, chiến lược versioning cần cân bằng giữa tính linh hoạt và khả năng kiểm soát. Sử dụng API Gateway làm trung tâm điều phối routing dựa trên thông tin client (User-Agent, Accept header) thay vì yêu cầu tất cả client cập nhật cùng một lúc, từ đó giảm thiểu rủi ro phá vỡ dịch vụ do update bất đồng bộ.
+
+### Cơ chế routing qua Gateway
+- Gateway nhận request, phân tích header User-Agent hoặc Accept header để xác định phiên bản client
+- Route request tới controller phù hợp (v1, v1.1, v2...) thông qua predicate based routing
+- FallbackStrategy: nếu không nhận dạng được version, route về v1 (stable) kèm header Deprecation: true và Sunset: <date> theo RFC 8594
+- Giám sát telemetry theo version client để quyết định khi nào sunset phiên bản cũ
+
+### Khi nào dùng / không dùng
+- Dùng khi client không thể ép update đồng loạt (App Store review cycle, chính sách doanh nghiệp)
+- Không dùng khi proxy/CDN không hỗ trợ header-based routing hoặc khi latency là quan trọng nhất
+- Path version ổn định hơn cho SDK client dùng codegen strict, nhưng tạo nhiều variant
+
+### Pitfall production
+- Proxy/CDN có thể bỏ qua header User-Agent hoặc cache dựa trên URL thay vì nội dung đè
+- User-Agent parsing có thể không chính xác với các bản app cũ, custom ROM, hoặc spoofed User-Agent
+- Feature flag cần telemetry đắc lực để theo dõi hiệu quả phiên bản nào đang hoạt động thực tế
+- Luôn có fallback route về version stable kèm Deprecation/Sunset header
+
+### Ví dụ đời thực
+40 client mobile ngân hàng phiên bản 2.0–4.0. Thêm field feeBreakdown vào response thanh toán. Sử dụng Accept header v2 để server trả field mới, client v1/v2 bỏ qua theo quy ước. Đăng ký Deprecation/Sunset header theo RFC 8594 sau 6 tháng telemetry cho thấy 95% client ở v3+.
+
+### Trả lời mẫu khi phỏng vấn
+‘Tôi ưu tiên sử dụng API Gateway làm cầu giữa client và service, routing dựa trên thông tin client có sẵn (User-Agent, Accept header) thay vì yêu cầu client update. Fallback là giữ version stable và gửi Deprecation/Sunset header theo RFC 8594. Theo dõi telemetry theo từng phiên bản client để biết khi nào sunset version cũ. Nếu sau 12 tháng vẫn có 20% client trên version cũ, tôi mới cân nhắc path version v2.’
+
+> Senior tip: Luôn có fallback strategy; không bao giờ để một version mới làm thủng client cũ nếu có thể tránh được. Telemetry là chìa khóa để ra quyết định dựa trên dữ liệu chứ không dựa vào giả định.
+`,
+  follow: [
+    'Làm sao duy trì tính tương thích ngược khi client không gửi Accept header?',
+    'Cách đo lường hiệu quả versioning ở production với 40 client phân tán?',
+  ],
+  tags: ['API Versioning', 'Content Negotiation', 'Mobile', 'Backward Compatibility'],
+},
+
+{
+  id: 'api-099',
+  topic: 'api',
+  level: 'senior',
+  q: 'ProblemDetail cho Spring WebFlux reactive endpoints: thiết kế error type URIs nhất quán và traceId correlation qua microservices trong Spring Boot 3',
+  a: `**Tóm tắt:** Với Spring WebFlux (functional và annotation-driven), ProblemDetail phải cung cấp error type URI ổn định để client switch theo loại lỗi, kèm traceId để distribued tracing hoạt động Across microservices, và không depend vào detail dạng chuỗi parse được client nào cũng có thể vỡ khi server thay đổi message.
+
+### Cơ chế Error taxonomy cho WebFlux
+- Định nghĩa tập hợp các error type URI chuẩn: ví dụ https://api.bank.vn/problems/validation-failed, https://api.bank.vn/problems/insufficient-funds, https://api.bank.vn/problems/resource-not-found
+- Mỗi error type có status code chuẩn (400, 422, 404, 500...) và fields extension tùy theo nhóm
+- @ControllerAdvice chung cho MVC và WebFlux dùng ProblemDetailFactory của Spring Framework 6 để render nhất quán
+- TraceId correlation: filter trước controller gắn traceId vào ProblemDetail.detail và ProblemDetail.extension['traceId'], tương tác với W3C tracecontext headers
+
+### Khi nào dùng / không dùng
+- Dùng cho mọi API reactive endpoint (WebFlux functional endpoints, WebFlux annotation-driven)
+- Không dùng khi vẫn tùy thuộc vào mã lỗi chuỗi (string error codes) để client xử lý - dễ vỡ khi server thay đổi message
+- Lồng ghép với Spring Security 6 filter chain để tự động thêm traceId cho authentication/authorization errors
+
+### Pitfall production
+- Lỗi kiểu client parse detail string thay vì switch theo type + status - dễ vỡ khi team đổi message lỗi
+- Thiếu traceId làm vỡ distributed tracing cho micro-service architecture
+- Định nghĩa quá nhiều error type - làm phức tạp taxonomy và hard-code cho client
+
+### Ví dụ đời thực
+POST /transfers với amount âm trong WebFlux functional endpoint. Server trả 422 Unprocessable Content kèm ProblemDetail: type https://api.bank.vn/problems/insufficient-funds, status 422, detail "Số dư không đủ", traceId "abc-123-xyz". Client switch theo type để hiển thị thông báo cho người dùng và gửi traceId kèm ticket hỗ trợ.
+
+### Trả lời mẫu khi phỏng vấn
+‘Tôi thiết kế taxonomy error types chuẩn cho WebFlux, dùng Spring Framework 6 ProblemDetailFactory để render nhất quán cho cả MVC lẫn functional endpoints. Mỗi error type có URI ổn định, status code, và extensions tùy theo nhóm (validation errors có field list, business errors có traceId). Mọi authentication errors từ Spring Security 6 đều kèm traceId và error type đúng, hỗ trợ distributed tracing cho team sau này. Client được hướng dẫn switch theo type + status chứ không bao giờ parse detail string.’
+
+> Senior tip: Luôn có error taxonomy rõ ràng trước khi implement - nó là hợp đồng giữa server và client, và quan trọng nhất cho distributed tracing trong microservice architecture.`
+
+,
+  follow: [
+    'Làm sao migrate từ string-based error codes sang ProblemDetail type URIs trong hệ thống tồn tại lâu năm?',
+    'Custom error type có nên nằm trong library chung cho toàn bộ microservice không?',
+  ],
+  tags: ['RFC 9457', 'Problem Details', 'Spring WebFlux', 'Distributed Tracing', 'Spring Boot 3'],
+},
+{
+  id: 'api-100',
+  topic: 'api',
+  level: 'lead',
+  q: 'Versioning API cho 40 client mobile không update kịp: làm thế nào để deprecate một field và theo dõi usage từng client để quyết định thời điểm xoá an toàn?',
+  a: `**Tóm tắt:** Không xoá field ngay; thêm field mới song song, gắn header Deprecation/Sunset, log usage per client version, chỉ xoá sau khi telemetry cho thấy 0 client cũ còn gọi trong N tuần.
+
+### Vì sao không xoá ngay
+Client mobile update theo chu kỳ store. Field cũ phải tồn tại qua nhiều release.
+
+### Cơ chế từng bước
+1. Additive only: thêm field mới, giữ field cũ.
+2. Deprecation header (RFC 8594): Deprecation: true, Sunset date, Link rel deprecation.
+3. Telemetry per client: log client_version, endpoint, field usage.
+4. Cảnh báo khi version cũ còn gọi sau Sunset.
+5. Kill-switch sau N tuần.
+
+### Code Java (Spring filter)
+~~~java
+@Component
+public class DeprecationFilter implements Filter {
+  public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) throws Exception {
+    HttpServletRequest r = (HttpServletRequest) req;
+    String cv = r.getHeader("X-Client-Version");
+    if (r.getRequestURI().contains("/legacy-field")) {
+      metrics.counter("deprecated.field.usage", "client", cv).increment();
+    }
+    chain.doFilter(req, res);
+  }
+}
+~~~
+
+### Bảng trade-off
+| Chiến lược | Ưu | Nhược |
+|---|---|---|
+| URL versioning | rõ ràng | duplicate code |
+| Header versioning | URL sạch | khó cache |
+| Additive + deprecation | không break | field phình |
+
+### Pitfall production
+- Không log client version.
+- Sunset quá sớm.
+- Field cũ không test.
+
+### Ví dụ đời thực
+App ngân hàng có 40 client version. Thêm field amountMinor song song amount. Sau 10 tuần telemetry cho thấy version cũ còn 0.3% traffic. Gửi push notification bắt update. Sau 2 tuần xoá field cũ. Không crash.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không xoá field ngay vì mobile update chậm. Tôi thêm field mới song song, gắn header Deprecation và Sunset theo RFC 8594, và log usage per client version. Sau khi telemetry cho thấy không còn client cũ gọi trong N tuần, tôi mới xoá. Cách này tránh breaking change mà vẫn có lộ trình rõ ràng.
+
+> Senior tip: Deprecation là hợp đồng với client; telemetry là bằng chứng để ra quyết định xoá, không phải đoán.
+`,
+  follow: [
+    'Làm sao xử lý khi client cũ không update dù đã quá Sunset date?',
+    'Header Deprecation và Sunset khác nhau thế nào?',
+  ],
+  tags: ['API Versioning', 'Deprecation', 'Telemetry', 'Mobile', 'RFC 8594'],
+},
+{
+  id: 'api-101',
+  topic: 'api',
+  level: 'senior',
+  q: 'RFC 9457 ProblemDetail trong Spring 6: cách map exception sang ProblemDetail với extensions, i18n và traceId như thế nào?',
+  a: `**Tóm tắt:** Dùng @RestControllerAdvice với @ExceptionHandler trả ProblemDetail, thêm extensions (traceId, fieldErrors), dùng MessageSource cho title/detail theo locale, và ProblemDetailFactory để render nhất quán.
+
+### Vì sao cần
+Client parse lỗi machine-readable; title/detail nên localized; traceId giúp debug.
+
+### Cơ chế từng bước
+1. ControllerAdvice với @ExceptionHandler.
+2. Tạo ProblemDetail: ProblemDetail.forStatusAndDetail(status, detail).
+3. Extensions: setProperty traceId, errors.
+4. i18n: MessageSource.getMessage(key, args, locale).
+5. Type URI: URI ổn định.
+
+### Code Java (Spring 6)
+~~~java
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  public ProblemDetail handleValidation(MethodArgumentNotValidException ex, Locale locale) {
+    ProblemDetail pd = ProblemDetail.forStatus(HttpStatus.BAD_REQUEST);
+    pd.setType(URI.create("https://api.bank.com/errors/validation"));
+    pd.setTitle(messageSource.getMessage("error.validation.title", null, locale));
+    pd.setDetail(messageSource.getMessage("error.validation.detail", null, locale));
+    List<Map<String,String>> errors = ex.getBindingResult().getFieldErrors().stream()
+      .map(fe -> Map.of("field", fe.getField(), "message", fe.getDefaultMessage()))
+      .toList();
+    pd.setProperty("errors", errors);
+    pd.setProperty("traceId", MDC.get("traceId"));
+    return pd;
+  }
+}
+~~~
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| ProblemDetail RFC 9457 | chuẩn | client phải parse |
+| Custom JSON | linh hoạt | không chuẩn |
+| Spring default | nhanh | không i18n traceId |
+
+### Pitfall production
+- Không set Content-Type application/problem+json.
+- Type URI không ổn định.
+- Thiếu traceId.
+
+### Ví dụ đời thực
+API ngân hàng trả lỗi validation với field errors và traceId. Client hiển thị lỗi theo field; team support dùng traceId để tìm log. Giảm thời gian debug từ 2 giờ xuống 10 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng @RestControllerAdvice với @ExceptionHandler trả ProblemDetail. Thêm extensions như traceId và fieldErrors, dùng MessageSource cho i18n, và đặt type URI ổn định. Content-Type phải là application/problem+json. Cách này chuẩn hoá lỗi và hỗ trợ debug.
+
+> Senior tip: ProblemDetail là hợp đồng lỗi; extensions là nơi chứa thông tin debug, không phải detail string.
+`,
+  follow: [
+    'Khi nào nên dùng ProblemDetailFactory thay vì tự tạo?',
+    'Làm sao version error type URIs khi thay đổi schema?',
+  ],
+  tags: ['RFC 9457', 'ProblemDetail', 'Spring 6', 'i18n', 'traceId'],
+},
+{
+  id: 'api-102',
+  topic: 'api',
+  level: 'senior',
+  q: 'Webhook gửi cho đối tác: ký HMAC, retry, thứ tự và chống replay nên thiết kế thế nào để đảm bảo exactly-once delivery?',
+  a: `**Tóm tắt:** Ký HMAC-SHA256 với timestamp+nonce, receiver dedup theo event id trong Redis, retry exponential backoff với idempotency key, và sequence number để xử lý out-of-order.
+
+### Vì sao cần
+Webhook qua mạng không đáng tin; partner có thể nhận trùng, lệch thứ tự, hoặc replay attack.
+
+### Cơ chế từng bước
+1. Ký: HMAC-SHA256(secret, timestamp + "." + nonce + "." + body). Header X-Signature, X-Timestamp, X-Nonce.
+2. Chống replay: receiver kiểm tra timestamp trong window (±5 phút) và nonce chưa dùng (Redis SETNX TTL).
+3. Dedup: receiver lưu event id trong Redis TTL; nếu đã có trả 200 OK.
+4. Retry: sender exponential backoff với jitter, max 10 lần; sau đó dead-letter.
+5. Thứ tự: mỗi event có sequence number per aggregate; receiver buffer và reorder.
+
+### Code Java (receiver verify)
+~~~java
+public boolean verify(String body, String sig, String ts, String nonce) {
+  long now = Instant.now().getEpochSecond();
+  if (Math.abs(now - Long.parseLong(ts)) > 300) return false;
+  if (!redis.setnx("nonce:" + nonce, "1", Duration.ofMinutes(10))) return false;
+  String payload = ts + "." + nonce + "." + body;
+  String expected = hmacSha256(secret, payload);
+  return MessageDigest.isEqual(expected.getBytes(), sig.getBytes());
+}
+~~~
+
+### Bảng trade-off
+| Cách xử lý thứ tự | Ưu | Nhược |
+|---|---|---|
+| Strict ordering per aggregate | đúng nghiệp vụ | head-of-line blocking |
+| Idempotent processing | đơn giản | cần state |
+| Buffer + reorder | linh hoạt | phức tạp memory |
+
+### Pitfall production
+- So sánh signature bằng equals timing attack.
+- Không dedup double charge.
+- Retry không idempotent side effect lặp.
+- Secret rotate không graceful downtime.
+
+### Ví dụ đời thực
+Webhook giao dịch ví điện tử. Partner nhận trùng do retry dedup theo event id xử lý 1 lần. Event đến lệch thứ tự buffer theo sequence. Replay attack bị chặn bởi nonce timestamp window.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi ký HMAC-SHA256 với timestamp và nonce, receiver kiểm tra window thời gian và nonce chưa dùng để chống replay. Dedup theo event id trong Redis đảm bảo idempotent. Retry exponential backoff với idempotency key. Thứ tự xử lý bằng sequence number per aggregate, buffer nếu cần. Secret rotate graceful bằng version header.
+
+> Senior tip: Exactly-once là ảo tưởng trên mạng; thực chất là at-least-once + idempotent receiver.
+`,
+  follow: [
+    'Khi nào nên dùng message queue (Kafka) thay vì webhook cho delivery?',
+    'Làm sao rotate HMAC secret mà không downtime?',
+  ],
+  tags: ['Webhook', 'HMAC', 'Retry', 'Idempotency', 'Replay Protection'],
+},
 );
