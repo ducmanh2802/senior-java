@@ -875,17 +875,18 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt cơ bản giữa {{ @Mock }} và {{ @Spy }} trong Mockito là gì?',
   options: [
-    'Không khác nhau',
+    'Hai annotation hoàn toàn tương đương, không có khác biệt nào về hành vi',
     '{{ @Mock }} tạo object rỗng, còn {{ @Spy }} bao bọc object thật và gọi method thật trừ khi bị stub',
-    '{{ @Spy }} không thể stub được',
-    '{{ @Mock }} chậm hơn {{ @Spy }}'
+    '{{ @Spy }} không thể stub method nào cả; mọi method đều chạy thật và không thể ghi nhận call',
+    '{{ @Mock }} chậm hơn {{ @Spy }} vì phải tạo thêm proxy và ghi log cho mọi call'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{ @Mock }} hoàn toàn là object "giả" (trả về giá trị mặc định của kiểu dữ liệu), còn {{ @Spy }} là "bản sao" của object thật, giữ nguyên hành vi thật trừ khi bạn stub nó.
   
 ### Vì sao các phương án còn lại sai
-- **Spy không stub được**: Sai hoàn toàn; Spy có thể stub.
-- **@Mock chậm hơn**: Không đúng.`
+- **Hai annotation tương đương**: Sai. Mock là proxy hoàn toàn không biết object thật; Spy giữ object thật và chỉ can thiệp khi stub, nên hành vi mặc định khác nhau.
+- **Spy không stub được**: Sai hoàn toàn; Spy có thể stub method và vẫn gọi method thật khi chưa stub.
+- **@Mock chậm hơn**: Không đúng; chi phí khác biệt nằm ở thiết kế (mock tạo proxy, spy wrap object), không phải mock luôn chậm hơn spy trong mọi trường hợp.`
 },
 {
   id: 'qz-autotest-037',
@@ -910,18 +911,19 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Cách tốt nhất để sử dụng một Testcontainer duy nhất cho cả bộ test suite là gì?',
   options: [
-    'Mỗi test method khởi tạo container mới',
-    'Sử dụng static field trong class test cơ sở hoặc Singleton pattern',
-    'Không dùng container mà dùng H2',
-    'Khởi tạo trong {{ @BeforeAll }} mà không để static'
+    'Mỗi test method khởi tạo container riêng, dù chỉ một fixture nhỏ cho một test',
+    'Sử dụng static field trong class test cơ sở hoặc Singleton pattern để container chỉ khởi động một lần',
+    'Không dùng container mà thay bằng H2, vì H2 không giống DB thật khi test migrate',
+    'Khởi tạo trong {{ @BeforeAll }} nhưng field non-static (không PER_CLASS), nên mỗi test vẫn tạo container mới'
   ],
   answer: 1,
   explain: `**Tóm tắt:** Dùng static field (thường kèm Singleton pattern) đảm bảo container khởi động một lần duy nhất cho toàn bộ class test (hoặc suite), tiết kiệm thời gian.
   
 ### Vì sao các phương án còn lại sai
-- **Mỗi test method**: Rất chậm, overhead lớn.
-- **H2**: Không giống môi trường thật, có thể sai sót khi migrate lên DB thật.
-- **@BeforeAll không static**: Không hoạt động, sẽ bị khởi tạo lại hoặc lỗi.`
+- **Mỗi test method khởi tạo container riêng**: Rất chậm và tốn tài nguyên; mỗi lần test cần khởi động Docker/DB, làm suite lâu hơn nhiều lần.
+- **H2 không phải container thật**: H2 in-memory không giống PostgreSQL/MySQL về dialect, loại trừ, stored procedure, nên test có thể pass mà production lỗi khi migrate.
+- **@BeforeAll không static**: @BeforeAll phải static (trừ khi dùng @TestInstance(PER_CLASS)); field non-static mà không PER_CLASS là lỗi biên dịch, không phải mỗi test tạo container. Nếu dùng PER_CLASS thì chỉ một instance/class, vẫn chia sẻ được container.
+> Senior tip: Dùng static container (ví dụ @Container trên static field) hoặc @Testcontainers cho class; với suite lớn, chia container theo nhóm class để cân bằng giữa tái sử dụng và cô lập.`
 },
 {
   id: 'qz-autotest-039',
@@ -946,34 +948,38 @@ System.out.println(res.headers()); // debug header
   topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt chính giữa {{ @DataJpaTest }} và {{ @SpringBootTest }} là gì?',
   options: [
-    '{{ @DataJpaTest }} test toàn bộ ứng dụng, {{ @SpringBootTest }} chỉ test tầng dữ liệu',
-    '{{ @DataJpaTest }} chỉ load các component liên quan đến JPA và dùng in-memory DB, {{ @SpringBootTest }} load toàn bộ context ứng dụng',
-    '{{ @DataJpaTest }} chậm hơn {{ @SpringBootTest }}',
-    'Không có sự khác biệt'
+    'Ngược lại, {{ @DataJpaTest }} nạp toàn bộ ứng dụng còn {{ @SpringBootTest }} chỉ khởi động slice tầng dữ liệu',
+    '{{ @DataJpaTest }} chỉ load component JPA và dùng DB in-memory, {{ @SpringBootTest }} load toàn bộ context ứng dụng',
+    '{{ @DataJpaTest }} thường chậm hơn {{ @SpringBootTest }} vì nạp thêm nhiều bean của cả ứng dụng',
+    'Hai annotation hoàn toàn giống nhau về cấu hình, chỉ khác tên hiển thị trong báo cáo test'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{ @DataJpaTest }} là "slice test" tập trung cho tầng dữ liệu (nhanh, gọn), còn {{ @SpringBootTest }} khởi động toàn bộ ứng dụng (chậm, nhưng toàn diện).
   
 ### Vì sao các phương án còn lại sai
-- **Đảo ngược**: Nhầm lẫn giữa 2 cái.
-- **DataJpaTest chậm hơn**: Ngược lại, nó nhanh hơn nhiều vì load ít component.`
+- **Đảo ngược hai annotation**: Sai. @DataJpaTest là slice JPA, không phải toàn ứng dụng; @SpringBootTest mới là full application context.
+- **DataJpaTest chậm hơn**: Sai ngược. Slice chỉ nạp Repository/EntityManager và DB trong memory, ít bean hơn nên thường nhanh hơn nhiều so với full boot.
+- **Hai annotation giống nhau**: Sai. Chúng khác nhau rõ về phạm vi context, DB (in-memory mặc định) và tốc độ, nên lựa chọn phụ thuộc bạn muốn test tầng dữ liệu thuần hay luồng ứng dụng đầy đủ.
+> Senior tip: Mặc định dùng @DataJpaTest cho repository/JPA; khi cần Security, filter, bean toàn cục hoặc luồng HTTP đầy đủ thì mới dùng @SpringBootTest (có thể kèm @AutoConfigureMockMvc).`
 },
 {
   id: 'qz-autotest-041',
   topic: 'autotest', level: 'mid',
   q: '{{ @DataJpaTest }} tự động cấu hình thành phần nào?',
   options: [
-    'Chỉ các Repository và EntityManager, dùng in-memory DB',
-    'Tất cả Controller và Service',
-    'Chỉ các Security Config',
-    'Không cấu hình gì cả'
+    'Chỉ các Repository và EntityManager, dùng DB in-memory thay vì DB thật',
+    'Tất cả Controller và Service cùng với toàn bộ bộ nhớ đệm ứng dụng',
+    'Chỉ các cấu hình Security, còn tầng web và DAO vẫn phải khai báo bằng tay',
+    'Không cấu hình gì cả, phải tự viết DataSource và EntityManagerFactory'
   ],
   answer: 0,
   explain: `**Tóm tắt:** {{ @DataJpaTest }} tập trung vào JPA, tự load @Repository, @Entity, EntityManager và tự cấu hình DB in-memory (như H2) để test nhanh.
   
 ### Vì sao các phương án còn lại sai
-- **Controller/Service**: Thường bị bỏ qua trừ khi @Import thêm.
-- **Security**: Cần cấu hình riêng.`
+- **Controller/Service**: Thường bị bỏ qua trừ khi bạn thêm @Import hoặc dùng @WebMvcTest/@SpringBootTest; @DataJpaTest không mặc định nạp toàn bộ controller/service.
+- **Security**: Cần cấu hình riêng (ví dụ @Import security config hoặc dùng test khác); @DataJpaTest không tự nạp toàn bộ cấu hình Security.
+- **Không cấu hình gì cả**: Sai. @DataJpaTest tự cấu hình DataSource, EntityManagerFactory, transaction và DB trong memory; bạn vẫn có thể override bằng @TestPropertySource/@AutoConfigureTestDatabase.
+> Senior tip: Dùng @DataJpaTest cho repository/JPA; khi cần HTTP/Security/full bean thì dùng @SpringBootTest hoặc kết hợp slice + @Import để giữ tốc độ.`
 },
 {
   id: 'qz-autotest-042',
@@ -986,7 +992,14 @@ System.out.println(res.headers()); // debug header
     'Contract Test'
   ],
   answer: 2,
-  explain: `**Tóm tắt:** Kim tự tháp test ưu tiên số lượng lớn Unit Test ở đáy, Integration ở giữa, và ít E2E Test ở đỉnh vì E2E chậm, dễ giòn và đắt đỏ.`
+  explain: `**Tóm tắt:** Kim tự tháp test đặt Unit Test ở đáy (nhiều, nhanh), Integration ở giữa, và E2E Test ở đỉnh (ít, chậm). Đỉnh là E2E UI vì nó kiểm tra luồng người dùng thật qua cả hệ thống, nhưng chi phí cao nhất.
+
+### Vì sao các phương án còn lại sai
+- **Unit Test**: nằm ở đáy, không phải đỉnh. Unit test kiểm tra một hàm/class riêng, nhanh và cô lập, nhưng không phát hiện lỗi nối nhiều thành phần.
+- **Integration Test**: thường nằm giữa kim tự tháp (hoặc một lớp riêng), kiểm tra vài thành phần nối nhau (DB, API). Nó quan trọng nhưng vẫn nhẹ hơn E2E UI và không là đỉnh theo mô hình phổ biến.
+- **Contract Test**: kiểm tra hợp đồng API giữa Consumer và Provider, thường chạy song song/CI; nó không chạy toàn bộ luồng UI nên không đứng ở đỉnh kim tự tháp.
+
+> Senior tip: Đỉnh kim tự tháp không có nghĩa là phải có nhiều E2E; mục tiêu là ít E2E nhưng giỏi, tập trung vào luồng nghiệp vụ quan trọng.`
 },
 {
   id: 'qz-autotest-043',
@@ -1000,20 +1013,33 @@ System.out.println(res.headers()); // debug header
     'Tốn ít tài nguyên'
   ],
   answer: [0, 1],
-  explain: `**Tóm tắt:** E2E test chạy trên browser/hệ thống thật, chậm và phụ thuộc nhiều yếu tố (mạng, UI), khiến nó kém ổn định.`
+  explain: `**Tóm tắt:** E2E test chạy trên browser/hệ thống thật, chậm và phụ thuộc nhiều yếu tố (mạng, UI, dữ liệu), nên nó kém ổn định và tốn kém. Vì vậy chiến lược Test Pyramid hạn chế số lượng E2E, ưu tiên test ở tầng thấp hơn.
+
+### Vì sao các phương án còn lại sai
+- **Không phát hiện được lỗi logic**: Sai. E2E có thể phát hiện lỗi luồng nghiệp vụ end-to-end (ví dụ đăng nhập → thêm giỏ hàng → thanh toán), vượt được khả năng của unit test. Vấn đề không phải "không phát hiện", mà là chi phí/độ ổn định.
+- **Tốn ít tài nguyên**: Sai ngược. E2E thường tốn nhiều tài nguyên hơn: khởi động browser, mạng, dữ liệu, thời gian chờ; đó chính là lý do hạn chế số lượng.
+- **Chạy rất chậm và dễ bị giòn do UI thay đổi**: hai lý do chính để giảm E2E, không phải để bỏ hẳn.
+
+> Senior tip: Hạn chế E2E không có nghĩa là không test luồng quan trọng; hãy chọn vài luồng critical cho E2E và đẩy phần còn lại xuống integration/unit.`
 },
 {
   id: 'qz-autotest-044',
   topic: 'autotest', level: 'mid',
   q: 'Tại sao dùng {{ System.currentTimeMillis() }} trực tiếp trong code lại gây khó khăn khi test?',
   options: [
-    'Vì nó trả về {{ int }} thay vì {{ long }}',
-    'Vì nó phụ thuộc thời gian thực của máy, khiến test không ổn định (flaky) với các logic liên quan đến thời gian',
-    'Vì nó gây lỗi biên dịch',
-    'Vì nó không thể được sử dụng trong class test'
+    'Vì nó trả về {{ int }} thay vì {{ long }}, nên mọi phép tính thời gian sẽ bị cắt mất phần phụ',
+    'Vì nó phụ thuộc thời gian thực của máy, khiến test không ổn định (flaky) với logic thời gian',
+    'Vì nó gây lỗi biên dịch khi gọi trong class test, nên không thể dùng ở bất kỳ đâu',
+    'Vì nó không thể được sử dụng trong class test, phải thay bằng một thư viện time khác'
   ],
   answer: 1,
-  explain: `**Tóm tắt:** Logic phụ thuộc thời gian thực (time-dependent) khó kiểm soát; cần sử dụng {{ Clock }} (Java 8+) để có thể "bẻ cong" (mock) thời gian trong test.`
+  explain: `**Tóm tắt:** System.currentTimeMillis() trả thời gian hiện tại của hệ thống, mà bạn không kiểm soát. Logic test so sánh/tham chiếu thời gian sẽ thay đổi theo phút/giây chạy, nên lúc pass lúc fail (flaky). Cách đúng là inject Clock (Java 8+) hoặc dùng một lớp thời gian có thể thay thế trong test.
+
+### Vì sao các phương án còn lại sai
+- **Trả về int thay vì long**: Sai. System.currentTimeMillis() trả về long (mili-giây kể từ epoch), không phải int. Đây là khái niệm sai về kiểu trả về, không phải nguyên nhân khó test.
+- **Gây lỗi biên dịch**: Sai. Gọi này hợp lệ và biên dịch được; vấn đề là hành vi time-dependent, không phải lỗi cú pháp/kiểu.
+- **Không thể dùng trong class test**: Sai. Bạn vẫn có thể gọi nó trong test, nhưng nếu logic production phụ thuộc nó thì test sẽ không ổn định; nên tách thời gian ra (Clock) để mock.
+> Senior tip: Trong code production, nhận Clock qua constructor (hoặc dùng LocalDateTime.now(Clock)) thay vì gọi static trực tiếp, để test có thể truyền Clock cố định.`
 },
 {
   id: 'qz-autotest-045',
@@ -1027,20 +1053,32 @@ System.out.println(res.headers()); // debug header
     'Code không có lỗi'
   ],
   answer: [0, 1],
-  explain: `**Tóm tắt:** Shared state làm test testA fail do testB chạy trước làm bẩn DB; race condition do bất đồng bộ không chờ đợi kỹ.`
+  explain: `**Tóm tắt:** Test flaky là test pass/fail không xác định trên cùng code. Hai nguyên nhân phổ biến: shared state bị các test khác làm bẩn (DB, static, file, port) và race condition khi code/test không chờ đủ hoặc đồng bộ chưa đúng.
+
+### Vì sao các phương án còn lại sai
+- **Test chạy quá nhanh**: Không phải nguyên nhân trực tiếp. Test chạy nhanh có thể phơi lộ race condition hơn, nhưng "quá nhanh" tự nó không làm test flaky; nguyên nhân là không đồng bộ/shared state.
+- **Code không có lỗi**: Sai. Flakiness thường đến từ môi trường, thời gian, thứ tự chạy, tài nguyên dùng chung — không phụ thuộc vào việc code production có lỗi logic hay không.
+- **Hai yếu tố đúng:** Shared state (DB/static) và race condition khi thiếu đồng bộ/chờ đúng là hai lý do chính gây flaky.
+> Senior tip: Xử lý flaky theo thứ tự: cô lập state, chờ điều kiện thay vì sleep, tránh phụ thuộc thứ tự; nếu vẫn flaky, log timing/state để điều tra.`
 },
 {
   id: 'qz-autotest-046',
   topic: 'autotest', level: 'mid',
   q: 'Mục đích chính của "Contract Test" trong microservices là gì?',
   options: [
-    'Thay thế hoàn toàn E2E test',
+    'Thay thế hoàn toàn E2E test cho mọi luồng nghiệp vụ quan trọng của hệ thống',
     'Đảm bảo Provider và Consumer hiểu và tuân thủ đúng định dạng API mà không cần chạy cả hệ thống',
-    'Tăng tốc độ khởi động ứng dụng',
-    'Tự động sinh tài liệu API'
+    'Tăng tốc độ khởi động ứng dụng khi deploy lên production, giúp pipeline nhanh hơn',
+    'Tự động sinh tài liệu API đầy đủ cho mọi endpoint từ code, thay vì viết tay'
   ],
   answer: 1,
-  explain: `**Tóm tắt:** Contract test (Spring Cloud Contract, Pact) kiểm tra sự tương thích định dạng API giữa service gọi (Consumer) và service cung cấp (Provider) một cách cô lập.`
+  explain: `**Tóm tắt:** Contract test (Spring Cloud Contract, Pact) kiểm tra sự tương thích định dạng API giữa service gọi (Consumer) và service cung cấp (Provider) một cách cô lập, giúp phát hiện sớm thay đổi phá vỡ hợp đồng.
+
+### Vì sao các phương án còn lại sai
+- **Thay thế hoàn toàn E2E**: Sai. Contract test đảm bảo format/hợp đồng, nhưng không thay thế E2E cho luồng người dùng thật nhiều service; chúng bổ sung cho nhau.
+- **Tăng tốc độ khởi động**: Sai. Mục đích không phải startup time; nó kiểm tra contract, bất kể app khởi động nhanh hay chậm.
+- **Tự động sinh tài liệu API**: Sai/chỉ là tác dụng phụ. Contract có thể sinh doc hoặc schema, nhưng không phải mục đích chính và không thay thế toàn bộ tài liệu/test tích hợp.
+> Senior tip: Dùng Pact/Spring Cloud Contract với consumer-driven contract; mỗi side có test riêng, provider kiểm tra contract thật, consumer dùng mock/message theo contract.`
 },
 {
   id: 'qz-autotest-047',
@@ -1054,56 +1092,80 @@ System.out.println(res.headers()); // debug header
     'Dùng tay test thủ công'
   ],
   answer: [0, 1],
-  explain: `**Tóm tắt:** Consumer định nghĩa mong muốn qua contract; Provider verify code thật chống lại contract đó để đảm bảo không phá vỡ hợp đồng.`
+  explain: `**Tóm tắt:** Quy trình contract test đi theo hai phía: Consumer tạo contract (mô tả mong muốn về request/response), rồi Provider kiểm tra code thật của mình chống lại contract đó để chắc không phá vỡ hợp đồng. Contract thường được version và publish để provider/consumer dùng chung.
+
+### Vì sao các phương án còn lại sai
+- **Chạy toàn bộ hệ thống lên và gọi E2E**: Sai. Đó là E2E, không phải contract test; contract test cố gắng kiểm tra đúng phần tương tác giữa hai service, không cần cả hệ thống chạy.
+- **Dùng tay test thủ công**: Sai. Contract test tự động hóa việc so sánh code thực với contract; test thủ công không scale và không kiểm tra tự động mỗi thay đổi.
+- **Hai bước đúng:** Consumer tạo contract, Provider verify code thật — đây là cốt lõi của quy trình.
+> Senior tip: Nếu provider đổi contract mà consumer không biết, contract test phải fail; hãy chạy contract test trên cả hai phía trong CI và version rõ ràng.`
 },
 {
   id: 'qz-autotest-048',
   topic: 'autotest', level: 'mid',
   q: 'Sự khác biệt giữa "Mock" và "Stub" là gì?',
   options: [
-    'Không khác nhau',
-    'Stub dùng để trả về dữ liệu cứng (giả lập), Mock dùng để kiểm tra hành vi (gọi bao nhiêu lần, tham số gì)',
-    'Mock dùng để trả về dữ liệu, Stub dùng để kiểm tra hành vi',
-    'Mock chỉ dùng trong integration test'
+    'Hai khái niệm hoàn toàn giống nhau, chỉ khác tên gọi trong tài liệu',
+    'Stub trả về dữ liệu cứng (giả lập), Mock kiểm tra hành vi và số lần gọi',
+    'Mock dùng để trả về dữ liệu cứng, còn Stub dùng để kiểm tra hành vi và số lần gọi',
+    'Mock chỉ dùng trong integration test, còn unit test phải dùng Stub'
   ],
   answer: 1,
-  explain: `**Tóm tắt:** Stub cung cấp dữ liệu giả (hợp tác - cooperation), Mock kiểm tra hành vi (xác minh - verification).`
+  explain: `**Tóm tắt:** Stub là object giả trả về dữ liệu/phản hồi cố định để đưa test vào một trạng thái (hợp tác - cooperation). Mock là object giả không chỉ trả dữ liệu mà còn ghi nhận các tương tác để xác minh (verification): gọi bao nhiêu lần, với tham số gì, theo thứ tự nào.
+
+### Vì sao các phương án còn lại sai
+- **Hai khái niệm giống nhau**: Sai. Cả hai đều là test double nhưng mục đích khác: stub tập trung dữ liệu, mock tập trung tương tác/verification.
+- **Mock trả dữ liệu, Stub kiểm tra hành vi**: Sai ngược. Đây là cách hiểu đảo; mock mới là thứ thường được verify, stub chỉ cần trả đủ dữ liệu.
+- **Mock chỉ dùng trong integration test**: Sai. Mock dùng phổ biến trong unit test để cô lập class đang test; integration test có thể dùng stub/test double tuỳ mục đích.
+> Senior tip: Chọn double theo câu hỏi: "tôi cần dữ liệu nào?" → stub; "tôi cần chắc method này được gọi thế nào?" → mock.`
 },
 {
   id: 'qz-autotest-049',
   topic: 'autotest', level: 'mid',
   q: 'Phát biểu nào đúng nhất về "Test Coverage"?',
   options: [
-    'Coverage 100% nghĩa là test hoàn hảo',
-    'Coverage cao là tốt, nhưng không đảm bảo test chất lượng (bỏ sót assertion quan trọng)',
-    'Coverage thấp là tốt',
-    'Chỉ cần quan tâm line coverage'
+    'Coverage 100% nghĩa là mọi dòng code đều được chạy, nên test hoàn hảo',
+    'Coverage cao là tốt, nhưng không đảm bảo chất lượng test (bỏ sót assertion)',
+    'Coverage thấp là tốt vì test nhanh hơn và ít flaky hơn',
+    'Chỉ cần quan tâm line coverage, vì branch coverage và assertion không quan trọng'
   ],
   answer: 1,
-  explain: `**Tóm tắt:** Coverage chỉ đo lượng code được chạy qua; không đo độ chặt chẽ của các assertion hay các trường hợp biên (edge cases).`
+  explain: `**Tóm tắt:** Coverage (test coverage) đo tỷ lệ code/câu lệnh/nhánh được test thực thi. Coverage cao là dấu hiệu tốt nhưng không đảm bảo chất lượng: bạn có thể chạy hết code mà assertion yếu, bỏ sót điều kiện biên, hoặc không test nghiệp vụ quan trọng.
+
+### Vì sao các phương án còn lại sai
+- **Coverage 100% nghĩa là test hoàn hảo**: Sai. 100% chỉ nghĩa là những dòng/nhánh đó được chạy; nó không biết assertion có đúng không, có test input biên không, hay yêu cầu nghiệp vụ đã được hiểu đúng.
+- **Coverage thấp là tốt**: Sai. Coverage thấp thường nghĩa là nhiều code/chế độ hoạt động chưa được kiểm tra, tăng rủi ro bug lọt vào production.
+- **Chỉ cần quan tâm line coverage**: Sai. Line coverage có thể bỏ sót nhánh (branch) và điều kiện; branch/method coverage và chất lượng assertion cũng quan trọng.
+> Senior tip: Dùng coverage như chỉ báo để tìm vùng chưa test, không phải bằng chứng chất lượng; kết hợp với review test, case biên và một số metric nhánh.`
 },
 {
   id: 'qz-autotest-050',
   topic: 'autotest', level: 'mid',
   q: 'Tại sao cần cleanup dữ liệu sau mỗi test (ví dụ xoá DB)?',
   options: [
-    'Để làm DB trống rỗng',
-    'Để đảm bảo tính cô lập (test này không làm bẩn môi trường của test sau)',
-    'Để tăng tốc độ test',
-    'Để kiểm tra DB có xoá được không'
+    'Để làm DB trống rỗng trước mỗi test, dù test có fixture riêng hay không',
+    'Để đảm bảo tính cô lập (test này không làm bẩn môi trường của test sau, bất kể thứ tự chạy)',
+    'Để tăng tốc độ test bằng cách bỏ qua bước kiểm tra dữ liệu và reset cache',
+    'Để kiểm tra DB có xoá được dữ liệu cũ hay không, một tính năng nghiệp vụ khác'
   ],
   answer: 1,
-  explain: `**Tóm tắt:** Tính cô lập (isolation) là yếu tố sống còn của test bền vững; dữ liệu rác từ test trước là nguồn gốc của lỗi flaky.`
+  explain: `**Tóm tắt:** Cleanup (dọn dữ liệu/state sau mỗi test) nhằm bảo đảm tính cô lập: test này không để lại rác làm ảnh hưởng test sau, nên kết quả không phụ thuộc thứ tự chạy. Đôi khi cleanup cũng giúp debug, nhưng mục tiêu cốt lõi là isolation.
+
+### Vì sao các phương án còn lại sai
+- **Để làm DB trống rỗng**: Không phải mục tiêu trừu tượng. DB sạch có thể là cách để cô lập, nhưng không phải mọi test cần DB rỗng (một số test chấp nhận dữ liệu fixture). Mục tiêu là test không bị ảnh hưởng bởi state của test khác.
+- **Để tăng tốc độ test**: Sai ngược. Cleanup (xoá/recreate schema, reset sequence) thường làm test chậm hơn; lợi ích là độ ổn định, không phải tốc độ.
+- **Để kiểm tra DB có xoá được không**: Sai. Đó là một test nghiệp vụ riêng về chức năng xoá, không phải lý do của cleanup giữa các test.
+> Senior tip: Ưu tiên cô lập theo cách rẻ nhất: transaction rollback cho test DB, schema/file tạm có tên duy nhất, cleanup sau mỗi test; tránh phụ thuộc thứ tự.`
 },
 {
   id: 'qz-autotest-051',
   topic: 'autotest', level: 'mid',
   q: 'Trong Selenium, khác biệt cốt lõi giữa implicit wait (chờ ngầm) và explicit wait (chờ tường minh) là gì?',
   options: [
-    'Implicit wait chờ một điều kiện cụ thể, còn explicit wait áp dụng cho mọi lệnh tìm phần tử',
-    'Hai cơ chế giống hệt nhau, chỉ khác tên gọi giữa Selenium 3 và 4',
+    'Implicit wait chờ một điều kiện cụ thể, còn explicit wait áp dụng cho MỌI lệnh tìm phần tử và mọi trường hợp',
+    'Hai cơ chế giống hệt nhau về bản chất, chỉ khác tên gọi giữa Selenium 3 và Selenium 4, không ảnh hưởng hành vi',
     'Implicit wait khai báo một lần và áp dụng cho MỌI lệnh tìm phần tử; explicit wait chờ MỘT điều kiện cụ thể trên phần tử',
-    'Implicit wait thay thế được explicit wait hoàn toàn'
+    'Implicit wait thay thế được explicit wait hoàn toàn vì nó áp dụng cho mọi lệnh tìm phần tử và mọi điều kiện'
   ],
   answer: 2,
   explain: `**Tóm tắt:** Implicit wait (chờ ngầm) khai báo một lần qua {{driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(10))}} rồi áp dụng cho mọi lệnh {{findElement}}; nó chỉ chờ phần tử XUẤT HIỆN. Explicit wait (chờ tường minh) dùng {{WebDriverWait}} cộng {{ExpectedConditions}} để chờ một điều kiện cụ thể (click được, visible, có text...).
@@ -1133,8 +1195,8 @@ driver.findElement(By.id("send")).click();
   q: 'Bạn cần click nút "Gửi" nhưng nút chỉ enable sau khi nhập xong (mất khoảng 1 giây). Trong Selenium 4, cách chờ đúng và ổn định nhất là gì?',
   options: [
     'wait.until(ExpectedConditions.elementToBeClickable(btn)); rồi btn.click() (với WebDriverWait có timeout)',
-    'Thread.sleep(2000) rồi btn.click()',
-    'btn.click() trực tiếp vì Selenium mặc định tự retry đến khi click được',
+    'Thread.sleep(2000) rồi btn.click(), chờ cố định 2 giây dù nút có thể sẵn sàng sau 100ms hoặc cần 5 giây',
+    'btn.click() trực tiếp vì Selenium mặc định tự retry cho đến khi thành công, kể cả khi nút chưa enable',
     'Đặt driver.manage().timeouts().implicitlyWait(...) vì implicit wait xử lý được điều kiện enable'
   ],
   answer: 0,
@@ -1165,9 +1227,9 @@ btn.click();
   topic: 'autotest', level: 'senior',
   q: 'Trong Selenium, {{PageFactory.initElements(driver, pageObject)}} kết hợp annotation {{@FindBy}} làm gì?',
   options: [
-    'Tự chuyển mọi locator CSS sang XPath để chạy nhanh hơn',
-    'Cho phép chạy nhiều test song song trên cùng một page object',
-    'Tự động chụp screenshot toàn trang mỗi khi tìm phần tử',
+    'Tự chuyển mọi locator CSS sang XPath để chạy nhanh hơn và tránh lỗi selector của Selenium',
+    'Cho phép chạy nhiều test song song trên cùng một page object mà không cần driver riêng cho từng test',
+    'Tự động chụp screenshot toàn trang mỗi khi tìm phần tử, giúp debug lỗi mà không phải code thêm',
     'Tạo proxy cho các WebElement, khởi tạo phần tử theo kiểu lazy (lười): chỉ tìm khi phần tử thực sự được dùng'
   ],
   answer: 3,
@@ -1311,10 +1373,10 @@ steps:
   topic: 'autotest', level: 'mid',
   q: 'Bạn bật chạy test song song trong JUnit 5 ({{junit.jupiter.execution.parallel.enabled=true}}). Rủi ro lớn nhất cần phòng là gì?',
   options: [
-    'JUnit 5 không hỗ trợ chạy nhiều thread nên cấu hình vô nghĩa',
-    'Test sẽ luôn chạy nhanh hơn nên không cần lo lắng gì thêm',
-    'State dùng chung dạng static/biến toàn cục bị nhiều test truy cập đồng thời gây kết quả sai, không xác định',
-    'Chạy song song làm toàn bộ assertion bị bỏ qua'
+    'JUnit 5 không hỗ trợ chạy nhiều thread nên cấu hình parallel mà vô nghĩa, chờ gì',
+    'Test sẽ luôn chạy nhanh hơn trên máy nhiều core nên không cần lo lắng gì thêm về resource',
+    'State dùng chung static/biến toàn cục bị nhiều test truy cập đồng thời gây kết quả sai, không xác định',
+    'Chạy song song làm toàn bộ assertion trong từng test bị bỏ qua, nên test luôn pass'
   ],
   answer: 2,
   explain: `**Tóm tắt:** Khi chạy song song, nhiều test chạy cùng lúc trên các thread khác nhau; nếu chúng chia sẻ state (static field, DB chung, file chung) mà không đồng bộ, kết quả sẽ phụ thuộc thứ tự chạy và trở nên flaky.
@@ -1346,10 +1408,10 @@ junit.jupiter.execution.parallel.mode.default=concurrent
   topic: 'autotest', level: 'mid',
   q: 'Test Selenium giữ một WebElement nút "Lưu"; sau khi bấm và danh sách tải lại, gọi {{element.click()}} bị {{StaleElementReferenceException}}. Nguyên nhân và cách xử lý đúng là gì?',
   options: [
-    'Do biến element bị null; chỉ cần kiểm tra null trước khi click',
-    'Phần tử đã bị tách khỏi DOM (DOM bị dựng lại) nên tham chiếu cũ hết hiệu lực; cần tìm lại phần tử hoặc dùng {{ExpectedConditions.refreshed}}/{{stalenessOf}}',
-    'Do driver bị đóng; mở lại driver là hết lỗi',
-    'Do thiếu implicit wait cho thao tác click'
+    'Do biến element bị null vì DOM chưa render xong; chỉ cần kiểm tra null trước khi click là đủ, không cần tìm lại phần tử',
+    'Phần tử đã bị tách khỏi DOM (DOM dựng lại) nên tham chiếu cũ hết hiệu lực; cần tìm lại hoặc dùng refreshed/stalenessOf',
+    'Do driver bị đóng giữa chuỗi thao tác; mở lại driver mới là hết lỗi và các test sau tiếp tục bình thường, không còn stale',
+    'Do thiếu implicit wait cho thao tác click, nên Selenium chờ đủ lâu rồi mới ném lỗi stale element thay vì lỗi khác'
   ],
   answer: 1,
   explain: `**Tóm tắt:** {{StaleElementReferenceException}} xảy ra khi WebElement bạn giữ trỏ tới một nút đã bị trình duyệt thay thế/dựng lại trong DOM; tham chiếu cũ không còn hợp lệ, phải định vị lại.
@@ -1383,10 +1445,10 @@ wait.until(ExpectedConditions.refreshed(
   topic: 'autotest', level: 'mid',
   q: 'Bạn muốn chạy bộ test Selenium trên nhiều máy và nhiều trình duyệt khác nhau song song (một máy Chrome, một máy Firefox). Phát biểu nào đúng?',
   options: [
-    'Selenium chỉ chạy được một trình duyệt trên một máy, không thể phân tán',
-    'Phải viết lại toàn bộ test bằng Playwright mới chạy song song được',
-    'Selenium Grid chỉ dùng để chụp screenshot',
-    'Dùng Selenium Grid: một hub điều phối, các node (mỗi máy/trình duyệt) thực thi; test tạo {{RemoteWebDriver}} trỏ tới endpoint của hub kèm capability mong muốn'
+    'Selenium chỉ chạy được một trình duyệt trên một máy, không thể phân tán test ra nhiều máy hoặc nhiều trình duyệt khác nhau',
+    'Phải viết lại toàn bộ test bằng Playwright mới chạy song song được, vì Selenium Grid không hỗ trợ chạy trên nhiều máy',
+    'Selenium Grid chỉ dùng để chụp screenshot và ghi log, hoàn toàn không liên quan đến việc chạy test phân tán trên nhiều máy',
+    'Dùng Selenium Grid: hub điều phối, các node (mỗi máy/trình duyệt) thực thi; test dùng {{RemoteWebDriver}} tới hub kèm capability'
   ],
   answer: 3,
   explain: `**Tóm tắt:** Selenium Grid phân tán việc chạy test: hub (trung tâm) nhận yêu cầu, node (các máy có trình duyệt) thực thi; client dùng {{RemoteWebDriver}} chỉ tới URL hub và khai báo browser/OS qua capabilities.
@@ -1517,10 +1579,10 @@ WebElement el = wait.until(d -> d.findElement(By.id("save")));
   topic: 'autotest', level: 'senior',
   q: 'Bạn có nhiều page object (Đăng nhập, Trang chủ, Hóa đơn) cùng chứa phần tử header (menu, logo, nút Đăng xuất). Thiết kế Page Object hợp lý là gì?',
   options: [
-    'Copy-paste code header vào mỗi page object để mỗi class tự-contained',
+    'Copy-paste code header vào mỗi page object để mỗi class tự-contained và không cần liên kết giữa các class',
     'Tạo một class BasePage chứa các phần tử/thao tác chung của header, các page object kế thừa BasePage',
-    'Gọi thao tác header trực tiếp trong test class mà không qua page object',
-    'Tạo một page object siêu lớn chứa toàn bộ trang web, dùng cho mọi test'
+    'Gọi thao tác header trực tiếp trong test class mà không qua page object, khiến test phụ thuộc chi tiết locator',
+    'Tạo một page object siêu lớn chứa toàn bộ trang web và mọi hành vi, dùng chung cho mọi test'
   ],
   answer: 1,
   explain: `**Đáp án đúng: BasePage chứa thành phần chung, các page object kế thừa.** Giúp tái sử dụng code header, khi header đổi chỉ sửa một chỗ.
@@ -1559,10 +1621,10 @@ public class InvoicePage extends BasePage {
   topic: 'autotest', level: 'senior',
   q: 'Bạn cần gọi API upload file (multipart/form-data) bằng RestAssured. Cách gửi file dưới đây là đúng?',
   options: [
-    'given().body(new File("report.pdf")).when().post("/upload")',
-    'RestAssured không hỗ trợ upload file, phải dùng Apache HttpClient',
-    'given().multiPart("file", "report.pdf", new File("report.pdf")).when().post("/upload")',
-    'given().param("file", "report.pdf").when().post("/upload")'
+    'given().body(new File("report.pdf")).when().post("/upload") — body nhận byte/File nhưng không kèm tên trường form',
+    'RestAssured không hỗ trợ upload file, phải dùng Apache HttpClient thủ công cho mọi request và mất DSL',
+    'given().multiPart("file", "report.pdf", new File("report.pdf")).when().post("/upload") — đúng, gửi multipart kèm tên trường',
+    'given().param("file", "report.pdf").when().post("/upload") — param chỉ gửi giá trị văn bản, không kèm nội dung file'
   ],
   answer: 2,
   explain: `**Đáp án đúng: dùng multiPart()** để gửi file dưới dạng multipart/form-data, đúng với cách trình duyệt và server form thường nhận file.
@@ -1665,19 +1727,19 @@ strategy:
     'Máy chạy test có RAM dư'
   ],
   answer: [0, 2],
-  explain: `**Đáp án đúng: test phụ thuộc thứ tự do shared state** (trạng thái dùng chung) — dữ liệu còn dư từ test A hoặc tài nguyên cố định bị giữ, làm test B fail.
+  explain: `**Đáp án đúng: test phụ thuộc thứ tự do shared state** (trạng thái dùng chung) — dữ liệu còn dư từ test 1 hoặc tài nguyên cố định bị giữ, làm test 2 fail.
 
 **Giải thích từng bước:**
-- **Shared state là gì:** nhiều test chia sẻ cùng một nguồn (cơ sở dữ liệu, biến static, file, port…). Test A ghi vào DB, test B đọc DB mong đợi trống → test B fail do dữ liệu dư của A.
+- **Shared state là gì:** nhiều test chia sẻ cùng một nguồn (cơ sở dữ liệu, biến static, file, port…). Test 1 ghi vào DB, test 2 đọc DB mong đợi trống → test 2 fail do dữ liệu dư của test 1.
 - **Tài nguyên cố định:** hai test cùng bind cổng 8080 hoặc ghi file output cùng tên; cái chạy sau sẽ lỗi (port đã dùng, file bị ghi đè).
-- **Vì sao chỉ fail khi chạy A trước B:** khi chạy riêng, mỗi test ban đầu khởi tạo môi trường sạch; khi chạy loạt, trạng thái từ test trước "rò rỉ" sang test sau.
-- **Lỗi hay gặp:** sửa bằng cách ép thứ tự chạy (bắt buộc A trước B) — chỉ che giấu vấn đề, không khắc phục gốc; khi chạy song song thì lỗi bùng nổ bất ngờ.
+- **Vì sao chỉ fail khi chạy test 1 trước test 2:** khi chạy riêng, mỗi test ban đầu khởi tạo môi trường sạch; khi chạy loạt, trạng thái từ test trước "rò rỉ" sang test sau.
+- **Lỗi hay gặp:** sửa bằng cách ép thứ tự chạy (bắt buộc test 1 trước test 2) — chỉ che giấu vấn đề, không khắc phục gốc; khi chạy song song thì lỗi bùng nổ bất ngờ.
 
 > Senior tip: Mỗi test phải tự tạo và dọn dẹp dữ liệu của mình (rollback transaction, DB riêng, file tạm có tên duy nhất), không giả định thứ tự chạy. CI chạy song song càng dễ trùng loại lỗi này, nên kiểm tra độc lập ngay từ đầu.
 
 ### Vì sao các phương án còn lại sai
 - **Test chạy chậm hơn**: không phải nguyên nhân làm fail logic; chậm vẫn có thể pass.
-- **Máy có RAM dư**: tài nguyên dư không gây fail test; thiếu RAM mới gây vấn đề (và không liên quan thứ tự chạy A trước B).`
+- **Máy có RAM dư**: tài nguyên dư không gây fail test; thiếu RAM mới gây vấn đề (và không liên quan thứ tự chạy test 1 trước test 2).`
 },
 {
   id: 'qz-autotest-068',
@@ -1718,10 +1780,10 @@ void testPayByCard() { ... }
   topic: 'autotest', level: 'mid',
   q: 'Bạn chạy test Selenium trên CI (không có màn hình) bằng chế độ headless. Phát biểu nào đúng về Chrome headless mới (--headless=new)?',
   options: [
-    'Headless không cần ChromeDriver vì không mở cửa sổ',
-    'Test headless luôn nhanh hơn headful (có màn hình) và không bao giờ flaky',
+    'Headless không cần ChromeDriver vì không mở cửa sổ, chỉ cần trình duyệt cài sẵn trên máy CI',
+    'Test headless luôn nhanh hơn headful (có màn hình) và không bao giờ flaky, kể cả trên máy CI chậm',
     'Headless mới chạy giống trình duyệt thực tế hơn headless cũ, hỗ trợ nhiều tính năng web hơn',
-    'Headless mới không thể chụp screenshot'
+    'Headless mới không thể chụp screenshot, nên phải chạy headful khi cần kiểm tra hình ảnh'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Chrome headless mới (--headless=new) chạy gần như trình duyệt thật**, hỗ trợ nhiều tính năng web hơn headless cũ.
@@ -1750,9 +1812,9 @@ WebDriver driver = new ChromeDriver(opts);
   topic: 'autotest', level: 'mid',
   q: 'Trong Selenium, test mở một tab mới sau khi nhấn "Xem chi tiết". Cách chuyển điều khiển của driver sang tab mới là gì?',
   options: [
-    'driver.close() rồi mở tab mới bằng driver.get("url")',
-    'Selenium tự chuyển sang tab mới khi tab đó mở, không cần code thêm',
-    'Dùng driver.switchTo().defaultContent() để vào tab mới',
+    'driver.close() rồi mở tab mới bằng driver.get("url"), không chuyển điều khiển sang tab đã mở',
+    'Selenium tự chuyển sang tab mới khi tab đó mở, không cần code thêm, kể cả khi có nhiều tab cùng lúc',
+    'Dùng driver.switchTo().defaultContent() để vào tab mới, thay vì switchTo().window(handle)',
     'driver.switchTo().window(windowHandle) với windowHandle của tab mới, lấy được từ driver.getWindowHandles()'
   ],
   answer: 3,
@@ -1787,10 +1849,10 @@ for (String handle : driver.getWindowHandles()) {
   topic: 'autotest', level: 'mid',
   q: 'Bạn muốn test E2E Playwright for Java tự động fail nếu trang phát sinh lỗi JavaScript (uncaught exception). Cách làm đúng là gì?',
   options: [
-    'Bật {{page.setDefaultTimeout(30000)}} để chờ lỗi xuất hiện',
+    'Bật {{page.setDefaultTimeout(30000)}} để chờ lỗi JavaScript xuất hiện và tự thử lại cho đến khi thấy',
     '{{page.onPageError(err -> errors.add(err))}} để thu thập lỗi, rồi {{assertTrue(errors.isEmpty())}} sau khi thao tác',
-    '{{page.onConsoleMessage}} không tồn tại nên không thể bắt lỗi JS',
-    'Dùng {{page.waitForTimeout(1000)}} rồi kiểm tra {{page.title()}}'
+    '{{page.onConsoleMessage}} không tồn tại nên không thể bắt lỗi JS, chỉ có {{page.onPageError}}',
+    'Dùng {{page.waitForTimeout(1000)}} rồi kiểm tra {{page.title()}}, giả định trang đã ổn định sau 1 giây'
   ],
   answer: 1,
   explain: `**Tóm tắt:** Playwright phát sự kiện {{pageerror}} khi trang ném ra một JS exception không bắt (uncaught). Bạn đăng ký listener TRƯỚC khi điều hướng, gom lỗi vào một list, rồi assert list rỗng ở cuối test.
