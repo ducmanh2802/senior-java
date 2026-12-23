@@ -4891,5 +4891,1295 @@ class EventSourcedAccount {
     related: ['architecture-001', 'design-016', 'core-001'],
     tags: ['event-sourcing', 'event-store', 'replay', 'snapshot', 'aggregate'],
   },
+  {
+    id: 'lesson-architecture-017',
+    track: 'architecture',
+    order: 17,
+    title: 'Hexagonal architecture: thanh toán idempotent qua hai cổng xuất và adapter giả',
+    level: 'senior',
+    minutes: 35,
+    goals: [
+      'Nêu được domain định nghĩa port xuất, adapter implement port, domain không biết CSDL hay gateway',
+      'Viết PaymentProcessor không phụ thuộc CSDL, kiểm thử bằng adapter trong bộ nhớ không khởi DB',
+      'Hiểu khóa idempotency ngăn trừ tiền hai lần khi client retry giao dịch',
+    ],
+    body: `**Tóm tắt:** Hexagonal architecture (cổng và bộ chuyển đổi) đặt lõi nghiệp vụ ở chính giữa. Trong xử lý thanh toán, domain định nghĩa các cổng xuất (outbound port) mà nó cần: {{PaymentRepository}} để lưu/truy vấn thanh toán và {{NotificationPort}} để gửi thông báo. Các adapter bên ngoài (repository CSDL, gateway thanh toán thật, gửi thông báo) phải implement port đó. Domain không biết PostgreSQL hay gateway tồn tại, nên kiểm thử nghiệp vụ chỉ cần adapter giả trong bộ nhớ, không khởi CSDL và không gọi gateway thật. Khóa idempotency (mã duy nhất của mỗi yêu cầu) ngăn trừ tiền hai lần khi client gửi lại cùng một yêu cầu sau khi mạng gián đoạn.
+
+### Vấn đề khi service thanh toán dính chặt vào CSDL và gateway
+Code thường gặp: service mở kết nối JDBC, gọi trực tiếp API gateway, ghi đè số dư trong cùng method. Nếu client retry do timeout, gateway đã trừ tiền nhưng response bị mất, client gửi lại → service trừ tiếp một lần → khách hàng bị trừ hai lần. Kiểm thử một quy tắc thanh toán phải khởi PostgreSQL, chờ gateway, dọn bảng sau mỗi test → chậm, dễ flaky.
+
+Hexagonal giải quyết bằng nguyên tắc: **domain không phụ thuộc vào gì ngoài chính nó**; adapter phụ thuộc vào domain, không ngược lại.
+
+### Ba thành phần cốt lõi
+| Thành phần | Vai trò | Phụ thuộc vào |
+|---|---|---|
+| Domain | Payment, PaymentProcessor, quy tắc thanh toán | Không phụ thuộc adapter |
+| Port | Interface do domain định nghĩa: PaymentRepository, NotificationPort | Không phụ thuộc ai |
+| Adapter | Repository CSDL, gateway thanh toán, notification | Implement port của domain |
+
+**Cổng xuất (outbound port):** interface domain cần để đối diện thế giới bên ngoài. Domain gọi port; adapter phải implement. Ví dụ {{PaymentRepository.save/findByIdempotencyKey}} và {{NotificationPort.notify}}.
+
+### Domain: thuần Java, không Spring, không JDBC
+Domain chỉ chứa class thuần Java và interface port:
+
+~~~java
+class Payment {
+    final String id;
+    final String idempotencyKey;
+    final String accountId;
+    final long amount;
+    final String status;
+    Payment(String id, String idempotencyKey, String accountId, long amount, String status) {
+        this.id = id; this.idempotencyKey = idempotencyKey; this.accountId = accountId; this.amount = amount; this.status = status;
+    }
+}
+
+interface PaymentRepository {
+    boolean save(Payment payment);
+    Payment findByIdempotencyKey(String key);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class PaymentProcessor {
+    private final PaymentRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    PaymentProcessor(PaymentRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String processPayment(String idempotencyKey, String accountId, long amount) {
+        if (accountId == null || accountId.isBlank()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (amount <= 0) throw new IllegalArgumentException("số tiền phải lớn hơn 0");
+        Payment existing = repo.findByIdempotencyKey(idempotencyKey);
+        if (existing != null) return existing.id;
+        String id = "TXN-" + (++counter);
+        Payment payment = new Payment(id, idempotencyKey, accountId, amount, "COMPLETED");
+        if (!repo.save(payment)) throw new IllegalStateException("lưu thanh toán thất bại");
+        noti.notify(accountId, "Thanh toán " + id + " số tiền " + amount + " đã hoàn tất");
+        return id;
+    }
+}
+~~~
+
+PaymentProcessor không import java.sql, không import Spring, không biết gateway tồn tại. Quy tắc nghiệp vụ (không được để trống tài khoản, số tiền phải lớn hơn 0, cùng khóa idempotency không được trừ hai lần) nằm hoàn toàn trong domain.
+
+### Adapter giả: kiểm tra domain không cần CSDL
+Viết adapter trong bộ nhớ (in-memory) implement hai port xuất:
+
+~~~java
+class InMemoryPaymentRepository implements PaymentRepository {
+    private final Map<String, Payment> byKey = new HashMap<>();
+    private final Map<String, Payment> byId = new HashMap<>();
+    public boolean save(Payment payment) { byKey.put(payment.idempotencyKey, payment); byId.put(payment.id, payment); return true; }
+    public Payment findByIdempotencyKey(String key) { return byKey.get(key); }
+}
+
+class FakeNotificationPort implements NotificationPort {
+    final List<String> sent = new ArrayList<>();
+    public void notify(String accountId, String message) { sent.add(message); }
+}
+~~~
+
+Test thanh toán:
+1. Gọi processPayment("key-1", "A", 100) → nhận mã TXN-, repo.findByIdempotencyKey("key-1") trả về thanh toán status COMPLETED, noti.sent có một thông báo chứa mã giao dịch.
+2. Gọi lại processPayment("key-1", "A", 100) cùng khóa → trả về cùng mã TXN-, số tiền không bị trừ hai lần, không gửi thêm thông báo.
+3. Gọi processPayment("key-2", "A", 50) khóa khác → giao dịch mới, mã khác, số dư A bị trừ tổng 150.
+4. Gọi processPayment("key-3", "", 100) tài khoản trống → ném IllegalArgumentException, không có thanh toán mới, không có thông báo mới.
+
+Mọi thứ chạy trong bộ nhớ, không khởi PostgreSQL, không gọi gateway thật, chạy trong vài mili-giây.
+
+### Inbound adapter và khóa idempotency
+Controller (adapter nhập) nhận PaymentRequest (DTO), dịch sang processPayment(idempotencyKey, accountId, amount), rồi đóng gói thành PaymentResponse trả về HTTP. Khóa idempotency do client tạo (ví dụ UUID) và gửi trong header. Nếu mạng gián đoạn sau khi gateway đã trừ, client gửi lại cùng khóa → domain tìm thấy thanh toán đã lưu, trả về mã cũ, không trừ tiếp. Đây là cách hệ thống thanh toán thật đảm bảo an toàn khi retry.
+
+~~~flow
+title: Hexagonal thanh toán: client qua controller, domain dùng port xuất
+dir: TB
+client[Client / REST] -> controller[PaymentController]
+controller -> usecase[PaymentProcessor]
+usecase -> repo[PaymentRepository]
+repo -> inmemory[InMemoryPaymentRepository]
+usecase -> noti[NotificationPort]
+noti -> fake[FakeNotificationPort]
+~~~
+
+Controller nhận JSON từ HTTP, tạo PaymentRequest, gọi PaymentProcessor, nhận mã giao dịch trả về, đóng gói thành PaymentResponse trả về HTTP. Nếu cần thêm message consumer (ví dụ Kafka consumer nhận thông báo thanh toán), consumer cũng là một inbound adapter mới gọi cùng PaymentProcessor — domain không đổi.
+
+### Tại sao tách như vậy
+- **DIP:** PaymentProcessor phụ thuộc interface PaymentRepository/NotificationPort, không phụ thuộc class cụ thể.
+- **OCP:** thêm adapter mới (gateway Stripe, repository MongoDB, Kafka consumer) bằng class mới implement port, không sửa domain.
+- **Kiểm thử riêng lẻ:** domain test bằng in-memory adapter; adapter test riêng (ví dụ controller serialize JSON đúng).
+- **Idempotency:** cùng khóa idempotency trả về kết quả đã lưu, ngăn trừ tiền hai lần khi retry.
+
+### Ví dụ doanh nghiệp
+Một hệ thống ví điện tử xử lý 150.000 giao dịch/ngày. Ban đầu team viết PaymentProcessor gọi gateway và JDBC trực tiếp; sau sự cố mạng, client retry gây trừ trùng 0.3% giao dịch, mỗi lần phát hiện phải hoàn tiền thủ công tốn 30 phút. Sau khi refactor hexagonal: thêm khóa idempotency, retry cùng khóa trả về giao dịch cũ, tỷ lệ trừ trùng giảm xuống 0. Kiểm thử domain bằng InMemoryPaymentRepository chạy 30 test trong 200 ms thay vì 8 giây khi khởi CSDL. Khi công ty đổi gateway từ Stripe sang VNPAY, team chỉ viết StripeGatewayAdapter và VNPayAdapter implement PaymentRepository, không chạm vào PaymentProcessor.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Hexagonal khác layered architecture (trở lớp controller-service-repository) ở điểm nào?". Trả lời senior: layered vẫn có service phụ thuộc vào repository class (chỉ đơn phương xuống dưới); hexagonal đảo ngược: domain định nghĩa port, adapter phải tuân theo port của domain — domain không biết adapter tồn tại. Khi được hỏi "sao tốn công viết interface cho một triển khai duy nhất", câu trả lời là chính việc đó cho phép kiểm thử domain bằng adapter giả và thay đổi công nghệ ngoài mà không đụng domain. Còn khóa idempotency thì bắt buộc ở hệ thống thanh toán: mỗi yêu cầu mang mã duy nhất, cùng mã xử lý một lần, tránh trừ tiền trùng khi retry hoặc mạng gián đoạn.
+
+> Senior tip: Tôi chỉ đánh giá port là xứng đáng khi có ít nhất hai adapter có thể implement nó (ví dụ repository thật và in-memory test, hoặc hai gateway thanh toán khác nhau). Nếu chỉ có một adapter, port vẫn có ích về kiểm thử nhưng hãy cân nhắc kích thước team. Với module nhỏ, một class service thuần Java đã đủ; hexagonal nhất thiết khi quy tắc nghiệp vụ phức tạp và cần kiểm thử độc lập với CSDL. Idempotency key phải do client sinh và gửi trong header, không được sinh ở server, vì server không biết client đã retry hay chưa.`,
+    exercises: [
+      {
+        title: 'PaymentProcessor xử lý thanh toán idempotent qua hai port xuất',
+        prompt: `Hoàn thiện class {{PaymentProcessor}}. Nó nhận {{PaymentRepository}} (lưu và truy thanh toán theo khóa idempotency) và {{NotificationPort}} (gửi thông báo) qua constructor, rồi implement {{processPayment(String idempotencyKey, String accountId, long amount)}}:
+
+- Nếu idempotencyKey đã được xử lý trước, trả về mã giao dịch đã lưu (không trừ tiền hai lần).
+- Nếu tài khoản null hoặc chuỗi trống, ném {{IllegalArgumentException}}.
+- Nếu số tiền <= 0, ném {{IllegalArgumentException}}.
+- Nếu hợp lệ: tạo mã giao dịch TXN-<số> với số tăng từ 1, gán status COMPLETED, lưu qua {{repo.save}}, gửi thông báo qua {{noti.notify}}, rồi trả về mã giao dịch.
+- Không sửa interface {{PaymentRepository}} hoặc {{NotificationPort}}.`,
+        starter: `class Payment {
+    final String id;
+    final String idempotencyKey;
+    final String accountId;
+    final long amount;
+    final String status;
+    Payment(String id, String idempotencyKey, String accountId, long amount, String status) {
+        this.id = id; this.idempotencyKey = idempotencyKey; this.accountId = accountId; this.amount = amount; this.status = status;
+    }
+}
+
+interface PaymentRepository {
+    boolean save(Payment payment);
+    Payment findByIdempotencyKey(String key);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class PaymentProcessor {
+    private final PaymentRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    PaymentProcessor(PaymentRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String processPayment(String idempotencyKey, String accountId, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static class InMemoryPaymentRepository implements PaymentRepository {
+        private final Map<String, Payment> byKey = new HashMap<>();
+        private final Map<String, Payment> byId = new HashMap<>();
+        public boolean save(Payment payment) { byKey.put(payment.idempotencyKey, payment); byId.put(payment.id, payment); return true; }
+        public Payment findByIdempotencyKey(String key) { return byKey.get(key); }
+    }
+    static class FakeNotificationPort implements NotificationPort {
+        final List<String> sent = new ArrayList<>();
+        public void notify(String accountId, String message) { sent.add(message); }
+    }
+    public static void main(String[] args) {
+        InMemoryPaymentRepository repo = new InMemoryPaymentRepository();
+        FakeNotificationPort noti = new FakeNotificationPort();
+        PaymentProcessor svc = new PaymentProcessor(repo, noti);
+
+        String id1 = svc.processPayment("key-1", "A", 100);
+        check("giao dau tien", id1 != null && id1.startsWith("TXN-") && repo.findByIdempotencyKey("key-1") != null && "COMPLETED".equals(repo.findByIdempotencyKey("key-1").status) && noti.sent.size() == 1);
+
+        String id2 = svc.processPayment("key-1", "A", 100);
+        check("idempotent tra cung ma", id1.equals(id2));
+        check("khong tru hai lan", repo.findByIdempotencyKey("key-1").amount == 100);
+        check("khong gui thong bao them", noti.sent.size() == 1);
+
+        String id3 = svc.processPayment("key-2", "A", 50);
+        check("key khac giao tiep", !id1.equals(id3) && repo.findByIdempotencyKey("key-2") != null);
+        check("gui thong bao cho key moi", noti.sent.size() == 2);
+
+        boolean threw = false;
+        try { svc.processPayment("key-3", "", 100); } catch (IllegalArgumentException e) { threw = true; }
+        check("tai khoan trong bi tu choi", threw);
+        check("van hai thong bao", noti.sent.size() == 2);
+
+        threw = false;
+        try { svc.processPayment("key-4", "B", 0); } catch (IllegalArgumentException e) { threw = true; }
+        check("so tien khong duong bi tu choi", threw);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+        reference: `class Payment {
+    final String id;
+    final String idempotencyKey;
+    final String accountId;
+    final long amount;
+    final String status;
+    Payment(String id, String idempotencyKey, String accountId, long amount, String status) {
+        this.id = id; this.idempotencyKey = idempotencyKey; this.accountId = accountId; this.amount = amount; this.status = status;
+    }
+}
+
+interface PaymentRepository {
+    boolean save(Payment payment);
+    Payment findByIdempotencyKey(String key);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class PaymentProcessor {
+    private final PaymentRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    PaymentProcessor(PaymentRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String processPayment(String idempotencyKey, String accountId, long amount) {
+        if (accountId == null || accountId.isBlank()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (amount <= 0) throw new IllegalArgumentException("số tiền phải lớn hơn 0");
+        Payment existing = repo.findByIdempotencyKey(idempotencyKey);
+        if (existing != null) return existing.id;
+        String id = "TXN-" + (++counter);
+        Payment payment = new Payment(id, idempotencyKey, accountId, amount, "COMPLETED");
+        if (!repo.save(payment)) throw new IllegalStateException("lưu thanh toán thất bại");
+        noti.notify(accountId, "Thanh toán " + id + " số tiền " + amount + " đã hoàn tất");
+        return id;
+    }
+}`,
+        hints: [
+          'Trong {{processPayment}}, kiểm tra tài khoản và số tiền trước, mới tìm khóa idempotency; nếu đã có thì trả về mã cũ, không trừ lại.',
+          'Mã giao dịch TXN-<số> với bộ đếm tăng từ 1; mỗi giao dịch nhận mã khác nhau.',
+          'Không sửa interface {{PaymentRepository}} hoặc {{NotificationPort}}; chỉ hoàn thiện thân method {{processPayment}}.',
+        ],
+        explain: `Bài tập kiểm tra cách tách domain khỏi adapter trong hexagonal architecture: {{PaymentProcessor}} chỉ biết hai interface {{PaymentRepository}} và {{NotificationPort}}, không biết CSDL hay gateway. Test gắn {{InMemoryPaymentRepository}} và {{FakeNotificationPort}} vào hai port đó, chạy hoàn toàn trong bộ nhớ. Lỗi hay gặp: kiểm tra idempotency trước khi validate input (lưu dữ liệu lỗi), hoặc quên kiểm tra khóa idempotency khiến retry trừ tiền hai lần. Domain tự tạo mã giao dịch bằng bộ đếm, không cần database sinh ID.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Trong Hexagonal architecture, thành phần nào BẮT BUỘC phải implement port do domain định nghĩa?',
+        options: [
+          'Domain entity',
+          'Adapter',
+          'CSDL',
+          'Spring Boot',
+        ],
+        answer: 1,
+        explain: 'Adapter (controller, consumer, repository) implement port của domain; domain không biết adapter tồn tại.',
+      },
+      {
+        q: 'Tại sao kiểm thử domain trong Hexagonal không cần khởi CSDL hay gọi gateway thật?',
+        options: [
+          'Vì domain dùng SQL trực tiếp',
+          'Vì domain gọi port xuất, và test cung cấp adapter giả trong bộ nhớ',
+          'Vì Spring tự khởi CSDL trong test',
+          'Vì domain không lưu dữ liệu',
+        ],
+        answer: 1,
+        explain: 'Domain chỉ phụ thuộc interface port; test gắn InMemoryPaymentRepository vào port, chạy hoàn toàn trong bộ nhớ.',
+      },
+      {
+        q: 'Khóa idempotency trong hệ thống thanh toán dùng để làm gì?',
+        options: [
+          'Mã hóa thông tin thẻ crédito',
+          'Ngăn trừ tiền hai lần khi client retry cùng một yêu cầu',
+          'Tăng tốc độ gọi gateway',
+          'Giảm số lượng giao dịch trong CSDL',
+        ],
+        answer: 1,
+        explain: 'Cùng khóa idempotency xử lý một lần, trả về kết quả đã lưu; khác khóa là giao dịch mới.',
+      },
+    ],
+    related: ['architecture-001', 'design-016', 'core-001'],
+    tags: ['hexagonal-architecture', 'idempotency', 'payment', 'adapter', 'dependency-inversion'],
+  },
+  {
+    id: 'lesson-architecture-018',
+    track: 'architecture',
+    order: 18,
+    title: 'Event sourcing nhiều tài khoản: chuỗi sự kiện toàn cục, phục hồi theo thời điểm, kiểm soát phiên bản',
+    level: 'senior',
+    minutes: 40,
+    goals: [
+      'Nêu được sự kiện là nguồn sự thật bất biến, mỗi sự kiện có số thứ tự toàn cục (global sequence)',
+      'Dựng lại số dư nhiều tài khoản bằng replay, phục hồi trạng thái vào một thời điểm (point-in-time)',
+      'Áp dụng kiểm soát phiên bản lạc quan: ghi sự kiện chỉ khi version khớp, ngăn hai request cùng lúc ghi đè nhau',
+    ],
+    body: `**Tóm tắt:** Event sourcing mở rộng từ một tài khoản sang nhiều tài khoản. Mỗi sự kiện lưu vào event store kèm số thứ tự toàn cục (global sequence) tăng dần, không bao giờ sửa hoặc xóa. Số dư tài khoản là dữ liệu phái sinh, tính bằng replay tất cả sự kiện của tài khoản đó, hoặc bắt đầu từ snapshot gần nhất rồi replay sự kiện mới hơn. Có thể phục hồi số dư vào một thời điểm trong quá khứ bằng dừng replay ở sự kiện trước thời điểm đó. Để ngăn hai request cùng lúc cập nhật cùng một tài khoản, mỗi tài khoản giữ version; ghi sự kiện chỉ được khi version của yêu cầu khớp version hiện tại (optimistic concurrency), không ném thì từ chối.
+
+### Vấn đề khi lưu chỉ số dư (CRUD) thay vì sự kiện
+Một ví điện tử chỉ lưu cột balance trong CSDL. Hai giao dịch cùng lúc: A nạp 100 và B rút 70 từ cùng tài khoản. Hai request đọc balance = 500, mỗi request tính toán riêng, ghi lại 600 và 430 → một giao dịch bị mất, số dú sai, khó khôi phục vì không có lịch sử. Không biết tài khoản có bao nhiêu vào lúc 14:00 hôm qua, không biết ai thay đổi lần cuối.
+
+Event sourcing giải quyết: mỗi thay đổi là một sự kiện bất biến (DEPOSIT, WITHDRAWAL), lưu theo thứ tự, có global sequence. Số dú luôn tính lại từ sự kiện, không bao giờ bị mất.
+
+### Các thành phần
+| Thành phần | Vai trò |
+|---|---|
+| AccountEvent | Một sự kiện: globalSeq, accountId, type, amount, version |
+| EventStore | Lưu danh sách sự kiện, gán globalSeq, kiểm soát version, tính số dú |
+| Snapshot | Bản tắt số dú mỗi N sự kiện của một tài khoản, dùng để replay nhanh hơn |
+
+### Mã sự kiện và cửa hàng sự kiện
+Mỗi sự kiện mang số thứ tự toàn cục và version của tài khoản:
+
+~~~java
+class AccountEvent {
+    final int globalSeq;
+    final String accountId;
+    final String type;
+    final long amount;
+    final int version;
+    AccountEvent(int globalSeq, String accountId, String type, long amount, int version) {
+        this.globalSeq = globalSeq; this.accountId = accountId; this.type = type; this.amount = amount; this.version = version;
+    }
+}
+
+class EventStore {
+    private final int snapshotEvery;
+    private final List<AccountEvent> events = new ArrayList<>();
+    private final Map<String, Integer> version = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+    private int nextGlobalSeq = 1;
+
+    EventStore(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount, int expectedVersion) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loại sự kiện không hợp lệ");
+        int cur = version.getOrDefault(accountId, 0);
+        if (expectedVersion >= 0 && expectedVersion != cur) throw new IllegalStateException("xung đột phiên bản, tài khoản đã được cập nhật bởi request khác");
+        int seq = nextGlobalSeq++;
+        events.add(new AccountEvent(seq, accountId, type, amount, cur + 1));
+        version.put(accountId, cur + 1);
+        int cnt = 0;
+        for (AccountEvent e : events) if (e.accountId.equals(accountId)) cnt++;
+        if (snapshotEvery > 0 && cnt % snapshotEvery == 0) {
+            snapshots.put(accountId, new Snapshot(accountId, seq, balance(accountId)));
+        }
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.globalSeq;
+        for (AccountEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.globalSeq <= from) continue;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+
+    long balanceAsOf(String accountId, int upToGlobalSeq) {
+        long bal = 0;
+        for (AccountEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.globalSeq > upToGlobalSeq) break;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int globalSeq;
+    final long balance;
+    Snapshot(String accountId, int globalSeq, long balance) {
+        this.accountId = accountId; this.globalSeq = globalSeq; this.balance = balance;
+    }
+}
+~~~
+
+EventStore lưu sự kiện theo thứ tự toàn cục. {{record}} kiểm tra version: nếu expectedVersion khác version hiện tại của tài khoản → ném IllegalStateException, ngăn ghi đè. Nếu hợp lệ: gán globalSeq mới, thêm sự kiện, tăng version. Mỗi {{snapshotEvery}} sự kiện của tài khoản lưu một {{Snapshot}}. {{balance}} replay từ snapshot (mặc định 0) cộng các sự kiện mới hơn. {{balanceAsOf(accountId, upToGlobalSeq)}} chỉ cộng sự kiện có globalSeq <= upToGlobalSeq, cho phép xem số dú vào bất kỳ thời điểm nào trong quá khứ.
+
+### Ví dụ dòng thời gian sự kiện
+Hai giao dịch đối với tài khoản A:
+- globalSeq 1: DEPOSIT A 100, version A = 1
+- globalSeq 2: DEPOSIT B 200, version B = 1
+- globalSeq 3: WITHDRAWAL A 30, version A = 2
+
+Số dú A = 100 − 30 = 70, số dú B = 200. Sự kiện của A không trộn với B. Nếu muốn xem số dú A sau globalSeq 1 (trước khi rút), gọi balanceAsOf("A", 1) → 100.
+
+~~~flow
+title: Event sourcing: ghi sự kiện, cập nhật version, lưu snapshot
+dir: TB
+client[Client] -> store[EventStore]
+store -> events[Danh sách sự kiện]
+store -> ver[Version tài khoản]
+store -> snap[Snapshot]
+~~~
+
+### Kiểm soát phiên bản lạc quan (optimistic concurrency)
+Hai request cùng cập nhật tài khoản A:
+- Request 1 đọc version A = 1, gửi record(..., expectedVersion = 1) → ghi thành công, version A = 2.
+- Request 2 đọc version A = 1 (cũ), gửi record(..., expectedVersion = 1) → version hiện tại đã là 2 ≠ 1 → ném IllegalStateException, request 2 phải đọc lại số dú mới và thử lại.
+
+Đây là cách ngăn mất dữ liệu khi nhiều client cùng sửa một tài khoản, không cần khóa CSDL nặng nề.
+
+### Ví dụ doanh nghiệp
+Một hệ thống ví điện tử xử lý 200.000 giao dịch/ngày. Ban đầu chỉ lưu cột balance, hai giao dịch đồng thời gây mất một giao dịch, hỗ trợ phải hoàn tay tốn 45 phút mỗi trường hợp. Sau khi chuyển event sourcing: mỗi giao dịch là sự kiện có globalSeq, số dú tính bằng replay, kiểm soát version ngăn ghi đè. Tỷ lệ mất giao dịch giảm xuống 0. Khi cần điều tra sự cố, admin gọi balanceAsOf(tài khoản, globalSeq trước sự cố) để xem chính xác số dú vào thời điểm đó, không cần phụ thuộc bản sao CSDL. Snapshot mỗi 5 sự kiện giúp rebuild số dú nhanh, không phải replay hàng nghìn sự kiện từ đầu.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Event sourcing khác CRUD truyền thống ở điểm nào?". Trả lời senior: CRUD lưu trạng thái hiện tại, cập nhật chéo ghi đè, mất lịch sử; event sourcing lưu sự kiện bất biến, trạng thái tính bằng replay, có đầy đủ lịch sử và khôi phục thời điểm. Khi được hỏi "snapshot mỗi N sự kiện trade-off gì", trả lời: snapshot làm rebuild nhanh hơn nhưng phải lưu thêm dữ liệu và đảm bảo snapshot và sự kiện nhất quán. Về optimistic concurrency: version tăng mỗi sự kiện, ghi chỉ khi version khớp, ngăn hai request cùng lúc thay đổi cùng tổng hợp.
+
+> Senior tip: Event sourcing phù hợp với miền có lịch sử quan trọng (thanh toán, kho hàng, điểm thưởng), không phải mọi module. Global sequence đơn tăng dần dễ bị điểm nóng khi ghi nhiều; trên hệ thống lớn thường dùng partition theo tài khoản hoặc event-store chuyên dụng (ví dụ Kafka, EventStoreDB). Snapshot nên lưu song song với sự kiện và luôn có thể rebuild lại từ sự kiện nếu snapshot hỏng.`,
+    exercises: [
+      {
+        title: 'EventStore rebuild số dư nhiều tài khoản, phục hồi theo thời điểm, kiểm soát phiên bản',
+        prompt: `Hoàn thiện class {{EventStore}}. Nó nhận {{snapshotEvery}} qua constructor, rồi implement:
+
+- {{record(String accountId, String type, long amount, int expectedVersion)}}: nếu expectedVersion >= 0 và khác version hiện tại của tài khoản, ném {{IllegalStateException}}. Nếu hợp lệ: gán globalSeq mới, thêm sự kiện, tăng version tài khoản, lưu snapshot mỗi {{snapshotEvery}} sự kiện của tài khoản đó.
+- {{balance(String accountId)}}: replay tất cả sự kiện của tài khoản (hoặc từ snapshot) trả về số dú.
+- {{balanceAsOf(String accountId, int upToGlobalSeq)}}: chỉ cộng sự kiện có globalSeq <= upToGlobalSeq, trả về số dú tại thời điểm đó.
+- Không sửa class {{AccountEvent}}.`,
+        starter: `class AccountEvent {
+    final int globalSeq;
+    final String accountId;
+    final String type;
+    final long amount;
+    final int version;
+    AccountEvent(int globalSeq, String accountId, String type, long amount, int version) {
+        this.globalSeq = globalSeq; this.accountId = accountId; this.type = type; this.amount = amount; this.version = version;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int globalSeq;
+    final long balance;
+    Snapshot(String accountId, int globalSeq, long balance) {
+        this.accountId = accountId; this.globalSeq = globalSeq; this.balance = balance;
+    }
+}
+
+class EventStore {
+    private final int snapshotEvery;
+    private final List<AccountEvent> events = new ArrayList<>();
+    private final Map<String, Integer> version = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+    private int nextGlobalSeq = 1;
+
+    EventStore(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount, int expectedVersion) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String accountId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balanceAsOf(String accountId, int upToGlobalSeq) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        EventStore store = new EventStore(3);
+
+        store.record("A", "DEPOSIT", 100, -1);
+        check("A nap 100", store.balance("A") == 100);
+
+        store.record("A", "WITHDRAWAL", 30, -1);
+        check("A rut 30", store.balance("A") == 70);
+
+        store.record("B", "DEPOSIT", 200, -1);
+        check("B nap 200", store.balance("B") == 200);
+        check("A khong bi thay doi", store.balance("A") == 70);
+
+        check("xem so du A sau globalSeq 1", store.balanceAsOf("A", 1) == 100);
+
+        boolean threw = false;
+        try { store.record("A", "DEPOSIT", 50, 1); } catch (IllegalStateException e) { threw = true; }
+        check("version khop bi tu choi", threw);
+        check("A van con 70 sau tu choi", store.balance("A") == 70);
+
+        store.record("A", "DEPOSIT", 40, 2);
+        check("A nap them 40", store.balance("A") == 110);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+        reference: `class AccountEvent {
+    final int globalSeq;
+    final String accountId;
+    final String type;
+    final long amount;
+    final int version;
+    AccountEvent(int globalSeq, String accountId, String type, long amount, int version) {
+        this.globalSeq = globalSeq; this.accountId = accountId; this.type = type; this.amount = amount; this.version = version;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int globalSeq;
+    final long balance;
+    Snapshot(String accountId, int globalSeq, long balance) {
+        this.accountId = accountId; this.globalSeq = globalSeq; this.balance = balance;
+    }
+}
+
+class EventStore {
+    private final int snapshotEvery;
+    private final List<AccountEvent> events = new ArrayList<>();
+    private final Map<String, Integer> version = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+    private int nextGlobalSeq = 1;
+
+    EventStore(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, long amount, int expectedVersion) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tài khoản không được để trống");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loại sự kiện không hợp lệ");
+        int cur = version.getOrDefault(accountId, 0);
+        if (expectedVersion >= 0 && expectedVersion != cur) throw new IllegalStateException("xung đột phiên bản, tài khoản đã được cập nhật bởi request khác");
+        int seq = nextGlobalSeq++;
+        events.add(new AccountEvent(seq, accountId, type, amount, cur + 1));
+        version.put(accountId, cur + 1);
+        int cnt = 0;
+        for (AccountEvent e : events) if (e.accountId.equals(accountId)) cnt++;
+        if (snapshotEvery > 0 && cnt % snapshotEvery == 0) {
+            snapshots.put(accountId, new Snapshot(accountId, seq, balance(accountId)));
+        }
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.globalSeq;
+        for (AccountEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.globalSeq <= from) continue;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+
+    long balanceAsOf(String accountId, int upToGlobalSeq) {
+        long bal = 0;
+        for (AccountEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.globalSeq > upToGlobalSeq) break;
+            bal = "DEPOSIT".equals(e.type) ? bal + e.amount : bal - e.amount;
+        }
+        return bal;
+    }
+}`,
+        hints: [
+          'Trong {{record}}, kiểm tra version trước: nếu expectedVersion >= 0 và khác version hiện tại thì ném {{IllegalStateException}}. Mới tiếp theo mới gán globalSeq, thêm sự kiện, tăng version.',
+          '{{balance}} bắt đầu từ số dú snapshot (mặc định 0), bỏ qua sự kiện có globalSeq nhỏ hơn hoặc bằng globalSeq của snapshot.',
+          '{{balanceAsOf}} chỉ cộng sự kiện có globalSeq <= upToGlobalSeq, sự kiện của tài khoản khác bị bỏ qua.',
+        ],
+        explain: `Bài tập kiểm tra event sourcing nhiều tài khoản: {{EventStore}} lưu sự kiện có globalSeq toàn cục, tính số dú bằng replay. {{balanceAsOf}} cho phép xem số dú vào bất kỳ thời điểm nào bằng dừng replay ở globalSeq đã chọn. Kiểm soát version lạc quan ngăn hai request cùng lúc ghi đè số dú của cùng một tài khoản. Lỗi hay gặp: quên kiểm tra version (mất dữ liệu khi concurrent), replay sự kiện của tài khoản khác vào số dú của tài khoản hiện tại, hoặc không dừng ở upToGlobalSeq trong balanceAsOf.`,
+      },
+    ],
+    check: [
+      {
+        q: 'Trong event sourcing, số dú tài khoản được tính ra sao?',
+        options: [
+          'Lưu sẵn vào cột balance và đọc trực tiếp',
+          'Replay tất cả sự kiện của tài khoản, hoặc từ snapshot cộng sự kiện sau snapshot',
+          'Tính trung bình các giao dịch tháng trước',
+          'Lấy từ cache của event store',
+        ],
+        answer: 1,
+        explain: 'Số dú là dữ liệu phái sinh, tính bằng tổng các sự kiện DEPOSIT/WITHDRAWAL; snapshot chỉ là bản tắt để replay nhanh hơn.',
+      },
+      {
+        q: 'Số thứ tự toàn cục (global sequence) trong event sourcing dùng để làm gì?',
+        options: [
+          'Mã hóa sự kiện',
+          'Thứ tự sự kiện trên toàn hệ thống, dùng để phục hồi số dú vào một thời điểm (balanceAsOf)',
+          'Giảm số lượng sự kiện',
+          'Thay thế snapshot',
+        ],
+        answer: 1,
+        explain: 'GlobalSeq ghi thứ tự sự kiện trên toàn hệ thống; balanceAsOf chỉ cộng sự kiện có globalSeq <= thời điểm chọn.',
+      },
+      {
+        q: 'Kiểm soát phiên bản lạc quan (optimistic concurrency) trong event sourcing ngăn việc gì?',
+        options: [
+          'Hai request cùng lúc cập nhật cùng một tài khoản ghi đè lẫn nhau, làm mất dữ liệu',
+          'Sự kiện bị xóa nhầm',
+          'Snapshot hỏng',
+          'Global sequence trùng',
+        ],
+        answer: 1,
+        explain: 'Mỗi tài khoản giữ version; ghi chỉ khi version yêu cầu khớp version hiện tại, khác ném IllegalStateException.',
+      },
+    ],
+    related: ['architecture-001', 'design-016', 'core-001'],
+  tags: ['event-sourcing', 'multi-account', 'global-sequence', 'point-in-time', 'optimistic-concurrency', 'snapshot'],
+},
+{
+  id: 'lesson-architecture-019',
+  track: 'architecture',
+  order: 19,
+  title: 'Hexagonal architecture: domain ném exception nghiệp vụ, REST adapter giả ánh xạ mã HTTP, đổi repository không sửa domain',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Nêu được ba lớp Hexagonal: domain, port, adapter; domain không biết Spring, CSDL hay HTTP',
+    'Viết domain ném exception nghiệp vụ (tài khoản không tồn tại, số dư không đủ) và inbound adapter ánh xạ exception thành mã HTTP (201, 400, 404, 409)',
+    'Thử đổi repository adapter (in-memory thành một adapter giả mô phỏng gọi dịch vụ khác) mà không sửa code domain',
+  ],
+  body: `**Tóm tắt:** Hexagonal architecture (kiến trúc lục giác, còn gọi ports & adapters — cổng và bộ chuyển đổi) đặt lõi nghiệp vụ ở chính giữa. Domain tự định nghĩa các port (cổng — interface) mà nó cần; các adapter bên ngoài (controller REST, repository CSDL, gửi thông báo) phải implement port đó. Domain không biết PostgreSQL hay SMTP tồn tại, nên kiểm thử nghiệp vụ chỉ cần adapter giả trong bộ nhớ, không khởi CSDL và không gọi dịch vụ thật. Bài viết thêm hai điểm thực tế: domain ném exception nghiệp vụ (lỗi nghiệp vụ, ví dụ tài khoản không tồn tại hoặc số dư không đủ), và inbound adapter (adapter vào — REST controller giả) ánh xạ exception đó thành mã HTTP thích hợp (201 tạo thành công, 400 yêu cầu sai, 404 không tìm thấy, 409 xung đột). Cuối bài cho thấy có thể đổi repository adapter mà không sửa code domain, nhờ nguyên tắc Open/Closed.
+
+### Vấn đề khi domain dính chặt vào kỹ thuật
+Code thường gặp: service rút tiền mở kết nối JDBC, viết SQL hard-coded, gọi trực tiếp gateway thanh toán, cùng lúc kiểm tra quy tắc nghiệp vụ. **Domain** (lõi nghiệp vụ — phần chứa quy tắc kinh doanh, ví dụ "không được rút nhiều hơn số dư hiện có") bị trộn lẫn với chi tiết kỹ thuật (cột trong bảng CSDL, mã HTTP, endpoint gateway). Hậu quả: kiểm thử một quy tắc rút tiền phải khởi CSDL, chờ kết nối, dọn bảng sau mỗi test → chậm, dễ lỗi flaky (thử lại thì kết quả khác do môi trường). Hexagonal giải quyết bằng nguyên tắc: domain không phụ thuộc vào gì ngoài chính nó; adapter phụ thuộc vào domain, không ngược lại.
+
+### Ba thành phần Hexagonal
+| Thành phần | Vai trò | Phụ thuộc vào |
+|---|---|---|
+| Domain | Entity (tài khoản, giao dịch), service nghiệp vụ, quy tắc kiểm tra | Không phụ thuộc adapter |
+| Port | Interface do domain định nghĩa (cổng nhập, cổng xuất) | Không phụ thuộc ai |
+| Adapter | REST controller, repository CSDL, gửi thông báo | Implement port của domain |
+
+Cổng xuất (outbound port) là interface domain cần để đối diện thế giới bên ngoài: ví dụ {{WalletRepository}} tìm/lưu số dư và {{NotificationPort}} gửi thông báo. Domain gọi port; adapter phải implement. Cổng nhập (inbound port) là interface adapter gọi vào domain, ví dụ phương thức {{withdraw}} của {{WalletService}}.
+
+### Domain thuần Java, không Spring, không JDBC
+Domain chỉ chứa class thuần Java và interface port:
+
+~~~java
+class Response {
+    final int status;
+    final String body;
+    Response(int status, String body) { this.status = status; this.body = body; }
+}
+
+class AccountNotFoundException extends RuntimeException {
+    AccountNotFoundException(String message) { super(message); }
+}
+
+class InsufficientFundsException extends RuntimeException {
+    InsufficientFundsException(String message) { super(message); }
+}
+
+interface WalletRepository {
+    Long findBalance(String accountId);
+    void save(String accountId, long balance);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class WalletService {
+    private final WalletRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    WalletService(WalletRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String withdraw(String accountId, long amount) {
+        if (accountId == null || accountId.isBlank()) throw new IllegalArgumentException("tai khoan khong duoc de trong");
+        if (amount <= 0) throw new IllegalArgumentException("so tien phai lon hon 0");
+        Long balance = repo.findBalance(accountId);
+        if (balance == null) throw new AccountNotFoundException("khong tim thay tai khoan " + accountId);
+        if (balance < amount) throw new InsufficientFundsException("so du khong du de rut " + amount);
+        long newBalance = balance - amount;
+        repo.save(accountId, newBalance);
+        String id = "TXN-" + (++counter);
+        noti.notify(accountId, "Rut tien " + amount + " thanh cong, ma giao dich " + id);
+        return id;
+    }
+}
+~~~
+
+**Exception** (ngoại lí) là sự kiện lỗi làm chương trình ngưng luồng bình thường nếu không được bắt. Domain ném ba loại: {{IllegalArgumentException}} (dữ liệu đầu vào sai), {{AccountNotFoundException}} (tài khoản không tồn tại), {{InsufficientFundsException}} (số dư không đủ). Domain không tạo mã HTTP — nó chỉ ném exception, để adapter quyết định mã HTTP phù hợp.
+
+### Inbound adapter ánh xạ exception thành mã HTTP
+**Mã HTTP** (mã trạng thái HTTP) là số cho ứng dụng gọi biết yêu cầu thành công hay thất bại: 201 tạo thành công, 400 yêu cầu sai, 404 không tìm thấy, 409 xung đột (ví dụ số dư không đủ). Controller (inbound adapter) bắt exception của domain và trả về mã tương ứng:
+
+~~~java
+class WalletController {
+    private final WalletService svc;
+    WalletController(WalletService svc) { this.svc = svc; }
+    Response withdraw(String accountId, long amount) {
+        try {
+            String id = svc.withdraw(accountId, amount);
+            return new Response(201, id);
+        } catch (IllegalArgumentException e) {
+            return new Response(400, e.getMessage());
+        } catch (AccountNotFoundException e) {
+            return new Response(404, e.getMessage());
+        } catch (InsufficientFundsException e) {
+            return new Response(409, e.getMessage());
+        }
+    }
+}
+~~~
+
+Sơ đồ luồng dưới đây cho thấy request đi qua inbound adapter, domain dùng port xuất, adapter cụ thể implement port:
+
+~~~text
+Khach hang -> REST controller (inbound adapter)
+Controller -> WalletService (domain: withdraw)
+WalletService -> WalletRepository (port xuat)
+WalletRepository -> InMemoryWalletRepository (adapter xuat)
+WalletService -> NotificationPort (port xuat)
+NotificationPort -> FakeNotificationPort (adapter xuat)
+~~~
+
+Lưu ý: **domain không ném mã HTTP**, vì domain không biết HTTP tồn tại. Việc chọn 400 hay 409 thuộc vai trò của controller, giúp domain dùng chung cho REST, Kafka consumer hay CLI test không đổi code.
+
+### Thay adapter không sửa domain (Open/Closed)
+Nguyên tắc Open/Closed (OCP): phần mềm mở rộng được bằng cách thêm code mới, không phải sửa code cũ. Vì domain chỉ phụ thuộc interface {{WalletRepository}}, ta có thể viết một adapter khác (ví dụ {{RemoteWalletRepository}} mô phỏng gọi dịch vụ từ xa) và gắn vào cùng một {{WalletService}} — domain không đổi một dòng. Điều này cũng giúp kiểm thử: test domain bằng in-memory adapter chạy trong vài mili-giây, không khởi CSDL.
+
+### Ví dụ doanh nghiệp
+Một ví điện tử xử lý 150.000 giao dịch mỗi ngày. Ban đầu team viết PaymentProcessor gọi gateway và JDBC trực tiếp; sau sự cố mạng, client gửi lại yêu cầu, service rút tiền hai lần, mỗi trường hợp phát hiện phải hoàn tiền thủ công tốn 30 phút. Sau khi refactor Hexagonal: domain kiểm tra số dư và ném exception, controller ánh xạ thành mã HTTP, repository adapter được test riêng. Kiểm thử domain bằng in-memory adapter chạy 30 test trong 200 ms thay vì 8 giây khi khởi CSDL. Khi công ty đổi gateway thanh toán, team chỉ viết adapter mới implement port, không chạm vào domain.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Hexagonal khác layered architecture (trở lớp controller-service-repository) ở điểm nào?". Trả lời senior: layered vẫn có service phụ thuộc trực tiếp class repository (chỉ đơn phương xuống dưới); Hexagonal đảo ngược: domain định nghĩa port, adapter phải tuân theo port của domain — domain không biết adapter tồn tại. Khi được hỏi "sao tốn công viết interface cho một triển khai duy nhất", câu trả lời là chính việc đó cho phép kiểm thử domain bằng adapter giả và thay đổi công nghệ bên ngoài mà không đụng domain.
+
+> Senior tip: Tôi chỉ đánh giá port là xứng đáng khi có ít nhất hai adapter có thể implement nó (ví dụ repository thật và in-memory test, hoặc hai gateway thanh toán khác nhau). Nếu chỉ có một adapter, port vẫn có ích về kiểm thử nhưng hãy cân nhắc kích thước team. Với module nhỏ, một class service thuần Java đã đủ; Hexagonal nhất thiết khi quy tắc nghiệp vụ phức tạp và cần kiểm thử độc lập với CSDL.`,
+  exercises: [
+    {
+      title: 'WalletService rút tiền qua hai port, controller ánh xạ mã HTTP',
+      prompt: `Hoàn thiện class {{WalletService}} và class {{WalletController}}.
+
+{{WalletService}} nhận {{WalletRepository}} (tìm/lưu số dư) và {{NotificationPort}} (gửi thông báo) qua constructor, rồi implement {{withdraw(String accountId, long amount)}}:
+- Nếu tài khoản null hoặc chuỗi trống, ném {{IllegalArgumentException}}.
+- Nếu số tiền <= 0, ném {{IllegalArgumentException}}.
+- Nếu {{repo.findBalance(accountId)}} trả về null (tài khoản không tồn tại), ném {{AccountNotFoundException}}.
+- Nếu số dư ít hơn số tiền rút, ném {{InsufficientFundsException}}.
+- Nếu hợp lệ: trừ số tiền, lưu qua {{repo.save}}, gửi thông báo qua {{noti.notify}}, trả về mã giao dịch {{TXN-<số>}} với số tăng từ 1.
+
+{{WalletController.withdraw(String accountId, long amount)}} gọi {{svc.withdraw}} và trả về {{Response}}:
+- Thành công → status 201, body là mã giao dịch.
+- {{IllegalArgumentException}} → status 400.
+- {{AccountNotFoundException}} → status 404.
+- {{InsufficientFundsException}} → status 409.
+Không sửa interface {{WalletRepository}} hoặc {{NotificationPort}}.`,
+      starter: `class Response {
+    final int status;
+    final String body;
+    Response(int status, String body) { this.status = status; this.body = body; }
+}
+
+class AccountNotFoundException extends RuntimeException {
+    AccountNotFoundException(String message) { super(message); }
+}
+
+class InsufficientFundsException extends RuntimeException {
+    InsufficientFundsException(String message) { super(message); }
+}
+
+interface WalletRepository {
+    Long findBalance(String accountId);
+    void save(String accountId, long balance);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class WalletService {
+    private final WalletRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    WalletService(WalletRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String withdraw(String accountId, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class WalletController {
+    private final WalletService svc;
+    WalletController(WalletService svc) { this.svc = svc; }
+    Response withdraw(String accountId, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    static class InMemoryWalletRepository implements WalletRepository {
+        private final java.util.Map<String, Long> balances = new java.util.HashMap<>();
+        public Long findBalance(String accountId) { return balances.get(accountId); }
+        public void save(String accountId, long balance) { balances.put(accountId, balance); }
+    }
+    static class FakeNotificationPort implements NotificationPort {
+        final java.util.List<String> sent = new java.util.ArrayList<>();
+        public void notify(String accountId, String message) { sent.add(message); }
+    }
+    static class RemoteWalletRepository implements WalletRepository {
+        int callCount = 0;
+        private final java.util.Map<String, Long> balances = new java.util.HashMap<>();
+        public Long findBalance(String accountId) { callCount++; return balances.get(accountId); }
+        public void save(String accountId, long balance) { callCount++; balances.put(accountId, balance); }
+    }
+    public static void main(String[] args) {
+        InMemoryWalletRepository repo = new InMemoryWalletRepository();
+        repo.save("A", 1000L);
+        FakeNotificationPort noti = new FakeNotificationPort();
+        WalletService svc = new WalletService(repo, noti);
+        WalletController ctrl = new WalletController(svc);
+
+        Response r1 = ctrl.withdraw("A", 300);
+        check("rut thanh tra 201", r1.status == 201 && r1.body.startsWith("TXN-") && repo.findBalance("A") == 700L && noti.sent.size() == 1);
+
+        Response r2 = ctrl.withdraw("A", 0);
+        check("so tien khong hop tra 400", r2.status == 400 && repo.findBalance("A") == 700L && noti.sent.size() == 1);
+
+        Response r3 = ctrl.withdraw("KHONG-TON-TAI", 100);
+        check("tai khoan khong ton tai tra 404", r3.status == 404 && noti.sent.size() == 1);
+
+        Response r4 = ctrl.withdraw("A", 9999);
+        check("so du khong du tra 409", r4.status == 409 && repo.findBalance("A") == 700L && noti.sent.size() == 1);
+
+        Response r5 = ctrl.withdraw(null, 100);
+        check("tai khoan null tra 400", r5.status == 400 && noti.sent.size() == 1);
+
+        RemoteWalletRepository repo2 = new RemoteWalletRepository();
+        repo2.save("B", 500L);
+        WalletService svc2 = new WalletService(repo2, noti);
+        WalletController ctrl2 = new WalletController(svc2);
+        Response r6 = ctrl2.withdraw("B", 200);
+        check("doi adapter van chay", r6.status == 201 && repo2.findBalance("B") == 300L);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+      reference: `class Response {
+    final int status;
+    final String body;
+    Response(int status, String body) { this.status = status; this.body = body; }
+}
+
+class AccountNotFoundException extends RuntimeException {
+    AccountNotFoundException(String message) { super(message); }
+}
+
+class InsufficientFundsException extends RuntimeException {
+    InsufficientFundsException(String message) { super(message); }
+}
+
+interface WalletRepository {
+    Long findBalance(String accountId);
+    void save(String accountId, long balance);
+}
+
+interface NotificationPort {
+    void notify(String accountId, String message);
+}
+
+class WalletService {
+    private final WalletRepository repo;
+    private final NotificationPort noti;
+    private long counter = 0;
+    WalletService(WalletRepository repo, NotificationPort noti) {
+        this.repo = repo; this.noti = noti;
+    }
+    String withdraw(String accountId, long amount) {
+        if (accountId == null || accountId.isBlank()) throw new IllegalArgumentException("tai khoan khong duoc de trong");
+        if (amount <= 0) throw new IllegalArgumentException("so tien phai lon hon 0");
+        Long balance = repo.findBalance(accountId);
+        if (balance == null) throw new AccountNotFoundException("khong tim thay tai khoan " + accountId);
+        if (balance < amount) throw new InsufficientFundsException("so du khong du de rut " + amount);
+        long newBalance = balance - amount;
+        repo.save(accountId, newBalance);
+        String id = "TXN-" + (++counter);
+        noti.notify(accountId, "Rut tien " + amount + " thanh cong, ma giao dich " + id);
+        return id;
+    }
+}
+
+class WalletController {
+    private final WalletService svc;
+    WalletController(WalletService svc) { this.svc = svc; }
+    Response withdraw(String accountId, long amount) {
+        try {
+            String id = svc.withdraw(accountId, amount);
+            return new Response(201, id);
+        } catch (IllegalArgumentException e) {
+            return new Response(400, e.getMessage());
+        } catch (AccountNotFoundException e) {
+            return new Response(404, e.getMessage());
+        } catch (InsufficientFundsException e) {
+            return new Response(409, e.getMessage());
+        }
+    }
+}`,
+      hints: [
+        'Trong {{withdraw}} của {{WalletService}}, kiểm tra tài khoản và số tiền trước, mới tìm số dư qua {{repo.findBalance}}; nếu null thì ném {{AccountNotFoundException}}, nếu ít hơn số tiền rút thì ném {{InsufficientFundsException}}.',
+        'Trong {{WalletController.withdraw}}, bắt các exception theo thứ tự: {{IllegalArgumentException}} → 400, {{AccountNotFoundException}} → 404, {{InsufficientFundsException}} → 409, thành công → 201.',
+        'Mã giao dịch {{TXN-<số>}} với bộ đếm tăng từ 1; mỗi giao dịch nhận mã khác nhau.',
+      ],
+      explain: `Bài tập kiểm tra cách tách domain khỏi kỹ thuật trong Hexagonal architecture: {{WalletService}} chỉ biết hai interface {{WalletRepository}} và {{NotificationPort}}, không biết CSDL hay HTTP. Test gắn {{InMemoryWalletRepository}} và {{FakeNotificationPort}} vào hai port, chạy hoàn toàn trong bộ nhớ. Lỗi hay gặp: kiểm tra số dư trước khi validate đầu vào (lưu dữ liệu sai), hoặc để domain tự trả mã HTTP (domain không được biết HTTP). Controller là nơi quyết định mã trạng thái phù hợp. Việc gắn {{RemoteWalletRepository}} thay cho in-memory mà không sửa {{WalletService}} minh họa Open/Closed.`
+    },
+  ],
+  check: [
+    {
+      q: 'Trong Hexagonal architecture, thành phần nào BẮT BUỘC phải implement port do domain định nghĩa?',
+      options: [
+        'Domain entity',
+        'Adapter',
+        'CSDL',
+        'Spring Boot',
+      ],
+      answer: 1,
+      explain: 'Adapter (controller, repository) implement port của domain; domain không biết adapter tồn tại.',
+    },
+    {
+      q: 'Vì sao domain ném exception nhưng controller mới ánh xạ thành mã HTTP?',
+      options: [
+        'Domain không biết HTTP tồn tại, nên chọn mã trạng thái là vai trò của adapter',
+        'Mã HTTP ghi vào CSDL nhanh hơn',
+        'Domain không được ném exception',
+        'Controller không được bắt exception',
+      ],
+      answer: 0,
+      explain: 'Domain chỉ phụ thuộc bản thân nó; nó ném exception nghiệp vụ, còn controller (inbound adapter) quyết định mã HTTP phù hợp cho ứng dụng gọi.',
+    },
+    {
+      q: 'Khi thay repository adapter (in-memory sang adapter gọi dịch vụ khác), code domain phải sửa sao?',
+      options: [
+        'Sửa phương thức withdraw trong domain',
+        'Không cần sửa, vì domain chỉ phụ thuộc interface port',
+        'Xoá toàn bộ port',
+        'Viết lại class domain',
+      ],
+      answer: 1,
+      explain: 'OCP: thêm adapter mới implement cùng một port, không sửa domain.',
+    },
+  ],
+  related: ['architecture-016'],
+  tags: ['hexagonal-architecture', 'ports-adapters', 'exception-to-http', 'dependency-inversion'],
+},
+{
+  id: 'lesson-architecture-020',
+  track: 'architecture',
+  order: 20,
+  title: 'Event sourcing: sự kiện cũ vẫn được replay khi cấu trúc thay đổi (upcasting), snapshot mỗi N sự kiện',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Nêu được event sourcing: lưu sự kiện bất biến, số dư tính bằng replay, không sửa hoặc xóa sự kiện cũ',
+    'Hiểu upcasting: khi cấu trúc sự kiện thay đổi (thêm trường phí vào sự kiện rút tiền), sự kiện cũ không có trường đó vẫn replay được nhờ bổ sung giá trị mặc định',
+    'Snapshot mỗi N sự kiện để rebuild nhanh hơn, không replay từ đầu',
+  ],
+  body: `**Tóm tắt:** Event sourcing (nguồn sự kiện) không lưu chỉ số dư hiện tại, mà lưu toàn bộ sự kiện (event — bản ghi bất biến mô tả "điều gì đã xảy ra", ví dụ "nạp 100.000") theo thứ tự. Số dư lúc nào cũng được tính lại bằng cách replay (phát lại — chạy lại từ đầu) chuỗi sự kiện đó, hoặc bắt đầu từ snapshot (chân dung — bản sao trạng thái tại một thời điểm) gần nhất rồi chỉ replay sự kiện sau snapshot. Bài viết thêm điểm thực tế: khi cấu trúc sự kiện thay đổi (ví dụ thêm trường phí giao dịch vào sự kiện rút tiền), sự kiện cũ không có trường đó vẫn phải replay được nhờ upcasting (nâng cấp phiên bản — bộ chuyển đổi sự kiện cũ sang cấu trúc mới bằng cách bổ sung giá trị mặc định).
+
+### Vấn đề khi chỉ lưu số dư hiện tại
+Một bảng tài khoản thường có cột balance được cập nhật mỗi khi nạp hoặc rút:
+
+~~~text
+UPDATE tai_khoan SET balance = balance + 100 WHERE id = 'A';
+~~~
+
+Hệ thống chỉ biết số dư hiện tại, không biết tài khoản có bao nhiêu vào lúc 14h hôm qua, hay làm sao khôi phục khi một lệnh rút tiền bị ghi sai. **Event sourcing** giải quyết bằng cách lưu sự kiện làm nguồn sự thật (nguồn dữ liệu được tin cậy nhất, không thể thay đổi sau khi ghi); số dư chỉ là dữ liệu phái sinh (tính lại từ sự kiện khi cần). **Immutable** (bất biến) nghĩa là sự kiện ghi xong không được sửa hoặc xóa — nếu sai, ghi sự kiện mới để đảo ngược. Điều này cũng giúp **audit** (kiểm toán): biết ai thay đổi gì, lúc nào.
+
+### Sự kiện, event store, replay
+Mỗi sự kiện mang: {{eventId}} (mã sự kiện duy nhất), {{accountId}} (mã tài khoản), {{type}} (loại: {{DEPOSIT}} nạp, {{WITHDRAWAL}} rút), {{payload}} (dữ liệu chi tiết, ví dụ số tiền), và {{version}} (phiên bản — số thứ tự tăng 1, 2, 3 trên cùng một tài khoản). **Aggregate** (tập hợp gốc — đơn vị nhất quán trong nghiệp vụ, ở đây là một tài khoản ví) gộp mọi sự kiện có cùng {{accountId}}. **Event store** (kho sự kiện — nơi lưu sự kiện theo thứ tự, không sửa/xóa) lưu sự kiện của tất cả tài khoản. **Replay** (phát lại) là chạy lại chuỗi sự kiện của một tài khoản để tính số dư lúc hiện tại.
+
+### Cấu trúc sự kiện thay đổi thì sao? Upcasting
+Giả sử hệ thống ban đầu lưu sự kiện rút tiền dưới dạng {{amount=30}} (không có phí). Sau sáu tháng, yêu cầu mới: mỗi lần rút tiền phải ghi thêm phí giao dịch, sự kiện mới thành {{amount=30;fee=5}}. Nếu code mới đọc sự kiện cũ ({{amount=30}}) và cố tìm fee=5 sẽ hiểu sai hoặc bỏ phí. **Upcaster** (bộ nâng cấp phiên bản) giải quyết: khi đọc sự kiện từ store, nếu là {{WITHDRAWAL}} và payload không có {{fee=}}, upcaster bổ sung {{;fee=0}} trước khi áp dụng. Store vẫn giữ bản gốc không đổi; chỉ bản đọc mới được chuyển sang cấu trúc mới.
+
+Code Java thuần cho ví điện tử dùng event sourcing:
+
+~~~java
+class RawEvent {
+    final int seq;
+    final String accountId;
+    final String type;
+    final String payload;
+    RawEvent(int seq, String accountId, String type, String payload) {
+        this.seq = seq; this.accountId = accountId; this.type = type; this.payload = payload;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedWallet {
+    private final int snapshotEvery;
+    private final List<RawEvent> events = new ArrayList<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedWallet(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, String payload) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tai khoan khong duoc de trong");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loai su kien khong hop le");
+        if (payload == null) throw new IllegalArgumentException("payload khong duoc null");
+        int s = seq.getOrDefault(accountId, 0) + 1;
+        events.add(new RawEvent(s, accountId, type, payload));
+        seq.put(accountId, s);
+        int cnt = 0;
+        for (RawEvent e : events) if (e.accountId.equals(accountId)) cnt++;
+        if (snapshotEvery > 0 && cnt % snapshotEvery == 0) {
+            snapshots.put(accountId, new Snapshot(accountId, s, balance(accountId)));
+        }
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.lastSeq;
+        for (RawEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.seq <= from) continue;
+            String p = upcast(e.type, e.payload);
+            long amount = field(p, "amount", 0);
+            long fee = field(p, "fee", 0);
+            if ("DEPOSIT".equals(e.type)) bal += amount;
+            else bal -= amount + fee;
+        }
+        return bal;
+    }
+
+    private static String upcast(String type, String payload) {
+        if ("WITHDRAWAL".equals(type) && payload.indexOf("fee=") < 0) {
+            return payload + ";fee=0";
+        }
+        return payload;
+    }
+
+    private static long field(String payload, String key, long def) {
+        String mark = key + "=";
+        int p = payload.indexOf(mark);
+        if (p < 0) return def;
+        int s = p + mark.length();
+        int e = payload.indexOf(';', s);
+        if (e < 0) e = payload.length();
+        String num = payload.substring(s, e).trim();
+        if (num.isEmpty()) return def;
+        return Long.parseLong(num);
+    }
+}
+~~~
+
+{{record}} ghi sự kiện mới và tự lưu snapshot khi số sự kiện của tài khoản đạt bội số của {{snapshotEvery}}. {{balance}} lấy số dư từ snapshot gần nhất (mặc định 0), bỏ qua sự kiện đã có trong snapshot, chỉ replay sự kiện mới hơn; mỗi sự kiện được upcaster chuẩn hóa trước khi áp dụng, nên sự kiện cũ không fee vẫn tính đúng (fee mặc định 0).
+
+### Snapshot mỗi N sự kiện
+Replay từ đầu là đúng nhưng chậm khi tài khoản có hàng vạn sự kiện. Snapshot giải quyết: sau mỗi N sự kiện của một tài khoản, lưu Snapshot {tài khoản, version cuối, số dư}. Rebuild số dư bắt đầu từ số dư của snapshot gần nhất, chỉ replay sự kiện có version lớn hơn version cuối của snapshot. Ví dụ snapshotEvery = 3, tài khoản có 6 sự kiện: sau sự kiện thứ 3 và thứ 6 lưu snapshot; truy vấn tại sự kiện thứ 6 bắt đầu từ snapshot thứ 3, chỉ replay 3 sự kiện sau thay vì 6.
+
+### Ví dụ doanh nghiệp
+Một ví điện tử có tài khoản A với 12.000 sự kiện (nạp/rút qua ngày). Nếu snapshotEvery = 1.000, có 12 snapshot. Khi nhân viên hỗ trợ hỏi "số dư của A", hệ thống chỉ cần replay tối đa 999 sự kiện từ snapshot gần nhất thay vì 12.000. Thời gian re-build giảm từ khoảng 480 ms xuống dưới 40 ms (thử nghiệm trên máy đơn với 12.000 sự kiện đơn giản). Lưu ý: snapshot không thay thế sự kiện — nếu cần kiểm tra lại ngày trước, vẫn replay toàn bộ lịch sử đến thời điểm muốn.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Event sourcing khác CRUD truyền thống ở điểm nào?". Trả lời senior: CRUD lưu trạng thái hiện tại, cập nhật chéo ghi đè, mất lịch sử; event sourcing lưu sự kiện bất biến, trạng thái tính bằng replay, có đầy đủ lịch sử và khôi phục thời điểm. Khi được hỏi "snapshot mỗi N sự kiện trade-off gì", trả lời: snapshot làm re-build nhanh hơn nhưng phải lưu thêm dữ liệu và đảm bảo snapshot và sự kiện nhất quán. Về upcasting: khi đổi cấu trúc sự kiện (thêm trường), store giữ bản gốc, code doc chuyển sự kiện cũ sang cấu trúc mới bổ sung giá trị mặc định; sự kiện cũ vẫn hợp lệ.
+
+> Senior tip: Sự kiện trong event sourcing không bao được sửa hoặc xóa — nếu cần thay đổi, ghi sự kiện mới (ví dụ REVERSAL để đảo một giao dịch sai). Trong event store thực, hay ghi thêm timestamp và userId để biết ai làm gì lúc nào; khi re-build, dùng bản sao của snapshot để không bị thay đổi bởi luồng ghi đang chạy.`,
+  exercises: [
+    {
+      title: 'EventSourcedWallet: replay sự kiện để tính số dư, upcast sự kiện cũ, snapshot mỗi N sự kiện',
+      prompt: `Hoàn thiện class {{EventSourcedWallet}}. Constructor nhận {{snapshotEvery}} (số sự kiện giữa hai snapshot của cùng một tài khoản).
+
+- {{record(String accountId, String type, String payload)}}: ghi sự kiện mới cho tài khoản. Tài khoản null hoặc trống, loại không phải {{DEPOSIT}} hoặc {{WITHDRAWAL}}, payload null → ném {{IllegalArgumentException}}. Mỗi sự kiện nhận version tăng dần trên cùng một tài khoản (từ 1). Khi version đạt bội số của {{snapshotEvery}}, lưu snapshot số dư tại thời điểm đó.
+- {{long balance(String accountId)}}: tính số dư bằng replay từ snapshot gần nhất (mặc định 0) cộng các sự kiện mới hơn version của snapshot. Trước khi áp dụng, sự kiện {{WITHDRAWAL}} cũ không có trường {{fee=}} được upcaster bổ sung {{fee=0}}. Tài khoản chưa có sự kiện trả về 0.
+Không sửa class {{RawEvent}} hoặc {{Snapshot}}.`,
+      starter: `class RawEvent {
+    final int seq;
+    final String accountId;
+    final String type;
+    final String payload;
+    RawEvent(int seq, String accountId, String type, String payload) {
+        this.seq = seq; this.accountId = accountId; this.type = type; this.payload = payload;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedWallet {
+    private final int snapshotEvery;
+    private final List<RawEvent> events = new ArrayList<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedWallet(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, String payload) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String accountId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int p = 0, n = 0;
+    static void check(String name, boolean ok) {
+        n++; if (ok) { p++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        EventSourcedWallet w = new EventSourcedWallet(3); // snapshot sau moi 3 su kien cua mot tai khoan
+
+        w.record("A", "DEPOSIT", "amount=100");    // seq 1
+        w.record("A", "DEPOSIT", "amount=50");     // seq 2
+        w.record("A", "WITHDRAWAL", "amount=30");  // seq 3, luu snapshot
+        check("so du sau 3 su kien", w.balance("A") == 120);
+
+        w.record("A", "DEPOSIT", "amount=20");     // seq 4
+        w.record("A", "WITHDRAWAL", "amount=10");  // seq 5
+        w.record("A", "WITHDRAWAL", "amount=5");   // seq 6, luu snapshot
+        check("so du sau 6 su kien co snapshot", w.balance("A") == 125);
+
+        // su kien cu kieu WITHDRAWAL khong co fee van replay dung (fee mac dinh 0)
+        EventSourcedWallet w2 = new EventSourcedWallet(10);
+        w2.record("B", "DEPOSIT", "amount=200");
+        w2.record("B", "WITHDRAWAL", "amount=30");
+        check("su kien cu khong fee", w2.balance("B") == 170);
+
+        // su kien moi co fee
+        EventSourcedWallet w3 = new EventSourcedWallet(10);
+        w3.record("C", "DEPOSIT", "amount=200");
+        w3.record("C", "WITHDRAWAL", "amount=30;fee=5");
+        check("su kien moi co fee", w3.balance("C") == 165);
+
+        // tai khoan chua co su kien tra 0
+        check("tai khoan chua co su kien", w.balance("none") == 0);
+
+        boolean threw = false;
+        try { w.record("D", "TRANSFER", "amount=10"); } catch (IllegalArgumentException e) { threw = true; }
+        check("loai su kien khong hop le bi tu choi", threw);
+
+        System.out.println("RESULT " + p + "/" + n);
+    }
+}`,
+      reference: `class RawEvent {
+    final int seq;
+    final String accountId;
+    final String type;
+    final String payload;
+    RawEvent(int seq, String accountId, String type, String payload) {
+        this.seq = seq; this.accountId = accountId; this.type = type; this.payload = payload;
+    }
+}
+
+class Snapshot {
+    final String accountId;
+    final int lastSeq;
+    final long balance;
+    Snapshot(String accountId, int lastSeq, long balance) {
+        this.accountId = accountId; this.lastSeq = lastSeq; this.balance = balance;
+    }
+}
+
+class EventSourcedWallet {
+    private final int snapshotEvery;
+    private final List<RawEvent> events = new ArrayList<>();
+    private final Map<String, Integer> seq = new HashMap<>();
+    private final Map<String, Snapshot> snapshots = new HashMap<>();
+
+    EventSourcedWallet(int snapshotEvery) { this.snapshotEvery = snapshotEvery; }
+
+    void record(String accountId, String type, String payload) {
+        if (accountId == null || accountId.isEmpty()) throw new IllegalArgumentException("tai khoan khong duoc de trong");
+        if (!type.equals("DEPOSIT") && !type.equals("WITHDRAWAL")) throw new IllegalArgumentException("loai su kien khong hop le");
+        if (payload == null) throw new IllegalArgumentException("payload khong duoc null");
+        int s = seq.getOrDefault(accountId, 0) + 1;
+        events.add(new RawEvent(s, accountId, type, payload));
+        seq.put(accountId, s);
+        int cnt = 0;
+        for (RawEvent e : events) if (e.accountId.equals(accountId)) cnt++;
+        if (snapshotEvery > 0 && cnt % snapshotEvery == 0) {
+            snapshots.put(accountId, new Snapshot(accountId, s, balance(accountId)));
+        }
+    }
+
+    long balance(String accountId) {
+        Snapshot snap = snapshots.get(accountId);
+        long bal = snap == null ? 0 : snap.balance;
+        int from = snap == null ? 0 : snap.lastSeq;
+        for (RawEvent e : events) {
+            if (!e.accountId.equals(accountId)) continue;
+            if (e.seq <= from) continue;
+            String p = upcast(e.type, e.payload);
+            long amount = field(p, "amount", 0);
+            long fee = field(p, "fee", 0);
+            if ("DEPOSIT".equals(e.type)) bal += amount;
+            else bal -= amount + fee;
+        }
+        return bal;
+    }
+
+    private static String upcast(String type, String payload) {
+        if ("WITHDRAWAL".equals(type) && payload.indexOf("fee=") < 0) {
+            return payload + ";fee=0";
+        }
+        return payload;
+    }
+
+    private static long field(String payload, String key, long def) {
+        String mark = key + "=";
+        int p = payload.indexOf(mark);
+        if (p < 0) return def;
+        int s = p + mark.length();
+        int e = payload.indexOf(';', s);
+        if (e < 0) e = payload.length();
+        String num = payload.substring(s, e).trim();
+        if (num.isEmpty()) return def;
+        return Long.parseLong(num);
+    }
+}`,
+      hints: [
+        'Trong {{record}}, validate tài khoản, loại sự kiện và payload trước, mới gán seq tăng dần và lưu sự kiện; nếu seq chia hết cho {{snapshotEvery}} thì tính số dư và lưu {{Snapshot}}.',
+        '{{balance}} bắt đầu từ số dư snapshot (mặc định 0), bỏ qua sự kiện có seq nhỏ hơn hoặc bằng lastSeq của snapshot, chỉ replay sự kiện mới hơn.',
+        '{{upcast}} thêm ";fee=0" vào sự kiện WITHDRAWAL cũ chưa có fee; {{field}} đọc số sau "key=" trong payload cho đến dấu ";".',
+      ],
+      explain: `Bài tập kiểm tra event sourcing với sự thay đổi cấu trúc: {{EventSourcedWallet}} lưu sự kiện có seq tăng dần, tính số dư bằng replay từ snapshot. {{upcast}} là chìa khóa: sự kiện WITHDRAWAL cũ (không fee) được bổ sung fee = 0 trước khi áp dụng, nên dữ liệu lịch sử vẫn hợp lệ sau khi schema sự kiện thay đổi. {{Snapshot}} lưu số dư mỗi 3 sự kiện, balance sau 6 sự kiện bắt đầu từ snapshot seq 3 và chỉ replay 3 sự kiện sau. Lỗi hay gặp: quên bỏ qua sự kiện đã có trong snapshot (tính hai lần), hoặc áp dụng sự kiện cũ không upcast khiến phí bị bỏ/lẫn sai.`
+    },
+  ],
+  check: [
+    {
+      q: 'Trong event sourcing, số dư tài khoản được tính ra sao?',
+      options: [
+        'Lưu sẵn vào cột balance và đọc trực tiếp',
+        'Replay (phát lại) chuỗi sự kiện của tài khoản, hoặc từ snapshot cộng sự kiện sau snapshot',
+        'Tính trung bình giao dịch tháng trước',
+        'Lấy từ cache của event store',
+      ],
+      answer: 1,
+      explain: 'Số dư là dữ liệu phái sinh, tính bằng tổng sự kiện DEPOSIT/WITHDRAWAL; snapshot chỉ là bản tắt để replay nhanh hơn.',
+    },
+    {
+      q: 'Upcasting trong event sourcing dùng để làm gì?',
+      options: [
+        'Mã hóa sự kiện trước khi lưu',
+        'Chuyển sự kiện phiên bản cũ sang cấu trúc mới (bổ sung giá trị mặc định) trước khi áp dụng',
+        'Xoá sự kiện cũ',
+        'Thay thế snapshot',
+      ],
+      answer: 1,
+      explain: 'Khi cấu trúc sự kiện thay đổi (thêm trường fee), upcaster đọc sự kiện cũ và bổ sung giá trị mặc định (fee = 0) sao sự kiện cũ vẫn replay được đúng.',
+    },
+    {
+      q: 'Snapshot mỗi N sự kiện giải quyết vấn đề gì?',
+      options: [
+        'Không cần lưu sự kiện nữa',
+        'Replay nhanh hơn: chỉ xử lý sự kiện sau snapshot gần nhất thay vì từ đầu',
+        'Sửa được sự kiện sai',
+        'Giảm số lượng sự kiện trong kho',
+      ],
+      answer: 1,
+      explain: 'Snapshot lưu số dư tại version cuối; rebuild bắt đầu từ snapshot, chỉ replay sự kiện mới hơn.',
+    },
+  ],
+  related: ['architecture-027'],
+  tags: ['event-sourcing', 'upcasting', 'schema-evolution', 'snapshot', 'replay'],
+}
 );
 
