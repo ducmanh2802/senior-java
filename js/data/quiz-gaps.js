@@ -12481,6 +12481,410 @@ with oracledb.connect(user=u, password=p, dsn=dsn) as conn:
 > Senior tip: đo trước khi tuning: ghi thời gian mỗi lô. Ở một job tương tự, arraysize 5000 giảm từ 14 phút xuống 70 giây; tăng tiếp lên 50.000 chỉ lợi thêm vài giây nhưng tăng RAM mỗi lô, nên dừng ở điểm gãy của đường cong.`,
 },
 {
+  id: 'qz-python-009',
+  topic: 'python', level: 'mid',
+  q: `Worker đối soát kho (Python 3.10) chạy liên tục nhiều ngày, có hàm ghi audit:
+~~~text
+from datetime import datetime
+
+def audit(event, at=datetime.now(), tags=[]):
+    tags.append(event)
+    return at, tags
+
+audit("IN")                 # gọi lúc 08:00 ngày 02/12
+print(audit("OUT"))         # gọi lúc 15:30 ngày 04/12
+~~~
+Module được import lúc 07:55 ngày 02/12. Dòng {{print}} in ra gì?`,
+  options: [
+    `{{at}} là 15:30 ngày 04/12 và {{tags}} là {{['OUT']}}, vì mỗi lần gọi Python đều tính lại cả hai giá trị mặc định`,
+    `{{at}} là 07:55 ngày 02/12 và {{tags}} là {{['IN', 'OUT']}}, vì hai giá trị mặc định chỉ được tính một lần lúc {{def}} chạy`,
+    `{{at}} là 15:30 ngày 04/12 nhưng {{tags}} là {{['IN', 'OUT']}}, vì chỉ đối tượng mutable như list mới bị Python dùng chung`,
+    `{{at}} là 08:00 ngày 02/12 và {{tags}} là {{['IN', 'OUT']}}, vì giá trị mặc định được tính ở lần gọi đầu tiên`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** biểu thức mặc định được tính **đúng một lần**, khi câu lệnh {{def}} chạy (lúc import module, 07:55), rồi lưu vào {{audit.__defaults__}}. Mọi lần gọi không truyền đối số đều nhận lại **cùng những đối tượng đó**: {{at}} đứng yên ở 07:55, còn list {{tags}} tích luỹ qua các lần gọi.
+
+### Cơ chế
+- {{def}} là câu lệnh thực thi: Python tính {{datetime.now()}} và {{[]}} ngay lúc đó rồi gắn kết quả vào hàm. Kiểm tra bằng {{print(audit.__defaults__)}}.
+- Với {{datetime}} (immutable), giá trị bị "đóng băng" ở thời điểm import. Với {{list}} (mutable), {{append}} sửa tại chỗ nên dữ liệu rò sang lần gọi sau.
+- Dataclass chặn sẵn bẫy này: khai báo {{tags: list = []}} báo lỗi ngay khi định nghĩa class ({{ValueError: mutable default <class 'list'> for field tags is not allowed: use default_factory}}).
+
+~~~text
+from dataclasses import dataclass, field
+from datetime import datetime
+
+def audit(event, at=None, tags=None):
+    at = at or datetime.now()               # tính lúc gọi, không phải lúc def
+    tags = [] if tags is None else tags     # sentinel None: list mới mỗi lần gọi
+    tags.append(event)
+    return at, tags
+
+@dataclass
+class AuditBatch:
+    tags: list = field(default_factory=list)                 # mỗi object một list riêng
+    created: datetime = field(default_factory=datetime.now)  # tính khi tạo object
+~~~
+
+### Vì sao các phương án khác sai
+- **Mỗi lần gọi tính lại cả hai giá trị**: Kotlin hay JavaScript làm vậy (tính default lúc gọi), Python thì không.
+- **Chỉ list bị dùng chung, at vẫn mới**: quy tắc "tính một lần" áp dụng cho **mọi** biểu thức mặc định, mutable hay không. Khác biệt chỉ là list bị sửa tại chỗ, còn {{datetime}} đứng yên.
+- **Tính ở lần gọi đầu tiên (08:00)**: Python không trì hoãn; giá trị có từ lúc {{def}} chạy (07:55), trước cả lần gọi đầu.
+
+> Senior tip: bật rule ruff {{B006}} (mutable default) và {{B008}} (gọi hàm trong default) trong CI. Bug {{at=datetime.now()}} khó thấy khi test vì test chỉ chạy vài giây; nó lộ ra khi worker sống nhiều ngày và mọi bản ghi audit mang cùng một timestamp.`,
+},
+{
+  id: 'qz-python-010',
+  topic: 'python', level: 'senior',
+  q: `Module nạp danh sách SKU cần khoá (Python 3.10):
+~~~text
+def read_skus(path):
+    with open(path, encoding="utf-8") as f:
+        return (line.strip() for line in f if line.strip())
+
+for sku in read_skus("blocked_skus.txt"):
+    block(sku)
+~~~
+File có 2 triệu dòng. Vòng {{for}} chạy thế nào?`,
+  options: [
+    `Chạy được nhưng nạp cả 2 triệu dòng vào RAM, vì biểu thức trong ngoặc tròn được tính ngay giống list comprehension`,
+    `Ném {{StopIteration}} ngay ở vòng đầu, vì generator đã bị duyệt hết một lần khi hàm thực hiện lệnh {{return}}`,
+    `Chạy được và đọc lười từng dòng, vì generator tự giữ file mở cho tới khi vòng {{for}} duyệt xong phần tử cuối`,
+    `Ném {{ValueError: I/O operation on closed file}}, vì generator chỉ đọc khi được duyệt, lúc đó {{with}} đã đóng file`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** generator expression là **lười**: lúc {{return}}, Python chỉ tạo đối tượng generator (và gọi {{iter(f)}}), chưa đọc dòng nào. Ra khỏi hàm thì khối {{with}} kết thúc và đóng file. Khi vòng {{for}} xin phần tử đầu tiên, generator mới đọc từ file đã đóng nên ném {{ValueError: I/O operation on closed file.}}
+
+### Cơ chế
+- Thứ tự thực tế: mở file, tạo generator, {{return}}, {{with}} gọi {{f.close()}}, rồi vòng {{for}} mới gọi {{next()}} và đọc vào file đã đóng.
+- Hàm generator (có {{yield}}) thì khác: thân hàm, kể cả khối {{with}}, chỉ bắt đầu chạy khi {{next()}} được gọi lần đầu, và file được giữ mở tới khi generator chạy hết hoặc bị {{close()}}.
+- Bẫy giống hệt khi trả về {{map(...)}} hay {{filter(...)}} trên file, hoặc trả generator đọc từ cursor sau khi connection đã đóng.
+
+~~~text
+def read_skus(path):
+    with open(path, encoding="utf-8") as f:   # chỉ mở khi vòng for bắt đầu kéo dữ liệu
+        for line in f:
+            sku = line.strip()
+            if sku:
+                yield sku                     # file vẫn mở giữa các lần yield
+~~~
+
+### Vì sao các phương án khác sai
+- **Nạp cả 2 triệu dòng vào RAM**: ngoặc tròn tạo generator, không phải list. Chỉ ngoặc vuông {{[...]}} mới tính ngay, và khi đó code lại chạy được vì list đã đọc xong trước khi file đóng.
+- **StopIteration ngay**: {{return}} không duyệt generator; nó chưa sinh phần tử nào nên không thể "đã hết".
+- **Generator tự giữ file mở**: generator expression không sở hữu khối {{with}} của hàm bao ngoài; nó chỉ giữ tham chiếu tới file object, còn việc đóng file do {{with}} quyết định khi hàm kết thúc.
+
+> Senior tip: nếu người gọi {{break}} giữa chừng, file trong hàm generator vẫn mở tới khi generator bị thu gom. Với tài nguyên đắt (connection Oracle, cursor), để người gọi quản lý vòng đời bằng {{with}} ở bên ngoài, hoặc bọc generator bằng {{contextlib.closing(...)}} để chắc chắn {{close()}} được gọi.`,
+},
+{
+  id: 'qz-python-011',
+  topic: 'python', level: 'lead',
+  q: `Service Python 3.10 (asyncio) tổng hợp tồn kho từ 200 kho đối tác. Mỗi coroutine gọi {{requests.get(url, timeout=5)}} (~300 ms) bên trong {{async def}}, rồi tất cả được chạy bằng {{asyncio.gather}}. Đo được tổng ~60 giây, đúng bằng chạy tuần tự, CPU gần 0%. Nguyên nhân và hướng sửa đúng nhất?`,
+  options: [
+    `{{requests.get}} là I/O đồng bộ, chặn event loop nên các coroutine chạy lần lượt; dùng {{httpx.AsyncClient}} hoặc {{asyncio.to_thread}}`,
+    `GIL chỉ cho một coroutine chạy tại một thời điểm; chuyển sang {{ProcessPoolExecutor}} với 200 process, mỗi kho một process riêng`,
+    `{{asyncio.gather}} chạy các coroutine theo đúng thứ tự truyền vào; đổi sang {{asyncio.wait}} để các lời gọi chạy đồng thời`,
+    `Thiếu điểm nhường quyền cho event loop; thêm {{await asyncio.sleep(0)}} sau mỗi {{requests.get}} để loop đổi coroutine`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** asyncio là đa nhiệm **hợp tác** trên một thread: event loop chỉ chuyển sang coroutine khác tại các điểm {{await}} thật sự chờ I/O. {{requests.get}} là I/O đồng bộ, giữ thread của loop suốt 300 ms, nên 200 lời gọi xếp hàng: 200 × 0,3 giây = 60 giây.
+
+### Cơ chế
+- Viết {{async def}} không làm code bên trong thành bất đồng bộ. Chỉ thư viện có API {{await}} (httpx, aiohttp, asyncpg...) mới trả quyền cho loop trong lúc chờ socket.
+- {{asyncio.to_thread(fn, ...)}} (Python 3.9+) đẩy hàm chặn sang thread pool mặc định; GIL được nhả khi thread chờ I/O nên các lời gọi chồng lên nhau.
+- Chạy {{asyncio.run(main(), debug=True)}}: loop ghi cảnh báo cho mỗi bước chiếm thread lâu hơn 100 ms ({{slow_callback_duration}}), chỉ thẳng vào chỗ chặn.
+
+~~~text
+import asyncio, httpx
+
+async def fetch_all(urls):
+    sem = asyncio.Semaphore(50)                  # giới hạn đồng thời, tránh bị đối tác chặn
+    async with httpx.AsyncClient(timeout=5) as client:
+        async def one(url):
+            async with sem:
+                r = await client.get(url)        # nhường loop trong lúc chờ mạng
+                return r.json()
+        return await asyncio.gather(*(one(u) for u in urls))
+
+# Thư viện chỉ có API đồng bộ: r = await asyncio.to_thread(requests.get, url, timeout=5)
+~~~
+Với 50 lời gọi đồng thời: khoảng 4 lượt × 300 ms, cỡ 1–2 giây thay vì 60 giây.
+
+### Vì sao các phương án khác sai
+- **200 process vì GIL**: bài toán là chờ mạng, không phải CPU; GIL được nhả khi chờ I/O. 200 process tốn hàng GB RAM và thời gian khởi động mà không chạm tới nguyên nhân.
+- **gather chạy theo thứ tự**: {{gather}} lập lịch mọi coroutine cùng lúc; chỉ **kết quả** được trả theo thứ tự đầu vào. Đổi sang {{asyncio.wait}} vẫn bị chặn y hệt.
+- **Thêm asyncio.sleep(0)**: lệnh này chỉ nhường quyền **sau khi** {{requests.get}} đã chặn xong 300 ms, nên tổng thời gian không đổi.
+
+> Senior tip: quy tắc chọn: nhiều kết nối chờ I/O thì asyncio (hoặc thread pool nếu thư viện chỉ có API đồng bộ), tính toán CPU bằng Python thuần thì process pool hoặc đẩy xuống Polars/NumPy. Với Oracle, python-oracledb ở thin mode có API asyncio riêng ({{oracledb.connect_async()}}); đừng gọi driver đồng bộ trong coroutine.`,
+},
+{
+  id: 'qz-python-012',
+  topic: 'python', level: 'senior',
+  multi: true,
+  q: `Team migrate module tính tiền hoá đơn từ PL/SQL (cột {{NUMBER(14,2)}}, làm tròn bằng {{ROUND(x, 2)}}) sang Python 3.10. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `{{Decimal(0.1) == Decimal("0.1")}} là True, vì Decimal luôn lưu chính xác con số thập phân mà ta truyền vào`,
+    `{{round(2.675, 2)}} trả 2.67 vì float 2.675 thật ra là 2.67499...; còn {{round(2.5)}} trả 2 vì Python làm tròn half-even`,
+    `Đặt {{getcontext().prec = 2}} để mọi phép tính Decimal giữ đúng 2 chữ số sau dấu phẩy, giống hệt cột NUMBER(14,2)`,
+    `Muốn khớp {{ROUND(x, 2)}} của Oracle: tạo Decimal từ chuỗi rồi gọi {{quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)}}`,
+    `{{Decimal("19.99") * 1.1}} trả về Decimal chính xác, vì Python tự đổi float 1.1 sang Decimal trước khi thực hiện phép nhân`
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** float là số nhị phân nên phần lớn số thập phân (0.1, 2.675) chỉ được lưu xấp xỉ. Tiền phải dùng {{Decimal}} tạo **từ chuỗi** (hoặc số nguyên) và làm tròn tường minh bằng {{quantize}} với chế độ khớp Oracle.
+
+### Cơ chế
+- {{round(2.675, 2)}} cho 2.67: số float gần 2.675 nhất là 2.67499999999999982..., nên bị làm tròn xuống. Đây là ví dụ có sẵn trong tài liệu Python.
+- {{round()}} của Python dùng **half-even** (banker's rounding): {{round(2.5)}} = 2, {{round(3.5)}} = 4. Oracle {{ROUND}} trên NUMBER làm tròn **xa số 0** khi đúng nửa (2.675 thành 2.68, -2.675 thành -2.68), tương ứng {{ROUND_HALF_UP}} của module decimal.
+
+~~~text
+from decimal import Decimal, ROUND_HALF_UP
+
+CENT = Decimal("0.01")
+def to_cent(x: Decimal) -> Decimal:
+    return x.quantize(CENT, rounding=ROUND_HALF_UP)   # giống ROUND(x, 2) của Oracle
+
+price = Decimal("19.99")                  # tạo từ chuỗi, không từ float
+line = price * 3 * Decimal("1.1")         # Decimal("65.967"), không sai số
+print(to_cent(line))                      # 65.97
+print(round(Decimal("2.665"), 2))         # 2.66: round() trên Decimal vẫn là half-even
+~~~
+
+### Vì sao các phương án khác sai
+- **Decimal(0.1) bằng Decimal("0.1")**: {{Decimal(0.1)}} chép nguyên giá trị nhị phân của float, ra 0.1000000000000000055511...; phép so sánh trả False.
+- **getcontext().prec = 2**: {{prec}} là tổng số **chữ số có nghĩa**, không phải số chữ số sau dấu phẩy. Với prec 2, {{Decimal("1234.567") * 1}} thành {{1.2E+3}}. Số chữ số thập phân phải kiểm soát bằng {{quantize}}.
+- **Decimal nhân float tự đổi kiểu**: Python cố ý không trộn hai kiểu; {{Decimal("19.99") * 1.1}} ném {{TypeError}}, chính là để chặn sai số float lọt vào phép tính tiền.
+
+> Senior tip: python-oracledb mặc định trả cột NUMBER có phần lẻ về {{float}}; đặt {{oracledb.defaults.fetch_decimals = True}} để nhận {{Decimal}} ngay từ driver. Khi đối soát với PL/SQL, so từng hoá đơn theo đơn vị xu (số nguyên) thay vì so tổng float, và soi riêng các dòng có chữ số thứ ba sau dấu phẩy đúng bằng 5.`,
+},
+{
+  id: 'qz-python-013',
+  topic: 'python', level: 'senior',
+  multi: true,
+  q: `Job tính giá dùng pandas 2.x; team bật {{pd.options.mode.copy_on_write = True}} để chuẩn bị lên pandas 3.0. Đoạn code cũ:
+~~~text
+prices = df["price"]
+prices.iloc[0] = 0                     # (1)
+df["price"][df["qty"] < 0] = 0         # (2)
+~~~
+Khi chưa bật CoW, cả (1) và (2) đều sửa được {{df}}. Sau khi bật CoW, phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `(2) vẫn sửa {{df}} như trước, vì chọn cột trước rồi mới lọc dòng nên pandas luôn trả về một view của {{df}} gốc`,
+    `(1) không còn sửa {{df}}: {{prices}} dùng chung bộ nhớ với {{df}} tới lần ghi đầu tiên, lúc ghi mới tách bản sao riêng`,
+    `CoW sao chép toàn bộ dữ liệu ngay mỗi lần chọn cột hay lọc dòng, nên RAM của job tăng gấp đôi ở mọi bước`,
+    `{{SettingWithCopyWarning}} vẫn được phát cho mọi phép gán trên DataFrame con, giống hệt như trước khi bật Copy-on-Write`,
+    `(2) không sửa {{df}}, pandas phát cảnh báo {{ChainedAssignmentError}}; cách đúng là {{df.loc[df["qty"] < 0, "price"] = 0}}`
+  ],
+  answer: [1, 4],
+  explain: `**Tóm tắt:** với Copy-on-Write, **mỗi DataFrame/Series sinh ra từ một phép chọn hành xử như một bản sao độc lập**, nhưng việc sao chép được trì hoãn tới lần ghi đầu tiên. Vì vậy sửa {{prices}} không còn lan sang {{df}}, và chained assignment không bao giờ sửa được đối tượng gốc.
+
+### Cơ chế
+- {{prices = df["price"]}}: lúc này hai đối tượng vẫn dùng chung mảng dữ liệu ({{np.shares_memory}} trả True). Khi chạy {{prices.iloc[0] = 0}}, pandas thấy vùng nhớ đang được chia sẻ nên chép ra bản riêng cho {{prices}} rồi mới ghi; {{df}} giữ nguyên.
+- {{df["price"][mask] = 0}}: vế {{df["price"]}} là một đối tượng tạm; ghi vào nó không bao giờ chạm tới {{df}}. pandas phát {{ChainedAssignmentError}} để báo dòng code này đã vô tác dụng.
+- Khi chưa bật CoW, hai dòng trên tình cờ chạy được vì {{df["price"]}} trả về view; đó chính là hành vi khó đoán mà CoW loại bỏ.
+
+~~~text
+pd.options.mode.copy_on_write = True     # hành vi mặc định từ pandas 3.0
+df.loc[df["qty"] < 0, "price"] = 0       # một lần indexing, ghi thẳng vào df
+prices = df["price"].copy()              # cần bản riêng để sửa thì copy tường minh
+~~~
+
+### Vì sao các phương án khác sai
+- **(2) vẫn sửa df vì chọn cột trước**: đó là hành vi cũ dựa vào view. Dưới CoW, kết quả mọi phép chọn đều là đối tượng riêng nên (2) không còn tác dụng.
+- **CoW sao chép ngay, RAM gấp đôi**: ngược lại, CoW **lười**: chỉ chép khi có ghi. Nhiều pipeline còn tiết kiệm RAM hơn vì {{rename}}, {{reset_index}}, {{set_index}} không còn chép dữ liệu.
+- **SettingWithCopyWarning vẫn phát**: khi bật CoW, cảnh báo này không còn được dùng, vì chuyện "đang ghi vào view hay copy" không còn mơ hồ.
+
+> Senior tip: trước khi bật CoW cho cả job, chạy test với {{pd.options.mode.copy_on_write = "warn"}} (pandas 2.2+) để liệt kê mọi chỗ hành vi sẽ đổi. Nguy hiểm nhất là kiểu (1): code cũ cố ý sửa {{df}} qua biến trung gian, sau khi bật CoW thì dữ liệu sai một cách im lặng, không có cảnh báo nào.`,
+},
+{
+  id: 'qz-python-014',
+  topic: 'python', level: 'senior',
+  q: `Báo cáo doanh thu tháng (pandas 2.x): {{orders}} 1.000.000 dòng được {{merge}} {{how="left"}} với bảng giá {{prices}} theo {{sku}}. Kết quả ra 1.340.000 dòng và tổng doanh thu cao hơn số liệu kế toán 31%. Bảng {{prices}} lưu lịch sử giá theo cột {{valid_from}}. Cách xử lý đúng nhất?`,
+  options: [
+    `Đổi sang {{how="inner"}}, vì left join luôn sinh thêm dòng khi bảng bên phải có nhiều dòng hơn bảng bên trái`,
+    `Gọi {{drop_duplicates()}} trên kết quả merge để bỏ các dòng bị thừa, rồi tính tổng doanh thu như cũ`,
+    `{{sku}} không duy nhất trong {{prices}}; thêm {{validate="m:1"}} để chặn sớm, rồi chọn giá theo ngày bằng {{merge_asof}}`,
+    `Thêm {{sort=True}} vào {{merge}} để pandas ghép mỗi đơn với đúng một mức giá theo thứ tự của {{sku}}`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** merge ghép **mọi cặp** dòng có cùng khoá. Một SKU có 3 mức giá lịch sử thì mỗi đơn của SKU đó thành 3 dòng: quan hệ many-to-many làm "nổ" số dòng và cộng doanh thu nhiều lần. Phải bảo đảm phía bảng giá chỉ còn một dòng cho mỗi đơn.
+
+### Cơ chế
+- Left join giữ mọi dòng bên trái **ít nhất** một lần; nếu khoá bên phải trùng k lần thì dòng trái xuất hiện k lần.
+- {{validate="m:1"}} (hay {{"many_to_one"}}) kiểm tra khoá bên phải là duy nhất, nếu không thì ném {{MergeError: Merge keys are not unique in right dataset; not a many-to-one merge}}.
+- Giá theo thời điểm là bài toán **as-of join**: lấy dòng giá có {{valid_from}} lớn nhất nhưng không vượt {{order_date}}.
+
+~~~text
+print(prices["sku"].duplicated().sum())             # chẩn đoán: số dòng giá trùng SKU
+out = pd.merge_asof(
+    orders.sort_values("order_date"),                # merge_asof yêu cầu đã sắp xếp
+    prices.sort_values("valid_from"),
+    left_on="order_date", right_on="valid_from",
+    by="sku", direction="backward",                  # giá gần nhất trước ngày đặt
+)
+assert len(out) == len(orders)                       # chặn nổ dòng ngay trong pipeline
+~~~
+
+### Vì sao các phương án khác sai
+- **Đổi sang inner**: inner join cũng ghép mọi cặp trùng khoá nên số dòng vẫn nổ; còn mất thêm các đơn có SKU chưa có giá.
+- **drop_duplicates() sau merge**: các dòng thừa khác nhau ở {{price}} và {{valid_from}} nên không phải bản trùng; kể cả bỏ được thì cũng giữ tuỳ ý một mức giá, có thể sai kỳ.
+- **sort=True**: chỉ sắp xếp khoá trong kết quả, không thay đổi số cặp được ghép.
+
+> Senior tip: pandas còn ghép NaN với NaN khi merge (khác SQL và Polars, vốn coi NULL không khớp gì), nên SKU rỗng ở hai bảng cũng nhân dòng. Trong pipeline đối soát, luôn kiểm tra số dòng trước và sau mỗi join; Polars có {{validate="m:1"}} trong {{join}} và {{join_asof}} cho giá theo thời điểm.`,
+},
+{
+  id: 'qz-python-015',
+  topic: 'python', level: 'senior',
+  q: `Polars 1.x, thư mục {{orders/}} có 40 file Parquet (60 cột, tổng 18 GB). Cần các đơn từ 01/12/2026 với đúng 3 cột {{sku, qty, order_date}}. Đã có {{PATH = "orders/*.parquet"}} và {{cond = pl.col("order_date") >= date(2026, 12, 1)}}. Cách viết nào đọc ít dữ liệu từ đĩa nhất?`,
+  options: [
+    `{{pl.read_parquet(PATH).lazy().filter(cond).select("sku", "qty", "order_date").collect()}}`,
+    `{{pl.scan_parquet(PATH).select("sku", "qty", "order_date").filter(cond).collect()}}`,
+    `{{pl.scan_parquet(PATH).filter(cond).collect().select("sku", "qty", "order_date")}}`,
+    `{{pl.scan_parquet(PATH).collect().filter(cond).select("sku", "qty", "order_date")}}`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** chỉ khi **mọi** bước nằm trong LazyFrame cho tới {{collect()}} cuối cùng, optimizer mới thấy toàn bộ truy vấn và đẩy được cả hai thứ xuống lúc đọc file: chỉ đọc 3 cột (projection pushdown) và lọc ngay khi quét, bỏ qua row group nhờ thống kê min/max (predicate pushdown). Viết {{select}} trước hay {{filter}} trước không quan trọng.
+
+### Cơ chế
+{{print(q.explain())}} với cách viết đúng cho plan dạng:
+~~~text
+Parquet SCAN [orders/*.parquet]
+PROJECT 3/60 COLUMNS
+SELECTION: col("order_date") >= 2026-12-01
+~~~
+Mọi thứ nằm trong nút SCAN. Mỗi lần gọi {{collect()}} là một ranh giới: phần phía sau chạy eager trên dữ liệu đã nạp vào RAM, optimizer không nhìn xuyên qua được.
+
+### Vì sao các phương án khác sai
+| Cách viết | Lượng đọc từ đĩa |
+|---|---|
+| {{read_parquet(...).lazy()...}} | cả 18 GB (60 cột, mọi dòng); plan bắt đầu bằng {{DF [...]}} chứ không phải SCAN |
+| {{scan...filter(cond).collect().select(...)}} | chỉ dòng từ tháng 12 nhưng **đủ 60 cột**, vì {{select}} nằm sau {{collect()}} |
+| {{scan...collect().filter(...)}} | cả 18 GB, lọc trong RAM sau khi đã đọc hết |
+
+- {{read_parquet}} là eager: file được đọc toàn bộ trước khi {{.lazy()}} chạy, nên phần lazy phía sau chỉ còn tối ưu tính toán trong RAM.
+- {{filter(cond).collect().select(...)}}: predicate pushdown vẫn có, nhưng optimizer chỉ biết cần 3 cột sau khi đã collect, quá muộn.
+- {{collect()}} ngay sau scan: tương đương đọc eager toàn bộ.
+
+> Senior tip: đặt {{collect()}} một lần ở cuối pipeline và đưa {{print(lf.explain())}} vào review code cho các job đọc dữ liệu lớn: thấy {{PROJECT x/60 COLUMNS}} và {{SELECTION}} nằm trong SCAN là yên tâm. Tránh {{map_elements}} trong {{filter}}: Polars vẫn đẩy điều kiện vào scan nhưng không hiểu hàm Python, nên không dùng được min/max để bỏ row group và phải gọi lambda cho từng dòng.`,
+},
+{
+  id: 'qz-python-016',
+  topic: 'python', level: 'mid',
+  multi: true,
+  q: `Polars 1.x, bảng {{stock}} có cột {{wh, sku, qty}}. Dev viết:
+~~~text
+a = stock.group_by("wh").agg(pl.col("qty").sum())
+b = stock.filter(pl.col("qty") == pl.col("qty").max().over("wh"))
+~~~
+Test so {{a}} với file kết quả mẫu lúc pass lúc fail dù dữ liệu không đổi. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `{{b}} cũng chỉ còn một dòng mỗi kho như {{a}}, vì {{over("wh")}} gộp các dòng cùng kho lại thành một dòng`,
+    `{{over}} chỉ dùng được trong {{select}} hoặc {{with_columns}}; đặt trong {{filter}} như {{b}} sẽ báo lỗi ngay khi chạy`,
+    `{{a}} có một dòng mỗi kho nhưng thứ tự kho có thể đổi giữa các lần chạy; cần {{maintain_order=True}} hoặc {{sort}}`,
+    `{{b}} giữ mọi dòng có qty bằng max của kho đó, nên kho có hai SKU cùng đạt max sẽ cho ra hai dòng`,
+    `{{group_by}} của Polars luôn sắp xếp kết quả theo khoá nhóm giống pandas {{groupby}}, nên thứ tự kết quả đã ổn định`
+  ],
+  answer: [2, 3],
+  explain: `**Tóm tắt:** {{group_by().agg()}} **giảm chiều** (mỗi nhóm một dòng) và chạy song song bằng bảng băm nên thứ tự nhóm không cố định. {{expr.over()}} là window function: tính trên nhóm rồi trải kết quả về **từng dòng**, số dòng giữ nguyên, nên dùng được ngay trong {{filter}}.
+
+### Cơ chế
+- Polars chia dữ liệu cho nhiều thread và gom nhóm bằng bảng băm; nhóm nào xong trước thì ra trước. Chạy 30 lần trên cùng dữ liệu có thể thấy nhiều thứ tự khác nhau.
+- {{maintain_order=True}} giữ thứ tự xuất hiện đầu tiên nhưng chậm hơn; trong test, {{sort("wh")}} sau khi gộp thường rẻ và rõ ý hơn.
+- {{pl.col("qty").max().over("wh")}} tương đương {{MAX(qty) OVER (PARTITION BY wh)}} trong SQL: mọi dòng của một kho nhận cùng giá trị max.
+
+~~~text
+a = stock.group_by("wh").agg(pl.col("qty").sum()).sort("wh")       # thứ tự ổn định
+b = stock.filter(pl.col("qty") == pl.col("qty").max().over("wh"))  # giữ mọi dòng hoà max
+# Chỉ lấy đúng 1 dòng mỗi kho (như ROW_NUMBER() = 1), phá hoà theo thứ tự dòng:
+c = stock.filter(pl.col("qty").rank("ordinal", descending=True).over("wh") == 1)
+~~~
+
+### Vì sao các phương án khác sai
+- **b chỉ còn một dòng mỗi kho**: {{over}} không gộp dòng; {{b}} là phép lọc, có thể giữ nhiều dòng của một kho khi hoà max.
+- **over không dùng được trong filter**: {{over}} trả về một cột cùng độ dài với frame nên dùng được ở {{filter}}, {{select}} lẫn {{with_columns}}.
+- **group_by luôn sắp xếp như pandas**: pandas {{groupby}} mặc định {{sort=True}}; Polars thì không sắp xếp và không giữ thứ tự, trừ khi được yêu cầu.
+
+> Senior tip: khi port báo cáo Oracle sang Polars, câu nào có {{ORDER BY}} ở cuối thì phải có {{sort}} tương ứng; đừng dựa vào thứ tự "tình cờ đúng" của {{group_by}}. Khi thứ tự không phải yêu cầu nghiệp vụ, so kết quả trong test bằng {{assert_frame_equal(a, expected, check_row_order=False)}} của {{polars.testing}}.`,
+},
+{
+  id: 'qz-python-017',
+  topic: 'python', level: 'lead',
+  q: `Job Python (python-oracledb thin mode) chạy trên cloud, đọc 3 triệu dòng từ Oracle on-prem qua VPN, RTT ~30 ms. Bản đầu dùng {{for row in cursor}} với {{arraysize}} mặc định, mất ~16 phút. Dev đổi sang {{while rows := cur.fetchmany(50_000)}} và ghi Parquet theo lô, nhưng thời gian gần như không đổi. Giải thích nào đúng?`,
+  options: [
+    `Thin mode luôn lấy từng dòng một qua mạng, {{fetchmany}} chỉ gom lô ở phía Python; phải chuyển sang thick mode`,
+    `Băng thông VPN là nút thắt: 3 triệu dòng quá lớn để truyền nhanh hơn, cần nén dữ liệu trước khi gửi qua mạng`,
+    `Oracle giới hạn tối đa 100 dòng mỗi lần trả về; cần nhờ DBA tăng tham số này ở phía server rồi mới đổi code Python`,
+    `Số dòng mỗi round-trip do {{arraysize}} quyết định (mặc định 100), không phải {{fetchmany(n)}}: vẫn ~30.000 round-trip`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** {{fetchmany(n)}} chỉ quyết định **bao nhiêu dòng trả cho code Python mỗi lần gọi**. Driver vẫn kéo dữ liệu từ server theo từng mẻ {{arraysize}} dòng (mặc định 100), nên số round-trip không đổi: 3.000.000 / 100 = 30.000 lần × 30 ms ≈ 900 giây. Phải tăng chính {{cursor.arraysize}}.
+
+### Cơ chế
+- Tài liệu python-oracledb ghi rõ: số round-trip là như nhau dù dùng {{fetchone()}}, {{fetchmany()}} hay {{fetchall()}}; kích thước mỗi mẻ do {{arraysize}} quyết định ({{prefetchrows}}, mặc định 2, chỉ áp dụng cho mẻ đầu đi kèm lúc execute).
+- Thời gian chờ mạng ≈ số round-trip × RTT. Cùng job đó chạy trong data center (RTT 0,5 ms) chỉ mất ~15 giây chờ, nên vấn đề "ẩn" cho tới khi job chuyển lên cloud.
+
+~~~text
+cur = conn.cursor()
+cur.arraysize = 10_000                      # 300 round-trip × 30 ms ≈ 9 giây chờ mạng
+cur.execute(SQL, d1=start, d2=end)          # bind variable
+cols = [d[0].lower() for d in cur.description]
+while rows := cur.fetchmany():              # không truyền n: lấy đúng arraysize dòng
+    df = pl.DataFrame(rows, schema=cols, orient="row")
+    write_batch(df)                         # ghi Parquet theo lô, RAM chỉ giữ 1 lô
+~~~
+Bộ nhớ mỗi lô ≈ arraysize × độ rộng dòng: 10.000 × 300 byte ≈ 3 MB, rất an toàn.
+
+### Vì sao các phương án khác sai
+- **Thin mode lấy từng dòng**: sai; thin mode dùng cùng cơ chế mẻ {{arraysize}} như thick mode. Đổi mode không giảm số round-trip.
+- **Băng thông VPN**: 3 triệu dòng × 300 byte ≈ 900 MB; ở 100 Mbit/s chỉ cần khoảng 72 giây để truyền. Phần lớn 16 phút là thời gian chờ qua lại, không phải băng thông.
+- **Oracle giới hạn 100 dòng ở server**: 100 là giá trị mặc định phía client, đổi được bằng {{cursor.arraysize}} hoặc {{oracledb.defaults.arraysize}}, không cần DBA.
+
+> Senior tip: với job trích xuất xuyên mạng, tính trước "số round-trip × RTT" ngay trong design review. Tăng arraysize theo bậc (1.000, 5.000, 20.000) và đo: lợi ích thường phẳng ra sau vài nghìn. Nếu vẫn chậm thì chia theo partition hoặc khoảng khoá để chạy vài kết nối song song, và đặt job càng gần DB càng tốt.`,
+},
+{
+  id: 'qz-python-018',
+  topic: 'python', level: 'mid',
+  q: `Script tổng hợp tồn theo kho (Python 3.10) nhận dữ liệu từ cursor, chưa sắp xếp:
+~~~text
+from itertools import groupby
+from operator import itemgetter
+
+rows = [("HN", 5), ("HCM", 3), ("HN", 2)]
+for wh, grp in groupby(rows, key=itemgetter(0)):
+    print(wh, sum(q for _, q in grp))
+~~~
+Đoạn code in ra gì?`,
+  options: [
+    `Hai dòng {{HN 7}} rồi {{HCM 3}}: groupby gộp mọi phần tử cùng key và giữ thứ tự key xuất hiện đầu tiên`,
+    `Hai dòng {{HCM 3}} rồi {{HN 7}}: groupby tự sắp xếp các phần tử theo key trước khi bắt đầu gom nhóm`,
+    `Ba dòng {{HN 5}}, {{HCM 3}}, {{HN 2}}: groupby chỉ gom các phần tử liền kề nhau có cùng giá trị key`,
+    `Ném {{ValueError}} ngay vòng đầu, vì groupby bắt buộc dữ liệu đầu vào phải được sắp xếp sẵn theo key`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{itertools.groupby}} hoạt động như lệnh {{uniq}} của Unix: mở nhóm mới **mỗi khi key thay đổi** so với phần tử ngay trước. Dữ liệu chưa sắp xếp thì cùng một key bị tách thành nhiều nhóm, tổng bị chia nhỏ mà không có lỗi nào.
+
+### Cơ chế
+- groupby chỉ so với phần tử liền trước, không giữ bảng băm, nên chạy O(n) với bộ nhớ O(1): hợp để xử lý luồng dữ liệu lớn **đã sắp xếp**.
+- Mỗi {{grp}} dùng chung iterator gốc: khi vòng ngoài sang key kế tiếp, {{grp}} cũ bị vô hiệu. Lưu {{grp}} vào dict để dùng sau sẽ nhận về rỗng; phải {{list(grp)}} ngay trong vòng lặp.
+
+~~~text
+# Cách 1: sắp xếp theo đúng key trước (O(n log n))
+for wh, grp in groupby(sorted(rows, key=itemgetter(0)), key=itemgetter(0)):
+    print(wh, sum(q for _, q in grp))            # HCM 3, rồi HN 7
+
+# Cách 2: chỉ cần tổng thì dùng dict, không cần sắp xếp (O(n))
+from collections import defaultdict
+total = defaultdict(int)
+for wh, q in rows:
+    total[wh] += q                               # {"HN": 7, "HCM": 3}
+~~~
+
+### Vì sao các phương án khác sai
+- **Gộp mọi phần tử cùng key (HN 7, HCM 3)**: đó là hành vi của {{GROUP BY}} trong SQL hay {{group_by}} của Polars/pandas, vốn dùng bảng băm; {{itertools.groupby}} thì không.
+- **Tự sắp xếp trước**: groupby không bao giờ sắp xếp; muốn vậy phải tự gọi {{sorted}} với **cùng** hàm key.
+- **ValueError vì chưa sắp xếp**: groupby không kiểm tra thứ tự, nên lỗi này im lặng, nguy hiểm hơn một exception.
+
+> Senior tip: khi đọc từ Oracle, đẩy việc sắp xếp xuống DB bằng {{ORDER BY wh}} rồi dùng groupby trên cursor: xử lý từng kho một với RAM cố định, kể cả hàng chục triệu dòng. Key của groupby phải khớp đúng cột trong ORDER BY (ví dụ cùng là {{wh_id}}); sắp theo cột khác thì nhóm lại bị tách.`,
+},
+{
   id: 'qz-sql-107',
   topic: 'sql', level: 'senior',
   q: `Oracle 19c, câu báo cáo tồn kho đột ngột chậm từ 3 giây lên 9 phút. {{DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST')}} cho thấy:
@@ -12684,6 +13088,412 @@ WHERE NOT EXISTS (SELECT 1 FROM outbound_lines o WHERE o.sku = i.sku);
 - **Thêm index**: index không thay đổi ngữ nghĩa NULL.
 
 > Senior tip: trong dự án migrate, lập danh sách các câu NOT IN trên cột nullable trước khi port. Mỗi câu cần quyết định nghiệp vụ: kết quả Oracle "0 dòng" là bug cần sửa, hay hành vi mà báo cáo đang phụ thuộc. Ghi quyết định vào biên bản đối soát.`,
+},
+{
+  id: 'qz-sql-113',
+  topic: 'sql', level: 'mid',
+  q: `Oracle 19c, bảng {{orders}} có 10.000 dòng; cột {{status}} cho phép NULL (đơn vừa tạo chưa có trạng thái). Phân bố: 50 dòng {{CANCELLED}}, 30 dòng {{VOID}}, 120 dòng NULL, còn lại đã xử lý. Câu đếm "đơn còn hiệu lực":
+~~~sql
+SELECT COUNT(*) FROM orders
+WHERE status NOT IN ('CANCELLED', 'VOID');
+~~~
+trả về bao nhiêu?`,
+  options: [
+    `9.800, vì với dòng {{status}} NULL mọi phép so sánh đều cho UNKNOWN nên 120 dòng đó bị loại`,
+    `9.920, vì NULL khác cả {{'CANCELLED'}} lẫn {{'VOID'}} nên 120 dòng NULL vẫn thoả điều kiện`,
+    `0, vì chỉ cần cột {{status}} có một giá trị NULL là cả điều kiện NOT IN không trả về dòng nào`,
+    `9.920, vì Oracle coi NULL là chuỗi rỗng {{''}} và chuỗi rỗng không nằm trong danh sách`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{status NOT IN ('CANCELLED', 'VOID')}} tương đương {{status <> 'CANCELLED' AND status <> 'VOID'}}. Khi {{status}} là NULL, cả hai vế đều UNKNOWN; WHERE chỉ giữ dòng có kết quả TRUE, nên 120 đơn chưa có trạng thái biến mất: 10.000 - 50 - 30 - 120 = 9.800.
+
+### Cơ chế
+| status | so với CANCELLED | so với VOID | kết hợp AND | được đếm? |
+|---|---|---|---|---|
+| DONE | TRUE | TRUE | TRUE | có |
+| CANCELLED | FALSE | TRUE | FALSE | không |
+| NULL | UNKNOWN | UNKNOWN | UNKNOWN | **không** |
+
+~~~sql
+-- Cách 1: nói rõ ý nghiệp vụ "chưa có trạng thái cũng là còn hiệu lực"
+SELECT COUNT(*) FROM orders
+WHERE status IS NULL OR status NOT IN ('CANCELLED', 'VOID');
+
+-- Cách 2: gán giá trị thay thế (NVL trên cột cản index thường, chấp nhận được cho báo cáo)
+SELECT COUNT(*) FROM orders
+WHERE NVL(status, 'NEW') NOT IN ('CANCELLED', 'VOID');
+~~~
+
+### Vì sao các phương án khác sai
+- **9.920 vì NULL khác hai giá trị**: so sánh với NULL không ra TRUE hay FALSE mà ra UNKNOWN; "khác" không được chứng minh nên dòng bị loại.
+- **0 dòng**: đó là bẫy khi NULL nằm **trong danh sách hoặc subquery** của NOT IN ({{x NOT IN ('A', NULL)}}); ở đây NULL nằm ở cột bên trái nên chỉ các dòng NULL bị loại.
+- **9.920 vì NULL là chuỗi rỗng**: chiều ngược lại mới đúng ({{''}} được lưu thành NULL); dù coi thế nào thì phép so sánh vẫn ra UNKNOWN.
+
+> Senior tip: khi port sang Python, Polars cho cùng kết quả 9.800 ({{~pl.col("status").is_in([...])}} trả null cho dòng null và {{filter}} loại null), nhưng pandas {{~df["status"].isin([...])}} coi NaN là "không nằm trong" nên trả 9.920. Lệch 120 dòng kiểu này là lỗi đối soát hay gặp nhất khi migrate báo cáo.`,
+},
+{
+  id: 'qz-sql-114',
+  topic: 'sql', level: 'mid',
+  multi: true,
+  q: `Oracle 19c, bảng {{customers}} có cột {{phone VARCHAR2(20)}} (cho phép NULL) và {{code VARCHAR2(10) NOT NULL}}. Ứng dụng Java/Python gửi chuỗi rỗng {{''}} khi người dùng bỏ trống ô nhập. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `{{SELECT COUNT(*) FROM customers WHERE phone = ''}} luôn trả 0, kể cả khi có nhiều khách bỏ trống số điện thoại`,
+    `{{LENGTH(phone)}} trả 0 cho khách bỏ trống, nên lọc {{WHERE LENGTH(phone) = 0}} sẽ tìm ra đúng những khách đó`,
+    `{{'Tel: ' || phone}} trả NULL khi phone bỏ trống, nên luôn phải bọc {{NVL(phone, '')}} trước khi nối chuỗi`,
+    `Insert {{''}} vào cột {{code}} báo lỗi {{ORA-01400}}, vì Oracle lưu chuỗi rỗng VARCHAR2 thành NULL, không phải chuỗi`,
+    `Đọc lại bằng python-oracledb, ô phone bỏ trống trả về chuỗi rỗng {{""}} đúng như giá trị ứng dụng đã ghi vào`
+  ],
+  answer: [0, 3],
+  explain: `**Tóm tắt:** Oracle coi chuỗi VARCHAR2 độ dài 0 là **NULL**: {{''}} được lưu thành NULL và mọi phép so sánh với nó cho UNKNOWN. Đây là hành vi riêng của Oracle (tài liệu Oracle ghi rõ); PostgreSQL, Polars và Java đều phân biệt chuỗi rỗng với NULL.
+
+### Hệ quả cụ thể
+| Biểu thức | Oracle | PostgreSQL / Python |
+|---|---|---|
+| {{'' IS NULL}} | TRUE | FALSE |
+| {{phone = ''}} | UNKNOWN, không khớp dòng nào | khớp chuỗi rỗng |
+| {{LENGTH('')}} | NULL | 0 |
+
+~~~sql
+-- Tìm khách bỏ trống số điện thoại: trong Oracle chỉ có một cách đúng
+SELECT COUNT(*) FROM customers WHERE phone IS NULL;
+
+-- ORA-01400: cannot insert NULL into ("APP"."CUSTOMERS"."CODE")
+INSERT INTO customers (id, code) VALUES (1, '');
+
+-- Nối chuỗi: Oracle bỏ qua NULL, kết quả vẫn là 'Tel: '
+SELECT 'Tel: ' || phone FROM customers WHERE phone IS NULL;
+~~~
+
+### Vì sao các phương án khác sai
+- **LENGTH(phone) = 0**: {{LENGTH(NULL)}} là NULL, không phải 0, nên điều kiện này không bao giờ đúng.
+- **Nối chuỗi ra NULL**: toán tử nối chuỗi của Oracle bỏ qua NULL (khác PostgreSQL, nơi nối với NULL ra NULL); còn {{NVL(phone, '')}} vô nghĩa vì {{''}} chính là NULL.
+- **Đọc lại ra chuỗi rỗng**: giá trị đã thành NULL trong DB nên driver trả {{None}} (Java: {{null}}); code gọi {{.strip()}} hay {{.isEmpty()}} trên đó sẽ lỗi.
+
+> Senior tip: khi migrate dữ liệu Oracle sang Parquet hay PostgreSQL, quyết định chuẩn hoá một lần (ví dụ mọi chuỗi rỗng thành NULL) và ghi vào tài liệu mapping. Chiều ngược lại cũng có bẫy: hệ thống mới ghi chuỗi rỗng vào Oracle sẽ thành NULL và có thể vi phạm ràng buộc NOT NULL.`,
+},
+{
+  id: 'qz-sql-115',
+  topic: 'sql', level: 'mid',
+  q: `Oracle 19c, màn hình "10 đơn mới nhất" dùng câu:
+~~~sql
+SELECT order_id, created_at FROM orders
+WHERE ROWNUM <= 10
+ORDER BY created_at DESC;
+~~~
+Kết quả thường không phải 10 đơn mới nhất và mỗi lần chạy có thể khác nhau. Vì sao, sửa thế nào?`,
+  options: [
+    `ROWNUM đếm theo thứ tự đã sắp xếp nhưng {{DESC}} đảo ngược cách đánh số; chỉ cần đổi sang {{ORDER BY created_at ASC}} là đúng`,
+    `Thiếu index trên {{created_at}} nên Oracle sắp xếp sai; tạo index là ROWNUM sẽ lấy đúng 10 đơn mới nhất`,
+    `Phải viết {{WHERE ROWNUM BETWEEN 1 AND 10}}, vì toán tử {{<=}} không dùng được với pseudo-column ROWNUM của Oracle`,
+    `ROWNUM được gán khi dòng qua WHERE, trước ORDER BY: lấy 10 dòng bất kỳ rồi mới sắp; dùng {{FETCH FIRST 10 ROWS ONLY}}`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** ROWNUM được đánh số **khi Oracle lấy từng dòng thoả WHERE**, trước khi ORDER BY chạy. Câu trên lấy 10 dòng đầu tiên mà Oracle tình cờ đọc được (theo thứ tự lưu trữ hoặc theo index đang dùng), rồi mới sắp xếp 10 dòng đó.
+
+### Cách viết đúng
+~~~sql
+-- Cách kinh điển: sắp xếp trong subquery, cắt ở ngoài
+SELECT * FROM (
+  SELECT order_id, created_at FROM orders
+  ORDER BY created_at DESC, order_id DESC      -- thêm cột phá hoà để kết quả xác định
+) WHERE ROWNUM <= 10;
+
+-- Oracle 12c+: cú pháp chuẩn SQL
+SELECT order_id, created_at FROM orders
+ORDER BY created_at DESC, order_id DESC
+FETCH FIRST 10 ROWS ONLY;
+~~~
+- Nếu có index phù hợp trên {{(created_at, order_id)}}, plan thường là {{INDEX FULL SCAN DESCENDING}} kèm {{COUNT STOPKEY}} (hoặc {{WINDOW NOSORT STOPKEY}} với FETCH FIRST): đọc đúng 10 entry rồi dừng, không sắp xếp cả bảng.
+- Cũng vì cách đánh số này mà {{WHERE ROWNUM = 2}} hay {{ROWNUM > 1}} không bao giờ trả dòng nào: dòng đầu tiên luôn nhận ROWNUM 1, bị loại, và dòng kế tiếp lại nhận 1.
+
+### Vì sao các phương án khác sai
+- **Đổi sang ASC**: vấn đề là thứ tự thực hiện (cắt trước, sắp sau), không phải chiều sắp xếp; ASC chỉ cho 10 dòng bất kỳ xếp tăng dần.
+- **Tạo index**: có thể làm kết quả tình cờ đúng hôm nay (nếu Oracle đọc qua index), nhưng câu vẫn sai về logic và sẽ sai lại khi plan đổi.
+- **ROWNUM BETWEEN 1 AND 10**: cú pháp này chạy được và toán tử {{<=}} cũng hợp lệ; cả hai đều không sửa được việc cắt trước khi sắp.
+
+> Senior tip: phân trang sâu bằng {{OFFSET 100000 ROWS FETCH NEXT 20 ROWS ONLY}} vẫn phải đọc rồi bỏ 100.000 dòng. Với API cuộn vô hạn, dùng keyset pagination: {{WHERE created_at <= :last_ts AND (created_at < :last_ts OR order_id < :last_id)}} cùng ORDER BY như trên. Vế {{created_at <= :last_ts}} thừa về logic nhưng là điều kiện access, giúp Oracle bắt đầu range scan ngay tại vị trí trang trước; nếu chỉ viết dạng OR thì điều kiện thường chỉ là filter và trang càng sâu càng phải đọc nhiều. Có vế này, mỗi trang chỉ đọc khoảng 20 dòng qua index.`,
+},
+{
+  id: 'qz-sql-116',
+  topic: 'sql', level: 'senior',
+  q: `Bảng {{daily_sales(store_id, sale_date DATE, amount)}}: mỗi cửa hàng một dòng cho mỗi ngày có bán; ngày nghỉ (Chủ nhật, lễ) không có dòng. Cần cột "doanh số 7 ngày lịch gần nhất, tính cả hôm nay". Dev viết:
+~~~sql
+SUM(amount) OVER (PARTITION BY store_id ORDER BY sale_date
+                  ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)
+~~~
+Nhận định nào đúng?`,
+  options: [
+    `Đúng yêu cầu: mỗi ngày tối đa một dòng nên {{ROWS BETWEEN 6 PRECEDING}} luôn tương ứng đúng 7 ngày lịch`,
+    `Sai khi có ngày trống: ROWS đếm 7 dòng nên có thể trải hơn 7 ngày lịch; cần frame {{RANGE}} lùi {{INTERVAL '6' DAY}}`,
+    `Sai vì window frame không dùng được với cột DATE; phải đổi {{sale_date}} sang số Julian bằng {{TO_CHAR(sale_date, 'J')}}`,
+    `Sai vì thiếu {{GROUP BY store_id, sale_date}}; thêm vào thì frame sẽ tự giới hạn trong đúng 7 ngày lịch`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{ROWS}} là khung **vật lý** (đếm số dòng), {{RANGE}} là khung **logic** (theo giá trị của cột ORDER BY). Khi có ngày không phát sinh dòng, 7 dòng gần nhất có thể trải 9–10 ngày lịch, nên doanh số "7 ngày" bị thổi phồng đúng sau các kỳ nghỉ.
+
+### Minh hoạ: cửa hàng mở từ 01/12, nghỉ ngày 04/12 và 07/12, mỗi ngày có bán đều thu 10
+| sale_date | ROWS 6 PRECEDING | RANGE 6 ngày |
+|---|---|---|
+| 08/12 | 60 (6 dòng từ 01/12) | 50 (từ 02/12) |
+| 10/12 | 70 (7 dòng từ 02/12) | 50 (từ 04/12) |
+
+~~~sql
+SUM(amount) OVER (PARTITION BY store_id ORDER BY sale_date
+                  RANGE BETWEEN INTERVAL '6' DAY PRECEDING AND CURRENT ROW) AS sales_7d
+-- với cột DATE cũng có thể viết: RANGE BETWEEN 6 PRECEDING AND CURRENT ROW (đơn vị là ngày)
+~~~
+- RANGE có offset theo giá trị chỉ cho phép **một** biểu thức ORDER BY, kiểu số hoặc ngày giờ.
+- Nếu {{sale_date}} còn phần giờ, khung tính lùi 6 ngày từ đúng giờ đó; hãy {{TRUNC}} khi nạp bảng ngày.
+
+### Vì sao các phương án khác sai
+- **ROWS luôn bằng 7 ngày lịch**: chỉ đúng khi ngày nào cũng có dòng; dữ liệu thưa (ngày nghỉ, cửa hàng mới mở) phá giả định đó.
+- **Window không dùng được với DATE**: Oracle hỗ trợ ORDER BY cột DATE và cả offset kiểu {{INTERVAL}}; đổi sang số Julian là không cần thiết.
+- **Thêm GROUP BY**: GROUP BY gộp dòng trước khi analytic function chạy, không thay đổi định nghĩa frame.
+
+> Senior tip: một cách khác là sinh lịch đầy đủ (bảng calendar hoặc {{CONNECT BY LEVEL}}) rồi LEFT JOIN để ngày nào cũng có dòng với amount 0; khi đó ROWS và RANGE cho cùng kết quả. Khi port sang Polars, {{pl.col("amount").rolling_sum_by("sale_date", window_size="7d").over("store_id")}} tính theo thời gian như RANGE, còn {{rolling_sum(7)}} đếm dòng như ROWS.`,
+},
+{
+  id: 'qz-sql-117',
+  topic: 'sql', level: 'senior',
+  q: `Job đồng bộ tồn kho hằng đêm trên Oracle 19c:
+~~~sql
+MERGE INTO stock t
+USING stg_stock s
+ON (t.wh_id = s.wh_id AND t.sku = s.sku)
+WHEN MATCHED THEN UPDATE SET t.qty = s.qty, t.updated_at = s.updated_at
+WHEN NOT MATCHED THEN INSERT (wh_id, sku, qty, updated_at)
+  VALUES (s.wh_id, s.sku, s.qty, s.updated_at);
+~~~
+Từ khi đối tác gửi thêm các bản ghi điều chỉnh trong ngày vào {{stg_stock}}, job lỗi {{ORA-30926: unable to get a stable set of rows in the source tables}}. Nguyên nhân và cách sửa đúng?`,
+  options: [
+    `Nguồn có từ 2 dòng cùng {{(wh_id, sku)}} khớp một dòng đích; khử trùng nguồn trước, ví dụ giữ bản mới nhất`,
+    `Mệnh đề UPDATE đang sửa cột nằm trong điều kiện {{ON}}; bỏ {{wh_id, sku}} khỏi danh sách SET là hết lỗi`,
+    `Bảng đích thiếu primary key trên {{(wh_id, sku)}}; thêm constraint này thì MERGE sẽ chạy ổn định trở lại`,
+    `Một session khác đang khoá các dòng đích lúc job chạy; dời job sang giờ ít tải và thêm cơ chế retry là đủ`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** trong một câu MERGE, mỗi dòng đích chỉ được UPDATE **tối đa một lần**. Khi từ 2 dòng nguồn trở lên cùng khớp một dòng đích, Oracle không biết bản nào thắng nên dừng với ORA-30926. Gốc rễ là bảng nguồn không còn duy nhất theo khoá trong ON.
+
+### Chẩn đoán và sửa
+~~~sql
+-- 1. Tìm khoá bị trùng trong nguồn
+SELECT wh_id, sku, COUNT(*) FROM stg_stock
+GROUP BY wh_id, sku HAVING COUNT(*) > 1;
+
+-- 2. Nếu bản ghi điều chỉnh mang "giá trị mới": giữ bản mới nhất mỗi khoá
+MERGE INTO stock t
+USING (
+  SELECT wh_id, sku, qty, updated_at FROM (
+    SELECT s.*, ROW_NUMBER() OVER (PARTITION BY wh_id, sku
+                                   ORDER BY updated_at DESC, seq_no DESC) AS rn
+    FROM stg_stock s)
+  WHERE rn = 1
+) s
+ON (t.wh_id = s.wh_id AND t.sku = s.sku)
+WHEN MATCHED THEN UPDATE SET t.qty = s.qty, t.updated_at = s.updated_at
+WHEN NOT MATCHED THEN INSERT (wh_id, sku, qty, updated_at)
+  VALUES (s.wh_id, s.sku, s.qty, s.updated_at);
+~~~
+- {{seq_no}} phá hoà khi hai bản ghi trùng {{updated_at}}; thiếu nó thì bản được giữ không xác định.
+- Nếu bản ghi điều chỉnh là **chênh lệch** (+5, -2) thì giữ bản mới nhất là sai nghiệp vụ; phải {{SUM}} theo khoá trước khi MERGE. Đây là câu cần hỏi lại đối tác, không phải chuyện kỹ thuật.
+- Nhánh INSERT không báo ORA-30926: hai dòng nguồn trùng khoá chưa có ở đích sẽ cùng được insert, rồi lỗi {{ORA-00001}} nếu có unique constraint, hoặc âm thầm tạo bản trùng nếu không có.
+
+### Vì sao các phương án khác sai
+- **Sửa cột trong ON**: lỗi đó là {{ORA-38104}} (columns referenced in the ON clause cannot be updated), và câu MERGE này không SET {{wh_id}} hay {{sku}}.
+- **Thêm primary key ở đích**: đích vốn đã duy nhất; trùng lặp nằm ở **nguồn**. Constraint ở đích không ngăn được việc một dòng đích khớp nhiều dòng nguồn.
+- **Khoá dòng bởi session khác**: tranh chấp khoá làm câu lệnh chờ (hoặc {{ORA-00060}} nếu deadlock), không sinh ORA-30926; chạy giờ khác vẫn lỗi vì dữ liệu nguồn vẫn trùng.
+
+> Senior tip: đặt bước kiểm tra "khoá nguồn duy nhất" ngay sau khi nạp staging, cho job dừng sớm kèm danh sách khoá trùng, thay vì để MERGE lỗi giữa chừng lúc 2 giờ sáng. Khi port sang Polars, {{stg.filter(pl.len().over("wh_id", "sku") > 1)}} cho ra đúng danh sách đó.`,
+},
+{
+  id: 'qz-sql-118',
+  topic: 'sql', level: 'senior',
+  multi: true,
+  q: `Oracle 19c, bảng {{categories(id, parent_id, name)}} đang dùng {{CONNECT BY PRIOR id = parent_id START WITH parent_id IS NULL}} kèm {{LEVEL}} và {{SYS_CONNECT_BY_PATH}}. Team viết lại bằng recursive WITH (chuẩn SQL, dễ port sang PostgreSQL). Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `Có thể dùng thẳng pseudo-column {{LEVEL}} trong phần đệ quy, Oracle tự tính độ sâu giống như khi dùng CONNECT BY`,
+    `Oracle bắt buộc khai báo danh sách cột ở tiêu đề ({{WITH tree (id, parent_id, lvl) AS ...}}) và nối hai phần bằng {{UNION ALL}}`,
+    `Dữ liệu có vòng làm CONNECT BY báo {{ORA-01436}} nếu thiếu {{NOCYCLE}}; recursive WITH có mệnh đề {{CYCLE}} để đánh dấu và dừng`,
+    `Recursive WITH luôn trả kết quả theo chiều sâu giống CONNECT BY, và Oracle không có cú pháp nào để chọn thứ tự duyệt khác`,
+    `Phần đệ quy nên nối bằng {{UNION}} (khử trùng) thay cho {{UNION ALL}}, để Oracle tự loại các nhánh bị lặp trong cây`
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** recursive WITH (recursive subquery factoring, có từ Oracle 11gR2) gồm phần **anchor** (các nút gốc) và phần **đệ quy** tham chiếu chính nó, nối bằng {{UNION ALL}}, với danh sách cột bắt buộc ở tiêu đề. Những gì CONNECT BY làm sẵn (LEVEL, đường dẫn, thứ tự duyệt, phát hiện vòng) phải viết tường minh bằng cột tự tính, mệnh đề {{SEARCH}} và {{CYCLE}}.
+
+### Viết lại tương đương
+~~~sql
+WITH tree (id, parent_id, name, lvl, path) AS (
+  SELECT id, parent_id, name, 1, CAST('/' || name AS VARCHAR2(4000))
+  FROM categories WHERE parent_id IS NULL                -- anchor
+  UNION ALL
+  SELECT c.id, c.parent_id, c.name, t.lvl + 1, t.path || '/' || c.name
+  FROM categories c JOIN tree t ON c.parent_id = t.id   -- phần đệ quy
+)
+SEARCH DEPTH FIRST BY name SET ord                       -- thứ tự như CONNECT BY
+CYCLE id SET is_cycle TO 'Y' DEFAULT 'N'                 -- chặn vòng lặp, vai trò như NOCYCLE
+SELECT id, lvl, path FROM tree ORDER BY ord;
+~~~
+| CONNECT BY | Recursive WITH |
+|---|---|
+| {{LEVEL}} | cột {{lvl}} tự cộng 1 mỗi tầng |
+| {{SYS_CONNECT_BY_PATH(name, '/')}} | cột {{path}} tự nối chuỗi |
+| {{ORDER SIBLINGS BY name}} | {{SEARCH DEPTH FIRST BY name SET ord}} |
+| {{NOCYCLE}} | {{CYCLE ... SET ... TO ... DEFAULT ...}} |
+
+- Khi dữ liệu có vòng, kết quả không giống hệt: {{CYCLE}} trả thêm chính dòng bị lặp với {{is_cycle = 'Y'}} (và không đi tiếp từ dòng đó), còn {{CONNECT_BY_ISCYCLE = 1}} đánh dấu dòng cha của nó. Khi đối soát với kết quả CONNECT BY cũ, lọc {{WHERE is_cycle = 'N'}}.
+
+### Vì sao các phương án khác sai
+- **Dùng thẳng LEVEL**: LEVEL chỉ tồn tại trong truy vấn CONNECT BY; đặt vào recursive WITH sẽ báo {{ORA-01788}} (CONNECT BY clause required in this query block).
+- **Luôn theo chiều sâu, không chọn được thứ tự**: Oracle có {{SEARCH DEPTH FIRST}} và {{SEARCH BREADTH FIRST}}; không khai báo thì thứ tự không được bảo đảm, phải ORDER BY tường minh.
+- **Dùng UNION**: Oracle bắt buộc {{UNION ALL}} giữa anchor và phần đệ quy (lỗi {{ORA-32040}}); chống vòng lặp là việc của mệnh đề CYCLE.
+
+> Senior tip: nên ép kiểu cột {{path}} ở anchor ({{CAST(... AS VARCHAR2(4000))}}) để đủ rộng cho các tầng sâu. Hiệu năng hai cách có thể chênh đáng kể trên cây lớn, nên so plan và thời gian trên dữ liệu thật trước khi đổi; khi port, nhớ PostgreSQL cần {{WITH RECURSIVE}}, còn Oracle không dùng từ khoá RECURSIVE.`,
+},
+{
+  id: 'qz-sql-119',
+  topic: 'sql', level: 'senior',
+  q: `Bảng {{orders}} 40 triệu dòng, cột {{created_at DATE}} có index {{IX_ORD_CREATED}}. Service Java (Hibernate 6) lọc {{WHERE created_at >= ? AND created_at < ?}} với tham số {{LocalDateTime}}, được driver JDBC bind kiểu TIMESTAMP. Plan là {{TABLE ACCESS FULL ORDERS}}, mục Predicate Information ghi {{filter(INTERNAL_FUNCTION("CREATED_AT")>=:1 AND INTERNAL_FUNCTION("CREATED_AT")<:2)}}. Chạy câu đó trong SQL Developer với literal DATE thì dùng index. Nguyên nhân và cách sửa?`,
+  options: [
+    `Bind variable khiến optimizer không biết giá trị nên luôn chọn full scan; thay bằng literal ngày trong code Java là xong`,
+    `Statistics của {{IX_ORD_CREATED}} đã cũ nên optimizer đánh giá sai chi phí; gather stats cho index là plan sẽ đổi`,
+    `DATE so với TIMESTAMP nên Oracle chuyển chính cột sang TIMESTAMP, index không range scan được; sửa bằng {{CAST(? AS DATE)}}`,
+    `Index B-tree không hỗ trợ điều kiện khoảng trên cột DATE; đổi {{IX_ORD_CREATED}} sang bitmap index là optimizer sẽ dùng`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Oracle chỉ so sánh được hai giá trị cùng kiểu. DATE và TIMESTAMP khác kiểu, TIMESTAMP chính xác hơn, nên Oracle nâng **cột** {{created_at}} lên TIMESTAMP cho từng dòng; plan thể hiện bằng {{INTERNAL_FUNCTION("CREATED_AT")}}. Điều kiện có hàm bọc quanh cột thì không dùng được index range scan, nên câu lệnh full scan 40 triệu dòng.
+
+### Cơ chế
+- Literal {{DATE '2026-12-01'}} cùng kiểu với cột nên điều kiện giữ nguyên, plan có {{access}} trên index.
+- Bind TIMESTAMP thì việc chuyển kiểu rơi vào cột, giống bẫy so cột VARCHAR2 với số. Không thể tạo function-based index cho {{INTERNAL_FUNCTION}}.
+- Cách sửa: chuyển kiểu ở phía **tham số** để cột được giữ nguyên.
+
+~~~sql
+SELECT order_id, created_at FROM orders
+WHERE created_at >= CAST(:from_ts AS DATE)     -- chuyển kiểu tham số, không chạm cột
+  AND created_at <  CAST(:to_ts AS DATE);
+~~~
+Lựa chọn khác: đổi cột sang {{TIMESTAMP}} nếu thật sự cần phần lẻ giây (kèm migration và rebuild index), hoặc bind đúng kiểu DATE ở tầng truy cập dữ liệu.
+
+### Vì sao các phương án khác sai
+- **Bind variable luôn dẫn tới full scan**: sai; bind đúng kiểu vẫn range scan bình thường. Thay bằng literal còn gây hard parse mỗi lần gọi và mở đường cho SQL injection.
+- **Gather stats**: statistics không xoá được hàm chuyển kiểu trên cột; plan vẫn là full scan.
+- **Bitmap index**: B-tree hỗ trợ điều kiện khoảng trên DATE hoàn toàn bình thường; bitmap index còn không hợp với bảng OLTP ghi nhiều vì mỗi lần cập nhật khoá cả một dải dòng.
+
+> Senior tip: khi review hiệu năng, đọc mục Predicate Information trước tiên: thấy {{INTERNAL_FUNCTION}}, {{TO_NUMBER}} hay {{SYS_OP_C2C}} bao quanh tên cột là dấu hiệu chuyển kiểu ngầm. Lỗi này hay xuất hiện sau khi nâng cấp ORM hoặc đổi kiểu field ngày giờ trong entity, nên đưa vài câu truy vấn trọng yếu vào kiểm thử plan tự động.`,
+},
+{
+  id: 'qz-sql-120',
+  topic: 'sql', level: 'senior',
+  q: `Oracle 19c, chạy câu báo cáo với hint {{GATHER_PLAN_STATISTICS}} rồi xem {{DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST')}}:
+~~~text
+| Id | Operation                     | Name        | Starts | E-Rows | A-Rows | Buffers |
+|  1 |  NESTED LOOPS                 |             |      1 |   2000 |   1980 |    6100 |
+|* 2 |   TABLE ACCESS FULL           | ORDERS      |      1 |   2000 |   1980 |     160 |
+|  3 |   TABLE ACCESS BY INDEX ROWID | CUSTOMERS   |   1980 |      1 |   1980 |    5940 |
+|* 4 |    INDEX UNIQUE SCAN          | PK_CUSTOMER |   1980 |      1 |   1980 |    3960 |
+~~~
+Một đồng nghiệp kết luận: "Bước 3 và 4 ước lượng sai gần 2.000 lần (E-Rows 1, A-Rows 1980), phải gather stats bảng CUSTOMERS". Nhận định nào đúng?`,
+  options: [
+    `Đúng: E-Rows 1 so với A-Rows 1980 là lệch rất lớn, chứng tỏ statistics của CUSTOMERS đã cũ và cần gather lại ngay`,
+    `Sai: E-Rows là ước lượng cho mỗi lần chạy, A-Rows là tổng mọi lần; 1 × 1980 Starts khớp A-Rows, ước lượng rất sát`,
+    `Sai: A-Rows chỉ chính xác khi câu chạy song song, còn câu này chạy tuần tự nên các con số không đáng tin`,
+    `Đúng: Starts 1980 cho thấy index PK_CUSTOMER bị phân mảnh nên phải quét lại nhiều lần, cần rebuild index`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** trong ALLSTATS, **E-Rows là ước lượng cho một lần thực thi** của bước đó, còn **A-Rows là tổng thực tế qua mọi lần** (cột Starts). Muốn so phải lấy E-Rows × Starts: ở bước 3 và 4 là 1 × 1980 = 1980, khớp A-Rows. Plan này ước lượng tốt.
+
+### Đọc plan đúng cách
+- Bước 2 quét ORDERS một lần (Starts 1), ước 2000, thực tế 1980: lệch 1%.
+- NESTED LOOPS chạy phía trong một lần cho mỗi dòng phía ngoài, nên bước 3 và 4 có Starts = 1980. Mỗi lần tra PK trả đúng 1 dòng, đúng như E-Rows = 1.
+- Buffers cộng dồn từ dưới lên: 160 (bước 2) + 5940 (bước 3, đã gồm 3960 của bước 4) = 6100 ở bước 1; mỗi lần tra PK chỉ tốn 2 block index.
+- Ước lượng sai thật sự là khi E-Rows × Starts lệch A-Rows hàng chục lần trở lên, ví dụ một bước Starts 1, E-Rows 1 nhưng A-Rows 480.000.
+
+~~~sql
+SELECT /*+ GATHER_PLAN_STATISTICS */ o.order_id, c.name
+FROM orders o JOIN customers c ON c.customer_id = o.customer_id
+WHERE o.created_at >= DATE '2026-12-01';
+
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST'));
+~~~
+
+### Vì sao các phương án khác sai
+- **Lệch 1980 lần, cần gather stats**: so nhầm đơn vị (ước lượng một lần với tổng thực tế); gather stats ở đây chỉ tốn công và có thể làm một plan đang tốt bị đổi.
+- **A-Rows chỉ đúng khi chạy song song**: không có quy tắc đó; A-Rows được đo thật khi bật {{GATHER_PLAN_STATISTICS}} hoặc {{STATISTICS_LEVEL = ALL}}, với cả câu chạy tuần tự.
+- **Index bị phân mảnh**: Starts 1980 là hệ quả bình thường của nested loop với 1980 dòng phía ngoài, không liên quan cấu trúc index.
+
+> Senior tip: quy tắc E-Rows × Starts có ngoại lệ với bước chạy qua nhiều partition hoặc chạy song song, khi E-Rows có thể là ước lượng cho cả đối tượng. Khi điều tra câu chậm, tìm bước **đầu tiên tính từ dưới lên** có độ lệch lớn: mọi quyết định phía trên đều dựa vào con số sai đó.`,
+},
+{
+  id: 'qz-sql-121',
+  topic: 'sql', level: 'lead',
+  q: `Bảng {{stock_txn}} 2,4 tỷ dòng, partition RANGE theo ngày trên {{txn_date}} (interval 1 ngày, giữ 3 năm ≈ 1.100 partition), có LOCAL index {{IX_TXN_SKU (sku)}}. API tra lịch sử một SKU chạy {{SELECT ... FROM stock_txn WHERE sku = :sku}}, không có điều kiện ngày, trả ~40 dòng. Plan: {{PARTITION RANGE ALL}}, bước {{INDEX RANGE SCAN IX_TXN_SKU}} có Starts = 1.096, Buffers ~3.500; p99 tăng dần theo số partition. Hướng xử lý nào hợp lý nhất?`,
+  options: [
+    `Thêm điều kiện ngày theo nghiệp vụ để cắt partition; nếu buộc tra mọi ngày thì dùng global index trên {{sku}}`,
+    `Đổi sang local index ghép {{(sku, txn_date)}}: khi cột đầu của index là {{sku}}, Oracle tự cắt partition theo sku`,
+    `Gather stats cho toàn bộ 1.100 partition để optimizer thấy chỉ có ~40 dòng và chuyển sang PARTITION RANGE SINGLE`,
+    `Thêm hint {{PARALLEL(16)}} để 1.096 lần dò index chạy song song trên nhiều tiến trình, không cần đổi thiết kế`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** local index được chia partition **giống hệt bảng** (theo {{txn_date}}), nên mỗi partition có một cây B-tree riêng. Không có điều kiện trên khoá partition thì Oracle không cắt được partition nào và phải dò {{IX_TXN_SKU}} ở cả 1.096 cây, mỗi cây 2–3 block, dù chỉ ~40 dòng có dữ liệu.
+
+### Cơ chế
+- Partition pruning chỉ dựa vào điều kiện trên **khoá partition**. {{sku = :sku}} không nói gì về ngày nên plan là {{PARTITION RANGE ALL}}, và bước index có Starts bằng số partition.
+- Chi phí tăng tuyến tính theo số partition: thêm một ngày là thêm một lần dò. Block gốc của các partition cũ ít được truy cập nên hay phải đọc từ đĩa, làm p99 xấu hơn p50 nhiều.
+
+| Cách làm | Số lần dò index | Đánh đổi |
+|---|---|---|
+| Thêm {{txn_date >= TRUNC(SYSDATE) - 90}} | ~90 | đổi hành vi API, cần nghiệp vụ đồng ý |
+| Global index trên {{sku}} | 1 | drop partition phải bảo trì index |
+| Giữ nguyên local index | 1.096 và tăng dần | không sửa gì, chậm dần đều |
+
+~~~sql
+CREATE INDEX ix_txn_sku_g ON stock_txn (sku) ONLINE;          -- global, không partition
+ALTER TABLE stock_txn DROP PARTITION FOR (DATE '2023-12-01')
+  UPDATE GLOBAL INDEXES;                                       -- giữ index ở trạng thái USABLE
+~~~
+Từ 12c, {{DROP PARTITION ... UPDATE GLOBAL INDEXES}} chạy nhanh nhờ asynchronous global index maintenance: entry mồ côi được một job định kỳ dọn sau.
+
+### Vì sao các phương án khác sai
+- **Local index (sku, txn_date) tự cắt theo sku**: local index luôn chia theo khoá partition của bảng; đổi cột index không tạo ra pruning theo {{sku}}, vẫn phải dò 1.096 cây.
+- **Gather stats**: statistics không biến điều kiện trên {{sku}} thành điều kiện trên {{txn_date}}; PARTITION RANGE SINGLE chỉ có khi lọc theo khoá partition.
+- **PARALLEL(16)**: API OLTP gọi hàng trăm lần mỗi giây mà mỗi lần chiếm 16 PX server sẽ nhanh chóng cạn {{PARALLEL_MAX_SERVERS}}; tổng công việc không giảm, chỉ dồn thêm tài nguyên.
+
+> Senior tip: chọn khoá partition theo **cách dữ liệu bị xoá và được truy vấn nhiều nhất**. Bảng giao dịch thường partition theo ngày để drop dữ liệu cũ; khi đó mọi API tra theo thực thể (SKU, khách hàng) cần hoặc điều kiện thời gian, hoặc global index. Ghi quyết định này vào ADR trước khi bảng lên hàng tỷ dòng.`,
+},
+{
+  id: 'qz-sql-122',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Job export Oracle sang Parquet chạy một câu SELECT dài 2 giờ 40 phút trên {{stock_txn}}, trong khi hệ thống vẫn ghi vào bảng này liên tục. Sau khoảng 2 giờ, job chết với {{ORA-01555: snapshot too old: rollback segment number 12 with name "_SYSSMU12_1840135276$" too small}}. {{UNDO_RETENTION}} đang là 900 giây. Phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    `Câu SELECT đọc nhất quán tại SCN lúc bắt đầu; block bị sửa sau đó phải dựng lại từ undo, và phần undo đó đã bị ghi đè`,
+    `Đặt isolation level {{READ UNCOMMITTED}} cho session export để đọc thẳng dữ liệu mới nhất mà không cần dựng lại từ undo`,
+    `Trong vòng lặp đọc cursor, gọi {{conn.commit()}} sau mỗi lô để Oracle giải phóng phần undo mà câu SELECT đang giữ`,
+    `Lỗi do bảng bị transaction khác khoá quá lâu; thêm {{FOR UPDATE SKIP LOCKED}} vào câu SELECT để bỏ qua dòng bị khoá`,
+    `Tách export thành nhiều câu ngắn theo partition hoặc khoảng khoá, và/hoặc tăng {{UNDO_RETENTION}} cùng dung lượng undo`
+  ],
+  answer: [0, 4],
+  explain: `**Tóm tắt:** Oracle bảo đảm **read consistency**: mọi dòng mà một câu SELECT trả về đều phản ánh dữ liệu tại SCN lúc câu bắt đầu. Block nào bị sửa sau thời điểm đó, Oracle dựng lại phiên bản cũ bằng undo. Câu chạy hơn 2 giờ cần undo của hơn 2 giờ; với {{UNDO_RETENTION}} 900 giây và undo bị tái sử dụng, phần cần thiết đã bị ghi đè nên câu lệnh thất bại.
+
+### Cơ chế
+- Undo của transaction đã commit và cũ hơn retention được phép ghi đè khi cần chỗ; nếu thiếu chỗ và không bật {{RETENTION GUARANTEE}}, cả undo chưa hết hạn cũng có thể bị ghi đè. Oracle tự điều chỉnh retention ({{TUNED_UNDORETENTION}}) theo câu dài nhất, nhưng không vượt được giới hạn dung lượng undo.
+- {{V$UNDOSTAT}} cho biết câu dài nhất ({{MAXQUERYLEN}}), retention thực tế ({{TUNED_UNDORETENTION}}) và số lần ORA-01555 ({{SSOLDERRCNT}}).
+
+~~~sql
+SELECT begin_time, maxquerylen, tuned_undoretention, ssolderrcnt
+FROM v$undostat ORDER BY begin_time DESC FETCH FIRST 12 ROWS ONLY;
+
+ALTER SYSTEM SET undo_retention = 14400;        -- 4 giờ, phải đủ dung lượng undo
+-- Chỉ khi buộc phải ưu tiên câu đọc dài:
+ALTER TABLESPACE undotbs1 RETENTION GUARANTEE;   -- DML có thể lỗi khi undo đầy
+~~~
+
+### Vì sao các phương án khác sai
+- **READ UNCOMMITTED**: Oracle không hỗ trợ mức này (chỉ có READ COMMITTED, SERIALIZABLE và READ ONLY); đọc dữ liệu chưa commit cũng không phải điều một bản export cần.
+- **Commit trong vòng lặp đọc**: commit không giải phóng gì cho câu SELECT. Nếu job vừa đọc vừa sửa chính bảng đó ("fetch across commit"), commit thường xuyên còn khiến undo của chính nó được tái sử dụng sớm hơn, tăng nguy cơ ORA-01555.
+- **FOR UPDATE SKIP LOCKED**: ORA-01555 không liên quan khoá, vì câu đọc của Oracle không chờ khoá. Thêm FOR UPDATE còn khoá hàng triệu dòng, chặn luôn hệ thống đang ghi.
+
+> Senior tip: với bảng partition theo ngày, export các partition đã "đóng" (không còn DML) thì gần như không cần undo; chỉ partition hiện tại mới rủi ro, nên tách job theo partition bền vững hơn tăng retention. Nếu các phần phải cùng một thời điểm, chốt một SCN rồi đọc từng phần bằng {{AS OF SCN :scn}}, nhưng flashback query vẫn cần undo cho tới khi phần cuối chạy xong.`,
 },
 {
   id: 'qz-dataeng-001',
