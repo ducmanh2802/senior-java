@@ -15435,4 +15435,284 @@ Mỗi tuần 10 phút, ghi theo mẫu: **bối cảnh, việc tôi làm, kết q
   ],
   tags: ['AI', 'performance', 'career', 'self-review', 'behavioral']
 },
+{
+  id: 'testing-100',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Dùng Testcontainers cho PostgreSQL và Kafka trong CI thì phải xử lý gì về thời gian chạy, port khi nhiều job song song, container dùng chung và việc dọn container khi job bị hủy?',
+  a: `**Tóm tắt:** Testcontainers chạy database và broker thật (PostgreSQL, Kafka) trong Docker từ bên trong test Java, nên loại bỏ hẳn lớp bug chạy được trên H2 hay embedded broker nhưng chết trên production. Trong CI có ba vấn đề thực tế: một, nhiều job chạy song song trên cùng một runner có port cứng 5432, 9092 bị xung đột; hai, khởi động container mỗi lần chạy làm suite chậm nên phải dùng container dùng chung (singleton) và vớiReuse; ba, job bị hủy giữa chừng để lại container lơ lửng, đầy ổ, vì Ryuk không kịp dọn. Cách xử lý: để Docker tự cấp port động, lấy port qua API của Testcontainers, dùng image ghim phiên bản (không latest), bật vớiReuse chỉ ở máy dev (CI luôn môi trường sạch), và hiểu giới hạn của Ryuk khi job bị hủy.
+
+### Tại sao không dùng H2 hay embedded broker
+| | H2 / embedded broker | PostgreSQL + Kafka thật qua Testcontainers |
+|---|---|---|
+| Engine | engine riêng, khác production | đúng engine của production |
+| Kiểu dữ liệu | không có jsonb, khác collation | jsonb, index GIN, timestamptz |
+| Kafka | không chạy broker thật | broker KRaft thật, serializer thật |
+| Chi phí | nhanh, không cần Docker | chậm hơn vài giây khởi động container |
+
+Bất kỳ truy vấn nào phụ thuộc index, unique, timezone hoặc serializer Kafka đều không đáng tin trên H2 hay embedded broker.
+
+### Port động và chạy nhiều job song song
+Không bao giờ hardcode port 5432 hoặc 9092. Testcontainers khởi động container với port ngẫu nhiên trên máy chủ, và bạn lấy port thực tế qua {{getFirstMappedPort()}} hoặc {{getBootstrapServers()}}. Khi nhiều job CI chạy song song trên cùng một runner, mỗi job dùng container riêng với port động, nên không bị xung đột. Với Kafka, nhớ cấu hình advertised listeners trỏ về host:port động của container, nếu không producer và consumer sẽ cố kết nối về localhost bên trong container và thất bại.
+
+### Reuse, singleton và image ghim phiên bản
+- **Singleton container**: một container static dùng chung cho cả suite test, khởi động một lần thay vì mỗi lớp test. Trường hợp cần container khác nhau cho từng lớp, mỗi lớp khởi động container riêng nhưng tốn thời gian.
+- **withReuse(true)** plus {{testcontainers.reuse.enable=true}} trong {{~/.testcontainers.properties}}: container sống qua nhiều lần chạy {{mvn test}} trên máy dev. Chỉ nên bật ở local; CI phải tắt vì mỗi job là môi trường sạch.
+- **Image ghim phiên bản**: dùng {{postgres:16-alpine}} và {{confluentinc/cp-kafka:7.5.0}}, không dùng {{latest}}, để build có thể tái lập và tận dụng Docker layer cache. Pull sẵn image ở đầu job CI để không bị ảnh hưởng bởi mạng Registry khi chạy test.
+
+### Ví dụ code — Postgres và Kafka cùng kiểm chứng một luồng đặt hàng
+~~~java
+@Testcontainers
+@SpringBootTest
+class OrderServiceIntegrationTest {
+    static final Network network = Network.newNetwork();
+
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer<?> postgres =
+        new PostgreSQLContainer<>("postgres:16-alpine")
+            .withDatabaseName("orders")
+            .withNetwork(network);
+
+    @Container
+    static KafkaContainer kafka =
+        new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"))
+            .withNetwork(network)
+            .withNetworkAliases(List.of("kafka"));
+
+    @DynamicPropertySource
+    static void kafkaProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
+    }
+
+    @Test void place_order_publishes_event_to_kafka() {
+        // gọi service tạo đơn, kiểm tra đơn trong Postgres và sự kiện trong Kafka topic
+    }
+}
+~~~
+- {{@ServiceConnection}} (Spring Boot 3.1+) tự nối container vào {{spring.datasource.*}}, không cần khai báo URL bằng tay.
+- Với Kafka, nếu không set {{auto.create.topics.enable=true}}, producer gửi topic chưa tạo sẽ lỗi; hãy tạo topic trước hoặc bật tùy chọn tùy chính sách team.
+
+### Bẫy thường gặp trong CI
+- **Port cứng bị xung đột** khi hai job cùng chạy trên một runner ⇒ luôn dùng port động.
+- **Container lơ lửng sau khi job bị hủy**: Ryuk dọn container khi JVM tắt bình thường, nhưng nếu CI worker bị kill thì container vẫn sống và dần đầy ổ. Dùng tên container cố định và dọn sạch trước khi bắt đầu job mới, hoặc điều hành runner dọn container chưa dùng.
+- **Consumer group id trùng giữa các test**: offset bị nhóm khác ăn, test fail lung tung. Mỗi test nên dùng group id riêng hoặc xóa topic/group sau khi xong.
+- **Kafka không tạo topic tự động** (mặc định của một số bản) ⇒ producer gửi thất bại, nhìn như lỗi code mà thực tế là cấu hình broker.
+
+### Ví dụ đời thực
+Một đội kiểm thử module đặt hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.6) trên CI GitHub Actions với 4 job chạy song song. Ban đầu hardcode port 5432 cho PostgreSQL container ⇒ 2 job cùng chạy thất bại với lỗi port đã được sử dụng. Sau khi đổi sang port động và mỗi job khởi động container riêng, 4 job chạy đồng bộ mà không xung đột. Ban đầu mỗi lớp test lại khởi động container PostgreSQL riêng ⇒ 120 lớp test làm CI mất 14 phút. Chuyển sang singleton container dùng chung cho toàn bộ suite và vớiReuse ở máy dev ⇒ CI còn 7 phút 30 giây. Một lần job bị hủy giữa chừng, 3 container PostgreSQL vẫn sống trên runner và khiến job hôm sau không khởi động được container mới ⇒ đội viết script dọn container có nhãn testcontainers trước khi bắt đầu job. Kết quả đo được: CI ổn định dưới 8 phút, không còn lỗi port xung đột, và trong 2 tháng không còn sự tích chạy được local mà chết CI do sai khác database hoặc broker.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng Testcontainers cho test tích hợp vì nó chạy đúng engine của production — PostgreSQL 15 và Kafka 3.6 — trong Docker, loại bỏ lỗi sai khác dialect và serializer khi dùng H2 hay embedded broker. Trong CI, tôi không bao giờ hardcode port; Docker tự cấp port động và lấy qua API của Testcontainers, nên nhiều job có thể chạy song song trên cùng runner mà không xung đột. Tôi dùng singleton container dùng chung cho cả suite để chỉ khởi động một lần, ghim phiên bản image (postgres:16-alpine, confluentinc/cp-kafka:7.5.0) để build tái lập, và bật vớiReuse chỉ ở máy dev — CI luôn dùng môi trường sạch. Tôi cũng để ý đến Ryuk: nếu job bị hủy giữa chừng, container có thể lơ lửng, nên có quy trình dọn sạch trước mỗi lần chạy. Kết quả là CI ổn định dưới 8 phút và không còn lỗi chạy được local, chết CI.
+
+> Senior tip: hãy kiểm thử cả hai container cùng lúc khi service của bạn cần cả Postgres và Kafka. Nhiều đội kiểm thử từng phần (chỉ DB hoặc chỉ Kafka) rồi mới phát hiện lỗi kết nối giữa hai hệ thống, ví dụ service ghi đơn vào Postgres xong nhưng publish sự kiện vào Kafka thất bại vì hai container không cùng mạng Docker.`,
+  follow: [
+    'Khi nào bạn chấp nhận khởi động container mới cho mỗi lớp test thay vì dùng singleton?',
+    'Với Kafka, bạn xử lý thế nào khi consumer group id bị trùng giữa các test chạy song song?',
+    'Nếu runner CI không có Docker daemon, bạn vẫn dùng Testcontainers được không?'
+  ],
+  tags: ['Testcontainers', 'PostgreSQL', 'Kafka', 'CI', 'reuse', 'integration-test'],
+},
+{
+  id: 'testing-101',
+  topic: 'testing',
+  level: 'senior',
+  q: '@WebMvcTest/@DataJpaTest khác @SpringBootTest ở chỗ nào về tốc độ và phạm vi kiểm thử, và khi nào bạn thực sự cần @SpringBootTest với cổng ngẫu nhiên (RANDOM_PORT) plus TestRestTemplate?',
+  a: `**Tóm tắt:** @WebMvcTest và @DataJpaTest chỉ nạp một phần ngữ cảnh Spring nên rất nhanh (1–2 giây) nhưng không thể kiểm chứng toàn bộ chuỗi xử lý HTTP thật: bộ lọc thực tế (CORS, CSRF, bộ lọc tùy chỉnh), trình xử lý lỗi toàn cục ({{@ControllerAdvice}}), cấu hình Jackson thật và mã phản hồi thật từ mạng. @SpringBootTest với {{webEnvironment = RANDOM_PORT}} khởi động một server thật trên port ngẫu nhiên, và TestRestTemplate gọi qua HTTP thật ⇒ chậm hơn (10–30 giây) nhưng bắt được lỗi slice test bỏ sót. Quy tắc thực tế: 85–90% test dùng slice test cho controller, validation, repository; 10–15% dùng {{@SpringBootTest}} plus RANDOM_PORT cho luồng khói và xử lý lỗi thực tế.
+
+### Khi nào slice test không đủ
+| Tình huống | Slice test ({{@WebMvcTest}}/{{@DataJpaTest}}) | {{@SpringBootTest}} plus RANDOM_PORT |
+|---|---|---|
+| Kiểm tra controller, validation, mapping JSON | đủ, nhanh | có thể dùng nhưng chậm |
+| Kiểm tra repository, JPQL, constraint | đủ với DB embedded hoặc Testcontainers | dư thừa |
+| Bộ lọc tùy chỉnh, thứ tự bộ lọc, CORS preflight thực tế | thường bỏ sót | bắt được |
+| Trình xử lý lỗi toàn cục trả payload chuẩn | chạy được một phần (không đủ ngữ cảnh) | bắt được thật |
+| Theo hướng redirect, cookie, mã lỗi từ mạng thật | không thể | làm được |
+| Thời gian chạy | 1–2 giây | 10–30 giây |
+
+### Ví dụ code — kiểm tra redirect và mã lỗi qua server thật
+~~~java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class OrderFlowIT {
+    @LocalServerPort int port;
+    TestRestTemplate rest = new TestRestTemplate();
+
+    @Test void create_order_then_redirect_to_detail() {
+        ResponseEntity<String> create =
+            rest.postForEntity("http://localhost:" + port + "/api/orders", orderRequest, String.class);
+        assertThat(create.getStatusCode().is3xxRedirection()).isTrue();
+        URI location = create.getHeaders().getLocation();
+        ResponseEntity<String> detail = rest.getForEntity(location, String.class);
+        assertThat(detail.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(detail.getBody()).contains("OD-123");
+    }
+
+    @Test void global_error_handler_returns_standard_payload() {
+        ResponseEntity<String> response =
+            rest.getForEntity("http://localhost:" + port + "/api/orders/no-such-id", String.class);
+        assertThat(response.getStatusCode().is4xxClientError()).isTrue();
+        assertThat(response.getBody()).contains("error");
+    }
+}
+~~~
+- TestRestTemplate mặc định không tự theo hướng redirect; bạn tự lấy header {{Location}} rồi gọi tiếp nếu muốn kiểm tra chuỗi redirect.
+- Mỗi lớp {{@SpringBootTest}} thường khởi động ngữ cảnh riêng và cổng riêng ⇒ port động tránh xung đột khi chạy song song.
+
+### Bẫy thường gặp
+- **Dùng {{@SpringBootTest}} cho mọi test** ⇒ suite chậm, team bắt đầu bỏ qua CI đỏ. Giữ lại cho ít luồng quan trọng nhất.
+- **Bỏ qua kiểm tra mã lỗi thực tế** ⇒ slice test xanh vì mock service, nhưng production trả 500 do bộ lọc hoặc trình xử lý lỗi bị cấu hình sai.
+- **Hardcode cổng 8080** ⇒ hai lớp test cùng chạy trên cùng máy sẽ xung đột. Luôn dùng {{@LocalServerPort}} hoặc port động.
+- **Giả định TestRestTemplate tự follow redirect** ⇒ test pass nhầm vì chỉ kiểm tra phản hồi 302 chứ không kiểm tra trang đích.
+
+### Ví dụ đời thực
+Một hệ thống đặt hàng (Spring Boot 3.1) có 90% test là {{@SpringBootTest}} ⇒ CI mất 22 phút. Đội chuyển 200 test controller sang {{@WebMvcTest}} plus mock service và 80 test repository sang {{@DataJpaTest}}, giữ lại chỉ 12 {{@SpringBootTest}} plus RANDOM_PORT cho luồng tạo đơn thì thanh toán thì đối soát và kiểm tra trình xử lý lỗi toàn cục. CI giảm từ 22 phút xuống 7 phút. Một tuần sau, một lỗi thực tế được bắt ở {{@SpringBootTest}}: bộ lọc ghi log yêu cầu bị đăng ký sai thứ tự khiến header {{X-Request-Id}} luôn null trong log sau khi deploy thay đổi cấu hình filter. Slice test {{@WebMvcTest}} không phát hiện vì filter đó không đủ ngữ cảnh trong slice. Kết quả đo được: CI ổn định dưới 8 phút, và lỗi cấu hình filter được bắt trước khi merge thay vì sau khi deploy.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chia test thành hai nhóm: 85–90% dùng slice test ({{@WebMvcTest}} cho controller và validation, {{@DataJpaTest}} cho repository) vì nhanh và cô lập; 10–15% dùng {{@SpringBootTest}} với cổng ngẫu nhiên (RANDOM_PORT) và TestRestTemplate để gọi qua HTTP thật. Slice test không thể kiểm chứng toàn bộ bộ lọc, bộ lọc tùy chỉnh, trình xử lý lỗi toàn cục và mã phản hồi từ mạng thật, nên tôi giữ nó cho luồng khói và xử lý lỗi. Ví dụ thực tế: một thay đổi thứ tự bộ lọc làm header log luôn null, chỉ {{@SpringBootTest}} mới bắt được lỗi này; slice test xanh vì không đủ ngữ cảnh filter thật. TestRestTemplate mặc định không theo redirect, nên tôi tự lấy header Location và gọi tiếp. Tôi không bao giờ hardcode cổng; dùng {{@LocalServerPort}} để tránh xung đột khi chạy song song. Mục tiêu là CI dưới 10 phút mà vẫn bắt được lỗi cấu hình thực tế.
+
+> Senior tip: hãy để ý test nào bắt lỗi thực tế mà slice test bỏ sót — thường là lỗi cấu hình filter, bộ lọc, hoặc trình xử lý lỗi toàn cục. Những test đó là nhóm nhỏ nhưng giá trị cao, đừng bỏ chúng để tăng tốc CI.`,
+  follow: [
+    'Bạn chọn MockMvc hay TestRestTemplate khi kiểm tra controller, và tiêu chí là gì?',
+    'Làm sao giảm thời gian khởi động ngữ cảnh của {{@SpringBootTest}} khi nhiều lớp test dùng chung cấu hình?',
+    'Khi nào bạn chấp nhận chạy {{@SpringBootTest}} cho nhiều test hơn, dù suite chậm hơn?'
+  ],
+  tags: ['WebMvcTest', 'DataJpaTest', 'SpringBootTest', 'TestRestTemplate', 'slice-test'],
+},
+{
+  id: 'testing-102',
+  topic: 'testing',
+  level: 'lead',
+  q: 'Contract testing (Pact / Spring Cloud Contract) giữa 2 team, khi phản hồi của provider phụ thuộc vào trạng thái dữ liệu — provider state là gì và làm sao kiểm chứng đúng trên CI?',
+  a: `**Tóm tắt:** Contract testing (Pact, Spring Cloud Contract) kiểm tra hợp đồng API giữa consumer và provider mà không cần khởi động cả hai service. Nhưng phản hồi của provider thường phụ thuộc vào trạng thái dữ liệu — ví dụ đơn hàng đã thanh toán trả trạng thái PAID, chưa thanh toán trả PENDING; khách hàng VIP có giảm giá, khách thường không. Nếu không kiểm thử theo trạng thái, provider test sẽ xanh dù trả dữ liệu sai cho tình huống đó (giả positive). Pact giải quyết bằng provider state: consumer mô tả trạng thái cần thiết trong pact, provider pipeline thiết lập cơ sở dữ liệu theo trạng thái đó rồi chạy pactVerify. Đây là kỹ thuật cần thiết khi hai team triển khai độc lập và phản hồi thay đổi theo dữ liệu, chứ không phải cho phản hồi tĩnh.
+
+### Provider state là gì và tại sao cần
+| Không có provider state | Có provider state |
+|---|---|
+| Provider trả dữ liệu cố định, không biết consumer cần trạng thái nào | Provider thiết lập cơ sở dữ liệu theo trạng thái consumer yêu cầu (ví dụ đơn 100 đã thanh toán) |
+| Test provider xanh nhưng consumer nhận dữ liệu sai trong tình huống cụ thể | Provider được chứng minh trả đúng phản hồi cho mỗi trạng thái |
+| Giả positive: hai service test xanh riêng mà gọi nhau lại hỏng | Chặn sai lệch ở CI trước khi triển khai |
+
+### Ví dụ code — consumer mô tả trạng thái, provider thiết lập cơ sở dữ liệu
+~~~java
+// Consumer: payment-service viết kỳ vọng và trạng thái cần thiết
+@Pact(consumer = "payment-service")
+public RequestResponsePact order_is_paid(PactDslWithProvider builder) {
+    return builder.given("order 100 is paid")   // provider state
+        .uponReceiving("get order 100")
+            .path("/api/orders/100").method("GET")
+        .willRespondWith().status(200)
+            .body(new PactDslJsonBody().stringValue("status", "PAID"))
+        .toPact();
+}
+
+// Provider: order-service thiết lập cơ sở dữ liệu theo từng trạng thái rồi verify
+@PactTestFor(providerName = "order-service")
+class OrderProviderPactTest {
+    @TestTarget
+    Target target = new HttpTarget(5000);
+
+    @State("order 100 is paid")
+    void order_100_is_paid() {
+        orderRepository.save(Order.of("100", 100L, Status.PAID));   // thiết lập trạng thái thật
+    }
+
+    @State("order 100 does not exist")
+    void order_100_does_not_exist() {
+        orderRepository.deleteById("100");
+    }
+}
+~~~
+- {{@State}} trong provider chạy trước mỗi tương tác pact để thiết lập cơ sở dữ liệu. Phải dùng repository thật (không mock) trong provider state, nếu không pactVerify không ý nghĩa.
+- Trong CI: consumer publish pact lên Pact Broker theo nhánh/commit; provider pipeline kéo pact tương ứng và chạy pactVerify với mọi provider state. Build bị chặn nếu phản hồi lệch hoặc trạng thái không khớp.
+
+### Khi dùng và khi không dùng
+- Nên dùng: phản hồi thay đổi theo dữ liệu (trạng thái đơn, vai trò khách hàng, mức giảm giá), hai team triển khai độc lập, cần chặn thay đổi phá vỡ hợp đồng ở CI.
+- Không cần: phản hồi tĩnh không phụ thuộc dữ liệu, hoặc đã có test tích hợp E2E đầy đủ trên staging và team chưa sẵn sàng vận hành Pact Broker (một hạ tầng thêm cần triển khai, sao lưu, giám sát).
+
+### Bẫy thường gặp
+- Provider state dùng mock repository ⇒ pactVerify không kiểm chứng được cơ sở dữ liệu thật, chỉ kiểm thử code giả.
+- Trạng thái không idempotent ⇒ chạy pactVerify nhiều lần cho kết quả khác nhau. Mỗi {{@State}} phải thiết lập lại cơ sở dữ liệu từ đầu.
+- Nhiều consumer chia sẻ provider ⇒ provider phải verify tất cả pact của mọi consumer, không chỉ pact của team mình.
+- Chỉ test happy path ⇒ hãy mô tả cả lỗi (404, 403, 422) vì đó là phần hay bị phá vỡ nhất khi provider thay đổi nghiệp vụ.
+
+### Ví dụ đời thực
+Hai service order-service và payment-service gọi nhau qua REST. Triệu chứng: sau khi order-service triển khai phiên bản mới, payment-service bắt đầu nhận HTTP 404 cho đơn đã thanh toán, dù cả hai service đều có test xanh trên CI. Điều tra: provider đã đổi tên trường status thành paymentStatus và thay đổi giá trị cho đơn đã thanh toán; consumer payment-service chỉ test trường hợp đơn chưa tồn tại, không test trạng thái đã thanh toán. Nguyên nhân gốc: contract test không có provider state cho phản hồi phụ thuộc dữ liệu, nên provider thay đổi giá trị mà consumer chưa bị chặn. Cách xử lý: giới thiệu Pact với provider state, consumer publish pact kèm trạng thái đơn đã thanh toán và đơn chưa tồn tại, provider thiết lập cơ sở dữ liệu theo từng trạng thái rồi pactVerify. Kết quả đo được: trong vòng 3 tháng, Pact chặn 4 thay đổi phá vỡ (đổi tên trường, đổi giá trị trạng thái, xoá trường amount, đổi mã lỗi 404 thành 422), và không còn sự tích gọi API của nhau rồi nhận dữ liệu sai sau khi triển khai.
+
+### Trả lời mẫu khi phỏng vấn
+Khi hai service gọi nhau, tôi lo lắng nhất là phản hồi thay đổi theo dữ liệu — ví dụ đơn đã thanh toán và chưa thanh toán trả trường khác nhau — mà cả hai service vẫn test xanh riêng lẻ. Tôi dùng Pact với provider state: consumer mô tả trạng thái cần thiết (ví dụ đơn 100 đã thanh toán) và kỳ vọng phản hồi, publish pact lên Pact Broker; provider pipeline thiết lập cơ sở dữ liệu thật theo từng trạng thái rồi chạy pactVerify, build bị chặn nếu phản hồi lệch. Điều quan trọng là provider state phải dùng repository thật, không phải mock, và mỗi trạng thái phải thiết lập lại cơ sở dữ liệu từ đầu để không bị phụ thuộc thứ tự. Ví dụ thực tế: order-service đổi tên trường status thành paymentStatus, payment-service nhận 404 cho đơn đã thanh toán; sau khi thêm provider state, Pact chặn 4 thay đổi phá vỡ trong 3 tháng. Chi phí là cần vận hành Pact Broker, và contract test chỉ kiểm tra hình dạng API chứ không kiểm tra ngữ nghĩa nghiệp vụ, nên vẫn cần test tích hợp cho luồng quan trọng.
+
+> Senior tip: provider state là phần hay bị bỏ sót nhất trong contract test. Nếu phản hồi của provider thay đổi theo dữ liệu mà bạn không có provider state cho từng trường hợp, contract test chỉ kiểm thử nửa hợp đồng — và nửa còn lại sẽ lỗi ở production.`,
+  follow: [
+    'Bạn tổ chức provider state như thế nào khi có nhiều consumer khác nhau yêu cầu cùng một provider?',
+    'Làm sao đảm bảo provider state không phụ thuộc thứ tự chạy trong pactVerify?',
+    'Bạn có dùng can-i-deploy của Pact Broker để chặn triển khai khi consumer chưa sẵn sàng không?'
+  ],
+  tags: ['contract-testing', 'Pact', 'provider-state', 'SpringCloudContract', 'leadership'],
+},
+{
+  id: 'testing-103',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Test chạy lẻ xanh nhưng chạy suite lại đỏ — nguyên nhân thường là bean Spring singleton giữ trạng thái mutable. Bạn tìm và sửa tình huống này như thế nào mà không làm chậm suite?',
+  a: `**Tóm tắt:** Spring mặc định quản lý bean ở phạm vi singleton ⇒ cùng một instance được dùng lại trong mọi test của cùng một ApplicationContext, và ngữ cảnh còn được cache dùng lại qua nhiều lớp test. Nếu bean chứa trạng thái mutable (ví dụ List sự kiện, bộ đếm, trường lưu kết quả cuối cùng, hoặc trường static), test A ghi trạng thái rồi test B đọc ⇒ test B thất bại tùy theo thứ tự chạy, chạy lẻ xanh, chạy suite đỏ. Đây là nguồn flaky thường gặp và khó sửa vì lỗi thông thường không nằm ở lớp test bị thất bại. Cách xử lý: làm bean stateless, đặt lại trạng thái trong {{@BeforeEach}}, hoặc tách ngữ cảnh cho các test cần trạng thái độc lập; không nên lạm dụng {{@DirtiesContext}} vì làm chậm suite.
+
+### Tại sao singleton bean gây flaky
+| Biểu hiện | Nguyên nhân |
+|---|---|
+| Chạy lẻ lớp test xanh, chạy cùng suite đỏ | Cùng instance singleton chia sẻ trạng thái qua context cache |
+| Lỗi di chuyển khi đổi thứ tự các lớp test | Test trước đó để lại trạng thái, test sau đọc trạng thái cũ |
+| Trường static trong lớp test bị ghi đè | Test khác cùng JVM ghi vào cùng trường static |
+| {{@Transactional}} rollback nhưng native query/DDL không rollback | Dữ liệu rò rỉ giữa các test |
+
+### Ví dụ code — bean singleton giữ trạng thái mutable
+~~~java
+@Service
+public class OrderEventLogger {
+    private final List<String> events = new ArrayList<>();   // trạng thái mutable trong bean singleton
+    public void log(String event) { events.add(event); }
+    public List<String> getEvents() { return events; }
+}
+
+public class OrderServiceTest {
+    @Autowired OrderEventLogger logger;
+
+    @Test void placed_order_logs_event() {
+        service.place(order);
+        assertThat(logger.getEvents()).contains("ORDER_PLACED");   // thất bại nếu test trước đã thêm phần tử
+    }
+}
+~~~
+- {{OrderEventLogger}} là singleton ⇒ cùng instance được dùng cho mọi test trong cùng ngữ cảnh. Nếu test khác gọi log("ORDER_CANCELLED"), danh sách events sẽ chứa phần tử cũ và assertions về danh sách sẽ thất bại ngẫu nhiên.
+
+### Cách sửa (theo thứ tự ưu tiên)
+1. Làm bean stateless: không giữ danh sách sự kiện trong bean; ghi log qua SLF4J hoặc gửi sự kiện ra message broker ngay lập tức.
+2. Đặt lại trạng thái trong {{@BeforeEach}}: thêm phương thức clearEvents() và gọi trước mỗi test, nếu thực sự cần trạng thái trong quá trình kiểm thử.
+3. Tách ngữ cảnh: dùng {{@DirtiesContext}} hoặc cấu hình ngữ cảnh riêng cho các test cần trạng thái độc lập — chỉ dùng khi không thể làm bean stateless, vì mỗi lần tách ngữ cảnh là khởi động lại Spring (chậm).
+4. Không dùng trường static trong lớp test để chia sẻ dữ liệu giữa các test method.
+
+### Cách tìm ra nguyên nhân
+- Chạy từng lớp test đơn lẻ ⇒ xanh. Chạy toàn bộ suite ⇒ ít test đỏ ngẫu nhiên.
+- Đổi thứ tự các lớp test ⇒ lỗi di chuyển sang lớp khác. Đây là dấu hiệu điển hình của trạng thái chia sẻ.
+- Thêm log in ra danh sách trạng thái trước và sau mỗi test, hoặc dùng debugger để thấy cùng instance bean được dùng lại.
+
+### Bẫy thường gặp
+- Sửa test bị thất bại bằng cách thêm {{Thread.sleep}} hoặc chạy lại ⇒ che triệu chứng, nguyên nhân trạng thái chia sẻ vẫn còn.
+- Lạm dụng {{@DirtiesContext(classMode = AFTER_EACH_TEST_METHOD)}} ⇒ mỗi test khởi động lại ngữ cảnh, suite chậm gấp nhiều lần.
+- Quên native query và DDL không rollback trong test {{@Transactional}} => dữ liệu rò rỉ làm hỏng test sau.
+- Giả định lớp test độc lập ⇒ ngữ cảnh cache được dùng lại qua nhiều lớp, nên bean singleton cũng được dùng lại.
+
+### Ví dụ đời thực
+Một dịch vụ thanh toán (Spring Boot 3.1) có bộ integration test 600 case. Khoảng 1/8 số lần chạy CI có test đỏ ngẫu nhiên, luôn là các test assert danh sách sự kiện đã ghi. Điều tra: tôi chạy từng lớp test đơn lẻ ⇒ toàn bộ xanh. Chạy toàn bộ suite ⇒ 3–4 test đỏ mỗi lần, và lỗi di chuyển khi tôi đổi thứ tự các lớp. Tìm thấy bean EventRecorder là singleton và chứa List<Event> events để kiểm tra trong test; test A ghi sự kiện vào danh sách, test B assert danh sách chỉ chứa sự kiện của chính mình ⇒ thất bại khi test B chạy sau test A. Sửa: xóa trạng thái khỏi bean, ghi sự kiện qua repository thật và assert theo mã đơn thay vì assert toàn bộ danh sách. Kết quả: tỉ lệ đỏ ngẫu nhiên từ khoảng 12% xuống dưới 0,5%, và không còn lỗi di chuyển khi đổi thứ tự test. Trong 3 tháng sau không có sự tập flaky nào liên quan đến trạng thái chia sẻ.
+
+### Trả lời mẫu khi phỏng vấn
+Khi một test chạy lẻ xanh nhưng chạy suite đỏ, nguyên nhân đầu tiên tôi nghĩ đến là trạng thái chia sẻ, không phải lỗi ngẫu nhiên thực sự. Spring quản lý bean ở phạm vi singleton, nên cùng instance được dùng lại trong mọi test của cùng ngữ cảnh, và ngữ cảnh còn được cache qua nhiều lớp test. Nếu bean chứa danh sách mutable, bộ đếm hoặc trường lưu kết quả, test A ghi trạng thái rồi test B đọc ⇒ test B thất bại tùy thứ tự. Cách tôi xử lý: trước hết làm bean stateless (ghi log qua SLF4J hoặc gửi sự kiện ngay lập tức); nếu không thể, đặt lại trạng thái trong {{@BeforeEach}}; chỉ dùng {{@DirtiesContext}} làm phương án cuối vì nó khởi động lại ngữ cảnh và làm suite chậm. Cách tìm ra lỗi: chạy từng lớp đơn lẻ (xanh), chạy toàn bộ suite (đỏ), rồi đổi thứ tự các lớp — nếu lỗi di chuyển, đó là trạng thái chia sẻ. Ví dụ thực tế: bean EventRecorder giữ danh sách sự kiện, 3–4 test đỏ mỗi lần chạy suite; tôi xóa trạng thái khỏi bean và assert theo mã đơn, tỉ lệ flaky từ 12% xuống dưới 0,5%. Mục tiêu là test xác định: cùng commit phải cho cùng kết quả.
+
+> Senior tip: flaky test do trạng thái chia sẻ là loại flaky nguy hiểm nhất vì lỗi không nằm ở test bị thất bại. Khi sửa, hãy sửa ở chỗ tạo ra trạng thái (bean singleton, trường static, dữ liệu chung), không chỉ sửa ở test bị thất bại.`,
+  follow: [
+    'Ban xu ly the nhi neu bean singleton can trang thai de kiem thu, nhung lai gay flaky cho cac test khac?',
+    'Lam sao phan biet flaky do trang thai chia su dung voi flaky do thoi gian hoac mang thuc te?',
+    'Ban co cho phep dung {{@DirtiesContext}} trong team khong, va trong truong hop nao?'
+  ],
+  tags: ['flaky-test', 'Spring', 'singleton-bean', 'shared-state', 'determinism'],
+},
 );
