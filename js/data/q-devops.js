@@ -20916,6 +20916,7 @@ Kết quả đo được: Pod mới Ready từ 70 giây xuống 12 giây; p99 gi
 
 ### Trả lời mẫu khi phỏng vấn
 Tôi phân biệt "image nhỏ" với "scale nhanh", vì dù image 45 MB thì 50 Pod cùng kéo vẫn có thể nghẽn registry. Tôi giảm kích thước trước bằng distroless cộng jlink runtime chỉ gồm module cần, rồi tách layer ít đổi để cache trên node dùng lại. Tiếp theo tôi thêm lazy loading bằng SOCI hoặc eStargz để container chạy khi layer còn đang tải, thay vì chờ tải hết. Tôi cho DaemonSet pre-pull kéo image sẵn lên mọi node theo digest, đặt registry pull-through gần node, và dùng imagePullPolicy IfNotPresent với tag cố định để tránh request thừa. Về an toàn, tôi vẫn giữ non-root, read-only root filesystem, drop mọi capability và quét CVE; những thứ này không làm chậm pull. Tôi cũng chừa headroom cho cluster autoscaler để node sẵn sàng trước khi Pod cần. Kết quả thực tế: Pod mới Ready từ 70 giây xuống 12 giây, p99 giữ dưới 150 ms, registry CPU giảm 60 phần trăm. Trade-off là phải vận hành thêm snapshotter và DaemonSet pre-pull, nhưng đổi lại scale không còn nghẽn mà vẫn an toàn.
+  > Senior tip: Pin image theo digest để tránh "rollback về latest" quay về nhầm version; kết hợp pre-pull và lazy loading để scale không bị nghẽn registry.
 `,
   follow: [
     'SOCI lazy loading không kích hoạt trên registry của bạn: bạn kiểm tra và xử lý thế nào?',
@@ -21008,6 +21009,7 @@ Kết quả đo được: P1 được phát hiện sau 4 phút thay vì user bá
 
 ### Trả lời mẫu khi phỏng vấn
 Tôi coi alert như code: phải có owner, có kiểm thử và có review. Trước hết tôi gán mỗi alert một owner, một SLO liên kết và một runbook; alert không runbook thì hạ xuống ticket. Sau đó tôi kiểm chứng bằng game day hàng quý: tạo sự cố giả có kiểm soát như tắt một instance hoặc bơm latency, rồi đo alert có fire đúng chỗ trong bao lâu và runbook có dùng được không; mỗi lần lại phát hiện blind spot và sửa. Tôi đo độ phủ bằng cách yêu cầu mỗi SLO có ít nhất một alert triệu chứng theo burn rate, và đo precision bằng tỉ lệ alert dẫn tới hành động thật, không đếm số alert đã tắt. Alert chết hoặc không ai hành động thì xoá, có ngày review. Sau khi áp dụng, P1 được phát hiện sau 4 phút thay vì 30 phút, alert mỗi tuần từ 180 xuống 40, precision từ 15 lên 70 phần trăm, và không còn blind spot trên ba SLO chính. Trade-off là game day tốn thời gian và cần môi trường an toàn, nhưng đổi lại alert được tin cậy.
+  > Senior tip: Gán owner cho mỗi alert, page không runbook thì hạ xuống ticket, review hàng quý để xoá alert chết — alert không tin cậy còn tệ hơn không có alert.
 `,
   follow: [
     'Game day trên production thật thì rủi ro: bạn dựng môi trường staging giống production thế nào để diễn tập an toàn?',
@@ -21145,6 +21147,8 @@ Kết quả: Rolling update 0 restart khi DB failover; node mới Pod Ready 95s 
 
 ### Trả lời mẫu khi phỏng vấn
 "Ba probe có nhiệm vụ khác nhau: startup che khởi động chậm (Flyway, JIT), liveness chỉ restart khi JVM treo deadlock, readiness gỡ traffic khi tạm thời không phục vụ được. Em **không bao giờ** cho liveness kiểm tra DB — DB chậm 30 giây sẽ restart toàn bộ Pod, mất cache, dồn tải DB đang recover. Với Java 21 virtual thread, em bỏ CPU limit hoặc đặt request ≥ limit lớn để carrier thread không bị throttle, preStop sleep 15s chờ endpoint propagated, terminationGracePeriodSeconds 90, và timeout-per-shutdown-phase 30s. Actuator health group tách livenessState riêng, readinessState kèm db/kafka/customWarmup. Kiểm chứng bằng game day: failover DB → liveness xanh, readiness đỏ, 0 restart; kill node → Pod mới Ready < 100s; shutdown → 0 request bị cắt."
+
+Tôi cũng đặt SLO cho thời gian Ready và số lần restart do liveness, xem lại PreStop mỗi quý, và chỉ coi rollout thành công khi 0 request bị cắt trong game day.
 
 > Senior tip: Đặt SLO cho chính thời gian Ready và cho số lần restart do liveness; trong game day, failover DB phải cho liveness xanh, readiness đỏ, 0 restart — nếu liveness đỏ, bạn đang tự tạo sự cố dây chuyền. Với virtual thread, bỏ CPU limit chặt để carrier thread không bị throttle lúc JIT và lúc shutdown.
 `,
@@ -21326,6 +21330,8 @@ Kết quả: 3 deploy canary liên tiếp: 0 rebalance storm (lag max 200), 0 du
 
 ### Trả lời mẫu khi phỏng vấn
 "Kafka consumer canary không chia traffic bằng Ingress vì message đến từ partition, không phải HTTP request. Em dùng **tách consumer group.id**: stable group và canary group cùng subscribe topic, mỗi message xử lý 2 lần (duplicate) → bắt buộc consumer idempotent (Spring Kafka transactional + DB unique constraint). Hoặc dùng **shadow topic** (MirrorMaker replicate) để không duplicate. Argo Rollouts canary với {{canaryMetadata.labels.group}} khác {{stableMetadata.labels.group}}. AnalysisTemplate metric SLO: lag p99, processing latency p99, error rate, **business success rate**. Scale canary maxWeight ≤ partition count, dùng {{cooperative-sticky}} assignor giảm rebalance storm. Schema Avro phải {{FULL}} compatibility. Pitfall: chung group.id gây rebalance storm, thiếu idempotent gây ghi trùng, chỉ metric kỹ thuật bỏ sót business bug."
+
+Tôi cũng đảm bảo consumer idempotent (unique constraint trên eventId) vì duplicate processing không thể tránh khi dùng group.id riêng, chạy full suite trên main hàng ngày để predictive selection không bỏ sót integration test, và chỉ promote khi lag p99 ổn định 2-3 chu kỳ.
 
 > Senior tip: Với consumer, thước đo canary là lag p99 và business success rate chứ không phải CPU; luôn chạy bước 5% với pause dài để người xem log trước khi tin máy, và đặt FULL compatibility cho schema Avro trước khi scale canary để stable không crash khi đọc message mới.
 `,
@@ -21563,6 +21569,8 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
 ### Trả lời mẫu khi phỏng vấn
 "Em quản lý secret đa môi trường theo ba nguyên tắc: (1) ESO sync từ Secrets Manager với refreshInterval 5 phút, HikariCP maxLifetime 30 phút, rotation dual-user overlap để 0 downtime. (2) Drift detection: Kyverno cấm update Secret thủ công trên prod/uat, Argo CD ignoreDifferences cho Secret do ESO quản lý, CI drift check so sánh Secrets Manager với sops-decrypt values-secret.yaml mỗi 30 phút. (3) SOPS pattern tách values.yaml (plaintext) và values-secret.yaml (chỉ field nhạy cảm encrypt), merge conflict chỉ xảy ra trên plaintext, ciphertext không bao giờ merge thủ công — platform team maintain values-secret.yaml. Trade-off: thêm refreshInterval làm tăng API call Secrets Manager (chi phí nhỏ), dual-user rotation cần pipeline phức tạp hơn, nhưng đổi lại 0 incident rotation và 0 drift không phát hiện."
 
+Rotation khẩn cấp qua pipeline dual-user, Argo CD sync và rolling restart; tuyệt đối không sửa tay trên Console. Mỗi thay đổi secret phải qua PR và review.
+
 > Senior tip: Coi secret là thứ có thể rò qua bất kỳ bề mặt nào (Git, heap dump, log, APM); chuẩn hoá tên khoá để Spring và OTel Collector che đúng, dùng credential động TTL ngắn để giá trị rò cũng nhanh hết hạn, và chạy game day "tìm secret trong dump/log" — nếu tìm thấy, coi như chưa xong.
 `,
   follow: [
@@ -21647,7 +21655,8 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
   Kết quả đo được: NoSuchMethodError mất 100 phần trăm, build ổn định trên 3 môi trường.
 
 ### Trả lời mẫu khi phỏng vấn
-  Khi build xong nhưng runtime ném NoSuchMethodError, khả năng cao là dependency bị chiếm phiên bản do xung đột version giữa các thư viện transitive. Maven dùng nearest-wins: version dependency gần root nhất thắng, không nhất quán là version cao nhất. Gradle dùng highest-wins: chọn version cao nhất trên toàn dependency graph. Tôi dùng {{mvn dependency:tree}} hoặc {{gradle dependencyInsight}} để tìm thư viện nào kéo version không mong muốn, xem thêm {{-Dverbose}} để biết dependency nào bị lược bỏ. Để sửa, tôi thêm BOM {{spring-boot-dependencies}} vào {{dependencyManagement}} (Maven) hoặc {{platform()}} (Gradle) để khóa version Spring chung mọi nơi, exclude transitive dependency cũ nếu cần, rồi rebuild và kiểm tra lại dependency tree. Kết quả: classpath nhất quán, NoSuchMethodError biến mất, build ổn định trên mọi môi trường. Trade-off là BOM phải cập nhật khi nâng Spring, và exclude sai có thể làm vỡ transitive dependency khác.
+  Khi build xong nhưng runtime ném NoSuchMethodError, khả năng cao là dependency bị chiếm phiên bản do xung đột version giữa các thư viện transitive. Maven dùng nearest-wins: version dependency gần root nhất thắng, không nhất quán là version cao nhất. Gradle dùng highest-wins: chọn version cao nhất trên toàn dependency graph. Tôi dùng {{mvn dependency:tree}} hoặc {{gradle dependencyInsight}} để tìm thư viện nào kéo version không mong muốn, xem thêm {{-Dverbose}} để biết dependency nào bị lược bỏ. Để sửa, tôi thêm BOM {{spring-boot-dependencies}} vào {{dependencyManagement}} (Maven) hoặc {{platform()}} (Gradle) để khóa version Spring chung mọi nơi, exclude transitive dependency cũ nếu cần, rồi rebuild và kiểm tra lại dependency tree. Kết quả: classpath nhất quán, NoSuchMethodError biến mất, build ổn định trên mọi môi trường. Trade-off là BOM phải cập nhật khi nâng Spring, và exclude sai có thể làm vỡ transitive dependency khác. Tôi cũng kiểm tra dependency tree trên mọi module, không chỉ module con, và tránh version range để build tái lập.
+  > Senior tip: Maven nearest-wins và Gradle highest-wins chọn phiên bản khác nhau — luôn kiểm tra dependency tree, không chỉ nhìn vào bản build thành công.
   `,
   follow: [
     'Maven nearest-wins và Gradle highest-wins: trường hợp nào chọn Maven, trường hợp nào chọn Gradle?',
@@ -21734,6 +21743,7 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
 
 ### Trả lời mẫu khi phỏng vấn
   Với monorepo 40 module, tôi không build toàn repo mỗi lần vì tốn 20 phút. Maven reactor xây dựng module theo thứ tự phụ thuộc, parent POM quản lý version và dependency tập trung qua {{dependencyManagement}}. Tôi dùng {{mvn -pl module -am -amd}} để chỉ build module thay đổi và module nó phụ thuộc, tránh main đỏ do module kia chưa cập nhật API. Với Gradle, tôi dùng version catalog {{libs.versions.toml}} để khai báo version một lần, convention plugin chia sẻ cấu hình build, và Gradle tự tính toán module phụ thuộc qua task graph. Tôi thêm Maven Enforcer {{dependencyConvergence}} để chặn cùng dependency khác version, {{bannedDependencies}} để chặn thư viện cấm như {{commons-logging}} và {{log4j}}. Kết quả: build chỉ module thay đổi từ 20 xuống 4 phút, xung đột version và thư viện cấm bị chặn lúc build, không chờ runtime. Trade-off là cần cấu hình Enforcer đúng và team phải quen với convention plugin.
+  > Senior tip: Cấu hình Enforcer đúng và exclude cẩn thận để dependencyConvergence không fail build oan; team phải quen với convention plugin trước khi áp dụng toàn repo.
   `,
   follow: [
     'Maven -pl -am -amd: ba cờ này khác nhau thế nào, và khi nào cần dùng cả ba?',
@@ -21829,6 +21839,7 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
 
 ### Trả lời mẫu khi phỏng vấn
   Tôi bắt đầu bằng đo thời gian từng stage, vì phần lớn thời gian CI không nằm ở test mà ở việc mỗi job tự build lại từ đầu. Tôi bật Gradle build cache để lưu output task compile và test, job khác cùng input tải về thay vì chạy lại, và configuration cache để bỏ qua bước cấu hình Gradle 10–30 giây. Tôi dùng Maven/Gradle wrapper để mọi developer và CI dùng cùng phiên bản build tool, và khóa version dependency (version cố định, không range) để build tái lập. Với reproducible build, tôi đặt {{project.build.outputTimestamp}} để artifact checksum giống nhau trên hai build khác nhau, giúp xác thực artifact không bị thay đổi. Cuối cùng tôi ký artifact bằng GPG và publish lên repository quản lý version (Nexus/Artifactory) với version rõ ràng, kết hợp SBOM để tra CVE khi có lỗ hổng mới. Kết quả: build từ 25 xuống 7 phút, artifact checksum giống 100 phần trăm, có thể xác thực nguồn gốc, và team biết artifact nào chạy production.
+  > Senior tip: Đo từng stage (compile, test, overhead) rồi mới tối ưu; cache hit, flaky rate và GC pause là con số chỉ ra bottleneck thực, không đoán.
   `,
   follow: [
     'Build cache bị kẻ tấn công đẩy output độc (cache poisoning): bạn bảo vệ thế nào?',
@@ -23002,7 +23013,7 @@ spec:
 
 - preStop sleep 10s đặt trên **app**, không đặt trên sidecar: mục đích là chờ kube-proxy/Ingress gỡ endpoint trước khi app ngừng nhận.
 - terminationGracePeriodSeconds phải **lớn hơn** tổng: preStop (10s) + graceful shutdown (30s) + buffer. Nếu nhỏ hơn, app bị SIGKILL giữa chừng, request mất.
-- Với Istio dùng native sidecar, bỏ annotation holdApplicationUntilProxyStarts (không còn cần); vẫn giữ EXIT_ON_ZERO_DURATION để proxy thoát khi app thoát.
+- Với Istio dùng native sidecar, bỏ annotation holdApplicationUntilProxyStarts (không còn cần); native sidecar tự thoát sau khi container chính thoát.
 
 ### 4. Bảng trade-off
 
@@ -23294,8 +23305,12 @@ Trong mô hình HA, ta có nhiều API Server. Nếu bạn cấu hình worker tr
 - **Firewall**: Quên không mở cổng 2379, 2380 cho etcd giao tiếp nội bộ hoặc cổng 6443 cho API Server.
 - **LB chưa sẵn sàng**: Nếu VIP chưa chạy mà bạn đã init master, các bước sau sẽ thất bại vì không thể kết nối tới endpoint chung.
 
+### Ví dụ đời thực
+
+Công ty tài chính có 3 máy master on-prem, nhưng ban đầu chỉ chạy 1 master do triển khai nhanh. Một sáng master đó hỏng ổ cứng, API Server ngừng phản hồi, worker không gửi trạng thái và Pod mới không lên được. Điều tra: worker trỏ trực tiếp IP master 1, không có Load Balancer, etcd stacked chỉ 1 bản sao nên mất quorum. Cách xử lý: cài HAProxy kết hợp Keepalived tạo VIP 192.168.1.100, chạy {{kubeadm init --control-plane-endpoint "192.168.1.100:6443" --upload-certs}} trên master 1, join master 2 và 3 với flag {{--control-plane}}. Kết quả: tắt 1 master, cluster vẫn hoạt động, worker kết nối qua VIP, etcd 3 node giữ quorum. Team cũng kiểm tra hạn certificate định kỳ để tránh hết hạn lặng lẽ.
+
 ### Trả lời mẫu khi phỏng vấn
-"Để dựng cluster HA on-prem, em ưu tiên dùng kubeadm vì nó là công cụ chuẩn và linh hoạt. Đầu tiên em sẽ dựng một cụm Load Balancer (thường là HAProxy kết hợp Keepalived) để tạo một địa chỉ IP ảo (VIP) duy nhất cho API Server. Khi chạy lệnh {{kubeadm init}} trên master đầu tiên, em sử dụng flag {{--control-plane-endpoint}} trỏ về VIP đó. Về phần lưu trữ dữ liệu, em chọn mô hình Stacked etcd cho các dự án vừa và nhỏ để tiết kiệm tài nguyên, hoặc External etcd cho các hệ thống ngân hàng cần độ bền cao nhất. Điểm mấu chốt là phải đảm bảo số lượng node control plane luôn là số lẻ (3 hoặc 5) để etcd đạt được quorum và luôn có một node leader duy nhất."
+"Để dựng cluster HA on-prem, em ưu tiên dùng kubeadm vì nó là công cụ chuẩn và linh hoạt. Đầu tiên em sẽ dựng một cụm Load Balancer (thường là HAProxy kết hợp Keepalived) để tạo một địa chỉ IP ảo (VIP) duy nhất cho API Server. Khi chạy lệnh {{kubeadm init}} trên master đầu tiên, em sử dụng flag {{--control-plane-endpoint}} trỏ về VIP đó. Về phần lưu trữ dữ liệu, em chọn mô hình Stacked etcd cho các dự án vừa và nhỏ để tiết kiệm tài nguyên, hoặc External etcd cho các hệ thống ngân hàng cần độ bền cao nhất. Điểm mấu chốt là phải đảm bảo số lượng node control plane luôn là số lẻ (3 hoặc 5) để etcd đạt được quorum và luôn có một node leader duy nhất. Trước khi mở rộng hay nâng cấp, em kiểm tra Version Skew Policy và luôn thử drain trên một node ít traffic trước khi triển khai toàn bộ fleet worker, tránh làm gián đoạn ứng dụng."
 
 > Senior tip: Trong môi trường bare-metal, nếu không có Load Balancer vật lý (như F5), hãy dùng bộ đôi HAProxy + Keepalived. Đừng bao giờ chỉ trỏ worker vào IP của một master duy nhất, vì như vậy bạn đã tự tạo ra một 'Single Point of Failure' cho cả hệ thống HA của mình.`,
     follow: [
@@ -23340,7 +23355,7 @@ Triệu chứng: Một team DevOps tiến hành upgrade cluster on-prem nhưng q
 Bài học: Trước khi nâng cấp, luôn đặt PDB {{minAvailable: 1}} cho các service quan trọng. Khi đó, lệnh {{drain}} sẽ thông minh hơn: nó sẽ chờ cho đến khi có đủ số Pod Ready ở các node khác mới cho phép tắt Pod ở node đang bảo trì.
 
 ### Trả lời mẫu khi phỏng vấn
-"Quy trình upgrade K8s cần được thực hiện cực kỳ cẩn thận và đi từng bước minor version. Đầu tiên em sẽ nâng cấp kubeadm trên master đầu tiên và chạy {{kubeadm upgrade apply}} để cập nhật các thành phần control plane. Sau đó em lần lượt cập nhật các master khác và cuối cùng là các worker node. Để đảm bảo không làm gián đoạn ứng dụng của khách hàng, em sử dụng chiến lược 'Rolling Upgrade' cho worker: dùng {{kubectl drain}} để di tản Pod an toàn, kết hợp với Pod Disruption Budget (PDB) để đảm bảo luôn có ít nhất một lượng Pod tối thiểu đang hoạt động. Một lưu ý kỹ thuật là luôn phải tuân thủ 'Version Skew Policy', không bao giờ để kubelet có phiên bản mới hơn API Server."
+"Quy trình upgrade K8s cần được thực hiện cực kỳ cẩn thận và đi từng bước minor version. Đầu tiên em sẽ nâng cấp kubeadm trên master đầu tiên và chạy {{kubeadm upgrade apply}} để cập nhật các thành phần control plane. Sau đó em lần lượt cập nhật các master khác và cuối cùng là các worker node. Để đảm bảo không làm gián đoạn ứng dụng của khách hàng, em sử dụng chiến lược 'Rolling Upgrade' cho worker: dùng {{kubectl drain}} để di tản Pod an toàn, kết hợp với Pod Disruption Budget (PDB) để đảm bảo luôn có ít nhất một lượng Pod tối thiểu đang hoạt động. Một lưu ý kỹ thuật là luôn phải tuân thủ 'Version Skew Policy', không bao giờ để kubelet có phiên bản mới hơn API Server. Em cũng sao lưu etcd trước, chạy {{kubeadm upgrade plan}} để xác nhận cluster đủ điều kiện, và thử drain trên một node ít traffic trước khi nâng cấp toàn bộ fleet."
 
 > Senior tip: Sau khi upgrade kubelet, hãy nhớ khởi động lại dịch vụ ({{systemctl restart kubelet}}). Nhiều bạn chỉ chạy lệnh upgrade của kubeadm mà quên bước này, dẫn đến việc cluster báo version mới nhưng thực tế tiến trình cũ vẫn đang chạy.`,
     follow: [
@@ -23392,8 +23407,12 @@ Giả sử bạn có 3 master, nhưng 2 máy bị cháy ổ cứng đồng thờ
 3. **Cập nhật cấu hình**: Sửa file {{etcd.yaml}} trỏ thư mục dữ liệu (volume) vào {{/var/lib/etcd-new}}.
 4. **Khởi động lại**: Đưa file {{etcd.yaml}} quay lại thư mục manifests. Cụm etcd sẽ khởi động lại với chỉ 1 node leader, sau đó bạn có thể join các master mới vào để lấy lại HA.
 
+### Ví dụ đời thực
+
+Công ty logistic có 3 master on-prem. Một sáng, 2 master hỏng ổ cứng cùng lúc, etcd mất quorum, API Server trả lỗi 500, không triển khai được gì. Điều tra: chỉ còn 1 master sống và snapshot etcd chưa từng đẩy ra ngoài cluster, nên bản mới nhất kèm theo máy hỏng. Cách xử lý: lấy snapshot mới nhất từ NAS, chạy {{etcdctl snapshot restore}} trên master còn sống với thư mục data-dir mới, sửa {{etcd.yaml}} trỏ thư mục đó, đưa file quay lại manifests để etcd khởi động lại với 1 node leader, sau đó join thêm 2 master mới để lấy lại HA. Kết quả: cluster phục hồi sau 45 phút, dữ liệu Pod và Service không mất. Sau sự cố, team đặt lịch backup etcd hàng 6 giờ đẩy sang S3 và thử restore trên cluster staging hàng tháng.
+
 ### Trả lời mẫu khi phỏng vấn
-"etcd là 'nguồn sự thật' duy nhất của cluster, nên backup etcd là ưu tiên số một của em. Em sử dụng lệnh {{etcdctl snapshot save}} kết hợp với các chứng chỉ mTLS của cụm etcd để tạo file backup hằng giờ. Trong trường hợp thảm họa mất quorum, em sẽ thực hiện quy trình 'Disaster Recovery': chọn node còn sống tốt nhất, sử dụng bản backup mới nhất để restore lại thư mục data-dir và khởi tạo lại cụm etcd với tư cách là node duy nhất. Sau khi API Server hoạt động trở lại, em mới tiến hành join thêm các thành phần khác. Em cũng lưu ý rằng Velero rất tốt để backup ứng dụng, nhưng để cứu sống một cluster đã chết hoàn toàn control plane, bạn bắt buộc phải có etcd snapshot."
+"etcd là 'nguồn sự thật' duy nhất của cluster, nên backup etcd là ưu tiên số một của em. Em sử dụng lệnh {{etcdctl snapshot save}} kết hợp với các chứng chỉ mTLS của cụm etcd để tạo file backup hằng giờ. Trong trường hợp thảm họa mất quorum, em sẽ thực hiện quy trình 'Disaster Recovery': chọn node còn sống tốt nhất, sử dụng bản backup mới nhất để restore lại thư mục data-dir và khởi tạo lại cụm etcd với tư cách là node duy nhất. Sau khi API Server hoạt động trở lại, em mới tiến hành join thêm các thành phần khác. Em cũng lưu ý rằng Velero rất tốt để backup ứng dụng, nhưng để cứu sống một cluster đã chết hoàn toàn control plane, bạn bắt buộc phải có etcd snapshot. Em lên lịch backup etcd hàng 6 giờ, đẩy snapshot sang S3 ngay lập tức, và thử restore lên cluster staging mỗi tháng để biết chắc bản backup dùng được khi thật sự cần."
 
 > Senior tip: Đừng bao giờ lưu file backup etcd trên chính cái master đó mà không đẩy đi nơi khác. Nếu cái máy đó hỏng ổ cứng, bạn sẽ mất cả cluster lẫn bản sao lưu. Hãy kiểm tra dung lượng file backup thường xuyên; nếu nó tăng đột biến, có thể cluster của bạn đang bị rác (ví dụ do các Event quá nhiều).`,
     follow: [
