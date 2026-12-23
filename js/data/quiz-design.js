@@ -5562,4 +5562,247 @@ GET /transfers/{id}/status
 
 > Senior tip: shared kernel chỉ cho những giá trị domain thực sự dùng chung và ổn định (ví dụ Money, CustomerId). Nếu hai module dùng chung class nhưng một module muốn thay đổi nó theo cách khác, đó là dấu hiệu chúng không nên dùng chung — hãy tách thành hai class riêng (phân biệt ngữ cảnh).`,
   }
+  ,
+  {
+    id: 'qz-design-101',
+    topic: 'design',
+    q: 'Ước lượng tải: service có 10 triệu MAU, mỗi người 5 request/ngày trung bình. Request/ngày và QPS trung bình xấp xỉ là bao nhiêu?',
+    options: [
+      '50 triệu request/ngày, ~579 QPS trung bình',
+      '10 triệu request/ngày, ~116 QPS',
+      '50 triệu request/ngày, ~5787 QPS',
+      '5 triệu request/ngày, ~58 QPS'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** 10M × 5 = 50M request/ngày; chia 86400 giây ≈ 579 QPS trung bình.
+
+### Vì sao đúng
+- Request/ngày = 10.000.000 × 5 = 50.000.000.
+- QPS trung bình = 50.000.000 / 86.400 ≈ 578,7.
+- Cao điểm thường tập trung trong vài giờ và có burst, nên planning QPS cao điểm = trung bình × 3–10.
+
+### Vì sao các phương án khác sai
+- 10 triệu request/ngày: quên nhân 5 request/người.
+- 5787 QPS: chia nhầm cho 8640 giây.
+- 5 triệu/58 QPS: chia nhầm cho 10.
+
+> Senior tip: capacity planning dùng QPS cao điểm (peak) và thêm headroom 2–3×; theo dõi P99 latency, không chỉ average.`
+  },
+  {
+    id: 'qz-design-102',
+    topic: 'design',
+    multi: true,
+    q: 'Cache-aside (lazy loading) khác write-through ở điểm nào? (Chọn 2)',
+    options: [
+      'Cache-aside: app tự đọc/ghi cache, miss thì đọc DB và điền cache',
+      'Write-through: mọi write đi qua cache rồi đồng bộ xuống DB',
+      'Cache-aside đảm bảo cache luôn mới nhất',
+      'Write-through làm read nhanh hơn cache-aside'
+    ],
+    answer: [0, 1],
+    explain: `**Tóm tắt:** Cache-aside app tự quản cache (miss → DB → điền); write-through mọi write đi qua cache rồi xuống DB.
+
+### Vì sao đúng
+- Cache-aside: read miss → đọc DB → set cache; write → ghi DB rồi invalidate/set cache. Đơn giản, phổ biến.
+- Write-through: mọi write đi qua cache, cache đồng bộ ghi DB (thường synchronous), nên read luôn hit cache fresh.
+
+### Vì sao các phương án khác sai
+- Cache-aside không đảm bảo cache mới nhất (có thể stale nếu write bypass cache).
+- Write-through không làm read nhanh hơn; nó làm write chậm hơn (hai lần ghi).
+
+> Senior tip: write-through phù hợp read-heavy và cần consistency; cache-aside linh hoạt hơn, thường kết hợp TTL + invalidation.`
+  },
+  {
+    id: 'qz-design-103',
+    topic: 'design',
+    q: 'Consistent hashing giải quyết vấn đề gì so với hash modulo N?',
+    options: [
+      'Giảm số key phải di chuyển khi thêm/xoá node',
+      'Tăng throughput đọc',
+      'Loại bỏ hot key',
+      'Đảm bảo ordering của key'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Consistent hashing chỉ di chuyển K/N key khi thêm/xoá node, thay vì gần như toàn bộ như modulo N.
+
+### Vì sao đúng
+- Hash modulo N: thêm node làm N đổi → gần như mọi key remap → cache stampede, rebalance lớn.
+- Consistent hashing: key và node cùng hash ring; mỗi key thuộc node kế tiếp theo chiều kim đồng hồ; thêm/xoá node chỉ ảnh hưởng láng giềng.
+
+### Vì sao các phương án khác sai
+- Throughput đọc phụ thuộc replication, không phải hashing.
+- Hot key vẫn tồn tại; consistent hashing không giải quyết.
+- Ordering không được đảm bảo.
+
+> Senior tip: thêm virtual node để phân bố đều; dùng trong Redis Cluster, Cassandra, DynamoDB.`
+  },
+  {
+    id: 'qz-design-104',
+    topic: 'design',
+    q: 'Sharding theo key (range-based) thường gặp vấn đề gì ở production?',
+    options: [
+      'Hot partition khi key có phân bố lệch (ví dụ user mới tập trung một range)',
+      'Không thể scale write',
+      'Mất consistency',
+      'Không hỗ trợ secondary index'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Range sharding dễ bị hot partition khi dữ liệu phân bố lệch hoặc traffic tập trung vào một range.
+
+### Vì sao đúng
+- Range sharding chia key theo khoảng (user_id 1–1M shard A). Nếu user mới đều có id lớn hoặc traffic theo thời gian tập trung, một shard quá tải.
+- Hash sharding phân bố đều hơn nhưng mất range query.
+
+### Vì sao các phương án khác sai
+- Range sharding vẫn scale write nếu phân bố đều.
+- Consistency phụ thuộc replication, không phải sharding strategy.
+- Secondary index có thể làm (global secondary index) nhưng tốn chi phí.
+
+> Senior tip: dùng hash sharding cho write-heavy; range cho time-series với bucket theo thời gian + TTL.`
+  },
+  {
+    id: 'qz-design-105',
+    topic: 'design',
+    q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chủ yếu ở?',
+    options: [
+      'Sync chờ replica acknowledge trước khi trả lời client; async trả lời ngay, replica cập nhật sau',
+      'Sync nhanh hơn async',
+      'Async đảm bảo consistency mạnh hơn',
+      'Sync chỉ dùng cho read replica'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Sync chờ replica ack trước khi trả client (consistency mạnh, latency cao); async trả lời ngay (nhanh, có thể stale).
+
+### Vì sao đúng
+- Sync: write phải được replicate và ack từ replica trước khi commit → RPO=0, latency tăng theo RTT.
+- Async: primary commit rồi trả lời, replica cập nhật sau → latency thấp, RPO>0 (mất primary có thể mất write chưa replicate).
+
+### Vì sao các phương án khác sai
+- Sync chậm hơn, không nhanh hơn.
+- Async yếu consistency hơn.
+- Sync áp dụng cho primary-replica write, không chỉ read.
+
+> Senior tip: production thường dùng semi-sync (chờ ít nhất 1 replica) để cân bằng; async cho cross-region DR.`
+  },
+  {
+    id: 'qz-design-106',
+    topic: 'design',
+    q: 'CAP theorem: trong partition network, hệ thống phải chọn giữa consistency (C) và availability (A). PACELC bổ sung điều gì?',
+    options: [
+      'Khi không partition: trade-off giữa latency (L) và consistency (C)',
+      'Khi không partition: trade-off giữa throughput và consistency',
+      'Loại bỏ partition tolerance',
+      'Thêm durability vào CAP'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** PACELC: Partition → (A vs C); Else (không partition) → (L vs C). Bổ sung latency trade-off trong trường hợp bình thường.
+
+### Vì sao đúng
+- CAP chỉ nói khi có partition. PACELC thêm: ngay cả khi không partition, để đạt consistency mạnh phải trả giá latency (đồng bộ giữa replica).
+- Ví dụ: Cassandra tunable consistency (ONE vs QUORUM vs ALL) cho phép chọn latency vs consistency.
+
+### Vì sao các phương án khác sai
+- Throughput không phải trục chính của PACELC.
+- Partition tolerance không bị loại bỏ.
+- Durability không phải phần mở rộng.
+
+> Senior tip: thực tế không phải CP hoặc AP thuần; hầu hết hệ thống là "tunable" (Cassandra, DynamoDB) với SLA theo operation.`
+  },
+  {
+    id: 'qz-design-107',
+    topic: 'design',
+    level: 'senior',
+    q: 'Idempotency key trong API thanh toán nên được thiết kế thế nào?',
+    options: [
+      'Client gửi unique key; server lưu kết quả theo key và trả lại kết quả cũ nếu key lặp (TTL phù hợp)',
+      'Server tự sinh key từ payload hash',
+      'Dùng timestamp làm key',
+      'Retry không cần key, chỉ cần transaction DB'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Client gửi idempotency key; server lưu kết quả theo key và trả lại kết quả cũ khi retry.
+
+### Vì sao đúng
+- Client (mobile/retry) tạo UUID và gửi trong header (Idempotency-Key). Server lưu (key → response) với TTL; retry cùng key trả cùng kết quả, không charge lại.
+- Cần atomic: insert key + xử lý trong transaction; concurrent request cùng key phải serialize (lock/advisory lock).
+
+### Vì sao các phương án khác sai
+- Server hash payload: payload có thể thay đổi field không ảnh hưởng (timestamp) → hash khác; không đáng tin.
+- Timestamp: không unique, retry khác thời điểm → key khác.
+- DB transaction alone không chặn duplicate request từ client/network retry.
+
+> Senior tip: Stripe dùng Idempotency-Key với TTL 24h; lưu response body + status; xử lý concurrent bằng lock.`
+  },
+  {
+    id: 'qz-design-108',
+    topic: 'design',
+    q: 'Queue (message broker) khác stream (event log) chủ yếu ở?',
+    options: [
+      'Queue xoá message sau consume; stream giữ log bất biến cho replay và nhiều consumer group',
+      'Queue nhanh hơn stream',
+      'Stream không hỗ trợ consumer group',
+      'Queue chỉ dùng cho synchronous'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Queue (RabbitMQ) xoá message sau ack; stream (Kafka) giữ log bất biến cho replay và nhiều consumer group.
+
+### Vì sao đúng
+- Queue: message được consume và xoá (hoặc DLQ); phù hợp task distribution, RPC async.
+- Stream: log append-only, offset per consumer group, replay được; phù hợp event sourcing, analytics, audit.
+
+### Vì sao các phương án khác sai
+- Queue không nhất thiết nhanh hơn.
+- Stream hỗ trợ consumer group.
+- Queue là async, không sync.
+
+> Senior tip: chọn queue cho "work to be done once"; stream cho "facts that happened" cần replay/audit.`
+  },
+  {
+    id: 'qz-design-109',
+    topic: 'design',
+    q: 'CDN giúp giảm latency chủ yếu bằng cách nào?',
+    options: [
+      'Cache nội dung tĩnh tại edge gần người dùng',
+      'Tăng băng thông server gốc',
+      'Nén dữ liệu',
+      'Mã hóa TLS'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** CDN đặt bản sao nội dung tĩnh tại các điểm edge gần người dùng, giảm RTT.
+
+### Vì sao đúng
+- CDN cache static assets (JS, CSS, image, video) tại POP gần user; request không phải về origin.
+- Ngoài ra còn TLS termination, compression, image optimization, DDoS protection.
+
+### Vì sao các phương án khác sai
+- Băng thông origin không tăng; origin load giảm.
+- Nén có thể làm nhưng không phải cơ chế chính.
+- TLS mã hoá không giảm latency (thêm overhead).
+
+> Senior tip: dùng cache-control headers + versioned filename; dynamic content dùng edge compute (Lambda@Edge) cẩn thận.`
+  },
+  {
+    id: 'qz-design-110',
+    topic: 'design',
+    multi: true,
+    q: 'Hot key problem trong cache/DB thường xử lý bằng? (Chọn 2)',
+    options: [
+      'Local cache + TTL ngắn trên app server',
+      'Shard key theo hash của key',
+      'Replicate hot key trên nhiều node',
+      'Tăng TTL lên rất lớn'
+    ],
+    answer: [0, 2],
+    explain: `**Tóm tắt:** Hot key tập trung traffic; xử lý bằng local cache và replicate hot key trên nhiều node.
+
+### Vì sao đúng
+- Local cache (Caffeine) trên mỗi app instance giảm tải xuống distributed cache/DB; TTL ngắn để tránh stale.
+- Replicate hot key trên nhiều node (Redis) phân tán read.
+
+### Vì sao các phương án khác sai
+- Hash sharding của hot key vẫn cùng một key → vẫn hot trên một shard.
+- Tăng TTL lớn làm stale lâu, không giảm peak.
+
+> Senior tip: phát hiện hot key bằng monitoring (Redis hotkeys, slowlog); cân nhắc request coalescing/single-flight.`
+  }
 );
