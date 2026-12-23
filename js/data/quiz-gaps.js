@@ -13447,11 +13447,14 @@ SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST'));
 | Giữ nguyên local index | 1.096 và tăng dần | không sửa gì, chậm dần đều |
 
 ~~~sql
-CREATE INDEX ix_txn_sku_g ON stock_txn (sku) ONLINE;          -- global, không partition
+-- Cùng bộ cột (sku) với IX_TXN_SKU đang VISIBLE nên phải tạo INVISIBLE rồi mới đổi
+CREATE INDEX ix_txn_sku_g ON stock_txn (sku) ONLINE INVISIBLE;  -- global, không partition
+ALTER INDEX ix_txn_sku INVISIBLE;
+ALTER INDEX ix_txn_sku_g VISIBLE;      -- mỗi bộ cột chỉ được một index VISIBLE
 ALTER TABLE stock_txn DROP PARTITION FOR (DATE '2023-12-01')
-  UPDATE GLOBAL INDEXES;                                       -- giữ index ở trạng thái USABLE
+  UPDATE GLOBAL INDEXES;               -- giữ index ở trạng thái USABLE
 ~~~
-Từ 12c, {{DROP PARTITION ... UPDATE GLOBAL INDEXES}} chạy nhanh nhờ asynchronous global index maintenance: entry mồ côi được một job định kỳ dọn sau.
+Theo dõi vài ngày rồi mới {{DROP INDEX ix_txn_sku}}: nếu câu khác bị đổi plan xấu đi, chỉ cần đảo lại VISIBLE/INVISIBLE. Từ 12c, {{DROP PARTITION ... UPDATE GLOBAL INDEXES}} chạy nhanh nhờ asynchronous global index maintenance: entry mồ côi được một job định kỳ dọn sau.
 
 ### Vì sao các phương án khác sai
 - **Local index (sku, txn_date) tự cắt theo sku**: local index luôn chia theo khoá partition của bảng; đổi cột index không tạo ra pruning theo {{sku}}, vẫn phải dò 1.096 cây.
