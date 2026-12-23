@@ -23,4 +23,4 @@ Test phải **tái hiện bug một cách xác định** (latch/barrier, fake re
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
-Reviewed-by: verify-only (code/UI task)
+Da them 2 bai sua bug production vao js/data/bugs.js: bug-009 (cache key thieu tier tra gia sai nguoi dung, related spring-017) va bug-010 (tran so int khi cong tien theo dong, related core-041). node scripts/test-bugs.js OK (reference pass 100%, starter khong pass het), node scripts/validate.js OK.Reviewed-by: verify-only (code/UI task)
