@@ -5307,6 +5307,8 @@ window.DATA_INDEX = {
     ["bug-010","Tran so int khi cong tien theo dong","senior",["core"]],
     ["bug-011","Sai múi giờ khi tính hạn chót cuối ngày: khách bị đánh dấu sai trễ hạn 7 giờ","senior",["core","modern"]],
     ["bug-012","Double-checked locking thiếu volatile: instance nửa xây và tạo 2 singleton","senior",["concurrency","modern"]],
+    ["bug-013","Cache hạn mức theo customerId thiếu tenantId -> tenant A thấy hạn mức tenant B","senior",[]],
+    ["bug-014","parallelStream ghi vào ArrayList/HashMap dùng chung -> mất bản ghi","lead",[]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

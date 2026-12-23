@@ -1039,5 +1039,222 @@ Holder idiom tận dụng class initialization lock: JVM đảm bảo static ini
 > Senior tip: bug "object nửa xây" hiếm khi tái hiện trên x86/CI nên dễ bị coi là flaky; hãy chạy stress đa luồng nhiều lần, kiểm tra counter và dùng structural test cho volatile/holder, đồng thời chuẩn hóa DI thay vì tự viết singleton.`,
   "related": ["concurrency-010", "modern-068"],
   "tags": ["singleton", "double-checked locking", "volatile", "JMM", "holder idiom", "bug"]
+},
+
+{
+  "id": "bug-013",
+  "title": "Cache hạn mức theo customerId thiếu tenantId -> tenant A thấy hạn mức tenant B",
+  "domain": "Fintech / Hạn mức giao dịch",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 20,
+  "story": `**Bối cảnh dự án:** Service hạn mức giao dịch tra cứu hạn mức theo customerId và cache kết quả để giảm tải DB. Hệ thống là multi-tenant: nhiều tenant cùng chạy trên một instance, và customerId có thể trùng giữa các tenant (ví dụ tenant A và tenant B đều có customer id C-1001).
+
+**Sự cố:** Một reviewer chấp nhận đoạn code do AI gợi ý mà không kiểm tra kỹ key cache. Key chỉ dùng customerId, bỏ tenantId. Khi tenant A tra cứu C-1001, kết quả được cache; sau đó tenant B tra cứu cùng C-1001 thì cache hit và trả về hạn mức của tenant A. Log cho thấy tenant B được cấp hạn mức lớn hơn thực tế, dẫn đến giao dịch vượt hạn mức.
+
+**Nhiệm vụ của bạn:**
+1. Đọc artifact log và cache state.
+2. Sửa LimitService để key cache bao gồm tenantId.
+3. Đảm bảo không còn cross-tenant leak khi customerId trùng nhau.`,
+  "artifacts": [
+    {"name": "limit-service.log", "lang": "text", "content": `10:12:01.100 INFO  LimitService : tenant=A customerId=C-1001 limit=5000000 cache=MISS db=5000000
+10:12:01.105 INFO  LimitService : tenant=A customerId=C-1001 limit=5000000 cache=HIT
+10:12:03.220 INFO  LimitService : tenant=B customerId=C-1001 limit=5000000 cache=HIT
+10:12:03.221 WARN  LimitService : tenant=B expected limit=2000000 but got 5000000 (cross-tenant leak)
+10:12:03.222 ERROR LimitService : transaction T-9912 exceeded tenant B limit (2000000) using cached A limit (5000000)`},
+    {"name": "cache-state.txt", "lang": "text", "content": `cache key used: customerId only (C-1001)
+tenant A limit: 5,000,000 VND
+tenant B limit: 2,000,000 VND
+cache hit for tenant B returned tenant A value
+fix: composite key tenantId + customerId`}
+  ],
+  "starter": `class LimitService {
+    private final Map<String, Long> cache = new HashMap<>();
+    private final LimitRepository repo;
+    LimitService(LimitRepository repo) { this.repo = repo; }
+    long getLimit(String tenantId, String customerId) {
+        String key = customerId; // BUG: missing tenantId
+        Long v = cache.get(key);
+        if (v == null) {
+            v = repo.findLimit(tenantId, customerId);
+            cache.put(key, v);
+        }
+        return v;
+    }
+}`,
+  "tests": `import java.util.*;
+
+class LimitRepository {
+    long findLimit(String tenantId, String customerId) {
+        if (tenantId.equals("A") && customerId.equals("C-1001")) return 5000000L;
+        if (tenantId.equals("B") && customerId.equals("C-1001")) return 2000000L;
+        return 1000L;
+    }
 }
+
+public class Main {
+    public static void main(String[] args) {
+        LimitRepository repo = new LimitRepository();
+        int passed = 0, total = 3;
+        boolean ok;
+        LimitService svc = new LimitService(repo);
+        long a = svc.getLimit("A", "C-1001");
+        ok = a == 5000000L;
+        System.out.println((ok ? "PASS" : "FAIL") + " tenant A limit");
+        if (ok) passed++;
+        long b = svc.getLimit("B", "C-1001");
+        ok = b == 2000000L;
+        System.out.println((ok ? "PASS" : "FAIL") + " tenant B limit no leak");
+        if (ok) passed++;
+        ok = svc.getLimit("A", "C-1001") == 5000000L && svc.getLimit("B", "C-1001") == 2000000L;
+        System.out.println((ok ? "PASS" : "FAIL") + " cache isolation");
+        if (ok) passed++;
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class LimitService {
+    private final Map<String, Long> cache = new HashMap<>();
+    private final LimitRepository repo;
+    LimitService(LimitRepository repo) { this.repo = repo; }
+    long getLimit(String tenantId, String customerId) {
+        String key = tenantId + ":" + customerId;
+        Long v = cache.get(key);
+        if (v == null) {
+            v = repo.findLimit(tenantId, customerId);
+            cache.put(key, v);
+        }
+        return v;
+    }
+}`,
+  "hints": ["Key cache phải phân biệt tenant.", "Ghép tenantId vào key.", "Dùng composite key tenantId + customerId."],
+  "rootCause": `**Nguyên nhân gốc:** key cache chỉ dùng customerId, thiếu tenantId. Trong hệ thống multi-tenant, customerId có thể trùng giữa các tenant, nên cache hit trả về giá trị của tenant khác.`,
+  "fix": `**Tóm tắt:** Thêm tenantId vào cache key (composite key) để mỗi tenant có cache riêng, ngăn tenant A đọc hạn mức của tenant B khi customerId trùng.
+
+### Cách sửa
+- Đổi key từ {{customerId}} thành {{tenantId + ":" + customerId}} trước khi đọp/ghi cache.
+- Nếu dùng Caffeine, có thể tạo một cache riêng cho mỗi tenant hoặc dùng key composite; tránh dùng static HashMap chung cho mọi tenant.
+- Xem xét hết các nơi đọc cache hạn mức (checkout, giao dịch, thông báo cảnh báo) để đảm bảo đều dùng key có tenantId.
+- Ghi log tenantId cùng customerId khi tra cứu để dễ truy vết sự cố sau này.
+
+### Vì sao sửa đúng
+Cache là bản ánh xạ key -> giá trị. Hai tenant khác nhau có customerId giống hệt sẽ bị ánh xạ vào cùng một slot nếu key thiếu tenantId, do đó tenant B nhận giá trị của tenant A. Với composite key, mỗi cặp (tenant, customer) có slot riêng, việc ghi của tenant A không ghi đè hoặc ảnh hưởng đến dữ liệu của tenant B.
+
+### Trên production
+- Lỗi này là lỗ hổng isolation dữ liệu multi-tenant, mức độ nghiêm trọng cao: khách hàng có thể thấy hạn mức, lịch sử giao dịch của khách hàng khác.
+- AI coding assistant hay bỏ sót bối cảnh tenant khi gợi ý code cache; nên bắt buộc review đoạn code liên quan cache, key, multi-tenant trước khi merge.
+- Thêm unit test kiểm tra hai tenant có customerId trùng nhau không bị ảnh hưởng lẫn nhau.
+- Thêm integration test theo dõi cache hit/miss kèm tenantId trên môi trường staging.
+
+> Senior tip: Khi làm multi-tenant, luôn hỏi bản thân "key này có phân biệt tenant không?" trước khi đưa cache vào production; một dòng key thiếu là đủ để gây rò rỉ dữ liệu giữa khách hàng.`,
+  "related": [],
+  "tags": ["cache", "multi-tenant", "security", "bug"]
+},
+
+{
+  "id": "bug-014",
+  "title": "parallelStream ghi vào ArrayList/HashMap dùng chung -> mất bản ghi",
+  "domain": "Đối soát giao dịch",
+  "level": "lead",
+  "severity": "P1",
+  "minutes": 25,
+  "story": `**Bối cảnh dự án:** Job đối soát batch xử lý hàng triệu giao dịch mỗi đêm. Nhóm AI gợi ý tối ưu bằng parallelStream() để tăng tốc. Code ghi kết quả vào ArrayList/HashMap dùng chung giữa các thread.
+
+**Sự cố:** ArrayList và HashMap không thread-safe; ghi đồng thời gây mất phần tử, NullPointerException, hoặc kết quả sai. Job báo cáo tổng khớp nhưng chi tiết thiếu bản ghi ngẫu nhiên.
+
+**Nhiệm vụ của bạn:**
+1. Đọc artifact.
+2. Tái hiện bug bằng test chạy nhiều lần.
+3. Sửa bằng collector thread-safe hoặc ConcurrentHashMap.merge.`,
+  "artifacts": [
+    {"name": "recon-job.log", "lang": "text", "content": `22:00:01.000 INFO  ReconJob : input=100000 records
+22:00:04.500 INFO  ReconJob : processed=100000 but result size=99847 (missing 153)
+22:00:04.501 WARN  ReconJob : size mismatch, expected 100000 got 99847
+22:00:04.502 ERROR ReconJob : HashMap corrupted: java.lang.NullPointerException at HashMap.putVal`},
+    {"name": "thread-dump.txt", "lang": "text", "content": `Thread pool: ForkJoinPool.commonPool
+Shared collections: ArrayList result, HashMap index
+collections are not thread-safe
+fix: use collector or ConcurrentHashMap.merge`}
+  ],
+  "starter": `import java.util.*;
+
+class ReconJob {
+    List<String> result = new ArrayList<>();
+    Map<String, Integer> index = new HashMap<>();
+    void process(List<String> records) {
+        records.parallelStream().forEach(r -> {
+            result.add(r); // BUG: not thread-safe
+            index.put(r, result.size()); // BUG
+        });
+    }
+    int resultSize() { return result.size(); }
+}`,
+  "tests": `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    public static void main(String[] args) {
+        int total = 3;
+        int passed = 0;
+        boolean anyFail = false;
+        for (int t = 0; t < 20; t++) {
+            List<String> recs = new ArrayList<>();
+            for (int i = 0; i < 10000; i++) recs.add("R" + i);
+            ReconJob job = new ReconJob();
+            job.process(recs);
+            if (job.resultSize() != 10000) { anyFail = true; }
+        }
+        boolean ok = !anyFail;
+        System.out.println((ok ? "PASS" : "FAIL") + " no lost records (20 runs)");
+        if (ok) passed++;
+        List<String> recs = new ArrayList<>();
+        for (int i = 0; i < 5000; i++) recs.add("R" + i);
+        ReconJob job2 = new ReconJob();
+        job2.process(recs);
+        ok = job2.resultSize() == 5000;
+        System.out.println((ok ? "PASS" : "FAIL") + " single run size");
+        if (ok) passed++;
+        ok = job2.index.size() <= 5000;
+        System.out.println((ok ? "PASS" : "FAIL") + " index no overflow");
+        if (ok) passed++;
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Collectors;
+
+class ReconJob {
+    List<String> result = new ArrayList<>();
+    Map<String, Integer> index = new ConcurrentHashMap<>();
+    void process(List<String> records) {
+        result = records.parallelStream().collect(Collectors.toList());
+        int i = 0;
+        for (String r : result) { index.put(r, i++); }
+    }
+    int resultSize() { return result.size(); }
+}`,
+  "hints": ["ArrayList/HashMap không thread-safe.", "Dùng collector hoặc ConcurrentHashMap.", "Tránh ghi chung trong parallelStream."],
+  "rootCause": `**Nguyên nhân gốc:** parallelStream ghi vào ArrayList/HashMap dùng chung không đồng bộ -> mất bản ghi/corruption.`,
+  "fix": `**Tóm tắt:** Thay việc ghi trực tiếp vào ArrayList/HashMap dùng chung trong parallelStream() bằng collector thread-safe (Collectors.toList()) và ConcurrentHashMap, ngăn mất bản ghi khi đối soát batch chạy đa luồng.
+
+### Cách sửa
+- Đổi vòng forEach ghi trực tiếp vào ArrayList/HashMap dùng chung thành gọi {{Collectors.toList()}} gom kết quả vào một danh sách mới; collector tạo buffer riêng cho mỗi luồng rồi hợp nhất, không tranh chấp dùng chung.
+- Với bản chỉ mục index, dùng ConcurrentHashMap và gán thứ tự tuần tự sau khi collect xong, hoặc dùng indexes tách biệt rồi hợp nhất.
+- Nếu không thực sự cần song song, hãy xử lý tuần tự để đơn giản hóa và dễ kiểm soát hơn.
+- Tránh mọi side-effect ghi vào biến nằm ngoài stream trong các operation terminal của parallelStream.
+
+### Vì sao sửa đúng
+ArrayList và HashMap không đồng bộ: nhiều thread gọi add/put cùng lúc làm mất phần tử, bị NullPointerException, hoặc cấu trúc nội bộ hỏng (corruption). parallelStream chia mảng đầu ra thành nhiều phần xử lý đồng thời, nên việc ghi chung cực kỳ dễ xảy ra race. Collector quản lý một mảng đệm riêng cho mỗi luồng, sau đó merge an toàn; ConcurrentHashMap cho phép ghi đồng thời mà không làm hỏng cấu trúc. Kết quả cuối cùng có đúng số phần tử và không bị mất bản ghi.
+
+### Trên production
+- Lỗi chỉ xuất hiện khi tải cao và đa luồng, rất khó tái hiện trên máy dev, dễ được coi là flaky hoặc bỏ qua trong CI.
+- AI gợi ý tối ưu hiệu năng bằng parallelStream nhưng thường quên rằng các collection JDK chuẩn không thread-safe; bắt buộc review đoạn code có side-effect chia sẻ trước khi merge.
+- Thêm stress test chạy nhiều lần với dữ liệu lớn (tên trăm nghìn bản ghi) để bắt lỗi race ổn định.
+- Thêm kiểm tra code review: bất kỳ biến mutable nằm ngoài stream nào được ghi trong forEach/peek đều là tín hiệu nguy hiểm.
+
+> Senior tip: parallelStream chỉ an toàn khi hàm truyền vào không có side-effect và không chia sẻ trạng thái mutable; nếu cần ghi kết quả, hãy dùng collector hoặc xử lý tuần tự, không ghi vào ArrayList/HashMap chung.`,
+  "related": [],
+  "tags": ["concurrency", "parallelStream", "thread-safety", "bug"]
+}
+
 );
