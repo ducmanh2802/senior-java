@@ -12498,5 +12498,537 @@ Ví dụ đời thường: như một folders làm việc còn mở trên bàn, 
     'Có phòng ngừa: alert idle in transaction > 5 phút, theo dõi n_dead_tup/n_live_tup > 20%, pgstattuple, quy tắc review job batch commit theo kho',
   ],
   tags: ['postgresql','bloat','idle-in-transaction','mvcc','vacuum','xmin','transaction','batch-job','commission'],
+},
+{
+  id: 'lab-sql-132',
+  category: 'sql',
+  title: 'Báo cáo tồn kho Oracle từ 2 giây lên 9 phút sau release: tham số NUMBER so với cột VARCHAR2, Oracle ép TO_NUMBER trên cột và bỏ index',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Chuỗi bán lẻ **SaoKim Retail** (công ty hư cấu, 320 cửa hàng và 6 kho tổng) chạy ERP tồn kho trên **Oracle Database 19c (19.20)**, schema {{ERP_INV}}. Bảng {{STOCK_ON_HAND}} giữ tồn hiện tại theo (địa điểm, mã hàng): **3.640.512 dòng**, 26.112 block. Cột {{ITEM_CODE}} kiểu {{VARCHAR2(20)}}: mã hàng luôn đủ 8 chữ số, mã cũ có số 0 ở đầu (ví dụ {{00418275}}). Index {{IX_SOH_ITEM_CODE}} trên {{ITEM_CODE}}; thống kê bảng được gather tối 13/12.
+
+Mỗi sáng 06:00, job Python {{stock_daily_report}} (Airflow, pandas 2.2, python-oracledb 2.4) đọc file CSV gồm **1.350 mã hàng** phòng mua hàng cần theo dõi, gọi hàm PL/SQL {{PKG_STOCK_RPT.ON_HAND_QTY}} cho từng mã rồi xuất báo cáo tồn kho.
+
+**Triệu chứng.** Release 3.8 (deploy tối 14/12/2026) sửa ticket INV-2291 "báo cáo hiện tồn = 0 cho mã hàng có số 0 ở đầu". Từ sáng 15/12, báo cáo đã ra đúng số nhưng job chạy **khoảng 9 phút** thay vì **2 giây**, và AWR khung 06:00–06:10 cho thấy một câu SQL chiếm gần hết DB time, 98% là CPU. Không ai đổi index hay thống kê. Trong buổi họp sự cố, một bạn đề xuất "thêm hint INDEX", một bạn khác đề xuất "tạo function-based index trên {{TO_NUMBER(ITEM_CODE)}}".
+
+**Việc bạn có.** Ba artifact: (1) diff release 3.8, đoạn code job Python và log thời gian chạy; (2) phiên SQL*Plus DBA tái hiện câu SQL với hai kiểu bind, kèm {{DBMS_XPLAN.DISPLAY_CURSOR}} định dạng {{ALLSTATS LAST}}; (3) mô tả bảng và index, {{V$SQL}}, {{V$SQL_SHARED_CURSOR}}, {{V$SQL_BIND_CAPTURE}}. Hãy đọc plan để chỉ ra vì sao query chậm, và đề xuất cách sửa vừa đúng vừa nhanh.`,
+  artifacts: [
+    {
+      name: 'release-3.8-diff-va-job-python.txt',
+      lang: 'text',
+      content: `=== git show a41f9c2 (release 3.8, deploy 14/12/2026 22:00) ===
+commit a41f9c2
+    fix INV-2291: báo cáo tồn = 0 với mã hàng có số 0 ở đầu
+
+--- a/db/packages/pkg_stock_rpt.pkb
++++ b/db/packages/pkg_stock_rpt.pkb
+@@ -41,7 +41,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_stock_rpt AS
+-  FUNCTION on_hand_qty(p_item_code IN stock_on_hand.item_code%TYPE) RETURN NUMBER IS
++  FUNCTION on_hand_qty(p_item_code IN NUMBER) RETURN NUMBER IS
+     l_qty NUMBER;
+   BEGIN
+     SELECT NVL(SUM(qty_on_hand), 0)
+     INTO   l_qty
+     FROM   stock_on_hand
+     WHERE  item_code = p_item_code;
+     RETURN l_qty;
+   END on_hand_qty;
+-- pkg_stock_rpt.pks đổi chữ ký tương tự. Release 3.8 không đổi bảng, không đổi index.
+
+=== jobs/stock_daily_report.py (không đổi từ 10/2026), chạy 06:00 bởi Airflow ===
+items = pd.read_csv("/data/inbound/tracked_items.csv")    # dòng đầu file: item_code,category / 00418275,FMCG
+log.debug("items.dtypes: item_code=%s | head: %s", items["item_code"].dtype, items["item_code"].head(2).tolist())
+t0 = time.monotonic()
+with oracledb.connect(user=DB_USER, password=DB_PASSWORD, dsn=DB_DSN) as conn:
+    cur = conn.cursor()
+    rows = []
+    for code in items["item_code"].tolist():
+        qty = cur.callfunc("PKG_STOCK_RPT.ON_HAND_QTY", oracledb.DB_TYPE_NUMBER, [code])
+        rows.append({"item_code": code, "qty": qty})
+report = pd.DataFrame(rows)
+log.info("done in %.1f s, rows=%d, zero_qty=%d", time.monotonic() - t0, len(report), (report["qty"] == 0).sum())
+
+=== Airflow log, task stock_daily_report (giờ +07) ===
+2026-12-12 06:00:01 DEBUG items.dtypes: item_code=int64 | head: [418275, 10233871]
+2026-12-12 06:00:03 INFO  done in 1.9 s, rows=1350, zero_qty=231
+2026-12-13 06:00:01 DEBUG items.dtypes: item_code=int64 | head: [418275, 10233871]
+2026-12-13 06:00:03 INFO  done in 2.0 s, rows=1350, zero_qty=229
+2026-12-14 06:00:01 DEBUG items.dtypes: item_code=int64 | head: [418275, 10233871]
+2026-12-14 06:00:03 INFO  done in 1.9 s, rows=1350, zero_qty=231
+2026-12-15 06:00:01 DEBUG items.dtypes: item_code=int64 | head: [418275, 10233871]
+2026-12-15 06:09:07 INFO  done in 545.7 s, rows=1350, zero_qty=17
+2026-12-16 06:00:01 DEBUG items.dtypes: item_code=int64 | head: [418275, 10233871]
+2026-12-16 06:09:08 INFO  done in 547.4 s, rows=1350, zero_qty=16
+-- Phòng mua hàng xác nhận: từ 15/12 số tồn đã đúng (trước đó 214 mã có số 0 ở đầu luôn hiện tồn 0).
+-- AWR 06:00-06:10 ngày 15/12: SQL_ID 8kq4m2v7xw3np đứng đầu "SQL ordered by Elapsed Time", 98% là CPU.`,
+    },
+    {
+      name: 'sqlplus-xplan-tai-hien.txt',
+      lang: 'text',
+      content: `-- 16/12/2026 08:20, DBA tái hiện trên PROD bằng SQL*Plus (chỉ đọc), schema ERP_INV.
+-- Chạy cùng một câu SQL hai lần, chỉ khác KIỂU của bind :B1: VARCHAR2 (như bản 3.7) và NUMBER (như bản 3.8).
+SQL> SET SERVEROUTPUT OFF
+SQL> SET TIMING ON
+SQL> VARIABLE B1 VARCHAR2(20)
+SQL> EXEC :B1 := '00418275'
+
+PL/SQL procedure successfully completed.
+
+Elapsed: 00:00:00.00
+SQL> SELECT /*+ GATHER_PLAN_STATISTICS */ NVL(SUM(QTY_ON_HAND), 0) FROM STOCK_ON_HAND WHERE ITEM_CODE = :B1;
+
+NVL(SUM(QTY_ON_HAND),0)
+-----------------------
+                   1946
+
+Elapsed: 00:00:00.01
+SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST'));
+
+PLAN_TABLE_OUTPUT
+-------------------------------------------------------------------------------------------------------------------
+SQL_ID  f3w8n1q6z2k9d, child number 0
+-------------------------------------
+SELECT /*+ GATHER_PLAN_STATISTICS */ NVL(SUM(QTY_ON_HAND), 0) FROM
+STOCK_ON_HAND WHERE ITEM_CODE = :B1
+
+Plan hash value: 2876512453
+
+-------------------------------------------------------------------------------------------------------------------
+| Id  | Operation                            | Name             | Starts | E-Rows | A-Rows |   A-Time   | Buffers |
+-------------------------------------------------------------------------------------------------------------------
+|   0 | SELECT STATEMENT                     |                  |      1 |        |      1 |00:00:00.01 |      41 |
+|   1 |  SORT AGGREGATE                      |                  |      1 |      1 |      1 |00:00:00.01 |      41 |
+|   2 |   TABLE ACCESS BY INDEX ROWID BATCHED| STOCK_ON_HAND    |      1 |     43 |     38 |00:00:00.01 |      41 |
+|*  3 |    INDEX RANGE SCAN                  | IX_SOH_ITEM_CODE |      1 |     43 |     38 |00:00:00.01 |       3 |
+-------------------------------------------------------------------------------------------------------------------
+
+Predicate Information (identified by operation id):
+---------------------------------------------------
+
+   3 - access("ITEM_CODE"=:B1)
+
+SQL> VARIABLE B1 NUMBER
+SQL> EXEC :B1 := 418275
+
+PL/SQL procedure successfully completed.
+
+Elapsed: 00:00:00.00
+SQL> SELECT /*+ GATHER_PLAN_STATISTICS */ NVL(SUM(QTY_ON_HAND), 0) FROM STOCK_ON_HAND WHERE ITEM_CODE = :B1;
+
+NVL(SUM(QTY_ON_HAND),0)
+-----------------------
+                   1946
+
+Elapsed: 00:00:00.42
+SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST'));
+
+PLAN_TABLE_OUTPUT
+----------------------------------------------------------------------------------------------
+SQL_ID  f3w8n1q6z2k9d, child number 1
+-------------------------------------
+SELECT /*+ GATHER_PLAN_STATISTICS */ NVL(SUM(QTY_ON_HAND), 0) FROM
+STOCK_ON_HAND WHERE ITEM_CODE = :B1
+
+Plan hash value: 1984417130
+
+----------------------------------------------------------------------------------------------
+| Id  | Operation          | Name          | Starts | E-Rows | A-Rows |   A-Time   | Buffers |
+----------------------------------------------------------------------------------------------
+|   0 | SELECT STATEMENT   |               |      1 |        |      1 |00:00:00.41 |   26140 |
+|   1 |  SORT AGGREGATE    |               |      1 |      1 |      1 |00:00:00.41 |   26140 |
+|*  2 |   TABLE ACCESS FULL| STOCK_ON_HAND |      1 |  36405 |     38 |00:00:00.41 |   26140 |
+----------------------------------------------------------------------------------------------
+
+Predicate Information (identified by operation id):
+---------------------------------------------------
+
+   2 - filter(TO_NUMBER("ITEM_CODE")=:B1)`,
+    },
+    {
+      name: 'dictionary-va-vsql.txt',
+      lang: 'text',
+      content: `-- 16/12/2026 08:31, schema ERP_INV (đã SET LINESIZE 200 và COLUMN ... FORMAT cho gọn)
+SQL> ALTER SESSION SET NLS_DATE_FORMAT = 'DD/MM/YYYY HH24:MI:SS';
+
+Session altered.
+
+SQL> SELECT column_name, data_type, data_length, nullable, num_distinct
+  2  FROM user_tab_columns WHERE table_name = 'STOCK_ON_HAND' ORDER BY column_id;
+
+COLUMN_NAME     DATA_TYPE  DATA_LENGTH N NUM_DISTINCT
+--------------- ---------- ----------- - ------------
+LOCATION_ID     NUMBER              22 N          326
+ITEM_CODE       VARCHAR2            20 N        84960
+QTY_ON_HAND     NUMBER              22 N         9817
+UPDATED_AT      DATE                 7 N      1203311
+
+SQL> SELECT num_rows, blocks, avg_row_len, last_analyzed FROM user_tables WHERE table_name = 'STOCK_ON_HAND';
+
+  NUM_ROWS     BLOCKS AVG_ROW_LEN LAST_ANALYZED
+---------- ---------- ----------- -------------------
+   3640512      26112          48 13/12/2026 22:04:51
+
+SQL> SELECT i.index_name, c.column_name, c.column_position AS pos, i.blevel, i.distinct_keys,
+  2         i.clustering_factor, i.status
+  3  FROM user_indexes i JOIN user_ind_columns c ON c.index_name = i.index_name
+  4  WHERE i.table_name = 'STOCK_ON_HAND' ORDER BY i.index_name, c.column_position;
+
+INDEX_NAME       COLUMN_NAME        POS     BLEVEL DISTINCT_KEYS CLUSTERING_FACTOR STATUS
+---------------- ----------- ---------- ---------- ------------- ----------------- --------
+IX_SOH_ITEM_CODE ITEM_CODE            1          2         84960           2147730 VALID
+PK_STOCK_ON_HAND LOCATION_ID          1          2       3640512             25876 VALID
+PK_STOCK_ON_HAND ITEM_CODE            2          2       3640512             25876 VALID
+
+SQL> SELECT sql_text FROM v$sql WHERE sql_id = '8kq4m2v7xw3np' AND child_number = 1;
+
+SQL_TEXT
+--------------------------------------------------------------------------------
+SELECT NVL(SUM(QTY_ON_HAND), 0) FROM STOCK_ON_HAND WHERE ITEM_CODE = :B1
+-- static SQL sinh từ PKG_STOCK_RPT.ON_HAND_QTY: PL/SQL chuẩn hoá chữ hoa và đổi biến thành :B1
+
+SQL> SELECT child_number, plan_hash_value, executions, ROUND(elapsed_time/1e6, 1) AS ela_s,
+  2         buffer_gets, ROUND(elapsed_time/1000/executions, 2) AS ms_per_exec
+  3  FROM v$sql WHERE sql_id = '8kq4m2v7xw3np' ORDER BY child_number;
+
+CHILD_NUMBER PLAN_HASH_VALUE EXECUTIONS      ELA_S BUFFER_GETS MS_PER_EXEC
+------------ --------------- ---------- ---------- ----------- -----------
+           0      2876512453      18900          4      708750         .21
+           1      1984417130       2700     1089.4    70578000      403.48
+
+SQL> SELECT child_number, bind_mismatch FROM v$sql_shared_cursor WHERE sql_id = '8kq4m2v7xw3np';
+
+CHILD_NUMBER B
+------------ -
+           0 N
+           1 Y
+-- cột B = BIND_MISMATCH (SQL*Plus cắt tiêu đề theo độ rộng cột VARCHAR2(1))
+
+SQL> SELECT child_number, name, datatype_string, value_string, last_captured
+  2  FROM v$sql_bind_capture WHERE sql_id = '8kq4m2v7xw3np' ORDER BY child_number;
+
+CHILD_NUMBER NAME DATATYPE_STRING VALUE_STRING LAST_CAPTURED
+------------ ---- --------------- ------------ -------------------
+           0 :B1  VARCHAR2(32)    418275       14/12/2026 06:00:02
+           1 :B1  NUMBER          418275       16/12/2026 06:00:47`,
+    },
+  ],
+  questions: [
+    'Đọc hai plan trong artifact 2: vì sao cùng một câu SQL, cùng index, mà bind NUMBER cho TABLE ACCESS FULL còn bind VARCHAR2 cho INDEX RANGE SCAN? Chỉ ra dòng chứng minh và giải thích quy tắc ép kiểu ngầm của Oracle.',
+    'Vì sao V$SQL có hai child cursor với hai plan hash value cho cùng một SQL_ID, và vì sao bản 3.7 tuy nhanh nhưng trả sai? Truy ngược tới job Python.',
+    'Bạn sửa thế nào (ngắn hạn và dài hạn) để vừa đúng vừa nhanh? Đánh giá hai đề xuất: thêm hint INDEX và tạo function-based index trên TO_NUMBER(ITEM_CODE).',
+  ],
+  hints: [
+    'So phần Predicate Information của hai plan: access("ITEM_CODE"=:B1) và filter(TO_NUMBER("ITEM_CODE")=:B1). Ở dòng thứ hai, hàm đang bọc quanh cột hay quanh bind?',
+    'Cột ITEM_CODE là VARCHAR2(20), còn release 3.8 đổi tham số sang NUMBER (V$SQL_BIND_CAPTURE: DATATYPE_STRING = NUMBER). Khi so chuỗi với số, Oracle đổi giá trị chuỗi sang số, tức là đổi chính cột, nên index trên cột gốc không định vị được.',
+    'Dòng DEBUG item_code=int64, head: [418275, ...] cho thấy pandas đã làm mất số 0 ở đầu. Bản 3.7 so chuỗi "418275" với "00418275" nên trả 0. Cách sửa đúng là giữ mã hàng là chuỗi từ CSV tới bind, không phải đổi kiểu tham số sang NUMBER.',
+  ],
+  answer: `**Tóm tắt:** Release 3.8 đổi tham số {{p_item_code}} của {{PKG_STOCK_RPT.ON_HAND_QTY}} từ kiểu cột ({{VARCHAR2}}, neo {{%TYPE}}) sang {{NUMBER}}. Câu static SQL {{WHERE ITEM_CODE = :B1}} giờ so cột {{VARCHAR2(20)}} với bind {{NUMBER}}; quy tắc của Oracle là khi so chuỗi với số thì **đổi bên chuỗi sang số**, nên điều kiện thực thi thành {{filter(TO_NUMBER("ITEM_CODE")=:B1)}}. Cột bị bọc trong hàm nên index {{IX_SOH_ITEM_CODE}} không dùng để định vị được, Oracle chọn {{TABLE ACCESS FULL}}: mỗi lần gọi đọc **26.140 buffer** và đổi kiểu 3,64 triệu giá trị (0,41 giây) thay vì **41 buffer** (0,01 giây). Nhân với 1.350 lần gọi, job từ 2 giây lên 9 phút. Gốc sâu hơn nằm ở job Python: pandas đọc mã hàng thành {{int64}} làm mất số 0 ở đầu. Sửa đúng là giữ mã hàng là **chuỗi** từ file CSV đến bind, và trả tham số về {{%TYPE}}.
+
+### Đọc plan ALLSTATS LAST thế nào
+- {{Starts}}: số lần bước đó được chạy. {{E-Rows}}: số dòng optimizer **ước lượng** cho một lần chạy. {{A-Rows}}: số dòng **thực tế**. {{A-Time}}: thời gian thực, cộng dồn cả các bước con. {{Buffers}}: số logical read, thước đo khối lượng công việc đáng tin nhất.
+- Các cột A-* chỉ có khi câu chạy với hint {{GATHER_PLAN_STATISTICS}} hoặc {{STATISTICS_LEVEL = ALL}}; sau đó gọi {{DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'ALLSTATS LAST')}} ngay trong phiên đó, kèm {{SET SERVEROUTPUT OFF}} để "câu cuối cùng" đúng là câu cần xem.
+- Phần **Predicate Information** quan trọng ngang cây plan: {{access(...)}} là điều kiện dùng để **định vị** trong index (đi thẳng tới đúng lá); {{filter(...)}} là điều kiện **lọc sau khi đã đọc** từng dòng. Một hàm bọc quanh **cột** trong {{filter}} của {{TABLE ACCESS FULL}} là dấu hiệu kinh điển của ép kiểu ngầm.
+
+### Nguyên nhân gốc
+1. File CSV chứa mã {{00418275}}, nhưng {{pd.read_csv}} không được khai báo kiểu nên tự suy luận cột {{item_code}} là {{int64}}: giá trị thành {{418275}}. python-oracledb bind {{int}} của Python thành {{NUMBER}}.
+2. **Bản 3.7:** tham số hàm là {{VARCHAR2}}, PL/SQL tự đổi {{418275}} thành chuỗi {{'418275'}}, so với {{'00418275'}} không khớp nên 214 mã hiện tồn 0 (ticket INV-2291). Nhanh nhưng **sai**.
+3. **Bản 3.8:** để "sửa" INV-2291, dev đổi tham số sang {{NUMBER}}. PL/SQL chuẩn hoá static SQL thành {{SELECT NVL(SUM(QTY_ON_HAND), 0) FROM STOCK_ON_HAND WHERE ITEM_CODE = :B1}}, và bind {{:B1}} giờ mang kiểu {{NUMBER}}.
+4. Oracle không so trực tiếp chuỗi với số: quy tắc ép kiểu ngầm đổi **giá trị ký tự sang số** (so theo số mới đúng ngữ nghĩa, vì {{'0042'}} và {{'42'}} là cùng một số). Bên ký tự ở đây là cột, nên điều kiện thành {{TO_NUMBER("ITEM_CODE") = :B1}}. Kết quả vẫn đúng ({{TO_NUMBER('00418275') = 418275}}), nhưng index B-tree lưu giá trị **chuỗi** của {{ITEM_CODE}} theo thứ tự chuỗi, không lưu {{TO_NUMBER(ITEM_CODE)}}, nên không thể đi thẳng tới mã cần tra.
+5. Optimizer không có thống kê cho biểu thức {{TO_NUMBER(ITEM_CODE)}} nên dùng selectivity mặc định 1%: E-Rows = 36.405 (1% của 3.640.512). Không còn đường index nào để định vị, nó chọn {{TABLE ACCESS FULL}}.
+6. Mỗi lần gọi đọc 26.140 buffer và đổi kiểu 3,64 triệu giá trị. Plan không có cột Reads vì bảng nằm sẵn trong buffer cache, nên 0,4 giây gần như là CPU thuần. 1.350 lần gọi × 0,40 giây ≈ 545 giây, khớp log 545,7 giây.
+
+### Dẫn chứng trích dòng trong artifact
+- **Artifact 1:** diff {{-  FUNCTION on_hand_qty(p_item_code IN stock_on_hand.item_code%TYPE)}} thành {{+  FUNCTION on_hand_qty(p_item_code IN NUMBER)}}; log {{done in 1.9 s, rows=1350, zero_qty=231}} (14/12) rồi {{done in 545.7 s, rows=1350, zero_qty=17}} (15/12); dòng DEBUG {{item_code=int64}} với {{head: [418275, 10233871]}} cho thấy số 0 ở đầu mất ngay lúc đọc CSV.
+- **Artifact 2:** bind {{NUMBER}} cho dòng {{TABLE ACCESS FULL STOCK_ON_HAND}} với E-Rows 36405, A-Rows 38, Buffers 26140, A-Time 00:00:00.41 và predicate {{2 - filter(TO_NUMBER("ITEM_CODE")=:B1)}}; bind {{VARCHAR2}} cho {{INDEX RANGE SCAN IX_SOH_ITEM_CODE}} với Buffers 41, A-Time 00:00:00.01 và predicate {{3 - access("ITEM_CODE"=:B1)}}. Cùng kết quả 1946, chênh nhau khoảng 640 lần về buffer.
+- **Artifact 3:** {{ITEM_CODE}} là {{VARCHAR2}} 20; thống kê gather 13/12 và index {{VALID}}, nên loại trừ "thống kê cũ" và "index hỏng". {{V$SQL}} của SQL_ID {{8kq4m2v7xw3np}}: child 0 plan 2876512453, 0,21 ms mỗi lần; child 1 plan 1984417130, **403,48 ms mỗi lần**, 70.578.000 buffer cho 2.700 lần (đúng 26.140 mỗi lần). {{V$SQL_SHARED_CURSOR}}: child 1 có {{BIND_MISMATCH = Y}}, tức cursor mới sinh ra vì kiểu bind đổi. {{V$SQL_BIND_CAPTURE}}: child 0 bind {{VARCHAR2(32)}} mang giá trị {{418275}} (đã mất số 0, chính là lỗi INV-2291), child 1 bind {{NUMBER}}.
+
+### Cách sửa ngắn hạn và dài hạn
+- **Ngắn hạn (hotfix, sửa cả hai đầu trong cùng một lần deploy):** job đọc mã hàng là chuỗi và kiểm tra định dạng; hàm PL/SQL trả tham số về kiểu cột. Chỉ revert PL/SQL mà không sửa Python thì INV-2291 quay lại.
+
+~~~text
+# jobs/stock_daily_report.py
+items = pd.read_csv(path, dtype={"item_code": "string"})   # giữ nguyên "00418275"
+ok = items["item_code"].str.fullmatch("[0-9]{8}").fillna(False)
+if not ok.all():
+    raise ValueError(f"{(~ok).sum()} mã hàng sai định dạng, dừng job")
+# code là str nên python-oracledb bind VARCHAR2: predicate quay về access("ITEM_CODE"=:B1)
+~~~
+
+~~~sql
+-- pkg_stock_rpt: tham số neo theo kiểu cột, không tự khai báo NUMBER/VARCHAR2
+FUNCTION on_hand_qty(p_item_code IN stock_on_hand.item_code%TYPE) RETURN NUMBER;
+~~~
+
+- **Chữa cháy nếu chưa deploy được Python:** giữ chữ ký {{NUMBER}} nhưng đổi kiểu ở **phía tham số**: {{WHERE item_code = TO_CHAR(p_item_code, 'FM00000000')}}. Cột không bị bọc hàm nên index dùng lại được; nhưng cách này dựa vào giả định "mã luôn 8 chữ số", phải gỡ khi Python đã sửa.
+- **Dài hạn:** bỏ kiểu gọi từng mã (1.350 round trip, "slow-by-slow"). Đẩy cả danh sách xuống một lần (bảng tạm GTT nạp bằng {{executemany}}, hoặc collection {{SYS.ODCIVARCHAR2LIST}}) rồi chạy một câu {{SELECT item_code, SUM(qty_on_hand) ... GROUP BY item_code}} và đọc thẳng vào DataFrame: 1 round trip thay vì 1.350.
+- **Không nên, hint INDEX:** index lưu chuỗi còn điều kiện là {{TO_NUMBER(cột)}}; hint chỉ ép được INDEX FULL SCAN (vẫn đọc hết index và đổi kiểu 3,64 triệu lần), không thể có range scan.
+- **Không nên, function-based index trên {{TO_NUMBER(ITEM_CODE)}}:** nhanh nhưng hợp thức hoá lỗi kiểu dữ liệu, tốn thêm một index phải bảo trì, và ngày có mã chứa chữ (ví dụ mã combo {{KM2701A}}) thì mọi {{INSERT}} mã đó lỗi {{ORA-01722: invalid number}} vì hàm của index phải tính được trên mọi dòng. Ngay cả plan hiện tại cũng là "bom hẹn giờ": chỉ cần một dòng mã chứa chữ, full scan sẽ ném {{ORA-01722}} và báo cáo chết.
+
+### Phòng ngừa
+- Định danh (mã hàng, số điện thoại, mã bưu chính, số tài khoản) là **chuỗi**, không phải số, vì không ai cộng trừ chúng. Luôn khai báo dtype khi đọc CSV/Excel và validate schema (ví dụ pandera hoặc pydantic) trước khi gọi DB.
+- PL/SQL: tham số luôn neo {{%TYPE}}; bật {{PLSQL_WARNINGS = 'ENABLE:ALL'}} trong CI, compiler báo {{PLW-07204}} (conversion away from column type may result in sub-optimal query plan) cho đúng kiểu lỗi này.
+- Review checklist: mọi thay đổi kiểu của tham số hoặc biến dùng trong điều kiện WHERE phải kèm plan trước và sau.
+- Sau mỗi release, so plan hash value của các SQL quan trọng ({{V$SQL}}, AWR {{DBA_HIST_SQLSTAT}}); cảnh báo khi xuất hiện child cursor mới với {{BIND_MISMATCH = Y}} và plan khác; alert khi thời gian job vượt 3 lần trung vị.
+- Test hồi quy với mã có số 0 ở đầu và dữ liệu cỡ production: trên bảng 1.000 dòng, full scan vẫn "nhanh" nên không ai thấy.
+
+### Trả lời mẫu khi phỏng vấn
+"Sau release 3.8, báo cáo tồn kho từ 2 giây lên 9 phút. Tôi lấy DBMS_XPLAN.DISPLAY_CURSOR với ALLSTATS LAST và thấy plan đổi từ INDEX RANGE SCAN sang TABLE ACCESS FULL; phần Predicate Information ghi filter TO_NUMBER của cột ITEM_CODE bằng :B1. Cột ITEM_CODE là VARCHAR2 nhưng release mới đổi tham số PL/SQL sang NUMBER, mà Oracle khi so chuỗi với số luôn đổi bên chuỗi sang số, tức là bọc hàm quanh cột, nên index trên ITEM_CODE vô dụng. Mỗi lần gọi đọc 26 nghìn buffer, mất 0,4 giây, nhân 1.350 mã là 9 phút. V$SQL cho thấy cùng SQL_ID có child cursor mới vì BIND_MISMATCH. Gốc xa hơn là pandas đọc mã hàng thành int64 làm mất số 0 ở đầu, nên bản cũ tuy nhanh lại trả sai. Tôi sửa ở hai đầu: đọc CSV với dtype string và trả tham số về %TYPE, plan quay lại 41 buffer mỗi lần. Tôi từ chối function-based index trên TO_NUMBER vì nó hợp thức hoá lỗi kiểu dữ liệu và sẽ làm INSERT lỗi ORA-01722 khi có mã chứa chữ. Dài hạn, tôi gộp 1.350 lần gọi thành một câu set-based và bật PLSQL_WARNINGS trong CI."
+
+> Senior tip: Khi một query "tự dưng" bỏ index, việc đầu tiên tôi làm là đọc **Predicate Information**, không phải cây plan: thấy {{TO_NUMBER}}, {{TO_CHAR}}, {{INTERNAL_FUNCTION}} hay {{SYS_OP_C2C}} bọc quanh **cột** là gần như chắc chắn có lệch kiểu giữa cột và bind (NUMBER với VARCHAR2, DATE với TIMESTAMP, VARCHAR2 với NVARCHAR2). Quy tắc của tôi: **ép kiểu ở phía giá trị, không bao giờ ở phía cột**, và định danh luôn là chuỗi từ file đầu vào tới bind.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: bản 3.8 đổi tham số sang NUMBER, cột ITEM_CODE là VARCHAR2 nên Oracle ép kiểu ngầm TO_NUMBER trên cột (so chuỗi với số thì đổi chuỗi sang số), index IX_SOH_ITEM_CODE không dùng để định vị được, mỗi lần gọi là một TABLE ACCESS FULL',
+    'Dẫn chứng đúng từ plan: filter(TO_NUMBER("ITEM_CODE")=:B1) so với access("ITEM_CODE"=:B1); Buffers 26140 so với 41; A-Time 0,41 giây so với 0,01 giây; E-Rows 36405 là selectivity mặc định 1%; plan hash 1984417130 so với 2876512453',
+    'Nối đúng số liệu: V$SQL child 1 mất 403 ms mỗi lần, 1.350 lần gọi mỗi sáng khoảng 545 giây, khớp log 545,7 giây; BIND_MISMATCH = Y và bind NUMBER cho thấy child cursor mới sinh ra vì đổi kiểu bind',
+    'Truy ra gốc ở phía Python: pandas suy luận int64 làm mất số 0 ở đầu; bản 3.7 nhanh nhưng sai (INV-2291), bản 3.8 sửa sai chỗ nên đúng nhưng chậm',
+    'Đề xuất sửa đúng: giữ mã hàng là chuỗi từ CSV tới bind (dtype string, tham số %TYPE) hoặc tạm thời ép kiểu ở phía tham số; phản biện được hint INDEX (không thể range scan) và function-based index TO_NUMBER (hợp thức hoá lỗi, ORA-01722 khi có mã chứa chữ)',
+    'Có phòng ngừa: PLSQL_WARNINGS (PLW-07204), validate schema đầu vào, test với mã có số 0 ở đầu và dữ liệu cỡ production, theo dõi plan hash và child cursor sau release, đổi cách gọi từng mã sang set-based',
+  ],
+  tags: ['oracle', 'execution-plan', 'dbms_xplan', 'implicit-conversion', 'to_number', 'index', 'plsql', 'bind-variable', 'python', 'pandas'],
+},
+{
+  id: 'lab-sql-133',
+  category: 'sql',
+  title: 'Job đối soát đêm trên Oracle chậm dần sau đợt nhập dữ liệu lớn: thống kê khoá từ lúc bảng rỗng, E-Rows = 1 nhưng A-Rows = 2 triệu, NESTED LOOPS chạy 2 triệu lần',
+  level: 'lead',
+  scenario: `**Bối cảnh.** Sàn thương mại điện tử **ChợNhanh** (công ty hư cấu) đối soát tiền mỗi đêm giữa đơn hàng và file quyết toán của cổng thanh toán, trên **Oracle Database 19c (19.21)** on-premise, schema {{RECON}}, SAN cũ (đọc một block đơn lẻ mất trung bình khoảng 5 ms). DAG Airflow {{order_recon_nightly}} chạy lúc 01:30, SLA phải xong trước **04:00** để kế toán chốt sổ:
+1. {{TRUNCATE}} bảng staging {{PAY_SETTLE_STG}} rồi nạp file quyết toán bằng python-oracledb {{executemany}}.
+2. Gọi {{PKG_ORDER_RECON.MATCH_DAY}}: một câu {{INSERT ... SELECT}} LEFT JOIN {{PAY_SETTLE_STG}} với {{ORDERS}} theo {{ORDER_NO}} (index unique {{UX_ORDERS_ORDER_NO}}), ghi kết quả vào {{RECON_RESULT}}.
+3. Xuất báo cáo cho kế toán.
+
+**Sự kiện.** Cuối tuần 28–30/11/2026, team data import **46 triệu đơn** lịch sử của một sàn vừa sáp nhập vào {{ORDERS}} (từ 140 lên 186 triệu dòng). Từ 01/12, merchant của sàn đó được chuyển dần sang cổng thanh toán chung, file quyết toán mỗi đêm tăng từ khoảng 95 nghìn lên **2 triệu dòng**. Job chậm dần: 4 phút (30/11), 29 phút, 1 giờ 7 phút, 1 giờ 48 phút, 2 giờ 23 phút, rồi đêm 05/12 mất **2 giờ 52 phút**, xong lúc 04:21, trễ SLA. Không ai đổi code SQL. Lúc 03:05 đêm đó, trực ca thử gather thống kê để cứu job thì gặp lỗi {{ORA-20005}} và đành chờ.
+
+**Việc bạn có.** Ba artifact: (1) {{DBMS_XPLAN.DISPLAY_CURSOR}} định dạng {{ALLSTATS LAST}} của câu đối soát đêm 05/12 (job chạy ở chế độ chẩn đoán {{STATISTICS_LEVEL = ALL}}); (2) {{USER_TAB_STATISTICS}}, lỗi gather, tham số optimizer và script migration năm 2025; (3) log thời gian chạy job theo ngày và số liệu AWR. Với vai trò tech lead, hãy tìm nguyên nhân gốc, quyết định cách xử lý nếu sự cố lặp lại lúc 03:05 một đêm khác, và đề xuất thay đổi cả kỹ thuật lẫn quy trình để không tái diễn.`,
+  artifacts: [
+    {
+      name: 'xplan-recon-match-0512.txt',
+      lang: 'text',
+      content: `-- 05/12/2026 08:12 +07, DBA, schema RECON. Đêm 05/12 job chạy với cờ --diag: PKG_ORDER_RECON gọi
+-- ALTER SESSION SET statistics_level = ALL trước câu đối soát để lấy số liệu thực tế từng bước.
+-- ASH 01:38-04:19 cho SQL_ID b3m9x0d2k7fqa: db file sequential read 96%, ON CPU 4%, trung bình 5,0 ms mỗi lần đọc.
+SQL> SET SERVEROUTPUT OFF
+SQL> SET LINESIZE 200
+SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('b3m9x0d2k7fqa', 0, 'ALLSTATS LAST'));
+
+PLAN_TABLE_OUTPUT
+-----------------------------------------------------------------------------------------------------------------------
+SQL_ID  b3m9x0d2k7fqa, child number 0
+-------------------------------------
+INSERT INTO RECON_RESULT (SETTLE_LINE_ID, ORDER_ID, SETTLE_AMOUNT,
+ORDER_AMOUNT, RECON_STATUS, RUN_DATE) SELECT S.SETTLE_LINE_ID,
+O.ORDER_ID, S.AMOUNT, O.PAID_AMOUNT, CASE WHEN O.ORDER_ID IS NULL THEN
+'MISSING' WHEN S.AMOUNT <> O.PAID_AMOUNT THEN 'MISMATCH' ELSE 'MATCHED'
+END, TRUNC(SYSDATE) - 1 FROM PAY_SETTLE_STG S LEFT JOIN ORDERS O ON
+O.ORDER_NO = S.ORDER_NO
+
+Plan hash value: 3127608452
+
+-----------------------------------------------------------------------------------------------------------------------
+| Id  | Operation                     | Name               | Starts | E-Rows | A-Rows |   A-Time   | Buffers | Reads  |
+-----------------------------------------------------------------------------------------------------------------------
+|   0 | INSERT STATEMENT              |                    |      1 |        |      0 |02:41:07.52 |      10M|   1871K|
+|   1 |  LOAD TABLE CONVENTIONAL      | RECON_RESULT       |      1 |        |      0 |02:41:07.52 |      10M|   1871K|
+|   2 |   NESTED LOOPS OUTER          |                    |      1 |      1 |   2014K|02:40:49.36 |    8083K|   1863K|
+|   3 |    TABLE ACCESS FULL          | PAY_SETTLE_STG     |      1 |      1 |   2014K|00:00:01.94 |   31288 |      0 |
+|   4 |    TABLE ACCESS BY INDEX ROWID| ORDERS             |   2014K|      1 |   2009K|02:40:21.77 |    8052K|   1863K|
+|*  5 |     INDEX UNIQUE SCAN         | UX_ORDERS_ORDER_NO |   2014K|      1 |   2009K|00:38:21.40 |    6043K|    417K|
+-----------------------------------------------------------------------------------------------------------------------
+
+Predicate Information (identified by operation id):
+---------------------------------------------------
+
+   5 - access("O"."ORDER_NO"(+)="S"."ORDER_NO")`,
+    },
+    {
+      name: 'tab-statistics-pay-settle-stg.txt',
+      lang: 'text',
+      content: `-- 05/12/2026 08:40 +07, schema RECON (NLS_DATE_FORMAT = 'DD/MM/YYYY HH24:MI:SS')
+SQL> EXEC DBMS_STATS.FLUSH_DATABASE_MONITORING_INFO
+
+PL/SQL procedure successfully completed.
+
+SQL> COLUMN stattype_locked FORMAT A15
+SQL> COLUMN stale_stats FORMAT A11
+SQL> SELECT table_name, num_rows, blocks, last_analyzed, stattype_locked, stale_stats
+  2  FROM user_tab_statistics
+  3  WHERE table_name IN ('PAY_SETTLE_STG', 'ORDERS', 'RECON_RESULT') AND object_type = 'TABLE'
+  4  ORDER BY table_name;
+
+TABLE_NAME       NUM_ROWS     BLOCKS LAST_ANALYZED       STATTYPE_LOCKED STALE_STATS
+-------------- ---------- ---------- ------------------- --------------- -----------
+ORDERS          186204117    2391874 30/11/2026 23:41:09                 NO
+PAY_SETTLE_STG          0          0 12/06/2025 10:17:33 ALL             YES
+RECON_RESULT     41877305     402115 04/12/2026 22:18:40                 NO
+
+SQL> SELECT COUNT(*) FROM pay_settle_stg;
+
+  COUNT(*)
+----------
+   2014377
+
+-- 03:05 đêm 05/12, trực ca thử gather để cứu job đang chạy:
+SQL> EXEC DBMS_STATS.GATHER_TABLE_STATS('RECON', 'PAY_SETTLE_STG')
+BEGIN DBMS_STATS.GATHER_TABLE_STATS('RECON', 'PAY_SETTLE_STG'); END;
+
+*
+ERROR at line 1:
+ORA-20005: object statistics are locked (stattype = ALL)
+ORA-06512: at "SYS.DBMS_STATS", line 40751
+ORA-06512: at "SYS.DBMS_STATS", line 40035
+ORA-06512: at line 1
+
+SQL> SHOW PARAMETER optimizer_adaptive
+
+NAME                                 TYPE        VALUE
+------------------------------------ ----------- ------------------------------
+optimizer_adaptive_plans             boolean     FALSE
+optimizer_adaptive_reporting_only    boolean     FALSE
+optimizer_adaptive_statistics        boolean     FALSE
+SQL> SHOW PARAMETER optimizer_dynamic_sampling
+
+NAME                                 TYPE        VALUE
+------------------------------------ ----------- ------------------------------
+optimizer_dynamic_sampling           integer     2
+
+-- db/migration/V2025_06_12_01__recon_staging.sql (commit 7c19e0b, deploy 12/06/2025 10:17)
+CREATE TABLE PAY_SETTLE_STG (
+  SETTLE_LINE_ID  NUMBER(18)    NOT NULL,
+  ORDER_NO        VARCHAR2(20)  NOT NULL,
+  AMOUNT          NUMBER(15,2)  NOT NULL,
+  GATEWAY_REF     VARCHAR2(40),
+  SETTLED_AT      DATE          NOT NULL
+);
+BEGIN
+  DBMS_STATS.GATHER_TABLE_STATS('RECON', 'PAY_SETTLE_STG');
+  -- khoá thống kê để auto stats job ban đêm không gather lúc bảng vừa bị TRUNCATE, plan khỏi nhảy
+  DBMS_STATS.LOCK_TABLE_STATS('RECON', 'PAY_SETTLE_STG');
+END;
+/`,
+    },
+    {
+      name: 'job-runtime-log-va-awr.txt',
+      lang: 'text',
+      content: `-- Airflow DAG order_recon_nightly, giờ +07. SLA: xong trước 04:00.
+-- load = TRUNCATE + nạp file bằng executemany; recon_match = PKG_ORDER_RECON.MATCH_DAY (câu INSERT ... SELECT).
+run_date    start     rows_loaded  load      recon_match  export    total     end       status
+----------  --------  -----------  --------  -----------  --------  --------  --------  -----------------
+2026-11-27  01:30:02       96,412  00:00:25  00:01:58     00:01:21  00:03:44  01:33:46  success
+2026-11-28  01:30:01      101,877  00:00:27  00:02:06     00:01:23  00:03:56  01:33:57  success
+2026-11-29  01:30:02       88,950  00:00:23  00:01:49     00:01:19  00:03:31  01:33:33  success
+2026-11-30  01:30:01       93,204  00:00:24  00:01:54     00:01:20  00:03:38  01:33:39  success
+-- 28-30/11: import 46 triệu đơn của sàn sáp nhập vào ORDERS (140 lên 186 triệu dòng), gather thống kê ORDERS 30/11 23:41.
+-- Từ 01/12: chuyển dần merchant của sàn sáp nhập sang cổng thanh toán chung, file quyết toán mỗi đêm tăng dần.
+2026-12-01  01:30:02      412,580  00:01:38  00:25:40     00:01:41  00:28:59  01:59:01  success
+2026-12-02  01:30:01      861,334  00:03:21  01:01:45     00:02:02  01:07:08  02:37:09  success
+2026-12-03  01:30:02    1,318,907  00:05:07  01:40:30     00:02:19  01:47:56  03:17:58  success
+2026-12-04  01:30:01    1,709,221  00:06:39  02:14:10     00:02:33  02:23:22  03:53:23  success (sát SLA)
+2026-12-05  01:30:02    2,014,377  00:07:52  02:41:07     00:02:46  02:51:45  04:21:47  SLA_MISSED
+
+-- AWR (DBA_HIST_SQLSTAT) cho SQL_ID b3m9x0d2k7fqa, gom theo ngày
+SQL> SELECT TO_CHAR(TRUNC(sn.begin_interval_time), 'DD/MM') AS day, st.plan_hash_value,
+  2         SUM(st.rows_processed_delta) AS rows_proc, ROUND(SUM(st.elapsed_time_delta)/1e6) AS ela_s,
+  3         SUM(st.disk_reads_delta) AS disk_reads
+  4  FROM dba_hist_sqlstat st
+  5  JOIN dba_hist_snapshot sn ON sn.snap_id = st.snap_id AND sn.dbid = st.dbid
+  6                           AND sn.instance_number = st.instance_number
+  7  WHERE st.sql_id = 'b3m9x0d2k7fqa' AND sn.begin_interval_time >= DATE '2026-11-27'
+  8  GROUP BY TRUNC(sn.begin_interval_time), st.plan_hash_value
+  9  ORDER BY TRUNC(sn.begin_interval_time);
+
+DAY   PLAN_HASH_VALUE  ROWS_PROC      ELA_S DISK_READS
+----- --------------- ---------- ---------- ----------
+27/11      3127608452      96412        118      22175
+28/11      3127608452     101877        126      23869
+29/11      3127608452      88950        109      20013
+30/11      3127608452      93204        114      21436
+01/12      3127608452     412580       1540     292932
+02/12      3127608452     861334       3705     714907
+03/12      3127608452    1318907       6030    1160638
+04/12      3127608452    1709221       8050    1555391
+05/12      3127608452    2014377       9667    1871402`,
+    },
+  ],
+  questions: [
+    'Đọc plan ALLSTATS LAST: bước nào ước lượng sai đầu tiên, sai bao nhiêu lần, và vì sao điều đó khiến optimizer chọn NESTED LOOPS OUTER? Dùng các cột Starts, E-Rows, A-Rows, Buffers, Reads để chỉ ra 2 giờ 41 phút đi đâu.',
+    'Vì sao thống kê của PAY_SETTLE_STG sai suốt 18 tháng mà auto stats job không sửa, vì sao optimizer không tự lấy mẫu, và vì sao job chỉ bắt đầu chậm từ 01/12 trong khi plan hash value không hề đổi?',
+    'Với vai trò tech lead: nếu lúc 03:05 job đang chạy và SLA là 04:00, bạn làm gì? Dài hạn bạn chọn chiến lược thống kê nào cho bảng staging và thay đổi quy trình gì để không lặp lại?',
+  ],
+  hints: [
+    'So E-Rows nhân Starts với A-Rows ở từng dòng, đi từ dưới lên. Dòng 3 TABLE ACCESS FULL PAY_SETTLE_STG: E-Rows 1, A-Rows 2014K. Dòng 4-5 có Starts 2014K: vòng trong của NESTED LOOPS chạy một lần cho mỗi dòng vòng ngoài.',
+    'USER_TAB_STATISTICS: NUM_ROWS 0, BLOCKS 0, LAST_ANALYZED 12/06/2025, STATTYPE_LOCKED ALL, STALE_STATS YES; script migration gather lúc bảng vừa tạo rồi LOCK_TABLE_STATS. Auto stats job bỏ qua bảng bị khoá; bảng đã có thống kê nên dynamic sampling mức 2 không kích hoạt; optimizer_adaptive_plans = FALSE.',
+    'AWR: plan hash 3127608452 giống hệt mọi đêm. 96 nghìn dòng với 22 nghìn lần đọc đĩa chỉ mất 118 giây; 2 triệu dòng với 1,87 triệu lần đọc (khoảng 5 ms mỗi lần) mất 9.667 giây. Hướng sửa: gather với force => TRUE ngay sau bước nạp để plan chuyển sang HASH JOIN.',
+  ],
+  answer: `**Tóm tắt:** Thống kê của {{PAY_SETTLE_STG}} được gather **lúc bảng vừa tạo, còn rỗng** (12/06/2025: {{NUM_ROWS = 0}}) rồi bị **khoá** ({{STATTYPE_LOCKED = ALL}}), nên suốt 18 tháng auto stats job bỏ qua bảng này. Optimizer tin bảng có 0 dòng nên ước lượng **E-Rows = 1** và chọn {{NESTED LOOPS OUTER}}: với mỗi dòng staging, tra index {{UX_ORDERS_ORDER_NO}} rồi đọc {{ORDERS}} theo rowid. Thực tế bảng có **2.014.377 dòng** (A-Rows 2014K), vòng trong chạy **2014K lần** (cột Starts), cần 1,87 triệu lần đọc đĩa đơn lẻ × khoảng 5 ms, tức 2 giờ 41 phút. Plan này sai từ 2025 nhưng "vô hại" khi mỗi đêm chỉ khoảng 95 nghìn dòng; sau sáp nhập, merchant của sàn kia chuyển dần sang cổng thanh toán chung làm file quyết toán mỗi đêm tăng 21 lần, còn đơn cần tra phần lớn thuộc 46 triệu đơn vừa import, chưa có trong buffer cache, nên lỗi tiềm ẩn bùng phát. Sửa: gather thống kê ngay sau bước nạp trong chính job ({{force => TRUE}}), plan chuyển sang HASH JOIN, bước đối soát còn khoảng 4 phút.
+
+### Đọc plan: Starts, E-Rows, A-Rows
+- {{E-Rows}} là ước lượng cho **một lần** chạy của bước đó; {{A-Rows}} là **tổng thực tế** qua mọi lần chạy; {{Starts}} là số lần bước đó được khởi động. Phép so đúng là {{E-Rows × Starts}} với {{A-Rows}}.
+- Dòng 4–5 ({{ORDERS}}, {{UX_ORDERS_ORDER_NO}}): E-Rows 1 × Starts 2014K, xấp xỉ A-Rows 2009K, tức ước lượng **mỗi lần tra** là đúng (khoá unique trả tối đa 1 dòng). Vấn đề không nằm ở đây.
+- Dòng 3 ({{TABLE ACCESS FULL PAY_SETTLE_STG}}): Starts 1, E-Rows **1**, A-Rows **2014K**, lệch khoảng 2 triệu lần. Đây là chỗ lệch **đầu tiên tính từ dưới lên**; mọi quyết định phía trên (chọn NESTED LOOPS, thứ tự join) đều dựa trên con số sai này.
+- Thời gian nằm ở dòng 4: A-Time 02:40:21, Buffers 8052K, Reads 1863K. Mỗi dòng staging cần trung bình 0,93 lần đọc đĩa đơn lẻ ({{db file sequential read}} khoảng 5 ms): 1,87 triệu × 5 ms ≈ 9.350 giây.
+
+### Vì sao NESTED LOOPS hợp lý với 1 dòng nhưng là thảm hoạ với 2 triệu dòng
+| | NESTED LOOPS + index | HASH JOIN + full scan ORDERS |
+|---|---|---|
+| Chi phí | số dòng ngoài × (tra index + đọc 1 block bảng) | đọc staging 1 lần + quét ORDERS 1 lần |
+| Kiểu I/O | đọc từng block ngẫu nhiên, khoảng 5 ms mỗi lần | đọc tuần tự nhiều block mỗi lần (multiblock read) |
+| Khi staging có 1 dòng | vài lần đọc, gần 0 giây | vẫn phải quét 2.391.874 block (khoảng 18 GB) |
+| Khi staging có 2 triệu dòng | 2 triệu lần tra, 1,87 triệu lần đọc đĩa, 2 giờ 41 phút | vài phút, gần như không phụ thuộc số dòng staging |
+
+Với E-Rows = 1, optimizer làm **đúng theo những gì nó biết**: không ai quét 18 GB để join với 1 dòng. Lỗi nằm ở dữ liệu đầu vào cho optimizer (thống kê), không phải ở optimizer.
+
+### Nguyên nhân gốc
+1. **12/06/2025**, script migration tạo {{PAY_SETTLE_STG}}, gọi {{GATHER_TABLE_STATS}} khi bảng **rỗng** ({{NUM_ROWS = 0}}, {{BLOCKS = 0}}) rồi {{LOCK_TABLE_STATS}} với ý định "plan khỏi nhảy".
+2. Từ đó, auto optimizer statistics collection **bỏ qua bảng bị khoá**. {{STALE_STATS = YES}} nhưng không ai theo dõi.
+3. Bảng **có** thống kê (dù sai), nên {{optimizer_dynamic_sampling = 2}} không lấy mẫu (mức 2 chỉ lấy mẫu bảng **không có** thống kê); {{optimizer_adaptive_plans = FALSE}} nên không có adaptive join đổi sang HASH JOIN lúc chạy. Thống kê sai còn tệ hơn không có thống kê.
+4. Mỗi đêm câu đối soát được parse với "bảng 0 dòng", ra E-Rows 1 và cùng một plan 3127608452. Khi chỉ khoảng 95 nghìn dòng: khoảng 22 nghìn lần đọc đĩa, 2 phút, không ai để ý.
+5. Sau sáp nhập: số dòng tăng 21 lần, và phần lớn đơn cần đối soát nằm trong 46 triệu đơn vừa import, chưa từng được đọc vào buffer cache, nên số lần đọc đĩa mỗi dòng tăng từ 0,23 lên 0,93. Thời gian tăng 82 lần (118 lên 9.667 giây) trong khi plan **không đổi**.
+
+### Dẫn chứng trích dòng trong artifact
+- **Artifact 1:** dòng 3 {{TABLE ACCESS FULL PAY_SETTLE_STG}}: Starts 1, E-Rows 1, A-Rows 2014K; dòng 4 {{TABLE ACCESS BY INDEX ROWID ORDERS}} và dòng 5 {{INDEX UNIQUE SCAN UX_ORDERS_ORDER_NO}}: Starts 2014K, Reads 1863K và 417K; dòng 0: A-Time 02:41:07.52, Buffers 10M; ASH: {{db file sequential read}} 96%, trung bình 5,0 ms.
+- **Artifact 2:** {{PAY_SETTLE_STG}} có NUM_ROWS 0, BLOCKS 0, LAST_ANALYZED 12/06/2025 10:17:33, STATTYPE_LOCKED ALL, STALE_STATS YES, trong khi {{COUNT(*)}} = 2.014.377; lỗi {{ORA-20005: object statistics are locked (stattype = ALL)}} lúc 03:05; {{optimizer_adaptive_plans = FALSE}}, {{optimizer_dynamic_sampling = 2}}; script {{V2025_06_12_01__recon_staging.sql}} gather rồi {{LOCK_TABLE_STATS}} ngay sau {{CREATE TABLE}}. Bảng {{ORDERS}} thì có thống kê mới (30/11/2026 23:41, 186.204.117 dòng, {{STALE_STATS = NO}}) nên không phải thủ phạm: chỉ bảng staging bị bỏ sót.
+- **Artifact 3:** log job: 96.412 dòng cho bước đối soát 00:01:58 (27/11); 2.014.377 dòng cho 02:41:07 (05/12), xong 04:21:47, {{SLA_MISSED}}. AWR: {{PLAN_HASH_VALUE}} 3127608452 ở **mọi** ngày; DISK_READS từ 22.175 lên 1.871.402.
+
+### Cách sửa ngắn hạn và dài hạn
+**Nếu lại rơi vào lúc 03:05, job đang chạy, SLA 04:00:**
+- **Bước 1:** bảng đang có đủ dữ liệu của đêm đó, gather ngay và bỏ qua khoá:
+
+~~~sql
+BEGIN
+  DBMS_STATS.GATHER_TABLE_STATS(
+    ownname       => 'RECON',
+    tabname       => 'PAY_SETTLE_STG',
+    force         => TRUE,    -- bỏ qua khoá, tránh ORA-20005
+    no_invalidate => FALSE);  -- vô hiệu cursor ngay, không chờ rolling invalidation (mặc định có thể tới 5 giờ)
+END;
+/
+~~~
+
+- **Bước 2:** câu đang chạy **không** tự đổi plan giữa chừng. Huỷ nó ({{ALTER SYSTEM CANCEL SQL 'sid, serial#'}}, có từ 18c), chờ rollback phần đã insert, rồi chạy lại riêng bước MATCH_DAY (bước nạp giữ nguyên). Với HASH JOIN, bước đối soát mất khoảng 4 phút, vẫn kịp SLA.
+- **Dự phòng** nếu không được đụng thống kê lúc nửa đêm: SQL Patch ({{DBMS_SQLDIAG.CREATE_SQL_PATCH}}) gắn hint ép HASH JOIN cho riêng SQL_ID này. Đây chỉ là băng cứu thương: mọi câu khác đọc {{PAY_SETTLE_STG}} vẫn dùng thống kê sai.
+
+**Dài hạn, chọn chiến lược thống kê cho bảng staging:**
+| Cách | Làm gì | Ưu | Nhược |
+|---|---|---|---|
+| Gather trong job (chọn cách này) | Ngay sau bước nạp gọi {{GATHER_TABLE_STATS}} với {{force => TRUE}} và {{no_invalidate => FALSE}}; vẫn giữ khoá để auto job không gather lúc bảng rỗng | Thống kê luôn khớp dữ liệu vừa nạp | Thêm khoảng 10–30 giây mỗi đêm |
+| Xoá thống kê rồi khoá | {{DELETE_TABLE_STATS}} rồi {{LOCK_TABLE_STATS}}: mỗi lần hard parse dùng dynamic sampling | Không phải sửa job | Ước lượng từ mẫu nhỏ, kém với điều kiện phức tạp |
+| Đặt thống kê đại diện rồi khoá | {{SET_TABLE_STATS}} với {{numrows => 2000000}} | Plan ổn định, dễ đoán | Sai lại khi khối lượng đổi (mùa sale có thể gấp 3) |
+
+### Phòng ngừa
+- **Checklist cho mọi đợt nhập hoặc migration dữ liệu lớn:** liệt kê mọi bảng bị ảnh hưởng (kể cả staging), gather thống kê sau import, rà {{DBA_TAB_STATISTICS}} tìm bảng có {{STALE_STATS = 'YES'}} hoặc {{STATTYPE_LOCKED IS NOT NULL}}, và chạy thử các job đêm với khối lượng sau sáp nhập trên môi trường staging trước khi chuyển merchant.
+- **Giám sát:** alert khi thời gian job vượt 2 lần trung vị 7 ngày (đêm 01/12 đã 29 phút so với khoảng 4 phút, còn 4 đêm để phản ứng trước khi trễ SLA); dự báo giờ xong theo tốc độ dòng mỗi giây để cảnh báo sớm khi job còn đang chạy.
+- **Công cụ:** với job dài, dùng Real-Time SQL Monitoring ({{DBMS_SQLTUNE.REPORT_SQL_MONITOR}}) để thấy ước lượng và thực tế ngay khi câu đang chạy, không cần cờ --diag. Lưu ý license: AWR/ASH cần Diagnostics Pack, SQL Monitor cần Tuning Pack.
+- **Quy trình:** rule review cho script DB "không khoá thống kê nếu không kèm chiến lược gather"; runbook trực ca ghi rõ {{force => TRUE}}, {{no_invalidate => FALSE}}, {{ALTER SYSTEM CANCEL SQL}}; postmortem không đổ lỗi, gắn chủ sở hữu cho chiến lược thống kê của từng bảng staging.
+
+### Trả lời mẫu khi phỏng vấn
+"Job đối soát đêm của chúng tôi chậm dần từ 4 phút lên gần 3 giờ trong năm đêm sau khi nhập 46 triệu đơn của sàn sáp nhập. Tôi lấy DISPLAY_CURSOR với ALLSTATS LAST và so E-Rows nhân Starts với A-Rows từ dưới lên: bảng staging PAY_SETTLE_STG được ước lượng 1 dòng nhưng thực tế 2 triệu, nên optimizer chọn nested loops và vòng trong chạy 2 triệu lần, mỗi lần tra index rồi đọc một block ORDERS từ đĩa, tổng 1,87 triệu lần đọc, khoảng 2 giờ 41 phút. USER_TAB_STATISTICS cho thấy NUM_ROWS bằng 0 từ tháng 6/2025 và thống kê bị khoá, nên auto stats job bỏ qua; bảng lại có thống kê nên không có dynamic sampling. Plan sai từ đầu nhưng chỉ lộ ra khi khối lượng tăng 21 lần. Cách xử lý ngay là gather với force và no_invalidate bằng false, huỷ câu đang chạy rồi chạy lại, bước đối soát còn khoảng 4 phút với hash join. Dài hạn, job tự gather thống kê ngay sau bước nạp, mọi đợt migration có bước rà thống kê bị khoá hoặc stale, và chúng tôi alert khi thời gian job vượt hai lần trung vị."
+
+> Senior tip: Đọc plan ALLSTATS LAST theo quy tắc **"tìm chỗ lệch đầu tiên từ dưới lên"**: so {{E-Rows × Starts}} với {{A-Rows}} ở từng dòng; dòng lệch sâu nhất là nơi phải sửa, thường là thống kê chứ không phải hint. Với bảng staging bị TRUNCATE và nạp lại mỗi đêm, đừng để auto job quyết định thống kê: job nạp dữ liệu phải tự gather ngay sau khi nạp. Ở vai trò lead, hãy coi "khoá thống kê" là một quyết định kiến trúc có chủ sở hữu và có ngày xem lại, không phải một dòng tiện tay trong script migration.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: thống kê PAY_SETTLE_STG gather lúc bảng rỗng (NUM_ROWS 0) và bị khoá từ 12/06/2025, optimizer ước lượng 1 dòng, chọn NESTED LOOPS OUTER với INDEX UNIQUE SCAN; thực tế 2.014.377 dòng nên vòng trong chạy 2014K lần',
+    'Đọc plan đúng: E-Rows là ước lượng mỗi lần, A-Rows là tổng, so E-Rows × Starts với A-Rows; chỉ ra dòng 3 là chỗ lệch đầu tiên; thời gian nằm ở dòng 4-5 (Starts 2014K, Reads 1863K, A-Time 02:40:21) do đọc đĩa đơn lẻ khoảng 5 ms',
+    'Giải thích vì sao thống kê không tự sửa: auto stats job bỏ qua bảng khoá (STATTYPE_LOCKED ALL, STALE_STATS YES, ORA-20005), bảng có thống kê nên không dynamic sampling, adaptive plans tắt; plan sai từ 2025 nhưng chỉ lộ khi khối lượng tăng 21 lần và dữ liệu mới không nằm trong buffer cache (AWR: cùng plan hash, disk reads tăng)',
+    'Xử lý khẩn cấp hợp lý: gather với force => TRUE và no_invalidate => FALSE khi bảng đang có dữ liệu, huỷ câu đang chạy (plan không đổi giữa chừng) rồi chạy lại bước đối soát; biết SQL Patch hoặc hint chỉ là chữa cháy',
+    'Chiến lược dài hạn cho bảng staging có so sánh: gather trong job sau khi nạp (giữ khoá với auto job), hoặc xoá thống kê và khoá để dynamic sampling, hoặc đặt thống kê đại diện; nêu được ưu nhược',
+    'Quy trình và phòng ngừa ở mức lead: checklist migration dữ liệu lớn (gather, rà bảng khoá hoặc stale, chạy thử job với khối lượng mới), alert thời gian job so với trung vị, runbook trực ca (force, cancel SQL), review script DB không khoá thống kê bảng rỗng, postmortem',
+  ],
+  tags: ['oracle', 'execution-plan', 'dbms_xplan', 'statistics', 'dbms_stats', 'lock-stats', 'cardinality', 'nested-loops', 'hash-join', 'batch-job', 'data-migration'],
 }
 );
