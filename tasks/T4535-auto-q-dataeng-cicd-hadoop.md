@@ -44,3 +44,9 @@ Thêm dataeng-011 → dataeng-018 (topic `dataeng`):
 - Đã chạy: node --check, build-light-index, validate (OK — không có lỗi.), check-owned (OK), find-nodiac (0 dòng).
 - Cho integrator: validate cảnh báo related-index.js và search-index.js đã cũ (cảnh báo có sẵn ở HEAD); task này không chạy build-related-index/build-search-index.
 Reviewed-by: kilo (T4535R)
+- Review Claude (integrator, 23/12/2026), đã sửa trong q-dataeng.js:
+  - dataeng-012: flyway validate chạy trước migrate báo lỗi khi có version pending (V14 mới) nên thêm -ignoreMigrationPatterns="*:pending"; flyway info không in "ai chạy" mà in trạng thái; Flashback Table không quay lui qua DDL đổi cấu trúc (ADD cột ở V14).
+  - dataeng-014: bucketBy + .parquet(path) làm Spark báo AnalysisException chứ không âm thầm mất bucket; bẫy đổi kiểu cột viết ngược (metastore còn kiểu cũ thì lỗi ở file mới); partition theo store_id riêng chỉ 340 thư mục, hàng trăm nghìn là khi ghép thêm vào ngày.
+  - dataeng-015: rename copy rồi xoá là của S3/GCS (ADLS Gen2 có hierarchical namespace rename nguyên tử); EMR on EKS vẫn phải quản lý EKS nên đổi nhãn dòng thành "Không cần cluster Hadoop riêng".
+  - dataeng-018: AI ở nhóm C vẫn tiết kiệm khoảng 8 dev-tuần (62,9 trừ 55), không phải "gần như không đáng kể"; ghi rõ A 16, B 15.
+  - Đã kiểm lại: Dataproc đổi tên Managed Service for Apache Spark (04/2026), secondary worker mặc định preemptible và không lưu HDFS, HDInsight on AKS ngừng 31/01/2025.

@@ -830,9 +830,10 @@ ALTER TABLE po_suggest ADD (eta_date DATE);
 
 ~~~bash
 # FLYWAY_URL, FLYWAY_USER, FLYWAY_PASSWORD lấy từ biến môi trường của job CI
-flyway validate   # checksum các file đã chạy không bị sửa
+# validate mặc định báo lỗi khi có version mới chưa chạy (pending), nên bỏ qua pending
+flyway validate -ignoreMigrationPatterns="*:pending"   # checksum file đã chạy không bị sửa
 flyway migrate    # áp các version mới theo thứ tự
-flyway info       # đọc flyway_schema_history: version nào, ai chạy, khi nào
+flyway info       # đọc flyway_schema_history: version nào, trạng thái, khi nào
 ~~~
 
 Điểm cần nhớ:
@@ -844,7 +845,7 @@ flyway info       # đọc flyway_schema_history: version nào, ai chạy, khi n
 ### Rollback ba lớp
 1. **Code**: deploy lại image tag trước, mất vài phút.
 2. **Schema**: nhờ expand-contract, code cũ chạy được trên schema mới nên thường không cần quay lui. Buộc phải gỡ thì viết migration bù trừ, không xoá tay dòng trong flyway_schema_history.
-3. **Dữ liệu**: mỗi dòng ghi ra có **run_id** và ngày nghiệp vụ; sửa bằng cách xoá theo run_id rồi chạy lại đúng các ngày bị ảnh hưởng bằng bản đúng (với Parquet là ghi đè partition). Với bảng Oracle, Flashback Table về một thời điểm là lựa chọn bổ sung nếu bảng đã bật ROW MOVEMENT và undo còn giữ đủ.
+3. **Dữ liệu**: mỗi dòng ghi ra có **run_id** và ngày nghiệp vụ; sửa bằng cách xoá theo run_id rồi chạy lại đúng các ngày bị ảnh hưởng bằng bản đúng (với Parquet là ghi đè partition). Với bảng Oracle, Flashback Table về một thời điểm là lựa chọn bổ sung nếu bảng đã bật ROW MOVEMENT, undo còn giữ đủ và từ thời điểm đó bảng chưa có DDL đổi cấu trúc (như ADD cột ở V14).
 
 ### Ví dụ đời thực
 Ở công ty hư cấu **Vạn Xuân Distribution**, bản mới thêm logic làm tròn số lượng đề xuất theo quy cách thùng. Staging chỉ có dữ liệu một tuần, không có SKU bán lẻ từng chiếc, nên lỗi không lộ. Sáng hôm sau trên prod, kiểm tra khối lượng báo tổng số lượng đề xuất tăng 38% so với trung bình 7 ngày: 3.120 dòng bị làm tròn lên 1 thùng thay vì 1 chiếc. Deploy lại image cũ mất 4 phút, xoá theo run_id và chạy lại ngày đó mất 9 phút, xong trước khi phòng mua duyệt đề xuất lúc 9 giờ. Sau sự cố, bộ ca biên có thêm SKU quy cách 1 chiếc và staging giữ đủ 3 tháng dữ liệu.
@@ -947,7 +948,7 @@ pl[Job Polars] -> files: đọc thẳng đường dẫn
 Metastore lưu metadata trong một RDBMS (MySQL, PostgreSQL), phục vụ qua Thrift; trên AWS có thể thay bằng Glue Data Catalog. **Polars bỏ qua metastore**: nó suy partition từ đường dẫn dt=... và không biết bucket, nên partition chưa đăng ký thì SQL không thấy nhưng Polars vẫn thấy, hai bên lệch số.
 
 ### Partition: chọn cột thế nào
-- Cột **hay có trong WHERE**, cardinality thấp đến vừa: order_date. Partition theo sku_id hay store_id sinh hàng trăm nghìn thư mục nhỏ, metastore liệt kê chậm, lại thành small files.
+- Cột **hay có trong WHERE**, cardinality thấp đến vừa: order_date. Thêm sku_id hay store_id vào partition bên cạnh ngày sinh hàng trăm nghìn thư mục nhỏ, metastore liệt kê chậm, lại thành small files.
 - Mỗi partition nên từ vài trăm MB trở lên: 2,4 TB cho 3 năm là khoảng 2,2 GB mỗi ngày nên partition theo ngày là hợp; nếu chỉ 50 MB mỗi ngày thì theo tháng.
 - Spark 3 có **dynamic partition pruning**: join bảng fact theo ngày với bảng lịch đã lọc (chỉ ngày cuối tháng), Spark lọc partition fact ngay lúc chạy.
 
@@ -961,7 +962,7 @@ Metastore lưu metadata trong một RDBMS (MySQL, PostgreSQL), phục vụ qua T
     .saveAsTable("scm.order_lines_b64"))
 # Join với bảng cũng bucket 64 theo sku_id: explain() không còn Exchange (shuffle)
 ~~~
-- Thông tin bucket nằm trong metastore nên phải dùng saveAsTable; ghi thẳng .parquet(path) là mất.
+- Thông tin bucket nằm trong metastore nên phải dùng saveAsTable; gọi bucketBy rồi ghi .parquet(path) thì Spark báo AnalysisException.
 - Đáng khi **hai bảng lớn join cùng một khoá lặp lại hằng ngày**; bảng vài chục MB thì broadcast join đơn giản hơn.
 - Spark và Hive băm bucket theo cách khác nhau, nên chọn một engine làm chủ bảng.
 
@@ -973,7 +974,7 @@ spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
 (daily.write.mode("overwrite").partitionBy("order_date")
       .parquet("hdfs:///lake/scm/order_lines"))   # chỉ thay các ngày có trong daily
 ~~~
-Hai bẫy khác: ghi file xong nhưng **quên đăng ký partition** (SQL thiếu dữ liệu mới, Polars thì có); và **đổi kiểu cột** ở file mới trong khi metastore vẫn khai báo kiểu cũ, truy vấn lỗi khi gặp file cũ.
+Hai bẫy khác: ghi file xong nhưng **quên đăng ký partition** (SQL thiếu dữ liệu mới, Polars thì có); và **đổi kiểu cột** ở file mới trong khi metastore vẫn khai báo kiểu cũ: truy vấn lỗi khi đọc tới file mới, còn sửa metastore sang kiểu mới thì lại lỗi ở file cũ.
 
 ### Khi nào thật sự cần cluster
 | Tình huống | Chọn |
@@ -1013,7 +1014,7 @@ Hai bẫy khác: ghi file xong nhưng **quên đăng ký partition** (SQL thiế
 | Lưu trữ chính | S3 qua EMRFS (s3://) | Cloud Storage (gs://) | ADLS Gen2 (abfs://) |
 | Metastore ngoài cluster | Glue Data Catalog hoặc Hive metastore trên RDS | Dataproc Metastore | Hive metastore trên Azure SQL Database |
 | Node để co giãn | Task node, không lưu HDFS | Secondary worker, không lưu HDFS, mặc định preemptible | Worker node, autoscale theo tải hoặc lịch |
-| Không quản lý cluster | EMR Serverless, EMR on EKS | Bản serverless | HDInsight on AKS đã ngừng từ 31/01/2025 |
+| Không cần cluster Hadoop riêng | EMR Serverless, EMR on EKS | Bản serverless | HDInsight on AKS đã ngừng từ 31/01/2025 |
 
 Google đã đổi tên Dataproc (cả bản serverless) thành Managed Service for Apache Spark, lệnh gcloud dataproc vẫn dùng được. Chọn theo cloud công ty đang dùng (mạng, IAM, hợp đồng), không theo tên dịch vụ.
 
@@ -1021,7 +1022,7 @@ Google đã đổi tên Dataproc (cả bản serverless) thành Managed Service 
 - **On-premise, CPU và đĩa bị trói vào nhau**: 600 TB với replication 3 cần khoảng 1,8 PB đĩa thô, cluster phải chạy 24/7 vì dữ liệu nằm trong nó dù chỉ bận vài giờ đêm.
 - **Trên object storage**, độ bền do nhà cung cấp lo, trả theo GB đã lưu; cluster thành **không trạng thái**: xoá sau job, nhiều cluster dùng chung dữ liệu, nâng phiên bản Spark bằng cách tạo cluster mới.
 - **Metastore phải ở ngoài** để định nghĩa bảng và partition còn nguyên khi cluster bị xoá.
-- **Cái giá phải trả**: mất data locality; mỗi request GET, LIST đều tính tiền nên file nhỏ càng đắt; rename trên object storage là copy rồi xoá, nên commit output kiểu HDFS chậm và không nguyên tử, cần committer cho object storage (ví dụ EMRFS S3-optimized committer) hoặc table format như Apache Iceberg.
+- **Cái giá phải trả**: mất data locality; mỗi request GET, LIST đều tính tiền nên file nhỏ càng đắt; rename trên S3, GCS là copy rồi xoá, nên commit output kiểu HDFS chậm và không nguyên tử, cần committer cho object storage (ví dụ EMRFS S3-optimized committer) hoặc table format như Apache Iceberg.
 
 ~~~flow
 af((Airflow)) -> create[Tạo cluster cho job đêm]
@@ -1253,7 +1254,7 @@ Tốc độ đo bằng số job đi đến "đối soát khớp" trên mỗi dev
 | C: PL/SQL nhiều logic | 44 | 0,7 | 0,8 | 55 |
 | D: side effect | 14 | 0,5 | 0,5 | 28 |
 
-- Nhóm A, B, C cần 117 dev-tuần, cộng 15% dự phòng là khoảng 135. AI tiết kiệm khoảng 39 dev-tuần, chủ yếu ở A và B; ở C gần như không đáng kể.
+- Nhóm A, B, C cần 117 dev-tuần, cộng 15% dự phòng là khoảng 135. AI tiết kiệm khoảng 39 dev-tuần, chủ yếu ở A (16) và B (15); ở C chỉ khoảng 8.
 - Năng lực: 5 dev × 80% thời gian × 27 tuần (tuần 8–34) = 108 dev-tuần. **Thiếu khoảng 27 dev-tuần.**
 - Nhóm D (28 dev-tuần, rủi ro cao) không nằm trong 9 tháng: đề xuất giữ trên Oracle hoặc tách thành dự án riêng.
 
