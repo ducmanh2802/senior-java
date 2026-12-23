@@ -31,4 +31,6 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 - **bug-008**: Gọi đối tác không có timeout làm thread kẹt, bulkhead + timeout, sửa fetchOrders.
 
+- 2026-12-23 (verify lại): check-owned còn 14 lỗi schema vì draft bugs.js thiếu `reference`/`tests`, `fix` <800, `related` không phải id câu hỏi, artifact `pool-state.txt` <80 ký tự, và bug-008 `starter` thực ra đã là bản fix. Đã hoàn thiện trong `js/data/bugs.js` (giữ nguyên story/rootCause/hints/tags, thêm `reference` + `tests` có fake infra & `RESULT`, `starter` bug-008 chuyển về buggy thật, mở rộng `fix` ≥800, `related` = id câu hỏi thật `jvm-005/concurrency-007/concurrency-003` và `concurrency-004/concurrency-013/jvm-006`, sửa cú pháp dòng 61 và bỏ ký tự Trung `耗尽`). `node scripts/test-bugs.js` → 2/2 (bug-007 reference 5/5, starter 1/5; bug-008 reference 4/4, starter 1/4).
+
 Reviewed-by: verify-only (code/UI task)Verify-failed: 2026-12-23 23:07:39
