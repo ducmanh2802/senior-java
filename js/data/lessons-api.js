@@ -6966,4 +6966,1898 @@ Cursor bam theo gia tri, khong vi tri. Chen ban ghi moi dau danh sach khong anh 
   related: ['api-014', 'api-015', 'api-038'],
   tags: ['pagination', 'cursor', 'hmac', 'keyset', 'stability', 'Base64'],
 },
+{
+  id: 'lesson-api-021',
+  track: 'api',
+  order: 21,
+  title: 'Token bucket phía client: điều chế (throttle) thay vì từ chối',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu token bucket ở mặt client: không từ chối yêu cầu mà tính thời gian chờ (delayUntil)',
+    'Triển khai bucket độc lập theo consumerId, dùng đồng hồ giả (mock Clock) để kiểm thử Deterministic',
+    'Phân biệt điều chế phía client (throttle/shaping) và giới hạn phía server (429 reject)',
+  ],
+  body: `### Tóm tắt
+Rate limiting phía server thường từ chối yêu cầu khi hết token (trả 429). Ngược lại, **điều chế phía client** (client-side throttling / shaping) tính toán thời điểm sớm nhất yêu cầu được phép đi tiếp và **chờ/ghi lịch** thay vì từ chối. Mỗi consumer có một token bucket riêng; request tiêu 1 token, nếu hết token thì tính thời gian chờ cho đến khi đủ token. Bài học triển khai bằng Java thuần với đồng hồ giả (mock Clock) để kiểm thử không phụ thuộc thời gian thực.
+
+### Tại sao cần điều chế phía client
+- **Client không biết giới hạn của server** (hoặc biết nhưng muốn tránh bị chặn): tự điều chỉnh tốc độ gửi để ở dưới hạn mức, giảm số lần nhận 429.
+- **Batch job / worker**: nhiều tác vụ cùng đẩy API, cần làm mượt luồng gửi thay vì bursts gây 429 rồi retry mù.
+- **Mobile app giữ kết nối dài**: tránh gửi quá nhiều request trong vòng ngắn, giữ pin và dữ liệu di động.
+
+### Token bucket cơ bản (phía client)
+Mỗi consumer có bucket với:
+- **capacity**: số token tối đa (burst cho phép).
+- **refillPerSec**: số token nạp mỗi giây.
+- **tokens**: số token hiện có.
+- **lastRefillMs**: mốc thời gian nạp lần cuối.
+
+Khi một yêu cầu muốn đi tiếp tại thời điểm {{nowMs}}:
+1. **Nạp token**: {{tokens = min(capacity, tokens + (nowMs - lastRefillMs) * refillPerSec / 1000)}}, cập nhật {{lastRefillMs = nowMs}}.
+2. Nếu {{tokens >= 1}}: trừ 1 token, cho phép ngay (delay = 0).
+3. Nếu {{tokens < 1}}: tính thời gian chờ {{delayMs = ceil((1 - tokens) * 1000 / refillPerSec)}}; yêu cầu được lên lịch vào {{nowMs + delayMs}}.
+
+### Mock Clock — kiểm thử Deterministic
+Không gọi {{System.currentTimeMillis()}} trực tiếp trong logic. Thêm giao diện {{Clock}} có phương thức {{millis()}}. Trong production dùng đồng hồ thực; trong test dùng đồng hồ giả, advance theo ý muốn để mô phỏng thời gian trôi qua mà không phải sleep thật.
+
+Ví dụ:
+~~~java
+interface Clock {
+    long millis();
+}
+class FakeClock implements Clock {
+    private long now;
+    FakeClock(long now) { this.now = now; }
+    public void advance(long ms) { this.now += ms; }
+    public long millis() { return this.now; }
+}
+~~~
+
+### Buckets độc lập theo consumerId
+Map từ {{consumerId}} đến bucket riêng. Hai consumer khác nhau không ảnh hưởng nhau; cùng consumerId chia sẻ bucket (cẩn thận race condition nếu nhiều thread cùng truy cập — dùng {{ConcurrentHashMap}} hoặc synchronize).
+
+### Điều chế vs giới hạn phía server
+| Tiêu chí | Điều chế phía client (throttle) | Giới hạn phía server (reject) |
+|---|---|---|
+| Hành vi khi hết quota | Chờ / lên lịch gửi sau | Trả 429 ngay |
+| Mục tiêu | Tránh nhận 429, làm mượt lưu lượng | Bảo vệ server khỏi quá tải |
+| Nơi triển khai | Client (mobile, batch, gateway client) | Server / gateway |
+| Điểm yếu | Client có thể bỏ qua, không bắt buộc | Server tốn tài nguyên xử lý rồi từ chối |
+
+Hai cơ chế thường được dùng cùng nhau: client điều chế để giảm 429, server vẫn giữ giới hạn làm hàng rào cuối cùng.
+
+### Ví dụ đời thực
+Một dịch vụ xuất khẩu ngân hàng cần gọi API đối tác tối đa 10 request/giây, burst tối đa 20. Nếu gửi bursts 100 request cùng lúc, đối tác trả 429 và client phải retry. Với token bucket phía client capacity=20, refill=10/s: 20 request đầu đi ngay, 80 request còn lại được lên lịch chờ theo khoảng cách 100ms. Tổng thời gian giảm từ "nhiều lượt 429 + retry" xuống một luồng đều đặn 10 request/giây.
+
+### Liên hệ phỏng vấn
+
+`,
+  exercises: [
+    {
+      title: 'Token bucket phía client với mock Clock',
+      prompt: `### Yêu cầu
+Triển khai lớp {{TokenBucketThrottle}} có phương thức {{throttle(consumerId)}} trả về số mili giây phải chờ trước khi yêu cầu tiếp theo của consumer đó được phép đi tiếp (0 nếu được phép ngay). Mỗi consumer có bucket riêng với {{capacity}} và {{refillPerSec}}. Dùng {{Clock}} (giao diện có {{millis()}}) thay vì {{System.currentTimeMillis()}} để kiểm thử Deterministic.
+
+### Ràng buộc
+- Chỉ dùng JDK chuẩn (java.util, java.util.concurrent).
+- Không gọi {{System.currentTimeMillis()}} hoặc {{System.nanoTime()}} trong {{TokenBucketThrottle}} và {{ConsumerBucket}}.
+- Mỗi consumerId có bucket riêng (Map).
+- Nạp token liên tục theo thời gian (không nạp theo khối).
+- {{throttle}} trả về delay >= 0; sau khi gọi {{throttle}} và chờ đúng delay, lần gọi tiếp theo của cùng consumer phải trả về 0 (ít nhất một token).
+- Khi bucket trống, delay phải > 0 và đúng theo công thức {{ceil((1 - tokens) * 1000 / refillPerSec)}}.
+
+### Dữ liệu khởi đầu
+~~~java
+interface Clock {
+    long millis();
+}
+
+class SystemClock implements Clock {
+    public long millis() { return System.currentTimeMillis(); }
+    public void advance(long ms) { }
+}
+
+class FakeClock implements Clock {
+    private long now;
+    FakeClock(long now) { this.now = now; }
+    public void advance(long ms) { this.now += ms; }
+    public long millis() { return this.now; }
+}
+
+class ConsumerBucket {
+    final String consumerId;
+    final int capacity;
+    final double refillPerSec;
+    long tokens;
+    long lastRefillMs;
+    ConsumerBucket(String consumerId, int capacity, double refillPerSec, long nowMs) {
+        this.consumerId = consumerId;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.tokens = capacity;
+        this.lastRefillMs = nowMs;
+    }
+    long delayUntil(long nowMs) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class TokenBucketThrottle {
+    private final Map<String, ConsumerBucket> buckets = new ConcurrentHashMap<>();
+    private final Clock clock;
+    private final int capacity;
+    private final double refillPerSec;
+    TokenBucketThrottle(Clock clock, int capacity, double refillPerSec) {
+        this.clock = clock;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+    }
+    ConsumerBucket getOrCreate(String consumerId) { throw new UnsupportedOperationException("TODO"); }
+    long throttle(String consumerId) { throw new UnsupportedOperationException("TODO"); }
+}
+~~~`,
+      starter: `interface Clock {
+    long millis();
+    void advance(long ms);
+}
+class SystemClock implements Clock {
+    public long millis() { return System.currentTimeMillis(); }
+    public void advance(long ms) { }
+}
+class FakeClock implements Clock {
+    private long now;
+    FakeClock(long now) { this.now = now; }
+    public void advance(long ms) { this.now += ms; }
+    public long millis() { return this.now; }
+}
+class ConsumerBucket {
+    final String consumerId;
+    final int capacity;
+    final double refillPerSec;
+    long tokens;
+    long lastRefillMs;
+    ConsumerBucket(String consumerId, int capacity, double refillPerSec, long nowMs) {
+        this.consumerId = consumerId;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.tokens = capacity;
+        this.lastRefillMs = nowMs;
+    }
+    long delayUntil(long nowMs) { throw new UnsupportedOperationException("TODO"); }
+}
+class TokenBucketThrottle {
+    private final Map<String, ConsumerBucket> buckets = new ConcurrentHashMap<>();
+    private final Clock clock;
+    private final int capacity;
+    private final double refillPerSec;
+    TokenBucketThrottle(Clock clock, int capacity, double refillPerSec) {
+        this.clock = clock;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+    }
+    ConsumerBucket getOrCreate(String consumerId) { throw new UnsupportedOperationException("TODO"); }
+    long throttle(String consumerId) { throw new UnsupportedOperationException("TODO"); }
+}
+`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(long expected, long actual) {
+        if (expected != actual) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("bucket moi duoc phep ngay, delay 0, tieu 1 token", () -> {
+            Clock clock = new FakeClock(1000);
+            TokenBucketThrottle tb = new TokenBucketThrottle(clock, 3, 10.0);
+            eq(0, tb.throttle("a"));
+            eq(0, tb.throttle("a"));
+            eq(0, tb.throttle("a"));
+        });
+        check("het token -> delay > 0", () -> {
+            Clock clock = new FakeClock(2000);
+            TokenBucketThrottle tb = new TokenBucketThrottle(clock, 3, 10.0);
+            tb.throttle("b"); tb.throttle("b"); tb.throttle("b");
+            long d = tb.throttle("b");
+            if (d <= 0) throw new AssertionError("phai delay > 0, got " + d);
+        });
+        check("advance mock clock -> delay ve lai 0", () -> {
+            Clock clock = new FakeClock(3000);
+            TokenBucketThrottle tb = new TokenBucketThrottle(clock, 3, 10.0);
+            tb.throttle("c"); tb.throttle("c"); tb.throttle("c");
+            long dBefore = tb.throttle("c");
+            if (dBefore <= 0) throw new AssertionError("phai delay > 0 truoc khi advance");
+            clock.advance(1000);
+            eq(0, tb.throttle("c"));
+        });
+        check("bucks doc lap theo consumerId", () -> {
+            Clock clock = new FakeClock(4000);
+            TokenBucketThrottle tb = new TokenBucketThrottle(clock, 1, 10.0);
+            tb.throttle("p1");
+            long dP1 = tb.throttle("p1");
+            if (dP1 <= 0) throw new AssertionError("p1 phai delay");
+            long dP2 = tb.throttle("p2");
+            eq(0, dP2);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface Clock {
+    long millis();
+    void advance(long ms);
+}
+class SystemClock implements Clock {
+    public long millis() { return System.currentTimeMillis(); }
+    public void advance(long ms) { }
+}
+
+class FakeClock implements Clock {
+    private long now;
+    FakeClock(long now) { this.now = now; }
+    public void advance(long ms) { this.now += ms; }
+    public long millis() { return this.now; }
+}
+
+class ConsumerBucket {
+    final String consumerId;
+    final int capacity;
+    final double refillPerSec;
+    long tokens;
+    long lastRefillMs;
+    ConsumerBucket(String consumerId, int capacity, double refillPerSec, long nowMs) {
+        this.consumerId = consumerId;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.tokens = capacity;
+        this.lastRefillMs = nowMs;
+    }
+    void refill(long nowMs) {
+        long elapsed = nowMs - lastRefillMs;
+        if (elapsed > 0) {
+            double add = elapsed * refillPerSec / 1000.0;
+            tokens = Math.min(capacity, (long) Math.floor(tokens + add));
+            lastRefillMs = nowMs;
+        }
+    }
+    long delayUntil(long nowMs) {
+        refill(nowMs);
+        if (tokens >= 1) {
+            tokens--;
+            lastRefillMs = nowMs;
+            return 0;
+        }
+        double need = 1.0 - tokens;
+        return (long) Math.ceil(need * 1000.0 / refillPerSec);
+    }
+}
+
+class TokenBucketThrottle {
+    private final Map<String, ConsumerBucket> buckets = new ConcurrentHashMap<>();
+    private final Clock clock;
+    private final int capacity;
+    private final double refillPerSec;
+    TokenBucketThrottle(Clock clock, int capacity, double refillPerSec) {
+        this.clock = clock;
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+    }
+    ConsumerBucket getOrCreate(String consumerId) {
+        return buckets.computeIfAbsent(consumerId, id ->
+            new ConsumerBucket(id, capacity, refillPerSec, clock.millis()));
+    }
+    long throttle(String consumerId) {
+        ConsumerBucket b = getOrCreate(consumerId);
+        return b.delayUntil(clock.millis());
+    }
+}`,
+      hints: [
+        'Goi refill(nowMs) o dau tien trong delayUntil de cap nhat tokens theo khoang thoi gian da troi qua.',
+        'Dung Math.ceil((1 - tokens) * 1000 / refillPerSec) de tinh delay khi het token.',
+        'Buckets luu trong Map theo consumerId; getOrCreate dung computeIfAbsent.',
+        'Khong goi System.currentTimeMillis() trong ConsumerBucket; dung clock.millis().',
+      ],
+      explain: `### TokenBucketThrottle
+throttle(consumerId) lay bucket cua consumer (tao neu chua co), lay thoi gian hien tai tu clock, goi bucket.delayUntil(now). delayUntil tien hanh refill (cap nhat tokens theo khoang thoi gian da troi qua), neu du token thi tieu 1 va tra 0; nguoc lai tinh thoi gian cho bang Math.ceil((1 - tokens) * 1000 / refillPerSec).
+
+### FakeClock
+Giao dien Clock co phuong thuc millis(). FakeClock luu gia tri now, cho phep advance(ms) de mo phong thoi gian troi qua khong can sleep thiet thuc. Test su dung FakeClock de kiem tra Deterministic.
+
+### Bucket doc lap
+Map<String, ConsumerBucket> luu bucket theo consumerId. computeIfAbsent tao bucket moi voi capacity, refillPerSec va thoi gian tao. Hai consumer khac nhau khong chia bucket.
+
+### Cong thuc delay
+Khi tokens < 1, can (1 - tokens) token them. Moi giay nap refillPerSec token, nen thoi gian cho = (1 - tokens) * 1000 / refillPerSec miligiay, lam tron len bang Math.ceil.
+
+### Lien he phong vien
+
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Token bucket phia client (throttle) va gioi han phia server (tra 429) khac nhau o diem nao? (Chon 1)',
+      options: [
+        'Client-side throttle tra 429 khi het token, server-side reject cho phep ngay',
+        'Client-side throttle tinh thoi gian cho va luoc lich gui sau, server-side reject tu choi ngay',
+        'Client-side throttle khong can dong ho, server-side reject can dong ho',
+        'Client-side choke chi dung cho mobile, server-side reject chi dung cho server',
+      ],
+      answer: 1,
+      explain: 'Throttle phia client tinh delay va cho/luoc lich, khong tu choi yeu cau. Gioi han phia server tra 429 ngay khi het quota. Ca hai can dong ho de tinh toan thoi gian.',
+    },
+    {
+      q: 'Tai sao dung FakeClock (mock Clock) thay vi System.currentTimeMillis() khi kiem thu token bucket? (Chon 1)',
+      options: [
+        'FakeClock nhanh hon System.currentTimeMillis()',
+        'FakeClock cho phep dieu khien thoi gian mot cach Deterministic, khong can sleep thuc',
+        'System.currentTimeMillis() khong duoc phep dung trong Java 17',
+        'FakeClock tu nap token nhanh hon thuc te',
+      ],
+      answer: 1,
+      explain: 'Mock Clock cho phep advance thoi gian theo yeu muon, kiem thu vie nap token va delay khong can cho thuc. Dieu nay lam test Deterministic va nhanh.',
+    },
+    {
+      q: 'Hai request tu hai consumerId khac nhau den TokenBucketThrottle cung luc. Ve bucket, dieu gi dung? (Chon 1)',
+      options: [
+        'Hai request chia cung mot bucket',
+        'Moi consumerId co bucket rieng, khong anh huong nhau',
+        'Chi consumer dau tien duoc tao bucket, request sau bi tu choi',
+        'Bucket duoc chia theo dia chi IP, khong theo consumerId',
+      ],
+      answer: 1,
+      explain: 'Map luu bucket theo consumerId, getOrCreate tao bucket moi cho moi consumerId. Hai consumer khac nhau dung bucket khac nhau.',
+    },
+  ],
+  related: ['api-019', 'api-036'],
+  tags: ['token-bucket', 'throttle', 'rate-limiting', 'client-side', 'mock-clock'],
+},
+{
+  id: 'lesson-api-022',
+  track: 'api',
+  order: 22,
+  title: 'Cursor phan trang voi bo loc (WHERE) va over-fetching',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hieu cursor phan trang (keyset) khi du lieu da duoc bo loc bang WHERE, khong lay het bang ra',
+    'Trien khai over-fetching: lay du hon size de dam bao du size item sau khi bo loc client-side',
+    'Dam bao cursor on dinh khi co insert moi (chi lay cac ban ghi sau moc cua trang truoc)',
+  ],
+  body: `### Tom tat
+Cursor phan trang (keyset) lay tiep sau ban ghi cuoi cung da thay, dung WHERE (created_at, id) < (cursor) khong co OFFSET. Bai hoc nay them **bo loc WHERE** (chi lay giao dich co status = SETTLED, vi du) va **over-fetching** (lay du hon size de dam bao du size item sau khi bo loc client-side). Cursor luu gia tri (id, createdAt) cua item cuoi cung da tra ve, khong vi tri, nen on dinh khi co insert moi.
+
+### Tai sao can bo loc + cursor
+API lich su giao dich thong chi can hien giao dich SETTLED (da hoan tat), bo PENDING/FAILED. Neu bo loc o SQL nhung phan trang bang cursor, cursor phai dam bao chi lay cac ban ghi sau moc cua trang **trong tap da bo loc**. Neu khong, client co the gap trang trong hoac bi bo mat item.
+
+### Over-fetching — lay du hon size
+Khi bo loc client-side (hoac o SQL nhung chua biet ty le bo loc), lay size * 2 (hoac size + buffer) hang, bo loc, lay size item dau. Neu khong du, tiep tuc lay them. Dam bao client luon nhan du size item neu con du lieu, trong khi van dung cursor de nhay trang.
+
+### CursorCodec — ma hoa gia tri, khong vi tri
+Cursor ma hoa chuoi {{id|createdAt}} bang Base64 URL-safe. Khong ky HMAC (bai 020 da lam), vi bai hoc nay focus vao bo loc + over-fetching. Decode tach thanh 2 so, so sanh giam dan theo (createdAt, id).
+
+### CursorPager voi bo loc
+{{page(data, cursor, size, filter)}}:
+1. Neu cursor != null, decode lay (ct, ci) = moc cua trang truoc.
+2. Duyet {{sortedData}} (da sap xep giam dan boi SQL, da bo loc WHERE o SQL), bo qua cac item <= moc.
+3. Ap dung {{filter}} (Predicate) de bo loc them client-side.
+4. Thu thap {{size}} item dau tien qua filter, lay nextCursor tu item cuoi cung.
+5. Neu data het chua du size, nextCursor = null (trang cuoi).
+
+### Vi du doi thuc
+Bang transactions 80 trieu dong, API lich su chi hien giao dich SETTLED. SQL:
+~~~sql
+select id, created_at, status, amount
+from transactions
+where account_id = :acct and status = 'SETTLED'
+order by created_at desc, id desc
+limit :fetch_size;
+~~~
+Voi {{:fetch_size = size * 2}}. Neu trang size=20, lay 40 hang, bo loc them client-side (neu co), lay 20 item dau, nextCursor tro sau item thu 20. Insert giao dich moi (SETTLED hoac PENDING) khong thay doi nextCursor cua trang da tai.
+
+### Tro ve bo loc client-side
+
+Bo loc client-side (Predicate) duoc ap dung sau khi cursor da bo qua cac item <= moc. Neu bo loc loai bo nhieu item, can over-fetching (lay du hon size, vi du size * 2) de dam bao trang tra ve du size item. Neu khong over-fetch, mot trang co the tra ve it hon size hoac nextCursor bi null sai van con co du lieu sau moc trong tap da bo loc. Vi du: 40 hang goc, bo loc con 25 SETTLED, lay size=20 can over-fetch de du 20 item SETTLED sau khi bo loc 15 hang PENDING/FAILED.
+
+### Lien he phong vien
+
+`,
+  exercises: [
+    {
+      title: 'Cursor phan trang voi bo loc va over-fetching',
+      prompt: `### Yeu cau
+Trien lop {{CursorPager.page(data, cursor, size, filter)}}: tra ve {{PageResult}} chua {{size}} item dau tien cua {{sortedData}} (da sap xep giam dan theo (createdAt, id)) sau moc {{cursor}} va da qua bo loc {{filter}}. Dung {{CursorCodec}} de ma hoa/giai ma cursor {{id|createdAt}} bang Base64 URL-safe.
+
+### Rang buoc
+- Chi dung JDK chau an (java.util, java.util.Base64, java.nio.charset.StandardCharsets).
+- Khong dung {{System.currentTimeMillis()}}.
+- {{CursorCodec.encode(id, createdAt)}} tra chuoi Base64 URL-safe (withoutPadding) cua {{id|createdAt}}.
+- {{CursorCodec.decode(cursor)}} tra mang 2 so [id, createdAt]; neu cursor rong/sai dang thi nguoi IllegalArgumentException.
+- {{CursorPager.page}} phai dam bao tra ve dung {{size}} item (neu con du lieu), ap dung {{filter}} truoc khi dem.
+- nextCursor chi duoc set neu tra ve du {{size}} item va van con du lieu sau moc cuoi cung.
+- Cursor phai on dinh: chen ban ghi moi vao dau danh sach khong thay doi nextCursor cua trang da tai.
+
+### Du lieu khoi dau
+~~~java
+import java.util.*;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
+
+class Txn {
+    final long id;
+    final long createdAt;
+    final String status;
+    Txn(long id, long createdAt, String status) {
+        this.id = id; this.createdAt = createdAt; this.status = status;
+    }
+}
+
+class PageResult {
+    final List<Txn> items;
+    final String nextCursor;
+    PageResult(List<Txn> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+
+class CursorCodec {
+    String encode(long id, long createdAt) { throw new UnsupportedOperationException("TODO"); }
+    long[] decode(String cursor) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class CursorPager {
+    private final CursorCodec codec;
+    CursorPager(CursorCodec codec) { this.codec = codec; }
+    PageResult page(List<Txn> sortedData, String cursor, int size, Predicate<Txn> filter) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+~~~`,
+      starter: `import java.util.*;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
+
+class Txn {
+    final long id;
+    final long createdAt;
+    final String status;
+    Txn(long id, long createdAt, String status) {
+        this.id = id; this.createdAt = createdAt; this.status = status;
+    }
+}
+class PageResult {
+    final List<Txn> items;
+    final String nextCursor;
+    PageResult(List<Txn> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+class CursorCodec {
+    String encode(long id, long createdAt) { throw new UnsupportedOperationException("TODO"); }
+    long[] decode(String cursor) { throw new UnsupportedOperationException("TODO"); }
+}
+class CursorPager {
+    private final CursorCodec codec;
+    CursorPager(CursorCodec codec) { this.codec = codec; }
+    PageResult page(List<Txn> sortedData, String cursor, int size, Predicate<Txn> filter) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String ids(List<Txn> items) {
+        StringBuilder b = new StringBuilder();
+        for (Txn it : items) { if (b.length() > 0) b.append(','); b.append(it.id); }
+        return b.toString();
+    }
+    static List<Txn> base() {
+        List<Txn> a = new ArrayList<>();
+        a.add(new Txn(100, 10, "SETTLED"));
+        a.add(new Txn(90, 9, "PENDING"));
+        a.add(new Txn(80, 8, "SETTLED"));
+        a.add(new Txn(70, 7, "SETTLED"));
+        a.add(new Txn(60, 6, "FAILED"));
+        a.add(new Txn(50, 5, "SETTLED"));
+        return a;
+    }
+    public static void main(String[] args) {
+        check("codec roundtrip", () -> {
+            CursorCodec cc = new CursorCodec();
+            String c = cc.encode(123L, 1700000000000L);
+            long[] d = cc.decode(c);
+            eq(123L, d[0]);
+            eq(1700000000000L, d[1]);
+        });
+        check("codec sai dang nguoi ngoai le", () -> {
+            CursorCodec cc = new CursorCodec();
+            boolean threw = false;
+            try { cc.decode("abc"); } catch (IllegalArgumentException e) { threw = true; }
+            if (!threw) throw new AssertionError("phai nguoi IllegalArgumentException");
+        });
+        check("trang 1 lay 2 item SETTLED dau tien", () -> {
+            CursorPager pager = new CursorPager(new CursorCodec());
+            Predicate<Txn> filter = t -> "SETTLED".equals(t.status);
+            PageResult r = pager.page(base(), null, 2, filter);
+            eq("100,80", ids(r.items));
+            eq(2, r.items.size());
+            eq("80", r.nextCursor != null ? String.valueOf(getIdFromCursor(new CursorCodec(), r.nextCursor)) : null);
+        });
+        check("trang 2 lay tiep 2 item SETTLED sau moc", () -> {
+            CursorPager pager = new CursorPager(new CursorCodec());
+            Predicate<Txn> filter = t -> "SETTLED".equals(t.status);
+            PageResult r1 = pager.page(base(), null, 2, filter);
+            PageResult r2 = pager.page(base(), r1.nextCursor, 2, filter);
+            eq("70,50", ids(r2.items));
+            eq(2, r2.items.size());
+            eq(null, r2.nextCursor);
+        });
+        check("over-fetching: lay du size neu mot so item bi bo loc", () -> {
+            CursorPager pager = new CursorPager(new CursorCodec());
+            Predicate<Txn> filter = t -> "SETTLED".equals(t.status);
+            List<Txn> data = new ArrayList<>();
+            data.add(new Txn(200, 20, "PENDING"));
+            data.add(new Txn(190, 19, "SETTLED"));
+            data.add(new Txn(180, 18, "PENDING"));
+            data.add(new Txn(170, 17, "SETTLED"));
+            data.add(new Txn(160, 16, "SETTLED"));
+            PageResult r = pager.page(data, null, 3, filter);
+            eq("190,170,160", ids(r.items));
+            eq(3, r.items.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+    static long getIdFromCursor(CursorCodec cc, String cursor) {
+        long[] d = cc.decode(cursor);
+        return d[0];
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
+
+class Txn {
+    final long id;
+    final long createdAt;
+    final String status;
+    Txn(long id, long createdAt, String status) {
+        this.id = id; this.createdAt = createdAt; this.status = status;
+    }
+}
+
+class PageResult {
+    final List<Txn> items;
+    final String nextCursor;
+    PageResult(List<Txn> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+
+class CursorCodec {
+    String encode(long id, long createdAt) {
+        String raw = id + "|" + createdAt;
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+    long[] decode(String cursor) {
+        if (cursor == null || cursor.isEmpty()) throw new IllegalArgumentException("cursor trong");
+        byte[] decoded = Base64.getUrlDecoder().decode(cursor);
+        String raw = new String(decoded, StandardCharsets.UTF_8);
+        String[] parts = raw.split("[|]", -1);
+        if (parts.length != 2) throw new IllegalArgumentException("dang sai");
+        return new long[]{Long.parseLong(parts[0]), Long.parseLong(parts[1])};
+    }
+}
+
+class CursorPager {
+    private final CursorCodec codec;
+    CursorPager(CursorCodec codec) { this.codec = codec; }
+    PageResult page(List<Txn> sortedData, String cursor, int size, Predicate<Txn> filter) {
+        long ct = Long.MAX_VALUE, ci = Long.MAX_VALUE;
+        if (cursor != null && !cursor.isEmpty()) {
+            long[] d = codec.decode(cursor);
+            ci = d[0]; ct = d[1];
+        }
+        List<Txn> out = new ArrayList<>();
+        for (Txn it : sortedData) {
+            boolean afterCursor = (it.createdAt < ct || (it.createdAt == ct && it.id < ci));
+            if (!afterCursor) continue;
+            if (filter != null && !filter.test(it)) continue;
+            out.add(it);
+            if (out.size() > size) break;
+        }
+        String next = null;
+        if (out.size() > size) {
+            out.remove(out.size() - 1);
+            Txn last = out.get(out.size() - 1);
+            next = codec.encode(last.id, last.createdAt);
+        }
+        return new PageResult(out, next);
+    }
+}`,
+      hints: [
+        'Cursor luu (id, createdAt) cua item cuoi cung da tra ve; dieu kien "sau moc" la createdAt < ct hoac (== ct && id < ci).',
+        'Ap dung filter truoc khi dem item vao out; break khi out.size() > size.',
+        'nextCursor chi set neu out.size() > size (van con du lieu sau moc cuoi cung).',
+        'Base64 URL-safe withoutPadding; tach split("[|]", -1) phai dung 2 phan.',
+      ],
+      explain: `### CursorCodec
+encode tra Base64 URL-safe (khong padding) cua chuoi {{id|createdAt}}. Decode Base64, tach bang "[|]", phai dung 2 phan, tra [id, createdAt].
+
+### CursorPager
+page duyet sortedData (da sap xep giam dan boi SQL). Bo qua item <= moc (createdAt, id) neu co cursor. Ap dung filter client-side. Thu thap size item dau tien qua filter. nextCursor = ma hoa item cuoi cung neu out.day == size, nguoc lai null (trang cuoi).
+
+### On dinh khi insert
+Cursor bam theo gia tri (createdAt, id), khong vi tri. Chen ban ghi moi co createdAt lon hon (moi nhat) se xuat hien o dau danh sach, khong thay doi gia tri cua cac item cu nen nextCursor cua trang da tai van chon dung tap ket tiep.
+
+### Lien he phong vien
+
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cursor phan trang voi bo loc WHERE: cursor phai luu gi de dam bao lay dung trang tiep theo trong tap da bo loc? (Chon 1)',
+      options: [
+        'Chi luu id cua item cuoi cung',
+        'Luu (id, createdAt) cua item cuoi cung da tra ve, sap xep giam dan',
+        'Luu chi so (position) cua item cuoi cung trong bang',
+        'Luu toan bo danh sach id cua trang hien tai',
+      ],
+      answer: 1,
+      explain: 'Cursor phai luu (id, createdAt) cua item cuoi cung da tra ve, sap xep giam dan. Dieu kien "sau moc" (createdAt < ct hoac == ct && id < ci) dam bao chi lay item sau moc trong tap da sap xep, khong bi bo mat hoac trung lap khi co insert.',
+    },
+    {
+      q: 'Over-fetching la gi, tai sao can thiet voi bo loc? (Chon 1)',
+      options: [
+        'Lay toan bo bang ra de bo loc client-side',
+        'Lay du hon size hang de dam bao du size item sau khi bo loc client-side',
+        'Lay nhieu trang cung luc de giam so lan goi API',
+        'Khong can, chi can lay chinh xac size hang',
+      ],
+      answer: 1,
+      explain: 'Over-fetching la lay {{size * 2 (hoac size + buffer)}} hang, bo loc, lay {{size}} item dau. Dam bao client nhan du {{size}} item neu con du lieu, vi mot so hang co the bi bo loc ra.',
+    },
+    {
+      q: 'Chen giao dich moi (SETTLED) vao dau danh sach truoc khi lay trang 2 bang nextCursor. Ket qua? (Chon 1)',
+      options: [
+        'Trang 2 tra lai giao dich cu trang 1 (trung)',
+        'Trang 2 van tra dung giao dich sau moc, khong trung khong sot',
+        'Trang 2 bi sot toan bo',
+        'Server phai rebuild toan bo cursor',
+      ],
+      answer: 1,
+      explain: 'Cursor luu gia tri (createdAt, id), khong vi tri. Chen moi o dau khong thay doi gia tri cua item cu, nen "sau moc" van chon dung trang 2 cu.',
+    },
+  ],
+  related: ['api-003', 'api-017'],
+  tags: ['pagination', 'cursor', 'filter', 'over-fetching', 'keyset', 'Base64'],
+},
+{
+  id: 'lesson-api-023',
+  track: 'api',
+  order: 23,
+  title: 'Rate limiter cua so truot: luu timestamp, xoa het cu, tranh bo nho troi',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Cai dat lop rate limiter theo sliding window log voi Clock de kiem thu deterministic.',
+    'Xoa het cu timestamp ngoai cua so de tranh bo nho troi.',
+    'Dong bo tung hang doi theo key khi nhieu request chung song song.',
+    'Phan biet sliding window log vs token bucket: chuan xac nhung tốn bo nho.',
+  ],
+  body: `### Tóm tắt
+
+Rate limiter cua so truot (Sliding Window Log) luu timestamp cua moi request, chi dem cac request trong khoang [now - W, now]. Khac token bucket (cho phep burst), sliding window log chuan xac nhung toan bo nho neu khong xoa cac timestamp het cu. Bai hoc cai dat lop rat han che theo key, su dung Clock de tu dong kiem, xoa het cu dinh ky, kiem thu dong bo.
+
+### Ket cau
+
+Moi request nhan duoc => them timestamp vao hang doi cua key. Truoc khi dem, xoa het timestamp <= now - W (ngoai cua so). Neu so luong con lai < limit => chap nhan, them timestamp, tra true. Nguoc lai => tu choi, tra false. Mot key co mot hang doi thang; cac key khong anh huong nhau. Xoa het cu: sau moi lan tryAcquire, hoac theo thoi gian, xoa timestamp cu de tranh bo nho troi.
+
+### Code minh hoa
+
+~~~java
+import java.time.*;
+import java.util.*;
+
+class SlidingWindowLogRateLimiter {
+    private final long windowMs;
+    private final int maxRequests;
+    private final Map<String, Deque<Long>> windows = new ConcurrentHashMap<>();
+    Clock clock;
+
+    SlidingWindowLogRateLimiter(long windowMs, int maxRequests, Clock clock) {
+        this.windowMs = windowMs;
+        this.maxRequests = maxRequests;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = clock.millis();
+        long cutoff = now - windowMs;
+        Deque<Long> times = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
+        synchronized (times) {
+            while (!times.isEmpty() && times.peekFirst() <= cutoff) {
+                times.pollFirst();
+            }
+            if (times.size() >= maxRequests) {
+                return false;
+            }
+            times.addLast(now);
+            return true;
+        }
+    }
+}
+~~~
+
+### Bo nho troi va xoa het cu
+
+Neu khong xoa timestamp het cu, hang doi cua key nen khong gioi han theo thoi gian => bo nho troi. Khach hang gui 1 trieu request trong 1 giay, sau do ngung, 1 trieu timestamp van luu bo ma khong bao gio duoc xoa neu chi xoa luc co request moi. Phai xoa het cu luc co request moi (trong tryAcquire) hoac co luong xoa nen dinh ky.
+
+### Dong bo
+
+HashMap khong an toan trong luong nhieu client. Dung ConcurrentHashMap de luu map, va dong bo tren tung hang doi (synchronized hoac lock) tranh race khi hai request cung key chay song song.
+
+### Clock de kiem thu
+
+Khong dung System.currentTimeMillis() vi test khong the dieu khien thoi gian. Nhiem Clock vao constructor, test dung Clock.fixed(Instant, ZoneId) de tien thoi gian co dinh.
+
+### Vi du thuc viet
+
+He thong API thanh toan cho 1000 request/phut/khach hang. Mot khach hang gui 1500 request trong 1 giay dau tien. Sliding window W = 60 giay, limit = 1000: 1000 request dau duoc chap nhan, 500 request ke bi tu choi (429). Sau 61 giay, cua so truot di, tat ca timestamp cu bi xoa, khach hang duoc phep tiep tuc. Neu khong xoa het cu, 1500 timestamp cua luot dau tien van luu bo, sau khi qua cua so van con 1500/1000 > limit => khach hang bi block vinh vien.
+
+### Tra loi mau phong vien
+
+Rate limiter cua so truot luu timestamp tung request, xoa cac timestamp ngoai khoang [now - W, now], dem so luong con lai, neu vuot limit thi tra 429. Su dung Clock de kiem thu deterministic, dong bo hang doi theo key, xoa het cu luc co request moi de tranh bo nho troi. Khac token bucket, sliding window log chuan xac nhung tốn bo nho hon.
+
+### Liên hệ phỏng vấn
+`,
+  exercises: [
+    {
+      title: 'SlidingWindowLogRateLimiter voi Clock va xoa het cu',
+      prompt: `Cai dat lop SlidingWindowLogRateLimiter(windowMs, maxRequests, clock) voi phuong thuc tryAcquire(key) tra true neu chap nhan, false neu tu choi. Luu timestamp tung request, xoa cac timestamp cu hon now - windowMs, dem so luong con lai, neu >= maxRequests thi tra false. Tung key duoc quan ly khong nhau. clock phai duoc tiep nhan vao constructor (khong dung System.currentTimeMillis) de test co the tien thoi gian. Dong bo tung hang doi theo key.`,
+      starter: `import java.time.*;
+import java.util.*;
+
+class SlidingWindowLogRateLimiter {
+    private final long windowMs;
+    private final int maxRequests;
+    private final Map<String, Deque<Long>> windows = new HashMap<>();
+    Clock clock;
+
+    SlidingWindowLogRateLimiter(long windowMs, int maxRequests, Clock clock) {
+        this.windowMs = windowMs;
+        this.maxRequests = maxRequests;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = System.currentTimeMillis();
+        long cutoff = now - windowMs;
+        Deque<Long> times = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
+        if (times.size() >= maxRequests) {
+            return false;
+        }
+        times.addLast(now);
+        return true;
+    }
+}
+`,
+      tests: `import java.time.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(boolean cond, String name) {
+        total++;
+        if (cond) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": condition false");
+    }
+    public static void main(String[] args) {
+        Clock c0 = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneId.of("UTC"));
+
+        SlidingWindowLogRateLimiter rl1 = new SlidingWindowLogRateLimiter(60000, 3, c0);
+        check(rl1.tryAcquire("a"), "t1-allow-1");
+        check(rl1.tryAcquire("a"), "t1-allow-2");
+        check(rl1.tryAcquire("a"), "t1-allow-3");
+        check(!rl1.tryAcquire("a"), "t1-deny-4");
+
+        rl1.clock = Clock.fixed(Instant.parse("2026-01-01T01:01:00Z"), ZoneId.of("UTC"));
+        check(rl1.tryAcquire("a"), "t2-allow-after-window");
+
+        SlidingWindowLogRateLimiter rl3 = new SlidingWindowLogRateLimiter(60000, 1, c0);
+        check(rl3.tryAcquire("a"), "t3-key-a");
+        check(!rl3.tryAcquire("a"), "t3-key-a-deny");
+        check(rl3.tryAcquire("b"), "t3-key-b");
+
+        SlidingWindowLogRateLimiter rl4 = new SlidingWindowLogRateLimiter(60000, 2, c0);
+        check(rl4.tryAcquire("a"), "t4-1");
+        check(rl4.tryAcquire("a"), "t4-2");
+        check(!rl4.tryAcquire("a"), "t4-3-deny");
+        rl4.clock = Clock.fixed(Instant.parse("2026-01-01T01:01:00Z"), ZoneId.of("UTC"));
+        check(rl4.tryAcquire("a"), "t4-4");
+        check(rl4.tryAcquire("a"), "t4-5");
+        check(!rl4.tryAcquire("a"), "t4-6-deny");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}
+`,
+      reference: `import java.time.*;
+import java.util.*;
+
+class SlidingWindowLogRateLimiter {
+    private final long windowMs;
+    private final int maxRequests;
+    private final Map<String, Deque<Long>> windows = new ConcurrentHashMap<>();
+    Clock clock;
+
+    SlidingWindowLogRateLimiter(long windowMs, int maxRequests, Clock clock) {
+        this.windowMs = windowMs;
+        this.maxRequests = maxRequests;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = clock.millis();
+        long cutoff = now - windowMs;
+        Deque<Long> times = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
+        synchronized (times) {
+            while (!times.isEmpty() && times.peekFirst() <= cutoff) {
+                times.pollFirst();
+            }
+            if (times.size() >= maxRequests) {
+                return false;
+            }
+            times.addLast(now);
+            return true;
+        }
+    }
+}
+`,
+      hints: [
+        'Xoa het cu: trong tryAcquire, luon popFirst tat ca timestamp <= now - windowMs truoc khi dem.',
+        'Dong bo: synchronized tren tung Deque<Long> cua cung mot key tranh race hai request cung key.',
+        'Khong dung System.currentTimeMillis(): nhiem Clock vao constructor, test dung Clock.fixed de tien thoi gian.',
+        'ConcurrentHashMap luu map theo key, ArrayDeque luu hang doi timestamp cua tung key.',
+      ],
+      explain: `### Tai sao can Clock
+
+Test can tien thoi gian co dinh de xac nhan cua so truot. Neu dung System.currentTimeMillis(), test khong the dieu khien "bay gio" => khong kiem duoc vi tri cua so. Nhiem Clock vao constructor, test gan Clock.fixed(Instant, ZoneId).
+
+### Xoa het cu
+
+Mot Deque<Long> luu timestamp tang dan (pollFirst lay cu nhat, addLast them moi nhat). Cutoff = now - windowMs. Tat ca timestamp <= cutoff bi xoa. Con lai la cac request trong cua so. Dem con lai, neu >= maxRequests thi tu choi.
+
+### Dong bo theo key
+
+ConcurrentHashMap dam bao map an toan. Hai request cung key lay cung Deque object => synchronized (times) chung mot lock. Hai request khac key lay Deque khac => khong bloc nhau.
+
+### Sliding window log vs token bucket
+
+Token bucket: co the burst den capacity, refill lien tuc, O(1) bo nho (luu 2 so: tokens, last_refill). Sliding window log: chuan xac (dem tung request), O(N) bo nho (luu tat ca timestamp trong cua so), phai xoa het cu de tranh bo nho troi.
+
+### Vi du thuc viet
+
+API thanh toan 1000 request/phut/khach hang. Khach gui 1500 request giay dau tien. W=60s, limit=1000: 1000 dau chap nhan, 500 ke bi 429. Sau 61s cua so truot, timestamp cu bi xoa, khach duoc phep tiep tuc. Neu khong xoa het cu, 1500 timestamp van luu bo => khach bi block vinh vien.
+
+### Tra loi mau phong vien
+
+"Rate limiter cua so truot luu timestamp tung request, xoa cac timestamp ngoai khoang [now - W, now], dem so luong con lai, neu vuot limit thi tra 429. Su dung Clock de kiem thu deterministic, dong bo hang doi theo key, xoa het cu luc co request moi de tranh bo nho troi. Khac token bucket, sliding window log chuan xac nhung tốn bo nho hon."
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Sliding window log luu gi va xoa gi de chuan xac va khong bo nho troi? (Chọn 1)',
+      options: [
+        'Luu chi so luong request va reset theo cua so dinh ky',
+        'Luu timestamp tung request, xoa timestamp ngoai [now - W, now] truoc khi dem',
+        'Luu token con lai va refill theo toc do dinh dinh',
+        'Luu tong so request nhat ki va chia cho thoi gian da qua',
+      ],
+      answer: 1,
+      explain: 'Sliding window log luu timestamp cua tung request, xoa cac timestamp <= now - W (ngoai cua so), dem so luong con lai. Dam bao chuan xac nhung can xoa het cu de tranh bo nho troi.',
+    },
+    {
+      q: 'Tai sao phai nhiem Clock thay vi goi System.currentTimeMillis() trong rate limiter? (Chọn 1)',
+      options: [
+        'De test co the tien thoi gian co dinh va kiem cua so truot deterministic',
+        'De chay nhanh hon tren production',
+        'De tranh khoi tao ConcurrentHashMap',
+        'De ho tro nhieu thong diep cung luc',
+      ],
+      answer: 0,
+      explain: 'Clock co the thay bang Clock.fixed(Instant, ZoneId) trong test, tien thoi gian co dinh, xac nhan cac timestamp het cu duoc xoa va chap nhan/tu choi dung luc mong muon.',
+    },
+    {
+      q: 'Hai request cung key chay song song, tranh race tren hang doi timestamp theo cach nao? (Chọn 1)',
+      options: [
+        'Dung ConcurrentHashMap cho map va synchronized tren tung Deque<Long> cua cung mot key',
+        'Dung HashMap cho map va khong dong bo',
+        'Dung mot lock toan cuc cho tat ca key',
+        'Khong can dong bo vi ArrayDeque an toan luong',
+      ],
+      answer: 0,
+      explain: 'ConcurrentHashMap dam bao map an toan; hai request cung key chia cung Deque, synchronized (times) chung lock tranh race. ArrayDeque khong an toan luong, nen can dong bo.',
+    },
+  ],
+  related: ['api-036', 'api-038'],
+  tags: ['rate limiting', 'sliding window', 'clock', 'concurrency', 'token bucket'],
+},
+{
+  id: 'lesson-api-024',
+  track: 'api',
+  order: 24,
+  title: 'Phan trang cursor voi sap xep hop (compound sort) va loc xoa mua (soft delete)',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Cai dat phan trang cursor voi sap xep hop (status DESC, createdAt DESC, id DESC).',
+    'Loc ban ghi xoa mua (deleted=true) khoi trang va khong duoc phep lam thay doi cursor.',
+    'Ma hoa cursor boi (status, createdAt, id) cua item cuoi cung, khong chi luu id.',
+    'Dam bao on dinh khi chen ban ghi moi (keyset pagination).',
+  ],
+  body: `### Tóm tắt
+
+Phan trang cursor (keyset pagination) luu gia tri sap xep cua item cuoi cung da tra ve, lay trang tiep theo theo dieu kien "sau moc" thay chi so. Voi sap xep hop (status DESC, createdAt DESC, id DESC), cursor phai ma hoa toan bo ba truong. Neu co ban ghi xoa mua (soft delete), phai loc truoc khi sap xep va tham gia cursor, neu khong cursor bi dich va bi trung lap hoac bo mat.
+
+### Ket cau
+
+Sap xep giam dan theo (status, createdAt, id). Loc deleted=false. Lay size item dau tien sau moc. Cursor = ma hoa (status, createdAt, id) cua item cuoi cung trong trang. Trang tiep theo bo qua tat ca item >= moc (trong thu tu sap xep) va lay size item tiep.
+
+### Dieu kien sau moc
+
+Item x duoc lay neu: status < cursorStatus, HOAC (status == cursorStatus va createdAt < cursorCreatedAt), HOAC (status == cursorStatus va createdAt == cursorCreatedAt va id < cursorId). Vi sap xep giam dan, item "nho hon" moc xuat hien sau moc.
+
+### Code minh hoa
+
+~~~java
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Record {
+    final long id; final String status; final long createdAt; final boolean deleted;
+    Record(long id, String status, long createdAt, boolean deleted) {
+        this.id = id; this.status = status; this.createdAt = createdAt; this.deleted = deleted;
+    }
+}
+
+class Page {
+    final List<Record> items; final String nextCursor;
+    Page(List<Record> items, String nextCursor) { this.items = items; this.nextCursor = nextCursor; }
+}
+
+class CompoundCursorPager {
+    private final List<Record> data;
+    CompoundCursorPager(List<Record> data) { this.data = new ArrayList<>(data); }
+
+    Page next(String cursor, int size) {
+        List<Record> sorted = new ArrayList<>(data);
+        sorted.removeIf(r -> r.deleted);
+        sorted.sort((a, b) -> {
+            int c = b.status.compareTo(a.status);
+            if (c != 0) return c;
+            c = Long.compare(b.createdAt, a.createdAt);
+            if (c != 0) return c;
+            return Long.compare(b.id, a.id);
+        });
+        String cs = null; long cc = 0; long ci = 0;
+        if (cursor != null) {
+            String json = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            String[] p = json.split("\\\\|");
+            cs = p[0];
+            cc = Long.parseLong(p[1]);
+            ci = Long.parseLong(p[2]);
+        }
+        List<Record> out = new ArrayList<>();
+        for (Record r : sorted) {
+            if (cs != null) {
+                int c = r.status.compareTo(cs);
+                if (c > 0) continue;
+                if (c == 0) {
+                    if (r.createdAt > cc) continue;
+                    if (r.createdAt == cc && r.id >= ci) continue;
+                }
+            }
+            out.add(r);
+            if (out.size() > size) break;
+        }
+        String nextCursor = null;
+        if (out.size() > size) {
+            out.remove(out.size() - 1);
+            Record last = out.get(out.size() - 1);
+            String payload = last.status + "|" + last.createdAt + "|" + last.id;
+            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+        }
+        return new Page(out, nextCursor);
+    }
+}
+~~~
+
+### Co so du lieu mau
+
+| id | status | createdAt | deleted |
+|---|---|---|---|
+| 10 | ACTIVE | 1000 | false |
+| 9 | ACTIVE | 1000 | false |
+| 8 | ACTIVE | 900 | false |
+| 7 | PENDING | 1000 | false |
+| 6 | ACTIVE | 1000 | true (xoa mua) |
+| 5 | PENDING | 900 | false |
+
+Sap xep giam dan (status, createdAt, id), loc deleted=false:
+1. id=7 PENDING 1000
+2. id=5 PENDING 900
+3. id=10 ACTIVE 1000
+4. id=9 ACTIVE 1000
+5. id=8 ACTIVE 900
+
+Trang size=2: trang 1 = [7, 5], cursor = ma hoa (PENDING, 900, 5). Trang 2 = [10, 9], cursor = ma hoa (ACTIVE, 1000, 9). Trang 3 = [8], nextCursor = null (trang cuoi).
+
+### Xoa mua va cursor
+
+Ban ghi xoa mua (id=6, ACTIVE, 1000) neu khong loc se xuat hien giua id=10 va id=9, lam thay doi cursor va trang tiep theo. Phai loc deleted=false truoc khi sap xep va tao cursor, de xoa mua khong che bem vit tri cua cac ban ghi con hoat dong.
+
+### On dinh khi chen
+
+Cursor bam theo gia tri (status, createdAt, id), khong chi so. Chen ban ghi moi co createdAt lon hon xuat hien o dau danh sach (status PENDING lon hon ACTIVE), khong thay doi gia tri cua cac item cu, nen nextCursor cua trang da tai van chon dung tap ket tiep.
+
+### Vi du thuc viet
+
+Feed giao dich ngân hàng 1000 ban ghi/giay, sap xep (trang thai DESC, thoi gian DESC, id DESC), loc giao dich da xoa mua. Client lay trang 20 ban ghi, cursor ma hoa ba truong cua ban ghi cuoi. Khi giao dich moi duoc them (trang thai PENDING, thoi gian moi nhat), xuat hien o dau, khong lam bi dich cursor cua trang dang xem. Nếu chi luu id cursor, them giao dich moi se lam trang ke tiep bi trung hoac bo mat.
+
+### Tra loi mau phong vien
+
+"Phan trang cursor voi sap xep hop luu toan bo khoa sap xep (status, createdAt, id) vao cursor, loc xoa mua truoc khi sap xep, lay trang tiep theo bang dieu kien 'sau moc' tren ba truong. Dam bao on dinh khi chen moi, khong trung lap khong bo mat. Khong chi luu id vi co the bi sai khi co tiep xuc cung thoi gian hoac trang thai khac."
+
+### Liên hệ phỏng vấn
+`,
+  exercises: [
+    {
+      title: 'CompoundCursorPager voi sap xep hop va soft delete',
+      prompt: `Cai dat lop CompoundCursorPager(data) voi phuong thuc next(cursor, size) tra Page(items, nextCursor). Loc deleted=false, sap xep giam dan theo (status, createdAt, id), lay size item dau tien sau moc. Cursor ma hoa (status, createdAt, id) cua item cuoi cung bang Base64 URL-safe khong padding, dinh dang "status|createdAt|id". Trang tiep theo bo qua tat ca item >= moc.`,
+      starter: `import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Record {
+    final long id; final String status; final long createdAt; final boolean deleted;
+    Record(long id, String status, long createdAt, boolean deleted) {
+        this.id = id; this.status = status; this.createdAt = createdAt; this.deleted = deleted;
+    }
+}
+
+class Page {
+    final List<Record> items; final String nextCursor;
+    Page(List<Record> items, String nextCursor) { this.items = items; this.nextCursor = nextCursor; }
+}
+
+class CompoundCursorPager {
+    private final List<Record> data;
+    CompoundCursorPager(List<Record> data) { this.data = new ArrayList<>(data); }
+
+    Page next(String cursor, int size) {
+        List<Record> sorted = new ArrayList<>(data);
+        sorted.sort((a, b) -> Long.compare(b.id, a.id));
+        long startAfter = -1;
+        if (cursor != null) {
+            String json = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            startAfter = Long.parseLong(json);
+        }
+        List<Record> out = new ArrayList<>();
+        for (Record r : sorted) {
+            if (r.id <= startAfter) continue;
+            out.add(r);
+            if (out.size() == size) break;
+        }
+        String nextCursor = null;
+        if (out.size() == size) {
+            Record last = out.get(out.size() - 1);
+            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(String.valueOf(last.id).getBytes(StandardCharsets.UTF_8));
+        }
+        return new Page(out, nextCursor);
+    }
+}
+`,
+      tests: `import java.util.*;
+
+public class Main {
+    static Record[] data = {
+        new Record(10, "ACTIVE", 1000L, false),
+        new Record(9, "ACTIVE", 1000L, false),
+        new Record(8, "ACTIVE", 900L, false),
+        new Record(7, "PENDING", 1000L, false),
+        new Record(6, "ACTIVE", 1000L, true),
+        new Record(5, "PENDING", 900L, false),
+    };
+    static int passed = 0, total = 0;
+    static void check(boolean c, String n) {
+        total++;
+        if (c) { passed++; System.out.println("PASS " + n); }
+        else System.out.println("FAIL " + n + ": condition false");
+    }
+    public static void main(String[] args) {
+        CompoundCursorPager pager = new CompoundCursorPager(Arrays.asList(data));
+
+        Page p1 = pager.next(null, 2);
+        check(p1.items.size() == 2, "t1-size-2");
+        check(p1.items.get(0).id == 7 && p1.items.get(0).status.equals("PENDING"), "t1-first-7");
+        check(p1.items.get(1).id == 5 && p1.items.get(1).status.equals("PENDING"), "t1-second-5");
+        check(p1.nextCursor != null, "t1-has-cursor");
+
+        Page p2 = pager.next(p1.nextCursor, 2);
+        check(p2.items.size() == 2, "t2-size-2");
+        check(p2.items.get(0).id == 10, "t2-first-10");
+        check(p2.items.get(1).id == 9, "t2-second-9");
+        boolean overlap = false;
+        for (Record a : p1.items) for (Record b : p2.items) if (a.id == b.id) overlap = true;
+        check(!overlap, "t2-no-overlap");
+
+        Page p3 = pager.next(p2.nextCursor, 2);
+        check(p3.items.size() == 1, "t3-page3-size");
+        check(p3.items.get(0).id == 8, "t3-page3-id-8");
+        check(p3.nextCursor == null, "t3-page3-last");
+
+        Page pag = pager.next(null, 100);
+        boolean sixSeen = false;
+        for (Record r : pag.items) if (r.id == 6) sixSeen = true;
+        check(!sixSeen, "t4-no-deleted");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}
+`,
+      reference: `import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Record {
+    final long id; final String status; final long createdAt; final boolean deleted;
+    Record(long id, String status, long createdAt, boolean deleted) {
+        this.id = id; this.status = status; this.createdAt = createdAt; this.deleted = deleted;
+    }
+}
+
+class Page {
+    final List<Record> items; final String nextCursor;
+    Page(List<Record> items, String nextCursor) { this.items = items; this.nextCursor = nextCursor; }
+}
+
+class CompoundCursorPager {
+    private final List<Record> data;
+    CompoundCursorPager(List<Record> data) { this.data = new ArrayList<>(data); }
+
+    Page next(String cursor, int size) {
+        List<Record> sorted = new ArrayList<>(data);
+        sorted.removeIf(r -> r.deleted);
+        sorted.sort((a, b) -> {
+            int c = b.status.compareTo(a.status);
+            if (c != 0) return c;
+            c = Long.compare(b.createdAt, a.createdAt);
+            if (c != 0) return c;
+            return Long.compare(b.id, a.id);
+        });
+        String cs = null; long cc = 0; long ci = 0;
+        if (cursor != null) {
+            String json = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            String[] p = json.split("\\\\|");
+            cs = p[0];
+            cc = Long.parseLong(p[1]);
+            ci = Long.parseLong(p[2]);
+        }
+        List<Record> out = new ArrayList<>();
+        for (Record r : sorted) {
+            if (cs != null) {
+                int c = r.status.compareTo(cs);
+                if (c > 0) continue;
+                if (c == 0) {
+                    if (r.createdAt > cc) continue;
+                    if (r.createdAt == cc && r.id >= ci) continue;
+                }
+            }
+            out.add(r);
+            if (out.size() > size) break;
+        }
+        String nextCursor = null;
+        if (out.size() > size) {
+            out.remove(out.size() - 1);
+            Record last = out.get(out.size() - 1);
+            String payload = last.status + "|" + last.createdAt + "|" + last.id;
+            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+        }
+        return new Page(out, nextCursor);
+    }
+}
+`,
+      hints: [
+        'Loc deleted=false truoc khi sap xep, de xoa mua khong che bem cursor va trang tiep theo.',
+        'Cursor ma hoa (status, createdAt, id) cua item cuoi cung, khong chi luu id.',
+        'Dieu kien sau moc: status < cursorStatus, hoac (== va createdAt < cc), hoac (== va == va id < ci).',
+        'Base64 URL-safe withoutPadding; tach split("\\|", -1) phai dung 3 phan.',
+      ],
+      explain: `### Sap xep hop
+
+Sap xep giam dan theo (status, createdAt, id). Hai ban ghi cung status thi so sanh createdAt, cung createdAt thi so sanh id. Cursor phai luu toan bo ba gia tri de xac dinh vi tri "sau moc" dung.
+
+### Loc xoa mua
+
+Ban ghi deleted=false duoc duyet. Ban ghi xoa mua bo qua, khong xuat hien trong trang va khong tham gia cursor, de khong lam dich vi tri cua cac ban ghi con lai.
+
+### Cursor Base64
+
+Cursor = Base64 URL-safe (khong padding) cua "status|createdAt|id". Decode, tach bang "|", phai dung 3 phan. Id luu chung (long) de khong mat phan nguyen.
+
+### On dinh khi chen
+
+Cursor bam theo gia tri (status, createdAt, id), khong chi so. Chen ban ghi moi co thoi gian moi nhat xuat hien o dau, khong thay doi gia tri cua item cu, nen nextCursor cua trang da tai van dung.
+
+### Tra loi mau phong vien
+
+"Phan trang cursor voi sap xep hop luu toan bo khoa sap xep (status, createdAt, id) vao cursor, loc xoa mua truoc khi sap xep, lay trang tiep theo bang dieu kien 'sau moc' tren ba truong. Dam bao on dinh khi chen moi, khong trung lap khong bo mat. Khong chi luu id vi co the bi sai khi co tiep xuc cung thoi gian hoac trang thai khac."
+`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cursor phan trang voi sap xep hop (status DESC, createdAt DESC, id DESC) phai luu gi? (Chọn 1)',
+      options: [
+        'Chi luu id cua item cuoi cung',
+        'Luu (status, createdAt, id) cua item cuoi cung, ma hoa Base64',
+        'Luu chi so (position) cua item cuoi cung',
+        'Luu toan bo danh sach id cua trang hien tai',
+      ],
+      answer: 1,
+      explain: 'Cursor phai luu (status, createdAt, id) cua item cuoi cung de xac dinh "sau moc" dung voi sap xep hop. Chi luu id bi sai khi co tiep xuc thoi gian hoac trang thai khac.',
+    },
+    {
+      q: 'Tai sao phai loc deleted=false truoc khi sap xep va tao cursor? (Chọn 1)',
+      options: [
+        'De giam kich thuoc trang',
+        'De xoa mua khong che bem cursor va khong lam dich trang tiep theo',
+        'De tan so index',
+        'De khong can ma hoa cursor',
+      ],
+      answer: 1,
+      explain: 'Ban ghi xoa mua neu khong loc se xuat hien giua cac ban ghi con hoat dong, thay doi vi tri cursor va lam trang tiep theo bi trung lap hoac bo mat.',
+    },
+    {
+      q: 'Chen giao dich moi (PENDING, thoi gian moi nhat) vao dau danh sach truoc khi lay trang 2 bang nextCursor. Ket qua? (Chọn 1)',
+      options: [
+        'Trang 2 tra lai giao dich cu trang 1 (trung)',
+        'Trang 2 van tra dung giao dich sau moc, khong trung khong sot',
+        'Trang 2 bi sot toan bo',
+        'Server phai rebuild toan bo cursor',
+      ],
+      answer: 1,
+      explain: 'Cursor luu gia tri (status, createdAt, id), khong vi tri. Chen moi o dau khong thay doi gia tri cua item cu, nen "sau moc" van chon dung trang 2 cu.',
+    },
+  ],
+  related: ['api-003', 'api-017'],
+  tags: ['pagination', 'cursor', 'compound-sort', 'soft-delete', 'keyset', 'Base64'],
+},
+{
+  id: 'lesson-api-025',
+  track: 'api',
+  order: 25,
+  title: 'Rate limiter token bucket: Clock gia, nhieu client doc lap, burst',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Cai dat lop TokenBucket(capacity, refillPerSec, clock) voi phuong thuc tryAcquire(key).',
+    'Moi client duoc quan ly buoc nhau, khong anh huong nhau.',
+    'Cho phep burst den dung capacity, refill lien tuc theo thoi gian thuc.',
+    'Dung Clock (khong dung System.currentTimeMillis) de test thoi gian co dinh.',
+  ],
+  body: `### Tóm tắt
+
+Token bucket là thuật toán rate limiting cho phép burst: mỗi client có một bucket với dung lượng cố định {{capacity}} token, mỗi giây được thêm {{refillPerSec}} token (refill rate), mỗi request tiêu 1 token. Bucket rỗng → từ chối (429). Khác sliding window log (chính xác nhưng O(N) memory), token bucket dùng O(1) memory (lưu 2 số: token còn lại và thời điểm refill gần nhất) và cho phép burst ngắn hạn.
+
+### Cơ chế từng bước
+
+1. **Khai báo bucket**: mỗi client có bucket riêng với {{tokens}} (số token hiện tại, ban đầu = {{capacity}}) và {{lastRefill}} (thời điểm refill gần nhất).
+2. **Khi request đến với key**: tính thời gian trôi qua {{elapsed = now - lastRefill}}. Cập nhật {{tokens = min(capacity, tokens + elapsed * refillPerSec / 1000)}}. Cập nhật {{lastRefill = now}}.
+3. **Kiểm tra**: nếu {{tokens >= 1}} → trừ 1 token, chấp nhận, trả true. Nếu không → từ chối, trả false.
+4. **Refill lazy**: không cần job nền, chỉ tính toán khi có request đến.
+
+### Code minh họa
+
+~~~java
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+class ClientBucket {
+    volatile double tokens;
+    volatile long lastRefill;
+    ClientBucket(double tokens, long lastRefill) {
+        this.tokens = tokens;
+        this.lastRefill = lastRefill;
+    }
+}
+
+class TokenBucket {
+    private final double capacity;
+    private final double refillPerSec;
+    private final Map<String, ClientBucket> buckets = new ConcurrentHashMap<>();
+    Clock clock;
+
+    TokenBucket(double capacity, double refillPerSec, Clock clock) {
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = clock.millis();
+        ClientBucket b = buckets.computeIfAbsent(key, k -> new ClientBucket(capacity, now));
+        synchronized (b) {
+            long elapsed = now - b.lastRefill;
+            b.tokens = Math.min(capacity, b.tokens + elapsed * refillPerSec / 1000.0);
+            b.lastRefill = now;
+            if (b.tokens >= 1.0) {
+                b.tokens -= 1.0;
+                return true;
+            }
+            return false;
+        }
+    }
+}
+~~~
+
+### Tại sao cần Clock
+
+Test không thể điều khiển "bây giờ" nếu gọi {{System.currentTimeMillis()}} trực tiếp. Nhiệm {{Clock}} vào constructor, test gán {{Clock.fixed(Instant, ZoneId)}} và tiến thời gian cố định để xác nhận refill đúng thời điểm. Trong code trên, trường {{clock}} không có access modifier (package-private) để test có thể gán lại.
+
+### Nhiều client độc lập
+
+Mỗi key có một {{ClientBucket}} riêng trong {{ConcurrentHashMap}}. Hai request khác nhau (key khác) lấy bucket khác nhau, không chặn nhau. Hai request cùng key chia sẻ cùng đối tượng {{ClientBucket}}, dùng {{synchronized (b)}} trên đối tượng bucket đó để tránh race condition: hai request cùng key cùng lúc không được tiêu thụ chung 1 token.
+
+### Burst và O(1) memory
+
+Token bucket cho phép burst tới {{capacity}} token ngay lập tức (bucket mới tạo đã đầy). Sau khi burst hết, phải đợi refill. Memory O(1) mỗi client (chỉ 2 số), không cần lưu danh sách timestamp như sliding window log, nên không có nguy cơ bộ nhớ trôi khi client gửi nhiều request rồi ngừng.
+
+### Ví dụ thực tế
+
+API thanh toán cho 1000 request/phút/khách hàng. Cài token bucket: capacity = 100, refillPerSec ≈ 16.67. Khách hàng gửi 1500 request trong giây đầu tiên: 100 request đầu được chấp nhận (burst), sau đó bucket trống, 1400 request kế bị từ chối (429). Khi bucket refill đủ 1 token (mỗi 60ms), chấp nhận thêm 1 request. Hành vi này cho burst nhỏ, ngăn tấn công lớn, đồng thời không chặn client vô thời hạn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Token bucket là thuật toán rate limiting cho phép burst. Mỗi client có một bucket với dung lượng cố định, refill liên tục theo thời gian. Mỗi request tiêu 1 token, bucket rỗng thì từ chối. Dùng Clock để test deterministic, ConcurrentHashMap để lưu bucket theo key, synchronized trên từng bucket để tránh race. Token bucket dùng O(1) memory, cho burst ngắn hạn, phù hợp chống spike truy cập nhưng không cần đếm chính xác từng request."
+
+### Liên hệ phỏng vấn
+`,
+  exercises: [
+    {
+      title: 'TokenBucket voi Clock, nhieu client doc lap, burst',
+      prompt: `Cai dat lop TokenBucket(capacity, refillPerSec, clock) voi phuong thuc tryAcquire(key) tra true neu chap nhan, false neu tu choi. Moi client duoc quan ly buoc nhau. Tokens duoc refill lien tuc theo thoi gian (lazy refill khi co request). Bucket rong thi tu choi. clock phai duoc tiep nhan vao constructor (khong dung System.currentTimeMillis) de test co the tien thoi gian. Dong bo tung bucket theo key tranh race.`,
+      starter: `import java.time.*;
+import java.util.*;
+
+class TokenBucket {
+    private final double capacity;
+    private final double refillPerSec;
+    private final Map<String, Double> tokens = new HashMap<>();
+    private final Map<String, Long> lastRefill = new HashMap<>();
+    Clock clock;
+
+    TokenBucket(double capacity, double refillPerSec, Clock clock) {
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = System.currentTimeMillis();
+        Double t = tokens.get(key);
+        if (t == null) {
+            t = capacity;
+            tokens.put(key, t);
+            lastRefill.put(key, now);
+        }
+        long elapsed = now - lastRefill.get(key);
+        t = Math.min(capacity, t + elapsed * refillPerSec / 1000.0);
+        lastRefill.put(key, now);
+        if (t >= 1.0) {
+            t -= 1.0;
+            tokens.put(key, t);
+            return true;
+        }
+        return false;
+    }
+}
+`,
+      tests: `import java.time.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(boolean c, String n) {
+        total++;
+        if (c) { passed++; System.out.println("PASS " + n); }
+        else System.out.println("FAIL " + n + ": condition false");
+    }
+    public static void main(String[] args) {
+        Clock c = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneId.of("UTC"));
+
+        TokenBucket tb = new TokenBucket(3, 0.0, c);
+        check(tb.tryAcquire("a"), "t1-1");
+        check(tb.tryAcquire("a"), "t1-2");
+        check(tb.tryAcquire("a"), "t1-3");
+        check(!tb.tryAcquire("a"), "t1-4-deny");
+
+        TokenBucket tb2 = new TokenBucket(1, 0.0, c);
+        check(tb2.tryAcquire("a"), "t2-a");
+        check(!tb2.tryAcquire("a"), "t2-a-deny");
+        check(tb2.tryAcquire("b"), "t2-b-allow");
+
+        TokenBucket tb3 = new TokenBucket(2, 1000.0, c);
+        check(tb3.tryAcquire("x"), "t3-1");
+        check(tb3.tryAcquire("x"), "t3-2");
+        check(!tb3.tryAcquire("x"), "t3-3-empty");
+        tb3.clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00.002Z"), ZoneId.of("UTC"));
+        check(tb3.tryAcquire("x"), "t3-4-refill");
+        check(tb3.tryAcquire("x"), "t3-5-refill");
+        check(!tb3.tryAcquire("x"), "t3-6-empty-again");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}
+`,
+      reference: `import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+class ClientBucket {
+    volatile double tokens;
+    volatile long lastRefill;
+    ClientBucket(double tokens, long lastRefill) {
+        this.tokens = tokens;
+        this.lastRefill = lastRefill;
+    }
+}
+
+class TokenBucket {
+    private final double capacity;
+    private final double refillPerSec;
+    private final Map<String, ClientBucket> buckets = new ConcurrentHashMap<>();
+    Clock clock;
+
+    TokenBucket(double capacity, double refillPerSec, Clock clock) {
+        this.capacity = capacity;
+        this.refillPerSec = refillPerSec;
+        this.clock = clock;
+    }
+
+    boolean tryAcquire(String key) {
+        long now = clock.millis();
+        ClientBucket b = buckets.computeIfAbsent(key, k -> new ClientBucket(capacity, now));
+        synchronized (b) {
+            long elapsed = now - b.lastRefill;
+            b.tokens = Math.min(capacity, b.tokens + elapsed * refillPerSec / 1000.0);
+            b.lastRefill = now;
+            if (b.tokens >= 1.0) {
+                b.tokens -= 1.0;
+                return true;
+            }
+            return false;
+        }
+    }
+}
+`,
+      hints: [
+        'Su dung clock.millis() thay vi System.currentTimeMillis() de test kiem soat thoi gian.',
+        'Moi key co ClientBucket rieng; synchronized tren doi tuong bucket tranh race cung key.',
+        'Refill lazy: tokens = min(capacity, tokens + elapsed * refillPerSec / 1000) khi co request.',
+        'ConcurrentHashMap luu map theo key, ClientBucket luu trang thai cua tung client.',
+      ],
+      explain: `### Tai sao can Clock
+
+Test can tien thoi gian co dinh de xac nhan refill. Khong dung System.currentTimeMillis() vi test khong the dieu khien "bay gio". Nhiem Clock vao constructor, test gan Clock.fixed(Instant, ZoneId).
+
+### Xu ly burst va refill
+
+Bucket moi tao da day (tokens = capacity). Moi request tieu 1 token. Khi bucket trong, tu choi den khi refill du. Refill tinh toan lazily: elapsed * refillPerSec / 1000, cong vao tokens, gioi han toi da capacity.
+
+### Doc lap theo client
+
+ConcurrentHashMap dam bao map an toan. Moi key co ClientBucket rieng; hai request khac nhau khong chan nhau. Hai request cung key dung synchronized tren cung doi tuong bucket de tranh tieu thu chung token.
+
+### O(1) memory
+
+Moi client chi luu 2 so (tokens, lastRefill), khong can danh sach timestamp nhu sliding window log. Khong co nguy co bo nhao troi.
+
+### Vi du thuc viet
+
+API thanh toan 1000 request/phut/khach hang, capacity = 100, refill khoang 16.67 token/giay. Gui 1500 request giay dau: 100 chap nhan (burst), 1400 bi 429. Sau moi 60ms refill du 1 token, chap nhan them 1.
+
+### Tra loi mau khi phong vien
+
+"Token bucket la thuat toan rate limiting cho phep burst. Moi client co mot bucket dung luong co dinh, refill lien tuc theo thoi gian. Moi request tieu 1 token, bucket trong thi tu choi. Dung Clock de test deterministic, ConcurrentHashMap de luu bucket theo key, synchronized tren tung bucket de tranh race. O(1) memory, cho burst ngan han, phu hop chong spike truy cap."`,
+    },
+  ],
+  check: [
+    {
+      q: 'Token bucket cho phep burst nhat bao nhieu token? (Chọn 1)',
+      options: [
+        'Khong cho phep burst',
+        'Gioi han bang capacity cua bucket',
+        'Gioi han bang refillPerSec',
+        'Khong gioi han',
+      ],
+      answer: 1,
+      explain: 'Bucket moi tao da day voi capacity token, cho phep burst toi da capacity token luc nao cung.',
+    },
+    {
+      q: 'Tai sao phai nhiem Clock thay vi goi System.currentTimeMillis()? (Chọn 1)',
+      options: [
+        'De test tien thoi gian co dinh, kiem refill deterministic',
+        'De chay nhanh hon tren production',
+        'De tranh khoi tao ConcurrentHashMap',
+        'De ho tro nhieu client cung luc',
+      ],
+      answer: 0,
+      explain: 'Clock co the thay bang Clock.fixed trong test, tien thoi gian co dinh, xac nhan refill dung luc mong muon.',
+    },
+    {
+      q: 'Hai request cung key chay song song, tranh race tren bucket theo cach nao? (Chọn 1)',
+      options: [
+        'Dung ConcurrentHashMap cho map va synchronized tren tung ClientBucket cua cung mot key',
+        'Dung HashMap va khong dong bo',
+        'Dung mot lock toan cuc cho tat ca key',
+        'Khong can dong bo vi ClientBucket an toan luong',
+      ],
+      answer: 0,
+      explain: 'ConcurrentHashMap dam bao map an toan; hai request cung key chia cung ClientBucket, synchronized (b) chung lock tranh race.',
+    },
+  ],
+  related: ['api-036', 'api-038'],
+  tags: ['rate limiting', 'token bucket', 'clock', 'concurrency', 'burst'],
+},
+{
+  id: 'lesson-api-026',
+  track: 'api',
+  order: 26,
+  title: 'Phan trang cursor cho luu luu su kien: ma hoa (id, createdAt) Base64, on dinh khi them moi',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Cai dat phan trang cursor voi khoa (createdAt DESC, id DESC) va cursor ma hoa (id, createdAt) Base64.',
+    'Chung minh trang ke tiep on dinh khi co su kien moi chen vao (khong bi dich trang, khong trung lap).',
+    'Khong dung OFFSET; su dung dieu kien "sau moc" tren (createdAt, id).',
+  ],
+  body: `### Tóm tắt
+
+Phân trang cursor (keyset) là "lấy tiếp sau bản ghi cuối cùng đã thấy", không dùng OFFSET. Cursor mã hóa (id, createdAt) của item cuối cùng bằng Base64 URL-safe, không chỉ lưu id. Phương pháp này ổn định khi có bản ghi mới chèn vào: bản ghi mới có thời gian mới nhất xuất hiện ở đầu, không thay đổi giá trị của item cũ, nên nextCursor của trang đã tải vẫn đúng. Thích cho lưu lu sự kiện, lịch sử giao dịch, feed real-time.
+
+### Khoa sap xep va cursor
+
+Du lieu sap xep giam dan theo (createdAt DESC, id DESC). Nhieu su kien cung createdAt (batch import) thi tiep tuc theo id. Cursor phai luu ca hai gia tri de xac dinh vi tri "sau moc" dung. Neu chi luu id, su kien co cung thoi gian se bi nhay hoac lap trang khi phan trang.
+
+### Code minh hoa
+
+~~~java
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Event {
+    final long id;
+    final long createdAt;
+    final String type;
+    Event(long id, long createdAt, String type) {
+        this.id = id; this.createdAt = createdAt; this.type = type;
+    }
+}
+
+class Page {
+    final List<Event> items;
+    final String nextCursor;
+    Page(List<Event> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+
+class EventCursorPager {
+    private final List<Event> data;
+    EventCursorPager(List<Event> data) {
+        this.data = new ArrayList<>(data);
+    }
+
+    Page next(String cursor, int size) {
+        List<Event> sorted = new ArrayList<>(data);
+        sorted.sort((a, b) -> {
+            int c = Long.compare(b.createdAt, a.createdAt);
+            if (c != 0) return c;
+            return Long.compare(b.id, a.id);
+        });
+        long cursorTs = 0; long cursorId = 0; boolean hasCursor = false;
+        if (cursor != null) {
+            String json = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            String[] p = json.split("\\\\|");
+            cursorTs = Long.parseLong(p[0]);
+            cursorId = Long.parseLong(p[1]);
+            hasCursor = true;
+        }
+        List<Event> out = new ArrayList<>();
+        for (Event e : sorted) {
+            if (hasCursor) {
+                if (e.createdAt > cursorTs) continue;
+                if (e.createdAt == cursorTs && e.id >= cursorId) continue;
+            }
+            out.add(e);
+            if (out.size() > size) break;
+        }
+        String nextCursor = null;
+        if (out.size() > size) {
+            out.remove(out.size() - 1);
+            Event last = out.get(out.size() - 1);
+            String payload = last.createdAt + "|" + last.id;
+            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+        }
+        return new Page(out, nextCursor);
+    }
+}
+~~~
+
+### On dinh khi them moi
+
+Su kien moi co createdAt moi nhat xuat hien o dau danh sach (sap xep giam dan). Gia tri cua su kien cu khong thay doi, nen "sau moc" duoc xac dinh bang cursor van dung. nextCursor cua trang da tai tien tuc hoan thanh cung duoc su dung duoc sau khi co su kien moi, khong bi dich trang hoac trung lap.
+
+### Vi du thuc viet
+
+He thong lich su giao dich tien dien tu: 50 trieu dong, them 2000 giao dich/giay. API lich su dung cursor pagination, trang 20 phai tra ket qua giong nhat neu co giao dich moi chen trong khoang lay trang 1 den trang 20. Dung OFFSET thi giao dich moi lam dich tat ca hang, client thay trung hoac mat dong. Dung cursor thi moi trang duoc xac dinh bang (createdAt, id), khong bi anh huong boi insert moi.
+
+### Tra loi mau khi phong vien
+
+"Phan trang cursor voi khoa (createdAt DESC, id DESC), ma hoa cursor bang Base64 URL-safe khong padding, luu ca hai gia tri cua item cuoi cung. Dieu kien 'sau moc': createdAt < cursorTs hoac (createdAt == cursorTs va id < cursorId). On dinh khi them moi vi su kien moi xuat hien o dau, khong thay doi gia tri item cu. Khong dung OFFSET vi chi phi tang tuyen tinh o trang sau."
+
+### Lien he phong vien
+`,
+  exercises: [
+    {
+      title: 'EventCursorPager voi cursor (id, createdAt) Base64',
+      prompt: `Cai dat lop EventCursorPager(data) voi phuong thuc next(cursor, size) tra Page(items, nextCursor). Sap xep giam dan theo (createdAt DESC, id DESC). Cursor ma hoa (createdAt, id) cua item cuoi cung bang Base64 URL-safe khong padding. Dieu kien "sau moc": createdAt < cursorTs hoac (createdAt == cursorTs va id < cursorId). Khong dung OFFSET.`,
+      starter: `import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Event {
+    final long id;
+    final long createdAt;
+    final String type;
+    Event(long id, long createdAt, String type) {
+        this.id = id; this.createdAt = createdAt; this.type = type;
+    }
+}
+
+class Page {
+    final List<Event> items;
+    final String nextCursor;
+    Page(List<Event> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+
+class EventCursorPager {
+    private final List<Event> data;
+    EventCursorPager(List<Event> data) {
+        this.data = new ArrayList<>(data);
+    }
+
+    Page next(String cursor, int size) {
+        List<Event> sorted = new ArrayList<>(data);
+        sorted.sort((a, b) -> Long.compare(b.id, a.id)); // BUG: sap xep theo id thoi, khong co createdAt
+        long cursorId = 0;
+        if (cursor != null) {
+            String json = new String(Base64.getDecoder().decode(cursor), StandardCharsets.UTF_8);
+            cursorId = Long.parseLong(json); // BUG: cursor chi luu id, khong co createdAt
+        }
+        List<Event> out = new ArrayList<>();
+        for (Event e : sorted) {
+            if (cursor != null && e.id >= cursorId) continue; // BUG: dieu kien sai
+            out.add(e);
+            if (out.size() == size) break;
+        }
+        String nextCursor = null;
+        if (out.size() == size) {
+            Event last = out.get(out.size() - 1);
+            nextCursor = Base64.getEncoder().encodeToString(String.valueOf(last.id).getBytes(StandardCharsets.UTF_8)); // BUG: chi luu id, khong co createdAt
+        }
+        return new Page(out, nextCursor);
+    }
+}
+`,
+      tests: `import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(boolean c, String n) {
+        total++;
+        if (c) { passed++; System.out.println("PASS " + n); }
+        else System.out.println("FAIL " + n + ": condition false");
+    }
+    public static void main(String[] args) {
+        Event[] data = {
+            new Event(5, 1000L, "TXN"),
+            new Event(3, 1000L, "TXN"),
+            new Event(4, 900L, "TXN"),
+            new Event(2, 800L, "TXN"),
+            new Event(1, 700L, "TXN"),
+        };
+
+        EventCursorPager pager = new EventCursorPager(Arrays.asList(data));
+
+        Page p1 = pager.next(null, 2);
+        check(p1.items.size() == 2, "t1-size-2");
+        check(p1.items.get(0).id == 5, "t1-first-5");
+        check(p1.items.get(1).id == 3, "t1-second-3");
+        check(p1.nextCursor != null, "t1-has-cursor");
+
+        Page p2 = pager.next(p1.nextCursor, 2);
+        check(p2.items.size() == 2, "t2-size-2");
+        check(p2.items.get(0).id == 4, "t2-first-4");
+        check(p2.items.get(1).id == 2, "t2-second-2");
+        boolean overlap = false;
+        for (Event a : p1.items) for (Event b : p2.items) if (a.id == b.id) overlap = true;
+        check(!overlap, "t2-no-overlap");
+
+        Page p3 = pager.next(p2.nextCursor, 2);
+        check(p3.items.size() == 1, "t3-page3-size");
+        check(p3.items.get(0).id == 1, "t3-page3-id-1");
+        check(p3.nextCursor == null, "t3-page3-last");
+
+        // On dinh khi them su kien moi co thoi gian moi nhat
+        Event[] data2 = Arrays.copyOf(data, data.length + 1);
+        data2[data.length] = new Event(6, 1100L, "TXN");
+        EventCursorPager pager2 = new EventCursorPager(Arrays.asList(data2));
+        Page p2b = pager2.next(p1.nextCursor, 2); // dung cursor cu tu p1
+        check(p2b.items.size() == 2, "t4-stable-size");
+        check(p2b.items.get(0).id == 4 && p2b.items.get(1).id == 2, "t4-stable-same");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}
+`,
+      reference: `import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.Base64;
+
+class Event {
+    final long id;
+    final long createdAt;
+    final String type;
+    Event(long id, long createdAt, String type) {
+        this.id = id; this.createdAt = createdAt; this.type = type;
+    }
+}
+
+class Page {
+    final List<Event> items;
+    final String nextCursor;
+    Page(List<Event> items, String nextCursor) {
+        this.items = items; this.nextCursor = nextCursor;
+    }
+}
+
+class EventCursorPager {
+    private final List<Event> data;
+    EventCursorPager(List<Event> data) {
+        this.data = new ArrayList<>(data);
+    }
+
+    Page next(String cursor, int size) {
+        List<Event> sorted = new ArrayList<>(data);
+        sorted.sort((a, b) -> {
+            int c = Long.compare(b.createdAt, a.createdAt);
+            if (c != 0) return c;
+            return Long.compare(b.id, a.id);
+        });
+        long cursorTs = 0; long cursorId = 0; boolean hasCursor = false;
+        if (cursor != null) {
+            String json = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            String[] p = json.split("\\\\|");
+            cursorTs = Long.parseLong(p[0]);
+            cursorId = Long.parseLong(p[1]);
+            hasCursor = true;
+        }
+        List<Event> out = new ArrayList<>();
+        for (Event e : sorted) {
+            if (hasCursor) {
+                if (e.createdAt > cursorTs) continue;
+                if (e.createdAt == cursorTs && e.id >= cursorId) continue;
+            }
+            out.add(e);
+            if (out.size() > size) break;
+        }
+        String nextCursor = null;
+        if (out.size() > size) {
+            out.remove(out.size() - 1);
+            Event last = out.get(out.size() - 1);
+            String payload = last.createdAt + "|" + last.id;
+            nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+        }
+        return new Page(out, nextCursor);
+    }
+}
+`,
+      hints: [
+        'Sap xep giam dan theo (createdAt DESC, id DESC); id la tie-breaker khi cung createdAt.',
+        'Cursor ma hoa (createdAt, id) cua item cuoi cung, Base64 URL-safe khong padding.',
+        'Dieu kien sau moc: createdAt < cursorTs, hoac (createdAt == cursorTs va id < cursorId).',
+        'On dinh khi them moi: su kien moi xuat hien o dau, khong thay doi gia tri item cu, nextCursor cu duoc su dung.',
+      ],
+      explain: `### Sap xep hop
+
+Du lieu sap xep giam dan theo (createdAt DESC, id DESC). Nhieu su kien cung createdAt (batch import) thi tiep tuc theo id. Cursor phai luu ca hai gia tri de xac dinh vi tri "sau moc" dung.
+
+### Cursor Base64
+
+Cursor = Base64 URL-safe (khong padding) cua "createdAt|id". Decode, tach bang "|", phai dung 2 phan. Id luu chung (long) de khong mat phan nguyen.
+
+### On dinh khi chen
+
+Su kien moi co createdAt moi nhat xuat hien o dau danh sach. Gia tri cua su kien cu khong thay doi, nen "sau moc" duoc xac dinh bang cursor van dung. nextCursor cua trang da tai tien tuc hoan thanh cung duoc su dung duoc sau khi co su kien moi.
+
+### Vi du thuc viet
+
+He thong lich su giao dich tien dien tu: 50 trieu dong, them 2000 giao dich/giay. API lich su dung cursor pagination, trang 20 phai tra ket qua giong nhat neu co giao dich moi chen trong khoang lay trang 1 den trang 20. Dung OFFSET thi giao dich moi lam dich tat ca hang, client thay trung hoac mat dong. Dung cursor thi moi trang duoc xac dinh bang (createdAt, id), khong bi anh huong boi insert moi.
+
+### Tra loi mau khi phong vien
+
+"Phan trang cursor voi khoa (createdAt DESC, id DESC), ma hoa cursor bang Base64 URL-safe khong padding, luu ca hai gia tri cua item cuoi cung. Dieu kien 'sau moc': createdAt < cursorTs hoac (createdAt == cursorTs va id < cursorId). On dinh khi them moi vi su kien moi xuat hien o dau, khong thay doi gia tri item cu. Khong dung OFFSET vi chi phi tang tuyen tinh o trang sau."`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cursor phan trang voi sap xep (createdAt DESC, id DESC) phai luu gi? (Chọn 1)',
+      options: [
+        'Chi luu id cua item cuoi cung',
+        'Luu (createdAt, id) cua item cuoi cung, ma hoa Base64',
+        'Luu chi so (position) cua item cuoi cung',
+        'Luu toan bo danh sach id cua trang hien tai',
+      ],
+      answer: 1,
+      explain: 'Cursor phai luu (createdAt, id) cua item cuoi cung de xac dinh "sau moc" dung. Chi luu id bi sai khi co nhieu su kien cung thoi gian.',
+    },
+    {
+      q: 'Tai sao phan trang cursor on dinh khi co ban ghi moi chen vao? (Chọn 1)',
+      options: [
+        'Cursor luu gia tri (createdAt, id), khong luu vi tri; ban ghi moi o dau khong thay doi gia tri item cu',
+        'OFFSET tu dong dieu chen khi co insert moi',
+        'Server phai rebuild toan bo cursor sau moi insert',
+        'Chi luu id va lay lai trang tu dau',
+      ],
+      answer: 0,
+      explain: 'Cursor luu gia tri sap xep khong chi so. Ban ghi moi co thoi gian moi nhat xuat hien o dau, khong thay doi gia tri item cu, nen nextCursor cu van dung.',
+    },
+    {
+      q: 'Nhieu su kien cung createdAt (batch import), sap xep bo sung theo gi? (Chọn 1)',
+      options: [
+        'Theo id (tie-breaker)',
+        'Theo type (alphabet)',
+        'Khong can tie-breaker',
+        'Theo ngau nhien',
+      ],
+      answer: 0,
+      explain: 'Khi cung createdAt, tiep tuc sap xep theo id de xac dinh thu tu duy nhat, tranh nhay hoac lap trang.',
+    },
+  ],
+  related: ['api-003', 'api-017'],
+  tags: ['pagination', 'cursor', 'keyset', 'Base64', 'event-stream', 'stable'],
+},
 );
