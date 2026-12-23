@@ -4312,6 +4312,7 @@ window.DATA_INDEX = {
     {"id":"lesson-spring-039","track":"spring","order":39,"title":"@Async và thread pool: proxy chạy method trên executor riêng, lỗi khi gọi nội bộ","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-spring-040","track":"spring","order":40,"title":"Vòng đời bean khi tắt app: graceful shutdown, thứ tự destroy và rò rỉ executor/connection pool","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-spring-041","track":"spring","order":41,"title":"@Async fan-out: giới hạn độ rộng chạy, tail latency và khi async không giúp","level":"lead","minutes":50,"ex":1},
+    {"id":"lesson-spring-042","track":"spring","order":42,"title":"Spring Batch từ gốc: chunk, checkpoint/restart và skip (mô phỏng bằng Java thuần)","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-jpa-001","track":"jpa","order":1,"title":"Persistence context và dirty checking","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jpa-002","track":"jpa","order":2,"title":"N+1 query và tải association theo batch","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-jpa-003","track":"jpa","order":3,"title":"Optimistic locking với @Version","level":"senior","minutes":25,"ex":1},

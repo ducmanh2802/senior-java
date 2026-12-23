@@ -13619,5 +13619,690 @@ Lỗi hay gặp:
     ],
     related: ['spring-010'],
     tags: ['@Async', 'fan-out', 'executor', 'bounded-concurrency', 'CompletableFuture', 'tail-latency']
+  },
+  {
+    id: 'lesson-spring-042', track: 'spring', order: 42,
+    title: 'Spring Batch từ gốc: chunk, checkpoint/restart và skip (mô phỏng bằng Java thuần)',
+    level: 'senior', minutes: 40,
+    goals: [
+      'Giải thích Job, Step, chunk và vì sao commit theo từng N bản ghi tốt hơn commit từng dòng hay một transaction khổng lồ',
+      'Mô tả JobRepository lưu StepExecution và ExecutionContext ngay trước mỗi commit để restart tiếp từ chunk cuối đã commit, và khi nào vẫn có nguy cơ ghi trùng',
+      'Phân biệt skip, retry và fail ngay; nắm skipLimit, SkipListener và các khác biệt giữa Spring Batch 5 (Boot 3.x) và Spring Batch 6 (Boot 4.x)',
+      'Tự viết ChunkRunner có checkpoint/restart và SkipPolicy có giới hạn bằng Java thuần, kiểm chứng bằng test xác định'
+    ],
+    body: `**Tóm tắt:** Spring Batch chia một việc lớn thành nhiều **chunk**: đọc N item, xử lý từng item, ghi cả N item trong **một transaction**, và ngay trước commit lưu checkpoint ({{StepExecution}} + {{ExecutionContext}}) vào {{JobRepository}}. Lỗi giữa chừng chỉ làm mất tối đa một chunk; chạy lại với cùng JobParameters thì tiếp tục từ chunk cuối đã commit thay vì từ dòng đầu tiên. Lỗi dữ liệu của từng dòng thì **skip** có giới hạn, lỗi tạm thời thì **retry**, lỗi hệ thống thì để step **FAILED** ngay. Bài này dựng lại cơ chế đó bằng Java thuần để bạn hiểu từng bước trước khi dùng framework.
+
+### Bối cảnh: job đêm chuyển dữ liệu từ Oracle
+KhoXanh (công ty chuỗi cung ứng hư cấu) giữ dữ liệu vận hành trong Oracle 19c: {{orders}}, {{order_lines}}, {{inventory}}, {{stock_movements}}, {{purchase_orders}}, {{suppliers}}, {{warehouses}}. Phần phân tích đang chuyển sang Python/Polars + Hadoop trên cloud, còn các service Spring Boot + Kafka cần bản sạch của {{order_lines}} và {{stock_movements}} trong PostgreSQL của riêng chúng. Mỗi đêm có khoảng 12 triệu dòng phải chuyển trong cửa sổ 4 giờ. Script cũ đã thử hai cách và cả hai đều hỏng:
+- **Commit từng dòng**: mỗi commit phải chờ log được ghi xuống đĩa (redo của Oracle, WAL của PostgreSQL) cộng một vòng mạng. Chỉ cần 1 ms cho mỗi commit thì 12 triệu dòng đã tốn 3,3 giờ, chưa tính thời gian xử lý.
+- **Một transaction cho cả đêm**: nhanh hơn, nhưng giữ khoá và undo/WAL suốt nhiều giờ. Lỗi ở dòng 11,9 triệu làm rollback toàn bộ (rollback cũng mất hàng giờ), và lần sau lại chạy từ dòng 1.
+
+Chunk là điểm cân bằng: commit mỗi N dòng (thường 500–2000), lỗi thì mất tối đa N dòng, và luôn có một điểm đã biết để chạy tiếp.
+
+### Từ vựng: Job, Step, chunk và JobRepository
+| Khái niệm | Ý nghĩa | Ví dụ ở KhoXanh |
+|---|---|---|
+| Job | Một quy trình batch gồm các step chạy theo thứ tự | {{migrateOrderLinesJob}} |
+| JobInstance | Job + JobParameters định danh: một "lần chạy logic" | job của {{businessDate=2026-12-22}} |
+| JobExecution | Một lần thử chạy JobInstance; chạy lại sau lỗi tạo JobExecution mới cho cùng JobInstance | lần 1 FAILED, lần 2 COMPLETED |
+| Step | Chunk-oriented (reader, processor, writer) hoặc tasklet (một việc đơn như xoá bảng staging) | {{importOrderLines}} |
+| StepExecution | Bộ đếm của một lần chạy step: read, write, filter, skip, commit, rollback | commitCount = 12000 |
+| ExecutionContext | Map key-value lưu trạng thái để restart | {{orderLineReader.read.count}} = 6000000 |
+
+{{JobRepository}} ghi những thứ này vào các bảng {{BATCH_JOB_INSTANCE}}, {{BATCH_JOB_EXECUTION}}, {{BATCH_STEP_EXECUTION}}, {{BATCH_STEP_EXECUTION_CONTEXT}}. Không có JobRepository lưu bền thì không có restart.
+
+### Một vòng chunk chạy thế nào
+Step chunk-oriented lặp lại cùng một vòng cho tới khi reader trả {{null}} (hết dữ liệu):
+1. Mở transaction.
+2. Gọi {{reader.read()}} tới khi đủ commit-interval item hoặc hết dữ liệu.
+3. Gọi {{processor.process(item)}} cho từng item. Trả {{null}} nghĩa là **lọc bỏ**: filterCount tăng, item không tới writer.
+4. Gọi {{writer.write(chunk)}} **một lần cho cả chunk**, nhờ vậy writer dùng được JDBC batch insert hay gửi Kafka theo lô.
+5. Ngay trước commit: reader (là một {{ItemStream}}) ghi vị trí của nó vào ExecutionContext qua {{update()}}, rồi JobRepository lưu StepExecution và ExecutionContext.
+6. Commit. Lỗi ở bước 2–5 thì rollback cả chunk; checkpoint vẫn là giá trị của lần commit trước.
+
+~~~flow
+title: Một vòng chunk (commit-interval = N)
+dir: TB
+tx[Mở transaction] -> rd[Đọc tối đa N item]
+rd -> pr[Process từng item]
+pr -> nul{Processor trả null?}
+nul -> flt[Lọc bỏ, filterCount tăng]: có
+nul -> buf[Thêm vào list output]: không
+flt -> wr[writer.write cả list]
+buf -> wr
+wr -> ok{Ghi thành công?}
+ok -> cp[Lưu ExecutionContext, StepExecution]: có
+cp -> cm[Commit dữ liệu và checkpoint]
+ok -> rb[Rollback chunk, step FAILED]: không
+cm -> more{Reader còn dữ liệu?}
+more -> tx: còn
+more -> done((COMPLETED)): hết
+~~~
+
+**Vì sao checkpoint phải lưu ngay trước commit?** Khi JobRepository dùng cùng database và cùng transaction manager với dữ liệu đích, dữ liệu của chunk và checkpoint nằm trong **một transaction**: cả hai cùng được commit hoặc cùng mất. Job chết ở bất kỳ thời điểm nào thì checkpoint vẫn khớp đúng với dữ liệu đã ghi.
+
+### Restart: chạy lại từ đâu?
+Khi chạy lại job với **cùng identifying JobParameters**:
+- Spring Batch tìm JobInstance cũ có JobExecution FAILED và tạo một JobExecution mới cho nó.
+- Step đã COMPLETED được bỏ qua (trừ khi cấu hình {{allowStartIfComplete(true)}}); step FAILED chạy lại.
+- Reader nhận lại ExecutionContext cũ trong {{open()}}: {{FlatFileItemReader}} đọc bỏ {{read.count}} dòng đầu; {{JdbcPagingItemReader}} lưu thêm khoá cuối đã đọc nên trang tiếp theo được query ngay sau khoá đó.
+- JobInstance đã COMPLETED mà chạy lại với cùng tham số thì nhận {{JobInstanceAlreadyCompleteException}}. Muốn chạy lần nữa phải đổi tham số định danh.
+
+Restart chỉ đúng khi **thứ tự đọc ổn định**: query Oracle phải có {{ORDER BY}} theo khoá duy nhất (ví dụ {{order_line_id}}). Thiếu {{ORDER BY}} thì "6 triệu dòng đầu" của lần chạy sau có thể là một tập khác, {{read.count}} mất ý nghĩa, và kết quả là mất dòng hoặc ghi trùng.
+
+**Khi checkpoint và dữ liệu không cùng transaction.** Nếu writer ghi sang Kafka, file Parquet trên HDFS/S3 hay một database khác với database của JobRepository thì có một khe hở: chunk đã ghi xong nhưng job chết trước khi metadata được commit, nên lần chạy lại sẽ ghi lại chunk đó. Tài liệu Spring Batch nêu rõ rủi ro này, hướng giảm thiểu là xử lý idempotent (hoặc JTA). Trong thực tế: upsert theo khoá nghiệp vụ ({{MERGE}} trên Oracle, {{INSERT ... ON CONFLICT}} trên PostgreSQL), message Kafka có key {{order_line_id}} để consumer loại trùng, file đặt tên theo partition và số chunk để ghi đè được.
+
+~~~java
+@Bean   // Spring Boot 3.x + Spring Batch 5.x
+Step importOrderLines(JobRepository jobRepository, PlatformTransactionManager tx,
+                      JdbcPagingItemReader<LegacyOrderLine> orderLineReader,
+                      JdbcBatchItemWriter<OrderLine> orderLineWriter,
+                      OrderLineProcessor processor, SkipAuditListener skipAudit) {
+    return new StepBuilder("importOrderLines", jobRepository)
+        .<LegacyOrderLine, OrderLine>chunk(1000, tx)             // 1000 dòng mỗi transaction
+        .reader(orderLineReader)                                 // sort key order_line_id, lưu khoá cuối
+        .processor(processor)                                    // trả null = lọc dòng đã huỷ
+        .writer(orderLineWriter)                                 // upsert ON CONFLICT: ghi lại vẫn an toàn
+        .faultTolerant()
+        .skip(InvalidOrderLineException.class).skipLimit(100)    // lỗi dữ liệu: bỏ qua, có trần
+        .retry(TransientDataAccessException.class).retryLimit(3) // Batch 5: rollback rồi chạy lại chunk
+        .listener(skipAudit)                                     // ghi dòng bị skip vào bảng migration_errors
+        .build();
+}
+~~~
+
+**Spring Boot 4.x (Spring Batch 6.x) khác ở ba điểm:**
+- Builder viết {{chunk(1000).transactionManager(tx)}}; dạng {{chunk(int, PlatformTransactionManager)}} đã deprecated (vẫn giữ hành vi cũ).
+- {{@EnableBatchProcessing}} và {{DefaultBatchConfiguration}} mặc định dùng {{ResourcelessJobRepository}}: không lưu metadata nên **không restart được**. {{spring-boot-starter-batch}} của Boot 4 chạy ở chế độ in-memory; muốn lưu metadata vào database phải đổi sang {{spring-boot-starter-batch-jdbc}} (tự cấu hình thì dùng {{@EnableJdbcJobRepository}}). Nâng Boot 3 lên 4 mà quên bước này thì job vẫn chạy xanh, chỉ tới lần lỗi đầu tiên mới thấy restart chạy lại từ đầu.
+- Retry dựa trên retry của Spring Framework 7 và chạy **tại chỗ, trong cùng transaction của chunk**, không rollback rồi phát lại chunk như Batch 5. Lỗi làm hỏng transaction (deadlock trên PostgreSQL, {{flush()}} của JPA thất bại) thì retry tại chỗ không cứu được; tài liệu khuyên khai báo chúng là skippable để step rollback và thử lại từng item trong transaction riêng.
+
+### Skip, retry hay fail ngay?
+| Loại lỗi | Ví dụ ở KhoXanh | Cách xử lý | Vì sao |
+|---|---|---|---|
+| Lỗi dữ liệu của một dòng | quantity âm, SKU không có trong master, dòng file hỏng | **skip** có {{skipLimit}}, ghi bảng lỗi | thử lại vẫn lỗi y hệt; một dòng bẩn không nên chặn 12 triệu dòng |
+| Lỗi tạm thời | timeout khi gọi API giá của supplier, mạng chập chờn | **retry** có giới hạn và backoff | lần sau có thể thành công |
+| Lỗi hệ thống, cấu hình | bảng đích chưa tạo, sai mật khẩu, mất kết nối Oracle kéo dài | **fail ngay** | skip sẽ bỏ qua cả triệu dòng; phải sửa rồi restart |
+
+Những điểm hay bị hỏi tiếp:
+- {{skipLimit}} tính chung cho read, process và write. Đạt hạn mức rồi thì lần skip kế tiếp (lần thứ skipLimit + 1) làm step FAILED với {{SkipLimitExceededException}}.
+- Skip khi **ghi** đắt hơn: writer nhận cả chunk nên framework không biết dòng nào lỗi; nó rollback rồi **scan**, ghi lại từng item trong transaction riêng. Chunk 1000 dòng có một dòng lỗi trở thành 1000 transaction nhỏ.
+- {{SkipListener}} được đảm bảo gọi một lần cho mỗi item bị skip. Ở Batch 5 nó chạy ngay trước commit, nên chunk bị rollback không sinh bản ghi lỗi; bài tập 2 mô phỏng đúng mô hình này. Từ Batch 6, {{onSkipInRead}}/{{onSkipInProcess}} chạy ngay trong transaction của chunk, nên tài liệu khuyên ghi bảng lỗi bằng {{REQUIRES_NEW}}.
+- Processor có thể bị gọi lại cho cùng item (retry, scan), nên processor **không được có side effect** như gửi Kafka hay gọi API ghi dữ liệu.
+- Dữ liệu tiền thường không được skip. Ở đây chỉ skip dòng chuyển đổi và luôn có báo cáo đối soát.
+
+### So sánh ba cách commit
+| Tiêu chí | Commit từng dòng | Một transaction lớn | Chunk N = 1000 |
+|---|---|---|---|
+| Số commit cho 12 triệu dòng | 12 triệu | 1 | 12.000 |
+| Chi phí commit | chờ ghi log cho mỗi dòng, chậm nhất | thấp | chia đều cho 1000 dòng |
+| Lỗi ở dòng 11,9 triệu | mất 1 dòng, nhưng phải tự viết cơ chế nhớ tiến độ | rollback tất cả, mất hàng giờ | rollback tối đa 1000 dòng |
+| Khoá và undo/WAL | ngắn | giữ suốt job: undo Oracle phình, PostgreSQL không vacuum được | ngắn, có giới hạn |
+| Restart | tự viết | chạy lại từ đầu | có sẵn qua ExecutionContext |
+
+Chọn N bằng cách đo: N quá nhỏ (10–50) thì chi phí commit chiếm phần lớn thời gian; N quá lớn (50.000) thì một lần rollback mất nhiều việc, chunk chiếm nhiều heap và giữ khoá lâu. Dùng JPA/Hibernate thì đặt N là bội số của {{hibernate.jdbc.batch_size}}.
+
+### Ví dụ đời thực
+Job chuyển 12 triệu dòng {{stock_movements}} của KhoXanh từ Oracle 19c sang PostgreSQL. Script cũ commit từng dòng chạy 5 giờ 40 phút, vượt cửa sổ 4 giờ; một đêm mất kết nối ở 70% và phải chạy lại từ đầu. Bản Spring Batch dùng {{JdbcPagingItemReader}} theo {{movement_id}}, chunk 1000, writer upsert theo {{movement_id}}, skip {{InvalidQuantityException}} với {{skipLimit}} 500 và ghi bảng {{migration_errors}}. Kết quả: 52 phút. Một lần Oracle bị khởi động lại khi đang chạy chunk thứ 8.412; restart tiếp tục từ dòng 8.411.001, đối soát số dòng và tổng quantity theo ngày khớp 100%, 37 dòng bị skip được nghiệp vụ sửa tay rồi nạp bù. (Số liệu minh hoạ, cần đo lại trên hệ thống của bạn.)
+
+### Liên hệ phỏng vấn
+- **"Migrate 80 triệu dòng order_lines từ Oracle, job chết ở 60%. Bạn chạy lại thế nào để không mất, không trùng?"** JobRepository lưu trong database (Boot 4 thì dùng starter batch-jdbc), chạy lại cùng JobParameters định danh, reader đọc theo khoá duy nhất có {{ORDER BY}}, writer idempotent; cuối cùng đối soát số dòng và checksum theo ngày.
+- **"Chọn commit-interval bao nhiêu?"** Đo chứ không đoán: bắt đầu 500–1000, tăng dần tới khi thông lượng không tăng nữa; cân nhắc kích thước bản ghi, heap, thời gian giữ khoá và lượng việc mất khi rollback.
+- **"Skip khác retry thế nào?"** Skip cho lỗi dữ liệu có tính tất định, có trần và có bảng lỗi; retry cho lỗi tạm thời; lỗi hệ thống thì fail. Nhắc thêm việc Batch 6 retry tại chỗ trong cùng transaction là điểm cộng.
+- **"Đã có Python/Polars + Hadoop rồi, sao còn Spring Batch?"** Polars/Spark mạnh ở biến đổi dữ liệu dạng cột khối lớn sang Parquet. Spring Batch hợp với phần nằm trong hệ Java: nạp vào database của service Spring Boot, gọi API nội bộ, phát sự kiện Kafka sau khi ghi. Nguyên lý chunk, checkpoint và ghi idempotent giống nhau ở cả hai phía (job Polars ghi đè theo partition ngày cũng là một cách idempotent).
+
+> Senior tip: Trước khi chạy migration thật, hãy cố ý giết job giữa chừng (kill pod, ngắt mạng tới Oracle) trên staging rồi restart, sau đó đối soát count và checksum. Restart chưa từng được thử là restart không hoạt động. Thêm metric commitCount, skipCount, thời gian mỗi chunk và cảnh báo khi skipCount tăng bất thường: một mapping sai có thể biến 30% dữ liệu thành "dòng bẩn" mà job vẫn báo COMPLETED nếu skipLimit đặt quá rộng.`,
+    exercises: [
+      {
+        title: 'ChunkRunner: commit theo chunk, lưu checkpoint và restart không ghi trùng',
+        prompt: `KhoXanh cần chuyển {{order_lines}} từ Oracle sang hệ thống mới. Hãy hoàn thiện class {{ChunkRunner}} (generic: kiểu mục nhập và kiểu mục xuất), mô phỏng một step chunk-oriented của Spring Batch, với {{jobRepository}} là một {{Map}} giả lập bảng {{BATCH_STEP_EXECUTION_CONTEXT}}.
+
+Yêu cầu của {{run(reader, processor, writer)}}:
+1. **Restart:** đọc checkpoint ở khoá {{checkpointKey()}} (chưa có thì là 0) và gọi {{reader.next()}} đúng số lần đó để bỏ qua các item đã commit. **Không** gọi processor cho các item này. Lần chạy lại có thể dùng một object {{ChunkRunner}} mới (process mới sau crash), nên tiến độ chỉ được nằm trong {{jobRepository}}.
+2. **Chunk:** đọc tối đa {{commitInterval}} item, gọi {{processor}} cho từng item; trả {{null}} nghĩa là **lọc bỏ**. Gọi {{writer}} **một lần cho cả chunk** bằng một {{List}} **mới** (writer được phép giữ tham chiếu). Chunk bị lọc hết thì không gọi writer nhưng vẫn commit.
+3. **Commit:** writer chạy xong không lỗi thì cộng số item **đã đọc** của chunk (không phải số item đã ghi) vào checkpoint và {{put}} giá trị {{Integer}} vào {{jobRepository}}.
+4. **Rollback:** bất kỳ {{RuntimeException}} nào khi process hoặc write thì không cập nhật checkpoint, dừng ngay và trả {{StepResult}} trạng thái {{FAILED}}.
+5. {{readCount}}, {{writeCount}}, {{filterCount}}, {{commitCount}} chỉ tính các chunk đã commit **trong lần chạy này** (chunk rollback không được cộng, giống {{StepExecution}}).
+6. Constructor ném {{IllegalArgumentException}} khi {{commitInterval < 1}}.
+
+> Spring Batch thật lưu checkpoint theo tên reader (ví dụ {{orderLineReader.read.count}}) trong ExecutionContext của từng StepExecution; bài này gộp mọi step vào một map nên dùng tên step làm tiền tố.`,
+        starter: `enum BatchStatus { COMPLETED, FAILED }
+
+record StepResult(BatchStatus status, int readCount, int writeCount, int filterCount, int commitCount) { }
+
+class ChunkRunner<I, O> {
+    private final String stepName;
+    private final int commitInterval;
+    private final Map<String, Object> jobRepository;   // giả lập BATCH_STEP_EXECUTION_CONTEXT
+
+    ChunkRunner(String stepName, int commitInterval, Map<String, Object> jobRepository) {
+        // TODO: commitInterval < 1 thì ném IllegalArgumentException
+        this.stepName = stepName;
+        this.commitInterval = commitInterval;
+        this.jobRepository = jobRepository;
+    }
+
+    String checkpointKey() {
+        return stepName + ".read.count";
+    }
+
+    StepResult run(Iterator<I> reader, Function<I, O> processor, Consumer<List<O>> writer) {
+        // TODO 1: đọc checkpoint, bỏ qua các item đã commit (không process lại)
+        // TODO 2: lặp: đọc tối đa commitInterval item, process (null = lọc), write cả chunk bằng list mới
+        // TODO 3: ghi thành công thì lưu checkpoint mới; RuntimeException thì rollback, trả FAILED
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+
+    interface Body { void run() throws Exception; }
+
+    static void check(String name, Body body) {
+        total++;
+        try { body.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object expected, Object actual, String what) {
+        if (!Objects.equals(expected, actual))
+            throw new AssertionError(what + " - mong đợi " + expected + ", nhận " + actual);
+    }
+
+    static int cp(Map<String, Object> repo, String key) {
+        Object v = repo.get(key);
+        return v == null ? 0 : ((Number) v).intValue();
+    }
+
+    static List<Integer> range(int from, int to) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = from; i <= to; i++) out.add(i);
+        return out;
+    }
+
+    /** Bảng đích giả lập: giữ NGUYÊN list writer nhận được; lần gọi thứ failOnCall ném lỗi (0 = không lỗi). */
+    static final class FakeTable<T> implements Consumer<List<T>> {
+        final List<List<T>> chunks = new ArrayList<>();
+        final int failOnCall;
+        int calls = 0;
+        FakeTable(int failOnCall) { this.failOnCall = failOnCall; }
+        public void accept(List<T> items) {
+            calls++;
+            if (calls == failOnCall) throw new IllegalStateException("ORA-00060: deadlock detected while waiting for resource");
+            chunks.add(items);
+        }
+        List<T> rows() {
+            List<T> all = new ArrayList<>();
+            for (List<T> c : chunks) all.addAll(c);
+            return all;
+        }
+    }
+
+    public static void main(String[] args) {
+        check("chunk cuối lẻ (7 dòng, commitInterval 3)", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            FakeTable<String> table = new FakeTable<>(0);
+            StepResult r = new ChunkRunner<Integer, String>("importOrderLines", 3, repo)
+                .run(range(1, 7).iterator(), i -> "OL-" + i, table);
+            eq(BatchStatus.COMPLETED, r.status(), "status");
+            eq(List.of(List.of("OL-1", "OL-2", "OL-3"), List.of("OL-4", "OL-5", "OL-6"), List.of("OL-7")), table.chunks, "các chunk writer nhận");
+            eq(3, r.commitCount(), "commitCount");
+            eq(7, r.readCount(), "readCount");
+            eq(7, r.writeCount(), "writeCount");
+            eq(7, cp(repo, "importOrderLines.read.count"), "checkpoint");
+        });
+
+        check("processor trả null thì lọc, checkpoint đếm item đã đọc", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            FakeTable<Integer> table = new FakeTable<>(0);
+            List<Integer> qty = List.of(0, 0, 0, 4, 0, 6, 7);   // dòng tồn kho số lượng 0 bị lọc
+            StepResult r = new ChunkRunner<Integer, Integer>("syncInventory", 3, repo)
+                .run(qty.iterator(), q -> q == 0 ? null : q, table);
+            eq(BatchStatus.COMPLETED, r.status(), "status");
+            eq(List.of(List.of(4, 6), List.of(7)), table.chunks, "chunk lọc hết thì không gọi writer");
+            eq(4, r.filterCount(), "filterCount");
+            eq(3, r.writeCount(), "writeCount");
+            eq(3, r.commitCount(), "commitCount");
+            eq(7, cp(repo, "syncInventory.read.count"), "checkpoint phải đếm item đã đọc");
+        });
+
+        check("writer lỗi ở chunk 2 rồi restart, không mất không trùng", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            List<Integer> source = range(1, 8);
+            FakeTable<String> table = new FakeTable<>(2);        // lần ghi thứ 2 (dòng 4-6) gặp deadlock
+            StepResult r1 = new ChunkRunner<Integer, String>("importOrderLines", 3, repo)
+                .run(source.iterator(), i -> "OL-" + i, table);
+            eq(BatchStatus.FAILED, r1.status(), "lần 1 status");
+            eq(3, cp(repo, "importOrderLines.read.count"), "checkpoint sau lần 1");
+            eq(1, r1.commitCount(), "lần 1 commitCount");
+            eq(3, r1.readCount(), "lần 1 readCount (chunk rollback không được cộng)");
+            List<Integer> processed = new ArrayList<>();
+            StepResult r2 = new ChunkRunner<Integer, String>("importOrderLines", 3, repo)   // object mới, reader mở lại
+                .run(source.iterator(), i -> { processed.add(i); return "OL-" + i; }, table);
+            eq(BatchStatus.COMPLETED, r2.status(), "lần 2 status");
+            eq(range(4, 8), processed, "lần 2 chỉ process item chưa commit");
+            eq(List.of("OL-1", "OL-2", "OL-3", "OL-4", "OL-5", "OL-6", "OL-7", "OL-8"), table.rows(), "dữ liệu đích");
+            eq(5, r2.readCount(), "lần 2 readCount");
+            eq(2, r2.commitCount(), "lần 2 commitCount");
+            eq(8, cp(repo, "importOrderLines.read.count"), "checkpoint cuối");
+        });
+
+        check("processor lỗi cũng rollback cả chunk", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            FakeTable<Integer> table = new FakeTable<>(0);
+            StepResult r = new ChunkRunner<Integer, Integer>("importPurchaseOrders", 2, repo).run(range(1, 5).iterator(), i -> {
+                if (i == 3) throw new IllegalArgumentException("purchase_order 3: supplier_id không tồn tại");
+                return i;
+            }, table);
+            eq(BatchStatus.FAILED, r.status(), "status");
+            eq(List.of(List.of(1, 2)), table.chunks, "chỉ chunk 1 được ghi");
+            eq(2, cp(repo, "importPurchaseOrders.read.count"), "checkpoint");
+        });
+
+        check("commitInterval 1 thì mỗi item là một transaction", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            List<String> suppliers = List.of("SUP-01", "SUP-02", "SUP-03");
+            FakeTable<String> table = new FakeTable<>(2);
+            StepResult r1 = new ChunkRunner<String, String>("syncSuppliers", 1, repo).run(suppliers.iterator(), s -> s, table);
+            eq(BatchStatus.FAILED, r1.status(), "lần 1 status");
+            eq(1, cp(repo, "syncSuppliers.read.count"), "checkpoint sau lần 1");
+            StepResult r2 = new ChunkRunner<String, String>("syncSuppliers", 1, repo).run(suppliers.iterator(), s -> s, table);
+            eq(BatchStatus.COMPLETED, r2.status(), "lần 2 status");
+            eq(List.of(List.of("SUP-01"), List.of("SUP-02"), List.of("SUP-03")), table.chunks, "mỗi chunk một item");
+            eq(2, r2.commitCount(), "lần 2 commitCount");
+        });
+
+        check("chạy lại step đã xong thì không ghi thêm", () -> {
+            Map<String, Object> repo = new HashMap<>();
+            FakeTable<Integer> table = new FakeTable<>(0);
+            new ChunkRunner<Integer, Integer>("importOrders", 2, repo).run(range(1, 5).iterator(), i -> i, table);
+            int callsBefore = table.calls;
+            StepResult again = new ChunkRunner<Integer, Integer>("importOrders", 2, repo).run(range(1, 5).iterator(), i -> i, table);
+            eq(BatchStatus.COMPLETED, again.status(), "status");
+            eq(callsBefore, table.calls, "số lần gọi writer");
+            eq(0, again.readCount(), "readCount");
+            eq(5, cp(repo, "importOrders.read.count"), "checkpoint");
+        });
+
+        check("commitInterval nhỏ hơn 1 bị từ chối", () -> {
+            try {
+                new ChunkRunner<Integer, Integer>("importOrders", 0, new HashMap<>());
+            } catch (IllegalArgumentException expected) {
+                return;
+            }
+            throw new AssertionError("commitInterval 0 phải ném IllegalArgumentException");
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `enum BatchStatus { COMPLETED, FAILED }
+
+record StepResult(BatchStatus status, int readCount, int writeCount, int filterCount, int commitCount) { }
+
+class ChunkRunner<I, O> {
+    private final String stepName;
+    private final int commitInterval;
+    private final Map<String, Object> jobRepository;   // giả lập BATCH_STEP_EXECUTION_CONTEXT
+
+    ChunkRunner(String stepName, int commitInterval, Map<String, Object> jobRepository) {
+        if (commitInterval < 1) throw new IllegalArgumentException("commitInterval phải >= 1");
+        this.stepName = stepName;
+        this.commitInterval = commitInterval;
+        this.jobRepository = jobRepository;
+    }
+
+    String checkpointKey() {
+        return stepName + ".read.count";
+    }
+
+    StepResult run(Iterator<I> reader, Function<I, O> processor, Consumer<List<O>> writer) {
+        Object saved = jobRepository.get(checkpointKey());
+        int committed = saved == null ? 0 : (Integer) saved;    // 0 nếu chưa chạy lần nào
+        for (int i = 0; i < committed && reader.hasNext(); i++) {
+            reader.next();                                       // restart: bỏ qua, KHÔNG process lại
+        }
+        int read = 0, written = 0, filtered = 0, commits = 0;
+        while (reader.hasNext()) {
+            List<I> inputs = new ArrayList<>();
+            while (inputs.size() < commitInterval && reader.hasNext()) inputs.add(reader.next());
+            List<O> outputs = new ArrayList<>();                 // list MỚI cho mỗi chunk
+            try {
+                for (I item : inputs) {
+                    O out = processor.apply(item);
+                    if (out != null) outputs.add(out);           // null = lọc bỏ
+                }
+                if (!outputs.isEmpty()) writer.accept(outputs);
+            } catch (RuntimeException e) {
+                // rollback: checkpoint và bộ đếm giữ nguyên như sau chunk trước
+                return new StepResult(BatchStatus.FAILED, read, written, filtered, commits);
+            }
+            committed += inputs.size();                          // đếm item ĐÃ ĐỌC, không phải đã ghi
+            jobRepository.put(checkpointKey(), committed);       // "commit": dữ liệu + checkpoint
+            read += inputs.size();
+            written += outputs.size();
+            filtered += inputs.size() - outputs.size();
+            commits++;
+        }
+        return new StepResult(BatchStatus.COMPLETED, read, written, filtered, commits);
+    }
+}`,
+        hints: [
+          'Đầu {{run}}: đọc checkpoint từ {{jobRepository}} (chưa có thì là 0) rồi gọi {{reader.next()}} đúng số lần đó, không gọi processor cho các item bị bỏ qua.',
+          'Mỗi vòng tạo {{List}} input và {{List}} output mới. Bọc phần process + write trong try/catch {{RuntimeException}}: lỗi thì trả FAILED ngay, không đụng tới checkpoint.',
+          'Chỉ sau khi writer chạy xong mới cộng {{inputs.size()}} (không phải {{outputs.size()}}) vào checkpoint, {{put}} vào map rồi mới tăng các bộ đếm.'
+        ],
+        explain: `**Ý chính:** checkpoint là số item **đã đọc** thuộc các chunk **đã commit**, và chỉ được ghi sau khi writer chạy xong. Thứ tự "ghi dữ liệu rồi lưu checkpoint, trong cùng một transaction" là thứ làm restart vừa không mất vừa không trùng.
+
+Lỗi hay gặp:
+- **Lưu checkpoint trước khi gọi writer**: writer lỗi thì checkpoint đã vượt qua chunk chưa được ghi, restart **mất** chunk đó.
+- **Đếm checkpoint theo số item đã ghi**: chunk có item bị lọc thì checkpoint nhỏ hơn vị trí thật, restart đọc lại các item đã xử lý và **ghi trùng**.
+- **Dùng lại một ArrayList rồi gọi clear() cho chunk sau**: writer giữ tham chiếu (writer bất đồng bộ, hoặc gom kết quả như test) sẽ thấy dữ liệu bị đổi.
+- **Giữ tiến độ trong field của ChunkRunner**: process mới sau crash không thấy gì; tiến độ phải nằm ở JobRepository.
+- **Cộng bộ đếm ngay khi đọc**: chunk rollback vẫn bị tính, readCount lệch với dữ liệu thật.
+
+Liên hệ Spring Batch thật: bước "bỏ qua item đã commit" do reader làm trong {{open(ExecutionContext)}}. {{FlatFileItemReader}} đọc bỏ {{read.count}} dòng giống bản mô phỏng; {{JdbcPagingItemReader}} không cần đọc bỏ vì query trang kế tiếp bắt đầu ngay sau khoá cuối đã lưu, nên restart ở dòng 60 triệu vẫn nhanh. Bản mô phỏng coi "dữ liệu + checkpoint" là một bước nguyên tử; ngoài đời điều đó chỉ đúng khi bảng đích và JobRepository cùng database, cùng transaction manager, còn không thì writer phải idempotent.`
+      },
+      {
+        title: 'SkipPolicy: bỏ qua dòng bẩn có giới hạn, dừng ngay với lỗi hệ thống',
+        prompt: `File xuất {{stock_movements}} từ Oracle có vài dòng bẩn (quantity âm). Hãy hoàn thiện hai class.
+
+**Phần 1.** {{LimitCheckingSkipPolicy.shouldSkip(t, skipCount)}}, giống {{LimitCheckingItemSkipPolicy}} của Spring Batch:
+- {{t}} là instance của một class trong {{skippable}} (**tính cả lớp con**) và {{skipCount < skipLimit}} thì trả {{true}};
+- thuộc loại skip được nhưng {{skipCount >= skipLimit}} thì ném {{SkipLimitExceededException}} (lần skip thứ skipLimit + 1 làm step fail);
+- không thuộc loại skip được thì trả {{false}}.
+
+**Phần 2.** {{FaultTolerantStep.run(reader, processor, writer)}}: chia chunk như bài 1 (không cần checkpoint), writer chỉ được gọi khi chunk có ít nhất một output. Khi processor ném {{RuntimeException}}:
+- hỏi policy với **tổng số skip tới lúc đó, gồm cả skip trong chunk hiện tại**;
+- policy trả {{true}}: bỏ item đó, xử lý tiếp item sau;
+- policy trả {{false}} hoặc ném exception: **dừng ngay** (không process các item còn lại), rollback chunk hiện tại và trả {{FAILED}}, với {{failure}} là {{getSimpleName()}} của exception làm dừng step.
+
+Giống bộ đếm {{StepExecution}} và {{SkipListener}} của Spring Batch 5, skip chỉ được ghi nhận khi chunk **commit**: chunk bị rollback thì các skip của nó không có trong {{skipCount}} và {{skipped}}. Writer ném lỗi thì step {{FAILED}} (bài này không skip ở bước write). Khi {{COMPLETED}}, {{failure}} là {{null}}.`,
+        starter: `enum BatchStatus { COMPLETED, FAILED }
+
+/** Lỗi dữ liệu của một dòng: loại được phép skip. */
+class DataException extends RuntimeException {
+    DataException(String message) { super(message); }
+}
+
+class InvalidQuantityException extends DataException {
+    InvalidQuantityException(String message) { super(message); }
+}
+
+class SkipLimitExceededException extends RuntimeException {
+    SkipLimitExceededException(int skipLimit, Throwable cause) {
+        super("Skip limit " + skipLimit + " exceeded", cause);
+    }
+}
+
+record StepReport<I>(BatchStatus status, int writeCount, int skipCount, List<I> skipped, String failure) { }
+
+class LimitCheckingSkipPolicy {
+    private final Set<Class<? extends Throwable>> skippable;
+    private final int skipLimit;
+
+    LimitCheckingSkipPolicy(Set<Class<? extends Throwable>> skippable, int skipLimit) {
+        this.skippable = Set.copyOf(skippable);
+        this.skipLimit = skipLimit;
+    }
+
+    /** true: bỏ qua item; false: không phải lỗi skip được; ném SkipLimitExceededException khi đã đủ skipLimit. */
+    boolean shouldSkip(Throwable t, int skipCount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class FaultTolerantStep<I, O> {
+    private final int commitInterval;
+    private final LimitCheckingSkipPolicy policy;
+
+    FaultTolerantStep(int commitInterval, LimitCheckingSkipPolicy policy) {
+        this.commitInterval = commitInterval;
+        this.policy = policy;
+    }
+
+    StepReport<I> run(Iterator<I> reader, Function<I, O> processor, Consumer<List<O>> writer) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+
+    interface Body { void run() throws Exception; }
+
+    static void check(String name, Body body) {
+        total++;
+        try { body.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object expected, Object actual, String what) {
+        if (!Objects.equals(expected, actual))
+            throw new AssertionError(what + " - mong đợi " + expected + ", nhận " + actual);
+    }
+
+    record Line(int no, int qty) { }
+
+    static List<Line> lines(int... qty) {
+        List<Line> out = new ArrayList<>();
+        for (int i = 0; i < qty.length; i++) out.add(new Line(i + 1, qty[i]));
+        return out;
+    }
+
+    static List<Integer> nos(List<Line> ls) {
+        List<Integer> out = new ArrayList<>();
+        for (Line l : ls) out.add(l.no());
+        return out;
+    }
+
+    /** Processor: quantity âm là lỗi dữ liệu (skip được). */
+    static String toMovement(Line l) {
+        if (l.qty() < 0) throw new InvalidQuantityException("dòng " + l.no() + " có quantity " + l.qty());
+        return "MV-" + l.no();
+    }
+
+    static final class Table implements Consumer<List<String>> {
+        final List<List<String>> chunks = new ArrayList<>();
+        public void accept(List<String> items) { chunks.add(new ArrayList<>(items)); }
+        List<String> rows() {
+            List<String> all = new ArrayList<>();
+            for (List<String> c : chunks) all.addAll(c);
+            return all;
+        }
+    }
+
+    static LimitCheckingSkipPolicy policy(int limit) {
+        return new LimitCheckingSkipPolicy(Set.of(DataException.class), limit);
+    }
+
+    public static void main(String[] args) {
+        check("policy khớp cả lớp con, chạm hạn mức thì ném", () -> {
+            LimitCheckingSkipPolicy p = policy(2);
+            eq(true, p.shouldSkip(new InvalidQuantityException("quantity -1"), 0), "lớp con của DataException");
+            eq(true, p.shouldSkip(new DataException("SKU rỗng"), 1), "skipCount 1 < skipLimit 2");
+            eq(false, p.shouldSkip(new IllegalStateException("ORA-03113"), 0), "lỗi hệ thống không skip");
+            try {
+                p.shouldSkip(new InvalidQuantityException("quantity -9"), 2);
+            } catch (SkipLimitExceededException expected) {
+                return;
+            }
+            throw new AssertionError("skipCount bằng skipLimit phải ném SkipLimitExceededException");
+        });
+
+        check("skip dòng quantity âm, job vẫn COMPLETED", () -> {
+            Table t = new Table();
+            StepReport<Line> r = new FaultTolerantStep<Line, String>(3, policy(3))
+                .run(lines(5, -1, 7, 4, -2, 6, 8).iterator(), Main::toMovement, t);
+            eq(BatchStatus.COMPLETED, r.status(), "status");
+            eq(List.of(List.of("MV-1", "MV-3"), List.of("MV-4", "MV-6"), List.of("MV-7")), t.chunks, "các chunk được ghi");
+            eq(5, r.writeCount(), "writeCount");
+            eq(2, r.skipCount(), "skipCount");
+            eq(List.of(2, 5), nos(r.skipped()), "dòng bị skip");
+            eq(null, r.failure(), "failure");
+        });
+
+        check("vượt skipLimit thì FAILED và dừng ngay", () -> {
+            Table t = new Table();
+            List<Integer> seen = new ArrayList<>();
+            StepReport<Line> r = new FaultTolerantStep<Line, String>(3, policy(2))
+                .run(lines(5, -1, 7, 4, -2, 6, -3, 8, 9).iterator(), l -> { seen.add(l.no()); return toMovement(l); }, t);
+            eq(BatchStatus.FAILED, r.status(), "status");
+            eq("SkipLimitExceededException", r.failure(), "failure");
+            eq(List.of("MV-1", "MV-3", "MV-4", "MV-6"), t.rows(), "chỉ 2 chunk đầu được ghi");
+            eq(2, r.skipCount(), "skipCount");
+            eq(List.of(1, 2, 3, 4, 5, 6, 7), seen, "không process dòng 8, 9");
+        });
+
+        check("lỗi hệ thống dừng ngay dù còn hạn mức skip", () -> {
+            Table t = new Table();
+            List<Integer> seen = new ArrayList<>();
+            Function<Line, String> proc = l -> {
+                seen.add(l.no());
+                if (l.no() == 3) throw new IllegalStateException("ORA-03113: end-of-file on communication channel");
+                return toMovement(l);
+            };
+            StepReport<Line> r = new FaultTolerantStep<Line, String>(2, policy(10)).run(lines(5, -1, 7, 4).iterator(), proc, t);
+            eq(BatchStatus.FAILED, r.status(), "status");
+            eq("IllegalStateException", r.failure(), "failure");
+            eq(List.of(List.of("MV-1")), t.chunks, "chunk 1 đã commit");
+            eq(1, r.skipCount(), "skip của chunk đã commit");
+            eq(List.of(1, 2, 3), seen, "dòng 4 không được process");
+        });
+
+        check("skip trong chunk bị rollback không được ghi nhận", () -> {
+            Table t = new Table();
+            Function<Line, String> proc = l -> {
+                if (l.no() == 3) throw new IllegalStateException("ORA-03113: end-of-file on communication channel");
+                return toMovement(l);
+            };
+            StepReport<Line> r = new FaultTolerantStep<Line, String>(3, policy(10)).run(lines(5, -1, 7).iterator(), proc, t);
+            eq(BatchStatus.FAILED, r.status(), "status");
+            eq(0, t.chunks.size(), "số lần gọi writer");
+            eq(0, r.skipCount(), "skipCount");
+            eq(List.of(), r.skipped(), "skipped");
+        });
+
+        check("hạn mức tính cả skip trong chunk đang chạy", () -> {
+            Table t = new Table();
+            StepReport<Line> r = new FaultTolerantStep<Line, String>(5, policy(1))
+                .run(lines(-1, -2, 3, 4, 5).iterator(), Main::toMovement, t);
+            eq(BatchStatus.FAILED, r.status(), "status");
+            eq("SkipLimitExceededException", r.failure(), "failure");
+            eq(0, t.chunks.size(), "chunk vượt hạn mức bị rollback");
+            eq(0, r.skipCount(), "skipCount");
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `enum BatchStatus { COMPLETED, FAILED }
+
+/** Lỗi dữ liệu của một dòng: loại được phép skip. */
+class DataException extends RuntimeException {
+    DataException(String message) { super(message); }
+}
+
+class InvalidQuantityException extends DataException {
+    InvalidQuantityException(String message) { super(message); }
+}
+
+class SkipLimitExceededException extends RuntimeException {
+    SkipLimitExceededException(int skipLimit, Throwable cause) {
+        super("Skip limit " + skipLimit + " exceeded", cause);
+    }
+}
+
+record StepReport<I>(BatchStatus status, int writeCount, int skipCount, List<I> skipped, String failure) { }
+
+class LimitCheckingSkipPolicy {
+    private final Set<Class<? extends Throwable>> skippable;
+    private final int skipLimit;
+
+    LimitCheckingSkipPolicy(Set<Class<? extends Throwable>> skippable, int skipLimit) {
+        this.skippable = Set.copyOf(skippable);
+        this.skipLimit = skipLimit;
+    }
+
+    boolean shouldSkip(Throwable t, int skipCount) {
+        boolean dataError = false;
+        for (Class<? extends Throwable> c : skippable) {
+            if (c.isInstance(t)) { dataError = true; break; }   // isInstance: khớp cả lớp con
+        }
+        if (!dataError) return false;                         // lỗi hệ thống không tiêu hạn mức skip
+        if (skipCount < skipLimit) return true;
+        throw new SkipLimitExceededException(skipLimit, t);   // lần skip thứ skipLimit + 1
+    }
+}
+
+class FaultTolerantStep<I, O> {
+    private final int commitInterval;
+    private final LimitCheckingSkipPolicy policy;
+
+    FaultTolerantStep(int commitInterval, LimitCheckingSkipPolicy policy) {
+        this.commitInterval = commitInterval;
+        this.policy = policy;
+    }
+
+    StepReport<I> run(Iterator<I> reader, Function<I, O> processor, Consumer<List<O>> writer) {
+        int written = 0;
+        List<I> skipped = new ArrayList<>();                  // skip của các chunk ĐÃ commit
+        while (reader.hasNext()) {
+            List<O> outputs = new ArrayList<>();
+            List<I> chunkSkipped = new ArrayList<>();
+            try {
+                for (int n = 0; n < commitInterval && reader.hasNext(); n++) {
+                    I item = reader.next();
+                    try {
+                        O out = processor.apply(item);
+                        if (out != null) outputs.add(out);
+                    } catch (RuntimeException e) {
+                        // hạn mức tính cả skip của chunk đang chạy
+                        if (!policy.shouldSkip(e, skipped.size() + chunkSkipped.size())) throw e;
+                        chunkSkipped.add(item);
+                    }
+                }
+                if (!outputs.isEmpty()) writer.accept(outputs);
+            } catch (RuntimeException e) {
+                // rollback: output và skip của chunk này bị bỏ, step dừng ngay
+                return new StepReport<>(BatchStatus.FAILED, written, skipped.size(), List.copyOf(skipped), e.getClass().getSimpleName());
+            }
+            written += outputs.size();
+            skipped.addAll(chunkSkipped);                     // chỉ ghi nhận skip khi chunk commit
+        }
+        return new StepReport<>(BatchStatus.COMPLETED, written, skipped.size(), List.copyOf(skipped), null);
+    }
+}`,
+        hints: [
+          '{{shouldSkip}}: duyệt {{skippable}} và dùng {{c.isInstance(t)}}; không khớp class nào thì trả {{false}}; khớp mà {{skipCount >= skipLimit}} thì ném {{SkipLimitExceededException}}.',
+          'Trong {{run}}, bắt lỗi của processor cho **từng item** và hỏi policy với {{skipped.size() + chunkSkipped.size()}}; policy trả {{false}} thì ném lại chính exception đó.',
+          'Bọc cả chunk trong một try/catch bên ngoài: exception nào thoát ra cũng là rollback, trả FAILED với {{e.getClass().getSimpleName()}}. Chỉ {{addAll}} skip của chunk vào kết quả sau khi writer chạy xong.'
+        ],
+        explain: `**Ý chính:** policy chỉ trả lời "item này có được bỏ qua không"; step mới là nơi quyết định dừng hay đi tiếp và khi nào ghi nhận skip.
+
+- {{shouldSkip}} dùng {{Class.isInstance}} để khớp cả lớp con, giống cách Spring Batch phân loại exception theo cây kế thừa: khai báo {{DataException}} là skip được {{InvalidQuantityException}}. Thứ tự kiểm tra quan trọng: không thuộc loại skip được thì trả {{false}} ngay, nên lỗi hệ thống không bao giờ tiêu hạn mức skip.
+- Khi hỏi policy phải truyền **tổng** số skip (đã commit + chunk hiện tại). Chỉ truyền số đã commit thì một chunk 1000 dòng có thể vượt hạn mức mà không ai biết.
+- Skip của chunk được giữ riêng và chỉ cộng vào kết quả khi chunk commit. Nếu cộng ngay, chunk bị rollback rồi restart sẽ đếm và ghi bảng lỗi hai lần cho cùng một dòng.
+
+Lỗi hay gặp:
+- Bắt {{Exception}} quanh cả chunk rồi đi tiếp: lỗi hệ thống như ORA-03113 bị coi là dòng bẩn, job báo COMPLETED nhưng mất cả triệu dòng.
+- Không dừng ngay: vẫn process các dòng còn lại sau khi đã quyết định FAILED, tốn thời gian và có thể gây side effect.
+- Viết {{skipCount <= skipLimit}} thay vì {{<}}: step cho skip nhiều hơn cấu hình một dòng.
+
+Ở Spring Batch thật, bộ đếm tách theo read/process/write nhưng hạn mức tính chung, và skip ở writer kích hoạt scan từng item. Từ Spring Batch 6 (Boot 4.x), {{SkipListener}} cho read/process được gọi ngay trong transaction của chunk (vẫn đảm bảo mỗi item một lần), nên phần ghi bảng lỗi nên dùng {{REQUIRES_NEW}}; bài này mô phỏng mô hình của Batch 5, nơi listener chạy ngay trước commit.`
+      }
+    ],
+    check: [
+      { q: 'Step chunk-oriented có commit-interval 500 (JobRepository JDBC, cùng database với bảng đích) bị writer lỗi ở chunk thứ 7, tức item 3.001–3.500. Chạy lại với cùng identifying JobParameters thì step bắt đầu đọc từ đâu?', options: ['Từ item 1, vì JobExecution mới không biết gì về lần chạy trước', 'Từ item 3.001: 6 chunk đầu đã commit cùng ExecutionContext, chunk 7 đã rollback', 'Từ item 3.501, vì chunk 7 đã được đọc xong trước khi lỗi', 'Không chạy được vì Spring Batch ném JobInstanceAlreadyCompleteException'], answer: 1, explain: 'Checkpoint ({{read.count}} hoặc khoá cuối của paging reader) được lưu ngay trước mỗi commit, cùng transaction với dữ liệu, nên sau 6 chunk nó là 3.000; chunk 7 rollback cả dữ liệu lẫn checkpoint, vì vậy restart đọc tiếp từ item 3.001. Phương án 1 sai: JobExecution mới thuộc cùng JobInstance và nhận lại ExecutionContext của lần chạy trước. Phương án 3 sai: đọc xong mà chưa commit thì không tính, nếu không chunk 7 sẽ bị mất. Phương án 4 sai: exception đó chỉ xảy ra khi JobInstance đã COMPLETED, còn ở đây nó FAILED.' },
+      { q: 'Writer gửi mỗi chunk order_lines sang một topic Kafka, còn JobRepository nằm trong PostgreSQL (hai hệ thống, không chung transaction). Job chết ngay sau khi gửi xong một chunk nhưng trước khi metadata được commit. Cách đúng để restart không làm hệ thống nhận bị trùng dữ liệu?', options: ['Giảm commit-interval xuống 1 để không bao giờ gửi trùng', 'Tăng skipLimit để bỏ qua các bản ghi trùng', 'Chấp nhận chunk đó có thể được gửi lại và làm phía nhận idempotent: message có key order_line_id, consumer upsert hoặc loại trùng theo khoá', 'Chạy lại với JobParameters mới để có một JobInstance mới, sạch sẽ'], answer: 2, explain: 'Khi dữ liệu và checkpoint không cùng transaction, luôn có khe hở "đã ghi nhưng chưa lưu checkpoint", nên restart phải được phép gửi lại chunk cuối và phía nhận phải idempotent. Phương án 1 sai: chunk 1 item vẫn còn khe hở đó, chỉ nhỏ hơn, trong khi thông lượng giảm mạnh. Phương án 2 sai: skip dành cho exception khi đọc, xử lý, ghi; nó không phát hiện được bản ghi trùng ở hệ thống khác. Phương án 4 sai: JobInstance mới bắt đầu từ dòng đầu tiên và gửi trùng toàn bộ dữ liệu đã gửi.' },
+      { q: 'Job nhập stock_movements gặp ba loại lỗi: dòng có quantity âm; processor gọi API giá của supplier thỉnh thoảng timeout mạng; bảng đích chưa tồn tại vì migration Flyway chưa chạy. Cấu hình nào hợp lý nhất?', options: ['Skip cả ba loại với skipLimit thật lớn để job luôn chạy xong', 'Retry cả ba loại 3 lần rồi mới fail', 'Fail ngay với cả ba loại, sửa tay rồi chạy lại', 'Skip lỗi dữ liệu (có skipLimit và ghi bảng lỗi), retry timeout mạng có giới hạn, để lỗi thiếu bảng làm step fail ngay'], answer: 3, explain: 'Mỗi loại lỗi cần một cách xử lý: lỗi dữ liệu có tính tất định nên retry vô ích, hãy skip có trần và ghi lại để nghiệp vụ sửa; timeout mạng là tạm thời nên retry có giới hạn và backoff; thiếu bảng là lỗi hệ thống, skip sẽ bỏ qua toàn bộ dữ liệu. Phương án 1 sai: job báo xanh nhưng mất dữ liệu, thậm chí 100% số dòng khi thiếu bảng. Phương án 2 sai: retry dòng quantity âm hay bảng không tồn tại chỉ lặp lại cùng một lỗi. Phương án 3 sai: vài dòng bẩn hay một lần timeout thoáng qua làm dừng cả job 12 triệu dòng.' }
+    ],
+    related: ['spring-132', 'spring-177', 'spring-178', 'spring-020'],
+    refs: [
+      { type: 'doc', title: 'Spring Batch Reference: Chunk-oriented Processing', url: 'https://docs.spring.io/spring-batch/reference/step/chunk-oriented-processing.html' },
+      { type: 'doc', title: 'Spring Batch Reference: Configuring Skip Logic', url: 'https://docs.spring.io/spring-batch/reference/step/chunk-oriented-processing/configuring-skip.html', note: 'skipLimit, chunk scan khi ghi lỗi' },
+      { type: 'doc', title: 'Spring Batch Reference: Configuring Retry Logic', url: 'https://docs.spring.io/spring-batch/reference/step/chunk-oriented-processing/retry-logic.html', note: 'Mục Retry and Transactions: khác biệt Batch 5 và 6' },
+      { type: 'doc', title: 'Spring Batch Reference: Configuring a JobRepository', url: 'https://docs.spring.io/spring-batch/reference/job/configuring-repository.html', note: 'ResourcelessJobRepository và JDBC JobRepository' },
+      { type: 'doc', title: 'Spring Boot 4.0 Migration Guide', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide', note: 'Mục Spring Batch: starter batch-jdbc' }
+    ],
+    tags: ['Spring Batch', 'chunk', 'restart']
   }
 )
