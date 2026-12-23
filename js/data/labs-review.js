@@ -6195,7 +6195,463 @@ public class SettlementReconciliationJob {
     'Chỉ ra catch log.info + finally DONE nuốt lỗi, commit adjustment một phần và ghi DONE giả; và thiếu unique/idempotency, thiếu index, DONE ghi hai lần; đề xuất log.error/FAILED/ném lại/alert, unique/upsert, index, ghi một lần; đề xuất test 4 pod cùng lúc, REQUIRES_NEW/async tràn, Clock biên, scale BigDecimal, lỗi giữa chừng không DONE/chạy lại không trùng, benchmark chỉ đọc 12.000 dòng'
   ],
   tags: ['code-review', 'scheduled', 'shedlock', 'distributed-lock', 'transaction', 'batch', 'pagination', 'bigdecimal', 'timezone', 'clock', 'async', 'oom', 'exception-handling', 'unique-constraint', 'index', 'pull-request'],
+},
+  {
+  id: 'lab-review-026',
+  category: 'review',
+  title: 'PR "Hoàn tiền đơn hàng": self-invocation, N+1, nuốt lỗi',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Orders** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 4 pod sau load balancer). Một dev mid mở PR thêm API hoàn tiền đơn hàng đã thanh toán: nhận orderId, hoàn tiền vào ví người mua, đánh dấu đơn REFUNDED, gửi email xác nhận. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release hôm nay; traffic cao điểm cuối năm ~500 đơn/giờ cần hoàn tiền.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (sai tiền, transaction, hiệu năng, observability) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-4102.md', lang: 'text', content: `PR #4102  feat(refund): add refund order API
+Author: linh.tran   Reviewers: you, lead.hoang   Base: release/2027.01
+
+## What
+- POST /api/v1/orders/{id}/refund  (admin only)
+- RefundService.refund(orderId): validate, hoàn tiền vào ví, đánh dấu REFUNDED, gửi email
+- Method refundOne() có @Transactional(propagation = REQUIRES_NEW) để mỗi đơn là transaction riêng
+- Unit test RefundServiceTest (Mockito) covers happy path + order not found
+
+## Why
+Product cần tool hoàn tiền cho đơn huỷ/sai sót, admin dùng qua backoffice.
+
+## Notes
+- CI: unit test mock repository, happy path + not found pass
+- Tested locally với 5 đơn, all good
+- Email service p99 = 1.2 s, đôi khi timeout 5 s` },
+    { name: 'RefundService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class RefundService {
+
+    private final OrderRepository orders;
+    private final WalletRepository wallets;
+    private final EmailClient emailClient;
+    private final RefundRepository refunds;
+
+    public void refund(Long orderId) {                                   // line 12
+        Order order = orders.findById(orderId).orElseThrow();
+        validate(order);
+        for (OrderItem item : order.getItems()) {                        // line 15
+            Wallet w = wallets.findByUserId(item.getSellerId());         // line 16
+            w.debit(item.getAmount());                                   // line 17
+            wallets.save(w);                                             // line 18
+        }
+        Wallet buyer = wallets.findByUserId(order.getBuyerId());
+        buyer.credit(order.getTotalAmount());                             // line 21
+        wallets.save(buyer);
+        order.setStatus("REFUNDED");
+        orders.save(order);
+        refunds.save(new Refund(orderId, order.getTotalAmount()));        // line 25
+        sendEmail(order);                                                 // line 26
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)                // line 29
+    public void refundOne(Long orderId) {                                // line 30
+        refund(orderId);                                                 // line 31
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    private void sendEmail(Order order) {                                 // line 35
+        try {
+            emailClient.send(order.getBuyerEmail(), "Don hang " + order.getId() + " da duoc hoan tien");
+        } catch (Exception e) {                                          // line 38
+            log.warn("email failed: {}", e.getMessage());                 // line 39
+        }
+    }
+
+    private void validate(Order order) {
+        if (!"PAID".equals(order.getStatus())) {                          // line 44
+            throw new IllegalStateException("order not paid");
+        }
+    }
 }
+
+@Entity
+public class Order {
+    @Id private Long id;
+    private String status;
+    @OneToMany(fetch = FetchType.LAZY) private List<OrderItem> items;
+    private Long buyerId;
+    private BigDecimal totalAmount;
+    // getters/setters
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại RefundService cho đúng (transaction thật sự có hiệu lực, không N+1, email không nuốt lỗi, idempotency) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: sai tiền / mất tiền → transaction không có hiệu lực → N+1 → nuốt lỗi → idempotency → hiệu năng. @Transactional(propagation = REQUIRES_NEW) đặt ở refundOne() nhưng được gọi từ đâu? refund() gọi sendEmail() trong cùng class có đi qua proxy không?',
+    'Vòng lặp gọi wallets.findByUserId() cho từng OrderItem: 1 đơn 50 item = 51 query. LAZY load items trong transaction? sendEmail() @Transactional private method được gọi trực tiếp → proxy bỏ qua → @Transactional vô hiệu.',
+    'catch (Exception e) { log.warn } nuốt mọi lỗi kể cả email timeout: transaction refund đã commit nhưng email không gửi, không alert. Không có idempotency key: admin bấm 2 lần → hoàn tiền 2 lần. Không kiểm tra refund đã tồn tại.',
+  ],
+  answer: `**Tóm tắt:** PR có 3 blocker: @Transactional(REQUIRES_NEW) không có hiệu lực vì self-invocation (refund gọi refundOne trong cùng class không đi qua proxy), vòng lặp gọi repository trong loop (N+1: 1 đơn 50 item = 51 query), và catch (Exception) nuốt lỗi email làm mất dấu sự cố. 2 major: không có idempotency (admin bấm 2 lần → hoàn tiền 2 lần), gọi email đồng bộ trong transaction giữ connection DB. Minor: LAZY load items có thể LazyInitializationException, không kiểm tra refund đã tồn tại, không log chi tiết. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Service 29-31 | @Transactional(REQUIRES_NEW) trên refundOne() nhưng refund() gọi trực tiếp trong cùng class: **self-invocation**, proxy Spring bị bỏ qua | Transaction **không có hiệu lực**: hoàn tiền + đánh dấu REFUNDED + lưu Refund không atomic; lỗi giữa chừng → tiền đã cộng nhưng đơn chưa REFUNDED, hoặc ngược lại |
+| Blocker | Service 15-18 | Vòng lặp gọi wallets.findByUserId() cho từng OrderItem | **N+1**: 1 đơn 50 item = 51 query DB; ở 500 đơn/giờ peak → 25.500 query/giờ, cạn connection pool, p99 tăng vọt |
+| Blocker | Service 38-39 | catch (Exception e) { log.warn } nuốt mọi lỗi kể cả email timeout | Sự cố email **không alert**, transaction refund đã commit nhưng email không gửi, không ai biết; log.warn không đủ để on-call phát hiện |
+| Major | Service 12 | Không có idempotency key / không kiểm tra refund đã tồn tại | Admin bấm 2 lần hoặc retry khi timeout → **hoàn tiền 2 lần**, số dư ví buyer tăng gấp đôi |
+| Major | Service 26 | Gọi email (p99 1.2 s, timeout 5 s) **trong** transaction | Giữ connection DB + lock suốt lúc chờ email; email lỗi làm rollback giao dịch đã đúng; ở peak cạn Hikari pool |
+| Minor | Service 15 | LAZY load items trong transaction (có thể OK) nhưng không fetch join | Nếu transaction không có hiệu lực (blocker 1) → LazyInitializationException khi vòng lặp chạy ngoài session |
+| Minor | Service 44 | validate() chỉ kiểm tra status PAID, không kiểm tra refund đã tồn tại | Không chặn hoàn tiền trùng nếu refund row đã có |
+
+### Bản sửa đề xuất
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class RefundService {
+
+    private final OrderRepository orders;
+    private final WalletRepository wallets;
+    private final EmailClient emailClient;
+    private final RefundRepository refunds;
+
+    @Transactional
+    public void refund(Long orderId, String idempotencyKey) {              // line 12
+        // Idempotency: nếu đã refund với key này → trả kết quả cũ, không làm lại
+        var existing = refunds.findByIdempotencyKey(idempotencyKey);
+        if (existing.isPresent()) return;
+
+        // Fetch order + items trong 1 query (JOIN FETCH) để tránh N+1
+        Order order = orders.findByIdWithItems(orderId).orElseThrow();
+        validate(order);
+
+        // Hoàn tiền cho seller: batch update thay vì loop save
+        Map<Long, BigDecimal> sellerDebits = order.getItems().stream()
+            .collect(Collectors.groupingBy(OrderItem::getSellerId,
+                Collectors.reducing(BigDecimal.ZERO, OrderItem::getAmount, BigDecimal::add)));
+        for (var e : sellerDebits.entrySet()) {
+            wallets.debitByUserId(e.getKey(), e.getValue());   // UPDATE wallets SET balance = balance - ? WHERE user_id = ?
+        }
+
+        // Hoàn tiền buyer
+        wallets.creditByUserId(order.getBuyerId(), order.getTotalAmount());
+
+        order.setStatus("REFUNDED");
+        orders.save(order);
+        refunds.save(Refund.completed(orderId, order.getTotalAmount(), idempotencyKey));  // unique(idempotency_key)
+
+        // Gửi email SAU commit (event listener) — không trong transaction
+        events.publishEvent(new RefundCompletedEvent(order.getId()));
+    }
+
+    private void validate(Order order) {
+        if (!"PAID".equals(order.getStatus())) {
+            throw new IllegalStateException("order not paid, status=" + order.getStatus());
+        }
+        if (refunds.existsByOrderId(order.getId())) {
+            throw new IllegalStateException("order already refunded");
+        }
+    }
+}
+
+// Listener gửi email sau commit, async, lỗi được log.error + alert
+@Component
+@RequiredArgsConstructor
+public class RefundEmailListener {
+    private final EmailClient emailClient;
+    private final OrderRepository orders;
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Async
+    public void onRefundCompleted(RefundCompletedEvent e) {
+        Order order = orders.findById(e.orderId()).orElseThrow();
+        try {
+            emailClient.send(order.getBuyerEmail(), "Don hang " + order.getId() + " da duoc hoan tien");
+        } catch (Exception ex) {
+            log.error("refund email failed for order {}: {}", e.orderId(), ex.getMessage(), ex);
+            // alert / retry qua DLQ
+        }
+    }
+}
+~~~
+
+- @Transactional đặt trên method public được gọi từ controller → đi qua proxy, transaction có hiệu lực.
+- JOIN FETCH / batch update loại bỏ N+1; wallets.debitByUserId() là UPDATE trực tiếp, không load entity.
+- Idempotency: header Idempotency-Key bắt buộc, cột unique(idempotency_key) chặn duplicate.
+- Email: @TransactionalEventListener(AFTER_COMMIT) + @Async → gửi sau commit, lỗi không rollback tiền, được log.error + alert.
+- Thay pessimistic lock bằng @Version trên Wallet nếu tranh chấp cao; admin tool thường tranh chấp thấp.
+
+### Test cần thêm trước khi approve
+- **Integration test Testcontainers PostgreSQL**: refund thành công → wallet buyer +total, wallet seller -item amount, order REFUNDED, refund row tồn tại; lỗi giữa chừng (email fail) → tiền vẫn đúng (transaction commit trước email).
+- **Test idempotency**: gọi refund 2 lần cùng idempotency key → chỉ 1 dòng Refund, wallet buyer chỉ +total 1 lần.
+- **Test N+1**: bật Hibernate statistics, refund đơn 50 item → verify số query ≤ 5 (không 51).
+- **Test transaction rollback**: mock wallets.save throw → verify order status không đổi, refund row không tạo, buyer wallet không tăng.
+- **Test admin quyền**: user thường gọi → 403.
+
+### Cách viết comment review
+- Blocker: "refundOne() có @Transactional(REQUIRES_NEW) nhưng refund() gọi trực tiếp trong cùng class → proxy không intercept → transaction không có hiệu lực. Đề xuất: đặt @Transactional trên refund() public method được controller gọi."
+- Blocker: "Vòng lặp wallets.findByUserId() cho từng item → N+1 (50 item = 51 query). Đề xuất: JOIN FETCH items, batch update wallet bằng UPDATE trực tiếp."
+- Blocker: "catch (Exception) { log.warn } nuốt lỗi email. Đề xuất: gửi email sau commit qua @TransactionalEventListener(AFTER_COMMIT) + @Async, log.error + alert."
+- Major: "Không có idempotency key → admin bấm 2 lần hoàn tiền 2 lần. Đề xuất: header Idempotency-Key + cột unique."
+- Major: "Gọi email trong transaction giữ connection DB. Đề xuất: event listener after commit."
+
+> Senior tip: khi review code liên quan tiền, hãy tự hỏi 4 câu theo thứ tự: **transaction có thật sự có hiệu lực không (proxy intercept?), có N+1 không, có idempotent khi retry/re-click không, lỗi phụ (email/notification) có làm rollback chính không**. Gần như mọi sự cố "lệch số dư" mình từng xử lý đều rơi vào một trong bốn câu này, và unit test với Mockito không bắt được câu nào.`,
+  rubric: [
+    'Chỉ ra @Transactional(REQUIRES_NEW) không có hiệu lực vì self-invocation (refund gọi refundOne trong cùng class)',
+    'Chỉ ra N+1: vòng lặp gọi wallets.findByUserId() cho từng OrderItem',
+    'Chỉ ra catch (Exception) { log.warn } nuốt lỗi email, mất dấu sự cố',
+    'Chỉ ra không có idempotency key → hoàn tiền trùng khi admin bấm 2 lần',
+    'Chỉ ra gọi email đồng bộ trong transaction giữ connection DB',
+    'Đề xuất bản sửa: @Transactional trên public method, JOIN FETCH + batch update, idempotency key, email sau commit qua event listener',
+    'Đề xuất test: integration test Testcontainers, test idempotency, test N+1 với Hibernate statistics, test rollback, test quyền admin',
+  ],
+  tags: ['code-review', 'transactional', 'self-invocation', 'n-plus-one', 'exception-handling', 'idempotency', 'outbox', 'email', 'refund', 'pull-request'],
+  },
+  {
+  id: 'lab-review-027',
+  category: 'review',
+  title: 'PR "Client gọi đối tác thanh toán": retry không an toàn, race HashMap, lộ thẻ',
+  level: 'lead',
+  scenario: `Bạn là Lead trong team **Payments** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 6 pod sau load balancer). Một dev senior mở PR client gọi đối tác thanh toán (partner) charge thẻ: retry 3 lần, cache kết quả theo orderId trong HashMap, log chi tiết request/response để debug. CI xanh (unit test pass). Partner có SLA 99.9% nhưng đôi khi chậm (p99 ~2 s) hoặc trả 5xx. Tech lead nhờ bạn review trước khi merge vào nhánh release hôm nay; expected peak ~300 charge/s.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (sai tiền, bảo mật, concurrency, resilience) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-5088.md', lang: 'text', content: `PR #5088  feat(payment): partner charge client with retry + cache
+Author: an.le   Reviewers: you, lead.pham   Base: release/2027.01
+
+## What
+- PartnerClient.charge(orderId, cardNumber, amount): POST /partner/v1/charge
+- Retry 3 lần với @Retryable(maxAttempts=3, backoff=1s) trên charge()
+- Cache kết quả theo orderId trong HashMap<String, ChargeResult> để tránh gọi trùng
+- Log request/response body (gồm cardNumber) để debug production
+- Dùng Executors.newCachedThreadPool() cho async
+
+## Why
+Partner đôi khi timeout/5xx, cần retry để tăng success rate. Cache để tránh duplicate charge khi client retry.
+
+## Notes
+- CI: unit test mock partner, happy path + 5xx retry pass
+- Load test local 100 TPS ok
+- No timeout config yet (will add later)
+- Partner docs: "retry recommended on 5xx; idempotency key optional" (không bắt buộc)` },
+    { name: 'PartnerClient.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class PartnerClient {
+
+    private final RestClient restClient = RestClient.builder()
+            .baseUrl("https://api.partner.com/v1")
+            .defaultHeader("Authorization", "Bearer " + System.getenv("PARTNER_SECRET"))
+            .defaultHeader("Content-Type", "application/json")
+            .requestFactory(new HttpComponentsClientHttpRequestFactory())
+            .build();
+
+    private final Map<String, ChargeResult> cache = new HashMap<>();   // line 16
+
+    @Retryable(maxAttempts = 3, backoff = @Backoff(delay = 1000), retryFor = {Exception.class})  // line 18
+    public ChargeResult charge(String orderId, String cardNumber, BigDecimal amount) {           // line 19
+        // check-then-act cache
+        if (cache.containsKey(orderId)) {                                                      // line 21
+            return cache.get(orderId);                                                         // line 22
+        }
+
+        log.info("PARTNER request: orderId={} card={} amount={}", orderId, cardNumber, amount); // line 24
+        log.debug("Auth header: {}", restClient.getDefaultHeaders().getFirst("Authorization")); // line 25
+
+        ChargeResult resp = restClient.post()
+                .uri("/charge")
+                .body(new PartnerRequest(orderId, cardNumber, amount))
+                .retrieve()
+                .body(ChargeResult.class);                                                      // line 31
+
+        cache.put(orderId, resp);                                                              // line 33
+        log.info("PARTNER response: {} {}", resp.status(), resp.transactionId());
+        return resp;
+    }
+
+    public CompletableFuture<ChargeResult> chargeAsync(String orderId, String cardNumber, BigDecimal amount) {
+        return CompletableFuture.supplyAsync(() -> charge(orderId, cardNumber, amount), Executors.newCachedThreadPool()); // line 39
+    }
+}
+
+public record PartnerRequest(String orderId, String cardNumber, BigDecimal amount) {}
+public record ChargeResult(String status, String transactionId) {}` },
+    { name: 'PaymentService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class PaymentService {
+
+    private final PartnerClient partnerClient;
+    private final PaymentRepository payments;
+    private final OrderRepository orders;
+
+    @Transactional
+    public PaymentResult charge(String orderId, String cardNumber, BigDecimal amount) {  // line 10
+        Order order = orders.findById(orderId).orElseThrow();
+
+        ChargeResult resp = partnerClient.charge(orderId, cardNumber, amount).join();       // line 14
+        // join() block thread caller
+
+        if (!"SUCCESS".equals(resp.status())) {
+            throw new PaymentFailedException(resp.status());
+        }
+
+        payments.save(new Payment(orderId, resp.transactionId(), amount, "SUCCESS"));
+        order.setStatus("PAID");
+        orders.save(order);
+        return new PaymentResult(orderId, "SUCCESS");
+    }
+}
+
+public record PaymentResult(String paymentId, String status) {}` },
+    { name: 'production.log', lang: 'text', content: `2027-01-15 14:23:01.123  INFO  payment-1  PartnerClient - PARTNER request: orderId=ORD-9912 card=4111111111111111 amount=1500000
+2027-01-15 14:23:01.456  INFO  payment-2  PartnerClient - PARTNER request: orderId=ORD-9912 card=4111111111111111 amount=1500000
+2027-01-15 14:23:04.789  INFO  payment-1  PartnerClient - PARTNER response: SUCCESS txId=TX-7781
+2027-01-15 14:23:05.012  INFO  payment-2  PartnerClient - PARTNER response: SUCCESS txId=TX-7782
+2027-01-15 14:23:05.100  INFO  payment-1  PaymentService - saved payment ORD-9912 TX-7781
+2027-01-15 14:23:05.200  INFO  payment-2  PaymentService - saved payment ORD-9912 TX-7782
+
+# DB query:
+# SELECT order_id, tx_id, amount FROM payments WHERE order_id = 'ORD-9912';
+#  ORD-9912 | TX-7781 | 1500000
+#  ORD-9912 | TX-7782 | 1500000
+# Hai dòng cùng orderId, cùng amount, timestamp cách nhau 0.2s` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại PartnerClient cho đúng (idempotency, retry chỉ khi an toàn, thread-safe cache, không log thẻ, timeout, bounded pool) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: trừ tiền 2 lần → lộ thẻ → race condition → retry không an toàn → thread pool unbounded → thiếu timeout. Log in số thẻ vi phạm PCI-DSS. HashMap không thread-safe dùng chung giữa nhiều thread → ConcurrentModificationException / mất dữ liệu.',
+    'POST /charge không có idempotency key nhưng retry khi timeout: partner đã charge xong, client không nhận response, retry → charge 2 lần (production.log chứng minh). check-then-act trên HashMap: 2 thread cùng charge orderId → cả hai miss cache → gọi partner 2 lần → duplicate charge.',
+    'HttpComponentsClientHttpRequestFactory mặc định không có timeout → partner chậm treo thread vô hạn. Executors.newCachedThreadPool() unbounded → OOM burst. Retry cả 4xx (400 invalid card) lãng phí.',
+  ],
+  answer: `**Tóm tắt:** PR có 4 blocker: retry POST không idempotent (production.log chứng minh 2 giao dịch trùng cùng orderId, timestamp cách 0.2 s), log in số thẻ đầy đủ (vi phạm PCI-DSS), check-then-act trên HashMap không thread-safe (race → duplicate charge), và @Retryable retryFor=Exception.class retry cả timeout (partner đã charge xong). 3 major: không có connect/read timeout (thread block vô hạn), Executors.newCachedThreadPool() unbounded (OOM risk), backoff cố định không jitter (thundering herd). Minor: CompletableFuture.join() block thread caller, cache không có TTL/eviction. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Client 24 | log.info in **số thẻ đầy đủ** (card=4111...) | **Vi phạm PCI-DSS**: PAN ghi ra log/ELK → ai đọc log lấy được số thẻ; partner có thể từ chối hợp đồng |
+| Blocker | Client 18-31 | POST /charge **không có idempotency key** nhưng @Retryable retryFor=Exception.class (kể cả timeout) | Network timeout giữa client-server: partner đã charge xong, client không nhận response, retry → **charge 2 lần** (production.log: TX-7781 và TX-7782 cùng orderId, cùng amount, cách 0.2 s) |
+| Blocker | Client 16, 21-22 | check-then-act trên **HashMap** dùng chung giữa thread (không thread-safe) | 2 request cùng orderId → cả hai miss cache → gọi partner 2 lần → **duplicate charge** (HashMap còn có thể ConcurrentModificationException / mất dữ liệu) |
+| Blocker | Client 25 | log.debug in **Authorization header** (Bearer secret) | Secret partner ghi ra log → lộ key, attacker gọi partner bằng key bị lộ |
+| Major | Client 31 | RestClient **không config connect/read timeout** (HttpComponentsClientHttpRequestFactory mặc định -1) | Partner chậm/treo → thread caller block vô hạn, cạn Hikari pool, cascade failure toàn hệ thống |
+| Major | Client 39 | Executors.newCachedThreadPool() **unbounded** | Burst traffic tạo ngàn thread → **OOM**, GC pause, CPU thrashing |
+| Major | Client 18 | @Backoff(delay=1000) **cố định, không jitter** | 300 TPS * 3 retry = 900 req/s dồn lên partner đang chậm → **thundering herd**, làm partner sập tiếp |
+| Minor | Client 18 | retryFor = Exception.class **retry cả 4xx** (400 invalid card, 401) | Lỗi validation/auth sai retry 3 lần vẫn fail, lãng phí resource, làm chậm caller |
+| Minor | Service 14 | CompletableFuture.join() **block thread** caller (tomcat thread) | Mất ưu điểm async, vẫn cạn thread pool web khi partner chậm |
+| Minor | Client 16 | Cache HashMap không có **TTL / eviction / size limit** | Memory leak khi orderId tăng vô hạn; stale result khi partner thay đổi |
+
+### Bản sửa đề xuất
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class PartnerClient {
+
+    private final RestClient restClient = RestClient.builder()
+            .baseUrl("https://api.partner.com/v1")
+            .defaultHeader("Content-Type", "application/json")
+            .requestFactory(requestFactory())
+            .build();
+
+    // Thread-safe cache với TTL + size limit (Caffeine) thay vì HashMap
+    private final Cache<String, ChargeResult> cache = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .build();
+
+    // KHÔNG retry cho POST charge vì không có idempotency key từ partner
+    // Nếu partner hỗ trợ idempotency key (header Idempotency-Key = orderId) sau này,
+    // tách method chargeIdempotent() riêng với @Retryable trên bean khác (proxy intercept)
+    public ChargeResult charge(String orderId, String cardNumber, BigDecimal amount) {
+        // atomic get-or-compute: thread-safe, không check-then-act
+        return cache.get(orderId, key -> doCharge(orderId, cardNumber, amount));
+    }
+
+    private ChargeResult doCharge(String orderId, String cardNumber, BigDecimal amount) {
+        // KHÔNG log số thẻ: chỉ log 4 số cuối + orderId + amount
+        log.info("PARTNER request: orderId={} cardLast4={} amount={}",
+                orderId, maskCard(cardNumber), amount);
+
+        // Set Authorization per request, KHÔNG log
+        return restClient.post()
+                .uri("/charge")
+                .header("Authorization", "Bearer " + System.getenv("PARTNER_SECRET"))
+                .body(new PartnerRequest(orderId, maskCard(cardNumber), amount))  // gửi full card chỉ qua HTTPS
+                .retrieve()
+                .onStatus(HttpStatusCode::is5xxServerError, (request, response) -> {
+                    String body = new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                    throw new PartnerServerException(response.getStatusCode().value(), body);
+                })
+                .body(ChargeResult.class);
+    }
+
+    private ClientHttpRequestFactory requestFactory() {
+        HttpComponentsClientHttpRequestFactory f = new HttpComponentsClientHttpRequestFactory();
+        f.setConnectTimeout(2000);   // 2s connect
+        f.setReadTimeout(5000);      // 5s read (partner p99 ~2s)
+        return f;
+    }
+
+    private static String maskCard(String card) {
+        return card == null || card.length() < 4
+                ? "****"
+                : "****" + card.substring(card.length() - 4);
+    }
+}
+
+public class PartnerServerException extends RuntimeException {
+    private final int statusCode;
+    public PartnerServerException(int statusCode, String message) {
+        super("Partner error " + statusCode + ": " + message);
+        this.statusCode = statusCode;
+    }
+    public int getStatusCode() { return statusCode; }
+}
+~~~
+
+- Cache: dùng **Caffeine** (thread-safe, TTL, size limit) thay vì HashMap; {{cache.get(key, mappingFunction)}} atomic → không check-then-act, không duplicate charge.
+- Retry: **không retry** POST charge vì partner không hỗ trợ idempotency key (production.log chứng minh duplicate). Nếu partner hỗ trợ header {{Idempotency-Key = orderId}} sau này → tách method riêng trên bean khác với @Retryable (proxy intercept) và retry chỉ 5xx + timeout.
+- Timeout: setConnectTimeout(2000), setReadTimeout(5000) → partner chậm không treo thread vô hạn.
+- Thread pool: nếu cần async → dùng **Virtual Thread** (Java 21) {{Executors.newVirtualThreadPerTaskExecutor()}} hoặc bounded ThreadPoolExecutor; không dùng newCachedThreadPool().
+- Security: mask số thẻ trước khi log (chỉ 4 số cuối); set Authorization per request, không log header; tuân thủ PCI-DSS.
+- Circuit Breaker: dùng Resilience4j bean riêng (class khác) nếu cần, không annotation trên method internal.
+- Idempotency DB: thêm unique constraint trên (order_id, partner_tx_id) ở bảng payments để chặn duplicate ở tầng DB (defense in depth).
+
+### Test cần thêm trước khi approve
+- **Integration test Testcontainers + WireMock**: mock partner trả 200 → verify 1 charge; mock timeout → verify throw sau 5 s read timeout, **không retry** (vì không idempotent); mock 5xx → verify throw, không retry.
+- **Concurrency test**: 50 thread cùng charge orderId → verify partner chỉ nhận 1 request (cache atomic), DB chỉ có 1 payment row.
+- **Security test**: scan log output → không chứa full PAN, không chứa Bearer token; verify maskCard("4111111111111111") = "****1111".
+- **Load test k6**: 300 TPS sustained 5 phút, partner delay 2s → verify thread pool không unbounded, không OOM, timeout đúng 5s.
+- **Chaos test**: kill partner mid-request → verify caller không block > 5s, cache không lưu kết quả lỗi (partner fail → không cache), retry thủ công từ admin không duplicate (DB unique constraint chặn).
+
+### Cách viết comment review
+- Blocker: "log.info in số thẻ đầy đủ (card=4111...) → vi phạm PCI-DSS. Xóa dòng log, chỉ log 4 số cuối."
+- Blocker: "log.debug in Authorization header → lộ secret. Xóa dòng log header, set header per request."
+- Blocker: "POST charge không có idempotency key nhưng retry → duplicate charge (production.log chứng minh). Bỏ retry cho POST; nếu cần retry, yêu cầu partner hỗ trợ Idempotency-Key."
+- Blocker: "check-then-act trên HashMap không thread-safe → race → duplicate charge. Dùng Caffeine cache.get(key, mappingFunction) atomic."
+- Major: "Thiếu timeout → thread block vô hạn. Thêm setConnectTimeout(2000), setReadTimeout(5000)."
+- Major: "newCachedThreadPool() unbounded → OOM. Dùng Virtual Thread (Java 21) hoặc bounded ThreadPoolExecutor."
+- Major: "Backoff cố định không jitter → thundering herd. Dùng Resilience4j với exponential backoff + jitter."
+
+> Senior tip: **REST client cho thanh toán**: 1) Luôn set timeout (connect + read). 2) Chỉ retry khi operation **idempotent** (GET, PUT, DELETE, POST có idempotency key) — POST charge không có key thì **không retry**, duplicate charge nguy hiểm hơn fail. 3) Không bao giờ log secret (header, body, thẻ). 4) Cache phải thread-safe + atomic (Caffeine/Guava), không check-then-act trên HashMap. 5) Thread pool phải bounded; Java 21+ ưu tiên Virtual Thread cho I/O bound. 6) Defense in depth: unique constraint ở DB chặn duplicate kể cả khi client bug. Mình từng xử lý sự cố partner charge trùng 2 lần vì retry timeout, mất 3 giờ reconcile, và mất hợp đồng với partner vì log in số thẻ PCI-DSS.`,
+  rubric: [
+    'Chỉ ra log in số thẻ đầy đủ → vi phạm PCI-DSS (blocker)',
+    'Chỉ ra retry POST không idempotent (không có idempotency key) → duplicate charge, production.log chứng minh 2 giao dịch trùng',
+    'Chỉ ra check-then-act trên HashMap không thread-safe → race condition → duplicate charge',
+    'Chỉ ra log Authorization header → lộ secret partner (blocker)',
+    'Chỉ ra thiếu connect/read timeout → thread block vô hạn, cascade failure',
+    'Chỉ ra Executors.newCachedThreadPool() unbounded → OOM risk',
+    'Chỉ ra backoff cố định không jitter → thundering herd',
+    'Đề xuất bản sửa: Caffeine cache atomic, không retry POST không idempotent, timeout, virtual thread/bounded pool, mask thẻ, unique constraint DB',
+    'Đề xuất test: integration test timeout/retry, concurrency test, security scan log, load test burst, chaos test partner down',
+  ],
+  tags: ['code-review', 'restclient', 'retry', 'idempotency', 'circuit-breaker', 'timeout', 'thread-pool', 'security', 'pci-dss', 'thundering-herd', 'virtual-thread', 'resilience4j', 'concurrency', 'cache', 'pull-request'],
+  },
 );
 
 
