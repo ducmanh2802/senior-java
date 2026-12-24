@@ -8704,7 +8704,7 @@ Hệ thống xử lý 500.000 đơn hàng/ngày, bật virtual threads trên Spr
 
 ### Khái niệm cần biết
 - **Regex (biểu thức chính quy):** mở để tìm kiếm chuỗi, ví điều kiểm tra email hay mã đơn hàng.
-- **ReDoS:** Regular Expression Denial of Service — mẫu regex có các khối lặp nối nhau (ví dụ {{(a+)+}}) trên chuỗi dài không khớp, máy regex thử vô số cách phân chia, CPU 100% trong giây hoặc phút.
+- **ReDoS:** Regular Expression Denial of Service — mẫu regex có các khối lặp nối nhau trên chuỗi dài không khớp, máy regex thử vô số cách phân chia, CPU 100% trong giây hoặc phút. Lưu ý với Java hiện đại (JDK 9+): {{java.util.regex}} nhớ vị trí đã thất bại của vòng lặp group tham lam không giới hạn, nên {{^(a+)+$}} với 25 chữ a + "1" chỉ đọc ~1.025 ký tự, KHÔNG còn nổ mũ. Vẫn nổ mũ: lặp có giới hạn {{m,n}} (ví dụ ^(\p{L}+\s?){2,7}$: 40 ký tự mất ~1,25 s), lazy quantifier, backreference, và vòng không giới hạn lồng trong group có quantifier (ví dụ {{^(([0-9]+)+)?[A-Z]$}}: 30 chữ số + "!" mất ~89 s). Đo trên JDK 17.0.12 (T4558/T4568).
 - **Vòng lặp vô hạn:** lặp không có điều kiện dừng hoặc điều kiện không bao giờ thành false.
 - **top -H -p PID:** lệnh Linux liệt kê từng luồng của tiến trình Java, cột PID là mã luồng hệ điều hành (thập phân), cột %CPU thấy luồng nào đang chạy nổi bật.
 - **jstack PID:** in danh sách luồng Java và stack trace; mỗi luồng có {{nid}} dưới dạng thập lục phân (hexadecimal), ví dụ {{nid=0x3e8}}.
@@ -8720,7 +8720,7 @@ Hệ thống xử lý 500.000 đơn hàng/ngày, bật virtual threads trên Spr
 ~~~java
 // LỖI: kiểm tra từng lần gọi, mẫu regex khả thể gây ReDoS
 public boolean hopLe(String ma) {
-    return ma.matches("^(a+)+$");   // chuỗi 'aaaaaaaaaaa!' làm CPU 100%
+    return ma.matches("^(a+)+$");   // JDK 9+: không còn nổ mũ; ví dụ vẫn nổ mũ: ^(([0-9]+)+)?[A-Z]$ với 30 chữ số + "!" (~89s)
 }
 
 // ĐÚNG: biểu thức được biểu hiện một lần, giới hạn độ dài, không lặp nối
@@ -13047,7 +13047,7 @@ Hệ thống SaaS multi-tenant 100 tenant, bảng orders 50 triệu dòng. 15:00
   topic: 'scenario',
   level: 'senior',
   q: 'Sau deploy 10:00, CPU 30% lên 95%, p99 180ms lên 1.2s, throughput giảm 40%, thread kẹt trong {{Pattern.match}}. Bạn điều tra bằng JFR/async-profiler và sửa catastrophic backtracking thế nào?',
-  a: `**Tóm tắt:** CPU 95% + throughput giảm + thread dump tập trung ở {{Pattern.match}} = **catastrophic backtracking** (quay lùi tổn thương) trong regex mới thêm. Regex như {{(a+)+}} hoặc {{(.*)*}} trên input xấu khiến engine thử hàng triệu đường đi. Điều tra: {{async-profiler}} {{-e cpu}} flame graph cột rộng ở {{Pattern.match}} → JFR {{jdk.ExecutionSample}} xác nhận method nào gọi regex → đọc code regex + input thực tế → sửa thành possessive quantifier / atomic group / thay bằng parse thủ công.
+  a: `**Tóm tắt:** CPU 95% + throughput giảm + thread dump tập trung ở {{Pattern.match}} = **catastrophic backtracking** (quay lùi tổn thương) trong regex mới thêm. Regex như {{(a+)+}} trên JDK 9+ không còn nổ mũ (engine nhớ vị trí thất bại của vòng lặp group tham lam không giới hạn); catastrophic backtracking vẫn xảy ra với lặp có giới hạn {{m,n}}, lazy quantifier, backreference, và vòng không giới hạn lồng trong group có quantifier (ví dụ {{^(([0-9]+)+)?[A-Z]$}}: 30 chữ số + "!" ~89 s trên JDK 17.0.12). Engine thử hàng triệu đường đi trên input xấu. Điều tra: {{async-profiler}} {{-e cpu}} flame graph cột rộng ở {{Pattern.match}} → JFR {{jdk.ExecutionSample}} xác nhận method nào gọi regex → đọc code regex + input thực tế → sửa thành possessive quantifier / atomic group / thay bằng parse thủ công.
 ### Vì sao "CPU cao + throughput giảm + Pattern.match" = regex backtracking
 - **Code nóng bình thường**: method nghiệp vụ chiếm CPU, throughput giữ nguyên.
 - **Lock contention**: thread BLOCKED, wall-clock cao, cpu flame graph không thấy method nóng.
