@@ -1888,10 +1888,10 @@ assertTrue(errors.isEmpty(), "Có lỗi JS: " + errors);
   topic: 'autotest', level: 'senior',
   q: 'Sau khi bấm "Gửi", server xử lý bất đồng bộ và trạng thái đơn hàng chuyển sang "DONE" sau khoảng 2 giây. Bạn muốn chờ điều kiện này (không gắn với một locator cụ thể) trong Playwright for Java. API nào phù hợp?',
   options: [
-    '{{page.waitForTimeout(2000)}} rồi kiểm tra một lần',
-    '{{locator.isVisible()}} trong vòng lặp for chạy 100 lần',
-    'boolean done = false;\nfor (int i = 0; i < 20 && !done; i++) {\n  done = "DONE".equals(api.getOrderStatus(id));\n  if (!done) Thread.sleep(500);\n}\nassertTrue(done);',
-    '{{page.waitForLoadState()}} vì nó luôn chờ mọi request async xong'
+    'Sử dụng {{page.waitForTimeout(2000)}} rồi kiểm tra một lần - chờ cứng 2 giây, test fail nếu máy chậm hơn 2 giây.',
+    'Vòng lặp for lặp gọi API trạng thái đơn hàng, mỗi lần chờ 50ms, kiểm tra 100 lần tổng - có thể bỏ lỡ nếu timeout ngắn.',
+    'Viết vòng lặp poll gọi API getOrderStatus mỗi 500ms, tối đa 20 lần (khoảng 10 giây), rồi assert kết quả đúng - là pattern khuyên dùng nhất.',
+    'Sử dụng {{page.waitForLoadState()}} để chờ tất cả request mạng xong, sau đó kiểm tra trạng thái đơn hàng - nhưng không chờ xong một request nghiệp vụ cụ thể.',
   ],
   answer: 2,
   explain: `**Tóm tắt:** Playwright Java không có API poll built-in như {{expect.poll}} (có ở Node.js); với điều kiện async ngoài locator, bạn tự viết vòng lặp poll gọi API và assert khi đạt giá trị, trong một timeout cho trước.
@@ -1964,10 +1964,10 @@ new Actions(driver)
   topic: 'autotest', level: 'mid',
   q: 'Trang có dropdown HTML {{<select id="city">}} với các {{<option>}}. Trong Selenium, cách chọn option "Hà Nội" đúng là gì?',
   options: [
-    '{{driver.findElement(By.id("city")).click()}} là tự chọn được option',
+    '{{driver.findElement(By.id("city")).click()}} là tự chọn được option trong dropdown',
     'new {{Select}}(driver.findElement(By.id("city"))).selectByVisibleText("Hà Nội")',
-    'Phải dùng {{Actions.moveToElement}} để chọn option',
-    '{{Select}} chỉ dùng cho {{input type=text}}'
+    'Phải dùng {{Actions.moveToElement}} để hover rồi click chọn option',
+    '{{Select}} chỉ dùng cho {{input type=text}} chứ không dùng cho select'
   ],
   answer: 1,
   explain: `**Tóm tắt:** Với phần tử {{<select>}}, Selenium cung cấp lớp {{Select}}: bọc phần tử đó rồi gọi {{selectByVisibleText}} (theo chữ hiển thị), {{selectByValue}} (theo giá trị attribute value) hoặc {{selectByIndex}} (theo thứ tự).
@@ -2103,10 +2103,10 @@ given()
   topic: 'autotest', level: 'senior',
   q: 'Trong Testcontainers, thành phần nào chịu trách nhiệm dọn dẹp (xóa) các container sau khi JVM test thoát, kể cả khi test crash?',
   options: [
-    'JUnit 5 {{@AfterEach}}',
-    'Docker daemon tự xóa mọi container mỗi phút',
+    'JUnit 5 {{@AfterEach}} chạy cleanup sau mỗi test method nếu JVM còn sống',
+    'Docker daemon tự xóa mọi container đang chạy mỗi phút một lần',
     'Ryuk (resource reaper) — container phụ do Testcontainers khởi động để theo dõi và xóa container test',
-    'Testcontainers không dọn dẹp, phải xóa tay'
+    'Testcontainers không dọn dẹp gì, lập trình viên phải tự xóa container tay'
   ],
   answer: 2,
   explain: `**Tóm tắt:** Testcontainers khởi động một container phụ tên Ryuk làm "resource reaper" (kẻ dọn dẹp): nó theo dõi kết nối từ JVM test và xóa mọi container test khi JVM thoát - kể cả khi thoát bất thường.
@@ -2229,54 +2229,63 @@ page.getByRole(AriaRole.BUTTON,
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{page.waitForLoadState("networkidle")}} thường dùng khi nào?',
   options: [
-    'Chờ trang không còn request mạng trong một khoảng thời gian',
-    'Chờ phần tử xuất hiện',
-    'Chờ file tải xong',
-    'Chờ popup mở'
+    'Chờ trang không còn request mạng trong khoảng 500ms liên tục, hữu ích sau navigation nặng',
+    'Chờ một phần tử cụ thể xuất hiện hoặc đạt trạng thái mong muốn trên trang',
+    'Chờ file tải về hoàn tất trước khi tiếp tục kiểm tra',
+    'Chờ popup hoặc tab mới mở ra từ thao tác click'
   ],
   answer: 0,
   explain: `**Tóm tắt:** {{networkidle}} chờ cho đến khi không còn request mạng trong ~500ms, hữu ích sau navigation nặng.
-  
+
+### Vì sao đáp án đúng
+  - **Chờ trang không còn request mạng trong khoảng 500ms liên tục**: {{networkidle}} chờ đến khi không còn request mạng trong ~500ms, phù hợp sau navigation nặng hoặc SPA load dữ liệu; không phải chờ phần tử hay file.
+
 ### Vì sao các phương án còn lại sai
-  - **Chờ phần tử**: Dùng locator/assertion.
-  - **Chờ file**: Dùng {{waitForDownload}}.
-  - **Chờ popup**: Dùng {{waitForPopup}}.`
+  - **Chờ một phần tử cụ thể xuất hiện**: Dùng locator/web-first assertion như {{assertThat(locator).isVisible()}}.
+  - **Chờ file tải về hoàn tất**: Dùng {{waitForDownload}} để nhận sự kiện download.
+  - **Chờ popup hoặc tab mới mở**: Dùng {{waitForPopup}} để bắt sự kiện popup.`
 },
 {
   id: 'qz-autotest-084',
   topic: 'autotest', level: 'mid',
   q: 'Để chụp screenshot khi test fail trong Playwright for Java, cách nào hợp lý?',
   options: [
-    'Gọi {{page.screenshot()}} trong {{@AfterEach}} khi test fail',
-    'Chỉ cần bật headed mode',
-    'Dùng {{Thread.sleep}} rồi chụp',
-    'Không cần screenshot vì có trace'
+    'Gọi {{page.screenshot()}} trong cleanup khi test fail để lưu minh chứng tức thời',
+    'Chỉ cần bật headed mode là đủ để xem lỗi khi chạy',
+    'Dùng {{Thread.sleep}} rồi chụp ảnh sau khi chờ cứng',
+    'Không cần screenshot vì đã có trace đầy đủ'
   ],
   answer: 0,
   explain: `**Tóm tắt:** Chụp screenshot trong cleanup khi fail giúp debug nhanh; trace đầy đủ hơn nhưng screenshot là minh chứng tức thời.
-  
+
+### Vì sao đáp án đúng
+  - **Gọi {{page.screenshot()}} trong cleanup khi test fail**: Chụp ảnh trạng thái UI tại thời điểm fail, hữu ích cho báo cáo và debug nhanh; nên đặt trong cleanup có điều kiện fail.
+
 ### Vì sao các phương án còn lại sai
-  - **Headed mode**: CI thường headless, không khả thi.
-  - **Thread.sleep**: Chờ cứng không giải quyết timing.
-  - **Chỉ trace**: Trace tốt nhưng screenshot vẫn hữu ích cho báo cáo nhanh.`
+  - **Chỉ cần bật headed mode**: CI thường chạy headless, không khả thi để quan sát.
+  - **Dùng {{Thread.sleep}} rồi chụp**: Chờ cứng không giải quyết timing và vẫn có thể chụp sai thời điểm.
+  - **Không cần screenshot vì đã có trace**: Trace tốt nhưng screenshot vẫn hữu ích cho báo cáo nhanh và chia sẻ.`
 },
 {
   id: 'qz-autotest-085',
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{locator.press("Enter")}} thường dùng để làm gì?',
   options: [
-    'Gửi phím Enter vào phần tử đang focus',
-    'Chụp screenshot',
-    'Điều hướng trang',
-    'Tạo context mới'
+    'Gửi phím Enter vào phần tử đang focus để submit form hoặc điều hướng',
+    'Chụp screenshot trạng thái hiện tại của phần tử',
+    'Điều hướng trang tới URL được chỉ định',
+    'Tạo browser context mới để cô lập session'
   ],
   answer: 0,
   explain: `**Tóm tắt:** {{press}} mô phỏng nhấn phím trên phần tử (Enter/Tab/...), thường dùng submit form hoặc điều hướng keyboard.
-  
+
+### Vì sao đáp án đúng
+  - **Gửi phím Enter vào phần tử đang focus**: {{press}} mô phỏng nhấn phím trên phần tử, thường dùng submit form hoặc điều hướng bàn phím.
+
 ### Vì sao các phương án còn lại sai
-  - **Screenshot**: Dùng {{screenshot}}.
-  - **Điều hướng**: Dùng {{navigate}}.
-  - **Context**: Dùng {{newContext}}.`
+  - **Chụp screenshot**: Dùng {{screenshot}}.
+  - **Điều hướng trang**: Dùng {{navigate}}.
+  - **Tạo browser context mới**: Dùng {{newContext}}.`
 },
 {
   id: 'qz-autotest-086',
@@ -2318,35 +2327,42 @@ page.getByRole(AriaRole.BUTTON,
   topic: 'autotest', level: 'mid',
   q: 'Trong Playwright, {{page.frameLocator("iframe").getByRole(...)}} dùng để làm gì?',
   options: [
-    'Đi vào iframe và định vị phần tử bên trong',
-    'Chụp screenshot của iframe',
-    'Chặn request trong iframe',
-    'Tạo context mới'
+    'Đi vào iframe và định vị phần tử bên trong an toàn hơn truy cập DOM chéo frame',
+    'Chụp screenshot của nội dung bên trong iframe',
+    'Chặn hoặc sửa request mạng phát sinh trong iframe',
+    'Tạo browser context mới để cô lập iframe'
   ],
   answer: 0,
   explain: `**Tóm tắt:** {{frameLocator}} tạo locator phạm vi iframe, cho phép chain locator bên trong; an toàn hơn truy cập DOM chéo frame.
-  
+
+### Vì sao đáp án đúng
+  - **Đi vào iframe và định vị phần tử bên trong**: {{frameLocator}} tạo locator phạm vi iframe, cho phép chain locator bên trong an toàn hơn truy cập DOM chéo frame.
+
 ### Vì sao các phương án còn lại sai
-  - **Screenshot**: Dùng {{screenshot}}.
-  - **Chặn request**: Dùng {{route}}.
-  - **Context**: Dùng {{newContext}}.`
+  - **Chụp screenshot của iframe**: Dùng {{screenshot}}.
+  - **Chặn hoặc sửa request mạng**: Dùng {{route}}.
+  - **Tạo browser context mới**: Dùng {{newContext}}.`
 },
 {
   id: 'qz-autotest-089',
   topic: 'autotest', level: 'mid',
   q: 'Để mock API trả dữ liệu cố định trong Playwright, API nào phù hợp?',
   options: [
-    '{{page.route("**/api/users", route -> route.fulfill(...))}}',
-    '{{page.waitForRequest("**/api/users")}}',
-    '{{page.waitForResponse("**/api/users")}}',
-    '{{page.setExtraHTTPHeaders(...)}}'
+    '{{page.route("**/api/users", route -> route.fulfill(...))}} để trả response giả lập',
+    '{{page.waitForRequest("**/api/users")}} chỉ chờ request được gửi đi',
+    '{{page.waitForResponse("**/api/users")}} chỉ chờ response về',
+    '{{page.setExtraHTTPHeaders(...)}} chỉ thêm header vào request'
   ],
   answer: 0,
   explain: `**Tóm tắt:** {{route}} với {{fulfill}} trả response giả lập; {{waitForRequest/Response}} chỉ chờ, không mock.
-  
+
+### Vì sao đáp án đúng
+  - **{{page.route}} với {{fulfill}}**: Chặn request matching pattern và trả response giả lập do bạn định nghĩa, phù hợp mock API.
+
 ### Vì sao các phương án còn lại sai
-  - **waitForRequest/Response**: Chỉ lắng nghe sự kiện, không chặn/sửa.
-  - **setExtraHTTPHeaders**: Chỉ thêm header, không mock body.`
+  - **{{waitForRequest}}**: Chỉ lắng nghe sự kiện request được gửi, không chặn/sửa.
+  - **{{waitForResponse}}**: Chỉ lắng nghe sự kiện response về, không mock body.
+  - **{{setExtraHTTPHeaders}}**: Chỉ thêm header vào request, không mock dữ liệu.`
 },
 {
   id: 'qz-autotest-090',
