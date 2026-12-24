@@ -8714,16 +8714,31 @@ Trong code: dùng {{SELECT ... FOR UPDATE}} lock các row limit liên quan theo 
 ### Velocity Limit với Token Bucket (Redis)
 Velocity (số giao dịch/time window) cần throughput cao → dùng Redis token bucket:
 ~~~lua
--- KEYS[1] = velocity:{customer_id}:{window_id}, ARGV[1] = capacity, ARGV[2] = refill_rate_per_sec
-local current = tonumber(redis.call('GET', KEYS[1]) or ARGV[1])
-if current > 0 then
-  redis.call('SET', KEYS[1], current - 1, 'EX', 300) -- 5 min window; không dùng DECR: key chưa có thì DECR ra -1, chặn luôn request sau
-  return 1 -- allowed
-else
-  return 0 -- rate limited
+-- KEYS[1] = bucket:{customer_id}
+-- ARGV[1] = capacity (số token), ARGV[2] = refill_per_sec, ARGV[3] = now_ms, ARGV[4] = ttl_ms
+local capacity = tonumber(ARGV[1])
+local rate = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local tokens = tonumber(data[1])
+local ts = tonumber(data[2])
+if tokens == nil then
+  tokens = capacity
+  ts = now
 end
+local elapsed = math.max(0, (now - ts) / 1000)
+tokens = math.min(capacity, tokens + elapsed * rate)
+local allowed = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
+end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('PEXPIRE', KEYS[1], ttl)
+return allowed
 ~~~
-Refill bằng background job hoặc Lua script tính toán dựa trên {{last_refill_timestamp}}.
+Refill tính trong cùng Lua script dựa trên {{ts}} (ms lần gọi trước), không cần background job.
 ### Shared Limits (Limit Pool)
 Tài khoản chính + phụ dùng chung một pool daily limit 500tr. Mỗi lần trừ, phải lock **pool row** trước, rồi mới trừ các individual limit:
 ~~~sql
@@ -8773,7 +8788,7 @@ Một ngân hàng số có 1 triệu khách, 10 triệu giao dịch/ngày. Hệ 
 2PC (two-phase commit) không phù hợp: blocking, coordinator failure = blocked transaction, không scale. Dùng **Saga với compensation**:
 ~~~seq
 title: Cross-shard transfer A(shard 1) -> B(shard 2)
-actors: Client | Orchestrator | Shard1 Ledger | Shard2 Ledger
+actors: Client | Orchestrator | Shard1 | Shard2
 Client -> Orchestrator: transfer 100k A->B (idem=K1)
 Orchestrator -> Shard1: debit A 100k (idem=K1, saga_step=1)
 Shard1 --> Orchestrator: debit_ok, reserve_entry=RE1
