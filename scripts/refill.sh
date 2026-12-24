@@ -27,6 +27,20 @@ movable() {
   echo $files
 }
 
+# task files a kilo worker could start now: not reserved for Claude, After: dependency DONE and committed (worker.sh rules)
+takeable() {
+  local f dep
+  for f in "$@"; do
+    grep -qi '^Agent: *claude' "$f" && continue
+    dep=$(grep -m1 '^After:' "$f" | awk '{print $2}')
+    if [ -n "$dep" ]; then
+      grep -q '^Status: DONE' tasks/"$dep"-*.md 2>/dev/null || continue
+      [ -n "$(git status --porcelain -- tasks/"$dep"-*.md 2>/dev/null)" ] && continue
+    fi
+    echo "$f"
+  done
+}
+
 once() {
   local open
   # readability pass: a verdict task for every DONE proposal batch (written straight into tasks/, a few at a time);
@@ -38,7 +52,9 @@ once() {
   case "$aout" in *wrote*) log "$aout"; echo "${aout#*wrote }" | grep -o 'T[0-9]*' >> logs/only-extra ;; esac
   # open = TODO worker tasks (review tasks *R belong to autopilot; translations run last and do not count) (standing audit tasks -audit-q- do not count either: they would keep the backlog from ever draining)
   # only tasks the workers actually take (listed in logs/only-extra): old legacy TODO files must not hide an empty queue
-  open=$(grep -l '^Status: TODO$' tasks/T*.md 2>/dev/null | grep -v -e 'R-review' -e '-audit-q-' | xargs -r grep -L 'js/i18n/' \
+  # and only tasks a kilo worker could start now (2026-12-24: Claude-claimed tasks and After:-blocked chains counted as
+  # "open", so refill stayed quiet while the workers had nothing to take) — same rules as worker.sh
+  open=$(takeable $(grep -l '^Status: TODO$' tasks/T*.md 2>/dev/null | grep -v -e 'R-review' -e '-audit-q-' | xargs -r grep -L 'js/i18n/') \
     | xargs -rn1 basename | cut -d- -f1 | grep -xF -f logs/only-extra 2>/dev/null | wc -l)
   [ "$open" -ge "$MIN" ] && return 0
   # only tasks whose After: dependency is already DONE in HEAD — moving a chained successor early makes autopilot
