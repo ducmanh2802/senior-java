@@ -20098,6 +20098,540 @@ Mặc định JUnit 5 dùng {{Lifecycle.PER_METHOD}}: mỗi method test instanti
 
 > Senior tip: RANDOM_PORT thích hợp khi bạn cần test tích hợp thực tế với HTTP server thật (ví dụ kiểm tra filter, CORS, serialization qua mạng). MOCK thích hợp cho unit test tầng controller, chạy nhanh hơn nhiều vì không khởi động server thật.`
   },
+  {
+    id: 'qz-sql-123',
+    topic: 'sql', level: 'senior',
+    q: `Sàn thương mại điện tử hư cấu "Sàn Mây" (PostgreSQL 15) cần xoá đơn của 3 khách gian lận. Bảng {{orders}} có 1.200.000 dòng, trong đó 5.000 đơn của khách vãng lai có {{customer_id}} là NULL. Bảng {{blacklist}} có đúng 3 dòng, cột mã khách tên là {{cust_id}}. Dev chạy:
+~~~sql
+BEGIN;
+DELETE FROM orders
+WHERE customer_id IN (SELECT customer_id FROM blacklist);
+-- psql in ra: DELETE 1195000
+~~~
+Trên staging (bảng blacklist rỗng) script in {{DELETE 0}} nên đã được coi là "test xong". Vì sao trên production gần như cả bảng bị xoá?`,
+    options: [
+      'Blacklist không có cột customer_id nên câu lệnh lỗi ngay ở bước phân tích; con số 1195000 chỉ là số dòng planner ước lượng, in kèm thông báo lỗi, thực tế chưa dòng nào bị xoá',
+      'Subquery không tìm thấy cột nên trả về 3 giá trị NULL cho mỗi đơn; PostgreSQL coi {{x IN (NULL, NULL, NULL)}} là đúng với mọi x nên gần như mọi dòng bị xoá',
+      '{{customer_id}} không có ở blacklist nên được hiểu là {{orders.customer_id}} của câu ngoài: mỗi đơn được so với chính nó, nên mọi đơn có customer_id khác NULL đều khớp',
+      'Blacklist không có foreign key tới orders nên PostgreSQL không biết điều kiện nối, đành đổi IN thành CROSS JOIN giữa hai bảng; mọi đơn khớp với tích Descartes đó nên bị xoá'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: tên cột bị "bắt" sang câu ngoài.** {{customer_id}} không tồn tại trong blacklist nên PostgreSQL dùng cột cùng tên của orders; subquery trở thành subquery tương quan luôn trả về chính giá trị đang xét.
+
+### Vì sao đúng: PostgreSQL tìm tên cột thế nào
+1. Gặp tên cột không ghi bảng (unqualified) trong subquery, PostgreSQL tìm trước trong FROM của chính subquery, tức {{blacklist}}.
+2. Không thấy thì tìm tiếp ra câu bao ngoài, tức {{orders}}. Đây là quy tắc phạm vi tên của chuẩn SQL, cũng chính là cơ chế cho phép viết subquery tương quan kiểu {{EXISTS (SELECT 1 FROM blacklist b WHERE b.cust_id = o.customer_id)}}. Tên vẫn phân giải được nên không có lỗi nào.
+3. Câu lệnh thực chất là {{DELETE FROM orders o WHERE o.customer_id IN (SELECT o.customer_id FROM blacklist)}}.
+4. Với mỗi đơn, subquery trả về chính {{o.customer_id}} lặp lại 3 lần (blacklist có 3 dòng). {{5 IN (5, 5, 5)}} là true, nên mọi đơn có customer_id khác NULL bị xoá: 1.200.000 − 5.000 = 1.195.000 dòng.
+5. 5.000 đơn vãng lai thoát vì {{NULL IN (NULL, NULL, NULL)}} cho NULL (UNKNOWN), mà WHERE chỉ giữ dòng có kết quả true.
+6. Trên staging, blacklist rỗng nên subquery trả 0 dòng; IN trên tập rỗng là false, vì thế {{DELETE 0}}. Test "xanh" chỉ vì dữ liệu test không chạm tới trường hợp nguy hiểm.
+
+May mà script mở {{BEGIN}}: số dòng psql in ra là số dòng đã xoá thật trong transaction đang mở, chỉ cần {{ROLLBACK}} là khôi phục.
+
+### Vì sao các phương án khác sai
+- **Báo lỗi, 1195000 chỉ là ước lượng**: không có lỗi vì tên đã phân giải hợp lệ sang câu ngoài. {{DELETE 1195000}} là command tag báo số dòng đã xoá thật; con số ước lượng chỉ xuất hiện trong EXPLAIN.
+- **Subquery trả NULL nên IN luôn đúng**: subquery trả giá trị của chính đơn đang xét chứ không trả NULL. Hơn nữa so sánh với NULL cho UNKNOWN chứ không phải true; nếu subquery toàn NULL thì không dòng nào bị xoá.
+- **Không có foreign key nên IN thành CROSS JOIN**: foreign key không ảnh hưởng cách PostgreSQL hiểu IN, và IN không bao giờ bị đổi thành CROSS JOIN. Bảng cũng không bị xoá hết: 5.000 đơn có customer_id NULL vẫn còn.
+
+### Cách phòng
+~~~sql
+-- Luôn ghi alias trước tên cột trong subquery: gõ sai tên sẽ lỗi ngay
+DELETE FROM orders o
+WHERE o.customer_id IN (SELECT b.customer_id FROM blacklist b);
+-- ERROR: column b.customer_id does not exist
+
+-- Viết bằng EXISTS, điều kiện nối hiện rõ
+DELETE FROM orders o
+WHERE EXISTS (SELECT 1 FROM blacklist b WHERE b.cust_id = o.customer_id);
+~~~
+- Chạy lệnh xoá/sửa hàng loạt trong transaction, đọc số dòng bị ảnh hưởng rồi mới {{COMMIT}}; lệch xa kỳ vọng thì {{ROLLBACK}}.
+- Test với dữ liệu chạm điều kiện (blacklist có vài dòng), không chỉ với bảng rỗng.
+
+> Senior tip: trong code Java, kiểm tra số dòng trả về từ {{executeUpdate()}} hoặc {{jdbcTemplate.update(...)}}: job "xoá đơn của 3 khách" mà số dòng vượt ngưỡng hợp lý (ví dụ hơn 10.000) thì ném exception để transaction rollback. Một dòng kiểm tra như vậy rẻ hơn rất nhiều so với khôi phục 1,2 triệu đơn từ backup.`
+  },
+  {
+    id: 'qz-sql-124',
+    topic: 'sql', level: 'senior',
+    multi: true,
+    q: `Job đối soát cuối ngày của ví điện tử hư cấu "Ví Sen" (PostgreSQL 15) so sổ cái nội bộ với sao kê ngân hàng:
+~~~sql
+-- ledger:    ('T1', 100), ('T2', 200), ('T3', 300)
+-- bank_stmt: ('T1', 100), ('T2', 250), ('T4', 400)
+-- cột amount của cả hai bảng đều NOT NULL
+SELECT COALESCE(l.txn_ref, b.txn_ref) AS ref,
+       l.amount AS ledger_amt, b.amount AS bank_amt
+FROM ledger l
+FULL JOIN bank_stmt b ON b.txn_ref = l.txn_ref
+WHERE l.amount <> b.amount;
+~~~
+Kế toán phản ánh báo cáo lệch bị thiếu giao dịch. Nhận định nào **đúng**? (Chọn 2)`,
+    options: [
+      'Kết quả có đủ T2, T3 và T4: FULL JOIN giữ dòng không khớp của cả hai bảng, và phép so sánh {{<>}} giữa một số với NULL cho true nên các dòng đó vẫn qua WHERE',
+      'Kết quả chỉ có T2: với T3, T4 một phía là NULL nên {{l.amount <> b.amount}} cho UNKNOWN và bị WHERE loại; FULL JOIN thực chất chạy như INNER JOIN',
+      'Chỉ cần đổi sang {{ledger l LEFT JOIN bank_stmt b}} rồi lọc bằng {{IS DISTINCT FROM}}: sổ cái là nguồn chuẩn nên giao dịch lệch nào cũng có dòng ở ledger và sẽ được bắt hết',
+      'Thay {{<>}} bằng {{IS DISTINCT FROM}} thì kết quả có đủ T2 (lệch tiền), T3 (chỉ có trong sổ cái) và T4 (chỉ có trong sao kê)',
+      'Phải viết lại bằng UNION của một LEFT JOIN và một RIGHT JOIN, vì giống MySQL, PostgreSQL không hỗ trợ FULL OUTER JOIN nên báo cáo mới thiếu dòng'
+    ],
+    answer: [1, 3],
+    explain: `**Đáp án đúng: câu hiện tại chỉ ra T2; đổi {{<>}} thành {{IS DISTINCT FROM}} thì ra đủ T2, T3, T4.**
+
+### Vì sao đúng: xem từng dòng sau FULL JOIN
+FULL JOIN tạo 4 dòng trước khi WHERE chạy:
+
+| ref | ledger_amt | bank_amt | l.amount <> b.amount |
+|---|---|---|---|
+| T1 | 100 | 100 | false |
+| T2 | 200 | 250 | true |
+| T3 | 300 | NULL | UNKNOWN |
+| T4 | NULL | 400 | UNKNOWN |
+
+Mọi phép so sánh thường với NULL ({{=}}, {{<>}}, {{<}}…) đều cho UNKNOWN, và WHERE chỉ giữ dòng **true**. Vì thế T3 (sổ cái đã ghi nhưng ngân hàng chưa có tiền) và T4 (tiền vào ngân hàng mà sổ cái không ghi) biến mất, đúng hai loại lệch nguy hiểm nhất. Planner cũng thấy điều kiện này loại mọi dòng có NULL ở bất kỳ phía nào nên rút FULL JOIN thành inner join: EXPLAIN chỉ còn một phép nối thường (ví dụ {{Hash Join}}), không còn chữ Full.
+
+{{IS DISTINCT FROM}} coi NULL là một giá trị so sánh được: {{300 IS DISTINCT FROM NULL}} là true, {{NULL IS DISTINCT FROM NULL}} là false, hai số bằng nhau là false. Kết quả có T2, T3, T4; T1 khớp nên không hiện.
+~~~sql
+SELECT COALESCE(l.txn_ref, b.txn_ref) AS ref,
+       l.amount AS ledger_amt, b.amount AS bank_amt
+FROM ledger l
+FULL JOIN bank_stmt b ON b.txn_ref = l.txn_ref   -- điều kiện nối giữ phép bằng
+WHERE l.amount IS DISTINCT FROM b.amount;         -- lọc sau khi nối
+~~~
+Plan lúc này vẫn là một Full Join (ví dụ {{Hash Full Join}}) kèm {{Filter: (l.amount IS DISTINCT FROM b.amount)}}: phép nối vẫn dùng điều kiện bằng trên txn_ref, chỉ phần lọc thay đổi.
+
+### Vì sao các phương án khác sai
+- **Có đủ T2, T3, T4 vì FULL JOIN giữ dòng không khớp**: FULL JOIN có giữ, nhưng WHERE chạy sau phép nối và loại chính các dòng đó, vì so sánh {{<>}} giữa một số với NULL cho UNKNOWN chứ không phải true.
+- **Đổi sang LEFT JOIN và dùng IS DISTINCT FROM**: LEFT JOIN từ ledger bỏ mất dòng chỉ có ở bank_stmt, nên vẫn thiếu T4. Giao dịch lệch không phải lúc nào cũng có dòng ở sổ cái: T4 chính là tiền vào ngân hàng mà sổ cái chưa ghi.
+- **PostgreSQL không hỗ trợ FULL OUTER JOIN**: PostgreSQL hỗ trợ đầy đủ; báo cáo thiếu dòng là do WHERE chứ không phải do phép nối. Không có FULL OUTER JOIN là giới hạn của **MySQL** (kể cả bản 8.x), nơi phải ghép LEFT JOIN và RIGHT JOIN bằng UNION.
+
+> Senior tip: báo cáo đối soát nên có cột phân loại lệch, ví dụ {{CASE WHEN l.txn_ref IS NULL THEN 'MISSING_IN_LEDGER' WHEN b.txn_ref IS NULL THEN 'MISSING_IN_BANK' ELSE 'AMOUNT_MISMATCH' END}}, và theo dõi số lượng từng loại mỗi ngày. Số MISSING tăng vọt thường là lỗi tích hợp (file sao kê thiếu, consumer ngừng chạy) chứ không phải lỗi tiền, cần cảnh báo riêng.`
+  },
+  {
+    id: 'qz-sql-125',
+    topic: 'sql', level: 'mid',
+    q: `Báo cáo công nợ cần tổng tiền đơn và tổng tiền đã trả của mỗi khách (PostgreSQL 15):
+~~~sql
+-- orders:   (10, khách 1, 100), (11, khách 1, 200)
+-- payments: (20, khách 1, 50), (21, khách 1, 50), (22, khách 1, 50)
+SELECT c.id,
+       SUM(o.amount) AS order_total,
+       SUM(p.amount) AS paid_total
+FROM customers c
+LEFT JOIN orders   o ON o.customer_id = c.id
+LEFT JOIN payments p ON p.customer_id = c.id
+GROUP BY c.id;
+~~~
+Dòng của khách 1 có giá trị (order_total, paid_total) là gì, và sửa thế nào?`,
+    options: [
+      '(300, 150): GROUP BY c.id gom các dòng của khách 1 lại và khử các dòng trùng do JOIN sinh ra trước khi tính SUM, nên kết quả đã đúng',
+      '(900, 300): mỗi đơn ghép với mỗi khoản trả (2 × 3 = 6 dòng) trước khi SUM; sửa bằng cách SUM riêng từng bảng con theo customer_id rồi mới JOIN vào customers',
+      '(900, 300) vì các dòng bị nhân lên trước khi SUM; sửa bằng {{SUM(DISTINCT o.amount)}} và {{SUM(DISTINCT p.amount)}} để mỗi khoản tiền chỉ được cộng đúng một lần',
+      '(300, 300): chỉ bảng JOIN sau cùng (payments) bị nhân theo số đơn, còn orders JOIN trước nên vẫn đúng; sửa bằng cách đổi thứ tự hai phép JOIN'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: (900, 300).** Hai quan hệ một-nhiều cùng JOIN vào customers tạo tích Descartes giữa đơn và khoản trả của cùng một khách, nên mỗi giá trị bị cộng nhiều lần.
+
+### Vì sao đúng: xem dữ liệu ngay trước GROUP BY
+JOIN chạy trước GROUP BY. Khách 1 có 2 đơn và 3 khoản trả. Điều kiện nối của payments chỉ ràng buộc với {{c.id}}, không liên quan gì tới đơn, nên mỗi đơn ghép với cả 3 khoản trả:
+
+| o.id | o.amount | p.id | p.amount |
+|---|---|---|---|
+| 10 | 100 | 20 | 50 |
+| 10 | 100 | 21 | 50 |
+| 10 | 100 | 22 | 50 |
+| 11 | 200 | 20 | 50 |
+| 11 | 200 | 21 | 50 |
+| 11 | 200 | 22 | 50 |
+
+- {{SUM(o.amount)}} = (100 + 200) × 3 = 900: mỗi đơn bị đếm 3 lần (bằng số khoản trả).
+- {{SUM(p.amount)}} = (50 + 50 + 50) × 2 = 300: mỗi khoản trả bị đếm 2 lần (bằng số đơn).
+- {{COUNT(*)}} cũng sai: 6 thay vì 2 đơn.
+
+Hiện tượng này gọi là fan-out (còn gọi là chasm trap): khách càng nhiều đơn và khoản trả thì số liệu càng phình, nên lỗi thường chỉ lộ ra ở khách lớn, còn dữ liệu test ít dòng trông vẫn đúng.
+
+### Sửa: tổng hợp từng nhánh trước rồi mới nối
+~~~sql
+SELECT c.id,
+       COALESCE(o.total, 0) AS order_total,
+       COALESCE(p.total, 0) AS paid_total
+FROM customers c
+LEFT JOIN (SELECT customer_id, SUM(amount) AS total
+           FROM orders GROUP BY customer_id) o ON o.customer_id = c.id
+LEFT JOIN (SELECT customer_id, SUM(amount) AS total
+           FROM payments GROUP BY customer_id) p ON p.customer_id = c.id;
+-- khách 1: (300, 150)
+~~~
+Mỗi subquery trả tối đa một dòng cho mỗi khách, nên phép nối không còn nhân dòng. {{COALESCE}} đổi NULL thành 0 cho khách chưa có đơn hoặc chưa trả tiền, vì LEFT JOIN không khớp sẽ cho NULL.
+
+### Vì sao các phương án khác sai
+- **(300, 150), GROUP BY tự khử dòng trùng**: GROUP BY chỉ gom các dòng đã bị nhân vào một nhóm rồi cộng tất cả; không hệ quản trị nào tự khử trùng trước SUM.
+- **Sửa bằng SUM(DISTINCT)**: DISTINCT bỏ trùng theo **giá trị**, không theo **dòng**. Ba khoản trả đều là 50 nên {{SUM(DISTINCT p.amount)}} chỉ ra 50 thay vì 150; hai đơn khác nhau cùng 100 cũng sẽ bị gộp làm một. Kết quả chỉ đúng tình cờ khi mọi giá trị khác nhau.
+- **(300, 300), chỉ bảng JOIN sau bị nhân**: phép nhân xảy ra theo cả hai chiều: đơn bị nhân theo số khoản trả và khoản trả bị nhân theo số đơn. Đổi thứ tự hai LEFT JOIN vẫn ra đúng 6 dòng đó nên kết quả không đổi.
+
+> Senior tip: khi review SQL báo cáo, đếm số quan hệ một-nhiều cùng JOIN vào một bảng gốc; từ hai trở lên mà có SUM hoặc COUNT thì nghi ngay. Cách kiểm tra nhanh: so {{SELECT SUM(amount) FROM orders}} với tổng cột order_total của báo cáo; hai số lệch nhau là đã có fan-out.`
+  },
+  {
+    id: 'qz-sql-126',
+    topic: 'sql', level: 'mid',
+    q: `Dashboard marketing tính tỷ lệ chuyển đổi theo chiến dịch (PostgreSQL 15). Chiến dịch A có 1.000 lượt truy cập, trong đó 37 lượt chuyển đổi:
+~~~sql
+SELECT campaign,
+       COUNT(*) FILTER (WHERE converted) / COUNT(*) AS rate
+FROM visits
+GROUP BY campaign;
+~~~
+Cột {{rate}} của chiến dịch A có giá trị gì?`,
+    options: [
+      '0.037',
+      '3.7',
+      'Lỗi: mệnh đề {{FILTER}} không dùng được bên trong một biểu thức chia',
+      '0'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: 0.** COUNT trả kiểu bigint; trong PostgreSQL, số nguyên chia số nguyên là phép chia nguyên: phần thập phân bị cắt, làm tròn về phía 0.
+
+### Vì sao đúng
+1. {{COUNT(*) FILTER (WHERE converted)}} chỉ đếm các dòng thoả điều kiện trong nhóm: 37. {{COUNT(*)}} đếm cả nhóm: 1000. Cả hai đều có kiểu **bigint**.
+2. Toán tử {{/}} giữa hai số nguyên cho ra số nguyên: 37 / 1000 = 0 (phần 0,037 bị cắt). Tương tự {{7 / 2}} = 3 và {{-7 / 2}} = -3.
+3. Vì vậy dashboard hiện 0 cho mọi chiến dịch, trừ chiến dịch chuyển đổi 100% (ví dụ 40 / 40 = 1). Đây là bug kinh điển: test bằng dữ liệu "tròn" thì thấy đúng, lên production thì mọi tỷ lệ đều về 0.
+
+### Sửa đúng
+~~~sql
+SELECT campaign,
+       ROUND(100.0 * COUNT(*) FILTER (WHERE converted) / COUNT(*), 2) AS pct,  -- 3.70
+       AVG(converted::int) AS rate                                           -- 0.0370...
+FROM visits
+GROUP BY campaign;
+~~~
+- {{100.0}} là numeric nên {{100.0 * 37}} thành numeric, phép chia sau đó là chia thập phân. **Thứ tự rất quan trọng**: viết {{COUNT(*) FILTER (WHERE converted) / COUNT(*) * 100.0}} vẫn ra 0.0, vì phép chia nguyên chạy trước (nhân và chia cùng độ ưu tiên, tính từ trái sang phải).
+- {{AVG(converted::int)}}: ép boolean thành 0/1 rồi lấy trung bình; AVG của số nguyên trả về numeric nên không bị cắt.
+- Khi mẫu số có thể bằng 0 (ví dụ mẫu số cũng là một COUNT có FILTER), bọc {{NULLIF(denominator, 0)}} để nhận NULL thay vì lỗi {{division by zero}}.
+
+### Vì sao các phương án khác sai
+- **0.037**: đó là kết quả của phép chia thập phân, chỉ có khi ít nhất một vế là numeric hoặc float. Trong **MySQL**, toán tử {{/}} luôn chia thập phân (37 / 1000 ra 0.0370, muốn chia nguyên phải dùng {{DIV}}); Oracle cũng ra 0.037 vì COUNT trả NUMBER. Mang thói quen từ hai hệ này sang PostgreSQL chính là nguồn gốc của bug.
+- **3.7**: đây là tỷ lệ phần trăm, cần nhân thêm 100, nhưng câu lệnh không có phép nhân nào.
+- **FILTER không dùng được trong biểu thức chia**: {{COUNT(*) FILTER (WHERE ...)}} là một aggregate bình thường (cú pháp chuẩn SQL, PostgreSQL hỗ trợ từ 9.4), dùng được trong mọi phép tính. MySQL chưa có FILTER, ở đó viết {{SUM(CASE WHEN converted THEN 1 ELSE 0 END)}}.
+
+> Senior tip: với tỷ lệ và chỉ số tài chính, hãy chốt kiểu dữ liệu ngay trong SQL ({{numeric}} cộng {{ROUND}} rõ ràng) thay vì trả hai số đếm để Java tự chia. {{long / long}} trong Java cũng là chia nguyên, nên bug này có thể xuất hiện ở cả hai tầng; viết test với dữ liệu tỷ lệ lẻ như 37/1000 để bắt nó.`
+  },
+  {
+    id: 'qz-sql-127',
+    topic: 'sql', level: 'senior',
+    q: `Màn hình hàng đợi của hệ thống hỗ trợ khách hàng hư cấu "Tâm An" (PostgreSQL 15) lấy 50 ticket OPEN có mức ưu tiên cao nhất; cùng mức ưu tiên thì ticket **cũ nhất** được xử lý trước:
+~~~sql
+SELECT id, title FROM tickets
+WHERE status = 'OPEN'
+ORDER BY priority DESC, created_at ASC
+LIMIT 50;
+-- tickets: 3 triệu dòng, 900.000 ticket OPEN, trong đó 150.000 ticket mức 4
+-- priority từ 1 đến 4 (4 là cao nhất), cả hai cột đều NOT NULL
+-- index hiện có: ix_tickets_queue ON tickets (status, priority, created_at)
+~~~
+{{EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)}} cho thấy (trích các dòng chính):
+~~~text
+Limit (actual rows=50 loops=1)
+  ->  Incremental Sort (actual rows=50 loops=1)
+        Sort Key: priority DESC, created_at
+        Presorted Key: priority
+        ->  Index Scan Backward using ix_tickets_queue on tickets (actual rows=150001 loops=1)
+              Index Cond: (status = 'OPEN'::text)
+~~~
+Thay đổi nào giúp PostgreSQL chỉ đọc đúng 50 entry của index, không cần bước sort, mà vẫn giữ đúng thứ tự nghiệp vụ?`,
+    options: [
+      '{{CREATE INDEX ON tickets (status, priority DESC, created_at)}}: thứ tự lưu trong index khớp đúng ORDER BY nên Index Scan đọc 50 entry đầu là dừng',
+      'Giữ index cũ, đổi ORDER BY thành {{priority DESC, created_at DESC}}: Index Scan Backward khi đó khớp hoàn toàn với ORDER BY nên Limit dừng ngay sau 50 entry',
+      '{{CREATE INDEX ON tickets (status, created_at, priority DESC)}}: đưa created_at lên trước để ticket cũ nhất luôn được đọc trước, còn priority DESC đã có sẵn trong index',
+      'Tạo thêm index riêng trên {{(priority)}} và {{(created_at)}}: PostgreSQL kết hợp chúng bằng BitmapAnd, mỗi index đã sắp sẵn một cột nên không cần sort nữa'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: index {{(status, priority DESC, created_at)}}.** B-tree đọc được theo cả hai chiều, nhưng không đảo chiều riêng từng cột; ORDER BY trộn DESC với ASC cần index khai báo đúng chiều tương đối giữa các cột.
+
+### Vì sao index cũ chưa đủ
+1. Index {{(status, priority, created_at)}} lưu entry theo thứ tự (priority ASC, created_at ASC) bên trong mỗi status.
+2. Quét xuôi cho ra (ASC, ASC); quét ngược ({{Index Scan Backward}}) cho ra (DESC, DESC). Không có chiều quét nào cho ra (priority DESC, created_at ASC).
+3. Planner tận dụng phần đã đúng: quét ngược để có sẵn priority DESC ({{Presorted Key: priority}}), rồi dùng {{Incremental Sort}} (có từ PostgreSQL 13) để sắp created_at trong từng nhóm priority.
+4. Muốn trả 50 dòng đầu, nó phải đọc trọn nhóm priority = 4 rồi mới sắp xếp được: 150.000 dòng, cộng 1 dòng của nhóm kế tiếp để biết nhóm đã hết, nên actual rows = 150001. Chỉ có 4 mức ưu tiên nên mỗi nhóm rất lớn, query đọc 150.000 dòng chỉ để lấy 50.
+
+### Vì sao index mới đúng
+{{CREATE INDEX ON tickets (status, priority DESC, created_at)}} lưu sẵn đúng thứ tự (priority DESC, created_at ASC) trong mỗi status. Plan trở thành {{Limit}} nằm ngay trên {{Index Scan}}: đọc 50 entry rồi dừng, không còn node sort nào. Index {{(status, priority, created_at DESC)}} cũng dùng được vì quét ngược cho ra đúng thứ tự cần. Điều cốt lõi là **chiều tương đối** giữa priority và created_at phải ngược nhau, giống hệt ORDER BY.
+
+### Vì sao các phương án khác sai
+- **Đổi sang created_at DESC**: plan nhanh nhưng đổi nghiệp vụ: ticket **mới nhất** được xử lý trước, ticket cũ bị đẩy xuống mãi (starvation) và vi phạm SLA. Không sửa yêu cầu nghiệp vụ để chiều theo index.
+- **(status, created_at, priority DESC)**: index sắp theo created_at trước nên các mức priority nằm trộn lẫn, không cho ra thứ tự priority DESC. Index cũ vẫn còn nên planner giữ nguyên plan Incremental Sort đọc 150.001 dòng; nếu chỉ có index mới này, PostgreSQL phải lấy cả 900.000 ticket OPEN rồi sort (top-N heapsort) mới chọn được 50 dòng.
+- **Index riêng và BitmapAnd**: BitmapAnd chỉ kết hợp các điều kiện lọc, mà WHERE không lọc theo priority hay created_at nên không có bitmap nào để AND. Kể cả khi có, bitmap chỉ là tập vị trí dòng, không giữ thứ tự của index; sau Bitmap Heap Scan vẫn phải sort toàn bộ các dòng khớp.
+
+> Senior tip: MySQL trước 8.0 chấp nhận cú pháp DESC trong index nhưng bỏ qua (vẫn lưu ASC); descending index thật chỉ có từ MySQL 8.0. Khi thiết kế index cho màn hình hàng đợi, chép nguyên ORDER BY vào định nghĩa index (sau các cột so sánh bằng) rồi kiểm chứng bằng EXPLAIN: plan tốt là Limit nằm ngay trên Index Scan, không có Sort hay Incremental Sort ở giữa.`
+  },
+  {
+    id: 'qz-sql-128',
+    topic: 'sql', level: 'mid',
+    q: `Team sản phẩm muốn danh sách khách có **đơn đầu tiên** bị huỷ, để tìm lỗi trải nghiệm ở lần mua đầu. Dev viết (PostgreSQL 15):
+~~~sql
+SELECT customer_id, id
+FROM (
+  SELECT o.*,
+         ROW_NUMBER() OVER (PARTITION BY customer_id
+                            ORDER BY created_at, id) AS rn
+  FROM orders o
+  WHERE status = 'CANCELLED'
+) t
+WHERE rn = 1;
+-- khách 1: đơn 10 PAID (01/11), đơn 11 CANCELLED (03/11)
+-- khách 2: đơn 20 CANCELLED (02/11), đơn 21 PAID (05/11)
+-- khách 3: đơn 30 PAID (04/11)
+~~~
+Query trả về gì, và có đúng yêu cầu không?`,
+    options: [
+      'Chỉ khách 2 (đơn 20), đúng yêu cầu: ROW_NUMBER đánh số trên mọi đơn của khách trước, sau đó WHERE mới giữ lại các đơn bị huỷ',
+      'Lỗi {{window functions are not allowed in WHERE}}: query con vừa có WHERE vừa có ROW_NUMBER trong cùng một SELECT, phải chuyển điều kiện status sang HAVING',
+      'Khách 1 (đơn 11) và khách 2 (đơn 20), sai yêu cầu: WHERE lọc trước khi ROW_NUMBER đánh số; phải đánh số trên mọi đơn rồi mới lọc status ở query ngoài',
+      'Khách 1 (đơn 11) và khách 2 (đơn 20), sai yêu cầu; chỉ cần đổi ROW_NUMBER thành RANK, vì RANK xếp hạng trên mọi đơn của khách chứ không chỉ các dòng còn lại sau WHERE'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: trả về khách 1 và khách 2, sai yêu cầu.** Lọc WHERE trước khi đánh số đã đổi câu hỏi từ "đơn đầu tiên có bị huỷ không" thành "đơn huỷ đầu tiên là đơn nào".
+
+### Thứ tự xử lý logic của một câu SELECT
+FROM/JOIN → WHERE → GROUP BY → HAVING → **window function** → SELECT → DISTINCT → ORDER BY → LIMIT. Window function chỉ nhìn thấy những dòng **còn lại sau WHERE**.
+
+### Đi từng bước với dữ liệu
+1. Query con lọc {{status = 'CANCELLED'}} trước: chỉ còn đơn 11 (khách 1) và đơn 20 (khách 2). Đơn 10 PAID của khách 1 đã bị loại.
+2. ROW_NUMBER đánh số trong phần còn lại: đơn 11 có rn = 1 vì là đơn huỷ duy nhất của khách 1; đơn 20 cũng có rn = 1.
+3. Kết quả gồm khách 1 và khách 2. Nhưng khách 1 thực ra mua thành công ở lần đầu (đơn 10), lần thứ hai mới huỷ.
+
+### Sửa
+~~~sql
+SELECT customer_id, id
+FROM (
+  SELECT o.*,
+         ROW_NUMBER() OVER (PARTITION BY customer_id
+                            ORDER BY created_at, id) AS rn
+  FROM orders o              -- đánh số trên MỌI đơn
+) t
+WHERE rn = 1                 -- đơn đầu tiên của mỗi khách
+  AND status = 'CANCELLED';  -- và đơn đó bị huỷ
+-- chỉ còn khách 2 (đơn 20)
+~~~
+Trên PostgreSQL có thể viết gọn bằng {{DISTINCT ON (customer_id)}} kèm {{ORDER BY customer_id, created_at, id}} trong query con rồi lọc status ở ngoài. Cột {{id}} trong ORDER BY là tiebreaker: hai đơn cùng created_at thì kết quả vẫn xác định, không đổi giữa các lần chạy.
+
+### Vì sao các phương án khác sai
+- **Chỉ khách 2, đúng yêu cầu**: đó là kết quả của câu đã sửa, không phải câu dev viết. Thứ tự thực tế ngược lại: WHERE lọc trước, ROW_NUMBER đánh số sau.
+- **Lỗi window function trong WHERE**: lỗi này chỉ xảy ra khi **gọi** window function ngay trong WHERE, ví dụ {{WHERE ROW_NUMBER() OVER (ORDER BY id) = 1}}; còn dùng alias rn trong WHERE cùng cấp thì báo {{column "rn" does not exist}}. Lọc theo một cột thường như status trong cùng SELECT có window function là hợp lệ, lọc rn ở query ngoài cũng hợp lệ, nên không có gì phải chuyển sang HAVING (HAVING dành cho điều kiện trên nhóm sau GROUP BY).
+- **Đổi sang RANK**: RANK cũng là window function nên cũng chỉ thấy các dòng còn lại sau WHERE. Nó chỉ khác ROW_NUMBER khi có giá trị trùng trong ORDER BY; ở đây (created_at, id) là duy nhất nên kết quả y hệt, lỗi lọc trước rồi mới đánh số vẫn còn nguyên.
+
+> Senior tip: gặp yêu cầu "bản ghi đầu tiên/mới nhất thoả X", hãy hỏi lại: lấy bản ghi đầu tiên rồi kiểm tra X, hay lọc X rồi mới lấy bản ghi đầu tiên? Hai cách cho kết quả khác nhau, và vị trí đặt điều kiện (trong hay ngoài query con) chính là câu trả lời. Viết test với một khách có cả đơn PAID lẫn CANCELLED để bắt lỗi này.`
+  },
+  {
+    id: 'qz-sql-129',
+    topic: 'sql', level: 'senior',
+    q: `Ứng dụng học ngoại ngữ cần tìm các chuỗi ngày học liên tiếp (streak) của mỗi người dùng (PostgreSQL 15). Bảng {{logins(user_id, day date)}} có khoá chính {{(user_id, day)}} nên mỗi ngày tối đa một dòng:
+~~~sql
+SELECT user_id, MIN(day) AS start_day, MAX(day) AS end_day,
+       COUNT(*) AS len
+FROM (
+  SELECT user_id, day,
+         day - (ROW_NUMBER() OVER (PARTITION BY user_id
+                                   ORDER BY day))::int AS grp
+  FROM logins
+) t
+GROUP BY user_id, grp;
+-- user 7 có các ngày (năm 2026): 01/12, 02/12, 03/12, 05/12, 06/12, 09/12
+~~~
+Kết quả cho user 7 là gì?`,
+    options: [
+      'Một dòng: từ 01/12 đến 09/12 (len = 6), vì day và ROW_NUMBER cùng tăng theo thứ tự ngày nên day − rn của mọi dòng đều bằng nhau',
+      'Hai dòng: từ 01/12 đến 06/12 (len = 5) và từ 09/12 đến 09/12 (len = 1)',
+      'Lỗi: PostgreSQL không cho trừ một số nguyên khỏi giá trị kiểu date, phải đổi số thứ tự sang interval trước khi trừ',
+      'Ba dòng: từ 01/12 đến 03/12 (len = 3), từ 05/12 đến 06/12 (len = 2), từ 09/12 đến 09/12 (len = 1)'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: ba dòng.** Đây là kỹ thuật "gaps and islands": trong một chuỗi ngày liên tiếp, day và số thứ tự rn cùng tăng 1 mỗi bước, nên hiệu day − rn không đổi và trở thành mã nhóm.
+
+### Tính từng dòng
+
+| day | rn | grp = day − rn |
+|---|---|---|
+| 01/12 | 1 | 30/11 |
+| 02/12 | 2 | 30/11 |
+| 03/12 | 3 | 30/11 |
+| 05/12 | 4 | 01/12 |
+| 06/12 | 5 | 01/12 |
+| 09/12 | 6 | 03/12 |
+
+- Ngày liên tiếp: day tăng 1, rn tăng 1, grp giữ nguyên.
+- Gặp khoảng trống (từ 03/12 sang 05/12): day tăng 2 nhưng rn chỉ tăng 1, nên grp nhảy sang giá trị mới. Mỗi giá trị grp là một "đảo" (island).
+- GROUP BY grp rồi lấy MIN, MAX, COUNT cho ra 3 chuỗi dài 3, 2 và 1 ngày.
+
+### Vì sao các phương án khác sai
+- **Một dòng dài 6 ngày**: day và rn chỉ cùng tăng 1 khi các ngày liên tiếp nhau; ở khoảng trống day nhảy 2 hoặc 3 ngày trong khi rn vẫn tăng 1, nên grp đổi ở 05/12 và ở 09/12.
+- **Hai dòng, từ 01/12 đến 06/12**: bỏ qua khoảng trống ngày 04/12. Ngày 03/12 và 05/12 không liên tiếp nên grp khác nhau (30/11 và 01/12).
+- **Lỗi trừ số nguyên khỏi date**: PostgreSQL có toán tử {{date - integer}} (trừ đi số ngày). Lỗi chỉ xảy ra nếu **bỏ** phép ép {{::int}}: ROW_NUMBER trả bigint và không có toán tử date − bigint, PostgreSQL báo {{operator does not exist: date - bigint}}. Câu trong đề đã ép kiểu nên chạy bình thường, không cần đổi sang interval.
+
+### Bẫy khi đưa vào production
+- **Trùng ngày**: nếu đọc từ bảng sự kiện (một người đăng nhập nhiều lần mỗi ngày), rn tăng mà day đứng yên nên chuỗi bị cắt sai. Khử trùng trước ({{SELECT DISTINCT user_id, day}}) hoặc dùng DENSE_RANK thay ROW_NUMBER; khi đó độ dài chuỗi phải đếm bằng {{COUNT(DISTINCT day)}} chứ không phải COUNT(*).
+- **Múi giờ**: nếu lưu {{timestamptz}}, đổi sang ngày theo giờ của người dùng, ví dụ {{(login_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date}}. Lấy ngày theo UTC thì buổi học lúc 6 giờ sáng giờ Việt Nam (UTC+7) bị tính vào ngày hôm trước, có thể làm đứt hoặc gộp sai streak.
+- **Streak hiện tại**: lấy đảo có {{end_day}} bằng hôm nay, hoặc hôm qua nếu hôm nay người dùng chưa học.
+
+> Senior tip: cùng mẫu này giải được nhiều bài production: gộp các khoảng thiết bị online liên tục, tìm dãy số hoá đơn bị nhảy số, gom các lần retry liên tiếp. Cách thay thế dễ đọc hơn: đánh dấu điểm bắt đầu đảo bằng {{LAG(day) OVER (PARTITION BY user_id ORDER BY day)}} (day trừ ngày trước lớn hơn 1, hoặc không có ngày trước) rồi cộng dồn cờ đó bằng {{SUM(...) OVER (PARTITION BY user_id ORDER BY day)}} để ra mã nhóm.`
+  },
+  {
+    id: 'qz-sql-130',
+    topic: 'sql', level: 'senior',
+    q: `Hệ thống quản lý đội xe hư cấu "Xe Xanh" (PostgreSQL 15) có 25.000 thiết bị GPS, mỗi thiết bị gửi heartbeat mỗi phút:
+~~~sql
+CREATE TABLE device_last_seen (
+  id        serial PRIMARY KEY,
+  device_id text NOT NULL UNIQUE,
+  last_seen timestamptz NOT NULL
+);
+
+INSERT INTO device_last_seen (device_id, last_seen)
+VALUES (:deviceId, now())
+ON CONFLICT (device_id) DO UPDATE SET last_seen = EXCLUDED.last_seen;
+~~~
+Bảng chỉ có 25.000 dòng, nhưng sau khoảng 2 tháng mọi heartbeat bắt đầu lỗi:
+~~~text
+ERROR:  nextval: reached maximum value of sequence "device_last_seen_id_seq" (2147483647)
+~~~
+Nguyên nhân và hướng sửa đúng là gì?`,
+    options: [
+      'Upsert đi nhánh DO UPDATE thì không tốn giá trị sequence nào; sequence cạn vì autovacuum không theo kịp: mỗi UPDATE để lại một dead tuple vẫn giữ id, phải VACUUM FULL mới thu hồi được',
+      'Upsert tính DEFAULT nextval() khi dựng dòng định chèn, trước khi phát hiện xung đột, và giá trị đã lấy không được trả lại; sửa gốc: cho device_id làm khoá chính hoặc chuyển id sang bigint',
+      'Nhánh DO UPDATE gọi lại DEFAULT cho mọi cột nên mới tốn sequence; đổi sang {{ON CONFLICT (device_id) DO NOTHING}} rồi chạy UPDATE riêng là hết tốn, vì DO NOTHING không động tới DEFAULT',
+      'Bảng chỉ có 25.000 dòng nên dải id còn trống rất nhiều; {{ALTER SEQUENCE device_last_seen_id_seq CYCLE}} để sequence quay về 1 và dùng lại các id trống là cách sửa an toàn, không cần đổi schema'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: mỗi lần upsert đều tiêu một giá trị sequence, kể cả khi đi nhánh DO UPDATE.** 25.000 thiết bị × 1.440 phút = 36 triệu giá trị mỗi ngày; 2.147.483.647 / 36.000.000 ≈ 59,7 ngày là cạn kiểu integer.
+
+### Vì sao đúng: upsert chạy theo thứ tự nào
+1. PostgreSQL dựng dòng định chèn trước: điền các cột có giá trị, tính DEFAULT cho cột còn thiếu. Với cột {{serial}}, DEFAULT là {{nextval('device_last_seen_id_seq')}}, nên sequence tăng ngay ở bước này.
+2. Sau đó mới kiểm tra unique index của {{device_id}}. Có xung đột thì chuyển sang nhánh DO UPDATE (hoặc DO NOTHING); giá trị id vừa lấy bị bỏ đi.
+3. Sequence không transactional: giá trị đã cấp không được trả lại, kể cả khi lệnh không chèn dòng nào hoặc transaction rollback. Tài liệu PostgreSQL ghi rõ INSERT ... ON CONFLICT tính dòng định chèn, gồm cả các lời gọi nextval, trước khi phát hiện xung đột.
+4. {{serial}} tạo cột integer và sequence kiểu integer, tối đa 2.147.483.647. Cột {{int GENERATED ALWAYS AS IDENTITY}} cũng y hệt.
+
+Kiểm chứng nhanh: chạy upsert 4 lần cho cùng một device (lần đầu chèn, 3 lần sau đi nhánh DO UPDATE), sau đó thêm một device mới: device mới nhận id = 5 chứ không phải 2.
+
+### Sửa thế nào
+- **Bỏ khoá giả**: {{device_id}} đã unique và là thứ hệ thống dùng để tra cứu, cho nó làm PRIMARY KEY và bỏ cột id: không còn sequence để đốt.
+- **Hoặc chuyển sang bigint**: {{ALTER TABLE device_last_seen ALTER COLUMN id TYPE bigint}} và {{ALTER SEQUENCE device_last_seen_id_seq AS bigint}}. Với 25.000 dòng, việc rewrite bảng diễn ra rất nhanh; với bảng hàng trăm triệu dòng, đổi kiểu cột sẽ rewrite cả bảng dưới khoá ACCESS EXCLUSIVE nên cần kế hoạch riêng.
+- **Giảm số lệnh ghi**: gom heartbeat trong bộ nhớ hoặc Redis rồi flush theo lô vài giây một lần (khử trùng device trong cùng lô, nếu không lệnh upsert nhiều dòng sẽ lỗi {{ON CONFLICT DO UPDATE command cannot affect row a second time}}); hoặc chạy UPDATE trước và chỉ INSERT khi UPDATE trả về 0 dòng, vì UPDATE không gọi nextval.
+
+### Vì sao các phương án khác sai
+- **Do autovacuum chưa dọn dead tuple**: upsert đi nhánh DO UPDATE vẫn tốn một giá trị sequence, lấy từ lúc dựng dòng định chèn. VACUUM, kể cả VACUUM FULL, chỉ dọn các phiên bản dòng cũ trong bảng, không liên quan tới sequence. Sequence là một bộ đếm riêng và không bao giờ "thu hồi" giá trị.
+- **DO NOTHING không đốt sequence**: nhánh DO UPDATE không gọi lại DEFAULT; nextval đã chạy từ lúc dựng dòng định chèn. DO NOTHING cũng dựng dòng định chèn trước (gồm nextval) rồi mới phát hiện xung đột, nên vẫn tiêu một giá trị mỗi lần; thêm câu UPDATE chỉ làm tăng số lệnh.
+- **CYCLE**: sequence quay về 1 rồi tăng đều, không biết id nào đang "trống" để nhảy qua, nên sẽ cấp lại cả các id đang có trong bảng. Upsert của device cũ vẫn chạy (xung đột trên device_id được xử lý trước), nhưng device mới đăng ký sẽ lỗi {{duplicate key value violates unique constraint "device_last_seen_pkey"}} mỗi khi id được cấp trùng id của một dòng cũ. Đó là che triệu chứng chứ không sửa gốc.
+
+> Senior tip: đặt cảnh báo khi sequence vượt khoảng 70% dải giá trị, ví dụ so {{last_value}} với {{max_value}} trong view {{pg_sequences}}. Với bảng mới, mặc định dùng bigint ({{bigserial}} hoặc {{bigint GENERATED ALWAYS AS IDENTITY}}): tốn thêm 4 byte mỗi dòng nhưng tránh hẳn sự cố cạn id, loại sự cố thường nổ đúng lúc hệ thống đông nhất.`
+  },
+  {
+    id: 'qz-sql-131',
+    topic: 'sql', level: 'lead',
+    multi: true,
+    q: `Job export đối soát cuối ngày của cổng thanh toán hư cấu "Cổng Tre" đọc khoảng 2 triệu giao dịch từ bảng {{payments}} (khoảng 9 GB, PostgreSQL 15). Cấu hình: {{max_parallel_workers_per_gather = 4}}; {{max_parallel_workers}} và {{max_worker_processes}} để mặc định (8). Job đọc theo kiểu streaming bằng JDBC thuần: {{connection.setAutoCommit(false)}} và {{statement.setFetchSize(5000)}}.
+
+Chạy tay đúng câu SELECT đó bằng psql lúc 2 giờ sáng: {{Workers Planned: 4}}, {{Workers Launched: 4}}, mất 2,1 giây. Còn auto_explain (bật log_analyze) ghi lại lần chạy của job lúc 9 giờ sáng, khi nhiều báo cáo BI khác cũng đang chạy (trích, đã lược phần cost):
+~~~text
+Gather (actual rows=2004311 loops=1)
+  Workers Planned: 4
+  Workers Launched: 0
+  ->  Parallel Seq Scan on payments (actual rows=2004311 loops=1)
+        Filter: ((status = 'SETTLED'::text) AND (settled_at >= '2026-12-23 00:00:00+07'::timestamp with time zone))
+        Rows Removed by Filter: 38112409
+~~~
+Lần chạy này mất 11,8 giây. Những nguyên nhân nào **có thể** giải thích dòng {{Workers Launched: 0}}? (Chọn 2)`,
+    options: [
+      'Pool worker song song đã cạn: các báo cáo khác đang giữ hết số worker mà max_parallel_workers và max_worker_processes cho phép, nên Gather không xin được worker nào',
+      'Lúc 9 giờ thống kê của payments đã cũ nên planner đánh giá bảng nhỏ và quyết định không chạy song song; chạy {{ANALYZE payments}} để cập nhật thống kê là sửa được',
+      'Driver đọc theo cursor (autoCommit=false, fetchSize > 0) nên gửi Execute kèm giới hạn số dòng khác 0; khi đó PostgreSQL chạy plan song song mà không khởi động worker nào',
+      'Trần 4 worker là quá thấp; tăng {{max_parallel_workers_per_gather}} từ 4 lên 8 sẽ đảm bảo Gather luôn xin đủ worker, kể cả lúc các báo cáo BI đang chạy, và job sẽ nhanh như lúc chạy tay',
+      'Workers Launched: 0 nghĩa là phần dữ liệu đã chia cho 4 worker bị bỏ qua vì không có worker nào nhận, nên file export bị thiếu phần lớn số dòng'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: pool worker song song đã cạn, và việc đọc theo cursor (Execute có fetch count khác 0) khiến PostgreSQL chạy plan song song mà không có worker.**
+
+### Đọc hai dòng Workers
+- {{Workers Planned: 4}}: lúc lập plan, planner **đã chọn** chạy song song với 4 worker (trần là max_parallel_workers_per_gather = 4).
+- {{Workers Launched: 0}}: lúc thực thi, không worker nào được khởi động. Theo tài liệu PostgreSQL, khi đó leader tự chạy toàn bộ phần plan bên dưới Gather, gần như Gather không tồn tại. Kết quả vẫn đầy đủ, chỉ chậm: một mình leader làm phần việc vốn chia cho 5 process (leader và 4 worker); cộng thêm việc máy đang tải nặng lúc 9 giờ, 2,1 giây thành 11,8 giây.
+
+### Vì sao "pool worker đã cạn" đúng
+Worker song song lấy từ một pool chung của cả cluster: tối đa {{max_parallel_workers}} (mặc định 8), và tất cả nằm trong {{max_worker_processes}} (mặc định 8, đổi phải restart server; các background worker khác như logical replication launcher cũng chiếm slot ở đây). Lúc 9 giờ, chỉ cần hai báo cáo BI mỗi cái xin 4 worker là hết 8 suất của max_parallel_workers (slot của max_worker_processes còn bị các background worker khác chiếm bớt nên có khi cạn sớm hơn); Gather của job không xin được worker nào. Lúc 2 giờ sáng pool trống nên chạy tay thấy đủ 4.
+
+### Vì sao "Execute có fetch count khác 0" đúng
+Với autoCommit=false, ResultSet forward-only và fetchSize > 0, PgJDBC không tải hết kết quả một lần mà mở portal rồi gửi Execute kèm giới hạn 5.000 dòng mỗi lượt. Tài liệu PostgreSQL (mục "When Can Parallel Query Be Used?") liệt kê đúng trường hợp này: client gửi Execute với fetch count khác 0 thì plan song song được leader tự chạy, không có worker, vì truy vấn có thể dừng giữa chừng khi client chưa lấy tiếp. psql gửi query và nhận hết kết quả trong một lần nên không bị ảnh hưởng. Cách phân biệt hai nguyên nhân: chạy job lúc 2 giờ sáng; nếu vẫn Launched: 0 thì thủ phạm là fetch count chứ không phải pool.
+
+### Vì sao các phương án khác sai
+- **Planner thấy bảng nhỏ, cần ANALYZE**: nếu planner không muốn chạy song song thì plan đã không có Gather và dòng Workers Planned: 4. Vấn đề nằm ở lúc thực thi, không phải lúc lập plan, nên ANALYZE không giúp gì.
+- **Tăng max_parallel_workers_per_gather lên 8**: đó chỉ là trần cho một Gather; worker vẫn phải xin từ pool chung đang cạn, còn với fetch count khác 0 thì có worker cũng không được dùng. Nâng trần còn để một query giành nhiều worker hơn, pool cạn nhanh hơn.
+- **File export thiếu dòng**: leader thực thi toàn bộ plan, không phần việc nào bị bỏ; actual rows của Gather vẫn là 2.004.311.
+
+### Hướng xử lý
+- Kết quả nhỏ (báo cáo đã GROUP BY còn vài nghìn dòng) thì bỏ setFetchSize để query chạy song song bình thường. Kết quả lớn cần streaming như export 2 triệu dòng thì chấp nhận chạy tuần tự và giảm lượng dữ liệu phải quét: index trên {{(status, settled_at)}} hoặc partition theo ngày, để không phải lọc bỏ 38 triệu dòng.
+- Tài liệu PostgreSQL gợi ý: session nào thường rơi vào trường hợp fetch count, đặt {{max_parallel_workers_per_gather = 0}} để planner chọn plan tối ưu cho chạy tuần tự.
+- Pool cạn: lệch lịch các báo cáo nặng, chuyển BI sang read replica, và đặt max_worker_processes, max_parallel_workers theo số core thật của máy.
+
+> Senior tip: muốn biết pool đang bị ai giữ, xem {{pg_stat_activity}} với {{backend_type = 'parallel worker'}} và cột {{leader_pid}} (có từ PostgreSQL 13) để biết worker thuộc query nào. Khi so sánh "chạy tay nhanh, chạy trong app chậm", luôn so cả dòng Workers Launched chứ không chỉ nhìn plan có Gather hay không.`
+  },
+  {
+    id: 'qz-sql-132',
+    topic: 'sql', level: 'lead',
+    multi: true,
+    q: `Trang "Đơn hàng của tôi" trên sàn hư cấu "Chợ Phố" (PostgreSQL 15) hiển thị 20 đơn mới nhất mà người dùng là người bán **hoặc** người mua. Bảng {{orders}} có khoảng 1 triệu dòng nằm trên 7.353 trang 8 KB, có hai index đơn {{ix_orders_seller (seller_id)}} và {{ix_orders_buyer (buyer_id)}}. Với shop 42:
+~~~sql
+SELECT id, amount FROM orders
+WHERE seller_id = 42 OR buyer_id = 42
+ORDER BY created_at DESC
+LIMIT 20;
+~~~
+~~~text
+Limit (actual rows=20 loops=1)
+  ->  Sort (actual rows=20 loops=1)
+        Sort Key: created_at DESC
+        Sort Method: top-N heapsort  Memory: 27kB
+        ->  Bitmap Heap Scan on orders (actual rows=40250 loops=1)
+              Recheck Cond: ((seller_id = 42) OR (buyer_id = 42))
+              Heap Blocks: exact=7353
+              ->  BitmapOr (actual rows=0 loops=1)
+                    ->  Bitmap Index Scan on ix_orders_seller (actual rows=40000 loops=1)
+                          Index Cond: (seller_id = 42)
+                    ->  Bitmap Index Scan on ix_orders_buyer (actual rows=250 loops=1)
+                          Index Cond: (buyer_id = 42)
+~~~
+Nhận định nào **đúng**? (Chọn 2)`,
+    options: [
+      '{{BitmapOr (actual rows=0)}} nghĩa là phép hợp hai bitmap không khớp dòng nào; 40.250 dòng của Bitmap Heap Scan chỉ là ước lượng sai, chứng tỏ planner đã chọn sai plan',
+      '{{Heap Blocks: exact=7353}} cho thấy bitmap đã bị lossy vì thiếu work_mem: trang nào cũng phải kiểm tra lại từng dòng theo Recheck Cond, cần tăng work_mem để bớt số trang phải đọc',
+      'BitmapOr gộp kết quả của hai index đơn, nên điều kiện OR trên hai cột khác nhau vẫn dùng được index; quan niệm "OR làm mất index" không đúng ở đây',
+      'Chỉ cần tạo thêm index {{(seller_id, created_at)}} và {{(buyer_id, created_at)}}, giữ nguyên câu OR: planner sẽ đọc từng index theo thứ tự created_at và dừng ngay khi đủ 20 dòng',
+      'Bitmap Heap Scan trả dòng theo thứ tự trang vật lý chứ không theo created_at, nên dù LIMIT 20 vẫn phải đọc đủ 40.250 dòng trên 7.353 trang rồi mới top-N heapsort'
+    ],
+    answer: [2, 4],
+    explain: `**Đáp án đúng: BitmapOr giúp điều kiện OR dùng được cả hai index; nhưng bitmap làm mất thứ tự nên LIMIT 20 không dừng sớm được, phải đọc đủ 40.250 dòng rồi mới sort.**
+
+### Bitmap scan hoạt động thế nào
+1. Mỗi {{Bitmap Index Scan}} duyệt một index và đánh dấu vị trí (TID) các dòng khớp vào một bitmap trong bộ nhớ: 40.000 dòng của seller 42 và 250 dòng của buyer 42.
+2. {{BitmapOr}} hợp hai bitmap thành một. Đây là cách PostgreSQL dùng nhiều index cho một điều kiện OR; {{BitmapAnd}} làm tương tự cho AND.
+3. {{Bitmap Heap Scan}} đọc các trang heap theo **thứ tự vật lý** để giảm đọc ngẫu nhiên. Thứ tự created_at mất hoàn toàn ở bước này.
+4. Vì vậy node Sort phải nhận đủ 40.250 dòng mới biết 20 dòng nào mới nhất. {{top-N heapsort}} chỉ giữ 20 dòng trong bộ nhớ (27kB) nên tiết kiệm RAM, nhưng không giảm I/O: đơn của shop 42 rải khắp bảng nên cả 7.353 trang đều phải đọc, chỉ để trả 20 dòng.
+
+### Vì sao các phương án khác sai
+- **BitmapOr rows=0 là không khớp gì**: tài liệu PostgreSQL ghi rõ BitmapAnd và BitmapOr luôn báo actual rows bằng 0 do giới hạn cài đặt; số dòng thật nằm ở các Bitmap Index Scan con (40.000 và 250). Còn 40.250 của Bitmap Heap Scan là số đo thật (actual), không phải ước lượng.
+- **exact=7353 nghĩa là lossy**: {{exact}} là số trang mà bitmap nhớ chính xác từng dòng. Khi work_mem không đủ, bitmap chuyển một phần sang chế độ chỉ nhớ trang và EXPLAIN in thêm {{lossy=...}}, thường kèm {{Rows Removed by Index Recheck}}. Dòng Recheck Cond luôn được in ra, nhưng với index B-tree, việc kiểm tra lại từng dòng chỉ xảy ra ở các trang lossy. Tăng work_mem ở đây cũng không bớt được trang nào: 40.250 dòng nằm rải trên cả 7.353 trang.
+- **Chỉ cần thêm index (seller_id, created_at) và (buyer_id, created_at)**: với câu OR, planner vẫn dựng BitmapOr, Bitmap Heap Scan vẫn làm mất thứ tự và vẫn phải sort đủ 40.250 dòng. PostgreSQL không tự tách OR thành hai nhánh đã sắp xếp.
+
+### Cách sửa: tách thành hai nhánh có thứ tự
+~~~sql
+-- cần index (seller_id, created_at) và (buyer_id, created_at)
+SELECT id, amount, created_at FROM (
+  (SELECT id, amount, created_at FROM orders
+    WHERE seller_id = 42 ORDER BY created_at DESC LIMIT 20)
+  UNION   -- khử trùng nếu một đơn khớp cả hai nhánh
+  (SELECT id, amount, created_at FROM orders
+    WHERE buyer_id = 42 ORDER BY created_at DESC LIMIT 20)
+) u
+ORDER BY created_at DESC
+LIMIT 20;
+~~~
+Nhánh seller (40.000 đơn) trở thành {{Index Scan Backward}} trên {{(seller_id, created_at)}}: đọc 20 entry rồi dừng. Nhánh buyer chỉ có 250 đơn nên planner có thể quét ngược index hoặc đọc cả 250 dòng rồi sort, cách nào cũng rẻ. Chỉ khoảng 40 dòng được sort lại thay vì 40.250, số buffer đọc giảm từ hơn 7.000 xuống còn vài chục đến vài trăm.
+
+> Senior tip: OR giữa hai cột khác nhau cộng với ORDER BY ... LIMIT là mẫu rất hay gặp ở các màn hình "liên quan đến tôi" (người tạo hoặc người được giao, người gửi hoặc người nhận). Thấy Sort nằm trên Bitmap Heap Scan với actual rows lớn hơn LIMIT hàng nghìn lần thì nghĩ ngay tới cách tách UNION như trên, rồi đo lại bằng {{EXPLAIN (ANALYZE, BUFFERS)}} để thấy số buffer giảm thật.`
+  },
 );
 
 
