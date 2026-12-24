@@ -5164,7 +5164,7 @@ An endpoint that loaded user dashboards was slow because it ran five queries per
   q: 'Explain a sequence diagram out loud to an interviewer: walk through the steps of a user login flow that involves a client, an API gateway, an auth service, and a database. Name the actors, the messages, and what happens on failure.',
   a: `**Tóm tắt:** Bài nói mẫu dạy cách **đọc/giải thích sequence diagram (sơ đồ tuần tự - biểu đồ cho thấy các thành phần gửi thông điệp theo thứ tự thời gian)** bằng lời: gọi tên actor, dùng động từ rõ (sends, returns), nói theo dòng thời gian, và nêu nhánh lỗi.
 
-### Sample spoken answer (150-250 words)
+### Trả lời mẫu khi phỏng vấn
 "I'll walk you through the login sequence step by step. We have four actors: the client, the API gateway, the auth service, and the user database.
 
 First, the client sends a login request with the username and password to the API gateway. The gateway forwards that request to the auth service.
@@ -5230,7 +5230,7 @@ note Auth Service..Client: Failure 401 generic; DB down 503
   q: 'Describe how you would do a back-of-the-envelope capacity estimation for a chat application during an interview. Speak through the numbers clearly: users, messages per second, storage, and bandwidth.',
   a: `**Tóm tắt:** Bài nói mẫu dạy cách **ước lượng dung lượng (capacity estimation / back-of-the-envelope - tính nhẩm nhanh)** và đọc số rõ ràng bằng tiếng Anh. Mục tiêu là bậc lớn (order of magnitude): giả định -> tính -> kết luận ảnh hưởng thiết kế.
 
-### Sample spoken answer (150-250 words)
+### Trả lời mẫu khi phỏng vấn
 "Let me do a quick back-of-the-envelope estimate. I'll state my assumptions first so we can adjust them.
 
 Suppose we have ten million daily active users, and each user sends about twenty messages per day. That is two hundred million messages per day. Dividing by roughly eighty-six thousand seconds in a day gives around two thousand three hundred messages per second on average. Traffic is spiky, so I'd plan for a peak of about three times that, around seven thousand messages per second.
@@ -5284,7 +5284,7 @@ These numbers suggest: a message queue to absorb spikes, horizontally scalable s
   q: 'An interviewer asks: "Your design works today — what would you do differently if traffic grew ten times?" Answer in English by identifying bottlenecks, proposing an evolution plan, and explaining trade-offs.',
   a: `**Tóm tắt:** Bài nói mẫu cho câu hỏi "10x traffic" - kiểm tra bạn thiết kế **tiến hoá (evolve)** chứ không đập đi xây lại. Cách trả lời: xác định bottleneck đầu tiên, nêu bước scale theo thứ tự, và nói rõ trade-off.
 
-### Sample spoken answer (150-250 words)
+### Trả lời mẫu khi phỏng vấn
 "That's a great question. With ten times the traffic, I would not rewrite the system from scratch. I would find the first bottleneck and evolve the design step by step.
 
 The first bottleneck is usually the database, because reads and writes both grow while a single primary node has limited capacity. My first move would be to add a cache for the hottest read paths and to introduce read replicas to offload read traffic. That buys time with relatively low complexity.
@@ -5337,7 +5337,7 @@ Throughout this, I would rely on metrics and load tests to confirm each bottlene
   q: 'You are starting a system design interview. How do you open the conversation by clarifying functional and non-functional requirements in clear English before proposing any architecture?',
   a: `**Tóm tắt:** Bài nói mẫu cho **phần mở đầu** phỏng vấn system design: làm rõ yêu cầu chức năng (functional - hệ thống làm gì) và phi chức năng (non-functional - nhanh/cỡ nào/độ tin cậy) trước khi vẽ kiến trúc. Mục tiêu: thu hẹp phạm vi, tránh thiết kế sai hướng.
 
-### Sample spoken answer (150-250 words)
+### Trả lời mẫu khi phỏng vấn
 "Before proposing a design, I'd like to spend a minute clarifying the requirements so we solve the right problem.
 
 On the functional side, what are the core actions users must be able to do? For example, should we focus only on the main flow, or also include admin features, notifications, and reporting? Are there any important edge cases, like deletes, edits, or permissions?
@@ -5390,7 +5390,7 @@ Once we agree on the top priorities - for instance, correctness for payments and
   q: 'During a system design interview, the interviewer challenges your choice and suggests a different approach. How do you respond: defend your trade-off, acknowledge valid points, and adapt your design without sounding defensive?',
   a: `**Tóm tắt:** Bài nói mẫu cho tình huống **bị interviewer phản biện** - kiểm tra collaboration và tư duy trade-off. Chiến lược 4 bước: lắng nghe, tóm tắt quan điểm họ, bảo vệ lựa chọn bằng lý do gắn yêu cầu, thừa nhận điểm hợp lý, và điều chỉnh.
 
-### Sample spoken answer (150-250 words)
+### Trả lời mẫu khi phỏng vấn
 "That's a fair point, and I can see why you would suggest that approach. Let me make sure I understand: you are proposing we use a message queue here instead of a synchronous call, mainly to decouple the services and absorb spikes. Is that right?
 
 My original choice was a synchronous call because the user needs an immediate confirmation, and the dependency is usually fast. The downside, as you pointed out, is tighter coupling and a risk of cascading failures if the downstream service slows down.
@@ -5443,7 +5443,7 @@ So I would adapt the design in that direction. Does that address the risk you ha
   q: 'Explain a production bug to a non-technical Product Owner. The bug caused some users to be charged twice. How do you communicate clearly without blaming anyone?',
   a: `**Tóm tắt:** Mẫu câu trả lời cho tình huống **giải thích bug cho PO/PM không rành kỹ thuật**. Mục tiêu: nói rõ chuyện gì xảy ra (tác động với người dùng), đang làm gì để giảm thiểu, khi nào xong, và bước tiếp theo — **không dùng thuật ngữ khó, không đổ lỗi**. Dùng phép so sánh đời thường cho khái niệm kỹ thuật (ví dụ: "gửi xác nhận hai lần" thay vì "retry storm").
 
-### Sample spoken answer (ready to say)
+### Trả lời mẫu khi phỏng vấn
 "Thanks for making time. I want to give you a clear update about an issue we found this morning. Some customers were charged twice for the same order — about 120 orders between 9:10 and 9:40. I am really sorry for the impact on those customers.
 
 Here is what happened in simple terms: when a customer paid, our system sends a payment request and waits for a confirmation. In some cases the confirmation came back slowly, so the system thought the payment did not go through and sent the request again. That second request created an extra charge.
@@ -5507,7 +5507,7 @@ I will also follow up with a short summary of what we will change so this does n
   q: 'Present a test strategy for a new Java backend feature to your team and product stakeholders. How do you explain what will be tested, what will not, and why?',
   a: `**Tóm tắt:** Mẫu câu trình bày **test strategy** (chiến lược kiểm thử: kế hoạch chọn loại test nào, test ở đâu, chấp nhận rủi ro gì). Nói theo 4 phần: **rủi ro chính → kim tự tháp test → phạm vi/không phạm vi → tín hiệu release**. Với người không kỹ thuật, dịch "unit/integration/e2e" thành "kiểm tra từng phần / kiểm tra các phần nối với nhau / kiểm tra như người dùng thật".
 
-### Sample spoken answer
+### Trả lời mẫu khi phỏng vấn
 "I would like to walk you through the test strategy for the new refund feature. The goal is to release with confidence without slowing the team down.
 
 First, the main risks: charging or refunding the wrong amount, refunding twice, and breaking the existing payment flow. So our tests focus on correctness and safety.
@@ -5571,7 +5571,7 @@ Finally, our release signal: all automated tests pass, the critical scenarios ar
   q: 'Write or read out a clear bug report in a standup or ticket discussion. What information must be included so another engineer can reproduce and fix it quickly?',
   a: `**Tóm tắt:** Mẫu **bug report** (báo cáo lỗi) tốt giúp người khác **tái hiện (reproduce)** và sửa nhanh. Cấu trúc bắt buộc: **title rõ → environment → steps to reproduce → expected vs actual → evidence (log/screenshot/request id) → impact/severity**. Thiếu bước tái hiện là nguyên nhân số 1 khiến bug bị "cannot reproduce".
 
-### Sample spoken answer (reading a bug report)
+### Trả lời mẫu khi phỏng vấn
 "I want to report a bug in the refund API. Title: duplicate refund created when the client retries after timeout.
 
 Environment: staging, service version 1.14.2, tested today around 10:20 UTC with the test merchant account.
@@ -5650,7 +5650,7 @@ Impact: <users, money/data risk, workaround>
   q: 'Talk about a flaky test in the daily standup. How do you explain the problem, the risk, and what you will do next without sounding like you are making excuses?',
   a: `**Tóm tắt:** **Flaky test** (test "chập chờn": lúc pass lúc fail dù code không đổi) là vấn đề chất lượng pipeline, không phải chuyện nhỏ để "chạy lại cho pass". Trong standup, nói ngắn theo: **triệu chứng → rủi ro → hành động cụ thể + thời gian**. Tránh chạy lại im lặng (che vấn đề) và tránh kể lể kỹ thuật dài.
 
-### Sample spoken answer (standup)
+### Trả lời mẫu khi phỏng vấn
 "Yesterday I worked on the refund feature tests. I want to flag one issue: the integration test for payment timeout is flaky. It failed twice on the CI pipeline but passed when I reran it locally.
 
 The risk is that flaky tests reduce trust in our test suite. If people get used to rerunning until it passes, we might miss a real failure.
@@ -5709,7 +5709,7 @@ Today I will investigate the root cause. My first guess is that the test depends
   q: 'Explain to stakeholders why a release is delayed because of quality issues. How do you stay honest, calm, and constructive?',
   a: `**Tóm tắt:** Khi **delay release vì chất lượng**, stakeholder cần biết: **vấn đề gì, rủi ro nếu release, phương án, mốc mới, và bạn cần họ quyết định gì**. Tránh giấu vấn đề, tránh đổ lỗi, tránh hứa mốc mới khi chưa đánh giá. Cấu trúc: tình trạng → rủi ro nghiệp vụ → lựa chọn → đề xuất + timeline.
 
-### Sample spoken answer
+### Trả lời mẫu khi phỏng vấn
 "I need to share an update about tomorrow's release. We found a quality issue during final testing: under certain retry conditions, the system can create duplicate records. It does not affect every user, but the risk is serious because it involves customer data.
 
 If we release as planned, we could create incorrect records that are expensive to fix and could affect customer trust. Because of that, I do not recommend releasing tomorrow.
