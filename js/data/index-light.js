@@ -4662,6 +4662,8 @@ window.DATA_INDEX = {
     {"id":"lesson-sql-021","track":"sql","order":21,"title":"Covering index, index-only scan và bài tập Java: binary search vs sequential, mô phỏng composite index","level":"senior","minutes":35,"ex":2},
     {"id":"lesson-sql-022","track":"sql","order":22,"title":"Transaction, lock và deadlock: ACID bằng ví dụ chuyển tiền, row lock, deadlock timeline và cách tránh","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-sql-023","track":"sql","order":23,"title":"Quản lý transaction ở ứng dụng: autocommit, @Transactional, propagation, isolation, HikariCP idle-in-transaction, retry pattern","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-sql-024","track":"sql","order":24,"title":"Window function tự cài bằng Java: ROW_NUMBER, RANK, DENSE_RANK và SUM OVER","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-sql-025","track":"sql","order":25,"title":"LAG/LEAD: tính số ngày giữa hai lần nhập kho của cùng SKU","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-security-001","track":"security","order":1,"title":"Lưu mật khẩu an toàn: salt ngẫu nhiên, PBKDF2 và so sánh không rò rỉ thời gian","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-security-002","track":"security","order":2,"title":"JWT tự ký và kiểm tra bằng HS256: chữ ký, exp và những cái bẫy của alg","level":"senior","minutes":30,"ex":2},
     {"id":"lesson-security-003","track":"security","order":3,"title":"Rate limiter bằng token bucket: burst, refill và đồng hồ truyền vào","level":"lead","minutes":30,"ex":2},

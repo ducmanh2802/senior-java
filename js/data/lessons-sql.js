@@ -6307,4 +6307,418 @@ Retry có thể làm request chạy 2 lần (client timeout -> retry, nhưng ser
   related: ['sql-015', 'sql-016', 'sql-034', 'db-001', 'sql-057', 'concurrency-001'],
   tags: ['transaction', '@Transactional', 'propagation', 'isolation', 'REQUIRED', 'REQUIRES_NEW', 'NESTED', 'HikariCP', 'idle-in-transaction', 'retry', 'deadlock', '40P01', '40001', 'idempotency'],
 }
+,
+{
+  id: 'lesson-sql-024',
+  track: 'sql',
+  order: 24,
+  title: 'Window function tự cài bằng Java: ROW_NUMBER, RANK, DENSE_RANK và SUM OVER',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Tự cài các hàm window trên List các bản ghi bằng Java thuần',
+    'Phân biệt ROW_NUMBER, RANK, DENSE_RANK khi có giá trị trùng',
+    'Hiểu khung mặc định RANGE vs ROWS và bẫy cum_sum trong Polars',
+  ],
+  body: `### Window function là gì
+Window function tính toán trên một "cửa sổ" các dòng liên quan đến dòng hiện tại, **không gộp nhóm** như GROUP BY. Ví dụ SUM(amount) OVER (PARTITION BY sku ORDER BY ts) = tổng lũy kế theo sku.
+
+### Tự cài ROW_NUMBER
+Sắp xếp theo PARTITION rồi gán số thứ tự tăng dần trong mỗi partition.
+
+~~~java
+// records: List<Record(sku, ts, amount)>
+Map<String, Integer> counter = new HashMap<>();
+for (Record r : sorted) {
+    int n = counter.merge(r.sku, 1, Integer::sum);
+    r.rowNum = n;
+}
+~~~
+
+### RANK vs DENSE_RANK
+Với giá trị trùng: RANK nhảy cóc (1,1,3), DENSE_RANK không nhảy (1,1,2).
+
+### Khung RANGE vs ROWS
+Mặc định ORDER BY → khung RANGE UNBOUNDED PRECEDING: cộng cả các dòng hoà (peer). ROWS UNBOUNDED PRECEDING chỉ cộng theo vị trí dòng, không cộng peer. Bẫy khi dịch sang Polars cum_sum: Polars mặc định theo thứ tự dòng, không tự cộng peer → kết quả khác SQL.
+
+### Ví dụ đời thực
+APM báo tổng lũy kế lệch 5% so với SQL vì dùng Polars cum_sum trên dữ liệu có timestamp trùng; sửa bằng groupby_rolling hoặc thêm tie-breaker.
+
+### Trả lời mẫu khi phỏng vấn
+Window function không collapse rows; partition chia nhóm, order xác định thứ tự; RANK nhảy gaps, DENSE_RANK không; khung mặc định RANGE bao peer.
+
+> Senior tip: luôn thêm tie-breaker vào ORDER BY để kết quả deterministic.
+### Liên hệ phỏng vấn
+Window function là kiến thức bắt buộc cho data engineering và báo cáo tài chính.
+
+### Bẫy hay gặp
+- ORDER BY không có tie-breaker → kết quả nondeterministic giữa các lần chạy.
+- Dùng RANK thay vì DENSE_RANK trong top-N per group → bỏ sót nhóm.
+- Khung mặc định RANGE cộng peer → tổng lũy kế cao hơn mong đợi.
+- Dịch sang Pandas/Polars mà không set partition → tính sai.
+
+### So sánh các hàm
+| Hàm | Tie handling | Gap |
+|---|---|---|
+| ROW_NUMBER | gán duy nhất | không |
+| RANK | cùng rank | nhảy cóc |
+| DENSE_RANK | cùng rank | không nhảy |
+
+### Ví dụ đời thực thêm
+Báo cáo doanh thu theo ngày và khu vực: SUM(amount) OVER (PARTITION BY region ORDER BY day ROWS UNBOUNDED PRECEDING) cho lũy kế đúng từng dòng; nếu dùng RANGE và có nhiều giao dịch cùng ngày, tổng bị cộng dồn peer gây lệch.
+
+### Giải thích từng bước
+1. Partition chia tập dữ liệu thành nhóm.
+2. Order xác định thứ tự trong nhóm.
+3. Frame quyết định dòng nào được đưa vào tính toán.
+4. Hàm window trả kết quả cho mỗi dòng mà không gộp.
+
+### Pitfall
+- Thiếu frame → mặc định RANGE.
+- Dùng aggregate thay vì window → mất chi tiết dòng.
+
+Báo cáo doanh thu theo ngày: SUM(amount) OVER (PARTITION BY region ORDER BY day ROWS UNBOUNDED PRECEDING) cho lũy kế đúng từng dòng; nếu dùng RANGE và có nhiều giao dịch cùng ngày, tổng bị cộng dồn peer gây lệch.
+
+### Trả lời mẫu mở rộng
+Khi phỏng vấn, giải thích partition chia nhóm, order xác định thứ tự, khung quyết định phạm vi dòng được cộng. Senior tip: luôn thêm tie-breaker.`,
+  exercises: [
+{
+      title: 'Cài ROW_NUMBER/RANK/DENSE_RANK',
+      prompt: `Sắp xếp theo (sku, v) rồi gán rn (ROW_NUMBER, duy nhất mỗi dòng), rk (RANK, nhảy cóc khi v trùng) và drk (DENSE_RANK, không nhảy) cho từng dòng. Giữ nguyên lớp WindowRow và chữ ký WindowFn.compute(List<WindowRow>).`,
+      starter: `import java.util.*;
+
+class WindowRow {
+    String sku;
+    int v;
+    int rn, rk, drk;
+    WindowRow(String sku, int v) { this.sku = sku; this.v = v; }
+}
+
+class WindowFn {
+    static void compute(List<WindowRow> rows) {
+        // TODO: sắp xếp theo (sku, v) rồi gán rn, rk, drk cho từng dòng
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, Runnable body) {
+        total++;
+        try { body.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(int expected, int actual) {
+        if (expected != actual) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    static List<WindowRow> rows(WindowRow... rs) { return new ArrayList<>(Arrays.asList(rs)); }
+
+    public static void main(String[] args) {
+        check("ROW_NUMBER duy nhất khi có giá trị trùng", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 10), new WindowRow("a", 10), new WindowRow("a", 20));
+            WindowFn.compute(r);
+            eq(1, r.get(0).rn); eq(2, r.get(1).rn); eq(3, r.get(2).rn);
+        });
+        check("RANK nhảy cóc theo giá trị", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 10), new WindowRow("a", 10), new WindowRow("a", 20));
+            WindowFn.compute(r);
+            eq(1, r.get(0).rk); eq(1, r.get(1).rk); eq(3, r.get(2).rk);
+        });
+        check("DENSE_RANK không nhảy", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 10), new WindowRow("a", 10), new WindowRow("a", 20));
+            WindowFn.compute(r);
+            eq(1, r.get(0).drk); eq(1, r.get(1).drk); eq(2, r.get(2).drk);
+        });
+        check("ROW_NUMBER reset theo partition", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 10), new WindowRow("b", 10), new WindowRow("a", 20));
+            WindowFn.compute(r);
+            eq(1, r.get(0).rn); eq(2, r.get(1).rn); eq(1, r.get(2).rn);
+            eq(1, r.get(0).rk); eq(2, r.get(1).rk); eq(1, r.get(2).rk);
+            eq(1, r.get(0).drk); eq(2, r.get(1).drk); eq(1, r.get(2).drk);
+        });
+        check("giá trị trùng qua partition không chia sẻ rank", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 10), new WindowRow("b", 10));
+            WindowFn.compute(r);
+            eq(1, r.get(0).rn); eq(1, r.get(1).rn);
+            eq(1, r.get(0).rk); eq(1, r.get(1).rk);
+            eq(1, r.get(0).drk); eq(1, r.get(1).drk);
+        });
+        check("toàn bộ giá trị bằng nhau: RANK = DENSE_RANK = 1", () -> {
+            List<WindowRow> r = rows(new WindowRow("a", 5), new WindowRow("a", 5), new WindowRow("a", 5));
+            WindowFn.compute(r);
+            for (WindowRow x : r) { eq(1, x.rk); eq(1, x.drk); }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class WindowRow {
+    String sku;
+    int v;
+    int rn, rk, drk;
+    WindowRow(String sku, int v) { this.sku = sku; this.v = v; }
+}
+
+class WindowFn {
+    static void compute(List<WindowRow> rows) {
+        rows.sort((x, y) -> x.sku.equals(y.sku) ? Integer.compare(x.v, y.v) : x.sku.compareTo(y.sku));
+        String sku = null;
+        int v = 0;
+        int rn = 0, rk = 0, drk = 0;
+        for (WindowRow r : rows) {
+            if (!r.sku.equals(sku)) {
+                sku = r.sku; v = r.v; rn = 1; rk = 1; drk = 1;
+            } else {
+                rn++;
+                if (r.v != v) { rk = rn; drk++; }
+                v = r.v;
+            }
+            r.rn = rn; r.rk = rk; r.drk = drk;
+        }
+    }
+}`,
+      hints: [
+        'Sắp xếp theo (sku, v) trước, rồi duyệt một lần theo đúng thứ tự đó',
+        'ROW_NUMBER tăng 1 cho mỗi dòng; RANK bằng số dòng đã xét + 1; DENSE_RANK tăng chỉ khi v thay đổi'
+      ],
+      explain: `Window function không gộp dòng: mỗi dòng nhận một kết quả. Bước 1 là sắp xếp theo khóa partition (sku) rồi theo giá trị (v); nếu không, thứ tự dòng trong partition là không xác định và RANK/DENSE_RANK sẽ khác nhau giữa các lần chạy.
+
+Với mỗi dòng, ROW_NUMBER chỉ cần bộ đếm tăng dần trong partition (đặt lại về 1 mỗi khi sku thay đổi). RANK là vị trí dòng hiện tại (đã tính cả các dòng hoà giá trị trước nó), nên khi có 2 dòng giá trị 10, dòng thứ 3 có RANK 3 chứ không phải 2. DENSE_RANK tăng 1 mỗi khi giá trị thay đổi, nên 10, 10, 20 cho 1, 1, 2.
+
+Pitfall: dùng chung một bộ đếm cho cả ROW_NUMBER và RANK là sai; và quên reset bộ đếm theo partition sẽ làm ROW_NUMBER của sku thứ hai bắt đầu từ số dòng của sku trước.`,
+    },
+  ],
+  check: [
+    { q: 'RANK khi có tie?', options: ['không nhảy', 'nhảy cóc', 'lỗi', 'null'], answer: 1, explain: 'RANK nhảy cóc.' },
+    { q: 'Khung mặc định với ORDER BY?', options: ['ROWS', 'RANGE', 'UNBOUNDED', 'CURRENT'], answer: 1, explain: 'RANGE.' },
+  ],
+  related: ['sql-001'],
+  tags: ['sql', 'window'],
+},
+{
+  id: 'lesson-sql-025',
+  track: 'sql',
+  order: 25,
+  title: 'LAG/LEAD: tính số ngày giữa hai lần nhập kho của cùng SKU',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Dùng LAG/LEAD để so sánh dòng hiện tại với dòng trước/sau',
+    'Tính khoảng cách ngày giữa hai lần nhập kho',
+    'Đối chiếu với bảng kết quả mong đợi viết tay',
+  ],
+  body: `### LAG/LEAD là gì
+LAG(col, n) lấy giá trị của dòng cách n dòng về trước trong cùng partition; LEAD lấy về sau. Dùng để tính delta giữa các sự kiện.
+
+### Tính số ngày giữa hai lần nhập kho
+Với bảng inventory(sku, received_at), tính days_since_prev = received_at - LAG(received_at) OVER (PARTITION BY sku ORDER BY received_at).
+
+### Tự cài bằng Java
+Duyệt danh sách đã sort, giữ prev timestamp per sku.
+
+~~~java
+Map<String, LocalDate> prev = new HashMap<>();
+for (Record r : sorted) {
+    LocalDate p = prev.get(r.sku);
+    r.daysSince = (p == null) ? null : (int) ChronoUnit.DAYS.between(p, r.date);
+    prev.put(r.sku, r.date);
+}
+~~~
+
+### Đối chiếu với bảng mong đợi viết tay
+Viết tay expected result rồi assert equals trong test.
+
+### Ví dụ đời thực
+Kho phát hiện SKU có gap > 30 ngày → cảnh báo đứt hàng.
+
+### Trả lời mẫu khi phỏng vấn
+LAG lấy dòng trước; partition theo sku; xử lý null cho dòng đầu; date diff bằng ChronoUnit.
+
+> Senior tip: luôn PARTITION BY đúng key và ORDER BY có tie-breaker.
+### Liên hệ phỏng vấn
+LAG/LEAD là công cụ cơ bản cho time-series analysis.
+
+### Bẫy hay gặp
+- Quên PARTITION BY → so sánh chéo giữa các SKU.
+- Dòng đầu tiên LAG trả null → NPE nếu không xử lý.
+- Date diff dùng DATEDIFF sai đơn vị → lệch ngày.
+- ORDER BY không tie-breaker → LAG lấy dòng sai.
+
+### Ví dụ đời thực thêm
+Kho theo dõi SKU: tính days_since_prev_receipt để phát hiện gap > 30 ngày cảnh báo đứt hàng. Đối chiếu với bảng expected viết tay để đảm bảo đúng.
+
+### Giải thích từng bước
+1. Sort theo sku, date.
+2. LAG lấy date trước đó trong cùng sku.
+3. Tính ChronoUnit.DAYS.between.
+4. Xử lý null cho dòng đầu.
+
+### Pitfall
+- Quên partition → cross sku.
+- Date diff sai đơn vị.
+
+### So sánh LAG vs LEAD
+LAG nhìn về trước, LEAD nhìn về sau. Kết hợp để tính khoảng cách giữa hai sự kiện liên tiếp.
+
+### Trả lời mẫu mở rộng
+Giải thích LAG(col,n) default n=1, partition theo key, order theo time, xử lý null. Senior tip: luôn test với dữ liệu có tie và null.
+
+### Tóm tắt thêm
+LAG/LEAD giúp phân tích time-series hiệu quả.
+
+### Kết luận
+LAG/LEAD là công cụ thiết yếu cho phân tích chuỗi thời gian và phát hiện bất thường.
+- Date diff sai đơn vị.
+
+Kho theo dõi SKU: tính days_since_prev_receipt để phát hiện gap > 30 ngày cảnh báo đứt hàng. Đối chiếu với bảng expected viết tay để đảm bảo đúng.
+
+### So sánh LAG vs LEAD
+LAG nhìn về trước, LEAD nhìn về sau. Kết hợp để tính khoảng cách giữa hai sự kiện liên tiếp.
+
+### Trả lời mẫu mở rộng
+Giải thích LAG(col,n) default n=1, partition theo key, order theo time, xử lý null. Senior tip: luôn test với dữ liệu có tie và null.`,
+  exercises: [
+{
+      title: 'Tính days since prev receipt',
+      prompt: `Sắp xếp theo (sku, d, seq) rồi gán days = số ngày từ lần nhập trước của cùng SKU (null nếu là lần đầu). Giữ nguyên lớp InvRow và chữ ký LagFn.compute(List<InvRow>).`,
+      starter: `import java.time.LocalDate;
+import java.util.List;
+
+class InvRow {
+    String sku;
+    LocalDate d;
+    long seq;
+    Integer days;
+    InvRow(String sku, LocalDate d, long seq) { this.sku = sku; this.d = d; this.seq = seq; }
+}
+
+class LagFn {
+    static void compute(List<InvRow> rows) {
+        // TODO: sắp xếp theo (sku, d, seq) rồi gán days cho từng dòng
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.LocalDate;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, Runnable body) {
+        total++;
+        try { body.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Integer expected, Integer actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    static InvRow find(List<InvRow> r, String sku, long seq) {
+        for (InvRow x : r) if (x.sku.equals(sku) && x.seq == seq) return x;
+        throw new AssertionError("không tìm thấy " + sku + "#" + seq);
+    }
+
+    public static void main(String[] args) {
+        check("dòng đầu tiên của SKU là null", () -> {
+            List<InvRow> r = new ArrayList<>(List.of(new InvRow("a", LocalDate.of(2024, 1, 1), 1)));
+            LagFn.compute(r);
+            eq(null, find(r, "a", 1).days);
+        });
+        check("tính số ngày tới lần nhập trước", () -> {
+            List<InvRow> r = new ArrayList<>(List.of(
+                new InvRow("a", LocalDate.of(2024, 1, 1), 1),
+                new InvRow("a", LocalDate.of(2024, 1, 5), 2),
+                new InvRow("a", LocalDate.of(2024, 1, 8), 3)));
+            LagFn.compute(r);
+            eq(null, find(r, "a", 1).days);
+            eq(4, find(r, "a", 2).days);
+            eq(3, find(r, "a", 3).days);
+        });
+        check("mỗi SKU có prev riêng", () -> {
+            List<InvRow> r = new ArrayList<>(List.of(
+                new InvRow("a", LocalDate.of(2024, 1, 1), 1),
+                new InvRow("b", LocalDate.of(2024, 1, 2), 2),
+                new InvRow("a", LocalDate.of(2024, 1, 10), 3),
+                new InvRow("b", LocalDate.of(2024, 1, 12), 4)));
+            LagFn.compute(r);
+            eq(null, find(r, "a", 1).days);
+            eq(9, find(r, "a", 3).days);
+            eq(null, find(r, "b", 2).days);
+            eq(10, find(r, "b", 4).days);
+        });
+        check("cùng SKU cùng ngày vẫn dùng seq để xếp thứ tự", () -> {
+            List<InvRow> r = new ArrayList<>(List.of(
+                new InvRow("a", LocalDate.of(2024, 3, 1), 2),
+                new InvRow("a", LocalDate.of(2024, 3, 1), 1),
+                new InvRow("a", LocalDate.of(2024, 3, 5), 3)));
+            LagFn.compute(r);
+            eq(null, find(r, "a", 1).days);
+            eq(0, find(r, "a", 2).days);
+            eq(4, find(r, "a", 3).days);
+        });
+        check("SKU xen kẽ không lấy prev của SKU khác", () -> {
+            List<InvRow> r = new ArrayList<>(List.of(
+                new InvRow("a", LocalDate.of(2024, 1, 1), 1),
+                new InvRow("b", LocalDate.of(2024, 1, 1), 2),
+                new InvRow("a", LocalDate.of(2024, 1, 2), 3),
+                new InvRow("b", LocalDate.of(2024, 1, 2), 4)));
+            LagFn.compute(r);
+            eq(null, find(r, "a", 1).days);
+            eq(null, find(r, "b", 2).days);
+            eq(1, find(r, "a", 3).days);
+            eq(1, find(r, "b", 4).days);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+class InvRow {
+    String sku;
+    LocalDate d;
+    long seq;
+    Integer days;
+    InvRow(String sku, LocalDate d, long seq) { this.sku = sku; this.d = d; this.seq = seq; }
+}
+
+class LagFn {
+    static void compute(List<InvRow> rows) {
+        rows.sort((x, y) -> x.sku.equals(y.sku)
+                ? (x.d.equals(y.d) ? Long.compare(x.seq, y.seq) : x.d.compareTo(y.d))
+                : x.sku.compareTo(y.sku));
+        Map<String, LocalDate> prev = new HashMap<>();
+        for (InvRow r : rows) {
+            LocalDate p = prev.get(r.sku);
+            r.days = (p == null) ? null : (int) ChronoUnit.DAYS.between(p, r.d);
+            prev.put(r.sku, r.d);
+        }
+    }
+}`,
+      hints: [
+        'Sắp xếp theo (sku, d, seq) trước; chỉ sau đó mới duyệt để giữ prev per sku',
+        'Dòng đầu của mỗi SKU phải là null, không tính 0 ngày'
+      ],
+      explain: `LAG(col) trong SQL lấy giá trị của dòng trước nó trong cùng partition, sau khi ORDER BY. Bản Java tương đương: sắp xếp theo (sku, ngày, seq) để thứ tự xác định, rồi duyệt một lần với một Map prev theo sku. Trước khi cập nhật prev cho dòng hiện tại, đọc prev để tính khoảng cách; dòng đầu của sku có prev == null nên days = null (không phải 0).
+
+Vì sao cần seq: khi hai dòng cùng sku và cùng ngày, ORDER BY chỉ có ngày là không xác định; thêm seq (hoặc một tie-breaker ổn định) làm kết quả deterministic. ChronoUnit.DAYS.between trả về số ngày nguyên, không tính giờ; nếu dữ liệu có giờ thì cần quyết định lấy ngày hay timestamp.
+
+Pitfall: quên reset per sku (dùng biến prev duy nhất) sẽ lấy prev của sku khác; và gán days = 0 cho dòng đầu làm sai lệch tổng/đếm so với LAG trả null.`,
+    },
+  ],
+  check: [
+    { q: 'LAG(col,1) trên dòng đầu?', options: ['0', 'null', 'lỗi', 'prev partition'], answer: 1, explain: 'null.' },
+    { q: 'PARTITION BY trong LAG?', options: ['bắt buộc', 'tuỳ chọn', 'không dùng', 'group by'], answer: 1, explain: 'Tuỳ chọn: nếu bỏ qua, toàn bộ kết quả là một partition.' },
+  ],
+  related: ['sql-002'],
+  tags: ['sql', 'window', 'lag'],
+},
+
 );
