@@ -236,7 +236,7 @@ Quy ước UI:
 - Khi đang chờ AI, hiển thị `<span class="ai-loading">AI đang chấm…</span>` và disable nút để tránh gửi hai lần.
 - Ẩn nút micro khi `!App.speech.supported`.
 - Mỗi lần gọi AI đều tốn tiền của người dùng: **không bao giờ gọi tự động**, chỉ gọi khi người dùng bấm nút.
-- Để test logic trong Node mà không cần trình duyệt: `const App = require('./scripts/browser-shim.js')`.
+- Để test logic trong Node mà không cần trình duyệt: `const App = require('./scripts/browser-shim.js')` trong một file `.js`. Với `node -e` thì đặt tên khác, ví dụ `node -e "const A = require('./scripts/browser-shim.js'); console.log(A.md('**x**'))"`. Lý do: `const App` ở top-level của `node -e` che biến global `App` mà `js/core/i18n.js` cần, nên báo `ReferenceError: App is not defined`.
 
 ### ALGOS: field mới
 - `starter`: code khởi đầu hiển thị trong editor, gồm class và chữ ký method, ví dụ `class Solution {\n    public int[] twoSum(int[] nums, int target) {\n        \n    }\n}`.
