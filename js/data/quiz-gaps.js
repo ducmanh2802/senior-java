@@ -13849,5 +13849,268 @@ kpi = (inv.group_by("sku")
 
 > Senior tip: vòng quay toàn công ty che giấu vấn đề; luôn bóc theo nhóm ABC và theo kho. Một kho có DIO 150 ngày cho nhóm C thường là nơi giải phóng vốn lưu động nhanh nhất.`,
 },
+{
+  id: 'qz-remote-061',
+  topic: 'remote', level: 'mid',
+  q: `Bạn ở Việt Nam (UTC+7, không thay đổi theo mùa). Đồng nghiệp ở Anh họp mỗi thứ Ba lúc 22:00 giờ địa phương của Anh. Bạn tạo lịch nhắc bằng cách nhập "22:00 UTC" thay vì chọn múi giờ Anh. Vào tháng 7, điều gì sai và cách xử lý nào đúng?`,
+  options: [
+    'Không sai, vì Anh dùng UTC quanh năm và 22:00 UTC luôn là 22:00 giờ Anh.',
+    'Việt Nam có giờ đồng hồ thay đổi theo mùa nên lịch của bạn phải sửa vào mỗi đầu mùa hè.',
+    'Tháng 7 Anh đang dùng BST (UTC+1), nên 22:00 UTC tương đương 23:00 giờ Anh; lịch hiển thị 23:00 cho người ở Anh và bạn vào sớm 1 giờ. Cách đúng: dùng ID múi giờ IANA (ví dụ Europe/London) trong lịch để hệ thống tự tính BST/GMT, không nhập offset UTC cố định.',
+    'Bỏ hết múi giờ và hẹn bằng UTC cho mọi người, vì UTC không thay đổi theo mùa.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: tháng 7 Anh dùng BST (UTC+1), nên 22:00 UTC là 23:00 giờ Anh; phải dùng múi giờ IANA thay vì offset cố định.**
+
+### Vì sao đúng
+UTC là một chuẩn thời gian dùng làm mốc chung, không phải "giờ của một quốc gia". Múi giờ là offset so với UTC và có thể thay đổi theo mùa nhờ giờ tiết kiệm ánh sáng ban ngày (DST). London có hai chế độ: GMT (UTC+0) vào mùa đông và BST (UTC+1) vào mùa hè. Việt Nam dùng ICT (UTC+7) quanh năm và không áp DST, nên giờ của bạn không đổi dù Anh đổi.
+
+Nếu bạn nhập 22:00 UTC, vào tháng 7 thì 22:00 UTC = 23:00 BST, tức lịch hiển thị 23:00 cho người ở Anh và bạn nhận nhắc sớm một giờ. Vào tháng 12 thì 22:00 UTC = 22:00 GMT, đúng 22:00 giờ Anh. Chính vì vậy cùng một câu "22:00" chỉ đúng một phần năm nếu bạn cố định offset.
+
+Cách đúng là lưu ID múi giờ IANA (ví dụ {{Europe/London}}) trong lịch, không lưu một con số offset. Hệ thống dùng cơ sở dữ liệu tzdata để quy đổi theo ngày cụ thể. Ví dụ: buổi 22:00 London vào tháng 7 là 21:00 UTC, tương đương 04:00 sáng hôm sau giờ Việt Nam; vào tháng 12 là 22:00 UTC, tương đương 05:00 sáng hôm sau. Người Việt vẫn 07:00 so với UTC, nhưng phần chênh với Anh thay đổi một giờ theo mùa.
+
+### Vì sao các phương án khác sai
+- **Anh dùng UTC quanh năm**: sai, Anh dùng GMT/BST theo mùa.
+- **Việt Nam thay đổi giờ theo mùa**: sai, Việt Nam không áp DST; nếu lẫn điều này bạn sẽ sửa lịch sai chỗ.
+- **Dùng UTC cho mọi người**: UTC không đổi, nhưng mục tiêu thường là 22:00 giờ địa phương của Anh; hẹn bằng UTC sẽ làm giờ hiển thị của người Anh lệch một giờ vào mùa hè.
+
+> Senior tip: với lịch lặp hằng tuần, kiểm tra một lần vào mùa hè và một lần vào mùa đông; với cơ sở dữ liệu/API hãy lưu thời điểm dạng UTC (hoặc instant) rồi hiển thị theo múi giờ người dùng, không lưu giờ địa phương không kèm múi giờ.`
+},
+{
+  id: 'qz-remote-062',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm on-call (người trực xử lý sự cố ngoài giờ) bị gọi điện thoại (pager) nhiều đêm vì các cảnh báo thường là lỗi không quan trọng, ví dụ ổ đĩa một máy kiểm thử gần đầy hoặc một job tự chạy lại thành công. Sau nhiều tuần, người trực bắt đầu bỏ qua cả cảnh báo thật. Cách xử lý bền vững nhất là gì?`,
+  options: [
+    'Tắt toàn bộ cảnh báo để không bị làm phiền, chỉ theo dõi thủ công một lần mỗi ngày.',
+    'Gọi điện ngay cho mọi người trong nhóm khi có cảnh báo, để ai cũng cùng xử lý và không ai bỏ sót.',
+    'Bắt một người trực duy nhất xử lý mọi cảnh báo và không báo cho người khác, để tránh nhiễu.',
+    'Phân loại cảnh báo theo mức độ và nhu cầu hành động: cảnh báo thật cần người trực xử lý thì đẩy pager/điện thoại; cảnh báo chỉ để theo dõi (ví dụ mức dùng, lỗi đã tự phục hồi) đi vào kênh chat/ticket và xử lý trong giờ làm việc; chỉnh ngưỡng, điều kiện và gắn nhật ký, kiểm tra lại định kỳ.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: tách cảnh báo cần hành động (pager) khỏi cảnh báo chỉ để theo dõi (chat/ticket), và chỉnh ngưỡng, điều kiện theo thời gian.**
+
+### Vì sao đúng
+Pager là một kênh gây gián đoạn: nó đánh thức người trực ngoài giờ. Khi số cảnh báo tăng mà phần lớn không cần hành động ngay, người trực bị **mệt mỏi do cảnh báo** (alert fatigue: tình trạng quá nhiều thông báo khiến phản hồi kém, bỏ qua cảnh báo thật). Đây là lý do nhiều sự cố thật bị lọt vì mọi thông báo đều được đẩy cùng một mức ưu tiên.
+
+Cách bền vững là thiết kế cảnh báo quanh câu hỏi "có cần ai hành động ngay trong giờ này không?". Cảnh báo phải xử lý được (actionable): có người chịu trách nhiệm, có điều kiện rõ ràng, có hướng xử lý. Mức dùng đĩa 80% trên máy kiểm thử thường chỉ cần theo dõi; máy production với dữ liệu khách và ngưỡng cao hơn thì đáng gọi. Job tự chạy lại thành công là nhiễu nếu không có cảnh báo khi vẫn thất bại nhiều lần; cần đếm liên tiếp và đặt ngưỡng thay vì báo từng lần.
+
+Cũng cần xử lý tại nguồn: gộp cảnh báo trùng, tạm tắt khi có bảo trì có kế hoạch, đặt ngưỡng theo tải thực tế, và đo tỷ lệ cảnh báo sai (false positive) để điều chỉnh. Cảnh báo chỉ để theo dõi nên đi vào kênh chat/ticket có người trực theo dõi trong giờ làm việc, không dùng pager.
+
+### Vì sao các phương án khác sai
+- **Tắt toàn bộ cảnh báo**: mất khả năng phát hiện sự cố thật; không theo dõi thủ công một lần/ngày thì không bao giờ kịp với lỗi xảy ra giữa đêm.
+- **Gọi cho mọi người**: làm nhiễu hơn, không có người chịu trách nhiệm rõ ràng, và tăng nguy cơ bỏ qua vì cùng một thông báo đến nhiều chỗ.
+- **Một người trực duy nhất**: mất khả năng chịu đựng dài hạn, không có người dự phòng, và ca sau không có ngữ cảnh nếu người đó mệt hoặc nghỉ.
+
+> Senior tip: đo số pager mỗi đêm và tỷ lệ cảnh báo sai hàng tuần; mục tiêu là pager chỉ cho sự cố cần hành động ngay, còn mọi thứ khác đi vào kênh không gây gián đoạn. Ghi lại cảnh báo nào bị bỏ qua và xem lại lý do.`
+},
+{
+  id: 'qz-remote-063',
+  topic: 'remote', level: 'senior',
+  q: `Bạn ước lượng một tính năng mới là 4 ngày công. Nhóm dự kiến mỗi tuần mất khoảng 30% thời gian xử lý sự cố khách hàng và việc không có lệnh (unplanned work). Cách lập kế hoạch và báo cáo nào đúng?`,
+  options: [
+    'Chỉ ghi 4 ngày và làm thêm vào cuối sprint nếu cần, để trông như đã cam kết đúng hạn.',
+    'Nhân đôi con số thành 8 ngày để bù mọi rủi ro, không giải thích gì.',
+    'Tách tính năng khỏi việc hỗ trợ: ước lượng riêng 4 ngày công cho tính năng, trừ tỷ lệ công suất dành cho việc hỗ trợ đã đo (ví dụ 30% thì khoảng 70% thời gian làm việc được dành cho tính năng), rồi nêu kết quả kèm khoảng tin cậy và điều kiện; nếu 30% là ước lượng chưa đo, hãy đo một vài tuần trước khi chốt kế hoạch.',
+    'Cam kết 4 ngày tuyệt đối và ghi phần hỗ trợ vào "sự cố" để không tính vào tiến độ.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: tách việc có lệnh và việc không lệnh, dùng công suất còn lại để ước lượng, và nêu rõ khoảng tin cậy.**
+
+### Vì sao đúng
+Ước lượng 4 ngày công là công sức để làm tính năng, không phải 4 ngày trong lịch nếu người ta vẫn phải xử lý sự cố. Nếu 30% thời gian làm việc bị chi cho việc không lệnh, khoảng 70% còn lại dành cho công việc có lệnh. Với một tuần có 5 ngày làm việc, đó là khoảng 3,5 ngày dành cho tính năng; nếu tính năng cần 4 ngày công thì không xong trong một tuần, và việc này phải được nói rõ sớm.
+
+Điều quan trọng là phân biệt **công sức** (effort) và **công suất** (capacity: thời gian thực tế dành được cho một loại việc). Nếu tỷ lệ 30% chỉ là cảm tính, hãy đo vài tuần: ghi các lần xử lý sự cố, thời lượng trung bình, số lần gián đoạn. Sau đó lập kế hoạch theo công suất thực tế và nêu khoảng, ví dụ "3-5 ngày công, có thể 6-8 ngày nếu có sự cố lớn". Cách này giúp quản lý hiểu vì sao cam kết cần điều chỉnh, không phải bị coi là chậm.
+
+Nên tách báo cáo: phần tính năng, phần hỗ trợ, phần chưa xác định. Nếu 30% là ước lượng, hãy nói rõ điều kiện và cách cập nhật khi có số liệu. Đây là cách trung thực mà vẫn có kế hoạch hành động.
+
+### Vì sao các phương án khác sai
+- **Chỉ ghi 4 ngày rồi làm thêm**: che mất việc không lệnh, khiến cam kết sai và tăng áp lực ở cuối kỳ.
+- **Nhân đôi thành 8 ngày không giải thích**: không dựa trên dữ liệu, làm tăng chi phí không cần thiết và không giúp ai hoạch định tốt.
+- **Cam kết 4 ngày tuyệt đối và gọi hỗ trợ là "sự cố"**: dùng nhãn để né trách nhiệm, tiến độ vẫn sẽ sai và không học được từ dữ liệu.
+
+> Senior tip: luôn tách "công sức ước lượng" khỏi "công suất khả dụng"; nếu team có nhiều việc không lệnh, hãy báo cáo cả hai và đưa kịch bản cơ sở/kịch bản xấu thay vì một con số duy nhất.`
+},
+{
+  id: 'qz-remote-064',
+  topic: 'remote', level: 'mid',
+  q: `Bạn làm hợp đồng theo giờ cho khách nước ngoài. Cuối tuần khách hỏi "sao tuần này bạn ghi 8 giờ?" và tỏ ra không tin. Cách báo cáo giờ nào chuyên nghiệp và giúp khách kiểm chứng?`,
+  options: [
+    'Chỉ gửi một dòng "8 giờ làm việc" bằng lời, không chi tiết, vì chi tiết sẽ làm khách nghĩ bạn đang giấu.',
+    'Chỉ gửi hóa đơn trọn gói 8 giờ, không phân rã, để hóa đơn gọn và ít tranh cãi.',
+    'Ghi chi tiết ngay trong ngày: ngày, khoảng giờ làm, các task cụ thể (sửa lỗi, tích hợp API, viết test), số giờ mỗi task, kèm bằng chứng nhẹ như liên kết ticket hoặc ảnh màn hình; cuối tuần gộp thành bảng ngắn gọn để khách đối chiếu.',
+    'Ghi 8 giờ cho mỗi ngày làm việc dù thực tế ít hơn, vì khách chỉ cần thấy đủ số giờ để thanh toán.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: ghi chi tiết ngay trong ngày, gắn giờ với task cụ thể, và cung cấp bằng chứng nhẹ để khách đối chiếu.**
+
+### Vì sao đúng
+Hợp đồng theo giờ (hourly) trả tiền cho thời gian làm việc đã ghi nhận. Khách không tin thường không phải vì họ muốn lừa, mà vì họ không có bằng chứng để đối chiếu. Nếu bạn ghi ngay trong ngày: ngày, khoảng giờ bắt đầu/kết thúc, các task (ví dụ "sửa lỗi form liên hệ", "tích hợp API đối tác", "viết test"), số giờ mỗi task, rồi gộp thành bảng ngắn cuối tuần, khách thấy được số giờ khớp với công việc thực tế. Bằng chứng nhẹ như liên kết ticket hoặc ảnh màn hình giúp họ kiểm tra mà không cần xem toàn bộ mã.
+
+Cách này cũng giúp bạn: biết task nào tốn nhiều thời gian, phát hiện việc nào mất nhiều hơn dự kiến, và hóa đơn minh bạch. Nếu có việc không tính vào hợp đồng (họp, hỗ trợ ngoài phạm vi), nên ghi riêng hoặc thỏa thuận trước. Đừng gộp hết vào một dòng vì mất khả năng kiểm chứng và dễ tranh cãi.
+
+### Vì sao các phương án khác sai
+- **Chỉ một dòng tổng hợp**: khách không có cơ sở để tin hay không, và bạn cũng không thấy phần nào tốn thời gian.
+- **Hóa đơn trọn gói không phân rã**: che mất việc làm và tạo cảm giác "phí ẩn"; nếu số giờ sai thì khó sửa.
+- **Ghi 8 giờ mỗi ngày dù thực tế ít hơn**: làm sai dữ liệu, phá niềm tin, và nếu bị phát hiện có thể dẫn tới tranh chấp hoặc chấm dứt hợp đồng.
+
+> Senior tip: dùng công cụ ghi thời gian có nhật ký ngày, và nên quy đổi giờ lên 0,25 hoặc 0,5 giờ cho gọn nhưng vẫn đúng; kèm một dòng tóm tắt "tổng 8 giờ: 4 giờ sửa lỗi, 3 giờ tích hợp, 1 giờ họp" để khách đọc trong 30 giây.`
+},
+{
+  id: 'qz-remote-065',
+  topic: 'remote', level: 'mid',
+  q: `Bạn viết email tiếng Anh cho đồng nghiệp ở múi giờ khác. Tin hiện tại có câu dài nhiều mệnh đề, dùng thành ngữ như "touch base", "ASAP" và hỏi ba câu lồng nhau. Cách viết nào dễ được hiểu và phản hồi đúng nhất?`,
+  options: [
+    'Viết ngắn, mỗi đoạn một chủ đề, nêu rõ yêu cầu và hạn bằng giờ cụ thể theo múi giờ, tránh thành ngữ và câu hỏi lồng nhau, nhắc lại điều cần trả lời ở cuối.',
+    'Viết thật dài đầy đủ mọi chi tiết để không thiếu thông tin, dù người đọc phải tự tóm tắt.',
+    'Dùng nhiều thành ngữ và từ ngữ thân mật giống người bản ngữ để email dễ nói chuyện.',
+    'Gọi điện ngay cho mọi email quan trọng vì viết tiếng Anh luôn dễ bị hiểu sai.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: viết ngắn, một chủ đề mỗi đoạn, yêu cầu và hạn rõ ràng, tránh thành ngữ và câu hỏi lồng nhau.**
+
+### Vì sao đúng
+Giao tiếp remote bằng văn bản là **async**: người đọc xem vào giờ của mình, có thể đang bận, và không thể hỏi ngay. Email càng dài và lồng nhau, người đọc càng dễ bỏ sót một yêu cầu. Viết ngắn, mỗi đoạn một ý, giúp người đọc nắm được "cần gì, làm gì, khi nào". Nêu hạn theo múi giờ cụ thể (ví dụ "before Thursday 10:00 UTC") thay vì "ASAP", vì ASAP có nghĩa khác nhau với mỗi người. Tránh thành ngữ như "touch base" (liên lạc lại) nếu người đọc không phải bản ngữ; chúng gây hiểu lầm và khó tìm kiếm.
+
+Cách tốt: mở bằng mục đích, sau đó danh sách yêu cầu đánh số, mỗi mục một việc; cuối bằng "Please confirm X by ...". Nếu có ba câu hỏi tách biệt, hãy tách thành ba dòng hoặc ba mục. Ví dụ: "I need two things: (1) confirm the API version, by 10:00 UTC Thursday; (2) share the test credentials, when available." Người đọc chỉ cần trả lời từng mục.
+
+### Vì sao các phương án khác sai
+- **Viết thật dài đầy đủ**: nhiều thông tin không cần thiết làm chậm việc đọc và làm yêu cầu chính chìm; người đọc có thể hiểu sai trọng tâm.
+- **Dùng nhiều thành ngữ**: người không bản ngữ có thể không biết nghĩa, hoặc hiểu theo nghĩa đen gây nhầm lẫn; không giúp email dễ đọc.
+- **Gọi điện cho mọi email quan trọng**: mất lợi thế async, xâm phạm giờ nghỉ của người ở múi giờ khác, và cuộc gọi không tạo bằng chứng viết để tra cứu sau.
+
+> Senior tip: trước khi gửi, đọc lại và hỏi "người đọc có biết cần làm gì, làm đến khi nào, và trả lời ở đâu không?"; nếu chưa, hãy rút gọn và tách yêu cầu.`
+},
+{
+  id: 'qz-remote-066',
+  topic: 'remote', level: 'senior',
+  q: `Một RFC (tài liệu đề xuất xin ý kiến) về kiến trúc đã được chốt trong kênh chung khi bạn đang ngủ. Bạn băn tăn việc chọn cách đó có thể gây vấn đề hiệu năng khi hệ thống lớn lên. Bạn nên làm gì?`,
+  options: [
+    'Đồng ý im lặng để không phá vỡ tiến độ, rồi tự làm khác ngay sau khi tính năng xong.',
+    'Trích công khai tên người đã chốt và đòi hủy quyết định ngay lập tức, không kèm bằng chứng.',
+    'Không nói gì, để quyết định chạy rồi sửa sau khi có sự cố.',
+    'Thu thập bằng chứng (số liệu tải, chi phí, rủi ro cụ thể), nêu lại trong kênh rằng bạn đề nghị mở lại quyết định, đề xuất họp ngắn có giới hạn thời gian, đưa phương án thay thế kèm chi phí và nêu rõ rủi ro nếu không mở lại.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: mở lại bằng bằng chứng, đề xuất phương án thay thế và chi phí, đặt hạn thời gian cho quyết định.**
+
+### Vì sao đúng
+Một quyết định đã chốt không phải là tuyệt đối; khi có bằng chứng mới, việc mở lại là hợp lệ. Nhưng cách mở lại quan trọng hơn việc mở lại: bạn cần đưa ra **bằng chứng cụ thể** (ví dụ số liệu tải dự kiến, giới hạn của cơ sở dữ liệu, chi phí vận hành), nêu rõ rủi ro nếu giữ quyết định, và đề xuất hướng thay thế cùng chi phí/đánh đổi. Đừng chỉ nói "tôi không đồng ý"; hãy nói "tôi quan ngại vì X, dữ liệu cho thấy Y, nếu chọn Z thì chi phí là A".
+
+Cách này tôn trọng người đã chốt và vẫn bảo vệ hệ thống. Đề xuất một cuộc họp ngắn có giới hạn thời gian (ví dụ 20 phút) để hai bên xem cùng số liệu, và nêu hạn quyết định ("nếu đến thứ Hai không có phản hồi, mình tiếp tục theo quyết định hiện tại và ghi lại rủi ro đã chấp nhận"). Nếu vẫn tranh chấp, dùng quy trình leo thang của team/lead, không tranh luận vô hạn trong kênh.
+
+Cần ghi lại kết luận vào ADR hoặc tài liệu quyết định, kể cả khi giữ quyết định cũ: ai đã xem, bằng chứng gì, rủi ro được chấp nhận. Đây là giá trị dài hạn cho người sau, đặc biệt khi múi giờ khiến quyết định được chốt khi bạn không có mặt.
+
+### Vì sao các phương án khác sai
+- **Đồng ý im lặng rồi làm khác**: bạn đã biết rủi ro nhưng không thông báo; nếu sự cố xảy ra, team sẽ nghi ngờ vì quyết định trái với tài liệu.
+- **Trích tên và đòi hủy ngay, không bằng chứng**: đánh cá nhân, làm mất hợp tác, và quyết định vẫn có thể đúng nếu thiếu dữ liệu.
+- **Không nói gì rồi sửa sau sự cố**: để rủi ro thành sự cố thật, tốn kém nhiều hơn và gây mất niềm tin.
+
+> Senior tip: khi mở lại quyết định, hãy dẫn link ADR/ý tưởng gốc, nêu một đến hai bằng chứng mạnh nhất, và đề xuất thời hạn quyết định. Nếu không mở lại được, ghi rõ rủi ro và người chấp nhận để sau này truy vết.`
+},
+{
+  id: 'qz-remote-067',
+  topic: 'remote', level: 'senior', multi: true,
+  q: `Khách ở nước ngoài yêu cầu "hỗ trợ 24/7", nhưng team của bạn chỉ làm việc trong giờ hành chính ở hai khu vực và có người trực hạn chế. Những nhận định nào đúng về cách quy định việc này? (Chọn 2)`,
+  options: [
+    'Nên tách "support hours" (khung giờ hỗ trợ) khỏi SLA (cam kết mức dịch vụ: thời gian phản hồi/khắc phục theo mức độ), và ghi rõ ngoài giờ/ngày lễ chỉ xử lý P1 theo quy trình và người trực.',
+    '24/7 nghĩa là mọi lỗi, kể cả lỗi giao diện không ảnh hưởng người dùng, phải được khắc phục trong 15 phút.',
+    'Không có người trực 24/7 thì không được ký hợp đồng với bất kỳ khách nào, dù có thỏa thuận.',
+    'Chỉ cần ghi số hotline 24/7 trong tài liệu, không cần quy trình leo thang hoặc người trực thực tế.',
+    'SLA nên gắn theo từng mức độ (P1/P2/P3) với thời gian phản hồi và khắc phục riêng, và ưu tiên theo ảnh hưởng người dùng/doanh thu thay vì chỉ theo thời điểm nhận tin.'
+  ],
+  answer: [0, 4],
+  explain: `**Đáp án đúng: tách support hours khỏi SLA và gắn SLA theo từng mức độ; 24/7 phải nghĩa là có phạm vi, thời gian phản hồi và người trực thật.**
+
+### Vì sao đúng
+**Support hours** là khung giờ hỗ trợ (ví dụ 09:00-18:00 giờ khách, hai ngày/tuần). **SLA** là cam kết mức dịch vụ: trong bao nhiêu phút phản hồi, trong bao nhiêu giờ khắc phục, cho từng mức độ nghiêm trọng. Hai khái niệm khác nhau: một hệ thống có support hours hẹp vẫn có SLA rõ ràng cho các mức P1/P2/P3, kể cả ngoài giờ nếu có người trực. Ghi "24/7" mà không nói phạm vi, thời gian phản hồi và người trực là cam kết mơ hồ, dễ tranh cãi.
+
+SLA theo mức độ là chuẩn thực hành: P1 (dịch vụ ngừng hoặc ảnh hưởng nhiều người/doanh thu) có thời gian phản hồi và khắc phục ngắn nhất; P2 (ảnh hưởng một phần) chậm hơn; P3 (lỗi nhỏ, yêu cầu) chậm hơn nữa. Ưu tiên theo **ảnh hưởng người dùng/doanh thu**, không chỉ theo thời điểm tin nhắn đến. Ngoại lệ hợp lý: ngoài giờ/ngày lễ chỉ có P1 theo quy trình và người trực đã nêu; P2/P3 xử lý trong giờ làm việc. Điều này phải được viết trong hợp đồng/SLA và có người trực thật, có quy trình leo thang.
+
+### Vì sao các phương án khác sai
+- **Mọi lỗi khắc phục trong 15 phút**: sai vì không mọi lỗi đều khẩn cấp; cam kết như vậy làm chi phí tăng vọt và không bảo đảm chất lượng cho lỗi nhỏ.
+- **Không có người trực 24/7 thì không được ký bất kỳ hợp đồng nào**: quá tuyệt đối; có thể ký với phạm vi hẹp hơn, có người trực P1 hoặc dùng dịch vụ ngoài, miễn là minh bạch và có SLA tương ứng.
+- **Chỉ hotline 24/7 mà không có quy trình/người trực**: hotline không có người trả lời hay leo thang thì không tạo ra hỗ trợ; khách vẫn bị treo.
+
+> Senior tip: viết ma trận mức độ (P1/P2/P3) với thời gian phản hồi, khắc phục, kênh liên hệ, người trực và ngoại lệ; đo thời gian thực tế và điều chỉnh. Đừng dùng "24/7" như một khẩu hiệu, hãy dùng như một cam kết có thể đo.`
+},
+{
+  id: 'qz-remote-068',
+  topic: 'remote', level: 'senior',
+  q: `Tính năng bạn làm đã 90% hoàn thành. Phần còn lại gồm tích hợp API đối tác mà bạn chưa từng làm và một rủi ro hiệu năng khi dữ liệu lớn. Quản lý hỏi "vậy gần xong chưa?". Cách trả lời nào đúng?`,
+  options: [
+    'Chỉ báo "90% hoàn thành" để quản lý thấy bạn đang tiến bộ.',
+    'Báo đã xong và sẽ sửa lỗi sau nếu có vấn đề.',
+    'Chỉ báo xong khi phần 10% còn lại cũng hoàn tất, chờ tối đa vài ngày rồi báo.',
+    'Báo rõ phần còn lại gồm việc gì và rủi ro gì, ước lượng khoảng (ví dụ 2-4 ngày) kèm điều kiện cần, và không gọi là xong khi còn rủi ro tích hợp chưa kiểm chứng.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: báo phần còn lại cụ thể, rủi ro, khoảng ước lượng và điều kiện; không coi 90% là xong.**
+
+### Vì sao đúng
+"90% hoàn thành" thường là cảm giác, không phải tiêu chí nghiệm thu. Phần 10% còn lại có thể là phần rủi ro nhất: tích hợp API đối tác bạn chưa từng làm, và hiệu năng khi dữ liệu lớn. Tích hợp có thể lộ ra vấn đề về xác thực, giới hạn gọi API, định dạng dữ liệu hoặc thời gian phản hồi; hiệu năng có thể chỉ lộ khi dữ liệu thật lớn. Nếu chỉ báo 90%, quản lý có thể vào kế hoạch như thể gần xong, rồi bị bất ngờ khi phần còn lại mất nhiều thời gian.
+
+Cách đúng là báo: (1) phần còn lại cụ thể (gọi thử API, xử lý lỗi, hiệu năng với lượng dữ liệu A), (2) rủi ro và cách kiểm chứng (spike thử, chạy benchmark cỡ nhỏ), (3) ước lượng khoảng kèm điều kiện (ví dụ 2-4 ngày nếu API phản hồi như tài liệu, có thể 6 ngày nếu cần thay đổi thiết kế), (4) gì cần từ quản lý/đối tác. Và định nghĩa "xong" rõ: tích hợp chạy với dữ liệu thật, kiểm thử hiệu năng đạt ngưỡng, test đồng thời, chấp nhận được.
+
+Ví dụ: "Tính năng đã có chức năng chính, 90% theo số màn hình. Còn 10%: tích hợp API đối tác và kiểm thử hiệu năng với 1 triệu đơn. Ước 2-4 ngày, có thể 6 ngày nếu API chậm hoặc cần đổi schema. Cần bạn xác nhận thời hạn và người liên hệ đối tác." Đây là tin đủ để quản lý lên kế hoạch.
+
+### Vì sao các phương án khác sai
+- **Chỉ báo 90%**: không nêu việc còn lại và rủi ro, khiến quản lý không có cơ sở để sắp xếp.
+- **Báo đã xong rồi sửa sau**: che mất rủi ro, và nếu lỗi ảnh hưởng khách thì hậu quả lớn hơn việc trễ báo.
+- **Chờ 100% rồi báo một lần**: mất cơ hội quản lý xử lý sớm; trễ báo còn tệ hơn trễ thực tế.
+
+> Senior tip: dùng tiêu chí "done" rõ ràng (hoạt động, kiểm thử, hiệu năng, chấp nhận) và báo cả phần chắc chắn lẫn phần chưa rõ; nếu có phần chưa từng làm, hãy làm một lần thử nhỏ để biến giả định thành số liệu.`
+},
+{
+  id: 'qz-remote-069',
+  topic: 'remote', level: 'lead', multi: true,
+  q: `Bạn viết design doc cho tính năng mới. Reviewer ở múi giờ khác chỉ có 15 phút xem qua trước khi họp. Cách tổ chức tài liệu nào hiệu quả? (Chọn 2)`,
+  options: [
+    'Mở bằng phần tóm tắt quyết định: vấn đề, đề xuất, phương án và đánh đổi, rủi ro chính, và câu hỏi cụ thể bạn cần reviewer duyệt hoặc phản đối, kèm hạn phản hồi.',
+    'Đặt chi tiết triển khai và sơ đồ luồng ở đầu tài liệu để reviewer thấy trước mọi thứ.',
+    'Gộp mọi tài liệu liên quan vào một file duy nhất, không cần đánh số mục hay phần tóm tắt.',
+    'Ghi rõ mục đích, ai cần review, các câu hỏi mở và tiêu chí phê duyệt, và giữ phần chi tiết để tra cứu sau; tránh văn bản dài không có tóm tắt.',
+    'Nhờ reviewer đọc hết trong tuần làm việc nhưng không đặt hạn hay tóm tắt, vì họ sẽ tự hiểu.'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: mở bằng tóm tắt quyết định và yêu cầu cụ thể; ghi rõ mục đích, người review, câu hỏi mở và tiêu chí phê duyệt, chi tiết để tra cứu.**
+
+### Vì sao đúng
+Reviewer remote có 15 phút và xem vào giờ của họ, nên tài liệu phải cho ra quyết định nhanh. Mở đầu bằng **tóm tắt quyết định** (vấn đề, đề xuất, phương án và đánh đổi, rủi ro chính) giúp reviewer nắm trọng tâm trước khi đọc chi tiết. Nên nêu rõ bạn cần gì: duyệt, chọn giữa hai phương án, hay phản đối một điểm. Kèm hạn phản hồi để review không bị treo. Đây là nguyên tắc **BLUF** (bottom line up front: đặt kết luận quan trọng lên đầu).
+
+Phần mục đích, người review, câu hỏi mở và tiêu chí phê duyệt giúp mọi người biết tài liệu dùng để làm gì và khi nào được coi là được duyệt. Chi tiết triển khai, sơ đồ luồng, mã ví dụ nên nằm sau phần tóm tắt, có đánh số mục và link để tra cứu. Nhờ vậy reviewer 15 phút quyết được, còn người cần chi tiết thì tìm thấy.
+
+### Vì sao các phương án khác sai
+- **Chi tiết triển khai ở đầu**: làm chậm việc nắm vấn đề, reviewer 15 phút có thể đọc hết phần kỹ thuật mà chưa thấy quyết định.
+- **Một file duy nhất không đánh số/tóm tắt**: khó tra cứu, dễ bỏ sót yêu cầu; tài liệu dài không có khung là rào cản cho người xem nhanh.
+- **Không đặt hạn hay tóm tắt**: review async sẽ chờ vô thời hạn, và reviewer không biết cần quyết cái gì; tiến độ bị gián đoạn.
+
+> Senior tip: mở design doc bằng 5 dòng: vấn đề, đề xuất, phương án, rủi ro, "reviewer cần quyết X trước Y". Đặt phiên bản và ngày; giữ phần chi tiết ở phụ lục hoặc link để tài liệu gọn mà vẫn đủ.`
+},
+{
+  id: 'qz-remote-070',
+  topic: 'remote', level: 'senior', multi: true,
+  q: `Bạn gửi hóa đơn cho khách Mỹ bằng USD nhưng thu nhập/ngân hàng của bạn ở Việt Nam, và khách chuyển tiền qua ngân hàng. Những việc nào nên làm để tránh tranh chấp về số tiền nhận được? (Chọn 2)`,
+  options: [
+    'Gửi hóa đơn bằng VND cho khách Mỹ với một tỷ giá tự do của bạn, vì bạn cần VND để chi tiêu.',
+    'Ghi rõ hóa đơn bằng USD, số tiền, quy trình thanh toán, phí ngân hàng và cách quy đổi/thỏa thuận trước; nói rõ số tiền bạn nhận có thể chênh do tỷ giá và phí của ngân hàng, và hai bên thống nhất ai chịu.',
+    'Không cần nói gì về tỷ giá và phí, cứ nhận USD rồi tự chịu mọi chênh lệch.',
+    'Yêu cầu khách trả tiền mặt tại địa phương của họ để tránh phí chuyển khoản và tỷ giá.',
+    'Ghi rõ khách phải trả phí chuyển tiền và phí tỷ giá bằng USD, bằng cách nêu trong hóa đơn hoặc thỏa thuận trước khi gửi.'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: ghi rõ đơn vị tiền tệ, phí và quy đổi, thỏa thuận trước; nêu rõ ai chịu phí chuyển/tỷ giá bằng USD nếu đã thống nhất.**
+
+### Vì sao đúng
+Khi khách trả bằng USD còn thu nhập ở Việt Nam, có hai lớp chi phí có thể làm số tiền thực nhận khác hóa đơn: **phí chuyển tiền** (ngân hàng gửi, ngân hàng trung gian, ngân hàng nhận) và **tỷ giá** do ngân hàng/market áp dụng khi quy đổi USD sang VND. Bạn không đảm bảo được tỷ giá cuối kỳ của ngân hàng, nên cần thỏa thuận trước: hóa đơn bằng USD với số tiền cụ thể, quy trình thanh toán, phí ai chịu, và cách xử lý chênh lệch. Nên ghi rõ "số tiền cần nhận" hoặc "số tiền kỳ vọng sau phí" nếu hai bên đồng ý, và luôn nêu điều kiện để đối chiếu.
+
+Cách chuyên nghiệp: hóa đơn có người bán, khách mua, số tiền và đơn vị tiền tệ, số tài khoản/SWIFT, mục đích, hạn thanh toán, và một dòng về phí/tỷ giá. Trước khi gửi, hỏi ngân hàng của bạn xem phí và tỷ giá dự kiến; gửi thông tin nhận tiền chính xác cho khách. Nếu khách trả trước phí, bạn nhận nhiều hơn; nếu phí trừ vào, bạn nhận ít hơn. Biết trước giúp tránh tranh cãi "bạn hứa 1.000 USD nhưng tôi nhận 950".
+
+### Vì sao các phương án khác sai
+- **Hóa đơn VND cho khách Mỹ với tỷ giá tự do**: khách có thể không muốn/ không thể trả VND ở nước ngoài, và tỷ giá tự do khiến số tiền khách trả khó dự đoán; dễ tranh chấp.
+- **Không nói gì về tỷ giá/phí**: bạn tự chịu rủi ro và khách không biết phí; khi số tiền khác, tranh cãi rất dễ.
+- **Yêu cầu tiền mặt tại địa phương khách**: không thực tế cho thanh toán lớn, không có bằng chứng/tiền tệ chuẩn, và không giải quyết quy đổi nếu bạn vẫn cần VND.
+
+> Senior tip: giữ hóa đơn bằng đơn vị khách thanh toán (thường USD), ghi phí ai chịu và nêu rõ "số tiền thực nhận có thể chênh do phí/tỷ giá"; lưu bằng chứng chuyển tiền và xác nhận với ngân hàng. Nếu hợp đồng cho phép, thỏa thuận rõ "giá trọn gói bao gồm phí" hoặc "khách chịu phí" để không phải thương lượng sau khi tiền về.`
+},
 );
 
