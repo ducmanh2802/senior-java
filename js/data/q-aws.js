@@ -12421,4 +12421,336 @@ Hệ thống thanh toán 400 TPS, Aurora Global Database lag p99 3 giây, 10.000
   ],
   tags: ['active-passive', 'multi-region', 'RPO', 'RTO', 'failover', 'fencing', 'degraded mode', 'cost', 'webhook']
 },
+{
+  id: 'aws-169',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người (3 backend, 1 frontend, 1 QA, 1 DevOps) đang migrate monolith Spring Boot từ EC2 sang container. Monolith có sticky session (HttpSession trong memory), lưu file upload lên local disk, và job batch chạy cùng process. Bạn chọn lift-and-shift lên ECS Fargate hay re-platform từng phần, và xử lý session/file/batch thế nào để chi phí vận hành không vượt quá team nhỏ?',
+  a: `**Tóm tắt:** Với team 6 người, không nên migrate toàn bộ monolith lên EKS (quá nhiều vận hành) hay Lambda (không hợp stateful). Phân loại: API stateless lên ECS Fargate (auto-scaling, không quản lý node), session chuyển sang Redis (ElastiCache) để bỏ sticky, file upload chuyển sang S3, batch job tách thành ECS task riêng hoặc EventBridge + Fargate. EKS chỉ khi cần custom networking/service mesh; Lambda chỉ cho Lambda-friendly stateless function. Chi phí vận hành chủ yếu là observability + CI/CD, không phải compute.
+
+### Cơ chế từng bước: migrate monolith an toàn
+1. **Bước 1 — Tách session.** HttpSession trong memory làm sticky session và không scale được. Chuyển sang Spring Session + Redis (ElastiCache). Sau đó mọi instance stateless, ALB không cần sticky.
+2. **Bước 2 — Tách file.** File upload local disk không chia sẻ giữa instance. Chuyển sang S3 presigned URL (client upload trực tiếp S3, app chỉ lưu key). App không còn phụ thuộc local disk.
+3. **Bước 3 — Tách batch.** Job batch trong cùng process block API thread. Tách thành ECS task riêng (Fargate) trigger bởi EventBridge cron, hoặc SQS consumer. API chỉ publish event.
+4. **Bước 4 — Containerize.** Build image Spring Boot (multi-stage, layer cache), push ECR. Health check endpoint cho ALB + ECS.
+5. **Bước 5 — Deploy.** ECS service với ALB, auto-scaling theo CPU/request count, task definition per service.
+
+### Bảng quyết định cho team 6 người
+| Lựa chọn | Khi nào | Chi phí vận hành | Ghi chú |
+|---|---|---|---|
+| ECS Fargate | API stateless, team nhỏ, không muốn quản node | Thấp (không node) | Phù hợp mặc định |
+| EKS | Cần service mesh, multi-tenant, custom scheduling | Cao (node + control plane + expertise) | Chỉ khi có lý do rõ |
+| Lambda | Function stateless, event-driven, traffic burst lớn | Thấp (managed) | Không hợp long-running, stateful, WebSocket |
+| EC2 + ASG | Legacy, cần control OS | Trung bình | Giữ cho workload đặc biệt |
+
+### Java: Spring Session + Redis (<= 30 dòng)
+~~~java
+// pom: spring-session-data-redis
+@SpringBootApplication
+@EnableRedisHttpSession(maxInactiveIntervalInSeconds = 1800)
+public class App {
+    public static void main(String[] args) { SpringApplication.run(App.class, args); }
+}
+~~~
+Cấu hình {{spring.redis.host=redis.xxx.cache.amazonaws.com}}; session lưu Redis, mọi instance đọc cùng session.
+
+### Lỗi hay gặp
+- **Giữ sticky session sau khi containerize.** Triệu chứng: scale-out không đều, một instance quá tải. Cách tránh: chuyển session sang Redis trước khi scale.
+- **File upload lên local disk trong container.** Triệu chứng: mất file khi task restart, không chia sẻ. Cách tránh: S3 presigned URL.
+- **Batch job block API thread.** Triệu chứng: API latency tăng khi job chạy. Cách tránh: tách ECS task riêng.
+- **Chọn EKS chỉ vì "chuẩn".** Triệu chứng: team 6 người tốn thời gian vận hành cluster, cost cao. Cách tránh: bắt đầu Fargate, migrate khi có nhu cầu rõ.
+
+### Ví dụ đời thực
+Monolith Spring Boot 40k LOC, team 6 người, EC2 t3.large. Sticky session + local file + batch cùng process. Migrate: chuyển session sang ElastiCache Redis (1 ngày), file upload sang S3 presigned (2 ngày), batch thành ECS task cron (2 ngày), containerize + ECS Fargate (1 tuần). Sau migrate: auto-scale 2-10 task, chi phí compute giảm 35% (Fargate spot cho batch), p99 latency 120ms (giống trước), team chỉ vận hành CI/CD + monitoring, không còn SSH server. EKS không cần vì không có service mesh requirement.
+
+### Trả lời mẫu khi phỏng vấn
+Với team 6 người, tôi bắt đầu bằng ECS Fargate, không EKS hay Lambda, vì Fargate không quản lý node và chi phí vận hành thấp nhất. Monolith có sticky session, local file, batch cùng process — ba thứ này phải tách trước: session sang Redis (Spring Session), file sang S3 presigned URL, batch thành ECS task riêng trigger bởi EventBridge. Sau đó containerize và deploy Fargate với ALB auto-scaling. EKS chỉ khi cần service mesh hoặc multi-tenant phức tạp; Lambda chỉ cho stateless function event-driven, không hợp long-running hay WebSocket. Chi phí vận hành thực sự là observability và CI/CD, không phải compute — team nhỏ nên ưu tiên managed service. Kinh nghiệm: migrate incremental (strangler fig), không big-bang, và đo latency/error rate trước/sau mỗi bước.
+
+> Senior tip: Team < 10 người nên mặc định ECS Fargate + managed service; EKS và Lambda chỉ chọn khi có lý do rõ ràng (service mesh, burst extreme). Ba thứ phải tách trước khi containerize: session, file, batch.
+`,
+  follow: [
+    'Strangler fig pattern migrate monolith sang microservice như thế nào?',
+    'ECS Fargate Spot phù hợp cho workload nào, và xử lý SIGTERM thế nào?',
+    'Khi nào nên chuyển từ Fargate sang EKS?'
+  ],
+  tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'migration', 'session', 'S3', 'senior']
+},
+{
+  id: 'aws-170',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Bảng IoT telemetry trên DynamoDB nhận 100.000 thiết bị ghi mỗi giây (mỗi thiết bị 1 bản ghi/giây). Partition key deviceId gây hot partition cho thiết bị gửi nhiều, và query theo deviceId + khoảng thời gian. Bạn thiết kế composite key, write sharding và TTL thế nào để tránh hot partition mà vẫn query hiệu quả?',
+  a: `**Tóm tắt:** Partition key deviceId cho bảng telemetry IoT sẽ bị hot partition vì thiết bị gửi nhiều ghi vào cùng partition. Giải pháp: composite partition key {{deviceId#shard}} (write sharding) với shard = hash(timestamp) % N, sort key = timestamp#eventId, và GSI theo deviceId cho query theo thiết bị. TTL tự xóa dữ liệu cũ. Query theo thiết bị cần scan nhiều shard (fan-out) hoặc dùng GSI. Trade-off: write throughput cao hơn nhưng query phức tạp hơn và cost cao hơn.
+
+### Cơ chế từng bước: write sharding cho telemetry
+1. **Partition key** = {{deviceId#shard}} với shard = {{hash(timestamp) % 8}} (8 shard per device). Ghi phân tán đều trên 8 partition thay vì 1.
+2. **Sort key** = {{timestamp#eventId}} (epoch ms + UUID) để ordering theo thời gian và idempotency.
+3. **GSI** (Global Secondary Index) với partition key = deviceId, sort key = timestamp, để query "tất cả bản ghi của thiết bị X trong khoảng thời gian" mà không fan-out.
+4. **TTL** attribute {{expiresAt}} = timestamp + 30 ngày; DynamoDB tự xóa, không tốn write capacity.
+5. **On-demand capacity** hoặc provisioned với auto-scaling; theo dõi ConsumedWriteCapacityUnits và ThrottledRequests.
+
+### Bảng thiết kế key
+| Mục đích | Partition key | Sort key | Ghi chú |
+|---|---|---|---|
+| Ghi telemetry | {{deviceId#shard}} | {{timestamp#eventId}} | shard = hash(ts) % 8 |
+| Query theo device + time | GSI: deviceId | timestamp | Fan-out không cần |
+| Query theo time range toàn hệ thống | Time-bucket partition | deviceId | Cho dashboard tổng hợp |
+
+### Java: ghi telemetry với write sharding (<= 30 dòng)
+~~~java
+// shard = hash(timestamp) % SHARDS, eventId = UUID để idempotent
+int shard = Math.floorMod(timestamp.hashCode(), SHARDS);
+String pk = deviceId + "#" + shard;
+String sk = timestamp + "#" + eventId;
+Map<String, AttributeValue> item = Map.of(
+    "pk", AttributeValue.fromS(pk),
+    "sk", AttributeValue.fromS(sk),
+    "deviceId", AttributeValue.fromS(deviceId),
+    "temperature", AttributeValue.fromN(String.valueOf(temp)),
+    "expiresAt", AttributeValue.fromN(String.valueOf((timestamp + TTL_DAYS * 86400_000L) / 1000))
+);
+dynamoDb.putItem(PutItemRequest.builder().tableName("telemetry").item(item).build());
+~~~
+
+### Lỗi hay gặp
+- **Không shard, partition key = deviceId.** Triệu chứng: thiết bị gửi nhiều bị throttled (ProvisionedThroughputExceededException) dù bảng còn capacity. Cách tránh: write sharding.
+- **Shard quá ít (2) hoặc quá nhiều (64).** Triệu chứng: 2 shard vẫn hot; 64 shard tốn cost và query phức tạp. Cách tránh: 8-16 shard, đo throttling.
+- **Quên GSI, query phải fan-out.** Triệu chứng: query "thiết bị X trong 1 giờ" phải đọc 8 shard, latency cao, cost cao. Cách tránh: GSI deviceId-timestamp.
+- **Không dùng TTL.** Triệu chứng: bảng phình to, cost storage tăng, query chậm. Cách tránh: TTL attribute.
+- **Idempotency không có.** Triệu chứng: retry ghi trùng bản ghi. Cách tránh: eventId trong sort key + condition expression.
+
+### Ví dụ đời thực
+Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây (100k WCU). Ban đầu partition key = deviceId → thiết bị gửi 10 bản ghi/giây bị throttled, latency p99 2s. Sau đó chuyển sang write sharding 8 shard per device, GSI deviceId-timestamp, TTL 30 ngày. Kết quả: không còn throttling, p99 write 15ms, query "thiết bị X trong 1 giờ" qua GSI latency 50ms, storage cost giảm 60% nhờ TTL. Cost tăng 15% do GSI write capacity, nhưng chấp nhận được vì query hiệu quả.
+
+### Trả lời mẫu khi phỏng vấn
+Với bảng telemetry IoT 100k thiết bị ghi mỗi giây, partition key = deviceId sẽ bị hot partition cho thiết bị gửi nhiều. Tôi dùng write sharding: partition key = deviceId#shard với shard = hash(timestamp) % 8, sort key = timestamp#eventId. Ghi phân tán đều trên 8 partition. Để query theo thiết bị + thời gian hiệu quả, tôi thêm GSI với partition key = deviceId, sort key = timestamp, tránh fan-out. TTL attribute expiresAt tự xóa dữ liệu cũ sau 30 ngày, giảm storage cost. Idempotency qua eventId trong sort key + condition expression. Trade-off: write throughput cao hơn nhưng cost tăng do GSI và query phức tạp hơn. Kinh nghiệm: chọn số shard theo throughput mục tiêu, đo throttling trước khi tăng, và luôn có GSI cho query pattern chính.
+
+> Senior tip: Write sharding tăng write throughput nhưng làm query phức tạp; luôn có GSI cho query pattern chính, và dùng TTL để tự quản lý storage. Số shard thường 8-16, đo throttling trước khi điều chỉnh.
+`,
+  follow: [
+    'Write sharding và GSI khác nhau thế nào về cost và latency?',
+    'Làm sao query "top 10 thiết bị gửi nhiều nhất trong 1 giờ" trên bảng sharded?',
+    'TTL trên DynamoDB hoạt động thế nào, và có tốn write capacity không?'
+  ],
+  tags: ['DynamoDB', 'write sharding', 'partition key', 'GSI', 'TTL', 'IoT', 'senior']
+},
+{
+  id: 'aws-171',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán đang active-passive (vùng chính xử lý, vùng phụ standby). Business muốn chuyển sang active-active để giảm RTO về gần 0 và tăng availability. Bạn đánh giá khi nào nên chuyển, thiết kế conflict resolution và idempotency thế nào, và chi phí tăng ra sao?',
+  a: `**Tóm tắt:** Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp dramatically: conflict resolution, idempotency, data consistency, chi phí gấp 2-3 lần. Chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực vận hành. Thiết kế: DynamoDB Global Tables (multi-region, last-writer-wins hoặc custom conflict resolution), idempotency key toàn cầu, outbox pattern cho event, và degraded mode khi conflict. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring và testing phức tạp hơn.
+
+### Cơ chế từng bước: chuyển active-passive sang active-active
+1. **Đánh giá nhu cầu.** RTO < 1 phút và availability 99.99%+ mới justify active-active. Nếu RTO 5 phút chấp nhận được, active-passive + warm standby đủ và rẻ hơn.
+2. **Chọn data store.** DynamoDB Global Tables (multi-region, automatic replication, conflict resolution last-writer-wins) hoặc Aurora Global Database (primary one region at a time, không true active-active write). Với thanh toán cần write cả hai vùng → DynamoDB Global Tables.
+3. **Conflict resolution.** Last-writer-wins (LWW) dựa trên timestamp; nếu hai vùng ghi cùng key cùng lúc, bản ghi mới hơn thắng, bản cũ mất. Với thanh toán, cần custom conflict resolution (merge) hoặc idempotency key để tránh mất dữ liệu.
+4. **Idempotency toàn cầu.** Idempotency key = transactionId + region, lưu trong DynamoDB với condition expression. Nếu hai vùng nhận cùng transactionId, chỉ một vùng xử lý, vùng khác nhận duplicate và bỏ qua.
+5. **Event sourcing / outbox.** Mỗi giao dịch ghi vào outbox table; relay publish event sang EventBridge cross-region; consumer idempotent xử lý.
+6. **Degraded mode.** Khi một vùng hỏng, vùng còn lại xử lý toàn bộ traffic; khi vùng hỏng phục hồi, sync dữ liệu và resolve conflict.
+
+### Bảng so sánh active-passive vs active-active
+| Yếu tố | Active-passive | Active-active |
+|---|---|---|
+| RTO | 5-10 phút | < 1 phút (gần 0) |
+| Availability | 99.9% | 99.99%+ |
+| Chi phí | 1.5-2x | 2-3x |
+| Độ phức tạp | Trung bình | Cao |
+| Conflict resolution | Không cần | Cần (LWW hoặc custom) |
+| Idempotency | Per-region | Toàn cầu |
+
+### Java: idempotency toàn cầu với DynamoDB (<= 30 dòng)
+~~~java
+// transactionId + region làm idempotency key toàn cầu
+String idempotencyKey = transactionId + "#" + region;
+Map<String, AttributeValue> item = Map.of(
+    "idempotencyKey", AttributeValue.fromS(idempotencyKey),
+    "status", AttributeValue.fromS("PROCESSING"),
+    "expiresAt", AttributeValue.fromN(String.valueOf(expiryEpoch))
+);
+try {
+    dynamoDb.putItem(PutItemRequest.builder()
+        .tableName("idempotency")
+        .item(item)
+        .conditionExpression("attribute_not_exists(idempotencyKey)")
+        .build());
+    // xử lý giao dịch
+} catch (ConditionalCheckFailedException e) {
+    // duplicate, bỏ qua
+}
+~~~
+
+### Lỗi hay gặp
+- **Chuyển active-active chỉ vì "cool".** Triệu chứng: chi phí gấp 3, team không đủ năng lực vận hành, conflict resolution sai làm mất tiền. Cách tránh: chỉ chuyển khi RTO < 1 phút bắt buộc.
+- **LWW làm mất dữ liệu thanh toán.** Triệu chứng: hai vùng ghi cùng tài khoản, bản ghi mới hơn thắng, bản cũ (giao dịch) mất. Cách tránh: custom conflict resolution hoặc idempotency key toàn cầu.
+- **Không có idempotency toàn cầu.** Triệu chứng: cùng transaction xử lý hai lần ở hai vùng, tiền bị trừ hai lần. Cách tránh: idempotency key = transactionId + region.
+- **Quên degraded mode.** Triệu chứng: một vùng hỏng, vùng còn lại không scale đủ, traffic bị reject. Cách tránh: auto-scaling + capacity planning cho full traffic ở một vùng.
+- **Monitoring không cross-region.** Triệu chứng: conflict không được phát hiện, dữ liệu drift. Cách tránh: CloudWatch cross-region dashboard + alarm.
+
+### Ví dụ đời thực
+Hệ thống thanh toán active-passive, RTO 5 phút, availability 99.9%. Business yêu cầu RTO < 1 phút cho SLA mới. Đội đánh giá: active-active với DynamoDB Global Tables, idempotency key toàn cầu, outbox pattern. Chi phí tăng từ 12.000 lên 32.000 USD/tháng (gấp 2.7). Conflict resolution: custom merge cho số dư (cộng delta thay vì overwrite), idempotency key = transactionId + region. Sau 3 tháng vận hành: RTO thực tế 15 giây (chỉ DNS propagation), availability 99.995%, conflict rate 0.01% (được resolve tự động), chi phí được duyệt vì SLA mới mang lại doanh thu. Kinh nghiệm: active-active chỉ đáng khi RTO < 1 phút bắt buộc và team đủ năng lực.
+
+### Trả lời mẫu khi phỏng vấn
+Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp dramatically: conflict resolution, idempotency toàn cầu, chi phí gấp 2-3 lần. Tôi chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực. Thiết kế: DynamoDB Global Tables cho write cả hai vùng, custom conflict resolution (merge delta thay vì LWW cho số dư), idempotency key = transactionId + region lưu trong DynamoDB với condition expression, outbox pattern cho event, degraded mode khi một vùng hỏng. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring cross-region và testing phức tạp hơn. Kinh nghiệm: active-active chỉ đáng khi RTO < 1 phút bắt buộc; nếu RTO 5 phút chấp nhận được, active-passive + warm standby rẻ hơn và đơn giản hơn.
+
+> Senior tip: Active-active không phải "active-passive tốt hơn" mà là trade-off khác: chi phí và độ phức tạp tăng gấp đôi, chỉ đáng khi RTO < 1 phút bắt buộc. Conflict resolution và idempotency toàn cầu là hai bài toán khó nhất, không phải infrastructure.
+`,
+  follow: [
+    'DynamoDB Global Tables conflict resolution last-writer-wins có vấn đề gì với thanh toán?',
+    'Làm sao test active-active trước khi go-live (chaos engineering)?',
+    'Khi nào nên chọn Aurora Global Database thay vì DynamoDB Global Tables?'
+  ],
+  tags: ['active-active', 'multi-region', 'conflict resolution', 'idempotency', 'DynamoDB Global Tables', 'lead']
+},
+{
+  id: 'aws-172',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người muốn chạy API Spring Boot 24/7 mà không quản lý cluster Kubernetes hay task definition phức tạp. AWS App Runner khác ECS Fargate và Lambda thế nào về chi phí và vận hành, và khi nào chọn cái nào?',
+  a: `**Tóm tắt:** AWS App Runner là dịch vụ container hoàn toàn quản lý: bạn kết nối GitHub hoặc ECR, nó tự build image, deploy, scale và vá hệ điều hành — không cần viết task definition, không quản cluster, không có cold start như Lambda. Với team 6 người không có SRE, App Runner là lựa chọn vận hành nhẹ nhất cho API 24/7 tải ổn định; ECS Fargate linh hoạt hơn nhưng bạn phải tự quản task definition, service, target group và ALB; Lambda chỉ phù hợp tác vụ ngắn event-driven vì cold start Java và giới hạn 15 phút mỗi lần gọi.
+
+### Cơ chế từng bước
+1. **App Runner**: đẩy code lên GitHub, App Runner tự build Docker image (hoặc dùng image từ ECR), chạy service behind load balancer, scale theo CPU/memory, bạn không nhìn thấy máy hay cluster. Vì sao: toàn bộ vận hành hạ tầng được AWS lo, team chỉ quan tâm code.
+2. **ECS Fargate**: bạn viết task definition (CPU, memory, image, env, IAM task role), tạo service, gắn ALB và target group, tự cấu hình health check và auto scaling. Vì sao: bạn kiểm soát mọi chi tiết nhưng phải vận hành thêm nhiều thành phần.
+3. **Lambda**: bạn đóng gói JAR hoặc container image, mỗi lần gọi tạo môi trường mới, nạp JVM và khởi động Spring context (cold start thường vài giây với Java), giới hạn 15 phút mỗi lần gọi. Vì sao: chỉ trả tiền khi có request, nhưng không hợp API 24/7 tải ổn định vì compute đắt và phải dùng RDS Proxy để pool connection.
+
+### So sánh chi phí và vận hành (ước tính, API 200 request/giây ổn định)
+| Tiêu chí | App Runner | ECS Fargate | Lambda |
+|---|---|---|---|
+| Quản cluster | Không | Không | Không |
+| Viết task definition/service | Không | Có | Không |
+| Cold start Java | Không | Không | Có, vài giây |
+| Tối đa mỗi lần gọi | Không giới hạn | Không giới hạn | 15 phút |
+| Connection pool tới RDS | Task chia sẻ pool | Task chia sẻ pool | Mỗi môi trường một pool, dễ bùng nổ |
+| Chi phí compute (24/7, ổn định) | Trung bình | Trung bình | Đắt (tính request × thời gian × bộ nhớ) |
+| Công sức vận hành (team 6) | Rất thấp | Trung bình | Thấp nhưng cần thiết kế stateless |
+
+### Khi nào chọn cái nào
+- **App Runner**: API Spring Boot 24/7, tải ổn định, team không muốn quản cluster hay task definition. Mặc định cho team nhỏ.
+- **ECS Fargate**: cần kiểm soát chính xác CPU/memory, sidecar container, hoặc đã có kiến thức ECS và muốn tùy chỉnh sâu.
+- **Lambda**: tác vụ ngắn (webhook, xử lý file, cron), tải thưa thất thường, chấp nhận cold start. Không dùng cho API 24/7 tải cao.
+
+### Ví dụ đời thực
+Một công ty fintech 6 người chạy API thanh toán Spring Boot. Ban đầu dùng ECS Fargate: viết task definition, cấu hình ALB, target group, health check, auto scaling — người DevOps bỏ khoảng 10 giờ/tuần vận hành. Chuyển sang App Runner: kết nối GitHub, App Runner tự build và deploy khi push code, scale tự động, không quản cluster. Kết quả: thời gian vận hành giảm khoảng 70%, deploy từ 20 phút xuống 5 phút, chi phí compute tương đương (App Runner giá tương đương Fargate cùng cấu hình), và người DevOps có thời gian tập trung vào tính năng. Lần duy nhất họ quay lại ECS là khi cần sidecar container để xử lý log đặc biệt.
+
+### Trả lời mẫu khi phỏng vấn
+Với team 6 người không có SRE, tôi chọn App Runner làm mặc định cho API Spring Boot 24/7 tải ổn định vì nó hoàn toàn quản lý: kết nối GitHub, tự build image, deploy, scale, vá hệ điều hành, không cần task definition hay quản cluster, và không có cold start như Lambda. ECS Fargate linh hoạt hơn nhưng bắt buộc tôi viết task definition, cấu hình service, ALB, target group, health check và auto scaling — người DevOps bỏ nhiều giờ vận hành. Lambda chỉ trả khi có request nhưng cold start Java vài giây và giới hạn 15 phút mỗi lần gọi, thêm vào mỗi môi trường Lambda chỉ xử lý một request nên connection pool tới RDS dễ bùng nổ, phải dùng RDS Proxy. Tôi chỉ chọn Lambda cho webhook, xử lý file, cron ngắn. Kinh nghiệm: App Runner tiết kiệm thời gian đội, hãy tính cả công sức vận hành lẫn chi phí compute trước khi quyết định.
+> Senior tip: App Runner kiểm soát ít hơn ECS Fargate (không có sidecar, không tùy chỉnh sâu task networking), nên chỉ chọn khi không cần tính năng nâng cao; nếu sau này cần sidecar hay contrôle chi tiết, hãy migrate sang ECS Fargate.`,
+  follow: [
+    'App Runner và ECS Fargate khác nhau ở điểm nào về kiểm soát mạng và sidecar?',
+    'Lambda cold start Java ảnh hưởng p99 như thế nào, và SnapStart giúp gì?',
+    'Khi nào nên migrate từ App Runner sang ECS Fargate?'
+  ],
+  tags: ['App Runner', 'ECS', 'Fargate', 'Lambda', 'chi phí', 'vận hành', 'team']
+},
+{
+  id: 'aws-173',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hệ thống thanh toán DynamoDB lưu đơn hàng, thanh toán, khách hàng và hoàn tiền. Bạn chọn thiết kế single-table (một bảng chứa nhiều thực thể) hay nhiều bảng, thiết kế GSI thế nào, và trade-off về chi phí và truy vấn ra sao?',
+  a: `**Tóm tắt:** Single-table design gom đơn hàng, thanh toán, khách hàng và hoàn tiền vào một bảng bằng composite partition key và sort key (ví dụ ORDER#123, PAYMENT#456, CUSTOMER#789), giảm số lần gọi và cho transaction ACID trong cùng bảng; nhưng phải biết rõ mẫu truy cập từ đầu, khó thay đổi khóa sau này, và GSI overload phức tạp. Nhiều bảng đơn giản hơn và linh hoạt hơn nhưng mất transaction xuyên bảng và tăng số lần gọi. Với thanh toán, cần cân nhắc giữa tính nhất quán (transaction trong bảng) và sự linh hoạt.
+
+### Thiết kế single-table cho thanh toán
+| Thực thể | Partition key | Sort key | Ví dụ |
+|---|---|---|---|
+| Khách hàng | CUSTOMER | customerId | CUSTOMER#KH001 |
+| Đơn hàng | ORDER | orderId | ORDER#DH001#CUSTOMER#KH001 |
+| Thanh toán | PAYMENT | paymentId#orderId | PAYMENT#PY001#ORDER#DH001 |
+| Hoàn tiền | REFUND | refundId#paymentId | REFUND#RF001#PAYMENT#PY001 |
+
+### GSI cho truy vấn khác
+- GSI1: pk = orderId, sk = paymentId → lấy tất cả thanh toán của một đơn hàng.
+- GSI2: pk = customerId, sk = orderId → lấy lịch sử đơn hàng của một khách hàng.
+- GSI3: pk = status, sk = createdAt → lấy đơn hàng theo trạng thái (PENDING, COMPLETED, FAILED).
+
+### Java: ghi đơn hàng và thanh toán nguyên tử (<= 30 dòng)
+~~~java
+// Ghi đơn hàng và thanh toán cùng transaction, thành công hết hoặc thất bại hết
+var items = List.of(
+    Map.of("pk", AttributeValue.fromS("ORDER#DH001"), "sk", AttributeValue.fromS("CUSTOMER#KH001"), "loai", AttributeValue.fromS("DON_HANG"), "tongTien", AttributeValue.fromN("1000000")),
+    Map.of("pk", AttributeValue.fromS("PAYMENT#PY001"), "sk", AttributeValue.fromS("ORDER#DH001"), "loai", AttributeValue.fromS("THANH_TOAN"), "soTien", AttributeValue.fromN("1000000"), "trangThai", AttributeValue.fromS("HOAN_TAT"))
+);
+var tx = TransactWriteItemsRequest.builder()
+    .transactItems(items.stream().map(i -> TransactWriteItem.builder()
+        .put(Put.builder().tableName("thanh_toan").item(i).build())
+        .build()).toList())
+    .build();
+dynamoDb.transactWriteItems(tx);
+~~~
+
+### Trade-off single-table vs nhiều bảng
+| Tiêu chí | Single-table | Nhiều bảng |
+|---|---|---|
+| Số lần gọi | Ít (một bảng) | Nhiều (mỗi thực thể một bảng) |
+| Transaction ACID | Trong cùng bảng | Không xuyên bảng |
+| Dễ thay đổi mẫu truy cập | Khó (phải thiết kế PK/SK từ đầu) | Dễ |
+| GSI | Overload phức tạp | Mỗi bảng GSI riêng |
+| Chi phí GSI | GSI dùng chung, tích lũy | Mỗi bảng tính riêng |
+
+### Lỗi hay gặp
+- **Thiết kế PK/SK mà không liệt kê truy vấn trước.** Triệu chứng: sau này cần truy vấn theo trường mới thì phải scan toàn bảng, cost lớn. Cách tránh: liệt kê 5-10 truy vấn chính kèm tần suất trước khi chọn khóa.
+- **Dùng scan để tìm đơn hàng của khách hàng.** Triệu chứng: p99 cao, cost RCU vọt. Cách tránh: luôn query bằng partition key hoặc GSI.
+- **GSI overload quá nhiều thuộc tính.** Triệu chứng: ghi chậm, cost GSI cao. Cách tránh: projection ít thuộc tính (KEYS_ONLY hay INCLUDE).
+- **Quên rằng single-table không cho transaction xuyên bảng.** Triệu chứng: cần cập nhật đơn hàng và khách hàng cùng lúc thì phức tạp. Cách tránh: dùng nhiều bảng hoặc thiết kế lại.
+
+### Ví dụ đời thực
+Hệ thống thanh toán 50.000 giao dịch/giờ, ban đầu dùng nhiều bảng (đơn hàng, thanh toán, khách hàng riêng biệt) → mỗi nghiệp vụ gọi 2-3 bảng, latency p99 200 ms, cost gọi DynamoDB cao. Chuyển sang single-table: ghi đơn hàng + thanh toán cùng transaction, latency p99 giảm xuống 60 ms, số lần gọi DynamoDB giảm 40%. Nhưng sau 3 tháng cần truy vấn "tất cả hoàn tiền của một khách hàng" — trường này không có GSI, phải thêm GSI4 và backfill dữ liệu cũ, tốn 2 ngày làm việc. Kinh nghiệm: thiết kế single-table từ đầu dựa trên mẫu truy cập, và chuẩn bị GSI cho truy vấn có thể phát sinh sau.
+
+### Trả lời mẫu khi phỏng vấn
+Với hệ thống thanh toán lưu đơn hàng, thanh toán, khách hàng và hoàn tiền, tôi cân nhắc giữa single-table và nhiều bảng. Single-table gom tất cả vào một bảng bằng composite key (loại thực thể#id) và sort key, cho phép ghi đơn hàng và thanh toán cùng transaction ACID, giảm số lần gọi DynamoDB và latency; nhưng bắt buộc phải liệt kê mẫu truy cập từ đầu và khó thay đổi khóa sau này. Nhiều bảng đơn giản và linh hoạt hơn nhưng mất transaction xuyên bảng và tăng số lần gọi. Tôi thiết kế GSI1 theo orderId, GSI2 theo customerId, GSI3 theo status để phục vụ truy vấn phổ biến, projection gọn để giảm cost GSI. Trong ví dụ thực, chuyển từ nhiều bảng sang single-table giúp latency p99 giảm từ 200 ms xuống 60 ms và số lần gọi giảm 40%, nhưng việc thêm truy vấn hoàn tiền theo khách hàng sau này tốn 2 ngày để thêm GSI và backfill. Kinh nghiệm: liệt kê truy vấn chính kèm tần suất trước khi chọn thiết kế, và luôn có GSI cho truy vấn có thể phát sinh.
+> Senior tip: Single-table thiết kế khóa tốt mang lại lợi ích lớn và thiết kế khóa xấu gây khó khăn sau này; trước khi code, hãy viết ra 5-10 truy vấn chính kèm tần suất, mới chọn PK/SK. Transaction ACID chỉ hoạt động trong cùng bảng, nên nếu cần cập nhật nhiều thực thể cùng lúc phải cân nhắc kỹ.`,
+  follow: [
+    'Single-table và nhiều bảng khác nhau thế nào về transaction ACID?',
+    'GSI overload phức tạp như thế nào, và projection ít thuộc tính giúp gì?',
+    'Khi nào cần thêm GSI mới sau khi thiết kế xong, và backfill thế nào?'
+  ],
+  tags: ['DynamoDB', 'single-table', 'GSI', 'transaction', 'thanh toán', 'senior']
+},
+{
+  id: 'aws-174',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống Spring Boot active-active hai vùng (ap-southeast-1 và ap-southeast-3), bạn muốn failover gần như không gián đoạn khi một vùng hỏng. Route 53 routing policies (failover, latency, geoproximity), AWS Global Accelerator và CloudFront khác nhau thế nào, và chọn cái nào cho trường hợp này?',
+  a: `**Tóm tắt:** Route 53 failover routing chuyển DNS sang vùng phụ khi vùng chính lỗi nhưng phụ thuộc TTL DNS (thường 60-300 giây, khách vẫn gọi vùng chính trong khoảng đó); AWS Global Accelerator dùng Anycast IP và health check, failover dưới 30 giây không phụ thuộc DNS TTL, phù hợp failover nhanh; CloudFront là CDN cạnh client, cache nội dung tĩnh và giảm tải ALB nhưng không dùng cho failover API ghi dữ liệu. Với Spring Boot active-active cần failover gần không gián đoạn, Global Accelerator là lựa chọn phù hợp nhất; CloudFront dùng cho nội dung tĩnh, Route 53 failover dùng khi chấp nhận vài phút chờ DNS.
+
+### Cơ chế từng ba phương án
+1. **Route 53 failover routing**: bản ghi primary và secondary, health check theo endpoint; khi primary lỗi liên tiếp, Route 53 chuyển bản ghi sang secondary. Khách phải resolve DNS lại sau hết TTL (mặc định 300 giây, có thể hạ xuống 60-30 giây nhưng vẫn có độ trễ). Vì sao: DNS là phân tán, không thể ép tất cả khách refresh ngay.
+2. **AWS Global Accelerator**: hai Anycast IP tĩnh, health check endpoint (interval 10 giây, threshold 3); khi vùng chính lỗi, traffic tự chuyển sang vùng phụ qua backbone AWS, thường dưới 30 giây, không cần khách thay đổi DNS. Vì sao: Anycast IP không đổi, chỉ thay đổi đường đi trong mạng AWS.
+3. **CloudFront**: phân phối nội dung từ các edge location gần client, cache ảnh/CSS/JS, giảm tải ALB và latency cho nội dung tĩnh; không dùng để failover API ghi vì cache chỉ hữu ích với nội dung đọc và không thay đổi được endpoint API của client nhanh. Vì sao: CloudFront tối ưu hóa đọc, không phải failover ghi.
+
+### Bảng so sánh
+| Tiêu chí | Route 53 failover | Global Accelerator | CloudFront |
+|---|---|---|---|
+| Thời gian failover | Phụ thuộc TTL (1-5 phút) | Dưới 30 giây | Không dùng cho failover API |
+| Khách phải thay đổi DNS | Có (resolve lại) | Không (IP bất đổi) | Không |
+| Phù hợp failover API ghi | Có (chấp nhận vài phút) | Có (nhanh nhất) | Không |
+| Nội dung tĩnh/cache | Không | Không | Có, rất tốt |
+| Chi phí | Thấp | Trung bình | Theo request và data transfer |
+| Cài đặt | Đơn giản | Trung bình | Trung bình |
+
+### Khi nào chọn cái nào
+- **Global Accelerator**: Spring Boot API cần failover gần không gián đoạn, client gọi API qua IP/tên miền cố định, chấp nhận chi phí trung bình.
+- **Route 53 failover**: chấp nhận failover vài phút (do TTL), chi phí thấp, không cần IP bất đổi.
+- **CloudFront**: nội dung tĩnh (hình ảnh, file CSS/JS), giảm tải ALB và latency cho client; không dùng cho failover API thanh toán.
+
+### Ví dụ code: health check cho Global Accelerator (Spring Boot actuator)
+~~~java
+// Endpoint /actuator/health dùng để Global Accelerator kiểm tra sức khỏe vùng
+// Trả về UP khi vùng sẵn sàng, DOWN khi cần chuyển traffic sang vùng khác
+~~~
+Global Accelerator cấu hình health check trên đường dẫn {{/actuator/health}}, port 8080, interval 10 giây, threshold 3 thất bại thì chuyển vùng. Ứ dụng Spring Boot cần bật {{management.endpoints.web.exposure.include=health}} và endpoint health kiểm tra kết nối database.
+
+### Ví dụ đời thực
+Hệ thống thanh toán Spring Boot active-active hai vùng, ban đầu dùng Route 53 failover TTL 300 giây. Khi vùng chính lỗi, khách vẫn gọi vùng chính trong khoảng 5 phút (do DNS cache), gây lỗi giao dịch. Chuyển sang AWS Global Accelerator: hai Anycast IP, health check {{/actuator/health}} 10 giây threshold 3, failover dưới 30 giây. Kết quả: RTO giảm từ 5 phút xuống dưới 30 giây, khách gần như không thấy gián đoạn, chi phí tăng khoảng 50 USD/tháng cho Global Accelerator nhưng được chấp nhận vì SLA nghiêm ngặt. CloudFront được dùng riêng cho trang thanh toán tĩnh (hình ảnh, CSS), giảm tải ALB khoảng 30%.
+
+### Trả lời mẫu khi phỏng vấn
+Với hệ thống Spring Boot active-active hai vùng cần failover gần không gián đoạn, tôi chọn AWS Global Accelerator vì nó dùng Anycast IP và health check, failover thường dưới 30 giây mà không phụ thuộc DNS TTL, và khách không cần thay đổi DNS. Route 53 failover routing cũng chuyển traffic khi vùng chính lỗi nhưng phụ thuộc TTL DNS (thường 60-300 giây), nên khách vẫn gọi vùng chính trong vài phút — không phù hợp khi SLA yêu cầu RTO gần không. CloudFront chỉ dùng cho nội dung tĩnh (hình ảnh, CSS, JS), giảm tải ALB và latency cho client, không dùng để failover API ghi dữ liệu. Trong ví dụ thực, chuyển từ Route 53 TTL 300 giây sang Global Accelerator giúp RTO giảm từ 5 phút xuống dưới 30 giây, chi phí tăng khoảng 50 USD/tháng nhưng được chấp nhận. Kinh nghiệm: dùng Global Accelerator cho failover API, CloudFront cho nội dung tĩnh, Route 53 failover khi chấp nhận vài phút chờ DNS.
+> Senior tip: Global Accelerator IP bất đổi nên khách không cần thay đổi DNS, nhưng health check phải kiểm tra thực sự kết nối database chứ không chỉ trả về 200 OK; nếu chỉ kiểm tra ứng dụng sống mà database chết, traffic vẫn chuyển sang vùng không ghi được. Luôn kết hợp health check với replica lag và circuit breaker.`,
+  follow: [
+    'Global Accelerator health check nên kiểm tra gì để không chuyển traffic sang vùng không ghi được?',
+    'CloudFront có thể dùng để failover API thanh toán không, và tại sao?',
+    'Route 53 failover TTL 60 giây có ý nghĩa gì với client đã cache DNS?'
+  ],
+  tags: ['Route 53', 'Global Accelerator', 'CloudFront', 'failover', 'multi-region', 'lead']
+}
 );
