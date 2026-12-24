@@ -4560,6 +4560,8 @@ window.DATA_INDEX = {
     {"id":"lesson-db-033","track":"db","order":33,"title":"Tìm kiếm phạm vi B-tree so với quét toàn bộ: đếm bước so sánh","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-db-034","track":"db","order":34,"title":"MVCC, VACUUM va wraparound Transaction ID: mo phong phien ban hang va don dep","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-db-035","track":"db","order":35,"title":"WAL, backup, PITR va replication failover: mo phong ghi log truoc va phuc hoi","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-db-036","track":"db","order":36,"title":"Compare-and-set claim va khoa hang: tranh lost update khi nhieu worker xu ly hang doi cong viec","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-db-037","track":"db","order":37,"title":"Index co thu tu: ORDER BY, MIN, MAX khong can sap xep","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jvm-001","track":"jvm","order":1,"title":"Heap và bốn loại reference: vì sao static Map giữ object mãi mãi","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jvm-002","track":"jvm","order":2,"title":"GC mark-and-sweep từ con số 0: reachability, tri-color và vì sao cần compact","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-jvm-003","track":"jvm","order":3,"title":"Class loading và static init: thứ tự khởi tạo, holder idiom và bẫy classloader","level":"senior","minutes":30,"ex":2},

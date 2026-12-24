@@ -9345,5 +9345,417 @@ class WalSim {
   ],
   related: ['db-010','db-014'],
   tags: ['wal','pitr','backup','replication','failover','crash-recovery','postgresql']
+},
+{
+  id: 'lesson-db-036', track: 'db', order: 36,
+  title: 'Compare-and-set claim va khoa hang: tranh lost update khi nhieu worker xu ly hang doi cong viec',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Mo ta lost update dang claim: hai worker cung doc cong viec PENDING roi cung ghi PROCESSING',
+    'Viet cau UPDATE compare-and-set WHERE trang thai = gia tri da doc de claim mot cong viec',
+    'So sanh compare-and-set (khong kho) voi SELECT FOR UPDATE (kho hang)',
+    'Mo phong hai worker tren bang gia va thay why chi mot worker duoc claim thanh cong'
+  ],
+  body: `**Tóm tắt:** Khi nhiều worker cùng lấy việc từ một hàng đợi công việc lưu trong database, hai worker có thể cùng đọc một công việc đang ở trạng thái "chưa xử lý", cùng gán công việc đó cho mình, rồi cùng làm → công việc được làm hai lần, hoặc kết quả của worker sau ghi đè kết quả worker trước. Đây là dạng lost update của mẫu claim (phân công việc). Cách sửa phổ biến là compare-and-set: UPDATE có điều kiện WHERE trạng thái = giá trị đã đọc. Chỉ worker đọc đúng trạng thái hiện tại mới claim thành công; worker kia nhận 0 hàng bị ảnh hưởng, biết mình muộn rồi bỏ qua hoặc lấy việc khác. Bài học so sánh compare-and-set với khóa hàng SELECT FOR UPDATE và mô phỏng hai worker trên bảng giả.
+
+### Bối cảnh: hàng đợi công việc
+Mỗi hàng trong bảng công việc là một nhiệm vụ: id, trạng thái (PENDING / PROCESSING / DONE), worker_id, kết quả. Ví dụ hệ thống xử lý đơn hàng, gửi email thông báo, chốt báo cáo cuối ngày. Nhiều worker (ví dụ 8 pod) cùng chạy, mỗi pod lấy một công việc PENDING, xử lý, rồi đánh DONE.
+Vì sao cần claim: không muốn hai pod xử lý cùng một đơn, tránh việc gửi email trùng hoặc trừ tồn kho hai lần.
+
+### Lịch lost update: không bảo vệ
+Bảng công việc có một hàng id = 42, trạng thái = PENDING. Hai worker W1 và W2 cùng xử lý.
+
+~~~text
+W1                          W2
+|                           |
+|-- SELECT id = 42 -> PENDING |
+|                           |-- SELECT id = 42 -> PENDING
+|                           |   <-- cung doc PENDING
+|-- UPDATE ... status = PROCESSING, worker = W1
+|                           |-- UPDATE ... status = PROCESSING, worker = W2
+|                           |   <-- W2 ghi de W1
+~~~
+
+Kết quả: hai worker cùng xử lý công việc #42. Nếu công việc là "chốt hóa đơn", hóa đơn bị chốt hai lần, tiền bị trừ hai lần. Đây là lost update: cả hai đọc cùng trạng thái ban đầu, mỗi bên tính toán, lần ghi sau ghi đè lần trước.
+
+### Sửa bằng compare-and-set
+Câu SQL chỉ ghi khi trạng thái vẫn là giá trị đã đọc:
+
+~~~sql
+UPDATE cong_viec
+SET status = 'PROCESSING', worker_id = 'W1'
+WHERE id = 42 AND status = 'PENDING';
+~~~
+
+- affected rows = 1: W1 claim thành công.
+- affected rows = 0: trạng thái đã đổi (W1 đã claim, hoặc công việc DONE), W2 biết mình muộn → bỏ qua công việc này, lấy công việc PENDING khác.
+Cơ chế có năm bước:
+1. Đọc hàng kèm trạng thái (PENDING).
+2. Quyết định xử lý dựa trên trạng thái đã đọc.
+3. Ghi với điều kiện WHERE trạng thái = giá trị đã đọc.
+4. Kiểm tra số hàng bị ảnh hưởng: 1 là thành công, 0 là conflict.
+5. Nếu conflict: bỏ qua hoặc lấy công việc khác, không được ghi đè.
+Compare-and-set không giữ khoá dài, nên throughput cao khi xung đột ít.
+
+### Sửa bằng khoá hang (SELECT FOR UPDATE)
+Khi logic phức tạp, dùng khoá hàng:
+
+~~~sql
+BEGIN;
+SELECT * FROM cong_viec WHERE id = 42 FOR UPDATE;
+-- W2 bi chan o day cho den khi W1 COMMIT hoac ROLLBACK
+UPDATE cong_viec SET status = 'PROCESSING' WHERE id = 42;
+COMMIT;
+~~~
+
+W1 khoá hàng, W2 bị chặn. Sau khi W1 commit, W2 đọc thấy status = PROCESSING nên bỏ qua, không ghi đè.
+Ưu điểm: không conflict, không cần retry. Nhược điểm: giữ khoá lâu, throughput thấp, rủi ro deadlock nếu khoá nhiều hàng theo thứ tự khác nhau.
+
+| Cách | Giữ khoá dài? | Phù hợp khi | Nhược điểm |
+|---|---|---|---|
+| Compare-and-set | Không | Xung đột ít, đọc nhiều ghi ít | Phải xử lý conflict, bỏ qua hoặc lấy việc khác |
+| Khoá hang (FOR UPDATE) | Có | Xung đột cao, cần đảm bảo một người xử lý | Throughput thấp, rủi ro deadlock |
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng flash sale: 10.000 đơn PENDING, 50 worker. Mỗi worker chạy:
+
+~~~sql
+UPDATE don_hang SET status = 'PROCESSING', worker_id = ? WHERE id = ? AND status = 'PENDING';
+~~~
+
+Hai worker cùng chọn cùng một đơn → chỉ một claim thành công. Trước khi sửa: 10.000 đơn nhưng 10.300 lần "đã xử lý" (300 đơn bị làm hai lần). Sau khi dùng compare-and-set: 10.000 đơn, 10.000 lần xử lý, không đơn nào bị làm trùng.
+
+### Lỗi hay gặp
+1. **Không kiểm tra affected rows.** Worker W2 tưởng mình claim thành công, thực ra câu UPDATE ảnh hưởng 0 hàng vì trạng thái đã đổi. Cách sửa: luôn kiểm tra số hàng; bằng 0 coi là conflict.
+2. **Gửi lại cùng câu UPDATE sau conflict.** Vẫn trả 0 hàng (trạng thái đã đổi), không phải retry hữu ích. Cách sửa: bỏ qua công việc này hoặc lấy công việc PENDING khác.
+3. **Gửi email hoặc chốt tiền trước khi commit claim.** Mỗi lần thử lại gửi lại email, gây thay đổi bên ngoài không thể hoàn tác. Cách sửa: ghi sự kiện vào bảng outbox trong cùng transaction, gửi sau commit.
+4. **Polling reclaim liên tục khi xung đột nhiều.** Gây tải thêm cho database. Cách sửa: giới hạn số lần thử, đợi một khoảng ngắn rồi lấy công việc khác.
+
+### Pitfall production
+Compare-and-set chỉ bảo vệ một hàng. Nếu nghiệp vụ cần cập nhật nhiều hàng nguyên tử (ví dụ trừ tiền từ tài khoản A, cộng vào tài khoản B), compare-and-set một hàng không đủ; cần transaction, khoá hàng, hoặc UPDATE nguyên tử. Ngoài ra, sau khi claim công việc, worker xử lý có thể mất kết nối, để công việc treo ở trạng thái PROCESSING vĩnh viễn; cần heartbeat hoặc thời gian hết hạn để giải phóng công việc bị treo.
+
+### Liên hệ phỏng vấn
+- **"Lost update dạng claim xảy ra thế nào?"** → Hai worker cùng đọc trạng thái PENDING của một công việc, mỗi bên ghi PROCESSING với worker_id của mình; lần ghi sau ghi đè lần trước, hai worker cùng xử lý một công việc.
+- **"Compare-and-set xử lý claim thế nào?"** → UPDATE có điều kiện WHERE status = 'PENDING'; affected rows = 1 là claim thành công, = 0 nghĩa là công việc đã bị người khác claim, không được coi là thành công.
+- **"So sánh compare-and-set với SELECT FOR UPDATE."** → Compare-and-set không giữ khoá dài, throughput cao khi xung đột ít, nhưng phải xử lý conflict. SELECT FOR UPDATE giữ khoá từ khi đọc đến khi commit, không conflict nhưng throughput thấp và có thể deadlock.
+- **"Sau compare-and-set thất bại, worker nên làm gì?"** → Bỏ qua công việc này, lấy công việc PENDING khác; không gửi lại cùng câu lệnh vì trạng thái đã đổi.
+- **"Compare-and-set bảo vệ nhiều hàng cùng lúc không?"** → Không, chỉ bảo vệ một hàng. Cập nhật nhiều hàng nguyên tử cần transaction, khoá, hoặc UPDATE nguyên tử.
+`,
+  exercises: [{
+    title: 'TaskClaimSim: mô phỏng hai worker claim cùng một công việc',
+    prompt: `Cài {{TaskClaimSim}} mô phỏng một bảng công việc trong RAM (không thread, kết quả xác định).
+Mỗi công việc có trạng thái: 0 = PENDING, 1 = PROCESSING. Ban đầu mọi công việc là PENDING và worker_id = -1.
+- {{int[] claimUnprotected(int taskId, int w1, int w2)}}: mô phỏng W1 và W2 cùng claim công việc taskId. Cả hai đều đọc PENDING, rồi W1 ghi PROCESSING w1, W2 ghi PROCESSING w2 (ghi đè W1). Trả mảng [soLanGhi, soLanLostUpdate] = [2, 1]. Cap nhat trang thai cuoi va worker_id.
+- {{int[] claimCas(int taskId, int w1, int w2)}}: compare-and-set. W1 ghi neu status == PENDING; W2 ghi neu status van PENDING sau W1. Tra [soClaimThanhCong, soConflict]. Lan goi dau tra [1, 1].
+- {{int[] claimPessimistic(int taskId, int w1, int w2)}}: khoá hang. W1 claim thanh cong; W2 bi chan, sau khi W1 xong thi doc thay PROCESSING va bo qua. Tra [soClaim, soBlock] = [1, 1].
+- {{int statusOf(int taskId)}}: tra 0 PENDING, 1 PROCESSING.
+- {{int workerOf(int taskId)}}: tra worker_id (hoặc -1 neu chua co worker).
+- {{int getWriteCount()}} va {{int getLostUpdateCount()}}: bo dem luu tru.
+Chi dung JDK thuan, khong thread. Ket qua xac dinh.`,
+    starter: `class TaskClaimSim {
+    private static final int PENDING = 0;
+    private static final int PROCESSING = 1;
+    private final int[] status;
+    private final int[] worker;
+    private int writeCount;
+    private int lostUpdateCount;
+
+    TaskClaimSim(int taskCount) { throw new UnsupportedOperationException("TODO"); }
+
+    int[] claimUnprotected(int taskId, int w1, int w2) { throw new UnsupportedOperationException("TODO"); }
+
+    int[] claimCas(int taskId, int w1, int w2) { throw new UnsupportedOperationException("TODO"); }
+
+    int[] claimPessimistic(int taskId, int w1, int w2) { throw new UnsupportedOperationException("TODO"); }
+
+    int statusOf(int taskId) { throw new UnsupportedOperationException("TODO"); }
+
+    int workerOf(int taskId) { throw new UnsupportedOperationException("TODO"); }
+
+    int getWriteCount() { throw new UnsupportedOperationException("TODO"); }
+
+    int getLostUpdateCount() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p = 0, t = 0;
+  static void c(String n, Runnable r) { t++; try { r.run(); p++; System.out.println("PASS " + n); } catch (Throwable e) { System.out.println("FAIL " + n + ": " + e); } }
+  static void eq(int a, int b) { if (a != b) throw new AssertionError(a + " != " + b); }
+  public static void main(String[] z) {
+    c("lost update: W2 ghi de W1", () -> {
+      TaskClaimSim s = new TaskClaimSim(10);
+      int[] r = s.claimUnprotected(5, 101, 102);
+      eq(2, r[0]); eq(1, r[1]);
+      eq(1, s.statusOf(5)); eq(102, s.workerOf(5));
+      eq(1, s.getLostUpdateCount()); eq(2, s.getWriteCount());
+    });
+    c("compare-and-set: chi mot worker claim thanh cong", () -> {
+      TaskClaimSim s = new TaskClaimSim(10);
+      int[] r = s.claimCas(5, 101, 102);
+      eq(1, r[0]); eq(1, r[1]);
+      eq(1, s.statusOf(5)); eq(101, s.workerOf(5));
+      eq(0, s.getLostUpdateCount());
+    });
+    c("claim lan hai bi conflict het", () -> {
+      TaskClaimSim s = new TaskClaimSim(10);
+      s.claimCas(5, 101, 102);
+      int[] r = s.claimCas(5, 103, 104);
+      eq(0, r[0]); eq(2, r[1]);
+    });
+    c("pessimistic: W1 claim, W2 bi chan bo qua", () -> {
+      TaskClaimSim s = new TaskClaimSim(10);
+      int[] r = s.claimPessimistic(5, 101, 102);
+      eq(1, r[0]); eq(1, r[1]); eq(101, s.workerOf(5));
+    });
+    c("trang thai ban dau", () -> {
+      TaskClaimSim s = new TaskClaimSim(10);
+      eq(0, s.statusOf(3)); eq(-1, s.workerOf(3));
+      eq(0, s.getWriteCount()); eq(0, s.getLostUpdateCount());
+    });
+    System.out.println("RESULT " + p + "/" + t);
+  }
+}`,
+    reference: `class TaskClaimSim {
+    private static final int PENDING = 0;
+    private static final int PROCESSING = 1;
+    private final int[] status;
+    private final int[] worker;
+    private int writeCount;
+    private int lostUpdateCount;
+
+    TaskClaimSim(int taskCount) {
+        status = new int[taskCount];
+        worker = new int[taskCount];
+        for (int i = 0; i < taskCount; i++) {
+            status[i] = PENDING;
+            worker[i] = -1;
+        }
+    }
+
+    int[] claimUnprotected(int taskId, int w1, int w2) {
+        int s1 = status[taskId]; // W1 doc PENDING
+        int s2 = status[taskId]; // W2 doc cung PENDING
+        status[taskId] = PROCESSING; worker[taskId] = w1; writeCount++;
+        status[taskId] = PROCESSING; worker[taskId] = w2; writeCount++;
+        lostUpdateCount++; // W2 ghi de W1
+        return new int[]{2, 1}; // 2 lan ghi, 1 lan lost update
+    }
+
+    int[] claimCas(int taskId, int w1, int w2) {
+        int claims = 0, conflicts = 0;
+        if (status[taskId] == PENDING) {
+            status[taskId] = PROCESSING; worker[taskId] = w1; writeCount++; claims++;
+        } else conflicts++;
+        if (status[taskId] == PENDING) {
+            status[taskId] = PROCESSING; worker[taskId] = w2; writeCount++; claims++;
+        } else conflicts++;
+        return new int[]{claims, conflicts};
+    }
+
+    int[] claimPessimistic(int taskId, int w1, int w2) {
+        int claims = 0, blocks = 0;
+        if (status[taskId] == PENDING) {
+            status[taskId] = PROCESSING; worker[taskId] = w1; writeCount++; claims++;
+        } else blocks++;
+        blocks++; // W2 bi chan, doc thay PROCESSING roi bo qua
+        return new int[]{claims, blocks};
+    }
+
+    int statusOf(int taskId) { return status[taskId]; }
+    int workerOf(int taskId) { return worker[taskId]; }
+    int getWriteCount() { return writeCount; }
+    int getLostUpdateCount() { return lostUpdateCount; }
+}`,
+    hints: ['claimUnprotected: hai worker doc cung trang thai ban dau, lan ghi sau ghi de lan truoc, dem lostUpdateCount++.', 'claimCas: chi ghi khi status == PENDING, nguoc lai tang conflict.', 'claimPessimistic: W1 khoá hang, W2 bi chan va bo qua khi thay trang thai da doi.', 'statusOf/ workerOf tra mang status va worker luu tru.'],
+    explain: `Bài tập mô phỏng lost update dạng claim: claimUnprotected để W1 và W2 cùng đọc PENDING rồi cả hai ghi PROCESSING, lần ghi sau (W2) ghi đè W1 → lostUpdateCount = 1, worker cuối là W2. claimCas mô phỏng UPDATE ... WHERE status = 'PENDING': chỉ W1 thành công (status còn PENDING), W2 nhận conflict vì status đã thành PROCESSING, không ghi đè. claimPessimistic mô phỏng SELECT FOR UPDATE: W1 khoá và claim, W2 bị chặn rồi đọc thấy PROCESSING nên bỏ qua. Getters trả trạng thái và bộ đếm luu tru.`
+  }],
+  check: [
+    {q:'Lost update dạng claim xảy ra khi nào?',options:['Hai worker cùng đọc PENDING rồi cùng ghi PROCESSING, lần sau ghi đè lần trước','Một worker đọc dữ liệu chưa commit','Cùng điều kiện, hai lần đọc nhận tập hàng khác','Hai worker cùng xóa cùng một công việc'],answer:0,explain:'Lost update là mẫu read-modify-write: cùng đọc, mỗi bên tính toán, lần ghi sau ghi đè lần trước.'},
+    {q:'UPDATE compare-and-set WHERE status = PENDING trả 0 hàng nghĩa là gì?',options:['Công việc đã bị worker khác claim','Công việc không tồn tại','Database bị lỗi','Worker cần chờ lâu hơn'],answer:0,explain:'Điều kiện status = PENDING không khớp vì trạng thái đã đổi; worker biết mình muộn, bỏ qua hoặc lấy công việc khác.'},
+    {q:'Sau compare-and-set thất bại, worker nên làm gì?',options:['Gửi lại cùng câu lệnh ngay','Bỏ qua công việc này, lấy công việc PENDING khác','Tăng isolation lên SERIALIZABLE','Xóa công việc'],answer:1,explain:'Trạng thái đã đổi, gửi lại cùng câu lệnh vẫn trả 0 hàng; worker lấy công việc PENDING khác hoặc bỏ qua.'},
+    {q:'So sánh compare-and-set với SELECT FOR UPDATE?',options:['Compare-and-set khoá hang dai, SELECT FOR UPDATE khong kho','Compare-and-set khong kho dai, throughput cao xung dot it nhung xu ly conflict; SELECT FOR UPDATE kho kho dai, khong conflict nhung throughput thap, co ro deadlock','Hai cach giong nhau','Compare-and-set luon nhanh hon'],answer:1,explain:'Compare-and-set khong kho dai, phu hop xung dot it; SELECT FOR UPDATE kho kho tu khi doc den commit, phu hop xung dot cao nhung co ro deadlock neu khoa nhieu hang thu tu khac nhau.'}
+  ],
+  related: ['db-002'],
+  tags: ['lost-update', 'compare-and-set', 'claim', 'task-queue', 'PostgreSQL']
+},
+{
+  id: 'lesson-db-037', track: 'db', order: 37,
+  title: 'Index co thu tu: ORDER BY, MIN, MAX khong can sap xep',
+  level: 'mid', minutes: 25,
+  goals: [
+    'Giai thich vi sao B-tree luu khoa sap xep ho tro ORDER BY, MIN, MAX khong can sap xep lai',
+    'Mo phiong tim kiem khoang: tim diem bat dau bang tim kiem nhi bhan roi quet lien tuc',
+    'So sanh so buoc index khoang voi quet toan bo bang',
+    'Biet khi index khong giup va can sap xep them them'
+  ],
+  body: `**Tóm tắt:** Index B-tree lưu các khóa theo thứ tự tăng dần trong các nút lá, và các nút lá nối với nhau thành chuỗi. Nhờ cấu trúc đã có thứ tự, ngoài tìm một khóa duy nhất, index còn hỗ trợ các truy vấn cần thứ tự như ORDER BY, MIN, MAX mà không phải sắp xếp lại toàn bộ dữ liệu. Bài học giải thích tại sao, mô phỏng tìm điểm đầu một khoảng bằng tìm kiếm nhị phân rồi quét liên tục, và so sánh số bước với quét toàn bộ bảng.
+
+### Tại sao index đã có thứ tự
+Mỗi nút lá của B-tree chứa các cặp (khóa, đường dẫn tới hàng), sắp theo khóa. Các nút lá nối với nhau bằng con trỏ anh em (sibling pointer), nên quét một khoảng khóa chỉ cần tìm nút lá chứa điểm đầu rồi đi dọc theo chuỗi. Điều này giống như sổ điện thoại đã xếp theo chữ cái: muốn tìm tất cả họ Nguyễn, bạn mở đến trang đầu họ Nguyễn rồi đọc liên tục, không cần sắp xếp lại toàn bộ sổ.
+
+### ORDER BY không cần sort
+Truy vấn:
+
+~~~sql
+SELECT id, created_at, tong_tien
+FROM don_hang
+WHERE ma_khach_hang = 7
+ORDER BY created_at, id
+LIMIT 50;
+~~~
+
+Với index (ma_khach_hang, created_at, id): database tìm điểm đầu của ma_khach_hang = 7 rồi quét liên tục theo thứ tự created_at, id → trả 50 hàng đầu đã theo thứ tự, không cần sắp xếp.
+Nếu không có index: database phải đọc tất cả đơn của khách 7, rồi sắp xếp trong bộ nhớ (hoặc ghi tạm ra đĩa nếu dữ liệu lớn).
+Số bước: với index, khoảng bằng chiều cao cây (tìm điểm đầu) cộng 50 entry quét liên tục. Không index: đọc N đơn cộng chi phí sắp xếp O(N log N) so sánh.
+
+### MIN va MAX
+
+~~~sql
+SELECT MIN(created_at) FROM don_hang WHERE ma_khach_hang = 7;
+~~~
+
+Với index (ma_khach_hang, created_at): database đi xuống nút lá đầu tiên của khách 7, lấy entry đầu tiên là MIN. Một lần tra cứu (khoảng bằng chiều cao cây), không quét toàn bộ bảng. MAX tương tự: lấy entry cuối cùng của khách 7.
+Không có index: database phải quét toàn bộ bảng, O(N).
+
+### Mo phỏng trong Java: tim kiem khoang tren mang da sap xep
+Lop RangeSearchSim mo phỏng một index đã có thứ tự: mảng keys đã tăng dần, mảng values tương ứng.
+- lowerBoundSteps(target): tìm vị trí đầu tiên có key >= target bằng tìm kiếm nhị phân, tra so số bước so sánh.
+- rangeSum(lo, hi): tìm vị trí bắt đầu (lower bound lo), rồi quét liên tục các entry có key trong [lo, hi] và cộng value. Tra [tong, so buoc] voi so buoc = buoc lower bound + so entry duyet.
+- fullScanSteps(): tra so buoc quet toan bo mang = n.
+
+~~~java
+// lower bound: tim vi tri dau tien co key >= target
+int lo = 0, hi = n, steps = 0;
+while (lo < hi) {
+    steps++;
+    int mid = (lo + hi) / 2;
+    if (keys[mid] < target) lo = mid + 1; else hi = mid;
+}
+// range scan: tu vi tri lo, quet lien tuc den khi key > hi
+~~~
+
+### So sanh buoc: index khoang vs quet toan bo
+Voi mang 1.000 phan tu da sap xep:
+- Tim 1 khoa: tim kiem nhi bhan khoang 10 buoc, quet toan bo toi da 1.000 buoc.
+- Range scan tra ve 20 khoa: khoang 10 buoc tim diem dau + 20 buoc quet = 30 buoc, con quet toan bo la 1.000 buoc.
+- Neu khoang tra ve gan toan bo bang (vd 900 tram tram), chi phi lay tung hang qua dia chi co the lon hon loi ich cua tim kiem nhi bhan; planner co the chon quet toan bo.
+
+### Vi du doi thuc
+Bảng don_hang 5 triệu hang. Tim don cua khach 7 trong thang 1 sap xep theo ngay: index (ma_khach_hang, ngay) tim diem dau khoang 4 buoc, quet khoang don cua thang (vay nghìn hang) -> tong van it hon quet 5 milion hang roi sap xep. Bao cao "tat ca don trong nam" tra ve 400.000 hang: index khoang ~4 + 400.000 buoc plus lay hang theo dia chi, co the chom hon quet toan bo 5 milion hang doc tuyen tinh. Planner thuong chon quet toan bo cho bao cao nay.
+
+### Loi hay gap
+1. **Nghĩ index range scan luon nhanh hon quet toan bo.** Khoang tra ve phan lon bang: random I/O lay tung hang qua dia chi lon hon doc tuyen tinh. Sua: de planner chon quet toan bo khi selectivity cao.
+2. **Quen ORDER BY khong khop chieu thu index.** ORDER BY created_at DESC nhung index sap ASC: co the can sort them them. Sua: sap index theo chieu truy van hoac chap nhhan sort.
+3. **Ham bao quanh khoa.** WHERE DATE(ngay) = ... khong dung duoc index; viet lai thanh range ngay >= ... AND ngay < ....
+
+### Pitfall production
+Index co thu tu ho tro ORDER BY, MIN, MAX, GROUP BY (mot so truong hop), nhung chi duoc khi chieu thu cot trong index khop truy van. Them index de ho tro ORDER BY tang chi phi ghi (moi INSERT/UPDATE phai cap nhat cay). Luon kiem tra EXPLAIN (ANALYZE, BUFFERS) de xac nhan index duoc su dung va khong co buoc sort bo sung.
+
+### Lien he phong van
+- **"Index B-tree ho tro ORDER BY, MIN, MAX khong?"** → Co, vi cac khoa luu sap xep trong nut la va cac nut la noi chung nhau. ORDER BY theo chieu index khong can sort; MIN la nut la dau tien, MAX la nut la cuoi tien.
+- **"Tim kiem khoang tren B-tree lam gi hai buoc?"** → Tim diem bat dau bang tim kiem nhi bhan xuong cay (khoang bang chieu cao), roi quet lien tuc entry trong khoang qua con tro anh em cua nut la.
+- **"Khi nao full scan nhanh hon index range scan?"** → Selectivity cao (tra ve phan lon bang), doc tuyen tinh nhanh hon random I/O lay tung hang.
+- **"Sai khi su dung index de ORDER BY?"** → Chieu thu cot trong index khong khop chieu thu ORDER BY (vd index ASC nhung query ORDER BY DESC), can sort them them hoac tao index theo chieu truy van.
+`,
+  exercises: [{
+    title: 'RangeSearchSim: tim kiem khoang tren mang da sap xep vs quet toan bo',
+    prompt: `Cài {{RangeSearchSim}} mô phỏng một index đã có thứ tự (không thread, kết quả xác định).
+Constructor {{RangeSearchSim(int[] keys, long[] values)}}: mảng keys đã tăng dần, mảng values tương ứng.
+- {{int lowerBoundSteps(int target)}}: tìm vị trí đầu tiên có key >= target bằng tìm kiếm nhị phân, trả số bước so sánh.
+- {{long[] rangeSum(int lo, int hi)}}: tìm vị trí bắt đầu bằng lower bound lo, rồi quét liên tục các entry có key trong [lo, hi] và cộng value. Trả [tổng, số bước] với số bước = bước lower bound + số entry duyệt.
+- {{int fullScanSteps()}}: trả số bước quét toàn bộ mảng = n.
+- {{long fullScanSum()}}: trả tổng tất cả value.
+Chỉ dùng JDK chuẩn, không thread, không Math.pow. Kết quả xác định.`,
+    starter: `class RangeSearchSim {
+    private final int[] keys;
+    private final long[] values;
+
+    RangeSearchSim(int[] keys, long[] values) { throw new UnsupportedOperationException("TODO"); }
+
+    int lowerBoundSteps(int target) { throw new UnsupportedOperationException("TODO"); }
+
+    long[] rangeSum(int lo, int hi) { throw new UnsupportedOperationException("TODO"); }
+
+    int fullScanSteps() { throw new UnsupportedOperationException("TODO"); }
+
+    long fullScanSum() { throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `public class Main {
+  static int p = 0, t = 0;
+  static void c(String n, Runnable r) { t++; try { r.run(); p++; System.out.println("PASS " + n); } catch (Throwable e) { System.out.println("FAIL " + n + ": " + e); } }
+  static void eq(long a, long b) { if (a != b) throw new AssertionError(a + " != " + b); }
+  static void eq(int a, int b) { if (a != b) throw new AssertionError(a + " != " + b); }
+  static void ok(boolean b) { if (!b) throw new AssertionError("expected true"); }
+  public static void main(String[] z) {
+    int[] keys = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+    long[] values = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    RangeSearchSim s = new RangeSearchSim(keys, values);
+    c("lower bound tim dung key", () -> eq(3, s.lowerBoundSteps(30)));
+    c("lower bound vi tri chen", () -> eq(3, s.lowerBoundSteps(25)));
+    c("lower bound ngoai pham vi", () -> eq(3, s.lowerBoundSteps(55)));
+    c("range sum trong khoang", () -> { long[] r = s.rangeSum(20, 40); eq(9, r[0]); eq(7, r[1]); });
+    c("range buoc it hon full scan", () -> { long[] r = s.rangeSum(20, 40); ok(r[1] < s.fullScanSteps()); });
+    c("khoang ngoai du lieu", () -> { long[] r = s.rangeSum(101, 200); eq(0, r[0]); });
+    c("full scan bang so phan tu", () -> { eq(10, s.fullScanSteps()); eq(55, s.fullScanSum()); });
+    System.out.println("RESULT " + p + "/" + t);
+  }
+}`,
+    reference: `class RangeSearchSim {
+    private final int[] keys;
+    private final long[] values;
+
+    RangeSearchSim(int[] keys, long[] values) {
+        this.keys = keys;
+        this.values = values;
+    }
+
+    int lowerBoundSteps(int target) {
+        int lo = 0, hi = keys.length, steps = 0;
+        while (lo < hi) {
+            steps++;
+            int mid = (lo + hi) / 2;
+            if (keys[mid] < target) lo = mid + 1; else hi = mid;
+        }
+        return steps;
+    }
+
+    private int lowerBoundIndex(int target) {
+        int lo = 0, hi = keys.length;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (keys[mid] < target) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    long[] rangeSum(int lo, int hi) {
+        int start = lowerBoundIndex(lo);
+        long sum = 0;
+        int scanned = 0;
+        for (int i = start; i < keys.length && keys[i] <= hi; i++) {
+            sum += values[i];
+            scanned++;
+        }
+        return new long[]{sum, lowerBoundSteps(lo) + scanned};
+    }
+
+    int fullScanSteps() { return keys.length; }
+
+    long fullScanSum() {
+        long sum = 0;
+        for (long v : values) sum += v;
+        return sum;
+    }
+}`,
+    hints: ['lowerBoundSteps: lap while lo < hi, moi buoc steps++, tinh mid, thu hiep khoang, tra steps.', 'rangeSum: tim vi tri bat dau bang lowerBoundIndex, quet lien tuc tu do den khi key > hi, cong value va dem so entry duyet.', 'so buoc rangeSum = buoc lowerBound(lo) + so entry trong khoang.', 'fullScanSteps tra so phan tu keys.length.'],
+    explain: `Bài tập mô phỏng index đã có thứ tự: lowerBoundSteps chạy tìm kiếm nhị phân lower bound và đếm số bước so sánh; rangeSum tìm vị trí bắt đầu rồi quét liên tục các entry trong khoảng, số bước = bước tìm điểm đầu + số entry quét. Với khoảng nhỏ, bước range search ít hơn nhiều so với quét toàn bộ (fullScanSteps = n). Điều này phản ánh lợi ích của B-tree: tìm điểm đầu bằng chiều cao cây, rồi quét liên tục qua các nút lá. Nếu khoảng trả về gần toàn bộ bảng, chi phí lấy từng hàng qua địa chỉ có thể lớn hơn lợi ích, nên planner có thể chọn quét toàn bộ.`
+  }],
+  check: [
+    {q:'Tìm kiếm nhị phân trên n phần tử cần tối đa bao nhiêu bước?',options:['n bước','Khoảng ceil(log2(n+1)) bước','1 bước','n/2 bước'],answer:1,explain:'Mỗi bước chia khoảng tìm kiếm đôi, nên số bước tăng logarithmic, khoảng ceil(log2(n+1)).'},
+    {q:'Index B-tree hỗ trợ ORDER BY, MIN, MAX không cần sort vì lý do gì?',options:['Index lưu khóa theo thứ tự và các nút lá nối với nhau','Index chỉ lưu giá trị lớn nhất','Database tắt sắp xếp','ORDER BY luôn nhanh hơn'],answer:0,explain:'Các khóa đã sắp xếp trong nút lá và các nút lá nối chuỗi nên truy vấn theo thứ tự chỉ cần tìm điểm đầu rồi quét liên tục.'},
+    {q:'Khi nào full scan nhanh hơn index range scan?',options:['Luôn nhanh hơn','Khi selectivity cao (trả về phần lớn bảng)','Khi bảng chỉ có 1 hàng','Khi index không tồn tại'],answer:1,explain:'Trả về phần lớn bảng: đọc tuần tự nhanh hơn random I/O lấy từng hàng qua địa chỉ.'},
+    {q:'Sai lầm khi dùng index cho ORDER BY là gì?',options:['Chiều thứ tự cột trong index không khớp chiều ORDER BY','Index chỉ có 1 cột','Query có WHERE','Database không đủ RAM'],answer:0,explain:'Nếu index sắp ASC nhưng query ORDER BY DESC (hoặc thứ tự cột khác), database có thể phải sort thêm; nên tạo index theo chiều truy vấn.'}
+  ],
+  related: ['db-001'],
+  tags: ['B-tree', 'ordered-index', 'order-by', 'min-max', 'range-scan', 'PostgreSQL']
 }
 );
