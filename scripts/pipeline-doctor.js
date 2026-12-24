@@ -63,6 +63,10 @@ for (const c of claims) {
   const age = (now - fs.statSync(path.join(claimDir, c)).mtimeMs) / MIN;
   const log = `logs/${c}.log`, logAge = fs.existsSync(log) ? (now - fs.statSync(log).mtimeMs) / MIN : Infinity;
   const t = tasks[c];
+  // a claim with a claude-marker belongs to a Claude workflow, which never writes logs/<id>.log, so the rule below took
+  // it after 3 h (T4583/T4584/T4585, 2026-12-25 02:57 and 03:35) and the agent-cli guard no longer kept its owned files.
+  // Claude claims are released by Claude's own release-claims (5.5 h idle); here only once the task is DONE.
+  if (fs.existsSync(path.join(claimDir, c, 'claude-marker')) && !(t && t.st === 'DONE')) continue;
   const recentLog = logAge < 15; // a log written in the last 15 min: the worker is alive
   const stale = !recentLog && ((!unknownLive && !workerLines) || (t && t.st === 'DONE' && logAge > 30) || (age > 180 && logAge > 60));
   if (!stale) continue;
