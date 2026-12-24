@@ -8699,5 +8699,233 @@ public class InvoiceTracker {
     'Làm sao viết clause thanh toán (hạn, late fee) vào hợp đồng freelance trước khi bắt đầu?'
   ],
   tags: ['payment', 'invoice', 'follow-up', 'ghosting', 'freelance', 'contract', 'lead']
+},
+{
+  id: 'remote-094',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote cho công ty nước ngoài, bạn cần thêm structured logging (log JSON có cấu trúc) và correlation ID vào monolith Java cũ để hỗ trợ điều tra sự cố. Bạn viết design doc và gửi team platform ở múi giờ khác review bất đồng bộ, không có cuộc họp sync chung. Bạn cấu trúc doc và quản lý quy trình review thế nào để nhận được phản hồi hữu ích, chốt quyết định đúng hạn?',
+  a: `**Tóm tắt:** Thêm structured logging và correlation ID vào monolith cũ giúp điều tra sự cố nhanh hơn, nhưng đây là thay đổi ảnh hưởng toàn bộ hệ thống nên cần design doc được review async bởi team platform ở múi giờ khác. Quy trình: viết doc đủ ngữ cảnh (vì sao, thay đổi gì, tác động), gắn hạn chót review, reviewer comment inline, tác giả xử lý và chốt quyết định bằng văn bản.
+
+### 1. Vì sao structured logging + correlation ID cần design doc
+- **Structured logging**: log ra JSON thay vì plain text, mỗi dòng là một đối tượng JSON có trường timestamp, level, service, correlationId, message. Công cụ tìm kiếm (ELK, Loki, Datadog) có thể truy vấn nhanh (ví dụ "tìm tất cả log của đơn hàng #123").
+- **Correlation ID**: cùng một mã gắn vào mọi log của một yêu cầu từ API Gateway → Order Service → Payment Service → Inventory Service, giúp nối dấu vết end-to-end khi điều tra sự cố.
+- Thay đổi này ảnh hưởng tất cả service, nên cần review bởi team platform (quyền logging infra) và team sở hữu từng service.
+
+### 2. Cấu trúc design doc cho observability
+| Phần | Nội dung |
+|---|---|
+| Title + Status | Tên thay đổi, trạng thái (Draft / In Review / Accepted / Rejected) |
+| Context | Vấn đề: điều tra sự cố mất 2 giờ vì log dạng plain text không liên quan được |
+| Goals / Non-goals | Mục tiêu: tìm log theo correlation ID trong 1 giây; ngoài phạm vi: không thay đổi định dạng log của service bên thứ ba |
+| Proposed Solution | Thêm correlation ID vào MDC (Mapped Diagnostic Context), log ra JSON qua Logback encoder, gửi đến centralized logging |
+| Alternatives considered | Plain text + grep (chậm), chỉ log correlation ID ở entry point (không đủ end-to-end), dùng OpenTelemetry (phức tạp hơn) |
+| Consequences | Tăng dung lượng log ~20%, cần cấu hình Logback, team cần học truy vấn JSON log |
+| Open questions | Độ dài tối đa correlation ID? TTL log trong centralized logging? Ai sở hữu cấu hình Logback? |
+| Decision / Dissenting opinions | Quyết định cuối + ý kiến phản đối |
+
+### 3. Quy trình review bất đồng bộ (~~~seq)
+~~~seq
+title: Review design doc structured logging bất đồng bộ
+actors: Author | PlatformTeam | ServiceOwner
+Author -> PlatformTeam: Gửi doc kèm hạn chót review
+PlatformTeam --> Author: Comment inline, phân loại blocking/nit
+Author -> ServiceOwner: Gửi doc, nêu tác động đến service của họ
+ServiceOwner --> Author: Phản hồi về hiệu năng log
+Author -> Author: Sửa doc, ghi quyết định vào decision log
+Author -> All: Đánh dấu Accepted, broadcast
+note Author..All: Mọi ý kiến ghi bằng văn bản trên doc, không dựa chat rải rác
+~~~
+
+### 4. Bảng trade-off
+| Tiêu chí | Review async | Họp sync |
+|---|---|---|
+| Thời gian chờ | Reviewer đọc khi thức dậy, nhanh hơn | Phải tìm giờ chung, dễ chậm do lệch múi giờ |
+| Bản ghi | Có vết trên doc, dễ tra cứu | Dễ quên, phải tóm tắt sau họp |
+| Chất lượng | Mọi người suy nghĩ kĩ, comment chi tiết | Một số người im lặng ở giờ bất tiện |
+
+### 5. Pitfall production
+- Thêm log quá chi tiết (log toàn bộ request body) có thể lộ dữ liệu nhạy cảm và làm đầy disk.
+- Không gắn correlation ID ở entry point → không nối được log giữa các service.
+- Thay đổi cấu hình Logback trên production mà không test → dịch vụ không khởi động được.
+- Không có hạn chót review → doc treo mãi, không ai quyết định.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty EU, monolith Java 17 Spring Boot 3, 5 triệu đơn hàng/tháng. Điều tra sự cố thanh toán mất 2 tiếng vì log plain text không liên quan được giữa các service.
+**Điều tra:** Bạn viết design doc: thêm correlation ID vào MDC, log JSON qua Logback, gửi đến Loki. Hạn chót review 3 ngày làm việc. Team platform comment về dung lượng log, team service owner comment về hiệu năng. Bạn sửa doc, chốt Accepted, triển khai.
+**Kết quả:** Sau triển khai, tìm log theo correlation ID trong 1 giây (trước đây 20 phút), thời gian điều tra sự cố giảm từ 2 tiếng xuống 15 phút. Dung lượng log tăng 18%, trong ngưỡng chấp nhận.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi cần thêm structured logging và correlation ID vào monolith cũ, tôi viết design doc đủ ngữ cảnh: vấn đề (điều tra sự cố mất 2 tiếng), mục tiêu (tìm log trong 1 giây), ngoài phạm vi, giải pháp đề xuất (MDC + Logback JSON encoder), phương án đã xem xét (plain text grep, chỉ log ở entry point, OpenTelemetry) và trade-off, hệ quả (dung lượng log tăng 20%), câu hỏi mở (độ dài correlation ID, TTL log). Tôi gửi doc kèm hạn chót review rõ ràng (UTC và giờ địa phương), reviewer comment inline phân loại blocking/nit. Tôi xử lý từng comment, ghi quyết định vào decision log, rồi chốt Accepted. Cách này giúp team platform và service owner ở múi giờ khác review kịp khi thức dậy, quyết định có vết, và không cần họp sync khó xếp lịch."
+
+> Senior tip: Structured logging không phải để log nhiều hơn — là để tìm nhanh hơn. Chỉ log thông tin cần thiết, không log secret/mật khẩu/thẻ tín dụng, và luôn gắn correlation ID ở entry point đầu tiên của yêu cầu.`,
+  follow: [
+    'Team platform không phản hồi trước hạn chót nhưng sau đó phản đối mạnh. Bạn xử lý thế nào?',
+    'Làm sao viết câu hỏi mở sao reviewer biết chính xác phải trả lời cái gì?',
+    'Bạn đo được lợi ích của structured logging bằng số liệu nào để thuyết phục team?'
+  ],
+  tags: ['remote', 'design-doc', 'logging', 'correlation-id', 'observability', 'async-review', 'senior'],
+},
+{
+  id: 'remote-095',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote cho khách nước ngoài, bạn bị chặn vì khách/stakeholder không phản hồi yêu cầu làm rõ yêu cầu (ví dụ chưa xác nhận tiêu chí chấp nhận, chưa cấp quyền truy cập, chưa phản hồi thiết kế). Bạn báo cáo tiến độ và xử lý thế nào để không trễ hạn, vẫn làm được phần việc của mình, và không bị coi là thụ động?',
+  a: `**Tóm tắt:** Khi bị chặn do khách/stakeholder không phản hồi (không xác nhận tiêu chí chấp nhận, không cấp quyền truy cập, không phản hồi thiết kế), bạn không được im lặng đến ngày deadline. Thay vào đó, bạn vẫn báo cáo tiến độ hàng ngày theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ khách, hạn tác động, và lựa chọn mặc định có thời hạn. Đồng thời bạn chuyển sang phần việc không phụ thuộc để tiến độ không đứng yên. Mục tiêu là trong suốt, giữ niềm tin, và không để deadline trượt bất ngờ.
+
+### 1. Vì sao không được im lặng khi bị chặn bởi khách
+- Cái gì: Báo cáo tiến độ khi bị chặn là tin nhắn ngắn gửi khách/manager, thường xuyên, nêu trạng thái thật.
+- Tại sao cần: Khách cần biết dự án có nguy cơ trễ sớm để điều chỉnh (giảm scope, dời hạn, cung cấp thông tin). Nếu bạn im lặng, khách tưởng mọi thứ ổn đến ngày chót mới phát hiện trễ.
+- Hoạt động thế nào: Mỗi báo cáo có 4 phần: đã làm (Done), đang làm (Doing), bị chặn (Blocker) + cần gì, kế hoạch (Next). Nếu có blocker, kèm đề xuất và ngày cần quyết định.
+
+### 2. Mẫu báo cáo hàng ngày khi bị chặn bởi khách
+~~~text
+Daily update - [Tên bạn] - [YYYY-MM-DD] (UTC+7)
+- Done: Viết unit test cho phần tính năng đã có thông tin, commit abc123.
+- Doing: Chuẩn bị triển khai tính năng xác thực sau khi khách xác nhận tiêu chí chấp nhận.
+- Blocked: Cần khách xác nhận tiêu chí chấp nhận tính năng xuất báo cáo PDF (đã gửi email vào [ngày]).
+- Needs from others: Khách xác nhận tiêu chí chấp nhận. Nếu không phản hồi trước [ngày/giờ UTC], tôi sẽ triển khai theo tiêu chí dự phòng và chỉnh sửa sau khi khách xác nhận.
+- Next: Hoàn thành unit test, sẵn sàng PR khi có phản hồi khách.
+- Link: PR #45 (draft), email yêu cầu #123
+~~~
+
+Quy tắc vàng: Khi có blocker, hãy đưa lựa chọn mặc định có thời hạn ("Tôi sẽ triển khai theo tiêu chí dự phòng nếu khách không phản hồi trước [giờ UTC]") trừ khi quyết định rủi ro cao.
+
+### 3. Quy trình xử lý khi chặn bởi khách
+1. Tự tìm cách làm phần không bị chặn (viết test, chuẩn bị dữ liệu mẫu, code theo tiêu chí dự phòng) để không tốn hoàn toàn thời gian.
+2. Gửi yêu cầu làm rõ đủ ngữ cảnh: bối cảnh, đã thử gì, cần quyết định gì từ khách, lựa chọn đề xuất, hạn tác động.
+3. Nhắc nhẹ theo nhịp hợp lý (ví dụ sau 2, 5 ngày làm việc) nếu khách chưa phản hồi — không spam.
+4. Nếu quá hạn và ảnh hưởng deadline, thông báo khách kèm tác động và lựa chọn (giảm scope, dời hạn, triển khai theo tiêu chí dự phòng).
+
+### 4. Sơ đồ luồng xử lý chặn (~~~seq)
+~~~seq
+title: Xử lý bị chặn bởi khách/stakeholder
+actors: You | Client | Mgr
+You -> Client: Gửi yêu cầu làm rõ, đủ ngữ cảnh + hạn tác động
+Client --> You: (chưa phản hồi trong [x] ngày)
+You -> You: Làm phần không chặn, chuẩn bị local, code theo tiêu chí dự phòng
+You -> Client: Nhắc nhẹ (ngày 2, ngày 5), kèm tác động nếu chậm hơn
+Client --> You: (vẫn chưa phản hồi, ảnh hưởng deadline)
+You -> Mgr: Thông báo tác động + lựa chọn (giảm scope/dời hạn/dự phòng)
+Mgr --> You: Quyết định
+You -> You: Thực hiện theo quyết định, cập nhật tiến độ
+note You..Mgr: Thông báo đưa tác ảnh + lựa chọn để khách/manager quyết định
+~~~
+
+### 5. Bảng khi nào tự xử lý vs khi nào thông báo
+| Tình huống | Xử lý tự | Thông báo khách/manager |
+|---|---|---|
+| Chưa phản hồi 1–2 ngày, chưa ảnh hưởng deadline | Gửi yêu cầu, nhẹ nhắn, làm phần khác | Chưa |
+| Quá 3–5 ngày làm việc, ảnh hưởng mốc sắp tới | Đã nhắc 2 lần, vẫn chậm | Có — đưa lựa chọn + tác động |
+| Quyết định rủi ro cao (thay đổi thiết kế chính) | Không tự quyết | Có ngay |
+| Khách từ chối phản hồi vì "bận" | Góp ý lịch sự | Có — manager điều phối |
+
+### 6. Pitfall production
+- Im lặng đến ngày deadline, mới nói "đang chờ khách" → khách bị bất ngờ, mất niềm tin.
+- Chỉ nói "khách chưa phản hồi" mà không nêu tác impact và lựa chọn → khách không biết phải ra quyết định gì.
+- Gửi tin nhắn vague "Any update?" không có bối cảnh → khách không biết làm gì, phải hỏi lại, tốn thêm 1 vòng.
+- Công khai chỉ trích khách trên kênh group → quan hệ xấu, khó hợp tác sau này.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho startup Mỹ, tính năng xuất báo cáo PDF cần khách xác nhận tiêu chí chấp nhận (định dạng, trường dữ liệu, vị trí xuất). Khách không phản hồi email trong 4 ngày, deadline phát hành cách đây 1 tuần.
+**Triệu chứng:** Bạn im lặng vì không muốn gây áp lực. Đến ngày hứa giao, manager hỏi tiến độ, bạn mới nói đang chặn do khách. Khách bị bất ngờ, dự án trễ 3 ngày.
+**Điều tra:** Vấn đề là (1) bạn không báo cáo tiến độ trong thời gian chờ, (2) yêu cầu ban đầu không đủ ngữ cảnh (chỉ nói "xác nhận tiêu chí" không nói cần xác nhận cái gì, để làm gì, vào khi nào), (3) bạn không thông báo kịp khi thấy ảnh hưởng deadline.
+**Cách xử lý:** Gửi báo cáo Done/Doing/Blocker/Next hàng ngày, nêu rõ "cần khách xác nhận tiêu chí xuất PDF, cần trước [ngày/giờ UTC]". Làm phần không bị chặn: viết unit test, chuẩn bị dữ liệu mẫu. Nhắc nhẹ khách vào ngày 2 và ngày 5, kèm tác động. Nếu vẫn không phản hồi, gửi thông báo khách kèm tác ảnh và lựa chọn (a) khách xác nhận tiêu chí vào ngày X, (b) triển khai theo tiêu chí dự phòng và chỉnh sửa sau.
+**Kết quả:** Sau áp dụng, khách luôn nắm rõ tình trạng qua báo cáo hàng ngày, không còn bất ngờ về trễ hạn. Số lần bị chặn kéo dài > 3 ngày giảm rõ rệt. Quan hệ với khách vẫn tốt vì bạn không chỉ trích công khai, chỉ nêu tác ảnh và để khách quyết định.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi công việc bị chặn vì khách không phản hồi yêu cầu làm rõ, tôi không im lặng đến ngày deadline. Tôi vẫn gửi báo cáo tiến độ hàng ngày theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ khách, hạn chót tác động, và tôi làm phần không bị chặn (viết test, chuẩn bị dữ liệu mẫu, code theo tiêu chí dự phòng) để không tốn thời gian. Nếu khách chưa phản hồi, tôi nhẹ nhắn nhắc theo nhịp hợp lý. Khi quá hạn và ảnh hưởng deadline, tôi thông báo khách bằng văn bản: nêu tác ảnh cụ thể và đưa 2–3 lựa chọn (giảm scope, dời hạn, triển khai theo tiêu chí dự phòng) để khách quyết định — không phải đổ lỗi khách. Cách này giúp khách không bị bất ngờ, dự án ít trễ hơn, và vẫn duy trì quan hệ tốt. Trong thực tế, số lần bị chặn kéo dài quá 3 ngày giảm rõ rệt sau khi áp dụng quy trình này."
+
+> Senior tip: Thông báo khi bị chặn không phải "báo cáo khách làm sai", mà là đưa ra tác ảnh và lựa chọn để khách quyết định. Khách đánh giá cao dev biết tự giải quyết phần có thể, sớm cảnh báo khi có rủi ro, và không để vấn đề ngầm đến ngày chót.`,
+  follow: [
+    'Khách đọc tin nhắn nhưng không phản hồi sau 5 ngày. Bạn leo thang lên manager thế nào mà vẫn giữ quan hệ?',
+    'Khách muốn bạn "chờ thêm vài ngày" nhưng deadline phát hành đang đến gần. Bạn đàm phán ra sao?',
+    'Làm sao ghi rõ "tác ảnh" của việc bị chặn bởi khách vào số (giờ, ngày, tác ảnh kinh doanh) để khách dễ quyết định?'
+  ],
+  tags: ['remote', 'blocked', 'client-stakeholder', 'communication', 'progress-report', 'senior'],
+},
+{
+  id: 'remote-096',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Lúc 2 giờ sáng giờ Việt Nam, bạn là người on-call duy nhất khi dịch vụ Java trên production bị OOM (OutOfMemoryError) liên tục, container restart vòng, p95 latency tăng vọt. Bạn xử lý sự cố trong giờ đầu tiên thế nào: giảm thiểu tại chỗ, thu thập bằng chứng, giao tiếp stakeholder, và bàn handoff buổi sáng ra sao?',
+  a: `**Tóm tắt:** OOM (OutOfMemoryError — JVM hết bộ nhớ heap) gây container restart vòng, dịch vụ không ổn định, p95 latency tăng. Giờ đầu tiên không dành để tìm nguyên nhân gốc sâu mà là khôi phục dịch vụ nhanh (restart container, thu hẹp lưu lượng), thu thập bằng chứng (heap dump, GC log), và giao tiếp stakeholder theo nhịp cố định. Tìm nguyên nhân gốc để lại cho buổi sáng khi có đủ người và bằng chứng.
+
+### 1. Vì sao OOM nguy hiểm hơn lỗi thông thường
+- **Container restart vòng**: Container bị kill bởi OOM killer, restart lại, lại OOM, dịch vụ không bao giờ ổn định.
+- **Mất ngữ cảnh**: Mỗi restart-container làm mất session, request đang xử lý bị ngắt.
+- **p95 tăng vọt**: Request treo khi GC chạy liên tục (GC overhead limit exceeded), sau đó container restart.
+
+Thuật ngữ (giải thích lần đầu): **Heap** (vùng nhớ heap của JVM — nơi lưu object), **OOM** (OutOfMemoryError — JVM không thể cấp phát bộ nhớ heap nữa), **Heap dump** (tập tin chụp ảnh trạng thái heap tại thời điểm OOM, dùng để phân tích object nào chiếm bộ nhớ), **GC log** (log của Garbage Collector — khi nào GC chạy, thu hồi bao nhiêu bộ nhớ), **OOM killer** (man kernel kill process khi hết RAM), **p95 latency** (độ trễ mức 95% request), **memory leak** (rò rỉ bộ nhớ — object không được giải phóng, bộ nhớ tăng dần theo thời gian).
+
+### 2. Vòng 15 phút đầu: xác nhận và giảm thiểu
+1. **Nhận alert trong 5 phút** và mở dòng thời gian sự cố, khai báo mức nghiêm trọng (P1 nếu dịch vụ chính không truy cập được).
+2. **Xác nhận sự cố có thật**: Xem metric CPU/memory, số lần restart container, p95 latency. Nếu memory tăng liên tục và container restart nhiều lần/l phút → xác nhận OOM.
+3. **Giảm thiểu tại chỗ**: Restart container để dịch vụ chạy lại ngay (tạm thời), hoặc thu hẹp lưu lượng vào instance khác nếu có. Không triển khai bản sửa nóng chưa qua quy trình.
+4. **Thu thập bằng chứng ngay**: Lấy heap dump trước khi container restart lại (nếu có thể), bật GC log nếu chưa bật, lưu metric memory trước/khi/sau sự cố.
+
+### 3. Bảng quyết định: hành động giờ đầu tiên
+| Điều kiện quan sát | Biện pháp ưu tiên | Lý do |
+|---|---|---|
+| Container restart liên tục, p95 cao, dịch vụ không truy cập được | Restart container, thu hẹp lưu lượng | Khôi phục dịch vụ nhanh, dễ đảo ngược |
+| Memory tăng dần theo thời gian, GC chạy liên tục | Thu hẹp lưu lượng, chuẩn bị lấy heap dump | Giảm áp lực bộ nhớ, thu thập bằng chứng |
+| Không chắc nguyên nhân, tác động lan rộng | Ưu tiên biện pháp đảo ngược nhanh nhất, gọi người trực dự phòng | Ban đêm không đủ thông tin để tối ưu |
+
+~~~text
+Checklist 15 phút đầu sự cố OOM
+[ ] Xác nhận sự cố có thật: metric memory, số lần restart container, p95 latency
+[ ] Ghi dòng thời gian sự cố: mốc phát hiện, mốc restart gần nhất
+[ ] Ước lượng tác động: tỷ lệ, số giao dịch ảnh hưởng, bắt đầu từ lúc nào
+[ ] Chọn biện pháp giảm thiểu: restart container / thu hẹp lưu lượng
+[ ] Thu thập bằng chứng: heap dump, GC log, metric memory
+[ ] Thông báo lần đầu: trạng thái, tác động bằng số, ETA cập nhật tiếp theo
+[ ] Chỉ định người trực dự phòng nếu sự cố kéo dài qua 45 phút
+~~~
+
+### 4. Giao tiếp khi phần còn lại của team đang ngủ
+- **Thông báo theo nhịp cố định, kể cả khi chưa có tin mới**: cập nhật mỗi 30 phút với ba dòng là trạng thái hiện tại, biện pháp đã làm, thời điểm cập nhật tiếp theo. Im lặng lúc nửa đêm khiến các bên liên quan tự suy diễn tình hình tệ hơn thực tế.
+- **Đánh thức người trực dự phòng (secondary on-call) khi**: sự cố vượt 45 phút chưa khống chế được, hoặc bạn đã xử lý liên tục đến ngưỡng mệt mỏi ảnh hưởng quyết định. Ngưỡng này ghi trong tài liệu trực từ trước.
+- **Thông báo cho khách hàng khi chạm ngưỡng đã thỏa thuận** (ví dụ dịch vụ không truy cập được quá 15 phút): bản nháp mẫu sẵn gồm thời điểm bắt đầu, phạm vi ảnh hưởng, thời điểm cập nhật tiếp theo. Không hứa giờ khắc phục chưa có cơ sở.
+- **Không đánh thức cả team**: thông điệp sự cố đi qua kênh đã cấu hình cho ca trực, không nhắn riêng từng người.
+
+### 5. Bàn handoff buổi sáng và phòng ngừa tái diễn
+Khi team chính bắt đầu ngày làm việc, bàn handoff gồm bốn phần viết sẵn trong dòng thời gian sự cố: chuyện gì xảy ra theo mốc giờ, biện pháp nào đã áp dụng và kết quả đo được, trạng thái hiện tại còn rủi ro gì, và việc còn dang dở cần người trong giờ hành chính xử lý (phân tích heap dump, tìm memory leak, sửa code). Người bàn handoff đi ngủ sau khi bàn handoff xong thay vì cố ôm tiếp đến khi kiệt sức.
+Hậu sự cố: phân tích heap dump bằng công cụ (MAT, VisualVM), tìm object nào chiếm bộ nhớ, sửa code memory leak, thêm alert memory cao trước khi OOM, và treo các deploy vào khung giờ thấp điểm có người quan sát.
+
+### Code Java: ví dụ memory leak (danh sách không bao giờ xóa)
+~~~java
+public class ReportService {
+    // LỖI: danh sách này thêm dữ liệu nhưng không bao giờ xóa -> bộ nhớ tăng dần
+    private final List<ReportRequest> history = new ArrayList<>();
+
+    public void addRequest(ReportRequest req) {
+        history.add(req); // không có giới hạn kích thước
+    }
+
+    public List<ReportRequest> getHistory() {
+        return history;
+    }
+}
+~~~
+Cách sửa: giới hạn kích thước danh sách hoặc dùng các cấu trúc có thời gian hết hạn (ví dụ LinkedHashMap với xóa entry cũ, hoặc Cache có TTL).
+
+### Ví dụ đời thực
+**Tình huống:** Bạn on-call cho hệ thống e-commerce tại Mỹ, 02:00 sáng giờ VN. Alert báo memory usage tăng từ 60% lên 98% trong 10 phút, container restart 5 lần/l phút, p95 latency từ 200ms lên 10s.
+**Triệu chứng:** Khách không truy cập được trang đặt hàng, container restart liên tục.
+**Điều tra:** Bạn xác nhận OOM, restart container để dịch vụ chạy lại, lấy heap dump, phân tích sáng hôm sau. Phân tích heap dump thấy ReportService.history chứa 2 triệu mục, mỗi mục 5KB → 10GB bộ nhớ, gây OOM.
+**Nguyên nhân gốc:** Memory leak do danh sách history không giới hạn kích thước.
+**Cách xử lý:** Restart container để khôi phục dịch vụ, sau đó sửa code giới hạn kích thước history (chỉ giữ 1000 gần nhất), thêm alert memory > 80%.
+**Kết quả:** Dịch vụ khôi phục trong 10 phút, heap dump được lưu trước khi restart, memory leak được sửa sau khi phân xét. Sức là không tái diễn trong 3 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Lúc 2 giờ sáng với vai trò on-call duy nhất, tôi xử lý theo thứ tự cố định. Năm phút đầu tôi nhận alert và mở dòng thời gian sự cố. Mười phút tiếp theo tôi xác nhận sự cố OOM bằng metric memory, số lần restart container, và p95 latency. Tôi chọn biện pháp giảm thiểu tại chỗ: restart container để dịch vụ chạy lại, thu hẹp lưu lượng nếu cần. Tôi thu thập bằng chứng ngay (heap dump, GC log, metric memory) trước khi container restart lại. Tôi thông báo stakeholder theo nhịp 30 phút một lần, kèm ETA và thời điểm cập nhật tiếp theo. Chỉ đánh thức người trực dự phòng khi sự cố quá 45 phút chưa khống chế. Sáng sớm tôi bàn handoff bằng dòng thời gian đầy đủ và đi nghỉ. Phân tích heap dump ban sáng để tìm memory leak, sửa code, thêm alert memory cao. Cách này giúp dịch vụ hồi phục nhanh, stakeholder tin tưởng, và sự cố không tái diễn."
+
+> Senior tip: Khi OOM lúc nửa đêm, hãy restart container để khôi phục dịch vụ trước, sau đó mới phân tích heap dump. Heap dump phải được lấy ngay khi OOM xảy ra (trước khi container restart làm mất bằng chứng). Luôn có alert memory cao để phát hiện sớm trước khi OOM, không chờ container restart vòng.`,
+  follow: [
+    'Heap dump có kích thước lớn (nhiều GB), bạn lấy và phân tích thế nào trên production mà không làm chậm dịch vụ?',
+    'Sau khi sửa memory leak, bạn phát hiện lại OOM do nguyên nhân khác (ví dụ thread leak). Bạn điều tra thêm thế nào?',
+    'Làm sao thiết kế alert memory để phát hiện rò rỉ sớm, không phải chờ container restart vòng?'
+  ],
+  tags: ['remote', 'on-call', 'oom', 'memory-leak', 'jvm', 'heap-dump', 'incident', 'lead'],
 }
 );
