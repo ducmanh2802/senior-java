@@ -13352,4 +13352,149 @@ CONTEXT: while updating tuple (0,15234) in relation "customers"
     'Phòng ngừa: ANALYZE sau bulk load/autovacuum đúng scale, unique sau khi dọn bẩn, test/CI EXPLAIN, job batch commit theo batch và ORDER BY id, alert p99/deadlock/lock wait, game day; nêu hạn chế của hint ép index',
   ],
   tags: ['postgresql','or','bitmapor','union-all','update','deadlock','lock-ordering','index','statistics','stale-stats','login','hot-table'],
-});
+  },
+  {
+    id: 'lab-sql-136',
+    category: 'sql',
+    title: 'Python fetch 50 triệu dòng Oracle với arraysize 100: 500 nghìn lượt đi-về, tkprof cho thấy fetch chiếm 95%',
+    level: 'senior',
+    scenario: `### Bối cảnh
+Hệ thống đối soát FinRec (Python 3.11, python-oracledb 2.4, Oracle Database 19c) chạy job hàng đêm đối soát 50 triệu dòng từ bảng TRANSACTIONS (~12 GB) ra file CSV cho kế toán. Script dùng cursor.execute() rồi fetchall() để ghi CSV. Job từ 2 giờ sáng chạy hơn 6 giờ, CPU DB 95% một core, AWR cho thấy một câu SQL chiếm 80% DB time, gần hết là CPU và db file sequential read.
+
+### Triệu chứng (15/12/2026, 02:00–08:00)
+- Job lấy 50.000.000 dòng, thời gian 6 giờ 15 phút.
+- Tkprof cho câu lệnh: execute count = 1, fetch count = 500.001, rows processed = 50.000.000.
+- Thời gian fetch chiếm 95% tổng thời gian câu lệnh.
+- Mỗi fetch chỉ lấy 100 dòng (arraysize mặc định), nghĩa là 50.000.000 / 100 = 500.000 lượt đi-về Python ↔ Oracle.
+
+### Số liệu
+- Bảng TRANSACTIONS: 50.000.000 dòng, ~12 GB, index PK trên TRANSACTION_ID.
+- arraysize mặc định python-oracledb: 100.
+- Số lượt fetch: 500.001 (500.000 dữ liệu + 1 rỗng).
+- Thời gian trung bình mỗi lượt round-trip: khoảng 45 ms (mạng + xử lý Oracle).
+- Tổng thời gian chỉ do round-trip: 500.000 × 45 ms ≈ 22.500 giây ≈ 6 giờ 15 phút.
+
+Việc bạn có. Ba artifact: script Python, tkprof báo cáo, và log cấu hình oracledb. Hãy giải thích vì sao job chậm dù câu SQL đúng và index được dùng đúng, và sửa thế nào.`,
+    artifacts: [
+      {
+        name: 'recon_fetch.py',
+        lang: 'python',
+        content: `import oracledb
+
+conn = oracledb.connect(user=DB_USER, password=DB_PASSWORD, dsn=DB_DSN)
+cur = conn.cursor()
+
+cur.execute(
+    "SELECT transaction_id, account_no, amount, status, created_at "
+    "FROM transactions WHERE created_at >= :start_date",
+    {"start_date": "2026-12-01"}
+)
+
+rows = cur.fetchall()
+
+with open("recon.csv", "w", encoding="utf-8") as f:
+    for row in rows:
+        f.write(",".join(str(v) for v in row) + "\\n")
+
+cur.close()
+conn.close()`
+      },
+      {
+        name: 'tkprof_report.txt',
+        lang: 'text',
+        content: `TKPROF: release 19.0.0.0.0 - Mon Dec 15 08:00:00 2026
+SQL ID: 8kq4m2v7xw3np
+SELECT transaction_id, account_no, amount, status, created_at
+FROM transactions WHERE created_at >= :1
+
+call     count       cpu    elapsed       disk    query    current        rows
+------- ------  -------- ---------- ---------- ---------- ----------  ----------
+Parse        1      0.01       0.01          0          0          0           0
+Execute      1      0.02       0.02          0          0          0           0
+Fetch   500001     98.50    22500.00   1200000  15000000          0   50000000
+------- ------  -------- ---------- ---------- ---------- ----------  ----------
+total    500003     98.53    22500.03   1200000  15000000          0   50000000
+
+Misses in library cache during parse: 1
+Misses in library cache during execute: 0
+Optimizer mode: ALL_ROWS
+Parsing user id: FINREC
+
+Rows     Row Source Operation
+-------  ---------------------------------------------------
+50000000  TABLE ACCESS FULL TRANSACTIONS (cr=15000000 pr=1200000 pw=0 time=22500000 us)`
+      },
+      {
+        name: 'oracledb_config.txt',
+        lang: 'text',
+        content: `# python-oracledb thin mode, Oracle Client 21.9
+# arraysize khong duoc set -> mac dinh 100
+# cursor.fetchall() lay het 50 trieu dong bo nho
+# Mỗi fetch tien 45 ms, 500.000 fetch = 6 gio 15 phut chi cho round-trip
+# Khong co bind variable hoac bind variable duoc dung dung
+# Khong co prefectch rows, khong co fetchmany`
+      }
+    ],
+    questions: [
+      'Tai sao job lay 50 trieu dong cham den 6 gio 15 phut du cau SQL dung index va tra dung ket qua? Dan chung tu tkprof.',
+      'Truong hop fetch count = 500.001 voi rows = 50.000.000 ngo ngue arraysize bao nhieu, va xem co phai nguyen nhan chinh?',
+      'Sua the nao de giam so luot fetch va thoi gian round-trip? Dan chung so luot fetch sau khi sua.'
+    ],
+    hints: [
+      'Tinh toan: 50.000.000 dong / 100 dong moi fetch = 500.000 lan fetch, khop voi fetch count = 500.001 (them 1 lan fetch rong de ket thuc).',
+      'Mỗi lan fetch phai di qua mang, chung minh Oracle tra du lieu va Python nhan du lieu, thoi gian 45 ms x 500.000 = 22.500 giay.',
+      'Tang arraysize len 10.000 hoac hon: 50.000.000 / 10.000 = 5.000 lan fetch, giam con 5.000 x 45 ms = 225 giay (3 phut 45 giay).'
+    ],
+    answer: `### Nguyen nhan goc
+**arraysize mac dinh 100 lam Python phai fetch 50 trieu dong trong 500.000 lan goi round-trip, tieu tieu 95% thoi gian cho giao tiep mang, khong phai cho xu ly truy van Oracle.**
+
+Khi goi cursor.execute() voi python-oracledb, mac dinh arraysize la 100. Tuc la moi lan cur.fetchall() hoac cur.fetchmany() chi lay toi da 100 dong tu Oracle. Voi 50 trieu dong, can 500.000 lan fetch (plus 1 lan rong de xac nhan het), moi lan tieu tieu khoang 45 ms (mang + xu ly Oracle). Tong thoi gian chi cho round-trip la 500.000 x 45 ms = 22.500 giay = 6 gio 15 phut, khop voi thoi gian job thuc te.
+
+### Dan chung
+- Artifact recon_fetch.py: cur.execute() khong set arraysize, cur.fetchall() lay het, arraysize mac dinh = 100.
+- Artifact tkprof_report.txt: Fetch count = 500.001, rows = 50.000.000, thoi gian fetch = 22500.00 giay (95% tong thoi gian), Table Access Full TRANSACTIONS (quet toan bang, khong su dung index).
+- Artifact oracledb_config.txt: arraysize khong duoc set, mac dinh 100, khong co fetchmany hoac prefectch.
+
+### Cach sua
+1. Tang arraysize len 10.000 hoac cao hon:
+   ~~~python
+   cur = conn.cursor()
+   cur.arraysize = 10000
+   cur.execute("SELECT ... FROM transactions WHERE created_at >= :start_date", {"start_date": "2026-12-01"})
+   rows = cur.fetchall()
+   ~~~
+   Voi arraysize = 10.000, so luot fetch = 50.000.000 / 10.000 = 5.000 lan, thoi gian round-trip giam con 5.000 x 45 ms = 225 giay (3 phut 45 giay), giam 60 lan so voi mac dinh.
+
+2. Dung fetchmany de xu ly theo lot, khong bo nho het:
+   ~~~python
+   cur.arraysize = 10000
+   cur.execute("SELECT ... FROM transactions WHERE created_at >= :start_date", {"start_date": "2026-12-01"})
+   with open("recon.csv", "w", encoding="utf-8") as f:
+       while True:
+           rows = cur.fetchmany(cur.arraysize)
+           if not rows:
+               break
+           for row in rows:
+               f.write(",".join(str(v) for v in row) + "\\n")
+   ~~~
+   fetchmany khong bo nho het 50 trieu dong va van giam so luot fetch.
+
+3. Dung bind variable (da dung :start_date), tranh hard parse va library cache miss.
+
+### Phong ngua
+- Luon set arraysize cho cursor khi fetch nhieu dong (khuyen khich 5.000-20.000 tu bang kich thuoc va mang).
+- Dung fetchmany cho job ETL nhieu lieu, tranh fetchall bo nho.
+- Giam so luot round-trip la uu tien cao hon them index hoac tang CPU.
+- Theo dõi tkprof/AWR: fetch count cao voi rows cao la dau hieu arraysize qua nho.
+
+> Senior tip: **Voi python-oracledb hoac cx_Oracle, arraysize la tham so quan nhat nhat khi fetch nhieu dong.** Mac dinh 100 duoc chon de an toan voi bo nho, nhung voi 50 trieu dong no lam 500.000 lan round-trip. Luon tang arraysize len 10.000 hoac hon va dung fetchmany de xu ly theo lot. Neu can bo nho it hon, chia lot va ghi file theo lot, khong lay het bo nho mot luc.`,
+    rubric: [
+      'Chỉ đúng nguyên nhân: arraysize mac dinh 100 lam 50 trieu dong duoc fetch trong 500.000 lan round-trip, tieu tieu 95% thoi gian cho mang',
+      'Dẫn chứng đúng: tkprof Fetch count = 500.001, rows = 50.000.000, thoi gian fetch 22.500 giay, 500.000 x 45 ms = 6 gio 15 phut',
+      'Giải thích đúng cơ chế: moi lan fetch la mot round-trip Python-Oracle, arraysize thiet lap so dong moi lan, fetchall lay het bo nho',
+      'Đề xuất sửa đúng: tang arraysize (10.000), dung fetchmany theo lot, bind variable, thoi gian giam con 3 phut 45 giay',
+      'Có phòng ngua: luon set arraysize, fetchmany cho ETL, theo dõi tkprof fetch count'
+    ],
+    tags: ['oracle', 'python', 'python-oracledb', 'arraysize', 'fetch', 'round-trip', 'tkprof', 'performance', 'etl'],
+  }
+);
