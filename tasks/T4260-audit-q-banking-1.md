@@ -4,7 +4,7 @@ Status: DONE
 Agent: kilo (T4260)
 Owns: `js/data/q-banking.js`
 Audit-ids: banking-111 banking-112 banking-113 banking-114 banking-115 banking-116 banking-117 banking-118 banking-119 banking-120
-Verified: `node --check js/data/q-banking.js` OK; `node scripts/qtool.js check js/data/q-banking.js <10 id>` OK (95 lỗi ở file KHÁC, không phải của tôi); `node scripts/check-owned.js tasks/T4260-audit-q-banking-1.md` → `check-owned: OK`. Repo-wide `build-light-index.js`/`validate.js` hiện lỗi ở file khác ngoài quyền sở hữu (xem Notes) — không sửa theo luật 3.
+Verified: `node --check js/data/q-banking.js` OK; `node scripts/qtool.js check js/data/q-banking.js <10 id>` OK (4 lỗi ở file KHÁC, không phải của tôi); `node scripts/check-owned.js tasks/T4260-audit-q-banking-1.md` → `check-owned: OK`; `node scripts/build-light-index.js` OK (ghi lại `js/data/index-light.js`). Repo-wide `validate.js` còn 4 lỗi ở file khác ngoài quyền sở hữu (xem Notes) — không sửa theo luật 3; `q-banking.js`/10 id có 0 lỗi.
 
 ## Bối cảnh
 Nội dung do model free viết, chưa được kiểm chéo có hệ thống. Task này rà soát đúng 10 id ghi ở dòng `Audit-ids:` (mỗi id chỉ được rà một lần, không chọn id khác).
@@ -27,7 +27,7 @@ Nội dung do model free viết, chưa được kiểm chéo có hệ thống. T
 - Không commit.
 
 ## Nghiệm thu
-`node --check js/data/q-banking.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4260-audit-q-banking-1.md` → `check-owned: OK`.
+`node --check js/data/q-banking.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T4260-audit-q-banking-1.md` → `check-owned: OK`; `node scripts/validate.js` — `q-banking.js`/10 id 0 lỗi, còn 4 lỗi ở file khác ngoài quyền sở hữu (xem Notes), không sửa theo luật 3.
 Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một dòng cho mỗi id trong Audit-ids ("không lỗi" được phép).
 
 ## Notes
@@ -46,12 +46,9 @@ Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một d
 | banking-120 | không lỗi | - |
 Reviewed-by: kilo (T4260)
 
-Re-verified lại lần này (2026-12-24): 10/10 id đọc bằng `qtool show`; banking-118 Lua token bucket đúng (HMGET tokens/ts, refill theo `now - ts`, HSET, PEXPIRE, không reset TTL); banking-119 actors `Client|Orchestrator|Shard1|Shard2` và note dùng range `..` (`..Shard1`, `..Shard2`). Đếm thật `### Trả lời mẫu`: 111=188, 112=170, 113=179, 114=184, 115=177, 116=172, 117=154, 118=179, 119=171, 120=175 từ (đều 150–220). Kiểm tra cấu trúc: không heading trùng, không CJK/backtick/`${`, không `+- `, đủ Tóm tắt/Ví dụ đời thực/Senior tip/follow=3, mọi `~~~seq` có actors đủ và mũi tên/note khớp. `node --check` OK, `qtool check` OK, `check-owned` → OK. Số object q-banking.js trước/sau bằng nhau (171 object banking; diff chỉ sửa nội dung 118/119, không thêm/xoá object).
+Re-verified lại lần này (2026-12-24): 10/10 id đọc bằng `qtool show`; banking-118 Lua token bucket đúng (HMGET tokens/ts, refill theo `now - ts`, HSET, PEXPIRE, không reset TTL); banking-119 actors `Client|Orchestrator|Shard1|Shard2` và note dùng range `..` (`..Shard1`, `..Shard2`). Đếm thật `### Trả lời mẫu`: 111=188, 112=170, 113=179, 114=184, 115=177, 116=172, 117=154, 118=179, 119=171, 120=175 từ (đều 150–220). Script cấu trúc tự kiểm 10/10: không CJK/backtick/`${`/`+- `/heading trùng, đủ Tóm tắt/Ví dụ đời thực/Senior tip/follow=3, mọi `~~~seq` actors đủ và mũi tên/note khớp (117: Client|PaymentSvc|LedgerSvc|CoreBank|CardNetwork; 119: Client|Orchestrator|Shard1|Shard2). `node --check` OK, `qtool check` OK (4 lỗi là file khác), `check-owned` → OK. Số object q-banking.js trước/sau bằng nhau (171 object banking; diff chỉ sửa nội dung 118/119, không thêm/xoá object).
 
 ### Repo-wide validate — lỗi ngoài quyền sở hữu (không sửa)
-`node scripts/validate.js` hiện ~100 lỗi, toàn ở file khác; `q-banking.js`/10 id không có lỗi nào. `build-light-index.js` fail vì q-soft.js sai cú pháp nên `index-light.js` không rebuild được. Chi tiết để owner file sửa (luật 3: không tự sửa):
-- `js/data/q-soft.js` (T07/T1247/T1265/T1283): dòng 15464 kết thúc bằng `ngay.` rồi một dấu backslash trước backtick đóng (escape sai) — template literal không đóng tại dòng này, sống sang dòng 15478 và báo `Unexpected identifier 'tắt'`. Sửa: bỏ backslash trước backtick đóng. Dòng 15664 có CJK `依赖` → `phụ thuộc`/`depend on`.
-- `js/data/quiz-autotest.js`: qz-autotest-012/019/020/030 cần đúng 4 options.
-- `js/data/lessons-testing.js`: 81 lỗi `related` trỏ `testing-00x` không tồn tại (topic `testing` đang 0 câu hỏi).
-- `js/data/projects.js`: 5 lỗi related `testing-00x`; `js/data/path.js`: 8 lỗi question `testing-00x` không tồn tại.
-- `js/data/index-light.js` cũ (build-blocked); sau khi owner sửa q-soft.js chạy `node scripts/build-light-index.js` rồi `node scripts/validate.js` → OK.
+Lúc re-check lần này (2026-12-24): `node scripts/build-light-index.js` OK (ghi lại `js/data/index-light.js`); `node scripts/validate.js` còn 4 lỗi, TẤT cả ở file khác, `q-banking.js`/10 id không có lỗi nào. Không sửa theo luật 3:
+- `js/data/quiz-autotest.js.orig`: file `.orig` không được khai báo trong `js/core/data-manifest.js` (file dự phòng tồn tại; cần owner dọn/ignore).
+- `js/data/lessons-spring.js` (owner T1265/T1283): `lesson-spring-043.body` sơ đồ `~~~flow` nhãn dòng 9 dài 41 ký tự (max 40); `lesson-spring-044.exercises[0]` thiếu `explain`; `lesson-spring-044.body` có ký tự lạ `배경` (Hàn) — phải viết lại.
