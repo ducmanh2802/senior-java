@@ -28957,4 +28957,220 @@ Công ty hư cấu **Kho Vận Sao Mai** có máy quét gửi lại request khi 
   ],
   tags: ['purchase order', 'GRN', 'state machine', '@Transactional', 'idempotency', 'audit', 'outbox', 'Envers'],
 },
+{
+  id: 'spring-185',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Starter nội bộ {{acme-platform-starter}} chạy đúng ở 19 service, nhưng ở một service cũ có class cấu hình khai báo {{@ComponentScan("com.acme")}} thì bean audit của starter biến mất dù có {{DataSource}}, và {{spring.autoconfigure.exclude}} cũng không tắt được starter. Boot nạp, lọc, sắp xếp auto-configuration thế nào, và vì sao bị component scan nhặt thì các đảm bảo đó mất?',
+  a: `**Tóm tắt:** Auto-configuration không phải "cấu hình được quét". Boot đọc danh sách trong {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} và xử lý qua {{AutoConfigurationImportSelector}}, một {{DeferredImportSelector}} chạy **sau** toàn bộ cấu hình của ứng dụng. Bị một {{@ComponentScan}} quét trúng, class thành cấu hình thường: chạy trước các auto-config khác, không qua exclude, không qua sắp xếp, nên {{@ConditionalOnBean(DataSource.class)}} luôn false.
+
+### Đường đi chuẩn và vì sao
+1. Selector bị **hoãn tới cuối**, sau mọi {{@Configuration}}, component scan và {{@Import}} của app. Vì vậy bean của người dùng có trước: {{@ConditionalOnMissingBean}} biết lùi lại, {{@ConditionalOnBean}} thấy bean của auto-config đứng trước.
+2. Đọc ứng viên từ mọi file {{.imports}} trên classpath (từ Boot 3.0, key {{EnableAutoConfiguration}} trong {{spring.factories}} không còn được đọc), rồi trừ exclude: {{spring.autoconfigure.exclude}} **chỉ** gỡ tên khỏi danh sách này.
+3. Lọc nhanh bằng {{spring-autoconfigure-metadata.properties}} do {{spring-boot-autoconfigure-processor}} sinh lúc build: loại ứng viên thiếu class mà không phải nạp class.
+4. Sắp xếp theo tên class, {{@AutoConfigureOrder}}, rồi {{before}}/{{after}}; điều kiện bean được đánh giá lúc đăng ký bean, theo đúng thứ tự đó.
+
+### Khi component scan nhặt class của starter
+{{@SpringBootApplication}} có {{AutoConfigurationExcludeFilter}} bỏ qua class vừa có {{@Configuration}} vừa là auto-config; {{@ComponentScan}} khai báo tay thì không. Hậu quả:
+- Class được xử lý ở pha đầu. Khi selector import lại, Spring giữ bản đã quét: {{after}} vô nghĩa, exclude không gỡ được (report ghi class ở mục Exclusions nhưng bean vẫn còn).
+- {{@ConditionalOnBean(DataSource.class)}} chạy trước {{DataSourceAutoConfiguration}} nên luôn false, không có lỗi.
+- Trong {{/actuator/beans}}, auto-config nạp đúng đường mang tên đầy đủ của class; bản bị quét mang tên ngắn {{acmeAuditAutoConfiguration}}.
+
+Filter chỉ che chính class auto-config: class lồng nhau hay class được {{@Import}} vẫn bị quét. Thử trên Boot 4.1, chỉ cần đặt {{@SpringBootApplication}} ở {{com.acme}} là bean trong class lồng nhau biến mất.
+
+~~~java
+// Package riêng của platform, không nằm dưới package gốc của service nào
+package com.acme.platform.autoconfigure.audit;
+
+@AutoConfiguration(after = DataSourceAutoConfiguration.class) // chỉ có hiệu lực khi nạp qua .imports
+@ConditionalOnClass(JdbcTemplate.class)
+@EnableConfigurationProperties(AuditProperties.class)
+public class AcmeAuditAutoConfiguration {
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnBean(DataSource.class)   // DataSource do auto-config khác tạo
+    static class JdbcAudit {
+        @Bean
+        @ConditionalOnMissingBean          // service tự khai báo AuditSink thì starter lùi lại
+        AuditSink auditSink(DataSource dataSource, AuditProperties props) {
+            return new JdbcAuditSink(dataSource, props.table());
+        }
+    }
+}
+// .imports: com.acme.platform.autoconfigure.audit.AcmeAuditAutoConfiguration
+~~~
+
+### Ba cách đưa cấu hình dùng chung vào service
+| Cách | Thứ tự so với cấu hình app | Exclude được? |
+|---|---|---|
+| {{@ComponentScan}} vào package thư viện | Trộn ở pha đầu, theo thứ tự quét | Không |
+| {{@Import(LibConfig.class)}} | Như cấu hình app | Không, phải sửa code |
+| Auto-config qua {{.imports}} | Sau mọi cấu hình app, có sắp xếp | Có |
+
+### Pitfall production
+- Starter cho Boot 2.x chỉ đăng ký trong {{spring.factories}}: lên Boot 3 im lặng không chạy.
+- Boot 4 đổi package auto-config ({{DataSourceAutoConfiguration}} sang {{org.springframework.boot.jdbc.autoconfigure}}): {{after = X.class}} lỗi biên dịch, còn {{afterName}} trỏ tên cũ bị bỏ qua, không có log.
+- Auto-config tự {{@ComponentScan}}: tài liệu Boot yêu cầu dùng {{@Import}} cụ thể, và chỉ đặt điều kiện bean trên auto-config.
+
+### Ví dụ đời thực
+Starter 2.3 thêm ghi audit. Ba ngày sau, đội đối soát thấy service billing (viết từ thời Boot 1.5) thiếu audit cho khoảng 41.000 giao dịch mỗi ngày, log sạch. {{/actuator/conditions}} ghi cho {{JdbcAudit}}: {{did not find any beans of type javax.sql.DataSource}}, dù {{DataSourceAutoConfiguration}} vẫn khớp; {{/actuator/beans}} có bean tên ngắn, dẫn tới {{LegacyConfig}} với {{@ComponentScan("com.acme")}}. Sửa: thu hẹp scan về {{com.acme.billing}}, thêm test {{ApplicationContextRunner}} và rule ArchUnit cấm {{@ComponentScan}} khai báo tay. Audit có lại từ lần deploy kế tiếp.
+
+### Trả lời mẫu khi phỏng vấn
+"Auto-configuration không phải cấu hình được quét. Boot đọc danh sách trong file AutoConfiguration.imports, và AutoConfigurationImportSelector là DeferredImportSelector nên chạy sau toàn bộ cấu hình và component scan của ứng dụng. Nó trừ exclude, lọc nhanh bằng metadata do autoconfigure-processor sinh, sắp xếp theo order và before/after, rồi mới đánh giá điều kiện lúc đăng ký bean. Nhờ vậy @ConditionalOnMissingBean nhường được cho bean của người dùng, còn @ConditionalOnBean thấy được DataSource. Nếu một @ComponentScan khai báo tay quét trúng package starter, class đó thành cấu hình thường: xử lý ở pha đầu, Spring bỏ bản import, nên exclude và after mất tác dụng, và @ConditionalOnBean(DataSource) luôn false vì DataSourceAutoConfiguration chưa chạy. Tôi nhận ra qua /actuator/beans: bean name ngắn thay vì tên đầy đủ. Cách phòng là package starter riêng, nằm ngoài vùng quét của mọi service, auto-config chỉ dùng @Import, và test bằng ApplicationContextRunner cả kịch bản có lẫn không có bean của người dùng."
+
+> Senior tip: Với starter dùng cho nhiều service, quy ước package quan trọng ngang code: platform ở {{com.acme.platform}}, main class của service ở {{com.acme.billing}}, không ai đặt ở {{com.acme}}. Bean của starter biến mất mà không có lỗi thì mở {{/actuator/beans}} xem tên bean của auto-config trước tiên.`,
+  follow: [
+    'Vì sao {{ApplicationContextRunner}} với {{AutoConfigurations.of(...)}} tái hiện đúng thứ tự như ứng dụng thật, còn {{withUserConfiguration(...)}} thì không?',
+    'Starter phải hỗ trợ cả Boot 3.5 và Boot 4 trong giai đoạn chuyển đổi: bạn tổ chức module và ràng buộc thứ tự thế nào?',
+    'Khi nào nên viết một {{Condition}} riêng thay vì ghép nhiều {{@ConditionalOnProperty}} và {{@ConditionalOnClass}}?'
+  ],
+  tags: ['auto-configuration', 'starter', 'AutoConfiguration.imports', 'DeferredImportSelector', '@ComponentScan', '@ConditionalOnBean', 'Spring Boot 4'],
+},
+{
+  id: 'spring-186',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Starter nội bộ có {{AuditProperties}} là record với {{@Validated}} và {{@NotBlank}}, vậy mà vẫn có ba sự cố: service A gõ nhầm {{flush-intreval}} nhưng vẫn chạy bằng giá trị mặc định, service B chạy với {{table=null}}, service C chết lúc khởi động trên Kubernetes vì biến {{ACME_AUDIT_PORT=tcp://10.0.0.11:9000}}. Bạn giải thích từng trường hợp và thiết kế fail-fast cho properties của starter thế nào?',
+  a: `**Tóm tắt:** Cấu hình sai có ba kiểu: sai giá trị, thiếu giá trị và sai tên key. {{@Validated}} cộng JSR-380 chỉ bắt hai kiểu đầu, và chỉ khi lúc chạy có Bean Validation trên classpath. Key gõ sai bị binder bỏ qua vì {{ignoreUnknownFields}} mặc định là {{true}}. Fail-fast cho starter cần ba lớp: bất biến sống còn trong compact constructor (luôn chạy), JSR-380 cho ràng buộc tinh chỉnh, và {{ignoreUnknownFields = false}} cho namespace starter sở hữu trọn.
+
+### Binder làm gì lúc khởi động
+1. Record một constructor nên Boot dùng constructor binding (từ Boot 3.0 không cần {{@ConstructorBinding}}). Property thiếu thì lấy {{@DefaultValue}}, không có thì {{null}} hoặc 0; bean vẫn được tạo dù không có property nào.
+2. Compact constructor chạy ngay lúc này; ném exception là binding thất bại.
+3. Validator JSR-380 chỉ được thêm khi class có {{@Validated}} **và** API {{jakarta.validation}} có trên classpath lúc chạy (ngoài ra còn bean {{configurationPropertiesValidator}} và class tự implement {{Validator}} của Spring).
+4. Lỗi ở bước 2 hoặc 3 làm context dừng với banner {{APPLICATION FAILED TO START}}. Lỗi JSR-380 ghi {{Property}}, {{Value}} và, khi giá trị có nguồn, dòng {{Origin}} (file, command line hay biến môi trường); exception ném từ compact constructor chỉ hiện prefix, tên class và {{Reason}}, nên message phải tự ghi tên key.
+
+### Ba sự cố, ba cơ chế
+| Sự cố | Cơ chế | Kết quả |
+|---|---|---|
+| A gõ {{flush-intreval: 1s}} | Key không khớp tham số nào | Chạy với mặc định 5 giây |
+| B có {{table=null}} | Starter khai {{jakarta.validation-api}} là optional, B không kéo starter validation | Thiếu API lúc chạy: annotation bị bỏ qua im lặng |
+| C chết khi khởi động | Kubernetes tạo biến cho Service {{acme-audit}} cùng namespace; {{ACME_AUDIT_PORT}} map vào {{acme.audit.port}} | Không đổi {{tcp://10.0.0.11:9000}} sang {{int}} được |
+
+Có API mà thiếu implementation thì Boot **không** im lặng: nó dừng với {{The Bean Validation API is on the classpath but no implementation could be found}}. Với C, Kubernetes chỉ inject biến cho Service đã tồn tại lúc pod khởi động (tắt bằng {{enableServiceLinks: false}}), nên chỉ pod tạo sau mới chết.
+
+### Code: properties của starter
+~~~java
+@Validated
+@ConfigurationProperties(prefix = "acme.audit", ignoreUnknownFields = false) // key lạ trong file cấu hình: không start
+public record AuditProperties(
+        String table,
+        @DefaultValue("5s") Duration flushInterval,
+        @DefaultValue("500") @Min(1) @Max(10_000) int batchSize) {  // JSR-380: chỉ chạy khi có Bean Validation
+
+    public AuditProperties {
+        // Bất biến sống còn: Java thuần, chạy cả ở service không có Hibernate Validator
+        if (table == null || table.isBlank()) {
+            throw new IllegalArgumentException("acme.audit.table là bắt buộc");
+        }
+        if (flushInterval.isZero() || flushInterval.isNegative()) {
+            throw new IllegalArgumentException("acme.audit.flush-interval phải > 0, đang là " + flushInterval);
+        }
+    }
+}
+~~~
+
+### Các lớp phòng thủ
+| Lớp | Bắt được | Giới hạn |
+|---|---|---|
+| Compact constructor | Bất biến sống còn, cả khi thiếu Hibernate Validator | Thông báo tự viết |
+| {{@Validated}} + JSR-380 | Giá trị sai, thiếu | Thiếu API lúc chạy thì im lặng |
+| {{ignoreUnknownFields = false}} | Key gõ sai trong file, command line ({{The elements [acme.audit.flush-intreval] were left unbound}}) | Bỏ qua biến môi trường, system property |
+| {{spring-boot-configuration-processor}} | Key lạ, sai kiểu ngay trong IDE | Không chặn lúc chạy |
+
+### Pitfall production
+- {{ignoreUnknownFields = false}} trên prefix dùng chung với thư viện khác: key hợp lệ của thư viện kia thành "unbound", app không start.
+- Đổi tên key giữa hai phiên bản starter mà không khai {{deprecation}} kèm {{replacement}} trong {{additional-spring-configuration-metadata.json}}: service cũ âm thầm chạy bằng mặc định. Khi nâng, chạy kèm {{spring-boot-properties-migrator}} một vòng để thấy key cũ.
+- Field như {{port}} nằm ngay dưới prefix trùng tên một Kubernetes Service.
+
+### Ví dụ đời thực
+Starter audit dùng cho 20 service. Service A cần audit trong 2 giây nhưng gõ sai key: hai tuần chạy 5 giây một lần, độ trễ audit p99 5,3 giây. Service B mất khoảng 18.000 bản ghi trong 6 giờ vì mỗi lần flush ném lỗi SQL. Khi team platform tạo Service {{acme-audit}} trong namespace payments, mọi pod mới của C và 5 service khác crash loop với {{Origin: System Environment Property "ACME_AUDIT_PORT"}}. Starter 2.5 áp ba lớp trên, Helm chart chung đặt {{enableServiceLinks: false}}, CI thêm bước khởi động context với cấu hình từng môi trường: tuần đầu bắt thêm 4 key gõ sai.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách lỗi cấu hình thành ba kiểu: sai giá trị, thiếu giá trị và sai tên key. @Validated với JSR-380 chỉ bắt hai kiểu đầu, và chỉ khi lúc chạy có Bean Validation: starter khai validation-api là optional mà service không kéo starter validation thì annotation bị bỏ qua im lặng. Key gõ sai thì binder bỏ qua vì ignoreUnknownFields mặc định là true. Nên với properties của starter tôi làm ba lớp: bất biến sống còn trong compact constructor của record, chạy dù có validator hay không; JSR-380 cho ràng buộc tinh chỉnh; và ignoreUnknownFields = false cho namespace starter sở hữu trọn, để key lạ trong file cấu hình làm app dừng ngay. Lớp này không xét biến môi trường, nên tôi thêm configuration processor cho IDE và một bước CI khởi động context với cấu hình từng môi trường. Bẫy cuối: field port dưới prefix trùng tên Kubernetes Service sẽ nhận biến dạng tcp, app chết ngay khi khởi động."
+
+> Senior tip: Coi namespace cấu hình của starter là API công khai: có metadata, có deprecation khi đổi tên, có {{ignoreUnknownFields = false}}, và bất biến sống còn không phụ thuộc việc service có Hibernate Validator. Đọc banner lỗi thì nhìn dòng {{Origin}} trước: nó chỉ ra giá trị đến từ file hay biến môi trường nào.`,
+  follow: [
+    'Starter 3.0 đổi {{acme.audit.flush-interval}} thành {{acme.audit.flush.interval}}: làm sao để 20 service nâng cấp mà không âm thầm chạy bằng giá trị mặc định?',
+    'Khi nào bạn dùng bean {{configurationPropertiesValidator}} hoặc cho class properties implement {{Validator}} thay vì JSR-380?',
+    'Bạn viết test nào trong starter để chứng minh cấu hình sai làm context không khởi động?'
+  ],
+  tags: ['@ConfigurationProperties', '@Validated', 'record', 'fail-fast', 'ignoreUnknownFields', 'configuration metadata', 'Kubernetes'],
+},
+{
+  id: 'spring-187',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn phụ trách observability cho 20 service Spring Boot. Sau một release, số series trên Prometheus tăng từ 1,3 triệu lên 3,4 triệu, phần tăng gần như toàn bộ là {{http_client_requests_seconds_bucket}} của service gọi API đối tác theo từng shop, dù code đã dùng URI template và Boot có sẵn {{max-uri-tags}}: bạn điều tra, giải thích cơ chế tag của client metric và đặt guardrail cho cả platform thế nào?',
+  a: `**Tóm tắt:** Mỗi request của RestClient, RestTemplate hay WebClient là một Observation. Tag của {{http.client.requests}} là các low-cardinality key value: {{method}}, {{uri}} (URI **template**, đã bỏ scheme và host), {{status}}, {{outcome}}, tên exception và {{client.name}}, tức **host** của URL; Micrometer thêm tag {{error}} khi ghi Timer. Boot chỉ chặn tag {{uri}} ({{management.metrics.web.client.max-uri-tags}}, mặc định 100), không chặn {{client.name}}: mỗi shop một subdomain là mỗi shop một giá trị, nhân khoảng 70 series histogram. Platform phải đẩy chi tiết theo thực thể sang high-cardinality key value (chỉ vào trace) và đặt ngân sách series.
+
+### Cơ chế sinh tag
+1. Builder do Boot cấu hình ({{RestClient.Builder}}, {{RestTemplateBuilder}}, {{WebClient.Builder}}) gắn sẵn {{ObservationRegistry}}; client tạo bằng {{RestClient.create()}} không có metric lẫn trace. Ở Boot 4, auto-config RestClient nằm trong module {{spring-boot-restclient}}, không còn đi kèm starter web như Boot 3.x.
+2. {{DefaultClientRequestObservationConvention}} sinh key value: low-cardinality thành tag metric **và** thuộc tính span, high-cardinality (mặc định {{http.url}}) chỉ vào span.
+3. Xuất Prometheus: dấu chấm thành gạch dưới ({{client.name}} thành {{client_name}}), Timer thành {{http_client_requests_seconds_count}}, {{_sum}}, {{_max}}, thêm {{_bucket}} nếu bật histogram.
+4. Micrometer 1.17: histogram mặc định của Timer có 68 bucket (1 ms đến 30 s); cộng {{+Inf}}, {{_count}}, {{_sum}}, {{_max}} là 72 series cho **mỗi** tổ hợp tag. Tắt histogram còn 3, dùng 5 mốc SLO còn 9.
+
+### Kiểm chứng (Spring Framework 7.0, Micrometer 1.17)
+~~~java
+restClient.get().uri("/customers/{id}", id)  // 5 id: tag uri chỉ có 1 giá trị /customers/{id}
+restClient.get().uri("/customers/" + id)     // 5 id: tag uri có 5 giá trị
+restClient.get().uri(URI.create(url))        // tag uri = none
+// MeterFilter chặn ở 3 giá trị uri, gọi 5 URL nối chuỗi rồi /orders/{id}: meter của /orders/{id} bị deny
+~~~
+
+Guard deny im lặng mọi meter mới sau ngưỡng, kể cả meter hợp lệ; Boot chỉ log một lần cảnh báo kết thúc bằng {{Are you using 'uriVariables'?}}.
+
+~~~java
+// Boot 3.2+/4.x gắn bean này vào RestClient.Builder và RestTemplateBuilder tự cấu hình
+@Bean
+ClientRequestObservationConvention platformClientConvention() {
+    return new DefaultClientRequestObservationConvention() {
+        @Override
+        protected KeyValue clientName(ClientRequestObservationContext context) {
+            String host = host(context);  // shop-123.partner.vn -> tag chỉ còn "partner.vn"
+            return KeyValue.of("client.name", host.endsWith(".partner.vn") ? "partner.vn" : host);
+        }
+
+        @Override
+        public KeyValues getHighCardinalityKeyValues(ClientRequestObservationContext context) {
+            // host thật vẫn nằm trong span để điều tra từng shop, nhưng không sinh series
+            return super.getHighCardinalityKeyValues(context).and("partner.host", host(context));
+        }
+
+        private String host(ClientRequestObservationContext context) {
+            return context.getCarrier() != null && context.getCarrier().getURI().getHost() != null
+                    ? context.getCarrier().getURI().getHost() : "none";
+        }
+    };
+}
+~~~
+WebClient dùng interface cùng tên trong package {{org.springframework.web.reactive.function.client}}.
+
+### Guardrail cho 20 service
+| Lớp | Cách làm | Đánh đổi |
+|---|---|---|
+| Quy tắc tag | Tag phải có tập giá trị nhỏ, biết trước; shop, user, order vào span hoặc log | Số liệu theo shop lấy nguồn khác |
+| Convention trong starter | Gom host thành tên logic | Cập nhật khi thêm đối tác |
+| {{MeterFilter.maximumAllowableTags}} cho {{client.name}} | Ngưỡng 50 rồi deny | Mất meter đến sau, không báo |
+| Histogram chọn lọc | Client dùng {{management.metrics.distribution.slo.http.client.requests}} | Chỉ còn mốc SLO |
+| Ngân sách series | {{sample_limit}} theo job, cảnh báo {{scrape_samples_scraped}}, {{prometheus_tsdb_head_series}} | Vượt ngưỡng thì cả lần scrape thất bại |
+
+### Pitfall production
+- Review thấy URI template đúng là yên tâm, quên rằng {{client.name}} lấy từ host.
+- Bật {{percentiles-histogram}} theo prefix {{http}}: áp cho cả server lẫn client.
+- Micrometer không tự xoá meter: cardinality tích luỹ tới khi pod restart.
+
+### Ví dụ đời thực
+Service shop-sync (4 pod) đồng bộ đơn cho 1.200 shop. Release 5.2 gọi thẳng subdomain từng shop thay vì gateway chung để giảm 40 ms mỗi request; template đúng nên review không thấy gì. Hai giờ sau, head series tăng từ 1,3 lên 3,4 triệu, RAM của Prometheus từ 11 GB lên 24 GB rồi OOMKilled. Query topk đếm series theo {{__name__}} chỉ ra {{http_client_requests_seconds_bucket}} của shop-sync. Cả họ metric: 1.200 {{client_name}} × 3 template × 2 status × 72 × 4 pod ≈ 2,07 triệu series, riêng {{_bucket}} (69 series mỗi tổ hợp) khoảng 1,99 triệu. Chữa cháy bằng {{metric_relabel_configs}} drop series {{_bucket}} của job đó; sửa gốc bằng convention trên và 5 mốc SLO, còn 1 × 3 × 2 × 9 × 4 = 216 series. Rà soát tiếp: service billing nối chuỗi URL, chạm ngưỡng {{max-uri-tags}} và mất metric /payments/{id} ba tuần, chỉ để lại một dòng WARN mỗi lần pod khởi động.
+
+### Trả lời mẫu khi phỏng vấn
+"Việc đầu tiên là đo: đếm series theo tên metric rồi theo từng label, ở đây thủ phạm là client.name. Spring tạo một Observation cho mỗi request của RestClient; tag metric gồm method, uri, status, outcome, exception, error và client.name. uri lấy từ template và đã bỏ host, nên code dùng template vẫn đúng, nhưng client.name là host thật, mà mỗi shop một subdomain. Boot chỉ chặn tag uri, không chặn client.name, và histogram mặc định thêm khoảng 70 series cho mỗi tổ hợp. Tôi sửa bằng một ClientRequestObservationConvention trong starter: gom host thành tên đối tác, đẩy host thật sang high-cardinality key value để nó chỉ nằm trong trace, và cho client dùng mốc SLO thay cho histogram đầy đủ. Ở mức platform, tag phải có tập giá trị biết trước, mỗi service có ngân sách series với sample_limit và cảnh báo trên scrape_samples_scraped. Tôi cũng nói rõ với các team: MeterFilter deny là im lặng, nó cứu Prometheus nhưng có thể làm mất metric hợp lệ."
+
+> Senior tip: Tag là thứ bạn sẽ GROUP BY trên dashboard; không ai cần group by theo shop thì shop không được là tag. Duyệt tag mới bằng một phép nhân: số giá trị của từng tag × số series mỗi tổ hợp × số pod. Kết quả phải nằm trong ngân sách trước khi merge.`,
+  follow: [
+    'Business vẫn muốn latency p95 theo từng shop cho 50 shop lớn nhất: bạn đáp ứng thế nào mà không mở lại cardinality?',
+    '{{sample_limit}} làm cả lần scrape thất bại khi vượt ngưỡng: bạn chọn chặn cứng ở Prometheus hay chặn mềm bằng {{MeterFilter}} trong ứng dụng, vì sao?',
+    'Với WebClient, bạn tuỳ biến tag thế nào, và điều gì khác so với RestClient?'
+  ],
+  tags: ['Micrometer', 'Observation API', 'cardinality', 'http.client.requests', 'MeterFilter', 'Prometheus', 'RestClient'],
+},
 );
