@@ -1013,11 +1013,11 @@
   id: 'api-081',
   topic: 'api',
   level: 'senior',
-  q: 'Export Excel/CSV hang tram nghin dong tu API ngan hang: lam the nao de khong lam treo server va khong timeout? Streaming vs chay nen + link tai.',
-  a: `**Tóm tắt:** Với dữ liệu lớn, không trả file đồng bộ qua HTTP. Dùng async job: trả 202 + jobId, worker streaming ghi file vào S3, client polling hoặc webhook nhận link tại có thời hạn. Streaming trực tiếp chỉ dùng khi < vai chuc MB.
+  q: 'Export Excel/CSV hàng trăm nghìn dòng từ API ngân hàng: làm thế nào để không làm treo server và không timeout? Streaming vs chạy nền + link tải.',
+  a: `**Tóm tắt:** Với dữ liệu lớn, không trả file đồng bộ qua HTTP. Dùng async job: trả 202 + jobId, worker streaming ghi file vào S3, client polling hoặc webhook nhận link tải có thời hạn. Streaming trực tiếp chỉ dùng khi < vài chục MB.
 
 ### Vì sao không trả đồng bộ
-- Request HTTP giữ connection lâu, Tomcat thread bị chiếm, memory chua toan bo du lieu -> OOM.
+- Request HTTP giữ connection lâu, Tomcat thread bị chiếm, memory không đủ chứa toàn bộ dữ liệu -> OOM.
 - Proxy/load balancer timeout 30-60s.
 
 ### Phương án 1: Streaming trực tiếp (nhỏ)
@@ -1056,17 +1056,17 @@ Luồng:
 Export sao kê 500k giao dịch: streaming trực tiếp P99 timeout 45s, OOM heap 2GB. Chuyển async + SXSSF + S3 presigned URL: job hoàn thành 90s, API P99 120ms, memory ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
-Với dữ liệu lớn tôi không trả file đồng bộ. Tôi dùng async job: API trả 202 và jobId, worker đọc dữ liệu theo batch bằng keyset pagination, ghi file streaming với SXSSF cho Excel hoặc PrintWriter cho CSV, upload lên S3 bằng multipart. Khi xong cập nhật trang thai và tạo presigned URL thời hạn 1 giờ, client polling hoặc webhook nhận link. Streaming trực tiếp chỉ dùng cho dữ liệu nhỏ dưới vai chuc MB, kèm transaction read-only và fetch size. Pitfall hay gặp là connection leak, buffer proxy và memory blow-up nếu giữ toàn bộ list trong RAM.
+Với dữ liệu lớn tôi không trả file đồng bộ. Tôi dùng async job: API trả 202 và jobId, worker đọc dữ liệu theo batch bằng keyset pagination, ghi file streaming với SXSSF cho Excel hoặc PrintWriter cho CSV, upload lên S3 bằng multipart. Khi xong cập nhật trạng thái và tạo presigned URL thời hạn 1 giờ, client polling hoặc webhook nhận link. Streaming trực tiếp chỉ dùng cho dữ liệu nhỏ dưới vài chục MB, kèm transaction read-only và fetch size. Pitfall hay gặp là connection leak, buffer proxy và memory blow-up nếu giữ toàn bộ list trong RAM.
 
 > Senior tip: Luôn đặt fetch size (ví dụ 1000) và read-only transaction; monitor job queue depth và thời gian xử lý để scale worker.`,
-  follow: ['Lam sao de export Excel khong bi OOM voi Apache POI?', 'Keyset pagination khac offset nhu the nao khi export lon?', 'Cach xu ly job fail va retry an toan?'],
+  follow: ['Làm sao để export Excel không bị OOM với Apache POI?', 'Keyset pagination khác offset như thế nào khi export lớn?', 'Cách xử lý job fail và retry an toàn?'],
   tags: ['export', 'streaming', 'async', 'S3', 'SXSSF', 'pagination'],
 },
 {
   id: 'api-082',
   topic: 'api',
   level: 'senior',
-  q: 'Upload file lon (hang GB) tu client: multipart upload, chunked upload, gioi han kich thuoc va bao ve server the nao?',
+  q: 'Upload file lớn (hàng GB) từ client: multipart upload, chunked upload, giới hạn kích thước và bảo vệ server thế nào?',
   a: `**Tóm tắt:** Không nhận file lớn qua một request duy nhất. Dùng multipart/chunked upload: client chia file thành chunk, upload từng phần, server ghép và kiểm tra checksum. Giới hạn kích thước, validate content-type và scan malware trước khi lưu.
 
 ### Multipart upload (Spring)
@@ -1108,14 +1108,14 @@ Upload sao kê 2GB từ mobile 4G: multipart đơn fail sau 30s. Chunked 8MB + r
 Với file lớn tôi không nhận một request. Tôi thiết kế chunked upload: client tạo upload session, gửi từng chunk 5-10MB, server lưu tạm và ghép khi complete, verify checksum tổng. Giới hạn kích thước ở Tomcat/Spring, validate magic bytes, scan virus async. Nếu có S3, dùng presigned multipart URL để server không phải proxy dữ liệu. Idempotency theo chunk number cho phép retry an toàn. Pitfall hay gặp là partial file orphan và checksum mismatch.
 
 > Senior tip: Luôn có cleanup job xoá chunk orphan theo TTL và monitor upload success rate theo kích thước file.`,
-  follow: ['Lam sao de resume upload khi mat mang?', 'Presigned URL upload truc tiep S3 co rui ro gi?', 'Cach validate file type an toan (magic bytes)?'],
+  follow: ['Làm sao để resume upload khi mất mạng?', 'Presigned URL upload trực tiếp lên S3 có rủi ro gì?', 'Cách validate file type an toàn (magic bytes)?'],
   tags: ['upload', 'multipart', 'chunked', 'S3', 'validation'],
 },
 {
   id: 'api-083',
   topic: 'api',
   level: 'lead',
-  q: 'Bao cao chay lau (long-running report): thiet ke async job voi polling va webhook, xu ly worker bi kill giua chung.',
+  q: 'Báo cáo chạy lâu (long-running report): thiết kế async job với polling và webhook, xử lý worker bị kill giữa chừng.',
   a: `**Tóm tắt:** Báo cáo lâu không nên giữ HTTP connection. Thiết kế job state machine: PENDING -> RUNNING -> DONE/FAILED, lưu checkpoint để resume, client polling hoặc webhook callback. Worker idempotent, retry với backoff, dead-letter khi fail quá số lần.
 
 ### State machine
@@ -1152,14 +1152,14 @@ Báo cáo đối soát 2 triệu giao dịch: worker bị kill ở 60% do deploy
 Tôi thiết kế job state machine PENDING/RUNNING/DONE/FAILED với checkpoint theo batch để resume khi worker bị kill. API trả 202 và jobId, client polling hoặc webhook callback có chữ ký HMAC. Worker idempotent, retry exponential backoff, dead-letter sau N lần. Distributed lock tránh duplicate execution. Pitfall hay gặp là job bị chạy hai lần và report không idempotent.
 
 > Senior tip: Luôn lưu checkpoint và làm job idempotent; monitor job duration P99 và failure rate theo loại report.`,
-  follow: ['Lam sao de tranh job chay trung khi worker scale out?', 'Checkpoint nen luu o dau va tan suat the nao?', 'Webhook retry va dead-letter xu ly the nao?'],
+  follow: ['Làm sao để tránh job chạy trùng khi worker scale out?', 'Checkpoint nên lưu ở đâu và tần suất thế nào?', 'Webhook retry và dead-letter xử lý thế nào?'],
   tags: ['async-job', 'polling', 'webhook', 'checkpoint', 'retry'],
 },
 {
   id: 'api-084',
   topic: 'api',
   level: 'senior',
-  q: 'Timezone va thoi gian giua Vue (frontend) <-> Spring Boot <-> PostgreSQL: LocalDateTime vs Instant, cach luu va hien thi dung mui gio.',
+  q: 'Timezone và thời gian giữa Vue (frontend) <-> Spring Boot <-> PostgreSQL: LocalDateTime vs Instant, cách lưu và hiển thị đúng múi giờ.',
   a: `**Tóm tắt:** Lưu thời gian ở DB và backend dưới dạng UTC (Instant/timestamp with time zone). Frontend gửi Instant (ISO-8601 UTC) và hiển thị theo múi giờ người dùng. Tránh LocalDateTime cho dữ liệu global; chỉ dùng cho giờ địa phương không cần zone.
 
 ### Khái niệm
@@ -1206,7 +1206,7 @@ Giao dịch lúc 2025-01-01 00:30 UTC hiển thị cho user VN là 07:30 01/01, 
 Tôi lưu thời gian ở DB và backend dưới dạng UTC dùng Instant/timestamptz. API trả ISO-8601 UTC, frontend parse và format theo múi giờ người dùng bằng Intl. Tránh LocalDateTime cho dữ liệu global vì không mang zone, dễ lệch giờ và DST. LocalDateTime chỉ dùng cho giờ địa phương như giờ mở cửa. Pitfall hay gặp là JVM timezone khác DB và serialize sai format.
 
 > Senior tip: Set JVM timezone UTC (-Duser.timezone=UTC) và DB timezone UTC; kiểm tra bằng test với 2 múi giờ khác nhau.`,
-  follow: ['Hibernate 6 map Instant sang PostgreSQL timestamptz nhu the nao?', 'DST (daylight saving) gay loi gi voi LocalDateTime?', 'Cach xu ly gio dia phuong cho chi nhanh ngan hang?'],
+  follow: ['Hibernate 6 map Instant sang PostgreSQL timestamptz như thế nào?', 'DST (daylight saving) gây lỗi gì với LocalDateTime?', 'Cách xử lý giờ địa phương cho chi nhánh ngân hàng?'],
   tags: ['timezone', 'Instant', 'LocalDateTime', 'PostgreSQL', 'Vue', 'Jackson'],
   },
   {
