@@ -27605,6 +27605,177 @@ Hệ thống 30 pod đọc danh mục sản phẩm liên tục, giá thay đổi
   tags: ['second-level cache', 'query cache', 'READ_ONLY', 'READ_WRITE', 'distributed cache', 'Spring Cache', 'cache invalidation', 'cache stampede']
 },
 {
+  id: 'jpa-121',
+  topic: 'jpa',
+  level: 'mid',
+  q: 'Job nhập 1 triệu dòng giao dịch vào bảng đã có dữ liệu bằng Hibernate 6: bạn chọn {{hibernate.jdbc.batch_size}}, {{SEQUENCE}} với optimizer pooled, và flush/clear mỗi mấy dòng? Làm sao biết batching thực sự xảy ra, và job chạy lại không được tạo bản ghi trùng?',
+  a: `**Tóm tắt:** Khi nhập 1 triệu dòng vào bảng đã có dữ liệu, mục tiêu là giảm số lần đi-về (round-trip - mỗi lần ứng dụng gửi yêu cầu và đợi cơ sở dữ liệu phản hồi) giữa ứng dụng và cơ sở dữ liệu, và không để ngữ cảnh persistence (khu vực Hibernate theo dõi các entity đã nạp, giống một sổ chép tạm thời) phình to bộ nhớ. Bộ cấu hình bắt buộc là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và sinh id trước bằng {{SEQUENCE}} với optimizer pooled (Hibernate mua sỉ một dải id từ cơ sở dữ liệu rồi cấp phát trong bộ nhớ, giảm lần gọi nextval). Dùng {{flush()}} + {{clear()}} theo từng đệm (chunk) 200-500 dòng: flush quá thường xuyên (mỗi dòng) làm hỏng batch, quá hiếm (trên 1 triệu dòng) khiến ngữ cảnh persistence giữ hàng trăm nghìn entity và gây OutOfMemoryError (hết bộ nhớ Java heap). Nếu job bị gián đoạn và chạy lại, cần đánh dấu tiến độ (checkpoint - điểm đánh dấu để biết đã xử lý đến đâu) và ràng buộc duy nhất (UNIQUE constraint - cơ sở dữ liệu cấm hai hàng có cùng giá trị) trên mã nghiệp vụ để không tạo bản ghi trùng.
+
+### Lý do chọn từng thành phần
+- {{SEQUENCE}} + pooled: Hibernate lấy id trước khi insert, nên có thể gom nhiều câu INSERT thành một batch (gửi cùng một lúc). {{GenerationType.IDENTITY}} ngược lại buộc insert từng dòng để lấy id sinh bởi cơ sở dữ liệu, làm mất batching.
+- {{hibernate.jdbc.batch_size = 50}}: số câu INSERT tối đa gom vào một lần gửi (executeBatch). Đặt 50-100 là điểm khởi đầu; quá lớn tốn heap và một batch lỗi làm rollback cả lô.
+- {{hibernate.order_inserts = true}}: xếp các câu insert cùng bảng liền nhau, tăng khả năng gom batch.
+- flush/clear theo chunk: flush đẩy batch đã gom xuống cơ sở dữ liệu, clear xoá ngữ cảnh persistence (L1 cache) để không giữ entity đã xử lý.
+
+### Mã ví dụ
+~~~java
+@Transactional
+public void importTransactions(List<Row> rows) {
+    int chunk = 200;
+    for (int i = 0; i < rows.size(); i += chunk) {
+        List<Row> part = rows.subList(i, Math.min(i + chunk, rows.size()));
+        for (Row r : part) {
+            Transaction tx = mapper.toEntity(r); // id từ SEQUENCE pooled, biết trước
+            em.persist(tx);                      // gom vào ngữ cảnh persistence
+        }
+        em.flush();       // đẩy batch INSERT xuống cơ sở dữ liệu
+        em.clear();       // xoá L1 cache, tránh ngữ cảnh persistence phình
+        checkpoint.save(i + part.size()); // đánh dấu tiến độ để chạy lại không trùng
+    }
+}
+~~~
+
+### Rủi ro production
+- **Flush mỗi dòng**: mỗi persist lại flush ngay → không còn câu INSERT nào để gom, batch_size bị bỏ qua.
+- **Clear quên**: nếu không clear, ngữ cảnh persistence giữ mọi entity đã persist, heap tăng dần và OutOfMemoryError ở khoảng dòng 500.000.
+- **IDENTITY trên entity con trong đồ thị cascade**: chỉ cần một entity con dùng IDENTITY là cả batch cha-con bị hỏng.
+- **Chạy lại job không idempotent**: nếu job fail giữa chừng và chạy lại từ đầu, sẽ chèn trùng. Dùng mã nghiệp vụ có UNIQUE và bảng checkpoint.
+
+### Bảng chọn chunk
+| Chunk flush/clear | Ảnh hưởng | Khi dùng |
+|---|---|---|
+| Mỗi dòng | Batch hỏng, rất chậm | Không dùng |
+| 200-500 dòng | Batch OK, heap ổn định | Mặc định cho bulk insert |
+| 1 triệu dòng (không flush) | Ngữ cảnh persistence phình, OutOfMemoryError | Không dùng |
+
+### Ví dụ đời thực
+Triệu chứng: job nhập 1 triệu dòng giao dịch mỗi đêm chạy bằng {{repository.save()}} trong vòng lặp, mất hơn 40 phút rồi bị OutOfMemoryError; p95 API giao dịch (thời gian chờ lâu nhất của 95% yêu cầu) tăng gấp 3 lần vì connection bị giữ lâu.
+Điều tra: bật {{hibernate.generate_statistics}} thấy số PreparedStatement gần 1 triệu (mỗi dòng một INSERT) và ngữ cảnh persistence giữ 800.000 entity.
+Nguyên nhân gốc: dùng EntityManager thường, id {{GenerationType.IDENTITY}}, không flush/clear định kỳ, và job chạy lại chèn trùng.
+Cách xử lý: chuyển sang SEQUENCE + pooled, batch_size 50, order_inserts, flush/clear mỗi 200 dòng, mã nghiệp vụ UNIQUE + bảng checkpoint; stream file CSV (đọc từng dòng thay vì load hết vào RAM) để tránh OutOfMemoryError.
+Kết quả: thời gian nhập giảm còn khoảng 5 phút, heap ổn định dưới 512 MB, chạy lại job không tạo bản ghi trùng.
+
+### Trả lời mẫu khi phỏng vấn
+"Với 1 triệu dòng, tôi tối ưu theo hai trục: giảm round-trip và không để ngữ cảnh persistence phình to. Tôi dùng SEQUENCE với optimizer pooled để id biết trước, đặt hibernate.jdbc.batch_size 50-100, bật order_inserts, và flush/clear mỗi đệm 200-500 dòng. Tôi tránh GenerationType.IDENTITY vì nó buộc insert từng dòng để lấy generated key, làm mất batching. Để kiểm chứng batching thực sự chạy, tôi bật hibernate.generate_statistics và xem số PreparedStatement: với 10.000 dòng và batch_size 50, batching chạy đúng thì chỉ khoảng 200 câu INSERT, không phải 10.000. Nếu job bị gián đoạn và chạy lại, tôi dùng mã nghiệp vụ có ràng buộc UNIQUE và bảng checkpoint để không chèn trùng. Tôi cũng stream file CSV thay vì load hết vào RAM để tránh OutOfMemoryError."
+
+> Senior tip: Đừng tin vào việc chỉ đặt batch_size là xong — hãy có một test tự động đếm số câu SQL (datasource-proxy hoặc Hibernate statistics) để chống hồi quy, vì batching rất dễ bị một thay đổi nhỏ ở entity khác (ví dụ thêm IDENTITY) làm hỏng im lặng.`,
+  follow: [
+    'Vì sao {{GenerationType.IDENTITY}} làm mất hiệu quả của JDBC batching?',
+    'Làm sao kiểm chứng batching thực sự chạy bằng số liệu, và số liệu mong đợi là bao nhiêu?',
+    'Nếu job bị gián đoạn và chạy lại, bạn tránh chèn trùng dữ liệu ra sao?'
+  ],
+  tags: ['batch insert', 'hibernate.jdbc.batch_size', 'SEQUENCE', 'pooled optimizer', 'flush clear', 'checkpoint', 'Hibernate 6']
+},
+{
+  id: 'jpa-122',
+  topic: 'jpa',
+  level: 'senior',
+  q: 'Màn hình danh sách đơn hàng chỉ hiển thị 5 cột nhưng mỗi hàng có nút Hủy: nên trả DTO hay entity? Xử lý nút Hủy thế nào, và tại sao không nhận DTO từ front-end rồi merge vào entity?',
+  a: `**Tóm tắt:** Entity là mô hình persistence (lưu trữ và nghiệp vụ), không phải hợp đồng API. Trả thẳng entity cho màn hình danh sách dễ gây N+1 (1 truy vấn lấy danh sách, rồi N truy vấn thêm cho từng quan hệ lazy), lộ field nhạy cảm và gắn API vào cấu trúc bảng. DTO chỉ lấy cột cần nhưng màn hình danh sách thường có nút hành động trên mỗi hàng (ví dụ Hủy đơn), thì cần entity để cập nhật. Quyết định: dùng DTO để hiển thị danh sách (giảm dữ liệu cơ sở dữ liệu trả về), và khi người dùng bấm hành động thì load entity theo id để thao tác nghiệp vụ; tránh gán DTO từ front-end vào entity rồi merge (gộp lại) vì dễ gây LazyInitializationException (lỗi truy cập quan hệ đã bị đóng) và ghi đè dữ liệu không mong muốn.
+
+### DTO cho danh sách, entity cho hành động
+~~~java
+// Hiển thị danh sách: chỉ select 5 cột, cơ sở dữ liệu trả ít dữ liệu
+@Query("select new com.acme.dto.OrderRow(o.id, o.code, o.status, o.totalAmount, o.createdAt) " +
+       "from Order o where o.customerId = :cid")
+List<OrderRow> findRows(@Param("cid") Long customerId);
+
+// Người dùng bấm Hủy trên một hàng: load entity theo id, thay đổi status, Hibernate dirty checking (tự động phát hiện sự thay đổi và ghi vào cơ sở dữ liệu) tự cập nhật
+@Transactional
+public void cancelOrder(Long orderId) {
+    Order order = orderRepo.findById(orderId).orElseThrow(() -> new NotFoundException());
+    order.setStatus(OrderStatus.CANCELLED); // flush tự động ghi update vào cơ sở dữ liệu
+}
+~~~
+
+### Vì sao không trả entity cho danh sách
+- Entity có thể chứa field nặng (@Lob, JSON, ghi chú nội bộ) mà màn hình không cần → cơ sở dữ liệu trả và ứng dụng xử lý dữ liệu thừa.
+- Quan hệ lazy (order.items) bị kích hoạt khi Jackson serialize (chuyển đối tượng Java thành JSON) → N+1 hoặc LazyInitializationException nếu tắt open-in-view (giữ EntityManager mở suốt khi render view).
+- Mọi field mới thêm vào entity tự động lộ ra API nếu không có DTO làm hợp đồng.
+- DTO gắn kiểu rõ ràng, dễ viết test snapshot (chụp ảnh phản hồi API) khẳng định hợp đồng API.
+
+### Vì sao không merge DTO cho hành động
+Nếu nhận DTO từ front-end rồi gán vào entity đã quản lý (merge), Hibernate có thể không nhận diện đúng trường nào thay đổi, hoặc force update (cập nhật cưỡng chế) toàn bộ trường. Grimmer (nghiêm trọng hơn): DTO tách khỏi ngữ cảnh persistence (detached - đối tượng đã được nạp nhưng session đã đóng), gọi merge trên DTO có thể tạo entity mới hoặc ghi đè dữ liệu khác nếu id không được xử lý cẩn thận. An toàn nhất là dùng id từ DTO để findById, rồi thiết lập trường cần thay đổi trên entity đã quản lý.
+
+### Bảng trade-off
+| Tiêu chí | DTO cho danh sách | Entity cho danh sách |
+|---|---|---|
+| Dữ liệu cơ sở dữ liệu trả về | Chỉ cột khai báo | Toàn bộ entity |
+| N+1 khi serialize | Không (chỉ cột thuần) | Có nếu quan hệ lazy |
+| Lộ field nhạy cảm | Không | Có |
+| Dùng để cập nhật | Không (chỉ đọc) | Có (dirty checking) |
+| Phù hợp | Màn hình chỉ đọc | Tạo/sửa chi tiết |
+
+### Ví dụ đời thực
+Triệu chứng: endpoint GET /orders trả entity Order với quan hệ items lazy và field note (@Lob, JSON khoảng 4 KB/đơn). Màn hình chỉ cần id, status, total. Một dev đổi sang interface projection từ derived query findByStatus — tưởng đã tối ưu. Đo trên staging với 50 đơn/trang, 200 req/s: p99 (thời gian chờ lâu nhất của 99% yêu cầu) vẫn 380 ms, heap tăng 18% vì Hibernate vẫn nạp cả note và mọi cột. Chuyển sang @Query constructor expression chỉ select 5 cột: dữ liệu cơ sở dữ liệu trả giảm khoảng 70%, p99 còn 90 ms, heap phẳng.
+Khi bấm Hủy: code cũ nhận OrderRow (DTO) rồi gọi orderRepo.save(orderRow) — OrderRow không phải entity, save không có ý nghĩa. Sửa: nhận orderId từ DTO, findById(orderId), setStatus(CANCELLED). Lỗi hết, p95 API hủy ổn định 120 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia màn hình thành hai phần: phần hiển thị dùng DTO, phần hành động dùng entity. Đối với danh sách, tôi trả DTO qua @Query constructor expression hoặc interface projection đi kèm @Query, để cơ sở dữ liệu chỉ select đúng cột cần và không kéo field lớn hay quan hệ lazy. Điều này giảm dữ liệu cơ sở dữ liệu trả về, tránh N+1 và không lộ field nhạy cảm. Khi người dùng bấm nút Hủy trên một hàng, tôi lấy id từ DTO, dùng findById để load entity đã quản lý, rồi thay đổi trạng thái; Hibernate dirty checking tự cập nhật cơ sở dữ liệu khi flush. Tôi tránh gán DTO vào entity rồi merge vì DTO đã tách khỏi ngữ cảnh persistence, dễ gây LazyInitializationException và ghi đè không mong muốn. Tôi cũng viết test snapshot để hợp đồng API của DTO không bị thay đổi ngầm."
+
+> Senior tip: Projection chỉ thật sự nhanh khi SQL bỏ cột. Nếu viết interface projection trên derived query như findByStatus, Hibernate vẫn select toàn bộ entity rồi map trong bộ nhớ — gần như không cải thiện gì. Hãy luôn kiểm tra câu SQL thực tế sinh ra.`,
+  follow: [
+    'Khi nào interface projection trên derived query vẫn load cả entity thay vì chỉ select các cột cần?',
+    'Bạn xử lý việc cần cập nhật dữ liệu trên màn hình đã trả DTO như thế nào?',
+    'DTO thiếu field mới khi domain thay đổi, bạn xử lý hợp đồng API ra sao?'
+  ],
+  tags: ['DTO projection', 'interface projection', 'constructor expression', 'dirty checking', 'merge', 'lazy loading']
+},
+{
+  id: 'jpa-123',
+  topic: 'jpa',
+  level: 'lead',
+  q: 'Bật second-level cache (bộ nhớ đệm cấp 2, dùng chung giữa nhiều session) cho bảng sản phẩm, sau đó dùng @Modifying JPQL bulk update giá: sao màn hình vẫn hiện giá cũ, và bạn xử lý ra sao? Giải thích khi nên/khi không nên bật L2, và vấn đề chạy nhiều instance.',
+  a: `**Tóm tắt:** Second-level cache (L2, bộ nhớ đệm cấp 2 dùng chung giữa nhiều session của Hibernate) chỉ nên bật cho dữ liệu đọc nhiều, thay đổi hiếm, không bị hệ thống khác ghi (mã tiền tệ, mã thuế, danh mục tham chiếu). Không dùng cho bảng được cập nhật hàng loạt bằng @Modifying JPQL, native SQL hoặc JDBC từ service khác, vì các thao tác này không tự invalidated (xoá khỏi) vùng L2 → ứng dụng vẫn đọc dữ liệu cũ (stale data - thông tin không mới nhất). Khi chạy nhiều instance (pod - đơn vị chạy ứng dụng), mỗi pod có L2 riêng nên dữ liệu dễ không nhất quán giữa các node. Dùng distributed cache (cache dùng chung qua mạng, ví dụ Hazelcast/Redis) hoặc Spring Cache với TTL ngắn (thời gian sống của bản cache) làm lưới an toàn.
+
+### Vì sao cập nhật hàng loạt làm hỏng L2
+~~~text
+App1 --@Modifying bulk update giá--> Cơ sở dữ liệu
+Cơ sở dữ liệu --> App1: OK
+App2 --đọc sản phẩm--> L2 cache (giá cũ)
+L2 --> App2: trả giá cũ (không bị invalidated)
+~~~
+Hibernate L2 lưu entity theo id trong một vùng (region - vùng nhớ chứa các bản cache của một entity). Câu @Modifying JPQL bypass (bỏ qua) ngữ cảnh persistence, nên Hibernate không biết cần evict (xoá khỏi cache) entity đã lưu trong L2. Query cache (lưu danh sách id kết quả truy vấn) bị invalidated khi có ghi vào bảng liên quan qua Hibernate, nhưng entity cache region thường không bị xoá. Kết quả: App2 vẫn đọc giá cũ từ L2 cho đến khi region hết hạn hoặc bị evict thủ công.
+
+### Cách xử lý đúng
+- **Evict vùng L2 thủ công** sau khi bulk update bằng CacheManager của Hibernate (quản lý các vùng cache).
+- **Hoặc không bật L2** cho bảng ghi thường xuyên; dùng Spring Cache @Cacheable với TTL ngắn (1-5 phút) + @CacheEvict (xoá bản cache theo key) khi cập nhật. TTL là lưới an toàn khi invalidation bị bỏ lỡ.
+- **Native SQL / JDBC từ service khác** cũng không invalidate L2 → phải evict thủ công hoặc dùng TTL.
+
+### Bốn chiến lược đồng bộ
+| Chiến lược | Dữ liệu phù hợp | Hành vi invalidation |
+|---|---|---|
+| READ_ONLY | Thực sự không đổi (mã quốc gia, mã tiền tệ) | Không invalidate |
+| READ_WRITE | Đọc nhiều, sửa vừa phải | Soft lock (khoá tạm) khi transaction chưa commit |
+| NONSTRICT_READ_WRITE | Chấp nhận cũ vài giây, sửa hiếm | Không khóa, evict sau |
+| TRANSACTIONAL | Nhất quán cao, môi trường JTA | Theo transaction JTA |
+
+### L2 và @Version
+L2 có thể trả entity cũ; @Version (cột phiên bản cho khóa trái chiều/optimistic locking - phát hiện xung đột khi hai người sửa cùng dữ liệu) chỉ phát hiện xung đột khi flush (UPDATE ... WHERE version = ?). Không dựa L2 để đảm bảo số dư chính xác; dùng L2 cho dữ liệu tham chiếu.
+
+### Bảng trade-off: dùng hay không dùng L2
+| Tình huống | Nên bật L2? | Lý do |
+|---|---|---|
+| Danh mục, mã tiền tệ, đổi hiếm | Có | Hit rate (tỷ lệ tìm thấy trong cache) cao, invalidation ít |
+| Bảng giá thay đổi nhiều lần/ngày | Không (hoặc TTL ngắn) | Invalidation liên tục, làm overhead cache layer |
+| Bảng bulk update bằng @Modifying | Không | L2 không tự invalidated, stale data |
+| Nhiều instance, mỗi pod L2 riêng | Cần distributed cache | Nếu không, dữ liệu cũ giữa các node |
+
+### Ví dụ đời thực
+Hệ thống 30 pod đọc danh mục sản phẩm liên tục, giá thay đổi nhiều lần mỗi ngày. Ban đầu bật L2 READ_WRITE cho Product trên Caffeine local. Sau đó một job bulk update giá bằng @Modifying JPQL mỗi giờ. Điều tra: pod A cập nhật giá, pod B vẫn đọc L2 và trả giá cũ trong vài giờ; invalidation liên tục làm overhead cache layer. Sửa: tắt L2 cho Product, dùng Spring Cache @Cacheable ở service, TTL 2 phút, backend Caffeine; khi cập nhật giá gọi @CacheEvict xóa key. Kết quả: giá nhất quán trong 2 phút trên mọi pod, latency p99 ổn định 15 ms, hit rate danh mục 99,9%. Bảng số dư ví điện tử (ghi mỗi giây) không bật L2, tránh invalidation liên tục và stale data.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bật second-level cache chỉ cho dữ liệu đọc nhiều, thay đổi ít, ít bị hệ thống khác ghi — ví dụ mã tiền tệ, mã thuế, danh mục. Với dữ liệu giao dịch thay đổi liên tục hoặc bảng được bulk update bằng @Modifying JPQL, native SQL, JDBC, tôi không bật L2 vì các thao tác này không tự invalidated vùng L2 → ứng dụng đọc dữ liệu cũ. Nếu bắt buộc phải bulk update, tôi evict thủ công vùng L2 bằng CacheManager sau khi cập nhật, hoặc dùng Spring Cache @Cacheable với TTL ngắn làm lưới an toàn. Chạy nhiều instance, mỗi pod có L2 riêng nên tôi dùng distributed cache hoặc tắt L2 dùng Spring Cache với TTL ngắn. Tôi luôn đo hiệu quả bằng hibernate.generate_statistics (hit, miss, put); hit rate thấp hoặc invalidation liên tục thì tắt L2. @Version chỉ phát hiện xung đột khi flush, không dùng để đảm bảo số dư chính xác."
+
+> Senior tip: Trước khi bật L2, hãy hỏi "dữ liệu này có thật sự đọc nhiều và thay đổi hiếm không?" Nếu không, hãy tắt. L2 bật tự do sau một thời gian lại trở thành nguồn lỗi dữ liệu cũ khó phát hiện, và TTL ngắn quan trọng hơn invalidation hoàn hảo trong hệ thống phân tán.`,
+  follow: [
+    '@Modifying JPQL bulk update bypass ngữ cảnh persistence, tại sao nó không evict entity cache trong L2 và hậu quả ra sao?',
+    'Nhiều instance, mỗi pod có L2 riêng, dữ liệu cũ giữa các node xử lý ra sao?',
+    '@Version và L2 cache có liên quan thế nào, và tại sao không dựa L2 để đảm bảo số dư chính xác?'
+  ],
+  tags: ['second-level cache', 'bulk update', '@Modifying', 'CacheManager', 'evict', 'Spring Cache', 'TTL', 'distributed cache', 'Hibernate 6']
+},
+{
   id: 'spring-168',
   topic: 'spring',
   level: 'lead',
