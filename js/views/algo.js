@@ -79,6 +79,41 @@
       'algo.solvedOf': '{n}/{total} bài đã giải',
       'algo.patOther': 'Khác',
       'algo.patDesign': 'Thiết kế & thực tế',
+      'algo.ivTitle': 'Chế độ phỏng vấn',
+      'algo.ivStart': 'Bắt đầu phỏng vấn',
+      'algo.ivExit': 'Thoát chế độ phỏng vấn',
+      'algo.ivStep1': 'Bước 1: Làm rõ yêu cầu',
+      'algo.ivStep2': 'Bước 2: Hướng tiếp cận',
+      'algo.ivStep3': 'Bước 3: Viết code',
+      'algo.ivStep4': 'Bước 4: Chạy test',
+      'algo.ivStep5': 'Kết quả & tự chấm',
+      'algo.ivClarify': 'Câu hỏi làm rõ & ca biên',
+      'algo.ivClarifyPh': 'Ghi câu hỏi bạn sẽ hỏi interviewer (mảng rỗng? giá trị âm? trùng? sắp xếp?) và 2–3 test case (input → output mong đợi).',
+      'algo.ivClarifyTip': 'Ca biên là danh sách input/output bạn dự kiến, dùng để tự kiểm chứng code sau khi viết.',
+      'algo.ivApproach': 'Hướng tiếp cận + độ phức tạp',
+      'algo.ivApproachPh': 'Ý tưởng, các bước xử lý và Time/Space complexity (ít nhất 2 dòng)…',
+      'algo.ivApproachReq': 'Viết ít nhất 2 dòng để mở bước code.',
+      'algo.ivDryrun': 'Chạy test (khô biên)',
+      'algo.ivRun': 'Chạy test',
+      'algo.ivRerun': 'Chạy lại',
+      'algo.ivNext': 'Tiếp',
+      'algo.ivBack': 'Quay lại',
+      'algo.ivMic': 'Đọc chính tả',
+      'algo.ivMicStop': 'Dừng ghi âm',
+      'algo.ivSpeech': 'Chỉ số nói',
+      'algo.ivSelfRate': 'Tự chấm điểm (1–5)',
+      'algo.ivRateHint': 'Chấm trung thực để lưu tiến độ ôn lại (SRS).',
+      'algo.ivFinish': 'Lưu & hoàn tất',
+      'algo.ivRestart': 'Làm lại bài này',
+      'algo.ivCodeNote': 'Kết quả test dùng quota chạy code (không tốn lượt AI). AI review tuỳ chọn tốn 1 lượt.',
+      'algo.ivHint': 'Xem gợi ý',
+      'algo.ivSolution': 'Xem lời giải',
+      'algo.ivTimeUp': 'Đã vượt mục tiêu {n} phút — gợi ý và lời giải được mở khóa',
+      'algo.ivCheck0': 'Đã hỏi làm rõ yêu cầu và ghi ca biên',
+      'algo.ivCheck1': 'Đã trình bày ý tưởng + độ phức tạp trước khi code',
+      'algo.ivCheck2': 'Code chạy đúng các test case',
+      'algo.ivCheck3': 'Xét tình huống biên (rỗng, âm, trùng, lớn)',
+      'algo.ivCheck4': 'Giao tiếp rõ ràng, dễ theo dõi',
     },
     en: {
       'algo.title': 'Algorithm Practice',
@@ -156,6 +191,41 @@
       'algo.solvedOf': '{n}/{total} solved',
       'algo.patOther': 'Other',
       'algo.patDesign': 'Design & Practical',
+      'algo.ivTitle': 'Interview mode',
+      'algo.ivStart': 'Start interview',
+      'algo.ivExit': 'Exit interview mode',
+      'algo.ivStep1': 'Step 1: Clarify',
+      'algo.ivStep2': 'Step 2: Approach',
+      'algo.ivStep3': 'Step 3: Code',
+      'algo.ivStep4': 'Step 4: Run tests',
+      'algo.ivStep5': 'Result & self-rate',
+      'algo.ivClarify': 'Clarifying questions & test cases',
+      'algo.ivClarifyPh': 'Write questions to ask the interviewer (empty input? negatives? duplicates? sorted output?) and 2–3 sample test cases (input → expected output).',
+      'algo.ivClarifyTip': 'Test cases are the input/output you expect; use them to verify your code after writing it.',
+      'algo.ivApproach': 'Approach & complexity',
+      'algo.ivApproachPh': 'Idea, steps and Time/Space complexity (at least 2 lines)…',
+      'algo.ivApproachReq': 'Write at least 2 lines to unlock coding.',
+      'algo.ivDryrun': 'Run tests (dry-run)',
+      'algo.ivRun': 'Run tests',
+      'algo.ivRerun': 'Run again',
+      'algo.ivNext': 'Next',
+      'algo.ivBack': 'Back',
+      'algo.ivMic': 'Dictate',
+      'algo.ivMicStop': 'Stop recording',
+      'algo.ivSpeech': 'Speaking stats',
+      'algo.ivSelfRate': 'Self-rate (1–5)',
+      'algo.ivRateHint': 'Rate honestly to save your review schedule (SRS).',
+      'algo.ivFinish': 'Save & finish',
+      'algo.ivRestart': 'Restart this problem',
+      'algo.ivCodeNote': 'Tests use the code-run quota (no AI credit). AI review is optional and costs 1 credit.',
+      'algo.ivHint': 'See hints',
+      'algo.ivSolution': 'See solution',
+      'algo.ivTimeUp': 'Goal time {n} min reached — hints and solution unlocked',
+      'algo.ivCheck0': 'Clarified requirements & wrote test cases',
+      'algo.ivCheck1': 'Stated approach & complexity before coding',
+      'algo.ivCheck2': 'Code passes test cases',
+      'algo.ivCheck3': 'Considered edge cases (empty, negative, duplicates, large)',
+      'algo.ivCheck4': 'Clear communication, easy to follow',
     },
   });
 
@@ -176,6 +246,44 @@
   const GOALS = [15, 25, 45];
   const DEFAULT_CODE = 'class Solution {\n    \n}';
   const runCache = {};
+
+  // ------------------------------------------------------------------ chế độ phỏng vấn (IR-05): Clarify → Approach → Code → Dry-run → Tự chấm
+  // Tồn tại trong một lần mở trang; rời route hoặc thoát thì reset (giống phiên mock).
+  let iv = null; // { id, step, clarify, approach, code, rate, done, timeUp, timer:{elapsed,running,tick,goal}, run:{run,parsed} }
+  const IV_STEPS = ['clarify', 'approach', 'code', 'dryrun', 'done'];
+  let ivMic = null; // { btn, ta, box, base, field, handle, label }
+  const IV_GOAL = GOALS[1];
+
+  function ivEnter(id) {
+    iv = {
+      id,
+      step: 'clarify',
+      clarify: '',
+      approach: '',
+      code: loadDraft(id) || '',
+      rate: null,
+      done: false,
+      timeUp: false,
+      timer: { elapsed: 0, running: true, tick: null, goal: IV_GOAL },
+      run: { run: null, parsed: null }
+    };
+    iv.timer.tick = setInterval(ivTimerTick, 1000);
+    ivTimerTick();
+  }
+  function ivExit() {
+    ivTimerStop();
+    ivMicStop();
+    iv = null;
+  }
+  function ivTimerTick() {
+    if (!iv || !iv.timer) return;
+    if (iv.timer.running) iv.timer.elapsed += 1000;
+    if (iv.timer.elapsed >= iv.timer.goal * 60000) iv.timeUp = true;
+  }
+  function ivTimerStop() {
+    if (iv && iv.timer && iv.timer.tick) { clearInterval(iv.timer.tick); iv.timer.tick = null; iv.timer.running = false; }
+  }
+  function ivCurrentStep() { return IV_STEPS.indexOf(iv.step) + 1; }
 
   // ------------------------------------------------------------------ canonical patterns
   // js/data/algo.js has ~60 free-text `pattern` strings (case/wording variants, combos like "Heap / Hash Map").
@@ -252,7 +360,7 @@
 
   // Bộ lọc giữ nguyên giữa các lần render (mở bài chi tiết rồi quay lại danh sách).
   // pattern = canonical id (PATTERNS) or 'all'; advOpen = the "Tuỳ chọn nâng cao" <details> (null = by viewport).
-  const state = { q: '', diff: 'all', pattern: 'all', status: 'all', advOpen: null };
+  const state = { q: '', diff: 'all', pattern: 'all', status: 'all', advOpen: null, page: 0 };
   let listClickHandler = null;
 
   function draftKey(id) { return 'sjp.algo.' + id; }
@@ -349,12 +457,14 @@
       else if (chip.dataset.pattern) state.pattern = chip.dataset.pattern;
       else if (chip.dataset.status) state.status = chip.dataset.status;
       else return;
+      state.page = 0;
       rerender(root);
       return;
     }
+    if (e.target.closest('[data-more]')) { state.page += 1; rerender(root); return; }
     if (e.target.closest('#algoRandom')) { randomProblem(); return; }
     if (e.target.closest('#algoClear')) {
-      Object.assign(state, { q: '', diff: 'all', pattern: 'all', status: 'all' });
+      Object.assign(state, { q: '', diff: 'all', pattern: 'all', status: 'all', page: 0 });
       renderList(root);
       const s = root.querySelector('#algoSearch');
       if (s) s.focus({ preventScroll: true });
@@ -393,7 +503,11 @@
     const resultBits = [state.pattern !== 'all' ? patternLabel(state.pattern) : '', state.diff !== 'all' ? diffLabel : '',
       state.status !== 'all' ? statusLabel : ''].filter(Boolean);
 
-    const rows = list.map(a => {
+    const PAGE = 30;
+    const shown = list.slice(0, (state.page + 1) * PAGE);
+    const more = list.length - shown.length;
+
+    const rows = shown.map(a => {
       const s = App.store.getStatus(a.id);
       const dotCls = s === 'known' ? 'ok' : s === 'review' ? 'warn' : s === 'unknown' ? 'bad' : '';
       return '<a class="algo-row" href="#/algo/' + App.esc(a.id) + '" tabindex="0">' +
@@ -431,7 +545,8 @@
           ' <kbd aria-hidden="true">R</kbd></button>' +
       '</div>' +
       (list.length
-        ? '<div class="card algo-list" role="list">' + rows + '</div>'
+        ? '<div class="card algo-list" role="list">' + rows + '</div>' +
+          (more > 0 ? '<div class="algo-more"><button type="button" class="btn" data-more>Xem thêm (còn ' + more + ')</button></div>' : '')
         : '<div class="empty"><h2>' + App.t('algo.emptyFilterTitle') + '</h2><p>' + App.t('algo.emptyFilterHint') + '</p></div>') +
       '<p class="small muted algo-list-keys">' + App.t('algo.listKeys') + '</p>';
 
@@ -439,6 +554,7 @@
     const search = root.querySelector('#algoSearch');
     search.addEventListener('input', e => {
       state.q = e.target.value;
+      state.page = 0;
       const pos = e.target.selectionStart;
       rerender(root);
       const again = root.querySelector('#algoSearch');
@@ -493,6 +609,8 @@
       return () => {};
     }
 
+    if (iv && iv.id === id) return renderInterview(root, algo);
+
     const list = filtered();
     const idx = list.findIndex(a => a.id === algo.id);
     const nav = idx >= 0 ? list : App.algos();
@@ -522,6 +640,7 @@
             '<span class="badge">' + App.esc(algo.id) + '</span>' +
             (algo.tags || []).map(t => '<span class="badge">' + App.esc(t) + '</span>').join('') +
             statusBadge(algo) + dueBadge(algo) +
+            (!iv || iv.id !== id ? '<button type="button" class="btn sm" id="algoInterview" aria-label="' + App.esc(App.t('algo.ivStart')) + '">🎤 ' + App.t('algo.ivStart') + '</button>' : '') +
           '</div>' +
         '</div>' +
         '<div class="row algo-nav">' +
@@ -731,6 +850,7 @@
       updateTimer();
     });
     root.querySelector('#algoSolution').addEventListener('click', showSolution);
+    root.querySelector('#algoInterview')?.addEventListener('click', () => { ivEnter(algo.id); renderDetail(root, algo.id); });
     root.querySelector('#algoCopy').addEventListener('click', () => {
       const text = editor.value;
       const done = () => {
@@ -786,6 +906,371 @@
     return () => {
       offKey();
       if (timer.tick) clearInterval(timer.tick);
+    };
+  }
+
+  // ------------------------------------------------------------------ chế độ phỏng vấn (IR-05): Clarify → Approach → Code → Dry-run → Tự chấm
+  function renderInterview(root, algo) {
+    const speechSupported = !!App.speech.supported;
+    const canRun = App.code.hasTests(algo);
+    const cur = IV_STEPS.indexOf(iv.step);
+
+    if (iv.timer && !iv.timer.running && !iv.done) { iv.timer.running = true; iv.timer.tick = setInterval(ivTimerTick, 1000); }
+    if (iv.done) ivTimerStop();
+    ivTimerTick();
+
+    function ivNextDisabled() {
+      switch (iv.step) {
+        case 'clarify': return !/\S/.test(iv.clarify || '');
+        case 'approach': return (iv.approach || '').split('\n').filter(l => l.trim()).length < 2;
+        case 'code': return !/\S/.test(iv.code || '');
+        case 'dryrun': return false;
+        case 'done': return iv.rate == null;
+      }
+      return true;
+    }
+    function setNextDisabled() {
+      const n = root.querySelector('#algoIvNext');
+      if (n) n.disabled = ivNextDisabled();
+    }
+
+    // ---------- mic ----------
+    function ivMicToggle(btn, taId, boxId, field) {
+      if (ivMic) {
+        if (ivMic.btn === btn) { ivMicStop(); return; }
+        ivMicStop();
+      }
+      if (!speechSupported) return;
+      const ta = root.querySelector('#' + taId);
+      const box = root.querySelector('#' + boxId);
+      if (!ta) return;
+      const base = ta.value || '';
+      const label = btn.textContent;
+      try {
+        ivMic.handle = App.speech.start({
+          lang: 'vi',
+          onText: (final, interim) => {
+            ta.value = (base ? base + ' ' : '') + [final, interim].filter(Boolean).join(' ').trim();
+            iv[field] = ta.value;
+          },
+          onError: msg => { if (box) box.innerHTML = '<div class="ai-error">⚠️ ' + App.esc(msg) + '</div>'; }
+        });
+      } catch (e) {
+        if (box) box.innerHTML = App.ui.error(e);
+        return;
+      }
+      ivMic = { btn, ta, box, base, field, label };
+      btn.textContent = '⏹ ' + App.t('algo.ivMicStop');
+      btn.classList.add('recording');
+    }
+    function ivMicStop() {
+      const r = ivMic;
+      if (!r) return;
+      ivMic = null;
+      let metrics = null;
+      try { metrics = r.handle.stop(); } catch (e) { metrics = null; }
+      r.btn.textContent = r.label;
+      r.btn.classList.remove('recording');
+      if (!metrics) return;
+      r.ta.value = (r.base ? r.base + ' ' : '') + (metrics.text || '');
+      iv[r.field] = r.ta.value;
+      if (r.box) r.box.innerHTML = App.ui.speechStats(metrics);
+    }
+
+    // ---------- run / review ----------
+    async function ivRun() {
+      const btn = root.querySelector('#algoIvRun') || root.querySelector('#algoIvRunDry') || root.querySelector('#algoIvRerun');
+      const panel = root.querySelector('#algoIvRunPanel');
+      if (!algo.tests) { panel.innerHTML = '<div class="ai-error">' + App.t('algo.editorNoTest') + '</div>'; return; }
+      btn.disabled = true;
+      btn.innerHTML = '<span class="ai-loading">' + App.t('algo.runTesting') + '</span>';
+      try {
+        const source = App.code.assemble(iv.code, algo.tests);
+        const run = await App.ai.run(source);
+        if (run.configured === false) {
+          iv.run = { run: null, parsed: null };
+          App.code.offline(panel, {
+            userCode: () => iv.code,
+            tests: algo.tests,
+            error: { message: App.t('algo.runNotConfigured') },
+            onResult(run, parsed) { iv.run = { run, parsed }; }
+          });
+        } else {
+          const parsed = App.code.parse(run.stdout || '');
+          iv.run = { run, parsed };
+          panel.innerHTML = App.ui.runResult(run, parsed);
+        }
+      } catch (e) {
+        iv.run = { run: null, parsed: null };
+        App.code.offline(panel, {
+          userCode: () => iv.code,
+          tests: algo.tests,
+          error: e,
+          onResult(run, parsed) { iv.run = { run, parsed }; }
+        });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = App.t('algo.ivRun');
+      }
+    }
+    async function ivReview() {
+      const btn = root.querySelector('#algoIvReview');
+      const panel = root.querySelector('#algoIvReviewPanel');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="ai-loading">' + App.t('algo.reviewTesting') + '</span>';
+      panel.innerHTML = '<span class="ai-loading">' + App.t('algo.reviewTesting') + '</span>';
+      try {
+        const run = iv.run.parsed
+          ? { passed: iv.run.parsed.passed, total: iv.run.parsed.total, output: (iv.run.run.stdout || '').slice(0, 2000) }
+          : undefined;
+        const res = await App.ai.review({ title: algo.title, prompt: algo.prompt, reference: algo.solution, code: iv.code, complexity: algo.complexity, run });
+        panel.innerHTML = App.ui.codeFeedback(res);
+      } catch (e) { panel.innerHTML = App.ui.error(e); }
+      finally {
+        btn.disabled = false;
+        btn.textContent = App.t('algo.reviewBtn');
+      }
+    }
+
+    // ---------- nav ----------
+    function ivNext() {
+      if (iv.done || ivNextDisabled()) return;
+      const i = IV_STEPS.indexOf(iv.step);
+      if (i >= IV_STEPS.length - 1) { ivSave(); return; }
+      iv.step = IV_STEPS[i + 1];
+      renderInterview(root, algo);
+    }
+    function ivBack() {
+      const i = IV_STEPS.indexOf(iv.step);
+      if (i > 0) { iv.step = IV_STEPS[i - 1]; renderInterview(root, algo); }
+    }
+    function ivSave() {
+      if (iv.rate == null) return;
+      const r = iv.rate;
+      App.store.setStatus(algo.id, r >= 4 ? 'known' : r === 3 ? 'review' : 'unknown');
+      App.store.log('algo');
+      iv.done = true;
+      ivTimerStop();
+      renderInterview(root, algo);
+    }
+
+    // ---------- panels ----------
+    function ivPanelClarify() {
+      return '<label class="field algo-iv-field"><span>' + App.t('algo.ivClarify') + '</span>' +
+        '<textarea class="textarea" id="algoIvClarify" rows="5" placeholder="' + App.esc(App.t('algo.ivClarifyPh')) + '">' + App.esc(iv.clarify) + '</textarea>' +
+        '<p class="small muted">' + App.t('algo.ivClarifyTip') + '</p>' +
+        '<div class="row algo-iv-mic-row">' +
+        '<button type="button" class="btn mic-btn" id="algoIvClarifyMic"' + (speechSupported ? '' : ' hidden') + '>🎤 ' + App.t('algo.ivMic') + '</button>' +
+        '<div id="algoIvClarifySpeech" class="algo-iv-speech"></div>' +
+        '</div>' +
+        '</label>';
+    }
+    function ivPanelApproach() {
+      const lines = (iv.approach || '').split('\n').filter(l => l.trim()).length;
+      return '<label class="field algo-iv-field"><span>' + App.t('algo.ivApproach') + '</span>' +
+        '<textarea class="textarea" id="algoIvApproach" rows="6" placeholder="' + App.esc(App.t('algo.ivApproachPh')) + '">' + App.esc(iv.approach) + '</textarea>' +
+        '<p class="mock-editor-lock muted small" id="algoIvApproachLock">' + (lines >= 2 ? '' : App.t('algo.ivApproachReq')) + '</p>' +
+        '<div class="row algo-iv-mic-row">' +
+        '<button type="button" class="btn mic-btn" id="algoIvApproachMic"' + (speechSupported ? '' : ' hidden') + '>🎤 ' + App.t('algo.ivMic') + '</button>' +
+        '<div id="algoIvApproachSpeech" class="algo-iv-speech"></div>' +
+        '</div>' +
+        '</label>';
+    }
+    function ivPanelCode() {
+      const tip = App.t('algo.editorTip') + ' ' + (canRun ? App.t('algo.editorRunTip') : App.t('algo.editorNoTest'));
+      return '<label class="field algo-iv-field"><span>' + App.t('algo.editor') + '</span>' +
+        '<textarea id="algoIvCode" class="textarea algo-editor" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off"' +
+        ' aria-label="' + App.esc(App.t('algo.editorAria')) + '" placeholder="' + App.esc(App.t('algo.editorPlaceholder')) + '">' + App.esc(iv.code) + '</textarea>' +
+        '<p class="small muted algo-tip">' + App.esc(tip) + '</p>' +
+        '<div class="row algo-iv-code-tools">' +
+        '<button type="button" class="btn primary" id="algoIvRun" aria-label="' + App.esc(App.t('algo.ivRun')) + '">' + App.t('algo.ivRun') + '</button>' +
+        (canRun ? '<button type="button" class="btn" id="algoIvReview" aria-label="' + App.esc(App.t('algo.reviewBtn')) + '">' + App.t('algo.reviewBtn') + '</button>' : '') +
+        '</div>' +
+        '<div id="algoIvRunPanel" class="algo-ai-panel" aria-live="polite"></div>' +
+        '<div id="algoIvReviewPanel" class="algo-ai-panel" aria-live="polite"></div>' +
+        '</label>';
+    }
+    function ivPanelDryrun() {
+      const parsed = iv.run.parsed;
+      let html = '<div class="algo-iv-dryrun"><h3>' + App.t('algo.ivDryrun') + '</h3>';
+      if (parsed && parsed.total) {
+        html += App.ui.runResult(iv.run.run, parsed);
+        html += '<button type="button" class="btn sm" id="algoIvRerun">' + App.t('algo.ivRerun') + '</button>';
+      } else {
+        html += '<button type="button" class="btn primary" id="algoIvRunDry">' + App.t('algo.ivRun') + '</button>';
+      }
+      html += '<p class="small muted">' + App.t('algo.ivCodeNote') + '</p></div>';
+      return html;
+    }
+    function ivPanelDone() {
+      const parsed = iv.run.parsed;
+      let testLine = parsed ? (parsed.total ? parsed.passed + '/' + parsed.total + (parsed.allPassed ? ' — mọi case đạt' : '') : 'chưa có case') : '—';
+      let rateHtml = '';
+      for (let i = 1; i <= 5; i++) {
+        rateHtml += '<button type="button" class="chip' + (iv.rate === i ? ' active' : '') + '" data-rate="' + i + '" aria-pressed="' + (iv.rate === i) + '">' + i + '</button>';
+      }
+      let html = '<div class="algo-iv-done">' +
+        '<h3>' + App.t('algo.ivStep5') + '</h3>' +
+        (iv.timeUp ? '<p class="muted small algo-iv-timeup">' + App.t('algo.ivTimeUp', { n: IV_GOAL }) + '</p>' : '') +
+        '<p class="algo-iv-result-line"><b>Test:</b> ' + App.esc(testLine) + '</p>' +
+        '<div class="algo-iv-checklist"><h4>Checklist giao tiếp</h4><ul>' +
+        ['algo.ivCheck0', 'algo.ivCheck1', 'algo.ivCheck2', 'algo.ivCheck3', 'algo.ivCheck4'].map(k => '<li><input type="checkbox" disabled> <span>' + App.t(k) + '</span></li>').join('') +
+        '</ul></div>' +
+        '<div class="algo-iv-rate"><span>' + App.t('algo.ivSelfRate') + '</span>' + rateHtml + '</div>' +
+        '<p class="muted small">' + App.t('algo.ivRateHint') + '</p>' +
+        '<button type="button" class="btn primary ok" id="algoIvFinish"' + (iv.rate ? '' : ' disabled') + '>' + App.t('algo.ivFinish') + '</button>' +
+        '<button type="button" class="btn" id="algoIvRestart">' + App.t('algo.ivRestart') + '</button>';
+      if (iv.done) {
+        html += '<p class="muted small">' + App.t('algo.savedLabel') + '</p>' +
+          '<div class="algo-iv-reveal">' +
+          '<button type="button" class="btn" id="algoIvHint">' + App.t('algo.ivHint') + '</button>' +
+          '<button type="button" class="btn" id="algoIvSolution">' + App.t('algo.ivSolution') + '</button>' +
+          '</div>' +
+          '<div id="algoIvHintBox"></div><div id="algoIvSolutionBox"></div>';
+      }
+      return html + '</div>';
+    }
+    function ivBodyHtml() {
+      switch (iv.step) {
+        case 'clarify': return ivPanelClarify();
+        case 'approach': return ivPanelApproach();
+        case 'code': return ivPanelCode();
+        case 'dryrun': return ivPanelDryrun();
+        case 'done': return ivPanelDone();
+      }
+      return '';
+    }
+
+    const stepper = IV_STEPS.map((s, i) => {
+      const done = i < cur;
+      const curr = i === cur;
+      return '<div class="algo-iv-step' + (done ? ' done' : '') + (curr ? ' current' : '') + '" data-step="' + s + '"' +
+        (curr ? '' : ' tabindex="0" role="button"') + '>' +
+        '<span class="algo-iv-step-num">' + (i + 1) + '</span>' +
+        '<span class="algo-iv-step-title">' + App.t('algo.ivStep' + (i + 1)) + '</span>' +
+        '</div>';
+    }).join('');
+
+    root.innerHTML =
+      '<div class="page-head algo-head">' +
+        '<div>' +
+          '<div class="row algo-title-row"><a class="link-btn" href="#/algo">' + App.t('algo.listBack') + '</a>' +
+            '<h1 class="algo-title">' + App.esc(algo.title) + '</h1>' +
+            '<button type="button" class="link-btn" id="algoIvExit" aria-label="' + App.esc(App.t('algo.ivExit')) + '">' + App.t('algo.ivExit') + '</button>' +
+          '</div>' +
+          '<div class="row algo-meta">' + diffBadge(algo) +
+            '<span class="badge accent">' + App.esc(algo.pattern) + '</span>' +
+            '<span class="badge">' + App.esc(algo.id) + '</span>' +
+            '<span class="badge mock-step-badge" id="algoIvStepLabel">' + App.t('algo.ivStep' + cur) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="row algo-iv-head"><span class="algo-iv-timer" id="algoIvTimer" role="timer" aria-live="off">00:00</span>' +
+          '<span class="small muted" id="algoIvGoal">' + App.t('algo.timerGoal', { n: IV_GOAL }) + '</span>' +
+          '<span class="spacer"></span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="algo-layout algo-iv">' +
+        '<section class="card algo-prompt"><div class="md">' + App.md(algo.prompt) + '</div></section>' +
+        '<section class="card algo-iv-panel">' +
+          '<div class="algo-iv-stepper">' + stepper + '</div>' +
+          '<div class="algo-iv-body" id="algoIvBody">' + ivBodyHtml() + '</div>' +
+          '<div class="algo-iv-foot">' +
+            (cur > 0 ? '<button type="button" class="btn" id="algoIvBack">' + App.t('algo.ivBack') + '</button>' : '') +
+            '<span class="spacer"></span>' +
+            '<button type="button" class="btn primary" id="algoIvNext"' + (ivNextDisabled() ? ' disabled' : '') + '>' +
+            (cur === IV_STEPS.length - 1 ? App.t('algo.ivFinish') : App.t('algo.ivNext')) + '</button>' +
+          '</div>' +
+        '</section>' +
+      '</div>';
+
+    // ---------- events ----------
+    const taC = root.querySelector('#algoIvClarify');
+    const taA = root.querySelector('#algoIvApproach');
+    const editor = root.querySelector('#algoIvCode');
+    if (taC) taC.addEventListener('input', e => { iv.clarify = e.target.value; setNextDisabled(); });
+    if (taA) taA.addEventListener('input', e => { iv.approach = e.target.value; setNextDisabled(); });
+    if (editor) {
+      editor.addEventListener('input', e => {
+        iv.code = e.target.value;
+        saveDraft(algo.id, iv.code);
+        iv.run = { run: null, parsed: null };
+        const rp = root.querySelector('#algoIvRunPanel');
+        const rv = root.querySelector('#algoIvReviewPanel');
+        if (rp) rp.innerHTML = '';
+        if (rv) rv.innerHTML = '';
+        setNextDisabled();
+      });
+      editor.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); ivRun(); return; }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const s = editor.selectionStart, en = editor.selectionEnd;
+          editor.value = editor.value.slice(0, s) + '    ' + editor.value.slice(en);
+          editor.selectionStart = editor.selectionEnd = s + 4;
+          iv.code = editor.value;
+        } else if (e.key === 'Enter') {
+          const s = editor.selectionStart;
+          const lineStart = editor.value.lastIndexOf('\n', s - 1) + 1;
+          const line = editor.value.slice(lineStart, s);
+          const indent = (line.match(/^[ \t]*/) || [''])[0];
+          e.preventDefault();
+          const ins = '\n' + indent;
+          editor.value = editor.value.slice(0, s) + ins + editor.value.slice(editor.selectionEnd);
+          editor.selectionStart = editor.selectionEnd = s + ins.length;
+          iv.code = editor.value;
+        }
+      });
+    }
+    const micC = root.querySelector('#algoIvClarifyMic');
+    const micA = root.querySelector('#algoIvApproachMic');
+    if (micC) micC.addEventListener('click', () => ivMicToggle(micC, 'algoIvClarify', 'algoIvClarifySpeech', 'clarify'));
+    if (micA) micA.addEventListener('click', () => ivMicToggle(micA, 'algoIvApproach', 'algoIvApproachSpeech', 'approach'));
+    root.querySelector('#algoIvBack')?.addEventListener('click', ivBack);
+    root.querySelector('#algoIvNext')?.addEventListener('click', ivNext);
+    root.querySelector('#algoIvExit')?.addEventListener('click', () => { ivExit(); renderDetail(root, algo.id); });
+    root.querySelector('#algoIvRun')?.addEventListener('click', ivRun);
+    root.querySelector('#algoIvRunDry')?.addEventListener('click', ivRun);
+    root.querySelector('#algoIvRerun')?.addEventListener('click', ivRun);
+    root.querySelector('#algoIvReview')?.addEventListener('click', ivReview);
+    root.querySelector('#algoIvFinish')?.addEventListener('click', ivSave);
+    root.querySelector('#algoIvRestart')?.addEventListener('click', () => { ivEnter(algo.id); renderInterview(root, algo); });
+    root.querySelector('.algo-iv-stepper')?.addEventListener('click', e => {
+      const step = e.target.closest('[data-step]');
+      if (!step) return;
+      const i = IV_STEPS.indexOf(step.dataset.step);
+      if (i >= 0 && i <= cur) { iv.step = IV_STEPS[i]; renderInterview(root, algo); }
+    });
+    root.querySelector('#algoIvHint')?.addEventListener('click', () => {
+      const box = root.querySelector('#algoIvHintBox');
+      if (box.innerHTML) { box.innerHTML = ''; return; }
+      box.innerHTML = '<h4>' + App.t('algo.hintTitle') + '</h4>' + (algo.hints || []).map((h, i) =>
+        '<div class="algo-hint"><b>' + App.t('algo.hintTitle') + ' ' + (i + 1) + '</b><div class="md">' + App.md(h) + '</div></div>').join('');
+    });
+    root.querySelector('#algoIvSolution')?.addEventListener('click', () => {
+      const box = root.querySelector('#algoIvSolutionBox');
+      if (box.innerHTML) { box.innerHTML = ''; return; }
+      const follow = (algo.follow || []).map(f => '<li>' + App.md(f) + '</li>').join('');
+      box.innerHTML = '<div class="algo-solution"><h3>' + App.t('algo.solutionTitle') + '</h3>' +
+        '<div class="md">' + App.md(algo.solution) + '</div>' +
+        '<p class="small"><b>' + App.t('algo.complexityLabel') + '</b> ' + App.esc(algo.complexity || '') + '</p>' +
+        (follow ? '<h4>' + App.t('algo.followUpTitle') + '</h4><ul class="algo-follow">' + follow + '</ul>' : '') +
+        '</div>';
+    });
+    root.querySelector('.algo-iv-rate')?.addEventListener('click', e => {
+      const b = e.target.closest('[data-rate]');
+      if (!b) return;
+      iv.rate = +b.dataset.rate;
+      root.querySelectorAll('.algo-iv-rate .chip').forEach(c => {
+        c.classList.toggle('active', c === b);
+        c.setAttribute('aria-pressed', c === b);
+      });
+      const finish = root.querySelector('#algoIvFinish');
+      if (finish) finish.disabled = false;
+    });
+
+    return () => {
+      ivTimerStop();
+      ivMicStop();
     };
   }
 

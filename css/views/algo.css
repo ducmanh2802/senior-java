@@ -36,7 +36,7 @@
   .view-algo .algo-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 }
 
-.view-algo .algo-prompt, .view-algo .algo-work { min-width: 0; }
+.view-algo .algo-prompt, .view-algo .algo-work, .view-algo .algo-iv-panel { min-width: 0; }
 .view-algo .algo-prompt h3 { margin: 0 0 8px; font-size: 1rem; }
 .view-algo .algo-hints { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 .view-algo .algo-hint-count { font-size: .8rem; color: var(--muted); font-weight: 500; }
@@ -138,7 +138,15 @@
   .view-algo #algoAiReview { width: 100%; padding: 12px; font-size: .95rem; }
 }
 
-/* Focus visible for all interactive elements */
+/* mobile: pattern chip row horizontal scroll like labs */
+@media (max-width: 640px) {
+  .view-algo .algo-patterns .chips {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0;
+  }
+  .view-algo .algo-patterns .chips::-webkit-scrollbar { display: none; }
+  .view-algo .algo-patterns .chip { flex: none; white-space: nowrap; }
+  .view-algo .algo-more { margin-top: 12px; text-align: center; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .view-algo button:focus-visible,
   .view-algo a:focus-visible,
@@ -167,3 +175,170 @@
   .view-algo .algo-editor { height: auto; min-height: 0; }
   .view-algo .algo-layout { display: block; }
 }
+
+/* ---------- chế độ phỏng vấn (IR-05) ---------- */
+.view-algo .algo-iv { display: grid; gap: 16px; grid-template-columns: 1fr; }
+@media (min-width: 960px) {
+  .view-algo .algo-iv { grid-template-columns: minmax(0, 380px) minmax(0, 1fr); }
+}
+
+.view-algo .algo-iv-head { gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.view-algo .algo-iv-timer {
+  font-family: var(--mono); font-size: 1.5rem; font-weight: 600;
+  font-variant-numeric: tabular-nums; color: var(--text); min-width: 80px; text-align: center;
+}
+.view-algo .algo-iv-timer.algo-over { color: var(--bad); }
+
+.view-algo .algo-iv-stepper { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 12px; scrollbar-width: none; min-width: 0; }
+.view-algo .algo-iv-stepper::-webkit-scrollbar { display: none; }
+.view-algo .algo-iv-step {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: var(--radius-sm); font-size: .82rem; font-weight: 600;
+  color: var(--muted); border: 1px solid var(--border); background: var(--surface-2);
+}
+.view-algo .algo-iv-step.done { color: var(--muted); border-color: var(--border); }
+.view-algo .algo-iv-step.current { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.view-algo .algo-iv-step-num { font-size: .75rem; }
+
+.view-algo .algo-iv-field { margin-bottom: 12px; }
+.view-algo .algo-iv-field textarea { width: 100%; min-height: 120px; }
+.view-algo .algo-iv-mic-row { gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.view-algo .algo-iv-speech { font-size: .82rem; color: var(--muted); }
+
+.view-algo .algo-iv-code-tools { gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.view-algo .algo-iv-dryrun { margin-top: 8px; }
+
+.view-algo .algo-iv-checklist { margin-top: 10px; }
+.view-algo .algo-iv-checklist h4 { margin: 0 0 6px; font-size: .9rem; color: var(--text); }
+.view-algo .algo-iv-checklist ul { list-style: none; padding: 0; margin: 0; }
+.view-algo .algo-iv-checklist li { display: flex; align-items: center; gap: 8px; margin: 5px 0; font-size: .9rem; }
+.view-algo .algo-iv-checklist input { flex: none; }
+
+.view-algo .algo-iv-rate { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.view-algo .algo-iv-rate span { font-size: .9rem; color: var(--text); }
+
+.view-algo .algo-iv-foot { margin-top: 12px; }
+.view-algo .algo-iv-reveal { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+.view-algo .algo-iv-result-line { margin: 6px 0; font-size: .95rem; }
+.view-algo .algo-iv-timeup { color: var(--bad); font-weight: 600; margin-top: 6px; }
+
+@media (max-width: 640px) {
+  .view-algo .algo-iv-code-tools .btn { flex: 1 1 48%; min-height: 44px; }
+  .view-algo .algo-iv-step { font-size: .75rem; padding: 5px 8px; }
+  .view-algo .algo-iv-foot .btn { min-height: 44px; }
+}
+
+/* Smoke-test 360px: wide content stays inside its own box and scrolls, never the page */
+.view-algo pre,
+.view-algo table,
+.view-algo .table-wrap,
+.view-algo .diagram-scroll,
+.view-algo .run-result-output,
+.view-algo .code-feedback pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* flow/sequence SVG carry an inline min-width (from js/core/diagram.js) that can exceed the viewport;
+   letting it shrink keeps the diagram readable and inside the card instead of widening the page */
+.view-algo .fl,
+.view-algo .sq {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0 !important;
+  height: auto;
+}
+
+/* flex/grid items default to min-width:auto, so a wide child can push the whole page out.
+   Every layout container in this view must be allowed to shrink. */
+.view-algo,
+.view-algo .card,
+.view-algo .md,
+.view-algo .row,
+.view-algo .chips,
+.view-algo .algo-layout,
+.view-algo .algo-prompt,
+.view-algo .algo-work,
+.view-algo .algo-iv,
+.view-algo .algo-iv-panel,
+.view-algo .algo-iv-body,
+.view-algo .algo-iv-foot,
+.view-algo .algo-iv-done,
+.view-algo .algo-iv-checklist,
+.view-algo .algo-iv-head,
+.view-algo .algo-iv-stepper,
+.view-algo .algo-iv-rate,
+.view-algo .algo-iv-reveal,
+.view-algo .algo-iv-code-tools,
+.view-algo .algo-chiprow,
+.view-algo .algo-row,
+.view-algo .algo-row-main,
+.view-algo .algo-row-tags,
+.view-algo .algo-filters,
+.view-algo .algo-search-wrap,
+.view-algo .algo-adv,
+.view-algo .algo-adv-body,
+.view-algo .algo-resultbar,
+.view-algo .algo-solution,
+.view-algo .algo-shortcuts,
+.view-algo .run-result,
+.view-algo .code-feedback,
+.view-algo .code-feedback-section {
+  min-width: 0;
+}
+
+/* long unbroken strings (ids, logs, a single huge token) wrap instead of widening the page */
+.view-algo .md,
+.view-algo .algo-row,
+.view-algo .algo-row-main,
+.view-algo .algo-row-sub,
+.view-algo .algo-row-tags,
+.view-algo .algo-result,
+.view-algo .algo-resultbar,
+.view-algo .algo-search-wrap,
+.view-algo .algo-chiprow,
+.view-algo .algo-adv-body,
+.view-algo .algo-more,
+.view-algo .algo-list-keys,
+.view-algo .algo-iv-done,
+.view-algo .algo-iv-result-line,
+.view-algo .algo-iv-foot,
+.view-algo .algo-iv-checklist,
+.view-algo .algo-iv-rate,
+.view-algo .algo-iv-reveal,
+.view-algo .algo-iv-code-tools,
+.view-algo .algo-shortcuts,
+.view-algo .algo-solution,
+.view-algo .code-feedback-section {
+  overflow-wrap: anywhere;
+}
+
+/* chip/tag rows: never wider than their box, scroll the excess instead of pushing the page */
+.view-algo .algo-patterns .chips,
+.view-algo .algo-iv-step,
+.view-algo .algo-iv-rate .chip,
+.view-algo .algo-iv-reveal .btn,
+.view-algo .algo-iv-code-tools .btn {
+  flex: none;
+}
+.view-algo .algo-patterns .chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  max-width: 100%;
+}
+.view-algo .algo-patterns .chips::-webkit-scrollbar { display: none; }
+.view-algo .algo-patterns .chip { flex: none; white-space: nowrap; }
+
+/* form controls: border-box so width:100% + padding/border never overflow the card */
+.view-algo .input,
+.view-algo .select,
+.view-algo .textarea,
+.view-algo .algo-editor {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+/* last guard: even an unhandled child cannot widen the document (clip does not create a scrollbar) */
+.view-algo { overflow-x: clip; }
