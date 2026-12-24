@@ -12818,5 +12818,211 @@ networkaddress.cache.ttl = -1   # cache DNS mãi mãi, mặc định của JDK`
     'Phòng ngừa: tài liệu cấu hình, alert Connection refused, test failover trên staging.'
   ],
   tags: ['dns', 'failover', 'rds', 'networkaddress.cache.ttl', 'hikari', 'maxlifetime', 'connection-refused']
+},
+{
+  id: 'lab-incident-078',
+  category: 'incident',
+  title: 'Consumer Kafka lag tăng do rebalance liên tục',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **ledger-posting** (Spring Boot 3.2, spring-kafka 3.1) đọc topic **payment-events** (24 partition) và gọi API hạch toán core banking cho từng sự kiện. Triển khai 6 pod × concurrency 4 = 24 consumer. Bình thường mỗi lời gọi core mất khoảng 80 ms. Lúc 09:02 ngày 22/10/2026, core banking rebuild index, latency API tăng lên khoảng 700 ms (dự kiến kéo dài đến cuối ngày). Từ khoảng 09:10, lag tăng liên tục, đến 11:43 đạt hơn 1.6 triệu message. Dashboard cho thấy consumer vẫn "chạy", core banking vẫn nhận khoảng 34 request/giây, CPU pod thấp, không pod nào restart. Một bạn đề xuất tăng lên 12 pod.
+
+**Dữ liệu thu thập:** Hai lần chạy kafka-consumer-groups.sh cách nhau 30 phút, log của một pod, metric và cấu hình consumer.`,
+  artifacts: [
+    {
+      name: 'kafka-consumer-groups.txt',
+      lang: 'text',
+      content: `$ date; kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group ledger-posting
+Thu Oct 22 11:13:05 +07 2026
+Warning: Consumer group 'ledger-posting' is rebalancing.
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID     HOST            CLIENT-ID
+ledger-posting  payment-events  0          7180013         7236271         56258           -               -               -
+ledger-posting  payment-events  1          7230532         7286385         55853           -               -               -
+ledger-posting  payment-events  2          7259034         7314835         55801           -               -               -
+ledger-posting  payment-events  3          7310284         7366025         55741           -               -               -
+ledger-posting  payment-events  4          7376021         7431159         55138           -               -               -
+ledger-posting  payment-events  5          7349896         7405891         55995           -               -               -
+ledger-posting  payment-events  6          7344138         7399418         55280           -               -               -
+ledger-posting  payment-events  7          7373778         7428669         54891           -               -               -
+ledger-posting  payment-events  8          7401560         7457304         55744           -               -               -
+ledger-posting  payment-events  9          7318583         7374579         55996           -               -               -
+ledger-posting  payment-events  10         7269338         7324440         55102           -               -               -
+ledger-posting  payment-events  11         7259740         7314765         55025           -               -               -
+ledger-posting  payment-events  12         7282832         7337829         54997           -               -               -
+ledger-posting  payment-events  13         7313768         7369483         55715           -               -               -
+ledger-posting  payment-events  14         7194069         7249182         55113           -               -               -
+ledger-posting  payment-events  15         7302112         7357609         55497           -               -               -
+ledger-posting  payment-events  16         7398152         7452993         54841           -               -               -
+ledger-posting  payment-events  17         7262589         7318183         55594           -               -               -
+ledger-posting  payment-events  18         7303565         7358567         55002           -               -               -
+ledger-posting  payment-events  19         7248062         7303376         55314           -               -               -
+ledger-posting  payment-events  20         7259817         7315322         55505           -               -               -
+ledger-posting  payment-events  21         7235975         7292142         56167           -               -               -
+ledger-posting  payment-events  22         7387122         7442785         55663           -               -               -
+ledger-posting  payment-events  23         7303898         7359330         55432           -               -               -
+
+$ date; kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group ledger-posting
+Thu Oct 22 11:43:07 +07 2026
+Warning: Consumer group 'ledger-posting' is rebalancing.
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID     HOST            CLIENT-ID
+ledger-posting  payment-events  0          7180013         7249686         69673           -               -               -
+ledger-posting  payment-events  1          7230532         7299898         69366           -               -               -
+ledger-posting  payment-events  2          7259034         7328437         69403           -               -               -
+ledger-posting  payment-events  3          7310284         7379579         69295           -               -               -
+ledger-posting  payment-events  4          7376021         7444608         68587           -               -               -
+ledger-posting  payment-events  5          7349896         7419212         69316           -               -               -
+ledger-posting  payment-events  6          7344138         7413086         68948           -               -               -
+ledger-posting  payment-events  7          7373778         7442174         68396           -               -               -
+ledger-posting  payment-events  8          7401560         7470861         69301           -               -               -
+ledger-posting  payment-events  9          7318583         7388242         69659           -               -               -
+ledger-posting  payment-events  10         7269338         7338074         68736           -               -               -
+ledger-posting  payment-events  11         7259740         7328184         68444           -               -               -
+ledger-posting  payment-events  12         7282832         7351503         68671           -               -               -
+ledger-posting  payment-events  13         7313768         7383134         69366           -               -               -
+ledger-posting  payment-events  14         7194069         7262706         68637           -               -               -
+ledger-posting  payment-events  15         7302112         7370986         68874           -               -               -
+ledger-posting  payment-events  16         7398152         7466439         68287           -               -               -
+ledger-posting  payment-events  17         7262589         7331852         69263           -               -               -
+ledger-posting  payment-events  18         7303565         7372029         68464           -               -               -
+ledger-posting  payment-events  19         7248062         7316845         68783           -               -               -
+ledger-posting  payment-events  20         7259817         7328867         69050           -               -               -
+ledger-posting  payment-events  21         7235975         7305625         69650           -               -               -
+ledger-posting  payment-events  22         7387122         7456338         69216           -               -               -
+ledger-posting  payment-events  23         7303898         7372905         69007           -               -               -`
+    },
+    {
+      name: 'ledger-posting-5c9d7-wq2x8.log',
+      lang: 'text',
+      content: `2026-10-22T11:20:02.118+07:00  INFO 1 --- [ledger-posting] [ntainer#0-2-C-1] v.v.ledger.PostingListener               : batch start partition=payment-events-13 records=500 firstOffset=7313768
+2026-10-22T11:25:02.130+07:00  WARN 1 --- [ledger-posting] [ ledger-posting] o.a.k.c.c.internals.ConsumerCoordinator  : [Consumer clientId=consumer-ledger-posting-3, groupId=ledger-posting] consumer poll timeout has expired. This means the time between subsequent calls to poll() was longer than the configured max.poll.interval.ms, which typically implies that the poll loop is spending too much time processing messages. You can address this either by increasing max.poll.interval.ms or by reducing the maximum size of batches returned in poll() with max.poll.records.
+2026-10-22T11:25:02.131+07:00  INFO 1 --- [ledger-posting] [ ledger-posting] o.a.k.c.c.internals.ConsumerCoordinator  : [Consumer clientId=consumer-ledger-posting-3, groupId=ledger-posting] Member consumer-ledger-posting-3-6f2a9c1e-0d4b-4e8a-b1f7-3c5d9e2a7b10 sending LeaveGroup request to coordinator kafka-2:9092 (id: 2147483645 rack: null) due to consumer poll timeout has expired.
+2026-10-22T11:25:52.412+07:00  INFO 1 --- [ledger-posting] [ntainer#0-2-C-1] v.v.ledger.PostingListener               : batch done partition=payment-events-13 records=500 took 350294 ms (created=0, duplicate=500)
+2026-10-22T11:25:52.420+07:00 ERROR 1 --- [ledger-posting] [ntainer#0-2-C-1] o.s.k.l.KafkaMessageListenerContainer    : Consumer exception
+org.apache.kafka.clients.consumer.CommitFailedException: Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment; it is likely that the consumer was kicked out of the group.
+	at org.apache.kafka.clients.consumer.internals.ConsumerCoordinator.sendOffsetCommitRequest(ConsumerCoordinator.java:1351)
+	...
+2026-10-22T11:25:52.468+07:00  INFO 1 --- [ledger-posting] [ntainer#0-2-C-1] o.a.k.c.c.internals.ConsumerCoordinator  : [Consumer clientId=consumer-ledger-posting-3, groupId=ledger-posting] Giving away all assigned partitions as lost since generation/memberID has been reset,indicating that consumer is in old state or no longer part of the group
+2026-10-22T11:25:52.469+07:00  INFO 1 --- [ledger-posting] [ntainer#0-2-C-1] o.a.k.c.c.internals.ConsumerCoordinator  : [Consumer clientId=consumer-ledger-posting-3, groupId=ledger-posting] Lost previously assigned partitions payment-events-13`
+    },
+    {
+      name: 'consumer-config.yml',
+      lang: 'text',
+      content: `spring:
+  kafka:
+    consumer:
+      max-poll-records: 500
+      max-poll-interval-ms: 300000
+    listener:
+      concurrency: 4
+      ack-mode: batch
+# core banking API latency hiện tại ~700 ms, bình thường ~80 ms
+# processing time per batch = 500 * 700 ms = 350 s > max.poll.interval.ms 300 s`
+    }
+  ],
+  questions: [
+    'Vì sao lag tăng liên tục mặc dù consumer vẫn "chạy" và core banking vẫn nhận khoảng 34 request/giây?',
+    'Chỉ ra dòng log làm bằng chứng cho rebalance liên tục và giải thích vì sao tăng pod không giúp.',
+    'Đề xuất sửa ngắn hạn và dài hạn: max.poll.records, max.poll.interval.ms, cooperative rebalancing, xử lý song song.'
+  ],
+  hints: [
+    'Tính thời gian xử lý một batch: 500 bản ghi × 700 ms = 350 giây, so với max.poll.interval.ms = 300 giây. Điều gì xảy ra khi poll() chậm hơn ngưỡng này?',
+    'Khi consumer bị kick khỏi group, partition của nó được giao lại cho consumer khác, và batch đang xử lý commit offset thất bại (CommitFailedException). Kết quả là consumer phải xử lý lại từ offset cũ.',
+    'Tăng pod thêm consumer vào group, nhưng số partition là 24 nên consumer mới chỉ nhận partition trống; đồng thời rebalance càng nhiều, thời gian xử lý càng ít.'
+  ],
+  answer: `**Tóm tắt:** Consumer xử lý 500 bản ghi × 700 ms = 350 giây, vượt max.poll.interval.ms = 300 giây, nên Kafka kick consumer khỏi group (rebalance). Partition được giao lại, batch commit offset thất bại, phải xử lý lại từ offset cũ. Kết quả là throughput gần như bằng 0 dù consumer vẫn "chạy", và lag tăng liên tục. Tăng pod không giúp vì số partition cố định 24 và rebalance càng nhiều càng chậm.
+
+### Nguyên nhân gốc
+
+1. **max.poll.records quá lớn so với latency:** 500 bản ghi × 700 ms = 350 s > 300 s max.poll.interval.ms. Consumer gọi poll() mỗi 350 giây, quá hạn poll nên Kafka tự rời group (rebalance).
+2. **Rebalance storm:** Khi kick, partition được giao lại cho consumer khác, batch đang xử lý commit offset thất bại (CommitFailedException). Consumer phải xử lý lại từ offset cũ, tạo thêm tải.
+3. **Tăng pod không giúp:** Số partition cố định 24, consumer mới chỉ nhận partition trống; đồng thời mỗi lần rebalance khiến group dừng lại, nên thời gian xử lý hữu ích càng giảm. Throughput thực tế giảm.
+
+### Cách sửa
+
+- **Ngắn hạn:** Giảm max.poll.records xuống 50 (50 × 700 ms = 35 s < 300 s). Tăng max.poll.interval.ms lên 600000 (10 phút) nếu cần. Bật cooperative rebalancing (partition.assignment.strategy = org.apache.kafka.clients.consumer.CooperativeStickyAssignor).
+- **Dài hạn:** Xử lý song song bằng ExecutorService với latch, hoặc dùng reactive Kafka. Tách hạch toán thành async (publish sang topic khác, worker xử lý). Nếu đã có idempotency key eventId thì retry an toàn; nếu chưa, cần bật idempotency trước khi tăng tốc retry.
+- **Giám sát:** Alert lag > 100k, rebalance count > 3 trong 10 phút, consumer poll timeout.
+
+### Phòng ngừa
+
+- Luôn tính max.poll.records × latency thực tế < max.poll.interval.ms với margin 2×.
+- Dùng cooperative rebalancing để giảm downtime khi rebalance.
+- Test với latency cao (inject 700 ms) trên staging.
+
+> Senior tip: Khi thấy consumer "chạy" nhưng lag tăng, hãy kiểm tra max.poll.interval.ms và max.poll.records trước. Thường là poll timeout do batch quá lớn.`,
+  rubric: [
+    'Chỉ ra max.poll.records 500 × 700 ms = 350 s > max.poll.interval.ms 300 s, dẫn đến consumer bị kick.',
+    'Dẫn chứng log: poll timeout has expired, LeaveGroup, CommitFailedException, batch took 350294 ms.',
+    'Giải thích rebalance storm: partition giao lại, offset commit thất bại, phải xử lý lại.',
+    'Đề xuất sửa: giảm max.poll.records, tăng max.poll.interval.ms, cooperative rebalancing, xử lý song song.',
+    'Phòng ngừa: tính toán batch size, alert lag và rebalance count.'
+  ],
+  tags: ['kafka', 'consumer', 'rebalance', 'max.poll.records', 'max.poll.interval.ms', 'cooperative-rebalancing']
+},
+{
+  id: 'lab-incident-079',
+  category: 'incident',
+  title: 'Redis hết bộ nhớ làm cache lỗi',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **product-cache** (Spring Boot 3.2) dùng Redis 7.0 làm cache cho sản phẩm. Redis cấu hình maxmemory 2 GB, maxmemory-policy noeviction. Một số key sản phẩm không có TTL (set trực tiếp không EXPIRE). Lúc 14:00 ngày 22/10/2026, traffic tăng đột biến, Redis đầy bộ nhớ, trả lỗi "OOM command not allowed when used memory > 'maxmemory'". API sản phẩm trả 500 khi ghi cache, miss rate tăng mạnh vì key mới không được ghi.
+
+**Dữ liệu thu thập:** Log Redis, metric memory, cấu hình.`,
+  artifacts: [
+    {
+      name: 'redis-log.txt',
+      lang: 'text',
+      content: `14:00:12.345 * # Memory usage: 2048MB / 2048MB (100%)
+14:00:12.346 * # OOM command not allowed when used memory > 'maxmemory'
+14:00:12.347 * # SET product:12345 {...} -> OOM
+14:00:12.348 * # TTL check: product:99999 has no TTL (persisted)
+14:00:12.349 * # maxmemory-policy: noeviction`
+    },
+    {
+      name: 'redis-config.txt',
+      lang: 'text',
+      content: `maxmemory 2gb
+maxmemory-policy noeviction
+# Keys without TTL: ~40% of total keys (persisted, no EXPIRE)
+# Eviction: none (noeviction)
+# used_memory: 2048MB / 2048MB (100%)
+# connected_clients: 120
+# ops_per_sec: 8500
+# keyspace_hits: 12% (key cũ vẫn hit)
+# keyspace_misses: 88% (key mới không ghi được)`
+
+    }
+  ],
+  questions: [
+    'Vì sao Redis trả OOM và API sản phẩm lỗi?',
+    'Chỉ ra key không có TTL và policy noeviction làm bằng chứng.',
+    'Đề xuất sửa: TTL, maxmemory-policy allkeys-lru, giám sát.'
+  ],
+  hints: [
+    'Kiểm tra maxmemory và used memory: 2048/2048 MB.',
+    'Key không có TTL chiếm ~40% memory; với noeviction, không key nào được evict.',
+    'Policy noeviction: khi đầy, Redis từ chối mọi write.'
+  ],
+  answer: `**Tóm tắt:** Redis đầy bộ nhớ (2 GB) với policy noeviction: khi đầy, Redis từ chối mọi lệnh ghi (OOM). Với noeviction, không key nào được evict; 40% key không TTL càng khiến bộ nhớ chỉ tăng. API sản phẩm ghi cache thất bại → 500. Sửa: thêm TTL cho mọi key, đổi policy sang allkeys-lru, giám sát memory.
+
+### Nguyên nhân gốc
+
+1. **maxmemory-policy noeviction:** Khi đầy, Redis từ chối mọi write, không evict key cũ.
+2. **Key không TTL:** ~40% key không hết hạn, không tự được thu hồi; bộ nhớ tăng dần.
+3. **Traffic tăng:** Bộ nhớ đầy nhanh, miss rate tăng mạnh (key mới không ghi được) → DB quá tải.
+
+### Cách sửa
+
+- **Ngắn hạn:** Xoá key không TTL cũ (DEL theo SCAN; FLUSHDB chỉ nếu Redis này chỉ chứa cache và chấp nhận cold start). Tăng maxmemory tạm thời.
+- **Dài hạn:** Thêm TTL cho mọi key (SET ... EX 3600). Đổi policy sang allkeys-lru. Giám sát used_memory và evicted_keys.
+- **Phòng ngừa:** Alert memory > 80%, TTL bắt buộc cho mọi key, review code set cache.
+
+> Senior tip: Redis không có TTL là bom hẹn giờ. Luôn set TTL, luôn dùng allkeys-lru cho cache, và giám sát memory.`,
+  rubric: [
+    'Chỉ ra maxmemory 2GB đầy, policy noeviction → OOM.',
+    'Dẫn chứng log: OOM command not allowed, key không TTL, policy noeviction.',
+    'Đề xuất TTL cho mọi key, allkeys-lru, giám sát memory.',
+    'Phòng ngừa: alert memory, TTL bắt buộc.'
+  ],
+  tags: ['redis', 'oom', 'maxmemory', 'ttl', 'eviction', 'allkeys-lru']
 }
 );
+

@@ -5302,6 +5302,8 @@ window.DATA_INDEX = {
     ["lab-incident-075","incident","Mobile client retry tạo đơn trùng: cùng orderRequestId xuất hiện 3 lần cách 5s khi mạng chậm","senior"],
     ["lab-incident-076","incident","Chứng chỉ TLS hết hạn ở service nội bộ: thanh toán lỗi 100% từ 07:00","senior"],
     ["lab-incident-077","incident","DNS cache của JVM giữ IP cũ sau failover RDS: kết nối từ chối 5 phút sau khi chuyển chủ","senior"],
+    ["lab-incident-078","incident","Consumer Kafka lag tăng do rebalance liên tục","senior"],
+    ["lab-incident-079","incident","Redis hết bộ nhớ làm cache lỗi","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
