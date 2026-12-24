@@ -2795,4 +2795,337 @@ Tại **Thái Hoà Mart** (hư cấu), migrate 120 queries: chia 3 đợt, mỗi
     ],
     tags: ['python', 'ai', 'llm', 'migration', 'sql', 'polars', 'golden-dataset', 'review']
   }
+,
+  {
+    id: 'python-041',
+    topic: 'python',
+    level: 'senior',
+    q: 'Polars group_by_dynamic tong hop theo tuan/thang voi every/period/offset, closed/label. Khac SQL Oracle GROUP BY TRUNC(date) the nao?',
+    a: `**Tom tat:** Polars group_by_dynamic tong hop theo cua so thoi gian co dinh; every la buoc nhay bucket, period la do dai cua so, offset dich bucket, closed quyet dinh bien nao thuoc bucket, label quyet dinh nhan dai dien. SQL Oracle phai dung TRUNC(date,'IW') hoac TO_CHAR + GROUP BY, kem linh hoat.
+
+### Vi sao can group_by_dynamic
+
+Bao cao doanh so theo tuan/thang la yeu cau hang ngay. Polars xu ly tot vi cot thoi gian la datetime; SQL phai truncate thu cong va de sai khi tuan ISO khac tuan lich. Polars cho phep bucket dong: every='1w', period='1w', closed='left', label='left'.
+
+### Co che tung buoc
+
+1. Sort du lieu theo cot thoi gian tang dan (bat buoc, Polars bao loi neu khong sort).
+2. group_by_dynamic('ts', every='1w', period='1w', closed='left', label='left') tao cac bucket thoi gian.
+3. Aggregation ben trong: sum('amount'), count().
+4. Bucket khong co du lieu khong sinh dong. Can rechunk/join neu muon day du.
+
+### Bang trade-off closed/label
+
+| closed | Y nghia | Dung khi |
+|---|---|---|
+| left | [start, end) | Tong hop theo ngay/tuan chuan |
+| right | (start, end] | Bao cao den het ngay |
+| both | [start, end] | Hiem dung, de double count |
+| none | (start, end) | Chi du lieu strictly trong |
+
+label='left' nhan la start bucket; label='right' nhan la end bucket.
+
+### Pitfall production
+
+- Du lieu phai sort theo thoi gian; neu khong Polars raise ComputeError.
+- Timezone: cot phai la datetime voi timezone nhat quan; tron UTC va local bucket sai.
+- NULL trong cot thoi gian bi loai; phai xu ly truoc.
+- Bucket rong khong sinh dong: bao cao tuan khong ban se thieu; join voi calendar frame.
+- every/period khac nhau: every='1d', period='7d' tao rolling window 7 ngay moi ngay.
+
+### Vi du doi thuc
+
+Tai Kho Tong Mien Bac (hu cau), bao cao doanh so theo tuan ISO. Du lieu 2.4 trieu dong sale_date. Dung group_by_dynamic every='1w' closed='left'. Phat hien tuan ISO 2026-W01 thieu vi khong co giao dich them calendar frame left join de fill 0. Ket qua: bao cao day du 52 tuan, thoi gian chay 0.8s (so voi SQL Oracle 4.2s).
+
+### Tra loi mau khi phong van
+
+"group_by_dynamic tong hop theo cua so thoi gian co dinh. every la buoc nhay bucket, period la do dai cua so, offset dich bucket, closed quyet dinh bien nao thuoc bucket, label quyet dinh nhan dai dien. Du lieu phai sort tang dan theo thoi gian, timezone nhat quan. Khac SQL Oracle GROUP BY TRUNC(date): Polars linh hoat voi every/period/closed/label, bucket rong khong sinh dong nen can join calendar de fill 0. Pitfall: NULL trong cot thoi gian bi loai, tron timezone lam bucket sai, du lieu chua sort raise loi. Dung cho bao cao tuan/thang/quy."
+
+> Senior tip: Luon sort + kiem tra timezone truoc group_by_dynamic; bucket rong la cam bay bao cao thieu ky; join calendar frame de dam bao day du ky.
+`,
+    follow: [
+      'group_by_dynamic khac rolling() the nao va khi nao dung cai nao?',
+      'Lam sao fill bucket rong (tuan khong co giao dich)?',
+      'closed=\'both\' co the gay double count khong?'
+    ],
+    tags: ['python', 'polars', 'group_by_dynamic', 'time-series', 'aggregation', 'oracle']
+  },
+  {
+    id: 'python-042',
+    topic: 'python',
+    level: 'senior',
+    q: 'Polars rolling theo cua so thoi gian (period=\'7d\') so voi Oracle RANGE BETWEEN INTERVAL \'7 DAY\' PRECEDING: pitfall sort, NULL, ngay khong co giao dich.',
+    a: `**Tom tat:** Polars rolling voi period='7d' tinh toan tren cua so thoi gian vat ly (7 ngay lich), khac rolling theo so dong (window_size=7). SQL Oracle dung RANGE BETWEEN INTERVAL '7 DAY' PRECEDING AND CURRENT ROW. Ca hai yeu cau du lieu sort theo thoi gian. Polars rolling mac dinh closed='right'. Khac biet chinh: Polars rolling khong tu tao dong cho ngay thieu.
+
+### Vi sao can rolling thoi gian
+
+Bao cao trung binh 7 ngay gan nhat trong kho. Neu dung window_size=7 (7 dong), khi co ngay thieu giao dich, cua so thuc te keo dai > 7 ngay lich sai. rolling period='7d' dam bao cua so dung 7 ngay lich bat ke so dong.
+
+### Co che tung buoc
+
+1. Sort DataFrame theo cot thoi gian tang dan (bat buoc).
+2. pl.col('amount').rolling_mean_by('ts', window_size='7d') hoac df.rolling('ts', period='7d').agg(pl.mean('amount')).
+3. Polars xac dinh cua so [ts - 7d, ts] (closed='right' mac dinh).
+4. Voi moi dong, tinh aggregate tren cac dong trong cua so.
+5. Dong co ts NULL bi loai; dong dau tien co the NaN neu min_periods chua dat.
+
+### So sanh voi Oracle
+
+~~~sql
+SELECT sale_date, amount,
+  AVG(amount) OVER (ORDER BY sale_date
+    RANGE BETWEEN INTERVAL '7 DAY' PRECEDING AND CURRENT ROW) avg_7d
+FROM sales;
+~~~
+
+Oracle RANGE yeu cau ORDER BY la kieu date/timestamp; neu co duplicate sale_date, RANGE frame bao gom tat ca dong cung timestamp.
+
+### Pitfall production
+
+- Du lieu phai sort; neu khong Polars raise hoac ket qua sai.
+- min_periods: mac dinh period, nen dong dau tra NaN; dat min_periods=1 de co gia tri som.
+- NULL trong khoa thoi gian bi loai khoi rolling; phai fill hoac filter truoc.
+- Ngay khong co giao dich khong sinh dong: rolling chi tinh tren du lieu hien co; neu can bao cao day du ngay, phai reindex voi calendar.
+- Timezone mismatch: rolling theo physical time; tron offset cua so lech.
+- Duplicate timestamp: Polars va Oracle xu ly frame khac nhau; kiem tra.
+
+### Vi du doi thuc
+
+Tai Sieu thi Thanh Do (hu cau), tinh trung binh 7 ngay ton kho. Dung rolling period='7d'. Phat hien do du lieu thieu ngay le (khong co giao dich), rolling keo dai 9-10 ngay lich trung binh sai. Sua bang reindex calendar + fill null forward truoc rolling. Ket qua: sai lech ton kho giam tu 12% xuong 2%.
+
+### Tra loi mau khi phong van
+
+"rolling period='7d' tinh aggregate tren cua so 7 ngay lich, khac window_size=7 theo so dong. Yeu cau du lieu sort theo thoi gian; NULL trong khoa bi loai; ngay thieu giao dich khong sinh dong nen can reindex calendar. Oracle RANGE BETWEEN INTERVAL '7 DAY' PRECEDING tuong duong nhung xu ly duplicate timestamp theo frame. Pitfall: min_periods mac dinh period gay NaN dau chuoi, timezone mismatch lam cua so lech, duplicate timestamp xu ly khac. Dung cho bao cao trung binh/luuy ke theo thoi gian; luon sort + reindex calendar + kiem tra timezone."
+
+> Senior tip: Rolling theo thoi gian chi dung khi du lieu sort va day du ngay; thieu ngay la cam bay lon nhat; reindex calendar truoc khi rolling.
+`,
+    follow: [
+      'rolling period=\'7d\' khac rolling window_size=7 the nao?',
+      'Lam sao xu ly duplicate timestamp trong rolling?',
+      'min_periods nen dat bao nhieu?'
+    ],
+    tags: ['python', 'polars', 'rolling', 'time-series', 'oracle', 'window']
+  },
+  {
+    id: 'python-043',
+    topic: 'python',
+    level: 'lead',
+    q: 'Polars join_asof lay gia/ty gia hieu luc tai thoi diem giao dich: strategy backward, by sku, tolerance; so voi subquery MAX(effective_date) tren Oracle; bay sort, NULL, ngay khong co giao dich.',
+    a: `**Tom tat:** Polars join_asof join bang giao dich voi bang gia/ty gia theo thoi gian: voi moi giao dich, lay ban ghi gia co effective_date lon nhat <= transaction time (strategy backward). Tuong duong Oracle subquery MAX(effective_date) WHERE effective_date <= txn_date nhung vectorised, nhanh hon. Yeu cau ca hai bang sort theo cot thoi gian; by=['sku'] join theo khoa phu; tolerance gioi han khoang cach toi da; NULL trong khoa bi loai; ngay khong co gia NULL.
+
+### Vi sao can join_asof
+
+Trong kho, gia/ty gia thay doi theo thoi gian (SCD type 2). Khi tinh doanh thu, can gia hieu luc tai thoi diem giao dich. SQL Oracle dung correlated subquery MAX(effective_date) cham tren du lieu lon. Polars join_asof la as-of join vectorised, O(n log n).
+
+### Co che tung buoc
+
+1. Sort bang giao dich theo cot thoi gian tang dan (bat buoc).
+2. Sort bang gia theo cot thoi gian tang dan (bat buoc).
+3. join_asof(left=txn, right=price, on='ts', by='sku', strategy='backward', tolerance='7d').
+4. Voi moi txn row, tim price row co ts_price <= ts_txn va cung sku, lon nhat.
+5. Neu khong tim thay (hoac vuot tolerance) NULL.
+6. Neu nhieu price row cung ts lay row cuoi (hoac theo sort stable).
+
+### So sanh voi Oracle
+
+~~~sql
+SELECT t.*, p.price
+FROM txn t
+LEFT JOIN price p ON p.sku = t.sku
+  AND p.effective_date = (SELECT MAX(p2.effective_date)
+    FROM price p2 WHERE p2.sku = t.sku AND p2.effective_date <= t.txn_date);
+~~~
+
+Oracle phai chay subquery cho moi dong O(n*m). Co the toi uu bang MATCH_RECOGNIZE hoac lateral join nhung phuc tap.
+
+### Pitfall production
+
+- Ca hai bang phai sort tang dan theo cot thoi gian; neu khong raise.
+- NULL trong cot thoi gian hoac khoa (sku) bi loai; phai xu ly truoc.
+- Ngay khong co gia NULL; phai decide fill forward hoac alert.
+- tolerance: neu dat qua chat, giao dich cu khong co gia NULL; neu qua long, dung gia cu sai.
+- strategy='backward' la mac dinh; 'forward' lay gia tuong lai (hiem dung); 'nearest' lay gan nhat (can than).
+- Duplicate effective_date cung sku: join_asof lay row cuoi theo sort; phai dam bao sort deterministic (them tie-breaker).
+- Timezone mismatch giua hai bang join sai.
+
+### Vi du doi thuc
+
+Tai Ngan hang TMCP Dong A (hu cau), tinh doanh thu theo ty gia. Bang txn 8.5 trieu dong, bang fx_rate 120 nghin dong. Oracle subquery MAX took 47 phut. Chuyen sang Polars join_asof strategy=backward by=currency tolerance=1d 2.3 phut. Phat hien 3.2% giao dich co fx_rate NULL (ngay le khong co ty gia) fill forward tu ngay truoc. Sai lech doanh thu giam tu 0.8% xuong 0.
+
+### Tra loi mau khi phong van
+
+"join_asof lay ban ghi gia/ty gia hieu luc tai thoi diem giao dich (strategy backward). Tuong duong Oracle subquery MAX(effective_date) nhung vectorised. Yeu cau ca hai bang sort theo thoi gian; by=['sku'] join theo khoa phu; tolerance gioi han khoang cach. Pitfall: NULL trong khoa bi loai, ngay khong co gia NULL, tolerance qua chat/long, duplicate effective_date can tie-breaker, timezone mismatch. Dung cho SCD type 2, ty gia, gia ban le. Luon sort + kiem tra NULL + fill forward khi can."
+
+> Senior tip: join_asof la cong cu chuan cho as-of join; luon sort ca hai bang, set tolerance hop ly, va xu ly NULL/tie-breaker truoc khi production.
+`,
+    follow: [
+      'join_asof strategy forward/nearest dung khi nao?',
+      'Lam sao xu ly duplicate effective_date cung sku?',
+      'tolerance nen dat bao nhieu va hau qua neu sai?'
+    ],
+    tags: ['python', 'polars', 'join_asof', 'scd', 'oracle', 'time-series']
+  },
+  {
+    id: 'python-044',
+    topic: 'python',
+    level: 'senior',
+    q: 'Polars group_by_dynamic nang cao: offset, bucket theo thang/quy, timezone-aware, va fill bucket rong bang calendar frame. Khi nao bucket rong la loi bao cao?',
+    a: `**Tom tat:** group_by_dynamic co 4 tham so quan trong: every (buoc nhay bucket), period (do dai bucket), offset (dich toan bo luoi bucket), closed (bien nao thuoc bucket). Bucket rong (khong co dong nao) khong sinh dong, nen bao cao se thieu ky. Cach xu ly: tao calendar frame day du roi left join voi ket qua aggregate. Timezone-aware column bat buoc nhat quan giua du lieu va bucket.
+
+### Vi sao can nang cao
+
+Bao cao doanh so theo thang/quy thuong gap bucket rong (thang khong ban). Neu chi group_by_dynamic, bao cao thieu thang, nguoi dung thay "nhay" so lieu. Can fill 0 cho thang thieu. Offset dung de dich luoi bucket (vi du tuan ISO bat dau thu 2). Timezone anh huong boundary bucket.
+
+### Co che tung buoc
+
+1. Sort DataFrame theo cot thoi gian tang dan (bat buoc).
+2. Xac dinh every/period/offset theo nhu cau bao cao.
+3. group_by_dynamic('ts', every=..., period=..., offset=..., closed=..., label=...) tao bucket.
+4. Aggregate ben trong.
+5. Tao calendar frame day du tu min(ts) den max(ts) voi every='1mo'.
+6. Left join calendar frame voi ket qua aggregate, fill null bang 0.
+
+### Bang trade-off closed
+
+| closed | Y nghia | Dung khi |
+|---|---|---|
+| left | [start, end) | Bao cao theo ngay/tuan chuan |
+| right | (start, end] | Bao cao den het ngay |
+| both | [start, end] | Hiem dung, de double count |
+| none | (start, end) | Chi du lieu strictly trong |
+
+### Pitfall production
+
+- Du lieu phai sort; neu khong Polars raise ComputeError.
+- Timezone: cot phai la datetime voi timezone nhat quan; tron UTC va local lam boundary bucket sai (lech 1 ngay).
+- NULL trong cot thoi gian bi loai; phai xu ly truoc.
+- Bucket rong khong sinh dong: bao cao thieu ky; join calendar frame de fill 0.
+- offset am/duong: offset='3d' dich luoi 3 ngay; sai offset lam bucket lech toan bo bao cao.
+- every/period khac nhau: every='1d', period='7d' tao rolling window 7 ngay moi ngay (khac group_by_dynamic thuan).
+
+### Vi du doi thuc
+
+Tai Kho Tong Mien Bac (hu cau), bao cao doanh so theo thang ISO. Du lieu 2.4 trieu dong sale_date. Dung group_by_dynamic every='1mo' closed='left'. Phat hien thang 2/2026 thieu vi khong co giao dich. Tao calendar frame 12 thang left join fill 0. Ket qua: bao cao day du 12 thang, thoi gian chay 1.1s.
+
+### Tra loi mau khi phong van
+
+"group_by_dynamic tong hop theo cua so thoi gian co dinh. every la buoc nhay bucket, period la do dai cua so, offset dich luoi bucket, closed quyet dinh bien nao thuoc bucket, label quyet dinh nhan dai dien. Bucket rong khong sinh dong nen can join calendar frame de fill 0. Timezone nhat quan la bat buoc. Khac SQL Oracle GROUP BY TRUNC(date): Polars linh hoat voi every/period/closed/label/offset. Pitfall: NULL trong cot thoi gian bi loai, tron timezone lam bucket sai, du lieu chua sort raise loi, offset sai lech toan bo bao cao. Dung cho bao cao tuan/thang/quy."
+
+> Senior tip: Luon sort + kiem tra timezone truoc group_by_dynamic; bucket rong la cam bay bao cao thieu ky; join calendar frame de dam bao day du ky.
+`,
+    follow: [
+      'offset dung de lam gi va khi nao can?',
+      'Lam sao tao calendar frame trong Polars?',
+      'group_by_dynamic voi timezone-aware column co gi khac?'
+    ],
+    tags: ['python', 'polars', 'group_by_dynamic', 'time-series', 'calendar', 'timezone']
+  },
+  {
+    id: 'python-045',
+    topic: 'python',
+    level: 'senior',
+    q: 'Polars rolling per-group (theo SKU) voi period 7d, min_periods, center, va xu ly du lieu thieu ngay. Khi nao rolling bi sai do khong group_by?',
+    a: `**Tom tat:** rolling per-group (theo SKU) phai dung group_by('sku').rolling('ts', period='7d') hoac expr.rolling over partition. Neu khong group_by, rolling tron cac SKU, ket qua sai. min_periods mac dinh bang period gay NaN dau chuoi; dat min_periods=1 de co gia tri som. center=True dua cua so vao giua (can cho smoothing). Du lieu thieu ngay lam cua so keo dai; can reindex calendar per SKU.
+
+### Vi sao can rolling per-group
+
+Bao cao trung binh 7 ngay ton kho theo tung SKU. Neu rolling toan bo DataFrame, gia tri SKU A bi anh huong boi SKU B (vi sort theo ts khong theo sku). Phai group_by('sku') truoc rolling. Day la cam bay pho bien khi migrate SQL Oracle (PARTITION BY sku) sang Polars.
+
+### Co che tung buoc
+
+1. Sort DataFrame theo (sku, ts) tang dan (bat buoc).
+2. group_by('sku').rolling('ts', period='7d', offset='-7d').agg(pl.mean('amount')) hoac expr.rolling.
+3. Polars xac dinh cua so [ts - 7d, ts] (closed='right' mac dinh) trong tung group.
+4. Voi moi dong, tinh aggregate tren cac dong trong cua so cua cung SKU.
+5. Dong dau tien co the NaN neu min_periods chua dat; dat min_periods=1.
+6. center=True: cua so [ts - 3.5d, ts + 3.5d] (can cho smoothing, it dung cho bao cao).
+
+### So sanh voi Oracle
+
+~~~sql
+SELECT sku, sale_date, amount,
+  AVG(amount) OVER (PARTITION BY sku ORDER BY sale_date
+    RANGE BETWEEN INTERVAL '7 DAY' PRECEDING AND CURRENT ROW) avg_7d
+FROM sales;
+~~~
+
+Oracle PARTITION BY sku dam bao rolling trong tung SKU. Polars phai group_by truoc.
+
+### Pitfall production
+
+- Khong group_by: rolling tron SKU, ket qua sai hoan toan.
+- Du lieu phai sort theo (sku, ts); neu sort chi theo ts, Polars raise hoac ket qua sai.
+- min_periods: mac dinh period, nen dong dau NaN; dat min_periods=1.
+- NULL trong khoa thoi gian hoac sku bi loai; phai xu ly truoc.
+- Ngay thieu giao dich: rolling chi tinh tren du lieu hien co; cua so keo dai > 7 ngay lich. Can reindex calendar per SKU truoc.
+- Timezone mismatch: rolling theo physical time; tron offset cua so lech.
+- Duplicate timestamp: Polars va Oracle xu ly frame khac nhau; kiem tra.
+
+### Vi du doi thuc
+
+Tai Sieu thi Thanh Do (hu cau), tinh trung binh 7 ngay ton kho theo SKU. Du lieu 1.2 trieu dong, 450 SKU. Ban dau rolling toan bo DataFrame (khong group_by) cho ket qua sai 18%. Sua bang group_by('sku').rolling('ts', period='7d'). Phat hien do du lieu thieu ngay le, rolling keo dai 9-10 ngay. Reindex calendar per SKU + fill null forward truoc rolling. Ket qua: sai lech giam tu 12% xuong 2%, thoi gian chay 1.4s.
+
+### Tra loi mau khi phong van
+
+"rolling per-group theo SKU phai group_by truoc; neu khong, rolling tron SKU sai. Yeu cau du lieu sort theo (sku, ts); NULL trong khoa bi loai; ngay thieu lam cua so keo dai nen can reindex calendar per SKU. Oracle RANGE ... PARTITION BY sku tuong duong. min_periods mac dinh period gay NaN dau chuoi; dat min_periods=1. Pitfall: khong group_by, timezone mismatch, duplicate timestamp. Dung cho bao cao trung binh/luuy ke theo SKU va thoi gian."
+
+> Senior tip: Rolling per-group chi dung khi group_by + sort dung; thieu ngay la cam bay lon nhat; reindex calendar per SKU truoc khi rolling.
+`,
+    follow: [
+      'group_by().rolling() khac expr.rolling() the nao?',
+      'center=True dung khi nao?',
+      'Lam sao reindex calendar per SKU trong Polars?'
+    ],
+    tags: ['python', 'polars', 'rolling', 'group_by', 'time-series', 'sku']
+  },
+  {
+    id: 'python-046',
+    topic: 'python',
+    level: 'lead',
+    q: 'Polars join_asof production: validation as-of correctness, reconciliation voi Oracle, xu ly late-arriving data va backfill. Khi nao join_asof cho ket qua sai am tham?',
+    a: `**Tom tat:** join_asof lay ban ghi gia/ty gia hieu luc tai thoi diem giao dich (strategy backward). Sai am tham xay ra khi: tolerance qua long (dung gia cu sai), duplicate effective_date khong tie-breaker, NULL trong khoa bi loai khong canh bao, late-arriving data lam gia cu van dung. Can validation: so sanh voi Oracle subquery tren sample, kiem tra NULL count, kiem tra tolerance coverage, audit trail cho late data.
+
+### Vi sao can validation
+
+join_asof la as-of join vectorised, nhanh hon Oracle subquery MAX(effective_date). Nhung sai am tham (silent wrong) nguy hiem hon loi: bao cao doanh thu sai nhung khong biet. Can validation truoc production: reconciliation, NULL check, tolerance check, late data handling.
+
+### Co che validation
+
+1. Reconciliation: chay join_asof va Oracle subquery tren sample 1% du lieu, so sanh ket qua tung dong. Neu khac > 0.1% dieu tra.
+2. NULL count: dem giao dich co gia NULL sau join. Neu > threshold (vi du 2%) alert.
+3. Tolerance coverage: dem giao dich nam ngoai tolerance. Neu nhieu, tolerance qua chat hoac du lieu thieu.
+4. Duplicate effective_date: kiem tra (sku, effective_date) unique; neu khong, them tie-breaker (version, updated_at).
+5. Late-arriving data: gia moi ve sau transaction time. Can backfill: re-run join_asof hoac upsert gia moi vao bang price truoc transaction time.
+6. Audit trail: log so dong join, NULL count, tolerance violations, thoi gian chay.
+
+### So sanh voi Oracle
+
+Oracle subquery MAX(effective_date) la nguon su that (source of truth) nhung cham. Polars join_asof la ban nhanh. Reconciliation: chay ca hai tren sample, so sanh. Neu khac, dieu tra sort order, NULL handling, duplicate tie-breaker.
+
+### Pitfall production
+
+- tolerance qua long: dung gia cu sai (vi du gia 30 ngay truoc). Dat tolerance hop ly (1d cho ty gia, 7d cho gia ban).
+- duplicate effective_date: join_asof lay row cuoi theo sort; neu sort khong deterministic, ket qua ngau nhien. Them tie-breaker.
+- NULL trong khoa: bi loai khong canh bao; phai dem va alert.
+- late-arriving data: gia moi ve sau; join_asof cu van dung gia cu. Can backfill.
+- Timezone mismatch: join sai am tham; kiem tra timezone nhat quan.
+- strategy='backward' vs 'forward'/'nearest': chon sai strategy cho ket qua hoan toan khac.
+
+### Vi du doi thuc
+
+Tai Ngan hang TMCP Dong A (hu cau), reconciliation join_asof vs Oracle subquery tren sample 500k dong. Phat hien 0.3% khac do duplicate effective_date (2 gia cung ngay, sort khong deterministic). Them tie-breaker version. NULL count 3.2% (ngay le khong co ty gia) fill forward. Late-arriving data 0.5% backfill hang tuan. Sai lech doanh thu giam tu 0.8% xuong 0.02%. Thoi gian chay giam tu 47 phut xuong 2.3 phut.
+
+### Tra loi mau khi phong van
+
+"join_asof la cong cu chuan cho as-of join; validation la bat buoc truoc production. Reconciliation voi Oracle subquery tren sample, NULL count, tolerance coverage, duplicate tie-breaker, late data backfill, audit trail. Sai am tham xay ra khi tolerance qua long, duplicate khong tie-breaker, NULL khong canh bao, late data. Dung cho SCD type 2, ty gia, gia ban le. Luon validate + monitor + backfill."
+
+> Senior tip: join_asof nhanh nhung khong tu dong dung; validation + reconciliation + monitoring la bat buoc truoc production.
+`,
+    follow: [
+      'Lam sao reconciliation join_asof voi Oracle subquery?',
+      'Late-arriving data xu ly the nao trong join_asof?',
+      'Tolerance nen dat bao nhieu cho tung loai du lieu?'
+    ],
+    tags: ['python', 'polars', 'join_asof', 'validation', 'reconciliation', 'scd']
+  }
 );
