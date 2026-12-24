@@ -43,6 +43,10 @@ Nhánh: mọi commit (autopilot, integrator) vào nhánh **`content`**, Vercel d
    Chỉ được dừng tiến trình **do chính bạn khởi động**, theo PID cụ thể.
 9. **Không mở trình duyệt / Chrome / CDP / headless browser để tự test.** Kiểm tra bằng `node --check <file>` và `node scripts/validate.js`;
    người tích hợp sẽ test UI bằng trình duyệt sau. Không khởi động server chạy nền.
+10. **Không quét cả ổ đĩa** (`find /`, `find /c`, `ls -R /`, `grep -r` ra ngoài repo…). Trong Git Bash, `/` chứa mọi ổ đĩa, nên lệnh như vậy chạy hàng giờ và chiếm CPU:
+   tháng 12/2026 có 3 lệnh `find / -name …` chạy 11 giờ sau khi agent đã thoát, máy kẹt 100% CPU. JDK nằm ở `C:\Program Files\Java\jdk-17`:
+   xem mã nguồn bằng `unzip -p "/c/Program Files/Java/jdk-17/lib/src.zip" java.base/java/io/PrintStream.java`, xem API bằng `"/c/Program Files/Java/jdk-17/bin/javap" java.io.PrintStream` (`javap` không có trong PATH).
+   Lệnh có thể chạy lâu thì bọc `timeout 120 …`.
 
 ## 3. Cấu trúc & quyền sở hữu file
 
