@@ -10401,9 +10401,7 @@ Khi hỏi "xử lý 429 thế nào cho không bị khoá API key", trả lời: 
   starter: `// ===== Hạ tầng (mô phỏng HTTP client + connection pool, KHÌNG cần sửa) =====
 class MockConnection {
     final String id;
-    boolean released = false;
     MockConnection(String id) { this.id = id; }
-    void release() { released = true; }
 }
 
 class MockConnectionPool {
@@ -10427,7 +10425,7 @@ class MockConnectionPool {
     }
     synchronized void release(MockConnection c) {
         inUse.remove(c);
-        if (c.released) available.add(c);
+        available.add(c);
     }
     int availableCount() { return available.size(); }
     int inUseCount() { return inUse.size(); }
@@ -10445,13 +10443,6 @@ interface SlowServer {
     MockHttpResponse call() throws InterruptedException;
 }
 
-class CountDownLatch {
-    private int count;
-    CountDownLatch(int count) { this.count = count; }
-    synchronized void await() throws InterruptedException { while (count > 0) wait(); }
-    synchronized void countDown() { if (--count == 0) notifyAll(); }
-}
-
 // ===== Code cần sửa =====
 class HttpClient {
     private final MockConnectionPool pool;
@@ -10459,19 +10450,21 @@ class HttpClient {
 
     HttpClient(MockConnectionPool pool, SlowServer server) { this.pool = pool; this.server = server; }
 
-    // BUG: không consume response body khi lỗi -> connection không release
+    // BUG: nhánh lỗi không consume response body -> connection không trả về pool
     MockHttpResponse call() throws InterruptedException {
         MockConnection conn = pool.acquire();
+        MockHttpResponse resp = null;
         try {
-            MockHttpResponse resp = server.call();
+            resp = server.call();
             if (resp.status >= 400) throw new RuntimeException("HTTP " + resp.status);
+            resp.consume();   // happy path: đọc hết body
             return resp;
         } catch (Exception e) {
-            // BUG: quên consume response -> connection leak
+            // BUG: nhánh lỗi không consume body -> connection rò rỉ
             throw e;
         } finally {
-            // Chỉ release connection object, nhưng pool thực tế (Netty) cần body được consume
-            pool.release(conn);
+            // Chỉ trả connection khi response đã được consume
+            if (resp == null || resp.consumed) pool.release(conn);
         }
     }
 }`,
@@ -10490,8 +10483,8 @@ class HttpClient {
         SlowServer s1 = () -> { calls1.incrementAndGet(); return new MockHttpResponse(200, "OK"); };
         HttpClient c1 = new HttpClient(p1, s1);
         for (int i = 0; i < 5; i++) c1.call();
-        check("thanh_cong_tra_ve_pool", p1.availableCount() == 5 && p1.inUseCount() == 0,
-            "5 lần thành công phải trả 5 connection về pool; available=" + p1.availableCount() + " inUse=" + p1.inUseCount());
+        check("thanh_cong_tra_ve_pool", p1.availableCount() == 1 && p1.inUseCount() == 0,
+            "5 lần thành công phải trả connection về pool (pool tái sử dụng); available=" + p1.availableCount() + " inUse=" + p1.inUseCount());
 
         // 2. Gọi lỗi 4xx/5xx: starter leak, reference phải consume body rồi release
         MockConnectionPool p2 = new MockConnectionPool(10);
@@ -10503,32 +10496,38 @@ class HttpClient {
             try { c2.call(); } catch (Exception e) { errors++; }
         }
         // Starter: leak -> available=0, inUse=5 (FAIL). Reference: consume body -> available=5, inUse=0 (PASS).
-        check("loi_van_consume_body", p2.availableCount() == 5 && p2.inUseCount() == 0 && errors == 5,
+        check("loi_van_consume_body", p2.availableCount() == 1 && p2.inUseCount() == 0 && errors == 5,
             "lỗi 500 vẫn phải consume body và trả connection; available=" + p2.availableCount() + " inUse=" + p2.inUseCount() + " errors=" + errors);
 
-        // 3. Timeout: server chậm, client timeout, vẫn phải release connection
-        MockConnectionPool p3 = new MockConnectionPool(5);
-        CountDownLatch gate = new CountDownLatch(1);
-        SlowServer s3 = () -> { gate.await(); return new MockHttpResponse(200, "OK"); };
+        // 3. 100 lần lỗi HTTP 500 liên tiếp: không leak, pool hoàn nguyên
+        MockConnectionPool p3 = new MockConnectionPool(20);
+        SlowServer s3 = () -> new MockHttpResponse(500, "boom");
         HttpClient c3 = new HttpClient(p3, s3);
-        Thread t = new Thread(() -> { try { c3.call(); } catch (Exception ignored) {} });
-        t.start();
-        Thread.sleep(100); // chờ acquire connection
-        // Giả lập timeout: không chờ server, bỏ qua request này
-        // Reference: dùng doFinally/release ngay khi timeout
-        // Test này kiểm tra logic: connection phải được release ngay cả khi không đợi response
-        gate.countDown(); // cho server chạy xong để tránh deadlock test
-        t.join(1000);
-        // Starter: leak khi timeout. Reference: release ngay.
-        // Đơn giản hóa: kiểm tra pool không cạn sau 100 lần gọi có lỗi/timeout
-        MockConnectionPool p4 = new MockConnectionPool(20);
-        SlowServer s4 = () -> { throw new RuntimeException("timeout"); };
-        HttpClient c4 = new HttpClient(p4, s4);
         for (int i = 0; i < 100; i++) {
-            try { c4.call(); } catch (Exception ignored) {}
+            try { c3.call(); } catch (Exception ignored) {}
         }
-        check("khong_leak_khi_goi_nhieu_lan_loi", p4.inUseCount() == 0 && p4.availableCount() == 20,
-            "100 lần gọi lỗi không được leak connection; inUse=" + p4.inUseCount() + " available=" + p4.availableCount());
+        check("khong_leak_khi_goi_nhieu_lan_loi", p3.inUseCount() == 0 && p3.availableCount() == 1,
+            "100 lần lỗi 500 không được leak connection; inUse=" + p3.inUseCount() + " available=" + p3.availableCount());
+
+        // 4. Server treo rồi trả 500 muộn: connection vẫn phải về pool
+        MockConnectionPool p4 = new MockConnectionPool(5);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        SlowServer s4 = () -> {
+            entered.countDown();
+            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return new MockHttpResponse(500, "late");
+        };
+        HttpClient c4 = new HttpClient(p4, s4);
+        Thread t = new Thread(() -> { try { c4.call(); } catch (Exception ignored) {} });
+        t.start();
+        boolean enteredOk = entered.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        if (enteredOk) {
+            release.countDown();
+            t.join(2000);
+        }
+        check("timeout_van_tra_ve_connection", enteredOk && p4.inUseCount() == 0 && p4.availableCount() == 1,
+            "kết nối phải được trả về pool ngay cả khi response lỗi muộn; inUse=" + p4.inUseCount() + " available=" + p4.availableCount());
 
         System.out.println("RESULT " + passed + "/" + total);
     }
@@ -10536,9 +10535,7 @@ class HttpClient {
   reference: `// ===== Hạ tầng (mô phỏng HTTP client + connection pool, KHÔNG cần sửa) =====
 class MockConnection {
     final String id;
-    boolean released = false;
     MockConnection(String id) { this.id = id; }
-    void release() { released = true; }
 }
 
 class MockConnectionPool {
@@ -10562,7 +10559,7 @@ class MockConnectionPool {
     }
     synchronized void release(MockConnection c) {
         inUse.remove(c);
-        if (c.released) available.add(c);
+        available.add(c);
     }
     int availableCount() { return available.size(); }
     int inUseCount() { return inUse.size(); }
@@ -10580,13 +10577,6 @@ interface SlowServer {
     MockHttpResponse call() throws InterruptedException;
 }
 
-class CountDownLatch {
-    private int count;
-    CountDownLatch(int count) { this.count = count; }
-    synchronized void await() throws InterruptedException { while (count > 0) wait(); }
-    synchronized void countDown() { if (--count == 0) notifyAll(); }
-}
-
 // ===== Code cần sửa =====
 class HttpClient {
     private final MockConnectionPool pool;
@@ -10594,7 +10584,7 @@ class HttpClient {
 
     HttpClient(MockConnectionPool pool, SlowServer server) { this.pool = pool; this.server = server; }
 
-    // FIX: luôn consume response body (dù thành công hay lỗi) trước khi release connection
+    // FIX: luôn consume response body (dù thành công hay lỗi) trước khi trả connection
     MockHttpResponse call() throws InterruptedException {
         MockConnection conn = pool.acquire();
         MockHttpResponse resp = null;
@@ -10604,12 +10594,13 @@ class HttpClient {
                 resp.consume();              // FIX: consume body ngay cả khi lỗi HTTP
                 throw new RuntimeException("HTTP " + resp.status);
             }
+            resp.consume();                  // FIX: consume body trên happy path
             return resp;
         } catch (Exception e) {
             if (resp != null && !resp.consumed) resp.consume(); // FIX: consume trong catch
             throw e;
         } finally {
-            pool.release(conn);
+            if (resp == null || resp.consumed) pool.release(conn);
         }
     }
 }`,
@@ -10684,9 +10675,19 @@ class FakeDB {
     @FunctionalInterface
     interface TxnCallback<T> { T run() throws Exception; }
     <T> T transactional(TxnCallback<T> cb) throws Exception {
-        // Giả lập: nếu shouldFail=true thì rollback (ném exception, không thay đổi data)
-        if (shouldFail) throw new RuntimeException("DB deadlock");
-        return cb.run();
+        // Giả lập transaction: chạy callback, rồi nếu shouldFail=true thì rollback
+        Map<String, PriceRecord> snapshot = new HashMap<>();
+        for (Map.Entry<String, PriceRecord> e : data.entrySet())
+            snapshot.put(e.getKey(), new PriceRecord(e.getKey(), e.getValue().price, e.getValue().version));
+        try {
+            T result = cb.run();
+            if (shouldFail) throw new RuntimeException("DB deadlock");
+            return result;
+        } catch (RuntimeException e) {
+            data.clear();
+            data.putAll(snapshot);
+            throw e;
+        }
     }
     PriceRecord find(String id) { return data.get(id); }
     void updatePrice(String id, long newPrice) { data.get(id).price = newPrice; data.get(id).version++; }
@@ -10807,8 +10808,18 @@ class FakeDB {
     @FunctionalInterface
     interface TxnCallback<T> { T run() throws Exception; }
     <T> T transactional(TxnCallback<T> cb) throws Exception {
-        if (shouldFail) throw new RuntimeException("DB deadlock");
-        return cb.run();
+        Map<String, PriceRecord> snapshot = new HashMap<>();
+        for (Map.Entry<String, PriceRecord> e : data.entrySet())
+            snapshot.put(e.getKey(), new PriceRecord(e.getKey(), e.getValue().price, e.getValue().version));
+        try {
+            T result = cb.run();
+            if (shouldFail) throw new RuntimeException("DB deadlock");
+            return result;
+        } catch (RuntimeException e) {
+            data.clear();
+            data.putAll(snapshot);
+            throw e;
+        }
     }
     PriceRecord find(String id) { return data.get(id); }
     void updatePrice(String id, long newPrice) { data.get(id).price = newPrice; data.get(id).version++; }
@@ -10837,11 +10848,9 @@ class FakeClock {
 }
 
 // ===== Code cần sửa =====
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
-
+// Không dùng Spring: bản Java thuần mô phỏng after-commit.
+// Spring thực tế: TransactionSynchronizationManager.registerSynchronization(..., afterCommit)
+// hoặc @TransactionalEventListener(phase = AFTER_COMMIT).
 class ProductService {
     private final FakeDB db;
     private final PriceCache cache;
@@ -10984,63 +10993,69 @@ class MarginService {
         else System.out.println("FAIL " + name + ": " + detail);
     }
 
-    static class RacyStore implements BalanceStore {
+    static class TestStore implements BalanceStore {
         static class Cell { long bal; long ver; }
-        final java.util.concurrent.ConcurrentHashMap<String, Cell> data = new java.util.concurrent.ConcurrentHashMap<>();
-        volatile java.util.concurrent.CountDownLatch gate;
+        final java.util.HashMap<String, Cell> data = new java.util.HashMap<>();
+        private int cReads = 0;   // hai đọc đầu của C là snapshot TRƯỚC khi nạp tiền
+
+        TestStore() {
+            data.put("A", new Cell()); data.put("B", new Cell()); data.put("C", new Cell());
+        }
+        void setBalance(String id, long bal, long ver) { Cell c = data.get(id); c.bal = bal; c.ver = ver; }
+
         public long get(String id) {
+            if (id.equals("C") && cReads++ < 2) return 100L;   // đọc cũ (trước deposit)
             Cell c = data.get(id);
-            long v = (c == null) ? 0L : c.bal;
-            java.util.concurrent.CountDownLatch g = gate;
-            if (g != null) { g.countDown(); try { g.await(300, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
-            return v;
+            return c == null ? 0L : c.bal;
         }
         public long version(String id) {
-            Cell c = data.get(id); return (c == null) ? 0L : c.ver;
-        }
-        public boolean cas(String id, long ev, long nb) {
+            if (id.equals("C") && cReads++ < 2) return 1L;     // version cũ
             Cell c = data.get(id);
-            long curVer = (c == null) ? 0L : c.ver;
-            if (curVer != ev) return false;
-            if (c == null) { c = new Cell(); data.put(id, c); }
-            c.bal = nb; c.ver = curVer + 1;
+            return c == null ? 0L : c.ver;
+        }
+        public boolean cas(String id, long expectedVersion, long newBalance) {
+            Cell c = data.get(id);
+            if (c == null || c.ver != expectedVersion) return false;
+            c.bal = newBalance;
+            c.ver = c.ver + 1;
             return true;
         }
-        public void set(String id, long nb) {
+        public void set(String id, long newBalance) {
             Cell c = data.get(id);
             if (c == null) { c = new Cell(); data.put(id, c); }
-            c.bal = nb; c.ver = c.ver + 1;
+            c.bal = newBalance;
+            c.ver = c.ver + 1;
         }
     }
 
     public static void main(String[] args) throws Exception {
-        RacyStore s1 = new RacyStore();
-        RacyStore.Cell c1 = new RacyStore.Cell(); c1.bal = 100L; c1.ver = 1; s1.data.put("A", c1);
+        // 1. Nạp tiền bình thường
+        TestStore s1 = new TestStore();
+        s1.setBalance("A", 100L, 1L);
         MarginService m1 = new MarginService(s1);
         m1.deposit("A", 50);
-        check("nap_binh_thuong", s1.data.get("A").bal == 150L, "ky vong 150, thuc te " + s1.data.get("A").bal);
+        check("nap_binh_thuong", s1.data.get("A").bal == 150L, "kỳ vọng 150, thực tế " + s1.data.get("A").bal);
 
-        RacyStore s2 = new RacyStore();
-        RacyStore.Cell c2 = new RacyStore.Cell(); c2.bal = 300L; c2.ver = 1; s2.data.put("B", c2);
+        // 2. Số dư đủ thì không tất toán
+        TestStore s2 = new TestStore();
+        s2.setBalance("B", 300L, 1L);
         MarginService m2 = new MarginService(s2);
         boolean liq2 = m2.settle("B", 200);
-        check("du_tien_khong_tat_toan", !liq2 && s2.data.get("B").bal == 300L, "ky vong khong tat toan, thuc te liq=" + liq2 + " bal=" + s2.data.get("B").bal);
+        check("du_tien_khong_tat_toan", !liq2 && s2.data.get("B").bal == 300L,
+            "kỳ vọng không tất toán, thực tế liq=" + liq2 + " bal=" + s2.data.get("B").bal);
 
-        RacyStore s3 = new RacyStore();
-        RacyStore.Cell c3 = new RacyStore.Cell(); c3.bal = 100L; c3.ver = 1; s3.data.put("C", c3);
-        s3.gate = new java.util.concurrent.CountDownLatch(2);
+        // 3. Determinist: deposit 250 (version 2) đã commit, nhưng settle đọc snapshot cũ 100 (version 1)
+        //    trước khi ghi. Starter set(0) -> ghi đè 250. Reference CAS(version 1) fail -> đọc lại 250 -> không tất toán.
+        TestStore s3 = new TestStore();
+        s3.setBalance("C", 250L, 2L);   // deposit +150 đã commit
         MarginService m3 = new MarginService(s3);
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
-        java.util.concurrent.Future<?> fDep = pool.submit(() -> m3.deposit("C", 150));
-        java.util.concurrent.Future<Boolean> fSet = pool.submit(() -> m3.settle("C", 200));
-        fDep.get(5, java.util.concurrent.TimeUnit.SECONDS);
-        boolean liq3 = fSet.get(5, java.util.concurrent.TimeUnit.SECONDS);
-        s3.gate = null;
+        boolean liq3 = m3.settle("C", 200);
         long finalBal = s3.data.get("C").bal;
-        check("race_khong_mat_nap", finalBal != 0L, "tien nap bi ghi de, so du cuoi = " + finalBal);
-        check("race_khong_lost_update", finalBal == 250L || finalBal == 150L, "ky vong 250 hoac 150, thuc te " + finalBal);
+        check("race_khong_mat_nap", finalBal == 250L,
+            "tiền nạp phải được giữ, số dư cuối = 250; thực tế " + finalBal);
+        check("race_khong_lost_update", !liq3 && finalBal == 250L,
+            "settle phải đọc lại sau deposit và không tất toán; thực tế liq=" + liq3 + " bal=" + finalBal);
 
-        pool.shutdownNow();
         System.out.println("RESULT " + passed + "/" + total);
         System.exit(0);
     }
@@ -11894,27 +11909,27 @@ Câu hỏi kinh điển: "Hệ thống nhận file fixed-length mã hoá EUC-KR 
 },
 {
   id: 'bug-058',
-  title: 'Han muc chi ngay bi vuot khi nhieu request cung luc',
-  domain: 'Thanh toan / Ngan hang so',
+  title: 'Hạn mức chi ngay bị vượt khi nhiều request cùng lúc',
+  domain: 'Thanh toán / Ngân hàng số',
   level: 'senior',
   severity: 'P1',
   minutes: 30,
-  story: `**Bo canh du an:** Cong thanh toan cua mot ngan hang so xu ly hang nghinh lenh rut tien moi phut. Moi khach hang co han muc chi **50.000.000 VDN/ngay**. Thanh phan {{DailyLimitChecker.canSpend(accountId, amount)}} quyet dinh mot lenh co duoc chi hay khong, bang cach doc so da da su dung hom nay, kiem tra va ghi so moi.
+  story: `**Bối cảnh dự án:** Dịch vụ thanh toán của một ngân hàng số xử lý hàng nghìn lệnh rút tiền mỗi phút. Mỗi khách hàng có hạn mức chi **50.000.000 VND/ngày**. Thành phần {{DailyLimitChecker.canSpend(accountId, amount)}} quyết định một lệnh có được chi hay không, bằng cách đọc số đã dùng hôm nay, kiểm tra và ghi số mới.
 
-**Vi sao can kiem tra han muc:** Ngan hang phai dam bao tai khoan khong duoc chi qua so tien khach hang da nap trong ngay, bao ve ca ngan hang va khach hang khoi loi ky thuat hoac viec bao mat. Neu khong kiem tra, mot loi nho co the gay that het tram trieu dong trong mot buoi sang.
+**Vì sao cần kiểm tra hạn mức:** Ngân hàng phải đảm bảo tài khoản không bị chi qua số tiền khách hàng đã nạp trong ngày, bảo vệ cả ngân hàng và khách hàng trước lỗi kỹ thuật hoặc việc bôm. Nếu không kiểm tra, một lỗi nhỏ có thể gây thiệt hại trăm triệu đồng trong một buổi sáng.
 
-**Hoat dong cua code hien tai (check-then-act):** {{canSpend}} lam theo ba buoc rieng biet:
-1. Doc so da da su dung hom nay qua {{store.getUsedToday(accountId)}}.
-2. Kiem tra {{used + amount <= 50.000.000}}. Neu vuot -> tu choi.
-3. Ghi so moi qua {{store.setUsedToday(accountId, used + amount)}}.
+**Hoạt động của code hiện tại (check-then-act):** {{canSpend}} làm theo ba bước riêng biệt:
+1. Đọc số đã dùng hôm nay qua {{store.getUsedToday(accountId)}}.
+2. Kiểm tra {{used + amount <= 50.000.000}}. Nếu vượt -> từ chối.
+3. Ghi số mới qua {{store.setUsedToday(accountId, used + amount)}}.
 
-Ba buoc nay **khong phai la mot don vi nguyen tu**: giua buoc doc va buoc ghi, mot luong khac co the can thiep. Day la hinh thuc kinh dien cua loi **race condition** (tinh trang chien tranh): hai hay nhieu luong truy cap cung du lieu cung luc va ket qua phu thuoc vao thu tu chay, kho du doan.
+Ba bước này **không phải là một đơn vị nguyên tử**: giữa bước đọc và bước ghi, một luồng khác có thể can thiệp. Đây là hình thức kinh điển của lỗi **race condition** (tình trạng tranh chấp): hai hoặc nhiều luồng truy cập cùng dữ liệu cùng lúc và kết quả phụ thuộc vào thứ tự chạy, không dự đoán được.
 
-**Su co:** Luc cao diem sang thu Hai, hai yeu cua rut tien cua cung tai khoan {{AC-9012}} den cach nhau mot so mili giay (xem artifact {{gateway.log}}). Ca hai cung doc {{usedToday = 48.000.000}}, ca hai kiem tra {{48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000}} -> deu cho phep, ca hai ghi {{49.500.000}}. He thong ghi nhan da su dung 49.500.000 nhung thuc te da chi 2 lan 1.500.000 = 3.000.000. Cuoi ngay, doi soat phat hien 12 tai khoan vuot han muc, tong 360.000.000 VND (xem artifact {{reconciliation-report.txt}}).
+**Sự cố:** Cao điểm sáng thứ Hai, hai yêu cầu rút tiền của cùng tài khoản {{AC-9012}} đến cách nhau một vài mili giây (xem artifact {{gateway.log}}). Cả hai đọc {{usedToday = 48.000.000}}, cả hai kiểm tra {{48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000}} -> đều cho phép, cả hai ghi {{49.500.000}}. Hệ thống ghi nhận đã dùng 49.500.000 nhưng thực tế đã chi 2 lần 1.500.000 = 3.000.000. Cuối ngày, đối soát phát hiện 12 tài khoản vượt hạn mức, tổng 360.000.000 VND (xem artifact {{reconciliation-report.txt}}).
 
-**Loi hay gap:** Mot so ban sua chi dat synchronized len {{setUsedToday}} — khong du, vi loi o khoang trang **giua** buoc doc va buoc ghi, khong phai ben trong buoc ghi. Khac biet quan trong la toan bo doan "doc -> kiem tra -> ghi" phai duoc bao ho nhu mot don vi duy nhat.
+**Lỗi hay gặp:** Nhiều bản sửa chỉ đặt {{synchronized}} lên {{setUsedToday}} — không đủ, vì lỗi ở khoảng giữa **giữa** bước đọc và bước ghi, không phải bên trong bước ghi. Điều quan trọng là toàn bộ đoạn "đọc -> kiểm tra -> ghi" phải được bọc như một đơn vị nguyên tử.
 
-**Tra loi mau khi phong van:** "Loi la check-then-act khong nguyen tu: hai request cung doc so da da su dung, deu vuot kiem tra, deu ghi, dan toi chi qua han muc. Sua bang cap nhat nguyen tu co dieu kien (compare-and-set), tuong duong cau SQL {{UPDATE ... WHERE used + amount <= 50000000}} — chi ghi neu so da da su dung van bang gia tri vua doc. Neu CS that bai vi mot luong khac da cap nhat, ta doc lai gia tri moi va thu lai, cung gioi han so lan thu de tranh vong lap vo han."`,
+**Trả lời mẫu khi phỏng vấn:** "Lỗi là check-then-act không nguyên tử: hai request cùng đọc số đã dùng, đều vượt kiểm tra, đều ghi, dẫn tới chi quá hạn mức. Sửa bằng cập nhật nguyên tử có điều kiện (compare-and-set), tương đương câu SQL {{UPDATE ... WHERE used + amount <= 50000000}} — chỉ ghi khi số đã dùng vẫn bằng giá trị vừa đọc. Nếu CAS thất bại vì một luồng khác đã cập nhật, ta đọc lại giá trị mới và thử lại, cùng giới hạn số lần thử để tránh vòng lặp vô hạn."`,
   artifacts: [
     { name: 'gateway.log', lang: 'text', content: `2026-11-10 14:02:03.110 INFO  [http-nio-8080-exec-11] DailyLimitChecker : acc=AC-9012 amount=1500000 usedToday=48000000 -> check 49500000 <= 50000000 OK
 2026-11-10 14:02:03.112 INFO  [http-nio-8080-exec-19] DailyLimitChecker : acc=AC-9012 amount=1500000 usedToday=48000000 -> check 49500000 <= 50000000 OK
@@ -12084,30 +12099,30 @@ class RacyStore implements AccountStore {
     }
 }`,
   hints: [
-    'Doc artifact gateway.log: hai lenh cung doc usedToday=48000000 va cung spend OK. Neu chi co mot lenh duoc phep, thu hai se bi tu choi.',
-    'Loi khong o trong setUsedToday ma o khoang trang giua getUsedToday va setUsedToday. Toan bo doan doc-kiem-tra-ghi phai duoc bao ho nhu mot don vi nguyen tu.',
-    'Su dung compareAndSetUsedToday trong vong lap: doc used, neu duoc phep thi CAS(used, used + amount). Neu CS that bai (gia tri da doi), doc lai va thu lai, toi da 5 lan.',
-    'CS tuong duong cau SQL UPDATE ... WHERE used + amount <= 50000000: chi ghi neu dieu kien van dung, khong can khoa toan bo service.'
+    'Đọc artifact gateway.log: hai lệnh cùng đọc usedToday=48000000 và cùng spend OK. Nếu chỉ một lệnh được phép, lệnh thứ hai sẽ bị từ chối.',
+    'Lỗi không nằm trong setUsedToday mà ở khoảng giữa getUsedToday và setUsedToday. Toàn bộ đoạn đọc-kiểm-tra-ghi phải được bọc như một đơn vị nguyên tử.',
+    'Dùng compareAndSetUsedToday trong vòng lặp: đọc used, nếu được phép thì CAS(used, used + amount). Nếu CAS thất bại (giá trị đã đổi), đọc lại và thử lại, tối đa 5 lần.',
+    'CS tương đương câu SQL UPDATE ... WHERE used + amount <= 50000000: chỉ ghi khi điều kiện vẫn đúng, không cần khóa toàn bộ service.'
   ],
-  rootCause: `**Tom tat:** Loi check-then-act (doc, kiem tra, ghi) khong nguyen tu. Hai luong cung doc so da da su dung, cung kiem tra vuot qua, cung ghi -> chi qua han muc.
+  rootCause: `**Tóm tắt:** Lỗi check-then-act (đọc, kiểm tra, ghi) không nguyên tử. Hai luồng cùng đọc số đã dùng, cùng kiểm tra vượt quá, cùng ghi -> chi quá hạn mức.
 
-- Buoc 1: luong 1 doc usedToday = 48.000.000.
-- Buoc 2: luong 2 doc usedToday = 48.000.000 (chua co ai ghi).
-- Buoc 3: luong 1 kiem tra 48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000 -> cho phep.
-- Buoc 4: luong 2 kiem tra tuong tu -> cho phep.
-- Buoc 5: luong 1 ghi 49.500.000.
-- Buoc 6: luong 2 ghi 49.500.000 (ghi de len cu).
-- Ket qua: 2 lenh duoc phep, tong chi thuc te 3.000.000, he thong ghi lai 49.500.000 thay vi 51.000.000 -> co so du lieu khong khop voi thuc te.
+- Bước 1: luồng 1 đọc usedToday = 48.000.000.
+- Bước 2: luồng 2 đọc usedToday = 48.000.000 (chưa ai ghi).
+- Bước 3: luồng 1 kiểm tra 48.000.000 + 1.500.000 = 49.500.000 <= 50.000.000 -> cho phép.
+- Bước 4: luồng 2 kiểm tra tương tự -> cho phép.
+- Bước 5: luồng 1 ghi 49.500.000.
+- Bước 6: luồng 2 ghi 49.500.000 (ghi đè lên cũ).
+- Kết quả: 2 lệnh được phép, tổng thực tế 3.000.000, hệ thống ghi lại 49.500.000 thay vì 51.000.000 -> cơ sở dữ liệu không khớp với thực tế.
 
-Duong dan thanh cong: artifact gateway.log ghi hai lenh cung doc usedToday=48000000 va cung spend OK; reconciliation ghi 12 tai khoan vuot han muc tong 360.000.000 VND.
+Đường dẫn thành công: artifact gateway.log ghi hai luồng cùng đọc usedToday=48000000 và cùng spend OK; reconciliation ghi 12 tài khoản vượt hạn mức tổng 360.000.000 VND.
 
-Nguyen nhan goc: phep toan doc-kiem-tra-ghi khong duoc bao hoa nhu mot giao dich don le, nen hai request song song cung vuot qua gioi han.`,
-  fix: `**Tom tat:** Thay check-then-act bang cap nhat nguyen tu co dieu kien (compare-and-set), tuong duong UPDATE ... WHERE used + amount <= 50.000.000: chi ghi neu so da da su dung van bang gia tri vua doc.
+Nguyên nhân gốc: phép toán đọc-kiểm-tra-ghi không được bọc như một giao dịch đơn lẻ, nên hai request song song cùng vượt qua giới hạn.`,
+  fix: `**Tóm tắt:** Thay check-then-act bằng cập nhật nguyên tử có điều kiện (compare-and-set), tương đương UPDATE ... WHERE used + amount <= 50.000.000: chỉ ghi khi số đã dùng vẫn bằng giá trị vừa đọc.
 
-1. Doc used.
-2. Neu used + amount > 50.000.000 -> tu choi.
-3. Goi compareAndSetUsedToday(accountId, used, used + amount). Neu tra true -> chi thanh cong. Neu false (mot luong khong da doi so da da su dung) -> doc lai gia tri moi va thu lai.
-4. Gioi han so lan thu (trong bai la 5) de tranh vong lap vo han khi xung dot nhieu; qua gioi han -> tu choi va bao khach hang thu lai sau.
+1. Đọc used.
+2. Nếu used + amount > 50.000.000 -> từ chối.
+3. Gọi compareAndSetUsedToday(accountId, used, used + amount). Nếu trả true -> chi thành công. Nếu false (một luồng khác đã thay đổi số đã dùng) -> đọc lại giá trị mới và thử lại.
+4. Giới hạn số lần thử (trong bài là 5) để tránh vòng lặp vô hạn khi xung đột; quá giới hạn -> từ chối và báo khách hàng thử lại sau.
 
 ~~~java
 boolean canSpend(String accountId, long amount) {
@@ -12121,20 +12136,20 @@ boolean canSpend(String accountId, long amount) {
 }
 ~~~
 
-### Vi tao chi setUsedToday khong du
-Loi o khoang trang giua getUsedToday va setUsedToday. De chinh xac, toan bo doan doc-kiem-tra-ghi phai duoc bao ho nhu mot don vi nguyen tu. CS lam viec do o tang du lieu (giong giao dich DB UPDATE ... WHERE).
+### Vì sao chỉ setUsedToday không đủ
+Lỗi ở khoảng giữa getUsedToday và setUsedToday. Để chính xác, toàn bộ đoạn đọc-kiểm-tra-ghi phải được bọc như một đơn vị nguyên tử. CS làm việc đó ở tầng dữ liệu (giống giao dịch DB UPDATE ... WHERE).
 
-### So sanh
-| Cach lam | Nguyen tu? | Chi phi | Ghi chu |
+### So sánh
+| Cách làm | Nguyên tử? | Chi phí | Ghi chú |
 |---|---|---|---|
-| get + kiem tra + set (starter) | Khong | Thap | Bi race condition, chi qua han muc |
-| synchronized tren ca get va set | Co | Cao | Dung nhien giam hieu suat luc cao diem |
-| CS lap lai (reference) | Co | Trung binh | Thich cho doc nhieu ghi it, khong khoa luong |
+| get + kiểm tra + set (starter) | Không | Thấp | Bị race condition, chi quá hạn mức |
+| synchronized trên cả get và set | Có | Cao | Dùng nhiều làm giảm hiệu suất lúc cao điểm |
+| CS lặp lại (reference) | Có | Trung bình | Thích đọc nhiều ghi ít, không khóa luồng |
 
-### Lien he phong van
-Cau hoi kinh dien: "Han muc ngay cua tai khoan bi vuot khi nhieu request song song, ban sua the sao?" Tra loi: xac nhan loi check-then-act; mo phong UPDATE ... WHERE used + x <= limit bang compare-and-set lap lai; doc gia tri, tinh toan, CS chi ghi neu gia tri chua doi; neu CS that bai thi doc lai va thu lai, gioi han so lan thu de tranh livelock; nhan rang CS mot node chua du neu request den nhieu pod, tren production thong can Lua script tren Redis hoac transaction DB voi khoa chon hang (SELECT ... FOR UPDATE).
+### Liên hệ phỏng vấn
+Câu hỏi kinh điển: "Hạn mức ngày của tài khoản bị vượt khi nhiều request song song, bạn sửa thế nào?" Trả lời: xác nhận lỗi check-then-act; mô phỏng UPDATE ... WHERE used + x <= limit bằng compare-and-set lặp lại; đọc giá trị, tính toán, CS chỉ ghi khi giá trị chưa đổi; nếu CS thất bại thì đọc lại và thử lại, giới hạn số lần thử để tránh livelock; nhận ra CS một node chưa đủ nếu request đến nhiều pod, trên production thường cần Lua script trên Redis hoặc transaction DB với khóa chọn hàng (SELECT ... FOR UPDATE).
 
-> Senior tip: Khi thiet ke gioi han lai hoac han muc chi tren he phan bo, CS mot node chua du neu request duong toi nhieu pod. Tren production thong can Lua script tren Redis (nguyen tu) hoac transaction DB voi khoa chon hang de dam bao toan he thong chi dung han muc.`,
+> Senior tip: Khi thiết kế giới hạn lại hoặc hạn mức chi trên hệ phân bố, CS một node chưa đủ nếu request đến nhiều pod. Trên production thường cần Lua script trên Redis (nguyên tử) hoặc transaction DB với khóa chọn hàng để đảm bảo toàn hệ thống chi đúng hạn mức.`,
   related: ['concurrency-009'],
   tags: ['rate-limit', 'check-then-act', 'race-condition', 'compare-and-set', 'CAS', 'concurrency', 'daily-limit', 'payment-gateway']
 },
@@ -12340,17 +12355,17 @@ Cau hoi kinh dien: "Batch import ngay thang sai ngau nhien khi chay da luong, ba
 },
 {
   id: 'bug-060',
-  title: 'Event bus giu listener ma: moi request dang ky lai, heap day sau 2 ngay',
-  domain: 'Event bus / Xu ly su kien',
+  title: 'Event bus giữ listener rò rỉ: mỗi request đăng ký lại, heap đầy sau 2 ngày',
+  domain: 'Event bus / Xử lý sự kiện',
   level: 'senior',
   severity: 'P1',
   minutes: 25,
-  story: `**Bo canh du an:** Dich vu {{OrderEventService}} xu ly don hang. Moi khi co don moi, code dang ky mot listener vao {{EventBus}} de nhan thong bao khi don thay doi trang thai. Listener giu mot tham chieu manh den doi tuong ngia canh cua request (don hang, khach hang, chi tiet thanh toan - vua tram kilobyte).
-**Su co:** Trong 2 ngay, heap tang dan va dich vu bi {{OutOfMemoryError}}. Heap dump cho th hien hang trieu doi tuong {{OrderContext}} khong the thu gom, moi object duoc giu boi mot listener trong {{EventBus}}. Nguyen nhan: moi request goi {{bus.registerListener(listener)}} nhung **khong bao gio goi {{bus.unregisterListener(listener)}}**. Danh sach listener trong bus chi dai them, khong bao gio ngan lai.
-**Nhiem vu cua ban:**
-1. Doc code {{OrderEventService.placeOrder}} va {{EventBus}}, tim vi sao listener bi tich luu.
-2. Sua: (a) dang ky listener **mot lan** khoi khoi dong dich vu thay vi moi request; hoac (b) goi {{unregisterListener}} sau khi xu ly xong (trong {{finally}}).
-3. Bam **Chay test**: test goi placeOrder N lan, kiem tra so listener trong bus khong tang theo N (starter tang, reference khong tang).`,
+  story: `**Bối cảnh dự án:** Dịch vụ {{OrderEventService}} xử lý đơn hàng. Mỗi khi có đơn mới, code đăng ký một listener vào {{EventBus}} để nhận thông báo khi đơn thay đổi trạng thái. Listener giữ một tham chiếu mạnh đến đối tượng ngữ cảnh của request (đơn hàng, khách hàng, chi tiết thanh toán - vài kilobyte).
+**Sự cố:** Trong 2 ngày, heap tăng dần và dịch vụ bị {{OutOfMemoryError}}. Heap dump cho thấy hàng triệu đối tượng {{OrderContext}} không thể thu gom, mỗi object được giữ bởi một listener trong {{EventBus}}. Nguyên nhân: mỗi request gọi {{bus.registerListener(listener)}} nhưng **không bao giờ gọi {{bus.unregisterListener(listener)}}**. Danh sách listener trong bus chỉ dài thêm, không bao giờ giảm.
+**Nhiệm vụ của bạn:**
+1. Đọc code {{OrderEventService.placeOrder}} và {{EventBus}}, tìm vì sao listener bị tích lũy.
+2. Sửa: (a) đăng ký listener **một lần** khi khởi tạo dịch vụ thay vì mỗi request; hoặc (b) gọi {{unregisterListener}} sau khi xử lý xong (trong {{finally}}).
+3. Bấm **Chạy test**: test gọi placeOrder N lần, kiểm tra số listener trong bus không tăng theo N (starter tăng, reference không tăng).`,
   artifacts: [
     { name: 'order-event.log', lang: 'text', content: `2026-12-01 08:00:00 INFO  OrderEventService : placeOrder order=OD-1001
 2026-12-01 08:00:00 INFO  EventBus : registerListener listener=OrderEventService$1@1a2b3c
@@ -12362,8 +12377,8 @@ Cau hoi kinh dien: "Batch import ngay thang sai ngau nhien khi chay da luong, ba
 Retained heap: 3.2 GB
 Top retainer: EventBus.listeners (java.util.ArrayList) 3.1 GB
   -> OrderEventService$1 (anonymous listener) x 150.000
-  -> moi listener giu OrderContext (don hang + khach hang + thanh toan) ~20 KB
-Nguyen nhan: listener khong bi xoa sau khi xu ly xong, EventBus giu tham chieu manh vin vi vien.` },
+  -> mỗi listener giữ OrderContext (đơn hàng + khách hàng + thanh toán) ~20 KB
+Nguyên nhân: listener không bị xóa sau khi xử lý xong, EventBus giữ tham chiếu mạnh vô niên.` },
   ],
   starter: `// ===== Ha tang (mo phong event bus, KHONG can sua) =====
 import java.util.*;
@@ -12480,63 +12495,63 @@ class OrderEventService {
     }
 }`,
   hints: [
-    'EventBus luu listener trong ArrayList va giu tham chieu manh. Moi placeOrder them listener moi ma khong bao gio xoa -> danh sach dai dan dan.',
-    'Khi dang ky listener o constructor (mot lan lan) listenerCount luon bang 1 bao nhieu placeOrder cung khong tang.',
-    'Hoac co the unregisterListener trong finally sau moi request, nhung dang ky mot lan la trong thuat toan tot hon.',
+    'EventBus lưu listener trong ArrayList và giữ tham chiếu mạnh. Mỗi placeOrder thêm listener mới mà không bao giờ xóa -> danh sách dài dần.',
+    'Khi đăng ký listener ở constructor (một lần duy nhất) thì listenerCount luôn bằng 1 bất kể bao nhiêu placeOrder.',
+    'Hoặc có thể gọi unregisterListener trong finally sau mỗi request, nhưng đăng ký một lần là cách tổng quát tốt hơn.'
   ],
-  rootCause: `**EventBus giu tham chieu manh den listener, va listener khong bao gio duoc bo.** Moi request goi {{registerListener}} them mot listener moi vao ArrayList cua bus. Listener ma Danh cho OrderContext (don hang, khach hang, thanh toan) voi payload ~200 KB. Sau 150.000 request, bus giu 150.000 listener x 200 KB = 30 GB (tai sao heap bi het). Vi listener khong bi unregister, garbage collector khong thu duoc OrderContext ngay ca khi request da xong xuong.`,
-  fix: `### Cach sua trong bai
-1. **Dang ky listener mot lan trong constructor**, khong dang ky moi request. Listener se duoc su dung chung cho tat ca placeOrder.
-2. Neu phai dang ky moi request, phai goi {{unregisterListener(listener)}} trong {{finally}} sau khi publish xong.
-3. **Nguyen tac chung**: object dang ky listener (observer) phai co khao noi bo listener khi khong can nua, neu khong se roi loi ro ri bo nho (listener leak).
+  rootCause: `**EventBus giữ tham chiếu mạnh đến listener, và listener không bao giờ được giải phóng.** Mỗi request gọi {{registerListener}} thêm một listener mới vào ArrayList của bus. Listener tham chiếu đến OrderContext (đơn hàng, khách hàng, thanh toán) với payload ~200 KB. Sau 150.000 request, bus giữ 150.000 listener x 200 KB = 30 GB (tại sao heap bị hết). Vì listener không bị unregister, garbage collector không thu được OrderContext ngay cả khi request đã hoàn tất.`,
+  fix: `### Cách sửa trong bài
+1. **Đăng ký listener một lần trong constructor**, không đăng ký mỗi request. Listener sẽ được sử dụng chung cho tất cả placeOrder.
+2. Nếu buộc phải đăng ký mỗi request, phải gọi {{unregisterListener(listener)}} trong {{finally}} sau khi publish xong.
+3. **Nguyên tắc chung:** đối tượng đăng ký listener (observer) phải có cách hủy listener khi không cần nữa, nếu không sẽ rò rỉ bộ nhớ (listener leak).
 
 ~~~java
 // Constructor
 this.listener = orderId1 -> { /* ... */ };
-bus.registerListener(listener);   // dang ky mot lan
+bus.registerListener(listener);   // đăng ký một lần
 
-// placeOrder khong dang ky lai, chi publish
+// placeOrder không đăng ký lại, chỉ publish
 bus.publish(orderId);
 ~~~
 
-### Tren production thuc
-- Event bus thanh phan (Guava EventBus, Spring ApplicationEventPublisher, vertx EventBus) deu giu tham chieu listener. Neu listener la anonymous class hoac lambda, no giu tham chieu den class ngoai chu (service) va het tat ca field cua no.
-- Dang ky listener mot lan khoi khoi dong bean (@PostConstruct), hoac su dung weak reference (WeakHashMap) cho listener neu khong the kiem soat huy su kien.
-- Heap dump + Eclipse MAT/Memory Analyzer de tim top retainer (ArrayList cua event bus) nhu trong artifact heap-dump.
+### Trên production thực
+- Event bus thành phần (Guava EventBus, Spring ApplicationEventPublisher, vertx EventBus) đều giữ tham chiếu listener. Nếu listener là anonymous class hoặc lambda, nó giữ tham chiếu đến class ngoài (service) và hết tất cả field của nó.
+- Đăng ký listener một lần khi khởi tạo bean (@PostConstruct), hoặc dùng weak reference (WeakHashMap) cho listener nếu không kiểm soát được huỷ sự kiện.
+- Heap dump + Eclipse MAT/Memory Analyzer để tìm top retainer (ArrayList của event bus) như trong artifact heap-dump.
 
-### Phong ngua
-- Code review: tim moi lan goi registerListener / addListener, dam bao co ung unregister / remove tai vi tri dung.
-- Test: goi thao tac N lan, assert listenerCount khong tang theo N.
-- Gi am sat heap va so luong listener qua JMX / Micrometer.
+### Phòng ngừa
+- Code review: tìm mọi lần gọi registerListener / addListener, đảm bảo có unregister / remove ở vị trí đúng.
+- Test: gọi thao tác N lần, assert listenerCount không tăng theo N.
+- Giám sát heap và số lượng listener qua JMX / Micrometer.
 
-### Lien he phong van
-Cau hoi: "Event bus / listener bi ro ri bo nho, ban sua the sao?" Tra loi: xac nhan bus giu tham chieu listener, listener khong duoc huy -> GC khong thu duoc; sua bang dang ky mot lan hoac unregister sau su dung; neu phai dang ky dong, su dung weak reference hoac clear listener period. Nhu buoc biet GC phan vung va strong/weak/phantom reference.`,
+### Liên hệ phỏng vấn
+Câu hỏi: "Event bus / listener bị rò rỉ bộ nhớ, bạn sửa thế nào?" Trả lời: xác nhận bus giữ tham chiếu listener, listener không bị huỷ -> GC không thu được; sửa bằng đăng ký một lần hoặc unregister sau khi sử dụng; nếu phải đăng ký động, dùng weak reference hoặc clear listener theo chu kỳ. Những bước cần biết GC phân vùng và strong/weak/phantom reference.`,
   related: ['concurrency-009'],
   tags: ['event bus', 'listener leak', 'memory leak', 'strong reference', 'garbage collection', 'heap', 'OutOfMemoryError']
 },
 {
   id: 'bug-061',
-  title: 'hashCode doi sau khi add vao HashSet: remove khong thanh cong, doi soat sai',
+  title: 'hashCode đổi sau khi add vào HashSet: remove không thành công, đối soát sai',
   domain: 'Java core / Collections',
   level: 'senior',
   severity: 'P1',
   minutes: 25,
-  story: `**Bo canh du an:** Dich vu theo doi don hang dang xu ly dung {{HashSet<Order>}} de dam bao mot don chi duoc xu ly mot lan. Moi don co ma {{orderId}} (bo dinh danh, khong doi) va {{status}} (trang thai, thay doi: NEW -> PROCESSING -> DONE). Code viet {{hashCode}} va {{equals}} dua tren ca {{orderId}} va {{status}}.
-**Su co:** Don {{OD-5001}} duoc add vao tap khi status={{NEW}}. Sau do status doi thanh {{PROCESSING}}. Code goi {{remove(od)}} de lay don ra khoi tap, nhung remove tra {{false}} vi hashCode da doi (status khac) nen HashSet khong tim thay don. Tap van chua don cu, doi soat dem sai: he thong cho la don con dang xu ly, thuc te da xu ly xong. Hai don cung ma co the bi add lai -> xu ly trung lap.
-**Nhiem vu cua ban:**
-1. Doc code {{Order}} va dich vu dung HashSet, tim vi sao remove khong thanh cong.
-2. Sua: {{hashCode}} va {{equals}} chi duoc dua tren truong bo dinh danh {{orderId}}; khong duoc su dung truong thay doi nhu {{status}}.
-3. Bam **Chay test**: test add don, doi status, roi remove -> phai true (starter false, reference true).`,
+  story: `**Bối cảnh dự án:** Dịch vụ theo dõi đơn hàng đang xử lý dùng {{HashSet<Order>}} để đảm bảo một đơn chỉ được xử lý một lần. Mỗi đơn có mã {{orderId}} (bộ định danh, không đổi) và {{status}} (trạng thái, thay đổi: NEW -> PROCESSING -> DONE). Code viết {{hashCode}} và {{equals}} dựa trên cả {{orderId}} và {{status}}.
+**Sự cố:** Đơn {{OD-5001}} được add vào tập khi status={{NEW}}. Sau đó status đổi thành {{PROCESSING}}. Code gọi {{remove(od)}} để lấy đơn ra khỏi tập, nhưng remove trả {{false}} vì hashCode đã đổi (status khác) nên HashSet không tìm thấy đơn. Tập vẫn còn đơn cũ, đối soát đếm sai: hệ thống cho là đơn còn đang xử lý, thực tế đã xử lý xong. Hai đơn cùng mã có thể bị add lại -> xử lý trùng lặp.
+**Nhiệm vụ của bạn:**
+1. Đọc code {{Order}} và dịch vụ dùng HashSet, tìm vì sao remove không thành công.
+2. Sửa: {{hashCode}} và {{equals}} chỉ dựa trên trường bộ định danh {{orderId}}; không dùng trường thay đổi như {{status}}.
+3. Bấm **Chạy test**: test thêm đơn, đổi status, rồi remove -> phải true (starter false, reference true).`,
   artifacts: [
     { name: 'order-processor.log', lang: 'text', content: `2026-12-02 09:00:00 INFO  OrderProcessor : startProcessing OD-5001 status=NEW
 2026-12-02 09:00:01 INFO  OrderProcessor : status OD-5001 NEW -> PROCESSING
 2026-12-02 09:00:02 WARN  OrderProcessor : remove OD-5001 tra false (khong tim thay trong HashSet)
 2026-12-02 09:00:03 WARN  OrderProcessor : processingCount=1 (don van con trong tap, nhung da xu ly xong)
 2026-12-02 09:05:00 ERROR OrderProcessor : don OD-5001 duoc xu ly hai lan (add lai vi remove that bai)` },
-    { name: 'audit-2026-12-02.txt', lang: 'text', content: `KIEM TOA DON HANG 02/12/2026
-Don OD-5001: status DB = DONE, nhung HashSet con chua don (remove that bai)
-Loi: hashCode/equals dung status (trang thai thay doi), HashSet khong tim thay don sau khi doi trang thai
-Hau qua: 12 don bi xu ly trung lap, tong tien thu thua 24.000.000 VND` },
+    { name: 'audit-2026-12-02.txt', lang: 'text', content: `KIỂM TOA ĐƠN HÀNG 02/12/2026
+Đơn OD-5001: status DB = DONE, nhưng HashSet vẫn còn đơn (remove thất bại)
+Lỗi: hashCode/equals dùng status (trạng thái thay đổi), HashSet không tìm thấy đơn sau khi đổi trạng thái
+Hậu quả: 12 đơn bị xử lý trùng lặp, tổng tiền thu thừa 24.000.000 VND` },
   ],
   starter: `// ===== Ha tang (mo phong tap don dang xu ly, KHONG can sua) =====
 import java.util.*;
@@ -12650,28 +12665,28 @@ class OrderProcessor {
     int processingCount() { return processing.size(); }
 }`,
   hints: [
-    'HashSet dung hashCode de tim vung va equals de xac nhan phan tu. Neu hashCode doi sau khi add, HashSet tim khong ra don o vung cu.',
-    'Nguyen tac collections: khong bao doi doi tuong duoc dung trong HashSet / HashMap nhung co anh huong den hashCode hoac equals.',
-    'orderId la bo dinh danh khong doi, nen dung chung cho hashCode va equals. status thay doi nen khong duoc dung.',
+    'HashSet dùng hashCode để tìm vùng và equals để xác nhận phần tử. Nếu hashCode đổi sau khi add, HashSet tìm không ra đơn ở vùng cũ.',
+    'Nguyên tắc collections: không bao giờ đổi đối tượng đang dùng trong HashSet / HashMap nếu nó ảnh hưởng đến hashCode hoặc equals.',
+    'orderId là bộ định danh không đổi, nên dùng chung cho hashCode và equals. status thay đổi nên không được dùng.'
   ],
-  rootCause: `**hashCode/equals dua tren truong thay doi (status), lam HashSet khong tim thay don sau khi trang thai doi.** 
-- Buoc 1: add OD-5001 voi status=NEW. hashCode = hash(OD-5001, NEW), luu vao vung bucket tuong ung.
-- Buoc 2: status doi thanh PROCESSING. Doi tuong o cung vi tri trong bo nho, nhung hashCode bnay thanh hash(OD-5001, PROCESSING) (khac bucket).
-- Buoc 3: remove(OD-5001) voi status=PROCESSING. HashSet tinh hashCode moi, tim o bucket khac, khong tim thay don. Tra false.
-- Ket qua: don van con trong tap (count=1) nhung code cho la da lay ra. Neu add lai don cung ma, HashSet chap nhan (vi o bucket khac) -> xu ly trung lap.
+  rootCause: `**hashCode/equals dựa trên trường thay đổi (status), làm HashSet không tìm thấy đơn sau khi trạng thái đổi.**
+- Bước 1: add OD-5001 với status=NEW. hashCode = hash(OD-5001, NEW), lưu vào vùng bucket tương ứng.
+- Bước 2: status đổi thành PROCESSING. Đối tượng vẫn ở cùng vị trí trong bộ nhớ, nhưng hashCode bây giờ là hash(OD-5001, PROCESSING) (khác bucket).
+- Bước 3: remove(OD-5001) với status=PROCESSING. HashSet tính hashCode mới, tìm ở bucket khác, không tìm thấy đơn. Trả false.
+- Kết quả: đơn vẫn còn trong tập (count=1) nhưng code cho là đã lấy ra. Nếu add lại đơn cùng mã, HashSet chấp nhận (vì ở bucket khác) -> xử lý trùng lặp.
 
-Duong dan thanh cong: artifact order-processor.log ghi remove tra false va processingCount=1 sau khi da xu ly xong. Audit ghi 12 don xu ly trung lap, tong 24.000.000 VND.
+Đường dẫn thành công: artifact order-processor.log ghi remove trả false và processingCount=1 sau khi đã xử lý xong. Audit ghi 12 đơn xử lý trùng lặp, tổng 24.000.000 VND.
 
-Nguyen nhan goc: vi pham nguyen tac "khong doi doi tuong duoc luu trong HashSet/HashMap neu doi anh huong den hashCode/equals".`,
-  fix: `### Cach sua trong bai
-1. **hashCode va equals chi duoc dua tren orderId** (truong bo dinh danh, khong bao gio doi).
-2. Khong su dung truong thay doi (status, so luong, tien te...) trong hashCode/equals cua doi tuong duoc luu trong HashSet / HashMap.
-3. Neu can tim kiem theo status, dung mot cau truc du lieu khac (vi du Map<status, Set<Order>>) thay doi doi tuong chinh.
+Nguyên nhân gốc: vi phạm nguyên tắc "không đổi đối tượng được lưu trong HashSet/HashMap nếu nó ảnh hưởng đến hashCode/equals".`,
+  fix: `### Cách sửa trong bài
+1. **hashCode và equals chỉ dựa trên orderId** (trường bộ định danh, không bao giờ đổi).
+2. Không dùng trường thay đổi (status, số lượng, tiền tệ...) trong hashCode/equals của đối tượng được lưu trong HashSet / HashMap.
+3. Nếu cần tìm kiếm theo status, dùng một cấu trúc dữ liệu khác (ví dụ Map<status, Set<Order>>) thay vì đối tượng chính.
 
 ~~~java
 @Override
 public int hashCode() {
-    return Objects.hash(orderId);   // chi orderId, khong co status
+    return Objects.hash(orderId);   // chỉ orderId, không có status
 }
 
 @Override
@@ -12679,22 +12694,22 @@ public boolean equals(Object o) {
     if (this == o) return true;
     if (o == null || getClass() != o.getClass()) return false;
     Order other = (Order) o;
-    return orderId.equals(other.orderId);   // chi orderId
+    return orderId.equals(other.orderId);   // chỉ orderId
 }
 ~~~
 
-### Tren production thuc
-- **Nguyen tac collections**: doi tuong muutable khong duoc duoc dung trong HashSet / HashMap neu trang thai duoc su dung trong hashCode/equals. Neu phai doi, can remove, doi, moi add lai.
-- **Database**: entity JPA voi @Id la orderId, equals/hashCode chi theo @Id (khong theo field thay doi) de tranh loi khi luu vao Set / Map trong transaction.
-- **Check style**: SpotBugs co rule "Mutable field used in equals/hashCode" de canh bao tu dong.
+### Trên production thực
+- **Nguyên tắc collections:** đối tượng mutable không được dùng trong HashSet / HashMap nếu trạng thái được dùng trong hashCode/equals. Nếu phải đổi, cần remove, đổi, thêm lại.
+- **Database:** entity JPA với @Id là orderId, equals/hashCode chỉ theo @Id (không theo field thay đổi) để tránh lỗi khi lưu vào Set / Map trong transaction.
+- **Check style:** SpotBugs có rule "Mutable field used in equals/hashCode" để cảnh báo tự động.
 
-### Phong ngua
-- Code review: tim class co @EqualsAndHashCode (Lombok) hoac viet tay equals/hashCode, kiem tra co truong thay doi khong.
-- Test: add vao HashSet, doi trang thai, roi assert remove thanh cong.
-- Su dung record (Java 14+) hoac immutable class cho doi tuong luu trong Set / Map.
+### Phòng ngừa
+- Code review: tìm class có @EqualsAndHashCode (Lombok) hoặc viết tay equals/hashCode, kiểm tra có trường thay đổi không.
+- Test: add vào HashSet, đổi trạng thái, rồi assert remove thành công.
+- Dùng record (Java 14+) hoặc immutable class cho đối tượng lưu trong Set / Map.
 
-### Lien he phong van
-Cau hoi: "Vi sao HashSet remove khong thay doi tuong sau khi doi field?" Tra loi: hashCode doi -> HashSet tim o bucket khac -> khong tim thay. Nguyen tac: khong doi doi tuong trong HashSet/HashMap neu field anh huong den hashCode/equals. Sua bang chi dung truong bo dinh danh khong doi.`,
+### Liên hệ phỏng vấn
+Câu hỏi: "Vì sao HashSet remove không tìm thấy đối tượng sau khi đổi field?" Trả lời: hashCode đổi -> HashSet tìm ở bucket khác -> không tìm thấy. Nguyên tắc: không đổi đối tượng trong HashSet/HashMap nếu field ảnh hưởng đến hashCode/equals. Sửa bằng chỉ dùng trường bộ định danh không đổi.`,
   related: ['collections-001'],
   tags: ['hashCode', 'equals', 'HashSet', 'mutable object', 'collections', 'Java core', 'remove']
 },
