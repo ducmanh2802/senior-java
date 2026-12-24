@@ -15893,5 +15893,341 @@ HƯ CẤU: bảng sales_orders 300 triệu dòng, báo cáo doanh thu tháng ch�
   ],
   tags: ['oracle', 'awr', 'ash', 'v$sql', 'sql monitor', 'performance tuning', 'diagnostics pack', 'elapsed time', 'buffer gets', 'senior']
 },
+{
+  id: 'sql-190',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Một service Java dùng JDBC PreparedStatement với bind cho khoảng ngày và chạy cùng câu SELECT orders JOIN customers. Có hôm chạy 0,8 giây, hôm sau 38 giây dù bảng gần như không đổi. Vì sao cùng câu lệnh, cùng kiểu bind mà plan thay đổi? Giải thích bind peeking, adaptive cursor sharing, và cách bạn đo để biết child cursor nào, giá trị bind nào gây plan xấu; sửa thế nào.',
+  a: `**Tóm tắt:** Cùng một chuỗi SQL có thể có nhiều child cursor, mỗi child là một kế hoạch (plan) riêng, vì Oracle hard parse có thể "peek" giá trị bind để ước lượng số dòng. Nếu lần đầu là ngày thường với 12 đơn mà optimizer chọn nested loops, thì ngày khuyến mãi với 2,4 triệu đơn vẫn có thể dùng plan đó cho đến khi adaptive cursor sharing (ACS) tạo child mới. Vì vậy bạn phải đọc theo sql_id + child_number, so E-Rows, A-Rows, Buffers và A-Time của từng child, rồi sửa ở gốc (thống kê, histogram, cấu trúc query) thay vì vội bỏ bind hay nhồi hint.
+
+### Vì sao cùng câu lệnh nhưng plan khác
+Oracle lưu truy vấn đã parse trong shared pool theo gần như nguyên văn câu lệnh (SQL text), không theo giá trị bind. Một SQL_ID có thể nhiều dòng trong V$SQL, mỗi dòng là một child cursor với CHILD_NUMBER riêng và thường có PLAN_HASH_VALUE khác nhau. Child cursor giữ plan đã chọn và các thống kê thực thi; lần sau nếu plan vẫn hợp lệ, Oracle dùng soft parse và tái dùng child, không hard parse lại.
+
+Trình tự đơn giản:
+1. Lần đầu chạy: hard parse, optimizer dựng plan, có thể peek giá trị bind.
+2. Lần sau cùng bind: soft parse, tái dùng child cũ nếu còn khả dụng.
+3. Lần sau bind khác: vẫn có thể tái dùng child cũ, hoặc ACS quyết định tạo child mới.
+4. Khi thống kê/định dạng/optimizer thay đổi, child cũ có thể bị obsolete và tạo child mới.
+
+Ví dụ thời gian cho một query đơn:
+
+~~~text
+lần 1  24/12  12 đơn      hard parse, peek bind ngày thường  -> plan nested loops, 0,8 giây
+lần 2  24/12  12 đơn      soft parse, tái dùng plan cũ       -> 0,8 giây
+lần 3  24/11  2,4 triệu    vẫn dùng plan cũ                   -> 38 giây
+lần 4  24/11  2,4 triệu    ACS tạo child 2, hash join          -> 1,6 giây
+~~~
+
+Điểm cốt lõi: plan không thuộc về "giá trị bind" như một thuộc tính cố định; nó thuộc về một child cursor, mà child lại được chọn theo lần parse và lịch sử chạy.
+
+### Bind peeking: cái gì, vì sao, hoạt động thế nào
+Bind peeking là cơ chế Oracle dùng giá trị bind thực tế khi hard parse để ước lượng cardinality, thay vì chỉ dùng thống kê trung bình của cột. Vì sao cần: một cột ngày có thể 12 dòng ở ngày thường và 2,4 triệu dòng ở khuyến mãi; nếu optimizer giả định mọi giá trị như nhau, nó có thể chọn sai access path. Peek cho phép nó "nhìn" giá trị cụ thể lúc parse và tính selectivity theo phân phối.
+
+Hoạt động gần đúng:
+1. Ứng dụng gửi câu SQL đã bind, không nối giá trị vào text.
+2. Oracle tìm cursor trong shared pool; nếu có child phù hợp, soft parse và chạy.
+3. Nếu phải hard parse, Oracle lấy giá trị bind đang truyền (peek), dùng nó với thống kê bảng/index để ước lượng số dòng và chi phí.
+4. Optimizer chọn plan theo cost model, lưu child cursor.
+5. Các lần chạy sau với bind khác có thể tái dùng child đó, hoặc ACS tạo child mới nếu thấy cần.
+
+Peek hữu ích khi phân bố phức tạp và giá trị đầu tiên điển hình. Nó có hại khi giá trị đầu tiên là đại diện xấu: ví dụ một ngày tháng nhỏ, một giá trị rác, hoặc một vùng dữ liệu vừa được load xong mà thống kê chưa cập nhật. Đây không phải lỗi JDBC; đây là đánh đổi giữa tái dùng plan nhanh và ước lượng đúng cho mọi giá trị.
+
+Một điểm dễ nhầm: cursor_sharing = FORCE/SIMILAR biến literal thành bind để giảm truy vấn trùng, nhưng nó đổi ngữ cảnh parse và có thể tạo ra behavior khác; nó không phải cách chữa bind peeking. Và nối giá trị vào SQL để "cho plan đúng" tạo SQL_ID mới, làm nhiễm shared pool và vẫn có rủi ro injection nếu lỏng lẻo.
+
+### Adaptive cursor sharing: khi nào Oracle tạo child mới
+ACS ra đời ở Oracle 11g để xử lý đúng tình huống trên: Oracle theo dõi giá trị bind và nếu thấy các giá trị khác cần kế hoạch khác, nó tạo thêm child cursor cho cùng SQL_ID. Mục tiêu là nhiều plan tốt hơn cho nhiều kiểu truy vấn, thay vì một plan trung bình cho tất cả.
+
+Các điểm cần biết:
+- ACS thường bật mặc định từ 11g; có tham số ẩn để tắt, nên không thiết kế hệ thống dựa vào việc bật/tắt bằng cách sửa tham số ẩn.
+- ACS không tức thời: cần thời gian và vài lần chạy để phát hiện khác biệt; lần chạy đầu của một giá trị lạ vẫn có thể dùng plan cũ và vẫn chậm.
+- V$SQL có nhiều dòng cho một SQL_ID; V$SQL_SHARED_CURSOR ghi lý do child không khớp (thống kê, optimizer, dữ liệu bind...). V$SQL_PLAN_STATISTICS_ALL/DBMS_XPLAN đọc được số liệu theo child.
+- "Nhiều child" không tự động là bad: mỗi child có thể đúng cho một phân phối. Vấn đề là child nào đang chạy cho giá trị nào và nó có tốt không.
+- 12c có "adaptive plan" (plan có thể đổi trong lúc chạy dựa trên số dòng runtime) — khác với ACS (nhiều child cho nhiều bind). Đừng dùng hai thuật ngữ này lẫn.
+- Child cũ có thể bị obsolete/xóa do pressure shared pool hoặc thay đổi thống kê; số child hiện có không phải lịch sử toàn bộ.
+
+### Cách đo: từ bind đến child cursor đến plan
+Bước 1: giữ SQL text ổn định. Đo bằng một PreparedStatement như sau, chỉ đổi bind, không nối ngày vào chuỗi:
+
+~~~java
+String sql = "SELECT o.order_id, o.amount, c.name "
+    + "FROM orders o JOIN customers c ON c.customer_id = o.customer_id "
+    + "WHERE o.created_at >= ? AND o.created_at < ?";
+try (PreparedStatement ps = conn.prepareStatement(sql)) {
+    ps.setTimestamp(1, Timestamp.valueOf("2026-12-24 00:00:00"));   // ngày thường: ~12 đơn
+    ps.setTimestamp(2, Timestamp.valueOf("2026-12-25 00:00:00"));
+    try (ResultSet rs = ps.executeQuery()) { while (rs.next()) { /* đọc */ } }
+
+    ps.setTimestamp(1, Timestamp.valueOf("2026-11-24 00:00:00"));   // khuyến mãi: ~2,4 triệu đơn
+    ps.setTimestamp(2, Timestamp.valueOf("2026-11-27 00:00:00"));
+    try (ResultSet rs = ps.executeQuery()) { while (rs.next()) { /* đọc */ } }
+}
+~~~
+
+Bước 2: tìm SQL_ID và liệt kê child. Cần quyền xem V$SQL (thường cần grant cho role DBAs hoặc công cụ monitoring); nếu không, dùng AWR/ASH hoặc log sql_id/plan_hash_value ở ứng dụng.
+
+~~~sql
+SELECT sql_id, child_number, plan_hash_value, executions, rows_processed, buffer_gets
+FROM v$sql
+WHERE sql_text LIKE '%FROM orders o JOIN customers c%'
+ORDER BY sql_id, child_number;
+~~~
+
+Bước 3: xem plan thực tế của từng child, kèm số liệu thực:
+
+~~~sql
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('SQL_ID_HERE', 0, 'ALLSTATS LAST'));
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('SQL_ID_HERE', 1, 'ALLSTATS LAST'));
+~~~
+
+Nếu bỏ child_number mà vẫn có sql_id, Oracle mặc định hiện child 0, không phải child đang chạy cho giá trị hiện tại; chỉ bỏ cả sql_id và child_number thì mới hiện plan câu lệnh vừa chạy trong session. Vì vậy hãy chỉ rõ child để tránh đọc nhầm.
+
+Cách đọc:
+- E-Rows là ước tính, A-Rows là tổng dòng thực tế đã đi qua bước (đã cộng qua nhiều Starts). Chênh lệch lớn có thể do thống kê cũ, thiếu histogram, hoặc bind ngoài phân phối.
+- Starts là số lần bước được bắt đầu. Bước con có Starts > 1 (như nested loops) thì đừng nhân A-Rows/Buffers một cách máy móc; đọc cây và hiểu nguồn dòng.
+- Buffers là buffer gets (đọc logical), không phải disk reads; disk reads có cột riêng. Buffers cao có thể vẫn là cache hit, nhưng vẫn tốn CPU.
+- A-Time là thời gian thực tế của bước, thường đọc theo cây và so sánh tương đối; nó có thể bao gồm thời gian của con. Đừng coi A-Time của cha bằng thời gian chỉ riêng cha.
+- Nếu hai child có E-Rows/A-Rows đều đúng nhưng một child vẫn chậm, vấn đề thường là plan/access path, không phải ước lượng sai. Nếu cả hai đều lệch, mới nghi thống kê/histogram.
+
+### Bảng trade-off: bind/literal và một child/nhiều child
+| Lựa chọn | Ưu | Nhược |
+|---|---|---|
+| Bind + PreparedStatement | Tái dùng parse/plan, an toàn, SQL text ổn định | Bind peeking có thể chọn plan cho giá trị đầu; cần ACS/child hoặc thống kê tốt |
+| Nối literal vào SQL | Mỗi giá trị có plan riêng, không cần peek | Tạo SQL_ID/child mới, nhiễm shared pool, rủi ro injection, khó tái dùng |
+| Một child, ép một plan | Đơn giản, dễ dự đoán/debug | Plan tốt cho một phân phối, có thể rất chậm cho giá trị khác |
+| Nhiều child/ACS | Mỗi phân phối có plan phù hợp hơn | Phức tạp, phụ thuộc thống kê, lần đầu có thể chậm, khó debug |
+| SQL Plan Baseline | Khoá plan tốt cho câu báo cáo quan trọng | Có thể chặn plan tốt mới; cần evolve/disable và test |
+
+### Sửa thế nào, theo thứ tự
+1. Xác định có cần nhiều plan không. Nếu có, để ACS làm việc; đo p95 theo giá trị bind/phân khúc, không chỉ trung bình toàn query.
+2. Kiểm tra thống kê: thống kê cũ, bảng vừa load, index/partition vừa thay. Chạy DBMS_STATS cho bảng/index liên quan, có histogram trên cột phân bố lệch. Extended statistics cho tổ hợp cột (ví dụ ngày + trạng thái) khi ước lượng tổ hợp sai.
+3. Kiểm tra E-Rows/A-Rows từng child. Nếu lệch lớn, sửa ước lượng trước; nếu đúng mà plan xấu, sửa cấu trúc query/access path: lọc sớm hơn, index phù hợp, partition pruning, đổi thứ tự join, hoặc tách query cho phân khúc lớn/nhỏ.
+4. Nếu một plan tốt cho hầu hết giá trị nhưng một giá trị hiếm cần plan khác, cân nhắc SQL Plan Baseline cho plan tốt, nhưng hiểu rằng baseline gắn với kế hoạch/SQL và có thể ảnh hưởng các giá trị khác; hãy test trên production-like, không áp mù. Nếu cần plan cho một khối riêng, tách query thành statement riêng thường rõ hơn là ép một statement phục vụ mọi giá trị.
+5. Tránh cursor_sharing = FORCE như biện pháp chung; tránh nối giá trị vào SQL. Giữ bind, giữ text ổn định, và dùng bind đúng kiểu để tránh implicit cast làm mất index.
+6. Với JDBC/Hibernate: dùng PreparedStatement/bind, không dựng SQL bằng nối chuỗi theo giá trị; nếu framework sinh SQL khác nhau theo tham số, đó là vấn đề thiết kế câu lệnh, không phải "bind peeking". Theo dõi sql_id/child ở ứng dụng hoặc APM để gán với endpoint/batch.
+
+### Pitfall production
+- Lần chạy đầu sau khi nâng cấp/gather stats có thể chậm vì child mới/plan mới; ACS có thể chưa kịp. Đo trên dữ liệu production-like và theo lịch, không chỉ đo trên bảng test nhỏ.
+- Bind kiểu sai hoặc implicit cast (ví dụ cột DATE nhưng bind chuỗi) có thể làm index không dùng được và thay đổi ước lượng; kiểm tra kiểu ở tầng JDBC.
+- V$SQL có thể bị xóa/shared pool flush; mất lịch sử không có nghĩa vấn đề hết. Dùng AWR/ASH, log sql_id/plan_hash_value, hoặc đo lại với bind đại diện.
+- Chỉ so sánh trung bình có thể che một giá trị hiếm nhưng rất chậm. Dùng p95/p99, theo child, theo khối ngày/khuyến mãi.
+- Hint như /*+ INDEX(...) */ có thể che vấn đề tạm thời nhưng làm plan cứng vào một phân phối; nếu dữ liệu tăng, plan có thể tệ hơn. Chỉ dùng khi đã đo và có lý do rõ.
+- Nhiều child có thể làm phức tạp việc dự trữ/kế hoạch (capacity, tuning). Ghi lại child nào dùng cho workload nào để không vô tình "chốt" một plan xấu bằng baseline.
+
+### Ví dụ đời thực
+Công ty hư cấu Minh An có bảng orders 420 triệu dòng, customers 1,2 triệu dòng. Báo cáo "đơn hàng trong khoảng ngày kèm tên khách" dùng một PreparedStatement với bind ngày. Ngày thường 24/12 có khoảng 12 đơn: plan nested loops (orders theo index ngày, rồi truy customers theo PK) chạy 0,8 giây. Đến khuyến mãi 24-27/11 có 2,4 triệu đơn: cùng plan nested loops làm khoảng 2,4 triệu lần tra index và bảng, tốn 38 giây, khoảng 9,5 triệu buffer gets. Sau khi ACS phát hiện khác biệt, child 2 dùng hash join: build bảng 1,2 triệu, probe 2,4 triệu đơn theo index ngày, chạy 1,6 giây và khoảng 1,1 triệu buffer gets. Trong mỗi child, E-Rows/A-Rows khớp (12/12 và 2,4 triệu/2,4 triệu), nên vấn đề không phải ước lượng sai mà là dùng plan của phân phối khác cho phân phối này. Lần chạy Black Friday đầu tiên vẫn có thể 38 giây cho đến khi child 2 được tạo; các lần sau nhanh hơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ không kết luận vội query chậm vì thiếu index. Tôi xem cùng SQL_ID có nhiều child cursor hay không, vì bind có thể làm plan khác nhau. Oracle hard parse có thể peek giá trị bind để ước lượng số dòng; nếu lần đầu là ngày thường với 12 đơn, optimizer chọn nested loops; đến khuyến mãi với 2,4 triệu đơn, cùng plan đó làm 2,4 triệu lần tra index và mất 38 giây. Adaptive cursor sharing từ 11g giúp tạo thêm child cursor khi thấy giá trị bind cần plan khác; tôi xem V$SQL theo sql_id và child_number, rồi DBMS_XPLAN DISPLAY_CURSOR với ALLSTATS LAST cho từng child, so E-Rows, A-Rows, Buffers và A-Time. Nếu ước lượng đúng trong từng child nhưng plan vẫn xấu cho một giá trị, tôi xử lý bằng thống kê, histogram, extended statistics hoặc đổi cấu trúc query, không vội bỏ bind hay nhồi hint. Nếu ACS chưa kịp tạo child, lần chạy đầu vẫn có thể chậm; tôi đo trên dữ liệu production-like và theo dõi theo child, không chỉ trung bình toàn câu lệnh."
+
+> Senior tip: Khi thấy nhiều child cursor, ghi sql_id, child_number, giá trị bind đại diện, thời gian và buffer của từng child vào bảng theo dõi; đừng xóa shared pool để "reset" plan, và đừng dùng hint để che một vấn đề thống kê khi dữ liệu vẫn đang thay đổi.
+`,
+  follow: [
+    'Vì sao adaptive cursor sharing có thể cần vài lần chạy mới tạo child cursor, và điều đó ảnh hưởng thế nào đến lần chạy đầu của một báo cáo khuyến mãi?',
+    'Khi nào histogram hoặc extended statistics tốt hơn việc thêm index, và làm sao kiểm tra chúng có được optimizer dùng cho bind?',
+    'Làm sao theo dõi plan theo child cursor dài hạn nếu V$SQL bị xóa hoặc không có quyền truy cập?'
+  ],
+  tags: [
+    'oracle', 'bind peeking', 'adaptive cursor sharing', 'child cursor', 'v$sql',
+    'dbms_xplan', 'jdbc', 'prepared statement', 'plan stability', 'histogram'
+  ]
+},
+{
+  id: 'sql-191',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Một báo cáo Oracle 12c cũ có nhiều hint: /*+ PARALLEL(16) */, /*+ INDEX(orders IDX_ORDERS_DATE) */, /*+ LEADING(o c) USE_HASH(o c) */. Khi chuyển sang DuckDB và Polars, nên giữ hay bỏ hint? Vì sao, và quy trình an toàn nào để không làm chậm hoặc làm sai báo cáo?',
+  a: `**Tóm tắt:** Hint Oracle là comment /*+ ... */ mà parser Oracle hiểu như chỉ dẫn cho optimizer; nó không phải chuẩn SQL và không "chuyển đúng" sang DuckDB hay Polars. Trên engine mới, phần lớn hint sẽ bị bỏ qua như comment hoặc không có ý nghĩa, nên phải inventory, phân loại, đo và bỏ/đổi theo từng câu; chỉ giữ cho câu vẫn chạy trên Oracle và khi đã chứng minh kế hoạch cần nó.
+
+### Hint Oracle hoạt động thế nào, và vì sao không chuyển được
+Hint là chỉ dẫn nhúng trong comment /*+ ... */, thường đặt ngay sau từ khóa SELECT/INSERT/UPDATE/DELETE. Oracle đọc comment đó và dùng nó để định hướng kế hoạch: chọn access path (INDEX, FULL), phương pháp join (USE_HASH, USE_NL, MERGE), thứ tự join (LEADING), mức song song (PARALLEL), hoặc rewrite. Oracle có thể bỏ hint không hợp lệ hoặc không áp dụng, và thường không báo lỗi rõ ràng; vì vậy "có hint" không có nghĩa "plan bị chắc chắn đổi".
+
+Ba hint trong ví dụ:
+- /*+ PARALLEL(16) */: yêu cầu chạy truy vấn/bản ghi song song với độ lớn 16 ở Oracle (execution servers/PX). Đây không phải "mở 16 thread cho application"; nó là degree của planner Oracle.
+- /*+ INDEX(orders IDX_ORDERS_DATE) */: ép dùng index IDX_ORDERS_DATE cho bảng orders. Nếu index bị drop, sai thứ tự cột, hoặc range lớn, hint có thể bị bỏ qua hoặc dẫn tới plan xấu.
+- /*+ LEADING(o c) USE_HASH(o c) */: ép bảng o đứng trước trong join và dùng hash join giữa o và c. Đây là giả định về phân phối dữ liệu và chi phí; khi dữ liệu đổi, giả định có thể sai.
+
+Vì sao không chuyển được: DuckDB và Polars không dùng bộ hint Oracle. DuckDB là engine C++ vectorized, optimizer cost-based, chạy song song trong process, có cấu hình threads/memory/temp; Polars là engine Rust với parallel nội bộ và logical optimizer (predicate/projection pushdown, join planning). Nếu dùng Polars SQL, câu lệnh được biên dịch sang plan của Polars; comment /*+ ... */ vẫn là comment. Kết quả thực tế thường là: hint bị bỏ qua, query vẫn chạy, nhưng bạn mất quyền kiểm soát kế hoạch mà tưởng vẫn đang giữ. Đây là cái bẫy nguy hiểm hơn lỗi cú pháp, vì nó im lặng.
+
+Cũng đừng chỉ có hint là thứ phải sửa: Oracle có NVL/DECODE/ROWNUM/CONNECT BY/MERGE và nhiều cú pháp/function khác, DuckDB/Polars cần viết lại. Hint là một lớp trong việc migrate, không phải toàn bộ.
+
+### Quy trình an toàn: inventory, đo, phân loại, thay đổi
+1. Inventory: tìm /*+ trong file SQL, view, materialized view, stored procedure, dynamic SQL, native query của ORM; ghi query id, engine hiện tại, người sở hữu, lý do từng hint, lần đo cuối. Hint trong comment thường không hiển thị trong UI, nên grep là bắt buộc.
+2. Baseline trên dữ liệu production-like: với mỗi câu, ghi số dòng đầu ra, hash/ tổng của kết quả (ví dụ SUM, MD5 của dòng đã sort), thời gian p50/p95, memory, spill. Nếu câu vẫn chạy Oracle, chụp plan và E-Rows/A-Rows. Không baseline trên bảng test nhỏ rồi suy ra production.
+3. Phân loại từng hint:
+   - Câu vẫn chạy trên Oracle (push-down, báo cáo legacy): giữ chỉ khi đo thấy cần; ghi lý do, người duyệt, ngày review; không copy sang engine mới.
+   - Chỉ chạy DuckDB/Polars: bỏ hint; thay bằng cấu hình engine (threads, memory_limit, temp_directory của DuckDB) hoặc cấu trúc query (lọc theo cột sắp/xếp, đúng key join, pre-aggregate).
+   - Hint encode yêu cầu nghiệp vụ/cấu trúc (ví dụ phải lọc partition, phải dùng index cho một ngưỡng rất nhỏ): chuyển sang WHERE đúng partition/ngưỡng, index/bloom/zone map phù hợp, hoặc tách query; không để hint làm việc thay vì làm rõ dữ liệu.
+4. Thay đổi một câu một lần; chạy test tương đương (cùng snapshot, cùng tham số, so dòng và hash), so timing p95, xem plan. Đo cả range nhỏ, range lớn, dữ liệu lệch; một kết quả trung bình không đủ.
+5. CI: lint chặn /*+ trong file query dành cho engine mới; nếu có môi trường hai engine, chạy query đại diện trên cả hai và fail khi lệch dòng/hash hoặc p95 vượt ngưỡng. Pin phiên bản engine/optimizer, vì behavior đổi giữa các bản.
+6. Nếu vẫn chạy Oracle: khi bỏ hint, kiểm tra SQL Plan Baseline/plan history; SPM có thể giữ kế hoạch cũ, nên bỏ hint không nhất thiết đổi plan. Cần evolve/disable baseline đúng cách và test lại.
+
+Mẫu Java để kiểm soát chéo:
+
+~~~java
+public final class ReportParity {
+    private static final String ORACLE_SQL =
+        "SELECT /*+ PARALLEL(16) */ o.day, SUM(o.amount) AS total "
+        + "FROM orders o WHERE o.created_at >= DATE '2026-01-01' "
+        + "AND o.created_at < DATE '2026-02-01' GROUP BY o.day";
+    private static final String DUCK_SQL =
+        "SELECT day, SUM(amount) AS total FROM orders "
+        + "WHERE created_at >= DATE '2026-01-01' AND created_at < DATE '2026-02-01' GROUP BY day";
+
+    public static void main(String[] args) throws Exception {
+        long oracleRows = count(run(ORACLE_SQL, PARAMS));   // chỉ chạy trên Oracle
+        long duckRows = count(run(DUCK_SQL, PARAMS));       // DuckDB, không hint
+        if (oracleRows != duckRows) throw new IllegalStateException("sai số dòng: " + oracleRows + " vs " + duckRows);
+    }
+}
+~~~
+
+Code minh hoạ ý tưởng; trong thực tế cần cùng schema/ngữ nghĩa ngày, cùng tham số và so cả hash kết quả, không chỉ COUNT.
+
+### Bảng trade-off và khi nào dùng
+| Cách | Khi nào | Rủi ro |
+|---|---|---|
+| Giữ hint | Câu vẫn chạy Oracle, đo thấy plan cần | Cứng vào Oracle; khó migrate; SPM có thể giữ plan cũ; có thể lãng phí nếu không cần |
+| Bỏ hint | Chỉ chạy DuckDB/Polars, engine tự chọn | Plan có thể tệ hơn nếu dữ liệu/đề cấu trúc đổi; phải đo theo phân phối |
+| Đổi sang cấu hình | DuckDB threads/memory/temp; Polars parallelism/engine | Chỉ xử lý tài nguyên, không thay đổi logic truy cập; cấu hình sai có thể chậm/ghi temp |
+| Đổi sang cấu trúc query | Cần lọc partition/ngưỡng, join đúng key, pre-aggregate | Sửa nhiều chỗ, cần test tương đương; có thể làm mất index/index-only |
+| Giữ một phần | Hint chỉ cho một bước/ngữ cảnh cụ thể | Khó đọc, dễ lệch khi refactor; phải document và test |
+
+### Pitfall production
+- Hint bị bỏ qua mà không lỗi: tưởng vẫn kiểm soát plan, thực tế engine tự chọn. Luôn kiểm tra plan/EXPLAIN sau khi migrate, không chỉ chắc query chạy được.
+- Hint trong view/CTE/subquery có thể chỉ áp ở phạm vi bị inline/merge, hoặc bị bỏ qua; hint ở query ngoài không đảm bảo tác động bên trong.
+- Hint INDEX sai thứ tự cột/trung tâm dữ liệu: khi index bị tạo lại hoặc range lớn, plan có thể xấu; PARALLEL(16) trên bảng nhỏ hoặc query đã song song có thể lãng phí.
+- SPM/baseline có thể giữ kế hoạch cũ sau khi bỏ hint; cần kiểm tra, nếu không sẽ tưởng đã sửa mà plan không đổi.
+- Hai engine cần function/cú pháp khác nhau (NVL/DECODE/ROWNUM/CONNECT BY/MERGE); hint không phải chỗ duy nhất phải viết lại. Kiểm tra cả kiểu số/ngày, NULL, sort mặc định.
+- Bỏ hint hàng loạt mà không baseline có thể làm chậm một số query; dùng shadow/canary, so p95, và giữ khả năng rollback (giữ bản SQL cũ trong version control, không chỉ comment).
+- Phiên bản DuckDB/Polars đổi optimizer/parallelism; cấu hình đúng hôm nay có thể không còn tối ưu sau nâng cấp, nên có test định kỳ.
+
+### Ví dụ đời thực
+Công ty hư cấu Minh An có 40 triệu dòng orders, báo cáo doanh thu theo ngày theo kho. Bản Oracle dùng PARALLEL(16), INDEX(orders IDX_ORDERS_DATE), LEADING(o c) USE_HASH(o c) và chạy 12 giây. Chuyển sang DuckDB: hint bị bỏ qua như comment, query scan 40 triệu dòng, 18 giây, khoảng 6 GB RAM, spill 4 GB. Sau khi bỏ hint, thêm lọc theo ngày trên dữ liệu đã sắp/xếp theo created_at (hoặc Parquet chia theo ngày) và đặt memory_limit/temp_directory phù hợp, EXPLAIN ANALYZE cho 2,1 giây và không spill. Nhưng một truy vấn range rất hẹp từng dùng index chạy 0,8 giây; bỏ hint khiến full scan 3,5 giây. Team tách hai nhánh: range nhỏ dùng index/partition riêng, range lớn dùng scan; có test cho cả hai range và giữ nhánh Oracle nếu cần. Bài học: bỏ hint theo câu và theo phân phối giá trị, không bỏ hàng loạt.
+
+### Trả lời mẫu khi phỏng vấn
+"Hint Oracle là comment mà Oracle optimizer hiểu, nên nó không chuyển sang DuckDB hay Polars; thường bị bỏ qua và query vẫn chạy, nên nguy hiểm là tưởng vẫn kiểm soát plan. Tôi sẽ inventory tất cả hint, baseline kết quả và p95 trên dữ liệu production-like, rồi phân loại: câu còn chạy Oracle thì giữ khi đo thấy cần, câu chỉ chạy engine mới thì bỏ và thay bằng cấu hình engine hoặc cấu trúc query như lọc theo cột sắp/xếp, memory/temp, pre-aggregate. Mỗi câu thay đổi một lần, so dòng/hash và p95, đo cả range nhỏ và lớn; CI lint /*+ trong file engine mới và chạy query đại diện trên hai engine nếu có. Tôi cũng nhớ SQL Plan Baseline có thể giữ kế hoạch cũ sau khi bỏ hint, nên phải kiểm tra plan history. Bỏ hint không có baseline là rủi ro, vì một query range nhỏ có thể chuyển từ index sang full scan."
+
+> Senior tip: Hint là tài liệu hóa lý do kế hoạch, không phải công cụ ổn định. Mỗi hint nên có query id, engine, lý do, người duyệt và ngày review; khi migrate, hãy đo trước/sau trên dữ liệu giống production và kiểm tra cả plan lẫn kết quả, vì query chạy đúng chưa chắc đã chạy nhanh.
+
+`,
+  follow: [
+    'Khi một báo cáo vẫn chạy trên Oracle, làm sao quyết định giữ hay bỏ từng hint mà không giảm năng lực của Oracle?',
+    'Làm sao biết một hint Oracle bị bỏ qua hoặc bị SPM giữ kế hoạch cũ, chứ không chỉ thấy query chạy đúng?',
+    'Khi chuyển sang DuckDB, cấu hình threads/memory/temp nên chọn dựa trên số liệu nào và tránh được cái gì?'
+  ],
+  tags: [
+    'oracle', 'hint', 'parallel', 'index hint', 'duckdb', 'polars', 'migration',
+    'sql plan baseline', 'optimizer', 'parity'
+  ]
+},
+{
+  id: 'sql-192',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bạn phải nạp 2,1 tỷ dòng stock_movements từ Oracle sang DuckDB mỗi đêm, job có 90 phút. Bạn dùng số liệu kế hoạch (A-Rows, Buffers, A-Time, TEMP) để quyết định batch size, khóa nào kéo và khi nào đổi chiến lược. Làm thế nào?',
+  a: `**Tóm tắt:** Dùng số liệu plan như đồng hồ đo chi phí thật: A-Rows/Starts/Buffers/A-Time cho biết mỗi bước làm gì và tốn bao nhiêu, trong khi TEMP/spill cho biết có vượt memory hay không. Chọn khóa theo partition hoặc keyset để mỗi batch kế hoạch ổn định, chọn batch size theo bề dòng và memory của DuckDB, và theo dõi p95/spill để đổi chiến lược trước khi job fail.
+
+### Số liệu plan nghĩa là gì và đọc thế nào
+Với DBMS_XPLAN dạng ALLSTATS LAST, bạn thấy A-Rows (dòng thực tế), Starts (số lần bước được bắt đầu), A-Time (thời gian thực tế), Buffers (buffer gets/logical reads), và E-Rows (ước tính). V$SQL_PLAN_STATISTICS_ALL hoặc V$SQL_PLAN_STATISTICS cho cùng số liệu theo child cursor nếu cần. Cần đọc theo cây:
+- A-Rows là tổng dòng đã đi qua bước, có thể lớn hơn dòng mỗi lần chạy theo Starts; với nested loops, bước trong được chạy nhiều lần, nên đừng nhân/nhân máy móc mà không hiểu nguồn dòng.
+- A-Time thường là thời gian của bước theo cây (có thể gồm thời gian của con); dùng để so sánh tương đối giữa các bước, không tách chính xác "chỉ của chính nó".
+- Buffers là đọc logical, gồm cả cache hit; disk reads là physical khác. Buffers cao không đồng nghĩa chậm nếu đã cache, nhưng vẫn tốn CPU và có thể báo hiệu thiếu prune/index.
+- E-Rows lệch A-Rows lớn thì ước lượng/plan có thể sai; nhưng A-Rows là số thực tế để tính khối lượng, nên cả hai đều hữu ích: E-Rows để chẩn đoán thống kê, A-Rows để tính batch.
+- TEMP/spill: Oracle có workarea optimal/one-pass/multi-pass và temp segment; DuckDB EXPLAIN ANALYZE cho thời gian/số dòng mỗi operator và có thể ghi tạm khi vượt memory_limit. Spill làm thời gian tăng phi tuyến và tạo I/O thêm.
+- Lần đầu có thể cold cache, plan/parallel khác; dùng median của nhiều batch, không dùng một lần đẹp.
+
+### Quyết định khóa nào kéo
+Nguyên tắc: kéo dimension nhỏ hết, fact theo lô; chỉ join/aggregate trên DuckDB khi dữ liệu đã local. Với stock_movements 2,1 tỷ dòng và các dimension items/warehouses nhỏ hơn nhiều:
+- Dimension (items 2 triệu, warehouses 5 nghìn) kéo toàn bộ một lần, ghi Parquet, dùng lại nhiều đêm. Chúng vừa memory/khối lượng, vừa làm hash join nhẹ.
+- Fact chia theo month nếu bảng có partition theo movement_date: mỗi batch là một tháng, WHERE movement_date >= ? AND movement_date < ?, có partition pruning; plan cho thấy scan/access một partition, A-Rows ~ vài chục triệu, không quét toàn bảng.
+- Nếu không partition, dùng keyset trên (movement_date, id) với index unique, batch 200-500 nghìn dòng, tránh OFFSET; plan cho thấy index range scan và dòng tăng dần, không phải scan lại từ đầu.
+- Chỉ kéo cột cần dùng; projection pushdown ở DuckDB/Polars giúp tránh truyền/đọc thừa. Nếu báo cáo chỉ cần tổng/đếm, đẩy GROUP BY xuống Oracle (push down) và kéo kết quả; nếu cần chi tiết để soát, kéo đã lọc.
+- Thứ tự: dimension trước, fact theo partition/keyset; nếu join hai bảng fact lớn, cân nhắc aggregate trước trên Oracle hoặc một chiến lược khác thay vì kéo cả hai.
+
+Độ nhất quán: job đêm đọc nhiều batch phải cùng một snapshot, nếu không batch sau thấy dữ liệu thay đổi. Dùng transaction read-only, hoặc khóa/high-water mark, hoặc flashback/AS OF TIMESTAMP nếu engine hỗ trợ; nếu không, ghi rõ có thể lệch và đối chiếu tổng theo ngày. Với keyset, chọn nửa mở [start, end) để không trùng/thiếu dòng biên.
+
+### Chọn batch size và cách đo
+Không chọn 10.000 hoặc 1.000.000 bằng cảm giác. Làm theo bước:
+1. Đo bề dòng: lấy sample, tính số cột/biến kiểu, dung lượng thô ước tính và dung lượng Parquet sau nén. Ví dụ 120 byte/dòng thô, 35 triệu dòng/tháng thì ~4,2 GB thô, ~600 MB Parquet.
+2. Chạy một batch mẫu trên dữ liệu thật (hoặc clone), ghi A-Rows/Buffers/A-Time của từng bước, thời gian đọc Oracle, thời gian ghi DuckDB, peak memory, spill bytes.
+3. Chọn batch đủ lớn để chi phí cố định (kết nối, commit, mở file, warm-up) không chiếm ưu, nhưng đủ nhỏ để DuckDB không spill và Oracle không giữ transaction/undo quá lâu. Mục tiêu thực tế: mỗi batch vài chục giây đến vài phút, số batch vừa sức trong 90 phút có margin.
+4. Nếu spill: giảm batch hoặc tăng memory_limit/temp_directory (temp nằm trên disk, không phải RAM; spill thường chậm hơn xử lý trong RAM), hoặc pre-aggregate/giảm cột. Nếu batch chậm vì đọc Oracle: kiểm tra partition pruning, fetch size, số connection/parallel read, không chỉ tăng batch.
+5. Nếu một batch lớn bất thường (khuyến mãi, tháng cao điểm): chia nhỏ theo tuần/ngày hoặc giảm batch cho ngày đó; không để một batch làm hỏng p95 của cả job.
+6. Đo p95 theo batch/partition, không chỉ trung bình; log rows, byte, read/write time, spill, peak memory sau mỗi batch.
+
+Mẫu Java cho vòng lặp theo tháng, một batch một partition:
+
+~~~java
+int n = 0;
+for (LocalDate d : months) {
+    try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT movement_date, id, sku_id, warehouse_id, qty "
+          + "FROM stock_movements "
+          + "WHERE movement_date >= ? AND movement_date < ? "
+          + "ORDER BY movement_date, id")) {
+        ps.setDate(1, java.sql.Date.valueOf(d));        // bắt đầu tháng, nửa mở
+        ps.setDate(2, java.sql.Date.valueOf(d.plusMonths(1))); // cuối tháng, không trùng
+        ps.setFetchSize(50_000);
+        try (ResultSet rs = ps.executeQuery()) {
+            n = 0;
+            while (rs.next()) {
+                writer.add(rs.getDate(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getInt(5));
+                n++;
+            }
+        }
+    }
+    log.info("month={} rows={}", d, n);
+    if (n < MIN_ROWS_FOR_FULL_PARTITION) log.warn("partition nhỏ bất thường: {}", d);
+}
+~~~
+
+Code minh hoạ; cần thay writer/elapsedMs bằng implementation thật, và nếu bảng không partition thì dùng keyset (movement_date, id) thay vì mốc tháng.
+
+### Bảng trade-off: cách chia batch
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Batch theo partition | Partition pruning, plan ổn định, retry/idempotent theo partition | Cần partition hoặc dữ liệu sắp/xếp; partition lớn vẫn có thể spill |
+| Keyset (date, id) | Không cần partition, xử lý dữ liệu cập nhật | Cần index unique; OFFSET không dùng được |
+| Batch nhỏ | Ít memory, rollback nhanh, dễ canary | Nhiều overhead/round trip, có thể chậm hơn |
+| Batch lớn | Ít overhead, ít lần đọc/ghi | Rủi ro memory/spill, transaction dài, p95 tệ |
+| Đẩy aggregate xuống Oracle | Ít dòng kéo, nhanh nếu logic đơn giản | Mất chi tiết, tải Oracle, khó soát chi tiết |
+
+### Khi nào đổi chiến lược
+- Một bước chiếm phần lớn thời gian và A-Rows lớn: kiểm tra prune/index/join; nếu là hash join giữa hai bảng lớn, pre-aggregate hoặc giảm batch; nếu là sort, giảm dòng/partition hoặc tăng memory/temp.
+- Spill tăng hoặc time/row tăng theo số batch: giảm batch, tăng memory/temp, hoặc chuyển sang push-down aggregate cho báo cáo đó.
+- Buffers/row tăng mà A-Rows không tăng: mất partition pruning/index, hoặc thống kê/layout thay đổi; kiểm tra plan và điều kiện lọc.
+- A-Rows trên mỗi row tăng mà input không tăng: fan-out/skew, dữ liệu mới, hoặc plan đổi; so sánh plan giữa các batch.
+- Thời gian đọc Oracle chiếm phần lớn: giảm khối lượng/pull cột/parallel đọc; thời gian ghi DuckDB chiếm phần lớn: nén/đổi batch/đường ghi.
+- Độ lệch kết quả: dừng job, so fingerprint theo partition (COUNT/SUM/hash), không tiếp tục nạp một phần; làm lại idempotent theo partition (ghi đè target) và kiểm tra trùng khóa.
+- Nếu một batch rất nhỏ hoặc rất lớn so với các batch khác: nghi dữ liệu/partition/statistics; không giả định mọi batch giống nhau.
+
+### Pitfall production
+- Dùng stats của một batch cold/parallel để kết luận toàn job; dùng median/p95 và nhiều đêm.
+- Bỏ qua transaction dài trên Oracle: kể cả read-only, nó giữ undo/consistent read; batch ngắn, commit/rollback đúng, tránh giữ transaction qua ghi DuckDB.
+- Network/kiểu dữ liệu: SELECT * hoặc cột BLOB/JSON nặng làm chậm; chọn cột, nén, kiểm tra kiểu ngày/timezone; khoảng ngày phải nửa mở.
+- Đổi batch size liên tục trong production khi đang load: khó so sánh; chạy experiment trên clone/copy, rồi áp dụng có canary.
+- DuckDB memory_limit là trần, không phải target; nếu set quá cao trên máy shared, có thể làm chậm hệ khác; temp_directory cần đủ dung lượng và I/O.
+- Idempotency: job retry sau lỗi có thể tạo trùng nếu chỉ append; ghi đè theo partition/transaction target, hoặc dedupe theo key; kiểm tra trùng khóa sau load.
+- Đếm dòng không đủ: cần hash/tổng theo khóa và so với Oracle snapshot; nếu chỉ COUNT, một dòng sai giá trị vẫn pass.
+
+### Ví dụ đời thực
+Công ty hư cấu Minh An có 2,1 tỷ dòng stock_movements, 60 tháng, mỗi tháng ~35 triệu dòng, ~120 byte/dòng thô (khoảng 4,2 GB/tháng, ~600 MB Parquet). Bản đầu một query toàn bảng: Oracle hash join/sort lớn, temp 120 GB, 3 giờ; DuckDB spill 60 GB, 40 phút, rủi ro OOM. Sau khi tách theo tháng, mỗi batch 35 triệu dòng: đọc Oracle 12 giây, ghi Parquet 4 giây, không spill; 60 batch ~16 phút, p95 ~18 giây/batch. Plan cho thấy bước SORT/HASH JOIN chiếm phần lớn thời gian ở bản một query; sau khi tách, mỗi batch chỉ có scan partition + hash join nhỏ. Tháng khuyến mãi gấp 5 lần (175 triệu dòng) làm batch 8 GB bắt đầu spill; team chia tháng đó theo tuần và đặt memory/temp riêng, hoặc đẩy aggregate xuống Oracle cho tháng đó. Kết quả: job trong 90 phút, p95 ổn định, có log per-batch để thấy trước khi fail.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng plan như đồng hồ đo chi phí thật: A-Rows, Starts, Buffers, A-Time và TEMP/spill, đọc theo cây và không nhân/chia máy móc khi Starts lớn. Tôi kéo dimension nhỏ hết, fact theo tháng nếu có partition, hoặc keyset theo ngày/id nếu không, chỉ kéo cột cần và đảm bảo một snapshot cho cả job. Batch size không đoán: đo bề dòng, chạy sample, xem spill/memory/time/row, rồi chọn batch vừa đủ lớn để giảm overhead vừa đủ nhỏ để không spill; theo dõi p95 và log từng batch. Nếu một bước chiếm phần lớn thời gian hoặc spill tăng, tôi prune/aggregate lại, giảm batch hoặc tăng memory/temp; nếu lệch kết quả thì dừng, so fingerprint theo partition và nạp idempotent. Tôi cũng tránh transaction dài trên Oracle và kiểm tra cả plan lẫn kết quả, không chỉ COUNT; cuối cùng tôi giữ bản SQL cũ để rollback và chạy canary trước khi áp toàn bộ."
+
+> Senior tip: Chọn batch bằng p95 và phân phối theo partition sau 2-3 đêm, không chọn theo một lần chạy đẹp; nếu một batch chậm hơn khoảng 2 lần mà số dòng không tăng tương ứng, nghi index/statistics/partition trước khi nghi máy.
+
+`,
+  follow: [
+    'Làm sao đảm bảo job nightly đọc một snapshot nhất quán khi vẫn có DML vào stock_movements, và nếu không có flashback thì xử lý ra sao?',
+    'Khi DuckDB spill, bạn phân biệt được spill do join/sort lớn và spill do batch quá lớn bằng cách nào?',
+    'Nếu job 90 phút không hoàn thành, bạn quyết định giảm batch, tăng nguồn lực, hay đẩy aggregate xuống Oracle dựa trên số liệu nào?'
+  ],
+  tags: [
+    'oracle', 'duckdb', 'batch', 'partition', 'keyset', 'execution plan',
+    'dbms_xplan', 'spill', 'etl', 'idempotency'
+  ]
+},
 );
 
