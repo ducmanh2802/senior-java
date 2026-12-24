@@ -3270,7 +3270,9 @@ Luôn có timeout. Một test async không timeout = một pipeline treo lúc 2 
 class SettlementServiceIT {
     @TestConfiguration
     static class AsyncTestConfig {
-        @Bean
+        // thêm tên taskExecutor: khi context còn TaskExecutor khác (taskScheduler của @EnableScheduling),
+        // @Async chỉ tìm theo tên này, thiếu thì lặng lẽ chạy trên SimpleAsyncTaskExecutor (thread mới)
+        @Bean(name = {"applicationTaskExecutor", "taskExecutor"})
         TaskExecutor applicationTaskExecutor() { return new SyncTaskExecutor(); }  // chạy trên thread gọi
     }
 }
@@ -3289,7 +3291,7 @@ class SettlementServiceIT {
 ~~~
 
 ### Kỹ thuật 4 — một IT thật sự bất đồng bộ
-Dùng executor thật (bỏ {{@Import}} ở trên), gửi việc, rồi chờ **tác động quan sát được**:
+Dùng executor thật (viết ở class test riêng, không có {{AsyncTestConfig}}: class {{@TestConfiguration}} lồng bên trong class test được nạp tự động, chỉ bỏ {{@Import}} là chưa đủ), gửi việc, rồi chờ **tác động quan sát được**:
 ~~~java
 await().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(50))
        .untilAsserted(() -> assertThat(repo.findById(id).orElseThrow().getState())
@@ -3300,33 +3302,33 @@ Chờ theo điều kiện, không chờ theo thời gian. {{Thread.sleep(2000)}}
 ### @Scheduled — đừng chờ cron chạy
 | Cách | Làm gì | Khi nào dùng |
 | 1. Tách logic (khuyến nghị) | {{@Scheduled}} chỉ gọi {{syncNow()}}; test gọi thẳng {{syncNow()}} | mọi test nghiệp vụ |
-| 2. Không nạp {{@EnableScheduling}} trong test | để {{@EnableScheduling}} ở một class config riêng, test không {{@Import}} | khi scheduler tự chạy sẽ gây nhiễu |
-| 3. Tắt bằng cron {{-}} | Spring 5.3.5+ coi giá trị {{-}} là "task này tắt", đặt qua property | khi bạn muốn giữ nguyên config |
+| 2. Không nạp {{@EnableScheduling}} trong test | để {{@EnableScheduling}} ở một class config riêng gắn {{@ConditionalOnProperty}} (test đặt property thành {{false}}) hoặc {{@Profile("!test")}} (test bật profile {{test}}); chỉ tách class thì chưa đủ vì {{@SpringBootTest}} quét package và vẫn nạp nó | khi scheduler tự chạy sẽ gây nhiễu |
+| 3. Tắt bằng cron {{-}} | Spring 5.1+ coi giá trị {{-}} là "task này tắt", đặt qua property | khi bạn muốn giữ nguyên config |
 | 4. Test biểu thức cron | {{CronExpression.parse("0 0/5 * * * *").next(now)}} rồi assert mốc thời gian | khi "chạy lúc nào" là yêu cầu nghiệp vụ |
-Điểm hay bị bỏ: nếu method có {{@SchedulerLock}} (ShedLock), lời gọi qua proxy vẫn cần một {{LockProvider}} trong context test — cung cấp bản dùng cho test hoặc bean giả, nếu không test fail vì "no lock provider".
+Điểm hay bị bỏ: nếu method có {{@SchedulerLock}} (ShedLock), lời gọi qua proxy vẫn cần một {{LockProvider}} trong context test — cung cấp bản dùng cho test hoặc bean giả, nếu không test fail vì không tìm thấy bean {{LockProvider}}.
 
 ### Bẫy rollback + async (phần đắt giá nhất của câu này)
 | Tình huống | Hậu quả | Xử lý |
 | {{@Transactional}} trên test + code {{@Async}} commit ở thread khác | dữ liệu rò rỉ, test sau đỏ ngẫu nhiên | bỏ {{@Transactional}}, dọn bằng {{@Sql(executionPhase = AFTER_TEST_METHOD)}} |
 | Service dùng {{REQUIRES_NEW}} | transaction con commit độc lập, không bị rollback theo test | chủ đích kiểm tra ghi thật thì {{@Commit}} + tự dọn |
 | {{@SpringBootTest(webEnvironment = RANDOM_PORT)}} + gọi HTTP thật | request chạy ở thread của server, test không rollback được | tự dọn dữ liệu, hoặc dùng MockMvc |
-| Retry/backoff {{@Retryable}} chờ thật | test mất 30 giây vì backoff | đặt max delay ngắn trong profile test + injected clock |
+| Retry/backoff {{@Retryable}} chờ thật | test mất 30 giây vì backoff | đọc delay/max delay từ property, profile test đặt vài mili giây |
 
 ### Ví dụ đời thực
 
 Triệu chứng: Một tác vụ {{@Async}} ghi đơn hàng vào database và gửi email thông báo. Trong local mọi thứ xanh, nhưng trên production sau khi deploy, có đơn hàng bị thiếu email, và team phát hiện sau hai ngày khi khách hàng phàn nàn.
 
-Điều tra: Tôi xem log ứng dụng — tác vụ nộp cho executor rồi trả về ngay, nhưng exception trong tác vụ bị nắm bởi {{AsyncUncaughtExceptionHandler}} và không bao giờ nổi lên. Test trước đây assert ngay sau khi gọi method, trước khi tác vụ nền kịp chạy, nên vẫn xanh.
+Điều tra: Tôi xem log ứng dụng — tác vụ nộp cho executor rồi trả về ngay, nhưng exception trong tác vụ bị chuyển tới {{AsyncUncaughtExceptionHandler}} và không bao giờ nổi lên. Test trước đây assert ngay sau khi gọi method, trước khi tác vụ nền kịp chạy, nên vẫn xanh.
 
 Nguyên nhân gốc: Test assert trước khi tác vụ nền hoàn tất, và exception của method trả về {{void}} bị nuốt. {{@Transactional}} trên class test chỉ quản lý transaction của thread test, nên phần async commit thật và để lại dữ liệu rác.
 
 Cách xử lý: Tôi viết test logic dùng {{SyncTaskExecutor}} để tác vụ chạy ngay trên thread gọi, assert nhanh và deterministic. Giữ một integration test chạy executor thật, dùng {{Awaitility}} chờ tác động quan sát được thay vì {{Thread.sleep}}. Method async trả {{CompletableFuture}} để caller có thể join và bắt exception.
 
-Kết quả: Sau khi áp dụng, team không còn bỏ sót email do tác vụ async bị lặng, và test repository phát hiện sớm mọi lỗi logic của tác vụ nền trước khi deploy.
+Kết quả: Sau khi áp dụng, team không còn bỏ sót email do tác vụ async bị lặng, và bộ test phát hiện sớm mọi lỗi logic của tác vụ nền trước khi deploy.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Tôi chia xử lý {{@Async}} thành ba lớp. Lần đầu, tôi tránh assert ngay sau khi gọi method vì tác vụ nền chưa kịp chạy, và exception của method trả về {{void}} bị nắm bởi {{AsyncUncaughtExceptionHandler}} nên test xanh dù code chết. Vì vậy tôi dùng ba kỹ thuật: nếu method trả {{CompletableFuture}}, tôi gọi {{get}} với timeout năm giây để fail nhanh; trong test logic, tôi thay executor bằng {{SyncTaskExecutor}} của Spring để tác vụ chạy ngay trên thread gọi, {{@Transactional}} rollback lại hoạt động và test xác định; cuối cùng, tôi giữ một integration test chạy executor thật, dùng {{Awaitility}} chờ tác động quan sát được thay vì {{Thread.sleep}}. Với {{@Scheduled}}, tôi tách logic ra method riêng, test gọi thẳng method đó, và không nạp {{@EnableScheduling}} trong test để scheduler tự chạy không gây nhiễu. Nếu tác vụ chạy thread khác, {{@Transactional}} trên class test chỉ quản lý transaction của thread test, nên tôi bỏ nó và tự dọn dữ liệu bằng {{@Sql}}."
+"Tôi chia xử lý {{@Async}} thành ba lớp. Trước hết, tôi tránh assert ngay sau khi gọi method vì tác vụ nền chưa kịp chạy, và exception của method trả về {{void}} bị chuyển tới {{AsyncUncaughtExceptionHandler}} nên test xanh dù code chết. Vì vậy tôi dùng ba kỹ thuật: nếu method trả {{CompletableFuture}}, tôi gọi {{get}} với timeout năm giây để fail nhanh; trong test logic, tôi thay executor bằng {{SyncTaskExecutor}} của Spring để tác vụ chạy ngay trên thread gọi, {{@Transactional}} rollback lại hoạt động và test xác định; cuối cùng, tôi giữ một integration test chạy executor thật, dùng {{Awaitility}} chờ tác động quan sát được thay vì {{Thread.sleep}}. Với {{@Scheduled}}, tôi tách logic ra method riêng, test gọi thẳng method đó, và không nạp {{@EnableScheduling}} trong test để scheduler tự chạy không gây nhiễu. Nếu tác vụ chạy thread khác, {{@Transactional}} trên class test chỉ quản lý transaction của thread test, nên tôi bỏ nó và tự dọn dữ liệu bằng {{@Sql}}."
 
 > Senior tip: đặt quy ước trong review checklist: "code async phải có đường để test chạy đồng bộ" — tức executor được inject qua constructor chứ không {{new Thread()}} trong method. Cùng lúc, yêu cầu **đúng một** IT chạy executor thật cho mỗi luồng nghiệp vụ quan trọng: nó là thứ duy nhất bảo vệ bạn khỏi lỗi "hai thread cùng ghi một bản ghi" mà executor giả không bao giờ thấy.`,
   follow: [
@@ -3354,15 +3356,15 @@ Kết quả: Sau khi áp dụng, team không còn bỏ sót email do tác vụ a
 | Dữ liệu dùng chung | đỏ khi có test khác chạy trước, đỏ sau khi ai đó seed DB | tạo dữ liệu riêng theo id test, reset bằng {{@Sql}}, đừng dùng seed chung |
 | Dependency bên ngoài | gọi API sandbox thật, rate limit, DNS | giả lập bằng WireMock/contract stub; test không được phụ thuộc internet |
 | Hạ tầng CI | fail hàng loạt trên một runner, đỏ ở bước không liên quan | so sánh theo runner/region, xem log disk/CPU, image pull timeout |
-| Code thật chưa an toàn | race, deadlock, timeout quá sát | đây là **bug production đội lộn test** — phải sửa code, không sửa test |
+| Code thật chưa an toàn | race, deadlock, timeout quá sát | đây là **bug production đội lốt test** — phải sửa code, không sửa test |
 
 ### Quy trình 6 bước khi có flake
 1. **Xác nhận là flake**: chạy lại đúng commit đó 20–50 lần, đếm số lần đỏ.
 ~~~bash
-# vòng lặp tái hiện flaky, in ra số lần đỏ
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  mvn -q test -Dtest=OrderServiceIT || echo "red"
-done
+# chạy lại 30 lần, in ra số lần đỏ
+for i in $(seq 1 30); do
+  mvn -q test -Dtest=OrderServiceIT > /dev/null 2>&1 || echo "red"
+done | grep -c red
 ~~~
 2. **Cô lập ngay** (không chặn merge nhưng phải có ticket + tên người phụ trách): gắn {{@Tag("flaky")}}, surefire chạy ở job riêng.
 3. **Tìm nguồn không xác định** theo bảng trên; thứ tự ưu tiên rẻ trước: đổi thứ tự → đổi TZ/locale → chạy một class mình nó → tắt parallel.
@@ -3389,13 +3391,13 @@ done
 
 Triệu chứng: Một test của team fail khoảng một lần trong ba mươi lần chạy, không có thay đổi code. Test đỏ trên CI nhưng xanh trên máy dev, và team bắt đầu bấm "rerun" theo phản xạ, mất niềm tin vào CI.
 
-Điều tra: Tôi chạy đúng commit đó năm mươi lần, đếm có hai lần đỏ. Xem log, lỗi là {{String.toLowerCase()}} trả về kết quả khác trên CI vì máy dev dùng tiếng Việt, còn CI dùng locale Thổ Nhĩ Kỳ, trong đó chữ i chuyển sang dạng khác.
+Điều tra: Tôi chạy đúng commit đó năm mươi lần, đếm có hai lần đỏ. Xem log, cả hai lần đỏ đều rơi vào cùng một runner: {{String.toLowerCase()}} trả về kết quả khác vì runner đó dùng locale Thổ Nhĩ Kỳ (máy dev và các runner còn lại thì không), trong đó chữ I hoa thành chữ ı không có chấm.
 
 Nguyên nhân gốc: Test dùng {{String.toLowerCase()}} không chỉ định locale, và hành vi thay đổi theo locale của máy chạy. Đây là flake nhóm "locale/múi giờ".
 
 Cách xử lý: Tôi sửa test bằng cách chỉ định {{Locale.ROOT}} và thêm regression test với locale Thổ Nhĩ Kỳ để phát hiện sớm. Đồng thời, team áp dụng quy trình: gắn {{@Tag("flaky")}} và chạy ở job riêng, thêm ticket với tên người phụ trách, hạn chót năm ngày làm việc, quá hạn thì viết lại ở tầng thấp hơn hoặc xoá.
 
-Kết quả: Flake rate của team giảm từ trên một phần trăm xuống dưới nửa phần trăm mỗi tuần, và dev không còn bấm rerun mù quáng vì pipeline trong lại đáng tin cậy.
+Kết quả: Flake rate của team giảm từ trên một phần trăm xuống dưới nửa phần trăm mỗi tuần, và dev không còn bấm rerun mù quáng vì pipeline đáng tin cậy trở lại.
 
 ### Trả lời mẫu khi phỏng vấn
 
@@ -3426,30 +3428,29 @@ Kết quả: Flake rate của team giảm từ trên một phần trăm xuống 
 Operator hay gặp: đổi toán tử so sánh, đổi {{+}}/{{-}}/{{*}}, bỏ lời gọi method trả {{void}}, thay giá trị trả về bằng 0/1/null/{{true}}, phủ định điều kiện, đổi tăng/giảm.
 
 ### Score tính thế nào
-{{mutation score = số mutant bị giết / tổng mutant được xét}}, trong đó mutant nằm ở code **không được coverage chạm tới** bị loại khỏi mẫu số (nhóm "no coverage"). Hệ quả quan trọng: một class không ai test không làm tụt mutation score — nó xuất hiện ở mục khác. Đừng nhân hai chỉ số này vào nhau, hãy đọc riêng.
+{{mutation score = số mutant bị giết / tổng mutant sinh ra}} (mutant làm test treo quá timeout cũng tính là bị giết). Mutant nằm ở code **không test nào chạy tới** (nhóm "no coverage") **vẫn nằm trong mẫu số**, nên một class không ai test sẽ kéo mutation score xuống. PIT in thêm **test strength** = số mutant bị giết / số mutant có coverage, tức chỉ chấm phần code đã có test chạy qua. Đọc riêng hai nhóm: no coverage là **thiếu test**, survived là **test thiếu assert**.
 
 ### Ví dụ: vì sao 100% line coverage đi với mutation score thấp
-Code cần bảo vệ (tính giảm giá theo hạng):
+Code cần bảo vệ (giảm giá theo hạng thành viên, giá tính bằng đồng):
 ~~~java
-BigDecimal payable(BigDecimal price, Tier tier) {
-    BigDecimal off = switch (tier) {
-        case GOLD   -> price.multiply(new BigDecimal("0.10"));
-        case SILVER -> price.multiply(new BigDecimal("0.05"));
-        default      -> BigDecimal.ZERO;
-    };
-    return price.subtract(off);
+long payable(long price, int points) {
+    int percent;
+    if (points >= 1000) percent = 10;        // GOLD
+    else if (points >= 500) percent = 5;     // SILVER
+    else percent = 0;                        // BRONZE
+    return price - price * percent / 100;
 }
 ~~~
-Team chỉ có một test: {{GOLD}} với giá 1.000.000, kỳ vọng 900.000. Mọi dòng đều chạy ⇒ **line coverage 100%**. PIT sinh khoảng 12 mutant, kết quả minh hoạ:
+Team có ba test chạy đủ ba hạng (1200, 600 và 100 điểm, giá 1.000.000) ⇒ mọi dòng đều chạy, **line coverage 100%**. Nhưng chỉ test GOLD assert đúng {{900_000}}; hai test SILVER và BRONZE chỉ assert "kết quả dương". Kết quả khi chạy thật PIT với bộ mutator mặc định:
 | Mutant | Kết quả | Test cần viết thêm |
 |---|---|---|
-| GOLD: 0.10 → 0.11 | killed | (đã có) |
-| SILVER: 0.05 → 0.06 | **survived** | test {{SILVER}} 1.000.000 → 950.000 |
-| default: trả {{ZERO}} → trả {{price}} | **survived** | test {{BRONZE}} không được giảm |
-| {{subtract}} → {{add}} | killed | (đã có) |
-| bỏ {{multiply}} (trả chính price) ở nhánh GOLD | **survived** | assert chặt giá trị trả về, không chỉ "không ném lỗi" |
-| so sánh enum đảo thứ tự nhánh | **survived** | test cả ba hạng trong cùng một bảng dữ liệu |
-Khoảng 7/12 bị giết ⇒ mutation score ~58% dù line coverage 100%. Bảng mutant sống sót chỉ thẳng: **thiếu hai nhánh còn lại và thiếu assert trên giá trị trả về**.
+| {{points >= 1000}} → {{points < 1000}} | killed | (đã có) |
+| {{points >= 1000}} → {{points > 1000}} | **survived** | test đúng 1000 điểm phải ra 900.000 |
+| {{points >= 500}} → {{points > 500}} | **survived** | test đúng 500 điểm phải ra 950.000 |
+| {{points >= 500}} → {{points < 500}} | **survived** | assert chặt SILVER = 950.000, BRONZE = 1.000.000 |
+| 3 mutant toán tử ở dòng return ({{-}} → {{+}}, {{*}} → {{/}}, {{/}} → {{*}}) | killed | (đã có) |
+| trả {{0}} thay cho kết quả | killed | (đã có) |
+5/8 mutant bị giết ⇒ mutation score 63% dù line coverage 100%. Bảng mutant sống sót chỉ thẳng: **thiếu test ở đúng ngưỡng điểm và thiếu assert trên giá trị trả về của SILVER/BRONZE**. Thêm hai test biên và siết hai assert đó, chạy lại: 8/8 bị giết.
 
 ### Chạy trong dự án thật
 ~~~bash
@@ -3462,9 +3463,9 @@ mvn -DtargetClasses=com.acme.order.domain.* org.pitest:pitest-maven:mutationCove
 
 ### Khi nào mutation test không giúp gì
 - Code chủ yếu là wiring/config/DTO: không có logic để làm hỏng, score vô nghĩa.
-- Chưa có unit test: mutant nằm hết ở "no coverage", điểm không đổi.
+- Chưa có unit test: mutant nằm hết ở "no coverage", báo cáo chỉ lặp lại điều line coverage đã nói.
 - Lỗi **thiếu tính năng** (không ai viết hàm đó), lỗi thứ tự bất đồng bộ, lỗi cấu hình runtime — mutant không sinh ra được những lỗi này.
-- Mutant **tương đương** (equivalent): sửa code nhưng hành vi không đổi, ví dụ {{x + 0}} hay tách {{if (a && b)}} thành hai {{if}} lồng nhau. Loại này **vẫn hiện là survived**, PIT không tự nhận ra — bạn phải đọc và loại khỏi danh sách việc cần làm. Vì thế 100% là bất khả thi, và đó không phải mục tiêu.
+- Mutant **tương đương** (equivalent): sửa code nhưng hành vi không đổi, ví dụ {{x + 0}} hay đổi {{a >= b ? a : b}} thành {{a > b ? a : b}} (khi a bằng b, hai bản trả cùng giá trị). Loại này **vẫn hiện là survived**, PIT không tự nhận ra — bạn phải đọc và loại khỏi danh sách việc cần làm. Vì thế 100% là bất khả thi, và đó không phải mục tiêu.
 
 ### Bẫy
 - Đặt KPI mutation score toàn công ty ⇒ sinh test vô nghĩa để giết mutant (đúng căn bệnh của coverage).
@@ -3473,19 +3474,19 @@ mvn -DtargetClasses=com.acme.order.domain.* org.pitest:pitest-maven:mutationCove
 
 ### Ví dụ đời thực
 
-Triệu chứng: Team viết test cho hàm tính giảm giá theo hạng thành viên. Mọi dòng code đều được chạy ít nhất một lần, báo cáo cobertura hiển thị line coverage trăm phần trăm. Nhưng sau khi deploy, hàm tính sai tiền cho hạng SILVER và BRONZE, và khách hàng phàn nàn về hóa đơn sai.
+Triệu chứng: Team viết test cho hàm tính giảm giá theo hạng thành viên. Mọi dòng code đều được chạy ít nhất một lần, báo cáo JaCoCo hiển thị line coverage trăm phần trăm. Nhưng sau khi deploy, hàm tính sai tiền cho hạng SILVER và BRONZE, và khách hàng phàn nàn về hóa đơn sai.
 
-Điều tra: Tôi chạy PIT (mutation testing) trên module. PIT sinh ra các bản "sai có chủ đích" gọi là mutant, ví dụ đổi 0.05 thành 0.06, hoặc trả về giá trị không giảm giá. Test vẫn xanh với những mutant này vì test hiện có chỉ kiểm hạng GOLD với một giá trị.
+Điều tra: Tôi chạy PIT (mutation testing) trên module. PIT sinh ra các bản "sai có chủ đích" gọi là mutant, ví dụ đổi {{>=}} thành {{>}} ở ngưỡng điểm, hoặc phủ định điều kiện hạng SILVER. Test vẫn xanh với những mutant này vì chỉ test GOLD so giá trị cụ thể, còn test SILVER và BRONZE chỉ kiểm kết quả dương.
 
-Nguyên nhân gốc: Line coverage chỉ nói dòng code đã chạy, không nói dòng đó đã được kiểm tra chặt chẽ hay chưa. Test chỉ covering một nhánh và không assert giá trị trả về của hai nhánh còn lại.
+Nguyên nhân gốc: Line coverage chỉ nói dòng code đã chạy, không nói dòng đó đã được kiểm tra chặt chẽ hay chưa. Test có chạy cả ba nhánh nhưng chỉ assert giá trị trả về của nhánh GOLD, và không có test nào ở đúng ngưỡng điểm.
 
-Cách xử lý: Tôi viết thêm test cho hạng SILVER (giảm năm phần trăm) và BRONZE (không giảm), assert chặt giá trị trả về thay vì chỉ kiểm "không ném lỗi". Chạy lại PIT, mutation score tăng từ khoảng năm chục phần trăm lên gần trăm phần trăm, và báo cáo HTML không còn liệt kê mutant sống sót ở hàm này.
+Cách xử lý: Tôi sửa test SILVER (giảm năm phần trăm) và BRONZE (không giảm) để assert chặt giá trị trả về thay vì chỉ kiểm kết quả dương, và thêm test ở đúng ngưỡng 500 và 1000 điểm. Chạy lại PIT, mutation score tăng từ khoảng sáu mươi phần trăm lên gần trăm phần trăm, và báo cáo HTML không còn liệt kê mutant sống sót ở hàm này.
 
 Kết quả: Team không còn yên tâm với con số coverage trăm phần trăm mà mở báo cáo mutant sống sót, biến mỗi mutant thành issue nhỏ "thêm assert". Sau hai quý, test của team thực sự phát hiện lỗi thay vì chỉ chạy qua dòng code.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"PIT hoạt động bằng cách sửa bytecode của class đang test thành các bản "sai có chủ đích" gọi là mutant, ví dụ đổi phép so sánh {{>=}} thành {{>}}, đổi dấu cộng thành trừ, hoặc xoá một lời gọi method. Rồi PIT chạy lại test: test đỏ nghĩa là mutant bị giết, test xanh nghĩa là mutant sống sót — và chỗ mutant sống sót chính là chỗ test của bạn thiếu assert. Mutation score tính bằng số mutant bị giết chia cho tổng mutant được xét, mutant nằm ngoài coverage bị loại khỏi mẫu số. Tôi có ví dụ: hàm giảm giá theo hạng GOLD, SILVER, BRONZE, test chỉ chạy hạng GOLD, line coverage đạt trăm phần trăm nhưng PIT sinh mười hai mutant, năm mutant sống sót, mutation score chỉ khoảng năm chục phần trăm. Bảng mutant sống sót chỉ thẳng là thiếu hai nhánh SILVER và BRONZE, và thiếu assert trên giá trị trả về. Tôi viết thêm hai test đó, mutation score tăng gần trăm phần trăm. Mục tiêu không phải trăm phần trăm mutation score — mutant tương đương như {{x + 0}} vẫn được tính sống sót — mà là dùng báo cáo mutant sống sót làm "đơn đặt hàng test" cụ thể, chạy nightly theo diff và biến mỗi mutant thành issue nhỏ thêm assert."
+"PIT hoạt động bằng cách sửa bytecode của class đang test thành các bản "sai có chủ đích" gọi là mutant, ví dụ đổi phép so sánh {{>=}} thành {{>}}, đổi dấu cộng thành trừ, hoặc xoá một lời gọi method. Rồi PIT chạy lại những test phủ chỗ đó: test đỏ là mutant bị giết, test xanh là mutant sống sót, tức là chỗ test của bạn thiếu assert. Mutation score bằng số mutant bị giết chia cho tổng mutant sinh ra, kể cả mutant ở code chưa test nào chạy tới; chỉ số test strength mới loại nhóm đó ra. Ví dụ: hàm giảm giá ba hạng có ba test chạy đủ ba nhánh nên line coverage trăm phần trăm, nhưng chỉ test GOLD so giá trị, hai test kia chỉ kiểm kết quả dương. PIT sinh tám mutant, ba con sống sót, score khoảng sáu mươi ba phần trăm: hai ngưỡng điểm thiếu test biên, và điều kiện SILVER bị phủ định mà không test nào đỏ. Thêm hai test biên, siết hai assert là giết hết. Mục tiêu không phải trăm phần trăm, vì mutant tương đương như {{x + 0}} vẫn hiện là sống sót, mà là dùng danh sách mutant sống sót làm "đơn đặt hàng test", chạy nightly theo diff."
 
 > Senior tip: cách dùng PIT hiệu quả nhất là **theo diff**: chạy nightly trên module lõi, lấy mutant sống sót của code thay đổi trong tuần, biến mỗi mutant thành một issue nhỏ "thêm assert". Sau hai quý, team không còn viết test "cho có assert" nữa vì họ đã thấy máy chỉ ra chỗ họ hổng. Đó là lúc mutation score tự tăng, mà không cần ai ra lệnh.`,
   follow: [
@@ -3561,7 +3562,7 @@ Luật bất biến: **mỗi lần sửa legacy phải có test xanh trước v�
 Một hệ thống xử lý đơn hàng 5 năm tuổi (Spring Boot 2.7, Java 11, Oracle 19c) gần như không có test tự động, tài liệu đã lỗi thời. Triệu chứng: mỗi khi sửa logic tính phí vận chuyển, team mất 2–3 ngày test thủ công và vẫn lọt bug ra production (sai phí khu vực, sai xử lý đơn hàng vượt trọng lượng). Điều tra: tôi chạy {{git log --since=12.months --name-only}} và thấy module {{shipping-fee}} nằm trong top 5 file được sửa nhiều nhất (churn), đồng thời có 4 incident tính phí sai trong 6 tháng, mỗi lần tốn ~6 giờ người khắc phục. Nguyên nhân gốc: code tính phí rải rác trong 3 class, phụ thuộc {{OracleTimestamp}} static, không inject được {{Clock}}, và test thủ công chỉ phủ happy path. Cách xử lý: (1) dựng môi trường "một lệnh" bằng Docker Compose (Oracle 19c + Testcontainers + Flyway seed), mất 2 ngày; (2) viết characterization test cho 5 case tính phí đại diện (nội thành, ngoại thành, vượt kg, COD, miễn phí), dùng golden master so sánh JSON output, chuẩn hoá timestamp/ID; (3) thêm seam: bọc {{OracleTimestamp.now()}} thành {{ClockProvider}} interface, inject vào {{ShippingFeeCalculator}}; (4) thêm {{RateSource}} interface cho bảng phí, fake in-memory cho test. Kết quả đo được: characterization test 5 case chạy < 3 giây, phát hiện ngay 2 bug logic biên (đơn 0 kg, khu vực không tồn tại) mà test thủ công bỏ sót. Sau đó team refactor an toàn module {{shipping-fee}} trong 1 tuần, không còn bug tính phí ra production trong 3 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi nhận một hệ thống legacy không có test, tôi không refactor ngay mà xây lưới an toàn trước. Bước 1: dựng characterization test — test mô tả hành vi hiện tại bằng golden master, chuẩn hoá các giá trị biến động như timestamp, ID. Bước 2: dùng seam (parameter, interface, inheritance, link) để phá phụ thuộc static, DB, thời gian với thay đổi nhỏ nhất. Bước 3: ưu tiên theo rủi ro = tần suất thay đổi × tác động, dùng git churn ghép incident để chọn 5 luồng rủi ro cao nhất. Bước 4: chỉ sửa code sau khi test xanh. Ví dụ thực tế: module tính phí 5 năm tuổi, tôi dựng characterization 5 case, thêm seam Clock và RateSource, refactor an toàn trong 1 tuần, không còn bug tính phí ra production."
+"Khi nhận một hệ thống legacy không có test, tôi không refactor ngay mà dựng lưới an toàn trước. Việc đầu tiên là làm cho hệ thống chạy được bằng một lệnh, có DB seed và profile test, vì thiếu bước này thì không ai chạy test cả. Sau đó tôi viết characterization test: chạy code nguyên bản với một tập đầu vào đại diện, ghi output thành golden master rồi assert vào đó, nhớ chuẩn hoá timestamp và ID tự sinh. Loại test này không nói code đúng hay sai, nó chỉ báo hành vi vừa thay đổi. Tiếp theo tôi dùng seam để phá phụ thuộc vào static, DB và thời gian với thay đổi nhỏ nhất, ví dụ thêm tham số Clock hoặc tách một interface RateSource. Về thứ tự ưu tiên, tôi tính rủi ro bằng tần suất thay đổi nhân tác động: ghép git churn với incident để chọn năm luồng nguy hiểm nhất, chứ không chạy theo phần trăm coverage. Chỉ khi test đã xanh và được commit tôi mới sửa code. Ở dự án gần nhất, với module tính phí đã chạy năm năm, cách này giúp team refactor an toàn trong một tuần và ba tháng sau không còn bug tính phí lọt ra production."
 
 > Senior tip: ở hệ thống legacy, thứ tạo niềm tin không phải số lượng test mà là **tốc độ dựng được một môi trường tái hiện được lỗi**. Hãy ưu tiên làm cho "clone repo → chạy 1 lệnh → có DB giống thật → chạy được test" trong ngày đầu tiên; mọi thứ sau đó nhanh gấp nhiều lần. Khi quản lý hỏi "bao lâu", hãy trả lời theo luồng: "characterization cho luồng tính phí mất 2 ngày, sau đó ta có thể sửa an toàn" chứ không trả lời theo phần trăm coverage.`,
   follow: [
@@ -3576,7 +3577,7 @@ Một hệ thống xử lý đơn hàng 5 năm tuổi (Spring Boot 2.7, Java 11,
   topic: 'testing',
   level: 'lead',
   q: 'Đưa test hiệu năng vào CI cho team 15 dev thế nào (mỗi PR chạy gì, hàng đêm chạy gì, chặn merge ở đâu)? Đọc p95/p99 hay mắc lỗi diễn giải gì, và tổ chức baseline + dashboard ra sao?',
-  a: `**Tóm tắt:** Không chạy "perf test 30 phút" mỗi PR. Chiến lược làm được ở team lớn là **ba tầng**: smoke perf vài phút mỗi PR với ngưỡng **tương đối** so với baseline, benchmark chuẩn khi merge vào main, và soak/capacity dài ngày trước release (không chặn merge). Về số liệu: p95/p99 chỉ có nghĩa khi **mẫu đủ lớn, môi trường bằng production về dữ liệu và tài nguyên, và dùng mô hình mở (arrival rate)**. Baseline là một file commit trong repo; báo cáo bằng % thay đổi so với baseline, không bằng con số tuyệt đối.
+  a: `**Tóm tắt:** Không chạy "perf test 30 phút" mỗi PR. Chiến lược làm được ở team lớn là **ba tầng**: smoke perf vài phút mỗi PR với ngưỡng **tương đối** so với baseline, benchmark chuẩn khi merge vào main, và soak/capacity kéo dài nhiều giờ trước release (không chặn merge). Về số liệu: p95/p99 chỉ có nghĩa khi **mẫu đủ lớn, môi trường bằng production về dữ liệu và tài nguyên, và dùng mô hình mở (arrival rate)**. Baseline là một file commit trong repo; báo cáo bằng % thay đổi so với baseline, không bằng con số tuyệt đối.
 
 ### Ba tầng trong pipeline
 | Tầng | Khi chạy | Thời lượng | Ngưỡng | Chặn merge? |
@@ -3593,7 +3594,7 @@ Smoke PR chỉ để trả lời "có ai vừa thêm một query trong vòng l�
 - Quy tắc thống kê: bỏ 1–2 phút warm-up (JIT, cache lạnh), lấy **p95 của cả run**, không lấy giá trị đẹp nhất trong ba run.
 
 ### Bốn lỗi diễn giải percentile (phần thể hiện độ sâu)
-1. **Trung bình các percentile**: p95 của 5 node rồi lấy trung bình **không phải** p95 toàn cục, và luôn thấp hơn thực tế. Phải gộp histogram (dạng HDR) rồi tính lại. Với Prometheus, {{histogram_quantile}} trên bucket đã sum; tuyệt đối không sum các quantile.
+1. **Trung bình các percentile**: p95 của 5 node rồi lấy trung bình **không phải** p95 toàn cục, và có thể lệch xa thực tế theo cả hai chiều (thường che mất node chậm). Phải gộp histogram (dạng HDR) rồi tính lại. Với Prometheus, {{histogram_quantile}} trên bucket đã sum; tuyệt đối không sum các quantile.
 2. **Mẫu quá nhỏ**: p99 từ 500 request chỉ dựa vào 5 phần tử cuối, dao động hoàn toàn là nhiễu. Muốn p99 ổn định cần hàng chục nghìn mẫu.
 3. **Coordinated omission**: nếu mỗi "user" chờ response xong mới gửi request kế tiếp, thì khi hệ thống chậm, chính thời gian chậm đó làm giảm số request gửi đi — số liệu trở nên **đẹp hơn thực tế**. Khắc phục: mô hình mở theo **tốc độ đến** (k6 {{ramping-arrival-rate}}, Gatling {{injectOpen}}/{{constantUsersPerSec}}).
 4. **So sánh hai run khác môi trường hoặc khác dữ liệu**: 500 dòng vs 10 triệu dòng không cùng một bài toán.
@@ -3606,12 +3607,11 @@ class OrderApiBenchmark extends Simulation {
         .exec(http("get order").get("/api/orders/1001").check(status().is(200)));
     {
         setUp(scn.injectOpen(constantUsersPerSec(50).during(Duration.ofSeconds(180))))
-            .protocols(httpProtocol)                    // mô hình mở theo tốc độ đến, không chèn pause thủ công
-            .maxUsers(200);                             // trần số user đồng thời trên máy chạy test
+            .protocols(httpProtocol);                   // mô hình mở theo tốc độ đến, không chèn pause thủ công
     }
 }
 ~~~
-(Java DSL của Gatling 3.x; đối chiếu lại docs đúng version bạn dùng. Gatling còn có **global assertion** trong {{setUp}} để fail run khi ngưỡng bị phá — tiện cho gate CI.) Trong CI, chạy qua container với **CPU limit bằng production**, app cùng cờ JVM, cùng bản dữ liệu.
+(Java DSL của Gatling 3.x; đối chiếu lại docs đúng version bạn dùng. Gatling còn có **global assertion** trong {{setUp}} (từ 3.17 được thay bằng SLO qua {{.slos(...)}}) để fail run khi ngưỡng bị phá — tiện cho gate CI.) Trong CI, chạy qua container với **CPU limit bằng production**, app cùng cờ JVM, cùng bản dữ liệu.
 
 ### Năm quy tắc về môi trường
 - Dữ liệu **cùng cỡ** production (kể cả phân bố: 10% khách hàng chiếm 60% đơn).
@@ -3637,10 +3637,10 @@ Luật: mỗi service có **một bảng p95 mục tiêu** hiển thị ở dash
 - Báo cáo "p99 = 250 ms" mà không nói bao nhiêu request, dữ liệu bao nhiêu dòng, máy gì.
 
 ### Ví dụ đời thực
-Team 15 dev sở hữu service đặt hàng (Spring Boot 3.2, Postgres 15, Kubernetes EKS). Triệu chứng: PR nhỏ thêm một query {{findByStatusIn}} trong vòng lặp làm p95 API {{/api/orders}} tăng từ 180 ms lên 2,4 giây, nhưng test unit/slice đều xanh, chỉ phát hiện khi QA test thủ công staging. Điều tra: CI chỉ chạy unit + integration (8 phút), không có perf smoke. Tôi thiết lập pipeline 3 tầng: (1) Smoke perf mỗi PR: k6 {{ramping-arrival-rate}} 50→200 VU trong 3 phút, ngưỡng p95 > 1.2× baseline chặn merge, chạy trên GitHub Actions runner 2 vCPU (tương đối so với baseline cùng runner); (2) Benchmark chuẩn mỗi merge main: 15 phút, 500 VU constant 5 phút, ghi {{perf/baseline.json}} (p50, p95, p99, rps, errorRate, dbCpu, gcPause) commit vào repo; (3) Soak hàng tuần trước release: 4 giờ, 300 VU, tìm rò rỉ heap. Baseline reset khi thêm index (status, created_at) — p95 giảm từ 1,9 giây xuống 210 ms ở 800 RPS, DB CPU từ 78% xuống 23%. Dashboard Grafana hiển thị trend p95/p99 theo commit, team nhìn thấy regression ngay. Kết quả: 6 tháng sau, 0 regression perf lọt production, 3 PR bị chặn ở smoke perf (đều do query thiếu index hoặc N+1).
+Team 15 dev sở hữu service đặt hàng (Spring Boot 3.2, Postgres 15, Kubernetes EKS). Triệu chứng: PR nhỏ thêm một query {{findByStatusIn}} trong vòng lặp làm p95 API {{/api/orders}} tăng từ 180 ms lên 2,4 giây, nhưng test unit/slice đều xanh, chỉ phát hiện khi QA test thủ công staging. Điều tra: CI chỉ chạy unit + integration (8 phút), không có perf smoke. Tôi thiết lập pipeline 3 tầng: (1) Smoke perf mỗi PR: k6 {{ramping-arrival-rate}} tăng từ 50 lên 200 request/giây trong 3 phút, ngưỡng p95 > 1.2× baseline chặn merge, chạy trên GitHub Actions runner 2 vCPU (tương đối so với baseline cùng runner); (2) Benchmark chuẩn mỗi merge main: 15 phút, giữ 500 request/giây trong 5 phút ({{constant-arrival-rate}}), ghi {{perf/baseline.json}} (p50, p95, p99, rps, errorRate, dbCpu, gcPause) commit vào repo; (3) Soak hàng tuần trước release: 4 giờ, 300 VU, tìm rò rỉ heap. Baseline reset khi thêm index (status, created_at) — p95 giảm từ 1,9 giây xuống 210 ms ở 800 RPS, DB CPU từ 78% xuống 23%. Dashboard Grafana hiển thị trend p95/p99 theo commit, team nhìn thấy regression ngay. Kết quả: 6 tháng sau, 0 regression perf lọt production, 3 PR bị chặn ở smoke perf (đều do query thiếu index hoặc N+1).
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chia perf test trong CI thành 3 tầng: smoke perf 2–5 phút mỗi PR so sánh p95 với baseline (ngưỡng tương đối 1.2×), benchmark chuẩn 10–20 phút khi merge main ghi baseline.json, và soak 2–8 giờ hàng tuần trước release. Baseline là file commit trong repo, dashboard hiển thị trend theo commit. Lỗi diễn giải hay gặp: trung bình percentile thay vì gộp histogram, mẫu quá nhỏ cho p99, coordinated omission do dùng closed model, so sánh khác môi trường. Ví dụ thực tế: team 15 dev, PR thêm query trong vòng lặp làm p95 tăng 13×, tôi dựng smoke perf k6 arrival-rate chặn merge, benchmark main ghi baseline, soak tuần. Kết quả: 0 regression perf ra production 6 tháng, 3 PR bị chặn sớm."
+"Tôi không chạy perf test dài cho mỗi PR mà chia thành ba tầng. Mỗi PR có smoke perf hai đến năm phút, tải thấp, so p95 với baseline đo trên chính loại runner đó và chỉ chặn merge khi vượt khoảng 1,2 lần — mục đích là bắt kiểu lỗi thêm query trong vòng lặp, không phải đo năng lực hệ thống. Khi merge vào main, benchmark chuẩn mười đến hai mươi phút cập nhật trend và cảnh báo khi lệch baseline. Soak và capacity test vài giờ chạy hàng tuần trước release, không chặn merge. Baseline là một file commit trong repo, dashboard vẽ p95, p99 theo commit nên ai cũng thấy regression. Khi đọc percentile, tôi tránh bốn lỗi: lấy trung bình p95 của các node thay vì gộp histogram, tin p99 tính từ vài trăm mẫu, coordinated omission khi dùng mô hình đóng chờ response xong mới gửi tiếp, và so hai lần chạy khác môi trường hoặc khác dữ liệu. Ở team mười lăm người trước đây, một PR thêm query trong vòng lặp làm p95 tăng mười ba lần; sau khi dựng ba tầng này, sáu tháng không có regression hiệu năng nào lọt production và ba PR bị chặn ngay ở smoke."
 
 > Senior tip: câu nói tạo uy tín trong lĩnh vực này là một câu có **ba con số và một cơ chế**: "thêm index (status, created_at) cho query danh sách đơn ⇒ p95 giảm từ 1,9 giây xuống 210 ms ở 800 RPS, DB CPU từ 78% xuống 23%". Và khi phải bảo vệ ngân sách cho tầng soak (đắt tiền nhất), hãy quy về chi phí lỗi: "mỗi lần nghẽn lúc mở bán làm mất khoảng X đơn trong 20 phút; một giờ môi trường perf mỗi tuần rẻ hơn rất nhiều".`,
   follow: [
@@ -3725,7 +3725,7 @@ Gate nào dev không biết cách sửa trong một buổi thì gate đó sẽ b
 Team 15 dev, pipeline 25 phút, 70% test là E2E thủ công, change failure rate 22% (6 tháng). Triệu chứng: mỗi release mất 3 ngày QA thủ công, vẫn lọt bug mapping HTTP/SQL ra production. Điều tra: tôi phân loại 40 incident 6 tháng — 55% do mapping JSON/validation (tầng controller), 25% do query thiếu index/constraint (tầng repository), 15% logic nghiệp vụ, 5% tích hợp. Pipeline: unit 3 phút, integration 8 phút, E2E 14 phút (flake rate 18%). Kết quả chẩn đoán: kim tự tháp bị đảo, đầu tư vào slice test (@WebMvcTest, @DataJpaTest) + Testcontainers Postgres. Thực hiện: Phase 1 (6 tuần): dọn flake, pipeline < 10 phút, branch protection; Phase 2 (8 tuần): 2 module lõi (order, payment) viết test slice + contract, mutation score baseline 65%; Phase 3: gate coverage delta 60% file mới, regression test bắt buộc cho bug production, contract verify. Số liệu báo cáo quản lý: change failure rate 22% → 9% sau 2 quý, MTTR 6 giờ → 1.5 giờ, pipeline p95 25 phút → 9 phút, flake rate 18% → 2%. QA thủ công giảm từ 3 ngày → 4 giờ (chỉ exploratory).
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi bắt đầu bằng chẩn đoán số liệu: incident 6 tháng phân loại theo tầng, pipeline duration, flake rate, git churn. Kết quả quyết định hình kim tự tháp của team — ví dụ 60% bug từ mapping HTTP/SQL thì đầu tư slice test. Chiến lược 3 phase: Stabilise (dọn flake, pipeline < 10p), Seed (2 module lõi viết test đúng tầng, mutation baseline), Expand (gate theo vùng, contract, smoke perf). Quality gate tăng dần: compile → branch protection → coverage delta file mới → regression test bug production → mutation nightly → contract verify. Báo cáo quản lý bằng DORA: change failure rate, MTTR, pipeline p95, flake rate. Ví dụ thực tế: team 15 dev, change failure rate 22% → 9%, MTTR 6h → 1.5h, pipeline 25p → 9p sau 2 quý."
+"Tôi không mở đầu bằng chỉ tiêu coverage mà bằng hai tuần chẩn đoán số liệu: phân loại incident sáu tháng theo tầng, đo thời lượng pipeline, flake rate và git churn. Kết quả đó quyết định hình kim tự tháp của riêng team — chẳng hạn nếu sáu mươi phần trăm bug đến từ mapping HTTP và SQL thì tôi đầu tư vào slice test và integration test với Testcontainers, chứ không viết thêm unit test cho domain. Sau đó tôi rollout ba phase: Stabilise để dọn flake và kéo pipeline xuống dưới mười phút, Seed để hai module lõi viết test đúng tầng và có baseline mutation score, rồi Expand sang contract test và smoke perf. Quality gate bật tăng dần: ban đầu chỉ là pipeline đỏ thì không merge, sau đó thêm coverage delta cho file mới, regression test bắt buộc cho mỗi bug production, mutation chạy nightly và contract verify. Với quản lý, tôi báo cáo bằng change failure rate, MTTR, pipeline p95 và flake rate, không bằng số test. Ở team mười lăm người gần nhất, sau hai quý change failure rate giảm từ hai mươi hai xuống chín phần trăm, MTTR từ sáu giờ còn một giờ rưỡi, pipeline từ hai mươi lăm phút còn chín phút."
 
 > Senior tip: lập luận mạnh nhất với cấp trên không phải "code sạch" mà là **kinh tế của lỗi**: "change failure rate 18%, mỗi sự cố tốn khoảng 6 người-giờ ⇒ tầm X giờ công mỗi quý; đầu tư 1 kỹ sư trong một quý cho hạ tầng test và flake để kéo về 8%". Đồng thời chủ động nói giới hạn: "gate sẽ làm tốc độ merge giảm khoảng 2 tuần đầu, đổi lại pipeline đáng tin". Lead nói bằng đánh đổi và bằng số, không nói bằng nguyên tắc.`,
   follow: [
@@ -4612,7 +4612,7 @@ H2 có "compatibility mode" nhưng chỉ bắt chước một phần:
 @Testcontainers
 class OrderRepositoryIT {
   @Container
-  @ServiceConnection            // Boot tự đặt spring.datasource.url/username/password
+  @ServiceConnection            // Boot tạo JdbcConnectionDetails từ container, ưu tiên hơn spring.datasource.*
   static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine");
 
   @Autowired OrderRepository repo;
@@ -4627,7 +4627,7 @@ class OrderRepositoryIT {
 Flyway chạy migration thật lúc khởi động context → test cả migration lẫn query.
 
 ### Làm cho nhanh
-- **Container dùng chung** cho cả suite: khai báo static trong một lớp cơ sở hoặc dùng {{@ImportTestcontainers}}, Spring cache context giữa các lớp test cùng cấu hình → khởi động một lần (khoảng 2–4 giây với postgres alpine).
+- **Container dùng chung** cho cả suite: khai báo static trong một lớp cơ sở và start một lần trong khối static (đừng gắn {{@Container}}: extension sẽ stop container sau mỗi lớp test trong khi context đã cache vẫn trỏ vào nó), hoặc dùng {{@ImportTestcontainers}} để Spring quản lý vòng đời container; Spring cache context giữa các lớp test cùng cấu hình → khởi động một lần (khoảng 2–4 giây với postgres alpine).
 - **Dọn dữ liệu** giữa các test thay vì tạo container mới: {{@Transactional}} rollback, hoặc TRUNCATE.
 - **Reuse** khi chạy local ({{testcontainers.reuse.enable=true}}): container sống qua nhiều lần chạy — chỉ dùng trên máy dev, không dùng ở CI.
 - Giữ một vài test thuần unit không cần DB cho logic thuần.
@@ -4658,7 +4658,7 @@ Một service đơn hàng dùng H2 cho test; 3 sự cố trong một quý đều
   topic: 'testing',
   level: 'mid',
   q: 'Contract testing (kiểm thử hợp đồng) giữa hai microservice là gì? So sánh Spring Cloud Contract và Pact?',
-  a: `**Tóm tắt:** Contract testing kiểm tra **thoả thuận giao tiếp** giữa consumer (bên gọi) và provider (bên được gọi) — đường dẫn, tham số, cấu trúc request/response — **mà không cần dựng cả hai cùng lúc**. Mỗi bên test độc lập với một file hợp đồng chung, nên phát hiện thay đổi phá vỡ ngay trong CI của bên thay đổi. **Pact** theo hướng consumer-driven (consumer viết kỳ vọng, provider xác minh), đa ngôn ngữ, có Pact Broker và {{can-i-deploy}}; **Spring Cloud Contract** thường do provider viết hợp đồng (Groovy/YAML), sinh test cho provider và stub cho consumer, hợp nhất khi cả hai bên dùng Spring.
+  a: `**Tóm tắt:** Contract testing kiểm tra **thoả thuận giao tiếp** giữa consumer (bên gọi) và provider (bên được gọi) — đường dẫn, tham số, cấu trúc request/response — **mà không cần dựng cả hai cùng lúc**. Mỗi bên test độc lập với một file hợp đồng chung, nên phát hiện thay đổi phá vỡ ngay trong CI của bên thay đổi. **Pact** theo hướng consumer-driven (consumer viết kỳ vọng, provider xác minh), đa ngôn ngữ, có Pact Broker và {{can-i-deploy}}; **Spring Cloud Contract** thường do provider viết hợp đồng (Groovy/YAML), sinh test cho provider và stub cho consumer, phù hợp nhất khi cả hai bên dùng Spring.
 
 ### Vấn đề mà E2E test giải quyết kém
 - E2E cần dựng nhiều service cùng phiên bản đúng → chậm, dễ hỏng vì lý do không liên quan (môi trường, dữ liệu).
@@ -4793,7 +4793,7 @@ Module tính phí vay có 92% line coverage. Chạy PIT: mutation score 48%; 61 
 | Dữ liệu chung | Fail khi đổi thứ tự hoặc chạy song song | Mỗi test tự tạo và dọn dữ liệu, id ngẫu nhiên duy nhất |
 | Thứ tự không xác định | So sánh list từ HashSet/query không ORDER BY | Assert không phụ thuộc thứ tự, hoặc ORDER BY |
 | Tài nguyên ngoài | Timeout mạng, cổng bị chiếm | Testcontainers, cổng ngẫu nhiên, WireMock |
-| Context Spring rò trạng thái | {{@MockBean}} khác nhau làm context bị tạo lại | Gom cấu hình, {{@DirtiesContext}} có chủ đích |
+| Context Spring rò trạng thái | {{@MockBean}} (từ Boot 3.4 là {{@MockitoBean}}, Boot 4 đã bỏ {{@MockBean}}) khác nhau làm context bị tạo lại | Gom cấu hình, {{@DirtiesContext}} có chủ đích |
 
 ### Thời gian
 ~~~java
@@ -4805,7 +4805,7 @@ class CouponService {
 }
 // test: thời điểm cố định, không phụ thuộc ngày chạy
 var clock = Clock.fixed(Instant.parse("2026-01-31T23:59:59Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
-assertThat(new CouponService(clock).isExpired(coupon)).isTrue();
+assertThat(new CouponService(clock).isExpired(coupon)).isTrue();   // coupon hết hạn 2026-01-31; giờ VN lúc này đã là 2026-02-01
 ~~~
 
 ### Bất đồng bộ
