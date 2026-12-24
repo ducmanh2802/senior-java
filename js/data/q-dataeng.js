@@ -1296,5 +1296,144 @@ Công ty hư cấu **Trúc Xanh Supply** chạy đúng khung này. Tuần 20, bu
     refs: [
       { type: 'article', title: 'Martin Fowler: Strangler Fig', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' }
     ]
-  }
+  },
+{
+  id: 'dataeng-019',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Trong dự án migrate Oracle, bạn cân nhắc dùng DuckDB thay vì hoặc bên cạnh Polars. Khi nào chọn DuckDB, lợi ích với người viết PL/SQL, và cơ chế xử lý khi dữ liệu vượt RAM?',
+  a: `**Tóm tắt:** DuckDB là database phân tích nhúng (embedded OLAP), nói tiếng SQL và đọc Parquet trực tiếp; chọn khi nhóm quen SQL/PL/SQL, cần join nhiều bảng, hoặc dữ liệu vượt RAM vì DuckDB tự tràn đĩa. Polars nhanh cho transform Python, nên hai công cụ thường đi cùng nhau qua Arrow.
+
+### Cơ chế bên trong
+- DuckDB chạy trong cùng process Python, không daemon, không cần server. Nó là columnar vectorized engine: đọc theo cột, xử lý theo vector (mỗi chunk 2048 hàng theo mặc định) để tận dụng CPU cache.
+- Vì là SQL engine, người viết PL/SQL chỉ cần học cú pháp DuckDB; JOIN, GROUP BY, window function quen thuộc.
+- Đọc Parquet trực tiếp: {{duckdb.sql("SELECT * FROM 'orders.parquet'")}} không cần load vào RAM trước; nó push-down predicate và projection xuống file Parquet.
+- Khi dữ liệu vượt RAM, DuckDB tự spill (tràn) ra đĩa tạm (temp directory) cho sort/hash aggregate; Polars collect() có thể hết RAM nếu phép toán không chạy streaming, cần lazy + streaming cho phép nào hỗ trợ. DuckDB có streaming execution tự động cho một số phép toán.
+
+### So sánh / khi nào dùng
+| Tiêu chí | DuckDB | Polars |
+|---|---|---|
+| Ngôn ngữ | SQL | Python DataFrame API |
+| Đọc Parquet | trực tiếp, push-down predicate/projection | lazy scan, đọc theo cột; collect có thể hết RAM với phép lớn |
+| Vượt RAM | spill tự động | cần lazy + streaming thủ công |
+| Transform phức tạp (UDF) | SQL macro / Python UDF | linh hoạt hơn |
+| Tích hợp Python | qua Arrow zero-copy | native |
+
+### Khi nào dùng DuckDB
+- Báo cáo có nhiều JOIN, aggregate phức tạp, nhóm quen SQL.
+- Cần truy vấn file Parquet trên S3/local mà không ETL vào DB.
+- Dữ liệu lớn hơn RAM nhưng vẫn một máy.
+
+### Khi nào dùng cả hai
+- Polars làm transform/clean, DuckDB làm analytics/join/report; trao đổi qua Arrow không copy.
+
+### Pitfall production
+- DuckDB mặc định một tiến trình ghi; nhiều process ghi cùng file sẽ lỗi. Dùng read-only mode cho reader.
+- Temp directory phải đủ dung lượng; nếu đĩa đầy, query fail.
+- Không thay database OLTP: DuckDB chỉ cho một tiến trình ghi tại một thời điểm (nhiều reader cùng lúc); không dùng cho transaction online write-heavy.
+
+### Ví dụ đời thực
+Pipeline migrate báo cáo tồn kho: file Parquet lớn hơn RAM. Polars collect() load hết vào bộ nhớ có thể OOM; chuyển sang DuckDB đọc trực tiếp và spill tạm ra đĩa. Kết quả đối soát khớp Oracle.
+
+### Trả lời mẫu khi phỏng vấn
+DuckDB là database phân tích nhúng, nói tiếng SQL và đọc Parquet trực tiếp. Tôi chọn DuckDB khi nhóm quen SQL, báo cáo nhiều join aggregate, hoặc dữ liệu lớn hơn RAM vì nó tự spill ra đĩa. Polars vẫn tốt cho transform Python. Hai công cụ thường kết hợp qua Arrow zero-copy: Polars transform rồi DuckDB query. Giới hạn quan trọng: DuckDB là OLAP embedded, một writer, không thay OLTP. Tôi luôn đặt temp directory trên đĩa đủ lớn và mở read-only cho các reader.
+
+> Senior tip: benchmark với dữ liệu thật và đo spill; DuckDB nhanh nhưng không phải silver bullet cho mọi workload.
+`,
+  follow: ['DuckDB spill cơ chế hoạt động thế nào?', 'Khi nào Polars streaming thay DuckDB?', 'DuckDB concurrency model ra sao?']
+},
+{
+  id: 'dataeng-020',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Làm sao trao đổi dữ liệu zero-copy giữa DuckDB và Polars qua Arrow? Viết ví dụ duckdb.sql(...).pl() và truy vấn thẳng DataFrame Polars bằng SQL.',
+  a: `**Tóm tắt:** DuckDB và Polars chia sẻ Apache Arrow làm lingua franca; {{duckdb.sql(...).pl()}} trả DataFrame Polars mà không copy dữ liệu, và {{duckdb.sql("SELECT * FROM df")}} cho phép query DataFrame Polars bằng SQL. Zero-copy vì cùng memory layout Arrow.
+
+### Cơ chế bên trong
+- Apache Arrow là format cột in-memory chuẩn; cả DuckDB và Polars dùng Arrow làm internal representation.
+- DuckDB Python API có phương thức {{.pl()}} chuyển kết quả query thành Polars DataFrame bằng cách expose Arrow buffers (không copy).
+- Polars đăng ký DataFrame vào DuckDB connection như một view ảo qua Arrow C Data Interface; DuckDB đọc trực tiếp buffer của Polars.
+- Vì không copy, chi phí chuyển đổi gần như bằng không (chỉ metadata).
+
+### Ví dụ code
+~~~python
+import duckdb, polars as pl
+
+# DuckDB -> Polars
+df = duckdb.sql("SELECT region, SUM(qty) AS total FROM read_parquet('orders.parquet') GROUP BY region").pl()
+
+# Polars -> DuckDB SQL
+df2 = pl.read_parquet('products.parquet')
+result = duckdb.sql("SELECT p.name, o.total FROM df2 p JOIN (SELECT region, SUM(qty) total FROM orders GROUP BY region) o ON p.region = o.region").pl()
+~~~
+
+### So sánh / khi nào dùng
+- Dùng {{.pl()}} khi cần analytics SQL rồi transform tiếp bằng Polars.
+- Dùng DuckDB query DataFrame khi cần SQL join trên dữ liệu đã clean trong Polars.
+- Tránh copy bằng {{.df()}} (pandas) nếu không cần; pandas path có overhead.
+
+### Pitfall production
+- Schema mismatch: Arrow types phải khớp; Decimal/Date có thể khác precision → cast rõ ràng.
+- Null handling: DuckDB và Polars xử lý null tương tự Arrow nhưng aggregate semantics có thể khác (COUNT vs SUM).
+- Memory lifetime: Polars DataFrame phải còn sống khi DuckDB query; nếu GC thu hồi, query fail.
+
+### Ví dụ đời thực
+Pipeline reconciliation: Polars làm sạch đơn hàng, DuckDB join với extract Oracle qua Arrow, kết quả trả về Polars để xuất report; tránh qua pandas giảm bộ nhớ đỉnh đáng kể.
+
+### Trả lời mẫu khi phỏng vấn
+DuckDB và Polars dùng Apache Arrow chung, nên trao đổi zero-copy. Tôi gọi duckdb.sql(...).pl() để lấy DataFrame Polars từ query SQL mà không copy. Ngược lại, tôi đăng ký DataFrame Polars vào DuckDB connection và query bằng SQL trực tiếp. Điều này giúp kết hợp SQL analytics với Polars transform hiệu quả. Cần chú ý schema Arrow, null semantics và vòng đời bộ nhớ. Đây là pattern tôi dùng nhiều trong pipeline migrate.
+
+> Senior tip: luôn kiểm tra schema Arrow trước khi join; cast Decimal về cùng precision để tránh mismatch.
+`,
+  follow: ['Arrow zero-copy có giới hạn gì?', 'Khi nào nên copy thay vì zero-copy?', 'DuckDB Python UDF performance ra sao?']
+},
+{
+  id: 'dataeng-021',
+  topic: 'dataeng',
+  level: 'lead',
+  q: 'Dùng DuckDB làm công cụ đối soát Oracle vs Polars trong dự án migrate. Thiết kế reconciliation pipeline, và giới hạn kiến trúc: một tiến trình ghi, không thay database OLTP.',
+  a: `**Tóm tắt:** DuckDB làm reconciliation engine: đọc extract Oracle (CSV/Parquet) và output Polars, chạy SQL diff aggregate/count/checksum, xuất report mismatch. Giới hạn: embedded, single writer, không OLTP; không dùng cho transaction online hay concurrent writes.
+
+### Cơ chế bên trong
+- Reconciliation: so sánh source (Oracle) vs target (Polars output) theo aggregate (count, sum, checksum) và row-level diff trên sample.
+- DuckDB đọc cả hai nguồn qua Arrow/Parquet, chạy SQL EXCEPT và aggregate.
+- Output report mismatch với primary key và cột khác biệt.
+- Chạy trong một process batch, không concurrent writes.
+
+### Thiết kế pipeline
+1. Extract Oracle → Parquet (partition theo ngày).
+2. Polars transform → Parquet target.
+3. DuckDB reconciliation: count/sum/checksum per partition; row-level diff top N mismatch.
+4. Alert nếu mismatch > threshold; quarantine bad partitions.
+5. Idempotent re-run: overwrite partition.
+
+### Giới hạn kiến trúc
+- Single writer: DuckDB không hỗ trợ nhiều process ghi cùng DB file; dùng read-only replicas hoặc separate DB per worker.
+- Không OLTP: không có row-level locking, transaction isolation như Postgres; không dùng cho write-heavy online.
+- Memory/disk: spill cần temp space; plan capacity.
+- Concurrency: nhiều reader OK, writer độc quyền.
+
+### So sánh / khi nào dùng
+| Nhu cầu | DuckDB | Postgres/Oracle |
+|---|---|---|
+| OLAP batch | tốt | overkill |
+| OLTP online | không | tốt |
+| Concurrent writes | không | tốt |
+| SQL analytics | tốt | tốt |
+
+### Pitfall production
+- Mở DB file read-write từ nhiều job → lock contention/corruption. Dùng read-only mode.
+- Temp directory trên NFS → chậm; đặt local SSD.
+- Checksum algorithm phải nhất quán (MD5/SHA256) giữa Oracle và DuckDB.
+
+### Ví dụ đời thực
+Reconciliation theo từng partition: DuckDB diff count/sum/checksum, phát hiện sai lệch (ví dụ do chuyển múi giờ), sửa Polars rồi chạy lại; không làm gián đoạn OLTP.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng DuckDB làm reconciliation engine trong migrate: extract Oracle và Polars output thành Parquet, DuckDB chạy SQL diff aggregate và row-level. Giới hạn quan trọng là embedded single writer và không OLTP, nên tôi không dùng cho transaction online. Tôi thiết kế read-only replicas, temp trên local SSD, và alert mismatch. Đây là pattern production-safe.
+
+> Senior tip: reconciliation phải idempotent và có threshold; không alert từng row nhỏ.
+`,
+  follow: ['Reconciliation checksum strategy ra sao?', 'DuckDB read-only mode cấu hình thế nào?', 'Khi nào cần Postgres thay DuckDB?']
+}
 );
