@@ -5363,6 +5363,8 @@ window.DATA_INDEX = {
     ["lab-incident-077","incident","DNS cache của JVM giữ IP cũ sau failover RDS: kết nối từ chối 5 phút sau khi chuyển chủ","senior"],
     ["lab-incident-078","incident","Consumer Kafka lag tăng do rebalance liên tục","senior"],
     ["lab-incident-079","incident","Redis hết bộ nhớ làm cache lỗi","senior"],
+    ["lab-incident-080","incident","Đĩa đầy vì log không xoay vòng: \"No space left on device\", ứng dụng không ghi file upload, logback thiếu RollingPolicy/totalSizeCap","senior"],
+    ["lab-incident-081","incident","Đổi package event làm consumer cũ không deserialize được message Kafka: lỗi không tìm thấy type sau deploy, sửa schema tương thích ngược","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],

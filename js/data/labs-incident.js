@@ -13023,6 +13023,323 @@ maxmemory-policy noeviction
     'Phòng ngừa: alert memory, TTL bắt buộc.'
   ],
   tags: ['redis', 'oom', 'maxmemory', 'ttl', 'eviction', 'allkeys-lru']
+},
+{
+  id: 'lab-incident-080',
+  category: 'incident',
+  title: 'Đĩa đầy vì log không xoay vòng: "No space left on device", ứng dụng không ghi file upload, logback thiếu RollingPolicy/totalSizeCap',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống **ShopVN** chạy **order-service** (Spring Boot 3.2, Logback ghi log ra file, deploy trên 1 VM Linux Ubuntu 22.04, ổ đĩa root {{/dev/sda1}} 50 GB). Ứng dụng ghi log ứng dụng tại {{/var/log/order-service/app.log}} và access log của nginx tại {{/var/log/nginx/access.log}}. Service còn cho phép khách hàng upload hóa đơn PDF và avatar vào thư mục {{/var/www/uploads}} trên cùng ổ đĩa root.
+
+Lịch sử team từng cấu hình **logrotate** (công cụ Linux tự xoay vòng file log: nén log cũ, tạo file mới, xoá log quá hạn) nhưng sau lần nâng cấp gần đây chưa kiểm tra lại: cấu hình Logback của order-service **không có {{RollingPolicy}} và không có {{totalSizeCap}}**, nên file log phát triển vô hạn. Ngoài ra, thư mục upload không có job dọn file cũ.
+
+**Triệu chứng:** Ngày **03/11/2026**, từ **02:14**, giám sát báo tỷ lệ HTTP 500 tăng vọt trên {{/api/orders}}. Log ứng dụng ghi lỗi {{java.io.IOException: No space left on device}}. Một bạn trực ca SSH vào server, thấy {{df -h}} báo {{/}} dùng 100%. Bạn chạy {{rm /var/log/order-service/app.log}} nhưng {{df -h}} **vẫn 100%**, API vẫn 500. Đến 02:41 sau khi xử lý đúng cách, dịch vụ mới hồi phục.
+
+**Dữ liệu thu thập:** Log lỗi Java, kết quả {{df -h}}, {{du -sh}} thư mục log và upload, cấu hình logback.xml, cấu hình logrotate, và {{lsof}} cho file đã bị xoá nhưng vẫn bị giữ.`,
+  artifacts: [
+    {
+      name: 'app-error.log',
+      lang: 'text',
+      content: `2026-11-03T02:14:07.183+07:00 ERROR 18421 --- [order-service] [http-nio-8080-exec-41] v.s.order.OrderController : create order failed orderId=ORD-0311-88412
+org.springframework.jdbc.CannotGetJdbcConnectionException: Failed to obtain JDBC Connection
+  Caused by: org.postgresql.util.PSQLException: Could not open file "pg_wal/00000001000000A2000000B4": No space left on device
+  at org.postgresql.core.v3.QueryExecutorImpl.receiveErrorResponse(QueryExecutorImpl.java:2725)
+2026-11-03T02:14:08.002+07:00 ERROR 18421 --- [order-service] [http-nio-8080-exec-41] c.s.logging.ErrorFileAppender : Failed to write log event
+java.io.IOException: No space left on device
+  at java.base/sun.nio.ch.FileDispatcherImpl.write0(Native Method)
+  at ch.qos.logback.core.FileAppender.writeOut(FileAppender.java:211)
+2026-11-03T02:14:09.441+07:00 WARN  18421 --- [order-service] [scheduling-1] o.s.s.c.ThreadPoolTaskScheduler : Error occurred in scheduled task
+java.io.UncheckedIOException: java.io.IOException: No space left on device`
+    },
+    {
+      name: 'disk-and-logs.txt',
+      lang: 'text',
+      content: `$ date
+Tue Nov  3 02:18:32 +07 2026
+
+$ df -h
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        50G   50G     0 100% /
+/dev/sdb1       200G   86G  104G  46% /data
+
+$ df -i /
+Filesystem     Inodes  IUsed   IFree IUse% Mounted on
+/dev/sda1     3276800 284112 2992688    9% /
+
+$ du -sh /var/log/* | sort -h | tail -n 8
+8.0K    /var/log/alternatives.log
+12M     /var/log/syslog
+48M     /var/log/apt
+96M     /var/log/journal
+1.2G    /var/log/nginx
+31G     /var/log/order-service
+32G     total
+
+$ du -sh /var/www/uploads
+4.5G    /var/www/uploads
+
+$ ls -lh /var/log/order-service
+total 31G
+-rw-r--r-- 1 app app  31G Nov  3 02:18 app.log
+
+$ # Trực ca đã thử:
+$ sudo rm /var/log/order-service/app.log
+$ df -h /
+/dev/sda1        50G   50G     0 100% /
+# (vẫn 100%, dung lượng không giảm)`
+    },
+    {
+      name: 'logback.xml',
+      lang: 'xml',
+      content: `<configuration>
+  <appender name="FILE" class="ch.qos.logback.core.FileAppender">
+    <file>/var/log/order-service/app.log</file>
+    <append>true</append>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+    <!-- THIẾU: không có RollingPolicy, không có totalSizeCap -->
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="FILE" />
+  </root>
+</configuration>`
+    },
+    {
+      name: 'lsof.txt',
+      lang: 'text',
+      content: `$ sudo lsof +L1 /var/log 2>/dev/null | head -n 12
+COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NLINK     NODE NAME
+java    18421  app   9w   REG    8,1 33285996544     0 1312451 /var/log/order-service/app.log (deleted)
+nginx    2310 root   4w   REG    8,1  1288490188     0 1312388 /var/log/nginx/access.log (deleted)`
+    }
+  ],
+  questions: [
+    'Giải thích vì sao xoá file app.log bằng rm mà df vẫn báo đĩa đầy. Dẫn chứng từ artifact: dung lượng đang bị giữ ở đâu, process nào giữ?',
+    'Phân tích nguyên nhân log order-service phình tới 31 GB: Logback thiếu RollingPolicy/totalSizeCap, còn upload thư mục chiếm bao nhiêu? Tổng dung lượng dùng vượt 50 GB như thế nào?',
+    'Bạn xử lý sự cố thế nào ngay (khôi phục dịch vụ trong đêm) và phòng ngừa dài hạn ra sao? Nêu rõ vai trò của logrotate, Logback RollingPolicy/totalSizeCap và dọn thư mục upload.'
+  ],
+  hints: [
+    'Trong Linux, "xoá file" (rm/unlink) chỉ gỡ tên file khỏi thư mục. Dung lượng đĩa chỉ được giải phóng khi KHÔNG còn process nào đang mở file descriptor (FD - tay cầm mà process dùng để đọc/ghi file) trỏ tới file đó. lsof +L1 liệt kê file có NLINK=0 (đã mất tên) nhưng vẫn đang mở.',
+    'Logback FileAppender mặc định ghi vô hạn vào một file, không tự xoay. RollingPolicy (ví dụ TimeBasedRollingPolicy) và totalSizeCap giới hạn kích thước và số lượng file log. Thư mục upload 4,5 GB + log 31 GB + nginx 1,2 GB đã vượt 50 GB.',
+    'Ngắn hạn: giải phóng FD đang giữ (truncate file đang mở qua /proc/<pid>/fd/<n>, hoặc gửi tín hiệu/restart process có kiểm soát). Dài hạn: thêm RollingPolicy + totalSizeCap vào logback.xml, bật và kiểm tra logrotate, dọn thư mục upload, tách /var/log sang phân vùng riêng, giám sát dung lượng.'
+  ],
+  answer: `**Tóm tắt:** Ổ đĩa root {{/dev/sda1}} (50 GB) đầy 100% vì log của order-service và nginx tích luỹ (31 GB + 1,2 GB) trong khi Logback **không có {{RollingPolicy}} và không có {{totalSizeCap}}**, nên file log phát triển vô hạn. Thư mục upload {{/var/www/uploads}} chiếm thêm 4,5 GB. Trực ca dùng {{rm}} xoá file nhưng process Java (PID 18421) và nginx vẫn giữ **file descriptor** (FD - "tay cầm" mở file) trỏ tới file đã mất tên, nên kernel chưa giải phóng dung lượng ({{lsof +L1}} cho thấy {{app.log (deleted)}} vẫn chiếm ~31 GB). Cần truncate FD đang mở để cứu sự cố, rồi thêm RollingPolicy/totalSizeCap, kiểm tra logrotate và giám sát disk.
+
+### Các khái niệm cần biết (cho người mới)
+
+**Ổ đĩa / phân vùng (disk partition):** ổ cứng được chia thành các phân vùng, mỗi phân vùng có dung lượng cố định. {{/dev/sda1}} là phân vùng root {{/}} dung lượng 50 GB, đang {{Use% 100%}} ({{df -h}}). Inode (mục lục quản lý file) vẫn còn 91% trống ({{df -i}}), nên hết dung lượng **dữ liệu**, không phải hết inode.
+
+**File descriptor (FD - "tay cầm" mở file):** Khi một process mở file, hệ điều hành cấp một số nguyên gọi là FD để process đọc/ghi file. Lệnh {{rm}} thực chất gọi {{unlink}}: chỉ gỡ **tên** file khỏi thư mục. Kernel giải phóng dữ liệu trên đĩa khi **số liên kết tên (NLINK) = 0 VÀ không còn process nào mở file đó**. Nếu process vẫn giữ FD sau khi tên bị gỡ, file trở thành "đã xoá nhưng vẫn mở" - vẫn chiếm dung lượng thật.
+
+**Logback RollingPolicy:** chính sách xoay vòng log của Logback (thư viện ghi log mặc định của Spring Boot). Ví dụ {{TimeBasedRollingPolicy}} xoay theo ngày và giữ số lượng file nhất định; {{totalSizeCap}} giới hạn tổng dung lượng tất cả file log đã xoay. Nếu không có, Logback ghi vô hạn vào một file duy nhất.
+
+**Logrotate:** công cụ Linux tự xoay vòng file log: nén log cũ, tạo file mới, xoá log quá hạn. Nếu timer bị tắt hoặc cấu hình sai, log sẽ không được xoay tự động.
+
+### Từng bước hiểu sự cố
+
+**Bước 1 - Đĩa đầy gây 500 như thế nào?**
+Khi ứng dụng ghi log ({{FileAppender}} của Logback) hoặc ghi file upload, hệ điều hành cần chỗ trống trên ổ đĩa. Hết chỗ → {{IOException: No space left on device}}. Log ứng dụng cho thấy PostgreSQL cũng báo lỗi ghi {{pg_wal/... No space left on device}} (nếu DB cùng phân vùng hoặc ghi file tạm trên ổ đó), và ứng dụng không ghi được log → request lỗi 500.
+
+**Bước 2 - Vì sao {{rm}} không giải phóng dung lượng?**
+Dẫn chứng: {{lsof +L1 /var/log}} ({{lsof}} = liệt kê file đang mở; {{+L1}} = file có NLINK < 1, tức đã bị xoá tên) cho thấy:
+- {{java (PID 18421, user app) FD 9w}} đang mở {{/var/log/order-service/app.log (deleted)}} kích thước **33.285.996.544 bytes (~31 GB)**, {{NLINK 0}}.
+- {{nginx (PID 2310, 2311)}} đang mở {{/var/log/nginx/access.log (deleted)}} ~1,2 GB.
+Vì vậy {{df -h}} vẫn 100% sau {{rm}}: dữ liệu ~31 GB + 1,2 GB vẫn do các FD này giữ.
+
+**Bước 3 - Vì sao log phình tới 31 GB?**
+Cấu hình Logback artifact cho thấy **FileAppender không có {{RollingPolicy}} và không có {{totalSizeCap}}** → ghi vô hạn vào {{app.log}}. Java process chạy liên tục từ 12/10 (~3 tuần) → log lớn dần tới 31 GB. Thêm upload thư mục 4,5 GB và nginx 1,2 GB → tổng ~36,7 GB, nằm trong giới hạn 50 GB nhưng cùng các file hệ thống đã làm ổ đầy 100%.
+
+### Cách sửa
+
+**Xử lý ngay (khôi phục dịch vụ, làm cẩn thận):**
+1. **Giải phóng dung lượng đang bị FD giữ mà không cần xoá process ngay:**
+   - **Truncate (cắt rỗng) file đang mở** qua đường dẫn FD trong {{/proc}}: {{sudo truncate -s 0 /proc/18421/fd/9}} và {{sudo truncate -s 0 /proc/2310/fd/4}} (trỏ đúng PID/FD lấy từ {{lsof}}). File vẫn mở nhưng kích thước về 0 → đĩa trống ra ngay. Kiểm tra lại {{df -h}}.
+   - Hoặc gửi tín hiệu để nginx mở lại file log: {{nginx -s reopen}} / {{kill -USR1}} (khớp cấu hình {{postrotate}} của nginx). Với Java + Logback dùng FileAppender, restart app sẽ giải phóng FD cũ nhưng gây gián đoạn; chỉ làm khi truncate qua {{/proc}} không áp dụng được.
+2. **Dọn log cũ an toàn:** nén/xoá các bản log cũ, giữ lại vài bản gần nhất. Kiểm tra không xoá nhầm dữ liệu ứng dụng.
+3. **Xác nhận API hết 500, DB/ứng dụng ghi bình thường.** Ghi nhận mốc thời gian sự cố.
+
+**Dài hạn (phòng ngừa):**
+- **Thêm RollingPolicy và totalSizeCap vào logback.xml:** ví dụ {{TimeBasedRollingPolicy}} với {{maxHistory=30}} (giữ 30 ngày) và {{totalSizeCap=5GB}}. Khi vượt ngưỡng, Logback tự xoay và xoá file cũ, không để log phát triển vô hạn.
+- **Bật và kiểm tra logrotate:** {{sudo systemctl enable --now logrotate.timer}}, chạy thử {{sudo logrotate -f /etc/logrotate.d/order-service}} và kiểm tra kết quả. Sửa quyền file log nếu cần.
+- **Dọn thư mục upload:** job định kỳ xoá file upload quá hạn (ví dụ > 30 ngày) hoặc di chuyển sang lưu trữ đối tượng (S3/minIO) thay vì ổ đĩa root.
+- **Tách phân vùng:** đặt {{/var/log}} (hoặc {{/var/log/order-service}}) trên partition/volume riêng (như {{/dev/sdb1}} còn 104 GB trống). Log đầy sẽ không làm đầy {{/}} và không kéo sập hệ điều hành/DB.
+- **Giới hạn dung lượng:** quota, giới hạn kích thước log mỗi file và tổng số bản xoay. Giám sát và cảnh báo (alert) khi disk usage > 80%, khi tốc độ tăng dung lượng bất thường, khi file log vượt ngưỡng (ví dụ > 2 GB).
+
+> Senior tip: "Xoá file log mà đĩa không trống" là câu hỏi phỏng vấn kinh điển vì nó kiểm tra bạn có hiểu file descriptor và cách Linux quản lý file hay không. Khi debug đĩa đầy, luôn chạy theo bộ ba: {{df -h}} (còn chỗ không?), {{df -i}} (còn inode không?), {{du -sh}} + {{lsof +L1}} (ai đang chiếm, có file đã xoá nhưng còn mở không?). Và đừng để log cùng phân vùng với {{/}}. Với ứng dụng Java, Logback phải luôn có RollingPolicy + totalSizeCap - đây là lưới an toàn, không phụ thuộc logrotate.`,
+  rubric: [
+    'Giải thích đúng cơ chế Linux: rm chỉ unlink tên; dung lượng chỉ giải phóng khi NLINK=0 và không còn FD mở; dẫn chứng lsof +L1 (java PID 18421 FD 9w, app.log deleted ~31 GB, nginx access.log deleted) và df vẫn 100% sau rm.',
+    'Phân tích nguyên nhân log phình: Logback FileAppender không có RollingPolicy/totalSizeCap nên ghi vô hạn tới 31 GB; upload thư mục 4,5 GB và nginx 1,2 GB cùng ổ root 50 GB làm ổ đầy 100%.',
+    'Nêu cách xử lý ngay an toàn: truncate /proc/<pid>/fd/<n> (hoặc reopen/restart có kiểm soát) để giải phóng FD đang giữ, kiểm tra df và phục vụ HTTP; không chỉ lặp lại rm.',
+    'Nêu phòng ngừa dài hạn: thêm RollingPolicy + totalSizeCap vào logback.xml, bật logrotate.timer + chạy thử, dọn thư mục upload, tách /var/log partition, quota, giám sát disk/log.'
+  ],
+  tags: ['disk-full', 'logback', 'rolling-policy', 'total-size-cap', 'logrotate', 'lsof', 'linux', 'file-descriptor']
+},
+{
+  id: 'lab-incident-081',
+  category: 'incident',
+  title: 'Đổi package event làm consumer cũ không deserialize được message Kafka: lỗi không tìm thấy type sau deploy, sửa schema tương thích ngược',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống **ShopVN** có service **order-service** (Spring Boot 3.2, Spring Kafka 3.1) gửi sự kiện đơn hàng vào topic Kafka **payment-events**. Sự kiện là class Java {{vn.shopvn.event.OrderCreated}} trong package cũ. Lúc **14:00 ngày 10/11/2026**, team deploy **order-service v2** đổi package sự kiện sang {{vn.shopvn.event.v2.OrderCreated}} (thêm prefix phiên bản) và sử dụng **JsonDeserializer** với {{spring.json.trusted.packages}} và {{spring.json.value.default.type}} trỏ tới package mới. **Consumer payment-service** vẫn chạy phiên bản cũ (package cũ), đọc cùng topic **payment-events**.
+
+**Triệu chứng:** Từ 14:05, consumer payment-service log lỗi liên tục:
+- {{org.springframework.kafka.support.serializer.DeserializationException: Could not deserialize: vn.shopvn.event.v2.OrderCreated not found}}
+- hoặc {{com.fasterxml.jackson.databind.exc.InvalidClassException: Could not find class vn.shopvn.event.v2.OrderCreated}}
+Consumer không xử lý được message mới, lag topic tăng, message dồn vào DLQ (nếu có) hoặc bị reject liên tục. Team phải rollback order-service về v1 để khôi phục.
+
+**Dữ liệu thu thập:** Log consumer (lỗi deserialize), code class sự kiện cũ và mới, cấu hình producer/consumer, và lệnh kafka-consumer-groups --describe cho thấy lag.`,
+  artifacts: [
+    {
+      name: 'consumer-error.log',
+      lang: 'text',
+      content: `2026-11-10T14:05:12.311+07:00 ERROR 1 --- [payment-service] [ntainer#0-0-C-1] o.s.k.l.KafkaMessageListenerContainer : Consumer record failed
+org.springframework.kafka.listener.ListenerExecutionFailedException: Listener method 'onEvent' threw exception
+Caused by: org.springframework.kafka.support.serializer.DeserializationException: Failed to deserialize
+Caused by: com.fasterxml.jackson.databind.exc.InvalidClassException: Could not find class vn.shopvn.event.v2.OrderCreated
+  at com.fasterxml.jackson.databind.exc.InvalidClassException.from(InvalidClassException.java:...)
+2026-11-10T14:05:13.412+07:00 ERROR 1 --- [payment-service] [ntainer#0-0-C-1] o.s.k.l.KafkaMessageListenerContainer : Consumer record failed
+Caused by: org.springframework.kafka.support.serializer.DeserializationException: Failed to deserialize
+Caused by: com.fasterxml.jackson.databind.exc.InvalidClassException: Could not find class vn.shopvn.event.v2.OrderCreated
+... (lặp lại mỗi message mới, cùng lỗi "Could not find class vn.shopvn.event.v2.OrderCreated")`
+    },
+    {
+      name: 'event-classes.txt',
+      lang: 'text',
+      content: `// Cũ (order-service v1, payment-service còn chạy):
+package vn.shopvn.event;
+public class OrderCreated {
+    private String orderId;
+    private String customerId;
+    private BigDecimal amount;
+    private LocalDateTime createdAt;
+    // getters/setters
+}
+
+// Mới (order-service v2, đã deploy):
+package vn.shopvn.event.v2;
+public class OrderCreated {
+    private String orderId;
+    private String customerId;
+    private BigDecimal amount;
+    private LocalDateTime createdAt;
+    private String correlationId;   // trường mới thêm sau
+    // getters/setters
+}`
+    },
+    {
+      name: 'consumer-config.txt',
+      lang: 'text',
+      content: `# application.yml (payment-service, Spring Kafka consumer)
+spring:
+  kafka:
+    consumer:
+      group-id: payment-service
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.value.default.type: vn.shopvn.event.OrderCreated   # package CŨ
+        spring.json.trusted.packages: vn.shopvn.event.*                 # package CŨ
+    listener:
+      ack-mode: record
+
+# application.yml (order-service v2 producer)
+spring:
+  kafka:
+    producer:
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer`
+    },
+    {
+      name: 'kafka-groups.txt',
+      lang: 'text',
+      content: `$ kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group payment-service
+GROUP           TOPIC         PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG
+payment-service payment-events  0          8120033         8150033         30000
+payment-service payment-events  1          7988961         8018961         30000
+...
+# LAG tăng đều sau 14:05 do consumer cũ không deserialize được message mới.`
+    }
+  ],
+  questions: [
+    'Dựng lại chuỗi sự kiện từ lúc deploy order-service v2 đến khi consumer payment-service lỗi deserialize. Tại sao consumer cũ không tìm thấy class mới? Dẫn chứng từ log và cấu hình.',
+    'Phân tích vai trò của JsonDeserializer, {{spring.json.value.default.type}} và {{spring.json.trusted.packages}}. Tại sao chỉ đổi package (không đổi trường) đã đủ gây lỗi?',
+    'Bạn sẽ sửa thế nào: schema tương thích ngược (backward compatible), type mapping/alias, và rollback an toàn? Nêu rõ producer và consumer phải làm gì.'
+  ],
+  hints: [
+    'JsonDeserializer dùng tên class đầy đủ (fully qualified class name) trong header/message hoặc theo {{spring.json.value.default.type}} để rebuild đối tượng. Consumer cũ có default.type = vn.shopvn.event.OrderCreated (package cũ), nên nhận message serialize từ package mới vn.shopvn.event.v2.OrderCreated → không tìm thấy class.',
+    'Thay đổi package = thay đổi tên class đầy đủ. Mặc dù trường giữ nguyên, Jackson/Kafka vẫn theo tên class để xác định kiểu. Schema Registry (nếu dùng Avro) hoặc JSON schema giúp kiểm soát sự thay đổi này.',
+    'Tương thích ngược: consumer mới phải đọc được message cũ (giữ tên/type trường cũ, chỉ thêm trường mới). Type mapping/alias ánh xạ tên class cũ sang mới. Rollback an toàn: producer giữ schema cũ trong thời gian chuyển tiếp, consumer mới xử lý cả hai phiên bản.'
+  ],
+  answer: `**Tóm tắt:** Deploy order-service v2 đổi package sự kiện từ {{vn.shopvn.event.OrderCreated}} sang {{vn.shopvn.event.v2.OrderCreated}} nhưng consumer payment-service vẫn dùng package cũ. JsonDeserializer rebuild đối tượng theo tên class đầy đủ (fully qualified class name), nên nhận message mới không tìm thấy class {{vn.shopvn.event.v2.OrderCreated}} và ném {{DeserializationException}} / {{InvalidClassException}}: "Could not find class". Mỗi message mới bị lỗi, consumer retry, lag topic tăng. Sửa: thiết kế schema tương thích ngược (chỉ thêm trường mới, giữ tên/type trường cũ), thêm type mapping/alias, và rollback an toàn (producer giữ schema cũ trong thời gian chuyển tiếp, consumer mới đọc được cả hai phiên bản).
+
+### Các khái niệm cần biết (cho người mới)
+
+**Kafka topic / partition:** topic là kênh message; partition là đoạn nhỏ của topic để nhiều consumer đọc song song. Mỗi message có offset (vị trí đọc kế tiếp).
+
+**Consumer group:** nhóm consumer cùng mục đích chia sẻ tên group; mỗi partition chỉ thuộc một consumer trong nhóm tại một thời điểm.
+
+**Deserialization (phi chuẩn hóa):** chuyển đổi message (dạng byte/JSON) từ Kafka trở lại đối tượng Java trong consumer. Nếu tên class không khớp, deserialize thất bại.
+
+**JsonDeserializer (Spring Kafka):** deserialize JSON thành đối tượng Java. Nó dùng {{spring.json.value.default.type}} (nếu không có thông tin kiểu trong message) và {{spring.json.trusted.packages}} (danh sách package được tin cậy để instantiate class) để biết rebuild class nào.
+
+**Schema tương thích ngược (backward compatibility):** schema mới có thể đọc được dữ liệu ghi bằng schema cũ. Ví dụ: chỉ thêm trường mới, không đổi tên/type trường cũ, không xóa trường.
+
+**Type mapping / alias:** ánh xạ tên class cũ sang tên class mới để consumer cũ/mới đều nhận diện được cùng loại sự kiện.
+
+### Nguyên nhân gốc
+
+**1. Thay đổi package = thay đổi tên class đầy đủ.** Mặc dù class mới giữ nguyên tất cả trường (orderId, customerId, amount, createdAt) và chỉ thêm correlationId, tên đầy đủ đã đổi từ {{vn.shopvn.event.OrderCreated}} sang {{vn.shopvn.event.v2.OrderCreated}}. JsonDeserializer rebuild đối tượng theo tên class đầy đủ, nên consumer cũ không nhận diện được.
+
+**2. Consumer cấu hình package cũ.** Artifact consumer-config.txt cho thấy {{spring.json.value.default.type: vn.shopvn.event.OrderCreated}} (package cũ) và {{spring.json.trusted.packages: vn.shopvn.event.*}} (package cũ). Khi nhận message serialize từ package mới, Jackson không tìm thấy class trong package tin cậy → ném lỗi.
+
+**3. Lỗi deserialize là deterministic (xác định).** Cùng một message mới sẽ luôn 500 deserialize, thử lại bao nhiêu lần cũng vậy. Consumer không thể bỏ qua hoặc chuyển sang DLQ nếu không cấu hình recoverer.
+
+### Dẫn chứng từ artifact
+
+- **Log consumer:** cùng lỗi {{Could not find class vn.shopvn.event.v2.OrderCreated}} lặp lại mỗi message mới; stack trace tới {{JsonDeserializer.deserialize}}.
+- **Event classes:** class cũ {{vn.shopvn.event.OrderCreated}} vs class mới {{vn.shopvn.event.v2.OrderCreated}} - tên package khác, trường giữ nguyên.
+- **Cấu hình consumer:** {{default.type}} và {{trusted.packages}} chỉ chứa package cũ.
+- **kafka-consumer-groups:** LAG tăng đều sau 14:05 (ví dụ partition 0 lag 30.000) vì consumer cũ không commit offset được (message lỗi không deserialize).
+
+### Cách sửa
+
+**Ngắn hạn (khôi phục ngay):**
+1. **Rollback order-service về v1** (package cũ) để consumer cũ tiếp tục xử lý message, trong khi team sửa schema.
+2. Hoặc **deploy consumer payment-service mới** cùng lúc với producer (package mới) - nhưng điều này yêu cầu tương thích song song, xem bước dài hạn.
+
+**Dài hạn: schema tương thích ngược + type mapping + rollback an toàn:**
+
+**Bước 1 - Tương thích ngược (producer và consumer cùng chạy được cả hai phiên bản):**
+- Producer v2 giữ gửi message dưới tên class có thể nhận diện cả hai phiên bản, hoặc thêm field {{schemaVersion}} / {{eventType}} vào message.
+- Consumer mới cấu hình **type mapping**: ánh xạ tên class cũ {{vn.shopvn.event.OrderCreated}} sang class mới {{vn.shopvn.event.v2.OrderCreated}} (ví dụ qua custom deserializer hoặc Spring Kafka {{JsonDeserializer}} với {{TypeResolver}}).
+
+**Bước 2 - Thêm trường mới, không đổi trường cũ:**
+- Khi thay đổi sự kiện, chỉ **thêm trường mới** (ví dụ {{correlationId}}), không đổi tên/type trường cũ, không xóa trường. Consumer cũ vẫn deserialize được trường cũ và bỏ qua trường mới (hoặc dùng @JsonIgnoreProperties(ignoreUnknown = true) nếu cần).
+
+**Bước 3 - Rollback an toàn:**
+- Trong thời gian chuyển tiếp, producer tiếp tục gửi schema cũ (hoặc gửi cả schema cũ và mới có version). Consumer mới đọc được cả hai. Sau khi tất cả consumer đã chuyển sang v2, mới ngừng gửi schema cũ.
+- Không đổi tên package trong khi còn consumer cũ đang chạy, trừ khi đã lên kế hoạch migrate đồng bộ tất cả consumer.
+
+**Nếu dùng Schema Registry (Avro/Protobuf):**
+- Đăng ký schema mới với tính năng backward compatibility (BACKWARD). Schema Registry tự kiểm tra schema mới không phá hủy schema cũ. Consumer dùng schema ID trong message để deserialize đúng phiên bản.
+
+**Cấu hình error handler + DLQ:**
+- Thêm {{DeadLetterPublishingRecoverer}} để message deserialize thất bại bị chuyển sang topic DLQ thay vì block consumer vô hạn.
+- Thêm {{addNotRetryableExceptions}} cho {{DeserializationException}} để không retry vô hạn lỗi xác định.
+
+### Phòng ngừa và alert
+
+- **Quy tắc schema:** mọi thay đổi tên package/class sự kiện phải được review như thay đổi API public; không đổi tên package mà không có kế hoạch migrate consumer.
+- **Thêm version vào sự kiện:** field {{schemaVersion}} hoặc {{eventType}} trong message để consumer biết phiên bản.
+- **Alert:** số message deserialize thất bại (lỗi DeserializationException) tăng trong 1 phút; consumer lag tăng bất thường; DLQ có message mới.
+- **Test staging:** deploy producer mới mà consumer cũ vẫn chạy, xác nhận consumer cũ không lỗi (hoặc lỗi có kiểm soát qua DLQ).
+
+> Senior tip: Với Kafka, tên class Java là một phần của "hợp đồng" serialize/deserialize. Đổi package không khác gì đổi tên API - tất cả consumer phải được thông báo và migrate đồng bộ. Luôn thiết kế sự kiện tương thích ngược (chỉ thêm trường mới) và có DLQ cho message lỗi deserialize, chứ không để một message rác block cả consumer group.`,
+  rubric: [
+    'Xác định đúng nguyên nhân: đổi package event làm tên class đầy đủ thay đổi, JsonDeserializer của consumer cũ không tìm thấy class mới (vn.shopvn.event.v2.OrderCreated), dẫn chứng log DeserializationException/InvalidClassException và cấu hình default.type/trusted.packages package cũ.',
+    'Giải thích JsonDeserializer dùng tên class đầy đủ để rebuild đối tượng; chỉ đổi package (trường giữ nguyên) vẫn gây lỗi vì tên class là khóa nhận diện kiểu.',
+    'Đề xuất sửa đầy đủ: schema tương thích ngược (chỉ thêm trường mới, giữ trường cũ), type mapping/alias ánh xạ class cũ sang mới, rollback an toàn (producer giữ schema cũ trong thời gian chuyển tiếp, consumer mới đọc cả hai phiên bản).',
+    'Nêu cấu hình bảo vệ: DeadLetterPublishingRecoverer cho message deserialize thất bại, addNotRetryableExceptions cho DeserializationException, alert số lỗi deserialize và consumer lag, test staging producer mới/consumer cũ.'
+  ],
+  tags: ['kafka', 'deserialization', 'schema-evolution', 'backward-compatibility', 'package-change', 'json-deserializer', 'dlq', 'spring-kafka']
 }
 );
 
