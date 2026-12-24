@@ -2088,5 +2088,211 @@ Browser **verify SCT signature** bằng **public key của CT log** (danh sách 
 - **D (SAI):** ICMP Echo Reply (type 0) là trả lời ping; traceroute dùng chính xác là ICMP Time Exceeded (type 11) từ từng hop trung gian.
 
 > Senior tip: Nhiều firewall chặn ICMP -> traceroute bị '*'; hãy kết hợp ping, mtr và tcpdump để biết chỗ ở đâu. ICMP không có port (trong mã "port unreachable" trong Destination Unreachable type 3 chỉ cho thông báo lỗi).` 
+  },
+  {
+    id: 'qz-osnet-096',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Service Java gọi API cross-region (RTT 150ms, link 1Gbps). Throughput 1 kết nối TCP chỉ khoảng 5Mbps. Biết rằng cần TCP window lớn hơn 64KB. Điều kiện bắt buộc để TCP sử dụng window scaling (window > 64KB) là gì?',
+    options: [
+      'Chỉ server cần bật window scale, client sẽ tự theo theo',
+      'Tùy chọn window scale được thiết lập sau khi bắt tay bằng setsockopt, không liên quan SYN',
+      'Cả hai bên (client và server) đều phải quảng cáo tùy chọn window scale trong SYN/SYN-ACK khi bắt tay; nếu một bên không có, window bị chặn ở 65535 byte',
+      'Java HttpClient tự bật window scale cho mọi kết nối, không cần cấu hình OS'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng (C):** **TCP window scaling** (RFC 1323) cho phép window lên tới 1GB (scale factor 0–14, dịch bit sang trái), nhưng **chỉ được dùng khi cả hai bên quảng cáo tùy chọn window scale trong gói SYN/SYN-ACK** khi bắt tay. Nếu một bên không hỗ trợ hoặc không gửi tùy chọn này, kết nối bị giới hạn window tối đa 65535 byte (kể cả OS đã bật scaling).
+
+Ví dụ: BDP = 1Gbps × 0.15s ≈ 18.75 MB. Nếu window chỉ 65535 byte, throughput lý thuyết tối đa là 65535/0.15 ≈ 437 KB/s ≈ 3.5 Mbps, khớp triệu chứng khoảng 5Mbps. Cần cả client lẫn server bật {{net.ipv4.tcp_window_scaling=1}} (mặc định bật trên Linux) và socket buffer đủ lớn.
+
+**Tại sao các đáp án sai:**
+- **A:** Window scaling là thỏa thuận hai bên trong handshake; một bên không đủ.
+- **B:** Tùy chọn window scale chỉ được gửi trong SYN/SYN-ACK, không thiết lập sau khi bắt tay xong.
+- **D:** Java không tự điều chỉnh window scale OS; điều này thuộc kernel/sysctl và yêu cầu cả hai bên hỗ trợ.`
+  },
+  {
+    id: 'qz-osnet-097',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Trình duyệt và server đều hỗ trợ HTTP/2 (h2) và HTTP/1.1. Cơ chế nào trong TLS 1.3 handshake giúp hai bên đồng ý dùng h2, và nếu client chỉ hỗ trợ h3 (HTTP/3) thì kết quả là gì?',
+    options: [
+      'SNI (Server Name Indication) chọn protocol ứng dụng dựa trên tên miền',
+      'ALPN (Application-Layer Protocol Negotiation): client đưa danh sách protocol ưu tiên trong ClientHello, server chọn một và trả trong EncryptedExtensions (mã hoá); nếu giao nhau rỗng (h3 gặp h2) -> TLS handshake thất bại với alert no_application_protocol, kết nối bị đóng (không tự lùi HTTP/1.1)',
+      'ALPN chỉ dùng trong TLS 1.2; TLS 1.3 dùng NPN (Next Protocol Negotiation) thay thế',
+      'HTTP/2 và HTTP/3 luôn chạy trên cùng một kết nối TCP, client tự chọn sau khi bắt tay'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** **ALPN** là extension TLS (RFC 7301): client liệt kê protocol ưu tiên (ví dụ {{["h2", "http/1.1"]}}) trong {{ClientHello}}; server TLS 1.3 chọn một và trả lời trong {{EncryptedExtensions}} (đã mã hoá). Ứng dụng sau đó giao tiếp bằng protocol được chọn. Nếu giao nhau rỗng — client chỉ hỗ trợ {{h3}} qua QUIC, server chỉ hỗ trợ {{h2}} qua TCP — TLS handshake **thất bại** với alert no_application_protocol, kết nối bị đóng (không tự lùi về HTTP/1.1).
+
+**Tại sao các đáp án sai:**
+- **A:** SNI chỉ cho biết hostname mà client muốn kết nối, không chọn protocol ứng dụng.
+- **C:** NPN là cơ chế cũ của Google, đã lỗi thời; TLS 1.3 **vẫn dùng ALPN** (truyền trong {{EncryptedExtensions}}).
+- **D:** HTTP/2 chạy trên TCP, HTTP/3 chạy trên QUIC/UDP — là hai kết nối riêng biệt, không phải cùng một kết nối.`
+  },
+  {
+    id: 'qz-osnet-098',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Bản ghi DNS có hai bản ghi A cho cùng một hostname (round-robin DNS). App Java gọi {{InetAddress.getAllByName(host)}} để lấy danh sách IP. Hành vi mặc định của JVM là gì?',
+    options: [
+      'JVM tự xoay vòng (round-robin) giữa các IP mỗi lần gọi, chia đều tải cho các kết nối',
+      'getAllByName chỉ trả về một IP duy nhất, phải gọi nhiều lần để đổi IP',
+      'JVM cache danh sách IP theo TTL DNS và tự động đổi IP mỗi khi TTL hết',
+      'JVM trả toàn bộ danh sách IP, nhưng ứng dụng/JSEE thường dùng **IP đầu tiên** (hoặc thử theo thứ tự) — không xoay vòng tự động; cần client-side load balancing để chia tải thực sự'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng (D):** {{InetAddress.getAllByName()}} tra DNS và trả **tất cả** địa chỉ A/AAAA. Tuy nhiên JVM/JSSE **không tự động xoay vòng** giữa các IP: mã ứng dụng nhận mảng và thường dùng phần tử đầu tiên, hoặc các implementation mạng thử theo thứ tự cho đến khi kết nối thành công. Nhiều bản ghi A ở DNS chỉ giúp nếu **ứng dụng tự xoay vòng** hoặc dùng client-side load balancing; ngoài ra JVM còn cache kết quả theo {{networkaddress.cache.ttl}} (mặc định -1, tức vĩnh viễn nếu không có Security Manager), nên IP đầu tiên có thể bị kẹt mãi cho đến khi restart.
+
+**Tại sao các đáp án sai:**
+- **A:** JVM không xoay vòng tự động; đó là trách nhiệm ứng dụng hoặc client-side load balancer.
+- **B:** getAllByName trả **tất cả** IP có trong bản ghi DNS, không chỉ một IP.
+- **C:** JVM cache theo {{networkaddress.cache.ttl}}, **không** tự động đổi IP mỗi khi TTL DNS hết; phải xóa cache hoặc restart JVM.`
+  },
+  {
+    id: 'qz-osnet-099',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Công cụ backup/Java ghi file lớn (vài GB) liên tục, làm page cache bị bão (dirty page cao) và đẩy dữ liệu khác ra swap. Cách đọp/ghi trực tiếp từ đĩa mà không qua page cache là gì, và điều cần lưu ý?',
+    options: [
+      '{{O_DIRECT}} (direct I/O): dữ liệu truyền thẳng giữa vùng nhớ ứng dụng và thiết bị lưu trữ, **bỏ qua page cache**, không tạo dirty page và không ô nhiễm cache; bộ đệm thường phải căn lề theo settore (512 byte hoặc 4KB) và vẫn cần {{fsync}} nếu yêu cầu dữ liệu bền vững sau mất điện',
+      'mmap (MappedByteBuffer) tự động bypass page cache cho file lớn',
+      '{{O_DIRECT}} chỉ dùng được với socket, không dùng được với file',
+      'Tắt swap là đủ để ngăn page cache bị bão, không cần thay đổi cách ghi file'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** {{O_DIRECT}} (đặt khi mở file trên Linux) thực hiện **direct I/O**: dữ liệu đi thẳng giữa vùng nhớ ứng dụng và đĩa, **không qua page cache** và không tạo dirty page. Lợi ích: không đẩy dữ liệu được dùng nhiều lần (mã, heap) ra khỏi cache; phù hợp backup và database tự quản lý cache. Lưu ý: bộ đệm đọp/ghi thường phải **căn lề** (alignment) theo kích thước settore (512 byte hoặc 4KB), và {{O_DIRECT}} **không thay thế {{fsync}}** — dữ liệu vẫn có thể nằm trong bộ đệm đĩa/controller, cần fsync (hoặc fdatasync) nếu yêu cầu bền vững.
+
+**Tại sao các đáp án sai:**
+- **B:** mmap **DÙNG** page cache (trang được nạp khi truy cập), không bypass.
+- **C:** {{O_DIRECT}} dùng cho **file** (trên Linux), không phải socket; socket không có page cache theo nghĩa này.
+- **D:** Tắt swap chỉ ngăn tráo đổi, không ngăn page cache bị bão do ghi lớn; cần direct I/O hoặc giới hạn tốc độ ghi.`
+  },
+  {
+    id: 'qz-osnet-100',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'HTTP/2 chuyển request HTTP/1.1 thành khung (frame) trên stream. Các trường như method, path, authority, scheme được biểu diễn thế nào, và quy tắc quan trọng về chúng là gì?',
+    options: [
+      'Dùng header thường {{Method}}, {{Path}} giống HTTP/1.1, chỉ thêm vài pseudo-header cho bổ trợ',
+      'Pseudo-header được forward nguyên văn tới origin server như header thông thường',
+      'Dùng **pseudo-header** bắt đầu bằng dấu hai chấm: {{:method}}, {{:path}}, {{:authority}}, {{:scheme}}; chúng **không được gửi tới origin server** (proxy/gateway chuyển đổi hoặc xóa) và không được trùng tên với header thường',
+      'Chỉ có {{:path}} là bắt buộc, các trường khác tùy chọn'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng (C):** HTTP/2 ánh xạ request-line HTTP/1.1 thành **pseudo-header fields**, tên bắt đầu bằng {{:}}: {{:method}} (ví dụ {{GET}}), {{:path}}, {{:scheme}} ({{https}}), {{:authority}} (host + port). Chúng **không phải header thông thường**: proxy/gateway không chuyển chúng nguyên văn tới origin server (sẽ chuyển đổi ngược lại request-line HTTP/1.1 hoặc xóa), và ứng dụng không được định nghĩa pseudo-header riêng hay trùng tên với header thường.
+
+**Tại sao các đáp án sai:**
+- **A:** HTTP/2 không dùng header tên {{Method}}/{{Path}}; toàn bộ metadata request dùng pseudo-header kết hợp header thường.
+- **B:** Pseudo-header **không được forward** tới origin server nguyên văn.
+- **D:** {{:method}}, {{:path}}, {{:scheme}}, {{:authority}} đều bắt buộc cho request (trừ trường hợp đặc biệt như CONNECT), không phải chỉ {{:path}}.`
+  },
+  {
+    id: 'qz-osnet-101',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java dùng NIO Selector (epoll ở Linux) nhưng có module legacy dùng {{select()}}. Giới hạn chính của {{select()}} so với {{poll()}} và {{epoll}} là gì?',
+    options: [
+      '{{select()}} chỉ làm việc với socket, không làm việc với file',
+      '{{select()}} giới hạn số file descriptor theo {{FD_SETSIZE}} (mặc định 1024 trên nhiều hệ thống); vượt ngưỡng này hàm bị giới hạn hoặc lỗi, trong khi {{poll}} và {{epoll}} không giới hạn như vậy',
+      '{{select()}} nhanh hơn epoll cho ít kết nối nên không cần thay đổi',
+      '{{select()}} tự động scale theo số nhân kernel, không bị giới hạn fd'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** {{select()}} sử dụng **mảng bit cố định** kích thước {{FD_SETSIZE}} (mặc định thường là **1024**) để đánh dấu fd quan tâm. Nếu ứng dụng mở fd >= 1024 (server có nhiều kết nối), select() bị giới hạn hoặc hành vi không xác định tuỳ hệ thống. {{poll()}} dùng danh sách fd động và {{epoll()}} dùng bảng fd trong kernel, cả hai xử lý hàng vạn fd tốt hơn; do đó NIO/Netty chọn epoll/kqueue thay vì select trên server tải cao.
+
+**Tại sao các đáp án sai:**
+- **A:** select() làm việc với mọi fd (file, socket, pipe…), không chỉ socket.
+- **C:** select() là O(n) quét toàn bộ bộ descriptor mỗi lần, chậm hơn epoll khi nhiều fd; không phải luôn nhanh hơn.
+- **D:** select() không tự động scale theo nhân kernel; giới hạn FD_SETSIZE là nhược điểm cố định.`
+  },
+  {
+    id: 'qz-osnet-102',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Container Java chạy cgroups v2 có ba ngưỡng bộ nhớ: {{memory.low}}, {{memory.high}}, {{memory.max}}. Dưới sức chịu lực RAM, ngưỡng nào thay thế nào, và điều gì xảy ra khi dùng vượt {{memory.high}} nhưng chưa tới {{memory.max}}?',
+    options: [
+      'Ba ngưỡng giống hệt nhau: vượt bất kỳ ngưỡng nào cũng OOMKill ngay',
+      '{{memory.low}} là hard limit (kill khi vượt), {{memory.max}} chỉ là cảnh báo',
+      '{{memory.high}} không có tác dụng trong cgroups v2, chỉ có {{memory.max}}',
+      '{{memory.high}} là soft limit: vượt thì kernel **throttle** (giãn/chậm cấp phát, reclaim page cache, swap nếu bật) -> ứng dụng chạy chậm nhưng **không bị kill**; {{memory.max}} là hard limit: vượt là **OOMKill**; {{memory.low}} là mức bảo vệ: kernel ưu tiên reclaim từ các cgroup khác trước khi chạm đến cgroup đang dưới low'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng (D):** cgroups v2 phân rõ ba ngưỡng:
+
+- **{{memory.low}}**: **mức bảo vệ** (soft protection). Khi hệ thống thiếu RAM, kernel ưu tiên reclaim từ các cgroup **trên** low; cgroup dưới low được **không reclaim mạnh** → được bảo vệ khỏi bị cướp bộ nhớ.
+- **{{memory.high}}**: **soft limit** (throttle). Vượt → kernel **giãn chậm** cấp phát, reclaim page cache, swap (nếu bật) → task bị treo ngắn, latency tăng, CPU drop, nhưng **không kill process**.
+- **{{memory.max}}**: **hard limit**. Vượt → **OOMKill** (SIGKILL, exit code 137).
+
+Vì vậy vượt {{memory.high}} nhưng dưới {{memory.max}} -> **bị chậm (throttle), không bị OOMKill**. Best practice: {{memory.low}} < {{memory.high}} (80–90% max) < {{memory.max}} (an toàn cuối cùng).
+
+**Tại sao các đáp án sai:**
+- **A:** Ba ngưỡng có ý nghĩa khác nhau; chỉ max gây OOMKill.
+- **B:** Đảo vai trò: low là bảo vệ (không kill), max là hard limit.
+- **C:** {{memory.high}} có tác dụng rõ ràng trong cgroups v2: throttling khi vượt.`
+  },
+  {
+    id: 'qz-osnet-103',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'TLS 1.3 gửi các extension **giả** (dữ liệu ngẫu nhiên) trong ClientHello. Mục đích và rủi ro nếu middlebox không xử lý đúng là gì?',
+    options: [
+      'GREASE (Generate Random Extensions And Sustain Extensibility): gửi extension ngẫu nhiên để đảm bảo middlebox không từ chối các extension TLS mới trong tương lai; nếu middlebox **drop kết nối hoặc từ chối** khi gặp extension không biết -> handshake TLS 1.3 mới bị chặn (middlebox intolerance/ossification)',
+      'GREASE dùng để mã hoá dữ liệu ứng dụng, thay thế record layer',
+      'GREASE chỉ gửi trong TLS 1.2, TLS 1.3 không dùng',
+      'GREASE làm chậm handshake vì phải mã hoá/giải mã extension giả mỗi gói'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **GREASE** (RFC 8701, áp dụng trong TLS 1.3) gửi các extension có tên và giá trị ngẫu nhiên, không có ý nghĩa thực, trong ClientHello. Mục đích: chống **ossification** (cứng hóa hệ sinh thái) — ép middleware (firewall, WAN optimizer, DPI) phải **cho phép extension không biết** thay vì từ chối. Nếu middlebox **drop kết nối hoặc từ chối** khi gặp extension không nhận diện, các phiên TLS 1.3 dùng extension mới sẽ bị chặn; GREASE giúp phát hiện sớm vấn đề này trong triển khai thực tế.
+
+**Tại sao các đáp án sai:**
+- **B:** GREASE extension **không mang dữ liệu ứng dụng** và không thay thế record layer/mã hoá.
+- **C:** GREASE được đưa vào **TLS 1.3** (và các bản TLS 1.2 mới), không phải chỉ TLS 1.2.
+- **D:** Middlebox chỉ cần bỏ qua extension không biết (theo RFC) chứ không phải mã hoá/giải mã; GREASE không làm chậm handshake đáng kể.`
+  },
+  {
+    id: 'qz-osnet-104',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'HTTP/3 nén header bằng **QPACK** thay vì HPACK (HTTP/2). Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'HPACK yêu cầu xử lý header theo **thứ tự** (bảng động đồng bộ) -> trên HTTP/3, mất gói trên một stream sẽ chặn giải nén header các stream khác (HOL mới); QPACK tách **encoder stream** và **decoder stream**, cho các stream hoạt động độc lập hơn',
+      'QPACK dùng bảng tĩnh tương tự HPACK nhưng **không dùng bảng động**',
+      'QPACK có **insert count** trong header mã hoá: receiver biết bảng động đã xử lý đến insertion nào; nếu header tham chiếu insertion chưa nhận -> **chờ** (qua encoder stream) trước khi giải nén, đảm bảo đồng bộ mà không chặn các stream không liên quan',
+      'QPACK nén header tốt hơn HPACK đáng kể nhờ thuật toán mới hoàn toàn'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** HPACK (HTTP/2) cập nhật bảng động **theo thứ tự** nhận header. HTTP/3 chạy trên QUIC, các stream độc lập; nếu dùng HPACK, mất gói trên stream A sẽ chặn giải nén header stream B (tạo HOL mới). **QPACK** tách **encoder stream** (gửi lệnh thêm vào bảng động) và **decoder stream** (phản hồi), mỗi stream header tham chiếu trạng thái bảng -> xử lý độc lập hơn.
+
+**C:** Header mã hoá QPACK chứa **insert count** (số lần insertion đã áp dụng). Receiver so sánh với số insertion đã xử lý; nếu header tham chiếu insertion chưa nhận -> **chờ** (qua encoder stream) trước khi giải nén, đảm bảo đồng bộ mà không chặn các stream không liên quan.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** QPACK **vẫn dùng bảng động**, bảng tĩnh tương tự HPACK; không phải "không dùng bảng động".
+- **D (SAI):** Tỷ lệ nén QPACK **xấp xỉ HPACK**, không phải tốt hơn đáng kể; mục đích của QPACK là **tránh HOL**, không phải nén hơn.`
+  },
+  {
+    id: 'qz-osnet-105',
+    topic: 'osnet',
+    level: 'lead',
+    multi: true,
+    q: 'Tấn công giả mạo DNS (cache poisoning, kiểu Kaminsky): attacker gửi nhiều phản hồi DNS giả mạo với transaction ID và source port khác nhau, hy vọng resolver chấp nhận. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Resolver chấp nhận **phản hồi đầu tiên** có transaction ID, source port và query name khớp; attacker cần đoán đúng hai giá trị này trước khi phản hồi chính thức đến',
+      'DNSSEC không giúp ích vì attacker cũng có thể giả mạo chữ ký',
+      'Random hóa source port + transaction ID làm tăng không gian tìm (ít nhất 32 bit) nhưng không triệt để; **DNSSEC** chữ ký phản hồi là phòng thủ gốc',
+      'TTL ngắn làm các bản ghi giả mạo sống vĩnh viễn, vì vậy nên đặt TTL cao nhất có thể'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** Resolver gửi query, chờ phản hồi, và **chấp nhận phản hồi đầu tiên** có transaction ID, source port và query name khớp. Attacker gửi hàng ngàn phản hồi giả mạo với ID/port khác nhau; nếu một bản giả đến trước bản thật -> resolver cache IP sai (poisoning). Random hóa ID (16 bit) và source port (16 bit) làm attacker phải đoán đúng khoảng 32-bit không gian trước khi phản hồi thật đến.
+
+**C:** Random hóa chỉ **làm tăng độ khó**, không triệt để (attacker có thể gửi nhiều gói, buộc resolver gửi lại query…). **DNSSEC** là phòng thủ gốc: resolver xác thực chữ ký số trên bản ghi DNS bằng public key của zone; chỉ kẻ sở hữu private key zone mới tạo được chữ ký hợp lệ, nên dữ liệu giả mạo được phát hiện và từ chối.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** DNSSEC **đã giúp**: chữ ký số trên bản ghi DNS được verify bằng public key zone, vì vậy giả mạo bản ghi đã ký sẽ bị phát hiện.
+- **D (SAI):** TTL ngắn làm bản ghi giả mạo **hết hạn nhanh** (ít nguy hiểm lâu dài); TTL cao cũng làm bản ghi thật cập nhật chậm khi cần đổi IP.`
   }
 );
