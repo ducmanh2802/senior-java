@@ -5033,10 +5033,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Topic Kafka {{payments}} 12 partition, consumer group 12 pod, lag tăng lúc cao điểm. Scale lên 20 pod nhưng lag không giảm. Team cấu hình {{max.poll.records=500}}, {{max.poll.interval.ms=300000}}. Mỗi record xử lý 1 giây. Nguyên nhân và cách xử lý?',
     options: [
-      'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm',
+      'Kafka cần vài giờ để cân bằng lại partition và consumer mới, lag sẽ tự giảm sau khi rebalance hoàn tất; chỉ cần chờ thêm là được',
       'Trong một consumer group, mỗi partition chỉ giao cho tối đa 1 consumer; 12 partition = tối đa 12 consumer làm việc; 8 pod thừa ngồi không. Cần tăng partition (lưu ý key distribution) hoặc tăng tốc xử lý (batch, parallel consumer)',
-      'Broker giới hạn 12 consumer/topic, cần tăng config broker',
-      'Consumer group bị rebalance liên tục do heartbeat timeout, cần tăng session.timeout.ms'
+      'Broker mặc định giới hạn 12 consumer/topic theo số partition hiện tại, nên phải tăng config broker (num.partitions) để cho phép thêm consumer',
+      'Consumer group bị rebalance liên tục do heartbeat timeout giữa các pod; cần tăng session.timeout.ms để consumer không bị coi là chết'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Số partition là trần độ song song trong consumer group; 12 partition = max 12 consumer hoạt động.**
@@ -5085,10 +5085,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Sau deploy, team scale app từ 5 pod lên 50 pod để chịu tải. Mỗi pod dùng HikariCP {{maximumPoolSize=20}}. PostgreSQL báo lỗi {{FATAL: sorry, too many clients already}} và app không kết nối được. Nguyên nhân và cách xử lý đúng đầu tiên?',
     options: [
-      'Tăng {{max_connections}} của PostgreSQL lên 2000 và restart DB',
-      'Mỗi pod cần một pool lớn để xử lý song song, nên giữ nguyên 20 và chỉ thêm RAM cho DB',
+      'Tăng {{max_connections}} của PostgreSQL lên 2000 và restart DB để chứa đủ 1000 connection từ 50 pod mà không bị từ chối',
+      'Mỗi pod cần một pool lớn để xử lý song song nên giữ nguyên 20 connection/pod và chỉ thêm RAM cho DB để chịu tải',
       'Tổng connection xấp xỉ 50 x 20 = 1000 vượt {{max_connections}} của PostgreSQL (mặc định 100); cần dùng connection pool trung gian (PgBouncer) hoặc giảm pool mỗi pod, không để mỗi pod tự mở hàng chục connection',
-      'Lỗi do DNS, cần restart connection pool của mỗi pod'
+      'Lỗi do DNS resolution giữa pod và DB; cần restart connection pool của mỗi pod để resolve lại IP mới'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Tổng 1000 connection vượt max_connections; dùng PgBouncer hoặc giảm pool mỗi pod.**
