@@ -7945,5 +7945,474 @@ class OutputValidator {
     `retry`,
     `fallback`
   ]
+},
+{
+  id: 'lesson-ai-025',
+  track: 'ai',
+  order: 25,
+  title: 'Debug cùng AI coding assistant có kỷ luật: tái hiện bằng test, bisect thu hẹp lỗi, đóng gói bối cảnh vừa đủ',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích vì sao vòng lặp "bảo AI fix lại" không hội tụ và thay bằng quy trình 4 bước: tái hiện, thu hẹp, đóng gói bối cảnh, kiểm chứng.',
+    'Dùng tìm kiếm nhị phân trên lịch sử commit (ý tưởng của {{git bisect run}}) để tìm commit gây lỗi đầu tiên với khoảng log2(n) lần chạy test, và biết khi nào kết quả bisect không đáng tin.',
+    'Chọn file đưa vào prompt theo ngân sách token: file bắt buộc trước, rồi tham lam theo relevance trên mỗi token, kết quả xác định (deterministic) khi hoà điểm.',
+    'Kiểm chứng bản sửa của AI bằng chính test tái hiện, cả bộ test liên quan và review diff; từ chối bản sửa làm xanh test bằng cách sửa test.',
+  ],
+  body: `**Tóm tắt:** "Bảo AI fix lại" thất bại vì mỗi vòng không thêm bằng chứng mới: không gian nghi vấn (commit nào, file nào, điều kiện nào) vẫn rộng như cũ, còn hội thoại thì dài và nhiễu thêm. Quy trình có kỷ luật thu hẹp không gian đó từng bước: **tái hiện** lỗi bằng một test xác định, **thu hẹp** bằng tìm kiếm nhị phân trên lịch sử commit (bisect), **đóng gói** bối cảnh vừa đủ theo ngân sách token, rồi **kiểm chứng** bản sửa bằng chính test đó. Hai bài tập ở cuối cho bạn tự viết hai mảnh cốt lõi bằng Java: bộ bisect và bộ chọn bối cảnh.
+
+### 1. Debug là bài toán tìm kiếm, "fix lại đi" không thu hẹp được gì
+Một lỗi regression nằm ở giao điểm của ba câu hỏi: **khi nào** nó xảy ra (input, thời điểm, dữ liệu), **thay đổi nào** gây ra nó (commit, config, phiên bản thư viện) và **đoạn code nào** cần sửa. Khi bạn chỉ nói "vẫn lỗi, sửa lại đi", AI không nhận được câu trả lời mới cho câu hỏi nào trong ba câu đó. Nó buộc phải đoán lại trên cùng dữ liệu, và mỗi lần đoán sai lại thành một phần của hội thoại mà lượt sau phải đọc.
+
+Mỗi bước của quy trình dưới đây trả lời đúng một câu hỏi và cho ra một **đầu ra kiểm chứng được**:
+
+| Bước | Thu hẹp điều gì | Công cụ | Đầu ra đưa cho AI |
+|---|---|---|---|
+| 1. Tái hiện | Khi nào lỗi xảy ra | JUnit, {{Clock.fixed}}, dữ liệu thật đã che | Tên test và assertion fail nguyên văn |
+| 2. Bisect | Thay đổi nào gây lỗi | {{git bisect run}} cùng một script trả exit code | SHA và diff của commit lỗi đầu tiên |
+| 3. Đóng gói | AI cần đọc những gì | Ngân sách token, điểm relevance | Vài file chọn lọc thay vì cả module |
+| 4. Kiểm chứng | Bản sửa có đúng và đủ không | Test tái hiện, cả suite, review diff | Kết quả chạy thật, không phải lời AI tự báo |
+
+~~~flow
+title: Debug cùng AI có kỷ luật
+dir: TB
+bug((Báo lỗi)) -> test[Viết test tái hiện]
+test -> stable{Test fail ổn định?}
+stable -> more[Thu thêm log, input, dữ liệu]: chưa
+more -> test
+stable -> bisect[Bisect: tìm commit lỗi đầu tiên]: rồi
+bisect -> pack[Đóng gói bối cảnh theo ngân sách]
+pack -> ask[AI: giả thuyết và diff nhỏ]
+ask -> verify{Test tái hiện và suite xanh?}
+verify -> merge[Review diff, merge kèm test]: xanh
+verify -> evidence[Thêm bằng chứng mới]: đỏ
+evidence -> pack
+~~~
+
+### 2. Bước 1: test tái hiện là oracle cho cả bisect lẫn AI
+Test tái hiện trả lời một câu hỏi có/không: "phiên bản code này có lỗi không?". Câu trả lời đó được dùng hai lần: bisect dựa vào nó để chọn nửa lịch sử cần xét tiếp, còn AI dùng nó làm tiêu chí "xong" khách quan. Vì vậy test phải đạt ba điều kiện:
+- **Xác định:** cùng code thì luôn cùng kết quả. Code gọi {{LocalDate.now()}} thì inject {{Clock}} và dùng {{Clock.fixed(instant, zone)}} trong test; dữ liệu sinh ngẫu nhiên thì cố định seed.
+- **Nhanh:** bisect chạy test khoảng log2(n) lần, nên một test 30–60 giây là chấp nhận được, còn một bộ E2E 40 phút thì không.
+- **Fail đúng lý do:** assertion in ra giá trị mong đợi và giá trị thật, không chỉ "test failed".
+
+~~~java
+class SettlementDateTest {
+    private final SettlementService settlement = new SettlementService();
+
+    @Test
+    void paymentAt0030VietnamTimeBelongsToTheNewDay() {
+        // 17:30 UTC ngày 1/3 chính là 00:30 ngày 2/3 theo giờ Việt Nam (UTC+7)
+        Instant paidAt = Instant.parse("2026-03-01T17:30:00Z");
+        // hiện fail: expected: <2026-03-02> but was: <2026-03-01>
+        assertEquals(LocalDate.of(2026, 3, 2), settlement.settlementDateOf(paidAt));
+    }
+}
+~~~
+
+Chưa viết được test fail ổn định thì **chưa** nên nhờ AI sửa. Việc cần làm lúc đó là thu thêm dữ liệu (log quanh thời điểm lỗi, input thật đã che thông tin cá nhân), không phải đoán thêm.
+
+### 3. Bước 2: bisect, tìm kiếm nhị phân trên lịch sử commit
+Bisect chỉ áp dụng cho **regression**: phải có một phiên bản đã biết là tốt (good) và một phiên bản đã biết là lỗi (bad). Giả định cốt lõi là **tính đơn điệu**: xếp commit từ cũ đến mới thì kết quả có dạng good, good, …, good, bad, …, bad. Khi đó chạy test ở commit chính giữa loại được một nửa số ứng viên: giữa là bad thì commit lỗi đầu tiên nằm ở nửa trước (tính cả commit giữa), giữa là good thì nằm ở nửa sau. Với n ứng viên, số lần chạy test là khoảng log2(n): 180 commit cần 8 lần (2^8 = 256 ≥ 180), 1.000 commit cần khoảng 10 lần (2^10 = 1.024).
+
+~~~bash
+#!/bin/sh
+# bisect-test.sh: oracle cho "git bisect run"
+# exit 0 = good; 1..127 (trừ 125) = bad; 125 = commit này không kiểm được (skip)
+./mvnw -q test-compile || exit 125     # không biên dịch được thì đừng kết luận là bad
+./mvnw -q test -Dtest=SettlementDateTest || exit 1
+exit 0
+~~~
+
+~~~bash
+git bisect start v3.9.0 v3.8.0   # commit bad trước, commit good sau
+git bisect run ./bisect-test.sh  # git tự checkout từng điểm giữa và chạy script
+git bisect reset                 # xong thì trả working tree về chỗ ban đầu
+~~~
+
+Ba chi tiết hay bị bỏ sót:
+- **Exit code là giao thức.** Lỗi biên dịch ở một commit cũ (thường vì test mới gọi method chưa tồn tại) cũng làm Maven trả mã khác 0. Script để nguyên thì bisect coi commit đó là bad và đi nhầm hướng, nên hãy tách bước biên dịch và trả 125 như trên.
+- **Test tái hiện mới viết chưa có trong commit cũ.** Để file test ở trạng thái untracked (chưa commit): khi checkout, git giữ nguyên file untracked (nếu commit đích có file cùng đường dẫn thì checkout báo lỗi chứ không ghi đè), nên mọi commit được kiểm bằng cùng một test. Cách khác là để script tự chép test vào trước khi chạy.
+- **Kết quả là một commit, chưa phải một dòng code.** Commit lỗi lớn (gộp 40 file) thì thu hẹp tiếp bên trong nó: revert từng phần của diff rồi chạy lại test. Lịch sử có nhiều merge commit thì cân nhắc {{git bisect start --first-parent}} để chỉ đi theo nhánh chính.
+
+| Tiêu chí | Duyệt tuần tự từng commit | Bisect nhị phân |
+|---|---|---|
+| Số lần chạy test với 180 commit | Tối đa 180 | 8 |
+| Thời gian nếu mỗi lần 45 giây | Khoảng 2 giờ 15 phút | Khoảng 6 phút |
+| Giả định cần có | Không cần | Lỗi đơn điệu, test ổn định |
+| Khi test flaky | Chậm nhưng dễ nhìn ra bất thường | Loại nhầm một nửa, ra commit sai mà không báo |
+| Lỗi xuất hiện, biến mất rồi quay lại | Thấy đủ các đoạn | Chỉ tìm được một điểm chuyển từ good sang bad |
+
+> Ý tưởng chia đôi không chỉ dùng cho commit: danh sách thư viện vừa nâng cấp, tập feature flag vừa bật, hay một file dữ liệu 10.000 dòng làm job lỗi đều thu hẹp được bằng cách thử một nửa. Đây là tinh thần của delta debugging.
+
+### 4. Bước 3: đóng gói bối cảnh theo ngân sách token
+Biết commit lỗi rồi, câu hỏi tiếp theo là đưa gì cho AI. Context window có giới hạn, mỗi token đầu vào đều tốn tiền và thời gian, và các nghiên cứu về ngữ cảnh dài (hiện tượng "lost in the middle") cho thấy chất lượng có thể giảm khi chi tiết quan trọng nằm lẫn giữa một khối văn bản lớn. Mục tiêu là **vừa đủ**, không phải **càng nhiều càng tốt**. Một cách làm có kỷ luật là coi việc này như xếp đồ vào ba lô:
+1. **File bắt buộc** vào trước, bất kể điểm: test tái hiện kèm output fail nguyên văn, diff của commit lỗi đầu tiên, file chứa code bị đổi. Nếu riêng phần này đã vượt ngân sách thì dừng lại và cắt nhỏ vấn đề (ví dụ chỉ lấy method liên quan), đừng lặng lẽ bỏ bớt.
+2. **Phần còn lại** xếp theo **relevance chia cho số token** (điểm trên mỗi token) rồi lấy dần từ cao xuống. File không vừa phần ngân sách còn lại thì **bỏ qua và xét tiếp**, vì file nhỏ hơn phía sau vẫn có thể vừa.
+3. **Không bao giờ** đưa file có relevance bằng 0 (file sinh tự động, lockfile, thư mục build). Lọc secret và dữ liệu cá nhân **trước** khi chấm điểm, kể cả khi chúng liên quan đến lỗi.
+
+Điểm relevance có thể tính bằng heuristic đơn giản, ví dụ: file xuất hiện trong stack trace hoặc trong diff được 90–100, file gọi hoặc được gọi trực tiếp từ code bị đổi được 60–80, config liên quan được 30–50, README và tài liệu chung được 0–10. Số token phụ thuộc tokenizer của từng model: ước lượng thô theo số ký tự đủ để lập ngân sách, cần chính xác thì dùng công cụ đếm token của nhà cung cấp.
+
+Vì sao xếp theo điểm trên mỗi token mà không theo điểm thuần? Với 1.000 token còn lại, một file 900 token điểm 90 chiếm gần hết chỗ, trong khi ba file 300 token điểm 60 mang tổng điểm 180 trong cùng ngân sách. Tham lam theo tỉ lệ **không phải lúc nào cũng tối ưu**: ngân sách 1.000, file A 600 token điểm 60, file B và C mỗi file 500 token điểm 45; tham lam lấy A rồi không còn chỗ cho B hay C (tổng điểm 60), trong khi B + C được 90. Bài toán chính xác là knapsack 0/1, giải được bằng quy hoạch động, nhưng điểm relevance vốn chỉ là ước lượng, nên tối ưu chính xác một con số ước lượng hiếm khi đáng thêm độ phức tạp. Tham lam thì đơn giản, nhanh và giải thích được.
+
+**Tính xác định quan trọng không kém.** Cùng đầu vào phải ra cùng prompt: khi đó bạn so sánh được kết quả giữa hai lần chạy, viết được test cho bộ chọn, và tận dụng được cơ chế cache phần đầu prompt nếu nhà cung cấp có hỗ trợ. Hai nguồn hay làm kết quả khó đoán là duyệt {{HashMap}}/{{HashSet}} (thứ tự không được đặc tả) và so sánh số thực khi điểm đi qua nhiều phép tính. Một phép chia {{double}} đơn lẻ được làm tròn đúng theo IEEE 754, nên hai tỉ lệ bằng nhau về mặt toán học vẫn cho cùng một giá trị. Nhưng nhân với nghịch đảo hay cộng có trọng số thì có thể lệch ở chữ số cuối: {{1.0 / 9}} cho 0.1111111111111111, còn {{5 * (1.0 / 45)}} cho 0.11111111111111112, thế là hoà thành không hoà. Hãy phá hoà bằng vị trí trong danh sách đầu vào, và so sánh hai tỉ lệ bằng **nhân chéo** số nguyên: kết quả chính xác, không phụ thuộc làm tròn:
+
+~~~java
+// a đứng trước b khi a.relevance / a.tokens > b.relevance / b.tokens
+// nhân chéo kiểu long: chính xác, không lo phép chia số nguyên ra 0
+int cmp = Long.compare((long) b.relevance() * a.tokens(),
+                       (long) a.relevance() * b.tokens());
+if (cmp == 0) cmp = Integer.compare(indexOf(a), indexOf(b)); // hoà: giữ thứ tự đầu vào
+~~~
+
+> Bẫy Java kinh điển: {{80 / 400}} với hai số int cho kết quả 0. Điểm tối đa là 100, còn file thật thường dài hàng trăm token trở lên, nên gần như mọi tỉ lệ "điểm trên token" đều bằng 0 và thứ tự chọn chỉ còn là thứ tự đầu vào. Code vẫn chạy, không có exception, chỉ có prompt tệ đi.
+
+### 5. Bước 4: kiểm chứng, đừng tin lời AI tự báo
+Câu "đã sửa, test đã xanh" của AI chỉ là một câu văn. Bằng chứng là output chạy trên máy bạn hoặc trên CI. Checklist trước khi merge:
+1. **Test tái hiện chuyển từ đỏ sang xanh** và file test không bị sửa. Bản sửa đổi assertion cho khớp kết quả sai là bản sửa giả.
+2. **Chạy cả suite liên quan** (module, integration test) để bắt hồi quy ở chỗ khác.
+3. **Thêm test biên** quanh điểm lỗi. Với lỗi múi giờ: 16:59:59 UTC (23:59:59 giờ Việt Nam, vẫn là ngày cũ) và 17:00:00 UTC (00:00 giờ Việt Nam, đã sang ngày mới).
+4. **Review diff:** chỉ chạm file trong phạm vi; không hard-code dữ liệu của test (kiểu {{if (paidAt.equals(...))}}); không nuốt exception; không đổi chữ ký public ngoài yêu cầu.
+5. **Commit test tái hiện cùng bản sửa**, để lỗi không thể quay lại mà không ai biết.
+
+~~~java
+// Commit a41c9e2 "refactor: chuẩn hoá thời gian về UTC" (gây lỗi) viết:
+//     return paidAt.atZone(ZoneOffset.UTC).toLocalDate();
+// Bản sửa: ngày đối soát là ngày nghiệp vụ theo giờ Việt Nam, khai báo tường minh một chỗ
+private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+LocalDate settlementDateOf(Instant paidAt) {
+    return LocalDate.ofInstant(paidAt, BUSINESS_ZONE);   // LocalDate.ofInstant có từ Java 9
+}
+~~~
+
+### 6. Ví dụ đời thực
+Ví điện tử hư cấu MeoPay phát hành v3.9.0, gồm 180 commit kể từ v3.8.0. Khi đối soát với ngân hàng đối tác, team phát hiện báo cáo ngày 2/3 thiếu 412 giao dịch, tất cả được thanh toán trong khoảng 00:00–06:59 giờ Việt Nam; truy vấn lại thì hệ thống gán chúng vào ngày 1/3.
+
+- **Cách cũ (mất nửa ngày):** một dev dán câu "báo cáo đối soát thiếu giao dịch, fix giúp" rồi hỏi tiếp 5 vòng. AI lần lượt đổi {{BETWEEN}} thành {{>=}} và {{<}}, cộng thêm một ngày vào điều kiện truy vấn, rồi đề xuất thêm index. Mỗi bản sửa làm một báo cáo khớp hơn và một báo cáo khác lệch đi, vì lỗi không nằm ở truy vấn: ngày đối soát đã bị gán sai ngay từ lúc ghi giao dịch.
+- **Tái hiện (10 phút):** tech lead viết {{SettlementDateTest}} như ở mục 2 với mốc 17:30 UTC; test fail ổn định, expected 2026-03-02, actual 2026-03-01.
+- **Bisect (khoảng 6 phút):** {{git bisect run}} chạy 8 lần, mỗi lần khoảng 45 giây, chỉ ra commit a41c9e2 "refactor: chuẩn hoá thời gian về UTC" sửa 3 file.
+- **Đóng gói:** test, output fail, diff của a41c9e2 và 2 file liên quan trực tiếp, tổng khoảng 6.000 token, thay vì cả module báo cáo hơn 300 file.
+- **Hỏi AI một lần, rồi kiểm chứng:** câu trả lời đầu tiên chỉ đúng dòng {{atZone(ZoneOffset.UTC)}} và đề xuất diff 4 dòng như ở mục 5. Tech lead thêm hai test biên, chạy cả suite xanh, review diff rồi mở PR: tổng cộng khoảng 50 phút kể từ lúc dừng vòng "fix lại". Một job chạy lại đối soát gán đúng 412 giao dịch về ngày 2/3.
+
+Sau sự cố, team thêm hai quy ước: lỗi regression thì bisect trước khi hỏi AI; và một script tự gom bối cảnh từ test fail cùng commit lỗi đầu tiên, dùng đúng thuật toán chọn file của bài tập 2.
+
+### Liên hệ phỏng vấn
+Các câu hay gặp: "AI sửa một lỗi mãi không xong thì bạn làm gì?", "git bisect hoạt động thế nào, n commit cần bao nhiêu bước?", "context window có hạn, bạn chọn đưa gì cho AI?", "làm sao biết bản sửa của AI là đúng?". Khung trả lời gọn: dừng vòng đoán mò; viết test tái hiện xác định làm oracle; nếu là regression thì bisect, khoảng log2(n) lần chạy (1.000 commit chỉ cần khoảng 10 lần), script trả 125 cho commit không biên dịch được; đóng gói bối cảnh theo ngân sách (bắt buộc trước, tham lam theo điểm trên mỗi token, xác định khi hoà); kiểm chứng bằng chính test đó, cả suite và review diff. Nêu thêm giới hạn để thể hiện kinh nghiệm: bisect cần lỗi đơn điệu và test không flaky; tham lam không tối ưu tuyệt đối nhưng đủ tốt vì điểm relevance chỉ là ước lượng.
+
+> Senior tip: Khi kể chuyện debug cùng AI, hãy tách rõ phần AI làm (đề xuất giả thuyết, viết diff) và phần bạn làm (viết oracle, chạy bisect, chọn bối cảnh, kiểm chứng). Interviewer đánh giá cao người cầm lái quy trình, không phải người gõ prompt nhanh nhất.`,
+  exercises: [
+    {
+      title: 'Bisector: tìm commit lỗi đầu tiên bằng tìm kiếm nhị phân',
+      prompt: `Viết {{Bisector.firstBad(commits, isBad)}} tìm **commit lỗi đầu tiên** bằng tìm kiếm nhị phân, theo đúng ý tưởng của {{git bisect run}}.
+
+- {{commits}}: lịch sử theo thứ tự cũ → mới (có thể rỗng).
+- {{isBad}}: oracle đơn điệu: tồn tại vị trí k (0 ≤ k ≤ n) sao cho mọi commit đứng trước k là good, mọi commit từ k trở đi là bad; k = n nghĩa là không có commit nào lỗi.
+- Trả về {{BisectResult(firstBad, oracleCalls)}}: commit lỗi đầu tiên ({{null}} nếu không có) và số lần đã gọi {{isBad}}.
+
+Mỗi lần gọi oracle tương đương một lần build và chạy test, nên:
+1. Số lần gọi không vượt quá ceil(log2 n) + 1 với n ≥ 1; danh sách rỗng thì không gọi lần nào.
+2. Không gọi {{isBad}} hai lần cho cùng một commit.
+3. {{oracleCalls}} phải đúng bằng số lần gọi thật (test tự đếm để đối chiếu).
+
+Ví dụ: 16 commit, lỗi bắt đầu từ commit thứ 11 → trả về commit thứ 11 sau tối đa 5 lần gọi, trong khi duyệt tuần tự tốn 11 lần.`,
+      starter: `record BisectResult(String firstBad, int oracleCalls) {}
+
+class Bisector {
+    /**
+     * commits: lịch sử theo thứ tự cũ → mới.
+     * isBad: oracle đơn điệu (good ... good bad ... bad); mỗi lần gọi tương đương một lần build + chạy test.
+     * Trả về commit lỗi đầu tiên (null nếu không có) và số lần đã gọi isBad.
+     */
+    static BisectResult firstBad(List<String> commits, Predicate<String> isBad) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual, String what) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError(what + ": expected " + expected + " got " + actual);
+    }
+    static List<String> history(int n) {            // c0001 (cũ nhất) ... cNNNN (mới nhất)
+        List<String> commits = new ArrayList<>();
+        for (int i = 1; i <= n; i++) commits.add(String.format("c%04d", i));
+        return commits;
+    }
+    static int maxCalls(int n) {                     // ceil(log2 n) + 1
+        int k = 0;
+        while ((1 << k) < n) k++;
+        return k + 1;
+    }
+    // firstBad: vị trí (0-based) của commit lỗi đầu tiên; -1 = không có commit nào lỗi
+    static void verify(int n, int firstBad) {
+        List<String> commits = history(n);
+        Map<String, Integer> pos = new HashMap<>();
+        for (int i = 0; i < n; i++) pos.put(commits.get(i), i);
+        int[] calls = {0};
+        Set<String> asked = new HashSet<>();
+        Predicate<String> oracle = c -> {
+            calls[0]++;
+            if (!asked.add(c)) throw new AssertionError("hỏi lại commit " + c + " (mỗi lần hỏi là một lần build + test)");
+            Integer p = pos.get(c);
+            if (p == null) throw new AssertionError("commit lạ: " + c);
+            return firstBad >= 0 && p >= firstBad;    // đơn điệu: good ... good bad ... bad
+        };
+        BisectResult r = Bisector.firstBad(commits, oracle);
+        String where = " (n=" + n + ", firstBad=" + firstBad + ")";
+        eq(firstBad >= 0 ? commits.get(firstBad) : null, r.firstBad(), "commit lỗi đầu tiên" + where);
+        eq(calls[0], r.oracleCalls(), "oracleCalls phải bằng số lần gọi thật" + where);
+        if (n > 0 && calls[0] > maxCalls(n))
+            throw new AssertionError("gọi oracle " + calls[0] + " lần, tối đa " + maxCalls(n) + where);
+    }
+    public static void main(String[] args) {
+        check("bug in the middle", () -> verify(16, 10));
+        check("bug at the first commit", () -> verify(10, 0));
+        check("bug at the last commit", () -> verify(10, 9));
+        check("no bad commit", () -> verify(10, -1));
+        check("empty history", () -> verify(0, -1));
+        check("1000 commits need at most 11 runs", () -> verify(1000, 731));
+        check("every position for n = 1..64", () -> {
+            for (int n = 1; n <= 64; n++)
+                for (int k = -1; k < n; k++) verify(n, k);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record BisectResult(String firstBad, int oracleCalls) {}
+
+class Bisector {
+    static BisectResult firstBad(List<String> commits, Predicate<String> isBad) {
+        int lo = 0, hi = commits.size();   // đáp án nằm trong [lo, hi]; hi = size nghĩa là "không có commit lỗi"
+        int calls = 0;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;  // viết thế này để không tràn int như (lo + hi) / 2
+            calls++;
+            if (isBad.test(commits.get(mid))) {
+                hi = mid;                  // mid lỗi: commit lỗi đầu tiên là mid hoặc nằm trước mid
+            } else {
+                lo = mid + 1;              // mid tốt: commit lỗi đầu tiên nằm sau mid
+            }
+        }
+        return new BisectResult(lo < commits.size() ? commits.get(lo) : null, calls);
+    }
+}`,
+      hints: [
+        'Giữ khoảng [lo, hi] luôn chứa đáp án, với {{hi = commits.size()}} đại diện cho "không có commit lỗi". Lặp khi {{lo < hi}}.',
+        'Lấy {{mid = lo + (hi - lo) / 2}}. Commit tại mid lỗi thì {{hi = mid}} (mid có thể chính là đáp án), ngược lại {{lo = mid + 1}}.',
+        'Khi vòng lặp dừng, {{lo}} là vị trí commit lỗi đầu tiên; {{lo == commits.size()}} nghĩa là không có. Không cần gọi oracle thêm lần nào để xác nhận.',
+      ],
+      explain: `Đây là tìm kiếm nhị phân dạng **lower bound**: tìm vị trí đầu tiên mà điều kiện đúng. Bất biến của vòng lặp: commit lỗi đầu tiên luôn nằm trong [lo, hi], với hi = n đại diện cho "không có". Mỗi lần gọi oracle, số ứng viên (hi − lo + 1) giảm còn khoảng một nửa (làm tròn lên), nên với n + 1 khả năng (n vị trí và "không có") cần nhiều nhất ceil(log2(n + 1)) lần gọi, luôn ≤ ceil(log2 n) + 1. Với 1.000 commit là 10 lần.
+
+Lỗi hay gặp:
+- Đặt {{hi = n - 1}} nên không biểu diễn được trường hợp "không có commit lỗi" và trả nhầm commit cuối.
+- Viết {{lo = mid}} thay cho {{lo = mid + 1}}: khi hi = lo + 1 và commit tại lo là good, vòng lặp không bao giờ dừng.
+- Gọi lại oracle ở cuối để "chắc ăn": tốn thêm một lần build và hỏi lại commit đã hỏi.
+- {{(lo + hi) / 2}} tràn int khi chỉ số rất lớn. Với lịch sử commit thì hiếm, nhưng viết {{lo + (hi - lo) / 2}} là thói quen tốt; đây cũng là lỗi từng nằm trong {{Arrays.binarySearch}} của các JDK đời đầu.
+
+Liên hệ thực tế: {{git bisect}} áp dụng cùng ý tưởng trên đồ thị commit. Khác biệt là git đã biết sẵn một commit bad nên không có trường hợp "không có commit lỗi", và mỗi bước nó chọn commit chia đôi tập ứng viên nằm giữa good và bad. Script trả exit code 0 (good), 1–127 trừ 125 (bad), 125 (skip); mã khác làm bisect dừng hẳn. Oracle flaky phá vỡ bất biến: chỉ một câu trả lời sai là bisect loại nhầm nửa chứa đáp án và kết luận sai mà không báo lỗi, nên hãy làm test ổn định trước, hoặc chạy lại vài lần ở mỗi bước.`,
+    },
+    {
+      title: 'ContextPacker: chọn file đưa vào prompt theo ngân sách token',
+      prompt: `Viết {{ContextPacker.pack(candidates, budget, mandatory)}} chọn các file đưa vào prompt cho AI.
+
+- {{candidates}}: danh sách {{FileCandidate(path, tokens, relevance)}}; path không trùng, {{tokens >= 1}}, {{relevance}} từ 0 đến 100. Thứ tự trong danh sách dùng để phá hoà.
+- {{budget}}: tổng token tối đa của các file được chọn.
+- {{mandatory}}: các path bắt buộc phải có.
+
+Quy tắc:
+1. File bắt buộc đứng đầu kết quả, đúng thứ tự trong {{mandatory}}. Path bắt buộc không có trong {{candidates}}, tổng token của file bắt buộc vượt {{budget}}, hoặc {{budget}} âm → ném {{IllegalArgumentException}}.
+2. Các file còn lại được xét theo **relevance/tokens giảm dần**; tỉ lệ bằng nhau thì file đứng trước trong {{candidates}} được xét trước.
+3. Lấy file nếu còn vừa ngân sách; không vừa thì **bỏ qua và xét file kế tiếp** (không dừng vòng lặp).
+4. Không chọn file có relevance 0 (trừ khi nó bắt buộc), không chọn một file hai lần.
+5. Không sửa list đầu vào: test truyền {{List.of(...)}} bất biến.
+
+Ví dụ: ngân sách 3.000, bắt buộc {{OrderServiceTest.java}} (800 token) và {{OrderService.java}} (1.200 token), còn lại 1.000 token. {{DiscountPolicy.java}} (400 token, điểm 80, tỉ lệ 0,2) và {{application.yml}} (200 token, điểm 30, tỉ lệ 0,15) vừa; {{PriceCalculator.java}} (600 token, tỉ lệ 0,1) không còn vừa, {{README.md}} (1.500 token) cũng không.`,
+      starter: `record FileCandidate(String path, int tokens, int relevance) {}
+
+class ContextPacker {
+    /**
+     * candidates: file ứng viên (path không trùng, tokens >= 1, relevance 0..100); thứ tự này dùng để phá hoà.
+     * budget: tổng token tối đa của các file được chọn.
+     * mandatory: path bắt buộc, đứng đầu kết quả theo đúng thứ tự này.
+     * Trả về danh sách path theo thứ tự đưa vào prompt.
+     */
+    static List<String> pack(List<FileCandidate> candidates, int budget, List<String> mandatory) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expectIae(Runnable r) {
+        try { r.run(); }
+        catch (IllegalArgumentException e) { return; }
+        throw new AssertionError("phải ném IllegalArgumentException");
+    }
+    static FileCandidate f(String path, int tokens, int relevance) { return new FileCandidate(path, tokens, relevance); }
+
+    // thứ tự đầu vào cố ý xáo trộn: README đứng đầu, DiscountPolicy đứng cuối; List.of là list bất biến
+    static final List<FileCandidate> REPO = List.of(
+        f("README.md", 1500, 10),
+        f("OrderService.java", 1200, 90),
+        f("PriceCalculator.java", 600, 60),
+        f("OrderServiceTest.java", 800, 95),
+        f("application.yml", 200, 30),
+        f("DiscountPolicy.java", 400, 80));
+    static final List<String> MUST = List.of("OrderServiceTest.java", "OrderService.java");
+
+    public static void main(String[] args) {
+        check("mandatory first, then greedy by relevance per token", () ->
+            eq(List.of("OrderServiceTest.java", "OrderService.java", "DiscountPolicy.java", "application.yml"),
+               ContextPacker.pack(REPO, 3000, MUST)));
+        check("mandatory over budget throws IllegalArgumentException", () ->
+            expectIae(() -> ContextPacker.pack(REPO, 1500, MUST)));
+        check("mandatory files exactly filling the budget are allowed", () ->
+            eq(MUST, ContextPacker.pack(REPO, 2000, MUST)));          // 800 + 1200 = 2000: vừa khít, không ném lỗi
+        check("negative budget throws IllegalArgumentException", () ->
+            expectIae(() -> ContextPacker.pack(REPO, -1, List.of())));
+        check("unknown mandatory path throws IllegalArgumentException", () ->
+            expectIae(() -> ContextPacker.pack(REPO, 3000, List.of("Missing.java"))));
+        check("budget 0", () -> {
+            eq(List.of(), ContextPacker.pack(REPO, 0, List.of()));
+            expectIae(() -> ContextPacker.pack(REPO, 0, List.of("application.yml")));
+        });
+        check("a file that does not fit is skipped, the loop goes on", () ->
+            eq(List.of("Small1.java", "Small2.java"), ContextPacker.pack(List.of(
+                f("Big.java", 1100, 100), f("Small1.java", 300, 20), f("Small2.java", 500, 30)), 1000, List.of())));
+        check("ties keep input order", () -> {
+            eq(List.of("A.java"), ContextPacker.pack(List.of(f("A.java", 400, 80), f("B.java", 200, 40)), 400, List.of()));
+            eq(List.of("B.java"), ContextPacker.pack(List.of(f("B.java", 200, 40), f("A.java", 400, 80)), 400, List.of()));
+            eq(List.of("X.java", "Y.java", "Z.java"), ContextPacker.pack(List.of(
+                f("X.java", 300, 30), f("Y.java", 100, 10), f("Z.java", 200, 20)), 1000, List.of()));
+        });
+        check("relevance 0 is never picked", () ->
+            eq(List.of("SettlementService.java"), ContextPacker.pack(List.of(
+                f("SettlementService.java", 500, 50), f("GeneratedDto.java", 100, 0)), 5000, List.of())));
+        check("mandatory files are not added twice", () ->
+            eq(List.of("OrderServiceTest.java", "OrderService.java", "DiscountPolicy.java", "application.yml",
+                       "PriceCalculator.java", "README.md"),
+               ContextPacker.pack(REPO, 10_000, MUST)));
+        check("random inputs: mandatory first, never over budget, no eligible file left that still fits", () -> {
+            Random rnd = new Random(42);                  // seed cố định: lần chạy nào cũng cùng một bộ dữ liệu
+            for (int round = 0; round < 300; round++) {
+                List<FileCandidate> cands = new ArrayList<>();
+                int n = 1 + rnd.nextInt(8);
+                for (int i = 0; i < n; i++) cands.add(f("F" + i + ".java", 1 + rnd.nextInt(500), rnd.nextInt(101)));
+                List<String> must = new ArrayList<>();
+                int mustTokens = 0;
+                for (FileCandidate c : cands) if (rnd.nextInt(4) == 0) { must.add(c.path()); mustTokens += c.tokens(); }
+                int budget = mustTokens + rnd.nextInt(1500);
+                List<String> out = ContextPacker.pack(List.copyOf(cands), budget, List.copyOf(must));
+                String where = " (round " + round + ", budget " + budget + ")";
+                if (out.size() < must.size() || !out.subList(0, must.size()).equals(must))
+                    throw new AssertionError("file bắt buộc phải đứng đầu, đúng thứ tự" + where);
+                Map<String, FileCandidate> byPath = new HashMap<>();
+                for (FileCandidate c : cands) byPath.put(c.path(), c);
+                Set<String> picked = new HashSet<>();
+                int used = 0;
+                for (String p : out) {
+                    FileCandidate c = byPath.get(p);
+                    if (c == null || !picked.add(p)) throw new AssertionError("path lạ hoặc bị chọn hai lần: " + p + where);
+                    if (c.relevance() == 0 && !must.contains(p)) throw new AssertionError("chọn file relevance 0: " + p + where);
+                    used += c.tokens();
+                }
+                if (used > budget) throw new AssertionError("vượt ngân sách: " + used + " > " + budget + where);
+                // file bị bỏ qua vì không vừa thì đến cuối vẫn không vừa, vì phần ngân sách còn lại chỉ giảm dần
+                for (FileCandidate c : cands)
+                    if (!picked.contains(c.path()) && c.relevance() > 0 && c.tokens() <= budget - used)
+                        throw new AssertionError(c.path() + " vẫn vừa phần ngân sách còn lại mà không được chọn" + where);
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record FileCandidate(String path, int tokens, int relevance) {}
+
+class ContextPacker {
+    static List<String> pack(List<FileCandidate> candidates, int budget, List<String> mandatory) {
+        if (budget < 0) throw new IllegalArgumentException("budget âm: " + budget);
+        Map<String, FileCandidate> byPath = new HashMap<>();
+        for (FileCandidate c : candidates) byPath.put(c.path(), c);
+
+        List<String> picked = new ArrayList<>();
+        Set<String> taken = new HashSet<>();
+        int used = 0;
+        // 1. File bắt buộc trước, đúng thứ tự của mandatory
+        for (String p : mandatory) {
+            FileCandidate c = byPath.get(p);
+            if (c == null) throw new IllegalArgumentException("file bắt buộc không có trong danh sách: " + p);
+            if (taken.add(p)) { used += c.tokens(); picked.add(p); }
+        }
+        if (used > budget) throw new IllegalArgumentException("file bắt buộc cần " + used + " token, ngân sách chỉ " + budget);
+
+        // 2. Phần còn lại: relevance/tokens giảm dần, hoà thì giữ thứ tự đầu vào
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) order.add(i);
+        order.sort((i, j) -> {
+            FileCandidate a = candidates.get(i), b = candidates.get(j);
+            // so a.relevance/a.tokens với b.relevance/b.tokens bằng nhân chéo kiểu long: chính xác, không chia số nguyên
+            int cmp = Long.compare((long) b.relevance() * a.tokens(), (long) a.relevance() * b.tokens());
+            return cmp != 0 ? cmp : Integer.compare(i, j);
+        });
+        for (int i : order) {
+            FileCandidate c = candidates.get(i);
+            if (taken.contains(c.path()) || c.relevance() <= 0) continue;  // đã chọn rồi, hoặc vô ích
+            if (used + c.tokens() > budget) continue;                       // không vừa: bỏ qua, xét file kế tiếp
+            used += c.tokens();
+            taken.add(c.path());
+            picked.add(c.path());
+        }
+        return picked;
+    }
+}`,
+      hints: [
+        'Tra path bằng một {{Map<String, FileCandidate>}}. Cộng token các file bắt buộc trước; vượt ngân sách thì ném lỗi ngay, trước khi chọn thêm gì.',
+        'Đừng chia hai số int: {{80 / 400}} bằng 0. So sánh r1/t1 với r2/t2 bằng nhân chéo kiểu long: {{(long) r1 * t2}} so với {{(long) r2 * t1}}.',
+        'Sắp xếp một danh sách chỉ số 0..n-1 (không sắp xếp chính list đầu vào), hoà thì so chỉ số. Trong vòng chọn, file không vừa thì {{continue}}, không {{break}}.',
+      ],
+      explain: `Lời giải có hai pha. Pha 1 đưa file bắt buộc vào trước và kiểm tra ngân sách: riêng phần bắt buộc đã vượt thì ném lỗi rõ ràng, vì lặng lẽ bỏ bớt test tái hiện hay diff của commit lỗi sẽ khiến AI đoán mò đúng như vòng "fix lại". Pha 2 sắp xếp phần còn lại theo điểm trên mỗi token rồi chọn tham lam.
+
+Những điểm đáng chú ý:
+- **Nhân chéo thay cho phép chia.** a đứng trước b khi {{a.relevance * b.tokens > b.relevance * a.tokens}}; dùng long để không tràn. Chia int ({{80 / 400 = 0}}) làm tỉ lệ của mọi file có số token lớn hơn điểm (tức gần như mọi file) bằng 0, và thứ tự chọn chỉ còn là thứ tự đầu vào; test đầu tiên bắt đúng lỗi này. Dùng {{(double) relevance / tokens}} cũng chạy đúng ở bài này: một phép chia double được làm tròn đúng, nên hai tỉ lệ bằng nhau vẫn bằng nhau. Nhân chéo số nguyên thì chính xác mà không cần lập luận gì về làm tròn.
+- **Phá hoà tường minh** bằng chỉ số trong danh sách đầu vào. Sắp xếp object trong JDK ({{Collections.sort}}, {{ArrayList.sort}}) vốn ổn định (stable), nhưng viết rõ điều kiện hoà giúp code không phụ thuộc chi tiết đó và người đọc hiểu ngay ý định.
+- **continue chứ không break:** file đứng đầu có thể quá lớn so với phần ngân sách còn lại, trong khi các file nhỏ phía sau vẫn vừa.
+- **Không chọn trùng:** file bắt buộc cũng nằm trong candidates; quên loại nó ở pha 2 thì nó bị thêm lần thứ hai khi ngân sách rộng.
+
+Giới hạn: tham lam theo tỉ lệ không tối ưu tuyệt đối (đây là knapsack 0/1), nhưng điểm relevance chỉ là ước lượng nên lợi ích của tối ưu chính xác thường nhỏ. Trong hệ thống thật, đặt bộ lọc secret và dữ liệu cá nhân **trước** bộ chọn này, và log danh sách file đã chọn cùng tổng token để giải thích được vì sao AI thấy hoặc không thấy một file.`,
+    },
+  ],
+  check: [
+    {
+      q: `Giữa bản good v3.8.0 và bản bad v3.9.0 có 1.000 commit. Test tái hiện chạy ổn định và lỗi có tính đơn điệu. {{git bisect run}} cần khoảng bao nhiêu lần chạy test?`,
+      options: ['Khoảng 500 lần', 'Khoảng 32 lần', 'Khoảng 10 lần', 'Đúng 1.000 lần'],
+      answer: 2,
+      explain: `Mỗi lần chạy ở commit chính giữa loại được một nửa số ứng viên, nên cần khoảng log2(1.000) ≈ 10 lần (2^10 = 1.024). 500 là số lần trung bình khi duyệt tuần tự, 1.000 là trường hợp xấu nhất của duyệt tuần tự; 32 xấp xỉ căn bậc hai của 1.000, là cách chia khối chứ không phải chia đôi.`,
+    },
+    {
+      q: `Ngân sách còn 1.000 token. Theo thứ tự relevance/token, file kế tiếp cần 1.100 token; hai file sau nó cần 300 và 500 token (relevance > 0). Bộ chọn trong bài làm gì?`,
+      options: ['Dừng chọn vì file kế tiếp không vừa', 'Bỏ qua file 1.100 token, chọn cả hai file 300 và 500 token', 'Chọn file 1.100 token vì nó xếp cao nhất, chấp nhận vượt ngân sách', 'Cắt file 1.100 token xuống còn 1.000 token cho vừa'],
+      answer: 1,
+      explain: `File không vừa thì bỏ qua và xét tiếp: hai file 300 + 500 = 800 token vẫn vừa 1.000. Dừng ngay (break) bỏ phí 800 token có ích. Vượt ngân sách phá vỡ giới hạn context và chi phí. Cắt cụt một file giữa chừng dễ làm mất đúng đoạn liên quan và để lại code dở dang; nếu chỉ cần một phần, hãy tách phần đó (ví dụ một method) thành ứng viên riêng với số token của nó.`,
+    },
+    {
+      q: `AI báo "đã sửa, test xanh". Diff gồm 2 dòng trong {{SettlementService}} và đổi assertion của {{SettlementDateTest}} từ ngày 2/3 thành ngày 1/3. Bạn làm gì?`,
+      options: ['Merge vì test đã xanh', 'Merge rồi theo dõi báo cáo đối soát ngày mai', 'Xoá test tái hiện cho khỏi vướng', 'Từ chối phần sửa test, giữ test tái hiện làm hợp đồng và yêu cầu sửa code đến khi test gốc cùng cả suite xanh'],
+      answer: 3,
+      explain: `Test tái hiện là oracle và là hợp đồng: đổi assertion cho khớp kết quả sai là "xanh giả", lỗi vẫn còn nguyên. Merge vì xanh hay merge rồi theo dõi là đẩy lỗi lên production và để khách hàng làm tester; xoá test là bỏ luôn lưới chống tái phát. Chỉ đổi test khi chính bạn xác nhận yêu cầu ban đầu sai, và việc đó phải được ghi rõ trong PR.`,
+    },
+  ],
+  related: ['ai-193', 'ai-194', 'ai-196', 'behavioral-142'],
+  tags: ['AI-assisted dev', 'debugging', 'context'],
 }
 );
