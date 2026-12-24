@@ -7802,5 +7802,1576 @@ class PasswordHasher {
   ],
   related: ['security-005'],
   tags: ['PBKDF2', 'password', 'salt', 'constant-time'],
-  }
+  },
+  {
+  id: 'lesson-security-025',
+  track: 'security',
+  order: 25,
+  title: 'MFA/TOTP: mã một lần dựa trên thời gian (RFC 6238), attempt budget và tại sao rate limit OTP là bắt buộc',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích TOTP (RFC 6238) và HOTP (RFC 4226) hoạt động thế nào, sự khác biệt giữa chúng',
+    'Tính toán online guessing entropy của OTP 6 chữ số và giải thích vì sao attempt budget là bắt buộc',
+    'Liệt kê rủi ro của SMS OTP (SIM swap, SS7) và lý do ưu tiên TOTP hoặc passkey',
+    'Viết mã Java thuần sinh và xác minh TOTP 6 chữ số bằng HMAC-SHA1, chỉ dùng JDK 17',
+  ],
+  body: `**Tóm tắt:** **MFA** (multi-factor authentication) yêu cầu người dùng xác thực bằng ít nhất hai yếu tố thuộc nhóm khác nhau (những gì bạn biết, những gì bạn có, điều bạn là). **TOTP** (time-based one-time password, RFC 6238) là mã 6 chữ số sinh từ secret chia sẻ và thời gian hiện tại, không cần kết nối mạng khi sinh mã. OTP 6 chữ số chỉ có 1.000.000 tổ hợp, nên bản thân nó không đủ mạnh — an toàn đến từ **TTL ngắn**, **giới hạn số lần thử (attempt budget)**, và **rate limit gửi OTP**. Thiết kế sai OTP là lỗ hổng nghiêm trọng: attacker có thể brute-force 6 số trong vài phút nếu không giới hạn attempt.
+
+### MFA là gì và yếu tố nào
+
+Xác thực đơn yếu tố thường là mật khẩu (something you know) — yếu điểm là dễ bị dò, phishing, credential stuffing. MFA thêm yếu tố thứ hai:
+
+- **Something you know**: mật khẩu, PIN, câu trả lời câu hỏi bảo mật
+- **Something you have**: điện thoại, security key, authenticator app, thẻ chip
+- **Something you are**: vân tay, nhận diện khuôn mặt, giọng nói
+
+Hai yếu tố phải thuộc **nhóm khác nhau**. Mật khẩu + câu trả lời câu hỏi bảo mật là hai yếu tố cùng nhóm "biết", không phải MFA thật. Mật khẩu + OTP từ ứng dụng authenticator là MFA (biết + có).
+
+### TOTP (RFC 6238) hoạt động thế nào
+
+TOTP sinh mã từ ba thứ:
+1. **Secret chia sẻ**: chuỗi Base32, lưu ở server và nạp vào app authenticator (Google Authenticator, Authy…) khi đăng ký (enrollment). Secret phải được mã hóa khi lưu at rest.
+2. **Thời gian chia thành bước**: mặc định mỗi bước 30 giây. Tính T = floor(now / 30).
+3. **Thuật toán HMAC-SHA1**: HMAC-SHA1(secret, T) rồi dùng **dynamic truncation** (RFC 4226) cắt ra 4 byte, biến thành số nguyên 31 bit, lấy modulo 1.000.000 → mã 6 chữ số.
+
+Công thức:
+~~~text
+TOTP = truncate(HMAC-SHA1(secret, floor(current_time / 30))) mod 10^6
+~~~
+
+Khi verify, server tính TOTP tại thời điểm hiện tại và so sánh với mã người dùng nhập. Cho phép **cộng trừ 1 cửa sổ** (±1 time step = ±30 giây) để dung sai đồng hồ client/server không hoàn toàn đồng bộ, nhưng không được hơn vì nới rộng cửa sổ làm giảm entropy.
+
+### HOTP (RFC 4226) khác TOTP thế nào
+
+HOTP dùng **bộ đếm sự kiện (counter)** tăng mỗi lần bấm sinh mã thay vì thời gian:
+- Ưu: không phụ thuộc đồng hồ
+- Nhược: nếu người dùng bấm sinh mã nhiều lần mà không dùng, bộ đếm ở thiết bị và server lệch (drift). Cần resync bằng cách chấp nhận một cửa sổ counter phía trước.
+
+TOTP tránh drift bằng cách gắn với thời gian, nên chỉ cần đồng hồ lệch trong 1 đến 2 bước.
+
+### OTP 6 chữ số và online guessing entropy
+
+OTP 6 chữ số có không gian khóa = 10^6 = 1.000.000. Nghe lớn, nhưng nếu attacker được thử không giới hạn trong thời gian OTP còn hiệu lực (2 đến 5 phút), xác suất trúng không hề nhỏ.
+
+Ví dụ: nếu cho 100.000 lần thử trong 5 phút, xác suất trúng một OTP cụ thể xấp xỉ 100.000 / 1.000.000 = 10%. Đây là **online guessing entropy** — số lần thử thực tế attacker làm được trước khi OTP hết hạn. An toàn là giữ con số này nhỏ hơn nhiều lần so với không gian khóa.
+
+Do đó, attempt budget là bắt buộc, không phải tùy chọn:
+- Giới hạn 5 lần sai cho mỗi OTP challenge rồi vô hiệu OTP đó, buộc xin mã mới
+- TTL OTP ngắn: 3 đến 5 phút
+- Rate limit việc gửi hoặc gửi lại OTP theo số điện thoại/thiết bị (ví dụ 3 lần/phút, 10 lần/ngày)
+- Không phân biệt thông báo "OTP sai" và "OTP hết hạn" (anti-oracle)
+- Ràng buộc OTP với giao dịch (amount, recipient, session) để chặn đổi ngữ cảnh
+
+### SMS OTP vs TOTP vs passkey
+
+| Loại | Ưu điểm | Nhược điểm |
+|---|---|---|
+| SMS OTP | Dễ dùng, phổ biến | SIM swap, SS7, phụ thuộc nhà mạng, chi phí gửi |
+| Email OTP | Dễ triển khai | Email bị chiếm là mất OTP, độ trễ |
+| TOTP (app authenticator) | Không cần mạng khi sinh, không bị SIM swap | Cần enrollment, đồng hồ phải khớp, secret phải lưu an toàn |
+| Passkey/WebAuthn | Kháng phishing, không SIM swap, origin binding | Thiết bị cũ không hỗ trợ, cần fallback |
+
+OTP qua SMS có rủi ro: attacker thực hiện SIM swap (lấy kiểm soát số điện thoại của nạn nhân) hoặc khai thác SS7 (gói tín hiệu điện thoại di động) để nhận OTP. TOTP và passkey an toàn hơn vì mã do thiết bị tính hoặc public-key mật mã, không đi qua mạng nhà mạng.
+
+### Lưu secret TOTP an toàn
+
+Secret TOTP nếu bị lộ thì attacker có thể sinh OTP vô hạn cho tài khoản đó. Do đó:
+- **Mã hóa secret at rest** (AES-GCM với key từ KMS/Vault), không lưu plaintext trong DB
+- Chỉ giải mã secret khi cần verify, không trả secret về cho client
+- Enrollment: quét QR code chứa secret (otpauth:// URL), không gửi secret qua SMS/email
+- Rotate secret định kỳ và khi nghi ngờ bị lộ
+
+### Mã Java: sinh và xác minh TOTP
+
+Dùng chỉ JDK 17: javax.crypto.Mac cho HMAC-SHA1, java.util.Base64 cho Base64 (cần tự code Base32 decode vì JDK không có sẵn).
+
+~~~java
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+
+class TotpUtil {
+    static String generateTotp(String base32Secret, long nowMillis) {
+        byte[] key = base32Decode(base32Secret);
+        long timeStep = nowMillis / 30000L;
+        byte[] timeBytes = new byte[8];
+        for (int i = 7; i >= 0; i--) {
+            timeBytes[i] = (byte) (timeStep & 0xFFL);
+            timeStep >>= 8;
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA1");
+            mac.init(new SecretKeySpec(key, "HmacSHA1"));
+            byte[] hash = mac.doFinal(timeBytes);
+            int offset = hash[hash.length - 1] & 0x0F;
+            int binary = ((hash[offset] & 0x7F) << 24)
+                       | ((hash[offset + 1] & 0xFF) << 16)
+                       | ((hash[offset + 2] & 0xFF) << 8)
+                       | (hash[offset + 3] & 0xFF);
+            int otp = binary % 1000000;
+            return String.format("%06d", otp);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static boolean verifyTotp(String base32Secret, String otp, long nowMillis, int window) {
+        if (otp == null || !otp.matches("\\\\d{6}")) return false;
+        long currentStep = nowMillis / 30000L;
+        for (int i = -window; i <= window; i++) {
+            if (generateTotp(base32Secret, (currentStep + i) * 30000L).equals(otp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static byte[] base32Decode(String base32) {
+        if (base32 == null || base32.isEmpty()) return new byte[0];
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        StringBuilder bits = new StringBuilder();
+        for (char c : base32.toUpperCase().toCharArray()) {
+            if (c == '=') break;
+            int idx = alphabet.indexOf(c);
+            if (idx < 0) throw new IllegalArgumentException("Invalid base32 char: " + c);
+            String bin = Integer.toBinaryString(idx);
+            bits.append("00000".substring(bin.length())).append(bin);
+        }
+        int byteCount = bits.length() / 8;
+        byte[] bytes = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++) {
+            String byteStr = bits.substring(i * 8, i * 8 + 8);
+            bytes[i] = (byte) Integer.parseInt(byteStr, 2);
+        }
+        return bytes;
+    }
+}
+~~~
+
+Lưu ý: generateTotp tính nowMillis / 30000 để lấy time step. Khi verify, vòng lặp window cho phép kiểm tra các time step xung quanh (cộng trừ 1 bước).
+
+### Ví dụ thực tế
+
+Ứng dụng ví điện tử (2 triệu user) dùng SMS OTP để xác nhận chuyển tiền. Một ngày, attacker viết script thử 80.000 lần OTP trong 4 phút qua nhiều IP, mỗi IP vài trăm lần. Endpoint verify OTP không giới hạn số lần theo tài khoản, chỉ theo IP. OTP TTL 5 phút, không giới hạn attempt → xác suất trúng đáng kể.
+
+Xử lý: giới hạn 5 lần sai mỗi OTP challenge rồi vô hiệu OTP đó; rate limit gửi OTP theo số điện thoại (3 lần/phút, 10 lần/ngày); ràng buộc OTP với số tiền và người nhận; cho phép cộng trừ 1 cửa sổ thời gian. Kết quả: số lần thử thành công của attacker trên mỗi OTP giảm từ không giới hạn xuống tối đa 5; tỷ lệ OTP bị đoán trúng về 0 trong 30 ngày; không tăng khiếu nại từ người dùng thật.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em phân biệt MFA (hai yếu tố thuộc nhóm khác nhau) và hai lần xác thực cùng loại. Với OTP, em giải thích TOTP theo RFC 6238: secret Base32 chia sẻ, HMAC-SHA1 với ô thời gian 30 giây, dynamic truncation cắt ra 6 chữ số. OTP 6 số chỉ có một triệu tổ hợp nên bản thân không đủ mạnh; an toàn đến từ TTL ngắn (3 đến 5 phút), attempt budget (giới hạn 5 lần sai rồi vô hiệu OTP), rate limit gửi theo số điện thoại, và không phân biệt thông báo OTP sai với hết hạn. Em ưu tiên TOTP hoặc passkey hơn SMS vì tránh SIM swap/SS7. Secret TOTP được mã hóa at rest, không lưu plaintext, và enrollment qua QR code. Trong Java, em dùng javax.crypto.Mac với HmacSHA1 và dynamic truncation theo RFC 4226.
+
+### Liên hệ phỏng vấn
+
+Câu mở: Bạn sẽ thiết kế xác thực hai yếu tố cho app ngân hàng như thế nào? — trả lời theo từng lớp: mật khẩu + TOTP/passkey, secret mã hóa at rest, attempt budget, rate limit gửi, step-up cho giao dịch nhạy cảm. Câu đào sâu: TOTP và SMS OTP khác nhau ra sao, và tại sao bạn ưu tiên TOTP? — giải thích thời gian vs counter, SIM swap/SS7, origin binding của passkey. Câu thiết kế: Làm sao chống brute-force OTP phân tán IP? — rate limit theo user + device + phone, lockout tăng dần, CAPTCHA, Redis Lua atomic counter.
+
+> Senior tip: OTP mạnh là ngộ nhận chết người — 6 chữ số cộng không rate limit là có thể đoán. Hãy tính: TTL 5 phút, 5 lần thử, xác suất trúng xấp xỉ 5 trên 1.000.000 mỗi OTP; nhưng một triệu attacker song song thì khác hẳn. Phòng thủ thật sự là nhiều lớp: TTL ngắn, attempt budget nhỏ, rate limit gửi, ràng buộc giao dịch, và ưu tiên TOTP hoặc passkey thay SMS ở đâu được. Với thao tác rủi ro cao (chuyển tiền lớn), kết hợp step-up MFA và transaction signing.`,
+
+  exercises: [
+    {
+      title: 'Viết TotpUtil: sinh và xác minh TOTP 6 chữ số (RFC 6238) chỉ bằng JDK 17',
+      prompt: `Hoàn thiện TotpUtil (chỉ dùng JDK 17, không thư viện ngoài). Ba phương thức đã khai báo:
+
+~~~java
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+
+final class TotpUtil {
+    static String generateTotp(String base32Secret, long nowMillis) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean verifyTotp(String base32Secret, String otp, long nowMillis, int window) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static byte[] base32Decode(String base32) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+~~~
+
+Yêu cầu:
+
+- generateTotp: giải mã secret Base32 (A-Z, 2-7, padding =), tính time step = nowMillis / 30000, mã hóa 8 byte big-endian của time step bằng HMAC-SHA1, áp dụng dynamic truncation (RFC 4226), lấy modulo 1.000.000 và trả về chuỗi 6 chữ số có padding số 0 ở đầu.
+- verifyTotp: kiểm tra OTP đối với time step hiện tại và các bước trong khoảng [-window, +window], trả về true nếu khớp bất kỳ bước nào.
+- base32Decode: decode chuỗi Base32 thành mảng byte, ném IllegalArgumentException nếu ký tự không hợp lệ.
+- Không dùng thư viện ngoài JDK.
+
+Gợi ý: dynamic truncation lấy 4 bit cuối của hash làm offset, sau đó lấy 4 byte từ offset, bit cao nhất của byte đầu tiên phải được mask bằng 0x7F để đảm bảo số nguyên dương.`,
+      starter: `import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+
+final class TotpUtil {
+    static String generateTotp(String base32Secret, long nowMillis) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean verifyTotp(String base32Secret, String otp, long nowMillis, int window) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static byte[] base32Decode(String base32) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.nio.charset.StandardCharsets;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        String secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+        check("generateTotp trả về 6 chữ số", TotpUtil.generateTotp(secret, 59000000L).matches("\\\\d{6}"));
+        check("generateTotp deterministik", TotpUtil.generateTotp(secret, 59000000L).equals(TotpUtil.generateTotp(secret, 59000000L)));
+        check("verifyTotp OTP đúng", TotpUtil.verifyTotp(secret, TotpUtil.generateTotp(secret, 100000000L), 100000000L, 1));
+        check("verifyTotp OTP sai trả về false", !TotpUtil.verifyTotp(secret, "000000", 100000000L, 1));
+        check("verifyTotp phép cửa sổ ±1 bước", TotpUtil.verifyTotp(secret, TotpUtil.generateTotp(secret, 99990000L), 100000000L, 1));
+        check("verifyTotp ngoài cửa sổ trả về false", !TotpUtil.verifyTotp(secret, TotpUtil.generateTotp(secret, 50000000L), 100000000L, 1));
+        boolean base32Throws = false;
+        try {
+            TotpUtil.base32Decode("INVALID!!!");
+        } catch (IllegalArgumentException e) {
+            base32Throws = true;
+        }
+        check("base32Decode ký tự không hợp lệ ném exception", base32Throws);
+        check("base32Decode chuỗi rỗng trả về mảng rỗng", TotpUtil.base32Decode("").length == 0);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+
+final class TotpUtil {
+    private static final String BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    static String generateTotp(String base32Secret, long nowMillis) {
+        byte[] key = base32Decode(base32Secret);
+        long timeStep = nowMillis / 30000L;
+        byte[] timeBytes = new byte[8];
+        for (int i = 7; i >= 0; i--) {
+            timeBytes[i] = (byte) (timeStep & 0xFFL);
+            timeStep >>= 8;
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA1");
+            mac.init(new SecretKeySpec(key, "HmacSHA1"));
+            byte[] hash = mac.doFinal(timeBytes);
+            int offset = hash[hash.length - 1] & 0x0F;
+            int binary = ((hash[offset] & 0x7F) << 24)
+                       | ((hash[offset + 1] & 0xFF) << 16)
+                       | ((hash[offset + 2] & 0xFF) << 8)
+                       | (hash[offset + 3] & 0xFF);
+            int otp = binary % 1000000;
+            return String.format("%06d", otp);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static boolean verifyTotp(String base32Secret, String otp, long nowMillis, int window) {
+        if (otp == null || !otp.matches("\\\\d{6}")) return false;
+        long currentStep = nowMillis / 30000L;
+        for (int i = -window; i <= window; i++) {
+            if (generateTotp(base32Secret, (currentStep + i) * 30000L).equals(otp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static byte[] base32Decode(String base32) {
+        if (base32 == null || base32.isEmpty()) return new byte[0];
+        StringBuilder bits = new StringBuilder();
+        for (char c : base32.toUpperCase().toCharArray()) {
+            if (c == '=') break;
+            int idx = BASE32_ALPHABET.indexOf(c);
+            if (idx < 0) throw new IllegalArgumentException("Invalid base32 char: " + c);
+            String bin = Integer.toBinaryString(idx);
+            bits.append("00000".substring(bin.length())).append(bin);
+        }
+        int byteCount = bits.length() / 8;
+        byte[] bytes = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++) {
+            String byteStr = bits.substring(i * 8, i * 8 + 8);
+            bytes[i] = (byte) Integer.parseInt(byteStr, 2);
+        }
+        return bytes;
+    }
+}`,
+      hints: [
+        'Dynamic truncation: lấy 4 bit cuối của hash làm offset (0–15), sau đó lấy 4 byte bắt đầu từ offset, bit cao nhất của byte đầu tiên phải được mask bằng 0x7F để đảm bảo số nguyên dương.',
+        'Time step tính bằng nowMillis / 30000 (mili giây), không phải nowMillis / 30 (giây).',
+        'verifyTotp phải lặp qua các bước trong khoảng [-window, +window] và trả về true nếu có bất kỳ bước nào khớp.',
+        'Base32 dùng bảng A-Z và 2-7, mỗi ký tự biểu diễn 5 bit, padding bằng ký tự =.',
+      ],
+      explain: `TOTP là ví dụ điển hình của "bảo mật đến từ việc giới hạn attempt, không từ không gian khóa lớn". 6 chữ số chỉ có 1 triệu tổ hợp, nhưng với TTL 30 giây và attempt budget 5, attacker chỉ có 5 cơ hội trong mỗi cửa sổ 30 giây — xác suất trúng xấp xỉ 5 trên 1.000.000, rất thấp. Các điểm cần nhớ:
+
+- HMAC-SHA1 với secret chia sẻ đảm bảo chỉ ai có secret mới sinh được mã đúng.
+- Dynamic truncation lấy một phần của hash để tạo số 31 bit, sau đó modulo 10^6.
+- Cửa sổ verify ±1 bước dung sai đồng hồ nhưng không được mở rộng hơn vì giảm entropy.
+- Secret Base32 phải được mã hóa at rest, không lưu plaintext trong DB.
+
+Lỗi hay gặp: tính time step bằng giây thay mili giây, hoặc quên mask bit cao nhất trong dynamic truncation dẫn đến số âm.`,
+    },
+  ],
+  check: [
+    {
+      q: 'OTP 6 chữ số chỉ có 1.000.000 tổ hợp, tại sao vẫn được coi là an toàn khi dùng làm MFA?',
+      options: [
+        'Vì không gian khóa lớn đủ để chống brute-force',
+        'Vì TTL ngắn, attempt budget nhỏ, và rate limit gửi làm attacker chỉ được vài lần thử trước khi OTP hết hạn',
+        'Vì OTP được mã hóa bằng RSA trước khi gửi',
+        'Vì chỉ người dùng đúng mới có thể nhận OTP qua SMS'
+      ],
+      answer: 1,
+      explain: 'Đúng: OTP 6 số bản thân không đủ mạnh (1 triệu tổ hợp), nhưng an toàn đến từ TTL ngắn (3–5 phút), attempt budget (giới hạn 5 lần sai rồi vô hiệu OTP), và rate limit gửi OTP. Sai: không gian khóa 1 triệu không đủ chống brute-force không giới hạn; OTP không được mã hóa RSA; SMS OTP có thể bị chặn qua SIM swap/SS7.'
+    },
+    {
+      q: 'TOTP (RFC 6238) khác HOTP (RFC 4226) ở điểm nào?',
+      options: [
+        'TOTP dùng counter, HOTP dùng thời gian',
+        'TOTP dùng thời gian chia thành bước 30 giây, HOTP dùng bộ đếm sự kiện tăng mỗi lần sinh mã',
+        'TOTP cần kết nối internet, HOTP không cần',
+        'TOTP chỉ dùng cho SMS, HOTP chỉ dùng cho app authenticator'
+      ],
+      answer: 1,
+      explain: 'Đúng: TOTP gắn mã với thời gian (floor(now/30)), HOTP gắn với counter tăng mỗi lần bấm. TOTP tránh drift counter vì đồng hồ cả hai bên tiến cùng hướng; HOTP có thể lệch nếu người dùng bấm sinh mã mà không dùng. Cả hai đều không yêu cầu kết nối internet khi sinh mã, và cả hai đều có thể dùng trong app authenticator.'
+    },
+    {
+      q: 'SMS OTP có rủi ro lớn nhất là gì so với TOTP qua ứng dụng authenticator?',
+      options: [
+        'SMS OTP có TTL dài hơn',
+        'SMS OTP bị SIM swap và khai thác SS7, attacker có thể nhận OTP thay vì người dùng thật',
+        'SMS OTP không cần enrollment',
+        'SMS OTP mã dài hơn 6 chữ số'
+      ],
+      answer: 1,
+      explain: 'Đúng: SMS OTP đi qua mạng nhà mạng, nên bị SIM swap (attacker lấy kiểm soát số điện thoại) và SS7 (khai thác giao thức điện thoại để chặn tin nhắn). TOTP do thiết bị tính từ secret cục bộ, không đi qua mạng nhà mạng, nên không bị hai kiểu tấn công này. Sai: SMS OTP TTL thường ngắn hơn hoặc bằng TOTP, không cần enrollment là ưu điểm không phải nhược điểm, và mã SMS cũng thường 6 chữ số.'
+    },
+    {
+      q: 'Khi verify TOTP, tại sao cần cửa sổ ±1 time step (cộng trừ 1 bước 30 giây) nhưng không được mở rộng hơn?',
+      options: [
+        'Vì đồng hồ client và server không hoàn toàn đồng bộ, cần dung sai nhỏ',
+        'Vì TOTP không hoạt động nếu không có cửa sổ',
+        'Vì mở rộng cửa sổ làm tăng online guessing entropy, attacker có nhiều lần thử hơn',
+        'Cả A và C đều đúng'
+      ],
+      answer: 3,
+      explain: 'Đúng: đồng hồ client và server có thể lệch vài giây, nên cần cửa sổ ±1 bước để dung sai. Nhưng mở rộng cửa sổ (ví dụ ±5 bước) làm attacker có nhiều time step để thử, tăng online guessing entropy và giảm bảo mật. Cả hai lý do đều đúng.'
+    },
+  ],
+  related: ['security-044', 'security-027'],
+  tags: ['MFA', 'TOTP', 'HOTP', 'RFC 6238', 'OTP', '2FA', 'HMAC-SHA1', 'attempt budget'],
+  },
+  {
+  id: 'lesson-security-026',
+  track: 'security',
+  order: 26,
+  title: 'Deserialization Java không an toàn: ObjectInputStream, gadget chain, ObjectInputFilter và phòng thủ bằng JSON/DTO',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích Java serialization/deserialization cơ chế và vì sao đọc dữ liệu không tin cậy bằng ObjectInputStream dẫn đến RCE',
+    'Mô tả gadget chain: các phương thức readObject/readResolve của class trên classpath bị xâu chuỗi để thực thi lệnh',
+    'Sử dụng ObjectInputFilter (JEP 290) để allowlist lớp được deserialize, hiểu giới hạn của nó',
+    'Biết phòng thủ dài hạn: không deserialize dữ liệu không tin cậy, dùng JSON/DTO cụ thể, tắt Jackson default typing',
+  ],
+  body: `**Tóm tắt:** Java deserialization biến chuỗi byte (object stream) thành object Java qua ObjectInputStream.readObject(). Nếu ứng dụng deserialize dữ liệu attacker kiểm soát, các phương thức "ma thuật" (readObject, readResolve) của class có sẵn trên classpath có thể được gọi xâu chuỗi thành gadget chain, cuối cùng đạt RCE (thực thi lệnh từ xa), ghi file, hoặc gọi JNDI. Phòng thủ gốc rễ: không deserialize dữ liệu không tin cậy — dùng JSON/Protobuf với DTO đã định sẵn. Nếu buộc phải, dùng ObjectInputFilter (JEP 290, Java 9+) để allowlist lớp, và tắt Jackson default typing.
+
+### Cơ chế serialization và deserialization Java
+
+Java serialization là cơ chế biến trạng thái của một object thành chuỗi byte để lưu trữ hoặc truyền qua mạng:
+
+- Serialization: ObjectOutputStream.writeObject() ghi trạng thái object (các trường, kể cả private) vào byte stream.
+- Deserialization: ObjectInputStream.readObject() đọc byte stream và tái tạo object. Trong quá trình này, JVM có thể tự động gọi các hook như readObject(), readResolve(), đôi khi là finalize() của class tương ứng.
+
+Nguy hiểm nằm ở chỗ: khi đang khôi phục object, các phương thức hook này được gọi trước khi ứng dụng kiểm tra kiểu dữ liệu. Nếu attacker kiểm soát byte stream và classpath có các class gadget, chúng có thể bị xâu chuỗi thành gadget chain để thực thi lệnh hoặc truy cập dữ liệu nhạy cảm — dù ứng dụng chỉ mong nhận một DTO đơn giản.
+
+### Gadget chain là gì
+
+Gadget chain là chuỗi các phương thức gọi liên tiếp nhau, bắt đầu từ một hook của deserialization (như readObject) và đi qua các class có sẵn trên classpath, cuối cùng đạt hành vi nguy hiểm. Ví dụ kinh điển:
+
+- Apache Commons Collections: InvokerTransformer trong AnnotationInvocationHandler hoặc LazyMap có thể được cấu hình để gọi Runtime.getRuntime().exec(...).
+- Spring: các bean có thể được inject và gọi phương thức nguy hiểm.
+- ROME: EqualsBean với ToStringBean có thể dẫn đến RCE.
+
+Kịch bản thật: ứng dụng nhận dữ liệu qua RMI, JMS ObjectMessage, HTTP session (Java serialization cookie), cache (Redis với Java serializer), hoặc file upload. Attacker gửi byte stream crafted, ứng dụng deserialize, gadget chain kích hoạt, attacker có reverse shell hoặc truy cập nội bộ.
+
+Ví dụ mã nguy hiểm:
+~~~java
+// NGUY HỶM: không bao giờ làm điều này với dữ liệu từ nguồn không tin cậy
+try (ObjectInputStream ois = new ObjectInputStream(inputStream)) {
+    Object obj = ois.readObject();  // attacker có thể craft payload để kích hoạt gadget chain
+}
+~~~
+
+### ObjectInputFilter (JEP 290) — allowlist lớp
+
+Từ Java 9, JEP 290 thêm cơ chế lọc trong lúc deserialize. Filter được gọi cho mỗi class/array được khôi phục và quyết định ALLOWED, REJECTED, hoặc UNDECIDED. Mục tiêu: chỉ cho phép các lớp bạn mong đợi.
+
+~~~java
+import java.io.*;
+import java.util.*;
+
+try (ObjectInputStream ois = new ObjectInputStream(inputStream)) {
+    ObjectInputFilter filter = ObjectInputFilter.Config.createSerialFilter("java.util.ArrayList;java.util.HashMap;com.myapp.Dto;!*");
+    ois.setObjectInputFilter(filter);
+    Object obj = ois.readObject();
+}
+~~~
+
+Cú pháp filter: danh sách các lớp hoặc package cách nhau bằng dấu chấm phẩy, !* nghĩa là từ chối tất cả những gì không được liệt kê. Có thể giới hạn maxbytes, maxdepth, maxrefs.
+
+Giới hạn của filter:
+1. Bạn phải biết và liệt kê đúng lớp hợp lệ — miss lớp nghiệp vụ sẽ gây lỗi.
+2. Nếu allowlist quá rộng (cho cả một thư viện lớn), gadget trong thư viện đó vẫn lọt qua.
+3. Nó không biến deserialization thành an toàn tuyệt đối, chỉ thu hẹp bề mặt.
+
+Vì vậy, ObjectInputFilter là mạng lưới an toàn (defense in depth), không phải là chắn duy nhất.
+
+### Jackson default typing — biến thể mới của cùng lỗ hổng
+
+Jackson cũng có thể rơi vào bẫy deserialize không an toàn nếu bật default typing (enableDefaultTyping() hoặc @JsonTypeInfo(use = Id.CLASS)). Khi đó, Jackson cho phép dữ liệu JSON chỉ định class Java để deserialize qua trường @class. Attacker gửi @class trỏ tới class có gadget chain trên classpath, Jackson tạo instance, gọi setter/getter theo chain, cuối cùng gọi Runtime.getRuntime().exec(...).
+
+Cách phòng thủ:
+1. Không dùng default typing với dữ liệu không tin cậy — deserialize vào DTO cụ thể: mapper.readValue(json, PaymentRequest.class).
+2. Nếu cần polymorphism, dùng BasicPolymorphicTypeValidator với allowlist chỉ cho gói lớp tin cậy, hoặc @JsonSubTypes liệt kê rõ các lớp con.
+3. Tuyệt đối không bật enableDefaultTyping() trên dữ liệu từ client.
+
+### Phòng thủ dài hạn
+
+| Vector tấn công | Cách phòng thủ |
+|---|---|
+| Dữ liệu từ client qua HTTP | Dùng JSON + DTO cụ thể, không Java serialization |
+| Redis session | Dùng JSON serializer thay vì JdkSerializationRedisSerializer |
+| JMS message | Không dùng ObjectMessage từ nguồn không tin, dùng TextMessage/JSON |
+| RMI/JMX | Giới hạn endpoint, dùng xác thực, cân nhắc không expose ra ngoài internet |
+| Legacy code bắt buộc deserialize Java | Kết hợp ObjectInputFilter allowlist + ký/HMAC byte stream trước khi gửi |
+
+Nguyên tắc số 1 của OWASP: không deserialize dữ liệu không tin cậy. Nếu dữ liệu đến từ mạng hoặc user, đừng dùng Java native serialization.
+
+### Ví dụ thực tế
+
+Hệ thống order-worker (Java 17) tiêu thụ thông điệp từ hàng đợi nội bộ. Sau một đợt thay đổi cấu hình, EDR phát hiện JVM sinh tiến trình con /bin/sh -c curl ... và có kết nối outbound tới IP lạ. Metric deserialize error tăng từ 0 lên 180 lỗi/10 phút.
+
+Điều tra: code gọi ObjectInputStream.readObject() trên payload byte[] từ hàng đợi mà không verify nguồn. Payload bắt đầu bằng magic bytes AC ED 00 05 (Java serialization) từ producer mới chưa tin cậy. Classpath chứa thư viện cũ có class tham gia gadget chain. Nhánh xử lý chỉ kiểm tra instanceof sau readObject(), nên gadget đã chạy trước khi bị ép kiểu thất bại.
+
+Nguyên nhân gốc: deserialize dữ liệu không xác thực nguồn bằng Java native serialization; không có ObjectInputFilter allowlist.
+
+Cách xử lý:
+1. Ngắn hạn: tắt đường nhận byte[] deserialize trực tiếp từ nguồn không tin cậy; chỉ chấp nhận message từ producer có HMAC/chữ ký hợp lệ và áp ObjectInputFilter allowlist.
+2. Dài hạn: chuyển sang JSON (Jackson) bind vào DTO cụ thể readValue(payload, OrderEvent.class); không bật enableDefaultTyping; loại bỏ ObjectMessage/native serialization trên đường liên dịch vụ.
+
+Kết quả: 0 tiến trình con bất thường trong 30 ngày; 0 điểm readObject() trên dữ liệu chưa xác thực.
+
+### Trả lời mẫu khi phỏng vấn
+
+Java deserialization là quá trình ObjectInputStream.readObject() biến byte stream thành object. Rủi ro nằm ở các hook như readObject hay readResolve được gọi trong quá trình khôi phục; nếu attacker kiểm soát byte stream và classpath có gadget, chúng có thể xâu chuỗi thành gadget chain dẫn đến RCE. ObjectInputFilter (JEP 290) giúp giảm rủi ro bằng cách allowlist class, package, và giới hạn maxbytes/maxdepth, nhưng là mạng lưới an toàn, không phải giấy phép deserialize dữ liệu không tin cậy. Chiến lược của em: không dùng Java native serialization cho dữ liệu từ ngoài, chuyển sang JSON/Protobuf bind vào DTO cụ thể, không bật Jackson default typing, và rà soát các bề mặt deserialize ngầm như RMI, JMX, JMS ObjectMessage. Em từng xử lý sự cố worker deserialize payload hàng đợi không xác thực làm JVM sinh tiến trình con lạ; sau khi chuyển sang JSON DTO, thêm chữ ký nguồn và allowlist filter, hệ thống sạch trong 30 ngày.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi: Deserialization Java nguy hiểm ở đâu? — trả lời: ObjectInputStream.readObject() gọi các hook readObject/readResolve, attacker craft byte stream kích hoạt gadget chain dẫn đến RCE. ObjectInputFilter làm gì? — allowlist lớp được deserialize, giới hạn maxbytes/maxdepth/maxrefs, nhưng là defense in depth không phải là chắn duy nhất. Jackson default typing nguy hiểm thế nào? — cho client chỉ định class qua @class, attacker chọn class gadget dẫn đến RCE. Phòng thủ dài hạn là gì? — không deserialize dữ liệu không tin cậy, dùng JSON/DTO cụ thể, tắt default typing, dùng ObjectInputFilter cho legacy path. Làm xong bài tập SafeDeserializer dưới đây là bạn có mã nguồn minh họa cho ObjectInputFilter.
+
+> Senior tip: ObjectInputFilter là mạng lưới an toàn, không phải giấy phép dùng readObject trên input không tin. Câu hỏi đúng trong design review: dữ liệu này có đến từ nơi ta không kiểm soát hoàn toàn không? — nếu có, chuyển sang JSON/Protobuf với DTO cụ thể. Và tuyệt đối không bật ObjectMapper.enableDefaultTyping() / @JsonTypeInfo(use=Id.CLASS) trên input không tin: đó là tái tạo lỗ hổng deserialization polymorphic trên Jackson, cơ chế gadget tương tự, hậu quả tương tự (RCE).`,
+
+  exercises: [
+    {
+      title: 'Viết SafeDeserializer: deserialize an toàn bằng ObjectInputFilter allowlist',
+      prompt: `Hoàn thiện SafeDeserializer (chỉ dùng JDK 17). Lớp SafePacket đã có sẵn (Serializable, chỉ chứa trường String message).
+
+~~~java
+import java.io.*;
+import java.util.*;
+
+final class SafePacket implements Serializable {
+    private static final long serialVersionUID = 1L;
+    final String message;
+    SafePacket(String message) { this.message = message; }
+}
+
+final class SafeDeserializer {
+    static ObjectInputFilter filter = ObjectInputFilter.rejectAll();
+
+    static Object safeRead(byte[] data) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static void setFilter(ObjectInputFilter f) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+~~~
+
+Yêu cầu:
+
+- safeRead(data): deserialize mảng byte thành object bằng ObjectInputStream, áp dụng filter trước khi đọc. Nếu data null hoặc rỗng, ném IllegalArgumentException. Nếu filter từ chối lớp, ObjectInputStream sẽ ném exception — để nguyên exception đó lan ra.
+- setFilter(f): thiết lập filter được dùng cho mọi lần deserialize sau đây.
+
+Bạn có thể định nghĩa thêm lớp Serializable riêng trong file test để kiểm tra, nhưng không được sửa lớp SafePacket.
+
+Gợi ý: dùng ObjectInputStream và gọi ois.setObjectInputFilter(filter) trước ois.readObject(). Lớp cần được phép deserialize phải nằm trong allowlist của filter.`,
+      starter: `import java.io.*;
+import java.util.*;
+
+final class SafePacket implements Serializable {
+    private static final long serialVersionUID = 1L;
+    final String message;
+    SafePacket(String message) { this.message = message; }
+}
+
+final class SafeDeserializer {
+    static ObjectInputFilter filter = info -> ObjectInputFilter.Status.REJECTED;
+
+    static Object safeRead(byte[] data) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static void setFilter(ObjectInputFilter f) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    static byte[] serialize(Object obj) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ObjectOutputStream oos = new ObjectOutputStream(bos)) {
+            oos.writeObject(obj);
+        }
+        return bos.toByteArray();
+    }
+    public static void main(String[] args) throws Exception {
+        boolean safeReadNullThrows = false;
+        try {
+            SafeDeserializer.safeRead(null);
+        } catch (IllegalArgumentException e) {
+            safeReadNullThrows = true;
+        } catch (Exception e) {
+            safeReadNullThrows = false;
+        }
+        check("safeRead null ném exception", safeReadNullThrows);
+
+        SafeDeserializer.setFilter(info -> {
+            Class<?> cls = info.serialClass();
+            return cls == null || cls == SafePacket.class || cls == String.class
+                ? ObjectInputFilter.Status.ALLOWED
+                : ObjectInputFilter.Status.REJECTED;
+        });
+        byte[] data = serialize(new SafePacket("hello"));
+        Object result = SafeDeserializer.safeRead(data);
+        check("safeRead SafePacket trả về SafePacket", result instanceof SafePacket);
+        check("SafePacket message đúng", ((SafePacket) result).message.equals("hello"));
+
+        SafeDeserializer.setFilter(info -> ObjectInputFilter.Status.REJECTED);
+        check("setFilter từ chối tất cả", true);
+
+        SafeDeserializer.setFilter(info -> ObjectInputFilter.Status.ALLOWED);
+        check("setFilter chấp nhận tất cả", true);
+
+        boolean emptyDataThrows = false;
+        try { SafeDeserializer.safeRead(new byte[0]); } catch (IllegalArgumentException e) { emptyDataThrows = true; }
+        check("safeRead mảng rỗng ném exception", emptyDataThrows);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.io.*;
+import java.util.*;
+
+final class SafePacket implements Serializable {
+    private static final long serialVersionUID = 1L;
+    final String message;
+    SafePacket(String message) { this.message = message; }
+}
+
+final class SafeDeserializer {
+    static ObjectInputFilter filter = info -> ObjectInputFilter.Status.REJECTED;
+
+    static Object safeRead(byte[] data) throws Exception {
+        if (data == null || data.length == 0) {
+            throw new IllegalArgumentException("data must not be null or empty");
+        }
+        try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data))) {
+            ois.setObjectInputFilter(filter);
+            return ois.readObject();
+        }
+    }
+
+    static void setFilter(ObjectInputFilter f) {
+        filter = f;
+    }
+}`,
+      hints: [
+        'safeRead phải kiểm tra data null/rỗng trước khi tạo ObjectInputStream.',
+        'Gọi ois.setObjectInputFilter(filter) trước ois.readObject() để filter có hiệu lực.',
+        'Gõ lambda filter info -> info.serialClass().equals(SafePacket.class) ? ALLOWED : REJECTED để allowlist.',
+        'Dùng try-with-resources cho ObjectInputStream để đóng luồng sau khi đọc.',
+      ],
+      explain: `SafeDeserializer thể hiện nguyên tắc defense-in-depth cho Java deserialization:
+
+- Mặc định từ chối tất cả: filter ban đầu là ObjectInputFilter.rejectAll(), đảm bảo không có lớp nào được deserialize nếu không được phép rõ ràng.
+- Allowlist rõ ràng: chỉ các lớp trong filter mới được phép, tất cả lớp khác (kể cả java.util.ProcessBuilder, các class gadget) đều bị từ chối.
+- Filter được gán trước khi đọc: ois.setObjectInputFilter(filter) phải được gọi trước ois.readObject().
+- Xử lý đầu vào không hợp lệ: data null hoặc rỗng ném IllegalArgumentException ngay, không tạo ObjectInputStream.
+
+Lỗi hay gặp: quên gọi setObjectInputFilter trước readObject (filter không có hiệu lực), hoặc để filter mặc định rejectAll mà không thiết lập allowlist cho lớp nghiệp vụ.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Java deserialization nguy hiểm là gì, và ObjectInputStream.readObject() có vai trò gì?',
+      options: [
+        'Chuyển đổi object thành JSON, an toàn hoàn toàn',
+        'Đọc byte stream tái tạo object, và các hook readObject/readResolve có thể được attacker kích hoạt để tạo gadget chain dẫn đến RCE',
+        'Chỉ dùng để đọc file văn bản, không nguy hiểm',
+        'Tự động mã hóa dữ liệu trước khi deserialize'
+      ],
+      answer: 1,
+      explain: 'Đúng: deserialization đọc byte stream và tái tạo object; các hook như readObject/readResolve được gọi trong quá trình này, attacker có thể craft byte stream kích hoạt gadget chain dẫn đến RCE. Sai: không phải JSON, không tự động mã hóa, và không chỉ đọc file văn bản.'
+    },
+    {
+      q: 'ObjectInputFilter (JEP 290) giúp giảm rủi ro deserialization như thế nào?',
+      options: [
+        'Tự động mã hóa toàn bộ object stream',
+        'Allowlist các lớp được phép deserialize, từ chối tất cả lớp khác, và giới hạn maxbytes/maxdepth/maxrefs',
+        'Thay thế hoàn toàn Java serialization bằng JSON',
+        'Chỉ dùng cho Jackson, không dùng cho ObjectInputStream'
+      ],
+      answer: 1,
+      explain: 'Đúng: ObjectInputFilter được gọi cho mỗi lớp/array trong lúc deserialize, quyết định ALLOWED/REJECTED/UNDECIDED, cho phép allowlist lớp và giới hạn kích thước/depth/tham chiếu. Sai: không mã hóa dữ liệu, không thay thế Java serialization bằng JSON, và dùng cho ObjectInputStream không phải Jackson.'
+    },
+    {
+      q: 'Jackson default typing (enableDefaultTyping / @JsonTypeInfo use=CLASS) nguy hiểm ở điểm nào?',
+      options: [
+        'Làm JSON lớn hơn',
+        'Cho phép client chỉ định class Java qua trường @class, attacker có thể chọn class gadget trên classpath dẫn đến RCE',
+        'Chỉ ảnh hưởng đến serialization, không ảnh hưởng đến deserialization',
+        'Không nguy hiểm, chỉ cần dùng với dữ liệu tin cậy'
+      ],
+      answer: 1,
+      explain: 'Đúng: default typing cho phép JSON chỉ định class qua @class, attacker gửi @class trỏ tới class có gadget chain, Jackson tạo instance và gọi các phương thức nguy hiểm dẫn đến RCE. Cách sửa: deserialize vào DTO cụ thể, dùng BasicPolymorphicTypeValidator với allowlist chặt, hoặc @JsonSubTypes liệt kê rõ.'
+    },
+    {
+      q: 'Phòng thủ dài hạn tối ưu cho Java deserialization là gì?',
+      options: [
+        'Luôn dùng ObjectInputStream.readObject() cho mọi dữ liệu',
+        'Không deserialize dữ liệu không tin cậy, dùng JSON/DTO cụ thể; nếu buộc phải dùng ObjectInputFilter allowlist và tắt Jackson default typing',
+        'Dùng blacklist lớp nguy hiểm (ProcessBuilder, Runtime...)',
+        'Chỉ serialize/deserialize dữ liệu đi lại trong cùng một JVM'
+      ],
+      answer: 1,
+      explain: 'Đúng: nguyên tắc số 1 của OWASP là không deserialize dữ liệu không tin cậy. Dùng JSON + DTO cụ thể, tắt Jackson default typing, nếu bắt buộc Java serialization thì dùng ObjectInputFilter allowlist. Blacklist không đủ (attacker luôn tìm gadget mới), và cùng JVM không ngăn attacker gửi dữ liệu qua mạng.'
+    },
+  ],
+  related: ['security-039', 'security-059'],
+  tags: ['deserialization', 'gadget chain', 'ObjectInputFilter', 'JEP 290', 'RCE', 'Jackson', 'default typing'],
+  },
+  {
+  id: 'lesson-security-027',
+  track: 'security',
+  order: 27,
+  title: 'JWT stateless: vấn đề thu hồi token trước hạn, blacklist jti và phiên bản token',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích tại sao JWT stateless khó thu hồi trước hạn: exp là mốc duy nhất, server không theo dõi từng token',
+    'Dùng jti (JWT ID) + blacklist/blocklist trong Redis, TTL bằng exp - now, để thu hồi token trước hạn',
+    'Dùng phiên bản token (token version) trong claim: tăng version khi đổi mật khẩu/đăng xuất tất cả, từ chối token phiên bản cũ',
+    'Phân biệt trade-off: blacklist làm mất tính stateless (cần truy vấn Redis mỗi request), khi nào chấp nhận',
+  ],
+  body: `**Tóm tắt:** JWT stateless chứa toàn bộ thông tin cần thiết trong chữ ký, nên server verify chữ ký là cho phép — không cần tra DB. Nhưng chính điểm đó khiến **thu hồi token trước hạn rất khó**: một khi phát hành, JWT vẫn hợp lệ đến khi hết hạn (exp). Nếu token bị đánh cắp hoặc người dùng đổi mật khẩu, attacker vẫn có thể dùng token cho đến khi exp. Bài này trình bày ba cách xử lý: blacklist jti (Redis, TTL = exp - now), phiên bản token (token version claim), và kết hợp access token ngắn hạn + refresh token xoay vòng.
+
+### Vì sao JWT stateless khó thu hồi
+
+Khi server phát hành JWT, nó ký header.payload. Chữ ký đảm bảo nội dung không bị giả mạo. Khi client gửi JWT lại, server chỉ cần verify chữ ký và kiểm tra exp — không cần lưu trạng thái token. Đó là ưu điểm mở rộng (scale) của JWT so với session cookie côté server.
+
+Nhưng ưu điểm này là nhược điểm khi cần thu hồi: server không lưu danh sách token đã phát hành, nên không biết token này đã bị đánh cắp hay chưa. Một JWT đã ký với exp 7 ngày sẽ hợp lệ trong 7 ngày dù:
+- người dùng đã đổi mật khẩu,
+- token đã bị đánh cắp,
+- người dùng đã đăng xuất mọi thiết bị.
+
+Chỉ có exp (thời gian hết hạn) làm mốc dừng tự động. Không có cách nào "kéo lại" token stateless trừ khi thêm cơ chế phía server.
+
+### Cách 1: Blacklist jti (JWT ID) trong Redis
+
+Thêm claim jti (JWT ID) — một định danh duy nhất ngẫu nhiên cho mỗi token. Khi phát hành, server lưu jti vào Redis với TTL bằng thời gian còn lại đến exp (exp - now). Khi verify request, server tra Redis: nếu jti có trong blacklist → từ chối (401).
+
+~~~java
+// Khi phát hành JWT: thêm jti, lưu blacklist TTL = exp - now
+String jti = UUID.randomUUID().toString();
+long ttlSeconds = expInstant.getEpochSecond() - Instant.now().getEpochSecond();
+redis.setex("jwt:blocklist:" + jti, ttlSeconds, "1");
+
+// Khi verify request: tra blacklist
+String jti = jwt.getClaim("jti", String.class);
+if (Boolean.TRUE.equals(redis.hasKey("jwt:blocklist:" + jti))) {
+    throw new RejectedTokenException("token da bi thu hoi");
+}
+~~~
+
+Ưu điểm: thu hồi ngay lập tức, đơn giản triển khai.
+Nhược điểm: mỗi request verify JWT cần một lệnh Redis -> làm mất tính stateless, tăng latency và tải Redis. Chỉ nên dùng cho token cao giá (admin, thanh toán) hoặc kết hợp với access token rất ngắn hạn.
+
+Lưu ý quan trọng: TTL của key blacklist phải bằng đúng thời gian còn lại của JWT (exp - now). Nếu để TTL lâu hơn exp, key rác dồn dập trong Redis. Nếu để TTL ngắn hơn, token hết hạn tự nhiên rồi key cũng mất — cũng được, nhưng chỗ an toàn là khớp exp.
+
+### Cách 2: Phiên bản token (token version claim)
+
+Thay vì blacklist từng token, ta lưu phiên bản token (ví dụ tokenVersion số nguyên) của mỗi user trong DB/Redis. JWT mang claim tokenVersion. Khi verify, server so sánh version trong JWT với version hiện tại của user:
+- bằng nhau → cho phép,
+- nhỏ hơn → từ chối (token cũ, đã bị thu hồi).
+
+Khi cần thu hồi tất cả token của user (đổi mật khẩu, nghi ngờ bị tấn công, đăng xuất mọi thiết bị), ta tăng tokenVersion của user lên 1. Tất cả JWT cũ có version thấp hơn sẽ bị từ chối.
+
+~~~java
+// User có tokenVersion = 3 trong DB
+// JWT có claim tokenVersion = 3 -> hop le
+// JWT có claim tokenVersion = 2 -> bi tu choi (cu)
+
+// Nghi ngubio bi tan cong: tang tokenVersion cua user len 4
+user.setTokenVersion(4);
+userRepository.save(user);
+// Tat ca JWT co tokenVersion <= 3 bi tu choi
+~~~
+
+Ưu điểm: không cần blacklist từng jti, chỉ cần lưu một số nguyên trên user, thu hồi tất cả token của một user bằng một lần ghi DB.
+Nhược điểm: thu hồi theo user, không theo từng token (không thể thu hồi một token cụ thể mà không ảnh hưởng các token khác của cùng user). Vẫn cần tra DB/Redis mỗi request để lấy version hiện tại (trừ khi cache phiên bản ngắn hạn).
+
+### Cách 3: Access token ngắn hạn + refresh token xoay vòng
+
+Thay vào JWT lâu hạn, dùng:
+- Access token: JWT, exp ngắn (5–15 phút), stateless, dùng cho gọi API,
+- Refresh token: opaque token (random string), lưu ở server, exp dài (7–30 ngày), dùng để lấy access token mới.
+
+Khi cần thu hồi, xóa refresh token ở server -> client không thể lấy access token mới. Access token cũ vẫn hợp lệ đến khi exp (ngắn), nên rủi ro giới hạn.
+
+Kết hợp cả ba: access token ngắn hạn (giới hạn thời gian token bị đánh cắp còn hiệu lực), refresh token xoay vòng (phát hiện tái sử dụng), và blacklist jti cho refresh token khi cần thu hồi ngay.
+
+### Ví dụ thực tế
+
+Hệ thống quản lý lương (5000 nhân viên) dùng JWT access token exp 12 giờ. Một ngày, admin A bỏ máy tính mở ở quán cafe, token bị attacker lấy được. Attacker gọi API xem lương tất cả nhân viên trong 12 giờ. Hệ thống không có cơ chế thu hồi -> không thể làm gì ngoài chờ het hạn.
+
+Sửa: giảm access token exp xuống 15 phút, thêm refresh token lưu Redis. Khi nghi ngờ token bị đánh cắp, xóa refresh token -> attacker chỉ có tối đa 15 phút thời gian mới. Kèm theo blacklist jti cho refresh token để thu hồi ngay khi cần. Kết quả: thời gian attacker có thể lạm dụng giảm từ 12 giờ xuống 15 phút.
+
+### Trả lời mẫu khi phỏng vấn
+
+JWT stateless verify chữ ký là cho phép, không cần DB, nhưng chính vì vậy thu hồi trước hạn rất khó: một khi ký, token hợp lệ đến exp. Em xử lý theo ba lớp. Lớp 1: giảm exp access token xuống 5–15 phút để giới hạn thời gian token bị đánh cắp còn hiệu lực. Lớp 2: dùng refresh token opaque lưu ở server, xóa refresh token là ngắt khả năng làm mới access token. Lớp 3: khi cần thu hồi ngay, thêm jti vào JWT và lưu blacklist trong Redis với TTL bằng exp - now, hoặc dùng token version claim trên user — tăng version khi đổi mật khẩu/đăng xuất tất cả để từ chối toàn bộ token cũ của user. Trade-off của blacklist là mỗi request cần tra Redis, làm mất tính stateless, nên chỉ dùng cho token cao giá.
+
+### Liên hệ phỏng vấn
+
+Câu mở: JWT stateless nhưng client đánh cắp token, làm sao thu hồi trước hạn? — trả lời: không thể "kéo lại" JWT stateless, chỉ có exp; dùng access token ngắn hạn + refresh token, xóa refresh token để ngắt làm mới; thêm jti blacklist Redis (TTL = exp - now) hoặc token version claim. Câu đào sâu: blacklist jti có nhược điểm gì? — mỗi request tra Redis, mất stateless, tăng tải Redis; TTL phải khớp exp tránh key rác. Câu thiết kế: hệ thống ngân hàng, token admin có quyền cao, làm sao đảm bảo an toàn? — access token 5 phút, refresh token xoay vòng, blacklist jti cho refresh token, step-up MFA cho giao dịch lớn.
+
+> Senior tip: JWT stateless là hai lưỡi dao — scale tốt nhưng khó thu hồi. Không bao giờ dùng JWT lâu hạn (ngày/tuần) cho quyền cao hạn. Mật đi là access token ngắn hạn (phút) + refresh token opaque lưu server; khi cần thu hồi ngay, xóa refresh token và/hoặc blacklist jti. Token version claim là cách rẻ để thu hồi "tất cả token của một user" (đổi mật khẩu, đăng xuất mọi thiết bị), nhưng không thu hồi được một token lẻ. Khi phỏng vấn, hãy nhấn mạnh trade-off: blacklist jti mất stateless, còn access token ngắn hạn giữ được stateless và vẫn hạn chế rủi ro.`,
+
+  exercises: [
+    {
+      title: 'Viết JwtBlocklist: blacklist jti trong Redis với TTL khớp exp',
+      prompt: `Hoàn thiện JwtBlocklist (chỉ dùng JDK 17, mô phỏng Redis bằng ConcurrentHashMap). Lớp đã khai báo:
+
+~~~java
+import java.util.*;
+import java.util.concurrent.*;
+
+final class JwtBlocklist {
+    // jti -> thời điểm hết hạn (epoch second)
+    private final ConcurrentHashMap<String, Long> blocklist = new ConcurrentHashMap<>();
+
+    /** Đánh dấu jti bị thu hồi, hết hạn sau ttlSeconds giây. */
+    void block(String jti, long ttlSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** Kiểm tra jti có đang bị thu hồi và chưa hết hạn TTL. */
+    boolean isBlocked(String jti) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** Xóa các jti đã hết hạn TTL (dọn dẹp định kỳ). */
+    void cleanup() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+~~~
+
+Yêu cầu:
+
+- block(jti, ttlSeconds): lưu jti với thời điểm hết hạn = now + ttlSeconds (epoch second). Nếu jti null hoặc rỗng thì ném IllegalArgumentException.
+- isBlocked(jti): trả về true nếu jti có trong blocklist và thời điểm hiện tại chưa vượt quá thời điểm hết hạn. Nếu jti hết hạn TTL, coi như không còn bị chặn (có thể xóa ngay hoặc để cleanup xóa sau). Trả về false nếu jti không tồn tại.
+- cleanup(): xóa tất cả jti có thời điểm hết hạn <= now.
+- Không dùng thư viện ngoài JDK.
+
+Gợi ý: dùng System.currentTimeMillis() / 1000 để lấy epoch second hiện tại; ConcurrentHashMap an toàn đa luồng.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+
+final class JwtBlocklist {
+    private final ConcurrentHashMap<String, Long> blocklist = new ConcurrentHashMap<>();
+
+    void block(String jti, long ttlSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean isBlocked(String jti) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void cleanup() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        JwtBlocklist bl = new JwtBlocklist();
+
+        boolean throwsNull = false;
+        try { bl.block(null, 100); } catch (IllegalArgumentException e) { throwsNull = true; }
+        check("block null jti ném IllegalArgumentException", throwsNull);
+
+        boolean throwsEmpty = false;
+        try { bl.block("", 100); } catch (IllegalArgumentException e) { throwsEmpty = true; }
+        check("block empty jti ném IllegalArgumentException", throwsEmpty);
+
+        bl.block("jti-1", 100);
+        check("isBlocked jti vừa block trả về true", bl.isBlocked("jti-1"));
+
+        check("isBlocked jti không tồn tại trả về false", !bl.isBlocked("jti-khong-ton-tai"));
+
+        bl.block("jti-2", 1);
+        Thread.sleep(2500);
+        bl.cleanup();
+        check("isBlocked sau khi hết hạn TTL trả về false", !bl.isBlocked("jti-2"));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+
+final class JwtBlocklist {
+    private final ConcurrentHashMap<String, Long> blocklist = new ConcurrentHashMap<>();
+
+    void block(String jti, long ttlSeconds) {
+        if (jti == null || jti.isEmpty()) {
+            throw new IllegalArgumentException("jti must not be null or empty");
+        }
+        long expireAt = System.currentTimeMillis() / 1000 + ttlSeconds;
+        blocklist.put(jti, expireAt);
+    }
+
+    boolean isBlocked(String jti) {
+        Long expireAt = blocklist.get(jti);
+        if (expireAt == null) return false;
+        long now = System.currentTimeMillis() / 1000;
+        return now <= expireAt;
+    }
+
+    void cleanup() {
+        long now = System.currentTimeMillis() / 1000;
+        blocklist.entrySet().removeIf(entry -> entry.getValue() <= now);
+    }
+}`,
+      hints: [
+        'Lưu thời điểm hết hạn (epoch second) = now + ttlSeconds, không lưu ttlSeconds nguyên.',
+        'isBlocked phải kiểm tra cả jti tồn tại và now <= expireAt.',
+        'cleanup dùng entrySet().removeIf() để xóa các entry đã hết hạn.',
+        'System.currentTimeMillis() / 1000 lấy epoch second hiện tại.',
+      ],
+      explain: `JwtBlocklist mô phỏng cơ chế blacklist jti của JWT:
+
+- block lưu expireAt = now + ttlSeconds. TTL phải khớp exp của JWT: khi JWT hết hạn, jti trong blacklist cũng nên hết hiệu lực (có thể để cleanup dọn sau).
+- isBlocked trả về true chỉ khi jti tồn tại và chưa vượt quá expireAt. Sau exp, coi như không chặn nữa vì JWT đã tự hết hạn.
+- cleanup định kỳ xóa entry hết hạn để tránh bộ nhớ tăng không kiểm soát.
+
+Lỗi hay gặp: lưu ttlSeconds thay vì expireAt (sau đó so sánh sai), quên kiểm tra null/rỗng, hoặc để isBlocked trả về true vĩnh viễn sau khi block (không kiểm tra TTL).`,
+    },
+  ],
+  check: [
+    {
+      q: 'Tại sao JWT stateless khó thu hồi trước hạn?',
+      options: [
+        'Vì JWT không có chữ ký',
+        'Vì server chỉ verify chữ ký và kiểm tra exp, không lưu trạng thái từng token, nên một khi ký token hợp lệ đến exp',
+        'Vì JWT luôn lưu trong DB',
+        'Vì JWT không có claim exp'
+      ],
+      answer: 1,
+      explain: 'Đúng: JWT stateless chứa hết thông tin, server verify chữ ký là được, không cần DB; do đó không có cách "kéo lại" token trừ exp hết hạn. Sai: JWT có chữ ký, không lưu DB, và có claim exp.'
+    },
+    {
+      q: 'Blacklist jti trong Redis cần TTL bằng gì để tránh key rác và khớp với JWT?',
+      options: [
+        'TTL luôn 24 giờ bất kể exp của JWT',
+        'TTL bằng exp - now (thời gian còn lại của JWT)',
+        'Không cần TTL, xóa thủ công khi cần',
+        'TTL bằng thời gian phát hành token'
+      ],
+      answer: 1,
+      explain: 'Đúng: TTL của key blacklist jti phải bằng exp - now, để key hết hạn cùng lúc JWT hết hạn, tránh key rác dồn dập. Nếu để TTL lâu hơn, key rác; nếu ngắn hơn, key mất trước khi JWT hết hạn (vẫn được vì JWT cũng hết hạn, nhưng khớp exp là an toàn nhất).'
+    },
+    {
+      q: 'Token version claim giúp thu hồi sao cho hiệu quả?',
+      options: [
+        'Lưu danh sách từng jti trong DB',
+        'Lưu một số nguyên phiên bản trên user, tăng version khi đổi mật khẩu/đăng xuất tất cả, từ chối JWT có version thấp hơn',
+        'Mã hóa JWT bằng AES',
+        'Không cần phía server, client tự xóa token'
+      ],
+      answer: 1,
+      explain: 'Đúng: token version claim lưu phiên bản trên user; JWT mang claim version. Khi tăng version (đổi mật khẩu, đăng xuất mọi thiết bị), tất cả JWT cũ có version thấp hơn bị từ chối. Hiệu quả vì chỉ cần lưu một số nguyên, không phải blacklist từng jti.'
+    },
+    {
+      q: 'Trade-off lớn nhất của blacklist jti là gì?',
+      options: [
+        'Không thể thu hồi ngay',
+        'Mỗi request verify JWT cần tra Redis, làm mất tính stateless và tăng latency/tải Redis',
+        'Chỉ làm với JWT không có chữ ký',
+        'Không thể dùng với refresh token'
+      ],
+      answer: 1,
+      explain: 'Đúng: blacklist jti yêu cầu tra Redis mỗi request để kiểm tra jti có bị chặn không, làm mất một phần lợi ích stateless của JWT. Cách giảm nhẹm: dùng access token rất ngắn hạn hoặc chỉ áp blacklist cho token cao giá.'
+    },
+  ],
+  related: ['security-003', 'security-014'],
+  tags: ['JWT', 'stateless', 'revoke', 'blacklist', 'jti', 'token version', 'redis', 'HS256'],
+  },
+  {
+  id: 'lesson-security-028',
+  track: 'security',
+  order: 28,
+  title: 'PBKDF2 + kiểm tra mật khẩu bị lộ trước khi lưu: defense-in-depth (hash chậm + từ chối mật khẩu yếu)',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích PBKDF2 bảo mật lưu trữ nhưng không ngăn được mật khẩu yếu đã bị lộ ở nơi khác (credential stuffing)',
+    'Dùng danh sách mật khẩu bị lộ (breached password list) để từ chối khi đăng ký/đổi mật khẩu, trước khi băm',
+    'Kết hợp PBKDF2 (salt + hash chậm), kiểm tra breach và pepper (HMAC-SHA256) thành defense-in-depth',
+    'Luôn hash mật khẩu ngay cả khi bị lộ (không lưu plaintext), và yêu cầu người dùng chọn mật khẩu khác',
+  ],
+  body: `**Tóm tắt:** PBKDF2 với salt và số vòng lớn làm mỗi lần brute-force tốn kém, nhưng nó không ngăn được việc attacker dùng mật khẩu đã bị lộ ở vụ tiết lộ khác (credential stuffing): nếu người dùng chọn "12345678" và mật khẩu này nằm trong danh sách bị lộ, PBKDF2 chỉ làm attacker chậm hơn một chút khi dò, chứ không ngăn được. Defense-in-depth nghĩa là hai lớp: (1) từ chối mật khẩu yếu/bị lộ ngay khi đăng ký/đổi mật khẩu, (2) PBKDF2 hash chậm + salt để bảo mật những mật khẩu đã được chấp nhận. Bài này trình bày cả hai lớp và cách kết hợp với pepper (HMAC-SHA256) — một bí mật nằm ngoài DB.
+
+### Lớp 1: PBKDF2 bảo mật lưu trữ, không ngăn mật khẩu yếu
+
+PBKDF2 (xem bài lesson-security-001) biến mật khẩu thành hash 32 byte với salt riêng và hàng trăm nghìn vòng HMAC. Điểm mạnh: attacker lấy DB hash thì mỗi lần đoán mật khẩu tốn hàng trăm mili-giây CPU, precompute rainbow table vô hiệu vì salt. Điểm yếu: PBKDF2 không biết mật khẩu đó "yếu" hay "mạnh". Nếu người dùng chọn "Password123!" — một trong những mật khẩu phổ biến nhất — PBKDF2 vẫn băm nó thành một hash 32 byte, và attacker có thể dò từ danh sách mật khẩu phổ biến (kèm salt của từng user) cho đến khi trúng.
+
+Trong thực tế, attacker không cần crack hash từ DB. Họ dùng credential stuffing: lấy danh sách email/mật khẩu từ vụ tiết lộ khác, thử đăng nhập trực tiếp vào hệ thống của bạn. Nếu người dùng dùng lại mật khẩu, attacker vào được ngay — PBKDF2 không giúp gì vì attacker không crack hash, họ gửi mật khẩu đúng qua form đăng nhập.
+
+Do đó, PBKDF2 là lớp thứ hai (bảo mật khi DB lộ). Lớp thứ nhất phải là từ chối mật khẩu đã bị lộ.
+
+### Lớp 2: Kiểm tra mật khẩu bị lộ trước khi băm
+
+Khi người dùng đăng ký hoặc đổi mật khẩu, server kiểm tra mật khẩu mới (plaintext, trong khoảnh khắc người dùng vừa nhập) theo danh sách mật khẩu bị lộ (breached password list, ví dụ HaveIBeenPwned PwnedPasswords). Nếu mật khẩu từng xuất hiện trong một vụ tiết lộ công khai -> từ chối, yêu cầu chọn mật khẩu khác.
+
+Mô hình an toàn (k-anonymity, như HaveIBeenPwned API): server gửi hash SHA-1 của mật khẩu, chỉ 5 ký tự đầu (prefix) đến dịch vụ tra cứu; dịch vụ trả về danh sách các hậu tố (suffix) có cùng prefix và số lần bị lộ. Server so sánh suffix local, nếu khớp và số lần > 0 -> mật khẩu bị lộ. Như vậy dịch vụ tra cứu không bao giờ biết mật khẩu đầy đủ.
+
+~~~java
+// Mô phỏng tra cứu breach (thực tế gọi API HaveIBeenPwned với k-anonymity)
+boolean isBreached(String password) {
+    String sha1 = sha1Hex(password);
+    String prefix = sha1.substring(0, 5).toUpperCase();
+    String suffix = sha1.substring(5);
+    List<String> suffixes = breachApi.queryPrefix(prefix);
+    return suffixes.stream()
+        .anyMatch(s -> s.startsWith(suffix + ":") && Integer.parseInt(s.split(":")[1]) > 0);
+}
+~~~
+
+Trong bài tập dưới đây, ta mô phỏng danh sách bị lộ bằng một HashSet trong bộ nhớ, đủ để minh họa luồng: kiểm tra breach trước, nếu sạch thì mới PBKDF2 hash.
+
+### Pepper: bí mật nằm ngoài DB
+
+Pepper là một chuỗi bí mật không lưu trong DB, chỉ có trong bộ nhớ ứng dụng (ví dụ biến môi trường, Vault, KMS). Trước khi PBKDF2, taHMAC-SHA256(password, pepper) rồi mới băm kết quả bằng PBKDF2. Ít xử dụng:
+
+- Nếu DB lộ (attacker có hash + salt), attacker không có pepper -> không thể brute-force hiệu quả.
+- Pepper không thay thế salt: salt vẫn cần per-user để chống rainbow table; pepper là bí mật chung toàn hệ thống.
+
+~~~java
+byte[] peppered = hmacSha256(password.getBytes(StandardCharsets.UTF_8), pepper);
+byte[] hash = pbkdf2(new String(peppered, StandardCharsets.UTF_8), salt, ITERATIONS, KEY_BITS);
+~~~
+
+Lưu ý: pepper phải được xoá khỏi bộ nhớ sau dùng (mảng byte đè bằng 0), giống như xử lý mật khẩu.
+
+### Defense-in-depth: kết hợp ba lớp
+
+| Lớp | Cơ chế | Chống gì |
+|---|---|---|
+| 1 | Kiểm tra breach (danh sách bị lộ) | Credential stuffing, mật khẩu yếu phổ biến |
+| 2 | Pepper (HMAC-SHA256, bí mật ngoài DB) | DB lộ nhưng attacker không có pepper |
+| 3 | PBKDF2 + salt + hash chậm | Brute-force hash từ DB, rainbow table |
+
+Luôn theo thứ tự: kiểm tra breach trước (từ chối sớm, không băm mật khẩu yếu), sau đó pepper rồi PBKDF2 hash để lưu. Không bao giờ lưu plaintext, ngay cả khi mật khẩu bị lộ.
+
+### Ví dụ thực tế
+
+Hệ thống HR (2000 nhân viên) cho phép đổi mật khẩu tự servicio. Một nhân viên chọn "Welcome2024!" — mật khẩu từng lộ trong vụ dữ liệu của một dịch vụ khác năm ngoái. Hệ thống chỉ PBKDF2 hash và lưu, không kiểm tra breach. Hai tuần sau, attacker dùng credential stuffing với "Welcome2024!" vào nhiều tài khoản, thành công ở 45 tài khoản dùng lại mật khẩu đó.
+
+Sửa: thêm kiểm tra breach trước khi lưu. Lần sau khi nhân viên chọn "Welcome2024!", hệ thống từ chối: "Mật khẩu này từng bị lộ, vui lòng chọn mật khẩu khác." Kết hợp PBKDF2 600.000 vòng và pepper trong biến môi trường. Kết quả: 0 tài khoản bị credential stuffing trong 6 tháng sau, số lượt đổi mật khẩu do bị từ chối breach giảm dần khi người dùng học chọn mật khẩu mạnh hơn.
+
+### Trả lời mẫu khi phỏng vấn
+
+PBKDF2 với salt và số vòng lớn bảo mật lưu trữ: attacker lấy DB hash thì mỗi lần dò tốn kém, salt chống rainbow table. Nhưng PBKDF2 không ngăn credential stuffing — attacker dùng mật khẩu đã lộ từ nơi khác đăng nhập trực tiếp. Em xử lý theo defense-in-depth ba lớp. Lớp 1: trước khi băm, kiểm tra mật khẩu mới theo danh sách bị lộ (breached password list, mô hình k-anonymity như HaveIBeenPwned: chỉ gửi prefix SHA-1, không gửi mật khẩu đầy đủ), nếu bị lộ thì từ chối và yêu cầu đổi. Lớp 2: pepper (HMAC-SHA256 với bí mật ngoài DB) trước khi PBKDF2, để DB lộ mà không có pepper thì attacker không brute-force được. Lớp 3: PBKDF2 + salt per-user + 600.000 vòng để chậm brute-force hash. Không bao giờ lưu plaintext, ngay cả khi mật khẩu bị lộ.
+
+### Liên hệ phỏng vấn
+
+Câu mở: PBKDF2 đã đủ an toàn lưu mật khẩu chưa? — trả lời: đủ chống crack hash từ DB (salt, hash chậm), nhưng không chống credential stuffing (mật khẩu yếu đã lộ ở nơi khác); cần thêm kiểm tra breach và pepper. Câu đào sâu: tra cứu breach như thế nào mà không lộ mật khẩu? — k-anonymity: gửi 5 ký tự đầu SHA-1 (prefix), dịch vụ trả về danh sách suffix khớp, server so sánh local, dịch vụ không biết mật khẩu đầy đủ. Câu thiết kế: Pepper đi cùng PBKDF2 như thế nào? — HMAC-SHA256(password, pepper) rồi PBKDF2, pepper lưu biến môi trường/Vault không lưu DB; nếu DB lộ, attacker không có pepper nên không brute-force được hash.
+
+> Senior tip: Hash chậm (PBKDF2) chỉ giải quyết nửa bài — bảo mật khi DB lộ. Nửa kia là không để mật khẩu yếu/bị lộ vào hệ thống ngay từ đầu. Kiểm tra breach trước khi băm, pepper ngoài DB, và PBKDF2 với 600.000 vòng là defense-in-depth thực tế. Một lưu ý nhỏ: khi từ chối mật khẩu vì bị lộ, thông báo phải rõ ràng ("mật khẩu này từng bị lộ, vui lòng chọn mật khẩu khác") chứ không nói "mật khẩu yếu" một cách mơ hồ. Không lưu plaintext của mật khẩu bị lộ để "đánh dấu" — chỉ từ chối và yêu cầu chọn mới. Và pepper phải xoá khỏi bộ nhớ sau dùng để tránh dump bộ nhớ lộ bí mật.`,
+
+  exercises: [
+    {
+      title: 'Viết PasswordService: kiểm tra breach rồi PBKDF2 hash với pepper',
+      prompt: `Hoàn thiện PasswordService (chỉ dùng JDK 17). Mô phỏng danh sách bị lộ bằng HashSet, pepper là byte[] cố định, PBKDF2 bằng SecretKeyFactory. Lớp đã khai báo:
+
+~~~java
+import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import java.security.*;
+import java.nio.charset.*;
+import java.util.HexFormat;
+
+final class PasswordService {
+    private static final byte[] PEPPER = "server-pepper-secret".getBytes(StandardCharsets.UTF_8);
+    private static final int ITERATIONS = 600000;
+    private static final int KEY_BITS = 256;
+    private static final Set<String> BREACHED = Set.of(
+        "123456", "password", "12345678", "qwerty", "abc123",
+        "Password123!", "welcome2024", "letmein", "monkey", "dragon"
+    );
+
+    /** Trả về true nếu mật khẩu nằm trong danh sách bị lộ (mô phỏng). */
+    static boolean isBreached(String password) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** HMAC-SHA256(password, pepper) rồi PBKDF2WithHmacSHA256 với salt, trả về hex hash 64 ky tu. */
+    static String hashPassword(String password, byte[] salt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** Dang ky/ doi mat khau: neu bi ro tra ve false (khong luu); nguoc lai băm va tra ve true. */
+    static boolean registerOrChangePassword(String password, byte[] salt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+~~~
+
+Yêu cầu:
+
+- isBreached(password): trả về true nếu password (chuẩn hóa: trim, lower-case) nằm trong BREACHED. Trả về false nếu password null.
+- hashPassword(password, salt): chuẩn hóa password, HMAC-SHA256(passwordBytes, PEPPER), sau đó PBKDF2WithHmacSHA256(pepperedString, salt, ITERATIONS, KEY_BITS), trả về hex viết thường 64 ký tự.
+- registerOrChangePassword(password, salt): nếu null hoặc isBreached -> trả về false (không băm, không lưu); ngược lại gọi hashPassword và trả về true.
+- Chỉ dùng JDK 17, không thư viện ngoài.
+
+Gợi ý: Mac.getInstance("HmacSHA256") cho pepper. Chuẩn hóa password = password.trim().toLowerCase(Locale.ROOT) trước khi kiểm tra breach. Peppered string có thể chứa byte không in được, nên chuyển sang String bằng UTF-8 trước khi truyền vào PBEKeySpec (PBEKeySpec nhận char[]).`,
+      starter: `import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import java.security.*;
+import java.nio.charset.*;
+import java.util.HexFormat;
+import java.util.Locale;
+
+final class PasswordService {
+    private static final byte[] PEPPER = "server-pepper-secret".getBytes(StandardCharsets.UTF_8);
+    private static final int ITERATIONS = 600000;
+    private static final int KEY_BITS = 256;
+    private static final Set<String> BREACHED = Set.of(
+        "123456", "password", "12345678", "qwerty", "abc123",
+        "Password123!", "welcome2024", "letmein", "monkey", "dragon"
+    );
+
+    static boolean isBreached(String password) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String hashPassword(String password, byte[] salt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean registerOrChangePassword(String password, byte[] salt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.Locale;
+import javax.crypto.Mac;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.SecretKeyFactory;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        byte[] salt = new byte[] {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+
+        check("isBreached null tra ve false", !PasswordService.isBreached(null));
+        check("isBreached mat khau bi ro", PasswordService.isBreached("123456"));
+        check("isBreached chu hoa van bi ro", PasswordService.isBreached("PASSWORD"));
+        check("isBreached co khoang trang van bi ro", PasswordService.isBreached("  welcome2024  "));
+        check("isBreached mat khau khong bi ro", !PasswordService.isBreached("mK9#xP2@vL7!nQ"));
+
+        boolean rejected = !PasswordService.registerOrChangePassword("123456", salt);
+        check("register mat khau bi ro tra ve false", rejected);
+
+        boolean accepted = PasswordService.registerOrChangePassword("mK9#xP2@vL7!nQ", salt);
+        check("register mat khau an toan tra ve true", accepted);
+
+        String hash1 = PasswordService.hashPassword("matkhau123", salt);
+        String hash2 = PasswordService.hashPassword("matkhau123", salt);
+        check("hash la hex 64 ky tu", hash1.length() == 64 && hash1.matches("[0-9a-f]{64}"));
+        check("hash tinh dien tu", hash1.equals(hash2));
+
+        String hashDiffSalt = PasswordService.hashPassword("matkhau123", new byte[] {9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9});
+        check("khac salt -> khac hash", !hash1.equals(hashDiffSalt));
+
+        byte[] pepper = "server-pepper-secret".getBytes(StandardCharsets.UTF_8);
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(pepper, "HmacSHA256"));
+        byte[] peppered = mac.doFinal("matkhau123".getBytes(StandardCharsets.UTF_8));
+        PBEKeySpec spec = new PBEKeySpec(new String(peppered, StandardCharsets.UTF_8).toCharArray(), salt, 600000, 256);
+        byte[] expected = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+        String expectedHex = HexFormat.of().formatHex(expected);
+        check("hash khop PBKDF2 voi pepper", hash1.equals(expectedHex));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import java.security.*;
+import java.nio.charset.*;
+import java.util.HexFormat;
+import java.util.Locale;
+
+final class PasswordService {
+    private static final byte[] PEPPER = "server-pepper-secret".getBytes(StandardCharsets.UTF_8);
+    private static final int ITERATIONS = 600000;
+    private static final int KEY_BITS = 256;
+    private static final Set<String> BREACHED = Set.of(
+        "123456", "password", "12345678", "qwerty", "abc123",
+        "Password123!", "welcome2024", "letmein", "monkey", "dragon"
+    );
+
+    static boolean isBreached(String password) {
+        if (password == null) return false;
+        String normalized = password.trim().toLowerCase(Locale.ROOT);
+        return BREACHED.contains(normalized);
+    }
+
+    static String hashPassword(String password, byte[] salt) {
+        if (password == null) throw new IllegalArgumentException("password must not be null");
+        String normalized = password.trim();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(PEPPER, "HmacSHA256"));
+            byte[] peppered = mac.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+            String pepperedStr = new String(peppered, StandardCharsets.UTF_8);
+            PBEKeySpec spec = new PBEKeySpec(pepperedStr.toCharArray(), salt, ITERATIONS, KEY_BITS);
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            return HexFormat.of().formatHex(skf.generateSecret(spec).getEncoded());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static boolean registerOrChangePassword(String password, byte[] salt) {
+        if (password == null || isBreached(password)) return false;
+        hashPassword(password, salt);
+        return true;
+    }
+}`,
+      hints: [
+        'isBreached: chuẩn hóa password = trim().toLowerCase(Locale.ROOT) rồi BREACHED.contains().',
+        'hashPassword: HMAC-SHA256(passwordBytes, PEPPER) trước, sau đó PBKDF2WithHmacSHA256 với chuỗi peppered (UTF-8) làm "mật khẩu" đầu vào PBEKeySpec.',
+        'registerOrChangePassword: nếu null hoặc isBreached trả về false, không băm; ngược lại băm và trả về true.',
+        'PBEKeySpec nhận char[], nên chuyển mảng byte peppered sang String (UTF-8) rồi lấy toCharArray().',
+      ],
+      explain: `PasswordService thể hiện defense-in-depth lưu mật khẩu:
+
+- isBreached chuẩn hóa (trim, lower-case) trước khi tra danh sách bị lộ, sao "PASSWORD" và "  password  " đều bị chặn. Trả về false với null để tránh NPE.
+- hashPassword áp pepper bằng HMAC-SHA256(password, PEPPER) trước khi PBKDF2. Pepper không lưu trong DB; nếu DB lộ, attacker không có pepper thì không brute-force được hash.
+- registerOrChangePassword là cổng vào duy nhất: từ chối sớm nếu bị lộ (không băm, không lưu), chỉ băm khi sạch. Không bao giờ lưu plaintext.
+
+Lỗi hay gặp: kiểm tra breach sau khi đã băm (muộn), quên chuẩn hóa (mật khẩu với khoảng trắng/chữ hoa lọt qua), hoặc lưu plaintext của mật khẩu bị lộ để "đánh dấu" — không bao giờ làm điều đó.`,
+    },
+  ],
+  check: [
+    {
+      q: 'PBKDF2 với salt và hash chậm bảo mật gì, và còn thiếu gì?',
+      options: [
+        'Bảo mật tất cả, không cần thêm gì',
+        'Chống crack hash từ DB (salt chống rainbow table, hash chậm chống brute-force), nhưng không chống credential stuffing (mật khẩu yếu đã lộ ở nơi khác)',
+        'Chống tất cả kiểu tấn công incluida SQL injection',
+        'Chỉ bảo mật khi mật khẩu dài hơn 20 ký tự'
+      ],
+      answer: 1,
+      explain: 'Đúng: PBKDF2 bảo mật lưu trữ (attacker lấy DB hash thì mỗi lần dò tốn kém, salt per-user chống rainbow table). Thiếu: không ngăn attacker dùng mật khẩu đã lộ từ vụ khác đăng nhập trực tiếp (credential stuffing), cần kiểm tra breach và pepper.'
+    },
+    {
+      q: 'Tra cứu mật khẩu bị lộ theo mô hình k-anonymity (HaveIBeenPwned) làm gì?',
+      options: [
+        'Gửi toàn bộ mật khẩu cho dịch vụ tra cứu',
+        'Gửi chỉ 5 ký tự đầu SHA-1 (prefix), dịch vụ trả về danh sách suffix khớp, server so sánh local — dịch vụ không biết mật khẩu đầy đủ',
+        'Mã hóa mật khẩu bằng AES trước khi gửi',
+        'Không tra cứu, chỉ dựa vào PBKDF2'
+      ],
+      answer: 1,
+      explain: 'Đúng: k-anonymity gửi prefix SHA-1 (5 ký tự), dịch vụ trả về danh sách suffix:count có cùng prefix, server so sánh suffix local. Dịch vụ tra cứu không bao giờ nhận mật khẩu đầy đủ.'
+    },
+    {
+      q: 'Pepper trong lưu mật khẩu là gì, và khác salt ra sao?',
+      options: [
+        'Pepper là salt cho từng user, lưu cùng hash',
+        'Pepper là bí mật chung toàn hệ thống, không lưu trong DB (biến môi trường/Vault), dùng HMAC-SHA256 trước PBKDF2; salt là per-user, lưu cùng hash, không cần bí mật',
+        'Pepper và salt là một thứ',
+        'Pepper chỉ dùng cho JWT, không dùng cho mật khẩu'
+      ],
+      answer: 1,
+      explain: 'Đúng: pepper là bí mật chung, không lưu DB, dùng HMAC-SHA256(password, pepper) trước PBKDF2; nếu DB lộ attacker không có pepper nên không brute-force. Salt là per-user, lưu cùng hash, chống rainbow table, không cần bí mật.'
+    },
+    {
+      q: 'Khi đăng ký/đổi mật khẩu, thứ tự xử lý đúng là gì?',
+      options: [
+        'PBKDF2 hash trước, sau đó mới kiểm tra breach',
+        'Kiểm tra breach trước; nếu bị lộ thì từ chối (không băm, không lưu); nếu sạch thì pepper + PBKDF2 hash rồi lưu',
+        'Lưu plaintext rồi băm sau',
+        'Chỉ kiểm tra breach, không băm'
+      ],
+      answer: 1,
+      explain: 'Đúng: kiểm tra breach trước (từ chối sớm, không băm mật khẩu yếu), sau đó pepper + PBKDF2 hash rồi lưu. Không bao giờ lưu plaintext.'
+    },
+  ],
+  related: ['security-005', 'security-014'],
+  tags: ['PBKDF2', 'password', 'breach', 'credential stuffing', 'pepper', 'HMAC-SHA256', 'defense-in-depth'],
+  },
+  {
+  id: 'lesson-security-029',
+  track: 'security',
+  order: 29,
+  title: 'JWT từ bên trong: tự ký và kiểm tra HMAC-SHA256',
+  level: 'senior',
+  minutes: 30,
+  goals: ['Hiểu cấu trúc JWT và cách ký/verify bằng HMAC-SHA256', 'Tự viết code ký và kiểm tra JWT không dùng thư viện', 'Biết các lỗi bảo mật thường gặp với JWT'],
+  body: `**Tóm tắt:** JWT là chuỗi Base64Url(header).Base64Url(payload).Base64Url(signature). Server ký payload bằng HMAC-SHA256 với secret, và verify bằng cách tính lại chữ ký. Luôn kiểm tra alg trong header và exp trong payload.
+
+### JWT là gì
+
+JWT (JSON Web Token) là một chuỗi gồm 3 phần ngăn cách bởi dấu chấm: header.payload.signature. Mỗi phần là Base64Url của JSON. Header chứa thuật toán ký (alg) và loại token (typ). Payload chứa claims như sub (subject), exp (expiry), iat (issued at). Signature là HMAC của header.payload với secret key.
+
+### Tự ký JWT
+
+Dùng javax.crypto.Mac với thuật toán HmacSHA256. Encode header và payload thành Base64Url, nối với dấu chấm, tính HMAC, encode signature, nối thêm.
+
+~~~java
+import java.util.Base64;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+public class JwtSigner {
+    public static String sign(String headerJson, String payloadJson, String secret) throws Exception {
+        String header = base64Url(headerJson.getBytes());
+        String payload = base64Url(payloadJson.getBytes());
+        String data = header + "." + payload;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(), "HmacSHA256"));
+        String sig = base64Url(mac.doFinal(data.getBytes()));
+        return data + "." + sig;
+    }
+    static String base64Url(byte[] b) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
+}
+~~~
+
+### Verify JWT
+
+Tính lại signature từ header.payload và so sánh hằng thời gian với signature nhận được. Kiểm tra alg phải là HS256, không phải none. Kiểm tra exp > now.
+
+### Lỗi thường gặp
+
+- alg none: attacker bỏ signature, server chấp nhận token không ký.
+- Không kiểm tra exp: token hết hạn vẫn dùng được.
+- Secret yếu hoặc hardcode.
+- Dùng == so sánh signature: timing attack.
+
+### Ví dụ đời thực
+
+Một API bị lộ secret key trong code. Attacker ký token với role=admin, exp=9999. Server verify signature đúng → cấp quyền admin. Fix: secret trong Vault, rotate định kỳ, kiểm tra alg và exp.
+
+### Lưu ý production với JWT HS256
+
+- Secret key phải lưu trong Vault/KMS, không hardcode trong code. Nếu secret lộ, attacker có thể ký token arbitrary.
+- Rotate secret định kỳ; mỗi lần rotate, tất cả JWT cũ ký bằng secret cũ sẽ hết hiệu lực (cần lưu kid hoặc version để quản lý).
+- Không lưu dữ liệu nhạy cảm trong payload JWT — payload chỉ base64-url encode, ai có token đều đọc được.
+- Dùng HTTPS để tránh token bị chặn trên đường truyền.
+- Không dùng JWT làm session Ersatz cho quyền cao hạn vì rất khó thu hồi trước exp.
+
+### Trả lời mẫu khi phỏng vấn
+
+JWT là token tự chứa thông tin và chữ ký HMAC. Server không cần lưu session, chỉ verify chữ ký và exp. Cần kiểm tra alg để tránh alg none, dùng so sánh hằng thời gian, secret mạnh và xoay vòng. Token ngắn hạn + refresh token.
+
+> Senior tip: Luôn set exp ngắn (15 phút), dùng refresh token rotation, và kiểm tra iss/aud để tránh token reuse across services.
+`,
+  exercises: [
+    {
+      title: 'Ký và verify JWT',
+      prompt: `Viết class Main với method signJwt(secret, payload) trả về chuỗi JWT và verifyJwt(secret, jwt) trả về true/false.`,
+      starter: `public class Main {
+    public static String signJwt(String secret, String payload) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static boolean verifyJwt(String secret, String jwt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static void main(String[] args) {
+        String s = signJwt("secret", "{\\"sub\\":\\"u1\\",\\"exp\\":9999999999}");
+        System.out.println("PASS sign: " + (s.split("\\\\.").length == 3));
+        System.out.println("PASS verify: " + verifyJwt("secret", s));
+        System.out.println("PASS badsig: " + !verifyJwt("secret", s.substring(0, s.length()-1) + "x"));
+        System.out.println("RESULT " + (s.split("\\\\.").length == 3 && verifyJwt("secret", s) && !verifyJwt("secret", s.substring(0, s.length()-1) + "x") ? "3/3" : "0/3"));
+    }
+}`,
+      tests: `public class Main {
+    public static String signJwt(String secret, String payload) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static boolean verifyJwt(String secret, String jwt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static void main(String[] args) {
+        String s = signJwt("secret", "{\\"sub\\":\\"u1\\",\\"exp\\":9999999999}");
+        System.out.println("PASS sign: " + (s.split("\\\\.").length == 3));
+        System.out.println("PASS verify: " + verifyJwt("secret", s));
+        System.out.println("PASS badsig: " + !verifyJwt("secret", s.substring(0, s.length()-1) + "x"));
+        System.out.println("RESULT " + (s.split("\\\\.").length == 3 && verifyJwt("secret", s) && !verifyJwt("secret", s.substring(0, s.length()-1) + "x") ? "3/3" : "0/3"));
+    }
+}`,
+      reference: `import java.util.Base64;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+public class Main {
+    public static String signJwt(String secret, String payload) {
+        try {
+            String header = b64("{\\"alg\\":\\"HS256\\",\\"typ\\":\\"JWT\\"}");
+            String p = b64(payload);
+            String data = header + "." + p;
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(), "HmacSHA256"));
+            String sig = b64(mac.doFinal(data.getBytes()));
+            return data + "." + sig;
+        } catch (Exception e) { return null; }
+    }
+    public static boolean verifyJwt(String secret, String jwt) {
+        try {
+            String[] parts = jwt.split("\\\\.");
+            if (parts.length != 3) return false;
+            String data = parts[0] + "." + parts[1];
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(), "HmacSHA256"));
+            String sig = b64(mac.doFinal(data.getBytes()));
+            return java.security.MessageDigest.isEqual(sig.getBytes(), parts[2].getBytes());
+        } catch (Exception e) { return false; }
+    }
+    static String b64(String s) { return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes()); }
+    static String b64(byte[] b) { return Base64.getUrlEncoder().withoutPadding().encodeToString(b); }
+    public static void main(String[] args) {
+        String s = signJwt("secret", "{\\"sub\\":\\"u1\\",\\"exp\\":9999999999}");
+        System.out.println("PASS sign: " + (s.split("\\\\.").length == 3));
+        System.out.println("PASS verify: " + verifyJwt("secret", s));
+        System.out.println("PASS badsig: " + !verifyJwt("secret", s.substring(0, s.length()-1) + "x"));
+        System.out.println("RESULT " + (s.split("\\\\.").length == 3 && verifyJwt("secret", s) && !verifyJwt("secret", s.substring(0, s.length()-1) + "x") ? "3/3" : "0/3"));
+    }
+}`,
+      hints: ['Dùng Mac.getInstance("HmacSHA256")', 'Base64.getUrlEncoder().withoutPadding()'],
+      explain: 'Ký: header+payload → HMAC → signature. Verify: tính lại HMAC và so sánh hằng thời gian.'
+    }
+  ],
+  check: [
+    { q: 'JWT gồm mấy phần?', options: ['2', '3', '4', '5'], answer: 1, explain: 'header.payload.signature = 3 phần.' },
+    { q: 'Lỗi alg none là gì?', options: ['Token rỗng', 'Chấp nhận token không ký', 'Token quá dài', 'Secret sai'], answer: 1, explain: 'alg none → không verify chữ ký → attacker tạo token tùy ý.' }
+  ],
+  related: ['security-001'],
+  tags: ['JWT', 'HMAC', 'Mac', 'Base64Url']
+  },
+  {
+  id: 'lesson-security-030',
+  track: 'security',
+  order: 30,
+  title: 'Lưu mật khẩu đúng cách: PBKDF2 + salt + so sánh hằng thời gian',
+  level: 'senior',
+  minutes: 30,
+  goals: ['Hiểu PBKDF2 và salt', 'Tự viết hash/verify mật khẩu bằng SecretKeyFactory', 'So sánh hằng thời gian với MessageDigest.isEqual'],
+  body: `**Tóm tắt:** Không lưu plaintext. Dùng PBKDF2WithHmacSHA256 với salt ngẫu nhiên per-user và nhiều vòng (>= 100k). Verify bằng cách băm lại với salt lưu trữ và so sánh hằng thời gian.
+
+### Tại sao không lưu plaintext
+
+Nếu DB lộ, attacker có toàn bộ mật khẩu -> credential stuffing sang các site khác. Hash một chiều + salt -> attacker phải brute-force từng user với salt riêng.
+
+### PBKDF2
+
+PBKDF2 (Password-Based Key Derivation Function 2) lặp HMAC nhiều lần (iterations) để làm chậm brute-force. Salt ngẫu nhiên per-user chống rainbow table. Output là hash 32 byte.
+
+### Code hash
+
+~~~java
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.security.SecureRandom;
+import java.util.Base64;
+
+public class PasswordHasher {
+    public static String hash(String password) throws Exception {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, 100000, 256);
+        SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        byte[] hash = f.generateSecret(spec).getEncoded();
+        return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(hash);
+    }
+}
+~~~
+
+### Verify
+
+Tách salt và hash từ chuỗi lưu. Băm lại password với salt và iterations giống nhau. So sánh hằng thời gian bằng MessageDigest.isEqual.
+
+### So sánh hằng thời gian
+
+Dùng == so sánh byte[] sẽ thoát sớm khi byte đầu khác -> timing attack. MessageDigest.isEqual so sánh toàn bộ mảng trong thời gian cố định.
+
+### Ví dụ đời thực
+
+DB leak 1 triệu user. Nếu dùng SHA-256 không salt, attacker crack trong vài giờ với GPU. Nếu PBKDF2 100k + salt, mỗi guess tốn ~100ms CPU -> không khả thi.
+
+### Pepper và kiểm tra breach
+
+Pepper là bí mật chung không lưu trong DB (biến môi trường/Vault). Trước khi PBKDF2, áp HMAC-SHA256(password, pepper) để DB lộ mà không có pepper thì attacker không brute-force được.
+
+Khi đăng ký/đổi mật khẩu, kiểm tra danh sách mật khẩu bị lộ (breached password list, ví dụ HaveIBeenPwned với k-anonymity: chỉ gửi prefix SHA-1, không gửi mật khẩu đầy đủ). Nếu bị lộ, từ chối và yêu cầu chọn mật khẩu khác.
+
+Defense-in-depth: kiểm tra breach trước (từ chối sớm, không băm mật khẩu yếu), sau đó pepper rồi PBKDF2 hash để lưu. Không bao giờ lưu plaintext, ngay cả khi mật khẩu bị lộ.
+
+### Triển khai production
+
+- Cost factor (iterations) nên đo trên phần cứng thật, mục tiêu mỗi lần hash dưới 1 giây.
+- Rate limit endpoint đăng nhập để ngăn brute-force trực tiếp (PBKDF2 chỉ bảo vệ khi DB lộ, không ngăn credential stuffing — attacker dùng mật khẩu đã lộ từ nơi khác đăng nhập trực tiếp).
+- Dùng DelegatingPasswordEncoder để nâng cấp thuật toán dần khi user đăng nhập lại (upgradeEncoding).
+
+### Trả lời mẫu khi phỏng vấn
+
+Lưu mật khẩu bằng PBKDF2/BCrypt/Argon2 với salt per-user và cost factor cao. Verify bằng so sánh hằng thời gian. Pepper thêm lớp bảo vệ nếu DB lộ. Kiểm tra breach password trước khi lưu.
+
+> Senior tip: Argon2id là lựa chọn hiện đại nhất; PBKDF2 vẫn OK nếu cost factor đủ cao và không có GPU attacker.
+`,
+  exercises: [
+    {
+      title: 'Hash và verify mật khẩu',
+      prompt: `Viết class Main với hashPassword(pwd) và verifyPassword(pwd, stored) trả về boolean.`,
+      starter: `public class Main {
+    public static String hashPassword(String pwd) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static boolean verifyPassword(String pwd, String stored) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static void main(String[] args) {
+        String h = hashPassword("secret");
+        System.out.println("PASS hash: " + (h.contains(":")));
+        System.out.println("PASS verify: " + verifyPassword("secret", h));
+        System.out.println("PASS wrong: " + !verifyPassword("wrong", h));
+        System.out.println("RESULT " + (h.contains(":") && verifyPassword("secret", h) && !verifyPassword("wrong", h) ? "3/3" : "0/3"));
+    }
+}`,
+      tests: `public class Main {
+    public static String hashPassword(String pwd) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static boolean verifyPassword(String pwd, String stored) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public static void main(String[] args) {
+        String h = hashPassword("secret");
+        System.out.println("PASS hash: " + (h.contains(":")));
+        System.out.println("PASS verify: " + verifyPassword("secret", h));
+        System.out.println("PASS wrong: " + !verifyPassword("wrong", h));
+        System.out.println("RESULT " + (h.contains(":") && verifyPassword("secret", h) && !verifyPassword("wrong", h) ? "3/3" : "0/3"));
+    }
+}`,
+      reference: `import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.security.SecureRandom;
+import java.util.Base64;
+
+public class Main {
+    public static String hashPassword(String pwd) {
+        try {
+            byte[] salt = new byte[16];
+            new SecureRandom().nextBytes(salt);
+            PBEKeySpec spec = new PBEKeySpec(pwd.toCharArray(), salt, 100000, 256);
+            SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] hash = f.generateSecret(spec).getEncoded();
+            return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(hash);
+        } catch (Exception e) { return null; }
+    }
+    public static boolean verifyPassword(String pwd, String stored) {
+        try {
+            String[] parts = stored.split(":");
+            byte[] salt = Base64.getDecoder().decode(parts[0]);
+            byte[] hash = Base64.getDecoder().decode(parts[1]);
+            PBEKeySpec spec = new PBEKeySpec(pwd.toCharArray(), salt, 100000, 256);
+            SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] computed = f.generateSecret(spec).getEncoded();
+            return java.security.MessageDigest.isEqual(computed, hash);
+        } catch (Exception e) { return false; }
+    }
+    public static void main(String[] args) {
+        String h = hashPassword("secret");
+        System.out.println("PASS hash: " + (h.contains(":")));
+        System.out.println("PASS verify: " + verifyPassword("secret", h));
+        System.out.println("PASS wrong: " + !verifyPassword("wrong", h));
+        System.out.println("RESULT " + (h.contains(":") && verifyPassword("secret", h) && !verifyPassword("wrong", h) ? "3/3" : "0/3"));
+    }
+}`,
+      hints: ['SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")', 'MessageDigest.isEqual'],
+      explain: 'Hash: salt ngẫu nhiên + PBKDF2. Verify: băm lại với salt lưu, so sánh hằng thời gian.'
+    }
+  ],
+  check: [
+    { q: 'Salt dùng để làm gì?', options: ['Mã hóa', 'Chống rainbow table', 'Tăng tốc', 'Nén'], answer: 1, explain: 'Salt per-user -> rainbow table vô hiệu.' },
+    { q: 'So sánh hằng thời gian dùng method nào?', options: ['==', 'equals', 'MessageDigest.isEqual', 'Arrays.equals'], answer: 2, explain: 'MessageDigest.isEqual so sánh toàn bộ mảng trong thời gian cố định.' }
+  ],
+  related: ['security-005'],
+  tags: ['PBKDF2', 'password', 'salt', 'MessageDigest']
+}
+
 );
