@@ -19916,22 +19916,22 @@ Hệ thống 15 service dùng starter {{security-config}} version 3.0. Cấu hì
 | Tag/label | snake_case, tập giá trị hữu hạn (< 50 giá trị) | region=us-east, channel=web, outcome=success |
 | Tag cấm | high-cardinality: userId, requestId, orderId, sessionId, traceId | — |
 ### Histogram bucket cho SLO
-Mặc định Micrometer bucket mịn tuyến tính (0.005s, 0.01s...), không phù hợp SLO p99.9. Tùy chỉnh qua MeterFilter hoặc config:
+Timer của Micrometer mặc định không xuất bucket nào (chỉ count, sum, max). Bật percentile histogram thì Micrometer lấy bucket từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong dải mặc định của Timer từ 1ms ({{minimumExpectedValue}}) tới 30s ({{maximumExpectedValue}}): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các bucket **không cách đều**: dày ở giá trị nhỏ rồi thưa dần (quanh 200ms cách nhau khoảng 22ms, quanh 500ms khoảng 89ms, quanh 2s khoảng 358ms) và không có mốc đúng 500ms hay 2s. Hệ quả: 69 series {{_bucket}} cho mỗi tổ hợp tag, còn tỷ lệ request dưới đúng ngưỡng SLO chỉ nội suy được. Vì vậy hãy khai báo mốc SLO tường minh (tên property giống nhau ở Boot 3.x và 4.x):
 ~~~yaml
 management:
   metrics:
     distribution:
-      percentiles-histogram: true
+      # chỉ khai báo slo: histogram gồm đúng các mốc này cộng +Inf
       slo:
         acme.order.processing: 50ms,100ms,200ms,500ms,1s,2s,5s,10s
         http.server.requests: 10ms,25ms,50ms,100ms,250ms,500ms,1s,2s,5s
 ~~~
-Bucket log-scale (mỗi bucket gấp đôi) phù hợp latency tail. Bucket mịn quanh ngưỡng SLO (500ms, 1s, 2s) giúp ước lượng p99/p99.9 chính xác mà không cần quá nhiều bucket. Prometheus tính quantile từ histogram bucket (cumulative) nên bucket mịn quanh ngưỡng quan trọng.
+Nếu bật thêm {{percentiles-histogram}} cho cùng meter thì các mốc SLO được **cộng thêm** vào 68 bucket mặc định chứ không thay thế. Property này là map theo tiền tố tên meter ({{percentiles-histogram.all: true}} hoặc {{percentiles-histogram.http.server.requests: true}}); viết {{percentiles-histogram: true}} làm Boot báo lỗi bind ngay lúc khởi động. Bucket log-scale (mỗi bucket gấp đôi) phù hợp latency tail. Bucket mịn quanh ngưỡng SLO (500ms, 1s, 2s) giúp ước lượng p99/p99.9 chính xác mà không cần quá nhiều bucket. Prometheus tính quantile từ histogram bucket (cumulative) nên bucket mịn quanh ngưỡng quan trọng.
 ### Exemplar: nối metric → trace
 1. Thêm dependency {{micrometer-registry-prometheus}} + {{micrometer-tracing-bridge-otel}} (hoặc Brave).
-2. Bật histogram: {{management.metrics.distribution.percentiles-histogram=true}} (hoặc per-meter qua SLO config).
+2. Bật histogram: {{management.metrics.distribution.percentiles-histogram.all=true}} (property là map theo tên meter, có thể bật riêng từng meter), hoặc per-meter qua SLO config.
 3. Sampling: {{management.tracing.sampling.probability=0.1}} (10%), {{always-sample}} cho error/slow request.
-4. Khi stop observation, Micrometer gắn {{traceId}} của request đó vào bucket histogram tương ứng (exemplar). Prometheus scrape exemplar khi {{exemplar_storage}} bật. Grafana: bấm điểm p99 → mở trace Tempo/Jaeger.
+4. Khi stop observation, Micrometer gắn {{traceId}} của request đó vào bucket histogram tương ứng (exemplar). Prometheus chỉ lưu exemplar khi chạy với cờ {{--enable-feature=exemplar-storage}}. Grafana: bấm điểm p99 → mở trace Tempo/Jaeger.
 ### MeterFilter tập trung (trong starter core)
 ~~~java
 @AutoConfiguration
@@ -20176,15 +20176,16 @@ class ObservabilityFilterConfig {
 - {{commonTags}}: gắn {{service}}, {{env}} cho mọi metric; **tag do code đặt ưu tiên hơn {{commonTags}}**, {{commonTags}} chỉ điền khi code chưa đặt.
 
 ### Histogram bucket theo SLO
-Mặc định bucket của Micrometer tuyến tính mịn, không phù hợp SLO p99.9. Tùy chỉnh:
+Micrometer không xuất bucket cho {{http.server.requests}} cho tới khi bạn bật histogram hoặc khai báo SLO. Bật {{percentiles-histogram}} thì bucket lấy từ bộ dựng sẵn {{PercentileHistogramBuckets}} trong dải mặc định 1ms–30s của Timer: 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các bucket **không cách đều** mà dày ở giá trị nhỏ rồi thưa dần (quanh 200ms cách nhau khoảng 22ms, quanh 500ms khoảng 89ms) và không có mốc đúng 500ms hay 2s, nên mỗi tổ hợp tag tốn 69 series {{_bucket}} mà tỷ lệ request dưới đúng ngưỡng SLO vẫn chỉ nội suy được. Muốn đo đúng ngưỡng với ít series, hãy khai báo mốc SLO:
 ~~~yaml
 management:
   metrics:
     distribution:
-      percentiles-histogram: true
+      # chỉ có slo: histogram gồm đúng 7 mốc này cộng +Inf
       slo:
         http.server.requests: 50ms,100ms,200ms,500ms,1s,2s,5s
 ~~~
+Bật thêm {{percentiles-histogram.http.server.requests: true}} thì 7 mốc này được cộng vào 68 bucket mặc định chứ không thay thế. Lưu ý {{percentiles-histogram}} là map theo tên meter: viết {{percentiles-histogram: true}} làm ứng dụng lỗi bind ngay khi khởi động.
 - p99 < 500ms: bucket mịn quanh ngưỡng 500ms (50,100,200ms,500ms,1s…).
 - p99.9 < 2s: bucket log-scale (gấp đôi) đến 2s, ít bucket nhưng ước lượng tail chính xác.
 - Không bật histogram → không có exemplar, không tính p99 chính xác, không liên kết trace.
@@ -20193,7 +20194,7 @@ management:
 Bật histogram + Micrometer Tracing bridge. Khi dừng observation, Micrometer gắn {{traceId}} của request chậm vào bucket histogram tương ứng (exemplar). Grafana: bấm vào cột p99 → mở trace trong Tempo/Jaeger để xem chi tiết câu SQL nào chậm. Chỉ cần bật sampling 10% bình thường, 100% khi có alert.
 
 ### Ví dụ đời thực
-Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. Một developer gán thêm tag uri = đường dẫn đầy đủ (mỗi đơn là một giá trị) cho timer {{http.server.requests}} theo ý "xem từng đơn chậm bao lâu". Kết quả: Prometheus series từ 12.000 lên 900.000, ingest cost tăng 75x, scrape timeout từ 2s lên 40s, dashboard "đỏ" cả nhóm. Điều tra: log Prometheus thấy {{http_server_requests_bucket}} có hàng trăm nghìn giá trị uri khác nhau. Sửa: xóa tag uri thô, giữ uri template có sẵn của Micrometer, thêm {{MeterFilter}} ignoreTags("fullPath","rawUri") và maximumAllowableTags cho {{region}}, {{outcome}}; thiết kế bucket theo SLO p99 500ms; bật exemplar để từ p99 vào trace. Kết quả: series xuống 35.000, scrape về 1.5s, p99 query ổn định < 1s, và từ Grafana p99 bấm vào trace tìm được câu SQL chậm do thiếu index.
+Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. Một developer gán thêm tag uri = đường dẫn đầy đủ (mỗi đơn là một giá trị) cho timer {{http.server.requests}} theo ý "xem từng đơn chậm bao lâu". Kết quả: Prometheus series từ 12.000 lên 900.000, ingest cost tăng 75x, scrape timeout từ 2s lên 40s, dashboard "đỏ" cả nhóm. Điều tra: log Prometheus thấy {{http_server_requests_seconds_bucket}} có hàng trăm nghìn giá trị uri khác nhau. Sửa: xóa tag uri thô, giữ uri template có sẵn của Micrometer, thêm {{MeterFilter}} ignoreTags("fullPath","rawUri") và maximumAllowableTags cho {{region}}, {{outcome}}; thiết kế bucket theo SLO p99 500ms; bật exemplar để từ p99 vào trace. Kết quả: series xuống 35.000, scrape về 1.5s, p99 query ổn định < 1s, và từ Grafana p99 bấm vào trace tìm được câu SQL chậm do thiếu index.
 
 ### Trả lời mẫu khi phỏng vấn
 "Với Micrometer, tôi tập trung ba điều. Thứ nhất, HTTP server tự động có timer {{http.server.requests}} với tag status, outcome, method và uri (route template) — tôi **không tự thêm tag chứa đường dẫn đầy đủ có id** vì mỗi giá trị mới là một time series Prometheus vĩnh viễn, dễ làm series nhảy vọt. Thứ hai, dùng {{MeterFilter}} để ignoreTags các tag cấm (userId, orderId, rawUri), maximumAllowableTags cho tag ít giá trị, và đăng ký filter sớm bằng {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} trước khi meter tạo. Thứ ba, histogram bucket thiết kế theo SLO: p99 < 500ms thì bucket mịn quanh 500ms, p99.9 < 2s thì log-scale đến 2s. Thứ tư, exemplar bật histogram + tracing bridge để từ p99 trong Grafana bấm vào trace chi tiết. Tôi từng xử lý sự cố series từ 12.000 lên 900.000 do tag URI thô; sửa bằng cách bỏ tag thô, thêm filter và bucket SLO, series về 35.000 và dashboard ổn định lại. Tôi luôn đối chiếu số series trước và sau mỗi lần thêm meter mới, vì cardinality tăng lặng là dấu hiệu sớm nhất của tag nguy hiểm."
@@ -25003,7 +25004,7 @@ Timer.builder("order.process.duration")           // base unit: seconds
     .record(() -> { /* business logic */ });
 ~~~
 - **publishPercentileHistogram**: xuất bucket histogram cho Prometheus tính p50/p95/p99 chính xác.
-- **publishPercentiles**: xuất pre-computed quantile (ít chính xác hơn histogram).
+- **publishPercentiles**: tính sẵn quantile ở từng instance. Timer không bật histogram thì xuất dạng summary (series có nhãn {{quantile="0.99"}}), không cộng gộp được giữa các pod. Timer đã bật histogram như ví dụ trên thì registry Prometheus của Micrometer 1.17 chỉ xuất bucket, bỏ qua quantile (đo thật).
 
 ### SLO-based alerting với Micrometer
 - **SLO (Service Level Objective)**: mục tiêu độ tin cậy, ví dụ "99.9% request < 500ms trong 30 ngày".
@@ -25013,9 +25014,9 @@ Timer.builder("order.process.duration")           // base unit: seconds
 ~~~promql
 # SLI: tỷ lệ request < 500ms
 job:sli:http_request_duration_500ms:ratio =
-  sum(rate(http_server_requests_duration_seconds_bucket{le="0.5"}[5m]))
+  sum(rate(http_server_requests_seconds_bucket{le="0.5"}[5m]))
   /
-  sum(rate(http_server_requests_duration_seconds_count[5m]))
+  sum(rate(http_server_requests_seconds_count[5m]))
 
 # Alert: burn rate > 2x error budget (Multiwindow, Multi-Burn-Rate)
 alert: HighErrorBudgetBurnRate
@@ -25026,14 +25027,14 @@ labels: { severity: "critical" }
 annotations: { summary: "Error budget burning fast" }
 ~~~
 - **Lợi ích**: alert dựa trên **tỷ lệ** và **cửa sổ thời gian**, ít noise hơn alert ngưỡng tuyệt đối (p95 > 500ms).
-- Micrometer xuất histogram bucket → Prometheus tính SLI chính xác.
+- Micrometer xuất histogram bucket → Prometheus tính SLI chính xác **khi 0.5s là một mốc bucket**. Bộ bucket mặc định của Micrometer không có mốc này, nên phải khai báo SLO 500ms cho Timer (xem mục Pitfall); nếu không, selector {{le="0.5"}} không khớp series nào, recording rule rỗng và alert burn rate im lặng.
 
 ### Pitfall production
 - **Quên MeterFilter**: deploy service mới → cardinality bùng ngay. Luôn có MeterFilter mặc định trong starter/platform.
 - **Tag status full code (200, 201, 404, 500)**: 4-5 giá trị × nhiều route = series x4. Dùng status class (2xx/4xx/5xx) hoặc outcome (success/client_error/server_error).
 - **Uri full path với ID**: {{/orders/123/items/456}} → mỗi request một series. **Bắt buộc** dùng uri template ({{/orders/:id/items/:itemId}}) – Micrometer Web MVC/WebFlux auto-extract template từ handler mapping.
 - **Không bật exemplar**: debug latency cao phải tra log qua traceId thủ công. Bật exemplars + tracing sampling 10-100%.
-- **Histogram bucket mặc định không đủ**: bucket mặc định Micrometer [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] (seconds). Nếu p99 ~ 200ms thì bucket 0.1-0.25 quá thô. Tùy chỉnh: {{Timer.builder(...).distributionStatisticConfig(...).serviceLevelObjectives(Duration.ofMillis(500))}}.
+- **Nhầm bucket mặc định của Micrometer**: dãy [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] giây là bucket mặc định của Prometheus client_java 1.x, **không phải của Micrometer**. Timer của Micrometer không xuất bucket nào cho tới khi bật {{publishPercentileHistogram()}} hoặc khai báo SLO. Khi bật histogram, bucket lấy từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong khoảng {{minimumExpectedValue}} (mặc định 1ms) tới {{maximumExpectedValue}} (mặc định 30s): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các mốc dày ở giá trị nhỏ rồi thưa dần; quanh 200ms là 179, 201, 224, 246ms, nên p99 ~ 200ms không hề thô. Hai vấn đề thật: mỗi tổ hợp tag tốn 69 series {{_bucket}}, và không có mốc đúng 0.5s (gần nhất là 0.447s và 0.537s) nên recording rule SLI ở trên không có dữ liệu. Sửa: thêm mốc SLO bằng {{Timer.builder(...).serviceLevelObjectives(Duration.ofMillis(500))}} hoặc property {{management.metrics.distribution.slo.http.server.requests=500ms}} (Boot 3.x và 4.x); nếu cần bớt series thì thu hẹp dải expected value (dải 5ms–2s còn 40 bucket).
 
 ### Sự cố production: Prometheus OOM do high cardinality
 **Triệu chứng:** Prometheus memory tăng từ 4GB → 16GB trong 2 giờ, scrape timeout 30s, dashboard Grafana load 1 phút, alert "Prometheus OOM killed".
@@ -25429,14 +25430,14 @@ Service thanh toán cần cấu hình 5 cổng (VNPAY, MoMo, ZaloPay, OnePay, Vi
 ~~~java
 Timer.builder("payment.gateway.duration.seconds")
      .publishPercentileHistogram()        // xuất bucket cho Prometheus tính p99
-     .publishPercentiles(0.5, 0.95, 0.99) // xuất summary quantile ( ít dùng với Prometheus)
-     .minimumExpectedValue(Duration.ofMillis(1))
-     .maximumExpectedValue(Duration.ofSeconds(30))
+     .publishPercentiles(0.5, 0.95, 0.99) // quantile tính sẵn từng instance; Micrometer 1.17 không xuất ra Prometheus khi đã bật histogram
+     .minimumExpectedValue(Duration.ofMillis(1))   // 1ms–30s đúng bằng dải mặc định của Timer (68 bucket)
+     .maximumExpectedValue(Duration.ofSeconds(30)) // thu hẹp theo latency thật để bớt bucket
      .tag("provider", "vnpay")
      .register(meterRegistry);
 ~~~
 - **{{publishPercentileHistogram}}** xuất bucket → Prometheus dùng {{histogram_quantile}} tính p99 chính xác.
-- **{{publishPercentiles}}** xuất summary quantile ({{_sum}}, {{_count}}, {{_quantile}}) – Prometheus **không** dùng được để tính p99 trên nhiều instance (cần histogram).
+- **{{publishPercentiles}}** tính sẵn quantile ở từng instance. Khi Timer không bật histogram, chúng xuất dạng summary: series có nhãn {{quantile="0.99"}} cùng {{_count}}, {{_sum}} (không có hậu tố {{_quantile}}) – Prometheus **không** cộng gộp được để tính p99 trên nhiều instance (cần histogram). Timer đã bật histogram thì registry Prometheus của Micrometer 1.17 chỉ xuất bucket, bỏ qua quantile (đo thật).
 
 **DistributionSummary** cho payload size:
 ~~~java
@@ -25483,15 +25484,15 @@ Thay vì alert "p99 > 500ms", dùng **SLO**: "p95 latency < 300ms trong 99.9% c�
 ### Pitfall production
 - **Tag {{uri}} gốc từ Spring MVC** ({{/api/orders/123}}) tạo high cardinality. Micrometer có {{WebMvcTagsProvider}} customize – bắt buộc normalize thành {{/api/orders/<id>}}.
 - **{{publishPercentiles}} thay vì {{publishPercentileHistogram}}** – Prometheus không tính được p99 chính xác trên nhiều instance.
-- **Không có {{minimumExpectedValue}}/{{maximumExpectedValue}}** – histogram buckets mặc định (geometric) không phù hợp latency thực tế (p99 ~ 200ms mà bucket nhảy 1s, 2s, 4s...). Luôn đặt expected range.
+- **Bật histogram mà để nguyên dải {{minimumExpectedValue}}/{{maximumExpectedValue}}** – Timer mặc định dùng dải 1ms–30s: 68 bucket cộng {{+Inf}} lấy từ bộ dựng sẵn {{PercentileHistogramBuckets}} (đo trên Micrometer 1.17), dày ở giá trị nhỏ rồi thưa dần. Quanh 200ms các mốc là 179, 201, 224, 246ms (cách nhau khoảng 22ms) nên p99 ~ 200ms không hề thô; cái giá là 69 series {{_bucket}} cho **mỗi** tổ hợp tag, nhân lên trên 50 service. Đặt dải theo latency thật của từng Timer (ví dụ 5ms–2s còn 40 bucket) và thêm {{serviceLevelObjectives}} khi cần mốc đúng ngưỡng SLO (300ms hay 500ms đều không phải mốc mặc định).
 - **MeterFilter không @Order** – filter sanitize chạy sau filter khác, metric high cardinality đã được đăng ký.
 - **Ghi metric trong hot path không dùng Timer.sample()** – {{timer.record(() -> ...)}}. Dùng {{Timer.Sample.start()}}/{{stop()}}.
 
 ### Ví dụ đời thực
-Hệ thống 50 service expose {{/actuator/prometheus}}, Prometheus scrape 30s. Dashboard p99 latency "biến mất" 10 phút mỗi ngày. Điều tra: số series từ 500k lên 2.5M khi traffic cao. Metric {{http_server_requests_seconds}} tag {{uri}} (path gốc) + {{user_id}} tạo 2M series. Nguyên nhân: Micrometer mặc định tag {{uri}} là path gốc, team không customize. Xử lý: (1) {{MeterFilter @Order(10)}} normalize {{uri}} thành {{/api/orders/<id>}}, deny tag {{user_id}}, {{trace_id}}; (2) bật {{publishPercentileHistogram}} cho Timer, đặt {{minimumExpectedValue=1ms}}, {{maximumExpectedValue=30s}}; (3) thêm Exemplars gắn {{trace_id}} vào bucket histogram (Prometheus 2.48, OpenTelemetry 1.20). Kết quả: series giảm từ 2.5M xuống 80k, scrape 1s, p99 dashboard ổn định, Exemplars cho phép nhảy từ metric p99 bucket sang trace chi tiết trong 1 click.
+Hệ thống 50 service expose {{/actuator/prometheus}}, Prometheus scrape 30s. Dashboard p99 latency "biến mất" 10 phút mỗi ngày. Điều tra: số series từ 500k lên 2.5M khi traffic cao. Metric {{http_server_requests_seconds}} tag {{uri}} (path gốc) + {{user_id}} tạo 2M series. Nguyên nhân: Micrometer mặc định tag {{uri}} là path gốc, team không customize. Xử lý: (1) {{MeterFilter @Order(10)}} normalize {{uri}} thành {{/api/orders/<id>}}, deny tag {{user_id}}, {{trace_id}}; (2) bật {{publishPercentileHistogram}} cho Timer, đặt {{minimumExpectedValue=5ms}}, {{maximumExpectedValue=2s}} theo latency thật của gateway (40 bucket thay vì 68 của dải mặc định 1ms–30s); (3) thêm Exemplars gắn {{trace_id}} vào bucket histogram (Prometheus 2.48, OpenTelemetry 1.20). Kết quả: series giảm từ 2.5M xuống 80k, scrape 1s, p99 dashboard ổn định, Exemplars cho phép nhảy từ metric p99 bucket sang trace chi tiết trong 1 click.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi đặt convention metric name {{domain_subdomain_action_unit}} (ví dụ payment_gateway_duration_seconds). Tag chỉ dùng giá trị low cardinality: status, method, outcome, error_code, payment_provider. Tuyệt đối không tag user_id, order_id, trace_id, path động – đó là nguyên nhân số 1 làm Prometheus OOM. Timer cho latency (có histogram buckets, publishPercentileHistogram), DistributionSummary cho payload size. Exemplars gắn trace_id vào bucket histogram thay vì tag – cần Prometheus 2.47+, OpenTelemetry 1.19+. Tôi dùng MeterFilter @Order(10) deny tag high cardinality, normalize uri, và đặt expected range cho Timer buckets. SLO-based alert thay vì ngưỡng máy. Pitfall hay gặp: dev thêm tag user_id làm Prometheus OOM, publishPercentiles thay vì histogram, thiếu minimumExpectedValue khiến bucket thô. Tôi review cardinality hàng tháng như review bill AWS. Kinh nghiệm: 50 service không có naming convention sẽ tạo ra hàng triệu series trong tuần."
+"Tôi đặt convention metric name {{domain_subdomain_action_unit}} (ví dụ payment_gateway_duration_seconds). Tag chỉ dùng giá trị low cardinality: status, method, outcome, error_code, payment_provider. Tuyệt đối không tag user_id, order_id, trace_id, path động – đó là nguyên nhân số 1 làm Prometheus OOM. Timer cho latency (có histogram buckets, publishPercentileHistogram), DistributionSummary cho payload size. Exemplars gắn trace_id vào bucket histogram thay vì tag – cần Prometheus 2.47+, OpenTelemetry 1.19+. Tôi dùng MeterFilter @Order(10) deny tag high cardinality, normalize uri, và đặt expected range cho Timer buckets. SLO-based alert thay vì ngưỡng máy. Pitfall hay gặp: dev thêm tag user_id làm Prometheus OOM, publishPercentiles thay vì histogram, bật histogram với dải mặc định 1ms–30s khiến mỗi tổ hợp tag tốn 69 series bucket. Tôi review cardinality hàng tháng như review bill AWS. Kinh nghiệm: 50 service không có naming convention sẽ tạo ra hàng triệu series trong tuần."
 
 ### Cơ chế từng bước: Exemplars trong Micrometer và Prometheus
 1. **Client side**: Timer.sample() → stop(exemplar -> exemplar.tag("trace_id", traceId)). Micrometer gắn exemplar vào observation.
@@ -25801,29 +25802,32 @@ ObservationRegistry observationRegistry(MeterRegistry registry) {
 Khi query Prometheus: {{http_server_requests_seconds_bucket}} → Exemplars chứa {{trace_id="abc123"}} → nhảy đến Jaeger/Zipkin/Tempo xem trace chi tiết.
 **Yêu cầu:** Prometheus 2.40+ (Exemplars experimental), 2.45+ (GA); OpenTelemetry SDK 1.30+; Tempo/Jaeger/Zipkin hỗ trợ Exemplars query.
 ### Histogram bucket tùy chỉnh cho SLO p99
-Mặc định bucket Timer: {{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}} (seconds). Nếu p99 ~ 200ms, bucket mặc định thô ({{0.1}} → {{0.25}} → {{0.5}}) làm p99 ước lượng sai.
+Timer mặc định **không xuất bucket nào**, chỉ có {{_count}}, {{_sum}} và {{_max}}. Dãy {{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}} giây hay được trích là bucket mặc định của Prometheus client_java 1.x, không phải của Micrometer. Khi bật percentile histogram, Micrometer lấy bucket từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong khoảng {{minimumExpectedValue}} (mặc định 1ms) tới {{maximumExpectedValue}} (mặc định 30s): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các mốc dày ở giá trị nhỏ rồi thưa dần: quanh 200ms là 179, 201, 224, 246ms (cách nhau khoảng 22ms), quanh 500ms chỉ có 447ms và 537ms. Vậy p99 ~ 200ms không bị thô; cái giá thật là 69 series {{_bucket}} cho mỗi tổ hợp tag, và ngưỡng SLO tròn như 200ms hay 500ms không trùng mốc nào. Tùy chỉnh theo hai hướng: thu hẹp dải expected value để bớt bucket, thêm mốc SLO để có bucket đúng ngưỡng.
 ~~~java
 @Bean
-MeterFilter histogramFilter() {
-    return MeterFilter.builder()
-        .replaceTagValues("uri", v -> v.replaceAll("/\\\\d+", "/{id}"))
-        .configureMeterFilter(id -> {
-            if (id.getName().equals("http.server.requests") && id.getType() == Meter.Type.TIMER) {
-                return MeterFilter.builder()
-                    .publishPercentileHistogram(true)
-                    .publishPercentiles(0.5, 0.9, 0.95, 0.99)
-                    .distributionStatisticExpiry(Duration.ofMinutes(5))
-                    .distributionStatisticBufferLength(1000)
-                    .distributionStatisticSlidingWindowMatchable()
-                    .build();
+MeterFilter httpServerHistogram() {
+    return new MeterFilter() {
+        @Override
+        public DistributionStatisticConfig configure(Meter.Id id, DistributionStatisticConfig config) {
+            if (!id.getName().equals("http.server.requests")) {
+                return config;                       // meter khác giữ nguyên
             }
-            return null;
-        })
-        .build();
+            return DistributionStatisticConfig.builder()
+                .percentilesHistogram(true)
+                // Timer đo bằng nanosecond: dải 5ms..2s còn 40 bucket thay vì 68
+                .minimumExpectedValue((double) Duration.ofMillis(5).toNanos())
+                .maximumExpectedValue((double) Duration.ofSeconds(2).toNanos())
+                // thêm mốc đúng ngưỡng SLO: có bucket le="0.2" và le="0.5"
+                .serviceLevelObjectives(Duration.ofMillis(200).toNanos(), Duration.ofMillis(500).toNanos())
+                .build()
+                .merge(config);                      // giá trị đặt ở trên thắng, phần còn lại lấy từ config
+        }
+    };
 }
 ~~~
-- {{publishPercentileHistogram(true)}}: xuất {{_bucket}} để Prometheus tính quantile chính xác (histogram_quantile).
-- {{publishPercentiles(0.99)}}: xuất {{_quantile}} pre-computed (ít chính xác hơn histogram bucket).
+Đo thật: 42 mốc cộng {{+Inf}}, tức 43 series {{_bucket}} cho mỗi tổ hợp tag, có đủ {{le="0.2"}} và {{le="0.5"}}. Cấu hình tương đương bằng property (cùng tên ở Boot 3.x và 4.x), dưới tiền tố {{management.metrics.distribution}}: {{percentiles-histogram.http.server.requests=true}}, {{minimum-expected-value.http.server.requests=5ms}}, {{maximum-expected-value.http.server.requests=2s}}, {{slo.http.server.requests=200ms,500ms}}.
+- {{publishPercentileHistogram()}} (hay {{percentilesHistogram(true)}} trong config): xuất {{_bucket}} để Prometheus tính quantile bằng {{histogram_quantile}}; hàm này nội suy tuyến tính bên trong bucket, nên sai số phụ thuộc độ rộng bucket quanh giá trị cần đo.
+- {{publishPercentiles(0.99)}}: xuất series có nhãn {{quantile="0.99"}} tính sẵn ở từng instance; không cộng gộp được giữa các pod.
 ### Pitfall production
 - **Cardinality explosion**: dev thêm tag {{user_id}} cho metric {{http_server_requests_seconds}} → 500k user → 500k time series → Prometheus OOM, scrape timeout, alert rule fail. **Phòng**: CI gate chạy script check cardinality (demo: {{docker run prometheus...}} + query {{count by (__name__)}}).
 - **Double counting**: tự tạo {{Counter.builder("my.requests.total").tag("uri", uri).register()}} mà Boot cũng auto-create {{http.server.requests}} → duplicate. **Sửa**: dùng {{Observation}} API (Boot 3.1+) hoặc {{MeterFilter.denyMeter}} để tắt auto metric nếu tự tạo.
@@ -27845,7 +27849,7 @@ Khi viết starter nội bộ, tôi kiểm soát thứ tự khởi tạo bằng 
   a: `**Tóm tắt:** {{@ConfigurationProperties(prefix = "app.datasource")}} gán các thuộc tính từ environment vào field có tên khớp nhờ relaxed binding ({{app.datasource.max-pool-size}} → {{maxPoolSize}}). Có hai kiểu binding: setter-based (mutable, có setter) và constructor-based/record (immutable, an toàn hơn). Nếu class properties nằm trong jar starter ngoài package {{@ComponentScan}} của service, bạn phải dùng {{@EnableConfigurationProperties(AppProperties.class)}} để Spring đăng ký bean và bind. Đặt {{@Validated}} trên class để JSR-380 validation ({{@NotNull}}, {{@Min}}, {{@Pattern}}) chạy ngay lúc bind, ném {{BindException}} nếu sai → ứng dụng không start (fail fast).
 
 ### Cơ chế hoạt động, từng bước
-1. Spring Boot dùng {{RelaxedDataBinder}} để bind environment vào đối tượng properties, hỗ trợ kebab-case ({{max-pool-size}}), camelCase ({{maxPoolSize}}), và uppercase ({{MAX_POOL_SIZE}}).
+1. Spring Boot (từ 2.0) dùng {{Binder}} (gói {{org.springframework.boot.context.properties.bind}}; {{RelaxedDataBinder}} là API cũ của Boot 1.x, đã bị thay) để bind environment vào đối tượng properties, hỗ trợ kebab-case ({{max-pool-size}}), camelCase ({{maxPoolSize}}), và uppercase ({{MAX_POOL_SIZE}}).
 2. Setter-based binding: class cần setter cho mỗi trường, đối tượng có thể bị thay đổi sau khi bind, phù hợp khi cần đổi giá trị runtime.
 3. Constructor-based binding: constructor tham số khớp tên thuộc tính, đối tượng immuttable, thread-safe; phù hợp record. Có thể cần {{@ConstructorBinding}} nếu class có nhiều constructor hoặc Spring không auto-detect.
 4. {{@EnableConfigurationProperties(AppProperties.class)}} đăng ký class properties thành bean Spring khi nó nằm ngoài package được {{@ComponentScan}} quét (ví dụ nằm trong jar starter riêng). Nếu quên, bean không được đăng ký, mọi trường bind về null.
@@ -27853,13 +27857,14 @@ Khi viết starter nội bộ, tôi kiểm soát thứ tự khởi tạo bằng 
 
 ### Ví dụ code
 ~~~java
+// Boot 3.x/4.x: record chỉ có một constructor nên tự dùng constructor binding;
+// @ConstructorBinding (Boot 3+) chỉ đặt trên constructor, không đặt trên type.
 @ConfigurationProperties(prefix = "app.datasource")
-@ConstructorBinding
 @Validated
 public record AppDataSourceProperties(
     @NotBlank String url,
-    @NotNull @Min(1) Integer maxPoolSize,
-    @Pattern(regexp = "^(HikariCP|Agroal)$") String pool
+    @DefaultValue("10") @NotNull @Min(1) Integer maxPoolSize,   // vắng property thì = 10
+    @DefaultValue("HikariCP") @Pattern(regexp = "^(HikariCP|Agroal)$") String pool
 ) {}
 ~~~
 
@@ -27867,14 +27872,14 @@ public record AppDataSourceProperties(
 | Cách binding | Ưu điểm | Nhược điểm |
 |---|---|---|
 | Setter-based | Dễ viết, hỗ trợ @Bean methods, mutable | Có thể bị thay đổi sau khi bind, không immuttable |
-| Constructor-based (record) | Immutable, thread-safe, an toàn hơn | Cần {{@ConstructorBinding}} trong một số trường hợp, default value ít linh hoạt |
+| Constructor-based (record) | Immutable, thread-safe, an toàn hơn | Cần {{@ConstructorBinding}} trên constructor khi có nhiều constructor; giá trị mặc định khai báo bằng {{@DefaultValue}} trên tham số, không dùng field initializer |
 
 ### Pitfall production
 - Tên YAML kebab-case ({{max-pool-size}}) bind được sang {{maxPoolSize}} nhờ relaxed binding, nhưng nếu tên field không khớp quy tắc (ví dụ {{dbURL}} vs {{db-url}}) có thể bind sai im lặng.
 - Quên {{@EnableConfigurationProperties}} khi class nằm ngoài package quét → bean không được đăng ký, thuộc tính không bind, các trường null.
 - {{@Validated}} chỉ hoạt động khi class được Spring quản lý (đã {{@ConfigurationProperties}} và được scan hoặc {{@EnableConfigurationProperties}}); nếu bạn {{new AppProperties()}} tự mình thì validation không chạy.
 - Validation thất bại ném {{BindException}} lúc khởi động, ứng dụng không start — nên kiểm tra trước khi deploy production.
-- Không có annotation {{@DefaultValue}} trên {{@ConfigurationProperties}}; dùng {{Optional}} hoặc giá trị mặc định trong constructor/field.
+- Giá trị mặc định với constructor binding (kể cả record): đặt {{@DefaultValue("10")}} (gói {{org.springframework.boot.context.properties.bind}}) lên tham số constructor hoặc record component; khi property vắng mặt, chuỗi này được convert sang kiểu đích. {{@DefaultValue}} để trống trên tham số kiểu lồng nhau (ví dụ {{@DefaultValue Retry retry}}) cho một instance mang giá trị mặc định thay vì {{null}}. Với setter-based thì gán giá trị mặc định ngay ở field. Tránh dùng {{Optional}} làm kiểu thuộc tính: tài liệu Spring Boot không khuyến nghị, và giá trị bind khi vắng property khác nhau giữa các phiên bản: Boot 3.x và 4.0 bind {{null}}, từ Boot 4.1 thuộc tính constructor binding nhận {{Optional.empty()}}.
 
 ### Ví dụ đời thực
 Hệ thống 20 service dùng starter {{app-starter-db}} chứa {{AppDataSourceProperties}} trong package {{com.app.starter.db}} (không bị {{@ComponentScan}} của service). Ban đầu team quên {{@EnableConfigurationProperties(AppDataSourceProperties.class)}} trong auto-config của starter → mọi trường null, connection pool dùng url mặc định, 20 service cố kết nối DB sai, 18 service khởi động thất bại. Sửa: thêm {{@EnableConfigurationProperties}} vào {{@Configuration}} của starter, và dùng record constructor-based với {{@Validated}}. Kết quả: 20 service khởi động đúng, url được bind từ {{app.datasource.url}}, validation chặn sai định dạng ngay lúc start. Cùng lúc kiểm tra relaxed binding: YAML {{app.datasource.max-pool-size}} bind đúng sang {{maxPoolSize}}, không cần viết lại tên field.
