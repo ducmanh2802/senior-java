@@ -89,33 +89,66 @@ $(echo "$chk" | head -c 6000)"
   [ "$round" = "${FIX_ROUNDS:-2}" ] && ! node scripts/check-owned.js "$file" > /dev/null 2>&1 &&
     printf '\nSelf-check còn lỗi sau %s vòng sửa (%s):\n%s\n' "$round" "$(date +%F\ %T)" "$(echo "$chk" | head -c 1500)" >> "$file"
 done
-owned_by() { local t; for t in tasks/"$1"-*.md; do [ -f "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; done; }   # all files with this id: two tasks may share an id
-keep=" $(owned_by "$id" | tr '\n' ' ') $file "
-# runs in progress: registry entries younger than 6 h (an entry left by a run killed with -9 expires)
-running=$(find logs/running -type f -mmin -360 2>/dev/null | sed 's#.*/##; s#\.[0-9$]*$##')   # <id>.<pid> → <id>
-for a in $(ls logs/claim 2>/dev/null) $(cat logs/review-*.lock 2>/dev/null | sed 's/$/R/') $running; do
-  [ "$a" = "$id" ] || keep="$keep $(owned_by "$a" | tr '\n' ' ') "
-done
+# Owns: files of task file $1 (every `...` on its first Owns: line, like grep -m1 '^Owns:' | grep -o), appended to OWNED.
+# Bash builtins only (2026-12-25): a fork from a worker's agent-cli took ~2.5 s on this box, and the old grep|grep|tr per
+# owner made this guard slow enough to act on a stale owner list (see owners_now).
+owns_of() {
+  local l rest
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in Owns:*)
+      rest=${l%$'\r'}
+      while [[ $rest == *'`'*'`'* ]]; do rest=${rest#*'`'}; OWNED="$OWNED ${rest%%'`'*}"; rest=${rest#*'`'}; done
+      return ;;
+    esac
+  done < "$1"
+}
+owned_by() { local t; OWNED=""; for t in tasks/"$1"-*.md; do [ -f "$t" ] && owns_of "$t"; done; }   # all files with this id: two tasks may share an id
+# files that another claim, review lock or run in progress owns RIGHT NOW, in NOW_KEEP. Read again just before each
+# revert: on 2026-12-25 the owner list was read 20-35 min before the reverts (slow checks in between), claims made in
+# that window were missing, and this guard reverted q-api.js (T4585), lessons-spring.js (T4608), lessons-security.js (T3022).
+owners_now() {
+  local a d lk; NOW_KEEP=""
+  for d in logs/claim/*/; do
+    [ -d "$d" ] || continue
+    a=${d%/}; a=${a##*/}
+    [ "$a" = "$id" ] || { owned_by "$a"; NOW_KEEP="$NOW_KEEP $OWNED "; }
+  done
+  for lk in logs/review-*.lock; do   # a review lock holds the id of the task under review; the review task is <id>R
+    [ -f "$lk" ] || continue
+    a=""; read -r a < "$lk"; a=${a%$'\r'}
+    [ -n "$a" ] && [ "${a}R" != "$id" ] && { owned_by "${a}R"; NOW_KEEP="$NOW_KEEP $OWNED "; }
+  done
+  # runs in progress: registry entries younger than 6 h (an entry left by a run killed with -9 expires)
+  for a in $(find logs/running -type f -mmin -360 2>/dev/null | sed 's#.*/##; s#\.[0-9$]*$##'); do   # <id>.<pid> → <id>
+    [ "$a" = "$id" ] || { owned_by "$a"; NOW_KEEP="$NOW_KEEP $OWNED "; }
+  done
+}
+owned_by "$id"; keep=" $OWNED $file "
 # also keep work of tasks that finished (DONE) but are not committed yet: no claim any more, still waiting for review
 committed=" $(git grep -l '^Status: DONE$' HEAD -- tasks/ 2>/dev/null | sed 's#^HEAD:##' | tr '
 ' ' ') "
+_is_done() { local l; while IFS= read -r l || [ -n "$l" ]; do [ "$l" = "Status: DONE" ] && return 0; done < "$1"; return 1; }   # = grep -q '^Status: DONE$'
+ref3d=$(mktemp) && touch -d '3 days ago' "$ref3d"
 for t in $(git status --porcelain -- tasks/ | awk '{print $NF}'); do
+  [ -f "$t" ] || continue   # deleted (a backlog file moved, …): nothing to keep, and no fork spent on it
   # legacy dirty task files (older than 3 days) are ignored. Was 6 h: a task DONE since the day before, waiting for its
   # commit, lost its reviewer's fixes to the guard of another run (labs-incident.js, T3351, 2026-12-07)
-  [ -n "$(find "$t" -mmin -4320 2>/dev/null)" ] || continue
+  [ "$t" -nt "$ref3d" ] || continue
   case "$t" in *R-review.md) continue ;; esac
-  grep -q '^Status: DONE$' "$t" 2>/dev/null || continue
+  _is_done "$t" || continue
   case "$committed" in *" $t "*) continue ;; esac
-  keep="$keep $(grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`' | tr '
-' ' ') "
+  OWNED=""; owns_of "$t"; keep="$keep $OWNED "
 done
+rm -f "$ref3d"
 for f in $(md5sum -c --quiet "$bak/before.md5" 2>/dev/null | sed -n 's/: FAILED.*//p'); do
   case "$keep" in *" $f "*) continue ;; esac
   # integrator committed this file while the agent ran (working tree == HEAD): keep it, do not roll back
   git diff --quiet HEAD -- "$f" 2>/dev/null && continue
+  owners_now
+  case "$NOW_KEEP" in *" $f "*) continue ;; esac
   tar xf "$bak/snap.tar" "$f" && echo "[$(date +%T)] guard $id: reverted unowned edit to $f" &&
     echo "[$(date '+%F %T')] $id reverted $f; claims: $(ls logs/claim 2>/dev/null | tr '
-' ' ')running: $(echo $running) keep:$keep" >> logs/guard-debug.log
+' ' ')keep:$keep now:$NOW_KEEP" >> logs/guard-debug.log
 done
 rm -f "$bak/snap.tar"
 # agents often write "Status: DONE — notes…"; autopilot needs the bare line
