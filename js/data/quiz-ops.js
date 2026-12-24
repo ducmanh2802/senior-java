@@ -11459,4 +11459,378 @@ jobs:
 - **IAM role từ chối**: chỉ áp dụng cho role cụ thể, user khác vẫn có thể xóa.
 - **AWS Config rule**: chỉ phát hiện sau khi xảy ra (detective), không ngăn trước khi xóa (preventive).
 > Senior tip: SCP có hiệu lực ngay cả trên account admin của member account. Hãy kết hợp SCP (chặn hành động nguy hiểm) với IAM policy (cấp quyền cần thiết) để có défense theo chiều sâu.`
-},);
+},
+
+{
+  id: 'qz-ai-111', topic: 'ai', level: 'senior',
+  q: 'AI đã sửa một lỗi test đỏ ba lần, mỗi lần thay 20–60 dòng, nhưng test vẫn đỏ và chi phí token tăng. Bạn nên làm gì trước khi gửi lại prompt cho AI?',
+  options: [
+    'Giữ nguyên phiên và yêu cầu AI sửa tiếp, vì mỗi lần có thể khác nhau',
+    'Dán thêm toàn bộ log và file liên quan để AI có nhiều ngữ cảnh hơn',
+    'Đổi sang model lớn hơn và tăng temperature để AI sáng tạo hơn',
+    'Tái hiện lỗi bằng một test nhỏ hoặc script tối giản, thu hẹp code/config/dữ liệu, ghi lại đã thử và giả thuyết, rồi yêu cầu AI nêu nguyên nhân và kế hoạch trước khi patch; dừng nếu không có giả thuyết mới'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Vòng lặp "sửa tiếp" không tiến nếu không có giả thuyết và test tái hiện. Đóng băng phạm vi, tái hiện lỗi bằng test nhỏ, ghi lại đã thử, rồi mới yêu cầu AI giải thích nguyên nhân và nêu kế hoạch trước khi sửa; nếu ba vòng không tạo ra giả thuyết mới thì dừng và chẩn đoán bằng dữ liệu.
+
+### Cơ chế
+AI chỉ thấy đúng ngữ cảnh bạn đưa. Mỗi lần "sửa" là một giả thuyết không kiểm chứng; nếu patch tiếp trên nền patch trước, code dễ nhiễm bẩn và test đỏ có thể do lỗi khác. Test nhỏ (một method, một fixture, một input) giúp "đỏ" cố định: trước và sau mỗi patch, cùng input, cùng kỳ vọng, cùng môi trường.
+
+### Ví dụ
+Lỗi hoàn tiền 10% nhưng đơn bị trừ 20%. Test chỉ cần tạo một đơn 1.000.000, gọi hành động hoàn, kiểm số tiền còn lại và trạng thái đơn; không cần toàn bộ luồng đặt hàng. Ghi rõ đã thử: đổi thứ tự update, sửa query, thêm log. Ba lần sửa 20–60 dòng mà test vẫn đỏ thường là do giả thuyết sai (ví dụ lỗi ở lớp khác hoặc dữ liệu fixture), không phải do AI thiếu thông minh.
+
+### Vì sao các phương án khác sai
+- **Giữ phiên và sửa tiếp**: sai, mỗi lượt có thể lặp lại cùng giả định; chi phí tăng mà tiến bộ không chắc.
+- **Dán thêm log/file**: có thể thêm ngữ cảnh hữu ích, nhưng nếu không thu hẹp thì AI dễ bị nhiễu và tốn token; log production cũng có secret/PII.
+- **Đổi model lớn hơn/tăng temperature**: không sửa nguyên nhân gốc; tăng temperature thường làm output kém đoán hơn, không phù hợp debugging.
+
+> Senior tip: đặt quy tắc dừng: nếu ba vòng không có giả thuyết mới hoặc số dòng thay đổi tăng mà test vẫn đỏ, dừng vòng AI, thu hẹp phạm vi, chạy profiler/log/DB và nhờ người có ngữ cảnh hệ thống. Đo số vòng sửa mỗi PR để thấy quy trình có thực sự tiến hay chỉ tốn token.`
+},
+{
+  id: 'qz-ai-112', topic: 'ai', level: 'mid',
+  q: 'Bạn dán một lỗi production cho AI coding assistant để sửa. Đâu là bối cảnh cần thiết để kết quả đúng, thay vì dán cả repo?',
+  options: [
+    'Chỉ cần thông báo lỗi và tên file',
+    'Toàn bộ repository và toàn bộ log để AI tự chọn',
+    'Stacktrace gốc, file/dòng liên quan, phiên bản Java/Spring/DB, dữ liệu hoặc test tái hiện, hành vi mong đợi và ràng buộc (nhiều user, dữ liệu lớn, phiên bản đang chạy)',
+    'Mô tả cảm nhận của người dùng và tên lỗi'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Prompt tốt là đủ để tái hiện lỗi, hiểu ràng buộc và biết khi nào là "đúng". Dán thừa làm nhiễu, tốn token và có thể lộ dữ liệu nhạy cảm; dán quá ít thì AI đoán.
+
+### Cơ chế
+AI tạo câu trả lời dựa trên ngữ cảnh. Thiếu phiên bản thư viện, nó có thể dùng API không có trong project; thiếu dữ liệu/test, nó không biết lỗi chỉ xảy ra với dữ liệu nào; thiếu hành vi mong đợi, nó có thể sửa cho "không lỗi" nhưng sai nghiệp vụ. Stacktrace gốc cho biết lớp/dòng và exception; file/dòng cho biết code; phiên bản Java/Spring/DB cho biết API và hành vi; test tái hiện cho biết điều kiện đúng.
+
+### Ví dụ
+Lỗi 500 tại OrderService.cancel: đưa stacktrace, file và dòng, phiên bản Java 17/Spring Boot 3.2/PostgreSQL, id đơn hoặc payload mẫu, test đang đỏ, và mong đợi trả 409 với message nghiệp vụ thay vì 500. Không cần dán cả module khác; nếu cần, chỉ dán interface và class liên quan, kèm chú thích dữ liệu đã ẩn.
+
+### Vì sao các phương án khác sai
+- **Chỉ lỗi và tên file**: thiếu ngữ cảnh để biết nguyên nhân và ràng buộc; AI có thể sửa đúng chỗ dán nhưng sai hệ thống.
+- **Cả repo và cả log**: quá nhiều nhiễu, có thể chứa secret/PII, và AI dễ bị dẫn dắt bởi file không liên quan; chi phí token tăng.
+- **Chỉ cảm nhận và tên lỗi**: không đủ dữ liệu để tái hiện; "chậm" hay "lỗi" cần số liệu, thời gian, tần suất, dữ liệu.
+
+> Senior tip: dùng template bug report: môi trường, bước tái hiện, log/stacktrace, ảnh hưởng (ai, bao nhiêu, khi nào), dữ liệu đã ẩn, đã thử, tiêu chí pass. Đây là kỹ năng dùng AI tốt cũng là kỹ năng giao tiếp với đồng nghiệp.`
+},
+{
+  id: 'qz-ai-113', topic: 'ai', level: 'senior', multi: true,
+  q: 'Về @Transactional trong Spring Boot, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Khi method A trong cùng bean gọi method B có @Transactional qua this.b(), proxy không tham gia nên transaction của B thường không được áp dụng như mong đợi',
+    'Muốn transaction cho B, tách B thành bean khác (và inject) hoặc dùng TransactionTemplate/cơ chế do bạn tự kiểm soát, thay vì trông vào self-invocation',
+    '@Transactional trên private method vẫn hoạt động vì Spring proxy vẫn gọi method đó',
+    'Thêm @EnableTransactionManagement sẽ tự xử lý self-invocation'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Spring thường tạo proxy AOP để bọc method public và mở/khóa transaction. Khi method A gọi method B qua this trong cùng bean, lời gọi không đi qua proxy, nên @Transactional của B thường không có hiệu lực như kỳ vọng; cách chắc chắn là tách B sang bean khác hoặc tự quản lý transaction.
+
+### Cơ chế
+{{@Transactional}} là annotation của Spring; Spring Boot bật cơ chế transaction management và tạo proxy cho bean có annotation. Proxy là một đối tượng khác nằm trước bean thật; công tắc mở/khóa transaction nằm ở proxy. Khi A gọi B bằng this.b(), code gọi thực thể gốc, không qua proxy, nên annotation không được xử lý. Nếu A là bean được inject và gọi orderService.cancel() từ bean khác, lời gọi đi qua proxy và hoạt động như mong đợi.
+
+### Ví dụ
+Bean OrderService có method cancel() gọi doCancel() có @Transactional. Nếu cả hai trong cùng class và gọi this.doCancel(), transaction của doCancel có thể không bắt đầu; nếu cần cập nhật hai bảng một unit of work, tách CancelService và inject vào OrderService, hoặc dùng TransactionTemplate để tự bắt/khóa transaction. Code ngắn: class chứa method gọi method khác; sau khi tách bean, test kiểm cả hai thay đổi thành công hoặc rollback cả hai.
+
+### Vì sao các phương án khác sai
+- **Private method**: proxy mặc định không can thiệp vào private (và với proxy dựa trên subclass, final cũng có hạn chế), nên annotation không tạo transaction như mong đợi; đừng giả định "public" là đủ cho mọi cách gọi.
+- **{{@EnableTransactionManagement}}**: chỉ bật/tích hợp infrastructure transaction, không thay đổi đường gọi từ this sang proxy; nó không tự biến self-invocation thành gọi qua proxy.
+
+> Senior tip: thiết kế transaction theo đơn vị nghiệp vụ ở biên bean/service, không nhờ self-invocation; nếu transaction phải bao gồm nhiều bean, hãy để lớp ngoài gọi chúng. Test với transaction thật (rollback khi lỗi) vì test đơn vị có thể không dựng proxy và sẽ "đoán" cho đúng.`
+},
+{
+  id: 'qz-ai-114', topic: 'ai', level: 'senior',
+  q: 'Một trang liệt kê 50 đơn hàng, mỗi đơn có danh sách sản phẩm; AI sinh code gọi repository trong vòng lặp để lấy sản phẩm. Biểu hiện và cách xử lý đúng nào?',
+  options: [
+    'Đó là N+1: một query cho danh sách + một query cho mỗi đơn; đếm số query mỗi trang bằng datasource-proxy/Hibernate statistics và sửa bằng join fetch/@EntityGraph/batch fetching (hoặc chỉ cần những gì hiển thị)',
+    'N+1 chỉ xảy ra với JDBC thuần, JPA không có',
+    'Thêm @Transactional là đủ vì tất cả query nằm trong một transaction',
+    'Tăng page size là cách duy nhất và thường đủ'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** N+1 là pattern query lặp: một query chính rồi một query phụ cho mỗi dòng. Với 50 đơn, có thể 1 query danh sách + 50 query sản phẩm = 51 query. Đếm query mỗi request, rồi sửa bằng chiến lược fetch (join fetch/@EntityGraph/batch) hoặc chỉ nạp dữ liệu cần hiển thị; thêm transaction không giảm số query.
+
+### Cơ chế
+JPA mặc định có thể LAZY: khi bạn gọi getter quan hệ chưa nạp, Hibernate gửi query mới. Vòng lặp 50 đơn gọi 50 lần → 50 query phụ. join fetch gộp vào một query (có thể dòng lặp, cần distinct hoặc cấu hình phù hợp), @EntityGraph khai báo quan hệ nạp kèm, default_batch_fetch_size gom nhiều query thành một vài query batch. Transaction chỉ bảo đảm tính nhất quán/đóng transaction, không gộp query thành một.
+
+### Ví dụ
+Trang 50 đơn: 1 query đơn + 50 query sản phẩm. Nếu mỗi query 2 ms, tổng ~100 ms chỉ cho query (không tính xử lý); 500 đơn → ~1000 query phụ. Với dữ liệu lớn, thời gian tăng gần tuyến tính theo số đơn. Sửa bằng fetch join có thể còn 1–2 query, nhưng nếu join nhiều collection thì số dòng phình; dùng batch fetch hoặc tách query theo nhu cầu.
+
+### Vì sao các phương án khác sai
+- **JDBC thuần**: N+1 không đặc thù JPA; bất kỳ loop gọi query nào cũng có thể N+1.
+- **Thêm @Transactional**: transaction không gộp query; nó còn có thể giữ connection/lock lâu hơn.
+- **Tăng page size**: page size không sửa số query phụ mỗi dòng; nó chỉ đổi số dòng trang, đôi khi làm tải nặng hơn.
+
+> Senior tip: đo query count và thời gian trên dữ liệu thật (ví dụ 10k/1M đơn), không chỉ dữ liệu test 5 dòng; theo dõi p95 và số query trong dashboard. Cẩn thận join fetch nhiều collection có thể gây dòng nhân; hãy chọn fetch/batch theo pattern hiển thị và đo lại.`
+},
+{
+  id: 'qz-ai-115', topic: 'ai', level: 'senior', multi: true,
+  q: 'Về retry cho HTTP POST và idempotency, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'POST tạo mới thường không idempotent mặc định: retry sau timeout có thể tạo hai bản ghi, nên cần idempotency key hoặc nghiệp vụ kiểm tra trùng',
+    'Với cần retry, client gửi idempotency key (và/hoặc server lưu key -> kết quả) để lần gửi sau trả lại kết quả cũ thay vì tạo bản mới; retry nên giới hạn số lần/độ trễ và chỉ retry lỗi có thể an toàn',
+    'Retry 5xx luôn an toàn vì lỗi phía server chưa chắc đã xử lý xong nên không thể tạo dữ liệu',
+    'Chỉ cần giảm timeout là đủ, không cần idempotency key vì client sẽ tự trùng lặp'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Retry là bổ trợ cho lỗi tạm thời, không bảo đảm "đúng một lần". POST tạo mới thường không idempotent; sau timeout bạn không biết server đã xử lý hay chưa. Cần idempotency key (hoặc nghiệp vụ trùng) để retry an toàn; 5xx không đảm bảo server chưa xử lý.
+
+### Cơ chế
+Idempotent nghĩa là lặp nhiều lần cùng thao tác cho cùng kết quả cuối. GET/PUT/DELETE thường có tính idempotent theo HTTP (PUT/DELETE có thể thay thế/xoá), nhưng POST tạo tài nguyên thường không. Timeout client không cho biết server đã nhận; retry có thể tạo bản thứ hai. Idempotency key là chuỗi duy nhất (ví dụ UUID) gắn với một request nghiệp vụ; server lưu key kèm payload/hash và kết quả; cùng key cùng payload thì trả lại kết quả cũ, key khác payload thì lỗi; key có TTL để dọn. Retry nên có backoff/jitter, giới hạn lần, và chỉ lỗi có thể an toàn (mất kết nối, 502/503/504 tùy ngữ cảnh), không retry lỗi xác nhận 400/401/403/422 nếu không có lý do.
+
+### Ví dụ
+Đặt đơn 200.000: client gửi POST, server đã tạo đơn nhưng phản hồi chậm, client timeout sau 3 giây rồi retry. Không key → có thể 2 đơn 400.000. Có key order-req-123 và server dedupe: lần retry trả đơn đầu, không tạo mới. Nếu cùng key nhưng đổi số lượng, server nên từ chối để tránh ghi nhầm.
+
+### Vì sao các phương án khác sai
+- **Retry 5xx luôn an toàn**: sai, server có thể đã xử lý xong rồi mới lỗi phía client/ngoài; 5xx không suy ra "chưa có tác dụng".
+- **Chỉ giảm timeout**: timeout ngắn hơn có thể tăng tỷ lệ retry, không giải quyết trùng; nếu không idempotency, nguy cơ tăng.
+
+> Senior tip: đặt idempotency cho thao tác tạo thanh toán quan trọng (đơn, thanh toán, email marketing), dùng key do client/sự kiện tạo và lưu với TTL; theo dõi tỉ lệ retry, số lần dedupe, và lỗi payload không khớp. Đừng retry vô điều kiện toàn bộ POST; phân loại lỗi và có logic nghiệp vụ chống trùng ở tầng giao dịch.`
+},
+{
+  id: 'qz-ai-116', topic: 'ai', level: 'mid',
+  q: 'Một @Service là singleton, một field private final SimpleDateFormat fmt = new SimpleDateFormat("dd/MM/yyyy") dùng chung cho mọi request. Điều gì đúng?',
+  options: [
+    'An toàn vì mỗi request chạy trên một thread riêng, nên field không bị chia sẻ',
+    'Thêm synchronized ở từng method là đủ cho mọi trường hợp, kể cả khi code gọi từ nhiều lớp',
+    'SimpleDateFormat không thread-safe; dùng DateTimeFormatter (immutable) hoặc ThreadLocal, hoặc tạo mới trong method; đừng dùng field share chung',
+    'Đổi bean sang prototype sẽ sửa lỗi này cho mọi chỗ inject'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** SimpleDateFormat giữ trạng thái nội bộ (thời gian hiện tại, bộ quy tắc parse) nên không an toàn khi dùng chung. Bean là singleton nghĩa là một instance cho toàn ứng dụng, nhiều request/thread cùng gọi; dùng DateTimeFormatter (không đổi được, an toàn theo luồng) hoặc ThreadLocal/tạo mới trong method là cách đúng; prototype không sửa mọi chỗ dùng.
+
+### Cơ chế
+SimpleDateFormat có Calendar/Date bên trong và các phương thức format/parse ghi trạng thái; hai thread gọi chung một object có thể ghi đè trạng thái, dẫn tới ngày/timezone sai hoặc lỗi. DateTimeFormatter là immutable và an toàn khi chia sẻ. ThreadLocal cho mỗi thread một bản sao, nhưng phải nhớ dọn/giám sát memory nếu dung lượng lớn; tạo mới mỗi lần dễ hiểu nhưng tốn CPU. Prototype tạo instance mới cho mỗi điểm inject, không phải cho mỗi thread; nhiều nơi vẫn có thể có instance riêng, nhưng logic chia sẻ còn lại.
+
+### Ví dụ
+100 request cùng lúc gọi fmt.format(now) trên cùng field. Kết quả có thể ra ngày/số tháng lệch, hoặc exception do trạng thái bị đổi giữa format. Nếu dùng DateTimeFormatter.ofPattern("dd/MM/yyyy") là static final, mọi thread dùng cùng một object immutable và an toàn. Nếu buộc phải dùng SimpleDateFormat, ThreadLocal<SimpleDateFormat> và tạo theo locale/mẫu cần, không reuse cross-thread.
+
+### Vì sao các phương án khác sai
+- **Mỗi request một thread**: thread isolation không làm object isolation; field là shared state của singleton, không phải local variable.
+- **synchronized từng method**: chỉ bảo vệ đoạn code trong method đó; nếu state được dùng qua nhiều method/lớp hoặc có path không khóa, lỗi vẫn còn; synchronization cũng giới hạn throughput.
+- **Prototype**: giảm chia sẻ ở điểm inject, nhưng không đảm bảo mọi code dùng cùng một field theo thread; đây không phải giải pháp chung cho thread-safety.
+
+> Senior tip: Java 8+ ưu tiên DateTimeFormatter/Instant/LocalDate thay cho SimpleDateFormat; nếu phải dùng cũ, ThreadLocal và test đa luồng lặp nhiều lần (không dựa vào may rủi) để phát hiện race. Với field stateless trong singleton, hãy giữ field immutable hoặc tính lại trong method.`
+},
+{
+  id: 'qz-ai-117', topic: 'ai', level: 'senior',
+  q: 'AI sinh code Java gọi một method/API mà bạn không chắc có trong phiên bản thư viện đang dùng. Cách kiểm tra đúng trước khi merge là gì?',
+  options: [
+    'Tin vào câu trả lời của AI nếu nó khẳng định API tồn tại',
+    'Chỉ cần IDE autocomplete hiển thị method, không cần build',
+    'Thêm dependency mới nhất để API có mặt, rồi chạy thử',
+    'Build/compile với đúng dependency và version (pom/gradle/BOM), kiểm tra release note/javadoc của phiên bản đó; nếu API không có thì sửa, không thêm dependency mới chỉ để khớp code AI sinh'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** API bịa/sai phiên bản là lỗi phổ biến. Build với đúng classpath là cách chắc chắn nhất để phát hiện method/class không tồn tại, nhưng compile không thay thế test hành vi và kiểm tra version runtime; không nên thêm dependency mới chỉ để code AI sinh chạy được.
+
+### Cơ chế
+Java compile cần class/method trên classpath. Nếu thiếu, thường ra lỗi compile (cannot find symbol). Rủi ro khác: cùng tên class/khung ở nhiều library hoặc version khác nhau có thể compile rồi fail runtime hoặc hành vi khác (NoSuchMethodError, ClassNotFoundException, incompatible class change). Dependency management (pom.xml/gradle, BOM) quyết định phiên bản thực tế; kiểm tra dependency tree và release note/javadoc của đúng version. Spring Boot 2 dùng javax.*, Spring Boot 3 dùng jakarta.*; JPA/Hibernate cũng có version riêng.
+
+### Ví dụ
+AI dùng javax.persistence.Entity trong ứng dụng Spring Boot 3.2: với dependency đúng là jakarta, build lỗi hoặc code không map đúng; sửa import/đối tượng sang jakarta.persistence, không thêm một jar javax cũ để "làm nó compile". Hoặc AI dùng method chỉ có ở Spring 3.5 nhưng project chạy 3.2: build với dependency 3.2 lỗi; không nâng toàn bộ framework chỉ cho một method mà không đánh giá rủi ro.
+
+### Vì sao các phương án khác sai
+- **Tin AI**: AI có thể nhầm version hoặc tên API; tự khẳng định không phải bằng chứng.
+- **IDE autocomplete**: index có thể lấy từ library khác/version hoặc chưa sync; không thay thế build với dependency thật.
+- **Thêm dependency mới nhất**: có thể xung đột version, thay đổi hành vi, rủi ro bảo mật/license; chỉ nên thêm khi thật cần và có lý do.
+
+> Senior tip: pin version, dùng BOM, review cả diff dependency; nếu AI thêm dependency, hỏi vì sao, phiên bản nào, license/CVE; chạy build/test ở môi trường giống production. Compile là cửa đầu, không là cửa cuối: test tích hợp với DB/thiết bị thật để bắt lỗi runtime/hành vi.`
+},
+{
+  id: 'qz-ai-118', topic: 'ai', level: 'mid', multi: true,
+  q: 'Về TDD khi làm với AI coding assistant, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Viết/giữ test acceptance trước, chạy để thấy đỏ (hoặc dùng characterization test cho code cũ) rồi mới làm code; test phải kiểm hành vi/giá trị kỳ vọng độc lập, không chỉ chép lại implementation',
+    'Nếu AI viết test và code cùng lúc, cả hai có thể chia sẻ giả định sai; cần test độc lập/acceptance và kiểm tra rằng test đỏ khi thay logic (mutation/đo hỏng)',
+    'TDD với AI là viết code trước rồi viết test sau, miễn test cuối cùng xanh',
+    'AI viết test xanh ngay lập tức là bằng chứng code đúng'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** TDD là vòng test đỏ → code xanh → refactor. Với AI, test phải độc lập với implementation và thực sự đỏ trước khi code; nếu AI viết test và code cùng lúc, cả hai có thể cùng sai. Test xanh không bằng chứng nếu nó chỉ lặp code hoặc assert mock được gọi.
+
+### Cơ chế
+Test acceptance mô tả hành vi người dùng (ví dụ hoàn 10% đơn 1.000.000 → trừ 100.000, ghi log, trả trạng thái đúng). Chạy trước khi code, kỳ vọng đỏ; rồi viết code tối thiểu để xanh, refactor, chạy lại. Characterization test dùng cho code legacy: ghi hành vi hiện tại (kể cả khi chưa chắc đúng) để phát hiện thay đổi; nếu hành vi là bug, quyết định có sửa và có test mới. Mutation: đổi logic (ví dụ + thành -, bỏ branch) và xem test có đỏ không; nếu không, test chưa kiểm được hành vi đó. Coverage đo số dòng được chạy, không đo chất lượng assertion.
+
+### Ví dụ
+Code AI trả amount * 1.1 cho phí. Test assert amount * 1.1 sẽ xanh nhưng mã hóa sai nếu nghiệp vụ là amount * 0.9; test assert amount (không phình) sẽ đỏ và chỉ ra vấn đề. Hoặc test chỉ verify service gọi repository, không kiểm giá trị/rounding/timezone → xanh dù tính tiền sai.
+
+### Vì sao các phương án khác sai
+- **Code trước, test sau**: có thể viết test khớp code (tautological) và bỏ sót yêu cầu; TDD cần "đỏ" có ý nghĩa.
+- **AI test xanh ngay**: xanh có thể do test quá lỏng hoặc cùng giả định với code; không phải bằng chứng correctness.
+
+> Senior tip: review test như code, yêu cầu AI nêu input/expected và case biên (0, âm, giới hạn, timezone); chạy test acceptance trong CI, không chỉ local; dùng mutation/đổi logic có kiểm soát để kiểm test. Nếu không giải thích được vì sao test đỏ trước khi code, đừng coi là TDD.`
+},
+{
+  id: 'qz-ai-119', topic: 'ai', level: 'senior', multi: true,
+  q: 'Khi rollout AI coding assistant cho team, cách đo năng suất/chi phí nào hợp lý? Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Đo số dòng code, số commit hoặc số token mỗi prompt làm chỉ số chính vì chúng dễ lấy',
+    'Đo kết quả/flow: lead time, change failure rate, số vòng sửa/review, bug lọt production, chi phí mỗi thay đổi được merge/chấp nhận, tách theo loại việc',
+    'So sánh từng dev theo commit/ngày hoặc token tiêu dùng là cách đánh giá năng suất tốt nhất',
+    'Chỉ cần xem token tăng/giảm để kết luận AI có hiệu quả',
+    'Nên so sánh nhóm dùng/không dùng hoặc cùng loại việc, cùng thời gian, và xem cả chất lượng + chi phí, không chỉ tốc độ'
+  ],
+  answer: [1, 4],
+  explain: `**Tóm tắt:** Đo kết quả và chi phí trên từng thay đổi/loại việc, không đo activity. Chỉ số tốt: lead time từ yêu cầu đến production, change failure rate, số vòng sửa/review, bug lọt, chi phí mỗi thay đổi được chấp nhận, tách theo loại việc; so sánh nhóm/cùng loại việc và cùng thời gian, gồm cả chất lượng. Chỉ số xấu: số dòng/commit/token mỗi prompt, xếp hạng từng dev theo commit/ngày.
+
+### Cơ chế
+AI có thể tăng lượng code output nhưng không nhất thiết tăng giá trị; code có thể bị review nhiều hơn, bug lọt hơn, hoặc chi phí token tăng mà lead time không giảm. Dùng dữ liệu sẵn có (issue tracker, Git, CI, incident) để đo; pilot nhóm và baseline, định nghĩa chỉ số trước khi rollout. "Change failure rate" = tỉ lệ thay đổi gây lỗi/rollback/incident; "lead time" = thời gian từ yêu cầu đến production; "chi phí mỗi thay đổi được merge" gồm token/compute/người + thời gian review. Xem cả review time: AI có thể làm dev viết nhanh hơn nhưng review tắc.
+
+### Ví dụ
+10 dev, 2 tuần, nhóm A dùng AI, nhóm B không, cùng 20 task bug nhỏ. A lead time giảm 20%, nhưng change failure rate tăng 3 điểm và review time tăng; chi phí token/người tăng. Kết luận: chưa có lợi net trên loại việc này; thử loại task khác hoặc điều chỉnh quy trình review. Đừng kết luận từ "A commit nhiều hơn".
+
+### Vì sao các phương án khác sai
+- **Số dòng/commit/token mỗi prompt**: dễ tối đa hóa, không đo giá trị; có thể sinh code thừa/commit rác, token là chi phí chứ không phải năng suất.
+- **Xếp hạng từng dev theo commit/ngày/token**: tạo gaming, bỏ qua độ khó/bổ trần; năng suất là năng lực nhóm/flow, không phải so sánh cá nhân.
+- **Chỉ xem token tăng/giảm**: không có mối quan hệ nhân quả với chất lượng/tốc độ; token có thể tăng vì context dài, không phải hiệu quả.
+
+> Senior tip: công bố chỉ số và cách tính trước khi dùng; tránh thưởng theo số commit/dòng; đo cả chất lượng (bug lọt, incident, rollback) và chi phí; nếu chỉ tăng tốc viết code nhưng review/incident tăng thì chưa có lợi. Theo dõi theo loại việc (bug, feature, refactor) vì hiệu ứng AI khác nhau.`
+},
+{
+  id: 'qz-ai-120', topic: 'ai', level: 'mid',
+  q: 'Trong khi debug, một dev dán thẳng mật khẩu DB và một file CSV có số điện thoại/email khách hàng vào prompt cho AI. Việc đầu tiên nào nên làm?',
+  options: [
+    'Chỉ xoá đoạn chat, không cần làm gì khác',
+    'Coi secret đã lộ: rotate/revoke ngay, kiểm tra log/retention/training của nhà cung cấp, rồi redact/PII giảm thiểu (anonymize) và dùng secret manager/env/local; dữ liệu nhạy cảm không dán vào prompt',
+    'Gửi secret qua file riêng/kênh encrypted để AI dùng, vì prompt là công khai',
+    'Đổi sang model khác và giữ nguyên dữ liệu'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Secret/PII trong prompt là dữ liệu rời biên giới hệ thống. Xử lý như sự cố: rotate/revoke secret, kiểm tra log/retention/training của nhà cung cấp, giảm thiểu dữ liệu (redact/anonymize), dùng secret manager/env/local; xoá chat không phải xoá log/backup/training.
+
+### Cơ chế
+Prompt có thể được log ở client/server/provider, nằm trong thẻ/history, hoặc dùng để huấn luyện nếu không có thỏa thuận chặn. Mật khẩu DB bị lộ nên được coi là đã bị xâm phạm: rotate/revoke credential, kiểm tra access log, xem ai/nơi nào đã dùng. PII (số điện thoại/email/CMND) cần giảm thiểu theo quy định bảo vệ dữ liệu; redact bằng placeholder (ví dụ 0123****4567) nhưng giữ đủ cấu trúc để debug; ẩn/hash theo nhu cầu. Secret manager/env/IAM role/proxy gateway giúp secret không nằm trong code/prompt; nếu đã lộ, có checklist incident và thời gian rotate.
+
+### Ví dụ
+DB password trong prompt → rotate credential ngay, kiểm tra log truy cập, xoá/giữ log theo policy, cập nhật secret manager. CSV 10.000 khách → chỉ gửi 10 dòng đã anonymize hoặc gửi schema/mẫu; nếu cần xử lý cả file, chạy trên môi trường nội bộ/đã mã hóa và không gửi ra LLM công cộng.
+
+### Vì sao các phương án khác sai
+- **Chỉ xoá chat**: có thể không xoá log server/backup/provider training; secret vẫn có thể bị dùng.
+- **File riêng/kênh encrypted**: dữ liệu vẫn rời biên và có thể log; "encrypted" không tự bảo vệ nếu key/nơi lưu không kiểm soát.
+- **Đổi model**: model khác cũng nhận cùng dữ liệu; vấn đề là dữ liệu/policy, không phải model.
+
+> Senior tip: quy tắc "không dán secret/PII"; dùng allowlist/denylist và gateway chặn; nếu đã lộ, có checklist incident (phát hiện, khóa, rotate, thông báo, phòng ngừa) và đo thời gian khôi phục. Hỏi AI bằng giá trị giả/placeholder, không dùng secret thật.`
+},
+{
+  id: 'qz-ai-121', topic: 'ai', level: 'senior', multi: true,
+  q: 'Khi review PR do AI sinh ra, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Reviewer phải đọc diff, chạy test/build đúng dependency/version và kiểm tra vùng rủi ro (transaction, query/N+1, concurrency, bảo mật, migration, secret); AI tự review không thay thế người review',
+    'AI review có thể bắt lỗi style/simple bug nhưng thiếu bối cảnh nghiệp vụ/hệ thống; dùng như lưới thứ hai, không phải duy nhất',
+    'PR do AI sinh thường ít cần review vì code gọn và tự tin',
+    'Chỉ cần đọc summary AI tự viết và kết luận, không chạy test'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Code AI trông gọn/tự tin nhưng có thể sai ở runtime, nghiệp vụ và bối cảnh hệ thống. Review con người nên đọc diff, chạy test/build đúng môi trường, kiểm tra vùng rủi ro và yêu cầu giải thích thay đổi; AI review là lưới hỗ trợ, không thay thế.
+
+### Cơ chế
+Diff đầy đủ cho thấy mọi thay đổi, kể cả code sinh ra không ai đọc. Build/test với dependency/version thật (không phải IDE giả định) phát hiện API sai, lỗi biên dịch, test đỏ. Kiểm tra transaction/N+1/concurrency/bảo mật/migration/secret vì những lỗi này thường compile xanh. AI self-review có thể bắt style, đơn giản, một số bug phổ biến, nhưng thiếu ngữ cảnh nghiệp vụ, dữ liệu lớn, lịch sử quy trình; nó cũng có thể tự duyệt lỗi hoặc bỏ sót. Yêu cầu người viết/producer giải thích từng thay đổi và test; nếu không giải thích được, chưa merge.
+
+### Ví dụ
+AI thêm vòng lặp gọi repository trong list (N+1) hoặc @Transactional self-invocation; AI tự review nói "ok" vì không thấy proxy/đếm query. Reviewer chạy test đếm query hoặc đọc diff, phát hiện và sửa. Hoặc AI thêm migration NOT NULL mà không cân nhắc lock/backfill; reviewer kiểm kế hoạch migration.
+
+### Vì sao các phương án khác sai
+- **Ít cần review**: code gọn/tự tin không đồng nghĩa đúng; AI hay sai ở chỗ khó thấy.
+- **Chỉ đọc summary**: summary do AI tự viết có thể bỏ qua thay đổi/lỗi; summary không thay diff/test.
+
+> Senior tip: dùng checklist cố định cho AI PR (build/test đúng version, query count, transaction, concurrency, PII/secret, migration, license) và yêu cầu giải thích; đo tần suất lỗi theo tuần/tuần để cải thiện prompt/quy trình. Review như review code thường, nhưng cao hơn cho vùng tiền/bảo mật/hạ tầng.`
+},
+{
+  id: 'qz-ai-122', topic: 'ai', level: 'lead',
+  q: 'Team muốn dùng AI viết migration production: thêm column NOT NULL, backfill hàng chục triệu dòng, đổi kiểu cột. Cách tiếp cận đúng về vai trò AI là gì?',
+  options: [
+    'Cho AI viết migration hoàn chỉnh và chạy ngay nếu syntax và test staging xanh',
+    'AI luôn tốt hơn DB admin vì biết SQL, nên chỉ cần review syntax',
+    'AI có thể phác/suggest, nhưng migration có rủi ro không hoàn tác/lock/data loss phải do người chịu trách nhiệm review; dùng bước nhỏ, có backup, chạy staging với dữ liệu giống, kiểm tra lock/time/rollback và đo sau mỗi bước; không để AI tự quyết định và tự chạy production',
+    'Không bao giờ dùng AI cho SQL, kể cả SELECT'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** AI hữu ích để phác/diagnose/suggest, nhưng migration production là quyết định có rủi ro không hoàn tác/lock/data loss. Cần người chịu trách nhiệm review, kế hoạch khôi phục, chạy staging với dữ liệu giống, bước nhỏ và đo sau mỗi bước; không để AI tự quyết định/tự chạy production.
+
+### Cơ chế
+Thêm column NOT NULL có thể cần default/backfill, và trên bảng lớn có thể gây lock/chờ; backfill hàng chục triệu dòng một transaction có thể tạo log/lock lớn, ảnh hưởng replication/IO; đổi kiểu cột có thể cần bảng mới/dual write/copy, rollback không luôn đơn giản. Migration nên tách: thêm nullable/default, backfill theo batch có throttle, tạo index/concurrently nếu DB hỗ trợ, enforce constraint sau khi dữ liệu sạch; mỗi bước có checkpoint, đo thời gian/lock/replication, kế hoạch rollback/stop. Staging cần giống về kích thước/khung nhìn (không nhất thiết dữ liệu giống hoàn toàn), chạy workload giống.
+
+### Ví dụ
+30 triệu dòng, thêm status NOT NULL: không chạy một ALTER + UPDATE khổng lồ; thêm cột nullable/default (tuỳ DB), backfill theo batch (ví dụ 10.000 dòng/lần, delay, monitor), sau đó thêm constraint NOT NULL khi đủ. Đo lock/time, replication lag, error rate; có cách rollback/ tạm dừng. AI có thể viết SQL/kịch bản, nhưng người review bảng kế hoạch và chạy có giám sát.
+
+### Vì sao các phương án khác sai
+- **Chạy ngay vì staging xanh**: staging thường nhỏ/khác workload; production volume/lock/IO khác, test syntax không đủ.
+- **AI tốt hơn DB admin**: AI không biết data/lock/phải dùng của hệ thống và không chịu trách nhiệm; review syntax không đủ.
+- **Không dùng AI cho SQL**: quá hẹp; AI hỗ trợ SELECT/tối ưu/troubleshoot có thể hữu ích; vấn đề là hành động rủi ro và trách nhiệm.
+
+> Senior tip: checklist migration: mục tiêu, dữ liệu, thời gian, lock/IO/replication, rollback, impact; AI soạn draft, người review, chạy nhỏ trước, có stop/dừng; đo p95/lock/replication sau mỗi bước và có người can thiệp. Không đưa quyết định không hoàn tác cho AI.`
+},
+{
+  id: 'qz-ai-123', topic: 'ai', level: 'senior',
+  q: 'AI viết test cho một method tính tiền; test gọi method và so kết quả với chính output của method (hoặc chỉ assert mock được gọi). Điểm nào đúng?',
+  options: [
+    'Test có thể là "tautological": không kiểm hành vi độc lập nên không phát hiện logic sai; cần kỳ vọng/giá trị fixture riêng, thêm case biên, và kiểm test đỏ khi hủy/đổi logic (mutation)',
+    'Test như vậy đủ vì nó xanh và coverage cao',
+    'Chỉ cần tăng coverage % là đủ, không cần xem assertion',
+    'Nếu AI viết test cùng code, luôn được tin là đúng'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Test phải phản ánh yêu cầu, không lặp code. Test gọi method và so với chính output, hoặc chỉ assert mock được gọi, có thể xanh dù logic sai (tautological). Cần expected/giá trị fixture độc lập, case biên, và kiểm test đỏ khi hủy/đổi logic (mutation).
+
+### Cơ chế
+assertEquals(sut.calculate(), sut.calculate()) luôn xanh vì cùng input/output. verify(mock).called() kiểm hành vi gọi, không kiểm giá trị/kết quả. Test tốt: input, expected tuyệt đối, quy tắc nghiệp vụ (rounding, timezone, giới hạn, 0/âm), và case biên. Mutation: đổi logic (+ thành -, bỏ branch, đổi hằng số) và xem test đỏ; nếu không đỏ, test không kiểm được phần đó. Coverage đo số dòng được thực thi, không đo assertion có ý nghĩa; coverage cao có thể chỉ là code được gọi.
+
+### Ví dụ
+Thuế/phí 10%, code trả amount * 1.1. Test kỳ vọng amount * 0.9 (nếu đúng nghiệp vụ) sẽ đỏ và chỉ ra lỗi; test kỳ vọng amount * 1.1 xanh nhưng mã hóa sai. Hoặc test chỉ kiểm repository được gọi, không kiểm số tiền → xanh dù tính sai.
+
+### Vì sao các phương án khác sai
+- **Xanh/coverage cao**: coverage không đo chất lượng; test lặp code/mock call vẫn xanh.
+- **Tăng coverage là đủ**: không kiểm assertion/caso biên; coverage cao có thể do test lỏng.
+- **Tin test do AI viết cùng code**: cùng giả định có thể cùng sai; cần độc lập và mutation.
+
+> Senior tip: review test như code; yêu cầu AI nêu input/expected và case biên; chạy mutation/đổi logic có kiểm soát để xem test đỏ; đừng dùng coverage làm bằng chứng duy nhất. Với tiền, kiểm rounding/timezone/đơn vị và case biên.`
+},
+{
+  id: 'qz-ai-124', topic: 'ai', level: 'mid',
+  q: 'AI sinh code Java cho API xử lý danh sách hàng triệu dòng: không đặt timeout HTTP, loop gọi DB từng dòng, giữ hết kết quả trong memory. Nhận xét nào đúng?',
+  options: [
+    'Code compile/format đúng là đủ để đưa production',
+    'Chỉ cần tăng heap RAM để loop chạy nhanh hơn',
+    'AI code thường tối ưu hơn code người, nên không cần review hiệu năng',
+    'Cần kiểm tra timeout/retry/connection pool, batch/pagination, lượng dữ liệu trong memory, thời gian transaction; đo trên dữ liệu lớn và xử lý lỗi tạm thời có kiểm soát'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Biên dịch/format đúng không có nghĩa an toàn ở quy mô. Thiếu timeout, query mỗi dòng, giữ hết trong memory gây treo/OOM/transaction dài. Review resource: timeout/retry/pool, batch/pagination, memory, transaction; đo trên dữ liệu lớn và xử lý lỗi tạm thời có kiểm soát.
+
+### Cơ chế
+HTTP client có thể không có timeout (hoặc timeout quá dài), dẫn tới thread/connection treo. Loop DB 1 query/row là N+1/round trip nhiều; 1 triệu dòng có thể hàng giờ (giả định mỗi round trip vài ms) và tải DB. Load all result vào heap có thể OOM; memory cần tính object/overhead. Transaction dài giữ connection/lock, ảnh hưởng concurrency. Cách: client timeout connect/read, retry có backoff/jitter, pool hợp lý, batch fetch/size, pagination/streaming, transaction ngắn, giới hạn page, metrics/log, xử lý lỗi tạm thời có kiểm soát (không retry vô hạn).
+
+### Ví dụ
+API đọc 1 triệu dòng, mỗi dòng 1 query DB và giữ list: có thể chậm hàng giờ, OOM, connection pool cạn. Thay bằng batch/page/streaming, chỉ nạp phần cần, xử lý lỗi theo trang, timeout; đo p95, DB load, memory trước/sau.
+
+### Vì sao các phương án khác sai
+- **Compile/format đúng**: không kiểm runtime/resource/hành vi.
+- **Tăng heap**: không giảm số query/timeout; chỉ hoãn OOM có thể làm treo nhiều hơn.
+- **AI tối ưu hơn**: không đảm bảo; code AI có thể đúng chức năng nhưng thiếu ý thức quy mô; vẫn phải review/đo.
+
+> Senior tip: đo trên dữ liệu production-like (không chỉ test 5 dòng), theo dõi p95/error/DB/memory; tìm điểm nghẽn bằng profiler/metrics trước khi nâng hạ tầng; dùng batch/streaming và có giới hạn. Với tiền/thông tin nhạy cảm, thêm kiểm tra dữ liệu/định dạng.`
+},
+{
+  id: 'qz-ai-125', topic: 'ai', level: 'lead',
+  q: 'Là lead, bạn muốn dùng AI cho nhiều việc. Phát biểu nào đúng về giới hạn nên dùng/không dùng?',
+  options: [
+    'Dùng AI để phác/thử nghiệm/giảm lặp lại, nhưng quyết định, hành động không thể kiểm chứng hoặc có trách nhiệm pháp lý/bảo mật vẫn do người chịu trách nhiệm; không để AI tự chạy hành động nguy hiểm không qua kiểm soát',
+    'AI đủ giỏi nên không cần review code hoặc quyết định nghiệp vụ',
+    'Chỉ nên dùng AI cho bài tập nhỏ, không dùng cho code thật',
+    'AI luôn nhanh hơn nên có thể bỏ CI/test'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** AI là công cụ hỗ trợ, không thay thế trách nhiệm. Dùng cho phần phác/thử nghiệm/giảm lặp khi có kiểm chứng (test, review, khả năng hoàn tác); quyết định/hành động không thể kiểm chứng hoặc có trách nhiệm pháp lý/bảo mật vẫn do người. Không để AI tự chạy hành động nguy hiểm không qua kiểm soát; không bỏ CI/test.
+
+### Cơ chế
+AI không biết toàn bộ context, không chịu trách nhiệm pháp lý, output có thể sai tự tin. Vòng dùng có kiểm soát: task rõ, dữ liệu đủ, test/review, rollback/stop, giám sát, owner. Với code: CI/test/review; với quyết định (giá, credit, pháp lý): phân tích dữ liệu/pháp lý/người duyệt; với hành động (trả tiền, đổi cấu hình production): phê duyệt và khả năng hoàn tác; với dữ liệu: PII/secret và policy. AI hữu ích cho brainstorming, mô tả, code mẫu, test draft, log analysis; không đủ cho quyết định cuối/ hành động không thể kiểm chứng.
+
+### Ví dụ
+AI gợi ý chiến lược giá: dùng để brainstorm, nhưng quyết định cần dữ liệu/pháp lý/người duyệt. AI tự gọi API trả tiền/đổi cấu hình production: không nên; cần người duyệt, test, rollback, giám sát. AI viết code feature có test/review: hợp lý; AI tự merge không review: không.
+
+### Vì sao các phương án khác sai
+- **Không cần review/quyết định**: AI không chịu trách nhiệm và có thể sai; rủi ro pháp lý/bảo mật.
+- **Chỉ bài tập nhỏ**: quá hẹp; AI hữu ích cho code thật khi có kiểm soát; vấn đề là giám sát, không phải quy mô.
+- **Bỏ CI/test**: mất phát hiện lỗi/regression; tốc độ không bù được chất lượng/trách nhiệm.
+
+> Senior tip: viết "use/don't use" theo use case, có owner, test, rollback, giám sát; đo chất lượng/chi phí; AI tăng tốc nhưng accountability giữ ở người. Đặt quy tắc rõ cho dữ liệu nhạy cảm, hành động production, quyết định pháp lý/tài chính.`
+},
+);
