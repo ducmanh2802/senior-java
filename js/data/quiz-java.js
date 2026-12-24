@@ -2633,4 +2633,467 @@ Một service tắt khi deploy: gọi {{shutdown()}}, chờ 30 giây, vẫn còn
 
 > Senior tip: Shutdown là cơ chế, không phải nút "tắt máy". Cần quy trình: ngừng nhận request, hoàn tất/hoàn tác, đóng tài nguyên, timeout, log. Interrupt chỉ hiệu quả nếu tác vụ tương tác với nó.`
 },
+{
+  id: 'qz-core-085', topic: 'core', level: 'senior', multi: true,
+  q: `Class {{Diem}} (toạ độ) đã override đúng cả {{equals}} lẫn {{hashCode}}. Một đồng nghiệp viết class con {{DiemMau}} thêm thuộc tính màu và override lại {{equals}}:
+~~~java
+class Diem {
+    final int x, y;
+    Diem(int x, int y) { this.x = x; this.y = y; }
+    @Override public boolean equals(Object o) {
+        if (!(o instanceof Diem)) return false;
+        Diem d = (Diem) o;
+        return x == d.x && y == d.y;
+    }
+    @Override public int hashCode() { return Objects.hash(x, y); }
+}
+class DiemMau extends Diem {
+    final String mau;
+    DiemMau(int x, int y, String mau) { super(x, y); this.mau = mau; }
+    @Override public boolean equals(Object o) {
+        if (!(o instanceof DiemMau)) return false;
+        return super.equals(o) && mau.equals(((DiemMau) o).mau);
+    }
+}
+Diem p = new Diem(1, 2);
+DiemMau q = new DiemMau(1, 2, "do");
+System.out.println(p.equals(q) + " " + q.equals(p));
+~~~
+Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'In ra "true true", vì DiemMau gọi super.equals nên hai chiều so sánh luôn cho cùng kết quả',
+    'In ra "true false": hợp đồng equals bị vi phạm tính đối xứng (symmetric) giữa hai class',
+    'Không gây lỗi thực tế, vì hai object có cùng hashCode nên HashSet vẫn loại trùng nhất quán',
+    'Hệ quả: HashSet thêm p rồi q cho size 2, nhưng đảo thứ tự (thêm q rồi p) thì chỉ cho size 1',
+    'Chỉ cần override thêm hashCode trong DiemMau (có tính mau) là equals sẽ đối xứng trở lại'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: "In ra true false" và "HashSet thêm p rồi q cho size 2, thêm q rồi p chỉ cho size 1".**
+
+### Vì sao in ra true false
+Đi qua từng lời gọi:
+- {{p.equals(q)}} chạy {{Diem.equals}}: {{q instanceof Diem}} là true (DiemMau là class con của Diem), x và y đều bằng nhau → **true**.
+- {{q.equals(p)}} chạy {{DiemMau.equals}}: {{p instanceof DiemMau}} là false (p chỉ là Diem) → trả về **false** ngay dòng đầu, chưa kịp gọi {{super.equals}}.
+
+Hợp đồng của {{Object.equals}} gồm 5 điều: phản xạ (reflexive), **đối xứng** (symmetric: {{a.equals(b)}} true khi và chỉ khi {{b.equals(a)}} true), bắc cầu (transitive), nhất quán (consistent) và {{x.equals(null)}} luôn false. Ở đây hai chiều cho hai kết quả khác nhau, nên tính đối xứng bị phá.
+
+### Vì sao HashSet cho size khác nhau
+Javadoc của {{HashSet.add(e)}} ghi rõ: chỉ thêm khi set chưa có phần tử e2 nào thoả {{Objects.equals(e, e2)}}, tức là gọi {{equals}} **của phần tử mới thêm**. q kế thừa hashCode của Diem nên có hashCode bằng p, hai object rơi vào cùng bucket, sau đó:
+- Thêm p trước, q sau: gọi {{q.equals(p)}} → false → q được thêm → **size 2**.
+- Thêm q trước, p sau: gọi {{p.equals(q)}} → true → p bị coi là trùng → **size 1**.
+
+Cùng hai object mà kết quả phụ thuộc vào thứ tự thêm (đã chạy thử trên JDK 17). {{List.contains(o)}} cũng gọi {{o.equals(e)}}, nên {{contains}} trả lời khác nhau tuỳ list nào chứa object nào: đúng loại bug "lúc được lúc không" rất khó tái hiện.
+
+### Vì sao các phương án còn lại sai
+- **"true true"**: sai, {{DiemMau.equals}} dừng ở điều kiện {{instanceof DiemMau}} trước khi gọi {{super.equals}}.
+- **"Cùng hashCode nên HashSet nhất quán"**: sai, hashCode chỉ chọn bucket; quyết định trùng hay không là {{equals}}, mà equals ở đây cho hai chiều khác nhau.
+- **"Override thêm hashCode trong DiemMau"**: sai, hashCode không ảnh hưởng tới kết quả của {{equals}}. Nếu hashCode tính cả màu thì p và q chỉ rơi vào bucket khác nhau; bản thân equals vẫn không đối xứng.
+
+### Sửa thế nào
+- **Composition thay vì kế thừa** (Effective Java, Item 10): {{DiemMau}} chứa một field {{Diem}} và field {{mau}}, có method {{asDiem()}} khi cần so toạ độ. Đây là cách sạch nhất.
+- So sánh {{getClass() != o.getClass()}} ở cả hai class: đối xứng trở lại, nhưng một DiemMau không bao giờ bằng một Diem cùng toạ độ, và proxy do Hibernate sinh ra (là class con của entity) sẽ không bằng entity thật.
+- Đừng "vá" bằng cách cho {{DiemMau.equals}} bỏ qua màu khi gặp Diem thường: đối xứng thì có lại, nhưng phá tính bắc cầu (hai DiemMau khác màu cùng "bằng" một Diem mà lại không bằng nhau).
+
+> Senior tip: class có thể bị kế thừa mà vẫn cần equals theo giá trị thì đánh dấu {{equals}}/{{hashCode}} là {{final}}, hoặc làm cả class {{final}} (record vốn đã final). Lombok sinh thêm method {{canEqual}} cho {{@EqualsAndHashCode}} chính là để giữ tính đối xứng khi có class con.`
+},
+{
+  id: 'qz-core-086', topic: 'core', level: 'senior',
+  q: `Một đồng nghiệp khẳng định "so sánh String bằng {{==}} vẫn đúng" và đưa ra đoạn code sau làm bằng chứng:
+~~~java
+String a = "ab";
+final String b = "a";
+String c = b + "b";
+String d = "a";
+String e = d + "b";
+System.out.println((a == c) + " " + (a == e));
+~~~
+Kết quả in ra là gì?`,
+  options: [
+    'false false',
+    'true true',
+    'true false',
+    'false true'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: "true false".**
+
+### Vì sao a == c là true
+1. {{b}} là {{final}} và được gán bằng một hằng ({{"a"}}), nên theo JLS nó là **constant variable** (biến hằng).
+2. Biểu thức {{b + "b"}} chỉ gồm biến hằng và literal, nên là **constant expression**: javac tính luôn ra {{"ab"}} ngay lúc biên dịch.
+3. JLS quy định chuỗi literal và chuỗi tính từ constant expression đều được **intern**, tức dùng chung một object trong string pool. Vì vậy {{c}} và {{a}} trỏ cùng một object.
+
+Kiểm chứng bằng {{javap -c}}: cả {{a}} và {{c}} được nạp bằng cùng một lệnh {{ldc "ab"}}, không có phép nối nào lúc chạy.
+
+### Vì sao a == e là false
+1. {{d}} không phải {{final}}, nên {{d + "b"}} không còn là constant expression mà được nối **lúc chạy**. Từ JDK 9 (JEP 280), javac sinh lệnh {{invokedynamic makeConcatWithConstants}}; trước đó là {{StringBuilder.append(...).toString()}}.
+2. JLS ghi rõ: kết quả của phép nối không phải hằng là một **object String mới tạo**, không tự intern.
+3. {{a}} và {{e}} cùng nội dung nhưng là hai object khác nhau, nên {{==}} (so sánh tham chiếu) trả về false. Trong khi đó {{a.equals(e)}} và {{e.intern() == a}} đều là true.
+
+Chú ý: chỉ {{final}} thôi chưa đủ. Viết {{final String f = d;}} rồi đem {{f + "b"}} so với {{a}} bằng {{==}} vẫn ra false, vì {{d}} không phải hằng nên {{f}} không phải biến hằng.
+
+### Vì sao các phương án còn lại sai
+- **"true true"**: sai, phép nối lúc chạy luôn tạo object mới, không bao giờ tự trả về object trong pool.
+- **"false false"**: sai, bỏ qua việc javac gộp hằng lúc biên dịch cho {{c}}.
+- **"false true"**: đảo ngược đúng hai trường hợp ở trên.
+
+### Bài học production
+{{==}} "chạy đúng" trong unit test vì test thường so với hằng literal, nhưng hỏng trên production khi chuỗi đến từ JSON, DB hay header HTTP (luôn là object tạo lúc chạy). Ví dụ {{if (status == "PAID")}} qua hết test nhưng không bao giờ true với status đọc từ request.
+
+> Senior tip: luôn so chuỗi bằng {{equals}}; khi một vế có thể null thì dùng {{"PAID".equals(status)}} hoặc {{Objects.equals(a, b)}}. Bật rule của SpotBugs/Sonar bắt lỗi so sánh String bằng {{==}} trong CI, đừng trông chờ vào code review.`
+},
+{
+  id: 'qz-core-087', topic: 'core', level: 'senior',
+  q: `Hàm lấy tồn kho trả về số lượng, hoặc {{null}} khi sản phẩm chưa được đồng bộ. Vì muốn giữ được {{null}}, bạn khai báo biến kiểu {{Integer}}:
+~~~java
+Map<String, Integer> tonKho = new HashMap<>();
+tonKho.put("SP01", 5);
+boolean daDongBo = true;
+Integer soLuong = daDongBo ? tonKho.get("SP02") : 0;
+System.out.println(soLuong);
+~~~
+Chạy đoạn code trên cho kết quả gì?`,
+  options: [
+    'In ra null, vì soLuong có kiểu Integer nên giữ được giá trị null',
+    'In ra 0, vì khi get trả về null thì toán tử ba ngôi chọn nhánh còn lại',
+    'Lỗi biên dịch, vì hai nhánh của toán tử ba ngôi khác kiểu nhau',
+    'Ném NullPointerException ngay tại dòng gán, dù soLuong có kiểu Integer'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: "Ném NullPointerException ngay tại dòng gán, dù soLuong có kiểu Integer".**
+
+### Vì sao có NPE dù biến đích là Integer
+Kiểu của cả biểu thức {{điều_kiện ? x : y}} được xác định **trước**, chỉ dựa vào kiểu của hai nhánh, không quan tâm tới biến bên trái dấu {{=}}:
+1. Nhánh thứ hai là {{tonKho.get("SP02")}} kiểu {{Integer}}, nhánh thứ ba là literal {{0}} kiểu {{int}}.
+2. Theo JLS 15.25, khi một nhánh có kiểu primitive T và nhánh kia là wrapper của chính T, cả biểu thức có kiểu **T**, ở đây là {{int}}. Nhánh Integer vì thế bị **unbox** bằng {{intValue()}}.
+3. Key "SP02" không có nên {{get}} trả về {{null}}; gọi {{intValue()}} trên null → **NullPointerException**.
+4. Nếu không lỗi, kết quả {{int}} mới được **box** lại bằng {{Integer.valueOf}} để gán vào {{soLuong}}.
+
+{{javap -c}} cho thấy đúng chuỗi lệnh {{Map.get}} → {{checkcast Integer}} → {{Integer.intValue}} → {{Integer.valueOf}}. Trên JDK 17, thông báo của helpful NPE (JEP 358) nói rõ: {{Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Map.get(Object)" is null}}. Thấy {{intValue()}} trong thông báo lỗi trong khi code không hề gọi nó là dấu hiệu của unboxing ngầm.
+
+### Vì sao các phương án còn lại sai
+- **"In ra null"**: sai, kiểu của biến đích không làm đổi kiểu của biểu thức ba ngôi; unboxing xảy ra trước phép gán. Viết bằng if/else thì mới in ra null (đã chạy thử).
+- **"In ra 0"**: sai, toán tử ba ngôi chọn nhánh theo điều kiện {{daDongBo}} (đang là true); nó không "dự phòng" khi giá trị là null.
+- **"Lỗi biên dịch"**: sai, Integer và int kết hợp được nhờ unboxing; javac không báo lỗi, cũng không cảnh báo.
+
+### Cách sửa
+~~~java
+Integer soLuong = daDongBo ? tonKho.get("SP02") : Integer.valueOf(0); // hai nhánh cùng Integer: không unbox
+Integer soLuong2 = tonKho.getOrDefault("SP02", 0);                    // nếu muốn 0 khi thiếu key
+~~~
+
+> Senior tip: bẫy này hay nấp trong code "rút gọn", ví dụ {{return coCache ? cache.get(id) : 0;}} trong method trả về Integer. Khi một nhánh là wrapper và nhánh kia là primitive, hãy đưa cả hai về wrapper, hoặc dùng primitive xuyên suốt và biểu diễn "không có giá trị" bằng {{OptionalInt}}.`
+},
+{
+  id: 'qz-core-088', topic: 'core', level: 'mid',
+  q: `Cache trạng thái đơn hàng dùng key {{Long}} (khớp cột BIGINT trong DB), còn mã đơn lấy từ request lại là {{int}}:
+~~~java
+Map<Long, String> trangThai = new HashMap<>();
+trangThai.put(1001L, "DA_GIAO");
+int maDon = 1001;
+System.out.println(trangThai.get(maDon));
+System.out.println(trangThai.containsKey((long) maDon));
+~~~
+Kết quả in ra là gì?`,
+  options: [
+    'DA_GIAO, rồi true',
+    'null, rồi true',
+    'null, rồi false',
+    'Lỗi biên dịch, vì int không tự chuyển thành Long'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: "null, rồi true".**
+
+### Từng bước của trangThai.get(maDon)
+1. Chữ ký là {{V get(Object key)}}: tham số kiểu {{Object}} chứ không phải {{K}} (API giữ nguyên như vậy khi generics ra đời ở Java 5, vì hợp đồng equals cho phép hai object khác class bằng nhau). Vì vậy truyền gì javac cũng nhận; kể cả bật {{-Xlint:all}} cũng không có cảnh báo nào.
+2. {{maDon}} là {{int}} nên được autobox thành **Integer** ({{Integer.valueOf(1001)}}). Boxing chỉ đi tới wrapper tương ứng: int thành Integer, không bao giờ int thành Long.
+3. HashMap tính hash: {{Integer.hashCode()}} của 1001 là 1001, {{Long.hashCode()}} của 1001L cũng là 1001, nên vẫn tìm đúng bucket đang chứa key 1001L.
+4. Trong bucket, HashMap so bằng {{equals}}. {{Integer.equals}} chỉ trả true khi đối số cũng là Integer cùng giá trị, nên {{Integer.valueOf(1001).equals(1001L)}} là **false** → không tìm thấy → in ra **null**.
+
+Dòng thứ hai: {{(long) maDon}} có kiểu {{long}}, được box thành {{Long}}, equals khớp → **true**.
+
+### Vì sao các phương án còn lại sai
+- **"DA_GIAO, rồi true"**: sai, Java không tự đổi Integer sang Long khi so key; equals giữa hai kiểu wrapper khác nhau luôn false dù cùng giá trị.
+- **"null, rồi false"**: sai, ép {{(long)}} trước khi box tạo ra đúng một {{Long}}, nên tìm thấy.
+- **"Lỗi biên dịch"**: sai, vì {{get}} nhận {{Object}}. Lỗi {{int cannot be converted to Long}} chỉ xuất hiện khi gán thẳng {{Long x = maDon;}} hoặc gọi {{trangThai.put(maDon, "...")}}, vì {{put}} đòi đúng kiểu K.
+
+### Cùng họ bẫy
+- {{trangThai.remove(maDon)}} cũng im lặng không xoá gì.
+- Java Puzzlers: với {{Set<Short> s}}, vòng lặp {{s.add(i); s.remove(i - 1);}} trên biến short {{i}} không bao giờ xoá được gì, vì {{i - 1}} là int, bị box thành Integer. Sau 100 vòng, set vẫn có 100 phần tử.
+
+> Senior tip: bug này hay gặp khi ID đi qua {{Map<String, Object>}}: Jackson mặc định đọc số nhỏ thành Integer, còn JDBC trả cột BIGINT thành Long, rồi {{cache.get(id)}} luôn miss mà không có lỗi nào, chỉ thấy DB bị gọi nhiều bất thường. Thống nhất kiểu ID ({{long}}/{{Long}}) ngay ở ranh giới, và bật inspection "suspicious collection method call" của IntelliJ hoặc Error Prone trong CI.`
+},
+{
+  id: 'qz-core-089', topic: 'core', level: 'senior', multi: true,
+  q: `Xét hai method trong cùng một service (Java 17):
+~~~java
+String docCauHinh() throws IOException {
+    try {
+        return Files.readString(Path.of("app.conf"));
+    } catch (Exception e) {
+        System.err.println("Lỗi đọc cấu hình: " + e);
+        throw e;                                   // (1)
+    }
+}
+
+int tinhPhi(int x) {
+    try {
+        return x * 2;
+    } catch (IOException e) {                      // (2)
+        return -1;
+    }
+}
+~~~
+Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '(1) biên dịch được nhờ precise rethrow (Java 7+), vì e là effectively final (không bị gán lại)',
+    '(1) lỗi biên dịch, vì kiểu khai báo của e là Exception, rộng hơn throws IOException của method',
+    'Thêm dòng {{e = new Exception("bọc lại", e);}} ngay trước throw e thì (1) vẫn biên dịch được',
+    '(2) lỗi biên dịch vì try không thể ném IOException; đổi thành catch (Exception e) thì hợp lệ',
+    'Caller của docCauHinh() buộc phải catch Exception, vì trong method có khối catch (Exception e)'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: "(1) biên dịch được nhờ precise rethrow" và "(2) lỗi biên dịch vì try không thể ném IOException".**
+
+### (1): precise rethrow từ Java 7
+Nhìn qua thì {{throw e}} ném một biến kiểu {{Exception}}, rộng hơn {{throws IOException}}. Nhưng từ Java 7, compiler phân tích kỹ hơn (JLS 11.2.2): nếu tham số của catch là **final hoặc effectively final** (không bị gán lại), thì {{throw e}} chỉ có thể ném những checked exception thoả cả hai điều kiện:
+1. thân try **thực sự ném được**, và
+2. khối catch đó bắt được.
+
+Thân try chỉ gọi {{Files.readString}}, vốn khai báo {{throws IOException}}. Vậy {{throw e}} chỉ ném IOException (hoặc unchecked exception), khớp với {{throws IOException}} → biên dịch được. Chạy thử trên JDK 17 với file không tồn tại: caller bắt được {{NoSuchFileException}} (lớp con của IOException) bằng {{catch (IOException e)}}.
+
+### (2): catch một checked exception "không thể xảy ra"
+JLS 11.2.3: catch một **checked** exception mà thân try không thể ném ra (cả lớp đó lẫn lớp con hay lớp cha của nó) là lỗi biên dịch. javac báo: {{exception IOException is never thrown in body of corresponding try statement}}. Luật này chừa ra {{Exception}} và {{Throwable}}: hai lớp này bao cả unchecked exception, thứ có thể xảy ra ở bất kỳ dòng nào, nên {{catch (Exception e)}} luôn hợp lệ.
+
+### Vì sao các phương án còn lại sai
+- **"(1) lỗi vì kiểu khai báo của e là Exception"**: đúng với Java 6, sai từ Java 7 nhờ precise rethrow.
+- **"Thêm e = new Exception(...) vẫn biên dịch được"**: sai, gán lại làm e hết effectively final, compiler quay về dùng kiểu khai báo Exception và báo {{unreported exception Exception; must be caught or declared to be thrown}}.
+- **"Caller buộc phải catch Exception"**: sai, hợp đồng với caller là mệnh đề {{throws IOException}} của method, không phải những gì bên trong method bắt.
+
+> Senior tip: precise rethrow cho phép "log rồi ném lại" mà không phải nới {{throws}} thành {{Exception}}. Nhưng log rồi ném lại làm một lỗi xuất hiện 2–3 lần trong log ở các tầng khác nhau. Quy ước tốt hơn: **hoặc** xử lý và log, **hoặc** bọc thêm ngữ cảnh rồi ném (ví dụ bắt {{IOException e}} rồi {{throw new UncheckedIOException("Không đọc được app.conf", e)}}) để tầng ngoài cùng log đúng một lần.`
+},
+{
+  id: 'qz-core-090', topic: 'core', level: 'senior', multi: true,
+  q: `Một job đọc file snapshot mỗi 5 giây để khôi phục trạng thái:
+~~~java
+Object docSnapshot(String duongDan) throws Exception {
+    try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(duongDan))) {
+        return in.readObject();
+    }
+}
+~~~
+Một hôm file bị ghi dở nên header hỏng: lần chạy nào constructor {{ObjectInputStream}} cũng ném {{StreamCorruptedException}}. Vài giờ sau, server bắt đầu báo {{Too many open files}}. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'TWR đóng mọi object được new bên trong ngoặc tròn, nên FileInputStream vẫn được đóng; lỗi nằm ở chỗ khác',
+    'FileInputStream không được đóng: TWR chỉ quản lý biến resource đã khai báo, mà in chưa từng được gán',
+    'Sửa: khai báo FileInputStream thành resource riêng trong cùng câu try, rồi mới bọc nó bằng ObjectInputStream',
+    'Sửa bằng cách thêm khối finally gọi {{in.close()}}, vì finally luôn chạy kể cả khi constructor ném lỗi',
+    'JVM tự đóng FileInputStream ngay khi constructor ObjectInputStream ném lỗi, vì không còn ai tham chiếu tới nó'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: "FileInputStream không được đóng" và "khai báo FileInputStream thành resource riêng".**
+
+### Try-with-resources đóng cái gì
+TWR chỉ quản lý **biến resource khai báo trong ngoặc** (ở đây là {{in}}), và chỉ đóng biến nào đã khởi tạo **xong**. Theo thứ tự chạy:
+1. {{new FileInputStream(duongDan)}} mở file và chiếm một file descriptor (fd). Object này chỉ là **đối số** của constructor, không phải resource của TWR.
+2. Constructor {{ObjectInputStream}} đọc ngay header của stream (hàm {{readStreamHeader()}}); header sai → ném {{StreamCorruptedException}}.
+3. Biến {{in}} chưa bao giờ được gán nên TWR không có gì để đóng. Exception bay ra ngoài, còn FileInputStream vẫn mở và không còn ai giữ tham chiếu.
+
+Trên JDK 17, fd đó chỉ được trả lại khi GC thu dọn object (FileInputStream đăng ký một {{Cleaner}} để đóng fd), thời điểm không xác định. Job chạy mỗi 5 giây rò khoảng 720 fd mỗi giờ; heap lớn và ít rác thì GC có thể chưa chạy, nên sau vài giờ tiến trình chạm giới hạn số fd → {{Too many open files}}, kéo theo cả socket mới cũng không mở được. Giới hạn đó là **hard limit** số file mở của tiến trình ({{ulimit -Hn}}), không phải soft limit ({{ulimit -n}}, hay gặp là 1024): trên Linux, HotSpot mặc định nâng soft limit lên bằng hard limit ngay lúc khởi động (cờ {{-XX:+MaxFDLimit}}, bật sẵn). Ví dụ hard limit là 4096 thì chỉ khoảng 5 giờ là cạn.
+
+### Cách sửa
+~~~java
+try (FileInputStream f = new FileInputStream(duongDan);
+     ObjectInputStream in = new ObjectInputStream(f)) {   // constructor ném lỗi thì f vẫn được đóng
+    return in.readObject();
+}
+~~~
+Các resource được khởi tạo từ trái sang phải; nếu resource thứ hai khởi tạo lỗi, mọi resource **đã khởi tạo xong** trước nó (ở đây là {{f}}) đều được đóng. Đã chạy thử trên JDK 17 với một FileInputStream có log trong {{close()}}: bản gốc không bao giờ gọi close, bản sửa thì có.
+
+### Vì sao các phương án còn lại sai
+- **"TWR đóng mọi object new trong ngoặc"**: sai, TWR không biết tới object lồng bên trong làm đối số; nó chỉ gọi {{close()}} trên biến resource.
+- **"Thêm finally gọi in.close()"**: sai, biến {{in}} không nằm trong scope của catch/finally (lỗi biên dịch); kể cả khai báo nó bên ngoài try thì lúc đó nó vẫn là null.
+- **"JVM tự đóng khi không còn tham chiếu"**: sai, Java không đóng tài nguyên theo kiểu đếm tham chiếu; mất tham chiếu chỉ có nghĩa là đủ điều kiện để GC dọn **về sau**.
+
+> Senior tip: wrapper nào mà **constructor có I/O** ({{ObjectInputStream}} đọc header, {{GZIPInputStream}} đọc header GZIP) thì luôn tách stream gốc thành resource riêng. Theo dõi số fd bằng metric {{process.files.open}} và {{process.files.max}} của Micrometer (Spring Boot Actuator), cảnh báo khi vượt 80% để bắt rò rỉ trước khi server sập.`
+},
+{
+  id: 'qz-core-091', topic: 'core', level: 'lead',
+  q: `Type erasure làm {{List<String>}} và {{List<Integer>}} chỉ còn là {{List}} lúc chạy. Vậy mà {{TypeReference}} của Jackson hay {{ParameterizedTypeReference}} của Spring vẫn lấy được kiểu đầy đủ nhờ một mẹo như sau:
+~~~java
+abstract class KieuDuLieu<T> {
+    final Type kieu;
+    protected KieuDuLieu() {
+        Type cha = getClass().getGenericSuperclass();
+        kieu = ((ParameterizedType) cha).getActualTypeArguments()[0];
+    }
+}
+
+KieuDuLieu<List<String>> k = new KieuDuLieu<List<String>>() {};
+System.out.println(k.kieu);
+~~~
+Kết quả in ra là gì?`,
+  options: [
+    'java.util.List<java.lang.String>',
+    'class java.lang.Object',
+    'interface java.util.List',
+    'Ném ClassCastException trong constructor'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: "java.util.List<java.lang.String>".**
+
+### Erasure xoá gì và giữ gì
+Erasure xoá tham số kiểu khỏi **object lúc chạy** và khỏi các lệnh bytecode: {{new ArrayList<String>().getClass() == new ArrayList<Integer>().getClass()}} là true, và một object ArrayList không hề biết mình chứa String. Nhưng thông tin generic trong **khai báo** (lớp cha, interface, kiểu field, chữ ký method) vẫn được ghi vào class file, trong attribute {{Signature}}, để reflection và việc biên dịch tách rời dùng được.
+
+### Từng bước của đoạn code
+1. Cặp ngoặc nhọn rỗng ở cuối biểu thức tạo ra một **lớp vô danh** (tên dạng {{Main$1}} nếu code nằm trong class Main) khai báo {{extends KieuDuLieu<List<String>>}}. {{javap -v}} cho thấy class file của nó có {{Signature: LKieuDuLieu<Ljava/util/List<Ljava/lang/String;>;>;}}.
+2. Trong constructor, {{getClass()}} trả về class **thật lúc chạy** của object, tức lớp vô danh đó, chứ không phải {{KieuDuLieu}}.
+3. {{getGenericSuperclass()}} đọc attribute Signature và trả về một {{ParameterizedType}} biểu diễn {{KieuDuLieu<List<String>>}}.
+4. {{getActualTypeArguments()[0]}} là {{List<String>}} (cũng là một ParameterizedType); {{toString()}} của nó in ra {{java.util.List<java.lang.String>}}. Đã chạy thử trên JDK 17.
+
+Kỹ thuật này gọi là **super type token**. Đó là lý do API của Jackson và Spring bắt viết thêm cặp ngoặc nhọn:
+~~~java
+List<UserDto> ds = mapper.readValue(json, new TypeReference<List<UserDto>>() {});
+ResponseEntity<List<UserDto>> res = restTemplate.exchange(url, HttpMethod.GET, null,
+        new ParameterizedTypeReference<List<UserDto>>() {});
+~~~
+
+### Vì sao các phương án còn lại sai
+- **"class java.lang.Object"**: đó là erasure của {{T}} **bên trong** thân class (ví dụ một field kiểu T), còn ở đây ta đọc khai báo lớp cha của lớp vô danh, nơi kiểu cụ thể được ghi lại.
+- **"interface java.util.List"**: đó là chuỗi in ra của {{List.class}} (raw type); muốn có nó phải gọi thêm {{getRawType()}}.
+- **"ClassCastException"**: chỉ xảy ra khi **không** có lớp con generic, ví dụ class không abstract và được tạo bằng new mà thiếu cặp ngoặc nhọn. Khi đó {{getGenericSuperclass()}} trả về {{Object.class}} (một Class, không phải ParameterizedType) nên phép ép kiểu thất bại.
+
+### Lỗi production kinh điển
+{{mapper.readValue(json, List.class)}} vẫn chạy, nhưng mỗi phần tử là một {{LinkedHashMap}}. Phải tới lúc lấy phần tử ra dùng như {{UserDto}} mới nổ {{ClassCastException: class java.util.LinkedHashMap cannot be cast to class UserDto}}, cách rất xa chỗ đọc JSON.
+
+> Senior tip: đừng tạo {{TypeReference}} bên trong một method generic kiểu {{<T> List<T> doc(String json)}} rồi dùng chính T: lớp vô danh khi đó chỉ ghi lại **biến kiểu** T chứ không phải kiểu cụ thể, Jackson coi T như Object và lại trả về LinkedHashMap. Hãy để caller truyền vào {{TypeReference}}, {{Class<T>}} hoặc {{JavaType}}.`
+},
+{
+  id: 'qz-core-092', topic: 'core', level: 'lead',
+  q: `{{TaiKhoan}} implements {{Comparable<TaiKhoan>}} (so sánh theo số dư); {{TaiKhoanVip extends TaiKhoan}} và không override {{compareTo}}. Bạn viết hai phiên bản hàm tìm phần tử lớn nhất:
+~~~java
+static <T extends Comparable<T>> T lonNhat1(List<T> ds) { ... }
+static <T extends Comparable<? super T>> T lonNhat2(List<? extends T> ds) { ... }
+
+List<TaiKhoanVip> vip = List.of(new TaiKhoanVip(500), new TaiKhoanVip(900));
+TaiKhoanVip a = lonNhat1(vip);   // (1)
+TaiKhoanVip b = lonNhat2(vip);   // (2)
+~~~
+Hai dòng (1) và (2) biên dịch thế nào?`,
+  options: [
+    'Cả (1) và (2) đều biên dịch được',
+    '(1) biên dịch được, (2) lỗi biên dịch',
+    'Cả (1) và (2) đều lỗi biên dịch',
+    '(1) lỗi biên dịch, (2) biên dịch được'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: "(1) lỗi biên dịch, (2) biên dịch được".**
+
+### Vì sao (1) lỗi
+1. Generic là **bất biến** (invariant): {{List<T>}} chỉ khớp {{List<TaiKhoanVip>}} khi T đúng bằng {{TaiKhoanVip}}.
+2. Ràng buộc {{T extends Comparable<T>}} khi đó đòi {{TaiKhoanVip}} phải là {{Comparable<TaiKhoanVip>}}.
+3. Nhưng TaiKhoanVip chỉ thừa kế {{Comparable<TaiKhoan>}}, mà {{Comparable<TaiKhoan>}} **không phải** {{Comparable<TaiKhoanVip>}} (lại do tính bất biến). javac báo: {{inference variable T has incompatible equality constraints TaiKhoan,TaiKhoanVip}}.
+
+### Vì sao (2) được: PECS
+- {{Comparable}} là **consumer** của T: {{compareTo(T o)}} nhận T làm đầu vào. Thứ gì so sánh được với TaiKhoan thì cũng so sánh được với TaiKhoanVip, nên {{Comparable<? super T>}} là đủ. T = TaiKhoanVip thoả ràng buộc vì {{Comparable<TaiKhoan>}} khớp {{Comparable<? super TaiKhoanVip>}}.
+- List chỉ được **đọc** (producer) nên dùng {{? extends T}}.
+- Kết quả trả về đúng kiểu {{TaiKhoanVip}}; chạy thử trên JDK 17 in ra số dư 900.
+
+Đây chính là chữ ký trong JDK: {{Collections.max}} là {{<T extends Object & Comparable<? super T>> T max(Collection<? extends T> coll)}}, còn {{Collections.sort}} là {{<T extends Comparable<? super T>> void sort(List<T> list)}}. Phần {{Object &}} giữ cho erasure của kiểu trả về là Object, tương thích nhị phân với bản trước Java 5.
+
+### Vì sao các phương án còn lại sai
+- **"Cả hai đều biên dịch được"**: sai, (1) vướng ràng buộc như trên.
+- **"(1) được, (2) lỗi"**: đảo ngược; chính wildcard {{? super T}} làm (2) linh hoạt hơn.
+- **"Cả hai đều lỗi"**: sai, (2) biên dịch và chạy được.
+
+> Senior tip: ví dụ thật trong JDK là {{LocalDate}}: nó implements {{ChronoLocalDate}}, vốn là {{Comparable<ChronoLocalDate>}} chứ không phải {{Comparable<LocalDate>}}. Vì vậy một hàm tự viết {{<T extends Comparable<T>> T max(List<T> ds)}} **không** nhận {{List<LocalDate>}} (đã thử: lỗi biên dịch), còn {{Collections.max}} thì nhận. Khi viết utility generic, cứ theo mẫu của JDK: {{Comparable<? super T>}} và {{Comparator<? super T>}}.`
+},
+{
+  id: 'qz-core-093', topic: 'core', level: 'senior',
+  q: `Thư viện dùng chung {{common-config.jar}} có class:
+~~~java
+public class CauHinh {
+    public static final int SO_LAN_THU = 3;
+}
+~~~
+Service thanh toán đọc {{CauHinh.SO_LAN_THU}} để quyết định số lần retry. Hai jar được triển khai riêng (classpath gồm {{thanh-toan.jar}} và {{lib/common-config.jar}}). Team platform đổi giá trị thành 5, build lại và thay {{common-config.jar}} trên server, nhưng **không build lại** {{thanh-toan.jar}}. Sau khi khởi động lại, service dùng giá trị nào?`,
+  options: [
+    '3, vì javac đã chép sẵn hằng số vào bytecode của service',
+    '5, vì JVM luôn đọc giá trị static field từ class CauHinh lúc chạy',
+    'Ném IncompatibleClassChangeError, vì class CauHinh đã thay đổi',
+    '0, vì class CauHinh chưa được khởi tạo khi service đọc field'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: "3, vì javac đã chép sẵn hằng số vào bytecode của service".**
+
+### Hằng compile-time được "dán" vào nơi dùng
+1. {{SO_LAN_THU}} là {{static final}}, kiểu primitive, khởi tạo bằng biểu thức hằng, nên theo JLS là **constant variable**.
+2. Khi biên dịch service, javac không sinh lệnh {{getstatic CauHinh.SO_LAN_THU}} mà chép thẳng giá trị 3 vào bytecode của service (JLS 13.1). Xem bằng {{javap -c}}: vòng lặp retry chỉ còn {{iconst_3}}, còn {{"Số lần thử: " + CauHinh.SO_LAN_THU}} bị gộp thành một chuỗi hằng duy nhất.
+3. Thay jar thư viện không đụng tới bytecode đã biên dịch của service, nên service vẫn dùng 3. JLS 13.4.9 nói rõ: đổi giá trị của một constant field thì **phải biên dịch lại mọi nơi dùng nó**.
+
+Đã chạy thử trên JDK 17: biên dịch cả hai, đổi 3 thành 5, chỉ biên dịch lại CauHinh → service vẫn dùng 3.
+
+### Field nào thì được đọc lúc chạy
+Field không phải constant variable được đọc qua {{getstatic}} (hoặc gọi method) lúc chạy, nên thấy ngay giá trị 5:
+~~~java
+public static final Integer SO_LAN_THU_HOP = 5;                    // Integer không phải primitive/String
+public static final int SO_LAN_THU_TINH = Integer.parseInt("5");   // không phải biểu thức hằng
+public static int soLanThu() { return 5; }                         // đọc qua method
+~~~
+Thêm một hệ quả: đọc constant variable **không kích hoạt khởi tạo** class CauHinh (khối static của nó không chạy), vì JVM không hề chạm tới class đó.
+
+### Vì sao các phương án còn lại sai
+- **"5, vì JVM luôn đọc lúc chạy"**: chỉ đúng với field không phải hằng compile-time như ba ví dụ trên.
+- **"IncompatibleClassChangeError"**: lỗi này xảy ra khi thay đổi **cấu trúc** không tương thích (field từ static thành instance, class thành interface…), đổi giá trị thì không.
+- **"0, vì chưa khởi tạo"**: service hoàn toàn không đọc field từ CauHinh lúc chạy, nên không có giá trị mặc định 0 nào xuất hiện.
+
+> Senior tip: đừng đặt giá trị **có thể thay đổi** (timeout, số lần retry, version) thành hằng {{public static final}} trong thư viện dùng chung; hãy để trong cấu hình ({{@ConfigurationProperties}}) hoặc cung cấp qua method. Cảnh giác cả chiều ngược lại: thư viện có {{public static final String VERSION = "1.2.3"}} thì mọi client biên dịch với bản cũ sẽ báo sai version cho tới khi được build lại.`
+},
+{
+  id: 'qz-core-094', topic: 'core', level: 'mid',
+  q: `Đội bạn dùng {{record}} làm DTO "bất biến" cho đơn hàng:
+~~~java
+record DonHang(String ma, List<String> sanPham) { }
+
+List<String> gio = new ArrayList<>(List.of("bút"));
+DonHang dh = new DonHang("DH01", gio);
+gio.add("vở");
+System.out.println(dh.sanPham());
+~~~
+Kết quả in ra là gì?`,
+  options: [
+    '[bút], vì record tự sao chép sâu các component khi khởi tạo',
+    '[bút, vở], vì record chỉ giữ bản sao của tham chiếu',
+    'Ném UnsupportedOperationException tại dòng gio.add("vở")',
+    'Lỗi biên dịch, vì component của record phải là kiểu bất biến'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: "[bút, vở]".**
+
+### Từng bước
+1. Java luôn truyền tham số **theo giá trị**. Với object, "giá trị" được chép là **tham chiếu**. Khi gọi {{new DonHang("DH01", gio)}}, constructor nhận một bản sao của tham chiếu {{gio}}, cùng trỏ tới một ArrayList trên heap.
+2. Canonical constructor do compiler sinh chỉ gán {{this.sanPham = sanPham}}, không sao chép list.
+3. {{gio.add("vở")}} sửa chính object list đó, nên {{dh.sanPham()}} nhìn thấy {{[bút, vở]}}.
+
+Javadoc gọi record là **shallowly immutable** (bất biến nông): field là {{private final}} nên không gán lại được, nhưng object mà field trỏ tới vẫn sửa được. Accessor cũng trả về đúng tham chiếu đó, nên {{dh.sanPham().add("tẩy")}} cũng chạy và sửa luôn "DTO bất biến" (đã chạy thử trên JDK 17).
+
+### Hệ quả với equals/hashCode
+equals/hashCode của record tính từ các component, kể cả nội dung list. Nếu đã {{add(dh)}} vào một HashSet rồi list bị sửa, hashCode đổi và {{set.contains(dh)}} trả về **false**: object bị "lạc" trong bucket cũ.
+
+### Cách sửa: sao chép phòng vệ trong compact constructor
+~~~java
+record DonHang(String ma, List<String> sanPham) {
+    DonHang {
+        sanPham = List.copyOf(sanPham);   // bản sao không sửa được; caller sửa gio cũng không ảnh hưởng
+    }
+}
+~~~
+Sau khi sửa: in ra {{[bút]}}, và {{dh.sanPham().add(...)}} ném {{UnsupportedOperationException}}. Lưu ý {{List.copyOf}} ném NPE nếu list hoặc một phần tử là null, nên xử lý null theo nghiệp vụ trước khi sao chép.
+
+### Vì sao các phương án còn lại sai
+- **"[bút], vì record sao chép sâu"**: sai, compiler không sinh code sao chép nào; muốn có thì phải tự viết như trên.
+- **"UnsupportedOperationException"**: sai, {{gio}} là ArrayList nên add bình thường. Exception này chỉ xuất hiện khi list là bản không sửa được (ví dụ {{List.of}}, {{List.copyOf}}).
+- **"Lỗi biên dịch"**: sai, component của record có thể là bất kỳ kiểu nào; compiler không kiểm tra tính bất biến sâu.
+
+> Senior tip: component kiểu **mảng** còn bẫy hơn: equals của record so mảng bằng tham chiếu (như {{Objects.equals}}), nên hai record cùng nội dung {{byte[]}} vẫn khác nhau. Với value object, hãy sao chép phòng vệ cả lúc nhận vào lẫn lúc trả ra, hoặc chỉ dùng kiểu bất biến ({{String}}, {{List.copyOf}}, {{BigDecimal}}).`
+},
 );
