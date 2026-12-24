@@ -2259,7 +2259,8 @@ if (endsWithAssistant && !modelCaps.supportsPrefill(model))
 **Kết quả đo được:** Pipeline hoạt động lại, không còn lỗi 400, ít retry nên độ trễ và chi phí giảm nhẹ. Team bổ sung test CI assert request gửi đi không còn chứa prefill với model không hỗ trợ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Few-shot vẫn là cách tốt nhất để dạy định dạng và giọng văn, tôi dùng 3–5 ví dụ thật, đa dạng, bọc trong tag example. Prefill ở cuối assistant message bị gỡ trên model mới, lỗi 400 nếu còn gửi. Thay thế bằng structured outputs khi cần JSON, hướng dẫn trực tiếp trong system prompt để bỏ câu mở đầu, hoặc dùng tool/enum cho phân loại. Tôi cũng thêm check ở code: nếu model không hỗ trợ prefill mà request còn có assistant message cuối thì ném exception sớm, không để lên server."
+
+Với tôi, few-shot vẫn là một trong những cách đáng tin nhất để định dạng và giọng văn: tôi chọn 3–5 ví dụ thật, đa dạng ngữ cảnh, bọc trong tag example để model biết đó là minh hoạ chứ không phải dữ liệu cần xử lý. Prefill ở message assistant cuối thì các model hiện hành không còn hỗ trợ, còn gửi lên sẽ bị lỗi 400, nên tôi bỏ hẳn nó. Với JSON tôi dùng structured outputs theo schema; với phân loại tôi dùng tool có enum; còn khi chỉ cần bỏ câu mở đầu thì tôi ghi rõ trong system prompt là trả lời trực tiếp. Tôi cũng thêm một kiểm tra ở code: nếu model mới mà request vẫn còn assistant message cuối thì ném exception ngay, để lỗi lộ sớm thay vì làm hỏng cả pipeline. Điều quan trọng là chạy lại bộ eval định dạng sau khi đổi, vì mô hình mới có thể đúng cú pháp nhưng khác phân phối nhãn.
 
 > Senior tip: khi gỡ prefill, chạy lại bộ eval định dạng (tỉ lệ parse được, tỉ lệ đúng nhãn) trên model mới. Trong đa số trường hợp, chỉ cần hướng dẫn rõ ràng cộng structured outputs là đạt hoặc vượt kết quả cũ, và code còn đơn giản hơn.`,
   follow: ['Vì sao ví dụ few-shot cần đa dạng?', 'Làm sao để Claude viết tiếp một câu trả lời bị cắt ngang khi không còn prefill?', 'Khi nào few-shot không còn cần thiết?'],
@@ -2337,7 +2338,8 @@ Các model hiện hành có context 1M token, nhưng docs cảnh báo **context 
 **Kết quả đo được:** Recall và precision tăng đáng kể, chi phí và latency giảm, số lần bịa trích dẫn suy giảm mạnh nhờ bước kiểm chứng bằng code.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với tài liệu 80 trang tôi dùng một request cấu trúc tốt: tài liệu lên đầu, câu hỏi cuối, bọc XML tag, bắt trích dẫn trước khi kết luận. Nhưng nếu cần kiểm soát trung gian (log, eval, rẽ nhánh) thì chia prompt chaining: trích dẫn → viết → review/sửa, kèm prompt caching để không đọc lại tài liệu. Context rot là thật: càng dài càng giảm độ chính xác, nên 500 tài liệu thì phải retrieval trước. Tôi luôn thêm bước kiểm chứng code: trích dẫn phải tìm thấy trong gốc."
+
+Với hợp đồng 80 trang, tôi vẫn ưu tiên một request nếu tác vụ chỉ là phân tích liền mạch: tôi đặt tài liệu lên đầu, câu hỏi và tiêu chí xuống cuối, bọc mỗi tài liệu bằng XML tag kèm nguồn, và yêu cầu trích nguyên văn kèm số điều trước khi kết luận. Cách này giữ ngữ cảnh liên tục và ít tốn hơn. Tôi chuyển sang prompt chaining khi cần kiểm soát giữa các bước: trích dẫn, viết nháp, rồi review và sửa. Mỗi bước là một lần gọi riêng nên tôi log được, eval riêng từng bước và biết chính xác bước nào sai. Tôi luôn dùng prompt caching cho block tài liệu để không đọc lại từ đầu. Với văn bản rất dài, tôi nhớ context rot là hiện tượng thật: càng nhiều token, độ chính xác giảm, nên với nhiều tài liệu tôi lọc và retrieval trước thay vì nhét hết. Bước kiểm chứng bằng code là bắt buộc: mọi trích dẫn phải tìm thấy trong gốc.
 
 > Senior tip: với tài liệu pháp lý/tài chính, thêm một bước **kiểm chứng bằng code**: mọi đoạn trong {{<quotes>}} phải tìm thấy được (so khớp chuỗi) trong văn bản gốc. Cách kiểm này rất rẻ nhưng chặn được phần lớn lỗi "bịa trích dẫn" trước khi báo cáo tới tay người dùng.`,
   follow: ['Vì sao đặt câu hỏi ở cuối prompt lại tốt hơn với tài liệu dài?', 'Prompt caching giúp gì cho prompt chaining?', 'Khi nào nên dùng retrieval thay vì đưa cả tài liệu vào context?'],
@@ -2420,7 +2422,8 @@ request.contextManagement(ClearToolUses.trigger(30_000).keep(3).clearAtLeast(5_0
 **Kết quả đo được:** Số token đầu vào giảm rất nhiều, chi phí và độ trễ giảm theo, lỗi 400 biến mất. Agent hoàn thành task tương tự với phần nhỏ số token ban đầu.
 
 ### Trả lời mẫu khi phỏng vấn
-"Mọi thứ trong request đều tính context: system, messages, tool result, thinking. Agent phình context nhanh vì tool đọc file trả kết quả to và không xoá. Ba công cụ: compaction tóm tắt lượt cũ (beta), context editing xoá tool result cũ theo quy tắc (beta, trigger 30K keep 3), memory tool agent tự ghi/đọc file trạng thái (client-side). Tôi kết hợp cả ba: context editing tự động xoá tool result cũ, compaction chủ động khi >600K token, memory tool lưu tests.json và progress.txt. Quan trọng hơn là thiết kế tool trả gọn từ đầu: đọc file theo khoảng dòng, grep trả top 20."
+
+Với agent chạy nhiều lượt tool, tôi coi mọi thứ trong request đều chiếm context: system prompt, lịch sử tin nhắn kể cả tool result, định nghĩa tool và output của lượt hiện tại. Agent phình nhanh vì một lần đọc file lớn để lại hàng chục nghìn token mà không bao giờ bị xoá. Tôi dùng ba cơ chế riêng: compaction tóm tắt các lượt cũ bằng một block do model viết, context editing xoá theo quy tắc tool result cũ và giữ một số lượt gần nhất, còn memory tool để agent tự ghi và đọc file trạng thái. Tôi kết hợp: context editing tự động theo ngưỡng token, compaction chủ động khi vượt ngưỡng, và memory lưu tests.json hay progress.txt để agent không phải đọc lại lịch sử. Nhưng cách rẻ nhất vẫn là thiết kế tool trả gọn từ đầu: đọc file theo khoảng dòng, grep trả vài kết quả đầu kèm tổng số. Tôi cũng kiểm tra stop_reason khi input vượt ngưỡng và dùng token counting để ước lượng trước.
 
 > Senior tip: thiết kế tool trả kết quả **gọn ngay từ đầu** (đọc file theo khoảng dòng, grep trả 20 kết quả đầu kèm tổng số) hiệu quả hơn mọi cơ chế dọn dẹp về sau. Context sạch là bài toán thiết kế tool trước, sau đó mới tới compaction.`,
   follow: ['Vì sao xoá tool result cũ lại làm mất prompt cache?', 'Khi nào nên bắt đầu context mới thay vì compaction?', 'Bạn chặn path traversal trong memory tool thế nào?'],
@@ -2503,11 +2506,8 @@ if (call.name().equals("send_reply")) {
 **Kết quả đo được:** Không còn rò rỉ dữ liệu sau deploy. Thêm bước sàng lọc gây độ trễ nhỏ, phần lớn ticket sạch đi thẳng, chi phí tăng nhẹ, chấp nhận được.
 
 ### Trả lời mẫu khi phỏng vấn
-"Indirect prompt injection là nội dung bên thứ ba (email, web) chứa lệnh độc. Phòng thủ nhiều lớp: dữ liệu không tin cậy chỉ vào tool_result, JSON escape, metadata nguồn, system prompt nêu chính sách 'dữ liệu không ghi đè hướng dẫn', sàng lọc Haiku, và quan trọng nhất là least privilege: agent auto-reply không có tool export_customers, send_email chỉ gửi cho người gửi gốc (validate trong code, không tin model). Giả định injection sẽ thành công một ngày, thiết kế sao cho thiệt hại tối thiểu."
 
-
-### Trả lời mẫu khi phỏng vấn
-"Indirect injection là dữ liệu bên thứ ba (email, web) chứa lệnh độc. Phòng thủ nhiều lớp: dữ liệu không tin cậy chỉ vào tool_result, JSON escape, metadata nguồn. System prompt nêu dữ liệu không ghi đè hướng dẫn. Least privilege ở code: tool gửi email validate to == originalSender, tool DB chỉ SELECT trên view, không run_sql. Hành động nguy hiểm (refund, xoá) qua cổng duyệt người. Sàng lọc Haiku tùy chọn. Quan trọng nhất: giả định injection SẼ thành công một ngày, thiết kế tool/quyền sao cho thiệt hại tối thiểu."
+Đây là indirect prompt injection: người dùng không phải kẻ tấn công, mà nội dung bên thứ ba mà agent đọc như email hay web mới chứa lệnh độc. Tôi phòng thủ nhiều lớp thay vì tin một prompt. Dữ liệu không tin cậy chỉ đi qua tool_result, được JSON hoá để có ranh giới rõ, có metadata nguồn, và system prompt nêu rõ rằng tài liệu là dữ liệu không được ghi đè hướng dẫn. Tôi còn thêm sàng lọc bằng model nhỏ trước khi agent thấy nội dung thô. Nhưng lớp quan trọng nhất là quyền: agent auto-reply không có tool export_customers, còn gửi email thì validate người nhận đúng là người gửi gốc trong code, không tin model. Hành động khó đảo ngược cần người duyệt. Giả định của tôi là injection sẽ thất bại ở vài ca và thành công ở vài ca, nên tôi thiết kế để thiệt hại tối thiểu thay vì cố chặn 100%.
 > Senior tip: khi review thiết kế agent, hỏi một câu: "nếu kẻ tấn công điều khiển **hoàn toàn** nội dung mà agent đọc, điều tệ nhất có thể xảy ra là gì?". Nếu câu trả lời là "rò rỉ dữ liệu" hay "mất tiền", hãy sửa ở tầng quyền và tool, không phải ở prompt.`,
   follow: ['Vì sao không nên đặt hướng dẫn của bạn vào trong tool_result?', 'Bạn red-team một agent đọc email như thế nào?', 'Sàng lọc tool output bằng Haiku tốn thêm bao nhiêu độ trễ và có đáng không?'],
   tags: ['prompt injection', 'security', 'tool_result', 'least privilege', 'guardrails'],
@@ -2574,7 +2574,8 @@ Claude Code có permission modes và allow/deny rules: deny rule chặn trong **
 **Kết quả đo được:** Không còn xảy ra truy cập dữ liệu vượt quyền sau deploy. Có preview nên số ticket tạo ra giảm và ticket sai project về 0. Chi phí kiểm tra quyền rất nhỏ; chi phí DB giảm nhờ read replica và giới hạn số dòng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Coi agent như user không tin cậy: tool hẹp, scope nhỏ, quyền lấy từ JWT người dùng thật chứ không từ model input. Tool DB: không run_sql tổng quát, chỉ tool có tham số sales_by_region(region, month) qua read replica, user SELECT-only, check canViewRegion từ JWT. Tool Confluence: OAuth token của user, chỉ thấy trang được phép. Tool Jira: chỉ create_ticket project trong whitelist, preview trước khi tạo, không delete. Prompt chỉ là hướng dẫn, ranh giới an toàn ở code. Luôn có audit log và rate limit."
+
+Tôi coi agent như một người dùng không hoàn toàn tin cậy: mỗi tool chỉ mở đúng chức năng cần cho tác vụ, với phạm vi hẹp nhất. Với database tôi không cho run_sql tổng quát mà dùng tool có tham số, chạy trên read replica, tài khoản chỉ SELECT trên view đã che dữ liệu nhạy cảm, kèm giới hạn số dòng và timeout. Với Confluence tôi dùng token OAuth của người dùng nên agent chỉ thấy trang người đó được xem. Với Jira tôi chỉ có tạo ticket trong project whitelisted, không có xóa, và hiện preview trước khi tạo. Danh tính luôn lấy từ phiên/JWT của người dùng, không từ trường model truyền vào; mọi kiểm tra quyền chạy trong code. Tôi tách tool theo route, bật audit log, rate limit theo người dùng và công cụ, và sandbox cho lệnh hoặc code. Prompt chỉ là hướng dẫn, còn ranh giới an toàn thật nằm ở tool và hạ tầng.
 
 > Senior tip: viết một bảng "tool × quyền × ai duyệt" và review cùng team security **trước** khi viết code agent. Thêm tool mới nên đi qua quy trình như mở một API public: threat model ngắn, phạm vi, audit. Việc này rẻ hơn nhiều so với vá sau sự cố.`,
   follow: ['Vì sao tool run_sql tổng quát nguy hiểm hơn các tool truy vấn có tham số?', 'Làm sao để agent chỉ thấy tài liệu Confluence mà người dùng được phép xem?', 'Bạn log tool call thế nào mà không lộ dữ liệu nhạy cảm?'],
@@ -2657,7 +2658,8 @@ Repo có file {{.env}}: dùng permission deny rule hoặc hook PreToolUse chặn
 **Kết quả đo được:** Không còn lộ PII qua bot sau deploy. Log production không còn PII thật. Overhead masking rất nhỏ. Chi phí không đổi. Test CI bắt được tool mới quên masking trong PR sau đó.
 
 ### Trả lời mẫu khi phỏng vấn
-"Nguyên tắc: model chỉ thấy dữ liệu tối thiểu. Secret không bao giờ vào prompt: ở tầng tool/backend, model chỉ gọi tool. PII: 3 kỹ thuật — tối thiểu hoá (tool chỉ trả field cần), che (redaction thay [PHONE]), thay token (pseudonymization giữ mapping server-side). Quan trọng: masking phải chạy cho cả tool_result, không chỉ prompt. Log: level INFO mặc định, DEBUG có TTL, PII hash thay vì log thô. Dữ liệu user A không lọt vào context user B: tách cache/memory theo user. Với Claude Code: deny rule chặn đọc .env, không dán secret vào CLAUDE.md."
+
+Nguyên tắc cốt lõi là model chỉ thấy dữ liệu tối thiểu cần cho tác vụ. Secret như API key hay mật khẩu database không bao giờ đi vào prompt; chúng nằm ở tầng tool hoặc secret manager, model chỉ gọi tool và tool tự lấy credential. Với dữ liệu cá nhân tôi dùng ba kỹ thuật: tối thiểu hoá field, che bằng placeholder như [PHONE] trước khi gửi, và pseudonymization khi model cần tham chiếu nhất quán mà không thấy giá trị thật, với bảng ánh xạ giữ ở server. Điều nhiều người bỏ sót là masking phải chạy cho cả tool_result, không chỉ prompt, vì dữ liệu nhạy cảm thường vào qua kết quả tool. Log cũng phải che hoặc hash, và tách theo người dùng để dữ liệu của A không lọt vào context của B. Với Claude Code tôi chặn đọc file .env bằng deny rule hoặc hook, không dán secret vào CLAUDE.md.
 
 > Senior tip: thêm một bước kiểm tra tự động trong CI: chạy bộ prompt mẫu qua lớp masking và assert rằng không còn chuỗi khớp pattern số điện thoại/CCCD/email trong payload gửi đi. Rò rỉ PII thường do một tool mới thêm vào mà quên đi qua lớp che, không phải do lớp che sai.`,
   follow: ['Pseudonymization khác redaction thế nào, khi nào cần giữ bảng ánh xạ?', 'Làm sao tránh dữ liệu người dùng A lọt vào context của người dùng B?', 'Bạn chặn Claude Code đọc file .env thế nào?'],
@@ -2732,8 +2734,13 @@ Script đọc JSON đầu vào từ stdin (có {{tool_input.file_path}}); nếu 
 - CLAUDE.md 800 dòng: tốn context mỗi phiên, giảm mức tuân thủ.
 - Bật bypassPermissions trên máy dev có quyền truy cập production.
 
+### Ví dụ đời thực
+**Triệu chứng:** Team Spring Boot dùng Claude Code để sửa bug hằng ngày. Một lần agent sửa nhầm file migration đã merge, khiến bảng migration lệch và staging lỗi khi chạy Flyway. Sau sự cố, team thêm hook PreToolUse chặn mọi đường dẫn nằm trong src/main/resources/db/migration đã có trong git, với exit code 2. Claude nhận lý do và đổi sang tạo migration mới.
+**Điều tra:** log hook ghi rõ đường dẫn bị chặn và quy tắc tương ứng. **Xử lý:** viết migration mới thay vì sửa file cũ. **Kết quả:** không còn migration bị sửa trong 3 tuần, staging luôn khởi động lại bình thường.
+
 ### Trả lời mẫu khi phỏng vấn
-"CLAUDE.md là file ngữ cảnh nạp mỗi phiên, chứa lệnh build/test và quy ước code, nhưng nó không bắt buộc — chỉ là hướng dẫn. Permission mode quyết định việc gì Claude được làm tự động: default chỉ đọc, acceptEdits cho sửa file, dontAsk cho CI. Hooks là cơ chế cưỡng chế thật: PreToolUse có thể chặn hành động bằng exit code 2. Tôi dùng deny rule hoặc hook để cấm sửa file migration và .env, CLAUDE.md chỉ để ghi quy ước. Quan trọng: không bật bypassPermissions trên máy có quyền production."
+
+CLAUDE.md là file ngữ cảnh được nạp mỗi phiên, nên nó hợp cho quy ước, lệnh build và test, nhưng nó không phải luật bắt buộc. Còn permission mode quyết định việc gì được làm mà không cần hỏi, và hooks mới là cơ chế cưỡng chế thật: PreToolUse có thể chặn hành động bằng exit code 2 và trả lý do cho agent. Tôi đặt quy ước trong CLAUDE.md nhưng giữ ngắn, cụ thể và kiểm chứng được; điều không được phép thì tôi dùng deny rule hoặc hook, ví dụ chặn sửa migration đã merge hoặc file .env. Trong CI tôi dùng dontAsk vì không có người duyệt. Tôi tránh bypassPermissions trên máy có quyền production. Với quy tắc chỉ áp dụng cho một phần codebase, tôi chuyển sang rule theo đường dẫn hoặc skill thay vì nhồi hết vào CLAUDE.md, để mỗi phiên không tốn context cho thứ không liên quan.
 
 > Senior tip: thêm vào CLAUDE.md mỗi khi Claude **mắc cùng một lỗi lần thứ hai** hoặc code review phát hiện điều nó lẽ ra phải biết. Định kỳ rà lại để xoá hướng dẫn lỗi thời: CLAUDE.md lỗi thời còn hại hơn không có.`,
   follow: ['Khi nào bạn dùng hook thay vì viết quy tắc trong CLAUDE.md?', 'Exit code 0 và 2 của hook PreToolUse khác nhau thế nào?', 'CLAUDE.local.md dùng để làm gì?'],
@@ -2785,8 +2792,12 @@ Thêm server bằng {{claude mcp add --transport http <tên> <url>}} hoặc khai
 - Cho phép {{Bash}} toàn bộ: một lệnh {{curl}} là đủ để gửi secret của runner ra ngoài.
 - Không đặt giới hạn chi phí: theo dõi {{total_cost_usd}} trong output và đặt timeout cho job.
 
+### Ví dụ đời thực
+**Triệu chứng:** Workflow review PR trên CI chạy claude -p với toàn quyền Bash và không có --bare, nên hook cục bộ của runner được nạp. Một PR từ fork chạy được workflow và thử đọc file secret của runner. **Điều tra:** log CI cho thấy một lệnh curl xuất hiện trong output review, khớp với lệnh lấy credential. **Xử lý:** thêm --bare, giới hạn --allowedTools chỉ Read và một lệnh test, không truyền secret cho PR fork. **Kết quả:** không còn lệnh lạ chạy với secret, review vẫn chạy bình thường.
+
 ### Trả lời mẫu khi phỏng vấn
-"Trong CI tôi chạy {{claude -p}} với cờ {{--bare}} để bỏ qua hooks/MCP/CLAUDE.md cục bộ, cấp quyền tối thiểu qua {{--allowedTools}} và {{--permission-mode dontAsk}}, xuất JSON có schema để parse tự động. GitHub Actions có sẵn action chính thức. Subagents định nghĩa trong {{.claude/agents/}} với tool/profile riêng, MCP chỉ bật server cần thiết. An toàn: không dùng {{dangerously-skip-permissions}} trên runner chung, không cho {{Bash}} toàn bộ, có timeout và giới hạn chi phí."
+
+Trong CI tôi chạy Claude Code không tương tác bằng claude -p, thêm --bare để bỏ qua hooks, MCP và CLAUDE.md cục bộ của runner, rồi cấp quyền chính xác bằng --allowedTools và --permission-mode dontAsk vì không ai bấm duyệt. Tôi lấy kết quả có cấu trúc bằng --output-format json và --json-schema để parse tự động. Với GitHub Actions tôi dùng action chính thức, chỉ cho PR trong repo và không chạy với secret khi PR đến từ fork. Subagents tôi định nghĩa trong thư mục agents với bộ tool và mô tả riêng, mỗi agent context riêng và chỉ trả về tóm tắt. MCP tôi chỉ bật server thật sự cần, vì tool MCP đưa dữ liệu bên ngoài vào context và tạo thêm bề mặt prompt injection. An toàn là chặn Bash toàn bộ, không dùng dangerously-skip-permissions trên runner chung, đặt timeout và theo dõi chi phí bằng total_cost_usd. Tôi bắt đầu bằng workflow chỉ đọc rồi mới mở quyền sửa sau khi đo góp ý hữu ích.
 
 > Senior tip: bắt đầu bằng workflow **chỉ đọc** (review, comment gợi ý) trong vài tuần, đo tỉ lệ góp ý hữu ích, rồi mới mở quyền sửa code và đẩy commit. Niềm tin của team vào bot review đến từ độ chính xác, không phải số lượng comment.`,
   follow: ['Vì sao không nên để workflow chạy trên PR từ fork với secret?', 'dontAsk khác bypassPermissions thế nào?', 'Khi nào bạn tách việc review thành subagent riêng?'],
@@ -2848,12 +2859,12 @@ report.compareSlices(base, cand, "language", "ticket_length", "category");
 - Dùng chính model đang được đánh giá làm judge mà không hiệu chỉnh với người chấm.
 - Đổi đồng thời prompt, model và effort: không biết thay đổi nào gây ra kết quả.
 
-### Trả lời mẫu khi phỏng vấn
-"Tôi bắt đầu bằng việc định nghĩa tiêu chí thành công đo được (F1, recall, độ trễ, chi phí), xây golden set từ ticket thật theo phân phối production kèm edge case, version hóa dữ liệu. Chấm bằng code cho phần khách quan (định dạng, tool call), LLM-as-judge có rubric cho phần chủ quan (đúng sự thật, đủ ý). Judge phải hiệu chỉnh với người chấm (đồng thuận ≥ 90%) mới tin được. Quy trình regression: so candidate với baseline trên cùng golden set, chạy nhiều lần lấy đa số, so theo slice (ngôn ngữ, độ dài), qua CI mới lên production, sau đó shadow/A/B nhỏ."
+### Ví dụ đời thực
+**Triệu chứng:** Team tóm tắt ticket dùng một prompt mới nhưng chỉ cảm thấy báo cáo hay hơn, chưa có bằng chứng. Họ dựng golden set 200 ticket thật, chấm bằng script cho định dạng và LLM-judge cho đúng sự thật, rồi so với prompt cũ. **Điều tra:** điểm tổng tăng nhưng nhóm ticket tiếng Việt giảm rõ, vì judge thiên về tiếng Anh. **Xử lý:** sửa rubric và thêm slice tiếng Việt, chạy lại nhiều lần. **Kết quả:** regression thật bị chặn trước khi deploy, không cần phát hiện ở production.
 
-
 ### Trả lời mẫu khi phỏng vấn
-"Tôi định nghĩa tiêu chí đo được (F1, recall, độ trễ, chi phí), xây golden set từ dữ liệu thật theo phân phối production kèm edge case, version hóa. Chấm bằng code cho phần khách quan, LLM-as-judge có rubric cho phần chủ quan. Judge phải hiệu chỉnh với người chấm 150-300 mẫu, đồng thuận ≥ 85-90% mới dùng. Regression: so candidate với baseline trên cùng golden set, chạy nhiều lần, so theo slice (ngôn ngữ, độ dài), qua CI, sau đó shadow/A/B nhỏ."
+
+Tôi bắt đầu bằng tiêu chí thành công đo được: đúng sự thật, đủ ý quan trọng, định dạng, độ trễ và chi phí, mỗi mục có ngưỡng cụ thể. Sau đó tôi xây golden set từ ticket thật đã che dữ liệu theo phân phối production, cộng edge case như rỗng, cực dài, nhiều ngôn ngữ, mập mờ và chứa injection. Tôi version hóa dữ liệu và thêm ca mới mỗi lần gặp lỗi production. Với cách chấm, tôi dùng code cho phần khách quan như định dạng và trường bắt buộc, LLM-as-judge cho phần chủ quan như đúng sự thật và đủ ý, rồi hiệu chỉnh judge bằng người chấm trên một mẫu ngẫu nhiên. Trong regression tôi luôn so candidate với baseline trên cùng bộ dữ liệu, chạy nhiều lần để thấy dao động, và so theo slice như ngôn ngữ hay độ dài thay vì chỉ nhìn điểm trung bình. Mọi thay đổi prompt hay model phải qua CI, sau đó mới shadow hoặc A/B nhỏ. Đổi một lúc nhiều biến là không biết cái nào gây kết quả.
 > Senior tip: theo dõi **tỉ lệ đồng thuận giữa judge và người chấm** như một metric chính thức (vd ≥ 90% trên 200 mẫu). Khi đổi model judge hoặc rubric, đo lại con số này trước khi tin bất kỳ kết quả eval nào.`,
   follow: ['Golden set nên có bao nhiêu mẫu và lấy từ đâu?', 'Vì sao phải chạy nhiều lần mỗi ca trong eval LLM?', 'Bạn đưa eval vào CI mà không quá tốn chi phí thế nào?'],
   tags: ['eval', 'golden set', 'regression', 'LLM-as-judge', 'success criteria'],
@@ -2915,8 +2926,12 @@ Set<ConstraintViolation<Summary>> v = validator.validate(s);  // kiểm tra nghi
 - Sửa prompt dựa trên **một** ví dụ lỗi rồi deploy: dễ làm hỏng các ca khác. Luôn chạy eval.
 - Retry vô hạn khi parse lỗi: nếu nguyên nhân là max_tokens thì retry y nguyên vẫn lỗi.
 
+### Ví dụ đời thực
+**Triệu chứng:** Pipeline tóm tắt đơn hàng đôi khi trả rỗng hoặc lỗi JSON. Log cho thấy nhiều request lỗi có stop_reason là max_tokens, không phải lỗi schema. **Điều tra:** so sánh response thô của vài ca lỗi với ca thành công. **Xử lý:** tăng max_tokens theo độ dài đầu vào, yêu cầu trả ngắn gọn, và đọc đúng block text thay vì content[0]. **Kết quả:** tỉ lệ parse lỗi giảm rõ, các ca còn lại được validate phía server trước khi hiển thị.
+
 ### Trả lời mẫu khi phỏng vấn
-"Debug luôn bắt đầu bằng lấy request/response thô để tái hiện. Lỗi 1: tool không gọi — kiểm tra tool có trong request, tool_choice, mô tả tool, system prompt có dặn tự trả lời, câu hỏi có phải kiến thức chung. Sửa: description chi tiết 3–4 câu, system prompt yêu cầu bắt buộc lấy số liệu từ tool. Lỗi 2: JSON hỏng — xem stop_reason (max_tokens cắt cụt), đọc đúng block text (lọc type), chuyển sang structured outputs hoặc strict tool use. Luôn validate phía server vì đúng schema ≠ đúng nghiệp vụ."
+
+Debug luôn bắt đầu bằng request và response thô: đủ system, tools, danh sách message, stop_reason, usage và lỗi parse, để tái hiện chính xác. Với việc model không gọi tool, tôi kiểm tra tool có thật sự trong request, tool_choice có đang là none hay any, mô tả tool có rõ khi nào dùng, và system prompt có dặn model tự trả lời không. Nếu câu hỏi là kiến thức chung thì model hợp lý là không gọi tool; cần số liệu thật thì tôi buộc bằng prompt và mô tả rõ nguồn. Với JSON hỏng, tôi xem stop_reason: nếu là max_tokens thì output bị cắt cụt, phải tăng ngưỡng hoặc rút gọn yêu cầu, không retry y nguyên. Tôi cũng đọc đúng block text thay vì mù lấy content[0], vì block đầu có thể là thinking hoặc text dẫn nhập. Cuối cùng tôi chuyển sang structured outputs hoặc strict tool use và vẫn validate phía server, vì đúng schema không có nghĩa đúng nghiệp vụ.
 
 > Senior tip: dựng dashboard với 3 chỉ số: **tỉ lệ parse lỗi theo stop_reason**, **tỉ lệ câu trả lời có số liệu mà không có tool call**, và **phân phối số tool call mỗi phiên**. Ba con số này giúp bạn phát hiện phần lớn regression về tool/JSON trước khi người dùng báo.`,
   follow: ['Làm sao phát hiện câu trả lời có số liệu không đến từ tool?', 'stop_reason max_tokens giữa một tool_use thì xử lý thế nào?', 'Structured outputs có loại bỏ hoàn toàn nhu cầu validate không?'],
