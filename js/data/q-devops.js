@@ -23458,6 +23458,12 @@ Hãy tưởng tượng certificate giống như cái thẻ căn cước (ID card
 ### Trả lời mẫu khi phỏng vấn
 "Hết hạn certificate là một sự cố phổ biến nhưng cực kỳ nguy hiểm đối với các cluster tự quản lý (on-prem). Khi điều này xảy ra, API Server sẽ không thể xác thực các kết nối, dẫn đến việc chúng ta không thể dùng {{kubectl}} hay triển khai ứng dụng. Để phòng tránh, em thường xuyên sử dụng lệnh {{kubeadm certs check-expiration}} để giám sát. Quy trình xử lý của em là chạy {{kubeadm certs renew all}}, sau đó khởi động lại các thành phần control plane và cập nhật lại file {{admin.conf}} cho người quản trị. Một kinh nghiệm thực tế là nên kết hợp việc upgrade version K8s hằng năm để hệ thống tự động gia hạn cert, vừa đảm bảo tính năng mới vừa an toàn về bảo mật."
 
+### Ví dụ đời thực
+Triệu chứng: Sáng hôm một, toàn bộ pipeline CI/CD bị lỗi "Unable to connect to the server" khi kubectl triển khai ứng dụng. Developer report không thể truy cập Kubernetes dashboard.
+Điều tra: Chạy {{kubeadm certs check-expiration}} trên master thấy cert {{apiserver.crt}} và {{apiserver-kubelet-client.crt}} đã hết hạn 3 ngày. Kubelet trên worker không thể kết nối tới API Server, nên pod mới không thể schedule.
+Nguyên nhân gốc: Cluster được dựng hơn 1 năm trước, team chưa có lịch trình theo dõi hạn cert. CA gốc vẫn còn hạn nên có thể renew.
+Cách xử lý: Chạy {{kubeadm certs renew all}} trên master, restart kubelet và static pod control plane, rồi copy {{admin.conf}} mới vào {{~/.kube/config}}.
+Kết quả: Cluster hoạt lại bình thường sau 15 phút. Sau đó team thiết lập cảnh báo khi cert còn dưới 30 ngày.
 > Senior tip: Nếu CA gốc (ca.crt) hết hạn (sau 10 năm), quy trình sẽ phức tạp hơn rất nhiều vì bạn phải ký lại toàn bộ chứng chỉ và phân phối lại cho mọi node. Hãy đánh dấu lịch nhắc nhở hoặc đưa vào hệ thống giám sát (Prometheus) để cảnh báo khi thời hạn cert còn dưới 30 ngày.`,
     follow: [
       'Làm sao để xem nội dung một file cert .crt bằng lệnh openssl?',
@@ -23542,6 +23548,12 @@ Tuy nhiên, nếu team vận hành chưa có kinh nghiệm về Storage K8s, l�
 ### Trả lời mẫu khi phỏng vấn
 "Trong môi trường on-prem, em thường triển khai Longhorn cho các ứng dụng thông thường vì sự đơn giản và khả năng backup snapshot lên S3/MinIO. Với các hệ thống cần hiệu năng cao như DB, em cân nhắc giữa việc dùng Local PV (nếu app đã có cơ chế replicate) hoặc dùng Rook-Ceph nếu cần tính sẵn sàng cao ở tầng đĩa cứng. Về việc chạy DB trên K8s, em hoàn toàn ủng hộ vì nó giúp việc vận hành (backup, monitor, scale) trở nên đồng nhất, miễn là chúng ta sử dụng StatefulSet và có một hệ thống CSI ổn định. Senior tip của em là luôn phải test kịch bản 'Node chết' để xem dữ liệu có thực sự được mount lại ở node khác thành công hay không trước khi đưa vào sản xuất."
 
+### Ví dụ đời thực
+Triệu chứng: Ứng dụng Java trên cluster on-prem báo lỗi "I/O error" khi ghi log vào ổ đĩa, và pod liên tục restart do không thể mount volume.
+Điều tra: Kiểm tra {{kubectl get pv,pvc}} thấy PVC đã bound vào Local PV chỉ có trên node A, nhưng pod được schedule sang node B. Node A có ổ SSD nhưng không có cơ chế replicate dữ liệu.
+Nguyên nhân gốc: Dùng Local PV cho ứng dụng không có replication ở tầng phần mềm, kết hợp với thiếu nodeAffinity nên pod không quay lại node chứa dữ liệu.
+Cách xử lý: Chuyển sang Longhorn với replica 3, cấu hình StorageClass phù hợp, và thêm {{nodeAffinity}} cho các workload cần locality. Thiết lập backup snapshot lên S3 hàng ngày.
+Kết quả: Khi một node hỏng, pod tự động khởi động trên node khác và mount lại dữ liệu. Thời gian khôi phục giảm từ vài giờ xuống dưới 5 phút.
 > Senior tip: Khi dùng Storage phân tán trên K8s, hãy dành riêng một dải mạng (Network) cho traffic của đĩa cứng. Nếu dùng chung mạng với ứng dụng, khi DB ghi đĩa nhiều sẽ làm nghẽn mạng của cả cluster, khiến các Pod khác bị timeout.`,
     follow: [
       'Làm sao để mở rộng (resize) dung lượng một ổ đĩa PVC đang được sử dụng?',
@@ -23584,6 +23596,12 @@ Khi thiết kế mạng on-prem, bạn phải quyết định về **External Tr
 ### Trả lời mẫu khi phỏng vấn
 "Trên môi trường bare-metal, MetalLB là giải pháp 'cứu cánh' để triển khai Service type LoadBalancer. Em thường tư vấn khách hàng dùng chế độ BGP nếu hạ tầng mạng của họ cho phép, vì nó giúp tận dụng tối đa băng thông của toàn bộ các node worker qua cơ chế ECMP. Với các hệ thống cần truy vết người dùng, em sẽ cấu hình {{externalTrafficPolicy: Local}} để giữ lại Source IP gốc. Đồng thời, để đảm bảo hệ thống phân giải tên miền không trở thành điểm nghẽn, em luôn triển khai NodeLocal DNSCache. Điều này cực kỳ quan trọng với các ứng dụng Java vốn thực hiện rất nhiều truy vấn DNS khi kết nối tới các microservice khác."
 
+### Ví dụ đời thực
+Triệu chứng: Service type {{LoadBalancer}} trên cluster on-prem bị kẹt trạng thái {{<pending>}}, không có External IP. Các ứng dụng frontend không thể truy cập từ bên ngoài.
+Điều tra: Chạy {{kubectl get svc}} thấy EXTERNAL-IP là <pending> liên tục. Không có cloud provider nên K8s không tự cấp IP.
+Nguyên nhân gốc: Cluster chạy bare-metal không có cloud provider integration, nên type LoadBalancer không có cách tự động cấp IP công cộng.
+Cách xử lý: Cài MetalLB với dải IP tĩnh, cấu hình L2 mode cho cluster nhỏ hoặc BGP mode nếu router hỗ trợ. Cấu hình {{externalTrafficPolicy: Local}} để giữ Source IP gốc. Triển khai NodeLocal DNSCache để giảm latency phân giải tên miền.
+Kết quả: Service nhận External IP ngay lập tức. Latency DNS giảm từ 50ms xuống dưới 5ms sau khi dùng NodeLocal DNSCache.
 > Senior tip: Nếu dùng MetalLB chế độ Layer 2, hãy cẩn thận với hiện tượng 'IP conflict'. Đảm bảo dải IP bạn cấp cho MetalLB không được nằm trong dải IP mà DHCP của mạng văn phòng đang cấp cho các máy tính khác.`,
     follow: [
       'Sự khác biệt giữa Ingress Controller và Service type LoadBalancer là gì?',
@@ -23623,6 +23641,12 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 ### Trả lời mẫu khi phỏng vấn
 "Hardening cluster là một quá trình liên tục chứ không phải làm một lần là xong. Em lấy chuẩn CIS Benchmark làm nền tảng và dùng kube-bench để kiểm tra định kỳ sức khỏe bảo mật của hệ thống. Về mặt vận hành, em áp dụng Pod Security Admission mức 'restricted' cho tất cả các namespace của ứng dụng để đảm bảo không có container nào chạy dưới quyền root. Song song đó, em thiết lập hệ thống Audit Log tập trung để phục vụ việc điều tra và tuân thủ (compliance). Với em, bảo mật là sự kết hợp giữa công cụ đúng, cấu hình chặt chẽ và một quy trình CI/CD an toàn, nơi mà mọi image đều được quét lỗ hổng trước khi deploy."
 
+### Ví dụ đời thực
+Triệu chứng: Một developer vô tình deploy container chạy dưới quyền root với {{privileged: true}}, container này có thể truy cập toàn bộ filesystem của host và các secret của namespace khác.
+Điều tra: Quét cluster bằng {{kube-bench}} thấy nhiều namespace không có Pod Security Admission, các container chạy user root không bị chặn.
+Nguyên nhân gốc: Không có giới hạn bảo mật ở mức namespace, không bật PSA mức restricted, và thiếu RBAC chặt chẽ cho service account.
+Cách xử lý: Bật Pod Security Admission mức {{restricted}} cho tất cả namespace ứng dụng, cài RBAC với {{Role}} và {{RoleBinding}} thay vì {{ClusterRole}}, tích hợp quét image bằng Trivy trong pipeline CI/CD.
+Kết quả: Các container không chạy root bị chặn ngay từ pipeline, sự cố rò rỉ secret không còn xảy lại. Kiểm tra kube-bench định kỳ cho thấy cluster đạt chuẩn CIS Benchmark.
 > Senior tip: Khi bật Audit Log ở mức 'Metadata' hoặc 'RequestResponse', dung lượng log sinh ra sẽ rất lớn. Hãy cấu hình 'Audit Policy' một cách thông minh: chỉ ghi log các hành động ghi (create, update, delete) trên các tài nguyên quan trọng như Secret, Pod, Deployment, và bỏ qua các hành động đọc (get, list) của các service account hệ thống để tiết kiệm ổ đĩa.`,
     follow: [
       'Sự khác biệt giữa Role và ClusterRole trong RBAC là gì?',
@@ -23665,9 +23689,16 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 - Cert SAN không bao gồm VIP → kubectl lỗi TLS khi đi qua LB.
 
 ### Trả lời mẫu khi phỏng vấn
-"Dựng cluster on-prem em dùng kubeadm. Đầu tiên chuẩn bị OS và containerd, sau đó kubeadm init trên master đầu với pod CIDR phù hợp CNI. Để HA, em dùng 3 control plane node với stacked etcd, và đặt một VIP/HAProxy trước kube-apiserver port 6443 để kubectl và kubelet luôn trỏ vào endpoint ổn định. Worker join bằng token. CNI cài sau init để pod có mạng."
+"Khi dựng cluster on-prem, em thường dùng kubeadm vì là công cụ chính thức và dễ quản lý. Đầu tiên, em chuẩn bị hệ điều hành: tắt swap, cài containerd làm runtime, và cài kubeadm, kubelet, kubectl cùng version. Sau đó chạy {{kubeadm init}} trên master đầu tiên với pod CIDR phù hợp với CNI sẽ chọn, rồi copy file {{admin.conf}} vào {{~/.kube/config}}. Để đảm bảo tính sẵn sàng cao, em triển khai 3 control plane node với stacked etcd, nên mất 1 node vẫn duy trì quorum. Em đặt một VIP hoặc HAProxy trước kube-apiserver cổng 6443, để kubectl và kubelet luôn trỏ về endpoint ổn định thay vì trực tiếp một master. Worker node join cluster bằng token và hash CA cert. CNI (như Calico hay Cilium) được cài sau khi init xong để các pod có thể kết nối mạng. Khi token hết hạn sau 24 giờ, em dùng {{kubeadm token create --print-join-command}} để sinh lại lệnh join."
 
-> Senior tip: Luôn ghi lại command kubeadm join và cert hash; khi token hết hạn (24h) dùng {{kubeadm token create --print-join-command}} để sinh lại.`
+### Ví dụ đời thực
+Triệu chứng: Sau khi dựng cluster on-prem bằng kubeadm, kubectl không thể kết nối tới API Server khi master node duy nhất bị restart để bảo trì hệ điều hành.
+Điều tra: Kiểm tra thấy kubectl và kubelet trỏ trực tiếp tới IP của master node. Khi node này tắt, toàn bộ điều phối cluster ngừng hoạt động.
+Nguyên nhân gốc: Chỉ có 1 control plane node, không có Load Balancer đứng trước kube-apiserver, nên không có tính sẵn sàng cao.
+Cách xử lý: Mở rộng thành 3 control plane node với stacked etcd, đặt HAProxy/VIP trước cổng 6443, kubectl và kubelet trỏ về VIP. Cài CNI sau khi init xong.
+Kết quả: Khi 1 master node đang bảo trì, cluster vẫn hoạt động bình thường. Traffic kubectl và kubelet tự động chuyển sang master khác qua VIP.
+> Senior tip: Luôn ghi lại command kubeadm join và cert hash; khi token hết hạn (24h) dùng {{kubeadm token create --print-join-command}} để sinh lại.`,
+  follow: ['Làm sao để tắt swap và tại sao kubelet yêu cầu điều này?', 'Phân biệt stacked etcd và external etcd khi nào dùng cái nào?', 'Vai trò của Load Balancer trước kube-apiserver là gì trong mô hình HA?']
   }
   ,
 {
@@ -23704,9 +23735,16 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 - etcd version phải tương thích; kubeadm tự handle nhưng verify.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em upgrade theo thứ tự: control plane trước (kubeadm upgrade apply), rồi kubelet từng node, worker drain trước khi upgrade. Em luôn chạy kubeadm upgrade plan để kiểm tra, và xử lý PDB chặn drain bằng cách điều chỉnh minAvailable hoặc tăng replica. Version skew em tuân ±2 minor cho kubelet."
+"Khi upgrade cluster on-prem, em luôn tuân thủ version skew policy: kubelet không được cũ hơn apiserver quá 2 minor version, kubectl ±1 minor, và các component control plane nên cùng version với apiserver. Quy trình của em là: đầu tiên upgrade kubeadm trên control plane node đầu, rồi chạy {{kubeadm upgrade plan}} để kiểm tra, tiếp tục {{kubeadm upgrade apply}} để nâng các thành phần control plane (static pod). Sau đó upgrade kubelet và kubectl trên node đó, restart kubelet, rồi lặp lại cho các control plane node còn lại. Với worker node, em drain node trước khi upgrade kubelet, sau upgrade thì uncordon. Nếu PDB chặn drain do minAvailable quá cao, em tạm thời giảm minAvailable hoặc scale thêm replica của deployment để có chỗ drain, không force-evict pod quan trọng. Trước khi upgrade, em luôn backup etcd và test trên staging cùng version."
 
-> Senior tip: Luôn backup etcd trước upgrade; nếu fail có thể restore về version cũ. Test trên staging cluster cùng version trước.`
+### Ví dụ đời thực
+Triệu chứng: Sau khi upgrade kubelet trên worker node, pod trên node đó bị NotReady và không thể schedule workload mới.
+Điều tra: Kiểm tra {{kubectl get nodes}} thấy worker node ở trạng thái NotReady. Version kubelet (1.30) mới hơn apiserver (1.29), vi phạm version skew policy.
+Nguyên nhân gốc: Upgrade kubelet trước khi upgrade apiserver/control plane, gây ra bất đồng version giữa các thành phần.
+Cách xử lý: Upgrade control plane trước bằng {{kubeadm upgrade apply}}, rồi mới upgrade kubelet từng node. Drain node trước khi upgrade kubelet và uncordon sau khi xong.
+Kết quả: Cluster hoạt ổn định sau upgrade. Tất cả node có version tương thích và pod chạy bình thường.
+> Senior tip: Luôn backup etcd trước upgrade; nếu fail có thể restore về version cũ. Test trên staging cluster cùng version trước.`,
+  follow: ['Sự khác biệt giữa version skew của kubelet và kubectl là gì?', 'Làm sao xử lý khi PDB chặn drain node?', 'Tại sao luôn backup etcd trước khi upgrade cluster?']
   }
   ,
 {
@@ -23740,9 +23778,16 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 - Snapshot quá cũ → mất object mới tạo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em backup etcd định kỳ bằng etcdctl snapshot save với ETCDCTL_API=3 và cert server. Khi mất quorum, em restore snapshot vào data-dir mới trên 1 node rồi bootstrap lại. Velero em dùng thêm để backup workload và PV, nhưng DR control plane thì etcd snapshot là chính."
+"Em backup etcd định kỳ bằng lệnh {{etcdctl snapshot save}} với biến môi trường {{ETCDCTL_API=3}} và cert server (/etc/kubernetes/pki/etcd). Sau khi lưu snapshot, em luôn verify bằng {{etcdctl snapshot status}} để đảm bảo file không hỏng. Khi cluster mất quorum (ví dụ 2 trong 3 etcd node hỏng), em cần restore: đầu tiên dừng kube-apiserver, sau đó trên tất cả etcd node, rename thư mục data-dir cũ để giữ lại làm backup. Trên 1 node, em chạy {{etcdctl snapshot restore}} với --data-dir mới và --initial-cluster tương ứng, rồi cập nhật manifest etcd trỏ tới data-dir mới và restart static pod. Về Velero, em dùng nó để backup workload và PV (qua CSI snapshot hoặc restic), phù hợp cho restore namespace và migration cluster. Nhưng đối với disaster recovery của control plane, etcd snapshot vẫn là giải pháp chính. Em luôn test restore trên cluster test mỗi quý, vì backup chưa test thì không thể gọi là backup."
 
-> Senior tip: Test restore trên cluster test mỗi quý; backup chưa test thì không gọi là backup.`
+### Ví dụ đời thực
+Triệu chứng: Hai trong ba etcd node của cluster on-prem bị hỏng do lỗi hardware, cluster mất quorum, toàn bộ API Server không phản hồi.
+Điều tra: Kiểm tra {{etcdctl snapshot status}} thấy bản backup cuối cùng từ 2 ngày trước. Chưa có bản snapshot mới hơn vì cron job backup bị lỗi.
+Nguyên nhân gốc: Thiếu quy trình backup etcd định kỳ và chưa test restore. Khi mất quorum, không thể ghi bất kỳ đối tượng mới nào vào cluster.
+Cách xử lý: Restore etcd từ snapshot cuối cùng vào data-dir mới trên 1 node, cập nhật manifest etcd, restart static pod. Sau đó kiểm tra lại tất cả deployment và service.
+Kết quả: Cluster được khôi phục sau 45 phút. Dữ liệu mới tạo trong 2 ngày trước sự cố bị mất. Sau đó team thiết lập cron job backup etcd hàng ngày và test restore mỗi quý.
+> Senior tip: Test restore trên cluster test mỗi quý; backup chưa test thì không gọi là backup.`,
+  follow: ['Tại sao cần ETCDCTL_API=3 khi dùng etcdctl?', 'Phân biệt etcd snapshot và Velero backup dùng trong trường hợp nào?', 'Làm sao verify một etcd snapshot trước khi restore?']
   }
   ,
 {
@@ -23776,9 +23821,16 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 - Automation: cron job chạy kubeadm certs renew all + restart kubelet trước khi hết hạn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em theo dõi cert bằng kubeadm certs check-expiration định kỳ. Khi gần hết hạn em chạy kubeadm certs renew all, restart kubelet để static pod recreate, và regenerate kubeconfig. Em cũng automate bằng cron để tránh sự cố cluster chết sau 1 năm."
+"Em theo dõi hạn hạn cert của control plane định kỳ bằng lệnh {{kubeadm certs check-expiration}}, liệt kê tất cả cert trong {{/etc/kubernetes/pki}} và số ngày còn lại. Khi cert sắp hết hạn hoặc đã hết hạn, em chạy {{kubeadm certs renew all}} để gia hạn thêm 1 năm, sau đó restart kubelet để static pod (API server, scheduler, controller-manager, etcd) recreate và nhận cert mới. Em cũng phải regenerate kubeconfig bằng {{kubeadm init phase kubeconfig all}} và copy {{admin.conf}} mới vào {{~/.kube/config}}, vì nếu không thì kubectl vẫn báo lỗi TLS. Nếu cluster đã "chết" sau 1 năm do cert hết hạn, em gia hạn cert trên master, restart kubelet; nếu etcd cert cũng hết hạn thì renew etcd cert và restart etcd static pod. Để tự động hóa, em thiết lập cron job chạy renew trước khi cert hết hạn, kết hợp với cảnh báo khi cert còn dưới 30 ngày."
 
-> Senior tip: Dùng cert-manager hoặc external CA cho production lớn; với kubeadm on-prem thì automate renew là đủ.`
+### Ví dụ đời thực
+Triệu chứng: Sau 1 năm vận hành, cluster on-prem đột ngột "chết": kubectl báo "Unable to connect", các node worker NotReady, pod không thể schedule mới.
+Điều tra: Chạy {{kubeadm certs check-expiration}} thấy cert {{apiserver.crt}} và các cert etcd đã hết hạn từ 1 tuần. Team chưa có quy trình theo dõi hạn cert.
+Nguyên nhân gốc: Cert control plane mặc định hết hạn sau 1 năm. Không có automation để renew cert trước khi hết hạn.
+Cách xử lý: Chạy {{kubeadm certs renew all}} trên master, restart kubelet để static pod recreate, regenerate kubeconfig và copy {{admin.conf}} mới. Nếu etcd cert hết hạn, renew etcd cert và restart etcd static pod.
+Kết quả: Cluster hoạt trở lại bình thường sau 20 phút. Team thiết lập cron job renew cert hàng tuần và cảnh báo khi cert còn dưới 30 ngày.
+> Senior tip: Dùng cert-manager hoặc external CA cho production lớn; với kubeadm on-prem thì automate renew là đủ.`,
+  follow: ['Lệnh kubeadm certs check-expiration liệt kê những cert nào?', 'Sau khi renew cert, tại sao phải restart static pod?', 'Làm sao tự động hóa gia hạn cert trước khi hết hạn?']
   }
   ,
 {
@@ -23811,9 +23863,16 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 - Kernel cũ không hỗ trợ eBPF → Cilium fail.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em chọn Calico cho on-prem vì NetworkPolicy + BGP ổn định; Cilium nếu cần L7 policy và observability. Flannel chỉ cho lab. Khi pod không gọi được nhau, em kiểm tra CNI pod, route, NetworkPolicy, DNS và firewall giữa node."
+"Khi chọn CNI cho cluster on-prem, em thường ưu tiên Calico vì hỗ trợ Network Policy đầy đủ và định tuyến BGP ổn định, không cần overlay nên hiệu năng tốt. Nếu dự án cần Network Policy cấp L7 (HTTP) hoặc khả năng quan sát mạng sâu, em sẽ chọn Cilium nhờ sức mạnh của eBPF và công cụ Hubble. Flannel chỉ phù hợp cho môi trường lab hoặc cluster nhỏ vì đơn giản nhưng không hỗ trợ Network Policy. Khi hai Pod không gọi được nhau, em kiểm tra theo thứ tự: đầu tiên xem pod IP và route table trên node, sau đó kiểm tra các pod CNI (ví dụ calico-node, cilium-agent) có đang Ready không. Tiếp theo là soi Network Policy xem có regla chặn ingress/egress không, kiểm tra DNS bằng cách nslookup service từ bên trong pod, và cuối cùng là xem firewall giữa các node có chặn cổng CNI (UDP 4789 cho VXLAN, TCP 179 cho BGP) không. Với Cilium, em dùng {{cilium status}} và Hubble observe để theo dõi gói tin bị drop ở đâu."
 
-> Senior tip: Bật NetworkPolicy default deny ở namespace production và allow đúng luồng; test bằng {{kubectl exec}} curl giữa pod.`
+### Ví dụ đời thực
+Triệu chứng: Sau khi triển khai Flannel trên cluster on-prem, các Pod ở hai node khác nhau không thể ping được nhau. Nhiều pod liên tục restart do không kết nối được database.
+Điều tra: Kiểm tra {{kubectl get ds -n kube-system}} thấy calico-node không chạy vì Flannel không hỗ trợ Network Policy mà developer đã áp dụng deny-all policy.
+Nguyên nhân gốc: Chọn Flannel (chỉ overlay VXLAN, không có Network Policy) cho môi trường production cần bảo mật mạng chi tiết.
+Cách xử lý: Thay Flannel bằng Calico, cấu hình Network Policy cho phép traffic giữa các namespace cần thiết, mở cổng TCP 179 (BGP) trên firewall giữa các node.
+Kết quả: Pod-to-pod kết nối bình thường. Network Policy được áp dụng đúng mức, latency giữa các node giảm do không còn dùng overlay encapsulation.
+> Senior tip: Bật NetworkPolicy default deny ở namespace production và allow đúng luồng; test bằng {{kubectl exec}} curl giữa pod.`,
+  follow: ['Phân biệt overlay (VXLAN) và BGP routing trong CNI là gì?', 'Làm sao debug khi Pod không gọi được Service qua DNS?', 'Tại sao Cilium yêu cầu Linux Kernel mới so với Calico?']
   }
   ,
 {
