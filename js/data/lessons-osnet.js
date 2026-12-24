@@ -10263,5 +10263,703 @@ Ve production thuc: HTTP/2 giam so luong ket noi TCP can thiet, tiet kiem TLS ha
   ],
   related: ['osnet-005', 'osnet-019'],
   tags: ['HTTP/2', 'multiplexing', 'stream', 'frame', 'flow control', 'head-of-line blocking', 'TCP vs HTTP/2']
-}
+},
+{
+  id: 'lesson-osnet-022',
+  track: 'osnet',
+  order: 22,
+  title: 'Connection pool sizing bằng Little\'s law: bao nhiêu connection là đúng',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích Little\'s law L = λ × W và cách dùng nó để ước lượng số connection trong pool',
+    'Phân biệt pool size với thread pool và giải thích vì sao thêm connection có thể làm p99 tệ hơn',
+    'Lập kế hoạch sizing có dữ liệu (λ, W p50/p99, ρ, pending, acquire p99) và giới hạn max_connections của DB',
+    'Nhận diện lỗi sizing điển hình: giữ connection quá lâu, coi công thức HikariCP là định luật, tăng pool khi DB đã bão hoà'
+  ],
+  body: `**Tóm tắt:** Connection pool sizing là việc chọn số connection tối đa sao cho app phục vụ đủ tải mà không làm quá tải database. Công thức nhanh là Little's law: số connection đang dùng/chờ trung bình = mật độ request × thời gian một request nằm trong hệ thống (bao gồm cả thời gian chờ mượn); không chọn pool chỉ vì "thêm connection sẽ nhanh".
+
+### Vì sao thêm connection không đồng nghĩa nhanh hơn
+Mỗi connection tới PostgreSQL/MySQL là một phiên làm việc riêng ở phía server: bộ nhớ riêng, một session, một tập quyền, các latch/lock của DB. Khi pool tăng, app có thể có nhiều request song song hơn, nhưng DB chỉ có sức chịu đựng hữu hạn (CPU, I/O, max_connections, bộ nhớ mỗi session). Nếu DB đã gần giới hạn, thêm connection làm tranh chấp nhiều hơn: p99 có thể tăng, CPU/IO tăng, throughput không tăng. Ví dụ, 20 query đồng thời trên một nút DB đang 90% CPU; 40 query có thể làm p99 từ 20 ms lên 200 ms mà không xử lý nhiều request hơn mỗi giây. Pool size là quyết định giữa app và DB, không chỉ là cấu hình app.
+
+### Little's law: công thức nắm tay
+Little's law cho một hệ thống ổn định: **L = λ × W**. L là số đối tượng trung bình nằm trong hệ thống, λ là tốc độ đến (đối tượng/giây), W là thời gian trung bình một đối tượng ở trong hệ thống (giây). Ví dụ đời thường: quầy có 100 khách/giây (λ), mỗi khách mất 0.05 phút = 3 giây để phục vụ (W); trung bình có 100 × 0.05 = 5 khách trong quầy/system. Con số 5 không phụ thuộc việc có 1 hay 3 quầy; nó là số khách đang được phục vụ hoặc chờ trung bình.
+
+Với connection pool, coi mỗi connection là "khách" trong hệ thống: λ = số request cần DB mỗi giây, W = thời gian từ lúc mượn connection đến khi trả về (thời gian query + thời gian chờ connection + thời gian giữ connection cho việc khác). Thì L = λ × W là số connection đang dùng/chờ trung bình. Nếu một request cần 3 ms để query và bạn muốn thời gian chờ pool trung bình không vượt 20 ms, W ≈ 23 ms; với λ = 800 request/s, L ≈ 800 × 0.023 = 18.4, tức khoảng 19 connection cho tải trung bình. Đây là điểm khởi đầu, không phải lời hứa: tải bursty, thời gian query phân bố rộng (p99) và độ trễ mạng làm queue dài hơn dự đoán của số trung bình.
+
+~~~flow
+title: Ước lượng capacity pool
+dir: TB
+load[λ request/giây] -> work[W = thời gian giữ connection (s)]
+work -> l[L = λ × W]
+l -> cap[capacity ≥ L / targetUtilization]
+cap -> db[kiểm tra max_connections và load test]
+db -> ok[dùng, theo dõi pending]
+db --> tune[tăng/giảm capacity bằng bước nhỏ]
+tune -> load
+~~~
+
+### Tính utilization và tại sao gần 1 là nguy hiểm
+Gọi ρ = λ × service / capacity (tải offered / số connection). ρ là phần connection được dùng trung bình. Quy tắc ngón tay cái: giữ ρ ≤ 0.7 khi latency quan trọng; khi ρ tiến về 1, thời gian chờ tăng rất nhanh (với mô tả gần đúng M/M/1, Wq ≈ service × ρ / (1 - ρ)). Ví dụ: service 3 ms, λ 800/s → offered load 2.4. Với capacity 4, ρ = 0.6 và Wq xấp xỉ 4.5 ms; capacity 3, ρ = 0.8 và Wq xấp xỉ 12 ms; capacity 2, ρ = 1.2 > 1 nên hệ thống không ổn định, queue tăng mãi nếu tải giữ nguyên. Con số Wq là xấp xỉ cho một server; với nhiều connection và tải bursty, hãy dùng nó để so sánh thứ tự, rồi xác nhận bằng load test.
+
+Một điểm dễ nhầm: pool size không phải thread pool. Một request có thể mượn connection, rồi làm việc CPU/file/HTTP không cần DB; nếu giữ connection trong lúc đó, L phình lên và connection bị giữ vô ích. Hãy mượn connection sát lúc query (hoặc bắt đầu transaction) và trả sớm nhất có thể, với scope hẹp/try-with-resources. Transaction dài (batch, migration, lock wait) giữ connection cả transaction, không chỉ lúc chạy SQL.
+
+### Cách chọn con số trong thực tế
+1. Đo tải: λ (request/s tới DB), phân bố thời gian query (p50/p95/p99), và thời gian chờ pool đang có. Dùng metrics HikariCP/Micrometer: hikaricp_connections_active, _idle, _pending, _acquire (timer), _creation, _usage; nếu nhiều pool, cộng/nhân theo từng pool.
+2. Tính ước lượng: L = λ × W (W gồm query + chờ + thời gian giữ connection), rồi chọn capacity ≥ L / targetUtilization (ví dụ 0.7). Công thức HikariCP (core_count × 2) + spindle_count là điểm khởi đầu tốt cho OLTP trên đĩa/local, không phải định luật: với cloud storage, mạng, hoặc tải read-heavy, hãy đo.
+3. Giới hạn phía DB: max_connections (PostgreSQL/MySQL) trừ cho admin, replication, monitoring và các app khác. Nếu 4 pod × 30 connection = 120 và DB chỉ cho 100, bạn đã vượt trước khi nghĩ tới tải. Cân nhắc pooling ở phía DB/proxy (ví dụ PgBouncer) khi nhiều app/pod.
+4. Load test theo bậc: 100 → 200 → 400 → 800 → 1600 request/s, ghi throughput, p95/p99 latency, pending, active, CPU DB. Điểm "knee" là nơi throughput chững lại và latency tăng vọt; đặt pool ở hoặc dưới knee với 20-30% headroom, không đặt bằng cách "thêm 100 cho chắc". Dùng load test open-model (tới rate cố định) thay vì chỉ fixed concurrency, vì fixed concurrency có thể che giấu sự bão hoà.
+5. Giám sát sau deploy: pending > 0 kéo dài và acquire p99 tăng là dấu hiệu pool nhỏ hoặc DB chậm; active = max mà pending cao là dấu hiệu hết connection; active thấp mà pending cao thì có thể connection hỏng/validation chậm. Tìm nguyên nhân ở DB (slow query, lock, connection limit) trước khi tăng pool.
+
+### Ví dụ đời thực: sự cố dịp sale
+Một service checkout có 3 pod, mỗi pod HikariCP 30 (tổng 90), PostgreSQL max_connections 200. Thường ngày 800 request/s, query p95 3 ms, pending ~0. Trong sale, tải 1,500 request/s và một query tìm kiếm thiếu index tăng từ 3 ms lên 25 ms (p99). L = 1500 × 0.025 = 37.5 connection chỉ cho query này; nếu request khác cũng cần DB, pool 90 bắt đầu có pending. Triệu chứng: pending trung bình 40, acquire p99 800 ms, API p99 1.8 s, DB CPU 90%. Ai đó tăng pool mỗi pod lên 60 (tổng 180): pending còn cao, DB connections 180/200, CPU 95%, p99 tệ hơn. Nguyên nhân gốc không phải pool nhỏ mà là query chậm + thiếu index; sửa index và query, p99 query về 8 ms, rồi giảm pool mỗi pod về 20 (tổng 60) với margin cho burst. Kết quả: pending ~0-5, API p99 150 ms, throughput giữ 1,500/s, DB CPU ~60%. Bài học: sizing phải dựa trên W đo được và dung lượng DB, không phải "pool càng lớn càng nhanh".
+
+> Senior tip: hãy đặt metrics pool cạnh metrics DB (CPU, I/O wait, active connections, slow query) và một bảng đơn giản: λ, W p50/p99, L ước lượng, capacity, ρ. Khi p99 latency tăng, nhìn ρ và pending trước; nếu ρ thấp mà pending cao, thường là connection hỏng/validation chậm hoặc một truy vấn treo, không phải thiếu capacity.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi "pool size nên bao nhiêu", tôi không bắt đầu bằng một con số cố định. Tôi mô tả tải: request/s tới DB, thời gian query p50/p99, và thời gian request giữ connection. Little's law cho L = λ × W là số connection trung bình đang dùng/chờ; sau đó chia cho target utilization (thường 0.7) để có capacity ban đầu, và kiểm tra lại giới hạn max_connections của DB cùng các app khác. Ví dụ 800 request/s, W 25 ms cho L khoảng 20, capacity khoảng 29 ở utilization 0.7; nhưng tôi vẫn load test theo bậc và xem knee của throughput/latency, vì tải bursty và p99 query có thể làm tôi cần nhiều hơn con số trung bình. Tôi cũng phân biệt pool size với thread pool: giữ connection trong lúc làm việc không DB làm L phình và cạn pool sớm. Nếu pending tăng, tôi kiểm tra DB trước (slow query, lock, CPU) rồi mới tăng capacity; tăng pool khi DB đã bão hoà thường làm p99 tệ hơn.
+
+### Lỗi hay gặp
+- Coi công thức HikariCP là lời chứng minh cho mọi workload; nó không biết query của bạn chậm bao nhiêu.
+- Tăng pool khi DB đã 90% CPU; kết quả là nhiều connection tranh chấp, p99 tăng.
+- Giữ connection suốt request không chỉ lúc query (gọi HTTP/file, xử lý file lớn, transaction dài).
+- Không tính max_connections của DB và các app/pod khác; pool của pod này vượt tổng hạn mức.
+- Chỉ đo p50; p99 query và burst mới làm queue dài, nên phải xem phân vị và pending theo thời gian.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: "Làm sao biết pool nhỏ hay DB chậm?", "Vì sao không nên đặt 100 connection?", "Làm sao sizing với tải burst?". Trả lời: dùng Little's law và W đo được, tính ρ, xem pending/active và acquire p99; nếu ρ thấp mà pending cao thì nghi connection hỏng/validation hoặc query treo, không phải thiếu capacity; nếu ρ cao và DB CPU cao thì capacity thêm có thể không giúp, cần sửa query/index hoặc giảm tải/êm tải. Bài tập 1 mô phỏng pool có giới hạn/timeout/kết nối hỏng; bài tập 2 tính capacity và ước lượng chờ bằng Little's law, nên bạn đã luyện cả việc mô phỏng lẫn tính số.
+`,
+  exercises: [
+    {
+      title: 'Mô phỏng pool discrete-event: capacity, timeout khi chờ và kết nối hỏng',
+      prompt: `Viết class {{PoolSim}} mô phỏng một connection pool theo thời gian ảo (không dùng thread/thời gian thật). Mỗi job là một request cần một connection; job có id, thời điểm đến (arriveMs), thời gian xử lý (serviceMs) và cờ broken.
+
+- {{Job}}: static nested class với trường {{id}}, {{arriveMs}}, {{serviceMs}}, {{broken}}; constructor {{Job(int id, long arriveMs, int serviceMs, boolean broken)}}.
+- {{Result}}: static nested class chứa {{completed}}, {{rejected}}, {{broken}}, {{maxQueueDepth}}; constructor nhận đủ bốn giá trị.
+- {{static Result simulate(int capacity, long queueTimeoutMs, Job[] jobs)}}: mô phỏng FIFO.
+  - capacity là số connection tối đa, phải > 0 (ngược lại ném {{IllegalArgumentException}}); queueTimeoutMs phải ≥ 0 (âm thì ném {{IllegalArgumentException}}); jobs null thì ném {{IllegalArgumentException}}.
+  - Job đến theo {{arriveMs}}, xếp FIFO. Nếu đang có ít hơn capacity job đang chạy, job được bắt đầu ngay; nếu hết connection, job nằm trong hàng chờ.
+  - Mỗi ms ảo: job đang chạy chạy hết đúng {{serviceMs}}; nếu {{broken}} thì tính vào {{broken}} và nhả connection, không tính completed; nếu không broken thì tính vào {{completed}}.
+  - Job trong hàng chờ bị từ chối ({{rejected}}) khi nó đã chờ đủ {{queueTimeoutMs}} (tức thời điểm hiện tại trừ {{arriveMs}} ≥ queueTimeoutMs) và chưa bắt đầu. Job bị từ chối không chạy và không nhả connection.
+  - {{maxQueueDepth}} là số job đang chờ (chưa bắt đầu) lớn nhất ghi nhận được.
+  - Trả về Result tổng hợp. Không được dùng Thread.sleep, Thread, hay thời gian thực; mọi thứ tính theo ms ảo.
+Gợi ý cách làm: giữ một hàng đợi FIFO cho job chờ, một ưu tiên theo thời điểm kết thúc cho job đang chạy, và luân phiên xử lý sự kiện tới nhất (đến / kết thúc / hạn chờ). Khi nhiều sự kiện trùng ms, xử lý đến, kết thúc, hạn chờ rồi mới bắt đầu job mới.`,
+      starter: `import java.util.*;
+
+class PoolSim {
+    static final class Job {
+        final int id;
+        final long arriveMs;
+        final int serviceMs;
+        final boolean broken;
+        Job(int id, long arriveMs, int serviceMs, boolean broken) {
+            this.id = id;
+            this.arriveMs = arriveMs;
+            this.serviceMs = serviceMs;
+            this.broken = broken;
+        }
+    }
+
+    static final class Result {
+        final int completed;
+        final int rejected;
+        final int broken;
+        final int maxQueueDepth;
+        Result(int completed, int rejected, int broken, int maxQueueDepth) {
+            this.completed = completed;
+            this.rejected = rejected;
+            this.broken = broken;
+            this.maxQueueDepth = maxQueueDepth;
+        }
+    }
+
+    static Result simulate(int capacity, long queueTimeoutMs, Job[] jobs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static PoolSim.Job job(int id, long arrive, int service, boolean broken) {
+        return new PoolSim.Job(id, arrive, service, broken);
+    }
+    public static void main(String[] args) {
+        check("capacity 2 runs three jobs with queue depth 1", () -> {
+            PoolSim.Result r = PoolSim.simulate(2, 10000, new PoolSim.Job[]{
+                job(1, 0, 100, false), job(2, 0, 200, false), job(3, 0, 300, false)
+            });
+            eq(3, r.completed);
+            eq(0, r.rejected);
+            eq(0, r.broken);
+            eq(1, r.maxQueueDepth);
+        });
+        check("queue timeout rejects job that waits too long", () -> {
+            PoolSim.Result r = PoolSim.simulate(1, 250, new PoolSim.Job[]{
+                job(1, 0, 100, false), job(2, 0, 100, false), job(3, 0, 100, false), job(4, 0, 100, false)
+            });
+            eq(3, r.completed);
+            eq(1, r.rejected);
+            eq(0, r.broken);
+            eq(3, r.maxQueueDepth);
+        });
+        check("broken job counts and frees its slot", () -> {
+            PoolSim.Result r = PoolSim.simulate(1, 10000, new PoolSim.Job[]{
+                job(1, 0, 100, true), job(2, 0, 50, false)
+            });
+            eq(1, r.completed);
+            eq(1, r.broken);
+            eq(0, r.rejected);
+            eq(1, r.maxQueueDepth);
+        });
+        check("invalid capacity and empty jobs", () -> {
+            boolean threw = false;
+            try { PoolSim.simulate(0, 1000, new PoolSim.Job[0]); }
+            catch (IllegalArgumentException e) { threw = true; }
+            if (!threw) throw new AssertionError("capacity 0 should throw IllegalArgumentException");
+            PoolSim.Result empty = PoolSim.simulate(2, 1000, new PoolSim.Job[0]);
+            eq(0, empty.completed);
+            eq(0, empty.rejected);
+            eq(0, empty.broken);
+            eq(0, empty.maxQueueDepth);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class PoolSim {
+    static final class Job {
+        final int id;
+        final long arriveMs;
+        final int serviceMs;
+        final boolean broken;
+        Job(int id, long arriveMs, int serviceMs, boolean broken) {
+            this.id = id;
+            this.arriveMs = arriveMs;
+            this.serviceMs = serviceMs;
+            this.broken = broken;
+        }
+    }
+
+    static final class Result {
+        final int completed;
+        final int rejected;
+        final int broken;
+        final int maxQueueDepth;
+        Result(int completed, int rejected, int broken, int maxQueueDepth) {
+            this.completed = completed;
+            this.rejected = rejected;
+            this.broken = broken;
+            this.maxQueueDepth = maxQueueDepth;
+        }
+    }
+
+    private static final class Running {
+        final Job job;
+        final long endMs;
+        Running(Job job, long endMs) {
+            this.job = job;
+            this.endMs = endMs;
+        }
+    }
+
+    static Result simulate(int capacity, long queueTimeoutMs, Job[] jobs) {
+        if (capacity <= 0) throw new IllegalArgumentException("capacity phai duong");
+        if (queueTimeoutMs < 0) throw new IllegalArgumentException("queueTimeoutMs khong am");
+        if (jobs == null) throw new IllegalArgumentException("jobs khong duoc null");
+
+        Job[] sorted = jobs.clone();
+        Arrays.sort(sorted, (a, b) -> a.arriveMs != b.arriveMs
+            ? Long.compare(a.arriveMs, b.arriveMs)
+            : Integer.compare(a.id, b.id));
+
+        ArrayDeque<Job> waiting = new ArrayDeque<>();
+        PriorityQueue<Running> running = new PriorityQueue<>(Comparator.comparingLong(r -> r.endMs));
+        int next = 0;
+        int completed = 0, rejected = 0, broken = 0, maxQueue = 0;
+
+        while (next < sorted.length || !waiting.isEmpty() || !running.isEmpty()) {
+            long nextArrive = next < sorted.length ? sorted[next].arriveMs : Long.MAX_VALUE;
+            long nextFinish = running.isEmpty() ? Long.MAX_VALUE : running.peek().endMs;
+            long nextDeadline = waiting.isEmpty() ? Long.MAX_VALUE : waiting.peek().arriveMs + queueTimeoutMs;
+            long t = Math.min(nextArrive, Math.min(nextFinish, nextDeadline));
+
+            while (next < sorted.length && sorted[next].arriveMs == t) {
+                waiting.add(sorted[next]);
+                next++;
+            }
+            while (!running.isEmpty() && running.peek().endMs == t) {
+                Running r = running.poll();
+                if (r.job.broken) broken++;
+                else completed++;
+            }
+            while (!waiting.isEmpty() && waiting.peek().arriveMs + queueTimeoutMs <= t) {
+                waiting.poll();
+                rejected++;
+            }
+            while (running.size() < capacity && !waiting.isEmpty()) {
+                Job j = waiting.poll();
+                running.add(new Running(j, t + j.serviceMs));
+            }
+            maxQueue = Math.max(maxQueue, waiting.size());
+        }
+        return new Result(completed, rejected, broken, maxQueue);
+    }
+}`,
+      hints: [
+        'Dùng ArrayDeque cho hàng chờ FIFO và PriorityQueue theo endMs cho job đang chạy.',
+        'Tìm sự kiện tới nhất là min(arrival kế tiếp, endMs nhỏ nhất, hạn chờ của job chờ sớm nhất).',
+        'Trả queueTimeoutMs = 0 thì mọi job chờ đều bị từ chối ngay; job không bao giờ chờ khi capacity đủ.'
+      ],
+      explain: `Bài tập này tách phần "thời gian ảo" khỏi thời gian thật: mọi sự kiện (đến, kết thúc, hạn chờ) được sắp theo ms, nên kết quả xác định và chạy lại nhiều lần cho cùng kết quả. Điều quan trọng là thứ tự xử lý tại một ms: job đến, job kết thúc, job quá hạn chờ, rồi bắt đầu job mới. Nếu làm sai thứ tự, job có thể được bắt đầu trước khi connection được nhả, hoặc một job quá hạn vẫn được cấp connection.
+
+Về ý nghĩa production: pool thật không có "ms ảo" nhưng có queue, timeout khi mượn và connection hỏng. Connection hỏng tương đương job broken: nó không phục vụ được, nên bị loại bỏ và thay bằng connection mới; nếu không thay đủ, capacity hiệu dụng giảm và pending tăng. Job bị từ chối tương ứng {{SQLException}} / timeout khi mượn trong HikariCP sau {{connectionTimeout}}. Chỉ số {{maxQueueDepth}} giúp hiểu burst: queue sâu thường nghĩa là capacity nhỏ hơn tải đột biến hoặc service time tăng, chứ chưa chắc app chậm.
+
+Vài lỗi hay gặp: quên sort job theo arriveMs (dùng đúng thứ tự mảng thay vì thứ tự thời gian); dùng ký tự >= (lớn hơn hoặc bằng) cho thời gian chạy nên job kết thúc sớm/muộn một ms; không cập nhật maxQueue sau khi bắt đầu job (nên đo sai độ sâu thật); coi job broken là completed. Khi code thật, hãy test cả đường timeout, connection hỏng và capacity bằng 0/âm, và chạy lại nhiều lần vì logic thời gian ảo không được phụ thuộc lập lịch thread.`
+    },
+    {
+      title: 'Tính capacity pool bằng Little\'s law và ước lượng thời gian chờ',
+      prompt: `Viết class {{PoolSizer}} với hai static method:
+
+- {{static int suggestConnections(double arrivalsPerSec, double serviceSeconds, double targetUtilization)}}: tính capacity khởi tạo bằng cách lấy {{arrivalsPerSec * serviceSeconds / targetUtilization}} rồi làm tròn lên (ceil). Nếu {{arrivalsPerSec == 0}} hoặc {{serviceSeconds == 0}} thì trả 0. Nếu {{arrivalsPerSec < 0}} hoặc {{serviceSeconds < 0}} hoặc {{targetUtilization <= 0}} hoặc {{targetUtilization >= 1}} thì ném {{IllegalArgumentException}}. Kết quả tối thiểu là 1 khi có tải.
+- {{static double estimateWaitSeconds(int connections, double arrivalsPerSec, double serviceSeconds)}}: ước lượng thời gian chờ trung bình bằng công thức gần đúng M/M/1: rho = arrivalsPerSec × serviceSeconds / connections; nếu rho ≥ 1 trả {{Double.POSITIVE_INFINITY}}; nếu arrivalsPerSec == 0 hoặc serviceSeconds == 0 trả 0; nếu connections <= 0 hoặc số âm thì ném {{IllegalArgumentException}}. Ngược lại trả {{serviceSeconds × rho / (1 - rho)}}.
+Giải thích trong comment: đây là xấp xỉ cho một server, dùng để so sánh thứ tự capacity, không phải dự đoán chính xác cho nhiều connection và tải bursty. Không dùng thư viện ngoài; chỉ JDK chuẩn.`,
+      starter: `import java.util.*;
+
+class PoolSizer {
+    static int suggestConnections(double arrivalsPerSec, double serviceSeconds, double targetUtilization) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static double estimateWaitSeconds(int connections, double arrivalsPerSec, double serviceSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(double expected, double actual) {
+        if (Double.isInfinite(expected) ? !Double.isInfinite(actual) || Double.isInfinite(expected) != Double.isInfinite(actual)
+            : Math.abs(expected - actual) > 1e-12) {
+            throw new AssertionError("expected " + expected + " got " + actual);
+        }
+    }
+    static void expectIAE(Runnable r) {
+        try { r.run(); throw new AssertionError("expected IllegalArgumentException"); }
+        catch (IllegalArgumentException expected) { }
+    }
+    public static void main(String[] args) {
+        check("suggest uses Little's law with ceil", () -> {
+            eq(4, PoolSizer.suggestConnections(800, 0.003, 0.7));
+            eq(8, PoolSizer.suggestConnections(1000, 0.005, 0.7));
+        });
+        check("suggest returns 0 for no work and validates inputs", () -> {
+            eq(0, PoolSizer.suggestConnections(0, 0.003, 0.7));
+            eq(0, PoolSizer.suggestConnections(100, 0, 0.7));
+            expectIAE(() -> PoolSizer.suggestConnections(-1, 0.003, 0.7));
+            expectIAE(() -> PoolSizer.suggestConnections(100, -0.003, 0.7));
+            expectIAE(() -> PoolSizer.suggestConnections(100, 0.003, 0));
+            expectIAE(() -> PoolSizer.suggestConnections(100, 0.003, 1));
+        });
+        check("estimate wait increases as capacity approaches load", () -> {
+            eq(0.0045, PoolSizer.estimateWaitSeconds(4, 800, 0.003));
+            eq(0.012, PoolSizer.estimateWaitSeconds(3, 800, 0.003));
+            eq(Double.POSITIVE_INFINITY, PoolSizer.estimateWaitSeconds(2, 800, 0.003));
+        });
+        check("estimate wait handles zero load and invalid connections", () -> {
+            eq(0, PoolSizer.estimateWaitSeconds(4, 0, 0.003));
+            eq(0, PoolSizer.estimateWaitSeconds(4, 800, 0));
+            expectIAE(() -> PoolSizer.estimateWaitSeconds(0, 800, 0.003));
+            expectIAE(() -> PoolSizer.estimateWaitSeconds(-1, 800, 0.003));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class PoolSizer {
+    static int suggestConnections(double arrivalsPerSec, double serviceSeconds, double targetUtilization) {
+        if (arrivalsPerSec < 0) throw new IllegalArgumentException("arrivalsPerSec khong am");
+        if (serviceSeconds < 0) throw new IllegalArgumentException("serviceSeconds khong am");
+        if (!(targetUtilization > 0 && targetUtilization < 1))
+            throw new IllegalArgumentException("targetUtilization phai nam trong (0,1)");
+        if (arrivalsPerSec == 0 || serviceSeconds == 0) return 0;
+        double load = arrivalsPerSec * serviceSeconds;
+        return Math.max(1, (int) Math.ceil(load / targetUtilization));
+    }
+
+    static double estimateWaitSeconds(int connections, double arrivalsPerSec, double serviceSeconds) {
+        if (connections <= 0) throw new IllegalArgumentException("connections phai duong");
+        if (arrivalsPerSec < 0) throw new IllegalArgumentException("arrivalsPerSec khong am");
+        if (serviceSeconds < 0) throw new IllegalArgumentException("serviceSeconds khong am");
+        if (arrivalsPerSec == 0 || serviceSeconds == 0) return 0;
+        double rho = arrivalsPerSec * serviceSeconds / connections;
+        if (rho >= 1) return Double.POSITIVE_INFINITY;
+        return serviceSeconds * rho / (1 - rho);
+    }
+}`,
+      hints: [
+        'suggest: load = arrivalsPerSec * serviceSeconds; capacity = ceil(load / targetUtilization), tối thiểu 1 khi có tải.',
+        'estimate: rho = load / connections; rho >= 1 là không ổn định (∞); ngược lại Wq = serviceSeconds * rho / (1 - rho).',
+        'Kiểm tra biên: arrivalsPerSec/serviceSeconds bằng 0, đầu vào âm, targetUtilization ngoài (0,1), connections <= 0.'
+      ],
+      explain: `{{suggestConnections}} là công thức tay từ Little's law: offered load L = λ × service, rồi capacity ≥ L / targetUtilization để chừa dư cho biến động. Việc làm tròn lên (ceil) và tối thiểu 1 khi có tải tránh trả 0 connection cho một app vẫn cần DB. {{estimateWaitSeconds}} dùng xấp xỉ M/M/1: khi ρ tiến về 1, mẫu số (1 - ρ) tiến về 0 nên Wq tăng vọt; ρ ≥ 1 nghĩa là tải vượt năng lực, queue không ổn định. Đây là công cụ so sánh, không thay thế load test: M/M/1 giả định đến ngẫu nhiên, thời gian xử lý expo, một server; pool nhiều connection và truy vấn có phân bố p99 rất khác.
+
+Vì sao việc này hữu ích: nó giải thích tại sao 800 request/s × 3 ms = 2.4 connection "trung bình" nhưng pool 2 vẫn có thể quá tải trong burst; và tại sao capacity 4 với ρ 0.6 có Wq xấp xỉ 4.5 ms trong khi capacity 3 với ρ 0.8 đã xấp xỉ 12 ms. Con số thật phụ thuộc phân bố, độ trễ mạng và cách app giữ connection; hãy dùng nó để chọn điểm thử, rồi đo pending/active/acquire p99 và độ trễ DB để hiệu chỉnh. Lỗi hay gặp: không validate tham số, trả 0 khi tải, dùng floor thay vì ceil, hoặc coi kết quả ∞ là "thêm connection là hết" — khi ρ ≥ 1 cần sửa tải/query hoặc thêm capacity sau khi xác nhận DB đủ dư địa.`
+    }
+  ],
+  check: [
+    {
+      q: 'Với λ = 800 request/s và W = 25 ms (đã gồm thời gian chờ pool), Little\'s law cho L trung bình khoảng bao nhiêu?',
+      options: [
+        '20 connection',
+        '100 connection',
+        '800 connection',
+        '0.02 connection'
+      ],
+      answer: 0,
+      explain: 'L = λ × W = 800 × 0.025 = 20. W phải là thời gian trung bình một request nằm trong hệ thống, gồm cả thời gian chờ mượn connection, không chỉ thời gian query.'
+    },
+    {
+      q: 'Khi ρ = λ × service / capacity tiến về 1, điều gì thường xảy ra?',
+      options: [
+        'Throughput tăng tự do',
+        'Database tự tăng max_connections',
+        'Thời gian chờ tăng rất nhanh và hệ thống có thể không ổn định',
+        'Pool tự động giảm connection'
+      ],
+      answer: 2,
+      explain: 'Khi ρ tiến về 1, thời gian chờ tăng vọt (xấp xỉ M/M/1: service × ρ / (1 - ρ)); nếu ρ ≥ 1 với tải ổn định thì queue không ổn định và có thể tăng mãi.'
+    },
+    {
+      q: 'Pending của pool tăng và acquire p99 cao. Trước khi tăng maximumPoolSize, việc nên làm là gì?',
+      options: [
+        'Tăng gấp đôi pool ngay',
+        'Kiểm tra DB (slow query, lock, CPU) và đo W, rồi cân nhắc thay đổi capacity',
+        'Tăng số pod application',
+        'Đảm mọi connection đang idle'
+      ],
+      answer: 1,
+      explain: 'Pending có thể do pool nhỏ, query chậm, lock hoặc connection hỏng. Tăng pool khi DB đã bão hoà thường làm p99 tệ hơn; phải đo W và dung lượng DB trước.'
+    }
+  ],
+  related: ['osnet-008', 'osnet-018'],
+  tags: ['connection pool', 'sizing', 'Little\'s law', 'queueing', 'HikariCP', 'capacity']
+},
+{
+  id: 'lesson-osnet-023',
+  track: 'osnet',
+  order: 23,
+  title: 'Graceful shutdown của event loop: drain, deadline và connection bị bỏ',
+  level: 'lead',
+  minutes: 35,
+  goals: [
+    'Giải thích vì sao shutdown khó: sự kiện còn dở, buffer ghi, request in-flight và half-close TCP',
+    'Đặt trình tự 4 bước (stop accepting, chặn mới, drain, force close) và một deadline hợp lý',
+    'So sánh shutdown event loop với thread-per-connection/thread pool, kể cả khi I/O block',
+    'Đo lường kết quả shutdown (request bị abort, byte mất, connection buộc đóng) để tránh deploy gây lỗi 502/503'
+  ],
+  body: `**Tóm tắt:** Graceful shutdown của event loop là dừng nhận việc mới rồi xử lý dần công việc còn dở (đọc/ghi, request đang chạy) cho đến khi hết hoặc hết thời hạn, sau đó mới đóng connection cưỡng bức. Đóng tất cả ngay làm mất dữ liệu và request đang chạy; chờ vô hạn thì deploy treo. Trước khi đóng phải biết trong hàng đợi sự kiện và buffer ghi còn gì.
+
+### Vì sao shutdown khó
+Một event loop không chỉ đang làm một request: trong cùng lúc nó có thể đang đọc request, đang ghi response, có nhiều connection keep-alive chờ, có timer/retry, và có buffer ghi chưa gửi xuống OS/kernel. Đóng vòng lặp ngay lập tức (hoặc process chết) có thể làm mất dữ liệu trong buffer, làm client mất kết nối giữa chừng và trả về lỗi 502/503 thay vì response hoàn chỉnh. Với TCP, đóng socket khi còn dữ liệu chưa gửi hoặc còn dữ liệu đối phương chưa đọc có thể khiến kernel gửi RST (connection reset) thay vì FIN; client có thể thấy "connection reset" hoặc response ngắn. Vì vậy shutdown là bài toán thứ tự và thời hạn, không chỉ là gọi stop().
+
+### Quy trình 4 bước và thứ tự
+1. **Dừng nhận kết nối/request mới.** Đóng listener hoặc đánh dấu không accept; nếu có load balancer, giảm readiness/health để LB ngừng gửi traffic mới (thường làm trước khi SIGTERM). Nếu vẫn nhận, drain sẽ không kết thúc vì công việc mới luôn xuất hiện.
+2. **Chặn bắt đầu công việc mới.** Request mới vẫn nằm trong kho bãi/queue thì trả lỗi 503 hoặc đóng kết nối; in-flight request được cho hoàn thành. Tách "không nhận mới" với "không bắt đầu mới" để tránh việc giữa đường.
+3. **Drain (xử lý dần).** Tiếp tục xử lý sự kiện còn có: đọc request còn thiếu, ghi response còn dở, hoàn thành request in-flight, flush buffer ghi. Theo dõi số request in-flight và số byte chưa ghi; connection keep-alive idle (không có gì để gửi) có thể đóng sạch. Dùng một deadline (grace period) để không treo vĩnh viễn; deadline nên nhỏ hơn thời gian tiến trình/terminating của platform (ví dụ grace 25 s khi platform cho 30 s) để có dư log/cleanup.
+4. **Đóng cưỡng bức khi hết hạn.** Với connection còn pending, đóng/ shutdownOutput theo protocol, ghi nhận số request bị abort và byte mất; log/đo lường. Đóng cưỡng bức không phải "thành công"; đây là biện pháp cuối để deploy kết thúc.
+
+Trước khi đóng, event loop cần được "thức" (wake up) nếu đang chờ epoll/I/O; nếu không, lệnh shutdown nằm trong hàng đợi và không ai xử lý. Trong Netty/Spring thường có shutdown hook/graceful shutdown, nhưng hiểu cơ chế giúp biết vì sao cần wakeup và deadline.
+
+### Half-close, FIN/RST và dữ liệu chưa gửi
+TCP là byte stream, không có "tin nhắn" được đảm bảo nguyên vẹn khi đóng gấp. shutdownOutput() gửi FIN (không gửi nữa) nhưng vẫn nhận dữ liệu của đối phương: đây là half-close. Nếu close() ngay khi còn dữ liệu chưa gửi hoặc còn dữ liệu đối phương chưa đọc, kernel có thể gửi RST; đối phương có thể thấy reset và mất dữ liệu trong buffer. Đường graceful nên: gửi hết response (hoặc flush/write đến khi buffer rỗng trong giới hạn), rồi shutdownOutput(), đọc đến EOF/đóng nếu cần, rồi close(). Tránh SO_LINGER với 0 trong đường graceful (nó có thể khiến close gửi RST ngay). Với HTTP, phải kết thúc response đúng cách (Content-Length hoặc chunked terminator) trước khi đóng keep-alive; connection idle sau khi response xong có thể đóng ngay.
+
+### So sánh với thread-per-connection
+| Tiêu chí | Event loop (multiplexing) | Thread-per-connection / thread pool |
+|---|---|---|
+| Xem toàn bộ công việc còn dở | Có: một vòng lặp thấy mọi sự kiện/buffer | Khó: mỗi thread chỉ biết connection của nó; cần đồng bộ để đếm tổng |
+| Drain | Dòng sự kiện giảm dần, đóng theo deadline | Mỗi thread tự hoàn thành/cập nhật; cần tín hiệu và chờ join; I/O block có thể khó dừng |
+| Đóng cưỡng bức | Chọn connection nào còn pending, đo byte/request | Đóng socket của thread/thread pool; shutdownNow không nhất thiết làm task block ở I/O dừng ngay (thường cần đóng socket hoặc timeout I/O) |
+| Rủi ro chính | Blocking trong loop làm cả hệ thống treo, kể cả shutdown | Nhiều thread/ngữ cảnh, tài nguyên; shutdown chặn task mới, running chạy tới khi xong hoặc timeout |
+| Phù hợp | Nhiều kết nối idle, I/O nhiều, cần kiểm soát chung | Connection độc lập, code blocking quen thuộc, số connection không quá lớn |
+
+Thread-per-connection không "xấu"; nó đơn giản hơn cho từng connection, nhưng drain tổng thể và biết chính xác còn bao nhiêu request/byte dễ hơn với event loop. Với thread pool, shutdown() chặn task mới, running task chạy tới khi xong; awaitTermination có timeout, hết thời hạn thì shutdownNow() interrupt, nhưng thread đang block ở socket đọc có thể không dừng ngay nên phải đóng socket hoặc dùng timeout I/O. Event loop cũng có thể bị block bởi handler JDBC/CPU; shutdown cũng treo vì vòng lặp không chạy. Vì vậy shutdown đúng bắt đầu từ việc không blocking trong loop và có timeout cho mọi I/O.
+
+### Ví dụ đời thực: deploy pod trong load balancer
+Một service có 4 pod, mỗi pod xử lý khoảng 1,200 request/s, LB theo least connections. Khi deploy, pod cũ nhận SIGTERM; app đặt readiness=false (LB ngừng gửi mới) trong khoảng 2-5 s, sau đó bắt đầu drain: 38 request in-flight, 2.4 MB response chưa ghi, 12 connection keep-alive idle. Drain 6 s: tất cả response gửi xong, 0 request bị abort, 0 byte mất, cuối cùng đóng connection. Một lần deploy khác đặt grace chỉ 2 s: 1,200 × 2 ≈ 2,400 request có thể không kịp hoàn thành; LB trả 502/503, client báo lỗi, p99 nhảy. Sau khi đặt grace 25 s (nằm trong terminationGracePeriodSeconds 30 s) và drain thật, lần deploy sau có 0 lỗi 502 do shutdown. Con số 2,400 là ước lượng tải × thời gian; thực tế phụ thuộc LB và thời gian readiness propagation, nên phải đo.
+
+> Senior tip: công bố metrics in_flight_requests, pending_write_bytes, shutdown_started_seconds, shutdown_dropped_requests, shutdown_dropped_bytes, forced_close_connections; test deploy khi còn tải (canary/load) chứ không chỉ deploy idle. Đặt grace nhỏ hơn terminationGracePeriodSeconds và đo thời gian drain thực tế p95, đừng đo trên máy không tải.
+
+### Trả lời mẫu khi phỏng vấn
+Khi phỏng vấn về graceful shutdown, tôi bắt đầu bằng cách hỏi hiện có gì: request in-flight, response chưa ghi, connection keep-alive, timer/retry, và thời gian cho phép của platform. Tôi trình bày trình tự: dừng accept/giảm readiness, chặn request mới, drain in-flight và flush buffer cho tới khi hết hoặc hết deadline, rồi force close connection còn dở và đo request/byte bị abort. Tôi nhấn mạnh thứ tự: nếu vẫn nhận mới thì drain không kết thúc; nếu đóng toàn bộ ngay thì mất dữ liệu và có thể RST. Tôi so sánh với thread-per-connection: event loop nhìn thấy toàn bộ sự kiện nên drain chính xác hơn, nhưng dễ bị block bởi handler JDBC/CPU; thread pool đơn giản hơn từng connection, nhưng shutdownNow/interrupt không luôn làm I/O block dừng, nên cần đóng socket hoặc timeout. Cuối cùng tôi nói về con số: ví dụ 1,200 request/s, grace 2 s có thể ảnh hưởng khoảng 2,400 request; với grace 25 s trong hạn mức 30 s và drain 6 s thì không có lỗi 502 do shutdown. Tôi cũng đặt metrics dropped requests/bytes và test deploy khi còn tải.
+
+### Lỗi hay gặp
+- Drain khi vẫn còn accept/ready=true, nên request mới nằm lại và không bao giờ hết.
+- Không có deadline hoặc deadline dài hơn terminationGracePeriodSeconds, khiến pod bị SIGKILL giữa đường (tệ hơn graceful).
+- close() ngay khi còn buffer ghi/read, khiến RST và mất dữ liệu; không flush/kết thúc response.
+- Không wake event loop khi shutdown, nên lệnh không được xử lý cho tới sự kiện I/O tới.
+- Đếm "connection đóng" thành công trong khi request trong flight vẫn bị abort; cần tách metrics.
+- Coi shutdownNow/interrupt là đủ để dừng mọi thread block I/O; thường cần đóng socket hoặc timeout.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Làm sao shutdown không làm client lỗi?", "SIGTERM và SIGKILL khác gì?", "Tại sao phải drain trước khi đóng?", "Thời gian grace nên bao nhiêu?". Trả lời: dừng nhận mới, giảm readiness, drain in-flight/flush, có deadline nhỏ hơn hạn mức platform, rồi force close và đo; dùng shutdownOutput/FIN thay vì close gấp, tránh SO_LINGER 0; với thread pool dùng shutdown/awaitTermination/shutdownNow nhưng đóng socket cho I/O block. Bài tập mô phỏng drain theo ms ảo, tính connection sạch/buộc đóng, byte bị drop và request bị abort, để bạn thấy vì sao deadline và thứ tự quyết định chất lượng deploy.
+`,
+  exercises: [
+    {
+      title: 'Mô phỏng graceful shutdown: drain theo ms ảo và connection buộc đóng',
+      prompt: `Viết class {{ShutdownSim}} mô phỏng shutdown của event loop theo thời gian ảo (không dùng thread/thời gian thật). Mỗi connection có số request còn phải hoàn thành và số byte response chưa ghi.
+
+- {{Conn}}: static nested class với {{id}}, {{requests}}, {{pendingWriteBytes}}; constructor {{Conn(int id, int requests, long pendingWriteBytes)}}.
+- {{Result}}: static nested class với {{cleanClosed}}, {{forcedClosed}}, {{abortedRequests}}, {{droppedWriteBytes}}, {{drainedMs}}; constructor nhận đủ năm giá trị.
+- {{static Result shutdown(List<Conn> connections, long graceMs, long flushPerMs)}}:
+  - graceMs ≥ 0, flushPerMs > 0, connections không null; sai thì ném {{IllegalArgumentException}}.
+  - Ở t = 0, connection có pendingWriteBytes == 0 được đóng sạch (cleanClosed++). Các connection còn pending được giữ để drain.
+  - Mỗi ms ảo từ 1 đến graceMs, mỗi connection còn pending giảm tối đa {{flushPerMs}} byte; khi byte còn lại về 0 thì connection được đóng sạch (cleanClosed++) và không còn trong drain.
+  - Hết graceMs mà vẫn còn connection pending: các connection đó bị buộc đóng (forcedClosed++), cộng {{abortedRequests}} bằng tổng requests của chúng và {{droppedWriteBytes}} bằng tổng byte còn lại. {{drainedMs}} là ms đến khi connection cuối được đóng sạch, hoặc graceMs nếu buộc đóng.
+  - Danh sách rỗng: mọi bộ đếm 0 và drainedMs = 0.
+  - Không dùng Thread.sleep/Thread/thời gian thật; mọi thứ tính theo ms ảo.
+Gợi ý: giữ danh sách connection đang drain với số byte còn lại (mutable), lặp theo ms, và ghi lại ms cuối cùng có connection đóng sạch.`,
+      starter: `import java.util.*;
+
+class ShutdownSim {
+    static final class Conn {
+        final int id;
+        final int requests;
+        final long pendingWriteBytes;
+        Conn(int id, int requests, long pendingWriteBytes) {
+            this.id = id;
+            this.requests = requests;
+            this.pendingWriteBytes = pendingWriteBytes;
+        }
+    }
+
+    static final class Result {
+        final int cleanClosed;
+        final int forcedClosed;
+        final int abortedRequests;
+        final long droppedWriteBytes;
+        final long drainedMs;
+        Result(int cleanClosed, int forcedClosed, int abortedRequests, long droppedWriteBytes, long drainedMs) {
+            this.cleanClosed = cleanClosed;
+            this.forcedClosed = forcedClosed;
+            this.abortedRequests = abortedRequests;
+            this.droppedWriteBytes = droppedWriteBytes;
+            this.drainedMs = drainedMs;
+        }
+    }
+
+    static Result shutdown(List<Conn> connections, long graceMs, long flushPerMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static ShutdownSim.Conn conn(int id, int requests, long pending) {
+        return new ShutdownSim.Conn(id, requests, pending);
+    }
+    public static void main(String[] args) {
+        check("drains one connection and closes idle one", () -> {
+            ShutdownSim.Result r = ShutdownSim.shutdown(
+                List.of(conn(1, 1, 1000), conn(2, 0, 0)), 1000, 500);
+            eq(2, r.cleanClosed);
+            eq(0, r.forcedClosed);
+            eq(0, r.abortedRequests);
+            eq(0L, r.droppedWriteBytes);
+            eq(2L, r.drainedMs);
+        });
+        check("forces remaining before deadline and counts drops", () -> {
+            ShutdownSim.Result r = ShutdownSim.shutdown(
+                List.of(conn(1, 3, 10000)), 10, 100);
+            eq(0, r.cleanClosed);
+            eq(1, r.forcedClosed);
+            eq(3, r.abortedRequests);
+            eq(9000L, r.droppedWriteBytes);
+            eq(10L, r.drainedMs);
+        });
+        check("grace zero forces work but keeps idle connection clean", () -> {
+            ShutdownSim.Result r = ShutdownSim.shutdown(
+                List.of(conn(1, 1, 100), conn(2, 0, 0)), 0, 100);
+            eq(1, r.cleanClosed);
+            eq(1, r.forcedClosed);
+            eq(1, r.abortedRequests);
+            eq(100L, r.droppedWriteBytes);
+            eq(0L, r.drainedMs);
+        });
+        check("empty list and invalid arguments", () -> {
+            ShutdownSim.Result empty = ShutdownSim.shutdown(List.of(), 100, 100);
+            eq(0, empty.cleanClosed);
+            eq(0, empty.forcedClosed);
+            eq(0, empty.abortedRequests);
+            eq(0L, empty.droppedWriteBytes);
+            eq(0L, empty.drainedMs);
+            boolean threw = false;
+            try { ShutdownSim.shutdown(List.of(conn(1, 1, 10)), -1, 100); }
+            catch (IllegalArgumentException e) { threw = true; }
+            if (!threw) throw new AssertionError("negative grace should throw");
+            threw = false;
+            try { ShutdownSim.shutdown(List.of(conn(1, 1, 10)), 100, 0); }
+            catch (IllegalArgumentException e) { threw = true; }
+            if (!threw) throw new AssertionError("zero flushPerMs should throw");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class ShutdownSim {
+    static final class Conn {
+        final int id;
+        final int requests;
+        final long pendingWriteBytes;
+        Conn(int id, int requests, long pendingWriteBytes) {
+            this.id = id;
+            this.requests = requests;
+            this.pendingWriteBytes = pendingWriteBytes;
+        }
+    }
+
+    static final class Result {
+        final int cleanClosed;
+        final int forcedClosed;
+        final int abortedRequests;
+        final long droppedWriteBytes;
+        final long drainedMs;
+        Result(int cleanClosed, int forcedClosed, int abortedRequests, long droppedWriteBytes, long drainedMs) {
+            this.cleanClosed = cleanClosed;
+            this.forcedClosed = forcedClosed;
+            this.abortedRequests = abortedRequests;
+            this.droppedWriteBytes = droppedWriteBytes;
+            this.drainedMs = drainedMs;
+        }
+    }
+
+    private static final class Active {
+        final Conn conn;
+        long remaining;
+        Active(Conn conn, long remaining) {
+            this.conn = conn;
+            this.remaining = remaining;
+        }
+    }
+
+    static Result shutdown(List<Conn> connections, long graceMs, long flushPerMs) {
+        if (graceMs < 0) throw new IllegalArgumentException("graceMs khong am");
+        if (flushPerMs <= 0) throw new IllegalArgumentException("flushPerMs phai duong");
+        if (connections == null) throw new IllegalArgumentException("connections khong duoc null");
+
+        int cleanClosed = 0, forcedClosed = 0, abortedRequests = 0;
+        long droppedWriteBytes = 0, lastResolvedMs = 0;
+        List<Active> active = new ArrayList<>();
+        for (Conn c : connections) {
+            if (c.pendingWriteBytes == 0) cleanClosed++;
+            else active.add(new Active(c, c.pendingWriteBytes));
+        }
+
+        long t = 0;
+        while (t < graceMs && !active.isEmpty()) {
+            t++;
+            Iterator<Active> it = active.iterator();
+            while (it.hasNext()) {
+                Active a = it.next();
+                a.remaining -= flushPerMs;
+                if (a.remaining <= 0) {
+                    it.remove();
+                    cleanClosed++;
+                    lastResolvedMs = Math.max(lastResolvedMs, t);
+                }
+            }
+        }
+
+        if (!active.isEmpty()) {
+            for (Active a : active) {
+                forcedClosed++;
+                abortedRequests += a.conn.requests;
+                droppedWriteBytes += a.remaining;
+            }
+        }
+        long drainedMs = active.isEmpty() ? lastResolvedMs : graceMs;
+        return new Result(cleanClosed, forcedClosed, abortedRequests, droppedWriteBytes, drainedMs);
+    }
+}`,
+      hints: [
+        'Tách connection idle (pending=0) thành clean ngay ở t=0; còn lại dùng Active có byte còn lại mutable.',
+        'Lặp t=1..graceMs, mỗi ms trừ flushPerMs; về 0 thì clean và cập nhật lastResolvedMs.',
+        'Nếu hết grace mà còn active: forced, cộng requests và byte còn lại; drainedMs = graceMs.'
+      ],
+      explain: `Bài tập biến "shutdown" thành một mốc thời gian ảo: connection idle đóng ngay, connection còn byte được flush từng ms, và đến deadline thì những connection chưa xong bị buộc đóng. Cần phân biệt clean close (đã gửi hết, request hoàn thành) với forced close (mất byte/request), và đo drainedMs để biết grace có đủ không. Đây là mô tả tối giản; code thật còn phải xử lý half-close, response streaming, timeout I/O và việc wake event loop.
+
+Vì sao thứ tự quan trọng: nếu bạn đánh dấu không nhận mới nhưng vẫn cho accept, request mới có thể chen vào giữa drain và làm grace không đủ. Nếu đóng tất cả ngay, response chưa gửi mất và client có thể thấy RST/502. Nếu không có deadline, một connection chậm có thể giữ pod sống quá thời gian platform, dẫn đến SIGKILL (không graceful). Con số forced/aborted/dropped giúp trả lời câu hỏi "deploy này có làm client lỗi không", không chỉ "pod đã thoát".
+
+Lỗi hay gặp: không cập nhật lastResolvedMs nên drainedMs sai; dùng >= thay cho > khiến flush sớm/muộn một ms; quên cộng requests của mọi connection forced (không chỉ connection đầu); coi connection có requests=0 nhưng pending>0 là đã xong (byte vẫn phải gửi). Khi code thật, hãy test cả grace=0, danh sách rỗng, connection flush đúng deadline, và log/đo lường thực tế trên pod đang chịu tải.`
+    }
+  ],
+  check: [
+    {
+      q: 'Trong graceful shutdown, bước nào nên làm đầu tiên?',
+      options: [
+        'Đóng tất cả connection ngay',
+        'Dừng nhận kết nối/request mới (và giảm readiness nếu có LB)',
+        'Chờ hết mọi connection idle',
+        'Gọi shutdownNow cho thread pool'
+      ],
+      answer: 1,
+      explain: 'Phải dừng việc thêm công việc mới trước, nếu không drain không kết thúc. Đóng tất cả ngay là force close, không graceful.'
+    },
+    {
+      q: 'Bạn đóng socket khi còn response chưa gửi; điều gì có thể xảy ra?',
+      options: [
+        'Client luôn nhận đủ response',
+        'Kernel có thể gửi RST và client thấy connection reset/mất dữ liệu',
+        'Server tự động gửi lại toàn bộ response',
+        'Connection chuyển sang UDP'
+      ],
+      answer: 1,
+      explain: 'close() khi còn dữ liệu chưa gửi/đọc có thể khiến kernel gửi RST thay vì FIN; nên flush/kết thúc response, shutdownOutput, đọc đến EOF nếu cần, rồi close.'
+    },
+    {
+      q: 'Với thread pool, shutdown() rồi awaitTermination(timeout) và hết thời hạn, thường nên làm gì?',
+      options: [
+        'Chờ vô hạn',
+        'Gọi shutdownNow() và đóng socket/ dùng timeout I/O vì interrupt không luôn dừng block I/O',
+        'Tăng số thread',
+        'Đóng app ngay mà không log'
+      ],
+      answer: 1,
+      explain: 'shutdownNow là best-effort interrupt; thread block ở socket đọc/ghi có thể không dừng ngay, nên đóng socket hoặc dùng timeout I/O và đo kết quả.'
+    },
+    {
+      q: 'Điều gì nên nằm trong metrics/đo lường khi deploy graceful shutdown?',
+      options: [
+        'Chỉ số pod boot time',
+        'In-flight request, byte chưa ghi, request/byte bị abort và số connection buộc đóng',
+        'Số connection tối đa của DB',
+        'Chi phí CPU của JVM'
+      ],
+      answer: 1,
+      explain: 'Cần đo tác động thật lên request/byte và connection buộc đóng; các metric khác hữu ích nhưng không trực tiếp cho biết shutdown có làm client lỗi không.'
+    }
+  ],
+  related: ['osnet-005', 'osnet-027', 'osnet-050'],
+  tags: ['graceful shutdown', 'event loop', 'I/O multiplexing', 'SIGTERM', 'TCP close', 'drain']
+},
 );

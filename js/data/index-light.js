@@ -4911,6 +4911,8 @@ window.DATA_INDEX = {
     {"id":"lesson-osnet-019","track":"osnet","order":19,"title":"I/O multiplexing: mot event loop phuc vu nhieu ket noi khong chan so voi thread-per-connection","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-osnet-020","track":"osnet","order":20,"title":"TCP Keepalive và heartbeat: phát hiện kết nối chết ở kernel và ứng dụng","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-osnet-021","track":"osnet","order":21,"title":"HTTP/2 multiplexing: nhieu stream logic qua mot ket noi TCP","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-osnet-022","track":"osnet","order":22,"title":"Connection pool sizing bằng Little's law: bao nhiêu connection là đúng","level":"senior","minutes":35,"ex":2},
+    {"id":"lesson-osnet-023","track":"osnet","order":23,"title":"Graceful shutdown của event loop: drain, deadline và connection bị bỏ","level":"lead","minutes":35,"ex":1},
     {"id":"lesson-frontend-001","track":"frontend","order":1,"title":"TypeScript cho dev Java: kiểu dữ liệu, generic, null/an toàn và async/await","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-002","track":"frontend","order":2,"title":"Next.js App Router: thư mục app/, layout, page, Server Component và Client Component","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-003","track":"frontend","order":3,"title":"Gọi API Spring Boot: fetch ở server, cache/revalidate, biến môi trường và CORS","level":"senior","minutes":45,"ex":1},
