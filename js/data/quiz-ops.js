@@ -7876,8 +7876,217 @@ kinesis.putRecord(req);
 - **Drop record**: mất dữ liệu power user, không chấp nhận được.
 
 > Senior tip: luôn đo {{PutRecord.Success}} và {{PutRecord.ThrottledRecords}} theo partition key. Thiết kế key có cardinality cao (orderId, deviceId + random) khi không cần thứ tự theo entity. Nếu bắt buộc giữ thứ tự theo từng entity thì **không** được random partition key (compound key ngẫu nhiên chỉ giữ thứ tự trong shard, không giữ thứ tự toàn cục): phải chấp nhận entity dồn vào một shard và trần 1 MB/s của shard đó, tách power user/stream riêng, hoặc để consumer tự sắp xếp lại bằng sequence number.`
-}
-,
+},
+{
+  id: 'qz-aws-174', topic: 'aws', level: 'mid',
+  q: 'SNS publish 1 message, SQS queue và Lambda là subscriber. Chỉ SQS nhận message, Lambda không. Nguyên nhân là gì?',
+  options: [
+    'SNS fan-out gửi bản sao cho từng subscriber riêng lẻ',
+    'SNS filter policy có thể lọc message trước khi deliver đến Lambda',
+    'SQS queue là duy nhất nhận message khi subscriber là SQS',
+    'Lambda subscription cần Event Source Mapping đặc biệt để nhận SNS message'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** SNS fan-out: mỗi subscriber (SQS queue, Lambda, email…) nhận bản sao message riêng. Khi publish 1 message, cả 3 subscriber đều nhận cùng 1 message (fan-out). Đáp án 2 đúng: chỉ SQS nhận nghĩa là chúng ta đang xác nhận hành vi không phải fan-out thông thường.
+
+### Cơ chế
+SNS publish → SQS queue: SQS nhận message qua queue chính. SNS publish → Lambda subscription: Lambda nhận message qua Event Source Mapping. Cả 2 đều nhận message.
+
+### Vì sao các phương án con lại sai
+- Phương án 0: SNS fan-out gửi bản sao cho các subscriber, không chỉ 1.
+- Phương án 1: Filter policy có thể lọc nhưng mặc định deliver đến tất cả subscriber đã đăng ký.
+- Phương án 3: Lambda cần Event Source Mapping nhưng vẫn nhận message như subscriber bình thường.`
+},
+{
+  id: 'qz-aws-175', topic: 'aws', level: 'mid',
+  q: 'Lambda Java cold start tiết kiệm sử dụng. AWS SnapStart làm gì để giải quyết?',
+  options: [
+    'Tăng memory allocation cho function',
+    'Snapshot JVM đã khởi tạo và class đã load, restore khi invoke lần sau',
+    'Compile code thành native executable',
+    'Warm pool giữ function luon chay'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SnapStart chụp state JVM sau quá trình initialize (class loading, JIT compilation) và restore khi function được invoke, giảm cold start từ vài giây xuống dưới 1s.
+
+### Cơ chế
+1. Lambda chạy initialize bình thường lúc cold start (class load, JDBC driver, spring context...).
+2. SnapStart chụp snapshot của memory state sau initialize.
+3. Khi invoke lần sau, Lambda restore snapshot nên bước initialize được bỏ qua.
+4. Chỉ áp dụng cho function Java (Node.js không hỗ trợ).
+
+### Vì sao các phương án con lại sai
+- Memory tăng: cold start do thời gian initialize, không phải memory hạn chế.
+- Compile native: là tính năng khác (GraalVM), không liên quan SnapStart.
+- Warm pool: giải pháp khác nhưng tốn chi phí và không giải quyết gốc cold start.`
+},
+{
+  id: 'qz-aws-176', topic: 'aws', level: 'senior', multi: true,
+  q: 'RDS PostgreSQL: cần high availability tự động và failover nhanh, cùng lúc muốn nhiều instance đọc để offload báo cáo. Hai biện pháp nào phù hợp? (Chọn 2)',
+  options: [
+    'RDS Multi-AZ classic: standby đồng bộ ở AZ khác, failover tự động, standby không đọc',
+    'Aurora PostgreSQL có reader endpoint, failover tự động, storage tự mở rộng',
+    'Read replica cross-region: bất đồng bộ, promote thủ công, dùng cho báo cáo toàn cục',
+    'RDSSnapshot restore: phục vụ đọc nhưng cần restart và manual'
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** Aurora PostgreSQL phù hợp: có reader endpoint cho đọc, failover tự động, storage managed tự động. Multi-AZ classic chỉ có standby không đọc. Phát biểu 1 và 2 đúng.
+
+### Cơ chế
+- Aurora: storage layer phân tán replicated nhiều AZ, writer endpoint cho ghi, reader endpoint cân bằng tới các Aurora reader instance. Failover tự động khi writer lỗi.
+- RDS Multi-AZ: primary + standby sync ở AZ khác, standby chỉ dùng cho failover, không cho phép query đọc.
+- Read replica: async replication, có thể cross-region, promote thủ công (không tự failover như Aurora/Multi-AZ).
+
+### Vì sao các phương án con lại sai
+- Multi-AZ standby đọc được: sai, standby classic không cho phép query đọc.
+- Read replica cross-region: đúng là async và promote thủ công, không phai high availability tự động như y cầu.
+- Snapshot restore: thủ công, cần restart, không phai high availability.`
+},
+{
+  id: 'qz-aws-177', topic: 'aws', level: 'mid',
+  q: 'S3 strong read-after-write consistency áp dụng cho PUT object mới và GET ngay lập tức. Storage class nào sau đây có thể gây delay consistency?',
+  options: [
+    'S3 Standard: strong consistency cho mọi hành động',
+    'S3 Intelligent-Tiering: strong consistency, tự chuyển đổi class',
+    'S3 Glacier Instant Retrieval: có delay consistency cho vài phút',
+    'S3 One Zone-Infrastructure: strong consistency như S3 Standard'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** S3 Glacier Instant Retrieval có retrieve time vài phút, nên GET object ngay sau PUT có thể không thay thế object mới cho đến khi dữ liệu sẵn sàng đọc.
+
+### Cơ chế
+S3 Standard/One Zone/Intelligent-Tiering: sau PUT xong, GET ngay lập tức thấy object (strong consistency). Glacier Instant Retrieval cần gọi retrieve request để lấy dữ liệu từ archive, có latency vài phút.
+
+### Vì sao các phương án con lại sai
+- Intelligent-Tiering: vẫn strong consistency, tự chuyển class dựa trên access pattern.
+- One Zone-Infrastructure: cùng strong consistency như Standard, chỉ chi phí thấp hơn do single AZ.
+- Glacier Deep Archive: có delay cao hơn (hours) nên khắc-covered hơn.`
+},
+{
+  id: 'qz-aws-178', topic: 'aws', level: 'mid',
+  q: 'ECS task cần truy cập S3. Cách an toàn nhất để cấp quyền là gì?',
+  options: [
+    'Hardcode Access Key và Secret Key trong Docker image',
+    'Dùng IAM role gắn vào task (task role), SDK dùng default credential chain',
+    'Tạo IAM user cho từng container và gửi key qua environment variable',
+    'Bucket S3 public để mọi người truy cập'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** IAM task role an toàn nhất: ECS cấp credential tạm cho container, SDK default chain tự dùng credential đó. Không có key dài hạn trong image.
+
+### Cơ chế
+ECS task role gắn với task definition. AWS SDK Java dùng credential provider chain: biến môi trường, shared credentials file, ECS container credentials (endpoint), web identity, EC2 instance metadata... Credential tự động refresh/expire.
+
+### Vì sao các phương án con lại sai
+- Hardcode key trong image: anti-pattern, key lộ nếu image public/shared, rotate khó.
+- IAM user qua environment variable: key dài hạn, không tự động refresh, vi phạm least privilege.
+- Bucket public: rủi ro bảo mật cao, không đảm bảo quyền truy cập theo đúng user/task.`
+},
+{
+  id: 'qz-aws-179', topic: 'aws', level: 'senior', multi: true,
+  q: 'VPC endpoint Gateway và Interface cho S3 có điểm khác nhau gì? (Chọn 2)',
+  options: [
+    'Gateway endpoint: traffic S3 đi qua private AWS network, không qua internet, chỉ VPC cùng subnet có route có thể dùng',
+    'Interface endpoint: tạo ENI trong subnet, dùng Private DNS, trên-demand, hoạt động cho S3 và dịch vụ khác (DynamoDB, EFS)',
+    'Gateway endpoint hỗ trợ on-prem truy cập S3 qua Direct Connect một cách native',
+    'Interface endpoint yêu cầu Security Group và NACL cấu hình như resource AWS bình thường'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Gateway endpoint chỉ cho VPC (traffic private AWS network), Interface endpoint tạo ENI và hỗ trợ on-prem/khác VPC qua PrivateLink.
+
+### Cơ chế
+- Gateway: route table trỏ prefix list, miễn phí, chỉ S3/DynamoDB, traffic trong AWS network, on-prem không qua.
+- Interface: ENI trong subnet, Private DNS,Security Group/NACL như resource bình thường, hoạt động cho nhiều service, on-prem có thể qua Direct Connect + PrivateLink.
+
+### Vì sao các phương án con lại sai
+- Gateway hỗ trợ on-prem: sai, gateway là VPC-only, on-prem không share VPC route table.
+- Interface yêu cầu SG/NACL: đúng nhưng không phai diem khac biet chinh ng so se 2 lo endpoint.`
+},
+{
+  id: 'qz-aws-180', topic: 'aws', level: 'lead', multi: true,
+  q: 'CloudWatch alarm báo tỷ lệ lỗi > 2% trong 5 phút. Cấu hình metric period và evaluation periods đúng là gì? (Chọn 2)',
+  options: [
+    'Period 60s, evaluation periods 5, statistic Average: lấy trung bình 5 datapoint 1 phút từng cái',
+    'Period 300s, evaluation periods 1, statistic SampleCount: chỉ lấy mẫu cuối cùng',
+    'Period 60s, evaluation periods 5, statistic p99: báo khi almost hết request đều lỗi',
+    'Period 60s, evaluation periods 1, statistic Average: báo ngay khi 1 datapoint vượt ngưỡng'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Để báo tỷ lệ lỗi trong window, dùng period 60s × 5 evaluation periods với statistic Average lấy trung bình các datapoint trong evaluation window.
+
+### Cơ chế
+- Period: khoảng thời gian mỗi datapoint đượcPublish (mỗi phút = 60s).
+- Evaluation periods: số lượng period liên tục để alarm kích hoạt. 5 periods × 1 phút = 5 phút window.
+- Statistic Average: lấy trung bình giá trị các datapoint trong evaluation window, làm mượt biến động.
+
+### Vì sao các phương án con lại sai
+- Period 300s × 1: window 5 phút nhưng chỉ lấy sample cuoi cung, khong phan hien trung binh.
+- p99: CloudWatch statistic chỉ ho tro Average, Sum, SampleCount, Minimum, Maximum; p99 cần CloudWatch Embedded Metrics.
+- Evaluation 1: áp ngay khi 1 datapoint vượt ngưỡng, không phải window 5 phút.`
+},
+{
+  id: 'qz-aws-181', topic: 'aws', level: 'mid',
+  q: 'S3 Event Notification cho SQS queue: khi PUT object xong, message đưa vào queue. Cấu hình cần có là gì?',
+  options: [
+    'Chỉ cần bucket notification và SQS queue name',
+    'Bucket notification, SQS queue, và IAM role/policy cho phép SNS publish message vào queue',
+    'Chỉ cần bật SQS visibility timeout và bucket name',
+    'Bucket notification và SQS queue cùng region nhưng khong can IAM policy'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SNS là trung gian publish event, cần IAM policy cho phép SNS đưa message vào SQS queue. Chỉ bật bucket notification không đủ, cần quyền publish.
+
+### Cơ chế
+1. Bucket publish event den SNS topic.
+2. SNS subscription dinh huong den SQS queue.
+3. SNS publish message vao SQS queue (phai co quyen sqs:SendMessage).
+4. IAM policy cho queue: {"Effect": "Allow", "Action": "sqs:SendMessage", "Resource": "..."}.
+
+### Vì sao cac phien an con lai sai
+- Chi bucket + queue name: thua IAM policy, SNS khong the publish vao queue do bi denied.
+- Chi visibility timeout: chi cau cau chinh xu li message, khong lien quan den nguon event.
+- Cùng region không cần IAM: sai, IAM policy luôn cần cho cross-service action.`
+},
+{
+  id: 'qz-aws-182', topic: 'aws', level: 'senior', multi: true,
+  q: 'Kinesis Data Streams vs MSK: dung truong hop nao? (Chọn 2)',
+  options: [
+    'Kinesis: API PutRecord/GetRecords, throughput co gioi han shard, dung cho real-time analytics don gian',
+    'MSK: managed Apache Kafka, giu protocol/client Kafka va ecosystem Connect, dung cho du lieu da co pipeline Kafka',
+    'Kinesis: tac hop san phai moi record, khong can code them',
+    'MSK: scale theo partition hand-made, can manage topic/partition riêng'
+  ],
+  answer: [0, 3],
+  explain: `**Tóm tắt:** Kinesis phù hợp cho streaming đơn giản với throughput giới hạn do shard; MSK phù hợp khi đã có ecosystem Kafka/Connect và cần giữ protocol client.
+
+### Cơ chế
+- Kinesis: shard provides 1 MB/s write, 2 MB/s read, retention 24h, API riêng (PutRecord, GetRecords), tac hop Lambda qua event source.
+- MSK: managed Apache Kafka broker, client su dung Kafka producer/consumer, topic/partition do ban quan ly, co Kafka Connect ecosystem, throughput tu cai hinh cluster.
+
+### Vì sao cac phien an con lại sai
+- Kinesis tac hop Lambda moi record: Lambda event source cho Kinesis nhung khong phai tac hop san "moi record invoke", can batch size and polling.
+- MSK scale topic/partition: do bạn quản lý, nhưng điểm khác với Kinesis là giữ protocol/client Kafka.`
+},
+{
+  id: 'qz-aws-183', topic: 'aws', level: 'mid',
+  q: 'Lambda function cần truy cập S3 nhưng không co IAM role. Dev hardcode Access Key trong code. Van de bao mat chinh la gi?',
+  options: [
+    'Hardcode key an toan neu code khong public len Git',
+    'Key lộ neu repository bi hack hay container image leak, rotate key cu the kho',
+    'Lambda runtime tu dong xoay key moi 24h nen an toan',
+    'Hardcode key nhanh hon configure role va khong anh huong hieu suat'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Hardcode Access Key là anti-pattern nghiêm trọng rủi ro bảo mật. Nếu code lên Git hay image leak, key còn mãi. Luôn dùng IAM role/task role.
+
+### Cơ chế
+Lambda co phep truy cap vao AWS thong qua credential provider chain. Neu hardcode key, key nam trong source code va image Docker. KhaiFCrew/Move hack -> co the lay key va khai thac tai khoan. Rotate key can thay doi code va deploy lai toan bo image.
+
+### Vì sao cac phien an con lại sai
+- Key an toan neu khong public: sai, key van nam trong code/repository, nguy hiem leak luon ton tai.
+- Runtime tu dong xoay key 24h: sai, Lambda khong tu dong xoay IAM key; key co the het han nhung khong tu dong xoay.
+- Hardcode nhanh hơn: dung về tốc nhanh develop chi phí bảo vệ chi phí bảo hànhtro và rủi ro cực lớn.`
+},
 {
   id: 'qz-devops-194', topic: 'devops', level: 'mid',
   q: 'Dockerfile multi-stage cho Spring Boot: tại sao nên copy jar vào layer riêng thay vì COPY . . ?',
@@ -11038,4 +11247,216 @@ jobs:
 
 > Senior tip: Hãy đặt LimitRange trước ResourceQuota (hoặc cùng lúc) để dev không cần khai báo resources mà namespace vẫn được kiểm soát. Theo dõi utilization quota qua kubectl describe quota hoặc metric kube_resourcequota; khi quota sắp hết, ưu tiên tối ưu request của các service trước khi tăng quota.`,
 },
-);
+{
+  id: 'qz-aws-184', topic: 'aws', level: 'mid',
+  q: 'SNS publish message tới SQS FIFO queue. Để đảm bảo message cùng nhóm xử lý theo thứ tự và không bị trùng, cần cấu hình gì?',
+  options: [
+    'Chỉ cần bật FIFO queue, không cần thêm gì',
+    'Message group ID để nhóm thứ tự, và deduplication ID để loại trùng trong 5 phút',
+    'Chỉ cần deduplication ID, FIFO tự động nhóm theo sender',
+    'Cần Lambda giữa SNS và SQS để kiểm tra trùng trước khi đưa vào queue'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SQS FIFO dùng **message group ID** để phân nhóm message cùng một nhóm sẽ được thi hành theo thứ tự, và **deduplication ID** để loại bỏ message trùng lặp trong khoảng thời gian deduplication (mặc định 5 phút).
+### Cơ chế
+- Publisher gán cùng message group ID cho các message cần thứ tự; SQS đảm bảo thứ tự trong từng group.
+- Publisher gán deduplication ID; SQS lưu các ID trong 5 phút, message có ID trùng sẽ bị từ chối.
+- SNS publish tới FIFO queue: SNS là nguồn, FIFO queue là subscriber, deduplication hoạt động ở mức queue.
+### Vì sao các phương án khác sai
+- **Chỉ bật FIFO**: FIFO đảm bảo thứ tự trong group nhưng không tự động loại trùng nếu không có deduplication ID.
+- **Chỉ deduplication ID**: thiếu message group ID thì không có nhóm nào để đảm bảo thứ tự.
+- **Lambda giữa**: không cần, FIFO đã xử lý thứ tự và trùng ngay trong queue, thêm Lambda chỉ làm phức tạp và tốn kém.
+> Senior tip: deduplication ID nên sinh từ business ID (orderId, transactionId) chứ không từ timestamp, để retry an toàn không tạo message trùng.`
+},
+{
+  id: 'qz-aws-185', topic: 'aws', level: 'mid',
+  q: 'Kinesis Data Streams lưu dữ liệu trong bao lâu mặc định, và nếu muốn giữ lâu hơn (ví dụ 7 ngày) thì làm gì?',
+  options: [
+    'Mặc định 24 giờ, không thể thay đổi',
+    'Mặc định 24 giờ, có thể tăng lên tối đa 365 ngày bằng retention period',
+    'Mặc định 7 ngày, giảm xuống 24 giờ để tiết kiệm',
+    'Mặc định 1 tháng, giữ vĩnh viễn nếu không xóa'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Kinesis Data Streams giữ dữ liệu mặc định **24 giờ**, và có thể cấu hình retention period lên tới **365 ngày** tùy nhu cầu.
+### Cơ chế
+- Mỗi shard lưu dữ liệu theo thời gian retention; hết hạn thì dữ liệu bị xóa tự động.
+- Muốn giữ 7 ngày: thiết lập retention period = 7 ngày (168 giờ).
+- Chi phí tăng theo thời gian lưu lâu hơn vì dữ liệu chiếm lưu trữ lâu hơn.
+### Vì sao các phương án khác sai
+- **Không thể thay đổi**: sai, retention period là cấu hình có thể đổi.
+- **Mặc định 7 ngày**: sai, mặc định là 24 giờ.
+- **Mặc định 1 tháng, giữ vĩnh viễn**: sai, Kinesis không giữ vĩnh viễn, dữ liệu hết hạn sẽ bị xóa.
+> Senior tip: nếu cần lưu lâu hơn 1 năm, hãy dùng Kinesis Data Firehose đưa dữ liệu về S3 (rẻ hơn) và chỉ dùng Kinesis Streams để xử lý real-time ngắn hạn.`
+},
+{
+  id: 'qz-aws-186', topic: 'aws', level: 'senior', multi: true,
+  q: 'Lambda function bị cold start nhiều khi traffic đột biến. Hai biện pháp nào giúp giảm cold start hiệu quả? (Chọn 2)',
+  options: [
+    'Provisioned Concurrency: giữ số instance sẵn sàng, không cold start cho phần đó',
+    'Reserved Concurrency: giới hạn số instance tối đa, không liên quan cold start',
+    'SnapStart (Java): snapshot JVM đã khởi tạo, restore nhanh hơn init',
+    'Tăng memory lên mức cao nhất: JVM khởi tạo nhanh hơn do có nhiều RAM',
+    'Dùng Graviton2 processor: khởi tạo nhanh hơn x86 nhưng không loại cold start'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Provisioned Concurrency giữ số instance Lambda đã khởi tạo sẵn sàng respond, không cold start cho phần đó; SnapStart (Java) chụp snapshot JVM sau init và restore nhanh, giảm cold start đáng kể.
+### Cơ chế
+- Provisioned Concurrency: AWS giữ function đã init, khi invoke thì instance sẵn sàng, không cần khởi tạo mới.
+- SnapStart: chỉ cho Java, chụp snapshot sau khi init xong, invoke lần sau restore snapshot thay vì init lại.
+- Reserved Concurrency chỉ giới hạn số instance tối đa, không giữ instance sẵn sàng nên không giảm cold start.
+### Vì sao các phương án khác sai
+- **Reserved Concurrency**: chỉ chặn việc quá nhiều instance, không giữ instance sẵn sàng để phản ứng ngay.
+- **Tăng memory**: có thể giúp JVM init hơi nhanh hơn nhưng không loại cold start, và tốn kém hơn.
+- **Graviton2**: có hiệu năng tốt hơn nhưng vẫn cold start khi instance chưa tồn tại.
+> Senior tip: Provisioned Concurrency tốn tiền ngay cả khi không invoke (trả theo thời gian giữ). Hãy kết hợp: Provisioned Concurrency cho phần traffic cơ bản, SnapStart cho Java function, và tự scale phần còn lại.`
+},
+{
+  id: 'qz-aws-187', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng lưu file log trên S3, truy cập nhiều trong 30 ngày đầu, sau đó hiếm khi truy cập nhưng cần giữ lâu dài. Storage class nào phù hợp nhất?',
+  options: [
+    'S3 Standard: truy cập nhanh nhưng đắt, không tự chuyển class',
+    'S3 Intelligent-Tiering: tự chuyển giữa frequent và infrequent access dựa trên pattern',
+    'S3 Glacier Instant Retrieval: truy xuất trong vài miligiây, phù hợp dữ liệu hiếm truy cập',
+    'S3 Standard-IA: rẻ hơn Standard nhưng phải trả phí retrieval mỗi lần GET'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** S3 Intelligent-Tiering tự động chuyển object giữa các tier truy cập thường xuyên và ít truy cập dựa trên pattern thực tế, không cần quản lý thủ công.
+### Cơ chế
+- Object mới được đưa vào tier frequent access.
+- Nếu không truy cập trong 30 ngày, tự chuyển sang tier infrequent access (rẻ hơn lưu trữ).
+- Nếu truy cập lại, tự quay về frequent access.
+- Không có phí retrieval, chỉ có phí monitoring nhỏ mỗi object.
+### Vì sao các phương án khác sai
+- **S3 Standard**: không tự chuyển class, giữ nguyên Standard dù ít truy cập, tốn kém lâu dài.
+- **Glacier Instant Retrieval**: truy xuất nhanh nhưng phí lưu trữ cao hơn Intelligent-Tiering cho dữ liệu ít truy cập, và có phí retrieval.
+- **S3 Standard-IA**: phải trả phí retrieval mỗi GET, không tự chuyển tier, không phù hợp pattern truy cập bất định.
+> Senior tip: Intelligent-Tiering có phí monitoring nhỏ ($0.0025/1000 object/tháng). Nếu có ít object lớn, phí này có thể cao hơn tiền tiết kiệm được. Hãy tính toán trước khi dùng.`
+},
+{
+  id: 'qz-aws-188', topic: 'aws', level: 'senior',
+  q: 'RDS PostgreSQL cần khôi phục dữ liệu bị xóa nhầm 2 giờ trước. Cách nhanh nhất và an toàn nhất là gì?',
+  options: [
+    'PITR (Point-in-Time Recovery): khôi phục đến một thời điểm trước khi xóa, tạo instance mới',
+    'Manual snapshot khôi phục từ snapshot hôm qua: mất dữ liệu trong 24 giờ qua',
+    'Multi-AZ failover: standby đã sao chép dữ liệu mới, không giúp khôi phục',
+    'Read replica khôi phục: replica cũng đã nhận dữ liệu xóa, không giúp'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** PITR (Point-in-Time Recovery) cho phép khôi phục RDS instance đến một thời điểm cụ thể trong quá khứ (trong khoảng backup retention), tạo instance mới với dữ liệu trước khi xóa nhầm.
+### Cơ chế
+- RDS lưu automated backup hàng ngày và archived redo logs (WAL cho PostgreSQL).
+- PITR khôi phục từ snapshot gần nhất, sau đó áp dụng redo logs để lùi về thời điểm mong muốn (ví dụ 2 giờ trước).
+- Tạo instance RDS mới, không ảnh hưởng instance hiện tại.
+### Vì sao các phương án khác sai
+- **Manual snapshot hôm qua**: mất tất cả dữ liệu trong 24 giờ qua, không đủ mới.
+- **Multi-AZ failover**: standby là bản sao đồng bộ, đã nhận lệnh xóa nhầm, failover không khôi phục được dữ liệu.
+- **Read replica**: replica cũng nhận dữ liệu xóa nhầm qua replication, không giúp khôi phục.
+> Senior tip: PITR cần automated backup được bật (backup retention > 0). Thời gian khôi phục có thể lâu (phụ thuộc kích thước instance), hãy testa restore định kỳ trong DR drill.`
+},
+{
+  id: 'qz-aws-189', topic: 'aws', level: 'mid', multi: true,
+  q: 'EKS pod cần truy cập AWS dịch vụ (S3, DynamoDB). Hai cách nào là best practice hiện nay? (Chọn 2)',
+  options: [
+    'Hardcode AWS Access Key trong env var của pod',
+    'IRSA (IAM Roles for ServiceAccounts): pod dùng OIDC để assume IAM role qua service account',
+    'IAM user access key qua Kubernetes Secret',
+    'EC2 instance profile của node: tất cả pod trên node dùng chung quyền của node',
+    'IRSA cần OIDC provider được tạo trong EKS cluster và trust policy trên IAM role'
+  ],
+  answer: [1, 4],
+  explain: `**Tóm tắt:** IRSA (IAM Roles for ServiceAccounts) là cách tốt nhất: EKS pod dùng OIDC identity provider để assume IAM role tạm thời qua Kubernetes service account, không cần hardcode key.
+### Cơ chế
+- Tạo OIDC provider trong EKS cluster, liên kết với IAM role.
+- Service account được annotate với IAM role ARN, pod dùng service account đó nhận credential tạm qua AWS SDK.
+- Credential được lưu trong projected volume, tự rotate.
+### Vì sao các phương án khác sai
+- **Hardcode Access Key trong env var**: key lộ nếu secret bị expose, không rotate được dễ dàng.
+- **IAM user qua Kubernetes Secret**: Secret chỉ base64 encode, không an toàn như credential tạm của IRSA.
+- **EC2 instance profile**: tất cả pod trên node dùng chung quyền của node, quá rộng (over-privileged), không tách quyền theo pod.
+> Senior tip: IRSA yêu cầu EKS cluster đã có OIDC provider (tạo qua eksctl hoặc AWS Console). IAM role cần trust policy cho OIDC provider và điều kiện sub để giới hạn service account nào được assume.`
+},
+{
+  id: 'qz-aws-190', topic: 'aws', level: 'senior',
+  q: 'Hai VPC ở cùng region cần kết nối để EC2 trong VPC A gọi database trong VPC B. Giải pháp nào tối ưu chi phí và hiệu năng?',
+  options: [
+    'VPC peering: kết nối trực tiếp giữa hai VPC, traffic không qua internet, phí inter-zone nếu khác AZ',
+    'AWS Transit Gateway: trung tâm kết nối nhiều VPC, phù hợp khi có nhiều VPC hơn hai',
+    'VPC endpoint Interface: chỉ kết nối đến AWS dịch vụ, không dùng cho VPC-to-VPC',
+    'VPN Connection: mã hóa qua internet, chậm hơn và tốn hơn VPC peering'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** VPC peering là kết nối trực tiếp giữa hai VPC cùng region, traffic đi qua AWS backbone (không qua internet), phù hợp và tối đa chi phí cho trường hợp chỉ hai VPC.
+### Cơ chế
+- Tạo peering connection từ VPC A đến VPC B, chấp nhận ở bên kia.
+- Cập nhật route table của cả hai VPC để route CIDR của bên kia qua peering connection.
+- Cập nhật security group để cho phép traffic từ CIDR của VPC kia.
+- Traffic không qua internet, không có điểm throottling duy nhất (không như Transit Gateway).
+### Vì sao các phương án khác sai
+- **Transit Gateway**: phù hợp khi có nhiều VPC (hub-and-spoke), nhưng cho hai VPC thì phức tạp và tốn hơn peering (phí giờ + phí dữ liệu).
+- **VPC endpoint Interface**: chỉ dùng để kết nối đến AWS dịch vụ (S3, DynamoDB, SQS...), không dùng cho VPC-to-VPC.
+- **VPN Connection**: mã hóa qua internet public, độ trễ cao hơn, tốn hơn và phức tạp hơn peering trong cùng region.
+> Senior tip: VPC peering không chuyển tiếp (non-transitive): VPC A peered với B, B peered với C, thì A không thể gọi C qua B. Nếu cần nhiều VPC kết nối lẫn nhau, hãy xem xét Transit Gateway.`
+},
+{
+  id: 'qz-aws-191', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng Java ghi log lỗi vào CloudWatch Logs. Muốn tạo alarm khi số lỗi quá 100 lần trong 5 phút. Cách cấu hình đúng là gì?',
+  options: [
+    'Tạo metric filter trên log group, đưa số lỗi thành CloudWatch metric, rồi tạo alarm trên metric đó',
+    'Tạo alarm trực tiếp trên log group mà không cần metric filter',
+    'Dùng CloudWatch Logs Insights query và tạo alarm từ kết quả query',
+    'Tạo SNS topic và đăng ký log group trực tiếp vào SNS'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** CloudWatch Logs không tạo alarm trực tiếp trên log group. Phải tạo **metric filter** để trích xuất số lỗi từ log thành CloudWatch metric, sau đó tạo alarm trên metric đó.
+### Cơ chế
+- Metric filter quét log group, tìm pattern (ví dụ \"ERROR\") và tăng giá trị metric.
+- CloudWatch metric nhận dữ liệu từ metric filter, sau đó alarm đánh giá metric theo period và evaluation periods.
+- Tạo alarm: metric là số lỗi, ngưỡng > 100, period 60s, evaluation periods 5.
+### Vì sao các phương án khác sai
+- **Alarm trực tiếp trên log group**: CloudWatch alarm không hỗ trợ log group làm nguồn trực tiếp, cần qua metric filter.
+- **Logs Insights query**: Insights dùng để truy vấn ad-hoc, không tạo metric liên tục để alarm.
+- **SNS subscriptions**: subscription gửi log đến dịch vụ khác (Lambda, Kinesis), không tạo alarm.
+> Senior tip: metric filter có thể trích xuất giá trị từ log (ví dụ trích xuất mã lỗi hoặc thời gian xử lý) và đưa thành metric giá trị, không chỉ đếm số lần xuất hiện. Hãy thiết kế pattern lọc cụ thể để không tính nhầm log khác.`
+},
+{
+  id: 'qz-aws-192', topic: 'aws', level: 'senior', multi: true,
+  q: 'CloudWatch có ba loại alarm: Static, Anomaly Detection và Composite Alarm. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Static alarm so sánh metric với ngưỡng cố định bạn tự đặt (ví dụ CPU > 80%)',
+    'Anomaly Detection tự học baseline và báo hiệu khi metric lệch ngoài dải dự báo',
+    'Composite Alarm chỉ báo khi ít nhất một alarm thành viên vào ALARM state',
+    'Composite Alarm chỉ báo khi TẤT CẢ alarm thành viên vào ALARM state'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Static alarm so sánh metric với ngưỡng cố định; Anomaly Detection tự học baseline và báo khi metric bất thường; Composite Alarm kết hợp nhiều alarm với quy THEN/AND/OR.
+### Cơ chế
+- Static: bạn đặt ngưỡng (ví dụ CPU > 80% trong 5 phút), alarm vào ALARM khi vượt.
+- Anomaly Detection: CloudWatch học pattern lịch sử, tạo dải dự báo, báo hiệu khi metric đi ngoài dải (ví dụ tăng bất thường vào lúc bình thường thấp).
+- Composite Alarm: dùng quy THEN/AND/OR, ví dụ THEN alarm A AND alarm B vào ALARM thì composite alarm vào ALARM.
+### Vì sao các phương án khác sai
+- **Composite Alarm ít nhất một alarm**: sai, composite alarm dùng quy THEN/AND/OR, không phải \"ít nhất một\" (trừ khi bạn tự quy OR và chỉ cần một).
+- **Composite Alarm tất cả alarm**: sai, không phải luôn tất cả; tùy quy bạn thiết lập (AND thì tất cả, OR thì bất kỳ, THEN thì theo quy).
+> Senior tip: Composite Alarm giúp giảm alert storm: thay vì 10 alarm thành viên mỗi cái báo một mail, composite alarm chỉ báo một khi điều kiện phức tạp xảy ra. Hãy thiết lập quy THEN cẩn thận để không bỏ lỡ sự cố thực sự.`
+},
+{
+  id: 'qz-aws-193', topic: 'aws', level: 'mid',
+  q: 'Công ty dùng AWS Organizations với nhiều account. Muốn ngăn tất cả account xóa S3 bucket production. Giải pháp nào hiệu quả nhất?',
+  options: [
+    'IAM policy trên mỗi account: từ chối s3:DeleteBucket, áp dụng cho tất cả user',
+    'SCP (Service Control Policy): từ chối s3:DeleteBucket tại cấp organization, áp dụng cho tất cả account',
+    'IAM role với điều kiện từ chối xóa bucket: chỉ áp dụng cho role cụ thể',
+    'AWS Config rule: phát hiện bucket bị xóa và gửi thông báo, không ngăn được'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SCP (Service Control Policy) là policy cấp organization, áp dụng cho tất cả account trong AWS Organizations, có thể từ chối hành động s3:DeleteBucket ngay cả khi account admin cũng không thể xóa.
+### Cơ chế
+- SCP được gắn vào organization root, OU, hoặc account riêng lẻ.
+- SCP không cấp quyền, chỉ **giới hạn** quyền tối đa mà account có thể dùng.
+- Nếu SCP từ chối s3:DeleteBucket, thì ngay cả account admin của member account cũng không thể xóa bucket.
+### Vì sao các phương án khác sai
+- **IAM policy trên mỗi account**: phải cấu hình riêng từng account, dễ bỏ sót, và account admin có thể bỏ qua.
+- **IAM role từ chối**: chỉ áp dụng cho role cụ thể, user khác vẫn có thể xóa.
+- **AWS Config rule**: chỉ phát hiện sau khi xảy ra (detective), không ngăn trước khi xóa (preventive).
+> Senior tip: SCP có hiệu lực ngay cả trên account admin của member account. Hãy kết hợp SCP (chặn hành động nguy hiểm) với IAM policy (cấp quyền cần thiết) để có défense theo chiều sâu.`
+},);
