@@ -12885,6 +12885,356 @@ for wh, q in rows:
 > Senior tip: khi đọc từ Oracle, đẩy việc sắp xếp xuống DB bằng {{ORDER BY wh}} rồi dùng groupby trên cursor: xử lý từng kho một với RAM cố định, kể cả hàng chục triệu dòng. Key của groupby phải khớp đúng cột trong ORDER BY (ví dụ cùng là {{wh_id}}); sắp theo cột khác thì nhóm lại bị tách.`,
 },
 {
+  id: 'qz-python-019',
+  topic: 'python', level: 'mid',
+  q: `Bảng tồn kho Polars có cột {{wh, sku, qty, price, last_updated}}. Dev muốn thêm cột {{total = qty * price}}, giữ mọi cột cũ để join với bảng khác. Viết:
+~~~text
+out = stock.select((pl.col("qty") * pl.col("price")).alias("total"))
+~~~
+Sau join, bảng {{out}} chỉ còn một cột {{total}}, mất {{wh}}, {{sku}}… Nguyên nhân là gì?`,
+  options: [
+    `select() giữ tất cả cột và thêm cột mới vào bên phải`,
+    `select() chỉ giữ các cột được liệt kê; các cột không liệt kê bị mất, còn with_columns() thêm/sửa cột mà giữ toàn bộ`,
+    `select() và with_columns() hoàn toàn tương đương, chỉ khác tên gọi`,
+    `select() nhanh hơn vì Polars không cần đọc các cột không dùng đến`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{select()}} là phép chiếu: chỉ giữ các cột bạn liệt kê, bỏ các cột còn lại. {{with_columns()}} thêm cột mới (hoặc thay cột cũ) nhưng giữ mọi cột hiện có.
+
+### Cơ chế
+- {{select("total")}} → frame chỉ còn cột {{total}}, các cột {{wh}}, {{sku}}… biến mất.
+- {{with_columns(total = qty * price)}} → frame có mọi cột cũ cộng cột {{total}} mới.
+
+~~~text
+out = stock.with_columns(
+    (pl.col("qty") * pl.col("price")).alias("total")
+)   # giữ wh, sku, qty, price, last_updated, thêm total
+~~~
+
+### Vì sao các phương án khác sai
+- **select giữ tất cả cột**: sai, đó là hành vi của {{with_columns}}.
+- **Hoàn toàn tương đương**: sai, {{select}} giảm cột, {{with_columns}} không.
+- **Select nhanh hơn**: không liên quan, vấn đề là mất cột, không phải tốc độ.
+
+> Senior tip: khi port từ SQL sang Polars, {{SELECT a, b FROM t}} ánh xạ {{select("a", "b")}} (chỉ lấy cột cần), còn {{SELECT *, a*b AS total FROM t}} ánh xạ {{with_columns(...)}}. Lụt quên cột khi dùng {{select}} là lỗi hay nhất khi migrate báo cáo.`,
+},
+{
+  id: 'qz-python-020',
+  topic: 'python', level: 'mid',
+  q: `Cột giá {{price}} kiểu Float64 trong bảng Polars chứa cả giá trị null và NaN (ví dụ tính {{0 / 0}}). Dev lọc {{pl.col("price").is_null()}} để tìm giá thiếu, rồi gọi {{fill_null(0)}}. Sau đó tính tổng vẫn ra NaN. Nguyên nhân là gì?`,
+  options: [
+    `is_null() cũng bắt NaN vì NaN là một dạng null`,
+    `Polars không cho NaN trong cột Float64`,
+    `is_null() chỉ bắt null, không bắt NaN; cần is_nan() cho NaN, fill_nan(0) để thay NaN`,
+    `fill_null(0) đã xử lý cả null và NaN`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** trong Polars, null và NaN là **hai thứ khác nhau**. {{is_null()}} chỉ bắt null, không bắt NaN. NaN (ví dụ từ {{0 / 0}}) cần {{is_nan()}} để phát hiện và {{fill_nan()}} để thay thế.
+
+### Cơ chế
+| Giá trị | is_null() | is_nan() |
+|---|---|---|
+| null | true | false |
+| NaN | false | true |
+| 0.0 | false | false |
+
+Polars lưu NaN như một giá trị float hợp lệ, không biến nó thành null.
+
+~~~text
+out = df.with_columns(
+    pl.col("price").fill_null(0).fill_nan(0).alias("price")
+)   # sửa null trước, sau sửa NaN; tổng sau đó không bị NaN lan truyền
+~~~
+
+### Vì sao các phương án khác sai
+- **is_null() cũng bắt NaN**: sai, NaN khác null.
+- **Polars không cho NaN**: sai, cột Float64 hoàn toàn có thể chứa NaN.
+- **fill_null(0) xử lý cả hai**: sai, fill_null chỉ ảnh hưởng null, NaN vẫn còn và làm tổng trở thành NaN.
+
+> Senior tip: trước khi tính tổng hoặc trung bình cột float, hãy gọi {{is_nan().sum()}} để kiểm tra có bao nhiêu NaN. Nếu có, quyết định nghiệp vụ: thay bằng 0, bỏ qua, hay báo lỗi, thay vì để NaN lan truyền im lặng qua báo cáo.`,
+},
+{
+  id: 'qz-python-021',
+  topic: 'python', level: 'senior',
+  multi: true,
+  q: `Bảng đơn hàng {{orders}} và bảng SKU chặn bán {{blocked_sku}}. Muốn:
+- Lấy đơn hàng có SKU đang chặn (để gửi thông báo): dùng join nào?
+- Lấy đơn hàng KHÔNG có SKU chặn (để tiếp tục xuất kho): dùng join nào?
+(Chọn 2)`,
+  options: [
+    `join(..., how="semi") giữ các dòng bên trái có ít nhất một khớp bên phải`,
+    `how="anti" giữ các dòng bên trái KHÔNG có khớp bên phải`,
+    `how="inner" tương đương với anti vì chỉ lấy dòng khớp`,
+    `how="semi" là tên gọi khác của anti trong pandas`
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** {{semi join}} giữ dòng bên trái **có ít nhất một khớp** bên phải (số dòng không đổi, không nhân); {{anti join}} giữ dòng bên trái **không có khớp** bên phải. Hai phép này không nhân dòng, khác với inner join khi bảng bên phải có khoá trùng.
+
+### Cơ chế
+~~~text
+notify = orders.join(blocked_sku, on="sku", how="semi")   # đơn có SKU chặn
+ship   = orders.join(blocked_sku, on="sku", how="anti")   # đơn KHÔNG chặn, xuất kho
+~~~
+Semi join tương đương {{IN}} trong SQL; anti join tương đương {{NOT IN}} trong SQL (nhưng an toàn với NULL).
+
+### Vì sao các phương án khác sai
+- **inner tương đương anti**: sai, inner chỉ lấy dòng khớp (ngược lại anti).
+- **semi là anti của pandas**: sai, không có tư cách như vậy; semi và anti là hai phép nghịch đảo.
+
+> Senior tip: khi migrate từ SQL sang Polars, {{IN}} → {{how="semi"}}, {{NOT IN}} → {{how="anti"}}. Lưu ý Polars coi NULL là khác nhau nên anti join vẫn trả đúng kết quả ngay khi cột chứa NULL, khác NOT IN trong SQL.`,
+},
+{
+  id: 'qz-python-022',
+  topic: 'python', level: 'senior',
+  q: `Cột {{qty}} kiểu Int32 chứa giá trị {{2147483647}} (giới hạn int32). Dev muốn giảm RAM bằng cách ép kiểu sang Int16:
+~~~text
+out = stock.with_columns(pl.col("qty").cast(pl.Int16, strict=True))
+~~~
+Lệnh ném {{ComputeError}}: giá trị vượt quá phạm vi Int16. Dev cần biết cách xử lý đúng.`,
+  options: [
+    `strict=True tự co giãn kiểu lên Int64 khi tràn, không bao giờ lỗi`,
+    `Cast luôn thành công vì số nguyên Python không giới hạn, Polars tuân theo quy tắc đó`,
+    `Chỉ cần cast, không cần strict vì Polars tự chọn kiểu an toàn nhất cho mỗi giá trị`,
+    `strict=True ném ComputeError khi giá trị ngoài phạm vi kiểu đích; strict=False chuyển giá trị đó thành null`
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** {{cast(..., strict=True)}} yêu cầu mọi giá trị phải_fit vào kiểu đích, nếu không ném lỗi ngay. {{strict=False}} thay giá trị không phù hợp bằng null thay vì ném lỗi.
+
+### Cơ chế
+Int16 chỉ chứa từ {{-32768}} đến {{32767}}, còn {{2147483647}} vượt ngoài, nên strict=True ném {{ComputeError}}. Với strict=False, giá trị này thành null và frame vẫn tạo được.
+
+~~~text
+# An toàn: kiểm tra trước, rồi cast
+out = stock.with_columns(
+    pl.when(pl.col("qty").is_between(-32768, 32767))
+      .then(pl.col("qty").cast(pl.Int16))
+      .otherwise(None)
+      .alias("qty")
+)
+~~~
+
+### Vì sao các phương án khác sai
+- **strict=True tự co giãn lên Int64**: sai, strict=True không đổi kiểu, chỉ kiểm tra hoặc lỗi.
+- **Số nguyên Python không giới hạn nên cast thành công**: sai, Polars là Rust, kiểu Int16 cố định, tràn báo lỗi hoặc null.
+- **Không cần strict**: sai, cast mặc định là strict; nếu không xử lý, job sẽ dừng khi gặp giá trị lớn.
+
+> Senior tip: trước khi ép kiểu xuống loại nhỏ hơn (Int32 → Int16, Float64 → Float32), hãy chạy {{pl.col("qty").min()}} và {{pl.col("qty").max()}} để xác nhận nằm trong phạm vi.`,
+},
+{
+  id: 'qz-python-023',
+  topic: 'python', level: 'mid',
+  q: `Dev tạo danh sách hàm kiểm tra SKU có trong danh sách chặn khác nhau:
+~~~text
+blocked = ["A-01", "B-02"]
+checks = [lambda sku: sku in b for b in blocked]
+
+print(checks[0]("A-01"))   # mong True, nhận False
+~~~
+Tại sao và sửa thế nào?`,
+  options: [
+    `Tất cả lambda dùng giá trị cuối cùng của b khi được gọi (late binding); sửa bằng lambda sku, b=b: sku in b`,
+    `Mỗi lambda ghi nhớ giá trị b tại thời điểm tạo vòng lặp`,
+    `Lỗi NameError vì b không tồn tại ngoài vòng lặp`,
+    `Lambda chỉ bắt giá trị immutable, list không bắt được`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Python closure bắt **biến**, không bắt **giá trị tại thời điểm tạo**. Khi lambda được gọi, nó tra cứu biến {{b}} trong phạm vi bao ngoài, lúc đó vòng lặp đã xong và {{b}} giữ giá trị cuối cùng ("B-02"). Đây gọi là late binding (gắn muộn).
+
+### Cơ chế
+~~~text
+blocked = ["A-01", "B-02"]
+checks = [lambda sku: sku in b for b in blocked]
+# checks[0]("A-01") → "A-01" in "B-02" → False (b đang là "B-02")
+# Sửa:
+checks = [lambda sku, b=b: sku in b for b in blocked]
+# checks[0]("A-01") → True (b=b ghi giá trị tại thời điểm tạo lambda làm tham số mặc định)
+~~~
+
+### Vì sao các phương án khác sai
+- **Ghi nhớ giá trị tại thời điểm tạo**: sai, Python closure không làm vậy (khác với một số ngôn ngữ).
+- **NameError**: sai, {{b}} là biến của hàm bao ngoài, vẫn tồn tại khi lambda gọi.
+- **Chỉ bắt immutable**: sai, closure bắt bất kỳ biến nào, bao gồm list.
+
+> Senior tip: bẫy này cũng xảy ra với {{def}} trong vòng lặp và khi gán hàm vào dict/list. Luôn dùng tham số mặc định {{x=x}} để "bao đóng" giá trị tại thời điểm tạo. Kiểm tra bằng in các hàm đã tạo trước khi dùng.`,
+},
+{
+  id: 'qz-python-024',
+  topic: 'python', level: 'mid',
+  q: `Dev kiểm tra trạng thái đơn bằng:
+~~~text
+if status is "ACTIVE":
+    xu_ly_don_hang()
+~~~
+Nhận định nào đúng về {{is}} so với {{==}} trong Python?`,
+  options: [
+    `{{is}} so sánh giá trị, hoàn toàn tương đương {{==}}`,
+    `{{is}} so sánh danh tính (cùng một đối tượng); chuỗi ngắn có thể được intern nên {{is}} đôi khi đúng, nhưng không nên dùng để so sánh giá trị chuỗi`,
+    `{{is}} luôn nhanh hơn và an toàn hơn {{==}}`,
+    `{{a is b}} bằng {{a == b}} đối với mọi số nguyên`
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{is}} kiểm tra **danh tính** (hai biến trỏ cùng một đối tượng trong bộ nhớ), còn {{==}} kiểm tra **giá trị**. Với chuỗi, Python có thể intern (gộp) chuỗi ngắn giống nhau nên {{status is "ACTIVE"}} đôi khi đúng, nhưng không đáng tin cậy; cần dùng {{status == "ACTIVE"}}.
+
+### Cơ chế
+~~~text
+a = 256
+b = 256
+a is b        # True (Python intern số nhỏ -5…256)
+a = 257
+b = 257
+a is b        # Có thể False (hai đối tượng riêng)
+a = "ACTIVE"
+b = "ACTIVE"
+a is b        # Có thể True do intern chuỗi, không đảm bảo
+~~~
+Với {{None}}, dùng {{x is None}} là đúng vì {{None}} chỉ có một đối tượng duy nhất. Với số hay chuỗi, hãy dùng {{==}}.
+
+### Vì sao các phương án khác sai
+- **is so sánh giá trị, bằng ==**: sai, is kiểm tra đối tượng, == kiểm tra giá trị.
+- **is luôn nhanh hơn và an toàn hơn**: sai, is nhanh nhưng cho kết quả sai khi dùng so sánh giá trị chuỗi/số lớn.
+- **a is b bằng a == b với mọi số nguyên**: sai, ví dụ 257.
+
+> Senior tip: quy tắc nhớ: dùng {{is}} chỉ với {{None}} (và true/false nếu thực sự cần), dùng {{==}} cho mọi so sánh giá trị khác. Trong code review, hãy thay {{x is "ACTIVE"}} bằng {{x == "ACTIVE"}}.`,
+},
+{
+  id: 'qz-python-025',
+  topic: 'python', level: 'senior',
+  q: `Kết quả join 100 GB lớn hơn RAM 16 GB. Dev dùng {{collect()}} thì hết RAM (OutOfMemory). Cách nào ghi kết quả ra Parquet mà không nạp toàn bộ vào RAM?`,
+  options: [
+    `collect() và sink_parquet() đều nạp toàn bộ kết quả vào RAM`,
+    `sink_parquet() chỉ hoạt động với eager frame`,
+    `collect() nạp toàn bộ vào RAM, sink_parquet() ghi streaming ra đĩa, phù hợp khi kết quả lớn hơn RAM`,
+    `Chỉ collect() mới có thể ghi Parquet`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{collect()}} thực thi truy vấn lazy và **nạp toàn bộ kết quả vào RAM** thành một DataFrame; nếu kết quả lớn hơn RAM sẽ hết bộ nhớ. {{sink_parquet("out.parquet")}} ghi streaming trực tiếp ra đĩa, không cần giữ toàn bộ kết quả trong RAM.
+
+### Cơ chế
+~~~text
+q = (orders_lazy.join(blocked_lazy, on="sku", how="anti")
+       .select("order_id", "sku", "qty"))
+q.sink_parquet("kho_xuat.parquet")   # ghi từng nhóm, RAM cố định, không collect hết
+~~~
+{{sink_parquet()}} chỉ có sẵn trên LazyFrame (lazy), không phải DataFrame (eager).
+
+### Vì sao các phương án khác sai
+- **Cả hai đều nạp RAM**: sai, {{sink_parquet()}} streaming không nạp hết.
+- **sink chỉ với eager**: sai, ngược lại, {{sink_parquet()}} là API của LazyFrame.
+- **Chỉ collect ghi Parquet**: sai, DataFrame có {{write_parquet}}, LazyFrame có {{sink_parquet()}}.
+
+> Senior tip: dùng {{sink_parquet}} cho kết quả lớn hơn RAM; dùng {{collect}} khi kết quả vừa vặn vào RAM và bạn cần thao tác thêm trong Python. Tránh gọi {{collect()}} nhiều lần trên cùng một LazyFrame: mỗi lần chạy lại toàn bộ truy vấn từ đầu.`,
+},
+{
+  id: 'qz-python-026',
+  topic: 'python', level: 'mid',
+  multi: true,
+  q: `Dev gộp tồn kho theo kho bằng {{group_by("wh").agg(...)}} rồi gộp ngược lại với bảng gốc theo vị trí, giả định thứ tự kho trong kết quả gộp khớp thứ tự xuất hiện trong bảng gốc. Kết quả sai vì thứ tự nhóm không xác định. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `group_by() luôn giữ thứ tự dòng xuất hiện đầu tiên của mỗi kho`,
+    `group_by() không bảo đảm thứ tự nhóm; cần sort("wh") hoặc maintain_order=True`,
+    `Khi gộp ngược lại, hãy join theo cột khoá (wh) chứ không giả định vị trí dòng khớp`,
+    `group_by() luôn sắp xếp theo khoá bảng chữ cái như pandas groupby`
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** {{group_by()}} của Polars chạy song song bằng bảng băm, nên thứ tự nhóm trong kết quả **không cố định** và có thể đổi giữa các lần chạy. Không nên gộp ngược lại theo vị trí dòng; phải join theo cột khoá.
+
+### Cơ chế
+~~~text
+a = stock.group_by("wh").agg(pl.col("qty").sum())   # thứ tự wh không xác định
+# SAI: giả định hàng 1 của a khớp hàng 1 của stock
+# ĐÚNG:
+a = stock.group_by("wh").agg(pl.col("qty").sum()).sort("wh")
+out = stock.join(a, on="wh", how="left")   # join theo khoá, không theo vị trí
+~~~
+{{maintain_order=True}} giữ thứ tự xuất hiện đầu tiên nhưng chậm hơn; {{sort()}} thường rẻ và rõ ý hơn.
+
+### Vì sao các phương án khác sai
+- **group_by giữ thứ tự xuất hiện đầu tiên**: sai, đó là khi bật {{maintain_order=True}}, không phải mặc định.
+- **group_by sắp xếp bảng chữ cái như pandas**: sai, pandas groupby mặc định sort=True, Polars thì không.
+- **Thứ tự nhóm không ảnh hưởng join theo vị trí**: sai, nếu vị trí không khớp thì dữ liệu sẽ được gán sai khoá, sai nghiệp vụ.
+
+> Senior tip: khi port báo cáo Oracle sang Polars, ORDER BY ở cuối câu SQL phải có {{sort()}} tương ứng; đừng phụ thuộc vào thứ tự "tình cờ đúng" của {{group_by}}. So sánh trong test bằng {{polars.testing.assert_frame_equal(a, expected, check_row_order=False)}} khi thứ tự không phải yêu cầu nghiệp vụ.`,
+},
+{
+  id: 'qz-python-027',
+  topic: 'python', level: 'mid',
+  q: `Dev tạo generator đọc file log 2 triệu dòng, rồi truyền cùng một generator vào hai consumer:
+~~~text
+def read_lines(path):
+    with open(path, encoding="utf-8") as f:
+        return (line.strip() for line in f if line.strip())
+
+lines = read_lines("app.log")
+count = len(list(lines))          # đếm tổng
+process(lines)                    # consumer thứ hai nhận iterator rỗng
+~~~
+Vòng xử lý thứ hai không làm gì. Nguyên nhân là gì?`,
+  options: [
+    `Generator bị cạn sau một lần duyệt; lần sau nhận iterator rỗng, phải tạo lại`,
+    `Generator có thể dùng lại nhiều lần, không gì xảy ra`,
+    `len(list(lines)) không cạn generator`,
+    `Chỉ list bị cạn, generator không`
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** generator là iterator dùng **một lần**. Sau khi duyệt hết (ở {{list(lines)}}), nó ở trạng thái kết thúc; consumer thứ hai thu được iterator rỗng, không báo lỗi mà không làm gì cả.
+
+### Cơ chế
+~~~text
+lines = read_lines("app.log")
+print(len(list(lines)))   # 2000000, generator đã cạn
+print(len(list(lines)))   # 0, rỗng
+# Sửa: tạo lại generator cho mỗi consumer
+lines = read_lines("app.log")
+count = len(list(lines))
+lines = read_lines("app.log")   # tạo mới
+process(lines)
+~~~
+Hàm generator (có {{yield}}) cũng chỉ duyệt được một lần trên cùng một đối tượng generator.
+
+### Vì sao các phương án khác sai
+- **Dùng lại nhiều lần**: sai, iterator Python chỉ duyệt một lần.
+- **len(list(lines)) không cạn**: sai, list() buộc duyệt hết generator.
+- **Chỉ list bị cạn**: sai, chính generator bị cạn.
+
+> Senior tip: nếu cần dùng dữ liệu nhiều lần, hãy ép thành {{list()}} một lần rồi dùng lại list, hoặc ghi vào file tạm. Với file lớn hơn RAM, hãy thiết kế pipeline một lần duyệt thay vì gọi lại generator.`,
+},
+{
+  id: 'qz-python-028',
+  topic: 'python', level: 'senior',
+  q: `Dev muốn cột "tổng qty của mỗi kho" gắn trên mỗi dòng, rồi join bảng gốc với kết quả gộp. Viết:
+~~~text
+a = stock.group_by("wh").agg(pl.col("qty").sum().alias("total_wh"))
+out = stock.join(a, on="wh", how="left")
+~~~
+Nhận định nào đúng?`,
+  options: [
+    `sum().over("wh") gộp mỗi kho thành một dòng, giống group_by().agg()`,
+    `group_by().agg() trả về cùng số dòng với bảng gốc, không giảm chiều`,
+    `sum().over("wh") trả về cột cùng độ dài với bảng gốc (mỗi dòng nhận tổng của kho mình), còn group_by().agg() trả về một dòng mỗi kho`,
+    `over() không được dùng với sum(), chỉ dùng với count()`
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{sum().over("wh")}} là window function: tính tổng của mỗi kho rồi **trải về từng dòng** (cùng độ dài bảng gốc). {{group_by().agg()}} **giảm chiều**: mỗi kho thành một dòng. Hai cách dùng cho mục đích khác nhau.
+
+### Cơ chế
+~~~text
+# over(): giữ mọi dòng, mỗi dòng có tổng của kho mình
+out = stock.with_columns(
+    pl.col("qty").sum().over("wh").alias("total_wh")
+)
+# group_by().agg(): một dòng mỗi kho
+a = stock.group_by("wh").agg(pl.col("qty").sum().alias("total_wh"))
+~~~
+Nếu dev dùng {{group_by().agg()}} rồi join lại, phải join theo {{wh}} chứ không giả định số dòng khớp.
+
+### Vì sao các phương án khác sai
+- **over() gộp mỗi kho thành một dòng**: sai, đó là {{group_by().agg()}}; {{over()}} giữ số dòng.
+- **group_by().agg() cùng số dòng**: sai, agg() giảm chiều thành một dòng mỗi nhóm.
+- **over() không dùng với sum()**: sai, sum() là hàm tổng hợp hợp dùng trong {{over()}}.
+
+> Senior tip: khi port SQL analytic function sang Polars, {{SUM(qty) OVER (PARTITION BY wh)}} → {{pl.col("qty").sum().over("wh")}} (giữ số dòng); {{SELECT wh, SUM(qty) FROM t GROUP BY wh}} → {{group_by("wh").agg(pl.col("qty").sum())}} (giảm chiều).`,
+},
+{
   id: 'qz-sql-107',
   topic: 'sql', level: 'senior',
   q: `Oracle 19c, câu báo cáo tồn kho đột ngột chậm từ 3 giây lên 9 phút. {{DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST')}} cho thấy:
