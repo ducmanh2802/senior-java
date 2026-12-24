@@ -9711,4 +9711,1083 @@ class BuildCache {
   related: ['devops-027', 'devops-097', 'devops-198'],
   tags: ['Build cache', 'Cache key', 'Reproducible build', 'CI', 'Maven', 'Gradle']
 },
+{
+  id: 'lesson-devops-034',
+  track: 'devops',
+  order: 34,
+  title: 'Graceful shutdown theo từng request: completed, rejected, aborted và request nào retry được',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Đặt được một request lên dòng thời gian tắt Pod (preStop, SIGTERM, drain timeout, SIGKILL) và nói nó thuộc nhóm completed, rejected hay aborted, vì sao',
+    'Tính được preStop, {{spring.lifecycle.timeout-per-shutdown-phase}} và {{terminationGracePeriodSeconds}} từ độ trễ của load balancer và request dài nhất cần giữ',
+    'Viết drain cho thread pool riêng ({{shutdown}}, {{awaitTermination}} có hạn, {{shutdownNow}}) và tách request bị interrupt giữa chừng với request chưa kịp chạy',
+    'Giải thích bẫy {{submit}} rồi {{shutdownNow}} trả về {{FutureTask}}, và bẫy task nuốt {{InterruptedException}} làm pool không dừng',
+  ],
+  body: `**Tóm tắt:** "Graceful" không phải công tắc bật/tắt mà là ba con số sau mỗi lần xoá Pod: bao nhiêu request **completed**, bao nhiêu bị **rejected** (tới khi cửa đã đóng) và bao nhiêu bị **aborted** (bị cắt khi đang chờ hoặc đang chạy). Mỗi nhóm sinh ra ở một chỗ khác nhau trên dòng thời gian và có cách sửa riêng. Riêng nhóm aborted còn phải tách "chưa chạy" với "đang chạy dở", vì chỉ nhóm đầu retry chắc chắn an toàn.
+
+### Ba con số thay cho câu hỏi "có graceful không"
+Khi một Pod bị xoá (rolling update, scale down, drain node), mỗi request liên quan rơi vào đúng một nhóm:
+
+| Nhóm | Xảy ra khi | Client thấy | Retry an toàn? |
+|---|---|---|---|
+| **completed** | Pod nhận request trước SIGTERM và xử lý xong trước hạn chót | Response bình thường | Không cần |
+| **rejected** | Request tới Pod **sau** SIGTERM, lúc load balancer chưa biết Pod đã bị gỡ | Kết nối bị từ chối hoặc reset, proxy trả 502/503 | Có: server chưa làm gì |
+| **aborted, chưa chạy** | Request đã vào hàng đợi của pool, tới hạn chót vẫn chưa có worker nào lấy | Lỗi hoặc timeout | Có: chưa có side effect |
+| **aborted, đang chạy** | Đang xử lý thì bị interrupt, bị Spring cắt sau drain timeout hoặc bị SIGKILL | Mất kết nối giữa chừng | **Chỉ khi** thao tác idempotent: có thể đã ghi DB một nửa |
+
+Mục tiêu tinh chỉnh là đưa rejected và aborted về 0. Khi không về 0 được, bạn phải biết chắc mỗi request lỗi thuộc nhóm nào để xử lý tiếp cho đúng.
+
+### Hai nhánh chạy song song khi xoá Pod
+Pod chuyển Terminating ở t = 0. Từ lúc đó hai việc chạy **cùng lúc**, không nhánh nào chờ nhánh nào:
+
+~~~seq
+title: Xoá Pod: gỡ khỏi LB và tắt process chạy song song
+actors: Control plane | LB | Kubelet | App
+Control plane -> LB: EndpointSlice: Pod terminating, ready=false
+Control plane -> Kubelet: Pod Terminating (t = 0)
+Kubelet -> Kubelet: chạy preStop
+note LB..App: LB còn gửi request mới tới App cho tới hết lbLag
+Kubelet -> App: SIGTERM (khi preStop xong)
+App -> App: ngừng nhận, chờ request đang chạy
+App --> Kubelet: thoát, exit code 143
+~~~
+
+- **Nhánh mạng:** EndpointSlice đánh dấu endpoint của Pod là terminating ({{ready: false}}). kube-proxy, Ingress controller và load balancer của cloud nhận thay đổi sau một độ trễ, bài này gọi là **lbLag**: thường từ dưới một giây tới vài giây, lâu hơn khi có thêm tầng LB bên ngoài cluster.
+- **Nhánh process:** kubelet chạy hook {{preStop}}, chạy xong mới gửi SIGTERM cho PID 1. Đồng hồ {{terminationGracePeriodSeconds}} (mặc định 30 giây) chạy từ t = 0, **tính cả thời gian preStop**. Hết hạn mà process còn sống thì SIGKILL (exit code 137).
+
+Từ đó có hai mốc quyết định số phận mọi request: **SIGTERM = preStop** và **hardStop = min(SIGTERM + drain timeout, grace)**, trong đó drain timeout là {{spring.lifecycle.timeout-per-shutdown-phase}}.
+
+~~~flow
+title: Một request rơi vào nhóm nào
+dir: TB
+arr[Request tới Pod lúc t] -> lb{t ≥ lbLag?}
+lb -> other[Đi sang Pod khác]: có
+lb -> sig{t ≥ SIGTERM?}: không
+sig -> rej[REJECTED: cửa đã đóng]: có
+sig -> fin{Xong trước hardStop?}: không
+fin -> done[COMPLETED]: có
+fin -> abort[ABORTED: bị cắt]: không
+~~~
+
+Ví dụ với lbLag = 3 giây, một request ngắn tới lúc t = 1s, và một request export chạy 33 giây bắt đầu lúc t = −2s (trước khi xoá Pod), tức xong lúc 31s:
+
+| preStop | drain timeout | grace | SIGTERM | hardStop | Request tới lúc 1s | Export xong lúc 31s |
+|---|---|---|---|---|---|---|
+| 0s | 20s | 30s | 0s | 20s | REJECTED | ABORTED |
+| 5s | 20s | 30s | 5s | 25s | COMPLETED | ABORTED |
+| 5s | 30s | 30s | 5s | 30s (SIGKILL tới trước) | COMPLETED | ABORTED |
+| 5s | 30s | 45s | 5s | 35s | COMPLETED | COMPLETED |
+
+Hai quy tắc rút ra:
+1. **preStop ≥ lbLag** (đo thật, cộng dự phòng) thì khoảng [SIGTERM, lbLag) rỗng và nhóm rejected về 0. Tài liệu Spring Boot cũng khuyên preStop sleep, đúng vì việc gỡ Pod khỏi load balancer và việc tắt chạy song song.
+2. **grace ≥ preStop + drain timeout + dự phòng**, và drain timeout ≥ request dài nhất bạn muốn giữ. Dòng thứ ba trong bảng là lỗi kinh điển: tăng drain timeout lên 30s nhưng quên tăng grace, nên SIGKILL cắt trước. Request còn dài hơn nữa (export vài phút) thì đổi thiết kế thành job bất đồng bộ, đừng kéo grace lên mãi.
+
+### Spring Boot làm gì sau SIGTERM
+1. JVM chạy shutdown hook, Spring Boot đóng {{ApplicationContext}}: readiness chuyển {{REFUSING_TRAFFIC}}, liveness vẫn {{CORRECT}}.
+2. Với {{server.shutdown=graceful}} (mặc định từ Spring Boot 3.4, cả ở 4.x; muốn tắt thì đặt {{immediate}}), Tomcat, Jetty và Reactor Netty ngừng nhận request mới ở tầng mạng. Tomcat {{pause()}} connector và đóng server socket nhưng không cắt request đang chạy, log {{Commencing graceful shutdown. Waiting for active requests to complete}}.
+3. Spring chờ tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30s). Xong kịp thì log {{Graceful shutdown complete}}. Hết hạn thì Spring Framework (từ 6.1, tức Spring Boot 3.2+) log {{Shutdown phase … ends with 1 bean still running after timeout of 30000ms: [webServerGracefulShutdown]}}, đi tiếp sang dừng web server, và Tomcat log {{Graceful shutdown aborted with one or more requests still active}}: các request còn dở lúc đó chính là nhóm aborted.
+4. Các bean bị destroy ({{@PreDestroy}}), connection pool đóng. Shutdown hook xong thì JVM halt với exit code 143.
+
+Tài liệu Spring Boot còn lưu ý persistent connection (keep-alive) có thể làm cách ngừng nhận request khác đi, nên đừng suy luận chỉ từ cấu hình: hãy đo ba con số ở trên.
+
+### Thread pool riêng: Spring không phân loại hộ bạn
+Executor tự tạo cho batch, consumer hay gọi đối tác phải tự drain. Ba lời gọi của {{ExecutorService}}:
+- {{shutdown()}}: không nhận việc mới; việc đang chạy **và** đang xếp hàng vẫn chạy tiếp; không chặn thread gọi.
+- {{awaitTermination(t)}}: chặn tối đa t, trả true nếu pool đã dừng hẳn.
+- {{shutdownNow()}}: rút việc chưa chạy khỏi hàng đợi (trả về {{List<Runnable>}}) và **gửi** interrupt cho việc đang chạy; không chặn, không giết được thread.
+
+Thứ tự đúng: đóng cửa (đếm rejected), {{shutdown()}}, {{awaitTermination}} có hạn; hết hạn thì {{shutdownNow()}}, ghi lại **id** của việc chưa chạy, rồi {{awaitTermination}} thêm một khoảng ngắn. Bẫy nằm ở chữ "id":
+
+~~~java
+pool.submit(new Job("a2", work));     // submit bọc Job trong FutureTask rồi mới xếp hàng
+List<Runnable> left = pool.shutdownNow();
+boolean isJob = left.get(0) instanceof Job;   // false: phần tử là java.util.concurrent.FutureTask
+// pool.execute(new Job(...)) thì shutdownNow() trả lại đúng các Job, theo thứ tự hàng đợi
+~~~
+
+Đã chạy thử với JDK 17: sau {{submit}}, phần tử trả về là {{FutureTask}}; sau {{execute}}, là đúng các Job theo thứ tự FIFO. Ai ép kiểu {{(Job) r}} sau khi dùng {{submit}} sẽ nhận {{ClassCastException}} ngay trong shutdown hook: phần dọn dẹp phía sau không chạy, log không có id nào để đối soát.
+
+Bẫy thứ hai: interrupt là **hợp tác**. Việc bắt {{InterruptedException}} rồi chạy tiếp, hoặc đang chặn ở socket read không timeout trên platform thread, sẽ không dừng, và {{awaitTermination}} sau {{shutdownNow()}} vẫn trả false (riêng virtual thread của Java 21: interrupt lúc đang chặn ở socket read sẽ đóng socket và ném {{SocketException}}). Đừng chờ vô hạn: nếu shutdown hook chờ mãi thì Pod chỉ dừng khi bị SIGKILL; còn khi hook kết thúc, JVM halt luôn, **không** đợi các thread non-daemon đang chạy dở. Hãy log id của việc đó để đối soát sau.
+
+### Một deadline chung, không cộng dồn timeout
+Spring áp {{timeout-per-shutdown-phase}} cho **từng** phase (web server, listener container, scheduler…), rồi mỗi {{@PreDestroy}} tự viết lại chờ thêm. Tổng các lần chờ có thể vượt grace mà không ai để ý. Với code tự viết, tính một deadline tuyệt đối ngay khi nhận SIGTERM: deadline = lúc nhận SIGTERM + (grace − preStop − dự phòng). Mỗi bước chỉ chờ phần còn lại ({{deadline - now}}), hết thì chuyển sang bước cưỡng bức.
+
+### Ví dụ đời thực
+Service thanh toán 8 Pod, mỗi lần deploy khoảng 120 lỗi. Đối chiếu log Ingress với dòng {{Commencing graceful shutdown}} của từng Pod: 95 lỗi 502 dồn trong 2,5 giây đầu sau SIGTERM (rejected, preStop đang là 0) và 25 lỗi là request xuất sao kê dài hơn 20 giây (aborted, drain timeout đang là 20s). Cách sửa: preStop 5 giây (lbLag đo được tối đa 2,5 giây), chuyển xuất sao kê thành job bất đồng bộ, drain timeout 25s và grace 40s (= 5 + 25 + 10 dự phòng). Ba mươi lần deploy sau đó: 0 rejected, 0 aborted.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "Mỗi lần deploy có vài chục lỗi 502, bạn điều tra và sửa thế nào?" Hãy trả lời bằng phân loại thay vì liệt kê cấu hình. Lấy log Ingress/LB, so thời điểm lỗi với thời điểm Pod nhận SIGTERM. Lỗi dồn trong vài giây đầu sau SIGTERM là rejected: sửa bằng preStop ≥ lbLag. Lỗi là request dài bị cắt đúng ở giây drain timeout hoặc giây grace là aborted: sửa ngân sách thời gian hoặc đổi thiết kế. Xác nhận bằng exit code: 143 là thoát êm sau SIGTERM, 137 là bị SIGKILL. Câu đào sâu thường là "request bị cắt có retry được không?": chưa chạy thì được, đang chạy dở thì chỉ khi idempotent. Bài tập 1 cài phép phân loại theo thời gian giả, bài tập 2 cài drain có phân loại cho pool riêng.
+
+> Senior tip: Ghi ba con số completed/rejected/aborted thành một dòng log JSON khi shutdown hook kết thúc và đưa lên dashboard deploy. Mỗi lần chỉnh preStop, drain timeout hay grace, bạn thấy ngay tác dụng bằng số liệu thay vì đoán.`,
+  exercises: [
+    {
+      title: 'ShutdownPlan: request nào xong, bị từ chối hay bị cắt khi Pod bị xoá',
+      prompt: `Mô phỏng dòng thời gian tắt một Pod bằng **thời gian giả** (mili-giây; Pod chuyển Terminating ở t = 0, số âm là trước đó). Hoàn thiện {{ShutdownPlan}}:
+
+- Constructor: ném {{IllegalArgumentException}} khi có giá trị âm, khi {{graceMs <= 0}}, hoặc khi {{preStopMs >= graceMs}} (preStop ăn hết grace period).
+- {{sigtermAtMs()}}: thời điểm process nhận SIGTERM và ngừng nhận request mới, tức lúc preStop chạy xong.
+- {{hardStopAtMs()}}: thời điểm request còn dở bị cắt. Spring chờ tối đa {{drainTimeoutMs}} sau SIGTERM, nhưng kubelet gửi SIGKILL đúng lúc {{graceMs}}: lấy mốc tới **trước**.
+- {{classify(r)}}: phân loại theo đúng thứ tự ba luật bên dưới.
+- {{summarize(reqs)}}: đếm theo {{Outcome}}; map phải có **đủ 4 key**, loại không có request nào thì giá trị là 0.
+
+Luật của {{classify}}:
+1. {{arriveMs >= lbLagMs}}: load balancer đã gỡ Pod, request đi sang Pod khác, trả {{OTHER_POD}}.
+2. {{arriveMs >= sigtermAtMs()}}: request vẫn tới Pod nhưng cửa đã đóng, trả {{REJECTED}}.
+3. Còn lại là request Pod đã nhận: nếu {{arriveMs + durationMs <= hardStopAtMs()}} thì {{COMPLETED}}, ngược lại {{ABORTED}}.
+
+Mô hình cố ý đơn giản: coi mọi load balancer cùng ngừng gửi ở mốc {{lbLagMs}} và bỏ qua keep-alive.`,
+      starter: `enum Outcome { COMPLETED, REJECTED, ABORTED, OTHER_POD }
+
+/** Một request: tới lúc arriveMs (tính từ lúc Pod bị xoá, t = 0; số âm là tới trước đó), cần durationMs để xử lý. */
+record Req(String id, long arriveMs, long durationMs) {}
+
+class ShutdownPlan {
+    private final long preStopMs;      // preStop chạy từ t = 0, xong mới tới SIGTERM
+    private final long lbLagMs;        // sau lbLagMs, load balancer cuối cùng ngừng gửi request mới tới Pod
+    private final long drainTimeoutMs; // spring.lifecycle.timeout-per-shutdown-phase
+    private final long graceMs;        // terminationGracePeriodSeconds, tính từ t = 0 (gồm cả preStop)
+
+    ShutdownPlan(long preStopMs, long lbLagMs, long drainTimeoutMs, long graceMs) {
+        // TODO: từ chối cấu hình vô lý bằng IllegalArgumentException
+        this.preStopMs = preStopMs;
+        this.lbLagMs = lbLagMs;
+        this.drainTimeoutMs = drainTimeoutMs;
+        this.graceMs = graceMs;
+    }
+
+    /** Thời điểm process nhận SIGTERM và ngừng nhận request mới. */
+    long sigtermAtMs() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** Thời điểm request còn dở bị cắt: Spring hết drain timeout hoặc SIGKILL, cái nào tới trước. */
+    long hardStopAtMs() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Outcome classify(Req r) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /** Đếm theo từng Outcome; map phải có đủ 4 key (0 nếu không có request nào). */
+    Map<Outcome, Integer> summarize(List<Req> reqs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable body) {
+        total++;
+        try { body.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual, String what) {
+        if (!Objects.equals(expected, actual))
+            throw new AssertionError(what + ": mong đợi " + expected + ", nhận " + actual);
+    }
+    static void expectIae(Runnable r, String what) {
+        try { r.run(); } catch (IllegalArgumentException e) { return; }
+        throw new AssertionError(what + ": phải ném IllegalArgumentException");
+    }
+    public static void main(String[] args) {
+        check("không có preStop: request tới khi LB chưa cập nhật bị từ chối", () -> {
+            ShutdownPlan p = new ShutdownPlan(0, 3_000, 30_000, 30_000);
+            eq(Outcome.REJECTED, p.classify(new Req("r1", 1_000, 50)), "tới lúc 1s");
+            eq(Outcome.REJECTED, p.classify(new Req("r2", 2_999, 50)), "tới lúc 2,999s");
+            eq(Outcome.OTHER_POD, p.classify(new Req("r3", 3_000, 50)), "tới lúc 3s (LB đã gỡ Pod)");
+        });
+        check("preStop dài hơn độ trễ LB: không còn request bị từ chối", () -> {
+            ShutdownPlan p = new ShutdownPlan(5_000, 3_000, 20_000, 30_000);
+            List<Req> burst = new ArrayList<>();
+            for (int t = 0; t < 3_000; t += 100) burst.add(new Req("q" + t, t, 80));
+            Map<Outcome, Integer> s = p.summarize(burst);
+            eq(0, s.get(Outcome.REJECTED), "số request bị từ chối");
+            eq(30, s.get(Outcome.COMPLETED), "số request xong");
+        });
+        check("SIGTERM tới khi preStop xong", () ->
+            eq(10_000L, new ShutdownPlan(10_000, 3_000, 20_000, 60_000).sigtermAtMs(), "sigtermAtMs"));
+        check("request dài bị cắt khi Spring hết drain timeout", () -> {
+            ShutdownPlan p = new ShutdownPlan(10_000, 3_000, 20_000, 60_000);
+            eq(30_000L, p.hardStopAtMs(), "hardStopAtMs = SIGTERM + drain timeout");
+            eq(Outcome.ABORTED, p.classify(new Req("export", -2_000, 33_000)), "xong lúc 31s");
+            eq(Outcome.COMPLETED, p.classify(new Req("edge", -2_000, 32_000)), "xong đúng lúc 30s (biên)");
+        });
+        check("SIGKILL tới trước khi Spring hết kiên nhẫn", () -> {
+            ShutdownPlan p = new ShutdownPlan(10_000, 3_000, 30_000, 30_000);
+            eq(30_000L, p.hardStopAtMs(), "hardStopAtMs phải là min(SIGTERM + drain, grace)");
+            eq(Outcome.ABORTED, p.classify(new Req("slow", 0, 35_000)), "xong lúc 35s");
+            eq(Outcome.COMPLETED, p.classify(new Req("ok", 0, 29_000)), "xong lúc 29s");
+        });
+        check("summarize có đủ 4 loại, kể cả loại bằng 0", () -> {
+            ShutdownPlan p = new ShutdownPlan(0, 3_000, 30_000, 30_000);
+            Map<Outcome, Integer> s = p.summarize(List.of(
+                new Req("done", -1_000, 500), new Req("late1", 500, 10),
+                new Req("late2", 2_500, 10), new Req("other", 4_000, 10)));
+            eq(4, s.size(), "số key");
+            eq(1, s.get(Outcome.COMPLETED), "COMPLETED");
+            eq(2, s.get(Outcome.REJECTED), "REJECTED");
+            eq(0, s.get(Outcome.ABORTED), "ABORTED");
+            eq(1, s.get(Outcome.OTHER_POD), "OTHER_POD");
+        });
+        check("cấu hình vô lý bị từ chối", () -> {
+            expectIae(() -> new ShutdownPlan(30_000, 3_000, 20_000, 30_000), "preStop bằng grace");
+            expectIae(() -> new ShutdownPlan(-1, 3_000, 20_000, 30_000), "preStop âm");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `enum Outcome { COMPLETED, REJECTED, ABORTED, OTHER_POD }
+
+/** Một request: tới lúc arriveMs (tính từ lúc Pod bị xoá, t = 0; số âm là tới trước đó), cần durationMs để xử lý. */
+record Req(String id, long arriveMs, long durationMs) {}
+
+class ShutdownPlan {
+    private final long preStopMs;      // preStop chạy từ t = 0, xong mới tới SIGTERM
+    private final long lbLagMs;        // sau lbLagMs, load balancer cuối cùng ngừng gửi request mới tới Pod
+    private final long drainTimeoutMs; // spring.lifecycle.timeout-per-shutdown-phase
+    private final long graceMs;        // terminationGracePeriodSeconds, tính từ t = 0 (gồm cả preStop)
+
+    ShutdownPlan(long preStopMs, long lbLagMs, long drainTimeoutMs, long graceMs) {
+        if (preStopMs < 0 || lbLagMs < 0 || drainTimeoutMs < 0 || graceMs <= 0)
+            throw new IllegalArgumentException("thời gian không được âm");
+        if (preStopMs >= graceMs)   // preStop ăn hết grace: SIGTERM tới khi đã sát giờ SIGKILL
+            throw new IllegalArgumentException("preStop phải ngắn hơn terminationGracePeriodSeconds");
+        this.preStopMs = preStopMs;
+        this.lbLagMs = lbLagMs;
+        this.drainTimeoutMs = drainTimeoutMs;
+        this.graceMs = graceMs;
+    }
+
+    long sigtermAtMs() { return preStopMs; }
+
+    long hardStopAtMs() {
+        // Spring chờ tối đa drainTimeoutMs sau SIGTERM, nhưng kubelet SIGKILL đúng lúc graceMs
+        return Math.min(sigtermAtMs() + drainTimeoutMs, graceMs);
+    }
+
+    Outcome classify(Req r) {
+        if (r.arriveMs() >= lbLagMs) return Outcome.OTHER_POD;       // LB đã gỡ Pod: request sang Pod khác
+        if (r.arriveMs() >= sigtermAtMs()) return Outcome.REJECTED;  // tới sau SIGTERM: cửa đã đóng
+        long finish = r.arriveMs() + r.durationMs();
+        return finish <= hardStopAtMs() ? Outcome.COMPLETED : Outcome.ABORTED;
+    }
+
+    Map<Outcome, Integer> summarize(List<Req> reqs) {
+        Map<Outcome, Integer> m = new EnumMap<>(Outcome.class);
+        for (Outcome o : Outcome.values()) m.put(o, 0);              // đủ 4 key, kể cả loại bằng 0
+        for (Req r : reqs) m.merge(classify(r), 1, Integer::sum);
+        return m;
+    }
+}`,
+      hints: [
+        '{{hardStopAtMs()}} là {{Math.min(sigtermAtMs() + drainTimeoutMs, graceMs)}}: grace period tính từ t = 0 nên đã gồm cả preStop.',
+        'Xét {{OTHER_POD}} trước {{REJECTED}}: request tới sau khi load balancer đã gỡ Pod thì không chạm vào Pod này nữa, dù lúc đó Pod đã nhận SIGTERM.',
+        'Dùng {{EnumMap}} và đặt sẵn 0 cho mọi {{Outcome.values()}} trước khi đếm.',
+      ],
+      explain: `**Tóm tắt:** hai mốc quyết định tất cả: SIGTERM (bằng preStop) và hardStop = min(SIGTERM + drain timeout, grace). Request tới trong khoảng [SIGTERM, lbLag) là **rejected**; request đã nhận mà xong sau hardStop là **aborted**.
+
+Đọc lại các test như đọc kết quả tinh chỉnh cấu hình:
+- preStop 0, lbLag 3s: mọi request tới trong 3 giây đầu bị từ chối. Tăng preStop lên 5s (≥ lbLag) thì khoảng [SIGTERM, lbLag) rỗng, nhóm rejected về 0 (test thứ hai).
+- preStop 10s, drain 20s, grace 60s: hardStop = 30s, nên export xong lúc 31s bị Spring cắt dù grace còn tới 60s. Muốn giữ request này phải tăng drain timeout chứ không phải tăng grace.
+- preStop 10s, drain 30s, grace 30s: Spring định chờ tới 40s nhưng SIGKILL tới lúc 30s, nên hardStop = 30s. Đây là cấu hình sai rất hay gặp: grace phải ≥ preStop + drain timeout + dự phòng.
+
+Lỗi hay gặp: viết {{hardStopAtMs()}} là {{preStopMs + drainTimeoutMs}} (quên SIGKILL), hoặc xét REJECTED trước OTHER_POD nên request tới sau lbLag bị tính nhầm là lỗi. Trên production, lbLag không phải một hằng số: đo bằng cách so log truy cập của Ingress/LB với thời điểm Pod nhận SIGTERM, lấy giá trị lớn nhất cộng dự phòng làm preStop.`,
+    },
+    {
+      title: 'GracefulServer: drain có hạn, tách request bị cắt giữa chừng với request chưa chạy',
+      prompt: `Server mô phỏng xử lý request trên một thread pool cố định. {{Work}}, {{DrainReport}}, constructor và các getter đã có sẵn. Hoàn thiện hai method:
+
+- {{handle(id, work)}}: nếu server đã ngừng nhận ({{accepting}} là false) thì tăng {{rejected}}, trả **false** và **không** chạy {{work}}. Ngược lại đưa request vào pool và trả **true**; nếu pool ném {{RejectedExecutionException}} (đua với shutdown) thì cũng tính là rejected. Khi request chạy: xong bình thường thì tăng {{completed}}; {{work}} ném {{InterruptedException}} thì tăng {{interrupted}} và khôi phục cờ interrupt.
+- {{shutdown(drainTimeoutMs, afterInterruptMs)}}: gọi khi nhận SIGTERM, làm đúng bốn bước bên dưới.
+
+Các bước của {{shutdown}}:
+1. Đặt {{accepting = false}} và gọi {{pool.shutdown()}} **trước** khi chờ, để request tới trong lúc drain bị từ chối ngay.
+2. {{awaitTermination(drainTimeoutMs)}}: request đang chạy và đang xếp hàng đều được chạy tiếp.
+3. Hết hạn mà chưa xong: gọi {{shutdownNow()}}, lấy **id** của các request chưa kịp chạy theo đúng thứ tự hàng đợi, rồi {{awaitTermination(afterInterruptMs)}} để các request bị interrupt kịp thoát.
+4. Trả {{DrainReport(completed, rejected, interrupted, notStarted, terminated)}}, trong đó {{terminated}} cho biết pool đã dừng hẳn chưa.
+
+Vì sao tách {{interrupted}} với {{notStarted}}: request chưa chạy thì đẩy lại hàng đợi là an toàn, còn request bị cắt giữa chừng có thể đã ghi DB một nửa.`,
+      starter: `/** Việc của một request. Việc viết đúng sẽ phản ứng với interrupt bằng cách ném InterruptedException. */
+interface Work { void run() throws InterruptedException; }
+
+/** Báo cáo sau khi tắt (starter đã đúng, không cần sửa). */
+record DrainReport(int completed, int rejected, int interrupted, List<String> notStarted, boolean terminated) {
+    /** Bị cắt = bị interrupt giữa chừng + chưa kịp chạy. */
+    int aborted() { return interrupted + notStarted.size(); }
+}
+
+class GracefulServer {
+    private final ExecutorService pool;
+    private final AtomicInteger completed = new AtomicInteger();
+    private final AtomicInteger rejected = new AtomicInteger();
+    private final AtomicInteger interrupted = new AtomicInteger();
+    private volatile boolean accepting = true;
+
+    GracefulServer(int workers) {
+        // thread daemon: bài tập chạy trong một process, worker treo không được giữ JVM lại
+        this.pool = Executors.newFixedThreadPool(workers, r -> {
+            Thread t = new Thread(r, "req-worker");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    boolean isAccepting() { return accepting; }
+
+    int rejected() { return rejected.get(); }
+
+    /**
+     * Nhận request id. Đang tắt (hoặc pool từ chối) thì đếm rejected, trả false và KHÔNG chạy work.
+     * Ngược lại đưa vào pool, trả true. Khi chạy: xong bình thường thì đếm completed;
+     * work ném InterruptedException thì đếm interrupted và khôi phục cờ interrupt.
+     */
+    boolean handle(String id, Work work) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    /**
+     * Gọi khi nhận SIGTERM: đóng cửa ngay, chờ tối đa drainTimeoutMs. Hết hạn thì shutdownNow(),
+     * ghi id các request chưa kịp chạy (đúng thứ tự hàng đợi), rồi chờ thêm tối đa afterInterruptMs.
+     */
+    DrainReport shutdown(long drainTimeoutMs, long afterInterruptMs) throws InterruptedException {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    /** body trả null nếu đạt, hoặc chuỗi mô tả lỗi. */
+    static void check(String name, Callable<String> body) {
+        total++;
+        try {
+            String err = body.call();
+            if (err == null) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": " + err);
+        } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    /** Chờ điều kiện tối đa 5 giây bằng spin trên cờ volatile (không sleep, không đoán giờ). */
+    static boolean waitUntil(BooleanSupplier cond) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!cond.getAsBoolean()) {
+            if (System.nanoTime() > end) return false;
+            Thread.onSpinWait();
+        }
+        return true;
+    }
+
+    public static void main(String[] args) {
+        check("drain kịp hạn: request cũ chạy xong, request tới lúc drain bị từ chối", () -> {
+            GracefulServer s = new GracefulServer(2);
+            CountDownLatch started = new CountDownLatch(2), release = new CountDownLatch(1);
+            AtomicBoolean lateRan = new AtomicBoolean();
+            AtomicReference<Object> out = new AtomicReference<>();
+            try {
+                s.handle("a", () -> { started.countDown(); release.await(); });
+                s.handle("b", () -> { started.countDown(); release.await(); });
+                s.handle("c", () -> { });                       // xếp hàng sau a, b
+                if (!started.await(5, TimeUnit.SECONDS)) return "a, b không chạy";
+                Thread t = new Thread(() -> {
+                    try { out.set(s.shutdown(5_000, 1_000)); } catch (Throwable e) { out.set(e); }
+                });
+                t.setDaemon(true);
+                t.start();
+                if (!waitUntil(() -> !s.isAccepting() || out.get() != null))
+                    return "shutdown phải đóng cửa (isAccepting() = false) ngay, trước khi chờ";
+                if (out.get() != null) return "shutdown trả về khi a, b còn đang chạy: " + out.get();
+                if (s.handle("late", () -> lateRan.set(true))) return "request tới trong lúc drain vẫn được nhận";
+                release.countDown();
+                t.join(10_000);
+                Object r = out.get();
+                if (!(r instanceof DrainReport)) return "shutdown lỗi hoặc chưa xong: " + r;
+                DrainReport rep = (DrainReport) r;
+                if (rep.completed() != 3) return "completed = " + rep.completed() + ", mong đợi 3 (a, b đang chạy và c đang xếp hàng)";
+                if (rep.rejected() != 1) return "rejected = " + rep.rejected() + ", mong đợi 1";
+                if (rep.aborted() != 0 || !rep.terminated()) return "không được cắt request nào: " + rep;
+                if (lateRan.get()) return "request bị từ chối vẫn chạy";
+                return null;
+            } finally { release.countDown(); }
+        });
+        check("hết hạn: request đang chạy bị interrupt, request chưa chạy trả về theo id", () -> {
+            GracefulServer s = new GracefulServer(2);
+            CountDownLatch started = new CountDownLatch(2), never = new CountDownLatch(1);
+            AtomicBoolean queuedRan = new AtomicBoolean();
+            try {
+                s.handle("a", () -> { started.countDown(); never.await(); });   // chỉ thoát khi bị interrupt
+                s.handle("b", () -> { started.countDown(); never.await(); });
+                s.handle("c", () -> queuedRan.set(true));
+                s.handle("d", () -> queuedRan.set(true));
+                if (!started.await(5, TimeUnit.SECONDS)) return "a, b không chạy";
+                DrainReport rep = s.shutdown(200, 5_000);
+                if (!List.of("c", "d").equals(rep.notStarted()))
+                    return "notStarted = " + rep.notStarted() + ", mong đợi [c, d] theo thứ tự hàng đợi";
+                if (rep.interrupted() != 2) return "interrupted = " + rep.interrupted() + ", mong đợi 2";
+                if (rep.completed() != 0) return "completed = " + rep.completed() + ", mong đợi 0";
+                if (rep.aborted() != 4) return "aborted = " + rep.aborted() + ", mong đợi 4";
+                if (!rep.terminated()) return "a, b phản ứng với interrupt nên pool phải dừng hẳn (terminated = true)";
+                if (queuedRan.get()) return "request chưa chạy không được chạy sau shutdownNow";
+                return null;
+            } finally { never.countDown(); }
+        });
+        check("sau khi tắt: request mới bị từ chối, không chạy và vẫn được đếm", () -> {
+            GracefulServer s = new GracefulServer(1);
+            DrainReport rep = s.shutdown(1_000, 1_000);
+            if (!rep.terminated() || rep.completed() != 0 || rep.aborted() != 0) return "server rỗng phải tắt sạch: " + rep;
+            AtomicBoolean ran = new AtomicBoolean();
+            if (s.handle("x", () -> ran.set(true))) return "handle sau shutdown phải trả false";
+            if (s.rejected() != 1) return "rejected() = " + s.rejected() + ", mong đợi 1";
+            if (ran.get()) return "request bị từ chối vẫn chạy";
+            return null;
+        });
+        check("request nuốt InterruptedException: báo cáo terminated = false", () -> {
+            GracefulServer s = new GracefulServer(1);
+            CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
+            try {
+                s.handle("stubborn", () -> {
+                    started.countDown();
+                    while (true) {
+                        try { release.await(); return; }
+                        catch (InterruptedException ignored) { /* SAI có chủ ý: nuốt interrupt rồi chờ tiếp */ }
+                    }
+                });
+                if (!started.await(5, TimeUnit.SECONDS)) return "request không chạy";
+                DrainReport rep = s.shutdown(100, 300);
+                if (rep.terminated()) return "request nuốt interrupt thì pool không thể dừng: terminated phải là false";
+                if (rep.interrupted() != 0 || rep.completed() != 0) return "chưa request nào kết thúc: " + rep;
+                if (!rep.notStarted().isEmpty()) return "notStarted phải rỗng: " + rep.notStarted();
+                return null;
+            } finally { release.countDown(); }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `/** Việc của một request. Việc viết đúng sẽ phản ứng với interrupt bằng cách ném InterruptedException. */
+interface Work { void run() throws InterruptedException; }
+
+/** Báo cáo sau khi tắt (starter đã đúng, không cần sửa). */
+record DrainReport(int completed, int rejected, int interrupted, List<String> notStarted, boolean terminated) {
+    /** Bị cắt = bị interrupt giữa chừng + chưa kịp chạy. */
+    int aborted() { return interrupted + notStarted.size(); }
+}
+
+class GracefulServer {
+    private final ExecutorService pool;
+    private final AtomicInteger completed = new AtomicInteger();
+    private final AtomicInteger rejected = new AtomicInteger();
+    private final AtomicInteger interrupted = new AtomicInteger();
+    private volatile boolean accepting = true;
+
+    GracefulServer(int workers) {
+        // thread daemon: bài tập chạy trong một process, worker treo không được giữ JVM lại
+        this.pool = Executors.newFixedThreadPool(workers, r -> {
+            Thread t = new Thread(r, "req-worker");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    boolean isAccepting() { return accepting; }
+
+    int rejected() { return rejected.get(); }
+
+    /** Wrapper mang id. Đưa vào bằng execute() nên shutdownNow() trả lại đúng object này. */
+    private final class Job implements Runnable {
+        final String id;
+        final Work work;
+        Job(String id, Work work) { this.id = id; this.work = work; }
+
+        @Override public void run() {
+            try {
+                work.run();
+                completed.incrementAndGet();
+            } catch (InterruptedException e) {
+                interrupted.incrementAndGet();
+                Thread.currentThread().interrupt();   // khôi phục cờ: không nuốt interrupt
+            }
+        }
+    }
+
+    boolean handle(String id, Work work) {
+        if (!accepting) { rejected.incrementAndGet(); return false; }
+        try {
+            pool.execute(new Job(id, work));          // execute, KHÔNG submit: submit bọc Job trong FutureTask
+            return true;
+        } catch (RejectedExecutionException e) {      // đua với shutdown(): pool vừa đóng cửa
+            rejected.incrementAndGet();
+            return false;
+        }
+    }
+
+    DrainReport shutdown(long drainTimeoutMs, long afterInterruptMs) throws InterruptedException {
+        accepting = false;                            // 1. đóng cửa TRƯỚC khi chờ
+        pool.shutdown();                              //    việc đã xếp hàng vẫn được chạy
+        boolean terminated = pool.awaitTermination(drainTimeoutMs, TimeUnit.MILLISECONDS);   // 2. chờ có hạn
+        List<String> notStarted = new ArrayList<>();
+        if (!terminated) {
+            for (Runnable r : pool.shutdownNow())     // 3. rút việc chưa chạy, interrupt việc đang chạy
+                notStarted.add(((Job) r).id);
+            terminated = pool.awaitTermination(afterInterruptMs, TimeUnit.MILLISECONDS);     // 4. cho thời gian thoát
+        }
+        return new DrainReport(completed.get(), rejected.get(), interrupted.get(),
+                List.copyOf(notStarted), terminated);
+    }
+}`,
+      hints: [
+        'Tạo class {{Job implements Runnable}} giữ {{id}} và {{work}}; {{run()}} bọc {{work.run()}} trong try/catch để tăng completed hoặc interrupted.',
+        '{{shutdownNow()}} trả về đúng các object đang nằm trong hàng đợi. Đưa Job vào bằng {{pool.execute(job)}}: nếu dùng {{submit}}, phần tử trả về là {{FutureTask}} bọc Job và ép kiểu sẽ ném {{ClassCastException}}.',
+        'Dựng report **sau** lần {{awaitTermination}} cuối cùng, khi các request bị interrupt đã kịp tăng bộ đếm {{interrupted}}.',
+      ],
+      explain: `**Tóm tắt:** đóng cửa trước, chờ có hạn, hết hạn thì {{shutdownNow()}} và phân loại: request bị interrupt giữa chừng khác request chưa kịp chạy, vì cách xử lý tiếp khác nhau.
+
+Từng chi tiết trong lời giải:
+- {{accepting = false}} đặt trước {{awaitTermination}}: request tới trong lúc drain được đếm vào rejected ngay (test đầu). Nếu đặt sau, suốt thời gian drain server vẫn nhận việc mới và không bao giờ "rút" được.
+- {{pool.shutdown()}} không bỏ việc đang xếp hàng: request {{c}} chưa chạy lúc SIGTERM vẫn được chạy khi {{a}}, {{b}} xong, nên completed = 3.
+- {{execute(job)}} thay vì {{submit(job)}}: {{AbstractExecutorService.submit}} bọc task trong {{FutureTask}} rồi mới đưa vào hàng đợi, nên {{shutdownNow()}} trả về FutureTask và ép kiểu về {{Job}} ném {{ClassCastException}} giữa lúc shutdown. Cách khác: tự giữ danh sách id đang xếp hàng.
+- Request {{stubborn}} bắt {{InterruptedException}} rồi chờ tiếp: {{shutdownNow()}} chỉ **gửi** interrupt, không giết được thread, nên {{terminated = false}}. Ngoài đời, khi shutdown hook kết thúc JVM halt luôn và cắt ngang thread đó, nên report phải ghi lại nó để đối soát.
+- Report dựng **sau** lần {{awaitTermination}} cuối, lúc các request bị interrupt đã kịp tăng {{interrupted}}; đọc bộ đếm ngay sau {{shutdownNow()}} sẽ ra số thiếu.
+
+| Nhóm trong report | Client thấy | Xử lý tiếp |
+|---|---|---|
+| {{rejected}} | 503 hoặc kết nối bị từ chối | Retry sang Pod khác là an toàn |
+| {{notStarted}} | Lỗi hoặc timeout | Đẩy lại hàng đợi bền (Kafka, bảng outbox) theo id |
+| {{interrupted}} | Mất kết nối giữa chừng | Chỉ retry khi thao tác idempotent hoặc đã kiểm tra trạng thái |
+
+> Interrupt chỉ có tác dụng khi việc đang chặn ở hàm phản ứng với interrupt ({{Thread.sleep}}, {{CountDownLatch.await}}, {{BlockingQueue.take}}). Socket read không timeout trên platform thread, hay vòng lặp CPU không kiểm tra {{Thread.interrupted()}}, sẽ chạy tiếp; vì vậy mọi lời gọi mạng phải có timeout.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Pod không có preStop; load balancer mất khoảng 3 giây mới ngừng gửi request mới tới Pod. Một request tới Pod ở giây thứ 1 sau khi Pod bị xoá rơi vào nhóm nào?',
+      options: [
+        'COMPLETED, vì Spring graceful shutdown chờ mọi request',
+        'REJECTED: SIGTERM đã tới ở t = 0 nên server ngừng nhận, trong khi load balancer vẫn gửi tới',
+        'ABORTED, vì request bị SIGKILL cắt ngang',
+        'Không thể xảy ra, vì Kubernetes gỡ endpoint xong mới gửi SIGTERM',
+      ],
+      answer: 1,
+      explain: 'Không có preStop thì SIGTERM tới ngay ở t = 0 và server ngừng nhận request mới, nhưng tới t = 3s load balancer mới thôi gửi. Request tới lúc 1s rơi đúng khoảng [SIGTERM, lbLag) nên bị REJECTED. Graceful shutdown chỉ giữ request đã nhận, không nhận thêm request mới, nên phương án COMPLETED sai. Không có SIGKILL nào ở giây thứ 1 (grace mặc định 30 giây). Kubernetes không gỡ endpoint xong rồi mới gửi SIGTERM: hai việc chạy song song, đó chính là lý do cần preStop.',
+    },
+    {
+      q: 'Bạn drain một thread pool riêng bằng {{shutdownNow()}} và muốn log id của các request chưa kịp chạy để đẩy lại hàng đợi. Request được đưa vào pool bằng {{pool.submit(job)}}. Điều gì xảy ra?',
+      options: [
+        'Danh sách trả về chứa đúng các object job, ép kiểu được',
+        'Danh sách luôn rỗng vì submit không dùng hàng đợi',
+        'Danh sách chứa các FutureTask bọc job; ép kiểu về class Job ném ClassCastException, nên dùng execute(job) hoặc tự giữ danh sách id',
+        'shutdownNow() ném exception khi hàng đợi còn task',
+      ],
+      answer: 2,
+      explain: '{{AbstractExecutorService.submit}} bọc task trong {{FutureTask}} trước khi đưa vào hàng đợi, nên {{shutdownNow()}} trả về các FutureTask chứ không phải job của bạn; ép kiểu ném {{ClassCastException}}. Danh sách không rỗng: task vẫn nằm trong hàng đợi của {{ThreadPoolExecutor}}. {{shutdownNow()}} không ném exception khi còn task, nó trả task ra cho bạn. Cách sửa: {{execute(job)}} để lấy lại đúng object, hoặc tự giữ danh sách id đang xếp hàng.',
+    },
+    {
+      q: 'Sau {{shutdownNow()}}, {{awaitTermination(5, SECONDS)}} vẫn trả false. Nguyên nhân hợp lý nhất là gì?',
+      options: [
+        'Có task bắt InterruptedException rồi chạy tiếp, hoặc đang chặn ở thao tác không phản ứng với interrupt như socket read không timeout',
+        'Phải gọi shutdownNow() hai lần thì mới có tác dụng',
+        'Pool có nhiều thread nên cần thêm thời gian để khởi động',
+        'awaitTermination chỉ trả true khi hàng đợi vẫn còn task',
+      ],
+      answer: 0,
+      explain: '{{shutdownNow()}} chỉ gửi interrupt. Task bắt {{InterruptedException}} rồi chạy tiếp, hoặc chặn ở thao tác không phản ứng với interrupt (socket read không timeout, vòng lặp CPU không kiểm tra cờ), sẽ giữ worker sống nên {{awaitTermination}} hết hạn và trả false. Gọi {{shutdownNow()}} lần nữa cũng chỉ gửi thêm interrupt. Số thread không liên quan tới việc "khởi động". {{awaitTermination}} trả true khi pool đã dừng hẳn, không phải khi hàng đợi còn task.',
+    },
+    {
+      q: 'Request chuyển tiền (POST, có side effect) bị cắt khi đang xử lý trong lúc deploy. Gateway có nên tự động retry không?',
+      options: [
+        'Có, mọi lỗi 502 đều retry an toàn',
+        'Không bao giờ được retry một request đã gửi đi',
+        'Retry ngay trên chính Pod đó vì Pod vẫn đang drain',
+        'Chỉ retry tự động khi API idempotent (idempotency key) hoặc đã kiểm tra trạng thái giao dịch; request bị từ chối trước khi chạy thì retry được',
+      ],
+      answer: 3,
+      explain: 'Request bị cắt giữa chừng có thể đã trừ tiền hoặc ghi DB một nửa, nên retry mù dễ trừ hai lần; chỉ retry khi thao tác idempotent hoặc đã tra trạng thái giao dịch. Request bị từ chối trước khi chạy (rejected) hay chưa kịp chạy (notStarted) thì retry an toàn. "Mọi 502 đều retry an toàn" sai vì 502 có thể tới sau khi side effect đã xảy ra. "Không bao giờ retry" bỏ phí các trường hợp an toàn và đẩy lỗi cho người dùng. Retry vào Pod đang drain sẽ bị từ chối tiếp vì Pod đã ngừng nhận request mới.',
+    },
+  ],
+  related: ['devops-004', 'devops-151', 'scenario-062', 'concurrency-071', 'spring-048'],
+  tags: ['Graceful shutdown', 'Kubernetes', 'preStop', 'SIGTERM', 'ExecutorService', 'shutdownNow', 'FutureTask', 'Spring Boot'],
+},
+{
+  id: 'lesson-devops-035',
+  track: 'devops',
+  order: 35,
+  title: 'Readiness vs liveness khi DB chậm: kiểm tra DB chạy nền, probe không chặn và bẫy liveness chết theo thread pool',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Nói được startup, liveness, readiness dẫn tới hành động gì và vì sao liveness kiểm tra DB biến DB chậm thành restart hàng loạt',
+    'Dùng đúng {{/actuator/health/liveness}}, {{/actuator/health/readiness}}, {{LivenessState}}, {{ReadinessState}} và health group trên Spring Boot 3.x và 4.x',
+    'Thiết kế readiness không chặn: kiểm tra DB chạy nền theo kiểu single-flight, probe chỉ đọc kết quả có hạn sống',
+    'Nhận ra bẫy liveness không kiểm tra DB vẫn fail khi DB chậm vì Tomcat cạn thread, và chọn giữa cổng management riêng với {{/livez}}, {{/readyz}}',
+  ],
+  body: `**Tóm tắt:** Liveness trả lời "restart có chữa được không", readiness trả lời "có nên gửi request mới tới Pod này không". DB chậm thì restart không chữa được gì, nên nếu có phản ánh thì chỉ readiness phản ánh, còn liveness phải đứng yên. Thêm một tầng nữa: readiness cũng không được gọi DB đồng bộ ngay trong lúc kubelet đang chờ. Kiểm tra DB chạy nền, mỗi lúc tối đa một lần (single-flight), probe chỉ đọc kết quả có hạn sống.
+
+### Ba probe, ba hành động
+| Probe | Fail thì kubelet làm gì | Câu hỏi đúng |
+|---|---|---|
+| startupProbe | Fail quá {{failureThreshold}} thì kill container; khi startup chưa pass, liveness và readiness chưa chạy | Boot xong chưa? |
+| livenessProbe | Fail quá ngưỡng thì **restart** container | Restart có chữa được không? |
+| readinessProbe | Endpoint của Pod bị đánh dấu not ready, Service ngừng gửi request mới; **không** restart; chạy suốt vòng đời Pod | Có nên nhận request mới không? |
+
+Mặc định của mỗi probe: {{periodSeconds: 10}}, {{timeoutSeconds: 1}}, {{failureThreshold: 3}}, {{successThreshold: 1}} (liveness và startup bắt buộc là 1). Probe quá {{timeoutSeconds}} mà chưa có response thì **tính là fail**: chi tiết nhỏ này là gốc của cả hai bẫy trong bài. App boot tới 90 giây thì đặt startupProbe {{periodSeconds: 5}}, {{failureThreshold: 30}}: app có tối đa 150 giây để boot mà liveness không giết nó giữa chừng.
+
+### Vì sao liveness không được kiểm tra DB
+Giả sử 12 Pod, liveness trỏ vào {{/actuator/health}} (có indicator {{db}}). DB bị khoá bảng 40 giây, câu kiểm tra mất 5 giây, vượt {{timeoutSeconds}} 1 giây:
+1. Khoảng 3 lần × 10 giây = 30 giây sau, **cả 12 Pod** cùng fail liveness và bị restart gần như cùng lúc.
+2. 12 Pod mới boot: Flyway, Hibernate chạy lại, HikariCP mở sẵn {{minimumIdle}} kết nối (mặc định bằng {{maximumPoolSize}} = 10), tức 120 kết nối mới dồn vào đúng con DB đang khổ.
+3. Trong lúc boot không Pod nào Ready nên 100% request lỗi. DB hết khoá rồi, JIT còn nguội và cache còn rỗng nên p99 vẫn cao thêm vài phút.
+
+Restart không sửa được DB chậm, nó chỉ cộng thêm một sự cố. Tài liệu Spring Boot viết rõ: liveness không nên phụ thuộc health check của hệ thống bên ngoài, vì Kubernetes có thể restart mọi instance và gây cascading failure; vì thế Spring Boot **không** thêm indicator nào khác vào hai group probe. Còn readiness có nên nhìn DB dùng chung hay không là quyết định của bạn: đưa vào thì DB chết là mọi Pod cùng bị rút khỏi Service (client nhận 503 từ Ingress); không đưa vào thì app phải tự lỗi nhanh (timeout ngắn, trả lỗi rõ ràng). Bài này chọn đưa DB vào readiness để luyện cách làm cho đúng.
+
+### Spring Boot: hai trạng thái, hai endpoint
+- {{ApplicationAvailability}} giữ {{LivenessState}} ({{CORRECT}} hoặc {{BROKEN}}) và {{ReadinessState}} ({{ACCEPTING_TRAFFIC}} hoặc {{REFUSING_TRAFFIC}}). Spring Boot tự đổi trạng thái theo vòng đời: context refresh xong thì liveness {{CORRECT}}; runner chạy xong thì readiness {{ACCEPTING_TRAFFIC}}; graceful shutdown thì readiness {{REFUSING_TRAFFIC}} còn liveness vẫn {{CORRECT}}.
+- Group {{/actuator/health/liveness}} chỉ gồm {{livenessState}}, group {{/actuator/health/readiness}} chỉ gồm {{readinessState}}. Spring Boot 3.x tự bật hai group khi chạy trong Kubernetes (môi trường khác cần {{management.endpoint.health.probes.enabled=true}}); Spring Boot 4.x bật sẵn ở mọi môi trường.
+- App tự báo hỏng khi trạng thái nội bộ chỉ restart mới sửa được (thread nền quan trọng đã chết, cache nội bộ hỏng): {{AvailabilityChangeEvent.publish(publisher, this, LivenessState.BROKEN)}}. Không bao giờ publish BROKEN chỉ vì một dependency bên ngoài chậm.
+
+~~~yaml
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,dbReadiness   # check DB tự viết, chỉ đọc kết quả có sẵn
+        # liveness giữ mặc định: chỉ livenessState
+~~~
+
+### Probe gọi DB đồng bộ: health check tự làm nghẽn
+Indicator {{db}} mặc định ({{DataSourceHealthIndicator}}) mượn một kết nối từ pool. Nếu không cấu hình validation query (HikariCP không đặt {{connectionTestQuery}}), nó gọi {{Connection.isValid(0)}}, mà theo JDBC thì 0 nghĩa là **không giới hạn thời gian**. Khi DB chậm:
+- Pool đã cạn: bước mượn kết nối chờ tới {{connectionTimeout}} của HikariCP, mặc định 30.000 ms.
+- Kubelet bỏ cuộc sau 1 giây, nhưng phía server request health vẫn chạy tiếp, giữ một thread Tomcat và có thể giữ một kết nối DB.
+- 10 giây sau kubelet hỏi lại, lần mới chồng lên lần cũ; nếu load balancer hay công cụ giám sát cũng gọi {{/actuator/health}} thì càng chồng nhiều. Health check thành thêm một nguồn tải đè lên DB đang chậm.
+
+### Mẫu đúng: kiểm tra nền, single-flight, kết quả có hạn sống
+~~~flow
+title: Readiness đọc kết quả, không chờ DB
+dir: TB
+sch[Scheduler mỗi 5 giây] -> sf{Đang có lần kiểm tra?}
+sf -> skip[Bỏ qua lượt này]: có
+sf -> run[Thread nền: SELECT 1, timeout ngắn]: không
+run -> res[(Kết quả + thời điểm)]
+kube((kubelet)) -> rd[readiness đọc kết quả]
+rd -> res
+rd -> ok{Còn mới, đủ nhanh, OK?}
+ok -> up[200 UP]: có
+ok -> down[503 DOWN]: không
+~~~
+
+Quy tắc của readiness (cũng là quy tắc của bài tập):
+1. Chưa boot xong hoặc đang tắt: DOWN.
+2. Có lần kiểm tra đang chạy quá {{slowMs}}: DOWN ngay, không đợi nó trả lời.
+3. Chưa có kết quả nào, hoặc kết quả cũ hơn {{maxAgeMs}} (scheduler chết, thread nền treo): DOWN.
+4. Còn lại: kết quả gần nhất OK và đủ nhanh thì UP.
+
+Trên Spring Boot, phần "đọc kết quả" là một {{HealthIndicator}} tự viết:
+
+~~~java
+@Component   // id của indicator = tên bean bỏ hậu tố HealthIndicator, tức "dbReadiness"
+class DbReadinessHealthIndicator implements HealthIndicator {
+    private static final long MAX_AGE = TimeUnit.SECONDS.toNanos(15);
+    private record Snapshot(boolean ok, long at) {}
+    private volatile Snapshot last = new Snapshot(false, System.nanoTime());
+    private final JdbcTemplate jdbc;     // JdbcTemplate riêng, đã setQueryTimeout(1)
+    DbReadinessHealthIndicator(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    @Scheduled(fixedDelay = 5000)        // lần sau chỉ bắt đầu khi lần trước xong: không chồng nhau
+    void refresh() {
+        boolean ok;
+        try { jdbc.queryForObject("select 1", Integer.class); ok = true; }
+        catch (DataAccessException e) { ok = false; }
+        last = new Snapshot(ok, System.nanoTime());
+    }
+
+    @Override public Health health() {    // chỉ đọc một biến volatile, trả lời ngay
+        Snapshot s = last;
+        boolean fresh = System.nanoTime() - s.at() < MAX_AGE;   // refresh treo thì kết quả cũ dần, tự DOWN
+        return s.ok() && fresh ? Health.up().build() : Health.down().build();
+    }
+}
+~~~
+
+Cần {{@EnableScheduling}}. Đoạn này chỉ dùng luật hết hạn (phát hiện DB treo sau tối đa 15 giây); bài tập thêm luật "đang chờ quá {{slowMs}}" để phát hiện nhanh hơn. Hai lưu ý: scheduler tự cấu hình của Spring Boot mặc định chỉ có 1 thread ({{spring.task.scheduling.pool.size=1}}), nên một lần kiểm tra treo sẽ chặn mọi {{@Scheduled}} khác; vì vậy bài tập tách executor riêng cho việc kiểm tra. Và khi đã có indicator riêng, hãy tắt indicator {{db}} mặc định ({{management.health.db.enabled=false}}) để không ai vô tình gọi lại kiểu đồng bộ qua {{/actuator/health}}.
+
+### Bẫy: liveness "không chạm DB" vẫn chết vì DB
+Liveness chỉ include {{livenessState}}, nhưng nằm **cùng cổng 8080, cùng thread pool Tomcat** với request nghiệp vụ. DB chậm, mỗi request nghiệp vụ giữ một thread chờ kết nối HikariCP tới 30 giây; đủ 200 thread ({{server.tomcat.threads.max}} mặc định) là hết. Request {{GET /actuator/health/liveness}} của kubelet phải xếp hàng sau chúng, quá 1 giây thì fail, 3 lần thì restart: kết quả y như liveness kiểm tra DB. Thread dump lúc đó cho thấy hàng trăm thread {{http-nio-8080-exec-*}} cùng đứng ở {{HikariPool.getConnection}}.
+
+| Cách | Tác dụng | Đánh đổi |
+|---|---|---|
+| Giảm {{connectionTimeout}} của HikariCP (30s xuống 2–3s), query có timeout | Thread được trả lại nhanh, request lỗi nhanh thay vì treo | Nhiều lỗi 5xx hơn khi DB chậm, nhưng không sập dây chuyền |
+| Đưa actuator sang cổng riêng: {{management.server.port=8081}} | Web server riêng, thread pool riêng: probe không xếp hàng sau request nghiệp vụ | Spring Boot cảnh báo probe có thể xanh dù cổng chính không nhận nổi kết nối |
+| {{management.endpoint.health.probes.add-additional-paths=true}} | Mở thêm {{/livez}} và {{/readyz}} trên **cổng chính** | Probe trên cổng chính lại chịu chung số phận khi thread pool cạn |
+| Nới liveness: {{timeoutSeconds}} 3–5, {{failureThreshold}} lớn hơn | Chịu được nghẽn ngắn | Phát hiện treo thật chậm hơn |
+
+Một cách phối hợp hay dùng: readinessProbe trỏ {{/readyz}} trên cổng 8080 (cổng chính nghẽn thì Pod tạm rút khỏi Service, đúng ý), livenessProbe trỏ {{/actuator/health/liveness}} trên cổng 8081 (chỉ restart khi process hỏng thật). Đổi lại, Pod not ready quá lâu sẽ không tự được restart, nên cần cảnh báo riêng cho trường hợp đó.
+
+### Liên hệ phỏng vấn
+Câu hay gặp: "DB chậm một phút mà toàn bộ Pod bị restart, bạn sửa gì?" Trả lời theo lớp: (1) liveness chỉ {{livenessState}}, không có indicator bên ngoài; (2) vẫn bị restart thì kiểm tra liveness có chung thread pool với request nghiệp vụ không (thread dump, số thread bận của Tomcat), xử lý bằng timeout ngắn và cổng management; (3) readiness không gọi DB đồng bộ: kiểm tra nền, single-flight, kết quả có hạn sống; (4) startupProbe cho app boot chậm. Câu đào sâu: "readiness có nên kiểm tra DB dùng chung không?": nêu trade-off cả cụm cùng bị rút khỏi Service. Bài tập dưới đây cài {{ProbeService}} với đồng hồ giả và executor do test điều khiển nên kết quả hoàn toàn xác định.
+
+> Senior tip: Đặt cảnh báo khi {{tomcat.threads.busy}} chạm 80% {{tomcat.threads.config.max}} (cả Spring Boot 3.x lẫn 4.x đều cần {{server.tomcat.mbeanregistry.enabled=true}} mới có nhóm metric {{tomcat.*}}). Đó thường là tín hiệu sớm nhất của DB chậm, xuất hiện trước khi probe kịp fail và trước khi kubelet kịp restart thứ gì.`,
+  exercises: [
+    {
+      title: 'ProbeService: readiness đọc kết quả kiểm tra DB chạy nền, liveness không chạm DB',
+      prompt: `Mô phỏng phần probe của một service với **đồng hồ giả** ({{LongSupplier}} trả mili-giây) và một {{Executor}} **do test điều khiển**: test quyết định lúc nào lần kiểm tra DB thật sự chạy, nên "DB chưa trả lời" chỉ đơn giản là việc chưa được chạy. {{markStarted}}, {{markBroken}} và {{beginShutdown}} đã có sẵn. Hoàn thiện:
+
+- {{tick()}}: scheduler gọi định kỳ. **Single-flight**: đang có một lần kiểm tra chưa xong thì không tạo thêm, trả **false**. Ngược lại ghi nhận "đang kiểm tra từ lúc now" **trước khi** gửi việc vào {{checker}}, rồi trả **true**.
+- Việc kiểm tra (chạy trên {{checker}}): gọi {{db.ping()}}. Kết quả là OK khi DB trả true **và** thời gian từ lúc {{tick}} tới lúc xong ≤ {{slowMs}}; trả false, ném exception hay quá chậm đều là không OK. Ghi kết quả kèm thời điểm xong, **rồi** mới xoá trạng thái "đang kiểm tra", kể cả khi {{ping()}} ném lỗi. Lỗi của DB không được lọt ra ngoài việc kiểm tra.
+- {{startup()}}: UP sau {{markStarted()}}, trước đó DOWN.
+- {{liveness()}}: DOWN chỉ sau {{markBroken()}}; tuyệt đối không phụ thuộc DB.
+- {{readiness()}}: chỉ đọc trạng thái, **không** gọi {{db}} và **không** gửi việc. DOWN nếu chưa boot xong, đang tắt, đang có lần kiểm tra chạy quá {{slowMs}} (tính từ lúc tick), chưa có kết quả nào, hoặc kết quả gần nhất cũ hơn {{maxAgeMs}}. Còn lại thì theo kết quả gần nhất.
+
+Các method có thể được gọi từ nhiều thread (probe, scheduler, thread kiểm tra), nên dùng {{volatile}} hoặc {{Atomic*}} cho đúng.`,
+      starter: `/** Một lần kiểm tra DB (ví dụ SELECT 1 có timeout ngắn). true = DB trả lời đúng. */
+interface DbPing { boolean ping() throws Exception; }
+
+enum Status { UP, DOWN }
+
+class ProbeService {
+    private final LongSupplier clock;   // mili-giây; test dùng đồng hồ giả
+    private final Executor checker;     // thread nền chạy kiểm tra DB, KHÔNG phải thread trả lời probe
+    private final DbPing db;
+    private final long slowMs;          // DB trả lời chậm hơn ngưỡng này: coi như chưa sẵn sàng
+    private final long maxAgeMs;        // kết quả cũ hơn ngưỡng này: không còn giá trị
+
+    private volatile boolean started, broken, shuttingDown;
+    // TODO: thêm trạng thái "lần kiểm tra đang chạy từ lúc nào" và "kết quả gần nhất + thời điểm"
+
+    ProbeService(LongSupplier clock, Executor checker, DbPing db, long slowMs, long maxAgeMs) {
+        this.clock = clock;
+        this.checker = checker;
+        this.db = db;
+        this.slowMs = slowMs;
+        this.maxAgeMs = maxAgeMs;
+    }
+
+    void markStarted()   { started = true; }        // boot xong (như ReadinessState.ACCEPTING_TRAFFIC)
+    void markBroken()    { broken = true; }         // lỗi nội bộ chỉ restart mới sửa (như LivenessState.BROKEN)
+    void beginShutdown() { shuttingDown = true; }   // nhận SIGTERM (như ReadinessState.REFUSING_TRAFFIC)
+
+    /** Scheduler gọi định kỳ. Single-flight: đang có lần kiểm tra chưa xong thì không tạo thêm, trả false. */
+    boolean tick() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Status startup() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Status liveness() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Status readiness() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    /** body trả null nếu đạt, hoặc chuỗi mô tả lỗi. */
+    static void check(String name, Callable<String> body) {
+        total++;
+        try {
+            String err = body.call();
+            if (err == null) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": " + err);
+        } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    /** Đồng hồ giả: chỉ đổi khi test gọi advance. */
+    static final class FakeClock implements LongSupplier {
+        private final AtomicLong now = new AtomicLong(1_000_000);
+        public long getAsLong() { return now.get(); }
+        void advance(long ms) { now.addAndGet(ms); }
+    }
+
+    /** Executor thủ công: giữ việc lại, test quyết định lúc nào chạy (mô phỏng DB chưa trả lời). */
+    static final class ManualExecutor implements Executor {
+        final Deque<Runnable> queue = new ArrayDeque<>();
+        public void execute(Runnable r) { queue.add(r); }
+        int pending() { return queue.size(); }
+        void runNext() { queue.poll().run(); }
+    }
+
+    /** DB giả: đếm số lần bị gọi, mô phỏng độ trễ bằng cách đẩy đồng hồ giả, có thể ném lỗi. */
+    static final class FakeDb implements DbPing {
+        final FakeClock clock;
+        int calls;
+        long latencyMs;
+        boolean fail;
+        FakeDb(FakeClock clock) { this.clock = clock; }
+        public boolean ping() throws Exception {
+            calls++;
+            clock.advance(latencyMs);
+            if (fail) throw new Exception("Connection refused");
+            return true;
+        }
+    }
+
+    public static void main(String[] args) {
+        check("probe không bao giờ tự gọi DB", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.markStarted();
+            for (int i = 0; i < 100; i++) { p.startup(); p.liveness(); p.readiness(); }
+            if (db.calls != 0) return "probe đã gọi DB " + db.calls + " lần";
+            if (ex.pending() != 0) return "probe không được tự gửi việc kiểm tra, đó là việc của tick()";
+            if (p.readiness() != Status.DOWN) return "chưa có kết quả kiểm tra DB nào thì readiness phải DOWN";
+            return null;
+        });
+        check("single-flight: DB chưa trả lời thì không tạo thêm lần kiểm tra", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            if (!p.tick()) return "tick đầu tiên phải gửi một lần kiểm tra";
+            if (p.tick() || p.tick()) return "lần trước chưa xong mà tick vẫn gửi thêm";
+            if (ex.pending() != 1) return "đang có " + ex.pending() + " lần kiểm tra chờ chạy, mong đợi 1";
+            ex.runNext();
+            if (!p.tick()) return "lần trước đã xong thì tick phải gửi lần mới";
+            if (ex.pending() != 1) return "pending = " + ex.pending() + ", mong đợi 1";
+            return null;
+        });
+        check("DB chậm: readiness DOWN nhưng liveness vẫn UP", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.markStarted();
+            p.tick(); ex.runNext();                                // DB khỏe, trả lời ngay
+            if (p.readiness() != Status.UP) return "DB khỏe mà readiness không UP";
+            p.tick();                                              // lần mới: DB chưa trả lời
+            c.advance(1_500);
+            if (p.readiness() != Status.UP) return "mới chờ 1500 ms (chưa quá slowMs) thì vẫn dùng kết quả trước, phải UP";
+            c.advance(501);
+            if (p.readiness() != Status.DOWN) return "đã chờ DB 2001 ms (> slowMs 2000) mà readiness vẫn UP";
+            if (p.liveness() != Status.UP) return "DB chậm không được làm liveness DOWN (kubelet sẽ restart Pod)";
+            if (p.startup() != Status.UP) return "startup đã xong thì luôn UP";
+            db.latencyMs = 1_000;
+            ex.runNext();                                          // DB trả lời đúng nhưng tổng cộng mất 3001 ms
+            if (p.readiness() != Status.DOWN) return "trả lời đúng nhưng chậm 3001 ms vẫn phải DOWN";
+            if (p.liveness() != Status.UP) return "liveness phải UP sau lần kiểm tra chậm";
+            return null;
+        });
+        check("DB hồi phục: readiness tự UP lại, không cần restart", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.markStarted();
+            db.latencyMs = 4_000;
+            p.tick(); ex.runNext();
+            if (p.readiness() != Status.DOWN) return "DB trả lời sau 4000 ms phải DOWN";
+            db.latencyMs = 5;
+            if (!p.tick()) return "lần kiểm tra trước đã xong, tick phải gửi lần mới";
+            ex.runNext();
+            if (p.readiness() != Status.UP) return "DB trả lời sau 5 ms mà readiness không UP lại";
+            return null;
+        });
+        check("kết quả quá cũ (scheduler ngừng tick) thì readiness DOWN", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.markStarted();
+            p.tick(); ex.runNext();
+            c.advance(15_000);
+            if (p.readiness() != Status.UP) return "kết quả đúng 15000 ms tuổi (= maxAge) vẫn còn dùng được";
+            c.advance(1);
+            if (p.readiness() != Status.DOWN) return "kết quả 15001 ms tuổi (> maxAge) phải DOWN";
+            if (p.liveness() != Status.UP) return "kết quả cũ không liên quan tới liveness";
+            return null;
+        });
+        check("DB lỗi kết nối: readiness DOWN và lần kiểm tra sau vẫn chạy được", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.markStarted();
+            db.fail = true;
+            p.tick();
+            try { ex.runNext(); } catch (Throwable t) { return "lỗi của DB không được lọt ra khỏi thread kiểm tra: " + t; }
+            if (p.readiness() != Status.DOWN) return "DB ném lỗi mà readiness không DOWN";
+            db.fail = false;
+            if (!p.tick()) return "sau một lần lỗi, tick phải gửi được lần kiểm tra mới (nhớ dọn cờ trong finally)";
+            ex.runNext();
+            if (p.readiness() != Status.UP) return "DB hết lỗi mà readiness không UP";
+            return null;
+        });
+        check("vòng đời: chưa boot xong hoặc đang tắt thì readiness DOWN, liveness chỉ theo trạng thái nội bộ", () -> {
+            FakeClock c = new FakeClock(); ManualExecutor ex = new ManualExecutor(); FakeDb db = new FakeDb(c);
+            ProbeService p = new ProbeService(c, ex, db, 2_000, 15_000);
+            p.tick(); ex.runNext();                                // DB khỏe
+            if (p.startup() != Status.DOWN || p.readiness() != Status.DOWN) return "chưa markStarted: startup và readiness phải DOWN";
+            p.markStarted();
+            if (p.startup() != Status.UP || p.readiness() != Status.UP) return "đã boot xong và DB khỏe: startup, readiness phải UP";
+            p.beginShutdown();
+            if (p.readiness() != Status.DOWN) return "đang tắt thì readiness phải DOWN dù DB khỏe";
+            if (p.liveness() != Status.UP) return "đang tắt thì liveness vẫn UP: process vẫn khỏe, chỉ readiness báo việc tắt";
+            p.markBroken();
+            if (p.liveness() != Status.DOWN) return "markBroken thì liveness phải DOWN";
+            return null;
+        });
+        check("thread thật: single-flight và kết quả nhìn thấy được giữa các thread", () -> {
+            FakeClock c = new FakeClock();
+            ExecutorService real = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "db-checker");
+                t.setDaemon(true);
+                return t;
+            });
+            CountDownLatch pingStarted = new CountDownLatch(1), release = new CountDownLatch(1), done = new CountDownLatch(1);
+            DbPing slow = () -> { pingStarted.countDown(); release.await(); return true; };
+            Executor checker = r -> real.execute(() -> { try { r.run(); } finally { done.countDown(); } });
+            ProbeService p = new ProbeService(c, checker, slow, 2_000, 15_000);
+            p.markStarted();
+            try {
+                if (!p.tick()) return "tick đầu tiên phải gửi kiểm tra";
+                if (!pingStarted.await(5, TimeUnit.SECONDS)) return "kiểm tra DB không chạy trên executor";
+                if (p.tick()) return "đang có lần kiểm tra chạy trên thread khác mà tick vẫn gửi thêm";
+                if (p.liveness() != Status.UP) return "đang chờ DB thì liveness vẫn phải UP";
+                release.countDown();
+                if (!done.await(5, TimeUnit.SECONDS)) return "lần kiểm tra không kết thúc";
+                if (p.readiness() != Status.UP) return "DB đã trả lời đúng (0 ms theo đồng hồ giả) mà readiness không UP";
+                if (!p.tick()) return "lần trước đã xong thì tick phải gửi lần mới";
+                return null;
+            } finally {
+                release.countDown();
+                real.shutdown();
+                real.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `/** Một lần kiểm tra DB (ví dụ SELECT 1 có timeout ngắn). true = DB trả lời đúng. */
+interface DbPing { boolean ping() throws Exception; }
+
+enum Status { UP, DOWN }
+
+class ProbeService {
+    private static final long NONE = Long.MIN_VALUE;   // không có lần kiểm tra nào đang chạy
+
+    /** Bất biến: ok và thời điểm luôn được đọc cùng nhau, không bao giờ thấy nửa cũ nửa mới. */
+    private record Result(boolean ok, long finishedAt) {}
+
+    private final LongSupplier clock;   // mili-giây; test dùng đồng hồ giả
+    private final Executor checker;     // thread nền chạy kiểm tra DB, KHÔNG phải thread trả lời probe
+    private final DbPing db;
+    private final long slowMs;          // DB trả lời chậm hơn ngưỡng này: coi như chưa sẵn sàng
+    private final long maxAgeMs;        // kết quả cũ hơn ngưỡng này: không còn giá trị
+
+    private volatile boolean started, broken, shuttingDown;
+    private final AtomicLong inFlightSince = new AtomicLong(NONE);   // cờ single-flight và mốc thời gian trong MỘT biến
+    private volatile Result last;                                      // null: chưa có kết quả nào
+
+    ProbeService(LongSupplier clock, Executor checker, DbPing db, long slowMs, long maxAgeMs) {
+        this.clock = clock;
+        this.checker = checker;
+        this.db = db;
+        this.slowMs = slowMs;
+        this.maxAgeMs = maxAgeMs;
+    }
+
+    void markStarted()   { started = true; }        // boot xong (như ReadinessState.ACCEPTING_TRAFFIC)
+    void markBroken()    { broken = true; }         // lỗi nội bộ chỉ restart mới sửa (như LivenessState.BROKEN)
+    void beginShutdown() { shuttingDown = true; }   // nhận SIGTERM (như ReadinessState.REFUSING_TRAFFIC)
+
+    boolean tick() {
+        long now = clock.getAsLong();
+        if (!inFlightSince.compareAndSet(NONE, now)) return false;   // đã có một lần đang chạy: không chồng thêm
+        try {
+            checker.execute(() -> runCheck(now));
+            return true;
+        } catch (RejectedExecutionException e) {
+            inFlightSince.set(NONE);
+            return false;
+        }
+    }
+
+    private void runCheck(long since) {
+        boolean ok = false;
+        try {
+            ok = db.ping();
+        } catch (Exception e) {
+            ok = false;                                   // lỗi kết nối, timeout của driver: chưa sẵn sàng
+        } finally {
+            long end = clock.getAsLong();
+            last = new Result(ok && end - since <= slowMs, end);   // trả lời đúng nhưng quá chậm vẫn là DOWN
+            inFlightSince.set(NONE);                      // ghi kết quả TRƯỚC, rồi mới mở cho lần sau
+        }
+    }
+
+    Status startup() { return started ? Status.UP : Status.DOWN; }
+
+    Status liveness() { return broken ? Status.DOWN : Status.UP; }   // không đọc bất cứ thứ gì về DB
+
+    Status readiness() {
+        if (!started || shuttingDown) return Status.DOWN;
+        long now = clock.getAsLong();
+        long since = inFlightSince.get();
+        if (since != NONE && now - since > slowMs) return Status.DOWN;   // chờ DB quá lâu: không đợi kết quả
+        Result r = last;
+        if (r == null || now - r.finishedAt() > maxAgeMs) return Status.DOWN;   // chưa biết, hoặc kết quả đã cũ
+        return r.ok() ? Status.UP : Status.DOWN;
+    }
+}`,
+      hints: [
+        'Gộp cờ single-flight và mốc thời gian vào một {{AtomicLong inFlightSince}} ({{Long.MIN_VALUE}} nghĩa là không có lần nào đang chạy); {{tick()}} dùng {{compareAndSet(NONE, now)}} để chỉ một lần thắng.',
+        'Lưu kết quả bằng một record bất biến {{Result(ok, finishedAt)}} trong field {{volatile}}: readiness đọc một lần là có cặp giá trị nhất quán.',
+        'Trong việc kiểm tra, ghi kết quả và xoá {{inFlightSince}} trong {{finally}}; ghi kết quả trước rồi mới xoá cờ.',
+      ],
+      explain: `**Tóm tắt:** probe chỉ đọc hai biến (lần kiểm tra đang chạy từ lúc nào, kết quả gần nhất) nên trả lời ngay; mọi lời gọi DB nằm ở thread nền, mỗi lúc tối đa một lần.
+
+Vì sao từng chi tiết:
+- **Đặt cờ trong {{tick}}, trước khi {{execute}}**: nếu đặt cờ bên trong việc kiểm tra, trong khoảng từ lúc gửi tới lúc thread nền bắt đầu chạy, tick tiếp theo vẫn thấy "không có ai" và gửi thêm. Đó đúng là hiện tượng health check chồng nhau khi DB chậm; test single-flight dùng executor thủ công để bắt lỗi này.
+- **Một {{AtomicLong}} cho cả cờ lẫn mốc thời gian**: nếu tách thành một boolean và một long, readiness có thể đọc cờ mới với mốc cũ và tính sai thời gian đã chờ.
+- **Luật "đang chờ quá slowMs thì DOWN"**: thiếu luật này, readiness vẫn báo UP theo kết quả cũ suốt lúc DB treo, cho tới khi kết quả hết hạn sau {{maxAgeMs}}.
+- **Luật kết quả hết hạn**: scheduler chết hoặc thread nền treo thì kết quả cũ dần; không biết DB thế nào thì không nhận traffic.
+- **Liveness chỉ nhìn {{broken}}**: DB treo bao lâu kubelet cũng không restart Pod; DB hồi phục thì lần kiểm tra kế tiếp đưa readiness về UP (test "DB hồi phục").
+- **{{finally}}**: một lần {{ping()}} ném lỗi mà không xoá cờ thì single-flight kẹt vĩnh viễn và readiness DOWN mãi mãi.
+
+| Cách làm | Khi DB treo 30 giây | Số lời gọi DB cùng lúc |
+|---|---|---|
+| Probe gọi DB đồng bộ, không timeout | Mỗi lần probe giữ một thread tới khi DB trả lời | Tăng theo số lần probe chồng nhau |
+| Probe gọi DB qua {{Future.get(timeout)}} | Probe trả lời đúng hạn, nhưng việc bên dưới có thể vẫn chạy | Vẫn có thể chồng nhau |
+| Kiểm tra nền single-flight (bài này) | Readiness DOWN sau {{slowMs}}, probe vẫn trả lời ngay | Tối đa 1 |
+
+Lỗi hay gặp: gọi {{db.ping()}} ngay trong {{readiness()}} "cho chắc", hoặc cho liveness đọc kết quả DB "vì DB là phụ thuộc quan trọng nhất". Cả hai đều đưa DB chậm vào đúng con đường của kubelet.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Liveness chỉ include {{livenessState}} và nằm trên cổng 8080. DB chậm, cả 200 thread Tomcat đều đang chờ kết nối HikariCP ({{connectionTimeout}} 30 giây). Vì sao Pod vẫn bị restart?',
+      options: [
+        'Vì LivenessState tự chuyển BROKEN khi DB chậm',
+        'Vì request liveness của kubelet phải xếp hàng chờ thread Tomcat, quá timeoutSeconds 1 giây nên bị tính là fail',
+        'Vì readiness fail kéo theo liveness fail',
+        'Vì HikariCP gửi SIGTERM cho process khi pool cạn',
+      ],
+      answer: 1,
+      explain: '{{LivenessState}} không đổi khi DB chậm, nhưng request liveness của kubelet cần một thread Tomcat mới được xử lý. Khi 200 thread đều đang chờ HikariCP, request probe xếp hàng quá {{timeoutSeconds}} (1 giây) và bị tính là fail; đủ {{failureThreshold}} lần thì restart. LivenessState không tự chuyển BROKEN, app phải chủ động publish. Readiness và liveness là hai probe độc lập, cái này fail không kéo cái kia. HikariCP không gửi tín hiệu nào cho process.',
+    },
+    {
+      q: 'Readiness include indicator {{db}} mặc định, HikariCP không đặt {{connectionTestQuery}}. DB treo, probe có {{timeoutSeconds: 1}}. Phía server, mỗi lần probe diễn ra thế nào?',
+      options: [
+        'Request health dừng ngay khi kubelet bỏ cuộc sau 1 giây',
+        'Indicator db bỏ qua DB khi pool cạn và trả UP',
+        'Kubelet chờ tới khi DB trả lời rồi mới tính kết quả',
+        'Request health vẫn chạy tiếp: chờ mượn kết nối tới connectionTimeout rồi gọi Connection.isValid(0) không giới hạn thời gian; các lần probe sau chồng lên',
+      ],
+      answer: 3,
+      explain: 'Kubelet đóng kết nối sau 1 giây, nhưng thread phía server vẫn chặn ở bước mượn kết nối (tới {{connectionTimeout}}, mặc định 30 giây) rồi ở {{Connection.isValid(0)}}, mà 0 nghĩa là không giới hạn thời gian; mỗi chu kỳ probe lại thêm một request treo. Thread đang chặn trong JDBC không tự dừng chỉ vì client đã đi, nên phương án đầu sai. Indicator {{db}} không bỏ qua DB khi pool cạn: nó chờ. Kubelet không chờ quá {{timeoutSeconds}}: hết giờ là tính fail.',
+    },
+    {
+      q: 'Readiness dùng kết quả kiểm tra DB chạy nền với maxAge 15 giây. Lần kiểm tra gần nhất OK lúc 10:00:00, sau đó scheduler bị treo; bây giờ là 10:00:40. Readiness nên trả gì?',
+      options: [
+        'DOWN: kết quả đã cũ, không còn biết DB thế nào',
+        'UP: lần gần nhất DB vẫn OK',
+        'Gọi DB trực tiếp ngay trong probe để chắc chắn',
+        'Chờ lần kiểm tra kế tiếp chạy xong rồi mới trả lời kubelet',
+      ],
+      answer: 0,
+      explain: 'Kết quả 40 giây tuổi đã vượt maxAge 15 giây: không còn biết DB thế nào nên readiness DOWN, Pod tạm rút khỏi Service nhưng không bị restart. Trả UP theo kết quả cũ là đoán, có thể đưa traffic vào Pod không dùng được DB. Gọi DB trực tiếp trong probe đưa lại đúng vấn đề health check chồng nhau. Chờ lần kiểm tra kế tiếp thì probe bị chặn, quá {{timeoutSeconds}} vẫn bị tính fail.',
+    },
+    {
+      q: 'Khi nào app nên publish {{LivenessState.BROKEN}}?',
+      options: [
+        'Khi DB phản hồi chậm hơn 2 giây',
+        'Khi đang graceful shutdown để kubelet tắt nhanh hơn',
+        'Khi trạng thái nội bộ hỏng mà chỉ restart mới sửa được: thread nền quan trọng đã chết, deadlock, cache nội bộ hỏng',
+        'Khi Redis dùng chung đang failover',
+      ],
+      answer: 2,
+      explain: '{{LivenessState.BROKEN}} khiến kubelet restart container, nên chỉ dùng khi restart thật sự sửa được: deadlock, thread nền quan trọng đã chết, cache nội bộ hỏng. DB chậm và Redis failover là lỗi bên ngoài: restart không sửa được mà còn gây restart hàng loạt. Khi graceful shutdown, liveness vẫn {{CORRECT}} (Spring Boot chỉ chuyển readiness sang {{REFUSING_TRAFFIC}}) vì process vẫn khỏe và đang drain request; báo BROKEN không làm Pod tắt nhanh hơn: thời gian tắt do drain timeout và grace period quyết định, còn khi Pod đã bị xoá thì kubelet ngừng chạy liveness probe (coi như thành công).',
+    },
+  ],
+  related: ['microservices-062', 'devops-216', 'spring-047', 'api-012', 'scenario-006'],
+  tags: ['Kubernetes', 'readiness', 'liveness', 'startup probe', 'Spring Boot Actuator', 'HikariCP', 'Tomcat', 'single-flight'],
+},
 );

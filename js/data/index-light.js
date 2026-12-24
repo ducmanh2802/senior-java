@@ -4764,6 +4764,8 @@ window.DATA_INDEX = {
     {"id":"lesson-devops-031","track":"devops","order":31,"title":"Readiness vs liveness: probe DB chậm và tại sao liveness không kiểm tra DB","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-devops-032","track":"devops","order":32,"title":"Giải xung đột dependency: Maven nearest-wins, Gradle highest-version, BOM và NoSuchMethodError","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-devops-033","track":"devops","order":33,"title":"Build cache key: input nào làm cache hit/miss và reproducible build","level":"senior","minutes":40,"ex":2},
+    {"id":"lesson-devops-034","track":"devops","order":34,"title":"Graceful shutdown theo từng request: completed, rejected, aborted và request nào retry được","level":"senior","minutes":45,"ex":2},
+    {"id":"lesson-devops-035","track":"devops","order":35,"title":"Readiness vs liveness khi DB chậm: kiểm tra DB chạy nền, probe không chặn và bẫy liveness chết theo thread pool","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-architecture-001","track":"architecture","order":1,"title":"Parking Lot: Strategy cho tính phí và Factory cho loại xe","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-002","track":"architecture","order":2,"title":"Elevator: State pattern và chiến lược điều phối","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-003","track":"architecture","order":3,"title":"Notification Service: Observer và nguyên tắc Open/Closed","level":"mid","minutes":25,"ex":1},
