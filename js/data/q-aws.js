@@ -9416,10 +9416,10 @@ Hãy hình dung kho hàng chia thành nhiều kệ theo mã bưu chính. Partiti
 1. DynamoDB băm partition key để chọn phân vùng. Giá trị giống nhau luôn vào cùng một chỗ.
 2. Khoá theo ngày biến toàn bộ giao dịch trong ngày thành một giá trị duy nhất. Tới trưa, lượt ghi dồn vào đúng phân vùng của hôm nay.
 3. Một phân vùng có trần cứng khoảng 1000 WCU cho một partition key. Vượt trần thì DynamoDB trả lỗi ProvisionedThroughputExceededException, ứng dụng báo lỗi thanh toán dù bảng on-demand tổng dung lượng còn dư nhiều.
-4. Adaptive capacity chỉ mượn sức từ phân vùng lạnh trong một khoảng giới hạn và không phá được trần của một partition key đơn lẻ nhận toàn bộ tải.
-5. Vì DynamoDB không cho đổi partition key của bảng đã tồn tại, đường sửa duy nhất là bảng mới với khoá đúng từ đầu và một kế hoạch chuyển đổi an toàn.
+4. Adaptive capacity chỉ mượn sức từ phân vùng lạnh trong một khoảng giới hạn và không phá được trần của một partition key đơn lẻ nhận toàn bộ tải. DynamoDB có thể tách một item collection theo sort key, nhưng cách này không giúp khi lượt ghi luôn dồn vào cuối dải sort key tăng dần theo thời gian (giao dịch mới nhất trong ngày) hoặc khi bảng có LSI.
+5. DynamoDB không cho đổi key schema của bảng đã tồn tại. Muốn chữa cháy ngay trên bảng cũ thì dùng write sharding: giá trị khoá mới thêm hậu tố, ví dụ {{TXN#2026-12-24#0}} đến {{TXN#2026-12-24#19}} (chỉ đổi giá trị, không đổi schema), đổi lại mọi truy vấn theo ngày phải đọc đủ 20 shard rồi gộp kết quả. Sửa tận gốc vẫn là bảng mới với khoá theo truy vấn nóng và một kế hoạch chuyển đổi an toàn.
 
-### Thiết bị kế bảng mới: khoá theo cách truy vấn, không theo ngày
+### Thiết kế bảng mới: khoá theo cách truy vấn, không theo ngày
 | Truy vấn thật | Khoá phù hợp | Vì sao |
 |---|---|---|
 | Lịch sử giao dịch của một tài khoản | Partition key là accountId, sort key là thời điểm và mã giao dịch | Gom giao dịch của một người và sắp xếp theo giờ rất nhanh |
@@ -9439,14 +9439,14 @@ Khoá theo ngày nghe có lý cho báo cáo nhưng báo cáo là việc đọc m
 
 ### Ví dụ code: ghi song song có hàng đợi cứu khi bảng mới lỗi
 ~~~java
-// Ghi giao dich vao bang cu (nguon su that tam thoi) va bang moi.
-// Neu bang moi loi thi cho vao hang doi thu lai, khong lam hong thanh toan dang chay.
+// Ghi giao dịch vào bảng cũ (nguồn sự thật tạm thời) và bảng mới.
+// Nếu bảng mới lỗi thì cho vào hàng đợi thử lại, không làm hỏng thanh toán đang chạy.
 public void ghiGiaoDich(Map<String, AttributeValue> itemCu, Map<String, AttributeValue> itemMoi) {
     ddb.putItem(PutItemRequest.builder().tableName("transactions-old").item(itemCu).build());
     try {
         ddb.putItem(PutItemRequest.builder().tableName("transactions-new").item(itemMoi).build());
     } catch (RuntimeException loi) {
-        // Dua vao SQS de mot job nen ghi lai bang moi trong vai phut
+        // Đưa vào SQS để một job nền ghi lại bảng mới trong vài phút
         sqs.sendMessage(boYeuCauGhiLai(itemMoi));
         baoCanhBao("ghi-bang-moi-that-bai", loi);
     }
@@ -9461,7 +9461,7 @@ public void ghiGiaoDich(Map<String, AttributeValue> itemCu, Map<String, Attribut
 - **Chép dữ liệu cũ đúng giờ cao điểm.** Triệu chứng: việc chép tranh dung lượng ghi với traffic thật làm nghẽn thêm. Cách tránh: chép nền với tốc độ ghi có giới hạn và tránh khung giờ nóng.
 
 ### Ví dụ đời thực
-Một ví điện tử ghi khoảng 3,5 triệu giao dịch mỗi ngày, giờ trưa đạt đỉnh khoảng 1.600 lượt ghi mỗi giây. Partition key theo ngày khiến mọi lượt ghi trưa dồn vào một phân vùng, vượt xa trần 1.000 WCU, khoảng 4 phần trăm request thanh toán bị throttle và phải thử lại. Đội mở CloudWatch và Contributor Insights: một phân vùng ăn trọn phần lớn dung lượng ghi của cả bảng trong khi các phân vùng còn lại gần như trống. Họ tạo bảng mới khoá theo accountId và thời điểm, ghi song song có hàng đợi cứu, chép nền 45 ngày dữ liệu nóng ngoài giờ cao điểm, đối chiếu tổng tiền theo ngày lệch phải bằng không trước khi chuyển đọc. Sau hai tuần chuyển dần, lỗi throttle giờ trưa biến mất, độ trễ ghi p99 còn khoảng 25 mili giây. Bảng cũ giữ chỉ đọc thêm một kỳ đối soát tháng rồi mới xoá. Bài học đắt nhất không nằm ở khoá mới, mà nằm ở việc dám giữ đường lui đủ lâu để không đánh cược cả hệ thống thanh toán vào một đêm chuyển đổi.
+Một ví điện tử ghi khoảng 35 triệu giao dịch mỗi ngày, giờ trưa đạt đỉnh khoảng 1.600 lượt ghi mỗi giây. Partition key theo ngày khiến mọi lượt ghi trưa dồn vào một phân vùng, vượt xa trần 1.000 WCU, khoảng 4 phần trăm request thanh toán bị throttle và phải thử lại. Đội mở CloudWatch và Contributor Insights: metric WriteKeyRangeThroughputThrottleEvents vọt lên đúng giờ trưa, và một partition key duy nhất (ngày hôm nay) chiếm gần hết lượt ghi lẫn lượt bị throttle, trong khi dung lượng tổng của bảng còn dư nhiều. Họ tạo bảng mới khoá theo accountId và thời điểm, ghi song song có hàng đợi cứu, chép nền 45 ngày dữ liệu nóng ngoài giờ cao điểm, đối chiếu tổng tiền theo ngày lệch phải bằng không trước khi chuyển đọc. Sau hai tuần chuyển dần, lỗi throttle giờ trưa biến mất, độ trễ ghi p99 còn khoảng 25 mili giây. Bảng cũ giữ chỉ đọc thêm một kỳ đối soát tháng rồi mới xoá. Bài học đắt nhất không nằm ở khoá mới, mà nằm ở việc dám giữ đường lui đủ lâu để không đánh cược cả hệ thống thanh toán vào một đêm chuyển đổi.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi chẩn đoán hot partition trước: mọi giao dịch hôm nay cùng một partition key theo ngày nên dồn vào một phân vùng, chạm trần khoảng nghìn WCU của một partition key dù bảng on-demand còn dư dung lượng tổng. Adaptive capacity không cứu được trường hợp một khoá đơn lẻ nhận toàn bộ tải. DynamoDB không sửa được partition key trên bảng đã có dữ liệu, nên tôi tạo bảng mới với partition key là accountId và sort key là thời điểm kèm mã giao dịch, thêm GSI cho merchant và cho tra cứu đơn lẻ. Khi đang chạy production, tôi ghi song song vào cả hai bảng, lỗi ghi bảng mới được đưa vào hàng đợi thử lại thay vì làm hỏng thanh toán, rồi chép nền dữ liệu nóng ngoài giờ cao điểm. Tôi đối chiếu số lượng và tổng tiền theo ngày và theo tài khoản mẫu, chuyển đọc theo tỷ lệ 5, 25, 50 rồi 100 phần trăm sau cờ tính năng, và giữ bảng cũ chỉ đọc ít nhất hai tuần làm đường lui. Báo cáo cuối ngày không được quyết định khoá của bảng ghi, vì khoá phải theo truy vấn nóng nhất."
@@ -9491,13 +9491,13 @@ Vùng phụ giống chi nhánh dự phòng của ngân hàng: kho tiền sao ch�
 - **Warm standby**: vùng phụ chạy thu nhỏ liên tục, thường hai task tối thiểu cho mỗi service, sẵn sàng scale lên khi cần.
 - **Pilot light**: vùng phụ gần như tắt, chỉ giữ dữ liệu và mã triển khai hạ tầng, khi cần mới dựng compute, rẻ nhưng khôi phục chậm.
 - **Replica ở vùng khác**: bản sao cơ sở dữ liệu ở vùng phụ nhận dữ liệu sao chép bất đồng bộ, muốn ghi thật phải thăng cấp nó thành chính.
-- **KMS**: dịch vụ quản lý khoá mã hoá của AWS. Khoá thuộc một vùng cụ thể, vùng phụ không tự dùng được khoá của vùng chính.
+- **KMS**: dịch vụ quản lý khoá mã hoá của AWS. Khoá thuộc một vùng cụ thể, vùng phụ không tự dùng được khoá của vùng chính. Dữ liệu đã mã hoá ở tầng ứng dụng bằng khoá vùng chính chỉ giải mã được ở vùng phụ nếu dùng multi-Region key (khoá bản sao ở vùng phụ có cùng key material và key ID); một khoá mới tạo độc lập ở vùng phụ không giải mã được ciphertext cũ, và không thể đổi một khoá single-Region có sẵn thành multi-Region.
 - **Secrets Manager**: dịch vụ giữ mật khẩu và chứng chỉ. Secret phải được tạo sẵn hoặc sao chép sang vùng phụ thì ứng dụng ở đó mới đăng nhập được.
 - **Thăng cấp (promote)**: nâng bản sao cơ sở dữ liệu vùng phụ thành nguồn ghi chính thức.
 - **TTL DNS**: thời gian trình duyệt và máy khách giữ bản ghi địa chỉ cũ trong bộ nhớ đệm trước khi hỏi lại.
 
 ### Bước 1: đổi RPO từ giây trừu tượng thành giao dịch bị đe doạ
-Hệ thống xử lý đỉnh 1.500 giao dịch mỗi giây. Lag sao chép bình thường 0,8 đến 2 giây nghĩa là tại thời điểm vùng chính mất đột ngột, khoảng 1.200 đến 3.000 giao dịch vừa ghi ở vùng chính chưa kịp tới vùng phụ. Lag vọt lên 20 giây trong lúc chạy job đối soát batch đêm thì con số đe doạ thành 30.000 giao dịch. Mục tiêu RPO dưới 5 giây ở giờ đỉnh đồng nghĩa chấp nhận tối đa khoảng 7.500 giao dịch ở trạng thái chưa rõ kết quả. Nghiệp vụ phải ký trên con số giao dịch và phải có quy trình đối soát với ngân hàng đối tác để xác định giao dịch nào thật sự đã trừ tiền, thay vì cãi nhau về vài giây trừu tượng. Đây là điểm khác biệt giữa diễn tập để báo cáo và diễn tập để ra quyết định.
+Hệ thống xử lý đỉnh 1.500 giao dịch mỗi giây. Lag sao chép bình thường 0,8 đến 2 giây nghĩa là tại thời điểm vùng chính mất đột ngột, khoảng 1.200 đến 3.000 giao dịch vừa ghi ở vùng chính chưa kịp tới vùng phụ. Nếu lag vọt lên 20 giây ở giờ đỉnh, ví dụ khi job đối soát batch chạy chồng lên giờ cao điểm, con số đe doạ thành 30.000 giao dịch. Mục tiêu RPO dưới 5 giây ở giờ đỉnh đồng nghĩa chấp nhận tối đa khoảng 7.500 giao dịch ở trạng thái chưa rõ kết quả. Nghiệp vụ phải ký trên con số giao dịch và phải có quy trình đối soát với ngân hàng đối tác để xác định giao dịch nào thật sự đã trừ tiền, thay vì cãi nhau về vài giây trừu tượng. Đây là điểm khác biệt giữa diễn tập để báo cáo và diễn tập để ra quyết định.
 
 ### Bước 2: mổ xẻ 47 phút đo được ở buổi diễn tập đầu tiên
 | Đoạn gây chậm | Số phút | Nguyên nhân thật |
@@ -9509,14 +9509,14 @@ Hệ thống xử lý đỉnh 1.500 giao dịch mỗi giây. Lag sao chép bình
 | Kiểm chứng nghiệp vụ thủ công | 6 | Không có kịch bản kiểm tra tự động, đội mở tay từng màn hình xem có giao dịch mẫu hay không |
 | Tổng đo được | 47 | Mục tiêu trên giấy là 10 phút |
 
-Không một phút nào trong bảng trên do cơ sở dữ liệu tự thân chậm. Toàn bộ là phụ thuộc chưa được kiểm chứng ở vùng phụ và quy trình con người chưa được tự động hoá.
+Ngoài 9 phút chờ bản sao bắt kịp lag, không phút nào do cơ sở dữ liệu tự thân chậm: 38 phút còn lại là phụ thuộc chưa được kiểm chứng ở vùng phụ và quy trình con người chưa được tự động hoá.
 
 ### Bước 3: thiết kế lại vùng chờ để lỗi lộ ra mỗi ngày, không chờ thảm hoạ
-1. **Mọi phụ thuộc vùng phụ phải tồn tại từ trước.** Secret được sao chép sang vùng phụ, khoá KMS của vùng phụ được tạo sẵn, ảnh container được sao chép sang registry của vùng phụ, hàng đợi tin nhắn được dựng sẵn, tham số kết nối đọc từ cấu hình theo vùng chứ không nằm cứng trong mã.
-2. **Task thu nhỏ ở vùng phụ tự kiểm chứng liên tục.** Hai task tối thiểu không chỉ ngồi chờ mà mỗi phút kiểm tra giải mã được secret của vùng mình, đọc được cơ sở dữ liệu phụ, và quyền ghi khoá. Hỏng món nào thì cảnh báo nổ ngay hôm đó, khi chưa có sự cố.
-3. **Thăng cấp thành kịch bản tự động có đo giờ từng đoạn.** Mỗi hãng mục trong runbook đều bấm giờ: phát hiện, thăng cấp, scale compute, chuyển DNS, giao dịch mẫu đầu tiên thành công. Đoạn nào vượt ngân sách thời gian của nó thì thành việc tồn đọng có chủ sở hữu.
+1. **Mọi phụ thuộc vùng phụ phải tồn tại từ trước.** Secret được sao chép sang vùng phụ, khoá KMS của vùng phụ được tạo sẵn (multi-Region key nếu ứng dụng phải giải mã dữ liệu đã mã hoá ở vùng chính), ảnh container được sao chép sang registry của vùng phụ, hàng đợi tin nhắn được dựng sẵn, tham số kết nối đọc từ cấu hình theo vùng chứ không nằm cứng trong mã.
+2. **Task thu nhỏ ở vùng phụ tự kiểm chứng liên tục.** Hai task tối thiểu không chỉ ngồi chờ mà mỗi phút kiểm tra giải mã được secret của vùng mình, đọc được cơ sở dữ liệu phụ, và quyền dùng khoá KMS của vùng phụ để mã hoá, giải mã. Hỏng món nào thì cảnh báo nổ ngay hôm đó, khi chưa có sự cố.
+3. **Thăng cấp thành kịch bản tự động có đo giờ từng đoạn.** Mỗi hạng mục trong runbook đều bấm giờ: phát hiện, thăng cấp, scale compute, chuyển DNS, giao dịch mẫu đầu tiên thành công. Đoạn nào vượt ngân sách thời gian của nó thì thành việc tồn đọng có chủ sở hữu.
 4. **TTL DNS hạ xuống 60 giây từ trước**, và thứ tự chuyển đổi được viết rõ: xác nhận vùng chính đã bị cách ly trước khi cho vùng phụ ghi, tránh hai vùng cùng ghi thanh toán một lúc.
-5. **Diễn tập ngắn hàng tháng, diễn tập đầy đủ hằng quý.** Diễn tập ngắn chỉ thăng cấp bản sao lên môi trường thử của vùng phụ và chạy kiểm chứng tự động, không chuyển traffic khách thật.
+5. **Diễn tập ngắn hàng tháng, diễn tập đầy đủ hằng quý.** Diễn tập ngắn không thăng cấp chính bản sao DR (thăng cấp sẽ cắt sao chép, phải dựng lại bản sao từ đầu): tạo thêm một bản sao tạm ở vùng phụ rồi thăng cấp bản đó trong môi trường thử, chạy kiểm chứng tự động, không chuyển traffic khách thật.
 
 ### Bảng chọn mức sẵn sàng của vùng phụ bằng tiền và thời gian
 | Mức | Vùng phụ có gì | RTO điển hình | Chi phí tăng thêm so với một vùng |
@@ -9525,19 +9525,19 @@ Không một phút nào trong bảng trên do cơ sở dữ liệu tự thân ch
 | Warm standby được kiểm chứng liên tục | Bản sao cơ sở dữ liệu, hai task tối thiểu tự kiểm tra phụ thuộc, DNS TTL thấp | 10 đến 20 phút | Khoảng 30 đến 50 phần trăm |
 | Hot standby | Compute chạy gần đầy đủ như vùng chính | 2 đến 5 phút | Khoảng 70 đến 90 phần trăm |
 
-Bảng này là khung minh hoạ cho hệ thống có Aurora hoặc RDS sao chép và ECS ở hai vùng Singapore để đội hình dung thứ tự độ lớn. Điểm cốt yếu: trả thêm tiền mua thời gian khôi phục ngắn hơn, và mức warm chỉ đáng tiền khi phụ thuộc được kiểm chứng liên tục, còn warm trên giấy mà không kiểm chứng thì thực chất là pilot light đội lốt.
+Bảng này là khung minh hoạ cho hệ thống có Aurora hoặc RDS sao chép và ECS ở hai vùng (ví dụ Singapore và Jakarta) để đội hình dung thứ tự độ lớn. Điểm cốt yếu: trả thêm tiền mua thời gian khôi phục ngắn hơn, và mức warm chỉ đáng tiền khi phụ thuộc được kiểm chứng liên tục, còn warm trên giấy mà không kiểm chứng thì thực chất là pilot light đội lốt.
 
 ### Ví dụ code: task vùng phụ tự kiểm chứng phụ thuộc của chính vùng mình
 ~~~java
-// Endpoint san sang cua task thu nho o vung phu.
-// Moi phut mot job kiem tra goi endpoint nay: hong bat ky phu thuoc nao o vung phu
-// deu bao canh bao ngay hom do, thay vi cho den luc failover that.
+// Endpoint sẵn sàng của task thu nhỏ ở vùng phụ.
+// Mỗi phút một job kiểm tra gọi endpoint này: hỏng bất kỳ phụ thuộc nào ở vùng phụ
+// đều báo cảnh báo ngay hôm đó, thay vì chờ đến lúc failover thật.
 @GetMapping("/standby-ready")
 public Map<String, String> kiemTraVungPhu() {
     var ketQua = new LinkedHashMap<String, String>();
-    ketQua.put("secret", thuGiaiMaSecretCuaVungNay());       // secret phai ton tai o vung phu
-    ketQua.put("database", thuDocBanSaoCoSoDuLieu());          // ban sao phai doc duoc
-    ketQua.put("kms", thuMaHoaMotDoanDuLieuMau());             // khoa o vung phu phai dung duoc
+    ketQua.put("secret", thuGiaiMaSecretCuaVungNay());       // secret phải tồn tại ở vùng phụ
+    ketQua.put("database", thuDocBanSaoCoSoDuLieu());          // bản sao phải đọc được
+    ketQua.put("kms", thuMaHoaMotDoanDuLieuMau());             // khoá ở vùng phụ phải dùng được
     return ketQua;
 }
 ~~~
@@ -9549,10 +9549,10 @@ public Map<String, String> kiemTraVungPhu() {
 - **Failover mà không có giao dịch mẫu đo điểm cuối.** Triệu chứng: đội tuyên bố xong khi cơ sở dữ liệu thăng cấp xong, nhưng giao dịch đầu tiên thành công lại trễ thêm chục phút. Cách tránh: RTO đo tới giao dịch thật đầu tiên thành công ở vùng phụ, không đo tới bước trung gian.
 
 ### Ví dụ đời thực
-Một cổng thanh toán đặt RTO 10 phút và RPO dưới 5 giây trong hồ sơ kiểm toán. Buổi diễn tập đầu tiên đo được 47 phút theo bảng mổ xẻ ở trên, đắt nhất là 13 phút task vùng phụ khởi động lỗi vì secret, khoá KMS và địa chỉ cơ sở dữ liệu chưa sẵn sàng ở vùng phụ. Đội dựng lại theo hướng kiểm chứng liên tục: secret sao chép sang vùng phụ, khoá riêng của vùng phụ tạo sẵn, ảnh sao chép registry, tham số theo vùng nạp từ cấu hình, task thu nhỏ tự kiểm tra phụ thuộc mỗi phút, TTL hạ còn 60 giây, runbook tự động bấm giờ từng đoạn và đo tới giao dịch mẫu thành công đầu tiên. Buổi diễn tập kế tiếp đo được 13 phút, trong đó phát hiện và thăng cấp chiếm phần lớn, không còn phút nào chết vì phụ thuộc chưa tồn tại. Chi phí vùng phụ warm khoảng cộng thêm 1.300 đến 1.500 USD mỗi tháng trên nền một vùng khoảng 2.800 USD, phần lớn là bản sao cơ sở dữ liệu và dung lượng sao chép liên vùng, compute chờ tối thiểu chỉ là phần nhỏ. Bài học mang về đội: RTO không mua được bằng cách viết runbook dài hơn, nó mua được bằng cách rút ngắn từng đoạn chậm đã đo được.
+Một cổng thanh toán đặt RTO 10 phút và RPO dưới 5 giây trong hồ sơ kiểm toán. Buổi diễn tập đầu tiên đo được 47 phút theo bảng mổ xẻ ở trên, đắt nhất là 13 phút task vùng phụ khởi động lỗi vì secret, khoá KMS và địa chỉ cơ sở dữ liệu chưa sẵn sàng ở vùng phụ. Đội dựng lại theo hướng kiểm chứng liên tục: secret sao chép sang vùng phụ, khoá KMS ở vùng phụ tạo sẵn (bản sao multi-Region key cho dữ liệu mã hoá ở tầng ứng dụng), ảnh sao chép registry, tham số theo vùng nạp từ cấu hình, task thu nhỏ tự kiểm tra phụ thuộc mỗi phút, TTL hạ còn 60 giây, runbook tự động bấm giờ từng đoạn và đo tới giao dịch mẫu thành công đầu tiên. Buổi diễn tập kế tiếp đo được 13 phút, trong đó phát hiện và thăng cấp chiếm phần lớn, không còn phút nào chết vì phụ thuộc chưa tồn tại. Chi phí vùng phụ warm khoảng cộng thêm 1.300 đến 1.500 USD mỗi tháng trên nền một vùng khoảng 2.800 USD, phần lớn là bản sao cơ sở dữ liệu và dung lượng sao chép liên vùng, compute chờ tối thiểu chỉ là phần nhỏ. Bài học mang về đội: RTO không mua được bằng cách viết runbook dài hơn, nó mua được bằng cách rút ngắn từng đoạn chậm đã đo được.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi đo RTO tới giao dịch thật đầu tiên thành công ở vùng phụ, không đo tới lúc thăng cấp cơ sở dữ liệu xong. Ở buổi diễn tập đầu tiên, hệ thống của chúng tôi đạt mục tiêu 10 phút trên giấy nhưng đo thật được 47 phút, và bảng mổ xẻ cho thấy không phút nào do cơ sở dữ liệu tự thân chậm. Mười một phút ở khâu phát hiện vì ngưỡng cảnh báo lỏng, chín phút thăng cấp vì bản sao còn đuổi lag, mười ba phút task vùng phụ lỗi vòng lặp vì secret chưa sao chép, khoá KMS chưa tồn tại ở vùng phụ và địa chỉ cơ sở dữ liệu còn nằm cứng trỏ về vùng chính, tám phút vì TTL DNS còn 300 giây. Tôi đổi RPO từ giây sang giao dịch: ở đỉnh 1.500 giao dịch mỗi giây, lag hai giây nghĩa là khoảng ba nghìn giao dịch chưa rõ kết quả cần đối soát. Thiết kế lại gồm kiểm chứng phụ thuộc liên tục mỗi phút ngay trên task vùng phụ thu nhỏ, hâm nóng bằng kịch bản thăng cấp tự động bấm giờ từng đoạn, và diễn tập ngắn hàng tháng. Lần đo sau còn mười ba phút, và quan trọng hơn là mọi phút chậm đều có tên và có chủ."
+"Tôi đo RTO tới giao dịch thật đầu tiên thành công ở vùng phụ, không đo tới lúc thăng cấp cơ sở dữ liệu xong. Ở buổi diễn tập đầu tiên, hệ thống đặt mục tiêu 10 phút trên giấy nhưng đo thật được 47 phút, và bảng mổ xẻ cho thấy phần lớn thời gian không nằm ở cơ sở dữ liệu. Mười một phút ở khâu phát hiện vì ngưỡng cảnh báo lỏng, chín phút thăng cấp vì bản sao còn đuổi lag, mười ba phút task vùng phụ lỗi vòng lặp vì secret chưa sao chép, khoá KMS chưa tồn tại ở vùng phụ và địa chỉ cơ sở dữ liệu còn nằm cứng trỏ về vùng chính, tám phút vì TTL DNS còn 300 giây. Tôi đổi RPO từ giây sang giao dịch: ở đỉnh 1.500 giao dịch mỗi giây, lag hai giây nghĩa là khoảng ba nghìn giao dịch chưa rõ kết quả cần đối soát. Thiết kế lại gồm kiểm chứng phụ thuộc liên tục mỗi phút ngay trên task vùng phụ thu nhỏ, kịch bản thăng cấp tự động bấm giờ từng đoạn, và diễn tập ngắn hàng tháng. Lần đo sau còn mười ba phút, và quan trọng hơn là mọi phút chậm đều có tên và có chủ."
 
 > Senior tip: vùng phụ chưa từng diễn tập thì không phải là vùng phụ, nó chỉ là một hoá đơn hạ tầng. Hãy cho task vùng phụ tự kiểm chứng secret, khoá mã hoá và bản sao cơ sở dữ liệu mỗi phút, và đo RTO tới giao dịch thật đầu tiên: hai việc đó biến thảm hoạ failover thành hạng mục vận hành thường ngày có số liệu.`,
   follow: [
@@ -9567,39 +9567,41 @@ Một cổng thanh toán đặt RTO 10 phút và RPO dưới 5 giây trong hồ 
   topic: 'aws',
   level: 'senior',
   q: 'API thanh toán ngân hàng chạy sau ALB cần bảo vệ trước DDoS, bot quét lỗ hổng, SQL injection và brute-force đăng nhập. Bạn thiết kế AWS WAF v2 và AWS Shield thế nào, quy tắc nào ưu tiên, và chi phí tăng bao nhiêu?',
-  a: `**Tóm tắt:** Đặt AWS WAF v2 làm lớp bảo vệ đầu tiên trước ALB (hoặc CloudFront/API Gateway) cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn số request/IP mỗi phút cho endpoint đăng nhập và thanh toán (chặn brute-force), AWS Managed Rules Core Rule Set chặn SQL injection/XSS, AWS Bot Control quản lý bot (chặn scraper, cho phép good bot như uptime monitor), và custom rule chặn User-Agent/IP lạ. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4 cơ bản; Shield Advanced trả phí bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team và giảm phí WAF, giá 3.000 USD/tháng cho mỗi tổ chức (không tính theo resource), chỉ bật cho API ngân hàng quan trọng. WAF là lớp bảo vệ đầu tiên, không thay thế kiểm tra bảo mật trong ứng dụng.
+  a: `**Tóm tắt:** Đặt AWS WAF v2 làm lớp bảo vệ đầu tiên trước ALB (hoặc CloudFront/API Gateway) cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn số request/IP mỗi phút cho endpoint đăng nhập và thanh toán (chặn brute-force), AWS Managed Rules gồm Core Rule Set (chặn XSS, LFI/RFI, request quá cỡ) và SQL database rule group (AWSManagedRulesSQLiRuleSet) chặn SQL injection, AWS Bot Control quản lý bot (chặn scraper, cho phép good bot như uptime monitor), và custom rule chặn User-Agent/IP lạ. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4 cơ bản; Shield Advanced trả phí bảo vệ DDoS lớp 7, hỗ trợ Shield Response Team (SRT) và giảm phí WAF, giá 3.000 USD/tháng cho mỗi tổ chức (không tính theo resource, cam kết 1 năm), chỉ bật cho API ngân hàng quan trọng. WAF là lớp bảo vệ đầu tiên, không thay thế kiểm tra bảo mật trong ứng dụng.
 
 ### Thuật ngữ
 - Web ACL: tập hợp quy tắc WAF gắn vào ALB/CloudFront/API Gateway, đánh giá theo thứ tự ưu tiên.
-- Rate-based rule: giới hạn số request từ một IP trong một khoảng thời gian, chặn brute-force và quét lỗ hổng.
-- AWS Managed Rules (Core Rule Set): quy tắc có sẵn của AWS chặn SQL injection, cross-site scripting, lỗ hổng phổ biến OWASP Top 10.
-- AWS Bot Control: quản lý bot, chặn scraper và bot xấu, cho phép good bot qua token.
+- Rate-based rule: giới hạn số request theo IP (hoặc theo header, query string, khoá tự chọn) trong cửa sổ đánh giá 1, 2, 5 hoặc 10 phút; ngưỡng thấp nhất cho phép là 10 request mỗi cửa sổ. Chặn brute-force và quét lỗ hổng.
+- AWS Managed Rules: nhóm quy tắc có sẵn của AWS. Core Rule Set (AWSManagedRulesCommonRuleSet) chặn cross-site scripting, LFI/RFI, SSRF tới EC2 metadata, request quá cỡ và nhiều lỗ hổng phổ biến trong OWASP Top 10; SQL injection nằm ở nhóm riêng SQL database (AWSManagedRulesSQLiRuleSet), phải thêm cả hai.
+- AWS Bot Control: quản lý bot, chặn scraper và bot xấu, cho bot đã xác minh (search engine, dịch vụ giám sát) đi qua; mức Targeted dùng token từ challenge/CAPTCHA hoặc SDK tích hợp ứng dụng để nhận diện client thật.
 - AWS Shield Standard: miễn phí, bảo vệ DDoS lớp 3/4 (SYN flood, UDP reflection) cho mọi tài khoản AWS.
-- AWS Shield Advanced: trả phí 3.000 USD/tháng/tổ chức, bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team, giảm phí WAF cho resource được bảo vệ.
+- AWS Shield Advanced: trả phí 3.000 USD/tháng/tổ chức (cam kết 1 năm, cộng phí data transfer out), bảo vệ DDoS lớp 7, hỗ trợ Shield Response Team (SRT, tên cũ DDoS Response Team, cần gói Business hoặc Enterprise Support), không tính phí web ACL, rule và request WAF cho resource được bảo vệ (tối đa 50 tỷ request/tháng; phí managed rule group, Bot Control và Fraud Control vẫn tính).
 - CAPTCHA/challenge: WAF yêu cầu người dùng xác minh trước khi vào trang, chặn bot tự động.
-- Sampled request: WAF lưu mẫu request bị chặn để điều tra tại sao bị chặn.
+- Sampled request: khi bật request sampling, WAF giữ mẫu tối đa 100 request khớp mỗi quy tắc (kể cả quy tắc chỉ Count, không chặn) trong 3 giờ gần nhất, để điều tra vì sao request bị chặn hoặc bị đếm.
 
 ### Cơ chế bảo vệ từng bước
-1. Bot quét lỗ hổng: gửi hàng loạt request tới /api/login với các đường dẫn khác nhau. Rate-based rule chặn IP quá ngưỡng, AWS Managed Rules chặn payload SQL injection.
-2. Brute-force đăng nhập: rate-based rule giới hạn 5-10 request/IP/phút cho endpoint đăng nhập, vượt ngưỡng thì CAPTCHA hoặc Block.
-3. DDoS lớp 7: hàng triệu request HTTP đến ALB, WAF với rate-based rule + Shield Advanced chặn tại edge, traffic sạch mới về ALB.
-4. SQL injection: Managed Rule Core Rule Set nhận diện mẫu UNION SELECT, DROP TABLE trong body/query string và trả 403.
+1. Bot quét lỗ hổng: gửi hàng loạt request dò nhiều đường dẫn khác nhau (/admin, /.env, /api/login…). Rate-based rule chặn IP quá ngưỡng, Core Rule Set và SQL database rule group chặn payload khai thác.
+2. Brute-force đăng nhập: rate-based rule có scope-down chỉ cho endpoint đăng nhập, ngưỡng thấp nhất là 10 request/IP trong cửa sổ 1 phút (muốn chặt hơn thì dùng cửa sổ dài hơn, ví dụ 10 request trong 5 phút), vượt ngưỡng thì CAPTCHA hoặc Block.
+3. DDoS lớp 7: hàng triệu request HTTP đến ALB, web ACL gắn trên ALB (rate-based rule, cộng Anti-DDoS managed rule group AWSManagedRulesAntiDDoSRuleSet: từ 26/03/2026 đây là giải pháp mặc định chống HTTP flood, thay tính năng tự động giảm thiểu lớp 7 cũ của Shield Advanced) chặn ngay tại ALB trước khi request tới target; muốn chặn từ edge thì đặt CloudFront phía trước và gắn web ACL vào CloudFront.
+4. SQL injection: SQL database rule group (AWSManagedRulesSQLiRuleSet) nhận diện mẫu UNION SELECT, DROP TABLE trong body/query string và trả 403.
 
 ### Bảng trade-off
 | Phương án | Chi phí | Bảo vệ | Khi dùng |
 |---|---|---|---|
 | Shield Standard | Miễn phí | DDoS lớp 3/4 cơ bản | Mọi tài nguyên AWS |
-| Shield Advanced | 3.000 USD/tháng/tổ chức + phí data transfer | DDoS lớp 7, DRT, giảm phí WAF | API ngân hàng quan trọng, rủi ro DDoS cao |
-| WAF rate-based | ~1 USD/triệu request (web ACL + rule) | Chặn brute-force, quét | Endpoint đăng nhập, thanh toán |
-| AWS Managed Rules | Miễn phí (Core Rule Set) hoặc phí/tháng/web ACL | Chặn SQLi/XSS/OWASP | API công khai |
-| AWS Bot Control | Phí bổ sung (targeted/targeted-with-challenge) | Quản lý bot, chặn scraper | Trang web công khai, API có bot |
+| Shield Advanced | 3.000 USD/tháng/tổ chức, cam kết 1 năm, + phí data transfer out | DDoS lớp 7, SRT, giảm phí WAF | API ngân hàng quan trọng, rủi ro DDoS cao |
+| WAF rate-based | 5 USD/tháng/web ACL + 1 USD/tháng/rule + 0,60 USD/triệu request | Chặn brute-force, quét | Endpoint đăng nhập, thanh toán |
+| AWS Managed Rules | 1 USD/tháng mỗi rule group (CRS, SQL database…), không thêm phí theo request | Chặn SQLi/XSS/OWASP | API công khai |
+| AWS Bot Control | 10 USD/tháng/web ACL + 1 USD/triệu request mức Common (10 triệu đầu miễn phí) hoặc 10 USD/triệu request mức Targeted (1 triệu đầu miễn phí) | Quản lý bot, chặn scraper | Trang web công khai, API có bot |
+
+Giá trên là bảng giá WAF áp dụng tới 31/01/2027. Từ 01/02/2027 AWS đổi cách tính: khoảng 7,30 USD/tháng cho mỗi tài nguyên gắn web ACL cộng 0,60 USD/triệu request, bỏ phí web ACL, rule và rule group; nhóm premium như Bot Control Targeted tính thêm 5 USD/triệu request.
 
 ### Ví dụ đời thực
-Một app thanh toán ngân hàng sau ALB bị brute-force đăng nhập vào endpoint OTP: hơn 100 request/IP/giây từ một dải IP. Đội đặt rate-based rule WAF giới hạn 10 request/IP/phút cho /api/otp, vượt ngưỡng trả 429 và bắt buộc CAPTCHA. Kết quả: lưu lượng brute-force giảm 99%, ALB không còn quá tải, và team có sampled request để tra cứu IP tấn công. Đồng thời bật Shield Advanced cho tổ chức vì đây là API thanh toán quan trọng, chi phí 3.000 USD/tháng/tổ chức nhưng được bảo vệ DDoS lớp 7 và hỗ trợ DRT khi tấn công lớn.
+Một app thanh toán ngân hàng sau ALB bị brute-force đăng nhập vào endpoint OTP: hơn 100 request/IP/giây từ một dải IP. Đội đặt rate-based rule WAF giới hạn 10 request/IP/phút cho /api/otp, vượt ngưỡng thì Block kèm custom response 429 (CAPTCHA chỉ hợp với client là trình duyệt; app mobile phải tích hợp SDK của WAF mới giải được challenge). Kết quả: lưu lượng brute-force giảm 99%, ALB không còn quá tải, và team có sampled request để tra cứu IP tấn công. Đồng thời bật Shield Advanced cho tổ chức vì đây là API thanh toán quan trọng, chi phí 3.000 USD/tháng/tổ chức nhưng được bảo vệ DDoS lớp 7 và hỗ trợ SRT khi tấn công lớn.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi đặt AWS WAF v2 trước ALB làm lớp bảo vệ đầu tiên cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn request/IP cho endpoint đăng nhập và thanh toán để chặn brute-force và quét lỗ hổng, AWS Managed Rules Core Rule Set chặn SQL injection/XSS, AWS Bot Control quản lý bot, và custom rule chặn User-Agent/IP lạ. WAF trả về Block, CAPTCHA hoặc Count (chỉ đếm không chặn) để tôi theo dõi trước khi chặn chính thức. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4; Shield Advanced trả phí 3.000 USD/tháng/tổ chức, bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team và giảm phí WAF, tôi chỉ bật cho API ngân hàng quan trọng. Tôi luôn bật logging WAF gửi Kinesis Firehose/S3 và CloudWatch metric để xem quy tắc nào chặn nhiều, điều chỉnh ngưỡng rate-based sao cho không chặn khách thật. Kinh nghiệm: WAF không thay thế kiểm tra bảo mật trong ứng dụng, chỉ là lớp bảo vệ đầu tiên; việc quan trọng là theo dõi sampled request và không đặt rate-based quá chặt ảnh hưởng khách thật.
-> Senior tip: bắt đầu bằng mode Count cho quy tắc mới, xem sampled request trong vài ngày để xác định ngưỡng chính xác, rồi mới chuyển sang Block. Rate-based quá chặt sẽ chặn khách thật vào giờ cao điểm và gây khiếu nại "không đăng nhập được".`,
+Tôi đặt AWS WAF v2 trước ALB làm lớp bảo vệ đầu tiên cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn request/IP cho endpoint đăng nhập và thanh toán để chặn brute-force và quét lỗ hổng, AWS Managed Rules Core Rule Set chặn XSS cùng SQL database rule group chặn SQL injection, AWS Bot Control quản lý bot, và custom rule chặn User-Agent/IP lạ. Mỗi quy tắc có action Block, CAPTCHA hoặc Count (chỉ đếm không chặn) để tôi theo dõi trước khi chặn chính thức. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4; Shield Advanced trả phí 3.000 USD/tháng/tổ chức, bảo vệ DDoS lớp 7, hỗ trợ Shield Response Team và giảm phí WAF, tôi chỉ bật cho API ngân hàng quan trọng. Tôi luôn bật logging WAF gửi Kinesis Firehose/S3 và CloudWatch metric để xem quy tắc nào chặn nhiều, điều chỉnh ngưỡng rate-based sao cho không chặn khách thật. Kinh nghiệm: WAF không thay thế kiểm tra bảo mật trong ứng dụng, chỉ là lớp bảo vệ đầu tiên; việc quan trọng là theo dõi sampled request và không đặt rate-based quá chặt ảnh hưởng khách thật.
+> Senior tip: bắt đầu bằng mode Count cho quy tắc mới, theo dõi WAF log và sampled request trong vài ngày để xác định ngưỡng chính xác, rồi mới chuyển sang Block. Rate-based quá chặt sẽ chặn khách thật vào giờ cao điểm và gây khiếu nại "không đăng nhập được".`,
   follow: [
     'Rate-based rule và custom rule IP allow-list khác nhau ở điểm nào?',
     'Tại sao nên bắt đầu bằng mode Count trước khi chuyển sang Block cho quy tắc WAF mới?',
@@ -9612,25 +9614,25 @@ Tôi đặt AWS WAF v2 trước ALB làm lớp bảo vệ đầu tiên cho API n
   topic: 'aws',
   level: 'senior',
   q: 'Dữ liệu nhạy cảm của ngân hàng (số thẻ, CMND) cần mã hóa khi lưu vào S3/RDS. Bạn thiết kế KMS envelope encryption, Customer Master Key và multi-region key thế nào, và ứng dụng Java mã hóa/giải mã ra sao?',
-  a: `**Tóm tắt:** Không mã hóa toàn bộ dữ liệu lớn trực tiếp bằng KMS (KMS giới hạn 4 KB mỗi lần mã hóa). Dùng envelope encryption: KMS sinh một data key, bản plaintext của data key dùng để mã hóa dữ liệu lớn, bản ciphertext của data key lưu kèm dữ liệu. Customer Master Key (CMK) quản lý vòng đời data key, multi-region key replica cho DR cross-region. Ứng dụng Java dùng AWS SDK Encryption Client hoặc gọi KMS GenerateDataKey/Decrypt để lấy data key, mã hóa AES-GCM ngoài ứng dụng, không gửi dữ liệu nhạy cảm qua KMS. Key policy vs IAM phân quyền rõ ràng, rotation CMK hàng năm.
+  a: `**Tóm tắt:** Không mã hóa toàn bộ dữ liệu lớn trực tiếp bằng KMS (KMS giới hạn 4 KB mỗi lần mã hóa). Dùng envelope encryption: KMS sinh một data key, bản plaintext của data key dùng để mã hóa dữ liệu lớn, bản ciphertext của data key lưu kèm dữ liệu. KMS key (tên cũ Customer Master Key - CMK) chỉ dùng để bọc (mã hóa/giải mã) data key; KMS không lưu, không quản lý và không theo dõi data key. Multi-region key replica cho DR cross-region. Ứng dụng Java dùng AWS Encryption SDK for Java hoặc gọi KMS GenerateDataKey/Decrypt để lấy data key, mã hóa AES-GCM ngay trong ứng dụng (ngoài KMS), không gửi dữ liệu nhạy cảm qua KMS. Key policy vs IAM phân quyền rõ ràng, rotation CMK hàng năm.
 
 ### Thuật ngữ
-- CMK (Customer Master Key): khóa chính do KMS quản lý, dùng để mã hóa/giải mã data key, không dùng trực tiếp mã hóa dữ liệu lớn.
-- Data key: khóa đối xứng (AES) sinh bởi KMS, dùng mã hóa dữ liệu lớn ngoài ứng dụng.
+- CMK (Customer Master Key): tên cũ của **KMS key** (AWS đổi tên từ 2021, tài liệu và console hiện dùng KMS key). Khóa chính do KMS quản lý, không rời KMS ở dạng rõ, dùng để mã hóa/giải mã data key, không dùng trực tiếp mã hóa dữ liệu lớn.
+- Data key: khóa đối xứng (AES-256 dài 32 byte) sinh bởi KMS, dùng mã hóa dữ liệu lớn ngay trong ứng dụng; KMS không lưu và không theo dõi data key.
 - Envelope encryption: mã hóa dữ liệu bằng data key, sau đó mã hóa data key bằng CMK, lưu ciphertext data key kèm dữ liệu.
 - Multi-region key: CMK có primary ở vùng này và replica ở vùng khác, dùng mã hóa dữ liệu sao chép cross-region, failover key.
 - Key policy: policy trên CMK quyết định ai có quyền dùng khóa (kms:Encrypt, kms:Decrypt).
 - IAM policy: policy trên user/role quyết định xem có được gọi KMS không.
-- Key rotation: CMK tự tạo bản key mới hàng năm, bản cũ giữ để giải mã dữ liệu cũ.
+- Key rotation: automatic rotation là tùy chọn với customer managed key (AWS managed key luôn được xoay mỗi năm); khi bật, chu kỳ mặc định 365 ngày, chỉnh được từ 90 đến 2560 ngày, ngoài ra có thể xoay on-demand. Key ID giữ nguyên, key material cũ được giữ để giải mã dữ liệu cũ; rotation không mã hóa lại data key hay dữ liệu đã có.
 
 ### Cơ chế envelope encryption từng bước
 1. Ứng dụng gọi KMS GenerateDataKey với CMK, nhận data key plaintext và ciphertext.
 2. Ứng dụng sinh IV ngẫu nhiên (12 byte cho GCM), dùng data key plaintext + IV mã hóa dữ liệu lớn (AES-GCM), sau đó xóa data key plaintext khỏi bộ nhớ.
 3. Lưu dữ liệu đã mã hóa kèm ciphertext data key VÀ IV (vào S3 object metadata hoặc cột riêng trong RDS).
 4. Khi giải mã: gửi ciphertext data key đến KMS Decrypt, nhận data key plaintext, dùng IV đã lưu để giải mã dữ liệu.
-5. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key (4 KB) qua KMS.
+5. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key đi qua KMS (data key AES-256 dài 32 byte, bản mã hóa của nó cỡ vài trăm byte; 4 KB là trần plaintext của API Encrypt, không phải kích thước data key).
 
-### Mã Java: sinh data key và mã hóa dữ liệu bằng envelope encryption (≤ 30 dòng)
+### Mã Java: sinh data key và mã hóa dữ liệu bằng envelope encryption
 ~~~java
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
@@ -9639,11 +9641,14 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import javax.crypto.spec.GCMParameterSpec;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 
-public byte[] encrypt(String plaintext, String keyId) {
-    KmsClient kms = KmsClient.builder().region(Region.AP_SOUTHEAST_1).build();
+// KmsClient thread-safe: tạo một lần rồi dùng lại, không tạo mới mỗi lần gọi
+private final KmsClient kms = KmsClient.builder().region(Region.AP_SOUTHEAST_1).build();
+
+public byte[] encrypt(String plaintext, String keyId) throws GeneralSecurityException {
     var dk = kms.generateDataKey(GenerateDataKeyRequest.builder()
         .keyId(keyId).keySpec("AES_256").build());
     byte[] dataKeyPlain = dk.plaintext().asByteArray();
@@ -9655,7 +9660,8 @@ public byte[] encrypt(String plaintext, String keyId) {
         new GCMParameterSpec(128, iv));
     byte[] ct = c.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
     Arrays.fill(dataKeyPlain, (byte) 0);
-    // Trả về: ciphertext + IV + dataKeyCipher (cần lưu cả ba để giải mã)
+    // Trả về: ciphertext + IV + dataKeyCipher (cần lưu cả ba để giải mã).
+    // Thực tế ghi kèm độ dài từng phần, hoặc tách IV và dataKeyCipher ra metadata/cột riêng như bước 3.
     return concatenate(ct, iv, dataKeyCipher);
 }
 
@@ -9683,7 +9689,7 @@ private byte[] concatenate(byte[]... arrays) {
 Một app ngân hàng lưu scan CMND vào S3. Ban đầu dùng SSE-S3 (mã hóa do S3 quản lý), nhưng đội bảo mật yêu cầu kiểm soát khóa và khả năng thu hồi khóa ngay khi nghi ngờ rò rỉ. Đội chuyển sang KMS CMK + envelope encryption: ứng dụng sinh data key qua KMS, mã hóa file CMND bằng AES-GCM với IV ngẫu nhiên, lưu ciphertext data key và IV kèm file vào S3. Khi nghi ngờ rò rỉ, đội vô hiệu hóa CMK ngay, mọi file mã hóa bằng CMK đó không thể giải mã nữa. Chi phí KMS tăng vài trăm USD/tháng nhưng kiểm soát khóa hoàn toàn và đáp ứng quy định bảo mật ngân hàng.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi không mã hóa dữ liệu lớn trực tiếp bằng KMS vì KMS giới hạn 4 KB mỗi lần. Thay vào đó tôi dùng envelope encryption: KMS sinh data key, bản plaintext mã hóa dữ liệu lớn (AES-GCM) ngoài ứng dụng rồi bị xóa khỏi bộ nhớ, bản ciphertext của data key lưu kèm dữ liệu vào S3 hoặc RDS. Khi giải mã, gửi ciphertext data key đến KMS Decrypt, nhận data key plaintext, giải mã dữ liệu. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key 4 KB. Tôi dùng CMK để quản lý vòng đời data key, key policy phân quyền rõ ràng (ai được Encrypt/Decrypt), và rotation CMK hàng năm. Với dữ liệu sao chép cross-region, tôi dùng multi-region key replica để dữ liệu ở vùng dự phòng có thể giải mã bằng khóa local. Kinh nghiệm: KMS là nơi quản lý khóa, không phải nơi mã hóa dữ liệu lớn; việc quan trọng là xóa data key plaintext khỏi bộ nhớ ngay sau khi dùng và có quy trình vô hiệu hóa khóa khi nghi ngờ rò rỉ.
+Tôi không mã hóa dữ liệu lớn trực tiếp bằng KMS vì KMS giới hạn 4 KB mỗi lần. Thay vào đó tôi dùng envelope encryption: KMS sinh data key, bản plaintext mã hóa dữ liệu lớn (AES-GCM) ngay trong ứng dụng rồi bị xóa khỏi bộ nhớ, bản ciphertext của data key lưu kèm dữ liệu vào S3 hoặc RDS. Khi giải mã, gửi ciphertext data key đến KMS Decrypt, nhận data key plaintext, giải mã dữ liệu. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key 32 byte và bản mã hóa của nó. Tôi dùng KMS key, tên cũ là CMK, chỉ để bọc data key, key policy phân quyền rõ ràng (ai được Encrypt/Decrypt), và rotation CMK hàng năm. Với dữ liệu sao chép cross-region, tôi dùng multi-region key replica để dữ liệu ở vùng dự phòng có thể giải mã bằng khóa local. Kinh nghiệm: KMS là nơi quản lý khóa, không phải nơi mã hóa dữ liệu lớn; việc quan trọng là xóa data key plaintext khỏi bộ nhớ ngay sau khi dùng và có quy trình vô hiệu hóa khóa khi nghi ngờ rò rỉ.
 > Senior tip: không bao giờ lưu data key plaintext cùng với dữ liệu đã mã hóa (ví dụ cùng một file S3) — đó là để chìa khóa cùng chiếc túi. Ciphertext data key và IV có thể lưu kèm dữ liệu, plaintext data key chỉ tồn tại trong bộ nhớ ứng dụng trong thời gian ngắn nhất có thể. IV phải ngẫu nhiên mỗi lần mã hóa, dùng IV tĩnh (như all-zero) là lỗi bảo mật nghiêm trọng với AES-GCM.`,
   follow: [
     'Tại sao không mã hóa toàn bộ dữ liệu lớn trực tiếp bằng KMS?',
@@ -9701,10 +9707,10 @@ Tôi không mã hóa dữ liệu lớn trực tiếp bằng KMS vì KMS giới h
 
 ### Thuật ngữ
 - Step Functions: dịch vụ làm workflow orchestration, quản lý trạng thái và chuyển tiếp giữa các bước.
-- State machine: định nghĩa luồng các trạng thái (Pass, Task, Choice, Fail, Succeed, Wait).
+- State machine: định nghĩa luồng các trạng thái (Pass, Task, Choice, Wait, Succeed, Fail, Parallel, Map).
 - Orchestrator: thành phần trung tâm điều phối gọi các dịch vụ và theo dõi tiến độ (Step Functions).
 - Choreography: mỗi dịch vụ biết gọi dịch vụ kế tiếp, không có orchestrator trung tâm (không dùng ở đây).
-- Saga pattern: chuỗi giao dịch cục bộ, mỗi giao dịch có compensation transaction hoãn lại nếu sau này thất bại.
+- Saga pattern: chuỗi giao dịch cục bộ, mỗi giao dịch có một compensation transaction để hoàn tác nếu bước sau thất bại.
 - Compensation: bước hoàn tác (ví dụ hoàn tiền nguồn) khi bước sau thất bại.
 - Checkpoint: Step Functions lưu trạng thái sau mỗi bước, có thể tiếp tục từ điểm dừng.
 - Idempotency key: mã duy nhất do client sinh, đảm bảo không xử lý hai lần nếu retry.
@@ -9724,10 +9730,12 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.StartExecutionRequest;
 import software.amazon.awssdk.regions.Region;
 
+// SfnClient thread-safe: tạo một lần rồi dùng lại, không tạo mới mỗi lần gọi
+private final SfnClient sfn = SfnClient.builder().region(Region.AP_SOUTHEAST_1).build();
+
 public String startTransfer(String idempotencyKey, String source, String dest, long amount) {
-    SfnClient sfn = SfnClient.builder().region(Region.AP_SOUTHEAST_1).build();
-    String input = "{\"idempotencyKey\":\"" + idempotencyKey + "\",\"source\":\"" + source
-        + "\",\"dest\":\"" + dest + "\",\"amount\":" + amount + "}";
+    String input = "{\\"idempotencyKey\\":\\"" + idempotencyKey + "\\",\\"source\\":\\"" + source
+        + "\\",\\"dest\\":\\"" + dest + "\\",\\"amount\\":" + amount + "}";
     var req = StartExecutionRequest.builder()
         .stateMachineArn(System.getenv("STATE_MACHINE_ARN"))
         .name(idempotencyKey)
@@ -9745,10 +9753,10 @@ public String startTransfer(String idempotencyKey, String source, String dest, l
 | Choreography (không orchestrator) | Phí event bus | Khó theo dõi, không khuyến khích | Luồng đơn giản, ít dịch vụ |
 
 ### Ví dụ đời thực
-Một ví điện tử chuyển tiền từ ví A sang ví B: trừ 100.000 VND từ A, cộng 100.000 VND vào B, ghi lịch sử. Hai tài khoản nằm service khác nhau (service tài khoản tách biệt), không dùng được TransactWriteItems. Đội dùng Step Functions saga: trạng thái trừ A → cộng B → ghi lịch sử, nếu cộng B thất bại thì chạy hoàn tiền A và đánh dấu FAILED; nếu ghi lịch sử thất bại thì chạy compensation đảo ngược cả hai. Idempotency key làm tên execution, nếu client retry do mạng, Step Functions không chạy lại execution đã có. Kết quả: không còn trường hợp trừ một bên không cộng bên kia, và mỗi bước có checkpoint nên sau sự cố có thể tiếp tục từ nơi dừng.
+Một ví điện tử chuyển tiền từ ví A sang ví B: trừ 100.000 VND từ A, cộng 100.000 VND vào B, ghi lịch sử. Hai tài khoản nằm service khác nhau (service tài khoản tách biệt), không dùng được TransactWriteItems. Đội dùng Step Functions saga: trạng thái trừ A → cộng B → ghi lịch sử, nếu cộng B thất bại thì chạy hoàn tiền A và đánh dấu FAILED; nếu ghi lịch sử thất bại thì chạy compensation đảo ngược cả hai. Idempotency key làm tên execution, nếu client retry do mạng, Step Functions không chạy lại execution đã có (đúng với Standard workflow: cùng tên và cùng input khi execution còn chạy thì trả lại execution cũ; execution đã kết thúc hoặc input khác thì báo ExecutionAlreadyExists; tên chỉ được dùng lại 90 ngày sau khi execution kết thúc; Express workflow không có đảm bảo này). Kết quả: không còn trường hợp trừ một bên không cộng bên kia, và mỗi bước có checkpoint nên sau sự cố có thể tiếp tục từ nơi dừng.
 
 ### Trả lời mẫu khi phỏng vấn
-Chuyển tiền ngân hàng là distributed transaction: trừ tiền nguồn, cộng tiền đích, ghi lịch sử phải thành công cùng lúc hoặc cùng thất bại. DynamoDB TransactWriteItems chỉ nguyên tử trong cùng region/account (có thể cross nhiều bảng), không đủ khi hai tài khoản nằm service khác nhau hoặc cross-region. Tôi dùng AWS Step Functions làm orchestrator: state machine gọi từng bước (trừ nguồn → cộng đích → ghi lịch sử), mỗi bước có retry và catch. Nếu bước cộng đích thất bại sau khi đã trừ nguồn, Step Functions chạy compensation hoàn tiền nguồn để hệ thống về trạng thái nhất quán. Nếu ghi lịch sử thất bại, compensation phải đảo ngược cả hai. Checkpoint tự động lưu trạng thái sau mỗi bước, có thể tiếp tục từ điểm dừng sau sự cố. Idempotency key làm tên execution, tránh xử lý hai lần khi client retry. Tôi không dùng choreography vì khó theo dõi trạng thái giao dịch phân tán. Kinh nghiệm: saga phù hợp giao dịch lâu, có nhiều bước; với giao dịch ngắn trong một region/account, TransactWriteItems vẫn đơn giản hơn.
+Chuyển tiền ngân hàng là distributed transaction: trừ tiền nguồn, cộng tiền đích, ghi lịch sử phải thành công cùng lúc hoặc cùng thất bại. DynamoDB TransactWriteItems chỉ nguyên tử trong cùng region/account (có thể cross nhiều bảng), không đủ khi hai tài khoản nằm service khác nhau hoặc cross-region. Tôi dùng AWS Step Functions làm orchestrator: state machine gọi từng bước (trừ nguồn → cộng đích → ghi lịch sử), mỗi bước có retry và catch. Nếu bước cộng đích thất bại sau khi đã trừ nguồn, Step Functions chạy compensation hoàn tiền nguồn để hệ thống về trạng thái nhất quán. Nếu ghi lịch sử thất bại, compensation phải đảo ngược cả hai. Checkpoint tự động lưu trạng thái sau mỗi bước, có thể tiếp tục từ điểm dừng sau sự cố. Idempotency key làm tên execution của Standard workflow, tránh xử lý hai lần khi client retry. Tôi không dùng choreography vì khó theo dõi trạng thái giao dịch phân tán. Kinh nghiệm: saga phù hợp giao dịch lâu, có nhiều bước; với giao dịch ngắn trong một region/account, TransactWriteItems vẫn đơn giản hơn.
 > Senior tip: idempotency key phải được sinh ở client và truyền qua toàn bộ luồng saga, không chỉ ở bước đầu. Nếu không, bước retry sau khi failover có thể cộng tiền đích hai lần. Và compensation phải idempotent: hoàn tiền hai lần phải được detect và bỏ qua.`,
   follow: [
     'Tại sao không dùng DynamoDB TransactWriteItems cho chuyển tiền hai service tách biệt?',
@@ -9762,46 +9770,46 @@ Chuyển tiền ngân hàng là distributed transaction: trừ tiền nguồn, c
   topic: 'aws',
   level: 'senior',
   q: 'API Spring Boot chạy sau ALB, cần giới hạn số request mỗi client, cho phép đối tác gọi qua API key và phân biệt môi trường dev/staging/prod. Bạn chọn API Gateway loại nào (REST, HTTP hay WebSocket), thiết kế throttling và usage plans ra sao, và khi nào dùng trực tiếp ALB thay vì API Gateway?',
-  a: `**Tóm tắt:** API Gateway là lớp quản lý API đặt phía trước ALB, phù hợp khi cần throttling theo client, API key cho đối tác, usage plans theo từng môi trường và transform yêu cầu/phản hồi. Có ba loại: REST API (tùy chỉnh cao, phí cao nhất), HTTP API (nhẹ, rẻ, phù hợp backend Lambda/container), WebSocket API (kết nối lâu đôi chiều). Nếu chỉ cần cân bằng tải và TLS termination mà không cần quản lý API, ALB trực tiếp là đủ và rẻ hơn. Throttling dùng giới hạn giai đoạn (stage-level) và giới hạn tài khoản (account-level), usage plans gắn API key để theo dõi và giới hạn từng đối tác.
+  a: `**Tóm tắt:** API Gateway là lớp quản lý API đặt phía trước ALB, phù hợp khi cần throttling theo client, API key cho đối tác, usage plans theo từng môi trường và transform yêu cầu/phản hồi. Có ba loại: REST API (tùy chỉnh cao, phí cao nhất), HTTP API (nhẹ, rẻ, phù hợp backend Lambda/container), WebSocket API (kết nối lâu, hai chiều). Usage plan, API key và throttling theo từng client chỉ có ở REST API (HTTP API không hỗ trợ), nên bài toán đối tác gọi bằng API key phải chọn REST API. Nếu chỉ cần cân bằng tải và TLS termination mà không cần quản lý API, ALB trực tiếp là đủ và rẻ hơn. Throttling dùng giới hạn giai đoạn (stage-level) và giới hạn tài khoản (account-level), usage plans gắn API key để theo dõi và giới hạn từng đối tác.
 
 ### Ba loại API Gateway
 - REST API: mô hình tài nguyên đầy đủ, biến đổi yêu cầu và phản hồi bằng mapping template, phí cao nhất. Dùng khi cần kiểm soát chi tiết từng endpoint.
-- HTTP API: phiên bản nhẹ, tối ưu cho Lambda và container backend, phí thấp hơn REST khoảng 70%. Dùng cho phần lớn API Spring Boot sau ALB khi không cần mapping phức tạp.
+- HTTP API: phiên bản nhẹ, tối ưu cho Lambda và container backend, phí thấp hơn REST khoảng 70%. Không hỗ trợ usage plan, API key, throttling theo từng client và không gắn trực tiếp AWS WAF được; chỉ có throttling theo stage và route. Dùng cho API Spring Boot sau ALB khi không cần mapping phức tạp và không cần quản lý theo từng đối tác.
 - WebSocket API: quản lý kết nối lâu, phù hợp chat và thông báo thời gian thực. Không dùng cho API REST thông thường.
 
 ### Throttling và usage plans
-- Giới hạn giai đoạn (stage-level): số request giây tối đa cho mỗi giai đoạn (dev, staging, prod), chặn spike làm quá tải backend.
-- Giới hạn tài khoản (account-level): tổng throughput toàn account, phòng DDoS cơ bản.
+- Giới hạn giai đoạn (stage-level): số request mỗi giây tối đa cho mỗi giai đoạn (dev, staging, prod), chặn spike làm quá tải backend.
+- Giới hạn tài khoản (account-level): mặc định 10.000 request/giây, burst 5.000, dùng chung cho mọi API trong một region của account (xin tăng được). Đây là trần bảo vệ, không phải công cụ chống DDoS: một API bị dội request có thể ăn hết hạn mức của các API khác cùng region.
 - Usage plan: gắn API key vào từng đối tác, thiết lập quota (số request mỗi ngày/tháng) và throttle (request mỗi giây). API Gateway trả 429 khi vượt ngưỡng.
-- API key: gửi qua header x-api-key trong mỗi yêu cầu đối tác.
+- API key: gửi qua header x-api-key trong mỗi yêu cầu đối tác. API key chỉ để nhận diện và đo lượng dùng, không phải cơ chế xác thực: kết hợp IAM, Lambda authorizer, Cognito hoặc mTLS. Throttle và quota của usage plan là mục tiêu best-effort, không phải trần cứng.
 
 ### Ví dụ mã Java: gọi API Gateway với API key (<= 30 dòng)
 ~~~java
 HttpClient client = HttpClient.newBuilder().build();
 HttpRequest req = HttpRequest.newBuilder()
     .uri(URI.create("https://abc123.execute-api.ap-southeast-1.amazonaws.com/prod/payment"))
-    .header("x-api-key", "da_kh_tri_key_cua_doi_tac")
+    .header("x-api-key", System.getenv("PARTNER_API_KEY")) // không hard-code key
     .header("Content-Type", "application/json")
-    .POST(HttpRequest.BodyPublishers.ofString("{\"so_tien\":100000}"))
+    .POST(HttpRequest.BodyPublishers.ofString("{\\"so_tien\\":100000}"))
     .build();
 HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
 if (res.statusCode() == 429) {
-    // bi gioi han, doi va thu lai sau
+    // bị giới hạn, đợi rồi thử lại sau
 }
 ~~~
 
-### Vi du doi thuc
-Mot cong ty fintech chay API thanh toan sau ALB, doi tac doanh nghiệp goi qua internet. Ban dau chi co ALB nen khong the gioi han tung doi tac: mot doi tac quay loi gui hang nghin request moi phut, lam cham toan bo he thong. Doi dat API Gateway HTTP API truoc ALB, tao usage plan cho tung doi tac voi API key rien, gioi han 100 request moi giay va quota 1 trieu request moi ngay. Ket qua: API Gateway tra 429 ngay tai edge, khong yeu cau den ALB hay Spring Boot. Chi phi API Gateway tang khoang 150 USD/thang nhung giam tai ALB va tran anh su cu dung dich vu. Dev/staging su dung giai dia rien voi gioi han nho hon, prod dung gioi han cao hon.
+### Ví dụ đời thực
+Một công ty fintech chạy API thanh toán Spring Boot sau ALB, khoảng 30 doanh nghiệp đối tác gọi qua internet. Ban đầu chỉ có ALB nên không giới hạn được từng đối tác: một đối tác bị lỗi vòng lặp retry gửi khoảng 20.000 request mỗi phút vào endpoint tạo thanh toán, p99 của cả hệ thống tăng từ 180 ms lên 2,5 giây. Đội đặt API Gateway REST API (regional) trước ALB nội bộ qua VPC link, vì chỉ REST API mới có usage plan và API key. Mỗi đối tác có API key riêng gắn vào usage plan: 100 request/giây, burst 200, quota 1 triệu request/ngày; việc xác thực thật vẫn do Lambda authorizer kiểm tra chữ ký request đảm nhận. Stage dev và staging dùng usage plan riêng với giới hạn 10 request/giây. Kết quả: request vượt ngưỡng bị API Gateway trả 429 ngay, không tới ALB hay Spring Boot; một sự cố tương tự sau đó chỉ ảnh hưởng đúng đối tác gây ra. Với khoảng 40 triệu request mỗi tháng, phí API Gateway tăng cỡ 150 USD/tháng, rẻ hơn nhiều so với một lần sự cố làm chậm toàn bộ đối tác.
 
-### Tra loi mau khi phan van
-Toi dat API Gateway HTTP API truoc ALB vi phu hop backend Spring Boot, phi re hon REST va du tinh nang quan ly API. Toi tao giai dev, staging, prod voi gioi han giai day khac nhau, va dung usage plan gan API key cho tung doi tac de theo doi quota va throttle, tra 429 khi vuot ngung. Neu chi can can bang tai va TLS termination ma khong can quan ly API, toi dung ALB truc tiep vi re hon va don gian hon. WebSocket API chi dung khi can ket noi lau nhu chat. Kinh nghiem: throttling tai edge giam tai backend dan dang, nhung API key va usage plan phai duoc quan ly cang thuan de khong lam giian doan doi tac hop le.
+### Trả lời mẫu khi phỏng vấn
+"Với yêu cầu này tôi chọn API Gateway REST API, vì usage plan, API key và throttling theo từng client chỉ có ở REST API. HTTP API rẻ hơn khoảng 70% nhưng chỉ có throttling theo stage và route, còn WebSocket API dành cho kết nối hai chiều lâu dài như chat. REST API đặt trước ALB nội bộ qua VPC link. Mỗi đối tác nhận một API key gắn vào usage plan có rate, burst và quota theo ngày; vượt ngưỡng thì API Gateway trả 429 trước khi request chạm tới Spring Boot. Dev, staging và prod là các stage riêng, mỗi stage có throttling và usage plan riêng, nên lỗi ở môi trường thử không ăn vào hạn mức của prod. Tôi luôn nói rõ API key không phải cơ chế xác thực: nó chỉ để nhận diện và đo lượng dùng, nên vẫn cần Lambda authorizer, IAM hoặc mTLS. Throttle của usage plan cũng chỉ là best-effort, nên tôi đặt thấp hơn sức chịu thật của backend và thêm WAF rate-based rule làm lớp bảo vệ thứ hai. Nếu chỉ cần cân bằng tải, TLS termination và định tuyến theo path mà không cần quản lý đối tác, tôi dùng thẳng ALB, kết hợp WAF khi cần chặn theo IP."
 
-> Senior tip: hãy bat dau bang mode Count (chi dem khong chan) cho quy tac throttling moi, theo doi sampled request ngay ngay de xac dinh ngung chinh xac, roi moi chuyen sang Block. Throttling qua chat se chan khach thuc vao gio cao diem va gay khieu nai.`,
+> Senior tip: đặt rate và burst của usage plan dựa trên load test thật của backend chứ không đoán, theo dõi số 429 theo từng API key (usage report, access log có trường API key) để phát hiện đối tác sắp chạm trần và báo trước cho họ. Nhớ rằng API key chỉ là định danh: lộ key thì cấp key mới và gỡ key cũ khỏi usage plan ngay, còn quyền truy cập thật phải nằm ở authorizer.`,
 
   follow: [
-    'REST API, HTTP API va WebSocket API khac nhau o diem nao, va khi nao chon loai nao?',
-    'Usage plan va API key giup gi cho quan ly doi tac goi API?',
-    'Khi nao dung truc tiep ALB thay vi dat API Gateway truoc ALB?'
+    'REST API, HTTP API và WebSocket API khác nhau ở điểm nào, và khi nào chọn loại nào?',
+    'Usage plan và API key giúp gì cho quản lý đối tác gọi API?',
+    'Khi nào dùng trực tiếp ALB thay vì đặt API Gateway trước ALB?'
   ],
   tags: ['API Gateway', 'REST', 'HTTP', 'WebSocket', 'throttling', 'usage plan', 'API key', 'ALB']
 },
@@ -9809,56 +9817,62 @@ Toi dat API Gateway HTTP API truoc ALB vi phu hop backend Spring Boot, phi re ho
   id: 'aws-137',
   topic: 'aws',
   level: 'senior',
-  q: 'He thong Spring Boot can cache du lieu doc nhieu (danh muc san pham, ty gia, cau hinh) de giam tai cho RDS. Ban chon giua cache trong ung dung (Caffeine), ElastiCache Redis va DynamoDB DAX ra sao, va thiet ke invalidation va chien luoc doc/ghi nhu the nao?',
-  a: `**Tom tat:** Co ba lua chon cache: Caffeine trong ung dung (nhanh nhat, chi dung tren mot instance, khong chia se), ElastiCache Redis (chia se nhieu instance, co che do persistence va pub/sub, phu hop du lieu lon va nhieu client), DynamoDB DAX (tich hop DynamoDB, giam latency doc tu mili giay xuong micro giay, chi dung cho DynamoDB). Voi Spring Boot, thuong ket hop: Caffeine cho du lieu nho it thay doi tren moi instance, Redis cho du lieu chia se giua nhieu instance. Invalidation phai xay ra ngay khi du lieu goc thay doi, va dung chien luoc cache-aside (doc tu cache, neu miss thi doc DB va ghi vao cache).
+  q: 'Hệ thống Spring Boot cần cache dữ liệu đọc nhiều (danh mục sản phẩm, tỷ giá, cấu hình) để giảm tải cho RDS. Bạn chọn giữa cache trong ứng dụng (Caffeine), ElastiCache Redis và DynamoDB DAX ra sao, và thiết kế invalidation và chiến lược đọc/ghi như thế nào?',
+  a: `**Tóm tắt:** Có ba lựa chọn cache: Caffeine trong ứng dụng (nhanh nhất, chỉ dùng trên một instance, không chia sẻ), ElastiCache Redis (chia sẻ giữa nhiều instance, có chế độ persistence và pub/sub, phù hợp dữ liệu lớn và nhiều client), DynamoDB DAX (tích hợp DynamoDB, giảm latency đọc từ mili giây xuống micro giây, chỉ dùng cho DynamoDB). Với Spring Boot, thường kết hợp: Caffeine cho dữ liệu nhỏ ít thay đổi trên mỗi instance, Redis cho dữ liệu chia sẻ giữa nhiều instance. Invalidation phải xảy ra ngay khi dữ liệu gốc thay đổi, và dùng chiến lược cache-aside (đọc từ cache, nếu miss thì đọc DB và ghi vào cache).
 
-### Ba lua chon cache
-- Caffeine: thu vien Java trong ung dung, latency duoi 1 miligiay, mien phi, nhung moi instance co cache rien nen khong chia se duoc. Dung du lieu cau hinh, tham chieu it thay doi.
-- ElastiCache Redis: dich vu AWS quan ly, chia se giua nhieu instance Spring Boot, ho tro cau truc du lieu (hash, list, set), persistence va pub/sub. Dung cho session, hang doi, du lieu lon va nhieu client.
-- DynamoDB DAX: bo nho dem trong memoria cho DynamoDB, giam latency doc tu mili giay xuong duoi 1 miligiay, chi dung cho bang DynamoDB. Co chi phi them va chi hieu qua khi doc nhieu lan cung mot item.
+### Ba lựa chọn cache
+- Caffeine: thư viện Java trong ứng dụng, latency dưới 1 mili giây, miễn phí, nhưng mỗi instance có cache riêng nên không chia sẻ được. Dùng cho dữ liệu cấu hình, tham chiếu ít thay đổi.
+- ElastiCache Redis: dịch vụ AWS quản lý, chia sẻ giữa nhiều instance Spring Boot, hỗ trợ cấu trúc dữ liệu (hash, list, set), persistence và pub/sub. Dùng cho session, hàng đợi, dữ liệu lớn và nhiều client.
+- DynamoDB DAX: bộ nhớ đệm in-memory cho DynamoDB, giảm latency đọc từ mili giây xuống dưới 1 mili giây, chỉ dùng cho bảng DynamoDB (dữ liệu nằm trên RDS thì DAX không áp dụng). Có chi phí thêm và chỉ hiệu quả khi đọc nhiều lần cùng một item.
 
-### Chien luoc doc/ghi va invalidation
-- Cache-aside: ung dung doc cache truoc, neu miss thi doc DB va ghi ket qua vao cache. Khi ghi DB, ung dung phai xoa hoac cap nhat cache tuong ung de khong bi du lieu cu.
-- TTL: dat thoi gian het han cho cache (vi du 60 giay cho ty gia, 15 phut cho danh muc) de tu dong lam moi, lam phong ngua khi quên invalidation.
-- Write-through: ghi vao cache va DB cung luc, phuc tap hon nhung cache luon moi.
-- Invalidation: khi cap nhat du lieu trong DB, xoa khoa cache tuong ung (hoac dung pub/sub Redis de thong bao cac instance khac xoa cache).
+### Chiến lược đọc/ghi và invalidation
+- Cache-aside: ứng dụng đọc cache trước, nếu miss thì đọc DB và ghi kết quả vào cache. Khi ghi DB, ứng dụng phải xoá hoặc cập nhật cache tương ứng để không bị dữ liệu cũ.
+- TTL: đặt thời gian hết hạn cho cache (ví dụ 60 giây cho tỷ giá, 15 phút cho danh mục) để tự động làm mới, làm lớp phòng ngừa khi quên invalidation.
+- Write-through: ghi vào cache và DB cùng lúc, phức tạp hơn nhưng cache luôn mới.
+- Invalidation: khi cập nhật dữ liệu trong DB, xoá khoá cache tương ứng (hoặc dùng pub/sub Redis để thông báo các instance khác xoá cache cục bộ).
 
-### Vi du ma Java: cache-aside voi Caffeine (<= 30 dong)
+### Ví dụ mã Java: cache-aside với Caffeine (<= 30 dòng)
 ~~~java
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import java.util.concurrent.TimeUnit;
 
 public class DanhMucService {
-    private final LoadingCache<String, DanhMuc> cache = Caffeine.newBuilder()
-        .maximumSize(10_000)
-        .expireAfterWrite(10, TimeUnit.MINUTES)
-        .build(key -> db.layDanhMuc(key));
+    private final DanhMucRepository db;   // repository đọc/ghi RDS
+    private final LoadingCache<String, DanhMuc> cache;
+
+    public DanhMucService(DanhMucRepository db) {
+        this.db = db;
+        this.cache = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(15, TimeUnit.MINUTES)   // TTL 15 phút cho danh mục
+            .build(key -> db.layDanhMuc(key));
+    }
 
     public DanhMuc layDanhMuc(String ma) {
-        return cache.get(ma);   // tu dong tai tu DB neu miss
+        return cache.get(ma);   // tự động tải từ DB nếu miss
     }
 
     public void capNhatDanhMuc(String ma, DanhMuc moi) {
-        db.capNhat(ma, moi);         // ghi DB dau
-        cache.put(ma, moi);          // cap nhat cache sau
-        // hoac cache.invalidate(ma) de lan sau doc tu DB
+        db.capNhat(ma, moi);         // ghi DB trước
+        cache.put(ma, moi);          // cập nhật cache sau (chỉ cache của instance này)
+        // hoặc cache.invalidate(ma) để lần sau đọc lại từ DB
     }
 }
 ~~~
 
-### Vi du doi thuc
-He thong ban hang ngan hang co 20 instance Spring Boot sau ALB, doc danh muc san pham va ty gia ngoai te moi request. Ban dau moi instance doc truc tiep RDS, CPU database luon 60% vi truy van doc lap lai. Doi them Caffeine cho danh muc (TTL 15 phut) va ElastiCache Redis cho ty gia (chia se 20 instance, TTL 60 giay). Khi cap nhat ty gia, cong viec ghi Redis xoa cache cu va tat ca instance doc gia moi. Ket qua: QPS doc xuong RDS giam 85%, CPU database tu 60% xuong 15%, va latency doc danh muc tu 40 miligiay xuong duoi 2 miligiay. Khong con can scale RDS chi vi tai doc.
+### Ví dụ đời thực
+Hệ thống bán hàng của ngân hàng có 20 instance Spring Boot sau ALB, đọc danh mục sản phẩm và tỷ giá ngoại tệ ở mỗi request. Ban đầu mỗi instance đọc trực tiếp RDS, CPU database luôn ở mức 60% vì truy vấn đọc lặp lại. Đội thêm Caffeine cho danh mục (TTL 15 phút) và ElastiCache Redis cho tỷ giá (chia sẻ cho 20 instance, TTL 60 giây). Khi cập nhật tỷ giá, job cập nhật xoá khoá cũ trên Redis nên cả 20 instance đọc được giá mới ngay ở lần đọc kế tiếp. Kết quả: QPS đọc xuống RDS giảm 85%, CPU database từ 60% xuống 15%, và latency đọc danh mục từ 40 mili giây xuống dưới 2 mili giây. Không còn phải scale RDS chỉ vì tải đọc.
 
-### Tra loi mau khi phan van
-Toi ket hop nhieu loai cache tuy du lieu. Caffeine trong ung dung cho du lieu nho it thay doi va chi dung tren mot instance, latency thap nhat nhung khong chia se. ElastiCache Redis cho du lieu can chia se giua nhieu instance Spring Boot, ho tro pub/sub de thong bao invalidation. DynamoDB DAX chi dung khi doc nhieu lan cung mot bang DynamoDB va latency miligiay quan trong. Toi dung chien luoc cache-aside: doc cache truoc, neu miss thi doc DB va ghi cache; khi ghi DB toi xoa hoac cap nhat cache ngay de tranh du lieu cu, va dat TTL lam phong ngua. Kinh nghiem: invalidation quan hon hon chon cong cu — cache khong invalidation se gay du lieu cu va loi kho debug.
+### Trả lời mẫu khi phỏng vấn
+"Tôi kết hợp nhiều tầng cache tuỳ loại dữ liệu. Caffeine trong ứng dụng dành cho dữ liệu nhỏ, ít thay đổi như cấu hình hay danh mục: latency thấp nhất vì nằm ngay trong heap, nhưng mỗi instance giữ một bản riêng nên không chia sẻ được. ElastiCache Redis dành cho dữ liệu cần chia sẻ giữa nhiều instance Spring Boot như tỷ giá hay session, và có pub/sub để báo các instance xoá cache cục bộ khi dữ liệu đổi. DAX chỉ đáng cân nhắc khi nguồn dữ liệu là DynamoDB và cần latency cỡ micro giây; dữ liệu đang nằm trên RDS thì DAX không áp dụng. Chiến lược mặc định của tôi là cache-aside: đọc cache trước, miss thì đọc DB rồi ghi vào cache; khi ghi DB thì xoá khoá cache ngay thay vì cố cập nhật, và luôn đặt TTL làm lưới an toàn khi một lần invalidation bị sót. Với key nóng, tôi chống cache stampede bằng cách chỉ cho một luồng nạp lại, ví dụ LoadingCache của Caffeine hoặc khoá ngắn trên Redis. Kinh nghiệm: invalidation quan trọng hơn việc chọn công cụ: cache không được xoá đúng lúc sẽ trả dữ liệu cũ và gây lỗi rất khó debug."
 
-> Senior tip: khong cache du lieu nhat cam (so the, CMND) vao Caffeine hay Redis khong ma hoa, va khong de TTL qua dai cho du lieu thay doi thuong xuyen. Luon co quy trinh xoa cache khi du lieu goc thay doi.`,
+> Senior tip: không cache dữ liệu nhạy cảm (số thẻ, CMND) vào Caffeine hay Redis mà không mã hoá, và không để TTL quá dài cho dữ liệu thay đổi thường xuyên. Luôn có quy trình xoá cache khi dữ liệu gốc thay đổi.`,
 
   follow: [
-    'Caffeine, ElastiCache Redis va DynamoDB DAX khac nhau o diem nao, va khi nao dung loai nao?',
-    'Chien luoc cache-aside hoat dong the nao va invalidation phai lam khi nao?',
-    'Lam sao xu ly cache stampede khi nhieu instance cung miss cache va do het vao DB?'
+    'Caffeine, ElastiCache Redis và DynamoDB DAX khác nhau ở điểm nào, và khi nào dùng loại nào?',
+    'Chiến lược cache-aside hoạt động thế nào và invalidation phải làm khi nào?',
+    'Làm sao xử lý cache stampede khi nhiều instance cùng miss cache và dồn hết vào DB?'
   ],
   tags: ['cache', 'Caffeine', 'ElastiCache', 'Redis', 'DAX', 'DynamoDB', 'invalidation']
 },
@@ -9866,54 +9880,58 @@ Toi ket hop nhieu loai cache tuy du lieu. Caffeine trong ung dung cho du lieu nh
   id: 'aws-138',
   topic: 'aws',
   level: 'lead',
-  q: 'Cong ty co nhieu tai khoan AWS (prod, dev, security log archive) can cho team dev o tai khoan dev quan ly tai nguyen prod qua vai tro (role) chu khong phai chia sua access key. Ban thiet ke cross-account IAM role, instance profile, permission boundary va session policy ra sao, va thu hoi quyen khi can?',
-  a: `**Tom tat:** Khong bao giờ chia sua access key longa het giua tai khoan. Thay vao do, tai khoan dev dung AWS STS AssumeRole de lay credential tam thoi cua vai tro o tai khoan prod, vai tro prod co trust policy cho phep tai khoan dev gia dinh va permission boundary gioi han toi da duoc cap. Instance profile ghan vao EC2/ECS de ung dung lay credential tu dong qua metadata service. Session policy thu hiep quyen hon nua cho moi phien lam viec. Thu hoi quyen bang cach xoa trust policy, thay doi permission boundary hoac thu hoi session token, chu khong phai xoa access key vi khong co access key longa het.
+  q: 'Công ty có nhiều tài khoản AWS (prod, dev, security log archive) cần cho team dev ở tài khoản dev quản lý tài nguyên prod qua vai trò (role) chứ không phải chia sẻ access key. Bạn thiết kế cross-account IAM role, instance profile, permission boundary và session policy ra sao, và thu hồi quyền khi cần?',
+  a: `**Tóm tắt:** Không bao giờ chia sẻ access key dài hạn giữa các tài khoản. Thay vào đó, người dùng hoặc ứng dụng ở tài khoản dev dùng AWS STS AssumeRole để lấy credential tạm thời của vai trò ở tài khoản prod; vai trò prod có trust policy cho phép tài khoản dev đảm nhận và permission boundary giới hạn quyền tối đa được cấp. Ứng dụng trên EC2 lấy credential tự động qua instance profile và metadata service, trên ECS thì qua task role. Session policy thu hẹp quyền hơn nữa cho mỗi phiên làm việc. Thu hồi quyền bằng cách sửa trust policy để chặn phiên mới, thu hẹp permission policy hoặc permission boundary, và dùng Revoke active sessions để vô hiệu hoá credential tạm thời đã phát, chứ không phải xoá access key vì không có access key dài hạn nào.
 
 ### Cross-account IAM role
-- Trust policy: tren vai tro o tai khoan prod, chi cho phep principal la ARN tai khoan dev (hoac user/role cu the) goi sts:AssumeRole. Khong cho phep tat ca tai khoan (AWS: *).
-- Permission boundary: gan vao vai tro hoac user de gioi han toi da quyen, ke khi IAM policy rong hon. Dung de phong team dev vo tin cap quyen qua lon.
-- Session policy: khi goi AssumeRole, truyen them session policy de thu hiep quyen hon nua cho moi phien lam viec (vi du chi cho doc S3 bucket cu the, khong ghi).
-- External ID: ma duy nhất do ben thu ba cung cap, dung trong trust policy de phong Confused Deputy problem khi doi tac ngoai goi vao tai khoan cua ban.
+- Trust policy: trên vai trò ở tài khoản prod, chỉ cho phép principal là ARN tài khoản dev (hoặc user/role cụ thể) gọi sts:AssumeRole. Không cho phép tất cả tài khoản (AWS: *).
+- Permission boundary: gắn vào vai trò hoặc user để giới hạn quyền tối đa, kể cả khi IAM policy rộng hơn. Dùng để phòng team dev vô tình cấp quyền quá lớn.
+- Session policy: khi gọi AssumeRole, truyền thêm session policy để thu hẹp quyền hơn nữa cho mỗi phiên làm việc (ví dụ chỉ cho đọc S3 bucket cụ thể, không ghi).
+- External ID: mã duy nhất do bên thứ ba cung cấp, dùng trong trust policy để phòng Confused Deputy problem khi đối tác bên ngoài gọi vào tài khoản của bạn.
 
 ### Instance profile
-- Instance profile la container chua IAM role, ghan vao EC2 khi launch hoac vao task ECS qua task role. Ung dung dung AWS SDK lay credential tam thoi tu metadata service (169.254.169.254), khong can luu access key trong code hoac bien moi truong.
-- Credential tu thay the moi vai gio, neu bi loy thi chi co hieu luc trong thoi gian ngan.
+- Instance profile là container chứa IAM role, gắn vào EC2 khi launch hoặc khi đang chạy. Ứng dụng dùng AWS SDK lấy credential tạm thời từ metadata service (169.254.169.254, nên bắt buộc IMDSv2), không cần lưu access key trong code hoặc biến môi trường. Với ECS, ứng dụng dùng task role (SDK lấy credential qua endpoint 169.254.170.2 của ECS agent) thay vì dựa vào instance profile của máy chủ.
+- Credential tự được làm mới định kỳ trước khi hết hạn, nếu bị lộ thì chỉ có hiệu lực trong thời gian ngắn.
 
-### Thu hoi quyen
-- Khong co access key longa het de xoa, nen thu hoi bang cach: xoa hoac sua trust policy (bo tai khoan dev), thay doi permission boundary thu hiep hon, hoac khong gia han session. Credential tam thoi se het het theo thoi gian quy dinh (toi da 12 gio, thuong 1 gio).
-- Neu nghi som sai lham, tam ngung vai tro (dat trang thai) hoac thay doi trust policy ngay lap tuc.
+### Thu hồi quyền
+- Không có access key dài hạn để xoá, nên thu hồi theo hai lớp. Sửa trust policy (bỏ tài khoản dev) chỉ chặn các lần AssumeRole mới; credential tạm thời đã phát vẫn dùng được tới khi hết hạn (mặc định 1 giờ, tối đa bằng MaxSessionDuration của role, trần 12 giờ; role chaining tối đa 1 giờ).
+- Muốn cắt ngay các phiên đang chạy: dùng Revoke active sessions trên role (IAM gắn inline policy AWSRevokeOlderSessions từ chối mọi hành động của phiên có aws:TokenIssueTime trước thời điểm đó), hoặc thu hẹp permission policy/permission boundary của role, vì quyền của phiên được đánh giá theo policy hiện tại ở mỗi request.
+- IAM role không có trạng thái "tạm ngưng": nếu nghi bị lạm dụng, bấm Revoke active sessions trước rồi mới điều tra trong CloudTrail theo tên phiên (roleSessionName).
 
-### Vi du ma Java: goi AssumeRole lay credential tam thoi (<= 30 dong)
+### Ví dụ mã Java: gọi AssumeRole lấy credential tạm thời (<= 30 dòng)
 ~~~java
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
+import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.regions.Region;
 
+// StsClient thread-safe: tạo một lần rồi dùng lại, không tạo mới mỗi lần gọi
+private final StsClient sts = StsClient.builder().region(Region.AP_SOUTHEAST_1).build();
+
 public AwsSessionCredentials layCredentialTamThoi(String roleArn, String sessionName) {
-    StsClient sts = StsClient.builder().region(Region.AP_SOUTHEAST_1).build();
     var req = AssumeRoleRequest.builder()
-        .roleArn(roleArn)            // arn:aws:iam::123456789012:role/ProdReadOnly
-        .roleSessionName(sessionName) // phan biet tung phien lam viec
-        .durationSeconds(3600)       // het het sau 1 gio
+        .roleArn(roleArn)             // arn:aws:iam::123456789012:role/ProdReadOnly
+        .roleSessionName(sessionName) // phân biệt từng phiên, hiện trong CloudTrail
+        .durationSeconds(3600)        // hết hạn sau 1 giờ
         .build();
-    var res = sts.assumeRole(req);
-    return res.credentials();
+    Credentials c = sts.assumeRole(req).credentials(); // kiểu sts.model.Credentials
+    return AwsSessionCredentials.create(c.accessKeyId(), c.secretAccessKey(), c.sessionToken());
 }
 ~~~
 
-### Vi du doi thuc
-Mot cong ty fintech co 3 tai khoan AWS: dev, prod va security log archive. Team dev can xem log bao an o tai khoan archive de dieu tra su co, nhung khong duoc dang nhap truc tiep vao prod. Doi tao vai tro ArchiveReader o tai khoan archive voi trust policy cho phep tai khoan dev AssumeRole, va gan permission boundary chi cho phep doc S3 va CloudWatch Logs, khong xoa. Developer tu tai khoan dev goi AssumeRole, lay credential tam thoi 1 gio, truy xuat log, sau do credential het het. Khi mot developer nghi viec, doi xoa ARN cua nguoi do khoi trust policy (hoac khong gia han session), quyen truy cap bi thu hoi ngay ma khong can xoa access key longa het. Kinh nghiem: tat ca truy cap giua tai khoan deu qua role va credential tam thoi, khong bao gio luu access key longa het.
+### Ví dụ đời thực
+Một công ty fintech có 3 tài khoản AWS: dev, prod và security log archive. Team dev cần xem log bảo mật ở tài khoản archive để điều tra sự cố, nhưng không được đăng nhập trực tiếp vào prod. Đội tạo vai trò ArchiveReader ở tài khoản archive với trust policy cho phép tài khoản dev AssumeRole, gắn permission policy chỉ đọc S3 và CloudWatch Logs, cộng permission boundary cùng phạm vi làm trần quyền (boundary chỉ giới hạn, không tự cấp quyền), không có quyền xoá. Developer từ tài khoản dev gọi AssumeRole, lấy credential tạm thời 1 giờ, truy xuất log, sau đó credential hết hạn. Khi một developer nghỉ việc, đội gỡ quyền sts:AssumeRole của người đó ở tài khoản dev để chặn phiên mới, đồng thời bấm Revoke active sessions trên ArchiveReader để credential đã phát mất hiệu lực gần như ngay (sau độ trễ lan truyền của IAM) thay vì chờ tới 1 giờ; những người khác chỉ cần AssumeRole lại. Kinh nghiệm: tất cả truy cập giữa các tài khoản đều qua role và credential tạm thời, không bao giờ lưu access key dài hạn.
 
-### Tra loi mau khi phan van
-Toi khong bao giờ chia sua access key longa het giua tai khoan AWS. Thay vao do, toi dung AWS STS AssumeRole de lay credential tam thoi: vai tro o tai khoan dich co trust policy cho phep tai khoan nguon gia dinh, va permission boundary gioi han toi da quyen de tranh cap qua lon. Instance profile ghan vao EC2/ECS de ung dung lay credential tu dong qua metadata service, khong luu access key trong code. Session policy thu hiep quyen hon nua cho moi phien lam viec. Thu hoi quyen bang cach sua trust policy, thay doi permission boundary hoac de session het het, khong phai xoa access key. Kinh nghiem: external ID phong Confused Deputy khi doi tac ngoai goi vao tai khoan cua ban, va credential tam thoi giam thiet hai neu bi loy vi chi co hieu luc trong thoi gian ngan.
+### Trả lời mẫu khi phỏng vấn
+"Tôi không bao giờ chia sẻ access key dài hạn giữa các tài khoản AWS. Với người dùng, tôi ưu tiên IAM Identity Center để mỗi người đăng nhập một lần rồi nhận phiên ngắn hạn vào từng tài khoản; với truy cập chéo giữa các tài khoản, tôi dùng STS AssumeRole. Role ở tài khoản đích có trust policy chỉ cho phép đúng tài khoản hoặc role nguồn, có permission boundary chặn trần quyền để dev không tự nới quyền quá mức, và khi cần tôi truyền thêm session policy để thu hẹp quyền cho từng phiên. Ứng dụng trên EC2 lấy credential qua instance profile với IMDSv2, trên ECS thì qua task role, nên không có access key nào trong code, biến môi trường hay image. Khi cấp quyền cho đối tác bên ngoài, tôi bắt buộc external ID để tránh confused deputy. Về thu hồi, tôi phân biệt rõ: sửa trust policy chỉ chặn phiên mới, còn credential đã phát vẫn sống tới khi hết hạn, nên khi có sự cố tôi dùng Revoke active sessions để từ chối mọi phiên phát hành trước thời điểm đó, rồi điều tra trong CloudTrail theo tên phiên."
 
-> Senior tip: hay theo nguyen tac least privilege tren moi vai tro, va dung permission boundary lam lop an toan thu hai ngay khi IAM policy bi cau hinh sai. Khong bao gio luu access key longa het trong code, bien moi truong hoac image Docker.`,
+> Senior tip: hãy theo nguyên tắc least privilege trên mọi vai trò, và dùng permission boundary làm lớp an toàn thứ hai phòng khi IAM policy bị cấu hình sai. Không bao giờ lưu access key dài hạn trong code, biến môi trường hoặc image Docker.`,
 
   follow: [
-    'Trust policy, permission boundary va session policy khac nhau o diem nao?',
-    'Instance profile giup ung dung EC2/ECS lay credential the nao ma khong can access key?',
-    'External ID dung de phong Confused Deputy problem la gi?'
+    'Trust policy, permission boundary và session policy khác nhau ở điểm nào?',
+    'Instance profile (EC2) và task role (ECS) giúp ứng dụng lấy credential thế nào mà không cần access key?',
+    'External ID dùng để phòng Confused Deputy problem là gì?'
   ],
   tags: ['IAM', 'cross-account', 'STS', 'AssumeRole', 'instance profile', 'permission boundary', 'session policy']
 },
@@ -9960,21 +9978,21 @@ group VPC: agent, ec2
 | Mở cổng 22 | Có | Có (bastion) | Không |
 | Quản SSH key | Quản nhiều key | Quản key bastion | Không cần |
 | EC2 cần IP public | Có | Không (chỉ bastion) | Không |
-| Nhật ký session | auth.log (hệ thống) | Bastion log | CloudWatch/S3 tự động |
+| Nhật ký session | auth.log (hệ thống) | Bastion log | CloudWatch/S3 (bật trong Session Manager preferences) |
 | Quyền vào | SSH key + OS user | SSH key + bastion | IAM ssm:StartSession |
 
 ### Lỗi hay gặp
-- **SSM Agent chưa cài hoặc không chạy.** Triệu chứng: bấm Connect nhưng session không tạo, báo instance chưa được quản lý. Cách tránh: cài SSM Agent qua user-data hoặc Amazon Systems Manager Quick Setup, dùng Amazon Linux 2/2023 có sẵn agent.
-- **EC2 không có đường đi tới SSM endpoint.** Triệu chứng: agent cài rồi nhưng vẫn không kết nối, vì private subnet không ra được Internet và không có VPC endpoint. Cách tránh: tạo VPC endpoint ssmmessages, ssm, ec2messages, hoặc cho NAT Gateway.
+- **SSM Agent chưa cài hoặc không chạy.** Triệu chứng: bấm Connect nhưng session không tạo, báo instance chưa được quản lý. Cách tránh: cài SSM Agent qua user-data hoặc AWS Systems Manager Quick Setup, dùng Amazon Linux 2/2023 có sẵn agent.
+- **EC2 không có đường đi tới SSM endpoint.** Triệu chứng: agent cài rồi nhưng vẫn không kết nối, vì private subnet không ra được Internet và không có VPC endpoint. Cách tránh: tạo VPC endpoint ssmmessages, ssm, ec2messages (thêm logs, s3 và kms nếu ghi log session vào CloudWatch Logs/S3 hoặc mã hoá bằng KMS), hoặc cho NAT Gateway.
 - **IAM thiếu ssm:StartSession.** Triệu chứng: admin vào console thấy nút Connect xám hoặc bị AccessDenied. Cách tránh: gán policy AmazonSSMManagedInstanceCore cho instance role và ssm:StartSession cho user/admin, hạn chế resource bằng ID instance/tag.
 - **Không ghi log session.** Triệu chứng: vào xong không biết ai chạy lệnh gì. Cách tránh: bật cài đặt Session Manager ghi dữ liệu session vào CloudWatch Logs và S3.
-- **Quên rằng Session Manager vẫn là truy cập đặc quyền.** Triệu chứng: cho mọi dev vào root qua Session Manager. Cách tránh: kết hợp với OS user quyền hạn, sudo cần mật khẩu, và ghi toàn bộ lệnh.
+- **Quên rằng Session Manager vẫn là truy cập đặc quyền.** Triệu chứng: cho mọi dev vào root qua Session Manager, vì mặc định session chạy bằng ssm-user có quyền sudo không cần mật khẩu (NOPASSWD). Cách tránh: bật Run As support và gắn tag SSMSessionRunAs cho IAM user/role để mỗi người vào bằng OS user ít quyền, gỡ sudo của ssm-user nếu không cần, và ghi toàn bộ lệnh.
 
 ### Ví dụ đời thực
-Hệ thống Spring Boot chạy trên EC2 private subnet (không IP public, không mở SSH). Lúc 2h sáng service báo lỗi, người trực cần vào xem log. Trước đây team mở cổng 22 và giữ bastion host, nhưng bastion bị quét và SSH key dev bị lộ. Sau khi chuyển sang Session Manager: đóng cổng 22 trên mọi EC2, xóa bastion, gán SSM managed instance core cho instance role, tạo VPC endpoint ssmmessages/ssm/ec2messages, và ghi session vào CloudWatch Logs. Kết quả: người trực vào được EC2 trong vài giây qua console, không cần SSH key, không mở cổng 22, và mọi lệnh được lưu log để kiểm toán. Loại bỏ chi phí bastion host (một EC2 t3.medium chạy 24/7, khoảng 25-30 USD/tháng).
+Hệ thống Spring Boot chạy trên EC2 private subnet (không IP public, không mở SSH). Lúc 2h sáng service báo lỗi, người trực cần vào xem log. Trước đây team mở cổng 22 và giữ bastion host, nhưng bastion bị quét và SSH key dev bị lộ. Sau khi chuyển sang Session Manager: đóng cổng 22 trên mọi EC2, xóa bastion, gán policy AmazonSSMManagedInstanceCore cho instance role, tạo VPC endpoint ssmmessages/ssm/ec2messages cộng logs, và ghi session vào CloudWatch Logs. Kết quả: người trực vào được EC2 trong vài giây qua console, không cần SSH key, không mở cổng 22, và mọi lệnh được lưu log để kiểm toán. Loại bỏ chi phí bastion host (một EC2 t3.medium chạy 24/7, khoảng 30-40 USD/tháng tuỳ region, chưa kể EBS), nhưng bốn interface endpoint tính phí theo giờ ở mỗi AZ (khoảng 0,01 USD/giờ mỗi endpoint mỗi AZ ở us-east-1, cỡ 7 USD/tháng), nên lợi ích chính là bảo mật và kiểm toán chứ không phải tiết kiệm tiền.
 
 ### Trả lời mẫu khi phỏng vấn
-"Session Manager của AWS Systems Manager cho tôi vào terminal EC2 qua console hoặc CLI mà không mở cổng 22, không cần quản SSH key và không cần bastion host. SSM Agent chạy trên EC2 giữ kết nối xuất ra SSM endpoint qua port 443, nên EC2 có thể ở private subnet không có IP public. Trước khi kết nối, SSM kiểm tra IAM policy ssm:StartSession, nên kiểm soát chính xác ai được vào máy nào. Mọi session có thể ghi tự động vào CloudWatch Logs hoặc S3, đầy đủ ai vào, khi nào, chạy lệnh gì — rất cần cho kiểm toán bảo mật. So với bastion host, Session Manager loại bỏ cả việc quản bastion và rủi lo SSH key bị lộ. Tôi luôn bật VPC endpoint cho SSM để traffic không ra Internet, ghi toàn bộ session log, và kết hợp với quyền hệ điều hành giới hạn (không để mọi dev vào root)."
+"Session Manager của AWS Systems Manager cho tôi vào terminal EC2 qua console hoặc CLI mà không mở cổng 22, không cần quản SSH key và không cần bastion host. SSM Agent chạy trên EC2 giữ kết nối xuất ra SSM endpoint qua port 443, nên EC2 có thể ở private subnet không có IP public. Trước khi kết nối, SSM kiểm tra IAM policy ssm:StartSession, nên kiểm soát chính xác ai được vào máy nào. Mọi session có thể ghi tự động vào CloudWatch Logs hoặc S3, đầy đủ ai vào, khi nào, chạy lệnh gì — rất cần cho kiểm toán bảo mật. So với bastion host, Session Manager loại bỏ cả việc quản bastion và rủi ro SSH key bị lộ. Tôi luôn bật VPC endpoint cho SSM để traffic không ra Internet, ghi toàn bộ session log, và kết hợp với quyền hệ điều hành giới hạn (không để mọi dev vào root)."
 
 > Senior tip: Session Manager thay SSH nhưng không thay quyền quản trị: hãy ghi toàn bộ session vào CloudWatch Logs/S3, kết hợp với OS user ít quyền, và không để mọi developer vào root qua một nút bấm trong console.`,
 
@@ -10007,20 +10025,20 @@ Hệ thống Spring Boot chạy trên EC2 private subnet (không IP public, khô
 1. Người dùng truy cập trang web, được chuyển hướng đến Hosted UI của Cognito (hoặc ứng dụng tự render form). Vì sao: Cognito lo việc nhập, kiểm tra mật khẩu, MFA.
 2. Cognito xác thực, nếu thành công redirect quay lại ứng dụng kèm mã code (luồng mã ủy quyền). Vì sao: mã code tạm thời, ứng dụng không để mật khẩu người dùng.
 3. Backend dùng mã code đổi lấy ID token + access token + refresh token từ endpoint /oauth2/token của Cognito. Vì sao: backend nhận được token kèm chữ ký.
-4. Spring Boot xác thực JWT: lấy public key từ jwks_uri của Cognito, kiểm tra chữ ký, issuer, audience, expiration. Vì sao: không cần gọi Cognito mỗi request, xác thực cục bộ và nhanh.
+4. Spring Boot xác thực JWT: lấy public key từ jwks_uri của Cognito, kiểm tra chữ ký, issuer, expiration; với access token của Cognito kiểm tra thêm client_id và token_use (access token mặc định không có aud, aud nằm trong ID token). Vì sao: không cần gọi Cognito mỗi request, xác thực cục bộ và nhanh.
 5. Người dùng gọi API kèm access token trong header Authorization: Bearer <token>. Spring Security Resource Server xác thực và trích xuất thông tin người dùng từ token.
 
 ~~~seq
 title: Đăng nhập qua Cognito Hosted UI và gọi API
-actors: Người dùng | Trình duyệt | Cognito Hosted UI | Spring Boot | JWKS
+actors: Người dùng | Trình duyệt | Cognito | Spring Boot | JWKS
 Người dùng -> Trình duyệt: bấm Đăng nhập
-Trình duyệt -> Cognito Hosted UI: chuyển hướng đến trang login
-Cognito Hosted UI --> Trình duyệt: form đăng nhập, nhập OTP/MFA nếu có
-Cognito Hosted UI --> Trình duyệt: quay lại với mã code
+Trình duyệt -> Cognito: chuyển hướng đến trang login (Hosted UI)
+Cognito --> Trình duyệt: form đăng nhập, nhập OTP/MFA nếu có
+Cognito --> Trình duyệt: quay lại với mã code
 Trình duyệt -> Spring Boot: gửi mã code
 Spring Boot -> Cognito: đổi mã code lấy ID token + access token
 Cognito --> Spring Boot: các token đã ký
-Spring Boot -> JWKS: lấy public key của Cognito (mã cache)
+Spring Boot -> JWKS: lấy public key của Cognito (có cache)
 JWKS --> Spring Boot: public key
 Spring Boot -> Spring Boot: xác thực chữ ký JWT, trích xuất người dùng
 Người dùng -> Spring Boot: gọi API kèm Bearer access token
@@ -10037,30 +10055,31 @@ spring:
           issuer-uri: https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_xxxxxxxxx
           jwk-set-uri: https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_xxxxxxxxx/.well-known/jwks.json
 ~~~
-Dependency: {{spring-boot-starter-oauth2-resource-server}}. Controller lấy thông tin người dùng bằng {{@AuthenticationPrincipal JwtAuthenticationToken}}.
+Dependency: {{spring-boot-starter-oauth2-resource-server}}. Controller lấy thông tin người dùng bằng {{@AuthenticationPrincipal Jwt}} (principal của JwtAuthenticationToken là đối tượng Jwt).
 
 ~~~java
 @GetMapping("/me")
-public String me(@AuthenticationPrincipal JwtAuthenticationToken token) {
-    return "Xin chào " + token.getToken().getClaims().get("email");
+public String me(@AuthenticationPrincipal Jwt jwt) {
+    // access token Cognito có sub, username, scope, cognito:groups; email nằm trong ID token
+    return "Xin chào " + jwt.getClaimAsString("username");
 }
 ~~~
 
 ### Lỗi hay gặp
 - **Lưu access token ở client-side storage không an toàn.** Triệu chứng: token bị lấy bằng XSS, attacker gọi API thành người dùng. Cách tránh: dùng HttpOnly cookie (nếu có Backend for Frontend) hoặc storage ngắn hạn, luôn dùng HTTPS.
-- **Không kiểm tra audience (aud) và issuer (iss).** Triệu chứng: token từ User Pool khác hoặc môi trường khác vẫn được chấp nhận. Cách tránh: cấu hình issuer-uri đúng, Spring Security tự kiểm tra aud nếu có nhiều client.
+- **Không kiểm tra audience (aud) và issuer (iss).** Triệu chứng: token từ User Pool khác hoặc môi trường khác vẫn được chấp nhận. Cách tránh: cấu hình issuer-uri đúng (Spring Security kiểm tra iss và thời hạn); Spring Security không tự kiểm tra aud, và access token Cognito mặc định không có aud mà có client_id, nên thêm OAuth2TokenValidator kiểm tra client_id và token_use = access.
 - **Access token ngắn hạn (một giờ) mà không dùng refresh token.** Triệu chứng: người dùng phải đăng nhập lại liên tục. Cách tránh: client dùng refresh token để lấy access token mới, lưu refresh token bảo mật.
 - **Gọi API Cognito mỗi request để xác thực.** Triệu chứng: chậm và bị throttle Cognito. Cách tránh: xác thực JWT cục bộ qua JWKS, chỉ gọi Cognito khi đăng nhập/đăng ký/quên mật khẩu.
 - **Nhầm Cognito User Pools với Identity Pools.** Triệu chứng: muốn cấp quyền AWS (tải file S3) nhưng dùng User Pools, User Pools không cấp AWS credential. Cách tránh: User Pools cho đăng nhập, Identity Pools cho quyền AWS.
 - **Mật khẩu mặc định yếu hoặc không bật MFA.** Triệu chứng: tài khoản dễ bị dò mật khẩu. Cách tránh: bật policy mật khẩu mạnh, yêu cầu MFA cho quản trị.
 
 ### Ví dụ đời thực
-Một ứng dụng thương mại điện tử cần 50.000 khách hàng đăng ký/đăng nhập, quên mật khẩu và mã OTP qua email. Trước đây team tự viết bảng users, mã hóa mật khẩu bằng BCrypt, và viết lại quên mật khẩu — sau 3 tháng vẫn phát hiện lỗi lưu sai salt và không có MFA. Sau khi chuyển sang Cognito User Pools: dùng Hosted UI cho đăng nhập, bật MFA qua email, policy mật khẩu ít nhất 8 ký tự có chữ hoa và số, và Spring Boot xác thực JWT qua {{spring-boot-starter-oauth2-resource-server}}. Kết quả: không còn lưu mật khẩu trong DB của riêng mình, đăng nhập/quên mật khẩu/MFA có sẵn, và mỗi API gọi chỉ xác thực JWT cục bộ (khoảng 1-2 ms) thay vì gọi Cognito. Chi phí Cognito: 50.000 MAU (người dùng hoạt động mỗi tháng) miễn phí 50.000 đầu, sau đó trả theo MAU.
+Một ứng dụng thương mại điện tử cần 50.000 khách hàng đăng ký/đăng nhập, quên mật khẩu và mã OTP qua email. Trước đây team tự viết bảng users, băm mật khẩu bằng BCrypt, và viết lại quên mật khẩu — sau 3 tháng vẫn phát hiện token đặt lại mật khẩu không có hạn dùng và chưa có MFA. Sau khi chuyển sang Cognito User Pools: dùng Hosted UI cho đăng nhập, bật MFA qua email, policy mật khẩu ít nhất 8 ký tự có chữ hoa và số, và Spring Boot xác thực JWT qua {{spring-boot-starter-oauth2-resource-server}}. Kết quả: không còn lưu mật khẩu trong DB của riêng mình, đăng nhập/quên mật khẩu/MFA có sẵn, và mỗi API gọi chỉ xác thực JWT cục bộ (dưới 1 ms khi public key đã được cache) thay vì gọi Cognito. Chi phí Cognito: từ 11/2024 có ba gói Lite, Essentials, Plus; MFA qua email cần gói Essentials trở lên, free tier 10.000 MAU (người dùng hoạt động mỗi tháng), phần vượt khoảng 0,015 USD/MAU, nên 50.000 MAU tốn cỡ 600 USD/tháng (user pool gói Lite tạo trước 22/11/2024 vẫn giữ 50.000 MAU miễn phí).
 
 ### Trả lời mẫu khi phỏng vấn
-"Cognito User Pools là thư mục người dùng managed của AWS: tôi dùng nó để đăng ký, đăng nhập, quên mật khẩu và MFA mà không phải tự lưu mật khẩu người dùng. Luồng phổ biến là Hosted UI: người dùng nhập mật khẩu tại Cognito, Cognito redirect quay lại ứng dụng với mã code, sau đó ứng dụng đổi lấy ID token và access token (JWT). Spring Boot đóng vai trò resource server: dùng Spring Security OAuth2 Resource Server, lấy public key từ JWKS endpoint của Cognito, xác thực chữ ký, issuer và audience của JWT, rồi trích xuất thông tin người dùng từ access token. Xác thực JWT cục bộ nên không cần gọi Cognito mỗi request, nhanh và không bị throttle. Cognito User Pools quản lý người dùng (đăng nhập), còn Identity Pools cấp quyền AWS cho người dùng đã xác thực — tôi không nhầm hai cái. Tôi luôn bật MFA cho quản trị, cấu hình policy mật khẩu mạnh, và dùng HTTPS cho mọi token."
+"Cognito User Pools là thư mục người dùng managed của AWS: tôi dùng nó để đăng ký, đăng nhập, quên mật khẩu và MFA mà không phải tự lưu mật khẩu người dùng. Luồng phổ biến là Hosted UI: người dùng nhập mật khẩu tại Cognito, Cognito redirect quay lại ứng dụng với mã code, sau đó ứng dụng đổi lấy ID token và access token (JWT). Spring Boot đóng vai trò resource server: dùng Spring Security OAuth2 Resource Server, lấy public key từ JWKS endpoint của Cognito, xác thực chữ ký, issuer, hạn dùng và client_id của JWT, rồi trích xuất thông tin người dùng từ access token. Xác thực JWT cục bộ nên không cần gọi Cognito mỗi request, nhanh và không bị throttle. Cognito User Pools quản lý người dùng (đăng nhập), còn Identity Pools cấp quyền AWS cho người dùng đã xác thực — tôi không nhầm hai cái. Tôi luôn bật MFA cho quản trị, cấu hình policy mật khẩu mạnh, và dùng HTTPS cho mọi token."
 
-> Senior tip: Đừng tự viết module đăng nhập nếu không nhất thiết: Cognito đã lo đăng ký, quên mật khẩu, MFA và bảo vệ dò mật khẩu. Chỉ tự viết khi cần tính năng Cognito không có, và nhớ mã hóa mật khẩu (BCrypt/scrypt) nếu tự lưu.`,
+> Senior tip: Đừng tự viết module đăng nhập nếu không nhất thiết: Cognito đã lo đăng ký, quên mật khẩu, MFA và bảo vệ dò mật khẩu. Chỉ tự viết khi cần tính năng Cognito không có, và nhớ băm mật khẩu (BCrypt/scrypt/Argon2) nếu tự lưu.`,
 
   follow: [
     'Cognito User Pools và Identity Pools khác nhau ở điểm nào, dùng cái nào khi nào?',
