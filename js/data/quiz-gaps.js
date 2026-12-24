@@ -14462,5 +14462,275 @@ Cách chuyên nghiệp: hóa đơn có người bán, khách mua, số tiền v�
 
 > Senior tip: giữ hóa đơn bằng đơn vị khách thanh toán (thường USD), ghi phí ai chịu và nêu rõ "số tiền thực nhận có thể chênh do phí/tỷ giá"; lưu bằng chứng chuyển tiền và xác nhận với ngân hàng. Nếu hợp đồng cho phép, thỏa thuận rõ "giá trọn gói bao gồm phí" hoặc "khách chịu phí" để không phải thương lượng sau khi tiền về.`
 },
+{
+  id: 'qz-dataeng-006',
+  topic: 'dataeng', level: 'mid',
+  q: `Hệ thống xuất file Parquet hàng ngày, mỗi file vài GB, dùng cho dashboard tổng hợp dữ liệu bán hàng qua tháng (đọc ít cột nhưng nhiều hàng, chạy nhiều lần trong ngày). Quan tâm vừa dung lượng lưu trữ vừa tốc độ truy vấn. Định dạng nén nào hợp lý nhất?`,
+  options: [
+    'Zstandard (zstd): tỷ số nén cao hơn snappy, giải nén vẫn nhanh, cân bằng tốt cho dữ liệu ghi ít đọc nhiều',
+    'Snappy: nén và giải nén cực nhanh, tiêu tốn CPU thấp, phù hợp truy vấn tương tác cần độ trễ thấp nhất',
+    'Gzip: tỷ số nén cao nhất, giảm chi phí lưu trữ tối đa',
+    'Không nén: đọc nhanh nhất vì không tốn CPU giải nén'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Zstandard (zstd).**
+
+### Cơ chế
+Parquet nén từng column chunk độc lập. zstd đạt tỷ số nén cao hơn snappy (khoảng 20-50% tuỳ dữ liệu) và giải nén nhanh hơn gzip nhiều lần. Với dữ liệu phân tích ghi ít đọc nhiều như dashboard, zstd cân bằng giữa dung lượng và tốc độ đọc.
+
+### Bảng tham khảo
+| Nén | Tốc độ giải nén | Tỷ số nén | CPU | Dùng khi |
+|---|---|---|---|---|
+| Snappy | rất nhanh | trung bình | thấp | truy vấn tương tác, độ trễ ultra thấp |
+| Zstd | nhanh | cao | trung bình | phân tích, đọc nhiều lần, quan tâm dung lượng |
+| Gzip | chậm | rất cao | cao | lưu trữ lâu dài, hiếm khi đọc |
+| Không nén | nhanh nhất | 1 | không | tệp rất nhỏ, không quan tâm dung lượng |
+
+### Vì sao các phương án khác sai
+- **Snappy**: đúng cho truy vấn tương tác cần độ trễ thấp, nhưng file lớn hơn zstd, chưa tối ưu cho tình huống đọc nhiều lần cùng quan tâm dung lượng.
+- **Gzip**: nén nhất nhưng giải nén chậm, làm truy vấn dashboard lâu hơn, tiêu tốn CPU mỗi lần đọc.
+- **Không nén**: đọc nhanh mỗi khối nhưng phải đọc nhiều dữ liệu từ đĩa hoặc mạng, thường chậm hơn tổng thể và tốn dung lượng lớn.
+
+> Senior tip: hãy đo thực tế trên mẫu dữ liệu thật (tỷ số nén và thời gian truy vấn) chứ không nên áp dụng con số chung cho mọi trường hợp.`
+},
+{
+  id: 'qz-dataeng-007',
+  topic: 'dataeng', level: 'senior',
+  q: `File Parquet chứa cột transaction_id (mã giao dịch duy nhất) và cột status (trạng thái đơn hàng: giao thành công, đang giao, đã hủy). Về dictionary encoding, nhận định nào đúng?`,
+  options: [
+    'Cả hai cột đều nên dùng dictionary vì đây là tính năng mặc định của Parquet',
+    'Dictionary encoding chỉ làm việc với cột số, cột văn bản như status không dùng được',
+    'Dictionary gộp giá trị trùng thành mã số: status có ít giá trị riêng biệt nên nén rất tốt, còn transaction_id gần như duy nhất thì dictionary lớn, file thậm chí lớn hơn, nên dùng encoding khác (PLAIN) cho cột đó',
+    'Dictionary encoding làm chậm ghi nhưng đọc luôn nhanh hơn cho mọi loại cột'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: dictionary tốt cho cột giá trị ít trùng lặp, kém với cột gần như duy nhất.**
+
+### Cơ chế
+Dictionary encoding xây dựng bảng tra cứu từ giá trị thành mã số, rồi lưu mã số thay vì giá trị gốc. Column chunk lưu dictionary kèm mã số.
+
+- status (4 giá trị: giao thành công, đang giao, đã hủy, chờ xử lý): dictionary nhỏ, mã số ngắn, nén rất tốt.
+- transaction_id (mỗi hàng một giá trị): dictionary gần bằng cột gốc, cộng chi phí tra cứu, file thậm chí lớn hơn. Nên dùng mã hóa PLAIN (lưu nguyên giá trị) cho cột này.
+
+Parquet cho phép chọn encoding riêng cho mỗi cột, không phải bắt buộc cả bảng dùng một kiểu.
+
+### Vì sao các phương án khác sai
+- **Cả hai đều dùng dictionary**: không bắt buộc, và với transaction_id điều này có hại hơn có lợi.
+- **Chỉ dùng với cột số**: sai, cột văn bản như status là trường hợp lý tưởng nhất của dictionary.
+- **Đọc luôn nhanh hơn**: dictionary chỉ giúp khi giá trị lặp lại nhiều; với cột duy nhất nó gây thêm công tra cứu mà không giảm dung lượng.
+
+> Senior tip: kiểm tra số giá trị riêng biệt (cardinality) trước khi chọn encoding; cardinality cao (mã giao dịch, email, mã khách hàng) thường nên bỏ qua dictionary.`
+},
+{
+  id: 'qz-dataeng-008',
+  topic: 'dataeng', level: 'senior',
+  q: `Sự kiện được ghi lên Hadoop theo phân vùng Hive year=2026/month=12/day=24/hour=15/minute=30. Sau một năm có hàng nghìn thư mục, đọc toàn bộ lịch sử chậm và NameNode quá tải. Nguyên nhân và cách sửa đúng là gì?`,
+  options: [
+    'Parquet không hỗ trợ phân vùng nhiều cấp, phải gộp thành một thư mục',
+    'Tăng kích thước block HDFS lên 1 GB sẽ giải quyết số lượng thư mục lớn',
+    'Phải đổi sang CSV vì đọc nhanh hơn Parquet với nhiều phân vùng',
+    'Phân vùng quá chi tiết tạo quá nhiều thư mục và file nhỏ, metadata đối với NameNode và thao tác liệt kê thư mục rất đắt; nên hợp nhất phân vùng (theo tháng hoặc quý) hoặc dùng định dạng bảng như Iceberg hoặc Delta quản lý phân vùng ẩn'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: phân vùng quá chi tiết gây vấn đề metadata, nên hợp nhất phân vùng hoặc dùng table format.**
+
+### Cơ chế
+Mỗi thư mục và mỗi file là một đối tượng metadata trong RAM của NameNode. Với phân vùng theo phút, một năm có hơn 500.000 thư mục. Khi đọc, engine phải liệt kê hàng nghìn thư mục, mở từng file, đọc footer Parquet: overhead lấn át thời gian đọc dữ liệu thực. Row group nhỏ hơn nữa làm nén kém và thống kê min/max kém hiệu quả.
+
+### Cách sửa
+- Hợp nhất phân vùng: ghi theo tháng hoặc quý, nằm trong cùng một file hoặc file lớn (128 MB đến 1 GB).
+- Gộp lô trước khi ghi thay vì ghi từng file nhỏ.
+- Dùng Iceberg hoặc Delta: phân vùng ẩn (hidden partition), bảng tự quản lý file, có thủ tục viết lại file nhỏ thành file lớn (compaction).
+
+### Vì sao các phương án khác sai
+- **Parquet không hỗ trợ phân vùng nhiều cấp**: sai, Parquet không bắt buộc cấu trúc thư mục; phân vùng là quy ước của Hive hoặc table format.
+- **Tăng block HDFS**: block lớn không giảm số thư mục hoặc metadata file.
+- **Đổi sang CSV**: CSV không giải quyết metadata và không có thống kê min/max để cắt dữ liệu, thường đọc chậm hơn Parquet.
+
+> Senior tip: đặt chỉ số số file trên mỗi phân vùng và kích thước file trung bình. Trung bình dưới 64 MB là lúc nên lên lịch compaction.`
+},
+{
+  id: 'qz-dataeng-009',
+  topic: 'dataeng', level: 'mid',
+  q: `Bảng orders được phân vùng Hive theo cột dt (ngày trích dữ liệu), có giá trị dt=2026-12-01, dt=2026-12-02. Query lọc theo created_at (ngày khách đặt hàng), nó khác cột dt. Điều gì xảy ra với việc cắt phân vùng (partition pruning)?`,
+  options: [
+    'Chỉ cắt được phân vùng khi điều kiện WHERE dùng trực tiếp cột phân vùng dt; lọc theo created_at không biết phân vùng nào chứa dữ liệu nên quét tất cả phân vùng',
+    'Engine tự hiểu created_at và dt trùng ngày nên vẫn cắt được phân vùng',
+    'Cần thêm chỉ mục trên created_at thì phân vùng sẽ được cắt tự động',
+    'Phải đổi khóa phân vùng thành created_at mới đọc được dữ liệu'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: partition pruning chỉ hoạt động khi WHERE dùng trực tiếp cột phân vùng.**
+
+### Cơ chế
+Cấu trúc thư mục Hive là dt=2026-12-01/, dt=2026-12-02/. Engine chỉ bỏ qua thư mục khi điều kiện lọc cắt được cột dt. Nếu WHERE dùng created_at (ngày đặt hàng), giá trị created_at không khớp trực tiếp với tên thư mục dt, engine không biết phân vùng nào chứa dữ liệu và phải quét toàn bộ.
+
+Ví dụ: đơn đặt hôm qua có thể được trích hôm nay (dt khác created_at), nên hai cột này không bắt buộc bằng nhau.
+
+### Vì sao các phương án khác sai
+- **Engine tự hiểu**: engine không suy luận ý nghĩa nghiệp vụ giữa hai cột ngày.
+- **Chỉ mục trên created_at**: Hive không có chỉ mục B-tree như cơ sở dữ liệu truyền thống, và chỉ mục không làm cắt thư mục phân vùng.
+- **Đổi khóa phân vùng**: không cần; chọn phân vùng phù hợp với mô hình truy vấn phổ biến, có thể dùng cả dt và created_at nếu truy vấn theo cả hai.
+
+> Senior tip: thiết kế phân vùng theo cột mà truy vấn lọc nhất định (thường là ngày sự kiện), và tránh phân vùng theo cột có nhiều giá trị riêng biệt (mã đơn hàng, mã khách hàng) vì tạo quá nhiều thư mục nhỏ.`
+},
+{
+  id: 'qz-dataeng-010',
+  topic: 'dataeng', level: 'lead', multi: true,
+  q: `Dữ liệu lưu trên lưu trữ đối tượng (S3 hoặc tương tự) và dùng định dạng bảng Delta Lake hoặc Apache Iceberg. Những nhận định nào đúng về hai công cụ này? (Chọn 2)`,
+  options: [
+    'Cả hai đều cung cấp giao dịch ACID: nhiều công việc ghi đồng thời không làm hỏng bảng, và người đọc thấy một ảnh nhất quán',
+    'Chỉ Delta Lake hỗ trợ quay lại dữ liệu lúc trước (time travel), Iceberg không thể làm điều này',
+    'Cả hai đều hỗ trợ diễn tiến lược đồ (schema evolution): thêm, xóa, đổi tên cột mà không cần ghi lại toàn bộ dữ liệu lịch sử',
+    'Quay lại phiên bản cũ chỉ đọc được ảnh mới nhất, không chọn được phiên bản cũ hơn',
+    'Cả hai đều yêu cầu một cơ sở dữ liệu riêng ngoài lưu trữ để quản lý metadata bảng'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cả hai đều ACID và đều hỗ trợ diễn tiến lược đồ.**
+
+### Cơ chế
+- ACID: Delta dùng nhật ký giao dịch (_delta_log) trên lưu trữ; Iceberg dùng manifest và snapshot được quản lý qua catalog. Hai cách đều đảm bảo nhiều ghi đồng thời không làm hỏng bảng và đọc thấy ảnh nhất quán.
+- Time travel: cả hai đều cho quay lại ảnh cũ (Delta qua phiên bản hoặc thời gian; Iceberg qua mã ảnh hoặc thời gian), không chỉ ảnh mới nhất.
+- Diễn tiến lược đồ: cả hai đều thêm, xóa, đổi tên cột mà không viết lại dữ liệu cũ; file cũ giữ lược đồ cũ, reader điều hợp khi đọc.
+
+### Vì sao các phương án khác sai
+- **Chỉ Delta time travel**: Iceberg cũng hỗ trợ time travel.
+- **Chỉ đọc ảnh mới nhất**: cả hai đều chọn được phiên bản lịch sử.
+- **Yêu cầu cơ sở dữ liệu riêng**: Iceberg có thể dùng catalog khác nhau (REST, Hive metastore) không nhất thiết là cơ sở dữ liệu riêng; Delta lưu nhật ký trên chính lưu trữ đối tượng.
+
+> Senior tip: chọn table format khi cần ghi nhiều lần vào cùng bảng, sửa hoặc xóa dữ liệu (upsert, xóa theo điều kiện) hoặc cần lấy lại dữ liệu trước khi có sai sót.`
+},
+{
+  id: 'qz-dataeng-011',
+  topic: 'dataeng', level: 'senior', multi: true,
+  q: `So sánh Delta Lake và Apache Iceberg ở mức khái niệm. Những nhận định nào đúng? (Chọn 2)`,
+  options: [
+    'Cả hai đều bắt buộc phải phân vùng theo cột vật lý trên thư mục như Hive',
+    'Delta Lake lưu lịch sử thay đổi dưới dạng thư mục _delta_log trên chính lưu trữ; Iceberg dùng catalog để trỏ tới ảnh hoặc manifest hiện tại',
+    'Chỉ Iceberg mới hỗ trợ diễn tiến lược đồ, Delta Lake không thể thay đổi lược đồ sau khi tạo bảng',
+    'Iceberg hỗ trợ phân vùng ẩn (hidden partition), ví dụ biến timestamp thành ngày hoặc nhóm băm, không làm thay đổi lược đồ dữ liệu; Delta thường phân vùng theo cột vật lý'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: cách quản lý metadata khác nhau và Iceberg hỗ trợ phân vùng ẩn.**
+
+### Cơ chế
+- Delta Lake: lịch sử bảng là chuỗi tệp JSON trong thư mục _delta_log trên lưu trữ; mỗi thao tác ghi thêm một mục vào nhật ký.
+- Iceberg: bảng được quy định qua catalog (trỏ tới manifest danh sách file, manifest danh sách manifest, và ảnh của bảng). Catalog có thể là Hive metastore, REST catalog, JDBC, không nhất thiết là cơ sở dữ liệu riêng.
+- Phân vùng: Iceberg hỗ trợ hidden partition, biến đổi giá trị (ngày từ timestamp, nhóm băm) được lưu riêng, dữ liệu vẫn ghi như bình thường, người dùng truy vấn như chưa phân vùng. Delta thường phân vùng theo cột vật lý trên thư mục.
+- Cả hai đều hỗ trợ diễn tiến lược đồ.
+
+### Vì sao các phương án khác sai
+- **Bắt buộc phân vùng vật lý như Hive**: sai, không bắt buộc; cả hai đều hỗ trợ lưu không phân vùng hoặc phân vùng linh hoạt.
+- **Chỉ Iceberg diễn tiến lược đồ**: Delta cũng hỗ trợ thêm, xóa, đổi tên cột.
+
+> Senior tip: nếu đã dùng Hive và muốn đổi sang table format, hãy xem xét chi phí di chuyển metadata và việc các công cụ đọc (Spark, Flink, Trino) hỗ trợ định dạng nào cùng phiên bản.`
+},
+{
+  id: 'qz-dataeng-012',
+  topic: 'dataeng', level: 'mid',
+  q: `Task Airflow nạp doanh số của ngày hôm trước vào kho dữ liệu, chạy lúc 2 giờ sáng mỗi ngày. Một ngày task bị lỗi ở nửa đường (đã ghi một phần dữ liệu của ngày đó) rồi scheduler chạy lại. Điều nào quan trọng nhất để pipeline vẫn chuẩn xác?`,
+  options: [
+    'Tăng số lần retry lên 10 và thời gian chờ giữa các retry về 0 để khôi phục nhanh nhất',
+    'Task phải idempotent: chạy lại cùng ngày không tạo dữ liệu trùng (ví dụ ghi vào phân vùng của ngày rồi ghi đè, hoặc cập nhật theo khóa nghiệp vụ), retry không làm sai kết quả',
+    'Mỗi task cần chạy trên một worker riêng biệt',
+    'Chỉ cho phép chạy thủ công và tắt scheduler để tránh trùng dữ liệu'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: task phải idempotent.**
+
+### Cơ chế
+Idempotent nghĩa là chạy bao nhiêu lần trên cùng dữ liệu đầu vào cũng ra cùng kết quả. Airflow retry tự động khi task lỗi; nếu lần đầu đã ghi một phần rồi lần hai tiếp tục ghi thêm (append), bảng đích sẽ bị trùng, tổng doanh số sai.
+
+Mẫu đúng: ghi dữ liệu của ngày D vào thư mục hoặc tập tin tạm, kiểm tra, rồi ghi đè (overwrite) phân vùng ngày D; hoặc cập nhật theo khóa nghiệp vụ (mã đơn hàng thêm ngày) nên bản ghi đã có sẽ cập nhật chứ không bị nhân bản.
+
+### Vì sao các phương án khác sai
+- **Tăng retry, chờ 0**: retry nhiều trên task không idempotent khiến trùng dữ liệu nhiều hơn.
+- **Worker riêng biệt**: không giải quyết vấn đề tính nhất quán dữ liệu khi chạy lại.
+- **Chạy thủ công, tắt scheduler**: mất lợi ích tự động hóa và không phải phương án xử lý lỗi.
+
+> Senior tip: viết runbook chạy lại ngày D an toàn và kiểm thử trong CI bằng cách chạy job hai lần trên cùng dữ liệu mẫu rồi so sánh kết quả.`
+},
+{
+  id: 'qz-dataeng-013',
+  topic: 'dataeng', level: 'senior',
+  q: `DAG Airflow có start_date là 10 ngày trước, chạy định kỳ mỗi ngày (@daily) và bật lần đầu hôm nay. catchup không được chỉnh, điều gì xảy ra và rủi ro là gì?`,
+  options: [
+    'Không ảnh hưởng, Airflow chỉ chạy lần kế tiếp sau khi bật',
+    'Chỉ chạy một lần cho ngày start_date, không backfill',
+    'catchup = False: chỉ chạy từ ngày hôm nay về sau',
+    'catchup = True (mặc định): scheduler tạo lần chạy cho mỗi khoảng đã bỏ lỡ từ start_date đến hôm nay, tức backfill 10 lần; nếu task không idempotent sẽ làm trùng dữ liệu và ùn hàng antrian'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: catchup mặc định là True, dẫn đến backfill các khoảng đã bỏ lỡ.**
+
+### Cơ chế
+Khi bật DAG với start_date trong quá khứ và catchup = True, Airflow coi như DAG nên đã chạy vào mỗi khoảng giữa start_date và thời điểm hiện tại, nên tạo một lần chạy cho mỗi khoảng (10 lần cho 10 ngày). Những lần chạy này xếp hàng antrian, có thể ùn hệ thống; nếu task nạp dữ liệu không idempotent, dữ liệu ngày cũ bị trùng khi chạy lại.
+
+Cách xử lý: đặt catchup = False nếu chỉ muốn chạy từ lần kế tiếp; hoặc dùng backfill chỉ chọn khoảng thời gian cần thiết và đảm bảo task idempotent. Retry của Airflow dùng backoff lùi dần (exponential backoff) tránh throttling hệ thống bên ngoài.
+
+### Vì sao các phương án khác sai
+- **Không ảnh hưởng hoặc chạy một lần**: đó là hành vi khi catchup = False, không phải mặc định.
+- **catchup = False**: ngược lại với mặc định của Airflow.
+
+> Senior tip: trước khi bật DAG mới có start_date lâu trước, hãy kiểm tra catchup và tính toán số lần chạy backfill sẽ tạo ra, đặc biệt khi task ghi vào bảng đã có dữ liệu.`
+},
+{
+  id: 'qz-dataeng-014',
+  topic: 'dataeng', level: 'lead',
+  q: `Job Spark nhóm đơn hàng theo trạng thái rồi tổng tiền. Trạng thái "Giao thành công" chiếm 90% dữ liệu. Task nào chậm nhất và vì sao?`,
+  options: [
+    'Tất cả task chạy bằng nhau vì Spark tự chia đều dữ liệu',
+    'Task xử lý khóa "Giao thành công" chiếm 90% dữ liệu trong bước shuffle, nhận gần như toàn bộ dữ liệu, gây phân vùng lệch (partition skew): một task kéo dài, các task khác đã xong chờ (straggler)',
+    'Task viết kết quả cuối cùng ra file, vì phải nối từng phần',
+    'Task đọc Parquet từ lưu trữ đối tượng do mạng chậm'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: task xử lý khóa nóng trong shuffle bị phân vùng lệch.**
+
+### Cơ chế
+Spark tính lazy: các biến đổi (groupBy, join) chỉ xây dựng kế hoạch thực thi (DAG), chưa xử lý dữ liệu cho đến khi có hành động (action) như write hay collect. Khi gặp groupBy, Spark thực hiện shuffle: dữ liệu được mã hóa theo khóa, ghi ra tập tin tạm trên mỗi executor, rồi các task khác đọc lại theo khóa để tính tổng.
+
+Nếu một trạng thái chiếm 90% dữ liệu, một partition nhận hầu hết bản ghi, một task xử lý khối lớn này trong khi các task khác xong nhanh và chờ (straggler). Thời gian toàn bộ job bằng thời gian của task chậm nhất.
+
+### Cách khắc phục
+- Salting: thêm số ngẫu nhiên vào khóa trong lần tổng hợp đầu, rồi tổng hợp lần nữa để chia khối lớn.
+- Lọc ra khóa nóng xử lý riêng, hoặc dùng skew hint nếu công cụ hỗ trợ.
+- Giám sát thời gian từng task để phát hiện skew sớm.
+
+### Vì sao các phương án khác sai
+- **Tất cả task bằng nhau**: chỉ đúng khi dữ liệu phân bổ đều; Spark tự chia theo partition, không tự chia lại theo khóa sau shuffle.
+- **Viết kết quả cuối**: chỉ ghi tổng hợp đã nhỏ, không phải tarea nặng nhất.
+- **Đọc Parquet**: đọc có thể song song và thường không phải điểm nghẽn so với shuffle khóa nóng.
+
+> Senior tip: phân vùng lệch thường xuất hiện khi nhóm theo trạng thái, loại sản phẩm, hoặc mã khách hàng VIP; hãy theo dõi số bản ghi của mỗi partition trong bước shuffle.`
+},
+{
+  id: 'qz-dataeng-015',
+  topic: 'dataeng', level: 'senior',
+  q: `Dữ liệu mới cần xử lý: 50 GB Parquet, truy vấn ad-hoc vài cột, chạy trên một máy có 16 GB RAM. Công cụ phù hợp nhất là gì?`,
+  options: [
+    'Pandas: đọc toàn bộ vào RAM, đơn giản nhất cho phân tích',
+    'DuckDB hoặc Polars: truy vấn trực tiếp Parquet không cần load toàn bộ, xử lý ngoài bộ nhớ (out-of-core), phù hợp với vài chục GB trên một máy',
+    'Spark: phải dựng cluster nhiều nút, phù hợp nhất cho mọi trường hợp',
+    'MySQL: nhập 50 GB vào rồi truy vấn, phù hợp nhất cho phân tích ad-hoc'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: DuckDB hoặc Polars cho vài chục GB trên một máy.**
+
+### Các mức chọn công cụ theo khối lượng
+| Khối lượng dữ liệu | Công cụ phù hợp | Lý do |
+|---|---|---|
+| Dưới vài triệu dòng hoặc dưới 1 GB | Pandas, Polars | Đọc vào bộ nhớ, xử lý nhanh trên một máy |
+| 1 GB đến vài trăm GB, một máy | DuckDB, Polars | Truy vấn trực tiếp Parquet, đọc theo cột, xử lý ngoài bộ nhớ khi cần |
+| Trên 100 GB hoặc nhiều máy | Spark | Phân phối công việc qua cluster |
+| Cần ghi nhiều lần, sửa xóa, lấy lại thời gian trước | Delta, Iceberg, Hudi | Định dạng bảng có giao dịch và time travel |
+
+### Vì sao các phương án khác sai
+- **Pandas**: đọc toàn bộ 50 GB vào RAM trên máy 16 GB sẽ hết bộ nhớ (out of memory), và Pandas không tối ưu cho truy vấn vài cột của file lớn.
+- **Spark**: overhead dựng cluster lớn, không xứng đáng với 50 GB trên một máy.
+- **MySQL**: lưu theo hàng, phù hợp xử lý giao dịch (OLTP) hơn phân tích cột; nhập 50 GB vào cần bước ETL và không tối ưu cho truy vấn ad-hoc vài cột.
+
+> Senior tip: bắt đầu từ công cụ nhẹ trên một máy, chỉ sang Spark khi dữ liệu vượt quá khả năng một máy hoặc cần xử lý song song thực sự. Không nên chọn Spark chỉ vì là công cụ big data.`
+},
 );
 
