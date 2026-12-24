@@ -5589,6 +5589,8 @@ window.DATA_INDEX = {
     {"id":"sd-149","title":"Hệ thống thu hộ hoá đơn nhiều kênh gạch nợ và học phí theo kỳ — xử lý trùng/trễ, hoàn tiền, khiếu nại và đối soát ngoại bo"},
     {"id":"sd-150","title":"Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng"},
     {"id":"sd-151","title":"Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)"},
+    {"id":"sd-152","title":"Đặt phòng khách sạn nhiều kênh (website + OTA)"},
+    {"id":"sd-153","title":"Quản lý kho và giao hàng chặng cuối"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
