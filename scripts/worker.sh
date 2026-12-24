@@ -12,29 +12,61 @@ runner="${1:-codex}"; BACKOFF=${BACKOFF:-1800}; ONLY="${ONLY:-}"   # ONLY="T90 T
 mkdir -p logs/claim
 log() { echo "[$(date +%T)] worker-$runner: $*"; }
 
+# true when a task file of id $1 has a line starting "Status: DONE" (same test as grep -q '^Status: DONE' tasks/$1-*.md)
+_dep_done() {
+  local df l
+  for df in tasks/"$1"-*.md; do
+    [ -f "$df" ] || continue
+    while IFS= read -r l || [ -n "$l" ]; do [[ $l == "Status: DONE"* ]] && return 0; done < "$df"
+  done
+  return 1
+}
+
+# 2026-12-25: next_task uses bash builtins instead of a subshell + grep/cut/tr/awk per task file. A fork from a
+# long-running worker took ~2.5 s on this Windows box (Defender), so the old loop (~300 forks for 11 TODO tasks and
+# 42 priority ids) spent 29 min picking a task (23:33 → 00:02). Now: about 6 forks + 2 per task with a DONE "After:" dep.
 next_task() {
-  local f id dep
+  local f id dep dep_seen ag_claude ag_only line a now p
+  local -a fl
   local all; all=$(grep -l '^Status: TODO$' tasks/T*.md)
   [ -z "$all" ] && return 1                              # no files: grep -L/-l would read stdin and hang
   # ids listed in logs/priority (one per line, in order) go first (2026-12-12: tasks are otherwise taken in file-name
   # order, so new tasks waited behind dozens of older ones); a listed task that is DONE or blocked is simply skipped
-  local pri="" p
-  for p in $(tr -d '\r' < logs/priority 2>/dev/null); do pri="$pri $(echo "$all" | grep "^tasks/$p-" | head -1)"; done
+  local pri=""
+  for p in $(tr -d '\r' < logs/priority 2>/dev/null); do
+    for a in $all; do [[ $a == "tasks/$p-"* ]] && { pri="$pri $a"; break; }; done
+  done
+  # logs/only-extra: ids added without restarting workers (read once per call, not once per task file)
+  local extra=""; [ -n "$ONLY" ] && extra=" $ONLY $(tr '\r\n' '  ' < logs/only-extra 2>/dev/null) "
   # translation (i18n) tasks go last: user "phần dịch để xuống cuối"
   for f in $pri $(grep -L 'js/i18n/' $all 2>/dev/null) $(grep -l 'js/i18n/' $all 2>/dev/null); do
-    id=$(basename "$f" | cut -d- -f1)
+    id=${f##*/}; id=${id%%-*}
     case "$id" in *R) continue ;; esac                       # review tasks belong to autopilot
-    [ -n "$ONLY" ] && ! echo " $ONLY $(tr "
-" " " < logs/only-extra 2>/dev/null) " | grep -q " $id " && continue   # logs/only-extra: ids added without restarting workers
-    [ -n "${SKIP:-}" ] && echo "$f" | grep -qE "$SKIP" && continue
+    [ -n "$ONLY" ] && [[ $extra != *" $id "* ]] && continue
+    [ -n "${SKIP:-}" ] && echo "$f" | grep -qE "$SKIP" && continue   # e.g. SKIP=-en- keeps content workers off translations
+    # one pass over the task file: every "Agent:" line (like grep -qi '^Agent: *x') and the first "After:" line (like
+    # grep -m1 '^After:' | awk '{print $2}')
+    ag_claude=0; ag_only=0; dep=""; dep_seen=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%$'\r'}
+      case "$line" in
+        After:*) [ "$dep_seen" = 0 ] && { dep_seen=1; read -r -a fl <<< "$line"; dep=${fl[1]:-}; } ;;
+        [Aa][Gg][Ee][Nn][Tt]:*)
+          a=${line:6}; a=${a#"${a%%[! ]*}"}; a=${a,,}
+          [[ $a == claude* ]] && ag_claude=1
+          [ -n "${AGENT_ONLY:-}" ] && [[ $a == "${AGENT_ONLY,,}"* ]] && ag_only=1 ;;
+      esac
+    done < "$f"
     # AGENT_ONLY=claude: only tasks whose "Agent:" line names that agent (others: skip tasks reserved for claude)
-    if [ -n "${AGENT_ONLY:-}" ]; then grep -qi "^Agent: *${AGENT_ONLY}" "$f" || continue; elif grep -qi "^Agent: *claude" "$f"; then continue; fi   # e.g. SKIP=-en- keeps content workers off translations
-    dep=$(grep -m1 '^After:' "$f" | awk '{print $2}')
-    [ -n "$dep" ] && ! grep -q '^Status: DONE' tasks/"$dep"-*.md 2>/dev/null && continue
+    if [ -n "${AGENT_ONLY:-}" ]; then [ "$ag_only" = 1 ] || continue; elif [ "$ag_claude" = 1 ]; then continue; fi
+    [ -n "$dep" ] && ! _dep_done "$dep" && continue
     # a chained task (same file as its dep) waits until autopilot has COMMITTED the dep (its task file is clean in git)
     [ -n "$dep" ] && [ -n "$(git status --porcelain -- tasks/"$dep"-*.md 2>/dev/null)" ] && continue
     # a claim older than 2 h belongs to a worker that was restarted mid-task: release it
-    [ -d "logs/claim/$id" ] && [ $(( $(date +%s) - $(date -r "logs/claim/$id" +%s) )) -gt 7200 ] && rmdir "logs/claim/$id"
+    if [ -d "logs/claim/$id" ]; then
+      printf -v now '%(%s)T' -1
+      [ $(( now - $(date -r "logs/claim/$id" +%s) )) -gt 7200 ] && rmdir "logs/claim/$id"
+    fi
     mkdir "logs/claim/$id" 2>/dev/null || continue           # atomic claim
     echo "$id"; return 0
   done

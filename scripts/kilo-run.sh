@@ -8,7 +8,9 @@ for m in ${KILO_MODELS:-${KILO_MODEL:-kilo/kilo-auto/free} kilo/nvidia/nemotron-
   echo "[kilo-run] model $m"
   kilo run --auto -m "$m" --title "$1" "$2" 2>&1 | tee "$out"
   code=${PIPESTATUS[0]}
-  tail -n 5 "$out" | grep -qiE 'usage limit reached|too many requests|rate limit|model not found' || { rm -f "$out"; exit "$code"; }
+  # "not found for account": 2026-12-24 23:09 nemotron-3-ultra answered "[Nvidia] Function '…': Not found for account"
+  # right after kilo-auto/free hit its limit; that error stopped the chain and all 4 workers backed off together
+  tail -n 5 "$out" | grep -qiE 'usage limit reached|too many requests|rate limit|model not found|not found for account' || { rm -f "$out"; exit "$code"; }
   echo "[kilo-run] $m: free usage limit — falling back"
 done
 rm -f "$out"; exit 1
