@@ -5507,6 +5507,10 @@ window.DATA_INDEX = {
     {"id":"sd-145","title":"Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell"},
     {"id":"sd-146","title":"Hệ thống trả góp (BNPL): quản lý vòng đời khoản vay — trả trước, điều chỉnh kế hoạch, xử lý nợ xấu"},
     {"id":"sd-147","title":"Hệ thống eKYC mở tài khoản online: xác thực video thời gian thực (liveness) + chống gian lận"},
+    {"id":"sd-148","title":"Hệ thống tích điểm loyalty 3.000 cửa hàng với POS offline-first: đồng bộ khi mất mạng, chống điểm trùng/thiếu và khôi phục sau sự cố"},
+    {"id":"sd-149","title":"Hệ thống thu hộ hoá đơn nhiều kênh gạch nợ và học phí theo kỳ — xử lý trùng/trễ, hoàn tiền, khiếu nại và đối soát ngoại bo"},
+    {"id":"sd-150","title":"Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng"},
+    {"id":"sd-151","title":"Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

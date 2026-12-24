@@ -22917,6 +22917,737 @@ CREATE INDEX idx_verification_app ON verification(application_id, check_type);
     'Cần tuân thủ GDPR (xoá dữ liệu khi khách yêu cầu): bạn xoá biometric data khỏi cold storage thế nào?'
   ],
   related: ['sd-041']
+},
+{
+  id: 'sd-148',
+  title: 'Hệ thống tích điểm loyalty 3.000 cửa hàng với POS offline-first: đồng bộ khi mất mạng, chống điểm trùng/thiếu và khôi phục sau sự cố',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho chuỗi bán lẻ 3.000 cửa hàng và 20 triệu thành viên. POS tại quầy chạy offline-first: nhiều cửa hàng mất mạng vài giờ mỗi ngày, vẫn phải tạo đơn và tính điểm ngay tại quầy, rồi gửi lại khi có kết nối; app của khách cho xem điểm, đổi quà và xem lịch sử. Yêu cầu: cộng/trừ điểm chính xác tuyệt đối dù có mất mạng, không cộng/trùng khi đồng bộ lại, điểm hết hạn theo lô, đổi quà (một số quà có số lượng giới hạn), chống gian lận từ POS offline (đơn giả, nhân viên tự cộng), báo cáo điểm theo cửa hàng/ngày và khôi phục sau sự cố dữ liệu. Quy mô: khoảng 1,5 triệu giao dịch/ngày, peak khoảng 5.000 giao dịch/phút, đồng bộ p99 dưới 5 giây sau khi có mạng, lưu lịch sử 7 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: POS offline tạo đơn hàng và ghi event điểm cục bộ (cộng khi mua, trừ khi đổi quà/hoàn hàng), đồng bộ batch khi có mạng; server nhận event, ghi ledger, cập nhật số dư, đối chiếu với báo cáo POS; đổi quà online hoặc theo policy; hết hạn điểm theo lô; chống gian lận (đơn giả, tự cộng, trừ trùng); báo cáo điểm theo cửa hàng/khách/ngày và khôi phục sau sự cố. Non-functional: chính xác tuyệt đối tiền, không cộng trùng/không trừ thiếu, p99 sync dưới 5 giây sau khi có mạng, availability 99,9% cho service sync, lưu 7 năm. Hỏi: đơn đã thanh toán chưa khi mới cộng điểm, POS có DB local gì, có cho đổi quà offline không, quà nào có giới hạn, ai chịu trách nhiệm hết hạn của event sync muộn, giờ máy POS có tin cậy không, điều gì xảy ra khi terminal mất mốc. Out-of-scope: thiết kế app POS UI, cổng thanh toán/thu hộ, logistics giao quà.` },
+    { name: 'Estimation', minutes: 5, guide: `3.000 cửa hàng x khoảng 500 giao dịch/ngày = 1,5 triệu giao dịch/ngày, khoảng 17 TPS trung bình; peak x5 khoảng 85 TPS ở khâu tạo đơn. Giả định 15% giao dịch phát sinh khi offline: khoảng 225.000 event/ngày (~2,6/s TB), nhưng chúng dồn về sau khi có mạng. Nếu 120 terminal đồng thời có mạng và mỗi terminal gửi khoảng 1.000 event trong 10 phút, backlog là 120.000 event/600 giây = 200 TPS sync. Mỗi event ledger ~300 byte (dữ liệu + index) => 1,5 triệu x 300 byte ~ 450 MB/ngày, ~165 GB/năm, 7 năm ~ 1,15 TB; cần partition theo tháng/năm và archive cũ. Cache số dư: 20 triệu khách x ~100 byte ~ 2 GB Redis, sharded. Storage event/terminal: mỗi terminal ~500 event/ngày, 3.000 terminal ~ 1,5 triệu event/ngày. Kết luận: DB ghi không phải nút thắt chính; nút thắt là đồng bộ dồn (thundering herd), thứ tự/gap trên terminal và tính toán batch hết hạn.` },
+    { name: 'API & data model', minutes: 5, guide: `POS local: bảng local_order (order_id UUID, terminal_id, store_id, total_minor, paid_at_local, status), local_event (event_id UUID, order_id, terminal_seq, type EARN/REDEEM/REVERSE, points, lot_id, created_local, synced_at) với UNIQUE(terminal_id, terminal_seq), outbox (outbox_id, event_id UNIQUE, payload, attempts, next_attempt_at, last_error). Server: POST /pos/sync {batchId, terminalId, terminalSeq, events[]} -> {accepted[], duplicates[], rejected[{eventId, reason}]}; GET /pos/terminals/{id}/status; POST /points/redeem-online; GET /points/balance; GET /points/entries?customerId&from&to. Bảng loyalty_entry (entry_id UUID PK, customer_id, client_order_id, terminal_id, terminal_seq, type, points signed, balance_after, lot_id, source, created_at, synced_at, UNIQUE(client_order_id, type)); sync_batch (batch_id PK, terminal_id, terminal_seq, checksum, status, received_at) UNIQUE(terminal_id, terminal_seq); loyalty_balance (customer_id PK, available, version, updated_at); point_batch (batch_id PK, earn_date, expire_date, points_total, points_remaining, status); reward (id, code UNIQUE, cost_points, stock nullable, status); redemption (id PK, customer_id, reward_id nullable, points_used, status, created_at). Quy tắc: event_id UUID do POS tạo; unique theo (client_order_id, type) để chống cộng điểm trùng cùng đơn; balance dùng số nguyên, không float; một batch có thể nhiều customer nên không giữ khóa toàn bảng, xử lý theo customer.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: POS offline-first (SQLite local) -> sync agent (retry jitter, batch 100-500 event) -> API Gateway -> Loyalty/Sync Service stateless -> PostgreSQL shard theo customer_id + Redis balance cache -> Kafka loyalty.events -> Reporting worker -> Warehouse; job expiry theo expire_date chạy hằng đêm; job reconciliation so ledger/số dư/Z-report POS. Luồng online: khách mua -> POS/app gửi đơn -> server ghi entry EARN + cập nhật balance + batch, trả điểm mới. Luồng offline: POS ghi order+event+outbox trong một transaction SQLite; tiếp tục bán hàng; khi có mạng, sync agent gửi batch; server kiểm tra batch/terminal_seq/event_id, apply trong transaction, trả ACK/NAK. Luồng đổi quà: online kiểm tra balance + stock atomic, trừ điểm, giảm stock, ghi redemption/entry; offline chỉ cho quà không giới hạn hoặc có hold, sau đó server xác nhận/hoàn. Expiry: job quét batch expire_date <= hôm nay, chỉ trừ points_remaining, ghi entry EXPIRE, đánh dấu EXPIRED; không đụng event chưa sync. Báo cáo đọc từ replica/warehouse, không đọc DB chính.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Idempotency và thứ tự: event_id do client tạo, unique ở server, batch_id + terminal_seq phát hiện gap/đã apply; retry gửi lại batch an toàn; partial batch không làm hỏng event khác; clock máy POS không dùng làm nguồn sự thật. (2) Đổi quà offline: phân loại quà không giới hạn (cho phép, server xác nhận/hoàn) và quà có giới hạn (online-only hoặc hold + atomic stock); chống trừ hai lần bằng event_id và redemption id; hiển thị số dư "chưa chắc" cho phần chưa sync. (3) Hết hạn khi còn event chưa sync: policy late sync, gia hạn 30-90 ngày hay giữ hạn gốc, ghi audit; batch mở lại/được tạo mới nếu nhận event muộn, không sửa history. (4) Terminal mất mốc/DB: full snapshot + replay, tombstone/terminal mới, không ghi đè history; migration dual-write và so sánh trước khi cutover. (5) Gian lận: ký HMAC/RSA payload, khóa terminal, velocity theo terminal/customer, so Z-report, không nhận points tuỳ ý, đơn không có payment là hold/reject. (6) Sự cố: PostgreSQL failover rollback -> POS retry; commit mất ACK -> duplicate guard; Kafka mất message -> replay từ DB/outbox; expiry job chạy trùng -> lock/advisory + idempotent theo batch. (7) Trade-off: batch nhỏ (thông minh, ít duplicate) vs batch lớn (giảm overhead nhưng ACK chậm và partial lỗi nhiều); offline redeem tiện nhưng rủi ro trừ hai lần; cache nhanh nhưng cần đối soát.` }
+  ],
+  rubric: [
+    'Chốt yêu cầu: điểm chỉ cộng sau khi đơn đã thanh toán, POS offline ghi local event, không cộng điểm tuỳ ý từ client',
+    'Ước lượng có phép tính: 1,5 triệu GD/ngày, peak ~85 TPS, backlog sync ~200 TPS, ~450 MB/ngày ledger, ~1,15 TB/7 năm',
+    'Event append-only với event_id UUID do POS tạo, unique ở server, không cộng trùng khi retry batch',
+    'Sync theo batch có batch_id/terminal_seq, ACK/NAK từng event, xử lý partial batch và gap',
+    'Đổi quà offline phân loại quà giới hạn/không giới hạn, chống trừ hai lần, rõ ràng hold và hoàn',
+    'Hết hạn theo lô với event chưa sync: policy late sync, không trừ điểm chưa cấp, ghi audit',
+    'Chống gian lận POS offline: ký terminal, velocity, so Z-report, không tin points do client gửi',
+    'Đối soát ledger/số dư/Z-report, khôi phục sau sự cố bằng replay idempotent, không auto-fix tài chính',
+    'Kiến trúc rõ: POS local + sync agent + PostgreSQL shard + Redis + Kafka + job expiry/reconciliation, báo cáo từ replica',
+    'Trade-off và failure modes (mạng dồn, failover, mất terminal, giờ máy, stock hết) kèm giám sát'
+  ],
+  reference: `**Tóm tắt:** Loyalty là bài toán **sổ điểm** (point ledger) chạy trên hai môi trường: POS offline tại quầy và app online. Điểm phải đúng tuyệt đối dù mạng mất; đồng bộ lại không được cộng trùng hay mất điểm; điểm hết hạn theo lô nhưng chỉ trừ phần khách còn dùng. Ba trụ cột: (1) event append-only có mã UUID do POS tạo và khóa duy nhất ở server; (2) sync theo batch có thứ tự, ACK/NAK và replay an toàn; (3) reconciliation hằng đêm giữa ledger, số dư và báo cáo POS. Số điểm là tiền của khách: sai một phần gây khiếu nại và mất niềm tin.
+
+### 1. Thuật ngữ cần nắm
+- **POS (point of sale):** máy quầy tính tiền tại cửa hàng.
+- **Offline-first:** POS vẫn ghi dữ liệu cục bộ khi không có mạng; sau đó gửi lên server.
+- **Event (sự kiện):** một thay đổi điểm, ví dụ cộng điểm cho đơn, có mã UUID do POS tạo.
+- **Idempotency:** thực hiện cùng một lệnh nhiều lần vẫn kết quả như một lần; đây là kỹ thuật chống cộng trùng.
+- **Ledger (sổ cái):** bảng chỉ ghi mới, không sửa/xoá dòng cũ; mỗi dòng là một lần cộng/trừ và tổng số dư.
+- **Lot (lô):** nhóm điểm cấp cùng ngày, hết hạn cùng ngày.
+- **Sync (đồng bộ):** gửi các event đã ghi cục bộ lên server và nhận xác nhận.
+- **Outbox:** bảng ghi cục bộ event chờ gửi; dùng để không mất event khi mạng chập chờn.
+- **Reconciliation (đối soát):** so sánh số liệu hai nguồn (ledger, số dư, báo cáo POS) để phát hiện lệch.
+- **UNKNOWN:** trạng thái không rõ kết quả (ví dụ mạng rớt giữa lúc gửi và nhận ACK), phải điều tra chứ không mặc định thành thất bại.
+
+### 2. Yêu cầu và quy mô
+- 3.000 cửa hàng, 20 triệu thành viên, khoảng 1,5 triệu giao dịch/ngày.
+- Peak khoảng 5.000 giao dịch/phút (~83 TPS) ở khâu tạo đơn; sync sau khi có mạng có thể dồn 10-20 phút.
+- Không mất điểm, không cộng trùng, không trừ vượt điểm tồn; p99 sync dưới 5 giây sau khi có mạng; 99,9% availability cho service sync.
+- Lưu lịch sử 7 năm; offline event có thể đến trễ (POS mất mạng nhiều giờ, thậm chí vài ngày).
+- Điểm chỉ cộng sau khi đơn đã thanh toán; không cộng cho đơn treo/huỷ.
+
+### 3. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Giao dịch/ngày | cho trước | 1,5 triệu |
+| TPS trung bình | 1,5 triệu / 86.400 | ~17 TPS |
+| Peak | x5 | ~85 TPS |
+| Tỉ lệ giao dịch offline | giả định 15% | ~225.000 event/ngày (~2,6/s TB) |
+| Backlog sync dồn | 120 terminal x 1.000 event trong 600 giây | 120.000/600 = 200 TPS |
+| Dung lượng ledger | 1,5 triệu x ~300 byte | ~450 MB/ngày |
+| 7 năm | 450 MB x 365 x 7 | ~1,15 TB |
+| Cache số dư | 20 triệu x ~100 byte | ~2 GB Redis |
+| Số event/ngày | 1,5 triệu | ~17/s TB, peak ~375/s |
+
+Kết luận: tải ghi thấp nhưng **đồng bộ dồn về thời điểm có mạng** là bài toán chính. Cần jitter/backoff, batch vừa phải, và không cho hàng nghìn terminal đồng thời bắn một lần.
+
+### 4. Kiến trúc tổng quan
+~~~text
+POS offline-first (SQLite local)
+   |  event log + outbox (UUID, terminal_seq)
+   |  sync agent: retry jitter, batch 100-500 event
+   v
+API Gateway --> Loyalty/Sync Service --> PostgreSQL (shard theo customer_id)
+                                          |        |
+                                          |        +--> Redis (balance cache)
+                                          v
+                                     Kafka (loyalty.events) --> Reporting worker --> Warehouse
+                                          |
+                                   Expiry job (batch theo expire_date)
+                                          |
+                              Reconciliation job (ledger vs balance vs POS report)
+~~~
+POS giữ DB cục bộ (SQLite) với event log append-only và outbox; sync agent gửi batch có batch_id + terminal_seq, server khóa theo event_id và terminal_seq, trả ACK từng event hoặc NAK với lý do. Service stateless, scale ngang; PostgreSQL shard theo customer_id để một khách không bị nhiều shard cùng lúc; Redis cache số dư có TTL ngắn và invalidate theo version; Kafka cho sự kiện ra ngoài (báo cáo, notify) để việc ghi không chờ consumer.
+
+~~~seq
+title: Đồng bộ POS offline sang server
+actors: POS | Sync agent | API gateway | Loyalty service | PostgreSQL | Redis
+POS -> Sync agent: đã ghi cục bộ đơn + event EARN/REDEEM/REVERSE
+Sync agent -> API gateway: POST /pos/sync {batchId, terminalId, terminalSeq, events[]}
+API gateway -> Loyalty service: chuyển request
+Loyalty service -> PostgreSQL: kiểm tra event_id/terminal_seq cũ; ghi ledger + order + balance (1 transaction)
+PostgreSQL --> Loyalty service: OK hoặc duplicate/rejected
+Loyalty service -> Redis: cập nhật số dư nếu thay đổi
+Loyalty service --> API gateway: ACK/NAK từng event
+API gateway --> Sync agent: phản hồi
+Sync agent -> POS: đánh dấu event đã gửi; event NAK giữ lại hoặc báo lỗi
+POS --> POS: tiếp tục giao dịch offline
+~~~
+
+### 5. Mô hình dữ liệu
+POS cục bộ (SQLite):
+~~~sql
+CREATE TABLE local_order (
+  order_id TEXT PRIMARY KEY,          -- UUID do POS tạo
+  terminal_id TEXT NOT NULL,
+  store_id TEXT NOT NULL,
+  total_minor INTEGER NOT NULL,
+  paid_at_local TEXT NOT NULL,
+  status TEXT NOT NULL               -- CREATED, SYNCED, FAILED, REVERSED
+);
+CREATE TABLE local_event (
+  event_id TEXT PRIMARY KEY,          -- UUID do POS tạo
+  order_id TEXT NOT NULL,
+  terminal_seq INTEGER NOT NULL,
+  type TEXT NOT NULL,                 -- EARN, REDEEM, REVERSE
+  points INTEGER NOT NULL,
+  lot_id TEXT,
+  created_local TEXT NOT NULL,
+  synced_at TEXT,
+  UNIQUE (terminal_id, terminal_seq)
+);
+CREATE TABLE outbox (
+  outbox_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  payload TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT NOT NULL,
+  last_error TEXT
+);
+~~~
+
+Server:
+~~~sql
+CREATE TABLE loyalty_entry (
+  entry_id UUID PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  client_order_id TEXT NOT NULL,
+  terminal_id TEXT,
+  terminal_seq BIGINT,
+  type TEXT NOT NULL CHECK (type IN ('EARN','REDEEM','REVERSE','EXPIRE')),
+  points BIGINT NOT NULL,             -- dương: cộng/từ chối? dùng sign rõ ràng
+  balance_after BIGINT NOT NULL,
+  lot_id UUID,
+  source TEXT NOT NULL,               -- OFFLINE/ONLINE/SERVER
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  synced_at TIMESTAMPTZ,
+  UNIQUE (client_order_id, type)
+);
+CREATE TABLE sync_batch (
+  batch_id UUID PRIMARY KEY,
+  terminal_id TEXT NOT NULL,
+  terminal_seq BIGINT NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  checksum TEXT NOT NULL,
+  status TEXT NOT NULL,               -- RECEIVED, APPLIED, PARTIAL, REJECTED
+  UNIQUE (terminal_id, terminal_seq)
+);
+CREATE TABLE loyalty_balance (
+  customer_id BIGINT PRIMARY KEY,
+  available BIGINT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE point_batch (
+  batch_id UUID PRIMARY KEY,
+  earn_date DATE NOT NULL,
+  expire_date DATE NOT NULL,
+  points_total BIGINT NOT NULL DEFAULT 0,
+  points_remaining BIGINT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'OPEN'
+);
+CREATE TABLE reward (
+  id UUID PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  cost_points BIGINT NOT NULL,
+  stock INTEGER,
+  status TEXT NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE redemption (
+  id UUID PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  reward_id UUID,
+  points_used BIGINT NOT NULL,
+  status TEXT NOT NULL,               -- PENDING, CONFIRMED, REVERSED
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+
+{{points}} nên có dấu rõ ràng (EARN dương, REDEEM/REVERSE âm) hoặc tách cột {{direction}}; trong ví dụ dùng dấu để dễ SUM. Không dùng float. {{balance_after}} chỉ để đối chiếu, nguồn sự thật là SUM(ledger) hoặc balance được cập nhật atomic.
+
+### 6. Luồng cộng điểm khi offline
+1. Khách thanh toán tại quầy; POS đã ghi {{local_order}} (trạng thái {{CREATED}}) và event EARN với {{event_id}} UUID, {{terminal_seq}} tăng dần theo terminal, số điểm tính theo quy tắc tại cửa hàng.
+2. POS ghi event vào {{outbox}} trong cùng transaction SQLite với {{local_order}} (đảm bảo không có đơn mà không có điểm, và ngược lại).
+3. Khi có mạng, sync agent gộp event theo batch (ví dụ tối đa 300 event hoặc 1 MB), thêm {{batch_id}}, gửi {{POST /pos/sync}}.
+4. Server nhận batch, kiểm tra {{batch_id}}/{{terminal_seq}}: nếu batch đã apply thì trả ACK cũ (không làm lại); nếu {{terminal_seq}} đã gap thì yêu cầu replay hoặc chặn terminal đó.
+5. Trong một transaction DB: INSERT các {{loyalty_entry}} (unique theo {{client_order_id + type}}), cập nhật {{loyalty_balance}} cho từng customer (có thể nhiều customer trong một batch, nên xử lý theo từng customer và không giữ khóa toàn bảng), cập nhật {{point_batch.points_remaining}}, rồi INSERT {{sync_batch}} status APPLIED.
+6. Server trả ACK/NAK theo event. POS đánh dấu event đã sync; event NAK giữ trong outbox với backoff, hoặc chuyển {{FAILED}} và cảnh báo terminal.
+7. Nếu server không nhận được ACK (mạng rớt), POS gửi lại cùng batch; unique constraint làm server trả duplicate ACK, không cộng trùng.
+
+Vì sao event có UUID do client tạo: server không thể tin vào thứ tự gửi qua mạng; UUID là khóa nghiệp vụ để nhận diện cùng một event. {{terminal_seq}} dùng để phát hiện gap/đi chạm của terminal, không thay thế UUID cho idempotency.
+
+### 7. Đồng bộ lại và thứ tự event
+- Event có thể đến out-of-order giữa các terminal, nhưng với một customer thường chỉ có một terminal chính; nếu hai terminal cùng customer (ví dụ quầy + app), server xử lý mỗi event độc lập và tính balance bằng SUM/cập nhật theo customer, không phụ thuộc thứ tự để kết quả cuối cùng.
+- Nếu cần {{balance_after}} đúng thứ tự, server xử lý batch theo {{terminal_seq}} và serialize theo customer (partition/lock) hoặc không dùng {{balance_after}} trong event mà chỉ để hiển thị; nguồn sự thật là tổng ledger.
+- Duplicate batch: unique {{(terminal_id, terminal_seq)}} và {{UNIQUE(event_id)}}; nếu event đã tồn tại, trả ACK cũ, không insert.
+- Partial batch: một event lỗi (sai mã khách, vượt hạn mức) không làm hỏng batch khác; trả NAK cho event đó, APPLIED/PARTIAL cho phần còn lại. POS tái gửi event lỗi sau khi sửa dữ liệu hoặc bỏ qua theo policy.
+- Clock: không tin giờ máy POS cho thời điểm nghiệp vụ; lưu {{created_local}} để audit, nhưng {{received_at}}/sequence do server quyết định. Nếu POS sai giờ, thứ tự {{terminal_seq}} vẫn đúng trong terminal; so sánh thời gian qua server.
+
+### 8. Đổi quà offline và chống trừ hai lần
+Đây là chỗ dễ sai nhất. Phân loại:
+- Quà không cần kho tĩnh (ví dụ điểm chuyển sang ví/ voucher không giới hạn, hoặc quà gửi qua app): cho phép redeem offline, ghi event REDEEM với số điểm, reserve cục bộ; server xác nhận khi sync. Nếu server thấy không đủ điểm hoặc redeem đã bị từ chối, server phát event REVERSE/FAILED và POS thông báo khách.
+- Quà có số lượng giới hạn (voucher in, quà vật lý): **không** cho redeem offline nếu đã có nguy cơ hai quầy cấp cùng một mã/quà. Yêu cầu online hoặc dùng mã one-time phát hành trước khi rời mạng. Nếu buộc offline, dùng "hold" có hạn trên balance và một bảng {{redemption_hold}} server-side; khi sync, kiểm tra stock và atomic decrement; hết stock -> reverse + thông báo.
+- Chống trừ hai lần: {{redemption.id}} UUID, unique theo customer/redemption; server không cho trừ hai lần cho cùng id. Với offline, event_id chính là khóa; nếu khách bấm nhiều lần mà POS tạo nhiều event riêng (khác UUID), đó là nhiều redemption hợp lệ về mặt logic nhưng phải được chặn ở UI/local state (chỉ một pending redemption per customer/reward) và kiểm tra lại server.
+- Số dư cục bộ: POS dùng snapshot từ lần sync gần nhất cộng event local chưa sync; hiển thị "chưa chắc" cho phần chưa sync. Không cho khách dùng điểm offline vượt tổng (snapshot + local pending) và không cho redeem vượt.
+- Khi sync, server tính lại balance từ ledger (hoặc cập nhật atomic) và trả {{balance_after}}; POS hiển thị lại.
+
+### 9. Hết hạn điểm khi còn event chưa sync
+Điểm cấp offline có ngày hết hạn gốc (ví dụ 31/12 năm sau). Nếu POS mất mạng 6 tháng, event sync muộn có thể đã qua ngày hết hạn. Cần policy rõ:
+- Mặc định: expiry job chỉ xử lý batch có {{expire_date <= today}}; event chưa sync chưa nằm trong batch server nên không bị trừ. Khi sync muộn, server vẫn cộng điểm nhưng có thể gán lot với ngày hết hạn gốc; nếu đã hết hạn, điểm hợp lệ nhưng không dùng được -> cần công bố chính sách.
+- Công bằng: nếu event được tạo trước ngày hết hạn nhưng sync muộn, có thể cho gia hạn 30-90 ngày hoặc coi là "điểm còn lại của lô" và tính từ ngày sync; nhưng phải thống nhất toàn hệ thống và ghi audit.
+- Tránh việc sync muộn làm điểm "tức thời" của khách: giữ {{created_local}}, {{received_at}}, và một cột {{expiry_policy}} (ORIGINAL vs LATE_SYNC_EXTENSION).
+- Job expiry chạy theo lô, không theo từng điểm; {{point_batch}} lưu tổng/phần còn lại; khi có event mới, cập nhật {{points_total/remaining}} trong transaction. Nếu batch đã EXPIRED và nhận event muộn, xử lý riêng (mở lại batch hoặc tạo batch late) - không sửa history.
+
+### 10. Chống gian lận từ POS offline
+- Ký dữ liệu: POS ký payload/order bằng HMAC/RSA với khóa terminal (khóa private ở secure element/TPM nếu có), server verify. Không tin client gửi lại thay terminal khác.
+- Audit: mọi event ghi {{terminal_id}}, {{operator_id}} (nếu có), {{device_id}}, hash payload; log không sửa.
+- Velocity: theo terminal và customer; terminal mới/offline kéo dài, số đơn/ngày bất thường, đơn dùng chung thiết bị nhiều người -> cảnh báo; freeze terminal khi nghi ngờ, yêu cầu audit.
+- Đối chiếu báo cáo POS: mỗi ngày/night POS gửi Z-report (tổng tiền, số đơn, điểm); server so ledger với Z-report; lệch > ngưỡng -> cảnh báo và điều tra, không tự sửa.
+- Chống tự cộng điểm: chỉ server tính điểm từ order amount và quy tắc, không nhận {{points}} tuỳ ý từ client; nếu POS truyền điểm, dùng để kiểm tra, không dùng làm nguồn sự thật.
+- Chống tạo đơn giả: xác thực terminal (mã thiết bị, fingerprint), giới hạn đơn/giờ, so sánh giao dịch thanh toán (payment gateway) với đơn; đơn không có payment -> reject/hold.
+- Chống redeem nhiều nơi: stocked rewards online-only; voucher one-time; redemption id unique.
+
+### 11. Đối soát và khôi phục
+- Job hằng ngày/night: tổng ledger theo store/terminal vs Z-report; tổng balance vs SUM(ledger); số event PENDING_SYNC cũ nhất; duplicate/reject count.
+- Nếu lệch: tách loại (duplicate, event lỗi, terminal mất, migration). Không auto-fix tài chính; tạo ticket và replay có kiểm soát.
+- Terminal mất mốc: nếu {{terminal_seq}} reset hoặc mất toàn bộ local DB, server nhận "full snapshot" + sequence bắt đầu mới; dùng {{device_id}}/{{terminal_id}} mới hoặc tombstone cũ, tránh ghi đè history.
+- Backfill: chạy lại event đã mất từ log/backup; mỗi event idempotent nên replay an toàn; nếu đã apply thì duplicate ACK.
+- Migration: thêm cột/lot, chạy dual-write, so sánh, rồi cutover; không UPDATE số dư trực tiếp mà ghi ledger.
+- Sự cố: nếu PostgreSQL failover, in-flight transaction rollback -> event chưa apply, POS retry; nếu commit nhưng mất ACK, retry -> duplicate; nếu Kafka mất message, replay từ outbox/DB.
+
+### 12. Sự cố và giám sát
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Mạng mất nhiều giờ | POS offline, sync dồn khi có mạng | Jitter/backoff, batch vừa, giới hạn queue, cảnh báo backlog |
+| Gửi lại batch bị duplicate | Cộng điểm trùng | Unique event_id/batch, ACK cũ |
+| Event lỗi một phần | Một giao dịch chặn | NAK theo event, áp phần còn lại, alert |
+| Server down khi commit | Transaction rollback hoặc commit mất ACK | Retry; duplicate guard; không tin ACK một mình |
+| Terminal mất DB | Mất event cục bộ | Full snapshot/replay, thu hồi terminal, audit |
+| Sai giờ POS | Thứ tự/số liệu sai | Không dùng giờ làm nguồn sự thật; terminal_seq + server received_at |
+| Reward hết stock online | Không cấp quà | Hold/revoke offline redemption, thông báo |
+| Expiry job chạy trùng | Trừ điểm hai lần | Job idempotent theo batch/expire_date, advisory lock, executor một |
+
+Monitoring:
+- Sync lag p50/p99, số event pending theo terminal, số terminal offline, duplicate rate, rejection rate, batch size/throughput, ledger vs balance drift, Z-report mismatch, expiry job duration/rows, fraud alert count.
+- Alert: pending > 24 giờ, terminal offline > 2 giờ, rejection spike, mismatch > 0, expiry job fail.
+
+### 13. Ví dụ đời thực (số liệu)
+Một chuỗi 3.000 cửa hàng; 15% giao dịch phát sinh ở 300 cửa hàng có wifi yếu. Một ngày mất mạng 3 giờ ở 120 cửa hàng, khoảng 100.000 giao dịch/ngày phát sinh trong khung đó (giả định tải trung bình 17 TPS, 3 giờ ~ 183.600 slot nhưng chỉ 15% offline và dồn vào vài giờ -> lấy 100.000). Khi 120 terminal đồng thời có mạng ở 08:00 và mỗi terminal gửi khoảng 800 event trong 10 phút, backlog là 96.000 event/600 giây ~ 160 TPS sync. Nếu batch 300 event và 10 batch/giây, server cần xử lý khoảng 3.000 event/giây trên tổng hợp nhiều shard, nhưng mỗi customer chỉ có một batch nên không đụng nhau; đây là mức cao nhất tạm thời, không phải steady state.
+
+Lỗi điển hình: terminal A gửi batch 1, server apply nhưng ACK mất; terminal A gửi lại, unique(event_id) trả duplicate ACK và không cộng trùng. Terminal B có một event sai mã khách; server NAK event đó, vẫn APPLIED phần còn lại, POS hiển thị "1 giao dịch cần kiểm tra" và nhân viên đối chiếu Z-report. Expiry job không trừ event chưa sync, nên không mất điểm của khách. Sau PostgreSQL failover, 500 event in-flight rollback, POS retry và nhận duplicate ACK cho phần đã apply; hệ thống không lệch. Kết quả: 99,99% event apply đúng, 0 dòng điểm trùng, backlog về 0 trong 30 phút, SLA thông báo điểm mới vẫn dưới 5 giây sau khi có mạng.
+
+### 14. Trả lời mẫu khi phỏng vấn (60-90 giây)
+Tôi coi POS là hệ thống offline-first, không chỉ là client. POS có DB local với event append-only và outbox; mỗi event có UUID do terminal tạo và terminal_seq tăng dần để phát hiện gap. Khi có mạng, sync agent gửi batch có batch_id, server kiểm tra batch/terminal_seq/event_id và apply trong một transaction cùng cập nhật số dư; retry gửi lại vẫn an toàn vì unique constraint trả ACK cũ. Điểm là tiền nên không dùng float, không UPDATE số dư trực tiếp mà ghi ledger; expiry job theo lô và chỉ trừ phần còn lại của batch đã cấp, event chưa sync không bị trừ. Quà có giới hạn thì ưu tiên online hoặc hold có kiểm tra stock, vì offline dễ cấp hai lần. Đo lường sync lag, pending theo terminal, duplicate/reject rate và đối soát ledger với Z-report hằng đêm; khi lệch thì điều tra và replay có kiểm soát, không tự sửa tài chính.
+
+> Senior tip: đừng thiết kế POS như một client giả vờ online; hãy coi nó là hệ thống có chuỗi event riêng, còn server là nơi chốt sự thật. Mọi event phải có khóa do người tạo, mọi retry phải an toàn, và mọi lệch tài chính phải truy vết được đến terminal, order và event_id.
+`,
+  followups: [
+    'Nếu POS mất mạng 6 tháng và khi sync muộn điểm đã hết hạn, bạn công bố policy thế nào để khách không phàn nàn?',
+    'Nếu một terminal bị hack và gửi event giả, bạn phát hiện và khóa terminal ra sao mà không gián đoạn các cửa hàng khác?',
+    'Bạn sẽ thiết kế lại giao diện POS để khách hiểu điểm đang "chưa sync" như thế nào?',
+    'Nếu cần đổi từ ledger cũ sang ledger mới mà không downtime, bạn chạy dual-write và cutover thế nào?'
+  ],
+  related: ['sd-114', 'sd-128']
+}
+,
+{
+  id: 'sd-149',
+  title: 'Hệ thống thu hộ hoá đơn nhiều kênh gạch nợ và học phí theo kỳ — xử lý trùng/trễ, hoàn tiền, khiếu nại và đối soát ngoại bo',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho hệ thống thu hộ/hoá đơn (điện, nước, học phí) của một đơn vị thanh toán. Khách thanh toán qua app; gạch nợ qua nhiều kênh: trích tiền từ ví/thẻ/tài khoản ngân hàng (direct debit), chuyển khoản, QR. Nhà cung cấp (điện lực, cấp thoát nước, trường học) cung cấp hoá đơn qua API và file ngoại bo. Học phí phân kỳ theo tháng/trung học, khách có thể trả một phần, hoãn hoặc trích lương theo thỏa thuận. Yêu cầu: tra cứu hoá đơn dưới 2 giây, thanh toán dưới 5 giây p99, không trừ/trả hai lần, xử lý timeout/UNKNOWN, đối soát cuối ngày với file sao kê/partner, hoàn tiền khi provider từ chối sau khi đã trừ, xử lý khiếu nại, lưu 7 năm. Quy mô: 2 triệu giao dịch/ngày, 10 partner, 3 kênh thanh toán, peak khoảng 200 TPS, học phí 200.000 hồ sơ/tháng (30% trả một phần/hoãn). Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tra cứu hoá đơn từ API/file; thanh toán qua nhiều kênh (ví, thẻ, direct debit ngân hàng, chuyển khoản, QR); trả một phần; học phí theo kỳ, hoãn, trích lương; đối soát cuối ngày với file sao kê/partner; hoàn tiền/hoàn lại khi provider từ chối hoặc khách khiếu nại; nhắc nợ; thông báo trạng thái. Non-functional: tiền chính xác tuyệt đối, không trừ/trả hai lần, không giả định thất bại rồi thử lại tạo lệnh mới, p99 thanh toán dưới 5 giây, availability 99,9%, audit 7 năm, bảo mật dữ liệu khách. Hỏi: partner có API tra cứu trạng thái/hoàn tiền/idempotency không; file đối soát định dạng, thời điểm, cutoff; ai chịu phí; khách có được trả một phần không; trích lương có thỏa thuận/pháp lý gì; khách trả online và trích lương cùng ngày thì xử lý ra sao; trạng thái treo tối đa bao lâu. Out-of-scope: chấm điểm tín dụng, FX, crypto, tự doanh nợ.` },
+    { name: 'Estimation', minutes: 5, guide: `2 triệu giao dịch/ngày = 23/s trung bình; peak x9 khoảng 200/s. 200.000 hồ sơ học phí/tháng ~ 6.700/ngày; 30% trả một phần/hoãn ~ 2.000/ngày. Tỉ lệ hoàn tiền 1-2% ~ 20.000-40.000/ngày, mỗi hoàn tiền tạo thêm lệnh/đối soát. Storage: 2 triệu x ~1 KB = 2 GB/ngày, ~730 GB/năm, 7 năm ~ 5 TB; event/notification nhiều hơn, cần partition theo tháng/năm. File đối soát: 10 partner x ~20.000 dòng/ngày x ~300 byte ~ 60 MB/ngày, cộng file sao kê ngân hàng. Trong flight: 200 TPS x 5 giây = ~1.000 lệnh đang gọi provider; cần pool/queue và timeout theo kênh. Kết luận: DB không phải bottleneck; nút thắt là phối hợp provider (timeout/UNKNOWN), file đối soát ngoại bo và luồng hoàn tiền/khiếu nại.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills/inquiry {partnerCode, billRef, customerId}; POST /payments {billRef, amount, channel, idempotencyKey} -> paymentId, status PENDING/SETTLED/FAILED/UNKNOWN; GET /payments/{id}; POST /payments/{id}/refund {amount, reason}; POST /plans/{id}/installments; POST /plans/{id}/defer {newDueDate, reason}; POST /payroll/deductions {employeeId, planId, payPeriod, amount}; GET /settlements/{partnerCode}/{date}; POST /settlements/import {partnerCode, date, fileHash, lines}; GET /payments/{id}/disputes. Bảng bill (billId PK, partnerCode, customerRef, period, amountMinor, taxMinor, dueDate, status, source API/FILE, rawRef); payment (id UUID PK, idemKey UNIQUE, customerId, billId/planId, channel, amountMinor, status, providerRef, version, createdAt, updatedAt); paymentEvent (id, paymentId, type, providerCode, payload, source WEBHOOK/POLL/FILE, occurredAt); installmentPlan (id, customerId, billId/loanRef, totalMinor, installmentCount, status); installment (planId, seq, dueDate, amountMinor, paidMinor, status, version); refund (id, paymentId, amountMinor, reason, status, providerRef, idemKey UNIQUE); settlement (id, partnerCode, settleDate, fileHash UNIQUE, grossMinor, feeMinor, netMinor, status); settlementLine (settlementId, providerRef UNIQUE, paymentId nullable, amountMinor, feeMinor, status); dispute (id, paymentId, status, openedBy, resolution, createdAt); payrollDeduction (id, employeeId, planId, payPeriod, amountMinor, status, providerRef, UNIQUE(planId, payPeriod)). Tiền lưu số nguyên minor unit; status machine có UNKNOWN; không chỉ update amount dở dang mà ghi event/ledger.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> API Gateway -> Bill/Payment Service (stateless, shard theo customer) -> PostgreSQL + Outbox; Channel Adapter (wallet/card/bank direct debit/QR) -> Provider/NGân hàng; Webhook/Poll receiver -> Payment Service; Settlement Import (SFTP/API) -> parser/validator -> DB; Refund/Dispute service -> adapter hoàn tiền; Notification/Dunning; Reporting worker -> Warehouse. Luồng thanh toán: tạo intent + outbox trong transaction, gọi provider qua adapter với timeout theo kênh; success -> SETTLED + event + cập nhật bill/plan; fail -> FAILED + event; timeout/unknown -> UNKNOWN + job query/webhook, không tạo lệnh mới. Đối soát: job import file theo ngày/partner, kiểm tra hash, parse, validate, match với payment/providerRef, apply dòng hợp lệ, lệch vào queue manual. Hoàn tiền: tạo refund riêng idempotency, gọi provider, thành công -> REFUNDED, thất bại -> retry/alert; nếu provider đã trừ nhưng trả lỗi thì compensation/reversal. Báo cáo/đối soát đọc từ replica/warehouse.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) UNKNOWN: không retry mù lệnh non-idempotent; dùng providerRef/idempotency để query trạng thái; nếu partner không query thì chờ webhook/file, timeout budget, backoff, DLQ, vận hành thủ công; không mặc định thất bại rồi tạo lệnh mới. (2) Nhiều kênh: mỗi kênh adapter có semantics idempotency/refund/timeout/fee khác nhau; payment intent thống nhất, providerRef riêng theo kênh; hoàn tiền một phần theo từng kênh; phí/tax tính theo kênh. (3) Học phí: lịch kỳ, trả một phần, hoãn, trích lương; phân bổ tiền theo cổng nợ cũ nhất, phí/trục tiếp theo policy; trích lương có thỏa thuận/pháp lý, theo pay period; chống trùng khi trả online và trích lương cùng ngày bằng unique/lock + đối soát. (4) Đối soát ngoại bo: file có hash/date/partner, import idempotent, validate tổng/dòng, so khớp ba chiều (payment của ta, dòng provider, sao kê ngân hàng nếu có); xử lý thiếu/thừa/lệch/dòng trùng/late file; không sửa history, ghi correction. (5) Hoàn tiền/khiếu nại: refund riêng, một phần, giới hạn số đã thu, provider reject -> retry/alert; dispute giữ/hold theo policy, audit, SLA. (6) Failure modes: timeout sau khi trừ, webhook trùng/out-of-order, file mất/trùng, partial settlement, payroll+online trùng, failover DB, giờ/currency/rounding, partner đổi API. (7) Trade-off: sync nhanh vs ổn định async; cache bill ngắn hạn nhưng nguồn sự thật là bill/provider; queue/retry giảm latency client nhưng cần UNKNOWN và đối soát.` }
+  ],
+  rubric: [
+    'Chốt yêu cầu: tiền chỉ trừ sau khi provider xác nhận (hoặc có hold rõ ràng), không tạo lệnh mới khi UNKNOWN',
+    'Ước lượng có phép tính: 2 triệu GD/ngày ~23/s TB, peak ~200/s, ~1.000 in-flight, ~5 TB/7 năm, file đối soát ~60 MB/ngày',
+    'State machine có INITIATED/PENDING_PROVIDER/SETTLED/FAILED/UNKNOWN và conditional update, không nhảy tuỳ tiện',
+    'Xử lý UNKNOWN: query theo providerRef/idempotency, backoff, DLQ, không retry mù lệnh non-idempotent',
+    'Nhiều kênh gạch nợ: adapter riêng, timeout/fee/refund/idempotency khác nhau, một payment intent nhiều kênh',
+    'Học phí theo kỳ: trả một phần, hoãn, trích lương, phân bổ theo cổng nợ cũ nhất, chống trùng khi trả online + trích lương cùng ngày',
+    'Đối soát cuối ngày từ file ngoại bộ: import idempotent theo hash, validate, match ba chiều, xử lý thiếu/thừa/lệch, late file',
+    'Hoàn tiền/khiếu nại: refund riêng một phần, giới hạn số đã thu, provider từ chối -> retry/alert, không sửa history',
+    'Kiến trúc rõ: outbox, PostgreSQL shard, adapter, webhook/poll, settlement import, notification/dunning, báo cáo từ replica',
+    'Failure modes, trade-off và giám sát (UNKNOWN theo tuổi, mismatch count/amount, refund failure, collection/arrears)'
+  ],
+  reference: `**Tóm tắt:** Thu hộ/hoá đơn là bài toán giao dịch với bên thứ ba không đáng tin, nhiều kênh gạch nợ, học phí phân kỳ và đối soát ngoại bo. Ba trụ cột: (1) intent thanh toán + state machine có UNKNOWN/PENDING_PROVIDER, không trừ/trả hai lần; (2) adapter theo kênh với timeout/retry/refund riêng, dùng compensation khi provider từ chối sau khi đã trừ; (3) đối soát cuối ngày từ file sao kê/partner là nguồn sự thật, không chỉ tin webhook/poll. Học phí: lịch kỳ, trả một phần, hoãn, trích lương; phân bổ theo cổng nợ cũ nhất và chống trùng khi khách trả online + trích lương cùng ngày.
+
+### 1. Thuật ngữ cần nắm
+- **Hoá đơn/bill:** nghĩa vụ thanh toán có số tiền, kỳ, hạn đến; có thể có thuế/phí.
+- **Partner/provider:** bên cấp hoá đơn (điện lực, cấp thoát nước, trường) hoặc bên xử lý thanh toán.
+- **Gạch nợ (direct debit):** ủy quyền trích tiền từ tài khoản/khách của khách; thường cần ủy quyền và có hoàn tiền/return theo quy định.
+- **Kênh thanh toán:** ví, thẻ, direct debit ngân hàng, chuyển khoản, QR; mỗi kênh khác độ trễ, phí, khả năng hoàn tiền.
+- **UNKNOWN:** trạng thái không rõ kết quả (mạng rớt giữa lúc gửi và nhận ACK); không mặc định thành công/thất bại.
+- **Outbox:** bảng ghi event cùng transaction với thay đổi DB, để không mất lệnh khi gửi ra ngoài.
+- **Settlement/đối soát:** so sánh giao dịch của ta với file dòng tiền/sao kê của partner để phát hiện thiếu/thừa/lệch.
+- **Compensation/compensation saga:** thao tác hoàn tác (hoàn tiền, huỷ, reversal) khi một bước sau thành công nhưng bước trước đã làm thay đổi.
+- **Installment/hoá đơn phân kỳ:** học phí chia nhiều kỳ, mỗi kỳ có hạn và số tiền; có thể trả một phần, hoãn, trích lương.
+- **Arrears/ quá hạn:** số tiền và số ngày quá hạn, dùng cho nhắc nợ/phạt.
+- **Minor unit:** đơn vị tiền nhỏ nhất (ví dụ đồng là 1, cent là 0,01); lưu số nguyên để tránh sai số float.
+
+### 2. Yêu cầu và quy mô
+- 2 triệu giao dịch/ngày (~23/s TB), peak ~200/s; 10 partner, 3 kênh thanh toán.
+- 200.000 hồ sơ học phí/tháng (~6.700/ngày), 30% trả một phần/hoãn (~2.000/ngày).
+- Tra cứu hoá đơn < 2 giây; thanh toán < 5 giây p99 (trừ trường hợp provider chậm, có thể trả 202/UNKNOWN với trạng thái theo dõi).
+- Không trừ/trả hai lần; hoàn tiền đúng số đã thu; audit 7 năm; availability 99,9%; bảo mật dữ liệu khách.
+- Đối soát cuối ngày với file partner/ngân hàng; xử lý dòng thiếu/thừa/lệch; late file/backfill an toàn.
+
+### 3. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Giao dịch/ngày | cho trước | 2 triệu |
+| TPS TB | 2 triệu / 86.400 | ~23/s |
+| Peak | x9 | ~200/s |
+| In-flight | 200/s x 5 giây | ~1.000 lệnh |
+| Học phí/ngày | 200.000 / 30 | ~6.700 |
+| Trả một phần/hoãn | 30% | ~2.000/ngày |
+| Hoàn tiền/ngày | 1-2% x 2 triệu | 20.000-40.000 |
+| Storage giao dịch | 2 triệu x ~1 KB | ~2 GB/ngày, ~730 GB/năm, 7 năm ~5 TB |
+| File đối soát | 10 x 20.000 dòng x 300 byte | ~60 MB/ngày |
+
+Kết luận: DB ghi không phải nút thắt; nút thắt là phối hợp provider (timeout/UNKNOWN), file đối soát ngoại bo và luồng hoàn tiền/khiếu nại. Cần tách queue theo kênh/partner để một partner chậm không làm nghẽn tất cả.
+
+### 4. Kiến trúc tổng quan
+~~~text
+App khách -> API Gateway -> Bill/Payment Service -> PostgreSQL (shard theo customer)
+                                     |        |
+                                     |        +--> Outbox -> Kafka -> Notification/Dunning/Reporting
+                                     v
+                          Channel Adapter (wallet/card/bank direct debit/QR)
+                                     |
+                                     v
+                           Provider / Ngân hàng / POS QR
+                                     ^
+             Webhook/Poll receiver --|             Settlement Import (file/SFTP) -> parser/validator -> DB
+                                     |
+                          Refund/Dispute Service -> adapter hoàn tiền
+~~~
+Payment Service stateless, scale ngang; PostgreSQL shard theo customer (một khách không dính nhiều shard); Outbox đảm bảo event ra ngoài không mất; adapter theo kênh/partner cô lỗi và timeout; webhook/poll đưa về cùng state machine; settlement import chạy sau giờ làm, idempotent; reporting đọc replica/warehouse.
+
+~~~seq
+title: Thanh toán qua kênh và đối soát cuối ngày
+actors: Khách | Payment service | Channel adapter | Provider | DB | Settlement job
+Khách -> Payment service: tra cứu hoá đơn / thanh toán
+Payment service -> DB: ghi payment INITIATED + outbox (1 transaction)
+DB --> Payment service: OK
+Payment service -> Channel adapter: gọi provider với providerRef/idempotency
+Channel adapter -> Provider: gửi lịch sử (timeout theo kênh)
+Provider --> Channel adapter: biến đổi / lỗi / timeout
+Channel adapter --> Payment service: SUCCESS/FAILED/UNKNOWN
+Payment service -> DB: cập nhật SETTLED/FAILED/UNKNOWN + ghi paymentEvent
+Payment service --> Khách: thông báo trạng thái (hoặc 202 + theo dõi)
+Settlement job -> Provider/File: tải file sao kê cuối ngày
+Settlement job -> DB: parse/validate/match với payment/providerRef
+Settlement job --> DB: áp dụng đúng dòng; lệch vào queue manual
+~~~
+
+### 5. Mô hình dữ liệu
+~~~sql
+CREATE TABLE bill (
+  bill_id      UUID PRIMARY KEY,
+  partner_code TEXT NOT NULL,
+  customer_ref TEXT NOT NULL,
+  period       DATE NOT NULL,
+  amount_minor BIGINT NOT NULL CHECK (amount_minor >= 0),
+  tax_minor    BIGINT NOT NULL DEFAULT 0,
+  due_date     DATE NOT NULL,
+  status       TEXT NOT NULL,               -- OPEN, PARTIAL, PAID, OVERDUE, CANCELLED
+  source       TEXT NOT NULL,               -- API/FILE
+  raw_ref      TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE payment (
+  id            UUID PRIMARY KEY,
+  idem_key      TEXT NOT NULL UNIQUE,
+  customer_id   BIGINT NOT NULL,
+  bill_id       UUID REFERENCES bill(bill_id),
+  plan_id       UUID,
+  channel       TEXT NOT NULL,              -- WALLET/CARD/BANK_DEBIT/TRANSFER/QR
+  amount_minor  BIGINT NOT NULL CHECK (amount_minor > 0),
+  status        TEXT NOT NULL,              -- INITIATED/PENDING_PROVIDER/SETTLED/FAILED/UNKNOWN/REFUNDED
+  provider_ref  TEXT,
+  version       INT NOT NULL DEFAULT 0,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE payment_event (
+  id            BIGSERIAL PRIMARY KEY,
+  payment_id    UUID NOT NULL REFERENCES payment(id),
+  type          TEXT NOT NULL,              -- REQUEST/RESPONSE/WEBHOOK/POLL/FILE/REFUND
+  provider_code TEXT,
+  payload       JSONB,
+  source        TEXT NOT NULL,
+  occurred_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE installment_plan (
+  id            UUID PRIMARY KEY,
+  customer_id   BIGINT NOT NULL,
+  bill_id       UUID REFERENCES bill(bill_id),
+  total_minor   BIGINT NOT NULL,
+  installment_count INT NOT NULL,
+  status        TEXT NOT NULL
+);
+CREATE TABLE installment (
+  plan_id       UUID NOT NULL REFERENCES installment_plan(id),
+  seq           INT NOT NULL,
+  due_date      DATE NOT NULL,
+  amount_minor  BIGINT NOT NULL,
+  paid_minor    BIGINT NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL DEFAULT 'OPEN',
+  version       INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (plan_id, seq)
+);
+CREATE TABLE refund (
+  id            UUID PRIMARY KEY,
+  payment_id    UUID NOT NULL REFERENCES payment(id),
+  amount_minor  BIGINT NOT NULL CHECK (amount_minor > 0),
+  reason        TEXT NOT NULL,
+  status        TEXT NOT NULL,              -- PENDING/SUCCEEDED/FAILED/UNKNOWN
+  provider_ref  TEXT,
+  idem_key      TEXT NOT NULL UNIQUE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE settlement (
+  id            BIGSERIAL PRIMARY KEY,
+  partner_code  TEXT NOT NULL,
+  settle_date   DATE NOT NULL,
+  file_hash     TEXT NOT NULL,
+  gross_minor   BIGINT NOT NULL DEFAULT 0,
+  fee_minor     BIGINT NOT NULL DEFAULT 0,
+  net_minor     BIGINT NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL DEFAULT 'APPLIED',
+  UNIQUE (partner_code, settle_date, file_hash)
+);
+CREATE TABLE settlement_line (
+  settlement_id BIGINT NOT NULL REFERENCES settlement(id),
+  provider_ref  TEXT NOT NULL,
+  payment_id    UUID,
+  amount_minor  BIGINT NOT NULL,
+  fee_minor     BIGINT NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL,              -- MATCHED, MISSING_IN_OURS, MISSING_IN_PROVIDER, AMOUNT_MISMATCH, DUPLICATE, MANUAL
+  PRIMARY KEY (settlement_id, provider_ref)
+);
+CREATE TABLE payroll_deduction (
+  id            UUID PRIMARY KEY,
+  employee_id   TEXT NOT NULL,
+  plan_id       UUID NOT NULL REFERENCES installment_plan(id),
+  pay_period    TEXT NOT NULL,
+  amount_minor  BIGINT NOT NULL,
+  status        TEXT NOT NULL,
+  provider_ref  TEXT,
+  UNIQUE (plan_id, pay_period)
+);
+~~~
+
+Giải thích: {{payment}} là intent/thanh toán; {{payment_event}} là lịch sử (không sửa); {{installment}} là từng kỳ học phí, {{paid_minor}} là phần đã trả (có thể cập nhật có version, hoặc tính từ ledger); {{refund}} là lệnh hoàn riêng; {{settlement_line}} là dòng file đối soát, khóa {{(settlement_id, provider_ref)}} để import trùng. {{payroll_deduction}} unique {{(plan_id, pay_period)}} chống trích hai lần cùng kỳ.
+
+### 6. Luồng thanh toán
+1. Khách chọn hoá đơn/kỳ và kênh; client gửi {{POST /payments}} với idempotency key do client tạo (cơ chế kỹ thuật, không phải chủ đề chính của đề).
+2. Server tạo payment {{INITIATED}} + outbox trong cùng transaction DB; nếu idem_key đã có thì trả kết quả cũ (không tạo lệnh mới).
+3. Channel adapter gọi provider với provider_ref (dựa trên payment id/idem) và timeout theo kênh. Không giữ HTTP client quá lâu; nếu provider chậm, có thể trả 202/PENDING và theo dõi.
+4. Thành công -> {{SETTLED}} + payment_event + cập nhật bill/installment (paid_minor, status); trả điểm/thông báo.
+5. Thất bại rõ ràng -> {{FAILED}} + event; khách được nhận lỗi và có thể thử kênh/khác (tạo payment mới, không sửa payment cũ).
+6. Timeout/UNKNOWN -> {{UNKNOWN}} + event; job query theo providerRef, webhook, hoặc file đối soát; chỉ coi là thất bại khi provider xác nhận, không retry mù lệnh non-idempotent.
+7. Trả một phần: cập nhật installment {{paid_minor}}, phân bổ theo cổng nợ cũ nhất; nếu còn dư trên bill, {{PARTIAL}}; quá hạn thì tính phí theo policy (nếu có).
+8. Học phí: tạo installment_plan và installment; trích lương tạo payroll_deduction unique (plan, pay_period); nếu khách trả online cùng kỳ, server kiểm tra đã có deduction/trả và trừ/nhận một lần, hoàn phần trùng theo policy.
+
+### 7. UNKNOWN, timeout và retry an toàn
+- Timeout không phải "thất bại". Ghi UNKNOWN, lưu providerRef/request id, lên job query sau 1 phút, 5, 15, 60 phút (backoff), lắng nghe webhook; nếu partner không có query/webhook, chờ file đối soát/điều tra thủ công.
+- Chỉ retry khi lệnh là idempotent (cùng providerRef/idempotency) hoặc đã query được là chưa có lệnh. Với lệnh non-idempotent, không tạo lệnh mới; dùng cùng ref để query.
+- Nếu partner trả "đã xử lý" sau khi ta timeout, cập nhật SETTLED; nếu "chưa xử lý", có thể retry cùng ref (nếu partner hỗ trợ) hoặc chờ; nếu không rõ, giữ UNKNOWN và alert.
+- Sau N lần/thời gian, chuyển manual queue với SLA, ghi lý do; không tự đặt timeout cố định bằng cả tin đồn.
+- Compensation: nếu provider đã trừ tiền nhưng sau đó trả lỗi/return, hoặc ta đã thông báo thất bại sai, tạo refund/reversal; nếu khách đã trả bằng kênh khác, điều phối hoàn/không trừ trùng.
+
+### 8. Học phí theo kỳ, trả một phần, hoãn, trích lương
+- Lịch: tổng, số kỳ, ngày đến hạn, số tiền mỗi kỳ (có thể khác nhau); status OPEN/PARTIAL/PAID/OVERDUE/CANCELLED; version cho optimistic lock.
+- Trả một phần: cộng vào installment gần nhất đến hạn hoặc theo policy; {{paid_minor}} không vượt {{amount_minor}}; phần dư vẫn OPEN/OVERDUE; tính phí trễ nếu policy cho phép (ngày, tỷ lệ, trần).
+- Hoãn: khách/nhân viên yêu cầu đổi ngày kỳ; tạo lịch mới hoặc cập nhật installment có version, ghi lý do/ai/thời gian; không xóa kỳ cũ mà tạo adjustment; phí trễ đã phát sinh giữ nguyên hoặc theo policy.
+- Trích lương: chỉ với thỏa thuận/pháp lý; theo pay period; unique (plan, pay_period); employee consent, thuế/phí nếu có; nếu employer/partner trùng với thanh toán online, server kiểm tra và trừ/nhận một lần; nếu trùng phát hiện, hoàn phần trùng theo policy và audit.
+- Phân bổ: trước tiên nợ cũ nhất, sau đó phí/trễ (hoặc principal theo policy), không đụng kỳ đã PAID; trừ vượt thì tạo refund/áp dụng cho kỳ sau nếu policy.
+- Báo cáo: tỷ lệ thu, arrears theo aging (0-30, 31-60, 61-90, >90), cost of collection, hiệu quả trích lương, tỷ lệ hoãn/khiếu nại.
+
+### 9. Đối soát cuối ngày và file ngoại bộ
+- File partner/ngân hàng: định dạng CSV/XML, encoding, delimiter, minor unit, phí/tax, providerRef, ngày settlement, cutoff. Import theo (partner, date, fileHash) để tránh import trùng; nếu file đổi hash cùng ngày thì xử lý là bản cập nhật/backfill có kiểm soát.
+- Parse/validate: tổng dòng vs file, số dòng, định dạng, dòng lỗi; stage bảng tạm; không áp ngay nếu file lỗi nặng.
+- Match: với payment theo providerRef/idempotency; ba chiều nếu có sao kê ngân hàng (ta, partner, bank). Loại lệch: thiếu ở ta (webhook mất/duplicate), thiếu ở provider (chưa settle/failed), lệch số tiền/phí, dòng trùng, dòng đã hủy/partial.
+- Xử lý: dòng an toàn (duplicate, lệch nhỏ theo policy, rounding) tự resolve; lệch lớn/thiếu/thừa -> manual queue với SLA, không tự sửa ledger; ghi correction entry/delta, không sửa history; nếu file late, chạy lại ngày đó idempotent so sánh và tạo correction.
+- Sao kê ngân hàng vs partner: partner net fee/tax; chênh lệch chưa giải thích alert; kiểm tra định kỳ với bank.
+- Backfill/migration: import lại lịch sử, đối chiếu tổng, cutover; audit từng lần.
+
+### 10. Hoàn tiền và khiếu nại
+- Tạo refund riêng với idem_key, amount <= số đã thu chưa hoàn, liên kết payment/provider; có thể một phần nhiều lần.
+- Gọi provider hoàn/void theo semantics kênh; thành công -> REFUNDED + event; thất bại/UNKNOWN -> retry cùng ref/alert; nếu provider không hỗ trợ, hướng dẫn/thủ công.
+- Khiếu nại: mở dispute, theo policy hold/hoàn/tạm giữ; audit, SLA, thông báo khách; nếu fraud/điểm chia sẻ, escalation.
+- Không sửa payment cũ; ghi ledger/refund riêng; đối soát refund vào file ngày sau hoặc file riêng.
+
+### 11. Sự cố và giám sát
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Timeout sau khi đã trừ | Khách thấy tiền trừ, trạng thái UNKNOWN | Query theo ref, không retry mù; cập nhật SETTLED/FAILED, compensation |
+| Webhook trùng/out-of-order | Cập nhật sai trạng thái | Event id unique, conditional update, state machine |
+| File đối soát mất/trùng | Thiếu dòng/khớp sai | Import theo hash, cảnh báo, manual, backfill |
+| Partial settlement | Chưa đủ tiền settle | Apply dòng có, giữ phần còn, báo cáo |
+| Trả online + trích lương cùng ngày | Trừ hai lần | Unique/lock, kiểm tra, hoàn phần trùng, audit |
+| Failover DB | Lệnh in-flight rollback | Outbox/retry idempotent, không mất intent |
+| Giờ/currency/rounding | Lệch tiền | Server time, minor unit, policy rounding rõ ràng |
+| Partner đổi API/schema | Gọi lỗi | Adapter/versioning, contract test, canary, fallback |
+
+Monitoring:
+- UNKNOWN theo tuổi, tỉ lệ timeout/success theo partner/kênh, duplicate webhook, settlement lag, mismatch count/amount, refund failure/dispute rate, collection/arrears/aging, payroll deduction failure, DLQ, file parse errors.
+- Alert: UNKNOWN > 15 phút, mismatch > ngưỡng, file quá hạn, duplicate spike, refund fail, payroll lỗi.
+
+### 12. Ví dụ đời thực (số liệu)
+Một công ty điện 10 partner, 2 triệu giao dịch/ngày. Partner A phản hồi timeout sau 5 giây nhưng thực đã trừ; payment ở UNKNOWN. Job query sau 1 phút thấy SUCCESS, cập nhật SETTLED và thông báo khách; không tạo lệnh mới, nên không trừ hai lần. Partner B file đối soát thiếu 1 dòng (webhook mất); reconciliation phát hiện {{MISSING_IN_OURS}}, query provider thấy SETTLED, apply, thông báo; lệch 1 dòng/ngày, không ảnh hưởng tổng nếu xử lý. Khách C trả online 1.000.000 đồng và trích lương cùng kỳ 1.000.000 đồng; unique (plan, pay_period) + kiểm tra thấy đã có trích lương, server nhận online 1.000.000 và hoàn/ghi chú phần trùng theo policy, không trừ 2.000.000. Partner D từ chối hoàn tiền; refund ở UNKNOWN, retry cùng ref, sau khi thành công ghi REFUNDED; nếu không, manual queue với SLA. Kết quả: 0 lệnh trừ trùng, 100% dòng đối soát có trạng thái, thời gian xử lý lệch < 30 phút sau khi file về.
+
+### 13. Trả lời mẫu khi phỏng vấn (60-90 giây)
+Tôi thiết kế theo intent thanh toán và state machine có UNKNOWN, không coi timeout là thất bại. Mỗi lệnh có idem/providerRef; server ghi INITIATED/outbox, gọi adapter theo kênh với timeout, success thì SETTLED, fail rõ ràng thì FAILED, timeout/unknown thì UNKNOWN và job query/webhook/file đối soát; chỉ retry khi an toàn, không tạo lệnh mới. Nhiều kênh có adapter riêng vì idempotency/hoàn tiền/phí khác nhau; một payment intent có thể qua nhiều kênh. Học phí dùng lịch kỳ, trả một phần, hoãn, trích lương; phân bổ theo nợ cũ nhất, unique (plan, pay_period) để chống trùng khi trả online và trích lương cùng ngày. Đối soát cuối ngày import file theo hash, validate, match ba chiều, lệch vào manual queue, ghi correction không sửa history. Giám sát UNKNOWN theo tuổi, mismatch, refund failure, collection/arrears; có SLA và điều tra khi lệch.
+
+> Senior tip: trong thu hộ, sự thật cuối cùng thường đến từ file đối soát/ngân hàng, không từ response của API. Thiết kế UNKNOWN là trạng thái đầu tiên, không phải ngoại lệ; và mọi lần hoàn/từ chối phải qua một lệnh riêng có idem, để audit và đối soát không bị lệch.
+
+> Note: Nội dung này tập trung vào kênh gạch nợ nhiều tuỳ chọn, học phí phân kỳ và đối soát ngoại bộ; các đề sd-115/sd-129/sd-139 đã có hướng tổng quát, nên đây là góc sâu hơn về multi-channel, education/arrears và xử lý lệch/trễ.
+`,
+  followups: [
+    'Nếu provider không có API tra cứu trạng thái và chỉ trả file đối soát sau 3 ngày, bạn xử lý UNKNOWN và cam kết với khách thế nào?',
+    'Khách trả online 1.000.000 đồng và trích lương cùng kỳ 1.000.000 đồng: bạn phân bổ/hoàn thế nào để không trừ hai lần?',
+    'File đối soát về muộn 2 ngày và đã có file cũ: bạn chạy lại/idempotent thế nào và khi nào tự động sửa ledger?',
+    'Partner đổi API/định dạng file đột ngột, bạn phát hiện và cô lập lỗi ra sao mà không làm sạch toàn bộ đối soát?'
+  ],
+  related: ['sd-115', 'sd-129', 'sd-139']
+},
+{
+  id: 'sd-150',
+  title: 'Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho chuỗi bán lẻ X. Thiết kế hệ thống tích điểm loyalty cho 3.000 cửa hàng. Quy mô: 10 triệu khách hàng aktive/tháng, mỗi khách hàng tích điểm khi mua hàng, có thể đổi quà bằng điểm, hết hạn điểm theo lô, chống gian lận, báo cáo điểm theo chi nhánh. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tài khoản khách hàng, tích điểm khi mua hàng, đổi quà bằng điểm, hết hạn điểm, chống gian lận, báo cáo điểm. Non-functional: TPS peak, availability, consistency (điểm phải đúng tuyệt đối), audit retention 3 năm. Hỏi rõ quy tắc đổi quà: cần nhiều điểm cho mỗi quà, quy tắc expired điểm là sao. Chốt out-of-scope: tích điểm theo chương trình airline, tích điểm nhiều chuỗi cùng một ví. Chốt giả định: mỗi hóa đơn chỉ có 1 khách hàng, khách hàng có thể có nhiều tài khoản, mỗi giao dịch có mã receipt duy nhất.` },
+    { name: 'Estimation', minutes: 5, guide: `10M khách hàng x 4 giao dịch/tháng = 40M giao dịch/tháng => ~1.300 giao dịch/s trung bình, peak 500/s (dưới giới hạn an toàn). Lưu trữ: 1.300 txn/s x 86.400 x 200 byte ~ 22 GB/ngày, 6.5 TB/năm, 20 TB/3 năm. Database: cần index tài khoản, cache điểm tích lũy. Kết luận: một Postgres đủ năm đầu, scale ngang khi tăng lượng khách.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loyalty/earn {ticketId, amount, branchId} -> {earnedPoints, balance}, POST /loyalty/redeem {points, giftId} -> {status, remainingPoints}, GET /loyalty/status {userId} -> {pointBalance, pointHistory}. Bảng users (id, totalPoints, version, created_at), bảng loyalty_transactions (id, userId, points, type, refId, status, created_at), bảng gifts (id, name, requiredPoints, status, claimedBy). Unique constraint trên (userId, refId) để chống earn transaction trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API gateway -> Loyalty service -> DB (Postgres) -> Kafka (event stream). Khi earn: service kiểm tra điều kiện, atomic update total_points, ghi loyalty_transactions, publish event Earned. Khi redeem: service kiểm tra đủ điểm (balance >= points), trừ điểm, ghi transaction, trả status. Async worker xử lý expired điểm hàng ngày. Web dashboard đọc từ DB và tạo báo cáo theo chi nhánh.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: atomic update điểm bằng UPDATE ... SET totalPoints = totalPoints + earnedPoints WHERE id = userId AND version = currentVersion (optimistic locking), xử lý race condition khi hai giao dịch earn cùng lúc, stratégies expired điểm (lazy expiry: kiểm tra created_at + TTL < now() thay vì cron chính xác), kiểm tra gian lận (Patterns: cùng IP có earn liên tục, cùng tài khoản earn quá nhiều trong giờ, transaction amount bất thường), reconciliation điểm hàng ngày so sánh earned vs redeemed vs expiring, cache Redis cho point balance với TTL jitter để tránh cache stampede.` }
+  ],
+  rubric: [
+    'Chọn strategy tích điểm: atomic update trên DB vs ledger riêng',
+    'Bảo vệ race condition khi hai earn cùng lúc trên cùng user',
+    'Quy tắc expired điểm: lazy expiry (lazy expiry so sánh thời gian) hay cron chạy từng giờ',
+    'Chiến lược chống gian lận: pattern detection, threshold alerts, blacklist tài khoản',
+    'Reconciliation điểm hàng ngày: so sánh earned vs redeemed vs expiring',
+    'Hiệu suất cache Redis cho balance đọc thường, write-through pattern',
+    'Idempotency cho earn/redeem API: duplicate request trả kết quả cũ hoặc lỗi 409',
+    'Cấu hình reward mapping: mỗi quà cần bao nhiêu điểm, tồn kho quà',
+    'Tối ưu query báo cáo: index(userId, created_at), view Theo chi nhánh',
+    'Tóm tắt trade-off giữa consistency (atomic update) và performance (cache Redis)'
+  ],
+  reference: `**Tóm tắt:** Hệ thống loyalty là bài toán **cập nhật thường xuyên, đọc liên tục**. Nguyên tắc: dùng atomic update có version checking (optimistic locking) để tránh race condition, lazy expiry cho expired point (không chạy cron chính xác) để giảm tải, và reconciliation hàng ngày để đảm bảo chính xác toàn hệ thống. Cache Redis cho balance đọc thường, DB là nguồn sự thật.
+
+### Yêu cầu
+- 3.000 cửa hàng, 10M khách hàng aktive/tháng
+- Peak 500 giao dịch/s, giao dịch earn/redeem phải nhanh (< 100ms)
+- Điểm không được mất, không được trừ hai lần
+- Audit retention 3 năm
+- Báo cáo điểm theo chi nhánh
+
+### Ước lượng
+- 10M khách x 4 giao dịch/tháng = 40M/tháng ≈ 1.300/s trung bình
+- Lưu trữ: 1.300 x 86.400 x 200 byte ≈ 22 GB/ngày, 6.5 TB/năm, 20 TB/3 năm
+- DB: Postgres có index tài khoản, caching điểm thường dùng Redis
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE users (
+  id          BIGINT PRIMARY KEY,
+  total_points BIGINT NOT NULL DEFAULT 0,
+  version     BIGINT NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE loyalty_transactions (
+  id           BIGSERIAL PRIMARY KEY,
+  user_id      BIGINT NOT NULL,
+  points       BIGINT NOT NULL,
+  type         VARCHAR(20) NOT NULL CHECK (type IN ('earn', 'redeem', 'expire')),
+  ref_id       VARCHAR(64),
+  status       VARCHAR(20) NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE gifts (
+  id          BIGINT PRIMARY KEY,
+  name         VARCHAR(100) NOT NULL,
+  required_points BIGINT NOT NULL,
+  status       VARCHAR(20) NOT NULL DEFAULT 'available'
+);
+~~~
+
+### Luồng earn (giai đoạn chính)
+1. Client gửi POST /loyalty/earn kèm ticketId, amount, branchId
+2. Loyalty service kiểm tra user tồn tại, conditional update total_points += earnedPoints
+3. Ghi loyalty_transactions là earn transaction
+4. Publish event sang Kafka: loyalty.earned
+5. Trả response: earnedPoints, balance mới
+
+### Xử lý expired điểm (lazy expiry)
+- Không dùng cron chính xác để nhả point (khiến point kẹt thêm).
+- Điều kiện: khi query balance, kiểm tra created_at + TTL_point < now() => là expired.
+- Job nền định kỳ (tuần/sáng) scan các transaction expired và đánh dấu isExpired.
+- Cache Redis có jitter TTL để tránh cache stampede khi hết hạn cùng lúc.
+
+### Gian lận
+- Giá trị detect: cùng user có earn quá nhiều trong ngắn hạn (ví dụ > 50 earn/giây).
+- Cùng IP có nhiều tài khoản earn cùng lúc.
+- Transaction amount bất thường lớn so với lịch sử.
+- Cảnh báo tự động và manual review.
+
+### Giám sát
+- TPS earn/redeem, p99 latency, version conflict count, expired point count, reconciliation mismatch, fraud alert count.
+> Senior tip: đừng bao giờ dùng cron chính xác để nhả point — một cron bị trễ 10 phút làm hàng triệu point hết hạn bất đồng thời, gây flurry redeem và crash database. Hãy dùng lazy expiry với jitter TTL, và reconciliation hàng ngày là mạng an toàn để chứng minh điểm chính xác.
+`,
+  followups: [
+    'Nếu khách hàng tích điểm quá nhanh (bách giao dịch trong 1 giờ), hệ thống cảnh báo ra sao?',
+    'Làm sao xử lý khi quà hết hàng nhưng khách vẫn muốn đổi bằng điểm?',
+    'Nếu cần tách hệ thống loyalty ra microservice riêng, bảng dữ liệu nào cần extract ra riêng?'
+  ],
+  related: ['design-004']
+},
+{
+  id: 'sd-151',
+  title: 'Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho hệ thống thu hộ tự động cho các dịch vụ công (điện, nước, học phí). Quy mô: 5 triệu tài khoản, 500.000 hóa đơn/tháng, mỗi hóa đơn có thể thu tiền qua nhiều kênh (thẻ, trực quan, chuyển khoản). Yêu cầu: tra cứu hóa đơn, gạch nợ, đối soát cuối ngày, xử lý timeout khi đối tác chậm, chống gian lận, báo cáo thu theo phân vùng. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tạo hóa đơn, tra cứu trạng thái, gạch nợ, đối soát cuối ngày, lịch sử thu tiền, báo cáo theo nhóm/chi nhánh. Non-functional: p99 tra cứu hóa đơn < 200ms, availability 99,99%, tính toàn vẹn số tiền (tiền thu phải bằng tổng hóa đơn), audit retention 5 năm. Hỏi rõ: có cần real-time balance không, quy định hoàn tiền thế nào khi đã thu. Chốt out-of-scope: tích điểm, Sale giảm giá phức tạp. Chốt giả định: mỗi hóa đơn chỉ một tài khoản, khách hàng có thể trả nhiều lần cho cùng một hóa đơn.` },
+    { name: 'Estimation', minutes: 5, guide: `500.000 hóa đơn/tháng => ~6 TPS trung bình, peak 10 Tết ~ 100 TPS. Lưu trữ: 500.000 x 30 ngày = 15M hóa đơn đang active, mỗi hóa đơn ~500 byte => 7.5 GB. Database: cần index tài khoản, index hóa đơn theo trạng thái. Kết luận: Postgres đủ tải, không cần sharding ở giai đoạn đầu.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills {accountId, amount, dueDate, channel} -> {billId, status}, GET /bills/{billId} -> {billDetails}, POST /payments {billId, amount, paymentMethod} -> {paymentId, status}, GET /payments/{paymentId} -> {paymentDetails}. Bảng accounts (id, totalPaid, version, status), bảng bills (id, accountId, amount, dueDate, status, created_at), bảng payments (id, billId, amount, paymentMethod, transactionId, status, created_at). Unique (billId, transactionId) để trùng giao dịch.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API gateway -> Bill service -> DB (Postgres) -> Kafka (event stream). Khi tạo hóa đơn: service ghi bill, publish BillCreated event. Khi thu tiền: service kiểm tra bill trạng thái, trừ balance account, ghi payment, publish PaymentReceived event. Async worker xử lý đối.scala cuối ngày, cảnh báo timeout cho hóa đơn chờ quá lâu. Báo cáo tích lũy đọc từ DB, tổng hợp theo chi nhánh.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: conditional update balance an toàn (UPDATE accounts SET totalPaid = totalPaid + amount WHERE id = accountId AND version = currentVersion), xử lý timeout đối tác (retry với exponential backoff, circuit breaker để không cố gắng lại liên tục), reconciliation cuối ngày (so sánh tổng payments vs tổng bills theo account), xử lý hóa đơn trả nhiều lần (status = PARTIAL/SUCCESS/FAILED, mỗi payment có unique transactionId), chống gian lận (Patterns: cùng tài khoản trả nhiều hóa đơn trả lần lượt, amount vượt ngưỡng ngẫu nhiên).` }
+  ],
+  rubric: [
+    'Cập nhật balance bằng conditional UPDATE an toàn, tránh lost update',
+    'Xử lý timeout đối tác: retry exponential backoff + circuit breaker',
+    'Reconciliation cuối ngày: so sánh payments vs bills theo từng account',
+    'Xử lý hóa đơn trả nhiều lần: status enum (PARTIAL/SUCCESS/FAILED) + unique transactionId',
+    'Chống gian lận: detection patterns (lần lượt trả, amount bất thường), threshold alerts',
+    'Tính toán totalPayed đúng tuyệt đối: SUM payments WHERE billId = x',
+    'Index để tra cứu hóa đơn p99 < 200ms: index(accountId, status, dueDate)',
+    'Audit retention 5 năm: ghi log mọi thay đổi trạng thái với actor, timestamp',
+    'Cấu hình timeout: default 15 phút, escalation theo từng cấp',
+    'Tóm tắt trade-off giữa tính toàn vẹn giao dịch và hiệu suất write'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thu hộ là bài toán **ghi nhiều, đọc phải nhanh**. Nguyên tắc: dùng conditional UPDATE có version checking để cập nhật totalPaid an toàn, status enum (PARTIAL/SUCCESS/FAILED) để theo dõi tiến độ mỗi giao dịch, và reconciliation hàng ngày để đảm bảo tổng tiền thu đúng với Tổng hóa đơn. Index đúng để tra cứu p99 < 200ms.
+
+### Yêu cầu
+- 5 triệu tài khoản, 500.000 hóa đơn/tháng
+- p99 tra cứu hóa đơn < 200ms, availability 99,99%
+- Tiền thu phải bằng tổng hóa đơn (không bị lệch)
+- Audit retention 5 năm
+- Xử lý timeout đối tác
+
+### Ước lượng
+- 500.000 hóa đơn/tháng => ~6 TPS trung bình, peak 100 Tết ~ 100 TPS
+- Lưu trữ: 15M hóa đơn đang active x 500 byte ≈ 7.5 GB
+- DB: Postgres đủ tải, index tài khoản + index hóa đơn theo trạng thái
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE accounts (
+  id          BIGINT PRIMARY KEY,
+  total_paid  BIGINT NOT NULL DEFAULT 0,
+  version     BIGINT NOT NULL DEFAULT 0,
+  status      VARCHAR(20) NOT NULL
+);
+
+CREATE TABLE bills (
+  id          BIGINT PRIMARY KEY,
+  account_id  BIGINT NOT NULL,
+  amount      BIGINT NOT NULL,
+  due_date    DATE NOT NULL,
+  status      VARCHAR(20) NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE payments (
+  id           BIGSERIAL PRIMARY KEY,
+  bill_id      BIGINT NOT NULL,
+  amount       BIGINT NOT NULL,
+  method       VARCHAR(30) NOT NULL,
+  transaction_id VARCHAR(64) UNIQUE,
+  status       VARCHAR(20) NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+
+### Luồng thu tiền
+1. Client/API tạo bill: POST /bills -> service ghi bill vào DB, publish BillCreated qua Kafka
+2. Khách thu tiền: POST /payments -> service kiểm tra bill chưa hết hạn, conditional update total_paid += amount trên accounts, ghi payment record, publish PaymentReceived
+3. Nếu payment thành công: bill status chuyển sang SUCCESS, nếu thất bại: giữ PARTIAL, chọn lại hoặc hoàn tiền
+4. Async worker đối saldo cuối ngày: so sánh SUM payments theo billId = tổng amount bills, đánh dấu discrepancy
+
+### Xử lý timeout đối tác
+- Circuit breaker: nếu provider trả lỗi liên tục (3 lần liên tục), mở circuit breaker tạm thời (15p) để không spam provider
+- Exponential backoff: retry sau 1s, 5s, 30s, 2m, 10m
+- Fallback: nếu hết retry thì báo khách và admin, hóa đơn giữ status PENDING cho rę sau
+
+### Gian lận
+- Giá trị detect: cùng tài khoản trả nhiều hóa đơn liên tục trong ngắn hạn (ví dụ > 10 lần/giây).
+- Amount giao dịch vượt ngưỡng ngẫu nhiên so với lịch sử tài khoản.
+- Cùng IP/multiple account trả cho cùng một hóa đơn.
+- Cảnh báo tự động và manual review.
+
+### Giám sát
+- TPS tạo bill, TPS thanh toán, p99 latency tra cứu bill, version conflict count, reconciliation mismatch count, timeout count theo provider, fraud alert count.
+> Senior tip: luôn có cột total_paid trong accounts với conditional UPDATE, đừng tính tổng payments vào lúc query-report vì sẽ làm chậm DB. Hãy dùng materialized view hoặc reconciliation hàng đêm để đảm bảo hiệu suất báo cáo.
+`,
+  followups: [
+    'Nếu đối tác điện nước tăng giá 20%, kiến trúc giúp bạn linh hoạt đổi giá thế nào?',
+    'Làm sao xử lý khi khách trả quá hạn và muốn hoàn tiền một phần?',
+    'Nếu cần tách hệ thống thu hộ ra riêng lẻ cho từng dịch vụ (điện, nước, học phí), shared database nào có thể extracts ra?'
+  ],
+  related: ['design-006']
 }
 ];
 
