@@ -7352,5 +7352,455 @@ Giải thích thêm về bảo mật và production. Giải thích thêm về b�
   related: ['security-013'],
   tags: ['JWT', 'kid', 'key rotation'],
   },
+  {
+  id: 'lesson-security-023',
+  track: 'security',
+  order: 23,
+  title: 'JWT từ bên trong: tự ký HS256, kiểm tra exp, từ chối alg sai',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Hiểu JWT gồm 3 phần Header.Payload.Signature và ý nghĩa mỗi phần',
+    'Tự ký và xác thực JWT bằng HMAC-SHA256 (javax.crypto.Mac) bằng Java thuần',
+    'Kiểm tra claim exp (hết hạn) và từ chối thuật toán không an toàn (none, alg sai)'
+  ],
+  body: `**Tóm tắt:** JWT (JSON Web Token) là một "tấm vé" tự chứa thông tin đăng nhập, gồm ba phần ngăn cách bằng dấu chấm: Header.Payload.Signature. Phần Signature tạo bằng cách băm chuỗi Header.Payload với khóa bí mật dùng HMAC-SHA256, cho phép nhiều service xác thực token mà không cần lưu session. Nếu không kiểm tra exp (hết hạn) hoặc tin tưởng thuật toán alg trong header, attacker có thể tạo token giả mạo hoặc dùng token đã hết hạn.
 
+### JWT là gì và ba phần
+- **Token** là chuỗi ký hiệu quyền truy cập của một người dùng sau khi đăng nhập. Thay vì server phải nhớ session cho mỗi user (gọi là stateful), JWT tự mang đầy đủ thông tin nên nhiều service có thể xác thực độc lập (gọi là stateless, không cần tra DB mỗi request).
+- JWT gồm ba phần, ngăn cách bằng dấu chấm ".":
+  - **Header**: chứa loại token (typ) và thuật toán ký (alg), ví dụ {"alg":"HS256","typ":"JWT"}.
+  - **Payload**: chứa các claim (thông tin) như sub (mã user), exp (thời điểm hết hạn), iat (ngày cấp).
+  - **Signature**: HMAC-SHA256 của chuỗi Header.Payload với khóa bí mật. Bất kỳ thay đổi nhỏ nào ở Header hoặc Payload sẽ làm Signature sai lệch.
+
+Ba phần được mã hóa Base64Url (mã hóa an toàn để đưa vào URL, không dùng ký tự + / =).
+
+### Tự ký và xác thực bằng javax.crypto.Mac
+**HMAC-SHA256** là hàm băm có khóa: cùng input và cùng khóa thì ra cùng output, không có khóa thì không thể mạo chữ ký. **javax.crypto.Mac** là lớp JDK tính HMAC.
+
+Server có khóa bí mật secretKey (shared secret, chỉ server biết). Để ký token:
+1. Lấy Header và Payload dưới dạng JSON, mã hóa mỗi phần thành Base64Url.
+2. Nối chuỗi headerBase64 + "." + payloadBase64.
+3. Dùng javax.crypto.Mac với thuật toán "HmacSHA256" và khóa secretKey để tính mã băm (MAC) của chuỗi trên.
+4. Mã hóa kết quả ra Base64Url thành phần Signature. Token cuối = header.payload.signature.
+
+Để xác thực, server làm ngược lại:
+1. Tách token thành 3 phần theo dấu ".". Không đủ 3 phần thì từ chối.
+2. Giải mã Base64Url Header, đọc trường **alg**. Chỉ chấp nhận "HS256"; alg khác (ví dụ "none" không ký, hoặc "HS512") thì từ chối ngay. Điều này chống **algorithm confusion** (attacker đổi alg thành "none" để server chấp nhận token không chữ ký).
+3. Giải mã Payload, đọc claim **exp** (Unix timestamp milliseconds). Nếu System.currentTimeMillis() > exp thì token đã hết hạn, từ chối.
+4. Tính lại HMAC-SHA256 của header.payload và so sánh với Signature phần ba bằng **MessageDigest.isEqual** (so sánh hằng thời gian, chống timing attack). Khớp thì chấp nhận, khác thì từ chối.
+
+~~~flow
+title: Xác thực JWT HS256
+dir: TB
+token[JWT đến về] -> parts{Tách thành 3 phần bởi dấu chấm}
+parts -> header{Doc header}
+header -> alg{Alg la HS256?}
+alg -> reject[Tu choi] : không
+alg -> payload{Doc payload}
+payload -> exp{Con han exp?}
+exp -> reject : co
+exp -> sign{Ky HMAC-SHA256 khop?}
+sign -> reject : không
+sign -> ok[Chap nhan]
+~~~
+
+Mã Java minh họa (thuần JDK 17, không thư viện ngoại):
+~~~java
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class JwtVerifier {
+    static boolean verify(String token, String secretKey) {
+        try { return verify0(token, secretKey); }
+        catch (Exception e) { return false; }
+    }
+
+    static boolean verify0(String token, String secretKey) {
+        if (token == null || secretKey == null) return false;
+        String[] parts = token.split("\\\\.");
+        if (parts.length != 3) return false;
+        String headerJson = new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8);
+        String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        if (!headerJson.contains("\\"alg\\":\\"HS256\\"")) return false;
+        long exp = readExp(payloadJson);
+        long now = System.currentTimeMillis();
+        if (exp <= 0 || now > exp) return false;
+        byte[] expected = hmacSha256(parts[0] + "." + parts[1], secretKey);
+        byte[] actual = Base64.getUrlDecoder().decode(parts[2]);
+        return MessageDigest.isEqual(expected, actual);
+    }
+
+    static long readExp(String payloadJson) {
+        int i = payloadJson.indexOf("\\"exp\\"");
+        if (i < 0) return -1;
+        int j = payloadJson.indexOf(':', i);
+        if (j < 0) return -1;
+        int k = j + 1;
+        while (k < payloadJson.length() && (payloadJson.charAt(k) < '0' || payloadJson.charAt(k) > '9')) k++;
+        int end = k;
+        while (end < payloadJson.length() && payloadJson.charAt(end) >= '0' && payloadJson.charAt(end) <= '9') end++;
+        if (end <= k) return -1;
+        return Long.parseLong(payloadJson.substring(k, end));
+    }
+
+    static byte[] hmacSha256(String data, String secretKey) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secretKey.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+}
+~~~
+
+### Ví dụ thực tế
+Hệ thống thanh toán co 50.000 user, access token JWT HS256 song han 24 gio. Mot ngay nhan vien nghì viec va mat khoi cong ty, nhung admin quen thu hoi token. Attacker lay được token của nhan vien do tu log của mot service thu ba (token được ghi day du trong header) va tiep tuc giao dich trong 20 gio han con lai. Luc do, he thong chua co denylist theo jti va chi kiem tra chu ky/exp, nen token cu van được chap nhan. Sau su co, doi được chuyen sang kiem tra exp ngay lap tuc, them denylist Redis theo jti (TTL = exp - now) va rut access token xuong 10 phut. Ket qua: luc mot token bi khoa, tat ca service tu choi ngay lap tuc thong qua denylist, thời gian khoi phuc tu 20 gio xuong duoi 1 giay.
+
+### Trả lời mẫu khi phỏng vấn
+"Em hiểu JWT nhu mot tap ve tu chua ba phan: header, payload va signature. Em uu tien RS256 + JWKS he thong phan bo, nhung neu chi co mot monolith chung mot secret thi HS256 chuan chap được. Khi xác thuc, em luon tach token thanh ba phan, chi chap nhan alg HS256 (tuc tuc tu choi alg "none" de chong algorithm confusion), giai ma header/payload bang Base64Url, kiem tra exp voi clock skew nho va tinh lai HMAC-SHA256 bang Mac de so sanh chu ky bang MessageDigest.isEqual. Neu can thu hoi ngay, em them denylist jti trong Redis va rut TTL access token con 5-10 phut."
+
+> Senior tip: Luon cot dinh thuat toan chap nhan (chi HS256), không tin alg trong header. Kiem tra exp va iss/aud trước, moi moi tra denylist. Voi he thong phan bo, chuyen sang RS256 + JWKS de không phai chia secret va xoay khoa de. Access token ngan (5-10 phut), refresh token dai hon voi rotation va phat hien reuse.
+
+### Quan hệ phỏng vấn
+Interviewer hay co the hoi: JWT HS256 vs RS256 chon cai nao? Cach thu hoi JWT tot nhat la gi? Algorithm confusion la gi va phong bao nhiểu?
+
+`,
+  exercises: [
+    {
+      title: 'Viet JwtVerifier: ky HS256, kiem tra exp, tu choi alg sai',
+      prompt: 'Viet class JwtVerifier co method verify(String token, String secretKey) tra ve true neu token JWT hop le: du 3 phan, header alg la HS256 (tu choi none/khác), exp chua het han, chu ky HMAC-SHA256 khop (so sanh MessageDigest.isEqual).',
+      starter: `import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class JwtVerifier {
+    static boolean verify(String token, String secretKey) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    static String b64u(byte[] b) { return Base64.getUrlEncoder().encodeToString(b); }
+    static String sign(String data, String secret) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return b64u(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+    }
+    static String token(String headerJson, String payloadJson, String secret) throws Exception {
+        String h = b64u(headerJson.getBytes(StandardCharsets.UTF_8));
+        String p = b64u(payloadJson.getBytes(StandardCharsets.UTF_8));
+        return h + "." + p + "." + sign(h + "." + p, secret);
+    }
+    static String tamper(String s, int index, char replacement) {
+        char[] c = s.toCharArray();
+        char orig = c[index];
+        c[index] = (orig == replacement) ? (char)(orig + 1) : replacement;
+        return new String(c);
+    }
+    public static void main(String[] args) throws Exception {
+        String secret = "mat-khau-bi-mat-123";
+        long now = System.currentTimeMillis();
+        long future = now + 86400000L;
+        long past = now - 86400000L;
+        String valid = token("{\\"alg\\":\\"HS256\\",\\"typ\\":\\"JWT\\"}", "{\\"sub\\":\\"u1\\",\\"exp\\":" + future + "}", secret);
+        check("token hop le được chap nhan", JwtVerifier.verify(valid, secret));
+        check("sai mat khau bi tu choi", !JwtVerifier.verify(valid, "sai-khoa"));
+        check("thay mot ky tu trong header bi tu choi", !JwtVerifier.verify(tamper(valid, 0, 'a'), secret));
+        check("token da het han bi tu choi", !JwtVerifier.verify(token("{\\"alg\\":\\"HS256\\"}", "{\\"sub\\":\\"u1\\",\\"exp\\":" + past + "}", secret), secret));
+        check("alg none bi tu choi", !JwtVerifier.verify(token("{\\"alg\\":\\"none\\",\\"typ\\":\\"JWT\\"}", "{\\"sub\\":\\"u1\\",\\"exp\\":" + future + "}", secret), secret));
+        check("alg HS512 bi tu choi", !JwtVerifier.verify(token("{\\"alg\\":\\"HS512\\",\\"typ\\":\\"JWT\\"}", "{\\"sub\\":\\"u1\\",\\"exp\\":" + future + "}", secret), secret));
+        check("không du 3 phan bi tu choi", !JwtVerifier.verify("a.b", secret));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class JwtVerifier {
+    static boolean verify(String token, String secretKey) {
+        try { return verify0(token, secretKey); }
+        catch (Exception e) { return false; }
+    }
+
+    static boolean verify0(String token, String secretKey) {
+        if (token == null || secretKey == null) return false;
+        String[] parts = token.split("\\\\.");
+        if (parts.length != 3) return false;
+        String headerJson = new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8);
+        String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        if (!headerJson.contains("\\"alg\\":\\"HS256\\"")) return false;
+        long exp = readExp(payloadJson);
+        long now = System.currentTimeMillis();
+        if (exp <= 0 || now > exp) return false;
+        byte[] expected = hmacSha256(parts[0] + "." + parts[1], secretKey);
+        byte[] actual = Base64.getUrlDecoder().decode(parts[2]);
+        return MessageDigest.isEqual(expected, actual);
+    }
+
+    static long readExp(String payloadJson) {
+        int i = payloadJson.indexOf("\\"exp\\"");
+        if (i < 0) return -1;
+        int j = payloadJson.indexOf(':', i);
+        if (j < 0) return -1;
+        int k = j + 1;
+        while (k < payloadJson.length() && (payloadJson.charAt(k) < '0' || payloadJson.charAt(k) > '9')) k++;
+        int end = k;
+        while (end < payloadJson.length() && payloadJson.charAt(end) >= '0' && payloadJson.charAt(end) <= '9') end++;
+        if (end <= k) return -1;
+        return Long.parseLong(payloadJson.substring(k, end));
+    }
+
+    static byte[] hmacSha256(String data, String secretKey) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secretKey.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+}`,
+      hints: [
+        'Tach token boi dau ".", phai du 3 phan.',
+        'Giai ma header, chi chap nhan alg "HS256", tu choi "none" va alg khác.',
+        'Giai ma payload, doc exp, so voi he thời gian hien tai; tinh HMAC-SHA256 của header.payload va so sanh bang MessageDigest.isEqual.'
+      ],
+      explain: 'JwtVerifier phai không bao gio ngoai le voi token malformed (bat try/catch tra ve false). Chu ky được tinh tren chuỗi header.payload (chuỗi Base64Url, chua giai ma) va so sanh hang thời gian de không bo mat thong tin qua timing attack. exp doc tu payload da giai ma, don vi milliseconds.'
+    }
+  ],
+  check: [
+    { q: 'JWT gom bao nhiểu phan, cach nhau boi ky tu gi?', options: ['2 phan, dau gach ngang', '3 phan, dau cham (.)', '4 phan, dau hai cham', '1 phan, không co dau phan cach'], answer: 1, explain: 'Dung: JWT = Header.Payload.Signature, 3 phan, dau cham. Sai: 2 phan thiểu signature; 4 phan không dung chuan; 1 phan không tach được header/payload/signature.' },
+    { q: 'Tại sao phai tu choi alg "none" trong header JWT?', options: ['Nhanh hon', 'Attacker co the tao token không chu ky ma server van chap nhan', 'Giam kich thuoc token', 'Bat buoc của JWT'], answer: 1, explain: 'Dung: alg "none" co nghia không ky, attacker sua header thanh "none" va bo signature de server chap nhan token gia mao. Cac dap an khác không lien quan den toc do, kich thuoc hoac bat buoc.' },
+    { q: 'Claim exp trong JWT dung lam gi?', options: ['Ma hoa payload', 'Danh dau thời gian het han; sau exp token không con hop le', 'Luu mat khau user', 'Chuan hoa chu ky'], answer: 1, explain: 'Dung: exp = expiration time (Unix timestamp ms). Server lay thời gian hien tai so voi exp; neu qua han thi tu choi. Sai: không ma hoa, không luu mat khau, không chuan hoa chu ky.' },
+    { q: 'Dung MessageDigest.isEqual thay vi == de so sanh chu ky vi dieu gi?', options: ['Nhanh hon', 'So sanh hang thời gian, chong timing attack', 'Giam bo nho', 'Tu dong ma hoa'], answer: 1, explain: 'Dung: == / Arrays.equals thoat som khi byte khác, tao sai so thời gian attacker co the do de doan chu ky. MessageDigest.isEqual so sanh hang thời gian. Sai: không lien quan toc do, bo nho hoac ma hoa.' }
+  ],
+  related: ['security-003'],
+  tags: ['JWT', 'HMAC-SHA256', 'exp', 'alg'],
+  },
+  {
+  id: 'lesson-security-024',
+  track: 'security',
+  order: 24,
+  title: 'Luu mat khau dung cach: PBKDF2 voi salt va so sanh hang thời gian',
+  level: 'senior',
+  minutes: 25,
+  goals: [
+    'Hieu vi sao mat khau phai bam mot chiểu voi ham cham (PBKDF2), không ma hoa hai chiểu',
+    'Tao hash PBKDF2 (SecretKeyFactory PBKDF2WithHmacSHA256) voi salt ngau tien moi user',
+    'Xac thuc mat khau bang MessageDigest.isEqual (so sanh hang thời gian, chong timing attack)'
+  ],
+  body: `**Tóm tắt:** Mat khau không bao giờ được luu dang plaintext hoac ma hoa hai chiểu (AES) vi neu key bi lot toan bo lot. Cach dung la bam mot chiểu bang ham cham chuyen dien (PBKDF2WithHmacSHA256) voi salt ngau tien moi user, roi xác thuc bang MessageDigest.isEqual de chong timing attack.
+
+### Mat khau không can doc lai -> bam, không ma hoa
+- **Ma hoa hai chiểu** (AES-GCM, RSA...): co key thi giai ma được. Dung cho du lieu can doc lai (so the, CMND). Khong dung cho mat khau.
+- **Bam mot chiểu** (hash): không dao nguoc được. Server chi can bam mat khau nguoi dung nhap va so sanh voi hash da luu. Mat khau không can được doc lai.
+- **Hash nhanh (SHA-256) không dung cho mat khau**: GPU mot thuat thu hang ty gia tri/giay, brute-force mat khau ngan (8 ki tu alphanumeric khoang 2.2 x 10^14 to hop) trong nhiểu gio.
+- **Ham cham chuyen mat khau** (PBKDF2, bcrypt, Argon2id): co tham so lam vieu tieu tieu kem (so lan lap PBKDF2, cost bcrypt, bo nho Argon2id) -> cham moi lan bam (vam tram ms), attacker thu it hon moi giay.
+
+### PBKDF2 voi salt ngau tien
+- **Salt**: chuỗi ngau tien duy tien moi user, luu ke hash (không can bi mat). Muc dich: cung mat khau của hai user khác nhau -> hash khác nhau; chong bang cau duong (rainbow table) va tan cong so khop hang tap.
+- PBKDF2WithHmacSHA256: lay mat khau, salt, so lan lap (iterations), tao bam dai 256 bit. Ma luu: pbkdf2$ITERATIONS$SALT$HASH.
+
+### Xac thuc bang MessageDigest.isEqual
+Khi user dang nhap, server doc hash da luu, tach iterations+salt+hash, tinh lai PBKDF2 voi mat khau nhap va so sanh hai mang byte bang MessageDigest.isEqual — so sanh hang thời gian (không thoat som khi byte khác), chong attacker do thời gian de doan hash byte bang byte (timing attack). Khong được dung Arrays.equals hoac == vi thoat som tao sai so thời gian do ro loi.
+
+~~~flow
+title: Xac thuc mat khau PBKDF2
+dir: TB
+stored[Chuoi hash da luu] -> tach{Tach iterations, salt, hash}
+tach -> pbkdf2{Tinh lai PBKDF2 voi mat khau nhap}
+pbkdf2 -> isEqual{So sanh MessageDigest.isEqual}
+isEqual -> ok[Mat khau dung] : co
+isEqual -> reject[Sai mat khau] : không
+~~~
+
+Ma Java minh hoa (thuan JDK 17):
+~~~java
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class PasswordHasher {
+    static String hash(String password, byte[] salt, int iterations) {
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+            byte[] hash = skf.generateSecret(spec).getEncoded();
+            return "pbkdf2$" + iterations + "$" + base64(salt) + "$" + base64(hash);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    static boolean verify(String stored, String password) {
+        if (stored == null || password == null) return false;
+        String[] parts = stored.split("\\\\$");
+        if (parts.length != 4 || !"pbkdf2".equals(parts[0])) return false;
+        int iterations;
+        try { iterations = Integer.parseInt(parts[1]); }
+        catch (NumberFormatException e) { return false; }
+        byte[] salt = base64Decode(parts[2]);
+        byte[] storedHash = base64Decode(parts[3]);
+        if (salt == null || storedHash == null) return false;
+        byte[] computed = pbkdf2(password, salt, iterations);
+        return MessageDigest.isEqual(computed, storedHash);
+    }
+
+    static byte[] pbkdf2(String password, byte[] salt, int iterations) {
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+            return skf.generateSecret(spec).getEncoded();
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    static String base64(byte[] b) { return Base64.getEncoder().encodeToString(b); }
+    static byte[] base64Decode(String s) {
+        try { return Base64.getDecoder().decode(s); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+}
+~~~
+
+### Ví dụ thực tế
+Cong ty co 30.000 nhan vien, bang users luu mat khau dang SHA-256(mat khau) không salt. Mot ngay DB bi lot loi, trong 48 gio doi ung cuu phat hien dang nhap trai phep tu nhiểu IP nuoc ngoai. Phan tich cho thay mat khau pho thuong (vi du "123456", "Password@123") bi doan hang ngang bang GPU vi SHA-256 tinh rat nhanh va không salt cung mat khau ra cung hash. Sau do chuyen sang PBKDF2WithHmacSHA256 voi salt 16 byte ngau tien, 600.000 lan lap, luu dang pbkdf2$ITERATIONS$SALT$HASH. Khi dang nhap thanh cong, kiem tra can cap hash neu can tang so lan lap. Ket qua: 92% tai khoan da dang nhap được cap nhat len PBKDF2 sau 60 ngay, không con ghi nhan dang nhap hang ngang tu mat khau pho thuong.
+
+### Trả lời mẫu khi phỏng vấn
+"Em phan biết ro hai nhu mat: mat khau phai dung ham bam cham chuyen dung, con du lieu can giai ma thi dung ma hoa. Voi mat khau, em không dung SHA-256 vi qua nhanh, attacker dung GPU thu nhiểu gia tri. Thay vao do em dung PBKDF2WithHmacSHA256 voi salt ngau tien moi user va so sanh bang MessageDigest.isEqual de chong timing attack. Ma luu co dang pbkdf2$ITERATIONS$SALT$HASH. Em cung không bao gio log mat khau va luon ket hop rate limit/MFA vi hash cham chi bao ve khi DB bi lot, không thay the kiem soat o dang nhap."
+
+> Senior tip: Mac dinh bcrypt cost 12 (du an toan, it dependency, Spring co san). Nang cap Argon2id khi co team bo an toan va infra cho phep RAM 64MB/hash. Khong bao gio log mat khau. Dung PasswordEncoder.matches() (so sanh hang thời gian). Kiem tra upgradeEncoding() moi lan login de tang cost dan. Voi PBKDF2, dung 600.000+ lan lap va salt 16 byte ngau tien, luu ke so lan lap de tang dan sau nay.
+
+### Quan hệ phỏng vấn
+Interviewer hay co the hoi: PBKDF2 vs bcrypt vs Argon2id chon cai nao? Lam sao tang so lan lap PBKDF2 cho tai khoan cu không can doi mat khau? Timing attack la gi va phong bao nhiểu?
+
+`,
+  exercises: [
+    {
+      title: 'Viet PasswordHasher: PBKDF2 bam va xác thuc',
+      prompt: 'Viet class PasswordHasher co hash(String password, byte[] salt, int iterations) tra ve chuỗi "pbkdf2$<iterations>$<salt>$<hash>" va verify(String stored, String password) tra ve true neu mat khau khop (su dung PBKDF2WithHmacSHA256 va MessageDigest.isEqual).',
+      starter: `import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class PasswordHasher {
+    static String hash(String password, byte[] salt, int iterations) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean verify(String stored, String password) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        byte[] salt = Base64.getDecoder().decode("YWJjZGVm");
+        String stored = PasswordHasher.hash("mat khau @123", salt, 20000);
+        check("hash không null va co prefix pbkdf2$", stored != null && stored.startsWith("pbkdf2$"));
+        check("hash co 4 phan tach boi $", stored.split("\\\\$").length == 4);
+        check("verify mat khau dung tra ve true", PasswordHasher.verify(stored, "mat khau @123"));
+        check("verify mat khau sai tra ve false", !PasswordHasher.verify(stored, "sai mat khau"));
+        check("verify stored null tra ve false", !PasswordHasher.verify(null, "mat khau @123"));
+        check("verify password null tra ve false", !PasswordHasher.verify(stored, null));
+        check("cung salt+mat khau -> cung hash", PasswordHasher.hash("mat khau @123", salt, 20000).equals(stored));
+        byte[] salt2 = Base64.getDecoder().decode("eWV4");
+        check("khác salt -> hash khác", !PasswordHasher.hash("mat khau @123", salt2, 20000).equals(stored));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.util.Base64;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+class PasswordHasher {
+    static String hash(String password, byte[] salt, int iterations) {
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+            byte[] hash = skf.generateSecret(spec).getEncoded();
+            return "pbkdf2$" + iterations + "$" + base64(salt) + "$" + base64(hash);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    static boolean verify(String stored, String password) {
+        if (stored == null || password == null) return false;
+        String[] parts = stored.split("\\\\$");
+        if (parts.length != 4 || !"pbkdf2".equals(parts[0])) return false;
+        int iterations;
+        try { iterations = Integer.parseInt(parts[1]); }
+        catch (NumberFormatException e) { return false; }
+        byte[] salt = base64Decode(parts[2]);
+        byte[] storedHash = base64Decode(parts[3]);
+        if (salt == null || storedHash == null) return false;
+        byte[] computed = pbkdf2(password, salt, iterations);
+        return MessageDigest.isEqual(computed, storedHash);
+    }
+
+    static byte[] pbkdf2(String password, byte[] salt, int iterations) {
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+            return skf.generateSecret(spec).getEncoded();
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    static String base64(byte[] b) { return Base64.getEncoder().encodeToString(b); }
+    static byte[] base64Decode(String s) {
+        try { return Base64.getDecoder().decode(s); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+}`,
+      hints: [
+        'PBKDF2WithHmacSHA256 can mat khau, salt, so lan lap, do dai ket qua (256 bit).',
+        'Luu dung dang pbkdf2$ITERATIONS$SALT$HASH; verify phai tach, tinh lai, so sanh hang thời gian.',
+        'Dung MessageDigest.isEqual, không dung == hoac Arrays.equals, de chong timing attack.'
+      ],
+      explain: 'PasswordHasher.verify phai xu ly stored null/malformed (tra ve false, không ngoai le). PBKDF2 tao ra mang byte 256 bit; MessageDigest.isEqual so sanh hang thời gian, không thoat som khi byte khác, chong attacker do thời gian de doan hash.'
+    }
+  ],
+  check: [
+    { q: 'Mat khau phai luu theo cach nao de an toan?', options: ['Plaintext', 'Ma hoa hai chiểu (AES)', 'Bam mot chiểu bang ham cham (PBKDF2/bcrypt) + salt', 'SHA-256 không salt'], answer: 2, explain: 'Dung: bam mot chiểu không dao nguoc, ham cham chao brute-force, salt per-user chong bang cau duong. Sai: plaintext/ma hoa hai chiểu/SHA-256 không salt tat ca nguy hiem.' },
+    { q: 'Salt trong PBKDF2 lam gi?', options: ['Lam nhe mat khau', 'Chuoi ngau tien duy tien moi user, luu ke hash, cung mat khau -> bam khác nhau chong bang cau duong', 'Lam mat khau ma hoa hai chiểu', 'Thay the mat khau'], answer: 1, explain: 'Dung: salt ngau tien per-user, cung mat khau của hai user khác nhau -> hash khác nhau, chong rainbow table va tan cong so khop hang tap. Sai không lam nhung dieu do.' },
+    { q: 'Vi sao so sanh hash bang MessageDigest.isEqual không bang Arrays.equals?', options: ['Arrays.equals it tieu bo nho', 'MessageDigest.isEqual so sanh hang thời gian, chong timing attack', 'MessageDigest.isEqual nhanh hon', 'Chi Arrays.equals moi dung được'], answer: 1, explain: 'Dung: Arrays.equals thoat som byte khác -> sai so thời gian -> attacker doan hash byte bang byte. isEqual so sanh hang thời gian. Sai không lien quan bo nho hoac toc do, va không chi Arrays.equals dung được.' },
+    { q: 'PBKDF2WithHmacSHA256 can thao so nao?', options: ['Mat khau, salt, so lan lap', 'Chi mat khau', 'Mat khau va ma hoa RSA', 'Mat khau va token JWT'], answer: 0, explain: 'Dung: PBKDF2 can mat khau, salt, so lan lap (iterations) va do dai ket qua ra. Ca 3 con lai thiểu it nhat mot thao so can thiet.' }
+  ],
+  related: ['security-005'],
+  tags: ['PBKDF2', 'password', 'salt', 'constant-time'],
+  }
 );

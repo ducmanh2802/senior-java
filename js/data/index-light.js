@@ -4669,6 +4669,8 @@ window.DATA_INDEX = {
     {"id":"lesson-security-020","track":"security","order":20,"title":"Đăng nhập bằng PBKDF2 không rò rỉ: so sánh hằng thời gian và chống dò username bằng dummy hash","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-security-021","track":"security","order":21,"title":"Chuyển đổi thuật toán hash mật khẩu: verify cũ rồi rehash sang PBKDF2 khi đăng nhập","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-security-022","track":"security","order":22,"title":"JWT kid và xoay khóa: chọn key theo kid, từ chối kid lạ","level":"senior","minutes":25,"ex":1},
+    {"id":"lesson-security-023","track":"security","order":23,"title":"JWT từ bên trong: tự ký HS256, kiểm tra exp, từ chối alg sai","level":"senior","minutes":25,"ex":1},
+    {"id":"lesson-security-024","track":"security","order":24,"title":"Luu mat khau dung cach: PBKDF2 voi salt va so sanh hang thời gian","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-testing-001","track":"testing","order":1,"title":"Test double: fake, stub và mock — chọn cái nào thay vì mock mọi thứ","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-testing-002","track":"testing","order":2,"title":"Clock injection: test code phụ thuộc thời gian mà không ngủ và không flaky","level":"senior","minutes":20,"ex":1},
     {"id":"lesson-testing-003","track":"testing","order":3,"title":"Property-based testing mini: sinh input bằng seed cố định để tìm bug merge/sort","level":"senior","minutes":30,"ex":1},
