@@ -15264,5 +15264,632 @@ HƯ CẤU: báo cáo tháng cho 38 kho, 180 SKU. Bảng cũ dùng DECODE lồng 
     'Khi nào dùng UNPIVOT để chuẩn hoá dữ liệu long trước khi load, và khi nào giữ wide?'
   ],
   tags: ['oracle', 'PIVOT', 'UNPIVOT', 'LISTAGG', 'CASE', 'DECODE', 'inventory report', 'grain']
-}
+},
+{
+  id: 'sql-180',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Khi một truy vấn Oracle chạy chậm, bạn lấy kế hoạch thực thi (execution plan) như thế nào để biết cơ sở dữ liệu đã làm gì? Phân biệt EXPLAIN PLAN và DBMS_XPLAN.DISPLAY_CURSOR, hint gather_plan_statistics và định dạng ALLSTATS LAST. Làm sao đọc E-Rows so với A-Rows, thứ tự thực thi các bước, và Predicate Information (access so với filter)?',
+  a: `**Tóm tắt:** EXPLAIN PLAN chỉ cho kế hoạch dự đoán của optimizer mà không chạy truy vấn; DBMS_XPLAN.DISPLAY_CURSOR với định dạng ALLSTATS LAST cho thấy kế hoạch thực tế đã chạy kèm số liệu thực (A-Rows, A-Time, Buffers). E-Rows chênh lệch lớn so với A-Rows là dấu hiệu thống kê cũ. Predicate Information ở cột access dùng để truy cập index, cột filter lọc sau khi đã lấy dòng.
+
+### EXPLAIN PLAN là dự đoán, không chạy thật
+EXPLAIN PLAN FOR <câu truy vấn> yêu cầu optimizer tính toán chi phí và ghi kế hoạch dự kiến vào bảng PLAN_TABLE, sau đó SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY) xem kết quả. Đây là công cụ miễn phí, không cần giấy phép Diagnostics Pack.
+
+Nhược điểm lớn: EXPLAIN PLAN **không chạy truy vấn**, nên chỉ là "báo cáo dự báo". Thống kê cũ, giá trị tham số chưa biết, hay dữ liệu phân bố lệch có thể khiến kế hoạch dự báo khác thực tế hoàn toàn. Vì vậy chỉ dùng EXPLAIN PLAN để kiểm tra cú pháp và ước lượng ban đầu, không dùng làm bằng chứng cuối cùng.
+
+### Xem kế hoạch thực tế bằng DBMS_XPLAN.DISPLAY_CURSOR
+Để biết Oracle **thực sự đã làm gì**, chạy truy vấn rồi gọi:
+
+~~~sql
+-- Bước 1: bật thu thập thống kê thực thi chi tiết cho phiên
+ALTER SESSION SET STATISTICS_LEVEL = ALL;
+
+-- hoặc ghim hint vào truy vấn chỉ cần thu thập cho câu đó
+SELECT /*+ gather_plan_statistics */ e.employee_id, d.department_name
+FROM employees e
+JOIN departments d ON e.department_id = d.department_id
+WHERE e.salary > 15000000000;
+
+-- Bước 2: chạy truy vấn xong, xem kế hoạch có số liệu thực
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(FORMAT => 'ALLSTATS LAST'));
+~~~
+
+{{STATISTICS_LEVEL = ALL}} bật thu thập số liệu cho tất cả truy vấn trong phiên (tốn chút CPU, chỉ bật khi gỡ lỗi). Hint {{/*+ gather_plan_statistics */}} nhẹ hơn, chỉ thu thập cho câu có hint. {{DISPLAY_CURSOR}} lấy kế hoạch của cursor vừa chạy từ shared pool; {{ALLSTATS LAST}} hiển thị thống kê thời gian thực của lần chạy cuối cùng.
+
+### Các cột trong DBMS_XPLAN (ALLSTATS LAST)
+| Cột | Ý nghĩa |
+|---|---|
+| Id | số thứ tự bước, dùng để nối cha với con |
+| Operation | loại tác vụ (TABLE ACCESS FULL, INDEX RANGE SCAN, HASH JOIN…) |
+| Name | tên bảng hoặc index được truy cập |
+| Rows | E-Rows: số dòng optimizer **ước tính** |
+| Bytes | kích thước ước lượng |
+| Cost | chi phí ước lượng (đơn vị nội bộ của Oracle) |
+| Starts | số lần bước được bắt đầu thực thi |
+| E-Rows | cùng Rows, số dòng ước tính |
+| A-Rows | số dòng **thực tế** trả về |
+| A-Time | thời gian thực tế (phút:giây.phần trăm giây) |
+| Buffers | số lần đọc buffer cache (lần get) |
+
+### Thứ tự thực thi: dòng chảy từ bước con lên cha
+Kế hoạch thực thi là một cây. Theo quy tắc chung, bước con chạy trước bước cha: bước nút lá lấy dòng rồi gửi lên bước cha. Cây con sâu được thực hiện trước nút cha, và một bước cha có thể gọi bước con nhiều lần, theo từng dòng của cha. Ngoại lệ là hash join: Oracle thực hiện đầy đủ bên build (bảng nhỏ) trước để tạo bảng băm trong bộ nhớ, rồi mới quét bên probe và dò vào bảng băm.
+
+Ví dụ ASCII cho kế hoạch join:
+
+~~~text
+Id  Operation                     Name            Starts  E-Rows  A-Rows   A-Time      Buffers
+0   SELECT STATEMENT                                      1       1       10  00:00:00.01  45
+1   HASH JOIN                                     1       10      10  00:00:00.01  45
+2     TABLE ACCESS FULL   DEPARTMENTS             1       5       5   00:00:00.01   8
+3     TABLE ACCESS BY INDEX ROWID EMPLOYEES       1       20      10  00:00:00.01  37
+4       INDEX RANGE SCAN    EMP_SALARY_IDX        1       20      10  00:00:00.01  10
+~~~
+
+Thứ tự thực hiện: bước 2 đọc toàn bộ phòng ban (5 dòng) làm bên build (bảng băm) trước → bước 4 quét index lấy mã nhân viên, bước 3 lấy dòng nhân viên qua ROWID (bên probe) → bước 1 hash join kết hợp 10 dòng.
+
+### E-Rows so với A-Rows: khoảng cách lớn là vấn đề
+- E-Rows (Estimated Rows): số dòng optimizer **đoán** dựa trên thống kê.
+- A-Rows (Actual Rows): số dòng Oracle **xử lý thực tế**.
+
+Nếu E-Rows = 100 nhưng A-Rows = 2.400.000 ở một bước, optimizer đánh giá sai cơ số ⇒ có thể chọn nested loops khi nên hash join, hay chọn index khi nên full scan. Điều này thường do thống kê cũ, thiếu histogram trên cột phân bố lệch, hay giá trị tham số nằm ngoài dự đoán.
+
+### Predicate Information: access so với filter
+Dưới phần kế hoạch, Oracle in Predicate Information với mã Id của mỗi bước:
+
+- **Access predicate**: điều kiện dùng để **tìm kiếm trên index**. Ví dụ INDEX RANGE SCAN có access predicate {{SALARY > 15000000000}} nghĩa là index nhảy trực tiếp đến phạm vi cần thiết, không quét hết index.
+- **Filter predicate**: điều kiện áp **sau khi đã lấy dòng**, dùng để loại bỏ. Ví dụ TABLE ACCESS FULL có filter {{DEPARTMENT_ID = 10}} nghĩa là Oracle đọc tất cả dòng bảng rồi mới loại. Filter không giúp giảm số lần đọc index, nhưng giảm số dòng trả về lên trên.
+
+Quan trọng: access predicate làm truy vấn nhanh hơn nhiều vì giảm I/O sớm; filter chỉ lọc muộn.
+
+### Ví dụ đời thực
+HƯ CẤU: báo cáo lương tháng (Oracle 19c, bảng {{payroll}} khoảng 30 triệu dòng, 500 nhân viên, 12 tháng). Trang "lương cao nhất theo tháng" chạy 45 giây. Đội triển khai dùng EXPLAIN PLAN thấy INDEX RANGE SCAN trên {{payroll(month, salary)}} và kết luận ổn. Nhưng chạy thật, DBMS_XPLAN DISPLAY_CURSOR ALLSTATS LAST cho bước index: E-Rows = 120, A-Rows = 2.400.000, Buffers = 1.200.000, A-Time = 38 giây. Khoảng cách 20.000 lần.
+
+Nguyên nhân: thống kê cũ, cột {{salary}} phân bố lệch (một vài giám đốc lương gấp 100× nhân viên thường) nhưng thiếu histogram, optimizer nghĩ chỉ có 120 dòng khớp nên chọn index range scan; thực tế quét 2,4 triệu dòng qua index rồi vào bảng, chậm hơn full scan.
+
+Cách xử lý: chạy {{DBMS_STATS.GATHER_TABLE_STATS}} cho bảng kèm histogram trên cột lương, sau đó chạy lại và xem kế hoạch. Sau khi cập nhật thống kê mới, optimizer chuyển sang full table scan hoặc kế hoạch phù hợp hơn, thời gian truy vấn giảm từ 45 giây xuống 3 giây. Báo cáo được cache kết quả theo tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi gỡ lỗi truy vấn chậm trên Oracle, tôi không chỉ nhìn EXPLAIN PLAN vì đó là kế hoạch dự đoán chưa chạy. Tôi bật STATISTICS_LEVEL = ALL hoặc ghim hint gather_plan_statistics, chạy truy vấn, rồi gọi DBMS_XPLAN.DISPLAY_CURSOR với định dạng ALLSTATS LAST để xem số liệu thực. Tôi so sánh E-Rows với A-Rows; nếu chênh lệch vài trăm lần, tôi nghi thống kê cũ hoặc thiếu histogram. Tôi xem Predicate Information để biết điều kiện nào là access (dùng index trực tiếp) nào là filter (lọc sau khi lấy dòng), rồi quyết định tạo index hay viết lại truy vấn. Thực tế tôi từng xử lý báo cáo lương chậm 45 giây do thiếu histogram trên cột lương, sau khi cập nhật thống kê mới thời gian xuống còn 3 giây."
+> Senior tip: EXPLAIN PLAN miễn phí nhưng không đáng tin toàn bộ; DBMS_XPLAN.DISPLAY_CURSOR ALLSTATS LAST mới là bằng chứng thực tế. Nếu truy vấn chạy trong PL/SQL hay ứng dụng Java qua JDBC, hãy lấy sql_id từ V$SQL rồi dùng DISPLAY_CURSOR(sql_id) thay vì chạy lại truy vấn, tránh làm thay đổi bản thân kế hoạch khi đo.`,
+
+  follow: [
+    'Khi nào nên bật STATISTICS_LEVEL = ALL liên tục trong production, và rủi ro là gì?',
+    'A-Rows lớn hơn E-Rows nhiều, bạn sẽ kiểm tra thống kê của bảng hay index trước?',
+    'Làm sao lấy kế hoạch của một truy vấn đang chạy từ ứng dụng Java mà không cần chạy lại nó?'
+  ],
+  tags: ['oracle', 'execution plan', 'EXPLAIN PLAN', 'DBMS_XPLAN', 'ALLSTATS LAST', 'E-Rows', 'A-Rows', 'access predicate', 'filter predicate', 'senior']
+},
+{
+  id: 'sql-181',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Optimizer Oracle hỗ trợ nhiều cách truy cập bảng (full table scan, index range scan, unique scan, skip scan…) và nhiều phương pháp join (nested loops, hash join, sort merge join). Bạn giải thích từng cách, khi nào optimizer chọn mỗi cái, và lý do đôi khi optimizer chọn kế hoạch kém?',
+  a: `**Tóm tắt:** Full table scan đọc toàn bộ bảng, index range/unique/skip scan tìm dòng qua index theo các trường hợp khác nhau; nested loops phù hợp khi bảng ngoài nhỏ, hash join và sort merge join phù hợp khi join hai bảng lớn. Optimizer chọn sai chủ yếu do thống kê cũ, thiếu histogram, phân phối dữ liệu lệch, hoặc tham số chi phí không phù hợp.
+
+### Các cách truy cập bảng (access path)
+Hãy tưởng tượng bạn tìm một cuốn sách trong kho sách. Full table scan giống việc quét từng kệ từ đầu đến cuối. Index giống mục lục ở đầu sách, giúp bạn nhảy trực tiếp đến trang cần tìm.
+
+- **Full table scan**: Oracle đọc mọi block dữ liệu của bảng từ đầu đến high water mark (đánh dấu khối cuối cùng từng dữ liệu). Phù hợp khi truy xuất phần lớn bảng, hoặc bảng rất nhỏ (vài trăm block) thì đọc hết vẫn nhanh hơn mở index.
+- **Index unique scan**: dùng khi mệnh đề WHERE bằng duy nhất trên cột có unique index (khóa chính hoặc unique constraint). Oracle đi xuống cây index và trả về tối đa một dòng. Rất nhanh, chỉ cần 3-4 lần đọc block cho cây lớn.
+- **Index range scan**: dùng khi WHERE có phạm vi (>, <, BETWEEN, LIKE 'ABC%') trên cột dẫn đầu của index. Oracle quét các mục index liên tiếp trong khoảng, rồi lấy ROWID để đọc bảng.
+- **Index skip scan**: khi WHERE chỉ có cột thứ hai, thứ ba… của composite index mà thiếu cột đầu, Oracle có thể "skip" qua từng giá trị của cột đầu và tra cột sau. Tốn hơn range scan vì phải lặp nhiều lần, nhưng tốt hơn full table scan khi cột đầu có ít giá trị riêng biệt.
+- **Index full scan / fast full scan**: đọc toàn bộ cấu trúc index như một bảng. Dùng khi truy vấn chỉ cần các cột nằm trong index (index-only scan) và index nhỏ hơn bảng nhiều.
+
+### Các phương pháp join
+Khi join hai bảng, optimizer chọn một trong ba cách:
+
+- **Nested loops**: duyệt từng dòng của bảng ngoài, với mỗi dòng tra index để tìm dòng khớp trong bảng trong. Tốt khi bảng ngoài nhỏ (m chục đến m trăm dòng) và bảng trong có index trên cột join. Chi phí tăng tỉ lệ với số dòng bảng ngoài.
+- **Hash join**: xây dựng bảng băm trong bộ nhớ từ bảng nhỏ (bên build), sau đó quét bảng lớn và dò vào bảng băm (bên probe). Tốt khi join hai bảng lớn, nhưng cần đủ bộ nhớ PGA (work area); nếu hết bộ nhớ Oracle ghi xuống tạm (temp) và chậm hơn nhiều.
+- **Sort merge join**: sắp xếp cả hai bên theo khóa join, rồi trộn hai dãy đã sắp xếp. Tốt khi dữ liệu đã có thứ tự (ví dụ có index trên khóa join) hoặc hai bảng đều lớn và đã được sort trước đó.
+
+### Bảng so sánh
+| Phương pháp | Khi dùng | Yếu tố chính |
+|---|---|---|
+| Nested loops | Bảng ngoài nhỏ, bảng trong có index | Số dòng bảng ngoài |
+| Hash join | Hai bảng lớn, đủ bộ nhớ | Kích thước PGA, temp tablespace |
+| Sort merge join | Dữ liệu đã sắp xếp hoặc hai bên lớn | Chi phí sort |
+
+### Tại sao optimizer đôi khi chọn kế hoạch kém
+Optimizer chọn kế hoạch dựa trên **chi phí ước lượng**, không phải thực tế. Nó có thể sai khi:
+1. Thống kê bảng/index cũ (stale stats) ⇒ ước lượng số dòng sai.
+2. Thiếu histogram trên cột có phân bố lệch ⇒ nghĩ sai số dòng khớp một giá trị.
+3. Dữ liệu thực phân bố khác mẫu dùng khi thu thống kê.
+4. Tham số chi phí không phù hợp (optimizer_index_cost_adj, optimizer_index_caching) khiến index bị ưu tiên quá mức.
+5. Thiếu index, hoặc index không thể dùng do bọc hàm / ép kiểu.
+6. Giá trị tham số bind lần đầu bất thường (bind peeking) làm kế hoạch không phù hợp các lần sau.
+
+### Ví dụ đời thực
+HƯ CẤU: báo cáo đơn hàng tháng (Oracle 19c, bảng {{orders}} 300 triệu dòng, bảng {{order_items}} 900 triệu dòng). Trang tổng doanh thu theo khách hàng chạy 4 phút. Plan ban đầu dùng nested loops: đối với mỗi khách hàng (2 triệu dòng ngoài), Oracle tra index order_items. A-Rows của bước order_items là 900 triệu, Starts là 2 triệu ⇒ vòng lặp khổng lô.
+
+Nguyên nhân: thống kê cũ khiến optimizer nghĩ chỉ có vài nghìn khách hàng nên chọn nested loops; thực tế join hai bảng lớn nên hash join là đúng.
+
+Cách xử lý: thu lại thống kê đầy đủ cho hai bảng, kiểm tra lại DBMS_XPLAN DISPLAY_CURSOR ALLSTATS LAST. Sau khi stats mới, optimizer chọn hash join: xây dựng bảng băm từ order_items một lần, quét orders và dò. Thời gian chạy giảm từ 4 phút xuống 25 giây. Đội cũng thêm ghi chú kiểm tra stats mỗi tuần vào bản tuần report của DBA.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng cách xác định từng bảng trong truy vấn có bao nhiêu dòng và có index trên cột join hay không. Nếu bảng ngoài nhỏ và bảng trong có index, nested loops là lựa chọn tự nhiên. Nếu join hai bảng lớn, tôi yêu cầu hash join và kiểm tra bộ nhớ PGA đủ không. Sort merge join tôi chỉ cân nhắc khi dữ liệu đã có thứ tự. Nếu plan thực tế từ DBMS_XPLAN khác dự đoán, tôi xem thống kê đã cũ chưa, có thiếu histogram trên cột lệch chưa, và xem tham số chi phí có bị sai không. Thực tế tôi từng sửa báo cáo đơn hàng chạy 4 phút do optimizer sai chọn nested loops trên hai bảng trăm triệu dòng; sau khi cập nhật thống kê và buộc hash join, thời gian xuống còn 25 giây."
+> Senior tip: đừng vội 'hint ép hash join' ngay đầu tiên. Hãy sửa thống kê trước, vì hint cứng hóa kế hoạch; khi dữ liệu tăng gấp mười lần, plan được hint lúc đầu có thể trở thành kém nhất. Chỉ dùng hint khi đã chứng minh optimizer sai và dữ liệu ổn định trong thời gian dài.`,
+
+  follow: [
+    'Hash join cần đủ bộ nhớ PGA; nếu không đủ, Oracle xử lý ra sao và ảnh hưởng thế nào?',
+    'Vì sao index skip scan thường chậm hơn index range scan?',
+    'Khi nào sort merge join tốt hơn hash join?'
+  ],
+  tags: ['oracle', 'access path', 'full table scan', 'index range scan', 'unique scan', 'skip scan', 'nested loops', 'hash join', 'sort merge join', 'optimizer', 'senior']
+},
+{
+  id: 'sql-182',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bạn phải chọn index cho hệ thống kho/đơn hàng với bảng stock_movements 2 tỷ dòng và sales_orders 300 triệu dòng. Hãy giải thích index B-tree hoạt động thế nào, vì sao thứ tự cột trong composite index quan trọng, index function-based và bitmap dùng khi nào, invisible index có tác dụng gì, và index bị bỏ qua khi bọc hàm hoặc ép kiểu ngầm.',
+  a: `**Tóm tắt:** Index B-tree là cây cân bằng lưu khóa và vị trí dòng, cho phép tìm bằng vài đọc block thay vì quét toàn bảng; thứ tự cột trong composite index quyết định truy vấn nào được dùng, index function-based chỉ hiệu quả khi câu lệnh dùng đúng biểu thức, bitmap hợp với đọc tập trung nhưng tệ cho ghi OLTP, và index invisible vẫn được bảo trì mà optimizer không dùng. Index bị bỏ qua thường do bọc hàm, ép kiểu ngầm hoặc thiếu cột dẫn đầu.
+
+### Index B-tree: cây cân bằng và đọc bao nhiêu block
+Index B-tree lưu khóa theo thứ tự và ROWID (vị trí vật lý của dòng trong bảng). Cây có root, branch và leaf; các leaf nối liền nhau để quét một khoảng liên tục. Cao cây phụ thuộc số entry: nếu bảng 300 triệu dòng và mỗi entry index khoảng 20 byte, một block 8KB chứa khoảng 400 entry, độ cao xấp xỉ log kính(400) của 300 triệu, tức 4-5 cấp. Tìm một dòng thường đọc root, branch, leaf rồi đọc block bảng qua ROWID: khoảng 4-6 block đọc, so với full scan có thể đọc hàng triệu block.
+
+Đó là lý do index nhanh khi truy cập ít dòng. Nhưng mỗi index là chi phí ghi: INSERT/UPDATE/DELETE phải sửa index, tạo undo/redo và dung lượng. Index trên cột mà nhiều dòng cùng giá trị hay truy cập ngẫu nhiên có thể khiến Oracle chọn index nhưng đọc rất nhiều ROWID lẻ, chậm hơn full scan. Optimizer chọn dựa trên chi phí ước lượng và thống kê, không phải "index tốt" tuyệt đối.
+
+Các kiểu scan bạn cần phân biệt: unique scan cho một giá trị duy nhất; range scan cho khoảng; index full scan đọc toàn bộ index (có thể dùng khi chỉ cần cột trong index và index nhỏ hơn bảng); fast full scan đọc index không đi qua leaf, thường dùng cho tổng hợp/đếm và có thể chạy song song; index skip scan đã nói ở câu trước. Nếu mọi cột cần có trong index, Oracle có thể trả về kết quả mà không đọc bảng (index-only), giảm I/O; nếu thiếu một cột, phải quay lại bảng.
+
+### Composite index: thứ tự cột là quyết định
+Ví dụ index trên (customer_id, order_date, status) cho sales_orders:
+- WHERE customer_id = ? : dùng được, vì customer_id là cột dẫn đầu.
+- WHERE customer_id = ? AND order_date >= ? : dùng tốt, Oracle giới hạn một khoảng theo customer_id rồi đến order_date.
+- WHERE order_date >= ? : thường không dùng trực tiếp vì thiếu cột dẫn đầu; skip scan có thể có khi customer_id có rất ít giá trị, nhưng đừng thiết kế dựa vào.
+- WHERE customer_id = ? AND status = ? : dùng được, nhưng nếu order_date chưa có thì status chỉ là cột thứ hai; thứ tự cột ảnh hưởng khả năng hạn chế range.
+
+Quy tắc thực hành: cột nào được lọc equality trước, cột nào có khoảng/range sau, hãy đặt trước. Một range trên cột đầu làm cột sau không còn giới hạn phạm vi nữa, vì sau khoảng range thứ tự không còn bền. Với dữ liệu 300 triệu order và 2 triệu khách, một khách có khoảng 150 order: index (customer_id, order_date) cho truy vấn theo khách là rất gọn; index (order_date, customer_id) cho truy vấn theo một ngày có thể tốt nếu ngày đó ít order, nhưng không thay thế được index theo khách.
+
+### Function-based index
+CREATE INDEX ... ON sales_orders(UPPER(customer_email)) tạo index trên biểu thức. Câu lệnh WHERE UPPER(customer_email) = 'A@EXAMPLE.COM' mới dùng được; WHERE customer_email = 'a@example.com' không dùng vì biểu thức không khớp (trừ khi collation/expression giống nhau). Dùng khi so sánh không phân biệt hoa/thường, trích ngày, hoặc tính toán lặp lại. Cảnh báo: DML phải tính lại biểu thức, thêm chi phí; thống kê index riêng; và nếu code đổi cách viết biểu thức thì index mất tác dụng. Với Oracle 19c, function-based index cần cột/expression được phép (không dùng cột trong gói tạo không deterministic ở một số trường hợp); hãy kiểm tra trước khi tạo ở production.
+
+### Bitmap index và vì sao không dùng cho OLTP ghi nhiều
+Bitmap index mỗi giá trị riêng một bitmap, mỗi bit ứng một dòng. Nó hiệu quả khi số giá trị khác nhau nhỏ (status, region, channel) và câu lệnh gộp nhiều điều kiện AND/OR, đặc biệt ở kho dữ liệu/read-only. Với bảng giao dịch có ghi đồng thời, UPDATE một dòng có thể phải đảo nhiều bit và khóa/kìm các transaction khác trên cùng bitmap block; undo/redo và contention tăng. Oracle thường khuyến nghị B-tree cho OLTP; bitmap join index cho join read-only có thể hữu ích nhưng phức tạp và chỉ dùng khi hiểu traffic.
+
+### Invisible index
+CREATE INDEX ... INVISIBLE tạo index nhưng optimizer không dùng cho kế hoạch; DML vẫn bảo trì index. Cách dùng hữu ích: thử bỏ index mà không cần drop ngay, hoặc giữ index để rollback/đối chiếu sau khi đo; đổi sang visible/visible lại khi cần. Đừng kỳ vọng optimizer "tự phát hiện" invisible index. Khi bỏ index thật, kiểm tra plan/truy vấn phụ thuộc, xóa theo kế hoạch và cập nhật thống kê; index sau khi DML lỗi có thể UNUSABLE và phải rebuild, còn index invisible vẫn cần được xem trong kiểm tra dung lượng và hiệu năng ghi.
+
+### Index bị bỏ qua: bọc hàm và ép kiểu ngầm
+- Bọc hàm: WHERE TO_CHAR(order_date, 'YYYY-MM-DD') = '2026-12-01' làm mất khả năng dùng index trên order_date vì cột được biến đổi. Sửa: WHERE order_date >= DATE '2026-12-01' AND order_date < DATE '2026-12-02'. Nếu buộc phải so sánh chuỗi, dùng function-based index đúng biểu thức.
+- Ép kiểu ngầm: nếu ORDER_CODE là VARCHAR2 và câu lệnh so sánh với số 12345, Oracle có thể convert cột VARCHAR2 sang NUMBER, nên index trên ORDER_CODE không dùng. Sửa: dùng cùng kiểu (so sánh với chuỗi '12345' khi cột là chuỗi), hoặc CAST/ rõ ràng, hoặc function-based index trên TO_NUMBER(ORDER_CODE) nếu nghiệp vụ cho phép. Cẩn thận với dữ liệu không phải số: chuyển ngầm có thể lỗi hoặc sai kết quả theo locale.
+- Ngoài ra, cột không phải cột dẫn đầu, function bọc cả hai vế, hoặc thống kê/chi phí không khớp cũng khiến index không được chọn; "không dùng index" không luôn là lỗi.
+
+### Ví dụ đời thực
+HƯ CẤU: kho có stock_movements 2 tỷ dòng, mỗi dòng một biến động theo sku, warehouse, ngày, loại. Truy vấn tồn kho theo sku trong 7 ngày gần nhất. Index (sku, movement_date) cho phép range theo sku và giới hạn ngày; index chỉ trên movement_date không dùng vì truy vấn theo sku. Nếu sku lưu như chuỗi 'SKU000123' nhưng query truyền số 123, ép kiểu ngầm làm full scan 2 tỷ dòng; sửa thành chuỗi hoặc function-based index. Một index bitmap trên status('IN'/'OUT') được tạo cho báo cáo read-only, nhưng khi nghiệp vụ ghi tồn kho trực tiếp, bitmap gây contention; đội chuyển sang B-tree cho đường ghi và giữ bitmap cho phép đọc báo cáo nếu cần.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu từ truy vấn và dữ liệu: truy vấn lọc/gộp theo cột nào, có bao nhiêu dòng, index nào đang có. Index B-tree giúp tìm nhanh bằng vài block đọc, nhưng composite index phụ thuộc thứ tự cột: cột equality trước, range sau. Function-based index chỉ dùng khi câu lệnh dùng đúng biểu thức; bitmap phù hợp đọc tập trung, không hợp ghi OLTP. Invisible index vẫn được bảo trì nhưng không dùng, nên tôi dùng nó để thử bỏ index có kiểm soát. Index bị bỏ qua thường do bọc hàm hoặc ép kiểu; tôi sửa để cột nguyên trạng và cùng kiểu, hoặc tạo index đúng biểu thức. Tôi đo bằng DBMS_XPLAN và thống kê, không chỉ nhìn 'có index'."
+
+> Senior tip: với bảng hàng tỷ dòng, đừng tạo nhiều index chỉ vì nghĩ nó nhanh. Mỗi index là chi phí ghi và dung lượng; hãy đo truy vấn quan trọng nhất, dùng composite có thứ tự cột hợp lý, và kiểm tra index bị bỏ qua vì bọc hàm/ép kiểu trước khi thêm index mới.`,
+
+  follow: [
+    'Khi nào composite index (a, b) không dùng được cho WHERE b = ? và bạn xử lý thế nào?',
+    'Bitmap index có thể hữu ích trong OLTP ở trường hợp nào và rủi ro gì?',
+    'Làm sao kiểm tra một index là invisible, usable hay bị lỗi UNUSABLE?'
+  ],
+  tags: ['oracle', 'index', 'b-tree', 'composite index', 'function-based index', 'bitmap index', 'invisible index', 'implicit conversion', 'oltp', 'senior']
+},
+{
+  id: 'sql-183',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Thống kê Oracle (DBMS_STATS, histogram) ảnh hưởng thế nào đến kế hoạch truy vấn? Vì sao thống kê cũ hoặc thiếu histogram có thể ra kế hoạch tệ? Hãy giải thích bind peeking và adaptive cursor sharing, và cách kiểm tra/khắc phục trong thực tế.',
+  a: `**Tóm tắt:** Thống kê là đầu vào của ước lượng số dòng (cardinality); nếu cũ, thiếu hoặc sai phân bố, optimizer ước lượng sai và chọn kế hoạch tệ. DBMS_STATS thu thập thống kê, histogram giúp mô tả phân bố lệch; bind peeking cho phép kế hoạch phụ thuộc giá trị bind đầu, còn adaptive cursor sharing tạo nhiều kế hoạch cho các giá trị khác nhau. Cả hai không thay thế được thống kê tốt.
+
+### Cơ chế: optimizer cần số dòng
+Kế hoạch được chọn theo chi phí ước lượng. Chi phí phụ thuộc số dòng từng bước (cardinality), số block, CPU, I/O. Ví dụ bảng 1 triệu dòng, một mệnh đề lọc 1% thì optimizer nghĩ còn 10.000 dòng; lọc 50% thì còn 500.000 dòng. Với join, số dòng đầu vào quyết định nested loops hay hash join. Nếu ước lượng sai, kế hoạch sai ngay cả khi index hoàn toàn hợp lệ.
+
+### DBMS_STATS và loại thống kê
+DBMS_STATS.GATHER_TABLE_STATS thu thập số dòng, số block, phân bố cột, thống kê index (số key khác nhau, độ dài trung bình, clustering factor). CASCADE thu thập thống kê index cùng bảng; GRANULARITY chọn mức partition/subpartition; METHOD_OPT cấu hình histogram (SIZE AUTO/REPEAT/FIXED, FOR COLUMNS). Với bảng partitioned, incremental statistics chỉ thu thập phần thay đổi, tránh thu lại toàn bộ; degree kiểm soát mức song song, nhưng đừng bật quá cao gây I/O nặng.
+
+Histogram có hai kiểu chính: frequency khi nhiều giá trị và mỗi giá trị chiếm tần suất đáng kể; height khi nhiều dòng nhưng ít giá trị và phân bố lệch. Oracle chọn kích thước tự động theo nhu cầu; SIZE AUTO không guarantee histogram cho mọi cột. Cột bị lọc nhiều hoặc phân bố lệch (ví dụ 95% NEW, 5% DONE, hoặc một giá trị chiếm phần lớn) thường cần histogram để optimizer không tưởng mỗi giá trị như nhau.
+
+### Thống kê cũ và thiếu histogram
+Nếu bảng 100 triệu dòng, 40% dòng bị xóa nhưng thống kê vẫn ghi 100 triệu, một truy vấn lọc 1% được ước lượng 1 triệu dòng thay vì 600.000; optimizer có thể chọn full scan/index sai. Ngược lại, sau khi load nhiều dòng mà không thu thống kê, ước lượng có thể quá thấp. Bulk load direct path có thể không kích hoạt việc thu tự động ngay; nên thu thống kê sau khi load (hoặc theo chính sách) và kiểm tra LAST_ANALYZED.
+
+Thống kê index cũng quan trọng: clustering factor đo dòng trong index có xếp theo thứ tự bảng hay không. Nếu index theo cột ngẫu nhiên, range scan đọc nhiều block bảng (I/O rải rác), chi phí cao hơn; optimizer có thể chọn full scan. Nếu bảng bị update/xoá nhiều mà index stats cũ, ước lượng range cũng sai.
+
+### Bind peeking và adaptive cursor sharing
+Bind peeking: lần truy vấn đầu có giá trị bind cụ thể; optimizer có thể "nghĩ" về giá trị đó khi lập kế hoạch. Nếu dữ liệu lệch, giá trị đầu tiên bất thường có thể dẫn kế hoạch kém cho các giá trị khác. Adaptive cursor sharing (ACS, từ 11g) theo dõi các giá trị bind và tạo nhiều child cursor/kế hoạch khi thấy phân bố khác nhau; ví dụ status = 'NEW' chiếm 90% nên full scan, status = 'DONE' chỉ 1% nên index. ACS giúp giảm vấn đề nhưng không phải giải pháp hoàn hảo: overhead theo dõi, có thể vẫn thiếu khi phân phối phức tạp, và kế hoạch vẫn phụ thuộc thống kê. Cách kiểm tra: xem V$SQL, V$SQL_SHARED_CURSOR, V$SQL_CS_HISTOGRAM (các view này giúp hiểu child cursor/phân bố bind; chi tiết theo phiên bản), và so sánh plan cho các giá trị đại diện.
+
+### Quy trình khắc phục
+1. Xác định vấn đề: E-Rows vs A-Rows, plan nào tệ, có phải do stats cũ không. Dùng DBMS_XPLAN DISPLAY_CURSOR ALLSTATS LAST.
+2. Thu thống kê đầy đủ/có histogram cho bảng và index liên quan; với bảng lớn, cân nhắc incremental/partition và thời gian chạy off-peak.
+3. Nếu vẫn sai: kiểm tra dữ liệu phân bố, giá trị bind, loại join, index; có thể tạo histogram chọn lọc, sửa query để không bọc hàm, hoặc dùng hint/SPM như biện pháp tạm.
+4. Đo lại cùng điều kiện và theo dõi sau đó; đừng chỉ một lần. Với bind skew, cân nhắc normalizing query (ví dụ tách trường hợp phổ biến) hoặc ACS/plan baseline nếu cần ổn định.
+
+### Ví dụ đời thực
+HƯ CẤU: bảng sales_orders 300 triệu dòng, 6 tháng không thu thống kê, 40% dòng đã bị xoá. Báo cáo doanh thu theo tháng chạy 8 phút. Plan dùng nested loops với Starts 2 triệu và A-Rows 900 triệu ở bước trong, dù E-Rows chỉ vài nghìn. Đội gather table/index stats với histogram trên status và order_date, sau đó chạy lại: optimizer chọn hash join/full scan phù hợp, thời gian 40 giây, buffer giảm từ 2,1 tỷ xuống 18 triệu. Với truy vấn theo status, histogram giúp phân biệt giá trị phổ biến và hiếm; nếu vẫn có bind skew, họ thêm kiểm tra ACS/child cursor và ghi chú trong runbook.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi xem thống kê trước khi nghi ngờ index: LAST_ANALYZED, số dòng, histogram, clustering factor. Nếu stats cũ hoặc thiếu histogram, tôi thu lại và đo lại. Bind peeking có thể làm kế hoạch phụ thuộc giá trị bind đầu; adaptive cursor sharing có thể tạo nhiều kế hoạch, nhưng tôi vẫn kiểm tra plan thực với các giá trị đại diện. Tôi sửa stats trước, rewrite/index sau, và chỉ dùng hint/plan baseline khi đã chứng minh cần và dữ liệu ổn định. Tôi luôn đo trước/sau bằng cùng bộ dữ liệu và cùng điều kiện chạy."
+
+> Senior tip: thống kê là quy trình, không phải một lần bấm nút. Ghi lại ai thu, khi nào, với histogram/partition nào, và theo dõi sau khi thay đổi lớn (load, xoá dữ liệu, upgrade). Thống kê đúng giúp optimizer tự chọn; sai thì hint chỉ che đúng chỗ.`,
+
+  follow: [
+    'Khi nào nên dùng incremental statistics cho bảng partitioned và khi nào không?',
+    'Vì sao NOT IN với subquery có NULL trả về kết quả rỗng, và cách thay thế?',
+    'Bạn sẽ kiểm tra gì trước khi kết luận một kế hoạch tệ do thống kê cũ?'
+  ],
+  tags: ['oracle', 'statistics', 'dbms_stats', 'histogram', 'bind peeking', 'adaptive cursor sharing', 'cardinality', 'senior']
+},
+{
+  id: 'sql-184',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Với bảng stock_movements 2 tỷ dòng, bạn thiết kế partitioning (range/list/hash/interval), giải thích partition pruning và local vs global index, rồi trình bày quy trình thiết kế cho bảng giao dịch kho và xoá/di chuyển dữ liệu cũ an toàn.',
+  a: `**Tóm tắt:** Partitioning chia bảng thành các phần nhỏ theo range/list/hash/interval để pruning chỉ đọc phần cần và archive dữ liệu cũ nhanh hơn. Local index theo từng phần thuận cho xoá partition; global index hỗ trợ truy vấn/unique xuyên partition nhưng phải bảo trì khi thay đổi partition. Với 2 tỷ dòng, chọn key theo truy vấn chính, cân nhắc số partition, và luôn có backup/đối chiếu trước khi drop hoặc exchange partition.
+
+### Vì sao partitioning và nó không thay thế index
+Bảng 2 tỷ dòng: full scan đọc hàng triệu block, index lớn, maintenance và xoá dữ liệu theo lô rất tốn undo/redo. Partitioning chia bảng thành các partition (ví dụ theo tháng), mỗi partition là một tập dữ liệu có thể quét/lưu trữ/đổi riêng. Oracle vẫn dùng index trên từng partition; partitioning không làm index nhỏ hơn toàn cục nếu bạn có global index. Nó giúp pruning và maintenance, nhưng thêm độ phức tạp: số partition, global index, foreign key, và việc plan phải chọn đúng partition.
+
+### Range, list, hash, interval
+- **Range**: chia theo giá trị tăng dần, thường theo ngày/tháng hoặc số tiền. Prunning tốt khi WHERE có predicate trên cột range (>= và <, BETWEEN). Ví dụ partition theo tháng của movement_date; truy vấn 7 ngày gần nhất chỉ đọc 1 partition.
+- **List**: chia theo danh sách giá trị cụ thể (mã vùng, ngành, loại kho). Prunning theo IN/danh sách; khi có giá trị mới cần thêm partition (hoặc dùng default partition, nhưng kiểm tra cách pruning và hiệu năng). Hữu ích khi một giá trị chiếm phần lớn và bạn muốn tách nó.
+- **Hash**: chia bằng hàm hash trên một key, phân bổ tương đối đều; không pruning theo predicate ngoài key, nên hữu ích khi truy vấn theo key và muốn tránh một partition quá lớn. Xoá theo ngày khó hơn vì dữ liệu không theo thời gian.
+- **Interval**: tự tạo partition theo mốc (ví dụ mỗi tháng) khi dữ liệu đến theo thời gian; tiện cho bảng giao dịch tiếp tục tăng. Cảnh báo: nếu dữ liệu thưa hoặc mốc không khớp, có thể tạo nhiều partition nhỏ; cần theo dõi.
+- **Composite**: kết hợp hai cấp, ví dụ range theo tháng rồi list/hash theo vùng/loại. Cần hiểu predicate nào pruning ở cấp nào; không phải mọi cột đều pruning.
+
+### Partition pruning: đọc đúng partition
+Pruning là cơ chế bỏ qua partition không khớp. Nếu WHERE có cột partition key và điều kiện range/IN, Oracle chọn partition; nếu không có điều kiện, hoặc bọc hàm trên cột (ví dụ TRUNC(movement_date) = ...), pruning có thể mất hoặc yếu. Với bind variable, pruning có thể xảy ra ở thời gian chạy (dynamic) tùy kế hoạch; hãy kiểm tra plan thực với giá trị đại diện. Plan DBMS_XPLAN có thể cho thấy PARTITION RANGE SINGLE/ALL, PARTITION LIST SINGLE/ALL; ALL nghĩa là đọc nhiều/nhất định các partition, không phải luôn nhanh. Ví dụ plan:
+
+~~~text
+Id  Operation                     Name                      Starts  E-Rows  A-Rows  A-Time      Buffers
+0   SELECT STATEMENT                                       1       10      10  00:00:00.01  45
+1   PARTITION RANGE SINGLE                                 1       10      10  00:00:00.01  45
+2     TABLE ACCESS BY ROWID STOCK_MOVEMENTS                1       10      10  00:00:00.01  45
+3       INDEX RANGE SCAN STOCK_MOVEMENTS_SKU_DATE          1       10      10  00:00:00.01  10
+~~~
+
+Ở đây PARTITION RANGE SINGLE cho thấy chỉ một partition được đọc; nếu là ALL và A-Rows lớn, pruning không hiệu quả hoặc truy vấn cần nhiều partition. So sánh E-Rows/A-Rows như các câu trước; pruning sai/thiếu thường làm A-Rows/Buffers tăng vọt.
+
+### Local vs global index
+- **Local index**: mỗi partition có index riêng. Khi drop/truncate/move partition, local index tương ứng được xử lý theo partition, thường thuận cho archive. Index unique local có yêu cầu cột partition key phải nằm trong khóa unique (không thể unique xuyên partition nếu thiếu key).
+- **Global index**: một index cho toàn bảng, hỗ trợ unique xuyên partition và truy vấn theo cột không phải partition key. Đổi lại, khi drop/truncate partition, global index phải bảo trì (có thể UPDATE GLOBAL INDEX hoặc bị unusable tuỳ thao tác/phiên bản), có thể chậm/knock. Với bảng 2 tỷ dòng, global index trên cột truy cập phổ biến có thể hữu ích nhưng là chi phí.
+
+Ví dụ: sales_orders partitioned theo order_date; local index (customer_id, order_date) cho báo cáo theo khách; global unique index trên order_number để đảm bảo không trùng. Khi archive tháng cũ, local index rẻ hơn; global unique cần xử lý riêng. Nếu hầu hết truy vấn theo order_date và không cần unique xuyên partition, ưu tiên local; nếu cần unique xuyên partition hoặc truy vấn theo sku mọi tháng, cân nhắc global/ index khác.
+
+### Thiết kế cho 2 tỷ dòng và dữ liệu cũ
+1. Đo truy vấn chính: thời gian (7/30 ngày), theo sku, theo warehouse, theo ngày? Chọn partition key theo mẫu hình chiếm ưu thế. Nếu 80% truy vấn 7 ngày gần nhất, range/interval theo ngày/tháng là tự nhiên; nếu nhiều truy vấn theo sku mọi thời gian, cần index (sku, movement_date) và cân nhắc hash/range khác.
+2. Chọn độ lớn partition: monthly cho 2 tỷ dòng nếu mỗi tháng vài chục triệu; daily nếu volume cao và truy vấn rất ngắn. Quá nhiều partition làm plan/parse và maintenance phức tạp; quá ít giảm pruning. Đo với dữ liệu thật/khung thời gian đại diện, đừng tối ưu theo cảm tính.
+3. Index: local composite (sku, movement_date) cho truy vấn theo sku trong khoảng ngày; index riêng cho warehouse/loại nếu cần. Tránh quá nhiều index; mỗi index tốn ghi.
+4. Archive/xoá: trước khi drop, backup/export dữ liệu cần (cold storage, bảng archive) và kiểm tra schema/constraints. Các lựa chọn: DROP PARTITION (nhanh, DDL, không rollback như DML; dữ liệu mất nếu không backup), TRUNCATE PARTITION (xóa nội dung partition, nhanh), EXCHANGE PARTITION với bảng staging/archive (đổi dữ liệu giữa bảng/partition, có thể kèm INDEXES/VALIDATION tuỳ nhu cầu) rồi xử lý bảng staging. Với partitioned table, EXCHANGE thường là cách gọn để "move" dữ liệu cũ ra; kiểm tra loại dữ liệu, index, và quyền.
+5. Bảo trì: thu thống kê sau khi đổi partition/index; xử lý global index; theo dõi lock/temp/undo; chạy off-peak; có kế hoạch rollback/đối chiếu số dòng và checksum. Đừng dùng DROP PARTITION như một lệnh xoá mềm; nếu cần giữ dữ liệu, dùng archive table/exchange.
+
+### Ví dụ đời thực
+HƯ CẤU: stock_movements 2 tỷ dòng, partition theo tháng (60 partition), local index (sku, movement_date) và global index trên batch_id. Truy vấn tồn kho 7 ngày trước chạy 18 phút vì planner không pruning (bọc TRUNC(movement_date)) và đọc tất cả. Sửa thành movement_date >= DATE ... AND movement_date < DATE ...: plan PARTITION RANGE SINGLE, 4 giây, buffer giảm mạnh. Archive 3 năm: export partition cũ sang bảng archive, EXCHANGE PARTITION (hoặc backup rồi DROP) theo lô tháng; 12 triệu dòng/tháng xử lý trong vài phút thay vì vài giờ batch delete. Global index trên batch_id cần cập nhật/bảo trì; đội tạm tắt global index trong cửa sổ bảo trì nếu chấp nhận được, rồi rebuild, và ghi chú trong runbook.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu từ truy vấn và dữ liệu: mẫu thời gian, cột lọc chính, tần suất. Partitioning theo range/interval trên ngày thường hợp với bảng giao dịch lớn vì pruning; hash khi cần phân bổ đều theo key; list khi có giá trị nghiệp vụ đặc thù. Local index thuận archive, global index cần bảo trì khi đổi partition. Trước khi drop, tôi backup/exchange sang bảng archive, kiểm tra số dòng và schema, rồi theo dõi thống kê và global index. Tôi không partition chỉ để 'nhỏ hơn'; tôi partition vì truy vấn và lifecycle khác nhau. Tôi cũng đo số partition và plan thực, vì partition sai có thể làm chậm hơn."
+
+> Senior tip: partitioning là quyết định dài hạn, nên chọn key theo truy vấn thật và thử với dữ liệu lớn. Đừng drop partition để "xoá nhanh" nếu chưa có backup/đối chiếu; DDL drop không rollback như DML. Với global index, tính chi phí bảo trì trước khi thiết kế, không chỉ nhìn truy vấn hiện tại.`,
+
+  follow: [
+    'Khi nào interval partition có thể tạo nhiều partition quá nhỏ, và bạn theo dõi dấu hiệu gì?',
+    'Vì sao index unique local phải gồm cột partition key, và khi nào cần global unique?',
+    'Làm sao kiểm tra pruning với bind variable mà không chỉ tin plan lúc prepare?'
+  ],
+  tags: ['oracle', 'partitioning', 'partition pruning', 'local index', 'global index', 'interval partitioning', 'archive', 'lead']
+},
+{
+  id: 'sql-185',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bạn có query báo cáo chậm với subquery tương quan, OR nhiều điều kiện, EXISTS/IN và SELECT *. Hãy viết lại để nhanh hơn, giải thích trade-off, và cảnh báo lỗi NULL/duplicate khi migrate.',
+  a: `**Tóm tắt:** Subquery tương quan chạy độc lập cho mỗi dòng ngoài; chuyển sang join/aggregate/analytic thường giảm lặp. OR nhiều điều kiện có thể tách thành UNION ALL để mỗi nhánh dùng index, nhưng phải kiểm tra duplicate. EXISTS là semi-join và dừng sớm, NOT IN với NULL nguy hiểm; SELECT * kéo cột không cần và có thể phá covering. Scalar subquery có cache nhưng không nên dựa vào để sửa query chậm.
+
+### Subquery tương quan → join/aggregate/analytic
+Ví dụ: lấy mỗi nhân viên cùng số tiền lớn nhất trong bảng sales:
+~~~sql
+SELECT e.employee_id, e.name,
+       (SELECT MAX(s.amount) FROM sales s WHERE s.emp_id = e.employee_id) AS max_amount
+FROM employees e;
+~~~
+Nếu 1 triệu nhân viên và 10 triệu sale, mỗi nhân viên có thể là một lần tra cứu; nếu sales không có index tốt hoặc một nhân viên có nhiều sale, chi phí lớn. Viết lại bằng aggregate + join:
+~~~sql
+SELECT e.employee_id, e.name, m.max_amount
+FROM employees e
+LEFT JOIN (
+  SELECT emp_id, MAX(amount) AS max_amount
+  FROM sales
+  GROUP BY emp_id
+) m ON m.emp_id = e.employee_id;
+~~~
+Một lần quét/aggregate sales rồi join; nếu hai bên lớn, hash join; nếu employees nhỏ và sales có index, nested loops có thể tốt. Nếu chỉ cần nhân viên có sale, dùng INNER JOIN. Analytic MAX(...) OVER (PARTITION BY emp_id) cũng trả max cho mỗi dòng sale, nên nếu bạn chỉ cần một dòng/employee, nó có thể tạo nhiều dòng trước khi lọc; aggregate join thường gọn hơn. Chọn theo dữ liệu và plan, không theo thói quen.
+
+### OR → UNION ALL
+Ví dụ:
+~~~sql
+SELECT order_id, customer_id, total
+FROM orders
+WHERE (status = 'NEW' AND created_at >= DATE '2026-01-01')
+   OR (priority = 1 AND total > 1000000);
+~~~
+Nếu mỗi điều kiện có index riêng (status/created_at và priority/total), tách:
+~~~sql
+SELECT order_id, customer_id, total
+FROM orders
+WHERE status = 'NEW' AND created_at >= DATE '2026-01-01'
+UNION ALL
+SELECT order_id, customer_id, total
+FROM orders
+WHERE priority = 1 AND total > 1000000;
+~~~
+Mỗi nhánh có thể dùng index của mình. Nhưng UNION ALL không loại trùng: nếu một dòng khớp cả hai nhánh, nó xuất hiện hai lần. Nếu điều kiện có thể chồng lấn, thêm điều kiện loại trùng hoặc dùng UNION (distinct, tốn sort/hash) hoặc anti-join. Oracle có thể tự OR expansion/concatenation, nhưng viết UNION ALL làm ý định rõ ràng và dễ test.
+
+### EXISTS vs IN và NULL
+EXISTS trả true khi có ít nhất một dòng khớp, thường semi-join và dừng ở dòng đầu:
+~~~sql
+SELECT c.*
+FROM customers c
+WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+~~~
+IN tương đương về ý nghĩa với tập không NULL, nhưng nếu subquery/chứa NULL thì ba-valued logic làm thay đổi kết quả: 'x IN (1, NULL)' không trả true cho x khác 1 (UNKNOWN), và 'x NOT IN (1, NULL)' không trả rows nào. Vì vậy anti-join an toàn dùng NOT EXISTS:
+~~~sql
+SELECT c.*
+FROM customers c
+WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+~~~
+NOT IN với subquery có NULL là bẫy kinh điển: kết quả rỗng dù không có khớp. LEFT JOIN ... WHERE key IS NULL cũng có thể làm anti-join, nhưng cần cẩn thận duplicate nếu join nhiều bảng/con; NOT EXISTS thường rõ hơn và không nhân dòng. Với IN/EXISTS, EXISTS tránh duplicate vì chỉ cần sự tồn tại; IN cũng là semi-join theo nghĩa không nhân dòng, nhưng NULL và kế hoạch có thể khác.
+
+### Bỏ SELECT *
+SELECT * lấy mọi cột: nhiều dữ liệu hơn trên mạng/undo, có thể đọc LOB/CLOB, và phá khả năng index-only nếu cần ít cột. Nếu báo cáo chỉ cần order_id, customer_id, total, chọn đúng ba cột; index (customer_id, order_id, total) có thể covering cho truy vấn theo khách. SELECT * cũng dễ vỡ khi thêm/bớt cột, đặc biệt INSERT ... SELECT * vào bảng khác. Với pagination, chọn cột sort ổn định và tránh ORDER BY cột không có index nếu có thể.
+
+### Scalar subquery caching
+Oracle có cơ chế cache kết quả scalar subquery trong cùng câu lệnh cho các giá trị trùng (scalar subquery caching), nên một subquery không đắt có thể được tính lại ít hơn. Nhưng cache không thay thế index/aggregate, không đảm bảo cho mọi plan/phiên bản, và subquery tương quan vẫn phụ thuộc dữ liệu. Nếu subquery là trọng tâm hiệu năng, hãy tách thành join/aggregate hoặc bảng tổng hợp; nếu chỉ là hằng số/dữ liệu nhỏ, caching có thể đủ. Nhớ: scalar subquery phải trả đúng một dòng/một cột, nếu không sẽ lỗi ORA-01427.
+
+### Ví dụ đời thực
+HƯ CẤU: bảng sales_orders 300 triệu dòng, customers 2 triệu. Query "max order value per customer" dùng correlated subquery cho 2 triệu khách, chạy 6 phút. Viết lại với subquery aggregate LEFT JOIN và index (customer_id, order_id, total) hoặc index trên customer_id: 20 giây, buffer giảm từ hàng trăm triệu xuống vài triệu. Một query khác dùng NOT IN với blacklist có NULL trả về rỗng; đổi sang NOT EXISTS và đối chiếu kết quả trên dữ liệu mẫu. Query OR tách UNION ALL cho hai nhánh có index; nếu hai nhánh chồng lấn, họ thêm điều kiện loại trùng và kiểm tra số dòng không tăng gấp đôi.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi xem dữ liệu và truy vấn: subquery tương quan có chạy mỗi dòng không, OR có chặn index, SELECT * có cần tất cả cột không. Tôi thường chuyển subquery tương quan thành aggregate join hoặc analytic khi phù hợp, tách OR thành UNION ALL nếu mỗi nhánh có index và kiểm tra duplicate, và dùng EXISTS/NOT EXISTS để tránh NULL và duplicate. Tôi không mặc định UNION ALL nếu kết quả có thể trùng. Sau khi viết lại, tôi đo trước/sau bằng plan và số dòng, kiểm tra NULL, và không migrate sang Python nếu chưa đối chiếu kết quả."
+
+> Senior tip: viết lại query để giảm số lần tra cứu và số cột đọc, không chỉ để "cho gọn". Mỗi thay đổi (join, UNION ALL, NOT EXISTS) có thể đổi semantics với NULL/duplicate; hãy dựng test nhỏ với dữ liệu biên trước khi áp vào production.`,
+
+  follow: [
+    'Khi nào analytic function tốt hơn aggregate join, và khi nào ngược lại?',
+    'UNION ALL có thể trả duplicate khi nào và cách kiểm tra số dòng sau khi viết lại?',
+    'Vì sao SELECT * có thể làm chậm cả khi query chỉ lọc một cột?'
+  ],
+  tags: ['oracle', 'query rewrite', 'correlated subquery', 'union all', 'exists', 'not exists', 'null', 'senior']
+},
+{
+  id: 'sql-186',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bạn phải xoá vài trăm triệu dòng cũ trong bảng giao dịch kho 2 tỷ dòng và cập nhật hàng chục triệu dòng. Hãy nói về chiến lược xóa/cập nhật lớn trên Oracle: chia lô, CTAS rồi đổi tên bảng, parallel DML, chi phí undo/redo, và lưu ý khi dùng NOLOGGING cùng backup.',
+  a: `**Tóm tắt:** Không nên chạy một lệnh DELETE/Cập nhật một lần cho hàng trăm triệu dòng vì sẽ tiêu hết undo, khóa bảng lâu và có thể làm treo hệ thống. Phân thành nhiều lô nhỏ theo khoá, dùng CTAS tạo bảng mới rồi đổi tên, bật parallel DML khi phù hợp, và hiểu rủi ro NOLOGGING trước khi dùng với hệ thống có backup.
+
+### Tại sao một lô lớn là nguy hiểm
+DELETE hoặc UPDATE hàng trăm triệu dòng sinh ra rất nhiều redo (ghi nhật ký thay đổi để khôi phục sau incident) và undo (lưu bản cũ để rollback hoặc cho các phiên bản đọc đồng thời). Undo tablespace có thể tràn full, lệnh bị hủy rollback lại từ đầu và mất cả giờ, bảng bị khóa (DML lock) khiến các session khác chờ, khoảng trống sau khi xóa (high water mark) vẫn còn lớn cho đến khi shrink hoặc rebuild.
+
+### Chia lô theo khoá
+Thay vì xóa một lần, xóa theo khoảng khoá (ví dụ created_at theo ngày hoặc id theo khoảng 100.000):
+~~~sql
+DECLARE
+  v_rows NUMBER := 1;
+BEGIN
+  WHILE v_rows > 0 LOOP
+    DELETE FROM stock_movements
+    WHERE movement_date < DATE '2025-01-01'
+      AND rownum <= 100000;
+    v_rows := SQL%ROWCOUNT;
+    COMMIT;
+  END LOOP;
+END;
+~~~
+Mỗi lô xác định, commit thường, undo re sử dụng, có thể dừng/làm lại bất cứ lúc nào. Khoá lặp lại bằng 'rownum' hoặc id là khóa chính (primary key) để Oracle dùng index range thay vì quét toàn bảng. Nếu điều kiện không có index, mỗi lô vẫn quét bảng cả, nên hãy tạo index tạm hoặc chia theo cột có index.
+
+### CTAS rồi đổi tên bảng
+Khi cần xóa hoặc cập nhật phần lớn bảng (ví dụ hơn 30-50% dữ liệu), nhanh hơn là tạo bảng mới chứa dữ liệu giữ lại bằng CTAS (Create Table As Select), rồi đổi tên:
+~~~sql
+CREATE TABLE stock_movements_new
+  PARALLEL 4
+  NOLOGGING
+  AS
+  SELECT * FROM stock_movements
+  WHERE movement_date >= DATE '2025-01-01';
+
+-- tạo lại index, ràng buộc, chỉ mục, phân vùng trên bảng mới
+ALTER TABLE stock_movements RENAME TO stock_movements_old;
+ALTER TABLE stock_movements_new RENAME TO stock_movements;
+~~~
+CTAS chỉ quét và ghi dữ liệu giữ lại, không sinh undo lớn cho từng dòng bị loại, và có thể chạy song song. Sau khi đổi tên, xóa bảng cũ để giải phóng chỗ. Nhược điểm: trong khoảng thời gian đổi tên, ứng dụng cần chờ hoặc dùng tên bảng ổn định qua synonym/view, và phải tạo lại toàn bộ index, ràng buộc, grant, phân vùng.
+
+### Parallel DML
+Oracle có thể thực thi INSERT/UPDATE/DELETE song song trên nhiều tiến trình:
+~~~sql
+ALTER SESSION ENABLE PARALLEL DML;
+INSERT /*+ APPEND PARALLEL(stock_movements, 4) */ INTO stock_movements
+SELECT ... FROM staging;
+~~~
+'APPEND' ghi trực tiếp vào đoạn mới ở cuối bảng (direct-path insert), bypass buffer cache, nhanh cho khối lớn nhưng tạo đoạn trống phân mảnh và cần sau đó coalesce/shrink. Parallel DML tốn nhiều tài nguyên CPU/I/O, không nên chạy cùng lúc nhiều việc lớn trên cùng hệ thống OLTP, và cần bật 'ENABLE PARALLEL DML' cho session.
+
+### Chi phí undo/redo
+Mỗi thao tác DML phải ghi redo để khả khôi sau sự cố, và lưu bản cũ vào undo để rollback và nhất quán đọc. Lô lớn hơn = nhiều redo/undo hơn, nhiều khả năng tràn tablespace và làm chậm các giao dịch khác đọc cùng bảng. Đo 'V$SESSTAT' hoặc 'V$MYSTAT' trước/sau để biết số redo generates và undo blocks.
+
+### NOLOGGING và lưu ý với backup
+'NOLOGGING' (trong CTAS, 'ALTER TABLE ... NOLOGGING', index rebuild) không ghi redo cho thao tác đó, nhanh hơn rất nhiều, nhưng có nghĩa là nếu mất dữ liệu giữa thời điểm thao tác và lần backup kế tiếp, bạn **không thể khôi phục những đoạn đó từ redo archive**. Sau thao tác NOLOGGING, hãy chạy full backup ngay lập tức, vì backup cũ không khôi phục được dữ liệu mới viết bằng direct-path. Không dùng NOLOGGING với bảng quan trọng mà chưa sẵn sàng chấp nhận rủi ro mất dữ liệu, và đồng nhất với đội vận hành trước khi bật.
+
+### Ví dụ đời thực
+HƯ CẤU: stock_movements 2 tỷ dòng, cần xóa dữ liệu cũ hơn 3 năm (khoảng 70% bảng). Lệnh DELETE một lần chạy 10 tiếng, undo tràn, hệ thống như bị treo. Đội hình chia thành xóa theo ngày (mỗi ngày 5-10 triệu dòng, commit mỗi 100.000 dòng), tổng cộng 3 ngày, hệ thống vẫn phục vụ được. Một trường hợp khác cập nhật trạng thái 40 triệu đơn: dùng CTAS tạo bảng mới với cột trạng thái mới, đổi tên, xóa bảng cũ, hoàn tất trong 45 phút so với ước tính 8 giờ DELETE lẻ tẻ.
+
+### Trả lời mẫu khi phỏng vấn
+"Với dữ liệu lớn, tôi không chạy một lệnh xóa hoặc cập nhật cho toàn bộ. Tôi chia thành lô nhỏ theo khoá có index, commit định kỳ, và theo dõi undo/redo để không làm tràn tablespace hay khóa bảng lâu. Nếu phần lớn dữ liệu phải thay đổi, tôi dùng CTAS tạo bảng mới rồi đổi tên, tạo lại index và ràng buộc, và cân nhắc parallel DML với APPEND nếu hệ thống chịu được. Nếu dùng NOLOGGING, tôi sẽ backup đầy đủ ngay sau đó và thẳng thắn với vận hành về rủi ro khôi phục. Trước khi áp production, tôi thử trên môi trường giống thật và đo thời gian, dung lượng undo, redo."
+
+> Senior tip: hiệu năng của DML lớn không chỉ nhìn câu lệnh, mà phải nhìn undo, redo, khóa bảng, và thời gian backup. Một DELETE "chạy được" trên môi trường test với 10.000 dòng có thể gây incident trên production với 2 tỷ dòng nếu không chia lô và không kế hoạch khôi phục.`,
+
+  follow: [
+    'Vì sao DELETE hàng trăm triệu dòng một lần có thể làm treo hệ thống OLTP dù câu lệnh đúng cú pháp?',
+    'CTAS rồi đổi tên bảng nhanh hơn DELETE bao nhiêu, và những gì phải tạo lại sau khi đổi tên?',
+    'Dùng NOLOGGING thì phải làm gì ngay sau thao tác, và tại sao?'
+  ],
+  tags: ['oracle', 'dml', 'bulk delete', 'update', 'ctas', 'parallel dml', 'nologging', 'undo', 'redo', 'senior']
+},
+{
+  id: 'sql-187',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Bạn nhận được một query legacy 200 dòng với nhiều tầng subquery lồng nhau và DECODE lồng nhau. Hãy nói quy trình đọc hiểu, tách thành CTE, vẽ luồng dữ liệu, và viết test đối chiếu kết quả trước khi migrate sang Python 3.10 + Polars.',
+  a: `**Tóm tắt:** Không viết lại từ đầu theo cảm giác. Đầu tiên hiểu ý nghĩa kinh doanh của mỗi tầng, tách thành CTE có tên, vẽ luồng dữ liệu từng bước, chạy query gốc và query mới trên cùng dữ liệu mẫu để đối chiếu từng cột, rồi mới migrate logic sang Python/Polars với kiểm tra tự động.
+
+### Đọc hiểu query legacy
+Query legacy thường viết theo phong cách cũ: nhiều tầng subquery trong FROM, điều kiện trong WHERE lồng nhau, hàm DECODE (hàm điều kiện cổ điển của Oracle, tương đương CASE) lồng nhau nhiều cấp, và tên cột viết tắt khó hiểu. Bước đầu là in ra query, đánh số mỗi tầng, và ghi chú mỗi tầng làm gì (lọc, nhóm, nối bảng, tính tổng). DECODE(cot, gia_tri_1, ket_qua_1, gia_tri_2, ket_qua_2, mac_dinh) nghĩa là nếu cot bằng giá trị 1 thì trả kết quả 1, bằng giá trị 2 thì trả kết quả 2, ngược lại trả mặc định; có thể viết lại bằng CASE dễ đọc hơn.
+
+### Tách thành CTE
+CTE (Common Table Expression, bắt đầu bằng WITH) cho phép đặt tên cho mỗi giai đoạn và dùng lại, thay vì subquery nặc danh khó theo dõi:
+~~~sql
+WITH raw_orders AS (
+  SELECT order_id, customer_id, order_date, total, status
+  FROM sales_orders
+  WHERE order_date >= DATE '2025-01-01'
+),
+orders_per_customer AS (
+  SELECT customer_id, COUNT(*) AS order_count, SUM(total) AS total_spent
+  FROM raw_orders
+  GROUP BY customer_id
+),
+flagged AS (
+  SELECT o.*, 
+         CASE WHEN o.total_spent >= 100000000 THEN 'VIP' ELSE 'REGULAR' END AS customer_tier
+  FROM orders_per_customer o
+)
+SELECT * FROM flagged WHERE customer_tier = 'VIP';
+~~~
+Mỗi CTE chỉ làm một việc, tên tiếng Anh mô tả ý nghĩa, dễ đọc và dễ debug. CTE cũng có thể được tham chiếu nhiều lần, không cần lặp code.
+
+### Vẽ luồng dữ liệu
+Vẽ sơ đồ đơn giản: bảng nguồn → bộ lọc → nhóm hợp → gắn nhãn → kết quả. Ví dụ ASCII:
+~~~text
+sales_orders  --(filter date)--> raw_orders
+raw_orders  --(group by customer)--> orders_per_customer
+orders_per_customer  --(CASE tier)--> flagged
+flagged  --(WHERE VIP)--> kết quả
+~~~
+Sơ đồ này giúp mọi người trong nhóm hiểu cùng một luồng, và giúp phát hiện chỗ trùng lặp hoặc bước không cần thiết.
+
+### Viết test đối chiếu trước khi migrate
+Trước khi viết lại bằng Python/Polars, hãy chạy query gốc và query mới trên cùng một tập dữ liệu mẫu (ví dụ 10.000 dòng đại diện, bao gồm giá trị NULL, bản trùng, ngày ở biên) và đối chiếu từng cột:
+~~~sql
+-- chạy cả hai, xuất ra file CSV, rồi diff
+SELECT * FROM (query legacy) ORDER BY 1,2,3;
+SELECT * FROM (query mới) ORDER BY 1,2,3;
+~~~
+Nếu kết quả giống nhau (số dòng, giá trị từng cột, thứ tự sau ORDER BY), query mới giữ nguyên ý nghĩa. Khi migrate sang Python 3.10 + Polars, viết lại từng bước tương ứng (filter, group_by, with_columns cho CASE) và chạy lại test tương tự trên Polars DataFrame, đảm bảo đầu ra khớp với SQL gốc. Polars là thư viện xử lý dữ liệu mạnh mẽ, tương tự Pandas nhưng chạy nhanh và kiểu dữ liệu nghiêm ngặt hơn.
+
+### Ví dụ đời thực
+HƯ CẤU: báo cáo doanh thu theo khách hàng viết 200 dòng, 5 tầng subquery, DECODE lồng nhau 4 cấp để phân loại khách hàng. Nếu viết lại ngay bằng Polars mà không hiểu, dễ bỏ sót branch NULL của DECODE hoặc sai thứ tự nhóm. Đội hình tách thành 4 CTE, vẽ luồng, chạy đối chiếu trên 50.000 đơn hàng, phát hiện query gốc tính tổng theo ngày tạo còn query mới tính theo ngày cập nhật - sai lệch được sửa trước khi migrate. Cuối cùng code Polars khoảng 30 dòng, dễ đọc, và test tự động đảm bảo kết quả giống SQL gốc 100%.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng cách in query legacy, đánh số từng tầng, và viết tài liệu ngắn mô tả mỗi tầng làm gì, đặc biệt là DECODE lồng nhau và xử lý NULL. Sau đó tôi tách thành CTE có tên, mỗi CTE một chức năng, và vẽ luồng dữ liệu ASCII để nhóm cùng hiểu. Trước khi migrate sang Python/Polars, tôi chạy query gốc và query mới trên cùng dữ liệu mẫu bao gồm giá trị biên, NULL, bản trùng, và đối chiếu từng cột. Chỉ khi kết quả khớp thì tôi viết lại bằng Polars với filter, group_by, with_columns, và giữ test tự động đối chiếu với SQL gốc. Tôi không tin tưởng việc viết lại mà không có dữ liệu mẫu và kiểm tra tự động."
+
+> Senior tip: migration an toàn không chỉ là dịch cú pháp, mà là chứng minh hành vi giống hệt trên dữ liệu thật, bao gồm NULL và bản trùng. CTE và luồng dữ liệu vẽ ra giúp nhóm không quên ý nghĩa kinh doanh giữa các tầng legacy.`,
+
+  follow: [
+    'DECODE trong Oracle khác CASE ở điểm nào, và tại sao CASE thường dễ đọc hơn khi lồng nhiều cấp?',
+    'Vì sao phải đối chiếu trên dữ liệu mẫu có NULL và bản trùng, không chỉ dữ liệu bình thường?',
+    'Khi migrate sang Polars, phần nào trong SQL dễ bị bỏ sót nhất và cách kiểm tra?'
+  ],
+  tags: ['oracle', 'legacy query', 'cte', 'decode', 'data migration', 'polars', 'python', 'testing', 'lead']
+},
+{
+  id: 'sql-188',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Khi nào nên dùng hint Oracle (LEADING, USE_HASH, INDEX), rủi ro khi nâng cấp phiên bản, và nguyên lý SQL Profile / SQL Plan Baseline giúp ổn định kế hoạch thực thi như thế nào.',
+  a: `**Tóm tắt:** Hint ép optimizer chọn cách thực thi cụ thể, nhưng nên dùng thâm hiểm và chỉ khi optimizer chọn sai do thống kê hoặc mô hình chi phí không chính xác. SQL Plan Baseline khóa kế hoạch đã biết tốt, SQL Profile điều chỉnh ước lượng cho optimizer, cả hai giúp kế hoạch không thay đổi đột ngột sau khi nâng cấp hoặc thu thập thống kê mới.
+
+### Hint là gì và khi nào dùng
+Hint là chỉ dẫn nhúng trong câu lệnh SQL, Oracle thường tuân theo nếu hợp pháp. Các hint phổ biến:
+- 'LEADING(bảng1 bảng2)': chỉ định bảng optimizer kết hợp đầu tiên, hữu ích khi optimizer chọn sai bảng dẫn đầu khiến join quét nhiều dữ liệu.
+- 'USE_HASH(bảng1 bảng2)': ép dùng hash join, phù hợp khi cả hai bảng lớn và không có index phù hợp cho nested loops.
+- 'INDEX(bảng index)': ép dùng một index cụ thể, hữu ích khi optimizer bỏ index do ước lượng sai.
+Ví dụ:
+~~~sql
+SELECT /*+ LEADING(o c) USE_HASH(o c) INDEX(o idx_orders_date) */ o.order_id, c.name
+FROM orders o JOIN customers c ON o.customer_id = c.customer_id
+WHERE o.order_date >= DATE '2025-01-01';
+~~~
+Chỉ dùng hint khi đã đo thấy plan hiện tại tệ, đã kiểm tra thống kê, và không thể sửa bằng cách cập nhật thống kê hoặc viết lại query. Hint dán cứng vào code, khó duy trì, và có thể bỏ qua hoặc báo lỗi nếu cấu trúc bảng/index thay đổi.
+
+### Rủi ro khi nâng cấp phiên bản
+Mỗi phiên bản Oracle có thể thay đổi cách tính chi phí, cách chuyển đổi query, hoặc cách xử lý hint. Một hint chạy tốt trên 11g có thể bị bỏ qua, gây warning, hoặc tạo plan tệ hơn trên 19c. Nâng cấp cũng có thể làm thay đổi kế hoạch ngay cả khi không dùng hint, vì optimizer mới có thể chọn khác. Do đó trước khi nâng cấp, hãy thu thập kế hoạch hiện tại (SQL Plan Baseline) để so sánh sau nâng cấp, và kiểm tra các câu lệnh quan trọng theo chỉ tiêu hiệu năng.
+
+### SQL Plan Baseline
+SQL Plan Baseline là khung kế hoạch được chấp nhận (accepted plan) lưu trong cơ sở dữ liệu. Khi Oracle sinh kế hoạch mới cho cùng câu lệnh, nó so sánh với các kế hoạch baseline; nếu kế hoạch mới không thuộc baseline, nó sẽ không được dùng ngay mà được đánh giá, và chỉ dùng khi chứng minh tốt hơn. Cơ chế:
+1. Thu thập kế hoạch tốt từ các lần chạy trước (capture).
+2. Chỉ cho phép các kế hoạch trong danh sách accepted chạy.
+3. Kế hoạch mới được thêm vào dạng unverified, chạy thử (evolve), nếu tốt hơn thì chấp nhận.
+Cách này ngăn plan thay đổi đột ngột sau khi thu thập thống kê mới hay nâng cấp, giữ hiệu năng ổn định cho các câu lệnh quan trọng.
+
+### SQL Profile
+SQL Profile là đối tượng chứa thông tin bổ sung (cách ước lượng cardinality, selectivity) giúp optimizer chọn kế hoạch tốt hơn mà không cần ep hint vào code. Khi có profile, optimizer vẫn tự sinh kế hoạch nhưng dùng ước lượng đã được điều chỉnh. Profile không khóa cứng kế hoạch như baseline, mà định hướng optimizer. Thích hợp khi optimizer liên tục ước lượng sai số dòng do dữ liệu phân bố bất thường (ví dụ skewed data - dữ liệu bị lệch, một giá trị xuất hiện nhiều hơn các giá trị khác rất nhiều).
+
+### Ví dụ đời thực
+HƯ CẤU: báo cáo tổng doanh theo khách chạy chậm sau khi nâng cấp Oracle từ 12c lên 19c. Optimizer mới chọn nested loops thay vì hash join, quét bảng 300 triệu dòng nhiều lần. Đội hình thu thập baseline từ phiên bản cũ, khóa kế hoạch hash join, và hiệu năng quay lại như trước. Một câu lệnh khác liên quan dữ liệu bán hàng kỳ nghỉ (vài ngày có Orders gấp 100 lần) optimizer vẫn chọn sai do skewed data; tạo SQL Profile điều chỉnh ước lượng cho cột ngày, optimizer chọn partition pruning đúng và câu lệnh chạy nhanh lại. Cả hai được ghi lại và xem lại mỗi quý.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng hint chỉ khi đã xác định optimizer chọn sai kế hoạch và không thể sửa bằng thống kê hay viết lại query. LEADING, USE_HASH, INDEX là các hint tôi quen dùng, nhưng tôi nhận biết chúng gắn cứng vào code và có thể mất tác dụng sau nâng cấp. Vì vậy tôi ưu tiên SQL Plan Baseline để khóa kế hoạch đã biết tốt, và SQL Profile để điều chỉnh ước lượng khi dữ liệu lệch, giúp optimizer tự chọn kế hoạch đúng. Trước nâng cấp phiên bản, tôi thu thập kế hoạch hiện tại và kiểm tra lại các câu lệnh quan trọng sau nâng cấp để phát hiện sớm plan thay đổi."
+
+> Senior tip: hint là công cụ cứu hổ, không phải thiết kế tiêu chuẩn. Hầu hết vấn đề plan có thể giải quyết bằng thống kê chính xác, chỉ mục phù hợp, và viết lại query. Lưu baseline trước khi thay đổi môi trường, và luôn có quy trình rollback nếu plan mới chậm hơn.`,
+
+  follow: [
+    'Vì sao hint có thể bị bỏ qua hoặc gây lỗi sau khi nâng cấp Oracle?',
+    'SQL Plan Baseline khác SQL Profile ở điểm nào, và nên dùng cái nào khi nào?',
+    'Làm thế nào để một kế hoạch mới vào baseline được phép chạy sau khi đã được tạo?'
+  ],
+  tags: ['oracle', 'hint', 'leading', 'use_hash', 'index', 'sql plan baseline', 'sql profile', 'optimizer', 'upgrade', 'senior']
+},
+{
+  id: 'sql-189',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Hãy nói quy trình tìm SQL tốn tài nguyên trên Oracle: dùng AWR/ASH, V$SQL (elapsed_time, buffer_gets, executions), SQL Monitor, và cách xây dựng quy trình tuning có số liệu trước/sau.',
+  a: `**Tóm tắt:** Không đoán xem câu lệnh nào chậm. Dùng AWR/ASH để nhìn nhận hệ thống, V$SQL để liệt kê câu lệnh tốn CPU, I/O và chạy nhiều lần, SQL Monitor để xem chi tiết từng lần chạy của câu lệnh lớn, rồi áp quy trình đo trước/sau mỗi thay đổi tuning.
+
+### AWR và ASH
+AWR (Automatic Workload Repository) là kho lưu lượng làm việc tự động, chụp ảnh chụp hiệu năng định kỳ (ví dụ mỗi 1 giờ) và giữ lịch sử. Báo cáo AWR liệt kê các câu lệnh tốn nhiều nhất theo DB time, CPU, I/O, và các sự kiện chờ (wait event) như đọc đĩa hoặc khóa. ASH (Active Session History) lấy mẫu các session đang hoạt động mỗi giây, giúp xem tại một thời điểm cụ thể các session đang chờ gì và chạy câu lệnh nào. AWR và ASH là phần của Oracle Diagnostics Pack, cần license riêng; nếu không có license, hãy dùng các view động như V$SQL và STATSPACK (công cụ cũ hơn, miễn phí).
+
+### V$SQL: tìm câu lệnh tốn tài nguyên
+V$SQL chứa thống kê tổng hợp của các câu lệnh trong shared pool (vùng nhớ chứa kế hoạch thực thi). Các cột quan trọng:
+- 'elapsed_time': tổng thời gian chạy (microgiây), cho biết câu lệnh nào mất thời gian nhất.
+- 'buffer_gets': số lần đọc buffer cache, cho biết mức độ tiêu tốn I/O logique.
+- 'executions': số lần chạy, cho biết câu lệnh nào chạy nhiều và tổng tài khoản lớn dù mỗi lần không quá chậm.
+Ví dụ tìm câu lệnh tốn nhất:
+~~~sql
+SELECT sql_id, sql_text, elapsed_time/1000000 AS elapsed_sec,
+       buffer_gets, executions, disk_reads
+FROM v$sql
+WHERE executions > 0
+ORDER BY elapsed_time DESC
+FETCH FIRST 10 ROWS ONLY;
+~~~
+'FETCH FIRST' là cú pháp Oracle 12c trở lên để giới hạn số dòng, tương đương LIMIT trong các cơ sở dữ liệu khác. 'disk_reads' là số lần đọc thực từ đĩa, thường đắt hơn buffer_gets.
+
+### SQL Monitor
+SQL Monitor (cần Diagnostics Pack/Tuning Pack) theo dõi chi tiết từng lần chạy của câu lệnh lớn hoặc chạy lâu: thời gian mỗi bước trong kế hoạch, số dòng thực tế từng bước, thời gian CPU, I/O, và chờ. Báo cáo có thể xem qua 'DBMS_SQLTUNE.REPORT_SQL_MONITOR' hoặc Enterprise Manager. Nó hữu ích khi V$SQL chỉ cho thấy tổng cộng, còn bạn muốn biết bước nào trong kế hoạch đang làm chậm (ví dụ bước join quét 2 tỷ dòng, hay bước sắp xếp tốn bộ nhớ).
+
+### Quy trình tuning có số liệu trước/sau
+1. Xác định câu lệnh mục tiêu từ AWR hoặc V$SQL, ghi lại số liệu gốc (thời gian chạy, buffer_gets, số lần chạy, số dòng trả về).
+2. Xem kế hoạch thực thi (EXPLAIN PLAN, DBMS_XPLAN, SQL Monitor) để tìm bước tốn kém.
+3. Thay đổi một yếu tố tại một thời điểm (thêm index, cập nhật thống kê, viết lại query) và đo lại cùng điều kiện.
+4. Chỉ chấp nhận thay đổi nếu số liệu sau tốt hơn rõ rệt và không làm chậm các câu lệnh khác.
+5. Lưu lại báo cáo trước/sau để nhóm sau có thể hiểu tại sao thay đổi được làm.
+Ví dụ: câu lệnh báo cáo chạy 120 giây, buffer_gets 500 triệu. Sau khi thêm index trên cột lọc và viết lại subquery, chạy 8 giây, buffer_gets 2 triệu. Ghi lại con số này và lý do.
+
+### Ví dụ đời thực
+HƯ CẤU: bảng sales_orders 300 triệu dòng, báo cáo doanh thu tháng chạy 40 phút. Từ AWR thấy câu lệnh này chiếm 35% DB time, buffer_gets hàng tỷ. Xem SQL Monitor thấy bước join với bảng khách hàng quét toàn bộ vì thiếu index trên customer_id trong bảng đơn hàng. Thêm index (customer_id, order_date, total) và viết lại WHERE để dùng index, báo cáo chạy 3 phút, buffer_gets giảm từ hàng tỷ xuống vài trăm triệu. Đội hình ghi lại trước/sau và thêm câu lệnh vào danh sách theo dõi hàng tuần.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng AWR để nhìn nhận hệ thống, rồi dùng V$SQL lọc ra câu lệnh tốn elapsed_time, buffer_gets và executions cao nhất. Với câu lệnh lớn, tôi dùng SQL Monitor để xem từng bước kế hoạch nào tốn kém. Mỗi lần tuning, tôi ghi số liệu trước (thời gian, buffer_gets, số dòng), chỉ thay đổi một yếu tố, rồi đo lại và chỉ chấp nhận nếu rõ rệt tốt hơn mà không làm ảnh hưởng câu lệnh khác. Tôi lưu báo cáo trước/sau và đưa câu lệnh vào danh sách theo dõi định kỳ. Nếu không có license Diagnostics Pack, tôi dùng V$SQL và STATSPACK thay vì AWR/ASH."
+
+> Senior tip: hiệu năng không thể cải thiện nếu không đo. Mỗi thay đổi tuning phải đi kèm số liệu trước và sau trong cùng điều kiện, và cần theo dõi cả hệ thống xung quanh để không đổi một câu lệnh nhanh mà làm chậm mười câu khác.`,
+
+  follow: [
+    'V$SQL chỉ giữ thống kê trong shared pool, vậy câu lệnh đã bị xóa khỏi bộ nhớ cache sẽ bị mất thông tin, phải làm gì để theo dõi dài hạn?',
+    'Vì sao chỉ nên thay đổi một yếu tố mỗi lần tuning, không đổi đồng thời index, thống kê và viết lại query?',
+    'AWR/ASH cần license gì, và nếu không có license thì dùng công cụ nào thay thế?'
+  ],
+  tags: ['oracle', 'awr', 'ash', 'v$sql', 'sql monitor', 'performance tuning', 'diagnostics pack', 'elapsed time', 'buffer gets', 'senior']
+},
 );
+
