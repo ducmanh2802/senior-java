@@ -12788,7 +12788,7 @@ public Price getPrice(String id) {
   id: 'qz-api-092',
   topic: 'api', level: 'lead',
   multi: true,
-  q: 'API {{GET /orders}} dùng cursor pagination (keyset) với điều kiện {{WHERE created_at < ? AND id < ? ORDER BY created_at DESC, id DESC LIMIT 20}}. Phát biểu nào đúng về cursor này? (Chọn 2)',
+  q: 'API {{GET /orders}} dùng cursor pagination (keyset) với điều kiện {{WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT 20}}. Phát biểu nào đúng về cursor này? (Chọn 3)',
   options: [
     'Cursor cần encode cả {{created_at}} và {{id}} để đảm bảo thứ tự ổn định khi nhiều order cùng created_at',
     'Client có thể nhảy tới trang bất kỳ (ví dụ trang 50) bằng cách tính toán cursor trước',
@@ -12796,13 +12796,13 @@ public Price getPrice(String id) {
     'Filter thêm {{status = "PAID"}} trong query làm cursor không thể dùng lại, phải reset về trang đầu',
     'Index {{(created_at DESC, id DESC)}} là tối ưu cho query này'
   ],
-  answer: [0, 2],
+  answer: [0, 2, 4],
   explain: `**Đáp án đúng: cursor encode cả created_at + id; dữ liệu mới chèn lên đầu không làm lệch trang đã load; index composite (created_at DESC, id DESC) tối ưu.**
  
 ### Vì sao đúng
 - **Encode cả created_at và id**: nhiều order có thể trùng {{created_at}} (cùng mili-giây). Chỉ dùng created_at làm cursor sẽ không phân biệt được, dẫn đến lặp hoặc sót. Id là tie-breaker duy nhất.
 - **Không lệch khi chèn dữ liệu mới**: cursor định nghĩa "phần tử cũ hơn (created_at, id) của phần tử cuối đã thấy". Order mới có created_at **lớn hơn** (mới hơn) nên nằm **trước** cursor, không ảnh hưởng tập kết quả "cũ hơn cursor". Đây là ưu điểm lớn so với offset pagination.
-- **Index {{(created_at DESC, id DESC)}}**: query dùng {{WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC}}. Index theo đúng thứ tự sắp xếp cho phép **index range scan ngược** (backward scan) lấy 20 dòng đầu tiên mà **không filesort**. Nếu index {{(created_at ASC, id ASC)}}, planner phải quét toàn bộ rồi sort.
+- **Index {{(created_at DESC, id DESC)}}**: query dùng {{WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC}}. B-tree quét được cả hai chiều, nên index {{(created_at DESC, id DESC)}} cho **index range scan** theo đúng hướng sắp xếp, lấy 20 dòng đầu mà **không filesort**. Index {{(created_at ASC, id ASC)}} cũng dùng được (quét ngược), không cần quét toàn bộ rồi sort.
  
 ### Vì sao các phương án còn lại sai
 - **Nhảy tới trang 50**: cursor pagination **không hỗ trợ random access**. Cursor chỉ biết "tiếp theo" từ vị trí hiện tại. Muốn nhảy trang phải load tuần tự từ đầu hoặc dùng offset pagination cho tính năng đó.
