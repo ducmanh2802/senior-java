@@ -3,7 +3,7 @@
 // ===================== design =====================
 {
   id: 'qz-design-007',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Mạng xã hội 200 triệu user dùng fan-out on write cho news feed. Một ca sĩ có 50 triệu follower đăng bài và hàng đợi fan-out bị nghẽn 40 phút. Cách sửa nào hợp lý nhất?',
   options: [
     'Hybrid: user thường vẫn fan-out on write, còn tài khoản có lượng follower vượt ngưỡng (ví dụ > 100k) không fan-out mà được trộn vào feed lúc đọc (fan-out on read)',
@@ -28,7 +28,7 @@
 },
 {
   id: 'qz-design-008',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Ước lượng nhanh cho URL shortener: 100 triệu URL mới mỗi tháng, giữ 5 năm, mỗi bản ghi (mã ngắn, URL gốc, metadata) khoảng 500 byte. Dung lượng lưu trữ thô xấp xỉ bao nhiêu?',
   options: [
     'Khoảng 300 GB',
@@ -58,7 +58,7 @@
 },
 {
   id: 'qz-design-009',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Cụm cache 10 node đang chia key bằng {{hash(key) % N}}. Thêm node thứ 11 lúc cao điểm, cache hit rate rơi từ 95% xuống gần 10% và DB quá tải. Giải thích nào đúng?',
   options: [
     'Node mới chưa warm-up nên chỉ khoảng 1/11 số key bị miss; hit rate rơi mạnh là do lỗi cấu hình TTL',
@@ -82,7 +82,7 @@
 },
 {
   id: 'qz-design-010',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'Service A giữ distributed lock trên Redis (TTL 10 giây) để ghi file báo cáo lên storage. A bị GC pause 30 giây, lock hết hạn, service B lấy lock và ghi xong; sau đó A tỉnh dậy và ghi đè dữ liệu cũ. Cách chống đúng là gì?',
   options: [
     'Tăng TTL lên 60 giây là đủ, vì GC pause hiếm khi vượt quá con số đó',
@@ -111,7 +111,7 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 },
 {
   id: 'qz-design-011',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'Hệ thống dùng cache-aside với Redis trước PostgreSQL. Thỉnh thoảng giá sản phẩm trên cache cũ hơn DB hàng giờ. Những biện pháp nào giúp giảm stale cache một cách đúng đắn? (Chọn 2)',
   options: [
@@ -137,7 +137,7 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 },
 {
   id: 'qz-design-012',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Ví điện tử: một tài khoản merchant nhận và chi khoảng 200 giao dịch/giây, số dư tuyệt đối không được âm. Cách trừ tiền nào vừa đúng vừa chịu được tải?',
   options: [
     'Trong cùng transaction: {{UPDATE account SET balance = balance - :amt WHERE id = :id AND balance >= :amt}}, kiểm tra số dòng bị ảnh hưởng bằng 1, rồi INSERT các bút toán ledger',
@@ -162,7 +162,7 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 },
 {
   id: 'qz-design-013',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Bạn dùng ID kiểu Snowflake (41 bit timestamp ms, 10 bit worker id, 12 bit sequence). Một worker sinh tối đa bao nhiêu ID mỗi mili giây, và nên làm gì khi NTP chỉnh đồng hồ lùi 5 ms?',
   options: [
     '1.024 ID/ms; khi đồng hồ lùi thì reset sequence về 0 và tiếp tục sinh',
@@ -187,7 +187,7 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 },
 {
   id: 'qz-design-014',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'API xuất báo cáo chạy đồng bộ 2–5 phút; load balancer cắt kết nối ở 60 giây nên người dùng bấm lại nhiều lần, tạo ra nhiều job trùng làm DB quá tải. Thiết kế lại thế nào?',
   options: [
     'Tăng idle timeout của load balancer lên 10 phút cho endpoint này',
@@ -213,7 +213,7 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 },
 {
   id: 'qz-design-015',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Hệ thống chạy ở hai datacenter, đường truyền giữa hai DC bị đứt (network partition) 10 phút. Với dữ liệu "số dư ví" và "giỏ hàng", lựa chọn theo CAP nào hợp lý?',
   options: [
     'Cả hai đều chọn AP: tiếp tục nhận ghi ở cả hai DC, gộp lại sau khi mạng phục hồi',
@@ -238,7 +238,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 },
 {
   id: 'qz-design-016',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'Mở bán vé concert: 500.000 người vào cùng lúc, 20.000 ghế, khách được chọn chỗ và giữ chỗ 10 phút để thanh toán, tuyệt đối không bán trùng ghế. Những thành phần nào nên có? (Chọn 3)',
   options: [
@@ -264,7 +264,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 },
 {
   id: 'qz-design-017',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Sàn thương mại điện tử cần autocomplete cho ô tìm kiếm: khoảng 10 triệu sản phẩm, 20.000 lượt gõ/giây lúc cao điểm, p99 dưới 50 ms, gợi ý theo độ phổ biến. Phương án nào phù hợp nhất?',
   options: [
     'Tính sẵn top-K gợi ý cho mỗi prefix (trie hoặc bảng prefix -> top-K) từ log tìm kiếm theo batch, phục vụ từ bộ nhớ/Redis; client debounce khoảng 150 ms và cache kết quả theo prefix',
@@ -289,7 +289,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 },
 {
   id: 'qz-design-018',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Sau khi chuyển các API đọc sang PostgreSQL read replica (replication lag thường 100–500 ms), user đổi địa chỉ giao hàng xong, trang reload lại vẫn hiện địa chỉ cũ. Cách xử lý phù hợp nhất?',
   options: [
     'Chuyển sang synchronous replication cho mọi replica để lag bằng 0',
@@ -314,7 +314,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 },
 {
   id: 'qz-design-019',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Bảng orders 2 tỉ dòng cần shard. 80% query là "đơn hàng của tôi" theo user_id, 20% là tra cứu theo order_id. Chọn shard key thế nào?',
   options: [
     'Shard theo created_at (mỗi tháng một shard) để dễ archive dữ liệu cũ',
@@ -339,7 +339,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 },
 {
   id: 'qz-design-020',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'Job scheduler: 5 pod Spring Boot cùng đọc bảng jobs (khoảng 50.000 job/ngày). Có job bị chạy 2–3 lần. Những cách nào chống chạy trùng một cách đúng đắn? (Chọn 2)',
   options: [
@@ -366,7 +366,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 // ===================== architecture =====================
 {
   id: 'qz-architecture-007',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Trong một Spring bean, method {{importAll()}} (không có annotation) gọi {{this.saveBatch(batch)}}, còn {{saveBatch}} có {{@Transactional(propagation = REQUIRES_NEW)}}. Khi lỗi xảy ra, dữ liệu của các batch trước không được rollback/commit riêng như mong đợi. Vì sao?',
   options: [
     'REQUIRES_NEW chỉ hoạt động khi method là private',
@@ -399,7 +399,7 @@ Cách khác: dùng {{TransactionTemplate.execute(...)}} để quản lý transac
 },
 {
   id: 'qz-architecture-008',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Aggregate {{Customer}} đang chứa {{List<Order>}} (khách VIP có 30.000 đơn). Mỗi lần thêm đơn phải load cả customer và gặp lỗi optimistic lock liên tục khi khách đặt từ nhiều thiết bị. Thiết kế lại theo DDD thế nào?',
   options: [
     'Tách Order thành aggregate riêng, tham chiếu Customer bằng {{customerId}}; mỗi transaction chỉ sửa một aggregate; quy tắc liên aggregate (như cập nhật hạng thành viên) xử lý bằng domain event, nhất quán cuối cùng',
@@ -424,7 +424,7 @@ Cách khác: dùng {{TransactionTemplate.execute(...)}} để quản lý transac
 },
 {
   id: 'qz-architecture-009',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Interface {{PaymentGateway}} có 3 implementation (VNPay, MoMo, ZaloPay). Bạn cần thêm đo latency và retry cho cả ba mà không sửa code từng implementation, client vẫn dùng đúng interface {{PaymentGateway}}. Pattern nào phù hợp nhất?',
   options: [
     'Adapter',
@@ -458,7 +458,7 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 },
 {
   id: 'qz-architecture-010',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   multi: true,
   q: 'Bạn dùng {{ApplicationEventPublisher}} để phát {{OrderPlacedEvent}} và xử lý bằng {{@TransactionalEventListener}} (gửi email xác nhận). Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -484,7 +484,7 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 },
 {
   id: 'qz-architecture-011',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Sáu tháng sau khi chọn Kafka thay vì RabbitMQ, team mới hỏi lý do và muốn đổi lại. Không ai nhớ đã cân nhắc những gì. Cách làm nào giúp tránh tình trạng này cho các quyết định sau?',
   options: [
     'Ghi quyết định vào một trang wiki chung, ai cũng có thể sửa nội dung khi bối cảnh thay đổi',
@@ -510,7 +510,7 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 },
 {
   id: 'qz-architecture-012',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Codebase đang biểu diễn tiền bằng {{double amount}} và {{String currency}} rải khắp nơi; đã có bug 0,1 + 0,2 lệch và cộng nhầm VND với USD. Bạn thiết kế lại thế nào?',
   options: [
     'Đổi {{double}} sang {{float}} để tiết kiệm bộ nhớ và làm tròn khi hiển thị',
@@ -546,7 +546,7 @@ record Money(BigDecimal amount, Currency currency) {
 },
 {
   id: 'qz-architecture-013',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Class {{Product}} dùng chung cho Catalog, Inventory và Shipping đã có 60 field; mỗi team sửa đều làm vỡ team khác. Hướng xử lý theo DDD là gì?',
   options: [
     'Tách bounded context: mỗi context có model Product riêng chỉ chứa field nó cần (Catalog: mô tả, ảnh; Inventory: tồn kho theo kho; Shipping: cân nặng, kích thước), liên kết bằng productId và dịch dữ liệu qua context mapping',
@@ -571,7 +571,7 @@ record Money(BigDecimal amount, Currency currency) {
 },
 {
   id: 'qz-architecture-014',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Team chọn modular monolith với Spring Modulith. Làm sao phát hiện sớm khi module {{order}} gọi thẳng vào class trong package nội bộ của module {{inventory}} hoặc tạo phụ thuộc vòng?',
   options: [
     'Review code thật kỹ, không cần công cụ',
@@ -602,7 +602,7 @@ void verifiesModularStructure() {
 },
 {
   id: 'qz-architecture-015',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   multi: true,
   q: 'Bạn dẫn dắt chuyển một monolith 500k dòng sang kiến trúc mới theo strangler fig, hệ thống vẫn phải chạy và ra tính năng hằng tháng. Những cách làm nào đúng tinh thần strangler fig? (Chọn 2)',
   options: [
@@ -628,7 +628,7 @@ void verifiesModularStructure() {
 },
 {
   id: 'qz-architecture-016',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Order service phát event {{OrderUpdated(orderId)}}. 8 service consumer nhận event rồi đều gọi ngược {{GET /orders/:id}} để lấy chi tiết, khiến Order service nhận thêm 10.000 RPS lúc cao điểm. Hướng xử lý hợp lý?',
   options: [
     'Thêm cache Redis trước API của Order service là xong, không cần đổi event',
@@ -653,7 +653,7 @@ void verifiesModularStructure() {
 },
 {
   id: 'qz-architecture-017',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Luồng duyệt khoản vay có 8 bước kiểm tra (KYC, blacklist, điểm tín dụng, hạn mức...). Mỗi bước có thể dừng luồng và trả lý do từ chối; thứ tự và danh sách bước thay đổi theo sản phẩm vay. Pattern nào phù hợp nhất?',
   options: [
     'Singleton chứa một method dài với 8 khối if',
@@ -691,7 +691,7 @@ class RuleChain {
 },
 {
   id: 'qz-architecture-018',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Dự án hexagonal sau 2 năm: class trong package {{domain}} bắt đầu import {{jakarta.persistence}} và {{org.springframework}}. Cách bền vững nhất để giữ ranh giới?',
   options: [
     'Viết test ArchUnit, ví dụ {{noClasses().that().resideInAPackage("..domain..").should().dependOnClassesThat().resideInAnyPackage("jakarta.persistence..", "org.springframework..")}}, chạy trong CI',
@@ -716,7 +716,7 @@ class RuleChain {
 },
 {
   id: 'qz-architecture-019',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   multi: true,
   q: 'SaaS 2.000 tenant nhỏ, dùng chung bảng có cột {{tenant_id}} và PostgreSQL Row-Level Security (policy so {{tenant_id}} với {{current_setting(\'app.tenant_id\')}}). Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -742,7 +742,7 @@ class RuleChain {
 },
 {
   id: 'qz-architecture-020',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Code review gặp singleton lazy dùng double-checked locking: {{private static Config instance;}} (không có {{volatile}}), kiểm tra null, vào {{synchronized}}, kiểm tra lại rồi {{instance = new Config()}}. Vấn đề là gì và cách sửa gọn nhất?',
   options: [
     'Không có vấn đề, synchronized đã đảm bảo an toàn hoàn toàn',
@@ -775,7 +775,7 @@ Enum singleton còn chống được việc tạo thêm instance qua reflection 
 // ===================== microservices =====================
 {
   id: 'qz-microservices-007',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Chuỗi gọi: client -> A -> B -> C. Client thử tối đa 3 lần, A gọi B tối đa 3 lần, B gọi C tối đa 3 lần (tính cả lần đầu). Khi C chết hẳn, một thao tác của người dùng sinh ra tối đa bao nhiêu lời gọi tới C?',
   options: [
     '3',
@@ -810,7 +810,7 @@ client: 3 lần gọi A
 },
 {
   id: 'qz-microservices-008',
-  topic: 'microservices',
+  topic: 'microservices', level: 'mid',
   q: 'Consumer Kafka dùng cấu hình mặc định ({{max.poll.records=500}}, {{max.poll.interval.ms=300000}}). Mỗi record cần gọi API mất khoảng 1 giây. Log liên tục báo consumer rời group, rebalance và nhiều record bị xử lý lại. Nguyên nhân khả dĩ nhất?',
   options: [
     'session.timeout.ms quá nhỏ nên heartbeat không kịp gửi',
@@ -840,7 +840,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-009',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Producer Kafka 3.x giữ cấu hình mặc định. Broker leader chậm trả ACK, producer tự retry gửi lại cùng một batch. Message có bị ghi trùng vào partition không?',
   options: [
     'Không: từ Kafka 3.0 mặc định {{enable.idempotence=true}} và {{acks=all}}, broker dùng producer id + sequence number để loại batch gửi lại; nhưng nếu ứng dụng tự gọi {{send()}} lần nữa (ví dụ sau khi restart) thì vẫn có thể trùng',
@@ -865,7 +865,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-010',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Saga đặt hàng (orchestration): bước 1 giữ tồn kho thành công, bước 2 trừ tiền thất bại vì thẻ hết hạn. Orchestrator cần làm gì và compensating action phải có tính chất nào?',
   options: [
     'Rollback transaction phân tán của Inventory bằng 2PC',
@@ -890,7 +890,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-011',
-  topic: 'microservices',
+  topic: 'microservices', level: 'lead',
   multi: true,
   q: 'Service Spring Boot 3 trên Kubernetes mất khoảng 90 giây để khởi động (warm-up cache). Khi DB chập chờn 2 phút, toàn bộ pod bị restart liên tục. Những cấu hình probe nào đúng? (Chọn 2)',
   options: [
@@ -916,7 +916,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-012',
-  topic: 'microservices',
+  topic: 'microservices', level: 'mid',
   q: 'Event Avro trên Kafka dùng Schema Registry với compatibility BACKWARD (mặc định của Confluent Schema Registry). Bạn cần thêm thông tin {{voucherCode}} vào event {{OrderPlaced}}. Thay đổi nào được chấp nhận và nên deploy theo thứ tự nào?',
   options: [
     'Thêm field {{voucherCode}} kiểu string không có default; deploy producer trước',
@@ -947,7 +947,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-013',
-  topic: 'microservices',
+  topic: 'microservices', level: 'lead',
   q: 'Topic {{payments}} có 12 partition, consumer group đang có 12 pod và lag tăng lúc cao điểm. Team scale lên 20 pod nhưng lag không giảm. Vì sao, và nên làm gì?',
   options: [
     'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm',
@@ -973,7 +973,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-014',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'App mobile cần một màn hình gộp dữ liệu từ 5 service, payload phải gọn vì mạng 3G; web admin cần dữ liệu đầy đủ hơn và định dạng khác. API gateway chung đang phình to vì logic riêng cho từng client. Hướng xử lý?',
   options: [
     'Backend for Frontend (BFF): một BFF cho mobile và một cho web, mỗi BFF do team frontend tương ứng sở hữu, gộp và cắt dữ liệu theo nhu cầu của client đó; API gateway chỉ giữ việc chung (auth, rate limit, routing)',
@@ -998,7 +998,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-015',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   multi: true,
   q: 'Bạn xây distributed tracing cho 30 service Spring Boot 3. Những phát biểu nào đúng? (Chọn 3)',
   options: [
@@ -1024,7 +1024,7 @@ Cách sửa (chọn một hoặc kết hợp):
 },
 {
   id: 'qz-microservices-016',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Bạn cần đổi tên cột {{full_name}} thành {{display_name}} trong khi service chạy canary (10% pod bản mới, 90% bản cũ, cùng một database) và phải rollback được bất kỳ lúc nào. Cách làm đúng?',
   options: [
     'Chạy {{ALTER TABLE ... RENAME COLUMN}} trong migration của bản mới, bản cũ sẽ tự thích nghi',
@@ -1054,7 +1054,7 @@ Release 3 (contract): DROP COLUMN full_name
 },
 {
   id: 'qz-microservices-017',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Các service nội bộ xác thực nhau bằng OAuth2 client credentials (JWT). Service B đang gọi introspection endpoint của auth server cho mỗi request, tạo 3.000 RPS lên auth server và thêm 40 ms latency. Cải thiện thế nào?',
   options: [
     'Bỏ xác thực giữa các service nội bộ vì đã nằm trong VPC',
@@ -1079,7 +1079,7 @@ Release 3 (contract): DROP COLUMN full_name
 },
 {
   id: 'qz-microservices-018',
-  topic: 'microservices',
+  topic: 'microservices', level: 'mid',
   q: 'Topic {{customer-state}} dùng {{cleanup.policy=compact}} để luôn giữ trạng thái mới nhất của mỗi khách hàng theo key customerId. Khách yêu cầu xoá dữ liệu (GDPR). Cách đúng để xoá khỏi topic là gì?',
   options: [
     'Gửi record cùng key với value là chuỗi rỗng "{}"',
@@ -1104,7 +1104,7 @@ Release 3 (contract): DROP COLUMN full_name
 },
 {
   id: 'qz-microservices-019',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   multi: true,
   q: 'Pipeline đọc từ topic {{orders}}, tính toán, ghi sang topic {{invoices}}, và một consumer khác ghi {{invoices}} vào PostgreSQL. Những phát biểu nào đúng về exactly-once trong Kafka? (Chọn 2)',
   options: [
@@ -1130,7 +1130,7 @@ Release 3 (contract): DROP COLUMN full_name
 },
 {
   id: 'qz-microservices-020',
-  topic: 'microservices',
+  topic: 'microservices', level: 'senior',
   q: 'Mỗi lần rolling deploy 6 pod consumer, group {{invoice-sync}} rebalance liên tục, mọi consumer dừng xử lý và lag tăng vọt vài phút. Biện pháp nào giảm ảnh hưởng hiệu quả nhất?',
   options: [
     'Dùng static membership ({{group.instance.id}} cố định cho từng pod, ví dụ tên pod của StatefulSet) với {{session.timeout.ms}} lớn hơn thời gian restart một pod, kết hợp cooperative rebalancing (CooperativeStickyAssignor) để chỉ partition bị ảnh hưởng mới bị thu hồi',
@@ -1156,7 +1156,7 @@ Release 3 (contract): DROP COLUMN full_name
 // ===================== scenario =====================
 {
   id: 'qz-scenario-007',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'API lịch sử giao dịch dùng {{ORDER BY created_at DESC, id DESC LIMIT 50 OFFSET :offset}} trên bảng 50 triệu dòng. Trang 1 mất 5 ms, trang 2.000 (OFFSET 100.000) mất 4 giây. Cách sửa phù hợp nhất?',
   options: [
     'Thêm index trên created_at là đủ, OFFSET sẽ nhanh như trang đầu',
@@ -1184,7 +1184,7 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
 },
 {
   id: 'qz-scenario-008',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   q: 'Một kỹ sư chạy migration {{CREATE INDEX idx_orders_customer ON orders(customer_id)}} trên bảng PostgreSQL 80 triệu dòng lúc 10 giờ sáng. Trong 6 phút, mọi INSERT/UPDATE vào orders bị treo, API đặt hàng timeout. Lần sau nên làm thế nào?',
   options: [
     'Chạy cùng câu lệnh nhưng vào ban đêm, vì CREATE INDEX thường không khoá gì cả',
@@ -1209,7 +1209,7 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
 },
 {
   id: 'qz-scenario-009',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'Pod Spring Boot có memory limit 2Gi, chạy với {{-Xmx2g}}. Pod bị restart vài giờ một lần, {{kubectl describe}} báo {{OOMKilled}} (exit code 137), nhưng log không có {{OutOfMemoryError}} và heap dump không được tạo. Nguyên nhân khả dĩ nhất?',
   options: [
     'Heap bị memory leak, JVM ném OutOfMemoryError nhưng log bị mất',
@@ -1234,7 +1234,7 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
 },
 {
   id: 'qz-scenario-010',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   q: 'Một cụm Redis dùng chung cho cache sản phẩm, session đăng nhập và distributed lock, cấu hình {{maxmemory-policy allkeys-lru}}. Cao điểm khuyến mãi, user bị đăng xuất ngẫu nhiên và có job chạy trùng vì lock "biến mất". Cách xử lý đúng?',
   options: [
     'Tách theo mục đích: cache dùng instance có allkeys-lru (hoặc allkeys-lfu); session và lock dùng instance riêng với noeviction (hoặc volatile-*) và đủ bộ nhớ, có cảnh báo khi dùng trên 80% maxmemory',
@@ -1258,7 +1258,7 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
 },
 {
   id: 'qz-scenario-011',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   multi: true,
   q: 'Mỗi lần rolling deploy service thanh toán (10 pod trên Kubernetes), client nhận khoảng 300 lỗi 502/503 và vài lỗi "connection reset". Những biện pháp nào xử lý đúng nguyên nhân? (Chọn 2)',
   options: [
@@ -1286,7 +1286,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-012',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'Sau khi database primary failover (DNS endpoint trỏ sang node mới trong khoảng 30 giây), nhiều pod Java vẫn báo lỗi kết nối hoặc treo request thêm 10–15 phút mới tự hết. Nguyên nhân khả dĩ nhất?',
   options: [
     'Node DB mới chạy chậm hơn node cũ',
@@ -1311,7 +1311,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-013',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'Khoảng 2% request bị từ chối với lỗi JWT "token not yet valid" ({{nbf}}/{{iat}} nằm trong tương lai), chỉ xảy ra khi request rơi vào 1 trong 8 pod của auth server. Nguyên nhân và cách sửa hợp lý?',
   options: [
     'Khoá ký JWT của pod đó khác các pod còn lại; cần xoay khoá toàn hệ thống',
@@ -1336,7 +1336,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-014',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   q: 'Partition 3 của topic {{orders}} đứng yên ở offset 18.234 suốt 2 giờ, lag partition này tăng lên 400 nghìn trong khi 11 partition khác bình thường. Log lặp lại cùng một lỗi parse JSON. Team đã cấu hình error handler retry không giới hạn. Nguyên nhân và cách xử lý?',
   options: [
     'Broker giữ partition 3 bị lỗi đĩa, cần reassign partition',
@@ -1361,7 +1361,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-015',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   multi: true,
   q: 'Hoá đơn AWS tháng này gấp 3 tháng trước trong khi traffic chỉ tăng 15%. Cost Explorer cho thấy chi phí tăng mạnh ở mục NAT Gateway và CloudWatch. Những nguyên nhân/biện pháp nào hợp lý? (Chọn 2)',
   options: [
@@ -1387,7 +1387,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-016',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: '22 giờ tối thứ Bảy, request vào {{POST /api/auth/login}} tăng từ 50 lên 3.000 RPS, 98% trả 401, đến từ hàng nghìn IP khác nhau, mỗi IP chỉ vài request, thử nhiều email khác nhau. Phản ứng hợp lý nhất?',
   options: [
     'Đây là credential stuffing (dùng mật khẩu lộ từ nơi khác): bật rate limit theo tài khoản và theo dấu hiệu thiết bị/ASN, bật CAPTCHA hoặc bot challenge ở WAF cho endpoint login, theo dõi các tài khoản đăng nhập thành công bất thường để buộc đổi mật khẩu/xác thực thêm',
@@ -1412,7 +1412,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-017',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'Tính năng "đặt avatar từ URL" tải ảnh từ URL người dùng nhập. Pentester nhập {{http://169.254.169.254/latest/meta-data/iam/security-credentials/}} và nhận được tên IAM role của EC2. Cách khắc phục đúng và đủ nhất?',
   options: [
     'Chặn chuỗi "169.254.169.254" trong URL bằng regex',
@@ -1438,7 +1438,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-018',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   q: 'Service pricing chạy với CPU limit 1 core; dashboard cho thấy CPU trung bình chỉ 35% limit, nhưng p99 latency tăng từ 80 ms lên 600 ms lúc cao điểm. Metric {{container_cpu_cfs_throttled_periods_total}} tăng mạnh. Giải thích nào đúng?',
   options: [
     'CPU trung bình 35% nên CPU không thể là nguyên nhân; cần tìm ở database',
@@ -1463,7 +1463,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-019',
-  topic: 'scenario',
+  topic: 'scenario', level: 'senior',
   q: 'Sau khi lên Java 21 và bật {{spring.threads.virtual.enabled=true}} (Spring Boot 3.2+), service order thỉnh thoảng treo hẳn dưới tải. Thread dump cho thấy carrier thread đều bận, virtual thread bị "pinned" bên trong một khối {{synchronized}} bọc lời gọi HTTP blocking tới đối tác. Nguyên nhân và cách xử lý?',
   options: [
     'Virtual thread không hỗ trợ HTTP client, phải quay lại platform thread',
@@ -1488,7 +1488,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-scenario-020',
-  topic: 'scenario',
+  topic: 'scenario', level: 'lead',
   multi: true,
   q: '20 giờ tối thứ Sáu, tỉ lệ thanh toán thành công giảm từ 99% xuống 60%. Trong 15 phút, 9 kỹ sư nhảy vào cùng một kênh chat, mỗi người thử một giả thuyết, có người đã chuẩn bị hotfix. Với vai trò senior, bạn nên làm gì? (Chọn 2)',
   options: [
@@ -1514,7 +1514,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-021",
-  "topic": "design",
+  "topic": "design", "level": "senior",
   "q": "API công khai của bạn bị một client gọi 50.000 request/phút trong khi giới hạn là 1.000 request/phút. Bạn cần chặn vượt ngưỡng nhưng vẫn cho phép burst ngắn hợp lý. Thuật toán rate limiting (giới hạn tốc độ: kiểm soát số request trong một khoảng thời gian) nào phù hợp nhất cho yêu cầu này?",
   "options": [
     "Fixed window counter (đếm theo cửa sổ cố định): mỗi phút reset bộ đếm về 0, cho phép tối đa 1.000 request/phút",
@@ -1527,7 +1527,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-022",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "multi": true,
   "q": "Bạn thiết kế hệ thống chat 1-1 dùng WebSocket (kết nối hai chiều giữ lâu giữa client và server) và message queue (hàng đợi tin nhắn: thành phần trung gian lưu tạm tin nhắn để xử lý bất đồng bộ). Khi một server restart, một số tin nhắn bị mất hoặc gửi trùng. Những biện pháp nào giúp đảm bảo không mất tin nhắn và xử lý trùng an toàn? (Chọn 2)",
   "options": [
@@ -1545,7 +1545,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-023",
-  "topic": "design",
+  "topic": "design", "level": "senior",
   "q": "Bảng {{orders}} tăng lên 500 triệu dòng, truy vấn theo {{user_id}} ngày càng chậm. Bạn dùng sharding (phân mảnh: chia dữ liệu thành nhiều database nhỏ hơn, mỗi mảnh gọi là shard). Chọn shard key (khóa phân mảnh: trường quyết định một bản ghi nằm ở shard nào) nào hợp lý nhất cho truy vấn chính \"lấy đơn hàng của một user\"?",
   "options": [
     "Shard theo {{created_at}} để mỗi tháng một shard, vì dữ liệu mới hay được truy cập",
@@ -1558,7 +1558,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-024",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Trong hệ thống phân tán, bạn phải chọn giữa strong consistency (nhất quán mạnh: sau khi ghi xong, mọi lần đọc đều thấy dữ liệu mới nhất) và eventual consistency (nhất quán cuối cùng: sau một thời gian, các bản sao sẽ hội tụ về cùng giá trị). Với bài toán chuyển tiền giữa hai tài khoản, lựa chọn nào phù hợp nhất?",
   "options": [
     "Eventual consistency, vì chuyển tiền không cần chính xác ngay",
@@ -1571,7 +1571,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-025",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "multi": true,
   "q": "Hệ thống thương mại điện tử dùng Redis làm cache (bộ nhớ đệm: lưu bản sao dữ liệu để đọc nhanh hơn) trước PostgreSQL. Sau khi cập nhật giá sản phẩm, người dùng thỉnh thoảng vẫn thấy giá cũ vài phút. Những biện pháp nào giúp giảm dữ liệu cũ trong cache một cách hợp lý? (Chọn 2)",
   "options": [
@@ -1589,7 +1589,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-026",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Bạn dùng Kafka (hệ thống message queue/log phân tán: lưu luồng sự kiện theo thứ tự trong partition) để xử lý sự kiện đơn hàng. Yêu cầu: các sự kiện của cùng một {{order_id}} phải được xử lý đúng thứ tự (tạo -> thanh toán -> giao hàng). Bạn nên thiết kế key/partition như thế nào?",
   "options": [
     "Dùng {{order_id}} làm message key để Kafka ghi các sự kiện cùng key vào cùng một partition; mỗi partition chỉ có một consumer trong nhóm xử lý theo thứ tự",
@@ -1602,7 +1602,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-027",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Hệ thống đọc tin tức có tỷ lệ đọc/ghi khoảng 100:1 (mỗi lần đăng bài có ~100 lượt đọc). Trang chủ cần tải nhanh dưới 200 ms. Kiến trúc nào giúp giảm tải database đọc hiệu quả nhất?",
   "options": [
     "Chỉ tăng kích thước instance database và giữ mọi request đọc/ghi vào cùng một DB",
@@ -1615,7 +1615,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-028",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "multi": true,
   "q": "Một dịch vụ thanh toán phụ thuộc vào dịch vụ kho hàng đang bị chậm (phản hồi 10-20 giây thay vì 200 ms). Kết quả là thread của dịch vụ thanh toán bị giữ lại, gây nghẽn toàn hệ thống. Những cơ chế nào giúp bảo vệ hệ thống trong tình huống này? (Chọn 2)",
   "options": [
@@ -1633,7 +1633,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-029",
-  "topic": "design",
+  "topic": "design", "level": "senior",
   "q": "Bạn có PostgreSQL primary (nhận ghi) và 2 read replica (bản sao nhận đọc). Ứng dụng ghi profile người dùng vào primary rồi chuyển người dùng sang trang xem profile, nhưng trang này đọc từ replica và đôi khi trả dữ liệu cũ. Đây là vấn đề gì và cách xử lý phù hợp nhất?",
   "options": [
     "Đây là mất dữ liệu vĩnh viễn trên primary; cần khôi phục từ backup",
@@ -1646,7 +1646,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-030",
-  "topic": "design",
+  "topic": "design", "level": "senior",
   "q": "Một trang sản phẩm có ảnh, CSS, JavaScript tĩnh (ít thay đổi) và thông tin giá/tồn kho (thay đổi thường xuyên). Người dùng ở nhiều quốc gia phàn nàn tải trang chậm. Bạn nên dùng CDN (Content Delivery Network: mạng máy chủ phân phối nội dung đặt gần người dùng) như thế nào cho hiệu quả?",
   "options": [
     "Đặt toàn bộ dữ liệu động như giá/tồn kho trên CDN với cache rất lâu và không bao giờ xoá",
@@ -1659,7 +1659,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-031",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "multi": true,
   "q": "Bạn xây dựng chatbot hỗ trợ nội bộ dùng RAG (Retrieval-Augmented Generation: kỹ thuật tìm tài liệu liên quan rồi đưa vào ngữ cảnh cho LLM trả lời). Sau khi triển khai, chatbot đôi khi trả lời sai dù tài liệu đúng có trong kho. Những nguyên nhân và cải tiến nào hợp lý? (Chọn 2)",
   "options": [
@@ -1677,7 +1677,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-032",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Bạn đưa tính năng tóm tắt tài liệu dùng LLM vào sản phẩm. Mỗi lần tóm tắt một tài liệu 10 trang tốn ~6.000 token đầu vào và ~500 token đầu ra, với 20.000 lượt/ngày. Chi phí tăng nhanh và đội tài chính yêu cầu tối ưu. Hướng nào hợp lý nhất để giảm chi phí mà vẫn giữ chất lượng chấp nhận được?",
   "options": [
     "Luôn dùng model lớn nhất, context dài nhất cho mọi yêu cầu, kể cả tác vụ rất đơn giản",
@@ -1690,7 +1690,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-033",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Bạn tích hợp LLM vào API trả lời khách hàng. Yêu cầu sản phẩm: người dùng thấy phản hồi xuất hiện dần (không chờ 8-10 giây mới có toàn bộ), và p95 end-to-end (từ lúc gửi yêu cầu đến khi nhận xong) cần thấp. Kỹ thuật nào giúp cải thiện trải nghiệm độ trễ cảm nhận rõ nhất?",
   "options": [
     "Chờ LLM sinh xong toàn bộ câu trả lời rồi mới gửi một lần về client",
@@ -1703,7 +1703,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-034",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "multi": true,
   "q": "Bạn thiết kế trợ lý AI gọi API nội bộ (đặt lịch, tra cứu đơn hàng) thông qua tool calling (LLM yêu cầu gọi hàm/công cụ với tham số). Những biện pháp nào giúp hệ thống an toàn và đáng tin cậy? (Chọn 2)",
   "options": [
@@ -1721,7 +1721,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   "id": "qz-design-035",
-  "topic": "design",
+  "topic": "design", "level": "lead",
   "q": "Dịch vụ tóm tắt bằng LLM của bạn phụ thuộc vào nhà cung cấp bên ngoài. Giờ cao điểm, nhà cung cấp trả lỗi 429 (quá tải/quá hạn mức) và độ trễ tăng vọt, làm toàn bộ tính năng tóm tắt ngừng hoạt động. Thiết kế nào giúp hệ thống degrade gracefully (giảm chức năng một cách êm, vẫn phục vụ phần còn lại)?",
   "options": [
     "Retry (thử lại) ngay lập tức không giới hạn và giữ request người dùng chờ vô hạn đến khi nhà cung cấp hồi phục",
@@ -1734,7 +1734,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-036',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Cụm Kafka 6 broker, nhân bản (số bản sao mỗi partition trên các broker khác nhau) bằng 3. Producer cấu hình {{acks=all}} nhưng cấu hình {{min.insync.replicas=1}}. Leader của partition nhận ghi rồi bị mất kết nối với 2 broker còn lại, ngay lúc đó leader chết. Điều gì xảy ra với các bản ghi vừa ack? (Chọn 2)',
   multi: true,
   options: [
@@ -1748,7 +1748,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-037',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế REST API cho resource {{Order}} (đơn hàng), có các thao tác: xem chi tiết, tạo đơn, cập nhật địa chỉ giao, và huỷ đơn. Api version đặt ở URL ({{/v1/orders}}). Đâu là cách thiết kế phù hợp? (Chọn 2)',
   multi: true,
   options: [
@@ -1762,7 +1762,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-038',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'API {{GET /orders}} dùng {{OFFSET 100000 LIMIT 20}} trên bảng 200 triệu dòng. Các trang đầu nhanh, nhưng trang sâu (offset lớn) chậm dần và dữ liệu có thể bị lặp hoặc thiếu khi có đơn mới xen vào. Cách sửa tốt nhất?',
   options: [
     'Keyset (cursor) pagination: dùng {{WHERE (created_at, id) < (:lastCreatedAt, :lastId) ORDER BY created_at DESC, id DESC LIMIT 20}} và trả opaque cursor cho client',
@@ -1775,7 +1775,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-039',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thêm search bằng pgvector (extension vector của PostgreSQL) cho 5 triệu mô tả sản phẩm, dùng embedding 1.536 chiều. Theo dõi chỉ số nào cho thấy hệ thống đang đánh đổi đúng giữa chất lượng và độ trễ? (Chọn 3)',
   multi: true,
   options: [
@@ -1789,7 +1789,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-040',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Trợ lý AI phải trả lời theo tài liệu nội bộ của 5 phòng ban. Mỗi phòng có quyền xem khác nhau: nhân viên chỉ được đọc tài liệu phòng mình, quản lý được đọc tất cả. Bạn kiểm soát quyền truy cập trong pipeline RAG như thế nào? (Chọn 2)',
   multi: true,
   options: [
@@ -1803,7 +1803,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-041',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Trợ lý AI trả lời khách hàng cần phản hồi nhanh (người dùng thấy chữ xuất hiện dần). Dịch vụ gọi LLM qua mạng công khai thỉnh thoảng chậm 5-10 giây. Thiết kế nào giúp giữ độ trễ trải nghiệm thấp và tránh đứt kết nối? (Chọn 2)',
   multi: true,
   options: [
@@ -1817,7 +1817,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-042',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'API của bạn dùng token bucket (xô token) để giới hạn 1.000 request/phút cho mỗi client. Token bucket hoạt động thế nào và ảnh hưởng gì tới client khi vượt giới hạn?',
   options: [
     'Mỗi client có một xô với dung tích B token, nạp đều R token/giây; mỗi request tiêu 1 token. Khi xô rỗng, request bị từ chối hoặc phải chờ',
@@ -1830,7 +1830,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-043',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế API upload file (tối đa 5 GB, có thể 10 GB) từ ứng dụng di động qua mạng 4G chập chờn. Client thường mất kết nối giữa chừng. Thiết kế nào phù hợp? (Chọn 2)',
   multi: true,
   options: [
@@ -1844,7 +1844,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-044',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Một hệ thống phân tán cần truyền dữ liệu từ PostgreSQL sang Kafka để các hệ thống khác tiêu thụ. Có hai cách: (a) poll bảng bằng job định kỳ, (b) CDC (Change Data Capture: bắt thay đổi từ transaction log). So sánh nào đúng? (Chọn 2)',
   multi: true,
   options: [
@@ -1858,7 +1858,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-045',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Hệ thống chat 1-1 cần đảm bảo hai người dùng có thể nhắn tin cho nhau kể cả khi một người offline, tin nhắn không được mất, và thứ tự trong một cuộc trò chuyện phải đúng. Thiết kế nào phù hợp? (Chọn 2)',
   multi: true,
   options: [
@@ -1872,7 +1872,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-046',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế hệ thống thông báo (notification) gửi email, push notification và SMS. Mỗi thông báo có thể được yêu cầu gửi lại. Hệ thống cần đảm bảo không gửi trùng, có thể theo dõi trạng thái, và chịu được nhà cung cấp bên ngoài lỗi. Thiết kế nào phù hợp? (Chọn 2)',
   multi: true,
   options: [
@@ -1886,7 +1886,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
   id: 'qz-design-047',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'API của bạn trả về thông tin sản phẩm, có cả giá và tồn kho. Giá thay đổi vài lần mỗi ngày, tồn kho thay đổi liên tục. Bạn cache cả hai trong Redis với TTL 5 phút. Vấn đề gì xảy ra và cách xử lý?',
   options: [
     'Tồn kho cũ 5 phút có thể gây oversell (bán quá tồn); cần cache TTL ngắn hơn cho tồn kho (ví dụ 5-10 giây) hoặc không cache tồn kho mà đọc từ DB có kiểm soát, đồng thời làm rõ với nghiệp vụ mức chấp nhận',
@@ -1899,7 +1899,7 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
 },
 {
 id: 'qz-design-048',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế API public có hàng nghìn client. Client hay gọi sai: gửi sai kiểu dữ liệu, thiếu trường bắt buộc, gửi field không hợp lệ. Bạn muốn trả lỗi rõ ràng, dễ sửa, và không làm lộ chi tiết nội bộ. Thiết kế response lỗi nào phù hợp?',
   options: [
     'Trả HTTP status phù hợp (400 cho sai cú pháp/schema, 422 cho đúng cú pháp nhưng sai nghiệp vụ, 401/403 cho xác thực/phân quyền) kèm body lỗi có mã lỗi ổn định (ví dụ {{code: "VALIDATION_ERROR"}}), thông điệp cho người đọc, và danh sách chi tiết lỗi theo từng field',
@@ -1912,7 +1912,7 @@ id: 'qz-design-048',
 },
 {
   id: 'qz-design-049',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế hệ thống tìm kiếm sản phẩm dùng Elasticsearch/OpenSearch (công cụ tìm kiếm phân tán, chỉ mục đảo ngược để tìm từ khóa nhanh). Dữ liệu nằm ở PostgreSQL. Bạn đồng bộ dữ liệu như thế nào để kết quả tìm kiếm luôn cập nhật? (Chọn 2)',
   multi: true,
   options: [
@@ -1926,7 +1926,7 @@ id: 'qz-design-048',
 },
 {
   id: 'qz-design-050',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Bạn thiết kế hệ thống phân tán dùng Saga (chuỗi giao dịch cục bộ, mỗi bước có bù trừ) để đặt hàng: giữ tồn kho, trừ tiền, tạo đơn giao hàng. Bước "giữ tồn kho" đã thành công, bước "trừ tiền" thất bại. Bạn cần bù trừ (rollback) như thế nào cho đúng? (Chọn 2)',
   multi: true,
   options: [
@@ -1940,7 +1940,7 @@ id: 'qz-design-048',
 },
 {
   id: 'qz-architecture-021',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: `Đoạn code Java sau vi phạm nguyên tắc thiết kế nào và cách sửa?
 ~~~java
 class Invoice {
@@ -1971,7 +1971,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-022',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   multi: true,
   q: 'Code smell nào thường đi kèm với shotgun surgery? (Chọn 2)',
   options: [
@@ -1995,7 +1995,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-023',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Strategy vs State: điểm khác biệt chính là gì?',
   options: [
     'Strategy thay đổi hành vi tại runtime do client chọn; State thay đổi hành vi theo trạng thái nội tại của object',
@@ -2019,7 +2019,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-024',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Spring @Transactional proxy: method private có @Transactional có hoạt động không?',
   options: [
     'Có, CGLIB proxy override private method',
@@ -2042,7 +2042,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-025',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Builder pattern khi nào dùng thay vì constructor nhiều tham số?',
   options: [
     'Khi object có nhiều optional field và cần readable',
@@ -2065,7 +2065,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-026',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Hexagonal architecture: port và adapter là gì?',
   options: [
     'Port là interface do domain định nghĩa; adapter là implementation kết nối với infra (DB, HTTP, Kafka)',
@@ -2088,7 +2088,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-027',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'DDD aggregate boundary: điều gì phải đúng trong một transaction?',
   options: [
     'Chỉ một aggregate root được sửa trong một transaction; liên aggregate dùng domain event',
@@ -2111,7 +2111,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-028',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Code smell "feature envy": method dùng dữ liệu của class khác nhiều hơn class của chính nó. Refactor nào phù hợp?',
   options: [
     'Move method sang class chứa dữ liệu',
@@ -2134,7 +2134,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-029',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Refactor an toàn có test: bước đầu tiên nên làm gì?',
   options: [
     'Viết characterization tests (golden tests) bao phủ hành vi hiện tại',
@@ -2157,7 +2157,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-030',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Decorator trong Spring: {{@Transactional}} trên method service là ví dụ của pattern nào?',
   options: [
     'Decorator/Proxy: proxy bọc bean và thêm transaction behavior',
@@ -2180,7 +2180,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-031',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'SOLID OCP: thêm payment method mới mà không sửa code cũ, dùng gì?',
   options: [
     'Interface {{PaymentProcessor}} + implementation mới inject vào',
@@ -2202,7 +2202,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-032',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'LSP: subclass phải làm gì?',
   options: [
     'Có thể thay thế superclass mà không làm vỡ chương trình',
@@ -2224,7 +2224,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-033',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'ISP: interface quá lớn làm gì?',
   options: [
     'Client implement method không dùng → tách interface nhỏ',
@@ -2245,7 +2245,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-034',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'DIP: high-level module nên phụ thuộc vào?',
   options: [
     'Abstraction (interface), không phụ thuộc low-level concrete',
@@ -2266,7 +2266,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-035',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Record trong Java 16+ phù hợp nhất cho?',
   options: [
     'Value object/DTO bất biến',
@@ -2288,7 +2288,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-036',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Shotgun surgery: một thay đổi nhỏ phải sửa nhiều class. Nguyên nhân thường là?',
   options: [
     'Logic rải rác, thiếu encapsulation',
@@ -2310,7 +2310,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-037',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Feature envy: method dùng dữ liệu của class khác. Cách phát hiện?',
   options: [
     'Method gọi getter của class khác nhiều hơn field của chính nó',
@@ -2331,7 +2331,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-038',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'Safe refactor: sau khi refactor, làm gì để đảm bảo behavior?',
   options: [
     'Chạy toàn bộ test suite + characterization tests',
@@ -2353,7 +2353,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-039',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   multi: true,
   q: 'Hexagonal architecture lợi ích? (Chọn 2)',
   options: [
@@ -2375,7 +2375,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-040',
-  topic: 'architecture',
+  topic: 'architecture', level: 'mid',
   q: 'DDD: aggregate root chịu trách nhiệm gì?',
   options: [
     'Bảo vệ invariant và là entry point cho mọi thay đổi bên trong aggregate',
@@ -2396,7 +2396,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-041',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Hệ thống đặt vé sự kiện áp dụng CQRS: command ghi (giữ chỗ, thanh toán) và query đọc (xem sơ đồ ghế, lịch sử vé). Khi nào CQRS xứng đáng và trade-off là gì?',
   options: [
     'Luôn dùng CQRS vì tách đọc/ghi là best practice',
@@ -2422,7 +2422,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-042',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   q: 'Team đang cân nhắc Event Sourcing cho service "Kho hàng": lưu mọi thay đổi tồn kho dưới dạng event (StockReceived, StockReserved, StockReleased, StockAdjusted) thay vì chỉ lưu current state. Trade-off chính nào team phải cân nhắc?',
   options: [
     'Event Sourcing miễn phí: lưu event thay vì state, query nhanh hơn, không cần migration schema',
@@ -2456,7 +2456,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-043',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Saga đặt hàng: bước 1 giữ kho, bước 2 trừ tiền, bước 3 tạo đơn, bước 4 gửi email. Orchestration vs Choreography: chọn cách nào và tại sao?',
   options: [
     'Luôn chọn Orchestration vì dễ debug',
@@ -2486,7 +2486,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-044',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Clean Architecture: dependency rule cốt lõi là gì và vi phạm phổ biến nào làm vỡ ranh giới?',
   options: [
     'Inner layer không được biết outer layer; vi phạm phổ biến: domain import framework (JPA, Spring) hoặc outer layer quyết định business rule',
@@ -2515,7 +2515,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-045',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Modular monolith: team chia module theo bounded context. Làm sao để module A dùng service của module B mà không phá vỡ encapsulation?',
   options: [
     'Module A inject bean public của module B trực tiếp',
@@ -2541,7 +2541,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-046',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   multi: true,
   q: 'CQRS: projection (read model) cập nhật như thế nào? Những phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2567,7 +2567,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-047',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Team dùng Event Sourcing. Khi replay 5 triệu event để rebuild projection mới, mất 45 phút. Cách giảm thời gian rebuild?',
   options: [
     'Chỉ replay event của 30 ngày gần nhất',
@@ -2596,7 +2596,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-048',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Anti-corruption layer (ACL) trong DDD dùng khi nào và làm gì?',
   options: [
     'Dùng để validate input từ client trước khi vào domain',
@@ -2625,7 +2625,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-049',
-  topic: 'architecture',
+  topic: 'architecture', level: 'lead',
   multi: true,
   q: 'Architecture Decision Record (ADR) nên ghi gì và quy trình ra sao? (Chọn 2)',
   options: [
@@ -2662,7 +2662,7 @@ class Invoice {
 },
 {
   id: 'qz-architecture-050',
-  topic: 'architecture',
+  topic: 'architecture', level: 'senior',
   q: 'Architecture Fitness Function: khái niệm này là gì và ví dụ cụ thể?',
   options: [
     'Đo performance của hệ thống',
@@ -2696,7 +2696,7 @@ class Invoice {
 },
 {
   id: 'qz-design-051',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: `Đoạn code sau vi phạm Single Responsibility Principle (SRP - mỗi class chỉ nên có một lý do để thay đổi)?
 ~~~java
 class ReportService {
@@ -2729,7 +2729,7 @@ class ReportService {
 },
 {
   id: 'qz-design-052',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'Đoạn code nào tuân thủ Open/Closed Principle (OCP - mở rộng được nhưng không phải sửa code cũ) khi thêm phương thức thanh toán mới? (Chọn 2)',
   options: [
@@ -2755,7 +2755,7 @@ class ReportService {
 },
 {
   id: 'qz-design-053',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: `Đoạn code sau vi phạm Liskov Substitution Principle (LSP - class con phải thay thế được class cha) thế nào?
 ~~~java
 class Bird { void fly() { } }
@@ -2787,7 +2787,7 @@ class Penguin extends Bird {
 },
 {
   id: 'qz-design-054',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: `Interface Segregation Principle (ISP - tách interface lớn thành interface nhỏ theo nhu cầu client): đoạn nào tốt hơn?
 ~~~java
 interface Worker { void code(); void test(); void deploy(); }
@@ -2817,7 +2817,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-055',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'Dependency Inversion Principle (DIP - module cấp cao phụ thuộc abstraction, không phụ thuộc chi tiết): đoạn code nào áp dụng đúng? (Chọn 2)',
   options: [
@@ -2843,7 +2843,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-056',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Phân biệt Strategy và State pattern: tình huống nào nên dùng Strategy?',
   options: [
     'Chọn thuật toán tính phí ship (nhanh/thường/tiết kiệm) do client/cấu hình quyết định và có thể thay tại runtime',
@@ -2868,7 +2868,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-057',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'State pattern: điều gì mô tả đúng nhất hành vi của nó?',
   options: [
     'Object ủy thác hành vi cho object trạng thái hiện tại và việc chuyển trạng thái được kiểm soát theo ngữ cảnh/trạng thái',
@@ -2894,7 +2894,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-058',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   multi: true,
   q: 'Decorator trong Spring (proxy/AOP - lập trình hướng khía cạnh, thêm hành vi ngang như transaction/log quanh method): phát biểu nào đúng? (Chọn 2)',
   options: [
@@ -2920,7 +2920,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-059',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Builder pattern (mẫu xây dựng) và Java {{record}} (Java 16+, kiểu dữ liệu bất biến mang dữ liệu) phù hợp thế nào?',
   options: [
     '{{record}} phù hợp value object/DTO bất biến; Builder hữu ích khi có nhiều tham số tùy chọn hoặc cần bước dựng phức tạp',
@@ -2946,7 +2946,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-060',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   q: 'Hexagonal Architecture (Ports and Adapters - kiến trúc lục giác/cổng và bộ chuyển đổi) tách phần nào khỏi phần nào?',
   options: [
     'Domain/business logic (lõi) độc lập với hạ tầng (DB, HTTP, queue) thông qua port (interface) và adapter (triển khai)',
@@ -2972,7 +2972,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-061',
-  topic: 'design',
+  topic: 'design', level: 'lead',
   multi: true,
   q: 'DDD (Domain-Driven Design - thiết kế hướng miền): Aggregate boundary (ranh giới aggregate - cụm đối tượng nhất quán) nên được xác định dựa trên điều gì? (Chọn 2)',
   options: [
@@ -2998,7 +2998,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-062',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Code smell "Shotgun surgery" (phẫu thuật rải đạn - một thay đổi nhỏ phải sửa nhiều nơi) thường do nguyên nhân gì?',
   options: [
     'Một trách nhiệm/khái niệm bị phân mảnh rải rác nhiều class, thiếu gom nhóm (cohesion - sự gắn kết bên trong)',
@@ -3023,7 +3023,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-063',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'Code smell "Feature envy" (ghen tị tính năng - method quan tâm dữ liệu của class khác hơn class mình): dấu hiệu và hướng refactor đúng là gì?',
   options: [
     'Method gọi nhiều getter/field của object khác; cân nhắc Move Method sang class sở hữu dữ liệu đó',
@@ -3048,7 +3048,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-064',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   multi: true,
   q: 'Refactor an toàn (thay đổi cấu trúc code nhưng giữ nguyên hành vi) khi chưa có test: bước nào nên ưu tiên? (Chọn 2)',
   options: [
@@ -3074,7 +3074,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-065',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Trong DDD, vì sao chỉ nên thay đổi trạng thái bên trong Aggregate thông qua Aggregate Root?',
   options: [
     'Root là điểm vào duy nhất để kiểm tra invariant và điều phối thay đổi nhất quán bên trong ranh giới aggregate',
@@ -3099,7 +3099,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-066',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'Một service tính giá có {{if (customer.isVip()) ... else ...}} rải rác nhiều nơi. Refactor nào thường phù hợp để tuân thủ OCP và giảm trùng lặp?',
   options: [
     'Dùng Strategy/Policy (ví dụ {{PricingPolicy}}) và chọn implementation theo ngữ cảnh thay vì rải if',
@@ -3124,7 +3124,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-067',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'Trong Hexagonal Architecture, "port" thường là gì trong code Java?',
   options: [
     'Interface do domain/use case định nghĩa để mô tả khả năng cần (ví dụ {{PaymentGateway}}) mà adapter hạ tầng sẽ implement',
@@ -3148,7 +3148,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-068',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   multi: true,
   q: 'Khi refactor legacy code an toàn, thực hành nào giúp giảm rủi ro? (Chọn 2)',
   options: [
@@ -3174,7 +3174,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-069',
-  topic: 'design',
+  topic: 'design', level: 'mid',
   q: 'So sánh dùng {{record}} (bất biến) với class mutable cho DTO trong API: lợi ích chính của {{record}} là gì?',
   options: [
     'Dữ liệu bất biến, intent rõ "chỉ mang dữ liệu", giảm lỗi do bị sửa ngầm và giảm boilerplate',
@@ -3200,7 +3200,7 @@ với dev chỉ code/test.`,
 },
 {
   id: 'qz-design-070',
-  topic: 'design',
+  topic: 'design', level: 'senior',
   q: 'Trong Spring, decorator/proxy cho {{@Cacheable}} hoặc {{@Transactional}} thường KHÔNG áp dụng khi nào?',
   options: [
     'Khi gọi method được chú thích từ một method khác trong cùng instance (self-invocation), lời gọi không đi qua proxy',
@@ -3224,19 +3224,19 @@ với dev chỉ code/test.`,
 }
 
 ,
-{ id: 'qz-microservices-043', topic: 'microservices', q: 'Resilience4j CircuitBreaker ở trạng thái OPEN thì điều gì xảy ra với các request mới?', options: ['Tất cả request vẫn được gọi downstream, chỉ log warning', 'Request bị fail fast, ném CallNotPermittedException mà không gọi downstream', 'Request được xếp hàng chờ đến khi HALF_OPEN', 'CircuitBreaker tự retry với backoff'], answer: 1, explain: `**Tóm tắt:** OPEN = mạch bị ngắt: request mới bị từ chối ngay (fail fast) để bảo vệ service downstream đang lỗi; không gọi downstream.\n\n### Vì sao\n- CLOSED: mọi request đi qua, đếm lỗi theo sliding window.\n- Khi tỉ lệ lỗi ≥ ngưỡng (failureRateThreshold), chuyển OPEN.\n- OPEN trong waitDurationInOpenState: mọi call ném CallNotPermittedException.\n- Hết thời gian → HALF_OPEN: cho phép một số call thăm dò; nếu thành công → CLOSED, nếu lỗi → OPEN lại.\n\n### Vì sao các phương án khác sai\n- A: gọi downstream khi đang OPEN phá vỡ mục đích bảo vệ.\n- C: không có hàng chờ; fail fast ngay.\n- D: retry là tính năng Retry, không phải CircuitBreaker.\n\n> Senior tip: Đặt fallback cho CallNotPermittedException (cache cũ, default) để UX không vỡ.` },
-{ id: 'qz-microservices-044', topic: 'microservices', multi: true, q: 'Khi retry một request không idempotent (Chọn 2)', options: ['Retry tự động luôn an toàn nếu có circuit breaker', 'Cần idempotency key để tránh xử lý trùng', 'Chỉ retry lỗi 5xx, không retry 4xx', 'Retry với exponential backoff + jitter giảm thundering herd', 'Retry vô hạn cho đến khi thành công'], answer: [1, 3], explain: `**Tóm tắt:** Retry chỉ an toàn khi operation idempotent hoặc có idempotency key; kết hợp backoff + jitter để tránh dồn dập.\n\n### Vì sao đúng\n- Idempotency key: server dedupe theo key, retry không tạo duplicate (vd: thanh toán).\n- Exponential backoff + jitter: tránh mọi client retry cùng lúc gây spike.\n\n### Vì sao các phương án khác sai\n- A: circuit breaker không làm operation idempotent.\n- C: retry 4xx thường vô nghĩa (client error), nhưng statement "chỉ retry 5xx" không phải điều kiện idempotency được hỏi.\n- E: retry vô hạn dễ gây storm và duplicate.\n\n> Senior tip: Phân biệt retriable (timeout, 503, connection reset) vs non-retriable (400, 404, 422).` },
-{ id: 'qz-microservices-045', topic: 'microservices', q: 'Saga pattern dùng để làm gì trong microservices?', options: ['Đồng bộ schema DB giữa các service', 'Quản lý transaction phân tán qua chuỗi local transaction + compensating action', 'Cache dữ liệu giữa các service', 'Load balance request giữa các instance'], answer: 1, explain: `**Tóm tắt:** Saga = transaction phân tán = chuỗi transaction cục bộ ở mỗi service; nếu một bước fail, chạy compensating transaction để hoàn tác các bước trước.\n\n### Hai kiểu\n- Choreography: service publish event, service khác lắng nghe.\n- Orchestration: một orchestrator điều phối.\n\n### Vì sao các phương án khác sai\n- A: schema sync là migration tooling.\n- C: cache là Redis/CDN.\n- D: load balance là gateway/discovery.\n\n> Senior tip: Compensating action phải idempotent và có thể chạy nhiều lần.` },
-{ id: 'qz-microservices-046', topic: 'microservices', q: 'Outbox pattern giải quyết vấn đề gì?', options: ['Gửi message Kafka trước khi commit DB', 'Đảm bảo ghi DB và publish event cùng thành công (atomic) bằng bảng outbox + relay', 'Thay thế transaction DB', 'Mã hoá message trong Kafka'], answer: 1, explain: `**Tóm tắt:** Outbox ghi event vào bảng outbox cùng transaction với business data; relay đọc outbox và publish lên broker → dual-write atomic.\n\n### Cơ chế\n- 1 transaction: UPDATE orders + INSERT outbox.\n- Relay (CDC/worker) đọc outbox → publish Kafka → mark published.\n- Consumer phải idempotent (at-least-once).\n\n### Vì sao các phương án khác sai\n- A: publish trước commit → mất consistency nếu commit fail.\n- C: outbox không thay transaction.\n- D: mã hoá là security layer.\n\n> Senior tip: Dùng Debezium CDC để relay không polling DB.` },
-{ id: 'qz-microservices-047', topic: 'microservices', q: 'Service discovery (Eureka/Consul) giúp gì?', options: ['Mã hoá TLS giữa service', 'Client tìm instance healthy động theo registry, không hard-code host', 'Lưu session user', 'Giới hạn rate request'], answer: 1, explain: `**Tóm tắt:** Service đăng ký instance vào registry; client query registry để gọi instance healthy, hỗ trợ scale/replace động.\n\n### Vì sao các phương án khác sai\n- A: TLS là mTLS/cert.\n- C: session lưu Redis/DB.\n- D: rate limit là gateway.\n\n> Senior tip: Client-side (Ribbon/Spring Cloud LoadBalancer) vs server-side (gateway) discovery; health check quyết định instance available.` },
-{ id: 'qz-microservices-048', topic: 'microservices', q: 'API Gateway thường chịu trách nhiệm gì?', options: ['Chỉ routing URL', 'Routing, auth, rate limit, aggregation, protocol translation', 'Lưu trữ dữ liệu nghiệp vụ', 'Compile code service'], answer: 1, explain: `**Tóm tắt:** Gateway là điểm vào duy nhất: routing, authn/authz, rate limiting, request aggregation, protocol translation (REST↔gRPC).\n\n### Vì sao các phương án khác sai\n- A: thiếu auth/rate limit → không đủ.\n- C: DB là storage.\n- D: build là CI.\n\n> Senior tip: Tránh business logic trong gateway; giữ stateless để scale ngang.` },
-{ id: 'qz-microservices-049', topic: 'microservices', q: 'Distributed tracing (OpenTelemetry) primarily cung cấp gì?', options: ['Metric CPU của từng pod', 'Trace end-to-end qua nhiều service với traceId/spanId', 'Log tập trung', 'Backup DB'], answer: 1, explain: `**Tóm tắt:** Trace gắn traceId/spanId qua header (traceparent) để theo dõi một request đi qua nhiều service, tìm bottleneck.\n\n### Vì sao các phương án khác sai\n- A: metric là Prometheus.\n- C: log tập trung là ELK/Loki.\n- D: backup là DB ops.\n\n> Senior tip: Propagate context qua messaging (Kafka headers) để trace không bị đứt.` },
-{ id: 'qz-microservices-050', topic: 'microservices', q: 'Kafka consumer group đảm bảo điều gì về thứ tự message?', options: ['Thứ tự toàn cục trên topic', 'Thứ tự được bảo toàn trong mỗi partition; cùng key → cùng partition', 'Thứ tự ngẫu nhiên giữa các consumer', 'Không có đảm bảo nào'], answer: 1, explain: `**Tóm tắt:** Kafka chỉ bảo toàn thứ tự trong một partition; message có cùng key được hash vào cùng partition → xử lý theo thứ tự per key.\n\n### Vì sao các phương án khác sai\n- A: topic có nhiều partition → không có thứ tự toàn cục.\n- C: consumer group chia partition, mỗi partition một consumer → thứ tự trong partition vẫn giữ.\n- D: có đảm bảo per-partition.\n\n> Senior tip: Nếu cần thứ tự theo entity, dùng entityId làm key.` },
-{ id: 'qz-microservices-051', topic: 'microservices', multi: true, q: 'Để retry an toàn với Kafka consumer (Chọn 2)', options: ['Commit offset trước khi xử lý', 'Xử lý idempotent theo message key/id', 'Dùng manual commit sau khi xử lý xong', 'Tăng partitions để retry nhanh hơn', 'Disable rebalance'], answer: [1, 2], explain: `**Tóm tắt:** Idempotent processing + manual commit sau xử lý đảm bảo at-least-once không duplicate side-effect.\n\n### Vì sao đúng\n- Idempotent: xử lý lại cùng message không tạo duplicate (dedupe theo id).\n- Manual commit sau xử lý: crash giữa chừng → reprocess, không mất message.\n\n### Vì sao các phương án khác sai\n- A: commit trước xử lý → mất message nếu crash.\n- D: thêm partition không liên quan retry.\n- E: rebalance cần cho scale.\n\n> Senior tip: Kết hợp dead-letter topic cho poison pill.` },
-{ id: 'qz-microservices-052', topic: 'microservices', q: 'Choreography saga vs orchestration saga: khi nào chọn orchestration?', options: ['Khi có ≤ 2 service và flow đơn giản', 'Khi flow phức tạp, nhiều bước, cần quan sát tập trung và retry/compensation rõ ràng', 'Khi không cần compensation', 'Khi dùng Kafka'], answer: 1, explain: `**Tóm tắt:** Flow phức tạp → orchestrator tập trung giúp theo dõi, retry, compensation rõ ràng; flow đơn giản → choreography đủ.\n\n### Vì sao các phương án khác sai\n- A: flow đơn giản nên choreography.\n- C: saga luôn cần compensation.\n- D: broker không quyết định kiểu saga.\n\n> Senior tip: Orchestrator có thể trở thành SPOF; làm nó resilient + observable.` },
+{ id: 'qz-microservices-043', topic: 'microservices', level: 'mid', q: 'Resilience4j CircuitBreaker ở trạng thái OPEN thì điều gì xảy ra với các request mới?', options: ['Tất cả request vẫn được gọi downstream, chỉ log warning', 'Request bị fail fast, ném CallNotPermittedException mà không gọi downstream', 'Request được xếp hàng chờ đến khi HALF_OPEN', 'CircuitBreaker tự retry với backoff'], answer: 1, explain: `**Tóm tắt:** OPEN = mạch bị ngắt: request mới bị từ chối ngay (fail fast) để bảo vệ service downstream đang lỗi; không gọi downstream.\n\n### Vì sao\n- CLOSED: mọi request đi qua, đếm lỗi theo sliding window.\n- Khi tỉ lệ lỗi ≥ ngưỡng (failureRateThreshold), chuyển OPEN.\n- OPEN trong waitDurationInOpenState: mọi call ném CallNotPermittedException.\n- Hết thời gian → HALF_OPEN: cho phép một số call thăm dò; nếu thành công → CLOSED, nếu lỗi → OPEN lại.\n\n### Vì sao các phương án khác sai\n- A: gọi downstream khi đang OPEN phá vỡ mục đích bảo vệ.\n- C: không có hàng chờ; fail fast ngay.\n- D: retry là tính năng Retry, không phải CircuitBreaker.\n\n> Senior tip: Đặt fallback cho CallNotPermittedException (cache cũ, default) để UX không vỡ.` },
+{ id: 'qz-microservices-044', topic: 'microservices', level: 'lead', multi: true, q: 'Khi retry một request không idempotent (Chọn 2)', options: ['Retry tự động luôn an toàn nếu có circuit breaker', 'Cần idempotency key để tránh xử lý trùng', 'Chỉ retry lỗi 5xx, không retry 4xx', 'Retry với exponential backoff + jitter giảm thundering herd', 'Retry vô hạn cho đến khi thành công'], answer: [1, 3], explain: `**Tóm tắt:** Retry chỉ an toàn khi operation idempotent hoặc có idempotency key; kết hợp backoff + jitter để tránh dồn dập.\n\n### Vì sao đúng\n- Idempotency key: server dedupe theo key, retry không tạo duplicate (vd: thanh toán).\n- Exponential backoff + jitter: tránh mọi client retry cùng lúc gây spike.\n\n### Vì sao các phương án khác sai\n- A: circuit breaker không làm operation idempotent.\n- C: retry 4xx thường vô nghĩa (client error), nhưng statement "chỉ retry 5xx" không phải điều kiện idempotency được hỏi.\n- E: retry vô hạn dễ gây storm và duplicate.\n\n> Senior tip: Phân biệt retriable (timeout, 503, connection reset) vs non-retriable (400, 404, 422).` },
+{ id: 'qz-microservices-045', topic: 'microservices', level: 'mid', q: 'Saga pattern dùng để làm gì trong microservices?', options: ['Đồng bộ schema DB giữa các service', 'Quản lý transaction phân tán qua chuỗi local transaction + compensating action', 'Cache dữ liệu giữa các service', 'Load balance request giữa các instance'], answer: 1, explain: `**Tóm tắt:** Saga = transaction phân tán = chuỗi transaction cục bộ ở mỗi service; nếu một bước fail, chạy compensating transaction để hoàn tác các bước trước.\n\n### Hai kiểu\n- Choreography: service publish event, service khác lắng nghe.\n- Orchestration: một orchestrator điều phối.\n\n### Vì sao các phương án khác sai\n- A: schema sync là migration tooling.\n- C: cache là Redis/CDN.\n- D: load balance là gateway/discovery.\n\n> Senior tip: Compensating action phải idempotent và có thể chạy nhiều lần.` },
+{ id: 'qz-microservices-046', topic: 'microservices', level: 'mid', q: 'Outbox pattern giải quyết vấn đề gì?', options: ['Gửi message Kafka trước khi commit DB', 'Đảm bảo ghi DB và publish event cùng thành công (atomic) bằng bảng outbox + relay', 'Thay thế transaction DB', 'Mã hoá message trong Kafka'], answer: 1, explain: `**Tóm tắt:** Outbox ghi event vào bảng outbox cùng transaction với business data; relay đọc outbox và publish lên broker → dual-write atomic.\n\n### Cơ chế\n- 1 transaction: UPDATE orders + INSERT outbox.\n- Relay (CDC/worker) đọc outbox → publish Kafka → mark published.\n- Consumer phải idempotent (at-least-once).\n\n### Vì sao các phương án khác sai\n- A: publish trước commit → mất consistency nếu commit fail.\n- C: outbox không thay transaction.\n- D: mã hoá là security layer.\n\n> Senior tip: Dùng Debezium CDC để relay không polling DB.` },
+{ id: 'qz-microservices-047', topic: 'microservices', level: 'mid', q: 'Service discovery (Eureka/Consul) giúp gì?', options: ['Mã hoá TLS giữa service', 'Client tìm instance healthy động theo registry, không hard-code host', 'Lưu session user', 'Giới hạn rate request'], answer: 1, explain: `**Tóm tắt:** Service đăng ký instance vào registry; client query registry để gọi instance healthy, hỗ trợ scale/replace động.\n\n### Vì sao các phương án khác sai\n- A: TLS là mTLS/cert.\n- C: session lưu Redis/DB.\n- D: rate limit là gateway.\n\n> Senior tip: Client-side (Ribbon/Spring Cloud LoadBalancer) vs server-side (gateway) discovery; health check quyết định instance available.` },
+{ id: 'qz-microservices-048', topic: 'microservices', level: 'mid', q: 'API Gateway thường chịu trách nhiệm gì?', options: ['Chỉ routing URL', 'Routing, auth, rate limit, aggregation, protocol translation', 'Lưu trữ dữ liệu nghiệp vụ', 'Compile code service'], answer: 1, explain: `**Tóm tắt:** Gateway là điểm vào duy nhất: routing, authn/authz, rate limiting, request aggregation, protocol translation (REST↔gRPC).\n\n### Vì sao các phương án khác sai\n- A: thiếu auth/rate limit → không đủ.\n- C: DB là storage.\n- D: build là CI.\n\n> Senior tip: Tránh business logic trong gateway; giữ stateless để scale ngang.` },
+{ id: 'qz-microservices-049', topic: 'microservices', level: 'mid', q: 'Distributed tracing (OpenTelemetry) primarily cung cấp gì?', options: ['Metric CPU của từng pod', 'Trace end-to-end qua nhiều service với traceId/spanId', 'Log tập trung', 'Backup DB'], answer: 1, explain: `**Tóm tắt:** Trace gắn traceId/spanId qua header (traceparent) để theo dõi một request đi qua nhiều service, tìm bottleneck.\n\n### Vì sao các phương án khác sai\n- A: metric là Prometheus.\n- C: log tập trung là ELK/Loki.\n- D: backup là DB ops.\n\n> Senior tip: Propagate context qua messaging (Kafka headers) để trace không bị đứt.` },
+{ id: 'qz-microservices-050', topic: 'microservices', level: 'mid', q: 'Kafka consumer group đảm bảo điều gì về thứ tự message?', options: ['Thứ tự toàn cục trên topic', 'Thứ tự được bảo toàn trong mỗi partition; cùng key → cùng partition', 'Thứ tự ngẫu nhiên giữa các consumer', 'Không có đảm bảo nào'], answer: 1, explain: `**Tóm tắt:** Kafka chỉ bảo toàn thứ tự trong một partition; message có cùng key được hash vào cùng partition → xử lý theo thứ tự per key.\n\n### Vì sao các phương án khác sai\n- A: topic có nhiều partition → không có thứ tự toàn cục.\n- C: consumer group chia partition, mỗi partition một consumer → thứ tự trong partition vẫn giữ.\n- D: có đảm bảo per-partition.\n\n> Senior tip: Nếu cần thứ tự theo entity, dùng entityId làm key.` },
+{ id: 'qz-microservices-051', topic: 'microservices', level: 'lead', multi: true, q: 'Để retry an toàn với Kafka consumer (Chọn 2)', options: ['Commit offset trước khi xử lý', 'Xử lý idempotent theo message key/id', 'Dùng manual commit sau khi xử lý xong', 'Tăng partitions để retry nhanh hơn', 'Disable rebalance'], answer: [1, 2], explain: `**Tóm tắt:** Idempotent processing + manual commit sau xử lý đảm bảo at-least-once không duplicate side-effect.\n\n### Vì sao đúng\n- Idempotent: xử lý lại cùng message không tạo duplicate (dedupe theo id).\n- Manual commit sau xử lý: crash giữa chừng → reprocess, không mất message.\n\n### Vì sao các phương án khác sai\n- A: commit trước xử lý → mất message nếu crash.\n- D: thêm partition không liên quan retry.\n- E: rebalance cần cho scale.\n\n> Senior tip: Kết hợp dead-letter topic cho poison pill.` },
+{ id: 'qz-microservices-052', topic: 'microservices', level: 'mid', q: 'Choreography saga vs orchestration saga: khi nào chọn orchestration?', options: ['Khi có ≤ 2 service và flow đơn giản', 'Khi flow phức tạp, nhiều bước, cần quan sát tập trung và retry/compensation rõ ràng', 'Khi không cần compensation', 'Khi dùng Kafka'], answer: 1, explain: `**Tóm tắt:** Flow phức tạp → orchestrator tập trung giúp theo dõi, retry, compensation rõ ràng; flow đơn giản → choreography đủ.\n\n### Vì sao các phương án khác sai\n- A: flow đơn giản nên choreography.\n- C: saga luôn cần compensation.\n- D: broker không quyết định kiểu saga.\n\n> Senior tip: Orchestrator có thể trở thành SPOF; làm nó resilient + observable.` },
 {
   id: 'qz-banking-028',
-  topic: 'banking',
+  topic: 'banking', level: 'senior',
   q: 'Khách A chuyển 1.000.000 VND sang khách B, phí 10.000 VND do A chịu. Theo ghi sổ kép (double-entry bookkeeping), ít nhất mấy bút toán và ghi vào tài khoản nào là đúng?',
   options: [
     '1 bút toán: nợ A 1.010.000, có B 1.000.000',
@@ -3277,7 +3277,7 @@ Tổng:              1.010.000   =  1.010.000  cân bằng
 },
 {
   id: 'qz-banking-029',
-  topic: 'banking',
+  topic: 'banking', level: 'senior',
   q: 'Khách nhấn nút "Gửi" chuyển tiền hai lần nhanh, ứng dụng gửi hai HTTP request cùng idempotency key lên server. Server nhận cả hai request song song trên hai luồng khác nhau. Cách xử lý đúng là gì?',
   options: [
     'Xử lý cả hai request vì chúng đến trên hai luồng khác nhau',
@@ -3324,7 +3324,7 @@ Kiểm tra-lưu key trong cùng transaction với bút toán làm toàn bộ th�
 },
 {
   id: 'qz-banking-030',
-  topic: 'banking',
+  topic: 'banking', level: 'senior',
   q: 'File đối soát từ đối tác không có mã tham chiếu chung với hệ thống của bạn, chỉ có số tiền, thời gian và hướng giao dịch. Làm sao đối soát đúng?',
   options: [
     'So sánh tổng tiền cuối ngày; nếu tổng bằng nhau thì coi như tất cả giao dịch đều khớp',
@@ -3360,7 +3360,7 @@ Nếu đối tác có hai dòng 1.000.000 VND trong cùng cửa sổ 5 phút, h�
 },
 {
   id: 'qz-banking-031',
-  topic: 'banking',
+  topic: 'banking', level: 'lead',
   multi: true,
   q: 'Giao dịch chuyển tiền sang đối tác: hệ thống của bạn đã trừ tiền và gửi yêu cầu qua API đối tác, nhưng đối tác trả timeout (không có phản hồi rõ ràng). Giao dịch treo ở trạng thái PENDING. Các xử lý nào đúng? (Chọn 2)',
   options: [
@@ -3405,7 +3405,7 @@ Trạng thái PENDING:
 },
 {
   id: 'qz-banking-032',
-  topic: 'banking',
+  topic: 'banking', level: 'mid',
   q: 'Backend Java cần tích hợp chuyển tiền ngay (real-time payment) qua hệ thống thanh toán tức thời dùng ISO 20022. So sánh với kết nối thẻ qua ISO 8583, phát biểu nào đúng ở mức khái niệm?',
   options: [
     'ISO 20022 là bản nén của ISO 8583 để truyền nhanh hơn trên mạng chậm',
@@ -3437,7 +3437,7 @@ ISO 20022 thông điệp dài, có cấu trúc, dễ mở rộng, mang nhiều t
 },
 {
   id: 'qz-banking-033',
-  topic: 'banking',
+  topic: 'banking', level: 'mid',
   q: 'Khách gọi tổng đài hỗ trợ quên số thẻ, yêu cầu nhân viên đọc lại toàn bộ số thẻ (PAN) và mã CVV để xác thực chủ thẻ trước khi hỗ trợ. Cách xử lý đúng theo PCI DSS là gì?',
   options: [
     'Nhân viên đọc lại toàn bộ PAN và CVV vì khách là chủ thẻ, đây là cách xác thực nhanh nhất',
@@ -3470,7 +3470,7 @@ Xác thực chủ thẻ nên dùng các kênh khác: OTP gửi đến điện th
 },
 {
   id: 'qz-banking-034',
-  topic: 'banking',
+  topic: 'banking', level: 'mid',
   q: 'Phí chuyển tiền là 0.1% số tiền, tính bằng BigDecimal. Với giao dịch 100.005 VND, phát biểu nào đúng về cách tính và làm tròn phí?',
   options: [
     'Dùng double tính rồi làm tròn ở cuối là chính xác vì sai số nhỏ không quan trọng với số tiền nhỏ',
@@ -3502,7 +3502,7 @@ Ví dụ sai số tích lũy: nếu mỗi giao dịch bị lệch 1-2 đồng do
 },
 {
   id: 'qz-banking-035',
-  topic: 'banking',
+  topic: 'banking', level: 'senior',
   q: 'Ngân hàng đặt cut-off 15h30. Khách A chuyển tiền vào thứ Sáu 15h29, khách B chuyển vào thứ Sáu 15h31. Thứ Bảy và Chủ Nhật là cuối tuần, thứ Hai là ngày lễ quốc gia. Value date (ngày giá trị) của mỗi giao dịch là ngày nào?',
   options: [
     'Cả hai đều value date thứ Sáu vì giao dịch cùng ngày',
@@ -3533,7 +3533,7 @@ Thuật ngữ:
 },
 {
   id: 'qz-banking-036',
-  topic: 'banking',
+  topic: 'banking', level: 'lead',
   multi: true,
   q: 'Thiết kế API chuyển tiền để chống yêu cầu trùng do client retry. Thực hành nào đúng về idempotency key? (Chọn 2)',
   options: [
@@ -3563,7 +3563,7 @@ Thuật ngữ:
 },
 {
   id: 'qz-banking-037',
-  topic: 'banking',
+  topic: 'banking', level: 'lead',
   multi: true,
   q: 'Giảm phạm vi hệ thống phải tuân thủ PCI DSS (PCI scope) khi nhận thanh toán thẻ. Hành động nào đúng? (Chọn 2)',
   options: [
@@ -3594,7 +3594,7 @@ Thuật ngữ:
 > Senior tip: Rà soát toàn bộ chuỗi: log ứng dụng, APM/tracing, message queue, error tracker và bản sao lưu. Nhiều sự cố lộ thẻ đến từ hệ thống quan sát (observability) hoặc dump lỗi, không chỉ từ cơ sở dữ liệu chính.`
 }
 ,
-{ id: 'qz-design-091', topic: 'design', q: 'Hệ thống có 10.000 người dùng đồng thời, mỗi người gửi 1 request/giây. Ước lượng QPS và dung lượng lưu trữ log trong 1 ngày nếu mỗi request log 2 bytes?', options: ['QPS = 10.000, log = 1,7 GB/ngày', 'QPS = 1.000, log = 170 MB/ngày', 'QPS = 100.000, log = 17 GB/ngày', 'QPS = 10.000, log = 170 GB/ngày'], answer: 0, explain: `**Tóm tắt:** QPS = số người dùng đồng thời × request/người/giây = 10.000; log/ngày = 10.000 × 2 bytes × 86.400 giây ≈ 1,7 GB.
+{ id: 'qz-design-091', topic: 'design', level: 'senior', q: 'Hệ thống có 10.000 người dùng đồng thời, mỗi người gửi 1 request/giây. Ước lượng QPS và dung lượng lưu trữ log trong 1 ngày nếu mỗi request log 2 bytes?', options: ['QPS = 10.000, log = 1,7 GB/ngày', 'QPS = 1.000, log = 170 MB/ngày', 'QPS = 100.000, log = 17 GB/ngày', 'QPS = 10.000, log = 170 GB/ngày'], answer: 0, explain: `**Tóm tắt:** QPS = số người dùng đồng thời × request/người/giây = 10.000; log/ngày = 10.000 × 2 bytes × 86.400 giây ≈ 1,7 GB.
 
 ### Vì sao đúng
 - QPS (Queries Per Second): 10.000 × 1 = 10.000.
@@ -3606,7 +3606,7 @@ Thuật ngữ:
 - **Log = 170 GB**: sai đơn vị, tính 2 bytes thành 200 bytes hoặc nhân thêm 100.
 
 > Senior tip: Luôn ghi rõ giả định (DAU, peak factor, payload size) trước khi tính; phỏng vấn đánh giá quá trình hơn kết quả.` },
-{ id: 'qz-design-092', topic: 'design', multi: true, q: 'Cache-aside (lazy loading) phù hợp khi nào? (Chọn 2)', options: ['Dữ liệu đọc nhiều, ít thay đổi', 'Dữ liệu cần nhất quán nghiêm ngặt tức thời', 'Cache warm-up không cần thiết', 'Dữ liệu ghi nhiều, cần đồng bộ cache ngay'], answer: [0, 2], explain: `**Tóm tắt:** Cache-aside đọc từ cache, miss thì đọc DB rồi ghi cache; phù hợp dữ liệu đọc nhiều và chấp nhận cache miss đầu tiên.
+{ id: 'qz-design-092', topic: 'design', level: 'lead', multi: true, q: 'Cache-aside (lazy loading) phù hợp khi nào? (Chọn 2)', options: ['Dữ liệu đọc nhiều, ít thay đổi', 'Dữ liệu cần nhất quán nghiêm ngặt tức thời', 'Cache warm-up không cần thiết', 'Dữ liệu ghi nhiều, cần đồng bộ cache ngay'], answer: [0, 2], explain: `**Tóm tắt:** Cache-aside đọc từ cache, miss thì đọc DB rồi ghi cache; phù hợp dữ liệu đọc nhiều và chấp nhận cache miss đầu tiên.
 
 ### Vì sao đúng
 - **Dữ liệu đọc nhiều, ít thay đổi**: cache hit cao, giảm tải DB.
@@ -3617,7 +3617,7 @@ Thuật ngữ:
 - **Dữ liệu ghi nhiều, cần đồng bộ cache ngay**: nên dùng write-through/write-behind thay vì cache-aside.
 
 > Senior tip: Cache-aside đơn giản nhưng dễ stale; luôn có TTL và chiến lược invalidation rõ ràng.` },
-{ id: 'qz-design-093', topic: 'design', q: 'Consistent hashing giải quyết vấn đề gì khi thêm/bớt node cache?', options: ['Phân phối đều key theo hash modulo N', 'Chỉ remap một phần nhỏ key khi topology thay đổi', 'Đảm bảo không có key nào bị mất', 'Tăng tốc độ hash function'], answer: 1, explain: `**Tóm tắt:** Consistent hashing đặt node trên vòng tròn hash; khi thêm/bớt node chỉ remap các key thuộc cung lân cận, không phải toàn bộ.
+{ id: 'qz-design-093', topic: 'design', level: 'senior', q: 'Consistent hashing giải quyết vấn đề gì khi thêm/bớt node cache?', options: ['Phân phối đều key theo hash modulo N', 'Chỉ remap một phần nhỏ key khi topology thay đổi', 'Đảm bảo không có key nào bị mất', 'Tăng tốc độ hash function'], answer: 1, explain: `**Tóm tắt:** Consistent hashing đặt node trên vòng tròn hash; khi thêm/bớt node chỉ remap các key thuộc cung lân cận, không phải toàn bộ.
 
 ### Vì sao đúng
 - Mỗi node quản lý một cung trên vòng; thay đổi node chỉ ảnh hưởng key trong cung đó → remap tối thiểu, cache hit rate ổn định.
@@ -3628,7 +3628,7 @@ Thuật ngữ:
 - **Tăng tốc độ hash function**: không liên quan; hash function vẫn như cũ.
 
 > Senior tip: Dùng virtual node để cân bằng tải khi node có công suất khác nhau.` },
-{ id: 'qz-design-094', topic: 'design', q: 'Sharding theo key (range sharding) có rủi ro gì phổ biến?', options: ['Hot spot khi key phân bố lệch', 'Không thể join giữa shard', 'Tốn bộ nhớ metadata', 'Không hỗ trợ transaction'], answer: 0, explain: `**Tóm tắt:** Range sharding chia key theo khoảng; nếu dữ liệu phân bố lệch (hot key) một shard bị quá tải.
+{ id: 'qz-design-094', topic: 'design', level: 'mid', q: 'Sharding theo key (range sharding) có rủi ro gì phổ biến?', options: ['Hot spot khi key phân bố lệch', 'Không thể join giữa shard', 'Tốn bộ nhớ metadata', 'Không hỗ trợ transaction'], answer: 0, explain: `**Tóm tắt:** Range sharding chia key theo khoảng; nếu dữ liệu phân bố lệch (hot key) một shard bị quá tải.
 
 ### Vì sao đúng
 - Hot spot: ví dụ user id tăng dần hoặc celebrity account tập trung traffic vào một shard.
@@ -3639,7 +3639,7 @@ Thuật ngữ:
 - **Không hỗ trợ transaction**: một số DB hỗ trợ distributed transaction.
 
 > Senior tip: Hash sharding giảm hot spot nhưng làm range query khó; chọn theo pattern truy vấn.` },
-{ id: 'qz-design-095', topic: 'design', q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chiefly ở?', options: ['Độ trễ ghi và đảm bảo nhất quán', 'Kích thước dữ liệu', 'Số lượng replica', 'Giao thức mạng'], answer: 0, explain: `**Tóm tắt:** Sync chờ replica xác nhận trước khi trả về client (chậm hơn nhưng nhất quán); async trả về ngay (nhanh hơn nhưng có thể mất dữ liệu nếu primary chết).
+{ id: 'qz-design-095', topic: 'design', level: 'mid', q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chiefly ở?', options: ['Độ trễ ghi và đảm bảo nhất quán', 'Kích thước dữ liệu', 'Số lượng replica', 'Giao thức mạng'], answer: 0, explain: `**Tóm tắt:** Sync chờ replica xác nhận trước khi trả về client (chậm hơn nhưng nhất quán); async trả về ngay (nhanh hơn nhưng có thể mất dữ liệu nếu primary chết).
 
 ### Vì sao đúng
 - Sync: độ trễ ghi cao hơn, RPO ≈ 0. Async: độ trễ thấp, RPO > 0.
@@ -3650,7 +3650,7 @@ Thuật ngữ:
 - **Giao thức mạng**: cả hai đều dùng TCP.
 
 > Senior tip: Production thường dùng semi-sync để cân bằng giữa độ trễ và an toàn.` },
-{ id: 'qz-design-096', topic: 'design', multi: true, q: 'Trong CAP theorem, khi partition xảy ra, hệ thống phải chọn? (Chọn 2)', options: ['Nhất quán (Consistency)', 'Khả dụng (Availability)', 'Phân vùng (Partition tolerance) - bắt buộc', 'Hiệu năng (Performance)'], answer: [0, 1], explain: `**Tóm tắt:** Partition tolerance là bắt buộc trong hệ thống phân tán; khi partition xảy ra phải chọn giữa Consistency và Availability.
+{ id: 'qz-design-096', topic: 'design', level: 'senior', multi: true, q: 'Trong CAP theorem, khi partition xảy ra, hệ thống phải chọn? (Chọn 2)', options: ['Nhất quán (Consistency)', 'Khả dụng (Availability)', 'Phân vùng (Partition tolerance) - bắt buộc', 'Hiệu năng (Performance)'], answer: [0, 1], explain: `**Tóm tắt:** Partition tolerance là bắt buộc trong hệ thống phân tán; khi partition xảy ra phải chọn giữa Consistency và Availability.
 
 ### Vì sao đúng
 - **Nhất quán**: trả về dữ liệu mới nhất hoặc lỗi.
@@ -3661,7 +3661,7 @@ Thuật ngữ:
 - **Hiệu năng**: không phải phần của CAP.
 
 > Senior tip: PACELC bổ sung: khi không partition, trade-off giữa latency và consistency.` },
-{ id: 'qz-design-097', topic: 'design', q: 'Idempotency trong API thanh toán đạt được bằng cách nào?', options: ['Dùng idempotency key do client gửi, server lưu kết quả theo key', 'Dùng transaction ACID', 'Dùng retry với exponential backoff', 'Dùng distributed lock'], answer: 0, explain: `**Tóm tắt:** Client gửi idempotency key; server thực hiện một lần và lưu kết quả; request lặp lại trả về kết quả cũ.
+{ id: 'qz-design-097', topic: 'design', level: 'senior', q: 'Idempotency trong API thanh toán đạt được bằng cách nào?', options: ['Dùng idempotency key do client gửi, server lưu kết quả theo key', 'Dùng transaction ACID', 'Dùng retry với exponential backoff', 'Dùng distributed lock'], answer: 0, explain: `**Tóm tắt:** Client gửi idempotency key; server thực hiện một lần và lưu kết quả; request lặp lại trả về kết quả cũ.
 
 ### Vì sao đúng
 - Idempotency key đảm bảo retry không tạo duplicate charge.
@@ -3672,7 +3672,7 @@ Thuật ngữ:
 - **Distributed lock**: có thể ngăn race nhưng không lưu kết quả để trả lại.
 
 > Senior tip: Lưu key + response hash với TTL; xử lý concurrent request cùng key bằng lock.` },
-{ id: 'qz-design-098', topic: 'design', q: 'Queue (message queue) khác stream (event log) chủ yếu ở?', options: ['Queue xoá message sau khi consume; stream giữ log và cho replay', 'Queue nhanh hơn stream', 'Stream không hỗ trợ consumer group', 'Queue chỉ dùng cho sync'], answer: 0, explain: `**Tóm tắt:** Queue (RabbitMQ) xoá message sau acknowledge; stream (Kafka) giữ log bất biến cho replay và nhiều consumer group.
+{ id: 'qz-design-098', topic: 'design', level: 'mid', q: 'Queue (message queue) khác stream (event log) chủ yếu ở?', options: ['Queue xoá message sau khi consume; stream giữ log và cho replay', 'Queue nhanh hơn stream', 'Stream không hỗ trợ consumer group', 'Queue chỉ dùng cho sync'], answer: 0, explain: `**Tóm tắt:** Queue (RabbitMQ) xoá message sau acknowledge; stream (Kafka) giữ log bất biến cho replay và nhiều consumer group.
 
 ### Vì sao đúng
 - Stream giữ offset, cho replay và xử lý lại; queue truyền thống xoá sau consume.
@@ -3683,7 +3683,7 @@ Thuật ngữ:
 - **Queue chỉ dùng cho sync**: queue thường dùng async.
 
 > Senior tip: Chọn queue cho task work; stream cho event sourcing và analytics.` },
-{ id: 'qz-design-099', topic: 'design', q: 'CDN giúp giảm latency chủ yếu bằng cách nào?', options: ['Cache nội dung tĩnh tại edge gần người dùng', 'Tăng băng thông server gốc', 'Nén dữ liệu', 'Mã hóa TLS'], answer: 0, explain: `**Tóm tắt:** CDN đặt bản sao nội dung tĩnh tại các điểm edge gần người dùng, giảm RTT.
+{ id: 'qz-design-099', topic: 'design', level: 'senior', q: 'CDN giúp giảm latency chủ yếu bằng cách nào?', options: ['Cache nội dung tĩnh tại edge gần người dùng', 'Tăng băng thông server gốc', 'Nén dữ liệu', 'Mã hóa TLS'], answer: 0, explain: `**Tóm tắt:** CDN đặt bản sao nội dung tĩnh tại các điểm edge gần người dùng, giảm RTT.
 
 ### Vì sao đúng
 - Edge cache giảm khoảng cách vật lý, giảm latency và tải origin.
@@ -3694,7 +3694,7 @@ Thuật ngữ:
 - **Mã hóa TLS**: bảo mật, không giảm latency.
 
 > Senior tip: Cache-control headers và invalidation chiến lược quyết định hiệu quả CDN.` },
-{ id: 'qz-design-100', topic: 'design', multi: true, q: 'Hot key problem trong cache/DB thường xử lý bằng? (Chọn 2)', options: ['Local cache + TTL ngắn', 'Shard key theo hash của key', 'Replicate hot key trên nhiều node', 'Tăng TTL lên rất lớn'], answer: [0, 2], explain: `**Tóm tắt:** Hot key tập trung traffic; xử lý bằng local cache và replicate hot key trên nhiều node.
+{ id: 'qz-design-100', topic: 'design', level: 'lead', multi: true, q: 'Hot key problem trong cache/DB thường xử lý bằng? (Chọn 2)', options: ['Local cache + TTL ngắn', 'Shard key theo hash của key', 'Replicate hot key trên nhiều node', 'Tăng TTL lên rất lớn'], answer: [0, 2], explain: `**Tóm tắt:** Hot key tập trung traffic; xử lý bằng local cache và replicate hot key trên nhiều node.
 
 ### Vì sao đúng
 - **Local cache + TTL ngắn**: giảm tải remote cache/DB.
@@ -3704,7 +3704,7 @@ Thuật ngữ:
 - **Shard key theo hash của key**: không giải quyết hot key vì cùng key hash về cùng shard.
 - **Tăng TTL lên rất lớn**: có thể stale, không phân tán tải.
 
-> Senior tip: Phát hiện hot key bằng metrics và tự động replicate.` }, { id: 'qz-banking-038', topic: 'banking', q: 'Trong hệ thống ledger ngân hàng, một giao dịch chuyển tiền bắt buộc phải ghi bao nhiêu bút toán để đảm bảo nguyên tắc double-entry?', options: ['1 bút toán ghi nợ tài khoản nguồn', '2 bút toán: ghi nợ nguồn và ghi có đích', '3 bút toán: nợ nguồn, có đích và phí', '4 bút toán: nợ nguồn, có đích, phí và thuế'], answer: 1, explain: `**Tóm tắt:** Double-entry ledger yêu cầu mỗi giao dịch có ít nhất 2 bút toán cân bằng: ghi nợ (debit) tài khoản nguồn và ghi có (credit) tài khoản đích, tổng nợ = tổng có.
+> Senior tip: Phát hiện hot key bằng metrics và tự động replicate.` }, { id: 'qz-banking-038', topic: 'banking', level: 'mid', q: 'Trong hệ thống ledger ngân hàng, một giao dịch chuyển tiền bắt buộc phải ghi bao nhiêu bút toán để đảm bảo nguyên tắc double-entry?', options: ['1 bút toán ghi nợ tài khoản nguồn', '2 bút toán: ghi nợ nguồn và ghi có đích', '3 bút toán: nợ nguồn, có đích và phí', '4 bút toán: nợ nguồn, có đích, phí và thuế'], answer: 1, explain: `**Tóm tắt:** Double-entry ledger yêu cầu mỗi giao dịch có ít nhất 2 bút toán cân bằng: ghi nợ (debit) tài khoản nguồn và ghi có (credit) tài khoản đích, tổng nợ = tổng có.
 
 ### Vì sao đúng
 - **2 bút toán: ghi nợ nguồn và ghi có đích**: nguyên tắc cân bằng kế toán, tổng debit = total credit.
@@ -3714,7 +3714,7 @@ Thuật ngữ:
 - **3/4 bút toán**: phí và thuế chỉ là bút toán bổ sung nếu có.
 
 > Senior tip: Luôn kiểm tra invariant tổng debit = total credit trước khi commit.` },
-{ id: 'qz-banking-039', topic: 'banking', multi: true, q: 'Idempotency trong API chuyển tiền đạt được bằng cách nào? (Chọn 2)', options: ['Client gửi Idempotency-Key unique cho mỗi request logic', 'Server lưu key đã xử lý và trả lại kết quả cũ nếu key trùng', 'Retry request với key mới mỗi lần', 'Dùng timestamp làm key'], answer: [0, 1], explain: `**Tóm tắt:** Idempotency đảm bảo retry không tạo duplicate giao dịch: client gửi key unique, server lưu và trả kết quả cũ nếu key đã xử lý.
+{ id: 'qz-banking-039', topic: 'banking', level: 'lead', multi: true, q: 'Idempotency trong API chuyển tiền đạt được bằng cách nào? (Chọn 2)', options: ['Client gửi Idempotency-Key unique cho mỗi request logic', 'Server lưu key đã xử lý và trả lại kết quả cũ nếu key trùng', 'Retry request với key mới mỗi lần', 'Dùng timestamp làm key'], answer: [0, 1], explain: `**Tóm tắt:** Idempotency đảm bảo retry không tạo duplicate giao dịch: client gửi key unique, server lưu và trả kết quả cũ nếu key đã xử lý.
 
 ### Vì sao đúng
 - **Client gửi Idempotency-Key unique cho mỗi request logic**: mỗi nghiệp vụ chuyển tiền có một key duy nhất.
@@ -3725,7 +3725,7 @@ Thuật ngữ:
 - **Dùng timestamp làm key**: không unique khi retry nhanh; dễ collision.
 
 > Senior tip: Lưu idempotency key với TTL và trạng thái processing/completed; xử lý concurrent cùng key bằng lock hoặc unique constraint.` },
-{ id: 'qz-banking-040', topic: 'banking', q: 'Đối soát (reconciliation) giữa ledger nội bộ và sao kê ngân hàng thường chạy khi nào và mục đích chính?', options: ['Chạy real-time mỗi giây để chặn giao dịch', 'Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh', 'Chạy khi user báo lỗi', 'Chạy khi deploy hệ thống'], answer: 1, explain: `**Tóm tắt:** Reconciliation thường chạy batch định kỳ (cuối ngày/cut-off) để so khớp ledger nội bộ với sao kê ngân hàng, phát hiện chênh lệch và điều chỉnh.
+{ id: 'qz-banking-040', topic: 'banking', level: 'mid', q: 'Đối soát (reconciliation) giữa ledger nội bộ và sao kê ngân hàng thường chạy khi nào và mục đích chính?', options: ['Chạy real-time mỗi giây để chặn giao dịch', 'Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh', 'Chạy khi user báo lỗi', 'Chạy khi deploy hệ thống'], answer: 1, explain: `**Tóm tắt:** Reconciliation thường chạy batch định kỳ (cuối ngày/cut-off) để so khớp ledger nội bộ với sao kê ngân hàng, phát hiện chênh lệch và điều chỉnh.
 
 ### Vì sao đúng
 - **Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh**: phù hợp với chu kỳ sao kê ngân hàng.
@@ -3736,7 +3736,7 @@ Thuật ngữ:
 - **Khi deploy**: không liên quan.
 
 > Senior tip: Theo dõi unmatched items aging; alert nếu item chưa match quá SLA.` },
-{ id: 'qz-banking-041', topic: 'banking', q: 'Giao dịch treo (pending/hold) trên tài khoản thường được xử lý thế nào?', options: ['Luôn trừ tiền vĩnh viễn ngay lập tức', 'Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định', 'Bỏ qua không ghi ledger', 'Chỉ ghi log, không ảnh hưởng số dư'], answer: 1, explain: `**Tóm tắt:** Pending/hold tạo reservation tạm thời trên available balance; nếu không settle trong thời gian quy định thì giải phóng hold.
+{ id: 'qz-banking-041', topic: 'banking', level: 'mid', q: 'Giao dịch treo (pending/hold) trên tài khoản thường được xử lý thế nào?', options: ['Luôn trừ tiền vĩnh viễn ngay lập tức', 'Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định', 'Bỏ qua không ghi ledger', 'Chỉ ghi log, không ảnh hưởng số dư'], answer: 1, explain: `**Tóm tắt:** Pending/hold tạo reservation tạm thời trên available balance; nếu không settle trong thời gian quy định thì giải phóng hold.
 
 ### Vì sao đúng
 - **Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định**: bảo vệ tiền khách nhưng không finalize.
@@ -3747,7 +3747,7 @@ Thuật ngữ:
 - **Chỉ ghi log**: không bảo vệ số dư.
 
 > Senior tip: Phân biệt available balance vs ledger balance; hold expiry job phải idempotent.` },
-{ id: 'qz-banking-042', topic: 'banking', q: 'ISO 8583 và ISO 20022 khác nhau cơ bản ở điểm nào?', options: ['ISO 8583 là XML phong phú, ISO 20022 là binary compat', 'ISO 8583 là định dạng message card payment truyền thống (binary/field-based), ISO 20022 là chuẩn XML/JSON phong phú dùng cho payments hiện đại', 'Cả hai đều giống nhau, chỉ khác version', 'ISO 20022 chỉ dùng cho crypto'], answer: 1, explain: `**Tóm tắt:** ISO 8583 là chuẩn message cho card payment truyền thống (field-based/binary); ISO 20022 là chuẩn dữ liệu phong phú (XML/JSON) cho payments hiện đại.
+{ id: 'qz-banking-042', topic: 'banking', level: 'mid', q: 'ISO 8583 và ISO 20022 khác nhau cơ bản ở điểm nào?', options: ['ISO 8583 là XML phong phú, ISO 20022 là binary compat', 'ISO 8583 là định dạng message card payment truyền thống (binary/field-based), ISO 20022 là chuẩn XML/JSON phong phú dùng cho payments hiện đại', 'Cả hai đều giống nhau, chỉ khác version', 'ISO 20022 chỉ dùng cho crypto'], answer: 1, explain: `**Tóm tắt:** ISO 8583 là chuẩn message cho card payment truyền thống (field-based/binary); ISO 20022 là chuẩn dữ liệu phong phú (XML/JSON) cho payments hiện đại.
 
 ### Vì sao đúng
 - **ISO 8583 field-based/binary, ISO 20022 XML/JSON phong phú**: mô tả đúng bản chất.
@@ -3758,7 +3758,7 @@ Thuật ngữ:
 - **ISO 20022 chỉ crypto**: sai.
 
 > Senior tip: Migration ISO 20022 cần mapping field và xử lý data truncation; test interoperability.` },
-{ id: 'qz-banking-043', topic: 'banking', q: 'Theo PCI DSS, dữ liệu thẻ nào KHÔNG được lưu trữ sau khi giao dịch hoàn tất?', options: ['PAN (masked)', 'CVV/CVC (sensitive authentication data)', 'Ngày hết hạn', 'Tên chủ thẻ'], answer: 1, explain: `**Tóm tắt:** PCI DSS cấm lưu trữ sensitive authentication data như CVV/CVC sau khi authorization; PAN phải được mask/truncate.
+{ id: 'qz-banking-043', topic: 'banking', level: 'mid', q: 'Theo PCI DSS, dữ liệu thẻ nào KHÔNG được lưu trữ sau khi giao dịch hoàn tất?', options: ['PAN (masked)', 'CVV/CVC (sensitive authentication data)', 'Ngày hết hạn', 'Tên chủ thẻ'], answer: 1, explain: `**Tóm tắt:** PCI DSS cấm lưu trữ sensitive authentication data như CVV/CVC sau khi authorization; PAN phải được mask/truncate.
 
 ### Vì sao đúng
 - **CVV/CVC (sensitive authentication data)**: không được lưu sau authorization, dù mã hóa.
@@ -3769,7 +3769,7 @@ Thuật ngữ:
 - **Tên chủ thẻ**: có thể lưu.
 
 > Senior tip: Rà soát log, backup, analytics để đảm bảo không lưu CVV ở bất kỳ đâu.` },
-{ id: 'qz-banking-044', topic: 'banking', q: 'Khi tính toán tiền tệ trong Java, nên dùng kiểu dữ liệu nào để tránh lỗi làm tròn?', options: ['float/double', 'int (đơn vị cents)', 'BigDecimal với scale và rounding mode rõ ràng', 'String'], answer: 2, explain: `**Tóm tắt:** BigDecimal với scale và rounding mode rõ ràng là cách an toàn để tính tiền; float/double có lỗi biểu diễn nhị phân.
+{ id: 'qz-banking-044', topic: 'banking', level: 'mid', q: 'Khi tính toán tiền tệ trong Java, nên dùng kiểu dữ liệu nào để tránh lỗi làm tròn?', options: ['float/double', 'int (đơn vị cents)', 'BigDecimal với scale và rounding mode rõ ràng', 'String'], answer: 2, explain: `**Tóm tắt:** BigDecimal với scale và rounding mode rõ ràng là cách an toàn để tính tiền; float/double có lỗi biểu diễn nhị phân.
 
 ### Vì sao đúng
 - **BigDecimal với scale và rounding mode rõ ràng**: chính xác, kiểm soát làm tròn.
@@ -3780,7 +3780,7 @@ Thuật ngữ:
 - **String**: không tính toán được.
 
 > Senior tip: Dùng BigDecimal và đặt scale/rounding mode thống nhất.` },
-{ id: 'qz-banking-045', topic: 'banking', q: 'Giờ cut-off trong xử lý thanh toán batch có ý nghĩa gì?', options: ['Thời điểm hệ thống restart', 'Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo', 'Thời gian timeout của API', 'Giờ bảo trì hệ thống'], answer: 1, explain: `**Tóm tắt:** Cut-off là mốc thời gian: giao dịch sau cut-off được xử lý ở batch/chu kỳ tiếp theo, ảnh hưởng settlement date.
+{ id: 'qz-banking-045', topic: 'banking', level: 'mid', q: 'Giờ cut-off trong xử lý thanh toán batch có ý nghĩa gì?', options: ['Thời điểm hệ thống restart', 'Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo', 'Thời gian timeout của API', 'Giờ bảo trì hệ thống'], answer: 1, explain: `**Tóm tắt:** Cut-off là mốc thời gian: giao dịch sau cut-off được xử lý ở batch/chu kỳ tiếp theo, ảnh hưởng settlement date.
 
 ### Vì sao đúng
 - **Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo**: đúng định nghĩa cut-off.
@@ -3789,7 +3789,7 @@ Thuật ngữ:
 - **Restart/timeout/bảo trì**: không liên quan.
 
 > Senior tip: Hiển thị cut-off rõ cho user và cảnh báo khi gần cut-off.` },
-{ id: 'qz-banking-046', topic: 'banking', multi: true, q: 'Khi retry giao dịch thanh toán thất bại, cần đảm bảo những điều gì? (Chọn 2)', options: ['Sử dụng idempotency key để tránh duplicate', 'Retry với backoff và jitter', 'Retry ngay lập tức không giới hạn', 'Bỏ qua lỗi và trả success'], answer: [0, 1], explain: `**Tóm tắt:** Retry an toàn cần idempotency key và backoff+jitter để tránh duplicate và thundering herd.
+{ id: 'qz-banking-046', topic: 'banking', level: 'lead', multi: true, q: 'Khi retry giao dịch thanh toán thất bại, cần đảm bảo những điều gì? (Chọn 2)', options: ['Sử dụng idempotency key để tránh duplicate', 'Retry với backoff và jitter', 'Retry ngay lập tức không giới hạn', 'Bỏ qua lỗi và trả success'], answer: [0, 1], explain: `**Tóm tắt:** Retry an toàn cần idempotency key và backoff+jitter để tránh duplicate và thundering herd.
 
 ### Vì sao đúng
 - **Idempotency key**: tránh duplicate giao dịch.
@@ -3800,7 +3800,7 @@ Thuật ngữ:
 - **Bỏ qua lỗi trả success**: mất tiền/dữ liệu.
 
 > Senior tip: Có max retry và dead-letter queue cho giao dịch không settle.` },
-{ id: 'qz-banking-047', topic: 'banking', q: 'Ledger append-only (chỉ thêm, không sửa/xoá) mang lại lợi ích chính nào?', options: ['Giảm dung lượng lưu trữ', 'Audit trail đầy đủ và khả năng reconstruct trạng thái tại mọi thời điểm', 'Tăng tốc độ ghi', 'Đơn giản hoá schema'], answer: 1, explain: `**Tóm tắt:** Append-only ledger giữ mọi bút toán, cho phép audit đầy đủ và reconstruct balance tại bất kỳ thời điểm nào.
+{ id: 'qz-banking-047', topic: 'banking', level: 'mid', q: 'Ledger append-only (chỉ thêm, không sửa/xoá) mang lại lợi ích chính nào?', options: ['Giảm dung lượng lưu trữ', 'Audit trail đầy đủ và khả năng reconstruct trạng thái tại mọi thời điểm', 'Tăng tốc độ ghi', 'Đơn giản hoá schema'], answer: 1, explain: `**Tóm tắt:** Append-only ledger giữ mọi bút toán, cho phép audit đầy đủ và reconstruct balance tại bất kỳ thời điểm nào.
 
 ### Vì sao đúng
 - **Audit trail đầy đủ và reconstruct trạng thái tại mọi thời điểm**: cốt lõi append-only.
@@ -3814,7 +3814,7 @@ Thuật ngữ:
   // ===================== scenario (new round) =====================
   {
     id: 'qz-scenario-031',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Service dùng Spring Boot 3.2+ với virtual thread ({{spring.threads.virtual.enabled=true}}). Dưới tải cao, request bị treo, CPU thấp, thread dump cho thấy hàng trăm virtual thread ở trạng thái RUNNABLE nhưng carrier thread (ForkJoinPool) đều bận trong lời gọi HTTP blocking tới đối tác bên trong khối {{synchronized}}. Bước xử lý đúng đầu tiên?',
     options: [
       'Tăng -Xmx để giảm GC pressure',
@@ -3840,7 +3840,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-032',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Dưới tải cao, PostgreSQL báo lỗi {{deadlock detected}} liên tục trên bảng {{orders}} khi cập nhật trạng thái đơn hàng. Hai session cùng cập nhật {{order_items}} và {{orders}} nhưng theo thứ tự ngược nhau. Chọn 2 biện pháp đúng để khắc phục (Chọn 2).',
     options: [
@@ -3866,7 +3866,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-033',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Service Java 21 dùng G1GC. p99 latency bình thường ~50 ms nhưng **mỗi 5–10 phút có đợt spike lên 3–5 giây**, cùng lúc GC log cho thấy Full GC (hoặc G1 long pause) kéo dài 2–4 giây. Heap usage sau GC vẫn cao (~80% heap). Metric {{jvm.gc.pause}} p99 tăng mạnh. Nguyên nhân khả dĩ nhất?',
     options: [
       'Heap quá nhỏ, cần tăng -Xmx',
@@ -3891,7 +3891,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-034',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Sau khi bật Spring Boot DevTools hoặc dùng library sinh class động (CGLIB, ByteBuddy, Groovy), Metaspace usage tăng không ngừng và cuối cùng ném {{OutOfMemoryError: Metaspace}}. Heap vẫn bình thường. Nguyên nhân gốc và cách xử lý?',
     options: [
       'Tăng {{-XX:MaxMetaspaceSize}} lên 1 GB là đủ',
@@ -3920,7 +3920,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-035',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Consumer Kafka (Spring Kafka) xử lý message mất trung bình 2 giây. Cấu hình {{max.poll.interval.ms=300000}} (5 phút), {{max.poll.records=500}}. Sau deploy, consumer group liên tục rebalance, log lặp lại {{Member ... failed to join group: The member ... failed to re-join within the session timeout}}. Chọn 2 nguyên nhân/biện pháp đúng (Chọn 2).',
     options: [
@@ -3949,7 +3949,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-036',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Service reactive (Spring WebFlux + R2DBC) chạy ổn định vài tuần thì bất ngờ báo lỗi {{HikariPool-1 - Connection is not available, request timed out after 30000ms}}. Code dùng {{Mono.fromCallable(() -> blockingJdbcCall())}} và {{.subscribeOn(Schedulers.boundedElastic())}}. Nguyên nhân khả dĩ?',
     options: [
       'R2DBC driver bị leak connection',
@@ -3974,7 +3974,7 @@ Thuật ngữ:
   },
   {
     id: 'qz-scenario-037',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Cache-aside pattern: đọc cache miss → query DB → set cache. Dưới tải cao, cùng một key bị miss đồng thời bởi 100 request, tất cả query DB và set cache → **cache stampede**. Code đã có lock Redis {{SET key:lock NX EX 10}} nhưng vẫn thấy stampede. Lỗi thường gặp?',
     options: [
       'Lock key trùng với data key, bị overwrite khi set cache',
@@ -4015,7 +4015,7 @@ if (lock) {
   },
   {
     id: 'qz-scenario-038',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Service A gọi Service B qua Resilience4j CircuitBreaker. Cấu hình: {{slidingWindowSize=10}}, {{failureRateThreshold=50%}}, {{waitDurationInOpenState=30s}}. Service B chậm (latency p99 5 giây) nhưng **không fail** (trả 200). CircuitBreaker **không mở** (closed), Service A tiếp tục gọi, thread pool A cạn kệ vì chờ B. Chọn 2 cấu hình/biện pháp đúng (Chọn 2).',
     options: [
@@ -4042,7 +4042,7 @@ if (lock) {
   },
   {
     id: 'qz-scenario-039',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Servlet service (Spring MVC, Tomcat) upload file lớn lên S3. Dưới tải cao, request upload chậm (S3 latency 5–10 giây), **Tomcat thread pool (max 200) cạn kệ**, health check fail, pod bị restart. Code dùng {{AmazonS3Client.putObject}} blocking. Cách xử lý đúng?',
     options: [
       'Tăng Tomcat maxThreads lên 1000',
@@ -4068,7 +4068,7 @@ if (lock) {
   },
   {
     id: 'qz-scenario-040',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     q: 'Chạy migration Flyway/Liquibase song song trên 3 pod Kubernetes ({{initContainer}}). Pod 1 chạy migration thành công, pod 2 và 3 báo lỗi {{Lock wait timeout exceeded; try restarting transaction}} trên bảng {{flyway_schema_history}} / {{databasechangeloglock}}. Nguyên nhân và cách xử lý?',
     options: [
       'Database khóa bảng history, cần restart DB',
@@ -4095,7 +4095,7 @@ if (lock) {
   },
   {
     id: 'qz-banking-048',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Hệ thống của bạn nhận lệnh chuyển 1.000.000 từ tài khoản A và ghi nhận ngay, nhưng lệnh này phải gom vào file batch gửi ngân hàng đối tác vài giờ sau mới thực sự đi. Theo ghi sổ kép, sổ cái phải luôn cân bằng. Cách ghi nào đúng trong khoảng thời gian tiền "đang đi"?',
     options: [
       'Chưa ghi gì vào sổ cái cho tới khi đối tác báo đã cộng tiền cho B, vì lúc đó tiền mới thật sự chuyển',
@@ -4136,7 +4136,7 @@ Sau bước 2, tài khoản trung chuyển về 0 (đã "đóng"), tiền đã t
   },
   {
     id: 'qz-banking-049',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Hai giao dịch chạy song song: giao dịch 1 chuyển từ A sang B, giao dịch 2 chuyển từ B sang A. Cả hai đều dùng pessimistic lock ({{SELECT ... FOR UPDATE}}) trên từng dòng tài khoản. Thỉnh thoảng DB ném lỗi deadlock. Nguyên nhân gốc và cách sửa đúng là gì?',
     options: [
       'Deadlock do DB yếu, chỉ cần tăng {{lock_timeout}} cho thật lớn',
@@ -4181,7 +4181,7 @@ for (Long id : ids) repo.lockById(id);   // SELECT ... FOR UPDATE theo trật t�
   },
   {
     id: 'qz-banking-050',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     multi: true,
     q: 'Bạn phải chia 100,00 (đơn vị tiền có 2 chữ số thập phân) thành 3 phần bằng nhau, mỗi phần là số có đúng 2 chữ số thập phân và tổng ba phần phải bằng đúng 100,00. Những cách nào cho kết quả đúng? (Chọn 2)',
     options: [
@@ -4219,7 +4219,7 @@ Tổng = 100,00  -> khớp tuyệt đối
   },
   {
     id: 'qz-banking-051',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     q: 'Một hệ thống tính phí và lãi cho hàng triệu giao dịch, làm tròn về 2 chữ số thập phân bằng {{RoundingMode.HALF_UP}}. Sau vài tháng, tổng tiền thu lệch nhẹ so với đối tác dù mỗi phép làm tròn trông "đúng". Vì sao {{HALF_EVEN}} (banker rounding) thường được khuyến nghị cho tính toán tài chính quy mô lớn?',
     options: [
       'Vì {{HALF_EVEN}} chạy nhanh hơn {{HALF_UP}}',
@@ -4261,7 +4261,7 @@ Khi lặp hàng triệu giao dịch, phần dư "0,5" của HALF_UP dồn hết 
   },
   {
     id: 'qz-banking-052',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     q: 'Hệ thống đặt trên server cấu hình múi giờ UTC, dùng {{LocalDate.now()}} để so với cut-off 15h30. Ngân hàng áp cut-off theo giờ Việt Nam (UTC+7). Khách chuyển lúc 15h00 giờ VN (tức 08h00 UTC) bị tính nhầm sang value date hôm sau. Nguyên nhân gốc và cách sửa đúng?',
     options: [
       '{{LocalDate.now()}} lấy ngày/giờ theo múi giờ mặc định của JVM (đang là UTC), không phải giờ nghiệp vụ của ngân hàng; phải quy mọi so sánh cut-off về một timezone nghiệp vụ cố định (ví dụ {{Asia/Ho_Chi_Minh}}), hoặc dùng {{Instant}}/{{OffsetDateTime}} và đổi sang zone đó trước khi so với cut-off dạng giờ tường',
@@ -4301,7 +4301,7 @@ Cách chuẩn: dùng {{Instant}} (luôn chính xác tuyệt đối), khi cần s
   },
   {
     id: 'qz-banking-053',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     q: 'Ledger append-only của bạn đã có hàng trăm triệu bút toán. Mỗi lần khách mở app xem số dư, không thể cộng lại toàn bộ từ đầu. Thiết kế nào vừa nhanh vừa giữ được tính chính xác và kiểm toán?',
     options: [
       'Mỗi khi có bút toán mới thì {{UPDATE}} số dư trên bảng tài khoản; số dư đó là nguồn sự thật duy nhất, ledger chỉ để tham khảo',
@@ -4338,7 +4338,7 @@ Việc cần làm chỉ là đọc 1 dòng snapshot + vài chục bút toán m�
   },
   {
     id: 'qz-banking-054',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     multi: true,
     q: 'Đối tác gửi file đối soát cuối ngày trong đó mỗi dòng là "tổng ròng" (net settlement) của rất nhiều giao dịch trong ngày, không phải từng giao dịch lẻ. Bạn có ledger từng giao dịch. Những cách đối soát nào đúng? (Chọn 2)',
     options: [
@@ -4376,7 +4376,7 @@ So khớp: 130 - 30 = 100? -> phải nhóm đúng chiều để ra 70; nếu ra 
   },
   {
     id: 'qz-banking-055',
-    topic: 'banking',
+    topic: 'banking', level: 'mid',
     q: 'Theo ghi sổ kép, khi khách nộp 5.000.000 tiền mặt vào tài khoản của họ tại ngân hàng, bút toán đúng trên sổ cái của ngân hàng là gì?',
     options: [
       'Nợ (debit) tài khoản khách 5.000.000, có (credit) tiền mặt 5.000.000, vì tài khoản khách tăng',
@@ -4417,7 +4417,7 @@ Tổng nợ = tổng có = 5.000.000, sổ cân bằng. Bản chất: tiền kh�
   },
   {
     id: 'qz-banking-056',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Bảng idempotency key đặt TTL 24 giờ, một job dọn key cũ chạy mỗi giờ. Một đối tác bị offline lâu, retry một giao dịch sau 25 giờ kể từ lần đầu. Hậu quả có thể xảy ra và cách phòng ngừa đúng là gì?',
     options: [
       'Không có hậu quả gì, vì retry luôn an toàn',
@@ -4458,7 +4458,7 @@ Cách phòng ngừa:
   },
   {
     id: 'qz-banking-057',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     multi: true,
     q: 'Trong ngân hàng, ba khái niệm "ngày ghi sổ (posting/booking date)", "ngày giá trị (value date)" và "ngày giao dịch" thường bị nhầm lẫn. Những phát biểu nào đúng? (Chọn 2)',
     options: [
@@ -4496,7 +4496,7 @@ Khách chuyển 15h31 thứ Sáu (cut-off 15h30):
   },
   {
     id: 'qz-banking-058',
-    topic: 'banking',
+    topic: 'banking', level: 'mid',
     q: 'Một giao dịch chuyển tiền 500.000 VND từ tài khoản A sang B đã được ghi nhận (posting). Hôm sau phát hiện sai số tài khoản đích (nhầm B thành C). Cách khắc phục đúng theo sổ kế toán là gì?',
     options: [
       'Xoá bút toán cũ và ghi lại bút toán đúng (A nợ 500.000, B có 500.000)',
@@ -4533,7 +4533,7 @@ Kết quả A: -500.000, B: +500.000, C: 0
   },
   {
     id: 'qz-banking-059',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     multi: true,
     q: 'Hệ thống dùng idempotency key cho API chuyển tiền. Các tình huống nào có thể gây duplicate charge dù đã có idempotency key? (Chọn 2)',
     options: [
@@ -4558,7 +4558,7 @@ Kết quả A: -500.000, B: +500.000, C: 0
   },
   {
     id: 'qz-banking-060',
-    topic: 'banking',
+    topic: 'banking', level: 'mid',
     q: 'Đối soát hàng ngày giữa ledger nội bộ và sao kê ngân hàng đối tác: file đối tác có 10.000 dòng, ledger nội bộ khớp 9.950 dòng, 50 dòng unmatched. 30 dòng unmatched là "timing difference" (giao dịch cuối ngày đối tác ghi sáng hôm sau). Cách xử lý 30 dòng timing difference đúng nhất là gì?',
     options: [
       'Tạo 30 bút toán điều chỉnh (adjustment) trong ledger nội bộ để khớp số liệu ngay',
@@ -4585,7 +4585,7 @@ Ví dụ: Khách chuyển tiền 23h50. Ledger nội bộ ghi posting ngay (cùn
   },
   {
     id: 'qz-banking-061',
-    topic: 'banking',
+    topic: 'banking', level: 'mid',
     q: 'Giao dịch thẻ bị "treo" ở trạng thái AUTHORIZED (đã hold tiền, chưa capture/settlement). Sau 7 ngày hold tự động hết hạn (expire), tiền được giải phóng về available balance. Khách hàng than phiền: "Tôi đã mua hàng, tại sao tiền bị trừ rồi lại hoàn về?" Phát biểu nào đúng?',
     options: [
       'Hệ thống lỗi, cần capture thủ công để giữ tiền',
@@ -4620,7 +4620,7 @@ Ngày 7 23:59: Không capture → hold EXPIRE → available balance khôi phục
   },
   {
     id: 'qz-banking-062',
-    topic: 'banking',
+    topic: 'banking', level: 'lead',
     multi: true,
     q: 'Ngân hàng đang migrate từ ISO 8583 sang ISO 20022 cho real-time payment. Những thách thức nào là thực tế khi mapping message? (Chọn 2)',
     options: [
@@ -4645,7 +4645,7 @@ Ngày 7 23:59: Không capture → hold EXPIRE → available balance khôi phục
   },
   {
     id: 'qz-banking-063',
-    topic: 'banking',
+    topic: 'banking', level: 'mid',
     q: 'Hệ thống lưu PAN (số thẻ) đã token hóa: PAN thật được mã hóa AES-256 và lưu trong vault riêng (HSM), backend chỉ giữ token (mã đại diện 16 ký tự). Khi cần hiển thị 4 số cuối PAN cho khách xem trên app, cách làm an toàn và đúng PCI DSS là gì?',
     options: [
       'Gọi API vault giải mã PAN thật, lấy 4 số cuối, trả về app; vault log mọi lần giải mã',
@@ -4670,7 +4670,7 @@ Ngày 7 23:59: Không capture → hold EXPIRE → available balance khôi phục
   },
   {
     id: 'qz-banking-064',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Backend Java tính phí 0.05% cho giao dịch 1.234.567 VND. Mã: {{BigDecimal fee = amount.multiply(BigDecimal.valueOf(0.0005)).setScale(0, RoundingMode.HALF_EVEN);}} (làm tròn nguyên VND). Kết quả fee là bao nhiêu và tại sao dùng HALF_EVEN (banker\'s rounding) thay vì HALF_UP?',
     options: [
       'Fee = 617 VND; HALF_EVEN làm tròn 5 lên, giống HALF_UP',
@@ -4705,7 +4705,7 @@ Trên một triệu giao dịch, HALF_UP khiến tổng phí lệch lên hệ th
   },
   {
     id: 'qz-banking-065',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     multi: true,
     q: 'Ngân hàng có cut-off 15:30 cho chuyển tiền trong nước (NAPAS). Thứ Sáu 15:25 khách A chuyển 100 triệu, Thứ Sáu 15:35 khách B chuyển 50 triệu. Thứ Bảy, Chủ Nghỉ; Thứ Hai là ngày lễ. Value date và available balance thay đổi như nào? (Chọn 2)',
     options: [
@@ -4741,7 +4741,7 @@ Thứ Ba EOD: batch tổng kết B (posted balance cập nhật)
   },
   {
     id: 'qz-banking-066',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Hệ thống core banking dùng Oracle, cần migrate sang PostgreSQL. Bảng ledger có cột {{amount NUMBER(19,4)}}. Khi migrate sang PostgreSQL, kiểu dữ liệu nào tương đương an toàn nhất cho tiền tệ?',
     options: [
       'REAL (4 byte float)',
@@ -4770,7 +4770,7 @@ Thứ Ba EOD: batch tổng kết B (posted balance cập nhật)
   },
   {
     id: 'qz-banking-067',
-    topic: 'banking',
+    topic: 'banking', level: 'senior',
     q: 'Saga pattern cho chuyển tiền liên ngân hàng: Service A (initiator) gọi Service B (ngân hàng nhận) qua async message. B xử lý thành công và reply. Sau đó A cập nhật trạng thái SUCCESS. Nếu A crash SAU khi B reply thành công NHƯNG TRƯỚC khi A cập nhật SUCCESS, khi A restart phải làm gì?',
     options: [
       'Gửi lại request sang B để xử lý lại (retry)',
@@ -4809,7 +4809,7 @@ GET /transfers/{id}/status
   // ===================== scenario (new round 4) =====================
   {
     id: 'qz-scenario-041',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'API lịch sử giao dịch trả chậm đột ngột từ 50 ms lên 3 giây. Metric cho thấy CPU database tăng vọt, không có deploy mới, traffic không tăng. Truy vấn chính là {{SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20}}. Nguyên nhân khả dĩ nhất và cách kiểm tra nhanh?',
     options: [
       'Index trên {{user_id}} bị fragment hoặc statistics lỗi, chạy {{ANALYZE}} hoặc {{REINDEX}}',
@@ -4834,7 +4834,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-042',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Pool connection HikariCP của service báo exhausted (cạn kiệt) lúc cao điểm: {{pool=HikariPool-1, max=20, active=20, idle=0, waiting=150}}. App không deploy mới, traffic tăng nhẹ 10%. Những nguyên nhân/biện pháp nào hợp lý? (Chọn 2)',
     options: [
@@ -4859,7 +4859,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-043',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Consumer Kafka group {{order-service}} lag tăng từ 0 lên 500 nghìn trong 30 phút, sau đó ổn định ở mức cao. Metric {{records-consumed-rate}} bằng 0, {{fetch-rate}} thấp. Log consumer không có error, chỉ log {{poll}} đều đặn. Nguyên nhân khả dĩ nhất?',
     options: [
       'Broker partition leader đang election, consumer chờ metadata refresh',
@@ -4885,7 +4885,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-044',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Sau khi deploy version mới, pod Spring Boot bị OOMKilled (exit 137) sau 20 phút chạy, heap dump không tạo được. Memory limit 2Gi, {{-Xmx2g}}. Những nguyên nhân/biện pháp nào đúng? (Chọn 2)',
     options: [
@@ -4910,7 +4910,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-045',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Cache sản phẩm dùng Redis TTL 5 phút. Một sản phẩm hot bị update giá, ngay sau đó 10.000 request/giây đọc sản phẩm này. Cache miss -> 10.000 request cùng lúc đánh vào DB (cache stampede). Cách giảm thiệt hại hiệu quả nhất?',
     options: [
       'Tăng TTL lên 1 giờ để giảm cache miss',
@@ -4936,7 +4936,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-046',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Service A gọi service B qua REST. B chậm (p99 10s) do sự cố downstream. A cấu hình retry 3 lần, timeout 5s. Kết quả: A cạn thread pool, toàn bộ A ngừng phục vụ request khác. Những biện pháp nào bảo vệ A? (Chọn 2)',
     options: [
@@ -4961,7 +4961,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-047',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     q: 'Retry storm: client gọi API, lỗi 500, retry 3 lần ngay lập tức. 100 client cùng làm vậy -> API nhận gấp 4 lần tải, lỗi nhiều hơn, client retry nhiều hơn -> vòng luẩn quẩn. Cách thiết kế retry đúng?',
     options: [
       'Retry ngay lập tức không giới hạn cho tới khi thành công',
@@ -4989,7 +4989,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-048',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Database primary failover sang standby (DNS endpoint cập nhật trong 30s). Ứng dụng Java (HikariCP, PostgreSQL JDBC) vẫn báo lỗi kết nối hoặc treo thêm 10-15 phút mới tự hết. Những cấu hình nào giúp giảm thời gian này? (Chọn 2)',
     options: [
@@ -5017,7 +5017,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-049',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     q: 'Topic Kafka {{payments}} 12 partition, consumer group 12 pod, lag tăng lúc cao điểm. Scale lên 20 pod nhưng lag không giảm. Team cấu hình {{max.poll.records=500}}, {{max.poll.interval.ms=300000}}. Mỗi record xử lý 1 giây. Nguyên nhân và cách xử lý?',
     options: [
       'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm',
@@ -5044,7 +5044,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-050',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Sự cố production: 20h thứ Sáu, tỷ lệ thanh toán thành công giảm từ 99% xuống 60%. 9 kỹ sư nhảy vào chat, mỗi người thử một giả thuyết, có người chuẩn bị hotfix. Vai trò senior, bạn làm gì? (Chọn 2)',
     options: [
@@ -5069,7 +5069,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-051',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     q: 'Sau deploy, team scale app từ 5 pod lên 50 pod để chịu tải. Mỗi pod dùng HikariCP {{maximumPoolSize=20}}. PostgreSQL báo lỗi {{FATAL: sorry, too many clients already}} và app không kết nối được. Nguyên nhân và cách xử lý đúng đầu tiên?',
     options: [
       'Tăng {{max_connections}} của PostgreSQL lên 2000 và restart DB',
@@ -5093,7 +5093,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-052',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     multi: true,
     q: 'Sau khi deploy tính năng mới hiển thị danh sách đơn hàng kèm tên khách hàng và các mặt hàng, API chậm đột ngột: với 20 đơn, Hibernate sinh khoảng 40 câu SQL. Những phát biểu nào đúng về cách xử lý? (Chọn 2)',
     options: [
@@ -5118,7 +5118,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-053',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Cache giỏ hàng dùng Redis, một giỏ hàng hot có khoảng 1 triệu mục. Code gọi {{DEL cart:123}} để xóa giỏ sau khi thanh toán. Redis đơn luồng bị chặn khoảng 10 giây, tất cả lệnh cache khác (GET/SET) cũng chờ theo. Cách xử lý đúng?',
     options: [
       'Gọi {{DEL}} nhiều lần với timeout nhỏ hơn',
@@ -5142,7 +5142,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-054',
-    topic: 'scenario',
+    topic: 'scenario', level: 'mid',
     q: 'Producer Kafka cần gửi thông báo kèm tệp PDF nhị sinh khoảng 2 MB. Broker báo lỗi {{MessageTooLargeException}} và message không được ghi. Giới hạn mặc định của Kafka là 1 MB cho mỗi bản ghi. Cách xử lý đúng?',
     options: [
       'Retry gửi liên tục cho tới khi thành công',
@@ -5166,7 +5166,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-055',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Sau deploy phiên bản mới, mỗi giờ ứng dụng bị treo 3–5 giây, mọi request chờ đồng thời. Log GC cho thấy Full GC stop-the-world kéo dài vài giây. Dump code tìm thấy đoạn gọi {{System.gc()}} trong tác vụ báo cáo định kỳ. Nguyên nhân và cách xử lý?',
     options: [
       'System.gc() chỉ là gợi ý, JVM thường bỏ qua nên không liên quan',
@@ -5190,7 +5190,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-056',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     multi: true,
     q: 'Sau deploy, server log mở rộng làm ổ đĩa chứa log đầy 100%. Ứng dụng dùng Logback/Log4j2 ghi đồng bộ vào file, request bắt đầu treo ở dòng ghi log, không tạo được heap dump. Không ai xóa log cũ. Những biện pháp nào đúng? (Chọn 2)',
     options: [
@@ -5214,7 +5214,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-057',
-    topic: 'scenario',
+    topic: 'scenario', level: 'lead',
     q: 'Sau deploy code mới, bảng {{orders}} bị chậm: các session khác chờ lên đến 30 giây khi cập nhật cùng một đơn hàng. Tra cứu {{pg_locks}} cho thấy một session giữ row lock trên đơn hàng này hơn 10 phút mà không commit/rollback. Nguyên nhân và xử lý đúng đầu tiên?',
     options: [
       'Tăng {{max_connections}} để nhiều session hơn',
@@ -5239,7 +5239,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-058',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Code dùng một {{HashMap}} static làm cache chia sẻ giữa tất cả request. Lúc cao điểm, nhiều thread cùng {{put}} vào HashMap đang gần đầy, CPU nhảy lên 100% và ứng dụng không phản hồi. Thread dump cho thấy nhiều thread kẹt trong vòng lặp trên phần tử của HashMap. Nguyên nhân và cách xử lý?',
     options: [
       'HashMap không an toàn với nhiều thread đồng thời ghi: khi resize (tham khuyết), các phần tử bị đính lại thành danh sách ngược và có thể tạo vòng lặp (infinite loop) trên cùng một bucket, thread kẹt mãi',
@@ -5263,7 +5263,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-059',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Service mới dùng {{@Async}} cho việc gửi email và sinh báo cáo. Executor mặc định của Spring tạo một luồng mới cho mỗi tác vụ và không giới hạn số luồng. Lúc cao điểm có hàng nghìn tác vụ đồng thời, ứng dụng tạo hàng nghìn luồng, heap và CPU spiking, pod bị OOMKilled. Cách xử lý đúng?',
     options: [
       'Tăng memory limit của pod lên 8Gi để chứa nhiều luồng hơn',
@@ -5287,7 +5287,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-scenario-060',
-    topic: 'scenario',
+    topic: 'scenario', level: 'senior',
     q: 'Sau deploy tính năng lưu toàn bộ lịch sử sự kiện vào một {{ArrayList}} static trong bộ nhớ để tra cứu nhanh, danh sách không bao giờ bị xoá. Sau vài ngày, heap tăng dần, GC lại liên tục, cuối cùng ném {{java.lang.OutOfMemoryError: Java heap space}} (JVM vẫn ghi log, có heap dump). Nguyên nhân và cách xử lý?',
     options: [
       'Tăng {{-Xmx}} lên gấp đôi là giải pháp triệt tiêu',
@@ -5311,7 +5311,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-051',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     q: 'Trong kiến trúc Clean/Hexagonal, entity Order phát ra sự kiện domain {{OrderShipped}} khi chuyển sang trạng thái SHIPPED. Việc gửi email thông báo cho khách hàng nên được đặt ở đâu?',
     options: [
       'Entity Order gọi trực tiếp service gửi email khi đặt trạng thái SHIPPED',
@@ -5336,7 +5336,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-052',
-    topic: 'architecture',
+    topic: 'architecture', level: 'lead',
     multi: true,
     q: 'Module Order và module Inventory trong modular monolith đang nguy cơ vòng phụ thuộc: Order gọi Inventory để kiểm tra tồn kho; Inventory cũng muốn nhận sự kiện đơn mới để cập nhật kho. Cách thiết kế nào phá vỡ vòng phụ thuộc một cách đúng đắn? (Chọn 2)',
     options: [
@@ -5361,7 +5361,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-053',
-    topic: 'architecture',
+    topic: 'architecture', level: 'mid',
     q: 'Trong strangler fig, module Catalog đang chuyển từ monolith sang service mới. Hai hệ thống cùng đọc và ghi bảng {{products}} trong thời gian chuyển. Cách chuyển quyền sở hữu dữ liệu an toàn nhất là gì?',
     options: [
       'Cả hai hệ thống cùng ghi vào bảng cũ vô thời hạn',
@@ -5388,7 +5388,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-054',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     multi: true,
     q: 'Theo CQRS, command ("đặt đơn") và query ("xem lịch sử đơn") dùng model riêng. Khi xử lý command đặt đơn, cần kiểm tra "sản phẩm còn kho". Những phát biểu nào đúng? (Chọn 2)',
     options: [
@@ -5413,7 +5413,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-055',
-    topic: 'architecture',
+    topic: 'architecture', level: 'mid',
     q: 'Dùng Event Sourcing, event {{OrderPlaced}} phiên bản 1 có trường {{customerName}}. Sau này đổi thành {{customerId}} và {{customerFullName}}. Sự kiện cũ trong event store vẫn giữ định dạng cũ. Cách đọc sự kiện cũ mà không lỗi là gì?',
     options: [
       'Xoá sự kiện cũ và ghi lại theo phiên bản mới',
@@ -5438,7 +5438,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-056',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     q: 'Orchestrator saga đặt hàng crash ở giữa compensation (đã trừ tiền thất bại, đang nhả kho). Khi khởi động lại, orchestrator cần biết làm gì để không gây charge kép hay thiếu nhả kho?',
     options: [
       'Orchestrator lưu state machine (bước đã hoàn thành, trạng thái compensation) vào DB bền vững; khởi động lại tiếp tục từ điểm dừng',
@@ -5464,7 +5464,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-057',
-    topic: 'architecture',
+    topic: 'architecture', level: 'lead',
     multi: true,
     q: 'ADR (Architecture Decision Record) nên viết khi nào và lưu ở đâu? (Chọn 2)',
     options: [
@@ -5489,7 +5489,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-058',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     q: 'API trả về trực tiếp entity JPA {{Order}} (có annotation {{@Entity}}, lazy loading) cho client. Vấn đề lớn nhất và cách sửa theo Clean Architecture là gì?',
     options: [
       'Giữ nguyên, trả trực tiếp entity cho đơn giản',
@@ -5514,7 +5514,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-059',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     q: 'Port {{NotificationPort}} có method {{send(Notification)}}; có hai adapter triển khai: {{EmailAdapter}} và {{SmsAdapter}}. Client có thể chọn kênh thông báo. Mô hình nào đúng theo Hexagonal?',
     options: [
       'Domain định nghĩa port; hai adapter implement port; client/injection chọn adapter tuỳ kênh',
@@ -5539,7 +5539,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-architecture-060',
-    topic: 'architecture',
+    topic: 'architecture', level: 'senior',
     q: 'Hai module Order và Inventory đều cần class {{Money}}. Team tạo module {{common}} chứa Money, DateUtil, StringUtils và cả entity {{User}} dùng chung; mọi module import common. Điều gì xảy ra và cách xử lý đúng là gì?',
     options: [
       'Giữ common phình to, mọi module import',
@@ -5565,7 +5565,7 @@ GET /transfers/{id}/status
   ,
   {
     id: 'qz-design-101',
-    topic: 'design',
+    topic: 'design', level: 'mid',
     q: 'Ước lượng tải: service có 10 triệu MAU, mỗi người 5 request/ngày trung bình. Request/ngày và QPS trung bình xấp xỉ là bao nhiêu?',
     options: [
       '50 triệu request/ngày, ~579 QPS trung bình',
@@ -5590,7 +5590,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-102',
-    topic: 'design',
+    topic: 'design', level: 'lead',
     multi: true,
     q: 'Cache-aside (lazy loading) khác write-through ở điểm nào? (Chọn 2)',
     options: [
@@ -5614,7 +5614,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-103',
-    topic: 'design',
+    topic: 'design', level: 'mid',
     q: 'Consistent hashing giải quyết vấn đề gì so với hash modulo N?',
     options: [
       'Giảm số key phải di chuyển khi thêm/xoá node',
@@ -5638,7 +5638,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-104',
-    topic: 'design',
+    topic: 'design', level: 'senior',
     q: 'Sharding theo key (range-based) thường gặp vấn đề gì ở production?',
     options: [
       'Hot partition khi key có phân bố lệch (ví dụ user mới tập trung một range)',
@@ -5662,7 +5662,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-105',
-    topic: 'design',
+    topic: 'design', level: 'mid',
     q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chủ yếu ở?',
     options: [
       'Sync chờ replica acknowledge trước khi trả lời client; async trả lời ngay, replica cập nhật sau',
@@ -5686,7 +5686,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-106',
-    topic: 'design',
+    topic: 'design', level: 'senior',
     q: 'CAP theorem: trong partition network, hệ thống phải chọn giữa consistency (C) và availability (A). PACELC bổ sung điều gì?',
     options: [
       'Khi không partition: trade-off giữa latency (L) và consistency (C)',
@@ -5735,7 +5735,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-108',
-    topic: 'design',
+    topic: 'design', level: 'mid',
     q: 'Queue (message broker) khác stream (event log) chủ yếu ở?',
     options: [
       'Queue xoá message sau consume; stream giữ log bất biến cho replay và nhiều consumer group',
@@ -5759,7 +5759,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-109',
-    topic: 'design',
+    topic: 'design', level: 'senior',
     q: 'CDN giúp giảm latency chủ yếu bằng cách nào?',
     options: [
       'Cache nội dung tĩnh tại edge gần người dùng',
@@ -5783,7 +5783,7 @@ GET /transfers/{id}/status
   },
   {
     id: 'qz-design-110',
-    topic: 'design',
+    topic: 'design', level: 'lead',
     multi: true,
     q: 'Hot key problem trong cache/DB thường xử lý bằng? (Chọn 2)',
     options: [
