@@ -2472,10 +2472,10 @@ class Invoice {
   topic: 'architecture', level: 'senior',
   q: 'Saga đặt hàng: bước 1 giữ kho, bước 2 trừ tiền, bước 3 tạo đơn, bước 4 gửi email. Orchestration vs Choreography: chọn cách nào và tại sao?',
   options: [
-    'Luôn chọn Orchestration vì dễ debug',
-    'Luôn chọn Choreography vì loose coupling',
+    'Luôn chọn Orchestration cho mọi quy trình, kể cả quy trình đơn giản: tạo điểm điều phối tập trung, orchestrator thành single point of failure, làm chặt luồng ngắn và phức tạp hơn cần thiết',
+    'Luôn chọn Choreography cho mọi quy trình, kể cả quy trình phức tạp: logic nghiệp vụ rải rác, khó trace sự cố, bù trừ phức tạp khi nhiều service tham gia, điều phối rối và khó kiểm soát',
     'Orchestration khi quy trình phức tạp, có nhiều điều kiện phân nhánh, cần kiểm soát tập trung, dễ hiểu luồng và bù trừ (compensating transaction); Choreography khi các bước đơn giản, ít phụ thuộc, team tự chủ từng service',
-    'Choreography dùng event, Orchestration dùng REST đồng bộ'
+    'Sai phân biệt công nghệ: cả Choreography và Orchestration đều có thể dùng event hoặc REST; sự khác biệt là ai điều phối luồng (central coordinator hay không), không phải giao thức'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Orchestration cho quy trình phức tạp/cần kiểm soát; Choreography cho quy trình đơn giản/ít phụ thuộc.**
@@ -2503,9 +2503,9 @@ class Invoice {
   q: 'Clean Architecture: dependency rule cốt lõi là gì và vi phạm phổ biến nào làm vỡ ranh giới?',
   options: [
     'Inner layer không được biết outer layer; vi phạm phổ biến: domain import framework (JPA, Spring) hoặc outer layer quyết định business rule',
-    'Outer layer không được biết inner layer; vi phạm: controller gọi repository',
-    'Tất cả layer đều có thể biết nhau miễn là dùng interface',
-    'Dependency rule chỉ áp dụng cho database'
+    'Outer layer không được biết inner layer; vi phạm phổ biến: controller gọi repository; outer phải biết inner để implement port, không phải ngược lại như câu nói này',
+    'Tất cả layer đều có thể biết nhau miễn là dùng interface: phá vỡ nguyên tắc cốt lõi, dependency chỉ được trỏ về phía trong, không thể arbitrary',
+    'Dependency rule chỉ áp dụng cho database: sai, áp dụng cho mọi outer layer (UI, framework, external service), không chỉ DB'
   ],
   answer: 0,
   explain: `**Đáp án đúng: inner layer không biết outer layer; vi phạm: domain import framework hoặc business rule rò rỉ ra ngoài.**
@@ -2531,10 +2531,10 @@ class Invoice {
   topic: 'architecture', level: 'senior',
   q: 'Modular monolith: team chia module theo bounded context. Làm sao để module A dùng service của module B mà không phá vỡ encapsulation?',
   options: [
-    'Module A inject bean public của module B trực tiếp',
-    'Module A gọi REST API của module B qua HTTP nội bộ',
+    'Module A inject bean public của module B trực tiếp: nếu bean là implementation class (không phải interface), A phụ thuộc concrete class của B, bị vỡ encapsulation khi B đổi nội bộ',
+    'Module A gọi REST API của module B qua HTTP nội bộ: thêm latency, serialization, error handling, deployment coupling; modular monolith sinh ra để tránh chi phí này',
     'Module A phụ thuộc vào interface (port) do module B định nghĩa ở package API; Spring wiring inject implementation của B vào A; module B chỉ expose type ở package gốc, internal package bị hidden',
-    'Gộp hai module thành một'
+    'Gộp hai module thành một: mất ranh giới bounded context, không giải quyết encapsulation và làm mất độc lập giữa team'
   ],
   answer: 2,
   explain: `**Đáp án đúng: phụ thuộc vào interface (port) ở package API của module B, Spring inject implementation.**
@@ -2583,10 +2583,10 @@ class Invoice {
   topic: 'architecture', level: 'senior',
   q: 'Team dùng Event Sourcing. Khi replay 5 triệu event để rebuild projection mới, mất 45 phút. Cách giảm thời gian rebuild?',
   options: [
-    'Chỉ replay event của 30 ngày gần nhất',
+    'Chỉ replay event của 30 ngày gần nhất: mất lịch sử, projection sai cho dữ liệu cũ và không thể truy vấn sự kiện cũ',
     'Snapshot: định kỳ lưu state của aggregate (mỗi N event hoặc theo thời gian); rebuild load snapshot gần nhất rồi replay phần còn lại',
-    'Chạy replay song song trên nhiều thread không quan tâm thứ tự',
-    'Tăng heap size JVM là đủ'
+    'Chạy replay song song trên nhiều thread không quan tâm thứ tự: Event Sourcing yêu cầu thứ tự tuyệt đối trong một stream (partition key = aggregate id), song song chỉ được khi chia theo partition key',
+    'Tăng heap size JVM là đủ: không giải quyết bản chất thời gian replay O(N), heap lớn hơn không làm event được xử lý nhanh hơn'
   ],
   answer: 1,
   explain: `**Đáp án đúng: snapshot state định kỳ, rebuild từ snapshot gần nhất + replay phần còn lại.**
@@ -2612,10 +2612,10 @@ class Invoice {
   topic: 'architecture', level: 'senior',
   q: 'Anti-corruption layer (ACL) trong DDD dùng khi nào và làm gì?',
   options: [
-    'Dùng để validate input từ client trước khi vào domain',
+    'Dùng để validate input từ client trước khi vào domain: đó là validation layer / input sanitization, không phải ACL che giấu model bên ngoài',
     'Dùng khi tích hợp với hệ thống ngoài (legacy, third-party) mà model của nó khác model domain của bạn: ACL dịch model ngoài sang model domain, che giấu sự thay đổi của bên ngoài',
-    'Là một design pattern cho caching',
-    'Dùng để mã hoá dữ liệu nhạy cảm'
+    'Là một design pattern cho caching: ACL không phải caching, không lưu bản sao dữ liệu để truy xuất nhanh',
+    'Dùng để mã hoá dữ liệu nhạy cảm: đó là encryption/security layer, không phải dịch model giữa bounded context'
   ],
   answer: 1,
   explain: `**Đáp án đúng: ACL dịch model hệ thống ngoài sang model domain, che giấu sự thay đổi của bên ngoài.**
@@ -2678,10 +2678,10 @@ class Invoice {
   topic: 'architecture', level: 'senior',
   q: 'Architecture Fitness Function: khái niệm này là gì và ví dụ cụ thể?',
   options: [
-    'Đo performance của hệ thống',
+    'Đo performance của hệ thống: đó là performance testing, không phải architecture fitness function (dù có thể kết hợp)',
     'Test tự động kiểm tra đặc tính kiến trúc (dependency rule, coupling, cyclic dependency, naming convention) chạy trong CI; ví dụ: ArchUnit test `noClasses().that().resideInAPackage("..domain..").should().dependOnClassesThat().resideInAnyPackage("..adapter..")`',
-    'Metric business (revenue, conversion)',
-    'Code coverage threshold'
+    'Metric business (revenue, conversion): đo lường business outcome, không kiểm tra đặc tính kiến trúc',
+    'Code coverage threshold: đo test coverage, không phải kiểm tra đặc tính kiến trúc như dependency rule hay cyclic dependency'
   ],
   answer: 1,
   explain: `**Đáp án đúng: test tự động kiểm tra đặc tính kiến trúc chạy trong CI (ví dụ ArchUnit test dependency rule).**
@@ -2720,9 +2720,9 @@ class ReportService {
 ~~~`,
   options: [
     '{{ReportService}} vừa tạo dữ liệu, vừa gửi email, vừa lưu DB nên có nhiều lý do thay đổi',
-    'Không vi phạm vì tất cả đều liên quan report',
-    'Chỉ vi phạm nếu class quá dài',
-    'Vi phạm OCP nhưng không vi phạm SRP'
+    'Không vi phạm vì tất cả đều liên quan report: liên quan cùng miền không đồng nghĩa một trách nhiệm, SRP xét lý do thay đổi không tên miền mơ hồ',
+    'Chỉ vi phạm nếu class quá dài: độ dài không phải tiêu chí SRP, class ngắn vẫn có thể vi phạm nếu có nhiều lý do đổi',
+    'Vi phạm OCP nhưng không vi phạm SRP: đây là vi phạm SRP rõ ràng, không phải OCP'
   ],
   answer: 0,
   explain: `**Đáp án đúng: class có nhiều trách nhiệm (tạo, gửi, lưu).**
@@ -2746,7 +2746,7 @@ class ReportService {
   multi: true,
   q: 'Đoạn code nào tuân thủ Open/Closed Principle (OCP - mở rộng được nhưng không phải sửa code cũ) khi thêm phương thức thanh toán mới? (Chọn 2)',
   options: [
-    'Định nghĩa {{interface PaymentProcessor { void pay(Money m); } }} và thêm class mới {{MomoProcessor}} implement interface',
+    'Định nghĩa {{PaymentProcessor}} giao diện, thêm class {{MomoProcessor}} implement giao diện đó',
     'Inject {{Map<String, PaymentProcessor>}} hoặc chọn bean theo key để dùng implementation mới',
     'Thêm nhánh {{if (type.equals("MOMO")) ... else if ...}} vào class thanh toán hiện có mỗi khi có loại mới',
     'Dùng {{switch(type)}} trong controller để gọi hàm tĩnh tương ứng'
@@ -2778,9 +2778,9 @@ class Penguin extends Bird {
 ~~~`,
   options: [
     'Chỗ gọi {{Bird.fly()}} kỳ vọng bay được nhưng {{Penguin}} ném exception nên thay thế không an toàn',
-    'Không vi phạm vì chim cánh cụt về mặt sinh học là chim',
-    'Vi phạm DIP vì dùng extends',
-    'Chỉ cần đổi tên method là hết vi phạm'
+    'Không vi phạm vì chim cánh cụt về mặt sinh học là chim: phân loại sinh học không đảm bảo contract lập trình, client gọi fly() mong đợi bay được',
+    'Vi phạm DIP vì dùng extends: DIP nói về phụ thuộc abstraction, không phải lỗi này; lỗi ở đây là subclass phá vỡ hợp đồng của superclass',
+    'Chỉ cần đổi tên method là hết vi phạm: đổi tên không sửa hành vi vi phạm, client vẫn bị crash hoặc phải if-instanceof'
   ],
   answer: 0,
   explain: `**Đáp án đúng: subclass phá vỡ "hợp đồng" (contract - cam kết hành vi) của superclass.**
@@ -2808,9 +2808,9 @@ interface Worker { void code(); void test(); void deploy(); }
 với dev chỉ code/test.`,
   options: [
     'Tách thành {{Coder}}, {{Tester}}, {{Deployer}} để class chỉ implement method nó thực sự cần',
-    'Giữ một interface lớn cho tiện tìm',
-    'Cho method thừa ném {{UnsupportedOperationException}}',
-    'Dùng abstract class thay interface là đủ'
+    'Giữ một interface lớn cho tiện tìm: interface béo buộc implement method vô nghĩa, gây coupling và dễ vỡ khi interface đổi',
+    'Cho method thừa ném {{UnsupportedOperationException}}: vẫn vi phạm contract, là workaround không giải quyết gốc rễ',
+    'Dùng abstract class thay interface là đủ: abstract class không tự giải quyết việc gộp quá nhiều trách nhiệm'
   ],
   answer: 0,
   explain: `**Đáp án đúng: tách interface theo vai trò.**
@@ -2834,9 +2834,9 @@ với dev chỉ code/test.`,
   multi: true,
   q: 'Dependency Inversion Principle (DIP - module cấp cao phụ thuộc abstraction, không phụ thuộc chi tiết): đoạn code nào áp dụng đúng? (Chọn 2)',
   options: [
-    '{{class OrderService { private final OrderRepository repo; OrderService(OrderRepository repo){this.repo=repo;} } }} với {{OrderRepository}} là interface',
+    'OrderService nhận {{OrderRepository}} qua constructor, với {{OrderRepository}} là interface',
     'Cấu hình Spring inject {{JpaOrderRepository}} implement {{OrderRepository}} vào service',
-    '{{class OrderService { private final JpaOrderRepository repo = new JpaOrderRepository(); } }} khởi tạo trực tiếp',
+    'OrderService khởi tạo trực tiếp {{JpaOrderRepository}} bằng từ khóa new',
     'Service gọi thẳng {{EntityManager}} và SQL string trong method nghiệp vụ'
   ],
   answer: [0, 1],
@@ -2860,9 +2860,9 @@ với dev chỉ code/test.`,
   q: 'Phân biệt Strategy và State pattern: tình huống nào nên dùng Strategy?',
   options: [
     'Chọn thuật toán tính phí ship (nhanh/thường/tiết kiệm) do client/cấu hình quyết định và có thể thay tại runtime',
-    'Đối tượng tự chuyển trạng thái đơn hàng (CREATED→PAID→SHIPPED) và hành vi đổi theo trạng thái nội bộ',
-    'Tạo object phức tạp từng bước',
-    'Thêm hành vi logging cho object có sẵn'
+    'Đối tượng tự chuyển trạng thái đơn hàng (CREATED→PAID→SHIPPED) và hành vi đổi theo trạng thái nội bộ: đây là bài toán State, không phải Strategy',
+    'Tạo object phức tạp từng bước: đây là Builder pattern, không phải Strategy',
+    'Thêm hành vi logging cho object có sẵn: đây là Decorator pattern, không phải Strategy'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Strategy cho việc chọn thuật toán hoán đổi được.**
@@ -2885,9 +2885,9 @@ với dev chỉ code/test.`,
   q: 'State pattern: điều gì mô tả đúng nhất hành vi của nó?',
   options: [
     'Object ủy thác hành vi cho object trạng thái hiện tại và việc chuyển trạng thái được kiểm soát theo ngữ cảnh/trạng thái',
-    'Client luôn truyền strategy mới cho mỗi lần gọi',
-    'Chỉ dùng enum và switch là State pattern chuẩn',
-    'State và Strategy luôn giống nhau về ý định'
+    'Client luôn truyền strategy mới cho mỗi lần gọi: đây là đặc trưng của Strategy pattern, không phải State',
+    'Chỉ dùng enum và switch là State pattern chuẩn: có thể mô phỏng đơn giản nhưng không phải bản chất pattern khi logic phức tạp',
+    'State và Strategy luôn giống nhau về ý định: sai, State về vòng đời/hành vi nội tại, Strategy về thuật toán thay thế'
   ],
   answer: 0,
   explain: `**Đáp án đúng: hành vi phụ thuộc trạng thái nội bộ và có thể tự chuyển.**
@@ -2937,9 +2937,9 @@ với dev chỉ code/test.`,
   q: 'Builder pattern (mẫu xây dựng) và Java {{record}} (Java 16+, kiểu dữ liệu bất biến mang dữ liệu) phù hợp thế nào?',
   options: [
     '{{record}} phù hợp value object/DTO bất biến; Builder hữu ích khi có nhiều tham số tùy chọn hoặc cần bước dựng phức tạp',
-    '{{record}} thay thế hoàn toàn Builder trong mọi trường hợp',
-    'Builder chỉ dùng cho entity JPA mutable',
-    '{{record}} cho phép setter để thay đổi field sau khi tạo'
+    '{{record}} thay thế hoàn toàn Builder trong mọi trường hợp: sai, record không có setter và không thay thế mọi nhu cầu dựng (ví dụ bước tính toán trung gian)',
+    'Builder chỉ dùng cho entity JPA mutable: sai, Builder không chỉ dành cho JPA entity, có thể dùng cho bất kỳ object nào',
+    '{{record}} cho phép setter để thay đổi field sau khi tạo: sai, record bất biến theo thiết kế, không có setter'
   ],
   answer: 0,
   explain: `**Đáp án đúng: record cho dữ liệu bất biến, Builder cho khởi tạo phức tạp.**
@@ -2963,9 +2963,9 @@ với dev chỉ code/test.`,
   q: 'Hexagonal Architecture (Ports and Adapters - kiến trúc lục giác/cổng và bộ chuyển đổi) tách phần nào khỏi phần nào?',
   options: [
     'Domain/business logic (lõi) độc lập với hạ tầng (DB, HTTP, queue) thông qua port (interface) và adapter (triển khai)',
-    'Chỉ tách Controller khỏi Service trong cùng tầng',
-    'Bắt buộc dùng 6 module Maven',
-    'Thay thế hoàn toàn việc viết integration test'
+    'Chỉ tách Controller khỏi Service trong cùng tầng: không chỉ là tách Controller/Service bề mặt, Hexagonal tách domain khỏi chi tiết hạ tầng',
+    'Bắt buộc dùng 6 module Maven: Hexagonal là ẩn dụ, không quy định số module hay cấu trúc dự án cụ thể',
+    'Thay thế hoàn toàn việc viết integration test: sai, vẫn cần integration test cho adapter và wiring'
   ],
   answer: 0,
   explain: `**Đáp án đúng: cô lập domain khỏi chi tiết hạ tầng bằng port/adapter.**
@@ -3015,9 +3015,9 @@ với dev chỉ code/test.`,
   q: 'Code smell "Shotgun surgery" (phẫu thuật rải đạn - một thay đổi nhỏ phải sửa nhiều nơi) thường do nguyên nhân gì?',
   options: [
     'Một trách nhiệm/khái niệm bị phân mảnh rải rác nhiều class, thiếu gom nhóm (cohesion - sự gắn kết bên trong)',
-    'Một class quá lớn làm mọi thứ',
-    'Dùng quá nhiều interface',
-    'Đặt tên biến quá dài'
+    'Một class quá lớn làm mọi thứ: đây là God class / Large class, smell khác (dù có thể đi kèm)',
+    'Dùng quá nhiều interface: không phải nguyên nhân trực tiếp của shotgun surgery',
+    'Đặt tên biến quá dài: không liên quan trực tiếp đến hiện tượng phải sửa nhiều file khi thay đổi một rule'
   ],
   answer: 0,
   explain: `**Đáp án đúng: logic liên quan bị rải rác.**
@@ -3040,9 +3040,9 @@ với dev chỉ code/test.`,
   q: 'Code smell "Feature envy" (ghen tị tính năng - method quan tâm dữ liệu của class khác hơn class mình): dấu hiệu và hướng refactor đúng là gì?',
   options: [
     'Method gọi nhiều getter/field của object khác; cân nhắc Move Method sang class sở hữu dữ liệu đó',
-    'Method có quá nhiều tham số; luôn dùng Introduce Parameter Object',
-    'Method quá ngắn; cần inline',
-    'Class có nhiều constructor; cần Builder'
+    'Method có quá nhiều tham số; luôn dùng Introduce Parameter Object: đây là smell khác (Long Parameter List), không phải feature envy',
+    'Method quá ngắn; cần inline: method ngắn hay nhiều constructor không định nghĩa feature envy',
+    'Class có nhiều constructor; cần Builder: không liên quan đến feature envy, là vấn đề khởi tạo object'
   ],
   answer: 0,
   explain: `**Đáp án đúng: phát hiện qua việc "mượn" dữ liệu và di chuyển hành vi.**
@@ -3091,9 +3091,9 @@ với dev chỉ code/test.`,
   q: 'Trong DDD, vì sao chỉ nên thay đổi trạng thái bên trong Aggregate thông qua Aggregate Root?',
   options: [
     'Root là điểm vào duy nhất để kiểm tra invariant và điều phối thay đổi nhất quán bên trong ranh giới aggregate',
-    'Vì framework ORM yêu cầu như vậy',
-    'Để giảm số class trong domain',
-    'Để mọi entity đều public setter cho tiện'
+    'Vì framework ORM yêu cầu như vậy: ORM có thể hỗ trợ mapping nhưng lý do chính là nghiệp vụ, không phải công cụ',
+    'Để giảm số class trong domain: giảm số class không liên quan và thường làm yếu thiết kế',
+    'Để mọi entity đều public setter cho tiện: mở setter làm yếu thiết kế, không liên quan đến invariant'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Aggregate Root bảo vệ bất biến.**
@@ -3116,9 +3116,9 @@ với dev chỉ code/test.`,
   q: 'Một service tính giá có {{if (customer.isVip()) ... else ...}} rải rác nhiều nơi. Refactor nào thường phù hợp để tuân thủ OCP và giảm trùng lặp?',
   options: [
     'Dùng Strategy/Policy (ví dụ {{PricingPolicy}}) và chọn implementation theo ngữ cảnh thay vì rải if',
-    'Chuyển hết if vào database stored procedure',
-    'Dùng biến global để lưu loại khách hàng',
-    'Copy-paste logic vào từng controller'
+    'Chuyển hết if vào database stored procedure: đẩy logic nghiệp vụ xuống DB khó version/test và trộn trách nhiệm',
+    'Dùng biến global để lưu loại khách hàng: biến global tăng coupling và khó test',
+    'Copy-paste logic vào từng controller: tăng coupling và shotgun surgery, khó bảo trì'
   ],
   answer: 0,
   explain: `**Đáp án đúng: đóng gói biến thể thuật toán bằng Strategy/Policy.**
@@ -3141,9 +3141,9 @@ với dev chỉ code/test.`,
   q: 'Trong Hexagonal Architecture, "port" thường là gì trong code Java?',
   options: [
     'Interface do domain/use case định nghĩa để mô tả khả năng cần (ví dụ {{PaymentGateway}}) mà adapter hạ tầng sẽ implement',
-    'Một class controller REST',
-    'File cấu hình YAML',
-    'Bảng database'
+    'Một class controller REST: controller là thành phần hạ tầng hoặc giao diện, không phải port',
+    'File cấu hình YAML: YAML là cấu hình, không phải abstraction mô tả khả năng domain',
+    'Bảng database: bảng là chi tiết lưu trữ, không phải port/domain abstraction'
   ],
   answer: 0,
   explain: `**Đáp án đúng: port là abstraction (thường là interface).**
@@ -3191,9 +3191,9 @@ với dev chỉ code/test.`,
   q: 'So sánh dùng {{record}} (bất biến) với class mutable cho DTO trong API: lợi ích chính của {{record}} là gì?',
   options: [
     'Dữ liệu bất biến, intent rõ "chỉ mang dữ liệu", giảm lỗi do bị sửa ngầm và giảm boilerplate',
-    'Cho phép kế thừa để tái sử dụng field',
-    'Tự động map với mọi annotation ORM mà không cấu hình',
-    'Luôn nhanh hơn class thường về hiệu năng runtime'
+    'Cho phép kế thừa để tái sử dụng field: record không thể extends class khác (nhưng có thể implement interface)',
+    'Tự động map với mọi annotation ORM mà không cấu hình: ORM mapping phụ thuộc phiên bản/cấu hình, không tự động mọi trường hợp',
+    'Luôn nhanh hơn class thường về hiệu năng runtime: hiệu năng không phải lý do chính và phụ thuộc ngữ cảnh'
   ],
   answer: 0,
   explain: `**Đáp án đúng: bất biến và rõ ý định.**
@@ -3217,9 +3217,9 @@ với dev chỉ code/test.`,
   q: 'Trong Spring, decorator/proxy cho {{@Cacheable}} hoặc {{@Transactional}} thường KHÔNG áp dụng khi nào?',
   options: [
     'Khi gọi method được chú thích từ một method khác trong cùng instance (self-invocation), lời gọi không đi qua proxy',
-    'Khi method là public',
-    'Khi bean được Spring quản lý',
-    'Khi dùng interface'
+    'Khi method là public: public bean/interface không phải nguyên nhân chặn, ngược lại là điều kiện phổ biến để proxy hoạt động',
+    'Khi bean được Spring quản lý: bean được Spring quản lý là điều kiện để proxy được tạo, không phải nguyên nhân chặn',
+    'Khi dùng interface: dùng interface là cách phổ biến để tạo JDK dynamic proxy, không phải nguyên nhân chặn'
   ],
   answer: 0,
   explain: `**Đáp án đúng: self-invocation bypass proxy.**
@@ -3237,9 +3237,9 @@ với dev chỉ code/test.`,
 }
 
 ,
-{ id: 'qz-microservices-043', topic: 'microservices', level: 'mid', q: 'Resilience4j CircuitBreaker ở trạng thái OPEN thì điều gì xảy ra với các request mới?', options: ['Tất cả request vẫn được gọi downstream, chỉ log warning', 'Request bị fail fast, ném CallNotPermittedException mà không gọi downstream', 'Request được xếp hàng chờ đến khi HALF_OPEN', 'CircuitBreaker tự retry với backoff'], answer: 1, explain: `**Tóm tắt:** OPEN = mạch bị ngắt: request mới bị từ chối ngay (fail fast) để bảo vệ service downstream đang lỗi; không gọi downstream.\n\n### Vì sao\n- CLOSED: mọi request đi qua, đếm lỗi theo sliding window.\n- Khi tỉ lệ lỗi ≥ ngưỡng (failureRateThreshold), chuyển OPEN.\n- OPEN trong waitDurationInOpenState: mọi call ném CallNotPermittedException.\n- Hết thời gian → HALF_OPEN: cho phép một số call thăm dò; nếu thành công → CLOSED, nếu lỗi → OPEN lại.\n\n### Vì sao các phương án khác sai\n- A: gọi downstream khi đang OPEN phá vỡ mục đích bảo vệ.\n- C: không có hàng chờ; fail fast ngay.\n- D: retry là tính năng Retry, không phải CircuitBreaker.\n\n> Senior tip: Đặt fallback cho CallNotPermittedException (cache cũ, default) để UX không vỡ.` },
-{ id: 'qz-microservices-044', topic: 'microservices', level: 'lead', multi: true, q: 'Khi retry một request không idempotent (Chọn 2)', options: ['Retry tự động luôn an toàn nếu có circuit breaker', 'Cần idempotency key để tránh xử lý trùng', 'Chỉ retry lỗi 5xx, không retry 4xx', 'Retry với exponential backoff + jitter giảm thundering herd', 'Retry vô hạn cho đến khi thành công'], answer: [1, 3], explain: `**Tóm tắt:** Retry chỉ an toàn khi operation idempotent hoặc có idempotency key; kết hợp backoff + jitter để tránh dồn dập.\n\n### Vì sao đúng\n- Idempotency key: server dedupe theo key, retry không tạo duplicate (vd: thanh toán).\n- Exponential backoff + jitter: tránh mọi client retry cùng lúc gây spike.\n\n### Vì sao các phương án khác sai\n- A: circuit breaker không làm operation idempotent.\n- C: retry 4xx thường vô nghĩa (client error), nhưng statement "chỉ retry 5xx" không phải điều kiện idempotency được hỏi.\n- E: retry vô hạn dễ gây storm và duplicate.\n\n> Senior tip: Phân biệt retriable (timeout, 503, connection reset) vs non-retriable (400, 404, 422).` },
-{ id: 'qz-microservices-045', topic: 'microservices', level: 'mid', q: 'Saga pattern dùng để làm gì trong microservices?', options: ['Đồng bộ schema DB giữa các service', 'Quản lý transaction phân tán qua chuỗi local transaction + compensating action', 'Cache dữ liệu giữa các service', 'Load balance request giữa các instance'], answer: 1, explain: `**Tóm tắt:** Saga = transaction phân tán = chuỗi transaction cục bộ ở mỗi service; nếu một bước fail, chạy compensating transaction để hoàn tác các bước trước.\n\n### Hai kiểu\n- Choreography: service publish event, service khác lắng nghe.\n- Orchestration: một orchestrator điều phối.\n\n### Vì sao các phương án khác sai\n- A: schema sync là migration tooling.\n- C: cache là Redis/CDN.\n- D: load balance là gateway/discovery.\n\n> Senior tip: Compensating action phải idempotent và có thể chạy nhiều lần.` },
+{ id: 'qz-microservices-043', topic: 'microservices', level: 'mid', q: 'Resilience4j CircuitBreaker ở trạng thái OPEN thì điều gì xảy ra với các request mới?', options: ['Tất cả request vẫn được gọi downstream, chỉ log warning: phá vỡ mục đích bảo vệ service đang lỗi', 'Request bị fail fast, ném CallNotPermittedException mà không gọi downstream', 'Request được xếp hàng chờ đến khi HALF_OPEN: không có hàng chờ, fail fast ngay khi OPEN', 'CircuitBreaker tự retry với backoff: retry là tính năng của Retry, không phải CircuitBreaker'], answer: 1, explain: `**Tóm tắt:** OPEN = mạch bị ngắt: request mới bị từ chối ngay (fail fast) để bảo vệ service downstream đang lỗi; không gọi downstream.\n\n### Vì sao\n- CLOSED: mọi request đi qua, đếm lỗi theo sliding window.\n- Khi tỉ lệ lỗi ≥ ngưỡng (failureRateThreshold), chuyển OPEN.\n- OPEN trong waitDurationInOpenState: mọi call ném CallNotPermittedException.\n- Hết thời gian → HALF_OPEN: cho phép một số call thăm dò; nếu thành công → CLOSED, nếu lỗi → OPEN lại.\n\n### Vì sao các phương án khác sai\n- Phương án gọi downstream khi đang OPEN phá vỡ mục đích bảo vệ.\n- Phương án xếp hàng chờ: không có hàng chờ, fail fast ngay khi OPEN.\n- Phương án tự retry: retry là tính năng Retry, không phải CircuitBreaker.\n\n> Senior tip: Đặt fallback cho CallNotPermittedException (cache cũ, default) để UX không vỡ.` },
+{ id: 'qz-microservices-044', topic: 'microservices', level: 'lead', multi: true, q: 'Khi retry một request không idempotent (Chọn 2)', options: ['Retry tự động luôn an toàn nếu có circuit breaker', 'Cần idempotency key để tránh xử lý trùng', 'Chỉ retry lỗi 5xx, không retry 4xx', 'Retry với exponential backoff + jitter giảm thundering herd', 'Retry vô hạn cho đến khi thành công'], answer: [1, 3], explain: `**Tóm tắt:** Retry chỉ an toàn khi operation idempotent hoặc có idempotency key; kết hợp backoff + jitter để tránh dồn dập.\n\n### Vì sao đúng\n- Idempotency key: server dedupe theo key, retry không tạo duplicate (vd: thanh toán).\n- Exponential backoff + jitter: tránh mọi client retry cùng lúc gây spike.\n\n### Vì sao các phương án khác sai\n- Phương án circuit breaker: circuit breaker không làm operation idempotent.\n- Phương án chỉ retry 5xx: retry 4xx thường vô nghĩa (client error), nhưng statement này không phải điều kiện idempotency được hỏi.\n- Phương án retry vô hạn: dễ gây storm và duplicate.\n\n> Senior tip: Phân biệt retriable (timeout, 503, connection reset) vs non-retriable (400, 404, 422).` },
+{ id: 'qz-microservices-045', topic: 'microservices', level: 'mid', q: 'Saga pattern dùng để làm gì trong microservices?', options: ['Đồng bộ schema DB giữa các service: schema sync là migration tooling, không phải Saga', 'Quản lý transaction phân tán qua chuỗi local transaction + compensating action', 'Cache dữ liệu giữa các service: cache là Redis/CDN, không phải Saga', 'Load balance request giữa các instance: load balance là gateway/discovery, không phải Saga'], answer: 1, explain: `**Tóm tắt:** Saga = transaction phân tán = chuỗi transaction cục bộ ở mỗi service; nếu một bước fail, chạy compensating transaction để hoàn tác các bước trước.\n\n### Hai kiểu\n- Choreography: service publish event, service khác lắng nghe.\n- Orchestration: một orchestrator điều phối.\n\n### Vì sao các phương án khác sai\n- Phương án đồng bộ schema: schema sync là migration tooling.\n- Phương án cache dữ liệu: cache là Redis/CDN.\n- Phương án load balance: load balance là gateway/discovery.\n\n> Senior tip: Compensating action phải idempotent và có thể chạy nhiều lần.` },
 { id: 'qz-microservices-046', topic: 'microservices', level: 'mid', q: 'Outbox pattern giải quyết vấn đề gì?', options: ['Gửi message Kafka trước khi commit DB', 'Đảm bảo ghi DB và publish event cùng thành công (atomic) bằng bảng outbox + relay', 'Thay thế transaction DB', 'Mã hoá message trong Kafka'], answer: 1, explain: `**Tóm tắt:** Outbox ghi event vào bảng outbox cùng transaction với business data; relay đọc outbox và publish lên broker → dual-write atomic.\n\n### Cơ chế\n- 1 transaction: UPDATE orders + INSERT outbox.\n- Relay (CDC/worker) đọc outbox → publish Kafka → mark published.\n- Consumer phải idempotent (at-least-once).\n\n### Vì sao các phương án khác sai\n- A: publish trước commit → mất consistency nếu commit fail.\n- C: outbox không thay transaction.\n- D: mã hoá là security layer.\n\n> Senior tip: Dùng Debezium CDC để relay không polling DB.` },
 { id: 'qz-microservices-047', topic: 'microservices', level: 'mid', q: 'Service discovery (Eureka/Consul) giúp gì?', options: ['Mã hoá TLS giữa service', 'Client tìm instance healthy động theo registry, không hard-code host', 'Lưu session user', 'Giới hạn rate request'], answer: 1, explain: `**Tóm tắt:** Service đăng ký instance vào registry; client query registry để gọi instance healthy, hỗ trợ scale/replace động.\n\n### Vì sao các phương án khác sai\n- A: TLS là mTLS/cert.\n- C: session lưu Redis/DB.\n- D: rate limit là gateway.\n\n> Senior tip: Client-side (Ribbon/Spring Cloud LoadBalancer) vs server-side (gateway) discovery; health check quyết định instance available.` },
 { id: 'qz-microservices-048', topic: 'microservices', level: 'mid', q: 'API Gateway thường chịu trách nhiệm gì?', options: ['Chỉ routing URL', 'Routing, auth, rate limit, aggregation, protocol translation', 'Lưu trữ dữ liệu nghiệp vụ', 'Compile code service'], answer: 1, explain: `**Tóm tắt:** Gateway là điểm vào duy nhất: routing, authn/authz, rate limiting, request aggregation, protocol translation (REST↔gRPC).\n\n### Vì sao các phương án khác sai\n- A: thiếu auth/rate limit → không đủ.\n- C: DB là storage.\n- D: build là CI.\n\n> Senior tip: Tránh business logic trong gateway; giữ stateless để scale ngang.` },

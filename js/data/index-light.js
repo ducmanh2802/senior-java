@@ -5265,6 +5265,8 @@ window.DATA_INDEX = {
     ["lab-sql-131","sql","Job tính hoa hồng mở một transaction 6 giờ mới commit: bảng commission_event phình, n_dead_tup tăng, query chậm dần","senior"],
     ["lab-sql-132","sql","Báo cáo tồn kho Oracle từ 2 giây lên 9 phút sau release: tham số NUMBER so với cột VARCHAR2, Oracle ép TO_NUMBER trên cột và bỏ index","senior"],
     ["lab-sql-133","sql","Job đối soát đêm trên Oracle chậm dần sau đợt nhập dữ liệu lớn: thống kê khoá từ lúc bảng rỗng, E-Rows = 1 nhưng A-Rows = 2 triệu, NESTED LOOPS chạy 2 triệu lần","lead"],
+    ["lab-sql-134","sql","ADD COLUMN trên bảng phân vùng cha trong giờ cao điểm: tưởng metadata-only nhưng khoá cả 365 partition, 1.400 query xếp hàng và API timeout","senior"],
+    ["lab-sql-135","sql","Login chậm 1,9 giây do OR giữa email và phone trong UPDATE: Seq Scan 12,4 triệu dòng, HikariCP cạn và deadlock với job đồng bộ theo id","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
