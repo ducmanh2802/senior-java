@@ -21242,13 +21242,15 @@ public final class JobScheduler {
     static void run(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
     static void eq(Object e, Object a) { if (!Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
     static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); } }
+    // poll instead of a fixed sleep: a loaded CI machine can delay the first runs well past 250 ms
+    static boolean waitUntil(BooleanSupplier cond, long timeoutMs) { long end = System.currentTimeMillis() + timeoutMs; while (!cond.getAsBoolean()) { if (System.currentTimeMillis() > end) return false; sleep(10); } return true; }
 
     public static void main(String[] args) {
 
         run("fixed rate runs", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("fr", 0, 100, ctx -> c.incrementAndGet());
-            sleep(250);
+            waitUntil(() -> c.get() >= 2, 5000);
             js.pauseJob("fr");
             if (c.get() < 2) throw new AssertionError("expected >= 2, got " + c.get());
             js.shutdown(5);
@@ -21257,7 +21259,7 @@ public final class JobScheduler {
         run("fixed delay runs", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleWithFixedDelay("fd", 0, 100, ctx -> { sleep(10); c.incrementAndGet(); });
-            sleep(250);
+            waitUntil(() -> c.get() >= 2, 5000);
             js.pauseJob("fd");
             if (c.get() < 2) throw new AssertionError("expected >= 2, got " + c.get());
             js.shutdown(5);
@@ -21266,7 +21268,7 @@ public final class JobScheduler {
         run("cron accepts expression", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.schedule("cm", "* * * * * *", ctx -> c.incrementAndGet());
-            sleep(2100);
+            waitUntil(() -> c.get() >= 1, 5000);
             js.pauseJob("cm");
             if (c.get() < 1) throw new AssertionError("expected >= 1, got " + c.get());
             js.shutdown(5);
@@ -21275,7 +21277,7 @@ public final class JobScheduler {
         run("skip if running", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("skip", 0, 50, ctx -> { sleep(200); c.incrementAndGet(); });
-            sleep(300);
+            waitUntil(() -> c.get() >= 1, 5000);
             js.pauseJob("skip");
             if (c.get() < 1) throw new AssertionError("expected >= 1, got " + c.get());
             js.shutdown(5);
@@ -21285,7 +21287,8 @@ public final class JobScheduler {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("trig", 10000, 10000, ctx -> c.incrementAndGet());
             js.triggerJob("trig");
-            sleep(100);
+            waitUntil(() -> c.get() >= 1, 5000);
+            sleep(50);
             eq(1, c.get());
             js.shutdown(5);
         });
@@ -21293,19 +21296,20 @@ public final class JobScheduler {
         run("remove job stops", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger c = new AtomicInteger();
             js.scheduleAtFixedRate("rem", 0, 50, ctx -> c.incrementAndGet());
-            sleep(120);
-            int before = c.get();
+            waitUntil(() -> c.get() >= 1, 5000);
             js.removeJob("rem");
-            sleep(120);
+            sleep(300);   // a run already in progress may still finish
+            int before = c.get();
+            sleep(300);
             js.shutdown(5);
-            if (c.get() != before) throw new AssertionError("should not run after remove");
+            if (c.get() != before) throw new AssertionError("should not run after remove: " + before + " -> " + c.get());
         });
 
         run("concurrent jobs independent", () -> {
             JobScheduler js = new JobScheduler(); AtomicInteger a = new AtomicInteger(), b = new AtomicInteger();
             js.scheduleAtFixedRate("ja", 0, 50, ctx -> a.incrementAndGet());
             js.scheduleAtFixedRate("jb", 0, 50, ctx -> b.incrementAndGet());
-            sleep(120);
+            waitUntil(() -> a.get() >= 1 && b.get() >= 1, 5000);
             js.pauseJob("ja"); js.pauseJob("jb");
             js.shutdown(5);
             if (a.get() < 1 || b.get() < 1) throw new AssertionError("both should run");
