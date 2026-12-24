@@ -128,6 +128,17 @@ const THEMES = [
   { kind: 'sd', desc: '(1) **Đặt phòng khách sạn nhiều kênh (website + OTA)**: chống overbooking, giữ phòng tạm, đồng bộ tồn phòng với các OTA, huỷ và hoàn tiền. (2) **Quản lý kho và giao hàng chặng cuối**: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime' },
   { kind: 'lab', category: 'sql', desc: '(1) **ALTER TABLE giờ cao điểm làm treo API**: pg_locks có AccessExclusiveLock đang chờ, hàng trăm query xếp hàng sau nó; sửa lock_timeout, migration an toàn (cột nullable, CREATE INDEX CONCURRENTLY). (2) **Query chậm do OR giữa 2 cột**: EXPLAIN Seq Scan với Filter (a = x OR b = y) dù có 2 index; sửa UNION ALL hoặc để planner dùng BitmapOr, đo lại' },
   { kind: 'quiz', topic: 'core', desc: 'equals/hashCode contract, String immutability, autoboxing và Integer cache (== giữa Integer), checked/unchecked exception, try-with-resources, generics erasure và PECS, final/static, pass-by-value' },
+  // --- 2026-12-24: chủ đề mới cho Python/Polars/Oracle migrate + SQL + Java core (vòng 13 lặp chủ đề cũ; các ý dưới còn ít trong ngân hàng) ---
+  { kind: 'q', topic: 'python', n: 3, desc: 'Polars cho dữ liệu chuỗi thời gian kho: group_by_dynamic (tổng hợp theo tuần/tháng, every/period/offset, closed/label), rolling theo cửa sổ thời gian (period 7d) so với Oracle RANGE BETWEEN INTERVAL 7 DAY PRECEDING, join_asof lấy giá/tỷ giá hiệu lực tại thời điểm giao dịch (strategy backward, by sku, tolerance) so với subquery MAX(effective_date) trên Oracle; bẫy: cột thời gian phải sort tăng dần, NULL trong khoá, ngày không có giao dịch không sinh dòng' },
+  { kind: 'q', topic: 'python', n: 3, desc: 'dịch ngữ nghĩa Oracle khó sang Polars: KEEP (DENSE_RANK FIRST/LAST ORDER BY ...) lấy giá trị của dòng mới nhất trong nhóm (sort_by().last() trong agg, top_k_by), LISTAGG ... WITHIN GROUP (str.join theo thứ tự, giới hạn 4000 byte, ON OVERFLOW TRUNCATE), CONNECT BY PRIOR / SYS_CONNECT_BY_PATH để bung định mức nguyên vật liệu (BOM) nhiều cấp: Polars không có truy vấn đệ quy nên lặp join tới khi không còn dòng mới, chặn chu trình (NOCYCLE) và giới hạn độ sâu; đối soát kết quả với Oracle' },
+  { kind: 'q', topic: 'dataeng', n: 3, desc: 'DuckDB trong dự án migrate Oracle: khi nào dùng DuckDB thay hoặc bên cạnh Polars (SQL quen với người viết PL/SQL, đọc Parquet trực tiếp, tràn ra đĩa khi vượt RAM), trao đổi qua Arrow giữa DuckDB và Polars (duckdb.sql(...).pl(), truy vấn thẳng DataFrame Polars bằng SQL), dùng DuckDB làm công cụ đối soát Oracle vs Polars; giới hạn: một tiến trình ghi, không thay database OLTP' },
+  { kind: 'q', topic: 'dataeng', n: 3, desc: 'SCD type 2 và nạp gia tăng cho bảng dimension (sản phẩm, nhà cung cấp, kho) khi rời Oracle: valid_from/valid_to/is_current, phát hiện thay đổi bằng hash các cột, MERGE INTO trên Oracle so với ghi lại partition Parquet bằng Polars, bản ghi đến muộn (late-arriving), backfill chạy lại an toàn (idempotent: ghi đè theo partition, không append trùng)' },
+  { kind: 'quiz', topic: 'python', desc: 'Polars và Python cho người từ Java/SQL: lazy vs eager (collect, explain), with_columns vs select, over() so với PARTITION BY, null vs NaN (is_null không bắt NaN), join how semi/anti, cast strict lỗi khi tràn kiểu, group_by không giữ thứ tự nhóm (maintain_order=True); bẫy Python: mutable default argument, closure bắt biến muộn (late binding) trong vòng lặp lambda, is vs ==, generator chỉ duyệt được một lần' },
+  { kind: 'quiz', topic: 'dataeng', desc: 'Parquet (row group, thống kê min/max cho predicate pushdown, nén zstd/snappy, dictionary encoding), partition kiểu Hive (year=/month=, bẫy quá nhiều file nhỏ), Delta Lake/Apache Iceberg ở mức khái niệm (ACID, time travel, schema evolution), Airflow (DAG, task idempotent, catchup/backfill, retries), Spark (lazy, shuffle, partition skew); chọn công cụ theo khối lượng dữ liệu' },
+  { kind: 'lesson', track: 'sql', file: 'lessons-sql.js', desc: '(1) window function bằng Java thuần: tự cài ROW_NUMBER/RANK/DENSE_RANK và SUM() OVER (PARTITION BY ... ORDER BY ...) trên List các bản ghi, test chứng minh khác biệt khi ORDER BY có giá trị trùng: khung mặc định RANGE UNBOUNDED PRECEDING cộng cả các dòng hoà (peer) còn ROWS thì không, bẫy hay gặp khi dịch sang Polars cum_sum (2) LAG/LEAD: tính số ngày giữa hai lần nhập kho của cùng SKU; bài tập đối chiếu với bảng kết quả mong đợi viết tay' },
+  { kind: 'lab', category: 'sql', desc: '(1) **Job Python đọc 50 triệu dòng Oracle mất 4 giờ**: artifact tkprof của session (fetch count xấp xỉ số dòng / 100, hàng trăm nghìn lần chờ SQL*Net message from client — sự kiện idle nên không hiện trong Top events của AWR) và log thời gian job; nguyên nhân python-oracledb cursor.arraysize mặc định 100; sửa arraysize 5000–10000 (cân bằng bộ nhớ), fetch theo lô rồi ghi Parquet, đo lại. (2) **Báo cáo Polars lệch 0,3% so với Oracle**: diff theo SKU cho thấy chuỗi rỗng (Oracle coi là NULL) và phép chia NUMBER bị làm tròn khác (float vs Decimal); đối soát từng cột và sửa' },
+  { kind: 'q', topic: 'core', n: 3, desc: 'đọc mã nguồn JDK 17 (unzip -p src.zip, xem AGENTS.md mục 2 luật 10) để giải thích cơ chế: ThreadPoolExecutor biến ctl (runState và workerCount trong một AtomicInteger), thứ tự core → queue → max → reject và vì sao LinkedBlockingQueue không giới hạn làm maximumPoolSize vô dụng; CompletableFuture: stage không async chạy trên thread nào, *Async mặc định dùng ForkJoinPool.commonPool và bẫy khi commonPool bị I/O chặn; trích dòng code JDK thật làm dẫn chứng' },
+  { kind: 'q', topic: 'sql', n: 3, desc: 'đọc kế hoạch thực thi Oracle khi migrate: DBMS_XPLAN.DISPLAY_CURSOR với ALLSTATS LAST (so E-Rows và A-Rows để tìm ước lượng sai), bind peeking và adaptive cursor sharing, hint cũ trong SQL legacy (/*+ PARALLEL */, /*+ INDEX */) nên giữ hay bỏ khi chuyển sang Polars/DuckDB; dùng số liệu plan để chọn bảng nào kéo về theo lô' },
   { kind: 'q', topic: 'remote', n: 3, desc: 'làm remote cho công ty nước ngoài: viết design doc bất đồng bộ để team khác múi giờ review, báo cáo tiến độ khi bị chặn bởi team khác, xử lý sự cố production lúc 2 giờ sáng giờ Việt Nam khi on-call' },
   { kind: 'lesson', track: 'devops', file: 'lessons-devops.js', desc: '(1) Graceful shutdown — bài tập mô phỏng server nhận tín hiệu dừng: ngừng nhận request mới, chờ request đang chạy xong trong timeout, đóng pool; (2) Readiness vs liveness — bài tập mô phỏng probe với DB chậm và giải thích vì sao liveness không nên kiểm tra DB' },
   { kind: 'bug', desc: '(1) **Rò rỉ connection khi exception**: không đóng Connection trong nhánh lỗi, sau 300 lỗi parse pool 10 connection cạn, mọi request chờ 30s — mô phỏng pool giả đếm connection đang mượn, sửa try-with-resources. (2) **Gọi đối tác không có timeout**: đối tác treo làm 200 thread kẹt — mô phỏng với executor và future giả, sửa timeout + bulkhead' },
@@ -483,13 +494,31 @@ if (SKIP_BUSY) {
 
 const st = readState();
 const out = [];
+// A theme skipped because its file is busy is deferred (stable key, so editing THEMES does not mix them up)
+// and tried first on the next run, instead of being lost until the rotation reaches it a full round later
+// (2026-12-24: a dry run lost 5 of 10 new themes this way — two themes on the same file, or a file with an open task).
+const keyOf = t => [t.kind, t.topic || t.track || t.category || '', (t.desc || '').slice(0, 80)].join('|');
+const byKey = new Map(THEMES.map(t => [keyOf(t), t]));
+const emitted = new Set();
+const deferred = [];
+const take = (t, round) => {
+  if (SKIP_BUSY) { const f = fileOf(t); if (busy.has(f)) return false; busy.add(f); }
+  out.push(build(t, round)); emitted.add(keyOf(t)); return true;
+};
+for (const d of st.deferred || []) {
+  const t = byKey.get(d.k);
+  if (!t) continue;                                   // theme edited or removed since it was deferred
+  if (out.length >= BATCH || !take(t, d.round)) deferred.push(d);
+}
 for (let tries = 0; out.length < BATCH && tries < THEMES.length; tries++) {
   const t = THEMES[st.next % THEMES.length];
   const round = st.round + Math.floor(st.next / THEMES.length);
   st.next++;
-  if (SKIP_BUSY) { const f = fileOf(t); if (busy.has(f)) continue; busy.add(f); }
-  out.push(build(t, round));
+  const k = keyOf(t);
+  if (emitted.has(k) || deferred.some(d => d.k === k)) continue;
+  if (!take(t, round)) deferred.push({ k, round });
 }
+st.deferred = deferred.slice(0, 40);
 if (!out.length) { console.log('mk-backlog: every theme file is busy — nothing written'); process.exit(0); }
 if (st.next >= THEMES.length) { st.round += Math.floor(st.next / THEMES.length); st.next %= THEMES.length; }
 
