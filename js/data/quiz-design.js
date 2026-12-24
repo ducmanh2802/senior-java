@@ -6,10 +6,10 @@
   topic: 'design', level: 'senior',
   q: 'Mạng xã hội 200 triệu user dùng fan-out on write cho news feed. Một ca sĩ có 50 triệu follower đăng bài và hàng đợi fan-out bị nghẽn 40 phút. Cách sửa nào hợp lý nhất?',
   options: [
-    'Hybrid: user thường vẫn fan-out on write, còn tài khoản có lượng follower vượt ngưỡng (ví dụ > 100k) không fan-out mà được trộn vào feed lúc đọc (fan-out on read)',
-    'Chuyển toàn bộ hệ thống sang fan-out on read: mỗi lần mở app thì query bài mới của tất cả người mình follow',
-    'Tăng số consumer fan-out lên 10 lần để ghi 50 triệu bản copy nhanh hơn',
-    'Giới hạn mỗi tài khoản chỉ được tối đa 5 triệu follower'
+    'Hybrid: fan-out on write user thường, celebrity pull về lúc đọc (fan-out on read)',
+    'Chuyển fan-out on read tuyệt đối: mỗi lần mở app query bài từ tất cả người follow',
+    'Tăng consumer fan-out 10 lần: vẫn phải ghi 50 triệu bản cho 1 bài',
+    'Giới hạn follower tối đa 5 triệu: quyết định sản phẩm, không kỹ thuật'
   ],
   answer: 0,
   explain: `**Đáp án đúng: hybrid fan-out, celebrity được kéo vào lúc đọc.**
@@ -59,36 +59,37 @@
 {
   id: 'qz-design-009',
   topic: 'design', level: 'senior',
-  q: 'Cụm cache 10 node đang chia key bằng {{hash(key) % N}}. Thêm node thứ 11 lúc cao điểm, cache hit rate rơi từ 95% xuống gần 10% và DB quá tải. Giải thích nào đúng?',
+  q: 'Cụm cache 10 node đang chia key bằng cách băm. Thêm node thứ 11 lúc cao điểm, cache hit rate rơi từ 95% xuống gần 10% và DB quá tải. Giải thích nào đúng?',
   options: [
-    'Node mới chưa warm-up nên chỉ khoảng 1/11 số key bị miss; hit rate rơi mạnh là do lỗi cấu hình TTL',
-    'Modulo hashing chỉ làm đổi node của các key có hash chia hết cho 11',
+    'Node mới chưa warm-up nên chỉ khoảng 1/11 key bị miss; hit rate rơi mạnh chủ yếu do cấu hình TTL cache không phù hợp hoặc miss warm-up',
+    'Modulo hashing chỉ làm đổi node của các key có hash chia hết cho 11, sai vì giá trị hash modulo 10 và 11 khác nhau đối với phần lớn key',
     'Với modulo, khoảng 10/11 (gần 91%) key đổi sang node khác nên gần như toàn bộ cache bị miss; consistent hashing (có virtual node) chỉ dời khoảng 1/11 key',
-    'Consistent hashing cũng dời khoảng 91% key, khác biệt duy nhất là phân bố đều hơn'
+    'Consistent hashing cũng dời khoảng 91% key, khác biệt duy nhất là phân bố đều hơn, sai vì consistent hashing chỉ dời 1/(N+1) key'
   ],
   answer: 2,
   explain: `**Đáp án đúng: modulo hashing làm khoảng 91% key đổi node; consistent hashing chỉ dời khoảng 1/11.**
 
 ### Vì sao đúng
-- Với {{hash % N}}, khi N đổi từ 10 sang 11, một key chỉ giữ nguyên node khi {{h % 10 == h % 11}}, tức một tỉ lệ nhỏ (khoảng 1/11). Gần như toàn bộ key bị "chuyển nhà", nên request đầu tiên của mỗi key đều miss và rơi thẳng xuống DB, giống một cache stampede trên toàn cụm.
+- Với modulo, khi N đổi từ 10 sang 11, một key chỉ giữ nguyên node khi hash % 10 == hash % 11, tức khoảng 1/11 key. Gần như toàn bộ key bị "chuyển nhà", nên request đầu tiên của mỗi key đều miss và rơi thẳng xuống DB, giống một cache stampede trên toàn cụm.
 - **Consistent hashing**: node và key cùng được băm lên một vòng (ring). Key thuộc node đầu tiên theo chiều kim đồng hồ. Thêm node mới chỉ "cắt" một đoạn ring từ node kế bên, nên chỉ khoảng 1/(N+1) key bị dời. **Virtual node** (mỗi node vật lý có 100–200 điểm trên ring) giúp phần bị cắt được lấy đều từ nhiều node, tránh một node phải gánh hết.
 
 ### Vì sao các phương án khác sai
 - **Chỉ 1/11 key miss do node mới**: đó là hành vi của consistent hashing, không phải modulo.
-- **Chỉ key có hash chia hết cho 11**: sai toán học; giá trị {{h % 10}} và {{h % 11}} khác nhau với phần lớn h.
+- **Chỉ key có hash chia hết cho 11**: sai toán học; giá trị h % 10 và h % 11 khác nhau với phần lớn h.
 - **Consistent hashing cũng dời 91%**: sai, ưu điểm cốt lõi của nó chính là chỉ dời phần tỉ lệ 1/(N+1).
 
-> Senior tip: Redis Cluster không dùng consistent hashing mà dùng 16.384 hash slot cố định ({{CRC16(key) % 16384}}), thêm node thì di chuyển slot có kiểm soát. Dù dùng cơ chế nào, scale cụm cache nên làm ngoài giờ cao điểm và theo dõi DB QPS trong lúc chuyển.`
+> Senior tip: Redis Cluster không dùng consistent hashing mà dùng 16.384 hash slot cố định (CRC16(key) % 16384), thêm node thì di chuyển slot có kiểm soát. Dù dùng cơ chế nào, scale cụm cache nên làm ngoài giờ cao điểm và theo dõi DB QPS trong lúc chuyển.
+`,
 },
 {
   id: 'qz-design-010',
   topic: 'design', level: 'mid',
   q: 'Service A giữ distributed lock trên Redis (TTL 10 giây) để ghi file báo cáo lên storage. A bị GC pause 30 giây, lock hết hạn, service B lấy lock và ghi xong; sau đó A tỉnh dậy và ghi đè dữ liệu cũ. Cách chống đúng là gì?',
   options: [
-    'Tăng TTL lên 60 giây là đủ, vì GC pause hiếm khi vượt quá con số đó',
-    'Chuyển sang Redlock với 5 node Redis độc lập',
-    'Trước khi ghi, A kiểm tra lại lock còn của mình bằng lệnh GET rồi mới ghi',
-    'Dùng fencing token: mỗi lần cấp lock trả về một số tăng dần, storage từ chối mọi lệnh ghi mang token nhỏ hơn token lớn nhất đã thấy'
+    'Tăng TTL lên 60 giây nhưng GC pause có thể do swap, VM migrate, hoặc mạng chậm; TTL dài làm hệ thống chờ lâu khi A chết thật và chỉ làm sự cố hiếm hơn chứ không loại bỏ',
+    'Chuyển sang Redlock 5 node: tăng độ sẵn sàng của lock service nhưng không giải quyết được client bị pause sau khi đã nhận lock, theo phân tích của Martin Kleppmann',
+    'Kiểm tra lock bằng GET trước khi ghi: vẫn có khe hở check-then-act, pause có thể rơi đúng vào khe hở giữa kiểm tra và lệnh ghi, không đảm bảo an toàn',
+    'Dùng fencing token: mỗi lần cấp lock trả về một số tăng dần (ZooKeeper zxid, etcd revision), storage ghi kèm token và từ chối mọi lệnh mang token nhỏ hơn token lớn nhất đã thấy'
   ],
   answer: 3,
   explain: `**Đáp án đúng: fencing token được kiểm tra ở phía storage.**
@@ -105,9 +106,10 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 ### Vì sao các phương án khác sai
 - **Tăng TTL**: chỉ làm sự cố hiếm hơn chứ không loại bỏ được; pause có thể đến từ swap, VM bị migrate, hoặc mạng partition. Thêm nữa, TTL dài làm hệ thống chờ lâu khi A chết thật.
 - **Redlock 5 node**: tăng độ sẵn sàng của lock service, nhưng không giải quyết được client bị pause sau khi đã nhận lock. Martin Kleppmann đã chỉ ra chính điểm này khi phân tích Redlock.
-- **GET lại trước khi ghi**: vẫn có khe hở giữa GET và lệnh ghi (check-then-act), pause có thể rơi đúng vào khe đó.
+- **GET lại trước khi ghi**: vẫn có khe hở giữa GET và lệnh ghi (check-then-act), pause có thể rơi đúng vào khe hở.
 
-> Senior tip: nếu tài nguyên đích là database, nhiều khi bạn không cần distributed lock: dùng optimistic locking (cột version) hoặc unique constraint thường đơn giản và an toàn hơn. Chỉ dùng lock Redis cho mục đích **hiệu quả** (tránh làm trùng việc), còn **tính đúng đắn** phải được đảm bảo ở storage.`
+> Senior tip: nếu tài nguyên đích là database, nhiều khi bạn không cần distributed lock: dùng optimistic locking (cột version) hoặc unique constraint thường đơn giản và an toàn hơn. Chỉ dùng lock Redis cho mục đích **hiệu quả** (tránh làm trùng việc), còn **tính đúng đắn** phải được đảm bảo ở storage.
+`,
 },
 {
   id: 'qz-design-011',
@@ -140,60 +142,62 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
   topic: 'design', level: 'senior',
   q: 'Ví điện tử: một tài khoản merchant nhận và chi khoảng 200 giao dịch/giây, số dư tuyệt đối không được âm. Cách trừ tiền nào vừa đúng vừa chịu được tải?',
   options: [
-    'Trong cùng transaction: {{UPDATE account SET balance = balance - :amt WHERE id = :id AND balance >= :amt}}, kiểm tra số dòng bị ảnh hưởng bằng 1, rồi INSERT các bút toán ledger',
-    'Đọc số dư bằng SELECT trong {{@Transactional}} mặc định (READ COMMITTED), kiểm tra đủ tiền ở Java rồi UPDATE giá trị mới',
-    'Dùng Redis distributed lock theo account id, bên trong đọc và ghi số dư như bình thường, không cần ràng buộc gì ở DB',
-    'Trừ tiền bất đồng bộ qua Kafka, cuối ngày batch kiểm tra tài khoản nào âm thì đòi lại'
+    'Trong transaction: UPDATE account SET balance = balance - :amt WHERE id = :id AND balance >= :amt, kiểm tra số dòng ảnh hưởng bằng 1, rồi INSERT ledger',
+    'Đọc số dư bằng SELECT READ COMMITTED ở Java, kiểm tra đủ tiền rồi UPDATE: hai transaction cùng đọc 100, cùng ghi sẽ bị lost update, số dư có thể âm',
+    'Dùng Redis distributed lock theo account id: lock có thể hết hạn khi app pause, failover có thể mất lock, tính đúng đắn không nên phụ thuộc DB ngoài',
+    'Trừ tiền bất đồng bộ qua Kafka, check cuối ngày batch tài khoản nào bị âm thì đòi lại: vi phạm yêu cầu "không được âm", tạo nợ xấu và rủi ro pháp lý'
   ],
   answer: 0,
   explain: `**Đáp án đúng: conditional UPDATE nguyên tử kèm ghi ledger trong cùng transaction.**
 
 ### Vì sao đúng
-- Câu lệnh {{UPDATE ... WHERE balance >= :amt}} được DB thực hiện nguyên tử trên một dòng: dòng bị khoá ghi trong lúc cập nhật, điều kiện được đánh giá lại trên phiên bản mới nhất. Nếu không đủ tiền thì 0 dòng bị ảnh hưởng và app trả lỗi "số dư không đủ".
-- Ghi bút toán kép (debit/credit) trong cùng transaction giúp số dư luôn khớp ledger. Có thể thêm {{CHECK (balance >= 0)}} làm lớp bảo vệ cuối.
+- Câu lệnh UPDATE ... WHERE balance >= :amt được DB thực hiện nguyên tử: dòng bị khoá ghi trong lúc cập nhật, điều kiện được đánh giá lại trên phiên bản mới nhất. Nếu không đủ tiền thì 0 dòng bị ảnh hưởng và app trả lỗi "số dư không đủ".
+- Ghi bút toán kép (debit/credit) trong cùng transaction giúp số dư luôn khớp ledger. Có thể thêm CHECK (balance >= 0) làm lớp bảo vệ cuối.
 - 200 TPS trên một dòng vẫn chịu được nếu transaction ngắn (vài ms). Khi vượt ngưỡng, có thể chia tài khoản hot thành nhiều sub-account.
 
 ### Vì sao các phương án khác sai
-- **SELECT rồi UPDATE ở Java với READ COMMITTED**: hai transaction cùng đọc 100, cùng thấy đủ tiền, cùng ghi kết quả: lost update và số dư có thể âm. READ COMMITTED không ngăn kiểu race read-modify-write này.
+- **SELECT rồi UPDATE ở Java READ COMMITTED**: hai transaction cùng đọc 100, cùng thấy đủ tiền, cùng ghi kết quả: lost update và số dư có thể âm. READ COMMITTED không ngăn kiểu race read-modify-write này.
 - **Chỉ dùng Redis lock**: lock có thể hết hạn khi app pause (xem fencing token), Redis failover có thể mất lock; tính đúng đắn của tiền không được phụ thuộc vào một hệ thống bên ngoài DB.
 - **Trừ async rồi đòi lại**: vi phạm yêu cầu "không được âm", tạo nợ xấu và rủi ro pháp lý.
 
-> Senior tip: khi bị hỏi "sao không dùng SELECT FOR UPDATE", hãy trả lời rằng nó cũng đúng nhưng giữ lock lâu hơn (qua một round-trip về app); conditional UPDATE gộp kiểm tra và ghi thành một lệnh nên thông lượng cao hơn.`
+> Senior tip: khi bị hỏi "sao không dùng SELECT FOR UPDATE", hãy trả lời rằng nó cũng đúng nhưng giữ lock lâu hơn (qua một round-trip về app); conditional UPDATE gộp kiểm tra và ghi thành một lệnh nên thông lượng cao hơn.
+`,
 },
 {
   id: 'qz-design-013',
   topic: 'design', level: 'senior',
   q: 'Bạn dùng ID kiểu Snowflake (41 bit timestamp ms, 10 bit worker id, 12 bit sequence). Một worker sinh tối đa bao nhiêu ID mỗi mili giây, và nên làm gì khi NTP chỉnh đồng hồ lùi 5 ms?',
   options: [
-    '1.024 ID/ms; khi đồng hồ lùi thì reset sequence về 0 và tiếp tục sinh',
-    '4.096 ID/ms; khi phát hiện thời gian hiện tại nhỏ hơn timestamp lần sinh trước thì chờ tới khi đồng hồ vượt qua mốc đó (hoặc báo lỗi nếu lệch lớn) để không sinh ID trùng',
-    '4.096 ID/ms; đồng hồ lùi không gây vấn đề vì worker id đã đảm bảo duy nhất',
-    '1.024 ID/ms; chuyển sang dùng UUID v4 cho khoảng thời gian bị lùi'
+    '1.024 ID/ms: 10 bit worker (2^10) và 12 bit sequence (2^12), sai vì nhầm số bit worker với số bit sequence; 1.024 là số worker không phải ID/ms, 4.096 mới là ID/ms',
+    '4.096 ID/ms mỗi worker: 12 bit sequence cho 2^12 = 4.096 giá trị cùng 1 mili giây; khi phát hiện thời gian hiện tại nhỏ hơn timestamp lần sinh trước thì chờ hoặc báo lỗi lớn tránh trùng ID',
+    '4.096 ID/ms: sai vì đồng hồ lùi sẽ làm quay lại timestamp đã dùng, có thể sinh trùng ID; worker id chỉ phân biệt máy, trên cùng 1 máy trùng timestamp và sequence vẫn là trùng ID, nên cần chờ hoặc báo lỗi',
+    '1.024 ID/ms: chuyển sang UUID v4 khi đồng hồ lùi sẽ phá vỡ định dạng 64 bit và tính sắp xếp theo thời gian, cột BIGINT không chứa được UUID 128 bit, quá phức tạp'
   ],
   answer: 1,
   explain: `**Đáp án đúng: 4.096 ID/ms mỗi worker; khi đồng hồ lùi thì chờ hoặc từ chối sinh ID.**
 
 ### Vì sao đúng
 - 12 bit sequence cho 2^12 = 4.096 giá trị trong cùng một mili giây trên một worker. 10 bit worker cho 1.024 worker, tổng lý thuyết khoảng 4 triệu ID/ms trên toàn cụm. 41 bit timestamp ms đủ dùng khoảng 69 năm kể từ epoch tuỳ chọn.
-- Tính duy nhất dựa trên bộ ba (timestamp, worker, sequence). Nếu đồng hồ lùi 5 ms, worker sẽ quay lại các timestamp **đã dùng** và có thể sinh lại đúng bộ ba cũ, tức trùng ID. Vì vậy implementation chuẩn lưu {{lastTimestamp}}: nếu {{now < lastTimestamp}} thì lệch nhỏ (vài ms) cứ chờ, lệch lớn thì ném lỗi và cảnh báo.
+- Tính duy nhất dựa trên bộ ba (timestamp, worker, sequence). Nếu đồng hồ lùi 5 ms, worker sẽ quay lại các timestamp **đã dùng** và có thể sinh lại đúng bộ ba cũ, tức trùng ID. Vì vậy implementation chuẩn lưu lastTimestamp: nếu now < lastTimestamp thì lệch nhỏ (vài ms) cứ chờ, lệch lớn thì ném lỗi và cảnh báo.
 
 ### Vì sao các phương án khác sai
-- **1.024 ID/ms**: nhầm số bit của worker id với sequence.
+- **1.024 ID/ms**: nhầm số bit của worker id với sequence (10 bit cho 1024, 12 bit cho 4096).
 - **Reset sequence về 0 khi lùi**: chính là cách sinh ra ID trùng với những ID đã cấp trong 5 ms đó.
 - **Worker id đảm bảo duy nhất**: worker id chỉ phân biệt giữa các máy; trên cùng một máy, trùng timestamp và sequence vẫn là trùng ID.
 - **Chuyển sang UUID v4 tạm thời**: phá vỡ định dạng 64 bit và tính sắp xếp theo thời gian, nơi lưu trữ kiểu BIGINT cũng không chứa được.
 
-> Senior tip: cấu hình NTP chạy kiểu slew (chỉnh từ từ) thay vì step để tránh nhảy lùi. Cấp worker id qua ZooKeeper/etcd hoặc bảng DB có lease, vì hai pod trùng worker id là lỗi trùng ID khó phát hiện nhất.`
+> Senior tip: cấu hình NTP chạy kiểu slew (chỉnh từ từ) thay vì step để tránh nhảy lùi. Cấp worker id qua ZooKeeper/etcd hoặc bảng DB có lease, vì hai pod trùng worker id là lỗi trùng ID khó phát hiện nhất.
+`,
 },
 {
   id: 'qz-design-014',
   topic: 'design', level: 'lead',
   q: 'API xuất báo cáo chạy đồng bộ 2–5 phút; load balancer cắt kết nối ở 60 giây nên người dùng bấm lại nhiều lần, tạo ra nhiều job trùng làm DB quá tải. Thiết kế lại thế nào?',
   options: [
-    'Tăng idle timeout của load balancer lên 10 phút cho endpoint này',
-    'Cho mỗi request chạy trong một thread riêng ({{@Async}}) và trả 200 ngay, không cần trả gì thêm',
-    'POST tạo job và trả {{202 Accepted}} kèm job id; worker xử lý từ hàng đợi; client poll {{GET /jobs/:id}} hoặc nhận thông báo; dùng idempotency key (user + tham số) để bấm lại trả về job cũ; file kết quả để trên object storage qua presigned URL',
-    'Cache kết quả báo cáo 24 giờ để lần bấm sau trả nhanh'
+    'Tăng idle timeout LB lên 10 phút cho endpoint này: vẫn giữ kết nối và thread vài phút cho mỗi request, người dùng vẫn có thể F5 tạo job trùng, các proxy khác (CDN, mobile network, firewall) vẫn có thể cắt kết nối, không giải quyết gốc vấn đề',
+    'Cho mỗi request chạy trong một thread riêng @Async và trả 200 ngay: client không biết job xong chưa để tải kết quả, job nằm trong bộ nhớ nên mất khi pod restart, và vẫn không chặn được yêu cầu trùng từ người dùng',
+    'POST tạo job và trả 202 Accepted kèm job id; worker xử lý từ hàng đợi; client poll GET /jobs/:id hoặc nhận thông báo; dùng idempotency key (user + loại báo cáo + khoảng ngày) để bấm lại trả về job cũ; file lớn để trên object storage qua presigned URL',
+    'Cache kết quả báo cáo 24 giờ: chỉ giúp lần bấm sau, lần đầu vẫn timeout do LB cắt ở 60 giây; nếu bấm lại trong khi job đầu đang chạy vẫn tạo job trùng, làm DB quá tải và lãng phí tài nguyên, khó phục hồi khi đã xảy ra'
   ],
   answer: 2,
   explain: `**Đáp án đúng: async job pattern với 202 Accepted, hàng đợi và idempotency key.**
@@ -205,36 +209,39 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
 - File lớn để trên S3, client tải qua presigned URL có hạn dùng, server ứng dụng không phải stream file.
 
 ### Vì sao các phương án khác sai
-- **Tăng timeout LB**: giữ kết nối và thread vài phút cho mỗi request; người dùng vẫn có thể F5 tạo job trùng; các proxy khác (CDN, mobile network) vẫn có thể cắt.
-- **@Async trả 200 ngay**: client không có cách biết job xong chưa và tải kết quả ở đâu; job nằm trong bộ nhớ nên mất khi pod restart; vẫn không chặn trùng.
+- **Tăng timeout LB**: giữ kết nối và thread vài phút cho mỗi request; người dùng vẫn có thể F5 tạo job trùng; các proxy khác (CDN, mobile network) vẫn có thể cắt kết nối.
+- **@Async trả 200 ngay**: client không có cách biết job xong chưa và tải kết quả ở đâu; job nằm trong bộ nhớ nên mất khi pod restart; vẫn không chặn trùng request.
 - **Cache 24 giờ**: chỉ giúp lần sau, lần đầu vẫn timeout; bấm lại trong lúc job đầu đang chạy vẫn tạo job trùng.
 
-> Senior tip: lưu trạng thái job trong DB (PENDING/RUNNING/DONE/FAILED, progress %, error) để UI hiển thị tiến độ, và chạy báo cáo nặng trên read replica để không ảnh hưởng luồng giao dịch.`
+> Senior tip: lưu trạng thái job trong DB (PENDING/RUNNING/DONE/FAILED, progress %, error) để UI hiển thị tiến độ, và chạy báo cáo nặng trên read replica để không ảnh hưởng luồng giao dịch.
+`,
 },
 {
   id: 'qz-design-015',
   topic: 'design', level: 'senior',
   q: 'Hệ thống chạy ở hai datacenter, đường truyền giữa hai DC bị đứt (network partition) 10 phút. Với dữ liệu "số dư ví" và "giỏ hàng", lựa chọn theo CAP nào hợp lý?',
   options: [
-    'Cả hai đều chọn AP: tiếp tục nhận ghi ở cả hai DC, gộp lại sau khi mạng phục hồi',
-    'Cả hai đều chọn CP: từ chối mọi ghi ở cả hai DC cho tới khi mạng phục hồi',
-    'Số dư ví chọn AP để không mất giao dịch; giỏ hàng chọn CP vì đơn hàng cần chính xác',
-    'Số dư ví chọn CP (phía không giữ quorum/primary từ chối ghi); giỏ hàng chọn AP (vẫn cho thêm/bớt, gộp theo item khi mạng phục hồi)'
+    'Cả hai đều chọn AP: tiếp tục nhận ghi ở cả hai DC, khi mạng phục hồi cần gộp dữ liệu bằng CRDT hoặc latest-write-wins, chấp nhận có thể double spend cho ví',
+    'Cả hai đều chọn CP: từ chối mọi ghi ở cả hai DC cho tới khi mạng phục hồi; giỏ hàng bị nghỉ 10 phút hoàn toàn, không chấp nhận được với mô hình thương mại',
+    'Số dư ví chọn AP: tiếp tục nhận giao dịch, chấp nhận có thể lệch tạm thời (sai số ít) hơn là mất tiền; khi mạng phục hồi dùng anti-entropy reconciliation',
+    'Số dư ví chọn CP (không giữ quorum/primary từ chối ghi); giỏ hàng chọn AP: vẫn cho thêm/bớt sản phẩm, gộp theo item khi mạng phục hồi, có thể dùng transactional outbox gộp thay đổi'
   ],
   answer: 3,
   explain: `**Đáp án đúng: ví tiền chọn CP, giỏ hàng chọn AP.**
 
 ### Vì sao đúng
 CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request để giữ nhất quán (CP), hoặc tiếp tục phục vụ và chấp nhận lệch tạm thời (AP).
+
 - **Số dư ví**: nếu cả hai DC cùng nhận lệnh rút, khách có thể rút hai lần trên cùng số tiền (double spend). Mất tiền là không thể sửa sau, nên phía mất quorum phải từ chối ghi; khách thấy lỗi tạm thời còn tốt hơn mất tiền.
 - **Giỏ hàng**: thêm/bớt sản phẩm ở hai phía có thể gộp được (union theo item, hoặc dùng CRDT). Lỗi tệ nhất là món đã xoá xuất hiện lại, khách có thể tự xoá. Từ chối thêm vào giỏ thì mất doanh thu ngay lập tức. Đây chính là lý do Amazon Dynamo được thiết kế kiểu AP cho giỏ hàng.
 
 ### Vì sao các phương án khác sai
-- **Cả hai AP**: ví tiền có thể bị double spend.
-- **Cả hai CP**: giỏ hàng ngừng hoạt động 10 phút một cách không cần thiết.
-- **Ví AP, giỏ CP**: đảo ngược đúng trade-off, chọn rủi ro mất tiền cho dữ liệu tiền và hy sinh availability cho dữ liệu chịu được lệch.
+- **Cả hai AP**: ví tiền có thể bị double spend (trừ hai lần), hậu quả tài chính không thể chấp nhận.
+- **Cả hai CP**: giỏ hàng ngừng hoạt động 10 phút một cách không cần thiết, mất doanh thu và trải nghiệm khách.
+- **Số dư ví AP, giỏ CP**: đảo ngược đúng trade-off, chọn rủi ro mất tiền cho dữ liệu tiền và hy sinh availability cho dữ liệu chịu được lệch.
 
-> Senior tip: nhắc thêm PACELC: ngay cả khi không có partition, vẫn phải chọn giữa latency và consistency (ví dụ ghi đồng bộ sang DC thứ hai tốn thêm 20–40 ms). Với ví, thường chọn mô hình một DC primary cho mỗi tài khoản thay vì active-active.`
+> Senior tip: nhắc thêm PACELC: ngay cả khi không có partition, vẫn phải chọn giữa latency và consistency (ví dụ ghi đồng bộ sang DC thứ hai tốn thêm 20–40 ms). Với ví, thường chọn mô hình một DC primary cho mỗi tài khoản thay vì active-active.
+`,
 },
 {
   id: 'qz-design-016',
@@ -267,10 +274,10 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
   topic: 'design', level: 'lead',
   q: 'Sàn thương mại điện tử cần autocomplete cho ô tìm kiếm: khoảng 10 triệu sản phẩm, 20.000 lượt gõ/giây lúc cao điểm, p99 dưới 50 ms, gợi ý theo độ phổ biến. Phương án nào phù hợp nhất?',
   options: [
-    'Tính sẵn top-K gợi ý cho mỗi prefix (trie hoặc bảng prefix -> top-K) từ log tìm kiếm theo batch, phục vụ từ bộ nhớ/Redis; client debounce khoảng 150 ms và cache kết quả theo prefix',
-    'Mỗi lượt gõ chạy {{SELECT name FROM product WHERE name LIKE :q || \'%\' ORDER BY sold DESC LIMIT 10}} trên PostgreSQL',
-    'Mỗi lượt gõ chạy {{LIKE \'%\' || :q || \'%\'}} để bắt được cả từ ở giữa tên sản phẩm',
-    'Dùng một model ML sinh gợi ý theo thời gian thực cho từng ký tự gõ'
+    'Tính sẵn top-K gợi ý cho mỗi prefix từ log batch, phục vụ từ bộ nhớ/Redis; client debounce 150 ms và cache kết quả theo prefix, mỗi lookup O(prefix length) dễ đạt vài ms',
+    'Mỗi lượt gõ chạy SELECT name FROM product WHERE name LIKE :q ORDER BY sold DESC LIMIT 10 trên PostgreSQL: LIKE prefix có B-tree nhưng ORDER BY phổ biến trên hàng triệu khớp phải sort nhiều',
+    'Mỗi lượt gõ chạy LIKE \'%\' || :q || \'%\': không dùng B-tree index, phải scan toàn bảng 10 triệu dòng cho mỗi lượt gõ, rất chậm và tốn CPU khi dữ liệu lớn',
+    'Dùng model ML sinh gợi ý theo thời gian thực cho từng ký tự gõ: latency và chi phí không phù hợp p99 50 ms; ML chỉ dùng để xếp hạng batch hoặc cá nhân hóa trên tập ứng viên nhỏ'
   ],
   answer: 0,
   explain: `**Đáp án đúng: tính sẵn top-K cho mỗi prefix và phục vụ từ bộ nhớ.**
@@ -281,46 +288,48 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 - Debounce phía client và cache theo prefix (CDN/trình duyệt) giảm số request thật xuống nhiều lần.
 
 ### Vì sao các phương án khác sai
-- **LIKE prefix trên PostgreSQL**: có thể dùng B-tree với {{text_pattern_ops}}, nhưng ORDER BY độ phổ biến trên tập khớp lớn (prefix "a" khớp hàng triệu dòng) phải sort nhiều; 20.000 QPS dồn vào DB chính là quá tải.
+- **LIKE prefix trên PostgreSQL**: có thể dùng B-tree với text_pattern_ops, nhưng ORDER BY độ phổ biến trên tập khớp lớn (prefix "a" khớp hàng triệu dòng) phải sort nhiều; 20.000 QPS dồn vào DB chính là quá tải.
 - **LIKE '%q%'**: không dùng được B-tree index, phải scan toàn bảng 10 triệu dòng cho mỗi lượt gõ.
-- **ML real-time cho từng ký tự**: latency và chi phí không phù hợp với p99 50 ms; ML (nếu có) chỉ nên dùng để xếp hạng trong batch hoặc cá nhân hoá trên tập ứng viên nhỏ.
+- **ML real-time cho từng ký tự**: latency và chi phí không phù hợp với p99 50 ms; ML (nếu có) chỉ nên dùng để xếp hạng trong batch hoặc cá nhân hóa trên tập ứng viên nhỏ.
 
-> Senior tip: kết hợp hai nguồn: top-K toàn cục tính sẵn và một tầng nhỏ cho xu hướng nóng (trending trong 15 phút qua) cập nhật bằng stream. Nhớ lọc từ khoá nhạy cảm trước khi đưa vào danh sách gợi ý.`
+> Senior tip: kết hợp hai nguồn: top-K toàn cục tính sẵn và một tầng nhỏ cho xu hướng nóng (trending trong 15 phút qua) cập nhật bằng stream. Nhớ lọc từ khoá nhạy cảm trước khi đưa vào danh sách gợi ý.
+`,
 },
 {
   id: 'qz-design-018',
   topic: 'design', level: 'senior',
   q: 'Sau khi chuyển các API đọc sang PostgreSQL read replica (replication lag thường 100–500 ms), user đổi địa chỉ giao hàng xong, trang reload lại vẫn hiện địa chỉ cũ. Cách xử lý phù hợp nhất?',
   options: [
-    'Chuyển sang synchronous replication cho mọi replica để lag bằng 0',
-    'Read-your-writes: sau khi user ghi, các lần đọc dữ liệu của chính user đó trong một khoảng ngắn (ví dụ vài giây, hoặc tới khi replica đã replay tới LSN của lần ghi) được route về primary',
-    'Thêm {{Thread.sleep(1000)}} sau khi ghi để replica kịp đồng bộ',
-    'Bỏ read replica, đưa toàn bộ traffic đọc về primary'
+    'Chuyển sang synchronous replication cho mọi replica: mỗi commit phải chờ replica xác nhận, latency ghi tăng; replica chậm hoặc chết làm treo ghi, chi phí này áp lên mọi transaction chỉ để giải quyết vấn đề của một phiên',
+    'Read-your-writes: sau khi user ghi, các lần đọc dữ liệu của chính user đó trong một khoảng ngắn (ví dụ vài giây, hoặc tới khi replica đã replay tới LSN của lần ghi) được route về primary; phần lớn traffic đọc vẫn đi replica',
+    'Thêm Thread.sleep(1000) sau khi ghi: lag không có trần cố định (lúc vacuum hoặc ghi nặng có thể vài giây), còn thread bị giữ vô ích và không đảm bảo replica đã sync, vì lag có thể dài hơn 1 giây',
+    'Bỏ read replica, đưa toàn bộ traffic đọc về primary: giải quyết triệu chứng bằng cách vứt bỏ khả năng scale đọc, không giải quyết gốc vấn đề replication lag và làm primary quá tải'
   ],
   answer: 1,
   explain: `**Đáp án đúng: đảm bảo read-your-writes cho chính người vừa ghi.**
 
 ### Vì sao đúng
 - Người dùng chỉ khó chịu khi **không thấy thay đổi của chính mình**. Người khác thấy chậm vài trăm ms thì không ai nhận ra. Vì vậy chỉ cần đảm bảo nhất quán cho phiên của người vừa ghi.
-- Cách làm: sau khi ghi, lưu mốc thời gian (hoặc LSN trả về từ {{pg_current_wal_lsn()}}) vào session/cookie; router đọc kiểm tra, nếu còn trong cửa sổ hoặc replica chưa replay tới LSN đó ({{pg_last_wal_replay_lsn()}}) thì đọc từ primary.
+- Cách làm: sau khi ghi, lưu mốc thời gian (hoặc LSN trả về từ pg_current_wal_lsn()) vào session/cookie; router đọc kiểm tra, nếu còn trong cửa sổ hoặc replica chưa replay tới LSN đó (pg_last_wal_replay_lsn()) thì đọc từ primary.
 - Phần lớn traffic đọc vẫn đi replica, primary chỉ nhận thêm một phần rất nhỏ.
 
 ### Vì sao các phương án khác sai
-- **Synchronous replication cho mọi replica**: mỗi commit phải chờ replica xác nhận, latency ghi tăng; replica chậm hoặc chết có thể làm treo ghi. Dù dùng {{synchronous_commit = remote_apply}} thì chi phí này áp lên mọi transaction chỉ để giải quyết vấn đề của một phiên.
+- **Synchronous replication cho mọi replica**: mỗi commit phải chờ replica xác nhận, latency ghi tăng; replica chậm hoặc chết có thể làm treo ghi. Dù dùng synchronous_commit = remote_apply thì chi phí này áp lên mọi transaction chỉ để giải quyết vấn đề của một phiên.
 - **sleep 1 giây**: lag không có trần cố định (lúc vacuum hoặc ghi nặng có thể vài giây), còn thread bị giữ vô ích.
-- **Bỏ replica**: giải quyết triệu chứng bằng cách vứt bỏ khả năng scale đọc.
+- **Bỏ replica**: giải quyết triệu chứng bằng cách vỘ bỏ khả năng scale đọc.
 
-> Senior tip: với Spring, có thể dùng {{AbstractRoutingDataSource}} chọn primary/replica theo {{@Transactional(readOnly = true)}} kết hợp cờ "vừa ghi" trong request context. Luôn theo dõi metric replication lag và cảnh báo khi vượt 1–2 giây.`
+> Senior tip: với Spring, có thể dùng AbstractRoutingDataSource chọn primary/replica theo @Transactional(readOnly = true) kết hợp cờ "vừa ghi" trong request context. LuônTheo dõi metric replication lag và cảnh báo khi vượt 1–2 giây.
+`,
 },
 {
   id: 'qz-design-019',
   topic: 'design', level: 'senior',
   q: 'Bảng orders 2 tỉ dòng cần shard. 80% query là "đơn hàng của tôi" theo user_id, 20% là tra cứu theo order_id. Chọn shard key thế nào?',
   options: [
-    'Shard theo created_at (mỗi tháng một shard) để dễ archive dữ liệu cũ',
-    'Shard theo trạng thái đơn hàng (NEW, PAID, SHIPPED...) để tách tải',
-    'Shard theo hash(user_id), và nhúng shard id (hoặc vài bit của user_id) vào order_id để tra theo order_id cũng tìm thẳng đúng shard',
-    'Shard theo hash(order_id) để phân bố đều nhất, query theo user_id thì scatter-gather tới tất cả shard'
+    'Shard theo created_at: mỗi tháng một shard, nhưng ghi mới dồn vào shard tháng hiện tại (hot shard) và đơn của user rải rác nhiều shard (scatter-gather)',
+    'Shard theo trạng thái đơn hàng: chỉ vài giá trị, phân bố lệch và mỗi lần đổi trạng thái lại phải chuyển dòng sang shard khác, gây chi phí ghi cao và không hỗ trợ truy vấn theo user',
+    'Shard theo hash(user_id): cùng user_id luôn cùng hash nên mọi đơn user nằm trên shard cố định; nhúng shard id vào order_id (ví dụ 10 bit) cho tra order_id cũng tìm thẳng đúng shard',
+    'Shard theo hash(order_id): ghi phân bố đều nhưng 80% query theo user_id phải scatter-gather tới mọi shard; latency bằng shard chậm nhất và tải nhân theo số shard'
   ],
   answer: 2,
   explain: `**Đáp án đúng: shard theo user_id và mã hoá shard vào order_id.**
@@ -333,9 +342,10 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 ### Vì sao các phương án khác sai
 - **Theo created_at**: mọi ghi mới dồn vào shard của tháng hiện tại (hot shard); query "đơn của tôi" phải đi qua nhiều shard.
 - **Theo trạng thái**: chỉ vài giá trị, phân bố lệch, và mỗi lần đổi trạng thái lại phải chuyển dòng sang shard khác.
-- **Hash(order_id)**: ghi phân bố đều, nhưng 80% query (theo user_id) phải scatter-gather tới mọi shard; latency bằng shard chậm nhất và tải nhân theo số shard.
+- **Hash(order_id)**: ghi phân bố đều nhưng 80% query (theo user_id) phải scatter-gather tới mọi shard; latency bằng shard chậm nhất và tải nhân theo số shard.
 
-> Senior tip: chú ý những user cực lớn (merchant có hàng triệu đơn) có thể làm một shard nóng. Trước khi shard, hãy cân nhắc partition theo thời gian trong PostgreSQL + archive; nhiều hệ thống 2 tỉ dòng vẫn chạy tốt trên một cụm nếu index và archive hợp lý.`
+> Senior tip: chú ý những user cực lớn (merchant có hàng triệu đơn) có thể làm một shard nóng. Trước khi shard, hãy cân nhắc partition theo thời gian trong PostgreSQL + archive; nhiều hệ thống 2 tỉ dòng vẫn chạy tốt trên một cụm nếu index và archive hợp lý.
+`,
 },
 {
   id: 'qz-design-020',
@@ -369,9 +379,9 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
   topic: 'architecture', level: 'lead',
   q: 'Trong một Spring bean, method {{importAll()}} (không có annotation) gọi {{this.saveBatch(batch)}}, còn {{saveBatch}} có {{@Transactional(propagation = REQUIRES_NEW)}}. Khi lỗi xảy ra, dữ liệu của các batch trước không được rollback/commit riêng như mong đợi. Vì sao?',
   options: [
-    'REQUIRES_NEW chỉ hoạt động khi method là private',
-    'Spring chỉ hỗ trợ REQUIRES_NEW với JTA, không hỗ trợ với DataSourceTransactionManager',
-    'Transaction chỉ được tạo khi method được gọi từ controller',
+    'REQUIRES_NEW chỉ hoạt động khi method là private: method private không thể bị proxy override nên annotation trên method private không có tác dụng (với proxy mode mặc định)',
+    'Spring chỉ hỗ trợ REQUIRES_NEW với JTA, không hỗ trợ với DataSourceTransactionManager: cả hai TransactionManager đều hỗ trợ REQUIRES_NEW bằng cách suspend transaction hiện tại và lấy connection mới',
+    'Transaction chỉ được tạo khi method được gọi từ controller: transaction tạo ở bất kỳ lời gọi nào đi qua proxy, không liên quan tầng gọi nên giải pháp này sai',
     'Gọi qua {{this}} là self-invocation: lời gọi không đi qua proxy AOP nên annotation trên {{saveBatch}} bị bỏ qua; cần tách sang bean khác hoặc dùng {{TransactionTemplate}}'
   ],
   answer: 3,
@@ -395,17 +405,18 @@ Cách khác: dùng {{TransactionTemplate.execute(...)}} để quản lý transac
 - **Chỉ hỗ trợ với JTA**: {{DataSourceTransactionManager}} và {{JpaTransactionManager}} đều hỗ trợ REQUIRES_NEW bằng cách suspend transaction hiện tại và lấy connection mới.
 - **Chỉ từ controller**: transaction tạo ở bất kỳ lời gọi nào đi qua proxy, không liên quan tầng gọi.
 
-> Senior tip: REQUIRES_NEW lấy thêm một connection trong khi connection cũ vẫn bị giữ; với pool 10 connection và 10 request đồng thời, có thể gây deadlock pool. Hãy cân nhắc kỹ trước khi dùng nó trong vòng lặp.`
+> Senior tip: REQUIRES_NEW lấy thêm một connection trong khi connection cũ vẫn bị giữ; với pool 10 connection và 10 request đồng thời, có thể gây deadlock pool. Hãy cân nhắc kỹ trước khi dùng nó trong vòng lặp.
+`,
 },
 {
   id: 'qz-architecture-008',
   topic: 'architecture', level: 'lead',
   q: 'Aggregate {{Customer}} đang chứa {{List<Order>}} (khách VIP có 30.000 đơn). Mỗi lần thêm đơn phải load cả customer và gặp lỗi optimistic lock liên tục khi khách đặt từ nhiều thiết bị. Thiết kế lại theo DDD thế nào?',
   options: [
-    'Tách Order thành aggregate riêng, tham chiếu Customer bằng {{customerId}}; mỗi transaction chỉ sửa một aggregate; quy tắc liên aggregate (như cập nhật hạng thành viên) xử lý bằng domain event, nhất quán cuối cùng',
-    'Giữ nguyên nhưng chuyển {{List<Order>}} sang {{FetchType.LAZY}} là đủ',
-    'Bỏ cột version để không còn lỗi optimistic lock',
-    'Gộp Customer, Order và Payment vào cùng một aggregate lớn để đảm bảo mọi invariant trong một transaction'
+    'Tách Order thành aggregate riêng, tham chiếu Customer bằng customerId; mỗi transaction chỉ sửa một aggregate; quy tắc liên aggregate (như cập nhật hạng thành viên) xử lý bằng domain event, nhất quán cuối cùng: OrderPlaced event handler cộng điểm và nâng hạng cho Customer trong transaction riêng, vài giây trễ chấp nhận được cho nghiệp vụ',
+    'Chỉ đổi sang FetchType.LAZY: giảm chi phí load nhưng không sửa ranh giới: Customer vẫn là aggregate root, mọi lần thêm đơn phải đi qua và tranh chấp version, truy cập collection vẫn khởi tạo cả 30.000 đơn, lỗi optimistic lock vẫn xảy ra và không có cơ chế không gian nhất quán',
+    'Bỏ cột version: lỗi biến mất vì các thay đổi ghi đè nhau âm thầm (lost update), tệ hơn việc giữ version; không có cơ chế phát hiện ghi đồng thời nên số dư, trạng thái đơn hoặc dữ liệu tài chính có thể lệch mà không ai bật lỗi, và khi so khớp sau này không ai biết giá trị nào là đúng',
+    'Gộp Customer, Order và Payment vào cùng một aggregate lớn: nhân rộng đúng vấn đề đang gặp, invariant bên trong aggregate càng lớn càng nhiều tranh chấp, mỗi lần thêm đơn phải giữ khoá cả khách hàng, độ trễ tăng theo số order và hiệu năng xấu; cập nhật hạng thành viên cũng phải nằm trong transaction cùng lúc'
   ],
   answer: 0,
   explain: `**Đáp án đúng: aggregate nhỏ, tham chiếu bằng id, liên kết qua domain event.**
@@ -413,24 +424,25 @@ Cách khác: dùng {{TransactionTemplate.execute(...)}} để quản lý transac
 ### Vì sao đúng
 - Aggregate là **ranh giới nhất quán**: mọi invariant bên trong được giữ trong một transaction, nên aggregate càng lớn thì càng nhiều tranh chấp. Thêm đơn hàng không cần khoá cả khách hàng.
 - Quy tắc của Vaughn Vernon: thiết kế aggregate nhỏ, tham chiếu aggregate khác bằng id, mỗi transaction sửa một aggregate, dùng eventual consistency giữa các aggregate.
-- Ví dụ: {{OrderPlaced}} event được phát; một handler cộng điểm và nâng hạng cho Customer trong transaction riêng. Vài giây trễ là chấp nhận được với nghiệp vụ.
+- Ví dụ: OrderPlaced event được phát; một handler cộng điểm và nâng hạng cho Customer trong transaction riêng. Vài giây trễ là chấp nhận được với nghiệp vụ.
 
 ### Vì sao các phương án khác sai
-- **Chỉ đổi sang LAZY**: giảm chi phí load, nhưng không sửa ranh giới: Customer vẫn là aggregate root mà mọi lần thêm đơn phải đi qua và tranh chấp version; truy cập collection để thêm phần tử vẫn có thể khởi tạo cả 30.000 đơn.
-- **Bỏ version**: lỗi biến mất vì giờ các thay đổi ghi đè nhau âm thầm (lost update), tệ hơn.
+- **Chỉ đổi sang LAZY**: giảm chi phí load nhưng không sửa ranh giới: Customer vẫn là aggregate root mà mọi lần thêm đơn phải đi qua và gây tranh chấp version; truy cập collection vẫn khởi tạo cả 30.000 đơn.
+- **Bỏ version**: lỗi biến mất vì các thay đổi ghi đè nhau âm thầm (lost update), tệ hơn việc giữ version.
 - **Gộp thành aggregate lớn**: nhân rộng đúng vấn đề đang gặp.
 
-> Senior tip: khi phỏng vấn, hãy hỏi lại "invariant nào thực sự phải đúng ngay lập tức?". Thường câu trả lời là rất ít; phần còn lại có thể chấp nhận nhất quán cuối cùng.`
+> Senior tip: khi phỏng vấn, hỏi lại "invariant nào thực sự phải đúng ngay lập tức?". Thường câu trả lời là rất ít; phần còn lại có thể chấp nhận nhất quán cuối cùng.
+`,
 },
 {
   id: 'qz-architecture-009',
   topic: 'architecture', level: 'senior',
   q: 'Interface {{PaymentGateway}} có 3 implementation (VNPay, MoMo, ZaloPay). Bạn cần thêm đo latency và retry cho cả ba mà không sửa code từng implementation, client vẫn dùng đúng interface {{PaymentGateway}}. Pattern nào phù hợp nhất?',
   options: [
-    'Adapter',
-    'Decorator: một class cũng implement {{PaymentGateway}}, bọc một {{PaymentGateway}} khác và thêm hành vi trước/sau khi uỷ quyền',
-    'Facade',
-    'Abstract Factory'
+    'Adapter: dùng để đổi interface, ví dụ chuyển SDK của MoMo (API riêng) thành PaymentGateway của bạn cho đồng bộ, không phải thêm hành vi lúc runtime',
+    'Decorator: một class cũng implement PaymentGateway, bọc một PaymentGateway khác và thêm hành vi trước/sau khi gọi (đo latency, retry), tuân thủ Open/Closed Principle',
+    'Facade: cung cấp một interface đơn giản hơn cho hệ thống con phức tạp, gộp nhiều bước xử lý vào một gọi duy nhất, nhưng không thêm hành vi khi runtime',
+    'Abstract Factory: tạo ra các họ object liên quan, không thêm hành vi lúc runtime, chỉ để tạo ra nhóm object theo implementation cụ thể',
   ],
   answer: 1,
   explain: `**Đáp án đúng: Decorator.**
@@ -450,11 +462,12 @@ class MeteredGateway implements PaymentGateway {
 Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Open/Closed Principle.
 
 ### Vì sao các phương án khác sai
-- **Adapter**: dùng để **đổi interface**, ví dụ chuyển SDK của MoMo (API riêng) thành {{PaymentGateway}} của bạn. Ở đây interface không đổi.
-- **Facade**: cung cấp một interface **đơn giản hơn** cho một hệ thống con phức tạp (gộp nhiều bước), không phải để thêm hành vi xuyên suốt trên cùng interface.
+- **Adapter**: dùng để **đổi interface**, không phải để thêm hành vi xuyên suốt trên cùng interface.
+- **Facade**: cung cấp một interface **đơn giản hơn** cho một hệ thống con phức tạp, không phải để thêm hành vi xuyên suốt trên cùng interface.
 - **Abstract Factory**: tạo ra các họ object liên quan, không thêm hành vi lúc runtime.
 
-> Senior tip: trong Spring, đo latency và retry thường làm bằng AOP hoặc Resilience4j annotation, mà bản chất chính là decorator do proxy tạo ra. Viết decorator tay vẫn hữu ích khi cần kiểm soát thứ tự rõ ràng (ví dụ metric bọc ngoài retry để đo tổng thời gian, hay bọc trong để đo từng lần thử).`
+> Senior tip: đo latency và retry thường làm bằng AOP hoặc Resilience4j annotation, mà bản chất chính là decorator do proxy tạo ra. Viết decorator tay vẫn hữu ích khi cần kiểm soát thứ tự rõ ràng (ví dụ metric bọc ngoài retry để đo tổng thời gian, hay bọc trong để đo từng lần thử).
+`,
 },
 {
   id: 'qz-architecture-010',
@@ -462,35 +475,36 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
   multi: true,
   q: 'Bạn dùng {{ApplicationEventPublisher}} để phát {{OrderPlacedEvent}} và xử lý bằng {{@TransactionalEventListener}} (gửi email xác nhận). Những phát biểu nào đúng? (Chọn 2)',
   options: [
-    'Listener chạy bên trong cùng transaction với order, nên nếu gửi email lỗi thì order cũng rollback',
-    'Phase mặc định là {{AFTER_COMMIT}}: listener chỉ chạy khi transaction phát event đã commit thành công',
-    'Event được đảm bảo xử lý kể cả khi JVM crash ngay sau khi commit',
-    'Nếu event được publish khi không có transaction nào đang chạy, listener mặc định không được gọi (trừ khi đặt {{fallbackExecution = true}})',
-    'Listener luôn chạy trên một thread riêng'
+    'Listener chạy bên trong cùng transaction với order, nên nếu gửi email lỗi thì order cũng rollback: ở phase AFTER_COMMIT, transaction đã commit xong, exception của listener không thể rollback order nữa',
+    'Phase mặc định là {{AFTER_COMMIT}}: listener chỉ chạy khi transaction phát event đã commit thành công: nếu transaction rollback, email không bị gửi, đúng mong muốn "không gửi xác nhận cho đơn không tồn tại"',
+    'Event được đảm bảo xử lý kể cả khi JVM crash ngay sau khi commit: event chỉ nằm trong bộ nhớ, crash giữa commit và lúc listener chạy thì event mất, cần outbox hoặc Spring Modulith Event Publication Registry để độ tin cậy',
+    'Nếu event được publish khi không có transaction nào đang chạy, listener mặc định không được gọi (trừ khi đặt {{fallbackExecution = true}}): cho phép chạy ngay lập tức khi bật cờ này',
+    'Listener luôn chạy trên một thread riêng: mặc định chạy đồng bộ trên thread vừa commit; muốn async phải thêm {{@Async}}, không phải mặc định'
   ],
   answer: [1, 3],
   explain: `**Đáp án đúng: phase mặc định AFTER_COMMIT; và không có transaction thì listener bị bỏ qua trừ khi bật fallbackExecution.**
 
 ### Vì sao đúng
 - {{@TransactionalEventListener}} đăng ký event vào transaction synchronization; tới đúng phase (mặc định {{AFTER_COMMIT}}) mới gọi listener. Nếu transaction rollback, email không bị gửi, đúng mong muốn "không gửi xác nhận cho đơn không tồn tại".
-- Khi publish ngoài transaction, không có gì để đồng bộ nên Spring bỏ qua listener; {{fallbackExecution = true}} cho phép chạy ngay lập tức.
+- Khi publish ngoài transaction, không có gì để đồng synchronize nên Spring bỏ qua listener; {{fallbackExecution = true}} cho phép chạy ngay lập tức.
 
 ### Vì sao các phương án khác sai
 - **Chạy trong cùng transaction và làm rollback order**: ở phase AFTER_COMMIT, transaction đã commit xong, exception của listener không thể rollback order nữa.
 - **Đảm bảo kể cả khi JVM crash**: event chỉ nằm trong bộ nhớ. Crash giữa commit và lúc listener chạy thì event mất. Cần độ tin cậy thì dùng outbox (ghi event vào bảng trong cùng transaction) hoặc Spring Modulith Event Publication Registry.
 - **Luôn chạy trên thread riêng**: mặc định chạy đồng bộ trên thread vừa commit; muốn async phải thêm {{@Async}}.
 
-> Senior tip: trong listener AFTER_COMMIT, nếu cần ghi DB thì dùng {{REQUIRES_NEW}}, vì transaction cũ đã commit nhưng resource vẫn còn gắn với thread; ghi với REQUIRED có thể không được commit như bạn nghĩ.`
+> Senior tip: trong listener AFTER_COMMIT, nếu cần ghi DB thì dùng {{REQUIRES_NEW}}, vì transaction cũ đã commit nhưng resource vẫn còn gắn với thread; ghi với REQUIRED có thể không được commit như bạn nghĩ.
+`,
 },
 {
   id: 'qz-architecture-011',
   topic: 'architecture', level: 'lead',
   q: 'Sáu tháng sau khi chọn Kafka thay vì RabbitMQ, team mới hỏi lý do và muốn đổi lại. Không ai nhớ đã cân nhắc những gì. Cách làm nào giúp tránh tình trạng này cho các quyết định sau?',
   options: [
-    'Ghi quyết định vào một trang wiki chung, ai cũng có thể sửa nội dung khi bối cảnh thay đổi',
-    'Để quyết định kiến trúc cho một người (architect) và mọi người hỏi trực tiếp khi cần',
-    'Viết ADR ngắn lưu trong repo: context, các phương án đã cân nhắc, quyết định, hệ quả (cả mặt xấu); ADR không sửa nội dung mà được thay bằng ADR mới đánh dấu "superseded"',
-    'Ghi lý do vào comment trong code của class producer Kafka'
+    'Ghi quyết định vào một trang wiki chung: ai cũng có thể sửa nội dung khi bối cảnh thay đổi, nên hai người sửa cùng lúc có thể ghi đè mất nhau, lịch sử chỉ nằm ở revision không có nhịp duyệt, và nội dung hay lệch với code hiện tại, không có bản tin vĩnh viễn kèm người chịu trách nhiệm',
+    'Để quyết định kiến trúc cho một người (architect) và mọi người hỏi trực tiếp khi cần: bus factor bằng 1, người đó nghỉ là mất tri thức kiến trúc, team phải chờ họ trả lời từng câu và không có tài liệu bảo tồn cho team, nên quyết định mới dễ rơi vào im lặng hoặc bị nhớ sai',
+    'Viết ADR (Architecture Decision Record) ngắn trong repo: context (bối cảnh), các phương án đã cân nhắc, quyết định, hệ quả (cả mặt xấu); ADR không sửa nội dung mà được thay bằng ADR mới đánh dấu "superseded", nhờ vậy sau này vẫn biết "vì sao tại thời điểm đó" quyết định là hợp lý',
+    'Ghi lý do vào comment trong code của class producer Kafka: quyết định kiến trúc ảnh hưởng nhiều service, không thuộc về một class, comment không có chỗ ghi phương án đã loại và lý do dài, dễ bị bỏ qua khi code bị refactor hoặc người mới đọc chỉ thấy câu lệnh'
   ],
   answer: 2,
   explain: `**Đáp án đúng: Architecture Decision Record trong repo, bất biến, được supersede bằng ADR mới.**
@@ -503,20 +517,21 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 
 ### Vì sao các phương án khác sai
 - **Wiki ai cũng sửa được**: nội dung bị ghi đè, mất ngữ cảnh lịch sử, thường lệch với code.
-- **Một architect giữ trong đầu**: bus factor bằng 1, người đó nghỉ là mất tri thức.
+- **Một architect giữ trong đầu**: bus factor bằng 1, người đó nghỉ là mất tri thức, không tài liệu bảo tồn.
 - **Comment trong class**: quyết định kiến trúc ảnh hưởng nhiều service, không thuộc về một class; comment không có chỗ ghi phương án đã loại.
 
-> Senior tip: ADR nên ngắn, đọc trong 5 phút. Chỉ viết cho những quyết định khó đảo ngược (chọn broker, database, cách chia service), không viết cho chuyện chọn thư viện log.`
+> Senior tip: ADR nên ngắn, đọc trong 5 phút. Chỉ viết cho những quyết định khó đảo ngược (chọn broker, database, cách chia service), không viết cho chuyện chọn thư viện log.
+`,
 },
 {
   id: 'qz-architecture-012',
   topic: 'architecture', level: 'lead',
   q: 'Codebase đang biểu diễn tiền bằng {{double amount}} và {{String currency}} rải khắp nơi; đã có bug 0,1 + 0,2 lệch và cộng nhầm VND với USD. Bạn thiết kế lại thế nào?',
   options: [
-    'Đổi {{double}} sang {{float}} để tiết kiệm bộ nhớ và làm tròn khi hiển thị',
-    'Tạo entity {{Money}} có id riêng trong DB và các setter để cập nhật số tiền',
-    'Dùng {{long}} lưu số tiền nhân 100 cho mọi loại tiền, bỏ field currency',
-    'Tạo value object {{Money}} bất biến (ví dụ Java {{record}}) gồm {{BigDecimal}} và {{Currency}}; các phép cộng/trừ kiểm tra cùng currency, so sánh theo giá trị và chuẩn hoá scale'
+    'Đổi double sang float để tiết kiệm bộ nhớ và làm tròn khi hiển thị: float vẫn là số nhị phân dấu phẩy động, còn kém chính xác hơn double, không khắc phục được lỗi cộng VND + USD',
+    'Tạo entity Money có id riêng trong DB và các setter cập nhật số tiền: tiền không có danh tính, setter làm object mutable, dễ bị sửa ngoài ý muốn và gây lost update khi nhiều thread cùng sửa',
+    'Dùng long lưu số tiền nhân 100 cho mọi loại tiền, bỏ field currency: không phải tiền nào cũng có 2 chữ số thập phân (VND là 0, một số đồng tiền là 3), và bỏ currency chính là nguyên nhân lỗi cộng VND với USD',
+    'Tạo value object Money bất biến (ví dụ Java record) gồm BigDecimal và Currency: các phép cộng/trừ kiểm tra cùng currency, so sánh theo giá trị và chuẩn hóa scale, thêm và trừ đều kiểm tra cùng loại tiền'
   ],
   answer: 3,
   explain: `**Đáp án đúng: value object Money bất biến với BigDecimal + Currency.**
@@ -526,7 +541,7 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 - Đóng gói quy tắc nghiệp vụ trong một chỗ, loại bỏ "primitive obsession":
 ~~~java
 record Money(BigDecimal amount, Currency currency) {
-  Money {
+  {
     amount = amount.setScale(currency.getDefaultFractionDigits(), RoundingMode.HALF_EVEN);
   }
   Money plus(Money o) {
@@ -535,24 +550,25 @@ record Money(BigDecimal amount, Currency currency) {
   }
 }
 ~~~
-- Chuẩn hoá scale trong constructor rất quan trọng: {{BigDecimal.equals}} so sánh cả scale ({{2.0}} khác {{2.00}}), nên không chuẩn hoá thì equals của record sẽ sai.
+- Chuẩn hóa scale trong constructor rất quan trọng: BigDecimal.equals so sánh cả scale (2.0 khác 2.00), nên không chuẩn hóa thì equals của record sẽ sai.
 
 ### Vì sao các phương án khác sai
 - **float**: vẫn là số nhị phân dấu phẩy động, còn kém chính xác hơn double.
 - **Entity có id và setter**: tiền không có danh tính; setter làm object mutable, dễ bị sửa ngoài ý muốn khi được chia sẻ.
 - **long x 100, bỏ currency**: không phải tiền nào cũng có 2 chữ số thập phân (VND là 0, một số đồng tiền là 3), và bỏ currency chính là nguyên nhân lỗi cộng VND với USD.
 
-> Senior tip: lưu DB bằng {{NUMERIC(19,4)}} kèm cột currency, map bằng {{@Embeddable}} trong JPA. Luôn chỉ định {{RoundingMode}} khi chia; không chỉ định thì {{divide}} có thể ném {{ArithmeticException}} với số thập phân vô hạn.`
+> Senior tip: lưu DB bằng NUMERIC(19,4) kèm cột currency, map bằng @Embeddable trong JPA. Luôn chỉ định RoundingMode khi chia; không chỉ định thì divide có thể ném ArithmeticException với số thập phân vô hạn.
+`,
 },
 {
   id: 'qz-architecture-013',
   topic: 'architecture', level: 'senior',
   q: 'Class {{Product}} dùng chung cho Catalog, Inventory và Shipping đã có 60 field; mỗi team sửa đều làm vỡ team khác. Hướng xử lý theo DDD là gì?',
   options: [
-    'Tách bounded context: mỗi context có model Product riêng chỉ chứa field nó cần (Catalog: mô tả, ảnh; Inventory: tồn kho theo kho; Shipping: cân nặng, kích thước), liên kết bằng productId và dịch dữ liệu qua context mapping',
-    'Giữ một model Product chuẩn duy nhất (canonical model) cho toàn công ty và lập hội đồng duyệt mọi thay đổi',
-    'Chuyển Product sang kế thừa: {{CatalogProduct extends Product}}, {{InventoryProduct extends Product}}',
-    'Đổi tất cả field sang kiểu {{Map<String, Object>}} để không team nào phải sửa class'
+    'Tách bounded context: mỗi context có model Product riêng chỉ chứa field nó cần (Catalog: mô tả, ảnh; Inventory: tồn kho theo kho; Shipping: cân nặng, kích thước), liên kết bằng productId và dịch dữ liệu qua context mapping: mỗi team đổi chỉ model của chính mình, đồng bộ qua ACL và anti-corruption layer',
+    'Giữ một model Product chuẩn duy nhất (canonical model) cho toàn công ty và lập hội đồng duyệt mọi thay đổi: nhưng chính là tình trạng hiện tại cộng thêm quy trình chậm, mọi thay đổi vẫn ảnh hưởng mọi người và tạo bottleneck cho tất cả team; một team thay đổi field thì toàn bộ team khác phải đợi duyệt và rebuild',
+    'Chuyển Product sang kế thừa: CatalogProduct extends Product, InventoryProduct extends Product: lớp cha vẫn là điểm chung bị sửa bởi mọi team, tạo coupling chặt hơn và ba lớp con thật ra không phải "is-a" mà là các góc nhìn khác nhau của từ "Product"; kế thừa cũng khó thay đổi thứ tự field theo từng context',
+    'Đổi tất cả field sang kiểu Map<String, Object>: mất type safety, lỗi chuyển từ compile time sang runtime, không ai biết field nào đang được dùng, mọi consumer phải tự cast và kiểm tra giá trị, thêm field mới không được báo lỗi ở nơi khai báo và map lại dữ liệu cũ cũng phức tạp'
   ],
   answer: 0,
   explain: `**Đáp án đúng: tách bounded context, mỗi context một model riêng.**
@@ -565,19 +581,20 @@ record Money(BigDecimal amount, Currency currency) {
 ### Vì sao các phương án khác sai
 - **Canonical model toàn công ty**: chính là tình trạng hiện tại cộng thêm quy trình chậm; mọi thay đổi vẫn ảnh hưởng mọi người.
 - **Kế thừa**: lớp cha Product vẫn là điểm chung bị sửa bởi mọi team, và kế thừa tạo coupling chặt hơn; ba lớp con thật ra không phải "is-a" mà là các góc nhìn khác nhau.
-- **Map<String, Object>**: mất type safety, lỗi chuyển từ compile time sang runtime, không ai biết field nào đang được dùng.
+- **Map<String, Object>**: mất type safety, lỗi chuyển từ compile time sang runtime, không ai biết field nào đang được dùng, và mọi consumer phải tự cast, kiểm tra giá trị; thêm field không báo lỗi ở nơi khai báo.
 
-> Senior tip: vẽ context map (Customer/Supplier, Conformist, ACL, Shared Kernel) trước khi chia service. Ranh giới bounded context thường là ứng viên tốt cho ranh giới microservice hoặc module.`
+> Senior tip: vẽ context map (Customer/Supplier, Conformist, ACL, Shared Kernel) trước khi chia service. Ranh giới bounded context thường là ứng viên tốt cho ranh giới microservice hoặc module.
+`,
 },
 {
   id: 'qz-architecture-014',
   topic: 'architecture', level: 'lead',
   q: 'Team chọn modular monolith với Spring Modulith. Làm sao phát hiện sớm khi module {{order}} gọi thẳng vào class trong package nội bộ của module {{inventory}} hoặc tạo phụ thuộc vòng?',
   options: [
-    'Review code thật kỹ, không cần công cụ',
+    'Review code thật kỹ, không cần công cụ, nhưng trong thực tế review code vẫn cần checklist các quy tắc phổ biến như naming convention, code style, potential bugs, security vulnerabilities, performance issues, và maintainability',
     'Viết test gọi {{ApplicationModules.of(Application.class).verify()}}; Spring Modulith coi package con trực tiếp của package gốc là module, chỉ package gốc của module là API công khai, và test fail khi có truy cập package nội bộ hoặc vòng phụ thuộc',
-    'Tách mỗi module thành một microservice riêng để compiler tự ngăn',
-    'Đánh dấu tất cả class là {{public}} để dễ gọi chéo'
+    'Tách mỗi module thành một microservice riêng để compiler tự ngăn, nhưng chi phí vận hành microservice cao và không phù hợp cho ứng dụng vừa và nhỏ, cần đánh đổi giữa tính cô lập và phức tạp vận hành, nên nên sử dụng modular monolith cho ứng dụng vừa và nhỏ',
+    'Đánh dấu tất cả class là {{public}} để dễ gọi chéo, vì chỉ nên đóng gói class trừ những class cần giao tiếp bên ngoài, áp dụng principal least privilege và dependency inversion, và đánh giá lại cấu trúc module định kỳ để tránh import sai',
   ],
   answer: 1,
   explain: `**Đáp án đúng: kiểm tra cấu trúc bằng {{ApplicationModules.verify()}} trong test.**
@@ -631,10 +648,10 @@ void verifiesModularStructure() {
   topic: 'architecture', level: 'senior',
   q: 'Order service phát event {{OrderUpdated(orderId)}}. 8 service consumer nhận event rồi đều gọi ngược {{GET /orders/:id}} để lấy chi tiết, khiến Order service nhận thêm 10.000 RPS lúc cao điểm. Hướng xử lý hợp lý?',
   options: [
-    'Thêm cache Redis trước API của Order service là xong, không cần đổi event',
-    'Chuyển sang gọi REST đồng bộ từ Order tới 8 service thay cho event',
+    'Thêm cache Redis trước API của Order service là xong, không cần đổi event, nhưng hiệu quả cache phụ thuộc vào số lượng request và tính thay đổi của dữ liệu, nên cần theo dõi hiệu quả qua metrics',
+    'Chuyển sang gọi REST đồng bộ từ Order tới 8 service thay cho event, nhưng dễ debug và có phản hồi ngay nhưng phù hợp cho trường hợp ít thay đổi và có thể gây latency cao',
     'Chuyển sang event-carried state transfer: event mang đủ dữ liệu consumer cần (trạng thái, tổng tiền, items...) kèm version; consumer lưu bản sao cục bộ và không phải gọi ngược',
-    'Giảm số consumer xuống còn 2 service'
+    'Giảm số consumer xuống còn 2 service, nhưng cần theo dõi hiệu quả qua metrics và điều chỉnh max.poll.interval.ms, và giảm số consumer theo đúng thời lượng xử lý thực tế'
   ],
   answer: 2,
   explain: `**Đáp án đúng: event-carried state transfer.**
@@ -656,9 +673,9 @@ void verifiesModularStructure() {
   topic: 'architecture', level: 'senior',
   q: 'Luồng duyệt khoản vay có 8 bước kiểm tra (KYC, blacklist, điểm tín dụng, hạn mức...). Mỗi bước có thể dừng luồng và trả lý do từ chối; thứ tự và danh sách bước thay đổi theo sản phẩm vay. Pattern nào phù hợp nhất?',
   options: [
-    'Singleton chứa một method dài với 8 khối if',
-    'Observer: phát event cho 8 listener chạy song song',
-    'Template Method: lớp cha cố định 8 bước, lớp con override từng bước',
+    'Singleton chứa một method dài với 8 khối if, kiểm tra theo thứ tự cố định và trả lý do từ chối sớm nhất, nhưng gây khó bảo trì và test do khối if nhiều nên nên tách method',
+    'Observer: phát event cho 8 listener chạy song song, nhưng mỗi listener cần xử lý độ ưu tiên và các bước có thể thất bại, cần kết hợp Saga để đảm bảo tính toàn vẹn',
+    'Template Method: lớp cha cố định 8 bước, lớp con override từng bước, nhưng cấu trúc tĩnh khiến thay đổi thứ tự phức tạp nên nên dùng Strategy pattern',
     'Chain of Responsibility: mỗi rule là một handler cùng interface, chuỗi được lắp theo cấu hình từng sản phẩm, handler có thể dừng chuỗi và trả lý do'
   ],
   answer: 3,
@@ -695,9 +712,9 @@ class RuleChain {
   q: 'Dự án hexagonal sau 2 năm: class trong package {{domain}} bắt đầu import {{jakarta.persistence}} và {{org.springframework}}. Cách bền vững nhất để giữ ranh giới?',
   options: [
     'Viết test ArchUnit, ví dụ {{noClasses().that().resideInAPackage("..domain..").should().dependOnClassesThat().resideInAnyPackage("jakarta.persistence..", "org.springframework..")}}, chạy trong CI',
-    'Ghi quy tắc vào README và nhắc lại trong buổi họp team',
-    'Gộp domain và adapter vào cùng package để hết vi phạm',
-    'Chuyển sang layered architecture vì hexagonal quá khó giữ'
+    'Ghi quy tắc vào README và nhắc lại trong buổi họp team, nhưng quy tắc không được thực thi thì sớm muộn sẽ bị vi phạm khi deadline gấp hoặc có người mới bắt đầu',
+    'Gộp domain và adapter vào cùng package để hết vi phạm, nhưng xoá vi phạm bằng cách xoá luôn kiến trúc, không giải quyết câu hỏi giữ ranh giới hexagonal với framework',
+    'Chuyển sang layered architecture vì hexagonal quá khó giữ, nhưng layered cũng cần luật không gọi ngược tầng và kiểm tra tự động; nếu không, nó cũng thoái hóa và bạn mất ranh giới rõ để thay tầng persistence'
   ],
   answer: 0,
   explain: `**Đáp án đúng: kiểm tra ranh giới bằng test ArchUnit trong CI.**
@@ -710,7 +727,7 @@ class RuleChain {
 ### Vì sao các phương án khác sai
 - **README và nhắc nhở**: quy tắc không được thực thi thì sớm muộn sẽ bị vi phạm khi deadline gấp hoặc có người mới.
 - **Gộp package**: xoá vi phạm bằng cách xoá luôn kiến trúc.
-- **Bỏ hexagonal**: có thể là quyết định hợp lý nếu dự án đơn giản, nhưng không giải quyết câu hỏi "giữ ranh giới"; layered cũng cần luật (không gọi ngược tầng) và cũng mục nếu không được kiểm tra.
+- **Bỏ hexagonal**: có thể là quyết định hợp lý nếu dự án đơn giản, nhưng không giải quyết câu hỏi "giữ ranh giới"; layered cũng cần luật không gọi ngược tầng và kiểm tra tự động, nếu không nó cũng thoái hóa.
 
 > Senior tip: khi áp ArchUnit lên codebase đã có vi phạm, dùng {{FreezingArchRule}} để ghi lại vi phạm hiện có, chỉ chặn vi phạm mới, rồi trả nợ dần thay vì phải sửa hết ngay.`
 },
@@ -745,10 +762,10 @@ class RuleChain {
   topic: 'architecture', level: 'mid',
   q: 'Code review gặp singleton lazy dùng double-checked locking: {{private static Config instance;}} (không có {{volatile}}), kiểm tra null, vào {{synchronized}}, kiểm tra lại rồi {{instance = new Config()}}. Vấn đề là gì và cách sửa gọn nhất?',
   options: [
-    'Không có vấn đề, synchronized đã đảm bảo an toàn hoàn toàn',
+    'Không có vấn đề, synchronized đã đảm bảo an toàn hoàn toàn, nhưng chỉ đúng nếu mọi lần đọc đều trong synchronized; lần kiểm tra đầu nằm ngoài nên không được bảo vệ, và luồng đọc ngoài có thể thấy field cũ',
     'Thiếu volatile nên thread khác (đọc ở lần kiểm tra đầu, ngoài synchronized) có thể thấy tham chiếu khác null trỏ tới object chưa khởi tạo xong; sửa bằng volatile, hoặc gọn hơn là holder idiom / enum singleton',
-    'Vấn đề là synchronized quá chậm; nên bỏ hẳn synchronized và chỉ kiểm tra null một lần',
-    'Vấn đề là GC có thể thu hồi instance static bất cứ lúc nào'
+    'Vấn đề là synchronized quá chậm; nên bỏ hẳn synchronized và chỉ kiểm tra null một lần, nhưng hai thread cùng thấy null và tạo hai instance, gây bug khó debug, và hiệu năng thật của synchronized chỉ đáng lo khi rất nhiều luồng đụng một đối tượng',
+    'Vấn đề là GC có thể thu hồi instance static bất cứ lúc nào, dù nó được tham chiếu bởi field static của class đã load và class loader còn sống, nên nó không bị thu hồi trong khi ứng dụng còn chạy'
   ],
   answer: 1,
   explain: `**Đáp án đúng: thiếu volatile gây lộ object khởi tạo dở; dùng volatile hoặc holder idiom.**
@@ -813,9 +830,9 @@ client: 3 lần gọi A
   topic: 'microservices', level: 'mid',
   q: 'Consumer Kafka dùng cấu hình mặc định ({{max.poll.records=500}}, {{max.poll.interval.ms=300000}}). Mỗi record cần gọi API mất khoảng 1 giây. Log liên tục báo consumer rời group, rebalance và nhiều record bị xử lý lại. Nguyên nhân khả dĩ nhất?',
   options: [
-    'session.timeout.ms quá nhỏ nên heartbeat không kịp gửi',
-    'Topic có quá nhiều partition',
-    'Broker hết dung lượng đĩa',
+    'session.timeout.ms quá nhỏ nên heartbeat không kịp gửi, nên cần tăng session.timeout.ms hoặc cấu hình heartbeat đúng với thời lượng xử lý record và các listener đang xử lý',
+    'Topic có quá nhiều partition khiến consumer group chậm rebalance hơn bình thường nhưng không gây rời group, chỉ làm việc phân công kém hiệu quả khi số consumer cố định',
+    'Broker hết dung lượng đĩa thì ghi vào broker sẽ thất bại hoặc chậm, nhưng lỗi nằm ở phía producer/broker, không gây rebalance hay consumer rời group; consumer vẫn poll bình thường',
     'Xử lý 500 record mất khoảng 500 giây, vượt max.poll.interval.ms 5 phút giữa hai lần {{poll()}}, nên consumer bị coi là chết và bị đá khỏi group; offset chưa commit nên batch bị xử lý lại'
   ],
   answer: 3,
@@ -844,9 +861,9 @@ Cách sửa (chọn một hoặc kết hợp):
   q: 'Producer Kafka 3.x giữ cấu hình mặc định. Broker leader chậm trả ACK, producer tự retry gửi lại cùng một batch. Message có bị ghi trùng vào partition không?',
   options: [
     'Không: từ Kafka 3.0 mặc định {{enable.idempotence=true}} và {{acks=all}}, broker dùng producer id + sequence number để loại batch gửi lại; nhưng nếu ứng dụng tự gọi {{send()}} lần nữa (ví dụ sau khi restart) thì vẫn có thể trùng',
-    'Có: Kafka luôn ghi trùng khi retry, cần bật transaction mới tránh được',
-    'Không, vì mặc định acks=0 nên producer không bao giờ retry',
-    'Có, vì idempotence chỉ được bật khi đặt max.in.flight.requests.per.connection=1'
+    'Có: Kafka luôn ghi trùng khi retry, cần bật transaction mới tránh được, nhưng transaction dùng cho ghi nguyên tử nhiều partition và consume-transform-produce, trùng do retry nội bộ đã được idempotence xử lý',
+    'Không, vì mặc định acks=0 nên producer không bao giờ retry, nhưng sai: mặc định là acks=all từ 3.0 (trước là 1), acks=0 là cấu hình tường minh để producer không chờ ack mà vẫn có thể retry nội bộ, và idempotent producer không phụ thuộc acks=0',
+    'Có, vì idempotence chỉ được bật khi đặt max.in.flight.requests.per.connection=1, nhưng sai: idempotence giữ thứ tự với tối đa 5 request in-flight mỗi connection bằng sequence number, không cần giảm về 1; đặt 1 chỉ giảm throughput'
   ],
   answer: 0,
   explain: `**Đáp án đúng: idempotent producer mặc định chặn trùng do retry nội bộ, nhưng không chặn việc app tự gửi lại.**
@@ -868,10 +885,10 @@ Cách sửa (chọn một hoặc kết hợp):
   topic: 'microservices', level: 'senior',
   q: 'Saga đặt hàng (orchestration): bước 1 giữ tồn kho thành công, bước 2 trừ tiền thất bại vì thẻ hết hạn. Orchestrator cần làm gì và compensating action phải có tính chất nào?',
   options: [
-    'Rollback transaction phân tán của Inventory bằng 2PC',
+    'Rollback transaction phân tán của Inventory bằng 2PC, nhưng saga tồn tại chính vì 2PC không phù hợp giữa microservice: khoá tài nguyên trong lúc chờ, coordinator là điểm chết, và bước 1 đã commit không còn gì để rollback',
     'Gọi compensating action "nhả tồn kho" cho bước 1; compensation phải idempotent và có thể retry vì lời gọi có thể bị lặp hoặc timeout; trạng thái saga được lưu bền để tiếp tục sau khi orchestrator restart',
-    'Không làm gì, để job dọn dẹp cuối ngày tự nhả tồn kho',
-    'Xoá bản ghi giữ tồn kho trực tiếp trong database của Inventory service'
+    'Không làm gì, để job dọn dẹp cuối ngày tự nhả tồn kho, nhưng tồn kho bị giữ vô ích nhiều giờ, khách khác không mua được và cần dùng compensation ngay, job dọn dẹp chỉ là lưới an toàn',
+    'Xoá bản ghi giữ tồn kho trực tiếp trong database của Inventory service, nhưng phá vỡ quyền sở hữu dữ liệu, bỏ qua logic nghiệp vụ, event và job hết hạn của Inventory service, nên state reservation bị lệch và các service khác không biết'
   ],
   answer: 1,
   explain: `**Đáp án đúng: chạy compensation idempotent cho các bước đã thành công, trạng thái saga lưu bền.**
@@ -919,10 +936,10 @@ Cách sửa (chọn một hoặc kết hợp):
   topic: 'microservices', level: 'mid',
   q: 'Event Avro trên Kafka dùng Schema Registry với compatibility BACKWARD (mặc định của Confluent Schema Registry). Bạn cần thêm thông tin {{voucherCode}} vào event {{OrderPlaced}}. Thay đổi nào được chấp nhận và nên deploy theo thứ tự nào?',
   options: [
-    'Thêm field {{voucherCode}} kiểu string không có default; deploy producer trước',
-    'Đổi tên field {{note}} thành {{voucherCode}} mà không khai báo alias',
+    'Thêm field {{voucherCode}} kiểu string không có default; deploy producer trước, vì schema vẫn hợp lệ với consumer cũ nhưng cần nâng cấp producer trước',
+    'Đổi tên field {{note}} thành {{voucherCode}} mà không khai báo alias, vì tên field chỉ là nhãn và consumer không quan tâm, nên cần kiểm tra tương thích schema',
     'Thêm field {{voucherCode}} có giá trị default (ví dụ union {{["null","string"]}} với default null); với BACKWARD, nâng cấp consumer trước rồi mới tới producer',
-    'Đổi kiểu field {{amount}} từ long sang string để chứa thêm mã voucher'
+    'Đổi kiểu field {{amount}} từ long sang string để chứa thêm mã voucher, vì string linh hoạt hơn nhiều kiểu khác để chứa dữ liệu phức tạp',
   ],
   answer: 2,
   explain: `**Đáp án đúng: thêm field có default, nâng cấp consumer trước.**
