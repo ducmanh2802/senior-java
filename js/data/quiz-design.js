@@ -967,36 +967,34 @@ Cách sửa (chọn một hoặc kết hợp):
   topic: 'microservices', level: 'lead',
   q: 'Topic {{payments}} có 12 partition, consumer group đang có 12 pod và lag tăng lúc cao điểm. Team scale lên 20 pod nhưng lag không giảm. Vì sao, và nên làm gì?',
   options: [
-    'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm',
-    'Phải đổi sang consumer group khác để 20 pod cùng nhận đủ message',
-    'Do broker giới hạn tối đa 12 consumer cho mỗi topic, cần tăng giới hạn trên broker',
-    'Trong một group, mỗi partition chỉ giao cho tối đa một consumer, nên 8 pod thừa ngồi không; cần tăng số partition (lưu ý ảnh hưởng tới phân phối key) hoặc tăng tốc xử lý mỗi consumer (batch, xử lý song song có kiểm soát theo key)'
+    'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm: sai, rebalance diễn ra trong vài giây và không giao thêm partition cho pod thừa',
+    'Đổi sang consumer group khác: mỗi group nhận toàn bộ message nên tạo bản trùng chứ không chia tải',
+    'Broker giới hạn tối đa 12 consumer cho mỗi topic: sai, không có giới hạn như vậy; giới hạn đến từ số partition',
+    'Trong một group, mỗi partition chỉ giao cho một consumer nên 8 pod thừa; cần tăng partition hoặc xử lý nhanh hơn mỗi consumer'
   ],
   answer: 3,
   explain: `**Đáp án đúng: số partition là trần của độ song song trong một consumer group.**
 
 ### Vì sao đúng
-- Kafka giao mỗi partition cho đúng một consumer trong group để giữ thứ tự trong partition. 12 partition thì tối đa 12 consumer làm việc; 8 pod còn lại idle (chỉ làm dự phòng khi pod khác chết).
-- Hướng xử lý:
-  - Tăng partition (ví dụ lên 24 hoặc 48). Lưu ý: key được map theo {{hash(key) % số partition}}, nên tăng partition làm cùng một key chuyển sang partition khác, thứ tự theo key có thể bị đảo trong giai đoạn chuyển tiếp.
-  - Tối ưu xử lý: batch ghi DB, giảm I/O đồng bộ, hoặc xử lý song song bên trong consumer nhưng vẫn giữ thứ tự theo key (ví dụ thư viện Confluent Parallel Consumer).
+- Kafka giao mỗi partition cho đúng một consumer trong group để giữ thứ tự trong partition. Với 12 partition, tối đa 12 consumer làm việc; 8 pod còn lại ngồi bất động (chỉ dự phòng khi pod khác chết).
+- Cách xử lý: tăng số partition (ví dụ 24 hoặc 48) — lưu ý key được map theo {{hash(key) % số partition}} nên cùng một key có thể chuyển partition, thứ tự theo key có thể bị đảo trong giai đoạn chuyển tiếp; hoặc tối ưu xử lý (batch ghi DB, giảm I/O đồng bộ, xử lý song song trong consumer vẫn giữ thứ tự theo key).
 
 ### Vì sao các phương án khác sai
-- **Chờ vài giờ**: rebalance diễn ra trong vài giây; không có cơ chế nào giao thêm partition cho pod thừa.
-- **Đổi sang group khác**: mỗi group nhận **toàn bộ** message, nên tạo group mới là xử lý trùng chứ không chia tải.
-- **Broker giới hạn 12 consumer**: không có giới hạn như vậy; giới hạn đến từ số partition.
+- **Chờ vài giờ để cân bằng lại**: sai, rebalance diễn ra trong vài giây và không có cơ chế nào giao thêm partition cho pod thừa.
+- **Đổi sang consumer group khác**: mỗi group nhận **toàn bộ** message, nên tạo group mới là xử lý trùng chứ không chia tải.
+- **Broker giới hạn tối đa 12 consumer**: sai, không có giới hạn như vậy; giới hạn đến từ số partition.
 
-> Senior tip: khi tạo topic, ước lượng partition theo thông lượng đỉnh dự kiến trong 1–2 năm chia cho thông lượng một consumer xử lý được, rồi cộng dư. Tăng partition thì dễ, giảm partition thì không làm được.`
+> Senior tip: ước lượng partition theo thông lượng đỉnh dự kiến trong 1–2 năm chia cho thông lượng một consumer xử lý được, rồi cộng dư. Tăng partition thì dễ, giảm partition thì không làm được.`
 },
 {
   id: 'qz-microservices-014',
   topic: 'microservices', level: 'senior',
   q: 'App mobile cần một màn hình gộp dữ liệu từ 5 service, payload phải gọn vì mạng 3G; web admin cần dữ liệu đầy đủ hơn và định dạng khác. API gateway chung đang phình to vì logic riêng cho từng client. Hướng xử lý?',
   options: [
-    'Backend for Frontend (BFF): một BFF cho mobile và một cho web, mỗi BFF do team frontend tương ứng sở hữu, gộp và cắt dữ liệu theo nhu cầu của client đó; API gateway chỉ giữ việc chung (auth, rate limit, routing)',
-    'Để app mobile tự gọi trực tiếp 5 service rồi tự gộp dữ liệu',
-    'Đưa thêm logic gộp cho mọi loại client vào API gateway hiện có',
-    'Gộp 5 service thành một service để không cần gọi nhiều nơi'
+    'BFF: một BFF cho mobile và một cho web, mỗi BFF do team frontend sở hữu, gộp và cắt dữ liệu theo nhu cầu client đó; API gateway chỉ giữ việc chung (auth, rate limit, routing)',
+    'Để app mobile tự gọi trực tiếp 5 service rồi tự gộp dữ liệu: 5 round-trip trên mạng 3G, lộ cấu trúc nội bộ, mỗi lần đổi service phải phát hành lại app',
+    'Đưa thêm logic gộp cho mọi loại client vào API gateway hiện có: gateway trở thành "God service", mọi team phải xếp hàng sửa chung',
+    'Gộp 5 service thành một service để không cần gọi nhiều nơi: đổi ranh giới domain để sửa vấn đề hiển thị, không tương xứng và phá vỡ quyền sở hữu của các team'
   ],
   answer: 0,
   explain: `**Đáp án đúng: Backend for Frontend tách theo loại client.**
@@ -1044,23 +1042,21 @@ Cách sửa (chọn một hoặc kết hợp):
   topic: 'microservices', level: 'senior',
   q: 'Bạn cần đổi tên cột {{full_name}} thành {{display_name}} trong khi service chạy canary (10% pod bản mới, 90% bản cũ, cùng một database) và phải rollback được bất kỳ lúc nào. Cách làm đúng?',
   options: [
-    'Chạy {{ALTER TABLE ... RENAME COLUMN}} trong migration của bản mới, bản cũ sẽ tự thích nghi',
-    'Expand–contract: thêm cột mới; bản mới ghi cả hai cột và đọc cột mới; backfill dữ liệu cũ; khi mọi pod đã lên bản mới và ổn định mới dừng ghi cột cũ; cuối cùng xoá cột cũ ở một release sau',
-    'Dừng toàn bộ service, đổi tên cột, deploy bản mới rồi bật lại',
-    'Tạo view tên cũ trỏ sang cột mới rồi xoá ngay cột cũ trong cùng release'
+    'Chạy {{ALTER TABLE ... RENAME COLUMN}} trong migration của bản mới, bản cũ sẽ tự thích nghi: sai, 90% pod bản cũ lập tức lỗi vì cột cũ mất và rollback code không cứu được',
+    'Expand–contract: thêm cột mới, code mới ghi cả hai và đọc cột mới, backfill batch nhỏ; sau khi mọi pod bản mới và ổn định dừng ghi cột cũ; xoá cột cũ ở release sau',
+    'Dừng toàn bộ service, đổi tên cột, deploy bản mới rồi bật lại: có downtime, trái với mục tiêu canary và zero-downtime',
+    'Tạo view tên cũ trỏ sang cột mới rồi xoá ngay cột cũ trong cùng release: code cũ thường ghi vào bảng không qua view, xoá cột trong cùng release làm mất khả năng rollback'
   ],
   answer: 1,
   explain: `**Đáp án đúng: expand–contract (parallel change) qua nhiều release.**
 
 ### Vì sao đúng
-Khi canary, **hai phiên bản code chạy cùng lúc trên cùng schema**, nên mỗi bước thay đổi schema phải tương thích với cả code cũ lẫn code mới:
-~~~text
-Release 1 (expand):  ADD COLUMN display_name; code mới ghi cả hai, đọc display_name (fallback full_name)
-Backfill:            UPDATE theo batch nhỏ: display_name = full_name nơi còn null
-Release 2:           mọi pod đã là bản mới -> đọc/ghi chỉ display_name
-Release 3 (contract): DROP COLUMN full_name
-~~~
-Ở bất kỳ bước nào, rollback code về bản trước vẫn chạy được vì cột cũ còn đó và vẫn được cập nhật.
+- Khi canary, **hai phiên bản code chạy cùng lúc trên cùng schema**, nên mỗi bước thay đổi schema phải tương thích với cả code cũ lẫn code mới:
+  - Release 1 (expand): ADD COLUMN display_name; code mới ghi cả hai, đọc display_name (fallback full_name).
+  - Backfill: UPDATE theo batch nhỏ: display_name = full_name nơi còn null.
+  - Release 2: mọi pod đã là bản mới -> đọc/ghi chỉ display_name.
+  - Release 3 (contract): DROP COLUMN full_name.
+- Ở bất kỳ bước nào, rollback code về bản trước vẫn chạy được vì cột cũ còn đó và vẫn được cập nhật.
 
 ### Vì sao các phương án khác sai
 - **RENAME ngay**: 90% pod bản cũ lập tức lỗi vì cột {{full_name}} không còn; rollback code cũng không cứu được vì schema đã đổi.
@@ -1074,10 +1070,10 @@ Release 3 (contract): DROP COLUMN full_name
   topic: 'microservices', level: 'senior',
   q: 'Các service nội bộ xác thực nhau bằng OAuth2 client credentials (JWT). Service B đang gọi introspection endpoint của auth server cho mỗi request, tạo 3.000 RPS lên auth server và thêm 40 ms latency. Cải thiện thế nào?',
   options: [
-    'Bỏ xác thực giữa các service nội bộ vì đã nằm trong VPC',
-    'Cache kết quả introspection 24 giờ theo token',
-    'Validate JWT cục bộ bằng chữ ký với public key lấy từ JWKS endpoint (cache, tự làm mới khi gặp key id lạ), kiểm tra {{exp}}, {{iss}}, {{aud}} và scope; access token để thời hạn ngắn (vài phút)',
-    'Chuyển sang gửi client secret trong mọi request để B tự so sánh'
+    'Bỏ xác thực giữa các service nội bộ vì đã nằm trong VPC: sai, mô hình "tin mạng nội bộ" không an toàn; một service bị chiếm là kẻ tấn công gọi được mọi nơi',
+    'Cache kết quả introspection 24 giờ theo token: dài hơn thời hạn token, mất ý nghĩa kiểm tra thu hồi; cache ngắn vẫn còn nhiều lời gọi',
+    'Validate JWT cục bộ bằng chữ ký với public key lấy từ JWKS endpoint (cache, tự làm mới khi gặp key id lạ), kiểm tra {{exp}}, {{iss}}, {{aud}} và scope; access token thời hạn ngắn (vài phút)',
+    'Chuyển sang gửi client secret trong mọi request để B tự so sánh: secret dài hạn đi khắp mạng, mọi service phải biết secret của nhau, một bí mật bị lộ là cả hệ thống bị giả mạo, ngược lại mục đích OAuth2'
   ],
   answer: 2,
   explain: `**Đáp án đúng: validate JWT cục bộ với JWKS được cache.**
@@ -1099,9 +1095,9 @@ Release 3 (contract): DROP COLUMN full_name
   topic: 'microservices', level: 'mid',
   q: 'Topic {{customer-state}} dùng {{cleanup.policy=compact}} để luôn giữ trạng thái mới nhất của mỗi khách hàng theo key customerId. Khách yêu cầu xoá dữ liệu (GDPR). Cách đúng để xoá khỏi topic là gì?',
   options: [
-    'Gửi record cùng key với value là chuỗi rỗng "{}"',
-    'Xoá thủ công file segment chứa record trên broker',
-    'Giảm retention.ms của topic xuống 1 giây',
+    'Gửi record cùng key với value là chuỗi rỗng "{}": sai, đây là giá trị hợp lệ, compaction giữ nó làm bản mới nhất; dữ liệu bị thay chứ key vẫn tồn tại',
+    'Xoá thủ công file segment chứa record trên broker: sai, làm hỏng index và offset, có thể làm broker lỗi; không bao giờ thao tác trực tiếp lên file log',
+    'Giảm retention.ms của topic xuống 1 giây: sai, với chỉ policy compact, retention theo thời gian không áp dụng; đổi sang compact,delete sẽ xoá dữ liệu của mọi khách hàng',
     'Gửi tombstone: record cùng key với value {{null}}; compaction sẽ xoá các bản cũ của key, và tombstone được giữ thêm khoảng {{delete.retention.ms}} để consumer kịp thấy rồi mới bị xoá'
   ],
   answer: 3,
@@ -1113,7 +1109,7 @@ Release 3 (contract): DROP COLUMN full_name
 - Lưu ý: compaction chỉ chạy trên segment đã đóng, nên dữ liệu không biến mất ngay lập tức; có thể điều chỉnh {{segment.ms}}, {{min.compaction.lag.ms}} hoặc {{max.compaction.lag.ms}} nếu có yêu cầu thời hạn xoá.
 
 ### Vì sao các phương án khác sai
-- **Value là "{}"**: đây là một giá trị hợp lệ, compaction giữ nó như bản mới nhất; dữ liệu cũ bị thay chứ key vẫn tồn tại.
+- **Value là chuỗi rỗng "{}"**: đây là giá trị hợp lệ, compaction giữ nó như bản mới nhất; dữ liệu cũ bị thay chứ key vẫn tồn tại.
 - **Xoá file segment thủ công**: làm hỏng index và offset, có thể làm broker lỗi; không bao giờ thao tác trực tiếp lên file log.
 - **Giảm retention.ms**: với topic chỉ có policy compact, retention theo thời gian không áp dụng; nếu đổi sang compact,delete thì sẽ xoá dữ liệu của **mọi** khách hàng.
 
@@ -1150,16 +1146,16 @@ Release 3 (contract): DROP COLUMN full_name
   topic: 'microservices', level: 'senior',
   q: 'Mỗi lần rolling deploy 6 pod consumer, group {{invoice-sync}} rebalance liên tục, mọi consumer dừng xử lý và lag tăng vọt vài phút. Biện pháp nào giảm ảnh hưởng hiệu quả nhất?',
   options: [
-    'Dùng static membership ({{group.instance.id}} cố định cho từng pod, ví dụ tên pod của StatefulSet) với {{session.timeout.ms}} lớn hơn thời gian restart một pod, kết hợp cooperative rebalancing (CooperativeStickyAssignor) để chỉ partition bị ảnh hưởng mới bị thu hồi',
-    'Giảm session.timeout.ms xuống 1 giây để rebalance nhanh hơn',
-    'Tắt hoàn toàn rebalance trên broker',
-    'Tạo mỗi pod một consumer group riêng để không ảnh hưởng lẫn nhau'
+    'Static membership (group.instance.id cố định) và session.timeout.ms lớn hơn thời gian restart, kết hợp cooperative rebalancing chỉ thu hồi partition bị ảnh hưởng',
+    'Giảm session.timeout.ms xuống 1 giây để rebalance nhanh hơn: sai, consumer bị coi chết do GC pause ngắn, rebalance nhiều hơn chứ không ít',
+    'Tắt hoàn toàn rebalance trên broker: sai, không có cấu hình như vậy; rebalance là cơ chế bắt buộc khi thành viên thay đổi',
+    'Tạo mỗi pod một consumer group riêng để không ảnh hưởng lẫn nhau: sai, mỗi pod nhận toàn bộ message nên xử lý trùng 6 lần'
   ],
   answer: 0,
   explain: `**Đáp án đúng: static membership + cooperative rebalancing.**
 
 ### Vì sao đúng
-- **Static membership** (KIP-345): consumer có {{group.instance.id}} cố định. Khi pod restart và quay lại trong {{session.timeout.ms}}, coordinator nhận ra cùng thành viên và trả lại đúng partition cũ **mà không rebalance**.
+- **Static membership** (KIP-345): consumer có {{group.instance.id}} cố định. Khi pod restart và quay lại trong {{session.timeout.ms}}, coordinator nhận ra cùng thành viên và trả lại đúng partition cũ mà không rebalance.
 - **Cooperative rebalancing** (KIP-429): thay vì mọi consumer thu hồi toàn bộ partition (eager, stop-the-world), chỉ những partition cần chuyển mới bị thu hồi; các consumer khác tiếp tục xử lý. Từ Kafka 3.x, giá trị mặc định của {{partition.assignment.strategy}} là {{[RangeAssignor, CooperativeStickyAssignor]}} nhưng vẫn dùng Range cho tới khi bạn bỏ Range khỏi danh sách.
 - Kafka 4.0 đưa giao thức consumer group mới (KIP-848, {{group.protocol=consumer}}) GA, rebalance tăng dần do broker điều phối, cũng nhằm giải quyết đúng vấn đề này.
 
@@ -1176,10 +1172,10 @@ Release 3 (contract): DROP COLUMN full_name
   topic: 'scenario', level: 'senior',
   q: 'API lịch sử giao dịch dùng {{ORDER BY created_at DESC, id DESC LIMIT 50 OFFSET :offset}} trên bảng 50 triệu dòng. Trang 1 mất 5 ms, trang 2.000 (OFFSET 100.000) mất 4 giây. Cách sửa phù hợp nhất?',
   options: [
-    'Thêm index trên created_at là đủ, OFFSET sẽ nhanh như trang đầu',
-    'Keyset (seek) pagination: client gửi cặp (created_at, id) của dòng cuối trang trước, query {{WHERE (created_at, id) < (:lastCreatedAt, :lastId) ORDER BY created_at DESC, id DESC LIMIT 50}} với index ghép (created_at, id)',
-    'Tăng work_mem và shared_buffers của PostgreSQL',
-    'Cache toàn bộ 50 triệu dòng trong Redis rồi phân trang trên Redis'
+    'Thêm index trên created_at là đủ, OFFSET sẽ nhanh như trang đầu: sai, index giúp tránh sort nhưng OFFSET vẫn phải duyệt qua 100.000 entry; trang sâu vẫn chậm',
+    'Keyset pagination: client gửi cặp (created_at, id) của dòng cuối trang trước, query lọc dòng nhỏ hơn mốc đó với index ghép (created_at, id)',
+    'Tăng work_mem và shared_buffers của PostgreSQL: có thể giảm I/O nhưng không đổi độ phức tạp theo offset, còn ảnh hưởng toàn bộ DB',
+    'Cache toàn bộ 50 triệu dòng trong Redis rồi phân trang trên Redis: tốn bộ nhớ, khó đồng bộ, và phân trang sâu trên Redis cũng có chi phí tương tự'
   ],
   answer: 1,
   explain: `**Đáp án đúng: keyset pagination với index ghép.**
@@ -1204,10 +1200,10 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
   topic: 'scenario', level: 'lead',
   q: 'Một kỹ sư chạy migration {{CREATE INDEX idx_orders_customer ON orders(customer_id)}} trên bảng PostgreSQL 80 triệu dòng lúc 10 giờ sáng. Trong 6 phút, mọi INSERT/UPDATE vào orders bị treo, API đặt hàng timeout. Lần sau nên làm thế nào?',
   options: [
-    'Chạy cùng câu lệnh nhưng vào ban đêm, vì CREATE INDEX thường không khoá gì cả',
-    'Đặt statement_timeout = 1s cho migration để nó tự huỷ nếu lâu',
+    'Chạy cùng câu lệnh nhưng vào ban đêm, vì CREATE INDEX thường không khoá gì cả: sai, CREATE INDEX thường giữ lock SHARE chặn ghi; ban đêm chỉ giảm ảnh hưởng, hệ thống 24/7 (thanh toán) vẫn bị treo',
+    'Đặt statement_timeout = 1s cho migration để nó tự huỷ nếu lâu: sai, index sẽ không bao giờ build xong và không giải quyết việc chặn ghi trong 1 giây đó',
     'Dùng {{CREATE INDEX CONCURRENTLY}} (chạy ngoài transaction block); nếu thất bại sẽ để lại index INVALID cần DROP rồi tạo lại; đặt lock_timeout ngắn để không xếp hàng chặn query khác',
-    'Tạo index trên replica rồi failover sang replica đó'
+    'Tạo index trên replica rồi failover sang replica đó: sai, physical replica là read-only, không tạo index riêng được; failover chỉ để làm migration là rủi ro không cần thiết'
   ],
   answer: 2,
   explain: `**Đáp án đúng: CREATE INDEX CONCURRENTLY, xử lý index INVALID nếu thất bại.**
@@ -1229,10 +1225,10 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
   topic: 'scenario', level: 'senior',
   q: 'Pod Spring Boot có memory limit 2Gi, chạy với {{-Xmx2g}}. Pod bị restart vài giờ một lần, {{kubectl describe}} báo {{OOMKilled}} (exit code 137), nhưng log không có {{OutOfMemoryError}} và heap dump không được tạo. Nguyên nhân khả dĩ nhất?',
   options: [
-    'Heap bị memory leak, JVM ném OutOfMemoryError nhưng log bị mất',
-    'Liveness probe fail nên Kubernetes kill pod',
-    'Node thiếu CPU nên kernel kill process',
-    'Heap được phép dùng tới toàn bộ 2Gi, cộng thêm bộ nhớ ngoài heap (metaspace, thread stack, code cache, direct buffer, GC) làm RSS vượt limit; kernel OOM killer giết process; cần đặt heap khoảng 70–75% limit (ví dụ {{-XX:MaxRAMPercentage=75}})'
+    'Heap bị memory leak, JVM ném OutOfMemoryError nhưng log bị mất: sai, nếu heap đầy JVM ném OutOfMemoryError trong process (vẫn sống), log và heap dump vẫn hoạt động; OOMKilled cho thấy bị giết từ bên ngoài',
+    'Liveness probe fail nên Kubernetes kill pod: sai, lý do restart là liveness probe failed (exit code thường 143 với SIGTERM), không phải OOMKilled',
+    'Node thiếu CPU nên kernel kill process: sai, thiếu CPU gây throttling (chậm), không gây kill',
+    'Heap được phép dùng tới toàn bộ 2Gi cộng bộ nhớ ngoài heap (metaspace, thread stack, code cache, GC) làm RSS vượt limit; kernel OOM killer giết process; cần đặt heap 70–75% limit'
   ],
   answer: 3,
   explain: `**Đáp án đúng: tổng bộ nhớ của process vượt limit container, không phải heap đầy.**
@@ -1255,9 +1251,9 @@ Keyset không nhảy được tới "trang 2.000" tuỳ ý, chỉ đi tiếp/lù
   q: 'Một cụm Redis dùng chung cho cache sản phẩm, session đăng nhập và distributed lock, cấu hình {{maxmemory-policy allkeys-lru}}. Cao điểm khuyến mãi, user bị đăng xuất ngẫu nhiên và có job chạy trùng vì lock "biến mất". Cách xử lý đúng?',
   options: [
     'Tách theo mục đích: cache dùng instance có allkeys-lru (hoặc allkeys-lfu); session và lock dùng instance riêng với noeviction (hoặc volatile-*) và đủ bộ nhớ, có cảnh báo khi dùng trên 80% maxmemory',
-    'Đổi sang volatile-lru trên cụm chung là đủ, vì session và lock đều có TTL nên sẽ không bao giờ bị xoá',
-    'Tắt maxmemory để Redis dùng không giới hạn RAM của máy',
-    'Tăng TTL của session và lock để chúng ít bị xoá hơn'
+    'Đổi sang volatile-lru trên cụm chung là đủ, vì session và lock đều có TTL nên sẽ không bao giờ bị xoá: sai, volatile-* chỉ xoá key có TTL. Cache, session và lock đều có TTL, nên session/lock vẫn là ứng viên bị xoá',
+    'Tắt maxmemory để Redis dùng không giới hạn RAM của máy: sai, Redis dùng tới hết RAM, máy swap hoặc bị OOM killer giết, mất toàn bộ dữ liệu cùng lúc',
+    'Tăng TTL của session và lock để chúng ít bị xoá hơn: sai, eviction không quan tâm TTL dài hay ngắn (với allkeys-lru), và TTL dài làm bộ nhớ đầy nhanh hơn'
   ],
   answer: 0,
   explain: `**Đáp án đúng: tách Redis theo mục đích với eviction policy phù hợp từng loại dữ liệu.**
@@ -1306,10 +1302,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'senior',
   q: 'Sau khi database primary failover (DNS endpoint trỏ sang node mới trong khoảng 30 giây), nhiều pod Java vẫn báo lỗi kết nối hoặc treo request thêm 10–15 phút mới tự hết. Nguyên nhân khả dĩ nhất?',
   options: [
-    'Node DB mới chạy chậm hơn node cũ',
-    'Connection trong pool vẫn trỏ tới node cũ đã chết; không có socket timeout hay TCP keepalive nên mỗi connection chờ tới khi hệ điều hành báo lỗi (có thể nhiều phút); cộng thêm JVM cache DNS. Cần đặt socketTimeout/keepalive cho driver, maxLifetime của HikariCP hợp lý và TTL DNS ngắn',
-    'HikariCP không hỗ trợ failover, phải đổi sang connection pool khác',
-    'Ứng dụng cần được build lại với địa chỉ IP mới'
+    'Node DB mới chạy chậm hơn node cũ: sai, không giải thích việc lỗi kết nối rồi tự hết sau 10–15 phút',
+    'Connection trong pool vẫn trỏ tới node cũ đã chết; thiếu socket timeout/keepalive nên mỗi connection chờ tới khi OS báo lỗi (nhiều phút); cộng JVM cache DNS. Cần socketTimeout và maxLifetime hợp lý',
+    'HikariCP không hỗ trợ failover, phải đổi sang connection pool khác: sai, pool chỉ quản lý connection; khi connection lỗi được loại bỏ, connection mới được tạo theo địa chỉ hiện tại. Vấn đề nằm ở timeout, không nằm ở việc chọn pool',
+    'Ứng dụng cần được build lại với địa chỉ IP mới: sai, app kết nối qua DNS endpoint; build lại không cần thiết và đi ngược mục đích của endpoint'
   ],
   answer: 1,
   explain: `**Đáp án đúng: connection cũ treo vì thiếu timeout, cộng với DNS cache.**
@@ -1331,10 +1327,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'senior',
   q: 'Khoảng 2% request bị từ chối với lỗi JWT "token not yet valid" ({{nbf}}/{{iat}} nằm trong tương lai), chỉ xảy ra khi request rơi vào 1 trong 8 pod của auth server. Nguyên nhân và cách sửa hợp lý?',
   options: [
-    'Khoá ký JWT của pod đó khác các pod còn lại; cần xoay khoá toàn hệ thống',
-    'Token quá dài nên bị cắt khi đi qua load balancer',
-    'Node chạy pod đó bị lệch đồng hồ (clock skew), ký token với thời điểm phát hành sớm hơn giờ thật của service kiểm tra; sửa đồng bộ NTP trên node, thêm cảnh báo độ lệch và cho phép leeway nhỏ (30–60 giây) khi validate',
-    'Thư viện JWT có bug, cần tắt kiểm tra nbf và exp hoàn toàn'
+    'Khoá ký JWT của pod đó khác các pod còn lại; cần xoay khoá toàn hệ thống: sai, sẽ gây lỗi chữ ký không hợp lệ (invalid signature), không phải lỗi thời gian',
+    'Token quá dài nên bị cắt khi đi qua load balancer: sai, gây lỗi parse/chữ ký, không gây đúng thông báo về thời gian',
+    'Node chạy pod đó bị lệch đồng hồ (clock skew), ký token với thời điểm phát hành sớm hơn giờ thật; sửa đồng bộ NTP, thêm cảnh báo độ lệch và leeway nhỏ (30–60 giây)',
+    'Thư viện JWT có bug, cần tắt kiểm tra nbf và exp hoàn toàn: sai, token bị lộ sẽ dùng được mãi; leeway nhỏ khác hoàn toàn với tắt kiểm tra'
   ],
   answer: 2,
   explain: `**Đáp án đúng: lệch đồng hồ trên một node, sửa NTP và thêm leeway nhỏ.**
@@ -1356,10 +1352,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'lead',
   q: 'Partition 3 của topic {{orders}} đứng yên ở offset 18.234 suốt 2 giờ, lag partition này tăng lên 400 nghìn trong khi 11 partition khác bình thường. Log lặp lại cùng một lỗi parse JSON. Team đã cấu hình error handler retry không giới hạn. Nguyên nhân và cách xử lý?',
   options: [
-    'Broker giữ partition 3 bị lỗi đĩa, cần reassign partition',
-    'Consumer của partition 3 thiếu CPU, cần tăng resource cho pod đó',
-    'Cần tăng số partition để chia bớt tải cho partition 3',
-    'Poison pill: record tại offset 18.234 không bao giờ xử lý được, retry vô hạn chặn mọi record phía sau trong partition; cấu hình số lần retry giới hạn rồi đẩy sang dead letter topic (ví dụ {{DefaultErrorHandler}} + {{DeadLetterPublishingRecoverer}}), phân loại lỗi không thể retry (deserialization) để chuyển DLT ngay'
+    'Broker giữ partition 3 bị lỗi đĩa, cần reassign partition: sai, sẽ gây lỗi ở producer và log broker, không phải lỗi parse JSON lặp lại ở consumer',
+    'Consumer của partition 3 thiếu CPU, cần tăng resource cho pod đó: sai, chậm đều chứ không đứng yên tuyệt đối ở một offset; log không lặp đúng một lỗi',
+    'Cần tăng số partition để chia bớt tải cho partition 3: sai, record lỗi vẫn ở partition 3; partition mới không giúp gì cho dữ liệu đã có, và consumer vẫn kẹt ở offset cũ',
+    'Poison pill: record tại offset 18.234 không xử lý được, retry vô hạn chặn mọi record phía sau trong partition; giới hạn retry rồi đẩy sang dead letter topic; lỗi không retry được chuyển DLT ngay'
   ],
   answer: 3,
   explain: `**Đáp án đúng: poison pill chặn partition, cần giới hạn retry và dead letter topic.**
@@ -1407,10 +1403,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'senior',
   q: '22 giờ tối thứ Bảy, request vào {{POST /api/auth/login}} tăng từ 50 lên 3.000 RPS, 98% trả 401, đến từ hàng nghìn IP khác nhau, mỗi IP chỉ vài request, thử nhiều email khác nhau. Phản ứng hợp lý nhất?',
   options: [
-    'Đây là credential stuffing (dùng mật khẩu lộ từ nơi khác): bật rate limit theo tài khoản và theo dấu hiệu thiết bị/ASN, bật CAPTCHA hoặc bot challenge ở WAF cho endpoint login, theo dõi các tài khoản đăng nhập thành công bất thường để buộc đổi mật khẩu/xác thực thêm',
-    'Chặn từng IP một khi thấy request lỗi',
-    'Tắt hẳn chức năng đăng nhập đến sáng thứ Hai',
-    'Khoá vĩnh viễn mọi tài khoản bị thử sai một lần'
+    'Đây là credential stuffing (dùng mật khẩu lộ từ nơi khác): rate limit theo tài khoản và dấu hiệu thiết bị/ASN, CAPTCHA/bot challenge ở WAF, theo dõi tài khoản đăng nhập bất thường để buộc xác thực thêm',
+    'Chặn từng IP một khi thấy request lỗi: sai, hàng nghìn IP thay đổi liên tục, chặn không kịp và dễ chặn nhầm người thật dùng chung NAT',
+    'Tắt hẳn chức năng đăng nhập đến sáng thứ Hai: sai, chính kẻ tấn công đạt được mục tiêu từ chối dịch vụ; chỉ cân nhắc khi không còn cách nào khác',
+    'Khoá vĩnh viễn mọi tài khoản bị thử sai một lần: sai, kẻ tấn công có thể khoá hàng loạt tài khoản người thật (account lockout DoS), và người dùng hợp pháp cũng bị khoá ngoài giờ; nên dùng khoá tạm có backoff'
   ],
   answer: 0,
   explain: `**Đáp án đúng: nhận diện credential stuffing và phòng thủ nhiều lớp theo tài khoản, thiết bị và bot.**
@@ -1432,10 +1428,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'senior',
   q: 'Tính năng "đặt avatar từ URL" tải ảnh từ URL người dùng nhập. Pentester nhập {{http://169.254.169.254/latest/meta-data/iam/security-credentials/}} và nhận được tên IAM role của EC2. Cách khắc phục đúng và đủ nhất?',
   options: [
-    'Chặn chuỗi "169.254.169.254" trong URL bằng regex',
-    'Chặn SSRF nhiều lớp: chỉ cho phép http/https, resolve DNS rồi từ chối IP private/loopback/link-local (kiểm tra cả IP sau mỗi redirect và dùng chính IP đã kiểm tra khi kết nối để tránh DNS rebinding), bắt buộc IMDSv2 trên EC2, và chạy việc tải ảnh qua egress proxy chỉ ra được internet',
-    'Chỉ cho phép URL kết thúc bằng .jpg hoặc .png',
-    'Đổi IAM role sang role có nhiều quyền hơn để không bị lỗi khác'
+    'Chặn chuỗi "169.254.169.254" trong URL bằng regex: sai, dễ vượt qua bằng {{http://2852039166/}}, tên miền trỏ về IP đó, IPv6 hoặc redirect',
+    'Chặn SSRF nhiều lớp: chỉ http/https, resolve DNS rồi từ chối IP private/loopback/link-local (kiểm tra IP sau redirect), bắt buộc IMDSv2, chạy qua egress proxy',
+    'Chỉ cho phép URL kết thúc bằng .jpg hoặc .png: sai, {{http://169.254.169.254/x?a.jpg}} vẫn hợp lệ; đuôi URL không nói gì về đích đến',
+    'Đổi IAM role sang role có nhiều quyền hơn để không bị lỗi khác: sai, làm thiệt hại lớn hơn khi credentials bị lộ; nên làm ngược lại (least privilege)'
   ],
   answer: 1,
   explain: `**Đáp án đúng: phòng thủ SSRF nhiều lớp, kiểm tra IP sau khi resolve, IMDSv2 và egress proxy.**
@@ -1458,10 +1454,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'lead',
   q: 'Service pricing chạy với CPU limit 1 core; dashboard cho thấy CPU trung bình chỉ 35% limit, nhưng p99 latency tăng từ 80 ms lên 600 ms lúc cao điểm. Metric {{container_cpu_cfs_throttled_periods_total}} tăng mạnh. Giải thích nào đúng?',
   options: [
-    'CPU trung bình 35% nên CPU không thể là nguyên nhân; cần tìm ở database',
-    'Kubernetes giảm CPU của pod khi node có pod khác ưu tiên cao hơn',
-    'CFS quota tính theo chu kỳ 100 ms: các đợt burst (nhiều thread xử lý request, GC song song, JIT) dùng hết 100 ms CPU trong vài chục ms đầu chu kỳ, phần còn lại bị throttle; trung bình thấp nhưng request bị dừng. Cần tăng hoặc bỏ CPU limit (giữ request), và cân nhắc số thread GC/{{-XX:ActiveProcessorCount}}',
-    'Pod thiếu bộ nhớ nên CPU bị giảm'
+    'CPU trung bình 35% nên CPU không thể là nguyên nhân; cần tìm ở database: sai, chính là cái bẫy; trung bình che đi các đợt bị throttle ngắn',
+    'Kubernetes giảm CPU của pod khi node có pod khác ưu tiên cao hơn: sai, CPU request đảm bảo phần chia tối thiểu; throttle do quota là do limit của chính pod, không phải do pod khác',
+    'CFS quota theo chu kỳ 100 ms: các đợt burst (thread, GC, JIT) dùng hết 100 ms CPU đầu chu kỳ, phần còn lại bị throttle; trung bình thấp nhưng request bị dừng. Cần tăng hoặc bỏ CPU limit',
+    'Pod thiếu bộ nhớ nên CPU bị giảm: sai, thiếu bộ nhớ gây GC nhiều hoặc OOMKilled, không gây tăng metric throttled periods của CFS'
   ],
   answer: 2,
   explain: `**Đáp án đúng: CFS throttling do burst trong từng chu kỳ 100 ms.**
@@ -1483,10 +1479,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'scenario', level: 'senior',
   q: 'Sau khi lên Java 21 và bật {{spring.threads.virtual.enabled=true}} (Spring Boot 3.2+), service order thỉnh thoảng treo hẳn dưới tải. Thread dump cho thấy carrier thread đều bận, virtual thread bị "pinned" bên trong một khối {{synchronized}} bọc lời gọi HTTP blocking tới đối tác. Nguyên nhân và cách xử lý?',
   options: [
-    'Virtual thread không hỗ trợ HTTP client, phải quay lại platform thread',
-    'Số virtual thread bị giới hạn 256 nên hết thread',
-    'Cần tăng heap vì mỗi virtual thread chiếm 1 MB stack',
-    'Trên Java 21, virtual thread block bên trong synchronized bị ghim vào carrier thread; số carrier mặc định bằng số core nên vài lời gọi chậm là chiếm hết carrier. Thay synchronized bằng ReentrantLock quanh I/O, giới hạn concurrency tới đối tác (Semaphore), dùng JFR event {{jdk.VirtualThreadPinned}} để tìm điểm pin; JDK 24 (JEP 491) đã bỏ pinning với synchronized'
+    'Virtual thread không hỗ trợ HTTP client, phải quay lại platform thread: sai, các API blocking của JDK (socket, HttpClient) đã được viết lại để hợp tác với virtual thread',
+    'Số virtual thread bị giới hạn 256 nên hết thread: sai, không có giới hạn như vậy; có thể tạo hàng triệu virtual thread. Số 256 là giới hạn tối đa mặc định của pool carrier, không phải của virtual thread',
+    'Cần tăng heap vì mỗi virtual thread chiếm 1 MB stack: sai, stack của virtual thread nằm trên heap và co giãn theo nhu cầu, thường chỉ vài KB',
+    'Trên Java 21, virtual thread block trong synchronized bị ghim vào carrier thread; số carrier bằng số core nên vài lời gọi chậm chiếm hết carrier. Thay bằng ReentrantLock quanh I/O, giới hạn concurrency (Semaphore); JDK 24 bỏ pinning'
   ],
   answer: 3,
   explain: `**Đáp án đúng: pinning trong synchronized làm cạn carrier thread.**
@@ -1534,10 +1530,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "senior",
   "q": "API công khai của bạn bị một client gọi 50.000 request/phút trong khi giới hạn là 1.000 request/phút. Bạn cần chặn vượt ngưỡng nhưng vẫn cho phép burst ngắn hợp lý. Thuật toán rate limiting (giới hạn tốc độ: kiểm soát số request trong một khoảng thời gian) nào phù hợp nhất cho yêu cầu này?",
   "options": [
-    "Fixed window counter (đếm theo cửa sổ cố định): mỗi phút reset bộ đếm về 0, cho phép tối đa 1.000 request/phút",
+    "Fixed window counter (đếm theo cửa sổ cố định): mỗi phút reset bộ đếm về 0, cho phép tối đa 1.000 request/phút, nhưng có lỗi boundary burst khi request dồn ở ranh giới phút",
     "Token bucket (xô token): nạp token với tốc độ ổn định (ví dụ ~16 token/giây) và cho phép tích luỹ token để xử lý burst ngắn, nhưng không vượt quá sức chứa xô",
-    "Leaky bucket (xô rò rỉ): xếp request vào hàng đợi và xả ra với tốc độ cố định, request thừa bị bỏ khi hàng đợi đầy",
-    "Không dùng rate limiting, chỉ tăng số server để chịu tải"
+    "Leaky bucket (xô rò rỉ): xếp request vào hàng đợi và xả ra với tốc độ cố định, request thừa bị bỏ khi hàng đợi đầy, nên không cho phép burst dù ngắn",
+    "Không dùng rate limiting, chỉ tăng số server để chịu tải: chỉ tăng khả năng chịu tải, không giải quyết việc một client chiếm dụng tài nguyên quá mức"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Token bucket là lựa chọn tốt khi cần vừa giới hạn tốc độ trung bình vừa cho phép burst ngắn có kiểm soát.\n\n### Giải thích từng bước\n\n- **Rate limiting là gì?** Rate limiting (giới hạn tốc độ) là cơ chế kiểm soát số request (yêu cầu) mà một client (ứng dụng/máy gọi vào) được phép gửi trong một khoảng thời gian. Ví dụ đời thường: cổng soát vé cho tối đa 10 người/phút, nếu đến quá đông thì phải chờ.\n- **Vì sao cần?** Nếu không giới hạn, một client lỗi vòng lặp vô hạn hoặc bị tấn công có thể gửi hàng chục nghìn request, làm server quá tải và ảnh hưởng người dùng khác.\n\n- **Token bucket hoạt động thế nào?**\n  1. Tưởng tượng một cái xô có sức chứa tối đa, ví dụ 1.000 token (mỗi token đại diện cho quyền thực hiện 1 request).\n  2. Hệ thống nạp token vào xô với tốc độ ổn định, ví dụ 1.000/60 giây ~ 16,7 token/giây.\n  3. Mỗi request đến sẽ lấy 1 token. Nếu còn token thì request được xử lý; nếu hết token thì request bị từ chối (thường trả HTTP 429 Too Many Requests).\n  4. Nếu client im lặng một lúc, token tích luỹ trong xô (tối đa bằng sức chứa). Khi client gửi dồn dập, nó có thể dùng lượng token tích luỹ để burst (tăng đột biến) ngắn, nhưng không thể vượt sức chứa xô.\n- **Ví dụ cụ thể:** Xô sức chứa 200 token, nạp 16 token/giây. Client nghỉ 10 giây tích được ~160 token, sau đó có thể gửi 160 request gần như ngay lập tức, rồi phải chờ token nạp tiếp.\n\n### Vì sao các phương án khác sai\n- **Fixed window counter**: chia thời gian thành cửa sổ cố định. Vấn đề boundary burst: client gửi 1.000 request lúc 12:00:59 và 1.000 request lúc 12:01:00, tức 2.000 request trong ~2 giây nhưng cả hai cửa sổ đều hợp lệ.\n- **Leaky bucket**: xả request với tốc độ cố định như nước rò rỉ đều, nên làm mượt lưu lượng nhưng **không cho phép burst** dù ngắn.\n- **Tăng số server**: chỉ tăng khả năng chịu tải, không giải quyết việc một client chiếm dụng tài nguyên quá mức.\n\n### Ví dụ đời thực\n- Triệu chứng: API thanh toán có 1 khách hàng tích hợp lỗi, gửi 50.000 request/phút làm p99 latency (độ trễ mà 99% request nhanh hơn hoặc bằng) tăng từ 120 ms lên 2.500 ms cho tất cả khách.\n- Điều tra: log gateway cho thấy 1 API key chiếm 92% traffic.\n- Xử lý: áp token bucket ở API gateway (cổng API: điểm vào duy nhất nhận request và áp chính sách như auth, rate limit), giới hạn 1.000/phút, sức chứa burst 200, trả header {{Retry-After}}.\n- Kết quả: traffic của client vi phạm bị giới hạn, p99 của các client khác trở về ~150 ms.\n\n### Trả lời mẫu khi phỏng vấn\nEm sẽ dùng rate limiting ở API gateway để bảo vệ hệ thống. Với yêu cầu cho phép burst ngắn, em chọn token bucket: token được nạp với tốc độ ổn định tương ứng giới hạn trung bình, và xô có sức chứa nhất định để tích luỹ token cho burst hợp lý. Request vượt quá thì trả 429 kèm Retry-After. Nếu cần chia sẻ bộ đếm giữa nhiều instance gateway, em lưu trạng thái trong Redis (kho key-value trong bộ nhớ, truy cập rất nhanh) và dùng thao tác nguyên tử như Lua script để tránh race condition. Em cũng phân biệt giới hạn theo API key hoặc theo user để công bằng.\n\n> Senior tip: Rate limit nên đặt ở nhiều tầng (edge/CDN, gateway, service) và trả thông tin quota qua header ({{X-RateLimit-Remaining}}, {{Retry-After}}). Với hệ phân tán, đừng đếm cục bộ từng node nếu không sẽ nhân giới hạn theo số node."
@@ -1565,10 +1561,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "senior",
   "q": "Bảng {{orders}} tăng lên 500 triệu dòng, truy vấn theo {{user_id}} ngày càng chậm. Bạn dùng sharding (phân mảnh: chia dữ liệu thành nhiều database nhỏ hơn, mỗi mảnh gọi là shard). Chọn shard key (khóa phân mảnh: trường quyết định một bản ghi nằm ở shard nào) nào hợp lý nhất cho truy vấn chính \"lấy đơn hàng của một user\"?",
   "options": [
-    "Shard theo {{created_at}} để mỗi tháng một shard, vì dữ liệu mới hay được truy cập",
+    "Shard theo {{created_at}} để mỗi tháng một shard: đơn của user rải rác nhiều shard, tháng này thành hot shard",
     "Shard theo {{hash(user_id)}} để các đơn của cùng một user nằm trên cùng một shard và phân bố tương đối đều",
-    "Shard theo {{order_id}} tự tăng để ghi tuần tự và dễ biết shard mới nhất",
-    "Mỗi lần ghi chọn ngẫu nhiên một shard để cân bằng tải"
+    "Shard theo {{order_id}} tự tăng để ghi tuần tự: đơn của cùng user nằm khắp shard, truy vấn theo user phải hỏi mọi shard",
+    "Mỗi lần ghi chọn ngẫu nhiên một shard để cân bằng tải: cân bằng ghi nhưng phá khả năng định vị khi đọc, phải quét tất cả shard"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Với truy vấn chủ yếu theo {{user_id}}, dùng {{hash(user_id)}} làm shard key giúp gom dữ liệu của cùng user vào một shard và phân tán tải đều.\n\n### Giải thích từng bước\n\n- **Sharding là gì?** Thay vì một database chứa 500 triệu dòng, ta chia thành nhiều shard, ví dụ 8 shard mỗi shard ~62 triệu dòng. Ứng dụng phải biết bản ghi nằm ở shard nào.\n- **Shard key là gì?** Trường dùng để tính shard đích, ví dụ {{shard = hash(user_id) % 8}}.\n- **Scatter-gather** (tản đi rồi gom lại): nếu dữ liệu của một user nằm rải rác nhiều shard, truy vấn phải hỏi tất cả shard rồi gộp, rất chậm.\n\n- **Vì sao {{hash(user_id)}} hợp lý?**\n  1. Cùng {{user_id}} luôn cho cùng hash nên mọi đơn của user X nằm trên một shard cố định.\n  2. Truy vấn lịch sử đơn của user chỉ chạm 1 shard (single-shard query).\n  3. Hàm hash phân bố user tương đối đều, tránh hot spot (một shard quá nóng).\n\n### Vì sao các phương án khác sai\n- **Shard theo {{created_at}}**: tốt cho truy vấn theo thời gian, nhưng đơn của một user rải rác nhiều shard (scatter-gather) và shard tháng hiện tại nhận toàn bộ ghi mới thành hot shard.\n- **Shard theo {{order_id}} tự tăng**: đơn của cùng user nằm khắp shard; truy vấn theo user phải hỏi mọi shard.\n- **Chọn ngẫu nhiên khi ghi**: cân bằng ghi nhưng phá khả năng định vị khi đọc, phải quét tất cả shard.\n\n### Ví dụ đời thực\n- Triệu chứng: trang lịch sử đơn p95 (95% request nhanh hơn mức này) mất 4,2 giây.\n- Điều tra: {{WHERE user_id = ? ORDER BY created_at DESC LIMIT 20}} scan nhiều dữ liệu trên một DB lớn.\n- Xử lý: chia 16 shard theo {{hash(user_id)}}, thêm lớp routing; truy vấn theo user chỉ chạm 1 shard.\n- Kết quả: p95 giảm còn ~180 ms; báo cáo toàn hệ thống chạy qua pipeline tổng hợp riêng.\n\n### Trả lời mẫu khi phỏng vấn\nEm chọn shard key theo access pattern chính. Nếu đa số truy vấn theo user_id, em dùng hash(user_id) để dữ liệu liên quan cùng shard, tránh scatter-gather. Em cũng tính tới user cực lớn gây hot spot và chuẩn bị chiến lược resharding như consistent hashing hoặc logical shard, vì đổi shard key sau này rất tốn kém.\n\n> Senior tip: Không có shard key hoàn hảo cho mọi truy vấn. Tối ưu cho truy vấn quan trọng nhất, dùng read model/search cho truy vấn phụ. Chọn số logical shard lớn từ đầu để dễ mở rộng."
@@ -1578,10 +1574,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "lead",
   "q": "Trong hệ thống phân tán, bạn phải chọn giữa strong consistency (nhất quán mạnh: sau khi ghi xong, mọi lần đọc đều thấy dữ liệu mới nhất) và eventual consistency (nhất quán cuối cùng: sau một thời gian, các bản sao sẽ hội tụ về cùng giá trị). Với bài toán chuyển tiền giữa hai tài khoản, lựa chọn nào phù hợp nhất?",
   "options": [
-    "Eventual consistency, vì chuyển tiền không cần chính xác ngay",
+    "Eventual consistency, vì chuyển tiền không cần chính xác ngay: chấp nhận đọc dữ liệu cũ dẫn đến rủi ro mất tiền hoặc trừ hai lần, không thể chấp nhận trong tài chính",
     "Strong consistency cho thao tác trừ/cộng số dư để tránh mất tiền hoặc trừ hai lần; các phần như hiển thị lịch sử có thể chấp nhận eventual consistency",
-    "Strong consistency cho mọi thứ trong toàn hệ thống, kể cả gợi ý và quảng cáo",
-    "Eventual consistency nhưng bỏ qua kiểm tra số dư để tăng tốc độ"
+    "Strong consistency cho mọi thứ trong toàn hệ thống, kể cả gợi ý và quảng cáo: đúng cho số dư nhưng quá tốn kém và giảm độ sẵn sàng/độ trễ cho các phần không cần chính xác tức thời",
+    "Eventual consistency nhưng bỏ qua kiểm tra số dư để tăng tốc độ: vừa sai về tính nhất quán vừa bỏ mất ràng buộc nghiệp vụ, chắc chắn gây lỗi tài chính"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Tiền bạc yêu cầu correctness (tính đúng) nên thao tác số dư cần strong consistency; các phần không quan trọng về tiền có thể eventual để tăng hiệu năng.\n\n### Giải thích từng bước\n\n- **Strong consistency là gì?** Sau khi một giao dịch ghi thành công, mọi client đọc ngay sau đó đều thấy giá trị mới. Ví dụ đời thường: số dư ATM cập nhật ngay sau khi rút tiền, không thể rút lần hai nếu đã hết.\n- **Eventual consistency là gì?** Các bản sao (replica) có thể tạm thời khác nhau nhưng sẽ hội tụ sau một khoảng trễ (replication lag). Ví dụ: bạn đổi avatar, bạn bè có thể thấy ảnh cũ vài giây rồi mới thấy ảnh mới.\n- **Vì sao chuyển tiền cần strong consistency?**\n  1. Nếu hai yêu cầu đọc số dư cũ cùng lúc (do replica chưa kịp cập nhật), hệ thống có thể cho phép trừ tiền hai lần (double spend) hoặc làm số dư âm.\n  2. Cần giao dịch (transaction) đảm bảo ACID hoặc cơ chế nhất quán tương đương: kiểm tra số dư và trừ tiền phải dựa trên trạng thái mới nhất.\n- **Phân tách theo miền:** ghi sổ cái/số dư dùng đường dẫn nhất quán mạnh; gửi thông báo, cập nhật bảng lịch sử hiển thị, thống kê có thể bất đồng bộ và eventual.\n\n### Vì sao các phương án khác sai\n- **Eventual consistency cho chuyển tiền**: chấp nhận đọc dữ liệu cũ dẫn đến rủi ro mất tiền, không thể chấp nhận trong tài chính.\n- **Strong consistency cho mọi thứ**: đúng cho số dư nhưng quá tốn kém và giảm độ sẵn sàng/độ trễ cho các phần như gợi ý, quảng cáo vốn không cần chính xác tức thời.\n- **Eventual nhưng bỏ kiểm tra số dư**: vừa sai về tính nhất quán vừa bỏ mất ràng buộc nghiệp vụ, chắc chắn gây lỗi tài chính.\n\n### Ví dụ đời thực\n- Triệu chứng: người dùng thấy số dư đủ nhưng giao dịch thỉnh thoảng bị từ chối, hoặc hiếm khi bị trừ hai lần trong hệ thống cũ đọc từ replica.\n- Điều tra: luồng trừ tiền đọc số dư từ read replica trễ ~800 ms.\n- Xử lý: chuyển kiểm tra và ghi số dư sang primary với transaction nhất quán; lịch sử giao dịch hiển thị đọc từ replica/eventual.\n- Kết quả: không còn double spend, p99 luồng chuyển tiền tăng nhẹ 20 ms nhưng đúng nghiệp vụ.\n\n### Trả lời mẫu khi phỏng vấn\nEm sẽ phân loại dữ liệu theo yêu cầu nghiệp vụ. Với chuyển tiền, tính đúng quan trọng nhất nên em dùng strong consistency cho bước kiểm tra và cập nhật số dư, ví dụ transaction trên nguồn dữ liệu chính hoặc cơ chế khóa/điều kiện nguyên tử. Với lịch sử, thông báo hay báo cáo, em chấp nhận eventual consistency để tối ưu độ trễ và khả năng mở rộng. Nói cách khác, không chọn một mức nhất quán cho cả hệ thống mà chọn theo từng use case.\n\n> Senior tip: Trong phỏng vấn, hãy nêu rõ trade-off theo CAP: khi có partition, bạn ưu tiên consistency hay availability cho từng loại dữ liệu. Tiền thì ưu tiên consistency (CP cho luồng ghi quan trọng)."
@@ -1610,9 +1606,9 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "q": "Bạn dùng Kafka (hệ thống message queue/log phân tán: lưu luồng sự kiện theo thứ tự trong partition) để xử lý sự kiện đơn hàng. Yêu cầu: các sự kiện của cùng một {{order_id}} phải được xử lý đúng thứ tự (tạo -> thanh toán -> giao hàng). Bạn nên thiết kế key/partition như thế nào?",
   "options": [
     "Dùng {{order_id}} làm message key để Kafka ghi các sự kiện cùng key vào cùng một partition; mỗi partition chỉ có một consumer trong nhóm xử lý theo thứ tự",
-    "Không dùng key, để Kafka phân phối round-robin (xoay vòng) cho đều để tăng tốc",
-    "Dùng {{user_id}} làm key vì dễ nhớ, dù một user có nhiều đơn",
-    "Tạo một partition duy nhất cho toàn bộ topic để đảm bảo thứ tự tuyệt đối cho mọi đơn"
+    "Không dùng key, để Kafka phân phối round-robin (xoay vòng) cho đều để tăng tốc: sự kiện của cùng đơn có thể rơi vào partition khác nhau và xử lý lệch thứ tự",
+    "Dùng {{user_id}} làm key vì dễ nhớ, dù một user có nhiều đơn: giữ thứ tự theo user nhưng các đơn khác nhau bị xếp nối tiếp trong cùng partition, gây nghẽn không cần thiết",
+    "Tạo một partition duy nhất cho toàn bộ topic để đảm bảo thứ tự tuyệt đối cho mọi đơn: đảm bảo thứ tự toàn cục nhưng throughput bị giới hạn bởi một consumer, không mở rộng được"
   ],
   "answer": 0,
   "explain": "**Tóm tắt:** Kafka chỉ đảm bảo thứ tự trong một partition, nên cần dùng {{order_id}} làm key để mọi sự kiện của cùng đơn đi vào cùng partition và được xử lý tuần tự.\n\n### Giải thích từng bước\n\n- **Partition là gì?** Topic trong Kafka được chia thành nhiều partition (phân vùng). Mỗi partition là một log có thứ tự append-only. Các partition khác nhau xử lý song song nên không có đảm bảo thứ tự toàn cục giữa chúng.\n- **Consumer group là gì?** Nhóm consumer cùng đọc một topic; Kafka gán mỗi partition cho tối đa một consumer trong nhóm tại một thời điểm, nên trong một partition các message được xử lý tuần tự.\n- **Message key và hashing:** khi gửi message có key, Kafka tính hash(key) để chọn partition. Cùng key -> cùng partition -> giữ thứ tự.\n\n- **Áp dụng:** key = {{order_id}} đảm bảo \"tạo\", \"thanh toán\", \"giao hàng\" của đơn #123 luôn vào cùng partition và xử lý đúng trình tự. Các đơn khác có thể nằm partition khác và xử lý song song, nên hệ thống vẫn mở rộng được.\n\n### Vì sao các phương án khác sai\n- **Không dùng key (round-robin)**: sự kiện của cùng đơn có thể rơi vào partition khác nhau và xử lý lệch thứ tự, ví dụ giao hàng đến trước thanh toán.\n- **Dùng {{user_id}} làm key**: giữ thứ tự theo user nhưng một user có nhiều đơn thì các đơn khác nhau bị xếp nối tiếp trong cùng partition, gây nghẽn không cần thiết và không phản ánh đúng ràng buộc nghiệp vụ.\n- **Một partition duy nhất**: đảm bảo thứ tự toàn cục nhưng throughput (thông lượng) bị giới hạn bởi một consumer, không mở rộng được.\n\n### Ví dụ đời thực\n- Triệu chứng: thỉnh thoảng hệ thống ghi nhận \"giao hàng\" trước \"thanh toán\" cho cùng đơn.\n- Điều tra: producer gửi event không có key, Kafka phân phối round-robin vào 12 partition.\n- Xử lý: đổi producer gửi với key {{order_id}}, giữ số partition ổn định; consumer xử lý idempotent phòng retry.\n- Kết quả: không còn nghịch thứ tự trong cùng đơn, throughput vẫn đạt ~20.000 event/giây nhờ 12 partition.\n\n### Trả lời mẫu khi phỏng vấn\nKafka đảm bảo thứ tự trong partition, nên em chọn key theo thực thể cần giữ thứ tự, ở đây là order_id. Như vậy mọi sự kiện của cùng đơn vào cùng partition và được một consumer xử lý tuần tự. Em cân nhắc số partition đủ lớn để song song, và lưu ý khi tăng partition thì phân bố key có thể thay đổi, cần kế hoạch migration.\n\n> Senior tip: Đừng nhầm thứ tự trong partition với thứ tự toàn topic. Hãy xác định đúng phạm vi thứ tự nghiệp vụ cần (per order, per user, hay toàn hệ thống)."
@@ -1622,10 +1618,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "lead",
   "q": "Hệ thống đọc tin tức có tỷ lệ đọc/ghi khoảng 100:1 (mỗi lần đăng bài có ~100 lượt đọc). Trang chủ cần tải nhanh dưới 200 ms. Kiến trúc nào giúp giảm tải database đọc hiệu quả nhất?",
   "options": [
-    "Chỉ tăng kích thước instance database và giữ mọi request đọc/ghi vào cùng một DB",
+    "Chỉ tăng kích thước instance database và giữ mọi request đọc/ghi vào cùng một DB: tăng CPU/RAM có giới hạn (vertical scaling) và vẫn là một điểm nghẽn",
     "Thêm cache (ví dụ Redis/CDN) cho dữ liệu đọc nhiều và dùng read replica (bản sao chỉ đọc) để tách tải đọc khỏi primary (DB chính nhận ghi)",
-    "Ghi dữ liệu vào nhiều database khác nhau nhưng không có cơ chế đồng bộ hay cache",
-    "Bắt client tự lưu toàn bộ dữ liệu trên trình duyệt và không gọi server"
+    "Ghi dữ liệu vào nhiều database khác nhau nhưng không có cơ chế đồng bộ hay cache: dữ liệu không nhất quán, client đọc có thể thấy dữ liệu khác nhau hoặc thiếu",
+    "Bắt client tự lưu toàn bộ dữ liệu trên trình duyệt và không gọi server: không thực tế với dữ liệu lớn và thay đổi liên tục, không đảm bảo dữ liệu mới và bảo mật"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Với workload đọc rất nhiều, kết hợp cache và read replica giúp giảm tải cho primary và giảm độ trễ đọc.\n\n### Giải thích từng bước\n\n- **Đặc điểm 100:1:** cứ 1 ghi có 100 đọc. Nút thắt thường nằm ở đường đọc.\n- **Cache là gì?** Cache (Redis trong bộ nhớ, hoặc CDN - mạng phân phối nội dung đặt gần người dùng) lưu bản sao dữ liệu nóng (hay được đọc). Đọc cache thường mất 1-5 ms thay vì 20-100 ms từ DB.\n- **Read replica là gì?** Bản sao của primary database, nhận dữ liệu sao chép (replication) từ primary. Ứng dụng gửi truy vấn đọc sang replica, gửi ghi sang primary, nhờ vậy primary không bị quá tải bởi đọc.\n\n- **Luồng điển hình:**\n  1. Client yêu cầu trang chủ.\n  2. Ứng dụng kiểm tra cache; nếu hit trả ngay.\n  3. Nếu miss, đọc từ read replica, lưu vào cache với TTL, rồi trả về.\n  4. Khi có bài mới/cập nhật, ghi vào primary và xoá/cập nhật cache liên quan.\n\n### Vì sao các phương án khác sai\n- **Chỉ scale up DB đơn lẻ**: tăng CPU/RAM có giới hạn (vertical scaling) và vẫn là một điểm nghẽn.\n- **Nhiều DB không đồng bộ, không cache**: dữ liệu không nhất quán, client đọc có thể thấy dữ liệu khác nhau hoặc thiếu.\n- **Client lưu toàn bộ dữ liệu, không gọi server**: không thực tế với dữ liệu lớn và thay đổi liên tục, không đảm bảo dữ liệu mới và bảo mật.\n\n### Ví dụ đời thực\n- Triệu chứng: giờ cao điểm 20:00, trang chủ tải 1,8 giây, primary DB CPU 95%.\n- Điều tra: 98% truy vấn là đọc danh sách bài mới, cùng dữ liệu được đọc lặp lại.\n- Xử lý: thêm Redis cache TTL 30 giây cho trang chủ và 2 read replica cho truy vấn chi tiết; CDN cache tài nguyên tĩnh.\n- Kết quả: tải trang chủ ~120 ms ở cache hit, CPU primary giảm còn ~40%, hệ thống chịu được gấp 3 lưu lượng đọc.\n\n### Trả lời mẫu khi phỏng vấn\nVới tỷ lệ đọc/ghi 100:1, em ưu tiên tối ưu đường đọc. Em đặt cache (Redis và CDN nếu phù hợp) trước DB cho dữ liệu nóng để giảm độ trễ, và dùng read replica để phân tải truy vấn đọc khỏi primary. Em cũng tính đến replication lag nên dữ liệu cần đọc-sau-ghi của chính người dùng sẽ đi về primary hoặc có cơ chế bảo đảm.\n\n> Senior tip: Cache giúp rất nhiều nhưng thêm độ phức tạp (invalidate, stale data). Luôn đo cache hit rate và đặt TTL phù hợp với mức chấp nhận lệch dữ liệu."
@@ -1653,10 +1649,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "senior",
   "q": "Bạn có PostgreSQL primary (nhận ghi) và 2 read replica (bản sao nhận đọc). Ứng dụng ghi profile người dùng vào primary rồi chuyển người dùng sang trang xem profile, nhưng trang này đọc từ replica và đôi khi trả dữ liệu cũ. Đây là vấn đề gì và cách xử lý phù hợp nhất?",
   "options": [
-    "Đây là mất dữ liệu vĩnh viễn trên primary; cần khôi phục từ backup",
+    "Đây là mất dữ liệu vĩnh viễn trên primary; cần khôi phục từ backup: sai, dữ liệu vẫn có trên primary; vấn đề là thời điểm replica nhìn thấy, không phải mất dữ liệu vĩnh viễn",
     "Đây là replication lag (độ trễ sao chép: replica chưa kịp nhận thay đổi từ primary); với thao tác read-after-write của chính người dùng, đọc từ primary hoặc đợi replica bắt kịp",
-    "Đây là lỗi do dùng SQL; chỉ cần chuyển sang NoSQL là hết",
-    "Đây là deadlock (kẹt khoá) giữa primary và replica; cần xoá replica"
+    "Đây là lỗi do dùng SQL; chỉ cần chuyển sang NoSQL là hết: sai, nhiều hệ NoSQL cũng có replica và lag tương tự; vấn đề nằm ở mô hình nhất quán, không phải loại DB",
+    "Đây là deadlock (kẹt khoá) giữa primary và replica; cần xoá replica: sai, replication thông thường không khoá theo kiểu deadlock ứng dụng; xoá replica mất khả năng mở rộng đọc"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Đây là replication lag gây ra hiện tượng đọc-sau-ghi không thấy dữ liệu mới; cần đảm bảo read-after-write consistency (nhất quán đọc sau ghi) cho phiên của người dùng vừa ghi.\n\n### Giải thích từng bước\n\n- **Replication lag là gì?** Primary ghi dữ liệu trước, sau đó thay đổi được truyền (replicate) sang replica. Khoảng thời gian từ lúc ghi trên primary đến lúc replica có cùng dữ liệu gọi là replication lag, có thể từ vài mili-giây đến vài giây tuỳ tải.\n- **Read-after-write consistency:** người dùng vừa cập nhật (ghi) thì kỳ vọng lần đọc ngay tiếp theo thấy thay đổi của chính mình. Nếu đọc rơi vào replica đang trễ, họ thấy dữ liệu cũ dù primary đã có dữ liệu mới.\n\n- **Cách xử lý phổ biến:**\n  1. **Đọc từ primary cho phiên vừa ghi:** sau khi ghi, gắn cờ/timestamp vào session trong vài giây và định tuyến đọc của phiên đó về primary.\n  2. **Theo dõi vị trí replication:** ghi nhận LSN/binlog position tại thời điểm ghi, chỉ đọc replica khi replica đã đuổi kịp.\n  3. **Chấp nhận eventual cho dữ liệu không quan trọng:** nhưng profile vừa sửa thường cần thấy ngay.\n\n### Vì sao các phương án khác sai\n- **Mất dữ liệu vĩnh viễn**: dữ liệu vẫn có trên primary; vấn đề là thời điểm replica nhìn thấy, không phải mất dữ liệu.\n- **Chuyển sang NoSQL là hết**: nhiều hệ NoSQL cũng có replica và lag tương tự; vấn đề nằm ở mô hình nhất quán.\n- **Deadlock giữa primary và replica**: replication thông thường không khoá theo kiểu deadlock ứng dụng; xoá replica làm mất khả năng mở rộng đọc.\n\n### Ví dụ đời thực\n- Triệu chứng: người dùng đổi tên hiển thị, trang reload vẫn hiện tên cũ trong 1-2 giây, refresh lại thì đúng.\n- Điều tra: metric cho thấy replica lag tăng lên ~1.500 ms lúc cao điểm ghi.\n- Xử lý: sau API cập nhật profile, set cờ \"read-from-primary\" trong session 5 giây; các đọc profile trong phiên đó đi primary, các đọc khác vẫn dùng replica.\n- Kết quả: người dùng luôn thấy thay đổi của mình ngay lập tức, tải đọc trên primary chỉ tăng ~3%.\n\n### Trả lời mẫu khi phỏng vấn\nEm nhận ra đây là replication lag. Với yêu cầu read-after-write của chính người dùng, em sẽ định tuyến các đọc trong phiên vừa ghi về primary trong một khoảng ngắn, hoặc đợi replica bắt kịp theo replication position. Các truy vấn đọc thuần túy, không yêu cầu thấy ngay thay đổi của chính mình, vẫn có thể dùng replica để giảm tải primary. Em cũng theo dõi metric lag để cảnh báo khi vượt ngưỡng.\n\n> Senior tip: Đừng route toàn bộ đọc về primary cho chắc vì sẽ mất lợi ích của replica. Hãy phân loại truy vấn: read-after-write nhạy cảm -> primary; đọc thông thường -> replica. Đây là trade-off kinh điển giữa consistency và scalability."
@@ -1666,10 +1662,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "senior",
   "q": "Một trang sản phẩm có ảnh, CSS, JavaScript tĩnh (ít thay đổi) và thông tin giá/tồn kho (thay đổi thường xuyên). Người dùng ở nhiều quốc gia phàn nàn tải trang chậm. Bạn nên dùng CDN (Content Delivery Network: mạng máy chủ phân phối nội dung đặt gần người dùng) như thế nào cho hiệu quả?",
   "options": [
-    "Đặt toàn bộ dữ liệu động như giá/tồn kho trên CDN với cache rất lâu và không bao giờ xoá",
+    "Đặt toàn bộ dữ liệu động như giá/tồn kho trên CDN với cache rất lâu và không bao giờ xoá: người dùng có thể thấy giá/tồn kho sai trong thời gian dài, gây lỗi đặt hàng và mất uy tín",
     "Phục vụ tài nguyên tĩnh (ảnh, CSS, JS) qua CDN với cache-control phù hợp; dữ liệu động như giá/tồn kho lấy từ origin/API với chiến lược cache ngắn hoặc không cache tuỳ yêu cầu độ mới",
-    "Không dùng CDN, chỉ đặt một server duy nhất ở một quốc gia để dễ quản lý",
-    "Dùng CDN nhưng tắt hết cache để mọi request đều quay về origin"
+    "Không dùng CDN, chỉ đặt một server duy nhất ở một quốc gia để dễ quản lý: người dùng xa server chịu độ trễ cao (thêm 200-300 ms round-trip), tải trang rất chậm",
+    "Dùng CDN nhưng tắt hết cache để mọi request đều quay về origin: request vẫn đi qua CDN nhưng luôn quay về origin, mất hoàn toàn lợi ích cache"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** CDN phù hợp nhất cho nội dung tĩnh và có thể cache; dữ liệu động cần chiến lược cache ngắn hoặc lấy trực tiếp từ origin để đảm bảo độ mới.\n\n### Giải thích từng bước\n\n- **CDN là gì?** CDN là mạng các máy chủ (edge server) đặt ở nhiều vị trí địa lý. Khi người dùng ở Việt Nam truy cập, CDN có thể phục vụ nội dung từ edge gần Việt Nam thay vì từ server gốc (origin) ở Mỹ, giảm độ trễ mạng (latency do khoảng cách).\n- **Nội dung tĩnh vs động:** ảnh, CSS, JS thường giống nhau cho mọi người và ít đổi -> cache lâu rất hiệu quả. Giá, tồn kho thay đổi theo thời gian và cần độ chính xác -> cache lâu có thể gây sai.\n- **Chiến lược:**\n  1. Tĩnh: đặt {{Cache-Control: public, max-age=86400}} (1 ngày) hoặc dùng file name có hash ({{app.abc123.js}}) để cache rất lâu và đổi tên file khi cập nhật.\n  2. Động: API trả giá/tồn kho có thể {{max-age=30}} giây nếu chấp nhận lệch nhỏ, hoặc {{no-store}} nếu phải luôn mới.\n\n### Vì sao các phương án khác sai\n- **Cache lâu toàn bộ dữ liệu động**: người dùng có thể thấy giá/tồn kho sai trong thời gian dài, gây lỗi đặt hàng và mất uy tín.\n- **Không dùng CDN, một server duy nhất**: người dùng xa server chịu độ trễ cao (ví dụ thêm 200-300 ms round-trip), tải trang chậm.\n- **Dùng CDN nhưng tắt hết cache**: request vẫn đi qua CDN nhưng luôn quay về origin, mất lợi ích cache.\n\n### Ví dụ đời thực\n- Triệu chứng: người dùng ở châu Âu tải trang sản phẩm mất 3,2 giây, trong khi origin ở Singapore.\n- Điều tra: ảnh và JS (tổng 2 MB) được tải trực tiếp từ origin; TTFB (time to first byte) cao do khoảng cách.\n- Xử lý: đưa ảnh/CSS/JS lên CDN với cache 7 ngày và versioning; API giá/tồn kho cache 15 giây tại CDN.\n- Kết quả: thời gian tải tài nguyên tĩnh giảm còn ~400 ms ở châu Âu; giá hiển thị lệch tối đa 15 giây, chấp nhận được theo nghiệp vụ.\n\n### Trả lời mẫu khi phỏng vấn\nEm dùng CDN để đưa nội dung tĩnh gần người dùng và giảm tải origin. Tài nguyên tĩnh như ảnh, CSS, JS được cache lâu với versioning. Dữ liệu động như giá, tồn kho được thiết kế theo yêu cầu độ mới: nếu chấp nhận lệch nhỏ thì cache ngắn (vài chục giây), nếu cần chính xác thì đi thẳng origin hoặc dùng cơ chế invalidation. Em cũng chọn cache-control và đo hit rate để tối ưu.\n\n> Senior tip: CDN không chỉ cho file tĩnh; nhiều CDN hỗ trợ cache API response, edge logic. Luôn cân nhắc stale bao lâu là chấp nhận được cho từng loại dữ liệu thay vì áp một chính sách cho tất cả."
@@ -1697,10 +1693,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "lead",
   "q": "Bạn đưa tính năng tóm tắt tài liệu dùng LLM vào sản phẩm. Mỗi lần tóm tắt một tài liệu 10 trang tốn ~6.000 token đầu vào và ~500 token đầu ra, với 20.000 lượt/ngày. Chi phí tăng nhanh và đội tài chính yêu cầu tối ưu. Hướng nào hợp lý nhất để giảm chi phí mà vẫn giữ chất lượng chấp nhận được?",
   "options": [
-    "Luôn dùng model lớn nhất, context dài nhất cho mọi yêu cầu, kể cả tác vụ rất đơn giản",
-    "Tắt cache và logging để tiết kiệm, không đo lường gì thêm",
-    "Phân loại tác vụ theo độ khó: dùng model nhỏ/rẻ cho tóm tắt ngắn hoặc tiền xử lý, model mạnh cho trường hợp khó; thêm cache cho tài liệu lặp lại, giới hạn độ dài đầu vào/ra và theo dõi chi phí theo tính năng",
-    "Gửi toàn bộ tài liệu gốc mọi lần kể cả khi tài liệu không đổi, để model luôn có đủ ngữ cảnh"
+    "Luôn dùng model lớn nhất, context dài nhất cho mọi yêu cầu, kể cả tác vụ rất đơn giản: chất lượng tốt hơn ở tác vụ khó nhưng lãng phí lớn cho tác vụ đơn giản và chi phí cao",
+    "Tắt cache và logging để tiết kiệm, không đo lường gì thêm: tiết kiệm rất ít token nhưng mất khả năng quan sát và tối ưu; không đo được thì không biết tốn nhất",
+    "Phân loại tác vụ theo độ khó: dùng model nhỏ/rẻ cho tóm tắt ngắn hoặc tiền xử lý, model mạnh cho trường hợp khó; thêm cache cho tài liệu lặp lại, giới hạn độ dài và theo dõi chi phí theo tính năng",
+    "Gửi toàn bộ tài liệu gốc mọi lần kể cả khi tài liệu không đổi, để model luôn có đủ ngữ cảnh: tiêu tốn token lặp lại không cần thiết; nên cache kết quả hoặc tái sử dụng bản tóm tắt trung gian"
   ],
   "answer": 2,
   "explain": "**Tóm tắt:** Tối ưu chi phí LLM cần kết hợp chọn model phù hợp theo tác vụ, giảm token không cần thiết (cache, giới hạn độ dài) và đo lường chi phí.\n\n### Giải thích từng bước\n\n- **Token là gì?** Token là đơn vị văn bản mà LLM xử lý (có thể là một từ hoặc một phần của từ). Nhà cung cấp thường tính phí theo số token đầu vào (input) và đầu ra (output). Ví dụ minh hoạ: 20.000 lượt/ngày * (6.000 input + 500 output) = 130 triệu token/ngày; chi phí thực tế phụ thuộc bảng giá từng model.\n- **Vì sao chi phí tăng nhanh?** Gọi model lớn, prompt dài, output dài và gọi lặp lại cho cùng nội dung đều làm tăng token tiêu thụ.\n\n- **Các hướng tối ưu:**\n  1. **Chọn model theo tác vụ (model routing):** tóm tắt ngắn, phân loại, trích xuất đơn giản có thể dùng model nhỏ/rẻ hơn; chỉ chuyển sang model mạnh khi cần suy luận phức tạp.\n  2. **Giảm token:** cắt bớt phần không cần thiết của tài liệu (tiền xử lý), giới hạn độ dài tóm tắt, dùng prompt ngắn gọn nhưng rõ.\n  3. **Cache:** nếu cùng tài liệu được tóm tắt lại, lưu kết quả để tránh gọi lại (prompt caching nếu nhà cung cấp hỗ trợ).\n  4. **Đo lường:** gắn tag chi phí theo endpoint/tính năng, theo dõi token và tỷ lệ cache hit để biết điểm tốn nhất.\n\n### Vì sao các phương án khác sai\n- **Luôn dùng model lớn nhất**: chất lượng có thể tốt hơn ở tác vụ khó nhưng lãng phí lớn cho tác vụ đơn giản.\n- **Tắt cache và logging**: tiết kiệm rất ít nhưng mất khả năng quan sát; không đo được thì không tối ưu được.\n- **Gửi toàn bộ tài liệu mọi lần dù không đổi**: tiêu tốn token lặp lại không cần thiết; nên cache kết quả hoặc tái sử dụng bản tóm tắt trung gian.\n\n### Ví dụ đời thực\n- Triệu chứng: hóa đơn LLM tăng từ 2.000 USD lên 9.500 USD/tháng khi tính năng tóm tắt mở cho toàn bộ người dùng.\n- Điều tra: 35% request là tóm tắt lại cùng tài liệu; 40% tài liệu rất ngắn nhưng vẫn gọi model lớn với prompt dài.\n- Xử lý: route tài liệu ngắn sang model nhỏ, cache kết quả theo hash tài liệu trong 24 giờ, giới hạn input 4.000 token và output 300 token cho chế độ nhanh.\n- Kết quả: chi phí giảm ~45%, p95 latency giảm từ 4,5 s xuống 2,1 s, chất lượng tóm tắt trên mẫu kiểm tra chỉ giảm 2%.\n\n### Trả lời mẫu khi phỏng vấn\nEm tối ưu chi phí LLM theo ba trục: giảm số lần gọi (cache, tránh trùng), giảm token mỗi lần gọi (rút gọn ngữ cảnh, giới hạn output), và chọn model phù hợp độ khó (model routing). Em luôn đo chi phí và chất lượng song song bằng bộ eval để đảm bảo tiết kiệm không làm hỏng trải nghiệm. Em cũng đặt giới hạn (quota/rate limit) để tránh chi phí bùng nổ bất thường.\n\n> Senior tip: Chi phí LLM phải được theo dõi như một SLO sản phẩm (cost per request/feature). Thiết kế fallback: khi ngân sách hoặc quota chạm ngưỡng, chuyển sang model rẻ hơn hoặc chế độ rút gọn thay vì sập tính năng."
