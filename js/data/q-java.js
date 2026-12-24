@@ -21384,4 +21384,215 @@ Trang quản trị admin hiển thị 10 thao tác gần nhất (xoá đơn, tha
   ],
   tags: ['SequencedCollection', 'Java 21', 'LinkedHashSet', 'reversed', 'audit-log', 'senior']
 },
+{
+  id: 'core-144',
+  topic: 'core',
+  level: 'mid',
+  q: 'Service xử lý 5 triệu đơn hàng mỗi ngày, mỗi đơn đọc từ JSON có trường {{trangThai}} chỉ có 4 giá trị ({{MOI_DON}}, {{DANG_XU_LY}}, {{HOAN_TAT}}, {{HUY_DON}}) nhưng mỗi lần parse lại tạo object {{String}} mới. Heap dump cho thấy khoảng 2GB là mảng byte trùng nội dung. Bạn chọn {{intern()}}, bật String Deduplication của G1, hay đổi sang enum, và tại sao?',
+  a: `**Tóm tắt:** {{String}} bất biến nên cùng nội dung có thể tồn tại dưới nhiều object khác nhau trên heap. {{String.intern()}} đưa chuỗi vào StringPool và trả về instance chuẩn — chỉ dùng cho tập giá trị nhỏ lặp lại nhiều (mã trạng thái, mã tỉnh); intern mã duy nhất mỗi đơn làm StringTable phình và intern chậm dần. String Deduplication của G1 để GC tự chia sẻ mảng byte của các chuỗi giống nhau, không sửa code, nhưng chỉ tác động đến chuỗi đã sống qua vài chu kỳ GC — chuỗi tạm của mỗi request thì không được deduplicate. Cách tốt nhất cho trường ít giá trị là ánh xạ sang enum khi parse.
+
+### String pool và intern
+- Literal "{{MOI_DON}}" được đưa vào **StringPool** (bảng băm nội bộ của JVM, StringTable) khi class được load.
+- {{new String("MOI_DON")}} tạo object mới trên heap, nội dung có thể giống pool nhưng reference khác.
+- {{intern()}} tra pool: có rồi thì trả instance chuẩn; chưa có thì thêm vào pool và trả về chính nó. Từ Java 7 pool nằm trên heap, chuỗi trong pool có thể bị GC khi không còn ai tham chiếu.
+- {{-XX:StringTableSize}} chọn số bucket ban đầu (Java 11+ bảng tự grow). {{intern()}} phải tính hash và duyệt bucket, có lock nội bộ → intern tràn lan làm chậm và StringTable phình.
+
+### String Deduplication của G1
+- Cờ {{-XX:+UseStringDeduplication}} (chỉ G1, Java 8u20+). GC phát hiện các object {{String}} có mảng byte giống nhau → các object String giữ riêng nhưng **dùng chung mảng byte** nội dung.
+- Chỉ dedup chuỗi đã sống qua vài chu kỳ GC (theo {{StringDeduplicationAgeThreshold}}), chạy nền trong GC, chuỗi request ngắn hạn thường chết trước khi được dedup.
+- Theo dõi bằng {{-XX:+PrintStringDeduplicationStatistics}}: in số bản ghi đã xử lý, số byte tái sử dụng.
+- Không thay thế intern/enum: dedup không giảm số object String, chỉ giảm mảng byte; và không giúp chuỗi ngắn hạn.
+
+### Bảng so sánh
+| Cách | Khi nào dùng | Ưu điểm | Nhược điểm |
+|---|---|---|---|
+| enum khi parse | Trường ít giá trị, biết trước (trạng thái, loại dịch vụ) | Tối ưu nhất: 1 instance mỗi giá trị, so sánh bằng {{==}}, không tốn pool | Phải sửa mã parse |
+| {{intern()}} | Trường ít giá trị nhưng không thể enum (mã đối tác từ bên ngoài) | So sánh nhanh bằng {{==}}, tiết kiệm pool | StringTable có lock nội bộ, intern duy nhất làm phình pool |
+| Deduplication G1 | Không kiểm soát nguồn chuỗi, hoặc tập giá trị lớn/thay đổi | Không sửa code, tự động | Chỉ dedup chuỗi lâu sống, không giảm số object String |
+
+### Mã mẫu (dưới 30 dòng)
+~~~java
+// Parse JSON đơn hàng: ánh xạ trạng thái sang enum, intern mã đối tác ít thay đổi
+public DonHang parse(String json) {
+    JsonNode node = MAPPER.readTree(json);
+    DonHang d = new DonHang();
+    d.setTrangThai(TrangThai.valueOf(node.get("trangThai").asText())); // 4 instance duy nhất
+    d.setMaDoiTac(internMaDoiTac(node.get("maDoiTac").asText()));     // ~600 mã, intern
+    d.setNoiDung(node.get("noiDung").asText());                         // duy nhất mỗi đơn, KHÔNG intern
+    return d;
+}
+~~~
+
+### Pitfall production
+- Intern mã giao dịch duy nhất (mỗi đơn một mã) → StringTable phình, {{intern()}} chậm dần, GC phải quét bảng lớn → latency tăng.
+- Bật deduplication nhưng heap không giảm: chuỗi request tạo ra và bỏ ngay, chưa sống đủ số chu kỳ GC để được dedup → phải sửa nguồn (enum), không chỉ bật cờ.
+- So sánh chuỗi bằng {{==}} thay vì {{equals()}} — chỉ đúng cho literal pool hoặc sau {{intern()}}; chuỗi tạo runtime khác reference dù nội dung giống.
+
+### Ví dụ đời thực
+Service xử lý 5 triệu đơn/ngày, trường {{trangThai}} 4 giá trị đọc từ JSON → mỗi lần parse tạo String mới. Heap dump (Eclipse MAT) cho thấy khoảng 2GB là mảng byte trùng nội dung của các chuỗi trạng thái. Lần đầu bật {{-XX:+UseStringDeduplication}} + {{-XX:+PrintStringDeduplicationStatistics}}: log GC cho thấy dedup hàng trăm triệu bản ghi, tái sử dụng hàng trăm MB mảng byte, nhưng Full GC pause vẫn cao vì số object String vẫn lớn. Sau đó sửa code: map {{trangThai}} sang enum khi đọc JSON (4 instance duy nhất), mã đối tác (khoảng 600 mã) thì {{intern()}}. Heap từ 3.2GB giảm xuống 1.9GB, Full GC từ mỗi 30 phút xuống khoảng 2 lần/ngày. Một lần dev intern toàn bộ {{noiDung}} (duy nhất mỗi đơn) → StringTable phình, thời gian parse tăng 25% → gỡ lại.
+
+### Trả lời mẫu khi phỏng vấn
+"String bất biến nên cùng nội dung có thể nằm dưới nhiều object khác nhau trên heap. String pool (StringTable) lưu các literal giống nhau, intern() tra pool và trả về instance chuẩn, chỉ nên dùng cho tập giá trị nhỏ lặp lại nhiều như mã trạng thái, mã tỉnh — intern mã duy nhất mỗi đơn làm StringTable phình và intern chậm dần. String Deduplication của G1 để GC tự chia sẻ mảng byte của các chuỗi giống nhau, không sửa code, nhưng chỉ dedup chuỗi đã sống qua vài chu kỳ GC, nên chuỗi tạm của mỗi request thì không được xử lý. Cách tốt nhất cho trường ít giá trị là ánh xạ sang enum lúc parse: một instance mỗi giá trị, so sánh bằng ==, không tốn pool. Tôi từng xử lý service 5 triệu đơn/ngày, heapdump thấy 2GB mảng byte trùng của các chuỗi trạng thái; bật deduplication giúp tái sử dụng vài trăm MB nhưng Full GC vẫn cao, sau đó đổi trạng thái sang enum và intern mã đối tác ít thay đổi, heap từ 3.2GB xuống 1.9GB, Full GC từ mỗi 30 phút xuống dưới hai lần mỗi ngày."
+
+> Senior tip: Luôn đo bằng {{-XX:+PrintStringDeduplicationStatistics}} trước khi bật deduplication trên production; deduplication không miễn phí, nó chạy trong GC và tốn CPU. Nên sửa nguồn (enum) trước, intern làm bổ trợ cho mã từ bên ngoài, và tuyệt đối intern dữ liệu duy nhất theo mỗi request.
+  `,
+  follow: [
+    'Vì sao {{intern()}} có lock nội bộ và intern chuỗi duy nhất mỗi request lại nguy hiểm?',
+    'String Deduplication giúp gì và tại sao chuỗi request ngắn hạn thường không được deduplicate?',
+    'Khi nào nên đổi sang enum thay vì intern, và so sánh enum bằng {{==}} có an toàn không?'
+  ],
+  tags: ['String', 'string pool', 'intern', 'G1', 'deduplication', 'enum']
+},
+{
+  id: 'core-145',
+  topic: 'core',
+  level: 'mid',
+  q: 'Service batch xử lý 2 triệu dòng giao dịch mỗi đêm. Một dòng bị lỗi định dạng hoặc thiếu mã khách hàng thì làm gì: dừng toàn bộ batch, bỏ qua lầm lặng, hay thu thập lỗi và tiếp tục? Thiết kế xử lý exception ở tầng service cho trường hợp này (checked vs unchecked, wrap và giữ cause).',
+  a: `**Tóm tắt:** Trong batch, một dòng lỗi không được phép dừng toàn bộ job: bắt exception trên mỗi dòng, ghi nhận lỗi kèm số dòng và nguyên nhân gốc (cause), tiếp tục dòng sau; cuối cùng ném một exception tổng hợp chứa tất cả lỗi để vận hành xử lý. Lỗi nghiệp vụ của từng dòng dùng unchecked (BusinessException) để signature gọn và Spring rollback đúng; lỗi hệ thống (DB down) dừng batch và ném kèm cause. Luôn wrap bằng throw new BatchItemException("...", e) giữ nguyên cause; không bao giờ viết catch (Exception e) rỗng.
+
+### Checked vs unchecked ở tầng service batch
+- **Checked** (extends {{Exception}}): compiler bắt xử lý, dùng cho điều kiện **có thể phục hồi** mà caller **bắt buộc phải quyết định**, ví dụ file cấu hình batch không tìm thấy. Nhược điểm: làm bẩn signature, khó dùng trong lambda/stream, dễ sinh catch (Exception e) rỗng.
+- **Unchecked** (extends {{RuntimeException}}): lỗi lập trình hoặc nghiệp vụ không phục hồi tại chỗ. Lỗi nghiệp vụ từng dòng (sai định dạng, thiếu mã) dùng unchecked → signature gọn, Spring {{@Transactional}} mặc định rollback với unchecked.
+- **Error** ({{OutOfMemoryError}}, {{StackOverflowError}}): không bắt, không khai báo; JVM ở trạng thái không đáng tin.
+
+### Wrap và giữ cause
+- Bắt {{SQLException}} của repository → throw new BatchItemException("lỗi dòng 12345: " + maGiaoDich, e) — luôn truyền e làm cause, không viết new RuntimeException(e.getMessage()) (mất stack gốc).
+- Không wrap nếu không thêm ngữ cảnh — chỉ làm stack dài, khó đọc.
+- Tránh log rồi ném lại ở nhiều tầng: lỗi bị log 3 lần, nhiễu log và tốn chi phí. Chọn **một nơi** log (tầng batch coordinator hoặc ranh giới consumer).
+
+### Mã mẫu (dưới 30 dòng)
+~~~java
+public class BatchError {
+    public final int chiSoDong;
+    public final String maGiaoDich;
+    public final Throwable cause;       // nguyên nhân gốc, không nuốt
+    public BatchError(int chiSoDong, String maGiaoDich, Throwable cause) {
+        this.chiSoDong = chiSoDong; this.maGiaoDich = maGiaoDich; this.cause = cause;
+    }
+}
+public void process(List<Record> records) {
+    int ok = 0;
+    List<BatchError> errors = new ArrayList<>();
+    for (int i = 0; i < records.size(); i++) {
+        Record r = records.get(i);
+        try {
+            processOne(r);                // ném BusinessExceptionunchecked nếu dữ liệu dòng sai
+            ok++;
+        } catch (BusinessException e) {
+            errors.add(new BatchError(i + 1, r.getMaGiaoDich(), e)); // giữ cause
+        } catch (SQLException e) {
+            // lỗi hệ thống: dừng batch, ném kèm cause
+            throw new BatchSystemException("DB lỗi khi xử lý dòng " + (i + 1), e);
+        }
+    }
+    if (!errors.isEmpty()) {
+        throw new BatchException("Có " + errors.size() + " dòng lỗi, xem chi tiết trong errors", null);
+    }
+}
+~~~
+
+### Bảng chiến lược xử lý lỗi batch
+| Chiến lược | Khi nào dùng | Hậu quả |
+| Dừng ngay (ném exception ở dòng đầu tiên) | Lỗi hệ thống (DB down, config sai) | Không xử lý dữ liệu hỏng, nhưng 1 dòng sai làm hỏng toàn bộ batch |
+| Bỏ qua lầm lặng | Không bao giờ dùng với dữ liệu quan trọng | Dữ liệu mất, không ai biết |
+| Thu thập lỗi, tiếp tục, báo cáo tổng hợp | Batch doanh nghiệp (đối soát, thanh toán) | Xử lý được phần tốt, báo sai cho vận hành sửa lại |
+
+### Pitfall production
+- {{catch (Exception e)}} rồi bỏ qua/continue không ghi → mất dữ liệu, không hay biết.
+- Log stack trace **mỗi dòng** lỗi (6.000 dòng → 6.000 stack) làm phình log và tốn CPU (fillInStackTrace).
+- Ném exception trong vòng lặp → dừng ngay, mất lợi ích của batch.
+- Checked exception trong lambda/stream → phải wrap hoặc viết functional interface riêng (không throw checked qua Functional Interface chuẩn).
+- Dùng {{@Transactional}} với checked exception mà không khai báo {{rollbackFor}} → transaction **không rollback**, để lại dữ liệu nửa vở.
+
+### Ví dụ đời thực
+Batch đối soát 2 triệu giao dịch/đêm, khoảng 0,3% (~6.000 dòng) sai do file đối tác thiếu cột mã khách hàng. Thiết kế cũ: ném exception ở dòng đầu tiên → toàn bộ batch dừng, xử lý lại mất vài ngày. Thiết kế mới: bắt lỗi mỗi dòng, thêm vào danh sách errors kèm số dòng và cause, tiếp tục; cuối cùng ném BatchException tổng hợp với danh sách 6.000 lỗi. Vận hành sửa file đối tác, chạy lại phần bị lỗi. Batch hoàn thành trong 25 phút, reconcile khớp 100%, log ghi 1 stack duy nhất cho mỗi loại lỗi thay vì 6.000 stack.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong batch, một dòng lỗi không được phép dừng toàn bộ job. Tôi bắt exception trên mỗi dòng, ghi nhận lỗi kèm số dòng và cause (nguyên nhân gốc), rồi tiếp tục dòng sau; cuối cùng ném một exception tổng hợp chứa danh sách lỗi để vận hành xử lý. Lỗi nghiệp vụ của từng dòng dùng unchecked (BusinessException) để signature gọn và Spring rollback transaction đúng mặc định. Lỗi hệ thống như SQLException thì dừng batch và ném kèm cause. Luôn wrap bằng throw new BatchItemException(msg, e), không viết new RuntimeException(e.getMessage()) vì mất stack gốc, và không bao giờ để catch rỗng. Tránh log stack của từng dòng — chỉ log một lần cho mỗi loại lỗi. Tôi từng xử lý batch đối soát 2 triệu giao dịch, 6.000 dòng sai định dạng: cũ thì dừng ngay dòng đầu, xử lý vài ngày; mới thì thu thập lỗi, chạy xong 25 phút, reconcile khớp 100%."
+
+> Senior tip: Batch không dùng checked exception cho lỗi từng dòng — nó bắt buộc caller xử lý và dễ gây swallow. Nếu dùng {{@Transactional}}, nhớ checked exception mặc định **không rollback**; khai báo {{rollbackFor}} rõ ràng hoặc dùng unchecked. Luôn có danh sách lỗi chi tiết (số dòng, nội dung sai, cause) để vận hành sửa lại thay vì bắt người dùng đoán.
+  `,
+  follow: [
+    'Vì sao lỗi nghiệp vụ từng dòng trong batch dùng unchecked thay vì checked?',
+    '{{@Transactional}} rollback mặc định khác nhau giữa checked và unchecked thế nào, và ảnh hưởng batch như thế nào?',
+    'Luôn giữ cause khi wrap exception, nhưng không được log cùng lỗi ở nhiều tầng — quy tắc này khác nhau ở đâu?'
+  ],
+  tags: ['exception', 'batch', 'checked', 'unchecked', 'cause', 'Spring', 'transaction']
+},
+{
+  id: 'core-146',
+  topic: 'core',
+  level: 'senior',
+  q: 'API repository có hàm {{timKiem(List<DonHang> danhSach, Comparator<? super DonHang> sapXep)}} và hàm {{chuyenDoi(List<? extends DonHang> danhSach, Function<? super DonHang, DonHangDto> mapper)}}. Giải thích tại sao dùng wildcard như vậy, gọi được hay không được cái nào, và áp dụng PECS cho Stream (map, sort, filter) như thế nào?',
+  a: `**Tóm tắt:** PECS: **Producer Extends, Consumer Super**. Tham số chỉ **đọc** dữ liệu ra (producer) dùng {{? extends T}}; chỉ **ghi/đưa vào** (consumer) dùng {{? super T}}; vừa đọc và ghi cùng một danh sách dùng kiểu {{T}} cụ thể, không wildcard. Áp dụng cho functional interface trong Stream: {{Comparator<? super T>}} cho {{sort}} (comparator chỉ nhận giá trị vào so sánh), {{Function<? super T, ? extends R>}} cho {{map}} (đọc T ra, tạo R), {{Predicate<? super T>}} cho {{filter}} (chỉ nhận T để kiểm tra). Generic là invariant: {{List<DonHang>}} **không phải** subtype của {{List<PhieuThu>}} dù {{DonHang}} là cha của {{PhieuThu}}.
+
+### Tại sao generic invariant
+Nếu {{List<DonHang>}} gán cho {{List<PhieuThu>}} được, ta có thể add một {{PhieuThu}} khác loại vào danh sách DonHang → {{ClassCastException}} khi đọc. Wildcard mở rộng **theo một chiều an toàn**: producer extends, consumer super.
+
+### Mã mẫu (dưới 30 dòng)
+~~~java
+import java.util.*;
+import java.util.function.*;
+
+public class PecsDemo {
+    // producer: chỉ đọc ra
+    static double tongTien(List<? extends DonHang> ds) {
+        double s = 0;
+        for (DonHang d : ds) s += d.getTien();
+        return s;
+    }
+    // consumer: chỉ ghi vào
+    static void themDanhMuc(List<? super DonHang> dst) {
+        dst.add(new DonHang("DH-1", 100_000));
+    }
+    // vừa đọc và ghi -> T cụ thể
+    static <T> void hoanDoi(List<T> ds, int i, int j) {
+        T tmp = ds.get(i); ds.set(i, ds.get(j)); ds.set(j, tmp);
+    }
+    // Stream map: đọc T ra, tạo R
+    static <T, R> List<R> map(List<T> src, Function<? super T, ? extends R> f) {
+        List<R> out = new ArrayList<>();
+        for (T t : src) out.add(f.apply(t));
+        return out;
+    }
+    // Stream sort: comparator chỉ nhận giá trị vào
+    static <T> void sapXep(List<T> ds, Comparator<? super T> c) {
+        ds.sort(c);
+    }
+}
+~~~
+
+### Bảng PECS
+| Chiều | Wildcard | Ý nghĩa | Ví dụ |
+| Chỉ đọc (producer) | {{? extends T}} | Lấy ra được T, không add được (trừ null) | {{List<? extends DonHang>}} làm nguồn |
+| Chỉ ghi (consumer) | {{? super T}} | add được T, đọc ra chỉ Object | {{List<? super DonHang>}} làm đích |
+| Vừa đọc và ghi | {{T}} cụ thể | Cả get và set an toàn | {{List<T>}} trong hoán đổi |
+
+### Sử dụng trong Stream
+- {{list.sort(Comparator<? super DonHang>)}}: có thể truyền Comparator<DonHang> hoặc Comparator<Object> (so sánh theo mã chung).
+- {{ds.stream().map(Function<? super DonHang, ? extends DonHangDto>)}}: mapper đọc DonHang ra, trả DonHangDto hoặc subtype.
+- {{ds.stream().filter(Predicate<? super DonHang>)}}: predicate chỉ nhận DonHang vào kiểm tra.
+
+### Pitfall production
+- {{List<? extends T>}}: không add được (trừ null) vì compiler không biết subtype cụ thể.
+- {{List<? super T>}}: đọc ra chỉ Object.
+- Kiểu trả về API công khai nên cụ thể {{List<T>}}, không wildcard (caller khó dùng).
+- {{List<Object>}} không nhận {{List<DonHang>}}; {{List<?>}} nhận nhưng không thêm được.
+- Ép raw type tắt kiểm tra compile, lỗi xuống runtime {{ClassCastException}}.
+
+### Ví dụ đời thực
+Thư viện reconciliation cho 20 service có hàm {{timKiem(List<DonHang> danhSach, Comparator<? super DonHang> sapXep)}}: truyền Comparator<DonHang> hoặc Comparator<Object> (so sánh mã chung) đều được. Hàm {{chuyenDoi(List<? extends DonHang> src, Function<? super DonHang, DonHangDto> mapper)}} đọc src và tạo dto. Utility ghép danh sách ban đầu khai báo {{mergeVao(List<?> dst, List<?> src)}} → không add được (compile lỗi). Sửa thành <T> void {{mergeVao(List<T> dst, List<? extends T> src)}}: dst ghi kiểu T, src đọc subtype của T. Gọi {{mergeVao(listDonHang, listDonHangQuocTe)}} được (DonHangQuocTe extends DonHang), không cần cast, compiler bảo đảm type safety. Code xử lý danh sách giảm 40% dòng, không còn ClassCastException khi thêm loại đơn mới.
+
+### Trả lời mẫu khi phỏng vấn
+"PECS nghĩa là Producer Extends, Consumer Super: tham số chỉ cung cấp dữ liệu để đọc dùng {{? extends T}}, chỉ nhận dữ liệu để ghi dùng {{? super T}}, vừa đọc và ghi dùng kiểu {{T}} cụ thể. Lý do: generic là invariant, {{List<DonHang>}} không phải {{List<PhieuThu>}} dù DonHang là cha, nếu gán được thì add nhầm loại gây {{ClassCastException}} khi đọc. Trong Stream, {{list.sort(Comparator<? super DonHang>)}} chấp nhận Comparator của DonHang hoặc của lớp cha (comparator chỉ nhận giá trị vào), {{stream.map(Function<? super DonHang, ? extends DonHangDto>)}} đọc DonHang ra và trả DonHangDto hoặc subtype, {{stream.filter(Predicate<? super DonHang>)}} chỉ nhận DonHang vào kiểm tra. {{List<? extends T>}} không add được (trừ null), {{List<? super T>}} đọc ra chỉ Object. Tôi không trả wildcard từ API công khai vì caller khó dùng, trả kiểu cụ thể List<T>. Thư viện reconciliation tôi dùng <T> void mergeVao(List<T> dst, List<? extends T> src) để ghi dst, đọc src, gọi trực tiếp không cast; sau refactor code giảm 40% dòng và không còn ClassCastException khi thêm loại đơn mới."
+
+> Senior tip: Wildcard ở **đầu vào** để linh hoạt; kiểu **trả về** luôn cụ thể (List<T>) cho caller dễ dùng. Vừa đọc và ghi cùng danh sách (hoán đổi, sắp xếp tại chỗ) thì giữ List<T> cụ thể, không dùng wildcard. Raw type chỉ đẩy lỗi từ biên dịch xuống runtime — tránh tuyệt đối.
+  `,
+  follow: [
+    'Vì sao {{List<? extends DonHang>}} không add được DonHang, mà chỉ add được null?',
+    '{{Comparator<? super DonHang>}} chấp nhận Comparator<Object> được hay không, và tại sao?',
+    'Khi nào cần dùng {{T}} cụ thể thay vì wildcard trong method generic?'
+  ],
+  tags: ['generics', 'PECS', 'wildcard', 'functional interface', 'stream', 'Comparator']
+},
 );
