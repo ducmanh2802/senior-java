@@ -14264,6 +14264,428 @@ try {
     'Đề xuất sửa đúng: gọi cleaner.clean() trên direct buffer, đặt -XX:MaxDirectMemorySize, dùng try-with-resources; giải thích tăng heap/memory limit không giúp.',
     'Phòng ngừa có alert direct buffers, theo dõi NMT, code review cấm direct buffer không giải phóng.'
   ],
-  tags: ['direct-memory', 'bytebuffer', 'directbuffer', 'oomkilled', 'container', 'native-memory', 'nmt', 'jdk17', 'gc-tuning']
+  tags: ['direct-memory', 'bytebuffer', 'directbuffer', 'oomkilled', 'container', 'native-memory', 'nmt', 'jdk17', 'gc-tuning'],
+},
+{
+  id: 'lab-gc-078',
+  category: 'gc',
+  title: 'Pause Full (Ergonomics) 4.2s trên heap 24 GB với Parallel GC, p99 API 5s',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service order-query (Spring Boot 3.2, JDK 17.0.10, Parallel GC, {{-Xms24g -Xmx24g -XX:+UseParallelGC}}), pod 8 vCPU, heap 24 GB, traffic 2000 req/s. DB PostgreSQL 15. API trả đơn hàng tổng hợp nhiều bảng.
+
+**Triệu chứng:** Từ 09:00 ngày 12/03/2027, p99 latency tăng từ 120 ms lên 5 s, timeout gateway 3 s. GC log cho thấy Pause Full (Ergonomics) 4.2 s mỗi 2-3 phút, STW làm toàn bộ request bị pause. Dev nghi heap không đủ và đề xuất tăng heap 32 GB.`,
+  artifacts: [
+    { name: 'gc-order-query.log', lang: 'text', content: `[2027-03-12T09:04:30.500+0700][270.500s][info][gc] GC(44) Pause Full (Ergonomics) 22000M->18000M(24576M) 4200.000ms
+[2027-03-12T09:07:10.200+0700][430.200s][info][gc] GC(45) Pause Full (Ergonomics) 21500M->17500M(24576M) 4100.000ms
+[2027-03-12T09:09:45.800+0700][585.800s][info][gc] GC(46) Pause Full (Ergonomics) 22500M->18500M(24576M) 4300.000ms
+... Pause Full mỗi 2-3 phút, STW ~4.2s, heap trước GC ~22 GB, sau GC ~18 GB ...` },
+    { name: 'apm-latency.txt', lang: 'text', content: `p50 latency: 45 ms
+p95 latency: 180 ms
+p99 latency: 5000 ms (tăng từ 120 ms trước 09:00)
+timeout gateway: 3000 ms -> 12% request timeout
+Correlation: mỗi Pause Full 4.2s trùng với spike p99 5s
+CPU GC overhead: ~4% trong mỗi Pause Full 4.2s` }
+  ],
+  questions: [
+    'Vì sao Pause Full (Ergonomics) 4.2s xuất hiện mỗi 2-3 phút trên heap 24 GB và làm p99 latency tăng lên 5s?',
+    'Dẫn chứng từ GC log: Pause Full (Ergonomics) 4200ms, heap trước GC ~22 GB, sau GC ~18 GB.',
+    'Bạn sửa thế nào? Tăng heap hay chuyển collector? MaxGCPauseMillis có ý nghĩa gì với Parallel GC?'
+  ],
+  hints: [
+    'Parallel GC là throughput collector, không tối ưu pause time. Trên heap lớn, Full GC STW rất dài. Pause Full (Ergonomics) do adaptive sizing hoặc old gen đầy.',
+    'Heap trước GC ~22 GB / 24 GB (92%), sau GC ~18 GB (75%) -> old gen đầy, Full GC thu hồi được ~4 GB nhưng mất 4.2s STW.',
+    'Chuyển sang G1 (mặc định JDK 9+) hoặc ZGC/Shenandoah để pause time thấp. Đặt MaxGCPauseMillis để G1 tự cân bằng. Tăng heap chỉ trì hoãn Full GC.'
+  ],
+  answer: `**Tóm tắt:** Parallel GC là throughput collector, Full GC STW dài trên heap lớn. Trên heap 24 GB, old gen đầy -> Pause Full (Ergonomics) 4.2s STW mỗi 2-3 phút, làm p99 latency spike 5s. Sửa gốc: chuyển sang G1 hoặc ZGC/Shenandoah, đặt -XX:MaxGCPauseMillis=200. Tăng heap chỉ trì hoãn Full GC.
+
+### Nguyên nhân gốc: Parallel GC Full GC STW dài trên heap lớn
+
+1. Parallel GC tối ưu throughput, không pause time: Full GC là STW toàn bộ application thread.
+2. Heap 24 GB, old gen ~20 GB; khi old gen đầy (~22 GB / 24 GB), Parallel GC chạy Full GC compact toàn bộ heap -> STW ~4.2s.
+3. Pause Full (Ergonomics) do adaptive sizing / heap resizing khi ergonomic policy quyết định cần Full GC.
+4. STW 4.2s làm toàn bộ request bị pause -> p99 latency spike 5s, timeout gateway 3s -> 12% request timeout.
+
+### Dẫn chứng artifact
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | Pause Full (Ergonomics) 22000M->18000M(24576M) 4200.000ms | Full GC STW 4.2s, thu hồi ~4 GB |
+| GC log | Pause Full mỗi 2-3 phút | Tần suất Full GC cao |
+| APM | p99 5000ms, timeout 12% | STW impact trực tiếp |
+
+### Sửa ngắn hạn
+
+1. Chuyển sang G1: {{-XX:+UseG1GC -XX:MaxGCPauseMillis=200}}.
+2. Hoặc ZGC (JDK 15+): {{-XX:+UseZGC}} pause time < 10ms.
+3. Hoặc Shenandoah (JDK 12+): {{-XX:+UseShenandoahGC}}.
+
+### MaxGCPauseMillis có ý nghĩa gì?
+
+- Với G1, -XX:MaxGCPauseMillis là mục tiêu pause time, G1 tự điều chỉnh region size, young gen size, concurrent marking để đạt mục tiêu.
+- Parallel GC không dùng MaxGCPauseMillis (throughput first).
+- Đặt quá thấp (ví dụ 50ms) có thể làm throughput giảm; thường 100-300ms.
+
+### Phòng ngừa
+
+- Alert GC pause time > 500ms hoặc Full GC frequency > 1/phút.
+- Theo dõi p99 latency correlate với GC log.
+- Load test với heap size production trước deploy.
+
+> Senior tip: Parallel GC trên heap lớn là bẫy throughput vs latency: Full GC STW dài làm p99 spike. Chuyển G1/ZGC và đặt MaxGCPauseMillis là sửa gốc. Tăng heap chỉ trì hoãn Full GC.`,
+  rubric: [
+    'Phân biệt đúng: Parallel GC Full GC STW dài trên heap lớn, không phải heap không đủ.',
+    'Dẫn chứng GC log: Pause Full (Ergonomics) 4200ms, heap 22GB->18GB, mỗi 2-3 phút.',
+    'Dẫn chứng APM: p99 5s, timeout 12%.',
+    'Đề xuất sửa đúng: chuyển G1/ZGC/Shenandoah, đặt MaxGCPauseMillis; giải thích tăng heap không giúp.',
+    'Phòng ngừa có alert pause time, correlate APM, load test.'
+  ],
+  tags: ['gc-pause','parallel-gc','full-gc','g1','zgc','maxgcpausemillis','p99-latency','jdk17','gc-tuning']
+},
+{
+  id: 'lab-gc-079',
+  category: 'gc',
+  title: 'Allocation rate cao do ghép chuỗi log: Pause Young mỗi 300ms, JFR top allocation StringBuilder từ log.debug',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service payment-processor (Spring Boot 3.2, JDK 17.0.10, G1, {{-Xms4g -Xmx4g}}), pod 4 vCPU, traffic 500 req/s. Logging dùng SLF4J + Logback, level DEBUG bật ở production. Mỗi request log.debug với ghép chuỗi: {{log.debug("Processing payment " + paymentId + " amount " + amount + " status " + status)}}.
+
+**Triệu chứng:** Từ 10:00 ngày 20/04/2027, CPU tăng 30%, p99 latency tăng từ 80 ms lên 250 ms, GC log cho thấy Pause Young mỗi 300ms thay vì mỗi 2-3s. JFR allocation profiling top là StringBuilder từ log.debug. Dev nghi traffic tăng và đề xuất scale thêm pod.`,
+  artifacts: [
+    { name: 'gc-payment-processor.log', lang: 'text', content: `[2027-04-20T10:02:15.100+0700][135.100s][info][gc] GC(120) Pause Young (Normal) (G1 Evacuation Pause) 1200M->800M(4096M) 12.500ms
+[2027-04-20T10:02:15.400+0700][135.400s][info][gc] GC(121) Pause Young (Normal) (G1 Evacuation Pause) 1180M->790M(4096M) 11.800ms
+[2027-04-20T10:02:15.700+0700][135.700s][info][gc] GC(122) Pause Young (Normal) (G1 Evacuation Pause) 1190M->795M(4096M) 12.100ms
+... Pause Young mỗi ~300ms thay vì mỗi 2-3s trước khi bật DEBUG ...` },
+    { name: 'jfr-allocation.txt', lang: 'text', content: `Top allocation by class:
+1. java.lang.StringBuilder  42%  (từ PaymentProcessor.processPayment)
+2. java.lang.String          28%  (từ StringBuilder.toString())
+Tổng allocation rate: 1.2 GB/s (trước khi bật DEBUG: 200 MB/s)
+80% allocation đến từ log.debug với ghép chuỗi` },
+    { name: 'PaymentProcessor.java', lang: 'text', content: `public PaymentResult processPayment(Payment payment) {
+    log.debug("Processing payment " + payment.getId() + " amount " + payment.getAmount() + " status " + payment.getStatus());
+    PaymentResult result = paymentGateway.charge(payment);
+    log.debug("Payment result: " + result);
+    return result;
+}` }
+  ],
+  questions: [
+    'Vì sao Pause Young xuất hiện mỗi 300ms thay vì 2-3s và allocation rate tăng từ 200 MB/s lên 1.2 GB/s?',
+    'Dẫn chứng từ JFR: StringBuilder 42% allocation từ PaymentProcessor.processPayment.',
+    'Bạn sửa thế nào? Dùng placeholder {} và isDebugEnabled có giải quyết allocation không?'
+  ],
+  hints: [
+    'Ghép chuỗi với + trong log.debug() xảy ra TRƯỚC khi kiểm tra level: JVM phải tạo StringBuilder và String mới mỗi lần gọi, kể cả khi DEBUG bị tắt.',
+    'JFR top allocation: StringBuilder 42% từ processPayment; allocation rate 1.2 GB/s -> young gen đầy nhanh -> Pause Young mỗi 300ms.',
+    'Sửa: dùng placeholder {} hoặc guard bằng if (log.isDebugEnabled()). Tắt DEBUG ở production giảm log nhưng không giải quyết allocation nếu code vẫn ghép chuỗi.'
+  ],
+  answer: `**Tóm tắt:** Code gọi log.debug với ghép chuỗi bằng + trước khi kiểm tra log level. JVM phải tạo StringBuilder và String mới mỗi lần gọi, kể cả khi DEBUG bị tắt. Với 500 req/s, allocation rate tăng từ 200 MB/s lên 1.2 GB/s, young gen đầy mỗi 300ms -> Pause Young mỗi 300ms. Sửa gốc: dùng placeholder {} để SLF4J chỉ format khi level bật.
+
+### Nguyên nhân gốc: ghép chuỗi trong log.debug xảy ra trước khi kiểm tra level
+
+1. Biểu thức log.debug("..." + id + ...) được evaluate TRƯỚC khi gọi method: JVM tạo StringBuilder, append, toString() -> String mới.
+2. SLF4J kiểm tra level SAU khi argument đã được evaluate -> allocation xảy ra kể cả khi DEBUG bị tắt.
+3. Với 500 req/s x nhiều log.debug, allocation rate 1.2 GB/s.
+4. Young gen ~0.4 GB đầy mỗi ~300ms -> Pause Young mỗi 300ms.
+5. Pause Young STW ~12ms x 3.3 lần/s -> CPU GC overhead ~4%, cộng allocation overhead -> CPU tăng 30%, p99 latency tăng.
+
+### Dẫn chứng artifact
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| JFR | StringBuilder 42% từ PaymentProcessor.processPayment | Top allocation là StringBuilder từ log.debug |
+| JFR | allocation rate 1.2 GB/s (trước DEBUG: 200 MB/s) | Tăng 6x do DEBUG bật |
+| JFR | 80% allocation từ log.debug ghép chuỗi | Gốc là log.debug với + |
+| GC log | Pause Young mỗi ~300ms | Young gen đầy nhanh |
+| Code | log.debug("Processing payment " + payment.getId() + ...) | Ghép chuỗi bằng + |
+
+### Sửa ngắn hạn
+
+1. Dùng placeholder {}:
+~~~java
+log.debug("Processing payment {} amount {} status {}", payment.getId(), payment.getAmount(), payment.getStatus());
+~~~
+SLF4J chỉ format String khi level DEBUG bật -> không allocation khi level tắt.
+2. Guard bằng isDebugEnabled():
+~~~java
+if (log.isDebugEnabled()) {
+    log.debug("Processing payment " + ...);
+}
+~~~
+3. Tắt DEBUG ở production: {{<logger name="vn.payment" level="INFO"/>}}. Giảm I/O nhưng nếu code vẫn ghép chuỗi trước khi gọi log, allocation vẫn xảy ra.
+
+### Phòng ngừa
+
+- Alert allocation rate > 500 MB/s hoặc Pause Young frequency > 1/s.
+- CI check: grep log.debug với + trong code.
+- Code review checklist: log call phải dùng placeholder.
+- Load test với allocation profiling trước deploy.
+
+> Senior tip: Ghép chuỗi trong log.debug() là bẫy allocation: JVM evaluate argument trước khi kiểm tra level. Dùng placeholder {} là sửa gốc và đơn giản nhất. Luôn profile allocation (JFR/async-profiler) khi thấy Pause Young thường xuyên.`,
+  rubric: [
+    'Phân biệt đúng: allocation rate cao do ghép chuỗi trong log.debug, không phải traffic tăng.',
+    'Dẫn chứng JFR: StringBuilder 42%, allocation rate 1.2 GB/s, 80% từ log.debug ghép chuỗi.',
+    'Dẫn chứng GC log: Pause Young mỗi ~300ms.',
+    'Đề xuất sửa đúng: placeholder {} hoặc isDebugEnabled guard; giải thích tắt DEBUG ở production không đủ.',
+    'Phòng ngừa có alert allocation rate, CI check, code review checklist.'
+  ],
+  tags: ['gc-allocation','logging','stringbuilder','slf4j','logback','jfr','allocation-rate','jdk17','gc-tuning']
+},
+
+{
+  id: 'lab-gc-080',
+  category: 'gc',
+  title: 'Pause Full (Ergonomics) 4.2 giây trên heap 24 GB do cờ -XX:+UseParallelGC còn sót từ template batch',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Đơn vị bán lẻ **QuickMart** chạy service **order-api** (Spring Boot 3.2, JDK 17.0.10) nhận đơn hàng từ app khách hàng. Pod 8 vCPU, memory limit 32Gi. Image Docker được dựng từ template của job batch đêm, và template đó gắn sẵn {{JAVA_TOOL_OPTIONS=-XX:+UseParallelGC -Xms24g -Xmx24g}}. Cờ {{-XX:+UseParallelGC}} dùng cho job batch vì tối ưu throughput (thời gian GC tổng cộng thấp), không tối ưu độ dài pause. Sai sót khiến image này cũng dùng cho order-api, một API nhạy cảm độ trễ.
+
+**Triệu chứng:** Từ 09:00 ngày 05/11/2026, p99 của {{POST /api/orders}} nhảy lên khoảng **5 giây** mỗi khi có đỉnh đơn hàng. CPU trung bình chỉ 35-45%, heap sau GC ổn định (~8 GB trên 24 GB). Không có OOM. Dev thử thêm {{-XX:MaxGCPauseMillis=200}} hy vọng giảm pause, nhưng p99 vẫn 5 giây. GC log cho thấy dòng {{Pause Full (Ergonomics)}} khoảng 4.2 giây.
+
+**Dữ liệu thu thập:** GC log JDK 17 (-Xlog:gc*), Dockerfile / JAVA_TOOL_OPTIONS, jstat -gcutil, và cờ JVM khởi động.`,
+  artifacts: [
+    {
+      name: 'gc-order-api.log',
+      lang: 'text',
+      content: `[2026-11-05T08:50:00.010+0700][0.010s][info][gc] Using Parallel
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] Version: 17.0.10+7 (release)
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] CPUs: 8 total, 8 available
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] Memory: 32768M
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] Heap Min Capacity: 24G
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] Heap Initial Capacity: 24G
+[2026-11-05T08:50:00.031+0700][0.031s][info][gc,init] Heap Max Capacity: 24G
+... (young GC bình thường, sau mỗi GC heap ~8 GB) ...
+[2026-11-05T09:02:14.502+0700][4374.502s][info][gc] GC(187) Pause Full (Ergonomics) 20410M->7900M(24576M) 4210.304ms
+[2026-11-05T09:02:14.502+0700][4374.502s][info][gc,cpu] GC(187) User=32.10s Sys=0.45s Real=4.21s
+[2026-11-05T09:05:30.210+0700][6570.210s][info][gc] GC(214) Pause Full (Ergonomics) 20380M->7880M(24576M) 4195.112ms
+... (mẫu lặp lại: Full GC (Ergonomics) 4.2 giây, heap về ~8 GB) ...`
+    },
+    {
+      name: 'dockerfile-and-flags.txt',
+      lang: 'text',
+      content: `# Dockerfile order-api (dùng template batch)
+FROM eclipse-temurin:17-jre
+ENV JAVA_TOOL_OPTIONS="-XX:+UseParallelGC -Xms24g -Xmx24g"
+COPY app.jar /app.jar
+ENTRYPOINT ["java", "-jar", "/app.jar"]
+
+# jcmd 1 VM.flags
+-XX:+UseParallelGC
+-XX:InitialHeapSize=25769803776
+-XX:MaxHeapSize=25769803776
+... (không có UseG1GC, không có UseZGC) ...
+
+# jstat -gcutil -t 1 10s (lúc 09:02, p99 cao)
+Timestamp         S0     S1     E      O      M     CCS    YGC     YGCT     FGC    FGCT     GCT
+         4370.4   0.00  12.50  68.40 100.00  95.10  94.20   3420    124.50   186    780.10   904.60
+         4380.4   0.00   0.00  10.10  39.50  95.10  94.20   3421    124.70   188    788.50   913.20
+# FGC 186 -> 188: 2 Full GC ~4.2 giây; O tụt 100.00 -> 39.50 sau Full GC; FGCT +8.4s`
+    }
+  ],
+  questions: [
+    'Tại sao JVM chạy Parallel GC trong khi đây là API nhạy cảm độ trễ, và Full GC (Ergonomics) 4.2 giây là gì? Trích dòng bằng chứng.',
+    'Vì sao thiết đặt {{-XX:MaxGCPauseMillis=200}} không làm giảm pause? Giải thích MaxGCPauseMillis áp dụng cho GC nào.',
+    'Bạn sửa thế nào ngắn hạn và dài hạn? Giải thích tại sao chuyển sang G1 hay ZGC giúp.'
+  ],
+  hints: [
+    'Dòng đầu GC log: {{Using Parallel}} và cờ {{-XX:+UseParallelGC}}. Parallel GC tối ưu throughput, Full GC dừng toàn bộ ứng dụng và nén heap 24 GB -> pause lâu.',
+    'Pause Full (Ergonomics) có nghĩa JVM tự quyết định chạy Full GC theo heuristics (ví dụ promotion thất bại hay điều chỉnh thế hệ), không phải do bạn gọi System.gc().',
+    '{{-XX:MaxGCPauseMillis}} chủ yếu có ý nghĩa với G1 GC. Parallel GC bỏ qua cờ này. Để giới hạn pause phải đổi sang G1 (mặc định JDK 17) hoặc ZGC.'
+  ],
+  answer: `**Tóm tắt:** order-api đang chạy với {{-XX:+UseParallelGC}} trên heap 24 GB (cờ thừa từ template batch). Parallel GC tối ưu throughput, và Full GC (Ergonomics) dừng toàn bộ ứng dụng để nén toàn bộ heap 24 GB, mất khoảng 4.2 giây -> p99 API 5 giây. Thêm {{-XX:MaxGCPauseMillis=200}} không có hiệu lực vì cờ này là mục tiêu pause của G1, Parallel GC bỏ qua. Sửa gốc: bỏ cờ {{-XX:+UseParallelGC}} (JDK 17 mặc định là G1 cho máy server-class) hoặc dùng G1/ZGC, và chỉ dùng MaxGCPauseMillis khi chạy G1.
+
+### Nguyên nhân gốc: Parallel GC không phải G1, trên heap lớn
+
+Java có một số bộ GC: Serial (1 luồng), Parallel (đa luồng, tối ưu throughput), G1 (đa luồng, nhắm pause ngắn), ZGC/Shenandoah (pause cực ngắn). Mặc định JDK 17 trên máy có đủ CPU và RAM là **G1**. Nhưng image order-api gắn cờ {{-XX:+UseParallelGC}}, nên JVM dùng Parallel GC.
+
+Parallel GC chia công việc young GC cho nhiều luồng, nhưng **Full GC (dọn toàn heap)** vẫn dừng ứng dụng và phải quét/nén 24 GB. Vì heap lớn (24 GB) nhưng live data chỉ ~8 GB, nhiều vùng heap là rác. Parallel GC đôi khi quyết định chạy **Full GC (Ergonomics)** — "Ergonomics" có nghĩa JVM tự điều chỉnh theo heuristics (ví dụ sau nhiều young GC, điều này cho thấy full GC cần thiết để thu hồi / thay đổi kích thước thế hệ). Full GC trên 24 GB với Parallel GC mất ~4.2 giây, trong đó ứng dụng không xử lý request nào. Đỉnh tải làm tăng allocation và promotion, khiến old gen đầy và Full GC kích hoạt; p99 nhảy lên 5 giây.
+
+Heap sau GC ổn định ~8 GB chứng minh không phải memory leak; vấn đề là **độ dài pause** của Full GC trên heap lớn.
+
+### Dẫn chứng artifact
+
+- GC log: dòng đầu {{Using Parallel}} và {{Heap Max Capacity: 24G}}. {{GC(187) Pause Full (Ergonomics) 20410M->7900M(24576M) 4210.304ms}}: Full GC do Ergonomics, 4.2 giây, heap từ 20.4 GB về 7.9 GB.
+- GC log: {{GC(214) Pause Full (Ergonomics) ... 4195.112ms}} lặp lại cùng khoảng 4.2 giây. Điều này khớp với p99 5 giây (4.2 giây GC + thời gian xử lý).
+- {{User=32.10s Sys=0.45s Real=4.21s}}: User thời gian nhiều gấp Real vì nhiều luồng GC chạy song song (8 CPU), nhưng ứng dụng vẫn phải đợi Real = 4.2 giây.
+- Dockerfile: {{JAVA_TOOL_OPTIONS="-XX:+UseParallelGC -Xms24g -Xmx24g"}} — cờ thừa từ template batch.
+- jstat: FGC tăng 186 -> 188 (2 Full GC ~4.2 giây), FGCT tăng ~8.4 giây, O tụt 100.00 -> 39.50 sau Full GC.
+- {{-XX:MaxGCPauseMillis=200}} không tác động: Parallel GC không nhận (bỏ qua) cờ này.
+
+### Cách sửa
+
+**Ngắn hạn (triển khai nhanh):**
+1. Bỏ cờ {{-XX:+UseParallelGC}} khỏi JAVA_TOOL_OPTIONS. JDK 17 sẽ tự chọn G1 cho server-class (8 CPU, 32 GB RAM). Nên giữ {{-Xms24g -Xmx24g}} hoặc để JVM tự chọn, tùy headroom container.
+2. Nên thêm lại {{-Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}} để theo dõi.
+3. Nếu phải dùng G1 và muốn kiểm soát pause, đặt {{-XX:MaxGCPauseMillis=200}} — cờ này chủ yếu có tác dụng với G1.
+
+~~~java
+// SAU (JAVA_TOOL_OPTIONS)
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=200
+-Xms24g -Xmx24g
+~~~
+
+**Dài hạn:**
+- Đánh giá chuyển sang ZGC ({{-XX:+UseZGC}}) nếu yêu cầu p99 dưới 100 ms: ZGC pause thường dưới 1 ms, thích hợp heap lớn và latency thấp.
+- Tách image batch và image API: không dùng chung JAVA_TOOL_OPTIONS. Batch có thể giữ Parallel GC, API dùng G1/ZGC.
+- Canary deploy: so sánh p99, pause GC, CPU giữa bản dùng G1 và bản cũ trước khi rollout toàn bộ.
+
+### Vì sao MaxGCPauseMillis không giúp Parallel GC
+
+| Cờ | Áp dụng cho | Ý nghĩa |
+|---|---|---|
+| {{-XX:MaxGCPauseMillis}} | G1 (mục tiêu pause); Parallel bỏ qua | G1 cố gắng giữ pause dưới ngưỡng này bằng cách chọn số region dọn mỗi lần. |
+| Parallel GC | Bỏ qua | Parallel GC không có cơ chế "giới hạn pause"; nó dọn để throughput tối ưu, pause có thể dài. |
+
+Vì vậy, với Parallel GC, thiết đặt MaxGCPauseMillis=200 là vô nghĩa. Để giảm pause thực sự phải đổi GC.
+
+### Phòng ngừa
+
+- Kiểm tra JAVA_TOOL_OPTIONS / Dockerfile khi dựng image: không gộp cờ batch vào image API.
+- Alert khi có {{Pause Full}} hoặc FGCT tăng đột biến.
+- GC log bắt buộc bật trên production, xem dòng đầu {{Using ...}} để biết GC đang dùng.
+- Runbook: p99 spike kèm GC log có {{Pause Full (Ergonomics)}} -> nghĩ đến GC pause dài, không phải traffic đột ngột.
+
+> Senior tip: Khi thấy p99 spike nhưng CPU không cao và heap sau GC ổn định, hãy đọc dòng đầu GC log: {{Using Serial}}, {{Using Parallel}}, hay {{Using G1}}. Nếu là Parallel/Serial trên một API latency-sensitive, đó là cấu hình sai ngay từ khởi động. MaxGCPauseMillis là công cụ của G1, không phải "cờ giảm pause chung cho mọi GC".`,
+  rubric: [
+    'Xác định đúng nguyên nhân: cờ -XX:+UseParallelGC thừa từ template batch trên heap 24 GB; Pause Full (Ergonomics) ~4.2 giây -> p99 5 giây; heap sau GC ~8 GB ổn định (không phải leak).',
+    'Dẫn chứng: GC log Using Parallel, Heap Max Capacity 24G, GC(187)/GC(214) Pause Full (Ergonomics) ~4210ms, User >> Real, FGC tăng khớp p99 cao.',
+    'Giải thích MaxGCPauseMillis là mục tiêu của G1, Parallel GC bỏ qua -> thiết lập 200 ms vô nghĩa.',
+    'Đề xuất sửa: bỏ -XX:+UseParallelGC (JDK 17 mặc định G1) hoặc dùng ZGC; chỉ dùng MaxGCPauseMillis với G1; tách image batch và API.',
+    'Phòng ngừa: kiểm tra JAVA_TOOL_OPTIONS/Dockerfile, alert Pause Full/FGCT, bật GC log, xem dòng Using ... khi khởi động.'
+  ],
+  tags: ['g1', 'parallel-gc', 'full-gc', 'ergonomics', 'gc-log', 'jstat', 'jdk17', 'heap-24gb', 'maxgcpausemillis']
+},
+
+{
+  id: 'lab-gc-081',
+  category: 'gc',
+  title: 'Pause Young 300 ms do log.debug nối chuỗi với stream Collectors.joining, bỏ sót guard isDebugEnabled',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **order-tracking** (Spring Boot 3.2, JDK 17.0.10, G1, {{-Xms4g -Xmx4g}}), pod 4 vCPU, traffic 600 req/s. Mỗi đơn hàng có danh sách muc-lục (items) 10-20 mục. Dùng SLF4J + Logback, level DEBUG tắt ở production (INFO). Developer muốn log debug chi tiết các muc-lục của đơn hàng, viết:
+
+{{log.debug("Order " + orderId + " items: " + items.stream().map(Item::toString).collect(Collectors.joining(", ")))}}.
+
+**Triệu chứng:** Từ 10:00 ngày 12/11/2026, CPU tăng 25%, p99 latency tăng từ 90 ms lên 280 ms. GC log cho thấy Pause Young mỗi 300 ms thay vì mỗi 2-3 giây. JFR allocation profiling cho StringBuilder, char[], String đứng đầu, đều từ phương thức log đơn hàng. Dev nghi traffic tăng và đề xuất scale pod, nhưng traffic không đổi.
+
+**Dữ liệu thu thập:** GC log, JFR allocation profiling, và mã nguồn OrderTrackingService.`,
+  artifacts: [
+    {
+      name: 'gc-order-tracking.log',
+      lang: 'text',
+      content: `[2026-11-12T09:55:00.100+0700][100.100s][info][gc] GC(950) Pause Young (Normal) (G1 Evacuation Pause) 1180M->820M(4096M) 11.200ms
+[2026-11-12T09:55:00.400+0700][100.400s][info][gc] GC(951) Pause Young (Normal) (G1 Evacuation Pause) 1190M->825M(4096M) 11.500ms
+[2026-11-12T09:55:00.700+0700][100.700s][info][gc] GC(952) Pause Young (Normal) (G1 Evacuation Pause) 1185M->822M(4096M) 11.300ms
+... Pause Young mỗi ~300 ms (trước sự cố là mỗi 2-3 giây) ...
+[2026-11-12T10:05:00.000+0700][700.000s][info][gc] GC(1010) Pause Young (Normal) (G1 Evacuation Pause) 1195M->830M(4096M) 12.100ms`
+    },
+    {
+      name: 'jfr-allocation.txt',
+      lang: 'text',
+      content: `Top allocation by class:
+1. java.lang.StringBuilder   38%  (từ OrderTrackingService.logOrder)
+2. java.lang.String          29%  (từ StringBuilder.toString)
+3. char[]                    14%  (buffer nội bộ StringBuilder)
+Tổng allocation rate: 1.5 GB/s (trước sự cố: 250 MB/s)
+70% allocation đến từ log.debug trong logOrder`
+    },
+    {
+      name: 'OrderTrackingService.java',
+      lang: 'text',
+      content: `package vn.quickmart.tracking;
+
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class OrderTrackingService {
+    private static final Logger log = LoggerFactory.getLogger(OrderTrackingService.class);
+
+    public void process(Order order) {
+        // LỖI: chuỗi được xay dung TRƯỚC khi SLF4J kiểm tra level
+        log.debug("Order " + order.getId() + " items: " +
+            order.getItems().stream().map(Item::toString).collect(Collectors.joining(", ")));
+        // xử lý đơn hàng ...
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao Pause Young xuất hiện mỗi 300 ms và allocation rate tăng từ 250 MB/s lên 1.5 GB/s, trong khi traffic không đổi?',
+    'Dẫn chứng từ JFR: StringBuilder 38%, char[] 14%, String 29%, đều từ logOrder.',
+    'Bạn sửa thế nào? Placeholder {} và isDebugEnabled có giải quyết được allocation này không?'
+  ],
+  hints: [
+    'Biểu thức sau log.debug() được evaluate TRƯỚC khi gọi method: stream, map, Collectors.joining đều chạy, tạo StringBuilder và String lớn, kể cả khi DEBUG bị tắt.',
+    'SLF4J kiểm tra level SAU khi argument đã sẵn sàng -> allocation xảy ra ngay cả khi không ghi log.',
+    'Sửa: dùng placeholder {} hoặc bao toàn bộ lệnh log trong if (log.isDebugEnabled()). Tắt DEBUG ở production giảm I/O nhưng không loại bỏ allocation nếu code vẫn xay dung chuỗi trước khi gọi log.'
+  ],
+  answer: `**Tóm tắt:** Lệnh log.debug nối chuỗi bằng {{+}} và bên trong có {{Collectors.joining(...)}} bị evaluate **ngay lập tức**, trước khi SLF4J kiểm tra xem level DEBUG có bật không. Vì DEBUG tắt ở production, thông điệp bị vứt, nhưng StringBuilder, char[], String lớn đã được cấp phát. Với 600 req/s, allocation rate tăng từ 250 MB/s lên 1.5 GB/s, young gen đầy mỗi 300 ms -> Pause Young mỗi 300 ms. Sửa gốc: dùng placeholder {} của SLF4J để chỉ định dạng khi level bật, hoặc guard toàn bộ bằng {{isDebugEnabled()}}.
+
+### Nguyên nhân gốc: argument của log.debug được evaluate trước khi kiểm tra level
+
+Trong Java, các đối số của một phương thức luôn được tính toán **trước** khi phương thức được gọi. Vì vậy dòng:
+
+{{log.debug("Order " + order.getId() + " items: " + order.getItems().stream().map(Item::toString).collect(Collectors.joining(", ")))}}
+
+gây ra:
+1. {{order.getItems().stream()...collect(Collectors.joining(", "))}} chạy ngay: duyệt 10-20 mục, tạo {{StringBuilder}} nội bộ, append từng {{String}}, cuối cùng gọi {{toString()}} tạo một {{String}} lớn (khoảng 1-2 MB tùy đơn hàng).
+2. Kết quả ghép với các chuỗi khác bằng {{+}}, tạo thêm {{StringBuilder}} và {{String}}.
+3. Mới sau đó gọi {{log.debug(...)}}. SLF4J xem level là INFO (DEBUG tắt) và bỏ qua, nhưng các đối tượng ở bước 1-2 đã nằm trên heap.
+
+Với 600 req/s và mỗi request tạo khoảng 2-3 MB rác, allocation rate tăng dramatically. Young gen (khoảng ~0.45 GB) đầy mỗi 300 ms, kích hoạt Pause Young. Mỗi Pause ~12 ms dừng ứng dụng, tổng CPU GC tăng và p99 latency nhảy từ 90 ms lên 280 ms.
+
+Heap sau mỗi Pause Young về ~820 MB, ổn định -> đây **không phải memory leak**, là rác tạm thời từ log.
+
+### Dẫn chứng artifact
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| JFR | StringBuilder 38% từ OrderTrackingService.logOrder | Top allocation là StringBuilder từ log.debug |
+| JFR | char[] 14%, String 29% | Buffer và kết quả chuỗi ghép |
+| JFR | allocation rate 1.5 GB/s (trước sự cố: 250 MB/s) | Tăng 6x do log.debug xay dung chuỗi |
+| GC log | Pause Young mỗi ~300 ms | Young gen đầy nhanh |
+| Code | log.debug("Order " + ... + stream...collect(joining(...))) | Xay dung chuỗi sớm, trước khi kiểm tra level |
+
+### Cách sửa
+
+**Ngắn hạn:**
+
+1. Dùng placeholder {} của SLF4J và truyền đối tượng thô, để SLF4J chỉ format khi level bật:
+
+~~~java
+log.debug("Order {} items: {}", order.getId(), order.getItems());
+~~~
+
+Lưu ý: {{order.getItems()}} là một List, SLF4J sẽ gọi {{toString()}} của List **chỉ khi** DEBUG bật. Nếu danh sách lớn và DEBUG thường tắt, cách này tránh xay dung chuỗi ngoài đợt debug.
+
+2. Nếu vẫn cần xay dung chuỗi thủ công, guard toàn bộ bằng {{isDebugEnabled()}}:
+
+~~~java
+if (log.isDebugEnabled()) {
+    log.debug("Order " + order.getId() + " items: " +
+        order.getItems().stream().map(Item::toString).collect(Collectors.joining(", ")));
+}
+~~~
+
+3. Tắt DEBUG ở production ({{<logger ... level="INFO"/>}}) để giảm ghi log và I/O, nhưng nếu code vẫn xay dung chuỗi trước khi gọi log thì allocation vẫn xảy ra — nên phải kết hợp cách 1 hoặc 2.
+
+**Dài hạn:**
+- Quy ước code review: mỗi lệnh {{log.debug}}/{{log.trace}} phải dùng placeholder {} hoặc guard {{isDebugEnabled()}}, không được xay dung chuỗi bằng {{+}} hoặc gọi phương thức nặng trong đối số.
+- Load test kèm profiling allocation (JFR/async-profiler) trước khi deploy, cảnh báo allocation rate tăng quá ngưỡng.
+- Giám sát metric: alert khi allocation rate > 500 MB/s hoặc tần suất Pause Young > 1 lần/s.
+
+### Phòng ngừa
+
+- Alert allocation rate và tần suất Pause Young.
+- CI check: quét pattern {{log.debug("... + ...")}} trong code.
+- Code review checklist: đối số log không được chứa stream/joining/StringBuilder xay dung sớm.
+- Theo dõi JFR allocation khi khởi động dịch vụ mới.
+
+> Senior tip: SLF4J placeholder {} giúp defer việc format, nhưng **không giúp defer việc bạn đã xay dung chuỗi bằng {{+}} hoặc gọi hàm nặng trước khi truyền vào log**. Khi thấy Pause Young thường xuyên mà heap sau GC ổn định, hãy mở JFR allocation profiling: nếu StringBuilder/char[] đứng đầu từ một lệnh log, bạn đã tìm được bẫy.`,
+  rubric: [
+    'Xác định đúng nguyên nhân: argument log.debug xay dung bằng {{+}} có {{Collectors.joining}} bị evaluate trước khi kiểm tra level -> StringBuilder/char[]/String lớn; heap sau GC ổn định (không phải leak).',
+    'Dẫn chứng JFR: StringBuilder 38%, char[] 14%, String 29%, allocation rate 1.5 GB/s, 70% từ log.debug.',
+    'Dẫn chứng GC log: Pause Young mỗi ~300 ms.',
+    'Đề xuất sửa đúng: placeholder {} hoặc guard {{isDebugEnabled()}}; giải thích tắt DEBUG-production không đủ nếu code vẫn xay dung chuỗi.',
+    'Phòng ngừa: alert allocation rate/tần suất Pause Young, CI check pattern log.debug +, code review checklist.'
+  ],
+  tags: ['gc-allocation','logging','stringbuilder','slf4j','logback','jfr','allocation-rate','jdk17','gc-tuning','collectors-joining']
 }
 )
