@@ -3127,5 +3127,198 @@ Tai Ngan hang TMCP Dong A (hu cau), reconciliation join_asof vs Oracle subquery 
       'Tolerance nen dat bao nhieu cho tung loai du lieu?'
     ],
     tags: ['python', 'polars', 'join_asof', 'validation', 'reconciliation', 'scd']
+  },
+  {
+    id: 'python-047',
+    topic: 'python',
+    level: 'senior',
+    q: 'Oracle KEEP (DENSE_RANK FIRST/LAST ORDER BY ...) lấy giá trị của dòng mới nhất trong nhóm. Polars không có KEEP. Dịch sang Polars thế nào với sort_by().last() trong agg, top_k_by, và xử lý tie-breaker, NULL, tie?',
+    a: `**Tóm tắt:** KEEP FIRST/LAST là aggregate lấy giá trị của cột X tại dòng có ngày lớn nhất/nhỏ nhất trong nhóm. Polars dịch bằng sort_by(date).group_by(key).agg(pl.col('x').last()) hoặc top_k_by, với tie-breaker rõ ràng; luôn kiểm tra tie và NULL.
+
+### KEEP là gì
+
+Oracle: MAX(price) KEEP (DENSE_RANK LAST ORDER BY effective_date) WITHIN GROUP trả giá của ngày mới nhất. Đây là pattern "giá trị tại cực trị" (value-at-extremum), không phải extremum của giá trị.
+
+### Vì sao không dùng max(price)
+
+max(price) trả giá lớn nhất, không phải giá mới nhất. Hai khái niệm khác nhau. Cần lấy "giá tại ngày mới nhất", nên sort theo ngày rồi lấy last.
+
+### Dịch sang Polars
+
+sort('eff_date').group_by('sku').agg(pl.col('price').last())
+
+Hoặc top_k_by('eff_date', k=1) rồi group. Cách sort+last đơn giản, deterministic nếu thêm tie-breaker.
+
+### Tie-breaker
+
+Nếu nhiều dòng cùng eff_date, KEEP LAST chọn theo ORDER BY phụ (nếu có) hoặc arbitrary. Polars sort_by(['eff_date','version']) rồi last để deterministic. Luôn thêm tie-breaker (version, id) vào sort.
+
+### NULL handling
+
+Oracle KEEP bỏ qua NULL trong ORDER BY? Mặc định NULLS LAST cho ASC, NULLS FIRST cho DESC. Polars sort nulls_last=True mặc định cho ascending. Phải đặt rõ nulls_last để khớp Oracle. Kiểm tra NULL count.
+
+### Reconciliation
+
+Chạy cả Oracle KEEP và Polars trên sample, so sánh. Sai lệch thường do tie-breaker hoặc NULL position. Thêm test cho tie case và NULL case.
+
+### Production pitfall
+
+- Sort không deterministic → kết quả ngẫu nhiên. Luôn tie-breaker.
+- NULL trong eff_date → sort position sai → lấy dòng sai. Đặt nulls_last rõ.
+- Performance: sort cả bảng lớn → chậm. Dùng top_k_by hoặc lazy streaming.
+- KEEP FIRST (cũ nhất) → sort ascending + first(), dễ nhầm với last.
+
+### Ví dụ đời thực
+
+Pipeline giá bán: 2 triệu dòng price_list, 50k SKU. Oracle KEEP chạy 8 phút. Polars sort+group chạy 12 giây. Reconciliation sample 100k: 0 sai lệch sau khi thêm tie-breaker version và nulls_last=True. NULL eff_date 0.1% alert. Late data backfill hàng tuần.
+
+### Trả lời mẫu khi phỏng vấn
+
+"KEEP FIRST/LAST là value-at-extremum, không phải extremum. Polars dịch bằng sort_by(date, tiebreaker) rồi group_by.agg(last). Tie-breaker và NULL position phải khớp Oracle. top_k_by cho performance. Reconciliation sample trước production. Pitfall: sort không deterministic, NULL position sai, nhầm FIRST/LAST. Dùng cho giá mới nhất, trạng thái mới nhất, SCD."
+
+> Senior tip: KEEP là pattern phổ biến trong Oracle; Polars không có built-in, nhưng sort+group đơn giản và nhanh nếu deterministic.
+`,
+    follow: [
+      'KEEP FIRST vs LAST khác nhau thế nào?',
+      'Tie-breaker chọn cột nào để deterministic?',
+      'NULL position trong Oracle và Polars khác nhau thế nào?'
+    ],
+    tags: ['python', 'polars', 'oracle', 'keep', 'dense_rank', 'value_at_extremum']
+  },
+  {
+    id: 'python-048',
+    topic: 'python',
+    level: 'senior',
+    q: 'Oracle LISTAGG ... WITHIN GROUP (ORDER BY ...) nối chuỗi theo thứ tự, giới hạn 4000 byte, ON OVERFLOW TRUNCATE. Dịch sang Polars str.join, xử lý thứ tự, giới hạn byte, overflow, và so sánh kết quả?',
+    a: `**Tóm tắt:** LISTAGG nối giá trị trong nhóm theo thứ tự, trả chuỗi. Polars dịch bằng group_by().agg(pl.col('x').str.join(', ')) sau khi sort; giới hạn byte và overflow phải xử lý thủ công; kiểm tra encoding (Oracle dùng byte length, Polars dùng char/byte tuỳ).
+
+### LISTAGG là gì
+
+Oracle: LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) ON OVERFLOW TRUNCATE '...' WITH COUNT. Nối các name trong nhóm, sắp xếp, trả tối đa 4000 byte (VARCHAR2) hoặc CLOB nếu dùng LISTAGG ... ON OVERFLOW TRUNCATE.
+
+### Polars dịch
+
+sort('name').group_by('dept').agg(pl.col('name').str.join(', ').alias('names'))
+
+Sort trước group để đảm bảo thứ tự. Polars str.join không có ORDER BY nội bộ; phải sort trước.
+
+### Giới hạn byte
+
+Oracle LISTAGG mặc định trả VARCHAR2 (max 4000 byte trong SQL, 32767 trong PL/SQL). Nếu vượt, lỗi ORA-01489 hoặc TRUNCATE nếu khai báo. Polars str.join không giới hạn; phải truncate thủ công:
+
+pl.col('names').str.slice(0, 4000)  # char-based, không phải byte
+
+Với Unicode, Oracle đếm byte, Polars slice đếm char. Cần truncate theo byte: encode UTF-8, slice byte, decode với errors='ignore' hoặc dùng Rust. Cẩn thận cắt giữa ký tự đa byte.
+
+### ON OVERFLOW
+
+Oracle có thể trả '...' + count. Polars phải tự thêm: nếu len(names.encode('utf-8')) > 4000 thì append '... (N more)'. Implement thủ công.
+
+### Reconciliation
+
+So sánh chuỗi Oracle vs Polars trên sample. Sai lệch do: thứ tự sort (NULL position), separator, trailing space, byte vs char truncation, encoding. Kiểm tra từng case.
+
+### Production pitfall
+
+- Sort sau group → thứ tự sai. Phải sort trước agg.
+- Truncate char vs byte → Oracle cắt giữa ký tự đa byte khác. Dùng byte-aware truncate.
+- Separator có ký tự đặc biệt → regex/escape. Dùng literal separator.
+- Nhóm lớn → chuỗi rất dài → memory. Giới hạn sớm hoặc dùng CLOB.
+- NULL trong cột → str.join bỏ qua NULL mặc định? Oracle LISTAGG bỏ qua NULL. Polars str.join cũng bỏ qua NULL? Kiểm tra: Polars str.join bỏ qua null theo mặc định? Thường yes, nhưng verify.
+
+### Ví dụ đời thực
+
+Báo cáo tồn kho theo kho: LISTAGG tên SKU. 50k SKU, mỗi kho ~200 SKU, tên dài. Oracle LISTAGG chạy 12 phút, thỉnh thoảng ORA-01489. Polars sort+group chạy 9 giây, truncate byte-aware. Reconciliation sample: 0 sai lệch sau khi khớp sort order và NULL handling. Thêm monitoring length distribution.
+
+### Trả lời mẫu khi phỏng vấn
+
+"LISTAGG là ordered string aggregation. Polars: sort trước, group_by.agg(str.join). Byte limit và overflow xử lý thủ công, chú ý byte vs char với Unicode. NULL handling phải khớp Oracle. Reconciliation sample. Pitfall: sort sau group, truncate char-based, separator, memory. Dùng cho báo cáo, danh sách ID, audit trail."
+
+> Senior tip: str.join đơn giản nhưng byte-aware truncation và NULL handling là chỗ sai thường gặp; test với Unicode và NULL.
+`,
+    follow: [
+      'Oracle LISTAGG ON OVERFLOW TRUNCATE trả gì?',
+      'Polars str.join có sort bên trong không?',
+      'Byte vs char truncation khác nhau thế nào với tiếng Việt?'
+    ],
+    tags: ['python', 'polars', 'oracle', 'listagg', 'string_agg', 'overflow']
+  },
+  {
+    id: 'python-049',
+    topic: 'python',
+    level: 'lead',
+    q: 'Oracle CONNECT BY PRIOR / SYS_CONNECT_BY_PATH bung định mức nguyên vật liệu (BOM) nhiều cấp. Polars không có truy vấn đệ quy. Làm sao lặp join tới khi không còn dòng mới, chặn chu trình (NOCYCLE), giới hạn độ sâu, và đối soát với Oracle?',
+    a: `**Tóm tắt:** Oracle CONNECT BY là recursive query trên cây (BOM nhiều cấp). Polars không có recursive CTE, phải lặp self-join cho đến khi không còn dòng mới, thêm cycle detection (NOCYCLE) và depth limit. Đối soát từng cấp với Oracle.
+
+### CONNECT BY là gì
+
+Oracle: SELECT ... FROM bom CONNECT BY PRIOR child = parent START WITH parent IS NULL. Duyệt cây từ gốc, trả mỗi node kèm LEVEL và SYS_CONNECT_BY_PATH (đường đi). NOCYCLE chặn chu trình vô hạn.
+
+### Vì sao Polars không có
+
+Polars là DataFrame transformation, không có SQL recursive. Phải tự implement iterative expansion.
+
+### Thuật toán
+
+1. Khởi tạo: level 0 với root items (parent IS NULL).
+2. Lặp: join current level với bom trên parent=child, tăng level, append.
+3. Dừng khi join không thêm dòng mới (fixpoint) hoặc đạt depth limit.
+4. Cycle detection: theo dõi visited path (parent chain); nếu gặp node đã visited → đánh dấu cycle, không mở rộng.
+
+current = bom_df.filter(parent is null)
+visited = set()
+for level in range(max_depth):
+    result.append(current with level)
+    next_df = current.join(bom_df, left_on='child', right_on='parent', how='inner')
+    next_df = next_df.filter(child not in visited)
+    visited.update(current['child'])
+    if next_df.is_empty(): break
+    current = next_df
+
+### SYS_CONNECT_BY_PATH
+
+Đường đi từ gốc: nối id các node bằng '/'. Tính bằng cumulative: path = parent_path + '/' + child. Polars: khi join, pl.col('path') + '/' + pl.col('child').
+
+### NOCYCLE
+
+Oracle NOCYCLE dừng khi gặp chu trình, trả node một lần với CYCLE marker. Polars: filter visited set; node đã visited bị loại. Ghi log số node bị loại để đối soát.
+
+### Giới hạn độ sâu
+
+CONNECT BY không có limit mặc định → có thể vô hạn nếu cycle. NOCYCLE chặn cycle nhưng depth lớn vẫn tốn. Đặt max_depth (ví dụ 20) và alert nếu đạt limit.
+
+### Đối soát với Oracle
+
+- So sánh số node mỗi level (LEVEL distribution).
+- So sánh SYS_CONNECT_BY_PATH (path string) exact.
+- So sánh tổng qty nhân hệ số (quantity rollup).
+- Cycle count: Oracle NOCYCLE trả marker; Polars log count.
+- Depth max: so sánh.
+
+### Production pitfall
+
+- Cycle không phát hiện → infinite loop. Luôn visited set.
+- max_depth quá nhỏ → mất node sâu. Đặt đủ (BOM thường ≤ 10 cấp).
+- Performance: lặp join O(depth * rows). Với BOM triệu dòng × 10 cấp → chậm. Dùng lazy + streaming, hoặc chuyển sang SQL recursive trên DB.
+- Memory: concat tất cả level → lớn. Có thể stream hoặc xử lý theo level.
+- Path string rất dài → memory. Giới hạn hoặc hash.
+- Duplicate edge → exponential blowup. Dedupe edges trước.
+
+### Ví dụ đời thực
+
+BOM sản xuất: 50k linh kiện, depth tối đa 8. Oracle CONNECT BY chạy 25 phút, thỉnh thoảng ORA-01436 (cycle) nếu data lỗi. Polars iterative: 45 giây, cycle detection phát hiện 12 chu trình (data entry error), alert. Depth distribution: level 0: 5k, level 1: 18k, ..., level 8: 120. Path match 100% Oracle sau khi fix cycle. Quantity rollup sai lệch 0.05% do duplicate edge → dedupe. Thêm monitoring depth max và cycle count.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Polars không có recursive CTE; implement iterative self-join đến fixpoint. Cycle detection bằng visited set (NOCYCLE), depth limit để tránh infinite. Path tính cumulative. Đối soát LEVEL distribution, path exact, quantity rollup, cycle count với Oracle. Pitfall: cycle không detect, depth quá nhỏ, performance, duplicate edge exponential. Với BOM lớn nên cân nhắc SQL recursive trên DB."
+
+> Senior tip: recursive expansion là chỗ Polars yếu nhất; luôn có cycle detection + depth limit + reconciliation; cân nhắc đẩy recursive xuống DB.
+`,
+    follow: [
+      'Oracle NOCYCLE trả marker gì khi gặp cycle?',
+      'SYS_CONNECT_BY_PATH tính thế nào trong Polars?',
+      'Khi nào nên đẩy recursive query xuống DB thay vì Polars?'
+    ],
+    tags: ['python', 'polars', 'oracle', 'connect_by', 'bom', 'recursive', 'cycle']
   }
 );
