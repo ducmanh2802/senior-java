@@ -5351,6 +5351,8 @@ window.DATA_INDEX = {
     ["bug-012","Double-checked locking thiếu volatile: instance nửa xây và tạo 2 singleton","senior",["concurrency","modern"]],
     ["bug-013","Cache hạn mức theo customerId thiếu tenantId -> tenant A thấy hạn mức tenant B","senior",[]],
     ["bug-014","parallelStream ghi vào ArrayList/HashMap dùng chung -> mất bản ghi","lead",[]],
+    ["bug-015","Thread pool đảo thứ tự event: ORDER_UPDATED vượt ORDER_CREATED, đơn đã trả tiền vẫn hiện Chờ thanh toán","senior",["microservices","concurrency"]],
+    ["bug-016","ReDoS ở regex kiểm tra họ tên: 9 request làm CPU 100%, mở tài khoản tê liệt 47 phút","senior",["scenario","jvm","devops","api"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

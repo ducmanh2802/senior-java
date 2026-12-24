@@ -1255,6 +1255,757 @@ ArrayList và HashMap không đồng bộ: nhiều thread gọi add/put cùng l�
 > Senior tip: parallelStream chỉ an toàn khi hàm truyền vào không có side-effect và không chia sẻ trạng thái mutable; nếu cần ghi kết quả, hãy dùng collector hoặc xử lý tuần tự, không ghi vào ArrayList/HashMap chung.`,
   "related": [],
   "tags": ["concurrency", "parallelStream", "thread-safety", "bug"]
+},
+{
+  "id": "bug-015",
+  "title": "Thread pool đảo thứ tự event: ORDER_UPDATED vượt ORDER_CREATED, đơn đã trả tiền vẫn hiện Chờ thanh toán",
+  "domain": "Thương mại điện tử / Event-driven (Kafka)",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 30,
+  "story": `**Bối cảnh dự án:** Sàn thương mại điện tử hư cấu **Phố Hàng**, khoảng 300.000 đơn mỗi ngày. {{order-service}} (Spring Boot 3, 6 pod) ghi đơn vào PostgreSQL rồi phát event lên Kafka topic {{order-events}} (24 partition, key = {{orderId}}). Service {{order-search}} đọc topic này để dựng read model cho màn hình "Đơn của tôi" và trang quản lý của người bán. Mỗi event mang **toàn bộ trạng thái đơn** tại thời điểm phát, kèm {{version}} tăng dần theo từng đơn (tạo đơn là 1, mỗi lần cập nhật cộng 1).
+
+**Thay đổi gây lỗi:** Bản v2.41.0 (deploy 10:05 ngày 21/12) chuyển việc gửi event sang {{AsyncOrderEventPublisher}} để API đặt hàng không bị kéo chậm khi Kafka chậm: HTTP thread chỉ {{execute()}} một task vào thread pool 8 thread ({{order-pub-1}} tới {{order-pub-8}}) rồi trả response ngay.
+
+**Sự cố:** Hai ngày sau, CSKH nhận hơn 200 phản ánh "đã thanh toán mà app vẫn báo Chờ thanh toán"; 37 khách quét mã QR trên màn hình đó và chuyển khoản thêm lần nữa, công ty phải hoàn 41.830.000 đ. Script đối soát tìm thấy **1.846 đơn (0,31% của 596.000 đơn)** có trạng thái trong read model khác DB. Toàn bộ là đơn trả bằng số dư ví ngay lúc đặt: ORDER_CREATED và ORDER_UPDATED (PAID) được publish cách nhau dưới 50 ms. Không đơn nào tạo trước giờ deploy bị lệch.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log của hai service, giải thích vì sao cùng key {{orderId}} (cùng partition) mà thứ tự vẫn bị đảo.
+2. Sửa {{AsyncOrderEventPublisher}}: event của cùng một đơn phải được gửi đúng thứ tự gọi {{publish()}}, còn các đơn khác nhau vẫn gửi song song (không được dồn mọi đơn vào một thread).
+3. Sửa {{OrderReadModel.apply}}: event có version cũ hơn bản đang có (đến muộn vì retry, replay) không được ghi đè.
+4. Bấm **Chạy test**: test làm cho event ORDER_CREATED bị chậm có kiểm soát, đúng như sự cố.`,
+  "artifacts": [
+    {
+      "name": "order-service.log",
+      "lang": "text",
+      "content": `2026-12-21 14:32:05.118 INFO  [http-nio-8080-exec-41] OrderService             : order created orderId=ORD-7741203 version=1 status=PENDING_PAYMENT items=3
+2026-12-21 14:32:05.121 INFO  [http-nio-8080-exec-41] AsyncOrderEventPublisher : queued ORDER_CREATED orderId=ORD-7741203 version=1
+2026-12-21 14:32:05.121 DEBUG [order-pub-3]           AsyncOrderEventPublisher : start ORDER_CREATED orderId=ORD-7741203 version=1
+2026-12-21 14:32:05.149 INFO  [http-nio-8080-exec-41] WalletPaymentService     : charge OK orderId=ORD-7741203 amount=1290000 source=WALLET_BALANCE
+2026-12-21 14:32:05.152 INFO  [http-nio-8080-exec-41] OrderService             : order updated orderId=ORD-7741203 version=2 status=PAID
+2026-12-21 14:32:05.153 INFO  [http-nio-8080-exec-41] AsyncOrderEventPublisher : queued ORDER_UPDATED orderId=ORD-7741203 version=2
+2026-12-21 14:32:05.154 DEBUG [order-pub-6]           AsyncOrderEventPublisher : start ORDER_UPDATED orderId=ORD-7741203 version=2
+2026-12-21 14:32:05.171 INFO  [order-pub-6]           AsyncOrderEventPublisher : sent ORDER_UPDATED orderId=ORD-7741203 version=2 topic=order-events partition=17 offset=88213450 took=17ms
+2026-12-21 14:32:05.402 INFO  [order-pub-3]           AsyncOrderEventPublisher : sent ORDER_CREATED orderId=ORD-7741203 version=1 topic=order-events partition=17 offset=88213451 took=281ms`
+    },
+    {
+      "name": "order-search-consumer.log",
+      "lang": "text",
+      "content": `2026-12-21 14:32:05.188 INFO  [order-search-0-C-1]  OrderReadModel       : apply ORDER_UPDATED orderId=ORD-7741203 version=2 status=PAID partition=17 offset=88213450
+2026-12-21 14:32:05.419 INFO  [order-search-0-C-1]  OrderReadModel       : apply ORDER_CREATED orderId=ORD-7741203 version=1 status=PENDING_PAYMENT partition=17 offset=88213451
+2026-12-21 14:41:12.067 INFO  [http-nio-8081-exec-9] OrderQueryController : GET /orders/ORD-7741203 -> status=PENDING_PAYMENT version=1
+2026-12-21 14:41:12.071 INFO  [http-nio-8081-exec-9] OrderQueryController : render payment QR for orderId=ORD-7741203 (status PENDING_PAYMENT)`
+    },
+    {
+      "name": "reconcile-2026-12-23.txt",
+      "lang": "text",
+      "content": `RECONCILE order-db (PostgreSQL) vs order-search read model        run: 2026-12-23 06:00 ICT
+Window                                      : 2026-12-21 00:00 -> 2026-12-23 00:00
+Deploy AsyncOrderEventPublisher (v2.41.0)   : 2026-12-21 10:05
+Orders checked                              : 596,000
+Status mismatched                           : 1,846 (0.31%)
+  read model PENDING_PAYMENT, DB PAID       : 1,846
+Mismatched orders created before 10:05      : 0
+Paid by wallet balance at checkout          : 1,846 / 1,846 (100%)
+Gap publish ORDER_CREATED -> ORDER_UPDATED  : p50 31 ms, max 48 ms
+Same partition and offset(UPDATED) < offset(CREATED) : 1,846 / 1,846 (100%)
+Customers paid again via QR transfer        : 37 (refund 41,830,000 VND)`
+    }
+  ],
+  "starter": `// ===== Hạ tầng (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+/** Event mang TOÀN BỘ trạng thái đơn lúc phát (event-carried state) và version tăng dần theo từng đơn. */
+record OrderEvent(String orderId, long version, String type, String status) {}
+
+/** Production: kafkaTemplate.send("order-events", orderId, event).get(); key = orderId nên cùng đơn vào cùng partition. */
+interface EventTransport {
+    void send(OrderEvent event);   // đồng bộ: thường 5-20 ms, thỉnh thoảng vài trăm ms
+}
+
+// ===== Code cần sửa (1): order-service, phía publish =====
+class AsyncOrderEventPublisher implements AutoCloseable {
+    private final EventTransport transport;
+    private final ExecutorService pool;
+
+    AsyncOrderEventPublisher(EventTransport transport, int threads) {
+        this.transport = transport;
+        AtomicInteger seq = new AtomicInteger();
+        // N thread dùng chung MỘT hàng đợi cho mọi đơn hàng
+        this.pool = Executors.newFixedThreadPool(threads, r -> new Thread(r, "order-pub-" + seq.incrementAndGet()));
+    }
+
+    /** Gọi từ HTTP thread sau khi transaction DB đã commit; không được chặn request. */
+    void publish(OrderEvent event) {
+        pool.execute(() -> transport.send(event));
+    }
+
+    /** Graceful shutdown: gửi nốt các event đã nhận rồi mới dừng. */
+    @Override
+    public void close() throws InterruptedException {
+        pool.shutdown();
+        pool.awaitTermination(10, TimeUnit.SECONDS);
+    }
+}
+
+// ===== Code cần sửa (2): order-search, phía consumer =====
+class OrderReadModel {
+    private final Map<String, OrderEvent> views = new ConcurrentHashMap<>();
+
+    /** Listener Kafka gọi cho từng record, theo thứ tự offset trong partition. */
+    void apply(OrderEvent event) {
+        views.put(event.orderId(), event);   // event đến sau luôn ghi đè
+    }
+
+    String status(String orderId) {
+        OrderEvent v = views.get(orderId);
+        return v == null ? null : v.status();
+    }
+
+    long version(String orderId) {
+        OrderEvent v = views.get(orderId);
+        return v == null ? 0 : v.version();
+    }
+}`,
+  "tests": `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    /** Kafka giả lập: ghi lại thứ tự event đi vào partition.
+     *  Event version 1 của các đơn trong slowOrders bị chậm như sự cố (payload lớn phải serialize, thread bị OS lập lịch trễ...):
+     *  nó chờ tối đa 1 giây, và nếu trong lúc chờ đã có event KHÁC của cùng đơn vào partition
+     *  thì nghĩa là publisher đã để event sau vượt lên. Với code đúng, event sau nằm chờ
+     *  phía sau trong hàng đợi, nên version 1 chờ hết 1 giây rồi vẫn vào trước. */
+    static class FakeKafka implements EventTransport {
+        final List<OrderEvent> partitionLog = Collections.synchronizedList(new ArrayList<>());
+        final Map<String, CountDownLatch> laterArrived = new ConcurrentHashMap<>();
+        final Set<String> slowOrders;
+        final CountDownLatch delivered;
+
+        FakeKafka(Set<String> slowOrders, int expected) {
+            this.slowOrders = slowOrders;
+            this.delivered = new CountDownLatch(expected);
+        }
+
+        CountDownLatch later(String orderId) {
+            return laterArrived.computeIfAbsent(orderId, k -> new CountDownLatch(1));
+        }
+
+        public void send(OrderEvent e) {
+            if (e.version() == 1 && slowOrders.contains(e.orderId())) {
+                try { later(e.orderId()).await(1, TimeUnit.SECONDS); }
+                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+            partitionLog.add(e);                                  // ghi vào partition TRƯỚC
+            if (e.version() > 1) later(e.orderId()).countDown();  // rồi mới báo "đã có event sau"
+            delivered.countDown();
+        }
+
+        List<Long> versions(String orderId) {
+            synchronized (partitionLog) {
+                return partitionLog.stream().filter(x -> x.orderId().equals(orderId))
+                    .map(OrderEvent::version).collect(Collectors.toList());
+            }
+        }
+    }
+
+    /** Kafka giả lập để đo tính song song: event của ORD-9001 chờ tới khi có đơn KHÁC gửi xong (tối đa 5 giây). */
+    static class HeadOfLineKafka implements EventTransport {
+        final CountDownLatch otherOrderSent = new CountDownLatch(1);
+        final CountDownLatch delivered;
+        volatile boolean blockedOthers;
+
+        HeadOfLineKafka(int expected) { this.delivered = new CountDownLatch(expected); }
+
+        public void send(OrderEvent e) {
+            if (e.orderId().equals("ORD-9001")) {
+                try { if (!otherOrderSent.await(5, TimeUnit.SECONDS)) blockedOthers = true; }
+                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            } else {
+                otherOrderSent.countDown();
+            }
+            delivered.countDown();
+        }
+    }
+
+    static OrderEvent ev(String orderId, long version, String status) {
+        return new OrderEvent(orderId, version, version == 1 ? "ORDER_CREATED" : "ORDER_UPDATED", status);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. Luồng cơ bản: một đơn, một event
+        FakeKafka k1 = new FakeKafka(Set.of(), 1);
+        AsyncOrderEventPublisher p1 = new AsyncOrderEventPublisher(k1, 8);
+        p1.publish(ev("ORD-7741100", 1, "PENDING_PAYMENT"));
+        boolean all1 = k1.delivered.await(5, TimeUnit.SECONDS);
+        p1.close();
+        check("gui_mot_event", all1 && k1.versions("ORD-7741100").equals(List.of(1L)),
+            "kỳ vọng Kafka nhận [1], thực tế " + k1.versions("ORD-7741100"));
+
+        // 2. Đúng sự cố: ORDER_CREATED gửi chậm, ORDER_UPDATED (PAID) publish ngay sau
+        FakeKafka k2 = new FakeKafka(Set.of("ORD-7741203"), 2);
+        AsyncOrderEventPublisher p2 = new AsyncOrderEventPublisher(k2, 8);
+        p2.publish(ev("ORD-7741203", 1, "PENDING_PAYMENT"));
+        p2.publish(ev("ORD-7741203", 2, "PAID"));
+        boolean all2 = k2.delivered.await(5, TimeUnit.SECONDS);
+        p2.close();
+        check("cung_don_giu_thu_tu", all2 && k2.versions("ORD-7741203").equals(List.of(1L, 2L)),
+            "partition nhận version " + k2.versions("ORD-7741203") + " của ORD-7741203: ORDER_UPDATED đã vượt ORDER_CREATED");
+
+        // 3. 6 đơn x 3 event publish xen kẽ, 2 đơn bị chậm ở ORDER_CREATED: đơn nào cũng phải đúng 1, 2, 3
+        List<String> ids = List.of("ORD-2001", "ORD-2002", "ORD-2003", "ORD-2004", "ORD-2005", "ORD-2006");
+        String[] statusOf = {"", "PENDING_PAYMENT", "PAID", "CONFIRMED"};
+        FakeKafka k3 = new FakeKafka(Set.of("ORD-2001", "ORD-2002"), 18);
+        AsyncOrderEventPublisher p3 = new AsyncOrderEventPublisher(k3, 4);
+        for (int v = 1; v <= 3; v++) for (String id : ids) p3.publish(ev(id, v, statusOf[v]));
+        boolean all3 = k3.delivered.await(10, TimeUnit.SECONDS);
+        p3.close();
+        List<String> wrong = ids.stream().filter(id -> !k3.versions(id).equals(List.of(1L, 2L, 3L)))
+            .map(id -> id + "=" + k3.versions(id)).collect(Collectors.toList());
+        check("nhieu_don_moi_don_dung_thu_tu", all3 && wrong.isEmpty(),
+            "đơn bị đảo thứ tự: " + wrong + (all3 ? "" : " (chưa gửi đủ 18 event sau 10 giây)"));
+
+        // 4. Đơn khác nhau vẫn phải song song: một đơn gửi chậm không được chặn mọi đơn khác
+        HeadOfLineKafka k4 = new HeadOfLineKafka(9);
+        AsyncOrderEventPublisher p4 = new AsyncOrderEventPublisher(k4, 4);
+        for (int i = 1; i <= 9; i++) p4.publish(ev("ORD-900" + i, 1, "PENDING_PAYMENT"));
+        boolean all4 = k4.delivered.await(15, TimeUnit.SECONDS);
+        p4.close();
+        check("don_khac_van_song_song", all4 && !k4.blockedOthers,
+            "ORD-9001 gửi chậm đã chặn mọi đơn khác (mọi event đang dồn vào một thread?): throughput publish sẽ sụp");
+
+        // 5. Read model nhận event cũ đến sau (retry topic / replay): không được lùi trạng thái
+        OrderReadModel rm5 = new OrderReadModel();
+        rm5.apply(ev("ORD-7741203", 2, "PAID"));
+        rm5.apply(ev("ORD-7741203", 1, "PENDING_PAYMENT"));
+        check("read_model_bo_qua_event_cu", "PAID".equals(rm5.status("ORD-7741203")) && rm5.version("ORD-7741203") == 2,
+            "nhận v2 (PAID) rồi v1 (PENDING_PAYMENT): phải giữ PAID v2, thực tế " + rm5.status("ORD-7741203") + " v" + rm5.version("ORD-7741203"));
+
+        // 6. Thứ tự đúng + Kafka giao lại một event (at-least-once): vẫn cập nhật bình thường
+        OrderReadModel rm6 = new OrderReadModel();
+        rm6.apply(ev("ORD-5001", 1, "PENDING_PAYMENT"));
+        rm6.apply(ev("ORD-5001", 2, "PAID"));
+        rm6.apply(ev("ORD-5001", 2, "PAID"));
+        rm6.apply(ev("ORD-5001", 3, "CANCELLED"));
+        check("read_model_cap_nhat_binh_thuong", "CANCELLED".equals(rm6.status("ORD-5001")) && rm6.version("ORD-5001") == 3,
+            "v1, v2, v2 (giao lại), v3: kỳ vọng CANCELLED v3, thực tế " + rm6.status("ORD-5001") + " v" + rm6.version("ORD-5001"));
+
+        // 7. Replay 600 event của 200 đơn theo thứ tự xáo trộn cố định (seed 42): mọi đơn phải dừng ở v3
+        List<OrderEvent> replay = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            String id = "ORD-" + (300000 + i);
+            replay.add(ev(id, 1, "PENDING_PAYMENT"));
+            replay.add(ev(id, 2, "PAID"));
+            replay.add(ev(id, 3, "CONFIRMED"));
+        }
+        Collections.shuffle(replay, new Random(42));
+        OrderReadModel rm7 = new OrderReadModel();
+        for (OrderEvent e : replay) rm7.apply(e);
+        long stale = IntStream.range(0, 200).filter(i -> rm7.version("ORD-" + (300000 + i)) != 3).count();
+        check("read_model_replay_xao_tron", stale == 0,
+            stale + "/200 đơn không ở version 3 sau khi nhận đủ event: event cũ đến sau đã ghi đè event mới");
+
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+  "reference": `// ===== Hạ tầng (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+/** Event mang TOÀN BỘ trạng thái đơn lúc phát (event-carried state) và version tăng dần theo từng đơn. */
+record OrderEvent(String orderId, long version, String type, String status) {}
+
+/** Production: kafkaTemplate.send("order-events", orderId, event).get(); key = orderId nên cùng đơn vào cùng partition. */
+interface EventTransport {
+    void send(OrderEvent event);
+}
+
+// ===== Đã sửa (1): mỗi đơn luôn đi qua đúng MỘT lane (1 thread + 1 hàng đợi FIFO) =====
+class AsyncOrderEventPublisher implements AutoCloseable {
+    private final EventTransport transport;
+    private final ExecutorService[] lanes;
+
+    AsyncOrderEventPublisher(EventTransport transport, int threads) {
+        this.transport = transport;
+        this.lanes = new ExecutorService[threads];
+        for (int i = 0; i < threads; i++) {
+            String name = "order-pub-" + (i + 1);
+            lanes[i] = Executors.newSingleThreadExecutor(r -> new Thread(r, name));
+        }
+    }
+
+    void publish(OrderEvent event) {
+        // Cùng orderId -> cùng lane -> gửi đúng thứ tự publish(); đơn khác nhau chạy song song ở lane khác.
+        // floorMod thay cho % vì hashCode() có thể âm.
+        int lane = Math.floorMod(event.orderId().hashCode(), lanes.length);
+        lanes[lane].execute(() -> transport.send(event));
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        for (ExecutorService lane : lanes) lane.shutdown();
+        for (ExecutorService lane : lanes) lane.awaitTermination(10, TimeUnit.SECONDS);
+    }
+}
+
+// ===== Đã sửa (2): read model chỉ nhận event MỚI hơn bản đang có =====
+class OrderReadModel {
+    private final Map<String, OrderEvent> views = new ConcurrentHashMap<>();
+
+    void apply(OrderEvent event) {
+        // merge() nguyên tử theo key: giữ bản có version lớn hơn; event cũ hoặc giao lại bị bỏ qua
+        views.merge(event.orderId(), event, (cur, in) -> in.version() > cur.version() ? in : cur);
+    }
+
+    String status(String orderId) {
+        OrderEvent v = views.get(orderId);
+        return v == null ? null : v.status();
+    }
+
+    long version(String orderId) {
+        OrderEvent v = views.get(orderId);
+        return v == null ? 0 : v.version();
+    }
+}`,
+  "hints": [
+    "So hai file log: ORDER_UPDATED nhận offset 88213450, ORDER_CREATED nhận 88213451, cùng partition 17. Consumer đọc partition theo offset tăng dần. Vì sao event publish SAU lại nằm TRƯỚC trong partition?",
+    "Thread pool có một hàng đợi chung nhưng nhiều thread lấy việc song song: task lấy ra trước KHÔNG chắc chạy xong trước. Kafka giữ thứ tự theo lúc các lời gọi {{send()}} đưa record vào producer, nó không biết thứ tự bạn submit vào pool.",
+    "Phía publish: cho mỗi {{orderId}} luôn đi vào cùng một lane là một single-thread executor riêng, chọn lane bằng {{Math.floorMod(orderId.hashCode(), lanes.length)}}. Phía consumer: dùng {{ConcurrentHashMap.merge}} và chỉ giữ event có version lớn hơn bản đang có."
+  ],
+  "rootCause": `**Tóm tắt:** Thread pool nhiều thread không giữ thứ tự. Hai task của cùng một đơn được hai thread khác nhau chạy song song; task ORDER_UPDATED đưa record vào producer trước, nên vào partition trước ORDER_CREATED. Kafka trung thành giao đúng thứ tự nó đã nhận, consumer áp dụng v2 rồi v1, và read model ghi đè vô điều kiện nên đơn lùi về PENDING_PAYMENT.
+
+### Kafka thật ra hứa gì về thứ tự
+Kafka chỉ hứa một điều: trong một partition, consumer đọc record đúng theo thứ tự record được **ghi vào** partition (offset tăng dần). Với một producer, thứ tự ghi là thứ tự các lời gọi {{send()}} đưa record vào producer; producer bật idempotence (mặc định từ Kafka 3.0) nên retry cũng không làm đảo thứ tự đó. Key = {{orderId}} chỉ bảo đảm hai event **cùng vào partition 17**. Event nào vào trước là do code của bạn gọi {{send()}} trước, Kafka không biết và không quan tâm bạn đã submit task nào trước.
+
+### Thread pool không phải hàng đợi có thứ tự
+{{Executors.newFixedThreadPool(8)}} gồm **một hàng đợi chung** và 8 thread cùng lấy việc. Hàng đợi FIFO chỉ bảo đảm task được **lấy ra** theo thứ tự. Khi hai task đã nằm ở hai thread khác nhau, chúng chạy song song thật sự, và thread nào tới được {{send()}} trước phụ thuộc vào lập lịch của OS, GC, độ lớn payload, chờ metadata... Không có gì hứa task lấy ra trước sẽ xong trước. Pool càng nhiều thread và hai event càng sát nhau thì xác suất đảo càng cao.
+
+### Dòng thời gian của ORD-7741203 (từ artifact)
+~~~seq
+title: Hai event của ORD-7741203 đi qua thread pool
+actors: HTTP | Pool | Pub3 | Pub6 | Kafka | Search
+HTTP -> Pool: queue ORDER_CREATED v1 (.121)
+Pool -> Pub3: order-pub-3 nhận v1, bị chậm 281 ms
+HTTP -> Pool: queue ORDER_UPDATED v2, PAID (.153)
+Pool -> Pub6: order-pub-6 đang rảnh, nhận v2 ngay
+Pub6 -> Kafka: v2 vào partition 17, offset 88213450
+Pub3 -> Kafka: v1 vào sau, offset 88213451
+Kafka -> Search: đọc v2 (PAID) trước
+Kafka -> Search: đọc v1 (PENDING_PAYMENT) sau
+Search -> Search: put() ghi đè, đơn lùi về v1
+~~~
+1. 14:32:05.121: {{order-pub-3}} bắt đầu gửi ORDER_CREATED v1.
+2. .154: {{order-pub-6}} bắt đầu gửi ORDER_UPDATED v2 trong lúc order-pub-3 vẫn chưa xong.
+3. .171: v2 vào partition 17 với offset 88213450 (took=17ms).
+4. .402: v1 mới vào, offset **88213451**, lớn hơn offset của v2 (took=281ms). Offset cho biết phần chậm nằm TRƯỚC lúc v1 được đưa vào buffer của producer (serialize payload, thread chờ CPU...): nếu v1 đã vào buffer rồi mới chậm ở bước chờ ack thì nó vẫn giữ offset nhỏ hơn v2.
+5. Consumer {{order-search-0-C-1}} đọc theo offset: áp dụng v2 (PAID) lúc .188, rồi v1 (PENDING_PAYMENT) lúc .419.
+6. {{OrderReadModel.apply}} dùng {{put()}}: event đến sau luôn thắng. 9 phút sau khách mở app thấy "Chờ thanh toán" kèm mã QR, và có người chuyển khoản lần nữa.
+
+### Vì sao chỉ 0,31% đơn và test thường không bắt được
+Đảo thứ tự chỉ xảy ra khi hai event của **cùng một đơn** nằm trong pool **cùng lúc** và event trước bị chậm hơn event sau. Đơn trả bằng thẻ hoặc chuyển khoản được cập nhật sau vài giây, lúc đó event CREATED đã gửi xong từ lâu. Chỉ đơn trả bằng số dư ví (CREATED và PAID cách nhau dưới 50 ms) mới rơi vào cửa sổ này. Trên máy dev ít tải, mỗi task chạy vài mili giây nên gần như không bao giờ thấy lỗi: race condition kiểu này chỉ lộ ra dưới tải thật.
+
+### Lỗi thứ hai: read model tin mù quáng vào thứ tự đến
+Ngay cả khi publisher đã đúng, consumer vẫn có lúc nhận event cũ đến sau: record lỗi đi vòng qua retry topic rồi quay lại, replay lại một đoạn offset, đội vận hành phát lại event bằng tay... {{views.put()}} không nhìn version, nên bất kỳ lần đến muộn nào cũng kéo trạng thái lùi lại. Event đã mang sẵn {{version}} mà code không dùng tới.
+
+### Dẫn chứng trong artifact
+- {{order-service.log}}: v1 queued .121 nhưng order-pub-3 gửi xong lúc .402 (offset 88213451); v2 queued .153, order-pub-6 gửi xong lúc .171 (offset 88213450). Hai thread khác nhau, cùng partition, offset đảo ngược thứ tự publish.
+- {{order-search-consumer.log}}: apply v2 rồi v1 đúng theo offset; lúc 14:41 API trả PENDING_PAYMENT version=1 và hiện mã QR thanh toán.
+- {{reconcile-2026-12-23.txt}}: 1.846/1.846 đơn lệch có offset UPDATED nhỏ hơn CREATED, 100% là đơn trả bằng số dư ví, khoảng cách publish tối đa 48 ms, đơn tạo trước giờ deploy 10:05 không lệch đơn nào.`,
+  "fix": `**Tóm tắt:** Sửa ở cả hai đầu. Publisher: mọi event của một {{orderId}} phải đi qua **cùng một hàng đợi chỉ có một thread** (key-ordered hay striped executor), các đơn khác nhau vẫn song song trên các lane khác. Consumer: so {{version}} và chỉ nhận event mới hơn bản đang có, để event đến muộn không bao giờ kéo trạng thái lùi.
+
+### Cách sửa trong bài
+~~~java
+// Publisher: N lane, mỗi lane là 1 thread + 1 hàng đợi FIFO riêng
+int lane = Math.floorMod(event.orderId().hashCode(), lanes.length);
+lanes[lane].execute(() -> transport.send(event));
+
+// Read model: merge() nguyên tử theo key, giữ bản có version lớn hơn
+views.merge(event.orderId(), event,
+        (cur, in) -> in.version() > cur.version() ? in : cur);
+~~~
+- **Vì sao lane giữ được thứ tự:** cùng {{orderId}} luôn cho cùng số lane, mà mỗi lane chỉ có một thread lấy việc theo FIFO, nên task v2 không thể bắt đầu trước khi task v1 gửi xong. Đơn khác nhau rơi vào lane khác nên vẫn chạy song song; 8 lane cho throughput gần với pool 8 thread cũ.
+- **Vì sao {{Math.floorMod}}:** {{hashCode()}} có thể âm; toán tử {{%}} khi đó cho index âm và ném {{ArrayIndexOutOfBoundsException}}.
+- **Vì sao {{merge}}:** trong {{ConcurrentHashMap}}, cả lời gọi {{merge}} (kể cả hàm gộp) chạy nguyên tử với key đó. Viết {{get}} rồi so sánh rồi {{put}} là check-then-act, hai thread chen vào giữa được.
+- **Vì sao bỏ qua cả event trùng version:** Kafka giao at-least-once, cùng một record có thể đến hai lần; so sánh {{>}} (không phải {{>=}}) làm lần thứ hai thành no-op.
+
+### Những cách sửa "trông có vẻ đúng" nhưng sai
+| Cách | Vấn đề |
+|---|---|
+| Pool 1 thread cho mọi đơn | Đúng thứ tự nhưng cả sàn xếp một hàng: một lần Kafka chậm 300 ms chặn mọi đơn (test {{don_khac_van_song_song}}) |
+| {{Thread.sleep}} trước khi gửi UPDATED | Chỉ thu nhỏ cửa sổ race chứ không đóng; một lần GC pause dài hơn là lỗi lại |
+| Gửi đồng bộ trên HTTP thread | Quay lại vấn đề latency ban đầu, và event của cùng đơn sinh ở hai request trên hai pod vẫn đua nhau được |
+| Chỉ sửa consumer | Read model đúng, nhưng mọi consumer khác của topic (email, điểm thưởng, kho) vẫn nhận PAID trước CREATED |
+
+### Trên production thật
+- **Transactional outbox:** ghi event vào bảng {{outbox}} trong cùng transaction với đơn, rồi một relay (polling hoặc Debezium đọc WAL) phát lên Kafka. Vừa hết dual write (DB commit xong mà pod chết trước khi gửi thì mất event), vừa có một chỗ duy nhất quyết định thứ tự: thứ tự commit trong DB. Relay polling phải gửi tuần tự theo key, đừng lại đem thread pool vào giữa.
+- **Version do DB sinh:** lấy từ cột {{@Version}} của entity hoặc một bộ đếm theo đơn, tăng trong cùng transaction. Không dùng timestamp của máy, vì đồng hồ các pod lệch nhau.
+- **Producer:** giữ {{enable.idempotence=true}} (mặc định từ Kafka 3.0), đừng tắt để "tăng tốc"; nó là thứ giữ thứ tự và chống ghi trùng khi producer retry.
+- **Retry phía consumer cũng phá thứ tự:** non-blocking retry của Spring Kafka ({{@RetryableTopic}}) chuyển record lỗi sang retry topic rồi xử lý tiếp record sau, nên thứ tự theo key không còn. Event cần thứ tự thì dùng blocking retry ({{DefaultErrorHandler}} + BackOff), hoặc chấp nhận và dựa vào version.
+- **Consumer ghi có điều kiện:** read model trên Elasticsearch hoặc OpenSearch thì ghi với {{version_type=external}} (document chỉ được ghi khi version gửi lên lớn hơn version đang lưu). Read model trong PostgreSQL thì để chính câu UPSERT so version, an toàn cả khi có hai consumer cùng ghi trong lúc rebalance:
+~~~sql
+INSERT INTO order_view (order_id, status, version)
+VALUES (:orderId, :status, :version)
+ON CONFLICT (order_id) DO UPDATE
+SET status = EXCLUDED.status, version = EXCLUDED.version
+WHERE order_view.version < EXCLUDED.version;   -- event cũ: 0 dòng bị đổi
+~~~
+
+### Đánh đổi của lane theo key
+- **Hot key:** một đơn (hoặc một shop) phát rất nhiều event sẽ dồn vào một lane, lane đó chậm thì các đơn khác cùng lane chờ theo (head-of-line blocking). Đo độ dài hàng đợi từng lane.
+- **Gửi lỗi:** nếu {{send()}} ném exception thì event đó mất, còn event sau của cùng đơn vẫn đi tiếp, tạo lỗ hổng. Retry ngay trong lane (giữ thứ tự, chấp nhận chặn lane) hoặc dựa vào outbox để không mất event.
+- **Hàng đợi không giới hạn:** {{newSingleThreadExecutor}} dùng {{LinkedBlockingQueue}} không giới hạn; Kafka chết lâu là RAM phình. Production nên giới hạn và có chính sách khi đầy.
+- **Nhiều pod:** lane chỉ giữ thứ tự trong một JVM. Nếu event của một đơn có thể sinh ở hai pod (callback thanh toán rơi vào pod khác), chỉ outbox mới giữ được thứ tự đầu-cuối; version ở consumer là lưới an toàn cuối cùng.
+
+### Phòng ngừa
+- Code review: thấy {{executor.execute(() -> send(...))}} hay {{@Async}} nằm giữa DB commit và Kafka thì hỏi ngay "hai event cùng key chạy trên hai thread thì sao?".
+- Test tái hiện bằng latch như bài này: chủ động làm event đầu chậm có kiểm soát, thay vì chờ race tự xảy ra.
+- Metric phía consumer: đếm số event bị bỏ vì version cũ; tăng đột biến nghĩa là upstream vừa phá thứ tự.
+- Đối soát read model với DB hằng giờ cho các trạng thái liên quan tiền (PAID, REFUNDED).
+
+### Liên hệ phỏng vấn
+Câu "Kafka đảm bảo thứ tự thế nào?" thường được trả lời "cùng key thì cùng partition". Ứng viên Senior nói tiếp: thứ tự trong partition là thứ tự **gọi send()**, nên mọi thứ chen giữa nguồn sự kiện và producer (thread pool, @Async, retry topic, nhiều pod) đều có thể phá thứ tự. Cách chữa là giữ một luồng tuần tự theo key (lane hoặc outbox) và làm consumer chịu được đảo thứ tự bằng version. Kể kèm số liệu: 1.846 đơn lệch trong hai ngày, sửa bằng lane theo orderId và version check, đối soát các ngày sau về 0.
+
+> Senior tip: Thấy {{@Async}} hay {{executor.execute}} nằm giữa DB commit và Kafka send thì coi như thứ tự theo key đã mất. Đừng chữa bằng sleep hay giảm số thread: chọn lane theo key hoặc outbox ở phía phát, và luôn để consumer so version, vì sớm muộn cũng có event đến muộn qua retry hoặc replay.`,
+  "related": ["microservices-053","microservices-083","microservices-038","concurrency-070"],
+  "tags": ["event ordering","thread pool","Kafka","partition key","striped executor","version","stale event","read model","bug"]
+},
+{
+  "id": "bug-016",
+  "title": "ReDoS ở regex kiểm tra họ tên: 9 request làm CPU 100%, mở tài khoản tê liệt 47 phút",
+  "domain": "Fintech / eKYC mở tài khoản",
+  "level": "senior",
+  "severity": "P1",
+  "minutes": 25,
+  "story": `**Bối cảnh dự án:** Công ty tài chính tiêu dùng hư cấu **Lúa Vàng Finance** cho vay qua app. {{ekyc-service}} (Spring Boot 3, Java 17, 4 pod, mỗi pod limit 2 vCPU, Tomcat tối đa 200 thread) nhận yêu cầu mở tài khoản {{POST /api/v1/accounts}}. Bản 3.18 thêm luật "họ tên 2-7 từ, chỉ gồm chữ cái có dấu" bằng annotation {{@ValidFullName}}; bên trong là một regex (xem {{FullNameValidator}}). Unit test với 30 họ tên thật đều pass, review không ai thấy vấn đề.
+
+**Sự cố:** Từ 09:12 đến 09:15 sáng thứ Hai, một IP gửi 9 request có {{fullName}} dài 100, 1.000 và 10.000 ký tự: toàn chữ cái liền nhau, ký tự cuối là một chữ số (dấu hiệu của công cụ fuzzing). Gateway trả 504 sau 30 giây, nhưng **thread Tomcat phía sau vẫn chạy tiếp**. Tới 09:15, CPU cả 4 pod chạm trần 2 vCPU; p99 của API mở tài khoản tăng từ 180 ms lên 14 giây, app (timeout 10 giây) báo "Hệ thống bận". Restart pod thì đỡ được vài phút, rồi IP đó gửi tiếp. Tổng cộng **47 phút** gián đoạn, 2.870 yêu cầu mở tài khoản thất bại, tới khi WAF chặn IP lúc 09:59. DTO đã có {{@Size(max = 100)}} cho {{fullName}} nhưng không cứu được.
+
+**Nhiệm vụ của bạn:**
+1. Đọc {{top -H}} và jstack: vì sao chỉ 9 request mà ăn hết CPU, và vì sao chúng không tự dừng.
+2. Giải thích vì sao regex này chạy tức thì với họ tên hợp lệ nhưng thử hàng tỉ cách khi chuỗi sai ở ký tự cuối.
+3. Sửa {{FullNameValidator}} để chi phí kiểm tra tuyến tính theo độ dài chuỗi, đồng thời đúng luật 2-7 từ (hiện họ tên một từ như "Nguyễn" vẫn lọt).
+4. Bấm **Chạy test**: test không đo thời gian mà đếm số lần engine regex đọc ký tự, nên kết quả giống nhau trên mọi máy.`,
+  "artifacts": [
+    {
+      "name": "gateway-access.log",
+      "lang": "text",
+      "content": `# Nginx Ingress, chỉ lọc POST /api/v1/accounts. req_len = kích thước request (header + body), rt = thời gian gateway chờ upstream (giây)
+# Giờ trong [...] là lúc nginx ghi log, tức lúc request KẾT THÚC. Giờ request đến = giờ ghi log - rt.
+203.0.113.57 - - [21/Dec/2026:09:12:35 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=482 rt=30.001 upstream=ekyc-service-7d9f8c6b5-k2xqp "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:13:01 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=1382 rt=30.000 upstream=ekyc-service-7d9f8c6b5-r8m4t "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:13:28 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=10382 rt=30.002 upstream=ekyc-service-7d9f8c6b5-w2n9c "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:13:50 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=482 rt=30.001 upstream=ekyc-service-7d9f8c6b5-k2xqp "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:14:14 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=1382 rt=30.003 upstream=ekyc-service-7d9f8c6b5-h5d7z "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:14:32 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=10382 rt=30.000 upstream=ekyc-service-7d9f8c6b5-r8m4t "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:14:47 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=482 rt=30.002 upstream=ekyc-service-7d9f8c6b5-w2n9c "python-requests/2.31.0"
+203.0.113.57 - - [21/Dec/2026:09:15:00 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=1382 rt=30.001 upstream=ekyc-service-7d9f8c6b5-k2xqp "python-requests/2.31.0"
+198.51.100.23 - - [21/Dec/2026:09:15:17 +0700] "POST /api/v1/accounts HTTP/1.1" 499 0 req_len=468 rt=10.001 upstream=ekyc-service-7d9f8c6b5-k2xqp "LuaVang/5.12.0 (Android 14)"
+203.0.113.57 - - [21/Dec/2026:09:15:21 +0700] "POST /api/v1/accounts HTTP/1.1" 504 160 req_len=10382 rt=30.000 upstream=ekyc-service-7d9f8c6b5-h5d7z "python-requests/2.31.0"
+# 499 = client đóng kết nối trước khi upstream trả lời: app (timeout 10 giây) bỏ cuộc và báo "Hệ thống bận"
+# WAF capture của request đầu tiên (đến lúc 09:12:05): fullName dài 100 ký tự = 99 chữ "A" liền nhau + chữ số "1"
+#   {"fullName":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1", ...}
+# req_len 1382 và 10382: cùng cấu trúc, fullName dài 1.000 và 10.000 ký tự`
+    },
+    {
+      "name": "top-H-k2xqp.txt",
+      "lang": "text",
+      "content": `$ kubectl exec ekyc-service-7d9f8c6b5-k2xqp -- top -H -b -n 1 -p 1 | head -12
+top - 09:15:12 up 41 days,  3:02,  0 users,  load average: 3.41, 2.27, 0.96
+Threads:  87 total,   3 running,  84 sleeping,   0 stopped,   0 zombie
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+     93 app       20   0 4321876 912344  22108 R  66.7   5.7   2:53.41 http-nio-8080-e
+     97 app       20   0 4321876 912344  22108 R  66.4   5.7   1:38.02 http-nio-8080-e
+    104 app       20   0 4321876 912344  22108 R  65.9   5.7   0:28.11 http-nio-8080-e
+     31 app       20   0 4321876 912344  22108 S   0.3   5.7   0:41.77 C2 CompilerThre
+     58 app       20   0 4321876 912344  22108 S   0.3   5.7   0:02.13 http-nio-8080-P
+
+# Pod limit 2 vCPU: 66.7 + 66.4 + 65.9 = 199% (3 thread chia nhau 2 vCPU)
+# $ printf '%x %x %x' 93 97 104   ->   5d 61 68`
+    },
+    {
+      "name": "jstack-k2xqp-0915.txt",
+      "lang": "text",
+      "content": `# kubectl exec ekyc-service-7d9f8c6b5-k2xqp -- jstack 1   (09:15:12, trích 3 thread http-nio-8080-exec đang RUNNABLE)
+
+"http-nio-8080-exec-37" #74 daemon prio=5 os_prio=0 cpu=173410.52ms elapsed=2688.41s tid=0x00007f3a1c02e800 nid=0x5d runnable  [0x00007f39e27fc000]
+   java.lang.Thread.State: RUNNABLE
+	at java.util.regex.Pattern$CharPropertyGreedy.match(java.base@17.0.12/Pattern.java:4300)
+	at java.util.regex.Pattern$GroupHead.match(java.base@17.0.12/Pattern.java:4790)
+	at java.util.regex.Pattern$Loop.match(java.base@17.0.12/Pattern.java:4899)
+	at java.util.regex.Pattern$GroupTail.match(java.base@17.0.12/Pattern.java:4821)
+	at java.util.regex.Pattern$Ques.match(java.base@17.0.12/Pattern.java:4231)
+	at java.util.regex.Pattern$CharPropertyGreedy.match(java.base@17.0.12/Pattern.java:4291)
+	at java.util.regex.Pattern$GroupHead.match(java.base@17.0.12/Pattern.java:4790)
+	at java.util.regex.Pattern$Loop.match(java.base@17.0.12/Pattern.java:4899)
+	at java.util.regex.Pattern$GroupTail.match(java.base@17.0.12/Pattern.java:4821)
+	at java.util.regex.Pattern$Ques.match(java.base@17.0.12/Pattern.java:4231)
+	... (cùng nhóm 5 frame GroupHead / Loop / GroupTail / Ques / CharPropertyGreedy lặp lại thêm 4 lần)
+	at java.util.regex.Pattern$CharPropertyGreedy.match(java.base@17.0.12/Pattern.java:4291)
+	at java.util.regex.Pattern$GroupHead.match(java.base@17.0.12/Pattern.java:4790)
+	at java.util.regex.Pattern$Loop.matchInit(java.base@17.0.12/Pattern.java:4921)
+	at java.util.regex.Pattern$Prolog.match(java.base@17.0.12/Pattern.java:4845)
+	at java.util.regex.Pattern$Begin.match(java.base@17.0.12/Pattern.java:3672)
+	at java.util.regex.Matcher.match(java.base@17.0.12/Matcher.java:1755)
+	at java.util.regex.Matcher.matches(java.base@17.0.12/Matcher.java:712)
+	at vn.luavang.ekyc.validation.FullNameValidator.isValid(FullNameValidator.java:16)
+	... (các frame Hibernate Validator, Spring MVC, Tomcat đã lược bớt)
+	at java.lang.Thread.run(java.base@17.0.12/Thread.java:842)
+
+"http-nio-8080-exec-41" #78 daemon prio=5 os_prio=0 cpu=98021.07ms elapsed=2431.06s tid=0x00007f3a1c034000 nid=0x61 runnable  [0x00007f39e1ef7000]
+   java.lang.Thread.State: RUNNABLE
+	at java.util.regex.Pattern$Ques.match(java.base@17.0.12/Pattern.java:4231)
+	at java.util.regex.Pattern$CharPropertyGreedy.match(java.base@17.0.12/Pattern.java:4291)
+	at java.util.regex.Pattern$GroupHead.match(java.base@17.0.12/Pattern.java:4790)
+	at java.util.regex.Pattern$Loop.match(java.base@17.0.12/Pattern.java:4878)
+	... (giống thread trên)
+	at java.util.regex.Matcher.matches(java.base@17.0.12/Matcher.java:712)
+	at vn.luavang.ekyc.validation.FullNameValidator.isValid(FullNameValidator.java:16)
+
+"http-nio-8080-exec-48" #85 daemon prio=5 os_prio=0 cpu=28113.94ms elapsed=1905.77s tid=0x00007f3a1c03f800 nid=0x68 runnable  [0x00007f39e15ee000]
+   java.lang.Thread.State: RUNNABLE
+	at java.util.regex.Pattern$GroupTail.match(java.base@17.0.12/Pattern.java:4821)
+	at java.util.regex.Pattern$Ques.match(java.base@17.0.12/Pattern.java:4231)
+	... (giống thread trên)
+	at java.util.regex.Matcher.matches(java.base@17.0.12/Matcher.java:712)
+	at vn.luavang.ekyc.validation.FullNameValidator.isValid(FullNameValidator.java:16)
+
+# Chụp lại lúc 09:15:22 (sau 10 giây): cả 3 thread vẫn RUNNABLE dưới FullNameValidator.isValid,
+# cpu của mỗi thread tăng thêm khoảng 6.600 ms (66% của 10 giây). Không thread nào BLOCKED hay WAITING.`
+    },
+    {
+      "name": "OpenAccountRequest.java",
+      "lang": "java",
+      "content": `package vn.luavang.ekyc.api;
+
+// DTO của POST /api/v1/accounts (bản 3.18). Controller nhận bằng @Valid @RequestBody OpenAccountRequest.
+public record OpenAccountRequest(
+        @NotBlank @Size(max = 100) @ValidFullName String fullName,   // @ValidFullName -> FullNameValidator
+        @NotBlank @Pattern(regexp = "\\\\d{12}") String idNumber,
+        @NotBlank @Pattern(regexp = "0\\\\d{9}") String phone,
+        @NotNull @Past LocalDate dateOfBirth) {
+}`
+    }
+  ],
+  "starter": `import java.util.regex.Pattern;
+
+// Production: Hibernate Validator gọi class này qua annotation @ValidFullName
+// (ConstraintValidator<ValidFullName, CharSequence>) cho field fullName của OpenAccountRequest.
+// Bài tập giữ đúng phần logic kiểm tra; giữ nguyên chữ ký isValid(CharSequence).
+
+/** Họ tên mở tài khoản: 2-7 từ, mỗi từ chỉ gồm chữ cái (có dấu), các từ cách nhau MỘT dấu cách. */
+class FullNameValidator {
+    // Ý định của người viết: "lặp 2-7 lần: một cụm chữ cái, sau đó có thể có một khoảng trắng"
+    private static final Pattern FULL_NAME = Pattern.compile("^(\\\\p{L}+\\\\s?){2,7}$");
+
+    boolean isValid(CharSequence value) {
+        if (value == null) return false;
+        return FULL_NAME.matcher(value).matches();
+    }
+}`,
+  "tests": `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    /** Ném ra khi engine regex đọc quá ngân sách ký tự (không ghi stack trace cho nhẹ). */
+    static final class BudgetExceeded extends RuntimeException {
+        BudgetExceeded() { super("vượt ngân sách đọc ký tự", null, false, false); }
+    }
+
+    /** Input đếm số lần engine regex đọc một ký tự. Backtracking càng nhiều, số lần đọc càng lớn.
+     *  Đếm bước thay vì đo thời gian nên kết quả như nhau trên mọi máy, mọi lần chạy. */
+    static final class CountingInput implements CharSequence {
+        private final String s;
+        private final long budget;
+        long reads;
+
+        CountingInput(String s, long budget) { this.s = s; this.budget = budget; }
+        public int length() { return s.length(); }
+        public char charAt(int i) {
+            if (++reads > budget) throw new BudgetExceeded();
+            return s.charAt(i);
+        }
+        public CharSequence subSequence(int from, int to) { return s.subSequence(from, to); }
+        @Override public String toString() { return s; }
+    }
+
+    record Outcome(String result, long reads) {}
+
+    static final ExecutorService RUNNER = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "validator-test");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** Gọi isValid với ngân sách đọc ký tự. result: "true"/"false", "BUDGET" nếu vượt ngân sách,
+     *  "TIMEOUT" nếu treo quá 10 giây (lưới an toàn khi code tự chuyển input sang String). */
+    static Outcome run(String input, long budget) throws Exception {
+        CountingInput in = new CountingInput(input, budget);
+        Future<String> f = RUNNER.submit(() -> {
+            try { return String.valueOf(new FullNameValidator().isValid(in)); }
+            catch (BudgetExceeded e) { return "BUDGET"; }
+        });
+        try { return new Outcome(f.get(10, TimeUnit.SECONDS), in.reads); }
+        catch (TimeoutException e) { return new Outcome("TIMEOUT", in.reads); }
+    }
+
+    static boolean fastFalse(Outcome o, long budget) {
+        return "false".equals(o.result()) && o.reads() <= budget;
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. Họ tên hợp lệ (2-7 từ, có dấu)
+        List<String> rejected = new ArrayList<>();
+        for (String s : List.of("Nguyễn Văn An", "Lê Thị Hồng Nhung", "Tôn Nữ Thị Hoàng Mai Anh", "Lý Na", "Đặng Thùy Dương"))
+            if (!"true".equals(run(s, 10_000).result())) rejected.add(s);
+        check("ten_hop_le", rejected.isEmpty(), "họ tên hợp lệ bị từ chối: " + rejected);
+
+        // 2. Sai định dạng: có số, có dấu chấm, hai dấu cách liền nhau, 8 từ
+        List<String> accepted = new ArrayList<>();
+        for (String s : List.of("Nguyễn Văn An1", "Phạm.Văn Cường", "Trần  Bình", "A B C D E F G H"))
+            if (!"false".equals(run(s, 10_000).result())) accepted.add(s);
+        check("ten_sai_dinh_dang", accepted.isEmpty(), "chuỗi sai định dạng lại được chấp nhận: " + accepted);
+
+        // 3. Luật 2-7 từ: một từ đơn lẻ không phải họ tên
+        Outcome one = run("Nguyễn", 10_000);
+        check("mot_tu_bi_tu_choi", "false".equals(one.result()),
+            "\\"Nguyễn\\" chỉ có 1 từ mà isValid trả " + one.result() + ": khoảng trắng tuỳ chọn cho phép cắt một từ thành nhiều 'từ'");
+
+        // 4. Payload của sự cố: 99 chữ A + '1' = 100 ký tự, vừa đúng giới hạn độ dài cột
+        Outcome inc = run("A".repeat(99) + "1", 100_000);
+        check("payload_su_co_100_ky_tu", fastFalse(inc, 100_000),
+            "chuỗi 100 ký tự: engine đọc " + inc.reads() + " lần mà kết quả là " + inc.result() + " (ngân sách 100.000): catastrophic backtracking");
+
+        // 5. Họ tên thật + đuôi rác dài (bot nối thêm), dưới 100 ký tự
+        Outcome tail = run("Nguyễn Văn " + "B".repeat(60) + "!", 100_000);
+        check("ten_that_kem_duoi_rac", fastFalse(tail, 100_000),
+            "\\"Nguyễn Văn BBB...B!\\" (72 ký tự): engine đọc " + tail.reads() + " lần, kết quả " + tail.result());
+
+        // 6. Payload fuzzing 10.000 ký tự
+        Outcome big = run("A".repeat(9_999) + "1", 100_000);
+        check("payload_fuzzing_10000_ky_tu", fastFalse(big, 100_000),
+            "chuỗi 10.000 ký tự: engine đọc " + big.reads() + " lần, kết quả " + big.result() + " (ngân sách 100.000)");
+
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+  "reference": `import java.util.regex.Pattern;
+
+/** Họ tên mở tài khoản: 2-7 từ, mỗi từ chỉ gồm chữ cái (có dấu), các từ cách nhau MỘT dấu cách. */
+class FullNameValidator {
+    // = độ dài cột full_name. Kiểm tra TRƯỚC regex, ngay trong validator: chặn rẻ nhất có thể.
+    static final int MAX_LENGTH = 100;
+
+    // Một từ, rồi 1-6 lần "dấu cách + một từ". Mỗi lần lặp BẮT BUỘC mở đầu bằng dấu cách và
+    // chữ cái không bao giờ khớp dấu cách, nên mỗi chuỗi chỉ có đúng MỘT cách tách thành từ:
+    // engine không còn tổ hợp nào để quay lui, chi phí tuyến tính theo độ dài chuỗi.
+    private static final Pattern FULL_NAME = Pattern.compile("^\\\\p{L}+(?: \\\\p{L}+){1,6}$");
+
+    boolean isValid(CharSequence value) {
+        if (value == null || value.length() > MAX_LENGTH) return false;
+        return FULL_NAME.matcher(value).matches();
+    }
+}`,
+  "hints": [
+    "Đọc {{top-H-k2xqp.txt}}: 3 thread {{http-nio-8080-exec}} mỗi thread khoảng 66% CPU, cộng lại đúng 2 vCPU của pod. Đổi PID sang hex (93 = 0x5d) rồi tìm {{nid=0x5d}} trong jstack: thread đó đang làm gì, và lần chụp sau 10 giây nó có tiến triển không?",
+    "Stack toàn {{Pattern$Loop}}, {{GroupTail}}, {{Ques}}, {{CharPropertyGreedy}} lặp lại: engine regex đang quay lui (backtracking). Khoảng trắng trong regex là TUỲ CHỌN, nên mỗi lần lặp có thể ăn 1, 2, 3... chữ A. Có bao nhiêu cách chia 99 chữ A thành tối đa 7 nhóm? Vì sao họ tên hợp lệ thì vẫn nhanh?",
+    "Viết lại regex để mỗi chuỗi chỉ có MỘT cách tách thành từ: một từ, rồi lặp 1 đến 6 lần cụm \"dấu cách BẮT BUỘC + một từ\". Thêm kiểm tra độ dài ngay trong {{isValid}} trước khi chạy regex, nhưng nhớ: một mình giới hạn 100 ký tự không đủ, vì chính payload 100 ký tự cũng đủ treo một thread hơn 10 phút."
+  ],
+  "rootCause": `**Tóm tắt:** Regex của {{FullNameValidator}} là regex **mơ hồ**: vì khoảng trắng là tuỳ chọn, một dãy chữ cái liền nhau có thể được chia vào các lần lặp theo rất nhiều cách. Họ tên hợp lệ khớp ngay ở cách chia đầu tiên nên nhanh; nhưng chuỗi sai ở cuối (99 chữ A rồi số 1) buộc engine backtracking thử **mọi** cách chia trước khi kết luận "không khớp", khoảng 16 tỉ nhánh. {{java.util.regex}} không có timeout và không để ý tới interrupt, nên mỗi request như vậy ghim một thread và tới một vCPU cho tới khi regex xong hoặc JVM chết.
+
+### Regex này thực sự nói gì
+~~~text
+^(\\p{L}+\\s?){2,7}$
+   \\p{L}+     một hoặc nhiều chữ cái (mọi ngôn ngữ, kể cả chữ có dấu)
+   \\s?        KHÔNG hoặc MỘT khoảng trắng      <- mầm bệnh
+   {2,7}      lặp cả nhóm từ 2 đến 7 lần
+~~~
+Người viết nghĩ mỗi lần lặp là "một từ". Nhưng khoảng trắng có thể khớp rỗng, nên một lần lặp được phép dừng giữa chừng một từ: "Nguyễn" có thể là "Nguyễ" + "n", vì thế regex chấp nhận họ tên **một từ** (sai luật 2-7 từ). Một chuỗi có nhiều cách khớp là dấu hiệu của regex mơ hồ, và đó cũng chính là điều kiện để backtracking bùng nổ.
+
+### Backtracking chạy thế nào, từng bước
+{{java.util.regex}} là engine backtracking: tại mỗi điểm có lựa chọn, nó thử một lựa chọn rồi đi tiếp; phía sau thất bại thì quay lại điểm lựa chọn gần nhất để thử lựa chọn khác. Lấy chuỗi ngắn "AAAA1":
+1. Lần lặp 1 tham lam ăn cả "AAAA", khoảng trắng khớp rỗng. Lần lặp 2 cần ít nhất một chữ cái nhưng gặp "1": thất bại.
+2. Quay lui: lần lặp 1 nhả một chữ ("AAA"), lần lặp 2 ăn "A", lần lặp 3 gặp "1": thất bại; dừng lặp ở 2 lần thì dấu kết chuỗi lại gặp "1": thất bại.
+3. Engine thử tiếp "AA" + "AA", "AA" + "A" + "A", "A" + "AAA", "A" + "A" + "AA"... Mỗi cách chia một đoạn đầu của dãy chữ A thành các nhóm liên tiếp (tối đa 7 nhóm) là một nhánh. Nhánh nào cũng chết: hoặc nhóm cuối chạm chữ số 1, hoặc vòng lặp dừng khi chưa tới cuối chuỗi nên dấu kết chuỗi thất bại. Chỉ khi thử hết mọi nhánh, engine mới trả về false.
+
+Số cách chia n chữ cái thành k nhóm liên tiếp là C(n-1, k-1). Riêng các cách chia trọn 99 chữ A thành 2 đến 7 nhóm đã là C(98,1) + C(98,2) + ... + C(98,6), khoảng 1,12 tỉ. Nhưng engine còn đi qua cả các nhánh chỉ chia một đoạn đầu: mỗi nhánh ứng với một cách chọn k điểm kết thúc nhóm trong 99 vị trí, k từ 1 đến 7. Tổng là C(99,1) + C(99,2) + ... + C(99,7) = 16.083.010.119 nhánh, tức khoảng **1,6 x 10^10**; riêng C(99,7) đã là 14.887.031.544. Ngược lại, với họ tên hợp lệ thì nhánh đầu tiên đã khớp, engine dừng ngay: vì thế 30 unit test với họ tên thật không bao giờ thấy lỗi.
+
+### Đo thật trên JDK 17.0.12
+| Input: n chữ "A" + "1" | Số lần engine đọc ký tự | Thời gian (một máy, tham khảo) |
+|---|---|---|
+| n = 20 | 505.575 | khoảng 20 ms |
+| n = 30 | 9.679.421 | khoảng 0,13 giây |
+| n = 40 | 77.670.207 | khoảng 1,3 giây |
+| n = 45 | 181.458.765 | khoảng 3 giây |
+| n = 99 (payload sự cố) | 50.501.244.357 (tính, không đo) | hơn 10 phút (ước tính) |
+| n = 999 hoặc 9.999 | không đếm nổi | không bao giờ xong |
+Quanh n = 40, cứ thêm 5 ký tự là số bước nhân lên khoảng 2,3 lần. Dòng n = 99 được tính bằng cách đếm đúng các nhánh ở trên (mỗi nhánh tốn vài lần đọc ký tự); cách đếm này cho ra đúng từng con số đo được ở n = 20 đến 45. Số lần đọc là cố định trên mọi máy, test của bài dựa vào đó; còn thời gian thì tuỳ máy và tải. Kẻ tấn công không cần gửi nhiều request, chỉ cần gửi đúng chuỗi.
+
+### Vì sao mẫu dùng dấu * thì không nổ mà {2,7} lại nổ
+JDK hiện đại có một tối ưu: với vòng lặp tham lam **không giới hạn** ({{*}} hoặc {{+}}) trên một group, engine ghi nhớ những vị trí mà vòng lặp đã thử và thất bại để không thử lại. Đo trên JDK 17.0.12 với 25 chữ A + "1": mẫu y hệt nhưng dùng {{*}} chỉ đọc 1.025 lần, mẫu dùng {2,7} đọc 2.569.618 lần. Lượng từ có cận trên, lượng từ lazy ({{*?}}), vòng lặp nằm bên trong một group khác cũng có lượng từ (như {{(([0-9]+)+)?}} hay {{((a+)+)*}}), hoặc pattern có backreference đều không được hưởng tối ưu này. Vì vậy chạy thử ví dụ ReDoS kinh điển {{(a+)+}} trên Java 17 thấy nhanh rồi kết luận "Java miễn nhiễm" là sai: chỉ cần thêm cận trên, hoặc bọc nó trong một group có lượng từ, là nổ lại (đo trên JDK 17.0.12: {{^(([0-9]+)+)?[A-Z]$}} với 30 chữ số rồi một dấu chấm than mất gần 1 phút). Bản dùng {{*}} cũng chưa hẳn an toàn: chi phí của nó vẫn tăng theo bình phương độ dài (5.000 ký tự đọc 37,5 triệu lần, khoảng 0,8 giây).
+
+### Vì sao 9 request làm cả hệ thống chậm
+- Mỗi request chiếm trọn một thread Tomcat và tới một vCPU. Pod có 2 vCPU nên từ request thứ hai trên cùng pod CPU đã chạm trần; tới request thứ ba thì 3 thread chia nhau 2 vCPU (top -H: 3 thread, mỗi thread khoảng 66%). Request bình thường phải tranh phần CPU ít ỏi còn lại, p99 lên 14 giây.
+- Gateway timeout 30 giây chỉ làm gateway trả 504 cho client và đóng kết nối tới pod. Tomcat không biết kết nối đã đóng cho tới khi ghi response, nên không dừng thread đang xử lý request; kể cả có gọi {{Thread.interrupt()}} thì {{Matcher}} cũng không kiểm tra cờ interrupt. Thread chỉ thoát khi regex chạy xong (100 ký tự: hơn 10 phút; 1.000 ký tự: không bao giờ) hoặc khi JVM chết.
+- {{@Size(max = 100)}} không chặn trước được: Bean Validation không đảm bảo thứ tự kiểm tra các constraint trên cùng một field và mặc định kiểm tra tất cả, nên regex vẫn chạy trên chuỗi 10.000 ký tự. Hơn nữa, chính payload 100 ký tự (vừa đúng giới hạn) cũng đủ treo hơn 10 phút.
+
+### Dẫn chứng trong artifact
+- {{gateway-access.log}}: 9 request từ 203.0.113.57, req_len 482 / 1382 / 10382 byte ứng với fullName 100 / 1.000 / 10.000 ký tự, tất cả 504 sau 30 giây. Nginx ghi log lúc request kết thúc, nên giờ đến = giờ ghi log trừ rt: ba request vào pod k2xqp đến lúc 09:12:05, 09:13:20 và 09:14:30. Request thật của khách đến cùng pod lúc 09:15:07 bị app bỏ cuộc sau 10 giây (499: client đóng kết nối), đúng lỗi "Hệ thống bận".
+- {{top-H-k2xqp.txt}}: 3 thread {{http-nio-8080-e}} trạng thái R, 66,7% + 66,4% + 65,9% = 199%, tức trần 2 vCPU. TIME+ 2:53, 1:38, 0:28 khớp với 3 request tới pod này lúc 09:12:05, 09:13:20, 09:14:30: thread đầu chạy một mình 75 giây, rồi hai thread mỗi thread một vCPU trong 70 giây, rồi ba thread chia 2 vCPU trong 42 giây, nên được 75 + 70 + 28 = 173 giây (2:53); thread thứ hai 70 + 28 = 98 giây (1:38); thread thứ ba 28 giây.
+- {{jstack-k2xqp-0915.txt}}: PID 93 / 97 / 104 chính là nid 0x5d / 0x61 / 0x68; cả ba RUNNABLE trong chuỗi {{Pattern$Loop}} / {{GroupTail}} / {{Ques}} lặp lại ngay trên {{FullNameValidator.isValid(FullNameValidator.java:16)}}. Chụp lại sau 10 giây vẫn ở đó, cpu mỗi thread tăng thêm khoảng 6.600 ms: thread không chờ khoá hay I/O mà đang tính toán thật, chỉ là không bao giờ xong.
+- {{OpenAccountRequest.java}}: {{@Size(max = 100)}} nằm cạnh {{@ValidFullName}} trên cùng field, không có group sequence nào bắt nó chạy trước.`,
+  "fix": `**Tóm tắt:** Viết lại regex để mỗi chuỗi chỉ có đúng một cách khớp (dấu cách giữa các từ là bắt buộc), kiểm tra độ dài ngay trong validator trước khi chạy regex, và coi mọi regex chạy trên input người dùng là bề mặt tấn công: test bằng chuỗi dài sai ở ký tự cuối, review mọi lượng từ lồng nhau.
+
+### Cách sửa trong bài
+~~~java
+static final int MAX_LENGTH = 100;   // = độ dài cột full_name
+// một từ, rồi 1-6 lần cụm "dấu cách BẮT BUỘC + một từ"
+private static final Pattern FULL_NAME = Pattern.compile("^\\\\p{L}+(?: \\\\p{L}+){1,6}$");
+
+boolean isValid(CharSequence value) {
+    if (value == null || value.length() > MAX_LENGTH) return false;   // rẻ, chạy trước regex
+    return FULL_NAME.matcher(value).matches();
+}
+~~~
+- **Vì sao hết bùng nổ:** mỗi lần lặp **bắt buộc** mở đầu bằng một dấu cách, mà chữ cái thì không bao giờ khớp dấu cách. Ranh giới giữa các từ bị khoá vào đúng vị trí dấu cách, nên một chuỗi chỉ có một cách tách duy nhất. Khi chuỗi sai, engine chỉ nhả lại từng chữ của từ đang dở, và mỗi lần thử thất bại ngay vì chữ cái không phải dấu cách. Đo trên JDK 17.0.12 (bỏ qua kiểm tra độ dài): 297 lần đọc cho chuỗi 100 ký tự, 30.000 lần cho chuỗi khoảng 10.000 ký tự, tức tuyến tính, thay vì khoảng 5 x 10^10 lần với regex cũ.
+- **Vì sao đúng luật nghiệp vụ:** phải có ít nhất một dấu cách nên "Nguyễn" bị từ chối; tối đa 1 + 6 = 7 từ; hai dấu cách liền nhau, dấu chấm, chữ số đều bị từ chối.
+- **Vì sao kiểm tra độ dài nằm trong validator:** ở đây nó chắc chắn chạy trước regex, không phụ thuộc thứ tự constraint của Bean Validation. Nhưng nó chỉ là lớp phụ: chặn chuỗi 10.000 ký tự rẻ hơn, còn chuỗi 100 ký tự thì chỉ regex không mơ hồ mới cứu được (test {{payload_su_co_100_ky_tu}}).
+- **Vì sao Pattern để static final:** compile một lần, dùng lại. {{Pattern}} an toàn khi dùng chung giữa các thread, còn {{Matcher}} thì không, nên mỗi lần gọi tạo một {{Matcher}} mới như trên.
+
+### Các cách sửa khác và đánh đổi
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Regex không mơ hồ (bài này) | Tuyến tính, vẫn ngắn gọn | Người sửa phải hiểu vì sao nó không mơ hồ |
+| Possessive ({{++}}) hoặc atomic group ({{(?>...)}}) | Sửa nhanh tại chỗ, cấm engine nhả lại ký tự | Dễ đổi luôn ngữ nghĩa nếu đặt sai chỗ; vẫn phải test lại |
+| Bỏ regex, tự duyệt chuỗi với {{Character.isLetter}} | Kiểm soát hoàn toàn, O(n) | Code dài hơn, dễ sót trường hợp |
+| Thư viện RE2/J (engine thời gian tuyến tính) | Đảm bảo tuyến tính cho mọi pattern | Thêm dependency, không hỗ trợ backreference và lookaround |
+| Chỉ thêm giới hạn độ dài | Rẻ | Không đủ: chuỗi 100 ký tự vẫn treo hơn 10 phút |
+
+### Trên production thật
+- **Chặn sớm nhiều lớp:** giới hạn kích thước body ở gateway/Ingress; nếu muốn {{@Size}} chắc chắn chạy trước constraint đắt thì dùng {{@GroupSequence}} (group sau chỉ được kiểm tra khi group trước không có vi phạm).
+- **Regex có hạn mức thời gian:** {{java.util.regex}} không có timeout. Khi buộc phải chạy regex phức tạp trên input không tin cậy, bọc input bằng một {{CharSequence}} tự kiểm tra deadline (hoặc đếm bước) trong {{charAt}} và ném exception khi quá hạn, đúng kỹ thuật mà test của bài này dùng để đếm bước.
+- **Quan sát:** cảnh báo khi một request chạy quá lâu (Tomcat có {{StuckThreadDetectionValve}} để ghi log thread bị kẹt), cảnh báo khi CPU cao mà throughput giảm; flame graph từ JFR hoặc async-profiler dồn vào {{java.util.regex.Pattern}} là dấu hiệu rõ nhất.
+- **Ứng cứu khi đang cháy:** chặn IP hoặc mẫu payload ở WAF, tắt luật bằng feature flag, rồi mới restart pod. Restart trước mà nguồn tấn công còn đó thì vài phút sau lại cháy, đúng như 47 phút trong sự cố này.
+- **Tiếng Việt và Unicode:** có bộ gõ sinh "Unicode tổ hợp" (chữ cái + dấu rời). Dấu rời thuộc nhóm mark chứ không phải letter, nên regex chỉ nhận chữ cái sẽ từ chối họ tên đó. Chuẩn hoá về NFC bằng {{java.text.Normalizer}} trước khi kiểm tra và trước khi lưu.
+
+### Phòng ngừa
+- Code review: cảnh giác với lượng từ lồng nhau mà phần bên trong có thể khớp cùng một đoạn theo nhiều cách, như (X+)+, (X+Y?)* với Y tuỳ chọn, (X|X)*, và các vòng lặp có cận trên bọc quanh chúng. Câu cần hỏi: "chuỗi này có bao nhiêu cách để khớp?". Nhiều hơn một là có mùi.
+- Test bắt buộc cho mọi regex chạy trên input người dùng: chuỗi rất dài **sai ở ký tự cuối**, giới hạn bằng số bước hoặc timeout cứng, chứ không chỉ vài họ tên đẹp.
+- Bật static analysis trong CI: CodeQL có query phát hiện regex kém hiệu quả có thể gây ReDoS.
+
+### Liên hệ phỏng vấn
+"CPU 100%, bạn điều tra thế nào?" là câu kinh điển. Kể theo trình tự: {{top -H}} tìm thread nóng, đổi PID sang hex, tìm {{nid}} tương ứng trong jstack, chụp hai lần cách nhau vài giây thấy vẫn RUNNABLE ở cùng chỗ, stack toàn {{java.util.regex}} lặp lại, kết luận catastrophic backtracking. Điểm cộng của Senior: giải thích được vì sao chỉ chuỗi **sai** mới chậm, vì sao timeout ở gateway không dừng được thread, vì sao {{@Size}} không cứu, và biết rằng JDK hiện đại có tối ưu cho vòng lặp không giới hạn nhưng không cho lượng từ có cận trên.
+
+> Senior tip: Khi review một regex, hãy hỏi "chuỗi này có bao nhiêu cách để khớp?". Nếu câu trả lời là "nhiều", regex đó vừa có thể sai nghiệp vụ (như "Nguyễn" lọt luật 2-7 từ) vừa là một lỗ DoS đang chờ người tìm ra; sửa tận gốc bằng cách làm regex không mơ hồ, còn giới hạn độ dài chỉ là lớp phụ.`,
+  "related": ["scenario-205","scenario-144","jvm-006","devops-057","api-025"],
+  "tags": ["ReDoS","regex","catastrophic backtracking","Bean Validation","CPU 100%","jstack","top -H","bug"]
 }
 
 );
