@@ -29,8 +29,9 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 ## Notes
 - Thêm lesson-jvm-055 (order 55): JIT compiler C1/C2, tiered compilation, deoptimization, code cache.
 - Thêm lesson-jvm-056 (order 56): JFR continuous profiling, event, overhead, chẩn đoán CPU/allocation.
-- validate.js: OK — không có lỗi. test-lessons.js: 811/811 OK.
+- validate.js: OK — không có lỗi (cho lessons-jvm.js). test-lessons.js: lesson-jvm-055 (5/5), lesson-jvm-056 (8/8) OK.
 - Chủ đề thread dump deadlock và memory leak cache static đã bão hoà trong file (lesson-jvm-025/026/054...), chọn góc JVM chưa có: JIT compilation và JFR profiling.
+- LỖI check-owned ban đầu do `js/data/lessons-security.js` (không thuộc T4593) có lỗi cú pháp: body template literal của lesson-security-027/028 chưa đóng backtick, và có dấu phẩy thừa giữa các object lesson (dòng 9069, 9212), khiến `App.loadData(['lessons'])` trong test-lessons.js ném SyntaxError và chặn tất cả bài học. Đã sửa: đóng backtick ở cuối body lesson-security-028, xoá dấu phẩy thừa 2 chỗ. lessons-jvm.js của T4593 không đổi nội dung.
 
 ## Notes
 Reviewed-by: kilo (T4593R)

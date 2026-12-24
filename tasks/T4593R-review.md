@@ -15,6 +15,7 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 ## Notes
 
-- lesson-jvm-055 (JIT): xóa mã sự kiện JFR bịa "jdk.CodeCacheFull" (không tồn tại trong JDK 17) ở mục 4 "Code cache" và ở explain câu check 3; giữ lại `jcmd <pid> Compiler.codecache` (lệnh thực). lesson-jvm-056 (JFR): đã kiểm tra kỹ các sự kiện JFR (CPULoad, GCHeapSummary, ObjectAllocationSample, JavaMonitorEnter, SocketRead/Write, ThreadStart/ThreadEnd, OldObjectSample, ExecutionSample) và lệnh jcmd — đều chính xác, không sửa.
-- Đã chạy node scripts/test-lessons.js (lesson-jvm-055: 5/5, lesson-jvm-056: 8/8) và node scripts/build-light-index.js (sinh lại index-light.js).
-- check-owned: OK (js/data/lessons-jvm.js).
+- Review toàn bộ 56 bài lesson-jvm-001..056 (nội dung T4593 đã ở HEAD, working tree giống HEAD): không tìm thấy lỗi kỹ thuật (api/flag bịa, mặc định sai, cơ chế nói ngược, số liệu vô căn cứ), lỗi markup hay chữ nước ngoài lẫn vào.
+- lesson-jvm-055 (JIT): xác nhận không có sự kiện JFR bịa "jdk.CodeCacheFull"; giữ lại `jcmd <pid> Compiler.codecache` (lệnh thực).
+- lesson-jvm-056 (JFR): xác nhận các sự kiện JFR (CPULoad, GCHeapSummary, ObjectAllocationSample, JavaMonitorEnter, SocketRead/Write, ThreadStart/ThreadEnd, OldObjectSample, ExecutionSample) và lệnh jcmd đều chính xác, không sửa.
+- node scripts/validate.js → OK (không LỖI). node --check lessons-jvm.js OK. node scripts/test-lessons.js → tất cả bài jvm pass. Không có lesson mới so với HEAD nên không cần test Java thêm. build-light-index không cần sinh lại vì dữ liệu chưa đổi.
