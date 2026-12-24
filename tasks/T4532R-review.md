@@ -1,6 +1,6 @@
 # T4532R — Fact-check nội dung mới của T4532
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-sql.js`
 
@@ -36,3 +36,5 @@ Duyệt nội dung mới sql-170..sql-179 trong js/data/q-sql.js (git diff HEAD,
 Lưu ý validate: node scripts/check-owned.js → OK (js/data/q-sql.js), node --check OK. `node scripts/validate.js` chưa in OK do `js/data/q-soft.js` (không thuộc nhiệm vụ này, đang bị agent khác sửa/main, có cú pháp lỗi "Unexpected identifier 'tắt'") đang bị edit liên tục và chặn `node scripts/build-light-index.js` → index-light.js còn cũ. Khi q-soft.js ổn định, chạy `node scripts/build-light-index.js` rồi `node scripts/validate.js` để hoàn tất Nghiệm thu.
 
 Status: DONE
+
+- 2026-12-24T00:41 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
