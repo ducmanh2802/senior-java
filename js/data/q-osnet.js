@@ -3128,5 +3128,211 @@ API xuất Excel 5 MB, 200 client đồng thời, 20% client mạng di động c
       'Netty WRITE_BUFFER_HIGH_WATER_MARK và LOW_WATER_MARK hoạt động thế nào?'
     ],
     tags: ['TCP', 'backpressure', 'send buffer', 'zero window', 'socket', 'Tomcat thread pool', 'Netty', 'NIO']
+  },
+  {
+    id: 'osnet-053',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java ghi response vào socket từng byte nhỏ, phía client đọc từng byte nhỏ, nhưng throughput lại sụt xuống chỉ vài byte trên giây dù đường truyền còn trống. Silly Window Syndrome là gì, tại sao cửa sổ TCP nhỏ lặp lại làm sụt hiệu năng, và cách tránh ở cả phía gửi và phía nhận ra sao?',
+    a: `**Tóm tắt:** **Silly Window Syndrome (SWS)** là hiện tượng TCP gửi và nhận liên tiếp các đoạn dữ liệu cực nhỏ (thậm chí một byte), khiến phần tiêu đề gói (40 byte IP + TCP) lớn hơn dữ liệu có ích, throughput sụt xuống hàng trăm lần. Nguyên nhân là phía nhận quét cửa sổ về rất nhỏ khi bộ đệm chỉ trống vài byte, và phía gửi tuân thủ gửi ngay dữ liệu nhỏ có sẵn. Giải pháp của Clark: phía nhận quảng cáo cửa sổ lớn (đợi bộ đệm trống đủ min(MSS, một nửa bộ đệm)), phía gửi chờ đủ dữ liệu (ít nhất MSS) mới gửi.
+
+### Vì sao cửa sổ nhỏ lại "silly"
+Khi ứng dụng đọc socket từng byte (ví dụ read() lấy 1 byte), kernel giải phóng 1 byte trong receive buffer -> TCP quét window về 1 và báo cho phía gửi. Phía gửi có dữ liệu, thấy cửa sổ 1 byte -> gui segment 1 byte du lieu kem 20 byte header IP va 20 byte header TCP = 41 byte goi cho 1 byte co ich. Client doc 1 byte, quet window ve 1 byte tiep theo -> lap di lap lai. Duong truyen 1 Gbps nhung thuc te chi truyen vay byte tren giay.
+
+### Thuat ngu
+- **MSS**: du lieu lon nhat trong mot segment TCP (khoang 1460 byte tren Ethernet MTU 1500).
+- **SWS (Silly Window Syndrome)**: cua so TCP va kich thuoc segment continuos nho, hieu qua truyen giam den tuc cung.
+- **Clark's algorithm**: hai quy tac tran thuan SWS, mot phia gui, mot phia nhan.
+- **Receiver window**: cua so quang cao boi phia nhan, cho biet con trong bao nhieu bo dem.
+- **Sender-side SWS avoidance**: phia gui khong gui segment nho tru khi du MSS hoac het du lieu.
+
+### Co che hai ben (Clark)
+Phía nhận: không gửi cập nhật cửa sổ cho đến khi bộ đệm trống đủ min(MSS, một nửa bộ đệm); nếu chưa đạt ngưỡng thì quảng bá window = 0 (không gian trống vẫn rất nhỏ). Như vây phía gửi không nhận được cập nhật window "vô nghĩa".
+Phia gui: không gui segment nhỏ hơn MSS trừ khi (a) đó là phần dữ liệu cuối cùng của luồng, hoặc (b) cửa sổ nhận nhỏ hơn MSS (thì gửi tối đa có thể); Nagle triển khai quy tắc này bằng cách gom byte nhỏ cho đến khi đủ MSS hoặc mọi dữ liệu trước đã được ACK.
+
+### Ma Java: ghi byte-by-byte vs buffered
+~~~java
+// SAI: ghi tung byte, kernel tach thanh nhieu segment nho -> SWS
+OutputStream out = socket.getOutputStream();
+for (byte b : du lieu) {
+    out.write(b); // moi byte mot syscall, co the gui segment 41 byte
+}
+
+// DUNG: buffered, ghi theo khoang >= MSS, kernel tin dung MSS
+BufferedOutputStream bout = new BufferedOutputStream(socket.getOutputStream(), 8192);
+bout.write(du lieu); // gui 8 KB mot lan, dam bao segment lon
+bout.flush();
+~~~
+13 dong. Doc cung nen dung BufferedInputStream/BufferedReader de nhan du lieu theo khoang lon, cua so nhan duoc cap nhat lon.
+
+### Bang so sanh
+| Tinh huong | Co SWS | Khong co SWS (Clark) |
+|---|---|---|
+| Cua so nhan | 1 byte (trong vua du 1 byte) | 0 cho den khi trong >= 730 byte (MSS/2) |
+| Kich thuoc segment gui | 1 byte du lieu + 40 byte header | >= 1460 byte du lieu hoac cuoi cung |
+| Ty le header/du lieu | 40:1 | ~0:1 (khong gian bo) |
+| Throughput du bao | Vao byte/giay | Gan voi duong truyen |
+
+### Pitfall production
+- Viet code Java tho bang socket.getOutputStream().write(motByte) trong vong lap la nguyen nhan thuong gap.
+- Proxy/load balancer o giua cung the chia response thanh cac khung neu cau hinh sai, lam troi SWS o tung b nhat.
+- Netty và NIO chỉ triển khai SWS sẵn ở cấp kernel (Clark receiver, Nagle sender); SWS hiếm gặp giữa hai host hiện đại. Code Java thô ghi từng byte vẫn tạo segment nhỏ và overhead syscall, nên nên dùng BufferedOutputStream/BufferedInputStream.
+
+### Vi du thuc mot
+API tra ve file log 2 MB. Client dung FileReader.read() lay tung byte (sai). Duong 1 Gbps nhung thuc te transfer 2 KB/s, p99 1000 giay. tcpdump nhin thay tung goc chi co 1 byte du lieu. Sua: client dung BufferedInputStream(8192), server dung BufferedOutputStream(8192) -> p99 xuong 0.4 giay, CPU kernel giam 90%.
+
+### Tra loi mau pham van
+"Silly Window Syndrome la khi TCP tiep tuc gui va nhan cac segment du lieu it hon MSS, vi cua so nhan duoc quet ve nho (vi ung dung doc tung byte) va phia gui tuan thuan gui ngay. Ket qua la header 40 byte cho mot byte du lieu, throughput xuot. Tôi khac phuc hai ben: phia nhan khong quang cao cua so nho (doi bo dem trong den MSS/2), phia gui khong gui segment nho neu chua du MSS. Trong Java, luon dung BufferedInputStream/BufferedOutputStream khi doc/ghi socket, mai doc/ghi tung byte. Neu su dung Netty/NIO thi SWS da duoc xu ly o cap framework."
+
+> Senior tip: SWS khong phai loi cua ben khia, ban khong the sua tu mot ben duy neu ca hai khong phoi hop. Khi gap response lon nhung qua cac goi nho, hay tcpdump xem kich thuoc du lieu moi goi va sua bo dem hai ben. Dong thoi nhro Nagle da thuc hien mot phan quy tac phia gui cua Clark (cho den khi du MSS hoac co ACK), nen tat TCP_NODELAY vo cung co the lam SWS tro lai neu phia nhan van quet cua so nho.`,
+
+    follow: [
+      'Vì sao header TCP+IP là 40 byte, và MSS típ điển là 1460 byte trên Ethernet?',
+      'TCP_NODELAY có thể làm trầm trọng thêm SWS không, và khi nào nên tắt/bật?',
+      'SWS khác bottleneck do bandwidth thấp ở điểm nào?'
+    ],
+    tags: ['TCP', 'Silly Window Syndrome', 'Clark', 'MSS', 'buffered stream', 'throughput']
+  },
+  {
+    id: 'osnet-054',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Kết nối TCP đến downstream bị "đen" (mất gói hai chiều), nhưng ứng dụng Java vẫn treo hàng phút trước khi nhận lỗi. Vì sao TCP mặc định mất rất lâu mới phát hiện kết nối chết, TCP_USER_TIMEOUT là gì, và bạn xử lý fail-fast trong Java như thế nào?',
+    a: `**Tóm tắt:** Sau khi kết nối TCP đã thiết lập, nếu dữ liệu gửi đi không nhận ACK, TCP truyền lại với khoảng chờ gấp đôi (RTO) và có thể giữ kết nối hàng phút (Linux mặc định tcp_retries2 = 15, tổng khoảng 13–30 phút) trước khi hủy. **TCP_USER_TIMEOUT** (tùy chọn socket Linux) cho phép ứng dụng thiết lập thời gian tối đa dữ liệu chưa ACK được phép "đang bay" trước khi TCP hủy kết nối (ví dụ 5 giây). JDK không có API chuẩn cho tùy chọn này, nên trong Java thường dùng {{socket.setSoTimeout}} để read() ném lỗi sau khoảng chờ, hoặc đóng socket khi không có hoạt động trong hạn mức ứng dụng.
+
+### Vì sao TCP chậm phát hiện kết nối chết
+~~~text
+Gui du lieu, khong co ACK ve
+  -> RTO lan 1: khoang 1 giay
+  -> RTO lan 2: 2 giay
+  -> RTO lan 3: 4 giay ... giap doi
+  -> Sau tcp_retries2 (mac dinh 15) lan gui lai van khong co ACK -> TCP huy ket noi
+=> Tong thoi gian co the len 13-30 phut (tren Linux)
+~~~
+Trong thoi gian do, socket.getOutputStream().write() hay inputStream.read() van block, thread xu ly request bi treo, pool het.
+
+### Thuat ngu
+- **RTO (Retransmission Timeout)**: thoi gian cho ACK truoc khi xac dinh goi da mat va gui lai.
+- **tcp_retries2**: so lan TCP truyen lai du lieu da ket noi truoc khi huy (mac dinh Linux 15).
+- **TCP_USER_TIMEOUT**: tu chon socket (IPPROTO_TCP, ma 18) noi TCP huy ket noi neu du lieu chua ACK vuot qua N mili giay.
+- **Blackhole (mang den)**: router/tuong lua mat goi ma khong tra loi gi (khong RST, khong ICMP), TCP khong biet mat ket noi.
+- **setSoTimeout**: Java dat thoi gian cho read(); neu khong co du lieu trong khoang thoi gian, nem SocketTimeoutException.
+
+### TCP_USER_TIMEOUT hoat dong
+Ung dung dat TCP_USER_TIMEOUT = 5000. Kernel bat dong ho tu khi co du lieu chua ACK. Neu qua 5 giay van khong ACK, kernel huy socket, cac thao tac read/write sau do nhan loi (ETIMEDOUT, trong Java hien thi la SocketException). Giup fail-fast thay doi doi hang phut.
+
+### Java: khong co API chuan, cach lam fail-fast
+JDK 17/21 khong co phuong thuc chuan de dat TCP_USER_TIMEOUT (can JNI/JNA goi native Linux). Trong Java thuan, cach thuc hien la hop chap:
+1. {{socket.setSoTimeout(5000)}}: read() nem SocketTimeoutException neu khong co du lieu trong 5 giay.
+2. Theo doi thoi gian cuoi cung co du lieu (lastActivity); neu vuot han muc (vi du 10 giay khong co du lieu), dong socket va fail-fast.
+3. Connect timeout ro rang (socket.connect(addr, 3000)) cho giai dan bat tay.
+
+~~~java
+public void callWithDeadline(Socket socket, long idleDeadlineMs) throws IOException {
+    socket.setSoTimeout(5000); // read() het han sau 5 giay trong khi im lang
+    long lastActivity = System.currentTimeMillis();
+    byte[] buf = new byte[8192];
+    while (true) {
+        int n;
+        try {
+            n = socket.getInputStream().read(buf);
+        } catch (SocketTimeoutException e) { // im lang 5 giay
+            if (System.currentTimeMillis() - lastActivity >= idleDeadlineMs) {
+                socket.close(); // qua han muc im lang, khong doi TCP huy
+                throw new IOException("downstream idle qua " + idleDeadlineMs + " ms");
+            }
+            continue; // chua vuot han muc, cho them
+        }
+        if (n < 0) break; // het du lieu
+        lastActivity = System.currentTimeMillis();
+        // xu ly du lieu...
+    }
+}
+~~~
+20 dong. setSoTimeout chi ap dung cho read(), khong thay the TCP_USER_TIMEOUT tren toan bo du lieu dang bay, nhung la cach fail-fast co san trong Java thuan.
+
+### Khi nao nen dung
+- Goi API dong bo, yeu cau fail nhanh (vi du 5 giay) thay doi doi thread hang phut.
+- Ket noi dai (gRPC stream, WebSocket) can biet peer chet som.
+- Khong dat qua ngan (duoi 1-2 giay) vi mang sot cham se bi huy khoac, tai tao reconnect lap lai.
+
+### Pitfall production
+- TCP_USER_TIMEOUT chỉ hiệu lực sau khi kết nối đã thiết lập và có dữ liệu đang bay; giai đoạn connect() vẫn dùng tcp_syn_retries (khoảng 127 giây), nên cần đặt connect timeout riêng.
+- setSoTimeout lam read() nem loi sau moi khoang im lang, khong phai sau khi ket noi "chet"; can logic ung dung phan biet "chua co du lieu" vs "ket noi mat".
+- Khong dung TCP_USER_TIMEOUT thay keepalive (cau hoi osnet-034): keepalive phat hien peer chet khi khong co giao thong, TCP_USER_TIMEOUT phat hien du lieu khong duoc ACK.
+
+### Vi du thuc mot
+Service goi API thue toan thanh toan qua WAN. Mot lan duong bi black hole 5 giay, thread Java block o write() vi TCP van gui lai du lieu trong 13 phut, pool 200 thread het sau 30 giay. Sau dat setSoTimeout(5000) va dong socket khi read() bi het han, p95 tu 30 giay xuong 5 giay, het treo pool. Ops sau do dat TCP_USER_TIMEOUT=5000 bang native lib de tat ca socket dung chung quy tac.
+
+### Tra loi mau
+"Khi duong den downstream bi den, TCP khong biet ket noi da chet va tiep tuc gui lai du lieu voi RTO gop doi, co the giu ket noi hang phut (tcp_retries2 = 15 tren Linux). TCP_USER_TIMEOUT la tu chon socket Linux cho phep dat thoi gian toi da du lieu chua ACK duoc phep dang bay truoc khi TCP huy ket noi (vi du 5 giay). JDK khong co API chuan cho tu chon nay, nen trong Java thuc tien dat socket.setSoTimeout(5000) de read() nem SocketTimeoutException, theo doi thoi gian hoat dong cuoi cung, va dong socket neu vuot han muc. De fail-fast tuyet doi, can dung them TCP_USER_TIMEOUT o cap he dieu hanh hoac thu vien native."
+
+> Senior tip: TCP_USER_TIMEOUT phai dat ngan hon timeout ung dung tong (deadline), con la ung dung bi loi sau khi TCP da huy. Dat 5-10 giay cho API noi bo, 10-20 giay cho goi xa khu vuc. Khong dat qua ngan (duoi 1 giay) vi mang sot chinh xac lam ket noi bi huy khoac, tai tao reconnect lap lai. Luon kiem tra thuc te bang tcpdump: nhin xem write() bi block bao lau truoc khi loi tra ve.`,
+
+    follow: [
+      'TCP_USER_TIMEOUT khac tcp_retries2 va setSoTimeout o diem nao, va ba thu cung duoc dung khong?',
+      'Vi sao TCP khong huy ket noi ngay sau mot lan mat ACK, ma phai doi hang phut?',
+      'Khi nao fail-fast bang TCP_USER_TIMEOUT lai gay hai (gay reconnect lap lai)?'
+    ],
+    tags: ['TCP_USER_TIMEOUT', 'RTO', 'blackhole', 'fail-fast', 'setSoTimeout', 'tcp_retries2', 'SocketTimeoutException']
+  },
+  {
+    id: 'osnet-055',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Server Linux mặc định dùng CUBIC, nhưng mạng nội bộ bạn nghe nói dùng BBR. Hai algoritma kiểm soát tắc nghẽn TCP (CUBIC vs BBR vs Reno) khác nhau thế nào, tại sao BBR vừa đạt throughput cao vừa giữ latency thấp, và bạn chọn algoritma nào cho hệ thống backend Java?',
+    a: `**Tóm tắt:** TCP dùng algoritma kiểm soát tắc nghẽn để quyết định gửi bao nhiêu dữ liệu trước khi nhận ACK (cửa sổ cwnd). Reno và CUBIC là "loss-based": chỉ giảm tốc độ sau khi mất gói, nên hàng đợi trung gian lấp đầy, latency tăng (bufferbloat). BBR là "model-based": đo băng thông tối đa và RTT nhỏ nhất, gửi bằng khoảng BDP, không đợi mất gói -> throughput cao, latency thấp, ít làm tắc hàng đợi. Chọn BBR cho WAN/mạng mất gói nhẹ, CUBIC cho LAN mặc định, không nên chọn trong code Java mà ở cấp hệ điều hành node.
+
+### Ba algoritma
+
+| Thuat toan | Co che | Hanh vi khi mat goi | Latency hang doi | Dung khi |
+|---|---|---|---|---|
+| Reno | Loss-based, tang tuyen tinh, giam mot nua | Giam cwnd nua, slow start | Cao (lap day hang doi truoc khi phat hien) | Mang cu, interop bat buoc |
+| CUBIC | Loss-based, ham bac 3 cua thoi gian | Giam cwnd, hoi phuc nhanh hon Reno | Cao tren mang cao BDP | LAN/data center (mac dinh Linux) |
+| BBR | Model-based (bw toi da + min RTT) | Khong thay doi theo mat goi, giu toc do | Thap, hang doi gan trong | WAN, cloud, mang mat goi nhe |
+
+### Vi sao BBR thap latency
+~~~text
+Duong: 100 Mbps, RTT 100 ms, BDP = 12.5 MB/s * 0.1s = 1.25 MB (~850 goi MSS)
+CUBIC: gui nhieu hon BDP, hang doi router lap day 100 goi => +100 ms latency, mat goi 1% => giam cwnd nua
+BBR: doc bw = 100 Mbps, min RTT = 100 ms, gui BDP (1.25 MB) roi dung, khong doc hang doi
+=> latency +10 ms, throughput gan 100 Mbps
+~~~
+BBR khong cho mat goi de gioi han toc do. No pacing (khoang cach cac goi) duoc dat bang bandwidth estimate, va chi gui dung BDP -> hang doi trung gian khong lap day.
+
+### Giao thuc thiet lap (Linux)
+~~~bash
+# Xem thuat toan hien tai
+sysctl net.ipv4.tcp_congestion_control
+# Chuyen sang BBR (can quyen root, kernel ho tro)
+sysctl -w net.ipv4.tcp_congestion_control=bbr
+# Xem trong proc
+cat /proc/sys/net/ipv4/tcp_congestion_control
+~~~
+Co the dat tren moi socket qua tu chon TCP_CONGESTION, nhung JDK khong ho tro truc tiep; thong thuat ops cai dat tren node, tat ca ket noi tu Java tren node do dung chung.
+
+### Trade-off quan trong
+BBR chia van luong khong cong bang voi luong loss-based (Reno/CUBIC): het phu thuoc vao do sau bo dem (buffer depth) cua lo trinh. Bo dem ngan (< 1 BDP): BBR lam tac mot trong gioi han luong it hien thi, nen co the chen het van luong, CUBIC bi cham het. Bo dem sau (> 1 BDP): CUBIC lap day bo dem thang, BBR bi che dung bang muc in-flight ~2xBDP va nhan van luong it hon fair share. Co chuong trinh thuc te va check quay lai: neu toan node dung BBR thi on; neu hop nhop, can kiem tra thuc te.
+
+### Java backend: ung dung tuong tac nhu the nao
+Code Java chua chon thuat toan (can JNI). Luc thuc:
+- Dat cong nghe o cap node (ops), tat ca Java duoi node duoc loi ich.
+- Khong thay doi cong trong code de "sua" tac nghen; sua boi connection pooling, keep-alive, initcwnd, kich thuong payload.
+- Co the theo doi qua {{ss -i}} (cwnd, rtt, delivery rate) de biet duong dang o che do nao.
+
+### Vi du thuc mot
+API gateway o Singapore goi database o Frankfurt (RTT 160 ms, mat goi 0.5%). CUBIC: p99 420 ms, hang doi trung gian day. Chuyen node sang BBR: p99 210 ms, throughput gan lien bang. 6 thang sau, mot cung cap dich vu giua tien hanh len CUBIC tren cung duong (bo dem sau), BBR cua chung bi che (thua van luong vi CUBIC lap day bo dem), latency tang lai. Quan he: neu chi chung dung BBR, tot; neu duong chia voi nhieu luong loss-based, can test thuc te truoc khi boom toan bo.
+
+### Tra loi mau
+"Reno va CUBIC la loss-based: chi giam toc do sau khi mat goi, nen hang doi trung gian lap day, latency tang (bufferbloat). BBR la model-based: do bang thong toi da va RTT nho nhat, gui theo BDP, khong doi mat goi -> throughput cao, latency thap, khong lam tac hang doi. Tren Linux, ops dat net.ipv4.tcp_congestion_control=bbr (hoac mac dinh CUBIC cho LAN); code Java khong chon duoc truc tiep. Nhruoc dat BBR: khi chia duong voi luong loss-based, huong chen het phu thuoc vao bo dem (bo dem ngan BBR cham het loss-based; bo dem sau CUBIC lap day bo dem chen het BBR), nen can kiem tra thuc te neu duong chung. Cho backend Java, quan trong nhat la connection pooling va keep-alive, cong thue chua dieu chinh trong code Java; app chi can khong mo qua nhieu ket noi ngan han va tat ca BDP da duoc node quan ly."
+
+> Senior tip: Khong bo cai dat BBR va quên. Neu node chia cung dich vu loss-based, BBR co the bi cham hon CUBIC. Test bang iperf3 va ss -i (xem cwnd, rtt, delivery rate) truoc khi ap dung toan bo cluster. Cong thue chua dieu chinh trong code Java; app chi can khong mo qua nhieu ket noi ngan han va tat ca BDP da duoc node quan ly.`,
+
+    follow: [
+      'BBR lam gi khac voi CUBIC khi mang mat goi 1%, va tai sao BBR co the bi "ep domain" khi chia duong voi CUBIC?',
+      'Tai sao Linux mac dinh CUBIC chu khong phai BBR, va dieu kien kernel de dung BBR la gi?',
+      'Code Java co the chon thuat toan tac nghen cho moi socket khong, va neu khong thi dieu khien gi thay the?'
+    ],
+    tags: ['TCP', 'congestion control', 'CUBIC', 'BBR', 'Reno', 'bufferbloat', 'BDP', 'sysctl', 'Linux']
   }
 );
