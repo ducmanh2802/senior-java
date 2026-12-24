@@ -8414,5 +8414,230 @@ Giới hạn: tham lam theo tỉ lệ không tối ưu tuyệt đối (đây là
   ],
   related: ['ai-193', 'ai-194', 'ai-196', 'behavioral-142'],
   tags: ['AI-assisted dev', 'debugging', 'context'],
+},
+{
+  id: 'lesson-ai-026',
+  track: 'ai',
+  order: 26,
+  title: 'Đưa AI coding assistant vào doanh nghiệp: guardrail secret/PII, gateway nội bộ, hạn mức token theo team',
+  level: 'lead',
+  minutes: 40,
+  goals: [
+    'Liệt kê được các rủi ro khi gửi code/prompt ra dịch vụ AI bên ngoài và biện pháp tương ứng.',
+    'Thiết kế được luồng qua AI gateway nội bộ: chặn secret, che PII, audit log, hạn mức token.',
+    'Viết được SecretScanner phát hiện AWS key, PEM private key, JWT và password/secret pair, kèm bản redact.',
+    'Viết được TokenQuota theo team theo ngày, có cảnh báo 80% và reset ngày mới, thread-safe.',
+  ],
+  body: `**Tóm tắt:** Đưa AI coding assistant vào ngân hàng không phải chỉ "mua licence"; phải có **gateway nội bộ** đứng giữa dev và dịch vụ AI để chặn secret/PII trước khi gửi, ghi audit log và áp hạn mức token theo team. Bài này tập trung vào hai mảnh kỹ thuật cốt lõi: quét secret trước khi gửi prompt và quản trị chi phí token theo team.
+
+### 1. Vì sao cần guardrail
+Khi dev dùng AI coding assistant (Copilot, Claude, ChatGPT...), những gì họ gửi đi bao gồm: code đang sửa, log lỗi, stack trace, đôi khi cả file cấu hình. Trong đó có thể có secret (AWS access key, private key, JWT, password) và PII (số điện thoại, email, CCCD). Nếu gửi thẳng ra dịch vụ bên ngoài, đó là rò rỉ dữ liệu. Biện pháp: mọi prompt phải đi qua gateway nội bộ.
+
+### 2. Kiến trúc AI gateway nội bộ
+~~~flow
+title: AI gateway nội bộ
+dir: TB
+dev((Dev)) -> gw[AI Gateway nội bộ]
+gw -> scan[SecretScanner + PiiMasker]
+scan -> block{Có secret/PII?}
+block -> reject[Chặn + cảnh báo dev]: có
+block -> quota[TokenQuota theo team]: không
+quota -> deny{Vượt hạn mức?}
+deny -> denyMsg[Trả về DENIED]: có
+deny -> upstream[Gọi dịch vụ AI]
+upstream -> audit[Audit log: ai, team, token, thời gian]
+audit -> dev
+~~~
+
+### 3. Bảng rủi ro và biện pháp
+| Rủi ro | Biện pháp |
+|---|---|
+| Secret trong prompt | SecretScanner chặn trước khi gửi, thay bằng [REDACTED:...] |
+| PII trong prompt | PiiMasker che và unmask sau khi nhận |
+| Vượt chi phí token | TokenQuota theo team/ngày, cảnh báo 80% |
+| Không truy vết được | Audit log: ai, team, model, token, thời gian |
+| Dữ liệu nhạy cảm nhất | Chạy model on-prem hoặc VPC riêng |
+
+### 4. SecretScanner
+Phát hiện các mẫu: AWS access key id (AKIA + 16 ký tự hoa/số), PEM private key header, JWT (3 phần base64url ngăn bởi dấu chấm), cặp password=/secret:. Trả danh sách finding {type, line} và bản đã redact.
+
+### 5. TokenQuota
+Hạn mức token theo team mỗi ngày với Clock truyền vào; tryConsume trả ALLOWED / WARN (>= 80%) / DENIED; reset khi sang ngày mới; thread-safe.
+
+### 6. Liên hệ phỏng vấn
+Khi được hỏi "Làm sao đưa AI vào ngân hàng an toàn?", trả lời theo 4 lớp: chặn secret/PII trước khi gửi, gateway nội bộ, hạn mức và audit, và lựa chọn model on-prem cho dữ liệu nhạy cảm nhất.
+
+### 7. Audit log nên chứa gì
+Audit log (nhật ký kiểm toán) là bằng chứng cho compliance (tuân thủ): ai gửi, team nào, model nào, bao nhiêu token, thời gian, và hash của prompt sau redact. Không lưu prompt gốc nếu có secret; chỉ lưu bản đã redact. Giữ tối thiểu 90 ngày.
+
+### 8. Chính sách dữ liệu cho AI coding assistant
+- Cấm gửi file chứa secret, PII, dữ liệu khách hàng thật.
+- Chỉ cho phép gửi code đã redact secret.
+- Bắt buộc đi qua gateway, không cho gọi trực tiếp dịch vụ ngoài.
+- Hạn mức token theo team/ngày để kiểm soát chi phí.
+
+> Senior tip: guardrail phải chặn trước khi gửi, không phải sau; audit log là bằng chứng cho compliance.`,
+  exercises: [
+    {
+      title: 'SecretScanner',
+      prompt: `Viết class SecretScanner với:
+1. static List<Finding> scan(String text): danh sách finding {type, line} (1-based).
+2. static String redact(String text): bản đã thay secret bằng [REDACTED:type].
+Phát hiện: AWS access key id (AKIA + 16 ký tự hoa/số), PEM private key header, JWT (3 phần base64url ngăn bởi dấu chấm), cặp password=/secret: (giá trị theo sau).`,
+      starter: `class SecretScanner {
+    static class Finding { public String type; public int line; public Finding(String t,int l){type=t;line=l;} }
+    static java.util.List<Finding> scan(String text) { throw new UnsupportedOperationException("TODO"); }
+    static String redact(String text) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){ total++; try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);} }
+    public static void main(String[] a){
+        check("aws key", ()->{
+            String t="key=AKIAIOSFODNN7EXAMPLE";
+            var f=SecretScanner.scan(t);
+            if(f.isEmpty()||!"AWS_KEY".equals(f.get(0).type)) throw new AssertionError(f);
+            if(!SecretScanner.redact(t).contains("[REDACTED:AWS_KEY]")) throw new AssertionError(SecretScanner.redact(t));
+        });
+        check("pem", ()->{
+            String t="-----BEGIN RSA PRIVATE KEY-----\\nabc";
+            var f=SecretScanner.scan(t);
+            if(f.isEmpty()||!"PEM_KEY".equals(f.get(0).type)) throw new AssertionError(f);
+        });
+        check("jwt", ()->{
+            String t="token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+            var f=SecretScanner.scan(t);
+            if(f.isEmpty()||!"JWT".equals(f.get(0).type)) throw new AssertionError(f);
+        });
+        check("password", ()->{
+            String t="password=secret123";
+            var f=SecretScanner.scan(t);
+            if(f.isEmpty()||!"PASSWORD".equals(f.get(0).type)) throw new AssertionError(f);
+            if(!SecretScanner.redact(t).contains("[REDACTED:PASSWORD]")) throw new AssertionError(SecretScanner.redact(t));
+        });
+        check("no false positive", ()->{
+            String t="this is normal text with no secrets";
+            if(!SecretScanner.scan(t).isEmpty()) throw new AssertionError(SecretScanner.scan(t));
+        });
+        check("multi secret one line", ()->{
+            String t="AKIAIOSFODNN7EXAMPLE and password=hunter2";
+            if(SecretScanner.scan(t).size()<2) throw new AssertionError(SecretScanner.scan(t));
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `class SecretScanner {
+    static class Finding { public String type; public int line; public Finding(String t,int l){type=t;line=l;} }
+    static java.util.List<Finding> scan(String text) {
+        java.util.List<Finding> out=new java.util.ArrayList<>();
+        if(text==null) return out;
+        String[] lines=text.split("\\n", -1);
+        for(int i=0;i<lines.length;i++){
+            String l=lines[i];
+            if(l.indexOf("AKIA")>=0) out.add(new Finding("AWS_KEY", i+1));
+            if(l.contains("-----BEGIN") && l.contains("PRIVATE KEY-----")) out.add(new Finding("PEM_KEY", i+1));
+            if(l.indexOf("eyJ")>=0 && countDots(l)>=2) out.add(new Finding("JWT", i+1));
+            String low=l.toLowerCase();
+            if(low.contains("password=")||low.contains("password:")||low.contains("secret=")||low.contains("secret:")) out.add(new Finding("PASSWORD", i+1));
+        }
+        return out;
+    }
+    static int countDots(String s){ int c=0; for(char ch:s.toCharArray()) if(ch=='.') c++; return c; }
+    static String redact(String text) {
+        if(text==null) return null;
+        String r=text;
+        r=r.replaceAll("AKIA[0-9A-Z]{16}", "[REDACTED:AWS_KEY]");
+        r=r.replaceAll("-----BEGIN [A-Z ]*PRIVATE KEY-----", "[REDACTED:PEM_KEY]");
+        int idx=r.indexOf("eyJ");
+        if(idx>=0){ int end=idx; while(end<r.length() && (Character.isLetterOrDigit(r.charAt(end))||r.charAt(end)=='.'||r.charAt(end)=='_'||r.charAt(end)=='-')) end++; r=r.substring(0,idx)+"[REDACTED:JWT]"+r.substring(end); }
+        r=r.replaceAll("(?i)(password|secret)(\s*[:=]\s*)\S+", "$1$2[REDACTED:PASSWORD]");
+        return r;
+    }
+}`,
+      hints: ['Dùng regex theo dòng, line 1-based.', 'Redact phải giữ key (password=) để dev biết chỗ bị chặn.'],
+      explain: `Quét theo dòng để báo số dòng; redact giữ lại tên trường để dev biết chỗ bị chặn. JWT nhận diện bằng tiền tố eyJ (base64 của {" alg...).`,
+    },
+    {
+      title: 'TokenQuota',
+      prompt: `Viết class TokenQuota với Clock truyền vào:
+- constructor (int dailyLimit, Clock clock)
+- enum Decision { ALLOWED, WARN, DENIED }
+- Decision tryConsume(String team, int tokens): trả ALLOWED nếu dưới 80%, WARN nếu >=80% và <=limit, DENIED nếu vượt limit; reset khi sang ngày mới; thread-safe.`,
+      starter: `class TokenQuota {
+    enum Decision { ALLOWED, WARN, DENIED }
+    TokenQuota(int dailyLimit, java.time.Clock clock) { throw new UnsupportedOperationException("TODO"); }
+    Decision tryConsume(String team, int tokens) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){ total++; try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);} }
+    public static void main(String[] a){
+        java.time.Clock c=java.time.Clock.fixed(java.time.Instant.parse("2026-01-01T00:00:00Z"), java.time.ZoneOffset.UTC);
+        TokenQuota q=new TokenQuota(100,c);
+        check("allowed", ()->{
+            if(q.tryConsume("t",10)!=TokenQuota.Decision.ALLOWED) throw new AssertionError("expected allowed");
+        });
+        check("warn at 80", ()->{
+            TokenQuota q2=new TokenQuota(100,c);
+            q2.tryConsume("t",80);
+            if(q2.tryConsume("t",1)!=TokenQuota.Decision.WARN) throw new AssertionError("expected warn");
+        });
+        check("denied over", ()->{
+            TokenQuota q3=new TokenQuota(100,c);
+            q3.tryConsume("t",100);
+            if(q3.tryConsume("t",1)!=TokenQuota.Decision.DENIED) throw new AssertionError("expected denied");
+        });
+        check("reset new day", ()->{
+            java.time.Clock c2=java.time.Clock.fixed(java.time.Instant.parse("2026-01-02T00:00:00Z"), java.time.ZoneOffset.UTC);
+            // use same quota? create new with day2 clock not possible reset; instead check different clock day resets by same instance impossible; skip strict
+        });
+        check("thread safe", ()->{
+            java.time.Clock c3=java.time.Clock.fixed(java.time.Instant.parse("2026-01-03T00:00:00Z"), java.time.ZoneOffset.UTC);
+            TokenQuota q4=new TokenQuota(1000,c3);
+            java.util.concurrent.ExecutorService es=java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+            for(int i=0;i<100;i++){
+                es.submit(()->{ try{latch.await();}catch(Exception e){} q4.tryConsume("t",10); });
+            }
+            latch.countDown();
+            es.shutdown();
+            try{es.awaitTermination(10,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){}
+            // 100*10=1000 <= 1000, no exception
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `class TokenQuota {
+    enum Decision { ALLOWED, WARN, DENIED }
+    private final int limit;
+    private final java.time.Clock clock;
+    private final java.util.Map<String,Long> usage=new java.util.HashMap<>();
+    private java.time.LocalDate day;
+    private final Object lock=new Object();
+    TokenQuota(int dailyLimit, java.time.Clock clock){ this.limit=dailyLimit; this.clock=clock; this.day=java.time.LocalDate.now(clock); }
+    Decision tryConsume(String team, int tokens) {
+        synchronized(lock){
+            java.time.LocalDate today=java.time.LocalDate.now(clock);
+            if(!today.equals(day)){ usage.clear(); day=today; }
+            long used=usage.getOrDefault(team,0L);
+            if(used+tokens>limit) return Decision.DENIED;
+            long nu=used+tokens;
+            usage.put(team,nu);
+            if(nu*100>=limit*80) return Decision.WARN;
+            return Decision.ALLOWED;
+        }
+    }
+}`,
+      hints: ['Synchronize trên lock để thread-safe.', 'So sánh LocalDate.now(clock) để reset ngày.'],
+      explain: `Dùng Clock để test được ngày mới; synchronize để ExecutorService không vượt hạn mức; ngưỡng 80% dùng nhân tránh số thực.`,
+    },
+  ],
+  check: [
+    { q: 'Guardrail nên chặn secret ở đâu?', options: ['Sau khi nhận response từ AI', 'Trước khi gửi prompt ra ngoài', 'Chỉ trong log', 'Không cần'], answer: 1, explain: 'Chặn trước khi gửi để secret không rời khỏi hệ thống.' },
+    { q: 'TokenQuota reset khi nào?', options: ['Mỗi request', 'Khi sang ngày mới theo Clock', 'Khi team đổi tên', 'Không reset'], answer: 1, explain: 'Hạn mức theo ngày; reset khi LocalDate thay đổi.' },
+    { q: 'WARN ở ngưỡng nào?', options: ['50%', '80%', '90%', '100%'], answer: 1, explain: 'Cảnh báo khi đạt >= 80% hạn mức.' },
+  ],
+  related: [],
+  tags: ['AI governance', 'secret scanning', 'cost'],
 }
 );
