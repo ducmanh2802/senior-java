@@ -14364,7 +14364,7 @@ Công ty hư cấu DeltaChain chuyển 60 báo cáo tồn kho sang Polars trên 
   topic: 'sql',
   level: 'mid',
   q: 'Trong Oracle, NULL khác gì với chuỗi rỗng, và tại sao NOT IN với subquery có NULL làm báo cáo rỗng? Hãy phân biệt NVL, NVL2, COALESCE, NULLIF và so sánh với PostgreSQL.',
-  a: `**Tóm tắt:** Trong Oracle, chuỗi rỗng '' **chính là** NULL, nên WHERE note = '' không bao giờ đúng và LENGTH('') trả NULL. NOT IN (subquery) cho UNKNOWN nếu subquery có ít nhất một NULL, nên kết quả có thể rỗng mà không có lỗi; NOT EXISTS hoặc LEFT JOIN ... IS NULL là cách an toàn. NVL, NVL2, COALESCE, NULLIF chỉ xử lý giá trị NULL ở input, không sửa được ngữ nghĩa của phép so sánh với NULL.
+  a: `**Tóm tắt:** Trong Oracle, chuỗi rỗng '' **chính là** NULL, nên WHERE note = '' không bao giờ đúng và LENGTH('') trả NULL. NOT IN (subquery) không bao giờ cho TRUE (chỉ FALSE hoặc UNKNOWN) nếu subquery có ít nhất một NULL, nên kết quả có thể rỗng mà không có lỗi; NOT EXISTS hoặc LEFT JOIN ... IS NULL là cách an toàn. NVL, NVL2, COALESCE, NULLIF chỉ xử lý giá trị NULL ở input, không sửa được ngữ nghĩa của phép so sánh với NULL.
 
 ### Hiểu nhanh
 Giống như một danh sách giao dịch có một dòng "không có nội dung": với con người, ô trống và ô "chưa ghi" khác nhau; nhưng Oracle gộp chúng thành cùng một giá trị NULL. NULL không phải 0, không phải chuỗi rỗng, mà là "không biết / không áp dụng". Mọi phép so sánh với NULL đều cho UNKNOWN (ba giá trị: TRUE, FALSE, UNKNOWN), và WHERE chỉ giữ TRUE. Đây là gốc của phần lớn bẫy NULL.
@@ -14372,7 +14372,7 @@ Giống như một danh sách giao dịch có một dòng "không có nội dung
 ### Thuật ngữ
 - **NULL**: giá trị thiếu/không biết; không phải số 0 và không phải chuỗi rỗng.
 - **UNKNOWN**: kết quả ba trị khi so sánh với NULL; WHERE không giữ.
-- **NOT IN**: x NOT IN (1, 2, NULL) tương đương x <> 1 AND x <> 2 AND x <> NULL; vế cuối là UNKNOWN, nên toàn bộ AND là UNKNOWN, không dòng nào được giữ.
+- **NOT IN**: x NOT IN (1, 2, NULL) tương đương x <> 1 AND x <> 2 AND x <> NULL; vế cuối là UNKNOWN, nên toàn bộ AND không bao giờ TRUE (FALSE nếu x bằng 1 hoặc 2, còn lại UNKNOWN), không dòng nào được giữ.
 - **NVL(a, b)**: trả b nếu a là NULL, ngược lại a; cú pháp riêng của Oracle, hai đối số.
 - **NVL2(a, b, c)**: a không NULL thì b, ngược lại c; hữu ích khi cần phân biệt "có giá trị" và "NULL" để chọn hai giá trị khác nhau.
 - **COALESCE(a, b, c)**: giá trị không NULL đầu tiên; chuẩn SQL, nhận nhiều đối số, thường dừng sớm.
@@ -14380,12 +14380,12 @@ Giống như một danh sách giao dịch có một dòng "không có nội dung
 - **DECODE**: Oracle-specific, so sánh bằng = và coi NULL khớp NULL; CASE thì không.
 
 ### Vì sao chuỗi rỗng là NULL trong Oracle
-Oracle VARCHAR2/CHAR: chuỗi độ dài 0 được lưu như NULL; LENGTH('') trả NULL, '' IS NULL trả TRUE. Điều này khác PostgreSQL/MySQL: '' là chuỗi hợp lệ, '' IS NULL là FALSE. Khi migrate, ô trống trong CSV có thể là NULL (do hệ nguồn quy ước) hoặc là chuỗi rỗng thật; Oracle sẽ gộp cả hai, còn PostgreSQL/Polars vẫn giữ "". Phải chọn một quy tắc chuẩn hoá ở giao diện nạp dữ liệu và test dữ liệu biên. Cẩn thận với CHAR: nó blank-padded, so sánh có thể bỏ qua khoảng trắng thừa; dùng VARCHAR2 khi cần chính xác độ dài.
+Oracle VARCHAR2/CHAR: chuỗi độ dài 0 được lưu như NULL; LENGTH('') trả NULL, '' IS NULL trả TRUE. Điều này khác PostgreSQL/MySQL: '' là chuỗi hợp lệ, '' IS NULL là FALSE. Khi migrate, ô trống trong CSV có thể là NULL (do hệ nguồn quy ước) hoặc là chuỗi rỗng thật; Oracle sẽ gộp cả hai, còn PostgreSQL/Polars phân biệt được "" với NULL (ô trống thành NULL hay "" tuỳ cấu hình đọc CSV). Phải chọn một quy tắc chuẩn hoá ở giao diện nạp dữ liệu và test dữ liệu biên. Cẩn thận với CHAR: nó blank-padded, so sánh có thể bỏ qua khoảng trắng thừa; dùng VARCHAR2 khi cần chính xác độ dài.
 
 ### NOT IN và bẫy NULL
 Giả sử warehouse(id, name) 42 dòng, stock(warehouse_id, sku_id, qty) 1,8 triệu dòng, có một dòng lỗi với warehouse_id = NULL từ lần import cũ.
 ~~~sql
--- SAI: warehouse_id của stock có NULL nên NOT IN trả UNKNOWN cho mọi dòng
+-- SAI: warehouse_id của stock có NULL nên NOT IN không bao giờ TRUE (chỉ FALSE/UNKNOWN)
 SELECT w.id, w.name
 FROM warehouse w
 WHERE w.id NOT IN (SELECT warehouse_id FROM stock);
@@ -14398,7 +14398,7 @@ WHERE NOT EXISTS (
   SELECT 1 FROM stock s WHERE s.warehouse_id = w.id
 );
 ~~~
-Cơ chế: w.id NOT IN (1, 2, NULL) = w.id <> 1 AND w.id <> 2 AND w.id <> NULL; vế cuối UNKNOWN, AND với TRUE/FALSE vẫn UNKNOWN. NOT EXISTS chỉ hỏi "có dòng khớp không?" và dùng NULL an toàn. Nếu chắc chắn subquery không có NULL, NOT IN đúng, nhưng không thể suy ra từ schema; hãy dùng NOT EXISTS mặc định. Kiểm tra nhanh: SELECT COUNT(*) FROM stock WHERE warehouse_id IS NULL;.
+Cơ chế: w.id NOT IN (1, 2, NULL) = w.id <> 1 AND w.id <> 2 AND w.id <> NULL; vế cuối UNKNOWN; TRUE AND UNKNOWN vẫn là UNKNOWN, còn FALSE AND UNKNOWN là FALSE, nên biểu thức không bao giờ TRUE. NOT EXISTS chỉ hỏi "có dòng khớp không?" và dùng NULL an toàn. Nếu chắc chắn subquery không có NULL, NOT IN đúng, nhưng không thể suy ra từ schema; hãy dùng NOT EXISTS mặc định. Kiểm tra nhanh: SELECT COUNT(*) FROM stock WHERE warehouse_id IS NULL;.
 
 ### NVL, NVL2, COALESCE, NULLIF
 ~~~sql
@@ -14410,7 +14410,7 @@ FROM stock_movements;
 ~~~
 - NVL(qty, 0): qty NULL -> 0; nếu qty = 0 thì vẫn 0 (không phân biệt "không có" với "bằng 0").
 - NVL2(status, 'CÓ', 'CHƯA'): status NULL -> 'CHƯA'; có giá trị -> 'CÓ'. Khác NVL ở chỗ NVL chỉ có một giá trị thay thế.
-- COALESCE(note, '', 'không có'): vì '' cũng là NULL trong Oracle, đây thực chất là COALESCE(note, NULL, 'không có') -> 'không có'; ở PostgreSQL '' không phải NULL nên kết quả có thể là ''.
+- COALESCE(note, '', 'không có'): vì '' cũng là NULL trong Oracle, đây thực chất là COALESCE(note, NULL, 'không có'), nên note NULL thì ra 'không có'; ở PostgreSQL '' không phải NULL nên kết quả có thể là ''.
 - NULLIF(qty, 0): qty = 0 -> NULL, tránh lỗi ORA-01476 (chia cho 0); qty NULL -> NULL (vì NULL = 0 là UNKNOWN, không TRUE). Vì vậy khi cần 0 thay vì NULL, bọc NVL ngoài.
 
 Bảng so sánh nhanh:
@@ -14418,11 +14418,11 @@ Bảng so sánh nhanh:
 |---|---|---|---|
 | NVL(a,b) | 2 | b nếu a NULL | Oracle, chỉ 2 đối số |
 | NVL2(a,b,c) | 3 | b/c theo a | cần 2 giá trị khác nhau |
-| COALESCE(...) | nhiều | đầu không NULL đầu tiên | chuẩn SQL, nhiều đối số |
+| COALESCE(...) | nhiều | giá trị không NULL đầu tiên | chuẩn SQL, nhiều đối số |
 | NULLIF(a,b) | 2 | NULL nếu a = b | không biến NULL thành 0 |
 
 ### So sánh với PostgreSQL
-PostgreSQL coi '' khác NULL, nhưng NOT IN với NULL vẫn có cùng bẫy: x NOT IN (1, NULL) vẫn UNKNOWN và không trả dòng. PostgreSQL có IS DISTINCT FROM để so sánh an toàn với NULL (true nếu khác, kể cả khi một bên NULL); Oracle không có cú pháp này, phải dùng DECODE(a, b, 0, 1) hoặc điều kiện (a = b OR (a IS NULL AND b IS NULL)). Hàm: Oracle có NVL/NVL2/COALESCE/NULLIF; PostgreSQL chủ yếu COALESCE/NULLIF (không có NVL/NVL2). Vì vậy khi dịch, đừng thay mù NVL bằng COALESCE nếu logic phụ thuộc số đối số hoặc kiểu chuyển đổi; hãy viết test trên dữ liệu có NULL.
+PostgreSQL coi '' khác NULL, nhưng NOT IN với NULL vẫn có cùng bẫy: x NOT IN (1, NULL) không bao giờ TRUE (FALSE nếu x = 1, còn lại UNKNOWN) nên không trả dòng. PostgreSQL có IS DISTINCT FROM để so sánh an toàn với NULL (true nếu khác, kể cả khi một bên NULL); Oracle không có cú pháp này, phải dùng DECODE(a, b, 0, 1) hoặc điều kiện (a = b OR (a IS NULL AND b IS NULL)). Hàm: Oracle có NVL/NVL2/COALESCE/NULLIF; PostgreSQL chủ yếu COALESCE/NULLIF (không có NVL/NVL2). Vì vậy khi dịch, đừng thay mù NVL bằng COALESCE nếu logic phụ thuộc chuyển đổi kiểu ngầm (NVL tự đổi kiểu đối số thứ hai, COALESCE đòi các đối số cùng nhóm kiểu); hãy viết test trên dữ liệu có NULL.
 
 ### Lỗi hay gặp / pitfall production
 1. WHERE col = NULL không bao giờ đúng; dùng IS NULL / IS NOT NULL.
@@ -14433,10 +14433,10 @@ PostgreSQL coi '' khác NULL, nhưng NOT IN với NULL vẫn có cùng bẫy: x 
 6. Chuỗi rỗng bị coi là NULL có thể làm hỏng unique index: nhiều NULL trong unique index cho phép nhiều dòng NULL (không giống ""), nên ràng buộc không chặn được "không có nội dung".
 
 ### Ví dụ đời thực
-Công ty hư cấu HƯ CẤU có báo cáo "kho không có tồn" dùng NOT IN trên stock.warehouse_id; một dòng NULL từ import năm 2024 làm query trả 0/42 kho. Điều tra bằng SELECT warehouse_id, COUNT(*) ... GROUP BY ... HAVING warehouse_id IS NULL tìm ra dòng lỗi; sửa query thành NOT EXISTS, thêm job kiểm tra NULL trước khi load, và đặt warehouse_id NOT NULL sau khi backfill. Khoảng 12.000 SKU của một kho vắng mặt trong báo cáo xuất hiện sau đó. Một lỗi khác: dashboard giá trị trung bình dùng amount / qty gặp qty = 0 và lỗi ORA-01476; thêm NULLIF(qty, 0) rồi NVL(..., 0) để hiển thị 0 thay vì trắng, nhưng team ghi nhận việc 0 và "không có dữ liệu" phải được phân biệt trong UI.
+Công ty hư cấu KhoXanh Logistics có báo cáo "kho không có tồn" dùng NOT IN trên stock.warehouse_id; một dòng NULL từ import năm 2024 làm query trả 0/42 kho. Điều tra bằng SELECT warehouse_id, COUNT(*) ... GROUP BY ... HAVING warehouse_id IS NULL tìm ra dòng lỗi; sửa query thành NOT EXISTS, thêm job kiểm tra NULL trước khi load, và đặt warehouse_id NOT NULL sau khi backfill. Sau khi sửa, báo cáo trả đúng 3/42 kho thật sự không có dòng stock. Một lỗi khác: dashboard giá trị trung bình dùng amount / qty gặp qty = 0 và lỗi ORA-01476; thêm NULLIF(qty, 0) rồi NVL(..., 0) để hiển thị 0 thay vì trắng, nhưng team ghi nhận việc 0 và "không có dữ liệu" phải được phân biệt trong UI.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi nói Oracle coi chuỗi rỗng là NULL, nên WHERE note = '' không đúng; còn NOT IN với subquery có NULL trả UNKNOWN và khiến kết quả rỗng. Vì vậy tôi dùng NOT EXISTS cho anti-join, hoặc LEFT JOIN ... IS NULL, và luôn kiểm tra cột có NULL không. Với thay thế giá trị, tôi dùng NVL khi chỉ cần một fallback, NVL2 khi cần hai nhánh theo NULL có-giá-trị, COALESCE khi có nhiều đối số và muốn chuẩn SQL, NULLIF để tránh chia cho 0. Tôi phân biệt rõ 0, NULL và chuỗi rỗng, và khi chuyển sang PostgreSQL tôi biết '' không còn NULL nhưng NOT IN với NULL vẫn hỏng, nên tôi giữ NOT EXISTS. Về hiệu năng, NOT EXISTS thường cho plan anti-join và không nhân dòng; NOT IN có thể được tối ưu nhưng rủi ro ngữ nghĩa vẫn cao."
+"Tôi nói Oracle coi chuỗi rỗng là NULL, nên WHERE note = '' không đúng; còn NOT IN với subquery có NULL không bao giờ cho TRUE nên kết quả rỗng. Vì vậy tôi dùng NOT EXISTS cho anti-join, hoặc LEFT JOIN ... IS NULL, và luôn kiểm tra cột có NULL không. Với thay thế giá trị, tôi dùng NVL khi chỉ cần một fallback, NVL2 khi cần hai nhánh tuỳ giá trị có NULL hay không, COALESCE khi có nhiều đối số và muốn chuẩn SQL, NULLIF để tránh chia cho 0. Tôi phân biệt rõ 0, NULL và chuỗi rỗng, và khi chuyển sang PostgreSQL tôi biết '' không còn NULL nhưng NOT IN với NULL vẫn hỏng, nên tôi giữ NOT EXISTS. Về hiệu năng, NOT EXISTS thường cho plan anti-join và không nhân dòng; NOT IN có thể được tối ưu nhưng rủi ro ngữ nghĩa vẫn cao. Trước khi tin một báo cáo anti-join, tôi luôn chạy một câu đếm NULL trên cột khóa của subquery; việc này chỉ mất vài giây nhưng tránh được cả buổi điều tra."
 
 > Senior tip: Đừng để một cột NULL lọt vào subquery của NOT IN. Thêm kiểm tra dữ liệu (đếm NULL theo cột khóa) vào job nạp và vào test hồi quy; cách này phát hiện lỗi nguồn sớm hơn là sửa từng báo cáo.
 `,
@@ -14452,18 +14452,18 @@ Công ty hư cấu HƯ CẤU có báo cáo "kho không có tồn" dùng NOT IN t
   topic: 'sql',
   level: 'mid',
   q: 'Giải thích INNER/LEFT/RIGHT/FULL/CROSS JOIN và anti-join/semi-join; tại sao điều kiện bảng bên phải phải đặt trong ON thay vì WHERE khi dùng LEFT JOIN; và cú pháp (+) cũ của Oracle khác gì ANSI?',
-  a: `**Tóm tắt:** INNER chỉ giữ dòng khớp cả hai; LEFT giữ mọi dòng bên trái, thiếu bên phải thành NULL; RIGHT/FULL tương ứng; CROSS là hình học tất cả mọi tổ hợp. Anti-join tìm dòng không có bản sao (NOT EXISTS / LEFT JOIN ... IS NULL), semi-join lọc dòng trái có bản sao (EXISTS). Với LEFT JOIN, điều kiện của bảng phải ở ON; đặt ở WHERE biến thành INNER vì NULL không thỏa điều kiện. Cú pháp (+) của Oracle chỉ là outer join cũ, một bên mỗi điều kiện, không kết hợp OR (ORA-01719), nên code legacy nên viết lại ANSI.
+  a: `**Tóm tắt:** INNER chỉ giữ dòng khớp cả hai; LEFT giữ mọi dòng bên trái, thiếu bên phải thành NULL; RIGHT/FULL tương ứng; CROSS là tích Descartes (mọi tổ hợp). Anti-join tìm dòng không có dòng khớp (NOT EXISTS / LEFT JOIN ... IS NULL), semi-join lọc dòng trái có dòng khớp (EXISTS). Với LEFT JOIN, điều kiện của bảng phải ở ON; đặt ở WHERE biến thành INNER vì NULL không thỏa điều kiện. Cú pháp (+) của Oracle chỉ là outer join cũ, một bên mỗi điều kiện, không kết hợp OR (ORA-01719), nên code legacy nên viết lại ANSI.
 
 ### Hiểu nhanh
-Hình dung hai danh sách: khách hàng và đơn hàng. INNER: chỉ khách có đơn. LEFT: mọi khách, đơn NULL nếu không có. Anti-join: khách không có đơn (LEFT JOIN + IS NULL hoặc NOT EXISTS). Semi-join: khách có ít nhất một đơn (EXISTS), không nhân đôi khách. (+) là cách Oracle cũ: b.col(+) nghĩa là b có thể NULL (b là bảng outer). Nó chỉ đặt dấu trên bảng optional, không phải cả hai.
+Hình dung hai danh sách: khách hàng và đơn hàng. INNER: chỉ khách có đơn. LEFT: mọi khách, đơn NULL nếu không có. Anti-join: khách không có đơn (LEFT JOIN + IS NULL hoặc NOT EXISTS). Semi-join: khách có ít nhất một đơn (EXISTS), không nhân đôi khách. (+) là cách Oracle cũ: b.col(+) nghĩa là b có thể NULL (b là bảng optional, phía được điền NULL). Nó chỉ đặt dấu trên bảng optional, không phải cả hai.
 
 ### Thuật ngữ
 - **INNER JOIN**: giao dòng khớp.
-- **LEFT/RIGHT/FULL OUTER JOIN**: giữ dòng thiếu một/both phía, điền NULL.
+- **LEFT/RIGHT/FULL OUTER JOIN**: giữ dòng thiếu ở một/cả hai phía, điền NULL.
 - **CROSS JOIN**: tổ hợp mọi dòng (N*M), thường vô tình hoặc dùng cố ý.
-- **Anti-join**: tìm dòng không có bản sao; NOT EXISTS là cách rõ ràng, an toàn NULL.
-- **Semi-join**: lọc dòng có bản sao; EXISTS, không dùng INNER JOIN + DISTINCT nếu cần tránh nhân dòng.
-- **Fan-out**: một dòng trái sinh nhiều dòng phải khi join nhiều dòng phải, làm sai SUM/COUNT.
+- **Anti-join**: tìm dòng không có dòng khớp; NOT EXISTS là cách rõ ràng, an toàn NULL.
+- **Semi-join**: lọc dòng có dòng khớp; EXISTS, không dùng INNER JOIN + DISTINCT nếu cần tránh nhân dòng.
+- **Fan-out**: một dòng trái khớp nhiều dòng phải nên bị nhân thành nhiều dòng kết quả, làm sai SUM/COUNT.
 - **(+)**: Oracle outer join cũ, dấu trên bảng optional; chỉ trong WHERE.
 
 ### Vì sao điều kiện phải ở ON
@@ -14478,7 +14478,7 @@ WHERE NOT EXISTS (
   WHERE o.customer_id = c.id AND o.order_date >= DATE '2026-09-23'
 );
 
--- Semi-join: khách có đơn mới, EXISTS đã một dòng/khách nên không cần DISTINCT
+-- Semi-join: khách có ít nhất một đơn; EXISTS trả tối đa một dòng/khách nên không cần DISTINCT
 SELECT c.id, c.name
 FROM customers c
 WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
@@ -14486,12 +14486,12 @@ WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
 
 ### Cú pháp (+) cũ của Oracle
 ~~~sql
--- Oracle cũ: b là outer, dấu (+) trên b
+-- Oracle cũ: o là bảng optional, dấu (+) đặt trên cột của o
 SELECT c.id, o.id
 FROM customers c, orders o
 WHERE c.id = o.customer_id(+);
 ~~~
-Tương đương c LEFT JOIN orders o ON o.customer_id = c.id. Hạn chế: dấu chỉ đặt một bên mỗi cặp; không dùng với OR (ORA-01719 outer join elements cannot be ORed); không hỗ trợ FULL OUTER (phải UNION); khó đọc với nhiều join. Oracle 19c vẫn hỗ trợ cho code legacy, nhưng viết mới nên dùng ANSI LEFT JOIN ... ON.
+Tương đương customers c LEFT JOIN orders o ON o.customer_id = c.id. Hạn chế: dấu chỉ đặt một bên mỗi cặp; điều kiện so với hằng trên bảng optional cũng phải có dấu (o.status(+) = 'NEW'), quên dấu thì kết quả thành inner join (giống bẫy đặt điều kiện ở WHERE với ANSI); không dùng với OR (ORA-01719: outer join operator (+) not allowed in operand of OR or IN); không hỗ trợ FULL OUTER (phải UNION); khó đọc với nhiều join. Oracle 19c vẫn hỗ trợ cho code legacy, nhưng viết mới nên dùng ANSI LEFT JOIN ... ON.
 
 ### Fan-out và SUM
 Nếu join orders với order_lines, mỗi đơn có nhiều dòng -> SUM(orders.total) bị nhân. Giải: pre-aggregate lines per order, hoặc chỉ sum line amounts, hoặc dùng CTE.
@@ -14508,21 +14508,21 @@ LEFT JOIN line_tot lt ON lt.order_id = o.id;
 Cách này giữ đúng một dòng/đơn và không làm SUM(total) nhân dòng.
 
 ### So sánh PostgreSQL
-PostgreSQL hỗ trợ ANSI JOIN, NOT EXISTS, LEFT JOIN ... IS NULL; không có (+). FULL OUTER JOIN có. EXISTS/semi-join được optimizer dùng anti-join/semi-join. Khi dịch code có (+), thay bằng ANSI; kiểm tra lại điều kiện ON và các cột NULL. PostgreSQL có thêm IS DISTINCT FROM để so sánh NULL-safe, Oracle không có.
+PostgreSQL hỗ trợ ANSI JOIN, NOT EXISTS, LEFT JOIN ... IS NULL; không có (+). FULL OUTER JOIN có. EXISTS/NOT EXISTS được optimizer chuyển thành semi-join/anti-join. Khi dịch code có (+), thay bằng ANSI; kiểm tra lại điều kiện ON và các cột NULL. PostgreSQL có thêm IS DISTINCT FROM để so sánh NULL-safe, Oracle không có.
 
 ### Lỗi hay gặp
 1. Điều kiện right table trong WHERE với LEFT JOIN -> mất dòng ngoài.
-2. Dùng INNER JOIN để anti-join -> chỉ trả dòng có bản sao, ngược hoàn toàn.
+2. Dùng INNER JOIN để anti-join -> chỉ trả dòng có dòng khớp, ngược hoàn toàn.
 3. NOT IN với NULL (xem câu sql-170) -> rỗng; NOT EXISTS an toàn.
-4. Join trên cột có NULL: NULL = NULL không đúng, nên join không khớp dòng NULL; nếu muốn nhóm NULL, dùng IS NOT DISTINCT FROM (PostgreSQL) hoặc DECODE (Oracle) hoặc chuẩn hoá NULL.
+4. Join trên cột có NULL: NULL = NULL không đúng, nên join không khớp dòng NULL; nếu muốn NULL khớp NULL, dùng IS NOT DISTINCT FROM (PostgreSQL) hoặc DECODE (Oracle) hoặc chuẩn hoá NULL.
 5. CROSS JOIN vô tình tạo hàng triệu dòng; kiểm tra số dòng trước.
 6. (+) nhiều bảng/OR -> lỗi hoặc kế hoạch kém; viết ANSI.
 
 ### Ví dụ đời thực
-HƯ CẤU: báo cáo doanh thu theo khách join orders (2,4 triệu) + order_lines (9 triệu) + customers. Bản cũ join thẳng rồi SUM(o.total) -> nhân doanh thu theo số dòng chi tiết (đơn 3 dòng x3), tổng sai 2,1 tỷ VND. Sửa bằng CTE pre-aggregate line amounts rồi LEFT JOIN; thêm test với đơn 1/3/10 dòng. Một khách không có đơn bị mất khi lọc o.status ở WHERE; chuyển sang ON và báo cáo có 1.200 khách mới.
+Công ty hư cấu ShopNhanh: báo cáo doanh thu theo khách join orders (2,4 triệu) + order_lines (9 triệu) + customers. Bản cũ join thẳng rồi SUM(o.total) -> nhân doanh thu theo số dòng chi tiết (đơn 3 dòng x3), tổng sai 2,1 tỷ VND. Sửa bằng CTE pre-aggregate line amounts rồi LEFT JOIN; thêm test với đơn 1/3/10 dòng. Nhóm khách không có đơn bị mất khi lọc o.status ở WHERE; chuyển điều kiện sang ON thì báo cáo hiện lại đủ 1.200 khách chưa có đơn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi phân biệt join theo mục đích: INNER khi chỉ cần dòng khớp, LEFT khi cần giữ hết bên trái, FULL khi cần cả hai phía thiếu, CROSS khi thật sự cần tổ hợp. Anti-join dùng NOT EXISTS vì an toàn với NULL và rõ ý định; semi-join dùng EXISTS để không nhân dòng. Với LEFT JOIN, mọi điều kiện của bảng phải phải nằm ở ON, nếu đặt ở WHERE thì các dòng NULL bị loại và join thành INNER; đây là lỗi tôi đã gặp khi lọc trạng thái đơn. Cú pháp (+) của Oracle chỉ là outer join cũ, chỉ một bên mỗi điều kiện và không dùng được với OR, nên tôi đọc được nhưng viết lại ANSI khi sửa. Cuối cùng, nếu join có fan-out tôi pre-aggregate bảng nhiều dòng trước để SUM không bị nhân."
+"Tôi phân biệt join theo mục đích: INNER khi chỉ cần dòng khớp, LEFT khi cần giữ hết bên trái, FULL khi cần cả hai phía thiếu, CROSS khi thật sự cần tổ hợp. Anti-join dùng NOT EXISTS vì an toàn với NULL và rõ ý định; semi-join dùng EXISTS để không nhân dòng. Với LEFT JOIN, điều kiện lọc trên bảng bên phải phải nằm ở ON, trừ phép kiểm tra IS NULL của anti-join; nếu đặt ở WHERE thì các dòng NULL bị loại và join thành INNER; đây là lỗi tôi đã gặp khi lọc trạng thái đơn. Cú pháp (+) của Oracle chỉ là outer join cũ, chỉ một bên mỗi điều kiện và không dùng được với OR, nên tôi đọc được nhưng viết lại ANSI khi sửa. Cuối cùng, nếu join có fan-out tôi pre-aggregate bảng nhiều dòng trước để SUM không bị nhân. Khi review, tôi đếm số dòng trước và sau mỗi join; nếu số dòng tăng bất thường thì gần như chắc chắn có fan-out."
 
 > Senior tip: Luôn hỏi join này có fan-out không và các phép SUM/COUNT tính trên bảng nào; nếu có, pre-aggregate trước join. Với code có (+), yêu cầu người review kiểm tra từng điều kiện và đổi sang ANSI khi sửa.
 `,
@@ -14538,18 +14538,18 @@ HƯ CẤU: báo cáo doanh thu theo khách join orders (2,4 triệu) + order_lin
   topic: 'sql',
   level: 'mid',
   q: 'Với bảng stock_movements(warehouse_id, sku_id, movement_date, qty), viết báo cáo biến động tồn theo tháng và theo kho, dùng ROLLUP/CUBE/GROUPING SETS và GROUPING() để tách subtotal khỏi NULL thật. Khi nào dùng CUBE và khi nào không?',
-  a: `**Tóm tắt:** WHERE lọc dòng trước, GROUP BY gộp, HAVING lọc nhóm; aggregate bỏ qua NULL. ROLLUP tạo subtotal theo trình tự cột (kho, tháng, tổng), CUBE tạo mọi tổ hợp, GROUPING SETS chỉ các tổ hợp mong muốn; GROUPING(cột) trả 1 cho dòng subtotal của cột đó để phân biệt với NULL thật. CUBE tốn nhiều nhóm và chỉ nên dùng khi báo cáo thực sự cần mọi góc nhìn; GROUPING SETS/ROLLUP thường gọn hơn.
+  a: `**Tóm tắt:** WHERE lọc dòng trước, GROUP BY gộp, HAVING lọc nhóm; aggregate bỏ qua NULL. ROLLUP tạo subtotal theo thứ bậc cột: (kho, tháng), (kho), tổng, CUBE tạo mọi tổ hợp, GROUPING SETS chỉ các tổ hợp mong muốn; GROUPING(cột) trả 1 cho dòng subtotal của cột đó để phân biệt với NULL thật. CUBE tốn nhiều nhóm và chỉ nên dùng khi báo cáo thực sự cần mọi góc nhìn; GROUPING SETS/ROLLUP thường gọn hơn.
 
 ### Hiểu nhanh
-Giống như bảng điểm: GROUP BY là gộp từng lớp, ROLLUP là gộp theo thang bậc. Ví dụ nhóm theo kho rồi tháng: ROLLUP(warehouse_id, month) có ba mức: (kho, tháng), (kho), (tổng). GROUPING(warehouse_id) = 1 ở mức tổng kho, 0 khi có kho thật; nhờ đó không lẫn với kho_id NULL.
+Giống như bảng điểm: GROUP BY là gộp từng lớp, ROLLUP là gộp theo thang bậc. Ví dụ nhóm theo kho rồi tháng: ROLLUP(warehouse_id, month) có ba mức: (kho, tháng), (kho), (tổng). GROUPING(warehouse_id) = 1 ở dòng tổng toàn bộ, 0 khi dòng mang kho thật; nhờ đó không lẫn với warehouse_id NULL thật.
 
 ### Thuật ngữ
 - **GROUP BY**: gộp dòng cùng giá trị cột thành một nhóm; SELECT chỉ được có cột nhóm hoặc aggregate.
 - **WHERE** vs **HAVING**: WHERE lọc dòng trước khi gộp; HAVING lọc nhóm sau gộp (dùng aggregate).
-- **ROLLUP**: subtotal theo tổ hợp lũy thừa cột (a,b), (a), ().
+- **ROLLUP**: subtotal theo các tiền tố của danh sách cột: (a,b), (a), ().
 - **CUBE**: mọi tổ hợp, kể cả (b), () và (a,b).
 - **GROUPING SETS**: danh sách tổ hợp cụ thể, kiểm soát số dòng.
-- **GROUPING(col)**: 1 nếu col là phần subtotal (không phải giá trị thật), 0 nếu có giá trị; dùng để nhãn/ORDER BY.
+- **GROUPING(col)**: 1 nếu col là phần subtotal (không phải giá trị thật), 0 nếu là giá trị thật (kể cả NULL thật); dùng để nhãn/ORDER BY.
 - **Aggregate bỏ qua NULL**: SUM/AVG/COUNT(col) không tính NULL; COUNT(*) tính mọi dòng.
 
 ### Cơ chế và SQL mẫu
@@ -14566,13 +14566,13 @@ GROUP BY ROLLUP (warehouse_id, TRUNC(movement_date, 'MM'))
 ORDER BY GROUPING(warehouse_id), warehouse_id,
          GROUPING(TRUNC(movement_date, 'MM')), TRUNC(movement_date, 'MM');
 ~~~
-Mỗi dòng có net_qty = SUM(qty) trong nhóm. GROUPING(warehouse_id) = 1 chỉ ở dòng tổng toàn bộ (khi warehouse_id không nằm ở mức gộp hiện tại), 0 ở mức (warehouse, month) và (warehouse); GROUPING(month) = 1 ở mức (warehouse) và tổng toàn bộ, 0 ở mức (warehouse, month). ORDER BY đặt subtotal lên trước/hậu tuỳ nhu cầu; nhãn có thể là CASE WHEN GROUPING(warehouse_id) = 1 AND GROUPING(month) = 1 THEN 'TỔNG TOÀN BỘ' WHEN GROUPING(month) = 1 THEN 'TỔNG THEO KHO' ELSE TO_CHAR(warehouse_id) || ' - ' || TO_CHAR(month) END. Nếu warehouse_id có NULL thật, GROUPING = 0 và nó là một nhóm riêng; nhãn phải xử lý 'KHO KHÔNG XÁC ĐỊNH'.
+Mỗi dòng có net_qty = SUM(qty) trong nhóm. GROUPING(warehouse_id) = 1 chỉ ở dòng tổng toàn bộ (khi warehouse_id không nằm ở mức gộp hiện tại), 0 ở mức (warehouse, month) và (warehouse); GROUPING(month) = 1 ở mức (warehouse) và tổng toàn bộ, 0 ở mức (warehouse, month). ORDER BY đặt subtotal lên trước/sau tuỳ nhu cầu; nhãn có thể là CASE WHEN GROUPING(warehouse_id) = 1 AND GROUPING(month) = 1 THEN 'TỔNG TOÀN BỘ' WHEN GROUPING(month) = 1 THEN 'TỔNG THEO KHO' ELSE TO_CHAR(warehouse_id) || ' - ' || TO_CHAR(month, 'YYYY-MM') END (month ở đây là viết tắt; trong SELECT thật phải lặp lại TRUNC(movement_date, 'MM') vì Oracle không cho tham chiếu alias của cùng mệnh đề SELECT). Nếu warehouse_id có NULL thật, GROUPING = 0 và nó là một nhóm riêng; nhãn phải xử lý 'KHO KHÔNG XÁC ĐỊNH'.
 
 ### ROLLUP, CUBE, GROUPING SETS
 - ROLLUP(a, b) = ((a,b), (a), ()): full, bỏ b (tức bỏ month), bỏ cả hai (tức bỏ cả warehouse và month). Với (warehouse_id, month) có mức (warehouse, month), (warehouse), ().
 - CUBE(a, b) = ((a,b), (a), (b), ()) — thêm mức chỉ theo tháng.
 - GROUPING SETS ((a,b), (a), ()) chỉ đúng mức cần, không sinh (b) nếu không muốn.
-Số nhóm CUBE xấp xỉ tích (số giá trị mỗi cột + 1). Với 38 kho và 12 tháng, CUBE có khoảng 39 x 13 = 507 nhóm (trừ giá trị trùng), còn ROLLUP(warehouse_id, month) có 38 x 12 nhóm gốc + 38 subtotal kho + 1 tổng ≈ 495 nhóm (nếu mọi tổ hợp warehouse-tháng tồn tại). Chênh lệch lớn; CUBE chỉ nên dùng khi cả hai góc nhìn đều cần trong cùng một kết quả.
+Số nhóm CUBE xấp xỉ tích (số giá trị mỗi cột + 1). Với 38 kho và 12 tháng, CUBE có tối đa 39 x 13 = 507 nhóm (khi mọi tổ hợp kho-tháng đều có dữ liệu), còn ROLLUP(warehouse_id, month) có 38 x 12 nhóm gốc + 38 subtotal kho + 1 tổng ≈ 495 nhóm (nếu mọi tổ hợp warehouse-tháng tồn tại). Với hai cột, chênh lệch chỉ là 12 dòng tổng theo tháng; nhưng CUBE trên n cột sinh 2^n grouping set (ROLLUP chỉ n+1), nên với 4–5 cột số nhóm tăng rất nhanh. CUBE chỉ nên dùng khi mọi góc nhìn đều cần trong cùng một kết quả.
 
 ### Khi nào CUBE và khi nào không
 CUBE hữu ích khi cần báo cáo nhiều góc nhìn (theo kho, theo tháng, theo cả hai) trong một query, ví dụ dashboard. Nhược: số nhóm lớn, aggregate nhiều nhóm, thời gian/IO tăng, ORDER BY phức tạp. Nếu chỉ cần tổng theo kho và tổng theo tháng, ROLLUP/GROUPING SETS đủ và rẻ hơn. CUBE không phải "tính thêm dữ liệu" mà tạo thêm nhóm; đừng dùng để lọc hoặc thay cho câu hỏi nhiều bước.
@@ -14581,15 +14581,15 @@ CUBE hữu ích khi cần báo cáo nhiều góc nhìn (theo kho, theo tháng, t
 1. Nhầm NULL thật với NULL do subtotal -> dùng GROUPING, không dựa vào warehouse_id IS NULL.
 2. Đặt điều kiện aggregate trong WHERE (sai; dùng HAVING) hoặc lọc dòng bằng hàm lên cột gây mất index.
 3. SUM bỏ qua NULL nên nhóm toàn NULL cho NULL, không phải 0; dùng NVL ở ngoài nếu cần 0, nhưng đừng dùng NVL trong SUM để sửa dữ liệu.
-4. GROUP BY expression TRUNC(movement_date,'MM') làm index trên cột gốc không dùng được khi lọc; lọc bằng range trên movement_date, GROUP BY expression thì OK.
+4. Lọc bằng WHERE TRUNC(movement_date,'MM') = ... làm index trên cột gốc không dùng được (trừ khi có function-based index); lọc bằng range trên movement_date, GROUP BY expression thì OK.
 5. ORDER BY cột không trong GROUP BY thường lỗi; dùng aggregate hoặc cột nhóm.
 6. CUBE với cột nhiều giá trị tạo số nhóm lớn; kiểm tra cardinality trước.
 
 ### Ví dụ đời thực
-HƯ CẤU có 38 kho, 180 SKU, 450.000 dòng movements/tháng. Báo cáo Excel cũ cộng tay 2 bảng (theo kho và theo tháng) nên hai tổng không khớp 0,3%. Chuyển một query ROLLUP(warehouse_id, month), xuất 3 mức, dùng GROUPING để gắn nhãn; tổng ba mức khớp, thời gian 1,8 giây với index (movement_date) và (warehouse_id, movement_date). Khi cần cả góc tháng và kho trong cùng một kết quả, CUBE(warehouse_id, month) tạo khoảng 507 nhóm và mất 4 giây; team chuyển GROUPING SETS cho đúng góc nhìn cần, giữ CUBE cho dashboard tách biệt.
+Công ty hư cấu PhanPhoi247 có 38 kho, 180 SKU, 450.000 dòng movements/tháng. Báo cáo Excel cũ cộng tay 2 bảng (theo kho và theo tháng) nên hai tổng không khớp 0,3%. Chuyển một query ROLLUP(warehouse_id, month), xuất 3 mức, dùng GROUPING để gắn nhãn; tổng ba mức khớp, thời gian 1,8 giây với index (movement_date) và (warehouse_id, movement_date). Khi cần cả góc tháng và kho trong cùng một kết quả, CUBE(warehouse_id, month) tạo khoảng 507 nhóm và mất 4 giây; team chuyển GROUPING SETS cho đúng góc nhìn cần, giữ CUBE cho dashboard tách biệt.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng GROUP BY với WHERE lọc theo range ngày, rồi ROLLUP(warehouse_id, month) để có subtotal theo kho, theo tháng và tổng. GROUPING(cột) giúp phân biệt dòng subtotal với NULL thật, vì kho_id có thể NULL do dữ liệu lỗi; nếu không có GROUPING tôi phải xử lý hai loại NULL khác nhau. CUBE sinh thêm tổ hợp chỉ theo tháng, hữu ích khi dashboard cần cả hai góc nhìn, nhưng số nhóm tăng theo tích số giá trị nên tôi chỉ dùng khi thực sự cần; nếu không, GROUPING SETS gọn hơn. Tôi luôn kiểm tra số nhóm và thời gian trước, và test với dữ liệu có NULL thật. Với migrate, ROLLUP/CUBE tương đương các câu GROUP BY lặp hoặc UNION ALL trong Polars, nhưng tôi giữ Oracle làm nguồn để tránh lệch."
+"Tôi dùng GROUP BY với WHERE lọc theo range ngày, rồi ROLLUP(warehouse_id, month) để có chi tiết theo kho-tháng, subtotal theo kho và tổng toàn bộ. GROUPING(cột) giúp phân biệt dòng subtotal với NULL thật, vì kho_id có thể NULL do dữ liệu lỗi; nếu không có GROUPING tôi phải xử lý hai loại NULL khác nhau. CUBE sinh thêm tổ hợp chỉ theo tháng, hữu ích khi dashboard cần cả hai góc nhìn, nhưng số nhóm tăng theo tích số giá trị nên tôi chỉ dùng khi thực sự cần; nếu không, GROUPING SETS gọn hơn. Khi số cột tăng, tôi nhớ CUBE sinh 2^n grouping set còn ROLLUP chỉ n+1, nên tôi liệt kê góc nhìn cần trước rồi mới chọn. Tôi luôn kiểm tra số nhóm và thời gian trước, và test với dữ liệu có NULL thật. Với migrate, ROLLUP/CUBE tương đương các câu GROUP BY lặp hoặc UNION ALL trong Polars, nhưng tôi giữ Oracle làm nguồn để tránh lệch."
 
 > Senior tip: Trước khi chọn ROLLUP/CUBE, liệt kê các góc nhìn báo cáo và số giá trị của mỗi cột; nếu số tổ hợp vài chục nghìn nhóm, dùng GROUPING SETS hoặc bảng tổng hợp riêng. Và luôn test với cột có NULL thật.
 `,
@@ -14636,7 +14636,7 @@ SELECT warehouse_id, movement_date, sku_id, qty,
 FROM daily
 ORDER BY warehouse_id, sku_id, movement_date;
 ~~~
-Cơ chế: sau WHEN/GROUP BY, Oracle gán cho mỗi dòng một cửa sổ gồm các dòng cùng kho và SKU, xếp theo ngày. ROWS lấy từng dòng một nên running_qty tăng dần đúng thứ tự. LAG lấy dòng trước; dòng đầu trả NULL nên NVL(..., 0) chỉ hợp lệ nếu tồn đầu là 0; nếu có tồn đầu, phải cộng số đó vào running_qty hoặc dùng opening balance riêng.
+Cơ chế: sau WHERE/GROUP BY, Oracle gán cho mỗi dòng một cửa sổ gồm các dòng cùng kho và SKU, xếp theo ngày. ROWS lấy từng dòng một nên running_qty được cộng dồn đúng theo thứ tự ngày. LAG lấy dòng trước; dòng đầu trả NULL (không có ngày trước), nên NVL(..., 0) là quy ước "ngày trước không có biến động" và phải ghi rõ. Tồn đầu kỳ ảnh hưởng running_qty: nó chỉ là tồn thật nếu tồn đầu là 0; nếu có tồn đầu, phải cộng số đó vào running_qty hoặc dùng opening balance riêng.
 
 ~~~sql
 SELECT sku_id, warehouse_id, movement_date, qty,
@@ -14646,10 +14646,10 @@ SELECT sku_id, warehouse_id, movement_date, qty,
 FROM stock_movements
 WHERE movement_date >= DATE '2026-01-01';
 ~~~
-ROW_NUMBER cần tie-break (movement_id) để kết quả không đổi giữa hai lần chạy. RANK với hai dòng cùng qty cho 1, 1, 3; DENSE_RANK cho 1, 1, 2.
+ROW_NUMBER cần tie-break (movement_id, giả sử là khóa chính của stock_movements) để kết quả không đổi giữa hai lần chạy. RANK với hai dòng cùng qty cho 1, 1, 3; DENSE_RANK cho 1, 1, 2.
 
 ### ROWS vs RANGE khi có trùng ngày
-Giả sử một SKU có hai dòng cùng ngày 20/01: +10 và -4. Với ROWS theo (movement_date, movement_id), dòng +10 có running 10, dòng -4 có running 6. Với RANGE ORDER BY movement_date, cả hai dòng là peer, nên cả hai đều thấy frame gồm cả hai và running = 6 (hoặc tuỳ thứ tự, cùng một tổng cho peer). Vì vậy ledger từng dòng phải dùng ROWS + khóa duy nhất; chỉ dùng RANGE khi bạn muốn cộng tất cả giao dịch trong cùng một mốc thời gian và coi chúng là một bước.
+Giả sử một SKU có hai dòng cùng ngày 20/01: +10 và -4. Với ROWS theo (movement_date, movement_id), dòng +10 có running 10, dòng -4 có running 6. Với RANGE ORDER BY movement_date, cả hai dòng là peer, nên cả hai đều thấy frame gồm cả hai và running = 6 (peer luôn nhận cùng một tổng, không phụ thuộc thứ tự giữa chúng). Vì vậy ledger từng dòng phải dùng ROWS + khóa duy nhất; chỉ dùng RANGE khi bạn muốn cộng tất cả giao dịch trong cùng một mốc thời gian và coi chúng là một bước.
 
 Bảng so sánh:
 | Trường hợp | ROWS | RANGE |
@@ -14661,22 +14661,22 @@ Bảng so sánh:
 ### Lỗi hay gặp
 1. Window function trong WHERE gây lỗi; lọc ở lớp ngoài qua CTE/subquery.
 2. Thiếu tie-break với ROW_NUMBER -> thứ tự đổi, có thể lệch khi paging.
-3. LAG dòng đầu trả NULL; NVL(...,0) sai nếu tồn đầu không phải 0.
+3. LAG dòng đầu trả NULL; NVL(LAG(số dư), 0) sai nếu tồn đầu không phải 0.
 4. Quên PARTITION BY -> tích lũy/xếp hạng trên toàn bảng, thường không ý nghĩa.
 5. Dùng RANGE mặc định với khóa không duy nhất -> tích lũy nhảy theo peer.
 6. Thứ tự PARTITION/ORDER BY không khớp index -> sort lớn; kiểm tra plan.
 
 ### Ví dụ đời thực
-HƯ CẤU: ledger 4 kho, 200 SKU, 90 ngày, khoảng 1,2 triệu dòng. Query cumulative với ROWS và tie-break (movement_date, movement_id) chạy 2,4 giây; bản RANGE cùng ngày cho hai dòng +10 và -4 cùng running 6, che mất thứ tự thực tế và khiến cảnh báo âm balance nhầm. Sửa sang ROWS, thêm khóa movement_id; LAG cho thấy delta âm bất thường ngày 20 do chuyển kho ghi ở kho khác, team bổ sung warehouse_id vào khóa và cảnh báo theo kho.
+Công ty hư cấu KhoSố: ledger 4 kho, 200 SKU, 90 ngày, khoảng 1,2 triệu dòng. Query cumulative với ROWS và tie-break (movement_date, movement_id) chạy 2,4 giây; bản RANGE cho mọi dòng cùng ngày chung một running (hai dòng +10 và -4 đều là 6), che mất số dư trung gian trong ngày nên cảnh báo tồn âm giữa ngày bị bỏ sót. Sửa sang ROWS, thêm khóa movement_id; LAG cho thấy delta âm bất thường ngày 20 do phiếu chuyển kho bị ghi nhầm warehouse_id; team sửa dữ liệu và thêm kiểm tra warehouse_id khi nhập phiếu chuyển kho.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng window function vì cần giữ từng dòng và thêm cột tính toán. Với tồn luỹ kế, tôi PARTITION theo kho và SKU, ORDER BY ngày, và dùng ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW để cộng từng dòng; nếu có nhiều giao dịch cùng ngày, tôi thêm khóa duy nhất để ROWS ổn định. LAG cho delta ngày trước, và dòng đầu tôi xử lý tồn đầu riêng chứ không mặc định 0. ROW_NUMBER/RANK/DENSE_RANK tôi chọn theo nhu cầu: số thứ tự duy nhất, xếp hạng có nhảy, hay xếp hạng theo giá trị không nhảy. RANGE chỉ dùng khi tôi muốn gộp các dòng cùng khóa ORDER BY; với ledger thì ROWS là đúng. Tôi cũng lọc ở lớp ngoài vì window function không dùng được trong WHERE, và kiểm tra plan/partition để tránh sort lớn."
+"Tôi dùng window function vì cần giữ từng dòng và thêm cột tính toán. Với tồn luỹ kế, tôi PARTITION theo kho và SKU, ORDER BY ngày, và dùng ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW để cộng từng dòng; nếu có nhiều giao dịch cùng ngày, tôi thêm khóa duy nhất để ROWS ổn định. LAG cho delta so với ngày có biến động liền trước; ở dòng đầu LAG trả NULL, còn tồn đầu kỳ tôi cộng riêng vào số luỹ kế chứ không mặc định 0. ROW_NUMBER/RANK/DENSE_RANK tôi chọn theo nhu cầu: số thứ tự duy nhất, xếp hạng có nhảy, hay xếp hạng theo giá trị không nhảy. RANGE chỉ dùng khi tôi muốn gộp các dòng cùng khóa ORDER BY; với ledger thì ROWS là đúng. Nếu không ghi frame, Oracle mặc định RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW khi có ORDER BY, nên tôi luôn ghi rõ ROWS cho ledger. Tôi cũng lọc ở lớp ngoài vì window function không dùng được trong WHERE, và kiểm tra plan/partition để tránh sort lớn."
 
-> Senior tip: Với ledger, luôn dùng ROWS + khóa duy nhất cho tích lũy từng dòng; chỉ dùng RANGE khi thực sự muốn gộp peer. Nhớ xử lý tồn đầu riêng vì LAG dòng đầu trả NULL.
+> Senior tip: Với ledger, luôn dùng ROWS + khóa duy nhất cho tích lũy từng dòng; chỉ dùng RANGE khi thực sự muốn gộp peer. Nhớ cộng tồn đầu kỳ riêng vì SUM luỹ kế trong cửa sổ bắt đầu từ 0, và LAG ở dòng đầu trả NULL.
 `,
   follow: [
     'Khi nào bạn chọn RANK/DENSE_RANK thay vì ROW_NUMBER cho báo cáo tồn kho, và hệ quả về số dòng là gì?',
-    'Bạn làm sao tính tồn luỹ kế khi có tồn đầu mùa và các giao dịch nhập/xuất cùng ngày?',
+    'Bạn làm sao tính tồn luỹ kế khi có tồn đầu kỳ và các giao dịch nhập/xuất cùng ngày?',
     'Vì sao mặc định frame với ORDER BY thường là RANGE và nó ảnh hưởng gì tới SUM OVER?'
   ],
   tags: ['window function', 'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'LAG', 'LEAD', 'ROWS', 'RANGE', 'running total', 'inventory']
@@ -14686,7 +14686,7 @@ HƯ CẤU: ledger 4 kho, 200 SKU, 90 ngày, khoảng 1,2 triệu dòng. Query cu
   topic: 'sql',
   level: 'senior',
   q: 'Bảng bom_items(parent_part, child_part, qty_per) và category_tree(parent_id, child_id). Bạn bung BOM nhiều cấp và duyệt cây danh mục bằng recursive WITH và CONNECT BY; giải thích LEVEL, SYS_CONNECT_BY_PATH, NOCYCLE, CYCLE, SEARCH và khi nào chọn cách nào? Chuyển sang Python thế nào?',
-  a: `**Tóm tắt:** Cả hai đều duyệt cây/đồ thị có mức. CONNECT BY (START WITH ... CONNECT BY PRIOR) ngắn, có LEVEL, SYS_CONNECT_BY_PATH, NOCYCLE; recursive WITH chuẩn SQL linh hoạt hơn khi cần mang giá trị tính toán (qty nhân dồn) qua từng cấp và dễ dịch sang Python/Polars. Recursive CTE cần anchor + UNION ALL + tham chiếu chính; dùng CYCLE/SEARCH hoặc giới hạn depth để chặn vòng. BOM cần nhân qty_per theo đường đi nên recursive WITH thường dễ đọc hơn; cây danh mục cần path/level nên CONNECT BY tiện.
+  a: `**Tóm tắt:** Cả hai đều duyệt cây/đồ thị có mức. CONNECT BY (START WITH ... CONNECT BY PRIOR) ngắn, có LEVEL, SYS_CONNECT_BY_PATH, NOCYCLE; recursive WITH chuẩn SQL linh hoạt hơn khi cần mang giá trị tính toán (qty nhân dồn) qua từng cấp và dễ dịch sang Python/Polars. Recursive CTE cần anchor + UNION ALL + tham chiếu chính nó; dùng CYCLE hoặc giới hạn depth để chặn vòng (SEARCH chỉ quy định thứ tự duyệt). BOM cần nhân qty_per theo đường đi nên recursive WITH thường dễ đọc hơn; cây danh mục cần path/level nên CONNECT BY tiện.
 
 ### Hiểu nhanh
 Giống như cây thư mục: cần liệt kê tất cả thư mục con, độ sâu và đường dẫn. CONNECT BY là cú pháp riêng Oracle di chuyển theo bố mẹ/con; recursive WITH là câu lệnh SQL chuẩn lặp: lấy tầng hiện tại, join bảng gốc để lấy tầng sau, lặp đến khi không thêm dòng. Với BOM, mỗi cấp nhân số lượng; với cây danh mục, mỗi cấp thêm tên/path.
@@ -14695,10 +14695,10 @@ Giống như cây thư mục: cần liệt kê tất cả thư mục con, độ 
 - **CTE (WITH ... AS)**: bảng tạm có tên trong câu query; recursive CTE tham chiếu chính nó.
 - **Anchor member**: câu đầu tiên, điều kiện gốc.
 - **Recursive member**: UNION ALL, join CTE với bảng nguồn.
-- **CONNECT BY PRIOR**: PRIOR chỉ cột cha; PRIOR child = parent hướng xuống, ngược lại hướng lên.
+- **CONNECT BY PRIOR**: PRIOR lấy giá trị từ dòng cha; PRIOR child = parent hướng xuống, ngược lại hướng lên.
 - **LEVEL**: độ sâu (gốc = 1).
 - **SYS_CONNECT_BY_PATH**: chuỗi đường dẫn.
-- **NOCYCLE / CYCLE**: chặn vòng lặp; NOCYCLE trả CONNECT_BY_ISCYCLE, CYCLE có cột cờ.
+- **NOCYCLE / CYCLE**: chặn vòng lặp; NOCYCLE cho CONNECT BY chạy tiếp khi gặp vòng và cho phép dùng pseudo-column CONNECT_BY_ISCYCLE; CYCLE của recursive WITH đặt cột cờ.
 - **SEARCH DEPTH FIRST/BREADTH FIRST BY ... SET**: thứ tự duyệt và cột thứ tự.
 
 ### Cơ chế và SQL mẫu
@@ -14712,7 +14712,7 @@ START WITH parent_part = 'FINISHED-BIKE'
 CONNECT BY NOCYCLE PRIOR child_part = parent_part
 ORDER SIBLINGS BY child_part;
 ~~~
-PRIOR chỉ cột cha, nên dòng con có parent_part bằng child_part của dòng trước. LEVEL là độ sâu, SYS_CONNECT_BY_PATH nối đường đi, CONNECT_BY_ISLEAF nhận biết lá. NOCYCLE chặn vòng và đánh dấu dòng vòng; nếu bỏ NOCYCLE, dữ liệu vòng có thể làm query treo/lặp.
+PRIOR lấy giá trị từ dòng cha, nên dòng con có parent_part bằng child_part của dòng cha. LEVEL là độ sâu, SYS_CONNECT_BY_PATH nối đường đi, CONNECT_BY_ISLEAF nhận biết lá. NOCYCLE cho query chạy tiếp khi gặp vòng; chọn thêm CONNECT_BY_ISCYCLE (= 1 khi dòng có con đồng thời là tổ tiên của nó) để liệt kê chỗ vòng; nếu bỏ NOCYCLE, dữ liệu vòng làm query lỗi ORA-01436 (CONNECT BY loop in user data).
 
 Recursive BOM:
 ~~~sql
@@ -14735,7 +14735,7 @@ GROUP BY child_part;
 ~~~
 Anchor lấy con trực tiếp của thành phẩm với qty_per; phần đệ quy join bom_items và nhân total_qty của cha với qty_per của con. CYCLE đánh dấu dòng lặp; lọc is_cycle = 'N'; lọc lá bằng NOT EXISTS con; SUM vì một linh kiện có thể xuất hiện ở nhiều nhánh. Oracle yêu cầu liệt kê tên cột sau tên CTE đệ quy.
 
-Cây danh mục:
+Cây danh mục (giả sử category_tree có thêm cột name là tên của child_id; gốc là dòng có parent_id IS NULL):
 ~~~sql
 SELECT LEVEL AS lvl, name, SYS_CONNECT_BY_PATH(name, '/') AS path
 FROM category_tree
@@ -14757,7 +14757,7 @@ Dùng LEVEL cho độ sâu, path cho breadcrumb, ORDER SIBLINGS BY để thứ t
 Khi migrate, viết lại CONNECT BY thành recursive WITH trên Oracle trước, so kết quả, rồi mới dịch sang Python.
 
 ### Chuyển sang Python/Polars
-Thuật toán tương đương là duyệt theo tầng: bắt đầu từ các dòng gốc, mỗi vòng join tầng hiện tại với bom_items để sinh tầng sau, nhân số lượng, dừng khi không còn dòng mới hoặc vượt depth. Dùng mảng/DataFrame theo tầng thay vì đệ quy từng dòng để tận dụng vector hoá; nếu cần path thì giữ chuỗi hoặc danh sách node. Với cây danh mục, DFS/BFS với stack/queue và visited để chặn vòng. Nếu dữ liệu lớn, đọc bom_items một lần rồi dựng adjacency dict, duyệt theo tầng; Polars có join theo tầng, nhưng đệ quy từng dòng thường chậm hơn.
+Thuật toán tương đương là duyệt theo tầng: bắt đầu từ các dòng gốc, mỗi vòng join tầng hiện tại với bom_items để sinh tầng sau, nhân số lượng, dừng khi không còn dòng mới hoặc vượt depth. Dùng mảng/DataFrame theo tầng thay vì đệ quy từng dòng để tận dụng vector hoá; nếu cần path thì giữ chuỗi hoặc danh sách node. Với cây danh mục, DFS/BFS với stack/queue và visited để chặn vòng. Nếu dữ liệu lớn, đọc bom_items một lần rồi dựng adjacency dict, duyệt theo tầng; với Polars thì lặp join theo tầng như code dưới, tránh đệ quy từng dòng vì chậm hơn nhiều.
 
 ~~~text
 import polars as pl
@@ -14780,7 +14780,7 @@ def explode_bom(bom: pl.DataFrame, root: str, max_depth: int = 20) -> pl.DataFra
 Vòng lặp theo tầng nhanh hơn nhiều so với đệ quy từng dòng; for/else báo lỗi khi vượt độ sâu thay vì trả kết quả thiếu.
 
 ### Lỗi hay gặp
-1. Không chặn vòng/depth -> lặp vô hạn hoặc kết quả sai; dùng CYCLE/SEARCH hoặc giới hạn depth và báo lỗi.
+1. Không chặn vòng/depth -> lặp vô hạn hoặc kết quả sai; dùng CYCLE hoặc giới hạn depth và báo lỗi.
 2. Sai hướng PRIOR -> duyệt lên cha thay vì xuống con.
 3. Oracle yêu cầu nối phần đệ quy với anchor bằng UNION ALL; dùng UNION sai cú pháp (ORA-32040), nên không thể "loại trùng" bằng UNION ở đây.
 4. Không liệt kê cột CTE hoặc tham chiếu sai tên -> lỗi cú pháp.
@@ -14789,7 +14789,7 @@ Vòng lặp theo tầng nhanh hơn nhiều so với đệ quy từng dòng; for/
 7. Thiếu index parent_part/child_part -> recursive query chậm; kiểm tra plan.
 
 ### Ví dụ đời thực
-HƯ CẤU có 120 thành phẩm, BOM sâu tối đa 7 cấp, 18.000 dòng bom_items. Job MRP cũ dùng PL/SQL đệ quy từng dòng mất 14 phút; recursive WITH còn 40 giây; bản Polars theo tầng chạy 3 giây cho cả 120 thành phẩm. Team phát hiện 2 vòng lặp dữ liệu (A chứa B, B chứa A) do nhập sai; NOCYCLE trước đó âm thầm cắt bỏ, CYCLE query tìm ra và sửa. Cây danh mục 25.000 node, 8 cấp; CONNECT BY path giúp breadcrumb, recursive với CYCLE cho danh sách descendant khi cần xử lý.
+Nhà máy xe đạp hư cấu VeloNam có 120 thành phẩm, BOM sâu tối đa 7 cấp, 18.000 dòng bom_items. Job MRP cũ dùng PL/SQL đệ quy từng dòng mất 14 phút; recursive WITH còn 40 giây; bản Polars theo tầng chạy 3 giây cho cả 120 thành phẩm. Team phát hiện 2 vòng lặp dữ liệu (A chứa B, B chứa A) do nhập sai; NOCYCLE trước đó âm thầm cắt bỏ, CYCLE query tìm ra và sửa. Cây danh mục 25.000 node, 8 cấp; CONNECT BY path giúp breadcrumb, recursive với CYCLE cho danh sách descendant khi cần xử lý.
 
 ### Trả lời mẫu khi phỏng vấn
 "BOM là cây, Oracle có hai cách duyệt. CONNECT BY ngắn gọn, có LEVEL và SYS_CONNECT_BY_PATH rất tiện để xem đường đi, nhưng bung vật tư cần nhân dồn số lượng từ gốc xuống lá, và CONNECT BY không mang được giá trị tính toán qua từng cấp một cách tự nhiên. Vì vậy tôi dùng recursive WITH: anchor lấy con trực tiếp, phần đệ quy join bom_items và nhân total_qty của cha với qty_per của con, có giới hạn độ sâu và CYCLE để bắt vòng lặp. Cuối cùng lọc lá và SUM theo linh kiện vì một linh kiện xuất hiện ở nhiều nhánh. Khi chuyển sang Polars, tôi không đệ quy từng dòng mà lặp theo tầng: mỗi tầng một join vector hoá, dừng khi không còn dòng mới, và báo lỗi nếu vượt độ sâu để không trả về kết quả thiếu một cách âm thầm. Với cây danh mục, CONNECT BY hoặc recursive đều được; tôi chọn theo nhu cầu path/level và khả năng duy trì."
@@ -14811,7 +14811,7 @@ HƯ CẤU có 120 thành phẩm, BOM sâu tối đa 7 cấp, 18.000 dòng bom_it
   a: `**Tóm tắt:** MERGE là câu lệnh upsert của Oracle: mỗi dòng nguồn khớp điều kiện ON thì UPDATE, không khớp thì INSERT. Nếu nguồn có nhiều dòng trùng khoá cho cùng một dòng target, Oracle báo ORA-30926 (unable to get a stable set of rows); phải GROUP BY/distinct nguồn trước. PostgreSQL dùng INSERT ... ON CONFLICT (khoá) DO UPDATE/DO NOTHING; MySQL dùng ON DUPLICATE KEY UPDATE. MERGE là một statement nhưng vẫn cần index trên khoá target và xử lý đồng thời/ORA-00001.
 
 ### Hiểu nhanh
-Giống như bảng quy đổi: nếu mã hàng đã có thì cập nhật số lượng, chưa có thì thêm dòng. MERGE làm cả hai trong một lệnh, tránh nhánh "kiểm tra rồi INSERT/UPDATE" có race. Điều kiện ON xác định "cùng một bản ghi"; nguồn phải một dòng cho mỗi khoá, nếu không Oracle không biết cập nhật bản nào.
+Giống như bảng quy đổi: nếu mã hàng đã có thì cập nhật số lượng, chưa có thì thêm dòng. MERGE làm cả hai trong một lệnh thay cho nhánh "kiểm tra rồi INSERT/UPDATE" ở ứng dụng (nhưng vẫn có thể race khi hai session cùng chèn một khoá mới, xem phần đồng thời). Điều kiện ON xác định "cùng một bản ghi"; nguồn phải một dòng cho mỗi khoá, nếu không Oracle không biết cập nhật bản nào.
 
 ### Thuật ngữ
 - **MERGE INTO target USING source ON condition**: nối nguồn với target.
@@ -14837,10 +14837,10 @@ WHEN MATCHED THEN UPDATE SET t.on_hand = t.on_hand + s.qty
 WHEN NOT MATCHED THEN INSERT (sku_id, warehouse_id, snapshot_date, on_hand)
 VALUES (s.sku_id, s.warehouse_id, s.snapshot_date, s.qty);
 ~~~
-Nguồn phải được gộp theo đúng các cột trong ON để mỗi khoá có một dòng. Nếu bỏ snapshot_date, một SKU/kho có nhiều ngày sẽ bị nhiều dòng nguồn khớp cùng một dòng target -> ORA-30926. Nếu target không có unique trên khoá, MERGE có thể gặp lỗi tương tự hoặc cập nhật nhiều dòng; hãy đảm bảo khoá target (PK/unique index).
+Nguồn phải được gộp theo đúng các cột trong ON để mỗi khoá có một dòng. Nếu bỏ snapshot_date, một SKU/kho có nhiều ngày sẽ bị nhiều dòng nguồn khớp cùng một dòng target -> ORA-30926. Nếu target không có unique trên khoá, một dòng nguồn có thể khớp và cập nhật nhiều dòng target mà Oracle không báo lỗi; hãy đảm bảo khoá target (PK/unique index).
 
 ### ORA-30926 và cách chẩn đoán
-Lỗi: ORA-30926: unable to get a stable set of rows in the source data. Nguyên nhân thường gặp: nguồn trùng khoá, hoặc ON không đủ điều kiện nhận dạng target. Kiểm tra:
+Lỗi: ORA-30926: unable to get a stable set of rows in the source tables. Nguyên nhân thường gặp: nguồn trùng khoá, hoặc ON không đủ điều kiện nhận dạng target. Kiểm tra:
 ~~~sql
 SELECT sku_id, warehouse_id, snapshot_date, COUNT(*) AS c
 FROM stg_receipts
@@ -14858,25 +14858,25 @@ GROUP BY sku_id, warehouse_id, snapshot_date
 ON CONFLICT (sku_id, warehouse_id, snapshot_date)
 DO UPDATE SET on_hand = inventory.on_hand + EXCLUDED.on_hand;
 ~~~
-ON CONFLICT cần unique index/constraint trên conflict target; DO NOTHING để bỏ qua dòng trùng, DO UPDATE để cập nhật. {{EXCLUDED}} là dòng dự kiến. PostgreSQL 15+ có MERGE nhưng cú pháp/ý nghĩa khác; Oracle MERGE là lựa chọn phổ biến. MySQL: INSERT ... ON DUPLICATE KEY UPDATE. Khi dịch, giữ nguyên bước aggregate nguồn; đừng bỏ vì PostgreSQL cũng có thể upsert nhiều dòng trùng trong một câu (tùy thể hiện) và gây lỗi.
+ON CONFLICT cần unique index/constraint trên conflict target; DO NOTHING để bỏ qua dòng trùng, DO UPDATE để cập nhật. {{EXCLUDED}} là dòng dự kiến. PostgreSQL 15+ cũng có MERGE theo chuẩn SQL, cú pháp gần Oracle nhưng khác chi tiết (WHEN MATCHED AND ... thay cho UPDATE ... WHERE) và không tự xử lý xung đột khi insert đồng thời như ON CONFLICT. MySQL: INSERT ... ON DUPLICATE KEY UPDATE. Khi dịch, giữ nguyên bước aggregate nguồn; đừng bỏ vì PostgreSQL cũng báo lỗi "ON CONFLICT DO UPDATE command cannot affect row a second time" nếu một câu INSERT có hai dòng trùng khoá.
 
 ### Đồng thời và pitfall production
 MERGE không thay thế ràng buộc khoá: hai session cùng INSERT một khoá mới có thể gặp ORA-00001 (unique constraint violated); cần retry có backoff hoặc khóa/queue. MERGE lớn giữ lock/undo lâu, chạy theo lô nếu cần; index trên khoá target và cột lọc quan trọng. Tránh MERGE trực tiếp trên bảng nóng khi source lớn mà không pre-aggregate; tránh MERGE trên cùng bảng vừa nguồn vừa target. Kiểm tra số dòng matched/inserted/logged sau khi chạy và so với staging.
 
 ### Lỗi hay gặp
-1. Nguồn trùng khoá -> ORA-30926; aggregate/distinct trước.
+1. Nguồn trùng khoá -> ORA-30926 nếu khoá đã có ở target; nếu là khoá mới, các dòng trùng cùng rơi vào nhánh INSERT và gặp ORA-00001 (hoặc chèn trùng khi target thiếu unique); aggregate/distinct trước.
 2. ON thiếu cột -> cập nhật/insert sai dòng.
-3. Target không unique -> nhiều dòng khớp, lỗi hoặc kết quả sai.
+3. Target không unique -> một dòng nguồn khớp nhiều dòng target, cập nhật lặp và kết quả sai (Oracle không báo lỗi).
 4. Quên NVL/COALESCE khi source cột NULL -> UPDATE ghi NULL, có thể phá dữ liệu.
 5. Đảm bảo type/kiểu số tiền không bị round; dùng NUMBER/Decimal phù hợp.
 6. Đồng thời ORA-00001; retry có giới hạn, log lỗi.
 7. Tưởng MERGE là "an toàn 100%": vẫn cần transaction, constraint, và kiểm tra số dòng.
 
 ### Ví dụ đời thực
-HƯ CẤU nightly receipt load: staging 2,4 triệu dòng, retry gây trùng 18.000 khoá; lần đầu MERGE chết ORA-30926. Aggregate nguồn theo (sku, warehouse, date) sửa xong, load 90 giây; thêm unique index target và bước dedupe trong ETL. Sau đó hai job đồng thời insert mới cùng SKU gặp ORA-00001; thêm retry có backoff và khoá theo SKU/job; tỷ lệ thử lại giảm từ 2 lượt/ngày về 0. Bản PostgreSQL dùng ON CONFLICT DO UPDATE với cùng aggregate, đối chiếu 30 ngày rỗng.
+Công ty hư cấu TồnKho360, job nightly receipt load: staging 2,4 triệu dòng, retry gây trùng 18.000 khoá; lần đầu MERGE chết ORA-30926. Bỏ bản retry trùng trước (ROW_NUMBER giữ một bản cho mỗi dòng phiếu nhập; SUM thẳng sẽ cộng đôi 18.000 khoá đó), rồi aggregate theo (sku, warehouse, date): load 90 giây; thêm unique index target và giữ bước dedupe cố định trong ETL. Sau đó hai job đồng thời insert mới cùng SKU gặp ORA-00001; thêm retry có backoff và khoá theo SKU/job; số lần job lỗi ORA-00001 giảm từ 2 lần/ngày về 0. Bản PostgreSQL dùng ON CONFLICT DO UPDATE với cùng aggregate, đối chiếu 30 ngày không lệch dòng nào.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng MERGE cho upsert trong Oracle, với USING nguồn đã aggregate theo đúng khoá (sku, warehouse, snapshot_date) và ON đủ ba điều kiện. Nếu nguồn trùng khoá, Oracle báo ORA-30926 vì không biết cập nhật bản nào; tôi sửa bằng GROUP BY SUM hoặc ROW_NUMBER chọn bản mới nhất. Target cũng phải có unique khoá. PostgreSQL dùng INSERT ... ON CONFLICT DO UPDATE với EXCLUDED, cần unique index; MySQL dùng ON DUPLICATE KEY UPDATE. Tôi luôn xử lý đồng thời: MERGE vẫn có thể gặp ORA-00001 khi hai session insert cùng khoá, nên có retry và constraint. Sau load tôi kiểm tra số dòng matched/inserted và đối chiếu staging."
+"Tôi dùng MERGE cho upsert trong Oracle, với USING nguồn đã aggregate theo đúng khoá (sku, warehouse, snapshot_date) và ON đủ ba điều kiện. Nếu nguồn trùng khoá, Oracle báo ORA-30926 vì không biết cập nhật bản nào; tôi sửa bằng GROUP BY SUM hoặc ROW_NUMBER chọn bản mới nhất. Nhưng tôi hỏi nghiệp vụ trước: nếu bản trùng sinh ra do retry thì phải loại trùng chứ không được SUM, vì SUM sẽ cộng đôi số lượng. Target cũng phải có unique khoá. PostgreSQL dùng INSERT ... ON CONFLICT DO UPDATE với EXCLUDED, cần unique index; MySQL dùng ON DUPLICATE KEY UPDATE. Lưu ý là PostgreSQL cũng báo lỗi nếu một câu INSERT có hai dòng trùng khoá, nên khi dịch tôi vẫn giữ bước aggregate nguồn. Tôi luôn xử lý đồng thời: MERGE vẫn có thể gặp ORA-00001 khi hai session insert cùng khoá, nên có retry và constraint. Sau load tôi kiểm tra số dòng matched/inserted và đối chiếu staging."
 
 > Senior tip: MERGE không thay thế ràng buộc khoá: luôn có unique index/PK và xử lý ORA-00001 bằng retry; nguồn phải hợp nhất trước khi MERGE, nếu không lỗi ORA-30926 hoặc cập nhật sai dòng.
 `,
@@ -14936,10 +14936,10 @@ SELECT * FROM (
 WHERE rn BETWEEN 11 AND 20
 ORDER BY rn;
 ~~~
-Cách inline view ROWNUM cũng đúng: {{SELECT * FROM (SELECT * FROM orders ORDER BY total_amount DESC, order_id DESC) WHERE ROWNUM BETWEEN 11 AND 20}} vì inline view sort trước, ROWNUM ngoài áp sau.
+Cách inline view ROWNUM cũng đúng nhưng phải lồng hai lớp: {{SELECT * FROM (SELECT a.*, ROWNUM AS rn FROM (SELECT * FROM orders ORDER BY total_amount DESC, order_id DESC) a WHERE ROWNUM <= 20) WHERE rn > 10}}: inline view sort trước, lớp giữa dùng ROWNUM cắt 20 dòng đầu, lớp ngoài bỏ 10 dòng. Viết thẳng WHERE ROWNUM BETWEEN 11 AND 20 luôn trả 0 dòng, vì ROWNUM chỉ tăng khi một dòng đã qua điều kiện, nên dòng đầu tiên luôn mang ROWNUM = 1 và bị loại.
 
 ### Keyset pagination
-Giả sử trang cuối có dòng (total_amount = 500, order_id = 12345). Trang sau:
+Giả sử dòng cuối của trang hiện tại là (total_amount = 500, order_id = 12345). Trang sau:
 ~~~sql
 SELECT *
 FROM orders
@@ -14952,22 +14952,22 @@ Oracle không hỗ trợ so sánh row constructor với toán tử nhỏ hơn (c
 Với thứ tự ASC thì dùng >; với DESC thì dùng <. Keyset chỉ nhanh nếu có index trên (total_amount, order_id) hoặc thứ tự sắp xếp khớp; nếu sort key có NULL, xử lý NULLS và đưa NULL vào khóa để kết quả ổn định.
 
 ### Vì sao OFFSET chậm ở trang sâu
-OFFSET 49990 buộc engine xử lý/bỏ qua ~50.000 dòng trước khi trả 10; nếu sort phức tạp, chi tiết tăng theo số dòng đã bỏ. Keyset bắt đầu tại mốc cuối nên chỉ đọc từ đó, phụ thuộc index. COUNT(*) cho tổng số trang cũng có thể rất đắt; UI dùng infinite scroll hoặc ước lượng thay vì luôn count.
+OFFSET 49990 buộc engine xử lý/bỏ qua ~50.000 dòng trước khi trả 10; nếu sort phức tạp, chi phí tăng theo số dòng đã bỏ. Keyset bắt đầu tại mốc cuối nên chỉ đọc từ đó, phụ thuộc index. COUNT(*) cho tổng số trang cũng có thể rất đắt; UI dùng infinite scroll hoặc ước lượng thay vì luôn count.
 
 ### Lỗi hay gặp
 1. ROWNUM cùng block với ORDER BY -> sai; cần inline view/ROW_NUMBER/FETCH.
 2. Thiếu tie-break -> thứ tự đổi, trang trùng/thiếu dòng.
 3. OFFSET lớn chậm; cân nhắc keyset hoặc API theo cursor.
 4. Dữ liệu thay đổi giữa các trang -> trùng/thiếu; dùng snapshot/cursor nếu cần nhất quán.
-5. Sort key có NULL hoặc biểu thức -> index/khung phân sort phức tạp; chuẩn hoá NULL và tie-break.
+5. Sort key có NULL hoặc biểu thức -> khó dùng index và điều kiện keyset phức tạp; chuẩn hoá NULL và tie-break.
 6. FETCH FIRST chỉ 12c+; 11g dùng inline view/ROW_NUMBER.
 7. Đếm tổng quá đắt; tách count hoặc ước lượng.
 
 ### Ví dụ đời thực
-HƯ CẤU: orders 3 triệu, trang 1 200 ms; trang 500 với OFFSET 49990 mất 12 giây; keyset trên (total_amount, order_id) 30-50 ms. Count chiếm 8 giây; UI bỏ count cho infinite scroll, chỉ ước lượng cho trang 1. Khi xoá đơn giữa lúc lướt, trang sau bị lệch và thiếu dòng; báo cáo xuất dùng timestamp snapshot và khóa order_id để ổn định.
+Sàn thương mại điện tử hư cấu ChợPhố: orders 3 triệu, trang 1 mất 200 ms; trang 5.000 (10 dòng/trang) với OFFSET 49990 mất 12 giây; keyset trên (total_amount, order_id) 30-50 ms. Count chiếm 8 giây; UI bỏ count cho infinite scroll, chỉ ước lượng cho trang 1. Khi xoá đơn giữa lúc lướt, trang sau bị lệch và thiếu dòng; báo cáo xuất dùng timestamp snapshot và khóa order_id để ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi phân biệt hai lớp: đúng ngữ pháp và hiệu năng. ROWNUM được gán trước ORDER BY nên câu WHERE ROWNUM <= 10 ORDER BY ... sai; tôi bọc ORDER BY trong inline view rồi ROWNUM ngoài, hoặc dùng FETCH FIRST với 12c+, hoặc ROW_NUMBER cho trang cần số thứ tự. OFFSET/FETCH đơn giản nhưng trang sâu chậm vì phải bỏ qua nhiều dòng; với bảng lớn tôi dùng keyset trên khóa duy nhất (sort key, id), có index và điều kiện đúng chiều. Tôi luôn thêm tie-break để thứ tự ổn định, và nếu dữ liệu thay đổi giữa các trang tôi dùng snapshot/cursor cho báo cáo; cho phân trang thao tác thì chấp nhận dữ liệu mới và ghi rõ. Count tổng tôi chỉ chạy khi cần, vì nó có thể đắt hơn chính dữ liệu."
+"Tôi phân biệt hai lớp: đúng ngữ nghĩa và hiệu năng. ROWNUM được gán trước ORDER BY nên câu WHERE ROWNUM <= 10 ORDER BY ... sai; tôi bọc ORDER BY trong inline view rồi ROWNUM ngoài, hoặc dùng FETCH FIRST với 12c+, hoặc ROW_NUMBER cho trang cần số thứ tự. Nếu phải dùng ROWNUM để lấy trang giữa thì cần hai lớp inline view, vì WHERE ROWNUM BETWEEN 11 AND 20 luôn trả rỗng. OFFSET/FETCH đơn giản nhưng trang sâu chậm vì phải bỏ qua nhiều dòng; với bảng lớn tôi dùng keyset trên khóa duy nhất (sort key, id), có index và điều kiện đúng chiều. Tôi luôn thêm tie-break để thứ tự ổn định, và nếu dữ liệu thay đổi giữa các trang tôi dùng snapshot/cursor cho báo cáo; cho phân trang thao tác thì chấp nhận dữ liệu mới và ghi rõ. Count tổng tôi chỉ chạy khi cần, vì nó có thể đắt hơn chính dữ liệu."
 
 > Senior tip: Không bao giờ dùng ROWNUM cùng block với ORDER BY; nếu cần OFFSET thì thêm khóa duy nhất, và với trang sâu cân nhắc keyset. Luôn kiểm tra plan và số dòng đọc.
 `,
@@ -14983,18 +14983,18 @@ HƯ CẤU: orders 3 triệu, trang 1 200 ms; trang 500 với OFFSET 49990 mất 
   topic: 'sql',
   level: 'senior',
   q: 'Ngày giờ trong Oracle: DATE vs TIMESTAMP (WITH TIME ZONE), TRUNC, ADD_MONTHS, cộng khoảng thời gian, bẫy NLS_DATE_FORMAT; bạn làm sao lọc đúng ngày và migrate an toàn sang Python?',
-  a: `**Tóm tắt:** Oracle DATE là ngày + giờ:phút:giây, không có giây phân; TIMESTAMP có phần lẻ, TIMESTAMP WITH TIME ZONE giữ offset/múi giờ. TRUNC làm tròn về đơn vị (mặc định midnight), ADD_MONTHS xử lý cuối tháng theo quy tắc Oracle, cộng ngày dùng số/INTERVAL, tháng nên dùng ADD_MONTHS. Đừng bọc hàm lên cột khi lọc (mất index); dùng range. NLS_DATE_FORMAT ảnh hưởng chuyển đổi ngầm; luôn dùng format rõ ràng. Khi sang Python, ép về aware UTC hoặc ghi rõ naive/DB timezone và so dữ liệu biên.
+  a: `**Tóm tắt:** Oracle DATE là ngày + giờ:phút:giây, không có phần lẻ của giây; TIMESTAMP có phần lẻ, TIMESTAMP WITH TIME ZONE giữ offset/múi giờ. TRUNC cắt xuống đơn vị (mặc định về midnight), ADD_MONTHS xử lý cuối tháng theo quy tắc Oracle, cộng ngày dùng số/INTERVAL, tháng nên dùng ADD_MONTHS. Đừng bọc hàm lên cột khi lọc (mất index); dùng range. NLS_DATE_FORMAT ảnh hưởng chuyển đổi ngầm; luôn dùng format rõ ràng. Khi sang Python, ép về aware UTC hoặc ghi rõ naive/DB timezone và so dữ liệu biên.
 
 ### Hiểu nhanh
 Giống như bản ghi sự kiện: DATE có ngày và giờ đến giây; TIMESTAMP có thêm phần thập phân, và bản có múi giờ biết nó ở múi nào. Nếu bạn chỉ muốn "ngày", TRUNC về midnight; nếu cần so sánh theo ngày local, phải chọn timezone rõ ràng, không lẫn.
 
 ### Thuật ngữ
-- **DATE**: ngày + giờ:phút:giây (không giây phân).
-- **TIMESTAMP**: ngày + giờ + giây phân; **TIMESTAMP WITH TIME ZONE** lưu offset/múi giờ; **TIMESTAMP WITH LOCAL TIME ZONE** quy về múi DB.
+- **DATE**: ngày + giờ:phút:giây (không có phần lẻ của giây).
+- **TIMESTAMP**: ngày + giờ + phần lẻ của giây; **TIMESTAMP WITH TIME ZONE** lưu offset/múi giờ; **TIMESTAMP WITH LOCAL TIME ZONE** lưu quy về múi DB, khi đọc trả về theo múi của session.
 - **TRUNC(expr, fmt)**: làm tròn xuống theo đơn vị (default DATE: midnight; 'MM': đầu tháng).
 - **ADD_MONTHS(date, n)**: thêm tháng, giữ quy tắc cuối tháng của Oracle.
-- **MONTHS_BETWEEN**: chênh lệch tháng (có thể phân).
-- **NLS_DATE_FORMAT**: định dạng mặc định khi chuyển chuỗi/today implicit; phụ thuộc session/NLS.
+- **MONTHS_BETWEEN**: chênh lệch tháng (có thể có phần lẻ).
+- **NLS_DATE_FORMAT**: định dạng mặc định khi chuyển đổi ngầm giữa chuỗi và DATE; phụ thuộc session/NLS.
 - **Range sargable**: điều kiện trên cột thô để index dùng được.
 
 ### Cơ chế và SQL mẫu
@@ -15005,7 +15005,7 @@ FROM orders
 WHERE order_date >= DATE '2026-12-01'
   AND order_date <  DATE '2026-12-02';
 
--- TRUNC cho báo cáo ngày/month (khi cần gộp, không cần index cho lọc)
+-- TRUNC cho báo cáo ngày/tháng (khi cần gộp, không cần index cho lọc)
 SELECT TRUNC(order_date) AS d, COUNT(*)
 FROM orders
 GROUP BY TRUNC(order_date);
@@ -15013,21 +15013,22 @@ GROUP BY TRUNC(order_date);
 -- ADD_MONTHS cuối tháng
 SELECT ADD_MONTHS(DATE '2026-02-28', 1) AS next_month,
        ADD_MONTHS(DATE '2026-01-31', 1) AS feb_end,
-       MONTHS_BETWEEN(DATE '2026-03-31', DATE '2026-01-31') AS months_diff;
+       MONTHS_BETWEEN(DATE '2026-03-31', DATE '2026-01-31') AS months_diff
+FROM dual;
 ~~~
-ADD_MONTHS('2026-02-28', 1) -> 2026-03-31 vì 28/02 là ngày cuối tháng, Oracle giữ "cuối tháng"; '2026-01-31' + 1 -> 2026-02-28. Date + number = ngày; date + INTERVAL '1' DAY; với tháng dùng ADD_MONTHS (interval month có thể không giống quy tắc cuối tháng). Date - date = số ngày (có thể có phần lẻ nếu khác giờ; TRUNC nếu cần ngày lịch). TIMESTAMP cộng INTERVAL; {{AT TIME ZONE}} chuyển múi giờ.
+ADD_MONTHS(DATE '2026-02-28', 1) -> 2026-03-31 vì 28/02 là ngày cuối tháng, Oracle giữ "cuối tháng"; ADD_MONTHS(DATE '2026-01-31', 1) -> 2026-02-28 vì tháng 2 không có ngày 31; months_diff = 2 vì hai ngày đều là cuối tháng. Date + number = ngày; date + INTERVAL '1' DAY; với tháng dùng ADD_MONTHS, vì DATE '2026-01-31' + INTERVAL '1' MONTH báo lỗi ORA-01839 (không có ngày 31/02). Date - date = số ngày (có thể có phần lẻ nếu khác giờ; TRUNC nếu cần ngày lịch). TIMESTAMP cộng INTERVAL; {{AT TIME ZONE}} chuyển múi giờ.
 
 ~~~sql
 SELECT created_at,
        created_at AT TIME ZONE 'UTC' AS utc_ts,
-       CAST(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE) AS local_date
+       TRUNC(CAST(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)) AS local_date
 FROM events
 WHERE created_at >= TIMESTAMP '2026-12-01 00:00:00 +00:00';
 ~~~
 Nếu cột là TIMESTAMP WITH TIME ZONE, cách này so sánh theo mốc UTC và lấy ngày theo timezone Việt Nam cho báo cáo local.
 
 ### NLS_DATE_FORMAT
-Chuyển đổi ngầm phụ thuộc NLS_DATE_FORMAT: TO_DATE('01/12/2026') có thể là 1 Dec hoặc 4 Dec tuỳ session/region -> sai date âm thầm. Dùng DATE literal hoặc TO_DATE có format rõ: TO_DATE('2026-12-01', 'YYYY-MM-DD'); TO_CHAR(date, 'YYYY-MM-DD') khi xuất. NLS còn ảnh hưởng numeric characters và thứ tự ngày/tháng; app nên set NLS cho session hoặc tránh implicit. SYSDATE là thời gian server (không timezone), SYSTIMESTAMP có timezone; đừng dùng SYSDATE cho dữ liệu có múi giờ.
+Chuyển đổi ngầm phụ thuộc NLS_DATE_FORMAT: TO_DATE('01/12/2026') có thể là ngày 1 tháng 12 (DD/MM) hoặc ngày 12 tháng 1 (MM/DD) tuỳ session/region -> sai date âm thầm. Dùng DATE literal hoặc TO_DATE có format rõ: TO_DATE('2026-12-01', 'YYYY-MM-DD'); TO_CHAR(date, 'YYYY-MM-DD') khi xuất. NLS còn ảnh hưởng numeric characters và thứ tự ngày/tháng; app nên set NLS cho session hoặc tránh implicit. SYSDATE là thời gian server (không timezone), SYSTIMESTAMP có timezone; đừng dùng SYSDATE cho dữ liệu có múi giờ.
 
 ### Pitfall production
 1. WHERE TRUNC(order_date) = DATE '...' làm index trên order_date không dùng được (function on column); dùng range.
@@ -15035,19 +15036,19 @@ Chuyển đổi ngầm phụ thuộc NLS_DATE_FORMAT: TO_DATE('01/12/2026') có 
 3. ADD_MONTHS cuối tháng bất ngờ với hạn thanh toán; test 28/02, 30/04, 31/01.
 4. TIMESTAMP WITH TIME ZONE so sánh theo offset/UTC; DST và grouping theo ngày local phải convert tường minh.
 5. NLS mismatch khi migrate: '03/04/2026' bị hiểu khác; validate dòng đầu và đếm theo ngày.
-6. Driver Python trả DATE thành datetime naive; TIMESTAMP WITH TIME ZONE có thể aware; đừng lẫn, ghi rõ timezone và chuẩn hoá UTC.
+6. python-oracledb (và cx_Oracle trước đó) trả cả DATE lẫn TIMESTAMP WITH TIME ZONE thành datetime naive, offset bị bỏ; đổi sang UTC ngay trong SQL (SYS_EXTRACT_UTC) hoặc lấy offset riêng, rồi gắn timezone tường minh ở Python.
 7. TRUNC timestamp/format không nhất quán với DATE; kiểm tra kiểu trước khi join.
 
 ### Ví dụ đời thực
-HƯ CẤU: cutoff "đơn nhập trước 23:59 hôm nay" dùng order_date = TRUNC(SYSDATE) nhưng có đơn 23:59:59 và dữ liệu TIMESTAMP; đổi sang range < TRUNC(SYSDATE)+1. Một báo cáo dùng TO_CHAR(order_date,'YYYYMMDD') = :d nên scan toàn partition; đổi range, thời gian giảm. Migration CSV có '03/04/2026'; NLS_DATE_FORMAT môi trường khác khiến 1.200 đơn bị đổi ngày 3/4 vs 4/4; thêm format tường minh và kiểm tra ngưỡng ngày.
+Công ty hư cấu GiaoNhanh: cutoff "đơn nhập trước 23:59 hôm nay" dùng order_date = TRUNC(SYSDATE), chỉ khớp đơn đúng 00:00:00 nên bỏ sót mọi đơn có giờ (kể cả đơn 23:59:59); đổi sang range order_date >= TRUNC(SYSDATE) AND order_date < TRUNC(SYSDATE) + 1. Một báo cáo dùng TO_CHAR(order_date,'YYYYMMDD') = :d nên scan toàn partition; đổi range, thời gian giảm. Migration CSV có '03/04/2026'; NLS_DATE_FORMAT môi trường khác khiến 1.200 đơn bị hiểu nhầm giữa ngày 3/4 và 4/3; thêm format tường minh và kiểm tra ngưỡng ngày.
 
 ### Trả lời mẫu khi phỏng vấn
-"DATE trong Oracle có ngày và giờ đến giây, còn TIMESTAMP có phần lẻ, và TIMESTAMP WITH TIME ZONE giữ múi giờ. Tôi lọc theo range trên cột thô, ví dụ >= DATE '2026-12-01' AND < DATE '2026-12-02', vì TRUNC lên cột làm mất index. ADD_MONTHS tôi dùng cho tháng và biết nó giữ quy tắc cuối tháng, còn cộng ngày dùng số hoặc INTERVAL. NLS_DATE_FORMAT là bẫy khi chuyển chuỗi implicit; tôi luôn dùng DATE literal hoặc TO_DATE có format, và TO_CHAR cố định khi xuất. Khi migrate sang Python, tôi chuẩn hoá về aware UTC hoặc ghi rõ DATE là naive theo DB timezone, và kiểm tra bằng dữ liệu biên gồm giờ cuối ngày, cuối tháng và DST."
+"DATE trong Oracle có ngày và giờ đến giây, còn TIMESTAMP có phần lẻ, và TIMESTAMP WITH TIME ZONE giữ múi giờ. Tôi lọc theo range trên cột thô, ví dụ >= DATE '2026-12-01' AND < DATE '2026-12-02', vì TRUNC lên cột làm mất index. ADD_MONTHS tôi dùng cho tháng và biết nó giữ quy tắc cuối tháng, còn cộng ngày dùng số hoặc INTERVAL. Chẳng hạn năm 2026, ADD_MONTHS của 31/01 ra 28/02, còn của 28/02 lại ra 31/03, nên hạn thanh toán phải được test riêng. NLS_DATE_FORMAT là bẫy khi chuyển chuỗi implicit; tôi luôn dùng DATE literal hoặc TO_DATE có format, và TO_CHAR cố định khi xuất. Ví dụ chuỗi 03/04/2026 có thể thành ngày 3 tháng 4 hoặc ngày 4 tháng 3 tuỳ session, mà Oracle không báo lỗi gì. Khi migrate sang Python, tôi chuẩn hoá về aware UTC hoặc ghi rõ DATE là naive theo DB timezone, và kiểm tra bằng dữ liệu biên gồm giờ cuối ngày, cuối tháng và DST."
 
 > Senior tip: Lọc ngày luôn bằng range trên cột thô; TRUNC chỉ để gộp/báo cáo. Với TIMESTAMP WITH TIME ZONE, chọn UTC cho lưu và timezone local chỉ khi hiển thị/groupby ngày local.
 `,
   follow: [
-    'Vì sao ADD_MONTHS với 2026-01-31 không ra 2026-03-02 và bạn xử lý hạn hợp đồng thế nào?',
+    'Vì sao ADD_MONTHS cộng 1 tháng vào 2026-01-31 ra 2026-02-28 chứ không tràn sang 2026-03-03, và bạn xử lý hạn hợp đồng thế nào?',
     'TIMESTAMP WITH LOCAL TIME ZONE khác TIMESTAMP WITH TIME ZONE thế nào khi query/session timezone đổi?',
     'Bạn migrate DATE/TIMESTAMP sang Python/Polars sao cho không sai giờ và không sai số tiền?'
   ],
@@ -15058,10 +15059,10 @@ HƯ CẤU: cutoff "đơn nhập trước 23:59 hôm nay" dùng order_date = TRUN
   topic: 'sql',
   level: 'senior',
   q: 'Transaction và đồng thời trong Oracle: read consistency nhờ undo (không dirty read), SELECT ... FOR UPDATE (NOWAIT/SKIP LOCKED), ORA-01555 snapshot too old và ORA-00060 deadlock. Bạn thiết kế chuyển kho an toàn và xử lý lỗi thế nào?',
-  a: `**Tóm tắt:** Oracle mặc định READ COMMITTED theo statement: mỗi query thấy snapshot tại bắt đầu câu, không dirty read; undo giữ phiên bản cũ cho reader, writer không chờ reader (trừ cần). SELECT FOR UPDATE khoá dòng để chặn sửa/xoá; NOWAIT lỗi ngay nếu đang khoá, SKIP LOCKED bỏ dòng đang khoá (queue), WAIT n. ORA-01555 là query cần undo đã bị ghi đè (undo quá nhỏ/retention thấp, query quá dài); ORA-00060 là deadlock, Oracle chọn nạn nhân rollback; client retry có điều kiện. Thiết kế: transaction ngắn, khóa theo thứ tự, index, tránh DDL trong transaction (Oracle DDL implicit commit), xử lý lỗi ở tầng app.
+  a: `**Tóm tắt:** Oracle mặc định READ COMMITTED theo statement: mỗi query thấy snapshot tại bắt đầu câu, không dirty read; undo giữ phiên bản cũ cho reader, nên reader không chặn writer và writer không chặn reader. SELECT FOR UPDATE khoá dòng để chặn sửa/xoá; NOWAIT lỗi ngay nếu đang khoá, SKIP LOCKED bỏ dòng đang khoá (queue), WAIT n. ORA-01555 là query cần undo đã bị ghi đè (undo quá nhỏ/retention thấp, query quá dài); ORA-00060 là deadlock: Oracle chỉ rollback câu lệnh của một phiên, phiên đó phải tự ROLLBACK transaction rồi retry có điều kiện. Thiết kế: transaction ngắn, khóa theo thứ tự, index, tránh DDL trong transaction (Oracle DDL implicit commit), xử lý lỗi ở tầng app.
 
 ### Hiểu nhanh
-Giống như hai nhân viên sửa cùng một phiếu: một người khoá phiếu, người phải chờ hoặc bỏ qua. Read consistency cho người đọc thấy một phiên bản nhất quán (dùng undo) chứ không thấy dữ liệu nửa chừng. Locks bảo vệ dữ liệu khi viết. Deadlock là hai người chờ từng nhau; hệ thống chọn một bên nhả ra.
+Giống như hai nhân viên sửa cùng một phiếu: một người khoá phiếu, người kia phải chờ hoặc bỏ qua. Read consistency cho người đọc thấy một phiên bản nhất quán (dùng undo) chứ không thấy dữ liệu nửa chừng. Locks bảo vệ dữ liệu khi viết. Deadlock là hai người chờ lẫn nhau; Oracle báo lỗi cho một bên bằng cách huỷ câu lệnh đang chờ, còn bên đó phải tự rollback mới nhả hết khoá.
 
 ### Thuật ngữ
 - **Transaction**: nhóm thao tác commit/rollback toàn bộ.
@@ -15069,24 +15070,24 @@ Giống như hai nhân viên sửa cùng một phiếu: một người khoá phi
 - **Undo**: log/phiên bản cũ dùng để phục vụ đọc và rollback.
 - **Row lock**: khoá dòng; block DML khác trên dòng đó.
 - **FOR UPDATE**: khoá dòng được chọn để cập nhật sau này; NOWAIT/SKIP LOCKED/WAIT.
-- **Deadlock**: hai transaction chờ lock của nhau; Oracle phát hiện và rollback một bên.
+- **Deadlock**: hai transaction chờ lock của nhau; Oracle phát hiện và rollback câu lệnh (không phải cả transaction) của một bên.
 - **ORA-01555**: snapshot too old, undo không đủ.
 - **ORA-00060**: deadlock detected.
 - **Implicit commit**: DDL commit transaction (Oracle).
 
 ### Cơ chế và SQL mẫu
 ~~~sql
--- Chuyển kho: khóa theo thứ tự warehouse_id để giảm deadlock
+-- Chuyển kho một SKU: khóa theo thứ tự warehouse_id để giảm deadlock
 SELECT warehouse_id, on_hand
 FROM inventory
-WHERE warehouse_id IN (:from_wh, :to_wh)
+WHERE sku_id = :sku AND warehouse_id IN (:from_wh, :to_wh)
 ORDER BY warehouse_id
 FOR UPDATE;
 
 UPDATE inventory SET on_hand = on_hand - :qty
-WHERE warehouse_id = :from_wh AND on_hand >= :qty;
+WHERE sku_id = :sku AND warehouse_id = :from_wh AND on_hand >= :qty;
 UPDATE inventory SET on_hand = on_hand + :qty
-WHERE warehouse_id = :to_wh;
+WHERE sku_id = :sku AND warehouse_id = :to_wh;
 COMMIT;
 ~~~
 Cần kiểm tra số dòng ảnh hưởng; nếu không đủ tồn, rollback. FOR UPDATE giữ khoá đến commit/rollback. NOWAIT:
@@ -15099,38 +15100,38 @@ SKIP LOCKED (11g+):
 SELECT * FROM job_queue
 WHERE status = 'READY'
 ORDER BY job_id
-FETCH FIRST 100 ROWS ONLY
 FOR UPDATE SKIP LOCKED;
+-- app/PL-SQL chỉ fetch 100 dòng đầu của cursor (BULK COLLECT ... LIMIT 100)
 ~~~
-Mỗi worker lấy tập dòng chưa khoá, cập nhật status, commit; tránh chờ nhau. Cần theo dõi số dòng còn READY vì SKIP LOCKED có thể bỏ qua việc còn hàng.
+Không ghép FETCH FIRST với FOR UPDATE (ít nhất tới 19c, Oracle báo ORA-02014); còn ROWNUM <= 100 được lọc trước khi bỏ dòng đang khoá nên lô có thể thiếu. Vì vậy mở cursor rồi chỉ fetch đủ một lô: với SKIP LOCKED, dòng chỉ bị khoá khi được fetch (FOR UPDATE thường khoá mọi dòng ngay lúc mở cursor). Mỗi worker lấy tập dòng chưa khoá, cập nhật status, commit; tránh chờ nhau. Cần theo dõi số dòng còn READY vì SKIP LOCKED có thể bỏ qua việc còn hàng.
 
 ### Read consistency và ORA-01555
-Reader không thấy dirty data; query dài có thể cần undo version cũ; nếu undo bị overwrite (undo tablespace nhỏ, UNDO_RETENTION ngắn, hoặc query chạy quá lâu so với retention) -> ORA-01555. Fix: tăng undo/retention, chia query/lô commit, tránh transaction mở rất dài, thu hẹp thời gian query, theo dõi undo usage. Flashback Query AS OF TIMESTAMP cần undo và quyền; không phải cách mặc định cho mọi báo cáo. Undo retention không đủ nếu query dài hơn retention, nên chia nhỏ hoặc tối ưu query.
+Reader không thấy dirty data; query dài có thể cần undo version cũ; nếu undo bị overwrite (undo tablespace nhỏ, UNDO_RETENTION ngắn, hoặc query chạy quá lâu so với retention) -> ORA-01555. Fix: tăng undo/retention, chia query thành các phần ngắn hơn, không commit bên trong vòng lặp đang mở cursor (fetch across commit là nguyên nhân ORA-01555 kinh điển), tránh transaction mở rất dài, thu hẹp thời gian query, theo dõi undo usage. Flashback Query AS OF TIMESTAMP cần undo và quyền; không phải cách mặc định cho mọi báo cáo. Undo retention không đủ nếu query dài hơn retention, nên chia nhỏ hoặc tối ưu query.
 
 ### Deadlock và ORA-00060
-Hai transaction khoá dòng theo thứ tự khác nhau rồi chờ nhau; Oracle phát hiện và chọn một bên làm nạn nhân, rollback để phá deadlock, trả ORA-00060. Fix: cùng một thứ tự truy cập/khoá (kế hoạch ổn định, thường cần index trên khóa; ORDER BY đơn thuần không đảm bảo thứ tự khoá), transaction ngắn, index để tránh scan/khoá thêm dòng, tránh tương tác người dùng trong transaction, retry toàn bộ business transaction với backoff và idempotency. Đừng chỉ retry một câu lệnh nếu các thay đổi trước đó chưa được commit; hãy bắt đầu lại transaction và kiểm tra side effects.
+Hai transaction khoá dòng theo thứ tự khác nhau rồi chờ nhau; Oracle phát hiện, rollback câu lệnh (statement-level) của phiên phát hiện deadlock và trả ORA-00060; transaction đó vẫn giữ các khoá đã lấy trước đó, nên app phải ROLLBACK rồi mới retry. Fix: cùng một thứ tự truy cập/khoá (kế hoạch ổn định, thường cần index trên khóa; ORDER BY đơn thuần không đảm bảo thứ tự khoá), transaction ngắn, index để tránh scan/khoá thêm dòng, tránh tương tác người dùng trong transaction, retry toàn bộ business transaction với backoff và idempotency. Đừng chỉ retry một câu lệnh nếu các thay đổi trước đó chưa được commit; hãy bắt đầu lại transaction và kiểm tra side effects.
 
 ### Pitfall production
 1. Transaction dài giữ lock/undo; batch commit.
 2. Thứ tự khóa phụ thuộc execution plan; chỉ ORDER BY không đảm bảo, cần cùng kế hoạch truy cập hoặc NOWAIT/WAIT + retry.
 3. FOR UPDATE cho query đọc/report -> khoá không cần, gây contention; chỉ dùng khi sẽ cập nhật.
 4. SKIP LOCKED bỏ dòng cần xử lý -> job chạy không đủ; theo dõi số dòng còn lại và reconcile.
-5. ORA-01555 do query quá dài/undo nhỏ; tăng retention không thay thế được việc chia lô.
+5. ORA-01555 do query quá dài/undo nhỏ; tăng retention không thay thế được việc tối ưu hoặc chia nhỏ query.
 6. DDL trong transaction -> implicit commit; cẩn thận migrate.
-7. Retry không idempotent -> trừ hao/duplicate; dùng idempotency key.
+7. Retry không idempotent -> trừ tồn hai lần/duplicate; dùng idempotency key.
 8. Autonomous transaction cho log có thể giữ lock/deadlock; dùng thận trọng.
 
 ### Ví dụ đời thực
-HƯ CẤU: chuyển kho giữa 2 kho lúc 12:00 peak; 30 ORA-00060/phút vì hai luồng cập nhật kho theo thứ tự ngẫu nhiên. Sửa: dùng cùng kế hoạch khoá (index warehouse_id, ORDER BY để ổn định plan), transaction < 2 giây; deadlock về 0, throughput +15%. Một báo cáo tồn chạy 40 phút với UNDO_RETENTION 30 phút gặp ORA-01555; chia query theo ngày và commit từng lô, tăng undo, hết lỗi. Queue dùng SKIP LOCKED; worker crash để lại dòng READY, job reconcile xử lý.
+Công ty hư cấu SaoBắc Logistics: chuyển kho giữa 2 kho lúc 12:00 peak; 30 ORA-00060/phút vì hai luồng cập nhật kho theo thứ tự ngẫu nhiên. Sửa: dùng cùng kế hoạch khoá (index (sku_id, warehouse_id), ORDER BY warehouse_id để mọi luồng khoá theo cùng thứ tự), transaction < 2 giây; deadlock về 0, throughput +15%. Một báo cáo tồn chạy 40 phút với UNDO_RETENTION 30 phút gặp ORA-01555; chia query theo ngày (mỗi phần chạy vài phút), tăng undo, hết lỗi. Queue dùng SKIP LOCKED; worker crash sau khi đã commit trạng thái PROCESSING để lại dòng treo, job reconcile trả các dòng quá hạn về READY.
 
 ### Trả lời mẫu khi phỏng vấn
-"Oracle mặc định READ COMMITTED theo statement, nên mỗi query thấy snapshot tại bắt đầu câu và không dirty read; undo giúp reader thấy phiên bản cũ trong khi writer sửa. Tôi chỉ dùng FOR UPDATE khi sẽ cập nhật, và dùng cùng thứ tự truy cập/khoá để giảm deadlock; NOWAIT khi không muốn chờ, SKIP LOCKED cho job queue. ORA-01555 nghĩa là query cần undo đã bị ghi đè, thường do undo/retention hoặc query quá dài; tôi chia lô, tăng undo hợp lý và tối ưu query. ORA-00060 là deadlock, Oracle chọn nạn nhân rollback; tôi retry toàn bộ business transaction với backoff, đảm bảo idempotent, và sửa thứ tự khóa/index. Transaction ngắn, tránh DDL và tương tác người dùng trong transaction."
+"Oracle mặc định READ COMMITTED theo statement, nên mỗi query thấy snapshot tại bắt đầu câu và không dirty read; undo giúp reader thấy phiên bản cũ trong khi writer sửa. Tôi chỉ dùng FOR UPDATE khi sẽ cập nhật, và dùng cùng thứ tự truy cập/khoá để giảm deadlock; NOWAIT khi không muốn chờ, SKIP LOCKED cho job queue. Với queue tôi không ghép FETCH FIRST với FOR UPDATE mà mở cursor rồi chỉ fetch đủ một lô, và có job đối soát các dòng READY bị bỏ sót. ORA-01555 nghĩa là query cần undo đã bị ghi đè, thường do undo/retention hoặc query quá dài; tôi chia query thành nhiều phần ngắn, tăng undo hợp lý và tối ưu query. ORA-00060 là deadlock: Oracle chỉ rollback câu lệnh của một phiên, nên tôi ROLLBACK cả transaction rồi retry toàn bộ business transaction với backoff, đảm bảo idempotent, và sửa thứ tự khóa/index. Transaction ngắn, tránh DDL và tương tác người dùng trong transaction."
 
 > Senior tip: Với thao tác ghi nhiều dòng, hãy cố định thứ tự khóa và giữ transaction ngắn; với job queue, SKIP LOCKED là mặc định. Xử lý ORA-00060/01555 như lỗi retry/kiến trúc, không chỉ catch và im lặng.
 `,
   follow: [
     'READ COMMITTED trong Oracle có đảm bảo repeatable read không, và khi nào cần SERIALIZABLE?',
-    'Bạn thiết kế job queue với SKIP LOCKED sao cho không mất công việc và không trừ hao?',
+    'Bạn thiết kế job queue với SKIP LOCKED sao cho không mất việc và không xử lý một việc hai lần?',
     'ORA-01555 có thể xảy ra với query ngắn không, và cách đo undo/retention?'
   ],
   tags: ['oracle', 'transaction', 'read consistency', 'undo', 'FOR UPDATE', 'SKIP LOCKED', 'ORA-01555', 'ORA-00060', 'deadlock']
@@ -15143,11 +15144,11 @@ HƯ CẤU: chuyển kho giữa 2 kho lúc 12:00 peak; 30 ORA-00060/phút vì hai
   a: `**Tóm tắt:** PIVOT biến nhiều giá trị hàng thành cột (ví dụ nhập/xuất theo loại), UNPIVOT ngược lại; LISTAGG nối chuỗi trong nhóm (cảnh báo ORA-01489 khi quá 4000 byte). CASE là chuẩn SQL, hỗ trợ range/search/NULL rõ ràng; DECODE Oracle-specific, chủ yếu so sánh bằng = (và NULL = NULL), implicit conversion, khó đọc với logic phức tạp. Báo cáo tồn = mở đầu + nhập - xuất; phải tách grain, tránh fan-out, dùng NVL và GROUP BY đúng.
 
 ### Hiểu nhanh
-Giống như bảng điểm chuyển dòng "toan/lý/hóa" thành cột để so sánh: PIVOT. LISTAGG là gộp các mã hàng trong một nhóm thành một chuỗi, như liệt kê SKU trong một lô. CASE là "nếu ... thì ... khác thì ...", DECODE là bản Oracle gọn hơn nhưng chủ yếu so sánh bằng =.
+Giống như bảng điểm chuyển dòng "toán/lý/hóa" thành cột để so sánh: PIVOT. LISTAGG là gộp các mã hàng trong một nhóm thành một chuỗi, như liệt kê SKU trong một lô. CASE là "nếu ... thì ... khác thì ...", DECODE là bản Oracle gọn hơn nhưng chủ yếu so sánh bằng =.
 
 ### Thuật ngữ
 - **PIVOT**: rows -> columns, với aggregate (SUM/COUNT) và danh sách giá trị IN (...).
-- **UNPIVOT**: columns -> rows; có INCLUDE NULLS để giữ cột NULL.
+- **UNPIVOT**: columns -> rows; mặc định EXCLUDE NULLS bỏ các dòng có giá trị NULL, INCLUDE NULLS để giữ lại.
 - **LISTAGG(expr, delim) WITHIN GROUP (ORDER BY ...)**: nối chuỗi theo nhóm; giới hạn 4000 byte (ORA-01489).
 - **CASE WHEN ... THEN ... ELSE ... END**: chuẩn, nhiều condition, range, NULL.
 - **DECODE(expr, search, result, default)**: Oracle, so sánh bằng =; NULL khớp NULL; implicit conversion.
@@ -15161,7 +15162,7 @@ SELECT warehouse_id,
        TRUNC(movement_date, 'MM') AS month,
        SUM(CASE WHEN movement_type = 'IN' THEN qty ELSE 0 END) AS in_qty,
        SUM(CASE WHEN movement_type = 'OUT' THEN qty ELSE 0 END) AS out_qty,
-       SUM(qty) AS net_qty
+       SUM(CASE WHEN movement_type = 'IN' THEN qty WHEN movement_type = 'OUT' THEN -qty ELSE 0 END) AS net_qty  -- qty lưu dương cho cả IN/OUT
 FROM stock_movements
 WHERE movement_date >= DATE '2026-01-01'
   AND movement_date < DATE '2026-07-01'
@@ -15171,7 +15172,8 @@ PIVOT khi chỉ vài cột cố định:
 ~~~sql
 SELECT *
 FROM (
-  SELECT warehouse_id, TRUNC(movement_date, 'MM') AS month, qty
+  SELECT warehouse_id, TRUNC(movement_date, 'MM') AS month,
+         CASE movement_type WHEN 'IN' THEN qty WHEN 'OUT' THEN -qty ELSE 0 END AS qty  -- đổi dấu OUT như net_qty ở trên
   FROM stock_movements
   WHERE movement_date >= DATE '2026-01-01'
     AND movement_date < DATE '2026-04-01'
@@ -15188,7 +15190,7 @@ SELECT warehouse_id, TRUNC(movement_date, 'MM') AS month,
 FROM stock_movements
 GROUP BY warehouse_id, TRUNC(movement_date, 'MM');
 ~~~
-Nếu chuỗi vượt 4000 byte (mặc định MAX_STRING_SIZE=STANDARD; nếu EXTENDED thì 32767 byte), Oracle báo ORA-01489; một số phiên bản 12.2+ hỗ trợ ON OVERFLOW TRUNCATE, bản cũ phải tách nhóm hoặc xử lý ở app. LISTAGG bỏ qua NULL trong measure_expr; nếu cần giữ nhãn, dùng NVL trước. Nếu cần thứ tự ổn định, phải có WITHIN GROUP (ORDER BY ...); nếu không, thứ tự không được đảm bảo.
+Nếu chuỗi vượt 4000 byte (mặc định MAX_STRING_SIZE=STANDARD; nếu EXTENDED thì 32767 byte), Oracle báo ORA-01489; từ 12.2 có LISTAGG ... ON OVERFLOW TRUNCATE, bản cũ hơn phải tách nhóm hoặc xử lý ở app. LISTAGG bỏ qua NULL trong measure_expr; nếu cần giữ nhãn, dùng NVL trước. Mỗi movement là một dòng nên sku_id lặp lại; từ 19c dùng LISTAGG(DISTINCT sku_id, ',') hoặc lấy DISTINCT trong subquery trước, nếu không chuỗi vừa trùng vừa dễ vượt giới hạn. Nếu cần thứ tự ổn định, phải có WITHIN GROUP (ORDER BY ...); nếu không, thứ tự không được đảm bảo.
 
 UNPIVOT ngược lại (chỉ nêu ý):
 ~~~sql
@@ -15197,7 +15199,7 @@ SELECT sku_id, month, warehouse_id, qty
 FROM inventory_pivot
 UNPIVOT (qty FOR warehouse_id IN (wh1_qty AS 'WH1', wh2_qty AS 'WH2'));
 ~~~
-Mặc định UNPIVOT có thể bỏ hàng/cột NULL; dùng INCLUDE NULLS nếu cần giữ. Đây là cặp đôi: PIVOT cho bảng wide, UNPIVOT cho dữ liệu long.
+Mặc định UNPIVOT (EXCLUDE NULLS) bỏ các dòng có giá trị NULL; dùng INCLUDE NULLS nếu cần giữ. Đây là cặp đôi: PIVOT cho bảng wide, UNPIVOT cho dữ liệu long.
 
 ### CASE vs DECODE
 ~~~sql
@@ -15208,7 +15210,7 @@ DECODE(status, NULL, 'UNKNOWN', 'A', 'ACTIVE', 'I', 'INACTIVE', 'OTHER')
 CASE WHEN status IS NULL THEN 'UNKNOWN'
      WHEN status = 'A' THEN 'ACTIVE'
      WHEN status = 'I' THEN 'INACTIVE'
-     WHEN status IN ('A', 'I') THEN 'ACTIVE'  -- ví dụ logic kép
+     WHEN status LIKE 'X%' THEN 'LEGACY'  -- LIKE: DECODE không viết trực tiếp được
      ELSE 'OTHER'
 END
 ~~~
@@ -15247,14 +15249,14 @@ Mẫu này dùng FULL OUTER JOIN để giữ cả nhập-only và xuất-only; b
 3. UNPIVOT mặc định bỏ NULL -> mất dữ liệu; dùng INCLUDE NULLS nếu cần.
 4. DECODE implicit conversion so sánh số/chuỗi sai kiểu, hoặc NULL logic khác CASE.
 5. Join hai nguồn khác grain -> fan-out, SUM nhân; aggregate trước.
-6. Dùng NVL trong SUM để "sửa" dữ liệu: NVL mỗi dòng có thể khác NVL tổng; hiểu ngữ nghĩa.
+6. Dùng NVL trong aggregate để "sửa" dữ liệu: SUM(NVL(x,0)) và NVL(SUM(x),0) chỉ khác khi không có dòng nào, nhưng AVG(NVL(x,0)) khác AVG(x) vì dòng NULL bị tính vào mẫu số; hiểu ngữ nghĩa.
 7. Bỏ qua tồn âm/điều chỉnh; báo cáo khớp số nhưng sai nghiệp vụ.
 
 ### Ví dụ đời thực
-HƯ CẤU: báo cáo tháng cho 38 kho, 180 SKU. Bảng cũ dùng DECODE lồng 12 mức theo kho/khoản mục, khó sửa; chuyển CASE/PIVOT cho 2 kho chính và CASE cho còn lại. LISTAGG danh sách SKU của một kho lớn vượt 4000 byte -> ORA-01489; tách theo tháng/kho hoặc truncate ở app. Join thẳng sales_lines với po_lines làm SUM xuất nhân đôi vì một đơn có nhiều dòng và nhiều PO; aggregate từng nguồn theo (sku, warehouse, month) rồi FULL OUTER JOIN, đối chiếu 30 ngày khớp.
+Công ty hư cấu PhanPhoi247: báo cáo tháng cho 38 kho, 180 SKU. Bảng cũ dùng DECODE lồng 12 mức theo kho/khoản mục, khó sửa; chuyển CASE/PIVOT cho 2 kho chính và CASE cho còn lại. LISTAGG danh sách SKU của một kho lớn vượt 4000 byte -> ORA-01489 vì sku_id lặp lại theo từng movement; khử trùng (LISTAGG DISTINCT từ 19c) và thêm ON OVERFLOW TRUNCATE để phòng hờ. Join thẳng sales_lines với po_lines làm SUM xuất nhân đôi vì một đơn có nhiều dòng và nhiều PO; aggregate từng nguồn theo (sku, warehouse, month) rồi FULL OUTER JOIN, đối chiếu 30 ngày khớp.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng PIVOT khi cột cố định và cần báo cáo wide; nếu danh sách kho/thành phần thay đổi, CASE hoặc dữ liệu long linh hoạt hơn. LISTAGG nối giá trị trong nhóm, nhưng phải có WITHIN GROUP ORDER BY và kiểm tra giới hạn 4000 byte/ORA-01489; UNPIVOT để ngược lại, nhớ NULL. Về DECODE và CASE: DECODE Oracle-specific, chủ yếu so sánh bằng = và coi NULL = NULL, có implicit conversion; CASE chuẩn, hỗ trợ range/NULL rõ ràng, nên logic phức tạp tôi dùng CASE. Báo cáo tồn tôi tách nhập/xuất theo grain (sku, kho, tháng), aggregate từng nguồn, rồi FULL OUTER JOIN hoặc UNION, thêm snapshot mở đầu và kiểm tra tồn âm, để tránh fan-out khi join bảng chi tiết."
+"Tôi dùng PIVOT khi cột cố định và cần báo cáo wide; nếu danh sách kho/thành phần thay đổi, CASE hoặc dữ liệu long linh hoạt hơn. LISTAGG nối giá trị trong nhóm, nhưng phải có WITHIN GROUP ORDER BY và kiểm tra giới hạn 4000 byte/ORA-01489; UNPIVOT để ngược lại, nhớ NULL. Về DECODE và CASE: DECODE Oracle-specific, chủ yếu so sánh bằng = và coi NULL = NULL, có implicit conversion; CASE chuẩn, hỗ trợ range/NULL rõ ràng, nên logic phức tạp tôi dùng CASE. Ví dụ điều kiện theo khoảng giá trị hay LIKE thì DECODE phải lồng nhiều tầng, còn CASE viết thẳng và người review đọc được ngay. Báo cáo tồn tôi tách nhập/xuất theo grain (sku, kho, tháng), aggregate từng nguồn, rồi FULL OUTER JOIN hoặc UNION, thêm snapshot mở đầu và kiểm tra tồn âm, để tránh fan-out khi join bảng chi tiết. Cuối cùng tôi đối chiếu tổng nhập, xuất với số liệu nguồn ít nhất một tháng trước khi bàn giao báo cáo."
 
 > Senior tip: PIVOT là công cụ báo cáo cột cố định; nếu cột thay đổi, dùng long data/CASE hoặc app. LISTAGG phải kiểm tra độ dài và thứ tự; DECODE chỉ cho ánh xạ đơn giản, CASE cho logic thật.
 `,
