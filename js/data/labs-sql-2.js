@@ -13030,5 +13030,326 @@ END;
     'Quy trình và phòng ngừa ở mức lead: checklist migration dữ liệu lớn (gather, rà bảng khoá hoặc stale, chạy thử job với khối lượng mới), alert thời gian job so với trung vị, runbook trực ca (force, cancel SQL), review script DB không khoá thống kê bảng rỗng, postmortem',
   ],
   tags: ['oracle', 'execution-plan', 'dbms_xplan', 'statistics', 'dbms_stats', 'lock-stats', 'cardinality', 'nested-loops', 'hash-join', 'batch-job', 'data-migration'],
-}
-);
+},
+{
+  id: 'lab-sql-134',
+  category: 'sql',
+  title: 'ADD COLUMN trên bảng phân vùng cha trong giờ cao điểm: tưởng metadata-only nhưng khoá cả 365 partition, 1.400 query xếp hàng và API timeout',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ {{NhaThuongMinh}} chạy {{order-service}} (Spring Boot 3.3, Java 17, HikariCP 30) trên PostgreSQL **16.2** trên RDS, 8 vCPU / 64 GB RAM. Bảng đơn hàng {{orders_month}} (tên legacy) là bảng phân vùng theo **ngày** theo {{created_at}}, có **365 partition** (mỗi partition một ngày); partition đang hot là {{orders_month_20261213}}, tổng **1,84 tỷ dòng** (heap 210 GB). Parent có {{pk_orders_month_id}} ({{id}}), {{ix_orders_month_customer}} trên ({{customer_id, created_at}}), {{ix_orders_month_status}} trên ({{status}}). Cột {{id}}, {{customer_id}}, {{status}}, {{total_amount}} numeric(14,2), {{created_at}} timestamptz. Peak 18.000 đơn/phút, 3.000 request/giây đọc.
+
+**Sự kiện (13/12/2026, 10:05–10:22).** Bộ phận compliance yêu cầu thêm cột {{country_code char(2)}} nullable, không default, để lưu quốc gia của khách. Team đọc tài liệu và nghĩ: "PostgreSQL 11+ thêm cột nullable không default là metadata-only, mất vài mili-giây". Migration Flyway {{V88__add_country_code.sql}} có đúng một câu:
+
+~~~sql
+ALTER TABLE orders_month ADD COLUMN country_code char(2);
+~~~
+
+Chạy lúc 10:05:02, đúng cao điểm. Migration không có {{lock_timeout}}, không có statement_timeout, và Flyway bọc migration trong transaction. Lúc 10:01:18 một job {{import_settlement_20261213}} bắt đầu cập nhật 500.000 dòng trong {{orders_month_20261213}} trong **một transaction duy nhất** (đây là lỗi của job, không phải DDL). Job còn đang chạy lúc 10:05.
+
+Lúc 10:05:03 PostgreSQL cấp ACCESS EXCLUSIVE cho ALTER trên parent, rồi bắt đầu xin lock cho từng partition. Nó gặp partition {{orders_month_20261213}} đang bị job giữ ROW EXCLUSIVE trong transaction dài. ALTER phải chờ partition này, nhưng **đang giữ ACCESS EXCLUSIVE trên parent**, nên mọi truy vấn trên parent đều xếp hàng: 1.412 phiên chờ (SELECT/INSERT/UPDATE), HikariCP 30 connection đều pending, API trả 504 sau 30 giây, p99 28 giây. CPU chỉ 18% và I/O thấp — hệ thống không chờ CPU, chờ khoá.
+
+Job commit 10:22:40. ALTER lấy xong lock partition cuối, cập nhật catalog 365 partition, commit 10:22:47. Tổng 17 phút 45 giây. Cột có ở tất cả partition sau commit. Không có lỗi dữ liệu, chỉ downtime API 17 phút.
+
+**Việc bạn có.** Ba artifact: (1) pg_locks lúc 10:05:30 cho thấy parent đã granted, partition 2026-12-13 đang chờ, job đang giữ RowExclusive, 1.412 waiter; (2) pg_stat_activity cùng lúc: migration wait Lock/relation, job active xact 4 phút 12 giây, các connection app chờ; (3) log Flyway/HikariCP và tiến trình job. Hãy tìm vì sao "thêm cột" mất 17 phút, xử lý ngay khi sự cố lặp lại, và thiết kế migration an toàn cho bảng phân vùng 365 partition (kể cả cột nullable và CREATE INDEX CONCURRENTLY sau đó).`,
+  artifacts: [
+    {
+      name: 'pg-locks-100530.txt',
+      lang: 'text',
+      content: `-- 2026-12-13 10:05:30.000 +07, RDS nhatruongminh-p (PostgreSQL 16.2)
+-- Lọc theo relation orders_month và các partition; đã bỏ các hệ thống không liên quan.
+-- SELECT l.locktype, l.relation::regclass, l.mode, l.granted, l.pid, l.waitstart
+-- FROM pg_locks l WHERE l.relation IN ('orders_month'::regclass) OR l.relation::regclass::text LIKE 'orders_month\_%';
+ locktype | relation | mode | granted | pid | waitstart
+---------+----------+------+---------+-----+-------------------
+ relation | orders_month | AccessExclusiveLock | t | 88421 |
+ relation | orders_month_20261213 | AccessExclusiveLock | f | 88421 | 10:05:03.412+07
+ relation | orders_month_20261213 | RowExclusiveLock | t | 88100 |
+ relation | orders_month | AccessShareLock | t | 91201 |
+ relation | orders_month | RowExclusiveLock | f | 91205 | 10:05:03.118+07
+ relation | orders_month | AccessShareLock | f | 91218 | 10:05:03.240+07
+-- 1.412 dòng tiếp theo: AccessShareLock/RowExclusiveLock granted=false, waitstart sau 10:05:03.120+07.
+-- 88421 = ALTER TABLE orders_month ADD COLUMN country_code char(2); đã giữ AccessExclusive trên parent từ 10:05:03.120.
+-- 88100 = job import_settlement_20261213: UPDATE orders_month_20261213 SET status='SETTLED' WHERE batch_id=$1;
+--        bắt đầu 10:01:18.442, còn ~499.500/500.000 dòng, transaction chưa commit.
+-- Lock theo từng dòng của job nằm ở locktype tuple (page/tuple), không hiện ở bảng relation.
+-- 364 partition khác đã có AccessExclusiveLock granted=t cho 88421; partition 2026-12-13 là partition đang chờ.
+`,
+    },
+    {
+      name: 'pg-stat-activity-100530.txt',
+      lang: 'text',
+      content: `-- 2026-12-13 10:05:30.000 +07, RDS nhatruongminh-p (PostgreSQL 16.2)
+ pid  | state | wait_event_type | wait_event | xact_start | query_start | left(query, 90)
+------+-------+-----------------+------------+------------+-------------+------------------------------------------------
+ 88421 | active | Lock | relation | 10:05:02.880+07 | 10:05:02.901+07 | ALTER TABLE orders_month ADD COLUMN country_code char(2)
+ 88100 | active | | | 10:01:18.442+07 | 10:01:18.500+07 | UPDATE orders_month_20261213 SET status='SETTLED' WHERE batch_id=$1
+ 91201 | active | Lock | relation | 10:05:03.110+07 | 10:05:03.110+07 | SELECT ... FROM orders_month WHERE customer_id=$1
+ 91205 | active | Lock | relation | 10:05:03.118+07 | 10:05:03.118+07 | INSERT INTO orders_month (id, customer_id, status, total_amount, created_at) VALUES (...)
+ 91218 | active | Lock | relation | 10:05:03.240+07 | 10:05:03.240+07 | UPDATE orders_month SET status='SHIPPED' WHERE id=$1
+ 90512 | idle in transaction | | | 10:02:44.100+07 | 10:02:44.100+07 | BEGIN; ... (session orphan, không phải nguyên nhân chính)
+-- 1.412 dòng khác: state=active, wait_event_type=Lock, wait_event=relation, xact_age < 1 phút.
+-- 88421 đã giữ AccessExclusive trên parent, đang chờ partition 2026-12-13; xact_age tại thời điểm chụp = 00:00:27.
+-- 88100 còn ~499.500/500.000 dòng; dự kiến commit 10:22:40.
+-- 90512 idle in_transaction bắt đầu 10:02:44 (2m46s) — có thể dừng nếu an toàn, nhưng không phải nguyên nhân chính.
+`,
+    },
+    {
+      name: 'app-migration-log.txt',
+      lang: 'text',
+      content: `2026-12-13 10:05:02.901 INFO  c.i.FlywayMigrator - Migrating schema "public" to version "88 - add country_code"
+2026-12-13 10:05:03.120 ERROR c.s.OrderController - GET /api/orders?page=0 -> 504 in 30012 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-12-13 10:05:03.184 ERROR c.s.OrderController - GET /api/orders/918233 -> 504 in 30011 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-12-13 10:05:30.000 WARN  com.zaxxer.hikari.HikariPool - Connection is not available, request timed out after 30000ms (total 30/30 pending)
+2026-12-13 10:05:30.010 ERROR c.s.OrderController - POST /api/orders -> 504 in 30009 ms
+2026-12-13 10:22:40.113 INFO  job.import_settlement - Commit 500000 rows in 21m22s (batch_id=SETTLE-20261213)
+2026-12-13 10:22:47.552 INFO  c.i.FlywayMigrator - Successfully applied migration "88 - add country_code" (took 17m45s)
+-- DB CPU 18%, I/O thấp; wait_event Lock/relation chiếm phần lớn. Không có query chậm mới nào.
+-- p99 API 28 giây trong 17 phút; ~6% request 504; recovery ngay sau commit 10:22:47.
+-- Job import_settlement chạy một transaction cho 500.000 dòng (lỗi batch job, không phải DDL).
+`,
+    },
+  ],
+  questions: [
+    'Vì sao ADD COLUMN nullable không default vẫn mất 17 phút trên bảng phân vùng? Giải thích ACCESS EXCLUSIVE, đệ quy parent/partition, lock queue, và vì sao "metadata-only" không có nghĩa "không chờ lock".',
+    'Chẩn đoán bằng số liệu: 1.412 waiter, job 4m12s lúc 10:05:30, ALTER 17m45s. Nếu job commit 10:15 thay vì 10:22, API khôi phục khoảng khi nào? Vì sao 365 partition không phải lý do chính của 17 phút?',
+    'Thiết kế migration an toàn cho bảng phân vùng 365 partition: lock_timeout, autocommit, retry, kiểm tra transaction dài, giờ thấp điểm, và sau khi thêm cột nullable thì xử lý index (CREATE INDEX CONCURRENTLY) và ràng buộc NOT NULL thế nào? Viết lại Flyway migration.',
+  ],
+  hints: [
+    'ADD COLUMN không default (hoặc default không volatile) là metadata-only trên PostgreSQL 11+, không rewrite. Nhưng ALTER TABLE trên bảng phân vùng đệ quy lên parent và mọi partition; mỗi relation cần ACCESS EXCLUSIVE và lock được lấy một cái một. Một transaction dài ở bất kỳ partition nào cũng có thể làm cả lệnh treo, và khi đã giữ ACCESS EXCLUSIVE trên parent thì traffic mới cũng bị block.',
+    'pg_locks: 88421 granted AccessExclusive trên parent, chờ AccessExclusive trên orders_month_20261213 (waitstart 10:05:03.412); 88100 giữ RowExclusive trên partition đó từ 10:01:18; 1.412 waiter nằm sau parent lock. lock_timeout 2s sẽ làm 88421 fail ở 10:05:05 và nhả lock, traffic khôi phục; hoặc chờ job commit/ hủy job an toàn. 365 partition không phải 17 phút rewrite: sau khi job commit, phần còn lại chỉ vài giây.',
+    'Migration an toàn: SET lock_timeout=\'2s\'; SET statement_timeout=\'30s\'; rồi ALTER, chạy autocommit (Flyway executeInTransaction=false) và retry backoff ngoài cao điểm. Trước đó kiểm tra pg_stat_activity/pg_locks cho transaction dài/idle in transaction, xử lý job batch. Sau khi có cột nullable: CREATE INDEX CONCURRENTLY từng partition (không trong transaction) rồi ALTER INDEX ... ATTACH PARTITION, kiểm tra indisvalid; backfill batch, CHECK NOT VALID + VALIDATE, rồi SET NOT NULL. Với NOT NULL, đừng chạy thẳng trên bảng phân vùng lớn.',
+  ],
+  answer: `**Tóm tắt:** {{ALTER TABLE orders_month ADD COLUMN country_code char(2)}} là metadata-only (không rewrite bảng) trên PostgreSQL 11+, nhưng trên bảng phân vùng lệnh này đệ quy lên parent và **365 partition**; mỗi relation cần **ACCESS EXCLUSIVE**, và lock được lấy từng cái một. Job {{import_settlement_20261213}} giữ ROW EXCLUSIVE trên {{orders_month_20261213}} trong một transaction 21 phút, nên ALTER chờ partition đó; trong lúc chờ nó đã giữ ACCESS EXCLUSIVE trên parent, nên 1.412 query và toàn bộ HikariCP xếp hàng (lock convoy). Tổng 17m45s, chủ yếu là thời gian chờ lock, không phải 365 lần rewrite. Sửa: {{lock_timeout}} 2s + autocommit + retry, kiểm tra/xử lý transaction dài trước, chạy giờ thấp điểm; sau đó index {{CREATE INDEX CONCURRENTLY}} từng partition rồi {{ATTACH PARTITION}}, backfill batch, CHECK NOT VALID/VALIDATE, SET NOT NULL.
+
+### Vì sao "metadata-only" vẫn chờ lock
+- PostgreSQL dùng MVCC và lock. SELECT giữ ACCESS SHARE; INSERT/UPDATE/DELETE giữ ROW EXCLUSIVE; ALTER TABLE/DROP/TRUNCATE thường giữ ACCESS EXCLUSIVE, lock mạnh nhất, xung đột với mọi lock khác. AccessExclusiveLock chỉ được cấp khi không có lock nào xung đột; khi nó đang chờ, các lock yếu đến sau cũng xếp sau nó (lock queue FIFO) -> lock convoy.
+- ADD COLUMN không default (hoặc default không volatile) chỉ sửa catalog, không copy bảng: đó là "metadata-only". Nhưng ALTER TABLE vẫn xin ACCESS EXCLUSIVE và **đệ quy** tới partition/con cái: các hành động ADD COLUMN/DROP COLUMN/SET DATA TYPE trên bảng phân vùng áp dụng cho parent và mọi partition (một số hành động như OWNER/TABLESPACE/CLUSTER không đệ quy). Với 365 partition, lệnh phải xin 366 lock (parent + 365), mỗi lock một lần; thời gian làm việc là catalog, nhưng **thời gian chờ** là tổng của các lock chờ.
+- Ví dụ đời thường: muốn thêm một ô vào 365 trang sổ (partition), bạn phải xin phép của chủ mỗi trang; nếu một trang đang bị người khác giữ trong 21 phút, bạn đứng chờ ở đó, và trong khi chờ bạn đã khóa cả cuốn sổ parent (không ai đọc/ghi được).
+- Vì vậy "instant" (không rewrite) không có nghĩa "instant" (không chờ lock). Trên bảng thường, ADD COLUMN nullable mất vài ms chờ; trên bảng phân vùng 365 partition, nếu không có transaction dài, nó cũng nhanh, nhưng một transaction dài ở bất kỳ partition nào đều có thể làm nó treo.
+
+### Nguyên nhân gốc, từng bước
+1. 10:01:18 job {{import_settlement_20261213}} bắt đầu cập nhật 500.000 dòng trong {{orders_month_20261213}} và **chưa commit**; nó giữ ROW EXCLUSIVE trên partition (và row lock trên các dòng). Đây là lỗi thiết kế job: một transaction quá dài cho 500k dòng.
+2. 10:05:02 Flyway chạy {{V88__add_country_code.sql}} trong transaction, không {{lock_timeout}}. Câu ALTER xin ACCESS EXCLUSIVE trên parent; không có reader dài trên parent nên được cấp lúc 10:05:03.120.
+3. ALTER đệ quy tới partition; nó lấy xong các partition trước, rồi tới {{orders_month_20261213}}. Partition này đang có ROW EXCLUSIVE của job, nên ALTER chờ. Trong lúc chờ, ALTER **đang giữ ACCESS EXCLUSIVE trên parent**.
+4. Mọi query mới trên parent (SELECT/INSERT/UPDATE) cần ACCESS SHARE/ROW EXCLUSIVE, xếp sau lock ACCESS EXCLUSIVE đang chờ/đang giữ. 1.412 phiên chờ; HikariCP 30 connection hết, request treo 30 giây, 504, p99 28 giây. CPU 18%, I/O thấp: không phải I/O hay CPU, mà là lock.
+5. 10:22:40 job commit; ALTER lấy được partition cuối, cập nhật catalog 365 partition, commit 10:22:47. Tổng 17m45s; sau khi job commit, phần còn lại chỉ vài giây. Vì vậy 17 phút chủ yếu là 17m37 giây chờ một partition, không phải 365 lần rewrite.
+6. Nguyên nhân gốc là **kết hợp**: (a) job giữ transaction dài; (b) DDL không có lock_timeout/statement_timeout và bọc trong transaction; (c) giả định "metadata-only = instant"; (d) chạy DDL giờ cao điểm trên bảng phân vùng 365 partition. DDL đơn lẻ đúng và an toàn; sự cố do thời điểm và transaction dài.
+
+### Dẫn chứng trích dòng trong artifact
+- **Artifact 1 (pg_locks):** pid 88421 có AccessExclusiveLock trên {{orders_month}} granted=t; cùng pid có AccessExclusiveLock trên {{orders_month_20261213}} granted=f, waitstart 10:05:03.412. pid 88100 có RowExclusiveLock trên {{orders_month_20261213}} granted=t (job). 1.412 dòng tiếp theo là AccessShareLock/RowExclusiveLock granted=false, waitstart sau 10:05:03.120. Lock của job trên từng dòng nằm ở locktype tuple (page/tuple), không phải relation.
+- **Artifact 2 (pg_stat_activity):** 88421 state=active, wait_event_type=Lock, wait_event=relation, xact_start 10:05:02.880. 88100 active, không wait, xact_start 10:01:18.442 (4m12s tại 10:05:30), query UPDATE ... WHERE batch_id. 91201/91205/91218 active, Lock/relation, xact_start sau 10:05:03.110. 90512 idle in_transaction (bổ trợ, không phải nguyên nhân chính).
+- **Artifact 3 (log):** 10:05:03.120 lượt 504 đầu tiên; HikariCP 30/30 pending; 10:22:40 job commit 500.000 dòng sau 21m22s; 10:22:47 Flyway success, tổng 17m45s. DB CPU 18%, I/O thấp; p99 API 28 giây, ~6% request 504 trong 17 phút.
+
+### Cách sửa ngắn hạn (nếu sự cố lặp lại)
+1. Nếu ALTER vẫn đang chạy và cần khôi phục ngay: {{SELECT pg_cancel_backend(88421);}} để hủy ALTER; DDL trong transaction nên rollback hoàn toàn (không còn cột một phần), giải phóng lock parent, traffic khôi phục. Sau đó chờ/retry ở giờ thấp điểm. Nếu job 88100 có thể dừng an toàn, {{pg_cancel_backend(88100)}} hoặc {{pg_terminate_backend(88100)}}; nhưng rollback 500k dòng có thể tốn thời gian và làm job phải làm lại — ưu tiên job được thiết kế để resume/batch.
+2. Đặt {{lock_timeout = '2s'}} (và {{statement_timeout = '30s'}}) cho lần retry. Nếu không lấy được toàn bộ lock trong 2s, ALTER tự hủy và giải phóng lock; retry backoff (5s, 15s, 45s) ngoài cao điểm. Đừng đặt lock_timeout 60s trong giờ cao điểm.
+3. Kiểm tra trước: {{pg_stat_activity}} tìm transaction xact_start cũ (>30 giây) và state idle in transaction; {{pg_locks}} tìm AccessShare/RowExclusive granted lâu trên partition liên quan. Hủy/restart job an toàn nếu được; nếu không, đợi hoặc chạy migration ở cửa sổ bảo trì.
+4. Sau khi khôi phục: thêm alert khi có AccessExclusiveLock chờ >2s trên bảng hot/partitioned và khi transaction mở >60 giây; chạy game day mô phỏng transaction 5 phút trên một partition để xem migration fail-fast/retry.
+
+### Cách sửa dài hạn (migration an toàn cho bảng phân vùng)
+1. **Mọi DDL trên bảng hot** đều đặt lock_timeout ngắn và chạy autocommit: với Flyway, migration này cần {{executeInTransaction=false}} (hoặc script SQL chạy ngoài transaction) để nếu fail thì lock được nhả ngay, không giữ tới commit cuối. Với transaction, lock giữ đến commit; nếu cùng transaction có việc khác lâu, lock càng lâu.
+2. **Thứ tự và retry:** thử với lock_timeout 2s; fail thì backoff và retry, log attempt; chỉ retry khi traffic thấp. Đây là cách thực tế để "đứng chờ ngắn, hủy, thử lại", không phải chờ 20 phút. Nếu bảng quá hot và không có cửa sổ, cân nhắc maintenance window hoặc đồng hồ thay thế (logical replication/swap) cho thay đổi lớn, nhưng ADD COLUMN nullable không cần swap.
+3. **Vì sao không thể bỏ qua partition:** ADD COLUMN trên bảng phân vùng phải có cùng cột ở parent và mọi partition (không dùng ONLY cho ADD COLUMN trên partitioned table); không có cách thêm cột mà không làm việc với 365 partition. Mục tiêu là rút ngắn thời gian chờ từng lock và fail-fast/retry, không phải tránh việc khoá partition.
+4. **Cột nullable, không default:** thêm như trên; bản app cũ vẫn chạy (không biết cột mới), không cần dual-write cho chính cột này. Nếu app mới cần đọc/ghi, deploy code sau migration; nếu cột phải có giá trị ngay, dùng expand/contract bên dưới.
+5. **Index sau khi có cột:** tạo index cho từng partition bằng {{CREATE INDEX CONCURRENTLY}} (không chạy trong transaction block; nếu fail có thể để index INVALID). Trên bảng phân vùng, {{CREATE INDEX CONCURRENTLY}} trên parent thường không hỗ trợ (kiểm tra version); mẫu an toàn là tạo index CONCURRENTLY mỗi partition rồi {{ALTER INDEX ... ATTACH PARTITION}} để gắn vào index của parent, hoặc tạo index parent ở cửa sổ bảo trì. Kiểm tra {{pg_index.indisvalid}}; nếu INVALID, drop/recreate concurrently hoặc {{REINDEX ... CONCURRENTLY}}. Với index trên ({{country_code, created_at}}), mục tiêu là truy vấn theo quốc gia + thời gian, không phải chỉ để "có index".
+6. **Nếu cần NOT NULL/giá trị:** thêm nullable, backfill theo batch (ví dụ 10.000 dòng/lần, commit mỗi batch, theo partition/id), rồi {{ADD CONSTRAINT ... CHECK (country_code IS NOT NULL) NOT VALID}}, {{VALIDATE CONSTRAINT}} (cần SHARE UPDATE EXCLUSIVE, không chặn đọc/ghi), sau đó {{ALTER COLUMN ... SET NOT NULL}} (PostgreSQL 12+ có thể dùng check đã validate để bỏ quét toàn bảng). Đừng đưa NOT NULL ngay trong migration đầu.
+7. **Phòng ngừa/quy trình:** rule review migration yêu cầu lock_timeout + autocommit (khi phù hợp) + kế hoạch retry; batch job phải commit theo batch (10k-50k dòng) hoặc dùng queue, không giữ một transaction cho hàng trăm nghìn dòng; cảnh báo transaction dài và lock wait; chạy migration trên bản restore có cùng số partition và đo thời gian lock; game day; ghi runbook (cancel/retry, ai được pg_cancel_backend, cách xử lý 504). Với bảng 365 partition, đặt lịch migration giờ thấp điểm và tránh cao điểm; nếu thay đổi phức tạp, chia nhỏ nhiều migration (add column -> index -> constraint) thay vì một câu dài.
+
+### Phòng ngừa
+- Chạy DDL giờ thấp điểm, không chạy trên bảng phân vùng hot trong cao điểm; trước mỗi lần chạy kiểm tra {{pg_stat_activity}}/{{pg_locks}} cho transaction dài và {{AccessExclusiveLock}} đang chờ.
+- Mọi migration có {{lock_timeout}} và autocommit/retry; rule review bắt buộc. Batch job commit theo batch (10k-50k dòng), không giữ một transaction cho hàng trăm nghìn dòng.
+- Giám sát lock wait/transaction dài, chạy game day trên restore cùng số partition, đo thời gian lock; ghi runbook cancel/retry và ai được {{pg_cancel_backend}}.
+
+### Trả lời mẫu khi phỏng vấn
+"ADD COLUMN nullable không default là metadata-only trên PostgreSQL 11+, nhưng bảng này là bảng phân vùng 365 partition, nên lệnh đệ quy lên parent và mọi partition, mỗi relation cần ACCESS EXCLUSIVE. Job import giữ một transaction 21 phút trên partition 2026-12-13, nên ALTER chờ; trong lúc chờ nó đã giữ ACCESS EXCLUSIVE trên parent, nên 1.412 query và HikariCP đều xếp hàng, API 504 trong 17 phút. Sửa ngắn hạn là pg_cancel_backend nếu cần, rồi lock_timeout 2s và retry autocommit ngoài cao điểm. Dài hạn là mọi DDL có lock_timeout và chạy ngoài transaction, kiểm tra transaction dài trước, batch job commit theo batch, và sau khi thêm cột nullable thì tạo index CONCURRENTLY từng partition rồi attach, backfill batch, CHECK NOT VALID/VALIDATE, SET NOT NULL. Điểm quan trọng: metadata-only là không rewrite, không phải không chờ lock."
+
+> Senior tip: **Metadata-only là về công việc, không phải về lock.** Một lệnh catalog nhanh vẫn phải xin ACCESS EXCLUSIVE và trên bảng phân vùng phải khoá parent + từng partition; một transaction dài ở bất kỳ partition nào cũng có thể biến "vài mili-giây" thành 17 phút. Hãy đặt lock_timeout 2-5s cho mọi DDL, chạy autocommit/retry, và coi job batch là một phần của rủi ro migration: không cho job giữ transaction dài trên bảng đang có DDL. Trong phỏng vấn, hãy nói rõ "instant work không tức instant lock" và cách đo: pg_locks granted/waitstart, pg_stat_activity wait_event, thời gian commit của job, thời gian hoàn thành migration.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: ADD COLUMN nullable không default là metadata-only/không rewrite, nhưng trên bảng phân vùng lệnh đệ quy parent + 365 partition, mỗi relation cần ACCESS EXCLUSIVE và lock lấy từng cái một; job 88100 giữ ROW EXCLUSIVE trên partition 2026-12-13 trong 21 phút làm ALTER chờ',
+    'Đọc đúng lock convoy: 88421 đã giữ AccessExclusive trên parent từ 10:05:03.120 và chờ partition 2026-12-13 (waitstart 10:05:03.412), nên 1.412 waiter/HikariCP 30/30 block dù ALTER chưa giữ lock partition; CPU 18%/I/O thấp chứng minh chờ lock, không phải CPU/I/O',
+    'Tính đúng thời gian: job commit 10:22:40 sau 21m22s, ALTER commit 10:22:47, tổng 17m45s; 17 phút chủ yếu là 17m37s chờ một partition, không phải 365 lần rewrite; nếu job commit 10:15 thì API khôi phục khoảng 10:15:10',
+    'Đề xuất khẩn cấp hợp lý: pg_cancel_backend cho ALTER (rollback, nhả lock), hoặc hủy/terminates job an toàn; lock_timeout 2s + statement_timeout 30s + retry backoff ngoài cao điểm; cảnh báo không đặt lock_timeout 60s trong peak',
+    'Thiết kế dài hạn đúng: lock_timeout + autocommit/executeInTransaction=false + retry; kiểm tra transaction dài/idle in transaction trước; ADD COLUMN nullable không dual-write; CREATE INDEX CONCURRENTLY từng partition rồi ATTACH PARTITION, kiểm tra indisvalid/REINDEX CONCURRENTLY; backfill batch, CHECK NOT VALID + VALIDATE, SET NOT NULL (PG 12+ dùng check validate)',
+    'Phòng ngừa ở mức lead: rule review migration, batch job commit 10k-50k dòng, cảnh báo transaction dài/lock wait, game day restore cùng 365 partition, runbook cancel/retry, chia nhỏ migration, tránh DDL giờ cao điểm',
+  ],
+  tags: ['postgresql','partitioned-table','alter-table','access-exclusive-lock','lock-timeout','lock-convoy','migration','concurrently','index','flyway','hot-table','ddl'],
+},
+{
+  id: 'lab-sql-135',
+  category: 'sql',
+  title: 'Login chậm 1,9 giây do OR giữa email và phone trong UPDATE: Seq Scan 12,4 triệu dòng, HikariCP cạn và deadlock với job đồng bộ theo id',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ {{AuthService}} (Spring Boot 3.3, Java 17, HikariCP 30) trên PostgreSQL **16.2** trên RDS, 8 vCPU / 64 GB RAM. Bảng {{customers}} có **12.400.000 dòng** (heap 3,8 GB): {{id}} bigint PK, {{email}} text, {{phone}} text, {{status}} text (ACTIVE / LOCKED / PENDING_VERIFY), {{last_login_at}} timestamptz, {{login_count}} bigint. Index: {{pk_customers_id}}, {{idx_customers_email}} (email), {{idx_customers_phone}} (phone). Business rule: email và phone unique, nhưng chưa có unique constraint vì dữ liệu lịch sử có bẩn.
+
+API đăng nhập {{POST /api/auth/login}} nhận {{identifier}} (email hoặc phone) và password. Service dùng một câu UPDATE duy nhất để tránh cửa sổ SELECT rồi UPDATE (race):
+
+~~~sql
+UPDATE customers
+SET last_login_at = now(), login_count = login_count + 1
+WHERE phone = $1 OR email = $1
+RETURNING id, status;
+~~~
+
+**Sự kiện (13/12/2026, 10:00–10:40).** Ngày 11/12 một job nạp 9.200.000 khách mới từ CSV, tổng 12,4 triệu dòng, nhưng không chạy ANALYZE sau khi nạp; last ANALYZE 09/12 23:12 với 3,2 triệu dòng. p99 đăng nhập trước đó 180 ms; từ 12/12 22:00 p99 nh lên 1,9 giây, CPU RDS 72% giờ cao điểm, HikariCP báo "Connection is not available, request timed out after 30000ms" ở ~6% request. EXPLAIN ANALYZE cho UPDATE chọn Seq Scan với Filter ((phone = $1) OR (email = $1)), Rows Removed by Filter 12.399.999, 1.872 ms, dù có 2 index. Planner ước lượng OR khớp ~180.000 dòng (n_distinct email = 3, phone = 2 do thống kê cũ), nên Seq Scan "rẻ" hơn BitmapOr; thực tế 1 dòng. Job đêm {{sync_marketing}} cập nhật 200.000 khách theo id theo thứ tự ngẫu nhiên trong một transaction; vài lần/giờ có deadlock 40P01 giữa login UPDATE (khóa theo thứ tự scan/physical) và job (khóa theo id ngẫu nhiên). Dev nghĩ "PostgreSQL không dùng index vì OR".
+
+**Việc bạn có.** Ba artifact: (1) EXPLAIN ANALYZE trước và sau ANALYZE; (2) EXPLAIN viết lại bằng CTE ids UNION ALL rồi UPDATE theo id; (3) pg_locks, deadlock log và log ứng dụng/HikariCP/job. Hãy giải thích vì sao Seq Scan, BitmapOr làm được gì và giới hạn của nó cho UPDATE, viết lại để chỉ dùng index, xử lý deadlock/lock ordering, và đề xuất thiết kế bền vững (bảng identifier chuẩn hoá / unique constraint) để không lặp lại.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `-- 2026-12-13 10:14:32 +07, RDS auth-primary (PostgreSQL 16.2)
+-- customers: 12,400,000 dòng, heap 3.8 GB
+-- Index: pk_customers_id (id), idx_customers_email (email), idx_customers_phone (phone)
+-- Last ANALYZE: 2026-12-09 23:12 (3,200,000 dòng). Bulk load 9,200,000 dòng on 2026-12-11 02:00-03:10, no ANALYZE.
+
+EXPLAIN (ANALYZE, BUFFERS)
+UPDATE customers
+SET last_login_at = '2026-12-13 10:14:32.118+07', login_count = login_count + 1
+WHERE phone = '09001234567' OR email = '09001234567'
+RETURNING id, status;
+
+QUERY PLAN
+Update on customers (cost=0.00..312456.78 rows=1 width=120) (actual time=1872.115..1872.118 rows=1 loops=1)
+  ->  Seq Scan on customers (cost=0.00..312456.78 rows=1 width=120) (actual time=0.021..1871.402 rows=1 loops=1)
+        Filter: ((phone = '09001234567'::text) OR (email = '09001234567'::text))
+        Rows Removed by Filter: 12399999
+        Buffers: shared hit=12480 read=298400
+Planning Time: 0.238 ms
+Execution Time: 1872.419 ms
+
+-- 12,400,000 dòng; chỉ 1 dòng khớp (phone). 2 index đều tồn tại.
+-- Planner ước lượng OR ~180,000 dòng do stats cũ, nên chọn Seq Scan thay vì BitmapOr.
+`,
+    },
+    {
+      name: 'explain-after.txt',
+      lang: 'text',
+      content: `-- (a) Sau ANALYZE customers (2026-12-13 10:18:00; 12,400,000 dòng, n_distinct email=-0.9999, phone=-0.9999)
+EXPLAIN (ANALYZE, BUFFERS)
+UPDATE customers
+SET last_login_at = now(), login_count = login_count + 1
+WHERE phone = $1 OR email = $1
+RETURNING id, status;
+
+Update on customers (cost=0.43..16.89 rows=1 width=120) (actual time=0.410..0.428 rows=1 loops=1)
+  ->  Bitmap Heap Scan on customers (cost=8.88..16.90 rows=1 width=120) (actual time=0.300..0.400 rows=1 loops=1)
+        Recheck Cond: ((phone = $1) OR (email = $1))
+        Heap Blocks: exact=1
+        ->  BitmapOr (cost=8.88..8.88 rows=2 width=0) (actual time=0.250..0.250 rows=2 loops=1)
+              ->  Bitmap Index Scan on idx_customers_phone (actual time=0.120..0.120 rows=1 loops=1)
+                    Index Cond: (phone = $1)
+              ->  Bitmap Index Scan on idx_customers_email (actual time=0.130..0.130 rows=0 loops=1)
+                    Index Cond: (email = $1)
+Planning Time: 0.310 ms
+Execution Time: 0.452 ms
+
+-- (b) Viết lại: CTE ids UNION ALL 2 nhánh disjoint, UPDATE theo id
+WITH ids AS (
+  SELECT id FROM customers WHERE phone = $1
+  UNION ALL
+  SELECT id FROM customers WHERE email = $1 AND phone IS DISTINCT FROM $1
+)
+UPDATE customers c
+SET last_login_at = now(), login_count = c.login_count + 1
+FROM ids
+WHERE c.id = ids.id
+RETURNING c.id, c.status;
+
+Update on customers c (cost=0.43..16.89 rows=1 width=120) (actual time=0.470..0.510 rows=1 loops=1)
+  ->  Append (cost=0.86..16.45 rows=1 width=120) (actual time=0.300..0.480 rows=1 loops=1)
+        ->  Index Scan using idx_customers_phone on customers (actual time=0.120..0.120 rows=1 loops=1)
+              Index Cond: (phone = $1)
+        ->  Index Scan using idx_customers_email on customers (actual time=0.130..0.130 rows=0 loops=1)
+              Index Cond: (email = $1)
+              Filter: (phone IS DISTINCT FROM $1)
+Planning Time: 0.340 ms
+Execution Time: 0.512 ms
+
+-- UNION ALL + disjoint condition: nhánh email loại row đã khớp phone, trùng id.
+-- Nếu 2 id KHAC nhau khớp (1 theo phone, 1 theo email), CTE trả 2 id và UPDATE cả hai;
+-- app phải kiểm tra rows > 1 là ambiguous (dữ liệu bẩn) và log/alert/từ chối, không tự đoán.
+-- BitmapOr nhanh hơn (0.452 ms) nhưng planner quyết; rewrite đảm bảo index usage và dễ giải thích.
+`,
+    },
+    {
+      name: 'production-logs.txt',
+      lang: 'text',
+      content: `2026-12-13 10:14:30.100 INFO  c.a.AuthService - login identifier=09001234567 took 1873 ms
+2026-12-13 10:14:30.110 INFO  c.a.AuthService - login identifier=09001234567 took 1871 ms
+2026-12-13 10:14:35.001 ERROR c.s.AuthController - POST /api/auth/login -> 504 in 30012 ms
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-12-13 10:14:35.002 WARN  com.zaxxer.hikari.HikariPool - Connection is not available, request timed out after 30000ms (total 30/30 pending)
+2026-12-13 10:14:31.114 +07 ERROR: deadlock detected
+DETAIL: Process 24811 waits for lock on tuple (0,15234) in relation "customers"; blocked by process 24777.
+Process 24777 waits for lock on tuple (0,15240) in relation "customers"; blocked by process 24811.
+HINT: See server log for query details.
+CONTEXT: while updating tuple (0,15234) in relation "customers"
+-- 24811: login UPDATE ... WHERE phone=$1 OR email=$1 (Seq Scan, khoá theo physical order)
+-- 24777: sync_marketing batch UPDATE ... WHERE id IN (...), duyệt id ngẫu nhiên
+2026-12-13 10:20:00 INFO job.sync_marketing - batch 1/8, 25,000 ids, cursor không ORDER BY id
+2026-12-13 10:18:00 INFO db.maintenance - ANALYZE customers (12,400,000 rows)
+-- Sau ANALYZE 10:18: login p99 12 ms; deadlock 0 trong 10:18-10:40.
+`,
+    },
+  ],
+  questions: [
+    'Vì sao planner chọn Seq Scan dù có 2 index? Giải thích OR giữa 2 cột, BitmapOr, ước lượng selectivity, tác động của thống kê cũ; vì sao UPDATE khác SELECT (row lock, RETURNING, transaction).',
+    'So sánh 3 cách: ANALYZE để planner chọn BitmapOr; CTE ids UNION ALL + UPDATE theo id; bảng identifier chuẩn hoá/unique constraint. Đo lại, trade-off, khi nào dùng cái nào; xử lý trường hợp >1 id khớp (ambiguous/dữ liệu bẩn).',
+    'Deadlock/lock ordering: vì sao job theo id ngẫu nhiên và login UPDATE scan physical order có thể deadlock; cách sửa (ORDER BY id, batch, retry 40P01, lock_timeout), và cách đo sau khi sửa (pg_stat_statements, EXPLAIN, p99, deadlock count, lock waits).',
+  ],
+  hints: [
+    'OR giữa 2 cột khác nhau không dùng 1 B-tree; BitmapOr gộp 2 bitmap index scan; planner chọn theo cost; thống kê cũ (3,2 triệu vs 12,4 triệu dòng) làm ước lượng OR ~180.000 nên chọn Seq Scan; ANALYZE có thể cho BitmapOr 0,45 ms. UPDATE vẫn dùng cùng scan, rồi khoá hàng khớp và RETURNING.',
+    'CTE ids UNION ALL: 2 index scan, trả id; nhánh email disjoint (AND phone IS DISTINCT FROM $1) để không trùng id; UPDATE ... FROM ids theo id; nếu 2 id khác nhau khớp, UPDATE cả hai nên app phải kiểm tra rows=1 và xử lý ambiguous; BitmapOr nhanh hơn nhưng planner quyết.',
+    'Deadlock: hai UPDATE khoá tuple theo thứ tự khác nhau; job nên ORDER BY id hoặc cập nhật theo id tăng dần, batch nhỏ; login thường 1 hàng, nhưng CTE 2 hàng thì thứ tự khoá không đảm bảo, nên SELECT id ORDER BY id FOR UPDATE rồi cập nhật theo thứ tự, hoặc retry 40P01 với backoff+jitter + lock_timeout; dài hạn unique/identifier table. Đo lại sau khi sửa.',
+  ],
+  answer: `**Tóm tắt:** Query login dùng {{UPDATE customers ... WHERE phone = $1 OR email = $1 RETURNING id, status}}. OR giữa **hai cột khác nhau** không thể dùng một B-tree duy nhất; planner có thể dùng BitmapOr (gộp hai bitmap index scan) nhưng ở đây thống kê cũ (last ANALYZE 3,2 triệu dòng, bảng 12,4 triệu) làm ước lượng OR ~180.000 dòng, nên Seq Scan rẻ hơn: scan 12,4 triệu dòng, 1.872 ms, chỉ 1 dòng khớp. Vì là UPDATE, sau khi tìm được hàng nó còn khoá hàng và RETURNING; job sync cập nhật 200.000 dòng theo id ngẫu nhiên nên khoá tuple theo thứ tự khác nhau -> deadlock 40P01. Sửa ngắn: ANALYZE để planner chọn BitmapOr (0,45 ms) và/hoặc viết lại CTE ids {{UNION ALL}} hai nhánh disjoint rồi UPDATE theo id (0,512 ms); dài hạn: dọn bẩn, unique constraint hoặc bảng {{customer_identifiers}} chuẩn hoá, job ORDER BY id/batch/retry 40P01, ANALYZE sau bulk load.
+
+### Kiến thức nền: B-tree, OR, BitmapOr, và UPDATE
+- B-tree index hiệu quả cho một cột (hoặc composite theo thứ tự). Với {{phone = $1 OR email = $1}}, không có một index duy nhất thỏa cả hai điều kiện; planner có hai lựa chọn: Seq Scan, hoặc BitmapOr (hai Bitmap Index Scan, gộp bitmap, rồi Bitmap Heap Scan). BitmapOr có thể dùng cho OR giữa các cột/cột khác nhau; nó không "bị cấm" vì OR. Việc planner chọn hay không phụ thuộc cost/ước tính.
+- Với UPDATE, plan là Update -> (scan). Scan tìm các hàng khớp; UPDATE khoá các hàng đó (row lock) và thực hiện thay đổi, RETURNING trả các hàng. Nói cách khác, index giúp **tìm** hàng nhanh, nhưng UPDATE vẫn phải khoá hàng và giữ transaction; Seq Scan 12,4 triệu dòng tốn I/O/CPU ngay cả khi chỉ 1 hàng khớp.
+- Deadlock: hai transaction khoá hàng/tuple theo thứ tự khác nhau tạo chu kỳ; PostgreSQL huỷ một bên với lỗi 40P01 (deadlock_detected). Cách tránh là thứ tự khoá nhất quán (ví dụ tăng dần theo id), batch nhỏ, và retry có backoff.
+
+### Nguyên nhân gốc, từng bước
+1. 11/12 nạp 9,2 triệu dòng (tổng 12,4 triệu) nhưng không ANALYZE; last ANALYZE 09/12 với 3,2 triệu. Thống kê cũ: n_distinct email/phone ~3/2, ước lượng OR khớp ~180.000 dòng.
+2. 12/12 22:00 cao điểm: login gọi UPDATE ... OR. Planner tính Seq Scan rẻ hơn BitmapOr (do ước lượng sai), chọn Seq Scan; scan 12,4 triệu dòng, 1.872 ms, 1 dòng khớp. p99 nh lên 1,9 giây (kể cả chờ connection/lock), CPU 72%, HikariCP 30/30 pending ở đỉnh, ~6% request 504 sau 30 giây.
+3. Job {{sync_marketing}} cập nhật 200.000 khách theo id trong một transaction, duyệt id không theo thứ tự (cursor/queue). Login UPDATE scan theo physical order và khoá tuple; hai bên chạm nhau -> deadlock 40P01 vài lần/giờ (artifact 3). Deadlock là hệ quả của lock ordering không nhất quán, không phải lỗi index.
+4. Nguyên nhân gốc: (a) thống kê lỗi thời sau bulk load; (b) OR giữa hai cột khiến cần 2 index/BitmapOr mà planner chọn sai do ước lượng; (c) UPDATE/lookup bằng OR thay vì một khoá duy nhất; (d) job batch không có thứ tự khoá/transaction dài. Cả bốn cùng gây chậm và deadlock.
+
+### Dẫn chứng
+- Artifact 1: EXPLAIN before: Update on customers -> Seq Scan, Filter OR, Rows Removed 12.399.999, actual 1.872 ms, buffers read 298.400; last ANALYZE 09/12 3,2 triệu; 3 index (pkey, email, phone).
+- Artifact 2: (a) sau ANALYZE: Update -> Bitmap Heap Scan -> BitmapOr -> 2 Bitmap Index Scan, 0,452 ms, Heap Blocks exact=1. (b) CTE ids UNION ALL + UPDATE ... FROM ids: Append -> Index Scan phone (1 row) + Index Scan email (0 row), 0,512 ms; disjoint condition {{AND phone IS DISTINCT FROM $1}} ở nhánh email để không trùng id; nếu 2 id khác nhau khớp, UPDATE cả hai và app phải xử lý ambiguous.
+- Artifact 3: log login 1.873 ms; HikariCP 30/30 pending/504; deadlock log: 24811 waits tuple (0,15234), blocked by 24777; 24777 waits tuple (0,15240), blocked by 24811; CONTEXT updating tuple (0,15234). Job batch 1/8 25.000 ids. Sau ANALYZE 10:18 p99 12 ms, deadlock 0 đến 10:40.
+
+### Cách sửa ngắn hạn
+1. Chạy {{ANALYZE customers}} (hoặc {{ANALYZE customers (email, phone)}}) ngay; đo lại EXPLAIN. Nếu planner chọn BitmapOr (0,452 ms) thì xong cho query hiện tại. Nhưng ANALYZE không sửa deadlock/job và không ngăn tái diễn nếu bulk load không ANALYZE.
+2. Viết lại login bằng CTE ids UNION ALL hai nhánh disjoint rồi UPDATE theo id (artifact 2b). Ưu điểm: buộc dùng 2 index, thời gian 0,512 ms, dễ giải thích; nhược điểm: thêm CTE, nếu dữ liệu bẩn có >1 id thì UPDATE cả nhiều hàng. App phải kiểm tra số dòng trả về: 0 -> invalid credentials; 1 -> đăng nhập; >1 -> log/alert và từ chối (hoặc chọn tài khoản ACTIVE/oldest theo quy tắc rõ ràng), không tự đoán.
+3. Với deadlock: thêm {{lock_timeout = '2s'}} cho session login/batch, và retry lỗi 40P01 với backoff + jitter (tối đa vài lần) ở tầng app/job; job batch nên cập nhật theo id tăng dần (ORDER BY id) hoặc chia batch nhỏ và xử lý id sort; login thường 1 hàng nên ít tham gia deadlock, nhưng CTE 2 hàng thì thứ tự khoá không đảm bảo -> nếu cần chắc chắn, SELECT id ... ORDER BY id FOR UPDATE rồi cập nhật từng id theo thứ tự, hoặc hai UPDATE riêng.
+4. Nếu không thể sửa code ngay: tạm thời ANALYZE + theo dõi; đừng dùng hint ép index cho mọi query (plan có thể đổi); đừng tăng lock_timeout quá dài.
+
+### Cách sửa dài hạn
+1. **Chuẩn hoá dữ liệu/unique:** sau khi dọn bẩn (duplicate email/phone, phiên bản phone +84/space), thêm unique constraint/index trên email và phone (hoặc partial/conditional nếu NULL được phép). Unique biến lookup "email OR phone" thành một khoá duy nhất? Vẫn cần OR nếu API nhận cả hai; nhưng unique giúp phát hiện ambiguous và cho planner ước lượng chính xác (1 dòng). Nếu business cho phép một cột duy nhất, cân nhắc một bảng {{customer_identifiers (customer_id, type, value)}} với unique (type, value) hoặc unique trên value sau khi chuẩn hoá; API tra một dòng theo identifier, không OR hai cột. Đây là thiết kế bền vững hơn, nhưng cần migration/dọn dữ liệu và sửa code.
+2. **Quy trình thống kê:** mọi bulk load/ETL phải chạy ANALYZE (hoặc tự động) ngay sau khi nạp; đặt autovacuum/analyze đúng scale cho bảng lớn; theo dõi stale stats; với bảng rất lớn, cân nhắc extended statistics nếu có tương quan (không giải quyết OR hai cột, nhưng giúp ước lượng). Đặt test/CI chạy EXPLAIN cho query chính trên dữ liệu representative và cảnh báo nếu plan đổi từ Index Scan/BitmapOr sang Seq Scan (pg_stat_statements/plan monitoring).
+3. **Job batch:** cập nhật theo id tăng dần, batch 5.000-20.000 dòng, commit mỗi batch; tránh một transaction 200k dòng; nếu phải giữ transaction, dùng deadlock retry và lock_timeout; log tiến trình/resumable. Với login, mỗi request một transaction ngắn; không gọi external API trong transaction.
+4. **Đo lại và phòng ngừa:** EXPLAIN (ANALYZE, BUFFERS) trước/sau; pg_stat_statements theo query hash; p95/p99 login, CPU, HikariCP pending/connection timeout, deadlock count (pg_stat_database.deadlocks), lock waits (pg_locks/log_lock_waits). Đặt alert p99 > ngưỡng, deadlock > 0, lock wait > 2s. Game day: bulk load không ANALYZE + chạy login đồng thời để thấy lỗi.
+
+### Phòng ngừa
+- ANALYZE ngay sau bulk load/ETL, đặt autovacuum/analyze đúng scale, theo dõi stale stats; dọn bẩn rồi thêm unique constraint hoặc bảng {{customer_identifiers}}.
+- Job batch cập nhật theo id tăng dần, batch nhỏ và commit mỗi batch; retry 40P01 có backoff+jitter, {{lock_timeout}} ngắn; không gọi API ngoài trong transaction login.
+- Đo p95/p99, deadlock count, lock wait và plan (EXPLAIN/pg_stat_statements); đặt alert và game day; test/CI EXPLAIN trên dữ liệu representative.
+
+### Trả lời mẫu khi phỏng vấn
+"Login dùng UPDATE ... WHERE phone = $1 OR email = $1. OR giữa hai cột không dùng được một B-tree; planner có thể dùng BitmapOr nhưng thống kê cũ sau khi nạp 9,2 triệu dòng (last ANALYZE 3,2 triệu) làm ước lượng OR ~180.000, nên nó chọn Seq Scan: 12,4 triệu dòng, 1,872 giây, chỉ 1 dòng khớp. Vì là UPDATE, nó còn khoá hàng và RETURNING; job sync cập nhật 200.000 dòng theo id ngẫu nhiên nên khoá tuple theo thứ tự khác nhau, gây deadlock 40P01. Sửa ngắn: ANALYZE để BitmapOr 0,452 giây, hoặc viết CTE ids UNION ALL hai nhánh disjoint rồi UPDATE theo id 0,512 giây; app kiểm tra >1 id là ambiguous. Dài hạn: dọn bẩn và unique constraint hoặc bảng customer_identifiers, job ORDER BY id/batch/retry 40P01, ANALYZE sau bulk load, đo p99/deadlock/lock wait."
+
+> Senior tip: **OR không phải lúc nào cũng lỗi index; đôi khi lỗi là ước lượng và thứ tự khoá.** Với hai cột, BitmapOr là lựa chọn đúng về mặt kế hoạch, nhưng planner chọn theo cost và thống kê; bulk load phải ANALYZE ngay. Với UPDATE, index chỉ giúp tìm hàng, còn deadlock đến từ thứ tự khoá của job. Hãy đo ba thứ cùng nhau: plan (EXPLAIN ANALYZE), thời gian/rows, và deadlock/lock wait; sửa OR mà bỏ qua lock ordering chỉ là nửa giải pháp.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: OR giữa hai cột khác nhau không dùng một B-tree; BitmapOr khả thi nhưng planner chọn theo cost; thống kê cũ (3,2 triệu vs 12,4 triệu) làm ước lượng OR ~180.000 nên Seq Scan; thực tế 1 dòng, scan 12,4 triệu, 1.872 ms',
+    'Hiểu bản chất UPDATE: scan tìm hàng rồi row lock/RETURNING; BitmapOr/Index Scan dùng được; CTE ids UNION ALL hai nhánh disjoint rồi UPDATE ... FROM ids theo id; disjoint condition AND phone IS DISTINCT FROM $1; >1 id là ambiguous phải xử lý',
+    'So sánh ANALYZE/BitmapOr (0,452 ms) vs UNION ALL rewrite (0,512 ms) vs bảng customer_identifiers/unique constraint; nêu trade-off, khi nào chọn, và đo lại; không chỉ nói "viết UNION ALL"',
+    'Giải thích deadlock: job duyệt id ngẫu nhiên trong một transaction, login UPDATE khoá theo physical order, hai tuple (0,15234)/(0,15240) chéo nhau -> 40P01; cách sửa ORDER BY id/batch nhỏ/retry backoff+jitter/lock_timeout, hoặc SELECT ... ORDER BY id FOR UPDATE rồi cập nhật theo thứ tự',
+    'Dẫn chứng đủ: EXPLAIN before Seq Scan/Filter/Rows Removed 12.399.999/1.872 ms; after BitmapOr 0,452 ms; UNION ALL 0,512 ms; deadlock tuple log; HikariCP 30/30; ANALYZE 10:18 sau đó p99 12 ms/deadlock 0',
+    'Phòng ngừa: ANALYZE sau bulk load/autovacuum đúng scale, unique sau khi dọn bẩn, test/CI EXPLAIN, job batch commit theo batch và ORDER BY id, alert p99/deadlock/lock wait, game day; nêu hạn chế của hint ép index',
+  ],
+  tags: ['postgresql','or','bitmapor','union-all','update','deadlock','lock-ordering','index','statistics','stale-stats','login','hot-table'],
+});
