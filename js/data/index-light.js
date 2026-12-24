@@ -4643,6 +4643,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jvm-052","track":"jvm","order":52,"title":"Safepoint va Stop-the-World: JVM ngung toan bo thread khi nao, va doc GC log phat hien pause dai","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jvm-053","track":"jvm","order":53,"title":"Thread dump khi JVM không báo deadlock: phân biệt deadlock nội bộ, giữ khoá chờ I/O và pool cạn qua chuỗi dump","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-jvm-054","track":"jvm","order":54,"title":"Memory leak cache static không giới hạn: entry nhỏ nhưng value giữ object graph lớn, đo retained và sửa bằng giới hạn + LRU","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-jvm-055","track":"jvm","order":55,"title":"JIT compiler: C1, C2, tiered compilation và deoptimization — vì sao method đột nhiên chậm sau khi \"compile\"","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-jvm-056","track":"jvm","order":56,"title":"JFR (Java Flight Recorder): continuous profiling trên production — event, overhead và chẩn đoán CPU/allocation","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-sql-001","track":"sql","order":1,"title":"Join từ bên trong: nested loop, hash join, merge join và đếm phép so sánh","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-sql-002","track":"sql","order":2,"title":"Offset và keyset pagination: vì sao trang càng xa càng chậm","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-sql-003","track":"sql","order":3,"title":"Window function: ROW_NUMBER, RANK và running total, tự cài bằng Java","level":"senior","minutes":30,"ex":1},

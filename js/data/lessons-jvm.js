@@ -16831,4 +16831,502 @@ class PriceCache {
     "OOM"
   ]
 },
+{
+  id: 'lesson-jvm-055',
+  track: 'jvm',
+  order: 55,
+  title: 'JIT compiler: C1, C2, tiered compilation và deoptimization — vì sao method đột nhiên chậm sau khi "compile"',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu pipeline JVM: interpreter → C1 (client) → C2 (server), tiered compilation các level 0-4',
+    'Hiểu hotness counter (invocation + backedge) quyết định khi nào compile',
+    'Nhận diện deoptimization: khi assumption bị phá (class loading mới, type profile thay đổi) method bị "đẩy về interpreter"',
+    'Đọc được -XX:+PrintCompilation và nhận ra deoptimization event',
+    'Biết code cache, ReservedCodeCacheSize và vì sao đầy code cache làm JVM ngừng compile'
+  ],
+  body: `**Tóm tắt:** JVM không biên dịch mọi method ngay từ đầu. Nó bắt đầu bằng interpreter (chậm nhưng nhanh khởi động), rồi khi method "nóng" (được gọi nhiều) JVM biên dịch nó bằng C1 (nhanh, tối ưu cơ bản) hoặc C2 (chậm hơn, tối ưu mạnh). Đây là **tiered compilation** (level 0-4). Khi assumption của C2 bị phá (class mới load, type profile thay đổi), method bị **deoptimization** — quay về interpreter → latency spike đột ngột. Bài học dạy cách đọc -XX:+PrintCompilation, nhận ra deoptimization, và hiểu code cache.
+
+### 1) Ba tầng thực thi: interpreter, C1, C2
+
+| Tầng | Tốc độ compile | Tốc độ chạy | Mục đích |
+|---|---|---|---|
+| Interpreter (level 0) | không compile | chậm nhất | khởi động nhanh, thu profile (type, branch) |
+| C1 (level 1-3) | nhanh | trung bình | compile sớm khi method warm, tối ưu cơ bản |
+| C2 (level 4) | chậm | nhanh nhất | compile khi method hot, tối ưu mạnh (inlining, escape analysis, vectorization) |
+
+Tiered compilation mặc định bật từ JDK 8. JVM tự quyết định level dựa trên hotness.
+
+### 2) Hotness counter: khi nào compile
+
+Mỗi method có hai counter:
+- **Invocation counter**: đếm số lần method được gọi.
+- **Backedge counter**: đếm số lần nhảy ngược (vòng lặp).
+
+Khi counter vượt ngưỡng (Tier3InvocationThreshold, Tier4InvocationThreshold), method được đưa vào queue compile. Vòng lặp lớn có thể trigger compile qua backedge counter trước khi invocation counter đủ.
+
+### 3) Deoptimization: khi assumption bị phá
+
+C2 compile method dựa trên **assumption** thu từ profile:
+- "Method foo() chỉ nhận Integer, không nhận String" → C2 inline type check.
+- "Class Bar không có subclass" → C2 devirtualize call.
+
+Khi assumption bị phá (class mới load implement interface, type profile thay đổi), C2 phải **deoptimize**: quay về interpreter, rồi compile lại với profile mới. Deoptimization tạo latency spike đột ngột: method đang chạy nhanh bỗng chậm.
+
+Dấu hiệu: log -XX:+PrintCompilation có dòng có ký tự % (deoptimization) hoặc "made not entrant".
+
+### 4) Code cache
+
+Code compiled lưu trong code cache (native memory, không phải heap). Kích thước mặc định ~240 MB khi tiered bật. Khi đầy, JVM ngừng compile → method chạy interpreter → throughput giảm. Theo dõi: jcmd <pid> Compiler.codecache.
+
+### 5) Ví dụ đời thực
+
+Service thanh toán peak 12.000 TPS, p99 45 ms. Sau deploy mới, p99 nhảy lên 380 ms trong 2 phút rồi tự hạ. Nguyên nhân: method calculateFee() được C2 compile với assumption "chỉ có 3 loại fee". Deploy thêm loại fee thứ 4 → class mới load → deoptimization → method quay về interpreter 30 giây → C2 compile lại. Sửa: warm-up endpoint trước khi traffic thật, hoặc -XX:+TieredCompilation với threshold thấp hơn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"JVM bắt đầu bằng interpreter, rồi compile method nóng bằng C1 rồi C2 (tiered). C2 tối ưu dựa trên assumption từ profile; khi assumption bị phá (class mới load, type thay đổi), method bị deoptimization về interpreter → latency spike. Code cache đầy cũng làm JVM ngừng compile. Tôi đọc -XX:+PrintCompilation để thấy deoptimization event, và theo dõi code cache usage."
+
+> Senior tip: Deoptimization không phải bug JVM — đó là cơ chế an toàn. Nhưng nếu xảy ra thường xuyên (class loading liên tục trong hot path), đó là vấn đề kiến trúc. Luôn warm-up endpoint và tránh class loading trong request path.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "JIT là gì, C1 vs C2 khác nhau thế nào?", "Deoptimization xảy ra khi nào?", "Code cache đầy thì sao?", "Tiered compilation level 0-4 là gì?". Trả lời ngắn: interpreter → C1 → C2; deoptimization khi assumption bị phá; code cache đầy ngừng compile; level 0-4 từ interpreter đến C2 tối ưu mạnh.`,
+  exercises: [
+    {
+      title: 'HotnessTracker: mô phỏng tiered compilation hotness counter',
+      prompt: `Viết class {{HotnessTracker}} mô phỏng cơ chế hotness counter của JVM tiered compilation. Method được gọi nhiều lần sẽ "compile" (chuyển từ interpreter sang compiled) khi đạt threshold.
+
+Yêu cầu:
+- Constructor {{HotnessTracker(int compileThreshold)}}: threshold > 0, ném IllegalArgumentException nếu sai.
+- {{void invoke()}}: tăng invocation counter; nếu counter >= threshold và chưa compile → compile (đánh dấu compiled = true, ghi lại invocationAtCompile). Mỗi lần invoke sau khi compile vẫn tăng counter.
+- {{boolean isCompiled()}}: method đã được compile chưa.
+- {{int invocationCount()}}: số lần invoke.
+- {{int invocationAtCompile()}}: invocation count tại thời điểm compile (-1 nếu chưa compile).
+- {{void reset()}}: reset counter về 0, compiled về false, invocationAtCompile về -1.
+
+Ví dụ: threshold=3; invoke() 3 lần → isCompiled()=true, invocationAtCompile()=3.`,
+      starter: `class HotnessTracker {
+    HotnessTracker(int compileThreshold) { throw new UnsupportedOperationException("TODO"); }
+    void invoke() { throw new UnsupportedOperationException("TODO"); }
+    boolean isCompiled() { throw new UnsupportedOperationException("TODO"); }
+    int invocationCount() { throw new UnsupportedOperationException("TODO"); }
+    int invocationAtCompile() { throw new UnsupportedOperationException("TODO"); }
+    void reset() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expectIae(Runnable r) {
+        try { r.run(); } catch (IllegalArgumentException e) { return; }
+        throw new AssertionError("phai nem IllegalArgumentException");
+    }
+    public static void main(String[] args) {
+        check("threshold phai > 0", () -> {
+            expectIae(() -> new HotnessTracker(0));
+            expectIae(() -> new HotnessTracker(-1));
+        });
+        check("chua compile truoc khi dat threshold", () -> {
+            HotnessTracker t = new HotnessTracker(3);
+            t.invoke();
+            t.invoke();
+            eq(false, t.isCompiled());
+            eq(2, t.invocationCount());
+            eq(-1, t.invocationAtCompile());
+        });
+        check("compile khi dat threshold", () -> {
+            HotnessTracker t = new HotnessTracker(3);
+            t.invoke();
+            t.invoke();
+            t.invoke();
+            eq(true, t.isCompiled());
+            eq(3, t.invocationCount());
+            eq(3, t.invocationAtCompile());
+        });
+        check("compile chi mot lan", () -> {
+            HotnessTracker t = new HotnessTracker(2);
+            t.invoke();
+            t.invoke();
+            t.invoke();
+            t.invoke();
+            eq(true, t.isCompiled());
+            eq(2, t.invocationAtCompile());
+            eq(4, t.invocationCount());
+        });
+        check("reset xoa trang thai", () -> {
+            HotnessTracker t = new HotnessTracker(2);
+            t.invoke();
+            t.invoke();
+            eq(true, t.isCompiled());
+            t.reset();
+            eq(false, t.isCompiled());
+            eq(0, t.invocationCount());
+            eq(-1, t.invocationAtCompile());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class HotnessTracker {
+    private final int compileThreshold;
+    private int invocationCount;
+    private boolean compiled;
+    private int invocationAtCompile = -1;
+
+    HotnessTracker(int compileThreshold) {
+        if (compileThreshold <= 0) throw new IllegalArgumentException("compileThreshold phai > 0: " + compileThreshold);
+        this.compileThreshold = compileThreshold;
+    }
+
+    void invoke() {
+        invocationCount++;
+        if (!compiled && invocationCount >= compileThreshold) {
+            compiled = true;
+            invocationAtCompile = invocationCount;
+        }
+    }
+
+    boolean isCompiled() { return compiled; }
+    int invocationCount() { return invocationCount; }
+    int invocationAtCompile() { return invocationAtCompile; }
+
+    void reset() {
+        invocationCount = 0;
+        compiled = false;
+        invocationAtCompile = -1;
+    }
+}`,
+      hints: [
+        'Dùng biến int invocationCount, boolean compiled, int invocationAtCompile.',
+        'invoke(): tăng counter trước, rồi kiểm tra threshold.',
+        'Compile chỉ xảy ra một lần: kiểm tra !compiled trước khi set.',
+        'reset(): đặt lại tất cả biến về trạng thái ban đầu.'
+      ],
+      explain: 'HotnessTracker mô phỏng JVM tiered compilation: method bắt đầu interpreter (chưa compile), khi invocation counter đạt threshold thì "compile" (C1/C2). Compile chỉ xảy ra một lần; sau đó method chạy compiled code. reset() mô phỏng deoptimization: method quay về interpreter, counter về 0.'
+    }
+  ],
+  check: [
+    {
+      q: 'JVM tiered compilation có các level nào?',
+      options: ['0 (interpreter), 1-3 (C1), 4 (C2)', '0 (C2), 1-3 (C1), 4 (interpreter)', 'Chỉ có 2 level: interpreted và compiled', '0 (interpreter), 1 (C2), 2-4 (C1)'],
+      answer: 0,
+      explain: 'Level 0 là interpreter (thu profile), level 1-3 là C1 (compile nhanh, tối ưu cơ bản), level 4 là C2 (compile chậm, tối ưu mạnh). JVM tự quyết định level dựa trên hotness counter.'
+    },
+    {
+      q: 'Deoptimization xảy ra khi nào?',
+      options: ['Khi method được gọi lần đầu', 'Khi assumption của C2 bị phá (class mới load, type profile thay đổi)', 'Khi heap đầy', 'Khi GC chạy'],
+      answer: 1,
+      explain: 'C2 compile method dựa trên assumption từ profile. Khi assumption bị phá (class mới load implement interface, type profile thay đổi), C2 phải deoptimize về interpreter rồi compile lại → latency spike đột ngột.'
+    },
+    {
+      q: 'Code cache đầy thì JVM làm gì?',
+      options: ['Tăng heap tự động', 'Ngừng compile method mới, method chạy interpreter → throughput giảm', 'Restart JVM', 'Xoá code cache cũ'],
+      answer: 1,
+      explain: 'Code cache đầy → JVM không compile method mới → method chạy interpreter → throughput giảm đột ngột. Theo dõi qua jcmd <pid> Compiler.codecache.'
+    }
+  ],
+  related: ['jvm-003', 'jvm-012', 'jvm-015'],
+  tags: ['JIT', 'C1', 'C2', 'tiered compilation', 'deoptimization', 'code cache', 'hotness counter', 'PrintCompilation']
+},
+{
+  id: 'lesson-jvm-056',
+  track: 'jvm',
+  order: 56,
+  title: 'JFR (Java Flight Recorder): continuous profiling trên production — event, overhead và chẩn đoán CPU/allocation',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hiểu JFR là gì: event-based recording built-in JDK 11+, overhead < 1%',
+    'Biết các event quan trọng: CPULoad, GCHeapSummary, ObjectAllocationSample, JavaMonitorEnter, SocketRead',
+    'Biết cách start/stop recording bằng jcmd và phân tích bằng JMC',
+    'Phân biệt JFR (event-based) với async-profiler (sampling-based)',
+    'Viết được event recorder đơn giản mô phỏng JFR: record event, aggregate by type, find top'
+  ],
+  body: `**Tóm tắt:** JFR (Java Flight Recorder) là công cụ profiling built-in trong JDK 11+ (JDK 8 cần unlock commercial features). Nó ghi **event** (không phải sampling như async-profiler) với overhead < 1%, chạy được liên tục trên production. Bài học dạy các event quan trọng, cách start/stop recording bằng jcmd, phân tích bằng JMC, và phân biệt với async-profiler.
+
+### 1) JFR là gì
+
+JFR ghi lại các **event** do JVM phát ra: GC, thread, I/O, allocation, lock contention, class loading... Mỗi event có timestamp, thread, stack trace (tuỳ chọn). Dữ liệu lưu trong file .jfr, phân tích bằng JMC (Java Mission Control) hoặc jfr tool (JDK 14+).
+
+Overhead thường < 1% CPU khi bật continuous recording với default settings. Đây là lý do JFR chạy được trên production liên tục.
+
+### 2) Các event quan trọng
+
+| Event | Ý nghĩa | Khi nào dùng |
+|---|---|---|
+| jdk.CPULoad | CPU usage theo thời gian | phát hiện CPU spike |
+| jdk.GCHeapSummary | heap usage sau mỗi GC | phát hiện memory leak |
+| jdk.ObjectAllocationSample | sampling allocation theo stack | tìm allocation hotspot |
+| jdk.JavaMonitorEnter | lock contention (blocked time) | tìm lock nóng |
+| jdk.SocketRead / SocketWrite | I/O latency | tìm downstream chậm |
+| jdk.ThreadStart / ThreadEnd | thread lifecycle | phát hiện thread leak |
+| jdk.OldObjectSample | object sống lâu kèm GC root path | chẩn đoán memory leak |
+
+### 3) Cách sử dụng
+
+Start recording:
+~~~bash
+jcmd <pid> JFR.start name=rec settings=profile duration=60s filename=rec.jfr
+~~~
+
+Continuous recording (chạy mãi):
+~~~bash
+jcmd <pid> JFR.start name=continuous settings=default maxsize=500m maxage=1h
+~~~
+
+Dump recording:
+~~~bash
+jcmd <pid> JFR.dump name=continuous filename=dump.jfr
+~~~
+
+Phân tích:
+~~~bash
+jfr print --events jdk.CPULoad dump.jfr
+jfr summary dump.jfr
+~~~
+
+Hoặc mở trong JMC (GUI).
+
+### 4) JFR vs async-profiler
+
+| | JFR | async-profiler |
+|---|---|---|
+| Cơ chế | event-based (JVM phát event) | sampling-based (signal handler) |
+| Overhead | < 1% | ~1-3% (tùy sampling rate) |
+| CPU profiling | sampling (jdk.ExecutionSample) | sampling CPU time chính xác hơn |
+| Allocation profiling | sampling (ObjectAllocationSample) | allocation profiling chính xác hơn |
+| Lock profiling | jdk.JavaMonitorEnter (blocked time) | lock profiling |
+| I/O profiling | jdk.SocketRead/Write | I/O profiling |
+| Continuous | có (built-in) | cần external tool |
+
+Kết hợp cả hai: JFR cho continuous monitoring, async-profiler cho deep dive.
+
+### 5) Ví dụ đời thực
+
+Service e-commerce peak 8.000 TPS. P99 nhảy từ 80 ms lên 400 ms. JFR continuous recording cho thấy jdk.ObjectAllocationSample tập trung ở JsonParser.parse() — mỗi request parse JSON 2 MB, tạo 15.000 object ngắn hạn. GC young gen chạy mỗi 200 ms, pause 15 ms. Sửa: cache parsed object, dùng streaming parser. Kết quả: allocation giảm 90%, GC pause về 2 ms, p99 về 90 ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+"JFR là công cụ profiling built-in JDK, ghi event với overhead < 1%, chạy liên tục trên production. Tôi dùng jcmd JFR.start để bắt đầu recording, dump file .jfr, phân tích bằng JMC hoặc jfr tool. Event quan trọng: CPULoad (CPU spike), GCHeapSummary (memory leak), ObjectAllocationSample (allocation hotspot), JavaMonitorEnter (lock contention), SocketRead (I/O chậm). JFR event-based, async-profiler sampling-based; kết hợp cả hai cho chẩn đoán đầy đủ."
+
+> Senior tip: Bật JFR continuous recording từ lúc deploy (maxsize 500m, maxage 1h). Khi sự cố xảy ra, dump ngay — dữ liệu đã có sẵn, không cần reproduce. Đây là lợi thế lớn nhất của JFR so với các tool khác.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "JFR là gì, overhead bao nhiêu?", "JFR vs async-profiler khác nhau thế nào?", "Event quan trọng nào dùng để chẩn đoán CPU spike / memory leak / lock contention?", "Cách start/stop recording?". Trả lời ngắn: JFR built-in, event-based, < 1% overhead; async-profiler sampling-based chính xác hơn cho CPU/allocation; dùng jcmd JFR.start/dump, phân tích JMC; event theo loại sự cố.`,
+  exercises: [
+    {
+      title: 'EventRecorder: mô phỏng JFR event recording và aggregation',
+      prompt: `Viết class {{EventRecorder}} mô phỏng JFR event recording: ghi event với tên, thời điểm, và duration (ms). Hỗ trợ aggregate theo tên event và tìm top events.
+
+Yêu cầu:
+- {{void record(String name, long timestampMs, long durationMs)}}: ghi một event. name không null/blank, durationMs >= 0, ném IllegalArgumentException nếu sai.
+- {{int eventCount()}}: tổng số event.
+- {{int eventCount(String name)}}: số event theo tên.
+- {{long totalDuration(String name)}}: tổng duration theo tên (0 nếu chưa có).
+- {{List<String> topEventsByCount(int k)}}: tên event sắp theo số lần xuất hiện giảm dần, hoà thì tên tăng dần (alphabetical), cắt k phần tử. k < 0 ném IllegalArgumentException; k = 0 trả rỗng.
+- {{List<String> topEventsByDuration(int k)}}: tên event sắp theo tổng duration giảm dần, hoà thì tên tăng dần, cắt k.
+- {{void clear()}}: xoá tất cả event.
+
+Ví dụ: record "cpu" 2 lần (10ms, 20ms), record "gc" 1 lần (5ms). topEventsByCount(1) = ["cpu"], topEventsByDuration(1) = ["cpu"].`,
+      starter: `import java.util.*;
+class EventRecorder {
+    void record(String name, long timestampMs, long durationMs) { throw new UnsupportedOperationException("TODO"); }
+    int eventCount() { throw new UnsupportedOperationException("TODO"); }
+    int eventCount(String name) { throw new UnsupportedOperationException("TODO"); }
+    long totalDuration(String name) { throw new UnsupportedOperationException("TODO"); }
+    List<String> topEventsByCount(int k) { throw new UnsupportedOperationException("TODO"); }
+    List<String> topEventsByDuration(int k) { throw new UnsupportedOperationException("TODO"); }
+    void clear() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expectIae(Runnable r) {
+        try { r.run(); } catch (IllegalArgumentException e) { return; }
+        throw new AssertionError("phai nem IllegalArgumentException");
+    }
+    public static void main(String[] args) {
+        check("ghi va dem event", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1000, 10);
+            r.record("cpu", 2000, 20);
+            r.record("gc", 3000, 5);
+            eq(3, r.eventCount());
+            eq(2, r.eventCount("cpu"));
+            eq(1, r.eventCount("gc"));
+            eq(0, r.eventCount("io"));
+        });
+        check("tong duration theo ten", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1000, 10);
+            r.record("cpu", 2000, 20);
+            r.record("gc", 3000, 5);
+            eq(30L, r.totalDuration("cpu"));
+            eq(5L, r.totalDuration("gc"));
+            eq(0L, r.totalDuration("io"));
+        });
+        check("top events by count", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1, 10);
+            r.record("cpu", 2, 10);
+            r.record("gc", 3, 5);
+            r.record("io", 4, 1);
+            eq(List.of("cpu", "gc", "io"), r.topEventsByCount(3));
+            eq(List.of("cpu"), r.topEventsByCount(1));
+        });
+        check("top events by duration", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1, 10);
+            r.record("gc", 2, 50);
+            r.record("io", 3, 5);
+            eq(List.of("gc", "cpu", "io"), r.topEventsByDuration(3));
+        });
+        check("hoà thì tên tăng dần", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("b", 1, 10);
+            r.record("a", 2, 10);
+            eq(List.of("a", "b"), r.topEventsByCount(2));
+            eq(List.of("a", "b"), r.topEventsByDuration(2));
+        });
+        check("tham so khong hop le", () -> {
+            EventRecorder r = new EventRecorder();
+            expectIae(() -> r.record(null, 1, 1));
+            expectIae(() -> r.record("  ", 1, 1));
+            expectIae(() -> r.record("x", 1, -1));
+            expectIae(() -> r.topEventsByCount(-1));
+            expectIae(() -> r.topEventsByDuration(-1));
+        });
+        check("k = 0 tra rong", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1, 10);
+            eq(List.of(), r.topEventsByCount(0));
+            eq(List.of(), r.topEventsByDuration(0));
+        });
+        check("clear xoa tat ca", () -> {
+            EventRecorder r = new EventRecorder();
+            r.record("cpu", 1, 10);
+            r.clear();
+            eq(0, r.eventCount());
+            eq(0L, r.totalDuration("cpu"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+class EventRecorder {
+    private static class Event {
+        final String name;
+        final long timestampMs;
+        final long durationMs;
+        Event(String name, long timestampMs, long durationMs) {
+            this.name = name;
+            this.timestampMs = timestampMs;
+            this.durationMs = durationMs;
+        }
+    }
+
+    private final List<Event> events = new ArrayList<>();
+
+    void record(String name, long timestampMs, long durationMs) {
+        if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("name khong duoc rong");
+        if (durationMs < 0) throw new IllegalArgumentException("durationMs phai >= 0: " + durationMs);
+        events.add(new Event(name, timestampMs, durationMs));
+    }
+
+    int eventCount() { return events.size(); }
+
+    int eventCount(String name) {
+        int n = 0;
+        for (Event e : events) if (e.name.equals(name)) n++;
+        return n;
+    }
+
+    long totalDuration(String name) {
+        long sum = 0;
+        for (Event e : events) if (e.name.equals(name)) sum += e.durationMs;
+        return sum;
+    }
+
+    List<String> topEventsByCount(int k) {
+        if (k < 0) throw new IllegalArgumentException("k phai >= 0: " + k);
+        Map<String, Integer> count = new HashMap<>();
+        for (Event e : events) count.merge(e.name, 1, Integer::sum);
+        List<Map.Entry<String, Integer>> list = new ArrayList<>(count.entrySet());
+        list.sort((a, b) -> {
+            int c = Integer.compare(b.getValue(), a.getValue());
+            return c != 0 ? c : a.getKey().compareTo(b.getKey());
+        });
+        List<String> result = new ArrayList<>();
+        for (int i = 0; i < Math.min(k, list.size()); i++) result.add(list.get(i).getKey());
+        return result;
+    }
+
+    List<String> topEventsByDuration(int k) {
+        if (k < 0) throw new IllegalArgumentException("k phai >= 0: " + k);
+        Map<String, Long> dur = new HashMap<>();
+        for (Event e : events) dur.merge(e.name, e.durationMs, Long::sum);
+        List<Map.Entry<String, Long>> list = new ArrayList<>(dur.entrySet());
+        list.sort((a, b) -> {
+            int c = Long.compare(b.getValue(), a.getValue());
+            return c != 0 ? c : a.getKey().compareTo(b.getKey());
+        });
+        List<String> result = new ArrayList<>();
+        for (int i = 0; i < Math.min(k, list.size()); i++) result.add(list.get(i).getKey());
+        return result;
+    }
+
+    void clear() { events.clear(); }
+}`,
+      hints: [
+        'Dùng List<Event> để lưu tất cả event; Event là static inner class với name, timestampMs, durationMs.',
+        'eventCount(name) và totalDuration(name): duyệt list, lọc theo name.',
+        'topEventsByCount/topEventsByDuration: aggregate vào Map, sort theo count/duration giảm dần, hoà thì tên tăng dần.',
+        'clear(): events.clear().'
+      ],
+      explain: 'EventRecorder mô phỏng JFR event recording: ghi event với tên, timestamp, duration. Aggregate theo tên event (đếm số lần, tổng duration). topEventsByCount/topEventsByDuration sắp xếp giảm dần, hoà thì tên tăng dần. Đây là cơ chế cơ bản của JFR: record event, aggregate, tìm top contributor.'
+    }
+  ],
+  check: [
+    {
+      q: 'JFR overhead trên production thường là bao nhiêu?',
+      options: ['10-20%', '5-10%', '< 1%', '0% (không có overhead)'],
+      answer: 2,
+      explain: 'JFR overhead thường < 1% CPU khi bật continuous recording với default settings. Đây là lý do JFR chạy được liên tục trên production.'
+    },
+    {
+      q: 'JFR và async-profiler khác nhau cơ bản ở cơ chế nào?',
+      options: ['JFR sampling-based, async-profiler event-based', 'JFR event-based (JVM phát event), async-profiler sampling-based (signal handler)', 'Cả hai đều sampling-based', 'Cả hai đều event-based'],
+      answer: 1,
+      explain: 'JFR là event-based: JVM phát event (GC, thread, I/O, allocation...). async-profiler là sampling-based: dùng signal handler để sample stack trace. JFR overhead thấp hơn, async-profiler chính xác hơn cho CPU/allocation profiling.'
+    },
+    {
+      q: 'Event nào trong JFR dùng để chẩn đoán memory leak?',
+      options: ['jdk.CPULoad', 'jdk.GCHeapSummary', 'jdk.ObjectAllocationSample', 'jdk.SocketRead'],
+      answer: 1,
+      explain: 'jdk.GCHeapSummary ghi heap usage sau mỗi GC; nếu live set tăng đều qua thời gian → memory leak. jdk.OldObjectSample còn cung cấp stack trace nơi cấp phát và đường tới GC root.'
+    },
+    {
+      q: 'Lợi thế lớn nhất của JFR continuous recording là gì?',
+      options: ['Overhead 0%', 'Dữ liệu đã có sẵn khi sự cố xảy ra, không cần reproduce', 'Chỉ chạy trên production', 'Thay thế hoàn toàn async-profiler'],
+      answer: 1,
+      explain: 'Bật JFR continuous recording từ lúc deploy (maxsize 500m, maxage 1h). Khi sự cố xảy ra, dump ngay — dữ liệu đã có sẵn, không cần reproduce. Đây là lợi thế lớn nhất so với các tool khác.'
+    }
+  ],
+  related: ['jvm-016', 'jvm-023', 'jvm-028'],
+  tags: ['JFR', 'Java Flight Recorder', 'JMC', 'profiling', 'continuous recording', 'event', 'overhead', 'async-profiler']
+},
 );
