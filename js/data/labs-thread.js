@@ -16669,4 +16669,272 @@ Hoặc dùng {{CompletableFuture}} chạy reconcile riêng và {{handle}}/{{exce
   ],
   tags: ['scheduledexecutorservice', 'scheduleatfixedrate', 'exception', 'suppressed', 'thread-pool']
 }
+,
+{
+  id: 'lab-thread-093',
+  category: 'thread',
+  title: '@Scheduled job tự submit sub-task lên chính scheduler rồi chờ (.get) -> scheduler đơn luồng đói bản thân',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Reconcile** (Spring Boot 3.4, Java 21, pod 2 vCPU) có job đối soát hàng ngày: {{@Scheduled(fixedRate = 60_000)}} {{ReconcileJob.run()}}. Job cần xác nhận trạng thái giao dịch từ hai đối tác ngân hàng (đối tác A và đối tác B). Dev muốn xử lý hai đối tác song song nên bên trong {{run()}} dùng {{scheduler.schedule(() -> verifyPartnerA(), 0, TimeUnit.MILLISECONDS)}} và {{scheduler.schedule(() -> verifyPartnerB(), 0, TimeUnit.MILLISECONDS)}} để nộp hai sub-task lên **cùng** TaskScheduler, rồi gọi {{fA.get()}} và {{fB.get()}} để chờ kết quả trước khi trả về.
+
+**Triệu chứng:** Từ **02:10 ngày 05/12/2026**, job đối soát không hoàn thành thêm, số dư ví sai lệch so với hệ thống tổng. CPU pod ~0%, không có exception, không có log mới sau 02:10:05. Job "đang chạy" mãi mà không bao giờ xong, restart pod thì chạy được một vòng rồi kẹt lại.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 02:13:40, log ứng dụng, và cấu hình {{SchedulerConfig}}.`,
+  artifacts: [
+    {
+      name: 'jstack-reconcile-selfstarve.txt',
+      lang: 'text',
+      content: `2026-12-05 02:13:40
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"scheduling-1" #21 [4211] prio=5 os_prio=0 cpu=120.44ms elapsed=220.10s tid=0x00007f58ac21a000 nid=4211 waiting on condition  [0x00007f5865cfd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:221)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.4/CompletableFuture.java:1898)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.4/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.4/CompletableFuture.java:2117)
+        at vn.pay.reconcile.ReconcileJob.run(ReconcileJob.java:44)
+        at vn.pay.reconcile.ReconcileJob$$FastClassBySpringCGLIB$$a1b2c3d.invoke(<generated>)
+        at org.springframework.cglib.proxy.MethodProxy.invoke(MethodProxy.java:218)
+        at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.proceed(CglibAopProxy.java:763)
+        at org.springframework.aop.framework.CglibAopProxy$DynamicAdvisedInterceptor.intercept(CglibAopProxy.java:720)
+        at vn.pay.reconcile.ReconcileJob$$EnhancerBySpringCGLIB$$f4e5d6a7.run(<generated>)
+        at org.springframework.scheduling.support.ScheduledMethodRunnable.run(ScheduledMethodRunnable.java:85)
+        at org.springframework.scheduling.support.DelegatingErrorHandlingRunnable.run(DelegatingErrorHandlingRunnable.java:54)
+        at java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:539)
+        at java.util.concurrent.FutureTask.runAndReset(FutureTask.java:358)
+        at java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:305)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.runWith(java.base@21.0.4/Thread.java:1596)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+# Ghi chú on-call:
+#   Chỉ có 1 thread scheduling-1 (TaskScheduler mặc định pool size = 1).
+#   scheduling-1 WAITING tại CompletableFuture.get <- ReconcileJob.run (dòng 44) chờ fA/fB.
+#   fA/fB là ScheduledFutureTask do scheduler.schedule() tạo, nằm trong DelayedWorkQueue,
+#   nhưng scheduling-1 đang bị get() chặn nên không bao giờ lấy sub-task ra chạy.
+#   Cuối dump KHÔNG có dòng "Found one Java-level deadlock".`
+    },
+    {
+      name: 'scheduler-config-and-log.txt',
+      lang: 'text',
+      content: `spring.task.scheduling.pool.size=1   # mặc định Spring Boot, duy nhất scheduling-1
+
+2026-12-05 02:10:05.112  INFO 1 --- [scheduling-1] v.p.r.ReconcileJob   : run start batch=20261205-0210
+2026-12-05 02:10:05.115  INFO 1 --- [scheduling-1] v.p.r.ReconcileJob   : submit verifyPartnerA và verifyPartnerB len scheduler
+# sau dòng nay KHONG co log tiep theo, job treo vo han
+# scheduler.lastRun.reconcileJob = 02:10:05, khong cap nhat nua
+
+# ReconcileJob.java (trich)
+@Scheduled(fixedRate = 60_000)
+public void run() {
+    ScheduledFuture<?> fA = scheduler.schedule(() -> verifyPartnerA(), 0, TimeUnit.MILLISECONDS);
+    ScheduledFuture<?> fB = scheduler.schedule(() -> verifyPartnerB(), 0, TimeUnit.MILLISECONDS);
+    fA.get();   // chặn scheduling-1, sub-task cung cung o cung scheduler
+    fB.get();
+}
+`,
+    }
+  ],
+  questions: [
+    'Vì sao scheduling-1 o trang thai WAITING o CompletableFuture.get nhung job khong bao gia xong, dung co exception va khong bi deadlock theo JVM?',
+    'Moi lien he giua scheduler.schedule() va scheduling-1 bi chan: sao sub-task verifyPartnerA/B khong bao gia duoc chay?',
+    'Ban sua the nao, va tai sao KHONG duoc .get()/.join() cho sub-task gui len cung scheduler cua @Scheduled?'
+  ],
+  hints: [
+    'TaskScheduler mac dinh cua Spring Boot chi co 1 thread (scheduling-1). schedule() dat sub-task vao DelayedWorkQueue; scheduling-1 moi la nguoi lay task tu queue ra chay - nhung no dang bi get() chan.',
+    'Day la "tu do" (self-starvation): nguoi duy nhat co quyen chay sub-task chinh la nguoi dang cho sub-task xong. JVM khong bao deadlock vi khong co vong khoa monitor.'
+  ],
+  answer: `**Tóm tắt:** {{ReconcileJob.run()}} chay tren {{scheduling-1}}, duy nhat thread cua {{TaskScheduler}} mac dinh. Ben trong {{run()}} dev nộp hai sub-task qua {{scheduler.schedule()}} sau đó gọi {{fA.get()}} va {{fB.get()}} de cho. {{scheduling-1}} bi treo trong {{get()}}, sub-task o trong {{DelayedWorkQueue}} khong ai lay ra chay → {{get()}} khong bao gia tra ve → job treo vinh vien, CPU ~0%, khong exception, JVM khong in "Found deadlock" vi khong co vong khoa monitor. Sua: khong gui sub-task vao cung scheduler cua @Scheduled; giao sub-task cho executor rieng va dung callback ({{thenCompose}}/{{whenComplete}}) hoac .join() co timeout voi sub-task chay o executor khac; neu sub-task nhanh thi chay tuan tu trong {{run()}}.
+
+### Nguyen nhan goc
+
+Spring Boot tao {{TaskScheduler}} bang {{ThreadPoolTaskScheduler}} voi pool size mac dinh = 1 (chu {{scheduling-1}}). Sub-task do {{scheduler.schedule()}} tao la mot {{ScheduledFutureTask}} duoc dat vao {{DelayedWorkQueue}}. Thread duy nhất {{scheduling-1}} lay task tu queue va chay den khi xong, sau do moi lay task tiep theo.
+
+Lan chay nay: {{scheduling-1}} chay {{run()}}, nộp {{fA}}/{{fB}} vao queue, sau đó gọi {{fA.get()}}. Vì {{get()}} chan thread hien tai, {{scheduling-1}} khong bao gia tro lai vong lay task tu queue. Hai sub-task {{verifyPartnerA}}/{{verifyPartnerB}} bao gio khong duoc thread nao chay → {{fA.get()}} khong bao gia hoan tat. Day la tu that sat tai nguyen (thread), khong phai deadlock monitor.
+
+### Du aan chung tu jstack
+
+- {{scheduling-1}} o {{WAITING (parking)}} tai {{CompletableFuture.get}} <- {{ReconcileJob.run(ReconcileJob.java:44)}} chờ {{fA}}/{{fB}}.
+- Chi co 1 thread {{scheduling-1}} trong dump (TaskScheduler mac dinh pool size = 1).
+- Sub-task khong xuat hien lam mot thread trong jstack (chua bao gia duoc chay, o trong DelayedWorkQueue).
+- Log: job bat dau 02:10:05 roi im lang, khong co exception, scheduler.lastRun khong cap nhat.
+
+### Cach sua
+
+**Khong gui sub-task vao cung scheduler cua @Scheduled; neu block thi task phai chay o executor khac va phai co timeout.**
+
+1. Giao sub-task cho executor rieng; neu block thi dung .join() co timeout (sub-task khong chay o cung scheduler):
+~~~java
+@Scheduled(fixedRate = 60_000)
+public void run() {
+    CompletableFuture<Void> fA = CompletableFuture.runAsync(() -> verifyPartnerA(), partnerExecutor);
+    CompletableFuture<Void> fB = CompletableFuture.runAsync(() -> verifyPartnerB(), partnerExecutor);
+    CompletableFuture.allOf(fA, fB)
+        .orTimeout(30, TimeUnit.SECONDS)   // luon co timeout
+        .join();                           // join o scheduling-1 nhung sub-task chay o executor rieng, khong tu that
+}
+~~~
+Vi sub-task chay o {{partnerExecutor}} (khac scheduler), {{scheduling-1}} chi block trong {{join()}} trong khi sub-task duoc chay song song, khong that sat scheduler. Tot hon van la dung callback ({{thenCompose}}/{{whenComplete}}) khong block.
+
+2. Neu sub-task nhanh, chay tuan tu trong {{run()}} (khong submit vao scheduler nua):
+~~~java
+public void run() {
+    verifyPartnerA();   // chay truc tiep, khong that sat scheduler
+    verifyPartnerB();
+}
+~~~
+
+**Du an bo sung:** them {{.orTimeout()}} cho moi .get()/.join(); them metric {{scheduler.lastRun}} va alert neu job khong chay qua 2 chu ky; code review cam .get()/.join() cho sub-task gui len cung scheduler @Scheduled; neu block thi task phai chay o executor khac va phai co timeout.
+
+### Phong ngu
+
+- Code review: cam .get()/.join() cho sub-task gui len cung scheduler cua annotation {{@Scheduled}}; neu block thi task phai chay o executor khac va phai co timeout.
+- Theo doi {{scheduler.lastRun}} cua moi job; alert neu job khong chay qua 2 chu ky.
+- Thiet ke: @Scheduled chi lap lich, khong lam viec cho va khong chan o thread scheduler; viec nang cao giao cho executor rieng.
+
+> Senior tip: @Scheduled chay tren mot thread (hoa it thread) cua scheduler. Neu phuong thuc @Scheduled goi .get()/.join() cho mot task cung duoc nộp vao cung scheduler, ban da tao tu that sat: nguoi dung duy tien chay task chinh la nguoi dang cho task xong. Luon ro rang sub-task chay o executor nao, va khong bao gia cho thread scheduler doi mot task cung dang o trong hang doi cua no.`,
+  rubric: [
+    'Xac dinh chinh xac: {{scheduling-1}} WAITING tai {{CompletableFuture.get}} <- {{ReconcileJob.run}} dong 44 cho sub-task do chinh {{run()}} nop vao scheduler.',
+    'Giai thich TaskScheduler mac dinh 1 thread ({{scheduling-1}}), {{schedule()}} dat sub-task vao {{DelayedWorkQueue}}, {{scheduling-1}} la nguoi duy nhat chay sub-task -> tu that, {{get()}} khong bao gia tra ve.',
+    'Nêu ro JVM khong in "Found one Java-level deadlock" vi khong co vong khoa monitor; chi la tu that tai nguyen (thread).',
+    'De xac sua: khong gui sub-task o cung scheduler; executor rieng + callback/join co timeout hoac chay tuan tu; them {{.orTimeout()}} + metric {{scheduler.lastRun}} va alert.'
+  ],
+  tags: ['scheduled', 'taskscheduler', 'self-starvation', 'completablefuture', 'fixedrate', 'thread-starvation']
+},
+{
+  id: 'lab-thread-094',
+  category: 'thread',
+  title: 'System.out.println / printStackTrace ghi log dong bo tren PrintStream toan cuc -> khoang 200 thread Tomcat BLOCKED cho cung monitor',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Gateway** (Spring Boot 3.4, Java 21, Tomcat 200 thread, pod 4 vCPU) dieu huong request den cac service nguyen vien. De "debug", dev them mot filter moi ghi {{System.out.println("request=" + request.getRequestURI())}} va {{e.printStackTrace(System.out)}} trong catch block tren duong xu ly request. {{System.out}} duoc lenh docker chuyen ra file {{/var/log/app/gateway.out}} tren volume cham/đứng.
+
+**{{java.io.PrintStream}} la doi tuong toan cuc (mot duy nhat may chua trong JVM). Moi phuong thuc {{println}}, {{print}}, {{write}} deu co tu khoa {{synchronized}}: chi mot thread duoc ghi tai mot thoi gian, va giu monitor cua PrintStream trong luc viet.
+
+**Triệu chứng:** Sau deploy, moi API cham: p99 tu 50ms len 20+s, Ingress tra 504, health check timeout. CPU pod ~10%, heap binh thuong, DB binh thuong. Thread dump: khoang 197 thread {{http-nio-8080-exec-*}} o {{BLOCKED}} cho monitor cua {{java.io.PrintStream}}; 1 thread o {{RUNNABLE}} tai {{FileOutputStream.writeBytes}} (ghi ra file cham/đứng) va giu monitor.
+
+**Dul lieu thu tap:** {{jcmd 1 Thread.print}} luc 14:15:20, lenh khoi dong container (chuyen stdout ra file), va code filter.`,
+  artifacts: [
+    {
+      name: 'jstack-gateway-stdout.txt',
+      lang: 'text',
+      content: `2026-12-05 14:15:20
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-41" #179 [5021] daemon prio=5 os_prio=0 cpu=2211.30ms elapsed=95101.92s tid=0x00007fb0a91e4000 nid=5021 waiting for monitor entry  [0x00007fb03affd000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at java.io.PrintStream.println(java.base@21.0.4/PrintStream.java:847)
+        at vn.pay.gateway.DebugFilter.doFilter(DebugFilter.java:28)
+        at org.apache.catalina.core.ApplicationFilterChain.internalDoFilter(ApplicationFilterChain.java:195)
+        at org.apache.catalina.core.ApplicationFilterChain.doFilter(ApplicationFilterChain.java:166)
+        at org.apache.catalina.core.StandardWrapperValve.invoke(StandardWrapperValve.java:164)
+        at org.apache.catalina.core.StandardContextValve.invoke(StandardContextValve.java:90)
+        at org.apache.catalina.authenticator.AuthenticatorBase.invoke(AuthenticatorBase.java:493)
+        at org.apache.catalina.core.StandardHostValve.invoke(StandardHostValve.java:116)
+        at org.apache.catalina.core.StandardEngineValve.invoke(StandardEngineValve.java:74)
+        at org.apache.catalina.connector.CoyoteAdapter.service(CoyoteAdapter.java:344)
+        at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1759)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at org.apache.tomcat.util.threads.TaskThread$WrappingRunnable.run(TaskThread.java:63)
+        at java.lang.Thread.runWith(java.base@21.0.4/Thread.java:1596)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+   Locked ownable synchronizers:
+        - None
+
+# Ghi chu on-call (file nay chi la phan trici 1 thread lien quan; on-call dem 197 thread BLOCKED tren dump day):
+#   so thread BLOCKED (on object monitor) tren dump day: 197
+#   so thread PrintStream.println tren dump day: 197
+#   1 thread (http-nio-8080-exec-3) RUNNABLE tai FileOutputStream.writeBytes, giu monitor PrintStream
+#   Toan bo 197 thread BLOCKED cho cung monitor <0x000000076ab2d0a0> (a java.io.PrintStream)
+#   Cuoi dump KHONG co dong "Found one Java-level deadlock".`
+    },
+    {
+      name: 'gateway-config-and-code.txt',
+      lang: 'text',
+      content: `# Lenh khoi dong container (Dockerfile / K8s):
+#   java -jar gateway.jar > /var/log/app/gateway.out 2>&1
+# stdout duoc chien ra file tren volume cham/đứng, moi ghi PrintStream block thread.
+
+# DebugFilter.java (trich)
+public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) {
+    try {
+        System.out.println("request=" + req.getRequestURI() + " user=" + currentUser());  // dong bo, giu PrintStream monitor
+        chain.doFilter(req, res);
+    } catch (Exception e) {
+        e.printStackTrace(System.out);   // dong bo, in toan bo stack trace ve System.out
+    }
+}
+`,
+    }
+  ],
+  questions: [
+    'Vì sao khoang 197 thread http-nio BLOCKED tren cung monitor cua java.io.PrintStream nhung CPU va DB deu rinh ro?',
+    'Tai sao {{System.out.println}} / {{printStackTrace(System.out)}} trong filter lam cham toan bo service, khong chi request do?',
+    'Ban sua the nao de khong lam cham request van muon ghi log debug?'
+  ],
+  hints: [
+    'Moi phuong thuc {{println}}/{{print}}/{{write}} cua {{PrintStream}} deu {{synchronized}} tren duy nhat doi tuong {{System.out}}. Khi sink la file cham/đứng, thread giu monitor trong khi viet file, con lai BLOCKED cho monitor.',
+    'Thread dump: 1 thread RUNNABLE tai {{FileOutputStream.writeBytes}} (giu monitor PrintStream), khoang 197 thread {{BLOCKED}} waiting to lock <0x...> (a java.io.PrintStream) tai {{PrintStream.println}}.'
+  ],
+  answer: `**Tóm tắt:** Filter/controller goi {{System.out.println}} va {{e.printStackTrace(System.out)}} tren moi request. {{PrintStream}} la singleton toan cuc JVM, moi phuong thuc ghi la {{synchronized}} (giu monitor). Khi stdout duoc chen den file cham/đứng, thread giu monitor trong luc viet file → khoang 197 thread Tomcat {{BLOCKED}} cho cung monitor {{PrintStream}} → toan bo service treo, CPU thap, DB rinh ro. Sua: bo ghi stdout dong bo trong duong request, dung SLF4J + Logback AsyncAppender ({{neverBlock=true}}), ghi log ra stdout de Fluent Bit/shipper xu ly ngoai JVM.
+
+### Nguyen nhan goc
+
+{{System.out}} la mot {{PrintStream}} duy nhat, chia chung toan bo JVM. Moi lan goi {{println}}/{{print}}/{{write}} lay monitor cua {{PrintStream}}, viet xong moi nhay. Neu sink (file {{/var/log/app/gateway.out}}) cham/đứng, mot thread giu monitor trong giay, cac thread con lai {{BLOCKED}} cho monitor o {{PrintStream.println}}. Vì tung request het yeu duoc goi den filter, contention lan sang toan bo service.
+
+### Du aan chung tu jstack
+
+- Khoang 197 thread {{http-nio-8080-exec-*}} o {{BLOCKED (on object monitor)}} tai {{PrintStream.println}}, cho cung monitor <0x...> (a java.io.PrintStream).
+- 1 thread o {{RUNNABLE}} tai {{FileOutputStream.writeBytes}} (ghi ra file cham/đứng) va giu cung monitor do.
+- Metric: CPU thap (~10%), p99 cao (20+s), DB/heap binh thuong -> block o logging khong co database va khong co CPU.
+
+### Cach sua
+
+**Bo ghi stdout dong bo trong duong request.**
+
+1. Xoa {{System.out.println}} va {{e.printStackTrace(System.out)}} khoi filter/controller/service; dung SLF4J:
+~~~java
+// Sai: dong bo, giu PrintStream monitor
+System.out.println("request=" + req.getRequestURI());
+e.printStackTrace(System.out);
+
+// Dung: SLF4J, Logback xu ly bat dong bo
+log.info("request={}", req.getRequestURI());
+log.error("Loi xu ly request", e);
+~~~
+
+2. Cau hinh Logback AsyncAppender voi {{neverBlock=true}} va ghi ra stdout de Fluent Bit / CloudWatch agent ship di, khong ghi lon/sync trong duong request:
+~~~xml
+<appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+  <encoder><pattern>%d %-5level [%thread] %logger - %msg%n</pattern></encoder>
+</appender>
+<appender name="ASYNC_STDOUT" class="ch.qos.logback.classic.AsyncAppender">
+  <queueSize>8192</queueSize>
+  <neverBlock>true</neverBlock>
+  <appender-ref ref="STDOUT"/>
+</appender>
+<root level="INFO"><appender-ref ref="ASYNC_STDOUT"/></root>
+~~~
+
+3. Neu can debug, bao trong {{if (log.isDebugEnabled())}} va dung logger bat dong bo, khong goi {{e.printStackTrace(System.out)}} (no dong bo va in toan bo stack).
+
+### Phong ngu
+
+- Code review: cam {{System.out.print}}/{{println}} va {{printStackTrace(System.out)}} trong service/controller/filter.
+- Static analysis phat hien goi {{System.out}} trong duong request.
+- Gau metric {{jvm_threads_states_threads}} (state=blocked) va alert neu BLOCKED > 0 keo dai.
+
+> Senior tip: {{System.out}} va {{PrintStream}} la "sac thu" dong bo toan cuc: mot goi {{println}} tai mot o dau co the serialize tat ca request qua mot monitor duy nhat. Trong duong request, khong bao gia viet thang truc tiep ra stdout/file; dung SLF4J + AsyncAppender ({{neverBlock=true}}), va bo stdout cho platform (Fluent Bit) xu ly ngoai JVM. Neu thay dump nhieu thread BLOCKED tai {{PrintStream.println}}, that la dau hieu kinh tet cua viec ghi log dong bo trong duong request.`,
+  rubric: [
+    'Xac dinh chinh xac: {{PrintStream}} toan cuc, {{synchronized}}, khoang 197 thread {{http-nio-8080-exec-*}} {{BLOCKED}} cho cung monitor, 1 thread giu monitor ghi file cham/đứng tai {{FileOutputStream.writeBytes}}.',
+    'Giai thich {{System.out.println}}/{{printStackTrace(System.out)}} chay tren thread request, dong bo, serialize toan bo service qua 1 monitor cua {{PrintStream}}.',
+    'De xac sua: bo stdout dong bo trong duong request, dung SLF4J + Logback AsyncAppender ({{neverBlock=true}}), stdout cho shipper; code review/static analysis cam {{System.out}} trong duong request.',
+    'Ghi ro sau khi sua: P99 phuc hoi, khong thread BLOCKED tren {{PrintStream.println}}.'
+  ],
+  tags: ['logging', 'printstream', 'system-out', 'stdout', 'synchronized', 'contention', 'logback', 'asyncappender', 'jstack']
+}
 );
