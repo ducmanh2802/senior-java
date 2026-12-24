@@ -1435,5 +1435,153 @@ Tôi dùng DuckDB làm reconciliation engine trong migrate: extract Oracle và P
 > Senior tip: reconciliation phải idempotent và có threshold; không alert từng row nhỏ.
 `,
   follow: ['Reconciliation checksum strategy ra sao?', 'DuckDB read-only mode cấu hình thế nào?', 'Khi nào cần Postgres thay DuckDB?']
+},
+{
+  id: 'dataeng-022',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Khi migrate bảng dimension sản phẩm/nhà cung cấp/kho từ Oracle sang data lake, bạn chọn SCD type 2. Thiết kế surrogate key, valid_from, valid_to, is_current và phát hiện thay đổi bằng hash các cột business. Giải thích vì sao và từng bước.',
+  a: `**Tóm tắt:** SCD type 2 không UPDATE dòng cũ mà INSERT dòng mới với surrogate key mới, đóng dòng cũ bằng valid_to; phát hiện thay đổi bằng hash các cột business để biết khi nào cần tạo version mới.
+
+### Vì sao không UPDATE
+Nếu UPDATE, bạn mất lịch sử: báo cáo tồn kho tháng trước sẽ dùng giá/đơn vị mới, sai số. SCD type 2 giữ mọi version để truy vấn "tại thời điểm T sản phẩm có giá nào".
+
+### Thiết kế bảng
+| Cột | Ý nghĩa |
+| surrogate_key | PK mới cho mỗi version (sequence/UUID) |
+| business_key | mã sản phẩm (P-001) dùng join fact |
+| attr_hash | SHA-256 của các cột business (name, category, unit, supplier) |
+| valid_from | ngày bắt đầu hiệu lực (inclusive) |
+| valid_to | ngày kết thúc (exclusive) hoặc 9999-12-31 cho current |
+| is_current | cờ 'Y'/'N' tiện lọc (Oracle SQL không có kiểu BOOLEAN) |
+
+### Phát hiện thay đổi bằng hash
+1. Tính hash từ các cột business của staging mới.
+2. So với hash của version current theo business_key.
+3. Khác → đóng current (valid_to = ngày mới - 1, is_current=false) rồi insert version mới (valid_from = ngày mới, is_current=true).
+4. Giống → bỏ qua (idempotent).
+
+### Code SQL minh hoạ (Oracle)
+~~~sql
+MERGE INTO dim_product d
+USING staging_product s
+ON (d.business_key = s.business_key AND d.is_current = 'Y')
+WHEN MATCHED AND d.attr_hash <> s.attr_hash THEN
+  UPDATE SET d.valid_to = s.eff_date - 1, d.is_current = 'N'
+WHEN NOT MATCHED THEN
+  INSERT (surrogate_key, business_key, attr_hash, valid_from, valid_to, is_current)
+  VALUES (seq.nextval, s.business_key, s.attr_hash, s.eff_date, DATE '9999-12-31', 'Y');
+~~~
+
+### Pitfall production
+- Ngày hiệu lực (eff_date) từ nguồn có thể null/trễ → dùng COALESCE và log.
+- Hash phải bao gồm đúng các cột business; thêm cột kỹ thuật làm hash đổi vô lý.
+- Race condition hai job cùng xử lý → lock theo business_key hoặc partition.
+
+### Ví dụ đời thực
+Migration 12k SKU: mỗi đêm staging 300 thay đổi, hash phát hiện 45 version mới, đóng 45 dòng cũ, insert 45 dòng mới; báo cáo tồn kho theo ngày vẫn đúng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế dimension với surrogate key và valid_from/valid_to/is_current. Phát hiện thay đổi bằng hash các cột business: nếu hash khác, đóng version cũ và insert version mới; nếu giống bỏ qua nên idempotent. MERGE INTO trên Oracle xử lý incremental; trên data lake tôi ghi lại partition Parquet bằng Polars. Cẩn thận ngày hiệu lực null và race condition. Đây là pattern SCD type 2 production-safe.
+
+> Senior tip: luôn lưu attr_hash và eff_date nguồn để audit; reconciliation count version theo ngày.
+`,
+  follow: ['SCD type 1 khác gì type 2?', 'Làm sao xử lý late-arriving fact?', 'Surrogate key sinh thế nào khi migrate?']
+},
+{
+  id: 'dataeng-023',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'So sánh MERGE INTO trên Oracle với việc ghi lại partition Parquet bằng Polars cho SCD type 2. Xử lý bản ghi đến muộn (late-arriving) và backfill chạy lại an toàn (idempotent).',
+  a: `**Tóm tắt:** Oracle MERGE xử lý incremental transactional; trên data lake thường ghi lại partition Parquet (overwrite partition) bằng Polars vì không có MERGE native. Late-arriving cần mở lại version đúng thời điểm; idempotent nhờ overwrite partition thay vì append.
+
+### MERGE INTO Oracle
+- Transactional, ACID, lock row.
+- Phù hợp nguồn OLTP và job nhỏ.
+- Khó scale khi partition lớn; cần index business_key+is_current.
+
+### Ghi lại partition Parquet bằng Polars
+- Không có UPDATE/DELETE hiệu quả trên Parquet → đọc partition, apply logic SCD, ghi đè partition (overwrite).
+- Idempotent: chạy lại cùng input cho cùng output, không append trùng.
+- Scale tốt cho batch lớn, rẻ trên object storage.
+
+### Late-arriving (bản ghi đến muộn)
+Ví dụ fact bán hàng ngày 10 đến ngày 12. Dimension version ngày 10 đã bị đóng do thay đổi ngày 11. Cần:
+1. Tìm version dimension hiệu lực tại ngày 10 (valid_from <= 10 < valid_to).
+2. Nếu không có → tạo version với valid_from = ngày đầu hiệu lực nguồn (backfill) hoặc mark unknown.
+3. Cập nhật fact join theo surrogate key đúng thời điểm.
+
+### Idempotent backfill
+- Ghi đè theo partition (date) thay vì append.
+- Dùng staging + checksum; nếu job fail giữa chừng, chạy lại không tạo duplicate.
+- Lưu watermark (max eff_date đã xử lý) để incremental.
+
+### Bảng trade-off
+| Tiêu chí | Oracle MERGE | Parquet overwrite |
+| Transactional | tốt | không |
+| Scale batch | trung bình | tốt |
+| Cost | cao | thấp |
+| Idempotent | cần thiết kế | tự nhiên (overwrite) |
+
+### Pitfall production
+- Overwrite partition thiếu atomic → reader thấy partial; dùng temp partition + rename/swap.
+- Late-arriving làm dimension version sai → reconciliation count.
+- Watermark dùng max(updated_at) bỏ sót update muộn nếu clock skew.
+
+### Ví dụ đời thực
+Pipeline đêm: staging 50k SKU, Polars tính hash, overwrite partition date=2025-01-01 của dim_product; job fail giữa chừng → chạy lại, output giống; reconciliation count version khớp Oracle.
+
+### Trả lời mẫu khi phỏng vấn
+Trên Oracle tôi dùng MERGE INTO cho SCD type 2 vì transactional. Trên data lake, Parquet không update hiệu quả nên tôi đọc partition, áp dụng logic, overwrite partition bằng Polars; cách này idempotent và scale tốt. Late-arriving fact cần join version dimension đúng thời điểm, đôi khi backfill version. Cẩn thận atomic swap partition và watermark clock skew. Đây là pattern migrate production.
+
+> Senior tip: overwrite partition + checksum là cách đơn giản nhất để đạt idempotent trên data lake.
+`,
+  follow: ['Làm sao đảm bảo atomic overwrite partition?', 'Watermark nào an toàn cho incremental?', 'Xử lý duplicate business key trong staging thế nào?']
+},
+{
+  id: 'dataeng-024',
+  topic: 'dataeng',
+  level: 'lead',
+  q: 'Bạn là Lead thiết kế pipeline SCD type 2 cho dimension sản phẩm/kho khi rời Oracle: idempotent backfill, late-arriving, reconciliation và vận hành. Trình bày kế hoạch và rủi ro.',
+  a: `**Tóm tắt:** Lead phải thiết kế end-to-end: staging hash, SCD type 2 idempotent overwrite partition, xử lý late-arriving, reconciliation count/checksum, và runbook vận hành; rủi ro chính là clock skew, partial write, version sai.
+
+### Kế hoạch
+1. **Staging**: extract Oracle incremental theo watermark updated_at; validate null/invalid.
+2. **Hash**: tính attr_hash từ cột business; lưu eff_date nguồn.
+3. **SCD logic**: per business_key, so hash; đóng current nếu khác; insert version mới.
+4. **Write**: overwrite partition theo date hiệu lực (atomic swap).
+5. **Late-arriving**: job riêng reconciliation fact theo version đúng thời điểm; backfill dimension version nếu thiếu.
+6. **Reconciliation**: count version, checksum hash giữa Oracle và lake; alert mismatch.
+7. **Vận hành**: retry idempotent, dead-letter queue, monitoring watermark lag.
+
+### Rủi ro và xử lý
+- **Clock skew**: watermark max(updated_at) bỏ sót update muộn → dùng max(updated_at) + buffer window và reprocess N ngày.
+- **Partial write**: overwrite partition không atomic → staging partition temp + swap.
+- **Version sai do late-arriving**: reconciliation theo ngày; backfill version với valid_from ngày đầu nguồn.
+- **Duplicate business key**: dedupe staging theo updated_at mới nhất.
+- **Schema drift**: validate schema trước write; fail fast.
+
+### Bảng trách nhiệm
+| Thành phần | Mục tiêu |
+| Staging | dữ liệu sạch, watermark |
+| SCD job | version đúng, idempotent |
+| Reconciliation | phát hiện lệch |
+| Runbook | retry, backfill, alert |
+
+### Pitfall production
+- Không lưu history hash → không audit được vì sao version tạo.
+- Backfill chạy append → duplicate version; luôn overwrite.
+- Không alert watermark lag → dữ liệu stale không ai biết.
+
+### Ví dụ đời thực
+Lead trình bày: 12k SKU, 300 thay đổi/đêm, 45 version mới; job fail giữa chừng chạy lại idempotent; reconciliation count khớp; late-arriving fact 2% được xử lý bằng backfill. SLA dashboard cập nhật trước 6h sáng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế pipeline SCD type 2 end-to-end: staging hash, overwrite partition idempotent, xử lý late-arriving bằng version đúng thời điểm và backfill, reconciliation count/checksum, runbook retry/alert watermark lag. Rủi ro chính là clock skew, partial write, version sai; tôi xử lý bằng buffer window, atomic swap partition và backfill. Đây là kế hoạch migrate production-ready.
+
+> Senior tip: idempotent + reconciliation + runbook là ba trụ cột của data pipeline production.
+`,
+  follow: ['Làm sao đo watermark lag?', 'Backfill partition lớn thế nào an toàn?', 'Cách alert mismatch reconciliation?']
 }
 );
+
