@@ -17261,4 +17261,144 @@ executor.submit(() -> {
   ],
   tags: ['executorservice', 'submit', 'future', 'exception-swallowed', 'silent-failure', 'get', 'completablefuture', 'exceptionally', 'thread-pool']
 }
+,
+{
+  id: 'lab-thread-097',
+  category: 'thread',
+  title: 'CompletableFuture chạy trên ForkJoinPool.commonPool bị chặn bởi I/O',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **OrderAPI** (Spring Boot 3.3, Java 21) xử lý đơn hàng. Khi tạo đơn, service gọi song song 3 downstream: pricing, inventory, shipping qua CompletableFuture.supplyAsync(...). Không chỉ định executor, nên mặc định chạy trên ForkJoinPool.commonPool(). Một ngày traffic cao, API pricing chậm (p99 8s) do DB lock, toàn bộ commonPool bị chiếm → parallelStream ở nơi khác và các task async khác treo.
+
+**Triệu chứng:** Lúc **09:22 ngày 12/11/2026**, latency create-order p99 tăng từ 120ms lên 9s, throughput giảm 70%. CPU pod ~15%, thread dump thấy 8 worker của commonPool đều WAITING trong socketRead. Không có timeout, request xếp hàng.
+
+**Dữ liệu:** jstack trên pod (PID 1) lúc sự cố.`,
+  artifacts: [
+    {
+      name: 'jstack-commonpool.txt',
+      lang: 'text',
+      content: `2026-11-12 09:22:18
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS):
+
+"ForkJoinPool.commonPool-worker-1" #41 daemon prio=5 cpu=12.3ms elapsed=412.1s
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.SocketDispatcher.read0(java.base@21.0.5/Native Method)
+        at com.order.PricingClient.fetchPrice(PricingClient.java:44)
+        at com.order.OrderService.lambda$create$1(OrderService.java:62)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(CompletableFuture.java:1768)
+        at java.util.concurrent.ForkJoinPool$CommonPoolWorker.run(ForkJoinPool.java:1744)
+
+"ForkJoinPool.commonPool-worker-2" #42 daemon prio=5 cpu=11.9ms elapsed=412.0s
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.SocketDispatcher.read0(java.base@21.0.5/Native Method)
+        at com.order.InventoryClient.checkStock(InventoryClient.java:38)
+        at com.order.OrderService.lambda$create$2(OrderService.java:63)
+
+"http-nio-8080-exec-12" #38 prio=5 cpu=41.0ms elapsed=611.8s
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        at java.util.concurrent.CompletableFuture.get(CompletableFuture.java:2099)
+        at com.order.OrderService.create(OrderService.java:70)
+
+Found 8 workers of commonPool all RUNNABLE in socketRead.`
+    }
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['CompletableFuture.supplyAsync không chỉ định executor dùng ForkJoinPool.commonPool() — pool dùng chung với parallelStream và các task async khác.', 'commonPool có số worker = CPU - 1; I/O block làm cạn kiệt worker → starvation.', 'Sửa: executor riêng có bound + timeout + fallback; không block commonPool.'],
+  answer: `**Tóm tắt:** CompletableFuture.supplyAsync mặc định chạy trên ForkJoinPool.commonPool() — pool dùng chung với parallelStream. Khi task làm I/O block, worker bị chiếm, pool cạn kiệt → starvation, mọi caller chờ CompletableFuture.get() treo. Sửa bằng executor riêng có bound và timeout.
+
+### Nguyên nhân gốc
+ForkJoinPool.commonPool() có số worker = số CPU - 1 (thường 7-15). Pool này dùng chung cho parallelStream, CompletableFuture async, và các framework. Khi task làm I/O blocking (HTTP/DB), worker bị giữ trong socketRead, không trả về pool. Khi tất cả worker bị chiếm, task mới không được chạy → caller CompletableFuture.get() chờ mãi. Đây là starvation, không phải deadlock.
+
+### Dẫn chứng
+jstack: 8 worker commonPool đều RUNNABLE tại sun.nio.ch.SocketDispatcher.read0 trong PricingClient/InventoryClient/ShippingClient. http-nio thread WAITING tại CompletableFuture.get (OrderService.java:70). CPU thấp (15%) vì thread đang I/O wait, không compute.
+
+### Cách sửa
+- Tạo executor riêng: ExecutorService ioPool = Executors.newFixedThreadPool(20, namedThreadFactory) cho I/O downstream; supplyAsync(task, ioPool).
+- Thêm timeout: future.get(3, TimeUnit.SECONDS) hoặc orTimeout(3, SECONDS). Khi timeout, cancel future và trả fallback/degrade.
+- Bulkhead: pool riêng cho từng downstream để một downstream chậm không ảnh hưởng downstream khác.
+- Circuit breaker (Resilience4j) cho pricing khi chậm kéo dài.
+- Không dùng commonPool cho I/O; reserve commonPool cho CPU-bound.
+
+### Phòng ngừa
+- Quy tắc code review: supplyAsync/thenApplyAsync phải chỉ định executor; cấm dùng default cho I/O.
+- Static analysis / lint: tìm supplyAsync(callable) không có executor arg.
+- Giám sát: metric commonPool active threads, queue size, task rejected; alert khi saturated.
+- Test: downstream chậm 10s, verify request fail fast với timeout, không treo toàn service.
+
+> Senior tip: default executor của CompletableFuture là commonPool — "tiện" nhưng nguy hiểm cho I/O. Luôn truyền executor riêng cho task I/O; coi commonPool như tài nguyên CPU dùng chung.`,
+  rubric: [
+    'Chỉ ra đúng: supplyAsync mặc định dùng ForkJoinPool.commonPool(), pool dùng chung với parallelStream.',
+    'Giải thích starvation: worker bị I/O block, pool cạn kiệt, caller get() treo; CPU thấp.',
+    'Đề xuất sửa: executor riêng bound, timeout (get/orTimeout), bulkhead per downstream, circuit breaker.',
+    'Nêu phòng ngừa: code review rule, static analysis, giám sát commonPool, test chậm downstream.'
+  ],
+  tags: ['completablefuture', 'forkjoinpool', 'commonpool', 'io-blocking', 'starvation', 'executor', 'timeout', 'bulkhead']
+},
+{
+  id: 'lab-thread-098',
+  category: 'thread',
+  title: 'synchronized quanh gọi DB làm 200 thread BLOCKED',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **ProfileService** (Spring Boot 3.3) có endpoint GET /profile/{id}. Method loadProfile(id) được đánh synchronized để "tránh đọc không nhất quán" khi cache đang build. Bên trong synchronized có gọi DB (JPA findById) và build cache. Traffic cao: 200 request đồng thời cùng/ khác id → tất cả xếp hàng trên cùng monitor.
+
+**Triệu chứng:** Lúc **16:40 ngày 05/12/2026**, latency p99 từ 30ms lên 12s, throughput giảm 90%. Thread dump: 199 thread BLOCKED chờ monitor, 1 thread RUNNABLE trong socketRead DB. DB connection pool còn rảnh. Restart không giúp (tái diễn ngay khi traffic cao).
+
+**Dữ liệu:** jstack pod lúc sự cố.`,
+  artifacts: [
+    {
+      name: 'jstack-profile.txt',
+      lang: 'text',
+      content: `2026-12-05 16:40:33
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS):
+
+"http-nio-8080-exec-42" #88 prio=5 cpu=1.2ms elapsed=11.4s
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at com.profile.ProfileService.loadProfile(ProfileService.java:31)
+        - waiting to lock <0x000000076ab2d8f8> (a com.profile.ProfileService)
+        at com.profile.ProfileController.get(ProfileController.java:22)
+
+"http-nio-8080-exec-19" #65 prio=5 cpu=12.4ms elapsed=11.2s
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.SocketDispatcher.read0(java.base@21.0.5/Native Method)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:445)
+        at org.postgresql.jdbc.PgPreparedStatement.executeQuery(PgPreparedStatement.java:276)
+        at com.profile.ProfileRepository.findById(ProfileRepository.java:18)
+        at com.profile.ProfileService.loadProfile(ProfileService.java:38)
+        - locked <0x000000076ab2d8f8> (a com.profile.ProfileService)
+
+Found 199 threads BLOCKED on <0x000000076ab2d8f8>.`
+    }
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['synchronized trên method/instance lock làm mọi request xếp hàng, kể cả id khác nhau.', 'Critical section chứa I/O DB → thời gian giữ lock dài → throughput collapse.', 'Sửa: thu hẹp critical section (chỉ bảo vệ cache build), lock theo key (ConcurrentHashMap<String, Lock> hoặc cache concurrent), double-checked locking.'],
+  answer: `**Tóm tắt:** synchronized trên toàn method loadProfile làm mọi request (mọi id) xếp hàng trên cùng monitor; critical section còn chứa gọi DB nên thời gian giữ lock dài → throughput collapse. Sửa bằng thu hẹp critical section và lock theo key.
+
+### Nguyên nhân gốc
+Method synchronized(lock=instance) serializes tất cả request loadProfile, bất kể id. Bên trong lock có findById (I/O DB) + build cache, nên thời gian giữ lock ~ DB latency (10-50ms). Với 200 thread đồng thời, thread thứ 200 chờ ~2-10s. Đây là lock contention + coarse-grained locking. DB pool còn rảnh chứng tỏ DB không phải bottleneck — lock là.
+
+### Dẫn chứng
+jstack: 199 thread BLOCKED waiting to lock <0x...> (ProfileService) tại loadProfile:31. 1 thread RUNNABLE trong socketRead PgPreparedStatement.executeQuery, giữ cùng monitor (ProfileService.java:38). Found 199 threads BLOCKED.
+
+### Cách sửa
+- Thu hẹp critical section: chỉ synchronized quanh cache.put/build; DB read và mapping làm ngoài lock.
+- Lock theo key: Map<String, Lock> locks = new ConcurrentHashMap<>(); lock = locks.computeIfAbsent(id, k -> new ReentrantLock()); lock.lock(); try { ... } finally lock.unlock(). Dọn lock khi không dùng (evict).
+- Dùng cache concurrent (Caffeine) với load function: cache.get(id, key -> repository.findById(id)) — Caffeine tự đồng bộ per-key, không block request khác.
+- Double-checked locking cho cache build: if (cache.get(id)==null) { synchronized(perKey) { if null build } }.
+- Nếu cần consistency mạnh, dùng read-write lock: nhiều reader song song, writer độc quyền.
+
+### Phòng ngừa
+- Quy tắc code review: cấm synchronized quanh I/O; lock scope phải nhỏ nhất.
+- Static analysis: tìm synchronized method chứa repository/HTTP client call.
+- Giám sát: metric lock wait time, thread BLOCKED count, endpoint latency; alert khi blocked threads tăng.
+- Test: 200 concurrent request khác id, verify throughput không collapse, latency p99 ổn định.
+
+> Senior tip: synchronized là công cụ đúng nhưng scope sai là thảm hoạ. Quy tắc: không I/O trong critical section, lock theo key thay vì global, ưu tiên cache concurrent có load function.`,
+  rubric: [
+    'Chỉ ra đúng: synchronized instance lock serializes mọi request, kể cả id khác nhau; critical section chứa DB I/O.',
+    'Giải thích contention: 199 BLOCKED, 1 RUNNABLE giữ lock trong socketRead; DB pool còn rảnh.',
+    'Đề xuất sửa: thu hẹp critical section, lock theo key (ConcurrentHashMap + ReentrantLock), cache concurrent (Caffeine) với load function, double-checked locking.',
+    'Nêu phòng ngừa: code review rule, static analysis, giám sát lock wait/blocked threads, test concurrency.'
+  ],
+  tags: ['synchronized', 'lock-contention', 'coarse-grained-lock', 'db-inside-lock', 'blocked-threads', 'per-key-lock', 'caffeine', 'concurrency']
+}
 );
