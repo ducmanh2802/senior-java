@@ -29281,4 +29281,407 @@ Service shop-sync (4 pod) đồng bộ đơn cho 1.200 shop. Release 5.2 gọi t
   ],
   tags: ['Micrometer', 'Observation API', 'cardinality', 'http.client.requests', 'MeterFilter', 'Prometheus', 'RestClient'],
 },
-);
+{
+  id: 'spring-188',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Nhập starter nội bộ dùng chung cho 20 service, nhưng một số service không dùng CSDL và không muốn auto-config DataSource của starter đó: bạn loại bỏ auto-config không cần ra sao, và khi hai starter cùng định nghĩa bean giống nhau thì lỗi gì?',
+  a: `**Tóm tắt:** Khi import starter nội bộ, Boot nạp tất cả auto-config của nó qua file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}}. Service nào không dùng tính năng (CSDL, Jackson…) có thể loại bỏ auto-config tương ứng bằng {{spring.autoconfigure.exclude}} hoặc {{@SpringBootApplication(exclude = …)}}; nếu hai starter cùng tạo bean cùng kiểu, ứng dụng ném {{NoUniqueBeanDefinitionException}} và không start được. Đúng cách xử lý xung đột là tuỳ biến bean hiện có (ví dụ {{Jackson2ObjectMapperBuilderCustomizer}}) chứ không phải tạo bean trùng kiểu.
+
+### Cách loại bỏ auto-config không cần
+- {{spring.autoconfigure.exclude}} com.acme.platform.DataSourceAutoConfiguration,com.acme.platform.DataSourceTransactionManagerAutoConfiguration (tên là class auto-configuration, KHÔNG phải tên class @Bean; nhiều class cách bằng dấu phẩy).
+- Hoặc {{@SpringBootApplication}} với exclude = {DataSourceAutoConfiguration.class} trên class chính của service.
+- exclude chỉ ngăn auto-config đó chạy; nếu bean đã được starter KHÁC định nghĩa thì bean đó vẫn tồn tại. exclude cũng không tự khắc phục xung đột giữa hai starter.
+
+### Khi hai starter cùng định nghĩa bean
+Ví dụ starter thanh toán và starter ghi log đều có @Bean tạo {{RestTemplate.Builder}} → lúc service @Autowired {{RestTemplate.Builder}}, Spring ném {{NoUniqueBeanDefinitionException}}, ứng dụng không start, deploy fail. Sửa: chỉ một starter sở hữu bean, starter khác dùng builder đã có hoặc dùng customizer để bổ sung mà không thay thế toàn bộ bean. Hoặc dùng {{@Primary}}/{{@Qualifier}} khi thật sự cần nhiều bean cùng kiểu và inject đúng chỗ.
+
+### Debug
+- Chạy với {{--debug}} hoặc xem {{/actuator/conditions}}: Negative matches liệt kê auto-config bị loại và lý do.
+- Xem {{/actuator/beans}} để tra cứu bean nào đến từ starter nào.
+
+### Ví dụ
+~~~yaml
+# application.yml của service không dùng DB
+spring:
+  autoconfigure:
+    exclude:
+      - com.acme.platform.DataSourceAutoConfiguration
+      - com.acme.platform.DataSourceTransactionManagerAutoConfiguration
+~~~
+
+~~~java
+@Configuration
+public class PlatformAutoConfiguration {
+    @Bean
+    @ConditionalOnMissingBean
+    public PlatformClient platformClient(PlatformProperties props) {
+        return new PlatformClient(props);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Hệ thống 20 service dùng starter platform. Service report chỉ đọc file, không kết nối CSDL, nhưng import starter vẫn nạp {{DataSourceAutoConfiguration}} → attempt kết nối CSDL lúc start, fail nếu CSDL tạm down. Sửa: thêm {{spring.autoconfigure.exclude}} cho hai class trên vào application.yml của service report. Service report start được ngay cả khi CSDL bảo trì. Còn hai starter (thanh toán và ghi log) đồng thời khai báo @Bean tạo {{RestTemplate.Builder}} riêng → {{NoUniqueBeanDefinitionException}} lúc start. Điều tra: {{/actuator/conditions}} chỉ hiển thị positive match, không thấy xung đột; {{/actuator/beans}} cho thấy hai bean {{RestTemplate.Builder}} cùng kiểu. Sửa: starter ghi log bỏ việc tự tạo Builder, dùng builder do starter thanh toán cung cấp qua @Bean truyền vào. Deploy không còn stall.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi import starter nội bộ, Boot nạp tất cả auto-config đăng ký trong file AutoConfiguration.imports. Service nào không dùng tính năng (ví dụ CSDL) thì loại bỏ bằng {{spring.autoconfigure.exclude}} với tên class auto-configuration (không phải class @Bean), hoặc {{@SpringBootApplication(exclude = …)}}; exclude chỉ ngăn auto-config của starter đó, không xóa bean do starter khác tạo. Nếu hai starter cùng định nghĩa bean cùng kiểu, ví dụ {{RestTemplate.Builder}}, Spring ném {{NoUniqueBeanDefinitionException}} và app không start. Sửa xung đột không phải tạo bean thứ ba, mà là tuỳ biến bean hiện có qua customizer hoặc để một starter sở hữu bean, starter khác dùng builder đã có. Debug bằng {{--debug}} và {{/actuator/conditions}} để xem Negative matches, kèm {{/actuator/beans}} tra cứu nguồn bean. Luôn viết test ApplicationContextRunner khẳng định 'khi service tự định nghĩa bean thì auto-config nhường đường' để bắt lỗi ngay CI."
+
+> Senior tip: exclude auto-config là cách tắt tính năng của starter, không phải cách sửa xung đột bean. Xung đột bean giữa hai starter là dấu hiệu hai module cùng quản lý một tài nguyên; dẫn dắt đội ngũ thống nhất chỉ một starter sở hữu bean, starter khác bổ sung qua customizer. Test CI khẳng định user-defined bean nhường đường là cái mạng an toàn đầu tiên."
+`,
+  follow: [
+    'Tên exclude phải là class auto-configuration hay class @Bean, và khai báo sai thì hiện tượng gì?',
+    'Làm sao biết auto-config nào đang bị exclude mà không cần chạy --debug?',
+    'Khác nhau giữa @Primary và @Qualifier khi xử lý nhiều bean cùng kiểu?'
+  ],
+  tags: ['auto-configuration', 'starter', 'exclude', 'NoUniqueBeanDefinitionException', 'ConditionalOnMissingBean', 'actuator'],
+},
+{
+  id: 'spring-189',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bind cấu hình bằng {{@ConfigurationProperties}}, nhưng trường có giá trị mặc định Java (boolean enabled = true) thì thiếu property app không bị fail, và Duration ghi số không có đơn vị hiểu là mili giây: bạn thiết kế config starter để lỗi cấu hình bị bắt rõ ràng ngay lúc startup ra sao?',
+  a: `**Tóm tắt:** {{@ConfigurationProperties}} chỉ báo lỗi khi có {{@Validated}} và trường bị ràng buộc; trường có giá trị mặc định Java (ví dụ {{boolean enabled = true}}) bị thiếu property thì im lặng dùng giá trị mặc định, app start bình thường nhưng chạy sai ngữ cảnh; Duration ghi số không có đơn vị được hiểu là mili giây, sai đến 1000 lần nếu mong đợi giây. Thiết kế starter: không để default Java trên trường bắt buộc, dùng kiểu boxed với {{@NotNull}}, ghi {{@DurationUnit}}, bật {{ignoreUnknownFields = false}}, và test bằng {{ApplicationContextRunner}} cho cấu hình hợp lệ, thiếu bắt buộc, và sai kiểu.
+
+### Cơ chế bind và lỗi startup
+- Boot 3 tự dùng constructor binding cho class có đúng một constructor có tham số (record luôn như vậy), gộp prefix từ {{application.yml}}, biến môi trường, tham số command line theo thứ tự ưu tiên externalized config.
+- Validation chạy sau khi bind xong, trước khi context hoàn chỉnh → thiếu/{{@NotNull}} sai → banner {{Binding to target … failed}} chỉ đúng field, app không start.
+- Trường có default Java (primitive boolean/int) không bị xem là thiếu → dùng default im lặng. Cách khắc phục: không gán default Java cho trường bắt buộc; dùng {{Boolean}}/{{Integer}} boxed + {{@NotNull}}/{{@NotBlank}}.
+
+### Ví dụ sai và đúng
+~~~java
+// KHÔNG NÊN: default Java che mất thiếu property
+@ConfigurationProperties("payment")
+@Validated
+public class PaymentProperties {
+    @NotBlank String provider;
+    int maxRetries = 3;   // thiếu payment.max-retries -> dùng 3 im lặng
+}
+
+// ĐÚNG
+@ConfigurationProperties("payment.retry")
+@Validated
+public record RetryProperties(
+        @NotNull Duration interval,          // bắt buộc, không default
+        @Min(1) @Max(100) int maxAttempts,
+        @NotNull Boolean enabled) { }        // boxed, thiếu field -> fail
+~~~
+
+~~~yaml
+# SAI: thiếu interval, số 30 không đơn vị -> hiểu là 30 mili giây
+payment:
+  retry:
+    max-attempts: 5
+
+# ĐÚNG
+payment:
+  retry:
+    interval: 30s
+    max-attempts: 5
+    enabled: true
+~~~
+
+### Duration và đơn vị
+- Duration không có đơn vị trong YAML hiểu là mili giây; code so sánh với threshold giây thì sai 1000×, timeout xảy ra liên tục.
+- Luôn ghi đơn vị trong YAML ({{30s}}, {{500ms}}) hoặc đặt {{@DurationUnit(ChronoUnit.SECONDS)}} trên field nếu muốn hiểu số không đơn vị là giây.
+- {{DataSize}} tương tự ({{512KB}}, không viết {{512}}).
+
+### Pitfall
+- {{@Value}} rải rác: lỗi chỉ lộ lúc runtime (NPE hoặc giá trị mặc định), khó khắc phục.
+- {{ignoreUnknownFields = true}} (mặc định): gõ sai key ({{payment.retry.inteval}}) bị bỏ qua im lặng, app dùng default. Đặt {{false}} để gõ sai key cũng fail startup.
+- Thêm field mới vào record nhưng quên cập nhật YAML của một số service → dùng default Java, sai im lặng. Review config cùng với code.
+
+### Ví dụ đời thực
+Service thanh toán dùng starter platform, config {{payment.retry.interval}} thiếu trong {{application.yml}} của service staging, nhưng lớp config cũ có default Java cho trường tương ứng → thiếu property không fail, app chạy với giá trị mặc định. Sự cố: giao dịch lỗi bị retry sai số lần, mỗi lần 10 giây, làm nền hàng chờ và p99 tăng từ 200ms lên 4 giây trong 15 phút. Điều tra: log startup không có cảnh báo vì trường thiếu không fail. Sửa: đổi kiểu nguyên thuỷ thành kiểu boxed {{@NotNull}} (không default), thiếu trường bắt buộc → banner {{Binding to target … failed}} chỉ đúng field, dev sửa trong 2 phút. Thêm test {{ApplicationContextRunner}}: config hợp lệ start; thiếu trường bắt buộc → fail; {{maxAttempts}} = 0 → fail ({{@Min(1)}}). Sau sửa, staging start fail ngay khi thiếu, không còn chạy sai ngầm.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt lỗi cấu hình càng sớm càng tốt: đặt {{@Validated}} trên class {{@ConfigurationProperties}}, không để giá trị mặc định Java trên trường bắt buộc (dùng {{Boolean}}/{{Integer}} boxed kèm {{@NotNull}}), đặt {{ignoreUnknownFields = false}} để gõ sai key cũng bị chặn, và ghi {{@DurationUnit}} cho {{Duration}} hoặc bắt buộc đơn vị trong YAML ({{30s}} chứ không phải {{30}}). Khi validation fail, Spring in banner {{Binding to target … failed}} chỉ đúng field và app không start, khác với {{@Value}} rải rác chỉ lộ lỗi lúc runtime. Tôi viết test bằng {{ApplicationContextRunner}} cho ba trường hợp: cấu hình hợp lệ, thiếu trường bắt buộc, và sai kiểu/quá giới hạn, để bắt lỗi trong CI thay vì để đến production."
+
+> Senior tip: config starter là hợp đồng giữa platform và 20 service. Mỗi trường bắt buộc phải có {{@NotNull}} và không default Java; mỗi thay đổi schema config phải đi kèm test {{ApplicationContextRunner}} và documentation thay đổi YAML của tất cả service. Thiếu một property bắt buộc phải làm app không start ngay lúc đầu, chứ không được để chạy sai im lặng trong nửa tiếng."
+`,
+  follow: [
+    'Khác nhau giữa {{@Value}} và {{@ConfigurationProperties}} khi bắt lỗi cấu hình là gì?',
+    'Lưu ý gì khi đổi tên một property đã dùng ở nhiều service?',
+    'Tại sao Duration không có đơn vị trong YAML lại hiểu là mili giây?'
+  ],
+  tags: ['@ConfigurationProperties', 'validation', 'fail-fast', 'ApplicationContextRunner', 'Duration', 'ignoreUnknownFields', '@NotNull'],
+},
+{
+  id: 'spring-190',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Dùng Micrometer cho 20 service: tạo metric mỗi request trên đường dẫn nóng (hot path) dễ làm registry tăng mãi không giảm; bạn giải thích bản gốc (mặt định danh của meter, tại sao Micrometer không tự xoá meter) và đặt quy tắc cho đội về tạo tag, chọn loại metric, và liên kết trace ra sao?',
+  a: `**Tóm tắt:** Mặt định danh của một Micrometer meter là tên cộng toàn bộ bộ tag (name + full tag set); tạo meter mới với bộ tag khác = tạo series mới, và Micrometer không tự xoá meter không dùng nữa. Tạo meter trên hot path (mỗi request một meter mang {{orderId}} trong tag) → số meter tăng vô hạn, heap registry và Prometheus bùng nổ. Quy tắc: tạo meter một lần khi khởi tạo và tái sử dụng, tag chỉ giá trị có trước (low cardinality), giá trị sinh theo từng request ({{userId}}, {{orderId}}) nằm trong span attribute/exemplar chứ không phải tag; chọn {{Timer}} cho latency, {{DistributionSummary}} cho kích thước, {{Counter}} cho số liệu lũy kế.
+
+### Bản gốc: mặt định danh và mức sống của meter
+- Hai meter cùng tên nhưng khác ít nhất một tag là hai meter khác nhau, hai series khác nhau.
+- Micrometer không tự xoá meter: meter tồn tại cho đến khi registry bị rebuild (thường là pod restart). Cardinality tích luỹ theo thời gian.
+- Tạo meter trong vòng lặp/request: {{registry.counter("acme.orders", Tags.of("orderId", id))}} mỗi đơn → một meter/series mới mỗi đơn, không bao giờ giảm.
+
+### Quy tắc tag
+- Tag chỉ nhận tập giá trị có trước, dưới mấy chục giá trị ({{status}}, {{method}}, {{channel}}, {{outcome}}, {{error_code}}, {{region}}).
+- Tuyệt đối không tag {{userId}}, {{orderId}}, {{traceId}}, {{sessionId}}, path động, {{card_number}}. Mỗi giá trị mới = một time series mới, tăng Prometheus theo tuyến và chi phí ingest.
+- Giá trị theo từng request ghi vào span attribute ({{Observation.context().addHighCardinalityKeyValue}}) hoặc baggage, và bật exemplar để từ metric nhảy sang trace.
+
+### Chọn loại metric
+- {{Timer}}: latency (response time), có histogram bucket và xuất ra giây (đơn vị {{_seconds}}), ghi bằng {{record(Duration)}}.
+- {{DistributionSummary}}: kích thước (payload, queue depth), tự khai báo {{baseUnit}} (ví dụ {{_bytes}}), không tự đổi đơn vị → ghi mili giây vào meter tên seconds là sai 1000×.
+- {{Counter}}: số liệu lũy kế (số đơn, số lỗi), Micrometer tự thêm hậu tố {{_total}}.
+- {{Gauge}}: giá trị cuối cùng (số lượng kết nối mở), dùng cẩn thận vì giá trị có thể giảm và tăng tùy thời điểm scrape.
+
+### Ví dụ
+~~~java
+// SAI: tạo meter mỗi request, tag mang orderId
+@PostMapping("/orders")
+public Order create(@RequestBody Order order) {
+    var meter = registry.counter("acme.orders.created", Tags.of("orderId", order.getId()));
+    meter.increment();
+    return orderRepository.save(order);
+}
+
+// ĐÚNG: tạo một lần, tag low-cardinality, orderId vào span
+private final Counter ordersCreated;
+public OrderController(MeterRegistry registry) {
+    this.ordersCreated = Counter.builder("acme.orders.created")
+        .tag("outcome", "success")
+        .register(registry);
+}
+@PostMapping("/orders")
+public Order create(@RequestBody Order order, ObservationRegistry obsReg) {
+    var obs = Observation.createNotStarted("acme.order.create", obsReg);
+    obs.context().addHighCardinalityKeyValue("orderId", order.getId());
+    try (var scope = obs.open()) {
+        ordersCreated.increment();
+        return orderRepository.save(order);
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Nội bộ 20 service dùng Micrometer + Prometheus. Một team thêm tag {{orderId}} vào metric {{acme.orders.created}} "để debug từng đơn". Sau 2 ngày, {{prometheus_tsdb_head_series}} tăng từ 15.000 lên 900.000, chi phí ingest gấp 40 lần, Grafana timeout vì mỗi đơn là một series. Điều tra: {{registry.counter(...)}} với {{Tags.of("orderId", id)}} nằm trong controller chạy mỗi request; Micrometer không tự xoá meter cũ. Sửa: xóa tag {{orderId}} khỏi metric, chuyển {{orderId}} vào span attribute qua {{Observation}}, tạo counter một lần khi khởi tạo với tag {{outcome}} ({{success}}/{{failed}}) duy nhất. Cardinality về 18.000, thêm test CI khẳng định metric {{acme.orders.created}} không có tag {{orderId}} (dùng {{registry.find("acme.orders.created").getId().getTags()}}). Mọi service mới cũng được chặn cùng quy tắc qua {{MeterFilter}} trong starter quan sát ({{ignoreTags}} {{orderId}}/{{userId}}, {{maximumAllowableTags}}).
+
+### Trả lời mẫu khi phỏng vấn
+"Mặt định danh của Micrometer meter là tên cộng toàn bộ bộ tag; cùng tên nhưng khác tag là series khác, và Micrometer không tự xoá meter, nên tạo meter mỗi request với tag mang {{orderId}} làm series tăng mãi tới khi pod restart. Quy tắc tôi áp cho 20 service: tạo meter một lần khi khởi tạo và tái sử dụng, tag chỉ các giá trị có trước và ít ({{status}}, {{outcome}}, {{channel}}, {{error_code}}), giá trị theo từng request như {{orderId}} hay {{userId}} không bao giờ làm tag, mà ghi vào span attribute hoặc baggage và dùng exemplar để nhảy từ biểu đồ metric sang trace. Chọn {{Timer}} cho latency (xuất giây, {{record(Duration)}}), {{DistributionSummary}} cho kích thước payload, {{Counter}} cho số liệu lũy kế ({{_total}}). Tôi cũng đính kèm test CI kiểm tra metric quan trọng không có tag cấm, và dùng {{MeterFilter}} trong starter chung để {{ignoreTags}} toàn platform."
+
+> Senior tip: trước khi thêm một tag mới, hãy hỏi "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu hơn mấy chục, nó không xứng làm tag. Cardinality là nợ kỹ thuật của hệ thống quan sát: review tag mới như review chi phí AWS, và có dashboard theo dõi {{prometheus_tsdb_head_series}} với cảnh báo trước khi Prometheus OOM."
+`,
+  follow: [
+    'Tại sao tạo meter mỗi request với tag {{orderId}} lại nguy hiểm hơn chỉ gán tag giá trị cố định?',
+    'Khác nhau giữa {{Timer}} và {{DistributionSummary}} về đơn vị, và sai lầm phổ biến là gì?',
+    'Exemplar giúp điều tra latency cao ra sao mà không cần tag {{traceId}}?'
+  ],
+  tags: ['Micrometer', 'MeterRegistry', 'cardinality', 'tag', 'Timer', 'DistributionSummary', 'Counter', 'exemplar', 'Observation', 'Prometheus'],
+},
+{
+  id: 'spring-191',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Starter nội bộ của bạn chạy đúng ở 19 service nhưng ở service thứ 20 bean cấu hình bị ghi đè bởi auto-config mặc định. Cách debug và sửa thứ tự auto-configuration?',
+  a: `**Tóm tắt:** Spring Boot auto-config là các class @Configuration có @Conditional; thứ tự chạy do @AutoConfigureBefore/After và @AutoConfigureOrder. Khi starter của bạn không khai báo ordering, Boot có thể chạy auto-config mặc định trước, bean của bạn bị @ConditionalOnMissingBean bỏ qua. Debug bằng spring-boot-autoconfigure report (debug=true) và actuator conditions endpoint.
+
+### Cơ chế auto-configuration
+Spring Boot nạp danh sách auto-config từ META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports (Boot 3.x+; trước đó spring.factories). Mỗi class có @ConditionalOnClass, @ConditionalOnMissingBean... Boot đánh giá và tạo bean nếu điều kiện đúng.
+
+### Vì sao thứ tự quan trọng
+Nếu starter của bạn tạo bean X và auto-config mặc định cũng tạo X với @ConditionalOnMissingBean, ai chạy trước sẽ thắng. Không có ordering, thứ tự phụ thuộc classpath scanning không deterministic.
+
+### Cách sửa
+- Thêm @AutoConfigureBefore(DefaultXAutoConfiguration.class) hoặc @AutoConfigureAfter vào class auto-config của starter.
+- Hoặc dùng @AutoConfigureOrder(Ordered.HIGHEST_PRECEDENCE) cho starter.
+- Dùng @ConditionalOnMissingBean trên bean của starter để cho phép override có chủ đích.
+
+### Debug
+- Chạy app với cờ {{--debug}} để in ra CONDITIONS EVALUATION REPORT (auto-config nào matched/not matched và lý do).
+- Actuator /actuator/conditions: xem class nào matched/not matched.
+
+### Ví dụ đời thực
+Service thứ 20 có spring-boot-starter-data-redis trên classpath; auto-config Redis chạy trước starter platform, bean RedisConnectionFactory của platform bị bỏ qua, connection pool sai. Thêm @AutoConfigureBefore(RedisAutoConfiguration.class) vào platform auto-config; report confirm ordering.
+
+### Trả lời mẫu khi phỏng vấn
+"Auto-config ordering là hợp đồng ngầm; starter nội bộ phải khai báo @AutoConfigureBefore/After rõ ràng với các auto-config mặc định liên quan, và dùng @ConditionalOnMissingBean để cho phép override có chủ đích. Debug bằng CONDITIONS EVALUATION REPORT và actuator conditions. Tôi cũng viết test slice với @ImportAutoConfiguration để bắt regression ordering trong CI."
+
+> Senior tip: đừng dựa vào thứ tự classpath; luôn khai báo ordering tường minh và test nó.`,
+  follow: [
+    'Khác nhau giữa @AutoConfigureBefore và @AutoConfigureAfter?',
+    'Khi nào dùng @ConditionalOnProperty thay vì ordering?',
+    'Làm sao test auto-config ordering trong unit test?'
+  ],
+  tags: ['Spring Boot', 'auto-configuration', 'ordering', 'ConditionalOnMissingBean', 'starter'],
+},
+{
+  id: 'spring-192',
+  topic: 'spring',
+  level: 'senior',
+  q: '@ConfigurationProperties bind sai kiểu (ví dụ string thành số) ở production: xử lý validation và fail-fast thế nào?',
+  a: `**Tóm tắt:** @ConfigurationProperties bind property vào POJO; nếu thiếu validation, sai kiểu gây BindException lúc startup, còn thiếu property thì default im lặng. Dùng @Validated + Jakarta Validation, constructor binding cho immutable, và spring-boot fail-fast để crash khi khởi động.
+
+### Cơ chế bind
+Spring Boot Environment chứa property sources; ConfigurationPropertiesBinder ánh xạ prefix vào bean. Hỗ trợ relaxed binding (kebab-case, camelCase). Nếu property sai kiểu, bind có thể fail hoặc dùng default tùy converter.
+
+### Validation
+Thêm @Validated trên class và @NotNull, @Min... trên field. Spring validate sau bind; lỗi ném BindException → app không start (fail-fast). Dùng @ConfigurationProperties(prefix=...) với record (Boot 3.x+ constructor binding) để immutable.
+
+### Pitfall
+- @Validated chỉ hoạt động nếu có validation starter trên classpath (spring-boot-starter-validation).
+- Unknown keys mặc định bị bỏ qua; dùng ignoreUnknownFields=false để phát hiện typo.
+- Default value: đặt trong constructor hoặc @DefaultValue.
+
+### Ví dụ đời thực
+Service payment có key gõ sai (acme.payment.timeout_ms, đúng phải là timeout-ms) → binder bỏ qua key lạ, timeoutMs giữ default 0 im lặng, request treo. Thêm @Validated @Min(100) trên timeoutMs; boot fail với message rõ; CI test với @SpringBootTest(properties=...) bắt lỗi.
+
+### Trả lời mẫu khi phỏng vấn
+"Configuration properties là contract; tôi dùng record immutable với constructor binding, @Validated + Jakarta Validation, ignoreUnknownFields=false, và test bind với các giá trị sai để đảm bảo fail-fast. Điều này chuyển lỗi config từ runtime sang startup, dễ debug hơn."
+
+> Senior tip: config sai nên fail lúc boot, không phải lúc request đầu tiên.`,
+  follow: [
+    'Relaxed binding hỗ trợ những format nào?',
+    'Khác nhau giữa @Value và @ConfigurationProperties?',
+    'Làm sao override property cho test?'
+  ],
+  tags: ['ConfigurationProperties', 'validation', 'fail-fast', 'relaxed binding', 'immutable'],
+},
+{
+  id: 'spring-193',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Thiết kế observability cho 20 service Spring Boot: đặt tên metric và tag thế nào để tránh high cardinality và vẫn debug được?',
+  a: `**Tóm tắt:** Metric name theo convention (app.domain.action), tag chỉ giá trị ít (status, outcome, channel), không dùng orderId/userId làm tag; giá trị per-request ghi vào span attribute/exemplar. Dùng MeterFilter để enforce cardinality budget và test CI.
+
+### Naming
+Micrometer metric name: lowercase, dot-separated, suffix _total cho counter, _seconds cho timer. Ví dụ acme.orders.created_total, acme.http.server.requests.
+
+### Tag cardinality
+Meter identity = name + tags. Tag với nhiều giá trị (userId, orderId) tạo series mới mỗi giá trị → Prometheus TSDB head series tăng, OOM. Quy tắc: tag chỉ enum nhỏ (status, outcome, channel, error_code). Per-request id → span attribute + exemplar (traceId sample).
+
+### Enforce
+- MeterFilter.ignoreTags("orderId","userId") trong starter quan sát.
+- maximumAllowableTags và cardinality limit.
+- Test CI: registry.find(metric).getId().getTags() không chứa tag cấm.
+
+### Ví dụ đời thực
+Team thêm tag orderId để debug; Prometheus series từ 15k lên 900k, chi phí ingest x40, Grafana timeout. Sửa: remove tag, chuyển orderId sang span attribute, exemplar nhảy từ metric sang trace. Series về 18k.
+
+### Trả lời mẫu khi phỏng vấn
+"Observability là chi phí; tôi đặt naming convention và cardinality budget, tag chỉ giá trị ít, per-request id vào trace. Starter chung enforce MeterFilter và CI test. Review tag mới như review chi phí AWS."
+
+> Senior tip: cardinality là nợ kỹ thuật; theo dõi prometheus_tsdb_head_series với alert trước OOM.`,
+  follow: [
+    'Exemplar giúp điều tra latency cao ra sao?',
+    'Khác nhau Timer vs DistributionSummary?',
+    'Làm sao aggregate metric theo service trong Grafana?'
+  ],
+  tags: ['Micrometer', 'observability', 'cardinality', 'MeterFilter', 'exemplar', 'naming'],
+},
+{
+  id: 'spring-194',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Auto-configuration Spring Boot chạy thế nào và khi nào bean của bạn bị ghi đè hoặc không được tạo? Viết starter nội bộ cho 20 service.',
+  a: `**Tóm tắt:** Spring Boot quét META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports, đánh giá @ConditionalOnClass/Bean/MissingBean/Property, rồi đăng ký bean. Thứ tự điều khiển bằng @AutoConfigureBefore/After và @Order. Starter nội bộ nên dùng @ConditionalOnMissingBean để nhường chỗ cho service override.
+
+### Cơ chế từng bước
+1. Bootstrapping: SpringApplication.run → AutoConfigurationImportSelector đọc danh sách auto-config từ classpath.
+2. Spring Boot 3 dùng file AutoConfiguration.imports (Boot 2 dùng spring.factories).
+3. Mỗi auto-config class có @Configuration + @Conditional*.
+4. @ConditionalOnClass: chỉ kích hoạt nếu class có trong classpath.
+5. @ConditionalOnMissingBean: chỉ tạo nếu application chưa định nghĩa bean cùng type.
+6. @ConditionalOnProperty: theo property.
+
+### Thứ tự
+@AutoConfigureBefore(FooAutoConfiguration.class) đảm bảo config A chạy trước B. Nếu không, bean phụ thuộc có thể chưa sẵn sàng.
+
+### Starter nội bộ cho 20 service
+- Tạo module acme-starter với AutoConfiguration.
+- Dùng @ConditionalOnMissingBean cho mọi bean để service có thể override.
+- Expose properties qua @ConfigurationProperties(prefix="acme").
+- Đặt spring.autoconfigure.exclude cho service cần tắt.
+
+### Pitfall production
+- Hai starter cùng định nghĩa bean type → NoUniqueBeanDefinitionException.
+- @ConditionalOnClass với class vắng mặt: Spring kiểm tra class bằng tên (nạp an toàn, lỗi bỏ qua) nên chỉ làm điều kiện không khớp, không ném lỗi; áp được cả cấp class và phương thức {{@Bean}}.
+- EnvironmentPostProcessor chạy trước khi auto-config đánh giá điều kiện, nên property đã được bind lúc kiểm tra điều kiện (không bị bỏ sót).
+
+### Ví dụ đời thực
+Service 20 thêm starter observability; bean MeterRegistryCustomizer bị trùng với service tự định nghĩa → conflict. Sửa: starter dùng @ConditionalOnMissingBean và document override point.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi hiểu auto-config là pipeline điều kiện. Viết starter với @ConditionalOnMissingBean và ordering rõ ràng, expose properties, cho phép exclude. Conflict bean giải quyết bằng conditional và document."
+
+> Senior tip: luôn log debug auto-config (--debug) để thấy bean nào được/từ chối.`,
+  follow: [
+    '@AutoConfigureOrder khác @Order thế nào?',
+    'Làm sao debug auto-config trong production?',
+    'Starter nên package bean hay config?'
+  ],
+  tags: ['Spring Boot', 'auto-configuration', 'starter', 'ConditionalOnMissingBean', 'ordering'],
+},
+{
+  id: 'spring-195',
+  topic: 'spring',
+  level: 'senior',
+  q: '@ConfigurationProperties bind và validate thế nào? Lỗi bind sai kiểu ở production xử lý ra sao?',
+  a: `**Tóm tắt:** @ConfigurationProperties bind property vào POJO/record qua relaxed binding; @Validated + JSR-380 validate tại startup. Bind sai kiểu → BindException fail-fast. Dùng constructor binding cho immutable config và default value rõ ràng.
+
+### Cơ chế
+- Environment chứa property sources (application.yml, env, command line).
+- ConfigurationPropertiesBinder bind vào target bean.
+- Relaxed binding: acme.http.timeout ↔ acme.http-timeout ↔ ACME_HTTP_TIMEOUT.
+- @Validated kích hoạt validator trước bean ready.
+
+### Validation
+@NotNull, @Min, @Pattern trên field; validate khi context refresh. Fail → app không start, tránh chạy với config sai.
+
+### Constructor binding (Boot 2.2+)
+Dùng record + @ConstructorBinding (Boot 3 implicit) để immutable; default qua @DefaultValue.
+
+### Pitfall production
+- Property typo → silent default, không báo lỗi nếu không @NotNull.
+- List/map bind sai index → BindException.
+- Profile-specific override không được load do thứ tự.
+
+### Ví dụ đời thực
+timeout: "30s" bind vào Duration field OK, nhưng "30" (không đơn vị) được hiểu là 30 mili giây (không báo lỗi). Sửa: dùng Duration với default và validate range; document đơn vị.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng @ConfigurationProperties với validation fail-fast, constructor binding immutable, default rõ ràng, và test config bằng @ConfigurationPropertiesScan + test. Lỗi bind nên fail startup, không fallback âm thầm."
+
+> Senior tip: config là contract; validate sớm và document default.`,
+  follow: [
+    'Relaxed binding có những biến thể nào?',
+    'Làm sao override config theo profile?',
+    '@Value khác @ConfigurationProperties khi nào?'
+  ],
+  tags: ['ConfigurationProperties', 'validation', 'binding', 'relaxed binding', 'immutable config'],
+},
+{
+  id: 'spring-196',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Micrometer: đặt tên metric và tag để tránh high cardinality khi có path variable động (orderId, userId).',
+  a: `**Tóm tắt:** Tag chỉ giá trị ít (status, outcome, method, status_code). Giá trị per-request (orderId, userId) không làm tag; ghi vào span attribute/exemplar. Dùng MeterFilter.ignoreTags và cardinality limit; CI test tag cấm.
+
+### Naming
+Metric name lowercase dot-separated, suffix _total/_seconds. Ví dụ acme.orders.created_total.
+
+### Tag cardinality
+Meter identity = name + tags. Tag có nhiều giá trị → series mới mỗi giá trị → Prometheus head series tăng → OOM. Quy tắc: tag chỉ enum nhỏ (status, outcome, channel, error_code). Per-request id → span attribute + exemplar.
+
+### Enforce
+- MeterFilter.ignoreTags("orderId","userId") trong starter quan sát.
+- maximumAllowableTags và cardinality limit.
+- Test CI: registry.find(metric).getId().getTags() không chứa tag cấm.
+
+### Ví dụ đời thực
+Team thêm tag orderId để debug; Prometheus series từ 15k lên 900k, chi phí ingest x40, Grafana timeout. Sửa: remove tag, chuyển orderId sang span attribute, exemplar nhảy từ metric sang trace. Series về 18k.
+
+### Trả lời mẫu khi phỏng vấn
+"Observability là chi phí; tôi đặt naming convention và cardinality budget, tag chỉ giá trị ít, per-request id vào trace. Starter chung enforce MeterFilter và CI test. Review tag mới như review chi phí AWS."
+
+> Senior tip: cardinality là nợ kỹ thuật; theo dõi prometheus_tsdb_head_series với alert trước OOM.`,
+  follow: [
+    'Exemplar giúp điều tra latency cao ra sao?',
+    'Khác nhau Timer vs DistributionSummary?',
+    'Làm sao aggregate metric theo service trong Grafana?'
+  ],
+  tags: ['Micrometer', 'observability', 'cardinality', 'MeterFilter', 'exemplar', 'naming'],
+});
