@@ -11752,7 +11752,7 @@ Một đội 6 người (3 backend, 1 frontend, 1 QA, 1 DevOps) chạy API thanh
   topic: 'aws',
   level: 'senior',
   q: 'Thiết kế partition key cho bảng giao dịch thanh toán trên DynamoDB: merchant lớn flash sale ghi 5.000 giao dịch/giây, làm sao tránh hot partition mà vẫn query hiệu quả theo merchant và thời gian?',
-  a: `**Tóm tắt:** Flash sale của merchant lớn tạo hot partition nếu dùng merchantId hoặc ngày làm partition key. Giải pháp: thêm shard suffix (merchantId#0..9) hoặc dùng UUID làm partition key, kèm GSI để query theo merchant+thời gian. Phải đo ConsumedWCU theo partition trong CloudWatch để xác nhận phân bố đều.
+  a: `**Tóm tắt:** Flash sale của merchant lớn tạo hot partition nếu dùng merchantId hoặc ngày làm partition key. Giải pháp: thêm shard suffix (merchantId#0..9) hoặc dùng UUID làm partition key, kèm GSI (cũng phải có shard suffix) để query theo merchant+thời gian. CloudWatch không có metric theo từng partition vật lý; xác nhận phân bố đều bằng CloudWatch Contributor Insights for DynamoDB (top key được truy cập nhiều nhất và bị throttle nhiều nhất).
 
 ### Hiểu nhanh
 DynamoDB giống bưu điện có hàng nghìn ô thư. **Partition key** giống mã bưu chính: máy băm mã đó để quyết định thư vào ô nào. Nếu merchant lớn flash sale gửi 5.000 giao dịch/giây tất cả mang cùng mã {{MERCHANT#123}}, một ô bị nghẽn (trần 1.000 WCU) trong khi các ô khác trống: đó là **hot partition**. **Shard suffix** giống chia thư của merchant đó vào 10 ô khác nhau ({{MERCHANT#123#0}} ... {{MERCHANT#123#9}}), mỗi ô chỉ nhận ~500 WCU - dưới trần.
@@ -11763,18 +11763,18 @@ DynamoDB giống bưu điện có hàng nghìn ô thư. **Partition key** giốn
 - **Adaptive capacity**: DynamoDB tự dồn capacity cho partition nóng, tách partition khi cần; nhưng key đơn lẻ cực nóng vẫn chạm trần partition.
 - **Shard suffix**: thêm hậu tố ngẫu nhiên hoặc hash vào partition key để phân tán ghi.
 - **Scatter-gather**: đọc nhiều partition (gọi Query nhiều lần) rồi gộp kết quả tại ứng dụng.
-- **ConsumedWCU**: metric CloudWatch theo dõi WCU thực tế tiêu thụ; có thể xem theo partition nếu bật detailed metrics.
+- **ConsumedWCU** ({{ConsumedWriteCapacityUnits}}): metric CloudWatch theo dõi WCU thực tế tiêu thụ, chỉ có ở mức bảng và từng GSI; DynamoDB không công bố metric theo từng partition vật lý.
 - **GSI (Global Secondary Index)**: bảng phụ với key khác, cập nhật bất đồng bộ, có throughput riêng.
 
 ### Cơ chế từng bước: ghi 5.000 txn/s cho merchant flash sale
 1. App sinh partition key: {{pk = MERCHANT#123#<shard>}} với {{shard = hash(txnId) % 10}} (0-9). Vì sao hash: phân bố đều, xác định được shard khi đọc.
 2. Sort key: {{sk = TXN#<timestamp>#<txnId>}} (timestamp ISO 8601, txnId UUID). Vì sao: query theo khoảng thời gian trong cùng shard.
-3. Ghi PutItem: DynamoDB băm pk, phân tán 10 partition vật lý, mỗi partition ~500 WCU -> dưới trần 1.000.
+3. Ghi PutItem: DynamoDB băm pk; 10 giá trị key, mỗi key ~500 WCU, đều dưới trần 1.000 WCU của một partition, nên DynamoDB có thể đặt hoặc tách chúng ra các partition vật lý khác nhau (10 key không bảo đảm đúng 10 partition, nhưng không key nào vượt trần).
 4. Đọc lịch sử merchant: Query 10 lần với {{pk = MERCHANT#123#0}} .. {{pk = MERCHANT#123#9}}, {{sk begins_with TXN#2025-03-15}}, gộp kết quả. Vì sao: không có cách nào query cross-partition trong một lần gọi.
 
 ~~~java
 // Sinh shard suffix từ txnId để phân tán đều
-int shard = Math.abs(txnId.hashCode()) % 10;
+int shard = Math.floorMod(txnId.hashCode(), 10); // không dùng Math.abs: Math.abs(Integer.MIN_VALUE) âm, shard thành -8
 String pk = "MERCHANT#123#" + shard;
 String sk = "TXN#" + Instant.now().toString() + "#" + txnId;
 
@@ -11794,50 +11794,50 @@ dynamoDb.putItem(req);
 | Thiết kế | Partition key | 5.000 WCU phân bố | Kết quả |
 |---|---|---|---|
 | Không shard | MERCHANT#123 | 5.000 WCU -> 1 partition | Throttle (trần 1.000) |
-| Shard 10 | MERCHANT#123#0..9 | ~500 WCU / partition | OK, dưới trần |
-| Shard 100 | MERCHANT#123#00..99 | ~50 WCU / partition | Quá mỏng, đọc 100 lần |
+| Shard 10 | MERCHANT#123#0..9 | ~500 WCU / key | OK, dưới trần |
+| Shard 100 | MERCHANT#123#00..99 | ~50 WCU / key | Quá mỏng, đọc 100 lần |
 
 ### Cách phát hiện hot partition trong production
-1. Bật **Detailed Metrics** cho bảng (tốn phí, nhưng cần thiết cho table quan trọng).
-2. Xem metric {{ConsumedWriteCapacityUnits}} theo {{PartitionKey}} trong CloudWatch Contributor Insights hoặc query Logs.
-3. Nếu một partition key tiêu thụ > 80% trần WCU (800/1.000) liên tục -> hot partition.
+1. Bật **CloudWatch Contributor Insights for DynamoDB** cho bảng và từng GSI (tính phí theo số sự kiện; mode {{THROTTLED_KEYS}} chỉ ghi sự kiện khi bị throttle nên rẻ, hợp để bật thường trực).
+2. Xem đồ thị **Most accessed items** (chỉ có ở mode {{ACCESSED_AND_THROTTLED_KEYS}}; đơn vị {{ConsumedThroughputUnits}} = 3 x WCU + RCU) và **Most throttled items** ({{ThrottleCount}}) để biết key nào chiếm phần lớn traffic hoặc bị throttle nhiều nhất. CloudWatch không có {{ConsumedWriteCapacityUnits}} theo từng partition; metric này chỉ có ở mức bảng/GSI. Lưu ý: throttle ghi do GSI thiếu write capacity không được đếm trong Most throttled items, nên với GSI hãy xem Most accessed items của chính GSI.
+3. Nếu một partition key liên tục dùng > 80% trần (khoảng 800 WCU/giây) hoặc đứng đầu danh sách bị throttle -> hot partition. Có thể đặt CloudWatch alarm trên chính rule Contributor Insights.
 
 ~~~bash
-# Contributor Insights query (chạy trong CloudWatch Logs Insights)
-fields partitionKey, sum(ConsumedWriteCapacityUnits) as totalWCU
-| filter tableName = 'transactions'
-| stats sum(ConsumedWriteCapacityUnits) by partitionKey
-| sort totalWCU desc
-| limit 20
+# Bật Contributor Insights cho bảng (AWS CLI); làm tương tự cho GSI với --index-name
+aws dynamodb update-contributor-insights --table-name transactions --contributor-insights-action ENABLE
+# Rule tự tạo: DynamoDBContributorInsights-PKC-transactions-<timestamp> (key truy cập nhiều nhất)
+# và DynamoDBContributorInsights-PKT-transactions-<timestamp> (key bị throttle nhiều nhất);
+# bảng có sort key nên còn thêm rule SKC/SKT (theo cặp partition + sort key)
 ~~~
 
 ### GSI cho query theo merchant + thời gian (không dùng shard suffix)
 Nếu cần query "tất cả giao dịch của merchant 123 trong tháng 3" mà không muốn scatter-gather 10 lần:
 - Tạo GSI: {{gsi_pk = MERCHANT#123}} (không shard), {{gsi_sk = TXN#<timestamp>#<txnId>}}
 - **Cạm bẫy**: GSI này **sẽ bị hot partition** vì mọi ghi của merchant 123 dồn vào 1 partition của GSI.
-- Giải pháp: GSI cũng dùng shard suffix ({{gsi_pk = MERCHANT#123#<shard>}}) hoặc chấp nhận eventual consistency + throttle GSI (cấp WCU đủ cho GSI).
+- Giải pháp: GSI cũng dùng shard suffix ({{gsi_pk = MERCHANT#123#<shard>}}). Cấp thêm WCU cho GSI không giải quyết được, vì trần ~1.000 WCU tính trên từng partition của GSI chứ không phải cả index; GSI bị throttle sẽ chặn ngược lại ghi ở bảng gốc.
 
 ### Lỗi hay gặp
 - **Dùng ngày/tháng làm partition key** ({{TXN#2025-03-15}}). Mọi flash sale cùng ngày dồn 1 partition -> throttle. Partition key phải là entity có cardinality cao (merchantId + shard, hoặc UUID).
-- **Quên cấp WCU cho GSI**. GSI bị throttle -> throttle ngược bảng gốc. Luôn đặt GSI on-demand hoặc provisioned WCU ≥ bảng gốc.
+- **Quên cấp WCU cho GSI**. GSI bị throttle -> throttle ngược bảng gốc. Bảng provisioned: đặt WCU của GSI ≥ WCU bảng gốc (khi mọi lần ghi đều chạm GSI); bảng on-demand thì GSI theo chế độ on-demand của bảng, nhưng vẫn chịu trần theo từng partition.
 - **Đọc GSI ngay sau ghi**. GSI eventual consistency: vừa tạo xong query GSI không thấy. Đọc-sau-ghi hãy query bảng gốc bằng pk.
 - **Item vượt 400 KB**. Giao dịch kèm dữ liệu thô lớn -> tách sang S3, chỉ lưu key trong DynamoDB.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với flash sale 5.000 txn/s cho một merchant, dùng merchantId làm partition key chắc chắn hot partition vì trần 1.000 WCU/partition. Tôi thêm shard suffix: {{pk = MERCHANT#123#<hash(txnId)%10>}}, {{sk = TXN#<timestamp>#<txnId>}}. Ghi phân tán 10 partition, mỗi cái ~500 WCU. Đọc lịch sử merchant: scatter-gather 10 Query rồi gộp. Nếu cần query cross-shard hiệu quả, tạo GSI cũng có shard suffix. Phát hiện hot partition bằng Contributor Insights xem ConsumedWCU theo partitionKey. Item > 400 KB tách sang S3. Transaction DynamoDB giới hạn 100 item/4 MB, flash sale lớn hãy chia batch nhỏ."
+"Với flash sale 5.000 txn/s của một merchant, dùng merchantId làm partition key chắc chắn gây hot partition, vì mỗi partition chỉ chịu khoảng 1.000 WCU mỗi giây và tăng capacity của bảng không nâng được trần đó. Tôi thêm shard suffix: {{pk = MERCHANT#123#<shard>}}, shard là hash của txnId modulo 10 tính bằng Math.floorMod, sort key {{TXN#<timestamp>#<txnId>}}. Mười key, mỗi key khoảng 500 WCU, vẫn còn dư địa dưới trần. Đổi lại, đọc lịch sử merchant phải scatter-gather 10 Query song song rồi gộp theo thời gian, nên số shard tính từ throughput đỉnh chứ không chọn 100 cho chắc. Nếu cần GSI theo merchant thì GSI cũng phải shard, vì mỗi partition của GSI có cùng trần và GSI bị throttle sẽ chặn luôn ghi ở bảng gốc. Để phát hiện sớm, tôi bật Contributor Insights cho bảng và GSI để thấy key nào bị truy cập và throttle nhiều nhất, vì CloudWatch không có metric theo từng partition. Thêm vài lưu ý: item lớn hơn 400 KB thì tách sang S3, TransactWriteItems giới hạn 100 item và 4 MB, và trước mùa flash sale tôi load test với đúng phân bố key thật."
 
 ### Ví dụ đời thực
-Một ví điện tử flash sale merchant lớn: 5.000 giao dịch/giây trong 10 phút. Ban đầu thiết kế {{pk = MERCHANT#123}}, {{sk = TXN#<timestamp>}}. Triệu chứng: ProvisionedThroughputExceededException liên tục, CloudWatch ConsumedWCU chạm trần 1.000 WCU, các partition khác gần 0. Nguyên nhân: partition key ít giá trị, toàn bộ ghi dồn 1 partition. Xử lý: thêm shard suffix 10 ({{MERCHANT#123#0}}..{{9}}), sort key thêm txnId để duy nhất. Deploy canary 10% traffic, xem ConsumedWCU phân bố đều ~500/partition. Rollout 100%. Kết quả: 0 throttle, p99 latency 12 ms, merchant flash sale thành công. Chi phí WCU on-demand tăng nhẹ do scatter-gather đọc 10 lần, nhưng chấp nhận được.
-> Senior tip: Thiết kế DynamoDB bắt đầu bằng danh sách access pattern kèm tần suất và throughput đỉnh, không bắt đầu bằng ERD. Nếu không liệt kê được 10 truy vấn chính + throughput, chưa nên chọn DynamoDB. Hot partition phát hiện sớm bằng Contributor Insights - đừng chờ throttle mới biết.
+Một ví điện tử flash sale merchant lớn: 5.000 giao dịch/giây trong 10 phút. Ban đầu thiết kế {{pk = MERCHANT#123}}, {{sk = TXN#<timestamp>}}. Triệu chứng: ProvisionedThroughputExceededException liên tục; ConsumedWCU của cả bảng chỉ quanh 1.000/giây dù tải gửi tới 5.000, và Contributor Insights cho thấy gần như toàn bộ traffic cùng các lần throttle dồn vào key {{MERCHANT#123}}. Nguyên nhân: partition key ít giá trị, toàn bộ ghi dồn 1 partition. Xử lý: thêm shard suffix 10 ({{MERCHANT#123#0}}..{{9}}), sort key thêm txnId để duy nhất. Deploy canary 10% traffic, Contributor Insights cho thấy traffic chia đều cho 10 key shard, mỗi key ~500 WCU. Rollout 100%. Kết quả: 0 throttle, p99 latency 12 ms, merchant flash sale thành công. Chi phí đọc (RCU/RRU) tăng nhẹ do scatter-gather đọc 10 lần (mỗi Query làm tròn lên theo 4 KB), nhưng chấp nhận được.
 
 ### Checklist anti-hot-partition cho bảng thanh toán
 - [ ] Partition key có cardinality cao? (merchantId + shard, hoặc UUID)
 - [ ] Sort key hỗ trợ query phổ biến? (timestamp + txnId)
 - [ ] Shard count đủ lớn? (thường 10-100 tuỳ throughput đỉnh)
 - [ ] GSI cũng có shard suffix? (tránh hot partition thứ hai)
-- [ ] Bật Contributor Insights / Detailed Metrics?
+- [ ] Bật Contributor Insights cho bảng và GSI?
 - [ ] Item ≤ 400 KB? (lớn hơn -> tách S3)
-- [ ] Transaction ≤ 100 item / 4 MB? (lớn hơn -> chia batch)`,
+- [ ] Transaction ≤ 100 item / 4 MB? (lớn hơn -> chia batch)
+
+> Senior tip: Thiết kế DynamoDB bắt đầu bằng danh sách access pattern kèm tần suất và throughput đỉnh, không bắt đầu bằng ERD. Nếu không liệt kê được 10 truy vấn chính + throughput, chưa nên chọn DynamoDB. Hot partition phát hiện sớm bằng Contributor Insights - đừng chờ throttle mới biết.`,
   follow: [
     'Khi nào nên tăng shard count từ 10 lên 100, và trade-off là gì?',
     'GSI eventual consistency ảnh hưởng gì tới luồng đối soát giao dịch?',
@@ -11850,24 +11850,24 @@ Một ví điện tử flash sale merchant lớn: 5.000 giao dịch/giây trong 
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống thanh toán cần multi-region active-passive (ap-southeast-1 chính, ap-southeast-3 phụ): RPO dưới 5 giây, RTO dưới 10 phút. Tính chi phí 3 chiến lược (pilot light, warm standby, active-passive full) và chọn cái nào?',
-  a: `**Tóm tắt:** Với RPO < 5 giây, RTO < 10 phút cho thanh toán, **warm standby (bản thu nhỏ đầy đủ)** là cân bằng tốt nhất: chi phí ~40-50% active-passive full, RTO thực tế 5-8 phút (scale task + DNS), RPO ~1 giây (Aurora Global Database). Pilot light RTO quá lâu (> 20 phút), active-passive full tốn gấp đôi mà RTO không tốt hơn nhiều.
+  a: `**Tóm tắt:** Với RPO < 5 giây, RTO < 10 phút cho thanh toán, **warm standby (bản thu nhỏ đầy đủ)** là cân bằng tốt nhất: tổng chi phí ~78% active-passive full (rẻ hơn ~$630/tháng theo bảng ước lượng bên dưới), RTO thực tế 5-8 phút (scale task + DNS), RPO ~1 giây (Aurora Global Database). Pilot light RTO quá lâu (> 20 phút), active-passive full phải nuôi đủ 20 task idle ở vùng phụ mà RTO chỉ nhanh hơn vài phút.
 
 ### Hiểu nhanh
 Multi-region DR giống có chi nhánh dự phòng ở thành phố khác. **Pilot light** chỉ có kho hàng (DB) nóng, không có nhân viên (app tắt) -> mở cửa chậm. **Warm standby** có chi nhánh nhỏ đang mở, nhân viên ít, kho hàng nóng -> mở rộng nhanh. **Active-passive full** hai chi nhánh cùng kích thước, một bán, một chờ -> gần như không gián đoạn nhưng tốn gấp đôi tiền thuê. Với thanh toán, RPO < 5 giây buộc phải dùng Aurora Global Database (replication lag ~1 giây), RTO < 10 phút buộc app vùng phụ phải sẵn sàng scale trong vài phút.
 
 ### Thuật ngữ
-- **Aurora Global Database**: storage replicate cross-region, 6 bản trên 3 AZ, writer ở vùng chính, reader ở vùng phụ, promote reader thành writer ~1 giây.
+- **Aurora Global Database**: storage replicate cross-region, 6 bản trên 3 AZ, writer ở vùng chính, reader ở vùng phụ; failover promote cluster vùng phụ thành primary thường dưới 1 phút (con số ~1 giây là replication lag, tức RPO, không phải thời gian promote).
 - **RPO (Recovery Point Objective)**: lượng dữ liệu chấp nhận mất. < 5 giây = chỉ chấp nhận mất dữ liệu chưa kịp replicate.
 - **RTO (Recovery Time Objective)**: thời gian chấp nhận mất dịch vụ. < 10 phút = từ lúc vùng chính chết đến giao dịch mới ghi thành công ở vùng phụ.
 - **Warm standby**: vùng phụ chạy bản thu nhỏ (ví dụ 2 task Fargate thay vì 20), DB reader nóng, ALB + Route 53 failover.
 - **Pilot light**: vùng phụ chỉ có DB reader, app tắt (desired count = 0), scale từ 0 khi failover.
-- **Cross-region data transfer**: $0.02/GB (ap-southeast-1 -> ap-southeast-3), chi phí ẩn lớn.
+- **Cross-region data transfer**: $0.09/GB theo giá niêm yết chiều ap-southeast-1 -> ap-southeast-3 (chiều nhận miễn phí), chi phí ẩn lớn.
 - **Failover drill**: diễn tập failover thực tế, bấm giờ, ghi vào runbook.
 
 ### Cơ chế từng bước: failover warm standby
 1. **Phát hiện**: Route 53 health check + CloudWatch alarm thấy vùng chính lỗi (ALB 5xx, Aurora writer unavailable).
 2. **Quyết định**: On-call xác nhận theo runbook (1-2 phút).
-3. **Promote DB**: Aurora Global Database promote reader vùng phụ thành writer (~1 giây, mất dữ liệu < 1 giây = RPO thực tế).
+3. **Promote DB**: Aurora Global Database failover, promote cluster vùng phụ thành primary (thường dưới 1 phút; dữ liệu mất ≈ replication lag lúc sự cố, thường < 1 giây = RPO thực tế).
 4. **Scale app**: ECS desired count từ 2 -> 20 task (3-5 phút: pull image, start task, JVM warmup).
 5. **Chuyển traffic**: Route 53 failover record trỏ sang ALB vùng phụ, TTL 60 giây.
 6. **Client reconnect**: JVM cache DNS hết hạn (networkaddress.cache.ttl=5s), pool kết nối mới.
@@ -11876,7 +11876,7 @@ Multi-region DR giống có chi nhánh dự phòng ở thành phố khác. **Pil
 ~~~seq
 title: Failover warm standby thanh toán
 actors: On-call | Aurora | ECS | Route53 | Client
-On-call -> Aurora: promote reader thành writer (1s)
+On-call -> Aurora: promote vùng phụ thành writer (< 1 phút)
 On-call -> ECS: scale desired 2->20 task (3-5')
 ECS -> Client: task sẵn sàng, JVM warm
 Route53 -> Client: failover DNS, TTL 60s
@@ -11895,8 +11895,8 @@ note Client..Client: RTO thực tế ~5-8 phút
 | ECS Fargate vùng phụ | $0 (desired=0) | $70 (2 task) | $700 (20 task) |
 | ALB vùng phụ | $18 | $18 | $18 |
 | Route 53 + CloudWatch | $10 | $10 | $10 |
-| Cross-region data transfer (replication ~500 GB/tháng) | $10 | $10 | $10 |
-| **Tổng/tháng** | **~$2.158** | **~$2.228** | **~$2.858** |
+| Cross-region data transfer (replication ~500 GB/tháng, $0.09/GB) | $45 | $45 | $45 |
+| **Tổng/tháng** | **~$2.193** | **~$2.263** | **~$2.893** |
 | **RTO thực tế (drill)** | 20-30 phút | 5-8 phút | 2-4 phút |
 | **RPO thực tế** | ~1 giây | ~1 giây | ~1 giây |
 
@@ -11909,7 +11909,7 @@ note Client..Client: RTO thực tế ~5-8 phút
 4. **Failover drill**: Warm standby drill 5-8 phút, dễ lập lịch hàng tháng. Pilot light drill 30 phút, khó làm thường xuyên.
 
 ### Yêu cầu ứng dụng Java (bắt buộc cho mọi chiến lược)
-1. **Idempotency key** trên mọi API thanh toán: {{Idempotency-Key: <orderId>-<attempt>}}. Server deduplicate bằng Redis/DynamoDB TTL 24h.
+1. **Idempotency key** trên mọi API thanh toán: {{Idempotency-Key: <orderId>-<attempt>}}, trong đó attempt là lần thanh toán người dùng chủ động thử lại, không phải số lần retry mạng: mọi retry tự động phải gửi lại đúng key cũ. Server deduplicate bằng Redis/DynamoDB TTL 24h.
 2. **networkaddress.cache.ttl=5** trong {{java.security}} hoặc {{-Dsun.net.inetaddr.ttl=5}}. Đảm bảo client resolve lại DNS sau failover.
 3. **HikariCP**: {{maximumPoolSize}} nhỏ (10-20), {{connectionTimeout}} 5s, {{validationTimeout}} 3s. Tránh cạn pool khi reconnect storm.
 4. **Retry với exponential backoff + jitter**: Khi failover, client sẽ nhận lỗi connection reset vài giây. Retry tự động tránh lỗi người dùng.
@@ -11931,24 +11931,24 @@ public class DataSourceConfig {
     }
 }
 
-// java.security hoặc JVM args:
+// java.security (security property: -Dnetworkaddress.cache.ttl=5 không có tác dụng):
 // networkaddress.cache.ttl=5
 // networkaddress.cache.negative.ttl=0
+// JVM args tương đương: -Dsun.net.inetaddr.ttl=5 -Dsun.net.inetaddr.negative.ttl=0
 ~~~
 
 ### Lỗi hay gặp
 - **Chỉ test failover DB, không test app scale**. RTO console 2 phút, RTO ứng dụng 20 phút. Luôn drill end-to-end từ kill primary đến giao dịch thành công.
-- **Không đặt networkaddress.cache.ttl**. JVM cache địa chỉ IP mãi (mặc định networkaddress.cache.ttl = -1), sau failover client vẫn gọi IP vùng chính đã chết.
-- **Cross-region data transfer bị quên**. Aurora Global Database replicate storage cross-region tốn $0.02/GB. 500 GB/tháng = $10, nhỏ nhưng tích lũy.
+- **Không đặt networkaddress.cache.ttl**. Mặc định JDK 17/21 không có SecurityManager cache kết quả DNS 30 giây; chỉ khi có SecurityManager hoặc ai đó đặt -1 thì JVM cache IP mãi mãi, sau failover client vẫn gọi IP vùng chính đã chết. Đặt rõ giá trị nhỏ (5–10 giây) thay vì dựa vào mặc định.
+- **Cross-region data transfer bị quên**. Aurora Global Database replicate storage cross-region tốn $0.09/GB (giá niêm yết Singapore -> Jakarta). 500 GB/tháng = $45, nhỏ nhưng tích lũy.
 - **Vùng phụ cấu hình lệch** (thiếu IAM role, secret, quota). Dùng IaC (CDK/Terraform) dựng y hệt vùng chính, test deploy vùng phụ định kỳ.
 - **ALB health check phụ thuộc DB**. DB chậm -> ALB đánh dấu unhealthy cả fleet -> tự DoS. Health check chỉ kiểm tra ứng dụng (readiness), không query DB.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với RPO < 5 giây, RTO < 10 phút cho thanh toán, tôi chọn warm standby: vùng phụ chạy Aurora Global Database reader (RPO ~1 giây) + 2 task Fargate (baseline), ALB + Route 53 failover. Failover: promote reader (~1 giây), scale 2->20 task (3-5 phút), DNS failover (60 giây TTL), tổng RTO thực tế 5-8 phút. Chi phí ~$2.228/tháng (vs $2.858 active-passive full). Pilot light RTO 20-30 phút (scale từ 0) không đáp ứng. Yêu cầu app: idempotency key mọi API, networkaddress.cache.ttl=5, HikariCP pool nhỏ, retry backoff. Drill hàng tháng bấm giờ end-to-end, ghi runbook. Aurora replication lag alarm CloudWatch ngưỡng 3s cảnh báo, 5s critical."
+"Với RPO dưới 5 giây và RTO dưới 10 phút cho thanh toán, tôi chọn warm standby. Vùng phụ có cluster secondary của Aurora Global Database, replication lag khoảng 1 giây nên đạt RPO, cộng 2 task Fargate chạy thường trực, ALB và Route 53 failover. Khi vùng chính sập: promote cluster vùng phụ thường mất dưới 1 phút, scale ECS từ 2 lên 20 task mất 3–5 phút, DNS TTL 60 giây; tổng RTO đo qua drill là 5–8 phút. Chi phí khoảng 2.263 USD mỗi tháng, so với khoảng 2.893 USD của active-passive full, tức rẻ hơn khoảng 630 USD mà vẫn đạt yêu cầu. Pilot light chỉ rẻ hơn warm standby 70 USD nhưng scale từ 0 mất 20–30 phút nên trượt RTO. Phía ứng dụng có bốn việc bắt buộc: idempotency key giữ nguyên qua mọi lần retry, networkaddress.cache.ttl khoảng 5 giây, HikariCP pool nhỏ với timeout ngắn, và retry có backoff kèm jitter. Cuối cùng, tôi đặt alarm replication lag 3 giây là cảnh báo, 5 giây là critical, và drill failover end-to-end hằng tháng, bấm giờ từ lúc kill primary đến giao dịch đầu tiên thành công rồi ghi vào runbook."
 
 ### Ví dụ đời thực
-Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban đầu chọn pilot light (chỉ DB reader vùng phụ, app desired=0) để tiết kiệm. Drill đầu tiên: kill primary ap-southeast-1, promote reader, scale ECS 0->20. Kết quả: RTO 22 phút (pull image 4 phút, JVM warm 8 phút, DNS 2 phút, reconnect storm 8 phút). Vượt RTO yêu cầu. Xử lý: chuyển warm standby - giữ 2 task Fargate vùng phụ chạy 24/7 (chi phí thêm $70/tháng). Drill thứ hai: RTO 6 phút 40 giây (scale 2->20 mất 3 phút, JVM đã warm, DNS 60s). Đạt yêu cầu. Chi phí tổng tăng từ $2.158 lên $2.228/tháng (+3.3%), đổi lấy RTO giảm 70%.
-> Senior tip: Đừng tin RTO trên giấy. RTO thực tế = promote DB + scale app + DNS TTL + JVM cache + reconnect storm. Chỉ đo được khi drill end-to-end. Với thanh toán, warm standby (baseline 10-20% capacity) thường là điểm cân bằng chi phí/RTO tốt nhất. Luôn bật alarm replication lag: nếu lag tăng, RPO đang bị đe dọa trước khi failover xảy ra.
+Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban đầu chọn pilot light (chỉ DB reader vùng phụ, app desired=0) để tiết kiệm. Drill đầu tiên: kill primary ap-southeast-1, promote reader, scale ECS 0->20. Kết quả: RTO 22 phút (pull image 4 phút, JVM warm 8 phút, DNS 2 phút, reconnect storm 8 phút). Vượt RTO yêu cầu. Xử lý: chuyển warm standby - giữ 2 task Fargate vùng phụ chạy 24/7 (chi phí thêm $70/tháng). Drill thứ hai: RTO 6 phút 40 giây (scale 2->20 mất 3 phút, JVM đã warm, DNS 60s). Đạt yêu cầu. Chi phí tổng tăng từ ~$2.193 lên ~$2.263/tháng (+3,2%), đổi lấy RTO giảm 70%.
 
 ### Checklist sẵn sàng multi-region thanh toán
 - [ ] Aurora Global Database bật, replication lag alarm (3s warn, 5s critical)
@@ -11957,9 +11957,11 @@ Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban 
 - [ ] Route 53 failover record TTL 60s, health check ALB + synthetic transaction
 - [ ] Warm standby: baseline 10-20% capacity (2-4 task Fargate)
 - [ ] Failover drill hàng tháng, bấm giờ end-to-end, ghi runbook
-- [ ] Cross-region data transfer theo dõi trong Cost Explorer`,
+- [ ] Cross-region data transfer theo dõi trong Cost Explorer
+
+> Senior tip: Đừng tin RTO trên giấy. RTO thực tế = promote DB + scale app + DNS TTL + JVM cache + reconnect storm. Chỉ đo được khi drill end-to-end. Với thanh toán, warm standby (baseline 10-20% capacity) thường là điểm cân bằng chi phí/RTO tốt nhất. Luôn bật alarm replication lag: nếu lag tăng, RPO đang bị đe dọa trước khi failover xảy ra.`,
   follow: [
-    'Vì sao pilot light RTO thường > 20 phút dù Aurora promote chỉ 1 giây?',
+    'Vì sao pilot light RTO thường > 20 phút dù Aurora promote chỉ mất chưa tới 1 phút?',
     'Khi nào active-passive full (20 task idle) lại hợp lý hơn warm standby?',
     'Làm sao đảm bảo idempotency key hoạt động đúng khi failover giữa hai vùng?'
   ],
@@ -11970,7 +11972,7 @@ Hệ thống thanh toán 2.000 txn/s, mục tiêu RPO < 5s, RTO < 10 phút. Ban 
   topic: 'aws',
   level: 'senior',
   q: 'Thiết kế VPC cho hệ thống ngân hàng: subnet private, NAT, VPC endpoint cho S3 và Secrets Manager — bảo vệ thế nào, phân tầng ra sao và các bẫy hay gặp?',
-  a: `**Tóm tắt:** Dùng một VPC riêng cho ngân hàng, 3 AZ, public subnet cho ALB và NAT Gateway, private subnet cho ứng dụng và subnet riêng cho cơ sở dữ liệu. Một AZ một NAT Gateway, VPC endpoint gateway cho S3 (sao lưu, log kiểm toán) và interface endpoint với private DNS cho Secrets Manager (mật khẩu không qua Internet). Kiểm soát bằng Security Group phân tầng, VPC Flow Logs ghi lại mọi gói tin.
+  a: `**Tóm tắt:** Dùng một VPC riêng cho ngân hàng, 3 AZ, public subnet cho ALB và NAT Gateway, private subnet cho ứng dụng và subnet riêng cho cơ sở dữ liệu. Một AZ một NAT Gateway, VPC endpoint gateway cho S3 (sao lưu, log kiểm toán) và interface endpoint với private DNS cho Secrets Manager (mật khẩu không qua Internet). Kiểm soát bằng Security Group phân tầng, VPC Flow Logs ghi metadata của từng luồng IP (nguồn, đích, cổng, số byte, ACCEPT/REJECT) để kiểm toán.
 
 ### Hiểu nhanh
 VPC giống tòa ngân hàng có tường bao ngoài. **Public subnet** là kiosk ở mặt đường (ALB, NAT Gateway) — mọi người thấy và vào được qua Internet Gateway. **Private subnet** là phòng làm việc nội bộ (ứng dụng, cơ sở dữ liệu) — không ai từ ngoài về được trực tiếp. **NAT Gateway** giống cổng ra một chiều: nhân viên nội bộ gọi ra ngoài được, người ngoài không tự vào được. **VPC endpoint** giống hầm ngầm trực tiếp tới kho của AWS (S3, Secrets Manager) — không ra phố, không tốn phí NAT và không bị lộ qua Internet. **Security Group** giống vé vào từng tầng: chỉ người được phép mới lên phòng kế toán, và nó nhớ khách đã vào thì tự cho đi ra.
@@ -11988,14 +11990,14 @@ VPC giống tòa ngân hàng có tường bao ngoài. **Public subnet** là kios
 - **VPC endpoint interface (PrivateLink)**: tạo ENI trong subnet, tính phí theo giờ + GB, dùng cho Secrets Manager, CloudWatch Logs, ECR; cần bật private DNS.
 - **Private DNS**: tên miền dịch vụ AWS (ví dụ secretsmanager.region.amazonaws.com) phân giải về địa chỉ private bên trong VPC.
 - **enableDnsSupport / enableDnsHostnames**: hai cờ VPC phải bật cả hai để private DNS hoạt động.
-- **VPC Flow Logs**: ghi lại thông tin mỗi gói tin đi vào/ra ENI, gửi CloudWatch hoặc S3, dùng cho kiểm toán.
+- **VPC Flow Logs**: ghi metadata của các luồng IP đi vào/ra ENI (IP và cổng nguồn/đích, protocol, số packet/byte, ACCEPT/REJECT), gộp theo cửa sổ 1 hoặc 10 phút, không ghi nội dung gói tin (cần nội dung thì dùng Traffic Mirroring); gửi CloudWatch Logs, S3 hoặc Firehose, dùng cho kiểm toán.
 - **NACL**: tường lửa stateless ở tầng subnet, kiểm tra cả hai chiều, thực tế để mặc định allow và kiểm soát chính bằng Security Group.
 
 ### Cơ chế từng bước: khách truy cập ứng dụng ngân hàng và ứng dụng gọi S3, Secrets Manager
 1. Client gọi HTTPS 443 tới tên miền ứng dụng, Internet Gateway đưa vào ALB ở public subnet. Security Group của ALB chỉ cho 443 từ Internet. Vì sao: ứng dụng không lộ trực tiếp, ALB kết thúc TLS và kiểm soát đầu vào.
 2. ALB chuyển request đến ứng dụng ở private subnet qua port 8080. Security Group của ứng dụng chỉ cho phép 8080 từ Security Group của ALB (tham chiếu SG, không phải IP), không cho 0.0.0.0/0. Vì sao: chỉ ALB mới nói chuyện trực tiếp với ứng dụng.
 3. Ứng dụng gọi S3 để ghi log kiểm toán hoặc sao lưu. Route table của private subnet có route prefix list S3 trỏ vào gateway endpoint, route này cụ thể hơn 0.0.0.0/0 nên thắng. Traffic **không đi qua NAT**, không tốn phí NAT theo GB, không qua Internet. Vì sao: dữ liệu nhạy cảm của ngân hàng không lướt qua mạng công cộng.
-4. Ứng dụng lấy mật khẩu cơ sở dữ liệu từ Secrets Manager. Route table có route đến interface endpoint Secrets Manager, private DNS bật nên tên miền secretsmanager.region.amazonaws.com phân giải về IP endpoint bên trong VPC. SDK gọi qua endpoint, traffic không ra Internet. Vì sao: credential không lướt qua Internet, giảm bề mặt tấn công và đáp chuẩn kiểm toán.
+4. Ứng dụng lấy mật khẩu cơ sở dữ liệu từ Secrets Manager. Interface endpoint không cần route riêng trong route table: private DNS bật nên tên miền secretsmanager.region.amazonaws.com phân giải về IP private của ENI endpoint trong subnet, traffic đi theo route local của VPC (Security Group của endpoint phải mở 443 cho Security Group ứng dụng). SDK gọi qua endpoint, traffic không ra Internet. Vì sao: credential không lướt qua Internet, giảm bề mặt tấn công và đáp chuẩn kiểm toán.
 5. Ứng dụng gọi RDS PostgreSQL. Security Group của cơ sở dữ liệu chỉ cho 5432 từ Security Group của ứng dụng. Vì sao: chỉ ứng dụng mới được kết nối cơ sở dữ liệu, không phải mọi máy trong subnet.
 6. Ứng dụng gọi ra Internet (cập nhật hệ thống, gọi API đối tác) qua NAT Gateway của chính AZ đó. Route table private của AZ-a trỏ NAT-A, private của AZ-b trỏ NAT-B. Vì sao: tránh điểm chết chung, không phát sinh phí dữ liệu đi lại giữa AZ, và mỗi AZ một NAT cũng tránh một NAT nghẽn khi deploy kéo image lớn.
 
@@ -12029,8 +12031,8 @@ appB -> smEp: Secrets Manager không qua Internet
 appA -> dbA: 5432 từ app SG
 appB -> dbA: 5432 từ app SG
 dbA -> dbB: đồng bộ Multi-AZ
-flowlog -> appA: ghi gói tin
-flowlog -> appB: ghi gói tin
+flowlog -> appA: ghi metadata luồng
+flowlog -> appB: ghi metadata luồng
 group Public: igw, alb, natA, natB
 group App-private: appA, appB
 group DB-private: dbA, dbB
@@ -12070,27 +12072,27 @@ String value = sm.getSecretValue(b -> b.secretId("ngan-hang/db-prod")).secretStr
 
 ### Lỗi hay gặp
 - **Một NAT Gateway cho cả hệ thống.** Triệu chứng: AZ chứa NAT gặp sự cố là toàn hệ mất kết nối ra Internet; ngày thường cũng phát sinh phí cross-AZ dữ liệu đi qua AZ khác. Cách tránh: một NAT mỗi AZ, route table private-AZ trỏ NAT-AZ.
-- **Thiếu VPC endpoint cho Secrets Manager.** Triệu chứng: mật khẩu đi qua Internet hoặc NAT, tốn phí NAT theo GB và bề mặt tấn công lớn hơn, khó đáp chuẩn kiểm toán. Cách tránh: tạo interface endpoint Secrets Manager với private DNS, tất cả ứng dụng gọi qua VPC.
-- **Tắt private DNS.** Triệu chứng: SDK vẫn gọi endpoint công khai, traffic ra Internet, interface endpoint không được dùng. Cách tránh: bật private DNS và cả hai cờ DNS của VPC.
-- **Đặt ứng dụng trong public subnet.** Triệu chứng: cơ sở dữ liệu lộ ra Internet nếu nhầm cấu hình. Cách tránh: ứng dụng và cơ sở dữ liệu luôn private, chỉ ALB ở public.
+- **Thiếu VPC endpoint cho Secrets Manager.** Triệu chứng: lời gọi lấy mật khẩu phải đi qua NAT tới public endpoint (vẫn mã hoá TLS và theo AWS vẫn nằm trên mạng AWS, nhưng subnet bắt buộc có đường ra Internet và không áp được endpoint policy hay điều kiện aws:SourceVpce), tốn phí NAT theo GB, khó đáp chuẩn kiểm toán. Cách tránh: tạo interface endpoint Secrets Manager với private DNS, tất cả ứng dụng gọi qua VPC.
+- **Tắt private DNS.** Triệu chứng: SDK vẫn phân giải tên miền ra public endpoint, traffic đi qua NAT/Internet Gateway, interface endpoint không được dùng. Cách tránh: bật private DNS và cả hai cờ DNS của VPC.
+- **Đặt ứng dụng trong public subnet.** Triệu chứng: ứng dụng có IP public, chỉ cần cấu hình nhầm Security Group là lộ thẳng ra Internet (cơ sở dữ liệu cũng vậy nếu đặt chung subnet). Cách tránh: ứng dụng và cơ sở dữ liệu luôn private, chỉ ALB ở public.
 - **Mở 5432 cho 0.0.0.0/0 hoặc dùng IP thay vì tham chiếu Security Group.** Triệu chứng: mọi máy biết IP có thể nối cơ sở dữ liệu. Cách tránh: Security Group cơ sở dữ liệu chỉ cho Security Group ứng dụng trên port 5432.
 - **Quên VPC Flow Logs.** Triệu chứng: khi bị tấn công hoặc sai cấu hình route, không có bằng chứng để điều tra, mất điểm kiểm toán. Cách tránh: bật Flow Logs cho subnet ứng dụng và cơ sở dữ liệu, gửi S3.
-- **CIDR trùng với mạng nội bộ.** Triệu chứng: không thể kết nối Direct Connect hoặc VPN từ sở vụ, phải đổi địa chỉ toàn hệ. Cách tránh: quy hoạch dải /16 không trùng ngay từ đầu.
+- **CIDR trùng với mạng nội bộ.** Triệu chứng: không thể kết nối Direct Connect hoặc VPN từ trụ sở hay data center on-premise, phải đổi địa chỉ toàn hệ. Cách tránh: quy hoạch dải /16 không trùng ngay từ đầu.
 
 ### Ví dụ đời thực
-Một ngân hàng digital chạy 3 ứng dụng Spring Boot trên ECS Fargate, cơ sở dữ liệu RDS PostgreSQL, sao lưu và log kiểm toán lên S3. Ban đầu team để tất cả trong 1 public subnet, dùng 1 NAT Gateway chung cho 3 AZ, lấy Secrets Manager qua Internet Gateway. Triệu chứng: mỗi lần CI/CD deploy 20 lần/ngày, runner kéo image Docker 600 MB qua NAT, hóa đơn NAT Gateway nhảy từ 400 lên 2.100 USD/tháng; kiểm toán ghi nhận việc truyền mật khẩu qua Internet không đáp tiêu chuẩn. Đội tra VPC Flow Logs và bill Cost Explorer: traffic NAT lớn nhất là pull image ECR và gọi Secrets Manager. Nguyên nhân gốc: thiếu endpoint, NAT đơn điểm, ứng dụng không cô lập. Xử lý: tạo 3 AZ, mỗi AZ một NAT, thêm gateway endpoint S3 (miễn phí), thêm interface endpoint Secrets Manager và CloudWatch Logs bật private DNS, chuyển ứng dụng vào private subnet, ALB ở public subnet, Security Group phân tầng (Internet→ALB 443, ALB SG→ứng dụng SG 8080, ứng dụng SG→RDS SG 5432). Kết quả: chi phí NAT giảm từ 2.100 xuống 400 USD/tháng (khoảng 81%), mật khẩu và log sao lưu không qua Internet, mất một AZ không làm ngắt kết nối ra Internet của các AZ còn lại.
-
-> Senior tip: vẽ bảng định tuyến trước khi vẽ diagram. Hầu hết sự cố "không gọi được S3/Secrets Manager" là do thiếu endpoint hoặc sai route, không phải do code. Bật VPC Flow Logs ngay từ đầu để có bằng chứng kiểm tra khi xảy ra sự cố bảo mật.
+Một ngân hàng digital chạy 3 ứng dụng Spring Boot trên ECS Fargate, cơ sở dữ liệu RDS PostgreSQL, sao lưu và log kiểm toán lên S3. Ban đầu ứng dụng web nằm chung public subnet với ALB và lấy Secrets Manager qua Internet Gateway, còn các task xử lý nền nằm ở private subnet của 3 AZ nhưng dùng chung 1 NAT Gateway đặt ở một AZ. Triệu chứng: CI/CD deploy 20 lần/ngày, mỗi lần khoảng 80 task Fargate ở private subnet kéo image Docker 600 MB qua NAT (~960 GB/ngày), hóa đơn NAT Gateway nhảy từ 400 lên 2.100 USD/tháng; kiểm toán ghi nhận việc lấy mật khẩu qua Internet Gateway (public endpoint) không đáp tiêu chuẩn. Đội tra VPC Flow Logs và bill Cost Explorer: traffic NAT lớn nhất là pull image ECR (layer image tải từ S3); lời gọi Secrets Manager tuy nhỏ nhưng cũng đi đường public. Nguyên nhân gốc: thiếu endpoint, NAT đơn điểm, ứng dụng không cô lập. Xử lý: mỗi AZ một NAT, thêm gateway endpoint S3 (miễn phí; layer image ECR tải từ S3 nên đi qua endpoint này), thêm interface endpoint Secrets Manager và CloudWatch Logs bật private DNS, chuyển ứng dụng vào private subnet, ALB ở public subnet, Security Group phân tầng (Internet→ALB 443, ALB SG→ứng dụng SG 8080, ứng dụng SG→RDS SG 5432). Kết quả: chi phí NAT giảm từ 2.100 xuống 400 USD/tháng (khoảng 81%), mật khẩu và log sao lưu không qua Internet, mất một AZ không làm ngắt kết nối ra Internet của các AZ còn lại.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế VPC cho ngân hàng riêng biệt, 3 Availability Zone: public subnet chứa ALB và NAT Gateway, private subnet chứa ứng dụng, subnet riêng chứa cơ sở dữ liệu. Mỗi AZ có một NAT Gateway, route table của AZ nào trỏ NAT của AZ đó, tránh điểm chết và phí cross-AZ. Kiểm soát truy cập dồn vào Security Group phân tầng: Internet vào ALB cổng 443, ALB vào ứng dụng cổng 8080, ứng dụng vào cơ sở dữ liệu cổng 5432, không mở cơ sở dữ liệu cho toàn Internet. Để giảm chi phí NAT và không để credential lướt qua Internet, tôi luôn tạo gateway endpoint cho S3 và interface endpoint với private DNS cho Secrets Manager, CloudWatch Logs, ECR; cả hai cờ DNS của VPC phải bật. VPC Flow Logs gửi S3 lưu một năm cho kiểm toán. Kinh nghiệm của tôi là vẽ bảng định tuyến trước khi vẽ diagram — phần lớn sự cố "không gọi được S3" là do thiếu endpoint hoặc sai route, không phải do code."`,
+"Tôi thiết kế VPC cho ngân hàng riêng biệt, 3 Availability Zone: public subnet chứa ALB và NAT Gateway, private subnet chứa ứng dụng, subnet riêng chứa cơ sở dữ liệu. Mỗi AZ có một NAT Gateway, route table của AZ nào trỏ NAT của AZ đó, tránh điểm chết và phí cross-AZ. Kiểm soát truy cập dồn vào Security Group phân tầng: Internet vào ALB cổng 443, ALB vào ứng dụng cổng 8080, ứng dụng vào cơ sở dữ liệu cổng 5432, không mở cơ sở dữ liệu cho toàn Internet. Để giảm chi phí NAT và không để credential lướt qua Internet, tôi luôn tạo gateway endpoint cho S3 và interface endpoint với private DNS cho Secrets Manager, CloudWatch Logs, ECR; cả hai cờ DNS của VPC phải bật. VPC Flow Logs gửi S3 lưu một năm cho kiểm toán. Kinh nghiệm của tôi là vẽ bảng định tuyến trước khi vẽ diagram — phần lớn sự cố "không gọi được S3" là do thiếu endpoint hoặc sai route, không phải do code."
+
+> Senior tip: vẽ bảng định tuyến trước khi vẽ diagram. Hầu hết sự cố "không gọi được S3/Secrets Manager" là do thiếu endpoint hoặc sai route, không phải do code. Bật VPC Flow Logs ngay từ đầu để có bằng chứng kiểm tra khi xảy ra sự cố bảo mật.`,
 
   follow: [
     'Vì sao NAT Gateway nên đặt một AZ một cái dù tốn thêm tiền?',
     'Private DNS của VPC endpoint hoạt động ra sao và sao lại bắt buộc bật?',
     'Security Group tham chiếu Security Group khác khác biệt so với cho phép cả dải IP ở điểm nào?'
   ],
-  tags: ['VPC', 'subnet', 'NAT Gateway', 'VPC endpoint', 'Secrets Manager', 'Security Group', 'ngan hang']
+  tags: ['VPC', 'subnet', 'NAT Gateway', 'VPC endpoint', 'Secrets Manager', 'Security Group', 'ngân hàng']
 },
 {
   id: 'aws-164',
@@ -12100,7 +12102,7 @@ Một ngân hàng digital chạy 3 ứng dụng Spring Boot trên ECS Fargate, c
   a: `**Tóm tắt:** RDS Multi-AZ là bản standby đồng bộ trong AZ khác, failover tự động khoảng 60–120 giây và bản standby không đọc được. Read replica là bản sao bất đồng bộ dùng để scale đọc và chạy báo cáo, có độ trễ replication, không tự động lên thay primary khi hỏng. Aurora PostgreSQL lưu dữ liệu trên 6 bản trong 3 AZ, commit cần 4/6 bản xác nhận, failover thường dưới 30 giây, tối đa 15 reader dùng chung kho lưu trữ. Ứng dụng Java phải đặt TTL DNS khoảng 5 giây, cấu hình HikariCP max-lifetime và timeout ngắn, loại bỏ kết nối hỏng, retry giao dịch, và kiểm tra độ trễ replica trước khi gửi truy vấn báo cáo.
 
 ### Hiểu nhanh
-Cơ sở dữ liệu ngân hàng giống sổ sách kế toán. **RDS Multi-AZ** là có một bản sao sổ sách ở phòng an toàn khác, ghi vào chính rồi đồng bộ sang bản an toàn; phòng chính cháy thì phòng an toàn lên làm chính, mất khoảng 1–2 phút. **Read replica** là sao chép sổ sách cho phòng báo cáo đọc, sao chép không đồng bộ nên phòng báo cáo có thể thấy số cũ vài giây, và nó không tự động trở thành phòng chính khi phòng chính hỏng. **Aurora PostgreSQL** khác: kho dữ liệu chung được chép sáu bản trên ba phòng, nhiều phòng ghi đọc cùng kho, chuyển phòng chính nhanh (dưới ba mươi giây) và tối đa mười lăm phòng đọc. Ứng dụng Java giống khách hàng của quầy giao dịch: nếu quầy chính đổi nhưng khách vẫn nhớ địa chỉ cũ (DNS cache) và vẫn giữ chờ cũ trong tay (kết nối pool), giao dịch ghi sẽ bị lỗi "chỉ đọc".
+Cơ sở dữ liệu ngân hàng giống sổ sách kế toán. **RDS Multi-AZ** là có một bản sao sổ sách ở phòng an toàn khác, ghi vào chính rồi đồng bộ sang bản an toàn; phòng chính cháy thì phòng an toàn lên làm chính, mất khoảng 1–2 phút. **Read replica** là sao chép sổ sách cho phòng báo cáo đọc, sao chép không đồng bộ nên phòng báo cáo có thể thấy số cũ vài giây, và nó không tự động trở thành phòng chính khi phòng chính hỏng. **Aurora PostgreSQL** khác: kho dữ liệu chung được chép sáu bản trên ba phòng, một phòng ghi và nhiều phòng đọc dùng chung kho, chuyển phòng chính nhanh (dưới ba mươi giây) và tối đa mười lăm phòng đọc. Ứng dụng Java giống khách hàng của quầy giao dịch: nếu quầy chính đổi nhưng khách vẫn nhớ địa chỉ cũ (DNS cache) và vẫn giữ phiếu chờ cũ trong tay (kết nối pool), giao dịch ghi sẽ bị lỗi "chỉ đọc".
 
 ### Thuật ngữ
 - **Multi-AZ (RDS instance)**: bản standby đồng bộ ở AZ khác, commit thành công khi cả primary và standby đã ghi, failover tự động, standby không phục vụ đọc.
@@ -12112,10 +12114,10 @@ Cơ sở dữ liệu ngân hàng giống sổ sách kế toán. **RDS Multi-AZ**
 - **Quorum 4/6 (Aurora)**: ghi được coi thành công khi bốn trong sáu bản lưu trữ xác nhận.
 - **networkaddress.cache.ttl**: thời gian JVM cache kết quả phân giải tên miền.
 - **HikariCP max-lifetime**: thời gian sống tối đa của một kết nối trong pool trước khi thay mới.
-- **connection-timeout / socketTimeout**: thời gian driver chờ lấy kết nối và chờ dữ liệu trên socket.
+- **connection-timeout / socketTimeout**: thời gian chờ lấy kết nối từ pool (connection-timeout của HikariCP) và thời gian driver PostgreSQL chờ dữ liệu trên socket (socketTimeout của pgJDBC).
 - **Read-only transaction**: lỗi cannot execute INSERT in a read-only transaction khi ghi vào instance đã trở thành reader sau failover.
 - **AbstractRoutingDataSource**: lớp Spring chọn nguồn dữ liệu khác nhau cho ghi và đọc (ví dụ writer và replica).
-- **pg_is_in_recovery() / pg_last_wal_replay_lag()**: hàm PostgreSQL kiểm tra instance đang ở chế độ phục hồi (replica) và độ trễ replication.
+- **pg_is_in_recovery() / pg_last_xact_replay_timestamp()**: hàm PostgreSQL cho biết instance đang ở chế độ phục hồi (replica) và thời điểm commit của giao dịch cuối cùng đã replay; {{now() - pg_last_xact_replay_timestamp()}} xấp xỉ độ trễ replication.
 
 ### Cơ chế từng bước
 **Failover RDS Multi-AZ instance:**
@@ -12138,6 +12140,7 @@ Cơ sở dữ liệu ngân hàng giống sổ sách kế toán. **RDS Multi-AZ**
 **Read/write splitting cho báo cáo (Spring Boot):**
 ~~~java
 import javax.sql.DataSource;
+import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
 import java.util.HashMap;
 import java.util.Map;
@@ -12156,10 +12159,15 @@ dsMap.put("writer", writerDataSource());   // cluster endpoint, ghi
 dsMap.put("replica", replicaDataSource()); // reader endpoint, chỉ đọc, kiểm tra lag trước
 routingDataSource.setTargetDataSources(dsMap);
 routingDataSource.setDefaultTargetDataSource(writerDataSource());
+routingDataSource.afterPropertiesSet();     // cần khi routingDataSource không phải là bean
+// BẮT BUỘC bọc Lazy: transaction manager lấy connection trong doBegin(), TRƯỚC khi cờ readOnly được set,
+// nên thiếu lớp này mọi giao dịch đều đi "writer". Lazy proxy chỉ lấy connection ở câu SQL đầu tiên.
+DataSource dataSource = new LazyConnectionDataSourceProxy(routingDataSource);
+// Spring Framework 6.1.2+: có thể bỏ RoutingDataSource, dùng lazy.setReadOnlyDataSource(replica)
 ~~~
 
 **Xử lý replica lag:**
-- Trước khi đọc báo cáo, gọi SELECT pg_last_wal_replay_lag() hoặc kiểm tra pg_is_in_recovery(); nếu lag vượt ngưỡng (ví dụ 5 giây), đọc từ writer hoặc chờ.
+- Trước khi đọc báo cáo, chạy trên replica {{SELECT now() - pg_last_xact_replay_timestamp()}} (pg_is_in_recovery() chỉ cho biết đây là replica, không đo lag), hoặc đọc metric CloudWatch ReplicaLag (RDS) / AuroraReplicaLag (Aurora); nếu lag vượt ngưỡng (ví dụ 5 giây), đọc từ writer hoặc chờ. Lưu ý: khi primary không có ghi mới, hiệu số trên tăng dần dù replica không hề trễ, nên so thêm pg_last_wal_receive_lsn() với pg_last_wal_replay_lsn().
 - Không dùng replica cho dữ liệu cần vừa ghi vừa đọc (số dư ví, giao dịch chờ xác nhận).
 - Replica không auto-promote; nếu primary hỏng và cần replica làm chính, phải promote thủ công và sửa connection string — là lý do chọn Aurora khi cần HA tự động.
 
@@ -12168,24 +12176,24 @@ routingDataSource.setDefaultTargetDataSource(writerDataSource());
 |---|---|---|---|
 | Failover | Tự động 60–120 giây | Không tự động, promote thủ công | Thường dưới 30 giây |
 | Đọc từ bản dự phòng | Không | Có, chỉ đọc | Có, tối đa 15 reader |
-| Độ trễ dữ liệu | Gần 0 (đồng bộ) | Có (asynchronous) | Réplica thường dưới 100 ms |
+| Độ trễ dữ liệu | Gần 0 (đồng bộ) | Có (asynchronous) | Replica lag thường dưới 100 ms |
 | Dùng khi | Cần HA đơn giản, PostgreSQL/MySQL | Scale đọc, báo cáo | HA cao, đọc nhiều, failover nhanh |
 
 ### Lỗi hay gặp
-- **Ghi vào replica sau khi replica được promote hoặc nhầm connection string.** Triệu chứng: mọi câu lệnh INSERT/UPDATE bị lỗi read-only. Cách tránh: luôn ghi qua cluster endpoint (writer), replica chỉ cho truy vấn báo cáo read-only.
-- **JVM cache DNS 30 giây.** Triệu chứng: failover xong nhưng ứng dụng vẫn gửi ghi đến IP cũ, lỗi kéo dài 2–3 phút. Cách tránh: đặt networkaddress.cache.ttl khoảng 5 giây.
+- **Ghi vào node đang là reader (writer cũ bị hạ thành reader sau failover Aurora, hoặc nhầm connection string sang replica).** Triệu chứng: mọi câu lệnh INSERT/UPDATE bị lỗi read-only. Cách tránh: luôn ghi qua cluster endpoint (writer), replica chỉ cho truy vấn báo cáo read-only.
+- **JVM cache DNS 30 giây.** Triệu chứng: failover xong nhưng ứng dụng vẫn gửi ghi đến IP cũ thêm tới 30 giây; cộng với pool giữ kết nối cũ không có socketTimeout, lỗi có thể kéo dài 2–3 phút. Cách tránh: đặt networkaddress.cache.ttl khoảng 5 giây.
 - **Pool giữ kết nối cũ tới instance cũ.** Triệu chứng: kết nối treo, lệnh mới fail. Cách tránh: max-lifetime vài phút, socket-timeout ngắn, loại kết nối lỗi.
 - **Dùng replica cho dữ liệu vừa ghi vừa đọc.** Triệu chứng: khách vừa tạo đơn mà trang lịch sử không thấy đơn (replica lag 10–30 giây). Cách tránh: trang sau khi tạo đọc từ writer; báo cáo chờ lag thấp hoặc đọc writer.
-- **Retry giao dịch không idempotent.** Triệu chứng: lỗi ở commit, chạy lại làm trừ tiền hai lần. Cách tránh: kiểm tra idempotency key trước khi chạy lại, hoặc chạy lại toàn bộ giao dịch từ đầu.
+- **Retry giao dịch không idempotent.** Triệu chứng: lỗi ở commit, chạy lại làm trừ tiền hai lần. Cách tránh: chạy lại toàn bộ giao dịch từ đầu (không chạy lại riêng câu lệnh lỗi) và luôn kiểm tra idempotency key trước khi chạy lại, vì lỗi ở bước commit không cho biết commit đã thành công hay chưa.
 - **Chọn read replica để thay thế HA.** Triệu chứng: primary hỏng, replica không tự động lên, downtime dài. Cách tránh: cần HA tự động thì chọn Multi-AZ hoặc Aurora.
 
 ### Ví dụ đời thực
-Một hệ thống thanh toán ngân hàng chạy Spring Boot trên ECS kết nối RDS PostgreSQL primary (Multi-AZ) và một read replica phục vụ báo cáo cuối ngày. Ban đầu team ghi qua instance endpoint cố định, không đặt TTL DNS, pool max-lifetime 8 giờ, và báo cáo đọc replica luôn. Triệu chứng: khi failover dự phòng, ứng dụng báo lỗi cannot execute INSERT in a read-only transaction trong 2–3 phút, dù RDS console cho failover xong sau 1 phút; báo cáo cuối ngày sai số vì replica lag khoảng 45 giây trong giờ cao điểm. Đội tra log ứng dụng: lỗi read-only, và CloudWatch RDS metric ReplicaLag cao. Nguyên nhân gốc: DNS cache của JVM, pool giữ kết nối cũ, và báo cáo đọc replica không kiểm tra lag. Xử lý: ghi qua cluster endpoint, đặt networkaddress.cache.ttl=5, HikariCP max-lifetime 300 giây, connection-timeout 3 giây, socketTimeout 5 giây; báo cáo trước khi đọc replica gọi SELECT pg_last_wal_replay_lag(), nếu vượt 5 giây thì đọc từ writer hoặc hiển thị "dữ liệu đang cập nhật". Kết quả: thời gian không ghi được sau failover từ 2–3 phút xuống dưới 1 phút, báo cáo không còn sai số do lag, và đội diễn tập failover hàng tháng để giữ runbook đúng.
-
-> Senior tip: mục tiêu đo được nên là "thời gian không ghi được" từ góc nhìn ứng dụng, không phải thời gian failover trên console AWS. Mặc định con số này thường là vài phút; sau khi chỉnh DNS TTL, pool và retry, nhiều đội đưa về dưới một phút. Diễn tập failover hằng quý và ghi số liệu vào runbook.
+Một hệ thống thanh toán ngân hàng chạy Spring Boot trên ECS kết nối RDS PostgreSQL primary (Multi-AZ) và một read replica phục vụ báo cáo cuối ngày. Ban đầu team không đặt TTL DNS, không đặt socketTimeout, pool max-lifetime 8 giờ, và báo cáo đọc replica luôn. Triệu chứng: khi failover dự phòng, request ghi treo rồi lỗi I/O, connection reset tới primary cũ trong 2–3 phút, dù RDS console cho failover xong sau 1 phút; báo cáo cuối ngày sai số vì replica lag khoảng 45 giây trong giờ cao điểm. Đội tra log ứng dụng: lỗi kết nối tới IP của primary cũ, và CloudWatch RDS metric ReplicaLag cao. Nguyên nhân gốc: DNS cache của JVM, pool giữ kết nối cũ, và báo cáo đọc replica không kiểm tra lag. Xử lý: đặt networkaddress.cache.ttl=5, HikariCP max-lifetime 300 giây, connection-timeout 3 giây, socketTimeout 5 giây; báo cáo trước khi đọc replica chạy SELECT now() - pg_last_xact_replay_timestamp(), nếu vượt 5 giây thì đọc từ writer hoặc hiển thị "dữ liệu đang cập nhật". Kết quả: thời gian không ghi được sau failover từ 2–3 phút xuống khoảng 70 giây (failover trên console mất khoảng 1 phút, phần còn lại là DNS TTL 5 giây và tạo lại kết nối), báo cáo không còn sai số do lag, và đội diễn tập failover hàng tháng để giữ runbook đúng.
 
 ### Trả lời mẫu khi phỏng vấn
-"RDS Multi-AZ là bản standby đồng bộ ở AZ khác, failover tự động khoảng một đến hai phút, bản standby không đọc được. Read replica là bản sao bất đồng bộ dùng cho báo cáo và scale đọc, có độ trễ replication, không tự động làm chủ khi primary hỏng. Aurora PostgreSQL lưu kho dữ liệu trên sáu bản trong ba AZ, commit cần bốn sáu xác nhận, failover thường dưới ba mươi giây và tối đa mười lăm reader dùng chung kho. Từ phía ứng dụng Java, tôi xử lý ba lớp: đặt TTL DNS JVM khoảng năm giây, HikariCP max-lifetime vài phút và socket-timeout ngắn để fail nhanh, luôn ghi qua cluster endpoint (writer) chứ không phải IP cứng. Dù cấu hình tốt thế nào, giao dịch đang chạy vẫn mất khi failover, nên ứng dụng retry có giới hạn và kiểm tra idempotency key trước khi chạy lại, nhất là giao dịch tiền. Cho báo cáo, tôi kiểm tra pg_last_wal_replay_lag() trước khi đọc replica; nếu lag quá ngưỡng thì đọc từ writer. Mục tiêu tôi đo là thời gian không ghi được từ góc nhìn ứng dụng, và diễn tập failover hằng quý."`,
+"RDS Multi-AZ là bản standby đồng bộ ở AZ khác, failover tự động khoảng một đến hai phút, bản standby không đọc được. Read replica là bản sao bất đồng bộ dùng cho báo cáo và scale đọc, có độ trễ replication, không tự động làm chủ khi primary hỏng. Aurora PostgreSQL lưu kho dữ liệu trên sáu bản trong ba AZ, commit cần bốn trên sáu bản xác nhận, failover thường dưới ba mươi giây và tối đa mười lăm reader dùng chung kho. Từ phía ứng dụng Java, tôi xử lý ba lớp: đặt TTL DNS JVM khoảng năm giây, HikariCP max-lifetime vài phút và socket-timeout ngắn để fail nhanh, luôn ghi qua cluster endpoint (writer) chứ không phải IP cứng. Dù cấu hình tốt thế nào, giao dịch đang chạy vẫn mất khi failover, nên ứng dụng retry có giới hạn và kiểm tra idempotency key trước khi chạy lại, nhất là giao dịch tiền. Cho báo cáo, tôi đo lag trước khi đọc replica bằng now() trừ pg_last_xact_replay_timestamp() hoặc metric ReplicaLag; nếu lag quá ngưỡng thì đọc từ writer. Mục tiêu tôi đo là thời gian không ghi được từ góc nhìn ứng dụng, và diễn tập failover hằng quý."
+
+> Senior tip: mục tiêu đo được nên là "thời gian không ghi được" từ góc nhìn ứng dụng, không phải thời gian failover trên console AWS. Mặc định con số này thường là vài phút; sau khi chỉnh DNS TTL, pool và retry, nhiều đội đưa về dưới một phút. Diễn tập failover hằng quý và ghi số liệu vào runbook.`,
 
   follow: [
     'RDS Multi-AZ instance failover mất bao lâu và bản standby có đọc được không?',
@@ -12198,11 +12206,11 @@ Một hệ thống thanh toán ngân hàng chạy Spring Boot trên ECS kết n�
   id: 'aws-165',
   topic: 'aws',
   level: 'lead',
-  q: 'Hóa đơn AWS của hệ thống Java tăng dường chỗ, bạn tìm và cắt 30% chi phí ra sao, theo thứ tự nào, và đo lường như thế nào để chi phí không quay ngược?',
+  q: 'Hóa đơn AWS của hệ thống Java tăng đột biến, bạn tìm và cắt 30% chi phí ra sao, theo thứ tự nào, và đo lường như thế nào để chi phí không quay ngược?',
   a: `**Tóm tắt:** Cắt 30% hoá đơn AWS bằng chương trình lặp lại hàng tháng: gắn tag bắt buộc, lấy top 5 dòng tốn nhất và tăng nhanh nhất bằng Cost Explorer, rightsizing theo p95 chứ không phải trung bình, dịch chuyển Java sang Graviton, cam kết Savings Plans chỉ cho phần nền ổn định, dùng Spot cho workload chịu gián đoạn, cắt chi phí NAT bằng VPC endpoint, quy định lifecycle S3, tắt dev/staging ngoài giờ, và theo dõi hàng tuần bằng AWS Budgets để chi phí không quay ngược.
 
 ### Hiểu nhanh
-Hóa đơn AWS giống tiền điện nước của một tòa văn phòng lớn: nếu không có đồng hồ từng phòng (tag), không ai biết ai dùng nhiều và không ai chịu tiết kiệm. **Rightsizing** là thay máy tính quá cấu bằng máy vừa vặn. **Savings Plans** giống đóng tiền trước một năm để được giảm giá, chỉ nên trả trước phần chắc chắn dùng. **Spot** là dung lượng dư của AWS, rẻ hơn nhiều nhưng có thể bị thu hồi với 2 phút báo trước. **Graviton** là chip ARM của AWS, giá trên hiệu năng tốt hơn x86 cùng thế hệ. Việc cắt 30% không phải từ một nút tắt, mà từ chín đòn bẩy thực hiện theo thứ tự đúng.
+Hóa đơn AWS giống tiền điện nước của một tòa văn phòng lớn: nếu không có đồng hồ từng phòng (tag), không ai biết ai dùng nhiều và không ai chịu tiết kiệm. **Rightsizing** là thay máy dư cấu hình bằng máy vừa vặn. **Savings Plans** giống đóng tiền trước một năm để được giảm giá, chỉ nên trả trước phần chắc chắn dùng. **Spot** là dung lượng dư của AWS, rẻ hơn nhiều nhưng có thể bị thu hồi với 2 phút báo trước. **Graviton** là chip ARM của AWS, giá trên hiệu năng tốt hơn x86 cùng thế hệ. Việc cắt 30% không phải từ một nút tắt, mà từ nhiều đòn bẩy thực hiện theo thứ tự đúng (10 bước bên dưới).
 
 ### Thuật ngữ
 - **Cost allocation tag**: thẻ (team, môi trường, dịch vụ, chi phí trung tâm) bật trong Billing để chia chi phí theo nhóm.
@@ -12211,7 +12219,7 @@ Hóa đơn AWS giống tiền điện nước của một tòa văn phòng lớn
 - **CUR (Cost and Usage Report)**: báo cáo chi phí chi tiết nhất, đẩy ra S3, truy vấn bằng Athena.
 - **Rightsizing**: chỉnh kích thước tài nguyên khớp với mức sử dụng thật.
 - **Compute Optimizer**: dịch vụ phân tích metric và gợi ý kích thước EC2, ECS, Lambda, EBS.
-- **Savings Plans / Reserved Instances**: cam kết chi cố định mỗi giờ trong 1–3 năm để được giảm giá.
+- **Savings Plans / Reserved Instances**: cam kết chi cố định mỗi giờ (Savings Plans) hoặc cam kết cấu hình instance (Reserved Instances) trong kỳ hạn 1 hoặc 3 năm để được giảm giá.
 - **Spot**: dung lượng EC2/Fargate dư, rẻ hơn nhiều, có thể bị thu hồi 2 phút trước.
 - **Graviton**: CPU ARM do AWS thiết kế, chạy Java tốt, giá trên hiệu năng tốt hơn x86 cùng thế hệ.
 - **NAT Gateway phí xử lý**: tính theo giờ + mỗi GB dữ liệu đi qua, dễ bị bỏ qua.
@@ -12228,25 +12236,25 @@ Hóa đơn AWS giống tiền điện nước của một tòa văn phòng lớn
 6. **Dùng Spot cho batch và worker**: thêm checkpoint, xử lý thông báo 2 phút, giảm 60–90% chi phí compute cho workload chịu gián đoạn.
 7. **Cắt chi phí NAT**: thêm gateway endpoint cho S3 và DynamoDB, interface endpoint cho ECR, CloudWatch Logs, Secrets Manager; traffic AWS không qua NAT Gateway tính phí theo GB.
 8. **Quy định S3**: Intelligent-Tiering cho dữ liệu không đoán được tần suất, lifecycle chuyển IA/Glacier, quy định huỷ multipart upload dở dang.
-9. **Tắt dev/staging ngoài giờ**: scheduled scaling về 0, instance nhỏ hơn prod, chụp snapshot RDS thay để để environment dài ngày (RDS có thể dừng tối đa 7 ngày, sau đó chụp snapshot và xoá instance).
+9. **Tắt dev/staging ngoài giờ**: scheduled scaling về 0, instance nhỏ hơn prod, chụp snapshot RDS thay vì để environment chạy dài ngày (RDS có thể dừng tối đa 7 ngày, sau đó chụp snapshot và xoá instance).
 10. **Kiểm soát log**: retention 7–30 ngày, chỉ gửi WARN/ERROR ở production, dùng metric filter để đếm lỗi thay vì lưu mọi dòng.
 
 ### Ví dụ số liệu (minh hoạ, không phải bảng giá chính xác)
 Trước: 40.000 USD/tháng
 - EC2/Fargate 12.000 → rightsizing -20% và Graviton -30% phần còn lại → 6.700 (tiết kiệm 5.300)
-- RDS 10.000 → rightsizing, tắt dev ngoài giờ, chọn I/O-Optimized khi I/O lớn → 7.500 (tiết kiệm 2.500)
+- RDS 10.000 → rightsizing, tắt dev ngoài giờ, chọn Aurora I/O-Optimized khi I/O lớn → 7.500 (tiết kiệm 2.500)
 - NAT + cross-AZ 2.500 → VPC endpoint → 600 (tiết kiệm 1.900)
 - CloudWatch logs 1.500 → retention và lọc debug → 600 (tiết kiệm 900)
 - S3 1.000 → lifecycle và Intelligent-Tiering → 700 (tiết kiệm 300)
 - Spot batch 3.000 → Spot với checkpoint → 1.200 (tiết kiệm 1.800)
 - Savings Plans phần nền → giảm 1.000
-Sau: khoảng 28.500 USD/tháng, giảm hơn 28% (khoảng 30%) mà không đổi chức năng.
+Sau: tổng tiết kiệm 13.700, còn khoảng 26.300 USD/tháng (10.000 USD của các dịch vụ khác giữ nguyên), giảm khoảng 34%, vượt mục tiêu 30% mà không đổi chức năng.
 
 ### Đo lường và không quay ngược
 - Đặt AWS Budgets theo team với cảnh báo ngưỡng thực tế và dự báo.
-- Review top 5 dòng tăng chi phí mỗi giờ tháng (một buổi review một giờ thường hiệu quả hơn mọi công cụ đắt tiền).
+- Review top 5 dòng tăng chi phí mỗi tháng (một buổi review một giờ thường hiệu quả hơn mọi công cụ đắt tiền).
 - Truy vấn CUR qua Athena khi cần chi tiết.
-- Kiểm tra tag chaque sprint; tài nguyên không tag không được cấp prod.
+- Kiểm tra tag mỗi sprint; tài nguyên không tag không được cấp prod.
 - Alarm chi phí hàng tuần, không chỉ chờ cuối tháng.
 
 ### Lỗi hay gặp
@@ -12261,24 +12269,30 @@ Sau: khoảng 28.500 USD/tháng, giảm hơn 28% (khoảng 30%) mà không đổ
 ### Ví dụ mã Java: gửi metric tùy chỉnh lên CloudWatch bằng định dạng EMF (không cần gọi API, CloudWatch tự tách log thành metric)
 ~~~java
 import java.time.Instant;
+import java.util.Locale;
 
 public class EmfMetric {
-    public static void emit(String metricName, double value, String unit) {
-        String log = """
-            {"_aws":{"Timestamp":%d,"CloudWatchMetrics":[{"Dimensions":[["team","env"]],"Metrics":[{"Name":"%s","Unit":"%s"}]}}],"%s":%f}
-            """.formatted(Instant.now().toEpochMilli(), metricName, unit, metricName, value);
+    // Một dòng JSON = một log event. Lambda: in ra stdout là đủ; ECS/EC2: gửi qua CloudWatch agent bật EMF
+    private static final String TEMPLATE = """
+        {"_aws":{"Timestamp":%d,"CloudWatchMetrics":[{"Namespace":"PaymentApp","Dimensions":[["team","env"]],"Metrics":[{"Name":"%s","Unit":"%s"}]}]},"team":"%s","env":"%s","%s":%s}""";
+
+    public static void emit(String team, String env, String metricName, double value, String unit) {
+        // Namespace là bắt buộc; mỗi dimension khai báo trong Dimensions phải có giá trị ở gốc JSON
+        // Locale.ROOT + Double.toString: không sinh "12,5" khi máy chạy locale vi_VN (JSON sẽ hỏng)
+        String log = String.format(Locale.ROOT, TEMPLATE, Instant.now().toEpochMilli(),
+                metricName, unit, team, env, metricName, Double.toString(value));
         System.out.println(log);
     }
 }
 ~~~
 
 ### Ví dụ đời thực
-Một hệ thống Java trên AWS hóa đơn nhảy từ 35.000 lên 42.000 USD/tháng. Điều tra qua Cost Explorer theo tag env=prod thấy dòng EC2/Fargate tăng 5.000 USD và NAT Gateway tăng 1.800 USD. Nguyên nhân: team chạy instance m5.large lớn hơn cần (CPU trung bình 25% nhưng p95 85% giờ cao điểm), pull image Docker qua NAT mỗi build, và môi trường staging chạy 24/7 với instance lớn như production. Xử lý: rightsizing theo p95 giảm một bậc instance, chuyển image Java sang Graviton, thêm gateway endpoint S3 và interface endpoint ECR/CloudWatch Logs, scheduled scaling staging về 0 từ 18h đến 6h và cuối tuần, mua Savings Plans 1 năm cho phần ổn định sau khi đã rightsizing. Kết quả: hóa đơn tháng sau về 29.500 USD (giảm gần 30%), p99 latency không thay đổi đáng kể, và team đặt budget cảnh báo khi chi phí tuần tăng quá 5%.
-
-> Senior tip: Tối ưu hoá đơn là bài toán lặp lại hàng tháng, không phải chiến dịch một lần. Gắn tag bắt buộc ngay từ đầu, đặt AWS Budgets theo team, và review top 5 dịch vụ tăng chi phí mỗi tháng. Một buổi review một giờ/tháng thường tiết kiệm hơn nhiều so với mọi công cụ đắt tiền. Luôn rightsizing trước khi cam kết Savings Plans, không ngược lại.
+Một hệ thống Java trên AWS hóa đơn nhảy từ 35.000 lên 42.000 USD/tháng. Điều tra qua Cost Explorer theo tag env=prod thấy dòng EC2/Fargate tăng 5.000 USD và NAT Gateway tăng 1.800 USD. Nguyên nhân: team chạy instance m5.xlarge lớn hơn cần (CPU trung bình 15%, p95 giờ cao điểm cũng chỉ 35%), pull image Docker qua NAT mỗi build, và môi trường staging chạy 24/7 với instance lớn như production. Xử lý: rightsizing theo p95 giảm một bậc instance, chuyển image Java sang Graviton, thêm gateway endpoint S3 và interface endpoint ECR/CloudWatch Logs, scheduled scaling staging về 0 từ 18h đến 6h và cuối tuần, mua Savings Plans 1 năm cho phần ổn định sau khi đã rightsizing. Kết quả: hóa đơn tháng sau về 29.500 USD (giảm gần 30%), p99 latency không thay đổi đáng kể, và team đặt budget cảnh báo khi chi phí tuần tăng quá 5%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi hoá đơn AWS tăng bất thường, tôi bắt đầu bằng đo lường: gắn tag bắt buộc (team, môi trường, dịch vụ), dùng Cost Explorer lấy top 5 dòng tốn nhất và top 5 dòng tăng nhanh nhất. Sau đó thực hiện theo thứ tự: rightsizing theo p95 chứ không phải trung bình, dịch chuyển Java sang Graviton (rẻ hơn 20–40%, gần như không sửa code), dùng Spot cho batch và worker có checkpoint, cam kết Savings Plans chỉ cho phần nền ổn định sau khi đã rightsizing, cắt chi phí NAT bằng VPC endpoint cho S3 và ECR, quy định lifecycle S3, và tắt dev/staging ngoài giờ. Để không quay ngược, tôi đặt AWS Budgets theo team, alarm chi phí hàng tuần, và review top 5 dịch vụ tăng mỗi tháng. Kinh nghiệm của tôi là luôn rightsizing trước khi mua cam kết, và không bao giờ xoá hoàn toàn NAT Gateway vì sẽ làm hỏng kết nối ra Internet của subnet private."`,
+"Khi hoá đơn AWS tăng bất thường, tôi bắt đầu bằng đo lường: gắn tag bắt buộc (team, môi trường, dịch vụ), dùng Cost Explorer lấy top 5 dòng tốn nhất và top 5 dòng tăng nhanh nhất. Sau đó thực hiện theo thứ tự: rightsizing theo p95 chứ không phải trung bình, dịch chuyển Java sang Graviton (rẻ hơn 20–40%, gần như không sửa code), dùng Spot cho batch và worker có checkpoint, cam kết Savings Plans chỉ cho phần nền ổn định sau khi đã rightsizing, cắt chi phí NAT bằng VPC endpoint cho S3 và ECR, quy định lifecycle S3, và tắt dev/staging ngoài giờ. Để không quay ngược, tôi đặt AWS Budgets theo team, alarm chi phí hàng tuần, và review top 5 dịch vụ tăng mỗi tháng. Kinh nghiệm của tôi là luôn rightsizing trước khi mua cam kết, và không bao giờ xoá hoàn toàn NAT Gateway vì sẽ làm hỏng kết nối ra Internet của subnet private."
+
+> Senior tip: Tối ưu hoá đơn là bài toán lặp lại hàng tháng, không phải chiến dịch một lần. Gắn tag bắt buộc ngay từ đầu, đặt AWS Budgets theo team, và review top 5 dịch vụ tăng chi phí mỗi tháng. Một buổi review một giờ/tháng thường tiết kiệm hơn nhiều so với mọi công cụ đắt tiền. Luôn rightsizing trước khi cam kết Savings Plans, không ngược lại.`,
 
   follow: [
     'Vì sao rightsizing theo p95 chứ không phải theo CPU trung bình?',
@@ -12298,7 +12312,7 @@ Một hệ thống Java trên AWS hóa đơn nhảy từ 35.000 lên 42.000 USD/
 Hãy tưởng tượng một nhà hàng. **API 24/7** giống quầy giao hàng luôn mở: có khách thì phục vụ, không khách vẫn phải giữ bếp và nhân viên. **WebSocket** giống một kênh nhắn tin liên tục: client và server giữ kết nối mở, mỗi người có thể gửi tin bất cứ lúc nào, không phải hỏi lại từng lần. **Xuất file 20 phút** giống một công đoạn trong bếp: cần máy và thời gian dài, có thể 50 file cùng lúc, nhưng không nấu xong mới trả khách. Ba loại việc này không nên dồn vào một mô hình chạy, vì mỗi loại có giới hạn và cách tính tiền khác nhau.
 
 ### Thuật ngữ
-- **WebSocket**: giao thức hai chiều qua một kết nối TCP mở, khởi động bằng HTTP Upgrade rồi chuyển sang gửi frame lẫn nhau. Ví dụ: chat real-time, trơn đồ thị thị trường.
+- **WebSocket**: giao thức hai chiều qua một kết nối TCP mở, khởi động bằng HTTP Upgrade rồi chuyển sang gửi frame lẫn nhau. Ví dụ: chat real-time, cập nhật đồ thị giá thị trường.
 - **Connection**: một kết nối giữa client và server. Mỗi kết nối tốn bộ nhớ cho session, buffer và file descriptor, không nhất thiết một thread riêng nếu server dùng NIO.
 - **ECS Fargate**: chạy container trên máy AWS quản lý, bạn khai báo CPU/memory, không quản OS, task chạy như một dịch vụ nếu muốn 24/7.
 - **EKS**: Kubernetes do AWS quản trị control plane; bạn quản pod/node hoặc dùng Fargate cho pod. Mạnh khi đã có team Kubernetes.
@@ -12314,7 +12328,7 @@ Hãy tưởng tượng một nhà hàng. **API 24/7** giống quầy giao hàng 
 2. **Kết nối WebSocket.** Server phải giữ kết nối mở, nhận frame, gửi broadcast, quản lý subscription. Fargate/EKS chạy service liền mạch sau ALB/NLB; Lambda qua API Gateway WebSocket vẫn giữ kết nối tại API Gateway, nhưng mỗi tin nhắn thường invoke Lambda và phải lưu connectionId. Vì sao: WebSocket là stateful về kết nối, không phải một request ngắn như HTTP.
 3. **Điều kiện lưu lượng.** 50.000 kết nối không đồng nghĩa 50.000 tin/giây. Nếu mỗi kết nối chỉ nhận vài tin/phút, chi phí chủ yếu là giữ kết nối và data transfer. Nếu mỗi kết nối gửi 1 tin/giây, tải message và concurrency tăng mạnh; Lambda có thể vượt giới hạn concurrency mặc định khoảng 1.000/region (có thể xin tăng) và tốn theo invocation. Vì sao: phải đo tin/giây, số client, băng thông và pattern broadcast trước khi chọn.
 4. **Xuất file 20 phút.** Lambda bị cắt sau 15 phút, nên một lần export 20 phút không thể chạy trong một invocation. Cách đúng: API nhận request, tạo job, đẩy vào SQS/queue, trả 202 cho client; worker Fargate (hoặc EKS Job) xử lý nhiều file, ghi incremental/multipart lên S3, cập nhật trạng thái; client kiểm tra job rồi tải qua presigned URL. Vì sao: tách ngắn vòng phản hồi khỏi tác vụ dài, cho retry, monitor và scale theo lượng file.
-5. **Scale và giới hạn.** Fargate scale theo CPU/memory/custom metric; mỗi task mới mở kết nối và bộ nhớ riêng. EKS scale pod theo HPA/cluster autoscaler, nhưng phức tạp hơn. Lambda scale nhanh theo concurrency nhưng có quota; API Gateway WebSocket có idle timeout mặc định ngắn (khoảng 5 phút) và có thể cấu hình dài hơn, vẫn phải kiểm tra giới hạn hiện hành. Vì sao: tải WebSocket ổn định và dài thời gian thường ưu tiên container; tải thưa, ngắn và nhiều sự kiện có thể ưu tiên Lambda.
+5. **Scale và giới hạn.** Fargate scale theo CPU/memory/custom metric; mỗi task mới mở kết nối và bộ nhớ riêng. EKS scale pod theo HPA/cluster autoscaler, nhưng phức tạp hơn. Lambda scale nhanh theo concurrency nhưng có quota; API Gateway WebSocket ngắt kết nối im lặng sau 10 phút và mọi kết nối tối đa 2 giờ (hai quota này không tăng được), nên client phải gửi heartbeat và tự reconnect. Vì sao: tải WebSocket ổn định và dài thời gian thường ưu tiên container; tải thưa, ngắn và nhiều sự kiện có thể ưu tiên Lambda.
 6. **Tính tiền.** Fargate/EKS tính theo thời gian chạy (vCPU-giây, GB-giây) dù có request hay không; Lambda tính theo request/thời gian/bộ nhớ. WebSocket thêm chi phí load balancer (LCU/connection), data transfer và log; export thêm storage S3, request, thời gian worker và có thể retry. Vì sao: cùng 50.000 client nhưng pattern tin nhắn quyết định chi phí; đừng so sánh chỉ giá compute.
 
 ### Luồng xuất file 20 phút
@@ -12323,7 +12337,7 @@ title: Xuất file qua queue và worker
 actors: Client | API | Queue | Worker | S3
 Client -> API: POST /exports/123
 API -> Queue: publish job {exportId, params}
-Queue --> API: accepted 202 + jobId
+Queue --> API: MessageId (đã nhận)
 API -> Client: 202 + jobId
 Queue -> Worker: nhận job, visibility timeout > 20 phút
 Worker -> Worker: tạo file, ghi incremental
@@ -12345,17 +12359,20 @@ Client -> S3: tải file qua URL
 
 ### Chi phí minh hoạ (bậc độ lớn, dùng AWS Pricing Calculator để chốt)
 Giả định 50.000 kết nối WebSocket, mỗi kết nối khoảng 64 KB buffer/session → khoảng 3,2 GB chỉ cho dữ liệu kết nối, cộng overhead. Chạy 8 task Fargate 4 GB, mỗi task giữ ~6.250 kết nối, compute khoảng 300–400 USD/tháng, chưa ALB/NLB, data transfer và log. Nếu mỗi kết nối gửi 1 tin/giây, tải message và khả năng scale-out sẽ là yếu tố chính; nếu chỉ vài tin/phút, chi phí giữ kết nối chiếm ưu thế.
-Ví dụ export: 50 file/giờ trong 8 giờ/ngày, mỗi file 20 phút → 400 file/ngày × 20 phút ≈ 133 task giờ/ngày. Với 1 vCPU/4 GB Fargate giá trị khoảng 0,06 USD/giờ/task giờ, đây là khoảng 8 USD/ngày và ~240 USD/tháng nếu lặp 30 ngày, chưa tính S3, log và thời gian nhân công. Con số thay đổi theo region, kích thước task và tải thực tế; hãy đo trước khi cam kết.
+Ví dụ export: 50 file/giờ trong 8 giờ/ngày, mỗi file 20 phút → 400 file/ngày × 20 phút ≈ 133 task giờ/ngày. Với task Fargate 1 vCPU/4 GB giá khoảng 0,06 USD mỗi task-giờ, đây là khoảng 8 USD/ngày và ~240 USD/tháng nếu lặp 30 ngày, chưa tính S3, log và thời gian nhân công. Con số thay đổi theo region, kích thước task và tải thực tế; hãy đo trước khi cam kết.
 
 ### Lỗi hay gặp
 - **Đặt cả WebSocket và export vào Lambda.** WebSocket có thể chạy qua API Gateway nhưng phải quản lý connection, idle timeout, retry và broadcast; export 20 phút vượt giới hạn 15 phút. Cách tránh: tách workload theo độ dài và trạng thái, không chọn một nền tảng cho tất cả.
 - **Quên idle timeout của load balancer.** WebSocket im lặng quá threshold bị ngắt, client phải reconnect; nếu LB cut giữa lúc gửi tin, dữ liệu có thể mất. Cách tránh: đặt idle timeout lớn hơn khoảng im lặng tối đa, thiết kế heartbeat/reconnect, kiểm tra giới hạn thật.
 - **Đếm 50.000 kết nối như 50.000 request.** Chi phí và giới hạn khác nhau; cần theo dõi số connection, tin/giây, băng thông, số task và memory per connection.
-- **Export không idempotent.** Client bấm lại hoặc worker retry tạo file trùng, tốn S3 và thời gian. Cách tránh: jobId/idempotency key, trạng thai PENDING/RUNNING/READY/FAILED, ghi key theo exportId, xóa file cũ nếu cần.
+- **Export không idempotent.** Client bấm lại hoặc worker retry tạo file trùng, tốn S3 và thời gian. Cách tránh: jobId/idempotency key, trạng thái PENDING/RUNNING/READY/FAILED, ghi key theo exportId, xóa file cũ nếu cần.
 - **Chỉ so sánh compute.** Thiếu ALB/NLB, data transfer, log, NAT/VPC endpoint và thời gian vận hành; có thể chọn rẻ hơn trên giấy nhưng đắt hơn trên thực tế.
 
 ### Ví dụ đời thực
-Một công ty thương mại điện tử 6 người chạy API thanh toán và chat real-time. WebSocket 40.000 client, mỗi client gửi khoảng 2 tin/phút, cần trượt giá trong 200 ms. Ban đầu đặt 10 task Fargate 2 vCPU/4 GB sau ALB, cấu hình idle timeout 300 giây và heartbeat 25 giây. Một chức năng xuất hoá đơn 20 phút bị chạy trực tiếp trong Lambda, bị cắt giữa chừng và sinh file rác. Điều tra: CloudWatch thấy số connection tăng theo giờ cao điểm, memory per task 60–70%, Lambda có 2 lượt timeout 15 phút. Xử lý: giữ WebSocket trên Fargate, thêm autoscale theo active connection và custom metric; chuyển export sang SQS + 4 worker Fargate 1 vCPU/4 GB, ghi multipart lên S3, cập nhật job trong DynamoDB, dùng presigned URL. Kết quả: không còn timeout 15 phút, p99 broadcast giữ dưới 250 ms trong giờ cao điểm, chi phí export giảm vì chỉ trả worker khi có job, và team có runbook reconnect/heartbeat. Tổng chi phí tăng khoảng 15% nhưng dịch vụ ổn định hơn nhiều.
+Một công ty thương mại điện tử 6 người chạy API thanh toán và chat real-time. WebSocket 40.000 client, mỗi client gửi khoảng 2 tin/phút, cần đẩy tin tới client trong khoảng 200 ms. Ban đầu đặt 10 task Fargate 2 vCPU/4 GB sau ALB, cấu hình idle timeout 300 giây và heartbeat 25 giây. Một chức năng xuất hoá đơn 20 phút bị chạy trực tiếp trong Lambda, bị cắt giữa chừng và sinh file rác. Điều tra: CloudWatch thấy số connection tăng theo giờ cao điểm, memory per task 60–70%, Lambda có 2 lượt timeout 15 phút. Xử lý: giữ WebSocket trên Fargate, thêm autoscale theo active connection và custom metric; chuyển export sang SQS + 4 worker Fargate 1 vCPU/4 GB, ghi multipart lên S3, cập nhật job trong DynamoDB, dùng presigned URL. Kết quả: không còn timeout 15 phút, p99 broadcast giữ dưới 250 ms trong giờ cao điểm, chi phí export giảm vì không còn trả cho các lượt Lambda chạy đủ 15 phút rồi bị cắt phải chạy lại, và team có runbook reconnect/heartbeat. Tổng chi phí tăng khoảng 15% nhưng dịch vụ ổn định hơn nhiều.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách bài toán thành ba workload vì chúng khác nhau về thời gian chạy và trạng thái. API 24/7 chạy ECS Fargate sau ALB, auto scaling theo CPU và request count; team 6 người không phải quản node hay control plane. WebSocket 50.000 kết nối cũng để trên Fargate: kết nối sống lâu, mỗi kết nối tốn khoảng 64 KB bộ nhớ, nên tôi ước khoảng 8 task 4 GB, scale theo số active connection và đặt idle timeout của ALB lớn hơn chu kỳ heartbeat. API Gateway WebSocket cộng Lambda chỉ hợp khi tin nhắn thưa, và phải chấp nhận idle timeout 10 phút, mỗi kết nối tối đa 2 giờ. Xuất file 20 phút thì không thể chạy một lần trong Lambda vì giới hạn 15 phút: API nhận request, trả 202 kèm jobId, đẩy job vào SQS; worker Fargate xử lý, ghi multipart lên S3, cập nhật trạng thái, client tải qua presigned URL. Visibility timeout phải dài hơn thời gian job, job phải idempotent và có DLQ. Về chi phí, tôi cộng cả compute, load balancer, data transfer, log và giờ trực của người, không chỉ giá vCPU. EKS chỉ đáng khi công ty đã có platform Kubernetes và người vận hành thật."
 
 > Senior tip: Đừng hỏi "ECS hay EKS hay Lambda" một mình. Hãy hỏi workload có cần giữ trạng thái/kết nối liên tục hay không, chạy bao lâu, tải thế nào, và ai trực. Với team 6 người, Fargate là mặc định cho API và WebSocket; chỉ thêm EKS khi đã có người/platform K8s thật, và chỉ dùng Lambda cho tác vụ ngắn, thưa, không giữ kết nối dài. Luôn đo connection, tin/giây, thời gian job và chi phí đầy đủ trước khi ra quyết định.
 `,
@@ -12373,26 +12390,26 @@ Một công ty thương mại điện tử 6 người chạy API thanh toán và
   q: 'Bảng giao dịch DynamoDB đang dùng partition key merchantId. Một merchant lớn flash sale ghi 5.000 giao dịch/giây và gây hot partition, trong khi bảng vẫn còn capacity. Bạn đã có dữ liệu thật và không được downtime: làm sao đo hot partition, thiết kế key mới, backfill và chuyển đổi an toàn?',
   a: `**Tóm tắt:** Hot partition xảy ra vì DynamoDB băm partition key và dồn nhiều giá trị cùng key vào một partition vật lý; mỗi partition có trần khoảng 1.000 WCU ghi/giây (và 3.000 RCU đọc/giây), nên 5.000 ghi/giây mỗi cái 1 KB dồn một key sẽ bị throttle dù bảng còn sức. Không sửa trực tiếp primary key, phải tạo bảng mới với key shard (ví dụ merchantId#0..9), ghi song song/backfill dữ liệu cũ, đo Contributor Insights và throttle, rồi chuyển dần đọc/ghi; giữ bảng cũ để rollback và xoá sau một thời gian.
 ### Hiểu nhanh
-Hãy hình dung DynamoDB như một tủ hồ nhiều ngăn. Partition key quyết định hồ sơ nằm ở ngăn nào; sort key quyết định thứ tự trong ngăn. Nếu toàn bộ hồ sơ của một merchant nằm trong cùng một ngăn, ngăn đó dễ đầy và từ chối ghi, dù các ngăn khác còn trống. **Hot partition** là ngăn nóng đó. Sửa key không giống đổi nhãn trên cùng một tủ; DynamoDB primary key là cố định, nên phải tạo tủ mới, chuyển hồ sơ, rồi dừng dùng tủ cũ.
+Hãy hình dung DynamoDB như một tủ hồ sơ nhiều ngăn. Partition key quyết định hồ sơ nằm ở ngăn nào; sort key quyết định thứ tự trong ngăn. Nếu toàn bộ hồ sơ của một merchant nằm trong cùng một ngăn, ngăn đó dễ đầy và từ chối ghi, dù các ngăn khác còn trống. **Hot partition** là ngăn nóng đó. Sửa key không giống đổi nhãn trên cùng một tủ; DynamoDB primary key là cố định, nên phải tạo tủ mới, chuyển hồ sơ, rồi dừng dùng tủ cũ.
 
 ### Thuật ngữ
 - **Partition key**: khóa chính quyết định item nằm ở partition nào; DynamoDB hash nó để chọn partition.
 - **Sort key**: khóa phụ sắp xếp item trong cùng partition, cho phép query theo khoảng.
-- **WCU**: Write Capacity Unit; thường 1 WCU cho một write strongly consistent 1 KB (write eventually consistent? ghi không có eventually consistent; 1 WCU = 1 item 1 KB write). Cần cẩn thận với item lớn: 1 KB vượt 1 WCU.
+- **WCU**: Write Capacity Unit; 1 WCU = một lần ghi item tối đa 1 KB mỗi giây (ghi không phân biệt strongly/eventually consistent; ghi trong transaction tốn gấp đôi). Item lớn hơn 1 KB tốn nhiều WCU hơn, làm tròn lên theo từng KB (ví dụ item 3,5 KB = 4 WCU).
 - **Hot partition**: partition nhận vượt tải so với trần, gây throttle dù tổng bảng còn capacity.
-- **Backfill**: đọc dữ liệu cũ và ghi vào bảng mới để tạo bản sao/trang thiết kế mới.
+- **Backfill**: đọc dữ liệu cũ và ghi vào bảng mới để tạo bản sao theo thiết kế key mới.
 - **Dual-write**: ứng dụng ghi cả bảng cũ và mới trong giai đoạn chuyển tiếp, để không mất dữ liệu khi chưa chuyển xong.
 - **Idempotency**: cùng một request gửi lại không gây tác dụng hai lần; với DynamoDB dùng condition expression hoặc key duy nhất.
-- **Contributor Insights**: tính năng CloudWatch của DynamoDB chỉ ra partition/key tiêu thụ nhiều, giúp phát hiện hot key thay vì chờ throttle.
+- **Contributor Insights**: tính năng CloudWatch của DynamoDB chỉ ra partition key (và cặp partition + sort key) được truy cập hoặc bị throttle nhiều nhất, giúp phát hiện hot key thay vì chờ throttle.
 - **GSI**: global secondary index, index phụ với key khác; cập nhật bất đồng bộ và có thể cũng hot hoặc làm tăng chi phí write.
 
 ### Cơ chế từng bước: từ hot partition sang key shard
 1. **Vì sao merchantId nóng.** DynamoDB chia bảng thành nhiều partition dựa trên hash partition key. Nếu merchant A là merchant duy nhất ghi 5.000 giao dịch/giây, mọi item của A rơi vào cùng partition (hoặc ít partition nếu key có suffix). Partition đó chạm ~1.000 WCU/giây; item 1 KB cần 1 WCU/ghi, nên 5.000 WCU cần ít nhất 5 partition. Nếu chỉ 1 key, phần lớn request bị ProvisionedThroughputExceededException/throttle dù bảng có nhiều partition khác.
 2. **Vì sao không đổi key trực tiếp.** Primary key (partition key + sort key) là khóa định danh item và quyết định vị trí lưu; DynamoDB không có lệnh đổi primary key in-place. Phải tạo bảng mới, sao chép/ghi lại, rồi chuyển truy vấn. Đừng xóa bảng cũ ngay, vì cần rollback và đối chiếu.
 3. **Thiết kế key mới.** Với truy vấn theo merchant + thời gian, dùng pk = merchantId#<shard>, sk = createdAt#transactionId. Chọn shard từ hash ổn định của merchantId + transactionId (hoặc transactionId) để ghi dàn đều; đọc theo merchant cần fan-out sang N shard và gộp kết quả. Với 5.000 ghi/giây, N=10 đủ ~500 WCU/shard nếu mỗi item 1 KB; N càng lớn thì đọc fan-out nhiều hơn. Nếu merchant chỉ đột biến, có thể dùng N nhỏ cho merchant bình thường và tách merchant cực lớn sang bảng riêng, nhưng phức tạp tăng; team 6 người nên bắt đầu bằng N cố định 10 và đo.
-4. **Backfill an toàn.** Tạo bảng transactions_v2 cùng schema (và GSI nếu cần), bật tính năng backfill theo lô: đọc bảng cũ bằng Scan/Query có pagination (LastEvaluatedKey), ghi sang bảng mới bằng put có condition attribute_not_exists(sk) để gửi lại không ghi trùng. Chạy nhiều worker song song nhưng giới hạn tải đọc/ghi, lưu checkpoint (LastEvaluatedKey, thời điểm, số đã ghi) để resume. Đừng quên GSI: nếu bảng mới có GSI, mỗi item ghi cũng cập nhật GSI và tốn WCU/read; chọn GSI thật cần thiết, projection gọn, và đừng tạo GSI chỉ để backup.
+4. **Backfill an toàn.** Tạo bảng transactions_v2 với key schema mới (và GSI nếu cần), chạy job backfill tự viết theo lô: đọc bảng cũ bằng Scan/Query có pagination (LastEvaluatedKey), ghi sang bảng mới bằng put có condition attribute_not_exists(sk) để gửi lại không ghi trùng. Chạy nhiều worker song song nhưng giới hạn tải đọc/ghi, lưu checkpoint (LastEvaluatedKey, thời điểm, số đã ghi) để resume. Đừng quên GSI: nếu bảng mới có GSI, mỗi item ghi cũng cập nhật GSI và tốn thêm WCU (WRU nếu on-demand) trên GSI; chọn GSI thật cần thiết, projection gọn, và đừng tạo GSI chỉ để backup.
 5. **Dual-write và cutover.** Trong giai đoạn chuyển, ứng dụng ghi cả bảng cũ và mới (hoặc ghi bảng cũ + dùng Streams để đưa sang mới). Cần đảm bảo nếu ghi bảng cũ thành công mà bảng mới thất bại thì có retry/alert và không commit giao dịch nghiệp vụ hai lần; nếu cần nguyên tử giữa hai bảng, dùng TransactWriteItems (giới hạn 100 item) hoặc outbox. Khi backfill xong và dual-write ổn định, chuyển read sang bảng mới theo tỉ lệ, sau đó write; giữ bảng cũ read-only để rollback. Chỉ xóa bảng cũ sau khi đã đối chiếu số item/tổng tiền và qua một retention an toàn.
-6. **Đo và ngưỡng.** Bật CloudWatch Contributor Insights trên bảng cũ/mới, theo dõi ThrottledRequests, WriteThrottleEvents, ConsumedWriteCapacityUnits, SuccessfulRequestLatency; xem top partition/key tiêu thụ. Đặt alarm trước khi throttle (ví dụ khi consumed/partition tiến gần 80% trần). Test bằng load simulation nhỏ trước khi backfill lớn; nếu dùng provisioned capacity, tính autoscaling và burst; on-demand linh hoạt nhưng chi phí theo ghi/đọc và có thể đắt ở tải cao ổn định. Đừng chỉ nhìn "table still has capacity": capacity tổng không có nghĩa partition đang nóng.
+6. **Đo và ngưỡng.** Bật CloudWatch Contributor Insights trên bảng cũ/mới, theo dõi ThrottledRequests, WriteThrottleEvents, ConsumedWriteCapacityUnits, SuccessfulRequestLatency; xem top partition key tiêu thụ nhiều nhất. Đặt alarm trước khi throttle (ví dụ alarm trên rule Contributor Insights khi key nóng nhất tiến gần 80% trần; CloudWatch không có metric consumed theo từng partition). Test bằng load simulation nhỏ trước khi backfill lớn; nếu dùng provisioned capacity, tính autoscaling và burst; on-demand linh hoạt nhưng chi phí theo ghi/đọc và có thể đắt ở tải cao ổn định. Đừng chỉ nhìn "table still has capacity": capacity tổng không có nghĩa partition đang nóng.
 7. **Chi phí và rủi ro.** Backfill tốn read/ghi theo số item; dual-write làm gấp đôi chi phí write trong lúc chuyển; GSI tăng write cost; fan-out đọc 10 shard có thể tốn read và latency; bảng cũ vẫn trả storage. Cần ước lượng trước và đặt ngân sách migration. Rủi ro chính: ghi trùng, mất item, lệch tổng tiền, schema/GSI khác nhau, và đọc fan-out quá chậm khi merchant lớn. Có thể chạy shadow read (đọc cả hai, so kết quả mẫu) để phát hiện lỗi trước khi cutover.
 
 ### Mã Java: ghi có shard và điều kiện chống trùng (≤ 30 dòng)
@@ -12421,19 +12438,19 @@ public class TxWrite {
       ddb.putItem(b -> b.tableName("transactions_v2").item(item)
           .conditionExpression("attribute_not_exists(sk)"));
     } catch (ConditionalCheckFailedException e) {
-      // client gửi lại cùng transactionId: bỏ qua, không ghi trùng
+      // retry cùng transactionId và cùng createdAt (lấy từ request gốc, không sinh lại): bỏ qua, không ghi trùng
     }
   }
 }
 ~~~
 
 ### Ví dụ đời thực
-Một sàn thương mại có merchant A flash sale 5.000 giao dịch/giây, mỗi giao dịch ~1 KB. Bảng cũ dùng merchantId, bảng có 20 partition nhưng gần như tất cả traffic dồn partition của A; CloudWatch Contributor Insights cho thấy một partition ăn ~1.000 WCU và các partition khác còn dư, API báo ProvisionedThroughputExceededException trong vài giây mỗi phút. Đội tạo transactions_v2 với pk = merchantId#0..9, sk = createdAt#transactionId, bật dual-write cho 24 giờ và backfill 30 triệu giao dịch cũ bằng 100 worker, tốc độ ~3.000 item/giây, mất khoảng 2,8 giờ; có checkpoint và điều kiện attribute_not_exists(sk). Trong lúc backfill, họ so mẫu 0,1% giữa hai bảng và theo dõi tổng số/số tiền. Cutover read 10% → 50% → 100% trong một giờ thấp điểm, sau đó tắt dual-write, giữ bảng cũ 7 ngày. Kết quả: throttle biến mất, p99 ghi ổn định, chi phí migration khoảng vài trăm USD (đọc/ghi backfill và dual-write), và không mất giao dịch. Bảng cũ được xoá sau khi đối chiếu và hết thời gian rollback.
-
-> Senior tip: Đừng chọn partition key cho "phân tán tốt" mà không liệt kê truy vấn. UUID rất phân tán nhưng nếu bạn phải scan để lấy lịch sử một merchant thì đắt hơn nhiều. Với bảng giao dịch, hãy viết 5–10 truy vấn chính, tần suất và tải đỉnh, rồi chọn key; bật Contributor Insights ngay từ đầu và đặt alarm trước trần partition, không chờ throttle.
+Một sàn thương mại có merchant A flash sale 5.000 giao dịch/giây, mỗi giao dịch ~1 KB. Bảng cũ dùng merchantId, bảng có 20 partition nhưng gần như tất cả traffic dồn partition của A; CloudWatch Contributor Insights cho thấy key merchantId của A đứng đầu cả danh sách truy cập lẫn danh sách bị throttle, ăn sát trần ~1.000 WCU trong khi bảng còn dư capacity, API báo ProvisionedThroughputExceededException trong vài giây mỗi phút. Đội tạo transactions_v2 với pk = merchantId#0..9, sk = createdAt#transactionId, bật dual-write cho 24 giờ và backfill 30 triệu giao dịch cũ bằng 100 worker, tốc độ ~3.000 item/giây, mất khoảng 2,8 giờ; có checkpoint và điều kiện attribute_not_exists(sk). Trong lúc backfill, họ so mẫu 0,1% giữa hai bảng và theo dõi tổng số/số tiền. Cutover read 10% → 50% → 100% trong một giờ thấp điểm, sau đó tắt dual-write, giữ bảng cũ 7 ngày. Kết quả: throttle biến mất, p99 ghi ổn định, chi phí migration khoảng vài trăm USD (đọc/ghi backfill và dual-write), và không mất giao dịch. Bảng cũ được xoá sau khi đối chiếu và hết thời gian rollback.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi sẽ không đổi primary key in-place vì DynamoDB không cho vậy. Tôi tạo bảng mới với partition key là merchantId kèm shard, sort key là createdAt#transactionId; shard tính ổn định từ merchantId và transactionId để ghi dàn đều, đọc fan-out 10 shard. Đo bằng Contributor Insights và các métrica throttle/consumer trước khi làm, đặt alarm khi partition tiến gần trần. Backfill 30 triệu giao dịch bằng worker song song, có checkpoint và điều kiện chống trùng; dual-write trong lúc chuyển để không mất dữ liệu, dùng TransactWriteItems hoặc outbox nếu cần nguyên tử. Chuyển read 10% rồi 50% rồi 100%, so mẫu và tổng số/tiền, giữ bảng cũ để rollback; chỉ xoá sau khi đối chiếu và hết thời gian an toàn. Chi phí migration gồm backfill, dual-write, GSI và fan-out đọc, nên tôi ước lượng trước và chạy trong cửa sổ thấp điểm."
+"Tôi sẽ không đổi primary key in-place vì DynamoDB không cho vậy. Gốc của vấn đề là trần khoảng 1.000 WCU mỗi partition: 5.000 ghi mỗi giây dồn vào một merchantId thì tăng capacity của bảng cũng không cứu được. Tôi tạo bảng mới với partition key là merchantId kèm shard, sort key là createdAt#transactionId; shard tính ổn định từ merchantId và transactionId để ghi dàn đều, đọc fan-out 10 shard. Đo bằng Contributor Insights cùng các metric throttle và consumed capacity trước khi làm, đặt alarm khi key nóng nhất tiến gần trần. Backfill 30 triệu giao dịch bằng worker song song, có checkpoint và điều kiện chống trùng; dual-write trong lúc chuyển để không mất dữ liệu, dùng TransactWriteItems hoặc outbox nếu cần nguyên tử. Chuyển read 10% rồi 50% rồi 100%, so mẫu và tổng số/tiền, giữ bảng cũ để rollback; chỉ xoá sau khi đối chiếu và hết thời gian an toàn. Chi phí migration gồm backfill, dual-write, GSI và fan-out đọc, nên tôi ước lượng trước và chạy trong cửa sổ thấp điểm."
+
+> Senior tip: Đừng chọn partition key cho "phân tán tốt" mà không liệt kê truy vấn. UUID rất phân tán nhưng nếu bạn phải scan để lấy lịch sử một merchant thì đắt hơn nhiều. Với bảng giao dịch, hãy viết 5–10 truy vấn chính, tần suất và tải đỉnh, rồi chọn key; bật Contributor Insights ngay từ đầu và đặt alarm trước trần partition, không chờ throttle.
 `,
   follow: [
     'Vì sao không dùng UUID làm partition key duy nhất cho bảng giao dịch?',
@@ -12477,7 +12494,7 @@ Webhook --> Queue: 200 OK
 2. **Đường database.** Aurora Global Database hoặc cross-region replica có replication lag. RPO cho DB ≈ lag/transaction chưa replica; nếu lag 3 giây và 400 TPS, có thể ~1.200 giao dịch chưa chắc đã có ở vùng phụ. Nhưng không phải tất cả đều mất: giao dịch đã commit ở chính và đã ghi durable vẫn có thể recover nếu queue/outbox còn; giao dịch đang xử lý có thể mất hoặc client retry.
 3. **Đường queue/event.** SQS/queue thường regional; không giả định replication tự động sang vùng phụ. Khi region chính chết, message trong queue/visibility có thể không tới vùng phụ; nếu có tự sao chép thì có thể trễ hoặc trùng. Đây là lý do RPO/RTO của queue có thể khác DB; cần đo số message pending/retry và thời gian relay. Nếu chỉ chấp nhận event sau failover, ghi rõ trong SLA; nếu cần không mất event, phải thiết kế replication event bus/outbox cross-region và chấp nhận chi phí/độ phức tạp.
 4. **Đường API và webhook.** Request đang bay có thể mất; client cần retry idempotency. Webhook gửi trước đó có thể đang in-flight, có thể mất hoặc được gửi lại ở vùng phụ; consumer/partner phải idempotent. Cache/session/connection có thể mất; app vùng phụ phải warm enough để serve, không chỉ DB promote. Nếu webhook endpoint của partner cũng ở vùng chính, nó có thể không nhận được traffic dù app đã ready; RPO/RTO cho "thông báo" khác "giao dịch".
-5. **Đo RPO/RTO thật.** Đo từ lúc phát hiện sự kiện (health check/alarm) đến khi có giao dịch nghiệp vụ đầu tiên được ghi thành công ở vùng phụ, và đến khi webhook quan trọng được gửi/xác nhận. Ghi timestamp từng mốc: detect, promote, app ready, first write, first webhook. Tính RPO bằng số giao dịch/số tiền trong cửa sổ replication lag và số message/event chưa replicate; RTO bằng thời gian end-to-end, không bằng console. Reconcile: số giao dịch ở chính/phụ, số webhook, số DLQ, số request retry; tìm khoảng trống/trùng.
+5. **Đo RPO/RTO thật.** Đo từ lúc sự cố bắt đầu (thời gian chờ health check/alarm phát hiện cũng tính vào RTO) đến khi có giao dịch nghiệp vụ đầu tiên được ghi thành công ở vùng phụ, và đến khi webhook quan trọng được gửi/xác nhận. Ghi timestamp từng mốc: detect, promote, app ready, first write, first webhook. Tính RPO bằng số giao dịch/số tiền trong cửa sổ replication lag và số message/event chưa replicate; RTO bằng thời gian end-to-end, không bằng console. Reconcile: số giao dịch ở chính/phụ, số webhook, số DLQ, số request retry; tìm khoảng trống/trùng.
 6. **Chi phí.** Các khoản: Aurora/global storage replica, compute standby/warm, data transfer replication (theo GB), log/backup cross-region, Global Accelerator/Route 53 ARC, double storage, chi phí replay/duplicate processing, DLQ, và drill. Warm standby tốn compute 24/7; pilot light rẻ hơn nhưng RTO dài; active-active đắt hơn và cần giải quyết conflict. Data transfer replication có thể nhỏ nếu chỉ vài GB/ngày nhưng lớn nếu log/backup/backfill; replay có thể tốn compute và gây double webhook nếu consumer chưa idempotent. Đừng chỉ so "chi phí compute phụ"; tính chi phí đầy đủ theo GB/ngày và theo tải.
 7. **Degraded mode.** Khi chưa đủ sức failover toàn bộ: tắt chức năng không cần thiết (báo cáo real-time, promo), chỉ nhận giao dịch quan trọng/đọc số dư nếu an toàn, giữ queue để buffer, tăng retry với backoff, tạm chuyển webhook sang chế độ queue chứ không gửi bừa, và thông báo rõ. Chỉ promote khi đã xác nhận vùng chính không còn writer (fencing) và vùng phụ sẵn sàng; nếu chỉ mất mạng giữa hai vùng, không tự cả hai promote. Có runbook có thời gian, kiểm tra secret/KMS/image/DNS/queue, và diễn tập định kỳ bấm giờ.
 ### Chi phí và RPO/RTO minh hoạ (ví dụ, không phải báo giá)
@@ -12494,9 +12511,11 @@ Ví dụ: 400 TPS, lag p99 3 giây → ~1.200 giao dịch trong cửa sổ khôn
 - **Chỉ tính compute phụ.** Bỏ qua data transfer, storage replica, log/backup, replay, duplicate, chi phí drill và chi phí con người.
 - **Không diễn tập.** RTO trên giấy không kiểm chứng; secret, quyền, schema, cron, connection pool, cache thường thiếu ở vùng phụ.
 ### Ví dụ đời thực
-Hệ thống thanh toán 400 TPS, Aurora Global Database lag p99 3 giây, 10.000 webhook/giờ. Region chính mất điện lúc 02:00; detect 40 giây, promote 90 giây, app scale 2 phút, first successful write ở 02:04:30; RTO end-to-end ~5 phút. Trong 3 giây lag ước ~1.200 giao dịch; reconcile phát hiện 12 giao dịch đã commit ở chính nhưng chưa lên phụ, không có giao dịch trùng. 833 webhook đang chờ; sau failover replay từ outbox, 7 webhook bị gửi lại, consumer idempotent bỏ trùng. Chi phí tháng thêm khoảng 40%: storage replica + compute standby + data transfer; drill định kỳ tốn vài giờ nhân công. Xử lý dài hạn: đặt alarm lag trước RPO, cân nhắc warm standby nhiều hơn, tối ưu outbox/relay, và làm rõ SLA webhook với partner. Kết quả: RTO đo được 5 phút, RPO thực tế ~3 giây, không mất giao dịch, chi phí được duyệt vì rủi ro 240 triệu VND.
+Hệ thống thanh toán 400 TPS, Aurora Global Database lag p99 3 giây, 10.000 webhook/giờ. Region chính mất điện lúc 02:00; detect 40 giây, promote 90 giây, app scale 2 phút, first successful write ở 02:04:30; RTO end-to-end ~5 phút. Trong 3 giây lag ước ~1.200 giao dịch; reconcile (sau khi vùng chính có điện lại) phát hiện 12 giao dịch đã commit ở chính nhưng chưa lên phụ, được ghi bù có kiểm soát, không có giao dịch trùng. 833 webhook đang chờ; sau failover replay từ outbox, 7 webhook bị gửi lại, consumer idempotent bỏ trùng. Chi phí tháng thêm khoảng 40%: storage replica + compute standby + data transfer; drill định kỳ tốn vài giờ nhân công. Xử lý dài hạn: đặt alarm lag trước RPO, cân nhắc warm standby nhiều hơn, tối ưu outbox/relay, và làm rõ SLA webhook với partner. Kết quả: RTO đo được 5 phút, RPO thực tế chỉ khoảng 30 ms (12 giao dịch ở 400 TPS; 3 giây là mức xấu nhất theo lag p99), không mất giao dịch, chi phí được duyệt vì rủi ro 240 triệu VND.
 ### Trả lời mẫu khi phỏng vấn
-"Tôi đo RPO/RTO theo từng đường, không chỉ database. DB dùng Aurora Global Database, lag p99 3 giây; queue/event thường regional nên tôi tính rõ message có thể mất và sẽ replay từ outbox/DB, webhook in-flight có thể trễ hoặc gửi lại. Failover chỉ sau khi xác nhận primary chết và fencing, tránh split-brain; app phải scale và warm secret/KMS/image/DNS. Tôi đo từ detect đến first successful write và first webhook, reconcile số giao dịch/số tiền và số webhook, đặt alarm lag trước RPO. Chi phí gồm storage/compute standby, data transfer replication, log/backup, replay/duplicate và drill; pilot light rẻ hơn nhưng RTO dài, warm standby đắt hơn. Degraded mode chỉ nhận giao dịch quan trọng, tắt chức năng không cần, buffer queue và thông báo rõ. Với ví dụ 400 TPS và 3 giây lag, ~1.200 giao dịch ở rủi ro, tương đương vài trăm triệu VND; đó là con số tôi dùng để chọn mức standby."
+"Tôi đo RPO/RTO theo từng đường, không chỉ database. DB dùng Aurora Global Database, lag p99 3 giây; queue/event thường regional nên tôi tính rõ message có thể mất và sẽ replay từ outbox/DB, webhook in-flight có thể trễ hoặc gửi lại. Failover chỉ sau khi xác nhận primary chết và fencing, tránh split-brain; app phải scale và warm secret/KMS/image/DNS. Tôi đo từ lúc sự cố bắt đầu, tính cả thời gian detect, đến first successful write và first webhook, reconcile số giao dịch/số tiền và số webhook, đặt alarm lag trước RPO. Chi phí gồm storage/compute standby, data transfer replication, log/backup, replay/duplicate và drill; pilot light rẻ hơn nhưng RTO dài, warm standby đắt hơn. Degraded mode chỉ nhận giao dịch quan trọng, tắt chức năng không cần, buffer queue và thông báo rõ. Với ví dụ 400 TPS và 3 giây lag, ~1.200 giao dịch ở rủi ro, tương đương vài trăm triệu VND; đó là con số tôi dùng để chọn mức standby."
+
+> Senior tip: Đo RPO bằng tiền, không chỉ bằng giây: nhân TPS với replication lag p99 rồi với giá trị giao dịch trung bình (ví dụ trên: ~1.200 giao dịch, khoảng 240 triệu VND) để business tự chọn mức standby. Sau mỗi drill, chạy reconcile theo id giữa hai vùng và giữa outbox với webhook đã gửi; khoảng trống hay bản trùng lộ ra ở đó chứ không ở dashboard. Chỉ promote vùng phụ qua runbook có fencing, đừng để health check tự động promote khi chỉ đứt mạng giữa hai vùng.
 `,
   follow: [
     'Làm sao phân biệt sự cố AZ trong cùng region với sự cố mất toàn bộ region?',
@@ -12515,7 +12534,7 @@ Hệ thống thanh toán 400 TPS, Aurora Global Database lag p99 3 giây, 10.000
 ### Cơ chế từng bước: migrate monolith an toàn
 1. **Bước 1 — Tách session.** HttpSession trong memory làm sticky session và không scale được. Chuyển sang Spring Session + Redis (ElastiCache). Sau đó mọi instance stateless, ALB không cần sticky.
 2. **Bước 2 — Tách file.** File upload local disk không chia sẻ giữa instance. Chuyển sang S3 presigned URL (client upload trực tiếp S3, app chỉ lưu key). App không còn phụ thuộc local disk.
-3. **Bước 3 — Tách batch.** Job batch trong cùng process block API thread. Tách thành ECS task riêng (Fargate) trigger bởi EventBridge cron, hoặc SQS consumer. API chỉ publish event.
+3. **Bước 3 — Tách batch.** Job batch chạy cùng process tranh CPU, heap và connection pool với API, và khi scale ra nhiều task sẽ chạy trùng ở mọi task. Tách thành ECS task riêng (Fargate) trigger bởi EventBridge cron, hoặc SQS consumer. API chỉ publish event.
 4. **Bước 4 — Containerize.** Build image Spring Boot (multi-stage, layer cache), push ECR. Health check endpoint cho ALB + ECS.
 5. **Bước 5 — Deploy.** ECS service với ALB, auto-scaling theo CPU/request count, task definition per service.
 
@@ -12536,19 +12555,19 @@ public class App {
     public static void main(String[] args) { SpringApplication.run(App.class, args); }
 }
 ~~~
-Cấu hình {{spring.redis.host=redis.xxx.cache.amazonaws.com}}; session lưu Redis, mọi instance đọc cùng session.
+Cấu hình {{spring.data.redis.host=redis.xxx.cache.amazonaws.com}} (Spring Boot 3.x/4.x; {{spring.redis.*}} là tên cũ của Boot 2.x), thêm {{spring.data.redis.ssl.enabled=true}} (Boot 3.1+; Boot 3.0 dùng {{spring.data.redis.ssl=true}}) nếu ElastiCache bật mã hoá in-transit; session lưu Redis, mọi instance đọc cùng session.
 
 ### Lỗi hay gặp
 - **Giữ sticky session sau khi containerize.** Triệu chứng: scale-out không đều, một instance quá tải. Cách tránh: chuyển session sang Redis trước khi scale.
 - **File upload lên local disk trong container.** Triệu chứng: mất file khi task restart, không chia sẻ. Cách tránh: S3 presigned URL.
-- **Batch job block API thread.** Triệu chứng: API latency tăng khi job chạy. Cách tránh: tách ECS task riêng.
+- **Batch job chạy chung process với API.** Triệu chứng: API latency tăng khi job chạy (tranh CPU và connection pool), job chạy trùng khi scale-out. Cách tránh: tách ECS task riêng.
 - **Chọn EKS chỉ vì "chuẩn".** Triệu chứng: team 6 người tốn thời gian vận hành cluster, cost cao. Cách tránh: bắt đầu Fargate, migrate khi có nhu cầu rõ.
 
 ### Ví dụ đời thực
 Monolith Spring Boot 40k LOC, team 6 người, EC2 t3.large. Sticky session + local file + batch cùng process. Migrate: chuyển session sang ElastiCache Redis (1 ngày), file upload sang S3 presigned (2 ngày), batch thành ECS task cron (2 ngày), containerize + ECS Fargate (1 tuần). Sau migrate: auto-scale 2-10 task, chi phí compute giảm 35% (Fargate spot cho batch), p99 latency 120ms (giống trước), team chỉ vận hành CI/CD + monitoring, không còn SSH server. EKS không cần vì không có service mesh requirement.
 
 ### Trả lời mẫu khi phỏng vấn
-Với team 6 người, tôi bắt đầu bằng ECS Fargate, không EKS hay Lambda, vì Fargate không quản lý node và chi phí vận hành thấp nhất. Monolith có sticky session, local file, batch cùng process — ba thứ này phải tách trước: session sang Redis (Spring Session), file sang S3 presigned URL, batch thành ECS task riêng trigger bởi EventBridge. Sau đó containerize và deploy Fargate với ALB auto-scaling. EKS chỉ khi cần service mesh hoặc multi-tenant phức tạp; Lambda chỉ cho stateless function event-driven, không hợp long-running hay WebSocket. Chi phí vận hành thực sự là observability và CI/CD, không phải compute — team nhỏ nên ưu tiên managed service. Kinh nghiệm: migrate incremental (strangler fig), không big-bang, và đo latency/error rate trước/sau mỗi bước.
+Với team 6 người, tôi bắt đầu bằng ECS Fargate, không EKS hay Lambda, vì Fargate không quản lý node và chi phí vận hành thấp nhất. Monolith có sticky session, local file, batch cùng process — ba thứ này phải tách trước: session sang Redis (Spring Session), file sang S3 presigned URL, batch thành ECS task riêng trigger bởi EventBridge. Batch phải tách vì khi scale ra nhiều task, job nằm trong process sẽ chạy trùng ở mọi task và tranh CPU, connection pool với API. Sau đó containerize và deploy Fargate với ALB auto-scaling. EKS chỉ khi cần service mesh hoặc multi-tenant phức tạp; Lambda chỉ cho stateless function event-driven, không hợp long-running hay WebSocket. Chi phí vận hành thực sự là observability và CI/CD, không phải compute — team nhỏ nên ưu tiên managed service. Nếu chạy batch trên Fargate Spot để tiết kiệm, job cần checkpoint vì task có thể bị thu hồi sau 2 phút báo trước. Kinh nghiệm: migrate incremental (strangler fig), không big-bang, và đo latency/error rate trước/sau mỗi bước.
 
 > Senior tip: Team < 10 người nên mặc định ECS Fargate + managed service; EKS và Lambda chỉ chọn khi có lý do rõ ràng (service mesh, burst extreme). Ba thứ phải tách trước khi containerize: session, file, batch.
 `,
@@ -12564,52 +12583,56 @@ Với team 6 người, tôi bắt đầu bằng ECS Fargate, không EKS hay Lamb
   topic: 'aws',
   level: 'senior',
   q: 'Bảng IoT telemetry trên DynamoDB nhận 100.000 thiết bị ghi mỗi giây (mỗi thiết bị 1 bản ghi/giây). Partition key deviceId gây hot partition cho thiết bị gửi nhiều, và query theo deviceId + khoảng thời gian. Bạn thiết kế composite key, write sharding và TTL thế nào để tránh hot partition mà vẫn query hiệu quả?',
-  a: `**Tóm tắt:** Partition key deviceId cho bảng telemetry IoT sẽ bị hot partition vì thiết bị gửi nhiều ghi vào cùng partition. Giải pháp: composite partition key {{deviceId#shard}} (write sharding) với shard = hash(timestamp) % N, sort key = timestamp#eventId, và GSI theo deviceId cho query theo thiết bị. TTL tự xóa dữ liệu cũ. Query theo thiết bị cần scan nhiều shard (fan-out) hoặc dùng GSI. Trade-off: write throughput cao hơn nhưng query phức tạp hơn và cost cao hơn.
+  a: `**Tóm tắt:** Trần của một partition là khoảng 1.000 WCU/giây (item ≤ 1 KB), nên thiết bị gửi 1–10 bản ghi/giây chỉ dùng 1–10 WCU và không thể tự làm nóng partition; 100.000 giá trị deviceId phân tán rất tốt. Hot partition chỉ xảy ra với thiết bị hoặc gateway ghi gần 1.000 bản ghi/giây trở lên dưới cùng một deviceId. Giải pháp: composite key pk = deviceId, sk = timestamp#eventId cho thiết bị thường; riêng key nóng dùng write sharding {{deviceId#shard}} với shard = hash(timestamp) % N và đọc bằng fan-out N Query song song. GSI theo deviceId không cứu được key nóng vì GSI cũng chịu trần đó trên mỗi key và GSI bị throttle sẽ chặn ghi ở bảng gốc. TTL tự xóa dữ liệu cũ. Trade-off: ghi chịu tải cao hơn nhưng đọc phải fan-out, tốn RCU và phức tạp hơn.
 
 ### Cơ chế từng bước: write sharding cho telemetry
-1. **Partition key** = {{deviceId#shard}} với shard = {{hash(timestamp) % 8}} (8 shard per device). Ghi phân tán đều trên 8 partition thay vì 1.
-2. **Sort key** = {{timestamp#eventId}} (epoch ms + UUID) để ordering theo thời gian và idempotency.
-3. **GSI** (Global Secondary Index) với partition key = deviceId, sort key = timestamp, để query "tất cả bản ghi của thiết bị X trong khoảng thời gian" mà không fan-out.
-4. **TTL** attribute {{expiresAt}} = timestamp + 30 ngày; DynamoDB tự xóa, không tốn write capacity.
-5. **On-demand capacity** hoặc provisioned với auto-scaling; theo dõi ConsumedWriteCapacityUnits và ThrottledRequests.
+1. **Tính WCU mỗi key trước khi shard.** Một partition chịu tối đa khoảng 1.000 WCU/giây; thiết bị 1 bản ghi/giây (≤ 1 KB) dùng 1 WCU, thiết bị 10 bản ghi/giây dùng 10 WCU, còn rất xa trần. Tổng ~100.000 WCU của cả bảng được DynamoDB chia ra nhiều partition vì có 100.000 key khác nhau. Chỉ key ghi từ vài trăm WCU/giây trở lên (gateway gom dữ liệu cả nhà máy, item lớn) mới cần shard.
+2. **Partition key** = {{deviceId}} cho thiết bị thường; {{deviceId#shard}} với shard = {{hash(timestamp) % 8}} cho key nóng. Danh sách key nóng và số shard lưu trong bảng cấu hình để phía đọc biết phải fan-out bao nhiêu. Vì sort key tăng dần theo thời gian, DynamoDB không tách nhỏ được ghi của một key (split for heat không giúp, mọi ghi mới luôn rơi vào cuối dải sort key), nên phải shard ở phía ứng dụng.
+3. **Sort key** = {{timestamp#eventId}} (epoch ms + UUID) để ordering theo thời gian và idempotency: retry ghi đè đúng item cũ chứ không sinh bản ghi mới.
+4. **Đọc theo device + khoảng thời gian**: thiết bị thường chỉ 1 Query (pk = deviceId, sk BETWEEN hai mốc thời gian); key nóng chạy 8 Query song song rồi gộp theo timestamp. Không dùng GSI pk = deviceId để né fan-out: mọi ghi của key nóng dồn về một key GSI, GSI bị throttle sẽ chặn ngược ghi ở bảng gốc.
+5. **TTL** attribute {{expiresAt}} = timestamp + 30 ngày (epoch giây); DynamoDB tự xóa ở nền, không tốn write capacity, nhưng thường trễ tới vài ngày sau hạn, nên query cần chính xác thì lọc thêm theo expiresAt.
+6. **On-demand capacity** hoặc provisioned với auto-scaling; theo dõi ConsumedWriteCapacityUnits, ThrottledRequests và Contributor Insights (key bị throttle nhiều nhất).
 
 ### Bảng thiết kế key
 | Mục đích | Partition key | Sort key | Ghi chú |
 |---|---|---|---|
-| Ghi telemetry | {{deviceId#shard}} | {{timestamp#eventId}} | shard = hash(ts) % 8 |
-| Query theo device + time | GSI: deviceId | timestamp | Fan-out không cần |
-| Query theo time range toàn hệ thống | Time-bucket partition | deviceId | Cho dashboard tổng hợp |
+| Ghi telemetry thiết bị thường | {{deviceId}} | {{timestamp#eventId}} | 1–10 WCU/key, xa trần 1.000 |
+| Ghi telemetry key nóng (gateway) | {{deviceId#shard}} | {{timestamp#eventId}} | shard = hash(ts) % 8 |
+| Query theo device + time | như hai dòng trên | sk BETWEEN :from AND :to | key nóng: fan-out 8 Query song song |
+| Dashboard theo time range toàn hệ thống | không làm trên bảng này | — | Streams sang bảng tổng hợp theo phút hoặc S3 + Athena; key time-bucket sẽ nhận 100.000 ghi/giây |
 
 ### Java: ghi telemetry với write sharding (<= 30 dòng)
 ~~~java
-// shard = hash(timestamp) % SHARDS, eventId = UUID để idempotent
-int shard = Math.floorMod(timestamp.hashCode(), SHARDS);
-String pk = deviceId + "#" + shard;
-String sk = timestamp + "#" + eventId;
+// Thiết bị thường: 1 shard (pk = deviceId); key nóng: N shard, đọc từ bảng cấu hình
+int shards = hotKeyShards.getOrDefault(deviceId, 1);
+String pk = shards == 1 ? deviceId
+        : deviceId + "#" + Math.floorMod(Long.hashCode(timestamp), shards);
+String sk = timestamp + "#" + eventId;   // epoch ms + UUID: sắp theo thời gian, retry ghi đè đúng item cũ
 Map<String, AttributeValue> item = Map.of(
     "pk", AttributeValue.fromS(pk),
     "sk", AttributeValue.fromS(sk),
     "deviceId", AttributeValue.fromS(deviceId),
     "temperature", AttributeValue.fromN(String.valueOf(temp)),
+    // TTL phải là epoch GIÂY, không phải mili giây
     "expiresAt", AttributeValue.fromN(String.valueOf((timestamp + TTL_DAYS * 86400_000L) / 1000))
 );
 dynamoDb.putItem(PutItemRequest.builder().tableName("telemetry").item(item).build());
 ~~~
 
 ### Lỗi hay gặp
-- **Không shard, partition key = deviceId.** Triệu chứng: thiết bị gửi nhiều bị throttled (ProvisionedThroughputExceededException) dù bảng còn capacity. Cách tránh: write sharding.
-- **Shard quá ít (2) hoặc quá nhiều (64).** Triệu chứng: 2 shard vẫn hot; 64 shard tốn cost và query phức tạp. Cách tránh: 8-16 shard, đo throttling.
-- **Quên GSI, query phải fan-out.** Triệu chứng: query "thiết bị X trong 1 giờ" phải đọc 8 shard, latency cao, cost cao. Cách tránh: GSI deviceId-timestamp.
-- **Không dùng TTL.** Triệu chứng: bảng phình to, cost storage tăng, query chậm. Cách tránh: TTL attribute.
+- **Không shard key thật sự nóng** (gateway ghi gần 1.000 bản ghi/giây dưới một deviceId). Triệu chứng: key đó bị throttled (ProvisionedThroughputExceededException) dù bảng còn capacity. Cách tránh: write sharding cho riêng các key đó.
+- **Shard mọi thiết bị cho chắc, hoặc chọn số shard theo cảm tính.** Triệu chứng: thiết bị chỉ ghi 1 bản ghi/giây cũng phải fan-out 8–64 Query mỗi lần đọc, tốn RCU và latency; thiếu shard thì key nóng vẫn throttle. Cách tránh: tính N từ WCU đỉnh của key chia cho khoảng 500 (giữ mỗi shard dưới nửa trần), đo throttling rồi chỉnh.
+- **Thêm GSI deviceId-timestamp để né fan-out.** Triệu chứng: GSI dồn mọi ghi của key nóng vào một key, GSI bị throttle và chặn luôn ghi ở bảng gốc. Cách tránh: fan-out song song (latency gần bằng Query chậm nhất trong 8 Query), hoặc GSI có shard giống bảng gốc.
+- **Không dùng TTL.** Triệu chứng: bảng phình to, cost storage tăng, backup và export chậm. Cách tránh: TTL attribute.
 - **Idempotency không có.** Triệu chứng: retry ghi trùng bản ghi. Cách tránh: eventId trong sort key + condition expression.
 
 ### Ví dụ đời thực
-Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây (100k WCU). Ban đầu partition key = deviceId → thiết bị gửi 10 bản ghi/giây bị throttled, latency p99 2s. Sau đó chuyển sang write sharding 8 shard per device, GSI deviceId-timestamp, TTL 30 ngày. Kết quả: không còn throttling, p99 write 15ms, query "thiết bị X trong 1 giờ" qua GSI latency 50ms, storage cost giảm 60% nhờ TTL. Cost tăng 15% do GSI write capacity, nhưng chấp nhận được vì query hiệu quả.
+Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây (~100k WCU, item dưới 1 KB); partition key = deviceId chạy ổn vì mỗi key chỉ dùng 1 WCU. Sự cố đến từ 40 gateway công nghiệp (ngoài 100.000 thiết bị trên) gom dữ liệu cảm biến của cả nhà máy, mỗi gateway ghi 1.500–3.000 bản ghi/giây dưới cùng một deviceId: Contributor Insights cho thấy đúng 40 key này đứng đầu danh sách bị throttle, latency ghi p99 2s. Xử lý: chỉ 40 gateway chuyển sang write sharding 8 shard (≤ 375 WCU/shard), thiết bị thường giữ nguyên key; đọc dữ liệu gateway bằng 8 Query song song; thêm TTL 30 ngày. Kết quả: không còn throttling, p99 write 15ms, query "100 bản ghi mới nhất của gateway X" (8 Query song song, mỗi Query {{ScanIndexForward=false}} và {{Limit=100}}, gộp lấy 100 bản ghi mới nhất) khoảng 50ms, storage cost giảm 60% nhờ TTL. Chi phí đọc của 40 gateway tăng do fan-out nhưng không đáng kể so với toàn hệ thống.
 
 ### Trả lời mẫu khi phỏng vấn
-Với bảng telemetry IoT 100k thiết bị ghi mỗi giây, partition key = deviceId sẽ bị hot partition cho thiết bị gửi nhiều. Tôi dùng write sharding: partition key = deviceId#shard với shard = hash(timestamp) % 8, sort key = timestamp#eventId. Ghi phân tán đều trên 8 partition. Để query theo thiết bị + thời gian hiệu quả, tôi thêm GSI với partition key = deviceId, sort key = timestamp, tránh fan-out. TTL attribute expiresAt tự xóa dữ liệu cũ sau 30 ngày, giảm storage cost. Idempotency qua eventId trong sort key + condition expression. Trade-off: write throughput cao hơn nhưng cost tăng do GSI và query phức tạp hơn. Kinh nghiệm: chọn số shard theo throughput mục tiêu, đo throttling trước khi tăng, và luôn có GSI cho query pattern chính.
+"Trước khi shard, tôi tính WCU mỗi key. Một partition chịu khoảng 1.000 WCU mỗi giây; thiết bị gửi 1 bản ghi mỗi giây chỉ tốn 1 WCU, nên 100.000 deviceId tự phân tán tốt và không cần shard. Hot partition thật đến từ vài key đặc biệt, ví dụ gateway gom dữ liệu cả nhà máy ghi hàng nghìn bản ghi mỗi giây. Với thiết bị thường, tôi giữ partition key là deviceId, sort key là timestamp#eventId, nên query theo thiết bị và khoảng thời gian chỉ cần một Query. Với key nóng, tôi dùng write sharding deviceId#shard, shard là hash của timestamp modulo 8, lưu số shard trong bảng cấu hình, và đọc bằng 8 Query song song rồi gộp. Tôi không thêm GSI theo deviceId để né fan-out, vì GSI cũng chịu trần đó trên mỗi key và GSI bị throttle sẽ chặn luôn ghi ở bảng gốc. TTL expiresAt tính bằng epoch giây tự xoá dữ liệu sau 30 ngày mà không tốn WCU, eventId trong sort key giúp retry ghi đè đúng item cũ. Cuối cùng, tôi bật Contributor Insights ở chế độ chỉ theo dõi key bị throttle để biết key nào cần shard thêm."
 
-> Senior tip: Write sharding tăng write throughput nhưng làm query phức tạp; luôn có GSI cho query pattern chính, và dùng TTL để tự quản lý storage. Số shard thường 8-16, đo throttling trước khi điều chỉnh.
+> Senior tip: Trước khi shard, nhân thử: WCU mỗi key = số bản ghi/giây × số KB của item (làm tròn lên). Dưới vài trăm WCU thì key đó không phải vấn đề; hot partition thật thường đến từ vài key đặc biệt (gateway, tenant lớn), nên chỉ shard những key đó, đọc bằng fan-out song song, và nhớ GSI cũng có trần ~1.000 WCU trên mỗi key. Dùng TTL để tự dọn storage.
 `,
   follow: [
     'Write sharding và GSI khác nhau thế nào về cost và latency?',
