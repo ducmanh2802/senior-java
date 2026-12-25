@@ -29147,7 +29147,7 @@ public record AuditProperties(
 
 ### Pitfall production
 - {{ignoreUnknownFields = false}} trên prefix dùng chung với thư viện khác: key hợp lệ của thư viện kia thành "unbound", app không start.
-- Đổi tên key giữa hai phiên bản starter mà không khai {{deprecation}} kèm {{replacement}} trong {{additional-spring-configuration-metadata.json}}: service cũ âm thầm chạy bằng mặc định. Khi nâng, chạy kèm {{spring-boot-properties-migrator}} một vòng để thấy key cũ.
+- Đổi tên key giữa hai phiên bản starter mà không khai {{deprecation}} kèm {{replacement}} trong {{additional-spring-configuration-metadata.json}}: service cũ âm thầm chạy bằng mặc định. Khi nâng, chạy kèm {{spring-boot-properties-migrator}} một vòng để thấy key cũ; migrator chỉ nhận ra key có khai {{deprecation}} trong metadata.
 - Field như {{port}} nằm ngay dưới prefix trùng tên một Kubernetes Service.
 
 ### Ví dụ đời thực
@@ -29175,7 +29175,7 @@ Starter audit dùng cho 20 service. Service A cần audit trong 2 giây nhưng g
 1. Builder do Boot cấu hình ({{RestClient.Builder}}, {{RestTemplateBuilder}}, {{WebClient.Builder}}) gắn sẵn {{ObservationRegistry}}; client tạo bằng {{RestClient.create()}} không có metric lẫn trace. Ở Boot 4, auto-config RestClient nằm trong module {{spring-boot-restclient}}, không còn đi kèm starter web như Boot 3.x.
 2. {{DefaultClientRequestObservationConvention}} sinh key value: low-cardinality thành tag metric **và** thuộc tính span, high-cardinality (mặc định {{http.url}}) chỉ vào span.
 3. Xuất Prometheus: dấu chấm thành gạch dưới ({{client.name}} thành {{client_name}}), Timer thành {{http_client_requests_seconds_count}}, {{_sum}}, {{_max}}, thêm {{_bucket}} nếu bật histogram.
-4. Micrometer 1.17: histogram mặc định của Timer có 68 bucket (1 ms đến 30 s); cộng {{+Inf}}, {{_count}}, {{_sum}}, {{_max}} là 72 series cho **mỗi** tổ hợp tag. Tắt histogram còn 3, dùng 5 mốc SLO còn 9.
+4. Micrometer 1.17: histogram của Timer tắt theo mặc định; bật bằng {{percentiles-histogram}} thì có 68 bucket (1 ms đến 30 s); cộng {{+Inf}}, {{_count}}, {{_sum}}, {{_max}} là 72 series cho **mỗi** tổ hợp tag. Tắt histogram còn 3, dùng 5 mốc SLO còn 9.
 
 ### Kiểm chứng (Spring Framework 7.0, Micrometer 1.17)
 ~~~java
@@ -29219,7 +29219,7 @@ WebClient dùng interface cùng tên trong package {{org.springframework.web.rea
 | Quy tắc tag | Tag phải có tập giá trị nhỏ, biết trước; shop, user, order vào span hoặc log | Số liệu theo shop lấy nguồn khác |
 | Convention trong starter | Gom host thành tên logic | Cập nhật khi thêm đối tác |
 | {{MeterFilter.maximumAllowableTags}} cho {{client.name}} | Ngưỡng 50 rồi deny | Mất meter đến sau, không báo |
-| Histogram chọn lọc | Client dùng {{management.metrics.distribution.slo.http.client.requests}} | Chỉ còn mốc SLO |
+| Histogram chọn lọc | Client dùng {{management.metrics.distribution.slo.http.client.requests}} và đặt {{management.metrics.distribution.percentiles-histogram.http.client.requests=false}}, vì mốc SLO chỉ cộng thêm bucket chứ không thay histogram | Chỉ còn mốc SLO |
 | Ngân sách series | {{sample_limit}} theo job, cảnh báo {{scrape_samples_scraped}}, {{prometheus_tsdb_head_series}} | Vượt ngưỡng thì cả lần scrape thất bại |
 
 ### Pitfall production
@@ -29231,7 +29231,7 @@ WebClient dùng interface cùng tên trong package {{org.springframework.web.rea
 Service shop-sync (4 pod) đồng bộ đơn cho 1.200 shop. Release 5.2 gọi thẳng subdomain từng shop thay vì gateway chung để giảm 40 ms mỗi request; template đúng nên review không thấy gì. Hai giờ sau, head series tăng từ 1,3 lên 3,4 triệu, RAM của Prometheus từ 11 GB lên 24 GB rồi OOMKilled. Query topk đếm series theo {{__name__}} chỉ ra {{http_client_requests_seconds_bucket}} của shop-sync. Cả họ metric: 1.200 {{client_name}} × 3 template × 2 status × 72 × 4 pod ≈ 2,07 triệu series, riêng {{_bucket}} (69 series mỗi tổ hợp) khoảng 1,99 triệu. Chữa cháy bằng {{metric_relabel_configs}} drop series {{_bucket}} của job đó; sửa gốc bằng convention trên và 5 mốc SLO, còn 1 × 3 × 2 × 9 × 4 = 216 series. Rà soát tiếp: service billing nối chuỗi URL, chạm ngưỡng {{max-uri-tags}} và mất metric /payments/{id} ba tuần, chỉ để lại một dòng WARN mỗi lần pod khởi động.
 
 ### Trả lời mẫu khi phỏng vấn
-"Việc đầu tiên là đo: đếm series theo tên metric rồi theo từng label, ở đây thủ phạm là client.name. Spring tạo một Observation cho mỗi request của RestClient; tag metric gồm method, uri, status, outcome, exception, error và client.name. uri lấy từ template và đã bỏ host, nên code dùng template vẫn đúng, nhưng client.name là host thật, mà mỗi shop một subdomain. Boot chỉ chặn tag uri, không chặn client.name, và histogram mặc định thêm khoảng 70 series cho mỗi tổ hợp. Tôi sửa bằng một ClientRequestObservationConvention trong starter: gom host thành tên đối tác, đẩy host thật sang high-cardinality key value để nó chỉ nằm trong trace, và cho client dùng mốc SLO thay cho histogram đầy đủ. Ở mức platform, tag phải có tập giá trị biết trước, mỗi service có ngân sách series với sample_limit và cảnh báo trên scrape_samples_scraped. Tôi cũng nói rõ với các team: MeterFilter deny là im lặng, nó cứu Prometheus nhưng có thể làm mất metric hợp lệ."
+"Việc đầu tiên là đo: đếm series theo tên metric rồi theo từng label, ở đây thủ phạm là client.name. Spring tạo một Observation cho mỗi request của RestClient; tag metric gồm method, uri, status, outcome, exception, error và client.name. uri lấy từ template và đã bỏ host, nên code dùng template vẫn đúng, nhưng client.name là host thật, mà mỗi shop một subdomain. Boot chỉ chặn tag uri, không chặn client.name, và histogram, khi đã bật percentiles-histogram, thêm khoảng 70 series cho mỗi tổ hợp. Tôi sửa bằng một ClientRequestObservationConvention trong starter: gom host thành tên đối tác, đẩy host thật sang high-cardinality key value để nó chỉ nằm trong trace, và cho client dùng mốc SLO thay cho histogram đầy đủ. Ở mức platform, tag phải có tập giá trị biết trước, mỗi service có ngân sách series với sample_limit và cảnh báo trên scrape_samples_scraped. Tôi cũng nói rõ với các team: MeterFilter deny là im lặng, nó cứu Prometheus nhưng có thể làm mất metric hợp lệ."
 
 > Senior tip: Tag là thứ bạn sẽ GROUP BY trên dashboard; không ai cần group by theo shop thì shop không được là tag. Duyệt tag mới bằng một phép nhân: số giá trị của từng tag × số series mỗi tổ hợp × số pod. Kết quả phải nằm trong ngân sách trước khi merge.`,
   follow: [
