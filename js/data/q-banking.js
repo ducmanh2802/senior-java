@@ -13116,4 +13116,272 @@ Một ngân hàng số có core T24 cũ hỗ trợ tối đa 40 TPS. Vào giờ 
   ],
   tags: ['middleware', 'ESB', 'core banking', 'timeout', 'doi soat', 'throughput']
 },
+{
+  id: 'banking-178',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Khi phát hiện bút toán kế toán kép ghi sai số tiền hoặc sai tài khoản, tại sao không được sửa trực tiếp dòng đã ghi mà phải ghi bút toán đảo, và số dư tài khoản trong thiết kế này là gì?',
+  a: `**Tóm tắt:** Mỗi giao dịch trong sổ cái kế toán kép được ghi thành hai dòng: một dòng nợ và một dòng có, tổng giá trị nợ bằng tổng giá trị có. Khi phát hiện bút toán đã ghi sai, không được xoá hoặc sửa trực tiếp dòng đã ghi, mà phải ghi một dòng đảo ngược hoàn toàn rồi ghi dòng mới. Số dư của một tài khoản là con số dẫn xuất từ tổng tất cả các dòng nợ và có thuộc tài khoản đó, không phải cột được lưu sẵn và cập nhật trực tiếp.
+
+### Cơ chế bút toán kép và reversal entry
+Mỗi entry (dòng bút toán) là một bản ghi bất biến có: mã entry, thời điểm, tài khoản nợ, tài khoản có, số tiền, mã tham chiếu giao dịch, và người nhập. Khi phát hiện sai (ví dụ ghi 100 triệu thay vì 10 triệu), thực hiện hai bước:
+1. Ghi entry đảo: nợ/có ngược với entry sai, cùng số tiền, cùng mã tham chiếu gốc, đánh dấu là reversal.
+2. Ghi entry mới: đúng số tiền, đúng tài khoản.
+Cuối cùng tổng nợ vẫn bằng tổng có, và số dư tài khoản là kết quả cộng dồn tất cả entry (bao gồm cả entry đảo).
+
+### Tại sao không sửa trực tiếp
+- **Không thể khôi phục**: nếu sửa trực tiếp, không biết dữ liệu cũ trông như thế nào, không thể điều tra sau này.
+- **Phá invariant nợ=có**: sửa một dòng có thể làm mất cân bằng tổng nợ so với tổng có.
+- **Không có dấu vết**: không biết ai sửa, lúc nào sửa, vì sao sửa.
+- **Không khôi phục được khi có lỗi hệ thống**: nếu crash giữa khi sửa, dữ liệu có thể nửa đôi.
+
+### Java code minh hoạ: ghi entry và reversal
+~~~java
+public class LedgerEntry {
+    public final String entryId;
+    public final String accountId;
+    public final boolean isDebit;   // true = nợ, false = có
+    public final BigDecimal amount;
+    public final String originalEntryId;  // null nếu không phải reversal
+    public final LocalDateTime createdAt;
+
+    public LedgerEntry(String entryId, String accountId, boolean isDebit,
+                       BigDecimal amount, String originalEntryId) {
+        this.entryId = entryId;
+        this.accountId = accountId;
+        this.isDebit = isDebit;
+        this.amount = amount;
+        this.originalEntryId = originalEntryId;
+        this.createdAt = LocalDateTime.now();
+    }
+}
+
+public BigDecimal balance(List<LedgerEntry> entries, String accountId) {
+    return entries.stream()
+        .filter(e -> e.accountId.equals(accountId))
+        .map(e -> e.isDebit ? e.amount.negate() : e.amount)
+        .reduce(BigDecimal.ZERO, BigDecimal::add);
+}
+
+public void reverse(List<LedgerEntry> entries, LedgerEntry wrongEntry) {
+    // Ghi entry đảo ngược: nợ thành có, có thành nợ, cùng số tiền
+    entries.add(new LedgerEntry(
+        UUID.randomUUID().toString(),
+        wrongEntry.accountId,
+        !wrongEntry.isDebit,
+        wrongEntry.amount,
+        wrongEntry.entryId
+    ));
+}
+~~~
+
+### Bảng trade-off
+| Thiết kế | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| Append-only, số dư derived | Dễ điều tra, không mất dữ liệu, invariant nợ=có luôn đúng | Truy vấn số dư chậm hơn (phải quét nhiều entry), dung lượng lớn hơn | Sổ cái chính, hệ thống cần kiểm toán |
+| Cập nhật cột balance trực tiếp | Truy vấn số dư nhanh, dung lượng nhỏ | Không thể khôi phục dữ liệu cũ, dễ mất invariant, khó điều tra | Cache số dư cho hiển thị, không phải sổ cái chính |
+
+### Lỗi hay gặp
+- Sửa trực tiếp số tiền trong entry đã ghi, làm mất dấu vết và phá cân bằng nợ-có.
+- Ghi entry đảo nhưng quên ghi entry mới, dẫn đến thiếu số tiền.
+- Lưu số dư làm cột riêng và cập nhật thủ công, sau này số dư cột khác hẳn số dư tính từ entry.
+- Không dùng mã tham chiếu gốc trong entry đảo, không biết entry đảo khớp với entry nào.
+
+### Ví dụ đời thực
+Một phòng kế toán phát hiện bút toán ghi nợ 150.000.000 VND cho tài khoản 1111 thay vì 15.000.000 VND. Lỗi được phát hiện 3 ngày sau khi đã tạo báo cáo tài chính tháng. Dev không được sửa trực tiếp entry 150 triệu thành 15 triệu, mà phải:
+1. Ghi entry đảo: có 150.000.000 VND cho tài khoản 1111, tham chiếu entry gốc.
+2. Ghi entry mới: nợ 15.000.000 VND cho tài khoản 1111.
+Kết quả: tài khoản 1111 có 3 entry (nợ 150 triệu, có 150 triệu, nợ 15 triệu), số dư cuối cùng là nợ 15 triệu — đúng so với lệnh thực tế. Phòng kiểm toán có thể truy xuất toàn bộ chuỗi: ai nhập sai, lúc nào, ai nhập reversal, lúc nào.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong sổ cái kế toán kép, mỗi giao dịch được ghi thành hai dòng: một dòng nợ và một dòng có, tổng nợ bằng tổng có. Mỗi dòng entry là bất biến và không được sửa sau khi ghi. Khi phát hiện sai, tôi ghi một entry đảo ngược hoàn toàn (nợ thành có, có thành nợ, cùng số tiền) rồi ghi entry mới. Số dư tài khoản không phải cột lưu sẵn mà là con số dẫn xuất từ tổng tất cả entry nợ và có thuộc tài khoản đó. Lý do không sửa trực tiếp: nếu sửa, mất dữ liệu cũ, không thể điều tra sau này, dễ phá invariant nợ-có, và không biết ai sửa lúc nào. Tôi dùng mã tham chiếu gốc trong entry reversal để biết entry đảo khớp với entry nào. Ví dụ ghi sai 150 triệu thay vì 15 triệu, tôi ghi entry đảo 150 triệu rồi entry mới 15 triệu, số dư cuối cùng đúng 15 triệu nợ. Mọi entry đều lưu mã entry, thời điểm, tài khoản, số tiền và người nhập để kiểm toán."
+
+> Senior tip: Số dư hiển thị cho khách nên được tính từ entry rồi cache với thời gian hết hạn ngắn, không phải cập nhật trực tiếp cột balance. Khi số dư cache khác với số dư tính từ entry quá ngưỡng cho phép, đó là dấu hiệu sớm nhất của lỗi hệ thống sổ cái.
+`,
+  follow: [
+    'Nếu entry reversal đã ghi nhưng entry mới bị lỗi hệ thống không ghi được, trạng thái sổ cái ra sao và xử lý như thế nào?',
+    'Làm sao đảm bảo tổng nợ bằng tổng có sau khi ghi nhiều entry reversal liên tiếp?',
+    'Bạn lưu entry trong bảng duy nhất hay phân tách bảng entry cho từng loại giao dịch, và tại sao?'
+  ],
+  tags: ['double-entry ledger', 'reversal entry', 'so du du vien', 'kiem toan', 'append-only']
+},
+{
+  id: 'banking-179',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Chu kỳ thanh toán bù trừ T+1/T+2 trong thanh toán liên ngân hàng diễn ra thế nào, clearing khác settlement ở đâu, và tài khoản trung gian/suspense được dùng ra sao?',
+  a: `**Tóm tắt:** Trong thanh toán liên ngân hàng, clearing là bước so khớp và tính toán khoản nợ nguyên chất giữa các ngân hàng, còn settlement là bước chuyển tiền thực sự qua tài khoản trung gian tại ngân hàng trung ương. Chu kỳ T+1/T+2 nghĩa là giao dịch diễn ra ngày T, tiền được thanh toán vào ngày T+1 hoặc T+2. Trong khoảng thời gian này, tiền có thể nằm trong tài khoản suspense (tài khoản tạm giữ) chờ hoàn tất thanh toán, và ngân hàng phải quản lý rủi ro nếu đối tác không đủ tiền khi đến ngày thanh toán.
+
+### Clearing vs Settlement
+- **Clearing (bù trừ)**: các ngân hàng gửi thông tin giao dịch đến trung tâm clearing (ví dụ NAPAS), trung tâm so khớp, tính toán mỗi ngân hàng nợ hay được bao nhiêu (khoản nợ nguyên chất), ra file settlement.
+- **Settlement (thanh toán)**: chuyển tiền thực sự từ tài khoản của ngân hàng nợ đến tài khoản của ngân hàng được tại ngân hàng trung ương, qua tài khoản thanh toán trung gian.
+
+Ví dụ đời thường: clearing giống việc tính toán mỗi người trong nhóm phải trả hoặc nhận bao nhiêu sau bữa ăn, còn settlement là việc chuyển tiền thật từ ví của người này sang ví của người khác.
+
+### Chu kỳ T+1/T+2
+- **T (ngày giao dịch)**: khách chuyển tiền, ngân hàng ghi giao dịch, gửi thông tin clearing.
+- **T+1 (hoặc T+2)**: trung tâm clearing ra file settlement, ngân hàng trung ương chuyển tiền qua tài khoản thanh toán, tiền đến tài khoản người nhận.
+- Giữa T và T+1/T+2, tiền có thể nằm trong tài khoản suspense — khoản tiền đã được trừ ở bên gửi nhưng chưa được cộng ở bên nhận.
+
+### Tài khoản suspense
+Tài khoản suspense là tài khoản tạm giữ các khoản tiền chưa được phân loại hoặc chưa hoàn tất thanh toán. Khi giao dịch liên ngân hàng bị trễ hoặc thông tin không khớp, tiền được giữ trong suspense chờ tra soát, không được cộng trực tiếp vào tài khoản khách hàng cho đến khi rõ ràng.
+
+### Rủi ro trong chu kỳ T+1/T+2
+- **Rủi ro đối tác (counterparty risk)**: đối tác không đủ tiền vào ngày thanh toán.
+- **Rủi ro thanh khoản (liquidity risk)**: ngân hàng không đủ tiền trong tài khoản thanh toán khi đến giờ settlement.
+- **Rủi ro hoạt động (operational risk)**: file settlement sai, thông tin không khớp, tiền rơi vào suspense và không được xử lý kịp.
+
+### Quản lý tài khoản thanh toán
+Ngân hàng cần dự báo số tiền cần thanh toán mỗi ngày, đảm bảo tài khoản thanh toán tại ngân hàng trung ương có đủ số dư. Nếu không đủ, có thể vay overnight hoặc gọi ngay từ các ngân hàng khác.
+
+### Java code minh hoạ: tính khoản nợ nguyên chất sau clearing
+~~~java
+public record NetPosition(String bankId, BigDecimal netAmount) {
+    // netAmount > 0: ngân hàng này được nhận tiền (thành thừa)
+    // netAmount < 0: ngân hàng này phải nộp tiền (thành nợ)
+}
+
+public NetPosition calculateNetPosition(List<ClearingTransaction> txns, String myBankId) {
+    BigDecimal net = BigDecimal.ZERO;
+    for (var tx : txns) {
+        if (tx.senderBank().equals(myBankId)) {
+            net = net.subtract(tx.amount());   // gửi tiền -> nợ
+        } else if (tx.receiverBank().equals(myBankId)) {
+            net = net.add(tx.amount());        // nhận tiền -> được
+        }
+    }
+    return new NetPosition(myBankId, net);
+}
+~~~
+
+### Bảng trade-off
+| Thiết kế | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| T+1 (thanh toán ngày hôm sau) | Tốc độ nhanh, khách hài lòng | Rủi ro cao hơn, ít thời gian tra soát | Thanh toán trong ngày, chuyển tiền nhanh |
+| T+2 (thanh toán ngày thứ hai sau) | Có thời gian tra soát, rủi ro thấp hơn | Khách chờ lâu hơn, trải nghiệm kém hơn | Chuyển tiền quốc tế, giao dịch lớn |
+| Tài khoản suspense tạm giữ | Không sai số dư khách, dễ tra soát | Quản lý nhiều tài khoản tạm, cần job dọn dẹp | Giao dịch liên ngân hàng, thông tin không khớp |
+
+### Lỗi hay gặp
+- Công tiền vào tài khoản người nhận ngay khi khách chuyển (trước khi settlement thực sự), nếu đối tác không đủ tiền thì ngân hàng phải tự nộp.
+- Quên đối soát tài khoản suspense hàng ngày, tiền bị treo trong suspense mãi mãi.
+- Không dự báo đủ tiền trong tài khoản thanh toán, dẫn đến không thể settlement khi đến hạn.
+- Hỗn hợp giữa ngày làm việc và ngày thực tế khi tính T+1/T+2, sai ngày tiền đến.
+
+### Ví dụ đời thực
+Một ngân hàng số tham gia clearing liên ngân hàng qua NAPAS với chu kỳ T+1. Vào thứ Ba, khách chuyển tổng cộng 50 tỷ VND đến các ngân hàng khác. Trung tâm clearing ra file settlement vào sáng thứ Tư, ngân hàng phải có 50 tỷ trong tài khoản thanh toán tại ngân hàng trung ương vào giờ settlement (ví dụ 10h sáng thứ Tư). Nếu tài khoản chỉ còn 30 tỷ, ngân hàng phải vay thêm 20 tỷ overnight hoặc gọi ngay từ đối tác. Trong khoảng thứ Ba đến thứ Tư, 50 tỷ được giữ trong tài khoản suspense, không được cộng vào tài khoản khách hàng nhận cho đến khi settlement thành công. Nếu settlement thất bại do đối tác không đủ tiền, tiền trong suspense được hoàn về tài khoản khách gửi và giao dịch được đánh dấu thất bại.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong thanh toán liên ngân hàng, clearing là bước so khớp và tính khoản nợ nguyên chất giữa các ngân hàng, còn settlement là bước chuyển tiền thật qua tài khoản thanh toán trung gian tại ngân hàng trung ương. Chu kỳ T+1 hoặc T+2 nghĩa là giao dịch ngày T, tiền được thanh toán vào ngày T+1 hoặc T+2. Giữa hai thời điểm này, tiền có thể nằm trong tài khoản suspense — khoản tiền đã bị trừ ở bên gửi nhưng chưa được cộng ở bên nhận. Tôi quản lý rủi ro bằng cách dự báo số tiền cần settlement mỗi ngày, đảm bảo tài khoản thanh toán có đủ số dư, và đối soát tài khoản suspense hàng ngày để không có tiền bị treo vô hạn. Nếu settlement thất bại, tiền trong suspense được hoàn về và giao dịch đánh dấu thất bại, không được công tiền vào tài khoản người nhận trước khi settlement thành công."
+
+> Senior tip: Tính toán ngày T+1/T+2 phải dựa trên lịch ngày làm việc của ngân hàng trung ương, không phải lịch ngày thường. Ngày nghỉ, cuối tuần được bỏ qua, và một ngày nghỉ nối tiếp có thể đẩy ngày settlement về 2–3 ngày sau. Đây là nguồn lỗi phổ biến khi khách khiếu nại "tiền vẫn chưa về" sau chuyển tiền liên ngân hàng.
+`,
+  follow: [
+    'Tại sao không được công tiền vào tài khoản người nhận ngay khi khách chuyển, trước khi settlement thực sự?',
+    'Làm sao dự báo và quản lý số tiền trong tài khoản thanh toán để không bị thiếu vào ngày settlement?',
+    'Khi đối tác không đủ tiền vào ngày settlement, tiền trong tài khoản suspense xử lý ra sao?'
+  ],
+  tags: ['clearing', 'settlement', 'T+1', 'T+2', 'suspense', 'lien ngan hang', 'napas']
+},
+{
+  id: 'banking-180',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Đối soát quy mô lớn hàng chục triệu dòng giữa sổ nội bộ và file đối tác diễn ra thế nào: chuẩn hóa file, khóa khớp theo key, xử lý chênh lệch số tiền, chia lô, và quy trình xử lý break (lệnh lệch)?',
+  a: `**Tóm tắt:** Đối soát quy mô lớn so khớp hàng chục triệu dòng giao dịch giữa sổ nội bộ và file settlement của đối tác. Mỗi dòng được chuẩn hóa (mã giao dịch, số tiền, loại tiền, ngày, trạng thái), rồi khớp theo khóa khớp (transaction ID + số tiền + loại tiền). Dòng không khớp được gọi là break, được phân loại theo nguyên nhân (lệnh bị thiếu, số tiền sai, loại tiền sai, ngày sai) và xử lý theo quy trình maker-checker. Để xử lý hàng chục triệu dòng trong cửa sổ hai giờ, thiết kế phải chia lô, xử lý song song, và có chỉ mục phù hợp.
+
+### Quy trình đối soát quy mô lớn
+1. **Thu thập và chuẩn hóa**: lấy file settlement từ đối tác (CSV, XML, ISO 20022...), chuẩn hóa định dạng ngày, mã tiền, số tiền (BigDecimal), mã giao dịch.
+2. **Khóa khớp**: dùng composite key (mã giao dịch + số tiền + loại tiền) để khớp từng dòng sổ nội bộ với dòng file đối tác.
+3. **Phân loại break**: dòng không khớp được phân loại: thiếu ở bên A, thiếu ở bên B, số tiền khác, loại tiền khác, ngày khác.
+4. **Xử lý break**: chênh lệch số tiền nhỏ (dưới ngưỡng cho phép) có thể điều chỉnh tự động, break lớn hơn được đưa vào hàng đợi duyệt thủ công theo maker-checker.
+5. **Báo cáo**: xuất báo cáo đối soát, số lượng break, tổng số tiền break, theo ngày và theo đối tác.
+
+### Chia lô và xử lý song song
+Với hàng chục triệu dòng, không thể xử lý trên một luồng. Thiết kế:
+- **Chia lô theo ngày hoặc theo mã đối tác**: mỗi lô độc lập, có thể xử lý song song.
+- **Chỉ mục trên khóa khớp**: index trên (transaction_id, amount, currency) trong bảng đối soát để tra cứu O(1) hoặc O(log n).
+- **Xử lý song song**: mỗi worker xử lý một lô, kết quả được ghi vào bảng break tập trung.
+
+### Xử lý chênh lệch số tiền
+- **Ngưỡng cho phép**: chênh lệch dưới ngưỡng (ví dụ 1.000 VND) do làm tròn hoặc phí khác nhau có thể điều chỉnh tự động.
+- **Break lớn hơn ngưỡng**: đưa vào hàng đợi duyệt, yêu cầu maker-checker, không được tự động điều chỉnh.
+- **Lưu trail**: mọi điều chỉnh phải lưu ai điều chỉnh, lúc nào, lý do, và được duyệt bởi người khác.
+
+### Java code minh hoạ: khớp và phân loại break
+~~~java
+public record ReconLine(String txnId, String accountId, BigDecimal amount,
+                        String currency, LocalDate date, String side) { // "internal" or "partner"
+}
+
+public enum BreakType { MISSING_INTERNAL, MISSING_PARTNER, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_MISMATCH }
+
+public record BreakRecord(String txnId, BreakType type, BigDecimal internalAmount,
+                          BigDecimal partnerAmount, String reason) {}
+
+public List<BreakRecord> reconcile(List<ReconLine> internal, List<ReconLine> partner,
+                                   BigDecimal tolerance) {
+    // Xây dựng map từ partner theo composite key
+    Map<String, ReconLine> partnerMap = new HashMap<>();
+    for (var line : partner) {
+        partnerMap.put(line.txnId() + "|" + line.currency(), line);
+    }
+
+    List<BreakRecord> breaks = new ArrayList<>();
+    for (var line : internal) {
+        String key = line.txnId() + "|" + line.currency();
+        ReconLine p = partnerMap.get(key);
+        if (p == null) {
+            breaks.add(new BreakRecord(line.txnId(), BreakType.MISSING_PARTNER,
+                                       line.amount(), null, "Không có dòng đối tác"));
+        } else if (line.amount().compareTo(p.amount()) != 0
+                   && line.amount().subtract(p.amount()).abs().compareTo(tolerance) > 0) {
+            breaks.add(new BreakRecord(line.txnId(), BreakType.AMOUNT_MISMATCH,
+                                       line.amount(), p.amount(),
+                                       "Số tiền chênh lệch vượt ngưỡng"));
+        }
+        // Đã khớp, không cần làm gì
+    }
+    // Kiểm tra dòng partner không có trong internal
+    Set<String> internalKeys = internal.stream()
+        .map(l -> l.txnId() + "|" + l.currency()).collect(Collectors.toSet());
+    for (var line : partner) {
+        if (!internalKeys.contains(line.txnId() + "|" + line.currency())) {
+            breaks.add(new BreakRecord(line.txnId(), BreakType.MISSING_INTERNAL,
+                                       null, line.amount(), "Không có dòng nội bộ"));
+        }
+    }
+    return breaks;
+}
+~~~
+
+### Bảng trade-off
+| Thiết kế | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| Khớp theo txnId + số tiền | Chính xác, ít break giả | Yêu cầu txnId nhất quán giữa hai bên | Hệ thống có mã giao dịch duy nhất |
+| Khớp theo số tiền + ngày + tài khoản | Không cần txnId khớp | Nhiều break giả do số tiền trùng | Hệ thống cũ không có txnId |
+| Điều chỉnh tự động break nhỏ | Nhanh, ít can thiệp thủ công | Nguy cơ điều chỉnh sai | Chênh lệch nhỏ, có ngưỡng rõ ràng |
+| Duyệt thủ công mọi break | An toàn, kiểm soát chặt | Chậm, không thể xử lý hàng triệu break | Break lớn, rủi ro cao |
+
+### Lỗi hay gặp
+- Không chuẩn hóa định dạng số tiền (dấu phẩy, dấu chấm phân loại nghìn) trước khi khớp, dẫn đến hàng chục nghìn break giả.
+- Không có chỉ mục trên khóa khớp, quét toàn bộ bảng hàng chục triệu dòng mỗi lần đối soát.
+- Điều chỉnh tự động break lớn mà không có maker-checker, gây sai số dư không thể theo dõi.
+- Không lưu trail của mọi điều chỉnh, khi kiểm toán không biết ai chỉnh sửa số tiền và lý do gì.
+- Bỏ qua dòng partner không có trong internal (chỉ kiểm tra một chiều), thiếu phát hiện dòng đối tác thêm vào lẻ.
+
+### Ví dụ đời thực
+Một ngân hàng đối soát cuối ngày với NAPAS, file settlement có khoảng 45 triệu dòng. Ban đầu xử lý trên một luồng, quét toàn bộ bảng, mất hơn 5 giờ — vượt quá cửa sổ đối soát hai giờ. Sau khi thiết kế lại: chia lô theo ngày (mỗi ngày một lô), chỉ mục trên composite key (txnId + currency), xử lý song song 8 worker, thời gian đối soát giảm xuống 35 phút. Phát hiện 12.000 break, trong đó 11.500 break là chênh lệch dưới 1.000 VND do phí giao dịch khác nhau, được điều chỉnh tự động; 500 break lớn hơn được đưa vào hàng đợi maker-checker, được xử lý trong cùng ngày. Số break bị bỏ qua giảm từ hàng trăm xuống 0 trong tháng sau khi triển khai.
+
+### Trả lời mẫu khi phỏng vấn
+"Đối soát quy mô lớn tôi thiết kế theo năm bước: thu thập và chuẩn hóa file đối tác, khớp theo composite key (txnId + số tiền + loại tiền), phân loại break (thiếu bên này, thiếu bên kia, số tiền khác, loại tiền khác), xử lý break nhỏ tự động và break lớn theo maker-checker, rồi xuất báo cáo. Với hàng chục triệu dòng, tôi chia lô theo ngày, đặt chỉ mục trên khóa khớp, xử lý song song nhiều worker để kết thúc trong cửa sổ hai giờ. Chênh lệch số tiền dưới ngưỡng cho phép (ví dụ 1.000 VND) được điều chỉnh tự động, break lớn hơn được đưa vào hàng đợi duyệt với makers và checkers khác nhau, mọi điều chỉnh đều lưu trail đầy đủ. Tôi cũng kiểm tra cả hai chiều: dòng nội bộ không có trong partner và dòng partner không có trong nội bộ, để không bỏ qua bất kỳ dòng nào. Trong một dự án thực tế, thời gian đối soát giảm từ 5 giờ xuống 35 phút, 11.500 break nhỏ được điều chỉnh tự động, 500 break lớn được duyệt trong cùng ngày."
+
+> Senior tip: Đối soát không chỉ là khớp dòng — quan trọng hơn là quy trình xử lý break. Nếu có 10.000 break mà không có quy trình duyệt rõ ràng, đội vận hành sẽ bị choáng và các break lớn có thể bị bỏ qua. Hãy định ngưỡng cho phép rõ ràng, có maker-checker cho mọi break lớn, và lưu trail của mọi điều chỉnh để kiểm toán.
+`,
+  follow: [
+    'Làm sao xử lý khi file đối tác đến muộn hoặc bị gửi lại trùng nhiều lần?',
+    'Bạn thiết kế chỉ mục và chia lô ra sao để đối soát 45 triệu dòng trong hai giờ?',
+    'Khi break số tiền sai do phí giao dịch khác nhau, bạn điều chỉnh tự động hay gửi duyệt thủ công?'
+  ],
+  tags: ['doi soat', 'reconciliation', 'break', 'maker-checker', 'chi muc', 'chia lo']
+},
 );
