@@ -3096,4 +3096,292 @@ Sau khi sửa: in ra {{[bút]}}, và {{dh.sanPham().add(...)}} ném {{Unsupporte
 
 > Senior tip: component kiểu **mảng** còn bẫy hơn: equals của record so mảng bằng tham chiếu (như {{Objects.equals}}), nên hai record cùng nội dung {{byte[]}} vẫn khác nhau. Với value object, hãy sao chép phòng vệ cả lúc nhận vào lẫn lúc trả ra, hoặc chỉ dùng kiểu bất biến ({{String}}, {{List.copyOf}}, {{BigDecimal}}).`
 },
+{
+  id: 'qz-core-095', topic: 'core', level: 'senior',
+  q: `~~~java
+class Cha {
+    static { System.out.println("static Cha"); }
+    { System.out.println("instance Cha"); }
+    Cha() { System.out.println("ctor Cha"); }
+}
+class Con extends Cha {
+    static { System.out.println("static Con"); }
+    { System.out.println("instance Con"); }
+    Con() { System.out.println("ctor Con"); }
+}
+new Con();
+~~~
+Khi chạy {{new Con()}} lần đầu, thứ tự in ra là gì?`,
+  options: [
+    'static Cha, static Con, instance Cha, ctor Cha, instance Con, ctor Con',
+    'static Con, static Cha, instance Con, ctor Con, instance Cha, ctor Cha',
+    'instance Cha, ctor Cha, instance Con, ctor Con, static Cha, static Con',
+    'static Cha, instance Cha, ctor Cha, static Con, instance Con, ctor Con'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- Lần đầu class được tải, các khối static chạy theo thứ tự từ cha xuống con: static Cha rồi static Con.
+- Khi tạo object {{new Con()}}, constructor của con ngầm gọi {{super()}} (constructor của cha) trước. Vì vậy thứ tự instance của cha chạy trước constructor của cha, rồi mới đến instance của con và constructor của con.
+- Tổng thứ tự: static Cha → static Con → instance Cha → ctor Cha → instance Con → ctor Con.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: static của cha luôn chạy trước static của con.
+- **C sai**: static block chạy khi tải class, trước khi tạo bất kỳ object nào.
+- **D sai**: static Con chạy trước khi tạo object, không xen giữa instance Cha và ctor Cha.
+
+> Senior tip: Hiểu rõ thứ tự khởi tạo giúp tránh bug khi field instance phụ thuộc vào side effect của constructor cha (ví dụ field được gán trong constructor cha nhưng instance block con dùng sớm). Với Spring bean, @PostConstruct chạy sau constructor, nên không nên để logic phức tạp trong constructor.`
+},
+{
+  id: 'qz-core-096', topic: 'core', level: 'senior',
+  q: `~~~java
+interface A { default void m() { System.out.println("A"); } }
+interface B { default void m() { System.out.println("B"); } }
+class C implements A, B {
+}
+~~~
+Đoạn code trên biên dịch được không, và nếu không thì phải làm gì?`,
+  options: [
+    'Biên dịch bình thường, in "A" vì A đứng trước',
+    'Biên dịch bình thường, in "B" vì B đứng sau',
+    'Lỗi biên dịch: class C phải override method m() để giải quyết diamond conflict',
+    'Lỗi runtime khi gọi m()'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: C.**
+
+### Vì sao đúng
+- Java không cho phép một class kế thừa hai implementation mặc định cùng tên từ hai interface mà không có quy tắc ưu tiên. Compiler báo lỗi "class C inherits unrelated defaults for m() from types A and B".
+- Để biên dịch, class C phải override m() và có thể gọi implementation của interface nào bằng {{A.super.m()}} hoặc {{B.super.m()}}.
+
+### Vì sao các phương án còn lại sai
+- **A, B sai**: Java không chọn tự động theo thứ tự khai báo interface; nếu chỉ có một default thì mới chọn mặc định.
+- **D sai**: Lỗi xảy ra tại thời điểm biên dịch, không phải runtime.
+
+> Senior tip: Khi thiết kế interface có default method, đặt tên rõ ràng và tránh trùng tên giữa các interface cùng được implement. Nếu gặp conflict, override trong class và dùng {{InterfaceName.super.method()}} để chọn implementation mong muốn.`
+},
+{
+  id: 'qz-core-097', topic: 'core', level: 'mid',
+  q: `~~~java
+String s1 = "hello";
+String s2 = "hello";
+String s3 = new String("hello");
+System.out.println(s1 == s2);
+System.out.println(s1 == s3);
+System.out.println(s1.equals(s3));
+~~~
+In ra gì theo thứ tự?`,
+  options: [
+    'true, false, true',
+    'true, true, true',
+    'false, false, true',
+    'true, false, false'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- {{s1 == s2}}: cả hai là chuỗi hằng, Java đặt chúng vào string pool và tái sử dụng cùng một đối tượng → true.
+- {{s1 == s3}}: {{new String("hello")}} tạo đối tượng mới trên heap, ngoài pool → false.
+- {{s1.equals(s3)}}: so sánh nội dung ký tự → true.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: {{s1 == s3}} là false vì s3 là object heap mới.
+- **C sai**: {{s1 == s2}} là true nhờ string pool.
+- **D sai**: {{equals}} so sánh nội dung, nên true.
+
+> Senior tip: Luôn dùng {{equals()}} để so sánh nội dung chuỗi. Dùng {{==}} chỉ khi chắc chắn cả hai đều là bản trong pool (chuỗi hằng hoặc sau {{intern()}}).`
+},
+{
+  id: 'qz-core-098', topic: 'core', level: 'senior', multi: true,
+  q: 'Về try-with-resources với suppressed exception, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Nếu thân try và close() đều ném exception, exception chính là exception từ thân try, còn lỗi từ close() được gán vào getSuppressed()',
+    'close() luôn chạy trước khi thân try bắt đầu',
+    'Nếu chỉ close() ném exception, exception đó trở thành exception chính được ném ra',
+    'Suppressed exception chỉ tồn tại trong Java 8 trở lên'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- **A**: Khi thân try ném exception và close() cũng ném exception, Java giữ exception từ thân try làm exception chính, còn exception từ close() được thêm vào danh sách suppressed ({{getSuppressed()}}). Không bị mất vết lỗi đóng resource.
+- **C**: Nếu thân try chạy thành công nhưng close() ném exception, thì exception từ close() chính là exception được ném ra.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: close() chạy sau khi thân try kết thúc (bình thường hoặc có lỗi), không phải trước.
+- **D sai**: Suppressed exception có từ Java 7 (khi try-with-resources ra đời), không phải Java 8.
+
+> Senior tip: try-with-resources giúp không làm mất vết lỗi khi close() cũng thất bại. Luôn kiểm tra {{getSuppressed()}} khi debug lỗi đóng resource (ví dụ connection không trả về pool HikariCP).`
+},
+{
+  id: 'qz-core-099', topic: 'core', level: 'senior',
+  q: `~~~java
+public static <T> T firstOrNull(List<T> list) {
+    return list.isEmpty() ? null : list.get(0);
+}
+~~~
+Vấn đề kiểu dữ liệu của method trên là gì, và cách xử lý đúng là gì?`,
+  options: [
+    'Không có vấn đề gì, method chạy đúng cho mọi kiểu',
+    'Method không thể trả về null vì T chưa được khai báo nullable; nên khai báo T extends Object và dùng @Nullable, hoặc dùng Optional<T>',
+    'Lỗi biên dịch vì T không thể là primitive',
+    'Method chỉ chạy được với List<String>'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Type erasure xóa thông tin kiểu T sau khi biên dịch, nên compiler không biết T có cho phép null hay không. Method trả về T nhưng có thể trả về null, vi phạm an toàn kiểu (null safety) và dễ gây NullPointerException ở caller.
+- Cách xử lý: khai báo rõ ràng {{T extends Object}} và dùng annotation {{@Nullable}}/{{@NonNull}} (JSR-305), hoặc trả về {{Optional<T>}} để caller buộc phải xử lý trường hợp rỗng.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Method chạy được nhưng không an toàn kiểu; caller có thể NPE.
+- **C sai**: T luôn là kiểu tham chiếu (object), không phải primitive, nhưng đó không phải vấn đề chính.
+- **D sai**: Method generic chạy với mọi kiểu T, không chỉ String.
+
+> Senior tip: Trong codebase lớn, dùng Optional<T> hoặc annotation null-safety để làm rõ contract. Tránh trả về null từ method generic nếu không cần thiết; nếu cần, document rõ ràng và để caller kiểm tra.`
+},
+{
+  id: 'qz-core-100', topic: 'core', level: 'mid',
+  q: `~~~java
+class Demo {
+    final int x;
+    Demo() { this(5); }
+    Demo(int x) { this.x = x; }
+}
+~~~
+Đoạn code trên có hợp lệ không, và tại sao?`,
+  options: [
+    'Không hợp lệ: final field phải được gán trong constructor đầu tiên, không được gán qua constructor khác',
+    'Hợp lệ: final field được gán đúng một lần trong constructor chain, Java cho phép gán trong constructor được gọi qua this()',
+    'Không hợp lệ: this() phải đứng sau các statement khác',
+    'Hợp lệ nhưng x luôn là 0 vì chưa khởi tạo'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- {{final}} field phải được gán đúng một lần trong constructor. Java cho phép gán final field trong constructor được gọi qua {{this()}} hoặc {{super()}}, miễn là chỉ gán một lần trong toàn bộ chuỗi constructor.
+- Ở đây constructor không tham số gọi {{this(5)}}, và constructor có tham số gán {{this.x = x}}. Final field được gán đúng một lần → hợp lệ.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Java cho phép gán final field qua constructor chain, không phải chỉ constructor đầu tiên.
+- **C sai**: {{this()}} phải đứng ở dòng đầu tiên của constructor, không phải sau statement khác.
+- **D sai**: x được gán giá trị 5, không phải 0.
+
+> Senior tip: Constructor chaining (this()/super()) là cách tái sử dụng logic khởi tạo. Khi dùng final field, đảm bảo chỉ gán một lần trong chuỗi; nếu gán hai lần sẽ lỗi biên dịch.`
+},
+{
+  id: 'qz-core-101', topic: 'core', level: 'lead',
+  q: `~~~java
+void xuLy(Object obj) {
+    if (obj instanceof String s && s.length() > 3) {
+        System.out.println(s.toUpperCase());
+    }
+}
+~~~
+Đoạn code trên (Java 17) có hợp lệ không?`,
+  options: [
+    'Không: instanceof không thể gán biến trong điều kiện',
+    'Có: pattern matching for instanceof (Java 16+) cho phép gán biến s và dùng trong cùng biểu thức &&',
+    'Có nhưng chỉ trong Java 21',
+    'Không: phải ép kiểu tường minh sau instanceof'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- Từ Java 16, pattern matching for instanceof cho phép viết {{obj instanceof String s}}, tự động gán biến s nếu obj là String. Biến s có scope trong cùng biểu thức boolean (&&), nên {{s.length() > 3}} hợp lệ.
+- Java 17 là LTS và hỗ trợ đầy đủ tính năng này.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: Java 16+ cho phép gán biến trong instanceof.
+- **C sai**: Tính năng này có từ Java 16, không phải chỉ Java 21.
+- **D sai**: Không cần ép kiểu tường minh; pattern matching tự làm việc đó.
+
+> Senior tip: Dùng pattern matching for instanceof để giảm code boilerplate và tránh ClassCastException. Kết hợp với switch pattern matching (Java 21) để xử lý đa hình kiểu dữ liệu an toàn và rõ ràng.`
+},
+{
+  id: 'qz-core-102', topic: 'core', level: 'mid',
+  q: `~~~java
+String a = "abc";
+String b = a;
+a = a + "d";
+System.out.println(b);
+~~~
+In ra gì?`,
+  options: [
+    'abcd',
+    'abc',
+    'null',
+    'Lỗi biên dịch'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: B.**
+
+### Vì sao đúng
+- String là immutable: {{a + "d"}} tạo String mới "abcd" và gán lại cho a. Biến b vẫn trỏ tới String cũ "abc" (không bị thay đổi). Vì vậy in ra "abc".
+
+### Vì sao các phương án còn lại sai
+- **A sai**: "abcd" là giá trị mới của a, không phải b.
+- **C, D sai**: b không null và code biên dịch bình thường.
+
+> Senior tip: Immutability của String giúp an toàn trong môi trường đa luồng (thread-safe) và tránh side effect. Nếu cần thay đổi nội dung, dùng StringBuilder.`
+},
+{
+  id: 'qz-core-103', topic: 'core', level: 'lead', multi: true,
+  q: 'Về equals() và hashCode() contract, phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Nếu a.equals(b) là true thì a.hashCode() phải bằng b.hashCode()',
+    'Nếu a.hashCode() bằng b.hashCode() thì a.equals(b) phải là true',
+    'Hai đối tượng bằng nhau theo equals phải có cùng hashCode, nhưng cùng hashCode chưa chắc bằng nhau',
+    'equals và hashCode chỉ cần override một trong hai'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Vì sao đúng
+- **A, C**: Hợp đồng equals/hashCode yêu cầu: nếu {{a.equals(b)}} true thì {{a.hashCode()}} phải bằng {{b.hashCode()}}. Ngược lại, cùng hashCode không đảm bảo equals true (hash collision). Đây là lý do HashMap dùng hashCode để chọn bucket, rồi dùng equals để phân biệt trong bucket.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Cùng hashCode có thể là collision, equals có thể false.
+- **D sai**: Phải override cả hai cùng lúc; chỉ override một sẽ phá vỡ contract và gây lỗi trong HashMap/HashSet.
+
+> Senior tip: Luôn override hashCode cùng equals, và tính hashCode từ chính các field mà equals dùng. Dùng Objects.hash() hoặc Objects.equals() để viết concise và an toàn.`
+},
+{
+  id: 'qz-core-104', topic: 'core', level: 'senior',
+  q: `~~~java
+class Test {
+    public static void main(String[] args) {
+        System.out.println(m(5));
+    }
+    static int m(int x) {
+        try { return x * 2; }
+        finally { System.out.println("finally"); }
+    }
+}
+~~~
+In ra gì theo thứ tự?`,
+  options: [
+    'finally, 10',
+    '10, finally',
+    'finally',
+    '10'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: A.**
+
+### Vì sao đúng
+- Method m trả về {{x * 2}} = 10. Khối finally chạy trước khi method trả về giá trị cho caller. Vì vậy in "finally" trước, rồi trả về 10 và main in 10.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: finally chạy trước return, không sau.
+- **C sai**: Main vẫn in giá trị trả về 10.
+- **D sai**: finally luôn chạy, nên "finally" được in.
+
+> Senior tip: finally chạy trước khi return/throw, nên không nên để logic thay đổi kết quả trong finally (ví dụ gán lại biến trả về) vì sẽ che mất lỗi. Dùng try-with-resources để đóng resource an toàn.`
+},
 );
